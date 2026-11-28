@@ -44,6 +44,7 @@ from build123d import (
     Polyline,
     Rectangle,
     SlotOverall,
+    Sphere,
     Text,
     chamfer,
     export_step,
@@ -123,18 +124,18 @@ SW_HALF_C = 0.5 * (SW_BODY_W + 2.0 * SW_CRADLE_CLR)  # 3.165 mm
 SW_CX = XIAO_CX                                  # 34.31 mm
 SW_CY = XIAO_POCK_Y1 + 1.00 + SW_HALF_C          # +8.360 mm
 
-# Oversized Blind-Findable Flex-Paddle (319.5 mm^2)
-HINGE_X0 = 20.50
-PADDLE_X1 = 41.80
-PADDLE_Y0, PADDLE_Y1 = -0.50, +14.50
+# Oversized Rounded-Far-Corner Flex-Paddle + Bold Rounded-Square Option 2 Tactile Face
+HINGE_X0 = 21.30
+PADDLE_X1 = 42.20
+PADDLE_Y0, PADDLE_Y1 = -0.80, +14.40
+PADDLE_CORNER_R = 4.00
 SLOT_GAP = 1.00
-SCOOP_CX = SW_CX
-SCOOP_CY = SW_CY - 0.50                          # +7.860 mm
+BTN_CX, BTN_CY = 33.20, +6.80
 
-# INMP441 14 mm Round I2S Mic (v3.1)
+# INMP441 14 mm Round I2S Mic (v3.1 — cleanly separated 0.20 mm from HINGE_X0)
 MIC_CUP_ID = 14.40
 MIC_WALL = 1.00
-MIC_CX, MIC_CY = 13.70, +7.10
+MIC_CX, MIC_CY = 12.90, +7.10
 
 
 def PosBox(x0, x1, y0, y1, z0, z1):
@@ -400,26 +401,49 @@ def _build_tongue_and_clr(h_shelf):
 
 
 def _add_paddle_and_nub(lid_mated, lid_ceil_z, h_total):
-    """Add oversized 319.5 mm^2 blind-findable flex-paddle, finger-scoop recess, and 0.25 mm rest-gap nub."""
-    u_top = PosBox(HINGE_X0, PADDLE_X1 + SLOT_GAP, PADDLE_Y1, PADDLE_Y1 + SLOT_GAP, lid_ceil_z - 0.2, h_total + 0.3)
-    u_bot = PosBox(HINGE_X0, PADDLE_X1 + SLOT_GAP, PADDLE_Y0 - SLOT_GAP, PADDLE_Y0, lid_ceil_z - 0.2, h_total + 0.3)
-    u_tip = PosBox(PADDLE_X1, PADDLE_X1 + SLOT_GAP, PADDLE_Y0 - SLOT_GAP, PADDLE_Y1 + SLOT_GAP, lid_ceil_z - 0.2, h_total + 0.3)
-    hinge_relief = PosBox(HINGE_X0 - 0.20, HINGE_X0 + 3.60, PADDLE_Y0, PADDLE_Y1, lid_ceil_z - 0.10, lid_ceil_z + 0.65)
+    """Add rounded-far-corner flex-paddle (R=4.00), Option 2 rounded-square tactile moat + 3 grip grooves, and 0.25mm nub."""
+    pad_outer = _rounded_rect_prism(
+        HINGE_X0 - 4.0, PADDLE_X1 + SLOT_GAP, PADDLE_Y0 - SLOT_GAP, PADDLE_Y1 + SLOT_GAP,
+        lid_ceil_z - 0.25, h_total + 0.35, PADDLE_CORNER_R + SLOT_GAP,
+    )
+    pad_inner = _rounded_rect_prism(
+        HINGE_X0 - 4.0, PADDLE_X1, PADDLE_Y0, PADDLE_Y1,
+        lid_ceil_z - 0.35, h_total + 0.45, PADDLE_CORNER_R,
+    )
+    u_slot = (pad_outer - pad_inner).intersect(
+        PosBox(HINGE_X0, PADDLE_X1 + SLOT_GAP + 1.0, PADDLE_Y0 - SLOT_GAP - 1.0, PADDLE_Y1 + SLOT_GAP + 1.0, lid_ceil_z - 0.30, h_total + 0.40)
+    )
+    hinge_relief = PosBox(HINGE_X0 - 0.20, HINGE_X0 + 3.40, PADDLE_Y0, PADDLE_Y1, lid_ceil_z - 0.10, lid_ceil_z + 0.65)
 
-    scoop_dish = loft([
-        Plane.XY.offset(h_total + 0.05) * SlotOverall(9.40, 5.40),
-        Plane.XY.offset(h_total - 0.55) * SlotOverall(8.20, 4.20),
-    ]).translate((SCOOP_CX, SCOOP_CY, 0.0))
-    frame_sk = SlotOverall(13.80, 10.20) - SlotOverall(11.40, 7.80)
-    scoop_frame = extrude(Plane.XY.offset(h_total - 0.45) * frame_sk, amount=0.60).translate((SCOOP_CX, SCOOP_CY, 0.0))
+    # Option 2 Bold Rounded-Square Tactile Perimeter (16.40 x 12.60 mm, R=3.60, 1.20 mm moat x 0.50 mm deep -> W_eff <= 1.25)
+    moat_out = _rounded_rect_prism(BTN_CX - 8.20, BTN_CX + 8.20, BTN_CY - 6.30, BTN_CY + 6.30, h_total - 0.50, h_total + 0.25, 3.60)
+    moat_in = _rounded_rect_prism(BTN_CX - 7.00, BTN_CX + 7.00, BTN_CY - 5.10, BTN_CY + 5.10, h_total - 0.55, h_total + 0.35, 2.40)
+    tactile_moat = moat_out - moat_in
 
-    lid_mated = lid_mated - u_top - u_bot - u_tip - hinge_relief - scoop_dish - scoop_frame
+    # 3 Bold Horizontal Finger-Grip Grooves inside the rounded-square island (1.40 mm wide -> 1.20 mm ribs)
+    grip_cuts = None
+    for dy in (-2.60, 0.0, +2.60):
+        g = extrude(Plane.XY.offset(h_total - 0.50) * SlotOverall(9.20, 1.40), amount=0.75).translate((BTN_CX, BTN_CY + dy, 0.0))
+        grip_cuts = g if grip_cuts is None else (grip_cuts + g)
+
+    lid_mated = lid_mated - u_slot - hinge_relief - tactile_moat - grip_cuts
 
     plunger_bot_z = 6.56  # 0.25 mm clean rest gap above 6.31 mm SW1 stem
     nub = Cylinder(radius=2.10, height=(lid_ceil_z - plunger_bot_z) + 0.20, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate(
         (SW_CX, SW_CY, plunger_bot_z)
     )
     return lid_mated + nub
+
+
+def build_button_cap():
+    """Universal optional glue-on raised concave thumb overlay cap (16.40 x 12.60 x 1.45 mm, R=3.60 mm, prints flat Z=0)."""
+    cap = _rounded_rect_prism(-8.20, +8.20, -6.30, +6.30, 0.0, 1.45, 3.60)
+    top_e = [e for e in cap.edges() if abs(e.bounding_box().min.Z - 1.45) < 0.05 and abs(e.bounding_box().max.Z - 1.45) < 0.05]
+    cap = fillet(top_e, radius=0.65)
+    sk_top = Plane.XY.offset(1.48) * fillet(Rectangle(12.20, 8.60).vertices(), 2.20)
+    sk_bot = Plane.XY.offset(0.90) * fillet(Rectangle(8.40, 5.00).vertices(), 1.50)
+    dish = loft([sk_top, sk_bot])
+    return cap - dish
 
 
 def _add_mic_cup(lid_mated, lid_ceil_z, h_total, mode):
@@ -543,7 +567,7 @@ def _wire_routes_3d(z_wire, with_mic=False):
         ]:
             routes.append({
                 "net": net, "color": col,
-                "points": [[21.4, MIC_CY + py_off, z_wire], [24.6, MIC_CY + py_off, z_wire], [27.6, +1.5 + py_off, z_wire], [xpin[0], xpin[1], z_wire]],
+                "points": [[20.6, MIC_CY + py_off, z_wire], [24.6, MIC_CY + py_off, z_wire], [27.6, +1.5 + py_off, z_wire], [xpin[0], xpin[1], z_wire]],
             })
     return routes
 
@@ -609,6 +633,7 @@ def main():
 
     b301, lm301, lp301, sn301, xs301, h301 = build_v301_pebble()
     b31, lm31a, lp31a, lm31b, lp31b, sn31, xs31, h31 = build_v31_pebble()
+    btn_cap = build_button_cap()
 
     for lbl, b, lm in [
         ("v3.0.1 Slim Pebble", b301, lm301),
@@ -626,6 +651,7 @@ def main():
         ("armoryclicker_v31_base.step", b31),
         ("armoryclicker_v31_lid_a1_snorkel.step", lp31a),
         ("armoryclicker_v31_lid_a2_scoop.step", lp31b),
+        ("armoryclicker_button_cap.step", btn_cap),
     ]
     for fn, part in exports:
         p = os.path.join(MODELS_DIR, fn)

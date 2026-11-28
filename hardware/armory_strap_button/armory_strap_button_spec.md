@@ -19,9 +19,9 @@
   - `LP502030` LiPo (`19.92 × 30.75 × 4.76 mm` incl. PCM) in `20.60 × 32.60 mm` Bay 1 (`Z = 1.20..5.96 mm`)
   - Floated XIAO ESP32-C6 (`20.96 × 17.78 × 4.50 mm`, `1.27 mm` PCB) on `3.30 mm` piers (`wall_top_z = 6.00 mm`, `+0.23 mm` above PCB) + flush `SlotOverall(10.00, 3.60)` USB-C port (`DRC 14`)
   - Single `6.05 × 6.05 × 5.11 mm` switch (`SW1`) at `(34.31, +8.36)` sharing the XIAO `+Y` `1.00 mm` wall in a tight `6.33 × 6.33 mm` cradle w/ `3.00 mm` center bars (`0.25 mm` rest gap under `Z = 6.56 mm` plunger nub)
-  - Oversized `21.30 × 15.00 mm` (`319.5 mm²`) finger-scoop flex-paddle + `2×` `10 mm` slotted cantilever snap tabs (`TONGUE_H = 3.20 mm`, `0.45 mm` net interference)
+  - Oversized `20.90 × 15.20 mm` rounded-far-corner (`R = 4.00 mm`) flex-paddle w/ bold **`16.40 × 12.60 mm` (`R = 3.60 mm`) rounded-square Option 2 tactile perimeter moat + 3 finger-grip grooves** (plus optional universal glue-on `1.45 mm` sculpted concave raised thumb cap `armoryclicker_button_cap.step`) + `2×` `10 mm` slotted cantilever snap tabs (`TONGUE_H = 3.20 mm`, `0.45 mm` net interference)
 - **`v3.1` Acoustic Architecture (`A` vs `B` Swappable Lids on Shared `v3.1` Base):**
-  - **`Lid A` (`armoryclicker_v31_lid_a1_snorkel.step`):** `Ø14.40 mm` cup (`Z = 6.55..8.95 mm`), `0.35 mm` `Ø6.0/Ø3.0` airtight bottom-port seal ring, `3.80 mm` open-top `+Y` chin-aimed acoustic snorkel + `4.6 × 2.0 mm` flared exit mouth (zero shirt cloth rustle)
+  - **`Lid A` (`armoryclicker_v31_lid_a1_snorkel.step`):** `Ø14.40 mm` cup (`Z = 6.55..8.95 mm`) at `(12.90, +7.10)`, `0.35 mm` `Ø6.0/Ø3.0` airtight bottom-port seal ring, `3.80 mm` open-top `+Y` chin-aimed acoustic snorkel + `4.6 × 2.0 mm` flared exit mouth (zero shirt cloth rustle)
   - **`Lid B` (`armoryclicker_v31_lid_a2_scoop.step`):** Same `Ø14.40 mm` cup & seal ring, straight `1.75 mm` `Ø2.80 mm` vertical bore into chin-biased `9.2 × 5.6 mm` × `0.55 mm` recessed roof scoop (flattest direct high-frequency path)
 
 ---
@@ -40,6 +40,7 @@
 | `P3` | `armoryclicker_v31_base.step` | 1 | `62.2 × 37.6 × 8.8 mm` PETG | +Mic Shared Pebble Base (`10.70 mm` mated, works w/ & w/o mic) |
 | `P4` | `armoryclicker_v31_lid_a1_snorkel.step` | 1 | `47.0 × 37.6 × 5.1 mm` PETG | +Mic Pebble Lid A (`+Y` Chin-Aimed Acoustic Snorkel) |
 | `P5` | `armoryclicker_v31_lid_a2_scoop.step` | 1 | `47.0 × 37.6 × 5.1 mm` PETG | +Mic Pebble Lid B (Direct Recessed Roof Scoop) |
+| `P6` | `armoryclicker_button_cap.step` *(Opt.)* | 1 | `16.4 × 12.6 × 1.45 mm` PETG | Universal glue-on raised concave thumb cap (fits all 3 Lids) |
 
 ---
 
