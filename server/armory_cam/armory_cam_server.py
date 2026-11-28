@@ -78,6 +78,11 @@ try:
 except ImportError:
     from show_director import ShowDirector
 
+try:
+    from .thumb_store import ThumbStore, day_and_ts_from_stem
+except ImportError:
+    from thumb_store import ThumbStore, day_and_ts_from_stem
+
 DEFAULT_PORT = 8766
 DEFAULT_RETENTION_DAYS = 14
 DEFAULT_PRE_ROLL_SEC = 120
@@ -86,6 +91,12 @@ DEFAULT_ADB_PORT = 5555
 DEFAULT_IDLE_SLEEP_SEC = 600
 DEFAULT_SCRUB_THUMB_W = 280
 DEFAULT_SCRUB_THUMB_Q = 58
+THUMB_RAW_MAX_W = 960
+THUMB_RAW_QUALITY = 65
+THUMB_RAW_KEY = "raw960"
+THUMB_MOTION_ENERGY_MIN = 1.2
+THUMB_STATIC_HEARTBEAT_SEC = 60.0
+THUMB_VISUAL_DIFF_MIN = 3.5
 MOTION_PRE_ROLL_SEC = 12
 MOTION_POST_ROLL_SEC = 18
 MOTION_RESCAN_VERSION = 2
@@ -3460,8 +3471,12 @@ class ArmoryCamService:
         self.room_audio = RoomAudioRecorder(
             self.root,
             ffmpeg_bin=self.ffmpeg,
+            segment_sec=60.0,
             retention_days=self.retention_days,
+            ram_tail_sec=75.0,
             sync_offset_ms=self.audio_sync_offset_ms,
+            activity_gated=True,
+            pre_roll_sec=15.0,
         )
         self.voice_cfg = RoomVoiceConfig()
         self.voice = RoomVoiceService(
@@ -3531,6 +3546,8 @@ class ArmoryCamService:
         self._interactive_busy_until: float = 0.0
         self._thumb_lock = threading.Lock()
         self._thumb_mem: OrderedDict[str, bytes] = OrderedDict()
+        self.thumb_store = ThumbStore(self.thumbs_root)
+        self._last_thumb_saved: dict[str, tuple[int, np.ndarray]] = {}
         self._preview_locks_guard = threading.Lock()
         self._preview_locks: dict[str, threading.Lock] = {}
         self._preview_refresh_lock = threading.Lock()
@@ -3859,6 +3876,7 @@ class ArmoryCamService:
         clean = str(transcript or "").strip()
         if not clean:
             return False
+        self.room_audio.mark_activity(hold_sec=60.0)
         with self.wallboard.cond:
             target_base = self.wallboard.source_url
         if not target_base:
@@ -4170,6 +4188,7 @@ class ArmoryCamService:
         self.bt_button.stop()
         self.voice.stop()
         self.room_audio.stop()
+        self.thumb_store.close_all()
         self.live_hub.stop_all()
         with self._stream_lock:
             s_procs = [p for p, _ in self._stream_procs.values()]
@@ -4664,19 +4683,43 @@ class ArmoryCamService:
                             self._copy_segment_to_session(motion_sid, v, info)
                         archived_views = list(view_results)
 
-            # Pre-cache 280px scrub thumbnails outside self.lock reusing the already-decoded
-            # opening frame (zero extra H.264 decode) so scrub packs & bursts hit 100% cache (~100ms).
-            if archived_views and first_full is not None:
-                for v, info in archived_views:
-                    try:
-                        self._get_or_create_seg_thumb(
-                            v,
-                            info.path,
-                            max_w=DEFAULT_SCRUB_THUMB_W,
-                            predecoded_frame=first_full,
-                        )
-                    except Exception:
-                        pass
+            # Pre-cache ONE adaptive raw960 key-thumb per physical camera (shared by all virtual crops).
+            # Saves on motion, visual frame diff, >=60s static heartbeat, or first segment.
+            if archived_views:
+                self.room_audio.mark_activity(hold_sec=45.0)
+                if first_full is not None and not self._is_corrupted_h264_frame(first_full):
+                    seg_info = archived_views[0][1]
+                    max_energy = max(info.energy for _, info in archived_views)
+                    gray_small = cv2.cvtColor(
+                        cv2.resize(first_full, (160, 90), interpolation=cv2.INTER_AREA),
+                        cv2.COLOR_BGR2GRAY,
+                    )
+                    prev = self._last_thumb_saved.get(cam.slug)
+                    should_save = prev is None
+                    if not should_save and prev is not None:
+                        prev_ms, prev_gray = prev
+                        if (seg_info.start_ms - prev_ms) >= int(THUMB_STATIC_HEARTBEAT_SEC * 1000):
+                            should_save = True
+                        elif max_energy >= THUMB_MOTION_ENERGY_MIN:
+                            should_save = True
+                        else:
+                            diff = float(np.mean(np.abs(gray_small.astype(np.float32) - prev_gray.astype(np.float32))))
+                            if diff >= THUMB_VISUAL_DIFF_MIN:
+                                should_save = True
+                    if should_save:
+                        raw_jpg = self._encode_raw_thumb_jpeg(first_full)
+                        if raw_jpg:
+                            try:
+                                self.thumb_store.put(
+                                    cam.slug,
+                                    THUMB_RAW_KEY,
+                                    seg_info.path.stem,
+                                    seg_info.start_ms,
+                                    raw_jpg,
+                                )
+                                self._last_thumb_saved[cam.slug] = (seg_info.start_ms, gray_small)
+                            except Exception:
+                                pass
 
     def _ensure_motion_session_meta(self, motion_sid: str, started_ms: int) -> None:
         sdir = self.tapes_root / safe_slug(motion_sid, "motion")
@@ -4746,31 +4789,8 @@ class ArmoryCamService:
             self.log.debug("Failed writing motion.jsonl: %s", exc)
 
     def _purge_orphaned_thumb_dirs(self) -> int:
-        """Delete stale crop-key thumbnail directories no longer matching active camera views."""
-        if not self.thumbs_root.is_dir():
-            return 0
-        with self.lock:
-            expected: dict[str, set[str]] = {}
-            for c in self.cameras:
-                expected.setdefault(c.slug, set()).add(self._crop_cache_key(c))
-        removed = 0
-        try:
-            with os.scandir(self.thumbs_root) as cam_entries:
-                for cam_ent in cam_entries:
-                    if not cam_ent.is_dir(follow_symlinks=False):
-                        continue
-                    valid_keys = expected.get(cam_ent.name, set())
-                    try:
-                        with os.scandir(cam_ent.path) as ck_entries:
-                            for ck_ent in ck_entries:
-                                if ck_ent.is_dir(follow_symlinks=False) and ck_ent.name not in valid_keys:
-                                    shutil.rmtree(ck_ent.path, ignore_errors=True)
-                                    removed += 1
-                    except OSError:
-                        pass
-        except OSError:
-            pass
-        return removed
+        """Delete legacy loose-JPEG camera subdirectories under `thumbs_root`."""
+        return self.thumb_store.purge_legacy_jpg_dirs()
 
     def _prune_ring(self, now_s: float) -> None:
         ring_cutoff = now_s - max(RING_KEEP_MIN_SEC, self.pre_roll_sec * 2)
@@ -4838,33 +4858,7 @@ class ArmoryCamService:
         except OSError:
             pass
 
-        if self.thumbs_root.is_dir():
-            stack = [self.thumbs_root]
-            dirs_bottom_up: list[Path] = []
-            while stack:
-                cur_dir = stack.pop()
-                try:
-                    with os.scandir(cur_dir) as entries:
-                        for ent in entries:
-                            if ent.is_dir(follow_symlinks=False):
-                                sub = Path(ent.path)
-                                stack.append(sub)
-                                dirs_bottom_up.append(sub)
-                            elif ent.name.endswith(".jpg"):
-                                try:
-                                    if ent.stat(follow_symlinks=False).st_mtime < tape_cutoff:
-                                        Path(ent.path).unlink(missing_ok=True)
-                                except OSError:
-                                    pass
-                except OSError:
-                    pass
-            for dir_p in reversed(dirs_bottom_up):
-                try:
-                    with os.scandir(dir_p) as sub_it:
-                        if next(sub_it, None) is None:
-                            dir_p.rmdir()
-                except OSError:
-                    pass
+        self.thumb_store.prune(self.retention_days, now_s)
 
         self.room_audio.prune(now_s, self.retention_days)
 
@@ -4915,6 +4909,7 @@ class ArmoryCamService:
             self._prune_long_term(now_s)
 
     def start_session(self, session_id: str, name: str = "") -> None:
+        self.room_audio.mark_activity(hold_sec=60.0)
         clean_id = safe_slug(session_id, f"sess_{int(time.time())}")
         with self.lock:
             self.active_session_id = clean_id
@@ -6327,6 +6322,38 @@ class ArmoryCamService:
         }
 
     @staticmethod
+    def _is_corrupted_h264_frame(frm: np.ndarray | None) -> bool:
+        """Detect 1D H.264 macroblock error-concealment smear (any rotation) or flat blank frames."""
+        if frm is None or not hasattr(frm, "shape") or len(frm.shape) < 2:
+            return True
+        h, w = frm.shape[:2]
+        if h < 16 or w < 16:
+            return True
+        step = 2 if max(h, w) > 480 else 1
+        lo = frm[h // 2 :: step, ::step].astype(np.float32)
+        hi = frm[: h // 2 : step, w // 2 :: step].astype(np.float32)
+        if lo.shape[0] < 4 or lo.shape[1] < 4 or hi.shape[0] < 4 or hi.shape[1] < 4:
+            return True
+        for roi in (lo, hi):
+            vd = float(np.mean(np.abs(np.diff(roi, axis=0))))
+            hd = float(np.mean(np.abs(np.diff(roi, axis=1))))
+            mn, mx = min(vd, hd), max(vd, hd)
+            if mx >= 0.8 and (mn < 0.25 or (mn < 3.0 and (mn / (mx + 1e-6)) < 0.38)):
+                return True
+        return False
+
+    @classmethod
+    def _is_corrupted_h264_jpeg(cls, jpg: bytes | None) -> bool:
+        if not jpg or len(jpg) <= 100:
+            return True
+        try:
+            arr = np.frombuffer(jpg, dtype=np.uint8)
+            img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            return cls._is_corrupted_h264_frame(img)
+        except Exception:
+            return True
+
+    @staticmethod
     def _crop_cache_key(cam: CameraConfig) -> str:
         x0, y0, x1, y1 = cam.crop
         base = (
@@ -6347,15 +6374,19 @@ class ArmoryCamService:
         predecoded_frame: np.ndarray | None = None,
     ) -> bytes | None:
         frm = predecoded_frame
+        if frm is not None and self._is_corrupted_h264_frame(frm):
+            frm = None
         if frm is None:
             cap = cv2.VideoCapture(str(seg_path))
             if not cap.isOpened():
                 return None
             try:
-                # Read sequentially from the opening IDR keyframe (never call POS_MSEC/POS_FRAMES on MPEG-TS).
-                for _ in range(5):
+                # Read sequentially from opening IDR keyframe and skip any corrupted/smeared frames.
+                for _ in range(20):
                     ok0, f0 = cap.read()
-                    if ok0 and f0 is not None:
+                    if not ok0:
+                        break
+                    if f0 is not None and not self._is_corrupted_h264_frame(f0):
                         frm = f0
                         break
             finally:
@@ -6364,6 +6395,8 @@ class ArmoryCamService:
             return None
         if cam:
             frm = apply_frame_transform(frm, cam.crop, cam.rotate, apply_crop=True, tilt=cam.tilt, defish=cam.defish)
+        if self._is_corrupted_h264_frame(frm):
+            return None
         h, w = frm.shape[:2]
         tw = max(180, min(720, int(max_w)))
         if w > tw:
@@ -6379,6 +6412,44 @@ class ArmoryCamService:
             while len(self._thumb_mem) > 1200:
                 self._thumb_mem.popitem(last=False)
 
+    def _encode_raw_thumb_jpeg(self, frame: np.ndarray) -> bytes | None:
+        """Encode a clean physical opening frame at `THUMB_RAW_MAX_W` for shared multi-view storage."""
+        if frame is None or frame.size == 0 or self._is_corrupted_h264_frame(frame):
+            return None
+        h, w = frame.shape[:2]
+        frm = frame
+        if w > THUMB_RAW_MAX_W:
+            th = max(2, int(round(h * (THUMB_RAW_MAX_W / max(1, w)))) // 2 * 2)
+            frm = cv2.resize(frm, (THUMB_RAW_MAX_W, th), interpolation=cv2.INTER_AREA)
+        ok_jpg, buf = cv2.imencode(".jpg", frm, [int(cv2.IMWRITE_JPEG_QUALITY), THUMB_RAW_QUALITY])
+        return buf.tobytes() if ok_jpg else None
+
+    def _render_view_from_raw_jpg(
+        self,
+        raw_jpg: bytes,
+        cam: CameraConfig | None,
+        max_w: int = DEFAULT_SCRUB_THUMB_W,
+        quality: int = DEFAULT_SCRUB_THUMB_Q,
+    ) -> bytes | None:
+        """Decode a cached physical raw JPEG and apply camera crop/tilt/defish + resize in memory."""
+        if not raw_jpg:
+            return None
+        arr = np.frombuffer(raw_jpg, dtype=np.uint8)
+        frm = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if frm is None or frm.size == 0:
+            return None
+        if cam:
+            frm = apply_frame_transform(frm, cam.crop, cam.rotate, apply_crop=True, tilt=cam.tilt, defish=cam.defish)
+        if self._is_corrupted_h264_frame(frm):
+            return None
+        h, w = frm.shape[:2]
+        tw = max(180, min(720, int(max_w)))
+        if w > tw:
+            th = max(1, int(round(h * (tw / max(1, w)))))
+            frm = cv2.resize(frm, (tw, th), interpolation=cv2.INTER_AREA)
+        ok_jpg, buf = cv2.imencode(".jpg", frm, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
+        return buf.tobytes() if ok_jpg else None
+
     def _get_or_create_seg_thumb(
         self,
         cam: CameraConfig | None,
@@ -6386,6 +6457,8 @@ class ArmoryCamService:
         max_w: int = DEFAULT_SCRUB_THUMB_W,
         quality: int = DEFAULT_SCRUB_THUMB_Q,
         predecoded_frame: np.ndarray | None = None,
+        seg_ts_ms: int | None = None,
+        preloaded_raw_jpg: bytes | None = None,
     ) -> bytes | None:
         tw = max(180, min(720, int(max_w)))
         if cam is None or tw > DEFAULT_SCRUB_THUMB_W:
@@ -6397,34 +6470,60 @@ class ArmoryCamService:
         with self._thumb_lock:
             hit = self._thumb_mem.get(mem_key)
             if hit is not None:
-                self._thumb_mem.move_to_end(mem_key)
-                return hit
-        cache_dir = self.thumbs_root / cam.slug / ck
-        cache_path = cache_dir / f"{seg_path.stem}.jpg"
-        try:
-            if cache_path.is_file() and cache_path.stat().st_size > 100:
-                jpg = cache_path.read_bytes()
+                if not self._is_corrupted_h264_jpeg(hit):
+                    self._thumb_mem.move_to_end(mem_key)
+                    return hit
+                self._thumb_mem.pop(mem_key, None)
+
+        phys_slug = self._source_slug_for(cam)
+        ts_ms = int(seg_ts_ms) if seg_ts_ms is not None else day_and_ts_from_stem(seg_path.stem)[1]
+
+        raw_jpg = preloaded_raw_jpg
+        if not raw_jpg:
+            raw_jpg = self.thumb_store.get_nearest(phys_slug, THUMB_RAW_KEY, ts_ms)
+
+        if raw_jpg:
+            jpg = self._render_view_from_raw_jpg(raw_jpg, cam, max_w=tw, quality=quality)
+            if jpg:
                 self._put_mem_thumb(mem_key, jpg)
                 return jpg
-        except OSError:
-            pass
+
+        # Cache miss (e.g., pre-upgrade tape): decode clean opening frame from video, store raw once
+        frm = predecoded_frame
+        if frm is not None and self._is_corrupted_h264_frame(frm):
+            frm = None
+        if frm is None:
+            cap = cv2.VideoCapture(str(seg_path))
+            if cap.isOpened():
+                try:
+                    for _ in range(20):
+                        ok0, f0 = cap.read()
+                        if not ok0:
+                            break
+                        if f0 is not None and not self._is_corrupted_h264_frame(f0):
+                            frm = f0
+                            break
+                finally:
+                    cap.release()
+        if frm is not None:
+            raw_new = self._encode_raw_thumb_jpeg(frm)
+            if raw_new:
+                self.thumb_store.put(phys_slug, THUMB_RAW_KEY, seg_path.stem, ts_ms, raw_new)
+                jpg = self._render_view_from_raw_jpg(raw_new, cam, max_w=tw, quality=quality)
+                if jpg:
+                    self._put_mem_thumb(mem_key, jpg)
+                    return jpg
+
         jpg = self._render_segment_thumb_jpeg(
             seg_path,
             cam,
-            max_w=DEFAULT_SCRUB_THUMB_W,
+            max_w=tw,
             quality=quality,
             predecoded_frame=predecoded_frame,
         )
         if not jpg:
             return None
         self._put_mem_thumb(mem_key, jpg)
-        try:
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            tmp_path = cache_dir / f"{seg_path.stem}.{threading.get_ident()}.tmp"
-            tmp_path.write_bytes(jpg)
-            tmp_path.replace(cache_path)
-        except OSError:
-            pass
         return jpg
 
     def get_tape_frame_jpeg(
@@ -6444,14 +6543,14 @@ class ArmoryCamService:
 
         starts = [s.start_ms for s in segs]
         idx = bisect.bisect_right(starts, ts_ms) - 1
-        cands: list[SegmentInfo] = []
+        cands: list[tuple[int, SegmentInfo]] = []
         if idx >= 0:
-            cands.append(segs[idx])
+            cands.append((idx, segs[idx]))
         if idx + 1 < len(segs):
-            cands.append(segs[idx + 1])
+            cands.append((idx + 1, segs[idx + 1]))
         if not cands:
-            cands.append(segs[0])
-        best = min(cands, key=lambda s: abs(((s.start_ms + s.end_ms) // 2) - ts_ms))
+            cands.append((0, segs[0]))
+        best_idx, best = min(cands, key=lambda pair: abs(((pair[1].start_ms + pair[1].end_ms) // 2) - ts_ms))
 
         if max_gap_ms is not None:
             if best.start_ms <= ts_ms <= best.end_ms:
@@ -6461,50 +6560,64 @@ class ArmoryCamService:
             if dist > int(max_gap_ms):
                 return None
 
-        if cam and int(max_w) <= DEFAULT_SCRUB_THUMB_W:
-            cached = self._get_or_create_seg_thumb(cam, best.path, max_w=DEFAULT_SCRUB_THUMB_W)
-            if cached:
-                return cached
+        candidate_indices = [best_idx]
+        for delta in (-1, 1, -2, 2, -3, 3):
+            ni = best_idx + delta
+            if 0 <= ni < len(segs):
+                candidate_indices.append(ni)
 
-        cap = cv2.VideoCapture(str(best.path))
-        if not cap.isOpened():
-            return None
-        try:
-            # Read sequentially from the opening IDR keyframe (never call POS_MSEC/POS_FRAMES on MPEG-TS).
-            first_frm = None
-            for _ in range(5):
-                ok0, f0 = cap.read()
-                if ok0 and f0 is not None:
-                    first_frm = f0
-                    break
-            if first_frm is None:
-                return None
+        for ci in candidate_indices:
+            cand_seg = segs[ci]
+            if cam and int(max_w) <= DEFAULT_SCRUB_THUMB_W:
+                cached = self._get_or_create_seg_thumb(cam, cand_seg.path, max_w=DEFAULT_SCRUB_THUMB_W)
+                if cached:
+                    return cached
 
-            frm = first_frm
-            offset_ms = ts_ms - best.start_ms
-            if 600 <= offset_ms <= 1900:
-                grabs = min(20, max(1, int(offset_ms // 80)))
-                ok_g = True
-                for _ in range(grabs):
-                    if not cap.grab():
-                        ok_g = False
+            cap = cv2.VideoCapture(str(cand_seg.path))
+            if not cap.isOpened():
+                continue
+            try:
+                # Read sequentially from the opening IDR keyframe, skipping any corrupted frames.
+                first_frm = None
+                for _ in range(20):
+                    ok0, f0 = cap.read()
+                    if not ok0:
                         break
-                if ok_g:
-                    ok_r, f_later = cap.retrieve()
-                    if ok_r and f_later is not None:
-                        frm = f_later
+                    if f0 is not None and not self._is_corrupted_h264_frame(f0):
+                        first_frm = f0
+                        break
+                if first_frm is None:
+                    continue
 
-            if cam:
-                frm = apply_frame_transform(frm, cam.crop, cam.rotate, apply_crop=True, tilt=cam.tilt, defish=cam.defish)
-            h, w = frm.shape[:2]
-            tw = max(180, min(720, int(max_w)))
-            if w > tw:
-                th = max(1, int(round(h * (tw / max(1, w)))))
-                frm = cv2.resize(frm, (tw, th), interpolation=cv2.INTER_AREA)
-            ok_jpg, buf = cv2.imencode(".jpg", frm, [int(cv2.IMWRITE_JPEG_QUALITY), 72])
-            return buf.tobytes() if ok_jpg else None
-        finally:
-            cap.release()
+                frm = first_frm
+                offset_ms = ts_ms - cand_seg.start_ms
+                if ci == best_idx and 600 <= offset_ms <= 1900:
+                    grabs = min(20, max(1, int(offset_ms // 80)))
+                    ok_g = True
+                    for _ in range(grabs):
+                        if not cap.grab():
+                            ok_g = False
+                            break
+                    if ok_g:
+                        ok_r, f_later = cap.retrieve()
+                        if ok_r and f_later is not None and not self._is_corrupted_h264_frame(f_later):
+                            frm = f_later
+
+                if cam:
+                    frm = apply_frame_transform(frm, cam.crop, cam.rotate, apply_crop=True, tilt=cam.tilt, defish=cam.defish)
+                if self._is_corrupted_h264_frame(frm):
+                    continue
+                h, w = frm.shape[:2]
+                tw = max(180, min(720, int(max_w)))
+                if w > tw:
+                    th = max(1, int(round(h * (tw / max(1, w)))))
+                    frm = cv2.resize(frm, (tw, th), interpolation=cv2.INTER_AREA)
+                ok_jpg, buf = cv2.imencode(".jpg", frm, [int(cv2.IMWRITE_JPEG_QUALITY), 72])
+                if ok_jpg:
+                    return buf.tobytes()
+            finally:
+                cap.release()
+        return None
 
     def tape_frame_pack(
         self,
@@ -6543,30 +6656,61 @@ class ArmoryCamService:
 
         n = max(1, min(180, int(count)))
         if len(filtered) <= n:
-            picked = filtered
+            picked_indices = list(range(len(filtered)))
         elif n == 1:
-            picked = [filtered[len(filtered) // 2]]
+            picked_indices = [len(filtered) // 2]
         else:
             seen_idx: set[int] = set()
-            picked = []
+            picked_indices = []
             last = len(filtered) - 1
             for i in range(n):
                 idx = int(round((i * last) / (n - 1)))
                 if idx not in seen_idx:
                     seen_idx.add(idx)
-                    picked.append(filtered[idx])
+                    picked_indices.append(idx)
 
         tw = max(180, min(720, int(max_w)))
-        if len(picked) > 4:
-            def _load_one(s: SegmentInfo) -> bytes | None:
-                return self._get_or_create_seg_thumb(cam, s.path, max_w=tw)
+        raw_map: dict[str, bytes] = {}
+        if cam is not None and tw <= DEFAULT_SCRUB_THUMB_W:
+            phys_slug = self._source_slug_for(cam)
+            batch_items = [(filtered[fi].path.stem, int(filtered[fi].start_ms)) for fi in picked_indices]
+            raw_map = self.thumb_store.get_batch_nearest(phys_slug, THUMB_RAW_KEY, batch_items)
+
+        def _load_clean(filt_idx: int) -> bytes | None:
+            seg_item = filtered[filt_idx]
+            jpg = self._get_or_create_seg_thumb(
+                cam,
+                seg_item.path,
+                max_w=tw,
+                seg_ts_ms=int(seg_item.start_ms),
+                preloaded_raw_jpg=raw_map.get(seg_item.path.stem),
+            )
+            if jpg:
+                return jpg
+            for delta in (-1, 1, -2, 2, -3, 3):
+                ni = filt_idx + delta
+                if 0 <= ni < len(filtered):
+                    alt_seg = filtered[ni]
+                    alt = self._get_or_create_seg_thumb(
+                        cam,
+                        alt_seg.path,
+                        max_w=tw,
+                        seg_ts_ms=int(alt_seg.start_ms),
+                        preloaded_raw_jpg=raw_map.get(alt_seg.path.stem),
+                    )
+                    if alt:
+                        return alt
+            return None
+
+        if len(picked_indices) > 4:
             with ThreadPoolExecutor(max_workers=4) as pool:
-                jpgs = list(pool.map(_load_one, picked))
+                jpgs = list(pool.map(_load_clean, picked_indices))
         else:
-            jpgs = [self._get_or_create_seg_thumb(cam, seg.path, max_w=tw) for seg in picked]
+            jpgs = [_load_clean(fi) for fi in picked_indices]
 
         frames: list[dict[str, Any]] = []
-        for seg, jpg in zip(picked, jpgs):
+        for fi, jpg in zip(picked_indices, jpgs):
+            seg = filtered[fi]
             if jpg:
                 frames.append(
                     {
@@ -6574,13 +6718,14 @@ class ArmoryCamService:
                         "jpg": base64.b64encode(jpg).decode("ascii"),
                     }
                 )
+        picked_segs = [filtered[fi] for fi in picked_indices]
         return {
             "ok": True,
             "camera": canon,
             "minMs": min_ms,
             "maxMs": max_ms,
-            "winStartMs": int(picked[0].start_ms),
-            "winEndMs": int(picked[-1].end_ms),
+            "winStartMs": int(picked_segs[0].start_ms),
+            "winEndMs": int(picked_segs[-1].end_ms),
             "frames": frames,
         }
 
@@ -8840,6 +8985,7 @@ class ArmoryCamService:
         )
 
     def _handle_local_voice_command(self, transcript: str) -> dict[str, Any] | None:
+        self.room_audio.mark_activity(hold_sec=60.0)
         show_match = self.shows.match_voice_command(
             transcript,
             wake_word=self.voice.cfg.wake_word,
@@ -9017,15 +9163,15 @@ class ArmoryCamService:
         if clean == "voice":
             return self.voice.trigger_manual_wake(source="bt_button")
         if clean == "check":
-            entry = self.voice._emit_transcript(f"{wake_disp}, done", latency_ms=0, from_oww=True)
+            entry = self.voice._emit_transcript(f"{wake_disp}, done", latency_ms=0, from_oww=True, source="bt_button")
             return {"ok": True, "action": "check", "entry": entry}
         if clean == "record":
             armed = self.active_server_armed_clip()
             phrase = f"{wake_disp}, stop recording" if armed is not None else f"{wake_disp}, record this"
-            entry = self.voice._emit_transcript(phrase, latency_ms=0, from_oww=True)
+            entry = self.voice._emit_transcript(phrase, latency_ms=0, from_oww=True, source="bt_button")
             return {"ok": True, "action": "record", "wasArmed": armed is not None, "entry": entry}
         if clean == "undo":
-            entry = self.voice._emit_transcript(f"{wake_disp}, uncheck", latency_ms=0, from_oww=True)
+            entry = self.voice._emit_transcript(f"{wake_disp}, uncheck", latency_ms=0, from_oww=True, source="bt_button")
             return {"ok": True, "action": "undo", "voiceIntent": "uncheck", "entry": entry}
         return {"ok": False, "error": f"Unknown button action: {action}"}
 
@@ -12700,7 +12846,7 @@ async function saveConfig(triggerBtn = null) {
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     const res = await resp.json();
     if (!res || !res.ok) throw new Error('Save rejected');
-    const stamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const stamp = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true });
     $('saveMsg').textContent = `Saved & applied live! (${stamp})`;
     $('wbOut').textContent = `Saved! (${stamp})`;
     cfg.cameras = cameras;
@@ -12783,7 +12929,7 @@ function syncVoiceUI(vx) {
     } else {
       recEl.innerHTML = `<table><thead><tr><th>Time</th><th>Heard</th><th>Wake</th><th>ASR</th><th>Pixel Ack</th></tr></thead><tbody>` +
         rows.map(r => {
-          const ts = new Date(r.tsMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+          const ts = new Date(r.tsMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true });
           return `<tr><td>${escHtml(ts)}</td><td>${escHtml(r.transcript)}</td><td>${r.emitted ? '<span class="pill ok">SENT</span>' : '<span class="pill">IGNORED</span>'}</td><td>${Number(r.latencyMs || 0)} ms</td><td>${escHtml(r.ackText || '—')}</td></tr>`;
         }).join('') +
         `</tbody></table>`;
@@ -14353,7 +14499,7 @@ function renderWakeStudio(st) {
       listEl.innerHTML = '<div style="padding:10px;font-size:12px;color:var(--mut)">No personal S330 clips recorded yet for this phrase.</div>';
     } else {
       listEl.innerHTML = clips.map(c => {
-        const ts = c.tsMs ? new Date(c.tsMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+        const ts = c.tsMs ? new Date(c.tsMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true }) : '';
         return `<div class="ws-clip-row">` +
           `<span><code>${escHtml(c.name)}</code> · <b>${Number(c.durationSec || 0).toFixed(2)}s</b> · <span style="color:var(--mut)">${escHtml(ts)}</span></span>` +
           `<span style="display:flex;gap:5px"><button class="btn sec sm" type="button" data-wsplay="${escHtml(c.url)}">▶</button><button class="btn red sm" type="button" data-wsdel="${escHtml(word.slug)}|${escHtml(c.name)}">✕</button></span>` +
@@ -14782,7 +14928,7 @@ function logDevCue(msg) {
   const el = $('devLog');
   if (!el) return;
   const row = document.createElement('div');
-  row.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+  row.textContent = `[${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true })}] ${msg}`;
   el.appendChild(row);
   el.scrollTop = el.scrollHeight;
 }
@@ -16308,8 +16454,8 @@ function fmtClock(ms, withSeconds = true) {
   if (!ms) return '--:--';
   const d = new Date(ms);
   return d.toLocaleTimeString([], withSeconds
-    ? { hour: 'numeric', minute: '2-digit', second: '2-digit' }
-    : { hour: 'numeric', minute: '2-digit' });
+    ? { hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true }
+    : { hour: 'numeric', minute: '2-digit', hour12: true });
 }
 
 function syncOverview() {

@@ -719,7 +719,7 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertEqual(fr_res.status_code, 200)
             self.assertTrue(fr_res.data.startswith(b"\xff\xd8"))
 
-            # Batch /api/tape/pack builds and reuses crop-keyed cached JPEGs under thumbs/
+            # Batch /api/tape/pack builds and reuses daily SQLite raw960 cache under thumbs/*.db (zero loose .jpg dirs)
             import base64 as _b64
             pack_res = client.get(
                 f"/api/tape/pack?sessionId=sess-tape&camera=Rack%20Cam&startMs={t0_ms}&endMs={t0_ms + 44000}&count=8"
@@ -734,13 +734,12 @@ class ArmoryCamTests(unittest.TestCase):
                 raw_jpg = _b64.b64decode(item["jpg"])
                 self.assertTrue(raw_jpg.startswith(b"\xff\xd8"))
 
-            rack_thumb_dirs = [d.name for d in (svc.thumbs_root / "rack_cam").iterdir() if d.is_dir()]
-            self.assertEqual(len(rack_thumb_dirs), 1)
-            cached_jpgs = list((svc.thumbs_root / "rack_cam" / rack_thumb_dirs[0]).glob("*.jpg"))
-            self.assertGreaterEqual(len(cached_jpgs), 8)
-            self.assertLessEqual(len(cached_jpgs), 9)
+            self.assertGreaterEqual(svc.thumb_store.stats()["dbFiles"], 1)
+            self.assertEqual(list(svc.thumbs_root.rglob("*.jpg")), [])
+            self.assertFalse((svc.thumbs_root / "rack_cam").exists())
+            ck_before = svc._crop_cache_key(svc._find_camera("Rack Cam"))
 
-            # Updating crop creates a fresh cropKey cache folder (never serves stale thumbs)
+            # Updating crop renders cleanly from existing SQLite raw960 (never serves stale RAM thumbs)
             client.post("/api/config", json={
                 "cameras": [
                     {"name": "Rack Cam", "slug": "rack_cam", "rtspUrl": "", "enabled": True, "crop": [0.1, 0.1, 0.9, 0.9]},
@@ -749,8 +748,10 @@ class ArmoryCamTests(unittest.TestCase):
             })
             pack_res2 = client.get(f"/api/tape/pack?sessionId=sess-tape&camera=Rack%20Cam&count=4")
             self.assertEqual(pack_res2.status_code, 200)
-            rack_thumb_dirs2 = sorted(d.name for d in (svc.thumbs_root / "rack_cam").iterdir() if d.is_dir())
-            self.assertEqual(len(rack_thumb_dirs2), 2)
+            self.assertEqual(len(pack_res2.get_json()["frames"]), 4)
+            ck_after = svc._crop_cache_key(svc._find_camera("Rack Cam"))
+            self.assertNotEqual(ck_before, ck_after)
+            self.assertTrue(any(k.startswith(f"rack_cam/{ck_after}/") for k in svc._thumb_mem))
 
             # /api/clip/auto-pr respects explicit camera override even when another camera has stronger motion
             pr_res = client.post(
@@ -6201,16 +6202,17 @@ class ShowDirectorTests(unittest.TestCase):
 
             svc._ingest_closed_segments(rack_cfg, time.time(), compute_energy=True)
 
-            ck = svc._crop_cache_key(rack_cfg)
-            cache_dir = svc.thumbs_root / "rack_cam" / ck
-            cached_jpgs = sorted(p.name for p in cache_dir.glob("*.jpg"))
-            self.assertEqual(len(cached_jpgs), 4)
-            for sn in seg_names:
-                jpg_path = cache_dir / f"{Path(sn).stem}.jpg"
-                self.assertTrue(jpg_path.is_file())
-                self.assertTrue(jpg_path.read_bytes().startswith(b"\xff\xd8"))
+            # Adaptive key-thumbing deduplicates 4 static identical frames into 1 raw960 row in daily SQLite
+            self.assertGreaterEqual(svc.thumb_store.stats()["dbFiles"], 1)
+            self.assertEqual(list(svc.thumbs_root.rglob("*.jpg")), [])
+            db_files = list(svc.thumbs_root.glob("*.db"))
+            self.assertEqual(len(db_files), 1)
+            import sqlite3 as _sq
+            with _sq.connect(str(db_files[0])) as _con:
+                row_cnt = _con.execute("SELECT COUNT(*) FROM thumbs WHERE cam_slug='rack_cam'").fetchone()[0]
+            self.assertEqual(row_cnt, 1)
 
-            # Subsequent tape_frame_pack must hit the pre-cached thumbnails cleanly
+            # Subsequent tape_frame_pack must hit the nearest pre-cached SQLite key-thumb for all 4 frames
             pack = svc.tape_frame_pack("Rack Cam", "sess_precache", count=4)
             self.assertTrue(pack["ok"])
             self.assertEqual(len(pack["frames"]), 4)
@@ -7602,6 +7604,146 @@ class ShowDirectorTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_nightly_voice_audit_jarvis_bt_button_manual_wake_and_slow_local(self) -> None:
+        from types import SimpleNamespace
+        import nightly_voice_audit as nva
+        import room_voice as rv
+
+        # 1. Active wake words collected from config + wake_tier1 telemetry
+        day_wakes = nva.collect_day_wake_words(
+            {"wakeWord": "hey jarvis"},
+            [
+                {"kind": "wake_tier1", "wakeWord": "hey jarvis"},
+                {"kind": "wake_tier1", "wakeWord": "hey atlas"},
+            ],
+        )
+        self.assertEqual(day_wakes, ["hey jarvis", "hey atlas"])
+
+        # 2. Jarvis wake extraction accepts exact + phonetic variants, rejects unrelated wakes/lyrics
+        self.assertEqual(nva.extract_wake_phrase_hits("Hey Jarvis, open the gym.", wake_words=["hey jarvis"]), (True, "open the gym"))
+        self.assertEqual(nva.extract_wake_phrase_hits("Hey Jarvis, record this.", wake_words=["hey jarvis"]), (True, "record this"))
+        self.assertEqual(nva.extract_wake_phrase_hits("Hey Travis, done", wake_words=["hey jarvis"]), (True, "done"))
+        self.assertEqual(nva.extract_wake_phrase_hits("Hey Armory, done", wake_words=["hey jarvis"])[0], False)
+        self.assertEqual(nva.extract_wake_phrase_hits("We will rock you", wake_words=["hey jarvis"])[0], False)
+
+        # Multi-wake day (e.g. Nov 26 armory + atlas switch)
+        self.assertEqual(nva.extract_wake_phrase_hits("Hey Armory, open the gym.", wake_words=["hey armory", "hey atlas"]), (True, "open the gym"))
+        self.assertEqual(nva.extract_wake_phrase_hits("Hey Atlas, record this.", wake_words=["hey armory", "hey atlas"]), (True, "record this"))
+
+        # 3. Multi-clause splitting works for Hey Jarvis
+        seg = SimpleNamespace(
+            start=1.0,
+            text="Hey Jarvis, record this. Hey Jarvis, close the gym.",
+            words=[
+                SimpleNamespace(word=" Hey", start=1.0),
+                SimpleNamespace(word=" Jarvis,", start=1.3),
+                SimpleNamespace(word=" record", start=1.7),
+                SimpleNamespace(word=" this.", start=2.0),
+                SimpleNamespace(word=" Hey", start=3.1),
+                SimpleNamespace(word=" Jarvis,", start=3.4),
+                SimpleNamespace(word=" close", start=3.8),
+                SimpleNamespace(word=" the", start=4.0),
+                SimpleNamespace(word=" gym.", start=4.2),
+            ],
+        )
+        clauses = nva._split_segment_wake_clauses(seg, wake_words=["hey jarvis"])
+        self.assertEqual(len(clauses), 2)
+        self.assertIn("record this", clauses[0][1])
+        self.assertIn("close the gym", clauses[1][1])
+
+        # 4. match_live_events handles slow localHandled, bt_button emits, and manual_wake emits cleanly
+        base_ms = 1_795_800_000_000
+        cmds = [
+            nva.SpokenCommand(10.0, base_ms + 10_000, "10:32:14", "Hey Jarvis, open the gym.", "open the gym", -24.0, -40.0, -99.0, 16.0, False),
+            nva.SpokenCommand(40.0, base_ms + 40_000, "21:03:49", "Hey Jarvis, record this.", "record this", -23.0, -42.0, -56.0, 19.0, True),
+        ]
+        evs = [
+            {"tsMs": base_ms + 10_400, "kind": "wake_tier1", "wakeWord": "hey jarvis", "score": 0.95},
+            # Slow localHandled logged 12s after spoken command (utteranceTsMs missing -> still within 20s window)
+            {"tsMs": base_ms + 22_000, "kind": "utterance", "tier": "tier1_oww", "emitted": True, "localHandled": True, "latencyMs": 972, "transcript": "Hey Jarvis, open the gym."},
+            # Second spoken command
+            {"tsMs": base_ms + 40_300, "kind": "wake_tier1", "wakeWord": "hey jarvis", "score": 0.87},
+            {"tsMs": base_ms + 41_900, "kind": "utterance", "tier": "tier1_oww", "emitted": True, "localHandled": True, "latencyMs": 1247, "transcript": "Hey Jarvis, record this."},
+            # Clicker button synthetic emits (explicit source + legacy latencyMs=0)
+            {"tsMs": base_ms + 60_000, "kind": "utterance", "tier": "tier1_oww", "emitted": True, "source": "bt_button", "latencyMs": 0, "transcript": "Hey Jarvis, done"},
+            {"tsMs": base_ms + 70_000, "kind": "utterance", "tier": "tier1_oww", "emitted": True, "latencyMs": 0, "transcript": "Hey Jarvis, done"},
+            # Manual-wake push-to-talk emit
+            {"tsMs": base_ms + 90_000, "kind": "manual_wake", "source": "bt_button", "armWindowMs": 7500},
+            {"tsMs": base_ms + 95_000, "kind": "utterance", "tier": "tier1_oww", "emitted": True, "latencyMs": 1100, "transcript": "Hey Jarvis, 225 for 8"},
+        ]
+        sc = nva.match_live_events(cmds, evs)
+        self.assertEqual(sc["totalCommands"], 2)
+        self.assertEqual(sc["landed"], 2)
+        self.assertEqual(sc["tier1Hits"], 2)
+        self.assertEqual(sc["missed"], 0)
+        self.assertEqual(sc["falseDucks"], 0)
+        self.assertEqual(sc["falseEmits"], 0)
+        self.assertEqual(sc["btButtonEmits"], 2)
+        self.assertEqual(sc["manualWakeEmits"], 1)
+        self.assertEqual(cmds[0].status, "TIER-1 DUCKED")
+        self.assertEqual(cmds[1].status, "TIER-1 DUCKED")
+
+        # 5. 0-command ntfy digest never reports 100% or bogus alt-wake Tip
+        zero_summary = {
+            "date": "2026-11-27",
+            "generatedAt": "2026-11-28T03:00:00",
+            "elapsedSec": 10.0,
+            "whisperDevice": "cuda/int8_float16",
+            "audioMinutes": 10.0,
+            "refCoveragePct": 50.0,
+            "wakeWords": ["hey jarvis"],
+            "windows": [],
+            "scorecard": {
+                "source": "voice_events.jsonl",
+                "totalCommands": 0,
+                "landed": 0,
+                "tier1Hits": 0,
+                "tier2Hits": 0,
+                "missed": 0,
+                "falseDucks": 0,
+                "falseEmits": 0,
+                "btButtonEmits": 3,
+                "manualWakeEmits": 1,
+                "hitRatePct": 100.0,
+                "tier1RatePct": 100.0,
+                "score": 0.0,
+            },
+            "baselineSweep": {"label": "hey_jarvis_v0.1", "score": -50.0},
+            "leaderboard": [{"wake_model": "hey_armory_v0.1", "score": 0.0, "auto_apply_eligible": False}],
+            "commands": [],
+            "tuning": {"applied": False, "reason": "Skipped"},
+        }
+        ntfy = nva.build_morning_ntfy_payload(zero_summary, Path("2026-11-27_voice_audit.md"))
+        self.assertIn("0 wake cmds", ntfy["title"])
+        self.assertNotIn("100%", ntfy["title"])
+        self.assertNotIn("Tip:", ntfy["message"])
+        self.assertIn("Clicker: 3", ntfy["message"])
+
+        # 6. RoomVoiceService logs source (bt_button / inject / manual_wake) and utteranceTsMs
+        tmp = Path(tempfile.mkdtemp(prefix="armory_voice_src_"))
+        try:
+            voice = rv.RoomVoiceService(
+                config=rv.RoomVoiceConfig(wake_word="hey jarvis", speaker_readback=False),
+                root_dir=tmp,
+                allow_hardware_audio=False,
+            )
+            voice._emit_transcript("Hey Jarvis, done", latency_ms=0, from_oww=True, source="bt_button")
+            voice.inject_transcript("Hey Jarvis, record this")
+            voice.trigger_manual_wake(source="bt_button")
+            voice._emit_transcript("Hey Jarvis, 225 for 8", latency_ms=820, from_oww=True)
+            rows = [
+                json.loads(line)
+                for line in (tmp / "logs" / "voice_events.jsonl").read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            utts = [r for r in rows if r.get("kind") == "utterance"]
+            self.assertEqual([u.get("source") for u in utts], ["bt_button", "inject", "manual_wake"])
+            for u in utts:
+                self.assertIsInstance(u.get("utteranceTsMs"), int)
+                self.assertGreater(u["utteranceTsMs"], 0)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
     def test_wake_enrollment_capture_validation_and_auto_stop(self) -> None:
         import numpy as np
@@ -8058,6 +8200,24 @@ class ShowDirectorTests(unittest.TestCase):
         self.assertTrue(bt.is_pico_hid_device_name(r"\\?\HID#{00001812-0000-1000-8000-00805f9b34fb}_DEV_VID&020504_PID&0000_REV&0110_FFFF114F976F"))
         self.assertFalse(bt.is_pico_hid_device_name(r"\\?\HID#VID_046D&PID_C548"))
 
+        # 2c. Per-edge dedup between raw_hid and ll_hook_inj must NEVER drop KEY_UP on <120ms taps or rapid triple-taps
+        listener = bt.BtButtonListener(config=bt.BtButtonConfig(mode="one_button"), allow_hardware=False)
+        kept: list[tuple[str, bool, str]] = []
+        listener.ingest_source_edge("vol_up", True, 1.000, "raw_hid") and kept.append(("vol_up", True, "raw_hid"))
+        listener.ingest_source_edge("vol_up", True, 1.006, "ll_hook_inj") and kept.append(("vol_up", True, "ll_hook_inj"))
+        listener.ingest_source_edge("vol_up", False, 1.055, "raw_hid") and kept.append(("vol_up", False, "raw_hid"))
+        listener.ingest_source_edge("vol_up", False, 1.061, "ll_hook_inj") and kept.append(("vol_up", False, "ll_hook_inj"))
+        self.assertEqual(kept, [("vol_up", True, "raw_hid"), ("vol_up", False, "raw_hid")])
+
+        kept.clear()
+        for t0 in (2.000, 2.090, 2.180):
+            listener.ingest_source_edge("vol_down", True, t0, "raw_hid") and kept.append(("vol_down", True, "raw_hid"))
+            listener.ingest_source_edge("vol_down", True, t0 + 0.005, "ll_hook_inj") and kept.append(("vol_down", True, "ll_hook_inj"))
+            listener.ingest_source_edge("vol_down", False, t0 + 0.045, "raw_hid") and kept.append(("vol_down", False, "raw_hid"))
+            listener.ingest_source_edge("vol_down", False, t0 + 0.050, "ll_hook_inj") and kept.append(("vol_down", False, "ll_hook_inj"))
+        self.assertEqual(len(kept), 6)
+        self.assertEqual([e[1] for e in kept], [True, False, True, False, True, False])
+
         # 3. Legacy "split_voice" migrates to two_button: Vol+ -> check, Vol- -> voice, Hold -> record
         events.clear()
         sched_tasks.clear()
@@ -8473,6 +8633,56 @@ class ShowDirectorTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_bar_tracker_smith_pullup_veto_rejects_overhead_hang(self) -> None:
+        from types import SimpleNamespace
+        from unittest import mock
+        from server.armory_cam import bar_tracker as bt
+
+        tmp = Path(tempfile.mkdtemp(prefix="bar_trk_veto_"))
+        try:
+            ff = ac.resolve_tool_bin("ffmpeg", "ARMORY_CAM_FFMPEG")
+            w, h, fps = 320, 240, 25.0
+            frames = [np.full((h, w, 3), 24, dtype=np.uint8) for _ in range(int(8.0 * fps))]
+            p_vid = tmp / "sample.mp4"
+            subprocess.run(
+                [
+                    ff, "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}", "-r", f"{fps:.2f}", "-i", "-",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p", str(p_vid),
+                ],
+                input=b"".join(fr.tobytes() for fr in frames),
+                check=True,
+            )
+
+            def _fake_model(wrist_y_px: float):
+                class _Tensor:
+                    def __init__(self, arr: np.ndarray) -> None:
+                        self._arr = arr
+                    def __len__(self) -> int:
+                        return len(self._arr)
+                    def cpu(self):
+                        return self
+                    def numpy(self) -> np.ndarray:
+                        return self._arr
+
+                kpts = np.zeros((1, 17, 2), dtype=np.float32)
+                kpts[0, 9] = [150.0, wrist_y_px]
+                kpts[0, 10] = [170.0, wrist_y_px]
+                conf = np.ones((1, 17), dtype=np.float32) * 0.9
+                box = np.array([[100.0, 20.0, 220.0, 220.0]], dtype=np.float32)
+                res = SimpleNamespace(
+                    keypoints=SimpleNamespace(xy=_Tensor(kpts), conf=_Tensor(conf)),
+                    boxes=SimpleNamespace(xyxy=_Tensor(box)),
+                )
+                return SimpleNamespace(predict=lambda *_a, **_kw: [res])
+
+            with mock.patch.object(bt, "_get_pose_veto_model", return_value=(_fake_model(0.11 * h), "cpu")):
+                self.assertTrue(bt._is_overhead_pullup_veto(p_vid, 0.0, 7.0))
+            with mock.patch.object(bt, "_get_pose_veto_model", return_value=(_fake_model(0.35 * h), "cpu")):
+                self.assertFalse(bt._is_overhead_pullup_veto(p_vid, 0.0, 7.0))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_ble_manual_wake_preserves_denon_duck_and_silent_cancel_disarms(self) -> None:
         from unittest import mock
 
@@ -8582,6 +8792,140 @@ class ShowDirectorTests(unittest.TestCase):
                 time.sleep(0.02)
             self.assertAlmostEqual(state["vol"], -10.0)
             stream.close()
+        finally:
+            svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_thumb_store_adaptive_virtual_views_and_activity_gated_audio(self) -> None:
+        import base64 as _b64
+        import sqlite3 as _sq
+        try:
+            from server.armory_cam.room_audio import RoomAudioRecorder
+            from server.armory_cam.thumb_store import ThumbStore
+        except ImportError:
+            from room_audio import RoomAudioRecorder
+            from thumb_store import ThumbStore
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_eff_"))
+        svc = ac.ArmoryCamService(root_dir=tmp)
+        try:
+            app = ac.create_app(svc)
+            client = app.test_client()
+            # 1 physical camera + 1 virtual defished crop camera sharing sourceSlug='rack_cam'
+            client.post(
+                "/api/config",
+                json={
+                    "cameras": [
+                        {"name": "Rack Cam", "slug": "rack_cam", "rtspUrl": "", "enabled": True, "defish": False},
+                        {
+                            "name": "Fly Machine Cam",
+                            "slug": "fly_machine_cam",
+                            "rtspUrl": "",
+                            "enabled": True,
+                            "sourceSlug": "rack_cam",
+                            "crop": [0.0, 0.25, 0.45, 0.90],
+                            "tilt": -1.0,
+                            "defish": True,
+                        },
+                    ]
+                },
+            )
+            ff = shutil.which("ffmpeg") or svc.ffmpeg
+            rack_cfg = svc._find_camera("Rack Cam")
+            assert rack_cfg is not None
+            ring_dir = svc.ring_root / "rack_cam"
+            ring_dir.mkdir(parents=True, exist_ok=True)
+            svc.recording = True
+            svc.paused = False
+            svc.active_session_id = "sess_eff"
+
+            base_ms = int(datetime(2026, 11, 28, 10, 0, 0).timestamp() * 1000)
+            # Segments at +0s (blue), +2s (blue static -> deduped), +10s (red changed -> saved), +75s (red >=60s heartbeat -> saved)
+            specs = [
+                (0, "color=c=blue:s=640x360:r=20:d=2"),
+                (2000, "color=c=blue:s=640x360:r=20:d=2"),
+                (10000, "color=c=red:s=640x360:r=20:d=2"),
+                (75000, "color=c=red:s=640x360:r=20:d=2"),
+            ]
+            for off_ms, src_expr in specs:
+                seg_dt = datetime.fromtimestamp((base_ms + off_ms) / 1000.0)
+                seg_path = ring_dir / f"seg_{seg_dt.strftime('%Y%m%d_%H%M%S')}.ts"
+                subprocess.run(
+                    [
+                        ff, "-y", "-hide_banner", "-loglevel", "error",
+                        "-f", "lavfi", "-i", src_expr,
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-f", "mpegts", str(seg_path),
+                    ],
+                    check=True,
+                )
+                old_t = time.time() - 5.0
+                os.utime(seg_path, (old_t, old_t))
+
+            svc._ingest_closed_segments(rack_cfg, time.time(), compute_energy=True)
+
+            db_path = svc.thumbs_root / "2026-11-28.db"
+            self.assertTrue(db_path.is_file())
+            with _sq.connect(str(db_path)) as con:
+                rows = con.execute("SELECT cam_slug, seg_stem FROM thumbs ORDER BY ts_ms ASC").fetchall()
+            # Exactly 3 rows saved (0s, 10s visual diff, 75s heartbeat) and 0 rows for virtual fly_machine_cam
+            self.assertEqual(len(rows), 3)
+            self.assertTrue(all(r[0] == "rack_cam" for r in rows))
+
+            # Virtual camera pack serves valid JPEGs from parent rack_cam SQLite row with zero extra DB rows
+            vpack = svc.tape_frame_pack("Fly Machine Cam", "sess_eff", count=4)
+            self.assertTrue(vpack["ok"])
+            self.assertEqual(len(vpack["frames"]), 4)
+            for fr in vpack["frames"]:
+                self.assertTrue(_b64.b64decode(fr["jpg"]).startswith(b"\xff\xd8"))
+            with _sq.connect(str(db_path)) as con:
+                rows_after = con.execute("SELECT COUNT(*) FROM thumbs").fetchone()[0]
+            self.assertEqual(rows_after, 3)
+
+            # ThumbStore.prune() deletes expired daily DBs cleanly
+            old_ts_ms = int(datetime(2026, 11, 1, 12, 0, 0).timestamp() * 1000)
+            svc.thumb_store.put("rack_cam", "raw960", "seg_20261101_120000", old_ts_ms, b"\xff\xd8old")
+            self.assertTrue((svc.thumbs_root / "2026-11-01.db").is_file())
+            svc.thumb_store.prune(14, datetime(2026, 11, 28, 12, 0, 0).timestamp())
+            self.assertFalse((svc.thumbs_root / "2026-11-01.db").is_file())
+            self.assertTrue(db_path.is_file())
+
+            # Activity-gated 60s RoomAudioRecorder: idle writes 0 files, active backfills pre-roll & writes aud_*.m4a
+            aud_root = tmp / "aud_gated_test"
+            rec = RoomAudioRecorder(
+                aud_root,
+                ffmpeg_bin=ff,
+                segment_sec=60.0,
+                ram_tail_sec=75.0,
+                activity_gated=True,
+                pre_roll_sec=5.0,
+            )
+            rec.start()
+            try:
+                sr = 16_000
+                t_arr = np.linspace(0.0, 2.0, sr * 2, endpoint=False, dtype=np.float32)
+                pcm2s_quiet = 0.003 * np.sin(2.0 * np.pi * 330.0 * t_arr)
+                pcm2s_active = 0.1 * np.sin(2.0 * np.pi * 330.0 * t_arr)
+                t_base = datetime(2026, 11, 28, 11, 0, 0).timestamp()
+                # Push 6s quiet ambient noise -> 0 disk files
+                for k in range(3):
+                    rec.push_pcm(pcm2s_quiet, sr, wall_end_s=t_base + (k + 1) * 2.0)
+                flushed_idle = rec.flush_now(blocking=True)
+                self.assertIsNone(flushed_idle)
+                self.assertEqual(list((aud_root / "audio_tapes").rglob("*.m4a")), [])
+
+                # Mark activity -> pre-roll from RAM tail + active audio flushes cleanly
+                rec.mark_activity(hold_sec=30.0, now_s=t_base + 7.0)
+                rec.push_pcm(pcm2s_active, sr, wall_end_s=t_base + 8.0)
+                flushed_act = rec.flush_now(blocking=True)
+                self.assertIsNotNone(flushed_act)
+                self.assertTrue(flushed_act.is_file())
+                # Pre-roll captured earlier than t_base+6s (t_base+2..8s)
+                self.assertTrue(rec.has_audio(int((t_base + 3.0) * 1000), int((t_base + 7.5) * 1000)))
+                ext_out = aud_root / "extracted.m4a"
+                self.assertTrue(rec.extract_window_m4a(int((t_base + 3.0) * 1000), int((t_base + 7.5) * 1000), ext_out, apply_sync_offset=False))
+                self.assertTrue(ext_out.is_file() and ext_out.stat().st_size > 200)
+            finally:
+                rec.stop()
         finally:
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)

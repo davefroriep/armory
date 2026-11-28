@@ -38,6 +38,9 @@ class RoomAudioRecorder:
         ram_tail_sec: float = 35.0,
         sync_offset_ms: int = 0,
         ref_active_rms: float = 0.00025,
+        activity_gated: bool = False,
+        pre_roll_sec: float = 15.0,
+        mic_active_rms: float = 0.025,
     ) -> None:
         self.root = Path(root_dir).resolve()
         self.audio_tapes_root = self.root / "audio_tapes"
@@ -52,6 +55,9 @@ class RoomAudioRecorder:
         self.ram_tail_ms = max(10_000, int(round(ram_tail_sec * 1000.0)))
         self.sync_offset_ms = max(-3000, min(3000, int(sync_offset_ms)))
         self.ref_active_rms = float(ref_active_rms)
+        self.activity_gated = bool(activity_gated)
+        self.pre_roll_ms = max(0, int(round(pre_roll_sec * 1000.0)))
+        self.mic_active_rms = float(mic_active_rms)
         self.log = logging.getLogger("armory-room-audio")
 
         self._lock = threading.Lock()
@@ -61,6 +67,7 @@ class RoomAudioRecorder:
         self._cur_end_ms: int = 0
         self._cur_sr: int = 0
         self._cur_samples: int = 0
+        self._activity_hold_until_ms: int = 0
 
         # Secondary paired Denon Line-In reference archiver (writes ref_*.m4a ONLY when music is playing)
         self._ref_chunks: list[bytes] = []
@@ -177,8 +184,16 @@ class RoomAudioRecorder:
             if completed is not None:
                 self._enqueue_locked(completed)
 
+    def mark_activity(self, hold_sec: float = 45.0, now_s: float | None = None) -> None:
+        """Keep disk archiving active for `hold_sec` (used by motion, workouts, music, and voice)."""
+        now_ms = int(round((time.time() if now_s is None else float(now_s)) * 1000.0))
+        until_ms = now_ms + int(round(max(1.0, float(hold_sec)) * 1000.0))
+        with self._lock:
+            if until_ms > self._activity_hold_until_ms:
+                self._activity_hold_until_ms = until_ms
+
     def push_pcm(self, mono_f32: np.ndarray, sr: int, wall_end_s: float | None = None) -> None:
-        """Append mono float32 microphone samples into the RAM tail & 10s disk segmenter."""
+        """Append mono float32 microphone samples into the RAM tail & activity-gated disk segmenter."""
         arr = np.asarray(mono_f32, dtype=np.float32).reshape(-1)
         if arr.size == 0 or sr <= 0:
             return
@@ -186,17 +201,44 @@ class RoomAudioRecorder:
         end_ms = int(round(now_s * 1000.0))
         dur_ms = max(1, int(round((arr.size * 1000.0) / float(sr))))
         start_ms = end_ms - dur_ms
+        rms = float(np.sqrt(np.mean(arr * arr)))
         pcm_i16 = np.round(np.clip(arr, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
 
-        completed: tuple[int, int, int, bytes] | None = None
+        completed: tuple[int, int, int, bytes, str] | None = None
         with self._lock:
             self._recent_blocks.append((start_ms, end_ms, int(sr), pcm_i16))
             cutoff_ms = end_ms - self.ram_tail_ms
             while self._recent_blocks and self._recent_blocks[0][1] < cutoff_ms:
                 self._recent_blocks.popleft()
 
+            if self.activity_gated:
+                if rms >= self.mic_active_rms and (end_ms + 45_000) > self._activity_hold_until_ms:
+                    self._activity_hold_until_ms = end_ms + 45_000
+                is_active = (end_ms <= self._activity_hold_until_ms) or (end_ms <= self._ref_hold_until_ms)
+                if not is_active:
+                    if self._cur_chunks:
+                        completed = self._pop_pending_locked()
+                        if completed is not None:
+                            self._enqueue_locked(completed)
+                    return
+
             if self._cur_chunks and (self._cur_sr != int(sr) or abs(start_ms - self._cur_end_ms) > 1500):
                 completed = self._pop_pending_locked()
+
+            if not self._cur_chunks and self.activity_gated and self.pre_roll_ms > 0:
+                pre_cut = start_ms - self.pre_roll_ms
+                for bs, be, bsr, bpcm in self._recent_blocks:
+                    if bsr != int(sr) or be <= pre_cut or be > start_ms:
+                        continue
+                    if self._cur_chunks and abs(bs - self._cur_end_ms) > 1500:
+                        self._cur_chunks.clear()
+                        self._cur_samples = 0
+                    if not self._cur_chunks:
+                        self._cur_start_ms = bs
+                        self._cur_sr = int(bsr)
+                    self._cur_end_ms = be
+                    self._cur_samples += len(bpcm) // 2
+                    self._cur_chunks.append(bpcm)
 
             if not self._cur_chunks:
                 self._cur_start_ms = start_ms
