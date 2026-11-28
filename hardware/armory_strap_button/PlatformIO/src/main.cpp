@@ -25,15 +25,21 @@ WiFiUDP keepaliveUdp;
 
 static uint64_t gWakeMask = 0;
 static uint32_t gLastActivityMs = 0;
+static uint32_t gLastBtnTouchSeenMs = 0;
 static uint32_t gWifiDrops = 0;
 static uint32_t gWifiLostSinceMs = 0;
 static uint32_t gLastRetryMs = 0;
 static uint32_t gLastKeepaliveMs = 0;
 static bool gWasConnected = false;
+static bool gRtcFallbackDone = false;
 static uint32_t gTriggersSent = 0;
 static String gLastAction = "none";
 static uint32_t gBaseAwakeSec = 0;
 static uint32_t gLastSavedAwakeSec = 0;
+static uint16_t gSleepMin = DEFAULT_SLEEP_MIN;
+static uint32_t gSleepTimeoutMs = WORKOUT_AWAKE_MS;
+
+RTC_DATA_ATTR static RtcWifiCache gRtcWifi = {};
 
 static void saveAwakeCounter() {
   const uint32_t total = gBaseAwakeSec + (millis() / 1000UL);
@@ -96,9 +102,16 @@ static void onButtonAction(const char* action, uint8_t btnId, const char* gestur
   gLastAction = String(action) + ":" + String(gesture);
   Serial.printf("[BTN%u:%s] -> action=%s\n", btnId, gesture, action);
 
-  // Wait briefly if Wi-Fi just woke from deep sleep
+  // Wait briefly if Wi-Fi just woke from deep sleep (with automatic DHCP fallback if cached BSSID misses)
   uint32_t waitStart = millis();
   while (WiFi.status() != WL_CONNECTED && (millis() - waitStart) < WIFI_CONNECT_TIMEOUT_MS) {
+    if (!gRtcFallbackDone && gRtcWifi.magic == RTC_WIFI_MAGIC && (millis() - waitStart) >= 2500UL) {
+      gRtcFallbackDone = true;
+      gRtcWifi.magic = 0;
+      WiFi.disconnect(true);
+      WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
+      WiFi.begin(WIFI_SSID, WIFI_PASS);
+    }
     ArduinoOTA.handle();
     delay(15);
   }
@@ -145,7 +158,15 @@ static void maintainWifiHealth(uint32_t now) {
     if (!gWasConnected) {
       gWasConnected = true;
       gWifiLostSinceMs = 0;
-      Serial.printf("[WIFI] Connected %s (RSSI %d)\n", WiFi.localIP().toString().c_str(), WiFi.RSSI());
+      gRtcWifi.channel = static_cast<uint8_t>(WiFi.channel());
+      const uint8_t* bssid = WiFi.BSSID();
+      if (bssid) memcpy(gRtcWifi.bssid, bssid, 6);
+      gRtcWifi.ip = static_cast<uint32_t>(WiFi.localIP());
+      gRtcWifi.gw = static_cast<uint32_t>(WiFi.gatewayIP());
+      gRtcWifi.mask = static_cast<uint32_t>(WiFi.subnetMask());
+      gRtcWifi.dns = static_cast<uint32_t>(WiFi.dnsIP());
+      gRtcWifi.magic = RTC_WIFI_MAGIC;
+      Serial.printf("[WIFI] Connected %s (RSSI %d, ch %u)\n", WiFi.localIP().toString().c_str(), WiFi.RSSI(), gRtcWifi.channel);
       MDNS.end();
       if (MDNS.begin(MDNS_HOSTNAME)) MDNS.addService("http", "tcp", 80);
       ArduinoOTA.begin();
@@ -168,6 +189,14 @@ static void maintainWifiHealth(uint32_t now) {
     gLastRetryMs = now;
     gWifiDrops++;
     WiFi.disconnect(false);
+    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    return;
+  }
+  if (!gWasConnected && !gRtcFallbackDone && gRtcWifi.magic == RTC_WIFI_MAGIC && now >= 2500UL) {
+    gRtcFallbackDone = true;
+    gRtcWifi.magic = 0;
+    WiFi.disconnect(true);
+    WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
     WiFi.begin(WIFI_SSID, WIFI_PASS);
     return;
   }
@@ -211,13 +240,14 @@ static void setupHttp() {
     const char* battSrc = "estimate";
     readBatteryTelemetry(battPct, battV, battSrc);
     const uint32_t now = millis();
-    const uint32_t idleElapsed = now - gLastActivityMs;
-    const uint32_t sleepInSec = (idleElapsed < WORKOUT_AWAKE_MS) ? ((WORKOUT_AWAKE_MS - idleElapsed) / 1000UL) : 0;
+    const uint32_t idleElapsed = (now >= gLastActivityMs) ? (now - gLastActivityMs) : 0UL;
+    const uint32_t sleepInSec = (idleElapsed < gSleepTimeoutMs) ? ((gSleepTimeoutMs - idleElapsed) / 1000UL) : 0;
 
     JsonDocument doc;
     doc["device"] = DEVICE_NAME;
     doc["rev"] = FW_REVISION;
     doc["mode"] = buttons.mode == ButtonLayoutMode::ONE_BUTTON ? "one_button" : "two_button";
+    doc["wifi_ps"] = "min_modem";
     doc["ip"] = WiFi.localIP().toString();
     doc["mdns"] = String(MDNS_HOSTNAME) + ".local";
     doc["rssi"] = WiFi.RSSI();
@@ -225,10 +255,22 @@ static void setupHttp() {
     doc["triggers_sent"] = gTriggersSent;
     doc["last_action"] = gLastAction;
     doc["awake_sec"] = gBaseAwakeSec + (now / 1000UL);
+    doc["sleep_min"] = gSleepMin;
     doc["sleep_in_sec"] = sleepInSec;
+    doc["multi_tap_ms"] = buttons.multiTapMs;
+    doc["long_press_ms"] = buttons.longPressMs;
+    doc["training"] = buttons.trainingMode;
     doc["batt_pct"] = battPct;
     doc["batt_v"] = battV;
     doc["batt_source"] = battSrc;
+    JsonArray arr = doc["samples"].to<JsonArray>();
+    for (size_t i = 0; i < buttons.sampleCount(); ++i) {
+      TapSample smp = buttons.sampleAt(i);
+      JsonObject o = arr.add<JsonObject>();
+      o["seq"] = smp.seq;
+      o["hold_ms"] = smp.holdMs;
+      o["gap_ms"] = smp.gapMs;
+    }
     String out;
     serializeJson(doc, out);
     server.send(200, "application/json", out);
@@ -242,7 +284,38 @@ static void setupHttp() {
         buttons.mode = (strcmp(m, "one_button") == 0) ? ButtonLayoutMode::ONE_BUTTON : ButtonLayoutMode::TWO_BUTTON;
         prefs.putUChar("mode", static_cast<uint8_t>(buttons.mode));
       }
+      if (body["multi_tap_ms"].is<uint32_t>()) {
+        uint32_t v = constrain(body["multi_tap_ms"].as<uint32_t>(), 100UL, 650UL);
+        buttons.multiTapMs = v;
+        prefs.putULong("multi_tap", v);
+      }
+      if (body["long_press_ms"].is<uint32_t>()) {
+        uint32_t v = constrain(body["long_press_ms"].as<uint32_t>(), 250UL, 1500UL);
+        buttons.longPressMs = v;
+        prefs.putULong("long_ms", v);
+      }
+      if (body["sleep_min"].is<uint16_t>()) {
+        uint16_t m = constrain(body["sleep_min"].as<uint16_t>(), static_cast<uint16_t>(2), static_cast<uint16_t>(60));
+        gSleepMin = m;
+        gSleepTimeoutMs = static_cast<uint32_t>(gSleepMin) * 60UL * 1000UL;
+        prefs.putUShort("sleep_min", gSleepMin);
+      }
     }
+    gLastActivityMs = millis();
+    server.send(200, "application/json", "{\"ok\":true}");
+  });
+
+  server.on("/api/train", HTTP_POST, []() {
+    JsonDocument body;
+    if (deserializeJson(body, server.arg("plain")) == DeserializationError::Ok) {
+      if (body["clear"] | false) {
+        buttons.clearSamples();
+      }
+      if (body["enabled"].is<bool>()) {
+        buttons.trainingMode = body["enabled"].as<bool>();
+      }
+    }
+    gLastActivityMs = millis();
     server.send(200, "application/json", "{\"ok\":true}");
   });
 
@@ -311,21 +384,27 @@ void setup() {
   }
 
   selectCeramicAntenna(true);
-  initSafeOtaRescue(WIFI_SSID, WIFI_PASS, MDNS_HOSTNAME, 5000);
+  initSafeOtaRescue(WIFI_SSID, WIFI_PASS, MDNS_HOSTNAME, 5000, &gRtcWifi);
 
   pinMode(PIN_LED, OUTPUT);
   digitalWrite(PIN_LED, HIGH);
 
   prefs.begin("armory_btn", false);
   gBaseAwakeSec = prefs.getULong("awake_s", 0);
+  gSleepMin = constrain(prefs.getUShort("sleep_min", DEFAULT_SLEEP_MIN), static_cast<uint16_t>(2), static_cast<uint16_t>(60));
+  gSleepTimeoutMs = static_cast<uint32_t>(gSleepMin) * 60UL * 1000UL;
+  buttons.multiTapMs = constrain(prefs.getULong("multi_tap", MULTI_TAP_WINDOW_MS), 100UL, 650UL);
+  buttons.longPressMs = constrain(prefs.getULong("long_ms", LONG_PRESS_MS), 250UL, 1500UL);
+  buttons.trainingMode = false;
   uint8_t savedMode = prefs.getUChar("mode", static_cast<uint8_t>(DEFAULT_LAYOUT_MODE));
   buttons.mode = savedMode == 1 ? ButtonLayoutMode::ONE_BUTTON : ButtonLayoutMode::TWO_BUTTON;
   buttons.begin(onButtonAction);
 
   setupHttp();
   gLastActivityMs = millis();
-  Serial.printf("[READY] %s %s | BTN1=GPIO%d | mode=%s\n", DEVICE_NAME, FW_REVISION, PIN_BTN1,
-                buttons.mode == ButtonLayoutMode::ONE_BUTTON ? "one_button" : "two_button");
+  gLastBtnTouchSeenMs = buttons.lastTouchMs();
+  Serial.printf("[READY] %s %s | BTN1=GPIO%d | sleep=%um | tap=%lums | hold=%lums\n",
+                DEVICE_NAME, FW_REVISION, PIN_BTN1, gSleepMin, buttons.multiTapMs, buttons.longPressMs);
 
   if (gWakeMask != 0) {
     buttons.dispatchWakePress(gWakeMask);
@@ -339,11 +418,17 @@ void loop() {
   maintainWifiHealth(now);
   buttons.update(now);
 
-  if ((now / 1000UL) - gLastSavedAwakeSec >= 60UL) {
+  const uint32_t nowEnd = millis();
+  if (buttons.lastTouchMs() != gLastBtnTouchSeenMs) {
+    gLastBtnTouchSeenMs = buttons.lastTouchMs();
+    gLastActivityMs = nowEnd;
+  }
+
+  if ((nowEnd / 1000UL) - gLastSavedAwakeSec >= 60UL) {
     saveAwakeCounter();
   }
 
-  if ((now - gLastActivityMs) >= WORKOUT_AWAKE_MS) {
+  if (nowEnd >= gLastActivityMs && (nowEnd - gLastActivityMs) >= gSleepTimeoutMs) {
     enterDeepSleep();
   }
   delay(2);

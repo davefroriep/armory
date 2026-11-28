@@ -9,7 +9,7 @@
 // Host Identity
 constexpr const char* DEVICE_NAME   = "ArmoryClicker";
 constexpr const char* MDNS_HOSTNAME = "armoryclicker";
-constexpr const char* FW_REVISION   = "Rev v3.0.2";
+constexpr const char* FW_REVISION   = "Rev v3.0.3";
 
 // OptiPlex Hub Endpoint
 constexpr const char* OPTIPLEX_TRIGGER_URL = "http://192.168.1.152:8766/api/bt-button/trigger";
@@ -24,15 +24,16 @@ constexpr int PIN_BTN2 = -1;   // Disabled in v3.0.x (leaves D2/GPIO2 free for I
 constexpr int PIN_BATT_ADC = 0; // A0 (GPIO0) -> Optional 2x 200kohm divider from B+ (auto-detected)
 constexpr int PIN_LED  = 15;   // Built-in yellow user LED (active LOW; strapping pin -> init post-rescue)
 
-// LP502030 250 mAh LiPo Estimate Model (used automatically when A0 divider isn't fitted)
+// LP502030 250 mAh LiPo Estimate Model (calibrated for WIFI_PS_MIN_MODEM ~22 mA average draw)
 constexpr float BATT_CAPACITY_MAH = 250.0f;
-constexpr float BATT_ACTIVE_MA    = 75.0f;
+constexpr float BATT_ACTIVE_MA    = 22.0f;
 
 // Gesture & Power Management Timings
 constexpr uint32_t DEBOUNCE_MS          = 15;   // Crisp tactile debounce; zero minimum-hold rejection
 constexpr uint32_t MULTI_TAP_WINDOW_MS  = 280;  // Max gap between rapid taps for 2x/3x detection
 constexpr uint32_t LONG_PRESS_MS        = 500;
-constexpr uint32_t WORKOUT_AWAKE_MS     = 45UL * 60UL * 1000UL;  // Stay awake 45 min after last press, then deep sleep
+constexpr uint16_t DEFAULT_SLEEP_MIN    = 10;   // Default 10 min idle timeout before deep sleep
+constexpr uint32_t WORKOUT_AWAKE_MS     = static_cast<uint32_t>(DEFAULT_SLEEP_MIN) * 60UL * 1000UL;
 constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 8000;
 
 // Layout modes matching server/armory_cam/bt_button.py

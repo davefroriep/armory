@@ -4,13 +4,20 @@
 
 using ActionCallback = void (*)(const char* action, uint8_t btnId, const char* gesture);
 
+struct TapSample {
+  uint32_t seq;
+  uint32_t holdMs;
+  uint32_t gapMs;
+};
+
 struct BtnChannel {
   uint8_t id = 1;
   int pin = PIN_BTN1;
-  bool rawLast = true;
+  bool rawLast = false;
   bool stablePressed = false;
   uint32_t lastBounceMs = 0;
   uint32_t pressStartMs = 0;
+  uint32_t pendingGapMs = 0;
   bool longFired = false;
   uint8_t tapCount = 0;
   uint32_t lastReleaseMs = 0;
@@ -18,7 +25,12 @@ struct BtnChannel {
 
 class ButtonEngine {
  public:
+  static constexpr size_t MAX_SAMPLES = 16;
+
   ButtonLayoutMode mode = DEFAULT_LAYOUT_MODE;
+  uint32_t multiTapMs = MULTI_TAP_WINDOW_MS;
+  uint32_t longPressMs = LONG_PRESS_MS;
+  bool trainingMode = false;
 
   void begin(ActionCallback cb) {
     cb_ = cb;
@@ -34,31 +46,75 @@ class ButtonEngine {
     }
   }
 
-  // Called right after deep-sleep wake so the first press that woke the ESP32 is never lost.
+  uint32_t lastTouchMs() const { return lastTouchMs_; }
+  size_t sampleCount() const { return sampleCount_; }
+
+  TapSample sampleAt(size_t idx) const {
+    if (idx >= sampleCount_) return {0, 0, 0};
+    const size_t start = (sampleHead_ + MAX_SAMPLES - sampleCount_) % MAX_SAMPLES;
+    return samples_[(start + idx) % MAX_SAMPLES];
+  }
+
+  void clearSamples() {
+    sampleCount_ = 0;
+    sampleHead_ = 0;
+    sampleSeq_ = 0;
+    lastSampleReleaseMs_ = 0;
+  }
+
+  // Called right after deep-sleep wake so single, double, triple, or hold wake presses all dispatch!
   void dispatchWakePress(uint64_t wakeMask) {
     if (!cb_) return;
     const bool w1 = (wakeMask & (1ULL << PIN_BTN1)) != 0;
     const bool w2 = (PIN_BTN2 >= 0) && ((wakeMask & (1ULL << PIN_BTN2)) != 0);
     if (!w1 && !w2) return;
 
-    // Wait briefly up to LONG_PRESS_MS if button is still held down right at wake!
     const int wakePin = w2 && !w1 ? PIN_BTN2 : PIN_BTN1;
     const uint8_t bid = (PIN_BTN2 >= 0 && wakePin == PIN_BTN2) ? 2 : 1;
     uint32_t t0 = millis();
     bool isLong = false;
     while (digitalRead(wakePin) == LOW) {
-      if (millis() - t0 >= LONG_PRESS_MS) {
+      if (millis() - t0 >= longPressMs) {
         isLong = true;
         break;
       }
-      delay(5);
+      delay(4);
+    }
+
+    uint8_t taps = 1;
+    if (!isLong && (mode == ButtonLayoutMode::ONE_BUTTON || bid == 2)) {
+      uint32_t lastRel = millis();
+      while ((millis() - lastRel) < multiTapMs && taps < 3) {
+        if (digitalRead(wakePin) == LOW) {
+          delay(DEBOUNCE_MS);
+          if (digitalRead(wakePin) == LOW) {
+            taps++;
+            uint32_t pStart = millis();
+            while (digitalRead(wakePin) == LOW && (millis() - pStart) < longPressMs) {
+              delay(4);
+            }
+            lastRel = millis();
+            if (taps >= 3) break;
+          }
+        }
+        delay(4);
+      }
+    }
+
+    lastTouchMs_ = millis();
+    if (isLong) {
+      if (mode == ButtonLayoutMode::ONE_BUTTON) cb_("voice", bid, "wake_long");
+      else cb_(bid == 1 ? "undo" : "record", bid, "wake_long");
+      return;
     }
     if (mode == ButtonLayoutMode::ONE_BUTTON) {
-      cb_(isLong ? "voice" : "check", bid, isLong ? "wake_long" : "wake_single");
+      if (taps >= 3) cb_("undo", bid, "wake_triple");
+      else if (taps == 2) cb_("record", bid, "wake_double");
+      else cb_("check", bid, "wake_single");
     } else if (bid == 1) {
-      cb_(isLong ? "undo" : "check", 1, isLong ? "wake_long" : "wake_single");
+      cb_("check", 1, "wake_single");
     } else {
-      cb_(isLong ? "record" : "voice", 2, isLong ? "wake_long" : "wake_single");
+      cb_(taps == 2 ? "record" : (taps >= 3 ? "undo" : "voice"), 2, taps == 2 ? "wake_double" : "wake_single");
     }
   }
 
@@ -73,35 +129,39 @@ class ButtonEngine {
   ActionCallback cb_ = nullptr;
   BtnChannel b1_{};
   BtnChannel b2_{};
+  TapSample samples_[MAX_SAMPLES]{};
+  size_t sampleHead_ = 0;
+  size_t sampleCount_ = 0;
+  uint32_t sampleSeq_ = 0;
+  uint32_t lastSampleReleaseMs_ = 0;
+  uint32_t lastTouchMs_ = 0;
+
+  void pushSample(uint32_t holdMs, uint32_t gapMs) {
+    samples_[sampleHead_] = {++sampleSeq_, holdMs, gapMs};
+    sampleHead_ = (sampleHead_ + 1) % MAX_SAMPLES;
+    if (sampleCount_ < MAX_SAMPLES) sampleCount_++;
+  }
 
   bool needsDoubleWait(const BtnChannel& ch) const {
     if (mode == ButtonLayoutMode::ONE_BUTTON) return true;
-    return ch.id == 2;  // In TWO_BUTTON mode, SW1 (check) fires with 0 ms delay on release!
+    return ch.id == 2;
   }
 
   void emitTap(uint8_t id, uint8_t count) {
-    if (!cb_) return;
+    if (trainingMode || !cb_) return;
     if (mode == ButtonLayoutMode::ONE_BUTTON) {
-      if (count >= 3) {
-        cb_("undo", id, "triple");
-      } else if (count == 2) {
-        cb_("record", id, "double");
-      } else {
-        cb_("check", id, "single");
-      }
+      if (count >= 3) cb_("undo", id, "triple");
+      else if (count == 2) cb_("record", id, "double");
+      else cb_("check", id, "single");
       return;
     }
-    if (id == 1) {
-      cb_("check", 1, "single");
-    } else if (count >= 3) {
-      cb_("undo", 2, "triple");
-    } else {
-      cb_(count == 2 ? "record" : "voice", 2, count == 2 ? "double" : "single");
-    }
+    if (id == 1) cb_("check", 1, "single");
+    else if (count >= 3) cb_("undo", 2, "triple");
+    else cb_(count == 2 ? "record" : "voice", 2, count == 2 ? "double" : "single");
   }
 
   void emitLong(uint8_t id) {
-    if (!cb_) return;
+    if (trainingMode || !cb_) return;
     if (mode == ButtonLayoutMode::ONE_BUTTON) {
       cb_("voice", id, "long");
       return;
@@ -118,31 +178,40 @@ class ButtonEngine {
 
     if ((now - ch.lastBounceMs) >= DEBOUNCE_MS && isPressed != ch.stablePressed) {
       ch.stablePressed = isPressed;
+      lastTouchMs_ = now;
       if (isPressed) {
         ch.pressStartMs = now;
+        ch.pendingGapMs = (lastSampleReleaseMs_ > 0 && (now - lastSampleReleaseMs_) <= 2000UL)
+                              ? (now - lastSampleReleaseMs_)
+                              : 0UL;
         ch.longFired = false;
-      } else if (!ch.longFired) {
-        if (!needsDoubleWait(ch)) {
-          ch.tapCount = 0;
-          emitTap(ch.id, 1);
-        } else {
-          ch.tapCount++;
-          ch.lastReleaseMs = now;
-          if (ch.tapCount >= 3) {
+      } else {
+        const uint32_t holdMs = now - ch.pressStartMs;
+        pushSample(holdMs, ch.pendingGapMs);
+        lastSampleReleaseMs_ = now;
+        if (!ch.longFired) {
+          if (!needsDoubleWait(ch)) {
             ch.tapCount = 0;
-            emitTap(ch.id, 3);
+            emitTap(ch.id, 1);
+          } else {
+            ch.tapCount++;
+            ch.lastReleaseMs = now;
+            if (ch.tapCount >= 3) {
+              ch.tapCount = 0;
+              emitTap(ch.id, 3);
+            }
           }
         }
       }
     }
 
-    if (ch.stablePressed && !ch.longFired && (now - ch.pressStartMs) >= LONG_PRESS_MS) {
+    if (ch.stablePressed && !ch.longFired && (now - ch.pressStartMs) >= longPressMs) {
       ch.longFired = true;
       ch.tapCount = 0;
       emitLong(ch.id);
     }
 
-    if (!ch.stablePressed && ch.tapCount > 0 && (now - ch.lastReleaseMs) >= MULTI_TAP_WINDOW_MS) {
+    if (!ch.stablePressed && ch.tapCount > 0 && (now - ch.lastReleaseMs) >= multiTapMs) {
       const uint8_t count = ch.tapCount;
       ch.tapCount = 0;
       emitTap(ch.id, count);

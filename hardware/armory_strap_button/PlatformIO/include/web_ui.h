@@ -11,22 +11,26 @@ static const char WEB_UI_HTML[] PROGMEM = R"rawlit(<!doctype html>
   :root{--bg:#0b0f17;--card:#131a26;--bd:#232f44;--tx:#e6edf7;--mu:#8ea0b8;--ac:#38bdf8;--ok:#22c55e;--wn:#f59e0b;--er:#ef4444;}
   *{box-sizing:border-box;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
   body{margin:0;padding:16px;background:var(--bg);color:var(--tx);display:flex;justify-content:center}
-  .wrap{width:100%;max-width:720px;display:grid;gap:14px}
+  .wrap{width:100%;max-width:740px;display:grid;gap:14px}
   .top{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
-  h1{margin:0;font-size:1.3rem;letter-spacing:.02em}
+  h1{margin:0;font-size:1.3rem}
   .pill{font-size:.78rem;padding:4px 10px;border-radius:999px;border:1px solid var(--bd);background:var(--card);color:var(--ac);font-weight:600}
-  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}
   .card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:14px}
   .lbl{font-size:.75rem;color:var(--mu);text-transform:uppercase;letter-spacing:.06em}
-  .val{font-size:1.45rem;font-weight:700;margin-top:4px}
-  .sub{font-size:.82rem;color:var(--mu);margin-top:4px}
-  .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
-  button{background:#1d2738;color:var(--tx);border:1px solid var(--bd);border-radius:8px;padding:8px 12px;font-weight:600;cursor:pointer;font-size:.86rem}
+  .val{font-size:1.4rem;font-weight:700;margin-top:4px}
+  .sub{font-size:.82rem;color:var(--mu);margin-top:4px;line-height:1.35}
+  .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center}
+  button{background:#1d2738;color:var(--tx);border:1px solid var(--bd);border-radius:8px;padding:8px 12px;font-weight:600;cursor:pointer;font-size:.84rem}
   button:hover{border-color:var(--ac)}
   button.pri{background:#0284c7;border-color:#0284c7;color:#fff}
   button.act{background:#0f3a52;border-color:var(--ac);color:var(--ac)}
   button.dan{background:#3b1820;border-color:#7f1d1d;color:#fecaca}
-  input[type=file]{color:var(--mu);font-size:.85rem;max-width:100%}
+  button.trn{background:#422006;border-color:#f59e0b;color:#fde68a}
+  label.fld{font-size:.78rem;color:var(--mu);display:flex;flex-direction:column;gap:3px}
+  input[type=number]{width:88px;background:#0b111c;color:var(--tx);border:1px solid var(--bd);border-radius:6px;padding:6px 8px;font-weight:600}
+  input[type=file]{color:var(--mu);font-size:.84rem;max-width:100%}
+  .log{margin-top:10px;max-height:140px;overflow:auto;background:#0b111c;border:1px solid var(--bd);border-radius:8px;padding:8px;font-family:ui-monospace,monospace;font-size:.78rem;color:#cbd5e1}
   .bar{height:8px;background:#0f172a;border-radius:999px;overflow:hidden;margin-top:8px;display:none}
   .bar>div{height:100%;width:0%;background:var(--ok);transition:width .15s}
   .toast{font-size:.84rem;color:var(--ok);min-height:18px;margin-top:6px}
@@ -59,27 +63,39 @@ static const char WEB_UI_HTML[] PROGMEM = R"rawlit(<!doctype html>
       <div class="val" id="trig">0 triggers</div>
       <div class="sub" id="lastAct">Last: none</div>
       <div class="row">
-        <button id="m1" onclick="setMode('one_button')">1-Button Mode</button>
-        <button id="m2" onclick="setMode('two_button')">2-Button Mode</button>
+        <button id="m1" onclick="setMode('one_button')">1-Button</button>
+        <button id="m2" onclick="setMode('two_button')">2-Button</button>
       </div>
     </div>
   </div>
   <div class="card">
-    <div class="lbl">Test Triggers (Sends Live HTTP Action to OptiPlex)</div>
+    <div class="lbl">Gesture Timing Trainer &amp; Power Settings</div>
+    <div class="sub" id="trnStat">Turn on Silent Trainer, do your slowest 2x/3x/Hold under a shirt, then apply the measured margin.</div>
     <div class="row">
-      <button class="pri" onclick="testAct('check')">1x Check</button>
-      <button onclick="testAct('record')">2x Record</button>
-      <button onclick="testAct('undo')">3x Undo</button>
-      <button onclick="testAct('voice')">Hold Voice</button>
+      <button id="trnBtn" onclick="toggleTrain()">Start Silent Trainer</button>
+      <button onclick="post('/api/train','Cleared samples',{clear:true})">Clear</button>
+      <button id="recBtn" class="pri" onclick="applyRec()" style="display:none">Apply Recommended</button>
+    </div>
+    <div class="log" id="tapLog">No taps captured yet.</div>
+    <div class="row">
+      <label class="fld">Multi-Tap Gap (ms)<input id="inTap" type="number" min="100" max="650" /></label>
+      <label class="fld">Long Hold (ms)<input id="inHold" type="number" min="250" max="1500" /></label>
+      <label class="fld">Deep Sleep (min)<input id="inSleep" type="number" min="2" max="60" /></label>
+      <button class="pri" style="margin-top:14px" onclick="saveCfg()">Save Timings</button>
     </div>
     <div class="toast" id="msg"></div>
   </div>
   <div class="card">
-    <div class="lbl">Firmware Recovery &amp; Browser OTA Update (/update)</div>
-    <div class="sub">Upload compiled PlatformIO <code>firmware.bin</code>. Normal boots also hold a 5s ArduinoOTA rescue window; panics lock in safe OTA mode automatically.</div>
+    <div class="lbl">Test Triggers &amp; Browser OTA (/update)</div>
+    <div class="row">
+      <button onclick="testAct('check')">1x Check</button>
+      <button onclick="testAct('record')">2x Record</button>
+      <button onclick="testAct('undo')">3x Undo</button>
+      <button onclick="testAct('voice')">Hold Voice</button>
+    </div>
     <form id="otaForm" class="row">
       <input type="file" id="bin" accept=".bin" required />
-      <button type="submit" class="pri">Flash Firmware</button>
+      <button type="submit" class="pri">Flash .bin OTA</button>
     </form>
     <div class="bar" id="pbar"><div id="pfill"></div></div>
     <div class="toast" id="otaMsg"></div>
@@ -87,31 +103,67 @@ static const char WEB_UI_HTML[] PROGMEM = R"rawlit(<!doctype html>
 </div>
 <script>
 const $ = id => document.getElementById(id);
+let curTrain = false, dirtyInputs = false, recTap = 280, timer = null, nextMs = 2000;
 function fmtSec(s){s=Math.max(0,s|0);return Math.floor(s/60)+'m '+(s%60)+'s';}
+['inTap','inHold','inSleep'].forEach(id=>$(id).addEventListener('input',()=>{dirtyInputs=true;}));
+function sched(ms){ if(nextMs!==ms){ nextMs=ms; clearInterval(timer); timer=setInterval(poll,nextMs); } }
 async function poll(){
   try{
     const r = await fetch('/api/status',{cache:'no-store'});
     const d = await r.json();
-    $('rev').textContent = d.rev || 'Rev ?';
+    curTrain = !!d.training;
+    sched(curTrain ? 500 : 2000);
+    $('rev').textContent = (d.rev||'Rev ?') + ' • ' + (d.wifi_ps||'min_modem');
     $('net').textContent = (d.ip||'') + ' (' + (d.mdns||'armoryclicker.local') + ')';
     $('battPct').textContent = d.batt_pct + '%';
-    $('battPct').style.color = d.batt_pct <= 15 ? 'var(--er)' : d.batt_pct <= 35 ? 'var(--wn)' : 'var(--ok)';
+    $('battPct').style.color = d.batt_pct<=15?'var(--er)':d.batt_pct<=35?'var(--wn)':'var(--ok)';
     const vTxt = d.batt_v > 0 ? d.batt_v.toFixed(2)+' V' : 'Estimated';
-    const src = d.batt_source === 'adc_a0' ? 'ADC A0 Divider' : 'Est. (250 mAh runtime)';
-    $('battSub').textContent = vTxt + ' • ' + src;
+    $('battSub').textContent = vTxt + ' • ' + (d.batt_source==='adc_a0'?'ADC A0':'Est. (250 mAh / 22 mA)');
     $('rssi').textContent = d.rssi + ' dBm';
-    $('sleepSub').textContent = 'Awake '+fmtSec(d.awake_sec)+' • Sleep in '+fmtSec(d.sleep_in_sec)+' • Drops: '+d.wifi_drops;
+    $('sleepSub').textContent = 'Sleep in '+fmtSec(d.sleep_in_sec)+' ('+d.sleep_min+'m) • Drops: '+d.wifi_drops;
     $('trig').textContent = d.triggers_sent + ' triggers';
     $('lastAct').textContent = 'Last: ' + d.last_action;
-    $('m1').className = d.mode === 'one_button' ? 'act' : '';
-    $('m2').className = d.mode === 'two_button' ? 'act' : '';
+    $('m1').className = d.mode==='one_button'?'act':'';
+    $('m2').className = d.mode==='two_button'?'act':'';
+    $('trnBtn').className = curTrain ? 'trn' : '';
+    $('trnBtn').textContent = curTrain ? 'TRAINING ACTIVE (Click to Stop)' : 'Start Silent Trainer';
+    if(!dirtyInputs){
+      $('inTap').value = d.multi_tap_ms;
+      $('inHold').value = d.long_press_ms;
+      $('inSleep').value = d.sleep_min;
+    }
+    const smps = d.samples || [];
+    if(smps.length){
+      const gaps = smps.map(s=>s.gap_ms).filter(g=>g>0 && g<=900);
+      const holds = smps.map(s=>s.hold_ms).filter(h=>h>=260);
+      const maxG = gaps.length ? Math.max(...gaps) : 0;
+      const minH = holds.length ? Math.min(...holds) : 0;
+      if(maxG > 0){
+        recTap = Math.min(600, Math.max(140, maxG + 45));
+        $('recBtn').style.display = '';
+        $('recBtn').textContent = 'Apply Rec (' + recTap + ' ms)';
+      } else { $('recBtn').style.display = 'none'; }
+      $('trnStat').textContent = 'Slowest rapid gap: ' + (maxG?maxG+' ms':'--') + ' (Rec: '+(maxG?recTap+' ms':'--')+') • Shortest hold (>=260ms): '+(minH?minH+' ms':'--');
+      $('tapLog').innerHTML = smps.slice().reverse().map(s=>'#'+s.seq+': gap <b>'+s.gap_ms+' ms</b> • hold <b>'+s.hold_ms+' ms</b>').join('<br>');
+    } else {
+      $('recBtn').style.display = 'none';
+      $('tapLog').textContent = curTrain ? 'Listening silently for button taps...' : 'No taps captured yet.';
+    }
   }catch(e){ $('net').textContent='Offline / Reconnecting...'; }
 }
 async function post(url, txt, body){
   $('msg').textContent = 'Sending...';
   const r = await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):'{}'});
   $('msg').textContent = r.ok ? txt : ('Error '+r.status);
-  setTimeout(poll, 350);
+  setTimeout(poll, 250);
+}
+function toggleTrain(){ post('/api/train', curTrain?'Trainer stopped':'Silent Trainer ACTIVE — tap away!', {enabled: !curTrain}); }
+function applyRec(){ $('inTap').value = recTap; saveCfg(); }
+function saveCfg(){
+  dirtyInputs = false;
+  post('/api/config','Saved timings to NVS', {
+    multi_tap_ms: +$('inTap').value, long_press_ms: +$('inHold').value, sleep_min: +$('inSleep').value
+  });
 }
 function testAct(a){ post('/api/test','Sent action: '+a,{action:a}); }
 function setMode(m){ post('/api/config','Mode -> '+m,{mode:m}); }
@@ -122,14 +174,11 @@ $('otaForm').onsubmit = ev => {
   const xhr = new XMLHttpRequest();
   $('pbar').style.display='block'; $('pfill').style.width='0%'; $('otaMsg').textContent='Uploading...';
   xhr.upload.onprogress = e => { if(e.lengthComputable) $('pfill').style.width=Math.round(e.loaded*100/e.total)+'%'; };
-  xhr.onload = () => {
-    $('otaMsg').textContent = xhr.status===200 ? 'Flash complete! Rebooting (5s rescue window)...' : ('Upload failed: '+xhr.status);
-    if(xhr.status===200) setTimeout(()=>location.reload(), 8500);
-  };
-  xhr.onerror = () => { $('otaMsg').textContent='Connection lost during reboot...'; setTimeout(()=>location.reload(), 8500); };
+  xhr.onload = () => { $('otaMsg').textContent = xhr.status===200?'Flash complete! Rebooting...':'Upload failed: '+xhr.status; if(xhr.status===200) setTimeout(()=>location.reload(),8500); };
+  xhr.onerror = () => { $('otaMsg').textContent='Connection lost during reboot...'; setTimeout(()=>location.reload(),8500); };
   xhr.open('POST','/update',true); xhr.send(fd);
 };
-poll(); setInterval(poll, 2000);
+poll(); timer = setInterval(poll, nextMs);
 </script>
 </body>
 </html>)rawlit";
