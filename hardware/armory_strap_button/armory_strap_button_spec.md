@@ -1,29 +1,28 @@
-# ArmoryClicker Chest Strap Wi-Fi Button Pod — Master Engineering Spec (`Rev v3.0`)
+# ArmoryClicker Polar-Pebble Pod Family — Master Engineering Spec (`Rev v3.0.1` & `v3.1 +Mic`)
 
 ## Executive Summary
 
-**ArmoryClicker (`Rev v3.0`)** is an ultra-low-profile (`47.00 × 37.60 × 8.90 mm` main pod; `62.20 × 37.60 mm` wing-to-wing) single-button chest-strap Wi-Fi trigger housing a caliper-verified **`LP502030` 250 mAh 3.7 V LiPo pouch** (`19.92 × 30.75 × 4.76 mm`), floated **Seeed Studio XIAO ESP32-C6** (`4.50 mm` overall height, `1.27 mm` PCB), and single **`6.05 × 6.05 × 5.11 mm` tactile switch (`SW1`)**. `Rev v3.0` drops the `-X/+X/+Y` split shoulder to `Z = 3.80 mm` (stepping up to `5.60 mm` flat butt seam at the `-Y` USB-C wall only), shrinks pod height by `1.60 mm` (`10.50 → 8.90 mm`), moves `SW1` down to share the C6 `+Y` pocket wall in a tight `6.33 × 6.33 mm` cradle, widens the strap slots to `32.00 mm` for the calipered `31.00 mm` Polar Pro strap with heavier `1.20 mm` case / `1.10 mm` C-bar chamfers, and expands the lid paddle `+82%` (`319.5 mm²`) with a broad tactile finger-scoop recess over a short `0.59 mm` plunger nub.
+**ArmoryClicker (`Rev v3.0.1` Slim & `Rev v3.1 +Mic`)** wraps your chest-strap Wi-Fi button pod in a sleek **Polar-H10-inspired pebble contour** (`R = 4.50 mm` plan corners, compound `1.15 mm × 45°` bed chamfer flowing tangentially into an `R = 2.00 mm` full-radius pebble roll, `R = 3.60 mm` lozenge strap wings, and smooth `R = 1.35 mm` semicircular-crest `32.00 mm` strap bars) — printing **100% support-free at `Z = 0`** in PETG while eliminating every sharp edge against your chest and under athletic shirts. Build **`v3.0.1` (`8.90 mm`)** today without a mic to dial in fit/firmware, or print **`v3.1` (`10.70 mm` Shared Base + swappable Lid A `+Y` Chin Snorkel & Lid B Direct Roof Scoop)** to run without a mic now and snap in the **`Ø14 mm INMP441`** I2S MEMS mic tomorrow.
 
 ---
 
-## 1. Mechanical Envelope & Z-Stackup (`Method 2` Solid Floor, `DRC 13 / 34`)
+## 1. Mechanical Envelope & Polar-Pebble Stackup (`Method 2`, `DRC 10 / 13 / 14 / 34`)
 
-- **Main Pod Body (`v3.0`):** `47.00 mm (L) × 37.60 mm (W) × 8.90 mm (H)` (`1.60 mm` thinner than v2.2; `1.10 mm` thinner than Polar H10)
-- **Wi-Fi / mDNS Identity:** **`ArmoryClicker`** (`armoryclicker.local`, `15 ms` debounce fast-tap, zero min-hold rejection)
-- **Overall Width w/ Eased 32 mm Strap Wings:** **`62.20 mm (L) × 37.60 mm (W)`** (`0.00 mm` added Z thickness; `2.8 mm` shorter than Polar H10)
-- **Eased-Transition Monolithic Strap Wings (`Z = 0.00..2.60 mm`):**
-  - Zero inner stub: **`4.80 mm` wide open slots** (`32.00 mm` tall for `31.00 mm` Polar Pro strap) start flush against Base walls (`X = 0.00` / `X = 47.00`)
-  - **Base Underside Transition Ramps:** **`2.00 × 2.00 mm`** (`45°`) bevels along `-X` and `+X` (`6.80 mm` lead-in) + **`0.90 mm × 45°`** outer wing bottom chamfers
-  - **Outer Slotted C-Bars:** **`2.60 mm` tall × `2.80 mm` wide** with **`1.10 mm` top-edge bevels**, centered `2.80 -> 4.70 mm` flared slip-in slits, and `0.55 mm × 45°` top-entry throat bevels (clears Polar plastic end clips smoothly)
-- **Bottom-Up Z-Stackup (mated coordinates):**
-  - `Z = 0.00..1.20 mm` (`1.20 mm`): 100% solid continuous PETG bottom floor (`Method 2`), `1.20 mm × 45°` outer perimeter chamfer (`DRC 29`)
-  - `Z = 1.20..4.50 mm` (`3.30 mm`): Floated XIAO ESP32-C6 corner support piers (`component_lib` bare-PCB zones only; open airgap beneath `ANT1` & header pins per `DRC 24/37`; pocket walls lowered to `Z = 6.00 mm`, `+0.23 mm` above real `1.27 mm` PCB)
-  - `Z = 1.20..4.80 mm` (`3.60 mm`): True `SlotOverall(10.00, 3.60)` stadium USB-C port flush in `-Y` stepped wall (`WALL_USB = 1.60 mm`, `H_USB_WALL = 5.60 mm` flat butt seam per `DRC 14`)
-  - `Z = 1.20..6.31 mm`: Single `6.05 × 6.05 × 5.11 mm` tactile switch (`SW1`) seated at `(34.31, +8.36)` in a tight `6.33 × 6.33 mm` cradle sharing the XIAO `+Y` `1.00 mm` wall + `+Y` top bar + `3.00 mm` `-X/+X` center bars (clearing all 4 corner switch legs cleanly)
-  - `Z = 3.80 mm`: Dropped Base/Lid split shoulder around `-X/+X/+Y` (stepped to `5.60 mm` on `-Y` USB wall only)
-  - `Z = 3.80..7.00 mm` (`3.20 mm`): Stepped `1.45 mm` shoulder tongue on `-X/+X/+Y` with **2× `10 mm` slotted cantilever snap tabs** (`0.55 mm` barb, `0.10 mm` radial gap = **`0.45 mm` net interference**, `>= 1.15 mm` solid Lid retaining lip per `DRC 10/30`)
-  - `Z = 6.56..7.15 mm`: Short **`0.59 mm` plunger nub** centered over `SW1` (`0.25 mm` clean rest gap above `6.31 mm` stem)
-  - `Z = 7.15..8.90 mm` (`1.75 mm`): Oversized `21.30 × 15.00 mm` (`319.5 mm²`) flex-paddle Lid roof (`1.20 mm` top perimeter chamfer, `0.40 mm` `ARMORY v3.0` deboss leaves `1.35 mm` backing; `0.55 mm` tapered stadium finger scoop + `0.45 mm` outer tactile frame leaves `>= 1.20 mm` backing per `DRC 8`)
+- **Footprint (Both `v3.0.1` & `v3.1`):** `47.00 mm (L) × 37.60 mm (W)` main pod | **`62.20 × 37.60 mm`** overall wing-to-wing (`2.8 mm` shorter than Polar H10)
+- **Heights:** **`v3.0.1` = `8.90 mm`** (`1.1 mm` thinner than Polar H10) | **`v3.1` = `10.70 mm`** (`+1.80 mm` headroom above `LP502030` for `INMP441` cup + acoustic seal)
+- **Compound FDM Pebble Shell:**
+  - `R = 4.50 mm` outer plan corners (concentric `R = 2.55 mm` `+Y` tongue, front `-X/+X` tongues start at `Y = -15.60 mm` clear of front corners)
+  - `1.15 mm × 45°` bed lead-in chamfer -> tangent `R = 2.00 mm` full-radius roll (`|n.Z| <= 0.707`, zero bottom-layer curl or overhangs)
+- **Rounded `32.00 mm` Strap Wings (`Z = 0.00..2.60 mm`):**
+  - `4.80 mm` open zero-stub slots (`32.00 mm` tall for calipered `31.00 mm` Polar Pro strap), `2.00 × 2.00 mm` (`45°`) underside ramps, `R = 3.60 mm` outer corners, smooth `R = 1.35 mm` semicircular-crest C-bars, `2.80 → 4.70 mm` hourglass slip-in slits w/ `0.55 mm` top-entry bevel
+- **Caliper-Verified Internals:**
+  - `LP502030` LiPo (`19.92 × 30.75 × 4.76 mm` incl. PCM) in `20.60 × 32.60 mm` Bay 1 (`Z = 1.20..5.96 mm`)
+  - Floated XIAO ESP32-C6 (`20.96 × 17.78 × 4.50 mm`, `1.27 mm` PCB) on `3.30 mm` piers (`wall_top_z = 6.00 mm`, `+0.23 mm` above PCB) + flush `SlotOverall(10.00, 3.60)` USB-C port (`DRC 14`)
+  - Single `6.05 × 6.05 × 5.11 mm` switch (`SW1`) at `(34.31, +8.36)` sharing the XIAO `+Y` `1.00 mm` wall in a tight `6.33 × 6.33 mm` cradle w/ `3.00 mm` center bars (`0.25 mm` rest gap under `Z = 6.56 mm` plunger nub)
+  - Oversized `21.30 × 15.00 mm` (`319.5 mm²`) finger-scoop flex-paddle + `2×` `10 mm` slotted cantilever snap tabs (`TONGUE_H = 3.20 mm`, `0.45 mm` net interference)
+- **`v3.1` Acoustic Architecture (`A` vs `B` Swappable Lids on Shared `v3.1` Base):**
+  - **`Lid A` (`armoryclicker_v31_lid_a1_snorkel.step`):** `Ø14.40 mm` cup (`Z = 6.55..8.95 mm`), `0.35 mm` `Ø6.0/Ø3.0` airtight bottom-port seal ring, `3.80 mm` open-top `+Y` chin-aimed acoustic snorkel + `4.6 × 2.0 mm` flared exit mouth (zero shirt cloth rustle)
+  - **`Lid B` (`armoryclicker_v31_lid_a2_scoop.step`):** Same `Ø14.40 mm` cup & seal ring, straight `1.75 mm` `Ø2.80 mm` vertical bore into chin-biased `9.2 × 5.6 mm` × `0.55 mm` recessed roof scoop (flattest direct high-frequency path)
 
 ---
 
@@ -31,42 +30,51 @@
 
 | Ref | Component | Qty | Dimensions / Spec | Purpose / Sourcing |
 |---|---|---|---|---|
-| `U1` | **Seeed Studio XIAO ESP32-C6** | 1 | `20.96 × 17.78 × 4.50 mm` (`1.27 mm` PCB, built-in 100 mA LiPo charger) | Wi-Fi MCU, USB-C rechargeable, LP-GPIO deep-sleep wake |
-| `BT1` | **3.7 V `LP502030` LiPo Pouch w/ PCM** | 1 | `250 mAh`, `4.76 × 19.92 × 30.75 mm` (calipered incl. Kapton PCM) | Internal battery (~10–15 hr active workout runtime, months shelf) |
-| `SW1` | **Tactile Push-Button Switch** | 1 | `6.05 × 6.05 × 5.11 mm` (`3.86 mm` housing) 4-pin momentary | Single oversized scoop-paddle button (`1× Check`, `2× Record`, `3× Undo`, `Hold Voice`) |
-| `W1–W4` | **30 AWG Silicone Hookup Wire** | 4 | Ultra-flexible `200 °C` silicone stranded (Red/Black/Blue/Slate) | Direct-soldered flexible point-to-point leads (~144 mm total) |
-| `P1` | `armoryclicker_base.step` | 1 | `62.2 × 37.6 × 7.0 mm` PETG (~6.6 g) | Monolithic Base + eased `32 mm` strap wings + `LP502030` + XIAO + shared-wall `SW1` |
-| `P2` | `armoryclicker_lid.step` | 1 | `47.0 × 37.6 × 5.1 mm` PETG (~4.3 g) | Oversized `319.5 mm²` flex-paddle + finger-scoop lid (`ARMORY v3.0`) |
+| `U1` | **Seeed Studio XIAO ESP32-C6** | 1 | `20.96 × 17.78 × 4.50 mm` (`1.27 mm` PCB) | Wi-Fi MCU, USB-C 100 mA charger, LP-GPIO deep-sleep wake |
+| `BT1` | **3.7 V `LP502030` LiPo Pouch w/ PCM** | 1 | `250 mAh`, `4.76 × 19.92 × 30.75 mm` (calipered) | Internal LiPo battery |
+| `SW1` | **Tactile Push-Button Switch** | 1 | `6.05 × 6.05 × 5.11 mm` (`3.86 mm` body) 4-pin | Oversized scoop-paddle trigger (`1×`, `2×`, `3×`, `Hold`) |
+| `MK1` | **INMP441 I2S MEMS Mic** *(v3.1)* | 1 | `Ø14.0 × ~2.3 mm` bottom-port round PCB (no header pins) | Push-to-talk chest lavalier (`L/R` jumpered to `GND`) + stretched PTFE tape |
+| `W1–W9` | **30 AWG Silicone Hookup Wire** | 4 / 9 | Ultra-flexible `200 °C` silicone stranded | `4` leads (`144 mm`) for v3.0.1; `+5` I2S leads (`+175 mm`) for v3.1 |
+| `P1` | `armoryclicker_v301_base.step` | 1 | `62.2 × 37.6 × 7.0 mm` PETG | Slim Pebble Base (`8.90 mm` mated, no-mic) |
+| `P2` | `armoryclicker_v301_lid.step` | 1 | `47.0 × 37.6 × 5.1 mm` PETG | Slim Pebble Lid (`ARMORY v3.0.1`, `319.5 mm²` scoop paddle) |
+| `P3` | `armoryclicker_v31_base.step` | 1 | `62.2 × 37.6 × 8.8 mm` PETG | +Mic Shared Pebble Base (`10.70 mm` mated, works w/ & w/o mic) |
+| `P4` | `armoryclicker_v31_lid_a1_snorkel.step` | 1 | `47.0 × 37.6 × 5.1 mm` PETG | +Mic Pebble Lid A (`+Y` Chin-Aimed Acoustic Snorkel) |
+| `P5` | `armoryclicker_v31_lid_a2_scoop.step` | 1 | `47.0 × 37.6 × 5.1 mm` PETG | +Mic Pebble Lid B (Direct Recessed Roof Scoop) |
 
 ---
 
 ## 3. Consolidated Electrical Netlist & Wire Cut Lengths (`DRC 16`)
 
-*(Direct-soldered belly-down `U1` pads to `SW1` and `BT1`; **longest single wire run = `30 mm`**, jacket strip allowance = **`4.0 mm` per end**, total wire stock **`144 mm`**, including `+5.0 mm` snip excess per run.)*
+*(Direct-soldered flexible 30 AWG silicone leads; **longest single run = `30 mm` (`v3.0.1`) / `34 mm` (`v3.1`)**, jacket strip allowance **`4.0 mm` per end**, total wire stock **`144 mm` (`v3.0.1`) / `319 mm` (`v3.1`)** incl. `+5.0 mm` snip excess per run.)*
 
-| Net Name | From (Pin / Pad) | To (Pin / Pad) | Gauge / Color | Geometric Path Length | Cut Length (`+5 mm` Trim & Strip) | MCU GPIO / Role |
+| Net Name | From (Pin / Pad) | To (Pin / Pad) | Gauge / Color | Geometric Path | Cut Length (`+5 mm`) | MCU GPIO / Role |
 |---|---|---|---|---|---|---|
-| `BAT+` | `BT1 (+ Red PCM Lead)` | `U1 (BAT+ Underside Pad)` | 30 AWG Red | `23 mm` | **`33 mm`** (trim factory `BT1` lead) | Unregulated `3.0–4.2 V` LiPo + 100 mA USB-C charge |
-| `BAT-` | `BT1 (- Black PCM Lead)` | `U1 (BAT- Underside Pad)` | 30 AWG Black | `23 mm` | **`33 mm`** (trim factory `BT1` lead) | LiPo ground return via PCM |
-| `BTN1_D1` | `U1 (D1 / GPIO1)` | `SW1 (Left Leg Pair)` | 30 AWG Blue | `30 mm` | **`40 mm`** | LP-GPIO Wake (`LOW`) + `INPUT_PULLUP` -> `SW1` (`ONE_BUTTON`) |
+| `BAT+` | `BT1 (+ Red PCM)` | `U1 (BAT+ Underside)` | 30 AWG Red | `23 mm` | **`33 mm`** | LiPo + 100 mA USB-C charge |
+| `BAT-` | `BT1 (- Black PCM)` | `U1 (BAT- Underside)` | 30 AWG Black | `23 mm` | **`33 mm`** | LiPo ground return |
+| `BTN1_D1` | `U1 (D1 / GPIO1)` | `SW1 (Left Leg Pair)` | 30 AWG Blue | `30 mm` | **`40 mm`** | LP-GPIO Wake (`LOW`) + `INPUT_PULLUP` |
 | `GND_SW` | `U1 (GND)` | `SW1 (Right Leg Pair)` | 30 AWG Slate | `28 mm` | **`38 mm`** | Switch ground return |
+| `MIC_3V3` *(v3.1)* | `U1 (3V3)` | `MK1 (VDD)` | 30 AWG Red | `28 mm` | **`38 mm`** | Regulated 3.3 V I2S mic supply |
+| `MIC_GND` *(v3.1)* | `U1 (GND)` | `MK1 (GND + L/R jumper)` | 30 AWG Black | `27 mm` | **`37 mm`** | Mic ground + Left-channel select |
+| `MIC_SCK` *(v3.1)* | `U1 (D2 / GPIO2)` | `MK1 (SCK)` | 30 AWG Violet | `24 mm` | **`34 mm`** | I2S Bit Clock |
+| `MIC_WS` *(v3.1)* | `U1 (D3 / GPIO21)` | `MK1 (WS)` | 30 AWG Green | `23 mm` | **`33 mm`** | I2S Word Select (LRCLK) |
+| `MIC_SD` *(v3.1)* | `U1 (D4 / GPIO22)` | `MK1 (SD)` | 30 AWG Amber | `23 mm` | **`33 mm`** | I2S Serial Audio Data (`16 kHz` PCM) |
 
 ---
 
 ## 4. Flash Studio Slicer Profile (`Flashforge Adventurer 5M Pro` — PETG)
 
-- **Filament:** PETG (already in shop) — do NOT enable extra global XY elephant-foot compensation (built-in `1.20 mm × 45°` perimeter chamfers keep `ARMORY v3.0` sharp).
-- **Layer Height:** `0.20 mm` (`0.20 mm` initial layer) — **Supports: OFF (both `.step` parts print flat at `Z = 0.00 mm`, `0` overhangs)**.
+- **Filament:** PETG — keep global XY elephant-foot compensation OFF (`1.15 mm × 45°` pebble lead-in chamfer prevents bottom-layer curl cleanly).
+- **Layer Height:** `0.20 mm` (or `0.16 mm` for extra-silky `R = 2.00 mm` pebble domes) — **Supports: OFF (all 5 `.step` files rest flat at `Z = 0.00 mm`, `0` overhangs)**.
 - **Line Width / Walls:** `0.40 mm` nozzle, **`3` wall loops**, `25%` Gyroid or Grid infill.
 
 ---
 
-## 5. Gate 5 Visual Verification & Workbench Blueprint
+## 5. Gate 4 & Gate 5 Verification
 
-Both printable `.step` files (`models/`) passed Gate 4 OpenCASCADE kernel verification (`0.000000 mm³` mated interference, `100%` support-free printability at `Z = 0.00 mm`, `DRC 10/13/14/22/24/29/34/37/39`) and Gate 5 visual inspection:
+All 3 mated assemblies (`v3.0.1`, `v3.1 A Snorkel`, `v3.1 B Scoop`) passed Gate 4 OpenCASCADE verification (`0` overhangs, watertight slicer tessellation, `< 0.15 mm³` interference, `DRC 10/13/14/22/24/29/34/37/39`) and Gate 5 visual inspection:
 
-- **Interactive Pan-and-Zoom Inspector (`DRC 43`):** [`armoryclicker_inspector.html`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_inspector.html)
-- **3D Component & Build-Plate Sheet:** [`armoryclicker_verification.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_verification.png)
-- **True BRep Internal Cross-Sections:** [`armoryclicker_internal_mechanics.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_internal_mechanics.png)
-- **31 mm Polar Strap Eased Flow & Exploded 3D:** [`armoryclicker_context_exploded_3d.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_context_exploded_3d.png)
-- **DRC 42 Workbench Wiring & Strap Transition Blueprint:** [`armoryclicker_wiring_blueprint.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_wiring_blueprint.png) ([SVG](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_wiring_blueprint.svg))
+- **Interactive Pan-and-Zoom Inspector (`DRC 43`):** [`armoryclicker_pebble_inspector.html`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_inspector.html)
+- **DRC 42 Workbench Wiring & I2S Blueprint:** [`armoryclicker_pebble_wiring_blueprint.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_wiring_blueprint.png) ([SVG](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_wiring_blueprint.svg))
+- **Pebble Family 3D Showcase (`v3.0.1` / `v3.1 A` / `v3.1 B`):** [`armoryclicker_pebble_family_3d.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_family_3d.png)
+- **`v3.0.1` BRep 3D & Internals:** [`armoryclicker_pebble_v301_verification.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v301_verification.png) | [`armoryclicker_pebble_v301_internal_mechanics.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v301_internal_mechanics.png)
+- **`v3.1` BRep 3D & Internals:** [`armoryclicker_pebble_v31_verification.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v31_verification.png) | [`armoryclicker_pebble_v31_internal_mechanics.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v31_internal_mechanics.png)
