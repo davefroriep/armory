@@ -13,8 +13,9 @@
 - **Compound FDM Pebble Shell:**
   - `R = 4.50 mm` outer plan corners (concentric `R = 2.55 mm` `+Y` tongue, front `-X/+X` tongues start at `Y = -15.60 mm` clear of front corners)
   - `1.15 mm × 45°` bed lead-in chamfer -> tangent `R = 2.00 mm` full-radius roll (`|n.Z| <= 0.707`, zero bottom-layer curl or overhangs)
-- **Option 1 Ultra-Shallow `~10.5°` Glide Strap Wings (`Z = 0.00..1.60 mm`):**
-  - `6.00 mm` open zero-stub slots (`32.00 mm` tall for calipered `31.00 mm` Polar Pro strap), **`2.60 mm` (`45°`) -> `R = 1.60 mm` tangent-rolled Base underside ramps** (`Z = 0.00..3.26 mm`), `R = 3.60 mm` lozenge corners, low-profile `1.60 × 3.40 mm` full-radius (`R = 1.00 mm`) C-bars, `2.80 → 4.70 mm` hourglass slip-in slits w/ `0.45 mm` top-entry bevel
+- **Option 1 Ultra-Shallow `~10.5°` Glide Strap Wings & 3D Flared Buttress Roots:**
+  - `6.00 mm` open zero-stub slots (`32.00 mm` tall for calipered `31.00 mm` Polar Pro strap), **`2.60 mm` (`45°`) -> `R = 1.60 mm` tangent-rolled Base underside ramps** (`Z = 0.00..3.26 mm` across `31.60 mm`), `R = 3.60 mm` outer-only lozenge corners (zero body-side pinch), low-profile `1.60 × 3.40 mm` full-radius (`R = 1.00 mm`) C-bars, `2.80 → 4.70 mm` hourglass slip-in slits w/ `0.45 mm` top-entry bevel
+  - **Monolithic Flared Attachment Roots (`12×` Root Cross-Section):** `2.40 mm` thick side bridge arms along `|Y| = 16.00..18.80 mm` smoothly flare up to **`3.40 mm` tall × `4.20 mm` wide buttresses** (with `R = 1.40 mm` concave inner slot fillets, seamless `0.45 → 1.15 mm` bed chamfer transition, and `0.55 mm` eased top outer bevel) fusing deep into the `R = 4.50 mm` pod corners below `h_shelf` (`0.00 mm` Lid collision)
 - **Caliper-Verified Internals & Wireways:**
   - `LP502030` LiPo (`19.92 × 30.75 × 4.76 mm` incl. PCM) in `20.60 × 32.60 mm` Bay 1 (`Z = 1.20..5.96 mm`) with **`DIV1` terminating at `Y = +11.40 mm`** for a **`4.00 mm` flush `+Y` battery wire corridor** straight down to `Z = 1.20 mm` against the perimeter wall
   - Floated XIAO ESP32-C6 (`20.96 × 17.78 × 4.50 mm`, `1.27 mm` PCB) on `3.30 mm` piers (`wall_top_z = 6.00 mm`) + flush `SlotOverall(10.00, 3.60)` USB-C port (`DRC 14`) + **dual `2.40 mm` open-top drop-in wire slots** (`X = 28.10..30.50` & `38.12..40.52`) in the XIAO north (`+Y`) wall flanking `SW1` for optional under-PCB pin-barrel routing

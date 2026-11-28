@@ -92,9 +92,13 @@ ROOF_T = 1.75                 # >= 1.35 mm backing under 0.40 mm deboss
 # Monolithic Ultra-Shallow 10.5-deg Glide Strap Wings (31 mm Polar Pro Strap -> 32 mm slot)
 WING_EXT = 9.40               # 65.80 mm wing-to-wing (~Polar H10 65 mm)
 WING_H = 1.60                 # Ultra-low 1.60 mm lozenge C-bar (cuts climb by 1.00 mm)
+WING_ARM_H = 2.40             # Stout 2.40 mm side bridge arms along |Y| in [16.00, 18.80]
+WING_ROOT_H = 3.40            # Flared 3.40 mm buttress crown (< h_shelf=3.80 -> zero Lid collision / DRC 34 clean)
 WING_OUTER_BAR = 3.40         # Wide stout 3.40 x 1.60 mm rounded lozenge C-bar
 SLOT_W_X = WING_EXT - WING_OUTER_BAR  # 6.00 mm open slot flush at X=0 / X=47
 SLOT_LEN_Y = 32.00            # Y in [-16.00, +16.00]
+SLOT_RAMP_Y = 31.60           # Y in [-15.80, +15.80] so ramp never undercuts |Y|>=16.00 bridge arms
+SLOT_INNER_FLARE_R = 1.40     # Concave XY root fillet at (0, +/-16) & (47, +/-16) -> 4.20 mm wide root
 BASE_RAMP_DX = 2.60           # 45-deg bed-legal ramp -> R=1.60 mm tangent roll to Z=3.26 mm
 BASE_RAMP_DZ = 2.60
 SLIT_THROAT_HALF_Y = 1.40
@@ -146,6 +150,15 @@ def _rounded_rect_prism(x0, x1, y0, y1, z0, z1, r):
     cx, cy = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
     sk = Plane.XY.offset(z0) * Rectangle(x1 - x0, y1 - y0)
     sk = fillet(sk.vertices(), r)
+    return extrude(sk, amount=z1 - z0).translate((cx, cy, 0.0))
+
+
+def _outer_rounded_rect_prism(x0, x1, y0, y1, z0, z1, r_outer, outer_side):
+    """Rounded rectangle with fillets ONLY on the outer vertices so body-side roots stay 100% solid and pinch-free."""
+    cx, cy = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
+    sk = Plane.XY.offset(z0) * Rectangle(x1 - x0, y1 - y0)
+    outer_verts = [v for v in sk.vertices() if (v.X < 0.0 if outer_side == "-X" else v.X > 0.0)]
+    sk = fillet(outer_verts, r_outer)
     return extrude(sk, amount=z1 - z0).translate((cx, cy, 0.0))
 
 
@@ -236,20 +249,104 @@ def _build_snap_tongue_with_custom_barb(tongue_solid, lid_clr_solid, h_shelf):
 
 
 def _add_rounded_strap_wings(base):
-    """Option 1 Ultra-Shallow ~10.5-deg Glide Strap Wings: 6.00 mm slot, 1.60x3.40 mm lozenge C-bars & tangent-rolled 2.60 mm Base ramps."""
-    left_wing = _rounded_rect_prism(-WING_EXT, 1.80, Y_MIN, Y_MAX, 0.0, WING_H, 3.60)
-    right_wing = _rounded_rect_prism(ENC_L - 1.80, ENC_L + WING_EXT, Y_MIN, Y_MAX, 0.0, WING_H, 3.60)
-    for wg in (left_wing, right_wing):
-        wg_bot = [e for e in wg.edges() if abs(e.bounding_box().min.Z) < 0.05 and abs(e.bounding_box().max.Z) < 0.05]
-        base = base + chamfer(wg_bot, length=0.45)
+    """Option 1 Ultra-Shallow ~10.5-deg Glide Strap Wings w/ Monolithic 3D Flared Buttress Roots (no pinch point!)."""
+    # A. Outer-only-rounded wing blanks (R=3.60 mm ONLY on outer wing tips; inner body-side edges stay straight & deep into hull)
+    left_wing = _outer_rounded_rect_prism(-WING_EXT, 4.50, Y_MIN, Y_MAX, 0.0, WING_H, 3.60, "-X")
+    right_wing = _outer_rounded_rect_prism(ENC_L - 4.50, ENC_L + WING_EXT, Y_MIN, Y_MAX, 0.0, WING_H, 3.60, "+X")
+    wings_solid = None
+    for wg, x_inner_face in ((left_wing, 4.50), (right_wing, ENC_L - 4.50)):
+        wg_bot = [
+            e for e in wg.edges()
+            if abs(e.bounding_box().min.Z) < 0.05
+            and abs(e.bounding_box().max.Z) < 0.05
+            and not (abs(e.bounding_box().min.X - x_inner_face) < 0.05 and abs(e.bounding_box().max.X - x_inner_face) < 0.05)
+        ]
+        wgc = chamfer(wg_bot, length=0.45)
+        wings_solid = wgc if wings_solid is None else (wings_solid + wgc)
 
+    # B. Raised side bridge arms (2.40 mm) + 3D vertical root buttresses flaring smoothly up to 3.40 mm into pod corners
+    arm_xz_l = [
+        (-SLOT_W_X, 0.0),
+        (-SLOT_W_X, WING_H),
+        (-SLOT_W_X + 0.80, WING_ARM_H),
+        (-2.20, WING_ARM_H),
+        (-0.20, WING_ROOT_H),
+        (+4.50, WING_ROOT_H),
+        (+4.50, 0.0),
+    ]
+    arm_xz_r = [(ENC_L - x, z) for (x, z) in reversed(arm_xz_l)]
+    for arm_pts in (arm_xz_l, arm_xz_r):
+        for y0_a, y1_a in ((Y_MIN, -0.5 * SLOT_LEN_Y), (+0.5 * SLOT_LEN_Y, Y_MAX)):
+            arm = extrude(
+                make_face(Plane.XZ * Polyline(*arm_pts, close=True)),
+                amount=y1_a - y0_a,
+                dir=(0, 1, 0),
+            ).translate((0.0, y0_a, 0.0))
+            wings_solid = wings_solid + arm
+
+    # C. Seamless outer |Y|=18.80 bottom chamfer transition (0.45 -> 1.15 mm) & eased 0.55 mm top outer bevel
+    for side in (-1, +1):
+        x_out = -5.80 if side < 0 else (ENC_L + 5.80)
+        x_mid0 = -6.00 if side < 0 else (ENC_L + 6.00)
+        x_mid1 = -5.20 if side < 0 else (ENC_L + 5.20)
+        x_mid2 = -2.20 if side < 0 else (ENC_L + 2.20)
+        x_mid3 = -0.20 if side < 0 else (ENC_L + 0.20)
+        x_in = +4.50 if side < 0 else (ENC_L - 4.50)
+        x_in_bot = +4.52 if side < 0 else (ENC_L - 4.52)
+
+        for ysgn in (-1.0, +1.0):
+            y_edge = Y_MAX if ysgn > 0 else Y_MIN
+
+            def _bot_face(xp, c):
+                pts = (
+                    [(y_edge - c - 0.35, -0.35), (y_edge + 0.35, -0.35), (y_edge + 0.35, c + 0.35)]
+                    if ysgn > 0
+                    else [(y_edge + c + 0.35, -0.35), (y_edge - 0.35, -0.35), (y_edge - 0.35, c + 0.35)]
+                )
+                return make_face(Plane.YZ.offset(xp) * Polyline(*pts, close=True))
+
+            wings_solid = wings_solid - loft([_bot_face(x_out, 0.45), _bot_face(x_in_bot, PEBBLE_CHAMFER)])
+
+            def _top_face(xp, zt, b):
+                pts = (
+                    [(y_edge - b - 0.35, zt + 0.35), (y_edge + 0.35, zt + 0.35), (y_edge + 0.35, zt - b - 0.35)]
+                    if ysgn > 0
+                    else [(y_edge + b + 0.35, zt + 0.35), (y_edge - 0.35, zt + 0.35), (y_edge - 0.35, zt - b - 0.35)]
+                )
+                return make_face(Plane.YZ.offset(xp) * Polyline(*pts, close=True))
+
+            top_stations = [
+                (x_mid0, WING_H, 0.05),
+                (x_mid1, WING_ARM_H, 0.55),
+                (x_mid2, WING_ARM_H, 0.55),
+                (x_mid3, WING_ROOT_H, 0.55),
+                (x_in, WING_ROOT_H, 0.55),
+            ]
+            for idx_s in range(len(top_stations) - 1):
+                xa, za, ba = top_stations[idx_s]
+                xb, zb, bb = top_stations[idx_s + 1]
+                wings_solid = wings_solid - loft([_top_face(xa, za, ba), _top_face(xb, zb, bb)])
+
+    # D. Interior cavity guard: ensure zero wing root solid enters the LiPo or XIAO compartment
+    wings_solid = wings_solid - PosBox(CAV_X0, CAV_X1, CAV_Y0, CAV_Y1, FLOOR_T, 20.0)
+
+    # E. Slot cutouts with R=1.40 mm concave inner root flares (keeps 31 mm strap clear while widening body attachment)
     left_bar_x1 = -SLOT_W_X                # -6.00 mm
     right_bar_x0 = ENC_L + SLOT_W_X       # +53.00 mm
-    for sx0, sx1 in ((left_bar_x1, 0.0), (ENC_L, right_bar_x0)):
-        slot_cut = _rounded_rect_prism(sx0, sx1, -0.5 * SLOT_LEN_Y, 0.5 * SLOT_LEN_Y, -0.50, WING_H + 0.50, 0.80)
-        base = base - slot_cut
+    for sx0, sx1, r_left, r_right in (
+        (left_bar_x1, 0.0, 0.80, SLOT_INNER_FLARE_R),
+        (ENC_L, right_bar_x0, SLOT_INNER_FLARE_R, 0.80),
+    ):
+        cx_s = 0.5 * (sx0 + sx1)
+        sk_s = Plane.XY.offset(-0.50) * Rectangle(sx1 - sx0, SLOT_LEN_Y)
+        sk_s = fillet([v for v in sk_s.vertices() if v.X < 0.0], r_left)
+        sk_s = fillet([v for v in sk_s.vertices() if v.X > 0.0], r_right)
+        slot_cut = extrude(sk_s, amount=WING_ROOT_H + 1.00).translate((cx_s, 0.0, 0.0))
+        wings_solid = wings_solid - slot_cut
 
-    # Smooth 45-deg -> R=1.60 mm tangent-rolled Base underside strap ramps across 32.00 mm window (Z = 0..3.26 mm)
+    base = base + wings_solid
+
+    # Smooth 45-deg -> R=1.60 mm tangent-rolled Base underside strap ramps across SLOT_RAMP_Y (never cuts |Y|>=16 bridge arms)
     r_roll = 1.60
     z_roll_top = (BASE_RAMP_DX - r_roll) + r_roll * math.sqrt(2.0)  # 3.2627 mm
     n_roll = 10
@@ -258,12 +355,12 @@ def _add_rounded_strap_wings(base):
          z_roll_top + r_roll * math.sin(math.pi + 0.25 * math.pi * k / n_roll))
         for k in range(n_roll + 1)
     ]
-    ramp_l_pts = [(-0.25, -0.25), (BASE_RAMP_DX + 0.25, -0.25), (BASE_RAMP_DX, 0.0)] + list(reversed(l_roll_pts)) + [(-0.25, z_roll_top)]
+    ramp_l_pts = [(-0.02, -0.25), (BASE_RAMP_DX + 0.25, -0.25), (BASE_RAMP_DX, 0.0)] + list(reversed(l_roll_pts)) + [(-0.02, z_roll_top)]
     ramp_r_pts = [(ENC_L - x, z) for (x, z) in reversed(ramp_l_pts)]
     for rp in (ramp_l_pts, ramp_r_pts):
         ramp_cut = extrude(
-            make_face(Plane.XZ.offset(-0.5 * SLOT_LEN_Y) * Polyline(*rp, close=True)),
-            amount=SLOT_LEN_Y,
+            make_face(Plane.XZ.offset(-0.5 * SLOT_RAMP_Y) * Polyline(*rp, close=True)),
+            amount=SLOT_RAMP_Y,
             dir=(0, -1, 0),
         )
         base = base - ramp_cut
@@ -338,6 +435,20 @@ def _add_rounded_strap_wings(base):
 
     assert not base.is_inside((-WING_EXT + 1.70, 0.0, 0.80)), "Left (-X) wing slip-in slit must be open air!"
     assert not base.is_inside((ENC_L + WING_EXT - 1.70, 0.0, 0.80)), "Right (+X) wing slip-in slit must be open air!"
+
+    # G. Structural wing-to-body junction & cavity/strap clearance assertions
+    for xr, xin in ((0.0, -0.25), (ENC_L, ENC_L + 0.25)):
+        for sy in (-1.0, +1.0):
+            assert base.is_inside((xr, sy * 16.80, 0.20)), f"Pinched wing bed root at x={xr}, y={sy * 16.80}!"
+            assert base.is_inside((xr, sy * 17.20, 1.80)), f"Pinched wing mid root at x={xr}, y={sy * 17.20}!"
+            assert base.is_inside((xr, sy * 17.20, 3.10)), f"Missing upper buttress flare at x={xr}, y={sy * 17.20}!"
+            assert base.is_inside((xin, sy * 15.80, 0.80)), f"Missing concave XY root flare at x={xin}, y={sy * 15.80}!"
+    for sx in (-3.00, ENC_L + 3.00):
+        for sy in (-15.50, +15.50):
+            assert not base.is_inside((sx, sy, 1.00)), f"31 mm strap clearance blocked at x={sx}, y={sy}!"
+    for cx in (CAV_X0 + 0.50, CAV_X1 - 0.50):
+        for cy in (CAV_Y0 + 0.50, CAV_Y1 - 0.50):
+            assert not base.is_inside((cx, cy, FLOOR_T + 0.50)), f"Wing buttress intruded cavity at ({cx}, {cy})!"
     return base
 
 
