@@ -31,6 +31,39 @@ export interface RollingPlan {
   steps: PlanStep[];
 }
 
+export type ScheduleEventAction =
+  | 'pushed'
+  | 'carried_over'
+  | 'pulled_early'
+  | 'skipped'
+  | 'removed'
+  | 'shifted'
+  | 'missed_rollover'
+  | 'completed'
+  | 'done_early'
+  | 'unfinished_split'
+  | 'unfinished_deleted';
+
+export interface ScheduleEvent {
+  id: string;
+  ts: number;
+  /** Local YYYY-MM-DD when this event was recorded. */
+  ymd: string;
+  action: ScheduleEventAction;
+  /** `"stepIndex:slotIndex"`, `"extra:<id>"`, or `"step:<index>"`. */
+  planSlot: string;
+  stepIndex?: number;
+  slotIndex?: number;
+  slotName: string;
+  equipment: StripModality;
+  programId?: string | null;
+  /** Prior/original scheduled date (`YYYY-MM-DD`). */
+  fromYmd?: string | null;
+  /** Destination/actual date (`YYYY-MM-DD`). */
+  toYmd?: string | null;
+  detail?: string;
+}
+
 export interface QueueState {
   planId: string;
   /** 0-based index into `plan.steps` (`plan.steps.length` when finished). */
@@ -55,6 +88,8 @@ export interface QueueState {
   extras?: ExtraWorkout[];
   /** Intervals.icu activity IDs already consumed so we never double-advance. */
   consumedIds: string[];
+  /** Append-only audit stream of schedule moves, skips, removals, rollovers, and completions. */
+  scheduleLog?: ScheduleEvent[];
 }
 
 export interface ExtraWorkoutItem {
@@ -231,7 +266,29 @@ export const defaultQueueState = (): QueueState => ({
   stagedDate: null,
   slotDates: {},
   consumedIds: [],
+  scheduleLog: [],
 });
+
+const scheduleEventDedupKey = (e: ScheduleEvent): string =>
+  `${e.action}|${e.planSlot}|${e.fromYmd ?? ''}|${e.toYmd ?? ''}|${e.ymd}`;
+
+/** Appends schedule events without duplicating identical same-day transitions, capped at `maxLen`. */
+export function appendScheduleEvents(
+  existing: ScheduleEvent[] | undefined,
+  incoming: ScheduleEvent[],
+  maxLen = 500,
+): ScheduleEvent[] {
+  const base = existing ? [...existing] : [];
+  if (!incoming.length) return base.slice(-maxLen);
+  const seen = new Set(base.map(scheduleEventDedupKey));
+  for (const ev of incoming) {
+    const dk = scheduleEventDedupKey(ev);
+    if (seen.has(dk)) continue;
+    seen.add(dk);
+    base.push(ev);
+  }
+  return base.length > maxLen ? base.slice(-maxLen) : base;
+}
 
 const strengthSlot = (week: number, day: number, label: string, desc: string, mins = 50): PlanSlot => ({
   equipment: 'strength',
@@ -420,11 +477,24 @@ export function reconcileQueue(args: {
   const skippedSlots: Record<string, string> = { ...(state.skippedSlots ?? {}) };
   const removedSlots: Record<string, string> = { ...(state.removedSlots ?? {}) };
   const carryOver: { planSlot: string; date: string }[] = (state.carryOver ?? []).map((c) => ({ ...c }));
+  const priorStagedDate = state.stagedDate;
+  const priorSlotDates: Record<number, string> = { ...(state.slotDates ?? {}) };
+  const priorCarryDates = new Map((state.carryOver ?? []).map((c) => [c.planSlot, c.date]));
+  const priorExtraDates = new Map((state.extras ?? []).map((x) => [x.id, x.date]));
+  const incomingEvents: ScheduleEvent[] = [];
   const extras: ExtraWorkout[] = (state.extras ?? []).map((x) =>
     !x.doneDate && !x.skippedDate && x.date < today ? { ...x, date: today } : { ...x },
   );
   let stagedDate = state.stagedDate;
   let justAdvanced = false;
+  let evSeq = 0;
+  const makeEv = (
+    partial: Omit<ScheduleEvent, 'id' | 'ts'>,
+  ): ScheduleEvent => ({
+    ...partial,
+    id: `ev-${today}-${++evSeq}-${partial.action}-${partial.planSlot}`,
+    ts: Date.now(),
+  });
 
   const isSlotResolvedOnStep = (si: number): boolean => {
     const k = slotKey(stepIndex, si);
@@ -480,12 +550,28 @@ export function reconcileQueue(args: {
     if (carryIdx >= 0) {
       const [hit] = carryOver.splice(carryIdx, 1);
       const p = parseSlotKey(hit.planSlot)!;
+      const futSlot = plan.steps[p.stepIndex]?.slots[p.slotIndex];
       if (p.stepIndex === stepIndex) {
         completedSlots.add(p.slotIndex);
         delete slotDates[p.slotIndex];
         if (actDate > curLatest) curLatest = actDate;
       } else {
         doneEarly[hit.planSlot] = actDate;
+      }
+      if (futSlot) {
+        incomingEvents.push(makeEv({
+          ymd: actDate,
+          action: p.stepIndex > stepIndex ? 'done_early' : 'completed',
+          planSlot: hit.planSlot,
+          stepIndex: p.stepIndex,
+          slotIndex: p.slotIndex,
+          slotName: futSlot.name,
+          equipment: modalityOf(futSlot),
+          programId: futSlot.programId ?? null,
+          fromYmd: priorCarryDates.get(hit.planSlot) ?? actDate,
+          toYmd: actDate,
+          ...(act.name ? { detail: act.name } : {}),
+        }));
       }
       delete skippedSlots[hit.planSlot];
       delete removedSlots[hit.planSlot];
@@ -499,10 +585,24 @@ export function reconcileQueue(args: {
         (sl, si) => !isSlotResolvedOnStep(si) && activityMatchesSlot(act, sl) && !hasExplicitConflict(act.name, sl.name),
       );
       if (idx >= 0) {
+        const matchedSlot = step.slots[idx];
         completedSlots.add(idx);
         consumed.add(String(act.id));
         delete slotDates[idx];
         if (actDate > curLatest) curLatest = actDate;
+        incomingEvents.push(makeEv({
+          ymd: actDate,
+          action: 'completed',
+          planSlot: slotKey(stepIndex, idx),
+          stepIndex,
+          slotIndex: idx,
+          slotName: matchedSlot.name,
+          equipment: modalityOf(matchedSlot),
+          programId: matchedSlot.programId ?? null,
+          fromYmd: priorSlotDates[idx] ?? priorStagedDate ?? actDate,
+          toYmd: actDate,
+          ...(act.name ? { detail: act.name } : {}),
+        }));
         continue;
       }
       if (routineTag(act.name) || cardioTag(act.name)) {
@@ -512,8 +612,22 @@ export function reconcileQueue(args: {
           for (let slIdx = 0; slIdx < fut.slots.length; slIdx++) {
             const k = slotKey(sIdx, slIdx);
             if (!doneEarly[k] && !skippedSlots[k] && !removedSlots[k] && activityMatchesSlot(act, fut.slots[slIdx]) && matchesExplicitTag(act.name, fut.slots[slIdx].name)) {
+              const futSlot = fut.slots[slIdx];
               doneEarly[k] = actDate;
               consumed.add(String(act.id));
+              incomingEvents.push(makeEv({
+                ymd: actDate,
+                action: 'done_early',
+                planSlot: k,
+                stepIndex: sIdx,
+                slotIndex: slIdx,
+                slotName: futSlot.name,
+                equipment: modalityOf(futSlot),
+                programId: futSlot.programId ?? null,
+                fromYmd: null,
+                toYmd: actDate,
+                ...(act.name ? { detail: act.name } : {}),
+              }));
               matched = true;
               break;
             }
@@ -550,6 +664,29 @@ export function reconcileQueue(args: {
     stagedDate = stepIndex < plan.steps.length ? nextTrainingDate(nextBase, restDay) : null;
   }
 
+  // Detect passive overnight rollovers for slots/carry-overs/extras that were scheduled strictly before today
+  if (!justAdvanced && stepIndex === state.stepIndex && stepIndex < plan.steps.length) {
+    const step = plan.steps[stepIndex];
+    step.slots.forEach((slot, si) => {
+      if (isSlotResolvedOnStep(si)) return;
+      const prevDate = priorSlotDates[si] ?? priorStagedDate;
+      if (prevDate && prevDate < today) {
+        incomingEvents.push(makeEv({
+          ymd: today,
+          action: 'missed_rollover',
+          planSlot: slotKey(stepIndex, si),
+          stepIndex,
+          slotIndex: si,
+          slotName: slot.name,
+          equipment: modalityOf(slot),
+          programId: slot.programId ?? null,
+          fromYmd: prevDate,
+          toYmd: today,
+        }));
+      }
+    });
+  }
+
   for (const [k, d] of Object.entries(slotDates)) {
     if (d <= today) delete slotDates[Number(k)];
   }
@@ -561,7 +698,47 @@ export function reconcileQueue(args: {
     stagedDate = null;
   }
 
-  const cleanCarry = carryOver.filter((c) => !doneEarly[c.planSlot] && !skippedSlots[c.planSlot] && !removedSlots[c.planSlot]);
+  const cleanCarry = carryOver
+    .filter((c) => !doneEarly[c.planSlot] && !skippedSlots[c.planSlot] && !removedSlots[c.planSlot])
+    .map((c) => {
+      if (c.date < today) {
+        const p = parseSlotKey(c.planSlot);
+        const slot = p ? plan.steps[p.stepIndex]?.slots[p.slotIndex] : undefined;
+        if (p && slot) {
+          incomingEvents.push(makeEv({
+            ymd: today,
+            action: 'missed_rollover',
+            planSlot: c.planSlot,
+            stepIndex: p.stepIndex,
+            slotIndex: p.slotIndex,
+            slotName: slot.name,
+            equipment: modalityOf(slot),
+            programId: slot.programId ?? null,
+            fromYmd: c.date,
+            toYmd: today,
+          }));
+        }
+        return { ...c, date: today };
+      }
+      return c;
+    });
+
+  for (const x of extras) {
+    const prevD = priorExtraDates.get(x.id);
+    if (!x.doneDate && !x.skippedDate && prevD && prevD < today) {
+      incomingEvents.push(makeEv({
+        ymd: today,
+        action: 'missed_rollover',
+        planSlot: extraKey(x.id),
+        slotName: x.name,
+        equipment: modalityOf(x),
+        fromYmd: prevD,
+        toYmd: today,
+      }));
+    }
+  }
+
+  const scheduleLog = appendScheduleEvents(state.scheduleLog, incomingEvents);
   const consumedList = Array.from(consumed).slice(-40);
   return {
     nextState: {
@@ -577,6 +754,7 @@ export function reconcileQueue(args: {
       carryOver: cleanCarry,
       extras,
       consumedIds: consumedList,
+      scheduleLog,
     },
   };
 }

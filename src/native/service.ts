@@ -115,6 +115,7 @@ interface WorkoutServicePlugin {
   playChime(o: { wavBase64?: string; volume: number }): Promise<void>;
   writeBackupFile(o: { fileName: string; content: string }): Promise<NativeBackupWriteResult>;
   pickBackupFile(): Promise<NativeBackupPickResult>;
+  updateCalendarWidget(o: { payloadJson: string }): Promise<{ updated: boolean }>;
   forceClose(): Promise<void>;
 }
 
@@ -224,6 +225,11 @@ export async function exportNativeVideo(o: {
 }): Promise<{ ok: boolean; savedPath?: string; error?: string }> {
   if (!plugin) return { ok: false, error: 'not native' };
   try { return await plugin.exportVideo(o); } catch (e) { return { ok: false, error: (e as Error).message }; }
+}
+
+export async function updateNativeCalendarWidget(payloadJson: string): Promise<boolean> {
+  if (!plugin || !payloadJson) return false;
+  try { return (await plugin.updateCalendarWidget({ payloadJson })).updated; } catch { return false; }
 }
 
 /** Terminates any foreground workout service, removes the Android Recents task, and exits the process. */

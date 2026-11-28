@@ -1159,6 +1159,16 @@ public class WorkoutServicePlugin extends Plugin {
         call.resolve(ret);
     }
 
+    /** Persists the 1-week calendar snapshot and refreshes all home screen widget instances. */
+    @PluginMethod
+    public void updateCalendarWidget(PluginCall call) {
+        String payloadJson = call.getString("payloadJson", "");
+        ArmoryWeekWidgetProvider.savePayloadAndRefresh(getContext(), payloadJson);
+        JSObject ret = new JSObject();
+        ret.put("updated", true);
+        call.resolve(ret);
+    }
+
     /** Stops foreground workout service, voice recognizer, wallboard/media servers & metronome, and removes all Android Recents tasks cleanly. */
     @PluginMethod
     public void forceClose(PluginCall call) {

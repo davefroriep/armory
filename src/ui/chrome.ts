@@ -268,7 +268,7 @@ export function programHeroCard(items: TodayItem[], completedToday: TodayComplet
     body = `<div class="cal-empty"><b>Rest · Nothing scheduled</b></div>`;
   }
   return `<section class="card cal prog-hero">
-    <div class="card-h"><button class="today-snap" type="button" data-snap-today aria-label="Jump calendar to today"><b class="today-pill">TODAY</b> · WK ${wk} · ${stepNum}/${plan.steps.length}</button><a class="prog-link" href="#/program?w=${wk}">Full Program ›</a></div>
+    <div class="card-h"><button class="today-snap" type="button" data-snap-today aria-label="Jump calendar to today"><b class="today-pill">TODAY</b> · WK ${wk} · ${stepNum}/${plan.steps.length}</button><span class="hero-links"><a class="prog-link" href="#/review">Review</a><span class="hero-sep">·</span><a class="prog-link" href="#/program?w=${wk}">Program ›</a></span></div>
     ${body}${foot}
   </section>`;
 }

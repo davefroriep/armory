@@ -394,7 +394,7 @@ export function programScreen(root: HTMLElement, _args: string[], query: URLSear
       root.innerHTML = `${topbar({ back: '#/', title: 'Full Program', cog: true })}
         <main class="page">
           <section class="card p-block">
-            <div class="card-h"><span>ARMORY HYBRID · PHASE 1</span><button class="link" data-rest-pick>Rest: ${esc(restDayLabel(s.restDay))} ▾</button></div>
+            <div class="card-h"><span>ARMORY HYBRID · PHASE 1</span><span class="hero-links"><a class="prog-link" href="#/review">Review ›</a><span class="hero-sep">·</span><button class="link" data-rest-pick>Rest: ${esc(restDayLabel(s.restDay))} ▾</button></span></div>
             <div class="p-prog-row"><b>${doneCount} / ${total} sessions</b><span>${pct}% · Target Jan 8 10K</span></div>
             <div class="p-bar"><u style="width:${pct}%"></u></div>
           </section>

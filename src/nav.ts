@@ -22,7 +22,7 @@ export function parentHash(path: string): string | null {
   if (!clean) return null;
   const parts = clean.split('/').filter(Boolean);
   const [section, sub, arg] = parts;
-  if (section === 'program') return '#/';
+  if (section === 'program' || section === 'review') return '#/';
   if (section === 'wallboard') return '#/settings';
   if (section === 'airbike' || section === 'spin') return sub === 'w' ? `#/${section}` : '#/';
   if (section === 'strength') {

@@ -1,5 +1,6 @@
 import { ensureSensors } from '../ble/sources';
 import { buildWeekGlimpse, dayOfWeek, modalityOf, projectPlan, shiftYmd, type StripModality } from '../domain/plan';
+import { buildWeeklyReport, weekSunOf } from '../domain/weeklyReview';
 import { calendar, localDate } from '../intervals/calendar';
 import { pendingCount, retryPending, syncWorkout, discard } from '../workout/sync';
 import { allMeta, getSamples, putMeta } from '../store/db';
@@ -9,13 +10,15 @@ import { activePlan, getSettings, settingsChanged } from '../store/settings';
 import { summarize } from '../workout/summary';
 import type { Equipment, WorkoutMeta } from '../types';
 import { lifts } from '../lifts/store';
+import { liftSettings } from '../lifts/settings';
 import { esc, mmss } from './dom';
 import { confirmSheet, toast } from './lifts/kit';
 import { machineDock, programHeroCard, revFooter, topbar, weekStripCard, wireCalendar, wireChips } from './chrome';
 import { groupDayLogs, renderDayZoomCard, todayCompletedItems, type DayLogs } from './dayZoom';
 import { currentZoomLookup, launchDayZoomSlot, launchDayZoomWorkout, openStepSheet, shiftScheduleToStep } from './program';
+import { isReviewSeen, markReviewSeen } from './review';
 
-export function homeScreen(root: HTMLElement): () => void {
+export function homeScreen(root: HTMLElement, _args: string[] = [], query?: URLSearchParams): () => void {
   root.classList.add('home-app');
   ensureSensors({ bike: false });
   void calendar.refresh();
@@ -23,7 +26,8 @@ export function homeScreen(root: HTMLElement): () => void {
   let dead = false;
   let banners = '';
   let lastToday = localDate();
-  let selectedYmd = lastToday;
+  const qDate = query?.get('date');
+  let selectedYmd = qDate && /^\d{4}-\d{2}-\d{2}$/.test(qDate) ? qDate : lastToday;
   let zoomAnim: '' | 'from-right' | 'from-left' | 'fade-in' = '';
   let weekAnim: '' | 'from-right' | 'from-left' = '';
   let dayLogsByDate = new Map<string, DayLogs>();
@@ -122,6 +126,34 @@ export function homeScreen(root: HTMLElement): () => void {
           <div class="row"><button class="btn primary sm" type="button" data-bk-home-now>Back up now</button></div></section>`;
       }
     }
+    const nowDt = new Date();
+    const nowDow = nowDt.getDay();
+    if (nowDow === 1 || (nowDow === 0 && nowDt.getHours() >= 18)) {
+      const todayYmd = localDate(nowDt);
+      const lastSun = shiftYmd(weekSunOf(todayYmd), -7);
+      if (!isReviewSeen(lastSun)) {
+        const s = getSettings();
+        const rep = buildWeeklyReport({
+          weekSunYmd: lastSun,
+          today: todayYmd,
+          plan: activePlan(),
+          queue: s.queue,
+          restDay: s.restDay,
+          liftSessions: lifts.finished(),
+          workoutsMeta: metas,
+          exOf: lifts.exOrStub,
+          prs: lifts.prs(),
+          unit: liftSettings().unit,
+        });
+        if (rep.counts.planned + rep.counts.adhocDone > 0) {
+          h += `<section class="card review-ready">
+            <div class="rv-banner-h"><b>Weekly Review Ready · ${esc(rep.span)}</b><button class="rv-dismiss" type="button" data-rv-dismiss="${esc(lastSun)}" aria-label="Dismiss review prompt">×</button></div>
+            <p>${esc(rep.debrief)}</p>
+            <div class="row"><a class="btn primary sm" href="#/review?w=${esc(lastSun)}">Open Weekly Review ›</a></div>
+          </section>`;
+        }
+      }
+    }
     banners = h;
     paint();
   };
@@ -195,6 +227,12 @@ export function homeScreen(root: HTMLElement): () => void {
       const st = await runBackupNow();
       toast(st.error ? `Backup failed: ${st.error}` : `Saved to ${BACKUP_DIR_LABEL}`);
       await loadDynamic();
+      return;
+    }
+    const rvDis = t.closest<HTMLElement>('[data-rv-dismiss]');
+    if (rvDis?.dataset.rvDismiss) {
+      markReviewSeen(rvDis.dataset.rvDismiss);
+      await loadDynamic();
     }
   };
   root.addEventListener('click', click);
@@ -263,6 +301,15 @@ export function homeScreen(root: HTMLElement): () => void {
   root.addEventListener('touchend', onTouchEnd, { passive: true });
   root.addEventListener('touchcancel', onTouchCancel, { passive: true });
 
+  const onSelectDate = (ev: Event) => {
+    const ymd = (ev as CustomEvent<{ ymd?: string }>).detail?.ymd;
+    if (ymd && /^\d{4}-\d{2}-\d{2}$/.test(ymd)) {
+      selectDay(ymd);
+      root.querySelector('.home-scroll')?.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+  window.addEventListener('armory:select-date', onSelectDate);
+
   paint();
   void loadDynamic();
   const offChips = wireChips(root);
@@ -274,6 +321,7 @@ export function homeScreen(root: HTMLElement): () => void {
     dead = true;
     root.classList.remove('home-app');
     root.removeEventListener('click', click);
+    window.removeEventListener('armory:select-date', onSelectDate);
     root.removeEventListener('touchstart', onTouchStart);
     root.removeEventListener('touchmove', onTouchMove);
     root.removeEventListener('touchend', onTouchEnd);

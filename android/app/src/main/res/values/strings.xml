@@ -4,4 +4,6 @@
     <string name="title_activity_main">Armory Fit</string>
     <string name="package_name">com.froriep.armoryfit</string>
     <string name="custom_url_scheme">com.froriep.armoryfit</string>
+    <string name="widget_week_label">Armory 1-Week Calendar</string>
+    <string name="widget_week_desc">Sun–Sat weekly workout calendar with week navigation and tap-to-open days.</string>
 </resources>

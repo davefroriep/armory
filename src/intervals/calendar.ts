@@ -1,7 +1,9 @@
 import { Emitter } from '../emitter';
 import {
-  isPlanExternalId, parseExtraKey, parseSlotKey, reconcileQueue, slotKey, todayItemsFromQueue,
-  type ExtraWorkout, type ExtraWorkoutItem, type LocalTodayItem, type PlanStep, type QueueState, type RollingPlan,
+  appendScheduleEvents, isPlanExternalId, modalityOf, parseExtraKey, parseSlotKey, projectPlan,
+  reconcileQueue, slotKey, todayItemsFromQueue,
+  type ExtraWorkout, type ExtraWorkoutItem, type LocalTodayItem, type PlanStep,
+  type QueueState, type RollingPlan, type ScheduleEvent, type ScheduleEventAction,
 } from '../domain/plan';
 import { activePlan, getSettings, settingsChanged, updateSettings } from '../store/settings';
 import { createManualActivity, deleteEvent, fetchActivities, fetchEvents, hasKey, syncAthleteFtp } from './api';
@@ -265,37 +267,124 @@ class Calendar {
     }
   }
 
+  /** Resolves display metadata and current scheduled date for a `step:slot` or `extra:<id>` key. */
+  private describeSlot(
+    q: QueueState,
+    planSlot: string,
+    today: string,
+    restDay: number | null,
+  ): {
+    slotName: string;
+    equipment: ScheduleEvent['equipment'];
+    programId: string | null;
+    stepIndex?: number;
+    slotIndex?: number;
+    scheduledYmd: string | null;
+    originYmd: string | null;
+  } | null {
+    const plan = this.plan(q);
+    const exId = parseExtraKey(planSlot);
+    const earliestMovedFrom = (q.scheduleLog ?? []).find(
+      (ev) => ev.planSlot === planSlot && (ev.action === 'pushed' || ev.action === 'carried_over' || ev.action === 'missed_rollover') && !!ev.fromYmd,
+    )?.fromYmd ?? null;
+
+    if (exId) {
+      const ex = (q.extras ?? []).find((x) => x.id === exId);
+      if (!ex) return null;
+      return {
+        slotName: ex.name,
+        equipment: modalityOf(ex),
+        programId: null,
+        scheduledYmd: ex.date,
+        originYmd: earliestMovedFrom ?? ex.date,
+      };
+    }
+
+    const parsed = parseSlotKey(planSlot);
+    if (!parsed) return null;
+    const slot = plan.steps[parsed.stepIndex]?.slots[parsed.slotIndex];
+    if (!slot) return null;
+    const proj = projectPlan(plan, q, today, restDay);
+    const scheduledYmd = proj[parsed.stepIndex]?.slotDates[parsed.slotIndex] ?? proj[parsed.stepIndex]?.date ?? null;
+    return {
+      slotName: slot.name,
+      equipment: modalityOf(slot),
+      programId: slot.programId ?? null,
+      stepIndex: parsed.stepIndex,
+      slotIndex: parsed.slotIndex,
+      scheduledYmd,
+      originYmd: earliestMovedFrom ?? scheduledYmd,
+    };
+  }
+
+  private buildEvent(
+    q: QueueState,
+    planSlot: string,
+    action: ScheduleEventAction,
+    opts: { ymd?: string; fromYmd?: string | null; toYmd?: string | null; detail?: string } = {},
+  ): ScheduleEvent | null {
+    const s = getSettings();
+    const today = opts.ymd ?? localDate();
+    const meta = this.describeSlot(q, planSlot, today, s.restDay);
+    if (!meta) return null;
+    return {
+      id: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      ts: Date.now(),
+      ymd: today,
+      action,
+      planSlot,
+      ...(meta.stepIndex != null ? { stepIndex: meta.stepIndex } : {}),
+      ...(meta.slotIndex != null ? { slotIndex: meta.slotIndex } : {}),
+      slotName: meta.slotName,
+      equipment: meta.equipment,
+      programId: meta.programId,
+      fromYmd: opts.fromYmd !== undefined ? opts.fromYmd : meta.scheduledYmd,
+      toYmd: opts.toYmd !== undefined ? opts.toYmd : today,
+      ...(opts.detail ? { detail: opts.detail } : {}),
+    };
+  }
+
+  private appendLog(q: QueueState, events: (ScheduleEvent | null)[]): QueueState {
+    const valid = events.filter((e): e is ScheduleEvent => !!e);
+    if (!valid.length) return q;
+    return { ...q, scheduleLog: appendScheduleEvents(q.scheduleLog, valid) };
+  }
+
   /** Marks a planned slot or extra carry-over workout `(skipped)` locally. */
   skipSlot(planSlot: string): void {
     const s = getSettings();
+    const today = localDate();
+    const ev = this.buildEvent(s.queue, planSlot, 'skipped', { ymd: today, toYmd: today });
     const exId = parseExtraKey(planSlot);
     if (exId) {
-      const extras = (s.queue.extras ?? []).map((x) => (x.id === exId ? { ...x, skippedDate: localDate() } : x));
-      this.syncLocalState({ ...s.queue, extras });
+      const extras = (s.queue.extras ?? []).map((x) => (x.id === exId ? { ...x, skippedDate: today } : x));
+      this.syncLocalState(this.appendLog({ ...s.queue, extras }, [ev]));
       this.changed.emit();
       return;
     }
-    const skippedSlots = { ...(s.queue.skippedSlots ?? {}), [planSlot]: localDate() };
+    const skippedSlots = { ...(s.queue.skippedSlots ?? {}), [planSlot]: today };
     const removedSlots = { ...(s.queue.removedSlots ?? {}) };
     delete removedSlots[planSlot];
     const doneEarly = { ...(s.queue.doneEarly ?? {}) };
     delete doneEarly[planSlot];
     const carryOver = (s.queue.carryOver ?? []).filter((c) => c.planSlot !== planSlot);
-    this.syncLocalState({ ...s.queue, skippedSlots, removedSlots, doneEarly, carryOver });
+    this.syncLocalState(this.appendLog({ ...s.queue, skippedSlots, removedSlots, doneEarly, carryOver }, [ev]));
     this.changed.emit();
   }
 
   /** Drops a planned slot or carry-over extra cleanly without marking `(skipped)` or logging externally. */
   removeSlot(planSlot: string): void {
     const s = getSettings();
+    const today = localDate();
+    const ev = this.buildEvent(s.queue, planSlot, 'removed', { ymd: today, toYmd: today });
     const exId = parseExtraKey(planSlot);
     if (exId) {
       const extras = (s.queue.extras ?? []).filter((x) => x.id !== exId);
-      this.syncLocalState({ ...s.queue, extras });
+      this.syncLocalState(this.appendLog({ ...s.queue, extras }, [ev]));
       this.changed.emit();
       return;
     }
-    const removedSlots = { ...(s.queue.removedSlots ?? {}), [planSlot]: localDate() };
+    const removedSlots = { ...(s.queue.removedSlots ?? {}), [planSlot]: today };
     const skippedSlots = { ...(s.queue.skippedSlots ?? {}) };
     delete skippedSlots[planSlot];
     const doneEarly = { ...(s.queue.doneEarly ?? {}) };
@@ -304,18 +393,20 @@ class Calendar {
     const parsed = parseSlotKey(planSlot);
     const slotDates = { ...(s.queue.slotDates ?? {}) };
     if (parsed?.stepIndex === s.queue.stepIndex) delete slotDates[parsed.slotIndex];
-    this.syncLocalState({ ...s.queue, removedSlots, skippedSlots, doneEarly, carryOver, slotDates });
+    this.syncLocalState(this.appendLog({ ...s.queue, removedSlots, skippedSlots, doneEarly, carryOver, slotDates }, [ev]));
     this.changed.emit();
   }
 
   /** Moves just this workout to tomorrow and holds the rolling schedule back until it finishes. */
   pushSlotToTomorrow(planSlot: string): void {
-    const tomorrow = addDays(localDate(), 1);
+    const today = localDate();
+    const tomorrow = addDays(today, 1);
     const s = getSettings();
+    const ev = this.buildEvent(s.queue, planSlot, 'pushed', { ymd: today, toYmd: tomorrow });
     const exId = parseExtraKey(planSlot);
     if (exId) {
       const extras = (s.queue.extras ?? []).map((x) => (x.id === exId ? { ...x, date: tomorrow } : x));
-      this.syncLocalState({ ...s.queue, extras });
+      this.syncLocalState(this.appendLog({ ...s.queue, extras }, [ev]));
       this.changed.emit();
       return;
     }
@@ -324,10 +415,10 @@ class Calendar {
     const carryIdx = (s.queue.carryOver ?? []).findIndex((c) => c.planSlot === planSlot);
     if (carryIdx >= 0) {
       const carryOver = (s.queue.carryOver ?? []).map((c, idx) => (idx === carryIdx ? { ...c, date: tomorrow } : c));
-      this.syncLocalState({ ...s.queue, carryOver });
+      this.syncLocalState(this.appendLog({ ...s.queue, carryOver }, [ev]));
     } else if (parsed.stepIndex === s.queue.stepIndex) {
       const slotDates = { ...(s.queue.slotDates ?? {}), [parsed.slotIndex]: tomorrow };
-      this.syncLocalState({ ...s.queue, slotDates });
+      this.syncLocalState(this.appendLog({ ...s.queue, slotDates }, [ev]));
     } else {
       return;
     }
@@ -336,7 +427,8 @@ class Calendar {
 
   /** Carries this workout to tomorrow independently while letting tomorrow's regular schedule advance normally. */
   addSlotToTomorrow(planSlot: string): void {
-    const tomorrow = addDays(localDate(), 1);
+    const today = localDate();
+    const tomorrow = addDays(today, 1);
     const s = getSettings();
     const exId = parseExtraKey(planSlot);
     if (exId) {
@@ -345,11 +437,12 @@ class Calendar {
     }
     const parsed = parseSlotKey(planSlot);
     if (!parsed) return;
+    const ev = this.buildEvent(s.queue, planSlot, 'carried_over', { ymd: today, toYmd: tomorrow });
     const carryOver = (s.queue.carryOver ?? []).filter((c) => c.planSlot !== planSlot);
     carryOver.push({ planSlot, date: tomorrow });
     const slotDates = { ...(s.queue.slotDates ?? {}) };
     if (parsed.stepIndex === s.queue.stepIndex) delete slotDates[parsed.slotIndex];
-    this.syncLocalState({ ...s.queue, carryOver, slotDates });
+    this.syncLocalState(this.appendLog({ ...s.queue, carryOver, slotDates }, [ev]));
     this.changed.emit();
   }
 
@@ -357,15 +450,35 @@ class Calendar {
   pullTomorrowToToday(): void {
     const today = localDate();
     const s = getSettings();
+    const plan = this.plan(s.queue);
+    const evs: (ScheduleEvent | null)[] = [];
+    for (const c of s.queue.carryOver ?? []) {
+      if (c.date > today) evs.push(this.buildEvent(s.queue, c.planSlot, 'pulled_early', { ymd: today, fromYmd: c.date, toYmd: today }));
+    }
+    for (const x of s.queue.extras ?? []) {
+      if (!x.doneDate && !x.skippedDate && x.date > today) {
+        evs.push(this.buildEvent(s.queue, `extra:${x.id}`, 'pulled_early', { ymd: today, fromYmd: x.date, toYmd: today }));
+      }
+    }
+    const activeStep = plan.steps[s.queue.stepIndex];
+    if (activeStep) {
+      activeStep.slots.forEach((_, si) => {
+        const k = slotKey(s.queue.stepIndex, si);
+        const ov = s.queue.slotDates?.[si] ?? (s.queue.stagedDate && s.queue.stagedDate > today ? s.queue.stagedDate : null);
+        if (ov && ov > today && !s.queue.completedSlots.includes(si) && !s.queue.skippedSlots?.[k] && !s.queue.removedSlots?.[k]) {
+          evs.push(this.buildEvent(s.queue, k, 'pulled_early', { ymd: today, fromYmd: ov, toYmd: today }));
+        }
+      });
+    }
     const carryOver = (s.queue.carryOver ?? []).map((c) => (c.date > today ? { ...c, date: today } : c));
     const extras = (s.queue.extras ?? []).map((x) => (!x.doneDate && !x.skippedDate && x.date > today ? { ...x, date: today } : x));
-    this.syncLocalState({
+    this.syncLocalState(this.appendLog({
       ...s.queue,
       stagedDate: today,
       slotDates: {},
       carryOver,
       extras,
-    });
+    }, evs));
     this.changed.emit();
   }
 
@@ -375,10 +488,14 @@ class Calendar {
     const plan = this.plan(s.queue);
     const clamped = Math.max(0, Math.min(stepIndex, plan.steps.length));
     const today = localDate();
+    const proj = projectPlan(plan, s.queue, today, s.restDay);
+    const targetStep = plan.steps[clamped];
+    const shiftDetail = targetStep ? `Shifted to Wk ${targetStep.week} · Day ${targetStep.day}` : 'Shifted past end of block';
     const doneEarly = { ...(s.queue.doneEarly ?? {}) };
     const skippedSlots = { ...(s.queue.skippedSlots ?? {}) };
     const removedSlots = { ...(s.queue.removedSlots ?? {}) };
     let carryOver = [...(s.queue.carryOver ?? [])];
+    const evs: (ScheduleEvent | null)[] = [];
 
     if (clamped > s.queue.stepIndex) {
       for (let i = s.queue.stepIndex; i < clamped; i++) {
@@ -390,12 +507,13 @@ class Calendar {
           const carried = carryOver.some((c) => c.planSlot === k);
           if (!wasDone && !carried && !skippedSlots[k] && !removedSlots[k]) {
             skippedSlots[k] = today;
+            const fromYmd = proj[i]?.slotDates[si] ?? proj[i]?.date ?? today;
+            evs.push(this.buildEvent(s.queue, k, 'shifted', { ymd: today, fromYmd, toYmd: today, detail: shiftDetail }));
           }
         }
       }
     }
 
-    const targetStep = plan.steps[clamped];
     if (targetStep) {
       for (let si = 0; si < targetStep.slots.length; si++) {
         const k = slotKey(clamped, si);
@@ -406,7 +524,7 @@ class Calendar {
       }
     }
 
-    this.syncLocalState({
+    this.syncLocalState(this.appendLog({
       ...s.queue,
       stepIndex: clamped,
       completedSlots: [],
@@ -416,30 +534,43 @@ class Calendar {
       skippedSlots,
       removedSlots,
       carryOver,
-    });
+    }, evs));
     this.changed.emit();
   }
 
   /** Marks a specific plan slot (`stepIndex:slotIndex` or `extra:<id>`) done locally and reconciles. */
   markSlotDoneEarly(planSlot: string, activityId?: string | null, date = localDate()): void {
     const s = getSettings();
+    const meta = this.describeSlot(s.queue, planSlot, date, s.restDay);
     const consumedIds = activityId
       ? Array.from(new Set([...s.queue.consumedIds, String(activityId)])).slice(-40)
       : s.queue.consumedIds;
     const exId = parseExtraKey(planSlot);
     if (exId) {
+      const ev = this.buildEvent(s.queue, planSlot, 'completed', {
+        ymd: date,
+        fromYmd: meta?.originYmd ?? date,
+        toYmd: date,
+      });
       const extras = (s.queue.extras ?? []).map((x) => {
         if (x.id !== exId) return x;
         const { skippedDate: _ignored, ...rest } = x;
         return { ...rest, doneDate: date };
       });
-      this.syncLocalState({ ...s.queue, extras, consumedIds });
+      this.syncLocalState(this.appendLog({ ...s.queue, extras, consumedIds }, [ev]));
       this.changed.emit();
       return;
     }
 
     const parsed = parseSlotKey(planSlot);
     if (!parsed) return;
+    const isEarly = parsed.stepIndex > s.queue.stepIndex
+      || (!!meta?.scheduledYmd && date < meta.scheduledYmd);
+    const ev = this.buildEvent(s.queue, planSlot, isEarly ? 'done_early' : 'completed', {
+      ymd: date,
+      fromYmd: meta?.originYmd ?? date,
+      toYmd: date,
+    });
     const skippedSlots = { ...(s.queue.skippedSlots ?? {}) };
     delete skippedSlots[planSlot];
     const removedSlots = { ...(s.queue.removedSlots ?? {}) };
@@ -450,10 +581,10 @@ class Calendar {
       const completedSlots = Array.from(new Set([...s.queue.completedSlots, parsed.slotIndex])).sort((a, b) => a - b);
       const slotDates = { ...(s.queue.slotDates ?? {}) };
       delete slotDates[parsed.slotIndex];
-      this.syncLocalState({ ...s.queue, completedSlots, slotDates, skippedSlots, removedSlots, carryOver, consumedIds });
+      this.syncLocalState(this.appendLog({ ...s.queue, completedSlots, slotDates, skippedSlots, removedSlots, carryOver, consumedIds }, [ev]));
     } else {
       const doneEarly = { ...(s.queue.doneEarly ?? {}), [planSlot]: date };
-      this.syncLocalState({ ...s.queue, doneEarly, skippedSlots, removedSlots, carryOver, consumedIds });
+      this.syncLocalState(this.appendLog({ ...s.queue, doneEarly, skippedSlots, removedSlots, carryOver, consumedIds }, [ev]));
     }
     this.changed.emit();
   }
@@ -492,9 +623,51 @@ class Calendar {
     const s = getSettings();
     const extras = (s.queue.extras ?? []).filter((x) => x.id !== id);
     extras.push(entry);
-    this.syncLocalState({ ...s.queue, extras });
+    const ev: ScheduleEvent = {
+      id: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      ts: Date.now(),
+      ymd: today,
+      action: 'unfinished_split',
+      planSlot: `extra:${id}`,
+      slotName: entry.name,
+      equipment: 'strength',
+      programId: null,
+      fromYmd: today,
+      toYmd: date,
+      detail: args.description,
+    };
+    this.syncLocalState(this.appendLog({ ...s.queue, extras }, [ev]));
     this.changed.emit();
     return entry;
+  }
+
+  /** Logs when unfinished sets from a strength session are intentionally deleted at Finish time. */
+  logUnfinishedDeleted(args: {
+    sessionId: string;
+    name: string;
+    planSlot?: string | null;
+    setsCount: number;
+    summary: string;
+  }): void {
+    const today = localDate();
+    const s = getSettings();
+    const parsed = args.planSlot ? parseSlotKey(args.planSlot) : null;
+    const ev: ScheduleEvent = {
+      id: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      ts: Date.now(),
+      ymd: today,
+      action: 'unfinished_deleted',
+      planSlot: args.planSlot || `session:${args.sessionId}`,
+      ...(parsed ? { stepIndex: parsed.stepIndex, slotIndex: parsed.slotIndex } : {}),
+      slotName: args.name,
+      equipment: 'strength',
+      programId: null,
+      fromYmd: today,
+      toYmd: today,
+      detail: `${args.setsCount} set${args.setsCount === 1 ? '' : 's'} deleted: ${args.summary}`,
+    };
+    this.syncLocalState(this.appendLog(s.queue, [ev]));
+    this.changed.emit();
   }
 }
 

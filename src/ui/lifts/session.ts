@@ -1075,6 +1075,14 @@ function build(root: HTMLElement, id?: string): () => void {
             description: `Remaining from ${s.name}: ${summary}`,
           });
           toast(choice === 'today' ? 'Scheduled remaining sets for later today' : 'Scheduled remaining sets for tomorrow');
+        } else if (choice === 'delete') {
+          calendar.logUnfinishedDeleted({
+            sessionId: s.id,
+            name: s.name,
+            planSlot: s.planSlot,
+            setsCount: leftSets,
+            summary,
+          });
         }
       } else {
         const ok = await confirmSheet('Finish workout?', 'It uploads to Intervals.icu automatically.', 'Finish & save', false, 'Keep lifting');

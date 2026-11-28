@@ -260,7 +260,14 @@ function load(): Settings {
   try {
     const parsed = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Settings>;
     const defQ = defaultQueueState();
-    const q = parsed.queue && typeof parsed.queue === 'object' ? { ...defQ, ...parsed.queue } : defQ;
+    const rawQ = parsed.queue && typeof parsed.queue === 'object' ? parsed.queue : undefined;
+    const q: QueueState = rawQ
+      ? {
+          ...defQ,
+          ...rawQ,
+          scheduleLog: Array.isArray(rawQ.scheduleLog) ? rawQ.scheduleLog.slice(-500) : [],
+        }
+      : defQ;
     const base: Settings = {
       ...DEFAULTS,
       ...parsed,

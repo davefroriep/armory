@@ -6,6 +6,7 @@ import { homeScreen } from './ui/home';
 import { hudScreen } from './ui/hud';
 import { cardioWorkoutScreen } from './ui/cardioWorkout';
 import { programScreen } from './ui/program';
+import { reviewScreen } from './ui/review';
 import { settingsScreen } from './ui/settings';
 import { wallboardPreviewScreen } from './ui/wallboardPreview';
 import { liftsScreen } from './ui/lifts';
@@ -15,6 +16,7 @@ import { initWallboardSync, wallboard } from './wallboard/sync';
 import { initSetupLinks } from './setup';
 import { calendar } from './intervals/calendar';
 import { forceCloseApp, isNative } from './native/service';
+import { initWidgetSync, pushWidgetCalendarNow } from './native/widgetSync';
 import { ensureDailyBackup, initAutoBackup } from './store/backup';
 import { syncCoachPatches } from './store/coachPatch';
 import { kickSensors, releaseBike } from './ble/sources';
@@ -26,6 +28,7 @@ type Screen = (root: HTMLElement, args: string[], query: URLSearchParams) => (()
 const routes: Record<string, Screen> = {
   '': homeScreen,
   program: programScreen,
+  review: reviewScreen,
   airbike: (root, args, q) => (args[0] === 'p' ? hudScreen(root, args.slice(1), q) : args[0] === 'w' ? cardioWorkoutScreen(root, args.slice(1)) : airbikeScreen(root)),
   spin: (root, args, q) => (args[0] === 'p' ? hudScreen(root, args.slice(1), q) : args[0] === 'w' ? cardioWorkoutScreen(root, args.slice(1)) : spinScreen(root)),
   treadmill: stubScreen('treadmill'),
@@ -58,7 +61,15 @@ function route(): void {
   const [path, qs = ''] = raw.split('?');
   const [name = '', ...args] = path.split('/').filter(Boolean);
   const key = path;
-  if (key === routeKey && cleanup) return;
+  if (key === routeKey && cleanup) {
+    if (name === '' && qs) {
+      const qDate = new URLSearchParams(qs).get('date');
+      if (qDate && /^\d{4}-\d{2}-\d{2}$/.test(qDate)) {
+        window.dispatchEvent(new CustomEvent('armory:select-date', { detail: { ymd: qDate } }));
+      }
+    }
+    return;
+  }
   if (bypassGuard) {
     bypassGuard = false;
   } else if (leaveGuard && routeKey) {
@@ -124,6 +135,7 @@ function promptExit(): void {
 
 initSetupLinks();
 initAutoBackup();
+initWidgetSync();
 voice.init();
 voice.toasted.on(({ msg, kind }) => toast(msg, kind ? { kind } : {}));
 initWallboardSync();
@@ -144,6 +156,7 @@ if (isNative()) {
       void syncCoachPatches({ silent: true });
       void wallboard.refreshStatus();
       wallboard.pushNow();
+      void pushWidgetCalendarNow();
     }
   });
   void App.addListener('backButton', () => {
