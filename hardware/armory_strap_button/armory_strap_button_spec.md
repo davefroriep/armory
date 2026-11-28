@@ -20,11 +20,12 @@
   - `LP502030` LiPo (`19.92 × 30.75 × 4.76 mm` incl. PCM) in `20.60 × 32.60 mm` Bay 1 (`Z = 1.20..5.96 mm`) with **`DIV1` terminating at `Y = +11.40 mm`** for a **`4.00 mm` flush `+Y` battery wire corridor** straight down to `Z = 1.20 mm` against the perimeter wall
   - Floated XIAO ESP32-C6 (`20.96 × 17.78 × 4.50 mm`, `1.27 mm` PCB) on `3.30 mm` piers (`wall_top_z = 6.00 mm`) + flush `SlotOverall(10.00, 3.60)` USB-C port (`DRC 14`) + **dual `2.40 mm` open-top drop-in wire slots** (`X = 28.10..30.50` & `38.12..40.52`) in the XIAO north (`+Y`) wall flanking `SW1` for optional under-PCB pin-barrel routing
   - Single `6.05 × 6.05 × 5.11 mm` switch (`SW1`) at `(34.31, +8.36)` sharing the XIAO `+Y` `1.00 mm` wall in a tight `6.33 × 6.33 mm` cradle w/ `3.00 mm` center bars (`0.25 mm` rest gap under `Z = 6.56 mm` plunger nub)
-  - Oversized `20.90 × 15.20 mm` rounded-far-corner (`R = 4.00 mm`) flex-paddle w/ bold **`16.40 × 12.60 mm` (`R = 3.60 mm`) rounded-square Option 2 tactile perimeter moat + 3 finger-grip grooves** (plus optional glue-on **`armoryclicker_halo_frame.step`** `25.60 × 20.50 × 1.90 mm` protective "Halo Picture Frame" around the stationary deck — shields against shirt/strap false triggers while guiding the thumb straight into the paddle — or glue-on `armoryclicker_button_cap.step`) + `2×` `10 mm` slotted cantilever snap tabs (`TONGUE_H = 3.20 mm`, `0.45 mm` net interference)
-  - **Firmware Telemetry & Browser Recovery (`Rev v3.0.2`):** Full dark-mode dashboard at `http://armoryclicker.local/` with `/update` `.bin` browser OTA, `5 s` boot `ArduinoOTA` rescue + panic crash guard, live trigger/sleep status, and auto-detect battery telemetry (`est. 250 mAh runtime` out-of-the-box, or live voltage if optional `2 × 200 kΩ` divider is wired `B+ → A0 (GPIO0) → GND`)
-- **`v3.1` Acoustic Architecture (`A` vs `B` Swappable Lids on Shared `v3.1` Base):**
-  - **`Lid A` (`armoryclicker_v31_lid_a1_snorkel.step`):** `Ø14.40 mm` cup (`Z = 6.55..8.95 mm`) at `(12.90, +7.10)`, `0.35 mm` `Ø6.0/Ø3.0` airtight bottom-port seal ring, `3.80 mm` open-top `+Y` chin-aimed acoustic snorkel + `4.6 × 2.0 mm` flared exit mouth (zero shirt cloth rustle)
-  - **`Lid B` (`armoryclicker_v31_lid_a2_scoop.step`):** Same `Ø14.40 mm` cup & seal ring, straight `1.75 mm` `Ø2.80 mm` vertical bore into chin-biased `9.2 × 5.6 mm` × `0.55 mm` recessed roof scoop (flattest direct high-frequency path)
+  - Oversized `20.90 × 15.20 mm` rounded-far-corner (`R = 4.00 mm`) flex-paddle w/ tight **`0.45 mm` U-slot** (`SLOT_GAP = 0.45`, SOP zero-weld PETG clearance) & bold **`16.40 × 12.60 mm` (`R = 3.60 mm`) rounded-square Option 2 tactile perimeter moat + 3 finger-grip grooves** (plus optional glue-on **`armoryclicker_halo_frame.step`** `25.75 × 20.20 × 1.90 mm` protective "Halo Picture Frame" or `armoryclicker_button_cap.step`) + `2×` `10 mm` slotted cantilever snap tabs (`TONGUE_H = 3.20 mm`, `0.45 mm` net interference)
+  - **Firmware Telemetry & Browser Recovery (`Rev v3.0.4`):** Dark-mode dashboard + `75 ms` real-time Gesture Simulator & Timing Trainer at `http://armoryclicker.local/` (`/update` `.bin` browser OTA, `5 s` boot `ArduinoOTA` rescue + panic crash guard, `WIFI_PS_MIN_MODEM`, `10 min` sleep, RTC fast-wake, auto-detect `A0` / estimated battery telemetry)
+- **`v3.1` Swappable Mic Lids (`A1`/`A2` `45°` Corner Tunnels & `B1`/`B2` Clean Countersinks on Shared `v3.1` Base):**
+  - **`Lid A1` (`armoryclicker_v31_lid_a1_corner_same.step`, Same-Side `+Y`):** `Ø14.40 mm` cup (`Z = 6.55..8.95 mm`) at `(12.90, +7.10)` (button on TOP), `0.35 mm` `Ø6.0/Ø3.0` airtight bottom-port seal ring, **`45°` support-free gable acoustic tunnel** exiting the `-X/+Y` pebble corner clear of the under-pec fold
+  - **`Lid A2` (`armoryclicker_v31_lid_a2_corner_opp.step`, Opposite-Side `-Y`):** Mic mirrored to `(12.90, -7.10)` with **`45°` gable tunnel** exiting `-X/-Y` corner + `"ARMORY v3.1 A2"` on `+Y` corner (wear flipped `180°` on strap with button on **BOTTOM** so tunnel aims `45°` UP & OUT toward chin)
+  - **`Lid B1` / `Lid B2` (`armoryclicker_v31_lid_b1_flat_same.step` / `armoryclicker_v31_lid_b2_flat_opp.step`):** Same-side (`+Y`) & Opposite-side (`-Y`) direct `Ø2.80 mm` bore with a crisp **`45°` countersink (`Ø2.80 → Ø4.20 mm`)** printing flush flat at `Z = 0` (zero bridged hollow!)
 
 ---
 
@@ -39,11 +40,13 @@
 | `W1–W9` | **30 AWG Silicone Hookup Wire** | 4 / 9 | Ultra-flexible `200 °C` silicone stranded | `4` leads (`144 mm`) for v3.0.1; `+5` I2S leads (`+175 mm`) for v3.1 |
 | `P1` | `armoryclicker_v301_base.step` | 1 | `65.8 × 37.6 × 7.0 mm` PETG | Slim Pebble Base (`8.90 mm` mated, `10.5°` glide wings, flush wireway) |
 | `P2` | `armoryclicker_v301_lid.step` | 1 | `47.0 × 37.6 × 5.1 mm` PETG | Slim Pebble Lid (`ARMORY v3.0.1`, Option 2 rounded-square paddle) |
-| `P3` | `armoryclicker_v31_base.step` | 1 | `65.8 × 37.6 × 8.8 mm` PETG | +Mic Shared Pebble Base (`10.70 mm` mated, works w/ & w/o mic) |
-| `P4` | `armoryclicker_v31_lid_a1_snorkel.step` | 1 | `47.0 × 37.6 × 5.1 mm` PETG | +Mic Pebble Lid A (`+Y` Chin-Aimed Acoustic Snorkel) |
-| `P5` | `armoryclicker_v31_lid_a2_scoop.step` | 1 | `47.0 × 37.6 × 5.1 mm` PETG | +Mic Pebble Lid B (Direct Recessed Roof Scoop) |
-| `P6` | `armoryclicker_button_cap.step` *(Opt.)* | 1 | `16.4 × 12.6 × 1.45 mm` PETG | Universal glue-on raised concave thumb cap (fits all 3 Lids) |
-| `P7` | `armoryclicker_halo_frame.step` *(Opt.)* | 1 | `25.6 × 20.5 × 1.90 mm` PETG | Universal glue-on protective "Halo Picture Frame" (guides thumb + prevents false triggers) |
+| `P3` | `armoryclicker_v31_base.step` | 1 | `65.8 × 37.6 × 8.8 mm` PETG | +Mic Shared Pebble Base (`10.70 mm` mated, `1.80 mm` chest bevel, works w/ all 4 Lids) |
+| `P4a` | `armoryclicker_v31_lid_a1_corner_same.step` | 1 | `47.0 × 37.6 × 5.1 mm` PETG | +Mic Lid A1 (Same-Side `+Y` mic, `45°` `-X/+Y` corner tunnel — wear button TOP) |
+| `P4b` | `armoryclicker_v31_lid_a2_corner_opp.step` | 1 | `47.0 × 37.6 × 5.1 mm` PETG | +Mic Lid A2 (Opp-Side `-Y` mic, `45°` `-X/-Y` corner tunnel — wear button BOTTOM) |
+| `P5a` | `armoryclicker_v31_lid_b1_flat_same.step` | 1 | `47.0 × 37.6 × 5.1 mm` PETG | +Mic Lid B1 (Same-Side `+Y` mic, clean `45°` countersunk flat bore) |
+| `P5b` | `armoryclicker_v31_lid_b2_flat_opp.step` | 1 | `47.0 × 37.6 × 5.1 mm` PETG | +Mic Lid B2 (Opp-Side `-Y` mic, clean `45°` countersunk flat bore) |
+| `P6` | `armoryclicker_button_cap.step` *(Opt.)* | 1 | `16.4 × 12.6 × 1.45 mm` PETG | Universal glue-on raised concave thumb cap (fits all 5 Lids) |
+| `P7` | `armoryclicker_halo_frame.step` *(Opt.)* | 1 | `25.75 × 20.20 × 1.90 mm` PETG | Universal glue-on protective "Halo Picture Frame" matched to `0.45 mm` slot |
 
 ---
 

@@ -37,6 +37,7 @@ from build123d import (
     Align,
     Axis,
     Box,
+    Circle,
     Cylinder,
     FontStyle,
     Plane,
@@ -135,7 +136,7 @@ HINGE_X0 = 21.30
 PADDLE_X1 = 42.20
 PADDLE_Y0, PADDLE_Y1 = -0.80, +14.40
 PADDLE_CORNER_R = 4.00
-SLOT_GAP = 1.00
+SLOT_GAP = 0.45               # Tight FDM PETG SOP clearance (zero bed weld, minimal sweat/shirt gap)
 BTN_CX, BTN_CY = 33.20, +6.80
 
 # INMP441 14 mm Round I2S Mic (v3.1 — cleanly separated 0.20 mm from HINGE_X0)
@@ -615,11 +616,11 @@ def build_button_cap():
 
 
 def build_halo_frame():
-    """Universal glue-on protective 'Halo Picture Frame' around the moving flex-paddle (25.60 x 20.50 x 1.90 mm, prints flat Z=0)."""
+    """Universal glue-on protective 'Halo Picture Frame' matched to 0.45mm U-slot (25.75 x 20.20 x 1.90 mm, prints flat Z=0)."""
     h_frame = 1.90
-    w_out, h_out = 25.60, 20.50
-    w_in, h_in = 21.95, 17.05
-    dx_in, dy_in = +0.075, +0.125
+    w_out, h_out = 25.75, 20.20
+    w_in, h_in = 21.55, 16.50
+    dx_in, dy_in = 0.00, +0.10
 
     def _asym_prism(w, h, r_left, r_right, z0, height):
         sk = Plane.XY.offset(z0) * Rectangle(w, h)
@@ -628,54 +629,67 @@ def build_halo_frame():
         return extrude(sk, amount=height)
 
     outer = _asym_prism(w_out, h_out, 3.20, 6.20, 0.0, h_frame)
-    inner = _asym_prism(w_in, h_in, 1.60, 4.60, -0.25, h_frame + 0.50).translate((dx_in, dy_in, 0.0))
+    inner = _asym_prism(w_in, h_in, 1.40, 4.55, -0.25, h_frame + 0.50).translate((dx_in, dy_in, 0.0))
     frame = outer - inner
     top_e = [
         e for e in frame.edges()
         if abs(e.bounding_box().min.Z - h_frame) < 0.05 and abs(e.bounding_box().max.Z - h_frame) < 0.05
     ]
-    frame = fillet(top_e, radius=0.55)
+    frame = fillet(top_e, radius=0.60)
     assert len(frame.solids()) == 1 and frame.is_valid, "Halo frame must be a single valid solid!"
     assert not frame.is_inside((0.0, 0.0, 0.95)), "Halo frame window must be hollow!"
     return frame
 
 
-def _add_mic_cup(lid_mated, lid_ceil_z, h_total, mode):
-    """Add INMP441 Ø14.40 mm cup, 0.35 mm seal ring, wire slot & either +Y snorkel (A1) or roof scoop (A2)."""
+def _add_mic_cup(lid_mated, lid_ceil_z, h_total, mode, side_y=+1):
+    """Add INMP441 Ø14.40 mm cup, 0.35 mm seal ring, wire slot & either 45-deg corner tunnel or 45-deg countersunk flat hole."""
+    mic_cy = float(side_y) * abs(MIC_CY)
     r_in = 0.5 * MIC_CUP_ID
     r_out = r_in + MIC_WALL
     cup_z0 = lid_ceil_z - 2.40  # 6.55 mm (0.59 mm clear above 5.96 mm LiPo)
     cup = (
-        Cylinder(radius=r_out, height=(lid_ceil_z - cup_z0) + 0.20, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, cup_z0))
-        - Cylinder(radius=r_in, height=(lid_ceil_z - cup_z0) + 0.40, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, cup_z0 - 0.20))
+        Cylinder(radius=r_out, height=(lid_ceil_z - cup_z0) + 0.20, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, mic_cy, cup_z0))
+        - Cylinder(radius=r_in, height=(lid_ceil_z - cup_z0) + 0.40, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, mic_cy, cup_z0 - 0.20))
     )
-    cup = cup.intersect(PosBox(MIC_CX - r_out - 0.5, MIC_CX + r_out + 0.5, -30.0, Y_MAX - 3.50, cup_z0 - 0.5, lid_ceil_z + 0.5))
-    cup = cup - PosBox(MIC_CX + r_in - 0.50, MIC_CX + r_out + 0.50, MIC_CY - 3.00, MIC_CY + 3.00, cup_z0 - 0.20, lid_ceil_z - 0.80)
+    cup = cup.intersect(PosBox(CAV_X0 + 0.15, CAV_X1 - 0.15, CAV_Y0 + 0.15, CAV_Y1 - 0.15, cup_z0 - 0.5, lid_ceil_z + 0.5))
+    cup = cup - PosBox(MIC_CX + r_in - 0.50, MIC_CX + r_out + 0.50, mic_cy - 3.00, mic_cy + 3.00, cup_z0 - 0.20, lid_ceil_z - 0.80)
 
     seal_z0 = lid_ceil_z - 0.35
     seal_ring = (
-        Cylinder(radius=3.00, height=0.50, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, seal_z0))
-        - Cylinder(radius=1.50, height=0.80, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, seal_z0 - 0.15))
+        Cylinder(radius=3.00, height=0.50, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, mic_cy, seal_z0))
+        - Cylinder(radius=1.50, height=0.80, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, mic_cy, seal_z0 - 0.15))
     )
     lid_mated = lid_mated + cup + seal_ring
 
-    if mode == "snorkel":
-        port_plenum = Cylinder(radius=1.60, height=1.20, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, seal_z0 - 0.10))
-        chn_w = 3.80
-        chn_z0 = lid_ceil_z - 0.35
-        chn_z1 = lid_ceil_z + 0.70
-        duct = PosBox(MIC_CX - 0.5 * chn_w, MIC_CX + 0.5 * chn_w, MIC_CY, Y_MAX + 0.40, chn_z0, chn_z1)
-        mouth = PosBox(MIC_CX - 2.30, MIC_CX + 2.30, Y_MAX - 1.50, Y_MAX + 0.40, chn_z0 - 0.50, chn_z1 + 0.30)
-        rib = PosBox(MIC_CX - 0.5 * chn_w - 1.00, MIC_CX + 0.5 * chn_w + 1.00, MIC_CY + 1.50, Y_MAX - 3.55, lid_ceil_z - 1.25, lid_ceil_z + 0.20)
-        rib = rib - PosBox(MIC_CX - 0.5 * chn_w, MIC_CX + 0.5 * chn_w, MIC_CY, Y_MAX + 0.40, lid_ceil_z - 1.40, chn_z1)
-        lid_mated = (lid_mated + rib) - port_plenum - duct - mouth
+    if mode == "corner":
+        dx = 1.32 - MIC_CX
+        dy = float(side_y) * 17.48 - mic_cy
+        angle_deg = math.degrees(math.atan2(dy, dx))
+        port_plenum = Cylinder(radius=1.50, height=1.20, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, mic_cy, seal_z0 - 0.10))
+        gable_pts = [
+            (-1.40, lid_ceil_z - 0.35),
+            (+1.40, lid_ceil_z - 0.35),
+            (+1.40, lid_ceil_z),
+            (+0.50, lid_ceil_z + 0.90),
+            (-0.50, lid_ceil_z + 0.90),
+            (-1.40, lid_ceil_z),
+        ]
+        duct = extrude(
+            make_face(Plane.YZ * Polyline(*gable_pts, close=True)),
+            amount=18.50,
+            dir=(1, 0, 0),
+        ).rotate(Axis.Z, angle_deg).translate((MIC_CX, mic_cy, 0.0))
+
+        rib = PosBox(0.0, 15.00, -2.40, +2.40, lid_ceil_z - 1.00, lid_ceil_z + 0.15).rotate(Axis.Z, angle_deg).translate((MIC_CX, mic_cy, 0.0))
+        rib = rib.intersect(PosBox(CAV_X0 + 0.15, CAV_X1 - 0.15, CAV_Y0 + 0.15, CAV_Y1 - 0.15, lid_ceil_z - 1.20, lid_ceil_z + 0.25))
+        lid_mated = (lid_mated + rib) - port_plenum - duct
     else:
-        bore = Cylinder(radius=1.40, height=h_total - seal_z0 + 0.40, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, seal_z0 - 0.10))
-        scoop = loft([
-            Plane.XY.offset(h_total + 0.05) * SlotOverall(9.20, 5.60).rotate(Axis.Z, 90.0),
-            Plane.XY.offset(h_total - 0.55) * SlotOverall(7.60, 4.40).rotate(Axis.Z, 90.0),
-        ]).translate((MIC_CX, MIC_CY + 1.40, 0.0))
-        lid_mated = lid_mated - bore - scoop
+        bore = Cylinder(radius=1.40, height=h_total - seal_z0 + 0.40, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, mic_cy, seal_z0 - 0.10))
+        csink = loft([
+            Plane.XY.offset(h_total + 0.02) * Circle(2.10),
+            Plane.XY.offset(h_total - 0.70) * Circle(1.40),
+        ]).translate((MIC_CX, mic_cy, 0.0))
+        lid_mated = lid_mated - bore - csink
 
     return lid_mated
 
@@ -708,7 +722,7 @@ def build_v301_pebble():
 
 
 def build_v31_pebble():
-    """Polar-Pebble v3.1 (+Mic Shared Base 47.0 x 37.6 x 10.70 mm + Swappable Lid A Snorkel & Lid B Scoop)."""
+    """Polar-Pebble v3.1 (+Mic Shared Base + 4 Swappable Lids: Same/Opp x 45-deg Corner Tunnel / Flat Countersink)."""
     h_shelf = 5.60
     lid_ceil_z = h_shelf + TONGUE_H + 0.15  # 8.95
     h_total = lid_ceil_z + ROOF_T           # 10.70
@@ -720,28 +734,46 @@ def build_v31_pebble():
     lid_raw = hull - PosBox(-10.0, ENC_L + 10.0, -30.0, 30.0, -5.0, h_shelf)
 
     tongue, clr_outer, snaps_spec = _build_tongue_and_clr(h_shelf)
-    # 4.6 mm wide +Y tongue notch for Lid A1 snorkel (compatible with both A1 & A2 lids)
-    tongue = tongue - PosBox(MIC_CX - 2.30, MIC_CX + 2.30, CAV_Y1 - 0.30, CAV_Y1 + TONGUE_T + 0.40, lid_ceil_z - 1.40, h_shelf + TONGUE_H + 0.40)
+    # 45-deg -X/+Y corner tongue notch for Lid A1 corner tunnel (compatible with all 4 Lids)
+    ang_pos = math.degrees(math.atan2(17.48 - abs(MIC_CY), 1.32 - MIC_CX))
+    corner_notch = (
+        PosBox(8.00, 19.50, -2.40, +2.40, lid_ceil_z - 1.35, h_shelf + TONGUE_H + 0.40)
+        .rotate(Axis.Z, ang_pos)
+        .translate((MIC_CX, +abs(MIC_CY), 0.0))
+    )
+    tongue = tongue - corner_notch
 
     base = _add_rounded_strap_wings(base_raw + tongue)
     base, xiao_spec = _add_base_internals(base, div_top_z=6.20)
 
     lid_base = lid_raw - clr_outer
 
-    def _finish_v31_lid(rev_tag, mode):
-        d1 = extrude(Plane.XY.offset(h_total - 0.40) * Text("ARMORY", font_size=5.4, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((14.5, -6.4, 0.0))
-        d2 = extrude(Plane.XY.offset(h_total - 0.40) * Text(rev_tag, font_size=5.0, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((14.5, -12.8, 0.0))
+    def _finish_v31_lid(rev_tag, mode, side_y):
+        if side_y > 0:
+            tx, y1, y2, s1, s2 = 14.5, -6.4, -12.8, 5.4, 5.0
+        else:
+            tx, y1, y2, s1, s2 = 10.6, +10.8, +5.2, 4.2, 4.0
+        d1 = extrude(Plane.XY.offset(h_total - 0.40) * Text("ARMORY", font_size=s1, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((tx, y1, 0.0))
+        d2 = extrude(Plane.XY.offset(h_total - 0.40) * Text(rev_tag, font_size=s2, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((tx, y2, 0.0))
         lm = _add_paddle_and_nub(lid_base - d1 - d2, lid_ceil_z, h_total)
-        lm = _add_mic_cup(lm, lid_ceil_z, h_total, mode)
+        lm = _add_mic_cup(lm, lid_ceil_z, h_total, mode, side_y=side_y)
         lp = lm.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, h_total))
         return lm, lp
 
-    lid_a1_mated, lid_a1_print = _finish_v31_lid("v3.1 A", "snorkel")
-    lid_a2_mated, lid_a2_print = _finish_v31_lid("v3.1 B", "scoop")
-    return base, lid_a1_mated, lid_a1_print, lid_a2_mated, lid_a2_print, snaps_spec, xiao_spec, h_total
+    lid_a1_m, lid_a1_p = _finish_v31_lid("v3.1 A1", "corner", +1)
+    lid_a2_m, lid_a2_p = _finish_v31_lid("v3.1 A2", "corner", -1)
+    lid_b1_m, lid_b1_p = _finish_v31_lid("v3.1 B1", "flat", +1)
+    lid_b2_m, lid_b2_p = _finish_v31_lid("v3.1 B2", "flat", -1)
+    lids = {
+        "a1": (lid_a1_m, lid_a1_p),
+        "a2": (lid_a2_m, lid_a2_p),
+        "b1": (lid_b1_m, lid_b1_p),
+        "b2": (lid_b2_m, lid_b2_p),
+    }
+    return base, lids, snaps_spec, xiao_spec, h_total
 
 
-def _wire_routes_3d(z_wire, with_mic=False):
+def _wire_routes_3d(z_wire, with_mic=False, mic_side_y=1):
     p_d1 = XIAO_PLACED["pins"]["D1"]
     p_gnd = XIAO_PLACED["pins"]["GND"]
     p_bat_pos = [XIAO_CX - 3.5, XIAO_CY + 3.0]
@@ -753,20 +785,23 @@ def _wire_routes_3d(z_wire, with_mic=False):
         {"net": "GND_SW", "color": "#475569", "points": [[p_gnd[0], p_gnd[1], z_wire], [39.2, +6.1, z_wire], [SW_CX + 4.4, +6.1, 2.50]]},
     ]
     if with_mic:
+        mcy = float(mic_side_y) * abs(MIC_CY)
         for net, col, py_off, xpin in [
             ("MIC_3V3", "#ef4444", -1.5, XIAO_PLACED["pins"]["3V3"]),
             ("MIC_SCK_D2", "#8b5cf6", -0.5, XIAO_PLACED["pins"]["D2"]),
             ("MIC_WS_D3", "#10b981", +0.5, XIAO_PLACED["pins"]["D3"]),
             ("MIC_SD_D4", "#f59e0b", +1.5, XIAO_PLACED["pins"]["D4"]),
         ]:
-            routes.append({
-                "net": net, "color": col,
-                "points": [[20.6, MIC_CY + py_off, z_wire], [24.6, +12.6 + 0.4 * py_off, z_wire], [27.6, +1.5 + py_off, z_wire], [xpin[0], xpin[1], z_wire]],
-            })
+            pts = (
+                [[20.6, mcy + py_off, z_wire], [24.6, +12.6 + 0.4 * py_off, z_wire], [27.6, +1.5 + py_off, z_wire], [xpin[0], xpin[1], z_wire]]
+                if mic_side_y > 0
+                else [[20.6, mcy + py_off, z_wire], [22.8, +2.0 + 0.4 * py_off, z_wire], [24.6, +12.6 + 0.4 * py_off, z_wire], [27.6, +1.5 + py_off, z_wire], [xpin[0], xpin[1], z_wire]]
+            )
+            routes.append({"net": net, "color": col, "points": pts})
     return routes
 
 
-def _write_spec_json(path, title, h_total, comb_z, req_z, z_wire, snaps_spec, xiao_spec, with_mic=False):
+def _write_spec_json(path, title, h_total, comb_z, req_z, z_wire, snaps_spec, xiao_spec, with_mic=False, mic_side_y=1):
     xs = dict(xiao_spec)
     xs["name"] = "Seeed_XIAO_ESP32_C6"
     xs["pcb_top_z"] = round(FLOOR_T + float(C6["pier_height_mm"]) + 1.27, 4)
@@ -814,7 +849,7 @@ def _write_spec_json(path, title, h_total, comb_z, req_z, z_wire, snaps_spec, xi
             {"name": "LP502030_LiPo_Bay", "min": [4.5, -15.0, 2.0], "max": [23.0, 14.2, 5.2]},
             {"name": "XIAO_C6_Airgap",    "min": [27.0, -15.5, 5.2], "max": [41.5, 3.0, 6.8]},
         ],
-        "wire_routes_3d": _wire_routes_3d(z_wire, with_mic=with_mic),
+        "wire_routes_3d": _wire_routes_3d(z_wire, with_mic=with_mic, mic_side_y=mic_side_y),
         "pins": pins,
     }
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -826,14 +861,16 @@ def main():
     os.makedirs(MODELS_DIR, exist_ok=True)
 
     b301, lm301, lp301, sn301, xs301, h301 = build_v301_pebble()
-    b31, lm31a, lp31a, lm31b, lp31b, sn31, xs31, h31 = build_v31_pebble()
+    b31, v31_lids, sn31, xs31, h31 = build_v31_pebble()
     btn_cap = build_button_cap()
     halo_frame = build_halo_frame()
 
     for lbl, b, lm in [
         ("v3.0.1 Slim Pebble", b301, lm301),
-        ("v3.1 A Snorkel Pebble", b31, lm31a),
-        ("v3.1 B Scoop Pebble", b31, lm31b),
+        ("v3.1 A1 Same-Side 45-deg Corner", b31, v31_lids["a1"][0]),
+        ("v3.1 A2 Opp-Side 45-deg Corner", b31, v31_lids["a2"][0]),
+        ("v3.1 B1 Same-Side Flat Countersink", b31, v31_lids["b1"][0]),
+        ("v3.1 B2 Opp-Side Flat Countersink", b31, v31_lids["b2"][0]),
     ]:
         inter = b.intersect(lm)
         vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
@@ -844,8 +881,10 @@ def main():
         ("armoryclicker_v301_base.step", b301),
         ("armoryclicker_v301_lid.step", lp301),
         ("armoryclicker_v31_base.step", b31),
-        ("armoryclicker_v31_lid_a1_snorkel.step", lp31a),
-        ("armoryclicker_v31_lid_a2_scoop.step", lp31b),
+        ("armoryclicker_v31_lid_a1_corner_same.step", v31_lids["a1"][1]),
+        ("armoryclicker_v31_lid_a2_corner_opp.step", v31_lids["a2"][1]),
+        ("armoryclicker_v31_lid_b1_flat_same.step", v31_lids["b1"][1]),
+        ("armoryclicker_v31_lid_b2_flat_opp.step", v31_lids["b2"][1]),
         ("armoryclicker_button_cap.step", btn_cap),
         ("armoryclicker_halo_frame.step", halo_frame),
     ]
@@ -855,8 +894,8 @@ def main():
         print(f"  - {fn} ({os.path.getsize(p):,} bytes)")
 
     _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v301.json"), "ArmoryClicker v3.0.1 Pebble (65.8 x 37.6 x 8.9 mm)", h301, 3.50, 7.55, 6.45, sn301, xs301, with_mic=False)
-    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v31_a1.json"), "ArmoryClicker v3.1 A Pebble (+Mic Snorkel, 65.8 x 37.6 x 10.7 mm)", h31, 4.90, 9.50, 6.45, sn31, xs31, with_mic=True)
-    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v31_a2.json"), "ArmoryClicker v3.1 B Pebble (+Mic Scoop, 65.8 x 37.6 x 10.7 mm)", h31, 4.90, 9.50, 6.45, sn31, xs31, with_mic=True)
+    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v31_a1.json"), "ArmoryClicker v3.1 Same-Side +Mic (10.7 mm)", h31, 4.90, 9.50, 6.45, sn31, xs31, with_mic=True, mic_side_y=1)
+    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v31_a2.json"), "ArmoryClicker v3.1 Opp-Side +Mic (10.7 mm)", h31, 4.90, 9.50, 6.45, sn31, xs31, with_mic=True, mic_side_y=-1)
 
 
 if __name__ == "__main__":
