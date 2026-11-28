@@ -1,10 +1,14 @@
 import { type ProgressionAdvice } from '../domain/programs';
+import type { Segment } from '../domain/programs';
 import { RPE_STEPS, rpeLabel } from '../domain/rpe';
 import { calendar, localDate } from '../intervals/calendar';
 import { putMeta } from '../store/db';
-import type { WorkoutMeta } from '../types';
+import { getSettings } from '../store/settings';
+import type { Sample, WorkoutMeta } from '../types';
+import { buildCardioShareModel, drawCardioShareCard } from '../workout/share';
 import { discard, syncWorkout } from '../workout/sync';
 import { allowNextRoute } from '../main';
+import { openCardioShareCard } from './cardioShare';
 import { revFooter } from './chrome';
 import { esc, hms } from './dom';
 import { confirmSheet } from './lifts/kit';
@@ -19,38 +23,79 @@ export interface SummaryOpts {
   backHref?: string;
   /** True for Guest Mode sessions (no save, no RPE upload, no schedule mutation). */
   guest?: boolean;
+  /** Optional 1 Hz samples for rendering the live 1080×1350 shareable card preview. */
+  samples?: readonly Sample[];
+  /** Optional real post-gate segments for accurate interval splits & phase bars. */
+  segments?: readonly Segment[];
+  /** Optional estimated/measured energy expenditure (kcal). */
+  kcal?: number | null;
   /** Optional target progression advice evaluated once the user taps an RPE. */
   progression?: (rpe: number) => ProgressionAdvice | null;
   /** Persists accepted progression when the user taps Save. */
   onApplyProgression?: (adv: ProgressionAdvice) => void;
 }
 
-/** Shared end-of-workout screen: stats, effort rating, save & upload / discard. */
+/** Shared end-of-workout screen: share card preview, stats, effort rating, save & upload / discard. */
 export function renderSummary(root: HTMLElement, o: SummaryOpts): void {
   const { meta } = o;
   const stats = o.stats.map(([l, v]) => `<div><small>${l}</small><b>${v}</b></div>`).join('');
+  const hasCard = !!(o.samples && o.samples.length > 0);
+  const settings = getSettings();
+
+  const buildModel = (rpeVal: number | null) =>
+    buildCardioShareModel({
+      meta,
+      samples: o.samples ?? [],
+      segments: o.segments,
+      ftp: settings.ftp,
+      hrMax: settings.hrMax,
+      rpeOverride: rpeVal,
+      titleOverride: o.title,
+      kcal: o.kcal,
+    });
+
+  const paintCard = (rpeVal: number | null) => {
+    if (!hasCard) return;
+    const cvs = root.querySelector<HTMLCanvasElement>('#shareCvs');
+    const ctx = cvs?.getContext('2d');
+    if (!ctx) return;
+    drawCardioShareCard(ctx, buildModel(rpeVal));
+  };
+
+  const cardPreviewHtml = hasCard
+    ? `<div class="share-preview-card" id="sharePreview" role="button" tabindex="0" aria-label="Preview and share workout card">
+        <canvas class="share-preview-cvs" id="shareCvs" width="1080" height="1350"></canvas>
+        <span class="share-preview-hint">Tap card to share</span>
+      </div>`
+    : '';
+
+  const statsHtml = `<section class="stats${o.stats.length === 4 ? ' four' : ''}">${stats}</section>${o.extra ?? ''}`;
+  const metricsBlock = hasCard
+    ? `<details class="card sum-details"><summary>Detailed stats &amp; splits</summary><div class="sum-details-body">${statsHtml}</div></details>`
+    : statsHtml;
 
   if (o.guest) {
     root.innerHTML = `<main class="page summary">
-      <h1 class="sum-title">${esc(o.title)}</h1>
-      <div class="sum-sub">${new Date(meta.startEpochMs).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })} · ${hms(meta.seconds)}</div>
-      <section class="stats${o.stats.length === 4 ? ' four' : ''}">${stats}</section>
-      ${o.extra ?? ''}
+      ${hasCard ? cardPreviewHtml : `<h1 class="sum-title">${esc(o.title)}</h1><div class="sum-sub">${new Date(meta.startEpochMs).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })} · ${hms(meta.seconds)}</div>`}
+      ${metricsBlock}
       <div class="status guest-stat">Guest session · Not saved to Dave's log or uploaded to Intervals.icu</div>
       <div class="sum-foot">
-        <a class="btn primary big" id="guestDone" href="${esc(o.backHref ?? '#/')}">Done</a>
+        ${hasCard
+          ? `<div class="sum-sec-row"><button class="btn" type="button" data-act="share-card">Share workout card</button><a class="btn primary" id="guestDone" href="${esc(o.backHref ?? '#/')}">Done</a></div>`
+          : `<a class="btn primary big" id="guestDone" href="${esc(o.backHref ?? '#/')}">Done</a>`}
         ${revFooter()}
       </div>
     </main>`;
+    paintCard(null);
+    root.querySelector('#sharePreview')?.addEventListener('click', () => void openCardioShareCard(buildModel(null), meta.startEpochMs));
+    root.querySelector('[data-act="share-card"]')?.addEventListener('click', () => void openCardioShareCard(buildModel(null), meta.startEpochMs));
     root.querySelector('#guestDone')?.addEventListener('click', () => allowNextRoute());
     return;
   }
 
   root.innerHTML = `<main class="page summary">
-    <h1 class="sum-title">${esc(o.title)}</h1>
-    <div class="sum-sub">${new Date(meta.startEpochMs).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })} · ${hms(meta.seconds)}</div>
-    <section class="stats${o.stats.length === 4 ? ' four' : ''}">${stats}</section>
-    ${o.extra ?? ''}
+    ${hasCard ? cardPreviewHtml : `<h1 class="sum-title">${esc(o.title)}</h1><div class="sum-sub">${new Date(meta.startEpochMs).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })} · ${hms(meta.seconds)}</div>`}
+    ${metricsBlock}
     <h2 class="sec">HOW HARD WAS IT?</h2>
     <section class="rpe" id="rpe">
       ${RPE_STEPS.map((s) => `<button data-rpe="${s.value}" class="rpe-${s.value}">${s.label}</button>`).join('')}
@@ -59,7 +104,9 @@ export function renderSummary(root: HTMLElement, o: SummaryOpts): void {
     <div class="sum-foot">
       <div id="saveBox">
         <button class="btn primary big" id="save" disabled>Save &amp; upload to Intervals.icu</button>
-        <button class="btn danger" id="discard">Discard workout</button>
+        ${hasCard
+          ? `<div class="sum-sec-row"><button class="btn" type="button" data-act="share-card">Share workout card</button><button class="btn danger" id="discard">Discard workout</button></div>`
+          : `<button class="btn danger" id="discard">Discard workout</button>`}
       </div>
       ${revFooter()}
     </div>
@@ -67,6 +114,23 @@ export function renderSummary(root: HTMLElement, o: SummaryOpts): void {
 
   let rpe = 0;
   let currentAdvice: ProgressionAdvice | null = null;
+  paintCard(null);
+
+  const openShare = () => {
+    if (!hasCard) return;
+    void openCardioShareCard(buildModel(rpe || meta.rpe), meta.startEpochMs);
+  };
+  root.querySelector('#sharePreview')?.addEventListener('click', openShare);
+  root.querySelector('#sharePreview')?.addEventListener('keydown', (ev) => {
+    if ((ev as KeyboardEvent).key === 'Enter' || (ev as KeyboardEvent).key === ' ') {
+      ev.preventDefault();
+      openShare();
+    }
+  });
+  root.addEventListener('click', (ev) => {
+    if ((ev.target as HTMLElement).closest('[data-act="share-card"]')) openShare();
+  });
+
   const q = <T extends HTMLElement>(id: string) => root.querySelector<T>('#' + id)!;
   q('rpe').addEventListener('click', (ev) => {
     const b = (ev.target as HTMLElement).closest<HTMLElement>('[data-rpe]');
@@ -74,6 +138,7 @@ export function renderSummary(root: HTMLElement, o: SummaryOpts): void {
     rpe = Number(b.dataset.rpe);
     root.querySelectorAll('#rpe button').forEach((x) => x.classList.toggle('on', x === b));
     q<HTMLButtonElement>('save').disabled = false;
+    paintCard(rpe);
     currentAdvice = o.progression ? o.progression(rpe) : null;
     const progBox = q('progBox');
     if (!currentAdvice) {
@@ -113,12 +178,15 @@ export function renderSummary(root: HTMLElement, o: SummaryOpts): void {
     if (r.upload === 'done') {
       box.innerHTML = `<div class="status ok">✓ Synced to Intervals.icu · ${esc(rpeLabel(rpe))} (RPE ${rpe})${progNote}</div>
         <div class="sum-sec-row">
+          ${hasCard ? `<button class="btn" type="button" data-act="share-card">Share workout card</button>` : ''}
           <a class="btn" href="https://intervals.icu/activities/${esc(r.activityId ?? '')}" target="_blank" rel="noopener">Open in Intervals.icu</a>
-          <a class="btn primary" href="#/">Done</a>
-        </div>`;
+        </div>
+        <a class="btn primary big" href="#/">Done</a>`;
     } else {
       box.innerHTML = `<div class="status warn">Saved on this phone.${progNote ? ` ${progNote}.` : ''} Upload didn’t go through:<br><small>${esc(r.lastError ?? 'unknown error')}</small><br><small>It will retry automatically next time you open the app.</small></div>
-        <a class="btn primary big" href="#/">Done</a>`;
+        ${hasCard
+          ? `<div class="sum-sec-row"><button class="btn" type="button" data-act="share-card">Share workout card</button><a class="btn primary" href="#/">Done</a></div>`
+          : `<a class="btn primary big" href="#/">Done</a>`}`;
     }
   });
 }

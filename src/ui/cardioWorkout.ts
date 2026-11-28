@@ -1,17 +1,23 @@
+import { bodyProfile, kcalFromSamples } from '../domain/energy';
 import { RPE_STEPS, rpeLabel } from '../domain/rpe';
 import { getMeta, getSamples, putMeta } from '../store/db';
 import { getSettings } from '../store/settings';
 import { EQUIPMENT_LABEL } from '../types';
+import { buildCardioShareModel, drawCardioShareCard, type CardioShareModel } from '../workout/share';
 import { discard, syncWorkout } from '../workout/sync';
+import { openCardioShareCard } from './cardioShare';
 import { revFooter, topbar } from './chrome';
 import { esc, hms } from './dom';
 import { ZONE_COLOR, hrZone } from './hr';
 import { confirmSheet, mount, toast } from './lifts/kit';
 
-/** Detailed cardio / outdoor HR workout view with HR zones, RPE editing, Intervals link, and Delete. */
+/** Detailed cardio / outdoor HR workout view with shareable card, HR zones, RPE editing, Intervals link, and Delete. */
 export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => void {
   const id = args[0];
   let dead = false;
+  let shareModel: CardioShareModel | null = null;
+  let shareStartMs = 0;
+
   return mount(() => {
     const paint = async (): Promise<void> => {
       const m = await getMeta(id);
@@ -22,8 +28,9 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
       }
       const samples = await getSamples(id);
       if (dead) return;
+      const settings = getSettings();
       const hrs = samples.filter((x) => x.hr > 30);
-      const maxHrCfg = getSettings().hrMax;
+      const maxHrCfg = settings.hrMax;
       const secs = [0, 0, 0, 0, 0, 0];
       for (const x of hrs) secs[hrZone(x.hr, maxHrCfg).z]++;
       const totalHr = Math.max(1, secs.slice(1).reduce((a, b) => a + b, 0));
@@ -49,30 +56,68 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
       if (avgW > 0 && kj > 0) statCards.push(['WORK', `${kj} kJ`]);
       if (distMi >= 0.05) statCards.push(['DIST', `${distMi.toFixed(2)} mi`]);
 
+      const prof = bodyProfile(settings);
+      const kcal = m.programId === 'ruck' && prof && samples.length ? kcalFromSamples(samples, prof) : null;
+      shareModel = samples.length
+        ? buildCardioShareModel({
+            meta: m,
+            samples,
+            ftp: settings.ftp,
+            hrMax: settings.hrMax,
+            kcal,
+          })
+        : null;
+      shareStartMs = m.startEpochMs;
+
       const syncHtml = m.upload === 'done'
         ? `<div class="status ok">✓ Synced to Intervals.icu${m.rpe ? ` · ${esc(rpeLabel(m.rpe))} (RPE ${m.rpe})` : ''}${m.activityId ? ` · <a class="link" target="_blank" rel="noopener" href="https://intervals.icu/activities/${esc(m.activityId)}">Open ↗</a>` : ''}</div>`
         : `<div class="status warn">Saved on this phone.${m.lastError ? ` ${esc(m.lastError)}` : ''} <button class="btn sm" data-act="retry">Retry upload</button></div>`;
 
       const backTo = m.equipment === 'strength' ? '#/strength/history' : (m.equipment === 'airbike' || m.equipment === 'spin') ? `#/${m.equipment}` : '#/';
       const titleLbl = m.programId === 'ruck' ? 'Ruck' : EQUIPMENT_LABEL[m.equipment];
-      root.innerHTML = `${topbar({ back: backTo, title: titleLbl })}
+      const detailsHtml = `<section class="stats${statCards.length === 4 ? ' four' : ''}">${statCards.map(([l, v]) => `<div><small>${l}</small><b>${esc(v)}</b></div>`).join('')}</section>
+        ${m.notes ? `<section class="card"><div class="card-h"><span>SPLITS &amp; RECOVERY</span></div><p class="note-p">${esc(m.notes)}</p></section>` : ''}
+        ${zoneBars}`;
+
+      root.innerHTML = `${topbar({ back: backTo, title: titleLbl, share: !!shareModel })}
         <main class="page summary">
-          <h1 class="sum-title">${esc(m.name)}</h1>
-          <div class="sum-sub">${new Date(m.startEpochMs).toLocaleString([], { weekday: 'long', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</div>
-          <section class="stats${statCards.length === 4 ? ' four' : ''}">${statCards.map(([l, v]) => `<div><small>${l}</small><b>${esc(v)}</b></div>`).join('')}</section>
-          ${m.notes ? `<section class="card"><div class="card-h"><span>SPLITS &amp; RECOVERY</span></div><p class="note-p">${esc(m.notes)}</p></section>` : ''}
-          ${zoneBars}
+          ${shareModel
+            ? `<div class="share-preview-card" id="sharePreview" role="button" tabindex="0" aria-label="Preview and share workout card">
+                <canvas class="share-preview-cvs" id="shareCvs" width="1080" height="1350"></canvas>
+                <span class="share-preview-hint">Tap card to share</span>
+              </div>
+              <details class="card sum-details"><summary>Detailed stats &amp; splits</summary><div class="sum-details-body">${detailsHtml}</div></details>`
+            : `<h1 class="sum-title">${esc(m.name)}</h1>
+              <div class="sum-sub">${new Date(m.startEpochMs).toLocaleString([], { weekday: 'long', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</div>
+              ${detailsHtml}`}
           ${syncHtml}
           <h2 class="sec">EFFORT RATING (RPE)</h2>
           <section class="rpe" id="rpe">${RPE_STEPS.map((r) => `<button data-rpe="${r.value}" class="rpe-${r.value}${m.rpe === r.value ? ' on' : ''}">${r.label}</button>`).join('')}</section>
+          ${shareModel ? `<button class="btn big" type="button" data-act="share">Share workout card</button>` : ''}
           <button class="btn danger big" type="button" data-act="del">Delete workout</button>
           ${revFooter()}
         </main>`;
+
+      if (shareModel) {
+        const ctx = root.querySelector<HTMLCanvasElement>('#shareCvs')?.getContext('2d');
+        if (ctx) drawCardioShareCard(ctx, shareModel);
+      }
     };
     void paint();
 
+    root.addEventListener('keydown', (e) => {
+      if ((e.key === 'Enter' || e.key === ' ') && (e.target as HTMLElement).closest('#sharePreview') && shareModel) {
+        e.preventDefault();
+        void openCardioShareCard(shareModel, shareStartMs);
+      }
+    });
+
     root.addEventListener('click', async (e) => {
       const t = e.target as HTMLElement;
+      if ((t.closest('#sharePreview') || t.closest('[data-act="share"]')) && shareModel) {
+        void openCardioShareCard(shareModel, shareStartMs);
+        return;
+      }
       const m = await getMeta(id);
       if (!m) return;
       const rpe = t.closest<HTMLElement>('[data-rpe]');

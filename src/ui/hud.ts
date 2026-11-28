@@ -906,7 +906,8 @@ class Hud {
       if (meta && !this.guest) void discard(meta.id);
       return;
     }
-    const reps = repStats(this.engine.segments(this.engine.elapsed(Date.now())), rec.samples);
+    const finalSegs = this.engine.segments(this.engine.elapsed(Date.now()));
+    const reps = repStats(finalSegs, rec.samples);
     const note = repNote(reps);
     if (note && !this.guest) { meta.notes = note; void putMeta(meta); }
     const avgCad = rec.samples.length ? rec.samples.reduce((a, x) => a + x.cad, 0) / rec.samples.length : 0;
@@ -929,6 +930,9 @@ class Hud {
         extra: repTable(reps),
         backHref: `#/${this.eq}`,
         guest: true,
+        samples: rec.samples,
+        segments: finalSegs,
+        kcal: Math.round(rec.lastKcal),
       });
       return;
     }
@@ -938,6 +942,9 @@ class Hud {
       stats,
       extra: repTable(reps),
       backHref: `#/${this.eq}`,
+      samples: rec.samples,
+      segments: finalSegs,
+      kcal: Math.round(rec.lastKcal),
       progression: (rpe) => (this.storedTarget != null && this.sessionTarget != null
         ? evaluateCardioProgression({
             program: this.baseProgram,

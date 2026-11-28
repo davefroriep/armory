@@ -23,6 +23,7 @@ export interface BarOpts {
   bike?: boolean;
   cog?: boolean;
   more?: boolean;
+  share?: boolean;
 }
 
 export function topbar(o: BarOpts): string {
@@ -32,6 +33,7 @@ export function topbar(o: BarOpts): string {
     <div class="chips">
       ${o.bike ? '<button class="chip" data-chip="bike"></button>' : ''}
       <button class="chip" data-chip="hr"></button>
+      ${o.share ? `<button class="icon-btn" type="button" data-act="share" aria-label="Share workout card">${ICON.share}</button>` : ''}
       ${o.more ? '<button class="icon-btn bar-more" type="button" id="barMore" aria-label="Targets and setpoints">⋯</button>' : ''}
       ${o.cog ? `<a class="icon-btn" href="#/settings" aria-label="Settings">${ICON.gear}</a>` : ''}
     </div>

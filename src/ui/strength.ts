@@ -216,6 +216,8 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
       stats: [['AVG HR', meta.avgHr ? String(Math.round(meta.avgHr)) : '--'], ['MAX HR', meta.maxHr ? String(Math.round(meta.maxHr)) : '--'], ['TIME', hms(meta.seconds)], ['KCAL', kcal != null ? `~${kcal}` : '--']],
       extra: `<section class="card zones"><div class="card-h"><span>TIME IN HR ZONE</span></div>${bars}</section>`,
       backHref: '#/strength',
+      samples: rec.samples,
+      kcal,
     });
   };
 
