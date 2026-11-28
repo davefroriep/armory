@@ -26,6 +26,7 @@ WiFiUDP keepaliveUdp;
 static uint64_t gWakeMask = 0;
 static uint32_t gLastActivityMs = 0;
 static uint32_t gLastBtnTouchSeenMs = 0;
+static uint32_t gLastEventSeqSeen = 0;
 static uint32_t gWifiDrops = 0;
 static uint32_t gWifiLostSinceMs = 0;
 static uint32_t gLastRetryMs = 0;
@@ -260,6 +261,8 @@ static void setupHttp() {
     doc["multi_tap_ms"] = buttons.multiTapMs;
     doc["long_press_ms"] = buttons.longPressMs;
     doc["training"] = buttons.trainingMode;
+    doc["last_event_seq"] = buttons.lastEvent().seq;
+    doc["last_event_label"] = buttons.lastEvent().label;
     doc["batt_pct"] = battPct;
     doc["batt_v"] = battV;
     doc["batt_source"] = battSrc;
@@ -271,6 +274,22 @@ static void setupHttp() {
       o["hold_ms"] = smp.holdMs;
       o["gap_ms"] = smp.gapMs;
     }
+    String out;
+    serializeJson(doc, out);
+    server.send(200, "application/json", out);
+  });
+
+  server.on("/api/event", HTTP_GET, []() {
+    const GestureEvent& ev = buttons.lastEvent();
+    JsonDocument doc;
+    doc["seq"] = ev.seq;
+    doc["label"] = ev.label;
+    doc["action"] = ev.action;
+    doc["decide_ms"] = ev.decideMs;
+    doc["gap_ms"] = ev.gapMs;
+    doc["hold_ms"] = ev.holdMs;
+    doc["training"] = buttons.trainingMode;
+    doc["sample_count"] = buttons.sampleCount();
     String out;
     serializeJson(doc, out);
     server.send(200, "application/json", out);
@@ -422,6 +441,15 @@ void loop() {
   if (buttons.lastTouchMs() != gLastBtnTouchSeenMs) {
     gLastBtnTouchSeenMs = buttons.lastTouchMs();
     gLastActivityMs = nowEnd;
+  }
+  if (buttons.lastEvent().seq != gLastEventSeqSeen) {
+    gLastEventSeqSeen = buttons.lastEvent().seq;
+    gLastActivityMs = nowEnd;
+    if (buttons.trainingMode) {
+      digitalWrite(PIN_LED, LOW);
+      delay(18);
+      digitalWrite(PIN_LED, HIGH);
+    }
   }
 
   if ((nowEnd / 1000UL) - gLastSavedAwakeSec >= 60UL) {

@@ -1,5 +1,6 @@
 #pragma once
 #include <Arduino.h>
+#include <stdio.h>
 #include "pins_config.h"
 
 using ActionCallback = void (*)(const char* action, uint8_t btnId, const char* gesture);
@@ -8,6 +9,15 @@ struct TapSample {
   uint32_t seq;
   uint32_t holdMs;
   uint32_t gapMs;
+};
+
+struct GestureEvent {
+  uint32_t seq = 0;
+  char label[20] = "None";
+  char action[12] = "none";
+  uint32_t decideMs = 0;
+  uint32_t gapMs = 0;
+  uint32_t holdMs = 0;
 };
 
 struct BtnChannel {
@@ -48,6 +58,7 @@ class ButtonEngine {
 
   uint32_t lastTouchMs() const { return lastTouchMs_; }
   size_t sampleCount() const { return sampleCount_; }
+  const GestureEvent& lastEvent() const { return lastEvent_; }
 
   TapSample sampleAt(size_t idx) const {
     if (idx >= sampleCount_) return {0, 0, 0};
@@ -60,6 +71,11 @@ class ButtonEngine {
     sampleHead_ = 0;
     sampleSeq_ = 0;
     lastSampleReleaseMs_ = 0;
+    snprintf(lastEvent_.label, sizeof(lastEvent_.label), "None");
+    snprintf(lastEvent_.action, sizeof(lastEvent_.action), "none");
+    lastEvent_.decideMs = 0;
+    lastEvent_.gapMs = 0;
+    lastEvent_.holdMs = 0;
   }
 
   // Called right after deep-sleep wake so single, double, triple, or hold wake presses all dispatch!
@@ -103,18 +119,30 @@ class ButtonEngine {
 
     lastTouchMs_ = millis();
     if (isLong) {
-      if (mode == ButtonLayoutMode::ONE_BUTTON) cb_("voice", bid, "wake_long");
-      else cb_(bid == 1 ? "undo" : "record", bid, "wake_long");
+      const char* act = (mode == ButtonLayoutMode::ONE_BUTTON) ? "voice" : (bid == 1 ? "undo" : "record");
+      recordEvent("Long Hold", act, longPressMs, 0, longPressMs);
+      cb_(act, bid, "wake_long");
       return;
     }
     if (mode == ButtonLayoutMode::ONE_BUTTON) {
-      if (taps >= 3) cb_("undo", bid, "wake_triple");
-      else if (taps == 2) cb_("record", bid, "wake_double");
-      else cb_("check", bid, "wake_single");
+      if (taps >= 3) {
+        recordEvent("Triple Click", "undo", 0, 0, 0);
+        cb_("undo", bid, "wake_triple");
+      } else if (taps == 2) {
+        recordEvent("Double Click", "record", multiTapMs, 0, 0);
+        cb_("record", bid, "wake_double");
+      } else {
+        recordEvent("Single Click", "check", multiTapMs, 0, 0);
+        cb_("check", bid, "wake_single");
+      }
     } else if (bid == 1) {
+      recordEvent("Single Click", "check", 0, 0, 0);
       cb_("check", 1, "wake_single");
     } else {
-      cb_(taps == 2 ? "record" : (taps >= 3 ? "undo" : "voice"), 2, taps == 2 ? "wake_double" : "wake_single");
+      const char* act = (taps == 2) ? "record" : (taps >= 3 ? "undo" : "voice");
+      const char* lbl = (taps == 2) ? "Double Click" : (taps >= 3 ? "Triple Click" : "Single Click");
+      recordEvent(lbl, act, taps >= 3 ? 0 : multiTapMs, 0, 0);
+      cb_(act, 2, taps == 2 ? "wake_double" : "wake_single");
     }
   }
 
@@ -134,12 +162,26 @@ class ButtonEngine {
   size_t sampleCount_ = 0;
   uint32_t sampleSeq_ = 0;
   uint32_t lastSampleReleaseMs_ = 0;
+  uint32_t lastHoldMs_ = 0;
+  uint32_t lastGapMs_ = 0;
   uint32_t lastTouchMs_ = 0;
+  GestureEvent lastEvent_{};
 
   void pushSample(uint32_t holdMs, uint32_t gapMs) {
     samples_[sampleHead_] = {++sampleSeq_, holdMs, gapMs};
     sampleHead_ = (sampleHead_ + 1) % MAX_SAMPLES;
     if (sampleCount_ < MAX_SAMPLES) sampleCount_++;
+    lastHoldMs_ = holdMs;
+    lastGapMs_ = gapMs;
+  }
+
+  void recordEvent(const char* lbl, const char* act, uint32_t decideMs, uint32_t gapMs, uint32_t holdMs) {
+    lastEvent_.seq++;
+    snprintf(lastEvent_.label, sizeof(lastEvent_.label), "%s", lbl);
+    snprintf(lastEvent_.action, sizeof(lastEvent_.action), "%s", act);
+    lastEvent_.decideMs = decideMs;
+    lastEvent_.gapMs = gapMs;
+    lastEvent_.holdMs = holdMs;
   }
 
   bool needsDoubleWait(const BtnChannel& ch) const {
@@ -148,25 +190,33 @@ class ButtonEngine {
   }
 
   void emitTap(uint8_t id, uint8_t count) {
-    if (trainingMode || !cb_) return;
+    const BtnChannel& ch = (id == 2) ? b2_ : b1_;
+    const uint32_t decMs = (count >= 3 || !needsDoubleWait(ch)) ? 0UL : multiTapMs;
     if (mode == ButtonLayoutMode::ONE_BUTTON) {
-      if (count >= 3) cb_("undo", id, "triple");
-      else if (count == 2) cb_("record", id, "double");
-      else cb_("check", id, "single");
+      const char* lbl = (count >= 3) ? "Triple Click" : (count == 2 ? "Double Click" : "Single Click");
+      const char* act = (count >= 3) ? "undo" : (count == 2 ? "record" : "check");
+      recordEvent(lbl, act, decMs, lastGapMs_, lastHoldMs_);
+      if (!trainingMode && cb_) cb_(act, id, count >= 3 ? "triple" : (count == 2 ? "double" : "single"));
       return;
     }
-    if (id == 1) cb_("check", 1, "single");
-    else if (count >= 3) cb_("undo", 2, "triple");
-    else cb_(count == 2 ? "record" : "voice", 2, count == 2 ? "double" : "single");
+    if (id == 1) {
+      recordEvent("Single Click", "check", 0, lastGapMs_, lastHoldMs_);
+      if (!trainingMode && cb_) cb_("check", 1, "single");
+    } else if (count >= 3) {
+      recordEvent("Triple Click", "undo", 0, lastGapMs_, lastHoldMs_);
+      if (!trainingMode && cb_) cb_("undo", 2, "triple");
+    } else {
+      const char* lbl = (count == 2) ? "Double Click" : "Single Click";
+      const char* act = (count == 2) ? "record" : "voice";
+      recordEvent(lbl, act, decMs, lastGapMs_, lastHoldMs_);
+      if (!trainingMode && cb_) cb_(act, 2, count == 2 ? "double" : "single");
+    }
   }
 
   void emitLong(uint8_t id) {
-    if (trainingMode || !cb_) return;
-    if (mode == ButtonLayoutMode::ONE_BUTTON) {
-      cb_("voice", id, "long");
-      return;
-    }
-    cb_(id == 1 ? "undo" : "record", id, "long");
+    const char* act = (mode == ButtonLayoutMode::ONE_BUTTON) ? "voice" : (id == 1 ? "undo" : "record");
+    recordEvent("Long Hold", act, longPressMs, lastGapMs_, longPressMs);
+    if (!trainingMode && cb_) cb_(act, id, "long");
   }
 
   void stepChannel(BtnChannel& ch, uint32_t now) {
@@ -184,6 +234,7 @@ class ButtonEngine {
         ch.pendingGapMs = (lastSampleReleaseMs_ > 0 && (now - lastSampleReleaseMs_) <= 2000UL)
                               ? (now - lastSampleReleaseMs_)
                               : 0UL;
+        lastGapMs_ = ch.pendingGapMs;
         ch.longFired = false;
       } else {
         const uint32_t holdMs = now - ch.pressStartMs;

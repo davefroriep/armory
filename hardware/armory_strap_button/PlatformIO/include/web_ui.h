@@ -8,10 +8,10 @@ static const char WEB_UI_HTML[] PROGMEM = R"rawlit(<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>ArmoryClicker</title>
 <style>
-  :root{--bg:#0b0f17;--card:#131a26;--bd:#232f44;--tx:#e6edf7;--mu:#8ea0b8;--ac:#38bdf8;--ok:#22c55e;--wn:#f59e0b;--er:#ef4444;}
+  :root{--bg:#0b0f17;--card:#131a26;--bd:#232f44;--tx:#e6edf7;--mu:#8ea0b8;--ac:#38bdf8;--ok:#22c55e;--wn:#f59e0b;--er:#ef4444;--vi:#a78bfa;}
   *{box-sizing:border-box;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
   body{margin:0;padding:16px;background:var(--bg);color:var(--tx);display:flex;justify-content:center}
-  .wrap{width:100%;max-width:740px;display:grid;gap:14px}
+  .wrap{width:100%;max-width:760px;display:grid;gap:14px}
   .top{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
   h1{margin:0;font-size:1.3rem}
   .pill{font-size:.78rem;padding:4px 10px;border-radius:999px;border:1px solid var(--bd);background:var(--card);color:var(--ac);font-weight:600}
@@ -28,9 +28,15 @@ static const char WEB_UI_HTML[] PROGMEM = R"rawlit(<!doctype html>
   button.dan{background:#3b1820;border-color:#7f1d1d;color:#fecaca}
   button.trn{background:#422006;border-color:#f59e0b;color:#fde68a}
   label.fld{font-size:.78rem;color:var(--mu);display:flex;flex-direction:column;gap:3px}
-  input[type=number]{width:88px;background:#0b111c;color:var(--tx);border:1px solid var(--bd);border-radius:6px;padding:6px 8px;font-weight:600}
+  input[type=number]{width:82px;background:#0b111c;color:var(--tx);border:1px solid var(--bd);border-radius:6px;padding:6px 8px;font-weight:600}
   input[type=file]{color:var(--mu);font-size:.84rem;max-width:100%}
-  .log{margin-top:10px;max-height:140px;overflow:auto;background:#0b111c;border:1px solid var(--bd);border-radius:8px;padding:8px;font-family:ui-monospace,monospace;font-size:.78rem;color:#cbd5e1}
+  .gest{margin-top:10px;border:2px solid var(--bd);border-radius:12px;padding:16px;text-align:center;background:#0b111c;transition:transform .12s,border-color .15s,background .15s}
+  .gest.pop{transform:scale(1.02)}
+  .gest-big{font-size:1.8rem;font-weight:800;letter-spacing:.04em}
+  .gest-sub{font-size:.84rem;color:var(--mu);margin-top:4px}
+  .hist{margin-top:8px;display:flex;flex-wrap:wrap;gap:6px}
+  .chip{font-size:.75rem;padding:3px 8px;border-radius:999px;border:1px solid var(--bd);background:#0f172a;font-weight:600}
+  .log{margin-top:8px;max-height:110px;overflow:auto;background:#0b111c;border:1px solid var(--bd);border-radius:8px;padding:8px;font-family:ui-monospace,monospace;font-size:.77rem;color:#cbd5e1}
   .bar{height:8px;background:#0f172a;border-radius:999px;overflow:hidden;margin-top:8px;display:none}
   .bar>div{height:100%;width:0%;background:var(--ok);transition:width .15s}
   .toast{font-size:.84rem;color:var(--ok);min-height:18px;margin-top:6px}
@@ -69,20 +75,27 @@ static const char WEB_UI_HTML[] PROGMEM = R"rawlit(<!doctype html>
     </div>
   </div>
   <div class="card">
-    <div class="lbl">Gesture Timing Trainer &amp; Power Settings</div>
-    <div class="sub" id="trnStat">Turn on Silent Trainer, do your slowest 2x/3x/Hold under a shirt, then apply the measured margin.</div>
+    <div class="lbl">Live Gesture Simulator &amp; Timing Trainer (75 ms Poll)</div>
+    <div class="sub" id="trnStat">Start Silent Trainer to flash exact <b>Single Click / Double Click / Triple Click / Long Hold</b> the instant Armory would receive it — zero OptiPlex triggers.</div>
     <div class="row">
       <button id="trnBtn" onclick="toggleTrain()">Start Silent Trainer</button>
-      <button onclick="post('/api/train','Cleared samples',{clear:true})">Clear</button>
+      <button onclick="post('/api/train','Cleared',{clear:true});$('gestHist').innerHTML=''">Clear</button>
       <button id="recBtn" class="pri" onclick="applyRec()" style="display:none">Apply Recommended</button>
     </div>
-    <div class="log" id="tapLog">No taps captured yet.</div>
+    <div class="gest" id="gestBox">
+      <div class="gest-big" id="gestBig" style="color:var(--mu)">IDLE</div>
+      <div class="gest-sub" id="gestSub">Turn on Silent Trainer, then click to simulate live command latency</div>
+    </div>
+    <div class="hist" id="gestHist"></div>
     <div class="row">
       <label class="fld">Multi-Tap Gap (ms)<input id="inTap" type="number" min="100" max="650" /></label>
+      <button style="margin-top:14px" onclick="nudgeTap(-20)">-20 ms</button>
+      <button style="margin-top:14px" onclick="nudgeTap(20)">+20 ms</button>
       <label class="fld">Long Hold (ms)<input id="inHold" type="number" min="250" max="1500" /></label>
       <label class="fld">Deep Sleep (min)<input id="inSleep" type="number" min="2" max="60" /></label>
       <button class="pri" style="margin-top:14px" onclick="saveCfg()">Save Timings</button>
     </div>
+    <div class="log" id="tapLog">No raw taps captured yet.</div>
     <div class="toast" id="msg"></div>
   </div>
   <div class="card">
@@ -103,22 +116,50 @@ static const char WEB_UI_HTML[] PROGMEM = R"rawlit(<!doctype html>
 </div>
 <script>
 const $ = id => document.getElementById(id);
-let curTrain = false, dirtyInputs = false, recTap = 280, timer = null, nextMs = 2000;
+let curTrain = false, dirtyInputs = false, recTap = 280, lastEvSeq = null, evRunning = false;
 function fmtSec(s){s=Math.max(0,s|0);return Math.floor(s/60)+'m '+(s%60)+'s';}
 ['inTap','inHold','inSleep'].forEach(id=>$(id).addEventListener('input',()=>{dirtyInputs=true;}));
-function sched(ms){ if(nextMs!==ms){ nextMs=ms; clearInterval(timer); timer=setInterval(poll,nextMs); } }
-async function poll(){
+function flashGesture(ev){
+  const colMap = {'Single Click':'var(--ac)','Double Click':'var(--ok)','Triple Click':'var(--wn)','Long Hold':'var(--vi)'};
+  const col = colMap[ev.label] || 'var(--tx)';
+  $('gestBig').textContent = ev.label.toUpperCase() + '  (' + ev.action + ')';
+  $('gestBig').style.color = col;
+  $('gestSub').textContent = 'Trigger delay: ' + ev.decide_ms + ' ms • Tap gap: ' + ev.gap_ms + ' ms • Hold: ' + ev.hold_ms + ' ms';
+  $('gestBox').style.borderColor = col;
+  $('gestBox').classList.add('pop');
+  setTimeout(()=>$('gestBox').classList.remove('pop'), 180);
+  const chip = document.createElement('span');
+  chip.className = 'chip'; chip.style.borderColor = col; chip.style.color = col;
+  chip.textContent = '#' + ev.seq + ' ' + ev.label + (ev.gap_ms ? ' ('+ev.gap_ms+'ms)' : '');
+  const h = $('gestHist'); h.prepend(chip);
+  while(h.children.length > 10) h.removeChild(h.lastChild);
+}
+async function evLoop(){
+  if(!curTrain){ evRunning = false; return; }
+  evRunning = true;
+  try{
+    const r = await fetch('/api/event',{cache:'no-store'});
+    const ev = await r.json();
+    if(lastEvSeq === null) lastEvSeq = ev.seq;
+    else if(ev.seq > lastEvSeq){ lastEvSeq = ev.seq; flashGesture(ev); }
+  }catch(e){}
+  if(curTrain) setTimeout(evLoop, 75); else evRunning = false;
+}
+async function pollStatus(){
   try{
     const r = await fetch('/api/status',{cache:'no-store'});
     const d = await r.json();
+    if(lastEvSeq === null && d.last_event_seq !== undefined) lastEvSeq = d.last_event_seq;
+    const wasTrain = curTrain;
     curTrain = !!d.training;
-    sched(curTrain ? 500 : 2000);
+    if(curTrain && !evRunning) evLoop();
+    if(curTrain && !wasTrain){ $('gestBig').textContent='WAITING FOR CLICK...'; $('gestBig').style.color='var(--wn)'; }
+    if(!curTrain && wasTrain){ $('gestBig').textContent='IDLE (LIVE WORKOUT MODE)'; $('gestBig').style.color='var(--mu)'; }
     $('rev').textContent = (d.rev||'Rev ?') + ' • ' + (d.wifi_ps||'min_modem');
     $('net').textContent = (d.ip||'') + ' (' + (d.mdns||'armoryclicker.local') + ')';
     $('battPct').textContent = d.batt_pct + '%';
     $('battPct').style.color = d.batt_pct<=15?'var(--er)':d.batt_pct<=35?'var(--wn)':'var(--ok)';
-    const vTxt = d.batt_v > 0 ? d.batt_v.toFixed(2)+' V' : 'Estimated';
-    $('battSub').textContent = vTxt + ' • ' + (d.batt_source==='adc_a0'?'ADC A0':'Est. (250 mAh / 22 mA)');
+    $('battSub').textContent = (d.batt_v>0?d.batt_v.toFixed(2)+' V':'Estimated') + ' • ' + (d.batt_source==='adc_a0'?'ADC A0':'Est. (250 mAh / 22 mA)');
     $('rssi').textContent = d.rssi + ' dBm';
     $('sleepSub').textContent = 'Sleep in '+fmtSec(d.sleep_in_sec)+' ('+d.sleep_min+'m) • Drops: '+d.wifi_drops;
     $('trig').textContent = d.triggers_sent + ' triggers';
@@ -139,7 +180,7 @@ async function poll(){
       const maxG = gaps.length ? Math.max(...gaps) : 0;
       const minH = holds.length ? Math.min(...holds) : 0;
       if(maxG > 0){
-        recTap = Math.min(600, Math.max(140, maxG + 45));
+        recTap = Math.min(600, Math.max(120, maxG + 45));
         $('recBtn').style.display = '';
         $('recBtn').textContent = 'Apply Rec (' + recTap + ' ms)';
       } else { $('recBtn').style.display = 'none'; }
@@ -147,17 +188,22 @@ async function poll(){
       $('tapLog').innerHTML = smps.slice().reverse().map(s=>'#'+s.seq+': gap <b>'+s.gap_ms+' ms</b> • hold <b>'+s.hold_ms+' ms</b>').join('<br>');
     } else {
       $('recBtn').style.display = 'none';
-      $('tapLog').textContent = curTrain ? 'Listening silently for button taps...' : 'No taps captured yet.';
+      $('tapLog').textContent = curTrain ? 'Listening silently for button taps...' : 'No raw taps captured yet.';
     }
   }catch(e){ $('net').textContent='Offline / Reconnecting...'; }
+  setTimeout(pollStatus, curTrain ? 800 : 2000);
 }
 async function post(url, txt, body){
   $('msg').textContent = 'Sending...';
   const r = await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):'{}'});
   $('msg').textContent = r.ok ? txt : ('Error '+r.status);
-  setTimeout(poll, 250);
 }
-function toggleTrain(){ post('/api/train', curTrain?'Trainer stopped':'Silent Trainer ACTIVE — tap away!', {enabled: !curTrain}); }
+function toggleTrain(){ post('/api/train', curTrain?'Trainer stopped':'Silent Trainer ACTIVE — click to test speed!', {enabled: !curTrain}); }
+function nudgeTap(delta){
+  const cur = +$('inTap').value || 280;
+  $('inTap').value = Math.min(650, Math.max(100, cur + delta));
+  saveCfg();
+}
 function applyRec(){ $('inTap').value = recTap; saveCfg(); }
 function saveCfg(){
   dirtyInputs = false;
@@ -178,7 +224,7 @@ $('otaForm').onsubmit = ev => {
   xhr.onerror = () => { $('otaMsg').textContent='Connection lost during reboot...'; setTimeout(()=>location.reload(),8500); };
   xhr.open('POST','/update',true); xhr.send(fd);
 };
-poll(); timer = setInterval(poll, nextMs);
+pollStatus();
 </script>
 </body>
 </html>)rawlit";
