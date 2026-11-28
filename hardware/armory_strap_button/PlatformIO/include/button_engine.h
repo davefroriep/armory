@@ -24,24 +24,26 @@ class ButtonEngine {
     cb_ = cb;
     b1_.id = 1;
     b1_.pin = PIN_BTN1;
-    b2_.id = 2;
-    b2_.pin = PIN_BTN2;
     pinMode(b1_.pin, INPUT_PULLUP);
-    pinMode(b2_.pin, INPUT_PULLUP);
-    b1_.rawLast = digitalRead(b1_.pin) != LOW;
-    b2_.rawLast = digitalRead(b2_.pin) != LOW;
+    b1_.rawLast = (digitalRead(b1_.pin) == LOW);
+    if (PIN_BTN2 >= 0) {
+      b2_.id = 2;
+      b2_.pin = PIN_BTN2;
+      pinMode(b2_.pin, INPUT_PULLUP);
+      b2_.rawLast = (digitalRead(b2_.pin) == LOW);
+    }
   }
 
   // Called right after deep-sleep wake so the first press that woke the ESP32 is never lost.
   void dispatchWakePress(uint64_t wakeMask) {
     if (!cb_) return;
     const bool w1 = (wakeMask & (1ULL << PIN_BTN1)) != 0;
-    const bool w2 = (wakeMask & (1ULL << PIN_BTN2)) != 0;
+    const bool w2 = (PIN_BTN2 >= 0) && ((wakeMask & (1ULL << PIN_BTN2)) != 0);
     if (!w1 && !w2) return;
 
     // Wait briefly up to LONG_PRESS_MS if button is still held down right at wake!
     const int wakePin = w2 && !w1 ? PIN_BTN2 : PIN_BTN1;
-    const uint8_t bid = (wakePin == PIN_BTN2) ? 2 : 1;
+    const uint8_t bid = (PIN_BTN2 >= 0 && wakePin == PIN_BTN2) ? 2 : 1;
     uint32_t t0 = millis();
     bool isLong = false;
     while (digitalRead(wakePin) == LOW) {
@@ -62,7 +64,9 @@ class ButtonEngine {
 
   void update(uint32_t now) {
     stepChannel(b1_, now);
-    stepChannel(b2_, now);
+    if (PIN_BTN2 >= 0) {
+      stepChannel(b2_, now);
+    }
   }
 
  private:

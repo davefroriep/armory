@@ -2,14 +2,14 @@
 #include <Arduino.h>
 
 // =============================================================================
-// ArmoryClicker Chest Strap Wi-Fi Button Pod (Rev v2.3)
+// ArmoryClicker Chest Strap Wi-Fi Button Pod (Rev v3.0.1)
 // MCU: Seeed Studio XIAO ESP32-C6 (ceramic antenna, LP-GPIO deep-sleep wake)
 // =============================================================================
 
 // Host Identity
 constexpr const char* DEVICE_NAME   = "ArmoryClicker";
 constexpr const char* MDNS_HOSTNAME = "armoryclicker";
-constexpr const char* FW_REVISION   = "Rev v2.3";
+constexpr const char* FW_REVISION   = "Rev v3.0.1";
 
 // OptiPlex Hub Endpoint
 constexpr const char* OPTIPLEX_TRIGGER_URL = "http://192.168.1.152:8766/api/bt-button/trigger";
@@ -18,9 +18,9 @@ constexpr const char* OPTIPLEX_TRIGGER_URL = "http://192.168.1.152:8766/api/bt-b
 constexpr int PIN_RF_SW_PWR = 3;
 constexpr int PIN_RF_SW_CFG = 14;
 
-// Active-LOW Tactile Switches wired to LP-capable GPIOs (0..7 wake ESP32-C6 from deep sleep!)
+// Active-LOW Tactile Switch wired to LP-capable GPIO (0..7 wake ESP32-C6 from deep sleep!)
 constexpr int PIN_BTN1 = 1;    // D1 (GPIO1) -> SW1 Single Button (1x Check / 2x Record / 3x Undo / Hold Voice)
-constexpr int PIN_BTN2 = 2;    // D2 (GPIO2) -> Optional spare button input
+constexpr int PIN_BTN2 = -1;   // Disabled in v3.0.1 (leaves D2/GPIO2 free for INMP441 SCK)
 constexpr int PIN_LED  = 15;   // Built-in yellow user LED (active LOW; strapping pin -> init post-rescue)
 
 // Gesture & Power Management Timings

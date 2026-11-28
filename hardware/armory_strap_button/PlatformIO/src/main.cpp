@@ -138,9 +138,14 @@ static void enterDeepSleep() {
   Serial.println("[SLEEP] Workout idle timeout -> entering LP-GPIO deep sleep.");
   digitalWrite(PIN_LED, HIGH);
   selectCeramicAntenna(false);
+  gpio_pulldown_dis(static_cast<gpio_num_t>(PIN_BTN1));
   gpio_pullup_en(static_cast<gpio_num_t>(PIN_BTN1));
-  gpio_pullup_en(static_cast<gpio_num_t>(PIN_BTN2));
-  const uint64_t mask = (1ULL << PIN_BTN1) | (1ULL << PIN_BTN2);
+  uint64_t mask = (1ULL << PIN_BTN1);
+  if (PIN_BTN2 >= 0) {
+    gpio_pulldown_dis(static_cast<gpio_num_t>(PIN_BTN2));
+    gpio_pullup_en(static_cast<gpio_num_t>(PIN_BTN2));
+    mask |= (1ULL << PIN_BTN2);
+  }
   esp_deep_sleep_enable_gpio_wakeup(mask, ESP_GPIO_WAKEUP_GPIO_LOW);
   Serial.flush();
   esp_deep_sleep_start();
@@ -195,6 +200,8 @@ void setup() {
 
   setupHttp();
   gLastActivityMs = millis();
+  Serial.printf("[READY] %s %s | BTN1=GPIO%d | mode=%s\n", DEVICE_NAME, FW_REVISION, PIN_BTN1,
+                buttons.mode == ButtonLayoutMode::ONE_BUTTON ? "one_button" : "two_button");
 
   if (gWakeMask != 0) {
     buttons.dispatchWakePress(gWakeMask);
