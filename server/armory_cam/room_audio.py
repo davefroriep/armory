@@ -40,7 +40,7 @@ class RoomAudioRecorder:
         ref_active_rms: float = 0.00025,
         activity_gated: bool = False,
         pre_roll_sec: float = 15.0,
-        mic_active_rms: float = 0.025,
+        mic_active_rms: float = 0.04,
     ) -> None:
         self.root = Path(root_dir).resolve()
         self.audio_tapes_root = self.root / "audio_tapes"
@@ -68,6 +68,7 @@ class RoomAudioRecorder:
         self._cur_sr: int = 0
         self._cur_samples: int = 0
         self._activity_hold_until_ms: int = 0
+        self._was_active: bool = False
 
         # Secondary paired Denon Line-In reference archiver (writes ref_*.m4a ONLY when music is playing)
         self._ref_chunks: list[bytes] = []
@@ -211,21 +212,24 @@ class RoomAudioRecorder:
             while self._recent_blocks and self._recent_blocks[0][1] < cutoff_ms:
                 self._recent_blocks.popleft()
 
+            was_active = self._was_active
             if self.activity_gated:
                 if rms >= self.mic_active_rms and (end_ms + 45_000) > self._activity_hold_until_ms:
                     self._activity_hold_until_ms = end_ms + 45_000
                 is_active = (end_ms <= self._activity_hold_until_ms) or (end_ms <= self._ref_hold_until_ms)
                 if not is_active:
+                    self._was_active = False
                     if self._cur_chunks:
                         completed = self._pop_pending_locked()
                         if completed is not None:
                             self._enqueue_locked(completed)
                     return
+                self._was_active = True
 
             if self._cur_chunks and (self._cur_sr != int(sr) or abs(start_ms - self._cur_end_ms) > 1500):
                 completed = self._pop_pending_locked()
 
-            if not self._cur_chunks and self.activity_gated and self.pre_roll_ms > 0:
+            if (not was_active) and (not self._cur_chunks) and self.activity_gated and self.pre_roll_ms > 0:
                 pre_cut = start_ms - self.pre_roll_ms
                 for bs, be, bsr, bpcm in self._recent_blocks:
                     if bsr != int(sr) or be <= pre_cut or be > start_ms:

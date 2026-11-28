@@ -8883,7 +8883,7 @@ class ShowDirectorTests(unittest.TestCase):
 
             # ThumbStore.prune() deletes expired daily DBs cleanly
             old_ts_ms = int(datetime(2026, 11, 1, 12, 0, 0).timestamp() * 1000)
-            svc.thumb_store.put("rack_cam", "raw960", "seg_20261101_120000", old_ts_ms, b"\xff\xd8old")
+            svc.thumb_store.put("rack_cam", "raw720", "seg_20261101_120000", old_ts_ms, b"\xff\xd8old")
             self.assertTrue((svc.thumbs_root / "2026-11-01.db").is_file())
             svc.thumb_store.prune(14, datetime(2026, 11, 28, 12, 0, 0).timestamp())
             self.assertFalse((svc.thumbs_root / "2026-11-01.db").is_file())
@@ -8926,6 +8926,128 @@ class ShowDirectorTests(unittest.TestCase):
                 self.assertTrue(ext_out.is_file() and ext_out.stat().st_size > 200)
             finally:
                 rec.stop()
+        finally:
+            svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_workout_only_standby_ram_ingest_and_audio_rollover_non_overlap(self) -> None:
+        import sqlite3 as _sq
+        try:
+            from server.armory_cam.room_audio import RoomAudioRecorder
+        except ImportError:
+            from room_audio import RoomAudioRecorder
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_standby_"))
+        svc = ac.ArmoryCamService(root_dir=tmp)
+        try:
+            app = ac.create_app(svc)
+            client = app.test_client()
+            client.post(
+                "/api/config",
+                json={
+                    "motionRecord247": False,
+                    "cameras": [
+                        {"name": "Rack Cam", "slug": "rack_cam", "rtspUrl": "", "enabled": True, "defish": False},
+                    ],
+                },
+            )
+            # 1. Idle in workout-only mode -> cameras NOT needed (standby=True)
+            self.assertFalse(svc.motion_record_247)
+            self.assertFalse(svc._cameras_needed_locked())
+            st_idle = client.get("/api/status").get_json()
+            self.assertFalse(st_idle["motionRecord247"])
+            self.assertTrue(st_idle["cameras"][0]["standby"])
+
+            # 2. Live workout start -> cameras needed; stop + grace expiry -> standby returns
+            svc.start_session("sess_live_w", "Upper 1")
+            self.assertTrue(svc._cameras_needed_locked())
+            svc.stop_session("sess_live_w")
+            self.assertTrue(svc._cameras_needed_locked())  # 8s stop grace active
+            self.assertFalse(svc._cameras_needed_locked(now_mono=time.monotonic() + 10.0))
+
+            # 3. wake_cameras() keeps cameras alive temporarily then expires cleanly
+            svc._camera_stop_grace_until_mono = 0.0
+            svc.wake_cameras(hold_sec=2.0)
+            self.assertTrue(svc._cameras_needed_locked())
+            self.assertFalse(svc._cameras_needed_locked(now_mono=time.monotonic() + 5.0))
+
+            # 4. LiveStreamHub RAM frame sampling avoids 2nd OpenCV H.264 decode in _ingest_closed_segments
+            import cv2 as _cv2
+            rack_cfg = svc._find_camera("Rack Cam")
+            assert rack_cfg is not None
+            svc.start_session("sess_ram_ingest", "Lower 1")
+            seg_dt = datetime.fromtimestamp(time.time() - 10.0)
+            seg_ms = int(seg_dt.replace(microsecond=0).timestamp() * 1000)
+            seg_path = svc.ring_root / "rack_cam" / f"seg_{seg_dt.strftime('%Y%m%d_%H%M%S')}.ts"
+            seg_path.parent.mkdir(parents=True, exist_ok=True)
+            # Dummy non-video bytes >1024B: ONLY succeeds if RAM frames are used instead of VideoCapture
+            seg_path.write_bytes(b"DUMMY_TS_HEADER_" * 120)
+            old_t = time.time() - 5.0
+            os.utime(seg_path, (old_t, old_t))
+
+            ch = svc.live_hub.get_channel("rack_cam")
+            for k in range(3):
+                img = np.zeros((180, 320, 3), dtype=np.uint8)
+                _cv2.rectangle(img, (20 + k * 50, 30), (80 + k * 50, 140), (0, 255, 120), -1)
+                ok_j, buf = _cv2.imencode(".jpg", img)
+                self.assertTrue(ok_j)
+                with ch.cond:
+                    ch.recent_samples.append((seg_ms + k * 600, buf.tobytes()))
+            sampled = svc.live_hub.sample_frames_for_window("rack_cam", seg_ms, seg_ms + 2000, max_frames=4)
+            self.assertEqual(len(sampled), 3)
+
+            svc._ingest_closed_segments(rack_cfg, time.time(), compute_energy=True)
+            day_str = seg_dt.strftime("%Y-%m-%d")
+            db_path = svc.thumbs_root / f"{day_str}.db"
+            self.assertTrue(db_path.is_file())
+            with _sq.connect(str(db_path)) as con:
+                row = con.execute(
+                    "SELECT crop_key, seg_stem FROM thumbs WHERE cam_slug='rack_cam' AND seg_stem=?",
+                    (seg_path.stem,),
+                ).fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(row[0], "raw720")
+
+            # 5. RoomAudioRecorder continuous rollover does NOT re-grab pre_roll_sec on chunk 2
+            ff = shutil.which("ffmpeg") or svc.ffmpeg
+            aud_root = tmp / "aud_rollover"
+            rec = RoomAudioRecorder(
+                aud_root,
+                ffmpeg_bin=ff,
+                segment_sec=4.0,
+                ram_tail_sec=20.0,
+                activity_gated=True,
+                pre_roll_sec=2.0,
+                mic_active_rms=0.04,
+            )
+            rec.start()
+            try:
+                sr = 16_000
+                t_arr = np.linspace(0.0, 2.0, sr * 2, endpoint=False, dtype=np.float32)
+                pcm_quiet = 0.003 * np.sin(2.0 * np.pi * 220.0 * t_arr)
+                pcm_loud = 0.12 * np.sin(2.0 * np.pi * 440.0 * t_arr)
+                t0 = datetime(2026, 11, 28, 14, 0, 0).timestamp()
+                # 4s quiet pre-roll
+                rec.push_pcm(pcm_quiet, sr, wall_end_s=t0 + 2.0)
+                rec.push_pcm(pcm_quiet, sr, wall_end_s=t0 + 4.0)
+                # 10s continuous loud audio -> triggers rollover at ~4s and ~8s
+                for k in range(5):
+                    rec.push_pcm(pcm_loud, sr, wall_end_s=t0 + 6.0 + k * 2.0)
+                rec.flush_now(blocking=True)
+            finally:
+                rec.stop()
+
+            m4as = sorted((aud_root / "audio_tapes").rglob("aud_*.m4a"))
+            self.assertGreaterEqual(len(m4as), 2)
+            bounds = []
+            for p_m in m4as:
+                parts = p_m.stem.split("_")
+                bounds.append((int(parts[1]), int(parts[2])))
+            bounds.sort()
+            # Chunk 1 includes 2s pre-roll (starts <= t0+4s); Chunk 2 MUST NOT overlap Chunk 1!
+            self.assertLessEqual(bounds[0][0], int((t0 + 3.0) * 1000))
+            for i in range(1, len(bounds)):
+                self.assertGreaterEqual(bounds[i][0], bounds[i - 1][1] - 100)
         finally:
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)

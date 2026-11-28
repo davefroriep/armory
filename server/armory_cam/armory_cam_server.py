@@ -91,10 +91,10 @@ DEFAULT_ADB_PORT = 5555
 DEFAULT_IDLE_SLEEP_SEC = 600
 DEFAULT_SCRUB_THUMB_W = 280
 DEFAULT_SCRUB_THUMB_Q = 58
-THUMB_RAW_MAX_W = 960
-THUMB_RAW_QUALITY = 65
-THUMB_RAW_KEY = "raw960"
-THUMB_MOTION_ENERGY_MIN = 1.2
+THUMB_RAW_MAX_W = 720
+THUMB_RAW_QUALITY = 55
+THUMB_RAW_KEY = "raw720"
+THUMB_MOTION_ENERGY_MIN = 2.2
 THUMB_STATIC_HEARTBEAT_SEC = 60.0
 THUMB_VISUAL_DIFF_MIN = 3.5
 MOTION_PRE_ROLL_SEC = 12
@@ -2150,6 +2150,8 @@ class _LiveChannel:
     latest_jpeg: bytes = b""
     latest_ts: float = 0.0
     stop_flag: bool = False
+    recent_samples: deque[tuple[int, bytes]] = field(default_factory=lambda: deque(maxlen=16))
+    last_sample_ms: int = 0
 
 
 class LiveStreamHub:
@@ -2184,11 +2186,40 @@ class LiveStreamHub:
 
     def publish_frame(self, slug: str, jpg: bytes) -> None:
         ch = self.get_channel(slug)
+        now_s = time.time()
+        now_ms = int(round(now_s * 1000.0))
         with ch.cond:
             ch.latest_jpeg = jpg
-            ch.latest_ts = time.time()
+            ch.latest_ts = now_s
             ch.seq += 1
+            if (now_ms - ch.last_sample_ms) >= 450:
+                ch.recent_samples.append((now_ms, jpg))
+                ch.last_sample_ms = now_ms
             ch.cond.notify_all()
+
+    def sample_frames_for_window(
+        self,
+        slug: str,
+        start_ms: int,
+        end_ms: int,
+        max_frames: int = 4,
+    ) -> list[bytes]:
+        """Return up to `max_frames` evenly spaced RAM JPEGs captured near `[start_ms, end_ms]`."""
+        with self._lock:
+            ch = self._channels.get(slug)
+        if not ch:
+            return []
+        lo = int(start_ms) - 600
+        hi = int(end_ms) + 600
+        with ch.cond:
+            cands = [jpg for ts, jpg in ch.recent_samples if lo <= ts <= hi]
+        if not cands:
+            return []
+        limit = max(1, int(max_frames))
+        if len(cands) <= limit:
+            return cands
+        last = len(cands) - 1
+        return [cands[int(round((i * last) / (limit - 1)))] for i in range(limit)]
 
     def recent_frame(self, slug: str, max_age_sec: float = 2.0) -> bytes | None:
         with self._lock:
@@ -3572,6 +3603,9 @@ class ArmoryCamService:
         self._clip_recent: dict[str, tuple[float, list[dict[str, Any]]]] = {}
         self._backup_lock = threading.Lock()
         self._last_camera_ui_mono: float = 0.0
+        self._live_demand_until_mono: float = 0.0
+        self._camera_stop_grace_until_mono: float = 0.0
+        self._cuda_hwaccel_ok: bool | None = None
         self._last_poll_ok_ms: int = 0
         self._cal_cache_sig: tuple[Any, ...] | None = None
         self._clips_cache_sig: tuple[int, int] | None = None
@@ -4234,12 +4268,58 @@ class ArmoryCamService:
             except Exception:
                 pass
 
+    def _cameras_needed_locked(self, now_mono: float | None = None) -> bool:
+        """Return True when physical RTSP cameras should be running (24/7, live workout, or UI demand)."""
+        if self.motion_record_247:
+            return True
+        if self.recording and not self.paused and bool(self.active_session_id):
+            return True
+        now_m = time.monotonic() if now_mono is None else float(now_mono)
+        if now_m < self._live_demand_until_mono:
+            return True
+        if now_m < self._camera_stop_grace_until_mono:
+            return True
+        return False
+
+    def wake_cameras(self, hold_sec: float = 45.0) -> None:
+        """Spin up on-demand RTSP cameras for live view, snapshot, or alignment checks."""
+        until_m = time.monotonic() + max(1.0, float(hold_sec))
+        with self.lock:
+            self._last_camera_ui_mono = time.monotonic()
+            if until_m > self._live_demand_until_mono:
+                self._live_demand_until_mono = until_m
+            started = self._started
+            if started:
+                self._restart_capture_workers()
+
+    def _probe_ffmpeg_cuda_hwaccel(self) -> bool:
+        if self._cuda_hwaccel_ok is not None:
+            return self._cuda_hwaccel_ok
+        try:
+            res = subprocess.run(
+                [self.ffmpeg, "-hide_banner", "-hwaccels"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=3,
+                **_subprocess_no_window_kwargs(),
+            )
+            ok = (res.returncode == 0) and any(
+                ln.strip().lower() == "cuda" for ln in (res.stdout or "").splitlines()
+            )
+        except Exception:
+            ok = False
+        self._cuda_hwaccel_ok = ok
+        return ok
+
     def _restart_capture_workers(self) -> None:
         phys_by_slug = {c.slug: c for c in self._physical_cameras()}
+        need_cams = self._cameras_needed_locked()
         for slug in list(self._procs.keys()):
             cur = phys_by_slug.get(slug)
             has_views = bool(cur and self._views_for_source(slug, enabled_only=True))
-            if not cur or not has_views or not cur.rtsp_url or self._proc_urls.get(slug) != cur.rtsp_url:
+            if (not need_cams) or (not cur) or (not has_views) or (not cur.rtsp_url) or self._proc_urls.get(slug) != cur.rtsp_url:
                 self._stop_proc(slug)
         for cam in self.cameras:
             self.ring_segments.setdefault(cam.slug, [])
@@ -4247,7 +4327,7 @@ class ArmoryCamService:
         for cam in self._physical_cameras():
             (self.ring_root / cam.slug).mkdir(parents=True, exist_ok=True)
             has_views = bool(self._views_for_source(cam.slug, enabled_only=True))
-            if has_views and cam.rtsp_url:
+            if need_cams and has_views and cam.rtsp_url:
                 existing_t = self._worker_by_slug.get(cam.slug)
                 if existing_t and existing_t.is_alive() and self._proc_urls.get(cam.slug) == cam.rtsp_url:
                     continue
@@ -4270,18 +4350,22 @@ class ArmoryCamService:
         out_dir.mkdir(parents=True, exist_ok=True)
         pattern = str(out_dir / "seg_%Y%m%d_%H%M%S.ts")
         backoff = 2.0
+        use_cuda = self._probe_ffmpeg_cuda_hwaccel()
         while not self._stop_event.is_set():
             with self.lock:
                 cur = next((c for c in self.cameras if c.slug == cam.slug), None)
                 has_views = bool(cur and not self._is_virtual(cur) and self._views_for_source(cam.slug, enabled_only=True))
-                if not cur or not has_views or cur.rtsp_url != cam.rtsp_url or not self._started:
+                need_cams = self._cameras_needed_locked()
+                if not need_cams or not cur or not has_views or cur.rtsp_url != cam.rtsp_url or not self._started:
+                    self.cam_connected[cam.slug] = False
                     return
-            # Single RTSP connection outputting both 2s MPEG-TS ring segments AND 10fps MJPEG preview frames.
+            # Single RTSP connection outputting both 2s MPEG-TS ring segments AND 6fps MJPEG preview frames.
             cmd = [
                 self.ffmpeg,
                 "-hide_banner",
                 "-loglevel",
                 "warning",
+                *(["-hwaccel", "cuda"] if use_cuda else []),
                 "-rtsp_transport",
                 "tcp",
                 "-timeout",
@@ -4310,7 +4394,7 @@ class ArmoryCamService:
                 "0:v:0",
                 "-an",
                 "-vf",
-                "fps=10,scale=960:-2",
+                "fps=6,scale=960:-2",
                 "-q:v",
                 "7",
                 "-f",
@@ -4389,6 +4473,9 @@ class ArmoryCamService:
                     return
                 if err_lines:
                     self.log.warning("[%s] FFmpeg exited (%s): %s", cam.name, proc.returncode, err_lines[-1])
+                if use_cuda and not got_frame and (time.time() - t_start) < 6.0 and proc.returncode not in (None, 0):
+                    self.log.warning("[%s] Disabling -hwaccel cuda after fast failure; falling back to CPU decode", cam.name)
+                    use_cuda = False
             except Exception as exc:
                 self.cam_connected[cam.slug] = False
                 self.log.warning("[%s] RTSP worker error: %s", cam.name, exc)
@@ -4498,46 +4585,50 @@ class ArmoryCamService:
             now = time.time()
             try:
                 with self.lock:
-                    phys_cams = self._physical_cameras()
+                    if not self.motion_record_247:
+                        self._restart_capture_workers()
+                    need_cams = self._cameras_needed_locked()
+                    phys_cams = self._physical_cameras() if need_cams else []
                 for cam in phys_cams:
                     try:
                         self._ingest_closed_segments(cam, now, compute_energy=True)
                     except Exception as exc:
                         self.log.exception("[%s] Segment ingest error: %s", cam.name, exc)
-                try:
-                    self.check_camera_stall_watchdog()
-                except Exception as exc:
-                    self.log.debug("Camera stall watchdog error: %s", exc)
-                if now - last_bump > 30.0:
-                    last_bump = now
+                if need_cams:
                     try:
-                        self.check_camera_bump_background(now)
+                        self.check_camera_stall_watchdog()
                     except Exception as exc:
-                        self.log.debug("Background bump check error: %s", exc)
-                enabled_phys_slugs = [c.slug for c in phys_cams if c.enabled]
-                should_refresh_preview = False
-                with self.lock:
-                    if enabled_phys_slugs:
-                        if self._preview_last_refresh_s == 0.0:
-                            all_conn = all(self.cam_connected.get(s, False) for s in enabled_phys_slugs)
-                            any_ready = any(
-                                self.cam_connected.get(s, False) or bool(self.ring_segments.get(s))
-                                for s in enabled_phys_slugs
-                            )
-                            if all_conn or (any_ready and (now - self._preview_started_at_s) >= 12.0):
+                        self.log.debug("Camera stall watchdog error: %s", exc)
+                    if now - last_bump > 30.0:
+                        last_bump = now
+                        try:
+                            self.check_camera_bump_background(now)
+                        except Exception as exc:
+                            self.log.debug("Background bump check error: %s", exc)
+                    enabled_phys_slugs = [c.slug for c in phys_cams if c.enabled]
+                    should_refresh_preview = False
+                    with self.lock:
+                        if enabled_phys_slugs:
+                            if self._preview_last_refresh_s == 0.0:
+                                all_conn = all(self.cam_connected.get(s, False) for s in enabled_phys_slugs)
+                                any_ready = any(
+                                    self.cam_connected.get(s, False) or bool(self.ring_segments.get(s))
+                                    for s in enabled_phys_slugs
+                                )
+                                if all_conn or (any_ready and (now - self._preview_started_at_s) >= 12.0):
+                                    self._preview_last_refresh_s = now
+                                    should_refresh_preview = True
+                            elif (
+                                (now - self._preview_last_refresh_s) >= PREVIEW_DRIVE_INTERVAL_SEC
+                                and not (self.recording and not self.paused)
+                            ):
                                 self._preview_last_refresh_s = now
                                 should_refresh_preview = True
-                        elif (
-                            (now - self._preview_last_refresh_s) >= PREVIEW_DRIVE_INTERVAL_SEC
-                            and not (self.recording and not self.paused)
-                        ):
-                            self._preview_last_refresh_s = now
-                            should_refresh_preview = True
-                if should_refresh_preview:
-                    try:
-                        self._trigger_preview_refresh_async()
-                    except Exception as exc:
-                        self.log.debug("Preview refresh trigger error: %s", exc)
+                    if should_refresh_preview:
+                        try:
+                            self._trigger_preview_refresh_async()
+                        except Exception as exc:
+                            self.log.debug("Preview refresh trigger error: %s", exc)
                 if now - last_prune > 60.0:
                     last_prune = now
                     try:
@@ -4588,7 +4679,23 @@ class ArmoryCamService:
                 continue
 
             if compute_energy:
-                dur_ms, raw_frames, first_full = extract_ts_sampled_frames_with_head(p)
+                ram_jpgs = self.live_hub.sample_frames_for_window(cam.slug, start_ms, start_ms + 2000, max_frames=4)
+                dur_ms = 2000
+                raw_frames = []
+                first_full = None
+                if len(ram_jpgs) >= 2:
+                    for jbytes in ram_jpgs:
+                        dec = cv2.imdecode(np.frombuffer(jbytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+                        if dec is not None and dec.size > 0:
+                            if first_full is None and not self._is_corrupted_h264_frame(dec):
+                                first_full = dec
+                            if dec.shape[1] > 480:
+                                h2 = max(2, int(round(dec.shape[0] * (480.0 / float(dec.shape[1])))))
+                                raw_frames.append(cv2.resize(dec, (480, h2), interpolation=cv2.INTER_AREA))
+                            else:
+                                raw_frames.append(dec)
+                if len(raw_frames) < 2:
+                    dur_ms, raw_frames, first_full = extract_ts_sampled_frames_with_head(p)
             else:
                 dur_ms, raw_frames, first_full = 2000, [], None
             rot_cache: dict[tuple[int, float], list[np.ndarray]] = {}
@@ -4934,12 +5041,15 @@ class ArmoryCamService:
                 for info in self.ring_segments.get(cam.slug, []):
                     if info.end_ms >= pre_cutoff:
                         self._copy_segment_to_session(clean_id, cam, info)
+            if self._started:
+                self._restart_capture_workers()
 
     def pause_session(self, session_id: str | None = None) -> None:
         with self.lock:
             if session_id and self.active_session_id and safe_slug(session_id) != self.active_session_id:
                 return
             self.paused = True
+            self._camera_stop_grace_until_mono = max(self._camera_stop_grace_until_mono, time.monotonic() + 8.0)
 
     def resume_session(self, session_id: str | None = None) -> None:
         with self.lock:
@@ -4947,12 +5057,15 @@ class ArmoryCamService:
                 self.active_session_id = safe_slug(session_id)
             self.recording = True
             self.paused = False
+            if self._started:
+                self._restart_capture_workers()
 
     def stop_session(self, session_id: str | None = None, discard: bool = False) -> None:
         with self.lock:
             target = safe_slug(session_id) if session_id else self.active_session_id
             self.recording = False
             self.paused = False
+            self._camera_stop_grace_until_mono = max(self._camera_stop_grace_until_mono, time.monotonic() + 8.0)
             if target and target == self.active_session_id:
                 self.active_session_id = None
             if discard and target:
@@ -6855,6 +6968,13 @@ class ArmoryCamService:
                                 return buf.tobytes()
 
         live_jpg = self.live_hub.recent_frame(media_slug, max_age_sec=2.0)
+        if not live_jpg and self._started and cam.enabled and src_cam.rtsp_url:
+            deadline = time.monotonic() + 2.5
+            while time.monotonic() < deadline:
+                time.sleep(0.15)
+                live_jpg = self.live_hub.recent_frame(media_slug, max_age_sec=2.0)
+                if live_jpg:
+                    break
         if live_jpg:
             if not raw and (eff_rot != 0 or eff_tilt != 0.0 or apply_defish or eff_crop != (0.0, 0.0, 1.0, 1.0)):
                 img = cv2.imdecode(np.frombuffer(live_jpg, np.uint8), cv2.IMREAD_COLOR)
@@ -8814,6 +8934,7 @@ class ArmoryCamService:
                     "enabled": c.enabled,
                     "defish": c.defish,
                     "connected": self._is_source_connected_locked(self._source_slug_for(c)),
+                    "standby": bool((not self.motion_record_247) and (not self._cameras_needed_locked())),
                     "watchdogRestarts": int(self._cam_watchdog_restarts.get(self._source_slug_for(c), 0)),
                     "latestEnergy": float(self.latest_energy.get(c.slug, 0.0)),
                     "motionThreshold": c.motion_threshold,
@@ -18758,6 +18879,7 @@ def create_app(service: ArmoryCamService) -> Flask:
 
     @app.post("/api/preview/refresh")
     def api_preview_refresh() -> Response:
+        service.wake_cameras(hold_sec=45.0)
         res = service.refresh_drive_preview()
         return jsonify(res), (200 if res.get("ok") else 503)
 
@@ -18766,6 +18888,7 @@ def create_app(service: ArmoryCamService) -> Flask:
         cam_name = request.args.get("camera") or ""
         if not cam_name:
             return jsonify({"ok": False, "error": "Missing camera parameter"}), 400
+        service.wake_cameras(hold_sec=45.0)
         res = service.live_bump_alignment(cam_name)
         resp = jsonify(res)
         resp.headers["Cache-Control"] = "no-store"
@@ -19895,7 +20018,7 @@ def create_app(service: ArmoryCamService) -> Flask:
         defish_ov: bool | None = None
         if defish_arg is not None:
             defish_ov = defish_arg in ("1", "true", "yes")
-        service._last_camera_ui_mono = time.monotonic()
+        service.wake_cameras(hold_sec=45.0)
         jpg = service.get_snapshot_jpeg(
             cam,
             raw=raw,
@@ -19926,7 +20049,7 @@ def create_app(service: ArmoryCamService) -> Flask:
                 return Response(status=404)
         slug = cam.slug
         ch = service.live_hub.get_channel(media_slug)
-        service._last_camera_ui_mono = time.monotonic()
+        service.wake_cameras(hold_sec=45.0)
 
         def generate():
             last_seq = 0
@@ -19944,7 +20067,7 @@ def create_app(service: ArmoryCamService) -> Flask:
                     last_seq = ch.seq
                     raw_jpg = ch.latest_jpeg
                 last_frame_at = time.time()
-                service._last_camera_ui_mono = time.monotonic()
+                service.wake_cameras(hold_sec=30.0)
 
                 payload = raw_jpg
                 if not raw:
