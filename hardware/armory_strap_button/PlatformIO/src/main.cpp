@@ -4,16 +4,19 @@
 #include <ESPmDNS.h>
 #include <HTTPClient.h>
 #include <Preferences.h>
+#include <Update.h>
 #include <WebServer.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <driver/gpio.h>
 #include <esp_sleep.h>
+#include <math.h>
 
 #include "pins_config.h"
 #include "secrets.h"
 #include "ota_rescue.h"
 #include "button_engine.h"
+#include "web_ui.h"
 
 WebServer server(80);
 Preferences prefs;
@@ -29,6 +32,44 @@ static uint32_t gLastKeepaliveMs = 0;
 static bool gWasConnected = false;
 static uint32_t gTriggersSent = 0;
 static String gLastAction = "none";
+static uint32_t gBaseAwakeSec = 0;
+static uint32_t gLastSavedAwakeSec = 0;
+
+static void saveAwakeCounter() {
+  const uint32_t total = gBaseAwakeSec + (millis() / 1000UL);
+  prefs.putULong("awake_s", total);
+  gLastSavedAwakeSec = millis() / 1000UL;
+}
+
+static void readBatteryTelemetry(int& pct, float& volts, const char*& source) {
+  pinMode(PIN_BATT_ADC, INPUT_PULLDOWN);
+  delayMicroseconds(250);
+  int pdMv = analogReadMilliVolts(PIN_BATT_ADC);
+  pinMode(PIN_BATT_ADC, INPUT);
+  if (pdMv >= 200) {
+    delayMicroseconds(200);
+    uint32_t sumMv = 0;
+    for (int i = 0; i < 16; ++i) {
+      sumMv += analogReadMilliVolts(PIN_BATT_ADC);
+    }
+    volts = (sumMv / 16.0f) * 2.0f / 1000.0f;
+    source = "adc_a0";
+    if (volts >= 4.18f) pct = 100;
+    else if (volts >= 4.05f) pct = static_cast<int>(85.0f + (volts - 4.05f) * 15.0f / 0.13f);
+    else if (volts >= 3.85f) pct = static_cast<int>(55.0f + (volts - 3.85f) * 30.0f / 0.20f);
+    else if (volts >= 3.70f) pct = static_cast<int>(20.0f + (volts - 3.70f) * 35.0f / 0.15f);
+    else if (volts > 3.30f) pct = static_cast<int>((volts - 3.30f) * 20.0f / 0.40f);
+    else pct = 0;
+    return;
+  }
+
+  volts = -1.0f;
+  source = "estimate";
+  const uint32_t totalAwakeSec = gBaseAwakeSec + (millis() / 1000UL);
+  const float capSec = (BATT_CAPACITY_MAH / BATT_ACTIVE_MA) * 3600.0f;
+  const float remFrac = max(0.0f, 1.0f - (static_cast<float>(totalAwakeSec) / capSec));
+  pct = static_cast<int>(roundf(remFrac * 100.0f));
+}
 
 static void selectCeramicAntenna(bool enable) {
   pinMode(PIN_RF_SW_PWR, OUTPUT);
@@ -63,6 +104,11 @@ static void onButtonAction(const char* action, uint8_t btnId, const char* gestur
   }
 
   if (WiFi.status() == WL_CONNECTED) {
+    int battPct = 100;
+    float battV = -1.0f;
+    const char* battSrc = "estimate";
+    readBatteryTelemetry(battPct, battV, battSrc);
+
     HTTPClient http;
     http.setTimeout(2500);
     http.begin(OPTIPLEX_TRIGGER_URL);
@@ -72,6 +118,8 @@ static void onButtonAction(const char* action, uint8_t btnId, const char* gestur
     doc["source"] = "armoryclicker";
     doc["button"] = btnId;
     doc["gesture"] = gesture;
+    doc["batt_pct"] = battPct;
+    doc["batt_source"] = battSrc;
     String payload;
     serializeJson(doc, payload);
     int code = http.POST(payload);
@@ -136,12 +184,13 @@ static void maintainWifiHealth(uint32_t now) {
 
 static void enterDeepSleep() {
   Serial.println("[SLEEP] Workout idle timeout -> entering LP-GPIO deep sleep.");
+  saveAwakeCounter();
   digitalWrite(PIN_LED, HIGH);
   selectCeramicAntenna(false);
   gpio_pulldown_dis(static_cast<gpio_num_t>(PIN_BTN1));
   gpio_pullup_en(static_cast<gpio_num_t>(PIN_BTN1));
   uint64_t mask = (1ULL << PIN_BTN1);
-  if (PIN_BTN2 >= 0) {
+  if constexpr (PIN_BTN2 >= 0) {
     gpio_pulldown_dis(static_cast<gpio_num_t>(PIN_BTN2));
     gpio_pullup_en(static_cast<gpio_num_t>(PIN_BTN2));
     mask |= (1ULL << PIN_BTN2);
@@ -152,16 +201,34 @@ static void enterDeepSleep() {
 }
 
 static void setupHttp() {
+  server.on("/", HTTP_GET, []() {
+    server.send_P(200, "text/html", WEB_UI_HTML);
+  });
+
   server.on("/api/status", HTTP_GET, []() {
+    int battPct = 100;
+    float battV = -1.0f;
+    const char* battSrc = "estimate";
+    readBatteryTelemetry(battPct, battV, battSrc);
+    const uint32_t now = millis();
+    const uint32_t idleElapsed = now - gLastActivityMs;
+    const uint32_t sleepInSec = (idleElapsed < WORKOUT_AWAKE_MS) ? ((WORKOUT_AWAKE_MS - idleElapsed) / 1000UL) : 0;
+
     JsonDocument doc;
     doc["device"] = DEVICE_NAME;
     doc["rev"] = FW_REVISION;
     doc["mode"] = buttons.mode == ButtonLayoutMode::ONE_BUTTON ? "one_button" : "two_button";
+    doc["ip"] = WiFi.localIP().toString();
+    doc["mdns"] = String(MDNS_HOSTNAME) + ".local";
     doc["rssi"] = WiFi.RSSI();
     doc["wifi_drops"] = gWifiDrops;
     doc["triggers_sent"] = gTriggersSent;
     doc["last_action"] = gLastAction;
-    doc["awake_sec"] = millis() / 1000UL;
+    doc["awake_sec"] = gBaseAwakeSec + (now / 1000UL);
+    doc["sleep_in_sec"] = sleepInSec;
+    doc["batt_pct"] = battPct;
+    doc["batt_v"] = battV;
+    doc["batt_source"] = battSrc;
     String out;
     serializeJson(doc, out);
     server.send(200, "application/json", out);
@@ -178,6 +245,62 @@ static void setupHttp() {
     }
     server.send(200, "application/json", "{\"ok\":true}");
   });
+
+  server.on("/api/test", HTTP_POST, []() {
+    JsonDocument body;
+    if (deserializeJson(body, server.arg("plain")) != DeserializationError::Ok || !body["action"].is<const char*>()) {
+      server.send(400, "application/json", "{\"ok\":false,\"error\":\"missing action\"}");
+      return;
+    }
+    String act = body["action"].as<String>();
+    onButtonAction(act.c_str(), 1, "web_test");
+    server.send(200, "application/json", "{\"ok\":true}");
+  });
+
+  server.on("/api/batt-reset", HTTP_POST, []() {
+    gBaseAwakeSec = 0;
+    gLastSavedAwakeSec = millis() / 1000UL;
+    prefs.putULong("awake_s", 0);
+    server.send(200, "application/json", "{\"ok\":true}");
+  });
+
+  server.on("/api/reboot", HTTP_POST, []() {
+    saveAwakeCounter();
+    server.send(200, "application/json", "{\"ok\":true}");
+    delay(200);
+    ESP.restart();
+  });
+
+  server.on("/api/sleep", HTTP_POST, []() {
+    server.send(200, "application/json", "{\"ok\":true}");
+    delay(200);
+    enterDeepSleep();
+  });
+
+  server.on(
+      "/update",
+      HTTP_POST,
+      []() {
+        server.send(200, "application/json", Update.hasError() ? "{\"ok\":false}" : "{\"ok\":true}");
+        delay(250);
+        if (!Update.hasError()) ESP.restart();
+      },
+      []() {
+        HTTPUpload& up = server.upload();
+        if (up.status == UPLOAD_FILE_START) {
+          Serial.printf("[OTA-HTTP] Update start: %s\n", up.filename.c_str());
+          Update.begin(UPDATE_SIZE_UNKNOWN);
+        } else if (up.status == UPLOAD_FILE_WRITE) {
+          Update.write(up.buf, up.currentSize);
+        } else if (up.status == UPLOAD_FILE_END) {
+          if (Update.end(true)) {
+            Serial.printf("[OTA-HTTP] Success (%u bytes)\n", up.totalSize);
+          } else {
+            Update.printError(Serial);
+          }
+        }
+      });
+
   server.begin();
 }
 
@@ -194,6 +317,7 @@ void setup() {
   digitalWrite(PIN_LED, HIGH);
 
   prefs.begin("armory_btn", false);
+  gBaseAwakeSec = prefs.getULong("awake_s", 0);
   uint8_t savedMode = prefs.getUChar("mode", static_cast<uint8_t>(DEFAULT_LAYOUT_MODE));
   buttons.mode = savedMode == 1 ? ButtonLayoutMode::ONE_BUTTON : ButtonLayoutMode::TWO_BUTTON;
   buttons.begin(onButtonAction);
@@ -214,6 +338,10 @@ void loop() {
   server.handleClient();
   maintainWifiHealth(now);
   buttons.update(now);
+
+  if ((now / 1000UL) - gLastSavedAwakeSec >= 60UL) {
+    saveAwakeCounter();
+  }
 
   if ((now - gLastActivityMs) >= WORKOUT_AWAKE_MS) {
     enterDeepSleep();

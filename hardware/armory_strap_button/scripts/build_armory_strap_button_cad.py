@@ -614,6 +614,32 @@ def build_button_cap():
     return cap - dish
 
 
+def build_halo_frame():
+    """Universal glue-on protective 'Halo Picture Frame' around the moving flex-paddle (25.60 x 20.50 x 1.90 mm, prints flat Z=0)."""
+    h_frame = 1.90
+    w_out, h_out = 25.60, 20.50
+    w_in, h_in = 21.95, 17.05
+    dx_in, dy_in = +0.075, +0.125
+
+    def _asym_prism(w, h, r_left, r_right, z0, height):
+        sk = Plane.XY.offset(z0) * Rectangle(w, h)
+        sk = fillet([v for v in sk.vertices() if v.X < 0.0], r_left)
+        sk = fillet([v for v in sk.vertices() if v.X > 0.0], r_right)
+        return extrude(sk, amount=height)
+
+    outer = _asym_prism(w_out, h_out, 3.20, 6.20, 0.0, h_frame)
+    inner = _asym_prism(w_in, h_in, 1.60, 4.60, -0.25, h_frame + 0.50).translate((dx_in, dy_in, 0.0))
+    frame = outer - inner
+    top_e = [
+        e for e in frame.edges()
+        if abs(e.bounding_box().min.Z - h_frame) < 0.05 and abs(e.bounding_box().max.Z - h_frame) < 0.05
+    ]
+    frame = fillet(top_e, radius=0.55)
+    assert len(frame.solids()) == 1 and frame.is_valid, "Halo frame must be a single valid solid!"
+    assert not frame.is_inside((0.0, 0.0, 0.95)), "Halo frame window must be hollow!"
+    return frame
+
+
 def _add_mic_cup(lid_mated, lid_ceil_z, h_total, mode):
     """Add INMP441 Ø14.40 mm cup, 0.35 mm seal ring, wire slot & either +Y snorkel (A1) or roof scoop (A2)."""
     r_in = 0.5 * MIC_CUP_ID
@@ -802,6 +828,7 @@ def main():
     b301, lm301, lp301, sn301, xs301, h301 = build_v301_pebble()
     b31, lm31a, lp31a, lm31b, lp31b, sn31, xs31, h31 = build_v31_pebble()
     btn_cap = build_button_cap()
+    halo_frame = build_halo_frame()
 
     for lbl, b, lm in [
         ("v3.0.1 Slim Pebble", b301, lm301),
@@ -820,6 +847,7 @@ def main():
         ("armoryclicker_v31_lid_a1_snorkel.step", lp31a),
         ("armoryclicker_v31_lid_a2_scoop.step", lp31b),
         ("armoryclicker_button_cap.step", btn_cap),
+        ("armoryclicker_halo_frame.step", halo_frame),
     ]
     for fn, part in exports:
         p = os.path.join(MODELS_DIR, fn)

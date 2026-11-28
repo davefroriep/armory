@@ -9,7 +9,7 @@
 // Host Identity
 constexpr const char* DEVICE_NAME   = "ArmoryClicker";
 constexpr const char* MDNS_HOSTNAME = "armoryclicker";
-constexpr const char* FW_REVISION   = "Rev v3.0.1";
+constexpr const char* FW_REVISION   = "Rev v3.0.2";
 
 // OptiPlex Hub Endpoint
 constexpr const char* OPTIPLEX_TRIGGER_URL = "http://192.168.1.152:8766/api/bt-button/trigger";
@@ -20,8 +20,13 @@ constexpr int PIN_RF_SW_CFG = 14;
 
 // Active-LOW Tactile Switch wired to LP-capable GPIO (0..7 wake ESP32-C6 from deep sleep!)
 constexpr int PIN_BTN1 = 1;    // D1 (GPIO1) -> SW1 Single Button (1x Check / 2x Record / 3x Undo / Hold Voice)
-constexpr int PIN_BTN2 = -1;   // Disabled in v3.0.1 (leaves D2/GPIO2 free for INMP441 SCK)
+constexpr int PIN_BTN2 = -1;   // Disabled in v3.0.x (leaves D2/GPIO2 free for INMP441 SCK)
+constexpr int PIN_BATT_ADC = 0; // A0 (GPIO0) -> Optional 2x 200kohm divider from B+ (auto-detected)
 constexpr int PIN_LED  = 15;   // Built-in yellow user LED (active LOW; strapping pin -> init post-rescue)
+
+// LP502030 250 mAh LiPo Estimate Model (used automatically when A0 divider isn't fitted)
+constexpr float BATT_CAPACITY_MAH = 250.0f;
+constexpr float BATT_ACTIVE_MA    = 75.0f;
 
 // Gesture & Power Management Timings
 constexpr uint32_t DEBOUNCE_MS          = 15;   // Crisp tactile debounce; zero minimum-hold rejection
