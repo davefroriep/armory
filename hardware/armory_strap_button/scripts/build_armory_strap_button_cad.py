@@ -89,14 +89,14 @@ RADIAL_CLR = 0.10
 BARB_PROUD = 0.55             # DRC 10: 0.45 mm net snap interference
 ROOF_T = 1.75                 # >= 1.35 mm backing under 0.40 mm deboss
 
-# Monolithic Eased-Transition Rounded Strap Wings (31 mm Polar Pro Strap -> 32 mm slot)
-WING_EXT = 7.60               # 62.20 mm wing-to-wing
-WING_H = 2.60
-WING_OUTER_BAR = 2.80
-SLOT_W_X = WING_EXT - WING_OUTER_BAR  # 4.80 mm open slot flush at X=0 / X=47
+# Monolithic Ultra-Shallow 10.5-deg Glide Strap Wings (31 mm Polar Pro Strap -> 32 mm slot)
+WING_EXT = 9.40               # 65.80 mm wing-to-wing (~Polar H10 65 mm)
+WING_H = 1.60                 # Ultra-low 1.60 mm lozenge C-bar (cuts climb by 1.00 mm)
+WING_OUTER_BAR = 3.40         # Wide stout 3.40 x 1.60 mm rounded lozenge C-bar
+SLOT_W_X = WING_EXT - WING_OUTER_BAR  # 6.00 mm open slot flush at X=0 / X=47
 SLOT_LEN_Y = 32.00            # Y in [-16.00, +16.00]
-BASE_RAMP_DX = 2.00           # 45-deg Base underside ramp
-BASE_RAMP_DZ = 2.00
+BASE_RAMP_DX = 2.60           # 45-deg bed-legal ramp -> R=1.60 mm tangent roll to Z=3.26 mm
+BASE_RAMP_DZ = 2.60
 SLIT_THROAT_HALF_Y = 1.40
 SLIT_OUTER_HALF_Y = 2.35
 SLIT_INNER_HALF_Y = 1.85
@@ -236,22 +236,30 @@ def _build_snap_tongue_with_custom_barb(tongue_solid, lid_clr_solid, h_shelf):
 
 
 def _add_rounded_strap_wings(base):
-    """Rounded R=3.60 mm lozenge strap wings w/ semicircular-crest (R=1.35) outer C-bars & 32 mm slot."""
+    """Option 1 Ultra-Shallow ~10.5-deg Glide Strap Wings: 6.00 mm slot, 1.60x3.40 mm lozenge C-bars & tangent-rolled 2.60 mm Base ramps."""
     left_wing = _rounded_rect_prism(-WING_EXT, 1.80, Y_MIN, Y_MAX, 0.0, WING_H, 3.60)
     right_wing = _rounded_rect_prism(ENC_L - 1.80, ENC_L + WING_EXT, Y_MIN, Y_MAX, 0.0, WING_H, 3.60)
     for wg in (left_wing, right_wing):
         wg_bot = [e for e in wg.edges() if abs(e.bounding_box().min.Z) < 0.05 and abs(e.bounding_box().max.Z) < 0.05]
-        base = base + chamfer(wg_bot, length=0.85)
+        base = base + chamfer(wg_bot, length=0.45)
 
-    left_bar_x1 = -SLOT_W_X                # -4.80 mm
-    right_bar_x0 = ENC_L + SLOT_W_X       # +51.80 mm
+    left_bar_x1 = -SLOT_W_X                # -6.00 mm
+    right_bar_x0 = ENC_L + SLOT_W_X       # +53.00 mm
     for sx0, sx1 in ((left_bar_x1, 0.0), (ENC_L, right_bar_x0)):
         slot_cut = _rounded_rect_prism(sx0, sx1, -0.5 * SLOT_LEN_Y, 0.5 * SLOT_LEN_Y, -0.50, WING_H + 0.50, 0.80)
         base = base - slot_cut
 
-    # 2.00 x 2.00 mm (45-deg) Base underside strap ramps across 32.00 mm slot
-    ramp_l_pts = [(-0.20, -0.20), (BASE_RAMP_DX, -0.20), (-0.20, BASE_RAMP_DZ)]
-    ramp_r_pts = [(ENC_L + 0.20, -0.20), (ENC_L + 0.20, BASE_RAMP_DZ), (ENC_L - BASE_RAMP_DX, -0.20)]
+    # Smooth 45-deg -> R=1.60 mm tangent-rolled Base underside strap ramps across 32.00 mm window (Z = 0..3.26 mm)
+    r_roll = 1.60
+    z_roll_top = (BASE_RAMP_DX - r_roll) + r_roll * math.sqrt(2.0)  # 3.2627 mm
+    n_roll = 10
+    l_roll_pts = [
+        (r_roll + r_roll * math.cos(math.pi + 0.25 * math.pi * k / n_roll),
+         z_roll_top + r_roll * math.sin(math.pi + 0.25 * math.pi * k / n_roll))
+        for k in range(n_roll + 1)
+    ]
+    ramp_l_pts = [(-0.25, -0.25), (BASE_RAMP_DX + 0.25, -0.25), (BASE_RAMP_DX, 0.0)] + list(reversed(l_roll_pts)) + [(-0.25, z_roll_top)]
+    ramp_r_pts = [(ENC_L - x, z) for (x, z) in reversed(ramp_l_pts)]
     for rp in (ramp_l_pts, ramp_r_pts):
         ramp_cut = extrude(
             make_face(Plane.XZ.offset(-0.5 * SLOT_LEN_Y) * Polyline(*rp, close=True)),
@@ -260,26 +268,23 @@ def _add_rounded_strap_wings(base):
         )
         base = base - ramp_cut
 
-    # Smooth semicircular-crest C-bars (R=1.35 mm arc spandrel cutters along Y in [-16.0, +16.0])
-    r_arc = 1.35
-    z_arc_base = WING_H - r_arc  # 1.25 mm
+    # Full-radius lozenge crest on 3.40 x 1.60 mm C-bars (r_arc = 1.00 mm along Y in [-16.0, +16.0])
+    r_arc = 1.00
+    z_arc_base = WING_H - r_arc  # 0.60 mm
     n_arc = 10
     for bar_x0, bar_x1 in ((-WING_EXT, left_bar_x1), (right_bar_x0, ENC_L + WING_EXT)):
-        cx_b = 0.5 * (bar_x0 + bar_x1)
         x_in_c = bar_x1 - r_arc
         x_out_c = bar_x0 + r_arc
-        # Outer (-X side of bar) top quarter-circle spandrel
         out_arc = [
             (x_out_c - r_arc * math.cos(0.5 * math.pi * k / n_arc), z_arc_base + r_arc * math.sin(0.5 * math.pi * k / n_arc))
             for k in range(n_arc + 1)
         ]
-        out_spandrel = [(bar_x0 - 0.20, z_arc_base), (bar_x0 - 0.20, WING_H + 0.20), (cx_b - 0.02, WING_H + 0.20)] + list(reversed(out_arc))
-        # Inner (+X side of bar) top quarter-circle spandrel
+        out_spandrel = [(bar_x0 - 0.20, z_arc_base), (bar_x0 - 0.20, WING_H + 0.20), (x_out_c + 0.02, WING_H + 0.20)] + list(reversed(out_arc))
         in_arc = [
             (x_in_c + r_arc * math.cos(0.5 * math.pi * k / n_arc), z_arc_base + r_arc * math.sin(0.5 * math.pi * k / n_arc))
             for k in range(n_arc + 1)
         ]
-        in_spandrel = [(bar_x1 + 0.20, z_arc_base)] + in_arc + [(cx_b + 0.02, WING_H + 0.20), (bar_x1 + 0.20, WING_H + 0.20)]
+        in_spandrel = [(bar_x1 + 0.20, z_arc_base)] + in_arc + [(x_in_c - 0.02, WING_H + 0.20), (bar_x1 + 0.20, WING_H + 0.20)]
         for sp in (out_spandrel, in_spandrel):
             sp_cut = extrude(
                 make_face(Plane.XZ.offset(-0.5 * SLOT_LEN_Y) * Polyline(*sp, close=True)),
@@ -288,36 +293,36 @@ def _add_rounded_strap_wings(base):
             )
             base = base - sp_cut
 
-    # Wider double-flared hourglass slip-in slits + 0.55 mm top-entry bevel
+    # Wider double-flared hourglass slip-in slits + 0.45 mm top-entry bevel
     l_pts = [
         (-WING_EXT - 0.40, -SLIT_OUTER_HALF_Y),
-        (-WING_EXT + 0.70, -SLIT_OUTER_HALF_Y),
-        (-WING_EXT + 1.50, -SLIT_THROAT_HALF_Y),
+        (-WING_EXT + 0.90, -SLIT_OUTER_HALF_Y),
+        (-WING_EXT + 1.80, -SLIT_THROAT_HALF_Y),
         (left_bar_x1 - 0.40, -SLIT_THROAT_HALF_Y),
         (left_bar_x1 + 0.30, -SLIT_INNER_HALF_Y),
         (left_bar_x1 + 0.30, +SLIT_INNER_HALF_Y),
         (left_bar_x1 - 0.40, +SLIT_THROAT_HALF_Y),
-        (-WING_EXT + 1.50, +SLIT_THROAT_HALF_Y),
-        (-WING_EXT + 0.70, +SLIT_OUTER_HALF_Y),
+        (-WING_EXT + 1.80, +SLIT_THROAT_HALF_Y),
+        (-WING_EXT + 0.90, +SLIT_OUTER_HALF_Y),
         (-WING_EXT - 0.40, +SLIT_OUTER_HALF_Y),
     ]
     x_out_r = ENC_L + WING_EXT
     r_pts = [
         (x_out_r + 0.40, -SLIT_OUTER_HALF_Y),
-        (x_out_r - 0.70, -SLIT_OUTER_HALF_Y),
-        (x_out_r - 1.50, -SLIT_THROAT_HALF_Y),
+        (x_out_r - 0.90, -SLIT_OUTER_HALF_Y),
+        (x_out_r - 1.80, -SLIT_THROAT_HALF_Y),
         (right_bar_x0 + 0.40, -SLIT_THROAT_HALF_Y),
         (right_bar_x0 - 0.30, -SLIT_INNER_HALF_Y),
         (right_bar_x0 - 0.30, +SLIT_INNER_HALF_Y),
         (right_bar_x0 + 0.40, +SLIT_THROAT_HALF_Y),
-        (x_out_r - 1.50, +SLIT_THROAT_HALF_Y),
-        (x_out_r - 0.70, +SLIT_OUTER_HALF_Y),
+        (x_out_r - 1.80, +SLIT_THROAT_HALF_Y),
+        (x_out_r - 0.90, +SLIT_OUTER_HALF_Y),
         (x_out_r + 0.40, +SLIT_OUTER_HALF_Y),
     ]
     for s_pts in (l_pts, list(reversed(r_pts))):
         base = base - extrude(Plane.XY.offset(-0.50) * Polygon(*s_pts, align=None), amount=WING_H + 1.00, dir=(0, 0, 1))
 
-    slit_bev_h = 0.55
+    slit_bev_h = 0.45
     slit_top_profile = [
         (-SLIT_THROAT_HALF_Y, WING_H - slit_bev_h),
         (-SLIT_THROAT_HALF_Y - slit_bev_h, WING_H + 0.25),
@@ -331,16 +336,17 @@ def _add_rounded_strap_wings(base):
             dir=(1, 0, 0),
         )
 
-    assert not base.is_inside((-WING_EXT + 1.40, 0.0, 1.30)), "Left (-X) wing slip-in slit must be open air!"
-    assert not base.is_inside((ENC_L + WING_EXT - 1.40, 0.0, 1.30)), "Right (+X) wing slip-in slit must be open air!"
+    assert not base.is_inside((-WING_EXT + 1.70, 0.0, 0.80)), "Left (-X) wing slip-in slit must be open air!"
+    assert not base.is_inside((ENC_L + WING_EXT - 1.70, 0.0, 0.80)), "Right (+X) wing slip-in slit must be open air!"
     return base
 
 
 def _add_base_internals(base, div_top_z):
-    """Add DIV1, floated XIAO C6 pocket (wall=6.00), stadium USB-C, and tight 6.33mm shared-wall SW1 cradle."""
-    div1 = PosBox(DIV1_X0, DIV1_X1, CAV_Y0 - 0.1, CAV_Y1 + 0.1, FLOOR_T - 0.10, div_top_z)
-    div1 = div1 - PosBox(DIV1_X0 - 0.2, DIV1_X1 + 0.2, +5.50, +12.00, 3.30, div_top_z + 0.5)
+    """Add flush +Y battery wire corridor (DIV1 stops at Y=11.40), XIAO C6 w/ dual drop-in wire slots, USB-C, and SW1."""
+    # DIV1 stops cleanly at Y=+11.40 -> full 4.00 mm flush +Y corridor open to floor against perimeter wall
+    div1 = PosBox(DIV1_X0, DIV1_X1, CAV_Y0 - 0.1, +11.40, FLOOR_T - 0.10, div_top_z)
     base = base + div1
+    assert not base.is_inside((0.5 * (DIV1_X0 + DIV1_X1), +13.50, 2.50)), "Flush +Y battery wire corridor must be open!"
 
     xiao_wall_top_z = 6.00
     xiao_pocket, _, xiao_spec = pcb_helpers.build_floated_module_pocket(
@@ -368,6 +374,13 @@ def _add_base_internals(base, div_top_z):
     left_ctr = PosBox(SW_CX - SW_HALF_C - rib_t, SW_CX - SW_HALF_C, SW_CY - 1.50, SW_CY + 1.50, FLOOR_T - 0.10, FLOOR_T + bar_h)
     right_ctr = PosBox(SW_CX + SW_HALF_C, SW_CX + SW_HALF_C + rib_t, SW_CY - 1.50, SW_CY + 1.50, FLOOR_T - 0.10, FLOOR_T + bar_h)
     base = base + top_bar + left_ctr + right_ctr
+
+    # Dual 2.40 mm open-top drop-in wire slots through XIAO north (+Y) wall (flanking SW1 south wall -> under-C6 airgap!)
+    for sx0, sx1 in ((28.10, 30.50), (38.12, 40.52)):
+        base = base - PosBox(sx0, sx1, XIAO_POCK_Y1 - 0.20, XIAO_POCK_Y1 + 1.20, FLOOR_T - 0.05, 6.20)
+    assert not base.is_inside((29.30, XIAO_POCK_Y1 + 0.50, 2.50)), "Left under-C6 drop-in wire slot must be open!"
+    assert not base.is_inside((39.32, XIAO_POCK_Y1 + 0.50, 2.50)), "Right under-C6 drop-in wire slot must be open!"
+
     assert base.is_inside((SW_CX, XIAO_POCK_Y1 + 0.50, FLOOR_T + 1.20)), "Shared C6/SW1 wall missing!"
     assert base.is_inside((SW_CX - SW_HALF_C - 0.50, SW_CY, FLOOR_T + 1.20)), "SW1 -X 3mm center bar missing!"
     assert base.is_inside((SW_CX + SW_HALF_C + 0.50, SW_CY, FLOOR_T + 1.20)), "SW1 +X 3mm center bar missing!"
@@ -553,8 +566,8 @@ def _wire_routes_3d(z_wire, with_mic=False):
     p_bat_pos = [XIAO_CX - 3.5, XIAO_CY + 3.0]
     p_bat_neg = [XIAO_CX - 3.5, XIAO_CY + 1.0]
     routes = [
-        {"net": "BAT+", "color": "#dc2626", "points": [[21.0, +10.5, z_wire], [24.6, +10.5, z_wire], [27.0, +6.5, z_wire], [p_bat_pos[0], p_bat_pos[1], z_wire]]},
-        {"net": "BAT-", "color": "#111827", "points": [[21.0, +8.5, z_wire], [24.6, +8.5, z_wire], [27.0, +4.5, z_wire], [p_bat_neg[0], p_bat_neg[1], z_wire]]},
+        {"net": "BAT+", "color": "#dc2626", "points": [[21.0, +13.8, z_wire], [24.6, +13.8, z_wire], [27.0, +6.5, z_wire], [p_bat_pos[0], p_bat_pos[1], z_wire]]},
+        {"net": "BAT-", "color": "#111827", "points": [[21.0, +12.4, z_wire], [24.6, +12.4, z_wire], [27.0, +4.5, z_wire], [p_bat_neg[0], p_bat_neg[1], z_wire]]},
         {"net": "BTN1_D1", "color": "#2563eb", "points": [[p_d1[0], p_d1[1], z_wire], [29.4, +6.1, z_wire], [SW_CX - 4.4, +6.1, 2.50]]},
         {"net": "GND_SW", "color": "#475569", "points": [[p_gnd[0], p_gnd[1], z_wire], [39.2, +6.1, z_wire], [SW_CX + 4.4, +6.1, 2.50]]},
     ]
@@ -567,7 +580,7 @@ def _wire_routes_3d(z_wire, with_mic=False):
         ]:
             routes.append({
                 "net": net, "color": col,
-                "points": [[20.6, MIC_CY + py_off, z_wire], [24.6, MIC_CY + py_off, z_wire], [27.6, +1.5 + py_off, z_wire], [xpin[0], xpin[1], z_wire]],
+                "points": [[20.6, MIC_CY + py_off, z_wire], [24.6, +12.6 + 0.4 * py_off, z_wire], [27.6, +1.5 + py_off, z_wire], [xpin[0], xpin[1], z_wire]],
             })
     return routes
 
@@ -658,9 +671,9 @@ def main():
         export_step(part, p)
         print(f"  - {fn} ({os.path.getsize(p):,} bytes)")
 
-    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v301.json"), "ArmoryClicker v3.0.1 Pebble (62.2 x 37.6 x 8.9 mm)", h301, 3.50, 7.55, 6.45, sn301, xs301, with_mic=False)
-    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v31_a1.json"), "ArmoryClicker v3.1 A Pebble (+Mic Snorkel, 62.2 x 37.6 x 10.7 mm)", h31, 4.90, 9.50, 6.45, sn31, xs31, with_mic=True)
-    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v31_a2.json"), "ArmoryClicker v3.1 B Pebble (+Mic Scoop, 62.2 x 37.6 x 10.7 mm)", h31, 4.90, 9.50, 6.45, sn31, xs31, with_mic=True)
+    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v301.json"), "ArmoryClicker v3.0.1 Pebble (65.8 x 37.6 x 8.9 mm)", h301, 3.50, 7.55, 6.45, sn301, xs301, with_mic=False)
+    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v31_a1.json"), "ArmoryClicker v3.1 A Pebble (+Mic Snorkel, 65.8 x 37.6 x 10.7 mm)", h31, 4.90, 9.50, 6.45, sn31, xs31, with_mic=True)
+    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v31_a2.json"), "ArmoryClicker v3.1 B Pebble (+Mic Scoop, 65.8 x 37.6 x 10.7 mm)", h31, 4.90, 9.50, 6.45, sn31, xs31, with_mic=True)
 
 
 if __name__ == "__main__":

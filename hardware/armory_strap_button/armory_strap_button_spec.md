@@ -2,22 +2,22 @@
 
 ## Executive Summary
 
-**ArmoryClicker (`Rev v3.0.1` Slim & `Rev v3.1 +Mic`)** wraps your chest-strap Wi-Fi button pod in a sleek **Polar-H10-inspired pebble contour** (`R = 4.50 mm` plan corners, compound `1.15 mm × 45°` bed chamfer flowing tangentially into an `R = 2.00 mm` full-radius pebble roll, `R = 3.60 mm` lozenge strap wings, and smooth `R = 1.35 mm` semicircular-crest `32.00 mm` strap bars) — printing **100% support-free at `Z = 0`** in PETG while eliminating every sharp edge against your chest and under athletic shirts. Build **`v3.0.1` (`8.90 mm`)** today without a mic to dial in fit/firmware, or print **`v3.1` (`10.70 mm` Shared Base + swappable Lid A `+Y` Chin Snorkel & Lid B Direct Roof Scoop)** to run without a mic now and snap in the **`Ø14 mm INMP441`** I2S MEMS mic tomorrow.
+**ArmoryClicker (`Rev v3.0.1` Slim & `Rev v3.1 +Mic`)** wraps your chest-strap Wi-Fi button pod in a sleek **Polar-H10-inspired pebble contour** (`R = 4.50 mm` plan corners, compound `1.15 mm × 45°` bed chamfer flowing tangentially into an `R = 2.00 mm` full-radius pebble roll, `R = 3.60 mm` lozenge strap wings) paired with **Option 1 ultra-shallow `~10.5°` glide strap wings** (`1.60 × 3.40 mm` rounded lozenge C-bars, `6.00 mm` slots, and `2.60 mm` tangent-rolled underside ramps across `32.00 mm`) so the silicone-embedded Polar strap bends smoothly without kinks. Build **`v3.0.1` (`8.90 mm`)** today without a mic to dial in fit/firmware, or print **`v3.1` (`10.70 mm` Shared Base + swappable Lid A `+Y` Chin Snorkel & Lid B Direct Roof Scoop)** to run without a mic now and snap in the **`Ø14 mm INMP441`** I2S MEMS mic tomorrow.
 
 ---
 
 ## 1. Mechanical Envelope & Polar-Pebble Stackup (`Method 2`, `DRC 10 / 13 / 14 / 34`)
 
-- **Footprint (Both `v3.0.1` & `v3.1`):** `47.00 mm (L) × 37.60 mm (W)` main pod | **`62.20 × 37.60 mm`** overall wing-to-wing (`2.8 mm` shorter than Polar H10)
+- **Footprint (Both `v3.0.1` & `v3.1`):** `47.00 mm (L) × 37.60 mm (W)` main pod | **`65.80 × 37.60 mm`** overall wing-to-wing (`~10.5°` gentle glide, matching Polar H10 `65 mm`)
 - **Heights:** **`v3.0.1` = `8.90 mm`** (`1.1 mm` thinner than Polar H10) | **`v3.1` = `10.70 mm`** (`+1.80 mm` headroom above `LP502030` for `INMP441` cup + acoustic seal)
 - **Compound FDM Pebble Shell:**
   - `R = 4.50 mm` outer plan corners (concentric `R = 2.55 mm` `+Y` tongue, front `-X/+X` tongues start at `Y = -15.60 mm` clear of front corners)
   - `1.15 mm × 45°` bed lead-in chamfer -> tangent `R = 2.00 mm` full-radius roll (`|n.Z| <= 0.707`, zero bottom-layer curl or overhangs)
-- **Rounded `32.00 mm` Strap Wings (`Z = 0.00..2.60 mm`):**
-  - `4.80 mm` open zero-stub slots (`32.00 mm` tall for calipered `31.00 mm` Polar Pro strap), `2.00 × 2.00 mm` (`45°`) underside ramps, `R = 3.60 mm` outer corners, smooth `R = 1.35 mm` semicircular-crest C-bars, `2.80 → 4.70 mm` hourglass slip-in slits w/ `0.55 mm` top-entry bevel
-- **Caliper-Verified Internals:**
-  - `LP502030` LiPo (`19.92 × 30.75 × 4.76 mm` incl. PCM) in `20.60 × 32.60 mm` Bay 1 (`Z = 1.20..5.96 mm`)
-  - Floated XIAO ESP32-C6 (`20.96 × 17.78 × 4.50 mm`, `1.27 mm` PCB) on `3.30 mm` piers (`wall_top_z = 6.00 mm`, `+0.23 mm` above PCB) + flush `SlotOverall(10.00, 3.60)` USB-C port (`DRC 14`)
+- **Option 1 Ultra-Shallow `~10.5°` Glide Strap Wings (`Z = 0.00..1.60 mm`):**
+  - `6.00 mm` open zero-stub slots (`32.00 mm` tall for calipered `31.00 mm` Polar Pro strap), **`2.60 mm` (`45°`) -> `R = 1.60 mm` tangent-rolled Base underside ramps** (`Z = 0.00..3.26 mm`), `R = 3.60 mm` lozenge corners, low-profile `1.60 × 3.40 mm` full-radius (`R = 1.00 mm`) C-bars, `2.80 → 4.70 mm` hourglass slip-in slits w/ `0.45 mm` top-entry bevel
+- **Caliper-Verified Internals & Wireways:**
+  - `LP502030` LiPo (`19.92 × 30.75 × 4.76 mm` incl. PCM) in `20.60 × 32.60 mm` Bay 1 (`Z = 1.20..5.96 mm`) with **`DIV1` terminating at `Y = +11.40 mm`** for a **`4.00 mm` flush `+Y` battery wire corridor** straight down to `Z = 1.20 mm` against the perimeter wall
+  - Floated XIAO ESP32-C6 (`20.96 × 17.78 × 4.50 mm`, `1.27 mm` PCB) on `3.30 mm` piers (`wall_top_z = 6.00 mm`) + flush `SlotOverall(10.00, 3.60)` USB-C port (`DRC 14`) + **dual `2.40 mm` open-top drop-in wire slots** (`X = 28.10..30.50` & `38.12..40.52`) in the XIAO north (`+Y`) wall flanking `SW1` for optional under-PCB pin-barrel routing
   - Single `6.05 × 6.05 × 5.11 mm` switch (`SW1`) at `(34.31, +8.36)` sharing the XIAO `+Y` `1.00 mm` wall in a tight `6.33 × 6.33 mm` cradle w/ `3.00 mm` center bars (`0.25 mm` rest gap under `Z = 6.56 mm` plunger nub)
   - Oversized `20.90 × 15.20 mm` rounded-far-corner (`R = 4.00 mm`) flex-paddle w/ bold **`16.40 × 12.60 mm` (`R = 3.60 mm`) rounded-square Option 2 tactile perimeter moat + 3 finger-grip grooves** (plus optional universal glue-on `1.45 mm` sculpted concave raised thumb cap `armoryclicker_button_cap.step`) + `2×` `10 mm` slotted cantilever snap tabs (`TONGUE_H = 3.20 mm`, `0.45 mm` net interference)
 - **`v3.1` Acoustic Architecture (`A` vs `B` Swappable Lids on Shared `v3.1` Base):**
@@ -35,9 +35,9 @@
 | `SW1` | **Tactile Push-Button Switch** | 1 | `6.05 × 6.05 × 5.11 mm` (`3.86 mm` body) 4-pin | Oversized scoop-paddle trigger (`1×`, `2×`, `3×`, `Hold`) |
 | `MK1` | **INMP441 I2S MEMS Mic** *(v3.1)* | 1 | `Ø14.0 × ~2.3 mm` bottom-port round PCB (no header pins) | Push-to-talk chest lavalier (`L/R` jumpered to `GND`) + stretched PTFE tape |
 | `W1–W9` | **30 AWG Silicone Hookup Wire** | 4 / 9 | Ultra-flexible `200 °C` silicone stranded | `4` leads (`144 mm`) for v3.0.1; `+5` I2S leads (`+175 mm`) for v3.1 |
-| `P1` | `armoryclicker_v301_base.step` | 1 | `62.2 × 37.6 × 7.0 mm` PETG | Slim Pebble Base (`8.90 mm` mated, no-mic) |
-| `P2` | `armoryclicker_v301_lid.step` | 1 | `47.0 × 37.6 × 5.1 mm` PETG | Slim Pebble Lid (`ARMORY v3.0.1`, `319.5 mm²` scoop paddle) |
-| `P3` | `armoryclicker_v31_base.step` | 1 | `62.2 × 37.6 × 8.8 mm` PETG | +Mic Shared Pebble Base (`10.70 mm` mated, works w/ & w/o mic) |
+| `P1` | `armoryclicker_v301_base.step` | 1 | `65.8 × 37.6 × 7.0 mm` PETG | Slim Pebble Base (`8.90 mm` mated, `10.5°` glide wings, flush wireway) |
+| `P2` | `armoryclicker_v301_lid.step` | 1 | `47.0 × 37.6 × 5.1 mm` PETG | Slim Pebble Lid (`ARMORY v3.0.1`, Option 2 rounded-square paddle) |
+| `P3` | `armoryclicker_v31_base.step` | 1 | `65.8 × 37.6 × 8.8 mm` PETG | +Mic Shared Pebble Base (`10.70 mm` mated, works w/ & w/o mic) |
 | `P4` | `armoryclicker_v31_lid_a1_snorkel.step` | 1 | `47.0 × 37.6 × 5.1 mm` PETG | +Mic Pebble Lid A (`+Y` Chin-Aimed Acoustic Snorkel) |
 | `P5` | `armoryclicker_v31_lid_a2_scoop.step` | 1 | `47.0 × 37.6 × 5.1 mm` PETG | +Mic Pebble Lid B (Direct Recessed Roof Scoop) |
 | `P6` | `armoryclicker_button_cap.step` *(Opt.)* | 1 | `16.4 × 12.6 × 1.45 mm` PETG | Universal glue-on raised concave thumb cap (fits all 3 Lids) |
