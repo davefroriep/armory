@@ -10,12 +10,12 @@
 
 - **Footprint (Both `v3.0.1` & `v3.1`):** `47.00 mm (L) × 37.60 mm (W)` main pod | **`65.80 × 37.60 mm`** overall wing-to-wing (`~10.5°` gentle glide, matching Polar H10 `65 mm`)
 - **Heights:** **`v3.0.1` = `8.90 mm`** (`1.1 mm` thinner than Polar H10) | **`v3.1` = `10.70 mm`** (`+1.80 mm` headroom above `LP502030` for `INMP441` cup + acoustic seal)
-- **Compound FDM Pebble Shell:**
+- **Compound FDM Pebble Shell & Deep Chest-Comfort Underside:**
   - `R = 4.50 mm` outer plan corners (concentric `R = 2.55 mm` `+Y` tongue, front `-X/+X` tongues start at `Y = -15.60 mm` clear of front corners)
-  - `1.15 mm × 45°` bed lead-in chamfer -> tangent `R = 2.00 mm` full-radius roll (`|n.Z| <= 0.707`, zero bottom-layer curl or overhangs)
+  - **Asymmetric Chest-Side Boat-Hull Base Bevel:** **`1.80 mm × 45°` underside chest chamfer flowing tangentially into `R = 2.00 mm` full-radius roll** (`Z = 0.00..2.63 mm`) for skin comfort, while keeping the top Lid rim at `1.15 mm × 45° -> R = 2.00 mm` (`100%` drop-in compatible with already-printed Lids; zero overhangs)
 - **Option 1 Ultra-Shallow `~10.5°` Glide Strap Wings & 3D Flared Buttress Roots:**
-  - `6.00 mm` open zero-stub slots (`32.00 mm` tall for calipered `31.00 mm` Polar Pro strap), **`2.60 mm` (`45°`) -> `R = 1.60 mm` tangent-rolled Base underside ramps** (`Z = 0.00..3.26 mm` across `31.60 mm`), `R = 3.60 mm` outer-only lozenge corners (zero body-side pinch), low-profile `1.60 × 3.40 mm` full-radius (`R = 1.00 mm`) C-bars, `2.80 → 4.70 mm` hourglass slip-in slits w/ `0.45 mm` top-entry bevel
-  - **Monolithic Flared Attachment Roots (`12×` Root Cross-Section):** `2.40 mm` thick side bridge arms along `|Y| = 16.00..18.80 mm` smoothly flare up to **`3.40 mm` tall × `4.20 mm` wide buttresses** (with `R = 1.40 mm` concave inner slot fillets, seamless `0.45 → 1.15 mm` bed chamfer transition, and `0.55 mm` eased top outer bevel) fusing deep into the `R = 4.50 mm` pod corners below `h_shelf` (`0.00 mm` Lid collision)
+  - `6.00 mm` open zero-stub slots (`32.00 mm` tall for calipered `31.00 mm` Polar Pro strap), **`2.60 mm` (`45°`) -> `R = 1.60 mm` tangent-rolled Base underside ramps** (`Z = 0.00..3.26 mm` across `31.60 mm`), `R = 3.60 mm` outer-only lozenge corners (zero body-side pinch), **`0.75 mm × 45°` dual-sided chest bevels + `R = 0.85 mm` top crest** forming a seamless pillow-oval `1.60 × 3.40 mm` C-bar (`1.90 mm` bed contact), **`0.55 mm` inner bridge-arm chest bevels**, and `2.80 → 4.70 mm` hourglass slip-in slits w/ `0.45 mm` top + **`0.50 mm` chest-side bottom bevels**
+  - **Monolithic Flared Attachment Roots (`12×` Root Cross-Section):** `2.40 mm` thick side bridge arms along `|Y| = 16.00..18.80 mm` smoothly flare up to **`3.40 mm` tall × `4.20 mm` wide buttresses** (with `R = 1.40 mm` concave inner slot fillets, seamless `0.75 → 1.80 mm` bed chamfer transition, and `0.55 mm` eased top outer bevel) fusing deep into the `R = 4.50 mm` pod corners below `h_shelf` (`0.00 mm` Lid collision)
 - **Caliper-Verified Internals & Wireways:**
   - `LP502030` LiPo (`19.92 × 30.75 × 4.76 mm` incl. PCM) in `20.60 × 32.60 mm` Bay 1 (`Z = 1.20..5.96 mm`) with **`DIV1` terminating at `Y = +11.40 mm`** for a **`4.00 mm` flush `+Y` battery wire corridor** straight down to `Z = 1.20 mm` against the perimeter wall
   - Floated XIAO ESP32-C6 (`20.96 × 17.78 × 4.50 mm`, `1.27 mm` PCB) on `3.30 mm` piers (`wall_top_z = 6.00 mm`) + flush `SlotOverall(10.00, 3.60)` USB-C port (`DRC 14`) + **dual `2.40 mm` open-top drop-in wire slots** (`X = 28.10..30.50` & `38.12..40.52`) in the XIAO north (`+Y`) wall flanking `SW1` for optional under-PCB pin-barrel routing
@@ -65,7 +65,7 @@
 
 ## 4. Flash Studio Slicer Profile (`Flashforge Adventurer 5M Pro` — PETG)
 
-- **Filament:** PETG — keep global XY elephant-foot compensation OFF (`1.15 mm × 45°` pebble lead-in chamfer prevents bottom-layer curl cleanly).
+- **Filament:** PETG — keep global XY elephant-foot compensation OFF (`1.80 mm × 45°` Base / `1.15 mm × 45°` Lid bed chamfers prevent bottom-layer curl cleanly).
 - **Layer Height:** `0.20 mm` (or `0.16 mm` for extra-silky `R = 2.00 mm` pebble domes) — **Supports: OFF (all 5 `.step` files rest flat at `Z = 0.00 mm`, `0` overhangs)**.
 - **Line Width / Walls:** `0.40 mm` nozzle, **`3` wall loops**, `25%` Gyroid or Grid infill.
 

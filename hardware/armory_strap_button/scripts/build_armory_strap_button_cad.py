@@ -69,7 +69,9 @@ ENC_W = 37.60                 # Y in [-18.80, +18.80]
 Y_MIN = -0.5 * ENC_W          # -18.80 mm
 Y_MAX = +0.5 * ENC_W          # +18.80 mm
 CORNER_R = 4.50               # Sleek Polar-H10-style plan corners
-PEBBLE_CHAMFER = 1.15         # 45-deg FDM bed lead-in chamfer (no layer 1-3 curl)
+PEBBLE_CHAMFER = 1.15         # 45-deg top Lid lead-in chamfer (keeps all Lids 100% unchanged!)
+BASE_CHEST_CHAMFER = 1.80     # Deep 45-deg chest-side boat-hull bevel on Base -> Z=2.63mm (< h_shelf=3.80)
+WING_CHEST_CHAMFER = 0.75     # 45-deg chest-side bevel around wing C-bars (meets R=0.85mm crest at Z=0.75)
 PEBBLE_FILLET_R = 2.00        # Tangent full-radius pebble roll off 45-deg shoulder (z_span=1.41mm < 1.50mm)
 
 WALL_X_L = 3.40
@@ -163,16 +165,17 @@ def _outer_rounded_rect_prism(x0, x1, y0, y1, z0, z1, r_outer, outer_side):
 
 
 def _build_pebble_hull(h_total):
-    """Build sleek R=4.50 corner outer hull with compound FDM Pebble edges (1.25mm 45-deg -> R=2.20mm roll)."""
+    """Build sleek R=4.50 corner outer hull with deep 1.80mm chest-side boat-hull bevel & 1.15mm top pebble roll."""
     hull = _rounded_rect_prism(0.0, ENC_L, Y_MIN, Y_MAX, 0.0, h_total, CORNER_R)
     bot_edges = [e for e in hull.edges() if abs(e.bounding_box().min.Z) < 0.05 and abs(e.bounding_box().max.Z) < 0.05]
     top_edges = [e for e in hull.edges() if abs(e.bounding_box().min.Z - h_total) < 0.05 and abs(e.bounding_box().max.Z - h_total) < 0.05]
-    hull = chamfer(bot_edges + top_edges, length=PEBBLE_CHAMFER)
+    hull = chamfer(bot_edges, length=BASE_CHEST_CHAMFER)
+    hull = chamfer(top_edges, length=PEBBLE_CHAMFER)
 
     sh_bot = [
         e for e in hull.edges()
-        if abs(e.bounding_box().min.Z - PEBBLE_CHAMFER) < 0.08
-        and abs(e.bounding_box().max.Z - PEBBLE_CHAMFER) < 0.08
+        if abs(e.bounding_box().min.Z - BASE_CHEST_CHAMFER) < 0.08
+        and abs(e.bounding_box().max.Z - BASE_CHEST_CHAMFER) < 0.08
     ]
     sh_top = [
         e for e in hull.edges()
@@ -261,7 +264,7 @@ def _add_rounded_strap_wings(base):
             and abs(e.bounding_box().max.Z) < 0.05
             and not (abs(e.bounding_box().min.X - x_inner_face) < 0.05 and abs(e.bounding_box().max.X - x_inner_face) < 0.05)
         ]
-        wgc = chamfer(wg_bot, length=0.45)
+        wgc = chamfer(wg_bot, length=WING_CHEST_CHAMFER)
         wings_solid = wgc if wings_solid is None else (wings_solid + wgc)
 
     # B. Raised side bridge arms (2.40 mm) + 3D vertical root buttresses flaring smoothly up to 3.40 mm into pod corners
@@ -305,7 +308,7 @@ def _add_rounded_strap_wings(base):
                 )
                 return make_face(Plane.YZ.offset(xp) * Polyline(*pts, close=True))
 
-            wings_solid = wings_solid - loft([_bot_face(x_out, 0.45), _bot_face(x_in_bot, PEBBLE_CHAMFER)])
+            wings_solid = wings_solid - loft([_bot_face(x_out, WING_CHEST_CHAMFER), _bot_face(x_in_bot, BASE_CHEST_CHAMFER)])
 
             def _top_face(xp, zt, b):
                 pts = (
@@ -346,6 +349,35 @@ def _add_rounded_strap_wings(base):
 
     base = base + wings_solid
 
+    # E2. Inner slot Z=0 chest-side bevels (zero 90-deg edges touching bare chest skin)
+    cbar_y_span = SLOT_LEN_Y - 0.04
+    for x_edge, xsgn in ((left_bar_x1, +1.0), (right_bar_x0, -1.0)):
+        c_pts = (
+            [(x_edge - WING_CHEST_CHAMFER - 0.15, -0.15), (x_edge + 0.05, -0.15), (x_edge + 0.05, WING_CHEST_CHAMFER + 0.05)]
+            if xsgn > 0
+            else [(x_edge + WING_CHEST_CHAMFER + 0.15, -0.15), (x_edge - 0.05, -0.15), (x_edge - 0.05, WING_CHEST_CHAMFER + 0.05)]
+        )
+        base = base - extrude(
+            make_face(Plane.XZ.offset(-0.5 * cbar_y_span) * Polyline(*c_pts, close=True)),
+            amount=cbar_y_span,
+            dir=(0, -1, 0),
+        )
+
+    arm_bev = 0.55
+    for x_a0, x_a1 in ((left_bar_x1, -1.20), (ENC_L + 1.20, right_bar_x0)):
+        for ysgn in (-1.0, +1.0):
+            y_in = ysgn * 0.5 * SLOT_LEN_Y
+            arm_bev_pts = (
+                [(y_in - 0.05, -0.15), (y_in + arm_bev + 0.15, -0.15), (y_in - 0.05, arm_bev + 0.05)]
+                if ysgn > 0
+                else [(y_in + 0.05, -0.15), (y_in - arm_bev - 0.15, -0.15), (y_in + 0.05, arm_bev + 0.05)]
+            )
+            base = base - extrude(
+                make_face(Plane.YZ.offset(x_a0) * Polyline(*arm_bev_pts, close=True)),
+                amount=x_a1 - x_a0,
+                dir=(1, 0, 0),
+            )
+
     # Smooth 45-deg -> R=1.60 mm tangent-rolled Base underside strap ramps across SLOT_RAMP_Y (never cuts |Y|>=16 bridge arms)
     r_roll = 1.60
     z_roll_top = (BASE_RAMP_DX - r_roll) + r_roll * math.sqrt(2.0)  # 3.2627 mm
@@ -365,9 +397,9 @@ def _add_rounded_strap_wings(base):
         )
         base = base - ramp_cut
 
-    # Full-radius lozenge crest on 3.40 x 1.60 mm C-bars (r_arc = 1.00 mm along Y in [-16.0, +16.0])
-    r_arc = 1.00
-    z_arc_base = WING_H - r_arc  # 0.60 mm
+    # Pillow-oval lozenge crest on 3.40 x 1.60 mm C-bars (r_arc = 0.85 mm meets 0.75 mm chest bevel cleanly at Z=0.75 mm)
+    r_arc = 0.85
+    z_arc_base = WING_H - r_arc  # 0.75 mm
     n_arc = 10
     for bar_x0, bar_x1 in ((-WING_EXT, left_bar_x1), (right_bar_x0, ENC_L + WING_EXT)):
         x_in_c = bar_x1 - r_arc
@@ -426,9 +458,21 @@ def _add_rounded_strap_wings(base):
         (+SLIT_THROAT_HALF_Y + slit_bev_h, WING_H + 0.25),
         (+SLIT_THROAT_HALF_Y, WING_H - slit_bev_h),
     ]
+    slit_bot_h = 0.50
+    slit_bot_profile = [
+        (-SLIT_THROAT_HALF_Y - slit_bot_h - 0.15, -0.15),
+        (+SLIT_THROAT_HALF_Y + slit_bot_h + 0.15, -0.15),
+        (+SLIT_THROAT_HALF_Y, slit_bot_h),
+        (-SLIT_THROAT_HALF_Y, slit_bot_h),
+    ]
     for bx_s in (-WING_EXT - 0.30, right_bar_x0 - 0.30):
         base = base - extrude(
             make_face(Plane.YZ.offset(bx_s) * Polyline(*slit_top_profile, close=True)),
+            amount=WING_OUTER_BAR + 0.60,
+            dir=(1, 0, 0),
+        )
+        base = base - extrude(
+            make_face(Plane.YZ.offset(bx_s) * Polyline(*slit_bot_profile, close=True)),
             amount=WING_OUTER_BAR + 0.60,
             dir=(1, 0, 0),
         )
