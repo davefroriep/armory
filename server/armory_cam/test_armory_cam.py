@@ -8777,6 +8777,10 @@ class ShowDirectorTests(unittest.TestCase):
 
             # 3. BLE long-press again -> timeout release restores Denon back to -10.0 dB identically to Hey Jarvis
             svc.voice.update_config({"wakeWord": "hey jarvis", "wakeEngine": "openwakeword"})
+            cfg_frame = next(stream).decode("utf-8")
+            self.assertIn('"type":"status"', cfg_frame)
+            self.assertIn('"wakeWord":"hey jarvis"', cfg_frame)
+            self.assertIn('"wakeEngine":"openwakeword"', cfg_frame)
             res_mw2 = svc.execute_bt_button_action("voice", {"gesture": "hold"})
             self.assertTrue(res_mw2["ducked"])
             self.assertAlmostEqual(state["vol"], -28.0)

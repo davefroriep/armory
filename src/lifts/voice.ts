@@ -4,7 +4,7 @@ import {
   ensureNativeVoicePermission, getNativeVoiceStatus, isNative, onNativeVoiceResult,
   setNativeVoiceListening, speakNativeVoice, type NativeVoiceEvent,
 } from '../native/service';
-import { getSettings, settingsChanged, updateSettings } from '../store/settings';
+import { getSettings, settingsChanged, updateSettings, type Settings } from '../store/settings';
 import { active } from './active';
 import {
   advanceCursorAfterLog, applyAddSet, applyAddSetToLastEx, applyDeleteEmptySets,
@@ -121,6 +121,15 @@ const BASE_BIAS = [
   'buddy mode', 'buddy mode on', 'buddy mode off', 'solo mode',
 ];
 
+/** Formats a wake phrase cleanly for UI/Wallboard display (e.g. `'hey jarvis'` -> `'Hey Jarvis'`). */
+export function formatWakeDisplay(raw?: string | null): string {
+  const clean = (raw ?? 'armory').trim().replace(/\s+/g, ' ') || 'armory';
+  return clean
+    .split(' ')
+    .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : ''))
+    .join(' ');
+}
+
 class VoiceController {
   cursor: CursorRef | null = null;
   armedUntilMs = 0;
@@ -130,6 +139,8 @@ class VoiceController {
   roomListening = false;
   roomReady = false;
   roomDevice = '';
+  roomWakeWord = '';
+  roomWakeEngine: '' | 'openwakeword' | 'whisper' = '';
   roomError: string | null = null;
   abSummary: AbSummary | null = null;
   abRuns: AbShootoutRun[] = [];
@@ -185,6 +196,18 @@ class VoiceController {
     return this.listening || this.roomListening;
   }
 
+  roomEffectiveWakeWord(st: Settings = getSettings()): string {
+    return (this.roomWakeWord || st.voiceRoomWakeWord || st.voiceWakeWord || 'armory').trim() || 'armory';
+  }
+
+  activeWakeWord(st: Settings = getSettings()): string {
+    if ((st.voiceRoomEnabled && !st.voiceEnabled) || this.roomListening || (this.roomOnline && st.voiceRoomEnabled)) {
+      const rw = (this.roomWakeWord || st.voiceRoomWakeWord || '').trim();
+      if (rw) return rw;
+    }
+    return (st.voiceWakeWord || 'armory').trim() || 'armory';
+  }
+
   init(): void {
     if (this.inited) return;
     this.inited = true;
@@ -202,6 +225,8 @@ class VoiceController {
       });
     }
     this.syncSessionFromSettings();
+    const st = getSettings();
+    if (st.gymCamEnabled && st.voiceRoomEnabled) void this.refreshRoomStatus();
   }
 
   setLiftScreenMounted(mounted: boolean): void {
@@ -419,6 +444,43 @@ class VoiceController {
     this.syncRoomStream();
   }
 
+  private applyRoomStatusPayload(d: {
+    ready?: boolean;
+    listening?: boolean;
+    device?: string;
+    error?: string | null;
+    setCommitMode?: string;
+    wakeWord?: string;
+    wakeEngine?: string;
+  }): void {
+    this.roomOnline = true;
+    this.roomReady = !!d.ready;
+    this.roomListening = !!d.listening;
+    this.roomDevice = d.device || '';
+    this.roomError = d.error ?? null;
+    const wakeWord = typeof d.wakeWord === 'string' ? d.wakeWord.trim().toLowerCase() : '';
+    const wakeEngine: '' | 'openwakeword' | 'whisper' =
+      d.wakeEngine === 'openwakeword' || d.wakeEngine === 'whisper' ? d.wakeEngine : '';
+    if (wakeWord) this.roomWakeWord = wakeWord;
+    if (wakeEngine) this.roomWakeEngine = wakeEngine;
+    const cur = getSettings();
+    const patch: Partial<Settings> = {};
+    if (
+      (d.setCommitMode === 'voice' || d.setCommitMode === 'chime') &&
+      Date.now() - this.lastCommitModeLocalAt > 2500 &&
+      cur.voiceSetCommitMode !== d.setCommitMode
+    ) {
+      patch.voiceSetCommitMode = d.setCommitMode;
+    }
+    if (wakeWord && cur.voiceRoomWakeWord !== wakeWord) {
+      patch.voiceRoomWakeWord = wakeWord;
+    }
+    if (wakeEngine && cur.voiceRoomWakeEngine !== wakeEngine) {
+      patch.voiceRoomWakeEngine = wakeEngine;
+    }
+    if (Object.keys(patch).length > 0) updateSettings(patch);
+  }
+
   async refreshRoomStatus(): Promise<void> {
     const s = getSettings();
     if (!s.gymCamEnabled || typeof fetch === 'undefined' || typeof AbortController === 'undefined') {
@@ -438,12 +500,11 @@ class VoiceController {
         listening?: boolean;
         device?: string;
         error?: string | null;
+        setCommitMode?: string;
+        wakeWord?: string;
+        wakeEngine?: string;
       };
-      this.roomOnline = true;
-      this.roomReady = !!d.ready;
-      this.roomListening = !!d.listening;
-      this.roomDevice = d.device || '';
-      this.roomError = d.error ?? null;
+      this.applyRoomStatusPayload(d);
     } catch {
       this.roomOnline = false;
       this.roomListening = false;
@@ -492,31 +553,40 @@ class VoiceController {
     this.changed.emit();
   }
 
-  /** Directly executes a phrase (used by `#/settings` test runner and tests). */
-  runTextCommand(raw: string, requireWake = false): VoiceActionNotice | null {
+  private parseWithFallbackWake(raw: string, requireWake: boolean): VoiceIntent | null {
     const s = getSettings();
-    this.lastHeard = raw.trim();
-    const intent = parseVoiceTranscript(raw, {
-      wakeWord: s.voiceWakeWord,
-      armed: this.isArmed(),
+    const primaryWake = this.activeWakeWord(s);
+    const armed = this.isArmed();
+    let intent = parseVoiceTranscript(raw, {
+      wakeWord: primaryWake,
+      armed,
       requireWake,
       customAliases: s.voiceCustomAliases,
     });
+    if (!intent && s.voiceWakeWord && s.voiceWakeWord.trim().toLowerCase() !== primaryWake.trim().toLowerCase()) {
+      intent = parseVoiceTranscript(raw, {
+        wakeWord: s.voiceWakeWord,
+        armed,
+        requireWake,
+        customAliases: s.voiceCustomAliases,
+      });
+    }
+    return intent;
+  }
+
+  /** Directly executes a phrase (used by `#/settings` test runner and tests). */
+  runTextCommand(raw: string, requireWake = false): VoiceActionNotice | null {
+    this.lastHeard = raw.trim();
+    const intent = this.parseWithFallbackWake(raw, requireWake);
     if (!intent) return null;
     return this.executeIntent(intent, false);
   }
 
   /** Tests any phrase in `#/settings` (works with or without an active workout) and speaks readback. */
   testPhrase(raw: string): { matched: boolean; text: string; speech: string | null } {
-    const s = getSettings();
     const trimmed = raw.trim();
     this.lastHeard = trimmed;
-    const intent = parseVoiceTranscript(trimmed, {
-      wakeWord: s.voiceWakeWord,
-      armed: this.isArmed(),
-      requireWake: false,
-      customAliases: s.voiceCustomAliases,
-    });
+    const intent = this.parseWithFallbackWake(trimmed, false);
     if (!intent) {
       this.notice(`Didn’t catch “${trimmed}”`, 'warn', false, "Didn't catch that");
       this.speak("Didn't catch that");
@@ -617,20 +687,11 @@ class VoiceController {
             device?: string;
             error?: string | null;
             setCommitMode?: string;
+            wakeWord?: string;
+            wakeEngine?: string;
           };
           if (d.type === 'status') {
-            this.roomOnline = true;
-            this.roomReady = !!d.ready;
-            this.roomListening = !!d.listening;
-            this.roomDevice = d.device || '';
-            this.roomError = d.error ?? null;
-            if (
-              (d.setCommitMode === 'voice' || d.setCommitMode === 'chime') &&
-              Date.now() - this.lastCommitModeLocalAt > 2500 &&
-              getSettings().voiceSetCommitMode !== d.setCommitMode
-            ) {
-              updateSettings({ voiceSetCommitMode: d.setCommitMode });
-            }
+            this.applyRoomStatusPayload(d);
             this.changed.emit();
             return;
           }
@@ -868,7 +929,17 @@ class VoiceController {
     }
 
     const s = getSettings();
-    const wakeWord = s.voiceWakeWord;
+    const roomWake = (this.roomWakeWord || s.voiceRoomWakeWord || '').trim().toLowerCase();
+    let wakeWord = s.voiceWakeWord;
+    if (
+      ev.source === 'room' &&
+      roomWake &&
+      roomWake !== wakeWord.trim().toLowerCase() &&
+      !pool.some((c) => hasWakeWord(c, wakeWord)) &&
+      pool.some((c) => hasWakeWord(c, roomWake))
+    ) {
+      wakeWord = roomWake;
+    }
     if (!ev.isFinal && ev.source !== 'lan' && ev.source !== 'room') {
       this.lastHeard = pool[0];
       if (!this.shootoutActive && !this.isArmed() && pool.some((c) => hasWakeWord(c, wakeWord))) {

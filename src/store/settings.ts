@@ -68,6 +68,10 @@ export interface Settings {
   /** Passive dual-mic A/B benchmark mode (runs Room + Phone mics simultaneously during workouts with 4.5s execution dedup). */
   voiceAbCompare: boolean;
   voiceWakeWord: string;
+  /** Last Room Mic wake word auto-synced from OptiPlex (preserved offline). */
+  voiceRoomWakeWord: string;
+  /** Last Room Mic wake engine auto-synced from OptiPlex ('openwakeword' | 'whisper' | ''). */
+  voiceRoomWakeEngine: '' | 'openwakeword' | 'whisper';
   /** Speak short confirmation readbacks ("For 10, got it" / "Didn't catch that") after voice commands. */
   voiceReadback: boolean;
   /** How logged strength sets confirm: fast +10% voice readback vs crisp commit chime only. */
@@ -140,6 +144,8 @@ export const DEFAULTS: Settings = {
   voiceRoomEnabled: true,
   voiceAbCompare: false,
   voiceWakeWord: 'armory',
+  voiceRoomWakeWord: '',
+  voiceRoomWakeEngine: '',
   voiceReadback: true,
   voiceSetCommitMode: 'voice',
   voiceCustomAliases: {},
@@ -274,6 +280,10 @@ function load(): Settings {
       apiKey: typeof parsed.apiKey === 'string' && parsed.apiKey.trim() ? parsed.apiKey.trim() : DEFAULTS.apiKey,
       voiceRoomEnabled: typeof parsed.voiceRoomEnabled === 'boolean' ? parsed.voiceRoomEnabled : DEFAULTS.voiceRoomEnabled,
       voiceAbCompare: typeof parsed.voiceAbCompare === 'boolean' ? parsed.voiceAbCompare : DEFAULTS.voiceAbCompare,
+      voiceRoomWakeWord: typeof parsed.voiceRoomWakeWord === 'string' ? parsed.voiceRoomWakeWord.trim().toLowerCase() : DEFAULTS.voiceRoomWakeWord,
+      voiceRoomWakeEngine: parsed.voiceRoomWakeEngine === 'openwakeword' || parsed.voiceRoomWakeEngine === 'whisper'
+        ? parsed.voiceRoomWakeEngine
+        : DEFAULTS.voiceRoomWakeEngine,
       voiceReadback: typeof parsed.voiceReadback === 'boolean' ? parsed.voiceReadback : DEFAULTS.voiceReadback,
       voiceSetCommitMode: parsed.voiceSetCommitMode === 'chime' ? 'chime' : 'voice',
       gymCamBuddyMode: typeof parsed.gymCamBuddyMode === 'boolean' ? parsed.gymCamBuddyMode : DEFAULTS.gymCamBuddyMode,

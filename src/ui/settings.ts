@@ -12,7 +12,7 @@ import { activePlan, getSettings, settingsChanged, updateSettings } from '../sto
 import { liftSettings, toDisplay, fmtNum, fromDisplay } from '../lifts/settings';
 import { lifts } from '../lifts/store';
 import { gymCam, gymCamConfigLinkState } from '../lifts/gymCam';
-import { voice } from '../lifts/voice';
+import { formatWakeDisplay, voice } from '../lifts/voice';
 import { VOICE_ALIAS_SLOTS, VOICE_COMMAND_GROUPS, type VoiceAliasSlot } from '../lifts/voiceParser';
 import { wallboard } from '../wallboard/sync';
 import { backupCardHtml, wireBackupCard } from './backupUi';
@@ -89,7 +89,8 @@ export function settingsScreen(root: HTMLElement): () => void {
         <button class="btn sm primary" id="vxShootoutBtn" type="button">Run 10-Phrase Mic Shootout</button>
         <button class="btn sm" id="vxAbReset" type="button">Reset A/B</button>
       </div>
-      <label class="field">Wake word<input id="vxWake" value="${esc(s.voiceWakeWord || 'armory')}" placeholder="armory" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
+      <div class="line"><span>Room Mic wake word<small id="vxRoomWakeSub">Auto-syncs from OptiPlex on Armory Wi-Fi</small></span><b id="vxRoomWake">—</b></div>
+      <label class="field">Phone Mic wake word (away fallback)<input id="vxWake" value="${esc(s.voiceWakeWord || 'armory')}" placeholder="armory" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
       <div class="hint" id="vxStatus"></div>
       <div class="row" style="margin-top:4px">
         <input class="lf-input" id="vxTest" style="flex:1;padding:8px 10px;font-size:.88rem" placeholder="Test phrase (e.g. armory by 10)" autocomplete="off">
@@ -251,6 +252,28 @@ export function settingsScreen(root: HTMLElement): () => void {
       }
       vxAbEl.innerHTML = parts.join(' · ');
     }
+    const activeWake = voice.activeWakeWord(cur);
+    const roomWakeRaw = (voice.roomWakeWord || cur.voiceRoomWakeWord || '').trim();
+    const roomEngine = voice.roomWakeEngine || cur.voiceRoomWakeEngine;
+    const roomWakeEl = root.querySelector<HTMLElement>('#vxRoomWake');
+    if (roomWakeEl) {
+      roomWakeEl.textContent = formatWakeDisplay(roomWakeRaw || cur.voiceWakeWord || 'armory');
+    }
+    const roomWakeSubEl = root.querySelector<HTMLElement>('#vxRoomWakeSub');
+    if (roomWakeSubEl) {
+      roomWakeSubEl.textContent = roomEngine === 'openwakeword'
+        ? (voice.roomOnline
+            ? 'Auto-synced from OptiPlex · change in Wake Studio'
+            : 'Last synced from OptiPlex (openWakeWord)')
+        : roomEngine === 'whisper'
+          ? 'Synced from OptiPlex (Whisper · uses fallback below)'
+          : roomWakeRaw
+            ? 'Last synced from OptiPlex'
+            : 'Auto-syncs from OptiPlex on Armory Wi-Fi';
+    }
+    const vxTestIn = root.querySelector<HTMLInputElement>('#vxTest');
+    if (vxTestIn) vxTestIn.placeholder = `Test phrase (e.g. ${activeWake} by 10)`;
+
     const vxEl = $('#vxStatus', root);
     const roomPart = !cur.voiceRoomEnabled
       ? 'Room Mic off'
@@ -283,7 +306,7 @@ export function settingsScreen(root: HTMLElement): () => void {
 
     const catEl = root.querySelector<HTMLElement>('#vxCatalog');
     if (catEl) {
-      const wake = (cur.voiceWakeWord || 'armory').trim() || 'armory';
+      const wake = activeWake;
       catEl.innerHTML = VOICE_COMMAND_GROUPS.map((g) => {
         const extra = g.slot ? (aliases[g.slot] ?? []) : [];
         return `<div class="vx-grp">

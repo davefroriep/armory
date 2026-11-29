@@ -79,7 +79,7 @@ vi.mock('../src/lifts/gymCam', async () => {
 });
 
 import { getSettings, updateSettings } from '../src/store/settings';
-import { voice, type AbMicSample } from '../src/lifts/voice';
+import { formatWakeDisplay, voice, type AbMicSample } from '../src/lifts/voice';
 import { SET_CONFIRM_TAGS } from '../src/lifts/voiceParser';
 
 function makeBenchSession(id: string): LiftSession {
@@ -111,13 +111,23 @@ describe('VoiceController room source relay', () => {
     mockState.saveCalls = 0;
     voice.listening = false;
     voice.roomOnline = false;
+    voice.roomListening = false;
+    voice.roomWakeWord = '';
+    voice.roomWakeEngine = '';
     voice.armedUntilMs = 0;
     voice.lastAction = null;
     voice.lastHeard = '';
     (voice as unknown as { lastSpokenText: string; lastSpokenAt: number }).lastSpokenText = '';
     (voice as unknown as { lastSpokenText: string; lastSpokenAt: number }).lastSpokenAt = 0;
     (voice as unknown as { lastCommitModeLocalAt: number }).lastCommitModeLocalAt = 0;
-    updateSettings({ voiceSetCommitMode: 'voice' });
+    updateSettings({
+      voiceSetCommitMode: 'voice',
+      voiceEnabled: false,
+      voiceRoomEnabled: true,
+      voiceWakeWord: 'armory',
+      voiceRoomWakeWord: '',
+      voiceRoomWakeEngine: '',
+    });
   });
 
   it('logs set from room source without turning on phone listening, deduplicates, and skips Pixel TTS when OptiPlex ack speaks', async () => {
@@ -594,6 +604,52 @@ describe('VoiceController room source relay', () => {
       expect(sess.exs[0].sets[1].done).toBe(true); // Did NOT undo s2!
     } finally {
       offToast();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('auto-syncs Room Mic wakeWord and wakeEngine from /api/voice/status, preserves fallback for Phone Mic, and tests both phrases', async () => {
+    const sess = makeBenchSession('sess_wake_sync');
+    mockState.activeSess = sess;
+    updateSettings({ gymCamEnabled: true, voiceRoomEnabled: true, voiceEnabled: false, voiceWakeWord: 'armory' });
+    const fetchMock = vi.fn(async (url: string) => {
+      if (String(url).includes('/api/voice/status')) {
+        return {
+          ok: true,
+          json: async () => ({
+            ready: true,
+            listening: true,
+            device: 'Anker PowerConf S330',
+            wakeWord: 'hey jarvis',
+            wakeEngine: 'openwakeword',
+            setCommitMode: 'voice',
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ ok: true }) };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await voice.refreshRoomStatus();
+      expect(voice.roomOnline).toBe(true);
+      expect(voice.roomWakeWord).toBe('hey jarvis');
+      expect(voice.roomWakeEngine).toBe('openwakeword');
+      expect(getSettings().voiceRoomWakeWord).toBe('hey jarvis');
+      expect(getSettings().voiceRoomWakeEngine).toBe('openwakeword');
+      expect(voice.activeWakeWord()).toBe('hey jarvis');
+      expect(formatWakeDisplay(voice.activeWakeWord())).toBe('Hey Jarvis');
+
+      // Settings testPhrase accepts both the synced Room Mic wake word and the Phone Mic fallback
+      mockState.activeSess = undefined;
+      expect(voice.testPhrase('hey jarvis 225 for 8').matched).toBe(true);
+      expect(voice.testPhrase('armory 225 for 8').matched).toBe(true);
+
+      // Away fallback: when Phone Mic is enabled and Room Mic is offline, activeWakeWord uses voiceWakeWord
+      voice.roomOnline = false;
+      voice.roomListening = false;
+      updateSettings({ voiceEnabled: true, voiceRoomEnabled: true });
+      expect(voice.activeWakeWord()).toBe('armory');
+    } finally {
       vi.unstubAllGlobals();
     }
   });

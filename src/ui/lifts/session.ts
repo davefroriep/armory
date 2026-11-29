@@ -19,7 +19,7 @@ import { resyncSession, updateFinishedDuration } from '../../lifts/intervals';
 import { fmtDuration, setText } from '../../lifts/summary';
 import { formatCamListSummary, orderedRecordedViews, shortCamLabel } from '../../lifts/tape';
 import type { Exercise, LiftSession, SessionEx, SetKind, VideoMeta } from '../../lifts/types';
-import { voice } from '../../lifts/voice';
+import { formatWakeDisplay, voice } from '../../lifts/voice';
 import { allowNextRoute } from '../../main';
 import { getSettings, settingsChanged, updateSettings } from '../../store/settings';
 import { setWallboardHoldState } from '../../wallboard/state';
@@ -290,7 +290,7 @@ function build(root: HTMLElement, id?: string): () => void {
       : st.voiceAbCompare
         ? 'Dual-Mic A/B Benchmark active — Room + Phone mics comparing'
         : roomLive && !phoneLive
-          ? `Room Mic live (${voice.roomDevice || 'PowerConf S330'}) — say "${st.voiceWakeWord || 'armory'} …"`
+          ? `Room Mic live (${voice.roomDevice || 'PowerConf S330'}) — say “${formatWakeDisplay(voice.roomEffectiveWakeWord(st))} …”`
           : phoneLive
             ? `Mic live — say "${st.voiceWakeWord || 'armory'} …"`
             : waiting
@@ -1333,10 +1333,11 @@ function build(root: HTMLElement, id?: string): () => void {
         });
         const renderVoiceSheet = (): void => {
           const st = getSettings();
+          const roomWakeDisp = formatWakeDisplay(voice.roomEffectiveWakeWord(st));
           const roomSub = !st.voiceRoomEnabled
             ? 'Off · tap to use OptiPlex PowerConf S330 on Armory Wi-Fi'
             : voice.roomListening
-              ? `● Listening on ${voice.roomDevice || 'PowerConf S330'}`
+              ? `● Listening on ${voice.roomDevice || 'PowerConf S330'} · “${roomWakeDisp}”`
               : voice.roomOnline
                 ? (voice.roomError ? `Connected · ${voice.roomError}` : `Connected (${voice.roomReady ? 'ready' : 'loading model…'})`)
                 : 'Offline — away from Armory Wi-Fi';
@@ -1349,7 +1350,7 @@ function build(root: HTMLElement, id?: string): () => void {
             ? `Last: <b>${esc(voice.lastAction.text)}</b>${voice.lastHeard ? ` · Heard “${esc(voice.lastHeard)}”` : ''}`
             : voice.lastHeard
               ? `Heard “${esc(voice.lastHeard)}”`
-              : `Say “${esc(st.voiceWakeWord || 'armory')} 225 for 8” or “check”`;
+              : `Say “${esc(formatWakeDisplay(voice.activeWakeWord(st)))} 225 for 8” or “check”`;
           const abSum = voice.abSummary;
           const abSub = abSum && abSum.totalTrials > 0
             ? `Room ${abSum.roomCatchPct}% vs Phone ${abSum.phoneCatchPct}% (${abSum.deltaPts > 0 ? '+' : ''}${abSum.deltaPts} pts · ${abSum.totalTrials} trials)`

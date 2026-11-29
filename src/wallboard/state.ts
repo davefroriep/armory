@@ -85,14 +85,16 @@ export function buildWallboardState(now = Date.now()): WallboardState {
       }
     : null;
 
+  const st = getSettings();
   return buildWallboardSnapshot({
     now,
-    settings: getSettings(),
+    settings: st,
     unit: liftSettings().unit,
     hr: { bpm: live.hr, fresh: hrFresh(now), recentPoints: recentHrPoints(60_000, now) },
     voice: {
       listening: voice.isAnyListening(),
       armed: voice.isArmed(now),
+      wakeWord: voice.activeWakeWord(st),
       banner: voice.lastAction,
       cursor: voice.cursor,
     },

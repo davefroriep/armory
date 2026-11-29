@@ -2305,6 +2305,7 @@ class RoomVoiceService:
         self._oww_loading = False
         self._oww_preroll: deque[np.ndarray] = deque(maxlen=48)
         self._oww_awaiting_cmd = False
+        self._armed_by_manual_wake = False
         self._rescue_active = False
         self._rescue_chunks: list[np.ndarray] = []
         self._rescue_post_samples = 0
@@ -2858,6 +2859,7 @@ class RoomVoiceService:
             self._aec_vad_detector.reset()
             self.armed_until_ms = now_ms + win_ms
             self._oww_awaiting_cmd = True
+            self._armed_by_manual_wake = True
             if self._started:
                 self._ensure_model_loading_locked()
             self._bump_status_locked()
@@ -2956,6 +2958,7 @@ class RoomVoiceService:
             self._enroll_last_event = f"Mic armed — say \"{format_wake_display(clean)}\" after each chime"
             self.armed_until_ms = 0
             self._oww_awaiting_cmd = False
+            self._armed_by_manual_wake = False
             self._rescue_active = False
             self._rescue_chunks.clear()
             self._rescue_post_samples = 0
@@ -3241,13 +3244,17 @@ class RoomVoiceService:
         from_oww: bool = False,
         from_rescue: bool = False,
         rescue_score: float = 0.0,
+        source: str = "mic",
     ) -> dict[str, Any]:
         clean = re.sub(r"\s+", " ", transcript or "").strip()
         now_ms = int(time.time() * 1000)
+        src_clean = str(source or "mic").strip().lower() or "mic"
         with self.lock:
             wake = self._effective_wake_word_locked()
             client_wake = (self._client_wake_word or wake).strip().lower() or wake
             was_armed = now_ms < self.armed_until_ms
+            was_manual_wake = bool(self._armed_by_manual_wake and (was_armed or self._oww_awaiting_cmd))
+            log_source = src_clean if src_clean != "mic" else ("manual_wake" if was_manual_wake else "mic")
             has_wake = matches_wake_word(clean, wake)
             if from_rescue:
                 # Two-Tier Silent Rescue Gate: STRICT confirmation required — must match wake word
@@ -3259,6 +3266,8 @@ class RoomVoiceService:
                         "utterance",
                         {
                             "tier": "tier2_rescue",
+                            "source": log_source,
+                            "utteranceTsMs": now_ms,
                             "emitted": False,
                             "rescueDropped": True,
                             "transcript": clean,
@@ -3278,6 +3287,7 @@ class RoomVoiceService:
                     }
                 self.armed_until_ms = 0
                 self._oww_awaiting_cmd = False
+                self._armed_by_manual_wake = False
                 display_clean = f"{format_wake_display(wake)}, {cmd_tail}"
                 if client_wake != wake and not matches_wake_word(display_clean, client_wake):
                     sse_clean = f"{format_wake_display(client_wake)}, {cmd_tail}"
@@ -3309,6 +3319,7 @@ class RoomVoiceService:
                     }
                 self.armed_until_ms = 0
                 self._oww_awaiting_cmd = False
+                self._armed_by_manual_wake = False
                 display_clean = f"{format_wake_display(wake)}, {cmd_tail}"
                 if client_wake != wake and not matches_wake_word(display_clean, client_wake):
                     sse_clean = f"{format_wake_display(client_wake)}, {cmd_tail}"
@@ -3335,6 +3346,8 @@ class RoomVoiceService:
                         "utterance",
                         {
                             "tier": ("tier2_rescue" if from_rescue else "tier1_oww"),
+                            "source": log_source,
+                            "utteranceTsMs": now_ms,
                             "emitted": False,
                             "dedupDropped": True,
                             "transcript": display_clean,
@@ -3362,6 +3375,7 @@ class RoomVoiceService:
             with self.lock:
                 self.armed_until_ms = 0
                 self._oww_awaiting_cmd = False
+                self._armed_by_manual_wake = False
                 self._didnt_catch_streak = 0
                 self._detector.reset()
                 self._aec_vad_detector.reset()
@@ -3396,6 +3410,8 @@ class RoomVoiceService:
                 "utterance",
                 {
                     "tier": ("tier2_rescue" if from_rescue else ("tier1_oww" if from_oww else "whisper")),
+                    "source": log_source,
+                    "utteranceTsMs": now_ms,
                     "emitted": False,
                     "localHandled": True,
                     "cancelled": True,
@@ -3427,6 +3443,8 @@ class RoomVoiceService:
                 "utterance",
                 {
                     "tier": ("tier2_rescue" if from_rescue else ("tier1_oww" if from_oww else "whisper")),
+                    "source": log_source,
+                    "utteranceTsMs": now_ms,
                     "emitted": False,
                     "suppressedDuringShow": True,
                     "transcript": display_clean,
@@ -3452,6 +3470,7 @@ class RoomVoiceService:
             with self.lock:
                 self.armed_until_ms = 0
                 self._oww_awaiting_cmd = False
+                self._armed_by_manual_wake = False
                 self._didnt_catch_streak = 0
                 self.event_seq += 1
                 ev_id = self.event_seq
@@ -3496,6 +3515,8 @@ class RoomVoiceService:
                 "utterance",
                 {
                     "tier": ("tier2_rescue" if from_rescue else ("tier1_oww" if from_oww else "whisper")),
+                    "source": log_source,
+                    "utteranceTsMs": now_ms,
                     "emitted": True,
                     "localHandled": True,
                     "transcript": display_clean,
@@ -3513,6 +3534,8 @@ class RoomVoiceService:
                     "utterance",
                     {
                         "tier": "tier2_rescue",
+                        "source": log_source,
+                        "utteranceTsMs": now_ms,
                         "emitted": False,
                         "rescueDropped": True,
                         "reason": "non_command",
@@ -3537,6 +3560,7 @@ class RoomVoiceService:
                     self.armed_until_ms = now_ms + ARM_WINDOW_MS
                 elif has_wake or was_armed:
                     self.armed_until_ms = 0
+                    self._armed_by_manual_wake = False
 
             self.event_seq += 1
             ev_id = self.event_seq
@@ -3610,6 +3634,8 @@ class RoomVoiceService:
             "utterance",
             {
                 "tier": ("tier2_rescue" if from_rescue else ("tier1_oww" if from_oww else "whisper")),
+                "source": log_source,
+                "utteranceTsMs": now_ms,
                 "emitted": bool(emitted),
                 "localHandled": False,
                 "wakeMatched": bool(has_wake),
@@ -3623,7 +3649,7 @@ class RoomVoiceService:
 
     def inject_transcript(self, transcript: str) -> dict[str, Any]:
         """Inject a transcript directly into the SSE stream (for testing / dashboard probe)."""
-        return self._emit_transcript(transcript, latency_ms=0, force_emit=True)
+        return self._emit_transcript(transcript, latency_ms=0, force_emit=True, source="inject")
 
     def handle_ack(
         self,
@@ -3779,6 +3805,9 @@ class RoomVoiceService:
             prev_listening = self.listening
             prev_ready = self.is_ready()
             prev_commit_mode = self.cfg.set_commit_mode
+            with self.lock:
+                prev_wake_word = self._effective_wake_word_locked()
+                prev_wake_engine = self.cfg.wake_engine
 
             while not self._stop_event.is_set():
                 to_send: list[str] = []
@@ -3796,10 +3825,20 @@ class RoomVoiceService:
                         cur_listening = self.listening
                         cur_ready = self._asr_transcribe_fn is not None or self._model is not None
                         cur_commit_mode = self.cfg.set_commit_mode
-                        if cur_listening != prev_listening or cur_ready != prev_ready or cur_commit_mode != prev_commit_mode:
+                        cur_wake_word = self._effective_wake_word_locked()
+                        cur_wake_engine = self.cfg.wake_engine
+                        if (
+                            cur_listening != prev_listening
+                            or cur_ready != prev_ready
+                            or cur_commit_mode != prev_commit_mode
+                            or cur_wake_word != prev_wake_word
+                            or cur_wake_engine != prev_wake_engine
+                        ):
                             prev_listening = cur_listening
                             prev_ready = cur_ready
                             prev_commit_mode = cur_commit_mode
+                            prev_wake_word = cur_wake_word
+                            prev_wake_engine = cur_wake_engine
                             to_send.append(json.dumps({"type": "status", **self.status_dict()}, separators=(",", ":")))
 
                 if to_send:
@@ -4222,6 +4261,7 @@ class RoomVoiceService:
             self._mute_until_mono = 0.0
             self.armed_until_ms = cur_ms + ARM_WINDOW_MS
             self._oww_awaiting_cmd = True
+            self._armed_by_manual_wake = False
             # Seed an immediately-active utterance with the FULL unbroken 1.2s pre-roll so one-breath
             # short commands ("Hey Jarvis, done") are NEVER sliced mid-word or dropped by minSpeechMs!
             pre_chunks = list(self._oww_preroll)
@@ -4515,6 +4555,7 @@ class RoomVoiceService:
                 and not self._detector.is_user_speaking()
             ):
                 self._oww_awaiting_cmd = False
+                self._armed_by_manual_wake = False
                 self._didnt_catch_streak = 0
                 self._detector.reset()
                 if self._oww_spotter is not None:

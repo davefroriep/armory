@@ -1206,4 +1206,51 @@ describe('Wave 2 Wallboard & Voice bounds hardening', () => {
     });
     expect(wbJump.lift!.stage!.stations[0].sets[1].targeted).toBe(true);
   });
+
+  it('uses auto-synced Room Mic wake word in Wallboard badge and title-cased voice hint chips', () => {
+    const sess: LiftSession = {
+      id: 's-wake',
+      name: 'Upper 1',
+      routineId: null,
+      eventId: null,
+      startMs: 1_000_000,
+      endMs: null,
+      status: 'active',
+      started: true,
+      exs: [{
+        uid: 'ex1',
+        exId: 'barbell-bench-press',
+        sets: [mkSet(225, 8, { id: 'e1s1', done: false })],
+      }],
+      rpe: null,
+      bwKg: 88.5,
+    };
+
+    const wb = buildWallboardSnapshot({
+      now: 1_005_000,
+      settings: {
+        hrMax: 180,
+        recoveryHrPct: 72,
+        voiceEnabled: false,
+        voiceRoomEnabled: true,
+        voiceWakeWord: 'armory',
+        voiceRoomWakeWord: 'hey jarvis',
+        queue: defaultQueueState(),
+      },
+      unit: 'lb',
+      hr: { bpm: 110, fresh: true, recentPoints: [] },
+      voice: { listening: true, armed: false, banner: null, cursor: null },
+      cardioSnap: null,
+      holdSnap: null,
+      activeSession: sess,
+      elapsedSec: 60,
+      rest: null,
+      todayItems: [],
+      routines: PHASE1_ROUTINES,
+      exOf,
+      prevOf: () => null,
+    });
+    expect(wb.voice.wakeWord).toBe('hey jarvis');
+    expect(wb.lift!.stage!.stations[0].voiceHint!.chips[0].say).toMatch(/^"Hey Jarvis, /);
+  });
 });

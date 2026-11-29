@@ -234,12 +234,13 @@ export interface WallboardBuildInput {
   now: number;
   settings: Pick<Settings, 'hrMax' | 'recoveryHrPct' | 'voiceEnabled' | 'voiceWakeWord' | 'queue'> & {
     voiceRoomEnabled?: boolean;
+    voiceRoomWakeWord?: string;
     planStepOverrides?: Settings['planStepOverrides'];
     restDay?: number | null;
   };
   unit: 'lb' | 'kg';
   hr: { bpm: number; fresh: boolean; recentPoints: { at: number; hr: number }[] };
-  voice: { listening: boolean; armed: boolean; banner: WallboardVoiceBanner | null; cursor: CursorRef | null };
+  voice: { listening: boolean; armed: boolean; wakeWord?: string; banner: WallboardVoiceBanner | null; cursor: CursorRef | null };
   camera?: WallboardCameraState | null;
   cardioSnap: WallboardCardioSnapshot | null;
   holdSnap: ActiveHoldSnapshot | null;
@@ -340,16 +341,37 @@ function formatSetSlot(
   };
 }
 
+function resolveWallboardWakeWord(
+  st: Pick<Settings, 'voiceEnabled' | 'voiceWakeWord'> & { voiceRoomEnabled?: boolean; voiceRoomWakeWord?: string },
+  voice: { wakeWord?: string },
+): string {
+  const explicit = (voice.wakeWord ?? '').trim();
+  if (explicit) return explicit;
+  if (st.voiceRoomEnabled && !st.voiceEnabled) {
+    const rw = (st.voiceRoomWakeWord ?? '').trim();
+    if (rw) return rw;
+  }
+  return (st.voiceWakeWord || 'armory').trim() || 'armory';
+}
+
+function formatWallboardWakeTitle(raw: string): string {
+  return raw
+    .trim()
+    .split(/\s+/)
+    .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : ''))
+    .join(' ');
+}
+
 function buildVoiceHint(
   ex: Exercise,
   activeSet: LiftSet,
   curPtr: SetPointer,
   rx: CoachPrescription,
-  st: Pick<Settings, 'voiceEnabled' | 'voiceWakeWord'> & { voiceRoomEnabled?: boolean },
-  voice: { listening: boolean; armed: boolean },
+  st: Pick<Settings, 'voiceEnabled' | 'voiceWakeWord'> & { voiceRoomEnabled?: boolean; voiceRoomWakeWord?: string },
+  voice: { listening: boolean; armed: boolean; wakeWord?: string },
 ): WallboardVoiceHint {
-  const wakeRaw = (st.voiceWakeWord || 'armory').trim() || 'armory';
-  const wakeDisp = wakeRaw.charAt(0).toUpperCase() + wakeRaw.slice(1);
+  const wakeRaw = resolveWallboardWakeWord(st, voice);
+  const wakeDisp = formatWallboardWakeTitle(wakeRaw);
   const prefix = voice.armed ? '' : `${wakeDisp}, `;
   const micState: WallboardVoiceHint['micState'] = voice.armed
     ? 'armed'
@@ -553,7 +575,7 @@ export function buildWallboardSnapshot(inp: WallboardBuildInput): WallboardState
     enabled: st.voiceEnabled || (!!st.voiceRoomEnabled && inp.voice.listening),
     listening: inp.voice.listening,
     armed: inp.voice.armed,
-    wakeWord: st.voiceWakeWord || 'armory',
+    wakeWord: resolveWallboardWakeWord(st, inp.voice),
     banner: inp.voice.banner && now - inp.voice.banner.atMs < 6000 ? inp.voice.banner : null,
   };
 
