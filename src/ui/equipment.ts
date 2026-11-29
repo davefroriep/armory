@@ -1,4 +1,6 @@
+import { spinLink } from '../ble/devices';
 import { ensureSensors } from '../ble/sources';
+import { bikeFrame, live } from '../ble/telemetry';
 import { calendar } from '../intervals/calendar';
 import { wattsForRpm } from '../domain/airbikeCurve';
 import { arrange, moveProgram, restoreOrder, toggleHidden } from '../domain/library';
@@ -272,6 +274,16 @@ function bikeEquipmentScreen(root: HTMLElement, eq: 'airbike' | 'spin'): () => v
   const cleanup = wireChips(root);
   const offCal = wireCalendar(root, paint);
   const offSet = settingsChanged.on(paint);
+  let lastErgClearAt = 0;
+  const offBikeFrame = eq === 'spin'
+    ? bikeFrame.on(() => {
+        if (dead || getSettings().simulator || !spinLink.connected || live.mode !== 1) return;
+        const now = Date.now();
+        if (now - lastErgClearAt <= 2000) return;
+        lastErgClearAt = now;
+        void spinLink.command('SET_MODE:0').catch(() => {});
+      })
+    : () => {};
   return () => {
     dead = true;
     closeGuestModal?.();
@@ -279,6 +291,7 @@ function bikeEquipmentScreen(root: HTMLElement, eq: 'airbike' | 'spin'): () => v
     cleanup();
     offCal();
     offSet();
+    offBikeFrame();
   };
 }
 

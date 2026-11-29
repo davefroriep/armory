@@ -6,7 +6,7 @@ import { audio, buzz } from '../audio/audio';
 import { WorkoutEngine } from '../domain/engine';
 import {
   CORRIDOR_RPM, CORRIDOR_WATTS, RAMP_TRANSITION_SEC, computeGaugeModel, cueFor, hrCue,
-  isRampUpTransition, pacerDecision, rampCueFor, rampWattsCueFor, wattsCueFor, type Cue, type PacerConfig,
+  isRampUpTransition, pacerDecision, rampCueFor, rampWattsCueFor, spinErgAction, wattsCueFor, type Cue, type PacerConfig,
 } from '../domain/pacer';
 import { recoveryLimitBpm, type RecoveryMode } from '../domain/gate';
 import { repNote, repStats, type RepStat } from '../domain/reps';
@@ -413,7 +413,13 @@ class Hud {
     if (this.eq !== 'spin' || getSettings().simulator || !spinLink.connected) return;
     const now = Date.now();
     const desiredW = running && seg?.watts != null ? Math.max(50, Math.min(800, Math.round(seg.watts))) : null;
-    if (desiredW != null) {
+    const action = spinErgAction({
+      desiredW,
+      lastErgMode: this.lastErgMode,
+      liveMode: live.mode,
+      msSinceLastCmd: now - this.lastErgAt,
+    });
+    if (action === 'set_erg' && desiredW != null) {
       if (this.lastErgMode !== 1) {
         this.lastErgMode = 1;
         this.lastErgWatts = null;
@@ -447,9 +453,9 @@ class Hud {
         if (live.mode !== 1) void spinLink.command('SET_MODE:1').catch(() => {});
         void spinLink.command(`SET_WATTS:${desiredW}`).catch(() => {});
       }
-    } else if (this.lastErgMode === 1) {
+    } else if (action === 'release_erg') {
       this.releaseErg();
-    } else if (running && this.p.segments.length === 0 && live.mode === 1 && now - this.lastErgAt > 2000) {
+    } else if (action === 'clear_erg') {
       this.lastErgAt = now;
       void spinLink.command('SET_MODE:0').catch(() => {});
     }
@@ -458,12 +464,13 @@ class Hud {
   private releaseErg(): void {
     if (this.eq !== 'spin') return;
     const hadErg = this.lastErgMode === 1;
+    const staleErg = live.mode === 1;
     this.lastErgMode = 0;
     this.lastErgWatts = null;
     this.ergAcked = false;
-    if (!hadErg || getSettings().simulator || !spinLink.connected) return;
+    if ((!hadErg && !staleErg) || getSettings().simulator || !spinLink.connected) return;
     void spinLink.command('SET_MODE:0').catch(() => {});
-    void spinLink.command('SET_LEVEL:5').catch(() => {});
+    if (hadErg) void spinLink.command('SET_LEVEL:5').catch(() => {});
   }
 
   private start(): void {

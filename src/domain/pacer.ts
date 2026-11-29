@@ -304,3 +304,18 @@ export function computeGaugeModel(
     loMarkPct: null, loLabel: '', hiMarkPct: null, hiLabel: '', needlePct: clampPct(cad, lo, hi),
   };
 }
+
+export type SpinErgAction = 'set_erg' | 'release_erg' | 'clear_erg' | 'none';
+
+/** Decides whether the Spin HUD should engage ERG, release an active ERG session, or clear a stale `live.mode === 1`. */
+export function spinErgAction(args: {
+  desiredW: number | null;
+  lastErgMode: number | null;
+  liveMode: number;
+  msSinceLastCmd: number;
+}): SpinErgAction {
+  if (args.desiredW != null) return 'set_erg';
+  if (args.lastErgMode === 1) return 'release_erg';
+  if (args.liveMode === 1 && args.msSinceLastCmd > 2000) return 'clear_erg';
+  return 'none';
+}

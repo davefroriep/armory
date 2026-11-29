@@ -16,6 +16,7 @@ import {
 } from '../src/store/settings';
 import { groupDayLogs, renderDayZoomCard, todayCompletedItems, type ZoomLookup } from '../src/ui/dayZoom';
 import { hrDropStats, hrZone } from '../src/ui/hr';
+import { spinErgAction } from '../src/domain/pacer';
 
 describe('3 s smoothing', () => {
   it('averages the trailing window and drops old samples', () => {
@@ -373,5 +374,13 @@ describe('live HR sheet telemetry helpers', () => {
     expect(m2.migrated).toBe(false);
     expect(m2.settings.metroLead).toBe(4);
     expect(m2.settings.metroTail).toBe(12);
+  });
+
+  it('clears stale SS2K ERG mode when idle, paused, ready, or in free ride', () => {
+    expect(spinErgAction({ desiredW: 129, lastErgMode: 0, liveMode: 0, msSinceLastCmd: 5000 })).toBe('set_erg');
+    expect(spinErgAction({ desiredW: null, lastErgMode: 1, liveMode: 1, msSinceLastCmd: 100 })).toBe('release_erg');
+    expect(spinErgAction({ desiredW: null, lastErgMode: 0, liveMode: 1, msSinceLastCmd: 2500 })).toBe('clear_erg');
+    expect(spinErgAction({ desiredW: null, lastErgMode: 0, liveMode: 1, msSinceLastCmd: 500 })).toBe('none');
+    expect(spinErgAction({ desiredW: null, lastErgMode: 0, liveMode: 0, msSinceLastCmd: 5000 })).toBe('none');
   });
 });
