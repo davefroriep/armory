@@ -87,6 +87,9 @@ DEFAULT_PORT = 8766
 DEFAULT_RETENTION_DAYS = 14
 DEFAULT_PRE_ROLL_SEC = 120
 DEFAULT_MOTION_THRESHOLD = 2.2
+DEFAULT_BACKUP247_ROOT = Path(r"S:\ArmoryCam_Raw247")
+DEFAULT_BACKUP247_CHUNK_SEC = 300
+DEFAULT_BACKUP247_MAX_RAW_GB = 90.0
 DEFAULT_ADB_PORT = 5555
 DEFAULT_IDLE_SLEEP_SEC = 600
 DEFAULT_SCRUB_THUMB_W = 280
@@ -3548,12 +3551,19 @@ class ArmoryCamService:
         self.cameras: list[CameraConfig] = []
         self.bump_alert_ntfy: bool = True
         self.motion_record_247: bool = True
+        self.backup247_enabled: bool = False
+        self.backup247_root: Path = (
+            DEFAULT_BACKUP247_ROOT if root_dir is None else (self.root / "raw247")
+        )
+        self.backup247_chunk_sec: int = DEFAULT_BACKUP247_CHUNK_SEC
+        self.backup247_max_raw_gb: float = DEFAULT_BACKUP247_MAX_RAW_GB
         self._bump_strikes: dict[str, int] = {}
         self._bump_last_ntfy: dict[str, float] = {}
         self._bump_last_shift: dict[str, float] = {}
         self._bump_last_check: dict[str, float] = {}
         self._bump_overlay_cache: dict[tuple[str, int, str, str], bytes] = {}
         self._seg_dims_cache: dict[str, tuple[int, int]] = {}
+        self._last_clicker_low_batt_mono: float = 0.0
 
         self.active_session_id: str | None = None
         self.active_session_name: str = ""
@@ -3592,6 +3602,13 @@ class ArmoryCamService:
         self._procs: dict[str, subprocess.Popen[bytes]] = {}
         self._proc_urls: dict[str, str] = {}
         self._proc_started_mono: dict[str, float] = {}
+        self._backup_procs: dict[str, subprocess.Popen[bytes]] = {}
+        self._backup_proc_urls: dict[str, str] = {}
+        self._backup_worker_by_slug: dict[str, threading.Thread] = {}
+        self._seg_audio_cache: OrderedDict[str, bool] = OrderedDict()
+        self._compact_lock = threading.Lock()
+        self._compact_running: bool = False
+        self._compact_progress: dict[str, Any] = {"stage": "", "pct": 0, "day": ""}
         self._last_frame_mono: dict[str, float] = {}
         self._last_seg_mono: dict[str, float] = {}
         self._cam_watchdog_restarts: dict[str, int] = {}
@@ -3761,6 +3778,14 @@ class ArmoryCamService:
                 self.drive_backup_dir = str(raw.get("driveBackupDir") or "").strip()
             self.bump_alert_ntfy = bool(raw.get("bumpAlertNtfy", True))
             self.motion_record_247 = bool(raw.get("motionRecord247", True))
+            self.backup247_enabled = bool(raw.get("backup247Enabled", False))
+            raw_bdir = str(raw.get("backup247Root") or "").strip()
+            if raw_bdir:
+                self.backup247_root = Path(raw_bdir)
+            if "backup247ChunkSec" in raw and raw.get("backup247ChunkSec") is not None:
+                self.backup247_chunk_sec = max(30, min(1800, int(raw["backup247ChunkSec"])))
+            if "backup247MaxRawGb" in raw and raw.get("backup247MaxRawGb") is not None:
+                self.backup247_max_raw_gb = max(5.0, min(400.0, float(raw["backup247MaxRawGb"])))
             self.wallboard_cfg = WallboardConfig.from_dict(raw.get("wallboard"))
             self.voice_cfg = RoomVoiceConfig.from_dict(raw.get("voice"))
             self.voice.update_config(self.voice_cfg.to_dict())
@@ -3776,6 +3801,12 @@ class ArmoryCamService:
         except Exception as exc:
             self.log.warning("Failed parsing config.json (%s); using defaults", exc)
             self.cameras = default_cams
+        self._sync_room_audio_raw_root()
+
+    def _sync_room_audio_raw_root(self) -> None:
+        self.room_audio.set_raw_backup_root(
+            (self.backup247_root / "s330_audio") if self.backup247_enabled else None
+        )
 
     def save_config(self) -> None:
         payload = {
@@ -3786,6 +3817,10 @@ class ArmoryCamService:
             "driveBackupDir": self.drive_backup_dir,
             "bumpAlertNtfy": self.bump_alert_ntfy,
             "motionRecord247": self.motion_record_247,
+            "backup247Enabled": self.backup247_enabled,
+            "backup247Root": str(self.backup247_root),
+            "backup247ChunkSec": self.backup247_chunk_sec,
+            "backup247MaxRawGb": self.backup247_max_raw_gb,
             "cameras": [c.to_dict() for c in self.cameras],
             "wallboard": self.wallboard_cfg.to_dict(),
             "voice": self.voice_cfg.to_dict(),
@@ -3989,6 +4024,15 @@ class ArmoryCamService:
                 self.bump_alert_ntfy = bool(raw.get("bumpAlertNtfy"))
             if "motionRecord247" in raw:
                 self.motion_record_247 = bool(raw.get("motionRecord247"))
+            if "backup247Enabled" in raw:
+                self.backup247_enabled = bool(raw.get("backup247Enabled"))
+            if "backup247Root" in raw and str(raw.get("backup247Root") or "").strip():
+                self.backup247_root = Path(str(raw["backup247Root"]).strip())
+            if "backup247ChunkSec" in raw and raw.get("backup247ChunkSec") is not None:
+                self.backup247_chunk_sec = max(30, min(1800, int(raw["backup247ChunkSec"])))
+            if "backup247MaxRawGb" in raw and raw.get("backup247MaxRawGb") is not None:
+                self.backup247_max_raw_gb = max(5.0, min(400.0, float(raw["backup247MaxRawGb"])))
+            self._sync_room_audio_raw_root()
             if isinstance(raw.get("wallboard"), dict):
                 merged = {**self.wallboard_cfg.to_dict(), **raw["wallboard"]}
                 self.wallboard_cfg = WallboardConfig.from_dict(merged)
@@ -4233,9 +4277,11 @@ class ArmoryCamService:
             except Exception:
                 pass
         with self.lock:
-            procs = list(self._procs.values())
+            procs = list(self._procs.values()) + list(self._backup_procs.values())
             self._procs.clear()
             self._proc_urls.clear()
+            self._backup_procs.clear()
+            self._backup_proc_urls.clear()
             self._started = False
         for proc in procs:
             try:
@@ -4257,6 +4303,20 @@ class ArmoryCamService:
     def _stop_proc(self, slug: str) -> None:
         self._proc_urls.pop(slug, None)
         proc = self._procs.pop(slug, None)
+        if not proc:
+            return
+        try:
+            proc.terminate()
+            proc.wait(timeout=3)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+    def _stop_backup_proc(self, slug: str) -> None:
+        self._backup_proc_urls.pop(slug, None)
+        proc = self._backup_procs.pop(slug, None)
         if not proc:
             return
         try:
@@ -4316,14 +4376,25 @@ class ArmoryCamService:
     def _restart_capture_workers(self) -> None:
         phys_by_slug = {c.slug: c for c in self._physical_cameras()}
         need_cams = self._cameras_needed_locked()
+        want_backup = (not need_cams) and bool(self.backup247_enabled)
+
+        # 1. Stop conflicting workers first so cameras never see dual concurrent /ch0 clients
         for slug in list(self._procs.keys()):
             cur = phys_by_slug.get(slug)
             has_views = bool(cur and self._views_for_source(slug, enabled_only=True))
             if (not need_cams) or (not cur) or (not has_views) or (not cur.rtsp_url) or self._proc_urls.get(slug) != cur.rtsp_url:
                 self._stop_proc(slug)
+
+        for slug in list(self._backup_procs.keys()):
+            cur = phys_by_slug.get(slug)
+            has_views = bool(cur and self._views_for_source(slug, enabled_only=True))
+            if (not want_backup) or (not cur) or (not has_views) or (not cur.rtsp_url) or self._backup_proc_urls.get(slug) != cur.rtsp_url:
+                self._stop_backup_proc(slug)
+
         for cam in self.cameras:
             self.ring_segments.setdefault(cam.slug, [])
         self._worker_threads = [t for t in self._worker_threads if t.is_alive()]
+
         for cam in self._physical_cameras():
             (self.ring_root / cam.slug).mkdir(parents=True, exist_ok=True)
             has_views = bool(self._views_for_source(cam.slug, enabled_only=True))
@@ -4342,8 +4413,122 @@ class ArmoryCamService:
                 t.start()
                 self._worker_by_slug[cam.slug] = t
                 self._worker_threads.append(t)
+            elif want_backup and has_views and cam.rtsp_url:
+                self.cam_connected[cam.slug] = False
+                existing_bt = self._backup_worker_by_slug.get(cam.slug)
+                if existing_bt and existing_bt.is_alive() and self._backup_proc_urls.get(cam.slug) == cam.rtsp_url:
+                    continue
+                self._backup_proc_urls[cam.slug] = cam.rtsp_url
+                bt = threading.Thread(
+                    target=self._backup_capture_loop,
+                    args=(cam,),
+                    name=f"backup247-{cam.slug}",
+                    daemon=True,
+                )
+                bt.start()
+                self._backup_worker_by_slug[cam.slug] = bt
+                self._worker_threads.append(bt)
             else:
                 self.cam_connected[cam.slug] = False
+
+    def _backup_capture_loop(self, cam: CameraConfig) -> None:
+        """Pure -c:v copy 24/7 raw backup loop writing 5-min .ts chunks directly to S: HDD."""
+        out_dir = self.backup247_root / cam.slug
+        out_dir.mkdir(parents=True, exist_ok=True)
+        pattern = str(out_dir / "raw_%Y%m%d_%H%M%S.ts")
+        backoff = 2.0
+        while not self._stop_event.is_set():
+            with self.lock:
+                cur = next((c for c in self.cameras if c.slug == cam.slug), None)
+                has_views = bool(cur and not self._is_virtual(cur) and self._views_for_source(cam.slug, enabled_only=True))
+                want_backup = (not self._cameras_needed_locked()) and bool(self.backup247_enabled)
+                if not want_backup or not cur or not has_views or cur.rtsp_url != cam.rtsp_url or not self._started:
+                    return
+                chunk_sec = int(self.backup247_chunk_sec)
+
+            cmd = [
+                self.ffmpeg,
+                "-hide_banner",
+                "-loglevel",
+                "warning",
+                "-rtsp_transport",
+                "tcp",
+                "-timeout",
+                "10000000",
+                "-fflags",
+                "+genpts",
+                "-i",
+                cam.rtsp_url,
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-c:v",
+                "copy",
+                "-c:a",
+                "copy",
+                "-f",
+                "segment",
+                "-segment_time",
+                str(chunk_sec),
+                "-segment_format",
+                "mpegts",
+                "-reset_timestamps",
+                "1",
+                "-strftime",
+                "1",
+                pattern,
+            ]
+            t_start = time.time()
+            proc = None
+            err_lines: list[str] = []
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    **_subprocess_no_window_kwargs(),
+                )
+                _assign_child_to_job(proc)
+                with self.lock:
+                    self._backup_procs[cam.slug] = proc
+                if proc.stderr is not None:
+                    for line in proc.stderr:
+                        if self._stop_event.is_set():
+                            break
+                        txt = line.decode("utf-8", errors="ignore").strip()
+                        if txt:
+                            err_lines.append(txt)
+                            if len(err_lines) > 6:
+                                del err_lines[:-6]
+                proc.wait(timeout=3)
+                with self.lock:
+                    if self._backup_procs.get(cam.slug) is proc:
+                        self._backup_procs.pop(cam.slug, None)
+                if self._stop_event.is_set():
+                    return
+                if err_lines and (time.time() - t_start) < 10.0:
+                    self.log.warning("[%s] 24/7 backup FFmpeg exited (%s): %s", cam.name, proc.returncode, err_lines[-1])
+            except Exception as exc:
+                self.log.warning("[%s] 24/7 backup worker error: %s", cam.name, exc)
+            finally:
+                with self.lock:
+                    if self._backup_procs.get(cam.slug) is proc:
+                        self._backup_procs.pop(cam.slug, None)
+                if proc and proc.poll() is None:
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=2)
+                    except Exception:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+
+            uptime = time.time() - t_start
+            backoff = 2.0 if uptime > 20.0 else min(15.0, backoff * 1.5)
+            self._stop_event.wait(backoff)
 
     def _rtsp_capture_loop(self, cam: CameraConfig) -> None:
         out_dir = self.ring_root / cam.slug
@@ -4968,6 +5153,16 @@ class ArmoryCamService:
         self.thumb_store.prune(self.retention_days, now_s)
 
         self.room_audio.prune(now_s, self.retention_days)
+
+        if self.backup247_enabled and self.backup247_root.is_dir():
+            try:
+                try:
+                    from .nightly_motion_compactor import enforce_raw_storage_cap
+                except ImportError:
+                    from nightly_motion_compactor import enforce_raw_storage_cap
+                enforce_raw_storage_cap(self.backup247_root, self.backup247_max_raw_gb)
+            except Exception as exc:
+                self.log.debug("Raw 24/7 storage cap check error: %s", exc)
 
         if self.previews_root.is_dir():
             prev_cutoff = now_s - PREVIEW_KEEP_SEC
@@ -6211,13 +6406,100 @@ class ArmoryCamService:
             "allCamSamples": all_cam_samples,
             "cameraNames": cam_names,
             "cameraActivity": cam_act,
-            "hasAudio": self.room_audio.has_audio(min_ms, max_ms),
+            "hasEmbeddedAudio": self._timeline_has_embedded_audio(entries, enriched_segs),
+            "hasAudio": bool(
+                self._timeline_has_embedded_audio(entries, enriched_segs)
+                or self.room_audio.has_audio(min_ms, max_ms)
+            ),
+            "motionEvents": self._load_motion_events_for_entries(entries),
             "scanStatus": scan_status,
             "scanPct": scan_pct,
             "activity": activity,
             "bursts": bursts,
             "bursts30": bursts30,
         }
+
+    def _load_motion_events_for_entries(self, entries: Sequence[tuple[str, str]]) -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        for cid, kind in entries:
+            if kind != "motion" and not cid.startswith("motion_"):
+                continue
+            ev_path = self.tapes_root / cid / "motion_events.json"
+            if not ev_path.is_file():
+                continue
+            try:
+                doc = json.loads(ev_path.read_text(encoding="utf-8"))
+                rows = doc.get("events") if isinstance(doc, dict) else None
+                if isinstance(rows, list):
+                    for r in rows:
+                        if isinstance(r, dict):
+                            events.append(r)
+            except Exception:
+                pass
+        events.sort(key=lambda x: int(x.get("startMs") or 0))
+        return events
+
+    def _timeline_has_embedded_audio(
+        self,
+        entries: Sequence[tuple[str, str]],
+        segs: Sequence[SegmentInfo],
+    ) -> bool:
+        if not segs:
+            return False
+        if self._segment_has_audio(segs[0].path):
+            return True
+        for s in segs:
+            if s.kind == "m":
+                return self._segment_has_audio(s.path)
+        for cid, kind in entries:
+            if kind == "motion" or cid.startswith("motion_"):
+                s_json = self.tapes_root / cid / "session.json"
+                if s_json.is_file():
+                    try:
+                        obj = json.loads(s_json.read_text(encoding="utf-8"))
+                        if isinstance(obj, dict) and obj.get("audioMuxed"):
+                            return True
+                    except Exception:
+                        pass
+        return False
+
+    def _segment_has_audio(self, path: Path) -> bool:
+        key = str(path)
+        with self._thumb_lock:
+            if key in self._seg_audio_cache:
+                self._seg_audio_cache.move_to_end(key)
+                return self._seg_audio_cache[key]
+        has_a = False
+        if path.is_file():
+            try:
+                res = subprocess.run(
+                    [
+                        self.ffprobe,
+                        "-v",
+                        "error",
+                        "-select_streams",
+                        "a:0",
+                        "-show_entries",
+                        "stream=codec_type",
+                        "-of",
+                        "csv=p=0",
+                        str(path),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=5,
+                    **_subprocess_no_window_kwargs(),
+                )
+                has_a = res.returncode == 0 and ("audio" in (res.stdout or "").lower())
+            except Exception:
+                has_a = False
+        with self._thumb_lock:
+            self._seg_audio_cache[key] = has_a
+            while len(self._seg_audio_cache) > 512:
+                self._seg_audio_cache.popitem(last=False)
+        return has_a
 
     def list_tapes(self, source_filter: str = "all") -> dict[str, Any]:
         """List rolling workout & 24/7 motion tapes grouped by local calendar day + live pre-roll ring buffer."""
@@ -7069,6 +7351,7 @@ class ArmoryCamService:
         *,
         include_audio: bool = False,
         audio_path: Path | None = None,
+        use_embedded_audio: bool = False,
         fast_defish: bool = False,
         deflicker: bool | None = None,
     ) -> bool:
@@ -7097,12 +7380,48 @@ class ArmoryCamService:
         concat_path = out_path.parent / f".concat_{tag}.txt"
         tmp_vid = out_path.with_name(f".{out_path.stem}.{tag}.vid.mp4")
         tmp_mux = out_path.with_name(f".{out_path.stem}.{tag}.mux.mp4")
+        tmp_emb_aud = out_path.with_name(f".{out_path.stem}.{tag}.emb.m4a")
         try:
             lines = []
             for s in segs:
                 posix_p = s.path.resolve().as_posix().replace("'", r"'\''")
                 lines.append(f"file '{posix_p}'")
             concat_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            if include_audio and audio_path is None and use_embedded_audio:
+                emb_cmd = [
+                    self.ffmpeg,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    str(concat_path),
+                    "-ss",
+                    f"{ss_sec:.3f}",
+                    "-t",
+                    f"{dur_sec:.3f}",
+                    "-vn",
+                    "-c:a",
+                    "aac",
+                    "-ar",
+                    "48000",
+                    "-ac",
+                    "1",
+                    "-b:a",
+                    "96k",
+                    str(tmp_emb_aud),
+                ]
+                try:
+                    eres = subprocess.run(emb_cmd, capture_output=True, text=True, timeout=mux_timeout)
+                    if eres.returncode == 0 and tmp_emb_aud.is_file() and tmp_emb_aud.stat().st_size > 128:
+                        audio_path = tmp_emb_aud
+                except Exception:
+                    pass
 
             # Always strip Wyze pinhole camera mic audio (-an); only mux PowerConf audio when explicitly requested
             cmd = [
@@ -7212,6 +7531,7 @@ class ArmoryCamService:
             concat_path.unlink(missing_ok=True)
             tmp_vid.unlink(missing_ok=True)
             tmp_mux.unlink(missing_ok=True)
+            tmp_emb_aud.unlink(missing_ok=True)
 
     def tape_angles_for_window(self, session_id: str, start_ms: int, end_ms: int) -> list[str]:
         norm_end = max(int(start_ms) + 1000, int(end_ms))
@@ -7250,6 +7570,7 @@ class ArmoryCamService:
         source_filter: str = "all",
         max_sec: int = 600,
         stream_id: str = "",
+        include_audio: bool = True,
     ) -> tuple[int, int, Any] | None:
         """Open a low-latency (~330ms TTFF) fragmented MP4 FFmpeg stream across a contiguous tape run."""
         self._interactive_busy_until = max(self._interactive_busy_until, time.monotonic() + 5.0)
@@ -7269,10 +7590,13 @@ class ArmoryCamService:
         if start_idx < 0:
             return None
 
+        first_has_aud = self._segment_has_audio(segs[start_idx].path)
         run_segs: list[SegmentInfo] = [segs[start_idx]]
         max_end_ms = max(req_ms, int(run_segs[0].start_ms)) + max(15, min(1800, int(max_sec))) * 1000
         for s in segs[start_idx + 1 :]:
             if s.start_ms - run_segs[-1].end_ms > 12_000:
+                break
+            if self._segment_has_audio(s.path) != first_has_aud:
                 break
             if s.start_ms >= max_end_ms or len(run_segs) >= 300:
                 break
@@ -7281,6 +7605,7 @@ class ArmoryCamService:
         actual_start_ms = max(req_ms, int(run_segs[0].start_ms))
         run_end_ms = int(run_segs[-1].end_ms)
         ss_sec = max(0.0, (actual_start_ms - int(run_segs[0].start_ms)) / 1000.0)
+        use_emb_aud = bool(include_audio and first_has_aud)
 
         src_size = self._probe_segment_dims(run_segs[0].path) if (cam_cfg and cam_cfg.defish) else (WYZE_V3_REF_W, WYZE_V3_REF_H)
         vf = (
@@ -7304,6 +7629,12 @@ class ArmoryCamService:
             for s in run_segs
         ]
         concat_path.write_text("\n".join(concat_lines) + "\n", encoding="utf-8")
+
+        audio_args = (
+            ["-map", "0:v:0", "-map", "0:a:0?", "-c:a", "aac", "-ar", "48000", "-ac", "1", "-b:a", "96k"]
+            if use_emb_aud
+            else ["-map", "0:v:0", "-an"]
+        )
 
         cmd = [
             self.ffmpeg,
@@ -7336,7 +7667,7 @@ class ArmoryCamService:
             "25",
             "-pix_fmt",
             "yuv420p",
-            "-an",
+            *audio_args,
             "-f",
             "mp4",
             "-frag_duration",
@@ -7405,6 +7736,7 @@ class ArmoryCamService:
                         pass
                 concat_path.unlink(missing_ok=True)
 
+        setattr(_gen, "has_audio", use_emb_aud)
         return actual_start_ms, run_end_ms, _gen
 
     def cut_preview(
@@ -7543,13 +7875,18 @@ class ArmoryCamService:
 
         tmp_aud: Path | None = None
         has_aud = False
+        use_emb_aud = False
         try:
             if include_audio:
-                tmp_aud = day_dir / f".aud_{out_path.stem}_{uuid.uuid4().hex[:6]}.m4a"
-                has_aud = self.room_audio.extract_window_m4a(int(start_ms), int(end_ms), tmp_aud)
-                if not has_aud:
-                    tmp_aud.unlink(missing_ok=True)
-                    tmp_aud = None
+                if self._segment_has_audio(segs[0].path):
+                    use_emb_aud = True
+                    has_aud = True
+                else:
+                    tmp_aud = day_dir / f".aud_{out_path.stem}_{uuid.uuid4().hex[:6]}.m4a"
+                    has_aud = self.room_audio.extract_window_m4a(int(start_ms), int(end_ms), tmp_aud)
+                    if not has_aud:
+                        tmp_aud.unlink(missing_ok=True)
+                        tmp_aud = None
             if not self._encode_segments_mp4(
                 segs,
                 cam_cfg,
@@ -7558,6 +7895,7 @@ class ArmoryCamService:
                 out_path,
                 include_audio=has_aud,
                 audio_path=tmp_aud,
+                use_embedded_audio=use_emb_aud,
             ):
                 return None
         finally:
@@ -8924,6 +9262,115 @@ class ArmoryCamService:
             "totalGb": round(usage.total / (1024**3), 1),
         }
 
+    def backup247_status(self) -> dict[str, Any]:
+        with self.lock:
+            enabled = bool(self.backup247_enabled)
+            raw_root = self.backup247_root
+            chunk_sec = int(self.backup247_chunk_sec)
+            max_raw_gb = float(self.backup247_max_raw_gb)
+            active_cams = [
+                slug
+                for slug, p in self._backup_procs.items()
+                if p is not None and p.poll() is None
+            ]
+        raw_bytes = 0
+        raw_files = 0
+        if raw_root.is_dir():
+            try:
+                for p in raw_root.rglob("*"):
+                    if p.is_file() and (p.name.startswith("raw_") or p.name.startswith("raw_aud_")):
+                        try:
+                            raw_bytes += p.stat().st_size
+                            raw_files += 1
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+        last_run: dict[str, Any] | None = None
+        st_path = self.logs_root / "last_compact_status.json"
+        if st_path.is_file():
+            try:
+                last_run = json.loads(st_path.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+        with self._compact_lock:
+            compacting = bool(self._compact_running)
+            progress = dict(self._compact_progress)
+        return {
+            "enabled": enabled,
+            "rawRoot": str(raw_root),
+            "chunkSec": chunk_sec,
+            "maxRawGb": max_raw_gb,
+            "rawBytes": raw_bytes,
+            "rawGb": round(raw_bytes / (1024**3), 2),
+            "rawFiles": raw_files,
+            "activeBackupCams": sorted(active_cams),
+            "compacting": compacting,
+            "progress": progress,
+            "lastRun": last_run,
+        }
+
+    def trigger_backup247_compact(
+        self,
+        target_date: str = "today",
+        *,
+        delete_raw: bool = False,
+    ) -> dict[str, Any]:
+        from datetime import timedelta
+
+        today_str = datetime.now().strftime("%Y-%m-%d")
+        raw_d = str(target_date or "today").strip().lower()
+        if raw_d == "today":
+            day_str = today_str
+        elif raw_d == "yesterday":
+            day_str = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+        else:
+            day_str = str(target_date).strip()[:10]
+        allow_delete = bool(delete_raw) and (day_str < today_str)
+
+        with self._compact_lock:
+            if self._compact_running:
+                return {"ok": True, "alreadyRunning": True, "day": self._compact_progress.get("day", day_str)}
+            self._compact_running = True
+            self._compact_progress = {"stage": "Starting…", "pct": 2, "day": day_str}
+
+        def _worker() -> None:
+            try:
+                try:
+                    from .nightly_motion_compactor import compact_day
+                except ImportError:
+                    from nightly_motion_compactor import compact_day
+
+                self.room_audio.flush_now(blocking=True)
+                with self.lock:
+                    cams = list(self.cameras)
+                    raw_root = self.backup247_root
+
+                def _cb(stage: str, pct: int) -> None:
+                    with self._compact_lock:
+                        self._compact_progress = {"stage": stage, "pct": int(pct), "day": day_str}
+
+                compact_day(
+                    self.root,
+                    raw_root,
+                    day_str,
+                    cameras=cams,
+                    room_audio=self.room_audio,
+                    thumb_store=self.thumb_store,
+                    ffmpeg_bin=self.ffmpeg,
+                    ffprobe_bin=self.ffprobe,
+                    delete_raw=allow_delete,
+                    progress_cb=_cb,
+                )
+            except Exception as exc:
+                self.log.exception("On-demand 24/7 compact error (%s): %s", day_str, exc)
+            finally:
+                with self._compact_lock:
+                    self._compact_running = False
+
+        threading.Thread(target=_worker, name=f"compact-{day_str}", daemon=True).start()
+        return {"ok": True, "started": True, "day": day_str, "deleteRaw": allow_delete}
+
     def status_snapshot(self) -> dict[str, Any]:
         with self.lock:
             cams = [
@@ -8935,6 +9382,10 @@ class ArmoryCamService:
                     "defish": c.defish,
                     "connected": self._is_source_connected_locked(self._source_slug_for(c)),
                     "standby": bool((not self.motion_record_247) and (not self._cameras_needed_locked())),
+                    "backup247Active": bool(
+                        (self._source_slug_for(c) in self._backup_procs)
+                        and self._backup_procs[self._source_slug_for(c)].poll() is None
+                    ),
                     "watchdogRestarts": int(self._cam_watchdog_restarts.get(self._source_slug_for(c), 0)),
                     "latestEnergy": float(self.latest_energy.get(c.slug, 0.0)),
                     "motionThreshold": c.motion_threshold,
@@ -8950,6 +9401,7 @@ class ArmoryCamService:
             paused = self.paused
             bump_alert_ntfy = self.bump_alert_ntfy
             motion_record_247 = self.motion_record_247
+            backup247_enabled = self.backup247_enabled
             last_poll_ok_ms = self._last_poll_ok_ms
 
         wb_status = {
@@ -8970,6 +9422,8 @@ class ArmoryCamService:
             "paused": paused,
             "bumpAlertNtfy": bump_alert_ntfy,
             "motionRecord247": motion_record_247,
+            "backup247Enabled": backup247_enabled,
+            "backup247": self.backup247_status(),
             "disk": self.disk_stats(),
             "calibration": self.calibration_status(),
             "preview": self.preview_drive_info(),
@@ -9277,12 +9731,45 @@ class ArmoryCamService:
                 )
         return None
 
+    def _maybe_warn_clicker_low_battery(self, info: dict[str, Any], *, delay_sec: float = 3.0) -> bool:
+        """Announce a rate-limited (once per 30 min) voice alert when ArmoryClicker reports <= 25% battery."""
+        if str(info.get("source") or "").strip().lower() != "armoryclicker":
+            return False
+        raw_pct = info.get("batt_pct")
+        try:
+            pct = int(float(raw_pct)) if raw_pct is not None else -1
+        except (TypeError, ValueError):
+            return False
+        if pct <= 0 or pct > 25:
+            return False
+        now_m = time.monotonic()
+        if self._last_clicker_low_batt_mono > 0.0 and (now_m - self._last_clicker_low_batt_mono) < 1800.0:
+            return False
+        self._last_clicker_low_batt_mono = now_m
+        self.log.warning("ArmoryClicker battery low (%d%%)", pct)
+
+        def _speak_low_batt() -> None:
+            if delay_sec > 0:
+                time.sleep(delay_sec)
+            try:
+                self.play_house_audio_test({
+                    "kind": "tts",
+                    "target": "auto",
+                    "text": f"Armory Clicker battery low, {pct} percent.",
+                })
+            except Exception as exc:
+                self.log.debug("Low-battery TTS skipped: %s", exc)
+
+        threading.Thread(target=_speak_low_batt, name="armory-clicker-low-batt", daemon=True).start()
+        return True
+
     def execute_bt_button_action(self, action: str, meta: dict[str, Any] | None = None) -> dict[str, Any]:
         """Execute a PICO V0.1 or ArmoryClicker Wi-Fi chest-strap button action on OptiPlex."""
         clean = str(action or "").strip().lower()
+        info = meta if isinstance(meta, dict) else {}
+        self._maybe_warn_clicker_low_battery(info)
         wake_disp = format_wake_display(str(self.voice.cfg.wake_word or "hey armory"))
         if clean == "voice":
-            info = meta if isinstance(meta, dict) else {}
             src = str(info.get("source") or "bt_button").strip() or "bt_button"
             mic_ready = bool(info.get("mic_ready"))
             mic_url = str(info.get("mic_url") or "").strip()
@@ -9291,7 +9778,7 @@ class ArmoryCamService:
                     mic_url=mic_url,
                     source=src,
                     max_sec=4.5,
-                    silence_stop_sec=0.75,
+                    silence_stop_sec=0.65,
                     lead_delay_ms=0,
                 )
             return self.voice.trigger_manual_wake(source=src, arm_window_ms=4_500)
@@ -9408,6 +9895,8 @@ DASHBOARD_HTML = """<!doctype html>
   .ts-pill-tag{font-size:10px;font-weight:900;padding:1px 5px;border-radius:5px;letter-spacing:.02em}
   .ts-pill-tag.w{background:rgba(34,197,94,.18);color:#86efac}
   .ts-pill-tag.m{background:rgba(168,85,247,.20);color:#d8b4fe}
+  .ts-pill-tag.person{background:rgba(56,189,248,.18);color:#7dd3fc}
+  .ts-pill-tag.motonly{background:rgba(245,158,11,.18);color:#fcd34d}
   .ts-workspace{display:grid;grid-template-columns:minmax(0,1fr) 338px;gap:14px;align-items:start;margin-top:8px}
   .ts-player-col{min-width:0;display:flex;flex-direction:column;gap:8px}
   .ts-stage{position:relative;width:100%;aspect-ratio:16/9;max-height:clamp(280px,39vh,395px);background:#04070b;border-radius:12px;border:1px solid var(--line);overflow:hidden;display:flex;align-items:center;justify-content:center;cursor:pointer;user-select:none}
@@ -9903,7 +10392,11 @@ DASHBOARD_HTML = """<!doctype html>
           </label>
           <label style="display:flex;align-items:center;gap:8px;margin-top:8px;text-transform:none;font-size:13px;color:var(--fg)">
             <input id="motionRecord247" type="checkbox" style="width:auto;margin:0">
-            <span>24/7 Motion Recording (auto-archive gym activity outside workouts with 12s pre-roll &amp; 18s post-roll)</span>
+            <span>24/7 Motion Recording (real-time GPU decode &amp; instant archive outside workouts)</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;margin-top:8px;text-transform:none;font-size:13px;color:var(--fg)">
+            <input id="backup247Enabled" type="checkbox" style="width:auto;margin:0">
+            <span>24/7 Low-Drain Backup to <code>S:</code> HDD + 1:00 AM YOLO Motion Compactor with Baked-In Audio</span>
           </label>
           <div class="ctrl-row" style="margin-top:10px">
             <button class="btn" id="saveBtn" type="button">Save Camera Config &amp; Apply</button>
@@ -9920,6 +10413,8 @@ DASHBOARD_HTML = """<!doctype html>
             <div class="page-sub">Continuous fMP4 playback on one master timeline with Workout &amp; 24/7 Motion filtering, instant thumbnail scrub, and 0ms sensitivity controls.</div>
           </div>
           <div class="ts-head-tools">
+            <span id="tsBackupPill" class="pill" hidden>24/7 Raw</span>
+            <button class="btn sec sm" id="tsCompactTodayBtn" type="button" title="Scan today's 24/7 raw backup on S: for motion + YOLO person tags + S330 audio now">⚡ Scan Today Now</button>
             <div class="ts-seg-ctrl" role="group" aria-label="Source filter">
               <button class="ts-seg-btn on" type="button" data-tssrc="all">All</button>
               <button class="ts-seg-btn" type="button" data-tssrc="workout">Workouts</button>
@@ -10080,6 +10575,14 @@ DASHBOARD_HTML = """<!doctype html>
                   <div class="ts-seg-ctrl" role="group" aria-label="Camera scope">
                     <button class="ts-seg-btn on" type="button" data-tsscope="cam">This Cam</button>
                     <button class="ts-seg-btn" type="button" data-tsscope="all">All Cams</button>
+                  </div>
+                </div>
+                <div class="ts-filter-row">
+                  <span>Tag</span>
+                  <div class="ts-seg-ctrl" role="group" aria-label="Event tag filter">
+                    <button class="ts-seg-btn on" type="button" data-tstag="all">All Events</button>
+                    <button class="ts-seg-btn" type="button" data-tstag="person">👤 Person</button>
+                    <button class="ts-seg-btn" type="button" data-tstag="nonperson">⚡ Non-Person</button>
                   </div>
                 </div>
               </div>
@@ -11217,6 +11720,7 @@ const tsState = {
   skipCooldownUntil: 0,
   skipToastTimer: null,
   audioOn: false,
+  userMutedStream: false,
   audioChunkStart: 0,
   audioChunkEnd: 0,
   rafId: 0,
@@ -11229,6 +11733,8 @@ const tsState = {
   sensitivity: 1.5,
   minDurSec: 5,
   allCamsEvents: false,
+  tagFilter: 'all',
+  compactPollTimer: null,
   events: [],
   packCache: new Map(),
   activePack: [],
@@ -12971,6 +13477,7 @@ async function saveConfig(triggerBtn = null) {
     driveBackupDir: $('driveDir').value.trim(),
     bumpAlertNtfy: $('bumpAlertNtfy') ? $('bumpAlertNtfy').checked : (cfg.bumpAlertNtfy !== false),
     motionRecord247: $('motionRecord247') ? $('motionRecord247').checked : (cfg.motionRecord247 !== false),
+    backup247Enabled: $('backup247Enabled') ? $('backup247Enabled').checked : Boolean(cfg.backup247Enabled),
     cameras,
     wallboard,
   };
@@ -12986,6 +13493,7 @@ async function saveConfig(triggerBtn = null) {
     cfg.wallboard = wallboard;
     cfg.bumpAlertNtfy = body.bumpAlertNtfy;
     cfg.motionRecord247 = body.motionRecord247;
+    cfg.backup247Enabled = body.backup247Enabled;
     syncRawFeeds();
   if (typeof syncMeterStream === 'function') syncMeterStream();
     markDirty(false);
@@ -13192,8 +13700,25 @@ async function pollStatus() {
     const st = await fetch('/api/status').then(r => r.json());
     latestStatusData = st;
     const badge = $('svcBadge');
-    badge.textContent = st.recording ? (st.paused ? 'PAUSED' : 'RECORDING') : 'STANDBY RING';
+    badge.textContent = st.recording ? (st.paused ? 'PAUSED' : 'RECORDING') : (st.backup247Enabled ? '24/7 RAW (S:)' : 'STANDBY RING');
     badge.className = 'pill ' + (st.recording ? 'ok' : 'live');
+    const bp = $('tsBackupPill');
+    if (bp) {
+      const b24 = st.backup247 || {};
+      if (b24.compacting) {
+        const pr = b24.progress || {};
+        bp.hidden = false;
+        bp.className = 'pill live';
+        bp.textContent = `${pr.stage || 'Compacting'} ${pr.pct || 0}%`;
+      } else if (st.backup247Enabled) {
+        const nAct = Array.isArray(b24.activeBackupCams) ? b24.activeBackupCams.length : 0;
+        bp.hidden = false;
+        bp.className = 'pill ' + (nAct > 0 ? 'ok' : '');
+        bp.textContent = nAct > 0 ? `S: 24/7 Raw (${b24.rawGb || 0} GB)` : `S: Backup Idle (${b24.rawGb || 0} GB)`;
+      } else {
+        bp.hidden = true;
+      }
+    }
     $('subInfo').innerHTML = `Storage: <code>${escHtml(st.disk.root)}</code> · <b>${st.disk.freeGb} GB</b> free / ${st.disk.totalGb} GB`;
     if ($('navBadgeRet') && cfg && cfg.retentionDays) $('navBadgeRet').textContent = `${cfg.retentionDays}d`;
     const bySlug = new Map((st.cameras || []).map(sc => [sc.slug, sc]));
@@ -14181,6 +14706,7 @@ async function init() {
   $('driveDir').value = cfg.driveBackupDir || '';
   if ($('bumpAlertNtfy')) $('bumpAlertNtfy').checked = (cfg.bumpAlertNtfy !== false);
   if ($('motionRecord247')) $('motionRecord247').checked = (cfg.motionRecord247 !== false);
+  if ($('backup247Enabled')) $('backup247Enabled').checked = Boolean(cfg.backup247Enabled);
   const wb = cfg.wallboard || {};
   $('wbHost').value = wb.fireTvHost || '';
   $('wbMac').value = wb.fireTvMac || '';
@@ -14265,7 +14791,7 @@ async function init() {
 ['retDays', 'preRoll', 'driveDir', 'wbHost', 'wbMac', 'wbPort', 'wbIdleMin'].forEach(id => {
   $(id).addEventListener('input', () => markDirty());
 });
-['wbClient', 'wbWake', 'wbSleep', 'bumpAlertNtfy', 'motionRecord247'].forEach(id => {
+['wbClient', 'wbWake', 'wbSleep', 'bumpAlertNtfy', 'motionRecord247', 'backup247Enabled'].forEach(id => {
   if ($(id)) $(id).addEventListener('change', () => markDirty());
 });
 
@@ -17142,6 +17668,43 @@ function zoomAtCanvasFrac(cursorFracOnTrack, zoomIn) {
   tsState.packTimer = setTimeout(preloadViewportPack, 220);
 }
 
+function isCurrentPlayheadEmbeddedAudio(ms) {
+  const tl = tsState.timeline;
+  if (!tl || !tl.hasEmbeddedAudio) return false;
+  if (tsState.sourceFilter === 'motion' || (tsState.sessionId && tsState.sessionId.startsWith('motion_'))) {
+    return true;
+  }
+  const t = Number(ms || tsState.curMs || 0);
+  const samples = Array.isArray(tl.samples) ? tl.samples : [];
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i];
+    if (t >= s[0] - 1000 && t <= s[0] + (s[1] || 2000) + 1000) {
+      return s[3] === 'm';
+    }
+  }
+  return Boolean(tl.hasEmbeddedAudio);
+}
+
+function syncAudioBtnUI() {
+  const btn = $('tsAudioBtn');
+  if (!btn) return;
+  const tl = tsState.timeline;
+  const hasAud = Boolean(tl && tl.hasAudio);
+  const emb = Boolean(tl && tl.hasEmbeddedAudio);
+  btn.disabled = !hasAud;
+  if (!hasAud) {
+    tsState.audioOn = false;
+    btn.textContent = '🔇 No Audio';
+    btn.classList.remove('on');
+  } else if (emb) {
+    btn.textContent = tsState.audioOn ? '🔊 Stream Audio ON' : '🔇 Muted';
+    btn.classList.toggle('on', tsState.audioOn);
+  } else {
+    btn.textContent = tsState.audioOn ? '🔊 Audio ON' : '🔇 Audio';
+    btn.classList.toggle('on', tsState.audioOn);
+  }
+}
+
 async function loadTapeTimeline(preservePlayhead = false, opts = {}) {
   if (!opts.silent && $('tsStatusPill')) {
     $('tsStatusPill').textContent = 'LOADING…';
@@ -17194,19 +17757,15 @@ async function loadTapeTimeline(preservePlayhead = false, opts = {}) {
         $('tsScanPill').hidden = true;
       }
     }
-    if ($('tsAudioBtn')) {
-      const hasAud = Boolean(tl.hasAudio);
-      $('tsAudioBtn').disabled = !hasAud;
-      if (!hasAud && tsState.audioOn) {
-        tsState.audioOn = false;
-        $('tsAudioBtn').textContent = '🔇 No Audio';
-      } else if (!hasAud) {
-        $('tsAudioBtn').textContent = '🔇 No Audio';
-      } else {
-        $('tsAudioBtn').textContent = tsState.audioOn ? '🔊 Audio ON' : '🔇 Audio';
-        $('tsAudioBtn').classList.toggle('on', tsState.audioOn);
+    if (tl.hasEmbeddedAudio && !tsState.userMutedStream) {
+      tsState.audioOn = true;
+    }
+    if ($('tsIncludeAudio') && !opts.scanRefresh) {
+      if (tl.hasEmbeddedAudio && (tsState.sourceFilter === 'motion' || (tsState.sessionId && tsState.sessionId.startsWith('motion_')))) {
+        $('tsIncludeAudio').checked = true;
       }
     }
+    syncAudioBtnUI();
     renderTapeCamStrip();
     rebuildTrackMap();
     renderTapeEvents();
@@ -17304,13 +17863,46 @@ function clusterSampleRows(rows, isAllCams, minDurOverrideSec = null) {
   }
   if (cur) raw.push(cur);
 
+  const mEvents = Array.isArray(tl.motionEvents) ? tl.motionEvents : [];
+  const tagF = tsState.tagFilter || 'all';
   return raw
     .filter(ev => (ev.endMs - ev.startMs) >= minDurMs)
-    .map(ev => ({
-      ...ev,
-      durationSec: Math.round((ev.endMs - ev.startMs) / 1000),
-      peakEnergy: Math.round(ev.peakEnergy * 10) / 10,
-    }));
+    .map(ev => {
+      let personDetected = false;
+      let personCount = 0;
+      let personMaxConf = 0;
+      let personPeakMs = null;
+      let audioSource = '';
+      for (let j = 0; j < mEvents.length; j++) {
+        const me = mEvents[j];
+        if (ev.startMs <= Number(me.endMs || 0) && ev.endMs >= Number(me.startMs || 0)) {
+          if (me.personDetected) {
+            personDetected = true;
+            personCount = Math.max(personCount, Number(me.personCount || 1));
+            if (Number(me.personMaxConf || 0) > personMaxConf) {
+              personMaxConf = Number(me.personMaxConf || 0);
+              personPeakMs = me.personPeakMs != null ? Number(me.personPeakMs) : personPeakMs;
+            }
+          }
+          if (!audioSource && me.audioSource) audioSource = String(me.audioSource);
+        }
+      }
+      return {
+        ...ev,
+        durationSec: Math.round((ev.endMs - ev.startMs) / 1000),
+        peakEnergy: Math.round(ev.peakEnergy * 10) / 10,
+        personDetected,
+        personCount,
+        personMaxConf,
+        personPeakMs,
+        audioSource,
+      };
+    })
+    .filter(ev => {
+      if (tagF === 'person') return Boolean(ev.personDetected);
+      if (tagF === 'nonperson') return !ev.personDetected;
+      return true;
+    });
 }
 
 function reclusterEventsOnly(redraw = true) {
@@ -17376,12 +17968,17 @@ function renderTapeEvents() {
     const srcTag = b.kind === 'motion'
       ? '<span class="ts-pill-tag m">24/7</span>'
       : '<span class="ts-pill-tag w">Workout</span>';
+    const tagBadge = b.kind === 'motion'
+      ? (b.personDetected
+          ? `<span class="ts-pill-tag person" title="YOLO conf ${Number(b.personMaxConf || 0).toFixed(2)}">👤 ${b.personCount > 1 ? b.personCount + ' People' : 'Person'}</span>`
+          : '<span class="ts-pill-tag motonly">⚡ Motion</span>')
+      : '';
     const camTag = tsState.allCamsEvents ? `<span class="ts-pill-tag" style="background:#1b2838;color:#93c5fd">${escHtml(b.camera)}</span>` : '';
     const tq = new URLSearchParams({
       sessionId: tsState.sessionId || '',
       camera: b.camera || tsState.camera || 'Rack Cam',
       source: tsState.sourceFilter || 'all',
-      tsMs: String(b.peakMs || b.startMs),
+      tsMs: String(b.personPeakMs || b.peakMs || b.startMs),
       w: '280',
       maxGapMs: '15000',
     });
@@ -17393,7 +17990,7 @@ function renderTapeEvents() {
           <span>${fmtClock(b.startMs)}</span>
           <span style="color:#86efac">${b.durationSec}s</span>
         </div>
-        <div class="ts-ev-sub">${srcTag}${camTag}<span>peak ${b.peakEnergy.toFixed(1)}</span></div>
+        <div class="ts-ev-sub">${srcTag}${tagBadge}${camTag}<span>peak ${b.peakEnergy.toFixed(1)}</span></div>
         <div class="ts-ev-bar"><span style="width:${pct}%;background:${barColor}"></span></div>
         <div class="ts-ev-foot">
           <span style="font-size:10px;color:var(--mut)">Click to play</span>
@@ -17635,7 +18232,7 @@ function drawTapeTimeline() {
     if (f1 < v0 || f0 > tsState.viewEndFrac) return;
     const x0 = clamp(fracToX(f0), 0, w);
     const x1 = clamp(fracToX(f1), x0 + 2 * dpr, w);
-    ctx.fillStyle = b.kind === 'motion' ? '#c084fc' : '#4ade80';
+    ctx.fillStyle = b.personDetected ? '#38bdf8' : (b.kind === 'motion' ? '#c084fc' : '#4ade80');
     ctx.fillRect(x0, 2 * dpr, x1 - x0, 5 * dpr);
   });
 
@@ -17928,13 +18525,18 @@ function startTapePlayback(startAtMs) {
     source: tsState.sourceFilter || 'all',
     startMs: String(targetMs),
     maxSec: '600',
+    audio: '1',
     streamId: tsState.streamId,
     _: String(Date.now()),
   });
+  const embAudio = isCurrentPlayheadEmbeddedAudio(targetMs);
+  if (embAudio && $('tsAudio')) {
+    try { $('tsAudio').pause(); } catch {}
+  }
 
   if (vid) {
     vid.hidden = false;
-    vid.muted = true;
+    vid.muted = embAudio ? (!tsState.audioOn) : true;
     vid.style.opacity = '0';
     vid.src = `/api/tape/stream.mp4?${q.toString()}`;
     vid.playbackRate = tsState.speed || 1;
@@ -17971,7 +18573,16 @@ function startTapePlayback(startAtMs) {
       stopTapePlayback(true);
       showToast('Stream unavailable for this segment', 'err');
     };
-    vid.play().catch(() => {});
+    vid.play().catch((err) => {
+      if (gen !== tsState.playGen || !tsState.playing) return;
+      if (!vid.muted && err && err.name === 'NotAllowedError') {
+        vid.muted = true;
+        tsState.audioOn = false;
+        syncAudioBtnUI();
+        showToast('Browser muted autoplay — tap 🔊 Stream Audio to unmute', 'ok');
+        vid.play().catch(() => {});
+      }
+    });
   }
 
   if (tsState.rafId) cancelAnimationFrame(tsState.rafId);
@@ -18000,7 +18611,7 @@ function tickTapePlayback(gen) {
     }
     drawTapeTimeline();
 
-    if (tsState.audioOn && tl.hasAudio) {
+    if (tsState.audioOn && tl.hasAudio && !isCurrentPlayheadEmbeddedAudio(liveMs)) {
       syncTapeAudio(liveMs);
     }
 
@@ -18103,12 +18714,17 @@ function toggleTapeAudio() {
     return;
   }
   tsState.audioOn = !tsState.audioOn;
-  const btn = $('tsAudioBtn');
-  if (btn) {
-    btn.textContent = tsState.audioOn ? '🔊 Audio ON' : '🔇 Audio';
-    btn.classList.toggle('on', tsState.audioOn);
+  if (tl.hasEmbeddedAudio) {
+    tsState.userMutedStream = !tsState.audioOn;
   }
+  syncAudioBtnUI();
+  const vid = $('tsVideo');
   const aud = $('tsAudio');
+  if (isCurrentPlayheadEmbeddedAudio(tsState.curMs)) {
+    if (aud) { try { aud.pause(); } catch {} }
+    if (vid) vid.muted = !tsState.audioOn;
+    return;
+  }
   if (!tsState.audioOn && aud) {
     try { aud.pause(); } catch {}
   } else if (tsState.audioOn && tsState.playing) {
@@ -18248,6 +18864,51 @@ async function saveScrubberClip() {
     pollClips();
   } catch {
     if ($('tsOut')) $('tsOut').textContent = '✗ Save clip failed';
+  }
+}
+
+async function triggerTodayCompact() {
+  const btn = $('tsCompactTodayBtn');
+  if (btn) setBtnFeedback(btn, 'saving', 'Scanning…');
+  try {
+    const r = await fetch('/api/backup247/compact', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ date: 'today', deleteRaw: false }),
+    }).then(x => x.json());
+    if (!r || !r.ok) {
+      if (btn) setBtnFeedback(btn, 'save-err', '✗ Failed', 2200);
+      return;
+    }
+    showToast('⚡ Scanning today’s raw 24/7 footage on S:…', 'ok');
+    if (tsState.compactPollTimer) clearInterval(tsState.compactPollTimer);
+    tsState.compactPollTimer = setInterval(async () => {
+      try {
+        const st = await fetch('/api/backup247/status', { cache: 'no-store' }).then(x => x.json());
+        const pr = st.progress || {};
+        if ($('tsScanPill')) {
+          $('tsScanPill').hidden = !st.compacting;
+          if (st.compacting) {
+            $('tsScanPill').textContent = `${pr.stage || 'Scanning'} · ${pr.pct || 0}%`;
+            $('tsScanPill').className = 'pill live';
+          }
+        }
+        if (!st.compacting) {
+          clearInterval(tsState.compactPollTimer);
+          tsState.compactPollTimer = null;
+          if (btn) setBtnFeedback(btn, 'saved', '✓ Done', 2200);
+          await loadTapes();
+          await loadTapeTimeline(true);
+          const lr = st.lastRun || {};
+          showToast(`✓ Compacted today: ${lr.windowsKept || 0} event(s), ${lr.personWindows || 0} person`, 'ok');
+        }
+      } catch {
+        clearInterval(tsState.compactPollTimer);
+        tsState.compactPollTimer = null;
+      }
+    }, 1500);
+  } catch {
+    if (btn) setBtnFeedback(btn, 'save-err', '✗ Failed', 2200);
   }
 }
 
@@ -18454,6 +19115,7 @@ function wireTapeScrubber() {
   }
   if ($('tsFsBtn')) $('tsFsBtn').onclick = () => toggleStageFullscreen();
   if ($('tsRefreshBtn')) $('tsRefreshBtn').onclick = () => loadTapes().then(() => loadTapeTimeline(true));
+  if ($('tsCompactTodayBtn')) $('tsCompactTodayBtn').onclick = () => triggerTodayCompact();
   if ($('tsRescanBtn')) $('tsRescanBtn').onclick = () => triggerTapeRescan();
   if ($('tsPrevBurstBtn')) $('tsPrevBurstBtn').onclick = () => jumpActivityBurst(-1);
   if ($('tsNextBurstBtn')) $('tsNextBurstBtn').onclick = () => jumpActivityBurst(1);
@@ -18496,6 +19158,13 @@ function wireTapeScrubber() {
     btn.onclick = () => {
       tsState.allCamsEvents = (btn.dataset.tsscope === 'all');
       document.querySelectorAll('[data-tsscope]').forEach(b => b.classList.toggle('on', b === btn));
+      reclusterEventsOnly(true);
+    };
+  });
+  document.querySelectorAll('[data-tstag]').forEach(btn => {
+    btn.onclick = () => {
+      tsState.tagFilter = btn.dataset.tstag || 'all';
+      document.querySelectorAll('[data-tstag]').forEach(b => b.classList.toggle('on', b === btn));
       reclusterEventsOnly(true);
     };
   });
@@ -18959,6 +19628,10 @@ def create_app(service: ArmoryCamService) -> Flask:
                 "driveBackupDir": service.drive_backup_dir,
                 "bumpAlertNtfy": service.bump_alert_ntfy,
                 "motionRecord247": service.motion_record_247,
+                "backup247Enabled": service.backup247_enabled,
+                "backup247Root": str(service.backup247_root),
+                "backup247ChunkSec": service.backup247_chunk_sec,
+                "backup247MaxRawGb": service.backup247_max_raw_gb,
                 "cameras": cams,
                 "wallboard": service.wallboard_cfg.to_dict(),
                 "voice": service.voice_cfg.to_dict(),
@@ -20211,16 +20884,41 @@ def create_app(service: ArmoryCamService) -> Flask:
         resp.headers["Cache-Control"] = "public, max-age=300"
         return resp
 
+    @app.get("/api/backup247/status")
+    def api_backup247_status() -> Response:
+        resp = jsonify(service.backup247_status())
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.post("/api/backup247/compact")
+    def api_backup247_compact() -> Response:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "Invalid payload"}), 400
+        target_date = str(body.get("date") or "today").strip()
+        delete_raw = bool(body.get("deleteRaw", False))
+        return jsonify(service.trigger_backup247_compact(target_date, delete_raw=delete_raw))
+
     @app.get("/api/tape/stream.mp4")
     def api_tape_stream() -> Response:
         sid = request.args.get("sessionId", "")
         cam = request.args.get("camera", "Rack Cam")
         src = request.args.get("source", "all")
         stream_id = request.args.get("streamId", "")
+        audio_raw = str(request.args.get("audio", "1")).strip().lower()
+        include_audio = audio_raw not in ("0", "false", "no", "off")
         now_ms = int(time.time() * 1000)
         start_ms = int(_parse_num(request.args.get("startMs"), now_ms - 10_000, 0, 9_000_000_000_000, as_int=True))
         max_sec = int(_parse_num(request.args.get("maxSec"), 600, 15, 1800, as_int=True))
-        res = service.stream_tape_fmp4(cam, sid, start_ms, source_filter=src, max_sec=max_sec, stream_id=stream_id)
+        res = service.stream_tape_fmp4(
+            cam,
+            sid,
+            start_ms,
+            source_filter=src,
+            max_sec=max_sec,
+            stream_id=stream_id,
+            include_audio=include_audio,
+        )
         if res is None:
             return jsonify({"ok": False, "gap": True, "error": "No recording at this timestamp"}), 404
         actual_s, actual_e, gen_fn = res
@@ -20229,6 +20927,7 @@ def create_app(service: ArmoryCamService) -> Flask:
         resp.headers["Accept-Ranges"] = "none"
         resp.headers["X-Stream-Start-Ms"] = str(actual_s)
         resp.headers["X-Stream-End-Ms"] = str(actual_e)
+        resp.headers["X-Stream-Has-Audio"] = "1" if getattr(gen_fn, "has_audio", False) else "0"
         return resp
 
     @app.post("/api/tape/stream/stop")

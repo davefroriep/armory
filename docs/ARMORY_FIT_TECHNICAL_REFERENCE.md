@@ -346,3 +346,12 @@ npx tsc --noEmit && npm test
 npm run build && npm test
 .\scripts\android.ps1 -NoBump -Publish
 ```
+
+---
+
+## 9. OptiPlex ArmoryCam Hub & 24/7 Hybrid NVR (`server/armory_cam/`)
+
+- **Workouts (Live / On-Demand on `N:` NVMe):** When a workout or live UI preview is active, `armory_cam_server.py` captures 2-second `.ts` segments (`N:\ArmoryCam\ring\` → `tapes/<sessionId>/`), 6 fps MJPEG previews, OpenCV motion energy, SQLite `thumbs/YYYY-MM-DD.db` (`ThumbStore`), and activity-gated S330 room audio (`N:\ArmoryCam\audio_tapes\`).
+- **Idle 24/7 Raw Capture (`S:\ArmoryCam_Raw247\` on `S:` HDD):** When `backup247Enabled=true` and no workout/live demand is active, `_backup_capture_loop()` runs pure `-c:v copy -c:a copy` 5-minute `.mkv` chunks directly onto `S:` HDD (0% GPU, <1% CPU, zero `N:` NVMe writes), while `RoomAudioRecorder` writes continuous 60-second `raw_aud_*.m4a` chunks into `S:\ArmoryCam_Raw247\s330_audio\YYYY-MM-DD\`. Capture workers stop conflicting processes before handoff so cameras never see dual concurrent `/ch0` RTSP clients.
+- **1:00 AM Nightly Compactor (`nightly_motion_compactor.py` + `ArmoryCamNightlyCompact` task):** Scans raw `.mkv` chunks via CUDA `-skip_frame nokey` (CPU fallback), subtracts existing workout intervals, keeps **all** motion windows (preserving non-person events alongside `yolo11n-pose.pt` `personDetected` / `personPeakMs` tags), muxes wall-clock S330 room audio (with camera audio fallback) directly into self-contained 2s `.ts` segments in `tapes/motion_YYYY-MM-DD/`, populates `thumbs/YYYY-MM-DD.db`, and deletes completed past-day raw chunks (with a 90 GB safety cap).
+- **Single-Stream Playback & UI Reviewer (`/#footage`):** `stream_tape_fmp4()` streams video + embedded AAC audio together inside `/api/tape/stream.mp4` (`X-Stream-Has-Audio: 1`) for native unmuted `<video>` playback without separate `<audio>` syncing, while `motion_events.json` powers `👤 Person` / `⚡ Motion` badges, `All Events | 👤 Person | ⚡ Non-Person` filtering, and the `⚡ Scan Today Now` trigger (`POST /api/backup247/compact`).

@@ -9252,6 +9252,301 @@ class ShowDirectorTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_remote_mic_hpf130_dsp_lifting_prompt_vad_and_low_battery_alert(self) -> None:
+        import armory_cam_server as acs
+        import room_voice as rv
+
+        sr = 16_000
+        # 1. prepare_remote_mic_audio strips 55 Hz bass while leveling quiet 450 Hz voice cleanly
+        t1 = np.linspace(0.0, 1.5, int(1.5 * sr), endpoint=False, dtype=np.float32)
+        sub_bass = 0.40 * np.sin(2.0 * np.pi * 55.0 * t1)
+        sub_out = rv.prepare_remote_mic_audio(sub_bass)
+        self.assertLess(float(np.sqrt(np.mean(sub_out * sub_out))), 0.02)
+
+        quiet_vox = 0.03 * np.sin(2.0 * np.pi * 450.0 * t1)
+        vox_out = rv.prepare_remote_mic_audio(quiet_vox)
+        vox_rms = float(np.sqrt(np.mean(vox_out * vox_out)))
+        self.assertGreater(vox_rms, 0.08)
+        self.assertLessEqual(float(np.max(np.abs(vox_out))), 0.91)
+
+        # 2. build_remote_mic_prompt strips TV/guest clutter while keeping lifting grammar & active exercise
+        prompt, hotwords = rv.build_remote_mic_prompt(
+            "hey jarvis",
+            ["Incline Dumbbell Press", "SmartSpin TV", "Matt just got here", "Ryder is here", "Jared and Mark"],
+        )
+        self.assertIn("225 for 10", prompt)
+        self.assertIn("Incline Dumbbell Press", prompt)
+        self.assertIn("Incline Dumbbell Press", hotwords)
+        for blocked in ("SmartSpin", "Matt", "Ryder", "Jared", "Mark"):
+            self.assertNotIn(blocked, prompt)
+
+        # 3. _vad_cut_remote_pcm ignores 55 Hz rumble + 0 dBFS single-frame click & trims tail after speech
+        n_frames = 44  # ~2.82 s at 1024 samples/frame
+        click_only = []
+        t_fr = np.arange(1024, dtype=np.float32) / float(sr)
+        for idx in range(n_frames):
+            fr = 0.12 * np.sin(2.0 * np.pi * 55.0 * t_fr)
+            if idx == 5:
+                fr[200:220] = 0.98  # transient single-frame switch click
+            click_only.append(fr)
+        _, st_click = rv._vad_cut_remote_pcm(iter(click_only), sr=sr, max_sec=4.5, silence_stop_sec=0.65, no_speech_timeout_sec=2.0)
+        self.assertFalse(st_click["speech_detected"], f"Sub-bass/click falsely triggered speech: {st_click}")
+        self.assertEqual(st_click["stop_reason"], "no_speech_timeout")
+        self.assertEqual(st_click["vad_engine"], "p20_hpf130")
+
+        # Speech burst (14 frames ~0.9s) followed by 2s silence stops cleanly at ~0.65s sil & crops trailing noise
+        speech_then_sil = []
+        for idx in range(50):
+            if 4 <= idx < 18:
+                speech_then_sil.append(0.15 * np.sin(2.0 * np.pi * 440.0 * t_fr))
+            else:
+                speech_then_sil.append(0.001 * np.sin(2.0 * np.pi * 55.0 * t_fr))
+        cut_aud, st_sp = rv._vad_cut_remote_pcm(iter(speech_then_sil), sr=sr, max_sec=4.5, silence_stop_sec=0.65)
+        self.assertTrue(st_sp["speech_detected"])
+        self.assertEqual(st_sp["stop_reason"], "vad_silence")
+        self.assertLess(float(len(cut_aud)) / float(sr), 1.65)
+
+        # 4. _maybe_warn_clicker_low_battery alerts once per 30 min only for <=25% clicker events
+        tmp2 = Path(tempfile.mkdtemp(prefix="armory_low_batt_"))
+        try:
+            srv = acs.ArmoryCamService(root_dir=tmp2, voice_autostart=False)
+            spoken: list[str] = []
+            srv.play_house_audio_test = lambda params: spoken.append(str(params.get("text") or "")) or {"ok": True}  # type: ignore[method-assign]
+            self.assertFalse(srv._maybe_warn_clicker_low_battery({"source": "armoryclicker", "batt_pct": 80}, delay_sec=0.0))
+            self.assertFalse(srv._maybe_warn_clicker_low_battery({"source": "bt_button", "batt_pct": 12}, delay_sec=0.0))
+            self.assertTrue(srv._maybe_warn_clicker_low_battery({"source": "armoryclicker", "batt_pct": 18}, delay_sec=0.0))
+            self.assertFalse(srv._maybe_warn_clicker_low_battery({"source": "armoryclicker", "batt_pct": 15}, delay_sec=0.0))
+            time.sleep(0.12)
+            self.assertEqual(len(spoken), 1)
+            self.assertIn("18 percent", spoken[0])
+        finally:
+            shutil.rmtree(tmp2, ignore_errors=True)
+
+    def test_backup247_capture_yield_and_raw_s330_audio_buffer(self) -> None:
+        ff = ac.resolve_tool_bin("ffmpeg", "ARMORY_CAM_FFMPEG")
+        if not shutil.which(ff) and not Path(ff).is_file():
+            self.skipTest("ffmpeg unavailable")
+        tmp = Path(tempfile.mkdtemp(prefix="armory_b247_"))
+        svc = ac.ArmoryCamService(root_dir=tmp)
+        try:
+            app = ac.create_app(svc)
+            client = app.test_client()
+            client.post(
+                "/api/config",
+                json={
+                    "motionRecord247": False,
+                    "backup247Enabled": True,
+                    "cameras": [
+                        {"name": "Rack Cam", "slug": "rack_cam", "rtspUrl": "rtsp://127.0.0.1:1/ch0", "enabled": True, "defish": False},
+                    ],
+                },
+            )
+            self.assertTrue(svc.backup247_enabled)
+            self.assertFalse(svc.motion_record_247)
+            self.assertEqual(svc.room_audio._raw_backup_root, (svc.backup247_root / "s330_audio").resolve())
+
+            # Unconditional raw S330 buffer writes raw_aud_*.m4a even when activity_gated is True & quiet
+            svc.room_audio.raw_segment_sec = 2.0
+            svc.room_audio.start()
+            sr = 16_000
+            t_arr = np.linspace(0.0, 1.5, int(sr * 1.5), endpoint=False, dtype=np.float32)
+            quiet_pcm = 0.002 * np.sin(2.0 * np.pi * 240.0 * t_arr)
+            t0 = datetime(2026, 11, 28, 9, 0, 0).timestamp()
+            svc.room_audio.push_pcm(quiet_pcm, sr, wall_end_s=t0 + 1.5)
+            svc.room_audio.push_pcm(quiet_pcm, sr, wall_end_s=t0 + 3.0)
+            svc.room_audio.flush_now(blocking=True)
+            deadline_a = time.monotonic() + 3.0
+            raw_auds: list[Path] = []
+            while time.monotonic() < deadline_a:
+                raw_auds = list((svc.backup247_root / "s330_audio").rglob("raw_aud_*.m4a"))
+                if raw_auds:
+                    break
+                time.sleep(0.1)
+            self.assertGreaterEqual(len(raw_auds), 1)
+            # Activity-gated audio_tapes should remain empty because audio was quiet
+            self.assertEqual(list((tmp / "audio_tapes").rglob("aud_*.m4a")), [])
+
+            # Check capture mode mutual exclusion: when workout starts, backup yields; when idle, backup runs
+            started_modes: list[str] = []
+
+            def _fake_backup_loop(cam):
+                started_modes.append(f"backup:{cam.slug}")
+
+            def _fake_rtsp_loop(cam):
+                started_modes.append(f"full:{cam.slug}")
+
+            svc._backup_capture_loop = _fake_backup_loop  # type: ignore[method-assign]
+            svc._rtsp_capture_loop = _fake_rtsp_loop  # type: ignore[method-assign]
+            with svc.lock:
+                svc._started = True
+                svc._restart_capture_workers()
+            time.sleep(0.15)
+            self.assertIn("backup:rack_cam", started_modes)
+
+            svc.start_session("sess_yield", "Push")
+            time.sleep(0.15)
+            self.assertIn("full:rack_cam", started_modes)
+            st = client.get("/api/backup247/status").get_json()
+            self.assertTrue(st["enabled"])
+            self.assertGreaterEqual(st["rawFiles"], 1)
+        finally:
+            svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_nightly_motion_compactor_person_nonperson_workout_skip_and_muxed_audio(self) -> None:
+        ff = ac.resolve_tool_bin("ffmpeg", "ARMORY_CAM_FFMPEG")
+        fp = ac.resolve_tool_bin("ffprobe", "ARMORY_CAM_FFPROBE")
+        if not (shutil.which(ff) or Path(ff).is_file()):
+            self.skipTest("ffmpeg unavailable")
+        try:
+            from server.armory_cam import nightly_motion_compactor as nmc
+        except ImportError:
+            import nightly_motion_compactor as nmc
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_compact_test_"))
+        svc = ac.ArmoryCamService(root_dir=tmp)
+        try:
+            app = ac.create_app(svc)
+            client = app.test_client()
+            client.post(
+                "/api/config",
+                json={
+                    "motionRecord247": False,
+                    "backup247Enabled": True,
+                    "cameras": [
+                        {"name": "Rack Cam", "slug": "rack_cam", "rtspUrl": "", "enabled": True, "defish": False, "motionThreshold": 2.0},
+                    ],
+                },
+            )
+            past_day = "2026-11-27"
+            day_dt = datetime(2026, 11, 27, 10, 0, 0)
+            chunk_s_ms = int(day_dt.timestamp() * 1000)
+            raw_dir = svc.backup247_root / "rack_cam"
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            mkv_path = raw_dir / f"raw_{day_dt.strftime('%Y%m%d_%H%M%S')}.mkv"
+
+            w, h, fps = 320, 180, 10
+            vw_proc = subprocess.Popen(
+                [
+                    ff, "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}", "-r", str(fps),
+                    "-i", "pipe:0",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-g", str(fps), "-pix_fmt", "yuv420p",
+                    str(mkv_path),
+                ],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+            assert vw_proc.stdin is not None
+            for sec in range(65):
+                for f_i in range(fps):
+                    img = np.zeros((h, w, 3), dtype=np.uint8)
+                    img[:] = (22, 24, 28)
+                    if 20 <= sec < 30:
+                        x_pos = 40 + ((sec * fps + f_i) * 7) % 180
+                        cv2.rectangle(img, (x_pos, 30), (x_pos + 60, 140), (0, 230, 180), -1)
+                    elif 45 <= sec < 55:
+                        x_pos = 50 + ((sec * fps + f_i) * 9) % 170
+                        cv2.circle(img, (x_pos, 90), 34, (40, 140, 255), -1)
+                    vw_proc.stdin.write(img.tobytes())
+            vw_proc.stdin.close()
+            vw_proc.wait(timeout=30)
+            self.assertTrue(mkv_path.is_file() and mkv_path.stat().st_size > 10_000)
+
+            s330_day = svc.backup247_root / "s330_audio" / past_day
+            s330_day.mkdir(parents=True, exist_ok=True)
+            aud_s_ms = chunk_s_ms - 5000
+            aud_e_ms = chunk_s_ms + 75_000
+            raw_m4a = s330_day / f"raw_aud_{aud_s_ms}_{aud_e_ms}.m4a"
+            subprocess.run(
+                [
+                    ff, "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "sine=frequency=520:sample_rate=48000:duration=80",
+                    "-c:a", "aac", "-b:a", "64k", str(raw_m4a),
+                ],
+                check=True,
+                timeout=20,
+            )
+
+            w_cam_dir = svc.tapes_root / "workout_test" / "rack_cam"
+            w_cam_dir.mkdir(parents=True, exist_ok=True)
+            from datetime import timedelta as _td
+            w_dt = day_dt + _td(seconds=2)
+            (w_cam_dir / f"seg_{w_dt.strftime('%Y%m%d_%H%M%S')}.ts").write_bytes(b"W" * 4096)
+
+            def _fake_yolo(windows, chunks_by_slug, ffmpeg_bin, model_path):
+                for win in windows:
+                    mid = (win["startMs"] + win["endMs"]) // 2
+                    rel_s = (mid - chunk_s_ms) / 1000.0
+                    if rel_s < 38.0:
+                        win["personDetected"] = True
+                        win["personCount"] = 1
+                        win["personMaxConf"] = 0.89
+                        win["personPeakMs"] = mid
+                        win["personTimestampsMs"] = [mid]
+
+            orig_yolo = nmc.detect_persons_in_windows
+            nmc.detect_persons_in_windows = _fake_yolo
+            try:
+                res = nmc.compact_day(
+                    svc.root,
+                    svc.backup247_root,
+                    past_day,
+                    cameras=svc.cameras,
+                    room_audio=svc.room_audio,
+                    thumb_store=svc.thumb_store,
+                    ffmpeg_bin=ff,
+                    ffprobe_bin=fp,
+                    delete_raw=True,
+                    pre_roll_sec=2,
+                    post_roll_sec=2,
+                    merge_gap_sec=2,
+                )
+            finally:
+                nmc.detect_persons_in_windows = orig_yolo
+
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["windowsKept"], 2, f"Expected both person + non-person windows kept: {res}")
+            self.assertEqual(res["personWindows"], 1)
+            self.assertEqual(res["nonPersonWindows"], 1)
+            self.assertGreater(res["segmentsCreated"], 0)
+            self.assertGreater(res["thumbsSaved"], 0)
+            self.assertFalse(mkv_path.exists())
+            self.assertFalse(raw_m4a.exists())
+
+            m_cam_dir = svc.tapes_root / f"motion_{past_day}" / "rack_cam"
+            ts_segs = sorted(m_cam_dir.glob("seg_*.ts"))
+            self.assertGreaterEqual(len(ts_segs), 4)
+            probe_json = json.loads(
+                subprocess.check_output(
+                    [fp, "-v", "error", "-show_entries", "stream=codec_type,codec_name", "-of", "json", str(ts_segs[0])],
+                    text=True,
+                )
+            )
+            ctypes = {s["codec_type"] for s in probe_json["streams"]}
+            self.assertEqual(ctypes, {"video", "audio"}, f"Expected muxed video+audio in {ts_segs[0]}: {probe_json}")
+
+            tl = client.get(f"/api/tape/timeline?sessionId=motion_{past_day}&camera=Rack%20Cam&source=motion").get_json()
+            self.assertTrue(tl["hasEmbeddedAudio"])
+            self.assertTrue(tl["hasAudio"])
+            self.assertEqual(len(tl["motionEvents"]), 2)
+            self.assertTrue(any(e["personDetected"] for e in tl["motionEvents"]))
+            self.assertTrue(any(not e["personDetected"] for e in tl["motionEvents"]))
+
+            s_ms = tl["minMs"]
+            stream_resp = client.get(
+                f"/api/tape/stream.mp4?sessionId=motion_{past_day}&camera=Rack%20Cam&source=motion&startMs={s_ms}&maxSec=15&audio=1"
+            )
+            self.assertEqual(stream_resp.status_code, 200)
+            self.assertEqual(stream_resp.headers.get("X-Stream-Has-Audio"), "1")
+            mp4_bytes = stream_resp.data
+            self.assertGreater(len(mp4_bytes), 4000)
+            self.assertIn(b"mp4a", mp4_bytes)
+        finally:
+            svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()
