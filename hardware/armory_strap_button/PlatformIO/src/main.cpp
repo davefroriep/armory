@@ -9,6 +9,7 @@
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <driver/gpio.h>
+#include <driver/usb_serial_jtag.h>
 #include <esp_sleep.h>
 #include <math.h>
 
@@ -43,6 +44,7 @@ static uint32_t gBaseAwakeSec = 0;
 static uint32_t gLastSavedAwakeSec = 0;
 static uint16_t gSleepMin = DEFAULT_SLEEP_MIN;
 static uint32_t gSleepTimeoutMs = WORKOUT_AWAKE_MS;
+static uint8_t gMicGain = DEFAULT_MIC_GAIN;
 
 RTC_DATA_ATTR static RtcWifiCache gRtcWifi = {};
 RTC_DATA_ATTR static RtcBootDiag  gDiag = {};
@@ -163,7 +165,13 @@ static void onButtonAction(const char* action, uint8_t btnId, const char* gestur
     doc["button"] = btnId;
     doc["gesture"] = gesture;
     doc["batt_pct"] = battPct;
+    doc["batt_v"] = battV;
     doc["batt_source"] = battSrc;
+    doc["rssi"] = WiFi.RSSI();
+    doc["mic_ready"] = mic.isReady();
+    doc["mic_gain"] = gMicGain;
+    doc["mic_ip"] = WiFi.localIP().toString();
+    doc["mic_url"] = String("http://") + WiFi.localIP().toString() + "/api/mic/record?sec=5&gain=" + String(gMicGain);
     String payload;
     serializeJson(doc, payload);
     int code = http.POST(payload);
@@ -313,6 +321,8 @@ static void setupHttp() {
     doc["batt_v"] = battV;
     doc["batt_source"] = battSrc;
     doc["mic_ready"] = mic.isReady();
+    doc["mic_gain"] = gMicGain;
+    doc["usb_plugged"] = usb_serial_jtag_is_connected();
 
     // Boot & Wake diagnostics telemetry
     doc["reset_reason"] = resetReasonName(static_cast<esp_reset_reason_t>(gDiag.lastResetReason));
@@ -383,6 +393,10 @@ static void setupHttp() {
         gSleepTimeoutMs = static_cast<uint32_t>(gSleepMin) * 60UL * 1000UL;
         prefs.putUShort("sleep_min", gSleepMin);
       }
+      if (body["mic_gain"].is<uint8_t>()) {
+        gMicGain = constrain(body["mic_gain"].as<uint8_t>(), static_cast<uint8_t>(2), static_cast<uint8_t>(12));
+        prefs.putUChar("mic_gain", gMicGain);
+      }
     }
     gLastActivityMs = millis();
     server.send(200, "application/json", "{\"ok\":true}");
@@ -435,9 +449,9 @@ static void setupHttp() {
   });
 
   server.on("/api/mic/level", HTTP_GET, []() {
-    float gain = server.hasArg("gain") ? constrain(server.arg("gain").toFloat(), 1.0f, 16.0f) : 4.0f;
+    float gain = server.hasArg("gain") ? constrain(server.arg("gain").toFloat(), 1.0f, 16.0f) : static_cast<float>(gMicGain);
     MicLevelReport rep;
-    bool ok = mic.sampleLevel(rep, gain, 80);
+    bool ok = mic.sampleLevel(rep, gain, 40);
     gLastActivityMs = millis();
 
     JsonDocument doc;
@@ -465,9 +479,11 @@ static void setupHttp() {
       return;
     }
     uint8_t sec = server.hasArg("sec") ? static_cast<uint8_t>(constrain(server.arg("sec").toInt(), 1L, 6L)) : 3;
-    float gain = server.hasArg("gain") ? constrain(server.arg("gain").toFloat(), 1.0f, 16.0f) : 4.0f;
+    float gain = server.hasArg("gain") ? constrain(server.arg("gain").toFloat(), 1.0f, 16.0f) : static_cast<float>(gMicGain);
     WiFiClient client = server.client();
-    mic.streamWav(client, sec, gain);
+    uint32_t samplesSent = 0;
+    mic.streamWav(client, sec, gain, &samplesSent);
+    diagLog(gDiag, "mic stream %.2fs (%ux)", samplesSent / static_cast<float>(MIC_SAMPLE_RATE), static_cast<unsigned>(gain));
     gLastActivityMs = millis();
   });
 
@@ -520,6 +536,7 @@ void setup() {
   buttons.trainingMode = false;
   uint8_t savedMode = prefs.getUChar("mode", static_cast<uint8_t>(DEFAULT_LAYOUT_MODE));
   buttons.mode = savedMode == 1 ? ButtonLayoutMode::ONE_BUTTON : ButtonLayoutMode::TWO_BUTTON;
+  gMicGain = constrain(prefs.getUChar("mic_gain", DEFAULT_MIC_GAIN), static_cast<uint8_t>(2), static_cast<uint8_t>(12));
 
   setupHttp();
   gDiag.lastReadyMs = millis();
@@ -579,6 +596,10 @@ void loop() {
 
     if ((nowEnd / 1000UL) - gLastSavedAwakeSec >= 60UL) {
       saveAwakeCounter();
+    }
+
+    if (usb_serial_jtag_is_connected()) {
+      gLastActivityMs = nowEnd;
     }
 
     if (nowEnd >= gLastActivityMs && (nowEnd - gLastActivityMs) >= gSleepTimeoutMs) {

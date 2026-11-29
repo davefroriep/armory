@@ -9,7 +9,7 @@
 // Host Identity
 constexpr const char* DEVICE_NAME   = "ArmoryClicker";
 constexpr const char* MDNS_HOSTNAME = "armoryclicker";
-constexpr const char* FW_REVISION   = "Rev v3.1.0";
+constexpr const char* FW_REVISION   = "Rev v3.2.0";
 
 // Static IPv4 matching Verizon CR1000A permanent lease (~250ms wake; auto-fallbacks to DHCP at 2.5s)
 constexpr uint8_t STATIC_IP_OCTETS[4]   = {192, 168, 1, 34};
@@ -35,6 +35,7 @@ constexpr int PIN_MIC_SCK = 2;    // D2 / GPIO2  -> SCK (BCLK)
 constexpr int PIN_MIC_WS  = 21;   // D3 / GPIO21 -> WS  (LRCLK)
 constexpr int PIN_MIC_SD  = 22;   // D4 / GPIO22 -> SD  (DOUT)
 constexpr uint32_t MIC_SAMPLE_RATE = 16000;
+constexpr uint8_t  DEFAULT_MIC_GAIN = 8;   // 8x (+18 dB) w/ soft limiter
 
 // LP502030 250 mAh LiPo Estimate Model (calibrated for WIFI_PS_MIN_MODEM ~22 mA average draw)
 constexpr float BATT_CAPACITY_MAH = 250.0f;

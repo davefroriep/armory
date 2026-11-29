@@ -7,9 +7,10 @@ Intercepts BLE HID consumer control / media buttons (`PICO V0.1` etc. sending Co
   2. Windows `WH_KEYBOARD_LL` hook (including `LLKHF_INJECTED` events from `hidserv`) so Windows
      system volume is swallowed cleanly and deduplicated against Raw Input.
 
-All tap / double-tap / long-hold actions are configurable under either layout:
+All tap / double-tap / triple-tap / long-hold actions are configurable under either layout:
   - `"one_button"`: Both Vol+ and Vol- perform identical configurable `singleAction`,
-    `doubleAction`, and `longAction` gestures (foolproof under-shirt feel).
+    `doubleAction`, `tripleAction` (default `"undo"` -> non-destructive uncheck), and
+    `longAction` gestures (foolproof under-shirt feel).
   - `"two_button"`: Vol+ (`volUpSingle` / `volUpDouble`) and Vol- (`volDownSingle` /
     `volDownDouble`) are configured independently alongside `twoLongAction` (hold either).
 """
@@ -81,6 +82,7 @@ class BtButtonConfig:
     mode: str = "one_button"
     single_action: str = "check"
     double_action: str = "record"
+    triple_action: str = "undo"
     long_action: str = "voice"
     vol_up_single: str = "check"
     vol_up_double: str = "none"
@@ -106,6 +108,7 @@ class BtButtonConfig:
             mode=m,
             single_action=_clean_action(self.single_action, "check"),
             double_action=_clean_action(self.double_action, "record"),
+            triple_action=_clean_action(self.triple_action, "undo"),
             long_action=_clean_action(self.long_action, "voice"),
             vol_up_single=_clean_action(self.vol_up_single, "check"),
             vol_up_double=_clean_action(self.vol_up_double, "none"),
@@ -126,6 +129,7 @@ class BtButtonConfig:
             "mode": c.mode,
             "singleAction": c.single_action,
             "doubleAction": c.double_action,
+            "tripleAction": c.triple_action,
             "longAction": c.long_action,
             "volUpSingle": c.vol_up_single,
             "volUpDouble": c.vol_up_double,
@@ -148,7 +152,7 @@ class BtButtonConfig:
             k in raw for k in ("volUpSingle", "vol_up_single", "volDownSingle", "vol_down_single", "twoLongAction", "two_long_action")
         )
         has_one_keys = any(
-            k in raw for k in ("singleAction", "single_action", "doubleAction", "double_action", "longAction", "long_action")
+            k in raw for k in ("singleAction", "single_action", "doubleAction", "double_action", "tripleAction", "triple_action", "longAction", "long_action")
         )
 
         vol_up_single = raw.get("volUpSingle", raw.get("vol_up_single", "check"))
@@ -165,11 +169,13 @@ class BtButtonConfig:
 
         single_action = raw.get("singleAction", raw.get("single_action", "check"))
         double_action = raw.get("doubleAction", raw.get("double_action", "record"))
+        triple_action = raw.get("tripleAction", raw.get("triple_action", "undo"))
         long_action = raw.get("longAction", raw.get("long_action", "voice"))
         if raw_mode == "one_button" and not has_one_keys:
             # First migration from old unconfigurable one_button -> use clean defaults unless caller sent per-gesture keys
             single_action = raw.get("singleAction", raw.get("single_action", "check"))
             double_action = raw.get("doubleAction", raw.get("double_action", "record"))
+            triple_action = raw.get("tripleAction", raw.get("triple_action", "undo"))
             long_action = raw.get("longAction", raw.get("long_action", "voice"))
 
         mode = "two_button" if raw_mode in ("split", "split_voice", "two_button") else "one_button"
@@ -178,6 +184,7 @@ class BtButtonConfig:
             mode=mode,
             single_action=str(single_action),
             double_action=str(double_action),
+            triple_action=str(triple_action),
             long_action=str(long_action),
             vol_up_single=str(vol_up_single),
             vol_up_double=str(vol_up_double),
@@ -200,7 +207,7 @@ def _default_scheduler(delay_sec: float, fn: Callable[[], None]) -> Callable[[],
 
 
 class BtButtonStateMachine:
-    """Deterministic tap / double-tap / long-hold state machine for 2-key BLE HID buttons."""
+    """Deterministic tap / double-tap / triple-tap / long-hold state machine for 2-key BLE HID buttons."""
 
     def __init__(
         self,
@@ -222,6 +229,7 @@ class BtButtonStateMachine:
         self._tap_pending_cancel: Callable[[], None] | None = None
         self._tap_pending_key: str = ""
         self._tap_pending_held_ms: int = 0
+        self._tap_count: int = 0
         self.press_count: int = 0
         self.last_event: dict[str, Any] | None = None
 
@@ -249,6 +257,7 @@ class BtButtonStateMachine:
             self._tap_pending_cancel = None
             self._tap_pending_key = ""
             self._tap_pending_held_ms = 0
+            self._tap_count = 0
 
     def _emit(self, action: str, *, key: str, gesture: str, held_ms: int = 0) -> None:
         if action not in ("check", "record", "voice", "undo"):
@@ -283,6 +292,11 @@ class BtButtonStateMachine:
             return self.cfg.vol_up_double if key == "vol_up" else self.cfg.vol_down_double
         return self.cfg.double_action
 
+    def _triple_action_for(self, _key: str) -> str:
+        if self.cfg.mode == "two_button":
+            return "none"
+        return self.cfg.triple_action
+
     def on_key_down(self, key: str, now_s: float | None = None) -> None:
         if key not in ("vol_up", "vol_down"):
             return
@@ -294,6 +308,13 @@ class BtButtonStateMachine:
                 return  # Ignore OS key auto-repeat while held
             if (t - self._down_at[key]) < 0.035:
                 return
+            # Pause pending multi-tap flush if continuing a tap sequence so a 2nd/3rd press doesn't time out mid-click
+            if callable(self._tap_pending_cancel) and (self.cfg.mode == "one_button" or self._tap_pending_key == key):
+                try:
+                    self._tap_pending_cancel()
+                except Exception:
+                    pass
+                self._tap_pending_cancel = None
             self._pressed[key] = True
             self._down_at[key] = t
             self._hold_fired[key] = False
@@ -322,7 +343,9 @@ class BtButtonStateMachine:
                         except Exception:
                             pass
                         self._tap_pending_cancel = None
-                        self._tap_pending_key = ""
+                    self._tap_pending_key = ""
+                    self._tap_pending_held_ms = 0
+                    self._tap_count = 0
                     act = self._hold_action_for(key)
                     held = int(round(hold_sec * 1000.0))
                 self._emit(act, key=key, gesture="hold", held_ms=held)
@@ -334,6 +357,7 @@ class BtButtonStateMachine:
             return
         t = time.monotonic() if now_s is None else float(now_s)
         emit_now: tuple[str, str, int] | None = None
+        emit_prev: tuple[str, str, str, int] | None = None
         with self._lock:
             c = self._hold_cancel[key]
             self._hold_cancel[key] = None
@@ -353,23 +377,32 @@ class BtButtonStateMachine:
 
             sgl_act = self._single_action_for(key)
             dbl_act = self._double_action_for(key)
+            trp_act = self._triple_action_for(key)
 
-            # In two-button mode, if a DIFFERENT key has a pending single-tap, flush that key first.
-            if callable(self._tap_pending_cancel) and self.cfg.mode == "two_button" and self._tap_pending_key != key:
+            # In two-button mode, if a DIFFERENT key has a pending tap sequence, flush that key first.
+            if self.cfg.mode == "two_button" and self._tap_count > 0 and self._tap_pending_key != key:
                 prev_key = self._tap_pending_key
                 prev_held = self._tap_pending_held_ms
-                try:
-                    self._tap_pending_cancel()
-                except Exception:
-                    pass
+                prev_cnt = self._tap_count
+                if callable(self._tap_pending_cancel):
+                    try:
+                        self._tap_pending_cancel()
+                    except Exception:
+                        pass
                 self._tap_pending_cancel = None
                 self._tap_pending_key = ""
-                prev_act = self._single_action_for(prev_key)
+                self._tap_pending_held_ms = 0
+                self._tap_count = 0
+                prev_act = self._double_action_for(prev_key) if prev_cnt >= 2 else self._single_action_for(prev_key)
+                prev_gest = "double_tap" if prev_cnt >= 2 else "tap"
                 if prev_act != "none":
-                    self._emit(prev_act, key=prev_key, gesture="tap", held_ms=prev_held)
+                    emit_prev = (prev_act, prev_key, prev_gest, prev_held)
 
-            if dbl_act == "none":
-                # Zero-delay fast single tap whenever double-tap is not mapped for this button
+            if dbl_act == "none" and trp_act == "none":
+                # Zero-delay fast single tap whenever multi-tap is not mapped for this button
+                self._tap_count = 0
+                self._tap_pending_key = ""
+                self._tap_pending_held_ms = 0
                 if sgl_act != "none":
                     emit_now = (sgl_act, "tap", held_ms)
             else:
@@ -379,29 +412,53 @@ class BtButtonStateMachine:
                     except Exception:
                         pass
                     self._tap_pending_cancel = None
+
+                self._tap_count += 1
+                self._tap_pending_key = key
+                self._tap_pending_held_ms = held_ms
+
+                if self._tap_count >= 3:
+                    self._tap_count = 0
                     self._tap_pending_key = ""
                     self._tap_pending_held_ms = 0
-                    emit_now = (dbl_act, "double_tap", held_ms)
+                    if trp_act != "none":
+                        emit_now = (trp_act, "triple_tap", held_ms)
+                    elif dbl_act != "none":
+                        emit_now = (dbl_act, "double_tap", held_ms)
+                elif self._tap_count == 2 and trp_act == "none":
+                    self._tap_count = 0
+                    self._tap_pending_key = ""
+                    self._tap_pending_held_ms = 0
+                    if dbl_act != "none":
+                        emit_now = (dbl_act, "double_tap", held_ms)
                 else:
                     dt_sec = float(self.cfg.double_tap_ms) / 1000.0
-                    self._tap_pending_key = key
-                    self._tap_pending_held_ms = held_ms
 
-                    def _on_single_tap() -> None:
+                    def _on_tap_timeout() -> None:
                         with self._lock:
                             if self._tap_pending_cancel is None:
                                 return
                             k_snap = self._tap_pending_key or key
                             h_snap = self._tap_pending_held_ms
+                            cnt_snap = self._tap_count
                             self._tap_pending_cancel = None
                             self._tap_pending_key = ""
                             self._tap_pending_held_ms = 0
-                            act = self._single_action_for(k_snap)
+                            self._tap_count = 0
+                            if cnt_snap >= 2:
+                                act = self._double_action_for(k_snap)
+                                gest = "double_tap"
+                            else:
+                                act = self._single_action_for(k_snap)
+                                gest = "tap"
                         if act != "none":
-                            self._emit(act, key=k_snap, gesture="tap", held_ms=h_snap)
+                            self._emit(act, key=k_snap, gesture=gest, held_ms=h_snap)
 
-                    self._tap_pending_cancel = self._schedule(dt_sec, _on_single_tap)
+                    self._tap_pending_cancel = self._schedule(dt_sec, _on_tap_timeout)
 
+        if emit_prev is not None:
+            p_act, p_key, p_gest, p_held = emit_prev
+            self._emit(p_act, key=p_key, gesture=p_gest, held_ms=p_held)
         if emit_now is not None:
             act, gest, h_ms = emit_now
             self._emit(act, key=key, gesture=gest, held_ms=h_ms)
@@ -495,8 +552,7 @@ class BtButtonListener:
         self._raw_hwnd: Any = None
         self._raw_devices: dict[int, dict[str, Any]] = {}
         self._raw_pressed_by_dev: dict[int, set[str]] = {}
-        self._last_raw_event_at: dict[str, float] = {"vol_up": -10.0, "vol_down": -10.0}
-        self._last_ll_seen_at: dict[str, float] = {"vol_up": -10.0, "vol_down": -10.0}
+        self._last_enqueued_at: dict[tuple[str, bool], tuple[float, str]] = {}
         self.hook_active: bool = False
         self.hook_error: str | None = None
         self.raw_input_active: bool = False
@@ -521,21 +577,33 @@ class BtButtonListener:
             except Exception as exc:
                 self.log.warning("BT button action %s failed: %s", action, exc)
 
-    def simulate_action(self, action: str, *, key: str = "test") -> dict[str, Any]:
+    def simulate_action(
+        self,
+        action: str,
+        *,
+        key: str = "test",
+        extra_meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         clean = str(action or "").strip().lower()
         if clean not in ("check", "record", "voice", "undo"):
             raise ValueError(f"Unsupported button action '{action}'")
-        meta = {
+        extra = extra_meta if isinstance(extra_meta, dict) else {}
+        src = str(extra.get("source") or "test").strip() or "test"
+        meta: dict[str, Any] = {
             "key": key,
-            "gesture": "test",
+            "gesture": str(extra.get("gesture") or "test"),
+            "source": src,
             "action": clean,
-            "heldMs": 0,
+            "heldMs": int(extra.get("heldMs") or 0),
             "tsMs": int(time.time() * 1000),
             "mode": self.cfg.mode,
         }
+        for k in ("mic_ready", "mic_url", "mic_gain", "mic_ip", "batt_pct", "batt_v", "batt_source", "rssi"):
+            if k in extra:
+                meta[k] = extra[k]
         with self._lock:
             self._sm.last_event = dict(meta)
-            self.last_source = "test"
+            self.last_source = src
         result: Any = None
         cb = self._on_action_cb
         if callable(cb):
@@ -610,13 +678,26 @@ class BtButtonListener:
             self._keepalive_thread.join(timeout=1.0)
             self._keepalive_thread = None
 
-    def _enqueue_key(self, key: str, is_down: bool, now_s: float, source: str) -> None:
+    def ingest_source_edge(self, key: str, is_down: bool, now_s: float, source: str) -> bool:
+        """Deduplicate simultaneous raw_hid + ll_hook notifications per (key, is_down) edge."""
+        if key not in ("vol_up", "vol_down"):
+            return False
         with self._lock:
+            if not self.cfg.enabled:
+                return False
+            prev = self._last_enqueued_at.get((key, is_down))
+            if prev is not None and prev[1] != source and (now_s - prev[0]) < 0.080:
+                return False
+            self._last_enqueued_at[(key, is_down)] = (now_s, source)
             self.last_source = source
         try:
             self._queue.put_nowait((key, is_down, now_s, source))
+            return True
         except queue.Full:
-            pass
+            return False
+
+    def _enqueue_key(self, key: str, is_down: bool, now_s: float, source: str) -> None:
+        self.ingest_source_edge(key, is_down, now_s, source)
 
     def _worker_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -740,13 +821,9 @@ class BtButtonListener:
 
             prev = self._raw_pressed_by_dev.get(h_dev, set())
             for k in sorted(active_now - prev):
-                self._last_raw_event_at[k] = now_s
-                if self.cfg.enabled and (now_s - self._last_ll_seen_at.get(k, -10.0)) > 0.12:
-                    self._enqueue_key(k, True, now_s, "raw_hid")
+                self.ingest_source_edge(k, True, now_s, "raw_hid")
             for k in sorted(prev - active_now):
-                self._last_raw_event_at[k] = now_s
-                if self.cfg.enabled and (now_s - self._last_ll_seen_at.get(k, -10.0)) > 0.12:
-                    self._enqueue_key(k, False, now_s, "raw_hid")
+                self.ingest_source_edge(k, False, now_s, "raw_hid")
             self._raw_pressed_by_dev[h_dev] = active_now
 
     def _hook_loop(self) -> None:
@@ -789,10 +866,18 @@ class BtButtonListener:
         hid.HidP_GetUsages.restype = wt.LONG
         kernel32.GetCurrentThreadId.argtypes = []
         kernel32.GetCurrentThreadId.restype = wt.DWORD
+        kernel32.GetCurrentThread.argtypes = []
+        kernel32.GetCurrentThread.restype = wt.HANDLE
+        kernel32.SetThreadPriority.argtypes = [wt.HANDLE, ctypes.c_int]
+        kernel32.SetThreadPriority.restype = wt.BOOL
         kernel32.GetModuleHandleW.argtypes = [wt.LPCWSTR]
         kernel32.GetModuleHandleW.restype = wt.HINSTANCE
 
         self._hook_tid = int(kernel32.GetCurrentThreadId())
+        try:
+            kernel32.SetThreadPriority(kernel32.GetCurrentThread(), 1)  # THREAD_PRIORITY_ABOVE_NORMAL
+        except Exception:
+            pass
 
         # 1. Message-only window + Raw Input HID Consumer Control sink (filtered to PICO / BLE HID)
         @_WNDPROC
@@ -870,10 +955,8 @@ class BtButtonListener:
                             is_up = int(w_param) in (WM_KEYUP, WM_SYSKEYUP)
                             if is_down or is_up:
                                 now_s = time.monotonic()
-                                self._last_ll_seen_at[key] = now_s
-                                if (now_s - self._last_raw_event_at.get(key, -10.0)) > 0.12:
-                                    src = "ll_hook_inj" if (int(kb.flags) & 0x10) else "ll_hook"
-                                    self._enqueue_key(key, is_down, now_s, src)
+                                src = "ll_hook_inj" if (int(kb.flags) & 0x10) else "ll_hook"
+                                self.ingest_source_edge(key, is_down, now_s, src)
                                 if cfg.swallow_volume_keys:
                                     return 1
                 except Exception:

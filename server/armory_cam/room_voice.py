@@ -2236,6 +2236,92 @@ def looks_like_workout_app_command(text: str, wake_word: str = "hey armory") -> 
     )
 
 
+def _vad_cut_remote_pcm(
+    frame_iter,
+    *,
+    sr: int = SAMPLE_RATE_16K,
+    max_sec: float = 4.5,
+    silence_stop_sec: float = 0.75,
+    min_speech_sec: float = 0.18,
+    no_speech_timeout_sec: float = 2.8,
+) -> tuple[np.ndarray, dict[str, Any]]:
+    """Consume streaming 16 kHz PCM frames and stop as soon as post-speech silence reaches silence_stop_sec."""
+    chunks: list[np.ndarray] = []
+    pre_dbs: list[float] = []
+    floor_db = -42.0
+    peak_db = -90.0
+    speech_detected = False
+    consec_speech = 0
+    elapsed_sec = 0.0
+    speech_sec = 0.0
+    sil_sec = 0.0
+    stop_reason = "eof"
+
+    for raw_frame in frame_iter:
+        if raw_frame is None or len(raw_frame) == 0:
+            continue
+        arr = np.asarray(raw_frame)
+        if np.issubdtype(arr.dtype, np.integer):
+            f32 = (arr.astype(np.float32) / 32768.0).clip(-1.0, 1.0)
+        else:
+            f32 = arr.astype(np.float32).clip(-1.0, 1.0)
+        chunks.append(f32)
+        dur = float(len(f32)) / float(max(1, sr))
+        elapsed_sec += dur
+
+        rms = float(np.sqrt(np.mean(f32 * f32) + 1e-12))
+        frame_db = 20.0 * math.log10(max(rms, 1e-5))
+        if frame_db > peak_db:
+            peak_db = frame_db
+
+        if not speech_detected:
+            pre_dbs.append(frame_db)
+            if len(pre_dbs) <= 6:
+                floor_db = max(-65.0, min(-28.0, float(np.percentile(pre_dbs, 30))))
+            elif frame_db < floor_db:
+                floor_db = max(-65.0, 0.8 * floor_db + 0.2 * frame_db)
+
+            onset_thresh = max(floor_db + 7.5, -36.0)
+            if frame_db > -22.0:
+                speech_detected = True
+                speech_sec += dur
+            elif frame_db > onset_thresh:
+                consec_speech += 1
+                if consec_speech >= 2:
+                    speech_detected = True
+                    speech_sec += dur * consec_speech
+            else:
+                consec_speech = 0
+
+            if not speech_detected and elapsed_sec >= no_speech_timeout_sec:
+                stop_reason = "no_speech_timeout"
+                break
+        else:
+            sil_thresh = max(floor_db + 5.0, -39.0)
+            if frame_db >= sil_thresh:
+                speech_sec += dur
+                sil_sec = 0.0
+            else:
+                sil_sec += dur
+                if speech_sec >= min_speech_sec and sil_sec >= silence_stop_sec:
+                    stop_reason = "vad_silence"
+                    break
+
+        if elapsed_sec >= max_sec:
+            stop_reason = "max_sec"
+            break
+
+    audio = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
+    return audio, {
+        "speech_detected": bool(speech_detected),
+        "duration_sec": round(elapsed_sec, 3),
+        "speech_sec": round(speech_sec, 3),
+        "floor_db": round(floor_db, 1),
+        "peak_db": round(peak_db, 1),
+        "stop_reason": stop_reason,
+    }
+
+
 class RoomVoiceService:
     """Manages PowerConf S330 audio capture, Whisper ASR, SSE broadcast, and speaker feedback."""
 
@@ -2315,6 +2401,7 @@ class RoomVoiceService:
         self._release_wake_duck_on_play_done = False
         self._wake_duck_release_timer: threading.Timer | None = None
         self._didnt_catch_streak: int = 0
+        self._remote_mic_gen: int = 0
 
         self._stream: sd.InputStream | None = None
         self._aec_stream: sd.InputStream | None = None
@@ -2919,6 +3006,186 @@ class RoomVoiceService:
             },
         )
         return {"ok": True, "armedUntilMs": armed_until, "ducked": bool(ducked), "source": source}
+
+    def trigger_remote_mic_wake(
+        self,
+        *,
+        mic_url: str,
+        source: str = "armoryclicker",
+        max_sec: float = 4.5,
+        silence_stop_sec: float = 0.75,
+        lead_delay_ms: int = 280,
+    ) -> dict[str, Any]:
+        """Duck audio, wait briefly for hand clear, pull INMP441 WAV stream w/ VAD early-stop & transcribe."""
+        now_ms = int(time.time() * 1000)
+        win_ms = max(2_000, int(round(max_sec * 1000.0)))
+        clean_src = str(source or "armoryclicker").strip() or "armoryclicker"
+        with self.lock:
+            self._remote_mic_gen += 1
+            gen = self._remote_mic_gen
+            self._rescue_active = False
+            self._rescue_chunks.clear()
+            self._rescue_post_samples = 0
+            self._didnt_catch_streak = 0
+            self._mute_until_mono = time.monotonic() + max_sec + 1.5
+            self._detector.reset()
+            self._aec_vad_detector.reset()
+            self.armed_until_ms = now_ms + win_ms
+            self._oww_awaiting_cmd = True
+            self._armed_by_manual_wake = True
+            if self._started:
+                self._ensure_model_loading_locked()
+            self._bump_status_locked()
+            armed_until = self.armed_until_ms
+            if self.sse_clients > 0:
+                wake = self._effective_wake_word_locked()
+                client_wake = (self._client_wake_word or wake).strip().lower() or wake
+                arm_text = format_wake_display(client_wake)
+                self.event_seq += 1
+                self._events.append({
+                    "type": "transcript",
+                    "id": self.event_seq,
+                    "tsMs": now_ms,
+                    "transcript": arm_text,
+                    "candidates": [arm_text],
+                    "wakeWord": client_wake,
+                })
+                self.seq += 1
+                self._cond.notify_all()
+
+        self._cancel_wake_duck_release_timer()
+        ducked = False
+        duck_info: dict[str, Any] = {}
+        begin_fn = self._wake_duck_cbs.get("begin")
+        if callable(begin_fn):
+            try:
+                res = begin_fn()
+                if isinstance(res, dict):
+                    duck_info = res
+                    ducked = bool(res.get("ducked"))
+            except Exception as exc:
+                self.log.debug("Remote mic duck begin error: %s", exc)
+        with self.lock:
+            if ducked:
+                self._wake_duck_held = True
+                self._release_wake_duck_on_play_done = False
+            self._bump_status_locked()
+        self.play_ready_chime()
+        self._log_voice_event(
+            "remote_mic_wake",
+            {
+                "source": clean_src,
+                "micUrl": mic_url,
+                "maxSec": max_sec,
+                "silenceStopSec": silence_stop_sec,
+                "leadDelayMs": lead_delay_ms,
+                "ducked": bool(ducked),
+                "dropDb": round(float(duck_info.get("dropDb") or 0.0), 1),
+            },
+        )
+
+        def _worker() -> None:
+            if lead_delay_ms > 0:
+                time.sleep(lead_delay_ms / 1000.0)
+            with self.lock:
+                if self._remote_mic_gen != gen:
+                    return
+
+            audio16 = np.zeros(0, dtype=np.float32)
+            stats: dict[str, Any] = {}
+            http_ok = False
+            try:
+                resp = urllib.request.urlopen(mic_url, timeout=1.5)
+                try:
+                    raw_sock = getattr(getattr(resp, "fp", None), "raw", None)
+                    sock = getattr(raw_sock, "_sock", None)
+                    if sock is not None:
+                        sock.settimeout(1.2)
+                    hdr = resp.read(44)
+                    if len(hdr) == 44 and hdr[:4] == b"RIFF" and hdr[8:12] == b"WAVE":
+                        sr = int.from_bytes(hdr[24:28], "little") or SAMPLE_RATE_16K
+
+                        def _iter_frames():
+                            while True:
+                                with self.lock:
+                                    if self._remote_mic_gen != gen:
+                                        return
+                                raw = resp.read(2048)
+                                if not raw:
+                                    return
+                                n_even = (len(raw) // 2) * 2
+                                if n_even > 0:
+                                    yield np.frombuffer(raw[:n_even], dtype="<i2")
+
+                        audio16, stats = _vad_cut_remote_pcm(
+                            _iter_frames(),
+                            sr=sr,
+                            max_sec=max_sec,
+                            silence_stop_sec=silence_stop_sec,
+                        )
+                        http_ok = True
+                finally:
+                    resp.close()
+            except Exception as exc:
+                self.log.warning("Remote mic pull failed (%s -> %s); falling back to S330", mic_url, exc)
+
+            if not http_ok or len(audio16) < int(0.25 * SAMPLE_RATE_16K):
+                with self.lock:
+                    if self._remote_mic_gen != gen:
+                        return
+                    self._mute_until_mono = 0.0
+                self.trigger_manual_wake(source=f"{clean_src}_fallback", arm_window_ms=int(round(max_sec * 1000.0)))
+                return
+
+            if not stats.get("speech_detected"):
+                with self.lock:
+                    if self._remote_mic_gen == gen:
+                        self.armed_until_ms = 0
+                        self._oww_awaiting_cmd = False
+                        self._armed_by_manual_wake = False
+                        self._mute_until_mono = 0.0
+                self._log_voice_event("remote_mic_empty", {"source": clean_src, **stats})
+                self._release_wake_duck_async()
+                return
+
+            t0 = time.perf_counter()
+            try:
+                text = self._transcribe_utterance(audio16, from_rescue=False)
+            except Exception as exc:
+                self.log.warning("Remote mic ASR error: %s", exc)
+                text = ""
+            dt_ms = int(round((time.perf_counter() - t0) * 1000.0))
+
+            if not text or is_hallucination(text):
+                with self.lock:
+                    if self._remote_mic_gen == gen:
+                        self.armed_until_ms = 0
+                        self._oww_awaiting_cmd = False
+                        self._armed_by_manual_wake = False
+                        self._mute_until_mono = 0.0
+                self._log_voice_event("remote_mic_no_text", {"source": clean_src, "text": text, "latencyMs": dt_ms, **stats})
+                self._release_wake_duck_async()
+                return
+
+            with self.lock:
+                wake = self._effective_wake_word_locked()
+            full_text = text if matches_wake_word(text, wake) else f"{format_wake_display(wake)}, {text}"
+            self.log.info(
+                "Remote mic (%s, %s, %.2fs, %dms) -> %r",
+                clean_src,
+                stats.get("stop_reason"),
+                float(stats.get("duration_sec") or 0.0),
+                dt_ms,
+                full_text,
+            )
+            self._emit_transcript(full_text, latency_ms=dt_ms, from_oww=True, source="armoryclicker_mic")
+            time.sleep(0.25)
+            with self.lock:
+                if self._remote_mic_gen == gen:
+                    self._mute_until_mono = 0.0
+
+        threading.Thread(target=_worker, name=f"armory-remote-mic-{gen}", daemon=True).start()
+        return {"ok": True, "mode": "remote_mic", "armedUntilMs": armed_until, "ducked": bool(ducked), "source": clean_src}
 
     @staticmethod
     def _enroll_prompt_for_rep(rep_idx: int, phrase: str) -> str:

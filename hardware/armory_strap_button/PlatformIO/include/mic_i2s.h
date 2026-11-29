@@ -99,7 +99,7 @@ class MicI2S {
     }
   }
 
-  bool sampleLevel(MicLevelReport& out, float gain = 4.0f, uint32_t windowMs = 80) {
+  bool sampleLevel(MicLevelReport& out, float gain = static_cast<float>(DEFAULT_MIC_GAIN), uint32_t windowMs = 40) {
     out = MicLevelReport{};
     if (!ensureEnabled()) {
       out.status = "not_ready";
@@ -159,7 +159,8 @@ class MicI2S {
     return true;
   }
 
-  bool streamWav(WiFiClient& client, uint8_t seconds, float gain) {
+  bool streamWav(WiFiClient& client, uint8_t seconds, float gain, uint32_t* outSamplesSent = nullptr) {
+    if (outSamplesSent) *outSamplesSent = 0;
     if (!ensureEnabled()) return false;
     seconds = constrain(seconds, static_cast<uint8_t>(1), static_cast<uint8_t>(6));
     gain = constrain(gain, 1.0f, 16.0f);
@@ -223,6 +224,7 @@ class MicI2S {
 
     client.flush();
     lastUseMs_ = millis();
+    if (outSamplesSent) *outSamplesSent = sent;
     return sent >= totalSamples;
   }
 
@@ -232,7 +234,12 @@ class MicI2S {
     const float y = x - hpX_ + 0.992f * hpY_;
     hpX_ = x;
     hpY_ = y;
-    const float scaled = y * gain;
+    float scaled = y * gain;
+    if (scaled > 26000.0f) {
+      scaled = 26000.0f + 6767.0f * tanhf((scaled - 26000.0f) / 6767.0f);
+    } else if (scaled < -26000.0f) {
+      scaled = -26000.0f + 6767.0f * tanhf((scaled + 26000.0f) / 6767.0f);
+    }
     if (scaled >= 32767.0f) return 32767;
     if (scaled <= -32768.0f) return -32768;
     return static_cast<int16_t>(lrintf(scaled));

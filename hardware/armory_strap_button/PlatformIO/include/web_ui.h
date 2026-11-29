@@ -108,7 +108,7 @@ static const char WEB_UI_HTML[] PROGMEM = R"rawlit(<!doctype html>
     <div class="row">
       <button id="micMeterBtn" onclick="toggleMicMeter()">Start Live Meter</button>
       <label class="fld">Length<select id="micSec"><option value="2">2s</option><option value="3" selected>3s</option><option value="5">5s</option></select></label>
-      <label class="fld">Gain<select id="micGain"><option value="2">2x (+6 dB)</option><option value="4" selected>4x (+12 dB)</option><option value="8">8x (+18 dB)</option></select></label>
+      <label class="fld">Gain<select id="micGain" onchange="saveMicGain()"><option value="2">2x (+6 dB)</option><option value="4">4x (+12 dB)</option><option value="8" selected>8x (+18 dB, Rec)</option><option value="12">12x (+21 dB)</option></select></label>
       <button id="micRecBtn" class="pri" style="margin-top:14px" onclick="recMic()">Record &amp; Play WAV</button>
       <a id="micDl" style="display:none;margin-top:14px;color:var(--ac);font-size:.84rem;font-weight:600;text-decoration:none" download="armory_mic.wav">Download WAV</a>
     </div>
@@ -141,7 +141,8 @@ static const char WEB_UI_HTML[] PROGMEM = R"rawlit(<!doctype html>
 <script>
 const $ = id => document.getElementById(id);
 let curTrain = false, dirtyInputs = false, recTap = 280, lastEvSeq = null, evRunning = false;
-let micMeterOn = false, micTimer = null, micRecording = false, micBlobUrl = null;
+let micMeterOn = false, micTimer = null, micRecording = false, micBlobUrl = null, statusFails = 0, dirtyMicGain = false;
+function saveMicGain(){ dirtyMicGain = true; post('/api/config','Saved mic gain ('+$('micGain').value+'x)', {mic_gain: +$('micGain').value}).then(()=>{ dirtyMicGain = false; }); }
 function drawWave(pcm){
   const c = $('micWave'), ctx = c.getContext('2d'), w = c.width, h = c.height;
   ctx.clearRect(0,0,w,h);
@@ -236,9 +237,11 @@ async function evLoop(){
   if(curTrain) setTimeout(evLoop, 75); else evRunning = false;
 }
 async function pollStatus(){
+  if(micRecording){ setTimeout(pollStatus, 600); return; }
   try{
     const r = await fetch('/api/status',{cache:'no-store'});
     const d = await r.json();
+    statusFails = 0;
     if(lastEvSeq === null && d.last_event_seq !== undefined) lastEvSeq = d.last_event_seq;
     const wasTrain = curTrain;
     curTrain = !!d.training;
@@ -246,13 +249,14 @@ async function pollStatus(){
     if(curTrain && !wasTrain){ $('gestBig').textContent='WAITING FOR CLICK...'; $('gestBig').style.color='var(--wn)'; }
     if(!curTrain && wasTrain){ $('gestBig').textContent='IDLE (LIVE WORKOUT MODE)'; $('gestBig').style.color='var(--mu)'; }
     $('rev').textContent = (d.rev||'Rev ?') + ' • ' + (d.wifi_ps||'min_modem');
+    if(!dirtyMicGain && d.mic_gain) $('micGain').value = String(d.mic_gain);
     if(!micMeterOn && !micRecording && $('micStat').textContent==='Mic driver: checking...') $('micStat').textContent = d.mic_ready ? 'I2S driver READY — click Start Live Meter or Record & Play WAV' : 'I2S driver NOT READY (check Safe Rescue or pin init)';
     $('net').textContent = (d.ip||'') + ' (' + (d.mdns||'armoryclicker.local') + ')';
     $('battPct').textContent = d.batt_pct + '%';
     $('battPct').style.color = d.batt_pct<=15?'var(--er)':d.batt_pct<=35?'var(--wn)':'var(--ok)';
     $('battSub').textContent = (d.batt_v>0?d.batt_v.toFixed(2)+' V':'Estimated') + ' • ' + (d.batt_source==='adc_a0'?'ADC A0':'Est. (250 mAh / 22 mA)');
     $('rssi').textContent = d.rssi + ' dBm';
-    $('sleepSub').textContent = 'Sleep in '+fmtSec(d.sleep_in_sec)+' ('+d.sleep_min+'m) • Drops: '+d.wifi_drops;
+    $('sleepSub').textContent = (d.usb_plugged ? 'USB connected — deep sleep paused' : ('Sleep in '+fmtSec(d.sleep_in_sec)+' ('+d.sleep_min+'m)')) + ' • Drops: '+d.wifi_drops;
     $('diagSum').textContent = 'Reset: '+(d.reset_reason||'--')+(d.safe_rescue?' [SAFE RESCUE]':'')+' • Wi-Fi: '+(d.wifi_ms||0)+' ms • Ready: '+(d.ready_ms||0)+' ms • POST: '+(d.last_http_ms||0)+' ms • Boots: '+(d.boot_count||0)+' / Sleeps: '+(d.sleep_count||0)+' / Panics: '+(d.panic_count||0);
     const dl = d.diag_log || [];
     $('diagLog').innerHTML = dl.length ? dl.slice().reverse().map(x=>x.replace(/&/g,'&amp;').replace(/</g,'&lt;')).join('<br>') : 'No boot/wake events logged yet.';
@@ -287,7 +291,7 @@ async function pollStatus(){
       $('recBtn').style.display = 'none';
       $('tapLog').textContent = curTrain ? 'Listening silently for button taps...' : 'No raw taps captured yet.';
     }
-  }catch(e){ $('net').textContent='Offline / Reconnecting...'; }
+  }catch(e){ if(++statusFails >= 3) $('net').textContent='Offline / Reconnecting...'; }
   setTimeout(pollStatus, curTrain ? 800 : 2000);
 }
 async function post(url, txt, body){

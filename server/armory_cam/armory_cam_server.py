@@ -9278,11 +9278,23 @@ class ArmoryCamService:
         return None
 
     def execute_bt_button_action(self, action: str, meta: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Execute a PICO V0.1 Bluetooth chest-strap button action directly on OptiPlex."""
+        """Execute a PICO V0.1 or ArmoryClicker Wi-Fi chest-strap button action on OptiPlex."""
         clean = str(action or "").strip().lower()
         wake_disp = format_wake_display(str(self.voice.cfg.wake_word or "hey armory"))
         if clean == "voice":
-            return self.voice.trigger_manual_wake(source="bt_button")
+            info = meta if isinstance(meta, dict) else {}
+            src = str(info.get("source") or "bt_button").strip() or "bt_button"
+            mic_ready = bool(info.get("mic_ready"))
+            mic_url = str(info.get("mic_url") or "").strip()
+            if mic_ready and (mic_url.startswith("http://192.168.") or mic_url.startswith("http://127.0.0.1")):
+                return self.voice.trigger_remote_mic_wake(
+                    mic_url=mic_url,
+                    source=src,
+                    max_sec=4.5,
+                    silence_stop_sec=0.75,
+                    lead_delay_ms=280,
+                )
+            return self.voice.trigger_manual_wake(source=src, arm_window_ms=4_500)
         if clean == "check":
             entry = self.voice._emit_transcript(f"{wake_disp}, done", latency_ms=0, from_oww=True, source="bt_button")
             return {"ok": True, "action": "check", "entry": entry}
@@ -19180,8 +19192,9 @@ def create_app(service: ArmoryCamService) -> Flask:
     def api_bt_button_trigger() -> Response:
         body = request.get_json(silent=True) or {}
         act = str(body.get("action") or "").strip().lower()
+        src = str(body.get("source") or "test").strip() or "test"
         try:
-            res = service.bt_button.simulate_action(act)
+            res = service.bt_button.simulate_action(act, key=src, extra_meta=body)
         except ValueError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
         return jsonify({**res, "btButton": service.bt_button.status_dict()})
