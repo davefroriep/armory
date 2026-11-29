@@ -545,7 +545,7 @@ def build_remote_mic_prompt(wake_word: str, bias_phrases: Sequence[str] = ()) ->
     """Focused lifting-command prompt for chest-strap Clicker triggers (zero TV/guest clutter)."""
     clean_extras: list[str] = []
     seen = {
-        "log", "225 for 10", "185 for 8", "135 for 12", "35s for 12", "for 10",
+        "225 for 10", "185 for 8", "135 for 12", "35s for 12", "for 10",
         "rpe 8.5", "add 30 seconds", "skip rest", "check", "done", "next exercise",
         "add set", "undo", "record this", "clip that", "replay slow",
     }
@@ -564,13 +564,13 @@ def build_remote_mic_prompt(wake_word: str, bias_phrases: Sequence[str] = ()) ->
             break
 
     base_sentences = (
-        "Log 225 for 10. 185 for 8. 135 for 12. 35s for 12. For 10. "
+        "225 for 10. 185 for 8. 135 for 12. 35s for 12. For 10. "
         "RPE 8.5. Add 30 seconds. Skip rest. Check. Done. "
         "Next exercise. Add set. Undo. Record this. Clip that. Replay slow."
     )
     prompt = f"{base_sentences} {', '.join(clean_extras)}." if clean_extras else base_sentences
     hotwords = ", ".join([
-        "log", "225", "225 for 10", "for 10", "for 8", "185", "135", "205", "315",
+        "225", "225 for 10", "for 10", "for 8", "185", "135", "205", "315",
         "rpe", "add 30 seconds", "skip rest", "check", "done",
         "next exercise", "add set", "undo", "record this", "clip that", "replay slow",
         *clean_extras[:10],
