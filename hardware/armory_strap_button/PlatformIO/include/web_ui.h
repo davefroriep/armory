@@ -113,6 +113,11 @@ static const char WEB_UI_HTML[] PROGMEM = R"rawlit(<!doctype html>
     <div class="bar" id="pbar"><div id="pfill"></div></div>
     <div class="toast" id="otaMsg"></div>
   </div>
+  <div class="card">
+    <div class="lbl">Boot &amp; Wake Diagnostics Log</div>
+    <div class="sub" id="diagSum">Reset: -- • Wi-Fi: -- ms • Page Ready: -- ms • Trigger POST: -- ms • Boots: 0 / Sleeps: 0 / Panics: 0</div>
+    <div class="log" id="diagLog">Waiting for status...</div>
+  </div>
 </div>
 <script>
 const $ = id => document.getElementById(id);
@@ -162,6 +167,9 @@ async function pollStatus(){
     $('battSub').textContent = (d.batt_v>0?d.batt_v.toFixed(2)+' V':'Estimated') + ' • ' + (d.batt_source==='adc_a0'?'ADC A0':'Est. (250 mAh / 22 mA)');
     $('rssi').textContent = d.rssi + ' dBm';
     $('sleepSub').textContent = 'Sleep in '+fmtSec(d.sleep_in_sec)+' ('+d.sleep_min+'m) • Drops: '+d.wifi_drops;
+    $('diagSum').textContent = 'Reset: '+(d.reset_reason||'--')+(d.safe_rescue?' [SAFE RESCUE]':'')+' • Wi-Fi: '+(d.wifi_ms||0)+' ms • Ready: '+(d.ready_ms||0)+' ms • POST: '+(d.last_http_ms||0)+' ms • Boots: '+(d.boot_count||0)+' / Sleeps: '+(d.sleep_count||0)+' / Panics: '+(d.panic_count||0);
+    const dl = d.diag_log || [];
+    $('diagLog').innerHTML = dl.length ? dl.slice().reverse().map(x=>x.replace(/&/g,'&amp;').replace(/</g,'&lt;')).join('<br>') : 'No boot/wake events logged yet.';
     $('trig').textContent = d.triggers_sent + ' triggers';
     $('lastAct').textContent = 'Last: ' + d.last_action;
     $('m1').className = d.mode==='one_button'?'act':'';

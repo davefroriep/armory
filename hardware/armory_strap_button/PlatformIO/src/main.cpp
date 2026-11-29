@@ -24,6 +24,8 @@ ButtonEngine buttons;
 WiFiUDP keepaliveUdp;
 
 static uint64_t gWakeMask = 0;
+static bool gSafeRescueMode = false;
+static bool gPanicClearedThisBoot = false;
 static uint32_t gLastActivityMs = 0;
 static uint32_t gLastBtnTouchSeenMs = 0;
 static uint32_t gLastEventSeqSeen = 0;
@@ -41,6 +43,7 @@ static uint16_t gSleepMin = DEFAULT_SLEEP_MIN;
 static uint32_t gSleepTimeoutMs = WORKOUT_AWAKE_MS;
 
 RTC_DATA_ATTR static RtcWifiCache gRtcWifi = {};
+RTC_DATA_ATTR static RtcBootDiag  gDiag = {};
 
 static void saveAwakeCounter() {
   const uint32_t total = gBaseAwakeSec + (millis() / 1000UL);
@@ -98,31 +101,56 @@ static void blinkLed(int count, int onMs = 45, int offMs = 55) {
   }
 }
 
+static void onWifiAssociated(uint32_t now) {
+  gWasConnected = true;
+  gWifiLostSinceMs = 0;
+  if (gDiag.lastWifiMs == 0) {
+    gDiag.lastWifiMs = now;
+  }
+  gRtcWifi.channel = static_cast<uint8_t>(WiFi.channel());
+  const uint8_t* bssid = WiFi.BSSID();
+  if (bssid) memcpy(gRtcWifi.bssid, bssid, 6);
+  gRtcWifi.ip = static_cast<uint32_t>(WiFi.localIP());
+  gRtcWifi.gw = static_cast<uint32_t>(WiFi.gatewayIP());
+  gRtcWifi.mask = static_cast<uint32_t>(WiFi.subnetMask());
+  gRtcWifi.dns = static_cast<uint32_t>(WiFi.dnsIP());
+  gRtcWifi.magic = RTC_WIFI_MAGIC;
+  MDNS.end();
+  if (MDNS.begin(MDNS_HOSTNAME)) MDNS.addService("http", "tcp", 80);
+  ArduinoOTA.begin();
+  diagLog(gDiag, "wifi=%s rssi=%d ch=%u", WiFi.localIP().toString().c_str(), WiFi.RSSI(), gRtcWifi.channel);
+}
+
 static void onButtonAction(const char* action, uint8_t btnId, const char* gesture) {
   gLastActivityMs = millis();
   gLastAction = String(action) + ":" + String(gesture);
-  Serial.printf("[BTN%u:%s] -> action=%s\n", btnId, gesture, action);
+  diagLog(gDiag, "btn%u:%s -> %s", btnId, gesture, action);
 
-  // Wait briefly if Wi-Fi just woke from deep sleep (with automatic DHCP fallback if cached BSSID misses)
+  // If waking from sleep or reconnecting, finish association (automatic DHCP fallback at 2.5s)
   uint32_t waitStart = millis();
   while (WiFi.status() != WL_CONNECTED && (millis() - waitStart) < WIFI_CONNECT_TIMEOUT_MS) {
-    if (!gRtcFallbackDone && gRtcWifi.magic == RTC_WIFI_MAGIC && (millis() - waitStart) >= 2500UL) {
+    if (!gRtcFallbackDone && (millis() - waitStart) >= 2500UL) {
       gRtcFallbackDone = true;
       gRtcWifi.magic = 0;
       WiFi.disconnect(true);
       WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
       WiFi.begin(WIFI_SSID, WIFI_PASS);
+      diagLog(gDiag, "wifi dhcp fallback");
     }
-    ArduinoOTA.handle();
-    delay(15);
+    server.handleClient();
+    delay(10);
   }
 
   if (WiFi.status() == WL_CONNECTED) {
+    if (!gWasConnected) {
+      onWifiAssociated(millis());
+    }
     int battPct = 100;
     float battV = -1.0f;
     const char* battSrc = "estimate";
     readBatteryTelemetry(battPct, battV, battSrc);
 
+    const uint32_t tHttp0 = millis();
     HTTPClient http;
     http.setTimeout(2500);
     http.begin(OPTIPLEX_TRIGGER_URL);
@@ -138,18 +166,20 @@ static void onButtonAction(const char* action, uint8_t btnId, const char* gestur
     serializeJson(doc, payload);
     int code = http.POST(payload);
     http.end();
+    gDiag.lastHttpMs = millis() - tHttp0;
     if (code >= 200 && code < 300) {
       gTriggersSent++;
+      diagLog(gDiag, "post=%d (%lums)", code, static_cast<unsigned long>(gDiag.lastHttpMs));
       int blinks = 1;
       if (strcmp(action, "undo") == 0) blinks = 3;
       else if (strcmp(action, "record") == 0) blinks = 2;
       blinkLed(blinks, 35, 50);
     } else {
-      Serial.printf("[HTTP] Trigger POST failed (%d)\n", code);
+      diagLog(gDiag, "post FAIL (%d)", code);
       blinkLed(4, 25, 30);
     }
   } else {
-    Serial.println("[WIFI] Not connected when action fired.");
+    diagLog(gDiag, "wifi timeout before trigger");
     blinkLed(4, 25, 30);
   }
 }
@@ -157,20 +187,7 @@ static void onButtonAction(const char* action, uint8_t btnId, const char* gestur
 static void maintainWifiHealth(uint32_t now) {
   if (WiFi.status() == WL_CONNECTED) {
     if (!gWasConnected) {
-      gWasConnected = true;
-      gWifiLostSinceMs = 0;
-      gRtcWifi.channel = static_cast<uint8_t>(WiFi.channel());
-      const uint8_t* bssid = WiFi.BSSID();
-      if (bssid) memcpy(gRtcWifi.bssid, bssid, 6);
-      gRtcWifi.ip = static_cast<uint32_t>(WiFi.localIP());
-      gRtcWifi.gw = static_cast<uint32_t>(WiFi.gatewayIP());
-      gRtcWifi.mask = static_cast<uint32_t>(WiFi.subnetMask());
-      gRtcWifi.dns = static_cast<uint32_t>(WiFi.dnsIP());
-      gRtcWifi.magic = RTC_WIFI_MAGIC;
-      Serial.printf("[WIFI] Connected %s (RSSI %d, ch %u)\n", WiFi.localIP().toString().c_str(), WiFi.RSSI(), gRtcWifi.channel);
-      MDNS.end();
-      if (MDNS.begin(MDNS_HOSTNAME)) MDNS.addService("http", "tcp", 80);
-      ArduinoOTA.begin();
+      onWifiAssociated(now);
     }
     if (now - gLastKeepaliveMs >= 60000UL) {
       gLastKeepaliveMs = now;
@@ -189,11 +206,12 @@ static void maintainWifiHealth(uint32_t now) {
     gWifiLostSinceMs = now;
     gLastRetryMs = now;
     gWifiDrops++;
+    diagLog(gDiag, "wifi dropped #%lu", static_cast<unsigned long>(gWifiDrops));
     WiFi.disconnect(false);
     WiFi.begin(WIFI_SSID, WIFI_PASS);
     return;
   }
-  if (!gWasConnected && !gRtcFallbackDone && gRtcWifi.magic == RTC_WIFI_MAGIC && now >= 2500UL) {
+  if (!gWasConnected && !gRtcFallbackDone && now >= 2500UL) {
     gRtcFallbackDone = true;
     gRtcWifi.magic = 0;
     WiFi.disconnect(true);
@@ -208,25 +226,50 @@ static void maintainWifiHealth(uint32_t now) {
     WiFi.begin(WIFI_SSID, WIFI_PASS);
   }
   if (now - gWifiLostSinceMs >= 90000UL) {
+    diagLog(gDiag, "wifi 90s offline -> sw reboot");
+    saveAwakeCounter();
     ESP.restart();
   }
 }
 
 static void enterDeepSleep() {
-  Serial.println("[SLEEP] Workout idle timeout -> entering LP-GPIO deep sleep.");
+  gDiag.sleepCount++;
+  diagLog(gDiag, "enter_sleep idle=%lus", static_cast<unsigned long>(gSleepTimeoutMs / 1000UL));
   saveAwakeCounter();
+  prefs.putString("last_evt", gDiag.logLines[(gDiag.logHead + DIAG_LOG_CAP - 1) % DIAG_LOG_CAP]);
+
+  // Wait up to 2s if switch is held LOW so release does not spuriously wake
+  uint32_t waitRel = millis();
+  while (digitalRead(PIN_BTN1) == LOW && (millis() - waitRel) < 2000UL) {
+    delay(10);
+  }
+
+  // Tear down servers + Wi-Fi PHY cleanly BEFORE turning off antenna switch or calling esp_deep_sleep_start()
+  server.stop();
+  MDNS.end();
+  WiFi.disconnect(true, false);
+  WiFi.mode(WIFI_OFF);
+  delay(35);
+
   digitalWrite(PIN_LED, HIGH);
   selectCeramicAntenna(false);
+
+  gpio_set_direction(static_cast<gpio_num_t>(PIN_BTN1), GPIO_MODE_INPUT);
   gpio_pulldown_dis(static_cast<gpio_num_t>(PIN_BTN1));
   gpio_pullup_en(static_cast<gpio_num_t>(PIN_BTN1));
+  gpio_sleep_set_pull_mode(static_cast<gpio_num_t>(PIN_BTN1), GPIO_PULLUP_ONLY);
+
   uint64_t mask = (1ULL << PIN_BTN1);
   if constexpr (PIN_BTN2 >= 0) {
+    gpio_set_direction(static_cast<gpio_num_t>(PIN_BTN2), GPIO_MODE_INPUT);
     gpio_pulldown_dis(static_cast<gpio_num_t>(PIN_BTN2));
     gpio_pullup_en(static_cast<gpio_num_t>(PIN_BTN2));
+    gpio_sleep_set_pull_mode(static_cast<gpio_num_t>(PIN_BTN2), GPIO_PULLUP_ONLY);
     mask |= (1ULL << PIN_BTN2);
   }
   esp_deep_sleep_enable_gpio_wakeup(mask, ESP_GPIO_WAKEUP_GPIO_LOW);
   Serial.flush();
+  delay(15);
   esp_deep_sleep_start();
 }
 
@@ -266,6 +309,23 @@ static void setupHttp() {
     doc["batt_pct"] = battPct;
     doc["batt_v"] = battV;
     doc["batt_source"] = battSrc;
+
+    // Boot & Wake diagnostics telemetry
+    doc["reset_reason"] = resetReasonName(static_cast<esp_reset_reason_t>(gDiag.lastResetReason));
+    doc["safe_rescue"] = gSafeRescueMode;
+    doc["boot_count"] = gDiag.bootCount;
+    doc["sleep_count"] = gDiag.sleepCount;
+    doc["panic_count"] = gDiag.panicCount;
+    doc["consecutive_panics"] = gDiag.consecutivePanics;
+    doc["wifi_ms"] = gDiag.lastWifiMs;
+    doc["ready_ms"] = gDiag.lastReadyMs;
+    doc["last_http_ms"] = gDiag.lastHttpMs;
+    JsonArray logArr = doc["diag_log"].to<JsonArray>();
+    const size_t startIdx = (gDiag.logHead + DIAG_LOG_CAP - gDiag.logCount) % DIAG_LOG_CAP;
+    for (size_t i = 0; i < gDiag.logCount; ++i) {
+      logArr.add(gDiag.logLines[(startIdx + i) % DIAG_LOG_CAP]);
+    }
+
     JsonArray arr = doc["samples"].to<JsonArray>();
     for (size_t i = 0; i < buttons.sampleCount(); ++i) {
       TapSample smp = buttons.sampleAt(i);
@@ -357,6 +417,7 @@ static void setupHttp() {
   });
 
   server.on("/api/reboot", HTTP_POST, []() {
+    diagLog(gDiag, "web reboot");
     saveAwakeCounter();
     server.send(200, "application/json", "{\"ok\":true}");
     delay(200);
@@ -380,13 +441,13 @@ static void setupHttp() {
       []() {
         HTTPUpload& up = server.upload();
         if (up.status == UPLOAD_FILE_START) {
-          Serial.printf("[OTA-HTTP] Update start: %s\n", up.filename.c_str());
+          diagLog(gDiag, "http ota start");
           Update.begin(UPDATE_SIZE_UNKNOWN);
         } else if (up.status == UPLOAD_FILE_WRITE) {
           Update.write(up.buf, up.currentSize);
         } else if (up.status == UPLOAD_FILE_END) {
           if (Update.end(true)) {
-            Serial.printf("[OTA-HTTP] Success (%u bytes)\n", up.totalSize);
+            diagLog(gDiag, "http ota ok (%uB)", up.totalSize);
           } else {
             Update.printError(Serial);
           }
@@ -403,7 +464,8 @@ void setup() {
   }
 
   selectCeramicAntenna(true);
-  initSafeOtaRescue(WIFI_SSID, WIFI_PASS, MDNS_HOSTNAME, 5000, &gRtcWifi);
+  gDiag.lastWifiMs = 0;
+  gSafeRescueMode = initBatteryFastBoot(WIFI_SSID, WIFI_PASS, MDNS_HOSTNAME, &gRtcWifi, gDiag);
 
   pinMode(PIN_LED, OUTPUT);
   digitalWrite(PIN_LED, HIGH);
@@ -417,47 +479,64 @@ void setup() {
   buttons.trainingMode = false;
   uint8_t savedMode = prefs.getUChar("mode", static_cast<uint8_t>(DEFAULT_LAYOUT_MODE));
   buttons.mode = savedMode == 1 ? ButtonLayoutMode::ONE_BUTTON : ButtonLayoutMode::TWO_BUTTON;
-  buttons.begin(onButtonAction);
 
   setupHttp();
-  gLastActivityMs = millis();
-  gLastBtnTouchSeenMs = buttons.lastTouchMs();
-  Serial.printf("[READY] %s %s | BTN1=GPIO%d | sleep=%um | tap=%lums | hold=%lums\n",
-                DEVICE_NAME, FW_REVISION, PIN_BTN1, gSleepMin, buttons.multiTapMs, buttons.longPressMs);
+  gDiag.lastReadyMs = millis();
 
-  if (gWakeMask != 0) {
+  if (!gSafeRescueMode) {
+    buttons.begin(onButtonAction);
+    gLastBtnTouchSeenMs = buttons.lastTouchMs();
+  } else {
+    diagLog(gDiag, "SAFE_RESCUE active (HTTP /update + OTA open)");
+  }
+
+  gLastActivityMs = millis();
+  if (WiFi.status() == WL_CONNECTED) {
+    onWifiAssociated(millis());
+  }
+
+  if (!gSafeRescueMode && gWakeMask != 0) {
     buttons.dispatchWakePress(gWakeMask);
   }
 }
 
 void loop() {
-  uint32_t now = millis();
-  ArduinoOTA.handle();
+  const uint32_t now = millis();
+  if (gWasConnected) {
+    ArduinoOTA.handle();
+  }
   server.handleClient();
   maintainWifiHealth(now);
-  buttons.update(now);
 
-  const uint32_t nowEnd = millis();
-  if (buttons.lastTouchMs() != gLastBtnTouchSeenMs) {
-    gLastBtnTouchSeenMs = buttons.lastTouchMs();
-    gLastActivityMs = nowEnd;
-  }
-  if (buttons.lastEvent().seq != gLastEventSeqSeen) {
-    gLastEventSeqSeen = buttons.lastEvent().seq;
-    gLastActivityMs = nowEnd;
-    if (buttons.trainingMode) {
-      digitalWrite(PIN_LED, LOW);
-      delay(18);
-      digitalWrite(PIN_LED, HIGH);
+  if (!gSafeRescueMode) {
+    buttons.update(now);
+    const uint32_t nowEnd = millis();
+    if (buttons.lastTouchMs() != gLastBtnTouchSeenMs) {
+      gLastBtnTouchSeenMs = buttons.lastTouchMs();
+      gLastActivityMs = nowEnd;
     }
-  }
+    if (buttons.lastEvent().seq != gLastEventSeqSeen) {
+      gLastEventSeqSeen = buttons.lastEvent().seq;
+      gLastActivityMs = nowEnd;
+      if (buttons.trainingMode) {
+        digitalWrite(PIN_LED, LOW);
+        delay(18);
+        digitalWrite(PIN_LED, HIGH);
+      }
+    }
 
-  if ((nowEnd / 1000UL) - gLastSavedAwakeSec >= 60UL) {
-    saveAwakeCounter();
-  }
+    if (!gPanicClearedThisBoot && nowEnd >= 15000UL) {
+      gPanicClearedThisBoot = true;
+      gDiag.consecutivePanics = 0;
+    }
 
-  if (nowEnd >= gLastActivityMs && (nowEnd - gLastActivityMs) >= gSleepTimeoutMs) {
-    enterDeepSleep();
+    if ((nowEnd / 1000UL) - gLastSavedAwakeSec >= 60UL) {
+      saveAwakeCounter();
+    }
+
+    if (nowEnd >= gLastActivityMs && (nowEnd - gLastActivityMs) >= gSleepTimeoutMs) {
+      enterDeepSleep();
+    }
   }
   delay(2);
 }
