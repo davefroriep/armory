@@ -609,8 +609,8 @@ def build_halo_frame():
     return frame
 
 
-def _add_mic_cup(lid_mated, lid_ceil_z, h_total, mode, side_y=+1):
-    """Add INMP441 Ø14.40 mm cup, 0.35 mm seal ring, wire slot & either 45-deg corner tunnel or 45-deg countersunk flat hole."""
+def _add_mic_cup(lid_mated, lid_ceil_z, h_total, mode, side_y=+1, hull_clip=None):
+    """Add INMP441 Ø14.40 mm cup, seal ring, wire slot & either 45-deg corner tunnel or 45-deg countersunk flat hole."""
     mic_cy = float(side_y) * abs(MIC_CY)
     r_in = 0.5 * MIC_CUP_ID
     r_out = r_in + MIC_WALL
@@ -622,35 +622,71 @@ def _add_mic_cup(lid_mated, lid_ceil_z, h_total, mode, side_y=+1):
     cup = cup.intersect(PosBox(CAV_X0 + 0.15, CAV_X1 - 0.15, CAV_Y0 + 0.15, CAV_Y1 - 0.15, cup_z0 - 0.5, lid_ceil_z + 0.5))
     cup = cup - PosBox(MIC_CX + r_in - 0.50, MIC_CX + r_out + 0.50, mic_cy - 3.00, mic_cy + 3.00, cup_z0 - 0.20, lid_ceil_z - 0.80)
 
-    seal_z0 = lid_ceil_z - 0.35
+    seal_z0 = (lid_ceil_z - 0.75) if mode == "corner" else (lid_ceil_z - 0.35)
     seal_ring = (
-        Cylinder(radius=3.00, height=0.50, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, mic_cy, seal_z0))
-        - Cylinder(radius=1.50, height=0.80, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, mic_cy, seal_z0 - 0.15))
+        Cylinder(radius=3.00, height=(lid_ceil_z + 0.15) - seal_z0, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, mic_cy, seal_z0))
+        - Cylinder(radius=1.50, height=(lid_ceil_z + 0.30) - seal_z0 + 0.15, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, mic_cy, seal_z0 - 0.15))
     )
     lid_mated = lid_mated + cup + seal_ring
 
     if mode == "corner":
         dx = 1.90 - MIC_CX
         dy = float(side_y) * 17.40 - mic_cy
+        dist = math.hypot(dx, dy)
+        ux, uy = dx / dist, dy / dist
         angle_deg = math.degrees(math.atan2(dy, dx))
-        port_plenum = Cylinder(radius=1.50, height=1.20, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, mic_cy, seal_z0 - 0.10))
+        port_plenum = Cylinder(
+            radius=1.50,
+            height=(lid_ceil_z + 1.05) - (seal_z0 - 0.30),
+            align=(Align.CENTER, Align.CENTER, Align.MIN),
+        ).translate((MIC_CX, mic_cy, seal_z0 - 0.30))
+        # Oriented right-side-up for Z=0 upside-down Lid printing (Z_p = h_total - Z_m):
+        # Wide 3.20 mm flat floor prints first at Z_p=0.65 (Z_m=10.05), then exact 45-deg arch converges to 1.00 mm crest at Z_p=2.10 (Z_m=8.60) -> W_eff < 0.95 mm, zero supports/bridging!
         gable_pts = [
-            (-1.40, lid_ceil_z - 0.35),
-            (+1.40, lid_ceil_z - 0.35),
-            (+1.40, lid_ceil_z),
-            (+0.50, lid_ceil_z + 0.90),
-            (-0.50, lid_ceil_z + 0.90),
-            (-1.40, lid_ceil_z),
+            (-0.50, lid_ceil_z - 0.35),  # Z_m = 8.60 (Z_p = 2.10, 1.00 mm crest, 0.40 mm solid floor above seal_z0=8.20)
+            (+0.50, lid_ceil_z - 0.35),  # Z_m = 8.60
+            (+1.60, lid_ceil_z + 0.75),  # Z_m = 9.70 (exact 45-deg self-supporting arch: dy=1.10, dz=1.10)
+            (+1.60, lid_ceil_z + 1.10),  # Z_m = 10.05 (0.35 mm vertical side wall; 0.65 mm solid roof above)
+            (-1.60, lid_ceil_z + 1.10),  # Z_m = 10.05 (Z_p = 0.65, upward-facing print floor = zero overhang)
+            (-1.60, lid_ceil_z + 0.75),  # Z_m = 9.70
         ]
         duct = extrude(
             make_face(Plane.YZ * Polyline(*gable_pts, close=True)),
-            amount=18.50,
+            amount=19.00,
             dir=(1, 0, 0),
         ).rotate(Axis.Z, angle_deg).translate((MIC_CX, mic_cy, 0.0))
 
-        rib = PosBox(0.0, 15.00, -2.40, +2.40, lid_ceil_z - 1.00, lid_ceil_z + 0.15).rotate(Axis.Z, angle_deg).translate((MIC_CX, mic_cy, 0.0))
-        rib = rib.intersect(PosBox(CAV_X0 + 0.15, CAV_X1 - 0.15, CAV_Y0 + 0.15, CAV_Y1 - 0.15, lid_ceil_z - 1.20, lid_ceil_z + 0.25))
+        rib = PosBox(0.0, 16.80, -2.30, +2.30, seal_z0, lid_ceil_z + 0.20).rotate(Axis.Z, angle_deg).translate((MIC_CX, mic_cy, 0.0))
+        if hull_clip is not None:
+            rib = rib.intersect(hull_clip)
+        else:
+            rib = rib.intersect(PosBox(CAV_X0 + 0.15, CAV_X1 - 0.15, CAV_Y0 + 0.15, CAV_Y1 - 0.15, seal_z0 - 0.10, lid_ceil_z + 0.25))
         lid_mated = (lid_mated + rib) - port_plenum - duct
+
+        # BRep assertions guaranteeing unobstructed 360-deg mic port, flush ceiling, and continuous open corner tunnel
+        for ox, oy in ((0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)):
+            for z in (seal_z0 - 0.05, seal_z0 + 0.25, lid_ceil_z + 0.25):
+                assert not lid_mated.is_inside((MIC_CX + ox, mic_cy + oy, z)), (
+                    f"Corner lid (side_y={side_y}) mic port blocked at ({MIC_CX + ox:.2f}, {mic_cy + oy:.2f}, {z:.2f})!"
+                )
+        for s in (0.0, 2.0, 4.0, 6.0):
+            assert not lid_mated.is_inside((MIC_CX + ux * s, mic_cy + uy * s, seal_z0 - 0.15)), (
+                f"Corner lid (side_y={side_y}) rib protrudes below seal_z0 at s={s:.1f}!"
+            )
+        for si in range(0, 34):
+            s = si * 0.5
+            for z in (lid_ceil_z + 0.25, lid_ceil_z + 0.65):
+                assert not lid_mated.is_inside((MIC_CX + ux * s, mic_cy + uy * s, z)), (
+                    f"Corner lid (side_y={side_y}) tunnel blocked at s={s:.1f}, z={z:.2f}!"
+                )
+        for s in (2.5, 5.0, 8.0, 11.0, 13.0):
+            assert lid_mated.is_inside((MIC_CX + ux * s, mic_cy + uy * s, seal_z0 + 0.20)), (
+                f"Corner lid (side_y={side_y}) tunnel floor leak at s={s:.1f}!"
+            )
+        for s in (0.0, 4.0, 8.0, 11.5):
+            assert lid_mated.is_inside((MIC_CX + ux * s, mic_cy + uy * s, h_total - 0.30)), (
+                f"Corner lid (side_y={side_y}) roof missing at s={s:.1f}!"
+            )
     else:
         bore = Cylinder(radius=1.40, height=h_total - seal_z0 + 0.40, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, mic_cy, seal_z0 - 0.10))
         csink = loft([
@@ -695,21 +731,22 @@ def build_v31_pebble():
     lid_ceil_z = h_shelf + TONGUE_H + 0.15  # 8.95
     h_total = lid_ceil_z + ROOF_T           # 10.70
 
-    hull = _build_pebble_hull(h_total)
-    hull = hull - PosBox(CAV_X0, CAV_X1, CAV_Y0, CAV_Y1, FLOOR_T, lid_ceil_z)
+    hull_solid = _build_pebble_hull(h_total)
+    hull = hull_solid - PosBox(CAV_X0, CAV_X1, CAV_Y0, CAV_Y1, FLOOR_T, lid_ceil_z)
 
     base_raw = hull - PosBox(-10.0, ENC_L + 10.0, -30.0, 30.0, h_shelf, h_total + 5.0)
     lid_raw = hull - PosBox(-10.0, ENC_L + 10.0, -30.0, 30.0, -5.0, h_shelf)
 
     tongue, clr_outer, snaps_spec = _build_tongue_and_clr(h_shelf)
-    # 45-deg -X/+Y corner tongue notch for Lid A1 corner tunnel (compatible with all 4 Lids)
-    ang_pos = math.degrees(math.atan2(17.40 - abs(MIC_CY), 1.90 - MIC_CX))
-    corner_notch = (
-        PosBox(8.00, 19.50, -2.40, +2.40, lid_ceil_z - 1.35, h_shelf + TONGUE_H + 0.40)
-        .rotate(Axis.Z, ang_pos)
-        .translate((MIC_CX, +abs(MIC_CY), 0.0))
-    )
-    tongue = tongue - corner_notch
+    # Symmetric 45-deg -X/+Y (A1) & -X/-Y (A2) corner tongue notches (compatible with all 4 Lids, >6.5 mm clear of -X snap tab)
+    for sy in (+1, -1):
+        ang_sy = math.degrees(math.atan2(sy * 17.40 - sy * abs(MIC_CY), 1.90 - MIC_CX))
+        corner_notch = (
+            PosBox(8.00, 19.50, -2.80, +2.80, lid_ceil_z - 1.35, h_shelf + TONGUE_H + 0.40)
+            .rotate(Axis.Z, ang_sy)
+            .translate((MIC_CX, sy * abs(MIC_CY), 0.0))
+        )
+        tongue = tongue - corner_notch
 
     base = _add_rounded_strap_wings(base_raw + tongue, h_buttress=5.20)
     base, xiao_spec = _add_base_internals(base, div_top_z=6.20)
@@ -724,7 +761,7 @@ def build_v31_pebble():
         d1 = extrude(Plane.XY.offset(h_total - 0.40) * Text("ARMORY", font_size=s1, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((tx, y1, 0.0))
         d2 = extrude(Plane.XY.offset(h_total - 0.40) * Text(rev_tag, font_size=s2, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((tx, y2, 0.0))
         lm = _add_paddle_and_nub(lid_base - d1 - d2, lid_ceil_z, h_total)
-        lm = _add_mic_cup(lm, lid_ceil_z, h_total, mode, side_y=side_y)
+        lm = _add_mic_cup(lm, lid_ceil_z, h_total, mode, side_y=side_y, hull_clip=hull_solid)
         lp = lm.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, h_total))
         return lm, lp
 
