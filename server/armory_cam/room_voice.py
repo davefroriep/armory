@@ -3014,7 +3014,7 @@ class RoomVoiceService:
         source: str = "armoryclicker",
         max_sec: float = 4.5,
         silence_stop_sec: float = 0.75,
-        lead_delay_ms: int = 280,
+        lead_delay_ms: int = 0,
     ) -> dict[str, Any]:
         """Duck audio, wait briefly for hand clear, pull INMP441 WAV stream w/ VAD early-stop & transcribe."""
         now_ms = int(time.time() * 1000)
