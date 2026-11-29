@@ -9,7 +9,7 @@
 // Host Identity
 constexpr const char* DEVICE_NAME   = "ArmoryClicker";
 constexpr const char* MDNS_HOSTNAME = "armoryclicker";
-constexpr const char* FW_REVISION   = "Rev v3.0.6";
+constexpr const char* FW_REVISION   = "Rev v3.1.0";
 
 // Static IPv4 matching Verizon CR1000A permanent lease (~250ms wake; auto-fallbacks to DHCP at 2.5s)
 constexpr uint8_t STATIC_IP_OCTETS[4]   = {192, 168, 1, 34};
@@ -29,6 +29,12 @@ constexpr int PIN_BTN1 = 1;    // D1 (GPIO1) -> SW1 Single Button (1x Check / 2x
 constexpr int PIN_BTN2 = -1;   // Disabled in v3.0.x (leaves D2/GPIO2 free for INMP441 SCK)
 constexpr int PIN_BATT_ADC = 0; // A0 (GPIO0) -> Optional 2x 200kohm divider from B+ (auto-detected)
 constexpr int PIN_LED  = 15;   // Built-in yellow user LED (active LOW; strapping pin -> init post-rescue)
+
+// INMP441 I2S MEMS Microphone (v3.1+, 16 kHz / 16-bit mono, L/R strapped to GND)
+constexpr int PIN_MIC_SCK = 2;    // D2 / GPIO2  -> SCK (BCLK)
+constexpr int PIN_MIC_WS  = 21;   // D3 / GPIO21 -> WS  (LRCLK)
+constexpr int PIN_MIC_SD  = 22;   // D4 / GPIO22 -> SD  (DOUT)
+constexpr uint32_t MIC_SAMPLE_RATE = 16000;
 
 // LP502030 250 mAh LiPo Estimate Model (calibrated for WIFI_PS_MIN_MODEM ~22 mA average draw)
 constexpr float BATT_CAPACITY_MAH = 250.0f;

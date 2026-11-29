@@ -16,11 +16,13 @@
 #include "secrets.h"
 #include "ota_rescue.h"
 #include "button_engine.h"
+#include "mic_i2s.h"
 #include "web_ui.h"
 
 WebServer server(80);
 Preferences prefs;
 ButtonEngine buttons;
+MicI2S mic;
 WiFiUDP keepaliveUdp;
 
 static uint64_t gWakeMask = 0;
@@ -244,7 +246,8 @@ static void enterDeepSleep() {
     delay(10);
   }
 
-  // Tear down servers + Wi-Fi PHY cleanly BEFORE turning off antenna switch or calling esp_deep_sleep_start()
+  // Tear down servers + I2S mic + Wi-Fi PHY cleanly BEFORE turning off antenna switch or calling esp_deep_sleep_start()
+  mic.end();
   server.stop();
   MDNS.end();
   WiFi.disconnect(true, false);
@@ -309,6 +312,7 @@ static void setupHttp() {
     doc["batt_pct"] = battPct;
     doc["batt_v"] = battV;
     doc["batt_source"] = battSrc;
+    doc["mic_ready"] = mic.isReady();
 
     // Boot & Wake diagnostics telemetry
     doc["reset_reason"] = resetReasonName(static_cast<esp_reset_reason_t>(gDiag.lastResetReason));
@@ -430,6 +434,43 @@ static void setupHttp() {
     enterDeepSleep();
   });
 
+  server.on("/api/mic/level", HTTP_GET, []() {
+    float gain = server.hasArg("gain") ? constrain(server.arg("gain").toFloat(), 1.0f, 16.0f) : 4.0f;
+    MicLevelReport rep;
+    bool ok = mic.sampleLevel(rep, gain, 80);
+    gLastActivityMs = millis();
+
+    JsonDocument doc;
+    doc["ok"] = ok;
+    doc["ready"] = mic.isReady();
+    doc["rms_dbfs"] = roundf(rep.rmsDbfs * 10.0f) / 10.0f;
+    doc["peak_dbfs"] = roundf(rep.peakDbfs * 10.0f) / 10.0f;
+    doc["peak_pct"] = rep.peakPct;
+    doc["nonzero_pct"] = rep.nonzeroPct;
+    doc["raw_sample"] = rep.rawSample;
+    doc["status"] = rep.status;
+    JsonObject pins = doc["pins"].to<JsonObject>();
+    pins["sck"] = PIN_MIC_SCK;
+    pins["ws"] = PIN_MIC_WS;
+    pins["sd"] = PIN_MIC_SD;
+    String out;
+    serializeJson(doc, out);
+    server.send(ok ? 200 : 503, "application/json", out);
+  });
+
+  server.on("/api/mic/record", HTTP_GET, []() {
+    gLastActivityMs = millis();
+    if (!mic.isReady()) {
+      server.send(503, "application/json", "{\"ok\":false,\"error\":\"mic_not_ready\"}");
+      return;
+    }
+    uint8_t sec = server.hasArg("sec") ? static_cast<uint8_t>(constrain(server.arg("sec").toInt(), 1L, 6L)) : 3;
+    float gain = server.hasArg("gain") ? constrain(server.arg("gain").toFloat(), 1.0f, 16.0f) : 4.0f;
+    WiFiClient client = server.client();
+    mic.streamWav(client, sec, gain);
+    gLastActivityMs = millis();
+  });
+
   server.on(
       "/update",
       HTTP_POST,
@@ -486,6 +527,11 @@ void setup() {
   if (!gSafeRescueMode) {
     buttons.begin(onButtonAction);
     gLastBtnTouchSeenMs = buttons.lastTouchMs();
+    if (mic.begin()) {
+      diagLog(gDiag, "mic i2s ready (D2/D3/D4)");
+    } else {
+      diagLog(gDiag, "mic i2s init FAIL");
+    }
   } else {
     diagLog(gDiag, "SAFE_RESCUE active (HTTP /update + OTA open)");
   }
@@ -509,6 +555,7 @@ void loop() {
   maintainWifiHealth(now);
 
   if (!gSafeRescueMode) {
+    mic.tickIdle(now);
     buttons.update(now);
     const uint32_t nowEnd = millis();
     if (buttons.lastTouchMs() != gLastBtnTouchSeenMs) {

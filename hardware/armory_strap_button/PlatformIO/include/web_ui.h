@@ -28,8 +28,12 @@ static const char WEB_UI_HTML[] PROGMEM = R"rawlit(<!doctype html>
   button.dan{background:#3b1820;border-color:#7f1d1d;color:#fecaca}
   button.trn{background:#422006;border-color:#f59e0b;color:#fde68a}
   label.fld{font-size:.78rem;color:var(--mu);display:flex;flex-direction:column;gap:3px}
-  input[type=number]{width:82px;background:#0b111c;color:var(--tx);border:1px solid var(--bd);border-radius:6px;padding:6px 8px;font-weight:600}
+  input[type=number],select{width:82px;background:#0b111c;color:var(--tx);border:1px solid var(--bd);border-radius:6px;padding:6px 8px;font-weight:600}
+  select{width:auto}
   input[type=file]{color:var(--mu);font-size:.84rem;max-width:100%}
+  .vu{height:14px;background:#0b111c;border:1px solid var(--bd);border-radius:999px;overflow:hidden;margin-top:10px}
+  .vu>div{height:100%;width:0%;background:linear-gradient(90deg,var(--ok) 0%,var(--wn) 72%,var(--er) 100%);transition:width .10s ease-out}
+  canvas.wave{width:100%;height:54px;display:block;margin-top:10px;background:#0b111c;border:1px solid var(--bd);border-radius:8px}
   .gest{margin-top:10px;border:2px solid var(--bd);border-radius:12px;padding:16px;text-align:center;background:#0b111c;transition:transform .12s,border-color .15s,background .15s}
   .gest.pop{transform:scale(1.02)}
   .gest-big{font-size:1.8rem;font-weight:800;letter-spacing:.04em}
@@ -99,6 +103,21 @@ static const char WEB_UI_HTML[] PROGMEM = R"rawlit(<!doctype html>
     <div class="toast" id="msg"></div>
   </div>
   <div class="card">
+    <div class="lbl">Live INMP441 Mic Test (D2=SCK • D3=WS • D4=SD • L/R=GND)</div>
+    <div class="sub" id="micStat">Mic driver: checking...</div>
+    <div class="row">
+      <button id="micMeterBtn" onclick="toggleMicMeter()">Start Live Meter</button>
+      <label class="fld">Length<select id="micSec"><option value="2">2s</option><option value="3" selected>3s</option><option value="5">5s</option></select></label>
+      <label class="fld">Gain<select id="micGain"><option value="2">2x (+6 dB)</option><option value="4" selected>4x (+12 dB)</option><option value="8">8x (+18 dB)</option></select></label>
+      <button id="micRecBtn" class="pri" style="margin-top:14px" onclick="recMic()">Record &amp; Play WAV</button>
+      <a id="micDl" style="display:none;margin-top:14px;color:var(--ac);font-size:.84rem;font-weight:600;text-decoration:none" download="armory_mic.wav">Download WAV</a>
+    </div>
+    <div class="vu"><div id="micVu"></div></div>
+    <div class="sub" id="micDb">RMS: -- dBFS • Peak: -- dBFS • Non-zero: --%</div>
+    <canvas id="micWave" class="wave" width="700" height="54"></canvas>
+    <audio id="micAudio" controls style="width:100%;margin-top:8px;display:none"></audio>
+  </div>
+  <div class="card">
     <div class="lbl">Test Triggers &amp; Browser OTA (/update)</div>
     <div class="row">
       <button onclick="testAct('check')">1x Check</button>
@@ -122,6 +141,72 @@ static const char WEB_UI_HTML[] PROGMEM = R"rawlit(<!doctype html>
 <script>
 const $ = id => document.getElementById(id);
 let curTrain = false, dirtyInputs = false, recTap = 280, lastEvSeq = null, evRunning = false;
+let micMeterOn = false, micTimer = null, micRecording = false, micBlobUrl = null;
+function drawWave(pcm){
+  const c = $('micWave'), ctx = c.getContext('2d'), w = c.width, h = c.height;
+  ctx.clearRect(0,0,w,h);
+  ctx.strokeStyle = '#1f2937'; ctx.beginPath(); ctx.moveTo(0,h/2); ctx.lineTo(w,h/2); ctx.stroke();
+  if(!pcm.length) return;
+  const step = Math.max(1, Math.floor(pcm.length / w));
+  ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 1.4; ctx.beginPath();
+  for(let x=0; x<w; x++){
+    const i0 = Math.min(pcm.length-1, x*step), i1 = Math.min(pcm.length, i0+step);
+    let mn = 0, mx = 0;
+    for(let i=i0; i<i1; i++){ const v = pcm[i]/32768; if(v<mn) mn=v; if(v>mx) mx=v; }
+    const y0 = (0.5 - mx*0.48)*h, y1 = (0.5 - mn*0.48)*h;
+    ctx.moveTo(x+0.5, y0); ctx.lineTo(x+0.5, Math.max(y0+1, y1));
+  }
+  ctx.stroke();
+}
+async function pollMic(){
+  if(!micMeterOn || micRecording) return;
+  try{
+    const g = $('micGain').value || 4;
+    const r = await fetch('/api/mic/level?gain='+encodeURIComponent(g), {cache:'no-store'});
+    const d = await r.json();
+    $('micVu').style.width = (d.peak_pct||0) + '%';
+    const st = String(d.status||'err').toUpperCase();
+    $('micStat').textContent = 'Wiring Health: ' + st + (st==='ALL_ZEROS'?' (check SD/SCK/WS or 3.3V)':st==='RAILING'?' (check SD/L-R->GND)':' (16 kHz I2S OK)');
+    $('micDb').textContent = 'RMS: '+d.rms_dbfs+' dBFS • Peak: '+d.peak_dbfs+' dBFS • Non-zero: '+d.nonzero_pct+'%';
+  }catch(e){ $('micStat').textContent = 'Mic poll error'; }
+  if(micMeterOn) micTimer = setTimeout(pollMic, 150);
+}
+function toggleMicMeter(){
+  micMeterOn = !micMeterOn;
+  $('micMeterBtn').className = micMeterOn ? 'act' : '';
+  $('micMeterBtn').textContent = micMeterOn ? 'Stop Live Meter' : 'Start Live Meter';
+  if(micTimer){ clearTimeout(micTimer); micTimer = null; }
+  if(micMeterOn) pollMic();
+}
+async function recMic(){
+  if(micRecording) return;
+  const wasMeter = micMeterOn;
+  if(micTimer){ clearTimeout(micTimer); micTimer = null; }
+  micRecording = true; $('micRecBtn').disabled = true;
+  const sec = +($('micSec').value||3), gain = +($('micGain').value||4);
+  $('micStat').textContent = 'Recording ' + sec + 's (' + gain + 'x)... SPEAK NOW!';
+  try{
+    const r = await fetch('/api/mic/record?sec='+sec+'&gain='+gain, {cache:'no-store'});
+    if(!r.ok) throw new Error('HTTP '+r.status);
+    const buf = await r.arrayBuffer();
+    if(buf.byteLength <= 44) throw new Error('Empty WAV');
+    const pcm = new Int16Array(buf, 44);
+    let pk = 0, sq = 0;
+    for(let i=0; i<pcm.length; i++){ const a = Math.abs(pcm[i]); if(a>pk) pk=a; sq += pcm[i]*pcm[i]; }
+    const rmsDb = (20*Math.log10(Math.max(Math.sqrt(sq/pcm.length),0.5)/32768)).toFixed(1);
+    const pkDb = (20*Math.log10(Math.max(pk,0.5)/32768)).toFixed(1);
+    drawWave(pcm);
+    if(micBlobUrl) URL.revokeObjectURL(micBlobUrl);
+    micBlobUrl = URL.createObjectURL(new Blob([buf], {type:'audio/wav'}));
+    const au = $('micAudio'); au.src = micBlobUrl; au.style.display = 'block';
+    const dl = $('micDl'); dl.href = micBlobUrl; dl.style.display = 'inline';
+    au.play().catch(()=>{});
+    $('micStat').textContent = 'Captured ' + sec + 's WAV (' + (buf.byteLength/1024).toFixed(1) + ' KB) — Peak ' + pkDb + ' dBFS / RMS ' + rmsDb + ' dBFS';
+    $('micDb').textContent = 'Clip RMS: ' + rmsDb + ' dBFS • Peak: ' + pkDb + ' dBFS • Samples: ' + pcm.length;
+  }catch(e){ $('micStat').textContent = 'Record failed: ' + e.message; }
+  micRecording = false; $('micRecBtn').disabled = false;
+  if(wasMeter && micMeterOn) pollMic();
+}
 function fmtSec(s){s=Math.max(0,s|0);return Math.floor(s/60)+'m '+(s%60)+'s';}
 ['inTap','inHold','inSleep'].forEach(id=>$(id).addEventListener('input',()=>{dirtyInputs=true;}));
 function flashGesture(ev){
@@ -161,6 +246,7 @@ async function pollStatus(){
     if(curTrain && !wasTrain){ $('gestBig').textContent='WAITING FOR CLICK...'; $('gestBig').style.color='var(--wn)'; }
     if(!curTrain && wasTrain){ $('gestBig').textContent='IDLE (LIVE WORKOUT MODE)'; $('gestBig').style.color='var(--mu)'; }
     $('rev').textContent = (d.rev||'Rev ?') + ' • ' + (d.wifi_ps||'min_modem');
+    if(!micMeterOn && !micRecording && $('micStat').textContent==='Mic driver: checking...') $('micStat').textContent = d.mic_ready ? 'I2S driver READY — click Start Live Meter or Record & Play WAV' : 'I2S driver NOT READY (check Safe Rescue or pin init)';
     $('net').textContent = (d.ip||'') + ' (' + (d.mdns||'armoryclicker.local') + ')';
     $('battPct').textContent = d.batt_pct + '%';
     $('battPct').style.color = d.batt_pct<=15?'var(--er)':d.batt_pct<=35?'var(--wn)':'var(--ok)';
