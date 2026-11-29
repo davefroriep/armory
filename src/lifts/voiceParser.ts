@@ -204,6 +204,12 @@ export function normalizeVoiceText(raw: string): string {
     .replace(/\s+/g, ' ')
     .trim();
 
+  // Whisper STT phonetic cleanup before number expansion ("vlog" -> "log", "log to 25" -> "log 225")
+  s = s
+    .replace(/\bvlog\b/g, 'log')
+    .replace(/\blog\s+(?:to|too)\s+(05|15|25|35|45|55|65|75|85|95)\b/g, 'log 2$1')
+    .replace(/(?:^|\b(armory|jarvis|hey\s+armory|hey\s+jarvis|bench|squat|deadlift|row|press|did|got|hit)\s+)(?:to|too)\s+(05|15|25|35|45|55|65|75|85|95)(?=\s+(?:for|by|x|times)\b)/g, (_, lead, n) => `${lead ? `${lead} ` : ''}2${n}`);
+
   // Preserve compound label words before number expansion when explicitly tagged (e.g. "exercise two b")
   s = s.replace(/\b(point|and a half)\b/g, (m) => (m === 'point' ? ' __pt__ ' : ' __half__ '));
 
@@ -592,33 +598,35 @@ function parseBodytail(tailRaw: string, customAliases?: CustomVoiceAliases, allo
   const setR = tailNoRpe.match(/^(?:set\s+)?reps\s+(?:to\s+)?(\d+)$/);
   if (setR) return { kind: 'set_only', reps: Number(setR[1]) };
 
-  // Bodyweight + reps ("bodyweight for 12", "bw 10")
-  const bwM = tailNoRpe.match(/^(?:body\s*weight|bw)\s*(?:for|by|x|times|reps)?\s*(\d+)(?:\s*reps)?$/);
+  const logTail = tailNoRpe.replace(/^log\s+/, '');
+
+  // Bodyweight + reps ("bodyweight for 12", "bw 10", "log bw 10")
+  const bwM = logTail.match(/^(?:body\s*weight|bw)\s*(?:for|by|x|times|reps)?\s*(\d+)(?:\s*reps)?$/);
   if (bwM) {
     return { kind: 'log_current', bodyweight: true, weight: 0, reps: Number(bwM[1]), ...(rpe != null ? { rpe } : {}) };
   }
 
-  // Timed hold logging ("45 seconds", "hold 60 sec done")
-  const secM = tailNoRpe.match(/^(?:hold\s+)?(\d+)\s*(?:s|sec|secs|seconds)(?:\s+(?:done|check|log))?$/);
+  // Timed hold logging ("45 seconds", "hold 60 sec done", "log 45 seconds")
+  const secM = logTail.match(/^(?:hold\s+)?(\d+)\s*(?:s|sec|secs|seconds)(?:\s+(?:done|check|log))?$/);
   if (secM) {
     return { kind: 'log_current', seconds: Number(secM[1]), ...(rpe != null ? { rpe } : {}) };
   }
 
-  // Weight + reps ("225 for 8", "225 by 8", "225 x 8", "225 lbs for 8 reps")
-  const wrM = tailNoRpe.match(/^(\d+(?:\.\d+)?)\s*(?:lb|lbs|pound|pounds|kg|kgs|kilo|kilos)?\s*(?:for|by|x|times|at|@)?\s*(\d+)(?:\s*reps?)?$/);
+  // Weight + reps ("225 for 8", "log 225 for 10", "225 by 8", "225 x 8", "225 lbs for 8 reps")
+  const wrM = logTail.match(/^(\d+(?:\.\d+)?)\s*(?:lb|lbs|pound|pounds|kg|kgs|kilo|kilos)?\s*(?:for|by|x|times|at|@)?\s*(\d+)(?:\s*reps?)?$/);
   if (wrM) {
     return { kind: 'log_current', weight: Number(wrM[1]), reps: Number(wrM[2]), ...(rpe != null ? { rpe } : {}) };
   }
 
   // Reps at weight ("8 reps at 225", "10 at 185 lbs")
-  const rwM = tailNoRpe.match(/^(\d+)\s*(?:reps?)?\s*(?:at|with|@|of)\s*(\d+(?:\.\d+)?)(?:\s*(?:lb|lbs|pound|pounds|kg|kgs|kilo|kilos))?$/);
+  const rwM = logTail.match(/^(\d+)\s*(?:reps?)?\s*(?:at|with|@|of)\s*(\d+(?:\.\d+)?)(?:\s*(?:lb|lbs|pound|pounds|kg|kgs|kilo|kilos))?$/);
   if (rwM) {
     return { kind: 'log_current', weight: Number(rwM[2]), reps: Number(rwM[1]), ...(rpe != null ? { rpe } : {}) };
   }
 
-  // Reps-only logging using pre-filled / current weight ("for 10", "by 10", "did 5", "10 reps")
-  const rOnlyM = tailNoRpe.match(/^(?:for|by|x|times|did|got|hit)?\s*(\d+)\s*reps?$/)
-    ?? tailNoRpe.match(/^(?:for|by|x|times|did|got|hit)\s+(\d+)$/);
+  // Reps-only logging using pre-filled / current weight ("for 10", "log for 10", "by 10", "did 5", "10 reps")
+  const rOnlyM = logTail.match(/^(?:for|by|x|times|did|got|hit)?\s*(\d+)\s*reps?$/)
+    ?? logTail.match(/^(?:for|by|x|times|did|got|hit)\s+(\d+)$/);
   if (rOnlyM) {
     return { kind: 'log_current', reps: Number(rOnlyM[1]), ...(rpe != null ? { rpe } : {}) };
   }

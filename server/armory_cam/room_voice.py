@@ -34,7 +34,7 @@ import urllib.request
 import wave
 
 import numpy as np
-from scipy.signal import lfilter, resample_poly
+from scipy.signal import butter, lfilter, resample_poly, sosfilt, sosfiltfilt
 import sounddevice as sd
 
 try:
@@ -537,6 +537,43 @@ def build_whisper_prompt(wake_word: str, bias_phrases: Sequence[str] = ()) -> tu
         "back", "rack", "smith", "replay", "switch views", "play music",
         "lights", "PR", "open the gym", "close the gym", "shut down",
         *extras[:6],
+    ])
+    return prompt, hotwords
+
+
+def build_remote_mic_prompt(wake_word: str, bias_phrases: Sequence[str] = ()) -> tuple[str, str]:
+    """Focused lifting-command prompt for chest-strap Clicker triggers (zero TV/guest clutter)."""
+    clean_extras: list[str] = []
+    seen = {
+        "log", "225 for 10", "185 for 8", "135 for 12", "35s for 12", "for 10",
+        "rpe 8.5", "add 30 seconds", "skip rest", "check", "done", "next exercise",
+        "add set", "undo", "record this", "clip that", "replay slow",
+    }
+    for raw in bias_phrases:
+        clean = re.sub(r"\s+", " ", str(raw or "")).strip()
+        if not clean:
+            continue
+        low = clean.lower()
+        if any(bad in low for bad in ("smartspin", "fire tv", "matt", "ryder", "jenna", "avenleigh", "jared", "mark", "welcome to")):
+            continue
+        if low in seen:
+            continue
+        seen.add(low)
+        clean_extras.append(clean)
+        if len(clean_extras) >= 16:
+            break
+
+    base_sentences = (
+        "Log 225 for 10. 185 for 8. 135 for 12. 35s for 12. For 10. "
+        "RPE 8.5. Add 30 seconds. Skip rest. Check. Done. "
+        "Next exercise. Add set. Undo. Record this. Clip that. Replay slow."
+    )
+    prompt = f"{base_sentences} {', '.join(clean_extras)}." if clean_extras else base_sentences
+    hotwords = ", ".join([
+        "log", "225", "225 for 10", "for 10", "for 8", "185", "135", "205", "315",
+        "rpe", "add 30 seconds", "skip rest", "check", "done",
+        "next exercise", "add set", "undo", "record this", "clip that", "replay slow",
+        *clean_extras[:10],
     ])
     return prompt, hotwords
 
@@ -1177,6 +1214,35 @@ def prepare_asr_audio(audio16: np.ndarray) -> np.ndarray:
         gain = min(10.0, 0.75 / peak)
         hp = np.clip(hp * gain, -0.98, 0.98).astype(np.float32)
     return np.ascontiguousarray(hp, dtype=np.float32)
+
+
+_REMOTE_HPF130_SOS = butter(4, 130.0, btype="highpass", fs=SAMPLE_RATE_16K, output="sos")
+
+
+def prepare_remote_mic_audio(audio16: np.ndarray) -> np.ndarray:
+    """Zero-phase 130 Hz 4th-order HPF + P85 active-RMS leveling + soft tanh ceiling for chest-strap mic."""
+    arr = np.asarray(audio16, dtype=np.float32).reshape(-1)
+    if arr.size == 0:
+        return arr
+    if arr.size >= 32:
+        hp = sosfiltfilt(_REMOTE_HPF130_SOS, arr).astype(np.float32)
+    else:
+        hp = sosfilt(_REMOTE_HPF130_SOS, arr).astype(np.float32)
+
+    win = int(0.16 * SAMPLE_RATE_16K)
+    if hp.size >= win:
+        frames = [
+            float(np.sqrt(np.mean(hp[i : i + win] ** 2) + 1e-12))
+            for i in range(0, hp.size - win + 1, max(1, win // 2))
+        ]
+        act_rms = float(np.percentile(frames, 85))
+    else:
+        act_rms = float(np.sqrt(np.mean(hp * hp) + 1e-12))
+    if act_rms < 0.002:
+        return np.ascontiguousarray(hp, dtype=np.float32)
+    gain = min(12.0, 0.14 / max(act_rms, 1e-4))
+    leveled = np.tanh(hp * gain * 1.15) * 0.90
+    return np.ascontiguousarray(leveled.astype(np.float32), dtype=np.float32)
 
 
 class SileroStreamingVad:
@@ -2241,14 +2307,25 @@ def _vad_cut_remote_pcm(
     *,
     sr: int = SAMPLE_RATE_16K,
     max_sec: float = 4.5,
-    silence_stop_sec: float = 0.75,
+    silence_stop_sec: float = 0.65,
     min_speech_sec: float = 0.18,
     no_speech_timeout_sec: float = 2.8,
+    vad: SileroStreamingVad | None = None,
 ) -> tuple[np.ndarray, dict[str, Any]]:
-    """Consume streaming 16 kHz PCM frames and stop as soon as post-speech silence reaches silence_stop_sec."""
+    """Consume streaming 16 kHz PCM via causal 130 Hz HPF + Silero (or P20 RMS fallback) and crop trailing noise."""
+    use_silero = vad is not None and vad._ensure_session() is not None
+    if use_silero and vad is not None:
+        vad.reset()
+    sos = butter(4, 130.0, btype="highpass", fs=float(sr), output="sos") if sr > 300 else None
+    zi = np.zeros((sos.shape[0], 2), dtype=np.float64) if sos is not None else None
+
     chunks: list[np.ndarray] = []
     pre_dbs: list[float] = []
-    floor_db = -42.0
+    vad_buf = np.zeros(0, dtype=np.float32)
+    raw_samples_total = 0
+    vad_samples_processed = 0
+    last_speech_sample = 0
+    floor_db = -45.0
     peak_db = -90.0
     speech_detected = False
     consec_speech = 0
@@ -2256,6 +2333,47 @@ def _vad_cut_remote_pcm(
     speech_sec = 0.0
     sil_sec = 0.0
     stop_reason = "eof"
+    done = False
+
+    def _step_analysis(blk: np.ndarray, is_sp: bool, blk_db: float, blk_end_sample: int) -> bool:
+        nonlocal floor_db, peak_db, speech_detected, consec_speech, elapsed_sec, speech_sec, sil_sec, stop_reason, last_speech_sample
+        dur = float(len(blk)) / float(max(1, sr))
+        elapsed_sec += dur
+        if blk_db > peak_db:
+            peak_db = blk_db
+
+        if not speech_detected:
+            pre_dbs.append(blk_db)
+            if len(pre_dbs) > 40:
+                del pre_dbs[:-40]
+            floor_db = max(-65.0, min(-26.0, float(np.percentile(pre_dbs, 20))))
+            if is_sp:
+                consec_speech += 1
+                if consec_speech >= 2:
+                    speech_detected = True
+                    speech_sec += dur * consec_speech
+                    last_speech_sample = blk_end_sample
+            else:
+                consec_speech = 0
+
+            if not speech_detected and elapsed_sec >= no_speech_timeout_sec:
+                stop_reason = "no_speech_timeout"
+                return True
+        else:
+            if is_sp:
+                speech_sec += dur
+                sil_sec = 0.0
+                last_speech_sample = blk_end_sample
+            else:
+                sil_sec += dur
+                if speech_sec >= min_speech_sec and sil_sec >= silence_stop_sec:
+                    stop_reason = "vad_silence"
+                    return True
+
+        if elapsed_sec >= max_sec:
+            stop_reason = "max_sec"
+            return True
+        return False
 
     for raw_frame in frame_iter:
         if raw_frame is None or len(raw_frame) == 0:
@@ -2266,59 +2384,55 @@ def _vad_cut_remote_pcm(
         else:
             f32 = arr.astype(np.float32).clip(-1.0, 1.0)
         chunks.append(f32)
-        dur = float(len(f32)) / float(max(1, sr))
-        elapsed_sec += dur
+        raw_samples_total += len(f32)
 
-        rms = float(np.sqrt(np.mean(f32 * f32) + 1e-12))
-        frame_db = 20.0 * math.log10(max(rms, 1e-5))
-        if frame_db > peak_db:
-            peak_db = frame_db
-
-        if not speech_detected:
-            pre_dbs.append(frame_db)
-            if len(pre_dbs) <= 6:
-                floor_db = max(-65.0, min(-28.0, float(np.percentile(pre_dbs, 30))))
-            elif frame_db < floor_db:
-                floor_db = max(-65.0, 0.8 * floor_db + 0.2 * frame_db)
-
-            onset_thresh = max(floor_db + 7.5, -36.0)
-            if frame_db > -22.0:
-                speech_detected = True
-                speech_sec += dur
-            elif frame_db > onset_thresh:
-                consec_speech += 1
-                if consec_speech >= 2:
-                    speech_detected = True
-                    speech_sec += dur * consec_speech
-            else:
-                consec_speech = 0
-
-            if not speech_detected and elapsed_sec >= no_speech_timeout_sec:
-                stop_reason = "no_speech_timeout"
-                break
+        if sos is not None and zi is not None:
+            hp_vals, zi = sosfilt(sos, f32.astype(np.float64), zi=zi)
+            hp = hp_vals.astype(np.float32)
         else:
-            sil_thresh = max(floor_db + 5.0, -39.0)
-            if frame_db >= sil_thresh:
-                speech_sec += dur
-                sil_sec = 0.0
-            else:
-                sil_sec += dur
-                if speech_sec >= min_speech_sec and sil_sec >= silence_stop_sec:
-                    stop_reason = "vad_silence"
-                    break
+            hp = f32
 
-        if elapsed_sec >= max_sec:
-            stop_reason = "max_sec"
+        if use_silero and vad is not None:
+            vad_buf = np.concatenate([vad_buf, hp])
+            while len(vad_buf) >= VAD_FRAME_SAMPLES:
+                blk = vad_buf[:VAD_FRAME_SAMPLES]
+                vad_buf = vad_buf[VAD_FRAME_SAMPLES:]
+                vad_samples_processed += VAD_FRAME_SAMPLES
+                blk_rms = float(np.sqrt(np.mean(blk * blk) + 1e-12))
+                blk_db = 20.0 * math.log10(max(blk_rms, 1e-5))
+                prob = vad.score_frame(blk)
+                is_sp = (prob >= 0.42) and (blk_rms >= 0.0025)
+                if _step_analysis(blk, is_sp, blk_db, vad_samples_processed):
+                    done = True
+                    break
+        else:
+            blk_rms = float(np.sqrt(np.mean(hp * hp) + 1e-12))
+            blk_db = 20.0 * math.log10(max(blk_rms, 1e-5))
+            if not speech_detected:
+                onset_thresh = max(floor_db + 7.0, -38.0)
+                is_sp = blk_db > onset_thresh
+            else:
+                sil_thresh = max(floor_db + 4.5, -40.0)
+                is_sp = blk_db >= sil_thresh
+            if _step_analysis(hp, is_sp, blk_db, raw_samples_total):
+                done = True
+
+        if done:
             break
 
     audio = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
+    if speech_detected and last_speech_sample > 0 and stop_reason in ("vad_silence", "max_sec"):
+        tail_keep = max(int(round(min_speech_sec * sr)), last_speech_sample + int(round(0.22 * sr)))
+        if tail_keep < len(audio):
+            audio = audio[:tail_keep]
     return audio, {
         "speech_detected": bool(speech_detected),
-        "duration_sec": round(elapsed_sec, 3),
+        "duration_sec": round(float(len(audio)) / float(max(1, sr)), 3),
         "speech_sec": round(speech_sec, 3),
         "floor_db": round(floor_db, 1),
         "peak_db": round(peak_db, 1),
         "stop_reason": stop_reason,
+        "vad_engine": "silero_hpf130" if use_silero else "p20_hpf130",
     }
 
 
@@ -2402,6 +2516,7 @@ class RoomVoiceService:
         self._wake_duck_release_timer: threading.Timer | None = None
         self._didnt_catch_streak: int = 0
         self._remote_mic_gen: int = 0
+        self._remote_silero_vad = SileroStreamingVad()
 
         self._stream: sd.InputStream | None = None
         self._aec_stream: sd.InputStream | None = None
@@ -3013,7 +3128,7 @@ class RoomVoiceService:
         mic_url: str,
         source: str = "armoryclicker",
         max_sec: float = 4.5,
-        silence_stop_sec: float = 0.75,
+        silence_stop_sec: float = 0.65,
         lead_delay_ms: int = 0,
     ) -> dict[str, Any]:
         """Duck audio, wait briefly for hand clear, pull INMP441 WAV stream w/ VAD early-stop & transcribe."""
@@ -3122,6 +3237,7 @@ class RoomVoiceService:
                             sr=sr,
                             max_sec=max_sec,
                             silence_stop_sec=silence_stop_sec,
+                            vad=self._remote_silero_vad,
                         )
                         http_ok = True
                 finally:
@@ -3150,7 +3266,7 @@ class RoomVoiceService:
 
             t0 = time.perf_counter()
             try:
-                text = self._transcribe_utterance(audio16, from_rescue=False)
+                text = self._transcribe_utterance(audio16, from_rescue=False, remote_mic=True)
             except Exception as exc:
                 self.log.warning("Remote mic ASR error: %s", exc)
                 text = ""
@@ -4885,20 +5001,20 @@ class RoomVoiceService:
 
         self._close_stream()
 
-    def _transcribe_utterance(self, audio16: np.ndarray, *, from_rescue: bool = False) -> str:
+    def _transcribe_utterance(self, audio16: np.ndarray, *, from_rescue: bool = False, remote_mic: bool = False) -> str:
         with self.lock:
             wake = self._effective_wake_word_locked()
             phrases = list(self.bias_phrases)
             fn = self._asr_transcribe_fn
             model = self._model
-        prompt, hotwords = build_whisper_prompt(wake, phrases)
+        prompt, hotwords = build_remote_mic_prompt(wake, phrases) if remote_mic else build_whisper_prompt(wake, phrases)
         eff_prompt = None if from_rescue else prompt
         if fn is not None:
             raw = str(fn(audio16, eff_prompt or "", hotwords) or "").strip()
         elif model is None:
             return ""
         else:
-            prepared = prepare_asr_audio(audio16)
+            prepared = prepare_remote_mic_audio(audio16) if remote_mic else prepare_asr_audio(audio16)
             eff_beam = max(1, min(5, int(self.cfg.beam_size or 1)))
             segs, _info = model.transcribe(
                 prepared,

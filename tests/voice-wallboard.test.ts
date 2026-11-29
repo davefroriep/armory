@@ -184,6 +184,12 @@ describe('voice transcript parser', () => {
     expect(parseVoiceTranscript('turn the volume up')).toBeNull();
 
     expect(parseVoiceTranscript('Armory 225 for 8')).toEqual({ kind: 'log_current', weight: 225, reps: 8 });
+    expect(parseVoiceTranscript('Armory, log to 25 for 10')).toEqual({ kind: 'log_current', weight: 225, reps: 10 });
+    expect(parseVoiceTranscript('Armory, vlog 225 for 8')).toEqual({ kind: 'log_current', weight: 225, reps: 8 });
+    expect(parseVoiceTranscript('Armory to 25 for 10')).toEqual({ kind: 'log_current', weight: 225, reps: 10 });
+    expect(parseVoiceTranscript('to 25 for 10', { armed: true })).toEqual({ kind: 'log_current', weight: 225, reps: 10 });
+    expect(parseVoiceTranscript('Armory log to 05 for 8')).toEqual({ kind: 'log_current', weight: 205, reps: 8 });
+    expect(parseVoiceTranscript('Armory set weight to 25')).toEqual({ kind: 'set_only', weight: 25 });
     expect(parseVoiceTranscript('armory - two twenty five by eight')).toEqual({ kind: 'log_current', weight: 225, reps: 8 });
     expect(parseVoiceTranscript('Hey Armory, check')).toEqual({ kind: 'log_current' });
     expect(parseVoiceTranscript('armory 185 four 10 rpe 8.5')).toEqual({ kind: 'log_current', weight: 185, reps: 10, rpe: 8.5 });
