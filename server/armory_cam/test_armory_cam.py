@@ -9052,6 +9052,63 @@ class ShowDirectorTests(unittest.TestCase):
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_room_audio_drops_sub_500ms_slivers(self) -> None:
+        ff = ac.resolve_tool_bin("ffmpeg", "ARMORY_CAM_FFMPEG")
+        if not shutil.which(ff) and not Path(ff).is_file():
+            self.skipTest("ffmpeg unavailable")
+        tmp = Path(tempfile.mkdtemp(prefix="armory_aud_sliver_"))
+        try:
+            rec = ra.RoomAudioRecorder(
+                tmp,
+                ffmpeg_bin=ff,
+                segment_sec=2.0,
+                ram_tail_sec=15.0,
+                activity_gated=True,
+                pre_roll_sec=0.0,
+                mic_active_rms=0.04,
+                min_segment_ms=500,
+            )
+            rec.start()
+            try:
+                sr = 16_000
+                t_1s = np.linspace(0.0, 1.0, sr, endpoint=False, dtype=np.float32)
+                t_32ms = np.linspace(0.0, 0.032, int(sr * 0.032), endpoint=False, dtype=np.float32)
+                loud_1s = 0.15 * np.sin(2.0 * np.pi * 440.0 * t_1s)
+                loud_32ms = 0.15 * np.sin(2.0 * np.pi * 440.0 * t_32ms)
+                quiet_1s = 0.002 * np.sin(2.0 * np.pi * 220.0 * t_1s)
+                ref_1s = 0.05 * np.sin(2.0 * np.pi * 330.0 * t_1s)
+                ref_32ms = 0.05 * np.sin(2.0 * np.pi * 330.0 * t_32ms)
+                ref_quiet_1s = np.zeros(sr, dtype=np.float32)
+
+                t0 = datetime(2026, 11, 28, 16, 0, 0).timestamp()
+                # Push 2.0s active mic + 2.0s active ref -> rolls over one full >=2s segment each
+                rec.push_pcm(loud_1s, sr, wall_end_s=t0 + 1.0)
+                rec.push_pcm(loud_1s, sr, wall_end_s=t0 + 2.0)
+                rec.push_ref_pcm(ref_1s, sr, wall_end_s=t0 + 1.0)
+                rec.push_ref_pcm(ref_1s, sr, wall_end_s=t0 + 2.0)
+
+                # Push a single 32ms trailing sliver right after rollover
+                rec.push_pcm(loud_32ms, sr, wall_end_s=t0 + 2.032)
+                rec.push_ref_pcm(ref_32ms, sr, wall_end_s=t0 + 2.032)
+
+                # Advance wall clock past activity_hold (45s) & ref_hold (3s) so gating expires
+                rec.push_ref_pcm(ref_quiet_1s, sr, wall_end_s=t0 + 6.0)
+                rec.push_pcm(quiet_1s, sr, wall_end_s=t0 + 60.0)
+                time.sleep(0.6)
+            finally:
+                rec.stop()
+
+            all_m4a = sorted((tmp / "audio_tapes").rglob("*.m4a"))
+            aud_files = [p for p in all_m4a if p.name.startswith("aud_")]
+            ref_files = [p for p in all_m4a if p.name.startswith("ref_")]
+            self.assertEqual(len(aud_files), 1, f"Expected 1 full aud segment (no sliver): {aud_files}")
+            self.assertEqual(len(ref_files), 1, f"Expected 1 full ref segment (no sliver): {ref_files}")
+            for p_m in all_m4a:
+                parts = p_m.stem.split("_")
+                self.assertGreaterEqual(int(parts[2]) - int(parts[1]), 500, f"Sliver leaked to disk: {p_m}")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -41,6 +41,7 @@ class RoomAudioRecorder:
         activity_gated: bool = False,
         pre_roll_sec: float = 15.0,
         mic_active_rms: float = 0.04,
+        min_segment_ms: int = 500,
     ) -> None:
         self.root = Path(root_dir).resolve()
         self.audio_tapes_root = self.root / "audio_tapes"
@@ -58,6 +59,7 @@ class RoomAudioRecorder:
         self.activity_gated = bool(activity_gated)
         self.pre_roll_ms = max(0, int(round(pre_roll_sec * 1000.0)))
         self.mic_active_rms = float(mic_active_rms)
+        self.min_segment_ms = max(0, int(min_segment_ms))
         self.log = logging.getLogger("armory-room-audio")
 
         self._lock = threading.Lock()
@@ -123,30 +125,38 @@ class RoomAudioRecorder:
             except queue.Full:
                 pass
 
-    def _pop_pending_locked(self) -> tuple[int, int, int, bytes, str] | None:
+    def _pop_pending_locked(self, *, allow_short: bool = False) -> tuple[int, int, int, bytes, str] | None:
         if not self._cur_chunks or self._cur_samples <= 0 or self._cur_sr <= 0:
             self._cur_chunks.clear()
             self._cur_samples = 0
             return None
+        wall_dur_ms = max(0, self._cur_end_ms - self._cur_start_ms)
+        sample_dur_ms = int(round((self._cur_samples * 1000.0) / float(self._cur_sr)))
         raw = b"".join(self._cur_chunks)
         block = (self._cur_start_ms, self._cur_end_ms, self._cur_sr, raw, "aud")
         self._cur_chunks.clear()
         self._cur_samples = 0
         self._cur_start_ms = 0
         self._cur_end_ms = 0
+        if (not allow_short) and self.min_segment_ms > 0 and max(wall_dur_ms, sample_dur_ms) < self.min_segment_ms:
+            return None
         return block
 
-    def _pop_pending_ref_locked(self) -> tuple[int, int, int, bytes, str] | None:
+    def _pop_pending_ref_locked(self, *, allow_short: bool = False) -> tuple[int, int, int, bytes, str] | None:
         if not self._ref_chunks or self._ref_samples <= 0 or self._ref_sr <= 0:
             self._ref_chunks.clear()
             self._ref_samples = 0
             return None
+        wall_dur_ms = max(0, self._ref_end_ms - self._ref_start_ms)
+        sample_dur_ms = int(round((self._ref_samples * 1000.0) / float(self._ref_sr)))
         raw = b"".join(self._ref_chunks)
         block = (self._ref_start_ms, self._ref_end_ms, self._ref_sr, raw, "ref")
         self._ref_chunks.clear()
         self._ref_samples = 0
         self._ref_start_ms = 0
         self._ref_end_ms = 0
+        if (not allow_short) and self.min_segment_ms > 0 and max(wall_dur_ms, sample_dur_ms) < self.min_segment_ms:
+            return None
         return block
 
     def push_ref_pcm(self, mono_f32: np.ndarray, sr: int, wall_end_s: float | None = None) -> None:
@@ -260,8 +270,8 @@ class RoomAudioRecorder:
     def flush_now(self, *, blocking: bool = True) -> Path | None:
         """Flush any buffered samples cleanly to disk (optionally synchronously)."""
         with self._lock:
-            block = self._pop_pending_locked()
-            ref_block = self._pop_pending_ref_locked()
+            block = self._pop_pending_locked(allow_short=True)
+            ref_block = self._pop_pending_ref_locked(allow_short=True)
         out_p: Path | None = None
         if block is not None:
             if blocking:

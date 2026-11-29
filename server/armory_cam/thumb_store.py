@@ -2,7 +2,7 @@
 
 Replaces hundreds of thousands of loose per-segment JPEG files with one SQLite
 file per local calendar day (`thumbs/YYYY-MM-DD.db`). Only physical camera raw
-frames (`raw960`) are stored at adaptive motion-gated intervals; virtual crops
+frames (`raw720`) are stored at adaptive motion-gated intervals; virtual crops
 (`Fly Machine Cam`, `Smith Wide`, `Leg Machine Cam`) and arbitrary scrub widths
 render in-memory from those cached physical frames.
 """

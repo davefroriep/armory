@@ -4790,7 +4790,7 @@ class ArmoryCamService:
                             self._copy_segment_to_session(motion_sid, v, info)
                         archived_views = list(view_results)
 
-            # Pre-cache ONE adaptive raw960 key-thumb per physical camera (shared by all virtual crops).
+            # Pre-cache ONE adaptive raw720 key-thumb per physical camera (shared by all virtual crops).
             # Saves on motion, visual frame diff, >=60s static heartbeat, or first segment.
             if archived_views:
                 self.room_audio.mark_activity(hold_sec=45.0)
