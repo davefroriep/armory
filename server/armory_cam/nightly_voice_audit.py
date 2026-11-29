@@ -31,7 +31,7 @@ import re
 import subprocess
 import sys
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 import urllib.error
 import urllib.request
 import wave
@@ -82,13 +82,29 @@ _AUDIT_INITIAL_PROMPT = (
     "close the gym, pause, resume, lights on, lights off."
 )
 
-# Phonetic near-misses for "Armory" that offline Whisper occasionally emits under heavy rock music
+# Phonetic near-misses that offline Whisper occasionally emits under heavy rock music
 _WAKE_FUZZY_RE = re.compile(
-    r"\b(?:hey\s+)?(?:armory|armery|armori|armoury|armour\s*y|armoree|arm\s+ready)\b",
+    r"\b(?:hey[\s,;:.\-]+)?(?:armory|armery|armori|armoury|armour\s*y|armoree|arm\s+ready)\b",
     re.IGNORECASE,
 )
 _WAKE_SOFT_HEY_RE = re.compile(
-    r"\bhey\s+(?:harmony|emery|amory|henry|marry|memory|armour)\b",
+    r"\bhey[\s,;:.\-]+(?:harmony|emery|amory|henry|marry|memory|armour)\b",
+    re.IGNORECASE,
+)
+_JARVIS_FUZZY_RE = re.compile(
+    r"\b(?:hey[\s,;:.\-]+)?(?:jarvis|jarvas|jarvus|jarves|jarvish|jarvies|gervis)\b",
+    re.IGNORECASE,
+)
+_JARVIS_SOFT_HEY_RE = re.compile(
+    r"\bhey[\s,;:.\-]+(?:travis|service|davis|marvis|javis|garvis|jarret|jarrod)\b",
+    re.IGNORECASE,
+)
+_ATLAS_FUZZY_RE = re.compile(
+    r"\b(?:hey[\s,;:.\-]+)?(?:atlas|atlass|atlus|atlis)\b",
+    re.IGNORECASE,
+)
+_ATLAS_SOFT_HEY_RE = re.compile(
+    r"\bhey[\s,;:.\-]+(?:alice|alex|at\s+last|at\s+us)\b",
     re.IGNORECASE,
 )
 _GYM_CMD_HINT_RE = re.compile(
@@ -97,6 +113,56 @@ _GYM_CMD_HINT_RE = re.compile(
     r"stop|start|weight|pounds?|lbs?|for|plus|minus|pr|bench|squat|deadlift|press)\b",
     re.IGNORECASE,
 )
+
+
+def normalize_audit_wake_words(
+    wake_words: Sequence[str] | None,
+    *,
+    fallback: str = "hey armory",
+) -> list[str]:
+    """Normalize and deduplicate wake phrases while preserving order."""
+    out: list[str] = []
+    seen: set[str] = set()
+    raw_list = list(wake_words) if wake_words is not None else []
+    for raw in raw_list:
+        clean = re.sub(r"\s+", " ", str(raw or "").strip().lower())
+        if clean and clean not in seen:
+            seen.add(clean)
+            out.append(clean)
+    if not out:
+        fb = re.sub(r"\s+", " ", str(fallback or "hey armory").strip().lower()) or "hey armory"
+        out.append(fb)
+    return out
+
+
+def collect_day_wake_words(
+    base_cfg: dict[str, Any],
+    live_events: Sequence[dict[str, Any]],
+) -> list[str]:
+    """Collect active wake phrase(s) from live config plus same-day `wake_tier1` telemetry."""
+    cands: list[str] = []
+    cfg_wake = str(base_cfg.get("wakeWord") or "").strip()
+    if cfg_wake:
+        cands.append(cfg_wake)
+    for ev in live_events:
+        if ev.get("kind") == "wake_tier1":
+            ww = str(ev.get("wakeWord") or "").strip()
+            if ww:
+                cands.append(ww)
+    return normalize_audit_wake_words(cands, fallback="hey armory")
+
+
+def build_audit_initial_prompt(wake_words: Sequence[str] | None = None) -> str:
+    """Build an offline Whisper `initial_prompt` seeded with the day's active wake phrase(s)."""
+    norm = normalize_audit_wake_words(wake_words, fallback="hey armory")
+    examples: list[str] = []
+    for w in norm[:3]:
+        disp = " ".join(part[:1].upper() + part[1:] for part in w.split(" ") if part)
+        if not disp:
+            continue
+        examples.append(f"{disp}, done. {disp}, record this. {disp}, open the gym. {disp}, close the gym.")
+    prefix = " ".join(examples)
+    return f"{prefix} {_AUDIT_INITIAL_PROMPT}".strip() if prefix else _AUDIT_INITIAL_PROMPT
 
 
 def _dbfs(rms: float) -> float:
@@ -560,40 +626,66 @@ def run_aec_offline(
     return lin_out, cln_out, active_mask
 
 
-def extract_wake_phrase_hits(text: str) -> tuple[bool, str]:
-    """Return `(is_command, command_tail)` when text contains an Armory wake command."""
+def extract_wake_phrase_hits(
+    text: str,
+    wake_words: Sequence[str] | None = None,
+) -> tuple[bool, str]:
+    """Return `(is_command, command_tail)` when text contains an active wake command."""
     clean = re.sub(r"\s+", " ", str(text or "")).strip()
     if not clean or is_hallucination(clean):
         return False, ""
 
-    # Exact wake match via production helper
-    for wake in ("hey armory", "armory"):
-        if matches_wake_word(clean, wake):
-            tail = strip_wake_word(clean, wake).strip(" ,.-!?")
-            if tail and not is_hallucination(tail):
-                return True, tail
-            # Lone "Hey Armory" is also valid if explicit "hey armory"
-            if wake == "hey armory" and re.search(r"\bhey\s+armory\b", clean, re.IGNORECASE):
-                return True, ""
+    active_wakes = normalize_audit_wake_words(wake_words, fallback="hey armory")
 
-    # Close phonetic match ("Hey Armery, record this" / "Armory...")
-    m = _WAKE_FUZZY_RE.search(clean)
-    if m:
-        tail = clean[m.end() :].strip(" ,.-!?")
-        if tail and _GYM_CMD_HINT_RE.search(tail) and not is_hallucination(tail):
-            return True, tail
+    for w in active_wakes:
+        base = re.sub(r"^(?:hey|ok|okay)\s+", "", w).strip() or w
+        has_hey_prefix = bool(re.search(rf"\b(?:hey|ok|okay)[\s,;:.\-]+{re.escape(base)}\b", clean, re.IGNORECASE))
+        # Exact wake match via production helper (requires gym command hint when "hey/ok" is absent)
+        if matches_wake_word(clean, w) or (base != w and matches_wake_word(clean, base)):
+            tail = strip_wake_word(clean, w).strip(" ,.-!?")
+            if not tail and base != w:
+                tail = strip_wake_word(clean, base).strip(" ,.-!?")
+            if has_hey_prefix or base == w:
+                if tail and not is_hallucination(tail):
+                    if len(tail.split()) <= 12 or _GYM_CMD_HINT_RE.search(tail):
+                        return True, tail
+                elif has_hey_prefix:
+                    return True, ""
+            else:
+                if tail and not is_hallucination(tail) and _GYM_CMD_HINT_RE.search(tail) and len(tail.split()) <= 10:
+                    return True, tail
 
-    # Soft phonetic match ("Hey Harmony, 225 for 8") ONLY with explicit gym command hint
-    m2 = _WAKE_SOFT_HEY_RE.search(clean)
-    if m2:
-        tail = clean[m2.end() :].strip(" ,.-!?")
-        if tail and _GYM_CMD_HINT_RE.search(tail) and len(tail.split()) <= 10:
-            return True, tail
+        # Family-specific fuzzy + soft phonetic match
+        if "armory" in w or "armoury" in w:
+            fuzzy_re, soft_re = _WAKE_FUZZY_RE, _WAKE_SOFT_HEY_RE
+        elif "jarvis" in w:
+            fuzzy_re, soft_re = _JARVIS_FUZZY_RE, _JARVIS_SOFT_HEY_RE
+        elif "atlas" in w:
+            fuzzy_re, soft_re = _ATLAS_FUZZY_RE, _ATLAS_SOFT_HEY_RE
+        else:
+            fuzzy_re, soft_re = None, None
+
+        if fuzzy_re is not None:
+            m = fuzzy_re.search(clean)
+            if m:
+                tail = clean[m.end() :].strip(" ,.-!?")
+                if tail and _GYM_CMD_HINT_RE.search(tail) and not is_hallucination(tail):
+                    return True, tail
+
+        if soft_re is not None:
+            m2 = soft_re.search(clean)
+            if m2:
+                tail = clean[m2.end() :].strip(" ,.-!?")
+                if tail and _GYM_CMD_HINT_RE.search(tail) and len(tail.split()) <= 10:
+                    return True, tail
 
     return False, ""
 
 
-def _split_segment_wake_clauses(seg: Any) -> list[tuple[float, str]]:
+def _split_segment_wake_clauses(
+    seg: Any,
+    wake_words: Sequence[str] | None = None,
+) -> list[tuple[float, str]]:
     """Split a Whisper segment containing 1+ wake words into `(rel_start_sec, clause_text)` pairs."""
     seg_txt = re.sub(r"\s+", " ", str(getattr(seg, "text", "") or "")).strip()
     if not seg_txt:
@@ -603,17 +695,36 @@ def _split_segment_wake_clauses(seg: Any) -> list[tuple[float, str]]:
     if not words:
         return [(seg_start, seg_txt)]
 
+    active_wakes = normalize_audit_wake_words(wake_words, fallback="hey armory")
+    hey_next_tokens: set[str] = set()
+    solo_tokens: set[str] = set()
+    for w in active_wakes:
+        base = re.sub(r"^(?:hey|ok|okay)\s+", "", w).strip() or w
+        base_alpha = re.sub(r"[^a-z]", "", base.lower())
+        if base_alpha:
+            hey_next_tokens.add(base_alpha)
+            solo_tokens.add(base_alpha)
+        if "armory" in w or "armoury" in w:
+            hey_next_tokens.update({"armory", "armery", "armori", "armoury", "armoree", "harmony", "emery", "amory", "henry", "armour"})
+            solo_tokens.update({"armory", "armery", "armori", "armoury", "armoree"})
+        if "jarvis" in w:
+            hey_next_tokens.update({"jarvis", "jarvas", "jarvus", "jarves", "jarvish", "jarvies", "gervis", "travis", "service", "davis", "marvis", "javis", "garvis"})
+            solo_tokens.update({"jarvis", "jarvas", "jarvus", "jarves", "jarvish", "jarvies", "gervis"})
+        if "atlas" in w:
+            hey_next_tokens.update({"atlas", "atlass", "atlus", "atlis", "alice", "alex"})
+            solo_tokens.update({"atlas", "atlass", "atlus", "atlis"})
+
     wake_starts: list[int] = []
     n_w = len(words)
     i = 0
     while i < n_w:
         w = re.sub(r"[^a-z]", "", str(getattr(words[i], "word", "") or "").lower())
         nxt = re.sub(r"[^a-z]", "", str(getattr(words[i + 1], "word", "") or "").lower()) if i + 1 < n_w else ""
-        if w == "hey" and nxt in ("armory", "armery", "armori", "armoury", "armoree", "harmony", "emery", "amory", "henry", "armour"):
+        if w == "hey" and nxt in hey_next_tokens:
             wake_starts.append(i)
             i += 2
             continue
-        if w in ("armory", "armery", "armori", "armoury", "armoree"):
+        if w in solo_tokens:
             wake_starts.append(i)
             i += 1
             continue
@@ -634,18 +745,66 @@ def _split_segment_wake_clauses(seg: Any) -> list[tuple[float, str]]:
     return clauses
 
 
+def _confirm_unbiased_wake_hit(
+    whisper_model: Any,
+    audio_slice: np.ndarray,
+    wake_words: Sequence[str],
+    *,
+    beam_size: int = 3,
+) -> tuple[bool, str]:
+    """Re-transcribe a candidate command slice with `initial_prompt=None` to reject prompt priming hallucinations."""
+    if whisper_model is None or audio_slice.size < SAMPLE_RATE_16K // 2:
+        return True, ""
+    prep = prepare_asr_audio(audio_slice)
+    segs, _info = whisper_model.transcribe(
+        prep,
+        language="en",
+        beam_size=max(1, min(3, int(beam_size))),
+        best_of=max(1, min(3, int(beam_size))),
+        temperature=0.0,
+        condition_on_previous_text=False,
+        no_speech_threshold=0.75,
+        log_prob_threshold=-1.2,
+        vad_filter=False,
+        word_timestamps=False,
+        initial_prompt=None,
+    )
+    txt = re.sub(r"\s+", " ", " ".join(str(getattr(s, "text", "") or "") for s in segs)).strip()
+    if not txt or is_hallucination(txt):
+        return False, txt
+    if extract_wake_phrase_hits(txt, wake_words=wake_words)[0]:
+        return True, txt
+    for w in normalize_audit_wake_words(wake_words, fallback="hey armory"):
+        base = re.sub(r"^(?:hey|ok|okay)\s+", "", w).strip() or w
+        if re.search(rf"\b(?:hey|ok|okay)[\s,;:.\-]+{re.escape(base)}\b", txt, re.IGNORECASE):
+            return True, txt
+        if "armory" in w or "armoury" in w:
+            fuzzy_re, soft_re = _WAKE_FUZZY_RE, _WAKE_SOFT_HEY_RE
+        elif "jarvis" in w:
+            fuzzy_re, soft_re = _JARVIS_FUZZY_RE, _JARVIS_SOFT_HEY_RE
+        elif "atlas" in w:
+            fuzzy_re, soft_re = _ATLAS_FUZZY_RE, _ATLAS_SOFT_HEY_RE
+        else:
+            fuzzy_re, soft_re = None, None
+        if ((fuzzy_re and fuzzy_re.search(txt)) or (soft_re and soft_re.search(txt))) and _GYM_CMD_HINT_RE.search(txt):
+            return True, txt
+    return False, txt
+
+
 def dissect_ground_truth_commands(
     mic_16k: np.ndarray,
     ref_16k: np.ndarray,
     start_ms: int,
     *,
     whisper_model: Any,
+    wake_words: Sequence[str] | None = None,
     lin_16k: np.ndarray | None = None,
     clean_16k: np.ndarray | None = None,
     active_mask: np.ndarray | None = None,
     window_sec: float = 18.0,
     overlap_sec: float = 3.0,
     beam_size: int = 5,
+    verify_unbiased: bool = True,
 ) -> list[SpokenCommand]:
     """Find every spoken wake command using dual-pass offline GPU Whisper (never drops speech to music VAD).
 
@@ -660,6 +819,8 @@ def dissect_ground_truth_commands(
     if n < SAMPLE_RATE_16K:
         return []
 
+    active_wakes = normalize_audit_wake_words(wake_words, fallback="hey armory")
+    initial_prompt = build_audit_initial_prompt(active_wakes)
     candidates: list[tuple[float, SpokenCommand]] = []  # (edge_dist_sec, cmd)
 
     def _scan_slice(slice_start_samp: int, slice_end_samp: int, edge_bonus: float = 0.0) -> None:
@@ -683,15 +844,15 @@ def dissect_ground_truth_commands(
             log_prob_threshold=-1.2,
             vad_filter=False,
             word_timestamps=True,
-            initial_prompt=_AUDIT_INITIAL_PROMPT,
+            initial_prompt=initial_prompt,
         )
         for seg in segs:
             if float(getattr(seg, "no_speech_prob", 0.0) or 0.0) > 0.62:
                 continue
             if float(getattr(seg, "compression_ratio", 0.0) or 0.0) > 2.4:
                 continue
-            for seg_rel_start, clause_txt in _split_segment_wake_clauses(seg):
-                is_cmd, tail = extract_wake_phrase_hits(clause_txt)
+            for seg_rel_start, clause_txt in _split_segment_wake_clauses(seg, wake_words=active_wakes):
+                is_cmd, tail = extract_wake_phrase_hits(clause_txt, wake_words=active_wakes)
                 if not is_cmd:
                     continue
 
@@ -772,12 +933,67 @@ def dissect_ground_truth_commands(
         else:
             deduped.append((edge_d, cmd))
 
-    return [cmd for _ed, cmd in deduped]
+    if not verify_unbiased:
+        return [cmd for _ed, cmd in deduped]
+
+    verified: list[SpokenCommand] = []
+    for _ed, cmd in deduped:
+        c_i0 = max(0, int(round((cmd.offset_sec - 1.5) * SAMPLE_RATE_16K)))
+        c_i1 = min(n, int(round((cmd.offset_sec + 4.5) * SAMPLE_RATE_16K)))
+        ok_unbiased, unbiased_txt = _confirm_unbiased_wake_hit(
+            whisper_model,
+            src_audio[c_i0:c_i1],
+            active_wakes,
+            beam_size=beam_size,
+        )
+        if ok_unbiased:
+            verified.append(cmd)
+        else:
+            log_d.info(
+                "Dropped prompt-primed candidate at %s (%r -> unbiased=%r)",
+                cmd.clock,
+                cmd.transcript,
+                unbiased_txt,
+            )
+    return verified
 
 
 # ---------------------------------------------------------------------------
 # 4. Matching against Live voice_events.jsonl & Real-World Parameter Sweep
 # ---------------------------------------------------------------------------
+
+def _emit_ts_ms(ev: dict[str, Any]) -> int:
+    """Return the speech-time timestamp of an utterance log row (preferring `utteranceTsMs`)."""
+    return int(ev.get("utteranceTsMs") or ev.get("tsMs") or 0)
+
+
+def _is_synthetic_button_emit(ev: dict[str, Any]) -> bool:
+    """True when an emitted utterance came from clicker button or manual UI inject (not live mic)."""
+    src = str(ev.get("source") or "").strip().lower()
+    if src in ("bt_button", "inject", "manual_button"):
+        return True
+    # Backward compatibility for pre-source logs: bt_button explicitly logged latencyMs == 0
+    lat = ev.get("latencyMs")
+    return (not src) and (lat is not None) and int(lat) == 0
+
+
+def _is_near_manual_wake(
+    ev: dict[str, Any],
+    ev_ts: int,
+    manual_wakes: Sequence[dict[str, Any]],
+) -> bool:
+    """True when an utterance was triggered via hardware manual_wake push-to-talk."""
+    if str(ev.get("source") or "").strip().lower() == "manual_wake":
+        return True
+    extra_pad = 20_000 if ev.get("localHandled") else 5_000
+    for mw in manual_wakes:
+        mw_ts = int(mw.get("tsMs") or 0)
+        arm_win = int(mw.get("armWindowMs") or 7_500)
+        dt = ev_ts - mw_ts
+        if -500 <= dt <= (arm_win + extra_pad):
+            return True
+    return False
+
 
 def match_live_events(
     commands: list[SpokenCommand],
@@ -785,7 +1001,10 @@ def match_live_events(
 ) -> dict[str, Any]:
     """Match ground-truth spoken commands 1-to-1 against `voice_events.jsonl`."""
     ducks = [ev for ev in events if ev.get("kind") == "wake_tier1"]
-    emits = [ev for ev in events if ev.get("kind") == "utterance" and ev.get("emitted")]
+    all_emits = [ev for ev in events if ev.get("kind") == "utterance" and ev.get("emitted")]
+    bt_button_emits = [ev for ev in all_emits if _is_synthetic_button_emit(ev)]
+    emits = [ev for ev in all_emits if not _is_synthetic_button_emit(ev)]
+    manual_wakes = [ev for ev in events if ev.get("kind") == "manual_wake"]
 
     used_ducks: set[int] = set()
     used_emits: set[int] = set()
@@ -794,14 +1013,15 @@ def match_live_events(
     missed = 0
 
     for cmd in commands:
-        # Match emitted utterance in [-2.0s, +7.5s]
+        # Match emitted utterance in [-2.0s, +7.5s] (or +20.0s for slow localHandled actions like open/close gym)
         best_ei: int | None = None
         best_dt = 10_000_000
         for ei, ev in enumerate(emits):
             if ei in used_emits:
                 continue
-            dt = int(ev.get("tsMs") or 0) - cmd.ts_ms
-            if -2_000 <= dt <= 7_500 and abs(dt) < best_dt:
+            max_dt = 20_000 if ev.get("localHandled") else 7_500
+            dt = _emit_ts_ms(ev) - cmd.ts_ms
+            if -2_000 <= dt <= max_dt and abs(dt) < best_dt:
                 best_dt = abs(dt)
                 best_ei = ei
 
@@ -826,7 +1046,7 @@ def match_live_events(
             tier = str(ev.get("tier") or "")
             cmd.matched_tier = tier
             cmd.matched_transcript = str(ev.get("transcript") or "")
-            cmd.matched_delay_ms = int(ev.get("tsMs") or 0) - cmd.ts_ms
+            cmd.matched_delay_ms = _emit_ts_ms(ev) - cmd.ts_ms
             if tier == "tier1_oww" or best_di is not None:
                 cmd.status = "TIER-1 DUCKED"
                 tier1_hits += 1
@@ -846,12 +1066,18 @@ def match_live_events(
             false_ducks += 1
 
     false_emits = 0
+    manual_wake_emits = 0
     for ei, ev in enumerate(emits):
         if ei in used_emits:
             continue
-        ts = int(ev.get("tsMs") or 0)
-        if not any(-3_000 <= (ts - c.ts_ms) <= 7_500 for c in commands):
-            false_emits += 1
+        ts = _emit_ts_ms(ev)
+        max_dt = 20_000 if ev.get("localHandled") else 7_500
+        if any(-3_000 <= (ts - c.ts_ms) <= max_dt for c in commands):
+            continue
+        if _is_near_manual_wake(ev, ts, manual_wakes):
+            manual_wake_emits += 1
+            continue
+        false_emits += 1
 
     total = len(commands)
     landed = tier1_hits + tier2_hits
@@ -864,6 +1090,8 @@ def match_live_events(
         "missed": missed,
         "falseDucks": false_ducks,
         "falseEmits": false_emits,
+        "btButtonEmits": len(bt_button_emits),
+        "manualWakeEmits": manual_wake_emits,
         "hitRatePct": round((landed / total) * 100.0, 1) if total else 100.0,
         "tier1RatePct": round((tier1_hits / total) * 100.0, 1) if total else 100.0,
         "score": compute_composite_score(
@@ -1026,6 +1254,7 @@ def run_streaming_sweep(
     ref_coverage: float,
     fast_whisper: Any,
     quick: bool = False,
+    audit_wake_words: Sequence[str] | None = None,
 ) -> tuple[CandidateResult, list[CandidateResult], dict[str, tuple[np.ndarray, np.ndarray]]]:
     """Sweep wake models, thresholds, and (when ref exists) AEC RES + VAD parameters on real audio."""
     base_wake_word = str(base_cfg.get("wakeWord") or "hey armory").strip().lower()
@@ -1046,13 +1275,18 @@ def run_streaming_sweep(
         cln_base = mic_16k
         act_base = np.zeros(int(mic_16k.size) // VAD_FRAME_SAMPLES, dtype=bool)
 
-    # Record per-command peak OWW score on baseline model for diagnostic tables
+    # Record per-command peak OWW score on baseline model (plus any alt wake model actually used today)
     oww_curves: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-    wake_models_to_test: list[tuple[str, str]] = [("hey armory", "hey_armory_v0.1")]
-    if (models_dir / "openwakeword" / "hey_jarvis_v0.1.onnx").is_file() or (models_dir / "hey_jarvis_v0.1.onnx").is_file():
-        wake_models_to_test.append(("hey jarvis", "hey_jarvis_v0.1"))
-    if base_wake_model not in [m for _w, m in wake_models_to_test]:
-        wake_models_to_test.insert(0, (base_wake_word, base_wake_model))
+    wake_models_to_test: list[tuple[str, str]] = [(base_wake_word, base_wake_model)]
+    seen_models: set[str] = {base_wake_model}
+    for w in normalize_audit_wake_words(audit_wake_words, fallback=base_wake_word):
+        mname = resolve_oww_model_name(w)
+        if mname not in seen_models and (
+            (models_dir / "openwakeword" / f"{mname}.onnx").is_file()
+            or (models_dir / f"{mname}.onnx").is_file()
+        ):
+            wake_models_to_test.append((w, mname))
+            seen_models.add(mname)
 
     for _ww, mname in wake_models_to_test:
         curve = _scan_oww_score_curve(lin_base, models_dir, mname)
@@ -1163,7 +1397,7 @@ def run_streaming_sweep(
         gm: float,
         vt: float,
         wake_word: str,
-    ) -> tuple[int, int]:
+    ) -> tuple[set[int], int]:
         utts = tier2_vad_cache.get((ov, gm, vt), [])
         t2_cmds: set[int] = set()
         false_emits = 0
@@ -1185,7 +1419,7 @@ def run_streaming_sweep(
                     ok, _txt = _verify_rescue_clip(t0, t1, clip, wake_word)
                     if ok:
                         false_emits += 1
-        return len(t2_cmds), false_emits
+        return t2_cmds, false_emits
 
     def _eval_tier2_silent_rescue(
         times: np.ndarray,
@@ -1194,14 +1428,22 @@ def run_streaming_sweep(
         rescue_thr: float,
         tier1_hit_cmds: set[int],
         wake_word: str,
-    ) -> tuple[int, int]:
+        *,
+        skip_active_mask: np.ndarray | None = None,
+        already_hit_cmds: set[int] | None = None,
+    ) -> tuple[set[int], int]:
         """Evaluate grey-zone Silent Rescue Gate (`rescue_thr <= score < wake_thr`) when AEC is inactive."""
         if rescue_thr <= 0.0 or times.size == 0:
-            return 0, 0
+            return set(), 0
         t2_cmds: set[int] = set()
+        prior_hits = already_hit_cmds or set()
         false_emits = 0
         last_r = -999.0
         for t, sc in zip(times.tolist(), scores.tolist()):
+            if skip_active_mask is not None:
+                fi = min(int(skip_active_mask.size) - 1, max(0, int(round(t * SAMPLE_RATE_16K)) // VAD_FRAME_SAMPLES))
+                if skip_active_mask.size > 0 and bool(skip_active_mask[fi]):
+                    continue
             if rescue_thr <= sc < wake_thr and (t - last_r) >= 2.4:
                 last_r = float(t)
                 i0 = max(0, int(round((t - 1.0) * SAMPLE_RATE_16K)))
@@ -1213,7 +1455,7 @@ def run_streaming_sweep(
                         near_ci = ci
                         break
                 if near_ci is not None:
-                    if near_ci in tier1_hit_cmds or near_ci in t2_cmds:
+                    if near_ci in tier1_hit_cmds or near_ci in prior_hits or near_ci in t2_cmds:
                         continue
                     ok, _ = _verify_rescue_clip(i0 / SAMPLE_RATE_16K, i1 / SAMPLE_RATE_16K, clip, wake_word)
                     if ok:
@@ -1222,7 +1464,7 @@ def run_streaming_sweep(
                     ok, _ = _verify_rescue_clip(i0 / SAMPLE_RATE_16K, i1 / SAMPLE_RATE_16K, clip, wake_word)
                     if ok:
                         false_emits += 1
-        return len(t2_cmds), false_emits
+        return t2_cmds, false_emits
 
     results: list[CandidateResult] = []
     total = len(commands)
@@ -1238,10 +1480,22 @@ def run_streaming_sweep(
             t1_cmds, f_ducks = _eval_oww_triggers(triggers)
 
             if has_active_ref:
+                # Also evaluate silent-rescue on non-AEC frames (before/after Denon is playing)
+                sr_cmds, sr_false = _eval_tier2_silent_rescue(
+                    times,
+                    scores,
+                    wt,
+                    base_rescue_thr,
+                    t1_cmds,
+                    ww,
+                    skip_active_mask=act_base,
+                )
                 # Sweep AEC RES + VAD around this wake threshold (full grid for primary wake model, baseline AEC for alt model)
                 combos = [(ov, gm, vt) for ov, gm in aec_pairs for vt in vad_thrs] if same_wake else [(base_over_sub, base_g_min, base_aec_vad)]
                 for ov, gm, vt in combos:
-                    t2_hits, f_emits = _eval_tier2_vad(t1_cmds, ov, gm, vt, ww)
+                    t2_vad_cmds, f_vad_emits = _eval_tier2_vad(t1_cmds, ov, gm, vt, ww)
+                    t2_hits = len(t2_vad_cmds | sr_cmds)
+                    f_emits = f_vad_emits + sr_false
                     landed = len(t1_cmds) + t2_hits
                     is_base = (
                         same_wake
@@ -1281,7 +1535,8 @@ def run_streaming_sweep(
             else:
                 r_list = rescue_thrs if same_wake else [base_rescue_thr]
                 for rt in r_list:
-                    t2_hits, f_emits = _eval_tier2_silent_rescue(times, scores, wt, rt, t1_cmds, ww)
+                    t2_sr_cmds, f_emits = _eval_tier2_silent_rescue(times, scores, wt, rt, t1_cmds, ww)
+                    t2_hits = len(t2_sr_cmds)
                     landed = len(t1_cmds) + t2_hits
                     is_base = same_wake and abs(wt - base_wake_thr) < 1e-6 and abs(rt - base_rescue_thr) < 1e-6
                     results.append(
@@ -1337,7 +1592,7 @@ def run_streaming_sweep(
         return fallback, [fallback], oww_curves
 
     baseline = next((r for r in results if r.is_baseline), results[0])
-    # Sort leaderboard: highest score, then fewer false triggers, then closer to baseline
+    # Sort leaderboard: highest score, then fewer false triggers, then minimal drift from baseline
     results.sort(
         key=lambda r: (
             r.score,
@@ -1346,6 +1601,15 @@ def run_streaming_sweep(
             -r.false_emits,
             -r.false_ducks,
             1 if r.is_baseline else 0,
+            -len(r.config_delta(base_cfg)),
+            -round(
+                abs(r.wake_threshold - base_wake_thr)
+                + abs(r.rescue_threshold - base_rescue_thr)
+                + abs(r.aec_res_over_sub - base_over_sub)
+                + abs(r.aec_res_g_min - base_g_min)
+                + abs(r.aec_vad_threshold - base_aec_vad),
+                4,
+            ),
         ),
         reverse=True,
     )
@@ -1359,11 +1623,13 @@ def select_safe_auto_apply(
     *,
     min_commands: int = 3,
     min_score_gain: float = 2.0,
+    ref_coverage: float = 1.0,
 ) -> tuple[CandidateResult | None, dict[str, Any], str]:
     """Select the safest dominating numeric candidate, or explain why no change should be applied."""
     if baseline.total_commands < min_commands:
         return None, {}, f"Skipped auto-apply: only {baseline.total_commands} spoken commands (< {min_commands} min sample)."
 
+    saw_zero_landed_only = False
     for cand in leaderboard:
         if not cand.auto_apply_eligible or cand.is_baseline:
             continue
@@ -1375,7 +1641,12 @@ def select_safe_auto_apply(
             continue
         if cand.score < baseline.score + min_score_gain:
             continue
+        if baseline.landed == 0 and cand.landed == 0:
+            saw_zero_landed_only = True
+            continue
         delta = cand.config_delta(base_cfg)
+        if ref_coverage < 0.10:
+            delta = {k: v for k, v in delta.items() if k not in ("aecResOverSub", "aecResGMin", "aecVadThreshold")}
         if not delta:
             continue
         return (
@@ -1388,6 +1659,8 @@ def select_safe_auto_apply(
             ),
         )
 
+    if saw_zero_landed_only:
+        return None, {}, "Skipped auto-apply: streaming sweep landed 0 commands (no signal to tune)."
     return None, {}, "Current live voice settings are already optimal for this workout (no strictly dominating change)."
 
 
@@ -1528,8 +1801,162 @@ def rollback_voice_config(
 
 
 # ---------------------------------------------------------------------------
-# 6. Reports & 7:30 AM Morning Notification Delivery
+# 6. Reports, Anomaly Gate & 7:30 AM Morning Notification Delivery
 # ---------------------------------------------------------------------------
+
+def assess_audit_anomalies(
+    summary: dict[str, Any],
+    live_events: Sequence[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Evaluate whether the overnight audit warrants a pre-07:30 Antigravity sanity review."""
+    sc = summary.get("scorecard") or {}
+    tuning = summary.get("tuning") or {}
+    base_sweep = summary.get("baselineSweep") or {}
+    events = list(live_events or [])
+
+    reasons: list[str] = []
+    missed = int(sc.get("missed") or 0)
+    false_ducks = int(sc.get("falseDucks") or 0)
+    false_emits = int(sc.get("falseEmits") or 0)
+    total_cmds = int(sc.get("totalCommands") or 0)
+    sweep_landed = int(base_sweep.get("landed") or 0)
+
+    if missed > 0:
+        reasons.append(f"{missed} missed command(s)")
+    if false_ducks > 0 or false_emits > 0:
+        reasons.append(f"{false_ducks} false duck(s) / {false_emits} false emit(s)")
+    if tuning.get("applied") or bool(tuning.get("recommendedDelta")):
+        reasons.append("Config tuning proposed/applied")
+    if total_cmds > 0 and sweep_landed == 0:
+        reasons.append(f"Streaming sweep landed 0/{total_cmds} commands")
+
+    aec_ldbs: list[float] = []
+    aec_erles: list[float] = []
+    for ev in events:
+        if ev.get("aecActive"):
+            ldb = float(ev.get("lineInDb") if ev.get("lineInDb") is not None else -99.0)
+            erle = float(ev.get("erleDb") or 0.0)
+            if ldb > -95.0:
+                aec_ldbs.append(ldb)
+            aec_erles.append(erle)
+
+    aec_stats: dict[str, Any] = {"count": len(aec_erles)}
+    if aec_erles:
+        med_ldb = round(float(np.median(aec_ldbs)), 1) if aec_ldbs else -99.0
+        p90_ldb = round(float(np.percentile(aec_ldbs, 90)), 1) if aec_ldbs else -99.0
+        med_erle = round(float(np.median(aec_erles)), 1)
+        p90_erle = round(float(np.percentile(aec_erles, 90)), 1)
+        aec_stats.update(
+            {
+                "lineInMedianDb": med_ldb,
+                "lineInP90Db": p90_ldb,
+                "erleMedianDb": med_erle,
+                "erleP90Db": p90_erle,
+            }
+        )
+        if len(aec_erles) >= 20 and med_ldb < -50.0 and p90_erle < 8.0:
+            reasons.append(f"Weak Line-In/ERLE while AEC active (median {med_ldb:.1f} dB, p90 ERLE {p90_erle:.1f} dB)")
+
+    return {
+        "needsReview": bool(reasons),
+        "reasons": reasons,
+        "aecStats": aec_stats,
+    }
+
+
+def apply_pending_tune(
+    root_dir: Path = DEFAULT_ROOT,
+    server_url: str = DEFAULT_SERVER_URL,
+) -> dict[str, Any]:
+    """Apply `proposedDelta` from `audits/pending_ai_review.json` with rollback snapshot."""
+    audits_dir = Path(root_dir) / "audits"
+    review_path = audits_dir / "pending_ai_review.json"
+    if not review_path.is_file():
+        return {"applied": False, "reason": f"No pending_ai_review.json found in {audits_dir}"}
+
+    review = json.loads(review_path.read_text(encoding="utf-8"))
+    delta = review.get("proposedDelta") or {}
+    if not isinstance(delta, dict) or not delta:
+        return {"applied": False, "reason": "No proposedDelta in pending_ai_review.json"}
+
+    base_cfg, _ = fetch_live_voice_config(server_url, root_dir)
+    res = apply_safe_tuning(
+        root_dir,
+        server_url,
+        target_date=str(review.get("date") or _default_target_date()),
+        previous_cfg=base_cfg,
+        delta=delta,
+        reason=str(review.get("tuningReason") or "Approved by AI sanity review"),
+    )
+    review["tuneApplied"] = bool(res.get("applied"))
+    review["rollbackFile"] = res.get("rollbackFile", "")
+    review["appliedResult"] = res
+    review_path.write_text(json.dumps(review, indent=2), encoding="utf-8")
+    return res
+
+
+def set_review_verdict(
+    *,
+    root_dir: Path = DEFAULT_ROOT,
+    verdict_title: str,
+    verdict_body: str,
+    verdict_tags: str = "microphone,white_check_mark",
+) -> dict[str, Any]:
+    """Update `pending_morning_notify.json` with the AI sanity verdict and archive `pending_ai_review.json`."""
+    audits_dir = Path(root_dir) / "audits"
+    audits_dir.mkdir(parents=True, exist_ok=True)
+    notify_path = audits_dir / "pending_morning_notify.json"
+    review_path = audits_dir / "pending_ai_review.json"
+
+    review_data: dict[str, Any] = {}
+    if review_path.is_file():
+        try:
+            review_data = json.loads(review_path.read_text(encoding="utf-8"))
+        except Exception:
+            review_data = {}
+
+    date_str = str(review_data.get("date") or _default_target_date())
+    report_path = str(review_data.get("reportMd") or (audits_dir / f"{date_str}_voice_audit.md"))
+
+    payload: dict[str, Any] = {}
+    if notify_path.is_file():
+        try:
+            payload = json.loads(notify_path.read_text(encoding="utf-8"))
+        except Exception:
+            payload = {}
+
+    payload.update(
+        {
+            "date": payload.get("date") or date_str,
+            "queuedAt": payload.get("queuedAt") or datetime.now().isoformat(timespec="seconds"),
+            "reviewedAt": datetime.now().isoformat(timespec="seconds"),
+            "title": verdict_title.strip(),
+            "message": verdict_body.strip(),
+            "tags": (verdict_tags or "microphone,white_check_mark").strip(),
+            "priority": payload.get("priority") or "default",
+            "reportPath": payload.get("reportPath") or report_path,
+        }
+    )
+    notify_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    archived_path = ""
+    if review_path.is_file():
+        review_data["reviewed"] = True
+        review_data["reviewedAt"] = payload["reviewedAt"]
+        review_data["verdictTitle"] = payload["title"]
+        review_data["verdictBody"] = payload["message"]
+        dest = audits_dir / f"reviewed_{date_str}.json"
+        dest.write_text(json.dumps(review_data, indent=2), encoding="utf-8")
+        review_path.unlink(missing_ok=True)
+        archived_path = str(dest)
+
+    return {
+        "ok": True,
+        "notifyPath": str(notify_path),
+        "archivedReviewPath": archived_path,
+        "title": payload["title"],
+    }
+
 
 def render_markdown_report(summary: dict[str, Any]) -> str:
     """Format a clean, scannable Markdown after-action report."""
@@ -1539,12 +1966,24 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
     lb = summary["leaderboard"][:10]
     cmds = summary["commands"]
     tuning = summary.get("tuning") or {}
+    wake_words = summary.get("wakeWords") or []
+    landed_str = (
+        f"{sc['landed']}/{sc['totalCommands']} ({sc['hitRatePct']:.1f}%)"
+        if sc["totalCommands"] > 0
+        else "0/0 (n/a)"
+    )
+    tier1_str = (
+        f"{sc['tier1Hits']}/{sc['totalCommands']} ({sc['tier1RatePct']:.1f}%)"
+        if sc["totalCommands"] > 0
+        else "0/0 (n/a)"
+    )
 
     lines: list[str] = [
         f"# Armory Voice Overnight Audit — {date_str}",
         "",
         f"- **Generated:** `{summary['generatedAt']}` (`{summary['elapsedSec']:.1f}s` on `{summary['whisperDevice']}`)",
         f"- **Audio Dissected:** `{summary['audioMinutes']:.1f} min` across `{len(summary['windows'])}` window(s) | Paired Line-In Ref: `{summary['refCoveragePct']:.1f}%`",
+        f"- **Wake Word(s) Audited:** {', '.join(f'`{w}`' for w in wake_words) if wake_words else '`hey armory`'}",
         f"- **Scorecard Source:** `{sc['source']}`",
         "",
         "## Live Performance Scorecard",
@@ -1552,14 +1991,20 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
         "| Metric | Result |",
         "| :--- | :--- |",
         f"| **Spoken Commands Found** | `{sc['totalCommands']}` |",
-        f"| **Total Landed** | **`{sc['landed']}/{sc['totalCommands']} ({sc['hitRatePct']:.1f}%)`** |",
-        f"| **Tier-1 Instant Duck (OWW)** | `{sc['tier1Hits']}/{sc['totalCommands']} ({sc['tier1RatePct']:.1f}%)` |",
+        f"| **Total Landed** | **`{landed_str}`** |",
+        f"| **Tier-1 Instant Duck (OWW)** | `{tier1_str}` |",
         f"| **Tier-2 Silent Rescue / AEC-VAD** | `{sc['tier2Hits']}` |",
         f"| **Missed Commands** | `{sc['missed']}` |",
         f"| **False Ducks / False Emits** | `{sc['falseDucks']}` / `{sc['falseEmits']}` |",
+    ]
+    if int(sc.get("btButtonEmits") or 0) > 0:
+        lines.append(f"| **Clicker Button Emits (excluded from false)** | `{sc['btButtonEmits']}` |")
+    if int(sc.get("manualWakeEmits") or 0) > 0:
+        lines.append(f"| **Manual-Wake (Push-to-Talk) Emits** | `{sc['manualWakeEmits']}` |")
+    lines.extend([
         f"| **Composite Score** | `{sc['score']:.1f}` |",
         "",
-    ]
+    ])
 
     if tuning.get("applied"):
         lines += [
@@ -1570,6 +2015,14 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
             f"- **1-Command Rollback:** `C:\\Python314\\python.exe server\\armory_cam\\nightly_voice_audit.py --rollback \"{tuning.get('rollbackFile', '')}\"`",
             "",
         ]
+    elif tuning.get("proposed") and tuning.get("recommendedDelta"):
+        lines += [
+            "## Proposed Safe Tuning (Pending AI Review)",
+            "",
+            f"- **Status:** Queued for pre-07:30 sanity review — {tuning.get('reason', '')}",
+            f"- **Proposed Delta:** `{json.dumps(tuning.get('recommendedDelta', {}))}`",
+            "",
+        ]
     else:
         lines += [
             "## Tuning Decision",
@@ -1577,6 +2030,23 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
             f"- **Status:** No config change applied — {tuning.get('reason', 'Auto-apply not enabled')}",
             "",
         ]
+
+    anomalies = summary.get("anomalies") or {}
+    if anomalies.get("needsReview"):
+        aec_s = anomalies.get("aecStats") or {}
+        lines += [
+            "## Anomalies & Review Status",
+            "",
+            "- **Status:** Flagged for pre-07:30 Antigravity sanity review",
+            f"- **Reasons:** {'; '.join(anomalies.get('reasons') or [])}",
+        ]
+        if aec_s.get("count"):
+            lines.append(
+                f"- **Live AEC Stats:** `{aec_s.get('count')}` active logs | "
+                f"Line-In median `{aec_s.get('lineInMedianDb', -99.0):.1f} dB` (p90 `{aec_s.get('lineInP90Db', -99.0):.1f} dB`) | "
+                f"ERLE median `{aec_s.get('erleMedianDb', 0.0):.1f} dB` (p90 `{aec_s.get('erleP90Db', 0.0):.1f} dB`)"
+            )
+        lines.append("")
 
     # Missed commands callout
     missed_cmds = [c for c in cmds if c.get("status") == "MISSED"]
@@ -1640,22 +2110,41 @@ def build_morning_ntfy_payload(summary: dict[str, Any], md_path: Path) -> dict[s
     tuning = summary.get("tuning") or {}
     missed_cmds = [c for c in summary.get("commands") or [] if c.get("status") == "MISSED"]
 
-    title = f"Armory Voice Audit ({date_str}): {sc['landed']}/{sc['totalCommands']} ({sc['hitRatePct']:.0f}%)"
-    parts = [
-        f"Landed {sc['landed']}/{sc['totalCommands']} ({sc['hitRatePct']:.1f}%) — "
-        f"Tier-1 duck: {sc['tier1Hits']}, Tier-2 rescue: {sc['tier2Hits']}, "
-        f"Missed: {sc['missed']}, False ducks/emits: {sc['falseDucks']}/{sc['falseEmits']}.",
-    ]
+    extra_bits: list[str] = []
+    if int(sc.get("btButtonEmits") or 0) > 0:
+        extra_bits.append(f"Clicker: {sc['btButtonEmits']}")
+    if int(sc.get("manualWakeEmits") or 0) > 0:
+        extra_bits.append(f"Push-to-talk: {sc['manualWakeEmits']}")
+    extra_suffix = f" ({', '.join(extra_bits)})" if extra_bits else ""
+
+    if int(sc["totalCommands"]) == 0:
+        title = f"Armory Voice Audit ({date_str}): 0 wake cmds"
+        parts = [
+            f"No wake-word commands found — False ducks/emits: {sc['falseDucks']}/{sc['falseEmits']}{extra_suffix}."
+        ]
+    else:
+        title = f"Armory Voice Audit ({date_str}): {sc['landed']}/{sc['totalCommands']} ({sc['hitRatePct']:.0f}%)"
+        parts = [
+            f"Landed {sc['landed']}/{sc['totalCommands']} ({sc['hitRatePct']:.1f}%) — "
+            f"Tier-1 duck: {sc['tier1Hits']}, Tier-2 rescue: {sc['tier2Hits']}, "
+            f"Missed: {sc['missed']}, False ducks/emits: {sc['falseDucks']}/{sc['falseEmits']}{extra_suffix}."
+        ]
     if missed_cmds:
         m_txt = "; ".join(f"{c['clock']} '{c['transcript'][:42]}' ({c['mic_db']:.0f} dB)" for c in missed_cmds[:3])
         parts.append(f"Missed: {m_txt}")
     if tuning.get("applied"):
         parts.append(f"Auto-tuned: {json.dumps(tuning.get('delta', {}))} (rollback saved).")
+    elif tuning.get("proposed") and tuning.get("recommendedDelta"):
+        parts.append(f"Proposed tune (pending review): {json.dumps(tuning.get('recommendedDelta', {}))}.")
     else:
-        # Check if an alt wake model beat baseline meaningfully
-        alt_best = next(
-            (r for r in summary.get("leaderboard") or [] if not r.get("auto_apply_eligible") and r["score"] > summary["baselineSweep"]["score"] + 5.0),
-            None,
+        # Check if an alt wake model beat baseline meaningfully (only when sample >= 3 commands)
+        alt_best = (
+            next(
+                (r for r in summary.get("leaderboard") or [] if not r.get("auto_apply_eligible") and r["score"] > summary["baselineSweep"]["score"] + 5.0),
+                None,
+            )
+            if int(sc["totalCommands"]) >= 3
+            else None
         )
         if alt_best is not None:
             parts.append(f"Tip: {alt_best['wake_model']} scored {alt_best['score']:.1f} vs {summary['baselineSweep']['score']:.1f}.")
@@ -1726,9 +2215,11 @@ def run_audit(
     whisper_model_name: str = "medium.en",
     pair_dir: Path | None = None,
     auto_apply: bool = False,
+    propose_only: bool = False,
     queue_notify: bool = True,
     max_minutes: float = 0.0,
     sweep_quick: bool = False,
+    wake_word_override: str = "",
 ) -> dict[str, Any]:
     """Execute the full overnight voice dissection, sweep, reporting, and optional safe apply."""
     t0 = time.monotonic()
@@ -1859,6 +2350,12 @@ def run_audit(
         act_cat = None
 
     # 4. Ground-truth spoken command dissection per window
+    audit_wake_words = (
+        normalize_audit_wake_words([wake_word_override])
+        if wake_word_override.strip()
+        else collect_day_wake_words(base_cfg, live_events)
+    )
+    log.info("Auditing wake phrase(s): %s", ", ".join(audit_wake_words))
     all_commands: list[SpokenCommand] = []
     for sample_off, w_start_ms, w_len in window_offsets:
         sub_mic = mic_cat[sample_off : sample_off + w_len]
@@ -1876,6 +2373,7 @@ def run_audit(
             sub_ref,
             w_start_ms,
             whisper_model=heavy_whisper,
+            wake_words=audit_wake_words,
             lin_16k=sub_lin,
             clean_16k=sub_cln,
             active_mask=sub_act,
@@ -1899,6 +2397,7 @@ def run_audit(
         ref_coverage=overall_ref_cov,
         fast_whisper=fast_whisper,
         quick=sweep_quick,
+        audit_wake_words=audit_wake_words,
     )
 
     # 6. Scorecard: prefer real live voice_events.jsonl when available, else baseline streaming replay
@@ -1951,14 +2450,28 @@ def run_audit(
             "missed": baseline_cand.missed,
             "falseDucks": baseline_cand.false_ducks,
             "falseEmits": baseline_cand.false_emits,
+            "btButtonEmits": 0,
+            "manualWakeEmits": 0,
             "hitRatePct": round(baseline_cand.hit_rate * 100.0, 1),
             "tier1RatePct": round(baseline_cand.tier1_rate * 100.0, 1),
             "score": baseline_cand.score,
         }
 
-    # 7. Safe bounded auto-apply (only when requested & strictly dominating)
-    winner, delta, reason = select_safe_auto_apply(baseline_cand, leaderboard, base_cfg)
-    if auto_apply and winner is not None and delta:
+    # 7. Safe bounded auto-apply (or propose-only for pre-07:30 AI review)
+    winner, delta, reason = select_safe_auto_apply(
+        baseline_cand,
+        leaderboard,
+        base_cfg,
+        ref_coverage=overall_ref_cov,
+    )
+    if propose_only:
+        tuning_info = {
+            "applied": False,
+            "proposed": bool(winner is not None and delta),
+            "reason": (f"Pending AI review. {reason}" if (winner is not None and delta) else reason),
+            "recommendedDelta": delta,
+        }
+    elif auto_apply and winner is not None and delta:
         tuning_info = apply_safe_tuning(
             root_dir,
             server_url,
@@ -1970,6 +2483,7 @@ def run_audit(
     else:
         tuning_info = {
             "applied": False,
+            "proposed": False,
             "reason": (reason if auto_apply else f"Dry run (--auto-apply off). {reason}"),
             "recommendedDelta": delta,
         }
@@ -1983,6 +2497,7 @@ def run_audit(
         "whisperModel": whisper_model_name,
         "whisperDevice": heavy_dev,
         "configSource": cfg_src,
+        "wakeWords": audit_wake_words,
         "audioMinutes": round(mic_cat.size / (60.0 * SAMPLE_RATE_16K), 2),
         "refCoveragePct": round(overall_ref_cov * 100.0, 1),
         "windows": windows_meta,
@@ -1992,6 +2507,8 @@ def run_audit(
         "commands": [asdict(c) for c in all_commands],
         "tuning": tuning_info,
     }
+    anomaly_info = assess_audit_anomalies(summary, live_events)
+    summary["anomalies"] = anomaly_info
 
     md_path = audits_dir / f"{report_slug}_voice_audit.md"
     json_path = audits_dir / f"{report_slug}_voice_audit.json"
@@ -2005,6 +2522,26 @@ def run_audit(
         ntfy_payload = build_morning_ntfy_payload(summary, md_path)
         pending_p.write_text(json.dumps(ntfy_payload, indent=2), encoding="utf-8")
         summary["pendingNotify"] = str(pending_p)
+
+        ai_review_p = audits_dir / "pending_ai_review.json"
+        if anomaly_info.get("needsReview"):
+            review_payload = {
+                "date": target_date,
+                "generatedAt": summary["generatedAt"],
+                "reportMd": str(md_path),
+                "reportJson": str(json_path),
+                "pendingNotifyPath": str(pending_p),
+                "anomalies": anomaly_info,
+                "scorecard": scorecard,
+                "proposedDelta": tuning_info.get("recommendedDelta") or {},
+                "tuningReason": tuning_info.get("reason", ""),
+                "baseConfig": {k: base_cfg.get(k) for k in ("wakeWord", *SAFE_PARAM_BOUNDS)},
+                "reviewed": False,
+            }
+            ai_review_p.write_text(json.dumps(review_payload, indent=2), encoding="utf-8")
+            summary["pendingAiReview"] = str(ai_review_p)
+        else:
+            ai_review_p.unlink(missing_ok=True)
 
     log.info(
         "Audit complete in %.1fs -> %s (landed %d/%d, score=%.1f)",
@@ -2028,11 +2565,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", type=str, default="medium.en", help="Offline Whisper model (default: medium.en)")
     parser.add_argument("--pair-dir", type=str, default="", help="Direct paired WAV dir (e.g. voice_cal_...) for stress testing")
     parser.add_argument("--auto-apply", action="store_true", help="Safely apply strictly-dominating bounded numeric config tweaks")
+    parser.add_argument("--propose-only", action="store_true", help="Stage winning tuning in pending_ai_review.json instead of auto-applying")
+    parser.add_argument("--apply-pending-tune", action="store_true", help="Apply proposedDelta from pending_ai_review.json with rollback snapshot")
+    parser.add_argument("--set-review-verdict", action="store_true", help="Update pending_morning_notify.json with AI review verdict and archive pending_ai_review.json")
+    parser.add_argument("--verdict-title", type=str, default="", help="Title for --set-review-verdict")
+    parser.add_argument("--verdict-body", type=str, default="", help="Message body for --set-review-verdict")
+    parser.add_argument("--verdict-tags", type=str, default="microphone,white_check_mark", help="Comma-separated ntfy tags for --set-review-verdict")
     parser.add_argument("--rollback", nargs="?", const="__LATEST__", default="", help="Revert voice config from latest or specified rollback JSON")
     parser.add_argument("--deliver-pending", action="store_true", help="Deliver queued 07:30 AM ntfy report if present")
     parser.add_argument("--no-queue-notify", action="store_true", help="Do not queue pending_morning_notify.json")
     parser.add_argument("--max-minutes", type=float, default=0.0, help="Optional cap on audio minutes (0 = unlimited)")
     parser.add_argument("--sweep-quick", action="store_true", help="Use reduced AEC sweep grid for fast verification")
+    parser.add_argument("--wake-word", type=str, default="", help="Override wake phrase(s) to audit (default: live config + wake_tier1 logs)")
     args = parser.parse_args(argv)
 
     logging.basicConfig(
@@ -2043,6 +2587,24 @@ def main(argv: list[str] | None = None) -> int:
     root_dir = Path(args.root)
     if args.deliver_pending:
         res = deliver_pending_notification(root_dir=root_dir)
+        print(json.dumps(res, indent=2))
+        return 0
+
+    if args.apply_pending_tune:
+        res = apply_pending_tune(root_dir=root_dir, server_url=args.server_url)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("applied") else 1
+
+    if args.set_review_verdict:
+        if not args.verdict_title.strip() or not args.verdict_body.strip():
+            print(json.dumps({"ok": False, "error": "--verdict-title and --verdict-body are required"}, indent=2))
+            return 2
+        res = set_review_verdict(
+            root_dir=root_dir,
+            verdict_title=args.verdict_title,
+            verdict_body=args.verdict_body,
+            verdict_tags=args.verdict_tags,
+        )
         print(json.dumps(res, indent=2))
         return 0
 
@@ -2061,9 +2623,11 @@ def main(argv: list[str] | None = None) -> int:
         whisper_model_name=args.model,
         pair_dir=Path(args.pair_dir) if args.pair_dir else None,
         auto_apply=bool(args.auto_apply),
+        propose_only=bool(args.propose_only),
         queue_notify=not bool(args.no_queue_notify),
         max_minutes=float(args.max_minutes or 0.0),
         sweep_quick=bool(args.sweep_quick),
+        wake_word_override=str(args.wake_word or ""),
     )
     compact = {k: v for k, v in summary.items() if k not in ("leaderboard", "commands")}
     print(json.dumps(compact, indent=2))

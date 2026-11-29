@@ -7744,6 +7744,145 @@ class ShowDirectorTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_nightly_voice_audit_hardening_and_ai_review_gate(self) -> None:
+        from types import SimpleNamespace
+        import numpy as np
+        import nightly_voice_audit as nva
+        import room_voice as rv
+
+        # 1. Bare single-word wake phrases reject TV dialogue, while accepting gym commands
+        self.assertEqual(
+            nva.extract_wake_phrase_hits(
+                "Jarvis, how are you feeling? Oh, like an old man who had a few too many.",
+                wake_words=["hey jarvis"],
+            )[0],
+            False,
+        )
+        self.assertEqual(
+            nva.extract_wake_phrase_hits("Jarvis, I'll make you right this way.", wake_words=["hey jarvis"])[0],
+            False,
+        )
+        self.assertEqual(
+            nva.extract_wake_phrase_hits("Jarvis, record this.", wake_words=["hey jarvis"]),
+            (True, "record this"),
+        )
+        self.assertEqual(
+            nva.extract_wake_phrase_hits("Hey Jarvis, open the gym.", wake_words=["hey jarvis"]),
+            (True, "open the gym"),
+        )
+        self.assertEqual(
+            nva.extract_wake_phrase_hits("Hey, Travis, close the gym.", wake_words=["hey jarvis"]),
+            (True, "close the gym"),
+        )
+
+        # 2. Unbiased Whisper verification drops prompt-primed hallucinations
+        class _PromptSensitiveWhisper:
+            def transcribe(self, audio, **kwargs):
+                prompt = kwargs.get("initial_prompt")
+                # Distinguish TV slice (220 Hz) vs real command slice (1200 Hz) via spectrum
+                spec = np.abs(np.fft.rfft(audio))
+                freqs = np.fft.rfftfreq(len(audio), 1.0 / 16_000)
+                e_hi = float(np.sum(spec[(freqs >= 1000) & (freqs <= 1400)]))
+                e_lo = float(np.sum(spec[(freqs >= 150) & (freqs <= 350)]))
+                is_real_cmd = e_hi > e_lo
+                if prompt:
+                    txt = "Hey Jarvis, done." if is_real_cmd else "Hey Jarvis, open the gym."
+                else:
+                    txt = "Hey Jarvis, done." if is_real_cmd else "I asked how you're feeling."
+                idx = int(np.argmax(np.abs(audio) > 0.05))
+                s_t = idx / 16_000.0
+                seg = SimpleNamespace(start=s_t, end=s_t + 1.5, text=txt, no_speech_prob=0.05, compression_ratio=1.1, words=None)
+                return [seg], None
+
+        sr = 16_000
+        t = np.arange(36 * sr, dtype=np.float32) / sr
+        mic = np.zeros(36 * sr, dtype=np.float32)
+        mic[2 * sr : 4 * sr] = 0.15 * np.sin(2 * np.pi * 220.0 * t[2 * sr : 4 * sr])    # TV dialogue slice (hallucinated only with prompt)
+        mic[24 * sr : 26 * sr] = 0.25 * np.sin(2 * np.pi * 1200.0 * t[24 * sr : 26 * sr])  # Real command slice
+        ref = np.zeros_like(mic)
+        found = nva.dissect_ground_truth_commands(
+            mic,
+            ref,
+            1_795_900_000_000,
+            whisper_model=_PromptSensitiveWhisper(),
+            wake_words=["hey jarvis"],
+            window_sec=18.0,
+            overlap_sec=3.0,
+            beam_size=3,
+            verify_unbiased=True,
+        )
+        self.assertEqual(len(found), 1)
+        self.assertIn("done", found[0].command_tail.lower())
+
+        # 3. select_safe_auto_apply refuses blind tuning when baseline & candidate both land 0 commands
+        base_cfg = rv.RoomVoiceConfig(wake_threshold=0.38, aec_res_over_sub=1.00, aec_res_g_min=0.20, aec_vad_threshold=0.42).to_dict()
+        c_zero_base = nva.CandidateResult("base", "hey jarvis", "hey_jarvis_v0.1", 0.38, 0.10, 1.00, 0.20, 0.42, 4, 0, 0, 0, 4, 2, 0, -100.0, is_baseline=True, auto_apply_eligible=True)
+        c_zero_drift = nva.CandidateResult("drift", "hey jarvis", "hey_jarvis_v0.1", 0.46, 0.10, 0.85, 0.14, 0.36, 4, 0, 0, 0, 4, 0, 0, 0.0, is_baseline=False, auto_apply_eligible=True)
+        picked0, delta0, why0 = nva.select_safe_auto_apply(c_zero_base, [c_zero_drift, c_zero_base], base_cfg)
+        self.assertIsNone(picked0)
+        self.assertEqual(delta0, {})
+        self.assertIn("landed 0 commands", why0)
+
+        # 4. assess_audit_anomalies flags weak Line-In/ERLE and false ducks, clears clean days
+        clean_summary = {
+            "scorecard": {"totalCommands": 4, "landed": 4, "missed": 0, "falseDucks": 0, "falseEmits": 0},
+            "baselineSweep": {"landed": 4},
+            "tuning": {"applied": False, "recommendedDelta": {}},
+        }
+        healthy_evs = [{"aecActive": True, "lineInDb": -34.0, "erleDb": 12.5} for _ in range(25)]
+        self.assertFalse(nva.assess_audit_anomalies(clean_summary, healthy_evs)["needsReview"])
+
+        tv_evs = [{"aecActive": True, "lineInDb": -58.0, "erleDb": 4.0} for _ in range(25)]
+        tv_summary = {
+            "scorecard": {"totalCommands": 2, "landed": 2, "missed": 0, "falseDucks": 4, "falseEmits": 0},
+            "baselineSweep": {"landed": 2},
+            "tuning": {"applied": False, "recommendedDelta": {"wakeThreshold": 0.46}},
+        }
+        anom = nva.assess_audit_anomalies(tv_summary, tv_evs)
+        self.assertTrue(anom["needsReview"])
+        self.assertEqual(anom["aecStats"]["lineInMedianDb"], -58.0)
+        self.assertTrue(any("Weak Line-In/ERLE" in r for r in anom["reasons"]))
+
+        # 5. --apply-pending-tune and --set-review-verdict round-trip cleanly
+        tmp = Path(tempfile.mkdtemp(prefix="armory_ai_review_"))
+        try:
+            (tmp / "config.json").write_text(json.dumps({"voice": base_cfg}, indent=2), encoding="utf-8")
+            audits = tmp / "audits"
+            audits.mkdir(parents=True, exist_ok=True)
+            (audits / "pending_morning_notify.json").write_text(
+                json.dumps({"date": "2026-11-28", "title": "Raw", "message": "Raw msg", "reportPath": str(audits / "2026-11-28_voice_audit.md")}),
+                encoding="utf-8",
+            )
+            (audits / "pending_ai_review.json").write_text(
+                json.dumps(
+                    {
+                        "date": "2026-11-28",
+                        "reportMd": str(audits / "2026-11-28_voice_audit.md"),
+                        "proposedDelta": {"wakeThreshold": 0.46},
+                        "tuningReason": "Blocks TV false ducks",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            tune_res = nva.apply_pending_tune(root_dir=tmp, server_url="http://127.0.0.1:1")
+            self.assertTrue(tune_res["applied"])
+            updated_cfg = json.loads((tmp / "config.json").read_text(encoding="utf-8"))["voice"]
+            self.assertAlmostEqual(updated_cfg["wakeThreshold"], 0.46, places=2)
+
+            verdict_res = nva.set_review_verdict(
+                root_dir=tmp,
+                verdict_title="Armory Voice Sanity Check (2026-11-28): 2/2 (100%)",
+                verdict_body="Real cmds 2/2. 4 false ducks came from 5.1 Center TV dialogue; applied wakeThreshold=0.46.",
+            )
+            self.assertTrue(verdict_res["ok"])
+            self.assertFalse((audits / "pending_ai_review.json").exists())
+            self.assertTrue((audits / "reviewed_2026-11-28.json").is_file())
+            final_ntfy = json.loads((audits / "pending_morning_notify.json").read_text(encoding="utf-8"))
+            self.assertIn("2/2 (100%)", final_ntfy["title"])
+            self.assertIn("5.1 Center TV", final_ntfy["message"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
     def test_wake_enrollment_capture_validation_and_auto_stop(self) -> None:
         import numpy as np
