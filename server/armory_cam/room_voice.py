@@ -2465,6 +2465,7 @@ class RoomVoiceService:
         wake_spotter: Any | None = None,
         show_active_fn: Callable[[], bool] | None = None,
         aec_processor: Any | None = None,
+        night_mode_active_fn: Callable[[], bool] | None = None,
     ) -> None:
         self.cfg = config or RoomVoiceConfig()
         self.root_dir = root_dir
@@ -2482,6 +2483,7 @@ class RoomVoiceService:
         self._on_aec_ref_chunk = on_aec_ref_chunk
         self._wake_duck_cbs: dict[str, Callable[..., Any]] = dict(wake_duck_callbacks or {})
         self._show_active_fn = show_active_fn
+        self._night_mode_active_fn = night_mode_active_fn
 
         self.log = logging.getLogger("armory-voice")
         self.lock = threading.RLock()
@@ -2701,8 +2703,19 @@ class RoomVoiceService:
             and getattr(self._oww_spotter, "ready", False)
         )
 
+    def _is_night_mode_active(self) -> bool:
+        fn = getattr(self, "_night_mode_active_fn", None)
+        if callable(fn):
+            try:
+                return bool(fn())
+            except Exception:
+                return False
+        return False
+
     def _is_tv_audio_active(self, now_mono: float | None = None, aec_active: bool | None = None) -> bool:
-        """Return True while Line-In AEC is active or within `AEC_TV_HANGOVER_SEC` after TV/music pauses."""
+        """Return True while Line-In AEC is active, within `AEC_TV_HANGOVER_SEC` after pause, or in Denon Night Mode."""
+        if self._is_night_mode_active():
+            return True
         if aec_active is True or bool(getattr(self._aec, "_active", False)):
             return True
         last_mono = float(getattr(self, "_aec_last_active_mono", 0.0) or 0.0)
@@ -3624,6 +3637,7 @@ class RoomVoiceService:
                 "wakeScore": round(float(getattr(self._oww_spotter, "latest_score", 0.0) or 0.0), 3),
                 "effectiveWakeThreshold": round(self._effective_oww_threshold(), 2),
                 "idleTvGuardActive": bool(not (self.context_active or self.wallboard_active) and self._is_tv_audio_active()),
+                "nightModeActive": self._is_night_mode_active(),
                 "wakeDuckHeld": bool(self._wake_duck_held),
                 "device": dev_label,
                 "hostApi": self._stream_host_api or (in_dev["hostApi"] if in_dev else ""),

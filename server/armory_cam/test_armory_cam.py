@@ -8368,6 +8368,148 @@ class ShowDirectorTests(unittest.TestCase):
         self.assertEqual(btn_ok["ackText"], "App not connected")
         self.assertEqual(spoken, ["App not connected"])
 
+    def test_denon_night_mode_snapshot_restore_voice_api_and_tv_lock(self) -> None:
+        # 1. Mock Telnet transport on DenonAvrClient: snapshot, apply Night Mode, persist across reload, restore
+        tmp = Path(tempfile.mkdtemp(prefix="armory_night_mode_"))
+        try:
+            sent_batches: list[tuple[bool, list[str]]] = []
+
+            def _fake_telnet(host: str, cmds: list[str], is_query: bool) -> dict[str, Any]:
+                sent_batches.append((bool(is_query), list(cmds)))
+                if is_query:
+                    return {
+                        "ok": True,
+                        "host": host,
+                        "responses": {
+                            "MS?": "MSMCH STEREO | PSDCO OFF | PSDRC AUTO | PSLFE 00 | PSBAS 50 | PSTRE 54 | PSTONE CTRL ON",
+                            "PSDCO ?": "PSDCO OFF",
+                            "PSDRC ?": "PSDRC AUTO",
+                            "PSTONE CTRL ?": "PSTONE CTRL ON",
+                            "PSBAS ?": "PSBAS 50",
+                            "PSTRE ?": "PSTRE 54",
+                            "CV?": "CVFL 50 | CVFR 50 | CVC 50 | CVSW 50 | CVSL 50 | CVSR 50",
+                        },
+                    }
+                return {"ok": True, "host": host, "responses": {}}
+
+            hcfg = ha.HouseAudioConfig(denon_enabled=True, denon_host="192.168.1.15")
+            denon = ha.DenonAvrClient(
+                lambda: hcfg,
+                telnet_exec=_fake_telnet,
+                allow_network=False,
+                state_dir=tmp,
+            )
+
+            res_on = denon.set_night_mode(True)
+            self.assertTrue(res_on["ok"], res_on)
+            self.assertTrue(res_on["enabled"])
+            self.assertEqual(res_on["mode"], "night")
+            # Query + Set batches
+            self.assertEqual(len(sent_batches), 2)
+            self.assertTrue(sent_batches[0][0])
+            self.assertFalse(sent_batches[1][0])
+            applied = sent_batches[1][1]
+            for expected in ("MSDOLBY DIGITAL", "PSDCO HIGH", "PSDRC HI", "PSTONE CTRL ON", "PSBAS 45", "PSTRE 54", "CVFL 47", "CVFR 47", "CVC 53", "CVSL 38", "CVSR 38"):
+                self.assertIn(expected, applied)
+
+            # Persistence across reload
+            state_file = tmp / "denon_night_mode.json"
+            self.assertTrue(state_file.is_file())
+            denon_reloaded = ha.DenonAvrClient(
+                lambda: hcfg,
+                telnet_exec=_fake_telnet,
+                allow_network=False,
+                state_dir=tmp,
+            )
+            self.assertTrue(denon_reloaded.get_night_mode_state()["enabled"])
+
+            res_off = denon_reloaded.set_night_mode(False)
+            self.assertTrue(res_off["ok"], res_off)
+            self.assertFalse(res_off["enabled"])
+            self.assertEqual(res_off["mode"], "normal")
+            restored = sent_batches[2][1]
+            for expected in ("MSMCH STEREO", "PSDCO OFF", "PSDRC AUTO", "PSTONE CTRL ON", "PSBAS 50", "PSTRE 54", "CVFL 50", "CVFR 50", "CVC 50", "CVSL 50", "CVSR 50"):
+                self.assertIn(expected, restored)
+
+            # 2. Voice command parsing (Normal/Off matched before Night ON)
+            p_on1 = dc.parse_display_voice_command("Hey Jarvis, night mode", wake_word="hey jarvis")
+            p_on2 = dc.parse_display_voice_command("Hey Jarvis, turn on night mode", wake_word="hey jarvis")
+            p_off1 = dc.parse_display_voice_command("Hey Jarvis, normal mode", wake_word="hey jarvis")
+            p_off2 = dc.parse_display_voice_command("Hey Jarvis, night mode off", wake_word="hey jarvis")
+            p_off3 = dc.parse_display_voice_command("Hey Jarvis, turn off night mode", wake_word="hey jarvis")
+            self.assertEqual(p_on1["action"], "night_mode_on")
+            self.assertEqual(p_on2["action"], "night_mode_on")
+            self.assertEqual(p_off1["action"], "night_mode_off")
+            self.assertEqual(p_off2["action"], "night_mode_off")
+            self.assertEqual(p_off3["action"], "night_mode_off")
+
+            # 3. Strict Night-Mode TV lock in RoomVoiceService even when AEC is idle
+            night_flag = {"on": True}
+            spoken: list[str] = []
+            handled_cmds: list[str] = []
+
+            def _local_handler(txt: str) -> dict[str, Any]:
+                parsed = dc.parse_display_voice_command(txt, wake_word="hey jarvis")
+                if parsed and parsed.get("target") == "avr" and parsed.get("action") == "night_mode_off":
+                    night_flag["on"] = False
+                    handled_cmds.append(txt)
+                    return {"handled": True, "ok": True, "speech": "Normal mode", "ackText": "🔊 Normal mode"}
+                return {"handled": False}
+
+            svc_v = rv.RoomVoiceService(
+                config=rv.RoomVoiceConfig(wake_word="hey jarvis", wake_engine="openwakeword", wake_threshold=0.46),
+                speak_fn=lambda txt: (spoken.append(txt), True)[1],
+                on_fallback_transcript=lambda _txt: False,
+                local_command_handler=_local_handler,
+                night_mode_active_fn=lambda: night_flag["on"],
+                allow_hardware_audio=False,
+            )
+            svc_v.context_active = False
+            svc_v.wallboard_active = False
+            st_night = svc_v.status_dict()
+            self.assertTrue(st_night["nightModeActive"])
+            self.assertTrue(st_night["idleTvGuardActive"])
+            self.assertAlmostEqual(st_night["effectiveWakeThreshold"], 0.55, places=2)
+
+            # TV chatter / workout keyword dropped silently with zero "App not connected"
+            drop_tv = svc_v._emit_transcript("Hey Jarvis, Uncheck,", latency_ms=140, from_oww=True, oww_score=0.70)
+            self.assertFalse(drop_tv["emitted"])
+            self.assertTrue(drop_tv.get("idleDropped"))
+            self.assertEqual(spoken, [])
+
+            # "Hey Jarvis, normal mode" executes locally and clears Night Mode lock
+            ok_norm = svc_v._emit_transcript("Hey Jarvis, normal mode", latency_ms=110, from_oww=True, oww_score=0.75)
+            self.assertTrue(ok_norm["emitted"])
+            self.assertTrue(ok_norm.get("localHandled"))
+            self.assertFalse(night_flag["on"])
+            self.assertEqual(len(handled_cmds), 1)
+            self.assertFalse(svc_v.status_dict()["nightModeActive"])
+
+            # 4. Flask REST endpoints GET/POST /api/audio/night-mode & /api/house-audio/night-mode
+            svc_srv = ac.ArmoryCamService(root_dir=tmp)
+            svc_srv.house_audio.denon._telnet_exec = _fake_telnet
+            svc_srv.house_audio_cfg = svc_srv.house_audio.update_config({"denonEnabled": True, "denonHost": "192.168.1.15"})
+            app = ac.create_app(svc_srv)
+            client = app.test_client()
+
+            g1 = client.get("/api/audio/night-mode")
+            self.assertEqual(g1.status_code, 200)
+            self.assertFalse(g1.get_json()["enabled"])
+
+            p1 = client.post("/api/house-audio/night-mode", json={"enabled": True})
+            self.assertEqual(p1.status_code, 200)
+            self.assertTrue(p1.get_json()["enabled"])
+
+            g2 = client.get("/api/house-audio/night-mode")
+            self.assertEqual(g2.status_code, 200)
+            self.assertTrue(g2.get_json()["enabled"])
+
+            p2 = client.post("/api/audio/night-mode", json={"enabled": False})
+            self.assertEqual(p2.status_code, 200)
+            self.assertFalse(p2.get_json()["enabled"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
     def test_rescue_whisper_omits_prompt_echo_and_drops_low_confidence_segments(self) -> None:
         import types

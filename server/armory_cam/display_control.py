@@ -731,6 +731,15 @@ def parse_display_voice_command(transcript: str, wake_word: str = "armory") -> d
         if re.search(r"\b(?:previous|last|back)\s+(?:the\s+)?(?:song|track|music)\b", cmd):
             return {"target": "music", "targets": ["music"], "action": "prev", "speech": "Previous track"}
 
+    # 1c. Denon Night Mode vs. Normal Mode (must run before display/AVR noun filter so "night mode"/"normal mode" match directly)
+    if re.search(
+        r"\b(?:normal\s+mode|day\s+mode|full\s+blast|(?:turn\s+off|disable|exit|stop|end)\s+(?:night|quiet|incognito)\s+mode|(?:night|quiet|incognito)\s+mode\s+off)\b",
+        cmd,
+    ):
+        return {"target": "avr", "targets": ["avr"], "action": "night_mode_off", "speech": "Normal mode"}
+    if re.search(r"\b(?:(?:late\s+)?night\s+mode|quiet\s+mode|incognito\s+mode)\b", cmd):
+        return {"target": "avr", "targets": ["avr"], "action": "night_mode_on", "speech": "Night mode on"}
+
     # Ignore lifting/cardio cues outright if there are no display/TV/AVR/HDMI words
     if not re.search(
         r"\b(display|tv|tvs|screen|screens|hisense|primary|spin|smartspin|smart\s+spin|tcl|roku|bike|wallboard|wall\s+board|toshiba|denon|avr|stereo|receiver|speakers|hdmi|optiplex|pc|computer|desktop|fire\s*tv|cube|everything)\b",
@@ -1983,6 +1992,14 @@ class GymDisplayController:
                 else f"Denon AVR mch_stereo failed: {r1.get('error', 'unreachable')}"
             )
             return {**r1, "target": "avr", "action": "mch_stereo", "message": msg}
+        if action == "night_mode_on":
+            r1 = self.denon.set_night_mode(True)
+            msg = r1.get("message") or ("Denon Night Mode ON" if r1.get("ok") else f"Denon Night Mode failed: {r1.get('error', 'unreachable')}")
+            return {**r1, "target": "avr", "action": "night_mode_on", "message": msg}
+        if action == "night_mode_off":
+            r1 = self.denon.set_night_mode(False)
+            msg = r1.get("message") or ("Denon Normal Mode" if r1.get("ok") else f"Denon Normal Mode failed: {r1.get('error', 'unreachable')}")
+            return {**r1, "target": "avr", "action": "night_mode_off", "message": msg}
         if action == "monitor1":
             return {**self.set_denon_monitor_out("1"), "target": "avr", "action": "monitor1"}
         if action == "monitor_auto":

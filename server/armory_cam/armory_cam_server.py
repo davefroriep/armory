@@ -3524,6 +3524,7 @@ class ArmoryCamService:
             on_aec_ref_chunk=self.room_audio.push_ref_pcm,
             wake_duck_callbacks=self.house_audio.wake_duck_callbacks(),
             show_active_fn=self.shows.is_active,
+            night_mode_active_fn=lambda: bool(self.house_audio.denon.get_night_mode_state().get("enabled")),
         )
         self.wake_trainer = WakeWordTrainerManager(
             self.root,
@@ -9631,6 +9632,8 @@ class ArmoryCamService:
                 res = self.displays.execute_many(targets, parsed["action"])
             else:
                 res = self.displays.execute(parsed["target"], parsed["action"])
+            if parsed["target"] == "avr" and res.get("ok"):
+                self.house_audio.invalidate_probe_cache()
             if parsed["target"] in ("open_gym", "close_gym"):
                 failed = list(res.get("failedTargets") or [])
                 if not failed and isinstance(res.get("results"), dict):
@@ -10327,6 +10330,8 @@ DASHBOARD_HTML = """<!doctype html>
               <div class="ctrl-row">
                 <button class="btn ok sm" type="button" data-dpact="avr:on">Denon ON</button>
                 <button class="btn sec sm" type="button" data-dpact="avr:off">Denon OFF</button>
+                <button class="btn sec sm" type="button" data-dpact="avr:night_mode_on">🌙 Night Mode</button>
+                <button class="btn sec sm" type="button" data-dpact="avr:night_mode_off">🔊 Normal Mode</button>
                 <button class="btn sec sm" type="button" id="ovLightsOnBtn">Lights ON</button>
                 <button class="btn sec sm" type="button" id="ovLightsOffBtn">Lights OFF</button>
               </div>
@@ -10915,6 +10920,8 @@ DASHBOARD_HTML = """<!doctype html>
                 <button class="btn ok sm" type="button" data-dpact="avr:on">Denon ON</button>
                 <button class="btn sec sm" type="button" data-dpact="avr:off">Denon OFF</button>
                 <button class="btn sec sm" type="button" data-dpact="avr:mch_stereo">Denon Multi-Ch</button>
+                <button class="btn sec sm" type="button" data-dpact="avr:night_mode_on">🌙 Night Mode</button>
+                <button class="btn sec sm" type="button" data-dpact="avr:night_mode_off">🔊 Normal Mode</button>
                 <button class="btn sec sm" type="button" data-dpact="avr:monitor1">Denon Monitor 1</button>
                 <button class="btn sec sm" type="button" data-dpact="avr:monitor_auto">Denon Dual</button>
               </div>
@@ -11017,6 +11024,16 @@ DASHBOARD_HTML = """<!doctype html>
             </span>
           </h2>
           <div id="haMsg" style="color:var(--mut);font-size:12px;margin-bottom:8px">Checking Denon AVR (<code>192.168.1.15</code>) &amp; Fire TV Cube mixer…</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:9px 12px;margin-bottom:10px;border-radius:10px;background:rgba(15,23,42,.55);border:1px solid var(--line)">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span id="haNightPill" class="pill">🔊 NORMAL MODE</span>
+              <span style="font-size:12px;color:var(--mut)">5.1 · DRC High · Rear -12 dB · Front -3 dB · Center +3 dB · Bass -5 dB</span>
+            </div>
+            <div class="ctrl-row">
+              <button class="btn sec sm" id="haNightModeBtn" type="button">🌙 Enable Night Mode</button>
+              <span id="haNightOut" style="font-size:12px;color:var(--mut)"></span>
+            </div>
+          </div>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:10px">
             <div>
               <label>Output Route</label>
@@ -14009,6 +14026,18 @@ function syncHouseAudioUI(ha) {
     }
     msgEl.innerHTML = parts.join(' · ');
   }
+  const nm = ha.nightMode || {};
+  const nmOn = !!nm.enabled;
+  const np = $('haNightPill');
+  if (np) {
+    np.textContent = nmOn ? '🌙 NIGHT MODE ON' : '🔊 NORMAL MODE';
+    np.className = 'pill ' + (nmOn ? 'warn' : 'ok');
+  }
+  const nb = $('haNightModeBtn');
+  if (nb) {
+    nb.dataset.enabled = nmOn ? '1' : '0';
+    nb.textContent = nmOn ? '🔊 Switch to Normal Mode' : '🌙 Enable Night Mode';
+  }
   const tgtSel = $('haTestTarget');
   if (tgtSel) {
     const autoOpt = tgtSel.querySelector('option[value="auto"]');
@@ -15473,6 +15502,26 @@ $('haStopBtn').onclick = async () => {
   await fetch('/api/audio/stop', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
   $('haTestOut').textContent = 'Stopped playback';
 };
+if ($('haNightModeBtn')) {
+  $('haNightModeBtn').onclick = async () => {
+    const curOn = $('haNightModeBtn').dataset.enabled === '1';
+    const want = !curOn;
+    $('haNightOut').textContent = want ? 'Enabling Night Mode…' : 'Restoring Normal Mode…';
+    try {
+      const r = await fetch('/api/audio/night-mode', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ enabled: want }),
+      }).then(x => x.json());
+      const msg = r.ok ? `✓ ${r.message || (want ? 'Night Mode ON' : 'Normal Mode')}` : `✗ ${r.error || 'Failed'}`;
+      $('haNightOut').textContent = msg;
+      showToast(msg, r.ok ? 'ok' : 'err');
+      await pollAudioStatus();
+    } catch {
+      $('haNightOut').textContent = '✗ Request failed';
+    }
+  };
+}
 $('haMxSaveBtn').onclick = async () => {
   const r = await fetch('/api/audio/matrix', {
     method: 'POST',
@@ -20199,6 +20248,27 @@ def create_app(service: ArmoryCamService) -> Flask:
             "duck": duck_info,
             "denon": service.house_audio.denon.get_status(),
         })
+
+    @app.get("/api/audio/night-mode")
+    @app.get("/api/house-audio/night-mode")
+    def api_audio_night_mode_get() -> Response:
+        st = service.house_audio.denon.get_night_mode_state()
+        resp = jsonify({"ok": True, **st})
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.post("/api/audio/night-mode")
+    @app.post("/api/house-audio/night-mode")
+    def api_audio_night_mode_post() -> Response:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "Invalid payload"}), 400
+        cur_enabled = bool(service.house_audio.denon.get_night_mode_state().get("enabled"))
+        want = (not cur_enabled) if body.get("enabled") is None else bool(body.get("enabled"))
+        overrides = body.get("overrides") if isinstance(body.get("overrides"), dict) else None
+        res = service.house_audio.denon.set_night_mode(want, overrides=overrides)
+        service.house_audio.invalidate_probe_cache()
+        return jsonify(res), (200 if res.get("ok") else 502)
 
     @app.post("/api/audio/cube/probe")
     def api_audio_cube_probe() -> Response:

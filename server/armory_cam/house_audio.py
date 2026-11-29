@@ -11,6 +11,7 @@ Provides:
 from __future__ import annotations
 
 from contextlib import contextmanager
+import copy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import io
@@ -21,7 +22,7 @@ import re
 import socket
 import threading
 import time
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, Sequence
 import urllib.parse
 import urllib.request
 import wave
@@ -45,6 +46,140 @@ MATRIX_APPS = (
 )
 MATRIX_MODES = ("overlay", "duck", "takeover")
 VALID_MATRIX_STATUSES = ("untested", "pass", "warn", "fail")
+
+_NIGHT_MODE_CV_KEYS = ("CVFL", "CVFR", "CVC", "CVSL", "CVSR")
+DEFAULT_NIGHT_MODE_PRESET: dict[str, Any] = {
+    "surround": "MSDOLBY DIGITAL",  # Dolby Digital / PL2 Movie (locks dialogue to Center by Spin Bike)
+    "dco": "PSDCO HIGH",            # Denon Dynamic Compression High (works with Audyssey OFF)
+    "drc": "PSDRC HI",              # TrueHD DRC High
+    "toneCtrl": "PSTONE CTRL ON",
+    "bass": "PSBAS 45",             # -5 dB bass cut (Subwoofer = No; tames tower boom)
+    "treble": "PSTRE 54",           # Preserve +4 dB treble clarity
+    "cv": {
+        "CVFL": "47",               # -3 dB Front Left (Polk R30 by Spin Bike)
+        "CVFR": "47",               # -3 dB Front Right (Polk R30 by Spin Bike)
+        "CVC": "53",                # +3 dB Center (Yamaha NS-C310 vocal boost -> +6 dB over fronts)
+        "CVSL": "38",               # -12 dB Rear Left (8" AR 318 PS by Rack)
+        "CVSR": "38",               # -12 dB Rear Right (8" AR 318 PS by Smith)
+    },
+}
+DEFAULT_NORMAL_MODE_RESTORE: dict[str, Any] = {
+    "surround": "MSMCH STEREO",
+    "dco": "PSDCO OFF",
+    "drc": "PSDRC AUTO",
+    "toneCtrl": "PSTONE CTRL ON",
+    "bass": "PSBAS 50",
+    "treble": "PSTRE 54",
+    "cv": {
+        "CVFL": "50",
+        "CVFR": "50",
+        "CVC": "50",
+        "CVSL": "50",
+        "CVSR": "50",
+    },
+}
+
+
+def _parse_denon_dsp_snapshot(responses: dict[str, str]) -> dict[str, Any]:
+    """Parse Denon Telnet query responses (`MS?`, `PSDCO ?`, `PSBAS ?`, `CV?`, etc.) into a snapshot."""
+    snap: dict[str, Any] = {}
+    cv: dict[str, str] = {}
+    tokens: list[str] = []
+    for key in ("MS?", "PSDCO ?", "PSDRC ?", "PSTONE CTRL ?", "PSBAS ?", "PSTRE ?", "CV?"):
+        raw = str(responses.get(key) or "")
+        for part in re.split(r"[\r\n|]+", raw):
+            t = part.strip()
+            if t:
+                tokens.append(t)
+    for k, raw in responses.items():
+        if k not in ("MS?", "PSDCO ?", "PSDRC ?", "PSTONE CTRL ?", "PSBAS ?", "PSTRE ?", "CV?"):
+            for part in re.split(r"[\r\n|]+", str(raw or "")):
+                t = part.strip()
+                if t:
+                    tokens.append(t)
+
+    for tok in tokens:
+        up = tok.upper()
+        if up.startswith("MS") and "surround" not in snap:
+            snap["surround"] = up
+        elif up.startswith("PSDCO ") and "dco" not in snap:
+            val = up.split(None, 1)[1].strip()
+            if val in ("OFF", "LOW", "MID", "HIGH"):
+                snap["dco"] = f"PSDCO {val}"
+        elif up.startswith("PSDRC ") and "drc" not in snap:
+            val = up.split(None, 1)[1].strip()
+            if val in ("OFF", "LOW", "MID", "HI", "HIGH", "AUTO"):
+                snap["drc"] = f"PSDRC {'HI' if val == 'HIGH' else val}"
+        elif up.startswith("PSTONE CTRL ") and "toneCtrl" not in snap:
+            val = up.split(None, 2)[2].strip() if len(up.split(None, 2)) == 3 else ""
+            if val in ("ON", "OFF"):
+                snap["toneCtrl"] = f"PSTONE CTRL {val}"
+        elif up.startswith("PSBAS ") and "bass" not in snap:
+            m = re.match(r"^PSBAS\s+(\d+)", up)
+            if m:
+                snap["bass"] = f"PSBAS {m.group(1)}"
+        elif up.startswith("PSTRE ") and "treble" not in snap:
+            m = re.match(r"^PSTRE\s+(\d+)", up)
+            if m:
+                snap["treble"] = f"PSTRE {m.group(1)}"
+        for ch in _NIGHT_MODE_CV_KEYS:
+            m_cv = re.match(rf"^{ch}\s+(\d{{2,3}})\b", up)
+            if m_cv and ch not in cv:
+                cv[ch] = m_cv.group(1)
+    if cv:
+        snap["cv"] = cv
+    return snap
+
+
+def _merge_denon_preset(base: dict[str, Any], patch: dict[str, Any] | None = None) -> dict[str, Any]:
+    out = copy.deepcopy(base)
+    if not isinstance(patch, dict):
+        return out
+    for k in ("surround", "dco", "drc", "toneCtrl", "bass", "treble"):
+        v = patch.get(k)
+        if isinstance(v, str) and v.strip():
+            out[k] = v.strip().upper()
+    if isinstance(patch.get("cv"), dict):
+        cv_out = dict(out.get("cv") or {})
+        for ch in _NIGHT_MODE_CV_KEYS:
+            val = patch["cv"].get(ch)
+            if val is not None and str(val).strip().isdigit():
+                cv_out[ch] = str(val).strip()
+        out["cv"] = cv_out
+    # Friendly numeric overrides (dB offsets relative to 50 = 0.0 dB)
+    if patch.get("bassDb") is not None:
+        v_num = int(round(_clamp(float(patch["bassDb"]), -6.0, 6.0))) + 50
+        out["bass"] = f"PSBAS {v_num:02d}"
+    if patch.get("trebleDb") is not None:
+        v_num = int(round(_clamp(float(patch["trebleDb"]), -6.0, 6.0))) + 50
+        out["treble"] = f"PSTRE {v_num:02d}"
+    cv_out = dict(out.get("cv") or {})
+    if patch.get("frontDb") is not None:
+        v_str = f"{int(round(_clamp(float(patch['frontDb']), -12.0, 12.0))) + 50:02d}"
+        cv_out["CVFL"] = v_str
+        cv_out["CVFR"] = v_str
+    if patch.get("centerDb") is not None:
+        cv_out["CVC"] = f"{int(round(_clamp(float(patch['centerDb']), -12.0, 12.0))) + 50:02d}"
+    if patch.get("rearDb") is not None:
+        v_str = f"{int(round(_clamp(float(patch['rearDb']), -12.0, 12.0))) + 50:02d}"
+        cv_out["CVSL"] = v_str
+        cv_out["CVSR"] = v_str
+    out["cv"] = cv_out
+    return out
+
+
+def _build_denon_preset_commands(preset: dict[str, Any]) -> list[str]:
+    cmds: list[str] = []
+    for k in ("surround", "dco", "drc", "toneCtrl", "bass", "treble"):
+        v = str(preset.get(k) or "").strip()
+        if v:
+            cmds.append(v)
+    cv = preset.get("cv") if isinstance(preset.get("cv"), dict) else {}
+    for ch in _NIGHT_MODE_CV_KEYS:
+        val = str(cv.get(ch) or "").strip()
+        if val:
+            cmds.append(f"{ch} {val}")
+    return cmds
 
 
 def _clamp(val: float, lo: float, hi: float) -> float:
@@ -294,15 +429,18 @@ class DenonAvrClient:
         get_cfg: Callable[[], HouseAudioConfig],
         *,
         http_get: Callable[[str, float], tuple[int, bytes]] | None = None,
+        telnet_exec: Callable[[str, Sequence[str], bool], dict[str, Any]] | None = None,
         sleep_fn: Callable[[float], None] | None = None,
         allow_network: bool = True,
         state_dir: Path | None = None,
     ) -> None:
         self._get_cfg = get_cfg
         self._http_get = http_get
+        self._telnet_exec = telnet_exec
         self._sleep = sleep_fn or time.sleep
         self._allow_network = bool(allow_network)
         self._guard_path = (Path(state_dir) / "denon_vol_guard.json") if state_dir is not None else None
+        self._night_mode_path = (Path(state_dir) / "denon_night_mode.json") if state_dir is not None else None
         self._lock = threading.RLock()
         self._duck_depth = 0
         self._wake_duck_active = False
@@ -313,6 +451,227 @@ class DenonAvrClient:
         self._last_status_mono: float = 0.0
         self.last_status: dict[str, Any] = {"ok": False, "error": "Not polled yet"}
         self.last_duck_info: dict[str, Any] = {}
+        self._night_mode_state: dict[str, Any] = self._load_night_mode_state()
+
+    def _default_night_mode_state(self) -> dict[str, Any]:
+        return {
+            "enabled": False,
+            "updatedAtMs": 0,
+            "preset": copy.deepcopy(DEFAULT_NIGHT_MODE_PRESET),
+            "snapshot": None,
+            "lastApplied": [],
+            "lastError": "",
+        }
+
+    def _load_night_mode_state(self) -> dict[str, Any]:
+        base = self._default_night_mode_state()
+        if self._night_mode_path is None or not self._night_mode_path.is_file():
+            return base
+        try:
+            raw = json.loads(self._night_mode_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                base["enabled"] = bool(raw.get("enabled", False))
+                base["updatedAtMs"] = int(raw.get("updatedAtMs") or 0)
+                if isinstance(raw.get("preset"), dict):
+                    base["preset"] = _merge_denon_preset(DEFAULT_NIGHT_MODE_PRESET, raw["preset"])
+                if isinstance(raw.get("snapshot"), dict):
+                    base["snapshot"] = _merge_denon_preset(DEFAULT_NORMAL_MODE_RESTORE, raw["snapshot"])
+                if isinstance(raw.get("lastApplied"), list):
+                    base["lastApplied"] = [str(x) for x in raw["lastApplied"]]
+                base["lastError"] = str(raw.get("lastError") or "")
+        except Exception:
+            pass
+        return base
+
+    def _save_night_mode_state(self) -> None:
+        if self._night_mode_path is None:
+            return
+        try:
+            self._night_mode_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._night_mode_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(self._night_mode_state, indent=2), encoding="utf-8")
+            tmp.replace(self._night_mode_path)
+        except OSError:
+            pass
+
+    def get_night_mode_state(self) -> dict[str, Any]:
+        with self._lock:
+            return copy.deepcopy(self._night_mode_state)
+
+    def _telnet_session(
+        self,
+        cfg: HouseAudioConfig,
+        cmds: Sequence[str],
+        *,
+        is_query: bool = False,
+        spacing_sec: float = 0.16,
+        timeout: float = 2.5,
+    ) -> dict[str, Any]:
+        host = self._extract_host(cfg)
+        if not host:
+            return {"ok": False, "error": "Denon host empty", "responses": {}}
+        if self._telnet_exec is not None:
+            return self._telnet_exec(host, list(cmds), bool(is_query))
+        if not self._allow_network:
+            return {"ok": False, "error": "Network disabled", "responses": {}}
+        sock: socket.socket | None = None
+        responses: dict[str, str] = {}
+        try:
+            sock = socket.create_connection((host, 23), timeout=timeout)
+            sock.settimeout(0.22 if is_query else 0.12)
+            try:
+                while sock.recv(4096):
+                    pass
+            except socket.timeout:
+                pass
+            for cmd in cmds:
+                c_str = str(cmd).strip()
+                if not c_str:
+                    continue
+                sock.sendall((c_str + "\r").encode("ascii"))
+                if is_query:
+                    self._sleep(0.18)
+                    chunks: list[str] = []
+                    while True:
+                        try:
+                            data = sock.recv(4096)
+                            if not data:
+                                break
+                            chunks.append(data.decode("ascii", errors="replace"))
+                        except socket.timeout:
+                            break
+                    responses[c_str] = "".join(chunks)
+                else:
+                    up = c_str.upper()
+                    if up.startswith("MS"):
+                        wait_s = max(0.38, spacing_sec)
+                    elif up.startswith("PS"):
+                        wait_s = max(0.22, spacing_sec)
+                    else:
+                        wait_s = spacing_sec
+                    self._sleep(wait_s)
+                    try:
+                        while sock.recv(1024):
+                            pass
+                    except socket.timeout:
+                        pass
+            return {"ok": True, "host": host, "responses": responses}
+        except Exception as exc:
+            return {"ok": False, "host": host, "error": str(exc), "responses": responses}
+        finally:
+            if sock is not None:
+                try:
+                    sock.close()
+                except Exception:
+                    pass
+
+    def _apply_preset_and_verify_cv(
+        self,
+        cfg: HouseAudioConfig,
+        preset: dict[str, Any],
+    ) -> tuple[bool, list[str], str]:
+        send_cmds = _build_denon_preset_commands(preset)
+        s_res = self._telnet_session(cfg, send_cmds, is_query=False)
+        if not s_res.get("ok"):
+            return False, send_cmds, str(s_res.get("error") or "Denon telnet apply failed")
+        if self._telnet_exec is None and isinstance(preset.get("cv"), dict):
+            q_res = self._telnet_session(cfg, ["CV?"], is_query=True)
+            if q_res.get("ok"):
+                actual_cv = (_parse_denon_dsp_snapshot(q_res.get("responses") or {}).get("cv") or {})
+                retry_cmds = [
+                    f"{ch} {val}"
+                    for ch, val in preset["cv"].items()
+                    if ch in _NIGHT_MODE_CV_KEYS and actual_cv.get(ch) != str(val)
+                ]
+                if retry_cmds:
+                    self._telnet_session(cfg, retry_cmds, is_query=False, spacing_sec=0.22)
+        return True, send_cmds, ""
+
+    def set_night_mode(
+        self,
+        enabled: bool,
+        *,
+        overrides: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Enable or disable Denon Night Mode, snapshotting & restoring pre-Night-Mode settings."""
+        want = bool(enabled)
+        with self._lock:
+            cfg = self._get_cfg()
+            if not cfg.denon_enabled:
+                return {"ok": False, "enabled": self._night_mode_state["enabled"], "error": "Denon AVR is disabled"}
+            host = self._extract_host(cfg)
+            if not host:
+                return {"ok": False, "enabled": self._night_mode_state["enabled"], "error": "Denon host empty"}
+
+            if want:
+                snap = self._night_mode_state.get("snapshot")
+                if not self._night_mode_state.get("enabled") or not isinstance(snap, dict):
+                    q_cmds = ["MS?", "PSDCO ?", "PSDRC ?", "PSTONE CTRL ?", "PSBAS ?", "PSTRE ?", "CV?"]
+                    q_res = self._telnet_session(cfg, q_cmds, is_query=True)
+                    if not q_res.get("ok"):
+                        err = str(q_res.get("error") or "Denon telnet query failed")
+                        self._night_mode_state["lastError"] = err
+                        self._save_night_mode_state()
+                        return {"ok": False, "enabled": self._night_mode_state["enabled"], "error": err}
+                    parsed = _parse_denon_dsp_snapshot(q_res.get("responses") or {})
+                    snap = _merge_denon_preset(DEFAULT_NORMAL_MODE_RESTORE, parsed)
+
+                preset = _merge_denon_preset(DEFAULT_NIGHT_MODE_PRESET, overrides)
+                ok, send_cmds, err = self._apply_preset_and_verify_cv(cfg, preset)
+                if not ok:
+                    self._night_mode_state["lastError"] = err
+                    self._save_night_mode_state()
+                    return {"ok": False, "enabled": self._night_mode_state["enabled"], "error": err}
+
+                self._night_mode_state = {
+                    "enabled": True,
+                    "updatedAtMs": int(time.time() * 1000),
+                    "preset": preset,
+                    "snapshot": snap,
+                    "lastApplied": send_cmds,
+                    "lastError": "",
+                }
+                self._save_night_mode_state()
+                self._last_status_mono = 0.0
+                return {
+                    "ok": True,
+                    "enabled": True,
+                    "mode": "night",
+                    "commands": send_cmds,
+                    "state": copy.deepcopy(self._night_mode_state),
+                    "message": "Denon Night Mode ON",
+                }
+
+            # Restore Normal Mode from persisted snapshot (falling back cleanly to defaults)
+            snap_raw = self._night_mode_state.get("snapshot")
+            restore_preset = _merge_denon_preset(
+                DEFAULT_NORMAL_MODE_RESTORE,
+                snap_raw if isinstance(snap_raw, dict) else None,
+            )
+            ok, send_cmds, err = self._apply_preset_and_verify_cv(cfg, restore_preset)
+            if not ok:
+                self._night_mode_state["lastError"] = err
+                self._save_night_mode_state()
+                return {"ok": False, "enabled": self._night_mode_state["enabled"], "error": err}
+
+            self._night_mode_state = {
+                "enabled": False,
+                "updatedAtMs": int(time.time() * 1000),
+                "preset": self._night_mode_state.get("preset") or copy.deepcopy(DEFAULT_NIGHT_MODE_PRESET),
+                "snapshot": restore_preset,
+                "lastApplied": send_cmds,
+                "lastError": "",
+            }
+            self._save_night_mode_state()
+            self._last_status_mono = 0.0
+            return {
+                "ok": True,
+                "enabled": False,
+                "mode": "normal",
+                "commands": send_cmds,
+                "state": copy.deepcopy(self._night_mode_state),
+                "message": "Denon Normal Mode",
+            }
 
     def save_volume_guard(self, saved_db: float) -> None:
         if self._guard_path is None:
@@ -1441,6 +1800,7 @@ class HouseAudioManager:
         adb_controller: Any = None,
         allow_network: bool = True,
         denon_http_get: Callable[[str, float], tuple[int, bytes]] | None = None,
+        denon_telnet_exec: Callable[[str, Sequence[str], bool], dict[str, Any]] | None = None,
         cube_http_get: Callable[[str, float], tuple[int, bytes]] | None = None,
         cube_http_post: Callable[[str, bytes, dict[str, str] | None, float], tuple[int, bytes]] | None = None,
         sleep_fn: Callable[[float], None] | None = None,
@@ -1456,6 +1816,7 @@ class HouseAudioManager:
         self.denon = DenonAvrClient(
             self.get_config,
             http_get=denon_http_get,
+            telnet_exec=denon_telnet_exec,
             sleep_fn=sleep_fn,
             allow_network=allow_network,
             state_dir=root_dir,
@@ -1808,6 +2169,7 @@ class HouseAudioManager:
         return {
             "config": cfg.to_dict(),
             "denon": denon_st,
+            "nightMode": self.denon.get_night_mode_state(),
             "cube": cube_st,
             "activeRoute": self.resolve_voice_target(denon_status=denon_st, cube_health=cube_st),
             "sfxFiles": self.list_sfx_files(),
