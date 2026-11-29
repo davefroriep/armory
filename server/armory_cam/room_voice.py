@@ -49,6 +49,9 @@ VAD_IDLE_RESET_FRAMES = 94  # ~3.0 s of idle non-speech -> reset Silero LSTM to 
 PRE_ROLL_FRAMES = 18     # ~576 ms pre-roll so far-field "Ar-" onset of "Armory" is never clipped
 ARM_WINDOW_MS = 7_000
 MAX_RECENT_TRANSCRIPTS = 12
+IDLE_TV_WAKE_THRESHOLD: float = 0.55
+AEC_TV_HANGOVER_SEC: float = 6.0
+BORDERLINE_OWW_VERIFY_THRESHOLD: float = 0.60
 HOST_API_PREFERENCE = (
     "Windows WASAPI",
     "MME",
@@ -2242,11 +2245,18 @@ class OpenWakeWordSpotter:
             except Exception:
                 pass
 
-    def push_samples(self, samples_16k: np.ndarray, now_mono: float | None = None) -> tuple[bool, float]:
+    def push_samples(
+        self,
+        samples_16k: np.ndarray,
+        now_mono: float | None = None,
+        *,
+        threshold_override: float | None = None,
+    ) -> tuple[bool, float]:
         """Ingest 16 kHz float32 audio; returns `(triggered, peak_score)`."""
         if self._model is None or samples_16k.size == 0:
             return False, 0.0
         now_m = time.monotonic() if now_mono is None else float(now_mono)
+        eff_thr = float(self.threshold) if threshold_override is None else float(threshold_override)
         self._buf16 = np.concatenate([self._buf16, samples_16k.astype(np.float32, copy=False)])
         triggered = False
         peak = 0.0
@@ -2262,7 +2272,7 @@ class OpenWakeWordSpotter:
             self.latest_score = score
             if score > peak:
                 peak = score
-            if not triggered and score >= self.threshold and (now_m - self._last_trigger_mono) >= self.cooldown_sec:
+            if not triggered and score >= eff_thr and (now_m - self._last_trigger_mono) >= self.cooldown_sec:
                 triggered = True
                 self._last_trigger_mono = now_m
                 try:
@@ -2511,6 +2521,10 @@ class RoomVoiceService:
         self._rescue_post_samples = 0
         self._rescue_peak_score = 0.0
         self._rescue_last_mono = 0.0
+        self._aec_last_active_mono: float = 0.0
+        self._pending_oww_score: float | None = None
+        self._pending_oww_aec_active: bool = False
+        self._oww_followup_after_lone_wake: bool = False
         self._wake_duck_held = False
         self._release_wake_duck_on_play_done = False
         self._wake_duck_release_timer: threading.Timer | None = None
@@ -2687,6 +2701,24 @@ class RoomVoiceService:
             and getattr(self._oww_spotter, "ready", False)
         )
 
+    def _is_tv_audio_active(self, now_mono: float | None = None, aec_active: bool | None = None) -> bool:
+        """Return True while Line-In AEC is active or within `AEC_TV_HANGOVER_SEC` after TV/music pauses."""
+        if aec_active is True or bool(getattr(self._aec, "_active", False)):
+            return True
+        last_mono = float(getattr(self, "_aec_last_active_mono", 0.0) or 0.0)
+        if last_mono <= 0.0:
+            return False
+        cur = time.monotonic() if now_mono is None else float(now_mono)
+        return (cur - last_mono) <= AEC_TV_HANGOVER_SEC
+
+    def _effective_oww_threshold(self, *, aec_active: bool = False, now_mono: float | None = None) -> float:
+        """Raise idle OWW threshold during TV/music playback while keeping quiet-room and workout thresholds intact."""
+        base_thr = float(self.cfg.wake_threshold)
+        ctx_active = bool(self.context_active or self.wallboard_active)
+        if not ctx_active and self._is_tv_audio_active(now_mono=now_mono, aec_active=aec_active):
+            return max(base_thr, IDLE_TV_WAKE_THRESHOLD)
+        return base_thr
+
     def _cancel_wake_duck_release_timer(self) -> None:
         with self.lock:
             t = self._wake_duck_release_timer
@@ -2753,7 +2785,7 @@ class RoomVoiceService:
                 return False
         return False
 
-    def _on_oww_wake_detected(self, score: float) -> None:
+    def _on_oww_wake_detected(self, score: float, threshold: float | None = None) -> None:
         """Triggered off audio-callback thread the instant openWakeWord spots wake phrase."""
         # Never duck Denon, chime, or arm the phone pill while a live Show Director show is playing
         # (prevents shows saying "Welcome to The Armory" from self-triggering and ducking their own music!).
@@ -2820,7 +2852,7 @@ class RoomVoiceService:
             {
                 "wakeWord": self.cfg.wake_word,
                 "score": round(float(score), 3),
-                "threshold": round(float(self.cfg.wake_threshold), 2),
+                "threshold": round(float(threshold if threshold is not None else self.cfg.wake_threshold), 3),
                 "ducked": bool(ducked),
                 "dropDb": round(float(duck_info.get("dropDb") or 0.0), 1),
                 "fromDb": duck_info.get("fromDb"),
@@ -3590,6 +3622,8 @@ class RoomVoiceService:
                 "wakeEngine": self.cfg.wake_engine,
                 "owwReady": bool(self._oww_spotter is not None and getattr(self._oww_spotter, "ready", False)),
                 "wakeScore": round(float(getattr(self._oww_spotter, "latest_score", 0.0) or 0.0), 3),
+                "effectiveWakeThreshold": round(self._effective_oww_threshold(), 2),
+                "idleTvGuardActive": bool(not (self.context_active or self.wallboard_active) and self._is_tv_audio_active()),
                 "wakeDuckHeld": bool(self._wake_duck_held),
                 "device": dev_label,
                 "hostApi": self._stream_host_api or (in_dev["hostApi"] if in_dev else ""),
@@ -3628,10 +3662,14 @@ class RoomVoiceService:
         from_rescue: bool = False,
         rescue_score: float = 0.0,
         source: str = "mic",
+        oww_score: float | None = None,
+        aec_active_at_wake: bool | None = None,
+        oww_followup: bool = False,
     ) -> dict[str, Any]:
         clean = re.sub(r"\s+", " ", transcript or "").strip()
         now_ms = int(time.time() * 1000)
         src_clean = str(source or "mic").strip().lower() or "mic"
+        borderline_dropped = False
         with self.lock:
             wake = self._effective_wake_word_locked()
             client_wake = (self._client_wake_word or wake).strip().lower() or wake
@@ -3687,31 +3725,52 @@ class RoomVoiceService:
                     display_clean,
                 )
             elif from_oww:
-                cmd_tail = strip_wake_word(clean, wake)
-                if not cmd_tail:
-                    # User said lone "Hey Jarvis" and paused; keep armed + Denon ducked waiting for the command!
-                    return {
-                        "id": 0,
-                        "tsMs": now_ms,
-                        "transcript": clean,
-                        "wakeMatched": True,
-                        "emitted": False,
-                        "awaitingCommand": True,
-                        "latencyMs": int(latency_ms),
-                        "ackText": "",
-                    }
-                self.armed_until_ms = 0
-                self._oww_awaiting_cmd = False
-                self._armed_by_manual_wake = False
-                display_clean = f"{format_wake_display(wake)}, {cmd_tail}"
-                if client_wake != wake and not matches_wake_word(display_clean, client_wake):
-                    sse_clean = f"{format_wake_display(client_wake)}, {cmd_tail}"
-                    sse_wake = client_wake
-                else:
-                    sse_clean = display_clean
+                if (
+                    not force_emit
+                    and src_clean == "mic"
+                    and not was_manual_wake
+                    and not oww_followup
+                    and oww_score is not None
+                    and float(oww_score) < BORDERLINE_OWW_VERIFY_THRESHOLD
+                    and not has_wake
+                ):
+                    self.armed_until_ms = 0
+                    self._oww_awaiting_cmd = False
+                    self._armed_by_manual_wake = False
+                    self._oww_followup_after_lone_wake = False
+                    borderline_dropped = True
+                    emitted = False
+                    display_clean = clean
+                    sse_clean = clean
                     sse_wake = wake
-                has_wake = True
-                emitted = True
+                else:
+                    cmd_tail = strip_wake_word(clean, wake)
+                    if not cmd_tail:
+                        self._oww_followup_after_lone_wake = True
+                        # User said lone "Hey Jarvis" and paused; keep armed + Denon ducked waiting for the command!
+                        return {
+                            "id": 0,
+                            "tsMs": now_ms,
+                            "transcript": clean,
+                            "wakeMatched": True,
+                            "emitted": False,
+                            "awaitingCommand": True,
+                            "latencyMs": int(latency_ms),
+                            "ackText": "",
+                        }
+                    self.armed_until_ms = 0
+                    self._oww_awaiting_cmd = False
+                    self._armed_by_manual_wake = False
+                    self._oww_followup_after_lone_wake = False
+                    display_clean = f"{format_wake_display(wake)}, {cmd_tail}"
+                    if client_wake != wake and not matches_wake_word(display_clean, client_wake):
+                        sse_clean = f"{format_wake_display(client_wake)}, {cmd_tail}"
+                        sse_wake = client_wake
+                    else:
+                        sse_clean = display_clean
+                        sse_wake = wake
+                    has_wake = True
+                    emitted = True
             else:
                 display_clean = clean
                 sse_clean = clean
@@ -3752,6 +3811,33 @@ class RoomVoiceService:
                     self._last_emitted_norm = norm_cmd
                     self._last_emitted_mono = now_mono_dedup
             local_handler = self._local_command_handler if emitted else None
+
+        if borderline_dropped:
+            self._release_wake_duck_async()
+            self._log_voice_event(
+                "utterance",
+                {
+                    "tier": "tier1_oww",
+                    "source": log_source,
+                    "utteranceTsMs": now_ms,
+                    "emitted": False,
+                    "borderlineDropped": True,
+                    "reason": "borderline_no_wake",
+                    "transcript": clean,
+                    "owwScore": round(float(oww_score), 3) if oww_score is not None else 0.0,
+                    "latencyMs": int(latency_ms),
+                },
+            )
+            return {
+                "id": 0,
+                "tsMs": now_ms,
+                "transcript": clean,
+                "wakeMatched": False,
+                "emitted": False,
+                "borderlineDropped": True,
+                "latencyMs": int(latency_ms),
+                "ackText": "",
+            }
 
         show_running = self._is_show_active()
         if emitted and not show_running and is_cancel_command(display_clean, wake):
@@ -3938,45 +4024,90 @@ class RoomVoiceService:
                     "ackText": "",
                 }
 
-            if emitted and not from_oww:
-                if has_wake and not has_command_tail(clean, wake):
-                    self.armed_until_ms = now_ms + ARM_WINDOW_MS
-                elif has_wake or was_armed:
-                    self.armed_until_ms = 0
-                    self._armed_by_manual_wake = False
+            ctx_active = bool(self.context_active or self.wallboard_active)
+            tv_active = (
+                bool(aec_active_at_wake)
+                if aec_active_at_wake is not None
+                else self._is_tv_audio_active()
+            )
+            is_mic_origin = (src_clean == "mic" and not force_emit and not was_manual_wake)
+            drop_idle_reason = ""
+            if emitted and is_mic_origin and not ctx_active:
+                if tv_active:
+                    drop_idle_reason = "idle_tv_non_local"
+                elif not is_app_cmd and self._local_command_handler is not None:
+                    drop_idle_reason = "idle_non_command"
 
-            self.event_seq += 1
-            ev_id = self.event_seq
-            entry = {
-                "id": ev_id,
+            if drop_idle_reason:
+                self.armed_until_ms = 0
+                self._oww_awaiting_cmd = False
+                self._armed_by_manual_wake = False
+                self._oww_followup_after_lone_wake = False
+            else:
+                if emitted and not from_oww:
+                    if has_wake and not has_command_tail(clean, wake):
+                        self.armed_until_ms = now_ms + ARM_WINDOW_MS
+                    elif has_wake or was_armed:
+                        self.armed_until_ms = 0
+                        self._armed_by_manual_wake = False
+
+                self.event_seq += 1
+                ev_id = self.event_seq
+                entry = {
+                    "id": ev_id,
+                    "tsMs": now_ms,
+                    "transcript": display_clean,
+                    "wakeMatched": has_wake,
+                    "emitted": emitted,
+                    "latencyMs": int(latency_ms),
+                    "ackText": "",
+                }
+                self.recent_transcripts.appendleft(entry)
+
+                if emitted:
+                    evt = {
+                        "type": "transcript",
+                        "id": ev_id,
+                        "tsMs": now_ms,
+                        "transcript": sse_clean,
+                        "candidates": [sse_clean],
+                        "wakeWord": sse_wake,
+                    }
+                    self._events.append(evt)
+                    self.seq += 1
+                    self._cond.notify_all()
+                    sse_count = self.sse_clients
+                    do_alert = bool(self.cfg.speaker_readback and not force_emit)
+                else:
+                    sse_count = self.sse_clients
+                    do_alert = False
+
+        if drop_idle_reason:
+            self._release_wake_duck_async()
+            ev_payload: dict[str, Any] = {
+                "tier": ("tier2_rescue" if from_rescue else ("tier1_oww" if from_oww else "whisper")),
+                "source": log_source,
+                "utteranceTsMs": now_ms,
+                "emitted": False,
+                "idleDropped": True,
+                "reason": drop_idle_reason,
+                "transcript": display_clean,
+                "latencyMs": int(latency_ms),
+                "rescueScore": round(float(rescue_score), 3) if from_rescue else 0.0,
+            }
+            if oww_score is not None:
+                ev_payload["owwScore"] = round(float(oww_score), 3)
+            self._log_voice_event("utterance", ev_payload)
+            return {
+                "id": 0,
                 "tsMs": now_ms,
                 "transcript": display_clean,
-                "wakeMatched": has_wake,
-                "emitted": emitted,
+                "wakeMatched": bool(has_wake),
+                "emitted": False,
+                "idleDropped": True,
                 "latencyMs": int(latency_ms),
                 "ackText": "",
             }
-            self.recent_transcripts.appendleft(entry)
-
-            if emitted:
-                evt = {
-                    "type": "transcript",
-                    "id": ev_id,
-                    "tsMs": now_ms,
-                    "transcript": sse_clean,
-                    "candidates": [sse_clean],
-                    "wakeWord": sse_wake,
-                }
-                self._events.append(evt)
-                self.seq += 1
-                self._cond.notify_all()
-                sse_count = self.sse_clients
-                ctx_active = bool(self.context_active or self.wallboard_active)
-                do_alert = bool(self.cfg.speaker_readback and not force_emit)
-            else:
-                sse_count = self.sse_clients
-                ctx_active = bool(self.context_active or self.wallboard_active)
-                do_alert = False
 
         if emitted:
             if sse_count > 0:
@@ -4526,7 +4657,7 @@ class RoomVoiceService:
 
     # ---------- capture & ASR loops ----------
 
-    def _enqueue_utterance(self, item: tuple[np.ndarray, bool]) -> None:
+    def _enqueue_utterance(self, item: tuple[Any, ...]) -> None:
         try:
             self._utt_queue.put_nowait(item)
         except queue.Full:
@@ -4617,13 +4748,26 @@ class RoomVoiceService:
 
         self._detector.latest_rms = float(np.sqrt(np.mean(lin_16k * lin_16k)))
         cur_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+        if aec_active:
+            self._aec_last_active_mono = cur_mono
 
         if cur_ms < self.armed_until_ms:
             if muted:
                 return
             utterances = self._detector.push_samples(lin_16k, muted=False, vad_samples_16k=vad_in)
             if utterances:
-                self._enqueue_utterance((utterances[0], True))
+                oww_meta = {
+                    "owwScore": self._pending_oww_score,
+                    "aecActive": bool(
+                        self._pending_oww_aec_active
+                        or self._is_tv_audio_active(now_mono=cur_mono, aec_active=aec_active)
+                    ),
+                    "followup": bool(self._oww_followup_after_lone_wake),
+                }
+                self._pending_oww_score = None
+                self._pending_oww_aec_active = False
+                self._oww_followup_after_lone_wake = False
+                self._enqueue_utterance((utterances[0], True, False, 0.0, oww_meta))
                 # Consume armed window on first follow-up utterance so background group chatter
                 # over the remaining seconds never fires as 3-4 fake wake commands.
                 self.armed_until_ms = 0
@@ -4634,7 +4778,15 @@ class RoomVoiceService:
         # immediate user retries ("Hey Jarvis, done") are never locked out!
         self._detector.latest_vad = 0.0
         self._oww_preroll.append(lin_16k.copy())
-        triggered, score = self._oww_spotter.push_samples(lin_16k, now_mono=cur_mono)
+        eff_oww_thr = self._effective_oww_threshold(aec_active=aec_active, now_mono=cur_mono)
+        if isinstance(self._oww_spotter, OpenWakeWordSpotter):
+            triggered, score = self._oww_spotter.push_samples(
+                lin_16k, now_mono=cur_mono, threshold_override=eff_oww_thr
+            )
+        else:
+            triggered, score = self._oww_spotter.push_samples(lin_16k, now_mono=cur_mono)
+            if triggered and float(score) < eff_oww_thr:
+                triggered = False
         if triggered:
             self._rescue_active = False
             self._rescue_chunks.clear()
@@ -4645,6 +4797,11 @@ class RoomVoiceService:
             self.armed_until_ms = cur_ms + ARM_WINDOW_MS
             self._oww_awaiting_cmd = True
             self._armed_by_manual_wake = False
+            self._pending_oww_score = float(score)
+            self._pending_oww_aec_active = bool(
+                self._is_tv_audio_active(now_mono=cur_mono, aec_active=aec_active)
+            )
+            self._oww_followup_after_lone_wake = False
             # Seed an immediately-active utterance with the FULL unbroken 1.2s pre-roll so one-breath
             # short commands ("Hey Jarvis, done") are NEVER sliced mid-word or dropped by minSpeechMs!
             pre_chunks = list(self._oww_preroll)
@@ -4654,11 +4811,16 @@ class RoomVoiceService:
             pool = self._local_cmd_pool
             if pool is not None and not self._stop_event.is_set():
                 try:
-                    pool.submit(self._on_oww_wake_detected, score)
+                    pool.submit(self._on_oww_wake_detected, score, eff_oww_thr)
                     return
                 except Exception:
                     pass
-            threading.Thread(target=self._on_oww_wake_detected, args=(score,), name="armory-oww-wake", daemon=True).start()
+            threading.Thread(
+                target=self._on_oww_wake_detected,
+                args=(score, eff_oww_thr),
+                name="armory-oww-wake",
+                daemon=True,
+            ).start()
             return
 
         # Zero-Miss Silero-VAD Safety Net (active BOTH during Line-In AEC AND in quiet rooms when AEC is idle):
@@ -5058,12 +5220,20 @@ class RoomVoiceService:
                 break
             from_rescue = False
             rescue_score = 0.0
-            if isinstance(raw_item, tuple) and len(raw_item) == 4:
+            oww_meta: dict[str, Any] = {}
+            if isinstance(raw_item, tuple) and len(raw_item) == 5:
+                audio16, from_oww, from_rescue, rescue_score, raw_meta = raw_item
+                if isinstance(raw_meta, dict):
+                    oww_meta = raw_meta
+            elif isinstance(raw_item, tuple) and len(raw_item) == 4:
                 audio16, from_oww, from_rescue, rescue_score = raw_item
             elif isinstance(raw_item, tuple) and len(raw_item) == 2:
                 audio16, from_oww = raw_item
             else:
                 audio16, from_oww = raw_item, False
+            oww_score = oww_meta.get("owwScore") if oww_meta else None
+            aec_active_at_wake = oww_meta.get("aecActive") if oww_meta else None
+            oww_followup = bool(oww_meta.get("followup")) if oww_meta else False
             t0 = time.perf_counter()
             try:
                 text = self._transcribe_utterance(audio16, from_rescue=from_rescue)
@@ -5084,6 +5254,9 @@ class RoomVoiceService:
                         from_oww=from_oww,
                         from_rescue=from_rescue,
                         rescue_score=rescue_score,
+                        oww_score=oww_score,
+                        aec_active_at_wake=aec_active_at_wake,
+                        oww_followup=oww_followup,
                     )
                     continue
                 except Exception:
@@ -5095,4 +5268,7 @@ class RoomVoiceService:
                 from_oww=from_oww,
                 from_rescue=from_rescue,
                 rescue_score=rescue_score,
+                oww_score=oww_score,
+                aec_active_at_wake=aec_active_at_wake,
+                oww_followup=oww_followup,
             )

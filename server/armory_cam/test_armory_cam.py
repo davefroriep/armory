@@ -8183,6 +8183,192 @@ class ShowDirectorTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_idle_tv_false_trigger_guards(self) -> None:
+        # 1. Dynamic OWW threshold: 0.55 only when idle + TV/AEC active (or within 6s hangover);
+        #    0.46 in quiet room and during active workouts.
+        class _FakeOwwModel:
+            def __init__(self) -> None:
+                self.next_score = 0.0
+                self.resets = 0
+            def predict(self, _pcm_i16):
+                return {"hey_jarvis_v0.1": self.next_score}
+            def reset(self) -> None:
+                self.resets += 1
+
+        fake_oww = _FakeOwwModel()
+        spotter = rv.OpenWakeWordSpotter(model_name="hey_jarvis_v0.1", threshold=0.46, cooldown_sec=0.0, oww_model=fake_oww)
+        duck_events: list[str] = []
+        spoken: list[str] = []
+        local_calls: list[str] = []
+
+        def _local_cmd(txt: str) -> dict[str, Any]:
+            if "close the gym" in txt.lower():
+                local_calls.append(txt)
+                return {"handled": True, "speech": "Gym closed", "ackText": "✓ Gym closed"}
+            return {"handled": False}
+
+        svc = rv.RoomVoiceService(
+            config=rv.RoomVoiceConfig(
+                wake_word="hey jarvis",
+                wake_engine="openwakeword",
+                wake_threshold=0.46,
+                speaker_readback=True,
+                aec_enabled=True,
+            ),
+            speak_fn=lambda txt: (spoken.append(txt), True)[1],
+            on_fallback_transcript=lambda _txt: False,
+            local_command_handler=_local_cmd,
+            wake_duck_callbacks={
+                "begin": lambda: (duck_events.append("begin"), {"ducked": True, "dropDb": 5.0, "fromDb": -15.0, "toDb": -20.0})[1],
+                "end": lambda: duck_events.append("end"),
+            },
+            allow_hardware_audio=False,
+            wake_spotter=spotter,
+        )
+
+        frame_80ms = np.zeros(rv.OWW_FRAME_SAMPLES, dtype=np.float32)
+
+        # Idle + AEC active: 0.50 does NOT trigger; 0.56 DOES trigger
+        svc.context_active = False
+        svc.wallboard_active = False
+        fake_oww.next_score = 0.50
+        svc._ingest_pcm16_inner(frame_80ms, vad_in=None, aec_active=True, muted=False, now_ms=100_000, cur_mono=100.0)
+        self.assertEqual(svc.armed_until_ms, 0)
+        self.assertEqual(duck_events, [])
+
+        fake_oww.next_score = 0.56
+        svc._ingest_pcm16_inner(frame_80ms, vad_in=None, aec_active=True, muted=False, now_ms=101_000, cur_mono=101.0)
+        self.assertGreater(svc.armed_until_ms, 101_000)
+        self.assertAlmostEqual(svc._pending_oww_score or 0.0, 0.56, places=2)
+        self.assertTrue(svc._pending_oww_aec_active)
+        svc.armed_until_ms = 0
+
+        # AEC hangover within 6s after aec_active=True still enforces 0.55 while idle
+        fake_oww.next_score = 0.47
+        svc._ingest_pcm16_inner(frame_80ms, vad_in=None, aec_active=False, muted=False, now_ms=105_000, cur_mono=105.0)
+        self.assertEqual(svc.armed_until_ms, 0)
+
+        # After > 6s hangover (quiet room): 0.47 DOES trigger
+        svc._ingest_pcm16_inner(frame_80ms, vad_in=None, aec_active=False, muted=False, now_ms=108_000, cur_mono=108.0)
+        self.assertGreater(svc.armed_until_ms, 108_000)
+        self.assertFalse(svc._pending_oww_aec_active)
+        svc.armed_until_ms = 0
+
+        # Active workout + AEC active: 0.47 DOES trigger (threshold stays 0.46)
+        svc.context_active = True
+        fake_oww.next_score = 0.47
+        svc._ingest_pcm16_inner(frame_80ms, vad_in=None, aec_active=True, muted=False, now_ms=109_000, cur_mono=109.0)
+        self.assertGreater(svc.armed_until_ms, 109_000)
+        svc.armed_until_ms = 0
+
+        # 2. Borderline OWW verification (< 0.60)
+        duck_events.clear()
+        spoken.clear()
+        svc._wake_duck_held = True
+        b_drop = svc._emit_transcript("New job.", latency_ms=140, from_oww=True, oww_score=0.56, aec_active_at_wake=True)
+        self.assertFalse(b_drop["emitted"])
+        self.assertTrue(b_drop.get("borderlineDropped"))
+        self.assertEqual(spoken, [])
+        # Wait briefly for async duck release
+        for _ in range(20):
+            if "end" in duck_events:
+                break
+            time.sleep(0.02)
+        self.assertIn("end", duck_events)
+
+        svc.context_active = False
+        b_ok = svc._emit_transcript(
+            "Hey Jarvis, close the gym",
+            latency_ms=120,
+            from_oww=True,
+            oww_score=0.56,
+            aec_active_at_wake=True,
+        )
+        self.assertTrue(b_ok["emitted"])
+        self.assertTrue(b_ok.get("localHandled"))
+        self.assertEqual(local_calls, ["Hey Jarvis, close the gym"])
+
+        # Follow-up after lone wake word with context_active=True must emit even without repeating wake word
+        svc.context_active = True
+        b_follow = svc._emit_transcript(
+            "225 for 8",
+            latency_ms=130,
+            from_oww=True,
+            oww_score=0.56,
+            oww_followup=True,
+            aec_active_at_wake=True,
+        )
+        self.assertTrue(b_follow["emitted"])
+
+        # 3. Idle-TV whitelist & zero "App not connected" over Netflix
+        svc.context_active = False
+        svc.wallboard_active = False
+        local_calls.clear()
+        spoken.clear()
+        duck_events.clear()
+
+        ok_gym = svc._emit_transcript(
+            "Hey Jarvis, close the gym",
+            latency_ms=110,
+            from_oww=True,
+            oww_score=0.72,
+            aec_active_at_wake=True,
+        )
+        self.assertTrue(ok_gym["emitted"])
+        self.assertTrue(ok_gym.get("localHandled"))
+        self.assertEqual(local_calls, ["Hey Jarvis, close the gym"])
+        self.assertEqual(spoken, ["Gym closed"])
+        spoken.clear()
+
+        svc._wake_duck_held = True
+        drop_uncheck = svc._emit_transcript(
+            "Hey Jarvis, Uncheck,",
+            latency_ms=150,
+            from_oww=True,
+            oww_score=0.70,
+            aec_active_at_wake=True,
+        )
+        self.assertFalse(drop_uncheck["emitted"])
+        self.assertTrue(drop_uncheck.get("idleDropped"))
+        self.assertEqual(drop_uncheck["ackText"], "")
+        self.assertEqual(spoken, [])
+        for _ in range(20):
+            if "end" in duck_events:
+                break
+            time.sleep(0.02)
+        self.assertIn("end", duck_events)
+
+        drop_tv_chat = svc._emit_transcript(
+            "Hey Jarvis, New job.",
+            latency_ms=145,
+            from_oww=True,
+            oww_score=0.70,
+            aec_active_at_wake=True,
+        )
+        self.assertFalse(drop_tv_chat["emitted"])
+        self.assertTrue(drop_tv_chat.get("idleDropped"))
+        self.assertEqual(spoken, [])
+
+        # Quiet room (aec_active_at_wake=False) with local_command_handler: non-command chatter dropped silently
+        svc._aec_last_active_mono = 0.0
+        drop_quiet_chat = svc._emit_transcript(
+            "Hey Jarvis, What?",
+            latency_ms=120,
+            from_oww=True,
+            oww_score=0.75,
+            aec_active_at_wake=False,
+        )
+        self.assertFalse(drop_quiet_chat["emitted"])
+        self.assertTrue(drop_quiet_chat.get("idleDropped"))
+        self.assertEqual(spoken, [])
+
+        # Clicker / bt_button bypasses mic idle guard and still works normally
+        btn_ok = svc._emit_transcript("Hey Jarvis, done", latency_ms=0, from_oww=True, source="bt_button")
+        self.assertTrue(btn_ok["emitted"])
+        self.assertEqual(btn_ok["ackText"], "App not connected")
+        self.assertEqual(spoken, ["App not connected"])
+
+
     def test_rescue_whisper_omits_prompt_echo_and_drops_low_confidence_segments(self) -> None:
         import types
         import numpy as np
