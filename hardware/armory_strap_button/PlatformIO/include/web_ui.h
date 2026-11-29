@@ -183,17 +183,20 @@ async function pollStatus(){
     }
     const smps = d.samples || [];
     if(smps.length){
-      const gaps = smps.map(s=>s.gap_ms).filter(g=>g>0 && g<=900);
+      const gaps = smps.map(s=>s.gap_ms).filter(g=>g>0 && g<=450);
       const holds = smps.map(s=>s.hold_ms).filter(h=>h>=260);
       const maxG = gaps.length ? Math.max(...gaps) : 0;
       const minH = holds.length ? Math.min(...holds) : 0;
       if(maxG > 0){
-        recTap = Math.min(600, Math.max(120, maxG + 45));
+        recTap = Math.min(450, Math.max(120, maxG + 45));
         $('recBtn').style.display = '';
         $('recBtn').textContent = 'Apply Rec (' + recTap + ' ms)';
       } else { $('recBtn').style.display = 'none'; }
-      $('trnStat').textContent = 'Slowest rapid gap: ' + (maxG?maxG+' ms':'--') + ' (Rec: '+(maxG?recTap+' ms':'--')+') • Shortest hold (>=260ms): '+(minH?minH+' ms':'--');
-      $('tapLog').innerHTML = smps.slice().reverse().map(s=>'#'+s.seq+': gap <b>'+s.gap_ms+' ms</b> • hold <b>'+s.hold_ms+' ms</b>').join('<br>');
+      $('trnStat').textContent = 'Slowest rapid gap (pauses >450 ms ignored): ' + (maxG?maxG+' ms':'--') + ' (Rec: '+(maxG?recTap+' ms':'--')+') • Shortest hold (>=260ms): '+(minH?minH+' ms':'--');
+      $('tapLog').innerHTML = smps.slice().reverse().map(s=>{
+        const gTxt = s.gap_ms > 450 ? '<span style="color:var(--mu)">'+s.gap_ms+' ms (pause)</span>' : '<b>'+s.gap_ms+' ms</b>';
+        return '#'+s.seq+': gap '+gTxt+' • hold <b>'+s.hold_ms+' ms</b>';
+      }).join('<br>');
     } else {
       $('recBtn').style.display = 'none';
       $('tapLog').textContent = curTrain ? 'Listening silently for button taps...' : 'No raw taps captured yet.';
