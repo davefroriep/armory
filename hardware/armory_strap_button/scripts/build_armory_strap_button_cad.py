@@ -141,6 +141,10 @@ PADDLE_CORNER_R = 4.00
 SLOT_GAP = 0.45               # Tight FDM PETG SOP clearance (zero bed weld, minimal sweat/shirt gap)
 BTN_CX, BTN_CY = 34.10, +7.40
 
+# v3.3 A2 Expanded Y-Paddle (+46% Y: 22.20 mm), Underside Y-Stiffener Rib & Split 2-Bridge Hinge
+V33_PADDLE_Y0, V33_PADDLE_Y1 = -7.20, +15.00
+V33_BTN_CY = +3.90
+
 # INMP441 14 mm Round I2S Mic (v3.1 — cleanly separated 0.20 mm from HINGE_X0)
 MIC_CUP_ID = 14.40
 MIC_WALL = 1.00
@@ -572,6 +576,50 @@ def _add_paddle_and_nub(lid_mated, lid_ceil_z, h_total):
     return lid_mated + nub
 
 
+def _add_paddle_and_nub_v33(lid_mated, lid_ceil_z, h_total):
+    """v3.3 A2: +46% Y flex-paddle (22.20 mm), split 2-bridge living hinge, 4 grip grooves & underside Y-stiffener rib."""
+    pad_outer = _rounded_rect_prism(
+        HINGE_X0 - 4.0, PADDLE_X1 + SLOT_GAP, V33_PADDLE_Y0 - SLOT_GAP, V33_PADDLE_Y1 + SLOT_GAP,
+        lid_ceil_z - 0.25, h_total + 0.35, PADDLE_CORNER_R + SLOT_GAP,
+    )
+    pad_inner = _rounded_rect_prism(
+        HINGE_X0 - 4.0, PADDLE_X1, V33_PADDLE_Y0, V33_PADDLE_Y1,
+        lid_ceil_z - 0.35, h_total + 0.45, PADDLE_CORNER_R,
+    )
+    u_slot = (pad_outer - pad_inner).intersect(
+        PosBox(HINGE_X0, PADDLE_X1 + SLOT_GAP + 1.0, V33_PADDLE_Y0 - SLOT_GAP - 1.0, V33_PADDLE_Y1 + SLOT_GAP + 1.0, lid_ceil_z - 0.30, h_total + 0.40)
+    )
+    hinge_relief = PosBox(HINGE_X0 - 0.20, HINGE_X0 + 3.40, V33_PADDLE_Y0, V33_PADDLE_Y1, lid_ceil_z - 0.10, lid_ceil_z + 0.65)
+    hinge_split = extrude(
+        Plane.XY.offset(lid_ceil_z - 0.25) * SlotOverall(3.40, 1.00),
+        amount=(h_total - lid_ceil_z) + 0.65,
+    ).translate((HINGE_X0 + 1.60, V33_BTN_CY, 0.0))
+
+    # Expanded Option 2 Tactile Perimeter (16.40 x 18.40 mm, R=3.60, 1.20 mm moat x 0.50 mm deep -> W_eff <= 1.25)
+    moat_out = _rounded_rect_prism(BTN_CX - 8.20, BTN_CX + 8.20, V33_BTN_CY - 9.20, V33_BTN_CY + 9.20, h_total - 0.50, h_total + 0.25, 3.60)
+    moat_in = _rounded_rect_prism(BTN_CX - 7.00, BTN_CX + 7.00, V33_BTN_CY - 8.00, V33_BTN_CY + 8.00, h_total - 0.55, h_total + 0.35, 2.40)
+    tactile_moat = moat_out - moat_in
+
+    # 4 Bold Horizontal Finger-Grip Grooves spanning expanded paddle (1.40 mm wide -> 1.20 mm ribs)
+    grip_cuts = None
+    for dy in (-3.90, -1.30, +1.30, +3.90):
+        g = extrude(Plane.XY.offset(h_total - 0.50) * SlotOverall(9.20, 1.40), amount=0.75).translate((BTN_CX, V33_BTN_CY + dy, 0.0))
+        grip_cuts = g if grip_cuts is None else (grip_cuts + g)
+
+    # Under-paddle resistor pocket clear of grip grooves (Y in [-6.70, -1.20], X in [36.70, 40.90], +0.45 mm headroom)
+    res_pocket = _rounded_rect_prism(36.70, 40.90, -6.70, -1.20, lid_ceil_z - 0.15, lid_ceil_z + 0.45, 0.80)
+
+    lid_mated = lid_mated - u_slot - hinge_relief - hinge_split - tactile_moat - grip_cuts - res_pocket
+
+    plunger_bot_z = 6.56  # 0.25 mm clean rest gap above 6.31 mm SW1 stem
+    nub = Cylinder(radius=2.10, height=(lid_ceil_z - plunger_bot_z) + 0.20, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate(
+        (SW_CX, SW_CY, plunger_bot_z)
+    )
+    # Underside Y-stiffener rib along X=SW_CX (between pin rails, 1.60 mm above XIAO PCB top) -> crisp lower-third click
+    y_rib = PosBox(SW_CX - 1.20, SW_CX + 1.20, -5.40, SW_CY, 7.70, lid_ceil_z + 0.15)
+    return lid_mated + nub + y_rib
+
+
 def build_button_cap():
     """Universal optional glue-on raised concave thumb overlay cap (16.40 x 12.60 x 1.45 mm, R=3.60 mm, prints flat Z=0)."""
     cap = _rounded_rect_prism(-8.20, +8.20, -6.30, +6.30, 0.0, 1.45, 3.60)
@@ -698,6 +746,84 @@ def _add_mic_cup(lid_mated, lid_ceil_z, h_total, mode, side_y=+1, hull_clip=None
     return lid_mated
 
 
+def _add_mic_cup_v33(lid_mated, lid_ceil_z, h_total, hull_clip=None, clr_outer=None):
+    """v3.3 A2 (-Y mic): Shortened 1.45 mm cup skirt (cup_z0=7.50), open +X/+Y wire exit, clr_outer rib relief & full 3.43 mm^2 45-deg tunnel."""
+    side_y = -1
+    mic_cy = -abs(MIC_CY)
+    r_in = 0.5 * MIC_CUP_ID
+    r_out = r_in + MIC_WALL
+    cup_z0 = lid_ceil_z - 1.45  # 7.50 mm (+0.95 mm shorter -> 1.54 mm clear above 5.96 mm LiPo)
+    cup = (
+        Cylinder(radius=r_out, height=(lid_ceil_z - cup_z0) + 0.20, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, mic_cy, cup_z0))
+        - Cylinder(radius=r_in, height=(lid_ceil_z - cup_z0) + 0.40, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, mic_cy, cup_z0 - 0.20))
+    )
+    cup = cup.intersect(PosBox(CAV_X0 + 0.15, CAV_X1 - 0.15, CAV_Y0 + 0.15, CAV_Y1 - 0.15, cup_z0 - 0.5, lid_ceil_z + 0.5))
+    # Open the +X/+Y quadrant facing DIV1 & the +Y corridor so mic leads exit with zero wall pinch
+    cup = cup - PosBox(MIC_CX + 1.50, MIC_CX + r_out + 1.00, mic_cy - 1.50, mic_cy + r_out + 1.00, cup_z0 - 0.30, lid_ceil_z - 0.10)
+
+    seal_z0 = lid_ceil_z - 0.75  # 8.20 mm untouched acoustic seal ring
+    seal_ring = (
+        Cylinder(radius=3.00, height=(lid_ceil_z + 0.15) - seal_z0, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, mic_cy, seal_z0))
+        - Cylinder(radius=1.50, height=(lid_ceil_z + 0.30) - seal_z0 + 0.15, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, mic_cy, seal_z0 - 0.15))
+    )
+    lid_mated = lid_mated + cup + seal_ring
+
+    dx = 1.90 - MIC_CX
+    dy = float(side_y) * 17.40 - mic_cy
+    dist = math.hypot(dx, dy)
+    ux, uy = dx / dist, dy / dist
+    angle_deg = math.degrees(math.atan2(dy, dx))
+    port_plenum = Cylinder(
+        radius=1.50,
+        height=(lid_ceil_z + 1.05) - (seal_z0 - 0.30),
+        align=(Align.CENTER, Align.CENTER, Align.MIN),
+    ).translate((MIC_CX, mic_cy, seal_z0 - 0.30))
+    gable_pts = [
+        (-0.50, lid_ceil_z - 0.35),
+        (+0.50, lid_ceil_z - 0.35),
+        (+1.60, lid_ceil_z + 0.75),
+        (+1.60, lid_ceil_z + 1.10),
+        (-1.60, lid_ceil_z + 1.10),
+        (-1.60, lid_ceil_z + 0.75),
+    ]
+    duct = extrude(
+        make_face(Plane.YZ * Polyline(*gable_pts, close=True)),
+        amount=19.00,
+        dir=(1, 0, 0),
+    ).rotate(Axis.Z, angle_deg).translate((MIC_CX, mic_cy, 0.0))
+
+    rib = PosBox(0.0, 16.80, -2.30, +2.30, seal_z0, lid_ceil_z + 0.20).rotate(Axis.Z, angle_deg).translate((MIC_CX, mic_cy, 0.0))
+    if hull_clip is not None:
+        rib = rib.intersect(hull_clip)
+    else:
+        rib = rib.intersect(PosBox(CAV_X0 + 0.15, CAV_X1 - 0.15, CAV_Y0 + 0.15, CAV_Y1 - 0.15, seal_z0 - 0.10, lid_ceil_z + 0.25))
+    lid_mated = lid_mated + rib
+    if clr_outer is not None:
+        lid_mated = lid_mated - clr_outer  # Drop-in clearance for BOTH Saturday 1-notch & Sunday 2-notch Bases
+    lid_mated = lid_mated - port_plenum - duct
+
+    for ox, oy in ((0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)):
+        for z in (seal_z0 - 0.05, seal_z0 + 0.25, lid_ceil_z + 0.25):
+            assert not lid_mated.is_inside((MIC_CX + ox, mic_cy + oy, z)), (
+                f"v3.3 A2 mic port blocked at ({MIC_CX + ox:.2f}, {mic_cy + oy:.2f}, {z:.2f})!"
+            )
+    for si in range(0, 34):
+        s = si * 0.5
+        for z in (lid_ceil_z + 0.25, lid_ceil_z + 0.65):
+            assert not lid_mated.is_inside((MIC_CX + ux * s, mic_cy + uy * s, z)), (
+                f"v3.3 A2 tunnel blocked at s={s:.1f}, z={z:.2f}!"
+            )
+    for s in (2.5, 5.0, 8.0, 10.0):
+        assert lid_mated.is_inside((MIC_CX + ux * s, mic_cy + uy * s, seal_z0 + 0.20)), (
+            f"v3.3 A2 tunnel floor leak at s={s:.1f}!"
+        )
+    for s in (0.0, 4.0, 8.0, 11.5):
+        assert lid_mated.is_inside((MIC_CX + ux * s, mic_cy + uy * s, h_total - 0.30)), (
+            f"v3.3 A2 roof missing at s={s:.1f}!"
+        )
+    return lid_mated
+
+
 def build_v301_pebble():
     """Ultra-Slim Polar Soap-Bar v3.0.1 (48.8 x 38.6 x 8.90 mm, No-Mic)."""
     h_shelf, h_usb_wall = 3.80, 5.60
@@ -738,6 +864,17 @@ def build_v31_pebble():
     lid_raw = hull - PosBox(-10.0, ENC_L + 10.0, -30.0, 30.0, -5.0, h_shelf)
 
     tongue, clr_outer, snaps_spec = _build_tongue_and_clr(h_shelf)
+    # Simulated Saturday 1-notch Base (A1 +Y corner notch ONLY) for drop-in fit validation of v3.3 A2
+    ang_sat = math.degrees(math.atan2(17.40 - abs(MIC_CY), 1.90 - MIC_CX))
+    notch_sat = (
+        PosBox(8.00, 19.50, -2.80, +2.80, lid_ceil_z - 1.35, h_shelf + TONGUE_H + 0.40)
+        .rotate(Axis.Z, ang_sat)
+        .translate((MIC_CX, abs(MIC_CY), 0.0))
+    )
+    base_sat, _ = _add_base_internals(
+        _add_rounded_strap_wings(base_raw + (tongue - notch_sat), h_buttress=5.20), div_top_z=6.20
+    )
+
     # Symmetric 45-deg -X/+Y (A1) & -X/-Y (A2) corner tongue notches (compatible with all 4 Lids, >6.5 mm clear of -X snap tab)
     for sy in (+1, -1):
         ang_sy = math.degrees(math.atan2(sy * 17.40 - sy * abs(MIC_CY), 1.90 - MIC_CX))
@@ -765,17 +902,41 @@ def build_v31_pebble():
         lp = lm.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, h_total))
         return lm, lp
 
+    def _finish_v33_a2_lid():
+        tx, y1, y2, s1, s2 = 12.2, +10.8, +5.2, 4.2, 4.0
+        d1 = extrude(Plane.XY.offset(h_total - 0.40) * Text("ARMORY", font_size=s1, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((tx, y1, 0.0))
+        d2 = extrude(Plane.XY.offset(h_total - 0.40) * Text("v3.3 A2", font_size=s2, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((tx, y2, 0.0))
+        # +0.75 mm C6 + 1/4W blue resistors + DIV1 crossover ceiling pocket (8.95 -> 9.70 mm, 1.00 mm = 5 layers PETG solid roof)
+        c6_pocket = _rounded_rect_prism(22.00, 42.60, -15.00, -8.40, lid_ceil_z - 0.15, lid_ceil_z + 0.75, 2.00)
+        lm = _add_paddle_and_nub_v33(lid_base - d1 - d2 - c6_pocket, lid_ceil_z, h_total)
+        # Perimeter-only tongue groove (never hollowing interior cavity under tunnel floor)
+        clr_groove = clr_outer - PosBox(CAV_X0 + 0.05, CAV_X1 - 0.05, CAV_Y0 - 0.50, CAV_Y1 - 0.05, h_shelf - 0.20, h_shelf + TONGUE_H + 0.30)
+        lm = _add_mic_cup_v33(lm, lid_ceil_z, h_total, hull_clip=hull_solid, clr_outer=clr_groove)
+        for px in (24.0, 32.0, 40.5):
+            for py in (-14.0, -9.4):
+                assert not lm.is_inside((px, py, lid_ceil_z + 0.70)), f"v3.3 C6 pocket shallow at ({px},{py})!"
+                for pz in (lid_ceil_z + 0.80, h_total - 0.10):
+                    assert lm.is_inside((px, py, pz)), f"v3.3 C6 pocket roof thin at ({px},{py},{pz})!"
+        for px in (37.5, 40.0):
+            for py in (-5.8, -2.0):
+                assert not lm.is_inside((px, py, lid_ceil_z + 0.40)), f"v3.3 resistor pocket shallow at ({px},{py})!"
+                assert lm.is_inside((px, py, h_total - 0.55)), f"v3.3 resistor pocket roof thin at ({px},{py})!"
+        lp = lm.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, h_total))
+        return lm, lp
+
     lid_a1_m, lid_a1_p = _finish_v31_lid("v3.2 A1", "corner", +1)
     lid_a2_m, lid_a2_p = _finish_v31_lid("v3.2 A2", "corner", -1)
     lid_b1_m, lid_b1_p = _finish_v31_lid("v3.2 B1", "flat", +1)
     lid_b2_m, lid_b2_p = _finish_v31_lid("v3.2 B2", "flat", -1)
+    lid_v33_a2_m, lid_v33_a2_p = _finish_v33_a2_lid()
     lids = {
         "a1": (lid_a1_m, lid_a1_p),
         "a2": (lid_a2_m, lid_a2_p),
         "b1": (lid_b1_m, lid_b1_p),
         "b2": (lid_b2_m, lid_b2_p),
+        "v33_a2": (lid_v33_a2_m, lid_v33_a2_p),
     }
-    return base, lids, snaps_spec, xiao_spec, h_total
+    return base, lids, snaps_spec, xiao_spec, h_total, base_sat
 
 
 def _wire_routes_3d(z_wire, with_mic=False, mic_side_y=1):
@@ -866,7 +1027,7 @@ def main():
     os.makedirs(MODELS_DIR, exist_ok=True)
 
     b301, lm301, lp301, sn301, xs301, h301 = build_v301_pebble()
-    b31, v31_lids, sn31, xs31, h31 = build_v31_pebble()
+    b31, v31_lids, sn31, xs31, h31, b31_sat = build_v31_pebble()
     btn_cap = build_button_cap()
     halo_frame = build_halo_frame()
 
@@ -876,6 +1037,8 @@ def main():
         ("v3.1 A2 Opp-Side 45-deg Corner", b31, v31_lids["a2"][0]),
         ("v3.1 B1 Same-Side Flat Countersink", b31, v31_lids["b1"][0]),
         ("v3.1 B2 Opp-Side Flat Countersink", b31, v31_lids["b2"][0]),
+        ("v3.3 A2 Opp-Side + Sunday 2-Notch Base", b31, v31_lids["v33_a2"][0]),
+        ("v3.3 A2 Opp-Side + Saturday 1-Notch Base", b31_sat, v31_lids["v33_a2"][0]),
     ]:
         inter = b.intersect(lm)
         vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
@@ -890,6 +1053,7 @@ def main():
         ("armoryclicker_v31_lid_a2_corner_opp.step", v31_lids["a2"][1]),
         ("armoryclicker_v31_lid_b1_flat_same.step", v31_lids["b1"][1]),
         ("armoryclicker_v31_lid_b2_flat_opp.step", v31_lids["b2"][1]),
+        ("armoryclicker_v33_lid_a2_corner_opp.step", v31_lids["v33_a2"][1]),
         ("armoryclicker_button_cap.step", btn_cap),
         ("armoryclicker_halo_frame.step", halo_frame),
     ]
@@ -901,6 +1065,7 @@ def main():
     _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v301.json"), "ArmoryClicker v3.2 Slim Soap-Bar (67.6 x 38.6 x 8.9 mm)", h301, 3.50, 7.55, 6.45, sn301, xs301, with_mic=False)
     _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v31_a1.json"), "ArmoryClicker v3.2 Same-Side +Mic (67.6 x 38.6 x 10.7 mm)", h31, 4.90, 9.50, 6.45, sn31, xs31, with_mic=True, mic_side_y=1)
     _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v31_a2.json"), "ArmoryClicker v3.2 Opp-Side +Mic (67.6 x 38.6 x 10.7 mm)", h31, 4.90, 9.50, 6.45, sn31, xs31, with_mic=True, mic_side_y=-1)
+    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v33_a2.json"), "ArmoryClicker v3.3 A2 Opp-Side +Mic (67.6 x 38.6 x 10.7 mm)", h31, 4.90, 9.50, 6.45, sn31, xs31, with_mic=True, mic_side_y=-1)
 
 
 if __name__ == "__main__":

@@ -1,8 +1,8 @@
-# ArmoryClicker Polar Soap-Bar Pod Family — Master Engineering Spec (`Rev v3.2` — `v3.0.1` Slim & `v3.1` +Mic)
+# ArmoryClicker Polar Soap-Bar Pod Family — Master Engineering Spec (`Rev v3.3` — `v3.0.1` Slim, `v3.1` +Mic & Drop-In `v3.3 A2`)
 
 ## Executive Summary
 
-**ArmoryClicker (`Rev v3.2` — Slim `8.90 mm` & `+Mic` `10.70 mm`)** wraps your chest-strap Wi-Fi button pod in a **true Polar-H10 soap-bar shell** (`48.80 × 38.60 mm`, `R = 6.50 mm` capsule corners, **`2.30 mm × 45° -> R = 2.00 mm`** deep chest-side boat-hull bevel, and **`1.65 mm × 45° -> R = 2.60 mm`** full soap-bar Lid dome) with **indestructible closed un-slotted strap loops** (`32.60 mm` slot clears the Polar H10 plastic buckle clip so the outer `1.50 × 3.20 mm` rounded-oval bar stays 100% unbroken, supported by **full-height tapered-triangle side buttresses** running from near full body height down to `1.50 mm` wing tips) and **recessed `0.40 mm` (2-layer) translucent PETG floor windows** directly under both XIAO ESP32-C6 LEDs (`CHG1` red charge + `D4` yellow user) while keeping the `Z = 0` chest underside 100% smooth and continuous.
+**ArmoryClicker (`Rev v3.3` — Slim `8.90 mm`, `+Mic` `10.70 mm` & Drop-In `v3.3 A2` Lid)** wraps your chest-strap Wi-Fi button pod in a **true Polar-H10 soap-bar shell** (`48.80 × 38.60 mm`, `R = 6.50 mm` capsule corners, **`2.30 mm × 45° -> R = 2.00 mm`** deep chest-side boat-hull bevel, and **`1.65 mm × 45° -> R = 2.60 mm`** full soap-bar Lid dome) with **indestructible closed un-slotted strap loops** (`32.60 mm` slot clears the Polar H10 plastic buckle clip so the outer `1.50 × 3.20 mm` rounded-oval bar stays 100% unbroken, supported by **full-height tapered-triangle side buttresses** running from near full body height down to `1.50 mm` wing tips) and **recessed `0.40 mm` (2-layer) translucent PETG floor windows** directly under both XIAO ESP32-C6 LEDs (`CHG1` red charge + `D4` yellow user) while keeping the `Z = 0` chest underside 100% smooth and continuous. **`Rev v3.3 A2`** delivers a drop-in Lid-only upgrade (`0.00 mm` added outer height — still `10.70 mm`) with `+0.75 mm` C6/resistor/`DIV1` ceiling relief, a shortened `+X/+Y`-open mic cup skirt, dual Saturday/Sunday Base compatibility, and a **`+46%` taller (`22.20 mm`) split-hinge flex paddle** backed by an underside Y-stiffener rib.
 
 ---
 
@@ -25,9 +25,15 @@
   - Single `6.05 × 6.05 × 5.11 mm` switch (`SW1`) at `(35.21, +8.96)` sharing the XIAO `+Y` `1.00 mm` wall in a tight `6.33 × 6.33 mm` cradle w/ `3.00 mm` center bars (`0.25 mm` rest gap under `Z = 6.56 mm` plunger nub)
   - Oversized `20.90 × 15.20 mm` (`R = 4.00 mm`) flex-paddle w/ tight **`0.45 mm` U-slot** (`SLOT_GAP = 0.45`) & bold **`16.40 × 12.60 mm` (`R = 3.60 mm`) Option 2 tactile perimeter moat + 3 finger-grip grooves** (plus optional glue-on **`armoryclicker_halo_frame.step`** or `armoryclicker_button_cap.step`) + `2×` `10 mm` slotted cantilever snap tabs (`TONGUE_H = 3.20 mm`, `0.45 mm` net interference)
   - **Firmware Telemetry & Browser Recovery (`Rev v3.0.5`):** Zero-delay battery boot (`0 ms` OTA block), panic-free Wi-Fi sleep teardown, static IP `192.168.1.34` fast-wake, Boot & Wake Diagnostics Log, dark-mode dashboard + `75 ms` real-time Gesture Simulator & Timing Trainer at `http://armoryclicker.local/` (`/update` `.bin` browser OTA, `WIFI_PS_MIN_MODEM`, `10 min` sleep, RTC fast-wake)
-- **`v3.2` Swappable Mic Lids (`A1`/`A2` `45°` Corner Tunnels & `B1`/`B2` Clean Countersinks on Shared `+Mic` Base):**
+- **`v3.2` / `v3.3` Swappable Mic Lids (`A1`/`A2` `45°` Corner Tunnels & `B1`/`B2` Clean Countersinks on Shared `+Mic` Base):**
   - **`Lid A1` (`armoryclicker_v31_lid_a1_corner_same.step`, Same-Side `+Y`):** `Ø14.40 mm` cup (`Z = 6.55..8.95 mm`) at `(13.80, +7.30)` (button on TOP), `0.75 mm` deep flat ceiling / airtight bottom-port `Ø6.0/Ø3.0` seal ring (`seal_z0 = 8.20 mm` w/ zero protruding rib inside the cup), and an enlarged support-free **`3.20 × 1.45 mm` (`3.43 mm²`) `45°` zero-bridge acoustic arch** (`Z = 8.60..10.05 mm`) w/ a continuous sealed floor all the way to the `-X/+Y` soap-bar exterior corner clear of the under-pec fold
   - **`Lid A2` (`armoryclicker_v31_lid_a2_corner_opp.step`, Opposite-Side `-Y`):** Mic mirrored to `(13.80, -7.30)` with the identical flat `seal_z0 = 8.20 mm` cup seat, flush coplanar rib, and enlarged **`3.20 × 1.45 mm` (`3.43 mm²`) `45°` zero-bridge acoustic arch** (`Z = 8.60..10.05 mm`) exiting cleanly out the `-X/-Y` soap-bar corner + `"ARMORY v3.2 A2"` on `+Y` corner (wear flipped `180°` on strap with button on **BOTTOM** so tunnel aims `45°` UP & OUT toward chin)
+  - **`Lid v3.3 A2` (`armoryclicker_v33_lid_a2_corner_opp.step`, Drop-In Lid-Only Upgrade at Unchanged `10.70 mm` Height):**
+    - **`0.00 mm` added outer height (`10.70 mm` total):** Zero thinning above the mic; leaves the full **`3.20 × 1.45 mm` (`3.43 mm²`) `45°` corner acoustic tunnel** and `seal_z0 = 8.20 mm` seal ring 100% untouched.
+    - **Interior Pinch Relief Pockets:** `+0.75 mm` south C6 + `1/4W` resistor + `DIV1` crossover ceiling pocket (`X = 22.00..42.60`, `Y = -15.00..-8.40`, `Z = 8.95 → 9.70 mm`, preserving `1.00 mm` = 5 solid PETG layers roof) plus `+0.45 mm` under-paddle resistor relief (`X = 36.70..40.90`, `Y = -6.70..-1.20`, `Z = 8.95 → 9.40 mm`, clear of grip grooves leaving `1.30 mm` solid paddle roof).
+    - **Open + Shortened Mic Cup Skirt:** `cup_z0` raised `6.55 → 7.50 mm` (`1.45 mm` skirt, **`1.54 mm` clear above `5.96 mm` LiPo**) with the **`+X/+Y` quadrant cut open to `Z = 8.85 mm`** for unpinched I2S lead exit.
+    - **Dual-Base Drop-In Fit:** Subtracts perimeter-only `clr_groove` from the `-X/-Y` tunnel rib so `v3.3 A2` drops flush (`0.072 mm³`) onto **both** Saturday (1-notch) and Sunday (2-notch) Bases.
+    - **Larger `+46%` Split-Hinge Y-Button:** Paddle expanded to `20.90 × 22.20 mm` (`Y = -7.20..+15.00`) w/ **`4` finger-grip grooves**, expanded **`16.40 × 18.40 mm`** Option 2 moat, **`3.40 × 1.00 mm` split 2-bridge living hinge**, and **`2.40 mm` wide underside Y-stiffener rib** (`Z = 7.70..8.95 mm`, `1.60 mm` over XIAO PCB) driving into the `SW1` plunger nub. Debossed **`"ARMORY v3.3 A2"`**.
   - **`Lid B1` / `Lid B2` (`armoryclicker_v31_lid_b1_flat_same.step` / `armoryclicker_v31_lid_b2_flat_opp.step`):** Same-side (`+Y`) & Opposite-side (`-Y`) direct `Ø2.80 mm` bore with a crisp **`45°` countersink (`Ø2.80 → Ø4.20 mm`)** printing flush flat at `Z = 0` (zero bridged hollow!)
 
 ---
@@ -43,12 +49,13 @@
 | `W1–W9` | **30 AWG Silicone Hookup Wire** | 4 / 9 | Ultra-flexible `200 °C` silicone stranded | `4` leads (`144 mm`) for Slim; `+5` I2S leads (`+175 mm`) for +Mic |
 | `P1` | `armoryclicker_v301_base.step` | 1 | `67.6 × 38.6 × 7.0 mm` PETG | `v3.2` Slim Soap-Bar Base (`8.90 mm` mated, closed `32.6 mm` buckle loops, `0.40 mm` LED windows) |
 | `P2` | `armoryclicker_v301_lid.step` | 1 | `48.8 × 38.6 × 5.1 mm` PETG | `v3.2` Slim Soap-Bar Lid (`ARMORY v3.2`, Option 2 rounded-square paddle, `R = 2.60 mm` dome) |
-| `P3` | `armoryclicker_v31_base.step` | 1 | `67.6 × 38.6 × 8.8 mm` PETG | `v3.2` +Mic Shared Soap-Bar Base (`10.70 mm` mated, `2.30 mm` chest bevel, works w/ all 4 Lids) |
+| `P3` | `armoryclicker_v31_base.step` | 1 | `67.6 × 38.6 × 8.8 mm` PETG | `v3.2` +Mic Shared Soap-Bar Base (`10.70 mm` mated, `2.30 mm` chest bevel, works w/ all 5 +Mic Lids) |
 | `P4a` | `armoryclicker_v31_lid_a1_corner_same.step` | 1 | `48.8 × 38.6 × 5.1 mm` PETG | `v3.2` +Mic Lid A1 (Same-Side `+Y` mic, `45°` `-X/+Y` corner tunnel — wear button TOP) |
 | `P4b` | `armoryclicker_v31_lid_a2_corner_opp.step` | 1 | `48.8 × 38.6 × 5.1 mm` PETG | `v3.2` +Mic Lid A2 (Opp-Side `-Y` mic, `45°` `-X/-Y` corner tunnel — wear button BOTTOM) |
+| `P4c` | `armoryclicker_v33_lid_a2_corner_opp.step` | 1 | `48.8 × 38.6 × 5.1 mm` PETG | **`v3.3 A2` Drop-In Lid** (Same `10.70 mm` height, `+0.75 mm` C6 pocket, open `1.45 mm` cup, `+46%` ribbed Y-button, fits Sat & Sun Bases) |
 | `P5a` | `armoryclicker_v31_lid_b1_flat_same.step` | 1 | `48.8 × 38.6 × 5.1 mm` PETG | `v3.2` +Mic Lid B1 (Same-Side `+Y` mic, clean `45°` countersunk flat bore) |
 | `P5b` | `armoryclicker_v31_lid_b2_flat_opp.step` | 1 | `48.8 × 38.6 × 5.1 mm` PETG | `v3.2` +Mic Lid B2 (Opp-Side `-Y` mic, clean `45°` countersunk flat bore) |
-| `P6` | `armoryclicker_button_cap.step` *(Opt.)* | 1 | `16.4 × 12.6 × 1.45 mm` PETG | Universal glue-on raised concave thumb cap (fits all 5 Lids) |
+| `P6` | `armoryclicker_button_cap.step` *(Opt.)* | 1 | `16.4 × 12.6 × 1.45 mm` PETG | Universal glue-on raised concave thumb cap |
 | `P7` | `armoryclicker_halo_frame.step` *(Opt.)* | 1 | `25.75 × 20.20 × 1.90 mm` PETG | Universal glue-on protective "Halo Picture Frame" matched to `0.45 mm` slot |
 
 ---
@@ -74,16 +81,18 @@
 ## 4. Flash Studio Slicer Profile (`Flashforge Adventurer 5M Pro` — PETG)
 
 - **Filament:** PETG — keep global XY elephant-foot compensation OFF (`2.30 mm × 45°` Base / `1.65 mm × 45°` Lid bed chamfers prevent bottom-layer curl cleanly).
-- **Layer Height:** `0.20 mm` (or `0.16 mm` for ultra-silky `R = 2.60 mm` soap-bar domes & `0.40 mm` LED light windows) — **Supports: OFF (all 9 `.step` files rest flat at `Z = 0.00 mm`, `0` overhangs)**.
+- **Layer Height:** `0.20 mm` (or `0.16 mm` for ultra-silky `R = 2.60 mm` soap-bar domes & `0.40 mm` LED light windows) — **Supports: OFF (all 10 `.step` files rest flat at `Z = 0.00 mm`, `0` overhangs)**.
 - **Line Width / Walls:** `0.40 mm` nozzle, **`3` wall loops**, `25%` Gyroid or Grid infill.
 
 ---
 
 ## 5. Gate 4 & Gate 5 Verification
 
-All 5 mated assemblies (`v3.2` Slim `v3.0.1` w/ `button_cap` + `halo_frame`, `v3.1 A1/A2/B1/B2`) passed Gate 4 OpenCASCADE verification (`0` overhangs, watertight slicer tessellation, `< 0.08 mm³` interference, `DRC 10/13/14/22/24/27/29/34/36/37/39`) and Gate 5 visual inspection:
+All 6 mated assemblies (`v3.2` Slim `v3.0.1` w/ `button_cap` + `halo_frame`, `v3.1 A1/A2/B1/B2`, and **`v3.3 A2` Drop-In Lid on both Saturday 1-notch & Sunday 2-notch Bases**) passed Gate 4 OpenCASCADE verification (`0` overhangs, watertight slicer tessellation, `0.072 mm³` interference, `DRC 10/13/14/22/24/27/29/34/36/37/39`) and Gate 5 visual inspection:
 
-- **Interactive Pan-and-Zoom Inspector (`DRC 43`):** [`armoryclicker_pebble_inspector.html`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_inspector.html)
+- **Interactive Pan-and-Zoom Inspector (`v3.3 A2`, `DRC 43`):** [`armoryclicker_pebble_v33_inspector.html`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v33_inspector.html)
+- **`v3.3 A2` Drop-In Lid BRep 3D & Internals:** [`armoryclicker_pebble_v33_a2_verification.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v33_a2_verification.png) | [`armoryclicker_pebble_v33_a2_internal_mechanics.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v33_a2_internal_mechanics.png)
+- **Interactive Pan-and-Zoom Inspector (`v3.2` Family, `DRC 43`):** [`armoryclicker_pebble_inspector.html`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_inspector.html)
 - **DRC 42 Workbench Wiring & I2S Blueprint:** [`armoryclicker_pebble_wiring_blueprint.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_wiring_blueprint.png) ([SVG](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_wiring_blueprint.svg))
 - **Soap-Bar Family 3D Showcase (`v3.2` Slim / `A1` / `A2` / `B2`):** [`armoryclicker_pebble_family_3d.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_family_3d.png)
 - **`v3.2` Slim (`v301`) BRep 3D & Internals:** [`armoryclicker_pebble_v301_verification.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v301_verification.png) | [`armoryclicker_pebble_v301_internal_mechanics.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v301_internal_mechanics.png)
