@@ -458,6 +458,20 @@ def _add_base_internals(base, div_top_z):
         assert base.is_inside((lx, ly, 0.20)), f"Chest-side Z=0 LED window floor broken at ({lx:.2f}, {ly:.2f})!"
         assert not base.is_inside((lx, ly, 0.80)), f"Recessed LED floor window missing at ({lx:.2f}, {ly:.2f})!"
 
+    # Flush Ø1.80 mm RESET (K1) paperclip pinhole w/ 0.35 mm x 45-deg chest-side countersink through Base floor
+    rst_x, rst_y = XIAO_BX0 + 2.305, XIAO_BY1 - 19.87
+    rst_bore = Cylinder(radius=0.90, height=FLOOR_T + 0.20, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate(
+        (rst_x, rst_y, -0.10)
+    )
+    rst_csink = loft([
+        Plane.XY.offset(-0.02) * Circle(1.25),
+        Plane.XY.offset(0.35) * Circle(0.90),
+    ]).translate((rst_x, rst_y, 0.0))
+    base = base - rst_bore - rst_csink
+    assert not base.is_inside((rst_x, rst_y, 0.20)), "RST pinhole Z=0 entry must be open!"
+    assert not base.is_inside((rst_x, rst_y, 0.90)), "RST pinhole interior exit must be open!"
+    assert base.is_inside((rst_x, rst_y + 1.35, 0.20)), "Solid wall between RST pinhole and CHG1 LED window broken!"
+
     xiao_wall_top_z = 6.00
     xiao_pocket, _, xiao_spec = pcb_helpers.build_floated_module_pocket(
         XIAO_PLACED,
