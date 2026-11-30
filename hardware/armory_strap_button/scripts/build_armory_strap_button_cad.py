@@ -991,12 +991,34 @@ def build_v31_pebble():
         lp = lm.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, h_total))
         return lm, lp
 
+    def _finish_v35_a2_lid():
+        tx, y1, y2, s1, s2 = 12.2, +10.8, +5.2, 4.2, 4.0
+        d1 = extrude(Plane.XY.offset(h_total - 0.40) * Text("ARMORY", font_size=s1, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((tx, y1, 0.0))
+        d2 = extrude(Plane.XY.offset(h_total - 0.40) * Text("v3.5 A2", font_size=s2, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((tx, y2, 0.0))
+        # Normal 15.20 mm paddle stops at Y=-0.20 (U-slot at -0.65 mm), unlocking a full-XIAO +0.75 mm ceiling pocket
+        c6_pocket = _rounded_rect_prism(22.40, 42.60, -15.00, -1.60, lid_ceil_z - 0.15, lid_ceil_z + 0.75, 2.00)
+        lm = _add_paddle_and_nub(lid_base - d1 - d2 - c6_pocket, lid_ceil_z, h_total)
+        clr_groove = clr_outer - PosBox(CAV_X0 + 0.05, CAV_X1 - 0.05, CAV_Y0 - 0.50, CAV_Y1 - 0.05, h_shelf - 0.20, h_shelf + TONGUE_H + 0.30)
+        lm = _add_mic_cup_v33(lm, lid_ceil_z, h_total, hull_clip=hull_solid, clr_outer=clr_groove)
+        for px in (24.5, 32.0, 40.5):
+            for py in (-14.0, -8.0, -2.6):
+                assert not lm.is_inside((px, py, lid_ceil_z + 0.70)), f"v3.5 C6 pocket shallow at ({px},{py})!"
+                for pz in (lid_ceil_z + 0.80, h_total - 0.10):
+                    assert lm.is_inside((px, py, pz)), f"v3.5 C6 pocket roof thin at ({px},{py},{pz})!"
+        assert lm.is_inside((SW_CX, SW_CY, 6.60)), "v3.5 normal plunger stalk tip missing at Z=6.60!"
+        assert not lm.is_inside((SW_CX, SW_CY, 6.52)), "v3.5 normal plunger stalk extends below Z=6.56!"
+        assert not lm.is_inside((43.30, +7.4, 9.50)), "v3.5 +X U-slot bridged!"
+        assert not lm.is_inside((35.21, -0.42, 9.50)), "v3.5 -Y U-slot bridged!"
+        lp = lm.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, h_total))
+        return lm, lp
+
     lid_a1_m, lid_a1_p = _finish_v31_lid("v3.2 A1", "corner", +1)
     lid_a2_m, lid_a2_p = _finish_v31_lid("v3.2 A2", "corner", -1)
     lid_b1_m, lid_b1_p = _finish_v31_lid("v3.2 B1", "flat", +1)
     lid_b2_m, lid_b2_p = _finish_v31_lid("v3.2 B2", "flat", -1)
     lid_v33_a2_m, lid_v33_a2_p = _finish_v33_a2_lid()
     lid_v34_a2_m, lid_v34_a2_p = _finish_v34_a2_lid()
+    lid_v35_a2_m, lid_v35_a2_p = _finish_v35_a2_lid()
     lids = {
         "a1": (lid_a1_m, lid_a1_p),
         "a2": (lid_a2_m, lid_a2_p),
@@ -1004,6 +1026,7 @@ def build_v31_pebble():
         "b2": (lid_b2_m, lid_b2_p),
         "v33_a2": (lid_v33_a2_m, lid_v33_a2_p),
         "v34_a2": (lid_v34_a2_m, lid_v34_a2_p),
+        "v35_a2": (lid_v35_a2_m, lid_v35_a2_p),
     }
     return base, lids, snaps_spec, xiao_spec, h_total, base_sat
 
@@ -1098,8 +1121,8 @@ def main():
     b31, v31_lids, sn31, xs31, h31, b31_sat = build_v31_pebble()
 
     for lbl, b, lm in [
-        ("v3.4 A2 Opp-Side + Sunday 2-Notch Base", b31, v31_lids["v34_a2"][0]),
-        ("v3.4 A2 Opp-Side + Saturday 1-Notch Base", b31_sat, v31_lids["v34_a2"][0]),
+        ("v3.5 A2 Opp-Side + Sunday 2-Notch Base", b31, v31_lids["v35_a2"][0]),
+        ("v3.5 A2 Opp-Side + Saturday 1-Notch Base", b31_sat, v31_lids["v35_a2"][0]),
     ]:
         inter = b.intersect(lm)
         vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
@@ -1108,14 +1131,14 @@ def main():
 
     exports = [
         ("armoryclicker_v31_base.step", b31),
-        ("armoryclicker_v34_lid_a2_corner_opp.step", v31_lids["v34_a2"][1]),
+        ("armoryclicker_v35_lid_a2_corner_opp.step", v31_lids["v35_a2"][1]),
     ]
     for fn, part in exports:
         p = os.path.join(MODELS_DIR, fn)
         export_step(part, p)
         print(f"  - {fn} ({os.path.getsize(p):,} bytes)")
 
-    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v34_a2.json"), "ArmoryClicker v3.4 A2 Opp-Side +Mic (67.6 x 38.6 x 10.7 mm)", h31, 4.90, 9.50, 6.45, sn31, xs31, with_mic=True, mic_side_y=-1)
+    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v35_a2.json"), "ArmoryClicker v3.5 A2 Opp-Side +Mic (67.6 x 38.6 x 10.7 mm)", h31, 4.90, 9.50, 6.45, sn31, xs31, with_mic=True, mic_side_y=-1)
 
 
 if __name__ == "__main__":
