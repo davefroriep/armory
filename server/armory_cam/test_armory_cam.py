@@ -10436,6 +10436,50 @@ class ShowDirectorTests(unittest.TestCase):
             self.assertIsNotNone(fast_vf)
             self.assertTrue(str(fast_vf).startswith("fps=5,"))
             self.assertIn("w=480:", str(fast_vf))
+
+            # 11. Ultralytics (H, W, 1) single-channel 3D image regression guard for Realign/Bump helpers
+            synth_bgr = _np.zeros((180, 320, 3), dtype=_np.uint8)
+            for k in range(25, 290, 35):
+                _cv2.rectangle(synth_bgr, (k, 25 + (k % 3) * 18), (k + 22, 140), (220, 220, 220), 2)
+                _cv2.circle(synth_bgr, (k + 11, 80 + (k % 5) * 8), 8, (180, 180, 180), -1)
+            gray_3d = _cv2.cvtColor(synth_bgr, _cv2.COLOR_BGR2GRAY)[:, :, None]
+            self.assertEqual(ac._ensure_gray_2d(gray_3d).shape, (180, 320))
+            orb_3d = ac.estimate_rigid_alignment_orb(gray_3d, synth_bgr, work_size=(320, 180))
+            self.assertIsNotNone(orb_3d)
+            bmp_3d = ac.detect_camera_bump(gray_3d, synth_bgr, high_res=True)
+            self.assertTrue(bmp_3d.get("ok"))
+            ov_png = ac.render_bump_overlay_png(gray_3d, mode="edges", color="cyan")
+            self.assertTrue(ov_png and ov_png.startswith(b"\x89PNG"))
+
+            # 12. _detect_marker_centroid detects neon orange & neon lime-green, ignoring muted skin/tan
+            roi_or = _np.full((60, 80, 3), 30, dtype=_np.uint8)
+            roi_or[20:32, 30:44] = (20, 140, 255)  # Bright neon orange BGR
+            self.assertIsNotNone(bt._detect_marker_centroid(roi_or))
+            roi_lime = _np.full((60, 80, 3), 30, dtype=_np.uint8)
+            roi_lime[20:32, 30:44] = (40, 240, 110)  # Bright neon lime BGR
+            self.assertIsNotNone(bt._detect_marker_centroid(roi_lime))
+            roi_skin = _np.full((60, 80, 3), 30, dtype=_np.uint8)
+            roi_skin[20:32, 30:44] = (145, 170, 200)  # Muted tan/skin tone BGR
+            self.assertIsNone(bt._detect_marker_centroid(roi_skin))
+
+            # 13. chest_fly_cam X-axis horizontal motion detects periodic fly swings
+            fly_vid = tmp / "chest_fly_x.mp4"
+            vw5 = _cv2.VideoWriter(str(fly_vid), _cv2.VideoWriter_fourcc(*"mp4v"), 25.0, (240, 200))
+            try:
+                for fi in range(300):  # 12s @ 25fps: rest 0..2s, 4 horizontal reps 2..10s, rest 10..12s
+                    fr = _np.full((200, 240, 3), 25, dtype=_np.uint8)
+                    if 50 <= fi < 250:
+                        t_r = (fi - 50) / 25.0
+                        x_pos = int(round(56 + 18 * _np.sin(2.0 * _np.pi * t_r / 2.0)))
+                    else:
+                        x_pos = 56
+                    _cv2.rectangle(fr, (x_pos - 6, 35), (x_pos + 6, 85), (20, 140, 255), -1)  # Horizontal neon orange arm
+                    vw5.write(fr)
+            finally:
+                vw5.release()
+            fly_res = bt.detect_bar_lift_bounds(fly_vid, station="chest_fly_cam", roi_norm=(0.10, 0.12, 0.42, 0.48), use_nvdec=False)
+            self.assertIsNotNone(fly_res)
+            self.assertGreaterEqual(fly_res["repCount"], 3.0)
         finally:
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)

@@ -1338,6 +1338,18 @@ def _bump_edge_map(gray_small: np.ndarray) -> np.ndarray:
 _CLAHE_ALIGN = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
 
 
+def _ensure_gray_2d(img: np.ndarray) -> np.ndarray:
+    """Coerce BGR, BGRA, or Ultralytics-monkeypatched `(H, W, 1)` image into clean 2D grayscale."""
+    if img.ndim == 3:
+        ch = int(img.shape[2])
+        if ch == 1:
+            return img[:, :, 0]
+        if ch == 4:
+            return cv2.cvtColor(img, cv2.COLOR_BGRA2GRAY)
+        return cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    return img
+
+
 def estimate_rigid_alignment_orb(
     ref_gray: np.ndarray,
     cur_bgr: np.ndarray,
@@ -1350,8 +1362,8 @@ def estimate_rigid_alignment_orb(
     if ref_gray is None or ref_gray.size == 0 or cur_bgr is None or cur_bgr.size == 0:
         return None
     ww, wh = int(work_size[0]), int(work_size[1])
-    g_ref = cv2.cvtColor(ref_gray, cv2.COLOR_BGR2GRAY) if ref_gray.ndim == 3 else ref_gray
-    g_cur = cv2.cvtColor(cur_bgr, cv2.COLOR_BGR2GRAY) if cur_bgr.ndim == 3 else cur_bgr
+    g_ref = _ensure_gray_2d(ref_gray)
+    g_cur = _ensure_gray_2d(cur_bgr)
     if g_ref.shape != (wh, ww):
         g_ref = cv2.resize(g_ref, (ww, wh), interpolation=cv2.INTER_AREA)
     if g_cur.shape != (wh, ww):
@@ -1481,11 +1493,11 @@ def detect_camera_bump(
 
     # Always run phase correlation at robust 320x180 (coarse edges tolerate 2-3 deg roll & cross-lighting far better than 640x360)
     work_size = BUMP_REF_SIZE
-    if ref_gray_small.shape != (work_size[1], work_size[0]):
-        ref_small = cv2.resize(ref_gray_small, work_size, interpolation=cv2.INTER_AREA)
+    if ref_gray_small.shape[:2] != (work_size[1], work_size[0]):
+        ref_small = cv2.resize(_ensure_gray_2d(ref_gray_small), work_size, interpolation=cv2.INTER_AREA)
     else:
-        ref_small = ref_gray_small
-    cur_gray = cv2.cvtColor(cur_bgr, cv2.COLOR_BGR2GRAY) if cur_bgr.ndim == 3 else cur_bgr
+        ref_small = _ensure_gray_2d(ref_gray_small)
+    cur_gray = _ensure_gray_2d(cur_bgr)
     cur_small = cv2.resize(cur_gray, work_size, interpolation=cv2.INTER_AREA)
 
     if float(np.std(cur_small)) < 6.0 or float(np.std(ref_small)) < 6.0:
@@ -1541,10 +1553,7 @@ def detect_camera_bump(
 
 def render_bump_overlay_png(ref_gray: np.ndarray, mode: str = "edges", color: str = "cyan") -> bytes:
     """Render a 960x540 transparent landmark wireframe or grayscale ghost PNG from a saved bump baseline."""
-    if ref_gray.ndim == 3:
-        gray = cv2.cvtColor(ref_gray, cv2.COLOR_BGR2GRAY)
-    else:
-        gray = ref_gray
+    gray = _ensure_gray_2d(ref_gray)
     if gray.shape != (BUMP_OVERLAY_SIZE[1], BUMP_OVERLAY_SIZE[0]):
         interp = cv2.INTER_CUBIC if gray.shape[1] < BUMP_OVERLAY_SIZE[0] else cv2.INTER_AREA
         gray = cv2.resize(gray, BUMP_OVERLAY_SIZE, interpolation=interp)
@@ -7768,7 +7777,7 @@ class ArmoryCamService:
 
             segs = self._list_camera_segments(cam_cfg.name, session_id)
             clean_sid = safe_slug(session_id or "ring", "ring")
-            cache_path = self.tapes_root / clean_sid / "smart_sets_v4.json"
+            cache_path = self.tapes_root / clean_sid / "smart_sets_v5.json"
             cache_doc: dict[str, Any] = {}
             if cache_path.is_file():
                 try:
@@ -7794,7 +7803,7 @@ class ArmoryCamService:
             if ck and isinstance(cache_doc.get(ck), list):
                 eq_results = [dict(x) for x in cache_doc[ck]]
             elif ck:
-                scan_fps = 5.0 if is_db_st else 12.5
+                scan_fps = 5.0 if is_db_st else 25.0
                 scan_t0 = time.monotonic()
                 detected_all: list[dict[str, Any]] = []
                 for idx_b, b in enumerate(picked):
@@ -9659,7 +9668,7 @@ class ArmoryCamService:
             if p.is_file():
                 im = cv2.imread(str(p), cv2.IMREAD_GRAYSCALE)
                 if im is not None and im.size > 0:
-                    out.append((p, im))
+                    out.append((p, _ensure_gray_2d(im)))
         return out
 
     @staticmethod
@@ -9685,7 +9694,7 @@ class ArmoryCamService:
             raw_bgr = self._get_raw_frame_bgr(phys.slug, prefer_live=True)
             if raw_bgr is None:
                 continue
-            gray = cv2.cvtColor(raw_bgr, cv2.COLOR_BGR2GRAY) if raw_bgr.ndim == 3 else raw_bgr
+            gray = _ensure_gray_2d(raw_bgr)
             small = cv2.resize(gray, BUMP_OVERLAY_SIZE, interpolation=cv2.INTER_AREA)
             out_p = self.bump_refs_root / f"{phys.slug}.png"
             alt_p = self.bump_refs_root / f"{phys.slug}_alt.png"
@@ -9956,7 +9965,7 @@ class ArmoryCamService:
         ref_gray = cv2.imread(str(ref_path), cv2.IMREAD_GRAYSCALE)
         if ref_gray is None:
             return None, "Baseline unreadable"
-        png_bytes = render_bump_overlay_png(ref_gray, mode=clean_mode, color=clean_color)
+        png_bytes = render_bump_overlay_png(_ensure_gray_2d(ref_gray), mode=clean_mode, color=clean_color)
         if not png_bytes:
             return None, "Failed rendering overlay"
         with self.lock:
@@ -10004,6 +10013,7 @@ class ArmoryCamService:
             cur_bgr = self._get_raw_frame_bgr(phys.slug)
             if ref_gray is None or cur_bgr is None:
                 continue
+            ref_gray = _ensure_gray_2d(ref_gray)
 
             cands = self._bump_ref_candidates(phys.slug)
             res: dict[str, Any] | None = None
@@ -10027,7 +10037,7 @@ class ArmoryCamService:
                     and 0.12 <= float(res.get("response", 0.0)) < 0.32
                 ):
                     try:
-                        g_cur = cv2.cvtColor(cur_bgr, cv2.COLOR_BGR2GRAY) if cur_bgr.ndim == 3 else cur_bgr
+                        g_cur = _ensure_gray_2d(cur_bgr)
                         cv2.imwrite(str(alt_path), cv2.resize(g_cur, BUMP_OVERLAY_SIZE, interpolation=cv2.INTER_AREA))
                     except Exception:
                         pass

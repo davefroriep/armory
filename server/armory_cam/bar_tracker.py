@@ -23,7 +23,7 @@ import numpy as np
 STATION_ROIS: dict[str, tuple[float, float, float, float]] = {
     "rack_barbell": (0.02, 0.22, 0.25, 0.86),
     "smith_bar": (0.68, 0.16, 0.94, 0.86),
-    "cable_stack": (0.46, 0.12, 0.62, 0.48),
+    "cable_stack": (0.87, 0.30, 0.99, 0.80),
     "cable_stack_wide": (0.55, 0.35, 0.67, 0.80),
     "marcy_cable_stack": (0.70, 0.22, 0.81, 0.65),
     "marcy_cable_stack_leg": (0.01, 0.16, 0.14, 0.85),
@@ -37,7 +37,7 @@ STATION_ROIS: dict[str, tuple[float, float, float, float]] = {
 STATION_FALLBACK_ROIS: dict[str, tuple[float, float, float, float]] = {
     "smith_bar": (0.02, 0.20, 0.28, 0.86),
     "chest_fly_cam": (0.62, 0.52, 0.73, 0.92),
-    "cable_stack": (0.87, 0.30, 0.99, 0.80),
+    "cable_stack": (0.46, 0.12, 0.62, 0.48),
     "cable_stack_wide": (0.18, 0.16, 0.33, 0.46),
 }
 
@@ -63,7 +63,11 @@ def _get_pose_veto_model() -> tuple[Any | None, str]:
         if mpath is None:
             return None, "cpu"
         import torch
-        from ultralytics import YOLO
+        _orig_imread = cv2.imread
+        try:
+            from ultralytics import YOLO
+        finally:
+            cv2.imread = _orig_imread
 
         dev = "cuda:0" if torch.cuda.is_available() else "cpu"
         if dev != "cpu":
@@ -152,12 +156,14 @@ def _is_overhead_pullup_veto(
 
 
 def _detect_marker_centroid(bgr_roi: np.ndarray) -> tuple[float, float] | None:
-    """Detect optional matte neon magenta/pink or cyan sleeve marker blob in ROI."""
+    """Detect optional matte neon sleeve/cable marker blob (pink, cyan, orange, lime) in ROI."""
     hsv = cv2.cvtColor(bgr_roi, cv2.COLOR_BGR2HSV)
-    # Neon magenta/pink (H: 142..176) or bright cyan (H: 82..106)
     m_pink = cv2.inRange(hsv, (142, 120, 100), (176, 255, 255))
     m_cyan = cv2.inRange(hsv, (82, 130, 110), (106, 255, 255))
-    mask = cv2.bitwise_or(m_pink, m_cyan)
+    # High-saturation neon orange (ignores muted skin/wood) and neon lime-green
+    m_orange = cv2.inRange(hsv, (6, 155, 135), (22, 255, 255))
+    m_lime = cv2.inRange(hsv, (36, 125, 115), (76, 255, 255))
+    mask = cv2.bitwise_or(cv2.bitwise_or(m_pink, m_cyan), cv2.bitwise_or(m_orange, m_lime))
     kernel = np.ones((3, 3), np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
 
@@ -438,16 +444,18 @@ def _run_flow_pass(
     *,
     store_grays: bool = True,
     mag_thresh: float = 0.30,
+    axis: str = "y",
 ) -> tuple[list[np.ndarray], list[float], list[float], list[tuple[float, float] | None]]:
-    """Run Farneback vertical flow and optional neon marker detection across ROI frames."""
+    """Run Farneback primary-axis flow (vertical `'y'` or horizontal `'x'`) and neon marker detection across ROI frames."""
     grays: list[np.ndarray] = []
     times: list[float] = []
-    vy_list: list[float] = []
+    v_list: list[float] = []
     marker_pts: list[tuple[float, float] | None] = []
 
     prev_gray: np.ndarray | None = None
     flow: np.ndarray | None = None
     min_px = max(8, int(0.008 * roi_w * roi_h))
+    use_x = axis == "x"
 
     for fi, small_bgr in enumerate(frame_iter):
         small_gray = cv2.GaussianBlur(cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY), (3, 3), 0)
@@ -457,7 +465,7 @@ def _run_flow_pass(
         marker_pts.append(_detect_marker_centroid(small_bgr))
 
         if prev_gray is None:
-            vy_list.append(0.0)
+            v_list.append(0.0)
         else:
             flow = cv2.calcOpticalFlowFarneback(
                 prev_gray,
@@ -477,19 +485,19 @@ def _run_flow_pass(
             active = mag >= mag_thresh
             n_act = int(active.sum())
             if n_act >= min_px:
-                ay = fy[active]
-                ax = fx[active]
-                mean_ay = float(np.mean(np.abs(ay)))
-                mean_ax = float(np.mean(np.abs(ax)))
-                vdom = mean_ay / (mean_ay + mean_ax + 1e-6)
-                vy_med = float(np.clip(np.nan_to_num(np.median(ay), nan=0.0, posinf=25.0, neginf=-25.0), -25.0, 25.0))
-                if vdom < 0.44:
-                    vy_med *= 0.15
-                vy_list.append(vy_med)
+                ap = fx[active] if use_x else fy[active]
+                ao = fy[active] if use_x else fx[active]
+                mean_ap = float(np.mean(np.abs(ap)))
+                mean_ao = float(np.mean(np.abs(ao)))
+                dom = mean_ap / (mean_ap + mean_ao + 1e-6)
+                v_med = float(np.clip(np.nan_to_num(np.median(ap), nan=0.0, posinf=25.0, neginf=-25.0), -25.0, 25.0))
+                if dom < 0.44:
+                    v_med *= 0.15
+                v_list.append(v_med)
             else:
-                vy_list.append(0.0)
+                v_list.append(0.0)
         prev_gray = small_gray
-    return grays, times, vy_list, marker_pts
+    return grays, times, v_list, marker_pts
 
 
 def _compute_roi_geometry(
@@ -545,6 +553,7 @@ def _stream_roi_pass(
     window_dur_sec: float | None = None,
     store_grays: bool = True,
     min_frames: int = 20,
+    axis: str = "y",
 ) -> tuple[str, int, int, list[np.ndarray], list[float], list[float], list[tuple[float, float] | None]]:
     x0, y0, x1, y1, crop_w, crop_h, roi_w, roi_h = _compute_roi_geometry(fw, fh, roi, target_w=target_w)
     mag_thr = 0.30 * (float(roi_w) / 80.0)
@@ -574,6 +583,7 @@ def _stream_roi_pass(
             roi_h,
             store_grays=store_grays,
             mag_thresh=mag_thr,
+            axis=axis,
         )
         if len(times) >= min_frames:
             decoder = "nvdec"
@@ -600,8 +610,16 @@ def _stream_roi_pass(
             roi_h,
             store_grays=store_grays,
             mag_thresh=mag_thr,
+            axis=axis,
         )
     return decoder, roi_w, roi_h, grays, times, vy_list, marker_pts
+
+
+def _station_axis(station: str, roi: tuple[float, float, float, float], axis: str | None) -> str:
+    """Resolve primary motion axis (`'x'` for upper horizontal Fly swing arms, `'y'` elsewhere)."""
+    if axis in ("x", "y"):
+        return axis
+    return "x" if ((station or "").strip().lower() == "chest_fly_cam" and float(roi[1]) < 0.40) else "y"
 
 
 def extract_equipment_track(
@@ -613,8 +631,9 @@ def extract_equipment_track(
     use_nvdec: bool = True,
     window_start_sec: float = 0.0,
     window_dur_sec: float | None = None,
+    axis: str | None = None,
 ) -> dict[str, Any] | None:
-    """Scan frames sequentially at native fps to extract vertical equipment trajectory & rest/motion signals."""
+    """Scan frames sequentially at native fps to extract vertical/horizontal equipment trajectory & rest/motion signals."""
     t_start = time.perf_counter()
     p = Path(video_path)
     if not p.is_file():
@@ -624,6 +643,7 @@ def extract_equipment_track(
         return None
     fps, fw, fh, _ = meta
     roi = roi_norm or STATION_ROIS.get(station, STATION_ROIS["rack_barbell"])
+    eff_axis = _station_axis(station, roi, axis)
     min_frames = max(20, int(round(fps * 3.0)))
 
     decoder, roi_w, roi_h, grays, times, vy_list, marker_pts = _stream_roi_pass(
@@ -638,6 +658,7 @@ def extract_equipment_track(
         window_dur_sec=window_dur_sec,
         store_grays=True,
         min_frames=min_frames,
+        axis=eff_axis,
     )
 
     n = len(grays)
@@ -653,7 +674,8 @@ def extract_equipment_track(
         pres_i = np.array([i for i, pt in enumerate(marker_pts) if pt is not None], dtype=np.float64)
         mx = np.interp(np.arange(n, dtype=np.float64), pres_i, np.array([marker_pts[int(i)][0] for i in pres_i]))
         my = np.interp(np.arange(n, dtype=np.float64), pres_i, np.array([marker_pts[int(i)][1] for i in pres_i]))
-        y_raw = my - np.median(my)
+        primary_c = mx if eff_axis == "x" else my
+        y_raw = primary_c - np.median(primary_c)
         y_smooth = _boxcar_smooth(y_raw, win=5)
         y_detrend = y_smooth - _rolling_median(y_smooth, int(round(fps * 4.0)))
         min_proms = (10.0, 7.0, 4.5)
@@ -773,6 +795,7 @@ def detect_bar_lift_bounds(
     window_start_sec: float = 0.0,
     window_dur_sec: float | None = None,
     use_pose_veto: bool = True,
+    axis: str | None = None,
 ) -> dict[str, Any] | None:
     """Detect `[first bar movement - 250ms .. last bar movement + 250ms]` for `>2` rep A-tier lifts."""
     trk = extract_equipment_track(
@@ -783,6 +806,7 @@ def detect_bar_lift_bounds(
         use_nvdec=use_nvdec,
         window_start_sec=window_start_sec,
         window_dur_sec=window_dur_sec,
+        axis=axis,
     )
     if trk is None and roi_norm is None and station in STATION_FALLBACK_ROIS:
         trk = extract_equipment_track(
@@ -793,6 +817,7 @@ def detect_bar_lift_bounds(
             use_nvdec=use_nvdec,
             window_start_sec=window_start_sec,
             window_dur_sec=window_dur_sec,
+            axis=axis,
         )
     if trk is None:
         return None
@@ -1009,8 +1034,10 @@ def _scan_stage_a_candidates(
     stage_a_width: int,
     window_start_sec: float = 0.0,
     window_dur_sec: float | None = None,
+    axis: str | None = None,
 ) -> dict[str, Any] | None:
     min_frames = max(20, int(round(fps * 4.0)))
+    eff_axis = _station_axis(station, roi, axis)
     decoder, roi_w, _roi_h, _grays, times, vy_list, marker_pts = _stream_roi_pass(
         p,
         fps,
@@ -1023,6 +1050,7 @@ def _scan_stage_a_candidates(
         window_dur_sec=window_dur_sec,
         store_grays=False,
         min_frames=min_frames,
+        axis=eff_axis,
     )
     n = len(times)
     if n < min_frames:
@@ -1035,7 +1063,8 @@ def _scan_stage_a_candidates(
     marker_used = len(valid_m) >= int(0.75 * n)
     if marker_used:
         pres_i = np.array([i for i, pt in enumerate(marker_pts) if pt is not None], dtype=np.float64)
-        my = np.interp(np.arange(n, dtype=np.float64), pres_i, np.array([marker_pts[int(i)][1] * scale_to_80 for i in pres_i]))
+        coord_idx = 0 if eff_axis == "x" else 1
+        my = np.interp(np.arange(n, dtype=np.float64), pres_i, np.array([marker_pts[int(i)][coord_idx] * scale_to_80 for i in pres_i]))
         y_raw = my - np.median(my)
         y_smooth = _boxcar_smooth(y_raw, win=5)
         y_detrend = y_smooth - _rolling_median(y_smooth, int(round(fps * 4.0)))
@@ -1137,6 +1166,7 @@ def detect_bar_lifts_multi(
     stage_a_width: int = 80,
     window_start_sec: float = 0.0,
     window_dur_sec: float | None = None,
+    axis: str | None = None,
 ) -> dict[str, Any]:
     """Two-stage streaming multi-set extractor for Landmark 2 (O(1)-RAM scan + local Landmark 1 trim)."""
     t_start = time.perf_counter()
@@ -1173,6 +1203,7 @@ def detect_bar_lifts_multi(
         stage_a_width=stage_a_width,
         window_start_sec=window_start_sec,
         window_dur_sec=window_dur_sec,
+        axis=axis,
     )
     if stage_a is not None and not stage_a["candidates"] and roi_norm is None and station in STATION_FALLBACK_ROIS:
         fb_roi = STATION_FALLBACK_ROIS[station]
@@ -1188,6 +1219,7 @@ def detect_bar_lifts_multi(
             stage_a_width=stage_a_width,
             window_start_sec=window_start_sec,
             window_dur_sec=window_dur_sec,
+            axis=axis,
         )
         if fb_stage_a is not None and fb_stage_a["candidates"]:
             stage_a = fb_stage_a
@@ -1223,6 +1255,7 @@ def detect_bar_lifts_multi(
             use_nvdec=use_nvdec,
             window_start_sec=window_start_sec + w_start,
             window_dur_sec=w_dur,
+            axis=axis,
         )
         if res is None:
             continue
@@ -1267,12 +1300,13 @@ def detect_bar_lifts_multi(
 
 
 def _detect_cradle_marker_fraction(bgr_roi: np.ndarray) -> float:
-    """Return fraction of pixels matching matte neon pink/cyan/lime tape in DB stand ROI."""
+    """Return fraction of pixels matching matte neon pink/cyan/orange/lime tape in DB stand ROI."""
     hsv = cv2.cvtColor(bgr_roi, cv2.COLOR_BGR2HSV)
     m_pink = cv2.inRange(hsv, (142, 110, 95), (176, 255, 255))
     m_cyan = cv2.inRange(hsv, (82, 120, 100), (106, 255, 255))
+    m_orange = cv2.inRange(hsv, (6, 150, 125), (22, 255, 255))
     m_lime = cv2.inRange(hsv, (36, 120, 100), (78, 255, 255))
-    mask = cv2.bitwise_or(cv2.bitwise_or(m_pink, m_cyan), m_lime)
+    mask = cv2.bitwise_or(cv2.bitwise_or(m_pink, m_cyan), cv2.bitwise_or(m_orange, m_lime))
     kernel = np.ones((3, 3), np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
     return float((mask > 0).mean())
@@ -1443,6 +1477,53 @@ def detect_db_rack_unracks(
     return out
 
 
+def _pick_primary_lifter(
+    xyxy: np.ndarray,
+    confs: np.ndarray,
+    frame_w: int,
+    frame_h: int,
+    prev_cx: float | None,
+    prev_bh: float | None,
+) -> int:
+    """Select the foreground lifter while suppressing mirror ghosts and edge bystanders."""
+    n = len(xyxy)
+    if n == 0:
+        return -1
+    max_h = max(float(xyxy[i][3] - xyxy[i][1]) / max(1, frame_h) for i in range(n))
+    has_centered = any(
+        0.22 <= (((float(xyxy[i][0]) + float(xyxy[i][2])) * 0.5) / max(1, frame_w)) <= 0.80
+        and float(confs[i]) >= 0.25
+        for i in range(n)
+    )
+    best_i = -1
+    best_score = -1e9
+    for i in range(n):
+        x0, y0, x1, y1 = [float(v) for v in xyxy[i]]
+        conf = float(confs[i])
+        bw = max(1.0, x1 - x0) / max(1, frame_w)
+        bh = max(1.0, y1 - y0) / max(1, frame_h)
+        cx = ((x0 + x1) * 0.5) / max(1, frame_w)
+        if max_h >= 0.30 and bh < max_h * 0.55 and bh < 0.28:
+            continue
+        score = bh * (0.65 + 0.35 * conf) + 0.15 * bw
+        if max_h >= 0.30 and cx < 0.30 and bh < max_h * 0.78:
+            score -= 0.45
+        if (cx < 0.14 or cx > 0.88) and (has_centered or (prev_cx is not None and 0.25 <= prev_cx <= 0.78)):
+            score -= 0.55
+        if prev_cx is not None:
+            dist = abs(cx - prev_cx)
+            if dist <= 0.18:
+                score += 0.28 * (1.0 - dist / 0.18)
+            elif dist >= 0.28 and prev_bh is not None and bh < prev_bh * 0.68:
+                score -= 0.40
+        if score > best_score:
+            best_score = score
+            best_i = i
+    if best_i < 0:
+        best_i = int(np.argmax([(xyxy[i][3] - xyxy[i][1]) * confs[i] for i in range(n)]))
+    return best_i
+
+
 def detect_pose_rep_sets(
     video_path: str | Path,
     *,
@@ -1462,7 +1543,7 @@ def detect_pose_rep_sets(
     meta = _probe_video_meta(p)
     if meta is None:
         return []
-    fps, _fw, fh, dur_est = meta
+    fps, fw, fh, dur_est = meta
     if fh < 64:
         return []
 
@@ -1505,6 +1586,8 @@ def detect_pose_rep_sets(
     batch_size = 16
     # GTX 1650 (Turing) FP16 produces NaN / 0 detections in Ultralytics YOLO11n-Pose; FP32 CUDA runs in ~2-3s/clip with 89-100% keypoint lock
     use_half = False
+    prev_cx: float | None = None
+    prev_bh: float | None = None
     for b0 in range(0, n, batch_size):
         chunk = frames[b0 : b0 + batch_size]
         try:
@@ -1521,13 +1604,21 @@ def detect_pose_rep_sets(
             kxy = res.keypoints.xy.cpu().numpy()
             kcf = res.keypoints.conf.cpu().numpy() if res.keypoints.conf is not None else np.ones(kxy.shape[:2])
             boxes = res.boxes.xyxy.cpu().numpy() if res.boxes is not None else None
-            best_i = 0
-            best_area = -1.0
-            for pi in range(len(kxy)):
-                area = float(boxes[pi][2] - boxes[pi][0]) * float(boxes[pi][3] - boxes[pi][1]) if boxes is not None else 1.0
-                if area > best_area:
-                    best_area = area
-                    best_i = pi
+            bconfs = (
+                res.boxes.conf.cpu().numpy()
+                if (res.boxes is not None and getattr(res.boxes, "conf", None) is not None)
+                else np.ones(len(kxy), dtype=np.float64)
+            )
+            if boxes is not None and len(boxes) == len(kxy):
+                best_i = _pick_primary_lifter(boxes, bconfs, max(1, fw), max(1, fh), prev_cx, prev_bh)
+                if best_i >= 0:
+                    bx0, by0, bx1, by1 = [float(v) for v in boxes[best_i]]
+                    prev_cx = ((bx0 + bx1) * 0.5) / max(1, fw)
+                    prev_bh = max(1.0, by1 - by0) / max(1, fh)
+                else:
+                    best_i = 0
+            else:
+                best_i = 0
             kp = kxy[best_i]
             cf = kcf[best_i]
             lw = float(kp[9][1]) if float(cf[9]) > 0.25 and float(kp[9][1]) > 0.0 else np.nan

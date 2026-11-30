@@ -64,7 +64,12 @@ _MODEL_CACHE: dict[str, Any] = {}
 
 def get_pose_model(model_path: str | Path | None = None) -> Any:
     """Lazy-load and cache the YOLO11n-Pose model from `S:\\ArmoryCam\\models\\pose`."""
-    from ultralytics import YOLO  # type: ignore
+    # Ultralytics patches cv2.imread globally on import, causing IMREAD_GRAYSCALE to return (H, W, 1).
+    _orig_imread = cv2.imread
+    try:
+        from ultralytics import YOLO  # type: ignore
+    finally:
+        cv2.imread = _orig_imread
 
     target = Path(model_path) if model_path else DEFAULT_POSE_MODEL_PATH
     key = str(target.resolve()) if target.exists() else str(target)
