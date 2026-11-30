@@ -23,7 +23,7 @@ import numpy as np
 STATION_ROIS: dict[str, tuple[float, float, float, float]] = {
     "rack_barbell": (0.02, 0.22, 0.25, 0.86),
     "smith_bar": (0.68, 0.16, 0.94, 0.86),
-    "cable_stack": (0.87, 0.30, 0.99, 0.80),
+    "cable_stack": (0.46, 0.12, 0.62, 0.48),
     "cable_stack_wide": (0.55, 0.35, 0.67, 0.80),
     "marcy_cable_stack": (0.70, 0.22, 0.81, 0.65),
     "marcy_cable_stack_leg": (0.01, 0.16, 0.14, 0.85),
@@ -33,11 +33,12 @@ STATION_ROIS: dict[str, tuple[float, float, float, float]] = {
     "db_floor": (0.48, 0.54, 0.70, 0.69),
 }
 
-# Secondary fallback ROIs when primary side/arm/stack is occluded or foreshortened
+# Secondary fallback ROIs when primary side/arm/pulley is occluded or foreshortened
 STATION_FALLBACK_ROIS: dict[str, tuple[float, float, float, float]] = {
     "smith_bar": (0.02, 0.20, 0.28, 0.86),
     "chest_fly_cam": (0.62, 0.52, 0.73, 0.92),
-    "cable_stack": (0.46, 0.12, 0.62, 0.45),
+    "cable_stack": (0.87, 0.30, 0.99, 0.80),
+    "cable_stack_wide": (0.18, 0.16, 0.33, 0.46),
 }
 
 DEFAULT_POSE_VETO_MODEL = Path(r"S:\ArmoryCam\models\pose\yolo11n-pose.pt")
