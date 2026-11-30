@@ -6289,9 +6289,9 @@ class ShowDirectorTests(unittest.TestCase):
             tl_alt = client.get("/api/tape/timeline?sessionId=w_nov21&camera=Rack%20Alt").get_json()
             self.assertEqual(tl_alt["scanStatus"], "ready")
 
-            # 7. Dashboard HTML exposes NVR scrubber controls & zero legacy tokens
+            # 7. Dashboard HTML exposes overhauled Workout & discrete Security NVR controls & zero legacy tokens
             dash = client.get("/").get_data(as_text=True)
-            for tok in ("data-tssrc", "motionRecord247", "tsGapOverlay", "tsHoverPop", "tsSensSlider", "tsMotionOnlyBtn", "tsRescanBtn"):
+            for tok in ("data-secview", "tsDaySel", "motionRecord247", "tsGapOverlay", "tsHoverPop", "tsSensSlider", "tsMotionOnlyBtn", "tsRescanBtn"):
                 self.assertIn(tok, dash, msg=f"Missing NVR UI token: {tok}")
             for dead_tok in ("alignBar", "pinRefBtn", "realignModeBtn", "driftNtfyBtn", "Secondary / Pinned"):
                 self.assertNotIn(dead_tok, dash)
@@ -9967,7 +9967,25 @@ class ShowDirectorTests(unittest.TestCase):
                     "motionRecord247": False,
                     "backup247Enabled": True,
                     "cameras": [
-                        {"name": "Rack Cam", "slug": "rack_cam", "rtspUrl": "", "enabled": True, "defish": False, "motionThreshold": 2.0},
+                        {
+                            "name": "Rack Cam",
+                            "slug": "rack_cam",
+                            "rtspUrl": "",
+                            "enabled": True,
+                            "defish": False,
+                            "motionThreshold": 2.0,
+                            "crop": [0.3, 0.2, 0.7, 0.8],
+                        },
+                        {
+                            "name": "Fly Machine Cam",
+                            "slug": "fly_machine_cam",
+                            "sourceSlug": "rack_cam",
+                            "rtspUrl": "",
+                            "enabled": True,
+                            "defish": False,
+                            "motionThreshold": 2.0,
+                            "crop": [0.25, 0.15, 0.65, 0.75],
+                        },
                     ],
                 },
             )
@@ -10028,7 +10046,7 @@ class ShowDirectorTests(unittest.TestCase):
             w_dt = day_dt + _td(seconds=2)
             (w_cam_dir / f"seg_{w_dt.strftime('%Y%m%d_%H%M%S')}.ts").write_bytes(b"W" * 4096)
 
-            def _fake_yolo(windows, chunks_by_slug, ffmpeg_bin, model_path):
+            def _fake_yolo(windows, chunks_by_slug, ffmpeg_bin, model_path, **_kwargs):
                 for win in windows:
                     mid = (win["startMs"] + win["endMs"]) // 2
                     rel_s = (mid - chunk_s_ms) / 1000.0
@@ -10089,13 +10107,53 @@ class ShowDirectorTests(unittest.TestCase):
 
             s_ms = tl["minMs"]
             stream_resp = client.get(
-                f"/api/tape/stream.mp4?sessionId=motion_{past_day}&camera=Rack%20Cam&source=motion&startMs={s_ms}&maxSec=15&audio=1"
+                f"/api/tape/stream.mp4?sessionId=motion_{past_day}&camera=Rack%20Cam&source=motion&raw=1&startMs={s_ms}&maxSec=15&audio=1"
             )
             self.assertEqual(stream_resp.status_code, 200)
             self.assertEqual(stream_resp.headers.get("X-Stream-Has-Audio"), "1")
             mp4_bytes = stream_resp.data
             self.assertGreater(len(mp4_bytes), 4000)
             self.assertIn(b"mp4a", mp4_bytes)
+
+            # Physical-only 24/7 contract: no virtual cameras in motion_events.json, motion_v2.json, or /api/tapes?source=motion
+            ev_doc = json.loads((svc.tapes_root / f"motion_{past_day}" / "motion_events.json").read_text(encoding="utf-8"))
+            ev_rows = ev_doc.get("events") or []
+            self.assertTrue(
+                ev_rows and all(
+                    (r.get("triggerCameras") or []) == ["Rack Cam"] or (r.get("triggerCameras") or []) == ["rack_cam"]
+                    for r in ev_rows
+                ),
+                f"Expected physical-only triggerCameras in motion_events.json: {ev_rows}",
+            )
+            v2_meta = json.loads((svc.tapes_root / f"motion_{past_day}" / "motion_v2.json").read_text(encoding="utf-8"))
+            v2_views = v2_meta.get("views") or {}
+            self.assertIn("rack_cam", v2_views)
+            self.assertNotIn("fly_machine_cam", v2_views)
+            self.assertEqual(v2_views["rack_cam"].get("cropKey"), "full")
+
+            tapes_resp1 = client.get("/api/tapes?source=motion").get_json()
+            tapes_resp2 = client.get("/api/tapes?source=motion").get_json()
+            self.assertEqual(tapes_resp1, tapes_resp2)
+            self.assertGreater(len(svc._tape_dir_cache), 0)
+            m_tapes = [t for d in (tapes_resp1.get("days") or []) for t in (d.get("tapes") or [])]
+            self.assertTrue(m_tapes)
+            for mt in m_tapes:
+                self.assertNotIn("Fly Machine Cam", mt.get("cameras") or [])
+                self.assertEqual(mt.get("cameras"), ["Rack Cam"])
+
+            # raw=1 returns full uncropped 16:9 frame even when Rack Cam has a tight workout crop
+            frame_resp = client.get(f"/api/tape/frame?sessionId=motion_{past_day}&camera=Rack%20Cam&source=motion&raw=1&tsMs={s_ms}&w=640")
+            self.assertEqual(frame_resp.status_code, 200)
+            arr = np.frombuffer(frame_resp.data, dtype=np.uint8)
+            img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            self.assertIsNotNone(img)
+            fh, fw = img.shape[:2]
+            self.assertAlmostEqual(fw / max(1, fh), 16.0 / 9.0, delta=0.08)
+
+            pack_resp = client.get(f"/api/tape/pack?sessionId=motion_{past_day}&camera=Rack%20Cam&source=motion&raw=1&startMs={s_ms}&endMs={tl['maxMs']}&count=4&w=240")
+            self.assertEqual(pack_resp.status_code, 200)
+            pack_json = pack_resp.get_json()
+            self.assertGreater(len(pack_json.get("frames") or []), 0)
         finally:
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)

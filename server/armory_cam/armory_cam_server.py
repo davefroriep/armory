@@ -3633,6 +3633,7 @@ class ArmoryCamService:
         self._cal_cache_sig: tuple[Any, ...] | None = None
         self._clips_cache_sig: tuple[int, int] | None = None
         self._clips_cache_rows: list[dict[str, Any]] = []
+        self._tape_dir_cache: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}
         self._drive_neg_cache: dict[str, float] = {}
         self._last_long_prune_mono: float = 0.0
         self._stop_event = threading.Event()
@@ -6238,7 +6239,7 @@ class ArmoryCamService:
             v2_doc = self._load_motion_v2(cid)
             v2_entry = (v2_doc.get("views") or {}).get(cam.slug) if isinstance(v2_doc.get("views"), dict) else None
             needs_scan = True
-            if isinstance(v2_entry, dict) and v2_entry.get("cropKey") == ck:
+            if isinstance(v2_entry, dict) and v2_entry.get("cropKey") in (ck, "full"):
                 sc_map = v2_entry.get("scores") or {}
                 covered = sum(1 for nm in seg_names if nm in sc_map)
                 if covered >= int(len(seg_names) * 0.85):
@@ -6306,8 +6307,12 @@ class ArmoryCamService:
         cam_l = canon.lower()
         slug_l = cam.slug.lower() if cam else ""
         sample_by_file: dict[str, float] = {}
+        is_motion_only = self._normalize_source_filter(source_filter) == "motion"
         with self.lock:
-            enabled_cams = [c for c in self.cameras if c.enabled]
+            enabled_cams = [
+                c for c in self.cameras
+                if c.enabled and (not is_motion_only or not self._is_virtual(c))
+            ]
         cam_names = [c.name for c in enabled_cams]
         if canon not in cam_names:
             cam_names.insert(0, canon)
@@ -6420,6 +6425,7 @@ class ArmoryCamService:
                 resolve_overlap=False,
             )
         ]
+        has_emb_aud = self._timeline_has_embedded_audio(entries, enriched_segs)
         return {
             "ok": True,
             "camera": canon,
@@ -6433,11 +6439,8 @@ class ArmoryCamService:
             "allCamSamples": all_cam_samples,
             "cameraNames": cam_names,
             "cameraActivity": cam_act,
-            "hasEmbeddedAudio": self._timeline_has_embedded_audio(entries, enriched_segs),
-            "hasAudio": bool(
-                self._timeline_has_embedded_audio(entries, enriched_segs)
-                or self.room_audio.has_audio(min_ms, max_ms)
-            ),
+            "hasEmbeddedAudio": has_emb_aud,
+            "hasAudio": bool(has_emb_aud or self.room_audio.has_audio(min_ms, max_ms)),
             "motionEvents": self._load_motion_events_for_entries(entries),
             "scanStatus": scan_status,
             "scanPct": scan_pct,
@@ -6537,7 +6540,13 @@ class ArmoryCamService:
             ret_days = int(self.retention_days)
             ring_snapshot = {k: list(v) for k, v in self.ring_segments.items()}
 
-        def _views_for_sources(phys_slugs: set[str]) -> list[str]:
+        def _views_for_sources(phys_slugs: set[str], *, physical_only: bool = False) -> list[str]:
+            if physical_only:
+                views = [
+                    c.name for c in cams
+                    if c.enabled and not self._is_virtual(c) and c.slug in phys_slugs
+                ]
+                return views or [c.name for c in cams if c.enabled and not self._is_virtual(c)]
             views = [c.name for c in cams if c.enabled and self._source_slug_for(c) in phys_slugs]
             return views or [c.name for c in cams if c.enabled]
 
@@ -6555,61 +6564,95 @@ class ArmoryCamService:
                 kind = meta["kind"]
                 if sf != "all" and kind != sf:
                     continue
-                min_ms: int | None = None
-                max_ms: int | None = None
-                seg_count = 0
-                total_bytes = 0
-                phys_slugs: set[str] = set()
-                ts_set: set[int] = set()
+                is_active = sid == active_slug
                 try:
-                    sub_entries = list(os.scandir(s_ent.path))
+                    sub_entries = [sub for sub in os.scandir(s_ent.path) if sub.is_dir()]
+                    sig_parts: list[Any] = [s_ent.stat().st_mtime_ns]
+                    for sub in sorted(sub_entries, key=lambda x: x.name):
+                        sig_parts.append((sub.name, sub.stat().st_mtime_ns))
+                    ev_p = Path(s_ent.path) / "motion_events.json"
+                    if ev_p.is_file():
+                        sig_parts.append(("ev", ev_p.stat().st_mtime_ns))
+                    sess_p = Path(s_ent.path) / "session.json"
+                    if sess_p.is_file():
+                        sig_parts.append(("sess", sess_p.stat().st_mtime_ns))
+                    dir_sig = tuple(sig_parts)
                 except OSError:
                     sub_entries = []
-                for cam_ent in sub_entries:
-                    if not cam_ent.is_dir():
-                        continue
-                    cam_segs = 0
-                    try:
-                        with os.scandir(cam_ent.path) as it:
-                            for f_ent in it:
-                                nm = f_ent.name
-                                if not (nm.startswith("seg_") and nm.endswith(".ts") and f_ent.is_file()):
-                                    continue
-                                s_ms = parse_segment_start_ms(nm)
-                                try:
-                                    st = f_ent.stat()
-                                    sz = int(st.st_size)
-                                    if s_ms is None:
-                                        s_ms = int(st.st_mtime * 1000) - 2000
-                                except OSError:
-                                    sz = 0
-                                if s_ms is None:
-                                    continue
-                                ts_set.add(s_ms)
-                                e_ms = s_ms + 2500
-                                min_ms = s_ms if (min_ms is None or s_ms < min_ms) else min_ms
-                                max_ms = e_ms if (max_ms is None or e_ms > max_ms) else max_ms
-                                total_bytes += sz
-                                seg_count += 1
-                                cam_segs += 1
-                    except OSError:
-                        continue
-                    if cam_segs > 0:
-                        phys_slugs.add(cam_ent.name)
+                    dir_sig = ()
 
-                if seg_count == 0 or min_ms is None or max_ms is None:
-                    continue
-                runs = self._build_runs_from_timestamps(sorted(ts_set))
-                recorded_sec = sum(int(r["durationSec"]) for r in runs) if runs else max(2, int(round((max_ms - min_ms) / 1000.0)))
-                span_sec = max(2, int(round((max_ms - min_ms) / 1000.0)))
-                dt = datetime.fromtimestamp(min_ms / 1000.0)
-                tapes.append(
-                    {
+                cached_rec = None if is_active else self._tape_dir_cache.get(sid)
+                if cached_rec is not None and cached_rec[0] == dir_sig and dir_sig:
+                    base_info = dict(cached_rec[1])
+                else:
+                    min_ms: int | None = None
+                    max_ms: int | None = None
+                    seg_count = 0
+                    total_bytes = 0
+                    phys_slugs: set[str] = set()
+                    ts_set: set[int] = set()
+                    for cam_ent in sub_entries:
+                        cam_segs = 0
+                        try:
+                            with os.scandir(cam_ent.path) as it:
+                                for f_ent in it:
+                                    nm = f_ent.name
+                                    if not (nm.startswith("seg_") and nm.endswith(".ts") and f_ent.is_file()):
+                                        continue
+                                    s_ms = parse_segment_start_ms(nm)
+                                    try:
+                                        st = f_ent.stat()
+                                        sz = int(st.st_size)
+                                        if s_ms is None:
+                                            s_ms = int(st.st_mtime * 1000) - 2000
+                                    except OSError:
+                                        sz = 0
+                                    if s_ms is None:
+                                        continue
+                                    ts_set.add(s_ms)
+                                    e_ms = s_ms + 2500
+                                    min_ms = s_ms if (min_ms is None or s_ms < min_ms) else min_ms
+                                    max_ms = e_ms if (max_ms is None or e_ms > max_ms) else max_ms
+                                    total_bytes += sz
+                                    seg_count += 1
+                                    cam_segs += 1
+                        except OSError:
+                            continue
+                        if cam_segs > 0:
+                            phys_slugs.add(cam_ent.name)
+
+                    if seg_count == 0 or min_ms is None or max_ms is None:
+                        continue
+                    runs = self._build_runs_from_timestamps(sorted(ts_set))
+                    recorded_sec = sum(int(r["durationSec"]) for r in runs) if runs else max(2, int(round((max_ms - min_ms) / 1000.0)))
+                    span_sec = max(2, int(round((max_ms - min_ms) / 1000.0)))
+                    dt = datetime.fromtimestamp(min_ms / 1000.0)
+                    ev_count = 0
+                    person_count = 0
+                    if kind == "motion":
+                        ev_path = Path(s_ent.path) / "motion_events.json"
+                        if ev_path.is_file():
+                            try:
+                                ev_doc = json.loads(ev_path.read_text(encoding="utf-8"))
+                                ev_rows = ev_doc.get("events") if isinstance(ev_doc, dict) else None
+                                if isinstance(ev_rows, list):
+                                    ev_count = len(ev_rows)
+                                    person_count = sum(1 for r in ev_rows if isinstance(r, dict) and r.get("personDetected"))
+                            except Exception:
+                                pass
+                    has_audio = (
+                        True
+                        if kind == "motion"
+                        and (Path(s_ent.path) / "session.json").is_file()
+                        and '"audioMuxed": true' in (Path(s_ent.path) / "session.json").read_text(encoding="utf-8", errors="ignore")
+                        else self.room_audio.has_audio(min_ms, max_ms)
+                    )
+                    base_info = {
                         "sessionId": sid,
                         "name": meta["name"],
                         "kind": kind,
                         "isLive": False,
-                        "isActive": sid == active_slug,
+                        "isActive": is_active,
                         "isStub": len(ts_set) <= 1,
                         "date": dt.strftime("%Y-%m-%d"),
                         "startMs": min_ms,
@@ -6620,10 +6663,30 @@ class ArmoryCamService:
                         "runs": runs,
                         "segmentCount": seg_count,
                         "sizeMb": round(total_bytes / (1024.0 * 1024.0), 1),
-                        "cameras": _views_for_sources(phys_slugs),
-                        "hasAudio": self.room_audio.has_audio(min_ms, max_ms),
+                        "physSlugs": sorted(phys_slugs),
+                        "eventCount": ev_count,
+                        "personCount": person_count,
+                        "nonPersonCount": max(0, ev_count - person_count),
+                        "hasAudio": bool(has_audio),
                     }
-                )
+                    if not is_active and dir_sig:
+                        self._tape_dir_cache[sid] = (dir_sig, dict(base_info))
+
+                p_slugs = set(base_info.pop("physSlugs", []))
+                base_info["isActive"] = is_active
+                base_info["cameras"] = _views_for_sources(p_slugs, physical_only=(kind == "motion"))
+                now_ms = int(time.time() * 1000)
+                if is_active or (not base_info.get("hasAudio") and (now_ms - int(base_info.get("endMs") or 0)) < 600_000):
+                    base_info["hasAudio"] = (
+                        True
+                        if kind == "motion"
+                        and (Path(s_ent.path) / "session.json").is_file()
+                        and '"audioMuxed": true' in (Path(s_ent.path) / "session.json").read_text(encoding="utf-8", errors="ignore")
+                        else self.room_audio.has_audio(base_info["startMs"], base_info["endMs"])
+                    )
+                else:
+                    base_info["hasAudio"] = bool(base_info.get("hasAudio", False))
+                tapes.append(base_info)
 
         tapes.sort(key=lambda t: t["startMs"], reverse=True)
 
@@ -6657,6 +6720,9 @@ class ArmoryCamService:
                     "motionSec": sum(int(t["recordedSec"]) for t in m_tapes),
                     "workoutCount": len(w_tapes),
                     "motionCount": len(m_tapes),
+                    "eventCount": sum(int(t.get("eventCount") or 0) for t in m_tapes),
+                    "personCount": sum(int(t.get("personCount") or 0) for t in m_tapes),
+                    "nonPersonCount": sum(int(t.get("nonPersonCount") or 0) for t in m_tapes),
                     "workoutNames": w_names,
                     "totalMb": round(sum(float(t["sizeMb"]) for t in kept), 1),
                     "tapes": kept,
@@ -6872,6 +6938,12 @@ class ArmoryCamService:
         ok_jpg, buf = cv2.imencode(".jpg", frm, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
         return buf.tobytes() if ok_jpg else None
 
+    @staticmethod
+    def _cam_for_raw_view(cam: CameraConfig | None, raw_view: bool) -> CameraConfig | None:
+        if (not raw_view) or cam is None:
+            return cam
+        return replace(cam, crop=(0.0, 0.0, 1.0, 1.0), defish=False)
+
     def _get_or_create_seg_thumb(
         self,
         cam: CameraConfig | None,
@@ -6881,14 +6953,16 @@ class ArmoryCamService:
         predecoded_frame: np.ndarray | None = None,
         seg_ts_ms: int | None = None,
         preloaded_raw_jpg: bytes | None = None,
+        raw_view: bool = False,
     ) -> bytes | None:
+        eff_cam = self._cam_for_raw_view(cam, raw_view)
         tw = max(180, min(720, int(max_w)))
-        if cam is None or tw > DEFAULT_SCRUB_THUMB_W:
+        if eff_cam is None or tw > DEFAULT_SCRUB_THUMB_W:
             return self._render_segment_thumb_jpeg(
-                seg_path, cam, max_w=tw, quality=quality, predecoded_frame=predecoded_frame
+                seg_path, eff_cam, max_w=tw, quality=quality, predecoded_frame=predecoded_frame
             )
-        ck = self._crop_cache_key(cam)
-        mem_key = f"{cam.slug}/{ck}/{seg_path.stem}"
+        ck = ("raw_" + self._crop_cache_key(eff_cam)) if raw_view else self._crop_cache_key(eff_cam)
+        mem_key = f"{eff_cam.slug}/{ck}/{seg_path.stem}"
         with self._thumb_lock:
             hit = self._thumb_mem.get(mem_key)
             if hit is not None:
@@ -6931,14 +7005,14 @@ class ArmoryCamService:
             raw_new = self._encode_raw_thumb_jpeg(frm)
             if raw_new:
                 self.thumb_store.put(phys_slug, THUMB_RAW_KEY, seg_path.stem, ts_ms, raw_new)
-                jpg = self._render_view_from_raw_jpg(raw_new, cam, max_w=tw, quality=quality)
+                jpg = self._render_view_from_raw_jpg(raw_new, eff_cam, max_w=tw, quality=quality)
                 if jpg:
                     self._put_mem_thumb(mem_key, jpg)
                     return jpg
 
         jpg = self._render_segment_thumb_jpeg(
             seg_path,
-            cam,
+            eff_cam,
             max_w=tw,
             quality=quality,
             predecoded_frame=predecoded_frame,
@@ -6956,9 +7030,10 @@ class ArmoryCamService:
         max_w: int = 480,
         max_gap_ms: int | None = None,
         source_filter: str = "all",
+        raw_view: bool = False,
     ) -> bytes | None:
         self._interactive_busy_until = max(self._interactive_busy_until, time.monotonic() + 3.0)
-        cam = self._find_camera(camera_name)
+        cam = self._cam_for_raw_view(self._find_camera(camera_name), raw_view)
         segs = self._list_camera_segments(camera_name, session_id, source_filter=source_filter)
         if not segs:
             return None
@@ -6991,7 +7066,9 @@ class ArmoryCamService:
         for ci in candidate_indices:
             cand_seg = segs[ci]
             if cam and int(max_w) <= DEFAULT_SCRUB_THUMB_W:
-                cached = self._get_or_create_seg_thumb(cam, cand_seg.path, max_w=DEFAULT_SCRUB_THUMB_W)
+                cached = self._get_or_create_seg_thumb(
+                    cam, cand_seg.path, max_w=DEFAULT_SCRUB_THUMB_W, raw_view=raw_view
+                )
                 if cached:
                     return cached
 
@@ -7050,9 +7127,10 @@ class ArmoryCamService:
         count: int = 80,
         max_w: int = DEFAULT_SCRUB_THUMB_W,
         source_filter: str = "all",
+        raw_view: bool = False,
     ) -> dict[str, Any]:
         self._interactive_busy_until = max(self._interactive_busy_until, time.monotonic() + 3.0)
-        cam = self._find_camera(camera_name)
+        cam = self._cam_for_raw_view(self._find_camera(camera_name), raw_view)
         canon = cam.name if cam else (camera_name or "Rack Cam")
         segs = self._list_camera_segments(canon, session_id, source_filter=source_filter)
         if not segs:
@@ -7106,6 +7184,7 @@ class ArmoryCamService:
                 max_w=tw,
                 seg_ts_ms=int(seg_item.start_ms),
                 preloaded_raw_jpg=raw_map.get(seg_item.path.stem),
+                raw_view=raw_view,
             )
             if jpg:
                 return jpg
@@ -7119,6 +7198,7 @@ class ArmoryCamService:
                         max_w=tw,
                         seg_ts_ms=int(alt_seg.start_ms),
                         preloaded_raw_jpg=raw_map.get(alt_seg.path.stem),
+                        raw_view=raw_view,
                     )
                     if alt:
                         return alt
@@ -7598,10 +7678,11 @@ class ArmoryCamService:
         max_sec: int = 600,
         stream_id: str = "",
         include_audio: bool = True,
+        raw_view: bool = False,
     ) -> tuple[int, int, Any] | None:
         """Open a low-latency (~330ms TTFF) fragmented MP4 FFmpeg stream across a contiguous tape run."""
         self._interactive_busy_until = max(self._interactive_busy_until, time.monotonic() + 5.0)
-        cam_cfg = self._find_camera(camera_name)
+        cam_cfg = self._cam_for_raw_view(self._find_camera(camera_name), raw_view)
         canon = cam_cfg.name if cam_cfg else (camera_name or "Rack Cam")
         segs = self._list_camera_segments(canon, session_id, source_filter=source_filter)
         if not segs:
@@ -7831,6 +7912,7 @@ class ArmoryCamService:
         *,
         include_audio: bool = False,
         source_filter: str = "all",
+        raw_view: bool = False,
     ) -> dict[str, Any] | None:
         if end_ms <= start_ms:
             end_ms = start_ms + 5000
@@ -7890,7 +7972,7 @@ class ArmoryCamService:
         if not segs:
             return None
 
-        cam_cfg = self._find_camera(chosen_cam)
+        cam_cfg = self._cam_for_raw_view(self._find_camera(chosen_cam), raw_view)
         dur_sec = max(0.5, (end_ms - start_ms) / 1000.0)
 
         day_str = datetime.fromtimestamp(start_ms / 1000.0).strftime("%Y-%m-%d")
@@ -7969,6 +8051,7 @@ class ArmoryCamService:
         *,
         include_audio: bool = False,
         source_filter: str = "all",
+        raw_view: bool = False,
     ) -> list[dict[str, Any]]:
         clean: list[str] = []
         seen: set[str] = set()
@@ -7986,6 +8069,7 @@ class ArmoryCamService:
                 camera_override=(clean[0] if clean else None),
                 include_audio=include_audio,
                 source_filter=source_filter,
+                raw_view=raw_view,
             )
             return [single] if single else []
 
@@ -8000,6 +8084,7 @@ class ArmoryCamService:
                         c_nm,
                         include_audio=include_audio,
                         source_filter=source_filter,
+                        raw_view=raw_view,
                     ),
                     cam_name,
                 )
@@ -8026,6 +8111,7 @@ class ArmoryCamService:
         *,
         include_audio: bool = False,
         source_filter: str = "all",
+        raw_view: bool = False,
     ) -> list[dict[str, Any]]:
         """Run `cut_clips_multi` idempotently so retries or concurrent duplicates reuse the same clip."""
         key = dedup_key.strip()
@@ -8038,6 +8124,7 @@ class ArmoryCamService:
                 cameras=cameras,
                 include_audio=include_audio,
                 source_filter=source_filter,
+                raw_view=raw_view,
             )
         wait_ev: threading.Event | None = None
         wait_holder: dict[str, Any] | None = None
@@ -8073,6 +8160,7 @@ class ArmoryCamService:
                 cameras=cameras,
                 include_audio=include_audio,
                 source_filter=source_filter,
+                raw_view=raw_view,
             )
             if clips:
                 with self._clip_dedup_lock:
@@ -9389,6 +9477,7 @@ class ArmoryCamService:
                     delete_raw=allow_delete,
                     progress_cb=_cb,
                 )
+                self._tape_dir_cache.pop(f"motion_{day_str}", None)
             except Exception as exc:
                 self.log.exception("On-demand 24/7 compact error (%s): %s", day_str, exc)
             finally:
@@ -9943,13 +10032,13 @@ DASHBOARD_HTML = """<!doctype html>
   .ts-gap-title{font:900 16px/1.25 inherit;color:#f8fafc}
   .ts-gap-sub{font:600 12.5px/1.4 ui-monospace,Consolas,monospace;color:var(--mut)}
   .ts-skip-toast{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);z-index:7;background:rgba(15,23,42,.90);border:1px solid rgba(168,85,247,.55);color:#f3e8ff;padding:5px 12px;border-radius:999px;font:800 11.5px/1.2 inherit;pointer-events:none;box-shadow:0 6px 18px rgba(0,0,0,.5)}
-  .ts-rail-wrap{position:relative;background:var(--inset);border:1px solid var(--line);border-radius:11px;padding:8px 10px 7px}
+  .ts-rail-wrap{position:relative;background:var(--inset);border:1px solid var(--line);border-radius:11px;padding:8px 10px 7px;overflow:hidden}
   .ts-rail-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:7px}
   .ts-run-strip{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
   .ts-run-btn{border:1px solid #25364c;background:#121b27;color:#cbd5e1;border-radius:7px;padding:2px 7px;font:700 11px/1.25 ui-monospace,Consolas,monospace;cursor:pointer}
   .ts-run-btn:hover{border-color:var(--blue);color:#fff}
   .ts-run-btn.on{background:rgba(46,160,255,.20);border-color:var(--blue);color:#eaf4ff}
-  #tsTimelineCanvas{width:100%;height:86px;display:block;cursor:crosshair;touch-action:none;border-radius:6px}
+  #tsTimelineCanvas,#secTimelineCanvas{width:100%;height:86px;display:block;cursor:crosshair;touch-action:none;border-radius:6px}
   .ts-hover-pop{position:absolute;bottom:calc(100% + 8px);transform:translateX(-50%);width:204px;background:#0a1019;border:1px solid var(--blue);border-radius:10px;padding:5px;box-shadow:0 10px 28px rgba(0,0,0,.78);pointer-events:none;z-index:25}
   .ts-hover-pop img{width:192px;height:108px;object-fit:cover;border-radius:6px;display:block;background:#04070b}
   .ts-hover-nogap{width:192px;height:66px;border-radius:6px;background:#0f172a;display:flex;align-items:center;justify-content:center;color:var(--mut);font:800 11px/1.2 inherit;border:1px dashed #334155}
@@ -9957,9 +10046,9 @@ DASHBOARD_HTML = """<!doctype html>
   .ts-rail-foot{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:6px;font:600 11px/1.3 ui-monospace,Consolas,monospace;color:var(--mut);flex-wrap:wrap}
   .ts-legend{display:inline-flex;gap:11px;align-items:center;flex-wrap:wrap;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
   .ts-sw{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px;vertical-align:middle}
-  .ts-transport{display:flex;flex-wrap:wrap;align-items:center;gap:6px;background:var(--inset);border:1px solid var(--line);border-radius:11px;padding:7px 9px}
-  .ts-transport select{width:auto;padding:4px 8px;font-size:12px;font-weight:800}
-  .ts-play-main{min-width:96px;font-size:12.5px}
+  .ts-transport{display:flex;flex-wrap:wrap;align-items:center;gap:5px;background:var(--inset);border:1px solid var(--line);border-radius:11px;padding:7px 8px}
+  .ts-transport select{width:auto;padding:4px 7px;font-size:12px;font-weight:800}
+  .ts-play-main{min-width:86px;font-size:12.5px}
   .ts-clip-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;background:var(--inset);border:1px solid var(--line);border-radius:11px;padding:7px 9px}
   .ts-sidebar{background:var(--inset);border:1px solid var(--line);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:8px;max-height:760px;position:sticky;top:64px}
   .ts-side-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
@@ -9968,7 +10057,7 @@ DASHBOARD_HTML = """<!doctype html>
   .ts-filter-row{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11.5px;color:var(--mut)}
   .ts-filter-row input[type=range]{flex:1;accent-color:var(--blue)}
   .ts-bursts{display:flex;flex-direction:column;gap:6px;overflow-y:auto;padding-right:2px;flex:1;min-height:180px;max-height:560px}
-  .ts-ev-card{display:grid;grid-template-columns:96px minmax(0,1fr);gap:8px;align-items:center;background:#101824;border:1px solid #223246;border-radius:9px;padding:6px;cursor:pointer;text-align:left;transition:border-color .12s ease,background-color .12s ease}
+  .ts-ev-card{display:grid;grid-template-columns:96px minmax(0,1fr);gap:8px;align-items:center;background:#101824;border:1px solid #223246;border-radius:9px;padding:6px;cursor:pointer;text-align:left;transition:border-color .12s ease,background-color .12s ease;flex-shrink:0}
   .ts-ev-card:hover{border-color:var(--blue);background:#152030}
   .ts-ev-card.on{border-color:var(--green);background:rgba(34,197,94,.12)}
   .ts-ev-thumb{width:96px;height:54px;border-radius:6px;background:#05080d;object-fit:cover;display:block}
@@ -9978,12 +10067,44 @@ DASHBOARD_HTML = """<!doctype html>
   .ts-ev-bar{height:4px;border-radius:999px;background:#1b2838;overflow:hidden}
   .ts-ev-bar>span{display:block;height:100%;border-radius:999px}
   .ts-ev-foot{display:flex;align-items:center;justify-content:space-between;gap:4px}
-  .ts-ev-clip{border:1px solid #2d4057;background:#162231;color:#cbd5e1;border-radius:5px;padding:1px 6px;font:800 10px/1.3 inherit;cursor:pointer}
+  .ts-ev-clip{border:1px solid #2d4057;background:#162231;color:#cbd5e1;border-radius:5px;padding:2px 7px;font:800 10.5px/1.3 inherit;cursor:pointer}
   .ts-ev-clip:hover{border-color:var(--amber);color:#fde68a}
+  .nvr-cmdbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 13px;background:var(--card);border:1px solid var(--line);border-radius:13px;margin-bottom:12px}
+  .nvr-cmd-l,.nvr-cmd-c,.nvr-cmd-r{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .nvr-cmd-title{font:900 16px/1.1 inherit;color:#f1f5f9;display:inline-flex;align-items:center;gap:8px}
+  .nvr-date-nav{display:inline-flex;align-items:center;gap:3px;background:var(--inset);border:1px solid var(--line);border-radius:10px;padding:2px 4px}
+  .nvr-day-sel{background:transparent;border:0;color:var(--fg);font:800 12.5px/1.2 inherit;padding:4px 6px;width:auto;min-width:165px;max-width:255px;cursor:pointer}
+  .nvr-day-sel option{background:#0d1219;color:#eef3f9}
+  .nvr-filter-summary{width:100%;display:flex;align-items:center;justify-content:space-between;gap:6px;background:#0e1520;border:1px solid var(--line);border-radius:9px;padding:7px 10px;color:#cbd5e1;font:700 11.5px/1.2 inherit;cursor:pointer;text-align:left}
+  .nvr-filter-summary:hover{border-color:#3a5270;color:#fff}
+  .sec-stage{position:relative;width:100%;background:#04070b;border-radius:12px;border:1px solid var(--line);overflow:hidden;user-select:none}
+  .sec-stage:fullscreen{border-radius:0;border:0;height:100vh;display:flex;flex-direction:column;justify-content:center}
+  .sec-stage-grid{display:grid;grid-template-columns:1fr;gap:4px;background:#04070b}
+  .sec-stage-grid.dual{grid-template-columns:1fr 1fr}
+  .sec-pane{position:relative;aspect-ratio:16/9;background:#04070b;overflow:hidden;cursor:pointer;display:flex;align-items:center;justify-content:center}
+  .sec-pane img,.sec-pane video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block;background:#000}
+  .sec-pane img{z-index:1}
+  .sec-pane video{z-index:2}
+  .sec-pane-lbl{position:absolute;left:9px;bottom:9px;z-index:5;padding:3px 8px;border-radius:6px;background:rgba(7,11,17,.80);border:1px solid rgba(255,255,255,.12);font:800 11px/1.2 ui-monospace,Consolas,monospace;color:#cbd5e1;pointer-events:none}
+  .sec-pane-focus{position:absolute;right:9px;bottom:9px;z-index:6;opacity:0;transition:opacity .15s ease}
+  .sec-pane:hover .sec-pane-focus{opacity:1}
+  .sec-ev-list{display:flex;flex-direction:column;gap:10px;overflow-y:auto;padding-right:3px;flex:1;min-height:220px;max-height:600px}
+  .sec-ev-card{background:#0e1520;border:1px solid #223246;border-radius:10px;overflow:hidden;cursor:pointer;transition:border-color .13s ease,transform .1s ease;flex-shrink:0}
+  .sec-ev-card:hover{border-color:#38bdf8;background:#131d2c}
+  .sec-ev-card.on{border-color:#22c55e;box-shadow:0 0 0 1px rgba(34,197,94,.4)}
+  .sec-ev-media{position:relative;aspect-ratio:16/9;background:#05080d;overflow:hidden}
+  .sec-ev-media img{width:100%;height:100%;object-fit:cover;display:block}
+  .sec-ev-tag{position:absolute;top:7px;left:7px;z-index:2;padding:2px 8px;border-radius:6px;font:900 10.5px/1.25 inherit;backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.14)}
+  .sec-ev-tag.person{background:rgba(14,116,144,.86);color:#e0f2fe;border-color:rgba(56,189,248,.55)}
+  .sec-ev-tag.motion{background:rgba(146,64,14,.86);color:#fef3c7;border-color:rgba(245,158,11,.55)}
+  .sec-ev-dur{position:absolute;right:7px;bottom:7px;z-index:2;padding:2px 6px;border-radius:5px;background:rgba(5,8,13,.84);color:#f1f5f9;font:800 10.5px/1.2 ui-monospace,Consolas,monospace}
+  .sec-ev-foot{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 9px;font-size:11.5px;color:#cbd5e1}
+  .sec-ev-time{font:800 12px/1.2 ui-monospace,Consolas,monospace;color:#f8fafc}
   @media (max-width:1100px){
     .ts-workspace{grid-template-columns:1fr}
     .ts-sidebar{position:static;max-height:none}
-    .ts-bursts{max-height:380px}
+    .ts-bursts,.sec-ev-list{max-height:380px}
+    .sec-stage-grid.dual{grid-template-columns:1fr}
   }
   .cam-head-l{display:flex;align-items:center;gap:8px;min-width:0;flex:1;flex-wrap:wrap}
   .cam-head-r{display:flex;align-items:center;gap:6px;flex-shrink:0}
@@ -10242,8 +10363,13 @@ DASHBOARD_HTML = """<!doctype html>
       </button>
       <button class="nav-btn" type="button" data-nav="footage">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-        <span>Footage</span>
+        <span>Workouts</span>
         <span class="nav-end"><span id="navBadgeRet" class="nav-mini">14d</span></span>
+      </button>
+      <button class="nav-btn" type="button" data-nav="security">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        <span>24/7 Security</span>
+        <span class="nav-end"><span id="navBadgeSec" class="nav-mini">2 cam</span></span>
       </button>
       <button class="nav-btn" type="button" data-nav="shows">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
@@ -10265,7 +10391,7 @@ DASHBOARD_HTML = """<!doctype html>
       <a class="side-link" href="/denon" target="_blank"><span>Denon Remote</span><span>↗</span></a>
       <a class="side-link" href="/wallboard" target="_blank"><span>Wallboard View</span><span>↗</span></a>
       <a class="side-link" href="/stage" target="_blank"><span>TV Stage Screen</span><span>↗</span></a>
-      <div style="color:var(--mut);font-size:11px;padding:2px 4px">Shortcuts: keys <code>1</code>–<code>6</code></div>
+      <div style="color:var(--mut);font-size:11px;padding:2px 4px">Shortcuts: keys <code>1</code>–<code>7</code></div>
     </div>
   </aside>
 
@@ -10437,46 +10563,39 @@ DASHBOARD_HTML = """<!doctype html>
         </div>
       </section>
 
-      <!-- PAGE 3: FOOTAGE (14-DAY SCRUBBER & CLIPS) -->
+      <!-- PAGE 3: WORKOUT FOOTAGE (5-STATION WORKOUT SCRUBBER & CLIPS) -->
       <section class="page" data-page="footage">
-        <div class="page-head">
-          <div>
-            <h1>14-Day NVR Scrubber &amp; Saved Clips</h1>
-            <div class="page-sub">Continuous fMP4 playback on one master timeline with Workout &amp; 24/7 Motion filtering, instant thumbnail scrub, and 0ms sensitivity controls.</div>
-          </div>
-          <div class="ts-head-tools">
-            <span id="tsBackupPill" class="pill" hidden>24/7 Raw</span>
-            <button class="btn sec sm" id="tsCompactTodayBtn" type="button" title="Scan today's 24/7 raw backup on S: for motion + YOLO person tags + S330 audio now">⚡ Scan Today Now</button>
-            <div class="ts-seg-ctrl" role="group" aria-label="Source filter">
-              <button class="ts-seg-btn on" type="button" data-tssrc="all">All</button>
-              <button class="ts-seg-btn" type="button" data-tssrc="workout">Workouts</button>
-              <button class="ts-seg-btn" type="button" data-tssrc="motion">24/7 Motion</button>
+        <div class="nvr-cmdbar">
+          <div class="nvr-cmd-l">
+            <div class="nvr-cmd-title">
+              <span>Workout Footage</span>
+              <span id="tsScanPill" class="pill live" hidden>Scanning v2…</span>
+              <span id="tsStatusPill" class="pill live">READY</span>
             </div>
-            <button class="btn sec sm" id="tsRefreshBtn" type="button">↻ Refresh Tapes</button>
+          </div>
+          <div class="nvr-cmd-c">
+            <div class="nvr-date-nav">
+              <button class="btn sec sm" id="tsPrevDayBtn" type="button" title="Older day">◀</button>
+              <select id="tsDaySel" class="nvr-day-sel" aria-label="Workout day"></select>
+              <button class="btn sec sm" id="tsNextDayBtn" type="button" title="Newer day">▶</button>
+            </div>
+            <select id="tsSessionSel" class="nvr-day-sel" style="background:var(--inset);border:1px solid var(--line);border-radius:10px;padding:5px 9px" hidden aria-label="Workout session"></select>
+          </div>
+          <div class="nvr-cmd-r">
+            <button class="btn sec sm" id="tsLiveBufBtn" type="button" hidden><span class="dot live"></span>Live Ring</button>
+            <button class="btn sec sm" id="tsRefreshBtn" type="button">↻ Refresh</button>
           </div>
         </div>
 
-        <div class="card" id="tapeScrubCard">
-          <h2>
-            <span>14-Day Activity Tape Scrubber</span>
-            <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap">
-              <span id="tsScanPill" class="pill live" hidden>Scanning v2…</span>
-              <span id="tsStatusPill" class="pill live">READY</span>
-            </span>
-          </h2>
-          <div class="eyebrow">Day</div>
-          <div id="tsDayStrip" class="ts-strip"></div>
-          <div id="tsSessionRow" hidden>
-            <div class="eyebrow" style="margin-top:4px">View / Session</div>
-            <div id="tsSessionStrip" class="ts-strip"></div>
-          </div>
-          <div class="eyebrow" style="margin-top:4px">Camera Angle</div>
-          <div id="tsCamStrip" class="ts-strip"></div>
+        <div class="card" id="tapeScrubCard" style="padding:12px">
+          <div id="tsCamStrip" class="ts-strip" style="margin:0 0 8px"></div>
+          <div id="tsDayStrip" hidden></div>
+          <div id="tsSessionRow" hidden><div id="tsSessionStrip"></div></div>
 
-          <div class="ts-workspace">
+          <div class="ts-workspace" style="margin-top:0">
             <div class="ts-player-col">
               <div class="ts-stage" id="tsStage">
-                <div id="tsTimeHud" class="ts-hud">Select a session to scrub</div>
+                <div id="tsTimeHud" class="ts-hud">Select a workout to scrub</div>
                 <div class="ts-stage-tools" onclick="event.stopPropagation()">
                   <span id="tsPlayBadge" class="pill live" hidden>PLAYING</span>
                   <button class="btn sm sec" id="tsFsBtn" type="button" title="Fullscreen (F)">⤢</button>
@@ -10524,13 +10643,12 @@ DASHBOARD_HTML = """<!doctype html>
                     <span id="tsHoverScore">0.0</span>
                   </div>
                 </div>
-                <canvas id="tsTimelineCanvas" width="1000" height="86"></canvas>
+                <canvas id="tsTimelineCanvas" width="1000" height="82"></canvas>
                 <div class="ts-rail-foot">
                   <span id="tsStartLbl">--:--</span>
                   <span class="ts-legend">
-                    <span><span class="ts-sw" style="background:#22c55e"></span>Workout</span>
-                    <span><span class="ts-sw" style="background:#a855f7"></span>24/7 Motion</span>
-                    <span><span class="ts-sw" style="background:#38bdf8"></span>Peak</span>
+                    <span><span class="ts-sw" style="background:#22c55e"></span>Activity</span>
+                    <span><span class="ts-sw" style="background:#38bdf8"></span>Peak Set</span>
                     <span><span class="ts-sw" style="background:#f59e0b"></span>In–Out [ ]</span>
                   </span>
                   <span id="tsCurLbl" style="color:#eaf4ff">--:--:--</span>
@@ -10539,13 +10657,13 @@ DASHBOARD_HTML = """<!doctype html>
               </div>
 
               <div class="ts-transport">
-                <button class="btn sec sm" id="tsPrevBurstBtn" type="button" title="Previous motion event (,)">⏮ Prev</button>
+                <button class="btn sec sm" id="tsPrevBurstBtn" type="button" title="Previous set/event (,)">⏮ Prev</button>
                 <button class="btn sec sm" type="button" data-tsstep="-10">-10s</button>
                 <button class="btn sec sm" type="button" data-tsstep="-2">-2s</button>
                 <button class="btn ok sm ts-play-main" id="tsPlayBtn" type="button" title="Play / Pause continuous stream (Space)">▶ Play</button>
                 <button class="btn sec sm" type="button" data-tsstep="2">+2s</button>
                 <button class="btn sec sm" type="button" data-tsstep="10">+10s</button>
-                <button class="btn sec sm" id="tsNextBurstBtn" type="button" title="Next motion event (.)">Next ⏭</button>
+                <button class="btn sec sm" id="tsNextBurstBtn" type="button" title="Next set/event (.)">Next ⏭</button>
                 <select id="tsSpeedSel" aria-label="Playback speed" title="Playback speed">
                   <option value="0.25">0.25×</option>
                   <option value="0.5">0.5×</option>
@@ -10556,9 +10674,10 @@ DASHBOARD_HTML = """<!doctype html>
                 </select>
                 <button class="btn sec sm" id="tsMotionOnlyBtn" type="button" title="Auto-skip quiet rest zones during playback (M)">⚡ Motion Only</button>
                 <button class="btn sec sm" id="tsAudioBtn" type="button" title="Toggle synced S330 room audio">🔇 Audio</button>
+                <button class="btn sec sm" id="tsClipToggleBtn" type="button" title="Open clip export bar">✂ Clip</button>
               </div>
 
-              <div class="ts-clip-bar">
+              <div class="ts-clip-bar" id="tsClipBar" hidden>
                 <button class="btn sec sm" id="tsSetInBtn" type="button">Set In [</button>
                 <button class="btn sec sm" id="tsSetOutBtn" type="button">Set Out ]</button>
                 <button class="btn sec sm" id="tsClearRangeBtn" type="button">Clear</button>
@@ -10575,12 +10694,16 @@ DASHBOARD_HTML = """<!doctype html>
             <aside class="ts-sidebar">
               <div class="ts-side-head">
                 <div class="ts-side-title">
-                  <span>Motion Events</span>
+                  <span>Lift &amp; Motion Events</span>
                   <span id="tsEvCountPill" class="pill ok">0</span>
                 </div>
-                <button class="btn sec sm" id="tsRescanBtn" type="button" title="Re-analyze recordings with Motion Engine v2">↻ Re-scan</button>
+                <button class="btn sec sm" id="tsRescanBtn" type="button" title="Re-analyze workout recordings with Motion Engine v2">↻ Re-scan</button>
               </div>
-              <div class="ts-filter-box">
+              <button class="nvr-filter-summary" id="tsFilterToggleBtn" type="button">
+                <span id="tsFilterSummaryTxt">⚙ Filters: Balanced 1.5 · 5s+ · This Cam</span>
+                <span>▾</span>
+              </button>
+              <div class="ts-filter-box" id="tsFilterDrawer" hidden>
                 <div class="ts-filter-row">
                   <span>Sensitivity</span>
                   <input id="tsSensSlider" type="range" min="0.6" max="8.0" step="0.1" value="1.5">
@@ -10609,17 +10732,9 @@ DASHBOARD_HTML = """<!doctype html>
                     <button class="ts-seg-btn" type="button" data-tsscope="all">All Cams</button>
                   </div>
                 </div>
-                <div class="ts-filter-row">
-                  <span>Tag</span>
-                  <div class="ts-seg-ctrl" role="group" aria-label="Event tag filter">
-                    <button class="ts-seg-btn on" type="button" data-tstag="all">All Events</button>
-                    <button class="ts-seg-btn" type="button" data-tstag="person">👤 Person</button>
-                    <button class="ts-seg-btn" type="button" data-tstag="nonperson">⚡ Non-Person</button>
-                  </div>
-                </div>
               </div>
               <div id="tsBurstList" class="ts-bursts">
-                <span style="font-size:12px;color:var(--mut)">Select a day/session above to inspect motion events.</span>
+                <span style="font-size:12px;color:var(--mut)">Select a workout above to inspect events.</span>
               </div>
             </aside>
           </div>
@@ -10631,6 +10746,164 @@ DASHBOARD_HTML = """<!doctype html>
             <span id="calBadge" class="pill">0 / 5 clips for pose calibration</span>
           </h2>
           <div id="clipList" style="color:var(--mut)">No clips saved yet.</div>
+        </div>
+      </section>
+
+      <!-- PAGE 4: 24/7 SECURITY (DISCRETE 2-CAM FULL-FRAME NVR) -->
+      <section class="page" data-page="security">
+        <div class="nvr-cmdbar">
+          <div class="nvr-cmd-l">
+            <div class="nvr-cmd-title">
+              <span>24/7 Security</span>
+              <span id="secRawPill" class="pill" hidden>S: 24/7 Raw</span>
+              <span id="secStatusPill" class="pill live">READY</span>
+            </div>
+          </div>
+          <div class="nvr-cmd-c">
+            <div class="nvr-date-nav">
+              <button class="btn sec sm" id="secPrevDayBtn" type="button" title="Older day">◀</button>
+              <select id="secDaySel" class="nvr-day-sel" aria-label="Security date"></select>
+              <button class="btn sec sm" id="secNextDayBtn" type="button" title="Newer day">▶</button>
+            </div>
+          </div>
+          <div class="nvr-cmd-r">
+            <div class="ts-seg-ctrl" role="group" aria-label="2-Camera layout">
+              <button class="ts-seg-btn on" type="button" data-secview="Rack Cam">Rack Cam</button>
+              <button class="ts-seg-btn" type="button" data-secview="Smith Cam">Smith Cam</button>
+              <button class="ts-seg-btn" type="button" data-secview="dual">Dual View</button>
+            </div>
+            <button class="btn sec sm" id="secCompactTodayBtn" type="button" title="Scan today's raw S: HDD buffer now">⚡ Scan Today</button>
+            <button class="btn sec sm" id="secRefreshBtn" type="button" title="Refresh 24/7 security archives">↻</button>
+          </div>
+        </div>
+
+        <div class="card" id="secNvrCard" style="padding:12px">
+          <div class="ts-workspace" style="margin-top:0">
+            <div class="ts-player-col">
+              <div class="sec-stage" id="secStage">
+                <div id="secTimeHud" class="ts-hud">Select a day or motion event</div>
+                <div class="ts-stage-tools" onclick="event.stopPropagation()">
+                  <span id="secPlayBadge" class="pill live" hidden>PLAYING</span>
+                  <button class="btn sm sec" id="secFsBtn" type="button" title="Fullscreen (F)">⤢</button>
+                </div>
+                <div class="sec-stage-grid" id="secStageGrid">
+                  <div class="sec-pane" id="secPaneA">
+                    <img id="secFrameImgA" alt="" hidden>
+                    <video id="secVideoA" playsinline hidden></video>
+                    <span class="sec-pane-lbl" id="secLblA">RACK CAM · FULL</span>
+                    <button class="btn sec sm sec-pane-focus" id="secFocusABtn" type="button" hidden>Focus</button>
+                  </div>
+                  <div class="sec-pane" id="secPaneB" hidden>
+                    <img id="secFrameImgB" alt="" hidden>
+                    <video id="secVideoB" muted playsinline hidden></video>
+                    <span class="sec-pane-lbl" id="secLblB">SMITH CAM · FULL</span>
+                    <button class="btn sec sm sec-pane-focus" id="secFocusBBtn" type="button">Focus</button>
+                  </div>
+                </div>
+                <div id="secBuffering" class="ts-buffering" hidden>
+                  <span class="ts-spin"></span>
+                  <span id="secBufferLbl">Starting stream…</span>
+                </div>
+                <div id="secGapOverlay" class="ts-gap-overlay" hidden onclick="event.stopPropagation()">
+                  <div class="ts-gap-title" id="secGapTitle">No motion event at this time</div>
+                  <div class="ts-gap-sub" id="secGapSub">Quiet hours stripped by 1 AM compactor</div>
+                  <button class="btn sm" id="secJumpNextBtn" type="button">Jump to Next Event →</button>
+                </div>
+                <div id="secSkipToast" class="ts-skip-toast" hidden></div>
+              </div>
+
+              <div class="ts-rail-wrap" id="secRailWrap">
+                <div class="ts-rail-bar">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    <div class="ts-seg-ctrl" role="group" aria-label="Security gap mode">
+                      <button class="ts-seg-btn" type="button" id="secGapCollapseBtn" data-secgap="collapse">Collapse Quiet</button>
+                      <button class="ts-seg-btn on" type="button" id="secGapRealBtn" data-secgap="real">24h Clock</button>
+                    </div>
+                    <div class="ts-seg-ctrl" role="group" aria-label="Security timeline zoom">
+                      <button class="ts-seg-btn on" type="button" data-seczoom="fit">Fit</button>
+                      <button class="ts-seg-btn" type="button" data-seczoom="21600">6h</button>
+                      <button class="ts-seg-btn" type="button" data-seczoom="3600">1h</button>
+                      <button class="ts-seg-btn" type="button" data-seczoom="900">15m</button>
+                      <button class="ts-seg-btn" type="button" data-seczoom="300">5m</button>
+                    </div>
+                    <button class="btn sec sm" id="secPanLeftBtn" type="button" hidden title="Pan earlier">◀</button>
+                    <button class="btn sec sm" id="secPanRightBtn" type="button" hidden title="Pan later">▶</button>
+                  </div>
+                  <div id="secRunStrip" class="ts-run-strip"></div>
+                </div>
+
+                <div id="secHoverPop" class="ts-hover-pop" hidden>
+                  <img id="secHoverImg" alt="" hidden>
+                  <div id="secHoverGap" class="ts-hover-nogap" hidden>Quiet (no motion)</div>
+                  <div class="ts-hover-meta">
+                    <span id="secHoverTime">--:--:--</span>
+                    <span id="secHoverTag">0.0</span>
+                  </div>
+                </div>
+                <canvas id="secTimelineCanvas" width="1000" height="84"></canvas>
+                <div class="ts-rail-foot">
+                  <span id="secStartLbl">--:--</span>
+                  <span class="ts-legend">
+                    <span><span class="ts-sw" style="background:#38bdf8"></span>👤 Person</span>
+                    <span><span class="ts-sw" style="background:#f59e0b"></span>⚡ Non-Person Motion</span>
+                    <span><span class="ts-sw" style="background:#22c55e"></span>Export [ ]</span>
+                  </span>
+                  <span id="secCurLbl" style="color:#eaf4ff">--:--:--</span>
+                  <span id="secEndLbl">--:--</span>
+                </div>
+              </div>
+
+              <div class="ts-transport">
+                <button class="btn sec sm" id="secPrevEvBtn" type="button" title="Previous event (,)">⏮ Prev</button>
+                <button class="btn sec sm" type="button" data-secstep="-10">-10s</button>
+                <button class="btn ok sm ts-play-main" id="secPlayBtn" type="button" title="Play / Pause (Space)">▶ Play</button>
+                <button class="btn sec sm" type="button" data-secstep="10">+10s</button>
+                <button class="btn sec sm" id="secNextEvBtn" type="button" title="Next event (.)">Next ⏭</button>
+                <select id="secSpeedSel" aria-label="Playback speed">
+                  <option value="0.5">0.5×</option>
+                  <option value="1" selected>1×</option>
+                  <option value="2">2×</option>
+                  <option value="4">4×</option>
+                </select>
+                <button class="btn sec sm on" id="secAudioBtn" type="button" title="Toggle baked-in stream audio">🔊 Stream Audio</button>
+                <button class="btn sec sm" id="secClipToggleBtn" type="button" title="Export incident clip to Drive">💾 Export Incident</button>
+              </div>
+
+              <div class="ts-clip-bar" id="secClipBar" hidden>
+                <button class="btn sec sm" id="secSetInBtn" type="button">Set In [</button>
+                <button class="btn sec sm" id="secSetOutBtn" type="button">Set Out ]</button>
+                <button class="btn sec sm" id="secClearRangeBtn" type="button">Clear</button>
+                <span id="secRangeInfo" style="font-size:11px;color:var(--mut);font-family:ui-monospace,Consolas,monospace">Default +30s</span>
+                <input id="secClipLabel" type="text" placeholder="Incident label (e.g. Check leak / Delivery)" style="flex:1;min-width:165px;padding:5px 9px;font-size:12px">
+                <button class="btn sm" id="secSaveClipBtn" type="button">💾 Save Full-Frame Clip</button>
+                <span id="secOut" style="font-size:12px;color:var(--mut)"></span>
+              </div>
+            </div>
+
+            <aside class="ts-sidebar">
+              <div class="ts-side-head">
+                <div class="ts-side-title">
+                  <span>Surveillance Events</span>
+                  <span id="secEvCountPill" class="pill ok">0</span>
+                </div>
+              </div>
+              <div class="ts-filter-box" style="gap:6px">
+                <div class="ts-seg-ctrl" style="width:100%;justify-content:space-between" role="group" aria-label="Security event tag filter">
+                  <button class="ts-seg-btn on" style="flex:1" type="button" id="secTagAllBtn" data-sectag="all">All (0)</button>
+                  <button class="ts-seg-btn" style="flex:1" type="button" id="secTagPersonBtn" data-sectag="person">👤 Person (0)</button>
+                  <button class="ts-seg-btn" style="flex:1" type="button" id="secTagOtherBtn" data-sectag="nonperson">⚡ Other (0)</button>
+                </div>
+                <div class="ts-seg-ctrl" style="width:100%;justify-content:space-between" role="group" aria-label="Security camera filter">
+                  <button class="ts-seg-btn on" style="flex:1" type="button" data-seccam="both">Both Cams</button>
+                  <button class="ts-seg-btn" style="flex:1" type="button" data-seccam="Rack Cam">Rack Cam</button>
+                  <button class="ts-seg-btn" style="flex:1" type="button" data-seccam="Smith Cam">Smith Cam</button>
+                </div>
+              </div>
+              <div id="secEventList" class="sec-ev-list">
+                <span style="font-size:12px;color:var(--mut)">No 24/7 security events yet — click ⚡ Scan Today to compact raw buffer now.</span>
+              </div>
+            </aside>
+          </div>
         </div>
       </section>
 
@@ -11741,7 +12014,7 @@ let latestShowsList = [];
 
 const tsState = {
   loaded: false,
-  sourceFilter: 'all',
+  sourceFilter: 'workout',
   days: [],
   live: null,
   selectedDayKey: '',
@@ -13753,9 +14026,9 @@ async function pollStatus() {
     const badge = $('svcBadge');
     badge.textContent = st.recording ? (st.paused ? 'PAUSED' : 'RECORDING') : (st.backup247Enabled ? '24/7 RAW (S:)' : 'STANDBY RING');
     badge.className = 'pill ' + (st.recording ? 'ok' : 'live');
-    const bp = $('tsBackupPill');
+    const bp = $('secRawPill');
+    const b24 = st.backup247 || {};
     if (bp) {
-      const b24 = st.backup247 || {};
       if (b24.compacting) {
         const pr = b24.progress || {};
         bp.hidden = false;
@@ -13769,6 +14042,10 @@ async function pollStatus() {
       } else {
         bp.hidden = true;
       }
+    }
+    if ($('navBadgeSec')) {
+      const pr = b24.progress || {};
+      $('navBadgeSec').textContent = b24.compacting ? `${pr.pct || 0}%` : (st.backup247Enabled ? '2 CAMS' : 'OFF');
     }
     $('subInfo').innerHTML = `Storage: <code>${escHtml(st.disk.root)}</code> · <b>${st.disk.freeGb} GB</b> free / ${st.disk.totalGb} GB`;
     if ($('navBadgeRet') && cfg && cfg.retentionDays) $('navBadgeRet').textContent = `${cfg.retentionDays}d`;
@@ -14808,12 +15085,14 @@ async function init() {
   wireRealignModal();
   wireNavigation();
   wireTapeScrubber();
+  wireSecurityNvr();
   navigatePage(pageFromHash(), false);
   const initRealign = realignSlugFromHash();
   if (initRealign) openRealignModal(initRealign);
   setInterval(drawAllCanvases, 100);
-  await Promise.all([pollStatus(), pollVoiceStatus(), pollAudioStatus(), pollVoiceAb(), pollClips(), loadShows(), loadTapes()]);
+  await Promise.all([pollStatus(), pollVoiceStatus(), pollAudioStatus(), pollVoiceAb(), pollClips(), loadShows(), loadTapes(), loadSecurityTapes()]);
   if (activePage === 'footage') ensureScrubberTimeline();
+  if (activePage === 'security') ensureSecTimeline();
   pollLoop(pollStatus, 2000);
   pollLoop(pollVoiceStatus, 3000, () => activePage === 'audio' || activePage === 'overview');
   pollLoop(pollAudioStatus, 5000, () => activePage === 'audio' || activePage === 'gym' || activePage === 'overview');
@@ -17079,7 +17358,8 @@ if ($('fxStopTheaterBtn')) $('fxStopTheaterBtn').onclick = () => saveFxHooks({ t
 const PAGE_TITLES = {
   overview: 'Overview',
   cameras: 'Cameras & Calibration',
-  footage: 'Footage · 14-Day Scrubber',
+  footage: 'Workouts · 5-Angle NVR',
+  security: '24/7 Security · 2-Cam NVR',
   shows: 'Show Lab',
   gym: 'Gym & Displays',
   audio: 'Audio & Voice',
@@ -17097,6 +17377,9 @@ function navigatePage(pageId, pushHash = true) {
   if (prevPage === 'footage' && next !== 'footage') {
     stopTapePlayback(false);
     stopTapeScanPoll();
+  }
+  if (prevPage === 'security' && next !== 'security') {
+    stopSecPlayback(false);
   }
   if (prevPage === 'audio' && next !== 'audio' && typeof _wsSchedulePoll === 'function') {
     _wsSchedulePoll(0);
@@ -17125,6 +17408,11 @@ function navigatePage(pageId, pushHash = true) {
       drawTapeTimeline();
     });
     pollClips();
+  } else if (next === 'security') {
+    requestAnimationFrame(() => {
+      ensureSecTimeline();
+      drawSecTimeline();
+    });
   } else if (next === 'audio') {
     pollVoiceStatus();
     pollBtButtonStatus();
@@ -17149,6 +17437,7 @@ function wireNavigation() {
   });
   window.addEventListener('resize', () => {
     if (activePage === 'footage') drawTapeTimeline();
+    if (activePage === 'security') drawSecTimeline();
   });
   window.addEventListener('beforeunload', () => {
     if (tsState.playing && navigator.sendBeacon) {
@@ -17156,14 +17445,20 @@ function wireNavigation() {
         navigator.sendBeacon('/api/tape/stream/stop', new Blob([JSON.stringify({ streamId: tsState.streamId })], { type: 'application/json' }));
       } catch {}
     }
+    if (secState.playing && navigator.sendBeacon) {
+      try {
+        navigator.sendBeacon('/api/tape/stream/stop', new Blob([JSON.stringify({ streamId: secState.streamIdA })], { type: 'application/json' }));
+        navigator.sendBeacon('/api/tape/stream/stop', new Blob([JSON.stringify({ streamId: secState.streamIdB })], { type: 'application/json' }));
+      } catch {}
+    }
   });
   document.addEventListener('keydown', (ev) => {
     if (mmState.open || raState.open) return;
     const tag = (ev.target && ev.target.tagName) || '';
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || ev.ctrlKey || ev.metaKey || ev.altKey) return;
-    const pageKeys = ['overview', 'cameras', 'footage', 'shows', 'gym', 'audio'];
+    const pageKeys = ['overview', 'cameras', 'footage', 'security', 'shows', 'gym', 'audio'];
     const num = Number(ev.key);
-    if (num >= 1 && num <= 6 && !Number.isNaN(num)) {
+    if (num >= 1 && num <= 7 && !Number.isNaN(num)) {
       navigatePage(pageKeys[num - 1]);
       return;
     }
@@ -17177,6 +17472,15 @@ function wireNavigation() {
       else if (ev.key === '.') { ev.preventDefault(); jumpActivityBurst(1); }
       else if (ev.key === 'm' || ev.key === 'M') { ev.preventDefault(); toggleMotionOnly(); }
       else if (ev.key === 'f' || ev.key === 'F') { ev.preventDefault(); toggleStageFullscreen(); }
+    } else if (activePage === 'security' && secState.timeline && secState.timeline.segmentCount > 0) {
+      if (ev.key === 'ArrowLeft') { ev.preventDefault(); stepSecScrubSec(ev.shiftKey ? -10 : -2); }
+      else if (ev.key === 'ArrowRight') { ev.preventDefault(); stepSecScrubSec(ev.shiftKey ? 10 : 2); }
+      else if (ev.key === ' ') { ev.preventDefault(); playSecWindow(); }
+      else if (ev.key === '[') { setSecInOut('in'); }
+      else if (ev.key === ']') { setSecInOut('out'); }
+      else if (ev.key === ',') { ev.preventDefault(); jumpSecEvent(-1); }
+      else if (ev.key === '.') { ev.preventDefault(); jumpSecEvent(1); }
+      else if (ev.key === 'f' || ev.key === 'F') { ev.preventDefault(); toggleSecFullscreen(); }
     }
   });
   if ($('topStopShowBtn')) $('topStopShowBtn').onclick = () => { stopLocalRyderSim(); stopShow(); };
@@ -17354,34 +17658,56 @@ function ensureScrubberTimeline() {
 }
 
 function renderTapeDayStrip() {
-  const strip = $('tsDayStrip');
-  if (!strip) return;
-  const pills = [];
-  if (tsState.live) {
-    const on = tsState.selectedDayKey === 'live' ? ' on' : '';
-    pills.push(`<button class="ts-pill${on}" type="button" data-tsday="live"><span class="dot live"></span>Live Buffer · ${fmtDurShort(tsState.live.durationSec)}</button>`);
+  const sel = $('tsDaySel');
+  const liveBtn = $('tsLiveBufBtn');
+  if (liveBtn) {
+    liveBtn.hidden = !tsState.live;
+    liveBtn.classList.toggle('on', tsState.selectedDayKey === 'live');
+    if (tsState.live) liveBtn.innerHTML = `<span class="dot live"></span>Live Ring · ${fmtDurShort(tsState.live.durationSec)}`;
   }
-  tsState.days.forEach(d => {
-    const on = tsState.selectedDayKey === d.date ? ' on' : '';
-    const hasActive = (d.tapes || []).some(t => t.isActive);
-    const dot = hasActive ? '<span class="dot ok"></span>' : '';
-    const recSec = d.recordedSec != null ? d.recordedSec : d.totalDurationSec;
-    const wNames = Array.isArray(d.workoutNames) && d.workoutNames.length ? d.workoutNames.slice(0, 2).join(', ') : '';
-    const wTag = wNames ? `<span class="ts-pill-tag w">${escHtml(wNames)}</span>` : '';
-    const mTag = (d.motionSec > 0) ? `<span class="ts-pill-tag m">24/7 ${fmtDurShort(d.motionSec)}</span>` : '';
-    pills.push(`<button class="ts-pill${on}" type="button" data-tsday="${escHtml(d.date)}">${dot}<span>${escHtml(d.label)}</span>${wTag}<span style="color:var(--mut)">${fmtDurShort(recSec)}</span>${mTag}</button>`);
-  });
-  if (!pills.length) {
-    const hint = tsState.sourceFilter === 'motion'
-      ? 'No 24/7 motion archives yet — movement outside workouts records automatically when enabled.'
-      : 'No rolling tapes yet.';
-    strip.innerHTML = `<span style="color:var(--mut);font-size:12px">${hint}</span>`;
-  } else {
-    strip.innerHTML = pills.join('');
+  if (sel) {
+    const opts = [];
+    if (tsState.live) {
+      opts.push(`<option value="live">Live Buffer · ${fmtDurShort(tsState.live.durationSec)}</option>`);
+    }
+    tsState.days.forEach(d => {
+      const recSec = d.recordedSec != null ? d.recordedSec : d.totalDurationSec;
+      const wNames = Array.isArray(d.workoutNames) && d.workoutNames.length ? d.workoutNames.slice(0, 2).join(', ') : `${d.tapeCount || 0} workout(s)`;
+      opts.push(`<option value="${escHtml(d.date)}">${escHtml(d.label)} · ${escHtml(wNames)} (${fmtDurShort(recSec)})</option>`);
+    });
+    if (!opts.length) {
+      opts.push('<option value="">No saved workouts yet</option>');
+    }
+    sel.innerHTML = opts.join('');
+    if (tsState.selectedDayKey && Array.from(sel.options).some(o => o.value === tsState.selectedDayKey)) {
+      sel.value = tsState.selectedDayKey;
+    }
+    sel.disabled = !tsState.days.length && !tsState.live;
   }
-  strip.querySelectorAll('[data-tsday]').forEach(b => {
-    b.onclick = () => selectTapeDay(b.dataset.tsday, true);
-  });
+  const idx = tsState.days.findIndex(d => d.date === tsState.selectedDayKey);
+  if ($('tsPrevDayBtn')) {
+    const canOlder = tsState.selectedDayKey === 'live' ? tsState.days.length > 0 : (idx >= 0 && idx + 1 < tsState.days.length);
+    $('tsPrevDayBtn').disabled = !canOlder;
+  }
+  if ($('tsNextDayBtn')) {
+    const canNewer = tsState.selectedDayKey !== 'live' && (idx > 0 || (idx === 0 && Boolean(tsState.live)));
+    $('tsNextDayBtn').disabled = !canNewer;
+  }
+}
+
+function stepTsDay(dir) {
+  if (dir < 0) {
+    if (tsState.selectedDayKey === 'live') {
+      if (tsState.days.length) selectTapeDay(tsState.days[0].date, true);
+    } else {
+      const idx = tsState.days.findIndex(d => d.date === tsState.selectedDayKey);
+      if (idx >= 0 && idx + 1 < tsState.days.length) selectTapeDay(tsState.days[idx + 1].date, true);
+    }
+  } else if (dir > 0) {
+    const idx = tsState.days.findIndex(d => d.date === tsState.selectedDayKey);
+    if (idx > 0) selectTapeDay(tsState.days[idx - 1].date, true);
+    else if (idx === 0 && tsState.live) selectTapeDay('live', true);
+  }
 }
 
 function unionCamerasForTapes(tapes) {
@@ -17398,13 +17724,13 @@ function selectTapeDay(dayKey, forceReload = false) {
   tsState.selectedDayKey = dayKey;
   renderTapeDayStrip();
   if (dayKey === 'live' && tsState.live) {
-    if ($('tsSessionRow')) $('tsSessionRow').hidden = true;
+    if ($('tsSessionSel')) $('tsSessionSel').hidden = true;
     selectTapeSession('', tsState.live.cameras || [], true, forceReload);
     return;
   }
   const day = tsState.days.find(d => d.date === dayKey);
   if (!day || !(day.tapes || []).length) {
-    if ($('tsSessionRow')) $('tsSessionRow').hidden = true;
+    if ($('tsSessionSel')) $('tsSessionSel').hidden = true;
     tsState.timeline = null;
     tsState.events = [];
     stopTapePlayback(false);
@@ -17416,43 +17742,26 @@ function selectTapeDay(dayKey, forceReload = false) {
   const tapes = day.tapes;
   const wholeId = `__day__:${day.date}`;
   const dayCams = unionCamerasForTapes(tapes);
-  const sessRow = $('tsSessionRow');
-  const sessStrip = $('tsSessionStrip');
   const validIds = new Set([wholeId, ...tapes.map(t => t.sessionId)]);
   let chosenSid = (!tsState.isLive && validIds.has(tsState.sessionId)) ? tsState.sessionId : (tapes.length > 1 ? wholeId : tapes[0].sessionId);
 
-  if (sessRow && sessStrip) {
+  const sSel = $('tsSessionSel');
+  if (sSel) {
+    sSel.hidden = false;
+    const recSec = day.recordedSec != null ? day.recordedSec : day.totalDurationSec;
+    const opts = [];
     if (tapes.length > 1) {
-      sessRow.hidden = false;
-      const wholeOn = (!tsState.isLive && chosenSid === wholeId) ? ' on' : '';
-      const recSec = day.recordedSec != null ? day.recordedSec : day.totalDurationSec;
-      const parts = [
-        `<button class="ts-pill${wholeOn}" type="button" data-tssess="${escHtml(wholeId)}"><span>Whole Day</span><span style="color:var(--mut)">${fmtDurShort(recSec)}</span></button>`,
-      ];
-      tapes.forEach(t => {
-        const on = (!tsState.isLive && t.sessionId === chosenSid) ? ' on' : '';
-        const dot = t.isActive ? '<span class="dot ok"></span>' : '';
-        const kTag = t.kind === 'motion'
-          ? '<span class="ts-pill-tag m">24/7</span>'
-          : '<span class="ts-pill-tag w">Workout</span>';
-        const title = (t.name && t.name !== t.sessionId) ? t.name : fmtClock(t.startMs, false);
-        const tDur = t.recordedSec != null ? t.recordedSec : t.durationSec;
-        parts.push(`<button class="ts-pill${on}" type="button" data-tssess="${escHtml(t.sessionId)}">${dot}${kTag}<span>${escHtml(title)}</span><span style="color:var(--mut)">${fmtDurShort(tDur)}</span></button>`);
-      });
-      sessStrip.innerHTML = parts.join('');
-      sessStrip.querySelectorAll('[data-tssess]').forEach(b => {
-        b.onclick = () => {
-          const sid = b.dataset.tssess;
-          const hit = tapes.find(x => x.sessionId === sid);
-          const cams = sid === wholeId ? dayCams : ((hit && hit.cameras) || dayCams);
-          sessStrip.querySelectorAll('[data-tssess]').forEach(x => x.classList.toggle('on', x.dataset.tssess === sid));
-          selectTapeSession(sid, cams, false, true);
-        };
-      });
+      opts.push(`<option value="${escHtml(wholeId)}">Whole Day (${tapes.length} workouts · ${fmtDurShort(recSec)})</option>`);
     } else {
-      sessRow.hidden = true;
       chosenSid = tapes[0].sessionId;
     }
+    tapes.forEach(t => {
+      const title = (t.name && t.name !== t.sessionId) ? t.name : fmtClock(t.startMs, false);
+      const tDur = t.recordedSec != null ? t.recordedSec : t.durationSec;
+      opts.push(`<option value="${escHtml(t.sessionId)}">${escHtml(title)} (${fmtDurShort(tDur)})</option>`);
+    });
+    sSel.innerHTML = opts.join('');
+    sSel.value = chosenSid;
   }
   const hit = tapes.find(t => t.sessionId === chosenSid);
   const cams = chosenSid === wholeId ? dayCams : ((hit && hit.cameras) || dayCams);
@@ -17990,7 +18299,16 @@ function clusterSampleRows(rows, isAllCams, minDurOverrideSec = null) {
     });
 }
 
+function updateTsFilterSummary() {
+  const el = $('tsFilterSummaryTxt');
+  if (!el) return;
+  const sens = Number(tsState.sensitivity || 1.5).toFixed(1);
+  const scope = tsState.allCamsEvents ? 'All Angles' : 'This Cam';
+  el.textContent = `⚙ Filters: ${sens} · ${tsState.minDurSec}s+ · ${scope}`;
+}
+
 function reclusterEventsOnly(redraw = true) {
+  updateTsFilterSummary();
   const tl = tsState.timeline;
   if (!tl || !tl.segmentCount) {
     tsState.events = [];
@@ -18126,6 +18444,10 @@ function renderTapeEvents() {
       if (!b) return;
       tsState.inMs = Math.max(tl.minMs, b.startMs - 2000);
       tsState.outMs = Math.min(tl.maxMs, b.endMs + 2000);
+      if ($('tsClipBar')) {
+        $('tsClipBar').hidden = false;
+        if ($('tsClipToggleBtn')) $('tsClipToggleBtn').classList.add('on');
+      }
       updateRangeInfo();
       drawTapeTimeline();
       showToast(`Range set: ${fmtClock(tsState.inMs)} → ${fmtClock(tsState.outMs)}`, 'ok');
@@ -18901,9 +19223,17 @@ function setScrubInOut(which) {
   if (which === 'in') {
     tsState.inMs = tsState.curMs;
     if (tsState.outMs != null && tsState.outMs <= tsState.inMs) tsState.outMs = null;
+    if ($('tsClipBar')) {
+      $('tsClipBar').hidden = false;
+      if ($('tsClipToggleBtn')) $('tsClipToggleBtn').classList.add('on');
+    }
   } else if (which === 'out') {
     tsState.outMs = tsState.curMs;
     if (tsState.inMs != null && tsState.outMs <= tsState.inMs) tsState.inMs = Math.max(0, tsState.outMs - 10000);
+    if ($('tsClipBar')) {
+      $('tsClipBar').hidden = false;
+      if ($('tsClipToggleBtn')) $('tsClipToggleBtn').classList.add('on');
+    }
   } else {
     tsState.inMs = null;
     tsState.outMs = null;
@@ -19168,19 +19498,46 @@ function wireTapeScrubber() {
     }, { passive: false });
   }
 
-  document.querySelectorAll('[data-tssrc]').forEach(btn => {
-    btn.onclick = () => {
-      const next = btn.dataset.tssrc || 'all';
-      if (tsState.sourceFilter === next) return;
-      stopTapePlayback(false);
-      tsState.sourceFilter = next;
-      document.querySelectorAll('[data-tssrc]').forEach(b => b.classList.toggle('on', b.dataset.tssrc === next));
-      tsState.timeline = null;
-      tsState.sessionId = '';
-      if ($('tsDayStrip')) $('tsDayStrip').innerHTML = `<span class="ts-pill" style="opacity:.7">Loading ${escHtml(next)}…</span>`;
-      loadTapes();
+  if ($('tsPrevDayBtn')) $('tsPrevDayBtn').onclick = () => stepTsDay(-1);
+  if ($('tsNextDayBtn')) $('tsNextDayBtn').onclick = () => stepTsDay(1);
+  if ($('tsDaySel')) {
+    $('tsDaySel').onchange = () => {
+      const k = $('tsDaySel').value;
+      if (k) selectTapeDay(k, true);
     };
-  });
+  }
+  if ($('tsLiveBufBtn')) {
+    $('tsLiveBufBtn').onclick = () => {
+      if (tsState.live) selectTapeDay('live', true);
+    };
+  }
+  if ($('tsSessionSel')) {
+    $('tsSessionSel').onchange = () => {
+      const sid = $('tsSessionSel').value;
+      if (!sid) return;
+      const day = tsState.days.find(d => d.date === tsState.selectedDayKey);
+      const tapes = (day && day.tapes) || [];
+      const wholeId = day ? `__day__:${day.date}` : '';
+      const hit = tapes.find(x => x.sessionId === sid);
+      const cams = sid === wholeId ? unionCamerasForTapes(tapes) : ((hit && hit.cameras) || unionCamerasForTapes(tapes));
+      selectTapeSession(sid, cams, false, true);
+    };
+  }
+  if ($('tsFilterToggleBtn') && $('tsFilterDrawer')) {
+    $('tsFilterToggleBtn').onclick = () => {
+      const nextHidden = !$('tsFilterDrawer').hidden;
+      $('tsFilterDrawer').hidden = nextHidden;
+      $('tsFilterToggleBtn').classList.toggle('on', !nextHidden);
+    };
+  }
+  if ($('tsClipToggleBtn') && $('tsClipBar')) {
+    $('tsClipToggleBtn').onclick = () => {
+      const nextHidden = !$('tsClipBar').hidden;
+      $('tsClipBar').hidden = nextHidden;
+      $('tsClipToggleBtn').classList.toggle('on', !nextHidden);
+    };
+  }
+  updateTsFilterSummary();
 
   document.querySelectorAll('[data-tsgap]').forEach(btn => {
     btn.onclick = () => setGapMode(btn.dataset.tsgap);
@@ -19200,7 +19557,6 @@ function wireTapeScrubber() {
   }
   if ($('tsFsBtn')) $('tsFsBtn').onclick = () => toggleStageFullscreen();
   if ($('tsRefreshBtn')) $('tsRefreshBtn').onclick = () => loadTapes().then(() => loadTapeTimeline(true));
-  if ($('tsCompactTodayBtn')) $('tsCompactTodayBtn').onclick = () => triggerTodayCompact();
   if ($('tsRescanBtn')) $('tsRescanBtn').onclick = () => triggerTapeRescan();
   if ($('tsPrevBurstBtn')) $('tsPrevBurstBtn').onclick = () => jumpActivityBurst(-1);
   if ($('tsNextBurstBtn')) $('tsNextBurstBtn').onclick = () => jumpActivityBurst(1);
@@ -19258,6 +19614,1570 @@ function wireTapeScrubber() {
   if ($('tsSetOutBtn')) $('tsSetOutBtn').onclick = () => setScrubInOut('out');
   if ($('tsClearRangeBtn')) $('tsClearRangeBtn').onclick = () => setScrubInOut('clear');
   if ($('tsSaveClipBtn')) $('tsSaveClipBtn').onclick = () => saveScrubberClip();
+}
+
+// =========================================================================
+// DISCRETE 24/7 SECURITY NVR CONTROLLER (#security · 2 Physical Full-Frame Cams)
+// =========================================================================
+const SEC_PHYSICAL_CAMS = ['Rack Cam', 'Smith Cam'];
+const secState = {
+  loaded: false,
+  days: [],
+  selectedDayKey: '',
+  sessionId: '',
+  viewMode: 'Rack Cam',
+  userPickedView: false,
+  tagFilter: 'all',
+  camFilter: 'both',
+  timelines: {},
+  timeline: null,
+  trackSegs: [],
+  collapseGaps: false,
+  manualGapModeKey: '',
+  zoomMode: 'fit',
+  viewStartFrac: 0,
+  viewEndFrac: 1,
+  curMs: 0,
+  inMs: null,
+  outMs: null,
+  playing: false,
+  playGen: 0,
+  streamIdA: 'secA_' + Math.random().toString(36).slice(2, 10),
+  streamIdB: 'secB_' + Math.random().toString(36).slice(2, 10),
+  streamStartMs: 0,
+  streamEndMs: 0,
+  speed: 1,
+  audioOn: true,
+  userMuted: false,
+  rafId: 0,
+  dragMode: '',
+  wasPlayingOnDrag: false,
+  panStartX: 0,
+  panStartFrac0: 0,
+  hoverFrac: null,
+  hoverMs: null,
+  packCache: new Map(),
+  packA: [],
+  packB: [],
+  packAbort: null,
+  packTimer: null,
+  frameTimer: null,
+  frameAbortA: null,
+  frameAbortB: null,
+  frameObjUrlA: '',
+  frameObjUrlB: '',
+  eventsAll: [],
+  eventsFiltered: [],
+  evObserver: null,
+  compactPollTimer: null,
+  tapesReqSeq: 0,
+  tapesAbort: null,
+  skipToastTimer: null,
+};
+
+function secPrimaryCam() {
+  return secState.viewMode === 'Smith Cam' ? 'Smith Cam' : 'Rack Cam';
+}
+
+function secMergeRuns(runsA, runsB) {
+  const all = [...(runsA || []), ...(runsB || [])]
+    .map(r => ({ startMs: Number(r.startMs), endMs: Math.max(Number(r.startMs) + 1000, Number(r.endMs)), kind: r.kind || 'motion' }))
+    .filter(r => r.startMs > 0)
+    .sort((a, b) => a.startMs - b.startMs);
+  if (!all.length) return [];
+  const merged = [all[0]];
+  for (let i = 1; i < all.length; i++) {
+    const cur = all[i];
+    const prev = merged[merged.length - 1];
+    if (cur.startMs <= prev.endMs + 2000) {
+      prev.endMs = Math.max(prev.endMs, cur.endMs);
+    } else {
+      merged.push(cur);
+    }
+  }
+  merged.forEach(r => { r.durationSec = Math.round((r.endMs - r.startMs) / 1000); });
+  return merged;
+}
+
+function buildActiveSecTimeline() {
+  const tlA = secState.timelines['Rack Cam'] || null;
+  const tlB = secState.timelines['Smith Cam'] || null;
+  if (secState.viewMode === 'dual') {
+    const mins = [tlA, tlB].filter(t => t && t.segmentCount > 0).map(t => Number(t.minMs || 0));
+    const maxs = [tlA, tlB].filter(t => t && t.segmentCount > 0).map(t => Number(t.maxMs || 0));
+    const runs = secMergeRuns(tlA && tlA.runs, tlB && tlB.runs);
+    const segCount = Number((tlA && tlA.segmentCount) || 0) + Number((tlB && tlB.segmentCount) || 0);
+    const recMs = runs.reduce((acc, r) => acc + Math.max(0, r.endMs - r.startMs), 0);
+    return {
+      minMs: mins.length ? Math.min(...mins) : 0,
+      maxMs: maxs.length ? Math.max(...maxs) : 0,
+      segmentCount: segCount,
+      recordedSec: Math.round(recMs / 1000),
+      runs,
+      hasEmbeddedAudio: Boolean((tlA && tlA.hasEmbeddedAudio) || (tlB && tlB.hasEmbeddedAudio)),
+    };
+  }
+  const cam = secPrimaryCam();
+  return secState.timelines[cam] || null;
+}
+
+function secMsToTrackFrac(ms) {
+  const tl = secState.timeline;
+  const segs = secState.trackSegs || [];
+  if (!tl || !segs.length) return 0;
+  if (ms <= tl.minMs) return 0;
+  if (ms >= tl.maxMs) return 1;
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    if (ms >= s.startMs && ms <= s.endMs) {
+      const span = Math.max(1, s.endMs - s.startMs);
+      return clamp(s.f0 + ((ms - s.startMs) / span) * (s.f1 - s.f0), 0, 1);
+    }
+    if (i + 1 < segs.length && ms < segs[i + 1].startMs) {
+      return segs[i].f1;
+    }
+  }
+  return 1;
+}
+
+function secTrackFracToMs(frac, snapGap = false) {
+  const f = clamp(frac, 0, 1);
+  const tl = secState.timeline;
+  const segs = secState.trackSegs || [];
+  if (!tl || !segs.length) return 0;
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    if (f <= s.f1 || i === segs.length - 1) {
+      const spanF = Math.max(1e-6, s.f1 - s.f0);
+      const ratio = clamp((f - s.f0) / spanF, 0, 1);
+      if (snapGap && s.kind === 'gap') {
+        const nextSeg = segs[i + 1];
+        if (nextSeg && nextSeg.kind === 'run') return nextSeg.startMs;
+        const prevSeg = segs[i - 1];
+        if (prevSeg && prevSeg.kind === 'run') return Math.max(prevSeg.startMs, prevSeg.endMs - 1000);
+      }
+      return Math.round(s.startMs + ratio * (s.endMs - s.startMs));
+    }
+  }
+  return tl.maxMs;
+}
+
+function secFindRunAtInList(runs, ms) {
+  const arr = Array.isArray(runs) ? runs : [];
+  for (let i = 0; i < arr.length; i++) {
+    const r = arr[i];
+    if (ms >= r.startMs - 500 && ms <= r.endMs + 500) {
+      return { run: r, idx: i, runs: arr };
+    }
+  }
+  return { run: null, idx: -1, runs: arr };
+}
+
+function secFindGapAt(ms) {
+  const tl = secState.timeline;
+  const runs = tl && Array.isArray(tl.runs) ? tl.runs : [];
+  if (!tl || !runs.length) return null;
+  if (ms < runs[0].startMs - 1500) {
+    return { gapStartMs: tl.minMs, gapEndMs: runs[0].startMs, gapDurSec: Math.round((runs[0].startMs - tl.minMs) / 1000), fallbackRun: runs[0] };
+  }
+  for (let i = 0; i < runs.length - 1; i++) {
+    const r0 = runs[i];
+    const r1 = runs[i + 1];
+    if (ms > r0.endMs + 1500 && ms < r1.startMs - 1500) {
+      return { gapStartMs: r0.endMs, gapEndMs: r1.startMs, gapDurSec: Math.round((r1.startMs - r0.endMs) / 1000), fallbackRun: r1 };
+    }
+  }
+  const last = runs[runs.length - 1];
+  if (ms > last.endMs + 1500) {
+    return { gapStartMs: last.endMs, gapEndMs: tl.maxMs, gapDurSec: Math.round((tl.maxMs - last.endMs) / 1000), fallbackRun: last };
+  }
+  return null;
+}
+
+function syncSecGapButtons(hasGaps) {
+  if ($('secGapCollapseBtn')) {
+    $('secGapCollapseBtn').classList.toggle('on', secState.collapseGaps);
+    $('secGapCollapseBtn').disabled = !hasGaps;
+  }
+  if ($('secGapRealBtn')) $('secGapRealBtn').classList.toggle('on', !secState.collapseGaps);
+}
+
+function syncSecZoomButtons() {
+  document.querySelectorAll('[data-seczoom]').forEach(b => b.classList.toggle('on', b.dataset.seczoom === secState.zoomMode));
+  const zoomed = (secState.viewEndFrac - secState.viewStartFrac) < 0.995;
+  if ($('secPanLeftBtn')) $('secPanLeftBtn').hidden = !zoomed;
+  if ($('secPanRightBtn')) $('secPanRightBtn').hidden = !zoomed;
+}
+
+function rebuildSecTrackMap() {
+  const tl = secState.timeline;
+  secState.trackSegs = [];
+  if (!tl || !tl.segmentCount) {
+    renderSecRunStrip([]);
+    return;
+  }
+  const minMs = Number(tl.minMs || 0);
+  const maxMs = Math.max(minMs + 2000, Number(tl.maxMs || 0));
+  const spanMs = Math.max(1000, maxMs - minMs);
+  const runs = (Array.isArray(tl.runs) && tl.runs.length)
+    ? tl.runs.map((r, i) => ({
+        idx: i,
+        startMs: Number(r.startMs),
+        endMs: Math.max(Number(r.startMs) + 1000, Number(r.endMs)),
+        durationSec: Number(r.durationSec || Math.round((Number(r.endMs) - Number(r.startMs)) / 1000)),
+      }))
+    : [{ idx: 0, startMs: minMs, endMs: maxMs, durationSec: Math.round(spanMs / 1000) }];
+
+  const recordedMs = runs.reduce((acc, r) => acc + Math.max(1000, r.endMs - r.startMs), 0);
+  const viewKey = `${secState.selectedDayKey}|${secState.viewMode}`;
+  if (secState.manualGapModeKey !== viewKey) {
+    secState.collapseGaps = (runs.length > 1 && recordedMs / spanMs < 0.85);
+  }
+  if (runs.length <= 1) secState.collapseGaps = false;
+  syncSecGapButtons(runs.length > 1);
+
+  if (!secState.collapseGaps || runs.length <= 1) {
+    secState.trackSegs = [{ kind: 'run', idx: 0, startMs: minMs, endMs: maxMs, f0: 0, f1: 1 }];
+  } else {
+    const seamFrac = Math.min(0.014, 0.16 / (runs.length - 1));
+    const usable = Math.max(0.5, 1 - seamFrac * (runs.length - 1));
+    const totalRunMs = Math.max(1000, recordedMs);
+    let f = 0;
+    for (let i = 0; i < runs.length; i++) {
+      const r = runs[i];
+      const rf = ((r.endMs - r.startMs) / totalRunMs) * usable;
+      secState.trackSegs.push({ kind: 'run', idx: i, startMs: r.startMs, endMs: r.endMs, f0: f, f1: f + rf });
+      f += rf;
+      if (i < runs.length - 1) {
+        const nr = runs[i + 1];
+        secState.trackSegs.push({ kind: 'gap', idx: i, startMs: r.endMs, endMs: nr.startMs, f0: f, f1: f + seamFrac });
+        f += seamFrac;
+      }
+    }
+    if (secState.trackSegs.length) secState.trackSegs[secState.trackSegs.length - 1].f1 = 1;
+  }
+  renderSecRunStrip(runs);
+}
+
+function renderSecRunStrip(runs) {
+  const el = $('secRunStrip');
+  if (!el) return;
+  if (!runs || runs.length <= 1) {
+    el.innerHTML = runs && runs.length === 1
+      ? `<span class="ts-run-chip on">${fmtClock(runs[0].startMs, false)} (${fmtDurShort(runs[0].durationSec)})</span>`
+      : '';
+    return;
+  }
+  el.innerHTML = runs.slice(0, 6).map(r => `<button class="ts-run-chip" type="button" data-secrun="${r.startMs}">${fmtClock(r.startMs, false)} (${fmtDurShort(r.durationSec)})</button>`).join('') +
+    (runs.length > 6 ? `<span class="ts-run-chip">+${runs.length - 6} windows</span>` : '');
+  el.querySelectorAll('[data-secrun]').forEach(btn => {
+    btn.onclick = () => {
+      const ms = Number(btn.dataset.secrun || 0);
+      if (secState.playing) startSecPlayback(ms);
+      else scrubSecToMs(ms, true);
+    };
+  });
+}
+
+function syncSecStageLayout() {
+  const isDual = (secState.viewMode === 'dual');
+  if ($('secStageGrid')) $('secStageGrid').classList.toggle('dual', isDual);
+  if ($('secPaneB')) $('secPaneB').hidden = !isDual;
+  if ($('secFocusABtn')) $('secFocusABtn').hidden = !isDual;
+  if ($('secFocusBBtn')) $('secFocusBBtn').hidden = !isDual;
+  const camA = secPrimaryCam();
+  if ($('secLblA')) $('secLblA').textContent = `${camA.toUpperCase()} · FULL`;
+  if ($('secLblB')) $('secLblB').textContent = 'SMITH CAM · FULL';
+  document.querySelectorAll('[data-secview]').forEach(b => b.classList.toggle('on', b.dataset.secview === secState.viewMode));
+  syncSecAudioBtnUI();
+}
+
+function syncSecAudioBtnUI() {
+  const btn = $('secAudioBtn');
+  if (!btn) return;
+  btn.classList.toggle('on', secState.audioOn);
+  btn.textContent = secState.audioOn ? '🔊 Stream Audio' : '🔇 Muted';
+}
+
+function syncSecPlayControlsUI() {
+  const btn = $('secPlayBtn');
+  if (btn) {
+    btn.textContent = secState.playing ? '⏸ Pause' : '▶ Play';
+    btn.className = `btn sm ts-play-main ${secState.playing ? 'sec on' : 'ok'}`;
+  }
+  if ($('secPlayBadge')) {
+    $('secPlayBadge').hidden = !secState.playing;
+    if (secState.playing) $('secPlayBadge').textContent = `PLAY ${secState.speed}×`;
+  }
+}
+
+function showSecGapOverlay(gapInfo, atMs) {
+  const ov = $('secGapOverlay');
+  if (!ov) return;
+  const nextStart = gapInfo.fallbackRun ? gapInfo.fallbackRun.startMs : gapInfo.gapEndMs;
+  if ($('secGapTitle')) $('secGapTitle').textContent = `Quiet Window · ${fmtClock(atMs)}`;
+  if ($('secGapSub')) $('secGapSub').textContent = `${fmtDurShort(gapInfo.gapDurSec || 0)} stripped outside motion events · Next footage at ${fmtClock(nextStart)}`;
+  if ($('secJumpNextBtn')) {
+    $('secJumpNextBtn').onclick = () => {
+      if (secState.playing) startSecPlayback(nextStart);
+      else scrubSecToMs(nextStart, true);
+    };
+  }
+  ov.hidden = false;
+}
+
+function hideSecGapOverlay() {
+  if ($('secGapOverlay')) $('secGapOverlay').hidden = true;
+}
+
+function flashSecSkipToast(msg) {
+  const el = $('secSkipToast');
+  if (!el) return;
+  el.textContent = msg;
+  el.hidden = false;
+  if (secState.skipToastTimer) clearTimeout(secState.skipToastTimer);
+  secState.skipToastTimer = setTimeout(() => { el.hidden = true; }, 2200);
+}
+
+function updateSecHudAtMs(ms, gapInfo = null) {
+  if ($('secCurLbl')) $('secCurLbl').textContent = fmtClock(ms);
+  const hud = $('secTimeHud');
+  if (!hud) return;
+  const d = secState.days.find(x => x.date === secState.selectedDayKey);
+  const dayStr = d ? d.label : secState.selectedDayKey;
+  const modeStr = secState.viewMode === 'dual' ? 'Dual Cams (Full 16:9)' : `${secPrimaryCam()} (Full 16:9)`;
+  hud.textContent = gapInfo
+    ? `${dayStr} · ${fmtClock(ms)} · QUIET`
+    : `${dayStr} · ${modeStr} · ${fmtClock(ms)}`;
+}
+
+async function loadSecurityTapes() {
+  const seq = ++secState.tapesReqSeq;
+  if (secState.tapesAbort) {
+    try { secState.tapesAbort.abort(); } catch {}
+  }
+  secState.tapesAbort = new AbortController();
+  try {
+    const r = await fetch('/api/tapes?source=motion', {
+      cache: 'no-store',
+      signal: secState.tapesAbort.signal,
+    }).then(x => x.json());
+    if (seq !== secState.tapesReqSeq) return;
+    secState.loaded = true;
+    secState.days = Array.isArray(r.days) ? r.days : [];
+    if (!secState.selectedDayKey || !secState.days.some(d => d.date === secState.selectedDayKey)) {
+      secState.selectedDayKey = secState.days.length ? secState.days[0].date : '';
+    }
+    renderSecDaySelect();
+    if (activePage === 'security') {
+      ensureSecTimeline();
+    }
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    if ($('secStatusPill')) {
+      $('secStatusPill').textContent = 'ERR';
+      $('secStatusPill').className = 'pill err';
+    }
+  }
+}
+
+function renderSecDaySelect() {
+  const sel = $('secDaySel');
+  if (sel) {
+    if (!secState.days.length) {
+      sel.innerHTML = '<option value="">No 24/7 archives yet</option>';
+      sel.disabled = true;
+    } else {
+      sel.disabled = false;
+      sel.innerHTML = secState.days.map(d => {
+        const recSec = d.recordedSec != null ? d.recordedSec : d.totalDurationSec;
+        const pCnt = d.personCount != null ? d.personCount : 0;
+        const evCnt = d.eventCount != null ? d.eventCount : 0;
+        return `<option value="${escHtml(d.date)}">${escHtml(d.label)} · ${pCnt} person · ${evCnt} events (${fmtDurShort(recSec)})</option>`;
+      }).join('');
+      if (secState.selectedDayKey) sel.value = secState.selectedDayKey;
+    }
+  }
+  const idx = secState.days.findIndex(d => d.date === secState.selectedDayKey);
+  if ($('secPrevDayBtn')) $('secPrevDayBtn').disabled = !(idx >= 0 && idx + 1 < secState.days.length);
+  if ($('secNextDayBtn')) $('secNextDayBtn').disabled = !(idx > 0);
+}
+
+function stepSecDay(dir) {
+  const idx = secState.days.findIndex(d => d.date === secState.selectedDayKey);
+  if (idx < 0) return;
+  const nextIdx = dir < 0 ? idx + 1 : idx - 1;
+  if (nextIdx >= 0 && nextIdx < secState.days.length) {
+    selectSecDay(secState.days[nextIdx].date, true);
+  }
+}
+
+function ensureSecTimeline() {
+  if (!secState.loaded) return;
+  if (!secState.timeline && secState.selectedDayKey) {
+    selectSecDay(secState.selectedDayKey, true);
+  } else {
+    syncSecStageLayout();
+    drawSecTimeline();
+  }
+}
+
+function selectSecDay(dayKey, forceReload = false) {
+  secState.selectedDayKey = dayKey;
+  renderSecDaySelect();
+  const day = secState.days.find(d => d.date === dayKey);
+  if (!day || !(day.tapes || []).length) {
+    secState.sessionId = '';
+    secState.timelines = {};
+    secState.timeline = null;
+    secState.eventsAll = [];
+    secState.eventsFiltered = [];
+    stopSecPlayback(false);
+    renderSecEvents();
+    drawSecTimeline();
+    if ($('secStatusPill')) { $('secStatusPill').textContent = 'EMPTY'; $('secStatusPill').className = 'pill warn'; }
+    return;
+  }
+  const nextSid = `__day__:${day.date}`;
+  const changed = secState.sessionId !== nextSid || forceReload;
+  if (changed) {
+    stopSecPlayback(false);
+    secState.packCache.clear();
+    secState.packA = [];
+    secState.packB = [];
+    secState.zoomMode = 'fit';
+    secState.viewStartFrac = 0;
+    secState.viewEndFrac = 1;
+    secState.inMs = null;
+    secState.outMs = null;
+    secState.curMs = 0;
+    syncSecZoomButtons();
+  }
+  secState.sessionId = nextSid;
+  syncSecStageLayout();
+  updateSecRangeInfo();
+  loadSecTimelines(!changed);
+}
+
+async function loadSecTimelines(preservePlayhead = false, opts = {}) {
+  if (!secState.sessionId) return;
+  if (!opts.silent && $('secStatusPill')) {
+    $('secStatusPill').textContent = 'LOADING…';
+    $('secStatusPill').className = 'pill live';
+  }
+  try {
+    const fetchCamTl = async (camName) => {
+      const q = new URLSearchParams({
+        sessionId: secState.sessionId,
+        camera: camName,
+        source: 'motion',
+        buckets: '240',
+      });
+      return fetch(`/api/tape/timeline?${q.toString()}`, { cache: 'no-store' }).then(x => x.json());
+    };
+    const [tlA, tlB] = await Promise.all([fetchCamTl('Rack Cam'), fetchCamTl('Smith Cam')]);
+    secState.timelines = { 'Rack Cam': tlA, 'Smith Cam': tlB };
+
+    // Auto-select the camera with footage if user hasn't explicitly chosen one
+    if (!secState.userPickedView && secState.viewMode !== 'dual') {
+      const curTl = secState.timelines[secPrimaryCam()];
+      const otherCam = secPrimaryCam() === 'Rack Cam' ? 'Smith Cam' : 'Rack Cam';
+      const otherTl = secState.timelines[otherCam];
+      if ((!curTl || !curTl.segmentCount) && otherTl && otherTl.segmentCount > 0) {
+        secState.viewMode = otherCam;
+      }
+    }
+    syncSecStageLayout();
+
+    // Collect merged motion events across both physical cameras (respecting triggerCameras)
+    const combined = [];
+    const seenKeys = new Set();
+    const slugOfCam = (n) => String(n || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    SEC_PHYSICAL_CAMS.forEach(camName => {
+      const tl = secState.timelines[camName];
+      const meList = (tl && Array.isArray(tl.motionEvents)) ? tl.motionEvents : [];
+      const camSlug = slugOfCam(camName);
+      meList.forEach(me => {
+        const trigs = Array.isArray(me.triggerCameras) ? me.triggerCameras : [];
+        if (trigs.length && !trigs.some(t => t === camName || slugOfCam(t) === camSlug)) return;
+        const sMs = Number(me.startMs || 0);
+        const eMs = Math.max(sMs + 1000, Number(me.endMs || 0));
+        const key = `${camName}|${sMs}|${eMs}`;
+        if (seenKeys.has(key)) return;
+        seenKeys.add(key);
+        combined.push({
+          startMs: sMs,
+          endMs: eMs,
+          durationSec: Number(me.durationSec || Math.max(1, Math.round((eMs - sMs) / 1000))),
+          peakMs: Number(me.peakMs || Math.round((sMs + eMs) / 2)),
+          peakEnergy: Number(me.peakEnergy || 0),
+          camera: camName,
+          personDetected: Boolean(me.personDetected),
+          personCount: Number(me.personCount || (me.personDetected ? 1 : 0)),
+          personMaxConf: Number(me.personMaxConf || 0),
+          personPeakMs: me.personPeakMs != null ? Number(me.personPeakMs) : null,
+          audioSource: me.audioSource || '',
+        });
+      });
+    });
+    combined.sort((a, b) => b.startMs - a.startMs);
+    secState.eventsAll = combined;
+
+    const tl = buildActiveSecTimeline();
+    secState.timeline = tl;
+    const nSegs = tl ? (tl.segmentCount || 0) : 0;
+    const recSec = tl ? Number(tl.recordedSec || 0) : 0;
+
+    if (tl && tl.hasEmbeddedAudio && !secState.userMuted) secState.audioOn = true;
+    syncSecAudioBtnUI();
+
+    rebuildSecTrackMap();
+    applySecEventFilters(false);
+
+    if ($('secStartLbl')) $('secStartLbl').textContent = tl && tl.minMs ? fmtClock(tl.minMs) : '--:--';
+    if ($('secEndLbl')) $('secEndLbl').textContent = tl && tl.maxMs ? fmtClock(tl.maxMs) : '--:--';
+    if ($('secStatusPill')) {
+      $('secStatusPill').textContent = nSegs ? `${fmtDurShort(recSec)} · ${secState.eventsAll.length} events` : 'EMPTY';
+      $('secStatusPill').className = 'pill ' + (nSegs ? 'ok' : 'warn');
+    }
+
+    if (nSegs > 0 && tl) {
+      let targetMs = opts.targetMs != null ? Number(opts.targetMs) : secState.curMs;
+      if (!preservePlayhead || targetMs < tl.minMs || targetMs > tl.maxMs) {
+        const viewEvs = secState.eventsFiltered.length ? secState.eventsFiltered : secState.eventsAll;
+        if (viewEvs.length) {
+          targetMs = Math.max(tl.minMs, viewEvs[0].startMs - 1500);
+        } else if (Array.isArray(tl.runs) && tl.runs.length) {
+          targetMs = tl.runs[0].startMs;
+        } else {
+          targetMs = tl.minMs;
+        }
+      }
+      if (secFindGapAt(targetMs)) {
+        const g = secFindGapAt(targetMs);
+        if (g && g.fallbackRun) targetMs = g.fallbackRun.startMs;
+      }
+      if (secState.packTimer) clearTimeout(secState.packTimer);
+      if (opts.resumePlay) {
+        startSecPlayback(targetMs);
+      } else {
+        scrubSecToMs(targetMs, true);
+        secState.packTimer = setTimeout(() => { if (!secState.playing) preloadSecPacks(); }, 250);
+      }
+    } else {
+      hideSecGapOverlay();
+      drawSecTimeline();
+    }
+  } catch (err) {
+    if ($('secStatusPill')) {
+      $('secStatusPill').textContent = 'ERR';
+      $('secStatusPill').className = 'pill err';
+    }
+  }
+}
+
+function applySecEventFilters(redraw = true) {
+  const camF = secState.camFilter;
+  const tagF = secState.tagFilter;
+  const byCam = secState.eventsAll.filter(ev => camF === 'both' || ev.camera === camF);
+  const pCount = byCam.filter(ev => ev.personDetected).length;
+  const oCount = byCam.length - pCount;
+  if ($('secTagAllBtn')) $('secTagAllBtn').textContent = `All (${byCam.length})`;
+  if ($('secTagPersonBtn')) $('secTagPersonBtn').textContent = `👤 Person (${pCount})`;
+  if ($('secTagOtherBtn')) $('secTagOtherBtn').textContent = `⚡ Other (${oCount})`;
+
+  secState.eventsFiltered = byCam.filter(ev => {
+    if (tagF === 'person') return Boolean(ev.personDetected);
+    if (tagF === 'nonperson') return !ev.personDetected;
+    return true;
+  });
+  if ($('secEvCountPill')) $('secEvCountPill').textContent = String(secState.eventsFiltered.length);
+  if (redraw) {
+    renderSecEvents();
+    drawSecTimeline();
+  } else {
+    renderSecEvents();
+  }
+}
+
+function renderSecEvents() {
+  const box = $('secEventList');
+  if (!box) return;
+  if (secState.evObserver) {
+    try { secState.evObserver.disconnect(); } catch {}
+  }
+  const tl = secState.timeline;
+  const evs = secState.eventsFiltered || [];
+  if (!secState.sessionId || !secState.eventsAll.length) {
+    box.innerHTML = '<span style="font-size:12px;color:var(--mut)">No 24/7 motion events stored for this date. Click <b>⚡ Scan Today</b> to process raw S: buffer now.</span>';
+    return;
+  }
+  if (!evs.length) {
+    box.innerHTML = '<span style="font-size:12px;color:var(--mut)">No events match the active tag/camera filter.</span>';
+    return;
+  }
+
+  box.innerHTML = evs.map((ev, i) => {
+    const active = (secState.curMs >= ev.startMs - 1500 && secState.curMs <= ev.endMs + 1500) ? ' on' : '';
+    const isPerson = Boolean(ev.personDetected);
+    const tagCls = isPerson ? 'person' : 'motion';
+    const tagLbl = isPerson
+      ? `👤 ${ev.personCount > 1 ? ev.personCount + ' People' : 'Person'}${ev.personMaxConf ? ' ' + Math.round(ev.personMaxConf * 100) + '%' : ''}`
+      : '⚡ Motion';
+    const thumbTs = ev.personPeakMs || ev.peakMs || ev.startMs;
+    const q = new URLSearchParams({
+      sessionId: secState.sessionId,
+      camera: ev.camera,
+      source: 'motion',
+      raw: '1',
+      tsMs: String(thumbTs),
+      w: '360',
+      maxGapMs: '15000',
+    });
+    const thumbUrl = `/api/tape/frame?${q.toString()}`;
+    return `<div class="sec-ev-card${active}" role="button" tabindex="0" data-secev="${i}">
+      <div class="sec-ev-media">
+        <img data-src="${thumbUrl}" alt="${escHtml(ev.camera)} ${escHtml(tagLbl)}">
+        <span class="sec-ev-tag ${tagCls}">${tagLbl}</span>
+        <span class="sec-ev-dur">${ev.durationSec}s</span>
+      </div>
+      <div class="sec-ev-foot">
+        <div>
+          <div class="sec-ev-time">${fmtClock(ev.startMs)}</div>
+          <div style="font-size:10.5px;color:#94a3b8">${escHtml(ev.camera)} · peak ${ev.peakEnergy.toFixed(1)}</div>
+        </div>
+        <button class="ts-ev-clip" type="button" data-secclip="${i}">💾 Save</button>
+      </div>
+    </div>`;
+  }).join('');
+
+  if (typeof IntersectionObserver !== 'undefined') {
+    secState.evObserver = new IntersectionObserver((entries) => {
+      entries.forEach(en => {
+        if (!en.isIntersecting) return;
+        const img = en.target;
+        const ds = img.getAttribute('data-src');
+        if (ds) {
+          img.src = ds;
+          img.removeAttribute('data-src');
+        }
+        secState.evObserver.unobserve(img);
+      });
+    }, { root: box, rootMargin: '140px' });
+    box.querySelectorAll('img[data-src]').forEach(img => secState.evObserver.observe(img));
+  } else {
+    box.querySelectorAll('img[data-src]').forEach(img => { img.src = img.getAttribute('data-src'); });
+  }
+
+  box.querySelectorAll('.sec-ev-card[data-secev]').forEach(card => {
+    card.onclick = (e) => {
+      if (e.target && e.target.closest && e.target.closest('[data-secclip]')) return;
+      const evObj = evs[Number(card.dataset.secev)];
+      if (!evObj) return;
+      const startAt = evObj.startMs - 1500;
+      if (secState.viewMode !== 'dual' && evObj.camera && evObj.camera !== secState.viewMode) {
+        secState.viewMode = evObj.camera;
+        secState.userPickedView = true;
+        secState.timeline = buildActiveSecTimeline();
+        rebuildSecTrackMap();
+        syncSecStageLayout();
+        drawSecTimeline();
+      }
+      startSecPlayback(Math.max((tl && tl.minMs) || startAt, startAt));
+    };
+  });
+
+  box.querySelectorAll('[data-secclip]').forEach(btn => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const evObj = evs[Number(btn.dataset.secclip)];
+      if (!evObj || !tl) return;
+      secState.inMs = Math.max(tl.minMs, evObj.startMs - 2000);
+      secState.outMs = Math.min(tl.maxMs, evObj.endMs + 2000);
+      if ($('secClipBar')) {
+        $('secClipBar').hidden = false;
+        if ($('secClipToggleBtn')) $('secClipToggleBtn').classList.add('on');
+      }
+      if ($('secClipLabel') && !$('secClipLabel').value.trim()) {
+        $('secClipLabel').value = evObj.personDetected ? 'Security Person' : 'Security Motion';
+      }
+      updateSecRangeInfo();
+      drawSecTimeline();
+      showToast(`Export range set: ${fmtClock(secState.inMs)} → ${fmtClock(secState.outMs)}`, 'ok');
+    };
+  });
+}
+
+function drawSecTimeline() {
+  const canvas = $('secTimelineCanvas');
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width < 40) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.round(rect.width * dpr);
+  const h = Math.round(84 * dpr);
+  if (canvas.width !== w) canvas.width = w;
+  if (canvas.height !== h) canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = '#060a10';
+  ctx.fillRect(0, 0, w, h);
+
+  const tl = secState.timeline;
+  if (!tl || !tl.segmentCount) {
+    ctx.fillStyle = '#64748b';
+    ctx.font = `${12 * dpr}px system-ui,sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.fillText('No 24/7 security video in selected day', w / 2, h / 2 + 4 * dpr);
+    return;
+  }
+
+  const v0 = secState.viewStartFrac;
+  const vSpan = Math.max(1e-6, secState.viewEndFrac - secState.viewStartFrac);
+  const fracToX = (f) => ((f - v0) / vSpan) * w;
+  const barTop = 10 * dpr;
+  const rulerH = 18 * dpr;
+  const laneH = h - barTop - rulerH;
+  const rulerY = h - rulerH;
+
+  // 1. Track runs and collapsed seams
+  const segs = secState.trackSegs || [];
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    if (s.f1 < v0 || s.f0 > secState.viewEndFrac) continue;
+    const x0 = clamp(fracToX(s.f0), 0, w);
+    const x1 = clamp(fracToX(s.f1), 0, w);
+    const sw = Math.max(1, x1 - x0);
+    if (s.kind === 'run') {
+      ctx.fillStyle = '#0f1826';
+      ctx.fillRect(x0, barTop, sw, laneH);
+      ctx.fillStyle = '#1b293d';
+      ctx.fillRect(x0, rulerY - 5 * dpr, sw, 5 * dpr);
+    } else {
+      ctx.fillStyle = secState.collapseGaps ? 'rgba(245,158,11,0.25)' : '#070b11';
+      ctx.fillRect(x0, barTop, sw, laneH);
+    }
+  }
+
+  // 2. Real-clock quiet gaps
+  const runs = Array.isArray(tl.runs) ? tl.runs : [];
+  if (!secState.collapseGaps && runs.length > 1) {
+    for (let i = 0; i < runs.length - 1; i++) {
+      const gf0 = secMsToTrackFrac(runs[i].endMs);
+      const gf1 = secMsToTrackFrac(runs[i + 1].startMs);
+      if (gf1 < v0 || gf0 > secState.viewEndFrac) continue;
+      const gx0 = clamp(fracToX(gf0), 0, w);
+      const gx1 = clamp(fracToX(gf1), 0, w);
+      const gw = gx1 - gx0;
+      if (gw < 2) continue;
+      ctx.fillStyle = 'rgba(2,6,12,0.86)';
+      ctx.fillRect(gx0, barTop, gw, laneH);
+    }
+  }
+
+  // 3. Draw Cyan Person bars and Amber Non-Person Motion bars from eventsFiltered
+  const evs = secState.eventsFiltered || [];
+  for (let i = 0; i < evs.length; i++) {
+    const ev = evs[i];
+    if (secState.viewMode !== 'dual' && secState.camFilter === 'both' && ev.camera !== secPrimaryCam()) {
+      // Dim events from the other camera slightly when viewing single cam so context stays clear
+    }
+    const ef0 = secMsToTrackFrac(ev.startMs);
+    const ef1 = secMsToTrackFrac(ev.endMs);
+    if (ef1 < v0 || ef0 > secState.viewEndFrac) continue;
+    const x0 = clamp(fracToX(ef0), 0, w);
+    const x1 = clamp(fracToX(ef1), 0, w);
+    const bw = Math.max(3 * dpr, x1 - x0);
+    const norm = clamp(Math.log1p(ev.peakEnergy || 2) / Math.log1p(22), 0.35, 1.0);
+    const bh = Math.round(laneH * norm);
+    const isP = Boolean(ev.personDetected);
+    ctx.fillStyle = isP ? 'rgba(56,189,248,0.88)' : 'rgba(245,158,11,0.88)';
+    ctx.fillRect(x0, rulerY - bh, bw, bh);
+    ctx.fillStyle = isP ? '#bae6fd' : '#fde68a';
+    ctx.fillRect(x0, barTop - 4 * dpr, bw, 3 * dpr);
+  }
+
+  // 4. Export [In, Out] selection
+  if (secState.inMs != null && secState.outMs != null && secState.outMs > secState.inMs) {
+    const ix = clamp(fracToX(secMsToTrackFrac(secState.inMs)), 0, w);
+    const ox = clamp(fracToX(secMsToTrackFrac(secState.outMs)), 0, w);
+    ctx.fillStyle = 'rgba(34,197,94,0.22)';
+    ctx.fillRect(ix, barTop, Math.max(2, ox - ix), laneH);
+    ctx.fillStyle = '#22c55e';
+    ctx.fillRect(ix - dpr, barTop, 2 * dpr, laneH);
+    ctx.fillRect(ox - dpr, barTop, 2 * dpr, laneH);
+  }
+
+  // 5. Time ruler ticks
+  ctx.fillStyle = '#090e16';
+  ctx.fillRect(0, rulerY, w, rulerH);
+  ctx.strokeStyle = 'rgba(148,163,184,0.28)';
+  ctx.lineWidth = dpr;
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = `${10 * dpr}px ui-monospace,Consolas,monospace`;
+  ctx.textBaseline = 'middle';
+  const tickCount = Math.max(4, Math.min(10, Math.floor(w / (110 * dpr))));
+  for (let i = 0; i <= tickCount; i++) {
+    const tf = v0 + (i / tickCount) * vSpan;
+    const tx = clamp((i / tickCount) * w, 0, w - 1);
+    const tMs = secTrackFracToMs(tf, false);
+    ctx.beginPath();
+    ctx.moveTo(tx, rulerY);
+    ctx.lineTo(tx, rulerY + 4 * dpr);
+    ctx.stroke();
+    ctx.textAlign = i === 0 ? 'left' : (i === tickCount ? 'right' : 'center');
+    const padX = i === 0 ? 4 * dpr : (i === tickCount ? -4 * dpr : 0);
+    ctx.fillText(fmtClock(tMs, vSpan < 0.25), tx + padX, rulerY + rulerH * 0.62);
+  }
+
+  // 6. Playhead needle
+  if (secState.curMs >= tl.minMs && secState.curMs <= tl.maxMs) {
+    const pf = secMsToTrackFrac(secState.curMs);
+    if (pf >= v0 && pf <= secState.viewEndFrac) {
+      const px = fracToX(pf);
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(px - dpr, 0, 2 * dpr, rulerY);
+      ctx.beginPath();
+      ctx.moveTo(px - 6 * dpr, 0);
+      ctx.lineTo(px + 6 * dpr, 0);
+      ctx.lineTo(px, 8 * dpr);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+}
+
+function secNearestPackThumb(packArr, ms, maxDistMs = 60_000) {
+  if (!packArr || !packArr.length) return '';
+  let lo = 0, hi = packArr.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (packArr[mid].tsMs < ms) lo = mid + 1;
+    else hi = mid;
+  }
+  let best = packArr[lo];
+  let bestDiff = Math.abs(best.tsMs - ms);
+  if (lo > 0) {
+    const dPrev = Math.abs(packArr[lo - 1].tsMs - ms);
+    if (dPrev < bestDiff) { best = packArr[lo - 1]; bestDiff = dPrev; }
+  }
+  return bestDiff <= maxDistMs ? best.dataUrl : '';
+}
+
+async function preloadSecPacks() {
+  const tl = secState.timeline;
+  if (!tl || !tl.segmentCount || secState.playing || !secState.sessionId) return;
+  if (secState.packAbort) { try { secState.packAbort.abort(); } catch {} }
+  secState.packAbort = new AbortController();
+  const sMs = secTrackFracToMs(secState.viewStartFrac, false);
+  const eMs = secTrackFracToMs(secState.viewEndFrac, false);
+  const fetchPackFor = async (camName) => {
+    const key = `${secState.sessionId}|${camName}|${secState.viewStartFrac.toFixed(3)}|${secState.viewEndFrac.toFixed(3)}`;
+    if (secState.packCache.has(key)) return secState.packCache.get(key);
+    const q = new URLSearchParams({
+      sessionId: secState.sessionId,
+      camera: camName,
+      source: 'motion',
+      raw: '1',
+      startMs: String(sMs),
+      endMs: String(eMs),
+      count: '24',
+      w: '280',
+    });
+    const r = await fetch(`/api/tape/pack?${q.toString()}`, { signal: secState.packAbort.signal }).then(x => x.json());
+    const frames = Array.isArray(r.frames) ? r.frames : [];
+    secState.packCache.set(key, frames);
+    return frames;
+  };
+  try {
+    if (secState.viewMode === 'dual') {
+      const [pA, pB] = await Promise.all([fetchPackFor('Rack Cam'), fetchPackFor('Smith Cam')]);
+      secState.packA = pA;
+      secState.packB = pB;
+    } else {
+      secState.packA = await fetchPackFor(secPrimaryCam());
+    }
+  } catch {}
+}
+
+function scrubSecToMs(ms, immediate = false) {
+  const tl = secState.timeline;
+  if (!tl || !tl.segmentCount) return;
+  const clamped = Math.round(clamp(ms, tl.minMs, tl.maxMs));
+  secState.curMs = clamped;
+  const gapInfo = secFindGapAt(clamped);
+  updateSecHudAtMs(clamped, gapInfo);
+  drawSecTimeline();
+
+  if (secState.playing) return;
+  if (gapInfo) {
+    if (secState.frameTimer) clearTimeout(secState.frameTimer);
+    showSecGapOverlay(gapInfo, clamped);
+    return;
+  }
+  hideSecGapOverlay();
+
+  const thumbA = secNearestPackThumb(secState.packA, clamped);
+  if (thumbA && $('secFrameImgA')) {
+    $('secFrameImgA').hidden = false;
+    $('secFrameImgA').src = thumbA;
+  }
+  const isDual = (secState.viewMode === 'dual');
+  if (isDual) {
+    const thumbB = secNearestPackThumb(secState.packB, clamped);
+    if (thumbB && $('secFrameImgB')) {
+      $('secFrameImgB').hidden = false;
+      $('secFrameImgB').src = thumbB;
+    }
+  }
+
+  if (secState.frameTimer) clearTimeout(secState.frameTimer);
+  const fetchHiRes = async (camName, imgEl, isPaneB) => {
+    const abortKey = isPaneB ? 'frameAbortB' : 'frameAbortA';
+    const urlKey = isPaneB ? 'frameObjUrlB' : 'frameObjUrlA';
+    if (secState[abortKey]) { try { secState[abortKey].abort(); } catch {} }
+    secState[abortKey] = new AbortController();
+    const q = new URLSearchParams({
+      sessionId: secState.sessionId,
+      camera: camName,
+      source: 'motion',
+      raw: '1',
+      tsMs: String(clamped),
+      w: '960',
+      maxGapMs: '15000',
+    });
+    try {
+      const resp = await fetch(`/api/tape/frame?${q.toString()}`, { signal: secState[abortKey].signal });
+      if (resp.status === 204 || !resp.ok) {
+        if (!isDual && resp.status === 204) {
+          const g = secFindGapAt(secState.curMs) || { fallbackRun: (tl.runs && tl.runs[0]) || { startMs: tl.minMs } };
+          showSecGapOverlay(g, secState.curMs);
+        }
+        return;
+      }
+      const blob = await resp.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const prevUrl = secState[urlKey];
+      secState[urlKey] = objUrl;
+      if (imgEl) {
+        imgEl.hidden = false;
+        imgEl.src = objUrl;
+      }
+      if (prevUrl) { try { URL.revokeObjectURL(prevUrl); } catch {} }
+    } catch {}
+  };
+  const runAll = () => {
+    fetchHiRes(secPrimaryCam(), $('secFrameImgA'), false);
+    if (isDual) fetchHiRes('Smith Cam', $('secFrameImgB'), true);
+  };
+  if (immediate) runAll();
+  else secState.frameTimer = setTimeout(runAll, 95);
+}
+
+function startSecPlayback(startAtMs) {
+  const tl = secState.timeline;
+  if (!tl || !tl.segmentCount) return;
+  hideSecGapOverlay();
+  if (secState.packTimer) { clearTimeout(secState.packTimer); secState.packTimer = null; }
+  if (secState.packAbort) { try { secState.packAbort.abort(); } catch {} }
+  if (secState.frameAbortA) { try { secState.frameAbortA.abort(); } catch {} }
+  if (secState.frameAbortB) { try { secState.frameAbortB.abort(); } catch {} }
+  if (secState.frameTimer) { clearTimeout(secState.frameTimer); secState.frameTimer = null; }
+
+  let targetMs = Math.round(clamp(startAtMs != null ? startAtMs : (secState.curMs || tl.minMs), tl.minMs, tl.maxMs));
+  const gap = secFindGapAt(targetMs);
+  if (gap && gap.fallbackRun) targetMs = gap.fallbackRun.startMs;
+  const rInfo = secFindRunAtInList(tl.runs, targetMs);
+  const run = rInfo.run || { startMs: tl.minMs, endMs: tl.maxMs };
+  if (run.endMs - targetMs < 1500) targetMs = Math.max(run.startMs, run.endMs - 2000);
+
+  secState.playing = true;
+  const gen = ++secState.playGen;
+  secState.streamStartMs = targetMs;
+  secState.streamEndMs = Math.min(run.endMs, targetMs + 600_000);
+  secState.curMs = targetMs;
+  syncSecPlayControlsUI();
+
+  const isDual = (secState.viewMode === 'dual');
+  const camA = secPrimaryCam();
+  const tlA = secState.timelines[camA];
+  const tlB = secState.timelines['Smith Cam'];
+  const hasA = !isDual || Boolean(secFindRunAtInList(tlA && tlA.runs, targetMs).run);
+  const hasB = isDual && Boolean(secFindRunAtInList(tlB && tlB.runs, targetMs).run);
+  const primaryAudVid = hasA ? 'A' : (hasB ? 'B' : 'A');
+
+  if ($('secBuffering')) $('secBuffering').hidden = false;
+  if ($('secBufferLbl')) $('secBufferLbl').textContent = isDual ? 'Starting dual 16:9 streams…' : `Starting ${camA} full-frame stream…`;
+
+  const attachVid = (vid, camName, streamId, allowAudio, activeForPos) => {
+    if (!vid) return;
+    if (!activeForPos) {
+      try { vid.pause(); } catch {}
+      vid.hidden = true;
+      return;
+    }
+    const q = new URLSearchParams({
+      sessionId: secState.sessionId,
+      camera: camName,
+      source: 'motion',
+      raw: '1',
+      startMs: String(targetMs),
+      maxSec: '600',
+      audio: '1',
+      streamId,
+      _: String(Date.now()),
+    });
+    vid.hidden = false;
+    vid.muted = allowAudio ? (!secState.audioOn) : true;
+    vid.style.opacity = '0';
+    vid.src = `/api/tape/stream.mp4?${q.toString()}`;
+    vid.playbackRate = secState.speed || 1;
+    vid.onplaying = () => {
+      if (gen !== secState.playGen) return;
+      vid.style.opacity = '1';
+      if ($('secBuffering')) $('secBuffering').hidden = true;
+      vid.playbackRate = secState.speed || 1;
+    };
+    vid.onended = () => {
+      if (gen !== secState.playGen || !secState.playing) return;
+      if (allowAudio || !hasA) {
+        const nextRun = (rInfo.runs || []).find(r => r.startMs > run.endMs + 1000);
+        if (nextRun) {
+          flashSecSkipToast(`Skipped ${fmtDurShort((nextRun.startMs - run.endMs) / 1000)} quiet →`);
+          startSecPlayback(nextRun.startMs);
+        } else {
+          stopSecPlayback(true);
+          showToast('Reached end of security archive', 'ok');
+        }
+      }
+    };
+    vid.onerror = () => {
+      if (gen !== secState.playGen || !secState.playing) return;
+      if (allowAudio) {
+        stopSecPlayback(true);
+        showToast('Security stream unavailable for this segment', 'err');
+      }
+    };
+    vid.play().catch((err) => {
+      if (gen !== secState.playGen || !secState.playing) return;
+      if (!vid.muted && err && err.name === 'NotAllowedError') {
+        vid.muted = true;
+        secState.audioOn = false;
+        syncSecAudioBtnUI();
+        showToast('Browser muted autoplay — tap 🔊 Stream Audio', 'ok');
+        vid.play().catch(() => {});
+      }
+    });
+  };
+
+  attachVid($('secVideoA'), camA, secState.streamIdA, primaryAudVid === 'A', hasA);
+  attachVid($('secVideoB'), 'Smith Cam', secState.streamIdB, primaryAudVid === 'B', hasB);
+
+  if (secState.rafId) cancelAnimationFrame(secState.rafId);
+  secState.rafId = requestAnimationFrame(() => tickSecPlayback(gen));
+}
+
+function tickSecPlayback(gen) {
+  if (!secState.playing || gen !== secState.playGen) return;
+  const vA = $('secVideoA');
+  const vB = $('secVideoB');
+  const clk = (vA && !vA.hidden && !vA.paused && vA.readyState >= 2)
+    ? vA
+    : ((vB && !vB.hidden && !vB.paused && vB.readyState >= 2) ? vB : null);
+  const tl = secState.timeline;
+  if (clk && tl) {
+    const liveMs = Math.round(clamp(secState.streamStartMs + (clk.currentTime || 0) * 1000, tl.minMs, tl.maxMs));
+    secState.curMs = liveMs;
+    updateSecHudAtMs(liveMs, null);
+    drawSecTimeline();
+  }
+  secState.rafId = requestAnimationFrame(() => tickSecPlayback(gen));
+}
+
+function stopSecPlayback(fetchHiRes = true) {
+  const wasPlaying = secState.playing;
+  secState.playing = false;
+  secState.playGen += 1;
+  if (secState.rafId) { cancelAnimationFrame(secState.rafId); secState.rafId = 0; }
+  [$('secVideoA'), $('secVideoB')].forEach(vid => {
+    if (!vid) return;
+    vid.onplaying = null;
+    vid.onended = null;
+    vid.onerror = null;
+    try { vid.pause(); } catch {}
+    vid.removeAttribute('src');
+    try { vid.load(); } catch {}
+    vid.style.opacity = '0';
+    vid.hidden = true;
+  });
+  if ($('secBuffering')) $('secBuffering').hidden = true;
+  if (wasPlaying) {
+    [secState.streamIdA, secState.streamIdB].forEach(sid => {
+      fetch('/api/tape/stream/stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ streamId: sid }),
+      }).catch(() => {});
+    });
+  }
+  syncSecPlayControlsUI();
+  if (fetchHiRes && secState.timeline && secState.timeline.segmentCount) {
+    scrubSecToMs(secState.curMs, true);
+  }
+}
+
+function playSecWindow() {
+  if (secState.playing) stopSecPlayback(true);
+  else startSecPlayback(secState.curMs);
+}
+
+function stepSecScrubSec(deltaSec) {
+  const tl = secState.timeline;
+  if (!tl || !tl.segmentCount) return;
+  const target = clamp(secState.curMs + deltaSec * 1000, tl.minMs, tl.maxMs);
+  if (secState.playing) startSecPlayback(target);
+  else scrubSecToMs(target, true);
+}
+
+function jumpSecEvent(dir) {
+  const tl = secState.timeline;
+  const evs = [...(secState.eventsFiltered || [])].sort((a, b) => a.startMs - b.startMs);
+  if (!tl || !evs.length) return;
+  let pick = null;
+  if (dir > 0) pick = evs.find(e => e.startMs > secState.curMs + 1800) || evs[0];
+  else pick = [...evs].reverse().find(e => e.endMs < secState.curMs - 1500) || evs[evs.length - 1];
+  if (!pick) return;
+  const tMs = Math.max(tl.minMs, pick.startMs - 1500);
+  if (secState.playing) startSecPlayback(tMs);
+  else scrubSecToMs(tMs, true);
+}
+
+function setSecGapMode(mode) {
+  const tl = secState.timeline;
+  const hasGaps = Boolean(tl && Array.isArray(tl.runs) && tl.runs.length > 1);
+  secState.manualGapModeKey = `${secState.selectedDayKey}|${secState.viewMode}`;
+  secState.collapseGaps = (mode === 'collapse') && hasGaps;
+  rebuildSecTrackMap();
+  setSecZoomMode('fit');
+  drawSecTimeline();
+}
+
+function setSecZoomMode(mode) {
+  const tl = secState.timeline;
+  secState.zoomMode = mode || 'fit';
+  if (!tl || mode === 'fit') {
+    secState.viewStartFrac = 0;
+    secState.viewEndFrac = 1;
+    syncSecZoomButtons();
+    drawSecTimeline();
+    return;
+  }
+  const winSec = Number(mode || 3600);
+  const totalSpan = Math.max(1000, Number(tl.maxMs || 0) - Number(tl.minMs || 0));
+  const fracSpan = clamp((winSec * 1000) / totalSpan, 0.02, 1);
+  const centerF = secMsToTrackFrac(secState.curMs || tl.minMs);
+  let f0 = centerF - fracSpan * 0.5;
+  f0 = clamp(f0, 0, 1 - fracSpan);
+  secState.viewStartFrac = f0;
+  secState.viewEndFrac = f0 + fracSpan;
+  syncSecZoomButtons();
+  drawSecTimeline();
+  preloadSecPacks();
+}
+
+function secPanViewport(dir) {
+  const span = secState.viewEndFrac - secState.viewStartFrac;
+  if (span >= 0.995) return;
+  const s = clamp(secState.viewStartFrac + dir * span * 0.5, 0, 1 - span);
+  secState.viewStartFrac = s;
+  secState.viewEndFrac = s + span;
+  drawSecTimeline();
+  preloadSecPacks();
+}
+
+function secZoomAtFrac(cursorFrac, zoomIn) {
+  const span = secState.viewEndFrac - secState.viewStartFrac;
+  const nextSpan = clamp(zoomIn ? span * 0.65 : span * 1.5, 0.015, 1);
+  const ratio = clamp((cursorFrac - secState.viewStartFrac) / Math.max(1e-6, span), 0, 1);
+  const f0 = clamp(cursorFrac - ratio * nextSpan, 0, 1 - nextSpan);
+  secState.zoomMode = nextSpan >= 0.99 ? 'fit' : 'custom';
+  secState.viewStartFrac = f0;
+  secState.viewEndFrac = f0 + nextSpan;
+  syncSecZoomButtons();
+  drawSecTimeline();
+  preloadSecPacks();
+}
+
+function updateSecRangeInfo() {
+  const el = $('secRangeInfo');
+  if (!el) return;
+  if (secState.inMs != null && secState.outMs != null && secState.outMs > secState.inMs) {
+    const dur = Math.round((secState.outMs - secState.inMs) / 1000);
+    el.textContent = `${fmtClock(secState.inMs)} → ${fmtClock(secState.outMs)} (${dur}s)`;
+  } else if (secState.inMs != null) {
+    el.textContent = `In: ${fmtClock(secState.inMs)} (set Out ])`;
+  } else if (secState.outMs != null) {
+    el.textContent = `Out: ${fmtClock(secState.outMs)} (set In [)`;
+  } else {
+    el.textContent = 'Default +30s';
+  }
+}
+
+function setSecInOut(which) {
+  if (!secState.curMs) return;
+  if (which === 'in') {
+    secState.inMs = secState.curMs;
+    if (secState.outMs != null && secState.outMs <= secState.inMs) secState.outMs = null;
+    if ($('secClipBar')) {
+      $('secClipBar').hidden = false;
+      if ($('secClipToggleBtn')) $('secClipToggleBtn').classList.add('on');
+    }
+  } else if (which === 'out') {
+    secState.outMs = secState.curMs;
+    if (secState.inMs != null && secState.outMs <= secState.inMs) secState.inMs = Math.max(0, secState.outMs - 10000);
+    if ($('secClipBar')) {
+      $('secClipBar').hidden = false;
+      if ($('secClipToggleBtn')) $('secClipToggleBtn').classList.add('on');
+    }
+  } else {
+    secState.inMs = null;
+    secState.outMs = null;
+  }
+  updateSecRangeInfo();
+  drawSecTimeline();
+}
+
+async function saveSecClip() {
+  const tl = secState.timeline;
+  if (!tl || !tl.segmentCount) return;
+  const sMs = (secState.inMs != null && secState.outMs != null && secState.outMs > secState.inMs)
+    ? secState.inMs
+    : Math.max(tl.minMs, secState.curMs - 4000);
+  const eMs = (secState.inMs != null && secState.outMs != null && secState.outMs > secState.inMs)
+    ? secState.outMs
+    : Math.min(tl.maxMs, sMs + 30_000);
+  const exName = ($('secClipLabel') && $('secClipLabel').value.trim()) || 'security_incident';
+  const cams = secState.viewMode === 'dual' ? SEC_PHYSICAL_CAMS : [secPrimaryCam()];
+  if ($('secOut')) $('secOut').textContent = 'Saving full-frame MP4 + audio…';
+  try {
+    const r = await fetch('/api/clip', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: secState.sessionId,
+        source: 'motion',
+        exName,
+        startMs: sMs,
+        endMs: eMs,
+        cameras: cams,
+        includeAudio: true,
+        rawView: true,
+      }),
+    }).then(x => x.json());
+    if (!r || !r.ok) {
+      if ($('secOut')) $('secOut').textContent = `✗ ${(r && r.error) || 'Export failed'}`;
+      return;
+    }
+    if ($('secOut')) $('secOut').innerHTML = `✓ Saved <a href="${escHtml(r.lanUrl)}" target="_blank">${escHtml(r.fileName)}</a> (${r.durationSec}s)`;
+    showToast(`✓ Saved security clip ${r.fileName}`, 'ok');
+    pollClips();
+  } catch {
+    if ($('secOut')) $('secOut').textContent = '✗ Export failed';
+  }
+}
+
+async function triggerSecCompactToday() {
+  const btn = $('secCompactTodayBtn');
+  if (btn) setBtnFeedback(btn, 'saving', 'Scanning…');
+  try {
+    const r = await fetch('/api/backup247/compact', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ date: 'today', deleteRaw: false }),
+    }).then(x => x.json());
+    if (!r || !r.ok) {
+      if (btn) setBtnFeedback(btn, 'save-err', '✗ Failed', 2200);
+      return;
+    }
+    showToast('⚡ Compacting today’s 2-cam raw S: footage…', 'ok');
+    if (secState.compactPollTimer) clearInterval(secState.compactPollTimer);
+    secState.compactPollTimer = setInterval(async () => {
+      try {
+        const st = await fetch('/api/backup247/status', { cache: 'no-store' }).then(x => x.json());
+        const pr = st.progress || {};
+        if ($('secStatusPill') && st.compacting) {
+          $('secStatusPill').textContent = `${pr.stage || 'Scanning'} · ${pr.pct || 0}%`;
+          $('secStatusPill').className = 'pill live';
+        }
+        if (!st.compacting) {
+          clearInterval(secState.compactPollTimer);
+          secState.compactPollTimer = null;
+          if (btn) setBtnFeedback(btn, 'saved', '✓ Done', 2200);
+          await loadSecurityTapes();
+          await loadSecTimelines(true);
+          const lr = st.lastRun || {};
+          showToast(`✓ Compacted today: ${lr.windowsKept || 0} event(s), ${lr.personWindows || 0} person`, 'ok');
+        }
+      } catch {
+        clearInterval(secState.compactPollTimer);
+        secState.compactPollTimer = null;
+      }
+    }, 1500);
+  } catch {
+    if (btn) setBtnFeedback(btn, 'save-err', '✗ Failed', 2200);
+  }
+}
+
+function toggleSecFullscreen() {
+  const st = $('secStage');
+  if (!st) return;
+  if (document.fullscreenElement === st) document.exitFullscreen().catch(() => {});
+  else st.requestFullscreen().catch(() => {});
+}
+
+function updateSecHoverPopover(ev, canvas) {
+  const pop = $('secHoverPop');
+  const tl = secState.timeline;
+  const rail = $('secRailWrap');
+  if (!pop || !tl || !tl.segmentCount || !rail) return;
+  const rect = canvas.getBoundingClientRect();
+  const railRect = rail.getBoundingClientRect();
+  const relRatio = clamp((ev.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+  const trackFrac = secState.viewStartFrac + relRatio * (secState.viewEndFrac - secState.viewStartFrac);
+  const hMs = secTrackFracToMs(trackFrac, false);
+  secState.hoverFrac = trackFrac;
+  secState.hoverMs = hMs;
+
+  const isGap = Boolean(secFindGapAt(hMs));
+  const hitEv = (secState.eventsFiltered || []).find(x => hMs >= x.startMs && hMs <= x.endMs);
+  const clampedLeft = clamp(ev.clientX - railRect.left, 104, Math.max(104, railRect.width - 104));
+  pop.hidden = false;
+  pop.style.left = `${clampedLeft.toFixed(1)}px`;
+  if ($('secHoverTime')) $('secHoverTime').textContent = fmtClock(hMs);
+  if ($('secHoverTag')) {
+    $('secHoverTag').textContent = isGap ? 'QUIET' : (hitEv ? (hitEv.personDetected ? '👤 Person' : '⚡ Motion') : 'Active');
+    $('secHoverTag').style.color = hitEv ? (hitEv.personDetected ? '#7dd3fc' : '#fcd34d') : '#cbd5e1';
+  }
+  const hImg = $('secHoverImg');
+  const hGap = $('secHoverGap');
+  if (isGap) {
+    if (hImg) hImg.hidden = true;
+    if (hGap) hGap.hidden = false;
+  } else {
+    const thumb = secNearestPackThumb(secState.packA, hMs, 90_000);
+    if (thumb && hImg) {
+      if (hImg.src !== thumb) hImg.src = thumb;
+      hImg.hidden = false;
+      if (hGap) hGap.hidden = true;
+    } else {
+      if (hImg) hImg.hidden = true;
+      if (hGap) hGap.hidden = true;
+    }
+  }
+}
+
+function wireSecurityNvr() {
+  if ($('secPrevDayBtn')) $('secPrevDayBtn').onclick = () => stepSecDay(-1);
+  if ($('secNextDayBtn')) $('secNextDayBtn').onclick = () => stepSecDay(1);
+  if ($('secDaySel')) {
+    $('secDaySel').onchange = () => {
+      const k = $('secDaySel').value;
+      if (k) selectSecDay(k, true);
+    };
+  }
+  document.querySelectorAll('[data-secview]').forEach(btn => {
+    btn.onclick = () => {
+      const nextMode = btn.dataset.secview || 'Rack Cam';
+      if (secState.viewMode === nextMode) return;
+      const wasPlaying = secState.playing;
+      const keepMs = secState.curMs;
+      stopSecPlayback(false);
+      secState.viewMode = nextMode;
+      secState.userPickedView = true;
+      secState.timeline = buildActiveSecTimeline();
+      rebuildSecTrackMap();
+      syncSecStageLayout();
+      if ($('secStartLbl')) $('secStartLbl').textContent = secState.timeline && secState.timeline.minMs ? fmtClock(secState.timeline.minMs) : '--:--';
+      if ($('secEndLbl')) $('secEndLbl').textContent = secState.timeline && secState.timeline.maxMs ? fmtClock(secState.timeline.maxMs) : '--:--';
+      drawSecTimeline();
+      if (secState.timeline && secState.timeline.segmentCount) {
+        if (wasPlaying) startSecPlayback(keepMs || secState.timeline.minMs);
+        else {
+          scrubSecToMs(keepMs || secState.timeline.minMs, true);
+          preloadSecPacks();
+        }
+      }
+    };
+  });
+  if ($('secFocusABtn')) {
+    $('secFocusABtn').onclick = (e) => {
+      e.stopPropagation();
+      const b = document.querySelector('[data-secview="Rack Cam"]');
+      if (b) b.click();
+    };
+  }
+  if ($('secFocusBBtn')) {
+    $('secFocusBBtn').onclick = (e) => {
+      e.stopPropagation();
+      const b = document.querySelector('[data-secview="Smith Cam"]');
+      if (b) b.click();
+    };
+  }
+  if ($('secPaneA')) $('secPaneA').addEventListener('click', () => playSecWindow());
+  if ($('secPaneB')) $('secPaneB').addEventListener('click', () => playSecWindow());
+  if ($('secStage')) $('secStage').addEventListener('dblclick', () => toggleSecFullscreen());
+  if ($('secFsBtn')) $('secFsBtn').onclick = () => toggleSecFullscreen();
+  if ($('secRefreshBtn')) $('secRefreshBtn').onclick = () => loadSecurityTapes().then(() => loadSecTimelines(true));
+  if ($('secCompactTodayBtn')) $('secCompactTodayBtn').onclick = () => triggerSecCompactToday();
+
+  document.querySelectorAll('[data-secgap]').forEach(btn => {
+    btn.onclick = () => setSecGapMode(btn.dataset.secgap);
+  });
+  document.querySelectorAll('[data-seczoom]').forEach(btn => {
+    btn.onclick = () => setSecZoomMode(btn.dataset.seczoom);
+  });
+  if ($('secPanLeftBtn')) $('secPanLeftBtn').onclick = () => secPanViewport(-1);
+  if ($('secPanRightBtn')) $('secPanRightBtn').onclick = () => secPanViewport(1);
+
+  if ($('secPrevEvBtn')) $('secPrevEvBtn').onclick = () => jumpSecEvent(-1);
+  if ($('secNextEvBtn')) $('secNextEvBtn').onclick = () => jumpSecEvent(1);
+  document.querySelectorAll('[data-secstep]').forEach(btn => {
+    btn.onclick = () => stepSecScrubSec(Number(btn.dataset.secstep || 0));
+  });
+  if ($('secPlayBtn')) $('secPlayBtn').onclick = () => playSecWindow();
+  if ($('secSpeedSel')) $('secSpeedSel').onchange = () => {
+    const sp = Number($('secSpeedSel').value || 1) || 1;
+    secState.speed = sp;
+    if ($('secVideoA')) $('secVideoA').playbackRate = sp;
+    if ($('secVideoB')) $('secVideoB').playbackRate = sp;
+  };
+  if ($('secAudioBtn')) $('secAudioBtn').onclick = () => {
+    secState.audioOn = !secState.audioOn;
+    secState.userMuted = !secState.audioOn;
+    const vA = $('secVideoA');
+    const vB = $('secVideoB');
+    if (vA && !vA.hidden) vA.muted = !secState.audioOn;
+    else if (vB && !vB.hidden) vB.muted = !secState.audioOn;
+    syncSecAudioBtnUI();
+  };
+  if ($('secClipToggleBtn') && $('secClipBar')) {
+    $('secClipToggleBtn').onclick = () => {
+      const nextHidden = !$('secClipBar').hidden;
+      $('secClipBar').hidden = nextHidden;
+      $('secClipToggleBtn').classList.toggle('on', !nextHidden);
+    };
+  }
+  if ($('secSetInBtn')) $('secSetInBtn').onclick = () => setSecInOut('in');
+  if ($('secSetOutBtn')) $('secSetOutBtn').onclick = () => setSecInOut('out');
+  if ($('secClearRangeBtn')) $('secClearRangeBtn').onclick = () => setSecInOut('clear');
+  if ($('secSaveClipBtn')) $('secSaveClipBtn').onclick = () => saveSecClip();
+
+  document.querySelectorAll('[data-sectag]').forEach(btn => {
+    btn.onclick = () => {
+      secState.tagFilter = btn.dataset.sectag || 'all';
+      document.querySelectorAll('[data-sectag]').forEach(b => b.classList.toggle('on', b === btn));
+      applySecEventFilters(true);
+    };
+  });
+  document.querySelectorAll('[data-seccam]').forEach(btn => {
+    btn.onclick = () => {
+      secState.camFilter = btn.dataset.seccam || 'both';
+      document.querySelectorAll('[data-seccam]').forEach(b => b.classList.toggle('on', b === btn));
+      applySecEventFilters(true);
+    };
+  });
+
+  const canvas = $('secTimelineCanvas');
+  if (canvas) {
+    const trackFracForEv = (ev) => {
+      const rect = canvas.getBoundingClientRect();
+      const rel = clamp((ev.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+      return {
+        frac: secState.viewStartFrac + rel * (secState.viewEndFrac - secState.viewStartFrac),
+        xPx: ev.clientX - rect.left,
+        wPx: rect.width,
+      };
+    };
+    canvas.addEventListener('pointerdown', (ev) => {
+      const tl = secState.timeline;
+      if (!tl || !tl.segmentCount) return;
+      canvas.setPointerCapture(ev.pointerId);
+      const info = trackFracForEv(ev);
+      const pxForMs = (ms) => ((secMsToTrackFrac(ms) - secState.viewStartFrac) / Math.max(1e-6, secState.viewEndFrac - secState.viewStartFrac)) * info.wPx;
+      if (secState.inMs != null && Math.abs(info.xPx - pxForMs(secState.inMs)) <= 10) {
+        secState.dragMode = 'in'; return;
+      }
+      if (secState.outMs != null && Math.abs(info.xPx - pxForMs(secState.outMs)) <= 10) {
+        secState.dragMode = 'out'; return;
+      }
+      if (ev.shiftKey && (secState.viewEndFrac - secState.viewStartFrac) < 0.995) {
+        secState.dragMode = 'pan';
+        secState.panStartX = ev.clientX;
+        secState.panStartFrac0 = secState.viewStartFrac;
+        return;
+      }
+      secState.dragMode = 'scrub';
+      secState.wasPlayingOnDrag = secState.playing;
+      if (secState.playing) stopSecPlayback(false);
+      scrubSecToMs(secTrackFracToMs(info.frac, true), false);
+    });
+    canvas.addEventListener('pointermove', (ev) => {
+      const tl = secState.timeline;
+      if (!tl || !tl.segmentCount) return;
+      const info = trackFracForEv(ev);
+      updateSecHoverPopover(ev, canvas);
+      if (secState.dragMode === 'in') {
+        const m = secTrackFracToMs(info.frac, true);
+        secState.inMs = secState.outMs != null ? Math.min(m, secState.outMs - 1000) : m;
+        updateSecRangeInfo(); drawSecTimeline();
+      } else if (secState.dragMode === 'out') {
+        const m = secTrackFracToMs(info.frac, true);
+        secState.outMs = secState.inMs != null ? Math.max(m, secState.inMs + 1000) : m;
+        updateSecRangeInfo(); drawSecTimeline();
+      } else if (secState.dragMode === 'pan') {
+        const span = secState.viewEndFrac - secState.viewStartFrac;
+        const dxFrac = ((secState.panStartX - ev.clientX) / Math.max(1, info.wPx)) * span;
+        const s = clamp(secState.panStartFrac0 + dxFrac, 0, 1 - span);
+        secState.viewStartFrac = s; secState.viewEndFrac = s + span;
+        drawSecTimeline();
+      } else if (secState.dragMode === 'scrub') {
+        scrubSecToMs(secTrackFracToMs(info.frac, true), false);
+      } else {
+        drawSecTimeline();
+      }
+    });
+    const endDrag = () => {
+      const mode = secState.dragMode;
+      if (!mode) return;
+      secState.dragMode = '';
+      if (mode === 'pan') preloadSecPacks();
+      else if (mode === 'scrub') {
+        if (secState.wasPlayingOnDrag && !secFindGapAt(secState.curMs)) {
+          secState.wasPlayingOnDrag = false;
+          startSecPlayback(secState.curMs);
+        } else {
+          secState.wasPlayingOnDrag = false;
+          scrubSecToMs(secState.curMs, true);
+        }
+      }
+    };
+    canvas.addEventListener('pointerup', endDrag);
+    canvas.addEventListener('pointercancel', endDrag);
+    canvas.addEventListener('pointerleave', () => {
+      secState.hoverFrac = null;
+      if ($('secHoverPop')) $('secHoverPop').hidden = true;
+      drawSecTimeline();
+    });
+    canvas.addEventListener('wheel', (ev) => {
+      const tl = secState.timeline;
+      if (!tl || !tl.segmentCount) return;
+      ev.preventDefault();
+      const info = trackFracForEv(ev);
+      secZoomAtFrac(info.frac, ev.deltaY < 0);
+    }, { passive: false });
+  }
 }
 
 init();
@@ -20992,6 +22912,7 @@ def create_app(service: ArmoryCamService) -> Flask:
         sid = request.args.get("sessionId", "")
         cam = request.args.get("camera", "Rack Cam")
         src = request.args.get("source", "all")
+        raw_view = request.args.get("raw") in ("1", "true", "yes")
         start_ms = _parse_num(request.args.get("startMs"), None, 0, 9_000_000_000_000, as_int=True)
         end_ms = _parse_num(request.args.get("endMs"), None, 0, 9_000_000_000_000, as_int=True)
         count = int(_parse_num(request.args.get("count"), 80, 1, 240, as_int=True))
@@ -21005,6 +22926,7 @@ def create_app(service: ArmoryCamService) -> Flask:
                 count=count,
                 max_w=max_w,
                 source_filter=src,
+                raw_view=raw_view,
             )
         )
         resp.headers["Cache-Control"] = "no-store"
@@ -21015,11 +22937,14 @@ def create_app(service: ArmoryCamService) -> Flask:
         sid = request.args.get("sessionId", "")
         cam = request.args.get("camera", "Rack Cam")
         src = request.args.get("source", "all")
+        raw_view = request.args.get("raw") in ("1", "true", "yes")
         now_ms = int(time.time() * 1000)
         ts_ms = int(_parse_num(request.args.get("tsMs"), now_ms, 0, 9_000_000_000_000, as_int=True))
         max_w = int(_parse_num(request.args.get("w"), 480, 80, 1920, as_int=True))
         max_gap_ms = _parse_num(request.args.get("maxGapMs"), None, 500, 3_600_000, as_int=True)
-        jpg = service.get_tape_frame_jpeg(cam, sid, ts_ms, max_w=max_w, max_gap_ms=max_gap_ms, source_filter=src)
+        jpg = service.get_tape_frame_jpeg(
+            cam, sid, ts_ms, max_w=max_w, max_gap_ms=max_gap_ms, source_filter=src, raw_view=raw_view
+        )
         if not jpg:
             if max_gap_ms is not None:
                 return Response(status=204)
@@ -21048,6 +22973,7 @@ def create_app(service: ArmoryCamService) -> Flask:
         sid = request.args.get("sessionId", "")
         cam = request.args.get("camera", "Rack Cam")
         src = request.args.get("source", "all")
+        raw_view = request.args.get("raw") in ("1", "true", "yes")
         stream_id = request.args.get("streamId", "")
         audio_raw = str(request.args.get("audio", "1")).strip().lower()
         include_audio = audio_raw not in ("0", "false", "no", "off")
@@ -21062,6 +22988,7 @@ def create_app(service: ArmoryCamService) -> Flask:
             max_sec=max_sec,
             stream_id=stream_id,
             include_audio=include_audio,
+            raw_view=raw_view,
         )
         if res is None:
             return jsonify({"ok": False, "gap": True, "error": "No recording at this timestamp"}), 404
@@ -21184,11 +23111,12 @@ def create_app(service: ArmoryCamService) -> Flask:
             if s_cam:
                 cams_list = [s_cam]
         include_audio = bool(body.get("includeAudio", False))
+        raw_view = bool(body.get("rawView", False))
         src = str(body.get("source") or "all")
         request_id = str(body.get("requestId") or "").strip()
         dedup_key = request_id or (
             f"{sid}|{start_ms // 1000}|{end_ms // 1000}|"
-            f"{','.join(sorted(c.lower() for c in cams_list))}|{int(include_audio)}|{src}"
+            f"{','.join(sorted(c.lower() for c in cams_list))}|{int(include_audio)}|{int(raw_view)}|{src}"
         )
         service.clear_server_armed_clip()
         clips = service.cut_clips_multi_dedup(
@@ -21200,6 +23128,7 @@ def create_app(service: ArmoryCamService) -> Flask:
             cameras=cams_list,
             include_audio=include_audio,
             source_filter=src,
+            raw_view=raw_view,
         )
         if not clips:
             service.log.warning(

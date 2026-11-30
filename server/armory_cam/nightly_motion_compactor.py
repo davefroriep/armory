@@ -13,6 +13,8 @@ populates `thumbs/YYYY-MM-DD.db`, and cleans up completed past-day raw buffers.
 from __future__ import annotations
 
 import argparse
+import bisect
+import csv
 from datetime import date, datetime, timedelta
 import json
 import logging
@@ -278,7 +280,7 @@ def list_raw_chunks_for_day(
     prev_compact = (day_dt - timedelta(days=1)).strftime("%Y%m%d")
     day_compact = day_dt.strftime("%Y%m%d")
 
-    items: list[dict[str, Any]] = []
+    cands: list[tuple[Path, int, os.stat_result]] = []
     now_s = time.time()
     for p in sorted(cdir.glob("raw_*")):
         if not p.is_file():
@@ -301,15 +303,39 @@ def list_raw_chunks_for_day(
         # Skip actively growing chunk (<10s since last write) when scanning today live
         if (now_s - st.st_mtime) < 10.0 and day_str == date.today().strftime("%Y-%m-%d"):
             continue
-        info = probe_media_info(p, ffprobe_bin)
-        dur_sec = float(info.get("durationSec") or 0.0)
-        if dur_sec <= 0.2:
-            # Fallback for interrupted containers without header duration (e.g. abrupt stop)
-            est = (st.st_mtime * 1000.0 - float(s_ms)) / 1000.0
-            if 1.0 <= est <= 1800.0:
-                dur_sec = est
+        cands.append((p, s_ms, st))
+
+    cands.sort(key=lambda item: item[1])
+    items: list[dict[str, Any]] = []
+    cam_has_audio: bool | None = None
+    for idx, (p, s_ms, st) in enumerate(cands):
+        next_s_ms = cands[idx + 1][1] if idx + 1 < len(cands) else None
+        est = (st.st_mtime * 1000.0 - float(s_ms)) / 1000.0
+        if next_s_ms is not None and 5.0 <= ((next_s_ms - s_ms) / 1000.0) <= 1200.0:
+            max_est = ((next_s_ms - s_ms) / 1000.0) + 1.5
+            if est > max_est:
+                est = max_est
+        is_ts = p.suffix.lower() == ".ts"
+        if is_ts and 5.0 <= est <= 1200.0:
+            if cam_has_audio is None:
+                info0 = probe_media_info(p, ffprobe_bin)
+                cam_has_audio = bool(info0.get("hasAudio"))
+                d0 = float(info0.get("durationSec") or 0.0)
+                dur_sec = d0 if d0 > 0.2 else est
             else:
-                continue
+                dur_sec = est
+            has_aud = bool(cam_has_audio)
+        else:
+            info = probe_media_info(p, ffprobe_bin)
+            dur_sec = float(info.get("durationSec") or 0.0)
+            if dur_sec <= 0.2:
+                if 1.0 <= est <= 1800.0:
+                    dur_sec = est
+                else:
+                    continue
+            has_aud = bool(info.get("hasAudio"))
+            if cam_has_audio is None:
+                cam_has_audio = has_aud
         e_ms = s_ms + int(round(dur_sec * 1000.0))
         if e_ms <= day_start_ms or s_ms >= day_end_ms:
             continue
@@ -319,7 +345,7 @@ def list_raw_chunks_for_day(
                 "startMs": s_ms,
                 "endMs": e_ms,
                 "durationSec": dur_sec,
-                "hasAudio": bool(info.get("hasAudio")),
+                "hasAudio": has_aud,
             }
         )
     items.sort(key=lambda x: int(x["startMs"]))
@@ -395,19 +421,19 @@ def _decode_chunk_keyframes(
     return []
 
 
-def scan_chunk_keyframes(
+def _score_chunk_frames(
     chunk: dict[str, Any],
+    frames: Sequence[np.ndarray],
     views: Sequence[Any],
-    ffmpeg_bin: str,
     *,
-    use_cuda: bool = True,
     prev_by_view: dict[tuple[str, int, float], tuple[int, np.ndarray]] | None = None,
+    full_frame_only: bool = False,
+    frame_cache: dict[str, list[tuple[int, int, bytes]]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Decode keyframes from one raw chunk and score motion across all enabled views in 2s bins."""
-    ac = _server_helpers()
-    frames = _decode_chunk_keyframes(Path(chunk["path"]), ffmpeg_bin, use_cuda=use_cuda)
+    """Score motion across `views` in 2s bins from already-decoded keyframes."""
     if not frames:
         return []
+    ac = _server_helpers()
     chunk_s_ms = int(chunk["startMs"])
     dur_ms = max(1000, int(chunk["endMs"]) - chunk_s_ms)
     n = len(frames)
@@ -430,6 +456,7 @@ def scan_chunk_keyframes(
         if b_end_ms <= b_start_ms:
             b_end_ms = b_start_ms + 1000
         rot_cache: dict[tuple[int, float], list[np.ndarray]] = {}
+        cached_bin = False
         for v in views:
             rot_v = ac.normalize_rotate(v.rotate)
             tilt_v = ac.normalize_tilt(v.tilt)
@@ -441,7 +468,7 @@ def scan_chunk_keyframes(
                         for f in b_frames
                     ]
                     if tkey != (0, 0.0)
-                    else b_frames
+                    else list(b_frames)
                 )
             tframes = rot_cache[tkey]
             pkey = (v.slug, rot_v, tilt_v)
@@ -451,19 +478,37 @@ def scan_chunk_keyframes(
                 if prev_entry is not None and 0 < (b_start_ms - prev_entry[0]) <= 6000
                 else None
             )
+            roi = (0.0, 0.0, 1.0, 1.0) if full_frame_only else v.effective_roi()
             energy = ac.compute_motion_energy_from_frames(
                 tframes,
-                roi=v.effective_roi(),
+                roi=roi,
                 exclusions=v.exclusions,
                 prev_frame=prev_frm,
             )
             if tframes:
                 prev_by_view[pkey] = (b_end_ms, tframes[-1])
+            src_slug = ac.safe_slug(v.source_slug or v.slug, v.slug)
+            if (
+                frame_cache is not None
+                and not cached_bin
+                and b_frames
+                and (energy >= max(1.0, float(v.motion_threshold) * 0.55) or (bin_idx % 15 == 0))
+            ):
+                bucket = frame_cache.setdefault(src_slug, [])
+                if len(bucket) < 3500:
+                    ok_j, j_buf = cv2.imencode(
+                        ".jpg",
+                        b_frames[len(b_frames) // 2],
+                        [int(cv2.IMWRITE_JPEG_QUALITY), 75],
+                    )
+                    if ok_j:
+                        bucket.append((b_start_ms, b_end_ms, j_buf.tobytes()))
+                        cached_bin = True
             samples.append(
                 {
                     "camera": v.name,
                     "slug": v.slug,
-                    "sourceSlug": ac.safe_slug(v.source_slug or v.slug, v.slug),
+                    "sourceSlug": src_slug,
                     "startMs": b_start_ms,
                     "endMs": b_end_ms,
                     "energy": round(float(energy), 3),
@@ -471,6 +516,30 @@ def scan_chunk_keyframes(
                 }
             )
     return samples
+
+
+def scan_chunk_keyframes(
+    chunk: dict[str, Any],
+    views: Sequence[Any],
+    ffmpeg_bin: str,
+    *,
+    use_cuda: bool = True,
+    prev_by_view: dict[tuple[str, int, float], tuple[int, np.ndarray]] | None = None,
+    full_frame_only: bool = False,
+    frame_cache: dict[str, list[tuple[int, int, bytes]]] | None = None,
+) -> list[dict[str, Any]]:
+    """Decode keyframes from one raw chunk and score motion across views in 2s bins."""
+    frames = _decode_chunk_keyframes(Path(chunk["path"]), ffmpeg_bin, use_cuda=use_cuda)
+    if not frames:
+        return []
+    return _score_chunk_frames(
+        chunk,
+        frames,
+        views,
+        prev_by_view=prev_by_view,
+        full_frame_only=full_frame_only,
+        frame_cache=frame_cache,
+    )
 
 
 def build_motion_windows(
@@ -599,11 +668,37 @@ def _extract_frame_at_ms(
         return None
 
 
+def _lookup_cached_frame(
+    entries: Sequence[tuple[int, int, bytes]],
+    starts: Sequence[int],
+    target_ms: int,
+    max_dist_ms: int = 2500,
+) -> np.ndarray | None:
+    if not entries:
+        return None
+    idx = bisect.bisect_right(starts, int(target_ms))
+    best_dist = max_dist_ms + 1
+    best_bytes: bytes | None = None
+    for cand in (idx - 1, idx):
+        if 0 <= cand < len(entries):
+            s_ms, e_ms, jpg = entries[cand]
+            mid = (s_ms + e_ms) // 2
+            d = 0 if s_ms <= target_ms <= e_ms else abs(target_ms - mid)
+            if d < best_dist:
+                best_dist = d
+                best_bytes = jpg
+    if not best_bytes:
+        return None
+    return cv2.imdecode(np.frombuffer(best_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+
+
 def detect_persons_in_windows(
     windows: list[dict[str, Any]],
     chunks_by_slug: dict[str, list[dict[str, Any]]],
     ffmpeg_bin: str,
     model_path: Path | None,
+    *,
+    frame_cache: dict[str, list[tuple[int, int, bytes]]] | None = None,
 ) -> None:
     """Tag each motion window with YOLO11n-Pose person metadata without dropping non-person windows."""
     if not windows:
@@ -611,11 +706,16 @@ def detect_persons_in_windows(
     mdl, dev = _get_yolo_model(model_path)
     if mdl is None:
         return
+    cache_starts: dict[str, list[int]] = {}
+    if frame_cache:
+        for sl, rows in frame_cache.items():
+            rows.sort(key=lambda r: r[0])
+            cache_starts[sl] = [r[0] for r in rows]
     try:
         for win in windows:
             ws, we = int(win["startMs"]), int(win["endMs"])
             dur = max(1000, we - ws)
-            n_samples = min(12, max(3, int(round(dur / 3500.0)) + 2))
+            n_samples = min(10, max(3, int(round(dur / 4500.0)) + 2))
             ts_points = [
                 int(round(ws + (i + 0.5) * (dur / float(n_samples))))
                 for i in range(n_samples)
@@ -627,16 +727,28 @@ def detect_persons_in_windows(
             batch_imgs: list[np.ndarray] = []
             batch_ts: list[int] = []
             for t_ms in ts_points:
-                for slug in src_order:
-                    frm = _extract_frame_at_ms(chunks_by_slug.get(slug, ()), t_ms, ffmpeg_bin)
-                    if frm is not None and frm.size > 0:
-                        batch_imgs.append(frm)
-                        batch_ts.append(t_ms)
-                        break
+                frm: np.ndarray | None = None
+                if frame_cache:
+                    for slug in src_order:
+                        frm = _lookup_cached_frame(
+                            frame_cache.get(slug, ()),
+                            cache_starts.get(slug, ()),
+                            t_ms,
+                        )
+                        if frm is not None and frm.size > 0:
+                            break
+                if frm is None:
+                    for slug in src_order:
+                        frm = _extract_frame_at_ms(chunks_by_slug.get(slug, ()), t_ms, ffmpeg_bin)
+                        if frm is not None and frm.size > 0:
+                            break
+                if frm is not None and frm.size > 0:
+                    batch_imgs.append(frm)
+                    batch_ts.append(t_ms)
 
             if not batch_imgs:
                 continue
-            preds = mdl.predict(batch_imgs, device=dev, imgsz=640, conf=0.35, verbose=False)
+            preds = mdl.predict(batch_imgs, device=dev, imgsz=640, conf=0.35, batch=16, verbose=False)
             max_people = 0
             max_conf = 0.0
             best_ts: int | None = None
@@ -805,6 +917,7 @@ def materialize_window_segments(
             seg_dir = td / "segs"
             seg_dir.mkdir(exist_ok=True)
             seg_pat = str(seg_dir / "part_%05d.ts")
+            seg_csv = td / "segs.csv"
 
             if has_s330 and s330_m4a.is_file() and s330_m4a.stat().st_size > 128:
                 audio_source_used = "powerconf"
@@ -833,6 +946,10 @@ def materialize_window_segments(
                     "2",
                     "-segment_format",
                     "mpegts",
+                    "-segment_list",
+                    str(seg_csv),
+                    "-segment_list_type",
+                    "csv",
                     "-reset_timestamps",
                     "1",
                     seg_pat,
@@ -871,6 +988,10 @@ def materialize_window_segments(
                     "2",
                     "-segment_format",
                     "mpegts",
+                    "-segment_list",
+                    str(seg_csv),
+                    "-segment_list_type",
+                    "csv",
                     "-reset_timestamps",
                     "1",
                     seg_pat,
@@ -895,6 +1016,10 @@ def materialize_window_segments(
                     "2",
                     "-segment_format",
                     "mpegts",
+                    "-segment_list",
+                    str(seg_csv),
+                    "-segment_list_type",
+                    "csv",
                     "-reset_timestamps",
                     "1",
                     seg_pat,
@@ -905,12 +1030,25 @@ def materialize_window_segments(
             if mres.returncode != 0 or not parts:
                 continue
 
+            dur_by_name: dict[str, int] = {}
+            if seg_csv.is_file():
+                try:
+                    with seg_csv.open("r", encoding="utf-8", errors="ignore") as cfh:
+                        for row in csv.reader(cfh):
+                            if len(row) >= 3:
+                                d_ms = int(round(max(0.5, float(row[2]) - float(row[1])) * 1000.0))
+                                dur_by_name[Path(row[0].strip()).name] = d_ms
+                except Exception:
+                    pass
+
             cur_ms = actual_s_ms
             for part in parts:
                 if not part.is_file() or part.stat().st_size < 1024:
                     continue
-                p_info = probe_media_info(part, ffprobe_bin)
-                p_dur_ms = max(500, int(round(float(p_info.get("durationSec") or 2.0) * 1000.0)))
+                p_dur_ms = dur_by_name.get(part.name)
+                if not p_dur_ms:
+                    p_info = probe_media_info(part, ffprobe_bin)
+                    p_dur_ms = max(500, int(round(float(p_info.get("durationSec") or 2.0) * 1000.0)))
                 dst_path, used_ms = _unique_seg_path(out_cam_dir, cur_ms)
                 shutil.move(str(part), str(dst_path))
                 created.append(
@@ -931,6 +1069,8 @@ def populate_thumbs_for_segments(
     seg_records: Sequence[dict[str, Any]],
     thumb_store: ThumbStore,
     forced_ts_ms: Sequence[int] = (),
+    *,
+    cached_frames: Sequence[tuple[int, int, bytes]] | None = None,
 ) -> int:
     """Populate daily SQLite `raw720` scrub thumbnails for compacted 2s segments."""
     if not seg_records:
@@ -940,6 +1080,8 @@ def populate_thumbs_for_segments(
     last_saved_ms = 0
     prev_gray: np.ndarray | None = None
     forced_set = [int(t) for t in forced_ts_ms if t]
+    c_entries = sorted(cached_frames, key=lambda r: r[0]) if cached_frames else []
+    c_starts = [r[0] for r in c_entries]
 
     for seg in seg_records:
         s_ms = int(seg["startMs"])
@@ -951,18 +1093,20 @@ def populate_thumbs_for_segments(
         if not (is_forced or is_heartbeat or eng >= ac.THUMB_MOTION_ENERGY_MIN):
             continue
 
-        cap = cv2.VideoCapture(str(seg_path))
-        if not cap.isOpened():
-            continue
-        frame = None
-        try:
-            for _ in range(4):
-                ok, frm = cap.read()
-                if ok and frm is not None and frm.size > 0:
-                    frame = frm
-                    break
-        finally:
-            cap.release()
+        frame: np.ndarray | None = None
+        if not is_forced and c_entries:
+            frame = _lookup_cached_frame(c_entries, c_starts, (s_ms + e_ms) // 2, max_dist_ms=2500)
+        if frame is None:
+            cap = cv2.VideoCapture(str(seg_path))
+            if cap.isOpened():
+                try:
+                    for _ in range(4):
+                        ok, frm = cap.read()
+                        if ok and frm is not None and frm.size > 0:
+                            frame = frm
+                            break
+                finally:
+                    cap.release()
         if frame is None:
             continue
 
@@ -1145,12 +1289,6 @@ def compact_day(
     day_end_ms = day_start_ms + 86_400_000
 
     phys_cams = [c for c in cameras if c.enabled and not str(c.source_slug or "").strip()]
-    views_by_src: dict[str, list[Any]] = {}
-    for c in cameras:
-        if not c.enabled:
-            continue
-        src_slug = ac.safe_slug(c.source_slug or c.slug, c.slug)
-        views_by_src.setdefault(src_slug, []).append(c)
 
     chunks_by_slug: dict[str, list[dict[str, Any]]] = {}
     total_chunks = 0
@@ -1191,23 +1329,61 @@ def compact_day(
                     existing_intervals.append((s_ms, s_ms + 2500))
     skip_intervals = _merge_intervals(workout_intervals + _merge_intervals(existing_intervals, gap_ms=6000), gap_ms=6000)
 
+    from concurrent.futures import ThreadPoolExecutor
+
     all_samples: list[dict[str, Any]] = []
-    scanned = 0
+    frame_cache: dict[str, list[tuple[int, int, bytes]]] = {}
+
+    def _chunk_fully_skipped(ch: dict[str, Any]) -> bool:
+        cs = int(ch["startMs"])
+        ce = int(ch["endMs"])
+        for sa, sb in skip_intervals:
+            if sa <= cs and ce <= sb:
+                return True
+        return False
+
+    work_plan: list[tuple[Any, list[dict[str, Any]]]] = []
+    scan_total = 0
     for pc in phys_cams:
-        views = views_by_src.get(pc.slug, [pc])
-        prev_by_view: dict[tuple[str, int, float], tuple[int, np.ndarray]] = {}
-        for ch in chunks_by_slug.get(pc.slug, ()):
-            _prog(f"Scanning {pc.name}", 10 + int(45 * scanned / max(1, total_chunks)))
-            all_samples.extend(
-                scan_chunk_keyframes(
-                    ch,
-                    views,
-                    ffmpeg_bin,
-                    use_cuda=use_cuda,
-                    prev_by_view=prev_by_view,
-                )
-            )
-            scanned += 1
+        pc_chunks = [c for c in chunks_by_slug.get(pc.slug, ()) if not _chunk_fully_skipped(c)]
+        work_plan.append((pc, pc_chunks))
+        scan_total += len(pc_chunks)
+
+    scanned = 0
+    if scan_total > 0:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for pc, pc_chunks in work_plan:
+                # 24/7 Surveillance scans ONLY the 2 physical cameras full-frame (never 5 virtual workout crops)
+                prev_by_view: dict[tuple[str, int, float], tuple[int, np.ndarray]] = {}
+                for b_start in range(0, len(pc_chunks), 6):
+                    batch = pc_chunks[b_start : b_start + 6]
+                    futs = [
+                        pool.submit(
+                            _decode_chunk_keyframes,
+                            Path(ch["path"]),
+                            ffmpeg_bin,
+                            use_cuda=use_cuda,
+                        )
+                        for ch in batch
+                    ]
+                    for ch, fut in zip(batch, futs):
+                        _prog(f"Scanning {pc.name}", 10 + int(45 * scanned / max(1, scan_total)))
+                        try:
+                            frames = fut.result()
+                        except Exception:
+                            frames = []
+                        if frames:
+                            all_samples.extend(
+                                _score_chunk_frames(
+                                    ch,
+                                    frames,
+                                    [pc],
+                                    prev_by_view=prev_by_view,
+                                    full_frame_only=True,
+                                    frame_cache=frame_cache,
+                                )
+                            )
+                        scanned += 1
 
     _prog("Clustering motion windows", 58)
     windows = build_motion_windows(
@@ -1222,7 +1398,13 @@ def compact_day(
 
     _prog("Tagging person presence (YOLO)", 64)
     pose_model = model_path if model_path is not None else _find_pose_model(root)
-    detect_persons_in_windows(windows, chunks_by_slug, ffmpeg_bin, pose_model)
+    detect_persons_in_windows(
+        windows,
+        chunks_by_slug,
+        ffmpeg_bin,
+        pose_model,
+        frame_cache=frame_cache,
+    )
 
     own_thumb = thumb_store is None
     t_store = thumb_store or ThumbStore(thumbs_root)
@@ -1279,10 +1461,9 @@ def compact_day(
                 if not created:
                     continue
                 segments_created += len(created)
-                views = views_by_src.get(pc.slug, [pc])
                 m_rows, v2_sc = _score_created_segments(
                     created,
-                    views,
+                    [pc],
                     all_samples,
                     win.get("personTimestampsMs") or [],
                 )
@@ -1294,7 +1475,11 @@ def compact_day(
                 if win.get("personPeakMs"):
                     forced_peaks.append(int(win["personPeakMs"]))
                 thumbs_saved += populate_thumbs_for_segments(
-                    pc.slug, created, t_store, forced_ts_ms=forced_peaks
+                    pc.slug,
+                    created,
+                    t_store,
+                    forced_ts_ms=forced_peaks,
+                    cached_frames=frame_cache.get(pc.slug),
                 )
             win["audioSource"] = win_audio_src
 
@@ -1330,13 +1515,8 @@ def compact_day(
                     pass
             views_map = v2_doc.setdefault("views", {})
             for v_slug, sc_map in new_v2_scores.items():
-                cam_obj = next((c for c in cameras if c.slug == v_slug), None)
-                ck = (
-                    ac.crop_cache_key_for_cam(cam_obj)
-                    if hasattr(ac, "crop_cache_key_for_cam") and cam_obj
-                    else ""
-                )
-                entry = views_map.setdefault(v_slug, {"cropKey": ck, "scores": {}})
+                entry = views_map.setdefault(v_slug, {"cropKey": "full", "scores": {}})
+                entry["cropKey"] = "full"
                 if isinstance(entry.get("scores"), dict):
                     entry["scores"].update(sc_map)
             v2_tmp = sess_dir / f".motion_v2.{os.getpid()}.tmp"
