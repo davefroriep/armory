@@ -882,6 +882,8 @@ class GymDisplayController:
         self._spin_last_sig: tuple[str, str] | None = None
         self._spin_last_autosleep_ms: int = 0
         self._spin_idle_state: dict[str, Any] = {}
+        self._spin_last_power_on: bool | None = None
+        self._spin_last_sync_mono: float = 0.0
         self._state_dir = Path(state_dir) if state_dir is not None else None
         self._ip_ctrl_state_path = (self._state_dir / "denon_ip_control_state.json") if self._state_dir else None
         self._ip_ctrl_dump_path = (self._state_dir / "denon_network_dump.json") if self._state_dir else None
@@ -1299,6 +1301,45 @@ class GymDisplayController:
             spin_on = False
         target = "AUTO" if spin_on else (cfg.primary_denon_monitor if cfg.primary_denon_monitor in ("1", "2") else "1")
         return self.set_denon_monitor_out(target)
+
+    def poll_spin_power_sync(self, *, force_recheck_sec: float = 60.0) -> dict[str, Any]:
+        """Watch TCL SmartSpin Roku power state so physical-remote ON/OFF keeps Denon Monitor Out synced."""
+        cfg = self.get_config().spin
+        if not cfg.enabled or not cfg.host or not cfg.auto_denon_dual or self.denon is None:
+            return {"ok": True, "skipped": True, "reason": "disabled"}
+        info = self.get_roku_info(cfg.host, cfg.ecp_port)
+        if not info.get("ok"):
+            return {"ok": False, "skipped": True, "reason": "roku_unreachable"}
+        spin_on = info.get("powerMode") == "PowerOn"
+        now_m = time.monotonic()
+        with self._lock:
+            prev = self._spin_last_power_on
+            last_sync = self._spin_last_sync_mono
+            self._spin_last_power_on = spin_on
+        if prev is not None and prev == spin_on and (now_m - last_sync) < float(force_recheck_sec):
+            return {"ok": True, "changed": False, "spinOn": spin_on}
+
+        st = self.denon.get_status()
+        if not st.get("ok") or st.get("power") != "ON":
+            return {
+                "ok": True,
+                "changed": (prev is not None and prev != spin_on),
+                "prevSpinOn": prev,
+                "spinOn": spin_on,
+                "skipped": True,
+                "reason": "denon_standby",
+            }
+        res = self.sync_denon_monitor_for_spin(spin_expected_on=spin_on)
+        if res.get("ok"):
+            with self._lock:
+                self._spin_last_sync_mono = now_m
+        return {
+            "ok": bool(res.get("ok")),
+            "changed": (prev is not None and prev != spin_on),
+            "prevSpinOn": prev,
+            "spinOn": spin_on,
+            "denon": res,
+        }
 
     def probe_primary(self) -> dict[str, Any]:
         cfg = self.get_config().primary
@@ -1863,6 +1904,9 @@ class GymDisplayController:
                     self._spin_last_cmd_ms = int(time.time() * 1000)
                     self._spin_idle_since_ms = None
                     self._spin_last_sig = None
+                    if sync_denon:
+                        self._spin_last_power_on = True
+                        self._spin_last_sync_mono = time.monotonic()
                 denon_res = (
                     self.sync_denon_monitor_for_spin(spin_expected_on=True)
                     if sync_denon
@@ -1886,6 +1930,9 @@ class GymDisplayController:
                 with self._lock:
                     self._spin_idle_since_ms = None
                     self._spin_last_sig = None
+                    if sync_denon:
+                        self._spin_last_power_on = False
+                        self._spin_last_sync_mono = time.monotonic()
                 denon_res = (
                     self.sync_denon_monitor_for_spin(spin_expected_on=False)
                     if sync_denon

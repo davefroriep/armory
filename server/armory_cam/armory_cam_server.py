@@ -4177,26 +4177,47 @@ class ArmoryCamService:
             self.log.debug("Startup no-deep-sleep enforcement error: %s", exc)
 
     def _display_idle_watch_loop(self) -> None:
-        """Auto-sleep Main TV & SmartSpin TV after configured inactivity without enabling Fire OS deep sleep."""
-        if self._stop_event.wait(15.0):
+        """Poll SmartSpin Roku power every 4s for physical-remote Denon sync, and run 60s idle auto-sleep."""
+        if self._stop_event.wait(4.0):
             return
+        last_idle_check_mono = 0.0
         while not self._stop_event.is_set():
             try:
-                workout_active = bool(self.wallboard.workout_active or self.recording)
-                show_active = bool(self.shows.is_active())
-                res = self.displays.check_idle_sleep(
-                    workout_active=workout_active,
-                    show_active=show_active,
-                )
-                if res.get("slept"):
+                sync_res = self.displays.poll_spin_power_sync(force_recheck_sec=60.0)
+                den_res = sync_res.get("denon") if isinstance(sync_res, dict) else None
+                if (
+                    isinstance(den_res, dict)
+                    and sync_res.get("ok")
+                    and den_res.get("via") not in (None, "noop_already_set")
+                ):
                     self.log.info(
-                        "Display idle auto-sleep put %s to sleep: %s",
-                        ", ".join(str(x) for x in res["slept"]),
-                        res,
+                        "SmartSpin TV power %s -> synced Denon Monitor Out to %s",
+                        "ON" if sync_res.get("spinOn") else "OFF",
+                        den_res.get("monitorOut"),
                     )
+                    self.house_audio.invalidate_probe_cache()
             except Exception as exc:
-                self.log.debug("Display idle watch error: %s", exc)
-            if self._stop_event.wait(60.0):
+                self.log.debug("SmartSpin power watcher error: %s", exc)
+
+            now_m = time.monotonic()
+            if last_idle_check_mono <= 0.0 or (now_m - last_idle_check_mono) >= 60.0:
+                last_idle_check_mono = now_m
+                try:
+                    workout_active = bool(self.wallboard.workout_active or self.recording)
+                    show_active = bool(self.shows.is_active())
+                    res = self.displays.check_idle_sleep(
+                        workout_active=workout_active,
+                        show_active=show_active,
+                    )
+                    if res.get("slept"):
+                        self.log.info(
+                            "Display idle auto-sleep put %s to sleep: %s",
+                            ", ".join(str(x) for x in res["slept"]),
+                            res,
+                        )
+                except Exception as exc:
+                    self.log.debug("Display idle watch error: %s", exc)
+            if self._stop_event.wait(4.0):
                 return
 
     def _denon_ip_control_watch_loop(self) -> None:

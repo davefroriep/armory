@@ -2877,6 +2877,96 @@ class ArmoryCamTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_spin_remote_power_watcher_syncs_denon_monitor_out(self) -> None:
+        sim = {"roku_power": "Ready", "denon_power": "ON", "monitor": "AUTO", "posts": []}
+
+        def _http_get(url: str, _timeout: float = 2.0) -> tuple[int, bytes]:
+            if ":8060/query/device-info" in url:
+                xml = f"<device-info><power-mode>{sim['roku_power']}</power-mode><user-device-name>SmartSpin</user-device-name></device-info>"
+                return 200, xml.encode("utf-8")
+            if "MainZoneXml" in url:
+                xml = (
+                    f"<item><Power><value>{sim['denon_power']}</value></Power>"
+                    f"<InputFuncSelect><value>MEDIA PLAYER</value></InputFuncSelect>"
+                    f"<MasterVolume><value>-20.0</value></MasterVolume><Mute><value>off</value></Mute></item>"
+                )
+                return 200, xml.encode("utf-8")
+            if "/SETUP/VIDEO/d_video.asp" in url:
+                checked_auto = " checked" if sim["monitor"] == "AUTO" else ""
+                checked_1 = " checked" if sim["monitor"] == "1" else ""
+                checked_2 = " checked" if sim["monitor"] == "2" else ""
+                html = (
+                    f"<form name='video'>"
+                    f"<input type='radio' name='radioMonitorOut' value='AUTO'{checked_auto}>"
+                    f"<input type='radio' name='radioMonitorOut' value='1'{checked_1}>"
+                    f"<input type='radio' name='radioMonitorOut' value='2'{checked_2}>"
+                    f"</form>"
+                )
+                return 200, html.encode("utf-8")
+            return 200, b""
+
+        def _http_post(url: str, body: bytes = b"", _headers: Any = None, _timeout: float = 2.0) -> tuple[int, bytes]:
+            if "/SETUP/VIDEO/s_video.asp" in url:
+                params = urllib.parse.parse_qs(body.decode("ascii"))
+                m_val = (params.get("radioMonitorOut") or [""])[0]
+                sim["monitor"] = m_val
+                sim["posts"].append(m_val)
+            return 200, b"ok"
+
+        hcfg = ha.HouseAudioConfig(denon_enabled=True, denon_host="192.168.1.15")
+        denon = ha.DenonAvrClient(lambda: hcfg, http_get=_http_get, sleep_fn=lambda _s: None, allow_network=False)
+        dcfg = dc.GymDisplaysConfig.from_dict({
+            "spin": {"enabled": True, "host": "192.168.1.220", "autoDenonDual": True, "primaryDenonMonitor": "1"},
+        })
+        ctrl = dc.GymDisplayController(
+            config=dcfg,
+            denon_client=denon,
+            http_get=_http_get,
+            http_post=_http_post,
+            sleep_fn=lambda _s: None,
+            allow_network=False,
+        )
+
+        # 1. Initial Ready -> drops Denon from AUTO to Monitor 1
+        r1 = ctrl.poll_spin_power_sync(force_recheck_sec=60.0)
+        self.assertTrue(r1["ok"])
+        self.assertFalse(r1["spinOn"])
+        self.assertEqual(sim["monitor"], "1")
+        self.assertEqual(sim["posts"], ["1"])
+
+        # 2. Physical Roku remote turns SmartSpin ON -> immediately flips Denon to AUTO (Dual)
+        sim["roku_power"] = "PowerOn"
+        r2 = ctrl.poll_spin_power_sync(force_recheck_sec=60.0)
+        self.assertTrue(r2["ok"])
+        self.assertTrue(r2["changed"])
+        self.assertTrue(r2["spinOn"])
+        self.assertEqual(sim["monitor"], "AUTO")
+        self.assertEqual(sim["posts"], ["1", "AUTO"])
+
+        # 3. Steady PowerOn within 60s -> no extra Denon HTTP calls
+        r3 = ctrl.poll_spin_power_sync(force_recheck_sec=60.0)
+        self.assertTrue(r3["ok"])
+        self.assertFalse(r3["changed"])
+        self.assertEqual(sim["posts"], ["1", "AUTO"])
+
+        # 4. Physical Roku remote turns SmartSpin OFF -> drops Denon back to Monitor 1 (protects Hisense)
+        sim["roku_power"] = "Ready"
+        r4 = ctrl.poll_spin_power_sync(force_recheck_sec=60.0)
+        self.assertTrue(r4["ok"])
+        self.assertTrue(r4["changed"])
+        self.assertFalse(r4["spinOn"])
+        self.assertEqual(sim["monitor"], "1")
+        self.assertEqual(sim["posts"], ["1", "AUTO", "1"])
+
+        # 5. When Denon is in STANDBY, skips without waking Denon
+        sim["denon_power"] = "STANDBY"
+        sim["roku_power"] = "PowerOn"
+        r5 = ctrl.poll_spin_power_sync(force_recheck_sec=60.0)
+        self.assertTrue(r5["ok"])
+        self.assertTrue(r5["skipped"])
+        self.assertEqual(r5["reason"], "denon_standby")
+        self.assertEqual(sim["posts"], ["1", "AUTO", "1"])
+
     def test_display_idle_autosleep_main_tv_and_smartspin(self) -> None:
         # 1. Config defaults, clamping, and zero-disable
         self.assertEqual(dc.GymDisplaysConfig().idle_sleep_sec, 3600)
