@@ -98,6 +98,8 @@ export interface Settings {
   coachSyncLastMs: number | null;
   /** Declarative per-step overrides applied on top of the active RollingPlan without rebuilding the APK. */
   planStepOverrides: Record<number, PlanStepOverride>;
+  /** Automatically check for and download newer Armory Fit APKs from GitHub Releases on startup. */
+  autoUpdateApk: boolean;
 }
 
 const KEY = 'armory.settings.v1';
@@ -160,6 +162,7 @@ export const DEFAULTS: Settings = {
   appliedCoachPatches: [],
   coachSyncLastMs: null,
   planStepOverrides: {},
+  autoUpdateApk: true,
 };
 
 function sanitizeAliases(raw: unknown): CustomVoiceAliases {
@@ -296,6 +299,7 @@ function load(): Settings {
       appliedCoachPatches: sanitizeAppliedPatches(parsed.appliedCoachPatches),
       coachSyncLastMs: typeof parsed.coachSyncLastMs === 'number' && Number.isFinite(parsed.coachSyncLastMs) ? parsed.coachSyncLastMs : null,
       planStepOverrides: sanitizePlanStepOverrides(parsed.planStepOverrides),
+      autoUpdateApk: typeof parsed.autoUpdateApk === 'boolean' ? parsed.autoUpdateApk : DEFAULTS.autoUpdateApk,
     };
     if (typeof localStorage === 'undefined') return base;
     const afterVoice = migrateRoomVoiceDefault(base, localStorage).settings;

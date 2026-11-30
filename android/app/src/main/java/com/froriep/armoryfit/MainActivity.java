@@ -25,6 +25,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onStart() {
         super.onStart();
+        AppUpdater.cancelUpdateNotif(this);
         WorkoutServicePlugin.setAppVisible(this, true);
     }
 

@@ -75,6 +75,49 @@ export interface NativeVoiceEvent {
   error?: string;
 }
 
+export interface AppUpdateCheckResult {
+  ok: boolean;
+  currentTag: string;
+  currentBuild: number;
+  latestTag?: string;
+  latestBuild?: number;
+  updateAvailable: boolean;
+  apkUrl?: string;
+  canInstall: boolean;
+  cachedPath?: string;
+  justInstalledTag?: string;
+  error?: string;
+}
+
+export interface AppUpdateDownloadResult {
+  ok: boolean;
+  path?: string;
+  bytes?: number;
+  tag?: string;
+  error?: string;
+}
+
+export interface AppUpdateInstallResult {
+  started: boolean;
+  needsPermission?: boolean;
+  mode?: 'session' | 'view';
+  error?: string;
+}
+
+export interface AppUpdateProgressEvent {
+  phase: 'downloading';
+  tag: string;
+  bytesRead: number;
+  totalBytes: number;
+  pct: number;
+}
+
+export interface AppUpdateStateEvent {
+  state: 'confirm' | 'installed' | 'cancelled' | 'error';
+  tag?: string;
+  error?: string;
+}
+
 interface WorkoutServicePlugin {
   start(o: { title: string; text: string; startMs?: number; wavBase64?: string }): Promise<void>;
   update(o: { title: string; text: string; startMs?: number }): Promise<void>;
@@ -86,6 +129,8 @@ interface WorkoutServicePlugin {
   openAppSettings(): Promise<void>;
   addListener(event: 'restSync', cb: (ev: NativeRestEvent) => void): Promise<PluginListenerHandle>;
   addListener(event: 'voiceResult', cb: (ev: NativeVoiceEvent) => void): Promise<PluginListenerHandle>;
+  addListener(event: 'appUpdateProgress', cb: (ev: AppUpdateProgressEvent) => void): Promise<PluginListenerHandle>;
+  addListener(event: 'appUpdateState', cb: (ev: AppUpdateStateEvent) => void): Promise<PluginListenerHandle>;
   setKeepScreenOn(o: { on: boolean }): Promise<void>;
   setMetronome(o: { play: boolean; bpm: number; volume: number }): Promise<void>;
   startWallboard(o: { port: number; html: string }): Promise<WallboardStatus>;
@@ -116,6 +161,10 @@ interface WorkoutServicePlugin {
   writeBackupFile(o: { fileName: string; content: string }): Promise<NativeBackupWriteResult>;
   pickBackupFile(): Promise<NativeBackupPickResult>;
   updateCalendarWidget(o: { payloadJson: string }): Promise<{ updated: boolean }>;
+  checkAppUpdate(): Promise<AppUpdateCheckResult>;
+  downloadAppUpdate(o: { apkUrl: string; tag: string; expectedBuild?: number }): Promise<AppUpdateDownloadResult>;
+  installAppUpdate(o: { path: string; tag?: string }): Promise<AppUpdateInstallResult>;
+  openInstallPermissionSettings(): Promise<void>;
   forceClose(): Promise<void>;
 }
 
@@ -321,4 +370,55 @@ export async function speakNativeVoice(text: string): Promise<void> {
       window.speechSynthesis.speak(u);
     } catch { /* ignore */ }
   }
+}
+
+export async function checkNativeAppUpdate(): Promise<AppUpdateCheckResult | null> {
+  if (!plugin) return null;
+  try { return await plugin.checkAppUpdate(); }
+  catch (e) { return { ok: false, currentTag: '', currentBuild: 0, updateAvailable: false, canInstall: false, error: (e as Error).message }; }
+}
+
+export async function downloadNativeAppUpdate(o: { apkUrl: string; tag: string; expectedBuild?: number }): Promise<AppUpdateDownloadResult> {
+  if (!plugin) return { ok: false, error: 'Android APK required' };
+  try { return await plugin.downloadAppUpdate(o); }
+  catch (e) { return { ok: false, error: (e as Error).message }; }
+}
+
+export async function installNativeAppUpdate(o: { path: string; tag?: string }): Promise<AppUpdateInstallResult> {
+  if (!plugin) return { started: false, error: 'Android APK required' };
+  try { return await plugin.installAppUpdate(o); }
+  catch (e) { return { started: false, error: (e as Error).message }; }
+}
+
+export async function openNativeInstallPermissionSettings(): Promise<void> {
+  if (!plugin) return;
+  try { await plugin.openInstallPermissionSettings(); } catch { /* ignore */ }
+}
+
+export function onNativeAppUpdateProgress(cb: (ev: AppUpdateProgressEvent) => void): () => void {
+  if (!plugin) return () => {};
+  let handle: PluginListenerHandle | null = null;
+  let dead = false;
+  void plugin.addListener('appUpdateProgress', cb).then((h) => {
+    if (dead) void h.remove();
+    else handle = h;
+  }).catch(() => {});
+  return () => {
+    dead = true;
+    if (handle) void handle.remove();
+  };
+}
+
+export function onNativeAppUpdateState(cb: (ev: AppUpdateStateEvent) => void): () => void {
+  if (!plugin) return () => {};
+  let handle: PluginListenerHandle | null = null;
+  let dead = false;
+  void plugin.addListener('appUpdateState', cb).then((h) => {
+    if (dead) void h.remove();
+    else handle = h;
+  }).catch(() => {});
+  return () => {
+    dead = true;
+    if (handle) void handle.remove();
+  };
 }

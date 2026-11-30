@@ -57,6 +57,8 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.TimeZone;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -72,6 +74,11 @@ import java.util.regex.Pattern;
 public class WorkoutServicePlugin extends Plugin {
     private static volatile WorkoutServicePlugin instance;
     private static volatile boolean keepScreenOnWanted = false;
+    private static final ExecutorService updateExec = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "ArmoryAppUpdater");
+        t.setDaemon(true);
+        return t;
+    });
     private volatile File pendingCaptureFile;
 
     @Override
@@ -136,6 +143,32 @@ public class WorkoutServicePlugin extends Plugin {
         ret.put("remainingMs", remainingMs);
         ret.put("totalSec", totalSec);
         p.notifyListeners("restSync", ret);
+    }
+
+    static void emitAppUpdateProgress(JSObject data) {
+        WorkoutServicePlugin p = instance;
+        if (p == null || data == null) return;
+        p.notifyListeners("appUpdateProgress", data);
+    }
+
+    static void emitAppUpdateState(JSObject data) {
+        WorkoutServicePlugin p = instance;
+        if (p == null || data == null) return;
+        p.notifyListeners("appUpdateState", data);
+    }
+
+    static boolean launchFromForeground(Intent intent) {
+        WorkoutServicePlugin p = instance;
+        if (p == null || intent == null) return false;
+        Activity act = p.getActivity();
+        if (act == null || act.isFinishing() || act.isDestroyed()) return false;
+        act.runOnUiThread(() -> {
+            try {
+                act.startActivity(intent);
+            } catch (Exception ignored) {
+            }
+        });
+        return true;
     }
 
     @PluginMethod
@@ -1167,6 +1200,53 @@ public class WorkoutServicePlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("updated", true);
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void checkAppUpdate(PluginCall call) {
+        Context appCtx = getContext().getApplicationContext();
+        updateExec.execute(() -> {
+            JSObject res = AppUpdater.checkLatest(appCtx);
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void downloadAppUpdate(PluginCall call) {
+        Context appCtx = getContext().getApplicationContext();
+        String apkUrl = call.getString("apkUrl", "");
+        String tag = call.getString("tag", "");
+        int expectedBuild = call.getInt("expectedBuild", 0);
+        updateExec.execute(() -> {
+            JSObject res = AppUpdater.downloadApk(appCtx, apkUrl, tag, expectedBuild, (t, read, total, pct) -> {
+                JSObject ev = new JSObject();
+                ev.put("phase", "downloading");
+                ev.put("tag", t);
+                ev.put("bytesRead", read);
+                ev.put("totalBytes", total);
+                ev.put("pct", pct);
+                emitAppUpdateProgress(ev);
+            });
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void installAppUpdate(PluginCall call) {
+        Context appCtx = getContext().getApplicationContext();
+        Activity act = getActivity();
+        String path = call.getString("path", "");
+        String tag = call.getString("tag", "");
+        updateExec.execute(() -> {
+            JSObject res = AppUpdater.installApk(appCtx, act, path, tag);
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void openInstallPermissionSettings(PluginCall call) {
+        AppUpdater.openUnknownSourcesSettings(getContext());
+        call.resolve();
     }
 
     /** Stops foreground workout service, voice recognizer, wallboard/media servers & metronome, and removes all Android Recents tasks cleanly. */

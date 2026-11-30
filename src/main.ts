@@ -16,6 +16,7 @@ import { initWallboardSync, wallboard } from './wallboard/sync';
 import { initSetupLinks } from './setup';
 import { calendar } from './intervals/calendar';
 import { forceCloseApp, isNative } from './native/service';
+import { appUpdater } from './native/appUpdater';
 import { initWidgetSync, pushWidgetCalendarNow } from './native/widgetSync';
 import { ensureDailyBackup, initAutoBackup } from './store/backup';
 import { syncCoachPatches } from './store/coachPatch';
@@ -136,6 +137,7 @@ function promptExit(): void {
 initSetupLinks();
 initAutoBackup();
 initWidgetSync();
+appUpdater.init();
 voice.init();
 voice.toasted.on(({ msg, kind }) => toast(msg, kind ? { kind } : {}));
 initWallboardSync();
@@ -154,6 +156,7 @@ if (isNative()) {
       calendar.checkDayRollover(true);
       ensureDailyBackup();
       void syncCoachPatches({ silent: true });
+      void appUpdater.onAppResume();
       void wallboard.refreshStatus();
       wallboard.pushNow();
       void pushWidgetCalendarNow();

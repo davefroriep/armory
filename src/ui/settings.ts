@@ -15,6 +15,8 @@ import { gymCam, gymCamConfigLinkState } from '../lifts/gymCam';
 import { formatWakeDisplay, voice } from '../lifts/voice';
 import { VOICE_ALIAS_SLOTS, VOICE_COMMAND_GROUPS, type VoiceAliasSlot } from '../lifts/voiceParser';
 import { wallboard } from '../wallboard/sync';
+import { appUpdater, LATEST_APK_FALLBACK_URL } from '../native/appUpdater';
+import { isNative } from '../native/service';
 import { backupCardHtml, wireBackupCard } from './backupUi';
 import { revFooter, topbar, wireChips } from './chrome';
 import { $, esc } from './dom';
@@ -169,6 +171,18 @@ export function settingsScreen(root: HTMLElement): () => void {
       <div class="row"><button class="btn sm" id="forget">Forget Polar H10, AirBike &amp; Spin</button></div>
       <p class="hint">Remembers paired sensors so the app can reconnect silently. Use this if one stops reconnecting, then tap the chip to pair again.</p>
       <div class="line"><span>Simulator<small>Fake H10 + AirBike to try the app without hardware</small></span>${tog('simulator', s.simulator)}</div>
+    </section>
+
+    <h2 class="sec">APP UPDATES</h2>
+    <section class="card">
+      <div class="line"><span>Auto-update on startup<small>Checks GitHub Releases and pulls new Armory Fit APKs automatically</small></span>${tog('autoUpdateApk', s.autoUpdateApk)}</div>
+      <div class="hint" id="appUpdInfo"></div>
+      <div class="row">
+        <button class="btn sm" id="appUpdCheck" type="button">Check for update</button>
+        <button class="btn sm primary" id="appUpdInstall" type="button" hidden>Install update</button>
+        <button class="btn sm" id="appUpdPerm" type="button" hidden>Allow install permission</button>
+        <a class="btn sm" href="${LATEST_APK_FALLBACK_URL}" target="_blank" rel="noopener">APK ↗</a>
+      </div>
     </section>
 
     <h2 class="sec">BACKUP &amp; RESTORE</h2>
@@ -356,6 +370,47 @@ export function settingsScreen(root: HTMLElement): () => void {
       buddyTg.classList.toggle('on', !!cur.gymCamBuddyMode);
       buddyTg.setAttribute('aria-checked', String(!!cur.gymCamBuddyMode));
     }
+    const updTg = root.querySelector<HTMLElement>('[data-tog="autoUpdateApk"]');
+    if (updTg) {
+      updTg.classList.toggle('on', cur.autoUpdateApk !== false);
+      updTg.setAttribute('aria-checked', String(cur.autoUpdateApk !== false));
+    }
+    const updInfo = root.querySelector<HTMLElement>('#appUpdInfo');
+    const updInstBtn = root.querySelector<HTMLButtonElement>('#appUpdInstall');
+    const updPermBtn = root.querySelector<HTMLButtonElement>('#appUpdPerm');
+    if (updInfo) {
+      const st = appUpdater.status;
+      if (!isNative()) {
+        updInfo.textContent = `Current: ${st.currentTag} (auto-updater active in Android APK)`;
+      } else if (st.phase === 'checking') {
+        updInfo.textContent = `Checking GitHub Releases… (installed ${st.currentTag})`;
+      } else if (st.phase === 'downloading') {
+        updInfo.textContent = `Downloading ${st.latestTag ?? ''}… ${st.pct >= 0 ? `${st.pct}%` : ''}`.trim();
+      } else if (st.phase === 'installing') {
+        updInfo.textContent = `Installing ${st.latestTag ?? ''}…`;
+      } else if (st.phase === 'confirm') {
+        updInfo.textContent = `Waiting for Android install confirmation (${st.latestTag ?? ''})`;
+      } else if (st.phase === 'needs_permission') {
+        updInfo.textContent = `Update ${st.latestTag ?? ''} ready — grant "Allow from this source" once to install`;
+      } else if (st.phase === 'ready' || st.phase === 'available') {
+        updInfo.innerHTML = `Update available: <b>${esc(st.latestTag ?? '')}</b> (installed ${esc(st.currentTag)})`;
+      } else if (st.phase === 'error') {
+        updInfo.innerHTML = `<span style="color:#fca5a5">${esc(st.error || 'Update error')}</span> · Installed ${esc(st.currentTag)}`;
+      } else {
+        const when = st.lastCheckedMs
+          ? ` · Checked ${new Date(st.lastCheckedMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true })}`
+          : '';
+        updInfo.textContent = `Installed ${st.currentTag}${st.phase === 'up_to_date' ? ' · Up to date' : ''}${when}`;
+      }
+      if (updInstBtn) {
+        const showInst = isNative() && !!st.latestTag && (st.phase === 'ready' || st.phase === 'available' || st.phase === 'needs_permission' || st.phase === 'error') && st.latestTag !== st.currentTag;
+        updInstBtn.hidden = !showInst;
+        if (st.latestTag) updInstBtn.textContent = st.cachedPath ? `Install ${st.latestTag}` : `Download & Install ${st.latestTag}`;
+      }
+      if (updPermBtn) {
+        updPermBtn.hidden = !isNative() || st.canInstall;
+      }
+    }
   };
   const runCamProbe = async (showBusyText: boolean): Promise<void> => {
     const out = root.querySelector<HTMLElement>('#camOut');
@@ -377,6 +432,7 @@ export function settingsScreen(root: HTMLElement): () => void {
   const offWb = wallboard.changed.on(paintFtpBox);
   const offVx = voice.changed.on(paintFtpBox);
   const offCam = gymCam.changed.on(paintFtpBox);
+  const offUpd = appUpdater.changed.on(paintFtpBox);
   void wallboard.refreshStatus();
   void voice.refreshRoomStatus();
   void voice.fetchAbSummary();
@@ -392,11 +448,12 @@ export function settingsScreen(root: HTMLElement): () => void {
     }
     const tg = t.closest<HTMLElement>('[data-tog]');
     if (tg) {
-      const name = tg.dataset.tog as 'ftpAutoSync' | 'metroAutoMute' | 'chime' | 'haptics' | 'simulator' | 'gymCamEnabled' | 'gymCamAutoPr' | 'gymCamBuddyMode' | 'wallboardRelayEnabled' | 'voiceRoomEnabled' | 'voiceReadback';
+      const name = tg.dataset.tog as 'ftpAutoSync' | 'metroAutoMute' | 'chime' | 'haptics' | 'simulator' | 'gymCamEnabled' | 'gymCamAutoPr' | 'gymCamBuddyMode' | 'wallboardRelayEnabled' | 'voiceRoomEnabled' | 'voiceReadback' | 'autoUpdateApk';
       const on = !getSettings()[name];
       updateSettings({ [name]: on });
       tg.classList.toggle('on', on);
       tg.setAttribute('aria-checked', String(on));
+      if (name === 'autoUpdateApk' && on) void appUpdater.checkNow({ auto: true, silent: true });
       if (name === 'ftpAutoSync' && on) void syncAthleteFtp(true).catch(() => {});
       if (name === 'gymCamEnabled') void runCamProbe(false);
       if (name === 'voiceRoomEnabled') void voice.refreshRoomStatus();
@@ -510,6 +567,16 @@ export function settingsScreen(root: HTMLElement): () => void {
     if (t.closest('#camTest')) {
       void runCamProbe(true);
     }
+    if (t.closest('#appUpdCheck')) {
+      if (!isNative()) toast('Auto-update check runs inside the Android APK');
+      else void appUpdater.checkNow({ auto: true, force: true, silent: false });
+    }
+    if (t.closest('#appUpdInstall')) {
+      void appUpdater.installReady();
+    }
+    if (t.closest('#appUpdPerm')) {
+      void appUpdater.openPermissionSettings();
+    }
   };
   const onInput = (e: Event) => {
     const t = e.target as HTMLInputElement;
@@ -581,6 +648,7 @@ export function settingsScreen(root: HTMLElement): () => void {
     offWb();
     offVx();
     offCam();
+    offUpd();
     root.removeEventListener('click', onClick);
     root.removeEventListener('input', onInput);
     if (hasKey()) void calendar.refresh();
