@@ -620,6 +620,47 @@ def _add_paddle_and_nub_v33(lid_mated, lid_ceil_z, h_total):
     return lid_mated + nub + y_rib
 
 
+def _add_paddle_and_nub_v34(lid_mated, lid_ceil_z, h_total):
+    """v3.4 A2: Rigid 3.25 mm full-paddle underside box-slab, 0.80 mm un-split hinge & +0.20 mm taller plunger stalk (6.36 mm)."""
+    pad_outer = _rounded_rect_prism(
+        HINGE_X0 - 4.0, PADDLE_X1 + SLOT_GAP, V33_PADDLE_Y0 - SLOT_GAP, V33_PADDLE_Y1 + SLOT_GAP,
+        lid_ceil_z - 0.25, h_total + 0.35, PADDLE_CORNER_R + SLOT_GAP,
+    )
+    pad_inner = _rounded_rect_prism(
+        HINGE_X0 - 4.0, PADDLE_X1, V33_PADDLE_Y0, V33_PADDLE_Y1,
+        lid_ceil_z - 0.35, h_total + 0.45, PADDLE_CORNER_R,
+    )
+    u_slot = (pad_outer - pad_inner).intersect(
+        PosBox(HINGE_X0, PADDLE_X1 + SLOT_GAP + 1.0, V33_PADDLE_Y0 - SLOT_GAP - 1.0, V33_PADDLE_Y1 + SLOT_GAP + 1.0, lid_ceil_z - 0.30, h_total + 0.40)
+    )
+    # Un-split 0.80 mm (4-layer) living hinge (Z=9.90..10.70) cuts hinge spring resistance >2x while restoring torsional rigidity
+    hinge_relief = PosBox(HINGE_X0 - 0.20, HINGE_X0 + 3.20, V33_PADDLE_Y0, V33_PADDLE_Y1, lid_ceil_z - 0.10, lid_ceil_z + 0.95)
+
+    # Expanded Option 2 Tactile Perimeter (16.40 x 18.40 mm, R=3.60, 1.20 mm moat x 0.40 mm deep)
+    moat_out = _rounded_rect_prism(BTN_CX - 8.20, BTN_CX + 8.20, V33_BTN_CY - 9.20, V33_BTN_CY + 9.20, h_total - 0.40, h_total + 0.25, 3.60)
+    moat_in = _rounded_rect_prism(BTN_CX - 7.00, BTN_CX + 7.00, V33_BTN_CY - 8.00, V33_BTN_CY + 8.00, h_total - 0.45, h_total + 0.35, 2.40)
+    tactile_moat = moat_out - moat_in
+
+    # 4 Bold Horizontal Finger-Grip Grooves (0.40 mm deep -> 2.85 mm solid slab backing)
+    grip_cuts = None
+    for dy in (-3.90, -1.30, +1.30, +3.90):
+        g = extrude(Plane.XY.offset(h_total - 0.40) * SlotOverall(9.20, 1.40), amount=0.65).translate((BTN_CX, V33_BTN_CY + dy, 0.0))
+        grip_cuts = g if grip_cuts is None else (grip_cuts + g)
+
+    lid_mated = lid_mated - u_slot - hinge_relief - tactile_moat - grip_cuts
+
+    # Full-paddle rigid box-slab (3.25 mm total thickness, concentric 0.50 mm inside U-slot) w/ -X D3/D4 wire step (Z=8.15)
+    slab = _rounded_rect_prism(25.80, 42.60, -6.70, +14.50, 7.45, lid_ceil_z + 0.15, 3.50)
+    wire_relief = PosBox(25.60, 29.40, -6.90, +3.80, 7.35, 8.15)
+    slab = slab - wire_relief
+
+    plunger_bot_z = 6.36  # +0.20 mm taller stalk -> 0.05 mm nominal kiss-gap above 6.31 mm SW1 stem (zero pre-travel)
+    nub = Cylinder(radius=2.10, height=(lid_ceil_z - plunger_bot_z) + 0.20, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate(
+        (SW_CX, SW_CY, plunger_bot_z)
+    )
+    return lid_mated + slab + nub
+
+
 def build_button_cap():
     """Universal optional glue-on raised concave thumb overlay cap (16.40 x 12.60 x 1.45 mm, R=3.60 mm, prints flat Z=0)."""
     cap = _rounded_rect_prism(-8.20, +8.20, -6.30, +6.30, 0.0, 1.45, 3.60)
@@ -924,17 +965,45 @@ def build_v31_pebble():
         lp = lm.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, h_total))
         return lm, lp
 
+    def _finish_v34_a2_lid():
+        tx, y1, y2, s1, s2 = 12.2, +10.8, +5.2, 4.2, 4.0
+        d1 = extrude(Plane.XY.offset(h_total - 0.40) * Text("ARMORY", font_size=s1, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((tx, y1, 0.0))
+        d2 = extrude(Plane.XY.offset(h_total - 0.40) * Text("v3.4 A2", font_size=s2, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((tx, y2, 0.0))
+        c6_pocket = _rounded_rect_prism(22.00, 42.60, -15.00, -8.40, lid_ceil_z - 0.15, lid_ceil_z + 0.75, 2.00)
+        lm = _add_paddle_and_nub_v34(lid_base - d1 - d2 - c6_pocket, lid_ceil_z, h_total)
+        clr_groove = clr_outer - PosBox(CAV_X0 + 0.05, CAV_X1 - 0.05, CAV_Y0 - 0.50, CAV_Y1 - 0.05, h_shelf - 0.20, h_shelf + TONGUE_H + 0.30)
+        lm = _add_mic_cup_v33(lm, lid_ceil_z, h_total, hull_clip=hull_solid, clr_outer=clr_groove)
+        for px in (24.0, 32.0, 40.5):
+            for py in (-14.0, -9.4):
+                assert not lm.is_inside((px, py, lid_ceil_z + 0.70)), f"v3.4 C6 pocket shallow at ({px},{py})!"
+                for pz in (lid_ceil_z + 0.80, h_total - 0.10):
+                    assert lm.is_inside((px, py, pz)), f"v3.4 C6 pocket roof thin at ({px},{py},{pz})!"
+        assert lm.is_inside((SW_CX, SW_CY, 6.40)), "v3.4 plunger stalk tip missing at Z=6.40!"
+        assert not lm.is_inside((SW_CX, SW_CY, 6.32)), "v3.4 plunger stalk extends too low below Z=6.36!"
+        for sx, sy in ((31.0, -5.5), (41.0, -5.5), (41.0, +13.0), (27.5, +13.0)):
+            assert lm.is_inside((sx, sy, 7.60)), f"v3.4 rigid slab missing at ({sx},{sy})!"
+        assert not lm.is_inside((27.5, -2.0, 7.80)), "v3.4 -X D3/D4 wire step blocked at Z=7.80!"
+        assert lm.is_inside((27.5, -2.0, 8.30)), "v3.4 -X D3/D4 wire step slab thin at Z=8.30!"
+        assert not lm.is_inside((23.8, +3.9, 9.80)), "v3.4 0.80 mm living hinge not relieved at Z=9.80!"
+        assert lm.is_inside((23.8, +3.9, 10.10)), "v3.4 0.80 mm living hinge perforated at Z=10.10!"
+        assert not lm.is_inside((43.30, +3.9, 9.50)), "v3.4 +X U-slot bridged!"
+        assert not lm.is_inside((35.21, -7.40, 9.50)), "v3.4 -Y U-slot bridged!"
+        lp = lm.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, h_total))
+        return lm, lp
+
     lid_a1_m, lid_a1_p = _finish_v31_lid("v3.2 A1", "corner", +1)
     lid_a2_m, lid_a2_p = _finish_v31_lid("v3.2 A2", "corner", -1)
     lid_b1_m, lid_b1_p = _finish_v31_lid("v3.2 B1", "flat", +1)
     lid_b2_m, lid_b2_p = _finish_v31_lid("v3.2 B2", "flat", -1)
     lid_v33_a2_m, lid_v33_a2_p = _finish_v33_a2_lid()
+    lid_v34_a2_m, lid_v34_a2_p = _finish_v34_a2_lid()
     lids = {
         "a1": (lid_a1_m, lid_a1_p),
         "a2": (lid_a2_m, lid_a2_p),
         "b1": (lid_b1_m, lid_b1_p),
         "b2": (lid_b2_m, lid_b2_p),
         "v33_a2": (lid_v33_a2_m, lid_v33_a2_p),
+        "v34_a2": (lid_v34_a2_m, lid_v34_a2_p),
     }
     return base, lids, snaps_spec, xiao_spec, h_total, base_sat
 
@@ -1039,6 +1108,8 @@ def main():
         ("v3.1 B2 Opp-Side Flat Countersink", b31, v31_lids["b2"][0]),
         ("v3.3 A2 Opp-Side + Sunday 2-Notch Base", b31, v31_lids["v33_a2"][0]),
         ("v3.3 A2 Opp-Side + Saturday 1-Notch Base", b31_sat, v31_lids["v33_a2"][0]),
+        ("v3.4 A2 Opp-Side + Sunday 2-Notch Base", b31, v31_lids["v34_a2"][0]),
+        ("v3.4 A2 Opp-Side + Saturday 1-Notch Base", b31_sat, v31_lids["v34_a2"][0]),
     ]:
         inter = b.intersect(lm)
         vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
@@ -1054,6 +1125,7 @@ def main():
         ("armoryclicker_v31_lid_b1_flat_same.step", v31_lids["b1"][1]),
         ("armoryclicker_v31_lid_b2_flat_opp.step", v31_lids["b2"][1]),
         ("armoryclicker_v33_lid_a2_corner_opp.step", v31_lids["v33_a2"][1]),
+        ("armoryclicker_v34_lid_a2_corner_opp.step", v31_lids["v34_a2"][1]),
         ("armoryclicker_button_cap.step", btn_cap),
         ("armoryclicker_halo_frame.step", halo_frame),
     ]
@@ -1066,6 +1138,7 @@ def main():
     _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v31_a1.json"), "ArmoryClicker v3.2 Same-Side +Mic (67.6 x 38.6 x 10.7 mm)", h31, 4.90, 9.50, 6.45, sn31, xs31, with_mic=True, mic_side_y=1)
     _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v31_a2.json"), "ArmoryClicker v3.2 Opp-Side +Mic (67.6 x 38.6 x 10.7 mm)", h31, 4.90, 9.50, 6.45, sn31, xs31, with_mic=True, mic_side_y=-1)
     _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v33_a2.json"), "ArmoryClicker v3.3 A2 Opp-Side +Mic (67.6 x 38.6 x 10.7 mm)", h31, 4.90, 9.50, 6.45, sn31, xs31, with_mic=True, mic_side_y=-1)
+    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v34_a2.json"), "ArmoryClicker v3.4 A2 Opp-Side +Mic (67.6 x 38.6 x 10.7 mm)", h31, 4.90, 9.50, 6.45, sn31, xs31, with_mic=True, mic_side_y=-1)
 
 
 if __name__ == "__main__":
