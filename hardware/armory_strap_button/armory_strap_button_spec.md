@@ -30,10 +30,12 @@
   - **`Lid A2` (`armoryclicker_v31_lid_a2_corner_opp.step`, Opposite-Side `-Y`):** Mic mirrored to `(13.80, -7.30)` with the identical flat `seal_z0 = 8.20 mm` cup seat, flush coplanar rib, and enlarged **`3.20 × 1.45 mm` (`3.43 mm²`) `45°` zero-bridge acoustic arch** (`Z = 8.60..10.05 mm`) exiting cleanly out the `-X/-Y` soap-bar corner + `"ARMORY v3.2 A2"` on `+Y` corner (wear flipped `180°` on strap with button on **BOTTOM** so tunnel aims `45°` UP & OUT toward chin)
   - **`Lid v3.3 A2` (`armoryclicker_v33_lid_a2_corner_opp.step`, Superseded Drop-In Lid at Unchanged `10.70 mm` Height):** `+0.75 mm` C6/`DIV1` ceiling relief, shortened `+X/+Y`-open mic cup, `clr_groove` dual-base compatibility, `+46%` split-hinge paddle w/ narrow Y-rib (replaced by `v3.4 A2` rigid box-slab).
   - **`Lid v3.4 A2` (`armoryclicker_v34_lid_a2_corner_opp.step`, Superseded):** Expanded `+46%` rigid-slab button + `+0.20 mm` stalk (replaced by `v3.5 A2` returning to original `v3.2` button & stalk).
-  - **`Lid v3.5 A2` (`armoryclicker_v35_lid_a2_corner_opp.step`, Current Production Lid at Unchanged `10.70 mm` Height):**
+  - **`Lid v3.5 A2` (`armoryclicker_v35_lid_a2_corner_opp.step`, Production Failsafe at Unchanged `10.70 mm` Height):**
     - **Original `v3.2` Normal Button & Stalk Feel:** Exact `20.90 × 15.20 mm` (`R = 4.00 mm`) flex-paddle (`Y = -0.20..+15.00`), `0.45 mm` U-slot, `16.40 × 12.60 mm` Option 2 moat + `3` grip grooves, `1.10 mm` living hinge, and normal **`plunger_bot_z = 6.56 mm`** (`0.25 mm` rest gap above `SW1` stem).
     - **Full-XIAO `+0.75 mm` Wire/Resistor Ceiling Pocket:** Because the normal paddle stops at `Y = -0.20`, the ceiling pocket expands cleanly across **`X = 22.40..42.60`, `Y = -15.00..-1.60`** (`Z = 8.95 → 9.70 mm`, leaving **`1.00 mm` = 5 solid PETG layers** roof) — giving generous overhead room for both `1/4W` resistors, `D1–D4` leads, and the `DIV1` crossing with zero thinning above the mic.
     - **Open + Shortened Mic Cup Skirt & Dual-Base Fit:** Keeps `cup_z0 = 7.50 mm` (`1.45 mm` skirt, **`1.54 mm` clear above `5.96 mm` LiPo**), `+X/+Y` quadrant opened to `Z = 8.85 mm`, `clr_groove` dual Saturday/Sunday Base compatibility (`0.072 mm³`), and the untouched **`3.20 × 1.45 mm` (`3.43 mm²`) `45°` corner acoustic tunnel** (`seal_z0 = 8.20 mm`). Debossed **`"ARMORY v3.5 A2"`**.
+  - **`Lid v3.5F A2` (`armoryclicker_v35f_lid_a2_fatbtn.step`, Fat-Button Alternate at Unchanged `10.70 mm` Height):**
+    - **Skinny Over Fat Silicone Wires, Thick Past the Stalk Rib:** Keeps the ENTIRE `-X` wire zone (`X = 25.40..34.01 mm`) 100% flat skinny ceiling (`Z = 8.95 mm`, full `2.85 mm` over XIAO PCB) so thick silicone leads never collide with the paddle underside; thickens ONLY the outer `+X` half (`X = 34.01..42.60 mm`, `Y = -6.70..+14.50 mm`, `R = 3.50`, `Z = 7.70..10.70 mm` = `3.00 mm` slab) from the stalk rib to the tip, paired with a light `0.85 mm` un-split living hinge, `4` grip grooves (`0.40 mm`), normal **`6.56 mm` plunger stalk**, south `c6_pocket` (`Y = -15.00..-8.40`), shortened `+X/+Y`-open mic cup, and `clr_groove` dual-base fit. Debossed **`"ARMORY v3.5F A2"`**.
   - **`Lid B1` / `Lid B2` (`armoryclicker_v31_lid_b1_flat_same.step` / `armoryclicker_v31_lid_b2_flat_opp.step`):** Same-side (`+Y`) & Opposite-side (`-Y`) direct `Ø2.80 mm` bore with a crisp **`45°` countersink (`Ø2.80 → Ø4.20 mm`)** printing flush flat at `Z = 0` (zero bridged hollow!)
 
 ---
@@ -48,7 +50,8 @@
 | `MK1` | **INMP441 I2S MEMS Mic** *(+Mic)* | 1 | `Ø14.0 × ~2.3 mm` bottom-port round PCB (no header pins) | Push-to-talk chest lavalier (`L/R` jumpered to `GND`) + stretched PTFE tape |
 | `W1–W9` | **30 AWG Silicone Hookup Wire** | 4 / 9 | Ultra-flexible `200 °C` silicone stranded | `4` leads (`144 mm`) for Slim; `+5` I2S leads (`+175 mm`) for +Mic |
 | `P1` | `armoryclicker_v31_base.step` | 1 | `67.6 × 38.6 × 8.8 mm` PETG | Latest +Mic Shared Soap-Bar Base (`10.70 mm` mated, `2.30 mm` chest bevel, `32.6 mm` closed strap loops, `0.40 mm` LED windows) |
-| `P2` | `armoryclicker_v35_lid_a2_corner_opp.step` | 1 | `48.8 × 38.6 × 5.1 mm` PETG | **Latest `v3.5 A2` Lid** (Original `v3.2` `15.20 mm` button + `6.56 mm` stalk, full-XIAO `+0.75 mm` wire pocket `Y=-15..-1.6`, open `1.45 mm` cup, fits Sat & Sun Bases) |
+| `P2` | `armoryclicker_v35_lid_a2_corner_opp.step` | 1 | `48.8 × 38.6 × 5.1 mm` PETG | **Production Failsafe `v3.5 A2` Lid** (Original `v3.2` `15.20 mm` button + `6.56 mm` stalk, full-XIAO `+0.75 mm` wire pocket `Y=-15..-1.6`, open `1.45 mm` cup, fits Sat & Sun Bases) |
+| `P3` | `armoryclicker_v35f_lid_a2_fatbtn.step` | 1 | `48.8 × 38.6 × 5.1 mm` PETG | **Fat-Button Alternate `v3.5F A2` Lid** (`22.20 mm` paddle, skinny flat over `-X` wires `X<34.01`, thick `3.00 mm` outer half `X>=34.01`, normal `6.56 mm` stalk, `0.85 mm` hinge, open `1.45 mm` cup, fits Sat & Sun Bases) |
 
 ---
 
@@ -73,16 +76,18 @@
 ## 4. Flash Studio Slicer Profile (`Flashforge Adventurer 5M Pro` — PETG)
 
 - **Filament:** PETG — keep global XY elephant-foot compensation OFF (`2.30 mm × 45°` Base / `1.65 mm × 45°` Lid bed chamfers prevent bottom-layer curl cleanly).
-- **Layer Height:** `0.20 mm` (or `0.16 mm` for ultra-silky `R = 2.60 mm` soap-bar domes & `0.40 mm` LED light windows) — **Supports: OFF (both `.step` files rest flat at `Z = 0.00 mm`, `0` overhangs)**.
+- **Layer Height:** `0.20 mm` (or `0.16 mm` for ultra-silky `R = 2.60 mm` soap-bar domes & `0.40 mm` LED light windows) — **Supports: OFF (all 3 `.step` files rest flat at `Z = 0.00 mm`, `0` overhangs)**.
 - **Line Width / Walls:** `0.40 mm` nozzle, **`3` wall loops**, `25%` Gyroid or Grid infill.
 
 ---
 
 ## 5. Gate 4 & Gate 5 Verification
 
-All mated assemblies (including **`v3.5 A2` Normal-Button Lid on both Saturday 1-notch & Sunday 2-notch Bases**) passed Gate 4 OpenCASCADE verification (`0` overhangs, watertight slicer tessellation, `0.072 mm³` interference, `DRC 10/13/14/22/24/27/29/34/36/37/39`) and Gate 5 visual inspection:
+All mated assemblies (including **`v3.5 A2` Failsafe Lid** and **`v3.5F A2` Fat-Button Alternate Lid** on both Saturday 1-notch & Sunday 2-notch Bases) passed Gate 4 OpenCASCADE verification (`0` overhangs, watertight slicer tessellation, `0.072 mm³` interference, `DRC 10/13/14/22/24/27/29/34/36/37/39`) and Gate 5 visual inspection:
 
-- **Interactive Pan-and-Zoom Inspector (`v3.5 A2`, `DRC 43`):** [`armoryclicker_pebble_v35_inspector.html`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v35_inspector.html)
+- **Interactive Pan-and-Zoom Inspector (`v3.5F A2` Fat-Button Alternate, `DRC 43`):** [`armoryclicker_pebble_v35f_inspector.html`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v35f_inspector.html)
+- **`v3.5F A2` Lid BRep 3D & Internals:** [`armoryclicker_pebble_v35f_a2_verification.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v35f_a2_verification.png) | [`armoryclicker_pebble_v35f_a2_internal_mechanics.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v35f_a2_internal_mechanics.png)
+- **Interactive Pan-and-Zoom Inspector (`v3.5 A2` Normal-Button Failsafe, `DRC 43`):** [`armoryclicker_pebble_v35_inspector.html`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v35_inspector.html)
 - **`v3.5 A2` Lid BRep 3D & Internals:** [`armoryclicker_pebble_v35_a2_verification.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v35_a2_verification.png) | [`armoryclicker_pebble_v35_a2_internal_mechanics.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v35_a2_internal_mechanics.png)
 - **Interactive Pan-and-Zoom Inspector (`v3.3 A2`, `DRC 43`):** [`armoryclicker_pebble_v33_inspector.html`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v33_inspector.html)
 - **`v3.3 A2` Drop-In Lid BRep 3D & Internals:** [`armoryclicker_pebble_v33_a2_verification.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v33_a2_verification.png) | [`armoryclicker_pebble_v33_a2_internal_mechanics.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v33_a2_internal_mechanics.png)
