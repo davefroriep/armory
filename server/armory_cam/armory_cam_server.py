@@ -1179,9 +1179,13 @@ def build_ffmpeg_vf(
     defish: bool = False,
     src_size: tuple[int, int] = (WYZE_V3_REF_W, WYZE_V3_REF_H),
     fast_defish: bool = False,
+    pre_fps: float | None = None,
+    max_out_w: int | None = None,
 ) -> str | None:
-    """Build ordered FFmpeg `-vf` chain (rotate -> v360 PTZ or tilt+crop -> optional fps/scale)."""
+    """Build ordered FFmpeg `-vf` chain (optional pre_fps -> rotate -> v360 PTZ or tilt+crop -> optional fps/scale)."""
     parts: list[str] = []
+    if pre_fps and float(pre_fps) > 0:
+        parts.append(f"fps={float(pre_fps):g}")
     rot = normalize_rotate(rotate)
     if rot == 90:
         parts.append("transpose=1")
@@ -1196,10 +1200,14 @@ def build_ffmpeg_vf(
         sw = max(16, int(src_size[0] or WYZE_V3_REF_W))
         sh = max(16, int(src_size[1] or WYZE_V3_REF_H))
         p = compute_v360_params(sw, sh, crop=norm_crop, rotate=rot, tilt=tlt)
+        out_w, out_h = int(p["out_w"]), int(p["out_h"])
+        if max_out_w and int(max_out_w) > 0 and out_w > int(max_out_w):
+            out_w = max(2, int(max_out_w) & ~1)
+            out_h = max(2, int(round(int(p["out_h"]) * (out_w / float(max(1, int(p["out_w"])))))) & ~1)
         interp_mode = "linear" if fast_defish else "cubic"
         parts.append(
             f"v360=input=fisheye:ih_fov={p['ih_fov']:.4f}:iv_fov={p['iv_fov']:.4f}:output=flat:"
-            f"w={p['out_w']}:h={p['out_h']}:h_fov={p['hfov_deg']:.2f}:v_fov={p['vfov_deg']:.2f}:"
+            f"w={out_w}:h={out_h}:h_fov={p['hfov_deg']:.2f}:v_fov={p['vfov_deg']:.2f}:"
             f"yaw={p['yaw_deg']:.2f}:pitch={p['pitch_deg']:.2f}:roll={p['roll_deg']:.2f}:interp={interp_mode}"
         )
     else:
@@ -7548,8 +7556,10 @@ class ArmoryCamService:
         start_ms: int,
         end_ms: int,
         out_path: Path,
+        *,
+        scan_fps: float = 12.5,
     ) -> bool:
-        """Encode a fast 480p@12.5fps silent temporary MP4 for Smart Set optical-flow/Pose scanning."""
+        """Encode a fast 480p silent temporary MP4 for Smart Set optical-flow/Pose scanning."""
         segs = self.find_segments(cam_cfg.name, session_id, start_ms, end_ms)
         if not segs:
             return False
@@ -7561,8 +7571,13 @@ class ArmoryCamService:
             defish=cam_cfg.defish,
             src_size=src_size,
             fast_defish=True,
+            pre_fps=scan_fps,
+            max_out_w=480,
         )
-        vf = f"{vf_cam},fps=12.5,scale=480:-2" if vf_cam else "fps=12.5,scale=480:-2"
+        if vf_cam:
+            vf = vf_cam if cam_cfg.defish else f"{vf_cam},scale=480:-2"
+        else:
+            vf = f"fps={float(scan_fps):g},scale=480:-2"
         first_start_ms = segs[0].start_ms
         ss_sec = max(0.0, (start_ms - first_start_ms) / 1000.0)
         dur_sec = max(1.0, (end_ms - start_ms) / 1000.0)
@@ -7687,25 +7702,73 @@ class ArmoryCamService:
         )
 
         if station and cam_cfg and active_rois:
-            # Cap cold CV scan to <= 4 nearest active intervals (~150s max) within an 18s wall-clock budget
-            cands = list(active_rois)
+            # Tile any >120s continuous activity blob into overlapping <=120s sub-windows anchored around `around_ms`
+            chunk_win_ms = 120_000
+            chunk_step_ms = 105_000
+            tiled_cands: list[dict[str, Any]] = []
+            for b in active_rois:
+                bs = int(b["startMs"])
+                be = int(b["endMs"])
+                if be - bs <= chunk_win_ms:
+                    tiled_cands.append(b)
+                    continue
+                if around_ms is not None and bs <= int(around_ms) <= be:
+                    c0 = max(bs, min(be - chunk_win_ms, int(around_ms) - chunk_win_ms // 2))
+                    c1 = min(be, c0 + chunk_win_ms)
+                    windows_ms: list[tuple[int, int]] = [(c0, c1)]
+                    cur_e = c0 + (chunk_win_ms - chunk_step_ms)
+                    while cur_e - 10_000 > bs and len(windows_ms) < 8:
+                        w0 = max(bs, cur_e - chunk_win_ms)
+                        windows_ms.append((w0, min(be, w0 + chunk_win_ms)))
+                        if w0 <= bs:
+                            break
+                        cur_e = w0 + (chunk_win_ms - chunk_step_ms)
+                    cur_s = c1 - (chunk_win_ms - chunk_step_ms)
+                    while cur_s + 10_000 < be and len(windows_ms) < 8:
+                        w1 = min(be, cur_s + chunk_win_ms)
+                        windows_ms.append((max(bs, w1 - chunk_win_ms), w1))
+                        if w1 >= be:
+                            break
+                        cur_s += chunk_step_ms
+                else:
+                    windows_ms = []
+                    cur_s = bs
+                    while cur_s < be and len(windows_ms) < 8:
+                        w1 = min(be, cur_s + chunk_win_ms)
+                        w0 = max(bs, w1 - chunk_win_ms) if w1 == be else cur_s
+                        windows_ms.append((w0, w1))
+                        if w1 >= be:
+                            break
+                        cur_s += chunk_step_ms
+                for w0, w1 in windows_ms:
+                    tiled_cands.append({**b, "startMs": w0, "endMs": w1})
+
             if around_ms is not None:
-                cands.sort(key=lambda b: abs(((int(b["startMs"]) + int(b["endMs"])) // 2) - int(around_ms)))
+                a_ms = int(around_ms)
+                tiled_cands.sort(
+                    key=lambda b: (
+                        0 if (int(b["startMs"]) <= a_ms <= int(b["endMs"])) else min(abs(a_ms - int(b["startMs"])), abs(a_ms - int(b["endMs"]))),
+                        abs(((int(b["startMs"]) + int(b["endMs"])) // 2) - a_ms),
+                    )
+                )
+
+            is_db_st = station in ("db_rack", "db_floor")
+            max_chunks = 2 if is_db_st else 4
+            max_tot_ms = 220_000 if is_db_st else 240_000
             picked: list[dict[str, Any]] = []
             tot_ms = 0
-            for b in cands:
-                if len(picked) >= 4:
+            for b in tiled_cands:
+                if len(picked) >= max_chunks:
                     break
                 dur_b = max(1000, int(b["endMs"]) - int(b["startMs"]))
-                if picked and (tot_ms + dur_b) > 150_000:
+                if picked and (tot_ms + dur_b) > max_tot_ms:
                     continue
                 picked.append(b)
                 tot_ms += dur_b
-            picked.sort(key=lambda b: int(b["startMs"]))
 
             segs = self._list_camera_segments(cam_cfg.name, session_id)
             clean_sid = safe_slug(session_id or "ring", "ring")
-            cache_path = self.tapes_root / clean_sid / "smart_sets_v1.json"
+            cache_path = self.tapes_root / clean_sid / "smart_sets_v4.json"
             cache_doc: dict[str, Any] = {}
             if cache_path.is_file():
                 try:
@@ -7715,31 +7778,33 @@ class ArmoryCamService:
                 except Exception:
                     cache_doc = {}
 
-            # Key cache cleanly by (cam, station, win_bounds, segment mtime signature)
+            # Key cache cleanly by (cam, station, win_bounds, picked_bounds, segment mtime signature)
             if segs and picked:
-                min_p, max_p = int(picked[0]["startMs"]), int(picked[-1]["endMs"])
+                min_p = min(int(b["startMs"]) for b in picked)
+                max_p = max(int(b["endMs"]) for b in picked)
                 rel_segs = [s for s in segs if s.end_ms >= min_p and s.start_ms <= max_p]
                 mtime_sig = "|".join(
                     f"{s.path.name}:{s.end_ms}:{(s.path.stat().st_mtime_ns if s.path.exists() else 0)}"
                     for s in rel_segs[-12:]
                 )
-                ck = f"{cam_cfg.name}|{station}|{win_s}:{win_e}|{hashlib.sha1(mtime_sig.encode()).hexdigest()[:12]}"
+                ck = f"{cam_cfg.name}|{station}|{win_s}:{win_e}|{min_p}:{max_p}|{hashlib.sha1(mtime_sig.encode()).hexdigest()[:12]}"
             else:
                 ck = ""
 
             if ck and isinstance(cache_doc.get(ck), list):
                 eq_results = [dict(x) for x in cache_doc[ck]]
             elif ck:
+                scan_fps = 5.0 if is_db_st else 12.5
                 scan_t0 = time.monotonic()
                 detected_all: list[dict[str, Any]] = []
                 for idx_b, b in enumerate(picked):
-                    if idx_b > 0 and (time.monotonic() - scan_t0) > 18.0:
+                    if idx_b > 0 and (time.monotonic() - scan_t0) > 10.0:
                         break
                     b_s = int(b["startMs"])
-                    b_e = min(b_s + 140_000, int(b["endMs"]))
+                    b_e = int(b["endMs"])
                     scan_tmp = self.previews_root / f".smart_scan_{clean_sid[:16]}_{uuid.uuid4().hex[:8]}.mp4"
                     try:
-                        if not self._encode_smart_scan_clip(cam_cfg, session_id, b_s, b_e, scan_tmp):
+                        if not self._encode_smart_scan_clip(cam_cfg, session_id, b_s, b_e, scan_tmp, scan_fps=scan_fps):
                             continue
                         sets_in_chunk = detect_station_sets_for_video(scan_tmp, station, use_nvdec=True)
                     finally:
@@ -7768,8 +7833,39 @@ class ArmoryCamService:
                             "markerUsed": mk,
                             "note": self._smart_set_label(src, station, reps, mk),
                         })
+                    if is_db_st and around_ms is not None:
+                        a_ms = int(around_ms)
+                        if any(
+                            x.get("source") == "db_pose"
+                            and int(x["startMs"]) <= a_ms + 60_000
+                            and int(x["endMs"]) >= a_ms - 60_000
+                            for x in detected_all
+                        ):
+                            break
                 detected_all.sort(key=lambda x: int(x["startMs"]))
-                eq_results = detected_all
+                deduped: list[dict[str, Any]] = []
+                for item in detected_all:
+                    if deduped and int(item["startMs"]) <= int(deduped[-1]["endMs"]) + 2000 and item["source"] == deduped[-1]["source"]:
+                        prev = deduped[-1]
+                        u_s = min(int(prev["startMs"]), int(item["startMs"]))
+                        u_e = max(int(prev["endMs"]), int(item["endMs"]))
+                        p_rep = float(prev["repCount"]) if prev.get("repCount") is not None else -1.0
+                        c_rep = float(item["repCount"]) if item.get("repCount") is not None else -1.0
+                        best_reps = item.get("repCount") if c_rep > p_rep else prev.get("repCount")
+                        best_mk = bool(prev.get("markerUsed")) or bool(item.get("markerUsed"))
+                        prev.update({
+                            "startMs": u_s,
+                            "endMs": u_e,
+                            "rawStartMs": u_s,
+                            "rawEndMs": u_e,
+                            "durationSec": max(1, int(round((u_e - u_s) / 1000.0))),
+                            "repCount": best_reps,
+                            "markerUsed": best_mk,
+                            "note": self._smart_set_label(str(prev["source"]), station, best_reps, best_mk),
+                        })
+                    else:
+                        deduped.append(item)
+                eq_results = deduped
                 try:
                     cache_path.parent.mkdir(parents=True, exist_ok=True)
                     cache_doc[ck] = eq_results

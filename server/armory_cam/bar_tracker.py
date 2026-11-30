@@ -29,7 +29,7 @@ STATION_ROIS: dict[str, tuple[float, float, float, float]] = {
     "marcy_cable_stack_leg": (0.01, 0.16, 0.14, 0.85),
     "chest_fly_cam": (0.14, 0.14, 0.34, 0.48),
     "leg_machine": (0.55, 0.52, 0.85, 0.90),
-    "db_rack": (0.65, 0.56, 0.94, 0.76),
+    "db_rack": (0.69, 0.61, 0.90, 0.69),
     "db_floor": (0.48, 0.54, 0.70, 0.69),
 }
 
@@ -1404,8 +1404,10 @@ def detect_db_rack_unracks(
     elif use_white_drop:
         method = "white_grip_gone"
         marker_used = False
+        # Treat sudden bright white-shirt occlusion spikes as foreground activity, not "racked"
+        occ_spike_thr = max(0.25, base_white * 2.5)
         for k in range(n):
-            active.append(white_fracs[k] <= white_drop_thr)
+            active.append(white_fracs[k] <= white_drop_thr or white_fracs[k] > occ_spike_thr)
     else:
         method = "struct_diff"
         marker_used = False
@@ -1493,11 +1495,16 @@ def detect_pose_rep_sets(
         return []
 
     eff_fps = float(n) / max(0.5, float(times[-1] + (1.0 / max(1.0, sample_fps))))
-    wy_series = np.full(n, np.nan, dtype=np.float64)
+    ly_series = np.full(n, np.nan, dtype=np.float64)
+    ry_series = np.full(n, np.nan, dtype=np.float64)
+    le_series = np.full(n, np.nan, dtype=np.float64)
+    re_series = np.full(n, np.nan, dtype=np.float64)
+    my_series = np.full(n, np.nan, dtype=np.float64)
     scale_series = np.full(n, float(fh), dtype=np.float64)
 
     batch_size = 16
-    use_half = dev != "cpu"
+    # GTX 1650 (Turing) FP16 produces NaN / 0 detections in Ultralytics YOLO11n-Pose; FP32 CUDA runs in ~2-3s/clip with 89-100% keypoint lock
+    use_half = False
     for b0 in range(0, n, batch_size):
         chunk = frames[b0 : b0 + batch_size]
         try:
@@ -1523,82 +1530,102 @@ def detect_pose_rep_sets(
                     best_i = pi
             kp = kxy[best_i]
             cf = kcf[best_i]
-            ys = [float(kp[k][1]) for k in (9, 10) if float(cf[k]) > 0.25 and float(kp[k][1]) > 0.0]
-            if not ys:
-                ys = [float(kp[k][1]) for k in (7, 8) if float(cf[k]) > 0.25 and float(kp[k][1]) > 0.0]
-            if ys:
-                wy_series[fi] = float(np.mean(ys))
+            lw = float(kp[9][1]) if float(cf[9]) > 0.25 and float(kp[9][1]) > 0.0 else np.nan
+            rw = float(kp[10][1]) if float(cf[10]) > 0.25 and float(kp[10][1]) > 0.0 else np.nan
+            le = float(kp[7][1]) if float(cf[7]) > 0.25 and float(kp[7][1]) > 0.0 else np.nan
+            re = float(kp[8][1]) if float(cf[8]) > 0.25 and float(kp[8][1]) > 0.0 else np.nan
+            ly_series[fi] = lw
+            ry_series[fi] = rw
+            le_series[fi] = le
+            re_series[fi] = re
+            w_vals = [v for v in (lw, rw) if np.isfinite(v)]
+            if not w_vals:
+                w_vals = [v for v in (le, re) if np.isfinite(v)]
+            if w_vals:
+                my_series[fi] = float(np.mean(w_vals))
             if boxes is not None:
                 scale_series[fi] = max(60.0, float(boxes[best_i][3] - boxes[best_i][1]))
 
-    valid_idx = np.where(np.isfinite(wy_series))[0]
-    if len(valid_idx) < max(10, int(round(0.45 * n))):
-        return []
-    wy_interp = np.interp(np.arange(n, dtype=np.float64), valid_idx.astype(np.float64), wy_series[valid_idx])
-    person_h = max(80.0, float(np.median(scale_series[valid_idx])))
-    norm_y = (wy_interp - np.median(wy_interp)) * (220.0 / person_h)
-    y_smooth = _boxcar_smooth(norm_y, win=3)
-    y_detrend = y_smooth - _rolling_median(y_smooth, max(3, int(round(eff_fps * 3.5))))
     times_arr = np.asarray(times, dtype=np.float64)
-
-    vel = np.abs(np.gradient(y_smooth, times_arr)) if n >= 3 else np.zeros(n, dtype=np.float64)
-    vel_s = _boxcar_smooth(vel, win=max(3, int(round(0.6 * eff_fps)) | 1))
+    min_valid = max(10, int(round(0.45 * n)))
     flat_frames = max(6, int(round(2.5 * eff_fps)))
-    is_flat = vel_s <= 6.0
 
-    def _split_gaps(run: list[tuple[int, float, str]]) -> list[list[tuple[int, float, str]]]:
-        if len(run) < 2:
-            return [run]
-        out_r: list[list[tuple[int, float, str]]] = [[run[0]]]
-        for ex in run[1:]:
-            k0, k1 = int(out_r[-1][-1][0]), int(ex[0])
-            streak = 0
-            split = False
-            for k in range(k0, k1 + 1):
-                if is_flat[k]:
-                    streak += 1
-                    if streak >= flat_frames:
-                        split = True
-                        break
+    def _extract_channel_cands(series: np.ndarray) -> list[tuple[float, float, float, float]]:
+        valid_idx = np.where(np.isfinite(series))[0]
+        if len(valid_idx) < min_valid:
+            return []
+        interp_y = np.interp(np.arange(n, dtype=np.float64), valid_idx.astype(np.float64), series[valid_idx])
+        person_h = max(80.0, float(np.median(scale_series[valid_idx])))
+        norm_y = (interp_y - np.median(interp_y)) * (220.0 / person_h)
+        y_smooth = _boxcar_smooth(norm_y, win=3)
+        y_detrend = y_smooth - _rolling_median(y_smooth, max(3, int(round(eff_fps * 3.5))))
+        vel = np.abs(np.gradient(y_smooth, times_arr)) if n >= 3 else np.zeros(n, dtype=np.float64)
+        vel_s = _boxcar_smooth(vel, win=max(3, int(round(0.6 * eff_fps)) | 1))
+        is_flat = vel_s <= 6.0
+
+        def _split_gaps(run: list[tuple[int, float, str]]) -> list[list[tuple[int, float, str]]]:
+            if len(run) < 2:
+                return [run]
+            out_r: list[list[tuple[int, float, str]]] = [[run[0]]]
+            for ex in run[1:]:
+                k0, k1 = int(out_r[-1][-1][0]), int(ex[0])
+                streak = 0
+                split = False
+                for k in range(k0, k1 + 1):
+                    if is_flat[k]:
+                        streak += 1
+                        if streak >= flat_frames:
+                            split = True
+                            break
+                    else:
+                        streak = 0
+                if split:
+                    out_r.append([ex])
                 else:
-                    streak = 0
-            if split:
-                out_r.append([ex])
-            else:
-                out_r[-1].append(ex)
-        return out_r
+                    out_r[-1].append(ex)
+            return out_r
 
+        ch_cands: list[tuple[float, float, float, float]] = []
+        for prom in (16.0, 11.0):
+            for base_run in _zigzag_all_runs_1d(y_detrend, times_arr, min_prom=prom, min_half_sec=0.28, max_half_sec=4.2):
+                for sub in _split_gaps(base_run):
+                    if len(sub) < 6:
+                        continue
+                    reps = (len(sub) - 1) * 0.5
+                    if reps < min_reps:
+                        continue
+                    amps = [abs(sub[k][1] - sub[k - 1][1]) for k in range(1, len(sub))]
+                    med_amp = float(np.median(amps)) if amps else 0.0
+                    if med_amp < 12.0:
+                        continue
+                    s_sec = max(0.0, float(times_arr[sub[0][0]]) - 1.2)
+                    e_sec = min(float(times_arr[-1]) + 0.5, float(times_arr[sub[-1][0]]) + 1.2)
+                    if (e_sec - s_sec) < 4.5:
+                        continue
+                    ch_cands.append((s_sec, e_sec, reps, med_amp))
+        return ch_cands
+
+    l_chan = ly_series if np.isfinite(ly_series).sum() >= min_valid else le_series
+    r_chan = ry_series if np.isfinite(ry_series).sum() >= min_valid else re_series
     cands: list[tuple[float, float, float, float]] = []
-    for prom in (16.0, 11.0):
-        for base_run in _zigzag_all_runs_1d(y_detrend, times_arr, min_prom=prom, min_half_sec=0.28, max_half_sec=4.2):
-            for sub in _split_gaps(base_run):
-                if len(sub) < 6:
-                    continue
-                reps = (len(sub) - 1) * 0.5
-                if reps < min_reps:
-                    continue
-                amps = [abs(sub[k][1] - sub[k - 1][1]) for k in range(1, len(sub))]
-                med_amp = float(np.median(amps)) if amps else 0.0
-                if med_amp < 12.0:
-                    continue
-                s_sec = max(0.0, float(times_arr[sub[0][0]]) - 1.2)
-                e_sec = min(float(times_arr[-1]) + 0.5, float(times_arr[sub[-1][0]]) + 1.2)
-                if (e_sec - s_sec) < 4.5:
-                    continue
-                cands.append((s_sec, e_sec, reps, med_amp))
+    for chan in (my_series, l_chan, r_chan):
+        cands.extend(_extract_channel_cands(chan))
 
     merged: list[dict[str, Any]] = []
     for s_sec, e_sec, reps, med_amp in sorted(cands, key=lambda c: c[0]):
         if merged and s_sec <= float(merged[-1]["endSec"]) + 2.5:
-            if (e_sec - s_sec) > float(merged[-1]["durationSec"]):
-                merged[-1] = {
-                    "startSec": round(min(s_sec, float(merged[-1]["startSec"])), 3),
-                    "endSec": round(max(e_sec, float(merged[-1]["endSec"])), 3),
-                    "durationSec": round(max(e_sec, float(merged[-1]["endSec"])) - min(s_sec, float(merged[-1]["startSec"])), 3),
-                    "repCount": round(reps, 1),
-                    "strokePx": round(med_amp, 2),
-                    "source": "db_pose",
-                }
+            prev = merged[-1]
+            u_s = min(s_sec, float(prev["startSec"]))
+            u_e = max(e_sec, float(prev["endSec"]))
+            better = (reps, med_amp) > (float(prev["repCount"]), float(prev["strokePx"]))
+            merged[-1] = {
+                "startSec": round(u_s, 3),
+                "endSec": round(u_e, 3),
+                "durationSec": round(u_e - u_s, 3),
+                "repCount": round(reps if better else float(prev["repCount"]), 1),
+                "strokePx": round(med_amp if better else float(prev["strokePx"]), 2),
+                "source": "db_pose",
+            }
         else:
             merged.append({
                 "startSec": round(s_sec, 3),
@@ -1621,61 +1648,20 @@ def detect_station_sets_for_video(
     min_reps: float = 2.5,
     use_nvdec: bool = True,
 ) -> list[dict[str, Any]]:
-    """Unified Smart Set Detector dispatching to bar/stack flow or dumbbell-stand + YOLO-Pose splitter."""
+    """Unified Smart Set Detector dispatching to bar/stack flow or YOLO-Pose primary + DB-stand marker/fallback."""
     p = Path(video_path)
     if not p.is_file():
         return []
     st = (station or "").strip().lower()
     if st in ("db_rack", "db_floor"):
-        unracks = detect_db_rack_unracks(
+        pose_sets = detect_pose_rep_sets(
             p,
-            roi_norm=roi_norm or STATION_ROIS.get(st),
-            station=st,
             window_start_sec=window_start_sec,
             window_dur_sec=window_dur_sec,
-            use_nvdec=use_nvdec,
+            min_reps=min_reps,
         )
         results: list[dict[str, Any]] = []
-        if unracks:
-            for u in unracks:
-                u_start = window_start_sec + float(u["startSec"])
-                u_dur = max(4.0, float(u["durationSec"]))
-                pose_sets = detect_pose_rep_sets(
-                    p,
-                    window_start_sec=u_start,
-                    window_dur_sec=u_dur,
-                    min_reps=min_reps,
-                )
-                if pose_sets:
-                    for ps in pose_sets:
-                        s_rel = float(u["startSec"]) + float(ps["startSec"])
-                        e_rel = float(u["startSec"]) + float(ps["endSec"])
-                        results.append({
-                            "startSec": round(s_rel, 3),
-                            "endSec": round(e_rel, 3),
-                            "durationSec": round(max(1.0, e_rel - s_rel), 3),
-                            "repCount": ps["repCount"],
-                            "source": "db_pose",
-                            "station": st,
-                            "markerUsed": bool(u.get("markerUsed")),
-                        })
-                elif float(u["durationSec"]) >= 10.0:
-                    results.append({
-                        "startSec": float(u["startSec"]),
-                        "endSec": float(u["endSec"]),
-                        "durationSec": float(u["durationSec"]),
-                        "repCount": None,
-                        "source": "db_pose" if u.get("markerUsed") else "db_rack",
-                        "station": st,
-                        "markerUsed": bool(u.get("markerUsed")),
-                    })
-        else:
-            pose_sets = detect_pose_rep_sets(
-                p,
-                window_start_sec=window_start_sec,
-                window_dur_sec=window_dur_sec,
-                min_reps=min_reps,
-            )
+        if pose_sets:
             for ps in pose_sets:
                 results.append({
                     "startSec": float(ps["startSec"]),
@@ -1685,6 +1671,26 @@ def detect_station_sets_for_video(
                     "source": "db_pose",
                     "station": st,
                     "markerUsed": False,
+                })
+            return results
+        unracks = detect_db_rack_unracks(
+            p,
+            roi_norm=roi_norm or STATION_ROIS.get(st),
+            station=st,
+            window_start_sec=window_start_sec,
+            window_dur_sec=window_dur_sec,
+            use_nvdec=use_nvdec,
+        )
+        for u in unracks:
+            if float(u["durationSec"]) >= 10.0:
+                results.append({
+                    "startSec": float(u["startSec"]),
+                    "endSec": float(u["endSec"]),
+                    "durationSec": float(u["durationSec"]),
+                    "repCount": None,
+                    "source": "db_pose" if u.get("markerUsed") else "db_rack",
+                    "station": st,
+                    "markerUsed": bool(u.get("markerUsed")),
                 })
         return results
 

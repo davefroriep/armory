@@ -10376,6 +10376,66 @@ class ShowDirectorTests(unittest.TestCase):
             self.assertTrue(nh_unracks[0]["markerUsed"])
             self.assertEqual(nh_unracks[0]["method"], "neon_handle_gone")
             self.assertGreaterEqual(nh_unracks[0]["durationSec"], 6.0)
+
+            # 9. detect_pose_rep_sets enforces half=False on CUDA and splits alternating-arm reps when mean is flat
+            alt_vid = tmp / "alt_curls.mp4"
+            vw4 = _cv2.VideoWriter(str(alt_vid), _cv2.VideoWriter_fourcc(*"mp4v"), 5.0, (160, 120))
+            try:
+                for _ in range(50):  # 10s @ 5fps
+                    vw4.write(_np.zeros((120, 160, 3), dtype=_np.uint8))
+            finally:
+                vw4.release()
+
+            class _ArrWrap:
+                def __init__(self, arr: _np.ndarray):
+                    self._arr = arr
+                def __len__(self):
+                    return len(self._arr)
+                def cpu(self):
+                    return self
+                def numpy(self):
+                    return self._arr
+
+            class _FakeRes:
+                def __init__(self, ly_val: float, ry_val: float):
+                    kxy = _np.zeros((1, 17, 2), dtype=_np.float32)
+                    kcf = _np.ones((1, 17), dtype=_np.float32)
+                    kxy[0, 9] = [60.0, ly_val]
+                    kxy[0, 10] = [100.0, ry_val]
+                    self.keypoints = type("KP", (), {"xy": _ArrWrap(kxy), "conf": _ArrWrap(kcf)})()
+                    self.boxes = type("BX", (), {"xyxy": _ArrWrap(_np.array([[40.0, 10.0, 120.0, 110.0]], dtype=_np.float32))})()
+
+            saw_half_flags: list[bool] = []
+            frame_cursor = [0]
+
+            class _FakePoseModel:
+                def predict(self, chunk, device="cpu", imgsz=320, half=False, verbose=False):
+                    saw_half_flags.append(bool(half))
+                    out = []
+                    for _ in chunk:
+                        idx_f = frame_cursor[0]
+                        frame_cursor[0] += 1
+                        # 180-deg out of phase L/R wrists so (L+R)/2 stays flat at 65.0
+                        delta = 28.0 * _np.sin(2.0 * _np.pi * (idx_f / 5.0) / 2.0)
+                        out.append(_FakeRes(65.0 + delta, 65.0 - delta))
+                    return out
+
+            orig_loader = bt._get_pose_veto_model
+            bt._get_pose_veto_model = lambda: (_FakePoseModel(), "cuda:0")
+            try:
+                alt_sets = bt.detect_pose_rep_sets(alt_vid, sample_fps=5.0, min_reps=2.5)
+            finally:
+                bt._get_pose_veto_model = orig_loader
+
+            self.assertTrue(saw_half_flags and all(h is False for h in saw_half_flags))
+            self.assertGreaterEqual(len(alt_sets), 1)
+            self.assertGreaterEqual(alt_sets[0]["repCount"], 3.0)
+
+            # 10. build_ffmpeg_vf applies pre_fps before v360 and caps defish width to max_out_w
+            fast_vf = ac.build_ffmpeg_vf(defish=True, pre_fps=5.0, max_out_w=480)
+            self.assertIsNotNone(fast_vf)
+            self.assertTrue(str(fast_vf).startswith("fps=5,"))
+            self.assertIn("w=480:", str(fast_vf))
         finally:
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
