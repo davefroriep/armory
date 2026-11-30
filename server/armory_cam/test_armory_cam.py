@@ -6293,6 +6293,11 @@ class ShowDirectorTests(unittest.TestCase):
             dash = client.get("/").get_data(as_text=True)
             for tok in (
                 "data-secview",
+                "secSpeedBtn",
+                'data-secstep="-30"',
+                "touch-action:pan-y",
+                "secZoomLbl",
+                "secSnapChip",
                 "data-tslayout",
                 "data-tsspeed",
                 "tsLoopBtn",
@@ -6308,7 +6313,7 @@ class ShowDirectorTests(unittest.TestCase):
                 "tsRescanBtn",
             ):
                 self.assertIn(tok, dash, msg=f"Missing NVR UI token: {tok}")
-            for dead_tok in ("alignBar", "pinRefBtn", "realignModeBtn", "driftNtfyBtn", "Secondary / Pinned"):
+            for dead_tok in ("alignBar", "pinRefBtn", "realignModeBtn", "driftNtfyBtn", "Secondary / Pinned", "secRunStrip", "secGapCollapseBtn"):
                 self.assertNotIn(dead_tok, dash)
         finally:
             svc.stop_background()
@@ -10133,6 +10138,7 @@ class ShowDirectorTests(unittest.TestCase):
             # Physical-only 24/7 contract: no virtual cameras in motion_events.json, motion_v2.json, or /api/tapes?source=motion
             ev_doc = json.loads((svc.tapes_root / f"motion_{past_day}" / "motion_events.json").read_text(encoding="utf-8"))
             ev_rows = ev_doc.get("events") or []
+            self.assertTrue(all("actionStartMs" in r and int(r["actionStartMs"]) >= int(r["startMs"]) for r in ev_rows))
             self.assertTrue(
                 ev_rows and all(
                     (r.get("triggerCameras") or []) == ["Rack Cam"] or (r.get("triggerCameras") or []) == ["rack_cam"]

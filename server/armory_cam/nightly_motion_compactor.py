@@ -609,6 +609,7 @@ def build_motion_windows(
         overlapping = [h for h in triggered_hits if h[1] > ws and h[0] < we]
         peak_hit = max(overlapping, key=lambda h: h[4], default=None)
         peak_ms = (peak_hit[0] + peak_hit[1]) // 2 if peak_hit else (ws + we) // 2
+        action_start_ms = min((max(ws, int(h[0])) for h in overlapping), default=ws)
         peak_energy = float(peak_hit[4]) if peak_hit else 0.0
         trig_cams = sorted({h[3] for h in overlapping})
         trig_sources = sorted({h[2] for h in overlapping})
@@ -616,6 +617,7 @@ def build_motion_windows(
             {
                 "startMs": ws,
                 "endMs": we,
+                "actionStartMs": action_start_ms,
                 "peakMs": peak_ms,
                 "peakEnergy": round(peak_energy, 2),
                 "triggerCameras": trig_cams,
@@ -751,6 +753,7 @@ def detect_persons_in_windows(
             preds = mdl.predict(batch_imgs, device=dev, imgsz=640, conf=0.35, batch=16, verbose=False)
             max_people = 0
             max_conf = 0.0
+            max_score = 0.0
             best_ts: int | None = None
             pos_ts: list[int] = []
             for img, t_ms, pred in zip(batch_imgs, batch_ts, preds):
@@ -765,6 +768,7 @@ def detect_persons_in_windows(
                 kp_conf = kpts.conf.cpu().numpy() if (kpts is not None and kpts.conf is not None) else None
                 valid_count = 0
                 frame_best_conf = 0.0
+                frame_best_score = 0.0
                 for b_idx in range(len(xyxy)):
                     x0, y0, x1, y1 = xyxy[b_idx]
                     area_frac = max(0.0, float((x1 - x0) * (y1 - y0))) / img_area
@@ -772,19 +776,26 @@ def detect_persons_in_windows(
                     good_kps = int(np.sum(kp_conf[b_idx] >= 0.30)) if (kp_conf is not None and b_idx < len(kp_conf)) else 0
                     if area_frac >= 0.004 and (b_conf >= 0.55 or good_kps >= 3):
                         valid_count += 1
+                        f_score = b_conf * (0.45 + 0.55 * min(1.0, area_frac / 0.08))
+                        if f_score > frame_best_score:
+                            frame_best_score = f_score
                         if b_conf > frame_best_conf:
                             frame_best_conf = b_conf
                 if valid_count > 0:
                     pos_ts.append(t_ms)
-                    if valid_count > max_people or (valid_count == max_people and frame_best_conf > max_conf):
+                    if valid_count > max_people or (valid_count == max_people and frame_best_score > max_score):
                         max_people = valid_count
-                        max_conf = frame_best_conf
+                        max_conf = max(max_conf, frame_best_conf)
+                        max_score = frame_best_score
                         best_ts = t_ms
+                    elif frame_best_conf > max_conf:
+                        max_conf = frame_best_conf
             if max_people > 0:
                 win["personDetected"] = True
                 win["personCount"] = int(max_people)
                 win["personMaxConf"] = round(float(max_conf), 3)
                 win["personPeakMs"] = best_ts
+                win["actionStartMs"] = int(pos_ts[0])
                 win["personTimestampsMs"] = pos_ts
     finally:
         try:
@@ -1538,6 +1549,7 @@ def compact_day(
                     "startMs": int(w["startMs"]),
                     "endMs": int(w["endMs"]),
                     "durationSec": max(1, int(round((int(w["endMs"]) - int(w["startMs"])) / 1000.0))),
+                    "actionStartMs": int(w.get("actionStartMs") or w["startMs"]),
                     "peakMs": int(w["peakMs"]),
                     "peakEnergy": float(w["peakEnergy"]),
                     "triggerCameras": w["triggerCameras"],

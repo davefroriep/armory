@@ -10843,7 +10843,9 @@ DASHBOARD_HTML = """<!doctype html>
   .ts-run-btn{border:1px solid #25364c;background:#121b27;color:#cbd5e1;border-radius:7px;padding:2px 7px;font:700 11px/1.25 ui-monospace,Consolas,monospace;cursor:pointer}
   .ts-run-btn:hover{border-color:var(--blue);color:#fff}
   .ts-run-btn.on{background:rgba(46,160,255,.20);border-color:var(--blue);color:#eaf4ff}
-  #tsTimelineCanvas,#secTimelineCanvas{width:100%;height:86px;display:block;cursor:crosshair;touch-action:none;border-radius:6px}
+  #tsTimelineCanvas{width:100%;height:86px;display:block;cursor:crosshair;touch-action:none;border-radius:6px}
+  #secTimelineCanvas{width:100%;height:68px;display:block;cursor:grab;touch-action:pan-y;border-radius:7px;user-select:none}
+  #secTimelineCanvas:active{cursor:grabbing}
   .ts-hover-pop{position:absolute;bottom:calc(100% + 8px);transform:translateX(-50%);width:204px;background:#0a1019;border:1px solid var(--blue);border-radius:10px;padding:5px;box-shadow:0 10px 28px rgba(0,0,0,.78);pointer-events:none;z-index:25}
   .ts-hover-pop img{width:192px;height:108px;object-fit:cover;border-radius:6px;display:block;background:#04070b}
   .ts-hover-nogap{width:192px;height:66px;border-radius:6px;background:#0f172a;display:flex;align-items:center;justify-content:center;color:var(--mut);font:800 11px/1.2 inherit;border:1px dashed #334155}
@@ -10884,7 +10886,14 @@ DASHBOARD_HTML = """<!doctype html>
   .nvr-day-sel option{background:#0d1219;color:#eef3f9}
   .nvr-filter-summary{width:100%;display:flex;align-items:center;justify-content:space-between;gap:6px;background:#0e1520;border:1px solid var(--line);border-radius:9px;padding:7px 10px;color:#cbd5e1;font:700 11.5px/1.2 inherit;cursor:pointer;text-align:left}
   .nvr-filter-summary:hover{border-color:#3a5270;color:#fff}
-  .sec-stage{position:relative;width:100%;background:#04070b;border-radius:12px;border:1px solid var(--line);overflow:hidden;user-select:none}
+  .sec-stage-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;background:#0a1019;border:1px solid var(--line);border-bottom:0;border-radius:12px 12px 0 0;min-height:36px}
+  .sec-stage-bar-l{display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden}
+  .sec-live-dot{width:8px;height:8px;border-radius:50%;background:#64748b;flex-shrink:0;transition:background-color .15s}
+  .sec-live-dot.play{background:#22c55e;box-shadow:0 0 8px rgba(34,197,94,.75)}
+  .sec-live-dot.buf{background:#38bdf8;box-shadow:0 0 8px rgba(56,189,248,.75)}
+  .sec-bar-clock{font:800 12.5px/1.2 ui-monospace,Consolas,monospace;color:#f1f5f9;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .sec-bar-meta{font:700 11.5px/1.2 inherit;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sec-stage{position:relative;width:100%;background:#04070b;border-radius:0 0 12px 12px;border:1px solid var(--line);overflow:hidden;user-select:none}
   .sec-stage:fullscreen{border-radius:0;border:0;height:100vh;display:flex;flex-direction:column;justify-content:center}
   .sec-stage-grid{display:grid;grid-template-columns:1fr;gap:4px;background:#04070b}
   .sec-stage-grid.dual{grid-template-columns:1fr 1fr}
@@ -10892,9 +10901,22 @@ DASHBOARD_HTML = """<!doctype html>
   .sec-pane img,.sec-pane video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block;background:#000}
   .sec-pane img{z-index:1}
   .sec-pane video{z-index:2}
-  .sec-pane-lbl{position:absolute;left:9px;bottom:9px;z-index:5;padding:3px 8px;border-radius:6px;background:rgba(7,11,17,.80);border:1px solid rgba(255,255,255,.12);font:800 11px/1.2 ui-monospace,Consolas,monospace;color:#cbd5e1;pointer-events:none}
-  .sec-pane-focus{position:absolute;right:9px;bottom:9px;z-index:6;opacity:0;transition:opacity .15s ease}
+  .sec-pane-lbl{position:absolute;left:7px;bottom:7px;z-index:5;padding:2px 6px;border-radius:5px;background:rgba(7,11,17,.74);border:1px solid rgba(255,255,255,.10);font:800 9.5px/1.2 ui-monospace,Consolas,monospace;color:#cbd5e1;pointer-events:none}
+  .sec-pane-focus{position:absolute;right:8px;bottom:8px;z-index:6;opacity:0;transition:opacity .15s ease}
   .sec-pane:hover .sec-pane-focus{opacity:1}
+  .sec-tap-flash{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:8;padding:10px 18px;border-radius:999px;background:rgba(7,11,17,.86);border:1px solid rgba(255,255,255,.20);color:#f8fafc;font:900 15px/1.2 inherit;pointer-events:none;box-shadow:0 8px 26px rgba(0,0,0,.65)}
+  .sec-ribbon-wrap{position:relative;background:var(--inset);border:1px solid var(--line);border-radius:11px;padding:7px 9px 6px;overflow:visible}
+  .sec-ribbon-head{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:5px;flex-wrap:nowrap}
+  .sec-ribbon-l{display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;font:700 11px/1.2 inherit;color:var(--mut)}
+  .sec-dot-lbl{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+  .sec-snap-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:rgba(56,189,248,.14);border:1px solid rgba(56,189,248,.36);color:#e0f2fe;font:800 11px/1.25 inherit;white-space:nowrap;transition:background-color .15s,border-color .15s}
+  .sec-snap-chip.mot{background:rgba(245,158,11,.15);border-color:rgba(245,158,11,.42);color:#fef3c7}
+  .sec-snap-chip.idle{background:#121b28;border-color:var(--line);color:var(--mut)}
+  .sec-snap-chip.hot{background:rgba(34,197,94,.24);border-color:#22c55e;color:#dcfce7}
+  .sec-zoom-ctrl{display:inline-flex;align-items:center;gap:2px;background:#0e1520;border:1px solid var(--line);border-radius:8px;padding:2px}
+  .sec-zoom-ctrl button{border:0;background:transparent;color:#cbd5e1;font:900 13px/1 inherit;padding:3px 8px;border-radius:6px;cursor:pointer}
+  .sec-zoom-ctrl button:hover{background:#182334;color:#fff}
+  .sec-zoom-ctrl span{font:800 11px/1 ui-monospace,Consolas,monospace;color:#9cc7f5;padding:0 5px;min-width:32px;text-align:center}
   .sec-ev-list{display:flex;flex-direction:column;gap:10px;overflow-y:auto;padding-right:3px;flex:1;min-height:220px;max-height:600px}
   .sec-ev-card{background:#0e1520;border:1px solid #223246;border-radius:10px;overflow:hidden;cursor:pointer;transition:border-color .13s ease,transform .1s ease;flex-shrink:0}
   .sec-ev-card:hover{border-color:#38bdf8;background:#131d2c}
@@ -10933,8 +10955,9 @@ DASHBOARD_HTML = """<!doctype html>
   @media (max-width:1100px){
     .ts-workspace{grid-template-columns:1fr}
     .ts-sidebar{position:static;max-height:none}
-    .ts-bursts,.sec-ev-list{max-height:380px}
-    .sec-stage-grid.dual,.ts-stage-grid.dual{grid-template-columns:1fr}
+    .ts-bursts{max-height:380px}
+    .sec-ev-list{max-height:none;overflow-y:visible}
+    .sec-stage-grid.dual,.ts-stage-grid.dual{grid-template-columns:1fr;gap:2px}
   }
   .cam-head-l{display:flex;align-items:center;gap:8px;min-width:0;flex:1;flex-wrap:wrap}
   .cam-head-r{display:flex;align-items:center;gap:6px;flex-shrink:0}
@@ -11157,13 +11180,22 @@ DASHBOARD_HTML = """<!doctype html>
   code{background:#0d1218;padding:2px 6px;border-radius:6px;font-size:12px}
   @media (max-width:920px){
     .app-shell{flex-direction:column}
-    .sidebar{width:100%;height:auto;position:sticky;top:0;border-right:0;border-bottom:1px solid var(--line);padding:10px 12px;gap:8px;flex-direction:row;align-items:center;overflow-x:auto}
-    .brand{border-bottom:0;padding:0 10px 0 0;border-right:1px solid var(--line);flex-shrink:0}
+    .sidebar{width:100%;height:auto;position:sticky;top:0;border-right:0;border-bottom:1px solid var(--line);padding:8px 10px;gap:8px;flex-direction:row;align-items:center;overflow:hidden}
+    .brand{border-bottom:0;padding:0 8px 0 0;border-right:1px solid var(--line);flex-shrink:0}
+    .brand-title{font-size:13px}
     .brand-sub,.side-foot{display:none}
-    .nav-list{flex-direction:row;gap:4px;overflow-x:auto}
-    .nav-btn{width:auto;padding:7px 10px;white-space:nowrap}
-    .topbar{position:static;padding:10px 14px}
-    .page-wrap{padding:14px 14px 32px}
+    .nav-list{flex:1;min-width:0;flex-direction:row;gap:4px;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+    .nav-list::-webkit-scrollbar{display:none}
+    .nav-btn{width:auto;padding:6px 10px;font-size:12px;gap:6px;white-space:nowrap;flex-shrink:0}
+    .topbar{position:static;padding:6px 12px;gap:6px}
+    .topbar-title{font-size:15px}
+    .topbar-meta,.topbar-actions{display:none}
+    .page-wrap{padding:8px 10px 24px}
+    .nvr-cmdbar{padding:7px 10px;gap:6px;margin-bottom:8px}
+    .nvr-cmd-title{font-size:14px;gap:6px}
+    .nvr-cmd-title .pill{font-size:10px;padding:2px 7px}
+    .sec-stage-bar{padding:4px 8px;min-height:30px}
+    #secNvrCard{padding:8px!important}
     .ov-split{grid-template-columns:1fr}
     .show-acc>summary.show-acc-sum{padding:9px 10px}
     .tag-chip{padding:6px 9px;font-size:11.5px}
@@ -11641,11 +11673,11 @@ DASHBOARD_HTML = """<!doctype html>
           </div>
           <div class="nvr-cmd-r">
             <div class="ts-seg-ctrl" role="group" aria-label="2-Camera layout">
-              <button class="ts-seg-btn on" type="button" data-secview="Rack Cam">Rack Cam</button>
-              <button class="ts-seg-btn" type="button" data-secview="Smith Cam">Smith Cam</button>
-              <button class="ts-seg-btn" type="button" data-secview="dual">Dual View</button>
+              <button class="ts-seg-btn on" type="button" data-secview="dual">Dual</button>
+              <button class="ts-seg-btn" type="button" data-secview="Rack Cam">Rack</button>
+              <button class="ts-seg-btn" type="button" data-secview="Smith Cam">Smith</button>
             </div>
-            <button class="btn sec sm" id="secCompactTodayBtn" type="button" title="Scan today's raw S: HDD buffer now">⚡ Scan Today</button>
+            <button class="btn sec sm" id="secCompactTodayBtn" type="button" title="Scan today's raw S: HDD buffer now">⚡ Scan</button>
             <button class="btn sec sm" id="secRefreshBtn" type="button" title="Refresh 24/7 security archives">↻</button>
           </div>
         </div>
@@ -11653,23 +11685,30 @@ DASHBOARD_HTML = """<!doctype html>
         <div class="card" id="secNvrCard" style="padding:12px">
           <div class="ts-workspace" style="margin-top:0">
             <div class="ts-player-col">
-              <div class="sec-stage" id="secStage">
-                <div id="secTimeHud" class="ts-hud">Select a day or motion event</div>
-                <div class="ts-stage-tools" onclick="event.stopPropagation()">
-                  <span id="secPlayBadge" class="pill live" hidden>PLAYING</span>
+              <div class="sec-stage-bar">
+                <div class="sec-stage-bar-l">
+                  <span id="secLiveDot" class="sec-live-dot"></span>
+                  <span id="secBarClock" class="sec-bar-clock">--:--:--</span>
+                  <span id="secBarMeta" class="sec-bar-meta">Dual · 2 Cams</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+                  <span id="secPlayBadge" class="pill live" hidden>PLAY 1×</span>
                   <button class="btn sm sec" id="secFsBtn" type="button" title="Fullscreen (F)">⤢</button>
                 </div>
-                <div class="sec-stage-grid" id="secStageGrid">
+              </div>
+
+              <div class="sec-stage" id="secStage">
+                <div class="sec-stage-grid dual" id="secStageGrid">
                   <div class="sec-pane" id="secPaneA">
                     <img id="secFrameImgA" alt="" hidden>
                     <video id="secVideoA" playsinline hidden></video>
-                    <span class="sec-pane-lbl" id="secLblA">RACK CAM · FULL</span>
-                    <button class="btn sec sm sec-pane-focus" id="secFocusABtn" type="button" hidden>Focus</button>
+                    <span class="sec-pane-lbl" id="secLblA">RACK</span>
+                    <button class="btn sec sm sec-pane-focus" id="secFocusABtn" type="button">Focus</button>
                   </div>
-                  <div class="sec-pane" id="secPaneB" hidden>
+                  <div class="sec-pane" id="secPaneB">
                     <img id="secFrameImgB" alt="" hidden>
                     <video id="secVideoB" muted playsinline hidden></video>
-                    <span class="sec-pane-lbl" id="secLblB">SMITH CAM · FULL</span>
+                    <span class="sec-pane-lbl" id="secLblB">SMITH</span>
                     <button class="btn sec sm sec-pane-focus" id="secFocusBBtn" type="button">Focus</button>
                   </div>
                 </div>
@@ -11683,26 +11722,32 @@ DASHBOARD_HTML = """<!doctype html>
                   <button class="btn sm" id="secJumpNextBtn" type="button">Jump to Next Event →</button>
                 </div>
                 <div id="secSkipToast" class="ts-skip-toast" hidden></div>
+                <div id="secTapFlash" class="sec-tap-flash" hidden></div>
               </div>
 
-              <div class="ts-rail-wrap" id="secRailWrap">
-                <div class="ts-rail-bar">
-                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                    <div class="ts-seg-ctrl" role="group" aria-label="Security gap mode">
-                      <button class="ts-seg-btn" type="button" id="secGapCollapseBtn" data-secgap="collapse">Collapse Quiet</button>
-                      <button class="ts-seg-btn on" type="button" id="secGapRealBtn" data-secgap="real">24h Clock</button>
-                    </div>
-                    <div class="ts-seg-ctrl" role="group" aria-label="Security timeline zoom">
-                      <button class="ts-seg-btn on" type="button" data-seczoom="fit">Fit</button>
-                      <button class="ts-seg-btn" type="button" data-seczoom="21600">6h</button>
-                      <button class="ts-seg-btn" type="button" data-seczoom="3600">1h</button>
-                      <button class="ts-seg-btn" type="button" data-seczoom="900">15m</button>
-                      <button class="ts-seg-btn" type="button" data-seczoom="300">5m</button>
-                    </div>
-                    <button class="btn sec sm" id="secPanLeftBtn" type="button" hidden title="Pan earlier">◀</button>
-                    <button class="btn sec sm" id="secPanRightBtn" type="button" hidden title="Pan later">▶</button>
+              <div class="ts-transport">
+                <button class="btn sec sm" id="secPrevEvBtn" type="button" title="Previous event (,)">⏮</button>
+                <button class="btn sec sm" type="button" data-secstep="-30">-30s</button>
+                <button class="btn ok sm ts-play-main" id="secPlayBtn" type="button" title="Play / Pause (Space)">▶ Play</button>
+                <button class="btn sec sm" type="button" data-secstep="30">+30s</button>
+                <button class="btn sec sm" id="secNextEvBtn" type="button" title="Next event (.)">⏭</button>
+                <button class="btn sec sm" id="secSpeedBtn" type="button" title="Cycle playback speed">1×</button>
+                <button class="btn sec sm on" id="secAudioBtn" type="button" title="Toggle stream audio">🔊</button>
+                <button class="btn sec sm" id="secClipToggleBtn" type="button" title="Export incident clip">💾</button>
+              </div>
+
+              <div class="sec-ribbon-wrap" id="secRailWrap">
+                <div class="sec-ribbon-head">
+                  <div class="sec-ribbon-l">
+                    <span class="sec-dot-lbl"><span class="ts-sw" style="background:#38bdf8"></span>Person</span>
+                    <span class="sec-dot-lbl"><span class="ts-sw" style="background:#f59e0b"></span>Motion</span>
+                    <span id="secSnapChip" class="sec-snap-chip idle">Ready</span>
                   </div>
-                  <div id="secRunStrip" class="ts-run-strip"></div>
+                  <div class="sec-zoom-ctrl" role="group" aria-label="Timeline zoom">
+                    <button type="button" id="secZoomOutBtn" title="Zoom out timeline">−</button>
+                    <span id="secZoomLbl">15m</span>
+                    <button type="button" id="secZoomInBtn" title="Zoom in timeline">+</button>
+                  </div>
                 </div>
 
                 <div id="secHoverPop" class="ts-hover-pop" hidden>
@@ -11713,33 +11758,7 @@ DASHBOARD_HTML = """<!doctype html>
                     <span id="secHoverTag">0.0</span>
                   </div>
                 </div>
-                <canvas id="secTimelineCanvas" width="1000" height="84"></canvas>
-                <div class="ts-rail-foot">
-                  <span id="secStartLbl">--:--</span>
-                  <span class="ts-legend">
-                    <span><span class="ts-sw" style="background:#38bdf8"></span>👤 Person</span>
-                    <span><span class="ts-sw" style="background:#f59e0b"></span>⚡ Non-Person Motion</span>
-                    <span><span class="ts-sw" style="background:#22c55e"></span>Export [ ]</span>
-                  </span>
-                  <span id="secCurLbl" style="color:#eaf4ff">--:--:--</span>
-                  <span id="secEndLbl">--:--</span>
-                </div>
-              </div>
-
-              <div class="ts-transport">
-                <button class="btn sec sm" id="secPrevEvBtn" type="button" title="Previous event (,)">⏮ Prev</button>
-                <button class="btn sec sm" type="button" data-secstep="-10">-10s</button>
-                <button class="btn ok sm ts-play-main" id="secPlayBtn" type="button" title="Play / Pause (Space)">▶ Play</button>
-                <button class="btn sec sm" type="button" data-secstep="10">+10s</button>
-                <button class="btn sec sm" id="secNextEvBtn" type="button" title="Next event (.)">Next ⏭</button>
-                <select id="secSpeedSel" aria-label="Playback speed">
-                  <option value="0.5">0.5×</option>
-                  <option value="1" selected>1×</option>
-                  <option value="2">2×</option>
-                  <option value="4">4×</option>
-                </select>
-                <button class="btn sec sm on" id="secAudioBtn" type="button" title="Toggle baked-in stream audio">🔊 Stream Audio</button>
-                <button class="btn sec sm" id="secClipToggleBtn" type="button" title="Export incident clip to Drive">💾 Export Incident</button>
+                <canvas id="secTimelineCanvas" width="1000" height="68"></canvas>
               </div>
 
               <div class="ts-clip-bar" id="secClipBar" hidden>
@@ -11748,7 +11767,7 @@ DASHBOARD_HTML = """<!doctype html>
                 <button class="btn sec sm" id="secClearRangeBtn" type="button">Clear</button>
                 <span id="secRangeInfo" style="font-size:11px;color:var(--mut);font-family:ui-monospace,Consolas,monospace">Default +30s</span>
                 <input id="secClipLabel" type="text" placeholder="Incident label (e.g. Check leak / Delivery)" style="flex:1;min-width:165px;padding:5px 9px;font-size:12px">
-                <button class="btn sm" id="secSaveClipBtn" type="button">💾 Save Full-Frame Clip</button>
+                <button class="btn sm" id="secSaveClipBtn" type="button">💾 Save Clip</button>
                 <span id="secOut" style="font-size:12px;color:var(--mut)"></span>
               </div>
             </div>
@@ -18411,7 +18430,11 @@ function navigatePage(pageId, pushHash = true) {
   }
   activePage = next;
   document.querySelectorAll('.nav-btn[data-nav]').forEach(btn => {
-    btn.classList.toggle('on', btn.dataset.nav === next);
+    const on = btn.dataset.nav === next;
+    btn.classList.toggle('on', on);
+    if (on && window.innerWidth <= 920 && btn.scrollIntoView) {
+      try { btn.scrollIntoView({ block: 'nearest', inline: 'start' }); } catch {}
+    }
   });
   document.querySelectorAll('.page[data-page]').forEach(sec => {
     sec.classList.toggle('active', sec.dataset.page === next);
@@ -21088,27 +21111,26 @@ function wireTapeScrubber() {
 // DISCRETE 24/7 SECURITY NVR CONTROLLER (#security · 2 Physical Full-Frame Cams)
 // =========================================================================
 const SEC_PHYSICAL_CAMS = ['Rack Cam', 'Smith Cam'];
+const SEC_ZOOM_LADDER = [300_000, 900_000, 3_600_000, 14_400_000, 86_400_000];
+const SEC_SPEED_LADDER = [1, 2, 4, 8];
 const secState = {
   loaded: false,
   days: [],
   selectedDayKey: '',
   sessionId: '',
-  viewMode: 'Rack Cam',
+  viewMode: 'dual',
   userPickedView: false,
   tagFilter: 'all',
   camFilter: 'both',
   timelines: {},
   timeline: null,
   trackSegs: [],
-  collapseGaps: false,
-  manualGapModeKey: '',
-  zoomMode: 'fit',
-  viewStartFrac: 0,
-  viewEndFrac: 1,
+  ribbonSpanMs: 900_000,
   curMs: 0,
   inMs: null,
   outMs: null,
   playing: false,
+  buffering: false,
   playGen: 0,
   streamIdA: 'secA_' + Math.random().toString(36).slice(2, 10),
   streamIdB: 'secB_' + Math.random().toString(36).slice(2, 10),
@@ -21118,11 +21140,16 @@ const secState = {
   audioOn: true,
   userMuted: false,
   rafId: 0,
-  dragMode: '',
+  dragPtrId: null,
+  dragPtrType: '',
+  dragMoved: false,
+  axisLock: '',
   wasPlayingOnDrag: false,
-  panStartX: 0,
-  panStartFrac0: 0,
-  hoverFrac: null,
+  downX: 0,
+  downY: 0,
+  downMs: 0,
+  pinchDist0: 0,
+  pinchSpan0: 900_000,
   hoverMs: null,
   packCache: new Map(),
   packA: [],
@@ -21141,10 +21168,27 @@ const secState = {
   tapesReqSeq: 0,
   tapesAbort: null,
   skipToastTimer: null,
+  tapFlashTimer: null,
+  snapHotTimer: null,
+  tapTimer: null,
+  lastTapAt: 0,
+  lastTapZone: '',
 };
 
 function secPrimaryCam() {
   return secState.viewMode === 'Smith Cam' ? 'Smith Cam' : 'Rack Cam';
+}
+
+function secEventActionStartMs(ev) {
+  if (!ev) return 0;
+  const anchor = ev.actionStartMs || Math.min(ev.peakMs || ev.endMs, ev.startMs + 8000);
+  return Math.round(clamp(anchor - 2000, ev.startMs, Math.max(ev.startMs, ev.endMs - 2000)));
+}
+
+function fmtSecZoomLabel(spanMs) {
+  const m = Math.round(spanMs / 60_000);
+  if (m >= 60) return `${Math.round(m / 60)}h`;
+  return `${Math.max(1, m)}m`;
 }
 
 function secMergeRuns(runsA, runsB) {
@@ -21189,47 +21233,6 @@ function buildActiveSecTimeline() {
   return secState.timelines[cam] || null;
 }
 
-function secMsToTrackFrac(ms) {
-  const tl = secState.timeline;
-  const segs = secState.trackSegs || [];
-  if (!tl || !segs.length) return 0;
-  if (ms <= tl.minMs) return 0;
-  if (ms >= tl.maxMs) return 1;
-  for (let i = 0; i < segs.length; i++) {
-    const s = segs[i];
-    if (ms >= s.startMs && ms <= s.endMs) {
-      const span = Math.max(1, s.endMs - s.startMs);
-      return clamp(s.f0 + ((ms - s.startMs) / span) * (s.f1 - s.f0), 0, 1);
-    }
-    if (i + 1 < segs.length && ms < segs[i + 1].startMs) {
-      return segs[i].f1;
-    }
-  }
-  return 1;
-}
-
-function secTrackFracToMs(frac, snapGap = false) {
-  const f = clamp(frac, 0, 1);
-  const tl = secState.timeline;
-  const segs = secState.trackSegs || [];
-  if (!tl || !segs.length) return 0;
-  for (let i = 0; i < segs.length; i++) {
-    const s = segs[i];
-    if (f <= s.f1 || i === segs.length - 1) {
-      const spanF = Math.max(1e-6, s.f1 - s.f0);
-      const ratio = clamp((f - s.f0) / spanF, 0, 1);
-      if (snapGap && s.kind === 'gap') {
-        const nextSeg = segs[i + 1];
-        if (nextSeg && nextSeg.kind === 'run') return nextSeg.startMs;
-        const prevSeg = segs[i - 1];
-        if (prevSeg && prevSeg.kind === 'run') return Math.max(prevSeg.startMs, prevSeg.endMs - 1000);
-      }
-      return Math.round(s.startMs + ratio * (s.endMs - s.startMs));
-    }
-  }
-  return tl.maxMs;
-}
-
 function secFindRunAtInList(runs, ms) {
   const arr = Array.isArray(runs) ? runs : [];
   for (let i = 0; i < arr.length; i++) {
@@ -21262,31 +21265,12 @@ function secFindGapAt(ms) {
   return null;
 }
 
-function syncSecGapButtons(hasGaps) {
-  if ($('secGapCollapseBtn')) {
-    $('secGapCollapseBtn').classList.toggle('on', secState.collapseGaps);
-    $('secGapCollapseBtn').disabled = !hasGaps;
-  }
-  if ($('secGapRealBtn')) $('secGapRealBtn').classList.toggle('on', !secState.collapseGaps);
-}
-
-function syncSecZoomButtons() {
-  document.querySelectorAll('[data-seczoom]').forEach(b => b.classList.toggle('on', b.dataset.seczoom === secState.zoomMode));
-  const zoomed = (secState.viewEndFrac - secState.viewStartFrac) < 0.995;
-  if ($('secPanLeftBtn')) $('secPanLeftBtn').hidden = !zoomed;
-  if ($('secPanRightBtn')) $('secPanRightBtn').hidden = !zoomed;
-}
-
 function rebuildSecTrackMap() {
   const tl = secState.timeline;
   secState.trackSegs = [];
-  if (!tl || !tl.segmentCount) {
-    renderSecRunStrip([]);
-    return;
-  }
+  if (!tl || !tl.segmentCount) return;
   const minMs = Number(tl.minMs || 0);
   const maxMs = Math.max(minMs + 2000, Number(tl.maxMs || 0));
-  const spanMs = Math.max(1000, maxMs - minMs);
   const runs = (Array.isArray(tl.runs) && tl.runs.length)
     ? tl.runs.map((r, i) => ({
         idx: i,
@@ -21294,57 +21278,8 @@ function rebuildSecTrackMap() {
         endMs: Math.max(Number(r.startMs) + 1000, Number(r.endMs)),
         durationSec: Number(r.durationSec || Math.round((Number(r.endMs) - Number(r.startMs)) / 1000)),
       }))
-    : [{ idx: 0, startMs: minMs, endMs: maxMs, durationSec: Math.round(spanMs / 1000) }];
-
-  const recordedMs = runs.reduce((acc, r) => acc + Math.max(1000, r.endMs - r.startMs), 0);
-  const viewKey = `${secState.selectedDayKey}|${secState.viewMode}`;
-  if (secState.manualGapModeKey !== viewKey) {
-    secState.collapseGaps = (runs.length > 1 && recordedMs / spanMs < 0.85);
-  }
-  if (runs.length <= 1) secState.collapseGaps = false;
-  syncSecGapButtons(runs.length > 1);
-
-  if (!secState.collapseGaps || runs.length <= 1) {
-    secState.trackSegs = [{ kind: 'run', idx: 0, startMs: minMs, endMs: maxMs, f0: 0, f1: 1 }];
-  } else {
-    const seamFrac = Math.min(0.014, 0.16 / (runs.length - 1));
-    const usable = Math.max(0.5, 1 - seamFrac * (runs.length - 1));
-    const totalRunMs = Math.max(1000, recordedMs);
-    let f = 0;
-    for (let i = 0; i < runs.length; i++) {
-      const r = runs[i];
-      const rf = ((r.endMs - r.startMs) / totalRunMs) * usable;
-      secState.trackSegs.push({ kind: 'run', idx: i, startMs: r.startMs, endMs: r.endMs, f0: f, f1: f + rf });
-      f += rf;
-      if (i < runs.length - 1) {
-        const nr = runs[i + 1];
-        secState.trackSegs.push({ kind: 'gap', idx: i, startMs: r.endMs, endMs: nr.startMs, f0: f, f1: f + seamFrac });
-        f += seamFrac;
-      }
-    }
-    if (secState.trackSegs.length) secState.trackSegs[secState.trackSegs.length - 1].f1 = 1;
-  }
-  renderSecRunStrip(runs);
-}
-
-function renderSecRunStrip(runs) {
-  const el = $('secRunStrip');
-  if (!el) return;
-  if (!runs || runs.length <= 1) {
-    el.innerHTML = runs && runs.length === 1
-      ? `<span class="ts-run-chip on">${fmtClock(runs[0].startMs, false)} (${fmtDurShort(runs[0].durationSec)})</span>`
-      : '';
-    return;
-  }
-  el.innerHTML = runs.slice(0, 6).map(r => `<button class="ts-run-chip" type="button" data-secrun="${r.startMs}">${fmtClock(r.startMs, false)} (${fmtDurShort(r.durationSec)})</button>`).join('') +
-    (runs.length > 6 ? `<span class="ts-run-chip">+${runs.length - 6} windows</span>` : '');
-  el.querySelectorAll('[data-secrun]').forEach(btn => {
-    btn.onclick = () => {
-      const ms = Number(btn.dataset.secrun || 0);
-      if (secState.playing) startSecPlayback(ms);
-      else scrubSecToMs(ms, true);
-    };
-  });
+    : [{ idx: 0, startMs: minMs, endMs: maxMs, durationSec: Math.round((maxMs - minMs) / 1000) }];
+  secState.trackSegs = runs;
 }
 
 function syncSecStageLayout() {
@@ -21354,8 +21289,8 @@ function syncSecStageLayout() {
   if ($('secFocusABtn')) $('secFocusABtn').hidden = !isDual;
   if ($('secFocusBBtn')) $('secFocusBBtn').hidden = !isDual;
   const camA = secPrimaryCam();
-  if ($('secLblA')) $('secLblA').textContent = `${camA.toUpperCase()} · FULL`;
-  if ($('secLblB')) $('secLblB').textContent = 'SMITH CAM · FULL';
+  if ($('secLblA')) $('secLblA').textContent = camA === 'Smith Cam' ? 'SMITH' : 'RACK';
+  if ($('secLblB')) $('secLblB').textContent = 'SMITH';
   document.querySelectorAll('[data-secview]').forEach(b => b.classList.toggle('on', b.dataset.secview === secState.viewMode));
   syncSecAudioBtnUI();
 }
@@ -21364,19 +21299,44 @@ function syncSecAudioBtnUI() {
   const btn = $('secAudioBtn');
   if (!btn) return;
   btn.classList.toggle('on', secState.audioOn);
-  btn.textContent = secState.audioOn ? '🔊 Stream Audio' : '🔇 Muted';
+  btn.textContent = secState.audioOn ? '🔊' : '🔇';
 }
 
 function syncSecPlayControlsUI() {
   const btn = $('secPlayBtn');
+  const dot = $('secLiveDot');
+  const isPlayActive = Boolean(secState.playing && !secState.buffering);
   if (btn) {
-    btn.textContent = secState.playing ? '⏸ Pause' : '▶ Play';
-    btn.className = `btn sm ts-play-main ${secState.playing ? 'sec on' : 'ok'}`;
+    if (secState.playing && secState.buffering) {
+      btn.textContent = '⏳ Loading…';
+      btn.className = 'btn sm ts-play-main sec on';
+    } else if (isPlayActive) {
+      btn.textContent = '⏸ Pause';
+      btn.className = 'btn sm ts-play-main sec on';
+    } else {
+      btn.textContent = '▶ Play';
+      btn.className = 'btn sm ts-play-main ok';
+    }
   }
   if ($('secPlayBadge')) {
     $('secPlayBadge').hidden = !secState.playing;
-    if (secState.playing) $('secPlayBadge').textContent = `PLAY ${secState.speed}×`;
+    if (secState.playing) {
+      $('secPlayBadge').textContent = secState.buffering ? 'BUFFERING' : `PLAY ${secState.speed}×`;
+      $('secPlayBadge').className = secState.buffering ? 'pill warn' : 'pill ok';
+    }
   }
+  if (dot) {
+    dot.className = `sec-live-dot${isPlayActive ? ' play' : (secState.buffering ? ' buf' : '')}`;
+  }
+}
+
+function flashSecTap(msg) {
+  const el = $('secTapFlash');
+  if (!el) return;
+  el.textContent = msg;
+  el.hidden = false;
+  if (secState.tapFlashTimer) clearTimeout(secState.tapFlashTimer);
+  secState.tapFlashTimer = setTimeout(() => { el.hidden = true; }, 650);
 }
 
 function showSecGapOverlay(gapInfo, atMs) {
@@ -21407,16 +21367,41 @@ function flashSecSkipToast(msg) {
   secState.skipToastTimer = setTimeout(() => { el.hidden = true; }, 2200);
 }
 
+function updateSecSnapChip(ms, gapInfo = null, highlightSnap = false) {
+  const chip = $('secSnapChip');
+  if (!chip) return;
+  if (gapInfo) {
+    chip.textContent = 'Quiet';
+    chip.className = 'sec-snap-chip idle';
+    return;
+  }
+  const evs = secState.eventsFiltered || [];
+  const hit = evs.find(ev => ms >= ev.startMs - 1500 && ms <= ev.endMs + 1500);
+  if (hit) {
+    chip.textContent = hit.personDetected
+      ? `👤 Person · ${hit.durationSec}s`
+      : `⚡ Motion · ${hit.durationSec}s`;
+    chip.className = `sec-snap-chip${highlightSnap ? ' hot' : (hit.personDetected ? '' : ' mot')}`;
+    if (highlightSnap) {
+      if (secState.snapHotTimer) clearTimeout(secState.snapHotTimer);
+      secState.snapHotTimer = setTimeout(() => updateSecSnapChip(secState.curMs, secFindGapAt(secState.curMs), false), 900);
+    }
+  } else {
+    chip.textContent = 'Recorded';
+    chip.className = 'sec-snap-chip idle';
+  }
+}
+
 function updateSecHudAtMs(ms, gapInfo = null) {
-  if ($('secCurLbl')) $('secCurLbl').textContent = fmtClock(ms);
-  const hud = $('secTimeHud');
-  if (!hud) return;
-  const d = secState.days.find(x => x.date === secState.selectedDayKey);
-  const dayStr = d ? d.label : secState.selectedDayKey;
-  const modeStr = secState.viewMode === 'dual' ? 'Dual Cams (Full 16:9)' : `${secPrimaryCam()} (Full 16:9)`;
-  hud.textContent = gapInfo
-    ? `${dayStr} · ${fmtClock(ms)} · QUIET`
-    : `${dayStr} · ${modeStr} · ${fmtClock(ms)}`;
+  if ($('secBarClock')) $('secBarClock').textContent = fmtClock(ms);
+  const meta = $('secBarMeta');
+  if (meta) {
+    const d = secState.days.find(x => x.date === secState.selectedDayKey);
+    const dayStr = d ? d.label : secState.selectedDayKey;
+    const modeStr = secState.viewMode === 'dual' ? 'Dual' : secPrimaryCam();
+    meta.textContent = gapInfo ? `${dayStr} · Quiet` : `${dayStr} · ${modeStr}`;
+  }
+  updateSecSnapChip(ms, gapInfo, false);
 }
 
 async function loadSecurityTapes() {
@@ -21513,13 +21498,11 @@ function selectSecDay(dayKey, forceReload = false) {
     secState.packCache.clear();
     secState.packA = [];
     secState.packB = [];
-    secState.zoomMode = 'fit';
-    secState.viewStartFrac = 0;
-    secState.viewEndFrac = 1;
+    secState.ribbonSpanMs = 900_000;
+    if ($('secZoomLbl')) $('secZoomLbl').textContent = fmtSecZoomLabel(secState.ribbonSpanMs);
     secState.inMs = null;
     secState.outMs = null;
     secState.curMs = 0;
-    syncSecZoomButtons();
   }
   secState.sessionId = nextSid;
   syncSecStageLayout();
@@ -21546,7 +21529,6 @@ async function loadSecTimelines(preservePlayhead = false, opts = {}) {
     const [tlA, tlB] = await Promise.all([fetchCamTl('Rack Cam'), fetchCamTl('Smith Cam')]);
     secState.timelines = { 'Rack Cam': tlA, 'Smith Cam': tlB };
 
-    // Auto-select the camera with footage if user hasn't explicitly chosen one
     if (!secState.userPickedView && secState.viewMode !== 'dual') {
       const curTl = secState.timelines[secPrimaryCam()];
       const otherCam = secPrimaryCam() === 'Rack Cam' ? 'Smith Cam' : 'Rack Cam';
@@ -21557,7 +21539,6 @@ async function loadSecTimelines(preservePlayhead = false, opts = {}) {
     }
     syncSecStageLayout();
 
-    // Collect merged motion events across both physical cameras (respecting triggerCameras)
     const combined = [];
     const seenKeys = new Set();
     const slugOfCam = (n) => String(n || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
@@ -21577,6 +21558,7 @@ async function loadSecTimelines(preservePlayhead = false, opts = {}) {
           startMs: sMs,
           endMs: eMs,
           durationSec: Number(me.durationSec || Math.max(1, Math.round((eMs - sMs) / 1000))),
+          actionStartMs: me.actionStartMs != null ? Number(me.actionStartMs) : null,
           peakMs: Number(me.peakMs || Math.round((sMs + eMs) / 2)),
           peakEnergy: Number(me.peakEnergy || 0),
           camera: camName,
@@ -21602,8 +21584,6 @@ async function loadSecTimelines(preservePlayhead = false, opts = {}) {
     rebuildSecTrackMap();
     applySecEventFilters(false);
 
-    if ($('secStartLbl')) $('secStartLbl').textContent = tl && tl.minMs ? fmtClock(tl.minMs) : '--:--';
-    if ($('secEndLbl')) $('secEndLbl').textContent = tl && tl.maxMs ? fmtClock(tl.maxMs) : '--:--';
     if ($('secStatusPill')) {
       $('secStatusPill').textContent = nSegs ? `${fmtDurShort(recSec)} · ${secState.eventsAll.length} events` : 'EMPTY';
       $('secStatusPill').className = 'pill ' + (nSegs ? 'ok' : 'warn');
@@ -21614,7 +21594,7 @@ async function loadSecTimelines(preservePlayhead = false, opts = {}) {
       if (!preservePlayhead || targetMs < tl.minMs || targetMs > tl.maxMs) {
         const viewEvs = secState.eventsFiltered.length ? secState.eventsFiltered : secState.eventsAll;
         if (viewEvs.length) {
-          targetMs = Math.max(tl.minMs, viewEvs[0].startMs - 1500);
+          targetMs = Math.max(tl.minMs, secEventActionStartMs(viewEvs[0]));
         } else if (Array.isArray(tl.runs) && tl.runs.length) {
           targetMs = tl.runs[0].startMs;
         } else {
@@ -21677,7 +21657,7 @@ function renderSecEvents() {
   const tl = secState.timeline;
   const evs = secState.eventsFiltered || [];
   if (!secState.sessionId || !secState.eventsAll.length) {
-    box.innerHTML = '<span style="font-size:12px;color:var(--mut)">No 24/7 motion events stored for this date. Click <b>⚡ Scan Today</b> to process raw S: buffer now.</span>';
+    box.innerHTML = '<span style="font-size:12px;color:var(--mut)">No 24/7 motion events stored for this date. Click <b>⚡ Scan</b> to process raw S: buffer now.</span>';
     return;
   }
   if (!evs.length) {
@@ -21720,6 +21700,7 @@ function renderSecEvents() {
   }).join('');
 
   if (typeof IntersectionObserver !== 'undefined') {
+    const obsRoot = window.innerWidth > 1100 ? box : null;
     secState.evObserver = new IntersectionObserver((entries) => {
       entries.forEach(en => {
         if (!en.isIntersecting) return;
@@ -21731,7 +21712,7 @@ function renderSecEvents() {
         }
         secState.evObserver.unobserve(img);
       });
-    }, { root: box, rootMargin: '140px' });
+    }, { root: obsRoot, rootMargin: '180px' });
     box.querySelectorAll('img[data-src]').forEach(img => secState.evObserver.observe(img));
   } else {
     box.querySelectorAll('img[data-src]').forEach(img => { img.src = img.getAttribute('data-src'); });
@@ -21742,7 +21723,7 @@ function renderSecEvents() {
       if (e.target && e.target.closest && e.target.closest('[data-secclip]')) return;
       const evObj = evs[Number(card.dataset.secev)];
       if (!evObj) return;
-      const startAt = evObj.startMs - 1500;
+      const startAt = secEventActionStartMs(evObj);
       if (secState.viewMode !== 'dual' && evObj.camera && evObj.camera !== secState.viewMode) {
         secState.viewMode = evObj.camera;
         secState.userPickedView = true;
@@ -21751,6 +21732,8 @@ function renderSecEvents() {
         syncSecStageLayout();
         drawSecTimeline();
       }
+      box.querySelectorAll('.sec-ev-card.on').forEach(el => el.classList.remove('on'));
+      card.classList.add('on');
       startSecPlayback(Math.max((tl && tl.minMs) || startAt, startAt));
     };
   });
@@ -21776,6 +21759,14 @@ function renderSecEvents() {
   });
 }
 
+function secTickStepMs(spanMs) {
+  if (spanMs <= 360_000) return 60_000;
+  if (spanMs <= 1_200_000) return 180_000;
+  if (spanMs <= 4_200_000) return 600_000;
+  if (spanMs <= 18_000_000) return 3_600_000;
+  return 14_400_000;
+}
+
 function drawSecTimeline() {
   const canvas = $('secTimelineCanvas');
   if (!canvas) return;
@@ -21783,7 +21774,7 @@ function drawSecTimeline() {
   if (rect.width < 40) return;
   const dpr = window.devicePixelRatio || 1;
   const w = Math.round(rect.width * dpr);
-  const h = Math.round(84 * dpr);
+  const h = Math.round(68 * dpr);
   if (canvas.width !== w) canvas.width = w;
   if (canvas.height !== h) canvas.height = h;
   const ctx = canvas.getContext('2d');
@@ -21802,119 +21793,127 @@ function drawSecTimeline() {
     return;
   }
 
-  const v0 = secState.viewStartFrac;
-  const vSpan = Math.max(1e-6, secState.viewEndFrac - secState.viewStartFrac);
-  const fracToX = (f) => ((f - v0) / vSpan) * w;
-  const barTop = 10 * dpr;
-  const rulerH = 18 * dpr;
+  const centerMs = secState.curMs || tl.minMs;
+  const spanMs = Math.max(60_000, Number(secState.ribbonSpanMs || 900_000));
+  const halfSpan = spanMs * 0.5;
+  const vStart = centerMs - halfSpan;
+  const vEnd = centerMs + halfSpan;
+  const msToX = (ms) => ((ms - vStart) / spanMs) * w;
+
+  const barTop = 7 * dpr;
+  const rulerH = 16 * dpr;
   const laneH = h - barTop - rulerH;
   const rulerY = h - rulerH;
 
-  // 1. Track runs and collapsed seams
-  const segs = secState.trackSegs || [];
-  for (let i = 0; i < segs.length; i++) {
-    const s = segs[i];
-    if (s.f1 < v0 || s.f0 > secState.viewEndFrac) continue;
-    const x0 = clamp(fracToX(s.f0), 0, w);
-    const x1 = clamp(fracToX(s.f1), 0, w);
-    const sw = Math.max(1, x1 - x0);
-    if (s.kind === 'run') {
-      ctx.fillStyle = '#0f1826';
-      ctx.fillRect(x0, barTop, sw, laneH);
-      ctx.fillStyle = '#1b293d';
-      ctx.fillRect(x0, rulerY - 5 * dpr, sw, 5 * dpr);
-    } else {
-      ctx.fillStyle = secState.collapseGaps ? 'rgba(245,158,11,0.25)' : '#070b11';
-      ctx.fillRect(x0, barTop, sw, laneH);
-    }
-  }
-
-  // 2. Real-clock quiet gaps
+  // 1. Recorded video coverage segments
   const runs = Array.isArray(tl.runs) ? tl.runs : [];
-  if (!secState.collapseGaps && runs.length > 1) {
-    for (let i = 0; i < runs.length - 1; i++) {
-      const gf0 = secMsToTrackFrac(runs[i].endMs);
-      const gf1 = secMsToTrackFrac(runs[i + 1].startMs);
-      if (gf1 < v0 || gf0 > secState.viewEndFrac) continue;
-      const gx0 = clamp(fracToX(gf0), 0, w);
-      const gx1 = clamp(fracToX(gf1), 0, w);
-      const gw = gx1 - gx0;
-      if (gw < 2) continue;
-      ctx.fillStyle = 'rgba(2,6,12,0.86)';
-      ctx.fillRect(gx0, barTop, gw, laneH);
-    }
+  for (let i = 0; i < runs.length; i++) {
+    const r = runs[i];
+    if (r.endMs < vStart || r.startMs > vEnd) continue;
+    const x0 = clamp(msToX(r.startMs), 0, w);
+    const x1 = clamp(msToX(r.endMs), 0, w);
+    const sw = Math.max(1.5 * dpr, x1 - x0);
+    ctx.fillStyle = '#132033';
+    ctx.fillRect(x0, barTop, sw, laneH);
+    ctx.fillStyle = '#1e334f';
+    ctx.fillRect(x0, rulerY - 3 * dpr, sw, 3 * dpr);
   }
 
-  // 3. Draw Cyan Person bars and Amber Non-Person Motion bars from eventsFiltered
+  // 2. Motion & Person markers + peak-action ticks
   const evs = secState.eventsFiltered || [];
   for (let i = 0; i < evs.length; i++) {
     const ev = evs[i];
-    if (secState.viewMode !== 'dual' && secState.camFilter === 'both' && ev.camera !== secPrimaryCam()) {
-      // Dim events from the other camera slightly when viewing single cam so context stays clear
-    }
-    const ef0 = secMsToTrackFrac(ev.startMs);
-    const ef1 = secMsToTrackFrac(ev.endMs);
-    if (ef1 < v0 || ef0 > secState.viewEndFrac) continue;
-    const x0 = clamp(fracToX(ef0), 0, w);
-    const x1 = clamp(fracToX(ef1), 0, w);
-    const bw = Math.max(3 * dpr, x1 - x0);
-    const norm = clamp(Math.log1p(ev.peakEnergy || 2) / Math.log1p(22), 0.35, 1.0);
+    if (ev.endMs < vStart || ev.startMs > vEnd) continue;
+    const x0 = clamp(msToX(ev.startMs), 0, w);
+    const x1 = clamp(msToX(ev.endMs), 0, w);
+    const bw = Math.max(4 * dpr, x1 - x0);
+    const norm = clamp(Math.log1p(ev.peakEnergy || 2) / Math.log1p(22), 0.38, 1.0);
     const bh = Math.round(laneH * norm);
     const isP = Boolean(ev.personDetected);
-    ctx.fillStyle = isP ? 'rgba(56,189,248,0.88)' : 'rgba(245,158,11,0.88)';
+    ctx.fillStyle = isP ? 'rgba(56,189,248,0.85)' : 'rgba(245,158,11,0.85)';
     ctx.fillRect(x0, rulerY - bh, bw, bh);
-    ctx.fillStyle = isP ? '#bae6fd' : '#fde68a';
-    ctx.fillRect(x0, barTop - 4 * dpr, bw, 3 * dpr);
+
+    // Peak action tick inside event bar
+    const pkMs = ev.personPeakMs || ev.peakMs;
+    if (pkMs >= vStart && pkMs <= vEnd) {
+      const pkX = msToX(pkMs);
+      ctx.fillStyle = isP ? '#e0f2fe' : '#fef3c7';
+      ctx.fillRect(pkX - dpr, rulerY - bh, 2 * dpr, bh);
+    }
+
+    // Action start dot when zoomed in
+    if (spanMs <= 3_600_000) {
+      const aMs = secEventActionStartMs(ev);
+      if (aMs >= vStart && aMs <= vEnd) {
+        const ax = msToX(aMs);
+        ctx.fillStyle = '#22c55e';
+        ctx.beginPath();
+        ctx.arc(ax, barTop + 2 * dpr, 2.5 * dpr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
   }
 
-  // 4. Export [In, Out] selection
+  // 3. Export [In, Out] range overlay
   if (secState.inMs != null && secState.outMs != null && secState.outMs > secState.inMs) {
-    const ix = clamp(fracToX(secMsToTrackFrac(secState.inMs)), 0, w);
-    const ox = clamp(fracToX(secMsToTrackFrac(secState.outMs)), 0, w);
-    ctx.fillStyle = 'rgba(34,197,94,0.22)';
-    ctx.fillRect(ix, barTop, Math.max(2, ox - ix), laneH);
-    ctx.fillStyle = '#22c55e';
-    ctx.fillRect(ix - dpr, barTop, 2 * dpr, laneH);
-    ctx.fillRect(ox - dpr, barTop, 2 * dpr, laneH);
+    if (secState.outMs >= vStart && secState.inMs <= vEnd) {
+      const ix = clamp(msToX(secState.inMs), 0, w);
+      const ox = clamp(msToX(secState.outMs), 0, w);
+      ctx.fillStyle = 'rgba(34,197,94,0.22)';
+      ctx.fillRect(ix, barTop, Math.max(2, ox - ix), laneH);
+      ctx.fillStyle = '#22c55e';
+      ctx.fillRect(ix - dpr, barTop, 2 * dpr, laneH);
+      ctx.fillRect(ox - dpr, barTop, 2 * dpr, laneH);
+    }
   }
 
-  // 5. Time ruler ticks
+  // 4. Scrolling clock ticks + fixed center playhead pill (suppress colliding ruler labels)
+  const cx = w * 0.5;
+  const clkTxt = fmtClock(centerMs, true);
+  ctx.font = `800 ${10 * dpr}px ui-monospace,Consolas,monospace`;
+  const tw = ctx.measureText(clkTxt).width;
+  const pw = tw + 12 * dpr;
+  const ph = 13 * dpr;
+
   ctx.fillStyle = '#090e16';
   ctx.fillRect(0, rulerY, w, rulerH);
+  const stepMs = secTickStepMs(spanMs);
+  const firstTick = Math.ceil(vStart / stepMs) * stepMs;
   ctx.strokeStyle = 'rgba(148,163,184,0.28)';
   ctx.lineWidth = dpr;
   ctx.fillStyle = '#94a3b8';
-  ctx.font = `${10 * dpr}px ui-monospace,Consolas,monospace`;
+  ctx.font = `${9.5 * dpr}px ui-monospace,Consolas,monospace`;
   ctx.textBaseline = 'middle';
-  const tickCount = Math.max(4, Math.min(10, Math.floor(w / (110 * dpr))));
-  for (let i = 0; i <= tickCount; i++) {
-    const tf = v0 + (i / tickCount) * vSpan;
-    const tx = clamp((i / tickCount) * w, 0, w - 1);
-    const tMs = secTrackFracToMs(tf, false);
+  ctx.textAlign = 'center';
+  for (let tMs = firstTick; tMs <= vEnd; tMs += stepMs) {
+    const tx = msToX(tMs);
+    if (tx < 26 * dpr || tx > w - 26 * dpr) continue;
+    if (Math.abs(tx - cx) < (pw * 0.5 + 26 * dpr)) continue;
     ctx.beginPath();
     ctx.moveTo(tx, rulerY);
     ctx.lineTo(tx, rulerY + 4 * dpr);
     ctx.stroke();
-    ctx.textAlign = i === 0 ? 'left' : (i === tickCount ? 'right' : 'center');
-    const padX = i === 0 ? 4 * dpr : (i === tickCount ? -4 * dpr : 0);
-    ctx.fillText(fmtClock(tMs, vSpan < 0.25), tx + padX, rulerY + rulerH * 0.62);
+    ctx.fillText(fmtClock(tMs, false), tx, rulerY + rulerH * 0.62);
   }
 
-  // 6. Playhead needle
-  if (secState.curMs >= tl.minMs && secState.curMs <= tl.maxMs) {
-    const pf = secMsToTrackFrac(secState.curMs);
-    if (pf >= v0 && pf <= secState.viewEndFrac) {
-      const px = fracToX(pf);
-      ctx.fillStyle = '#f8fafc';
-      ctx.fillRect(px - dpr, 0, 2 * dpr, rulerY);
-      ctx.beginPath();
-      ctx.moveTo(px - 6 * dpr, 0);
-      ctx.lineTo(px + 6 * dpr, 0);
-      ctx.lineTo(px, 8 * dpr);
-      ctx.closePath();
-      ctx.fill();
-    }
-  }
+  // 5. Fixed center playhead needle + crisp clock badge (Wyze / UniFi style)
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(cx - dpr, 0, 2 * dpr, rulerY);
+  ctx.beginPath();
+  ctx.moveTo(cx - 5.5 * dpr, 0);
+  ctx.lineTo(cx + 5.5 * dpr, 0);
+  ctx.lineTo(cx, 7 * dpr);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.font = `800 ${10 * dpr}px ui-monospace,Consolas,monospace`;
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(cx - pw * 0.5, rulerY + 1.5 * dpr, pw, ph, 4 * dpr);
+  else ctx.rect(cx - pw * 0.5, rulerY + 1.5 * dpr, pw, ph);
+  ctx.fill();
+  ctx.fillStyle = '#090c11';
+  ctx.fillText(clkTxt, cx, rulerY + 1.5 * dpr + ph * 0.55);
 }
 
 function secNearestPackThumb(packArr, ms, maxDistMs = 60_000) {
@@ -21939,11 +21938,13 @@ async function preloadSecPacks() {
   if (!tl || !tl.segmentCount || secState.playing || !secState.sessionId) return;
   if (secState.packAbort) { try { secState.packAbort.abort(); } catch {} }
   secState.packAbort = new AbortController();
-  const sMs = secTrackFracToMs(secState.viewStartFrac, false);
-  const eMs = secTrackFracToMs(secState.viewEndFrac, false);
+  const centerMs = secState.curMs || tl.minMs;
+  const spanMs = secState.ribbonSpanMs || 900_000;
+  const sMs = Math.max(tl.minMs, Math.round(centerMs - spanMs * 0.75));
+  const eMs = Math.min(tl.maxMs, Math.round(centerMs + spanMs * 0.75));
   const fetchPackFor = async (camName) => {
-    const key = `${secState.sessionId}|${camName}|${secState.viewStartFrac.toFixed(3)}|${secState.viewEndFrac.toFixed(3)}`;
-    if (secState.packCache.has(key)) return secState.packCache.get(key);
+    const bucketKey = `${secState.sessionId}|${camName}|${Math.round(sMs / 30000)}|${Math.round(eMs / 30000)}`;
+    if (secState.packCache.has(bucketKey)) return secState.packCache.get(bucketKey);
     const q = new URLSearchParams({
       sessionId: secState.sessionId,
       camera: camName,
@@ -21956,7 +21957,7 @@ async function preloadSecPacks() {
     });
     const r = await fetch(`/api/tape/pack?${q.toString()}`, { signal: secState.packAbort.signal }).then(x => x.json());
     const frames = Array.isArray(r.frames) ? r.frames : [];
-    secState.packCache.set(key, frames);
+    secState.packCache.set(bucketKey, frames);
     return frames;
   };
   try {
@@ -21973,6 +21974,8 @@ async function preloadSecPacks() {
 function scrubSecToMs(ms, immediate = false) {
   const tl = secState.timeline;
   if (!tl || !tl.segmentCount) return;
+  secState.buffering = false;
+  if ($('secBuffering')) $('secBuffering').hidden = true;
   const clamped = Math.round(clamp(ms, tl.minMs, tl.maxMs));
   secState.curMs = clamped;
   const gapInfo = secFindGapAt(clamped);
@@ -22062,6 +22065,7 @@ function startSecPlayback(startAtMs) {
   if (run.endMs - targetMs < 1500) targetMs = Math.max(run.startMs, run.endMs - 2000);
 
   secState.playing = true;
+  secState.buffering = true;
   const gen = ++secState.playGen;
   secState.streamStartMs = targetMs;
   secState.streamEndMs = Math.min(run.endMs, targetMs + 600_000);
@@ -22077,7 +22081,7 @@ function startSecPlayback(startAtMs) {
   const primaryAudVid = hasA ? 'A' : (hasB ? 'B' : 'A');
 
   if ($('secBuffering')) $('secBuffering').hidden = false;
-  if ($('secBufferLbl')) $('secBufferLbl').textContent = isDual ? 'Starting dual 16:9 streams…' : `Starting ${camA} full-frame stream…`;
+  if ($('secBufferLbl')) $('secBufferLbl').textContent = isDual ? 'Loading streams…' : `Loading ${camA}…`;
 
   const attachVid = (vid, camName, streamId, allowAudio, activeForPos) => {
     if (!vid) return;
@@ -22102,11 +22106,17 @@ function startSecPlayback(startAtMs) {
     vid.style.opacity = '0';
     vid.src = `/api/tape/stream.mp4?${q.toString()}`;
     vid.playbackRate = secState.speed || 1;
-    vid.onplaying = () => {
+    const markPlaying = () => {
       if (gen !== secState.playGen) return;
+      secState.buffering = false;
       vid.style.opacity = '1';
       if ($('secBuffering')) $('secBuffering').hidden = true;
       vid.playbackRate = secState.speed || 1;
+      syncSecPlayControlsUI();
+    };
+    vid.onplaying = markPlaying;
+    vid.oncanplay = () => {
+      if (gen === secState.playGen && !vid.paused && vid.readyState >= 3) markPlaying();
     };
     vid.onended = () => {
       if (gen !== secState.playGen || !secState.playing) return;
@@ -22134,7 +22144,7 @@ function startSecPlayback(startAtMs) {
         vid.muted = true;
         secState.audioOn = false;
         syncSecAudioBtnUI();
-        showToast('Browser muted autoplay — tap 🔊 Stream Audio', 'ok');
+        showToast('Browser muted autoplay — tap 🔊 to unmute', 'ok');
         vid.play().catch(() => {});
       }
     });
@@ -22156,6 +22166,12 @@ function tickSecPlayback(gen) {
     : ((vB && !vB.hidden && !vB.paused && vB.readyState >= 2) ? vB : null);
   const tl = secState.timeline;
   if (clk && tl) {
+    if (secState.buffering && clk.readyState >= 3) {
+      secState.buffering = false;
+      clk.style.opacity = '1';
+      if ($('secBuffering')) $('secBuffering').hidden = true;
+      syncSecPlayControlsUI();
+    }
     const liveMs = Math.round(clamp(secState.streamStartMs + (clk.currentTime || 0) * 1000, tl.minMs, tl.maxMs));
     secState.curMs = liveMs;
     updateSecHudAtMs(liveMs, null);
@@ -22167,11 +22183,13 @@ function tickSecPlayback(gen) {
 function stopSecPlayback(fetchHiRes = true) {
   const wasPlaying = secState.playing;
   secState.playing = false;
+  secState.buffering = false;
   secState.playGen += 1;
   if (secState.rafId) { cancelAnimationFrame(secState.rafId); secState.rafId = 0; }
   [$('secVideoA'), $('secVideoB')].forEach(vid => {
     if (!vid) return;
     vid.onplaying = null;
+    vid.oncanplay = null;
     vid.onended = null;
     vid.onerror = null;
     try { vid.pause(); } catch {}
@@ -22217,65 +22235,27 @@ function jumpSecEvent(dir) {
   if (dir > 0) pick = evs.find(e => e.startMs > secState.curMs + 1800) || evs[0];
   else pick = [...evs].reverse().find(e => e.endMs < secState.curMs - 1500) || evs[evs.length - 1];
   if (!pick) return;
-  const tMs = Math.max(tl.minMs, pick.startMs - 1500);
+  const tMs = Math.max(tl.minMs, secEventActionStartMs(pick));
   if (secState.playing) startSecPlayback(tMs);
   else scrubSecToMs(tMs, true);
 }
 
-function setSecGapMode(mode) {
-  const tl = secState.timeline;
-  const hasGaps = Boolean(tl && Array.isArray(tl.runs) && tl.runs.length > 1);
-  secState.manualGapModeKey = `${secState.selectedDayKey}|${secState.viewMode}`;
-  secState.collapseGaps = (mode === 'collapse') && hasGaps;
-  rebuildSecTrackMap();
-  setSecZoomMode('fit');
+function setSecRibbonSpan(nextSpanMs) {
+  secState.ribbonSpanMs = Math.round(clamp(nextSpanMs, 180_000, 86_400_000));
+  if ($('secZoomLbl')) $('secZoomLbl').textContent = fmtSecZoomLabel(secState.ribbonSpanMs);
   drawSecTimeline();
+  preloadSecPacks();
 }
 
-function setSecZoomMode(mode) {
-  const tl = secState.timeline;
-  secState.zoomMode = mode || 'fit';
-  if (!tl || mode === 'fit') {
-    secState.viewStartFrac = 0;
-    secState.viewEndFrac = 1;
-    syncSecZoomButtons();
-    drawSecTimeline();
-    return;
+function stepSecZoom(dir) {
+  const cur = secState.ribbonSpanMs || 900_000;
+  if (dir < 0) {
+    const smaller = [...SEC_ZOOM_LADDER].reverse().find(z => z < cur - 10_000);
+    setSecRibbonSpan(smaller || SEC_ZOOM_LADDER[0]);
+  } else {
+    const larger = SEC_ZOOM_LADDER.find(z => z > cur + 10_000);
+    setSecRibbonSpan(larger || SEC_ZOOM_LADDER[SEC_ZOOM_LADDER.length - 1]);
   }
-  const winSec = Number(mode || 3600);
-  const totalSpan = Math.max(1000, Number(tl.maxMs || 0) - Number(tl.minMs || 0));
-  const fracSpan = clamp((winSec * 1000) / totalSpan, 0.02, 1);
-  const centerF = secMsToTrackFrac(secState.curMs || tl.minMs);
-  let f0 = centerF - fracSpan * 0.5;
-  f0 = clamp(f0, 0, 1 - fracSpan);
-  secState.viewStartFrac = f0;
-  secState.viewEndFrac = f0 + fracSpan;
-  syncSecZoomButtons();
-  drawSecTimeline();
-  preloadSecPacks();
-}
-
-function secPanViewport(dir) {
-  const span = secState.viewEndFrac - secState.viewStartFrac;
-  if (span >= 0.995) return;
-  const s = clamp(secState.viewStartFrac + dir * span * 0.5, 0, 1 - span);
-  secState.viewStartFrac = s;
-  secState.viewEndFrac = s + span;
-  drawSecTimeline();
-  preloadSecPacks();
-}
-
-function secZoomAtFrac(cursorFrac, zoomIn) {
-  const span = secState.viewEndFrac - secState.viewStartFrac;
-  const nextSpan = clamp(zoomIn ? span * 0.65 : span * 1.5, 0.015, 1);
-  const ratio = clamp((cursorFrac - secState.viewStartFrac) / Math.max(1e-6, span), 0, 1);
-  const f0 = clamp(cursorFrac - ratio * nextSpan, 0, 1 - nextSpan);
-  secState.zoomMode = nextSpan >= 0.99 ? 'fit' : 'custom';
-  secState.viewStartFrac = f0;
-  secState.viewEndFrac = f0 + nextSpan;
-  syncSecZoomButtons();
-  drawSecTimeline();
-  preloadSecPacks();
 }
 
 function updateSecRangeInfo() {
@@ -22412,10 +22392,10 @@ function updateSecHoverPopover(ev, canvas) {
   if (!pop || !tl || !tl.segmentCount || !rail) return;
   const rect = canvas.getBoundingClientRect();
   const railRect = rail.getBoundingClientRect();
-  const relRatio = clamp((ev.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
-  const trackFrac = secState.viewStartFrac + relRatio * (secState.viewEndFrac - secState.viewStartFrac);
-  const hMs = secTrackFracToMs(trackFrac, false);
-  secState.hoverFrac = trackFrac;
+  const rel = clamp((ev.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+  const centerMs = secState.curMs || tl.minMs;
+  const spanMs = secState.ribbonSpanMs || 900_000;
+  const hMs = Math.round(clamp(centerMs + (rel - 0.5) * spanMs, tl.minMs, tl.maxMs));
   secState.hoverMs = hMs;
 
   const isGap = Boolean(secFindGapAt(hMs));
@@ -22446,6 +22426,39 @@ function updateSecHoverPopover(ev, canvas) {
   }
 }
 
+function applySecMagneticSnap(ms) {
+  const tl = secState.timeline;
+  const evs = secState.eventsFiltered || [];
+  if (!tl || !evs.length) return { ms, snapped: false };
+  const spanMs = secState.ribbonSpanMs || 900_000;
+  const snapWin = Math.max(4000, Math.round(spanMs * 0.032));
+  const inGap = Boolean(secFindGapAt(ms));
+  let bestEv = null;
+  let bestDist = Infinity;
+  for (let i = 0; i < evs.length; i++) {
+    const ev = evs[i];
+    const aMs = secEventActionStartMs(ev);
+    const dAnchor = Math.abs(ms - aMs);
+    if (dAnchor <= snapWin && dAnchor < bestDist) {
+      bestDist = dAnchor;
+      bestEv = ev;
+    } else if (inGap) {
+      const dEdge = Math.min(Math.abs(ms - ev.startMs), Math.abs(ms - ev.endMs));
+      if (dEdge <= snapWin * 2 && dEdge < bestDist) {
+        bestDist = dEdge;
+        bestEv = ev;
+      }
+    }
+  }
+  if (bestEv) {
+    return {
+      ms: Math.round(clamp(secEventActionStartMs(bestEv), tl.minMs, tl.maxMs)),
+      snapped: true,
+    };
+  }
+  return { ms, snapped: false };
+}
+
 function wireSecurityNvr() {
   if ($('secPrevDayBtn')) $('secPrevDayBtn').onclick = () => stepSecDay(-1);
   if ($('secNextDayBtn')) $('secNextDayBtn').onclick = () => stepSecDay(1);
@@ -22457,7 +22470,7 @@ function wireSecurityNvr() {
   }
   document.querySelectorAll('[data-secview]').forEach(btn => {
     btn.onclick = () => {
-      const nextMode = btn.dataset.secview || 'Rack Cam';
+      const nextMode = btn.dataset.secview || 'dual';
       if (secState.viewMode === nextMode) return;
       const wasPlaying = secState.playing;
       const keepMs = secState.curMs;
@@ -22467,8 +22480,6 @@ function wireSecurityNvr() {
       secState.timeline = buildActiveSecTimeline();
       rebuildSecTrackMap();
       syncSecStageLayout();
-      if ($('secStartLbl')) $('secStartLbl').textContent = secState.timeline && secState.timeline.minMs ? fmtClock(secState.timeline.minMs) : '--:--';
-      if ($('secEndLbl')) $('secEndLbl').textContent = secState.timeline && secState.timeline.maxMs ? fmtClock(secState.timeline.maxMs) : '--:--';
       drawSecTimeline();
       if (secState.timeline && secState.timeline.segmentCount) {
         if (wasPlaying) startSecPlayback(keepMs || secState.timeline.minMs);
@@ -22493,34 +22504,69 @@ function wireSecurityNvr() {
       if (b) b.click();
     };
   }
-  if ($('secPaneA')) $('secPaneA').addEventListener('click', () => playSecWindow());
-  if ($('secPaneB')) $('secPaneB').addEventListener('click', () => playSecWindow());
-  if ($('secStage')) $('secStage').addEventListener('dblclick', () => toggleSecFullscreen());
+
+  const handleStageTap = (paneEl, ev) => {
+    if (ev.target && ev.target.closest && ev.target.closest('button')) return;
+    const rect = paneEl.getBoundingClientRect();
+    const relX = clamp((ev.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+    const zone = relX < 0.34 ? 'left' : (relX > 0.66 ? 'right' : 'mid');
+    const now = Date.now();
+    if (secState.lastTapAt && (now - secState.lastTapAt) <= 270 && secState.lastTapZone === zone) {
+      if (secState.tapTimer) { clearTimeout(secState.tapTimer); secState.tapTimer = null; }
+      secState.lastTapAt = 0;
+      if (zone === 'left') {
+        stepSecScrubSec(-30);
+        flashSecTap('↺ -30s');
+      } else if (zone === 'right') {
+        stepSecScrubSec(30);
+        flashSecTap('↻ +30s');
+      } else {
+        toggleSecFullscreen();
+      }
+      return;
+    }
+    secState.lastTapAt = now;
+    secState.lastTapZone = zone;
+    if (secState.tapTimer) clearTimeout(secState.tapTimer);
+    secState.tapTimer = setTimeout(() => {
+      secState.tapTimer = null;
+      const willPlay = !secState.playing;
+      playSecWindow();
+      flashSecTap(willPlay ? '▶' : '⏸');
+    }, 240);
+  };
+  if ($('secPaneA')) $('secPaneA').addEventListener('click', (e) => handleStageTap($('secPaneA'), e));
+  if ($('secPaneB')) $('secPaneB').addEventListener('click', (e) => handleStageTap($('secPaneB'), e));
+
   if ($('secFsBtn')) $('secFsBtn').onclick = () => toggleSecFullscreen();
   if ($('secRefreshBtn')) $('secRefreshBtn').onclick = () => loadSecurityTapes().then(() => loadSecTimelines(true));
   if ($('secCompactTodayBtn')) $('secCompactTodayBtn').onclick = () => triggerSecCompactToday();
 
-  document.querySelectorAll('[data-secgap]').forEach(btn => {
-    btn.onclick = () => setSecGapMode(btn.dataset.secgap);
-  });
-  document.querySelectorAll('[data-seczoom]').forEach(btn => {
-    btn.onclick = () => setSecZoomMode(btn.dataset.seczoom);
-  });
-  if ($('secPanLeftBtn')) $('secPanLeftBtn').onclick = () => secPanViewport(-1);
-  if ($('secPanRightBtn')) $('secPanRightBtn').onclick = () => secPanViewport(1);
+  if ($('secZoomOutBtn')) $('secZoomOutBtn').onclick = () => stepSecZoom(1);
+  if ($('secZoomInBtn')) $('secZoomInBtn').onclick = () => stepSecZoom(-1);
 
   if ($('secPrevEvBtn')) $('secPrevEvBtn').onclick = () => jumpSecEvent(-1);
   if ($('secNextEvBtn')) $('secNextEvBtn').onclick = () => jumpSecEvent(1);
   document.querySelectorAll('[data-secstep]').forEach(btn => {
-    btn.onclick = () => stepSecScrubSec(Number(btn.dataset.secstep || 0));
+    btn.onclick = () => {
+      const s = Number(btn.dataset.secstep || 0);
+      stepSecScrubSec(s);
+      flashSecTap(s < 0 ? `↺ ${s}s` : `↻ +${s}s`);
+    };
   });
   if ($('secPlayBtn')) $('secPlayBtn').onclick = () => playSecWindow();
-  if ($('secSpeedSel')) $('secSpeedSel').onchange = () => {
-    const sp = Number($('secSpeedSel').value || 1) || 1;
-    secState.speed = sp;
-    if ($('secVideoA')) $('secVideoA').playbackRate = sp;
-    if ($('secVideoB')) $('secVideoB').playbackRate = sp;
-  };
+  if ($('secSpeedBtn')) {
+    $('secSpeedBtn').onclick = () => {
+      const cur = Number(secState.speed || 1);
+      const idx = SEC_SPEED_LADDER.indexOf(cur);
+      const nextSp = SEC_SPEED_LADDER[(idx + 1) % SEC_SPEED_LADDER.length];
+      secState.speed = nextSp;
+      $('secSpeedBtn').textContent = `${nextSp}×`;
+      if ($('secVideoA')) $('secVideoA').playbackRate = nextSp;
+      if ($('secVideoB')) $('secVideoB').playbackRate = nextSp;
+      syncSecPlayControlsUI();
+    };
+  }
   if ($('secAudioBtn')) $('secAudioBtn').onclick = () => {
     secState.audioOn = !secState.audioOn;
     secState.userMuted = !secState.audioOn;
@@ -22559,91 +22605,151 @@ function wireSecurityNvr() {
 
   const canvas = $('secTimelineCanvas');
   if (canvas) {
-    const trackFracForEv = (ev) => {
-      const rect = canvas.getBoundingClientRect();
-      const rel = clamp((ev.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
-      return {
-        frac: secState.viewStartFrac + rel * (secState.viewEndFrac - secState.viewStartFrac),
-        xPx: ev.clientX - rect.left,
-        wPx: rect.width,
-      };
-    };
     canvas.addEventListener('pointerdown', (ev) => {
       const tl = secState.timeline;
       if (!tl || !tl.segmentCount) return;
-      canvas.setPointerCapture(ev.pointerId);
-      const info = trackFracForEv(ev);
-      const pxForMs = (ms) => ((secMsToTrackFrac(ms) - secState.viewStartFrac) / Math.max(1e-6, secState.viewEndFrac - secState.viewStartFrac)) * info.wPx;
-      if (secState.inMs != null && Math.abs(info.xPx - pxForMs(secState.inMs)) <= 10) {
-        secState.dragMode = 'in'; return;
-      }
-      if (secState.outMs != null && Math.abs(info.xPx - pxForMs(secState.outMs)) <= 10) {
-        secState.dragMode = 'out'; return;
-      }
-      if (ev.shiftKey && (secState.viewEndFrac - secState.viewStartFrac) < 0.995) {
-        secState.dragMode = 'pan';
-        secState.panStartX = ev.clientX;
-        secState.panStartFrac0 = secState.viewStartFrac;
-        return;
-      }
-      secState.dragMode = 'scrub';
+      secState.dragPtrId = ev.pointerId;
+      secState.dragPtrType = ev.pointerType || 'mouse';
+      secState.dragMoved = false;
+      secState.axisLock = '';
+      secState.downX = ev.clientX;
+      secState.downY = ev.clientY;
+      secState.downMs = secState.curMs || tl.minMs;
       secState.wasPlayingOnDrag = secState.playing;
-      if (secState.playing) stopSecPlayback(false);
-      scrubSecToMs(secTrackFracToMs(info.frac, true), false);
     });
+
     canvas.addEventListener('pointermove', (ev) => {
       const tl = secState.timeline;
       if (!tl || !tl.segmentCount) return;
-      const info = trackFracForEv(ev);
-      updateSecHoverPopover(ev, canvas);
-      if (secState.dragMode === 'in') {
-        const m = secTrackFracToMs(info.frac, true);
-        secState.inMs = secState.outMs != null ? Math.min(m, secState.outMs - 1000) : m;
-        updateSecRangeInfo(); drawSecTimeline();
-      } else if (secState.dragMode === 'out') {
-        const m = secTrackFracToMs(info.frac, true);
-        secState.outMs = secState.inMs != null ? Math.max(m, secState.inMs + 1000) : m;
-        updateSecRangeInfo(); drawSecTimeline();
-      } else if (secState.dragMode === 'pan') {
-        const span = secState.viewEndFrac - secState.viewStartFrac;
-        const dxFrac = ((secState.panStartX - ev.clientX) / Math.max(1, info.wPx)) * span;
-        const s = clamp(secState.panStartFrac0 + dxFrac, 0, 1 - span);
-        secState.viewStartFrac = s; secState.viewEndFrac = s + span;
-        drawSecTimeline();
-      } else if (secState.dragMode === 'scrub') {
-        scrubSecToMs(secTrackFracToMs(info.frac, true), false);
-      } else {
-        drawSecTimeline();
+      if (secState.pinchDist0 > 0) return;
+
+      if (secState.dragPtrId == null) {
+        if (ev.pointerType !== 'touch') updateSecHoverPopover(ev, canvas);
+        return;
       }
-    });
-    const endDrag = () => {
-      const mode = secState.dragMode;
-      if (!mode) return;
-      secState.dragMode = '';
-      if (mode === 'pan') preloadSecPacks();
-      else if (mode === 'scrub') {
-        if (secState.wasPlayingOnDrag && !secFindGapAt(secState.curMs)) {
-          secState.wasPlayingOnDrag = false;
-          startSecPlayback(secState.curMs);
+      if (ev.pointerId !== secState.dragPtrId) return;
+
+      const rect = canvas.getBoundingClientRect();
+      const dx = ev.clientX - secState.downX;
+      const dy = ev.clientY - secState.downY;
+
+      if (secState.dragPtrType === 'touch') {
+        if (!secState.axisLock) {
+          if (Math.hypot(dx, dy) < 8) return;
+          if (Math.abs(dy) >= Math.abs(dx) * 0.85) {
+            secState.axisLock = 'y';
+            return;
+          }
+          secState.axisLock = 'x';
+          if (secState.playing) stopSecPlayback(false);
+          try { canvas.setPointerCapture(ev.pointerId); } catch {}
+        }
+        if (secState.axisLock === 'y') return;
+        secState.dragMoved = true;
+        const targetMs = Math.round(clamp(secState.downMs - (dx / Math.max(1, rect.width)) * (secState.ribbonSpanMs || 900_000), tl.minMs, tl.maxMs));
+        scrubSecToMs(targetMs, false);
+      } else {
+        if (!secState.axisLock && (ev.buttons & 1) && Math.abs(dx) >= 4) {
+          secState.axisLock = 'x';
+          if (secState.playing) stopSecPlayback(false);
+          try { canvas.setPointerCapture(ev.pointerId); } catch {}
+        }
+        if (secState.axisLock === 'x') {
+          secState.dragMoved = true;
+          const targetMs = Math.round(clamp(secState.downMs - (dx / Math.max(1, rect.width)) * (secState.ribbonSpanMs || 900_000), tl.minMs, tl.maxMs));
+          scrubSecToMs(targetMs, false);
         } else {
-          secState.wasPlayingOnDrag = false;
-          scrubSecToMs(secState.curMs, true);
+          updateSecHoverPopover(ev, canvas);
         }
       }
+    });
+
+    const endDrag = (ev) => {
+      if (secState.dragPtrId == null || (ev && ev.pointerId != null && ev.pointerId !== secState.dragPtrId)) return;
+      const ptrId = secState.dragPtrId;
+      const pType = secState.dragPtrType;
+      const axisLock = secState.axisLock;
+      const dragMoved = secState.dragMoved;
+      const wasPlaying = secState.wasPlayingOnDrag;
+      secState.dragPtrId = null;
+      secState.dragPtrType = '';
+      secState.axisLock = '';
+      secState.dragMoved = false;
+      secState.wasPlayingOnDrag = false;
+      try { canvas.releasePointerCapture(ptrId); } catch {}
+
+      if (axisLock === 'y') return;
+
+      const tl = secState.timeline;
+      if (!tl || !tl.segmentCount) return;
+
+      let commit = false;
+      if (axisLock === 'x' && dragMoved) {
+        commit = true;
+      } else if (pType !== 'touch' && !dragMoved && ev && ev.type === 'pointerup') {
+        const rect = canvas.getBoundingClientRect();
+        const rel = clamp((ev.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+        const targetMs = Math.round(clamp((secState.curMs || tl.minMs) + (rel - 0.5) * (secState.ribbonSpanMs || 900_000), tl.minMs, tl.maxMs));
+        secState.curMs = targetMs;
+        commit = true;
+      }
+      if (!commit) return;
+
+      const snapRes = applySecMagneticSnap(secState.curMs);
+      secState.curMs = snapRes.ms;
+      if (snapRes.snapped) updateSecSnapChip(secState.curMs, secFindGapAt(secState.curMs), true);
+
+      if (wasPlaying && !secFindGapAt(secState.curMs)) {
+        startSecPlayback(secState.curMs);
+      } else {
+        scrubSecToMs(secState.curMs, true);
+        preloadSecPacks();
+      }
     };
+
     canvas.addEventListener('pointerup', endDrag);
     canvas.addEventListener('pointercancel', endDrag);
     canvas.addEventListener('pointerleave', () => {
-      secState.hoverFrac = null;
+      secState.hoverMs = null;
       if ($('secHoverPop')) $('secHoverPop').hidden = true;
       drawSecTimeline();
     });
+
+    canvas.addEventListener('touchstart', (e) => {
+      if (e.touches && e.touches.length === 2) {
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        secState.pinchDist0 = Math.hypot(dx, dy);
+        secState.pinchSpan0 = secState.ribbonSpanMs || 900_000;
+        secState.dragPtrId = null;
+      }
+    }, { passive: true });
+    canvas.addEventListener('touchmove', (e) => {
+      if (e.touches && e.touches.length === 2 && secState.pinchDist0 > 10) {
+        e.preventDefault();
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        const d = Math.hypot(dx, dy);
+        const factor = secState.pinchDist0 / Math.max(10, d);
+        secState.ribbonSpanMs = Math.round(clamp(secState.pinchSpan0 * factor, 180_000, 86_400_000));
+        if ($('secZoomLbl')) $('secZoomLbl').textContent = fmtSecZoomLabel(secState.ribbonSpanMs);
+        drawSecTimeline();
+      }
+    }, { passive: false });
+    canvas.addEventListener('touchend', (e) => {
+      if (!e.touches || e.touches.length < 2) {
+        if (secState.pinchDist0 > 0) {
+          secState.pinchDist0 = 0;
+          preloadSecPacks();
+        }
+      }
+    });
+
     canvas.addEventListener('wheel', (ev) => {
       const tl = secState.timeline;
       if (!tl || !tl.segmentCount) return;
       ev.preventDefault();
-      const info = trackFracForEv(ev);
-      secZoomAtFrac(info.frac, ev.deltaY < 0);
+      stepSecZoom(ev.deltaY < 0 ? -1 : 1);
     }, { passive: false });
   }
 }
