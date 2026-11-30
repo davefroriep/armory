@@ -8600,6 +8600,85 @@ class ShowDirectorTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_denon_remote_api_and_html(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="armory_denon_remote_"))
+        try:
+            sent_cmds: list[str] = []
+
+            def _fake_telnet(host: str, cmds: list[str], is_query: bool) -> dict[str, Any]:
+                if is_query:
+                    return {
+                        "ok": True,
+                        "host": host,
+                        "responses": {
+                            "PW?": "PWON",
+                            "SI?": "SIMPLAY",
+                            "MV?": "MV555 | MVMAX 80",
+                            "MU?": "MUOFF",
+                            "MS?": "MSDOLBY PL2 M | PSDCO HIGH | PSDRC AUTO | PSLFE 00 | PSBAS 46 | PSTRE 54 | PSTONE CTRL ON",
+                            "PSMODE: ?": "PSMODE:CINEMA",
+                            "PSDCO ?": "PSDCO HIGH",
+                            "PSDRC ?": "PSDRC AUTO",
+                            "PSCINEMA EQ. ?": "PSCINEMA EQ.ON",
+                            "PSTONE CTRL ?": "PSTONE CTRL ON",
+                            "PSBAS ?": "PSBAS 46",
+                            "PSTRE ?": "PSTRE 54",
+                            "CV?": "CVFL 47 | CVFR 47 | CVC 53 | CVSW 50 | CVSL 38 | CVSR 38",
+                        },
+                    }
+                sent_cmds.extend(cmds)
+                return {"ok": True, "host": host, "responses": {}}
+
+            svc = ac.ArmoryCamService(root_dir=tmp)
+            svc.house_audio.denon._telnet_exec = _fake_telnet
+            svc.house_audio.denon._http_get = lambda url, _t=2.0: (200, b"<html>AUDIO Sound Mode DOLBY PL2 M Signal Dolby Digital + Format 3/2/.1 Fs 48kHz VIDEO</html>")
+            svc.house_audio_cfg = svc.house_audio.update_config({"denonEnabled": True, "denonHost": "192.168.1.15"})
+            svc.displays.last_denon_monitor_out = "AUTO"
+            app = ac.create_app(svc)
+            client = app.test_client()
+
+            # 1. GET /denon HTML page
+            pg = client.get("/denon")
+            self.assertEqual(pg.status_code, 200)
+            html = pg.get_data(as_text=True)
+            for needle in ("Movie (Dolby 5.1)", "Night Mode", "D.COMP", "Center", "Cinema EQ"):
+                self.assertIn(needle, html)
+
+            # 2. GET /api/audio/denon/live parses Telnet + signal metadata accurately
+            lv = client.get("/api/audio/denon/live")
+            self.assertEqual(lv.status_code, 200)
+            st = lv.get_json()
+            self.assertTrue(st["ok"])
+            self.assertEqual(st["power"], "ON")
+            self.assertEqual(st["input"], "MPLAY")
+            self.assertAlmostEqual(st["volumeDb"], -24.5, places=1)
+            self.assertEqual(st["psMode"], "CINEMA")
+            self.assertEqual(st["dco"], "HIGH")
+            self.assertEqual(st["cinemaEq"], "ON")
+            self.assertEqual(st["bassDb"], -4)
+            self.assertEqual(st["trebleDb"], 4)
+            self.assertAlmostEqual(st["cvDb"]["CVC"], 3.0, places=1)
+            self.assertAlmostEqual(st["cvDb"]["CVSL"], -12.0, places=1)
+            self.assertEqual(st["signal"], "Dolby Digital +")
+            self.assertEqual(st["format"], "3/2/.1")
+            self.assertEqual(st["monitorOut"], "AUTO")
+
+            # 3. POST /api/audio/denon/cmd accepts whitelisted commands
+            ok_cmd = client.post(
+                "/api/audio/denon/cmd",
+                json={"commands": ["MSDOLBY DIGITAL", "PSMODE:CINEMA", "PSDCO HIGH", "CVC 54", "MV55"]},
+            )
+            self.assertEqual(ok_cmd.status_code, 200)
+            self.assertTrue(ok_cmd.get_json()["ok"])
+            self.assertEqual(sent_cmds, ["MSDOLBY DIGITAL", "PSMODE:CINEMA", "PSDCO HIGH", "CVC 54", "MV55"])
+
+            # 4. POST /api/audio/denon/cmd rejects unknown/unsafe commands with HTTP 400
+            bad_cmd = client.post("/api/audio/denon/cmd", json={"commands": ["SYRESET", "MV9999"]})
+            self.assertEqual(bad_cmd.status_code, 400)
+            self.assertFalse(bad_cmd.get_json()["ok"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
     def test_rescue_whisper_omits_prompt_echo_and_drops_low_confidence_segments(self) -> None:
         import types

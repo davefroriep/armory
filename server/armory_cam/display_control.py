@@ -884,6 +884,7 @@ class GymDisplayController:
         self._spin_idle_state: dict[str, Any] = {}
         self._spin_last_power_on: bool | None = None
         self._spin_last_sync_mono: float = 0.0
+        self.last_denon_monitor_out: str = ""
         self._state_dir = Path(state_dir) if state_dir is not None else None
         self._ip_ctrl_state_path = (self._state_dir / "denon_ip_control_state.json") if self._state_dir else None
         self._ip_ctrl_dump_path = (self._state_dir / "denon_network_dump.json") if self._state_dir else None
@@ -1269,6 +1270,7 @@ class GymDisplayController:
                 fields = _parse_denon_video_form(raw.decode("utf-8", errors="ignore"))
                 if "radioMonitorOut" in fields:
                     if str(fields.get("radioMonitorOut") or "").strip().upper() == m:
+                        self.last_denon_monitor_out = m
                         return {"ok": True, "monitorOut": m, "via": "noop_already_set"}
                     fields["radioMonitorOut"] = m
                     encoded = urllib.parse.urlencode(fields).encode("ascii")
@@ -1279,12 +1281,15 @@ class GymDisplayController:
                         3.5,
                     )
                     if pcode < 400:
+                        self.last_denon_monitor_out = m
                         return {"ok": True, "monitorOut": m, "via": "s_video.asp"}
         except Exception:
             pass
 
         cmd = "VSMONIAUTO" if m == "AUTO" else f"VSMONI{m}"
         res = self.denon.send_command(cmd)
+        if res.get("ok"):
+            self.last_denon_monitor_out = m
         return {**res, "monitorOut": m, "via": "direct"}
 
     def sync_denon_monitor_for_spin(self, *, spin_expected_on: bool | None = None) -> dict[str, Any]:
@@ -2049,6 +2054,8 @@ class GymDisplayController:
             return {**r1, "target": "avr", "action": "night_mode_off", "message": msg}
         if action == "monitor1":
             return {**self.set_denon_monitor_out("1"), "target": "avr", "action": "monitor1"}
+        if action == "monitor2":
+            return {**self.set_denon_monitor_out("2"), "target": "avr", "action": "monitor2"}
         if action == "monitor_auto":
             return {**self.set_denon_monitor_out("AUTO"), "target": "avr", "action": "monitor_auto"}
         if action == "ip_control_on":

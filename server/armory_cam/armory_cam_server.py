@@ -69,6 +69,11 @@ except ImportError:
     from house_audio import HouseAudioConfig, HouseAudioManager, encode_mono_pcm_to_wav, validate_sfx_filename
 
 try:
+    from .denon_remote_ui import DENON_REMOTE_HTML
+except ImportError:
+    from denon_remote_ui import DENON_REMOTE_HTML
+
+try:
     from .display_control import GymDisplayController, GymDisplaysConfig, parse_display_voice_command
 except ImportError:
     from display_control import GymDisplayController, GymDisplaysConfig, parse_display_voice_command
@@ -10257,6 +10262,7 @@ DASHBOARD_HTML = """<!doctype html>
       </button>
     </nav>
     <div class="side-foot">
+      <a class="side-link" href="/denon" target="_blank"><span>Denon Remote</span><span>↗</span></a>
       <a class="side-link" href="/wallboard" target="_blank"><span>Wallboard View</span><span>↗</span></a>
       <a class="side-link" href="/stage" target="_blank"><span>TV Stage Screen</span><span>↗</span></a>
       <div style="color:var(--mut);font-size:11px;padding:2px 4px">Shortcuts: keys <code>1</code>–<code>6</code></div>
@@ -20269,6 +20275,44 @@ def create_app(service: ArmoryCamService) -> Flask:
             "duck": duck_info,
             "denon": service.house_audio.denon.get_status(),
         })
+
+    @app.get("/denon")
+    @app.get("/denon/")
+    def denon_remote_page() -> Response:
+        resp = Response(DENON_REMOTE_HTML, mimetype="text/html; charset=utf-8")
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.get("/api/audio/denon/live")
+    def api_audio_denon_live() -> Response:
+        st = service.house_audio.denon.get_live_remote_state()
+        if st.get("ok") and not st.get("monitorOut"):
+            mon = str(getattr(service.displays, "last_denon_monitor_out", "") or "").strip().upper()
+            st["monitorOut"] = mon or ("AUTO" if bool((service.displays.last_spin_info or {}).get("powerMode") == "PowerOn") else "1")
+        resp = jsonify(st)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp, (200 if st.get("ok") else 502)
+
+    @app.post("/api/audio/denon/cmd")
+    def api_audio_denon_cmd() -> Response:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "Invalid payload"}), 400
+        cmds = body.get("commands")
+        if not isinstance(cmds, list):
+            single = body.get("command")
+            cmds = [single] if isinstance(single, str) and single.strip() else []
+        res = service.house_audio.denon.send_remote_commands(cmds)
+        if res.get("ok"):
+            service.house_audio.invalidate_probe_cache()
+            st = res.get("state")
+            if isinstance(st, dict) and st.get("ok") and not st.get("monitorOut"):
+                mon = str(getattr(service.displays, "last_denon_monitor_out", "") or "").strip().upper()
+                st["monitorOut"] = mon or "1"
+            return jsonify(res), 200
+        err = str(res.get("error") or "")
+        code = 400 if ("Unsupported" in err or "No commands" in err) else 502
+        return jsonify(res), code
 
     @app.get("/api/audio/night-mode")
     @app.get("/api/house-audio/night-mode")

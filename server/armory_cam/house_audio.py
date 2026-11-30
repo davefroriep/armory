@@ -50,6 +50,7 @@ VALID_MATRIX_STATUSES = ("untested", "pass", "warn", "fail")
 _NIGHT_MODE_CV_KEYS = ("CVFL", "CVFR", "CVC", "CVSL", "CVSR")
 DEFAULT_NIGHT_MODE_PRESET: dict[str, Any] = {
     "surround": "MSDOLBY DIGITAL",  # Dolby Digital / PL2 Movie (locks dialogue to Center by Spin Bike)
+    "mode": "PSMODE:CINEMA",        # Ensure Cinema (PL2 Movie) on 2.0 streams instead of Game
     "dco": "PSDCO HIGH",            # Denon Dynamic Compression High (works with Audyssey OFF)
     "drc": "PSDRC HI",              # TrueHD DRC High
     "toneCtrl": "PSTONE CTRL ON",
@@ -135,7 +136,7 @@ def _merge_denon_preset(base: dict[str, Any], patch: dict[str, Any] | None = Non
     out = copy.deepcopy(base)
     if not isinstance(patch, dict):
         return out
-    for k in ("surround", "dco", "drc", "toneCtrl", "bass", "treble"):
+    for k in ("surround", "mode", "dco", "drc", "toneCtrl", "bass", "treble"):
         v = patch.get(k)
         if isinstance(v, str) and v.strip():
             out[k] = v.strip().upper()
@@ -170,7 +171,7 @@ def _merge_denon_preset(base: dict[str, Any], patch: dict[str, Any] | None = Non
 
 def _build_denon_preset_commands(preset: dict[str, Any]) -> list[str]:
     cmds: list[str] = []
-    for k in ("surround", "dco", "drc", "toneCtrl", "bass", "treble"):
+    for k in ("surround", "mode", "dco", "drc", "toneCtrl", "bass", "treble"):
         v = str(preset.get(k) or "").strip()
         if v:
             cmds.append(v)
@@ -180,6 +181,98 @@ def _build_denon_preset_commands(preset: dict[str, Any]) -> list[str]:
         if val:
             cmds.append(f"{ch} {val}")
     return cmds
+
+
+_SAFE_DENON_REMOTE_CMD_RE = re.compile(
+    r"^(?:"
+    r"PW(?:ON|STANDBY)"
+    r"|MV(?:UP|DOWN|\d{2,3})"
+    r"|MU(?:ON|OFF)"
+    r"|SI[A-Z0-9/ ]{1,20}"
+    r"|MS(?:MOVIE|MUSIC|GAME|DOLBY DIGITAL|MCH STEREO|STEREO|DIRECT|PURE DIRECT|STANDARD|VIRTUAL|MATRIX)"
+    r"|PSMODE:(?:CINEMA|MUSIC|GAME)"
+    r"|PSDCO (?:OFF|LOW|MID|HIGH)"
+    r"|PSDRC (?:OFF|LOW|MID|HI|AUTO)"
+    r"|PSCINEMA EQ\.(?:ON|OFF)"
+    r"|PSTONE CTRL (?:ON|OFF)"
+    r"|PSBAS \d{2}"
+    r"|PSTRE \d{2}"
+    r"|CV(?:FL|FR|C|SL|SR) \d{2,3}"
+    r"|CVZRL"
+    r")$"
+)
+
+
+def _denon_code_to_offset(code_str: str, zero_ref: float) -> float:
+    raw = code_str.strip()
+    val = (float(int(raw)) / 10.0) if len(raw) == 3 else float(int(raw))
+    return round(val - zero_ref, 1)
+
+
+def _parse_denon_live_remote_responses(responses: dict[str, str]) -> dict[str, Any]:
+    """Parse Denon Telnet query responses into a clean UI state dict for `/denon`."""
+    dsp = _parse_denon_dsp_snapshot(responses)
+    out: dict[str, Any] = {
+        "power": "",
+        "input": "",
+        "volumeDb": None,
+        "volumeAbs": None,
+        "muted": False,
+        "surround": dsp.get("surround", ""),
+        "psMode": "",
+        "dco": str(dsp.get("dco") or "").replace("PSDCO ", "").strip() or "OFF",
+        "drc": str(dsp.get("drc") or "").replace("PSDRC ", "").strip() or "AUTO",
+        "cinemaEq": "OFF",
+        "toneCtrl": str(dsp.get("toneCtrl") or "").replace("PSTONE CTRL ", "").strip() or "OFF",
+        "bassDb": 0,
+        "trebleDb": 0,
+        "cv": {},
+        "cvDb": {},
+    }
+    tokens: list[str] = []
+    for raw in responses.values():
+        for part in re.split(r"[\r\n|]+", str(raw or "")):
+            t = part.strip().upper()
+            if t:
+                tokens.append(t)
+
+    for tok in tokens:
+        if tok in ("PWON", "PWSTANDBY") and not out["power"]:
+            out["power"] = "ON" if tok == "PWON" else "STANDBY"
+        elif tok.startswith("SI") and not tok.startswith("SID") and not out["input"]:
+            out["input"] = tok[2:].strip()
+        elif re.match(r"^MV\d{2,3}$", tok) and out["volumeDb"] is None:
+            code = tok[2:]
+            v_db = _denon_code_to_offset(code, 80.0)
+            out["volumeDb"] = v_db
+            out["volumeAbs"] = round(80.0 + v_db, 1)
+        elif tok in ("MUON", "MUOFF"):
+            out["muted"] = tok == "MUON"
+        elif tok.startswith("PSMODE:") and not out["psMode"]:
+            out["psMode"] = tok.split(":", 1)[1].strip()
+        elif tok.startswith("PSCINEMA EQ."):
+            out["cinemaEq"] = tok.split(".", 1)[1].strip()
+
+    if dsp.get("bass"):
+        m_b = re.match(r"^PSBAS\s+(\d+)", str(dsp["bass"]))
+        if m_b:
+            out["bassDb"] = int(round(_denon_code_to_offset(m_b.group(1), 50.0)))
+    if dsp.get("treble"):
+        m_t = re.match(r"^PSTRE\s+(\d+)", str(dsp["treble"]))
+        if m_t:
+            out["trebleDb"] = int(round(_denon_code_to_offset(m_t.group(1), 50.0)))
+    cv_raw = dict(dsp.get("cv") or {})
+    cv_db: dict[str, float] = {}
+    for ch in _NIGHT_MODE_CV_KEYS:
+        code = cv_raw.get(ch)
+        if code:
+            cv_db[ch] = _denon_code_to_offset(code, 50.0)
+        else:
+            cv_raw[ch] = "50"
+            cv_db[ch] = 0.0
+    out["cv"] = cv_raw
+    out["cvDb"] = cv_db
+    return out
 
 
 def _clamp(val: float, lo: float, hi: float) -> float:
@@ -672,6 +765,122 @@ class DenonAvrClient:
                 "state": copy.deepcopy(self._night_mode_state),
                 "message": "Denon Normal Mode",
             }
+
+    def _fetch_denon_audio_info(self, cfg: HouseAudioConfig) -> dict[str, str]:
+        """Read incoming audio Signal / Format / Fs from Denon web status (best-effort)."""
+        base = self._base_url(cfg)
+        if not base or (not self._allow_network and self._http_get is None):
+            return {}
+        try:
+            self._do_get(f"{base}/SETUP/INFORMATION/r_information.asp", 1.5)
+            code, raw = self._do_get(f"{base}/SETUP/INFORMATION/d_information.asp", 2.0)
+            if code >= 400:
+                return {}
+            html = raw.decode("utf-8", errors="ignore")
+            clean = re.sub(r"<script.*?</script>|<style.*?</style>", " ", html, flags=re.S | re.I)
+            txt = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", clean)).strip()
+            txt = txt.replace("\xa0", " ")
+            m_blk = re.search(r"AUDIO\s+(.*?)\s+VIDEO", txt)
+            blk = m_blk.group(1) if m_blk else txt[:400]
+            info: dict[str, str] = {}
+            m_sig = re.search(r"Signal\s+(.+?)\s+Format\b", blk)
+            m_fmt = re.search(r"Format\s+(\S+)\s+Fs\b", blk)
+            m_fs = re.search(r"Fs\s+(\S+)", blk)
+            m_sm = re.search(r"Sound Mode\s+(.+?)\s+Signal\b", blk)
+            if m_sig:
+                info["signal"] = m_sig.group(1).strip()
+            if m_fmt:
+                info["format"] = m_fmt.group(1).strip()
+            if m_fs:
+                info["fs"] = m_fs.group(1).strip()
+            if m_sm:
+                info["soundModeLabel"] = m_sm.group(1).strip()
+            return info
+        except Exception:
+            return {}
+
+    def get_live_remote_state(self) -> dict[str, Any]:
+        """Query live Denon Telnet + HTTP signal metadata for the `/denon` remote control UI."""
+        with self._lock:
+            cfg = self._get_cfg()
+            if not cfg.denon_enabled:
+                return {"ok": False, "disabled": True, "error": "Denon AVR disabled"}
+            host = self._extract_host(cfg)
+            if not host:
+                return {"ok": False, "error": "Denon host empty"}
+            q_cmds = [
+                "PW?",
+                "SI?",
+                "MV?",
+                "MU?",
+                "MS?",
+                "PSMODE: ?",
+                "PSDCO ?",
+                "PSDRC ?",
+                "PSCINEMA EQ. ?",
+                "PSTONE CTRL ?",
+                "PSBAS ?",
+                "PSTRE ?",
+                "CV?",
+            ]
+            q_res = self._telnet_session(cfg, q_cmds, is_query=True)
+            if not q_res.get("ok"):
+                return {"ok": False, "error": str(q_res.get("error") or "Denon telnet query failed")}
+            parsed = _parse_denon_live_remote_responses(q_res.get("responses") or {})
+            sig_info = self._fetch_denon_audio_info(cfg)
+            return {
+                "ok": True,
+                "host": host,
+                **parsed,
+                "signal": sig_info.get("signal", ""),
+                "format": sig_info.get("format", ""),
+                "fs": sig_info.get("fs", ""),
+                "soundModeLabel": sig_info.get("soundModeLabel", ""),
+                "nightMode": copy.deepcopy(self._night_mode_state),
+            }
+
+    def send_remote_commands(self, commands: Sequence[str]) -> dict[str, Any]:
+        """Validate and send safe Denon Telnet commands (e.g. from `/denon`), returning fresh state."""
+        clean_cmds: list[str] = []
+        for raw_c in commands:
+            c = re.sub(r"\s+", " ", str(raw_c or "").strip().upper())
+            if not c:
+                continue
+            if not _SAFE_DENON_REMOTE_CMD_RE.match(c):
+                return {"ok": False, "error": f"Unsupported Denon command: {c}"}
+            clean_cmds.append(c)
+        if not clean_cmds:
+            return {"ok": False, "error": "No commands provided"}
+
+        with self._lock:
+            cfg = self._get_cfg()
+            if not cfg.denon_enabled:
+                return {"ok": False, "error": "Denon AVR disabled"}
+            host = self._extract_host(cfg)
+            if not host:
+                return {"ok": False, "error": "Denon host empty"}
+
+            s_res = self._telnet_session(cfg, clean_cmds, is_query=False)
+            if not s_res.get("ok"):
+                return {"ok": False, "error": str(s_res.get("error") or "Denon telnet send failed")}
+
+            # Verify/retry any CV* channel trim commands on real hardware
+            cv_targets: dict[str, str] = {}
+            for c in clean_cmds:
+                m_cv = re.match(r"^(CV(?:FL|FR|C|SL|SR))\s+(\d{2,3})$", c)
+                if m_cv:
+                    cv_targets[m_cv.group(1)] = m_cv.group(2)
+            if cv_targets and self._telnet_exec is None:
+                q_cv = self._telnet_session(cfg, ["CV?"], is_query=True)
+                if q_cv.get("ok"):
+                    actual_cv = (_parse_denon_dsp_snapshot(q_cv.get("responses") or {}).get("cv") or {})
+                    retry_cmds = [f"{ch} {val}" for ch, val in cv_targets.items() if actual_cv.get(ch) != val]
+                    if retry_cmds:
+                        self._telnet_session(cfg, retry_cmds, is_query=False, spacing_sec=0.22)
+
+            self._last_status_mono = 0.0
+            state = self.get_live_remote_state()
+            return {"ok": True, "commands": clean_cmds, "state": state}
 
     def save_volume_guard(self, saved_db: float) -> None:
         if self._guard_path is None:
