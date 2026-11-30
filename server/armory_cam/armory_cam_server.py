@@ -2870,6 +2870,7 @@ class WallboardRelay:
         self.last_active_push_ms = 0
         self.source_url = ""
         self.sse_clients = 0
+        self.active_replay: dict[str, Any] | None = None
         self.saved_standby: dict[str, Any] | None = self._load_saved_standby()
 
     def _load_saved_standby(self) -> dict[str, Any] | None:
@@ -3035,6 +3036,12 @@ class WallboardRelay:
                 **({"isRestDay": bool(rest_flag)} if isinstance(rest_flag, bool) else {}),
                 "scheduleSynced": synced,
             },
+            **(
+                {"replay": dict(self.active_replay)}
+                if isinstance(self.active_replay, dict)
+                and (now_ms - int(self.active_replay.get("startedAtMs") or 0)) < 600_000
+                else {}
+            ),
         }
 
     def current_state_json(self, stale_ms: int = 900_000) -> str:
@@ -3092,6 +3099,29 @@ class WallboardRelay:
                 self.source_url = source_url.strip().rstrip("/")
             self.seq += 1
             self.cond.notify_all()
+
+    def set_replay(self, replay_obj: dict[str, Any] | None) -> dict[str, Any] | None:
+        now_ms = int(time.time() * 1000)
+        with self.cond:
+            cur_raw = self.latest_json
+            was_active = bool(self.workout_active)
+            was_mode = self.mode
+            source_url = self.source_url
+            self.active_replay = dict(replay_obj) if replay_obj is not None else None
+        payload: dict[str, Any]
+        try:
+            parsed = json.loads(cur_raw) if cur_raw else None
+            payload = dict(parsed) if isinstance(parsed, dict) else self.standby_state_dict(now_ms)
+        except Exception:
+            payload = self.standby_state_dict(now_ms)
+        if replay_obj is None:
+            payload.pop("replay", None)
+        else:
+            payload["replay"] = dict(replay_obj)
+        if not payload.get("mode"):
+            payload["mode"] = was_mode or ("lift" if was_active else "standby")
+        self.update_state(payload, workout_active=was_active, source_url=source_url)
+        return payload.get("replay")
 
     def mark_active_wake(self, state_obj: dict[str, Any] | None = None, source_url: str = "") -> None:
         now_ms = int(time.time() * 1000)
@@ -3634,6 +3664,8 @@ class ArmoryCamService:
         self._clips_cache_sig: tuple[int, int] | None = None
         self._clips_cache_rows: list[dict[str, Any]] = []
         self._tape_dir_cache: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}
+        self._timeline_cache: OrderedDict[tuple[str, str, int, str], tuple[tuple[Any, ...], list[tuple[str, str]], dict[str, Any]]] = OrderedDict()
+        self._prewarm_inflight: set[tuple[str, str]] = set()
         self._drive_neg_cache: dict[str, float] = {}
         self._last_long_prune_mono: float = 0.0
         self._stop_event = threading.Event()
@@ -5609,6 +5641,7 @@ class ArmoryCamService:
                     views_doc[v.slug] = {"cropKey": self._crop_cache_key(v), "scores": scores}
 
             self._save_motion_v2(clean_id, {"version": MOTION_RESCAN_VERSION, "views": views_doc})
+            self._timeline_cache.clear()
             return True
         finally:
             with self._scan_lock:
@@ -6253,6 +6286,129 @@ class ArmoryCamService:
             return "scanning", max(1, min(99, pct))
         return "ready", 100
 
+    @staticmethod
+    def _clip_display_name(row: dict[str, Any]) -> str:
+        raw_ex = str(row.get("exName") or "").strip()
+        if raw_ex and raw_ex.lower() not in ("lift", "scrub_clip", "clip"):
+            return raw_ex.replace("_", " ").strip()
+        fn = str(row.get("fileName") or "").strip()
+        if fn:
+            stem = Path(fn).stem
+            stem = re.sub(r"_\d{6}_[0-9a-fA-F]+$", "", stem)
+            cleaned = stem.replace("_", " ").strip()
+            if cleaned:
+                return cleaned
+        return raw_ex or "Lift Set"
+
+    def _clips_for_range(self, min_ms: int, max_ms: int) -> list[dict[str, Any]]:
+        lo = int(min_ms) - 10_000
+        hi = int(max_ms) + 10_000
+        rows = self.recent_clips(200)
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            s_ms = int(r.get("startMs") or 0)
+            dur = max(1, int(r.get("durationSec") or 1))
+            e_ms = int(r.get("endMs") or (s_ms + dur * 1000))
+            if s_ms <= 0 or e_ms < lo or s_ms > hi:
+                continue
+            out.append(
+                {
+                    "fileName": str(r.get("fileName") or ""),
+                    "lanUrl": str(r.get("lanUrl") or ""),
+                    "driveUrl": str(r.get("driveUrl") or ""),
+                    "camera": str(r.get("camera") or ""),
+                    "exName": self._clip_display_name(r),
+                    "startMs": s_ms,
+                    "endMs": e_ms,
+                    "durationSec": dur,
+                    "bytes": int(r.get("bytes") or 0),
+                    "hasAudio": bool(r.get("hasAudio")),
+                }
+            )
+        out.sort(key=lambda x: int(x["startMs"]))
+        return out
+
+    def _prewarm_workout_thumbs_async(
+        self,
+        session_id: str,
+        cam: CameraConfig | None,
+        segs: Sequence[SegmentInfo],
+        bursts: Sequence[dict[str, Any]],
+    ) -> None:
+        if not session_id or cam is None or not segs or not bursts:
+            return
+        key = (session_id, cam.name)
+        with self._scan_lock:
+            if key in self._prewarm_inflight:
+                return
+            self._prewarm_inflight.add(key)
+
+        seg_snap = list(segs)
+        burst_snap = [
+            int(b.get("peakMs") or ((int(b.get("startMs") or 0) + int(b.get("endMs") or 0)) // 2))
+            for b in list(bursts)[:16]
+        ]
+
+        def _worker() -> None:
+            try:
+                for ts_ms in burst_snap:
+                    best_seg: SegmentInfo | None = None
+                    best_dist = 10_000_000
+                    for s in seg_snap:
+                        mid = (int(s.start_ms) + int(s.end_ms)) // 2
+                        d = abs(mid - ts_ms)
+                        if d < best_dist:
+                            best_dist = d
+                            best_seg = s
+                    if best_seg is not None and best_dist <= 15_000:
+                        self._get_or_create_seg_thumb(
+                            best_seg.path,
+                            cam,
+                            seg_ts_ms=best_seg.start_ms,
+                            max_w=DEFAULT_SCRUB_THUMB_W,
+                        )
+            except Exception:
+                pass
+            finally:
+                with self._scan_lock:
+                    self._prewarm_inflight.discard(key)
+
+        threading.Thread(target=_worker, name=f"prewarm-{cam.slug[:12]}", daemon=True).start()
+
+    def _timeline_signature(
+        self,
+        entries: Sequence[tuple[str, str]],
+        canon: str,
+        thresh: float,
+        crop_key: str,
+    ) -> tuple[Any, ...] | None:
+        with self.lock:
+            active_slug = safe_slug(self.active_session_id, "") if self.recording else ""
+        if active_slug and any(cid == active_slug for cid, _ in entries):
+            return None
+        try:
+            root_mtime = self.tapes_root.stat().st_mtime_ns if self.tapes_root.exists() else 0
+        except OSError:
+            return None
+        parts: list[Any] = [canon, round(thresh, 2), crop_key, root_mtime]
+        for cid, kind in entries:
+            sdir = self.tapes_root / cid
+            try:
+                parts.append((cid, kind, sdir.stat().st_mtime_ns))
+                for sub in sorted(os.scandir(sdir), key=lambda e: e.name):
+                    if sub.is_dir():
+                        parts.append((sub.name, sub.stat().st_mtime_ns))
+                    elif sub.name in ("motion_v2.json", "motion_events.json", "motion.jsonl"):
+                        parts.append((sub.name, sub.stat().st_mtime_ns))
+            except OSError:
+                return None
+        try:
+            cst = self.clips_index_path.stat()
+            parts.append(("clips", cst.st_mtime_ns, cst.st_size))
+        except OSError:
+            parts.append(("clips", 0, 0))
+        return tuple(parts)
+
     def tape_timeline(
         self,
         camera_name: str,
@@ -6263,6 +6419,24 @@ class ArmoryCamService:
         cam = self._find_camera(camera_name)
         canon = cam.name if cam else (camera_name or "Rack Cam")
         thresh = float(cam.motion_threshold if cam else DEFAULT_MOTION_THRESHOLD)
+        ck = self._crop_cache_key(cam) if cam else ""
+        sf_norm = self._normalize_source_filter(source_filter)
+        cache_key = (session_id, canon, int(buckets), sf_norm)
+        if session_id:
+            cached_tl = self._timeline_cache.get(cache_key)
+            if cached_tl is not None:
+                c_sig, c_entries, c_payload = cached_tl
+                if c_entries and self._timeline_signature(c_entries, canon, thresh, ck) == c_sig:
+                    self._timeline_cache.move_to_end(cache_key)
+                    return dict(c_payload)
+        entries = self._resolve_session_entries(session_id, source_filter) if session_id else []
+        tl_sig = self._timeline_signature(entries, canon, thresh, ck) if (session_id and entries) else None
+        if tl_sig is not None:
+            cached_tl = self._timeline_cache.get(cache_key)
+            if cached_tl is not None and cached_tl[0] == tl_sig:
+                self._timeline_cache.move_to_end(cache_key)
+                return dict(cached_tl[2])
+
         segs = self._list_camera_segments(canon, session_id, source_filter=source_filter)
         if not segs:
             return {
@@ -6279,6 +6453,7 @@ class ArmoryCamService:
                 "cameraNames": [],
                 "cameraActivity": {},
                 "hasAudio": False,
+                "savedClips": [],
                 "scanStatus": "ready",
                 "scanPct": 100,
                 "activity": [],
@@ -6286,7 +6461,6 @@ class ArmoryCamService:
                 "bursts30": [],
             }
 
-        entries = self._resolve_session_entries(session_id, source_filter) if session_id else []
         scan_status, scan_pct = self._check_session_scan_needed(entries, cam)
 
         min_ms = int(segs[0].start_ms)
@@ -6426,7 +6600,10 @@ class ArmoryCamService:
             )
         ]
         has_emb_aud = self._timeline_has_embedded_audio(entries, enriched_segs)
-        return {
+        saved_clips = self._clips_for_range(min_ms, max_ms) if sf_norm != "motion" else []
+        if sf_norm != "motion" and session_id and bursts:
+            self._prewarm_workout_thumbs_async(session_id, cam, enriched_segs, bursts)
+        payload = {
             "ok": True,
             "camera": canon,
             "minMs": min_ms,
@@ -6441,6 +6618,7 @@ class ArmoryCamService:
             "cameraActivity": cam_act,
             "hasEmbeddedAudio": has_emb_aud,
             "hasAudio": bool(has_emb_aud or self.room_audio.has_audio(min_ms, max_ms)),
+            "savedClips": saved_clips,
             "motionEvents": self._load_motion_events_for_entries(entries),
             "scanStatus": scan_status,
             "scanPct": scan_pct,
@@ -6448,6 +6626,12 @@ class ArmoryCamService:
             "bursts": bursts,
             "bursts30": bursts30,
         }
+        if tl_sig is not None and scan_status == "ready":
+            self._timeline_cache[cache_key] = (tl_sig, list(entries), dict(payload))
+            self._timeline_cache.move_to_end(cache_key)
+            while len(self._timeline_cache) > 64:
+                self._timeline_cache.popitem(last=False)
+        return payload
 
     def _load_motion_events_for_entries(self, entries: Sequence[tuple[str, str]]) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
@@ -8038,6 +8222,7 @@ class ArmoryCamService:
                 fh.write(json.dumps({k: v for k, v in meta.items() if k != "thumb"}) + "\n")
             self._clips_cache_sig = None
             self._cal_cache_sig = None
+            self._timeline_cache.clear()
         self.check_calibration_milestones()
         return meta
 
@@ -8498,7 +8683,80 @@ class ArmoryCamService:
                                 cached_row["driveUrl"] = url
                 else:
                     self._drive_neg_cache[cache_key] = now_mono + 60.0
+        for item in rows:
+            if not item.get("exName"):
+                item["exName"] = self._clip_display_name(item)
         return rows
+
+    def get_clip_thumb_jpeg(self, lan_url: str = "", file_name: str = "", width: int = 360) -> bytes | None:
+        """Extract and cache a JPEG thumbnail for a saved MP4 clip."""
+        tw = max(120, min(960, int(width)))
+        base_resolved = self.clips_root.resolve()
+        _raw_url, target_name, _parts, candidates = self._resolve_clip_candidates(lan_url, file_name)
+        if not target_name:
+            return None
+        mp4_path: Path | None = None
+        rel_str = ""
+        for cand in candidates:
+            try:
+                resolved = cand.resolve()
+                rel = resolved.relative_to(base_resolved)
+            except Exception:
+                continue
+            if resolved.is_file():
+                mp4_path = resolved
+                rel_str = rel.as_posix()
+                break
+        if mp4_path is None:
+            return None
+        try:
+            mtime_ns = int(mp4_path.stat().st_mtime_ns)
+        except OSError:
+            return None
+        thumb_dir = self.clips_root / ".thumbs"
+        thumb_dir.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha1(f"{rel_str}|{mtime_ns}".encode("utf-8")).hexdigest()[:20]
+        cache_path = thumb_dir / f"{digest}_{tw}.jpg"
+        if cache_path.is_file():
+            try:
+                data = cache_path.read_bytes()
+                if len(data) > 200:
+                    return data
+            except OSError:
+                pass
+        for ss_arg in ("1.5", "0"):
+            cmd = [
+                self.ffmpeg,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                ss_arg,
+                "-i",
+                str(mp4_path),
+                "-frames:v",
+                "1",
+                "-vf",
+                f"scale={tw}:-2",
+                "-q:v",
+                "4",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "mjpeg",
+                "pipe:1",
+            ]
+            try:
+                res = subprocess.run(cmd, capture_output=True, timeout=8)
+                if res.returncode == 0 and res.stdout and len(res.stdout) > 200:
+                    tmp_j = thumb_dir / f".{digest}_{tw}.{os.getpid()}.tmp"
+                    tmp_j.write_bytes(res.stdout)
+                    tmp_j.replace(cache_path)
+                    return res.stdout
+            except Exception:
+                continue
+        return None
 
     def _resolve_clip_candidates(
         self, lan_url: str = "", file_name: str = ""
@@ -8706,6 +8964,7 @@ class ArmoryCamService:
             tmp_idx.write_text("\n".join(lines) + "\n", encoding="utf-8")
             tmp_idx.replace(self.clips_index_path)
             self._clips_cache_sig = None
+            self._timeline_cache.clear()
         return updated, 200
 
     def delete_clip(self, lan_url: str = "", file_name: str = "") -> dict[str, Any]:
@@ -8790,6 +9049,7 @@ class ArmoryCamService:
                 tmp.replace(self.clips_index_path)
             self._clips_cache_sig = None
             self._cal_cache_sig = None
+            self._timeline_cache.clear()
 
         return {
             "ok": True,
@@ -9478,6 +9738,7 @@ class ArmoryCamService:
                     progress_cb=_cb,
                 )
                 self._tape_dir_cache.pop(f"motion_{day_str}", None)
+                self._timeline_cache.clear()
             except Exception as exc:
                 self.log.exception("On-demand 24/7 compact error (%s): %s", day_str, exc)
             finally:
@@ -10017,11 +10278,19 @@ DASHBOARD_HTML = """<!doctype html>
   .ts-pill-tag.motonly{background:rgba(245,158,11,.18);color:#fcd34d}
   .ts-workspace{display:grid;grid-template-columns:minmax(0,1fr) 338px;gap:14px;align-items:start;margin-top:8px}
   .ts-player-col{min-width:0;display:flex;flex-direction:column;gap:8px}
-  .ts-stage{position:relative;width:100%;aspect-ratio:16/9;max-height:clamp(280px,39vh,395px);background:#04070b;border-radius:12px;border:1px solid var(--line);overflow:hidden;display:flex;align-items:center;justify-content:center;cursor:pointer;user-select:none}
-  .ts-stage:fullscreen{max-height:none;border-radius:0;border:0}
-  .ts-stage img,.ts-stage video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block;background:#000}
-  .ts-stage img{z-index:1}
-  .ts-stage video{z-index:2}
+  .ts-stage{position:relative;width:100%;background:#04070b;border-radius:12px;border:1px solid var(--line);overflow:hidden;cursor:pointer;user-select:none}
+  .ts-stage:fullscreen{border-radius:0;border:0;height:100vh;display:flex;flex-direction:column;justify-content:center}
+  .ts-stage-grid{display:grid;grid-template-columns:1fr;gap:4px;background:#04070b}
+  .ts-stage-grid.dual{grid-template-columns:1fr 1fr}
+  .ts-pane{position:relative;height:clamp(290px,42vh,430px);background:#04070b;overflow:hidden;display:flex;align-items:center;justify-content:center}
+  .ts-pane img,.ts-pane video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block;background:#000}
+  .ts-pane img{z-index:1}
+  .ts-pane video{z-index:2}
+  .ts-clip-banner{position:absolute;left:10px;bottom:10px;z-index:7;display:inline-flex;align-items:center;gap:8px;background:rgba(15,23,42,.90);border:1px solid rgba(251,191,36,.55);border-radius:9px;padding:5px 10px;font:800 12px/1.2 inherit;color:#fef3c7;backdrop-filter:blur(6px)}
+  .ts-cam-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:0 0 8px}
+  .ts-cam-b-wrap{display:inline-flex;align-items:center;gap:6px;background:var(--inset);border:1px solid var(--line);border-radius:9px;padding:3px 8px;font:800 11.5px/1.2 inherit;color:#cbd5e1}
+  .ts-cam-b-wrap select{background:transparent;border:0;color:#eaf4ff;font:800 12px/1.2 inherit;padding:2px 4px;width:auto;cursor:pointer}
+  .ts-cam-b-wrap select option{background:#0d1219;color:#eef3f9}
   .ts-hud{position:absolute;left:10px;top:10px;z-index:5;background:rgba(7,10,15,.84);border:1px solid rgba(255,255,255,.14);border-radius:8px;padding:4px 10px;font:700 12px/1.3 ui-monospace,Consolas,monospace;color:#e2e8f0;font-variant-numeric:tabular-nums;pointer-events:none}
   .ts-stage-tools{position:absolute;right:10px;top:10px;z-index:6;display:flex;align-items:center;gap:6px}
   .ts-stage-tools .btn{background:rgba(9,13,19,.86)}
@@ -10046,9 +10315,11 @@ DASHBOARD_HTML = """<!doctype html>
   .ts-rail-foot{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:6px;font:600 11px/1.3 ui-monospace,Consolas,monospace;color:var(--mut);flex-wrap:wrap}
   .ts-legend{display:inline-flex;gap:11px;align-items:center;flex-wrap:wrap;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
   .ts-sw{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px;vertical-align:middle}
-  .ts-transport{display:flex;flex-wrap:wrap;align-items:center;gap:5px;background:var(--inset);border:1px solid var(--line);border-radius:11px;padding:7px 8px}
+  .ts-transport{display:flex;flex-wrap:wrap;align-items:center;gap:4px;background:var(--inset);border:1px solid var(--line);border-radius:11px;padding:6px 8px}
+  .ts-transport .btn.sm{padding:4px 6px;font-size:11px}
+  .ts-transport .ts-seg-btn{padding:3px 6px;font-size:11px}
   .ts-transport select{width:auto;padding:4px 7px;font-size:12px;font-weight:800}
-  .ts-play-main{min-width:86px;font-size:12.5px}
+  .ts-play-main{min-width:64px;font-size:11.5px}
   .ts-clip-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;background:var(--inset);border:1px solid var(--line);border-radius:11px;padding:7px 9px}
   .ts-sidebar{background:var(--inset);border:1px solid var(--line);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:8px;max-height:760px;position:sticky;top:64px}
   .ts-side-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
@@ -10100,11 +10371,34 @@ DASHBOARD_HTML = """<!doctype html>
   .sec-ev-dur{position:absolute;right:7px;bottom:7px;z-index:2;padding:2px 6px;border-radius:5px;background:rgba(5,8,13,.84);color:#f1f5f9;font:800 10.5px/1.2 ui-monospace,Consolas,monospace}
   .sec-ev-foot{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 9px;font-size:11.5px;color:#cbd5e1}
   .sec-ev-time{font:800 12px/1.2 ui-monospace,Consolas,monospace;color:#f8fafc}
+  .ts-set-card{background:#0e1520;border:1px solid #26384d;border-radius:10px;overflow:hidden;cursor:pointer;transition:border-color .12s ease,background-color .12s ease;flex-shrink:0}
+  .ts-set-card:hover{border-color:#fbbf24;background:#141e2e}
+  .ts-set-card.on{border-color:#22c55e;box-shadow:0 0 0 1px rgba(34,197,94,.45)}
+  .ts-set-media{position:relative;aspect-ratio:16/9;background:#05080d;overflow:hidden}
+  .ts-set-media img{width:100%;height:100%;object-fit:contain;display:block;background:#05080d}
+  .ts-set-ex{position:absolute;top:7px;left:7px;right:48px;z-index:2;padding:3px 8px;border-radius:6px;background:rgba(15,23,42,.86);border:1px solid rgba(251,191,36,.45);color:#fef3c7;font:900 11px/1.25 inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;backdrop-filter:blur(6px)}
+  .ts-set-foot{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 9px;font-size:11px;color:#cbd5e1}
+  .ts-set-acts{display:inline-flex;align-items:center;gap:4px}
+  .vault-head{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+  .vault-filters{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .vault-filters select{width:auto;min-width:140px;max-width:220px;padding:5px 8px;font-size:12px;font-weight:700}
+  .vault-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(235px,1fr));gap:12px}
+  .vault-card{background:var(--inset);border:1px solid var(--line);border-radius:11px;overflow:hidden;display:flex;flex-direction:column;transition:border-color .13s ease,transform .12s ease}
+  .vault-card:hover{border-color:var(--blue);transform:translateY(-1px)}
+  .vault-card.on{border-color:#fbbf24;box-shadow:0 0 0 1px rgba(251,191,36,.45)}
+  .vault-media{position:relative;aspect-ratio:16/9;background:#04070b;overflow:hidden;cursor:pointer}
+  .vault-media img{width:100%;height:100%;object-fit:contain;display:block}
+  .vault-cam-pill{position:absolute;top:7px;left:7px;z-index:2;padding:2px 7px;border-radius:6px;background:rgba(7,11,17,.84);border:1px solid rgba(255,255,255,.14);font:800 10.5px/1.2 inherit;color:#93c5fd}
+  .vault-body{padding:9px 10px;display:flex;flex-direction:column;gap:6px;flex:1}
+  .vault-title{font:800 13px/1.25 inherit;color:#f1f5f9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .vault-sub{font:600 11px/1.25 ui-monospace,Consolas,monospace;color:var(--mut);display:flex;justify-content:space-between;gap:6px}
+  .vault-actions{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-top:auto;padding-top:2px}
+  .vault-actions .btn{padding:3px 6px;font-size:10.5px}
   @media (max-width:1100px){
     .ts-workspace{grid-template-columns:1fr}
     .ts-sidebar{position:static;max-height:none}
     .ts-bursts,.sec-ev-list{max-height:380px}
-    .sec-stage-grid.dual{grid-template-columns:1fr}
+    .sec-stage-grid.dual,.ts-stage-grid.dual{grid-template-columns:1fr}
   }
   .cam-head-l{display:flex;align-items:center;gap:8px;min-width:0;flex:1;flex-wrap:wrap}
   .cam-head-r{display:flex;align-items:center;gap:6px;flex-shrink:0}
@@ -10563,12 +10857,12 @@ DASHBOARD_HTML = """<!doctype html>
         </div>
       </section>
 
-      <!-- PAGE 3: WORKOUT FOOTAGE (5-STATION WORKOUT SCRUBBER & CLIPS) -->
+      <!-- PAGE 3: WORKOUT FOOTAGE (GYMCAM FILM ROOM) -->
       <section class="page" data-page="footage">
         <div class="nvr-cmdbar">
           <div class="nvr-cmd-l">
             <div class="nvr-cmd-title">
-              <span>Workout Footage</span>
+              <span>GymCam Film Room</span>
               <span id="tsScanPill" class="pill live" hidden>Scanning v2…</span>
               <span id="tsStatusPill" class="pill live">READY</span>
             </div>
@@ -10582,13 +10876,23 @@ DASHBOARD_HTML = """<!doctype html>
             <select id="tsSessionSel" class="nvr-day-sel" style="background:var(--inset);border:1px solid var(--line);border-radius:10px;padding:5px 9px" hidden aria-label="Workout session"></select>
           </div>
           <div class="nvr-cmd-r">
+            <div class="ts-seg-ctrl" role="group" aria-label="Stage view layout">
+              <button class="ts-seg-btn on" type="button" data-tslayout="single">Single</button>
+              <button class="ts-seg-btn" type="button" data-tslayout="dual">Compare 2 Angles</button>
+            </div>
             <button class="btn sec sm" id="tsLiveBufBtn" type="button" hidden><span class="dot live"></span>Live Ring</button>
-            <button class="btn sec sm" id="tsRefreshBtn" type="button">↻ Refresh</button>
+            <button class="btn sec sm" id="tsRefreshBtn" type="button" title="Refresh workout tapes & clips">↻</button>
           </div>
         </div>
 
         <div class="card" id="tapeScrubCard" style="padding:12px">
-          <div id="tsCamStrip" class="ts-strip" style="margin:0 0 8px"></div>
+          <div class="ts-cam-row">
+            <div id="tsCamStrip" class="ts-strip" style="margin:0"></div>
+            <div id="tsCamBWrap" class="ts-cam-b-wrap" hidden>
+              <span>Compare B:</span>
+              <select id="tsCamBSel" aria-label="Comparison angle"></select>
+            </div>
+          </div>
           <div id="tsDayStrip" hidden></div>
           <div id="tsSessionRow" hidden><div id="tsSessionStrip"></div></div>
 
@@ -10600,8 +10904,23 @@ DASHBOARD_HTML = """<!doctype html>
                   <span id="tsPlayBadge" class="pill live" hidden>PLAYING</span>
                   <button class="btn sm sec" id="tsFsBtn" type="button" title="Fullscreen (F)">⤢</button>
                 </div>
-                <img id="tsFrameImg" alt="" hidden>
-                <video id="tsVideo" muted playsinline hidden></video>
+                <div id="tsClipBanner" class="ts-clip-banner" hidden onclick="event.stopPropagation()">
+                  <span id="tsClipBannerTitle">Reviewing Clip</span>
+                  <button class="btn sec sm" id="tsBackToTapeBtn" type="button" style="padding:2px 7px;font-size:11px">← Back to Tape</button>
+                </div>
+                <div class="ts-stage-grid" id="tsStageGrid">
+                  <div class="ts-pane" id="tsPaneA">
+                    <img id="tsFrameImg" alt="" hidden>
+                    <video id="tsVideo" muted playsinline hidden></video>
+                    <span class="sec-pane-lbl" id="tsLblA" hidden>RACK CAM</span>
+                  </div>
+                  <div class="ts-pane" id="tsPaneB" hidden>
+                    <img id="tsFrameImgB" alt="" hidden>
+                    <video id="tsVideoB" muted playsinline hidden></video>
+                    <span class="sec-pane-lbl" id="tsLblB">SMITH WIDE</span>
+                    <button class="btn sec sm sec-pane-focus" id="tsFocusBBtn" type="button" onclick="event.stopPropagation()">Focus B</button>
+                  </div>
+                </div>
                 <audio id="tsAudio" hidden></audio>
                 <div id="tsBuffering" class="ts-buffering" hidden>
                   <span class="ts-spin"></span>
@@ -10649,6 +10968,7 @@ DASHBOARD_HTML = """<!doctype html>
                   <span class="ts-legend">
                     <span><span class="ts-sw" style="background:#22c55e"></span>Activity</span>
                     <span><span class="ts-sw" style="background:#38bdf8"></span>Peak Set</span>
+                    <span><span class="ts-sw" style="background:#fbbf24"></span>Saved Set</span>
                     <span><span class="ts-sw" style="background:#f59e0b"></span>In–Out [ ]</span>
                   </span>
                   <span id="tsCurLbl" style="color:#eaf4ff">--:--:--</span>
@@ -10657,23 +10977,23 @@ DASHBOARD_HTML = """<!doctype html>
               </div>
 
               <div class="ts-transport">
-                <button class="btn sec sm" id="tsPrevBurstBtn" type="button" title="Previous set/event (,)">⏮ Prev</button>
-                <button class="btn sec sm" type="button" data-tsstep="-10">-10s</button>
-                <button class="btn sec sm" type="button" data-tsstep="-2">-2s</button>
+                <button class="btn sec sm" id="tsPrevBurstBtn" type="button" title="Previous set/event (,)">⏮</button>
+                <button class="btn sec sm" type="button" data-tsstep="-5">-5s</button>
+                <button class="btn sec sm" id="tsStepBackFrameBtn" type="button" title="Step back 1 frame">-1f</button>
                 <button class="btn ok sm ts-play-main" id="tsPlayBtn" type="button" title="Play / Pause continuous stream (Space)">▶ Play</button>
-                <button class="btn sec sm" type="button" data-tsstep="2">+2s</button>
-                <button class="btn sec sm" type="button" data-tsstep="10">+10s</button>
-                <button class="btn sec sm" id="tsNextBurstBtn" type="button" title="Next set/event (.)">Next ⏭</button>
-                <select id="tsSpeedSel" aria-label="Playback speed" title="Playback speed">
-                  <option value="0.25">0.25×</option>
-                  <option value="0.5">0.5×</option>
-                  <option value="1" selected>1×</option>
-                  <option value="1.5">1.5×</option>
-                  <option value="2">2×</option>
-                  <option value="4">4×</option>
-                </select>
-                <button class="btn sec sm" id="tsMotionOnlyBtn" type="button" title="Auto-skip quiet rest zones during playback (M)">⚡ Motion Only</button>
+                <button class="btn sec sm" id="tsStepFwdFrameBtn" type="button" title="Step forward 1 frame">+1f</button>
+                <button class="btn sec sm" type="button" data-tsstep="5">+5s</button>
+                <button class="btn sec sm" id="tsNextBurstBtn" type="button" title="Next set/event (.)">⏭</button>
+                <div class="ts-seg-ctrl" role="group" aria-label="Playback speed">
+                  <button class="ts-seg-btn" type="button" data-tsspeed="0.25">0.25×</button>
+                  <button class="ts-seg-btn" type="button" data-tsspeed="0.5">0.5×</button>
+                  <button class="ts-seg-btn on" type="button" data-tsspeed="1">1×</button>
+                  <button class="ts-seg-btn" type="button" data-tsspeed="2">2×</button>
+                </div>
+                <button class="btn sec sm" id="tsLoopBtn" type="button" title="Loop [In–Out] range (L)">🔁</button>
+                <button class="btn sec sm" id="tsMotionOnlyBtn" type="button" title="Auto-skip quiet rest zones during playback (M)">⚡ Motion</button>
                 <button class="btn sec sm" id="tsAudioBtn" type="button" title="Toggle synced S330 room audio">🔇 Audio</button>
+                <button class="btn sec sm" id="tsCastTvBtn" type="button" title="Cast set/range to Gym Fire TV">📺 TV</button>
                 <button class="btn sec sm" id="tsClipToggleBtn" type="button" title="Open clip export bar">✂ Clip</button>
               </div>
 
@@ -10694,57 +11014,74 @@ DASHBOARD_HTML = """<!doctype html>
             <aside class="ts-sidebar">
               <div class="ts-side-head">
                 <div class="ts-side-title">
-                  <span>Lift &amp; Motion Events</span>
+                  <span>Film Room Index</span>
                   <span id="tsEvCountPill" class="pill ok">0</span>
                 </div>
                 <button class="btn sec sm" id="tsRescanBtn" type="button" title="Re-analyze workout recordings with Motion Engine v2">↻ Re-scan</button>
               </div>
-              <button class="nvr-filter-summary" id="tsFilterToggleBtn" type="button">
-                <span id="tsFilterSummaryTxt">⚙ Filters: Balanced 1.5 · 5s+ · This Cam</span>
-                <span>▾</span>
-              </button>
-              <div class="ts-filter-box" id="tsFilterDrawer" hidden>
-                <div class="ts-filter-row">
-                  <span>Sensitivity</span>
-                  <input id="tsSensSlider" type="range" min="0.6" max="8.0" step="0.1" value="1.5">
-                  <b id="tsSensVal" style="color:#eaf4ff;min-width:28px;text-align:right;font-family:ui-monospace,Consolas,monospace">1.5</b>
-                </div>
-                <div class="ts-filter-row">
-                  <div class="ts-seg-ctrl" role="group" aria-label="Sensitivity presets">
-                    <button class="ts-seg-btn" type="button" data-tssens="0.9">Fine 0.9</button>
-                    <button class="ts-seg-btn on" type="button" data-tssens="1.5">Balanced 1.5</button>
-                    <button class="ts-seg-btn" type="button" data-tssens="5.0">Heavy 5.0</button>
-                  </div>
-                </div>
-                <div class="ts-filter-row">
-                  <span>Min Dur</span>
-                  <div class="ts-seg-ctrl" role="group" aria-label="Min duration">
-                    <button class="ts-seg-btn" type="button" data-tsmindur="2">2s+</button>
-                    <button class="ts-seg-btn on" type="button" data-tsmindur="5">5s+</button>
-                    <button class="ts-seg-btn" type="button" data-tsmindur="12">12s+</button>
-                    <button class="ts-seg-btn" type="button" data-tsmindur="25">25s+</button>
-                  </div>
-                </div>
-                <div class="ts-filter-row">
-                  <span>Scope</span>
-                  <div class="ts-seg-ctrl" role="group" aria-label="Camera scope">
-                    <button class="ts-seg-btn on" type="button" data-tsscope="cam">This Cam</button>
-                    <button class="ts-seg-btn" type="button" data-tsscope="all">All Cams</button>
-                  </div>
+              <div class="ts-seg-ctrl" style="width:100%;justify-content:space-between" role="group" aria-label="Film Room sidebar tabs">
+                <button class="ts-seg-btn on" style="flex:1" type="button" id="tsTabClipsBtn" data-tstab="clips">🏋️ Sets (0)</button>
+                <button class="ts-seg-btn" style="flex:1" type="button" id="tsTabMotionBtn" data-tstab="motion">⚡ Motion (0)</button>
+              </div>
+              <div id="tsClipsPanel" style="display:flex;flex-direction:column;gap:8px;flex:1;min-height:0">
+                <div id="tsSetClipList" class="sec-ev-list" style="max-height:560px">
+                  <span style="font-size:12px;color:var(--mut)">Loading saved sets for this day…</span>
                 </div>
               </div>
-              <div id="tsBurstList" class="ts-bursts">
-                <span style="font-size:12px;color:var(--mut)">Select a workout above to inspect events.</span>
+              <div id="tsMotionPanel" hidden style="display:flex;flex-direction:column;gap:8px;flex:1;min-height:0">
+                <button class="nvr-filter-summary" id="tsFilterToggleBtn" type="button">
+                  <span id="tsFilterSummaryTxt">⚙ Filters: Balanced 1.5 · 5s+ · This Cam</span>
+                  <span>▾</span>
+                </button>
+                <div class="ts-filter-box" id="tsFilterDrawer" hidden>
+                  <div class="ts-filter-row">
+                    <span>Sensitivity</span>
+                    <input id="tsSensSlider" type="range" min="0.6" max="8.0" step="0.1" value="1.5">
+                    <b id="tsSensVal" style="color:#eaf4ff;min-width:28px;text-align:right;font-family:ui-monospace,Consolas,monospace">1.5</b>
+                  </div>
+                  <div class="ts-filter-row">
+                    <div class="ts-seg-ctrl" role="group" aria-label="Sensitivity presets">
+                      <button class="ts-seg-btn" type="button" data-tssens="0.9">Fine 0.9</button>
+                      <button class="ts-seg-btn on" type="button" data-tssens="1.5">Balanced 1.5</button>
+                      <button class="ts-seg-btn" type="button" data-tssens="5.0">Heavy 5.0</button>
+                    </div>
+                  </div>
+                  <div class="ts-filter-row">
+                    <span>Min Dur</span>
+                    <div class="ts-seg-ctrl" role="group" aria-label="Min duration">
+                      <button class="ts-seg-btn" type="button" data-tsmindur="2">2s+</button>
+                      <button class="ts-seg-btn on" type="button" data-tsmindur="5">5s+</button>
+                      <button class="ts-seg-btn" type="button" data-tsmindur="12">12s+</button>
+                      <button class="ts-seg-btn" type="button" data-tsmindur="25">25s+</button>
+                    </div>
+                  </div>
+                  <div class="ts-filter-row">
+                    <span>Scope</span>
+                    <div class="ts-seg-ctrl" role="group" aria-label="Camera scope">
+                      <button class="ts-seg-btn on" type="button" data-tsscope="cam">This Cam</button>
+                      <button class="ts-seg-btn" type="button" data-tsscope="all">All Cams</button>
+                    </div>
+                  </div>
+                </div>
+                <div id="tsBurstList" class="ts-bursts">
+                  <span style="font-size:12px;color:var(--mut)">Select a workout above to inspect events.</span>
+                </div>
               </div>
             </aside>
           </div>
         </div>
 
         <div class="card" style="margin-top:14px">
-          <h2>
-            <span>Recent Saved Clips</span>
-            <span id="calBadge" class="pill">0 / 5 clips for pose calibration</span>
-          </h2>
+          <div class="vault-head">
+            <h2 style="margin:0;display:flex;align-items:center;gap:8px">
+              <span>Clip Vault</span>
+              <span id="calBadge" class="pill">0 / 5 clips for pose calibration</span>
+            </h2>
+            <div class="vault-filters">
+              <select id="vaultExSel" aria-label="Filter clips by exercise"><option value="">All Exercises</option></select>
+              <select id="vaultCamSel" aria-label="Filter clips by camera"><option value="">All Cameras</option></select>
+            </div>
+          </div>
           <div id="clipList" style="color:var(--mut)">No clips saved yet.</div>
         </div>
       </section>
@@ -12058,17 +12395,32 @@ const tsState = {
   minDurSec: 5,
   allCamsEvents: false,
   tagFilter: 'all',
+  layoutMode: 'single',
+  cameraB: 'Smith Wide',
+  streamIdB: 'webB_' + Math.random().toString(36).slice(2, 10),
+  activeTab: 'clips',
+  userPickedTab: false,
+  loopOn: false,
+  clipMode: null,
+  savedClips: [],
+  vaultExFilter: '',
+  vaultCamFilter: '',
   compactPollTimer: null,
   events: [],
   packCache: new Map(),
   activePack: [],
+  packB: [],
   packAbort: null,
   packTimer: null,
   frameTimer: null,
   frameAbort: null,
+  frameAbortB: null,
   frameObjUrl: '',
+  frameObjUrlB: '',
   scanPollTimer: null,
   evObserver: null,
+  setClipObserver: null,
+  vaultObserver: null,
   tapesAbort: null,
   tapesReqSeq: 0,
 };
@@ -14590,17 +14942,154 @@ function pickDiscoveredRoku(host, mac) {
   saveDisplaysConfig($('dpSaveBtn'));
 }
 
+function clipExTitle(clip) {
+  if (!clip) return 'Saved Set';
+  const raw = String(clip.exName || '').trim();
+  if (raw && !['lift', 'scrub_clip', 'clip'].includes(raw.toLowerCase())) {
+    return raw.replace(/_/g, ' ').trim();
+  }
+  const fn = String(clip.fileName || '').trim();
+  if (fn) {
+    const clean = fn.replace(/[.]mp4$/i, '').replace(/_[0-9]{6}_[0-9a-f]+$/i, '').replace(/_/g, ' ').trim();
+    if (clean) return clean;
+  }
+  return raw || 'Saved Set';
+}
+
+function renderClipVault() {
+  const box = $('clipList');
+  if (!box) return;
+  if (tsState.vaultObserver) {
+    try { tsState.vaultObserver.disconnect(); } catch {}
+  }
+  const allRows = Array.isArray(latestClipRows) ? latestClipRows : [];
+  const exSel = $('vaultExSel');
+  const camSel = $('vaultCamSel');
+  if (exSel) {
+    const exs = Array.from(new Set(allRows.map(clipExTitle).filter(Boolean))).sort((a, b) => a.localeCompare(b));
+    const curEx = tsState.vaultExFilter;
+    exSel.innerHTML = '<option value="">All Exercises (' + exs.length + ')</option>' +
+      exs.map(e => `<option value="${escHtml(e)}">${escHtml(e)}</option>`).join('');
+    if (curEx && exs.includes(curEx)) exSel.value = curEx;
+    else { tsState.vaultExFilter = ''; exSel.value = ''; }
+  }
+  if (camSel) {
+    const cams = Array.from(new Set(allRows.map(x => String(x.camera || '')).filter(Boolean))).sort();
+    const curCam = tsState.vaultCamFilter;
+    camSel.innerHTML = '<option value="">All Cameras (' + cams.length + ')</option>' +
+      cams.map(c => `<option value="${escHtml(c)}">${escHtml(c)}</option>`).join('');
+    if (curCam && cams.includes(curCam)) camSel.value = curCam;
+    else { tsState.vaultCamFilter = ''; camSel.value = ''; }
+  }
+
+  const rows = allRows.filter(x => {
+    if (tsState.vaultExFilter && clipExTitle(x) !== tsState.vaultExFilter) return false;
+    if (tsState.vaultCamFilter && String(x.camera || '') !== tsState.vaultCamFilter) return false;
+    return true;
+  });
+
+  if (!rows.length) {
+    box.innerHTML = allRows.length
+      ? '<span style="color:var(--mut);font-size:12.5px">No clips match the selected Exercise / Camera filter.</span>'
+      : '<span style="color:var(--mut);font-size:12.5px">No clips saved yet.</span>';
+    return;
+  }
+
+  box.innerHTML = '<div class="vault-grid">' + rows.map((x, i) => {
+    const title = clipExTitle(x);
+    const active = (tsState.clipMode && tsState.clipMode.lanUrl === x.lanUrl) ? ' on' : '';
+    const thumbUrl = `/api/clip/thumb?lanUrl=${encodeURIComponent(x.lanUrl || '')}&w=360`;
+    const dateStr = x.startMs ? fmtClock(Number(x.startMs), false) : '';
+    const mb = (Number(x.bytes || 0) / 1048576).toFixed(1);
+    const driveHtml = x.driveUrl
+      ? `<a class="btn sec sm" href="${escHtml(x.driveUrl)}" target="_blank" onclick="event.stopPropagation()">Drive ↗</a>`
+      : '';
+    return `<div class="vault-card${active}" data-vclip="${i}">
+      <div class="vault-media">
+        <img data-src="${thumbUrl}" alt="${escHtml(title)}">
+        <span class="vault-cam-pill">${escHtml(x.camera || 'Cam')}</span>
+        <span class="sec-ev-dur">${Number(x.durationSec || 0)}s</span>
+      </div>
+      <div class="vault-body">
+        <div class="vault-title" title="${escHtml(title)}">${escHtml(title)}</div>
+        <div class="vault-sub"><span>${escHtml(dateStr || 'Saved MP4')}</span><span>${mb} MB</span></div>
+        <div class="vault-actions">
+          <button class="btn ok sm" type="button" data-vplay="${i}" title="Review in Film Room">▶ Play</button>
+          <button class="btn sec sm" type="button" data-vslow="${i}" title="Review at 0.5× slow motion">0.5×</button>
+          <button class="btn sec sm" type="button" data-vtv="${i}" title="Cast to Gym Fire TV">📺 TV</button>
+          ${driveHtml}
+          <button class="btn sec sm" type="button" data-vdel="${i}" title="Delete clip from OptiPlex & Drive" style="margin-left:auto;color:#fca5a5">🗑</button>
+        </div>
+      </div>
+    </div>`;
+  }).join('') + '</div>';
+
+  if (typeof IntersectionObserver !== 'undefined') {
+    tsState.vaultObserver = new IntersectionObserver((entries) => {
+      entries.forEach(en => {
+        if (!en.isIntersecting) return;
+        const img = en.target;
+        const ds = img.getAttribute('data-src');
+        if (ds) { img.src = ds; img.removeAttribute('data-src'); }
+        tsState.vaultObserver.unobserve(img);
+      });
+    }, { rootMargin: '420px' });
+    box.querySelectorAll('img[data-src]').forEach(img => tsState.vaultObserver.observe(img));
+  } else {
+    box.querySelectorAll('img[data-src]').forEach(img => { img.src = img.getAttribute('data-src'); });
+  }
+
+  box.querySelectorAll('.vault-media').forEach((mEl, idx) => {
+    mEl.onclick = () => {
+      openSavedClipInStage(rows[idx], 1);
+      $('tapeScrubCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+  });
+  box.querySelectorAll('[data-vplay]').forEach(b => {
+    b.onclick = () => {
+      openSavedClipInStage(rows[Number(b.dataset.vplay)], 1);
+      $('tapeScrubCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+  });
+  box.querySelectorAll('[data-vslow]').forEach(b => {
+    b.onclick = () => {
+      openSavedClipInStage(rows[Number(b.dataset.vslow)], 0.5);
+      $('tapeScrubCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+  });
+  box.querySelectorAll('[data-vtv]').forEach(b => {
+    b.onclick = () => castToGymTv(rows[Number(b.dataset.vtv)]);
+  });
+  box.querySelectorAll('[data-vdel]').forEach(b => {
+    b.onclick = async () => {
+      const c = rows[Number(b.dataset.vdel)];
+      if (!c || !window.confirm(`Delete saved clip "${clipExTitle(c)}" (${c.camera}) from OptiPlex & Drive?`)) return;
+      try {
+        const res = await fetch('/api/clip/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ lanUrl: c.lanUrl, fileName: c.fileName }),
+        }).then(x => x.json());
+        if (res && res.ok) {
+          showToast('🗑 Deleted clip', 'ok');
+          if (tsState.clipMode && tsState.clipMode.lanUrl === c.lanUrl) exitSavedClipMode();
+          await pollClips();
+          if (activePage === 'footage') loadTapeTimeline(true, { silent: true });
+        } else {
+          showToast('✗ Delete failed', 'err');
+        }
+      } catch {
+        showToast('✗ Delete failed', 'err');
+      }
+    };
+  });
+}
+
 async function pollClips() {
   try {
-    const clips = await fetch('/api/clips').then(r => r.json());
+    const clips = await fetch('/api/clips?limit=60').then(r => r.json());
     latestClipRows = (clips && Array.isArray(clips.clips)) ? clips.clips : [];
-    if (latestClipRows.length) {
-      $('clipList').innerHTML = `<table><thead><tr><th>Clip</th><th>Camera</th><th>Duration</th><th>Size</th><th>Drive</th></tr></thead><tbody>` +
-        latestClipRows.map(x => `<tr><td><a href="${escHtml(x.lanUrl)}" target="_blank">${escHtml(x.fileName)}</a></td><td>${escHtml(x.camera)}</td><td>${Number(x.durationSec || 0)}s</td><td>${(Number(x.bytes || 0)/1048576).toFixed(1)} MB</td><td>${x.driveUrl ? `<a href="${escHtml(x.driveUrl)}" target="_blank">Drive ↗</a>` : 'Syncing…'}</td></tr>`).join('') +
-        `</tbody></table>`;
-    } else {
-      $('clipList').textContent = 'No clips saved yet.';
-    }
+    renderClipVault();
     syncOverview();
   } catch {}
 }
@@ -17443,6 +17932,9 @@ function wireNavigation() {
     if (tsState.playing && navigator.sendBeacon) {
       try {
         navigator.sendBeacon('/api/tape/stream/stop', new Blob([JSON.stringify({ streamId: tsState.streamId })], { type: 'application/json' }));
+        if (tsState.layoutMode === 'dual') {
+          navigator.sendBeacon('/api/tape/stream/stop', new Blob([JSON.stringify({ streamId: tsState.streamIdB })], { type: 'application/json' }));
+        }
       } catch {}
     }
     if (secState.playing && navigator.sendBeacon) {
@@ -17462,7 +17954,7 @@ function wireNavigation() {
       navigatePage(pageKeys[num - 1]);
       return;
     }
-    if (activePage === 'footage' && tsState.timeline && tsState.timeline.segmentCount > 0) {
+    if (activePage === 'footage' && ((tsState.timeline && tsState.timeline.segmentCount > 0) || tsState.clipMode)) {
       if (ev.key === 'ArrowLeft') { ev.preventDefault(); stepScrubSec(ev.shiftKey ? -10 : -2); }
       else if (ev.key === 'ArrowRight') { ev.preventDefault(); stepScrubSec(ev.shiftKey ? 10 : 2); }
       else if (ev.key === ' ') { ev.preventDefault(); playTapeWindow(); }
@@ -17471,6 +17963,7 @@ function wireNavigation() {
       else if (ev.key === ',') { ev.preventDefault(); jumpActivityBurst(-1); }
       else if (ev.key === '.') { ev.preventDefault(); jumpActivityBurst(1); }
       else if (ev.key === 'm' || ev.key === 'M') { ev.preventDefault(); toggleMotionOnly(); }
+      else if (ev.key === 'l' || ev.key === 'L') { ev.preventDefault(); toggleTsLoop(); }
       else if (ev.key === 'f' || ev.key === 'F') { ev.preventDefault(); toggleStageFullscreen(); }
     } else if (activePage === 'security' && secState.timeline && secState.timeline.segmentCount > 0) {
       if (ev.key === 'ArrowLeft') { ev.preventDefault(); stepSecScrubSec(ev.shiftKey ? -10 : -2); }
@@ -17771,16 +18264,19 @@ function selectTapeDay(dayKey, forceReload = false) {
 function selectTapeSession(sessionId, cameras, isLive, resetRange = true) {
   const changed = tsState.sessionId !== sessionId || tsState.isLive !== isLive || resetRange;
   if (changed) {
+    exitSavedClipMode(false);
     stopTapePlayback(false);
     stopTapeScanPoll();
     tsState.packCache.clear();
     tsState.activePack = [];
+    tsState.packB = [];
     tsState.zoomMode = 'fit';
     tsState.viewStartFrac = 0;
     tsState.viewEndFrac = 1;
     tsState.inMs = null;
     tsState.outMs = null;
     tsState.curMs = 0;
+    tsState.userPickedTab = false;
     syncZoomButtons();
   }
   tsState.sessionId = sessionId;
@@ -17789,9 +18285,24 @@ function selectTapeSession(sessionId, cameras, isLive, resetRange = true) {
   if (!tsState.cameras.includes(tsState.camera)) {
     tsState.camera = tsState.cameras[0];
   }
+  syncTsCamBOptions();
   renderTapeCamStrip();
   updateRangeInfo();
   loadTapeTimeline(!changed);
+}
+
+function selectTapeCamera(camName) {
+  if (!camName) return;
+  if (tsState.clipMode) exitSavedClipMode(false);
+  if (tsState.camera === camName) return;
+  const wasPlaying = tsState.playing;
+  const keepMs = tsState.curMs;
+  stopTapePlayback(false);
+  tsState.camera = camName;
+  syncTsCamBOptions();
+  syncTsStageLayout();
+  renderTapeCamStrip();
+  loadTapeTimeline(true, { resumePlay: wasPlaying, targetMs: keepMs, userPickedCam: true });
 }
 
 function renderTapeCamStrip() {
@@ -17815,14 +18326,286 @@ function renderTapeCamStrip() {
   });
 }
 
-function selectTapeCamera(camName) {
-  if (!camName || tsState.camera === camName) return;
+function syncTsCamBOptions() {
+  const cams = (tsState.cameras && tsState.cameras.length) ? tsState.cameras : ['Rack Cam', 'Smith Cam'];
+  const alts = cams.filter(c => c !== tsState.camera);
+  if (!alts.length) {
+    tsState.cameraB = tsState.camera;
+  } else if (!alts.includes(tsState.cameraB)) {
+    const tl = tsState.timeline;
+    const act = (tl && tl.cameraActivity) ? tl.cameraActivity : {};
+    let pick = alts[0];
+    let best = -1;
+    alts.forEach(c => {
+      const s = act[c] ? Number(act[c].activeSegs || 0) : 0;
+      if (s > best) { best = s; pick = c; }
+    });
+    tsState.cameraB = pick;
+  }
+  const sel = $('tsCamBSel');
+  if (sel) {
+    sel.innerHTML = (alts.length ? alts : cams).map(c => `<option value="${escHtml(c)}">${escHtml(c)}</option>`).join('');
+    sel.value = tsState.cameraB;
+  }
+}
+
+function syncTsStageLayout() {
+  const isDual = (tsState.layoutMode === 'dual') && !tsState.clipMode && (tsState.cameras || []).length > 1;
+  if ($('tsStageGrid')) $('tsStageGrid').classList.toggle('dual', isDual);
+  if ($('tsPaneB')) $('tsPaneB').hidden = !isDual;
+  if ($('tsCamBWrap')) $('tsCamBWrap').hidden = (tsState.layoutMode !== 'dual') || Boolean(tsState.clipMode);
+  if ($('tsLblA')) {
+    $('tsLblA').hidden = !isDual && !tsState.clipMode;
+    $('tsLblA').textContent = tsState.clipMode ? `${tsState.clipMode.camera} · MP4` : `${tsState.camera || 'Cam A'}`;
+  }
+  if ($('tsLblB')) $('tsLblB').textContent = tsState.cameraB || 'Cam B';
+  document.querySelectorAll('[data-tslayout]').forEach(b => b.classList.toggle('on', b.dataset.tslayout === tsState.layoutMode));
+}
+
+function setTsLayoutMode(mode) {
+  const next = mode === 'dual' ? 'dual' : 'single';
+  if (tsState.layoutMode === next) return;
+  if (tsState.clipMode && next === 'dual') exitSavedClipMode(false);
   const wasPlaying = tsState.playing;
   const keepMs = tsState.curMs;
+  if (wasPlaying) stopTapePlayback(false);
+  tsState.layoutMode = next;
+  syncTsCamBOptions();
+  syncTsStageLayout();
+  if (wasPlaying) startTapePlayback(keepMs);
+  else if (tsState.timeline && tsState.timeline.segmentCount) scrubToMs(keepMs, true);
+}
+
+function setTsSidebarTab(tab, userPicked = true) {
+  const next = tab === 'motion' ? 'motion' : 'clips';
+  tsState.activeTab = next;
+  if (userPicked) tsState.userPickedTab = true;
+  document.querySelectorAll('[data-tstab]').forEach(b => b.classList.toggle('on', b.dataset.tstab === next));
+  if ($('tsClipsPanel')) $('tsClipsPanel').hidden = (next !== 'clips');
+  if ($('tsMotionPanel')) $('tsMotionPanel').hidden = (next !== 'motion');
+}
+
+function renderTsSavedSets() {
+  const box = $('tsSetClipList');
+  if (!box) return;
+  if (tsState.setClipObserver) {
+    try { tsState.setClipObserver.disconnect(); } catch {}
+  }
+  const clips = Array.isArray(tsState.savedClips) ? tsState.savedClips : [];
+  if (!clips.length) {
+    box.innerHTML = '<div style="font-size:12px;color:var(--mut);padding:6px">No saved set clips for this workout window yet. Use <b>⚡ Motion</b> to inspect raw motion bursts and save clips.</div>';
+    return;
+  }
+  box.innerHTML = clips.map((c, i) => {
+    const active = (tsState.clipMode && tsState.clipMode.lanUrl === c.lanUrl) ? ' on' : '';
+    const title = clipExTitle(c);
+    const thumbUrl = `/api/clip/thumb?lanUrl=${encodeURIComponent(c.lanUrl || '')}&w=320`;
+    const driveBtn = c.driveUrl
+      ? `<a class="btn sec sm" style="padding:2px 6px;font-size:10.5px" href="${escHtml(c.driveUrl)}" target="_blank" onclick="event.stopPropagation()">↗</a>`
+      : '';
+    return `<div class="ts-set-card${active}" data-tsset="${i}">
+      <div class="ts-set-media">
+        <img data-src="${thumbUrl}" alt="${escHtml(title)}">
+        <span class="ts-set-ex" title="${escHtml(title)}">🏋️ ${escHtml(title)}</span>
+        <span class="sec-ev-dur">${c.durationSec}s</span>
+      </div>
+      <div class="ts-set-foot">
+        <div>
+          <div class="sec-ev-time" style="font-size:11.5px">${fmtClock(c.startMs)}</div>
+          <div style="font-size:10.5px;color:#93c5fd">${escHtml(c.camera)}</div>
+        </div>
+        <div class="ts-set-acts">
+          <button class="btn sec sm" style="padding:2px 6px;font-size:10.5px" type="button" data-tssetslow="${i}" title="0.5× slow-mo">0.5×</button>
+          <button class="btn sec sm" style="padding:2px 6px;font-size:10.5px" type="button" data-tssettv="${i}" title="Cast to Gym TV">📺</button>
+          ${driveBtn}
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+
+  if (typeof IntersectionObserver !== 'undefined') {
+    tsState.setClipObserver = new IntersectionObserver((entries) => {
+      entries.forEach(en => {
+        if (!en.isIntersecting) return;
+        const img = en.target;
+        const ds = img.getAttribute('data-src');
+        if (ds) { img.src = ds; img.removeAttribute('data-src'); }
+        tsState.setClipObserver.unobserve(img);
+      });
+    }, { root: box, rootMargin: '120px' });
+    box.querySelectorAll('img[data-src]').forEach(img => tsState.setClipObserver.observe(img));
+  } else {
+    box.querySelectorAll('img[data-src]').forEach(img => { img.src = img.getAttribute('data-src'); });
+  }
+
+  box.querySelectorAll('.ts-set-card[data-tsset]').forEach(card => {
+    card.onclick = (e) => {
+      if (e.target && e.target.closest && e.target.closest('button,a')) return;
+      openSavedClipInStage(clips[Number(card.dataset.tsset)], 1);
+    };
+  });
+  box.querySelectorAll('[data-tssetslow]').forEach(b => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      openSavedClipInStage(clips[Number(b.dataset.tssetslow)], 0.5);
+    };
+  });
+  box.querySelectorAll('[data-tssettv]').forEach(b => {
+    b.onclick = (e) => {
+      e.stopPropagation();
+      castToGymTv(clips[Number(b.dataset.tssettv)]);
+    };
+  });
+}
+
+function setTsSpeed(sp) {
+  const rate = clamp(Number(sp) || 1, 0.25, 4);
+  tsState.speed = rate;
+  document.querySelectorAll('[data-tsspeed]').forEach(b => b.classList.toggle('on', Math.abs(Number(b.dataset.tsspeed) - rate) < 0.05));
+  if ($('tsVideo')) $('tsVideo').playbackRate = rate;
+  if ($('tsVideoB')) $('tsVideoB').playbackRate = rate;
+  if ($('tsAudio')) $('tsAudio').playbackRate = rate;
+  syncPlayControlsUI();
+}
+
+function toggleTsLoop() {
+  tsState.loopOn = !tsState.loopOn;
+  if ($('tsLoopBtn')) $('tsLoopBtn').classList.toggle('on', tsState.loopOn);
+  const vid = $('tsVideo');
+  if (tsState.clipMode && vid) vid.loop = tsState.loopOn;
+  showToast(tsState.loopOn ? '🔁 Loop ON' : 'Loop OFF', 'ok');
+}
+
+function exitSavedClipMode(resumeTape = true) {
+  if (!tsState.clipMode) return;
+  tsState.clipMode = null;
+  if ($('tsClipBanner')) $('tsClipBanner').hidden = true;
   stopTapePlayback(false);
-  tsState.camera = camName;
-  renderTapeCamStrip();
-  loadTapeTimeline(true, { resumePlay: wasPlaying, targetMs: keepMs, userPickedCam: true });
+  syncTsStageLayout();
+  renderTsSavedSets();
+  renderClipVault();
+  if (resumeTape && tsState.timeline && tsState.timeline.segmentCount) {
+    scrubToMs(tsState.curMs || tsState.timeline.minMs, true);
+  }
+}
+
+function openSavedClipInStage(clip, startRate = 1) {
+  if (!clip || !clip.lanUrl) return;
+  stopTapePlayback(false);
+  hideGapOverlay();
+  tsState.clipMode = { ...clip, exName: clipExTitle(clip) };
+  tsState.playing = true;
+  const gen = ++tsState.playGen;
+  if (clip.startMs) tsState.curMs = Number(clip.startMs);
+  setTsSpeed(startRate);
+  syncTsStageLayout();
+  renderTsSavedSets();
+  renderClipVault();
+  if ($('tsClipBanner')) {
+    $('tsClipBanner').hidden = false;
+    if ($('tsClipBannerTitle')) $('tsClipBannerTitle').textContent = `🏋️ ${tsState.clipMode.exName} · ${clip.camera} (${clip.durationSec}s)`;
+  }
+  if ($('tsTimeHud')) $('tsTimeHud').textContent = `CLIP · ${tsState.clipMode.exName} · ${clip.camera}`;
+  if ($('tsFrameImg')) $('tsFrameImg').hidden = true;
+  const vid = $('tsVideo');
+  if (vid) {
+    vid.hidden = false;
+    vid.loop = tsState.loopOn;
+    vid.muted = Boolean(clip.hasAudio === false) || (!tsState.audioOn && !clip.hasAudio);
+    vid.style.opacity = '1';
+    vid.src = clip.lanUrl;
+    vid.playbackRate = tsState.speed || 1;
+    vid.onplaying = () => {
+      if (gen !== tsState.playGen) return;
+      tsState.playing = true;
+      tsState.buffering = false;
+      if ($('tsBuffering')) $('tsBuffering').hidden = true;
+      syncPlayControlsUI();
+    };
+    vid.onended = () => {
+      if (gen !== tsState.playGen) return;
+      if (tsState.loopOn) { vid.currentTime = 0; vid.play().catch(() => {}); return; }
+      tsState.playing = false;
+      syncPlayControlsUI();
+    };
+    vid.play().catch(() => {
+      vid.muted = true;
+      vid.play().catch(() => {});
+    });
+  }
+  syncPlayControlsUI();
+  drawTapeTimeline();
+}
+
+function stepTsFrame(dir) {
+  if (tsState.clipMode) {
+    const vid = $('tsVideo');
+    if (!vid) return;
+    try { vid.pause(); } catch {}
+    tsState.playing = false;
+    syncPlayControlsUI();
+    const dur = isFinite(vid.duration) ? vid.duration : 999;
+    try { vid.currentTime = clamp((vid.currentTime || 0) + dir * 0.04, 0, Math.max(0, dur - 0.01)); } catch {}
+    return;
+  }
+  stepScrubSec(dir * 0.25);
+}
+
+async function castToGymTv(clipOverride = null) {
+  const c = clipOverride || tsState.clipMode;
+  try {
+    let payload = null;
+    if (c && c.lanUrl) {
+      payload = {
+        url: c.lanUrl,
+        title: clipExTitle(c),
+        subtitle: `${c.camera || ''} · ${Number(c.durationSec || 0)}s`,
+        camera: c.camera || '',
+        rate: tsState.speed || 1,
+        wake: true,
+      };
+    } else {
+      const tl = tsState.timeline;
+      if (!tl || !tl.segmentCount) { showToast('No footage loaded to cast', 'err'); return; }
+      const sMs = (tsState.inMs != null && tsState.outMs != null && tsState.outMs > tsState.inMs)
+        ? tsState.inMs : Math.max(tl.minMs, (tsState.curMs || tl.minMs) - 4000);
+      const eMs = (tsState.inMs != null && tsState.outMs != null && tsState.outMs > tsState.inMs)
+        ? tsState.outMs : Math.min(tl.maxMs, sMs + 20_000);
+      showToast('Preparing preview for Gym TV…', 'ok');
+      const prev = await fetch('/api/tape/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId: tsState.sessionId || '',
+          camera: tsState.camera || 'Rack Cam',
+          source: tsState.sourceFilter || 'workout',
+          startMs: sMs,
+          endMs: eMs,
+        }),
+      }).then(x => x.json());
+      if (!prev || !prev.ok || !prev.lanUrl) {
+        showToast((prev && prev.error) || 'Failed to build TV preview', 'err');
+        return;
+      }
+      payload = {
+        url: prev.lanUrl,
+        title: ($('tsClipLabel') && $('tsClipLabel').value.trim()) || 'Tape Review',
+        subtitle: `${tsState.camera} · ${Math.round((eMs - sMs) / 1000)}s`,
+        camera: tsState.camera || '',
+        rate: tsState.speed || 1,
+        wake: true,
+      };
+    }
+    const r = await fetch('/api/wallboard/replay', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).then(x => x.json());
+    if (r && r.ok) showToast(`📺 Casting "${payload.title}" to Gym TV`, 'ok');
+    else showToast('TV cast failed', 'err');
+  } catch {
+    showToast('TV cast failed', 'err');
+  }
 }
 
 function rebuildTrackMap() {
@@ -18115,6 +18898,7 @@ async function loadTapeTimeline(preservePlayhead = false, opts = {}) {
     tsState.timeline = tl;
     const nSegs = tl.segmentCount || 0;
     const recSec = Number(tl.recordedSec || 0);
+    tsState.savedClips = Array.isArray(tl.savedClips) ? tl.savedClips : [];
     reclusterEventsOnly(false);
 
     // If auto-opened on a quiet camera while another camera has recorded motion, switch straight to the active angle
@@ -18133,14 +18917,25 @@ async function loadTapeTimeline(preservePlayhead = false, opts = {}) {
       });
       if (bestCam && bestScore > 0) {
         tsState.camera = bestCam;
+        syncTsCamBOptions();
         renderTapeCamStrip();
         return loadTapeTimeline(false, { ...opts, userPickedCam: true });
       }
     }
 
+    syncTsCamBOptions();
+    syncTsStageLayout();
     if ($('tsStatusPill')) {
-      $('tsStatusPill').textContent = nSegs ? `${fmtDurShort(recSec)} · ${tsState.events.length} events` : 'EMPTY';
+      const scLen = tsState.savedClips.length;
+      $('tsStatusPill').textContent = nSegs
+        ? `${fmtDurShort(recSec)} · ${scLen ? scLen + ' sets' : tsState.events.length + ' events'}`
+        : 'EMPTY';
       $('tsStatusPill').className = 'pill ' + (nSegs ? 'ok' : 'warn');
+    }
+    if ($('tsTabClipsBtn')) $('tsTabClipsBtn').textContent = `🏋️ Sets (${tsState.savedClips.length})`;
+    if ($('tsTabMotionBtn')) $('tsTabMotionBtn').textContent = `⚡ Motion (${tsState.events.length})`;
+    if (!tsState.userPickedTab && !opts.scanRefresh) {
+      setTsSidebarTab(tsState.savedClips.length > 0 ? 'clips' : 'motion', false);
     }
     if ($('tsScanPill')) {
       if (tl.scanStatus === 'scanning') {
@@ -18162,6 +18957,7 @@ async function loadTapeTimeline(preservePlayhead = false, opts = {}) {
     syncAudioBtnUI();
     renderTapeCamStrip();
     rebuildTrackMap();
+    renderTsSavedSets();
     renderTapeEvents();
 
     if ($('tsStartLbl')) $('tsStartLbl').textContent = fmtClock(tl.minMs);
@@ -18632,7 +19428,7 @@ function drawTapeTimeline() {
   ctx.stroke();
   ctx.setLineDash([]);
 
-  // 4. Detected event ribbon ticks at top
+  // 4. Detected event ribbon ticks at top + gold saved exercise markers
   (tsState.events || []).forEach(b => {
     const f0 = msToTrackFrac(b.startMs);
     const f1 = msToTrackFrac(b.endMs);
@@ -18640,7 +19436,18 @@ function drawTapeTimeline() {
     const x0 = clamp(fracToX(f0), 0, w);
     const x1 = clamp(fracToX(f1), x0 + 2 * dpr, w);
     ctx.fillStyle = b.personDetected ? '#38bdf8' : (b.kind === 'motion' ? '#c084fc' : '#4ade80');
-    ctx.fillRect(x0, 2 * dpr, x1 - x0, 5 * dpr);
+    ctx.fillRect(x0, 2 * dpr, x1 - x0, 4 * dpr);
+  });
+  (tsState.savedClips || []).forEach(c => {
+    const f0 = msToTrackFrac(c.startMs);
+    const f1 = msToTrackFrac(c.endMs);
+    if (f1 < v0 || f0 > tsState.viewEndFrac) return;
+    const x0 = clamp(fracToX(f0), 0, w);
+    const x1 = clamp(fracToX(f1), x0 + 4 * dpr, w);
+    ctx.fillStyle = 'rgba(251,191,36,0.22)';
+    ctx.fillRect(x0, barTop, x1 - x0, laneH);
+    ctx.fillStyle = '#fbbf24';
+    ctx.fillRect(x0, 6 * dpr, x1 - x0, 4 * dpr);
   });
 
   // 5. In-Out clip range highlight & draggable handles
@@ -18787,7 +19594,10 @@ function updateHudAtMs(ms, gapInfo = null) {
   const eng = sampleEnergyAt(ms);
   const sens = Number(tsState.sensitivity || 1.5);
   const tag = gapInfo ? 'NO RECORDING (GAP)' : (eng >= sens ? `ACTIVE ${eng.toFixed(1)}` : `quiet ${eng.toFixed(1)}`);
-  if ($('tsTimeHud')) $('tsTimeHud').textContent = `${tsState.camera} · ${fmtClock(ms)} · ${tag}`;
+  const camLbl = (tsState.layoutMode === 'dual' && !tsState.clipMode && tsState.cameraB)
+    ? `${tsState.camera} + ${tsState.cameraB}`
+    : tsState.camera;
+  if ($('tsTimeHud')) $('tsTimeHud').textContent = `${camLbl} · ${fmtClock(ms)} · ${tag}`;
   if ($('tsCurLbl')) $('tsCurLbl').textContent = fmtClock(ms);
   document.querySelectorAll('#tsBurstList .ts-ev-card').forEach(card => {
     const b = tsState.events[Number(card.dataset.tsburst)];
@@ -18802,6 +19612,7 @@ function updateHudAtMs(ms, gapInfo = null) {
 }
 
 function scrubToMs(ms, immediate = false) {
+  if (tsState.clipMode) exitSavedClipMode(false);
   const tl = tsState.timeline;
   if (!tl || !tl.segmentCount) return;
   const clamped = Math.round(clamp(ms, tl.minMs, tl.maxMs));
@@ -18824,38 +19635,43 @@ function scrubToMs(ms, immediate = false) {
     $('tsFrameImg').src = thumb;
   }
 
+  const isDual = (tsState.layoutMode === 'dual') && tsState.cameraB && tsState.cameraB !== tsState.camera;
   if (tsState.frameTimer) clearTimeout(tsState.frameTimer);
-  const runFetch = async () => {
-    if (tsState.frameAbort) {
-      try { tsState.frameAbort.abort(); } catch {}
-    }
-    tsState.frameAbort = new AbortController();
+  const fetchFrameFor = async (camName, imgEl, abortKey, urlKey) => {
+    if (tsState[abortKey]) { try { tsState[abortKey].abort(); } catch {} }
+    tsState[abortKey] = new AbortController();
     const q = new URLSearchParams({
       sessionId: tsState.sessionId || '',
-      camera: tsState.camera || 'Rack Cam',
+      camera: camName || 'Rack Cam',
       source: tsState.sourceFilter || 'all',
       tsMs: String(clamped),
       w: '960',
       maxGapMs: '10000',
     });
     try {
-      const resp = await fetch(`/api/tape/frame?${q.toString()}`, { signal: tsState.frameAbort.signal });
+      const resp = await fetch(`/api/tape/frame?${q.toString()}`, { signal: tsState[abortKey].signal });
       if (resp.status === 204) {
-        const g = findGapAt(tsState.curMs) || { fallbackRun: (tl.runs && tl.runs[0]) || { startMs: tl.minMs } };
-        showGapOverlay(g, tsState.curMs);
+        if (abortKey === 'frameAbort') {
+          const g = findGapAt(tsState.curMs) || { fallbackRun: (tl.runs && tl.runs[0]) || { startMs: tl.minMs } };
+          showGapOverlay(g, tsState.curMs);
+        }
         return;
       }
       if (!resp.ok) return;
       const blob = await resp.blob();
       const objUrl = URL.createObjectURL(blob);
-      const prevUrl = tsState.frameObjUrl;
-      tsState.frameObjUrl = objUrl;
-      if ($('tsFrameImg')) {
-        $('tsFrameImg').hidden = false;
-        $('tsFrameImg').src = objUrl;
+      const prevUrl = tsState[urlKey];
+      tsState[urlKey] = objUrl;
+      if (imgEl) {
+        imgEl.hidden = false;
+        imgEl.src = objUrl;
       }
       if (prevUrl) { try { URL.revokeObjectURL(prevUrl); } catch {} }
     } catch {}
+  };
+  const runFetch = () => {
+    fetchFrameFor(tsState.camera || 'Rack Cam', $('tsFrameImg'), 'frameAbort', 'frameObjUrl');
+    if (isDual) fetchFrameFor(tsState.cameraB, $('tsFrameImgB'), 'frameAbortB', 'frameObjUrlB');
   };
   if (immediate) runFetch();
   else tsState.frameTimer = setTimeout(runFetch, 95);
@@ -18895,6 +19711,9 @@ function startTapePlayback(startAtMs) {
   }
   if (tsState.frameAbort) {
     try { tsState.frameAbort.abort(); } catch {}
+  }
+  if (tsState.frameAbortB) {
+    try { tsState.frameAbortB.abort(); } catch {}
   }
   if (tsState.frameTimer) {
     clearTimeout(tsState.frameTimer);
@@ -18992,6 +19811,37 @@ function startTapePlayback(startAtMs) {
     });
   }
 
+  const isDual = (tsState.layoutMode === 'dual') && !tsState.clipMode && tsState.cameraB && tsState.cameraB !== tsState.camera;
+  const vidB = $('tsVideoB');
+  if (vidB) {
+    if (isDual) {
+      const qB = new URLSearchParams({
+        sessionId: tsState.sessionId || '',
+        camera: tsState.cameraB,
+        source: tsState.sourceFilter || 'all',
+        startMs: String(targetMs),
+        maxSec: '600',
+        audio: '0',
+        streamId: tsState.streamIdB,
+        _: String(Date.now()),
+      });
+      vidB.hidden = false;
+      vidB.muted = true;
+      vidB.style.opacity = '0';
+      vidB.src = `/api/tape/stream.mp4?${qB.toString()}`;
+      vidB.playbackRate = tsState.speed || 1;
+      vidB.onplaying = () => {
+        if (gen !== tsState.playGen) return;
+        vidB.style.opacity = '1';
+        vidB.playbackRate = tsState.speed || 1;
+      };
+      vidB.play().catch(() => {});
+    } else {
+      try { vidB.pause(); } catch {}
+      vidB.hidden = true;
+    }
+  }
+
   if (tsState.rafId) cancelAnimationFrame(tsState.rafId);
   tsState.rafId = requestAnimationFrame(() => tickTapePlayback(gen));
 }
@@ -19020,6 +19870,11 @@ function tickTapePlayback(gen) {
 
     if (tsState.audioOn && tl.hasAudio && !isCurrentPlayheadEmbeddedAudio(liveMs)) {
       syncTapeAudio(liveMs);
+    }
+
+    if (tsState.loopOn && tsState.inMs != null && tsState.outMs != null && tsState.outMs > tsState.inMs + 500 && liveMs >= tsState.outMs - 150) {
+      startTapePlayback(tsState.inMs);
+      return;
     }
 
     if (tsState.motionOnly && performance.now() > tsState.skipCooldownUntil && tsState.events.length) {
@@ -19056,8 +19911,8 @@ function stopTapePlayback(fetchHiRes = true) {
     cancelAnimationFrame(tsState.rafId);
     tsState.rafId = 0;
   }
-  const vid = $('tsVideo');
-  if (vid) {
+  [$('tsVideo'), $('tsVideoB')].forEach(vid => {
+    if (!vid) return;
     vid.onplaying = null;
     vid.onwaiting = null;
     vid.onended = null;
@@ -19067,18 +19922,21 @@ function stopTapePlayback(fetchHiRes = true) {
     try { vid.load(); } catch {}
     vid.style.opacity = '0';
     vid.hidden = true;
-  }
+  });
   const aud = $('tsAudio');
   if (aud) {
     try { aud.pause(); } catch {}
   }
   if ($('tsBuffering')) $('tsBuffering').hidden = true;
   if (wasPlaying) {
-    fetch('/api/tape/stream/stop', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ streamId: tsState.streamId }),
-    }).catch(() => {});
+    const stopIds = tsState.layoutMode === 'dual' ? [tsState.streamId, tsState.streamIdB] : [tsState.streamId];
+    stopIds.forEach(sid => {
+      fetch('/api/tape/stream/stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ streamId: sid }),
+      }).catch(() => {});
+    });
   }
   syncPlayControlsUI();
   if (fetchHiRes && tsState.timeline && tsState.timeline.segmentCount) {
@@ -19158,6 +20016,13 @@ function toggleStageFullscreen() {
 }
 
 function stepScrubSec(deltaSec) {
+  if (tsState.clipMode) {
+    const vid = $('tsVideo');
+    if (!vid) return;
+    const dur = isFinite(vid.duration) ? vid.duration : 999;
+    try { vid.currentTime = clamp((vid.currentTime || 0) + Number(deltaSec), 0, Math.max(0, dur - 0.05)); } catch {}
+    return;
+  }
   const wasPlaying = tsState.playing;
   const tl = tsState.timeline;
   if (!tl || !tl.segmentCount) return;
@@ -19167,10 +20032,25 @@ function stepScrubSec(deltaSec) {
 }
 
 function backToScrubMode() {
-  stopTapePlayback(false);
+  if (tsState.clipMode) exitSavedClipMode(true);
+  else stopTapePlayback(false);
 }
 
 function playTapeWindow() {
+  if (tsState.clipMode) {
+    const vid = $('tsVideo');
+    if (!vid) return;
+    if (vid.paused) {
+      vid.playbackRate = tsState.speed || 1;
+      vid.play().catch(() => {});
+      tsState.playing = true;
+    } else {
+      vid.pause();
+      tsState.playing = false;
+    }
+    syncPlayControlsUI();
+    return;
+  }
   if (tsState.playing) stopTapePlayback(true);
   else startTapePlayback(tsState.curMs);
 }
@@ -19368,10 +20248,16 @@ function updateHoverPopover(ev, canvas) {
   const clampedLeft = clamp(pxInRail, halfPop, Math.max(halfPop, railRect.width - halfPop));
   pop.hidden = false;
   pop.style.left = `${clampedLeft.toFixed(1)}px`;
+  const hitSet = (tsState.savedClips || []).find(c => hMs >= Number(c.startMs || 0) && hMs <= Number(c.endMs || 0));
   if ($('tsHoverTime')) $('tsHoverTime').textContent = fmtClock(hMs);
   if ($('tsHoverScore')) {
-    $('tsHoverScore').textContent = isGap ? 'GAP' : `motion ${eng.toFixed(1)}`;
-    $('tsHoverScore').style.color = isGap ? '#94a3b8' : (eng >= tsState.sensitivity ? '#86efac' : '#cbd5e1');
+    if (hitSet && !isGap) {
+      $('tsHoverScore').textContent = `🏋️ ${clipExTitle(hitSet)}`;
+      $('tsHoverScore').style.color = '#fde68a';
+    } else {
+      $('tsHoverScore').textContent = isGap ? 'GAP' : `motion ${eng.toFixed(1)}`;
+      $('tsHoverScore').style.color = isGap ? '#94a3b8' : (eng >= tsState.sensitivity ? '#86efac' : '#cbd5e1');
+    }
   }
 
   const hImg = $('tsHoverImg');
@@ -19551,6 +20437,59 @@ function wireTapeScrubber() {
   document.querySelectorAll('[data-tsstep]').forEach(btn => {
     btn.onclick = () => stepScrubSec(Number(btn.dataset.tsstep || 0));
   });
+  document.querySelectorAll('[data-tslayout]').forEach(btn => {
+    btn.onclick = () => setTsLayoutMode(btn.dataset.tslayout);
+  });
+  if ($('tsCamBSel')) {
+    $('tsCamBSel').onchange = () => {
+      const nextB = $('tsCamBSel').value;
+      if (!nextB) return;
+      const wasPlaying = tsState.playing;
+      const keepMs = tsState.curMs;
+      if (wasPlaying) stopTapePlayback(false);
+      tsState.cameraB = nextB;
+      syncTsStageLayout();
+      if (wasPlaying) startTapePlayback(keepMs);
+      else scrubToMs(keepMs, true);
+    };
+  }
+  if ($('tsFocusBBtn')) {
+    $('tsFocusBBtn').onclick = (e) => {
+      e.stopPropagation();
+      const focusCam = tsState.cameraB;
+      setTsLayoutMode('single');
+      if (focusCam && focusCam !== tsState.camera) selectTapeCamera(focusCam);
+    };
+  }
+  if ($('tsBackToTapeBtn')) {
+    $('tsBackToTapeBtn').onclick = (e) => {
+      e.stopPropagation();
+      exitSavedClipMode(true);
+    };
+  }
+  document.querySelectorAll('[data-tstab]').forEach(btn => {
+    btn.onclick = () => setTsSidebarTab(btn.dataset.tstab, true);
+  });
+  document.querySelectorAll('[data-tsspeed]').forEach(btn => {
+    btn.onclick = () => setTsSpeed(Number(btn.dataset.tsspeed || 1));
+  });
+  if ($('tsStepBackFrameBtn')) $('tsStepBackFrameBtn').onclick = () => stepTsFrame(-1);
+  if ($('tsStepFwdFrameBtn')) $('tsStepFwdFrameBtn').onclick = () => stepTsFrame(1);
+  if ($('tsLoopBtn')) $('tsLoopBtn').onclick = () => toggleTsLoop();
+  if ($('tsCastTvBtn')) $('tsCastTvBtn').onclick = () => castToGymTv(null);
+  if ($('vaultExSel')) {
+    $('vaultExSel').onchange = () => {
+      tsState.vaultExFilter = $('vaultExSel').value || '';
+      renderClipVault();
+    };
+  }
+  if ($('vaultCamSel')) {
+    $('vaultCamSel').onchange = () => {
+      tsState.vaultCamFilter = $('vaultCamSel').value || '';
+      renderClipVault();
+    };
+  }
+
   if ($('tsStage')) {
     $('tsStage').addEventListener('click', () => playTapeWindow());
     $('tsStage').addEventListener('dblclick', () => toggleStageFullscreen());
@@ -19563,13 +20502,6 @@ function wireTapeScrubber() {
   if ($('tsPlayBtn')) $('tsPlayBtn').onclick = () => playTapeWindow();
   if ($('tsMotionOnlyBtn')) $('tsMotionOnlyBtn').onclick = () => toggleMotionOnly();
   if ($('tsAudioBtn')) $('tsAudioBtn').onclick = () => toggleTapeAudio();
-  if ($('tsSpeedSel')) $('tsSpeedSel').onchange = () => {
-    const sp = Number($('tsSpeedSel').value || 1) || 1;
-    tsState.speed = sp;
-    if ($('tsVideo')) $('tsVideo').playbackRate = sp;
-    if ($('tsAudio')) $('tsAudio').playbackRate = sp;
-    syncPlayControlsUI();
-  };
 
   if ($('tsSensSlider')) $('tsSensSlider').oninput = () => {
     const val = Number($('tsSensSlider').value || 1.5);
@@ -21813,6 +22745,39 @@ def create_app(service: ArmoryCamService) -> Flask:
             }
         )
 
+    @app.post("/api/wallboard/replay")
+    def api_wallboard_replay() -> Response:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "Invalid replay payload"}), 400
+        if bool(body.get("clear", False)):
+            service.wallboard.set_replay(None)
+            return jsonify({"ok": True, "replay": None})
+        rep_url = str(body.get("url") or "").strip()
+        if not rep_url:
+            return jsonify({"ok": False, "error": "Missing clip/preview url"}), 400
+        rate = float(_parse_num(body.get("rate"), 1.0, 0.1, 4.0))
+        t0 = float(_parse_num(body.get("trimStartSec"), 0.0, 0.0, 3600.0))
+        t1 = float(_parse_num(body.get("trimEndSec"), 0.0, 0.0, 3600.0))
+        replay_obj = {
+            "id": f"desk_{uuid.uuid4().hex[:8]}",
+            "startedAtMs": int(time.time() * 1000),
+            "url": rep_url,
+            "title": str(body.get("title") or "Form Replay").strip(),
+            "subtitle": str(body.get("subtitle") or "").strip(),
+            "camera": str(body.get("camera") or "").strip(),
+            "rate": rate,
+            "trimStartSec": t0,
+            "trimEndSec": t1,
+        }
+        saved = service.wallboard.set_replay(replay_obj)
+        if bool(body.get("wake", True)):
+            with service.lock:
+                wcfg = WallboardConfig.from_dict(service.wallboard_cfg.to_dict())
+            if wcfg.enabled and service.adb.serial(wcfg):
+                service.trigger_adb_wake_async(force=False)
+        return jsonify({"ok": True, "replay": saved})
+
     @app.post("/api/wallboard/sleep")
     def api_wallboard_sleep() -> Response:
         body = request.get_json(silent=True) or {}
@@ -22728,8 +23693,20 @@ def create_app(service: ArmoryCamService) -> Flask:
 
     @app.get("/api/clips")
     def api_clips() -> Response:
-        limit = int(_parse_num(request.args.get("limit"), 30, 1, 200, as_int=True))
+        limit = int(_parse_num(request.args.get("limit"), 60, 1, 200, as_int=True))
         return jsonify({"clips": service.recent_clips(limit)})
+
+    @app.get("/api/clip/thumb")
+    def api_clip_thumb() -> Response:
+        lan_url = str(request.args.get("lanUrl") or "")
+        file_name = str(request.args.get("file") or "")
+        w = int(_parse_num(request.args.get("w"), 360, 120, 960, as_int=True))
+        jpg = service.get_clip_thumb_jpeg(lan_url=lan_url, file_name=file_name, width=w)
+        if not jpg:
+            return Response(b"", status=404)
+        resp = Response(jpg, mimetype="image/jpeg")
+        resp.headers["Cache-Control"] = "public, max-age=86400"
+        return resp
 
     @app.post("/api/clip/delete")
     def api_clip_delete() -> Response:

@@ -6289,9 +6289,24 @@ class ShowDirectorTests(unittest.TestCase):
             tl_alt = client.get("/api/tape/timeline?sessionId=w_nov21&camera=Rack%20Alt").get_json()
             self.assertEqual(tl_alt["scanStatus"], "ready")
 
-            # 7. Dashboard HTML exposes overhauled Workout & discrete Security NVR controls & zero legacy tokens
+            # 7. Dashboard HTML exposes overhauled Workout Film Room & discrete Security NVR controls & zero legacy tokens
             dash = client.get("/").get_data(as_text=True)
-            for tok in ("data-secview", "tsDaySel", "motionRecord247", "tsGapOverlay", "tsHoverPop", "tsSensSlider", "tsMotionOnlyBtn", "tsRescanBtn"):
+            for tok in (
+                "data-secview",
+                "data-tslayout",
+                "data-tsspeed",
+                "tsLoopBtn",
+                "tsCastTvBtn",
+                "data-tstab",
+                "vaultExSel",
+                "tsDaySel",
+                "motionRecord247",
+                "tsGapOverlay",
+                "tsHoverPop",
+                "tsSensSlider",
+                "tsMotionOnlyBtn",
+                "tsRescanBtn",
+            ):
                 self.assertIn(tok, dash, msg=f"Missing NVR UI token: {tok}")
             for dead_tok in ("alignBar", "pinRefBtn", "realignModeBtn", "driftNtfyBtn", "Secondary / Pinned"):
                 self.assertNotIn(dead_tok, dash)
@@ -10154,6 +10169,109 @@ class ShowDirectorTests(unittest.TestCase):
             self.assertEqual(pack_resp.status_code, 200)
             pack_json = pack_resp.get_json()
             self.assertGreater(len(pack_json.get("frames") or []), 0)
+        finally:
+            svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_film_room_timeline_cache_clip_thumb_and_wallboard_replay(self) -> None:
+        ff = ac.resolve_tool_bin("ffmpeg", "ARMORY_CAM_FFMPEG")
+        if not (shutil.which(ff) or Path(ff).is_file()):
+            self.skipTest("ffmpeg unavailable")
+        tmp = Path(tempfile.mkdtemp(prefix="armory_filmroom_"))
+        svc = ac.ArmoryCamService(root_dir=tmp)
+        try:
+            app = ac.create_app(svc)
+            client = app.test_client()
+            client.post(
+                "/api/config",
+                json={
+                    "cameras": [
+                        {"name": "Rack Cam", "slug": "rack_cam", "rtspUrl": "", "enabled": True, "defish": False},
+                    ]
+                },
+            )
+            sess_id = "w_film_test"
+            cam_dir = svc.tapes_root / sess_id / "rack_cam"
+            cam_dir.mkdir(parents=True, exist_ok=True)
+            t0_ms = int(datetime(2026, 11, 28, 18, 0, 0).timestamp() * 1000)
+            (svc.tapes_root / sess_id / "session.json").write_text(
+                json.dumps({"sessionId": sess_id, "name": "Upper 1", "kind": "workout", "startedMs": t0_ms}),
+                encoding="utf-8",
+            )
+            for i in range(4):
+                seg_ms = t0_ms + i * 2000
+                seg_dt = datetime.fromtimestamp(seg_ms / 1000.0)
+                seg_p = cam_dir / f"seg_{seg_dt.strftime('%Y%m%d_%H%M%S')}.ts"
+                subprocess.run(
+                    [
+                        ff, "-y", "-hide_banner", "-loglevel", "error",
+                        "-f", "lavfi", "-i", "testsrc=size=320x180:rate=10:duration=2",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(seg_p),
+                    ],
+                    check=True,
+                    timeout=15,
+                )
+
+            # Save a real MP4 clip inside the workout window
+            clip_resp = client.post(
+                "/api/clip",
+                json={
+                    "sessionId": sess_id,
+                    "source": "workout",
+                    "exName": "Bench Press",
+                    "startMs": t0_ms,
+                    "endMs": t0_ms + 6000,
+                    "cameras": ["Rack Cam"],
+                    "includeAudio": False,
+                },
+            )
+            self.assertEqual(clip_resp.status_code, 200)
+            clip_json = clip_resp.get_json()
+            self.assertTrue(clip_json.get("ok"))
+            lan_url = clip_json["lanUrl"]
+
+            # 1. /api/clip/thumb extracts & caches valid JPEG
+            th_resp = client.get(f"/api/clip/thumb?lanUrl={urllib.parse.quote(lan_url)}&w=320")
+            self.assertEqual(th_resp.status_code, 200)
+            self.assertEqual(th_resp.mimetype, "image/jpeg")
+            self.assertGreater(len(th_resp.data), 500)
+            self.assertTrue(any((svc.clips_root / ".thumbs").glob("*_320.jpg")))
+
+            # 2. tape_timeline includes savedClips overlay and populates _timeline_cache once ready
+            svc._save_motion_v2(
+                sess_id,
+                {
+                    "version": ac.MOTION_RESCAN_VERSION,
+                    "views": {
+                        "rack_cam": {
+                            "cropKey": svc._crop_cache_key(svc.cameras[0]),
+                            "scores": {p.name: 3.5 for p in cam_dir.glob("seg_*.ts")},
+                        }
+                    },
+                },
+            )
+            tl1 = client.get(f"/api/tape/timeline?sessionId={sess_id}&camera=Rack%20Cam&source=workout&buckets=80").get_json()
+            self.assertEqual(len(tl1.get("savedClips") or []), 1)
+            self.assertEqual(tl1["savedClips"][0]["exName"], "Bench Press")
+            self.assertGreater(len(svc._timeline_cache), 0)
+            tl2 = client.get(f"/api/tape/timeline?sessionId={sess_id}&camera=Rack%20Cam&source=workout&buckets=80").get_json()
+            self.assertEqual(tl2.get("savedClips"), tl1.get("savedClips"))
+
+            # 3. POST /api/wallboard/replay sets and clears wallboard replay payload
+            wb_res = client.post(
+                "/api/wallboard/replay",
+                json={"url": lan_url, "title": "Bench Press", "camera": "Rack Cam", "rate": 0.5, "wake": False},
+            )
+            self.assertEqual(wb_res.status_code, 200)
+            wb_json = wb_res.get_json()
+            self.assertTrue(wb_json.get("ok"))
+            self.assertEqual(wb_json["replay"]["rate"], 0.5)
+            snap = json.loads(svc.wallboard.current_state_json())
+            self.assertEqual((snap.get("replay") or {}).get("url"), lan_url)
+            clr = client.post("/api/wallboard/replay", json={"clear": True}).get_json()
+            self.assertTrue(clr.get("ok"))
+            snap2 = json.loads(svc.wallboard.current_state_json())
+            self.assertNotIn("replay", snap2)
         finally:
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
