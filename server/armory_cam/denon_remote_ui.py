@@ -4,7 +4,7 @@ DENON_REMOTE_HTML = """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Denon AVR-3313CI Remote · The Armory</title>
 <style>
   :root{
@@ -13,8 +13,8 @@ DENON_REMOTE_HTML = """<!doctype html>
     --amber:#f59e0b;--red:#ef4444;--purple:#a855f7;
   }
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
-  body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding-bottom:36px}
-  .wrap{max-width:640px;margin:0 auto;padding:12px 14px}
+  body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding-bottom:36px;touch-action:pan-y}
+  .wrap{max-width:640px;margin:0 auto;padding:12px 14px;touch-action:pan-y}
   .head{position:sticky;top:0;z-index:20;background:rgba(8,12,18,.94);backdrop-filter:blur(10px);border-bottom:1px solid var(--line);padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px}
   .title-wrap{min-width:0}
   .title{font-weight:900;font-size:16px;letter-spacing:.03em;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -24,30 +24,40 @@ DENON_REMOTE_HTML = """<!doctype html>
   .pill.live{background:rgba(46,160,255,.18);color:#7cc4ff}
   .pill.warn{background:rgba(245,158,11,.20);color:#fcd34d}
   .pill.err{background:rgba(239,68,68,.20);color:#fca5a5}
-  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:13px 14px;margin-top:12px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:13px 14px;margin-top:12px;touch-action:pan-y}
   .card-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
   .eyebrow{font-size:11px;font-weight:900;letter-spacing:.08em;text-transform:uppercase;color:#7cc4ff}
-  .btn{border:1px solid var(--line);background:#172233;color:var(--fg);font:700 13px/1.2 inherit;border-radius:10px;padding:10px 12px;min-height:42px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;transition:transform .06s ease,border-color .14s ease,background-color .14s ease;text-decoration:none}
+  .btn{border:1px solid var(--line);background:#172233;color:var(--fg);font:700 13px/1.2 inherit;border-radius:10px;padding:10px 12px;min-height:42px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;transition:transform .06s ease,border-color .14s ease,background-color .14s ease;text-decoration:none;touch-action:manipulation;user-select:none;-webkit-user-select:none;max-width:100%}
   .btn:active{transform:scale(.97)}
-  .btn.sm{min-height:34px;padding:6px 10px;font-size:12px;border-radius:8px}
+  .btn.sm{min-height:36px;padding:6px 10px;font-size:12px;border-radius:8px}
   .btn.active{background:rgba(46,160,255,.22);border-color:var(--blue);color:#eaf4ff}
   .btn.ok.active,.btn.ok{background:rgba(34,197,94,.16);border-color:rgba(34,197,94,.5);color:#bbf7d0}
   .btn.night.active{background:rgba(245,158,11,.22);border-color:var(--amber);color:#fde68a}
   .btn.red{background:rgba(239,68,68,.16);border-color:rgba(239,68,68,.5);color:#fecaca}
+  .btn.armed{background:rgba(245,158,11,.28);border-color:var(--amber);color:#fde68a}
   .grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
   .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
   .grid4{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
+  .grid3 .btn,.grid2 .btn,.grid4 .btn{white-space:normal;text-align:center;line-height:1.25;padding:8px 6px;min-width:0}
+  .vol-row .btn,.tone-row .btn,.trim-ctrl .btn{white-space:nowrap;flex-shrink:0}
   .vol-row{display:flex;align-items:center;gap:8px}
   .vol-read{flex:1;text-align:center;font-weight:900;font-size:20px;font-variant-numeric:tabular-nums;background:var(--inset);border:1px solid var(--line);border-radius:10px;padding:7px 8px}
   .vol-sub{display:block;font-size:11px;font-weight:600;color:var(--mut)}
-  input[type=range]{width:100%;accent-color:var(--blue);height:28px;cursor:pointer}
-  .slider-row{margin-top:10px;display:flex;align-items:center;gap:10px}
-  .trim-row{background:var(--inset);border:1px solid var(--line);border-radius:11px;padding:9px 10px;margin-top:8px}
-  .trim-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}
+  .meter-row{margin-top:10px;display:flex;align-items:center;gap:8px;pointer-events:none}
+  .meter{pointer-events:none;position:relative;height:8px;border-radius:999px;background:#1a2535;overflow:hidden;flex:1;min-width:24px;border:1px solid #243247}
+  .meter-zero{position:absolute;left:50%;top:0;bottom:0;width:2px;margin-left:-1px;background:rgba(255,255,255,.32);z-index:2;pointer-events:none}
+  .meter-fill{position:absolute;top:0;bottom:0;left:0;background:var(--blue);border-radius:999px;transition:width .12s ease;pointer-events:none}
+  .meter-bar{position:absolute;top:0;bottom:0;border-radius:999px;transition:left .12s ease,width .12s ease;pointer-events:none}
+  .meter-bar.pos{background:var(--blue)}
+  .meter-bar.neg{background:var(--amber)}
+  .tone-row{margin-top:10px;display:flex;align-items:center;gap:7px}
+  .tone-lbl{min-width:46px;font-size:12px;font-weight:800}
+  .trim-row{background:var(--inset);border:1px solid var(--line);border-radius:11px;padding:9px 10px;margin-top:8px;touch-action:pan-y}
+  .trim-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
   .trim-lbl{font-weight:800;font-size:13px}
   .trim-sub{font-size:11px;color:var(--mut);font-weight:600}
-  .trim-ctrl{display:flex;align-items:center;gap:7px}
-  .trim-val{min-width:56px;text-align:right;font-weight:800;font-size:13px;font-variant-numeric:tabular-nums;color:#7cc4ff}
+  .trim-ctrl{display:flex;align-items:center;gap:6px}
+  .trim-val{min-width:54px;text-align:right;font-weight:800;font-size:13px;font-variant-numeric:tabular-nums;color:#7cc4ff}
   .toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#0f172a;border:1px solid var(--blue);color:#fff;padding:8px 14px;border-radius:999px;font-size:12px;font-weight:700;z-index:50;opacity:0;pointer-events:none;transition:opacity .18s ease;box-shadow:0 8px 24px rgba(0,0,0,.5)}
   .toast.show{opacity:1}
   .sig-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px}
@@ -100,9 +110,9 @@ DENON_REMOTE_HTML = """<!doctype html>
       <button class="btn" id="volUp1" type="button">+1</button>
       <button class="btn" id="volUp3" type="button">+3</button>
     </div>
-    <div class="slider-row">
+    <div class="meter-row" aria-hidden="true">
       <span style="font-size:11px;color:var(--mut)">-60</span>
-      <input id="volSlider" type="range" min="-60" max="-5" step="0.5" value="-25">
+      <div class="meter"><div id="volMeter" class="meter-fill" style="width:0%"></div></div>
       <span style="font-size:11px;color:var(--mut)">-5</span>
     </div>
   </section>
@@ -140,15 +150,21 @@ DENON_REMOTE_HTML = """<!doctype html>
       <button id="cinemaEqBtn" class="btn sm" type="button">Cinema EQ: OFF</button>
       <button id="toneCtrlBtn" class="btn sm" type="button">Tone Control: ON</button>
     </div>
-    <div class="slider-row">
-      <span style="min-width:52px;font-size:12px;font-weight:700">Bass</span>
-      <input id="bassSlider" type="range" min="-6" max="6" step="1" value="0">
+    <div class="tone-row">
+      <span class="tone-lbl">Bass</span>
+      <button class="btn sm" id="bassDn" type="button">-1</button>
+      <div class="meter" aria-hidden="true"><div class="meter-zero"></div><div id="bassBar" class="meter-bar pos" style="left:50%;width:0%"></div></div>
       <span id="bassVal" class="trim-val">0 dB</span>
+      <button class="btn sm" id="bassUp" type="button">+1</button>
+      <button class="btn sm" id="bassZero" type="button">0</button>
     </div>
-    <div class="slider-row">
-      <span style="min-width:52px;font-size:12px;font-weight:700">Treble</span>
-      <input id="trebleSlider" type="range" min="-6" max="6" step="1" value="0">
+    <div class="tone-row">
+      <span class="tone-lbl">Treble</span>
+      <button class="btn sm" id="trebleDn" type="button">-1</button>
+      <div class="meter" aria-hidden="true"><div class="meter-zero"></div><div id="trebleBar" class="meter-bar pos" style="left:50%;width:0%"></div></div>
       <span id="trebleVal" class="trim-val">+4 dB</span>
+      <button class="btn sm" id="trebleUp" type="button">+1</button>
+      <button class="btn sm" id="trebleZero" type="button">0</button>
     </div>
   </section>
 
@@ -173,7 +189,7 @@ DENON_REMOTE_HTML = """<!doctype html>
     </div>
     <div class="grid2" style="margin-top:8px">
       <button class="btn ok sm" data-cmds="PWON" type="button">Power ON</button>
-      <button class="btn red sm" data-cmds="PWSTANDBY" type="button">Standby</button>
+      <button id="standbyBtn" class="btn red sm" type="button">Standby</button>
     </div>
   </section>
 </main>
@@ -196,6 +212,70 @@ let volDebounce = null;
 let toneDebounce = null;
 const cvDebounce = {};
 let editingUntil = 0;
+
+let curVolDb = -25;
+let curBassDb = 0;
+let curTrebleDb = 0;
+const curCvDb = { CVC: 0, CVFL: 0, CVFR: 0, CVSL: 0, CVSR: 0 };
+
+const touchStart = { x: 0, y: 0 };
+let lastScrollMs = 0;
+
+window.addEventListener('touchstart', e => {
+  if (e.touches && e.touches[0]) {
+    touchStart.x = e.touches[0].clientX;
+    touchStart.y = e.touches[0].clientY;
+  }
+}, { passive: true });
+
+window.addEventListener('touchmove', e => {
+  if (e.touches && e.touches[0]) {
+    const dx = e.touches[0].clientX - touchStart.x;
+    const dy = e.touches[0].clientY - touchStart.y;
+    if (Math.hypot(dx, dy) > 8) lastScrollMs = Date.now();
+  }
+}, { passive: true });
+
+window.addEventListener('scroll', () => {
+  lastScrollMs = Date.now();
+}, { passive: true });
+
+function isScrollGuarded() {
+  return (Date.now() - lastScrollMs) < 180;
+}
+
+function onTap(el, fn) {
+  if (!el) return;
+  el.addEventListener('click', e => {
+    if (isScrollGuarded()) return;
+    fn(e);
+  });
+}
+
+function wireTwoTap(btn, idleLabel, armedLabel, fn) {
+  if (!btn) return;
+  let timer = null;
+  onTap(btn, () => {
+    if (!btn.dataset.armed) {
+      btn.dataset.armed = '1';
+      btn.classList.add('armed');
+      btn.textContent = armedLabel;
+      toast('Tap again within 3s to confirm');
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        delete btn.dataset.armed;
+        btn.classList.remove('armed');
+        btn.textContent = idleLabel;
+      }, 3000);
+      return;
+    }
+    clearTimeout(timer);
+    delete btn.dataset.armed;
+    btn.classList.remove('armed');
+    btn.textContent = idleLabel;
+    fn();
+  });
+}
 
 function toast(msg) {
   const el = $('toast');
@@ -228,46 +308,66 @@ function dbToCvCmd(ch, db) {
   return ch + ' ' + String(whole).padStart(2, '0') + (half ? '5' : '');
 }
 
+function updateVolUI(v) {
+  const clamped = Math.max(-60, Math.min(-5, Number(v)));
+  $('volDb').textContent = fmtDb(clamped);
+  $('volAbs').textContent = `Vol ${(80 + clamped).toFixed(1)}`;
+  const pct = Math.max(0, Math.min(100, ((clamped + 60) / 55) * 100));
+  $('volMeter').style.width = pct.toFixed(1) + '%';
+}
+
+function updateCenterBar(el, val, maxAbs) {
+  if (!el) return;
+  const clamped = Math.max(-maxAbs, Math.min(maxAbs, Number(val) || 0));
+  const wPct = (Math.abs(clamped) / maxAbs) * 50;
+  if (clamped >= 0) {
+    el.className = 'meter-bar pos';
+    el.style.left = '50%';
+    el.style.width = wPct.toFixed(1) + '%';
+  } else {
+    el.className = 'meter-bar neg';
+    el.style.left = (50 - wPct).toFixed(1) + '%';
+    el.style.width = wPct.toFixed(1) + '%';
+  }
+}
+
 function buildTrimRows() {
   const root = $('trimList');
   root.innerHTML = CHANNELS.map(c => `
     <div class="trim-row" data-ch="${c.key}">
       <div class="trim-top">
         <div><span class="trim-lbl">${c.label}</span> <span class="trim-sub">· ${c.sub}</span></div>
-        <button class="btn sm" data-solo="${c.key}" type="button">Solo</button>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span id="val_${c.key}" class="trim-val">0 dB</span>
+          <button class="btn sm" data-solo="${c.key}" type="button">Solo</button>
+        </div>
       </div>
       <div class="trim-ctrl">
+        <button class="btn sm" data-step="${c.key}:-2" type="button">-2</button>
         <button class="btn sm" data-step="${c.key}:-1" type="button">-1</button>
-        <input id="sl_${c.key}" type="range" min="-12" max="12" step="0.5" value="0">
+        <div class="meter" aria-hidden="true"><div class="meter-zero"></div><div id="bar_${c.key}" class="meter-bar pos" style="left:50%;width:0%"></div></div>
         <button class="btn sm" data-step="${c.key}:1" type="button">+1</button>
-        <span id="val_${c.key}" class="trim-val">0 dB</span>
+        <button class="btn sm" data-step="${c.key}:2" type="button">+2</button>
       </div>
     </div>
   `).join('');
 
-  CHANNELS.forEach(c => {
-    const sl = $('sl_' + c.key);
-    sl.addEventListener('input', () => {
-      editingUntil = Date.now() + 2500;
-      $('val_' + c.key).textContent = fmtDb(sl.value);
-      clearTimeout(cvDebounce[c.key]);
-      cvDebounce[c.key] = setTimeout(() => sendCmds([dbToCvCmd(c.key, sl.value)], `${c.label} ${fmtDb(sl.value)}`), 160);
-    });
-  });
-
   root.querySelectorAll('[data-step]').forEach(btn => {
-    btn.addEventListener('click', () => {
+    onTap(btn, () => {
       const [ch, dStr] = btn.dataset.step.split(':');
-      const cur = Number($('sl_' + ch).value || 0);
-      const nxt = Math.max(-12, Math.min(12, cur + Number(dStr)));
-      $('sl_' + ch).value = nxt;
+      const cur = Number(curCvDb[ch] ?? 0);
+      const nxt = Math.max(-12, Math.min(12, Math.round((cur + Number(dStr)) * 2) / 2));
+      curCvDb[ch] = nxt;
+      editingUntil = Date.now() + 2500;
       $('val_' + ch).textContent = fmtDb(nxt);
-      sendCmds([dbToCvCmd(ch, nxt)], `${ch} ${fmtDb(nxt)}`);
+      updateCenterBar($('bar_' + ch), nxt, 12);
+      clearTimeout(cvDebounce[ch]);
+      cvDebounce[ch] = setTimeout(() => sendCmds([dbToCvCmd(ch, nxt)], `${ch} ${fmtDb(nxt)}`), 220);
     });
   });
 
   root.querySelectorAll('[data-solo]').forEach(btn => {
-    btn.addEventListener('click', () => {
+    onTap(btn, () => {
       const target = btn.dataset.solo;
       const cmds = CHANNELS.map(c => `${c.key} ${c.key === target ? '54' : '38'}`);
       sendCmds(cmds, `Solo ${target} (+4 dB, others -12 dB)`);
@@ -308,9 +408,9 @@ function renderState(st) {
   $('qmMovie').classList.toggle('active', !nmOn && isDolby && (st.dco || 'OFF') === 'OFF');
 
   if (Date.now() > editingUntil && st.volumeDb != null) {
-    $('volDb').textContent = fmtDb(st.volumeDb);
-    $('volAbs').textContent = `Vol ${st.volumeAbs != null ? st.volumeAbs : (80 + Number(st.volumeDb)).toFixed(1)}`;
-    $('volSlider').value = Math.max(-60, Math.min(-5, Number(st.volumeDb)));
+    curVolDb = Math.max(-60, Math.min(-5, Number(st.volumeDb)));
+    updateVolUI(curVolDb);
+    if (st.volumeAbs != null) $('volAbs').textContent = `Vol ${st.volumeAbs}`;
   }
   $('muteBtn').classList.toggle('active', !!st.muted);
   $('muteBtn').textContent = st.muted ? '🔊 Unmute' : '🔇 Mute';
@@ -342,17 +442,18 @@ function renderState(st) {
   $('toneCtrlBtn').classList.toggle('active', toneOn);
 
   if (Date.now() > editingUntil) {
-    const bDb = Number(st.bassDb ?? 0);
-    const tDb = Number(st.trebleDb ?? 0);
-    $('bassSlider').value = bDb;
-    $('bassVal').textContent = fmtDb(bDb);
-    $('trebleSlider').value = tDb;
-    $('trebleVal').textContent = fmtDb(tDb);
+    curBassDb = Math.max(-6, Math.min(6, Number(st.bassDb ?? 0)));
+    curTrebleDb = Math.max(-6, Math.min(6, Number(st.trebleDb ?? 0)));
+    $('bassVal').textContent = fmtDb(curBassDb);
+    updateCenterBar($('bassBar'), curBassDb, 6);
+    $('trebleVal').textContent = fmtDb(curTrebleDb);
+    updateCenterBar($('trebleBar'), curTrebleDb, 6);
     const cvDb = st.cvDb || {};
     CHANNELS.forEach(c => {
-      const v = Number(cvDb[c.key] ?? 0);
-      $('sl_' + c.key).value = v;
+      const v = Math.max(-12, Math.min(12, Number(cvDb[c.key] ?? 0)));
+      curCvDb[c.key] = v;
       $('val_' + c.key).textContent = fmtDb(v);
+      updateCenterBar($('bar_' + c.key), v, 12);
     });
   }
 
@@ -408,64 +509,90 @@ async function setNightMode(enabled) {
   }
 }
 
+function stepVol(delta) {
+  curVolDb = Math.max(-60, Math.min(-5, Math.round((curVolDb + delta) * 2) / 2));
+  editingUntil = Date.now() + 2500;
+  updateVolUI(curVolDb);
+  clearTimeout(volDebounce);
+  volDebounce = setTimeout(() => sendCmds([dbToMvCmd(curVolDb)], fmtDb(curVolDb)), 200);
+}
+
+function stepTone(kind, nextVal) {
+  const clamped = Math.max(-6, Math.min(6, Math.round(nextVal)));
+  editingUntil = Date.now() + 2500;
+  if (kind === 'bass') {
+    curBassDb = clamped;
+    $('bassVal').textContent = fmtDb(clamped);
+    updateCenterBar($('bassBar'), clamped, 6);
+    clearTimeout(toneDebounce);
+    toneDebounce = setTimeout(() => sendCmds(['PSTONE CTRL ON', `PSBAS ${String(50 + clamped).padStart(2, '0')}`], `Bass ${fmtDb(clamped)}`), 200);
+  } else {
+    curTrebleDb = clamped;
+    $('trebleVal').textContent = fmtDb(clamped);
+    updateCenterBar($('trebleBar'), clamped, 6);
+    clearTimeout(toneDebounce);
+    toneDebounce = setTimeout(() => sendCmds(['PSTONE CTRL ON', `PSTRE ${String(50 + clamped).padStart(2, '0')}`], `Treble ${fmtDb(clamped)}`), 200);
+  }
+}
+
 buildTrimRows();
 
-$('refreshBtn').onclick = () => { editingUntil = 0; pollLive(); toast('Refreshed'); };
-$('qmMovie').onclick = async () => {
+function resetPendingEdits() {
+  editingUntil = 0;
+  clearTimeout(volDebounce);
+  clearTimeout(toneDebounce);
+  Object.keys(cvDebounce).forEach(k => clearTimeout(cvDebounce[k]));
+}
+
+onTap($('refreshBtn'), () => { resetPendingEdits(); pollLive(); toast('Refreshed'); });
+onTap($('qmMovie'), async () => {
+  resetPendingEdits();
   if (live && live.nightMode && live.nightMode.enabled) {
     await setNightMode(false);
   }
   await sendCmds(['MSDOLBY DIGITAL', 'PSMODE:CINEMA', 'PSDCO OFF', 'CVFL 50', 'CVFR 50', 'CVC 50', 'CVSL 50', 'CVSR 50'], 'Movie (Dolby 5.1)');
-};
-$('qmNight').onclick = () => setNightMode(true);
-$('qmNormal').onclick = () => setNightMode(false);
-
-$('volDn3').onclick = () => { const v = Number($('volSlider').value) - 3; sendCmds([dbToMvCmd(v)], fmtDb(v)); };
-$('volDn1').onclick = () => { const v = Number($('volSlider').value) - 1; sendCmds([dbToMvCmd(v)], fmtDb(v)); };
-$('volUp1').onclick = () => { const v = Number($('volSlider').value) + 1; sendCmds([dbToMvCmd(v)], fmtDb(v)); };
-$('volUp3').onclick = () => { const v = Number($('volSlider').value) + 3; sendCmds([dbToMvCmd(v)], fmtDb(v)); };
-$('volSlider').addEventListener('input', () => {
-  editingUntil = Date.now() + 2500;
-  const v = Number($('volSlider').value);
-  $('volDb').textContent = fmtDb(v);
-  $('volAbs').textContent = `Vol ${(80 + v).toFixed(1)}`;
-  clearTimeout(volDebounce);
-  volDebounce = setTimeout(() => sendCmds([dbToMvCmd(v)], fmtDb(v)), 150);
 });
-$('muteBtn').onclick = () => sendCmds([live && live.muted ? 'MUOFF' : 'MUON'], live && live.muted ? 'Unmuted' : 'Muted');
+onTap($('qmNight'), () => { resetPendingEdits(); setNightMode(true); });
+onTap($('qmNormal'), () => { resetPendingEdits(); setNightMode(false); });
+
+onTap($('volDn3'), () => stepVol(-3));
+onTap($('volDn1'), () => stepVol(-1));
+onTap($('volUp1'), () => stepVol(1));
+onTap($('volUp3'), () => stepVol(3));
+onTap($('muteBtn'), () => sendCmds([live && live.muted ? 'MUOFF' : 'MUON'], live && live.muted ? 'Unmuted' : 'Muted'));
 
 document.querySelectorAll('[data-cmds]').forEach(btn => {
-  btn.addEventListener('click', () => sendCmds(btn.dataset.cmds.split(','), btn.textContent.trim()));
+  onTap(btn, () => sendCmds(btn.dataset.cmds.split(','), btn.textContent.trim()));
 });
 document.querySelectorAll('[data-dco]').forEach(btn => {
-  btn.addEventListener('click', () => sendCmds([`PSDCO ${btn.dataset.dco}`], `D.COMP ${btn.dataset.dco}`));
+  onTap(btn, () => sendCmds([`PSDCO ${btn.dataset.dco}`], `D.COMP ${btn.dataset.dco}`));
 });
-$('cinemaEqBtn').onclick = () => {
+onTap($('cinemaEqBtn'), () => {
   const next = (live && live.cinemaEq === 'ON') ? 'OFF' : 'ON';
   sendCmds([`PSCINEMA EQ.${next}`], `Cinema EQ ${next}`);
-};
-$('toneCtrlBtn').onclick = () => {
+});
+onTap($('toneCtrlBtn'), () => {
   const next = (live && live.toneCtrl === 'ON') ? 'OFF' : 'ON';
   sendCmds([`PSTONE CTRL ${next}`], `Tone Control ${next}`);
-};
-$('bassSlider').addEventListener('input', () => {
-  editingUntil = Date.now() + 2500;
-  const v = Number($('bassSlider').value);
-  $('bassVal').textContent = fmtDb(v);
-  clearTimeout(toneDebounce);
-  toneDebounce = setTimeout(() => sendCmds(['PSTONE CTRL ON', `PSBAS ${String(50 + v).padStart(2, '0')}`], `Bass ${fmtDb(v)}`), 160);
 });
-$('trebleSlider').addEventListener('input', () => {
-  editingUntil = Date.now() + 2500;
-  const v = Number($('trebleSlider').value);
-  $('trebleVal').textContent = fmtDb(v);
-  clearTimeout(toneDebounce);
-  toneDebounce = setTimeout(() => sendCmds(['PSTONE CTRL ON', `PSTRE ${String(50 + v).padStart(2, '0')}`], `Treble ${fmtDb(v)}`), 160);
+
+onTap($('bassDn'), () => stepTone('bass', curBassDb - 1));
+onTap($('bassUp'), () => stepTone('bass', curBassDb + 1));
+onTap($('bassZero'), () => stepTone('bass', 0));
+onTap($('trebleDn'), () => stepTone('treble', curTrebleDb - 1));
+onTap($('trebleUp'), () => stepTone('treble', curTrebleDb + 1));
+onTap($('trebleZero'), () => stepTone('treble', 0));
+
+wireTwoTap($('cvResetBtn'), 'Reset All 0 dB', 'Tap again: Reset 0 dB', () => {
+  resetPendingEdits();
+  sendCmds(['CVZRL'], 'All speaker trims reset to 0 dB');
 });
-$('cvResetBtn').onclick = () => sendCmds(['CVZRL'], 'All speaker trims reset to 0 dB');
+wireTwoTap($('standbyBtn'), 'Standby', 'Tap again: Standby', () => {
+  sendCmds(['PWSTANDBY'], 'Standby');
+});
 
 document.querySelectorAll('[data-mon]').forEach(btn => {
-  btn.addEventListener('click', async () => {
+  onTap(btn, async () => {
     const action = btn.dataset.mon;
     toast('Switching HDMI Out…');
     try {

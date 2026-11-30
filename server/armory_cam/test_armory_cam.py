@@ -8690,12 +8690,15 @@ class ShowDirectorTests(unittest.TestCase):
             app = ac.create_app(svc)
             client = app.test_client()
 
-            # 1. GET /denon HTML page
+            # 1. GET /denon HTML page (no range sliders that misfire on mobile scroll)
             pg = client.get("/denon")
             self.assertEqual(pg.status_code, 200)
             html = pg.get_data(as_text=True)
             for needle in ("Movie (Dolby 5.1)", "Night Mode", "D.COMP", "Center", "Cinema EQ"):
                 self.assertIn(needle, html)
+            self.assertNotIn('type="range"', html)
+            self.assertNotIn("type=range", html)
+            self.assertIn("touch-action:pan-y", html.replace(" ", ""))
 
             # 2. GET /api/audio/denon/live parses Telnet + signal metadata accurately
             lv = client.get("/api/audio/denon/live")
