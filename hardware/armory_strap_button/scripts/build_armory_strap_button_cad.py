@@ -1095,19 +1095,9 @@ def _write_spec_json(path, title, h_total, comb_z, req_z, z_wire, snaps_spec, xi
 def main():
     os.makedirs(MODELS_DIR, exist_ok=True)
 
-    b301, lm301, lp301, sn301, xs301, h301 = build_v301_pebble()
     b31, v31_lids, sn31, xs31, h31, b31_sat = build_v31_pebble()
-    btn_cap = build_button_cap()
-    halo_frame = build_halo_frame()
 
     for lbl, b, lm in [
-        ("v3.0.1 Slim Pebble", b301, lm301),
-        ("v3.1 A1 Same-Side 45-deg Corner", b31, v31_lids["a1"][0]),
-        ("v3.1 A2 Opp-Side 45-deg Corner", b31, v31_lids["a2"][0]),
-        ("v3.1 B1 Same-Side Flat Countersink", b31, v31_lids["b1"][0]),
-        ("v3.1 B2 Opp-Side Flat Countersink", b31, v31_lids["b2"][0]),
-        ("v3.3 A2 Opp-Side + Sunday 2-Notch Base", b31, v31_lids["v33_a2"][0]),
-        ("v3.3 A2 Opp-Side + Saturday 1-Notch Base", b31_sat, v31_lids["v33_a2"][0]),
         ("v3.4 A2 Opp-Side + Sunday 2-Notch Base", b31, v31_lids["v34_a2"][0]),
         ("v3.4 A2 Opp-Side + Saturday 1-Notch Base", b31_sat, v31_lids["v34_a2"][0]),
     ]:
@@ -1117,27 +1107,14 @@ def main():
         assert vol < 0.15, f"Mated collision in {lbl}: {vol:.4f} mm^3"
 
     exports = [
-        ("armoryclicker_v301_base.step", b301),
-        ("armoryclicker_v301_lid.step", lp301),
         ("armoryclicker_v31_base.step", b31),
-        ("armoryclicker_v31_lid_a1_corner_same.step", v31_lids["a1"][1]),
-        ("armoryclicker_v31_lid_a2_corner_opp.step", v31_lids["a2"][1]),
-        ("armoryclicker_v31_lid_b1_flat_same.step", v31_lids["b1"][1]),
-        ("armoryclicker_v31_lid_b2_flat_opp.step", v31_lids["b2"][1]),
-        ("armoryclicker_v33_lid_a2_corner_opp.step", v31_lids["v33_a2"][1]),
         ("armoryclicker_v34_lid_a2_corner_opp.step", v31_lids["v34_a2"][1]),
-        ("armoryclicker_button_cap.step", btn_cap),
-        ("armoryclicker_halo_frame.step", halo_frame),
     ]
     for fn, part in exports:
         p = os.path.join(MODELS_DIR, fn)
         export_step(part, p)
         print(f"  - {fn} ({os.path.getsize(p):,} bytes)")
 
-    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v301.json"), "ArmoryClicker v3.2 Slim Soap-Bar (67.6 x 38.6 x 8.9 mm)", h301, 3.50, 7.55, 6.45, sn301, xs301, with_mic=False)
-    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v31_a1.json"), "ArmoryClicker v3.2 Same-Side +Mic (67.6 x 38.6 x 10.7 mm)", h31, 4.90, 9.50, 6.45, sn31, xs31, with_mic=True, mic_side_y=1)
-    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v31_a2.json"), "ArmoryClicker v3.2 Opp-Side +Mic (67.6 x 38.6 x 10.7 mm)", h31, 4.90, 9.50, 6.45, sn31, xs31, with_mic=True, mic_side_y=-1)
-    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v33_a2.json"), "ArmoryClicker v3.3 A2 Opp-Side +Mic (67.6 x 38.6 x 10.7 mm)", h31, 4.90, 9.50, 6.45, sn31, xs31, with_mic=True, mic_side_y=-1)
     _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v34_a2.json"), "ArmoryClicker v3.4 A2 Opp-Side +Mic (67.6 x 38.6 x 10.7 mm)", h31, 4.90, 9.50, 6.45, sn31, xs31, with_mic=True, mic_side_y=-1)
 
 

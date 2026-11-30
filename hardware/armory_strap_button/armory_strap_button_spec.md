@@ -46,17 +46,8 @@
 | `SW1` | **Tactile Push-Button Switch** | 1 | `6.05 × 6.05 × 5.11 mm` (`3.86 mm` body) 4-pin | Oversized scoop-paddle trigger (`1×`, `2×`, `3×`, `Hold`) |
 | `MK1` | **INMP441 I2S MEMS Mic** *(+Mic)* | 1 | `Ø14.0 × ~2.3 mm` bottom-port round PCB (no header pins) | Push-to-talk chest lavalier (`L/R` jumpered to `GND`) + stretched PTFE tape |
 | `W1–W9` | **30 AWG Silicone Hookup Wire** | 4 / 9 | Ultra-flexible `200 °C` silicone stranded | `4` leads (`144 mm`) for Slim; `+5` I2S leads (`+175 mm`) for +Mic |
-| `P1` | `armoryclicker_v301_base.step` | 1 | `67.6 × 38.6 × 7.0 mm` PETG | `v3.2` Slim Soap-Bar Base (`8.90 mm` mated, closed `32.6 mm` buckle loops, `0.40 mm` LED windows) |
-| `P2` | `armoryclicker_v301_lid.step` | 1 | `48.8 × 38.6 × 5.1 mm` PETG | `v3.2` Slim Soap-Bar Lid (`ARMORY v3.2`, Option 2 rounded-square paddle, `R = 2.60 mm` dome) |
-| `P3` | `armoryclicker_v31_base.step` | 1 | `67.6 × 38.6 × 8.8 mm` PETG | `v3.2` +Mic Shared Soap-Bar Base (`10.70 mm` mated, `2.30 mm` chest bevel, works w/ all 6 +Mic Lids) |
-| `P4a` | `armoryclicker_v31_lid_a1_corner_same.step` | 1 | `48.8 × 38.6 × 5.1 mm` PETG | `v3.2` +Mic Lid A1 (Same-Side `+Y` mic, `45°` `-X/+Y` corner tunnel — wear button TOP) |
-| `P4b` | `armoryclicker_v31_lid_a2_corner_opp.step` | 1 | `48.8 × 38.6 × 5.1 mm` PETG | `v3.2` +Mic Lid A2 (Opp-Side `-Y` mic, `45°` `-X/-Y` corner tunnel — wear button BOTTOM) |
-| `P4c` | `armoryclicker_v33_lid_a2_corner_opp.step` | 1 | `48.8 × 38.6 × 5.1 mm` PETG | `v3.3 A2` Drop-In Lid (Superseded by `v3.4 A2` — C6 pocket + open cup + Y-rib paddle) |
-| `P4d` | `armoryclicker_v34_lid_a2_corner_opp.step` | 1 | `48.8 × 38.6 × 5.1 mm` PETG | **`v3.4 A2` Rigid-Paddle Drop-In Lid** (Recommended — `3.25 mm` full-paddle slab, `0.80 mm` un-split hinge, `+0.20 mm` stalk, C6 pocket, open `1.45 mm` cup, fits Sat & Sun Bases) |
-| `P5a` | `armoryclicker_v31_lid_b1_flat_same.step` | 1 | `48.8 × 38.6 × 5.1 mm` PETG | `v3.2` +Mic Lid B1 (Same-Side `+Y` mic, clean `45°` countersunk flat bore) |
-| `P5b` | `armoryclicker_v31_lid_b2_flat_opp.step` | 1 | `48.8 × 38.6 × 5.1 mm` PETG | `v3.2` +Mic Lid B2 (Opp-Side `-Y` mic, clean `45°` countersunk flat bore) |
-| `P6` | `armoryclicker_button_cap.step` *(Opt.)* | 1 | `16.4 × 12.6 × 1.45 mm` PETG | Universal glue-on raised concave thumb cap |
-| `P7` | `armoryclicker_halo_frame.step` *(Opt.)* | 1 | `25.75 × 20.20 × 1.90 mm` PETG | Universal glue-on protective "Halo Picture Frame" matched to `0.45 mm` slot |
+| `P1` | `armoryclicker_v31_base.step` | 1 | `67.6 × 38.6 × 8.8 mm` PETG | Latest +Mic Shared Soap-Bar Base (`10.70 mm` mated, `2.30 mm` chest bevel, `32.6 mm` closed strap loops, `0.40 mm` LED windows) |
+| `P2` | `armoryclicker_v34_lid_a2_corner_opp.step` | 1 | `48.8 × 38.6 × 5.1 mm` PETG | **Latest `v3.4 A2` Rigid-Paddle Lid** (`3.25 mm` full-paddle slab, `0.80 mm` un-split hinge, `+0.20 mm` stalk, C6 pocket, open `1.45 mm` cup, fits Sat & Sun Bases) |
 
 ---
 
@@ -81,7 +72,7 @@
 ## 4. Flash Studio Slicer Profile (`Flashforge Adventurer 5M Pro` — PETG)
 
 - **Filament:** PETG — keep global XY elephant-foot compensation OFF (`2.30 mm × 45°` Base / `1.65 mm × 45°` Lid bed chamfers prevent bottom-layer curl cleanly).
-- **Layer Height:** `0.20 mm` (or `0.16 mm` for ultra-silky `R = 2.60 mm` soap-bar domes & `0.40 mm` LED light windows) — **Supports: OFF (all 11 `.step` files rest flat at `Z = 0.00 mm`, `0` overhangs)**.
+- **Layer Height:** `0.20 mm` (or `0.16 mm` for ultra-silky `R = 2.60 mm` soap-bar domes & `0.40 mm` LED light windows) — **Supports: OFF (both `.step` files rest flat at `Z = 0.00 mm`, `0` overhangs)**.
 - **Line Width / Walls:** `0.40 mm` nozzle, **`3` wall loops**, `25%` Gyroid or Grid infill.
 
 ---
