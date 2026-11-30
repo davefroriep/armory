@@ -80,6 +80,10 @@ export interface GymCamBurst {
   durationSec: number;
   thumb?: string;
   note?: string;
+  source?: 'equipment' | 'db_pose' | 'db_rack' | 'motion';
+  station?: string;
+  repCount?: number | null;
+  markerUsed?: boolean;
 }
 
 export interface GymCamTimeline {
@@ -154,6 +158,7 @@ class GymCamController {
   savingSetId: string | null = null;
   guestArmed: { sessionId: string; startEpochMs: number; camera?: string } | null = null;
   savingGuest = false;
+  lastSkippedShort = false;
   private probeMisses = 0;
   private driveSyncInFlight = false;
   private lastSyncMs = 0;
@@ -552,11 +557,20 @@ class GymCamController {
   }
 
   async stopAndSaveArmed(s: LiftSession, se: SessionEx, set: LiftSet): Promise<VideoMeta[]> {
+    this.lastSkippedShort = false;
     if (!this.armed || this.armed.setId !== set.id || this.savingSetId === set.id) return [];
     const { startEpochMs: startMs, camera, cameras } = this.armed;
+    const rawNowMs = this.serverNowMs();
+    if (rawNowMs - startMs < 3000) {
+      this.armed = null;
+      this.lastSkippedShort = true;
+      this.changed.emit();
+      void this.postJson('/api/clip/cancel', {}, 3000);
+      return [];
+    }
     const camList = normalizeCamList(cameras?.length ? cameras : camera);
     const effCams = camList.length ? camList : [DEFAULT_FALLBACK_CAM];
-    const endMs = Math.max(startMs + 1000, this.serverNowMs());
+    const endMs = Math.max(startMs + 1000, rawNowMs);
     this.armed = null;
     this.savingSetId = set.id;
     this.changed.emit();
@@ -659,6 +673,76 @@ class GymCamController {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  async detectSmartSets(
+    sessionId: string,
+    opts?: {
+      camera?: string;
+      equip?: string;
+      exName?: string;
+      aroundMs?: number;
+      windowStartMs?: number;
+      windowEndMs?: number;
+      minDurSec?: number;
+    },
+  ): Promise<GymCamBurst[]> {
+    if (!this.online || typeof fetch === 'undefined' || typeof AbortController === 'undefined') return [];
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 45_000);
+    try {
+      const q = new URLSearchParams({ sessionId });
+      if (opts?.camera) q.set('camera', opts.camera);
+      if (opts?.equip) q.set('equip', opts.equip);
+      if (opts?.exName) q.set('exName', opts.exName);
+      if (opts?.aroundMs != null) q.set('aroundMs', String(Math.round(opts.aroundMs)));
+      if (opts?.windowStartMs != null) q.set('windowStartMs', String(Math.round(opts.windowStartMs)));
+      if (opts?.windowEndMs != null) q.set('windowEndMs', String(Math.round(opts.windowEndMs)));
+      if (opts?.minDurSec != null) q.set('minDurSec', String(opts.minDurSec));
+      const res = await fetch(`${this.baseUrl()}/api/sets/detect?${q.toString()}`, {
+        signal: ctrl.signal,
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        return this.listBursts(sessionId, opts?.aroundMs, {
+          camera: opts?.camera,
+          minDurSec: opts?.minDurSec ?? 10,
+        });
+      }
+      const data = (await res.json()) as { sets?: GymCamBurst[]; bursts?: GymCamBurst[] };
+      const list = Array.isArray(data?.sets) ? data.sets : data?.bursts;
+      return Array.isArray(list) ? list : [];
+    } catch {
+      return this.listBursts(sessionId, opts?.aroundMs, {
+        camera: opts?.camera,
+        minDurSec: opts?.minDurSec ?? 10,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  tapeStreamUrl(
+    sessionId: string,
+    camera: string,
+    startMs: number,
+    opts?: { maxSec?: number; streamId?: string; audio?: boolean },
+  ): string {
+    const q = new URLSearchParams({
+      sessionId,
+      camera,
+      source: 'all',
+      startMs: String(Math.round(startMs)),
+      maxSec: String(Math.max(15, Math.min(600, Math.round(opts?.maxSec ?? 90)))),
+      audio: opts?.audio ? '1' : '0',
+    });
+    if (opts?.streamId) q.set('streamId', opts.streamId);
+    return `${this.baseUrl()}/api/tape/stream.mp4?${q.toString()}`;
+  }
+
+  async stopTapeStream(streamId: string): Promise<void> {
+    if (!this.online || !streamId) return;
+    await this.postJson('/api/tape/stream/stop', { streamId }, 2500);
   }
 
   async getTapeTimeline(sessionId: string, camera: string): Promise<GymCamTimeline | null> {
@@ -815,6 +899,64 @@ class GymCamController {
       void this.deleteClip(meta);
     }
     return next;
+  }
+
+  async trimClip(meta: VideoMeta, startSec: number, endSec: number): Promise<VideoMeta | null> {
+    if (!this.online || meta.source !== 'gymcam' || (!meta.lanUrl && !meta.fileName)) return null;
+    const res = await this.postJson<ClipApiResponse>('/api/clip/trim', {
+      lanUrl: meta.lanUrl ?? '',
+      fileName: meta.fileName ?? '',
+      startSec,
+      endSec,
+    }, 60_000);
+    if (!res?.ok) return null;
+    const next: VideoMeta = {
+      ...meta,
+      ...(res.lanUrl ? { lanUrl: this.resolveLanUrl(res.lanUrl) } : {}),
+      ...(res.fileName ? { fileName: res.fileName } : {}),
+      bytes: res.bytes ?? meta.bytes,
+      thumb: res.thumb || meta.thumb,
+      durationSec: res.durationSec ?? meta.durationSec,
+      ...(res.startMs != null ? { clipStartMs: res.startMs } : {}),
+      ...(res.endMs != null ? { clipEndMs: res.endMs } : {}),
+      ...(res.hasAudio !== undefined ? { hasAudio: !!res.hasAudio } : {}),
+      ...(res.driveUrl ? { uri: res.driveUrl } : {}),
+    };
+    delete next.trimStartSec;
+    delete next.trimEndSec;
+    await lifts.saveVideoMeta(next);
+    this.changed.emit();
+    return next;
+  }
+
+  async trimSetClips(
+    primary: VideoMeta,
+    siblings: readonly VideoMeta[],
+    startSec: number,
+    endSec: number,
+  ): Promise<VideoMeta | null> {
+    const trimmedPrimary = await this.trimClip(primary, startSec, endSec);
+    if (!trimmedPrimary) return null;
+    for (const sib of siblings) {
+      if (sib.id === primary.id || sib.source !== 'gymcam') continue;
+      await this.trimClip(sib, startSec, endSec);
+    }
+    return trimmedPrimary;
+  }
+
+  async extendSetClips(
+    primary: VideoMeta,
+    siblings: readonly VideoMeta[],
+    addBeforeSec: number,
+    addAfterSec: number,
+  ): Promise<VideoMeta | null> {
+    const updatedPrimary = await this.extendTapeClip(primary, addBeforeSec, addAfterSec);
+    if (!updatedPrimary) return null;
+    for (const sib of siblings) {
+      if (sib.id === primary.id || sib.source !== 'gymcam') continue;
+      await this.extendTapeClip(sib, addBeforeSec, addAfterSec);
+    }
+    return updatedPrimary;
   }
 
   async deleteClip(meta: Pick<VideoMeta, 'lanUrl' | 'fileName' | 'source'>): Promise<boolean> {

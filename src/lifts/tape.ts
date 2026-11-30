@@ -327,3 +327,210 @@ export function orderSheetCameras(
   for (const c of available) push(c);
   return out;
 }
+
+export interface ClaimedClipRange {
+  setId: string;
+  startMs: number;
+  endMs: number;
+}
+
+export interface SetSearchContext {
+  targetSetId: string;
+  checkedMs: number;
+  windowStartMs: number;
+  windowEndMs: number;
+  batchSize: number;
+  batchIndex: number;
+  batchSetIds: string[];
+  unattachedBatchSetIds: string[];
+  claimedRanges: ClaimedClipRange[];
+}
+
+export interface SetCandidateLike {
+  startMs: number;
+  endMs: number;
+}
+
+export interface CandidateMatchResult<T extends SetCandidateLike> {
+  selectedIdx: number;
+  claimedFlags: boolean[];
+  batchMatches: { setId: string; candidate: T }[];
+}
+
+const BATCH_CHECK_GAP_MS = 20_000;
+
+/**
+ * Computes search window bounds, batch-check grouping (e.g. `✓✓` or rapid check-check-check <= 20s apart),
+ * and already-claimed clip intervals for attaching missed clips to an unrecorded set.
+ */
+export function computeSetSearchContext(
+  session: {
+    startMs: number;
+    endMs: number | null;
+    exs: readonly {
+      sets: readonly { id: string; done: boolean; at?: number; vids?: readonly string[] }[];
+    }[];
+  },
+  se: {
+    sets: readonly { id: string; done: boolean; at?: number; vids?: readonly string[] }[];
+  },
+  setIdx: number,
+  clockOffsetMs = 0,
+  videosById?: { get: (id: string) => { clipStartMs?: number; clipEndMs?: number; durationSec?: number } | undefined },
+): SetSearchContext {
+  const target = se.sets[setIdx] ?? se.sets[0];
+  const fallbackNow = session.endMs ?? session.startMs;
+  const rawChecked = target?.at ?? fallbackNow;
+
+  // Group contiguous done sets in `se.sets` whose `at` timestamps fall within <= 20s of neighbors
+  const doneIndices: number[] = [];
+  for (let i = 0; i < se.sets.length; i++) {
+    const st = se.sets[i];
+    if (st.done && st.at != null) doneIndices.push(i);
+  }
+  let groupIndices: number[] = [];
+  if (target?.done && target.at != null && doneIndices.includes(setIdx)) {
+    const pos = doneIndices.indexOf(setIdx);
+    let lo = pos;
+    while (lo > 0 && Math.abs((se.sets[doneIndices[lo]].at ?? 0) - (se.sets[doneIndices[lo - 1]].at ?? 0)) <= BATCH_CHECK_GAP_MS) {
+      lo--;
+    }
+    let hi = pos;
+    while (hi + 1 < doneIndices.length && Math.abs((se.sets[doneIndices[hi + 1]].at ?? 0) - (se.sets[doneIndices[hi]].at ?? 0)) <= BATCH_CHECK_GAP_MS) {
+      hi++;
+    }
+    groupIndices = doneIndices.slice(lo, hi + 1);
+  } else if (target) {
+    groupIndices = [setIdx];
+  }
+
+  const batchAts = groupIndices.map((idx) => se.sets[idx]?.at ?? rawChecked);
+  const batchMinAt = batchAts.length ? Math.min(...batchAts) : rawChecked;
+  const batchMaxAt = batchAts.length ? Math.max(...batchAts) : rawChecked;
+  const batchSetIds = groupIndices.map((idx) => se.sets[idx].id);
+  const batchIndex = Math.max(0, groupIndices.indexOf(setIdx));
+  const unattachedBatchSetIds = groupIndices
+    .map((idx) => se.sets[idx])
+    .filter((st) => st && (!st.vids || st.vids.length === 0))
+    .map((st) => st.id);
+
+  let prevAnchorAt = 0;
+  for (const ex of session.exs) {
+    for (const st of ex.sets) {
+      if (!st.done || st.at == null) continue;
+      if (st.at < batchMinAt - BATCH_CHECK_GAP_MS && st.at > prevAnchorAt) {
+        prevAnchorAt = st.at;
+      }
+    }
+  }
+  const windowStartMs = (prevAnchorAt > 0 ? prevAnchorAt : Math.max(0, session.startMs - 30_000)) + clockOffsetMs;
+  const windowEndMs = batchMaxAt + clockOffsetMs + 10_000;
+
+  const claimedRanges: ClaimedClipRange[] = [];
+  if (videosById) {
+    for (const ex of session.exs) {
+      for (const st of ex.sets) {
+        if (!target || st.id === target.id || !st.vids?.length) continue;
+        for (const vidId of st.vids) {
+          const vm = videosById.get(vidId);
+          if (!vm || vm.clipStartMs == null) continue;
+          const endMs = vm.clipEndMs ?? (vm.clipStartMs + Math.max(3, vm.durationSec ?? 20) * 1000);
+          claimedRanges.push({ setId: st.id, startMs: vm.clipStartMs, endMs });
+        }
+      }
+    }
+  }
+
+  return {
+    targetSetId: target?.id ?? '',
+    checkedMs: rawChecked + clockOffsetMs,
+    windowStartMs: Math.min(windowStartMs, windowEndMs),
+    windowEndMs: Math.max(windowStartMs + 1000, windowEndMs),
+    batchSize: Math.max(1, batchSetIds.length),
+    batchIndex,
+    batchSetIds,
+    unattachedBatchSetIds,
+    claimedRanges,
+  };
+}
+
+function isCandidateClaimed(c: SetCandidateLike, claimed: readonly ClaimedClipRange[]): boolean {
+  const dur = Math.max(1000, c.endMs - c.startMs);
+  for (const r of claimed) {
+    const ov = Math.min(c.endMs, r.endMs) - Math.max(c.startMs, r.startMs);
+    if (ov > dur * 0.5) return true;
+  }
+  return false;
+}
+
+/**
+ * Matches sorted detected set candidates against `SetSearchContext`, skipping already-claimed ranges
+ * and mapping N-set batches 1-to-1 in chronological order.
+ */
+export function pickCandidateForSet<T extends SetCandidateLike>(
+  candidates: readonly T[],
+  ctx: SetSearchContext,
+): CandidateMatchResult<T> {
+  if (!candidates.length) {
+    return { selectedIdx: -1, claimedFlags: [], batchMatches: [] };
+  }
+  const claimedFlags = candidates.map((c) => isCandidateClaimed(c, ctx.claimedRanges));
+  const inWindowIndices: number[] = [];
+  for (let i = 0; i < candidates.length; i++) {
+    if (claimedFlags[i]) continue;
+    const c = candidates[i];
+    if (c.endMs >= ctx.windowStartMs && c.startMs <= ctx.windowEndMs) {
+      inWindowIndices.push(i);
+    }
+  }
+
+  if (ctx.batchSize > 1) {
+    const pool = inWindowIndices.length
+      ? inWindowIndices
+      : candidates.map((_, i) => i).filter((i) => !claimedFlags[i]);
+    const unattachedIds = ctx.unattachedBatchSetIds.length
+      ? ctx.unattachedBatchSetIds
+      : ctx.batchSetIds;
+    let selectedIdx = -1;
+    if (pool.length >= ctx.batchSize && inWindowIndices.length >= ctx.batchSize) {
+      const slice = pool.slice(pool.length - ctx.batchSize);
+      selectedIdx = slice[Math.min(ctx.batchIndex, slice.length - 1)] ?? pool[0];
+    } else if (pool.length) {
+      const unattachedSlot = unattachedIds.indexOf(ctx.targetSetId);
+      const slotIdx = unattachedSlot >= 0 ? unattachedSlot : ctx.batchIndex;
+      if (pool.length >= unattachedIds.length) {
+        const tail = pool.slice(pool.length - unattachedIds.length);
+        selectedIdx = tail[Math.min(slotIdx, tail.length - 1)] ?? pool[0];
+      } else {
+        selectedIdx = pool[Math.min(slotIdx, pool.length - 1)] ?? pool[0];
+      }
+    } else {
+      selectedIdx = pickNearestBurstIndex(candidates, ctx.checkedMs);
+    }
+
+    const batchMatches: { setId: string; candidate: T }[] = [];
+    if (unattachedIds.length > 0 && pool.length >= unattachedIds.length) {
+      const matchedSlice = pool.slice(pool.length - unattachedIds.length);
+      for (let k = 0; k < unattachedIds.length; k++) {
+        batchMatches.push({ setId: unattachedIds[k], candidate: candidates[matchedSlice[k]] });
+      }
+    }
+    return { selectedIdx, claimedFlags, batchMatches };
+  }
+
+  // Single-set match: prefer unclaimed candidates inside [windowStartMs, windowEndMs]
+  const pool = inWindowIndices.length
+    ? inWindowIndices
+    : candidates.map((_, i) => i).filter((i) => !claimedFlags[i]);
+  if (pool.length) {
+    const subCands = pool.map((idx) => candidates[idx]);
+    const localBest = pickNearestBurstIndex(subCands, ctx.checkedMs);
+    const selectedIdx = localBest >= 0 ? pool[localBest] : pool[0];
+    return { selectedIdx, claimedFlags, batchMatches: [] };
+  }
+  return {
+    selectedIdx: pickNearestBurstIndex(candidates, ctx.checkedMs),
+    claimedFlags,
+    batchMatches: [],
+  };
+}

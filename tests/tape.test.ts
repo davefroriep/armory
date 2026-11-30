@@ -36,6 +36,7 @@ import {
   burstScrubPosition,
   computeClipZoomWindow,
   computeScrubWindow,
+  computeSetSearchContext,
   findNearestFrameIndex,
   fmtRelativeToCheck,
   formatCamListSummary,
@@ -44,6 +45,7 @@ import {
   nextRecordedView,
   orderedRecordedViews,
   orderSheetCameras,
+  pickCandidateForSet,
   pickNearestBurstIndex,
   shortCamLabel,
   tapeDaysRemaining,
@@ -655,6 +657,111 @@ describe('tape linking & scrubbing helpers', () => {
       updateSettings({ gymCamEnabled: origSettings.gymCamEnabled, gymCamUrl: origSettings.gymCamUrl });
       lifts.videos.clear();
       lifts.sessions.clear();
+    }
+  });
+
+  it('computes batch-aware set search contexts and maps 3x10 sets chronologically while skipping claimed clips', () => {
+    const tStart = 1_700_000_000_000;
+    const prevEndAt = tStart + 300_000; // 5m in
+    const batchAt = tStart + 720_000;   // 12m in (user did 3 sets and tapped ✓✓ or check-check-check)
+    const videos = new Map<string, { clipStartMs?: number; clipEndMs?: number; durationSec?: number }>([
+      ['v_prev', { clipStartMs: prevEndAt - 35_000, clipEndMs: prevEndAt, durationSec: 35 }],
+    ]);
+
+    const sess = {
+      startMs: tStart,
+      endMs: null,
+      exs: [
+        {
+          sets: [
+            { id: 'ex1_s1', done: true, at: prevEndAt, vids: ['v_prev'] },
+          ],
+        },
+        {
+          sets: [
+            { id: 'lp_1', done: true, at: batchAt },
+            { id: 'lp_2', done: true, at: batchAt + 4_000 },
+            { id: 'lp_3', done: true, at: batchAt + 9_000 },
+          ],
+        },
+      ],
+    };
+
+    // Candidates detected across the session: ex1 (claimed) + 3 lat pulldown sets inside batch window
+    const candidates = [
+      { startMs: prevEndAt - 35_000, endMs: prevEndAt },
+      { startMs: prevEndAt + 60_000, endMs: prevEndAt + 95_000 },
+      { startMs: prevEndAt + 180_000, endMs: prevEndAt + 215_000 },
+      { startMs: prevEndAt + 300_000, endMs: prevEndAt + 338_000 },
+    ];
+
+    const ctx1 = computeSetSearchContext(sess, sess.exs[1], 0, 0, videos);
+    const ctx2 = computeSetSearchContext(sess, sess.exs[1], 1, 0, videos);
+    const ctx3 = computeSetSearchContext(sess, sess.exs[1], 2, 0, videos);
+
+    expect(ctx1.batchSize).toBe(3);
+    expect(ctx1.windowStartMs).toBe(prevEndAt);
+    expect(ctx1.claimedRanges).toHaveLength(1);
+
+    const m1 = pickCandidateForSet(candidates, ctx1);
+    const m2 = pickCandidateForSet(candidates, ctx2);
+    const m3 = pickCandidateForSet(candidates, ctx3);
+
+    expect(m1.claimedFlags).toEqual([true, false, false, false]);
+    expect(m1.selectedIdx).toBe(1);
+    expect(m2.selectedIdx).toBe(2);
+    expect(m3.selectedIdx).toBe(3);
+    expect(m1.batchMatches.map((m) => m.setId)).toEqual(['lp_1', 'lp_2', 'lp_3']);
+    expect(m1.batchMatches.map((m) => m.candidate.startMs)).toEqual([
+      candidates[1].startMs,
+      candidates[2].startMs,
+      candidates[3].startMs,
+    ]);
+  });
+
+  it('auto-skips accidental gymCam arm recordings shorter than 3 seconds and clears server arm', async () => {
+    const origFetch = globalThis.fetch;
+    const origSettings = { ...getSettings() };
+    const dateSpy = vi.spyOn(Date, 'now');
+    const calls: string[] = [];
+    try {
+      updateSettings({ gymCamEnabled: true, gymCamUrl: 'http://192.168.1.152:8766' });
+      gymCam.online = true;
+      gymCam.clockOffsetMs = 0;
+      globalThis.fetch = vi.fn(async (url: RequestInfo | URL) => {
+        calls.push(String(url));
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }) as unknown as typeof fetch;
+
+      const sess = {
+        id: 's_short',
+        name: 'Upper',
+        routineId: null,
+        eventId: null,
+        startMs: 1_000_000,
+        endMs: null,
+        status: 'active' as const,
+        exs: [],
+        rpe: null,
+        bwKg: null,
+      };
+      const se = { uid: 'se_s', exId: 'barbell-bench-press', sets: [] };
+      const set = { id: 'st_s1', w: 100, r: 5, done: false, kind: 'n' as const, vids: [] };
+
+      dateSpy.mockReturnValue(1_002_200); // only 2.2s after arm start 1_000_000
+      gymCam.armSet(sess, se, set, ['Rack Cam'], 1_000_000);
+      const res = await gymCam.stopAndSaveArmed(sess, se, set);
+      expect(res).toEqual([]);
+      expect(gymCam.lastSkippedShort).toBe(true);
+      expect(gymCam.isArmed(set.id)).toBe(false);
+      expect(calls.some((u) => u.endsWith('/api/clip/cancel'))).toBe(true);
+      expect(calls.some((u) => u.endsWith('/api/clip'))).toBe(false);
+    } finally {
+      dateSpy.mockRestore();
+      gymCam.cancelArm();
+      gymCam.online = false;
+      globalThis.fetch = origFetch;
+      updateSettings({ gymCamEnabled: origSettings.gymCamEnabled, gymCamUrl: origSettings.gymCamUrl });
     }
   });
 });

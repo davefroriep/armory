@@ -1,0 +1,1670 @@
+"""Native 25 fps equipment/bar-motion tracker for Landmark 1 A-tier precision clipping.
+
+Tracks fixed-plane bar sleeves (Rack Barbell, Smith Machine) or cable weight stacks
+directly inside station ROIs using optional neon sleeve marker auto-lock with a
+zero-ML bare-steel Farneback vertical flow + active rest-frame symmetry fallback.
+Enforces `> 2` full periodic rep cycles before snapping boundaries to `+/- 250 ms`
+around exact first/last equipment movement.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import time
+from pathlib import Path
+from typing import Any, Iterator
+
+import cv2
+import numpy as np
+
+# Normalized (x0, y0, x1, y1) ROIs calibrated to Armory Cam 5 station geometry
+STATION_ROIS: dict[str, tuple[float, float, float, float]] = {
+    "rack_barbell": (0.02, 0.22, 0.25, 0.86),
+    "smith_bar": (0.68, 0.16, 0.94, 0.86),
+    "cable_stack": (0.87, 0.30, 0.99, 0.80),
+    "cable_stack_wide": (0.55, 0.35, 0.67, 0.80),
+    "marcy_cable_stack": (0.70, 0.22, 0.81, 0.65),
+    "marcy_cable_stack_leg": (0.01, 0.16, 0.14, 0.85),
+    "chest_fly_cam": (0.14, 0.14, 0.34, 0.48),
+    "leg_machine": (0.55, 0.52, 0.85, 0.90),
+    "db_rack": (0.65, 0.56, 0.94, 0.76),
+    "db_floor": (0.48, 0.54, 0.70, 0.69),
+}
+
+# Secondary fallback ROIs when primary side/arm is occluded or foreshortened
+STATION_FALLBACK_ROIS: dict[str, tuple[float, float, float, float]] = {
+    "smith_bar": (0.02, 0.20, 0.28, 0.86),
+    "chest_fly_cam": (0.62, 0.52, 0.73, 0.92),
+}
+
+DEFAULT_POSE_VETO_MODEL = Path(r"S:\ArmoryCam\models\pose\yolo11n-pose.pt")
+_REPO_POSE_MODEL = Path(__file__).resolve().parents[2] / "yolo11n-pose.pt"
+_POSE_VETO_CACHE: dict[str, Any] = {"loaded": False, "model": None, "device": "cpu"}
+
+
+def _resolve_pose_model_path() -> Path | None:
+    for cand in (DEFAULT_POSE_VETO_MODEL, _REPO_POSE_MODEL):
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _get_pose_veto_model() -> tuple[Any | None, str]:
+    """Lazy-load CUDA YOLO11n-Pose once for pull-up veto and dumbbell wrist rep tracking."""
+    if _POSE_VETO_CACHE["loaded"]:
+        return _POSE_VETO_CACHE["model"], str(_POSE_VETO_CACHE["device"])
+    _POSE_VETO_CACHE["loaded"] = True
+    try:
+        mpath = _resolve_pose_model_path()
+        if mpath is None:
+            return None, "cpu"
+        import torch
+        from ultralytics import YOLO
+
+        dev = "cuda:0" if torch.cuda.is_available() else "cpu"
+        if dev != "cpu":
+            try:
+                free_b, _ = torch.cuda.mem_get_info(0)
+                if free_b < 550 * 1024 * 1024:
+                    dev = "cpu"
+            except Exception:
+                pass
+        _POSE_VETO_CACHE["model"] = YOLO(str(mpath))
+        _POSE_VETO_CACHE["device"] = dev
+    except Exception:
+        _POSE_VETO_CACHE["model"] = None
+    return _POSE_VETO_CACHE["model"], str(_POSE_VETO_CACHE["device"])
+
+
+def _is_overhead_pullup_veto(
+    video_path: Path,
+    t0_sec: float,
+    t1_sec: float,
+    *,
+    wrist_y_ceil: float = 0.22,
+    min_overhead_frac: float = 0.45,
+) -> bool:
+    """Return True if YOLO Pose shows hands gripping overhead above the Smith rail (e.g. Pull-Ups)."""
+    model, dev = _get_pose_veto_model()
+    if model is None:
+        return False
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return False
+    try:
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+        if fps <= 1.0 or fps > 120.0:
+            fps = 25.0
+        fh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        fw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        if fh < 64 or fw < 64:
+            return False
+        s_lo = max(0.0, t0_sec + 1.0)
+        s_hi = max(s_lo + 0.5, t1_sec - 1.0)
+        sample_ts = np.linspace(s_lo, s_hi, 12)
+        wy_vals: list[float] = []
+        for t_s in sample_ts:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(round(float(t_s) * fps)))
+            ok, fr = cap.read()
+            if not ok or fr is None:
+                continue
+            res = model.predict(fr, device=dev, verbose=False)[0]
+            if res.keypoints is None or len(res.keypoints.xy) == 0:
+                continue
+            kxy = res.keypoints.xy.cpu().numpy()
+            kcf = res.keypoints.conf.cpu().numpy() if res.keypoints.conf is not None else np.ones(kxy.shape[:2])
+            boxes = res.boxes.xyxy.cpu().numpy() if res.boxes is not None else None
+            best_i = -1
+            best_area = -1.0
+            for idx in range(len(kxy)):
+                cx = (
+                    0.5 * float(boxes[idx][0] + boxes[idx][2]) / fw
+                    if boxes is not None
+                    else float(np.median(kxy[idx][:, 0])) / fw
+                )
+                area = (
+                    float(boxes[idx][2] - boxes[idx][0]) * float(boxes[idx][3] - boxes[idx][1])
+                    if boxes is not None
+                    else 1.0
+                )
+                if 0.22 <= cx <= 0.90 and area > best_area:
+                    best_area = area
+                    best_i = idx
+            if best_i < 0:
+                continue
+            kp = kxy[best_i]
+            cf = kcf[best_i]
+            ys = [float(kp[j][1]) / fh for j in (9, 10) if float(cf[j]) > 0.25 and float(kp[j][1]) > 0.0]
+            if ys:
+                wy_vals.append(float(np.mean(ys)))
+        if len(wy_vals) < 4:
+            return False
+        overhead_frac = sum(1 for y in wy_vals if y < wrist_y_ceil) / float(len(wy_vals))
+        return overhead_frac >= min_overhead_frac
+    except Exception:
+        return False
+    finally:
+        cap.release()
+
+
+def _detect_marker_centroid(bgr_roi: np.ndarray) -> tuple[float, float] | None:
+    """Detect optional matte neon magenta/pink or cyan sleeve marker blob in ROI."""
+    hsv = cv2.cvtColor(bgr_roi, cv2.COLOR_BGR2HSV)
+    # Neon magenta/pink (H: 142..176) or bright cyan (H: 82..106)
+    m_pink = cv2.inRange(hsv, (142, 120, 100), (176, 255, 255))
+    m_cyan = cv2.inRange(hsv, (82, 130, 110), (106, 255, 255))
+    mask = cv2.bitwise_or(m_pink, m_cyan)
+    kernel = np.ones((3, 3), np.uint8)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+
+    num_labels, _labels, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    best_i = -1
+    best_area = 0
+    for i in range(1, num_labels):
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        if 18 <= area <= 2500 and area > best_area:
+            best_area = area
+            best_i = i
+    if best_i < 0:
+        return None
+    return (float(centroids[best_i][0]), float(centroids[best_i][1]))
+
+
+def _rolling_median(vals: np.ndarray, half_win: int) -> np.ndarray:
+    """Fast rolling median baseline for cumulative optical-flow drift removal."""
+    n = len(vals)
+    if n == 0 or half_win <= 0:
+        return np.zeros_like(vals)
+    if n > 2000:
+        idx = np.arange(0, n, 5, dtype=np.int64)
+        if idx[-1] != n - 1:
+            idx = np.append(idx, n - 1)
+        sampled = np.empty(len(idx), dtype=np.float64)
+        for j, i in enumerate(idx):
+            lo = max(0, int(i) - half_win)
+            hi = min(n, int(i) + half_win + 1)
+            sampled[j] = float(np.median(vals[lo:hi]))
+        return np.interp(np.arange(n, dtype=np.float64), idx.astype(np.float64), sampled)
+    out = np.empty_like(vals)
+    for i in range(n):
+        lo = max(0, i - half_win)
+        hi = min(n, i + half_win + 1)
+        out[i] = float(np.median(vals[lo:hi]))
+    return out
+
+
+def _boxcar_smooth(vals: np.ndarray, win: int = 5) -> np.ndarray:
+    if len(vals) < win or win <= 1:
+        return vals.copy()
+    k = np.ones(win, dtype=np.float64) / float(win)
+    pad_l = win // 2
+    pad_r = win - 1 - pad_l
+    padded = np.pad(vals, (pad_l, pad_r), mode="edge")
+    return np.convolve(padded, k, mode="valid")
+
+
+def _zigzag_all_runs_1d(
+    vals: np.ndarray,
+    times: np.ndarray,
+    min_prom: float,
+    *,
+    min_half_sec: float = 0.32,
+    max_half_sec: float = 4.2,
+) -> list[list[tuple[int, float, str]]]:
+    """Extract all continuous alternating peak/trough runs whose swings exceed `min_prom`."""
+    m = len(vals)
+    if m < 6:
+        return []
+    extrema: list[tuple[int, float, str]] = []
+    mode = 0
+    hi_i = lo_i = 0
+    hi_v = lo_v = float(vals[0])
+
+    for i in range(1, m):
+        v = float(vals[i])
+        if mode == 0:
+            if v > hi_v:
+                hi_v, hi_i = v, i
+            if v < lo_v:
+                lo_v, lo_i = v, i
+            if hi_v - float(vals[0]) >= min_prom * 0.85 and hi_i > 0:
+                extrema.append((0 if float(vals[0]) <= lo_v + 1e-6 else lo_i, lo_v if hi_i > lo_i else float(vals[0]), "min"))
+                mode = 1
+            elif float(vals[0]) - lo_v >= min_prom * 0.85 and lo_i > 0:
+                extrema.append((0 if float(vals[0]) >= hi_v - 1e-6 else hi_i, hi_v if lo_i > hi_i else float(vals[0]), "max"))
+                mode = -1
+        elif mode == 1:
+            if v >= hi_v:
+                hi_v, hi_i = v, i
+            elif hi_v - v >= min_prom:
+                if not extrema or (times[hi_i] - times[extrema[-1][0]]) >= min_half_sec:
+                    extrema.append((hi_i, hi_v, "max"))
+                lo_v, lo_i = v, i
+                mode = -1
+        else:
+            if v <= lo_v:
+                lo_v, lo_i = v, i
+            elif v - lo_v >= min_prom:
+                if not extrema or (times[lo_i] - times[extrema[-1][0]]) >= min_half_sec:
+                    extrema.append((lo_i, lo_v, "min"))
+                hi_v, hi_i = v, i
+                mode = 1
+
+    if mode == 1 and extrema and (hi_v - extrema[-1][1]) >= min_prom * 0.85 and (times[hi_i] - times[extrema[-1][0]]) >= min_half_sec:
+        extrema.append((hi_i, hi_v, "max"))
+    elif mode == -1 and extrema and (extrema[-1][1] - lo_v) >= min_prom * 0.85 and (times[lo_i] - times[extrema[-1][0]]) >= min_half_sec:
+        extrema.append((lo_i, lo_v, "min"))
+
+    if len(extrema) < 3:
+        return [extrema] if extrema else []
+    runs: list[list[tuple[int, float, str]]] = [[extrema[0]]]
+    for ex in extrema[1:]:
+        dt = float(times[ex[0]] - times[runs[-1][-1][0]])
+        if dt <= max_half_sec * 1.4:
+            runs[-1].append(ex)
+        else:
+            runs.append([ex])
+    cleaned: list[list[tuple[int, float, str]]] = []
+    for r in runs:
+        # Trim weak edge swings (< 45% of median stroke amplitude) so setup/strap blips don't pull firstRep/lastRep
+        if len(r) >= 6:
+            amps = [abs(r[k][1] - r[k - 1][1]) for k in range(1, len(r))]
+            med_amp = float(np.median(amps))
+            while len(r) >= 6 and abs(r[1][1] - r[0][1]) < 0.45 * med_amp:
+                r = r[1:]
+            while len(r) >= 6 and abs(r[-1][1] - r[-2][1]) < 0.45 * med_amp:
+                r = r[:-1]
+        cleaned.append(r)
+    return cleaned
+
+
+def _zigzag_extrema_1d(
+    vals: np.ndarray,
+    times: np.ndarray,
+    min_prom: float,
+    *,
+    min_half_sec: float = 0.32,
+    max_half_sec: float = 4.2,
+) -> list[tuple[int, float, str]]:
+    """Extract longest alternating peak/trough chain whose swings exceed `min_prom`."""
+    runs = _zigzag_all_runs_1d(vals, times, min_prom, min_half_sec=min_half_sec, max_half_sec=max_half_sec)
+    if not runs:
+        return []
+    return max(runs, key=lambda r: (len(r), times[r[-1][0]] - times[r[0][0]]))
+
+
+def _resolve_ffmpeg_bin() -> str | None:
+    """Locate FFmpeg binary from env, portable tools dir, or PATH."""
+    candidates: list[str] = []
+    env_bin = os.environ.get("ARMORY_CAM_FFMPEG", "").strip()
+    if env_bin:
+        candidates.append(env_bin)
+    candidates.extend([
+        r"C:\Users\davef\Tools\ffmpeg\bin\ffmpeg.exe",
+        str(Path.home() / "Tools" / "ffmpeg" / "bin" / "ffmpeg.exe"),
+    ])
+    for c in candidates:
+        if c and Path(c).is_file():
+            return c
+    return shutil.which("ffmpeg")
+
+
+def _read_exact(stream: Any, n_bytes: int) -> bytes | None:
+    """Read exactly `n_bytes` from a binary pipe, or None on EOF before full frame."""
+    chunks: list[bytes] = []
+    rem = n_bytes
+    while rem > 0:
+        chunk = stream.read(rem)
+        if not chunk:
+            return None
+        chunks.append(chunk)
+        rem -= len(chunk)
+    return b"".join(chunks)
+
+
+def _iter_roi_frames_nvdec(
+    video_path: Path,
+    x0: int,
+    y0: int,
+    crop_w: int,
+    crop_h: int,
+    roi_w: int,
+    roi_h: int,
+    ffmpeg_bin: str,
+    *,
+    window_start_sec: float = 0.0,
+    window_dur_sec: float | None = None,
+) -> Iterator[np.ndarray]:
+    """Stream cropped/scaled BGR ROI frames using FFmpeg NVDEC (`-hwaccel cuda`)."""
+    cmd = [ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-hwaccel", "cuda"]
+    fine_ss = 0.0
+    if window_start_sec > 0.0:
+        coarse_ss = max(0.0, window_start_sec - 4.0)
+        fine_ss = max(0.0, window_start_sec - coarse_ss)
+        if coarse_ss > 0.0:
+            cmd.extend(["-ss", f"{coarse_ss:.3f}"])
+    cmd.extend(["-i", str(video_path)])
+    if fine_ss > 0.0:
+        cmd.extend(["-ss", f"{fine_ss:.3f}"])
+    if window_dur_sec is not None and window_dur_sec > 0.0:
+        cmd.extend(["-t", f"{window_dur_sec:.3f}"])
+    cmd.extend([
+        "-vf",
+        f"crop={crop_w}:{crop_h}:{x0}:{y0},scale={roi_w}:{roi_h}:flags=area",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "bgr24",
+        "pipe:1",
+    ])
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    frame_bytes = roi_w * roi_h * 3
+    try:
+        assert proc.stdout is not None
+        while True:
+            buf = _read_exact(proc.stdout, frame_bytes)
+            if buf is None:
+                break
+            yield np.frombuffer(buf, dtype=np.uint8).reshape((roi_h, roi_w, 3)).copy()
+    finally:
+        if proc.stdout is not None:
+            try:
+                proc.stdout.close()
+            except Exception:
+                pass
+        if proc.poll() is None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        try:
+            proc.wait(timeout=2.0)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+
+def _iter_roi_frames_cpu(
+    video_path: Path,
+    x0: int,
+    y0: int,
+    x1: int,
+    y1: int,
+    roi_w: int,
+    roi_h: int,
+    *,
+    window_start_sec: float = 0.0,
+    window_dur_sec: float | None = None,
+    fps: float = 25.0,
+) -> Iterator[np.ndarray]:
+    """Fallback OpenCV CPU decode yielding cropped/scaled BGR ROI frames."""
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return
+    try:
+        if window_start_sec > 0.0:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(round(window_start_sec * fps)))
+        max_fr = int(round(window_dur_sec * fps)) if (window_dur_sec is not None and window_dur_sec > 0.0) else None
+        emitted = 0
+        while True:
+            if max_fr is not None and emitted >= max_fr:
+                break
+            ok, fr = cap.read()
+            if not ok or fr is None:
+                break
+            crop_bgr = fr[y0:y1, x0:x1]
+            yield cv2.resize(crop_bgr, (roi_w, roi_h), interpolation=cv2.INTER_AREA)
+            emitted += 1
+    finally:
+        cap.release()
+
+
+def _run_flow_pass(
+    frame_iter: Iterator[np.ndarray],
+    fps: float,
+    roi_w: int,
+    roi_h: int,
+    *,
+    store_grays: bool = True,
+    mag_thresh: float = 0.30,
+) -> tuple[list[np.ndarray], list[float], list[float], list[tuple[float, float] | None]]:
+    """Run Farneback vertical flow and optional neon marker detection across ROI frames."""
+    grays: list[np.ndarray] = []
+    times: list[float] = []
+    vy_list: list[float] = []
+    marker_pts: list[tuple[float, float] | None] = []
+
+    prev_gray: np.ndarray | None = None
+    flow: np.ndarray | None = None
+    min_px = max(8, int(0.008 * roi_w * roi_h))
+
+    for fi, small_bgr in enumerate(frame_iter):
+        small_gray = cv2.GaussianBlur(cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY), (3, 3), 0)
+        if store_grays:
+            grays.append(small_gray)
+        times.append(fi / fps)
+        marker_pts.append(_detect_marker_centroid(small_bgr))
+
+        if prev_gray is None:
+            vy_list.append(0.0)
+        else:
+            flow = cv2.calcOpticalFlowFarneback(
+                prev_gray,
+                small_gray,
+                None,
+                pyr_scale=0.5,
+                levels=2,
+                winsize=11,
+                iterations=2,
+                poly_n=5,
+                poly_sigma=1.1,
+                flags=0,
+            )
+            fx = flow[..., 0]
+            fy = flow[..., 1]
+            mag = np.hypot(fx, fy)
+            active = mag >= mag_thresh
+            n_act = int(active.sum())
+            if n_act >= min_px:
+                ay = fy[active]
+                ax = fx[active]
+                mean_ay = float(np.mean(np.abs(ay)))
+                mean_ax = float(np.mean(np.abs(ax)))
+                vdom = mean_ay / (mean_ay + mean_ax + 1e-6)
+                vy_med = float(np.clip(np.nan_to_num(np.median(ay), nan=0.0, posinf=25.0, neginf=-25.0), -25.0, 25.0))
+                if vdom < 0.44:
+                    vy_med *= 0.15
+                vy_list.append(vy_med)
+            else:
+                vy_list.append(0.0)
+        prev_gray = small_gray
+    return grays, times, vy_list, marker_pts
+
+
+def _compute_roi_geometry(
+    fw: int,
+    fh: int,
+    roi: tuple[float, float, float, float],
+    target_w: int = 80,
+) -> tuple[int, int, int, int, int, int, int, int]:
+    x0 = max(0, min(fw - 8, int(round(roi[0] * fw))))
+    y0 = max(0, min(fh - 8, int(round(roi[1] * fh))))
+    x1 = max(x0 + 8, min(fw, int(round(roi[2] * fw))))
+    y1 = max(y0 + 8, min(fh, int(round(roi[3] * fh))))
+    crop_w = x1 - x0
+    crop_h = y1 - y0
+    scale = float(target_w) / max(1, crop_w)
+    roi_w = max(36, int(round(crop_w * scale)))
+    roi_h = max(48, int(round(crop_h * scale)))
+    return x0, y0, x1, y1, crop_w, crop_h, roi_w, roi_h
+
+
+def _probe_video_meta(p: Path) -> tuple[float, int, int, float] | None:
+    cap = cv2.VideoCapture(str(p))
+    if not cap.isOpened():
+        return None
+    try:
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+        if fps <= 1.0 or fps > 120.0:
+            fps = 25.0
+        fw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+        fh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+        nf = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        if fw < 16 or fh < 16:
+            ok, first_fr = cap.read()
+            if not ok or first_fr is None:
+                return None
+            fh, fw = first_fr.shape[:2]
+        dur_est = (nf / fps) if nf > 0 else 0.0
+        return fps, fw, fh, dur_est
+    finally:
+        cap.release()
+
+
+def _stream_roi_pass(
+    p: Path,
+    fps: float,
+    fw: int,
+    fh: int,
+    roi: tuple[float, float, float, float],
+    *,
+    target_w: int = 80,
+    use_nvdec: bool = True,
+    window_start_sec: float = 0.0,
+    window_dur_sec: float | None = None,
+    store_grays: bool = True,
+    min_frames: int = 20,
+) -> tuple[str, int, int, list[np.ndarray], list[float], list[float], list[tuple[float, float] | None]]:
+    x0, y0, x1, y1, crop_w, crop_h, roi_w, roi_h = _compute_roi_geometry(fw, fh, roi, target_w=target_w)
+    mag_thr = 0.30 * (float(roi_w) / 80.0)
+    decoder = "cpu"
+    grays: list[np.ndarray] = []
+    times: list[float] = []
+    vy_list: list[float] = []
+    marker_pts: list[tuple[float, float] | None] = []
+
+    ff_bin = _resolve_ffmpeg_bin() if (use_nvdec and fw >= 16 and fh >= 16) else None
+    if ff_bin:
+        grays, times, vy_list, marker_pts = _run_flow_pass(
+            _iter_roi_frames_nvdec(
+                p,
+                x0,
+                y0,
+                crop_w,
+                crop_h,
+                roi_w,
+                roi_h,
+                ff_bin,
+                window_start_sec=window_start_sec,
+                window_dur_sec=window_dur_sec,
+            ),
+            fps,
+            roi_w,
+            roi_h,
+            store_grays=store_grays,
+            mag_thresh=mag_thr,
+        )
+        if len(times) >= min_frames:
+            decoder = "nvdec"
+        else:
+            grays, times, vy_list, marker_pts = [], [], [], []
+
+    if not times:
+        decoder = "cpu"
+        grays, times, vy_list, marker_pts = _run_flow_pass(
+            _iter_roi_frames_cpu(
+                p,
+                x0,
+                y0,
+                x1,
+                y1,
+                roi_w,
+                roi_h,
+                window_start_sec=window_start_sec,
+                window_dur_sec=window_dur_sec,
+                fps=fps,
+            ),
+            fps,
+            roi_w,
+            roi_h,
+            store_grays=store_grays,
+            mag_thresh=mag_thr,
+        )
+    return decoder, roi_w, roi_h, grays, times, vy_list, marker_pts
+
+
+def extract_equipment_track(
+    video_path: str | Path,
+    station: str = "rack_barbell",
+    *,
+    roi_norm: tuple[float, float, float, float] | None = None,
+    min_reps: float = 2.5,
+    use_nvdec: bool = True,
+    window_start_sec: float = 0.0,
+    window_dur_sec: float | None = None,
+) -> dict[str, Any] | None:
+    """Scan frames sequentially at native fps to extract vertical equipment trajectory & rest/motion signals."""
+    t_start = time.perf_counter()
+    p = Path(video_path)
+    if not p.is_file():
+        return None
+    meta = _probe_video_meta(p)
+    if meta is None:
+        return None
+    fps, fw, fh, _ = meta
+    roi = roi_norm or STATION_ROIS.get(station, STATION_ROIS["rack_barbell"])
+    min_frames = max(20, int(round(fps * 3.0)))
+
+    decoder, roi_w, roi_h, grays, times, vy_list, marker_pts = _stream_roi_pass(
+        p,
+        fps,
+        fw,
+        fh,
+        roi,
+        target_w=80,
+        use_nvdec=use_nvdec,
+        window_start_sec=window_start_sec,
+        window_dur_sec=window_dur_sec,
+        store_grays=True,
+        min_frames=min_frames,
+    )
+
+    n = len(grays)
+    if n < min_frames:
+        return None
+    dur = float(times[-1] + (1.0 / fps))
+    times_arr = np.asarray(times, dtype=np.float64)
+
+    # Check if high-contrast sleeve/stack marker was reliably seen on >= 75% of frames
+    valid_m = [pt for pt in marker_pts if pt is not None]
+    marker_used = len(valid_m) >= int(0.75 * n)
+    if marker_used:
+        pres_i = np.array([i for i, pt in enumerate(marker_pts) if pt is not None], dtype=np.float64)
+        mx = np.interp(np.arange(n, dtype=np.float64), pres_i, np.array([marker_pts[int(i)][0] for i in pres_i]))
+        my = np.interp(np.arange(n, dtype=np.float64), pres_i, np.array([marker_pts[int(i)][1] for i in pres_i]))
+        y_raw = my - np.median(my)
+        y_smooth = _boxcar_smooth(y_raw, win=5)
+        y_detrend = y_smooth - _rolling_median(y_smooth, int(round(fps * 4.0)))
+        min_proms = (10.0, 7.0, 4.5)
+        min_stroke_px = 8.0
+    else:
+        y_cum = np.cumsum(np.asarray(vy_list, dtype=np.float64))
+        y_smooth = _boxcar_smooth(y_cum, win=5)
+        y_detrend = y_smooth - _rolling_median(y_smooth, int(round(fps * 3.0)))
+        min_proms = (10.0, 7.0)
+        min_stroke_px = 45.0 if "cable" in station else 13.5
+
+    ext: list[tuple[int, float, str]] = []
+    best_cov = -1.0
+    for prom in min_proms:
+        cand = _zigzag_extrema_1d(y_detrend, times_arr, min_prom=prom)
+        if (len(cand) - 1) * 0.5 >= min_reps:
+            span_t = float(times_arr[cand[-1][0]] - times_arr[cand[0][0]])
+            cov = (len(cand) - 1) * span_t
+            if cov > best_cov:
+                best_cov = cov
+                ext = cand
+
+    rep_count = max(0.0, (len(ext) - 1) * 0.5)
+    if rep_count < min_reps or len(ext) < 6:
+        return None
+
+    first_rep_idx = int(ext[0][0])
+    last_rep_idx = int(ext[-1][0])
+    amps = [abs(ext[k][1] - ext[k - 1][1]) for k in range(1, len(ext))]
+    stroke_px = float(np.median(amps)) if amps else 0.0
+    if stroke_px < min_stroke_px:
+        return None
+
+    # Auto-lock onto active equipment pixels inside [first_rep_idx .. last_rep_idx]
+    step = max(1, (last_rep_idx - first_rep_idx) // 45)
+    rep_stack = np.stack([grays[k].astype(np.float32) for k in range(first_rep_idx, last_rep_idx + 1, step)], axis=0)
+    std_map = np.std(rep_stack, axis=0)
+    active_mask = std_map >= max(3.5, float(np.percentile(std_map, 78)))
+    if int(active_mask.sum()) < max(40, int(0.04 * roi_w * roi_h)):
+        active_mask = np.ones((roi_h, roi_w), dtype=bool)
+
+    if marker_used:
+        # Sub-pixel displacement velocity (scaled to visually match gray units) & rest displacement
+        disp = np.zeros(n, dtype=np.float64)
+        for k in range(1, n):
+            dx = mx[k] - mx[k - 1]
+            dy = my[k] - my[k - 1]
+            d2 = (mx[k] - mx[k - 2]) * 0.5 if k >= 2 else dx
+            dy2 = (my[k] - my[k - 2]) * 0.5 if k >= 2 else dy
+            disp[k] = max(float(np.hypot(dx, dy)), float(np.hypot(d2, dy2)))
+        motion_sig = disp
+        # Find quiet pre-unrack (or post-rack) rest position
+        pre_lo = 0
+        pre_hi = max(5, first_rep_idx - int(round(1.5 * fps)))
+        post_lo = min(n - 5, last_rep_idx + int(round(1.5 * fps)))
+        post_hi = n
+        cands = list(range(pre_lo, pre_hi)) if (pre_hi - pre_lo) >= 6 else list(range(post_lo, post_hi))
+        quiet_cands = sorted(cands, key=lambda idx: motion_sig[idx])[: min(8, len(cands))]
+        ref_x = float(np.median([mx[i] for i in quiet_cands]))
+        ref_y = float(np.median([my[i] for i in quiet_cands]))
+        rest_dist = np.hypot(mx - ref_x, my - ref_y)
+        ref_source = "pre" if (pre_hi - pre_lo) >= 6 else "post"
+        ref_indices = list(range(pre_lo, pre_hi)) if ref_source == "pre" else list(range(post_lo, post_hi))
+    else:
+        motion_sig = np.zeros(n, dtype=np.float64)
+        vecs = [grays[k][active_mask].astype(np.float32) for k in range(n)]
+        for k in range(1, n):
+            d1 = float(np.mean(np.abs(vecs[k] - vecs[k - 1])))
+            d2 = float(np.mean(np.abs(vecs[k] - vecs[k - 2]))) * 0.65 if k >= 2 else 0.0
+            motion_sig[k] = max(d1, d2)
+
+        pre_hi = max(0, first_rep_idx - int(round(1.5 * fps)))
+        post_lo = min(n, last_rep_idx + int(round(1.5 * fps)))
+        pre_ok = pre_hi >= max(6, int(round(1.2 * fps)))
+        ref_source = "pre" if pre_ok else "post"
+        ref_indices = list(range(0, pre_hi)) if pre_ok else list(range(post_lo, n))
+        if len(ref_indices) < 4:
+            ref_indices = list(range(0, min(n, 8)))
+        scored = sorted((motion_sig[idx], idx) for idx in ref_indices if idx > 0)
+        top_idx = [idx for _, idx in scored[: min(5, len(scored))]] or ref_indices[:3]
+        ref_vec = np.median(np.stack([vecs[idx] for idx in top_idx], axis=0), axis=0)
+        rest_dist = np.array([float(np.mean(np.abs(v - ref_vec))) for v in vecs], dtype=np.float64)
+
+    return {
+        "videoPath": str(p),
+        "station": station,
+        "roiNorm": roi,
+        "fps": fps,
+        "nFrames": n,
+        "durSec": dur,
+        "times": times_arr,
+        "yDetrend": y_detrend,
+        "extrema": ext,
+        "firstRepIdx": first_rep_idx,
+        "lastRepIdx": last_rep_idx,
+        "repCount": round(rep_count, 1),
+        "strokePx": round(stroke_px, 2),
+        "motionSig": motion_sig,
+        "restDist": rest_dist,
+        "refIndices": ref_indices,
+        "refSource": ref_source,
+        "markerUsed": marker_used,
+        "decoder": decoder,
+        "extractSec": round(time.perf_counter() - t_start, 3),
+    }
+
+
+def detect_bar_lift_bounds(
+    video_path: str | Path,
+    station: str = "rack_barbell",
+    *,
+    roi_norm: tuple[float, float, float, float] | None = None,
+    pre_pad_sec: float = 0.25,
+    post_pad_sec: float = 0.25,
+    min_reps: float = 2.5,
+    use_nvdec: bool = True,
+    window_start_sec: float = 0.0,
+    window_dur_sec: float | None = None,
+    use_pose_veto: bool = True,
+) -> dict[str, Any] | None:
+    """Detect `[first bar movement - 250ms .. last bar movement + 250ms]` for `>2` rep A-tier lifts."""
+    trk = extract_equipment_track(
+        video_path,
+        station,
+        roi_norm=roi_norm,
+        min_reps=min_reps,
+        use_nvdec=use_nvdec,
+        window_start_sec=window_start_sec,
+        window_dur_sec=window_dur_sec,
+    )
+    if trk is None and roi_norm is None and station in STATION_FALLBACK_ROIS:
+        trk = extract_equipment_track(
+            video_path,
+            station,
+            roi_norm=STATION_FALLBACK_ROIS[station],
+            min_reps=min_reps,
+            use_nvdec=use_nvdec,
+            window_start_sec=window_start_sec,
+            window_dur_sec=window_dur_sec,
+        )
+    if trk is None:
+        return None
+
+    fps = float(trk["fps"])
+    n = int(trk["nFrames"])
+    dur = float(trk["durSec"])
+    times = trk["times"]
+    motion_sig = trk["motionSig"]
+    rest_dist = trk["restDist"]
+    first_rep_idx = int(trk["firstRepIdx"])
+    last_rep_idx = int(trk["lastRepIdx"])
+    marker_used = bool(trk["markerUsed"])
+
+    # Noise floor estimation + proportional floor against H.264 room-mirror flicker
+    if marker_used:
+        m_thr = 0.55
+        r_thr = 3.2
+        has_rest_sig = float(np.percentile(rest_dist[first_rep_idx : last_rep_idx + 1], 75)) >= 4.0
+    else:
+        low_slice = np.sort(motion_sig)[: max(6, int(0.25 * n))]
+        noise_med = float(np.median(low_slice))
+        noise_mad = float(np.median(np.abs(low_slice - noise_med)))
+        rep_mot_p85 = float(np.percentile(motion_sig[first_rep_idx : last_rep_idx + 1], 85))
+        m_thr = max(noise_med + max(0.75, 4.5 * noise_mad), noise_med * 1.85 + 0.65, 0.09 * rep_mot_p85)
+
+        ref_idx = trk["refIndices"]
+        rest_low = float(np.percentile(rest_dist[ref_idx], 25)) if ref_idx else float(np.percentile(rest_dist, 10))
+        rep_high = float(np.percentile(rest_dist[first_rep_idx : last_rep_idx + 1], 75))
+        has_rest_sig = (rep_high - rest_low) >= 2.0
+        r_thr = rest_low + 0.28 * (rep_high - rest_low)
+
+    quiet_run = max(7, int(round(0.32 * fps)))
+    if station == "rack_barbell":
+        max_lookback_sec = 14.0
+        max_lookahead_sec = 14.0
+    elif station == "smith_bar":
+        max_lookback_sec = 8.0
+        max_lookahead_sec = 4.5
+    else:
+        max_lookback_sec = 4.0
+        max_lookahead_sec = 3.5
+
+    def _is_at_rest(k: int) -> bool:
+        if has_rest_sig and rest_dist[k] > r_thr:
+            return False
+        eff_m_thr = m_thr * (1.75 if (has_rest_sig and rest_dist[k] <= r_thr * 0.65) else 1.0)
+        return motion_sig[k] <= eff_m_thr
+
+    # Split extrema chain on any >= 0.65s settled rest gap (1.25s on cable stacks for top lockouts)
+    # and keep the longest continuous work segment.
+    rest_gap_run = max(12, int(round((1.25 if "cable" in station else 0.65) * fps)))
+    raw_ext = list(trk["extrema"])
+    segs: list[list[tuple[int, float, str]]] = [[raw_ext[0]]]
+    for ex in raw_ext[1:]:
+        p_prev = int(segs[-1][-1][0])
+        p_cur = int(ex[0])
+        streak_g = 0
+        has_gap = False
+        for k in range(p_prev, p_cur + 1):
+            if _is_at_rest(k):
+                streak_g += 1
+                if streak_g >= rest_gap_run:
+                    has_gap = True
+                    break
+            else:
+                streak_g = 0
+        if has_gap:
+            segs.append([ex])
+        else:
+            segs[-1].append(ex)
+    ext_list = max(segs, key=lambda s: (len(s), float(times[s[-1][0]] - times[s[0][0]])))
+    if len(ext_list) < 6 or (len(ext_list) - 1) * 0.5 < min_reps:
+        return None
+    first_rep_idx = int(ext_list[0][0])
+    last_rep_idx = int(ext_list[-1][0])
+
+    # Advance last_rep_idx across active equipment pulses if flow missed trailing floor-touch reps (e.g. Deadlift)
+    still_run = max(28, int(round(1.35 * fps)))
+    if station == "rack_barbell":
+        pulse_scan_max = min(n - 1, int(round(last_rep_idx + 14.0 * fps)))
+        rep_mot_med = float(np.median(motion_sig[first_rep_idx : last_rep_idx + 1]))
+        pulse_thr = max(m_thr * 1.8, rep_mot_med * 0.55)
+        m_still_cnt = 0
+        r_still_cnt = 0
+        for k in range(last_rep_idx + 1, pulse_scan_max + 1):
+            if _is_at_rest(k):
+                r_still_cnt += 1
+                if r_still_cnt >= rest_gap_run:
+                    break
+            else:
+                r_still_cnt = 0
+            if motion_sig[k] <= m_thr * 1.1:
+                m_still_cnt += 1
+                if m_still_cnt >= still_run:
+                    break
+            else:
+                m_still_cnt = 0
+                if motion_sig[k] >= pulse_thr:
+                    last_rep_idx = k
+
+    # 1. Snap first bar movement (strictly require bar back at rest height `rest_dist <= r_thr` so walkout pauses aren't skipped)
+    first_move_idx = first_rep_idx
+    min_k = max(0, int(round(first_rep_idx - max_lookback_sec * fps)))
+    streak = 0
+    found_pre_rest = False
+    for k in range(first_rep_idx, min_k - 1, -1):
+        if _is_at_rest(k):
+            streak += 1
+            if streak >= quiet_run:
+                first_move_idx = min(first_rep_idx, k + quiet_run)
+                found_pre_rest = True
+                break
+        else:
+            streak = 0
+
+    if not found_pre_rest:
+        search_slice = motion_sig[min_k : first_rep_idx + 1]
+        if len(search_slice):
+            low_rel = int(np.argmin(search_slice))
+            first_move_idx = min_k + low_rel
+
+    while first_move_idx < first_rep_idx and motion_sig[first_move_idx] <= m_thr * 0.9:
+        first_move_idx += 1
+
+    # 2. Snap last bar movement (walk forward until settled rest plateau OR >=1.0s stillness e.g. shifted floor deadlift)
+    last_move_idx = last_rep_idx
+    max_k = min(n - 1, int(round(last_rep_idx + max_lookahead_sec * fps)))
+    streak = 0
+    m_streak = 0
+    found_post_rest = False
+    for k in range(last_rep_idx, max_k + 1):
+        if _is_at_rest(k):
+            streak += 1
+            if streak >= quiet_run:
+                last_move_idx = max(last_rep_idx, k - quiet_run)
+                found_post_rest = True
+                break
+        else:
+            streak = 0
+        if motion_sig[k] <= m_thr * 1.1:
+            m_streak += 1
+            if m_streak >= still_run:
+                last_move_idx = max(last_rep_idx, k - still_run)
+                found_post_rest = True
+                break
+        else:
+            m_streak = 0
+
+    if not found_post_rest:
+        streak_m = 0
+        for k in range(last_rep_idx, max_k + 1):
+            if motion_sig[k] <= m_thr * 1.25:
+                streak_m += 1
+                if streak_m >= quiet_run:
+                    last_move_idx = max(last_rep_idx, k - quiet_run)
+                    found_post_rest = True
+                    break
+            else:
+                streak_m = 0
+        if not found_post_rest:
+            last_move_idx = min(n - 1, last_rep_idx + int(round(1.5 * fps)))
+
+    while last_move_idx > last_rep_idx and motion_sig[last_move_idx] <= m_thr * 0.9:
+        last_move_idx -= 1
+
+    first_move_s = float(times[first_move_idx])
+    last_move_s = float(times[last_move_idx])
+    start_s = max(0.0, round(first_move_s - pre_pad_sec, 3))
+    end_s = min(dur, round(last_move_s + post_pad_sec, 3))
+
+    if use_pose_veto and station == "smith_bar":
+        abs_t0 = float(window_start_sec) + float(times[first_rep_idx])
+        abs_t1 = float(window_start_sec) + float(times[last_rep_idx])
+        if _is_overhead_pullup_veto(Path(video_path), abs_t0, abs_t1):
+            return None
+
+    return {
+        "startSec": start_s,
+        "endSec": end_s,
+        "durationSec": round(end_s - start_s, 3),
+        "clipDurSec": round(dur, 3),
+        "firstMoveSec": round(first_move_s, 3),
+        "lastMoveSec": round(last_move_s, 3),
+        "repStartSec": round(float(times[first_rep_idx]), 3),
+        "repEndSec": round(float(times[last_rep_idx]), 3),
+        "repCount": round((len(ext_list) - 1) * 0.5, 1),
+        "strokePx": trk["strokePx"],
+        "hasRestSig": has_rest_sig,
+        "foundPreRest": found_pre_rest,
+        "foundPostRest": found_post_rest,
+        "markerUsed": marker_used,
+        "decoder": trk.get("decoder", "cpu"),
+        "motionThresh": round(m_thr, 3),
+        "restThresh": round(r_thr, 3),
+        "station": station,
+        "roiNorm": trk["roiNorm"],
+        "fps": round(fps, 2),
+        "elapsedSec": trk["extractSec"],
+        "_debug": trk,
+    }
+
+
+def _scan_stage_a_candidates(
+    p: Path,
+    station: str,
+    roi: tuple[float, float, float, float],
+    fps: float,
+    fw: int,
+    fh: int,
+    *,
+    min_reps: float,
+    use_nvdec: bool,
+    stage_a_width: int,
+    window_start_sec: float = 0.0,
+    window_dur_sec: float | None = None,
+) -> dict[str, Any] | None:
+    min_frames = max(20, int(round(fps * 4.0)))
+    decoder, roi_w, _roi_h, _grays, times, vy_list, marker_pts = _stream_roi_pass(
+        p,
+        fps,
+        fw,
+        fh,
+        roi,
+        target_w=max(36, int(stage_a_width)),
+        use_nvdec=use_nvdec,
+        window_start_sec=window_start_sec,
+        window_dur_sec=window_dur_sec,
+        store_grays=False,
+        min_frames=min_frames,
+    )
+    n = len(times)
+    if n < min_frames:
+        return None
+    dur = float(times[-1] + (1.0 / fps))
+    times_arr = np.asarray(times, dtype=np.float64)
+    scale_to_80 = 80.0 / float(max(1, roi_w))
+
+    valid_m = [pt for pt in marker_pts if pt is not None]
+    marker_used = len(valid_m) >= int(0.75 * n)
+    if marker_used:
+        pres_i = np.array([i for i, pt in enumerate(marker_pts) if pt is not None], dtype=np.float64)
+        my = np.interp(np.arange(n, dtype=np.float64), pres_i, np.array([marker_pts[int(i)][1] * scale_to_80 for i in pres_i]))
+        y_raw = my - np.median(my)
+        y_smooth = _boxcar_smooth(y_raw, win=5)
+        y_detrend = y_smooth - _rolling_median(y_smooth, int(round(fps * 4.0)))
+        min_proms = (10.0, 7.0, 4.5)
+        min_stroke_px = 8.0
+    else:
+        y_cum = np.cumsum(np.asarray(vy_list, dtype=np.float64) * scale_to_80)
+        y_smooth = _boxcar_smooth(y_cum, win=5)
+        y_detrend = y_smooth - _rolling_median(y_smooth, int(round(fps * 3.0)))
+        min_proms = (10.0, 7.0)
+        min_stroke_px = 45.0 if "cable" in station else 13.5
+
+    vel_raw = np.abs(np.gradient(y_smooth)) if marker_used else (np.abs(np.asarray(vy_list, dtype=np.float64)) * scale_to_80)
+    vel_smooth = _boxcar_smooth(vel_raw, win=max(5, int(round(0.4 * fps)) | 1))
+    flat_run_frames = max(25, int(round(2.2 * fps)))
+    is_flat = vel_smooth <= 0.40
+
+    def _split_run_on_flat_gaps(run: list[tuple[int, float, str]]) -> list[list[tuple[int, float, str]]]:
+        if len(run) < 2:
+            return [run]
+        out_runs: list[list[tuple[int, float, str]]] = [[run[0]]]
+        for ex in run[1:]:
+            k0 = int(out_runs[-1][-1][0])
+            k1 = int(ex[0])
+            streak = 0
+            split_here = False
+            for k in range(k0, k1 + 1):
+                if is_flat[k]:
+                    streak += 1
+                    if streak >= flat_run_frames:
+                        split_here = True
+                        break
+                else:
+                    streak = 0
+            if split_here:
+                out_runs.append([ex])
+            else:
+                out_runs[-1].append(ex)
+        return out_runs
+
+    raw_cands: list[tuple[float, float, float, float, float]] = []
+    for prom in min_proms:
+        for base_run in _zigzag_all_runs_1d(y_detrend, times_arr, min_prom=prom):
+            for run in _split_run_on_flat_gaps(base_run):
+                if len(run) < 6:
+                    continue
+                reps = (len(run) - 1) * 0.5
+                if reps < min_reps:
+                    continue
+                t0 = float(times_arr[run[0][0]])
+                t1 = float(times_arr[run[-1][0]])
+                span_t = t1 - t0
+                if span_t < 3.5:
+                    continue
+                amps = [abs(run[k][1] - run[k - 1][1]) for k in range(1, len(run))]
+                med_stroke = float(np.median(amps)) if amps else 0.0
+                if med_stroke < min_stroke_px:
+                    continue
+                score = (len(run) - 1) * span_t
+                raw_cands.append((t0, t1, reps, med_stroke, score))
+
+    merged: list[list[Any]] = []
+    for t0, t1, reps, stroke, score in sorted(raw_cands, key=lambda c: c[0]):
+        if merged and t0 <= float(merged[-1][1]) + 3.0:
+            merged[-1][0] = min(float(merged[-1][0]), t0)
+            merged[-1][1] = max(float(merged[-1][1]), t1)
+            if score > float(merged[-1][4]):
+                merged[-1][2], merged[-1][3], merged[-1][4] = reps, stroke, score
+        else:
+            merged.append([t0, t1, reps, stroke, score])
+
+    return {
+        "decoder": decoder,
+        "durSec": dur,
+        "times": times_arr,
+        "yDetrend": y_detrend,
+        "markerUsed": marker_used,
+        "candidates": [
+            {
+                "repStartSec": round(float(c[0]), 3),
+                "repEndSec": round(float(c[1]), 3),
+                "repCount": round(float(c[2]), 1),
+                "strokePx": round(float(c[3]), 2),
+            }
+            for c in merged
+        ],
+    }
+
+
+def detect_bar_lifts_multi(
+    video_path: str | Path,
+    station: str = "rack_barbell",
+    *,
+    roi_norm: tuple[float, float, float, float] | None = None,
+    pre_pad_sec: float = 0.25,
+    post_pad_sec: float = 0.25,
+    min_reps: float = 2.5,
+    use_nvdec: bool = True,
+    stage_a_width: int = 80,
+    window_start_sec: float = 0.0,
+    window_dur_sec: float | None = None,
+) -> dict[str, Any]:
+    """Two-stage streaming multi-set extractor for Landmark 2 (O(1)-RAM scan + local Landmark 1 trim)."""
+    t_start = time.perf_counter()
+    p = Path(video_path)
+    empty = {
+        "videoPath": str(p),
+        "station": station,
+        "roiNorm": roi_norm or STATION_ROIS.get(station, STATION_ROIS["rack_barbell"]),
+        "durSec": 0.0,
+        "fps": 25.0,
+        "decoder": "cpu",
+        "stageACandidates": [],
+        "lifts": [],
+        "elapsedSec": 0.0,
+        "_debug": {},
+    }
+    if not p.is_file():
+        return empty
+    meta = _probe_video_meta(p)
+    if meta is None:
+        return empty
+    fps, fw, fh, dur_est = meta
+
+    used_roi = roi_norm or STATION_ROIS.get(station, STATION_ROIS["rack_barbell"])
+    stage_a = _scan_stage_a_candidates(
+        p,
+        station,
+        used_roi,
+        fps,
+        fw,
+        fh,
+        min_reps=min_reps,
+        use_nvdec=use_nvdec,
+        stage_a_width=stage_a_width,
+        window_start_sec=window_start_sec,
+        window_dur_sec=window_dur_sec,
+    )
+    if stage_a is not None and not stage_a["candidates"] and roi_norm is None and station in STATION_FALLBACK_ROIS:
+        fb_roi = STATION_FALLBACK_ROIS[station]
+        fb_stage_a = _scan_stage_a_candidates(
+            p,
+            station,
+            fb_roi,
+            fps,
+            fw,
+            fh,
+            min_reps=min_reps,
+            use_nvdec=use_nvdec,
+            stage_a_width=stage_a_width,
+            window_start_sec=window_start_sec,
+            window_dur_sec=window_dur_sec,
+        )
+        if fb_stage_a is not None and fb_stage_a["candidates"]:
+            stage_a = fb_stage_a
+            used_roi = fb_roi
+
+    if stage_a is None:
+        empty["fps"] = round(fps, 2)
+        empty["durSec"] = round(dur_est, 3)
+        empty["elapsedSec"] = round(time.perf_counter() - t_start, 3)
+        return empty
+
+    dur = float(stage_a["durSec"])
+    cands = stage_a["candidates"]
+    raw_lifts: list[dict[str, Any]] = []
+
+    for ci, c in enumerate(cands):
+        prev_end = float(cands[ci - 1]["repEndSec"]) if ci > 0 else 0.0
+        next_start = float(cands[ci + 1]["repStartSec"]) if (ci + 1) < len(cands) else dur
+        mid_prev = 0.5 * (prev_end + float(c["repStartSec"])) if ci > 0 else 0.0
+        mid_next = 0.5 * (float(c["repEndSec"]) + next_start) if (ci + 1) < len(cands) else dur
+        w_start = max(0.0, mid_prev, float(c["repStartSec"]) - 20.0)
+        w_end = min(dur, mid_next, float(c["repEndSec"]) + 20.0)
+        w_dur = w_end - w_start
+        if w_dur < 5.0:
+            continue
+        res = detect_bar_lift_bounds(
+            p,
+            station,
+            roi_norm=used_roi,
+            pre_pad_sec=pre_pad_sec,
+            post_pad_sec=post_pad_sec,
+            min_reps=min_reps,
+            use_nvdec=use_nvdec,
+            window_start_sec=window_start_sec + w_start,
+            window_dur_sec=w_dur,
+        )
+        if res is None:
+            continue
+        res.pop("_debug", None)
+        for k in ("startSec", "endSec", "firstMoveSec", "lastMoveSec", "repStartSec", "repEndSec"):
+            val = float(res[k]) + w_start
+            res[k] = round(min(dur, max(0.0, val)), 3)
+        res["clipDurSec"] = round(dur, 3)
+        res["durationSec"] = round(max(0.0, float(res["endSec"]) - float(res["startSec"])), 3)
+        res["windowStartSec"] = round(w_start, 3)
+        raw_lifts.append(res)
+
+    deduped: list[dict[str, Any]] = []
+    for item in sorted(raw_lifts, key=lambda x: float(x["startSec"])):
+        if deduped:
+            prev = deduped[-1]
+            ov = min(float(prev["endSec"]), float(item["endSec"])) - max(float(prev["startSec"]), float(item["startSec"]))
+            if ov > 2.0:
+                prev_score = float(prev["repCount"]) * float(prev["strokePx"])
+                cur_score = float(item["repCount"]) * float(item["strokePx"])
+                if cur_score > prev_score:
+                    deduped[-1] = item
+                continue
+        deduped.append(item)
+
+    return {
+        "videoPath": str(p),
+        "station": station,
+        "roiNorm": used_roi,
+        "durSec": round(dur, 3),
+        "fps": round(fps, 2),
+        "decoder": stage_a["decoder"],
+        "stageACandidates": cands,
+        "lifts": deduped,
+        "elapsedSec": round(time.perf_counter() - t_start, 3),
+        "_debug": {
+            "times": stage_a["times"],
+            "yDetrend": stage_a["yDetrend"],
+            "markerUsed": stage_a["markerUsed"],
+        },
+    }
+
+
+def _detect_cradle_marker_fraction(bgr_roi: np.ndarray) -> float:
+    """Return fraction of pixels matching matte neon pink/cyan/lime tape revealed in an empty DB cradle."""
+    hsv = cv2.cvtColor(bgr_roi, cv2.COLOR_BGR2HSV)
+    m_pink = cv2.inRange(hsv, (142, 110, 95), (176, 255, 255))
+    m_cyan = cv2.inRange(hsv, (82, 120, 100), (106, 255, 255))
+    m_lime = cv2.inRange(hsv, (36, 120, 100), (78, 255, 255))
+    mask = cv2.bitwise_or(cv2.bitwise_or(m_pink, m_cyan), m_lime)
+    kernel = np.ones((3, 3), np.uint8)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+    return float((mask > 0).mean())
+
+
+def detect_db_rack_unracks(
+    video_path: str | Path,
+    roi_norm: tuple[float, float, float, float] | None = None,
+    *,
+    station: str = "db_rack",
+    fps_sample: float = 1.5,
+    window_start_sec: float = 0.0,
+    window_dur_sec: float | None = None,
+    min_dur_sec: float = 6.0,
+    merge_gap_sec: float = 3.0,
+    use_nvdec: bool = True,
+) -> list[dict[str, Any]]:
+    """Detect dumbbell rack/stand empty intervals via neon cradle-bed reveal or structural baseline diff."""
+    p = Path(video_path)
+    if not p.is_file():
+        return []
+    meta = _probe_video_meta(p)
+    if meta is None:
+        return []
+    fps, fw, fh, _ = meta
+    roi = roi_norm or STATION_ROIS.get(station, STATION_ROIS["db_rack"])
+    x0, y0, x1, y1, crop_w, crop_h, roi_w, roi_h = _compute_roi_geometry(fw, fh, roi, target_w=120)
+    stride = max(1, int(round(fps / max(0.5, float(fps_sample)))))
+
+    ff_bin = _resolve_ffmpeg_bin() if (use_nvdec and fw >= 16 and fh >= 16) else None
+    raw_iter = (
+        _iter_roi_frames_nvdec(
+            p, x0, y0, crop_w, crop_h, roi_w, roi_h, ff_bin,
+            window_start_sec=window_start_sec, window_dur_sec=window_dur_sec,
+        )
+        if ff_bin
+        else _iter_roi_frames_cpu(
+            p, x0, y0, x1, y1, roi_w, roi_h,
+            window_start_sec=window_start_sec, window_dur_sec=window_dur_sec, fps=fps,
+        )
+    )
+
+    samples_bgr: list[np.ndarray] = []
+    samples_gray: list[np.ndarray] = []
+    times: list[float] = []
+    neon_fracs: list[float] = []
+
+    for fi, bgr in enumerate(raw_iter):
+        if fi % stride != 0:
+            continue
+        samples_bgr.append(bgr)
+        g = cv2.GaussianBlur(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY), (3, 3), 0)
+        samples_gray.append(g.astype(np.float32))
+        times.append(fi / fps)
+        neon_fracs.append(_detect_cradle_marker_fraction(bgr))
+
+    n = len(samples_gray)
+    if n < 4:
+        return []
+
+    mot = np.zeros(n, dtype=np.float64)
+    for k in range(1, n):
+        mot[k] = float(np.mean(np.abs(samples_gray[k] - samples_gray[k - 1])))
+
+    # Quiet baseline from the lowest-motion initial/edge frames (occupied DB stand before unrack)
+    edge_n = max(3, min(n, max(3, int(round(0.25 * n)))))
+    edge_idx = sorted(set(list(range(edge_n)) + list(range(max(0, n - edge_n), n))))
+    quiet_order = sorted(edge_idx, key=lambda idx: mot[idx])
+    ref_idx = quiet_order[: max(2, min(6, len(quiet_order)))]
+    base_gray = np.median(np.stack([samples_gray[idx] for idx in ref_idx], axis=0), axis=0)
+    base_neon = float(np.median([neon_fracs[idx] for idx in ref_idx]))
+    max_neon = max(neon_fracs)
+
+    use_neon = max_neon >= max(base_neon + 0.035, 0.045)
+    neon_thr = max(base_neon + 0.025, 0.035)
+
+    # Edge-gradient diff ignores lighting flicker on empty dark cradles
+    base_gx = cv2.Sobel(base_gray, cv2.CV_32F, 1, 0, ksize=3)
+    base_gy = cv2.Sobel(base_gray, cv2.CV_32F, 0, 1, ksize=3)
+    struct_diffs = np.zeros(n, dtype=np.float64)
+    for k in range(n):
+        gx = cv2.Sobel(samples_gray[k], cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(samples_gray[k], cv2.CV_32F, 0, 1, ksize=3)
+        g_diff = float(np.mean(np.abs(gx - base_gx) + np.abs(gy - base_gy))) * 0.5
+        l_diff = float(np.mean(np.abs(samples_gray[k] - base_gray)))
+        struct_diffs[k] = 0.65 * g_diff + 0.35 * l_diff
+
+    ref_s = float(np.median([struct_diffs[idx] for idx in ref_idx]))
+    s_hi = float(np.percentile(struct_diffs, 90))
+    struct_thr = max(ref_s + 5.5, ref_s + 0.35 * max(0.0, s_hi - ref_s))
+
+    active: list[bool] = []
+    for k in range(n):
+        if use_neon:
+            active.append(neon_fracs[k] >= neon_thr)
+        else:
+            active.append(struct_diffs[k] >= struct_thr and s_hi >= ref_s + 5.0)
+
+    # Convert active indices into merged time spans
+    dt_step = float(times[1] - times[0]) if n >= 2 else (1.0 / max(0.5, float(fps_sample)))
+    spans: list[list[float]] = []
+    for k, on in enumerate(active):
+        if not on:
+            continue
+        t_k = float(times[k])
+        t_end_k = min(float(times[-1]) + dt_step, t_k + dt_step)
+        if spans and (t_k - spans[-1][1]) <= merge_gap_sec:
+            spans[-1][1] = t_end_k
+        else:
+            spans.append([t_k, t_end_k])
+
+    out: list[dict[str, Any]] = []
+    for s0, s1 in spans:
+        if (s1 - s0) < min_dur_sec:
+            continue
+        out.append({
+            "startSec": round(s0, 3),
+            "endSec": round(s1, 3),
+            "durationSec": round(s1 - s0, 3),
+            "station": station,
+            "markerUsed": use_neon,
+            "source": "db_rack",
+        })
+    return out
+
+
+def detect_pose_rep_sets(
+    video_path: str | Path,
+    *,
+    window_start_sec: float = 0.0,
+    window_dur_sec: float | None = None,
+    sample_fps: float = 5.0,
+    min_reps: float = 2.5,
+    imgsz: int = 320,
+) -> list[dict[str, Any]]:
+    """Split dumbbell/bodyweight blocks into individual sets using CUDA YOLO11n-Pose wrist cycles."""
+    p = Path(video_path)
+    if not p.is_file():
+        return []
+    model, dev = _get_pose_veto_model()
+    if model is None:
+        return []
+    meta = _probe_video_meta(p)
+    if meta is None:
+        return []
+    fps, _fw, fh, dur_est = meta
+    if fh < 64:
+        return []
+
+    cap = cv2.VideoCapture(str(p))
+    if not cap.isOpened():
+        return []
+    frames: list[np.ndarray] = []
+    times: list[float] = []
+    try:
+        stride = max(1, int(round(fps / max(2.0, float(sample_fps)))))
+        if window_start_sec > 0.0:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(round(window_start_sec * fps)))
+        max_fr = int(round(window_dur_sec * fps)) if (window_dur_sec is not None and window_dur_sec > 0.0) else None
+        idx = 0
+        while True:
+            if max_fr is not None and idx >= max_fr:
+                break
+            ok, fr = cap.read()
+            if not ok or fr is None:
+                break
+            if idx % stride == 0:
+                frames.append(fr)
+                times.append(idx / fps)
+            idx += 1
+    finally:
+        cap.release()
+
+    n = len(frames)
+    if n < max(12, int(round(sample_fps * 3.0))):
+        return []
+
+    eff_fps = float(n) / max(0.5, float(times[-1] + (1.0 / max(1.0, sample_fps))))
+    wy_series = np.full(n, np.nan, dtype=np.float64)
+    scale_series = np.full(n, float(fh), dtype=np.float64)
+
+    batch_size = 16
+    use_half = dev != "cpu"
+    for b0 in range(0, n, batch_size):
+        chunk = frames[b0 : b0 + batch_size]
+        try:
+            preds = model.predict(chunk, device=dev, imgsz=imgsz, half=use_half, verbose=False)
+        except Exception:
+            if dev != "cpu":
+                preds = model.predict(chunk, device="cpu", imgsz=imgsz, verbose=False)
+            else:
+                raise
+        for j, res in enumerate(preds):
+            fi = b0 + j
+            if res.keypoints is None or len(res.keypoints.xy) == 0:
+                continue
+            kxy = res.keypoints.xy.cpu().numpy()
+            kcf = res.keypoints.conf.cpu().numpy() if res.keypoints.conf is not None else np.ones(kxy.shape[:2])
+            boxes = res.boxes.xyxy.cpu().numpy() if res.boxes is not None else None
+            best_i = 0
+            best_area = -1.0
+            for pi in range(len(kxy)):
+                area = float(boxes[pi][2] - boxes[pi][0]) * float(boxes[pi][3] - boxes[pi][1]) if boxes is not None else 1.0
+                if area > best_area:
+                    best_area = area
+                    best_i = pi
+            kp = kxy[best_i]
+            cf = kcf[best_i]
+            ys = [float(kp[k][1]) for k in (9, 10) if float(cf[k]) > 0.25 and float(kp[k][1]) > 0.0]
+            if not ys:
+                ys = [float(kp[k][1]) for k in (7, 8) if float(cf[k]) > 0.25 and float(kp[k][1]) > 0.0]
+            if ys:
+                wy_series[fi] = float(np.mean(ys))
+            if boxes is not None:
+                scale_series[fi] = max(60.0, float(boxes[best_i][3] - boxes[best_i][1]))
+
+    valid_idx = np.where(np.isfinite(wy_series))[0]
+    if len(valid_idx) < max(10, int(round(0.45 * n))):
+        return []
+    wy_interp = np.interp(np.arange(n, dtype=np.float64), valid_idx.astype(np.float64), wy_series[valid_idx])
+    person_h = max(80.0, float(np.median(scale_series[valid_idx])))
+    norm_y = (wy_interp - np.median(wy_interp)) * (220.0 / person_h)
+    y_smooth = _boxcar_smooth(norm_y, win=3)
+    y_detrend = y_smooth - _rolling_median(y_smooth, max(3, int(round(eff_fps * 3.5))))
+    times_arr = np.asarray(times, dtype=np.float64)
+
+    vel = np.abs(np.gradient(y_smooth, times_arr)) if n >= 3 else np.zeros(n, dtype=np.float64)
+    vel_s = _boxcar_smooth(vel, win=max(3, int(round(0.6 * eff_fps)) | 1))
+    flat_frames = max(6, int(round(2.5 * eff_fps)))
+    is_flat = vel_s <= 6.0
+
+    def _split_gaps(run: list[tuple[int, float, str]]) -> list[list[tuple[int, float, str]]]:
+        if len(run) < 2:
+            return [run]
+        out_r: list[list[tuple[int, float, str]]] = [[run[0]]]
+        for ex in run[1:]:
+            k0, k1 = int(out_r[-1][-1][0]), int(ex[0])
+            streak = 0
+            split = False
+            for k in range(k0, k1 + 1):
+                if is_flat[k]:
+                    streak += 1
+                    if streak >= flat_frames:
+                        split = True
+                        break
+                else:
+                    streak = 0
+            if split:
+                out_r.append([ex])
+            else:
+                out_r[-1].append(ex)
+        return out_r
+
+    cands: list[tuple[float, float, float, float]] = []
+    for prom in (16.0, 11.0):
+        for base_run in _zigzag_all_runs_1d(y_detrend, times_arr, min_prom=prom, min_half_sec=0.28, max_half_sec=4.2):
+            for sub in _split_gaps(base_run):
+                if len(sub) < 6:
+                    continue
+                reps = (len(sub) - 1) * 0.5
+                if reps < min_reps:
+                    continue
+                amps = [abs(sub[k][1] - sub[k - 1][1]) for k in range(1, len(sub))]
+                med_amp = float(np.median(amps)) if amps else 0.0
+                if med_amp < 12.0:
+                    continue
+                s_sec = max(0.0, float(times_arr[sub[0][0]]) - 1.2)
+                e_sec = min(float(times_arr[-1]) + 0.5, float(times_arr[sub[-1][0]]) + 1.2)
+                if (e_sec - s_sec) < 4.5:
+                    continue
+                cands.append((s_sec, e_sec, reps, med_amp))
+
+    merged: list[dict[str, Any]] = []
+    for s_sec, e_sec, reps, med_amp in sorted(cands, key=lambda c: c[0]):
+        if merged and s_sec <= float(merged[-1]["endSec"]) + 2.5:
+            if (e_sec - s_sec) > float(merged[-1]["durationSec"]):
+                merged[-1] = {
+                    "startSec": round(min(s_sec, float(merged[-1]["startSec"])), 3),
+                    "endSec": round(max(e_sec, float(merged[-1]["endSec"])), 3),
+                    "durationSec": round(max(e_sec, float(merged[-1]["endSec"])) - min(s_sec, float(merged[-1]["startSec"])), 3),
+                    "repCount": round(reps, 1),
+                    "strokePx": round(med_amp, 2),
+                    "source": "db_pose",
+                }
+        else:
+            merged.append({
+                "startSec": round(s_sec, 3),
+                "endSec": round(e_sec, 3),
+                "durationSec": round(e_sec - s_sec, 3),
+                "repCount": round(reps, 1),
+                "strokePx": round(med_amp, 2),
+                "source": "db_pose",
+            })
+    return merged
+
+
+def detect_station_sets_for_video(
+    video_path: str | Path,
+    station: str,
+    *,
+    roi_norm: tuple[float, float, float, float] | None = None,
+    window_start_sec: float = 0.0,
+    window_dur_sec: float | None = None,
+    min_reps: float = 2.5,
+    use_nvdec: bool = True,
+) -> list[dict[str, Any]]:
+    """Unified Smart Set Detector dispatching to bar/stack flow or dumbbell-stand + YOLO-Pose splitter."""
+    p = Path(video_path)
+    if not p.is_file():
+        return []
+    st = (station or "").strip().lower()
+    if st in ("db_rack", "db_floor"):
+        unracks = detect_db_rack_unracks(
+            p,
+            roi_norm=roi_norm or STATION_ROIS.get(st),
+            station=st,
+            window_start_sec=window_start_sec,
+            window_dur_sec=window_dur_sec,
+            use_nvdec=use_nvdec,
+        )
+        results: list[dict[str, Any]] = []
+        if unracks:
+            for u in unracks:
+                u_start = window_start_sec + float(u["startSec"])
+                u_dur = max(4.0, float(u["durationSec"]))
+                pose_sets = detect_pose_rep_sets(
+                    p,
+                    window_start_sec=u_start,
+                    window_dur_sec=u_dur,
+                    min_reps=min_reps,
+                )
+                if pose_sets:
+                    for ps in pose_sets:
+                        s_rel = float(u["startSec"]) + float(ps["startSec"])
+                        e_rel = float(u["startSec"]) + float(ps["endSec"])
+                        results.append({
+                            "startSec": round(s_rel, 3),
+                            "endSec": round(e_rel, 3),
+                            "durationSec": round(max(1.0, e_rel - s_rel), 3),
+                            "repCount": ps["repCount"],
+                            "source": "db_pose",
+                            "station": st,
+                            "markerUsed": bool(u.get("markerUsed")),
+                        })
+                elif float(u["durationSec"]) >= 10.0:
+                    results.append({
+                        "startSec": float(u["startSec"]),
+                        "endSec": float(u["endSec"]),
+                        "durationSec": float(u["durationSec"]),
+                        "repCount": None,
+                        "source": "db_pose" if u.get("markerUsed") else "db_rack",
+                        "station": st,
+                        "markerUsed": bool(u.get("markerUsed")),
+                    })
+        else:
+            pose_sets = detect_pose_rep_sets(
+                p,
+                window_start_sec=window_start_sec,
+                window_dur_sec=window_dur_sec,
+                min_reps=min_reps,
+            )
+            for ps in pose_sets:
+                results.append({
+                    "startSec": float(ps["startSec"]),
+                    "endSec": float(ps["endSec"]),
+                    "durationSec": float(ps["durationSec"]),
+                    "repCount": ps["repCount"],
+                    "source": "db_pose",
+                    "station": st,
+                    "markerUsed": False,
+                })
+        return results
+
+    if st not in STATION_ROIS and roi_norm is None:
+        return []
+
+    bar_res = detect_bar_lifts_multi(
+        p,
+        station=st,
+        roi_norm=roi_norm,
+        min_reps=min_reps,
+        use_nvdec=use_nvdec,
+        window_start_sec=window_start_sec,
+        window_dur_sec=window_dur_sec,
+    )
+    out: list[dict[str, Any]] = []
+    for item in bar_res.get("lifts", []):
+        out.append({
+            "startSec": float(item["startSec"]),
+            "endSec": float(item["endSec"]),
+            "durationSec": float(item["durationSec"]),
+            "repCount": float(item["repCount"]),
+            "source": "equipment",
+            "station": st,
+            "markerUsed": bool(item.get("markerUsed")),
+        })
+    return out

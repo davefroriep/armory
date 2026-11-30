@@ -176,10 +176,12 @@ function build(root: HTMLElement, id?: string): () => void {
     const curWeek = PHASE1_PLAN.steps[getSettings().queue.stepIndex]?.week ?? 2;
     const rx = resolvePrescription(ex, { rx: se.rx, sets: se.sets.length, week: curWeek, base1RmKg: lifts.bestE1rm(se.exId), unit: unit() });
     const rxMeta = [rx.repTarget, rx.rpeTarget].filter(Boolean).join(' · ');
+    const canBatchDone = !edit && se.sets.some((st) => !st.done && canLog(st, ex));
     return `<section class="xcard" data-idx="${idx}" data-uid="${se.uid}">
       <div class="xhead">
         <span class="xlab">${labs[idx]}</span>
         <button class="xname" data-act="exmenu"><b>${esc(ex.name)}</b><small>${esc(rxMeta)}</small></button>
+        ${canBatchDone ? '<button class="xdoneall" type="button" data-act="doneall" aria-label="Mark all remaining sets done" title="Mark all remaining sets done">✓✓</button>' : ''}
         <button class="xmore" data-act="exmenu" aria-label="Exercise options">⋯</button>
       </div>
       <div class="xth${ex.type === 'time' ? ' t-row' : ''}"><span>SET</span><span>PREVIOUS</span><span>${wHead}</span><span>${rHead}</span>${ex.type === 'time' ? '<span>HOLD</span>' : ''}<span></span><span></span></div>
@@ -615,7 +617,9 @@ function build(root: HTMLElement, id?: string): () => void {
               ? `${clips.length} angles saved · ${ex.name}`
               : clips.length === 1
                 ? `${shortCamLabel(clips[0].camera || list[0])} clip saved · ${ex.name}`
-                : 'Could not save clip from Gym Cam',
+                : gymCam.lastSkippedShort
+                  ? 'Recording under 3s — skipped'
+                  : 'Could not save clip from Gym Cam',
           );
           save();
           syncVisibleCards();
@@ -1457,6 +1461,55 @@ function build(root: HTMLElement, id?: string): () => void {
       buzz(15);
       return;
     }
+    if (act === 'doneall') {
+      const idx = s.exs.indexOf(se);
+      const ex = exOf(se.exId);
+      const pendingIndices = se.sets
+        .map((st, setIdx) => (!st.done && canLog(st, ex) ? setIdx : -1))
+        .filter((setIdx) => setIdx >= 0);
+      if (!pendingIndices.length) {
+        toast('Fill weight & reps or finish sets');
+        return;
+      }
+      const snap = snapshot();
+      const batchNow = Date.now();
+      let marked = 0;
+      let lastMarkedIdx = -1;
+      for (const setIdx of pendingIndices) {
+        const st = se.sets[setIdx];
+        const wasArmed = !edit && gymCam.isArmed(st.id);
+        if (!edit) voice.recordEditedSet(s.id, se.uid, st.id, se.sets);
+        const ok = toggleDone(se, setIdx, ex, batchNow + marked);
+        if (ok) {
+          marked++;
+          lastMarkedIdx = setIdx;
+          if (wasArmed) {
+            void gymCam.stopAndSaveArmed(s, se, st).then((clips) => {
+              if (!dead && clips.length) {
+                save();
+                syncVisibleCards();
+              }
+            });
+          }
+        }
+      }
+      if (!marked) return;
+      if (!edit) {
+        active.ensureStarted(s);
+        voice.recordLoggedExercise(se.uid);
+        voice.setCursor(advanceCursorAfterLog(s.exs, { exIdx: idx, setIdx: lastMarkedIdx }));
+      }
+      recomputePRs();
+      if (!edit) {
+        active.afterSetLogged(s, idx, lastMarkedIdx);
+        paintClock();
+      }
+      buzz(35);
+      save();
+      paint();
+      toast(`Marked ${marked} set${marked > 1 ? 's' : ''} done`, { undo: () => restore(snap) });
+      return;
+    }
     if (act === 'addset') {
       const added = addSet(se, lifts.previous(se.exId, s.startMs, s.id));
       if (!edit) {
@@ -1504,7 +1557,9 @@ function build(root: HTMLElement, id?: string): () => void {
                 ? `${clips.length} angles saved & linked`
                 : clips.length === 1
                   ? `${shortCamLabel(clips[0].camera || armedCams[0])} clip saved & linked`
-                  : 'Could not save clip from Gym Cam',
+                  : gymCam.lastSkippedShort
+                    ? 'Recording under 3s — skipped'
+                    : 'Could not save clip from Gym Cam',
             );
             save();
             syncVisibleCards();

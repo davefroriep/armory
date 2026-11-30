@@ -10272,6 +10272,75 @@ class ShowDirectorTests(unittest.TestCase):
             self.assertTrue(clr.get("ok"))
             snap2 = json.loads(svc.wallboard.current_state_json())
             self.assertNotIn("replay", snap2)
+
+            # 4. POST /api/clip/trim permanently trims the MP4, updates index.jsonl & mirrors to Drive
+            drive_dir = tmp / "drive_backup"
+            with svc.lock:
+                svc.drive_backup_dir = str(drive_dir)
+            trim_resp = client.post(
+                "/api/clip/trim",
+                json={"lanUrl": lan_url, "startSec": 1.0, "endSec": 3.5},
+            )
+            self.assertEqual(trim_resp.status_code, 200)
+            trim_json = trim_resp.get_json()
+            self.assertTrue(trim_json.get("ok"))
+            self.assertLessEqual(int(trim_json["durationSec"]), 3)
+            self.assertEqual(int(trim_json["startMs"]), t0_ms + 1000)
+            self.assertEqual(int(trim_json["endMs"]), t0_ms + 3500)
+            self.assertTrue(trim_json.get("thumb"))
+            row_after = svc._find_clip_index_row(clip_json["fileName"])
+            self.assertIsNotNone(row_after)
+            self.assertEqual(int(row_after["startMs"]), t0_ms + 1000)
+            self.assertTrue(any(drive_dir.rglob(clip_json["fileName"])))
+
+            # 5. GET /api/sets/detect maps stations cleanly, uses 10s tightened motion fallback & caches
+            self.assertEqual(svc._map_smart_station("Smith Wide", equip="db", ex_name="Dumbbell Curl"), "db_rack")
+            self.assertEqual(svc._map_smart_station("Smith Cam", equip="db", ex_name="Dumbbell Press"), "db_floor")
+            self.assertEqual(svc._map_smart_station("Rack Cam", equip="cable", ex_name="Lat Pulldown"), "cable_stack")
+            self.assertEqual(svc._map_smart_station("Fly Machine Cam", equip="machine", ex_name="Chest Fly"), "chest_fly_cam")
+            self.assertEqual(svc._map_smart_station("Leg Machine Cam", equip="machine", ex_name="Leg Extension"), "leg_machine")
+            self.assertEqual(svc._map_smart_station("Rack Cam", equip="bb", ex_name="Back Squat"), "rack_barbell")
+
+            motion_samples = [
+                {"camera": "Rack Cam", "file": f"m1_{k}.ts", "startMs": t0_ms + k * 2000, "endMs": t0_ms + (k + 1) * 2000, "energy": 4.0}
+                for k in range(6)
+            ] + [
+                {"camera": "Rack Cam", "file": f"m2_{k}.ts", "startMs": t0_ms + (k + 10) * 2000, "endMs": t0_ms + (k + 11) * 2000, "energy": 4.0}
+                for k in range(6)
+            ]
+            (svc.tapes_root / sess_id / "motion.jsonl").write_text(
+                "\n".join(json.dumps(s) for s in motion_samples) + "\n",
+                encoding="utf-8",
+            )
+            det_resp = client.get(
+                f"/api/sets/detect?sessionId={sess_id}&camera=Rack%20Cam&equip=bw&exName=Pull-Up&aroundMs={t0_ms + 12000}&minDurSec=10"
+            )
+            self.assertEqual(det_resp.status_code, 200)
+            det_sets = det_resp.get_json().get("sets") or []
+            self.assertEqual(len(det_sets), 2)
+            self.assertEqual(det_sets[0]["source"], "motion")
+
+            # 6. detect_db_rack_unracks spots neon cradle reveal inside DB stand ROI
+            import cv2 as _cv2
+            import numpy as _np
+            try:
+                from server.armory_cam import bar_tracker as bt
+            except ImportError:
+                import bar_tracker as bt
+            db_vid = tmp / "db_rack_synth.mp4"
+            vw = _cv2.VideoWriter(str(db_vid), _cv2.VideoWriter_fourcc(*"mp4v"), 5.0, (160, 120))
+            try:
+                for f_idx in range(60):  # 12s @ 5fps: dark stand for 0..2s, neon pink cradle revealed for 2..10s, dark 10..12s
+                    frame = _np.zeros((120, 160, 3), dtype=_np.uint8)
+                    if 10 <= f_idx < 50:
+                        frame[60:95, 95:152] = (180, 30, 235)  # BGR bright magenta neon inside db_rack ROI
+                    vw.write(frame)
+            finally:
+                vw.release()
+            unracks = bt.detect_db_rack_unracks(db_vid, roi_norm=(0.55, 0.45, 0.96, 0.82), fps_sample=5.0, use_nvdec=False)
+            self.assertEqual(len(unracks), 1)
+            self.assertTrue(unracks[0]["markerUsed"])
+            self.assertGreaterEqual(unracks[0]["durationSec"], 6.0)
         finally:
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)

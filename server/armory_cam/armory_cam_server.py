@@ -64,6 +64,11 @@ except ImportError:
     from room_audio import RoomAudioRecorder
 
 try:
+    from .bar_tracker import detect_station_sets_for_video
+except ImportError:
+    from bar_tracker import detect_station_sets_for_video
+
+try:
     from .house_audio import HouseAudioConfig, HouseAudioManager, encode_mono_pcm_to_wav, validate_sfx_filename
 except ImportError:
     from house_audio import HouseAudioConfig, HouseAudioManager, encode_mono_pcm_to_wav, validate_sfx_filename
@@ -1973,7 +1978,7 @@ def cluster_motion_bursts(
     samples: list[dict[str, Any]],
     threshold: float = DEFAULT_MOTION_THRESHOLD,
     min_dur_ms: int = 4000,
-    merge_gap_ms: int = 4000,
+    merge_gap_ms: int | None = None,
     pad_before_ms: int = 3000,
     pad_after_ms: int = 2000,
     camera: str | None = None,
@@ -1982,7 +1987,8 @@ def cluster_motion_bursts(
 ) -> list[dict[str, Any]]:
     """Group active motion samples into padded bursts, optionally isolated to one camera and min duration."""
     cam_q = camera.strip().lower() if camera and camera.strip() else None
-    eff_merge_ms = max(merge_gap_ms, 6000) if min_dur_ms >= 30_000 else merge_gap_ms
+    base_gap = (3500 if min_dur_ms < 30_000 else 6000) if merge_gap_ms is None else int(merge_gap_ms)
+    eff_merge_ms = max(base_gap, 6000) if min_dur_ms >= 30_000 else base_gap
     eff_min_raw = (
         min_raw_dur_ms
         if min_raw_dur_ms is not None
@@ -7415,6 +7421,48 @@ class ArmoryCamService:
             "frames": frames,
         }
 
+    def _attach_burst_thumbs(self, session_id: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Populate base64 midpoint thumbnails on burst/set items in parallel (max 4 workers)."""
+        self._interactive_busy_until = max(self._interactive_busy_until, time.monotonic() + 3.0)
+        if not items:
+            return items
+        segs_by_cam: dict[str, tuple[CameraConfig | None, list[SegmentInfo], list[int]]] = {}
+        for b_item in items:
+            cname = str(b_item.get("camera") or "")
+            if cname and cname not in segs_by_cam:
+                c_obj = self._find_camera(cname)
+                c_segs = self._list_camera_segments(cname, session_id)
+                segs_by_cam[cname] = (c_obj, c_segs, [s.start_ms for s in c_segs])
+
+        def _load_burst_thumb(b_item: dict[str, Any]) -> str:
+            cname = str(b_item.get("camera") or "")
+            c_obj, c_segs, starts = segs_by_cam.get(cname, (None, [], []))
+            if not c_segs:
+                return ""
+            mid_ms = (int(b_item["startMs"]) + int(b_item["endMs"])) // 2
+            idx = bisect.bisect_right(starts, mid_ms) - 1
+            cands: list[SegmentInfo] = []
+            if idx >= 0:
+                cands.append(c_segs[idx])
+            if idx + 1 < len(c_segs):
+                cands.append(c_segs[idx + 1])
+            if not cands:
+                cands.append(c_segs[0])
+            best = min(cands, key=lambda s: abs(((s.start_ms + s.end_ms) // 2) - mid_ms))
+            jpg = self._get_or_create_seg_thumb(c_obj, best.path, max_w=DEFAULT_SCRUB_THUMB_W)
+            if not jpg:
+                return ""
+            return "data:image/jpeg;base64," + base64.b64encode(jpg).decode("ascii")
+
+        if len(items) > 1:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                thumbs = list(pool.map(_load_burst_thumb, items))
+            for b_item, th in zip(items, thumbs):
+                b_item["thumb"] = th
+        else:
+            items[0]["thumb"] = _load_burst_thumb(items[0])
+        return items
+
     def bursts_for_session(
         self,
         session_id: str,
@@ -7444,45 +7492,316 @@ class ArmoryCamService:
             bursts.sort(key=lambda b: int(b["startMs"]))
         else:
             bursts = bursts[-limit:]
+        return self._attach_burst_thumbs(session_id, bursts)
 
-        self._interactive_busy_until = max(self._interactive_busy_until, time.monotonic() + 3.0)
-        if bursts:
-            segs_by_cam: dict[str, tuple[CameraConfig | None, list[SegmentInfo], list[int]]] = {}
-            for b_item in bursts:
-                cname = str(b_item["camera"])
-                if cname not in segs_by_cam:
-                    c_obj = self._find_camera(cname)
-                    c_segs = self._list_camera_segments(cname, session_id)
-                    segs_by_cam[cname] = (c_obj, c_segs, [s.start_ms for s in c_segs])
+    @staticmethod
+    def _map_smart_station(
+        camera_name: str | None,
+        equip: str | None = None,
+        ex_name: str | None = None,
+    ) -> str | None:
+        cam = (camera_name or "").strip().lower()
+        eq = (equip or "").strip().lower()
+        ex = (ex_name or "").strip().lower()
+        if eq == "db" or "dumbbell" in ex:
+            if "smith cam" in cam:
+                return "db_floor"
+            if "smith wide" in cam:
+                return "db_rack"
+            return None
+        if eq == "cable" or any(w in ex for w in ("pulldown", "pushdown", "cable", "face pull", "lat pull")):
+            if "smith wide" in cam:
+                return "cable_stack_wide"
+            if "smith cam" in cam:
+                return "marcy_cable_stack"
+            if "leg machine" in cam:
+                return "marcy_cable_stack_leg"
+            if "rack cam" in cam or not cam:
+                return "cable_stack"
+        if "fly machine" in cam:
+            return "chest_fly_cam"
+        if "leg machine" in cam:
+            return "leg_machine"
+        if "smith cam" in cam:
+            return "smith_bar"
+        if "rack cam" in cam:
+            return "rack_barbell"
+        return None
 
-            def _load_burst_thumb(b_item: dict[str, Any]) -> str:
-                cname = str(b_item["camera"])
-                c_obj, c_segs, starts = segs_by_cam.get(cname, (None, [], []))
-                if not c_segs:
-                    return ""
-                mid_ms = (int(b_item["startMs"]) + int(b_item["endMs"])) // 2
-                idx = bisect.bisect_right(starts, mid_ms) - 1
-                cands: list[SegmentInfo] = []
-                if idx >= 0:
-                    cands.append(c_segs[idx])
-                if idx + 1 < len(c_segs):
-                    cands.append(c_segs[idx + 1])
-                if not cands:
-                    cands.append(c_segs[0])
-                best = min(cands, key=lambda s: abs(((s.start_ms + s.end_ms) // 2) - mid_ms))
-                jpg = self._get_or_create_seg_thumb(c_obj, best.path, max_w=DEFAULT_SCRUB_THUMB_W)
-                if not jpg:
-                    return ""
-                return "data:image/jpeg;base64," + base64.b64encode(jpg).decode("ascii")
+    @staticmethod
+    def _smart_set_label(source: str, station: str | None, rep_count: float | None, marker_used: bool) -> str:
+        st = (station or "").lower()
+        if source == "equipment":
+            noun = "Stack" if "cable" in st else ("Machine" if ("fly" in st or "leg" in st) else "Bar")
+            reps = f" · ~{int(round(rep_count))} reps" if rep_count and rep_count >= 2 else ""
+            tag = " ★" if marker_used else ""
+            return f"{noun}{reps}{tag}"
+        if source in ("db_pose", "db_rack"):
+            reps = f" · ~{int(round(rep_count))} reps" if rep_count and rep_count >= 2 else ""
+            return f"DB Pose{reps}"
+        return "Motion"
 
-            if len(bursts) > 1:
-                with ThreadPoolExecutor(max_workers=4) as pool:
-                    thumbs = list(pool.map(_load_burst_thumb, bursts))
-                for b_item, th in zip(bursts, thumbs):
-                    b_item["thumb"] = th
+    def _encode_smart_scan_clip(
+        self,
+        cam_cfg: CameraConfig,
+        session_id: str,
+        start_ms: int,
+        end_ms: int,
+        out_path: Path,
+    ) -> bool:
+        """Encode a fast 480p@12.5fps silent temporary MP4 for Smart Set optical-flow/Pose scanning."""
+        segs = self.find_segments(cam_cfg.name, session_id, start_ms, end_ms)
+        if not segs:
+            return False
+        src_size = self._probe_segment_dims(segs[0].path) if cam_cfg.defish else (WYZE_V3_REF_W, WYZE_V3_REF_H)
+        vf_cam = build_ffmpeg_vf(
+            cam_cfg.crop,
+            cam_cfg.rotate,
+            tilt=cam_cfg.tilt,
+            defish=cam_cfg.defish,
+            src_size=src_size,
+            fast_defish=True,
+        )
+        vf = f"{vf_cam},fps=12.5,scale=480:-2" if vf_cam else "fps=12.5,scale=480:-2"
+        first_start_ms = segs[0].start_ms
+        ss_sec = max(0.0, (start_ms - first_start_ms) / 1000.0)
+        dur_sec = max(1.0, (end_ms - start_ms) / 1000.0)
+        concat_path = out_path.with_name(f".scan_concat_{uuid.uuid4().hex[:8]}.txt")
+        try:
+            lines = [
+                f"file '{s.path.resolve().as_posix().replace(chr(39), r"'\''")}'"
+                for s in segs
+            ]
+            concat_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            cmd = [
+                self.ffmpeg,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                str(concat_path),
+                "-ss",
+                f"{ss_sec:.3f}",
+                "-t",
+                f"{dur_sec:.3f}",
+                "-vf",
+                vf,
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "28",
+                "-pix_fmt",
+                "yuv420p",
+                "-an",
+                str(out_path),
+            ]
+            res = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=max(20, int(dur_sec * 0.5) + 15),
+                **_subprocess_no_window_kwargs(),
+            )
+            return res.returncode == 0 and out_path.is_file() and out_path.stat().st_size > 1000
+        except Exception:
+            return False
+        finally:
+            concat_path.unlink(missing_ok=True)
+
+    def detect_smart_sets(
+        self,
+        session_id: str,
+        *,
+        camera: str | None = None,
+        equip: str | None = None,
+        ex_name: str | None = None,
+        around_ms: int | None = None,
+        window_start_ms: int | None = None,
+        window_end_ms: int | None = None,
+        min_dur_sec: float = 10.0,
+    ) -> list[dict[str, Any]]:
+        """3-layer Smart Set Detector: window scoping -> station/pose tracker -> tightened 10s motion fallback."""
+        samples = self.session_samples(session_id)
+        cam_cfg = self._find_camera(camera) if camera and camera.strip() else None
+        cam_name = cam_cfg.name if cam_cfg else (camera.strip() if camera and camera.strip() else "Rack Cam")
+        thresh = (
+            cam_cfg.motion_threshold
+            if cam_cfg
+            else min((c.motion_threshold for c in self.cameras), default=DEFAULT_MOTION_THRESHOLD)
+        )
+
+        # Narrow samples to [window_start_ms, window_end_ms] or around_ms +- 20 min
+        if window_start_ms is not None and window_end_ms is not None and window_end_ms > window_start_ms:
+            win_s = max(0, int(window_start_ms) - 10_000)
+            win_e = int(window_end_ms) + 10_000
+        elif around_ms is not None:
+            win_s = max(0, int(around_ms) - 1_200_000)
+            win_e = int(around_ms) + 1_200_000
+        else:
+            win_s = None
+            win_e = None
+
+        scoped_samples = (
+            [s for s in samples if int(s["endMs"]) >= win_s and int(s["startMs"]) <= win_e]
+            if (win_s is not None and win_e is not None)
+            else samples
+        )
+        if not scoped_samples and samples:
+            scoped_samples = samples
+            win_s = None
+            win_e = None
+
+        eff_min_ms = int(round(max(4.0, float(min_dur_sec)) * 1000))
+        motion_fallback = cluster_motion_bursts(
+            scoped_samples,
+            threshold=thresh,
+            min_dur_ms=eff_min_ms,
+            merge_gap_ms=3500,
+            pad_before_ms=2500,
+            pad_after_ms=2000,
+            camera=(cam_cfg.name if cam_cfg else None),
+            resolve_overlap=(cam_cfg is None),
+        )
+        for m in motion_fallback:
+            m["source"] = "motion"
+            m["note"] = self._smart_set_label("motion", None, None, False)
+
+        station = self._map_smart_station(cam_name, equip=equip, ex_name=ex_name)
+        eq_results: list[dict[str, Any]] = []
+        active_rois = cluster_motion_bursts(
+            scoped_samples,
+            threshold=thresh,
+            min_dur_ms=8000,
+            merge_gap_ms=(15_000 if station in ("db_rack", "db_floor") else 3500),
+            pad_before_ms=3000,
+            pad_after_ms=2500,
+            camera=(cam_cfg.name if cam_cfg else None),
+            resolve_overlap=(cam_cfg is None),
+        )
+
+        if station and cam_cfg and active_rois:
+            # Cap cold CV scan to <= 4 nearest active intervals (~150s max) within an 18s wall-clock budget
+            cands = list(active_rois)
+            if around_ms is not None:
+                cands.sort(key=lambda b: abs(((int(b["startMs"]) + int(b["endMs"])) // 2) - int(around_ms)))
+            picked: list[dict[str, Any]] = []
+            tot_ms = 0
+            for b in cands:
+                if len(picked) >= 4:
+                    break
+                dur_b = max(1000, int(b["endMs"]) - int(b["startMs"]))
+                if picked and (tot_ms + dur_b) > 150_000:
+                    continue
+                picked.append(b)
+                tot_ms += dur_b
+            picked.sort(key=lambda b: int(b["startMs"]))
+
+            segs = self._list_camera_segments(cam_cfg.name, session_id)
+            clean_sid = safe_slug(session_id or "ring", "ring")
+            cache_path = self.tapes_root / clean_sid / "smart_sets_v1.json"
+            cache_doc: dict[str, Any] = {}
+            if cache_path.is_file():
+                try:
+                    raw_c = json.loads(cache_path.read_text(encoding="utf-8"))
+                    if isinstance(raw_c, dict):
+                        cache_doc = raw_c
+                except Exception:
+                    cache_doc = {}
+
+            # Key cache cleanly by (cam, station, win_bounds, segment mtime signature)
+            if segs and picked:
+                min_p, max_p = int(picked[0]["startMs"]), int(picked[-1]["endMs"])
+                rel_segs = [s for s in segs if s.end_ms >= min_p and s.start_ms <= max_p]
+                mtime_sig = "|".join(
+                    f"{s.path.name}:{s.end_ms}:{(s.path.stat().st_mtime_ns if s.path.exists() else 0)}"
+                    for s in rel_segs[-12:]
+                )
+                ck = f"{cam_cfg.name}|{station}|{win_s}:{win_e}|{hashlib.sha1(mtime_sig.encode()).hexdigest()[:12]}"
             else:
-                bursts[0]["thumb"] = _load_burst_thumb(bursts[0])
-        return bursts
+                ck = ""
+
+            if ck and isinstance(cache_doc.get(ck), list):
+                eq_results = [dict(x) for x in cache_doc[ck]]
+            elif ck:
+                scan_t0 = time.monotonic()
+                detected_all: list[dict[str, Any]] = []
+                for idx_b, b in enumerate(picked):
+                    if idx_b > 0 and (time.monotonic() - scan_t0) > 18.0:
+                        break
+                    b_s = int(b["startMs"])
+                    b_e = min(b_s + 140_000, int(b["endMs"]))
+                    scan_tmp = self.previews_root / f".smart_scan_{clean_sid[:16]}_{uuid.uuid4().hex[:8]}.mp4"
+                    try:
+                        if not self._encode_smart_scan_clip(cam_cfg, session_id, b_s, b_e, scan_tmp):
+                            continue
+                        sets_in_chunk = detect_station_sets_for_video(scan_tmp, station, use_nvdec=True)
+                    finally:
+                        scan_tmp.unlink(missing_ok=True)
+                    for item in sets_in_chunk:
+                        s_ms = b_s + int(round(float(item["startSec"]) * 1000.0))
+                        e_ms = b_s + int(round(float(item["endSec"]) * 1000.0))
+                        if e_ms - s_ms < 4000:
+                            continue
+                        src = str(item.get("source") or "equipment")
+                        reps = item.get("repCount")
+                        mk = bool(item.get("markerUsed"))
+                        detected_all.append({
+                            "id": f"{safe_slug(cam_cfg.name)}_{s_ms}",
+                            "camera": cam_cfg.name,
+                            "startMs": s_ms,
+                            "endMs": e_ms,
+                            "rawStartMs": s_ms,
+                            "rawEndMs": e_ms,
+                            "durationSec": max(1, int(round((e_ms - s_ms) / 1000.0))),
+                            "peakEnergy": float(b.get("peakEnergy") or thresh),
+                            "meanEnergy": float(b.get("meanEnergy") or thresh),
+                            "source": src,
+                            "station": station,
+                            "repCount": reps,
+                            "markerUsed": mk,
+                            "note": self._smart_set_label(src, station, reps, mk),
+                        })
+                detected_all.sort(key=lambda x: int(x["startMs"]))
+                eq_results = detected_all
+                try:
+                    cache_path.parent.mkdir(parents=True, exist_ok=True)
+                    cache_doc[ck] = eq_results
+                    if len(cache_doc) > 32:
+                        oldest = list(cache_doc.keys())[: len(cache_doc) - 32]
+                        for k_old in oldest:
+                            cache_doc.pop(k_old, None)
+                    tmp_cp = cache_path.with_suffix(".tmp")
+                    tmp_cp.write_text(json.dumps(cache_doc), encoding="utf-8")
+                    tmp_cp.replace(cache_path)
+                except OSError:
+                    pass
+
+        # Merge equipment/pose detections with any large uncovered motion clusters (>=18s)
+        combined: list[dict[str, Any]] = list(eq_results)
+        for mf in motion_fallback:
+            ms, me = int(mf["startMs"]), int(mf["endMs"])
+            if eq_results:
+                covered = any(min(me, int(eq["endMs"])) - max(ms, int(eq["startMs"])) > 3000 for eq in eq_results)
+                if covered or (me - ms) < 18_000:
+                    continue
+            combined.append(mf)
+
+        combined.sort(key=lambda b: int(b["startMs"]))
+        if len(combined) > 20:
+            if around_ms is not None:
+                combined.sort(key=lambda b: abs(int(b["endMs"]) - int(around_ms)))
+                combined = combined[:20]
+                combined.sort(key=lambda b: int(b["startMs"]))
+            else:
+                combined = combined[-20:]
+        return self._attach_burst_thumbs(session_id, combined)
 
     def _thumb_near_ms(
         self,
@@ -8824,6 +9143,53 @@ class ArmoryCamService:
                 return obj
         return None
 
+    def _resolve_clip_file(self, lan_url: str = "", file_name: str = "") -> tuple[Path | None, str, int]:
+        """Resolve an existing saved clip MP4 safely inside `clips_root`."""
+        base_resolved = self.clips_root.resolve()
+        _raw_url, target_name, _parts, candidates = self._resolve_clip_candidates(lan_url, file_name)
+        if not target_name:
+            return None, "Invalid clip filename", 400
+        for cand in candidates:
+            try:
+                resolved = cand.resolve()
+                resolved.relative_to(base_resolved)
+            except Exception:
+                continue
+            if resolved.is_file():
+                return resolved, "", 200
+        return None, "Clip file not found", 404
+
+    def _update_clip_index_row(self, target_name: str, rel_url: str, updated: dict[str, Any]) -> None:
+        """Atomically update or insert a metadata row inside `clips/index.jsonl` and clear caches."""
+        with self._clips_index_lock:
+            lines: list[str] = []
+            replaced = False
+            if self.clips_index_path.exists():
+                for line in self.clips_index_path.read_text(encoding="utf-8").splitlines():
+                    if not line.strip():
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except Exception:
+                        lines.append(line)
+                        continue
+                    fname = str(obj.get("fileName") or "")
+                    lurl = str(obj.get("lanUrl") or "")
+                    if fname == target_name or lurl == rel_url or lurl.endswith(f"/{target_name}"):
+                        if not replaced:
+                            lines.append(json.dumps({k: v for k, v in updated.items() if k != "thumb"}))
+                            replaced = True
+                        continue
+                    lines.append(line)
+            if not replaced:
+                lines.append(json.dumps({k: v for k, v in updated.items() if k != "thumb"}))
+            tmp_idx = self.clips_index_path.with_suffix(".jsonl.tmp")
+            tmp_idx.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            tmp_idx.replace(self.clips_index_path)
+            self._clips_cache_sig = None
+            self._cal_cache_sig = None
+            self._timeline_cache.clear()
+
     def set_clip_audio(
         self,
         lan_url: str = "",
@@ -8834,22 +9200,9 @@ class ArmoryCamService:
         include_audio: bool = False,
     ) -> tuple[dict[str, Any], int]:
         """Losslessly strip or mux 14-day PowerConf S330 room audio on an existing saved MP4 clip."""
-        base_resolved = self.clips_root.resolve()
-        _raw_url, target_name, _parts, candidates = self._resolve_clip_candidates(lan_url, file_name)
-        if not target_name:
-            return {"ok": False, "error": "Invalid clip filename"}, 400
-        target: Path | None = None
-        for cand in candidates:
-            try:
-                resolved = cand.resolve()
-                resolved.relative_to(base_resolved)
-            except Exception:
-                continue
-            if resolved.is_file():
-                target = resolved
-                break
+        target, err_msg, err_code = self._resolve_clip_file(lan_url, file_name)
         if target is None:
-            return {"ok": False, "error": "Clip file not found"}, 404
+            return {"ok": False, "error": err_msg}, err_code
 
         idx_row = self._find_clip_index_row(target.name) or {}
         if start_ms is None and idx_row.get("startMs") is not None:
@@ -8925,6 +9278,7 @@ class ArmoryCamService:
             if tmp_aud is not None:
                 tmp_aud.unlink(missing_ok=True)
 
+        self._seg_audio_cache.pop(str(target), None)
         bytes_len = target.stat().st_size
         drive_info = self.mirror_clip_to_drive(target, day_str)
         updated = {
@@ -8938,33 +9292,109 @@ class ArmoryCamService:
             **({"driveFileId": drive_info["driveFileId"]} if drive_info.get("driveFileId") else {}),
             **({"driveUrl": drive_info["driveUrl"]} if drive_info.get("driveUrl") else {}),
         }
-        with self._clips_index_lock:
-            lines: list[str] = []
-            replaced = False
-            if self.clips_index_path.exists():
-                for line in self.clips_index_path.read_text(encoding="utf-8").splitlines():
-                    if not line.strip():
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except Exception:
-                        lines.append(line)
-                        continue
-                    fname = str(obj.get("fileName") or "")
-                    lurl = str(obj.get("lanUrl") or "")
-                    if fname == target.name or lurl == rel_url or lurl.endswith(f"/{target.name}"):
-                        if not replaced:
-                            lines.append(json.dumps({k: v for k, v in updated.items() if k != "thumb"}))
-                            replaced = True
-                        continue
-                    lines.append(line)
-            if not replaced:
-                lines.append(json.dumps({k: v for k, v in updated.items() if k != "thumb"}))
-            tmp_idx = self.clips_index_path.with_suffix(".jsonl.tmp")
-            tmp_idx.write_text("\n".join(lines) + "\n", encoding="utf-8")
-            tmp_idx.replace(self.clips_index_path)
-            self._clips_cache_sig = None
-            self._timeline_cache.clear()
+        self._update_clip_index_row(target.name, rel_url, updated)
+        return updated, 200
+
+    def trim_clip(
+        self,
+        lan_url: str = "",
+        file_name: str = "",
+        *,
+        start_sec: float = 0.0,
+        end_sec: float | None = None,
+    ) -> tuple[dict[str, Any], int]:
+        """Permanently trim a saved MP4 clip, update timestamps/thumb, mirror to Drive & rewrite index.jsonl."""
+        target, err_msg, err_code = self._resolve_clip_file(lan_url, file_name)
+        if target is None:
+            return {"ok": False, "error": err_msg}, err_code
+
+        cap = cv2.VideoCapture(str(target))
+        exact_dur = 0.0
+        if cap.isOpened():
+            try:
+                fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+                nf = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
+                if fps > 1.0 and nf > 0.0:
+                    exact_dur = nf / fps
+            finally:
+                cap.release()
+        if exact_dur <= 0.0:
+            exact_dur = float(self._probe_duration_sec(target) or 0.0)
+
+        s_sec = max(0.0, float(start_sec))
+        e_sec = float(end_sec) if end_sec is not None else exact_dur
+        if exact_dur > 0.0:
+            e_sec = min(exact_dur, e_sec)
+        if e_sec - s_sec < 0.5:
+            return {"ok": False, "error": "Trim span must be at least 0.5s"}, 400
+
+        idx_row = self._find_clip_index_row(target.name) or {}
+        self._seg_audio_cache.pop(str(target), None)
+        has_aud = self._segment_has_audio(target)
+        day_str = target.parent.name
+        rel_url = f"/clips/{day_str}/{target.name}"
+        tag = uuid.uuid4().hex[:8]
+        tmp_out = target.with_name(f".{target.stem}.trim.{tag}.mp4")
+        dur_req = max(0.5, e_sec - s_sec)
+        aud_args = ["-map", "0:a:0", "-c:a", "aac", "-b:a", "128k"] if has_aud else ["-an"]
+        try:
+            cmd = [
+                self.ffmpeg,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                f"{s_sec:.3f}",
+                "-i",
+                str(target),
+                "-t",
+                f"{dur_req:.3f}",
+                "-map",
+                "0:v:0",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "18",
+                "-pix_fmt",
+                "yuv420p",
+                *aud_args,
+                "-movflags",
+                "+faststart",
+                str(tmp_out),
+            ]
+            res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
+            if res.returncode != 0 or not tmp_out.is_file() or tmp_out.stat().st_size == 0:
+                return {"ok": False, "error": res.stderr.strip() or "Failed to trim clip"}, 500
+            tmp_out.replace(target)
+        finally:
+            tmp_out.unlink(missing_ok=True)
+
+        self._seg_audio_cache.pop(str(target), None)
+        bytes_len = target.stat().st_size
+        thumb = extract_video_thumb(target)
+        actual_dur = self._probe_duration_sec(target) or max(1, int(round(dur_req)))
+        orig_start_ms = idx_row.get("startMs")
+        new_start_ms = int(orig_start_ms) + int(round(s_sec * 1000)) if orig_start_ms is not None else None
+        new_end_ms = (new_start_ms + int(round(dur_req * 1000))) if new_start_ms is not None else None
+        drive_info = self.mirror_clip_to_drive(target, day_str)
+        updated: dict[str, Any] = {
+            **idx_row,
+            "ok": True,
+            "lanUrl": rel_url,
+            "fileName": target.name,
+            "bytes": bytes_len,
+            "durationSec": max(1, actual_dur),
+            "thumb": thumb,
+            "hasAudio": bool(has_aud),
+            **({"startMs": new_start_ms} if new_start_ms is not None else {}),
+            **({"endMs": new_end_ms} if new_end_ms is not None else {}),
+            **({"driveFileId": drive_info["driveFileId"]} if drive_info.get("driveFileId") else {}),
+            **({"driveUrl": drive_info["driveUrl"]} if drive_info.get("driveUrl") else {}),
+        }
+        self._update_clip_index_row(target.name, rel_url, updated)
         return updated, 200
 
     def delete_clip(self, lan_url: str = "", file_name: str = "") -> dict[str, Any]:
@@ -23859,6 +24289,28 @@ def create_app(service: ArmoryCamService) -> Flask:
         bursts = service.bursts_for_session(sid, around_ms=around_ms, camera=cam, min_dur_sec=min_dur_sec)
         return jsonify({"bursts": bursts})
 
+    @app.get("/api/sets/detect")
+    def api_sets_detect() -> Response:
+        sid = request.args.get("sessionId", "")
+        cam = request.args.get("camera")
+        equip = request.args.get("equip")
+        ex_name = request.args.get("exName")
+        around_ms = _parse_num(request.args.get("aroundMs"), None, 0, 9_000_000_000_000, as_int=True)
+        win_start_ms = _parse_num(request.args.get("windowStartMs"), None, 0, 9_000_000_000_000, as_int=True)
+        win_end_ms = _parse_num(request.args.get("windowEndMs"), None, 0, 9_000_000_000_000, as_int=True)
+        min_dur_sec = float(_parse_num(request.args.get("minDurSec"), 10.0, 2.0, 300.0) or 10.0)
+        sets = service.detect_smart_sets(
+            sid,
+            camera=cam,
+            equip=equip,
+            ex_name=ex_name,
+            around_ms=around_ms,
+            window_start_ms=win_start_ms,
+            window_end_ms=win_end_ms,
+            min_dur_sec=min_dur_sec,
+        )
+        return jsonify({"sets": sets, "bursts": sets})
+
     @app.get("/api/tapes")
     def api_tapes() -> Response:
         src = request.args.get("source", "all")
@@ -24169,6 +24621,33 @@ def create_app(service: ArmoryCamService) -> Flask:
         if not clips:
             return jsonify({"ok": False, "error": "No PR video segments found"}), 404
         return jsonify({**clips[0], "clips": clips})
+
+    @app.post("/api/clip/trim")
+    def api_clip_trim() -> Response:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "Invalid trim payload"}), 400
+        lan_url = str(body.get("lanUrl") or "")
+        file_name = str(body.get("fileName") or "")
+        s_raw = body.get("startSec")
+        e_raw = body.get("endSec")
+        try:
+            start_sec = float(s_raw) if s_raw is not None else 0.0
+            end_sec = float(e_raw) if e_raw is not None else None
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "Invalid startSec/endSec"}), 400
+        payload, status_code = service.trim_clip(
+            lan_url=lan_url,
+            file_name=file_name,
+            start_sec=start_sec,
+            end_sec=end_sec,
+        )
+        return jsonify(payload), status_code
+
+    @app.post("/api/clip/cancel")
+    def api_clip_cancel() -> Response:
+        cleared = service.clear_server_armed_clip()
+        return jsonify({"ok": True, "cleared": bool(cleared)})
 
     @app.post("/api/clip/audio")
     def api_clip_audio() -> Response:

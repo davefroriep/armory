@@ -10,15 +10,16 @@ import {
 } from '../../lifts/mp4';
 import { shareImage } from '../../lifts/share';
 import { lifts } from '../../lifts/store';
-import { fmtKg, liftSettings } from '../../lifts/settings';
+import { fmtKg, fromDisplay, liftSettings, toDisplay } from '../../lifts/settings';
 import {
-  applyClipMarker, buildCoachAngleOptions, burstScrubPosition, computeClipZoomWindow, computeScrubWindow,
-  findNearestFrameIndex, fmtRelativeToCheck, isTapeWithinRetention, nextBurstPlayIndex, nextRecordedView,
-  orderedRecordedViews, orderSheetCameras, pickNearestBurstIndex, shortCamLabel, tapeDaysRemaining,
+  applyClipMarker, buildCoachAngleOptions, computeClipZoomWindow, computeScrubWindow,
+  computeSetSearchContext, findNearestFrameIndex, fmtRelativeToCheck, isTapeWithinRetention,
+  nextRecordedView, orderedRecordedViews, orderSheetCameras, pickCandidateForSet,
+  shortCamLabel, tapeDaysRemaining, type CandidateMatchResult, type SetSearchContext,
 } from '../../lifts/tape';
 import {
   computeTrimViewport, createTrimState, dragTrimHandle, fmtPreciseTime, FRAME_FPS, isTrimDirty, isTrimmed,
-  jogTrimDelta, resolvePlayStart, roundMs, stepTrimFrames, type TrimFocus, type TrimState, type TrimViewport,
+  resolvePlayStart, roundMs, stepTrimFrames, type TrimFocus, type TrimState, type TrimViewport,
 } from '../../lifts/trimmer';
 import type { LiftSession, LiftSet, SessionEx, VideoMeta } from '../../lifts/types';
 import { uid } from '../../lifts/types';
@@ -622,7 +623,9 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
   const tapeAgeOk = isTapeWithinRetention(t.session.endMs ?? t.session.startMs, gymCam.retentionDays);
   let camAvail = gymCam.online && tapeAgeOk;
   const sid = t.session.camSessionId ?? t.session.id;
-  const checkedMs = (t.set.at ?? Date.now()) + gymCam.clockOffsetMs;
+  const setIdx = Math.max(0, t.se.sets.findIndex((x) => x.id === t.set.id));
+  let searchCtx: SetSearchContext = computeSetSearchContext(t.session, t.se, setIdx, gymCam.clockOffsetMs, lifts.videos);
+  const checkedMs = searchCtx.checkedMs;
 
   let resolveClosed: () => void = () => {};
   const closed = new Promise<void>((res) => { resolveClosed = res; });
@@ -715,17 +718,12 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
   let immediateFrameAbort: AbortController | null = null;
   let scrubDirty = false;
 
+  let matchRes: CandidateMatchResult<GymCamBurst> = { selectedIdx: -1, claimedFlags: [], batchMatches: [] };
   let burstCursorMs = 0;
-  const burstPackCache = new Map<string, GymCamTapeFrame[]>();
-  let burstPackKey = '';
-  let burstPackLoading = false;
-  let burstPackAbort: AbortController | null = null;
-  let burstPrefetchAbort: AbortController | null = null;
-  let lastBurstPackIdx = -1;
-  let dragBurstScrub = false;
-  let burstStageDrag: { pointerId: number; startX: number; startY: number; startCursorMs: number; active: boolean } | null = null;
-  let burstPlayTimer: ReturnType<typeof setInterval> | null = null;
-  let wantBurstAutoPlay = false;
+  let burstStreamId = '';
+  let burstStreamKey = '';
+  let burstSpeed = 1;
+  let burstPlaying = true;
 
   let previewAudioOn = false;
   let saveWithSound = false;
@@ -816,38 +814,29 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
 
   let sh: ReturnType<typeof openSheet>;
 
-  const stopBurstPlay = (): void => {
-    if (burstPlayTimer != null) {
-      clearInterval(burstPlayTimer);
-      burstPlayTimer = null;
-    }
-    wantBurstAutoPlay = false;
+  const stopBurstPlay = (notifyServer = true): void => {
+    const oldSid = burstStreamId;
+    burstStreamId = '';
+    burstStreamKey = '';
     stopPreviewAudio(false);
-    const btn = sh?.body.querySelector<HTMLButtonElement>('[data-bplay]');
-    if (btn) {
-      btn.classList.remove('on');
-      btn.textContent = '▶';
+    const v = sh?.body.querySelector<HTMLVideoElement>('#vburstVid');
+    if (v) {
+      try {
+        v.pause();
+        v.removeAttribute('src');
+        v.load();
+      } catch {
+        // ignore video cleanup
+      }
     }
-  };
-
-  const clearBurstPacks = (): void => {
-    stopBurstPlay();
-    burstPackAbort?.abort();
-    burstPackAbort = null;
-    burstPrefetchAbort?.abort();
-    burstPrefetchAbort = null;
-    for (const frames of burstPackCache.values()) {
-      for (const f of frames) URL.revokeObjectURL(f.url);
+    if (notifyServer && oldSid) {
+      void gymCam.stopTapeStream(oldSid);
     }
-    burstPackCache.clear();
-    burstPackKey = '';
-    burstPackLoading = false;
-    lastBurstPackIdx = -1;
   };
 
   const cleanupResources = (): void => {
     clearPack();
-    clearBurstPacks();
+    stopBurstPlay(true);
     stopPreviewAudio(true);
     previewAudioEl = null;
   };
@@ -883,159 +872,118 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
     lastPackIdx = -1;
   };
 
-  const paintBurstFrameLocal = (): void => {
-    const b = currentBurst();
-    if (!b || !selectedCam) return;
-    const pos = burstScrubPosition(b.startMs, b.endMs, burstCursorMs);
-    const timeEl = sh.body.querySelector<HTMLElement>('#vburstTime');
-    if (timeEl) {
-      timeEl.textContent = `${fmtVideoDuration(pos.elapsedSec)} / ${fmtVideoDuration(pos.totalSec)} · ${fmtEpochClock(burstCursorMs)}`;
-    }
-    const headEl = sh.body.querySelector<HTMLElement>('#vburstHead');
-    if (headEl) headEl.style.left = `${pos.pct.toFixed(2)}%`;
-    const fillEl = sh.body.querySelector<HTMLElement>('#vburstFill');
-    if (fillEl) fillEl.style.width = `${pos.pct.toFixed(2)}%`;
-
-    const frames = burstPackCache.get(burstKeyFor(selectedCam, b));
-    const img = sh.body.querySelector<HTMLImageElement>('#vburstImg');
+  const mountBurstVideo = (b: GymCamBurst): void => {
+    const vid = sh.body.querySelector<HTMLVideoElement>('#vburstVid');
     const spin = sh.body.querySelector<HTMLElement>('#vburstSpin');
-    if (frames?.length) {
-      const idx = findNearestFrameIndex(frames, burstCursorMs);
-      if (idx >= 0) {
-        const url = frames[idx].url;
-        if (img && (lastBurstPackIdx !== idx || img.getAttribute('src') !== url || img.hidden)) {
-          lastBurstPackIdx = idx;
-          img.src = url;
-          img.hidden = false;
+    const timeEl = sh.body.querySelector<HTMLElement>('#vburstTime');
+    const fillEl = sh.body.querySelector<HTMLElement>('#vburstFill');
+    const playBtn = sh.body.querySelector<HTMLButtonElement>('[data-bplay]');
+    if (!vid || !selectedCam) return;
+
+    const totalSec = Math.max(1, Math.round((b.endMs - b.startMs) / 1000));
+    const key = `${burstKeyFor(selectedCam, b)}|${previewAudioOn ? 1 : 0}`;
+
+    const syncHud = (): void => {
+      const elapsedSec = clamp(Math.floor(vid.currentTime || 0), 0, totalSec);
+      const curEpoch = clamp(b.startMs + Math.round((vid.currentTime || 0) * 1000), b.startMs, b.endMs);
+      burstCursorMs = curEpoch;
+      const pct = clamp((elapsedSec / totalSec) * 100, 0, 100);
+      if (timeEl) timeEl.textContent = `${fmtVideoDuration(elapsedSec)} / ${fmtVideoDuration(totalSec)} · ${fmtEpochClock(curEpoch)}`;
+      if (fillEl) fillEl.style.width = `${pct.toFixed(1)}%`;
+      if (playBtn) {
+        const paused = vid.paused;
+        playBtn.classList.toggle('on', !paused);
+        playBtn.textContent = paused ? '▶' : '⏸';
+      }
+    };
+
+    const startStream = (): void => {
+      const oldSid = burstStreamId;
+      if (oldSid) void gymCam.stopTapeStream(oldSid);
+      const newSid = `att_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      burstStreamId = newSid;
+      burstStreamKey = key;
+      const url = gymCam.tapeStreamUrl(sid, selectedCam!, b.startMs, {
+        maxSec: Math.max(20, Math.min(300, totalSec + 6)),
+        streamId: newSid,
+        audio: previewAudioOn,
+      });
+      if (spin) {
+        spin.hidden = false;
+        spin.textContent = 'Streaming clip…';
+      }
+      vid.muted = true;
+      vid.playbackRate = burstSpeed;
+      vid.src = url;
+      vid.load();
+      if (burstPlaying) {
+        void vid.play().catch(() => {});
+        if (previewAudioOn) playPreviewAudioRange(b.startMs, b.endMs, b.startMs);
+      }
+    };
+
+    vid.onplaying = () => {
+      if (spin) spin.hidden = true;
+      vid.playbackRate = burstSpeed;
+      if (previewAudioOn && previewAudioEl) {
+        previewAudioEl.playbackRate = burstSpeed;
+      }
+      syncHud();
+    };
+    vid.onpause = () => {
+      stopPreviewAudio(false);
+      syncHud();
+    };
+    vid.ontimeupdate = () => {
+      const curMs = b.startMs + Math.round((vid.currentTime || 0) * 1000);
+      if (curMs >= b.endMs - 150) {
+        if (burstPlaying) {
+          startStream();
+        } else {
+          vid.pause();
         }
-        if (spin) spin.hidden = true;
         return;
       }
-    }
-    if (img && b.thumb) {
-      if (img.getAttribute('src') !== b.thumb || img.hidden) {
-        img.src = b.thumb;
-        img.hidden = false;
+      syncHud();
+    };
+    vid.onended = () => {
+      if (burstPlaying && viewMode === 'bursts' && currentBurst() && burstKeyFor(selectedCam!, currentBurst()!) === burstKeyFor(selectedCam!, b)) {
+        startStream();
+      } else {
+        stopPreviewAudio(false);
+        syncHud();
       }
-    } else if (img) {
-      img.hidden = true;
-    }
-    if (spin) {
-      spin.hidden = !burstPackLoading;
-      if (burstPackLoading) spin.textContent = 'Loading scrub frames…';
-    }
-  };
+    };
+    vid.onerror = () => {
+      if (spin) {
+        spin.hidden = false;
+        spin.textContent = 'Preview unavailable — tap Adjust IN/OUT or Save';
+      }
+    };
 
-  const startBurstPlayLoop = (b: GymCamBurst, frames: GymCamTapeFrame[]): void => {
-    if (burstPlayTimer != null) clearInterval(burstPlayTimer);
-    const btn = sh.body.querySelector<HTMLButtonElement>('[data-bplay]');
-    if (btn) {
-      btn.classList.add('on');
-      btn.textContent = '⏸';
+    if (burstStreamKey !== key || !vid.getAttribute('src')) {
+      burstPlaying = true;
+      startStream();
+    } else {
+      vid.playbackRate = burstSpeed;
+      syncHud();
     }
-    if (previewAudioOn) {
-      playPreviewAudioRange(b.startMs, b.endMs, burstCursorMs || b.startMs);
-    }
-    burstPlayTimer = setInterval(() => {
-      const activeB = currentBurst();
-      if (!sh.el.isConnected || viewMode !== 'bursts' || !activeB || !selectedCam || burstKeyFor(selectedCam, activeB) !== burstKeyFor(selectedCam, b)) {
-        stopBurstPlay();
-        return;
-      }
-      const nextIdx = nextBurstPlayIndex(frames, burstCursorMs);
-      if (nextIdx < 0) {
-        stopBurstPlay();
-        return;
-      }
-      burstCursorMs = clamp(frames[nextIdx].tsMs, activeB.startMs, activeB.endMs);
-      paintBurstFrameLocal();
-    }, 180);
-  };
-
-  const prefetchBurstNeighbor = (camReq: string, idx: number): void => {
-    if (idx < 0 || idx >= bursts.length) return;
-    const nb = bursts[idx];
-    const nKey = burstKeyFor(camReq, nb);
-    if (burstPackCache.has(nKey)) return;
-    burstPrefetchAbort?.abort();
-    const ctrl = new AbortController();
-    burstPrefetchAbort = ctrl;
-    void gymCam.fetchTapePack(sid, camReq, nb.startMs, nb.endMs, 60, ctrl.signal).then((frames) => {
-      if (ctrl.signal.aborted || !sh.el.isConnected || camReq !== selectedCam || burstPackCache.has(nKey)) {
-        for (const f of frames) URL.revokeObjectURL(f.url);
-        return;
-      }
-      burstPackCache.set(nKey, frames);
-    });
-  };
-
-  const ensureBurstPack = (b: GymCamBurst): void => {
-    if (!selectedCam) return;
-    const key = burstKeyFor(selectedCam, b);
-    const hit = burstPackCache.get(key);
-    if (hit) {
-      burstPackKey = key;
-      burstPackLoading = false;
-      paintBurstFrameLocal();
-      if (wantBurstAutoPlay && !burstPlayTimer && hit.length) {
-        wantBurstAutoPlay = false;
-        startBurstPlayLoop(b, hit);
-      }
-      prefetchBurstNeighbor(selectedCam, burstIdx - 1);
-      return;
-    }
-    if (burstPackKey === key && burstPackLoading) {
-      paintBurstFrameLocal();
-      return;
-    }
-    burstPackAbort?.abort();
-    const ctrl = new AbortController();
-    burstPackAbort = ctrl;
-    burstPackKey = key;
-    burstPackLoading = true;
-    paintBurstFrameLocal();
-    const camReq = selectedCam;
-    void gymCam.fetchTapePack(sid, camReq, b.startMs, b.endMs, 60, ctrl.signal).then((frames) => {
-      if (ctrl.signal.aborted || !sh.el.isConnected || camReq !== selectedCam) {
-        for (const f of frames) URL.revokeObjectURL(f.url);
-        return;
-      }
-      const prev = burstPackCache.get(key);
-      if (prev) for (const oldF of prev) URL.revokeObjectURL(oldF.url);
-      burstPackCache.set(key, frames);
-      if (burstPackKey === key) burstPackLoading = false;
-      lastBurstPackIdx = -1;
-      if (viewMode === 'bursts' && currentBurst() && burstKeyFor(camReq, currentBurst()!) === key) {
-        paintBurstFrameLocal();
-        if (wantBurstAutoPlay) {
-          wantBurstAutoPlay = false;
-          if (frames.length) startBurstPlayLoop(b, frames);
-          else stopBurstPlay();
-        }
-        prefetchBurstNeighbor(camReq, burstIdx - 1);
-      }
-    });
   };
 
   const toggleBurstPlay = (): void => {
-    if (burstPlayTimer != null || wantBurstAutoPlay) {
-      stopBurstPlay();
-      return;
-    }
+    const vid = sh.body.querySelector<HTMLVideoElement>('#vburstVid');
     const b = currentBurst();
-    if (!b || !selectedCam) return;
-    const frames = burstPackCache.get(burstKeyFor(selectedCam, b));
-    if (frames?.length) {
-      startBurstPlayLoop(b, frames);
-      return;
+    if (!vid || !b) return;
+    if (vid.paused) {
+      burstPlaying = true;
+      vid.playbackRate = burstSpeed;
+      void vid.play().catch(() => {});
+      if (previewAudioOn) playPreviewAudioRange(b.startMs, b.endMs, b.startMs + Math.round((vid.currentTime || 0) * 1000));
+    } else {
+      burstPlaying = false;
+      vid.pause();
+      stopPreviewAudio(false);
     }
-    wantBurstAutoPlay = true;
-    const btn = sh.body.querySelector<HTMLButtonElement>('[data-bplay]');
-    if (btn) {
-      btn.classList.add('on');
-      btn.textContent = '⏸';
-    }
-    ensureBurstPack(b);
   };
 
   const requestImmediateScrubFrame = (camReq: string, targetMs: number): void => {
@@ -1166,70 +1114,61 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
           ${cams.map((c) => `<button class="vcam-pill${c === selectedCam ? ' on' : ''}" type="button" data-pickcam="${esc(c)}">${esc(shortCamLabel(c))}</button>`).join('')}
         </div>
         <div class="vcam-tabs">
-          <button class="vcam-tab${viewMode === 'bursts' ? ' on' : ''}" type="button" data-vmode="bursts">Bursts (30s+)${!loadingCam && bursts.length ? ` · ${bursts.length}` : ''}</button>
+          <button class="vcam-tab${viewMode === 'bursts' ? ' on' : ''}" type="button" data-vmode="bursts">Detected Sets${!loadingCam && bursts.length ? ` · ${bursts.length}` : ''}</button>
           <button class="vcam-tab${viewMode === 'scrub' ? ' on' : ''}" type="button" data-vmode="scrub">Scrub Tape</button>
         </div>
       </div>`;
 
     if (loadingCam) {
-      box.innerHTML = `${headHtml}<div class="vburst-card"><div class="hint" style="padding:18px 4px;text-align:center">Loading ${esc(shortCamLabel(selectedCam))} tape &amp; 30s+ bursts…</div></div>`;
+      box.innerHTML = `${headHtml}<div class="vburst-card"><div class="hint" style="padding:18px 4px;text-align:center">Scanning ${esc(shortCamLabel(selectedCam))} for sets…</div></div>`;
       return;
     }
 
     if (viewMode === 'bursts' && bursts.length) {
       const b = bursts[clamp(burstIdx, 0, bursts.length - 1)];
-      const curPos = clamp(burstCursorMs || Math.round((b.startMs + b.endMs) / 2), b.startMs, b.endMs);
+      const curPos = clamp(burstCursorMs || b.startMs, b.startMs, b.endMs);
       burstCursorMs = curPos;
-      const pos = burstScrubPosition(b.startMs, b.endMs, curPos);
-      const bKey = burstKeyFor(selectedCam, b);
-      const cachedFrames = burstPackCache.get(bKey);
-      const initBurstIdx = cachedFrames?.length ? findNearestFrameIndex(cachedFrames, curPos) : -1;
-      const initBurstUrl = initBurstIdx >= 0 ? cachedFrames![initBurstIdx].url : (b.thumb || '');
-      lastBurstPackIdx = initBurstIdx;
-      const bSpan = Math.max(1, b.endMs - b.startMs);
-      const bAct = (timeline?.activity ?? []).filter((pt) => pt.tMs >= b.startMs && pt.tMs <= b.endMs);
-      const bMaxE = Math.max(4, ...bAct.map((pt) => pt.e));
-      const bBarsHtml = bAct.map((pt) => {
-        const leftPct = clamp(((pt.tMs - b.startMs) / bSpan) * 100, 0, 100);
-        const hPct = pt.e > 0.3 ? clamp((pt.e / bMaxE) * 100, 10, 100) : 6;
-        const hot = pt.e >= 2.2 ? ' hot' : '';
-        return `<i class="vscrub-bar${hot}" style="left:${leftPct.toFixed(2)}%;height:${hPct.toFixed(0)}%"></i>`;
-      }).join('');
+      const totalSec = Math.max(1, Math.round((b.endMs - b.startMs) / 1000));
       const rel = t.set.at != null ? fmtRelativeToCheck(b.endMs, checkedMs) : '';
+      const isClaimed = !!matchRes.claimedFlags[burstIdx];
+      const badgeTxt = b.note || (b.source === 'equipment' ? 'Station' : b.source === 'db_pose' ? 'DB Pose' : 'Motion');
+      const canBatchAttach =
+        matchRes.batchMatches.length > 1 &&
+        matchRes.batchMatches.length === searchCtx.unattachedBatchSetIds.length;
+
       box.innerHTML = `
         ${headHtml}
         <div class="vburst-card">
-          <div class="vscrub-stage vburst-stage" id="vburstStage" data-bstage>
-            <img class="vscrub-img" id="vburstImg" alt="${esc(shortCamLabel(selectedCam))} burst preview" ${initBurstUrl ? `src="${initBurstUrl}"` : 'hidden'}>
-            <div class="vburst-loading" id="vburstSpin" ${initBurstIdx >= 0 || !burstPackLoading ? 'hidden' : ''}>Loading scrub frames…</div>
-            <div class="vscrub-ov l">${esc(shortCamLabel(selectedCam))} · ${burstIdx + 1}/${bursts.length}</div>
-            <div class="vscrub-ov r" id="vburstTime">${fmtVideoDuration(pos.elapsedSec)} / ${fmtVideoDuration(pos.totalSec)} · ${fmtEpochClock(curPos)}</div>
+          <div class="vscrub-stage">
+            <video class="vburst-vid" id="vburstVid" playsinline muted autoplay ${b.thumb ? `poster="${esc(b.thumb)}"` : ''}></video>
+            <div class="vburst-loading" id="vburstSpin">Streaming clip…</div>
+            <div class="vscrub-ov l">${esc(shortCamLabel(selectedCam))} · ${burstIdx + 1}/${bursts.length} · <span class="vburst-badge${isClaimed ? ' claimed' : ''}">${esc(badgeTxt)}${isClaimed ? ' · Attached' : ''}</span></div>
+            <div class="vscrub-ov r" id="vburstTime">0:00 / ${fmtVideoDuration(totalSec)} · ${fmtEpochClock(curPos)}</div>
           </div>
           <div class="vburst-scrub-row">
-            <button class="vburst-play${burstPlayTimer || wantBurstAutoPlay ? ' on' : ''}" type="button" data-bplay aria-label="Play or pause burst preview">${burstPlayTimer || wantBurstAutoPlay ? '⏸' : '▶'}</button>
-            <div class="vscrub-rail vburst-rail" id="vburstRail" data-brail>
-              <div class="vburst-fill" id="vburstFill" style="width:${pos.pct.toFixed(2)}%"></div>
-              <div class="vscrub-bars">${bBarsHtml}</div>
-              <div class="vscrub-head" id="vburstHead" style="left:${pos.pct.toFixed(2)}%"></div>
+            <button class="vburst-play on" type="button" data-bplay aria-label="Play or pause preview">⏸</button>
+            <div class="vburst-prog"><div class="vburst-fill" id="vburstFill" style="width:0%"></div></div>
+            <div class="vburst-speeds">
+              ${[0.25, 0.5, 1, 2].map((sp) => `<button class="vburst-spd${burstSpeed === sp ? ' on' : ''}" type="button" data-bspeed="${sp}">${sp}×</button>`).join('')}
             </div>
           </div>
-          <div class="vscrub-edges"><span>0:00 (${fmtEpochClock(b.startMs)})</span><span>Drag bar or video to scrub</span><span>${fmtVideoDuration(pos.totalSec)}</span></div>
           <div class="vburst-bar">
-            <div><b>Burst ${burstIdx + 1} of ${bursts.length} · ${b.durationSec}s</b>${rel ? `<span class="vburst-rel">${esc(rel)}</span>` : ''}</div>
-            <small>${fmtEpochClock(b.startMs)} – ${fmtEpochClock(b.endMs)}</small>
+            <div><b>Set Candidate ${burstIdx + 1} of ${bursts.length} · ${b.durationSec}s</b>${rel ? `<span class="vburst-rel">${esc(rel)}</span>` : ''}</div>
+            <small>${fmtEpochClock(b.startMs)} – ${fmtEpochClock(b.endMs)}${searchCtx.batchSize > 1 ? ` · Batch (${searchCtx.batchIndex + 1}/${searchCtx.batchSize})` : ''}</small>
           </div>
           ${bursts.length > 1 ? `<div class="vburst-nav">
-            <button class="btn sm" type="button" data-bnav="-1" ${burstIdx <= 0 ? 'disabled' : ''}>◀ Older</button>
-            <button class="btn sm" type="button" data-bnav="1" ${burstIdx >= bursts.length - 1 ? 'disabled' : ''}>Newer ▶</button>
+            <button class="btn sm" type="button" data-bnav="-1" ${burstIdx <= 0 ? 'disabled' : ''}>◀ Prev Set</button>
+            <button class="btn sm" type="button" data-bnav="1" ${burstIdx >= bursts.length - 1 ? 'disabled' : ''}>Next Set ▶</button>
           </div>` : ''}
           <div class="vsnd-opts">
             <label class="vsnd-chk"><input type="checkbox" data-vsnd-prev${previewAudioOn ? ' checked' : ''}><span>🔊 Preview sound</span></label>
             <label class="vsnd-chk"><input type="checkbox" data-vsnd-save${saveWithSound ? ' checked' : ''}><span>🎙 Include room audio</span></label>
           </div>
+          ${canBatchAttach ? `<button class="btn big vburst-batch-btn" type="button" data-bbatch>⚡ Attach All ${matchRes.batchMatches.length} Sets (${matchRes.batchMatches.map((m) => `${m.candidate.durationSec}s`).join(', ')})</button>` : ''}
           <button class="btn primary big" type="button" data-bsave>${saveWithSound ? `Save Clip w/ Sound (${b.durationSec}s)` : `Save Clip (${b.durationSec}s)`} to ${esc(setLabel)}</button>
           <button class="btn sm" type="button" data-bscrub>Adjust IN/OUT Trim ▸</button>
         </div>`;
-      ensureBurstPack(b);
+      mountBurstVideo(b);
       return;
     }
 
@@ -1322,20 +1261,30 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
 
   const selectCamera = async (camName: string): Promise<void> => {
     const gen = ++loadGen;
+    stopBurstPlay(true);
     selectedCam = camName;
     loadingCam = true;
     autoScrubHint = '';
     clearPack();
-    clearBurstPacks();
     scrubDirty = false;
     burstCursorMs = 0;
     bursts = [];
+    matchRes = { selectedIdx: -1, claimedFlags: [], batchMatches: [] };
     timeline = null;
     sh.body.classList.add('full');
     renderGymCam();
 
+    searchCtx = computeSetSearchContext(t.session, t.se, setIdx, gymCam.clockOffsetMs, lifts.videos);
     const [bList, tl] = await Promise.all([
-      gymCam.listBursts(sid, checkedMs, { camera: camName, minDurSec: 30 }),
+      gymCam.detectSmartSets(sid, {
+        camera: camName,
+        equip: ex.equip,
+        exName: ex.name,
+        aroundMs: searchCtx.checkedMs,
+        windowStartMs: searchCtx.windowStartMs,
+        windowEndMs: searchCtx.windowEndMs,
+        minDurSec: 10,
+      }),
       gymCam.getTapeTimeline(sid, camName),
     ]);
     if (gen !== loadGen || !sh.el.isConnected) return;
@@ -1351,12 +1300,13 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
     zoomMode = totalMin > 15 ? '15' : 'all';
 
     if (bursts.length) {
-      burstIdx = pickNearestBurstIndex(bursts, checkedMs);
+      matchRes = pickCandidateForSet(bursts, searchCtx);
+      burstIdx = matchRes.selectedIdx >= 0 ? matchRes.selectedIdx : Math.max(0, bursts.length - 1);
       viewMode = 'bursts';
-      const b = bursts[Math.max(0, burstIdx)];
+      const b = bursts[clamp(burstIdx, 0, bursts.length - 1)];
       inMs = minMs ? clamp(b.startMs, minMs, maxMs) : b.startMs;
       outMs = maxMs ? clamp(b.endMs, inMs + 3000, maxMs) : b.endMs;
-      burstCursorMs = Math.round((b.startMs + b.endMs) / 2);
+      burstCursorMs = b.startMs;
       cursorMs = Math.round((inMs + outMs) / 2);
     } else {
       viewMode = 'scrub';
@@ -1364,7 +1314,7 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
         outMs = clamp(checkedMs + 3000, Math.min(maxMs, minMs + 3000), maxMs);
         inMs = clamp(outMs - 45_000, minMs, Math.max(minMs, outMs - 3000));
         cursorMs = clamp(checkedMs - 20_000, minMs, maxMs);
-        autoScrubHint = `No 30s+ bursts on ${shortCamLabel(camName)} — scrub tape directly`;
+        autoScrubHint = `No detected sets on ${shortCamLabel(camName)} — scrub tape directly`;
       }
     }
     winCenterMs = cursorMs;
@@ -1403,16 +1353,6 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
     paintScrubFrameLocal();
   };
 
-  const applyBurstRailPointer = (clientX: number): void => {
-    const rail = sh.body.querySelector<HTMLElement>('#vburstRail');
-    const b = currentBurst();
-    if (!rail || !b) return;
-    const rect = rail.getBoundingClientRect();
-    const pct = clamp((clientX - rect.left) / Math.max(1, rect.width), 0, 1);
-    burstCursorMs = clamp(Math.round(b.startMs + pct * (b.endMs - b.startMs)), b.startMs, b.endMs);
-    paintBurstFrameLocal();
-  };
-
   sh.body.addEventListener('pointerdown', (e) => {
     const el = e.target as HTMLElement;
     const sRail = el.closest<HTMLElement>('[data-srail]');
@@ -1423,68 +1363,15 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
       applyRailPointer(e.clientX);
       return;
     }
-    const bRail = el.closest<HTMLElement>('[data-brail]');
-    if (bRail) {
-      e.preventDefault();
-      stopBurstPlay();
-      dragBurstScrub = true;
-      bRail.setPointerCapture(e.pointerId);
-      applyBurstRailPointer(e.clientX);
-      return;
-    }
-    const bStage = el.closest<HTMLElement>('[data-bstage]');
-    if (bStage) {
-      const b = currentBurst();
-      if (b) {
-        burstStageDrag = {
-          pointerId: e.pointerId,
-          startX: e.clientX,
-          startY: e.clientY,
-          startCursorMs: burstCursorMs || Math.round((b.startMs + b.endMs) / 2),
-          active: false,
-        };
-      }
-    }
   });
   sh.body.addEventListener('pointermove', (e) => {
     if (dragScrub) {
       applyRailPointer(e.clientX);
       return;
     }
-    if (dragBurstScrub) {
-      applyBurstRailPointer(e.clientX);
-      return;
-    }
-    if (burstStageDrag && e.pointerId === burstStageDrag.pointerId) {
-      const dx = e.clientX - burstStageDrag.startX;
-      const dy = e.clientY - burstStageDrag.startY;
-      if (!burstStageDrag.active) {
-        if (Math.abs(dy) >= 8 && Math.abs(dy) > Math.abs(dx)) {
-          burstStageDrag = null;
-          return;
-        }
-        if (Math.abs(dx) >= 6 && Math.abs(dx) > Math.abs(dy)) {
-          burstStageDrag.active = true;
-          stopBurstPlay();
-          sh.body.querySelector<HTMLElement>('#vburstStage')?.setPointerCapture(e.pointerId);
-        } else {
-          return;
-        }
-      }
-      e.preventDefault();
-      const stage = sh.body.querySelector<HTMLElement>('#vburstStage');
-      const b = currentBurst();
-      if (!stage || !b) return;
-      const w = Math.max(120, stage.getBoundingClientRect().width);
-      const deltaMs = Math.round((dx / w) * Math.max(1000, b.endMs - b.startMs));
-      burstCursorMs = clamp(burstStageDrag.startCursorMs + deltaMs, b.startMs, b.endMs);
-      paintBurstFrameLocal();
-    }
   });
   const endScrubDrag = (): void => {
     dragScrub = false;
-    dragBurstScrub = false;
-    burstStageDrag = null;
   };
   sh.body.addEventListener('pointerup', endScrubDrag);
   sh.body.addEventListener('pointercancel', endScrubDrag);
@@ -1536,7 +1423,7 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
 
     const vmode = el.closest<HTMLElement>('[data-vmode]');
     if (vmode) {
-      stopBurstPlay();
+      stopBurstPlay(true);
       viewMode = vmode.dataset.vmode as 'bursts' | 'scrub';
       if (viewMode === 'scrub' && minMs && maxMs && !scrubDirty) {
         const b = bursts[burstIdx];
@@ -1557,22 +1444,63 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
       return;
     }
 
+    const bspd = el.closest<HTMLElement>('[data-bspeed]');
+    if (bspd) {
+      burstSpeed = Number(bspd.dataset.bspeed) || 1;
+      const bv = sh.body.querySelector<HTMLVideoElement>('#vburstVid');
+      if (bv) bv.playbackRate = burstSpeed;
+      if (previewAudioEl) previewAudioEl.playbackRate = burstSpeed;
+      sh.body.querySelectorAll<HTMLElement>('[data-bspeed]').forEach((btn) => {
+        btn.classList.toggle('on', Number(btn.dataset.bspeed) === burstSpeed);
+      });
+      return;
+    }
+
     const bnav = el.closest<HTMLElement>('[data-bnav]');
     if (bnav && bursts.length) {
-      stopBurstPlay();
+      stopBurstPlay(true);
       burstIdx = clamp(burstIdx + Number(bnav.dataset.bnav), 0, bursts.length - 1);
       const b = bursts[burstIdx];
       inMs = minMs ? clamp(b.startMs, minMs, maxMs) : b.startMs;
       outMs = maxMs ? clamp(b.endMs, inMs + 3000, maxMs) : b.endMs;
-      burstCursorMs = Math.round((b.startMs + b.endMs) / 2);
-      cursorMs = burstCursorMs;
-      lastBurstPackIdx = -1;
+      burstCursorMs = b.startMs;
+      cursorMs = Math.round((b.startMs + b.endMs) / 2);
       renderGymCam();
       return;
     }
 
+    const bbatch = el.closest<HTMLButtonElement>('[data-bbatch]');
+    if (bbatch && selectedCam && matchRes.batchMatches.length) {
+      stopBurstPlay(true);
+      bbatch.disabled = true;
+      let attached = 0;
+      const totalB = matchRes.batchMatches.length;
+      for (const item of matchRes.batchMatches) {
+        const targetSet = t.se.sets.find((st) => st.id === item.setId);
+        if (!targetSet) continue;
+        bbatch.textContent = `Attaching ${attached + 1}/${totalB}…`;
+        const meta = await gymCam.saveWindowClip(
+          { session: t.session, se: t.se, set: targetSet },
+          selectedCam,
+          item.candidate.startMs,
+          item.candidate.endMs,
+          { includeAudio: saveWithSound },
+        );
+        if (meta) attached++;
+      }
+      if (attached > 0) {
+        toast(`Attached ${attached}/${totalB} clips to ${ex.name}`);
+        sh.close();
+      } else {
+        bbatch.disabled = false;
+        renderGymCam();
+        toast('Could not attach batch clips');
+      }
+      return;
+    }
+
     if (el.closest('[data-bscrub]') && bursts[burstIdx]) {
-      stopBurstPlay();
+      stopBurstPlay(true);
       const b = bursts[burstIdx];
       inMs = minMs ? clamp(b.startMs, minMs, maxMs) : b.startMs;
       outMs = maxMs ? clamp(b.endMs, inMs + 3000, maxMs) : b.endMs;
@@ -1643,7 +1571,7 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
 
     const bsave = el.closest<HTMLButtonElement>('[data-bsave]');
     if (bsave && bursts[burstIdx] && selectedCam) {
-      stopBurstPlay();
+      stopBurstPlay(true);
       const b = bursts[burstIdx];
       bsave.disabled = true;
       bsave.textContent = 'Saving…';
@@ -1769,11 +1697,14 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
       previewAudioOn = inp.checked;
       const lbtn = sh.body.querySelector<HTMLButtonElement>('[data-slisten]');
       if (lbtn) lbtn.hidden = !previewAudioOn;
+      const b = currentBurst();
       if (!previewAudioOn) {
         stopPreviewAudio(false);
-      } else if (viewMode === 'bursts' && burstPlayTimer != null) {
-        const b = currentBurst();
-        if (b) playPreviewAudioRange(b.startMs, b.endMs, burstCursorMs || b.startMs);
+      } else if (viewMode === 'bursts' && b) {
+        const bv = sh.body.querySelector<HTMLVideoElement>('#vburstVid');
+        if (bv && !bv.paused) {
+          playPreviewAudioRange(b.startMs, b.endMs, b.startMs + Math.round((bv.currentTime || 0) * 1000));
+        }
       }
       return;
     }
@@ -2109,14 +2040,40 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
   const isDirectDrive = !!(meta.uri && /^https?:\/\/drive\.google\.com\/file\/d\//i.test(meta.uri));
   const driveBtnLabel = isDirectDrive ? '▶ Play in Google Drive ↗' : '▶ Open in Google Drive ↗';
   const hasLocalUri = isNative() && !!meta.uri?.startsWith('content://');
-  const setTxt = set ? `${set.w ? `${fmtKg(set.w)} ${liftSettings().unit}` : ex.type === 'bodyweight' ? 'BW' : '–'} × ${set.r ?? 0}` : '';
+  const formatSetTxt = (): string => {
+    if (!set) return '';
+    const u = liftSettings().unit;
+    const wPart = set.w ? `${fmtKg(set.w, u)} ${u}` : (ex.type === 'bodyweight' ? 'BW' : '–');
+    const rUnit = ex.type === 'time' ? 's' : '';
+    return `${wPart} × ${set.r ?? 0}${rUnit}`;
+  };
+  let setTxt = formatSetTxt();
   const dateTxt = new Date(meta.fileMs ?? meta.ms).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
-  const subTxt = [setTxt, dateTxt, meta.camera].filter(Boolean).join(' · ');
+
+  // Recorded sets within the same exercise for instant ◀ Set 1 · Set 3 ▶ stepping
+  const recordedSetEntries: { set: LiftSet; vidId: string; setLabel: string }[] = [];
+  if (se) {
+    const prefCams = camsForExercise(ex, lifts.row(se.exId), se, gymCam.cameras);
+    let wNum = 0;
+    for (const stItem of se.sets) {
+      if (stItem.kind !== 'w') wNum++;
+      const clips = (stItem.vids ?? []).map((vidId) => lifts.videos.get(vidId)).filter((v): v is VideoMeta => !!v);
+      if (!clips.length) continue;
+      const primaryClipId = orderedRecordedViews(clips, prefCams)[0]?.id ?? clips[0].id;
+      const lbl = stItem.kind === 'w' ? 'Warm-up' : `Set ${wNum}`;
+      recordedSetEntries.push({ set: stItem, vidId: primaryClipId, setLabel: lbl });
+    }
+  }
+  const curRecIdx = set ? recordedSetEntries.findIndex((entry) => entry.set.id === set.id) : -1;
+  const prevRecEntry = curRecIdx > 0 ? recordedSetEntries[curRecIdx - 1] : null;
+  const nextRecEntry = curRecIdx >= 0 && curRecIdx + 1 < recordedSetEntries.length ? recordedSetEntries[curRecIdx + 1] : null;
 
   let st: TrimState = createTrimState(meta.durationSec ?? 0, meta.trimStartSec, meta.trimEndSec);
   let railZoomed = isTrimmed(st);
   let railView: TrimViewport = computeTrimViewport(st, railZoomed);
   let speed = 1;
+  let editMode = false;
+  let setEditOpen = false;
   let shareOpen = false;
   let uiTicker: ReturnType<typeof setInterval> | null = null;
   let closed = false;
@@ -2196,15 +2153,58 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     return out;
   };
 
+  const initEditW = set?.w ? toDisplay(set.w, liftSettings().unit) : 0;
+  const initEditR = set?.r ?? 0;
+  const showSetNav = recordedSetEntries.length > 1;
+  const setNavHtml = showSetNav
+    ? `<div class="vp-setnav">
+         <button class="vp-setnav-btn" type="button" data-vsetnav="prev" ${prevRecEntry ? '' : 'disabled'} aria-label="Previous recorded set">◀</button>
+         <span class="vp-setnav-lbl">${esc(ctx?.setLabel || recordedSetEntries[Math.max(0, curRecIdx)]?.setLabel || 'Set')}</span>
+         <button class="vp-setnav-btn" type="button" data-vsetnav="next" ${nextRecEntry ? '' : 'disabled'} aria-label="Next recorded set">▶</button>
+       </div>`
+    : '';
+
   const sh = openSheet(
     `<div class="vp-head">
-       <div class="vp-title"><h3 class="sh-title">${esc(clipTitle)}</h3><p class="sh-text" id="vpSub">${esc(subTxt)}</p></div>
+       <div class="vp-title">
+         <h3 class="sh-title">${esc(clipTitle)}</h3>
+         <div class="vp-subline">
+           ${set && resolvedTarget ? `<button class="vp-editset-pill" type="button" id="vpEditSetBtn" data-vp="editset">${esc(setTxt)} ✎</button>` : ''}
+           <span id="vpSub">${esc([set ? '' : setTxt, dateTxt, meta.camera].filter(Boolean).join(' · '))}</span>
+           ${setNavHtml}
+         </div>
+       </div>
        <div class="vp-pills">
-         ${canHaveDeck ? '<button class="vp-pill on" type="button" id="vpSaveTop" data-vtrim="save" hidden>Save Trim</button>' : ''}
          ${meta.source === 'gymcam' ? `<button class="vp-pill" type="button" id="vpTvBtn" data-vp="tv"${meta.lanUrl && gymCam.online ? '' : ' hidden'}>📺 TV</button>` : ''}
+         ${canHaveDeck ? '<button class="vp-pill" type="button" id="vpEditBtn" data-vp="edit">✂ Edit</button>' : ''}
          <button class="vp-pill" type="button" data-vp="share">Share ↗</button>
        </div>
      </div>
+     ${set && resolvedTarget ? `
+     <div class="vp-setedit-box" id="vpSetEditBox" hidden>
+       <div class="vp-setedit-row">
+         <label class="vp-setedit-fld">
+           <span>${ex.type === 'bodyweight' ? `+${liftSettings().unit.toUpperCase()}` : liftSettings().unit.toUpperCase()}</span>
+           <div class="vp-setedit-inp-row">
+             <button class="vp-setedit-step" type="button" data-vset-step="w:-5">−</button>
+             <input id="vpSetWInp" type="number" step="0.5" inputmode="decimal" value="${initEditW || ''}" placeholder="${ex.type === 'bodyweight' ? '0' : '–'}">
+             <button class="vp-setedit-step" type="button" data-vset-step="w:5">+</button>
+           </div>
+         </label>
+         <label class="vp-setedit-fld">
+           <span>${ex.type === 'time' ? 'SECONDS' : 'REPS'}</span>
+           <div class="vp-setedit-inp-row">
+             <button class="vp-setedit-step" type="button" data-vset-step="r:-1">−</button>
+             <input id="vpSetRInp" type="number" inputmode="numeric" value="${initEditR}">
+             <button class="vp-setedit-step" type="button" data-vset-step="r:1">+</button>
+           </div>
+         </label>
+       </div>
+       <div class="vp-setedit-acts">
+         <button class="btn sm" type="button" data-vsetedit="cancel">Cancel</button>
+         <button class="btn sm primary" type="button" data-vsetedit="save">Save Log</button>
+       </div>
+     </div>` : ''}
      <div class="vp-stage">
        ${canHaveDeck ? `<video class="pv" id="vpVid"${primaryPlayUrl ? ` src="${esc(primaryPlayUrl)}"` : ' hidden'} playsinline muted autoplay loop preload="auto"></video><audio id="vpAud" preload="none" hidden></audio>` : ''}
        ${posterHtml}
@@ -2223,16 +2223,15 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
        </div>
        <div class="vp-rail" id="vpSeek">
          <div class="vp-track" id="vpTrack">
-           <div class="vp-shade l" id="vpShadeL"></div>
-           <div class="vp-shade r" id="vpShadeR"></div>
-           <div class="vp-window" id="vpKeep"></div>
+           <div class="vp-shade l" id="vpShadeL" hidden></div>
+           <div class="vp-shade r" id="vpShadeR" hidden></div>
+           <div class="vp-window" id="vpKeep" hidden></div>
            <div class="vp-head-line" id="vpHead"></div>
-           <button class="vp-bar-h in" id="vpInH" type="button" aria-label="Trim start bar"><span>‹</span></button>
-           <button class="vp-bar-h out" id="vpOutH" type="button" aria-label="Trim end bar"><span>›</span></button>
+           <button class="vp-bar-h in" id="vpInH" type="button" aria-label="Trim start bar" hidden><span>‹</span></button>
+           <button class="vp-bar-h out" id="vpOutH" type="button" aria-label="Trim end bar" hidden><span>›</span></button>
          </div>
        </div>
        <div class="vp-edges" id="vpEdges" hidden><span id="vpEdgeL"></span><span id="vpEdgeR"></span></div>
-       <div class="jog-strip" id="vpJog"><i class="jog-needle"></i><span id="vpJogLbl">◀ Drag to jog frame-by-frame ▶</span></div>
        <div class="vp-step-row">
          <button class="vp-btn step" type="button" data-vstep="-5">−5f</button>
          <button class="vp-btn step" type="button" data-vstep="-1">−1f</button>
@@ -2245,12 +2244,7 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
            <button class="vp-spd" type="button" data-vspeed="0.25">0.25×</button>
            <button class="vp-spd" type="button" data-vspeed="0.5">0.5×</button>
            <button class="vp-spd on" type="button" data-vspeed="1">1×</button>
-         </div>
-         <div class="vp-trim-quick" id="vpTrimQuick">
-           <span class="vp-trim-hint" id="vpTrimHint">Drag <b>‹</b> or <b>›</b> bars to trim</span>
-           <button class="vp-qbtn" type="button" id="vpTrimReset" data-vtrim="reset" hidden>Reset</button>
-           <button class="vp-qbtn pri" type="button" id="vpTrimSave" data-vtrim="save" hidden>Save</button>
-           <button class="vp-qbtn acc" type="button" id="vpTrimShare" data-vtrim="share" hidden>Trim &amp; Share ↗</button>
+           <button class="vp-spd" type="button" data-vspeed="2">2×</button>
          </div>
        </div>
        <div class="vp-angle-row" id="vpAngleRow" hidden>
@@ -2266,14 +2260,23 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
            </div>
          </div>
        </div>
-       <div class="vp-tape-row" id="vpTapeRow"${tapeAvail() ? '' : ' hidden'}>
-         <small id="vpTapeLbl">2-Wk Tape</small>
-         <button class="vp-nbtn" type="button" data-vtape="5:0">−5s Earlier</button>
-         <button class="vp-nbtn" type="button" data-vtape="0:5">+5s Later</button>
-       </div>
-       <div class="vp-audio-row" id="vpAudioRow" hidden>
-         <small id="vpAudioLbl">🔇 Silent clip</small>
-         <button class="vp-nbtn pri" type="button" id="vpAudioToggle" data-vaudio>+ Add Room Audio</button>
+       <div class="vp-edit-drawer" id="vpEditDrawer" hidden>
+         <div class="vp-trim-row">
+           <span class="vp-trim-hint" id="vpTrimHint">Drag <b>‹</b> or <b>›</b> bars above to trim</span>
+           <div class="vp-trim-quick" id="vpTrimQuick">
+             <button class="vp-qbtn" type="button" id="vpTrimReset" data-vtrim="reset" hidden>Reset</button>
+             <button class="vp-qbtn pri" type="button" id="vpTrimSave" data-vtrim="save" hidden>Save Trim</button>
+           </div>
+         </div>
+         <div class="vp-tape-row" id="vpTapeRow"${tapeAvail() ? '' : ' hidden'}>
+           <small id="vpTapeLbl">2-Wk Tape</small>
+           <button class="vp-nbtn" type="button" data-vtape="5:0">−5s Earlier</button>
+           <button class="vp-nbtn" type="button" data-vtape="0:5">+5s Later</button>
+         </div>
+         <div class="vp-audio-row" id="vpAudioRow" hidden>
+           <small id="vpAudioLbl">🔇 Silent clip</small>
+           <button class="vp-nbtn pri" type="button" id="vpAudioToggle" data-vaudio>+ Add Room Audio</button>
+         </div>
        </div>
      </div>` : ''}
      <div class="vp-drawer" id="vpShareBox" hidden>
@@ -2586,13 +2589,24 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
 
   const syncUi = (): void => {
     if (closed) return;
+    setTxt = formatSetTxt();
+    const editSetPill = q('#vpEditSetBtn');
+    if (editSetPill) editSetPill.textContent = `${setTxt} ✎`;
+    const setEditBox = q('#vpSetEditBox');
+    if (setEditBox) setEditBox.hidden = !setEditOpen;
+
     const subEl = q('#vpSub');
     if (subEl) {
       const camSub = viewCam ? (viewIsPreview ? `${viewCam} · preview` : viewCam) : '';
-      subEl.textContent = [setTxt, dateTxt, camSub].filter(Boolean).join(' · ');
+      subEl.textContent = [set ? '' : setTxt, dateTxt, camSub].filter(Boolean).join(' · ');
     }
     const tvBtn = q<HTMLButtonElement>('#vpTvBtn');
     if (tvBtn) tvBtn.hidden = !(gymCam.online && !!(viewLanUrl || meta!.lanUrl));
+
+    const editPill = q('[data-vp="edit"]');
+    const editDrawer = q('#vpEditDrawer');
+    editPill?.classList.toggle('on', editMode);
+    if (editDrawer) editDrawer.hidden = !editMode;
 
     const sharePill = q('[data-vp="share"]');
     const shareBox = q('#vpShareBox');
@@ -2601,8 +2615,6 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
 
     const trimmed = isTrimmed(st);
     const dirty = isTrimDirty(st);
-    const saveTop = q<HTMLButtonElement>('#vpSaveTop');
-    if (saveTop) saveTop.hidden = !dirty;
 
     if (!vid) return;
     const total = st.dur > 0 ? st.dur : (Number.isFinite(vid.duration) ? roundMs(vid.duration) : 0);
@@ -2620,9 +2632,8 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     const headEl = q('#vpHead');
     const inH = q('#vpInH');
     const outH = q('#vpOutH');
-    const jogEl = q('#vpJog');
-    const jogLbl = q('#vpJogLbl');
     const playBtn = q('[data-vplay]');
+    const showTrimControls = editMode || dirty;
 
     if (timeEl) timeEl.textContent = `${fmtPreciseTime(cur)} / ${fmtPreciseTime(total)}`;
     if (frameEl) frameEl.textContent = `f ${Math.round(cur * FRAME_FPS)}`;
@@ -2641,17 +2652,20 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
       const inPct = clamp(((st.start - vStart) / vSpan) * 100, 0, 100);
       const outPct = clamp(((st.end - vStart) / vSpan) * 100, inPct, 100);
       const headPct = clamp(((cur - vStart) / vSpan) * 100, 0, 100);
-      if (railEl) railEl.classList.toggle('trimmed', trimmed);
-      if (shadeL) shadeL.style.width = `${inPct}%`;
-      if (shadeR) { shadeR.style.left = `${outPct}%`; shadeR.style.width = `${Math.max(0, 100 - outPct)}%`; }
-      if (keepEl) { keepEl.style.left = `${inPct}%`; keepEl.style.width = `${Math.max(1, outPct - inPct)}%`; }
+      if (railEl) {
+        railEl.classList.toggle('trimmed', trimmed);
+        railEl.classList.toggle('trim-vis', showTrimControls);
+      }
+      if (shadeL) { shadeL.hidden = !showTrimControls; shadeL.style.width = `${inPct}%`; }
+      if (shadeR) { shadeR.hidden = !showTrimControls; shadeR.style.left = `${outPct}%`; shadeR.style.width = `${Math.max(0, 100 - outPct)}%`; }
+      if (keepEl) { keepEl.hidden = !showTrimControls; keepEl.style.left = `${inPct}%`; keepEl.style.width = `${Math.max(1, outPct - inPct)}%`; }
       if (headEl) headEl.style.left = `${headPct}%`;
-      if (inH) { inH.style.left = `${inPct}%`; inH.classList.toggle('active', st.focus === 'in'); }
-      if (outH) { outH.style.left = `${outPct}%`; outH.classList.toggle('active', st.focus === 'out'); }
+      if (inH) { inH.hidden = !showTrimControls; inH.style.left = `${inPct}%`; inH.classList.toggle('active', st.focus === 'in'); }
+      if (outH) { outH.hidden = !showTrimControls; outH.style.left = `${outPct}%`; outH.classList.toggle('active', st.focus === 'out'); }
 
       const zoomBtn = q<HTMLButtonElement>('#vpZoomBtn');
       if (zoomBtn) {
-        zoomBtn.hidden = !trimmed || st.end - st.start >= total * 0.85;
+        zoomBtn.hidden = !showTrimControls || !trimmed || st.end - st.start >= total * 0.85;
         zoomBtn.textContent = railView.zoomed ? '⤢ Full' : '⤡ Fit Trim';
       }
       const edgesEl = q('#vpEdges');
@@ -2662,17 +2676,6 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
       if (edgeR) edgeR.textContent = fmtPreciseTime(vEnd);
     }
 
-    if (jogEl) {
-      jogEl.style.backgroundPositionX = `${cur * 42}px`;
-      jogEl.classList.toggle('edge-focus', edgeFocus);
-    }
-    if (jogLbl) {
-      jogLbl.textContent = st.focus === 'in'
-        ? '◀ Fine-jog Start bar ▶'
-        : st.focus === 'out'
-          ? '◀ Fine-jog End bar ▶'
-          : '◀ Drag to jog frame-by-frame ▶';
-    }
     if (playBtn) playBtn.textContent = vid.paused ? '▶' : '⏸';
 
     sh.body.querySelectorAll<HTMLElement>('[data-vstep]').forEach((b) => {
@@ -2686,15 +2689,13 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     const hintEl = q('#vpTrimHint');
     const resetEl = q('#vpTrimReset');
     const saveEl = q<HTMLButtonElement>('#vpTrimSave');
-    const shareTrimEl = q('#vpTrimShare');
     if (hintEl) hintEl.hidden = showActs;
     if (resetEl) resetEl.hidden = !showActs;
     if (saveEl) {
       saveEl.hidden = !showActs;
       saveEl.disabled = showActs && !dirty;
-      saveEl.textContent = dirty ? 'Save' : '✓ Saved';
+      saveEl.textContent = dirty ? 'Save Trim' : '✓ Saved';
     }
-    if (shareTrimEl) shareTrimEl.hidden = !trimmed;
 
     const tapeOk = tapeAvail();
     const daysLeft = tapeDaysRemaining(clipRefMs(), gymCam.retentionDays);
@@ -2939,33 +2940,6 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     railEl?.addEventListener('pointerup', endSeekDrag);
     railEl?.addEventListener('pointercancel', endSeekDrag);
 
-    // Tactile scrolling Thumb Jog Strip (~2.5s across full width, coupled to active bar)
-    const jogEl = q('#vpJog');
-    let jogStartX = 0;
-    let jogBase: TrimState = st;
-    jogEl?.addEventListener('pointerdown', (e) => {
-      if (st.dur <= 0) return;
-      jogEl.setPointerCapture(e.pointerId);
-      jogStartX = e.clientX;
-      jogBase = st;
-      vid.pause();
-      jogEl.classList.add('drag');
-      syncUi();
-    });
-    jogEl?.addEventListener('pointermove', (e) => {
-      if (!jogEl.hasPointerCapture(e.pointerId) || st.dur <= 0) return;
-      const secPerPx = 2.5 / Math.max(220, jogEl.clientWidth);
-      st = jogTrimDelta(jogBase, (e.clientX - jogStartX) * secPerPx);
-      if (railZoomed && (st.focus === 'in' || st.focus === 'out') && (st.start < railView.start || st.end > railView.end)) {
-        refreshRailView(true);
-      }
-      seekVid(st.playhead);
-      syncUi();
-    });
-    const endJog = (): void => { jogEl?.classList.remove('drag'); };
-    jogEl?.addEventListener('pointerup', endJog);
-    jogEl?.addEventListener('pointercancel', endJog);
-
     if (needsLanLoad && meta.lanUrl) {
       const showDriveOfflineFallback = (): void => {
         const poster = q('#vpPoster');
@@ -3082,7 +3056,75 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     const t = e.target as HTMLElement;
     if (t.closest('[data-ok]')) { sh.close(); return; }
 
+    const setNav = t.closest<HTMLElement>('[data-vsetnav]')?.dataset.vsetnav;
+    if (setNav && resolvedTarget) {
+      const targetEntry = setNav === 'prev' ? prevRecEntry : nextRecEntry;
+      if (targetEntry) {
+        sh.close();
+        void playVideo(targetEntry.vidId, {
+          target: { session: resolvedTarget.session, se: resolvedTarget.se, set: targetEntry.set },
+          setLabel: targetEntry.setLabel,
+        });
+      }
+      return;
+    }
+
+    const vsetStep = t.closest<HTMLElement>('[data-vset-step]')?.dataset.vsetStep;
+    if (vsetStep) {
+      const [fld, dStr] = vsetStep.split(':');
+      const delta = Number(dStr) || 0;
+      if (fld === 'w') {
+        const wInp = q<HTMLInputElement>('#vpSetWInp');
+        if (wInp) wInp.value = String(Math.max(0, (Number(wInp.value) || 0) + delta));
+      } else if (fld === 'r') {
+        const rInp = q<HTMLInputElement>('#vpSetRInp');
+        if (rInp) rInp.value = String(Math.max(0, Math.round((Number(rInp.value) || 0) + delta)));
+      }
+      return;
+    }
+
+    const vsetEditAct = t.closest<HTMLElement>('[data-vsetedit]')?.dataset.vsetedit;
+    if (vsetEditAct && set && resolvedTarget) {
+      if (vsetEditAct === 'cancel') {
+        setEditOpen = false;
+        syncUi();
+        return;
+      }
+      if (vsetEditAct === 'save') {
+        const wInp = q<HTMLInputElement>('#vpSetWInp');
+        const rInp = q<HTMLInputElement>('#vpSetRInp');
+        const u = liftSettings().unit;
+        const wDisp = wInp && wInp.value.trim() !== '' ? Math.max(0, Number(wInp.value)) : null;
+        const rVal = rInp && rInp.value.trim() !== '' ? Math.max(0, Math.round(Number(rInp.value))) : null;
+        set.w = wDisp != null && Number.isFinite(wDisp) && wDisp > 0 ? fromDisplay(wDisp, u) : (ex.type === 'bodyweight' ? 0 : null);
+        set.wAuto = false;
+        set.r = rVal != null && Number.isFinite(rVal) ? rVal : set.r;
+        set.rAuto = false;
+        lifts.saveSession(resolvedTarget.session, true);
+        setEditOpen = false;
+        syncUi();
+        toast(`Updated log · ${formatSetTxt()}`);
+        return;
+      }
+    }
+
     const vp = t.closest<HTMLElement>('[data-vp]')?.dataset.vp;
+    if (vp === 'edit') {
+      editMode = !editMode;
+      syncUi();
+      return;
+    }
+    if (vp === 'editset' && set && resolvedTarget) {
+      setEditOpen = !setEditOpen;
+      if (setEditOpen) {
+        const wInp = q<HTMLInputElement>('#vpSetWInp');
+        const rInp = q<HTMLInputElement>('#vpSetRInp');
+        if (wInp) wInp.value = set.w ? String(toDisplay(set.w, liftSettings().unit)) : '';
+        if (rInp) rInp.value = String(set.r ?? 0);
+      }
+      syncUi();
+      return;
+    }
     if (vp === 'tv') {
       const castMeta = viewSiblingMeta ?? { ...meta!, lanUrl: viewLanUrl || meta!.lanUrl, camera: viewCam || meta!.camera };
       const setClips = (set?.vids ?? []).map((vidId) => lifts.videos.get(vidId)).filter((v): v is VideoMeta => !!v);
@@ -3094,7 +3136,7 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
       const ok = castClipToWallboard(
         castMeta,
         {
-          rate: speed < 1 ? speed : 1,
+          rate: speed,
           exName: clipTitle,
           setLabel: ctx?.setLabel || setTxt,
           trimStartSec: isTrimmed(st) ? roundMs(st.start) : castMeta.trimStartSec,
@@ -3167,10 +3209,42 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
         await persistTrim();
         toast('Trim reset');
       } else if (vtrim === 'save') {
-        await persistTrim();
-        toast('Clip trimmed');
-      } else if (vtrim === 'share') {
-        await runExport('share', t.closest('button'));
+        const saveBtn = q<HTMLButtonElement>('#vpTrimSave');
+        if (meta!.source === 'gymcam' && gymCam.online && !viewIsPreview && meta!.lanUrl) {
+          vid.pause();
+          if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Cutting MP4…'; }
+          const sibs = [...getSavedSiblings().values()];
+          const updated = await gymCam.trimSetClips(meta!, sibs, st.start, st.end);
+          if (closed) return;
+          if (updated?.lanUrl) {
+            meta = updated;
+            sessionFiles.delete(updated.id);
+            for (const sb of sibs) sessionFiles.delete(sb.id);
+            clearAngleCache();
+            viewIsPreview = false;
+            viewSiblingMeta = null;
+            viewCam = updated.camera || '';
+            viewLanUrl = updated.lanUrl;
+            viewFileName = updated.fileName || '';
+            st = createTrimState(updated.durationSec ?? Math.max(1, st.end - st.start));
+            refreshRailView(false);
+            pendingSeekSec = null;
+            restoreAfterLoad = { time: 0, paused: false };
+            const freshUrl = await resolveLanPlayable(`${updated.lanUrl}?v=${Date.now()}`, updated.bytes);
+            if (!closed && freshUrl) {
+              vid.autoplay = true;
+              vid.src = freshUrl;
+              vid.load();
+            }
+            toast(sibs.length ? 'Trimmed MP4 saved across all angles & Drive' : 'Trimmed MP4 saved & synced to Drive');
+          } else {
+            await persistTrim();
+            toast('Trim saved locally');
+          }
+        } else {
+          await persistTrim();
+          toast('Trim saved');
+        }
       }
       syncUi();
       return;
@@ -3306,12 +3380,14 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
       const wasPaused = vid.paused;
       const btn = t.closest<HTMLButtonElement>('button');
       if (btn) btn.disabled = true;
-      const updated = await gymCam.extendTapeClip(meta!, Number(bStr), Number(aStr));
+      const sibs = [...getSavedSiblings().values()];
+      const updated = await gymCam.extendSetClips(meta!, sibs, Number(bStr), Number(aStr));
       if (btn) btn.disabled = false;
       if (closed) return;
       if (updated?.lanUrl) {
         meta = updated;
         sessionFiles.delete(id);
+        for (const sb of sibs) sessionFiles.delete(sb.id);
         clearAngleCache();
         viewIsPreview = false;
         viewSiblingMeta = null;
@@ -3330,7 +3406,7 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
           vid.load();
           if (!wasPaused) void vid.play().catch(() => {});
         }
-        toast('Extended clip from 2-Week Tape');
+        toast(sibs.length ? 'Extended all saved angles from 2-Week Tape' : 'Extended clip from 2-Week Tape');
         void refreshTapeAngles();
       } else {
         toast('Tape window unavailable on OptiPlex');
