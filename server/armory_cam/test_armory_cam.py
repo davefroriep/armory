@@ -2592,11 +2592,25 @@ class ArmoryCamTests(unittest.TestCase):
         self.assertEqual(dc.parse_display_voice_command("Armory turn off denon")["target"], "avr")
         self.assertEqual(dc.parse_display_voice_command("Armory, play music"), {"target": "music", "targets": ["music"], "action": "play", "speech": "Playing music"})
         self.assertEqual(dc.parse_display_voice_command("Armory, play 90s hip hop music"), {"target": "music", "targets": ["music"], "action": "play:90s hip hop", "speech": "Playing 90s hip hop"})
+        self.assertEqual(dc.parse_display_voice_command("Armory, play 90s hits on amazon music"), {"target": "music", "targets": ["music"], "action": "play:90s hits", "speech": "Playing 90s hits"})
         self.assertEqual(dc.parse_display_voice_command("Armory, pause music"), {"target": "music", "targets": ["music"], "action": "pause", "speech": "Music paused"})
         self.assertEqual(dc.parse_display_voice_command("Armory, resume music"), {"target": "music", "targets": ["music"], "action": "resume", "speech": "Resuming music"})
         self.assertEqual(dc.parse_display_voice_command("Armory, next song"), {"target": "music", "targets": ["music"], "action": "next", "speech": "Next track"})
         self.assertEqual(dc.parse_display_voice_command("Armory, previous track"), {"target": "music", "targets": ["music"], "action": "prev", "speech": "Previous track"})
         self.assertIsNone(dc.parse_display_voice_command("Armory play replay video"))
+        self.assertEqual(dc.normalize_amazon_music_url("https://music.amazon.com/stations/A3T0EGWSD7I0PD"), "https://music.amazon.com/stations/A3T0EGWSD7I0PD?do=play")
+        self.assertEqual(dc.normalize_amazon_music_url("https://music.amazon.com/stations/A3T0EGWSD7I0PD?do=play"), "https://music.amazon.com/stations/A3T0EGWSD7I0PD?do=play")
+        station_pool_ids = {sid for _, sid in dc.DEFAULT_AMAZON_MUSIC_HITS_STATIONS}
+        picked_first = dc.pick_amazon_music_station("workout music mix")
+        self.assertIsNotNone(picked_first)
+        self.assertIn(picked_first[1], station_pool_ids)
+        for _ in range(10):
+            picked_next = dc.pick_amazon_music_station("hits", exclude_id=picked_first[1])
+            self.assertIsNotNone(picked_next)
+            self.assertNotEqual(picked_next[1], picked_first[1])
+        self.assertEqual(dc.pick_amazon_music_station("90s")[1], "A1R9PO9D5RHM1U")
+        self.assertEqual(dc.pick_amazon_music_station("classic rock")[1], "A2XEBUI9EJ55OK")
+        self.assertIsNone(dc.pick_amazon_music_station("obscure polka accordion"))
         self.assertEqual(dc.normalize_youtube_tv_url("https://music.youtube.com/playlist?list=PL123"), "https://www.youtube.com/playlist?list=PL123")
         self.assertEqual(
             dc.resolve_youtube_music_url(
@@ -2757,14 +2771,51 @@ class ArmoryCamTests(unittest.TestCase):
         self.assertIn("http://192.168.1.88:8060/keypress/PowerOff", roku_posts)
         self.assertEqual(wb_calls, ["sleep"])
 
+        # Default Open Gym launches Amazon Music with a random Hits station (no back-to-back repeats, no YouTube)
+        ctrl.update_config({"openGymMusicProvider": "amazon_music", "openGymMusicUrl": "", "openGymMusicQuery": "workout music mix"})
+        adb_cmds.clear()
+        og_amz_1 = ctrl.execute("open_gym", "run")
+        self.assertTrue(og_amz_1["ok"])
+        m1 = og_amz_1["results"]["music"]
+        self.assertEqual(m1["provider"], "amazon_music")
+        self.assertEqual(m1["mode"], "station")
+        self.assertIn(m1["stationId"], station_pool_ids)
+        self.assertIn(f"Amazon Music · {m1['stationName']}", og_amz_1["message"])
+        self.assertTrue(any(f"https://music.amazon.com/stations/{m1['stationId']}?do=play" in " ".join(c) and dc.AMAZON_MUSIC_PACKAGE in " ".join(c) and "192.168.1.151:5555" in c for c in adb_cmds))
+        self.assertFalse(any(dc.YOUTUBE_TV_PACKAGE in " ".join(c) for c in adb_cmds))
+
+        adb_cmds.clear()
+        og_amz_2 = ctrl.execute("open_gym", "run")
+        self.assertTrue(og_amz_2["ok"])
+        m2 = og_amz_2["results"]["music"]
+        self.assertEqual(m2["provider"], "amazon_music")
+        self.assertIn(m2["stationId"], station_pool_ids)
+        self.assertNotEqual(m2["stationId"], m1["stationId"])
+
+        # Genre query & custom Amazon station URL on Cube
+        adb_cmds.clear()
+        m_90s = ctrl.execute("music", "play:90s")
+        self.assertTrue(m_90s["ok"])
+        self.assertEqual(m_90s["stationId"], "A1R9PO9D5RHM1U")
+        self.assertTrue(any("https://music.amazon.com/stations/A1R9PO9D5RHM1U?do=play" in " ".join(c) and dc.AMAZON_MUSIC_PACKAGE in " ".join(c) for c in adb_cmds))
+
+        adb_cmds.clear()
+        ctrl.update_config({"openGymMusicUrl": "https://music.amazon.com/stations/A3T0EGWSD7I0PD"})
+        og_amz_url = ctrl.execute("open_gym", "run")
+        self.assertTrue(og_amz_url["ok"])
+        self.assertEqual(og_amz_url["results"]["music"]["mode"], "url")
+        self.assertTrue(any("https://music.amazon.com/stations/A3T0EGWSD7I0PD?do=play" in " ".join(c) and dc.AMAZON_MUSIC_PACKAGE in " ".join(c) for c in adb_cmds))
+
+        # Explicit YouTube provider fallback still works for YouTube mix queries
         adb_cmds.clear()
         denon_cmds.clear()
-        ctrl.update_config({"openGymMusicUrl": ""})
+        ctrl.update_config({"openGymMusicProvider": "youtube", "openGymMusicUrl": ""})
         m_play = ctrl.execute("music", "play:90s hip hop")
         self.assertTrue(m_play["ok"])
         self.assertIn("PWON", denon_cmds)
         self.assertIn("MSMCH%20STEREO", denon_cmds)
         self.assertTrue(any("ld8nm6rcOm0" in " ".join(c) and "192.168.1.151:5555" in c for c in adb_cmds))
+        ctrl.update_config({"openGymMusicProvider": "amazon_music"})
         self.assertTrue(ctrl.execute("music", "next")["ok"])
         self.assertTrue(any("keyevent 87" in " ".join(c) for c in adb_cmds))
         self.assertTrue(ctrl.execute("music", "pause")["ok"])
@@ -2784,6 +2835,7 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertIn("vxRoomCmdReadback", dash)
             self.assertIn("dpPrimHost", dash)
             self.assertIn("dpSpinHost", dash)
+            self.assertIn("dpMusicProvider", dash)
             self.assertIn("dpMusicUrl", dash)
             self.assertIn('data-dpact="cube:on"', dash)
             self.assertIn('data-dpact="cube:off"', dash)
@@ -2841,10 +2893,11 @@ class ArmoryCamTests(unittest.TestCase):
 
             cfg_res = client.post(
                 "/api/displays/config",
-                json={"spin": {"host": "192.168.1.77", "mac": "aa:bb:cc:dd:ee:ff"}},
+                json={"spin": {"host": "192.168.1.77", "mac": "aa:bb:cc:dd:ee:ff"}, "openGymMusicProvider": "amazon_music"},
             )
             self.assertEqual(cfg_res.status_code, 200)
             self.assertEqual(cfg_res.get_json()["config"]["spin"]["host"], "192.168.1.77")
+            self.assertEqual(cfg_res.get_json()["config"]["openGymMusicProvider"], "amazon_music")
 
             st_res = client.get("/api/displays/status")
             self.assertEqual(st_res.status_code, 200)

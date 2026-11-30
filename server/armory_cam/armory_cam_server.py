@@ -10973,11 +10973,18 @@ DASHBOARD_HTML = """<!doctype html>
             </div>
             <div>
               <label>Open Gym Music (Cube)</label>
-              <select id="dpOpenMusic"><option value="1">Yes (Launch YouTube Music)</option><option value="0">No</option></select>
+              <select id="dpOpenMusic"><option value="1">Yes (Auto-Launch Music)</option><option value="0">No</option></select>
+            </div>
+            <div>
+              <label>Open Gym Music Provider</label>
+              <select id="dpMusicProvider">
+                <option value="amazon_music">Amazon Music (Random Hits Station)</option>
+                <option value="youtube">YouTube (Playlist / Search)</option>
+              </select>
             </div>
             <div><label>Fire TV Cube IP</label><input id="dpCubeHost" type="text" value="192.168.1.151"></div>
-            <div><label>YouTube Music Playlist/Mix URL</label><input id="dpMusicUrl" type="text" placeholder="https://music.youtube.com/playlist?list=..."></div>
-            <div><label>YouTube Music Search Fallback</label><input id="dpMusicQuery" type="text" value="workout music mix"></div>
+            <div><label>Custom Music Station / Playlist URL</label><input id="dpMusicUrl" type="text" placeholder="https://music.amazon.com/stations/... or https://music.youtube.com/..."></div>
+            <div><label>Music Genre / Search Fallback</label><input id="dpMusicQuery" type="text" value="workout music mix" placeholder="hits, 90s, rock, workout..."></div>
             <div><label>Idle Auto-Sleep (minutes, 0=off)</label><input id="dpIdleMin" type="number" min="0" max="480" value="60"></div>
           </div>
           <div class="ctrl-row" style="margin-top:10px">
@@ -14188,6 +14195,7 @@ function populateDisplaysInputs(dc) {
   $('dpSpinDual').value = s.autoDenonDual === false ? '0' : '1';
   if ($('dpPrimDenonMon')) $('dpPrimDenonMon').value = s.primaryDenonMonitor === '2' ? '2' : '1';
   if ($('dpOpenMusic')) $('dpOpenMusic').value = dc.openGymPlayMusic === false ? '0' : '1';
+  if ($('dpMusicProvider')) $('dpMusicProvider').value = dc.openGymMusicProvider === 'youtube' ? 'youtube' : 'amazon_music';
   if ($('dpCubeHost')) $('dpCubeHost').value = dc.cubeHost || '192.168.1.151';
   if ($('dpMusicUrl')) $('dpMusicUrl').value = dc.openGymMusicUrl || '';
   if ($('dpMusicQuery')) $('dpMusicQuery').value = dc.openGymMusicQuery || 'workout music mix';
@@ -14260,6 +14268,7 @@ async function saveDisplaysConfig(triggerBtn) {
     },
     cubeHost: ($('dpCubeHost') ? $('dpCubeHost').value.trim() : '') || '192.168.1.151',
     openGymPlayMusic: $('dpOpenMusic') ? ($('dpOpenMusic').value !== '0') : true,
+    openGymMusicProvider: $('dpMusicProvider') ? $('dpMusicProvider').value : 'amazon_music',
     openGymMusicUrl: $('dpMusicUrl') ? $('dpMusicUrl').value.trim() : '',
     openGymMusicQuery: ($('dpMusicQuery') ? $('dpMusicQuery').value.trim() : '') || 'workout music mix',
     idleSleepSec: idleSec,

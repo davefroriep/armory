@@ -1,11 +1,11 @@
-"""Unified discrete IP & voice controller for The Armory gym displays, Denon AVR, and Cube YouTube Music.
+"""Unified discrete IP & voice controller for The Armory gym displays, Denon AVR, and Cube Music.
 
 Controls:
   - TV / Main TV (Hisense 43E6QF Fire TV, ADB + discrete KEYCODE_WAKEUP/SLEEP + HDMI intents)
   - Wallboard (32" Fire TV Edition, delegated to FireTvAdbController)
   - SmartSpin TV (TCL Roku TV, discrete ECP PowerOn/PowerOff)
   - Denon AVR-3313CI (discrete PWON / PWSTANDBY / Multi-Ch Stereo)
-  - Fire TV Cube (YouTube Music launch on Open Gym + media pause on Close Gym)
+  - Fire TV Cube (Amazon Music random Hits station or YouTube Music launch on Open Gym + media pause on Close Gym)
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 import html as html_lib
 import json
 from pathlib import Path
+import random
 import re
 import shlex
 import socket
@@ -33,8 +34,42 @@ DEFAULT_PRIMARY_MAC = "bc:09:b9:e7:35:26"
 DEFAULT_HDMI_OPTIPLEX_INPUT = "KEYCODE_TV_INPUT_HDMI_1"
 DEFAULT_HDMI_DENON_INPUT = "KEYCODE_TV_INPUT_HDMI_2"
 DEFAULT_CUBE_HOST = "192.168.1.151"
+DEFAULT_OPEN_GYM_MUSIC_PROVIDER = "amazon_music"
 DEFAULT_OPEN_GYM_MUSIC_QUERY = "workout music mix"
 DEFAULT_DISPLAY_IDLE_SLEEP_SEC = 3600
+AMAZON_MUSIC_PACKAGE = "com.amazon.bueller.music"
+YOUTUBE_TV_PACKAGE = "com.amazon.firetv.youtube"
+
+DEFAULT_AMAZON_MUSIC_HITS_STATIONS: tuple[tuple[str, str], ...] = (
+    ("All Hits Radio", "A3T0EGWSD7I0PD"),
+    ("Classic Hits", "A102UKC71I5DU8"),
+    ("Party Hits Radio", "A3BAS64NTQ5DZW"),
+    ("Viral Hits Radio", "A1K5NTLSK1EYC3"),
+    ("Hits Different Radio", "AGQVBAQ74Z7SY"),
+    ("Alternative Hits Radio", "A390CW53E1P0G4"),
+    ("Pop Culture Radio", "A3QXXOBP9MU5LY"),
+    ("'80s Pop", "AVA4O27YBJZ05"),
+    ("'90s Pop", "A1R9PO9D5RHM1U"),
+    ("2000s Pop", "A2A33MVZVPQKHY"),
+    ("2010s Pop", "A5AD7LJUQ6RGW"),
+    ("Classic Rock Radio", "A2XEBUI9EJ55OK"),
+)
+
+_GENERIC_MUSIC_QUERIES = frozenset({
+    "",
+    "hits",
+    "hit",
+    "top hits",
+    "all hits",
+    "workout",
+    "workout music",
+    "workout music mix",
+    "workout hits",
+    "music",
+    "radio",
+    "random",
+    "stations",
+})
 
 
 @dataclass
@@ -128,6 +163,7 @@ class GymDisplaysConfig:
     cube_host: str = DEFAULT_CUBE_HOST
     cube_adb_port: int = 5555
     open_gym_play_music: bool = True
+    open_gym_music_provider: str = DEFAULT_OPEN_GYM_MUSIC_PROVIDER
     open_gym_music_url: str = ""
     open_gym_music_query: str = DEFAULT_OPEN_GYM_MUSIC_QUERY
     idle_sleep_sec: int = DEFAULT_DISPLAY_IDLE_SLEEP_SEC
@@ -139,6 +175,7 @@ class GymDisplaysConfig:
             "cubeHost": self.cube_host,
             "cubeAdbPort": int(self.cube_adb_port),
             "openGymPlayMusic": bool(self.open_gym_play_music),
+            "openGymMusicProvider": self.open_gym_music_provider,
             "openGymMusicUrl": self.open_gym_music_url,
             "openGymMusicQuery": self.open_gym_music_query,
             "idleSleepSec": int(self.idle_sleep_sec),
@@ -161,6 +198,8 @@ class GymDisplaysConfig:
                 idle_sleep_sec = 0 if idle_val <= 0 else max(300, min(28800, idle_val))
             except (TypeError, ValueError):
                 idle_sleep_sec = DEFAULT_DISPLAY_IDLE_SLEEP_SEC
+        provider_raw = str(raw.get("openGymMusicProvider", DEFAULT_OPEN_GYM_MUSIC_PROVIDER) or "").strip().lower()
+        provider = provider_raw if provider_raw in ("amazon_music", "youtube") else DEFAULT_OPEN_GYM_MUSIC_PROVIDER
         query_raw = raw.get("openGymMusicQuery", DEFAULT_OPEN_GYM_MUSIC_QUERY)
         query_clean = str(DEFAULT_OPEN_GYM_MUSIC_QUERY if query_raw is None else query_raw).strip()
         return cls(
@@ -169,10 +208,61 @@ class GymDisplaysConfig:
             cube_host=str(raw.get("cubeHost", DEFAULT_CUBE_HOST) or "").strip(),
             cube_adb_port=cube_adb_port,
             open_gym_play_music=bool(raw.get("openGymPlayMusic", True)),
+            open_gym_music_provider=provider,
             open_gym_music_url=str(raw.get("openGymMusicUrl", "") or "").strip(),
             open_gym_music_query=query_clean or DEFAULT_OPEN_GYM_MUSIC_QUERY,
             idle_sleep_sec=idle_sleep_sec,
         )
+
+
+def _normalize_station_text(text: str) -> str:
+    return re.sub(r"[^a-z0-9\s]+", "", str(text or "").lower()).strip()
+
+
+def normalize_amazon_music_url(url: str, *, autoplay: bool = True) -> str:
+    """Normalize an Amazon Music station/playlist/URL and ensure `do=play` when requested."""
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    if not autoplay:
+        return raw
+    parsed = urllib.parse.urlparse(raw)
+    if not (parsed.scheme == "amznmp3" or "music.amazon." in parsed.netloc.lower() or "musicapp.amazon." in parsed.netloc.lower()):
+        return raw
+    q_pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+    if any(k.lower() == "do" for k, _ in q_pairs):
+        return raw
+    q_pairs.append(("do", "play"))
+    return urllib.parse.urlunparse(parsed._replace(query=urllib.parse.urlencode(q_pairs)))
+
+
+def pick_amazon_music_station(
+    query: str = "",
+    exclude_id: str = "",
+    rng: Any = None,
+) -> tuple[str, str] | None:
+    """Pick a random Amazon Music Hits station matching `query`, avoiding back-to-back repeats."""
+    picker = rng if rng is not None else random
+    norm_q = _normalize_station_text(query)
+    if norm_q in _GENERIC_MUSIC_QUERIES:
+        pool = list(DEFAULT_AMAZON_MUSIC_HITS_STATIONS)
+    else:
+        tokens = [t for t in norm_q.split() if t not in ("hits", "hit", "radio", "music", "station", "stations", "songs", "play", "some", "the")]
+        if not tokens:
+            pool = list(DEFAULT_AMAZON_MUSIC_HITS_STATIONS)
+        else:
+            pool = [
+                (name, sid)
+                for name, sid in DEFAULT_AMAZON_MUSIC_HITS_STATIONS
+                if all(tok in _normalize_station_text(name) for tok in tokens)
+            ]
+            if not pool:
+                return None
+    if exclude_id and len(pool) > 1:
+        filtered = [item for item in pool if item[1] != exclude_id]
+        if filtered:
+            pool = filtered
+    return picker.choice(pool)
 
 
 def normalize_youtube_tv_url(url: str) -> str:
@@ -710,11 +800,11 @@ def parse_display_voice_command(transcript: str, wake_word: str = "armory") -> d
         ):
             return {"target": "music", "targets": ["music"], "action": "play", "speech": "Playing music"}
         q_m = re.search(
-            r"\bplay\s+(?:some\s+)?(.+?)\s+(?:music|songs?|tracks?|tunes|radio|playlist|mix|on\s+youtube|on\s+cube)\b",
+            r"\bplay\s+(?:some\s+)?(.+?)\s+(?:music|songs?|tracks?|tunes|radio|playlist|mix|on\s+youtube|on\s+amazon(?:\s+music)?|on\s+cube)\b",
             cmd,
         )
         if q_m:
-            query_txt = re.sub(r"\b(?:on\s+(?:the\s+)?(?:cube|tv|fire\s*tv|youtube|speakers))\b", "", q_m.group(1)).strip()
+            query_txt = re.sub(r"\b(?:on\s+(?:the\s+)?(?:cube|tv|fire\s*tv|youtube|amazon(?:\s+music)?|speakers))\b", "", q_m.group(1)).strip()
             if query_txt:
                 return {
                     "target": "music",
@@ -885,6 +975,7 @@ class GymDisplayController:
         self._spin_last_power_on: bool | None = None
         self._spin_last_sync_mono: float = 0.0
         self.last_denon_monitor_out: str = ""
+        self._last_music_station_id: str = ""
         self._state_dir = Path(state_dir) if state_dir is not None else None
         self._ip_ctrl_state_path = (self._state_dir / "denon_ip_control_state.json") if self._state_dir else None
         self._ip_ctrl_dump_path = (self._state_dir / "denon_network_dump.json") if self._state_dir else None
@@ -1214,6 +1305,7 @@ class GymDisplayController:
                     "cubeHost",
                     "cubeAdbPort",
                     "openGymPlayMusic",
+                    "openGymMusicProvider",
                     "openGymMusicUrl",
                     "openGymMusicQuery",
                     "idleSleepSec",
@@ -1661,23 +1753,82 @@ class GymDisplayController:
                 except Exception:
                     pass
 
+    def _launch_cube_amazon_music(self, *, url_override: str = "", query_override: str = "") -> dict[str, Any]:
+        cfg = self.get_config()
+        ser = self._adb_serial(cfg.cube_host, cfg.cube_adb_port)
+        if not ser or self.adb is None:
+            return {"ok": False, "provider": "amazon_music", "error": "Fire TV Cube IP or ADB missing"}
+        st, detail = self.adb._connect_and_status(ser)
+        if st != "device":
+            return {"ok": False, "provider": "amazon_music", "state": st, "error": f"Cube ADB {st}: {detail}"}
+        self._ensure_no_deep_sleep(ser)
+        self.adb._run(["-s", ser, "shell", "input", "keyevent", "224"], timeout=4.0)
+
+        url_clean = str(url_override or "").strip()
+        if url_clean:
+            amz_url = normalize_amazon_music_url(url_clean, autoplay=True)
+            shell_cmd = f"am start -a android.intent.action.VIEW -d {shlex.quote(amz_url)} {AMAZON_MUSIC_PACKAGE}"
+            rc, out, err = self.adb._run(["-s", ser, "shell", shell_cmd], timeout=6.0)
+            return {
+                "ok": rc == 0,
+                "provider": "amazon_music",
+                "mode": "url",
+                "url": amz_url,
+                "message": "Launched Amazon Music on Cube" if rc == 0 else (err or out).strip(),
+            }
+
+        query = str(query_override or "").strip() or cfg.open_gym_music_query or DEFAULT_OPEN_GYM_MUSIC_QUERY
+        with self._lock:
+            last_id = self._last_music_station_id
+        picked = pick_amazon_music_station(query, exclude_id=last_id)
+        if picked is not None:
+            station_name, station_id = picked
+            with self._lock:
+                self._last_music_station_id = station_id
+            amz_url = f"https://music.amazon.com/stations/{station_id}?do=play"
+            shell_cmd = f"am start -a android.intent.action.VIEW -d {shlex.quote(amz_url)} {AMAZON_MUSIC_PACKAGE}"
+            rc, out, err = self.adb._run(["-s", ser, "shell", shell_cmd], timeout=6.0)
+            return {
+                "ok": rc == 0,
+                "provider": "amazon_music",
+                "mode": "station",
+                "query": query,
+                "stationId": station_id,
+                "stationName": station_name,
+                "url": amz_url,
+                "message": f"Playing Amazon Music ({station_name}) on Cube" if rc == 0 else (err or out).strip(),
+            }
+
+        search_url = f"https://music.amazon.com/search/{urllib.parse.quote(query)}"
+        shell_cmd = f"am start -a android.intent.action.VIEW -d {shlex.quote(search_url)} {AMAZON_MUSIC_PACKAGE}"
+        rc, out, err = self.adb._run(["-s", ser, "shell", shell_cmd], timeout=6.0)
+        return {
+            "ok": rc == 0,
+            "provider": "amazon_music",
+            "mode": "search",
+            "query": query,
+            "url": search_url,
+            "message": f"Launched Amazon Music search ({query}) on Cube" if rc == 0 else (err or out).strip(),
+        }
+
     def _launch_cube_youtube_music(self, query_override: str | None = None) -> dict[str, Any]:
         cfg = self.get_config()
         ser = self._adb_serial(cfg.cube_host, cfg.cube_adb_port)
         if not ser or self.adb is None:
-            return {"ok": False, "error": "Fire TV Cube IP or ADB missing"}
+            return {"ok": False, "provider": "youtube", "error": "Fire TV Cube IP or ADB missing"}
         st, detail = self.adb._connect_and_status(ser)
         if st != "device":
-            return {"ok": False, "state": st, "error": f"Cube ADB {st}: {detail}"}
+            return {"ok": False, "provider": "youtube", "state": st, "error": f"Cube ADB {st}: {detail}"}
         self._ensure_no_deep_sleep(ser)
         self.adb._run(["-s", ser, "shell", "input", "keyevent", "224"], timeout=4.0)
         q_over = str(query_override or "").strip()
         if not q_over and cfg.open_gym_music_url:
             yt_url = normalize_youtube_tv_url(cfg.open_gym_music_url)
-            shell_cmd = f"am start -a android.intent.action.VIEW -d {shlex.quote(yt_url)} com.amazon.firetv.youtube"
+            shell_cmd = f"am start -a android.intent.action.VIEW -d {shlex.quote(yt_url)} {YOUTUBE_TV_PACKAGE}"
             rc, out, err = self.adb._run(["-s", ser, "shell", shell_cmd], timeout=6.0)
             return {
                 "ok": rc == 0,
+                "provider": "youtube",
                 "mode": "url",
                 "url": yt_url,
                 "message": "Launched YouTube playlist on Cube" if rc == 0 else (err or out).strip(),
@@ -1689,10 +1840,11 @@ class GymDisplayController:
             else ""
         )
         if yt_url:
-            shell_cmd = f"am start -a android.intent.action.VIEW -d {shlex.quote(yt_url)} com.amazon.firetv.youtube"
+            shell_cmd = f"am start -a android.intent.action.VIEW -d {shlex.quote(yt_url)} {YOUTUBE_TV_PACKAGE}"
             rc, out, err = self.adb._run(["-s", ser, "shell", shell_cmd], timeout=6.0)
             return {
                 "ok": rc == 0,
+                "provider": "youtube",
                 "mode": "mix_url",
                 "query": query,
                 "url": yt_url,
@@ -1700,15 +1852,28 @@ class GymDisplayController:
             }
         shell_cmd = (
             f"am start -a android.media.action.MEDIA_PLAY_FROM_SEARCH -d 'youtube://search' "
-            f"-e query {shlex.quote(query)} com.amazon.firetv.youtube"
+            f"-e query {shlex.quote(query)} {YOUTUBE_TV_PACKAGE}"
         )
         rc, out, err = self.adb._run(["-s", ser, "shell", shell_cmd], timeout=6.0)
         return {
             "ok": rc == 0,
+            "provider": "youtube",
             "mode": "search",
             "query": query,
             "message": f"Launched YouTube search ({query}) on Cube" if rc == 0 else (err or out).strip(),
         }
+
+    def _launch_cube_music(self, query_override: str | None = None) -> dict[str, Any]:
+        cfg = self.get_config()
+        q_over = str(query_override or "").strip()
+        if not q_over and cfg.open_gym_music_url:
+            url_low = cfg.open_gym_music_url.lower()
+            if "music.amazon." in url_low or "musicapp.amazon." in url_low or url_low.startswith("amznmp3:"):
+                return self._launch_cube_amazon_music(url_override=cfg.open_gym_music_url)
+            return self._launch_cube_youtube_music()
+        if cfg.open_gym_music_provider == "youtube":
+            return self._launch_cube_youtube_music(query_override=q_over or None)
+        return self._launch_cube_amazon_music(query_override=q_over)
 
     def _cube_media_keyevent(self, keycode: str, label: str) -> dict[str, Any]:
         cfg = self.get_config()
@@ -1785,7 +1950,7 @@ class GymDisplayController:
                 self._control_avr("on")
                 self.denon.send_command("MSMCH STEREO")
                 self.sync_denon_monitor_for_spin()
-            res = self._launch_cube_youtube_music(query_override=q_over or None)
+            res = self._launch_cube_music(query_override=q_over or None)
             if res.get("ok"):
                 now_ms = int(time.time() * 1000)
                 with self._lock:
@@ -2152,7 +2317,7 @@ class GymDisplayController:
                 wake_fn = self._wake_wallboard_fn
                 open_tasks["wallboard"] = lambda: {"wallboard": wake_fn(True)}
             if cfg.open_gym_play_music:
-                open_tasks["music"] = lambda: {"music": self._launch_cube_youtube_music()}
+                open_tasks["music"] = lambda: {"music": self._launch_cube_music()}
             elif cfg.cube_host:
                 open_tasks["cube"] = lambda: {"cube": self._control_cube("on")}
 
@@ -2173,8 +2338,19 @@ class GymDisplayController:
                 if isinstance(r, dict) and not r.get("ok") and not r.get("skipped"):
                     failed_targets.append(k)
             ok = any(bool(r.get("ok")) for r in results.values() if isinstance(r, dict))
+            music_res = results.get("music") if isinstance(results.get("music"), dict) else {}
+            music_provider = str(music_res.get("provider") or cfg.open_gym_music_provider or DEFAULT_OPEN_GYM_MUSIC_PROVIDER)
+            station_name = str(music_res.get("stationName") or "").strip()
+            if not cfg.open_gym_play_music:
+                music_label = ""
+            elif music_provider == "youtube":
+                music_label = "YouTube Music"
+            elif station_name:
+                music_label = f"Amazon Music · {station_name}"
+            else:
+                music_label = "Amazon Music"
             if not failed_targets:
-                msg = "Gym opened (All 3 TVs, Denon, YouTube Music)"
+                msg = f"Gym opened (All 3 TVs, Denon, {music_label})" if music_label else "Gym opened (All 3 TVs, Denon)"
             elif failed_targets == ["avr"]:
                 msg = "Gym opened (Denon unreachable)"
             else:
@@ -2183,7 +2359,7 @@ class GymDisplayController:
                     "spin": "SmartSpin TV",
                     "wallboard": "Wallboard",
                     "avr": "Denon",
-                    "music": "YouTube Music",
+                    "music": "YouTube Music" if music_provider == "youtube" else "Amazon Music",
                     "cube": "Fire TV Cube",
                 }
                 names = ", ".join(labels.get(k, k) for k in failed_targets)
