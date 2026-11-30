@@ -542,6 +542,9 @@ class DenonAvrClient:
         self._ducked_db: float | None = None
         self._last_ramp_db: float | None = None
         self._last_status_mono: float = 0.0
+        self._last_audio_info_mono: float = 0.0
+        self._last_audio_info: dict[str, str] = {}
+        self._audio_info_inflight: bool = False
         self.last_status: dict[str, Any] = {"ok": False, "error": "Not polled yet"}
         self.last_duck_info: dict[str, Any] = {}
         self._night_mode_state: dict[str, Any] = self._load_night_mode_state()
@@ -611,7 +614,7 @@ class DenonAvrClient:
         responses: dict[str, str] = {}
         try:
             sock = socket.create_connection((host, 23), timeout=timeout)
-            sock.settimeout(0.22 if is_query else 0.12)
+            sock.settimeout(0.05)
             try:
                 while sock.recv(4096):
                     pass
@@ -623,7 +626,8 @@ class DenonAvrClient:
                     continue
                 sock.sendall((c_str + "\r").encode("ascii"))
                 if is_query:
-                    self._sleep(0.18)
+                    self._sleep(0.05)
+                    sock.settimeout(0.18)
                     chunks: list[str] = []
                     while True:
                         try:
@@ -631,6 +635,7 @@ class DenonAvrClient:
                             if not data:
                                 break
                             chunks.append(data.decode("ascii", errors="replace"))
+                            sock.settimeout(0.04)
                         except socket.timeout:
                             break
                     responses[c_str] = "".join(chunks)
@@ -726,6 +731,7 @@ class DenonAvrClient:
                 }
                 self._save_night_mode_state()
                 self._last_status_mono = 0.0
+                self._last_audio_info_mono = 0.0
                 return {
                     "ok": True,
                     "enabled": True,
@@ -757,6 +763,7 @@ class DenonAvrClient:
             }
             self._save_night_mode_state()
             self._last_status_mono = 0.0
+            self._last_audio_info_mono = 0.0
             return {
                 "ok": True,
                 "enabled": False,
@@ -766,14 +773,14 @@ class DenonAvrClient:
                 "message": "Denon Normal Mode",
             }
 
-    def _fetch_denon_audio_info(self, cfg: HouseAudioConfig) -> dict[str, str]:
-        """Read incoming audio Signal / Format / Fs from Denon web status (best-effort)."""
+    def _fetch_denon_audio_info_sync(self, cfg: HouseAudioConfig) -> dict[str, str]:
+        """Synchronously read incoming audio Signal / Format / Fs from Denon web status."""
         base = self._base_url(cfg)
         if not base or (not self._allow_network and self._http_get is None):
             return {}
         try:
-            self._do_get(f"{base}/SETUP/INFORMATION/r_information.asp", 1.5)
-            code, raw = self._do_get(f"{base}/SETUP/INFORMATION/d_information.asp", 2.0)
+            self._do_get(f"{base}/SETUP/INFORMATION/r_information.asp", 2.0)
+            code, raw = self._do_get(f"{base}/SETUP/INFORMATION/d_information.asp", 6.0)
             if code >= 400:
                 return {}
             html = raw.decode("utf-8", errors="ignore")
@@ -799,6 +806,39 @@ class DenonAvrClient:
         except Exception:
             return {}
 
+    def _fetch_denon_audio_info(self, cfg: HouseAudioConfig, *, force: bool = False) -> dict[str, str]:
+        """Read incoming audio Signal / Format / Fs (non-blocking background refresh on live AVR)."""
+        base = self._base_url(cfg)
+        if not base or (not self._allow_network and self._http_get is None):
+            return {}
+        now = time.monotonic()
+        if self._http_get is not None:
+            info = self._fetch_denon_audio_info_sync(cfg)
+            if info:
+                self._last_audio_info = dict(info)
+                self._last_audio_info_mono = now
+            return dict(self._last_audio_info)
+
+        if (force or not self._last_audio_info or (now - self._last_audio_info_mono) >= 12.0) and not self._audio_info_inflight:
+            self._audio_info_inflight = True
+
+            def _bg_refresh() -> None:
+                info: dict[str, str] = {}
+                try:
+                    info = self._fetch_denon_audio_info_sync(cfg)
+                finally:
+                    with self._lock:
+                        if info:
+                            self._last_audio_info = dict(info)
+                            self._last_audio_info_mono = time.monotonic()
+                        else:
+                            self._last_audio_info_mono = time.monotonic() - 6.0
+                        self._audio_info_inflight = False
+
+            threading.Thread(target=_bg_refresh, daemon=True).start()
+
+        return dict(self._last_audio_info)
+
     def get_live_remote_state(self) -> dict[str, Any]:
         """Query live Denon Telnet + HTTP signal metadata for the `/denon` remote control UI."""
         with self._lock:
@@ -808,6 +848,7 @@ class DenonAvrClient:
             host = self._extract_host(cfg)
             if not host:
                 return {"ok": False, "error": "Denon host empty"}
+            # Note: `MS?` returns surround mode + PSDCO + PSDRC + PSBAS + PSTRE + PSTONE CTRL in one reply.
             q_cmds = [
                 "PW?",
                 "SI?",
@@ -815,12 +856,7 @@ class DenonAvrClient:
                 "MU?",
                 "MS?",
                 "PSMODE: ?",
-                "PSDCO ?",
-                "PSDRC ?",
                 "PSCINEMA EQ. ?",
-                "PSTONE CTRL ?",
-                "PSBAS ?",
-                "PSTRE ?",
                 "CV?",
             ]
             q_res = self._telnet_session(cfg, q_cmds, is_query=True)
@@ -879,6 +915,7 @@ class DenonAvrClient:
                         self._telnet_session(cfg, retry_cmds, is_query=False, spacing_sec=0.22)
 
             self._last_status_mono = 0.0
+            self._last_audio_info_mono = 0.0
             state = self.get_live_remote_state()
             return {"ok": True, "commands": clean_cmds, "state": state}
 

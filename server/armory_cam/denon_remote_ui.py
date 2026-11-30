@@ -364,11 +364,17 @@ function renderState(st) {
   });
 }
 
+let pollInFlight = false;
 async function pollLive() {
+  if (pollInFlight) return;
+  pollInFlight = true;
   try {
     const r = await fetch('/api/audio/denon/live', { cache: 'no-store' }).then(x => x.json());
     renderState(r);
   } catch {}
+  finally {
+    pollInFlight = false;
+  }
 }
 
 async function sendCmds(commands, label) {
