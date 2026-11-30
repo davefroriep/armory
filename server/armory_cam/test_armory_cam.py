@@ -10340,7 +10340,42 @@ class ShowDirectorTests(unittest.TestCase):
             unracks = bt.detect_db_rack_unracks(db_vid, roi_norm=(0.55, 0.45, 0.96, 0.82), fps_sample=5.0, use_nvdec=False)
             self.assertEqual(len(unracks), 1)
             self.assertTrue(unracks[0]["markerUsed"])
+            self.assertEqual(unracks[0]["method"], "neon_cradle_reveal")
             self.assertGreaterEqual(unracks[0]["durationSec"], 6.0)
+
+            # 7. detect_db_rack_unracks detects PowerBlock white hand grip disappearance (while outer shell remains)
+            pb_vid = tmp / "pb_white_grip.mp4"
+            vw2 = _cv2.VideoWriter(str(pb_vid), _cv2.VideoWriter_fourcc(*"mp4v"), 5.0, (160, 120))
+            try:
+                for f_idx in range(60):  # 12s @ 5fps: white grip present 0..2s & 10..12s, hollow core missing 2..10s
+                    frame = _np.full((120, 160, 3), 25, dtype=_np.uint8)
+                    frame[62:92, 96:148] = (45, 45, 45)  # Outer PowerBlock stack stays on stand
+                    if f_idx < 10 or f_idx >= 50:
+                        frame[68:84, 108:136] = (235, 235, 235)  # White PowerBlock center grip
+                    vw2.write(frame)
+            finally:
+                vw2.release()
+            pb_unracks = bt.detect_db_rack_unracks(pb_vid, roi_norm=(0.55, 0.45, 0.96, 0.82), fps_sample=5.0, use_nvdec=False)
+            self.assertEqual(len(pb_unracks), 1)
+            self.assertEqual(pb_unracks[0]["method"], "white_grip_gone")
+            self.assertGreaterEqual(pb_unracks[0]["durationSec"], 6.0)
+
+            # 8. detect_db_rack_unracks detects neon-on-handle disappearance when handle rails are taped
+            neon_h_vid = tmp / "pb_neon_handle.mp4"
+            vw3 = _cv2.VideoWriter(str(neon_h_vid), _cv2.VideoWriter_fourcc(*"mp4v"), 5.0, (160, 120))
+            try:
+                for f_idx in range(60):
+                    frame = _np.full((120, 160, 3), 25, dtype=_np.uint8)
+                    if f_idx < 10 or f_idx >= 50:
+                        frame[66:88, 102:142] = (210, 220, 30)  # Neon cyan on handle top rails
+                    vw3.write(frame)
+            finally:
+                vw3.release()
+            nh_unracks = bt.detect_db_rack_unracks(neon_h_vid, roi_norm=(0.55, 0.45, 0.96, 0.82), fps_sample=5.0, use_nvdec=False)
+            self.assertEqual(len(nh_unracks), 1)
+            self.assertTrue(nh_unracks[0]["markerUsed"])
+            self.assertEqual(nh_unracks[0]["method"], "neon_handle_gone")
+            self.assertGreaterEqual(nh_unracks[0]["durationSec"], 6.0)
         finally:
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)

@@ -33,10 +33,11 @@ STATION_ROIS: dict[str, tuple[float, float, float, float]] = {
     "db_floor": (0.48, 0.54, 0.70, 0.69),
 }
 
-# Secondary fallback ROIs when primary side/arm is occluded or foreshortened
+# Secondary fallback ROIs when primary side/arm/stack is occluded or foreshortened
 STATION_FALLBACK_ROIS: dict[str, tuple[float, float, float, float]] = {
     "smith_bar": (0.02, 0.20, 0.28, 0.86),
     "chest_fly_cam": (0.62, 0.52, 0.73, 0.92),
+    "cable_stack": (0.46, 0.12, 0.62, 0.45),
 }
 
 DEFAULT_POSE_VETO_MODEL = Path(r"S:\ArmoryCam\models\pose\yolo11n-pose.pt")
@@ -1265,12 +1266,21 @@ def detect_bar_lifts_multi(
 
 
 def _detect_cradle_marker_fraction(bgr_roi: np.ndarray) -> float:
-    """Return fraction of pixels matching matte neon pink/cyan/lime tape revealed in an empty DB cradle."""
+    """Return fraction of pixels matching matte neon pink/cyan/lime tape in DB stand ROI."""
     hsv = cv2.cvtColor(bgr_roi, cv2.COLOR_BGR2HSV)
     m_pink = cv2.inRange(hsv, (142, 110, 95), (176, 255, 255))
     m_cyan = cv2.inRange(hsv, (82, 120, 100), (106, 255, 255))
     m_lime = cv2.inRange(hsv, (36, 120, 100), (78, 255, 255))
     mask = cv2.bitwise_or(cv2.bitwise_or(m_pink, m_cyan), m_lime)
+    kernel = np.ones((3, 3), np.uint8)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+    return float((mask > 0).mean())
+
+
+def _detect_white_grip_fraction(bgr_roi: np.ndarray) -> float:
+    """Return fraction of bright low-saturation white pixels (PowerBlock hand grip inside stand ROI)."""
+    hsv = cv2.cvtColor(bgr_roi, cv2.COLOR_BGR2HSV)
+    mask = cv2.inRange(hsv, (0, 0, 175), (180, 55, 255))
     kernel = np.ones((3, 3), np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
     return float((mask > 0).mean())
@@ -1288,7 +1298,7 @@ def detect_db_rack_unracks(
     merge_gap_sec: float = 3.0,
     use_nvdec: bool = True,
 ) -> list[dict[str, Any]]:
-    """Detect dumbbell rack/stand empty intervals via neon cradle-bed reveal or structural baseline diff."""
+    """Detect dumbbell/PowerBlock unracks via neon-handle drop, neon-cradle reveal, white-grip drop, or structural diff."""
     p = Path(video_path)
     if not p.is_file():
         return []
@@ -1313,19 +1323,19 @@ def detect_db_rack_unracks(
         )
     )
 
-    samples_bgr: list[np.ndarray] = []
     samples_gray: list[np.ndarray] = []
     times: list[float] = []
     neon_fracs: list[float] = []
+    white_fracs: list[float] = []
 
     for fi, bgr in enumerate(raw_iter):
         if fi % stride != 0:
             continue
-        samples_bgr.append(bgr)
         g = cv2.GaussianBlur(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY), (3, 3), 0)
         samples_gray.append(g.astype(np.float32))
         times.append(fi / fps)
         neon_fracs.append(_detect_cradle_marker_fraction(bgr))
+        white_fracs.append(_detect_white_grip_fraction(bgr))
 
     n = len(samples_gray)
     if n < 4:
@@ -1343,9 +1353,26 @@ def detect_db_rack_unracks(
     base_gray = np.median(np.stack([samples_gray[idx] for idx in ref_idx], axis=0), axis=0)
     base_neon = float(np.median([neon_fracs[idx] for idx in ref_idx]))
     max_neon = max(neon_fracs)
+    min_neon = min(neon_fracs)
+    base_white = float(np.median([white_fracs[idx] for idx in ref_idx]))
+    min_white = min(white_fracs)
 
-    use_neon = max_neon >= max(base_neon + 0.035, 0.045)
-    neon_thr = max(base_neon + 0.025, 0.035)
+    # 1. Neon-on-handle disappearance (tape on PowerBlock top rails/handle gone when lifted)
+    use_neon_drop = base_neon >= 0.025 and min_neon <= base_neon * 0.45 and (base_neon - min_neon) >= 0.015
+    # 2. Neon cradle-bed reveal (matte tape under dumbbells revealed when lifted)
+    use_neon_reveal = (not use_neon_drop) and (max_neon >= max(base_neon + 0.035, 0.045))
+    # 3. Bare PowerBlock white hand grip disappearance (white grip missing while outer plates stay)
+    use_white_drop = (
+        not use_neon_drop
+        and not use_neon_reveal
+        and base_white >= 0.018
+        and min_white <= base_white * 0.55
+        and (base_white - min_white) >= 0.010
+    )
+
+    neon_reveal_thr = max(base_neon + 0.025, 0.035)
+    neon_drop_thr = base_neon * 0.55
+    white_drop_thr = base_white * 0.65
 
     # Edge-gradient diff ignores lighting flicker on empty dark cradles
     base_gx = cv2.Sobel(base_gray, cv2.CV_32F, 1, 0, ksize=3)
@@ -1363,10 +1390,25 @@ def detect_db_rack_unracks(
     struct_thr = max(ref_s + 5.5, ref_s + 0.35 * max(0.0, s_hi - ref_s))
 
     active: list[bool] = []
-    for k in range(n):
-        if use_neon:
-            active.append(neon_fracs[k] >= neon_thr)
-        else:
+    if use_neon_drop:
+        method = "neon_handle_gone"
+        marker_used = True
+        for k in range(n):
+            active.append(neon_fracs[k] <= neon_drop_thr)
+    elif use_neon_reveal:
+        method = "neon_cradle_reveal"
+        marker_used = True
+        for k in range(n):
+            active.append(neon_fracs[k] >= neon_reveal_thr)
+    elif use_white_drop:
+        method = "white_grip_gone"
+        marker_used = False
+        for k in range(n):
+            active.append(white_fracs[k] <= white_drop_thr)
+    else:
+        method = "struct_diff"
+        marker_used = False
+        for k in range(n):
             active.append(struct_diffs[k] >= struct_thr and s_hi >= ref_s + 5.0)
 
     # Convert active indices into merged time spans
@@ -1391,7 +1433,8 @@ def detect_db_rack_unracks(
             "endSec": round(s1, 3),
             "durationSec": round(s1 - s0, 3),
             "station": station,
-            "markerUsed": use_neon,
+            "markerUsed": marker_used,
+            "method": method,
             "source": "db_rack",
         })
     return out
