@@ -141,7 +141,13 @@ static const char WEB_UI_HTML[] PROGMEM = R"rawlit(<!doctype html>
 <script>
 const $ = id => document.getElementById(id);
 let curTrain = false, dirtyInputs = false, recTap = 280, lastEvSeq = null, evRunning = false;
-let micMeterOn = false, micTimer = null, micRecording = false, micBlobUrl = null, statusFails = 0, dirtyMicGain = false;
+let micMeterOn = false, micTimer = null, micRecording = false, micBlobUrl = null, statusFails = 0, micFails = 0, dirtyMicGain = false;
+let apiQ = Promise.resolve();
+function qFetch(url, opts){
+  const p = apiQ.then(() => fetch(url, Object.assign({cache:'no-store'}, opts||{})));
+  apiQ = p.then(()=>{}, ()=>{});
+  return p;
+}
 function saveMicGain(){ dirtyMicGain = true; post('/api/config','Saved mic gain ('+$('micGain').value+'x)', {mic_gain: +$('micGain').value}).then(()=>{ dirtyMicGain = false; }); }
 function drawWave(pcm){
   const c = $('micWave'), ctx = c.getContext('2d'), w = c.width, h = c.height;
@@ -163,17 +169,20 @@ async function pollMic(){
   if(!micMeterOn || micRecording) return;
   try{
     const g = $('micGain').value || 4;
-    const r = await fetch('/api/mic/level?gain='+encodeURIComponent(g), {cache:'no-store'});
+    const r = await qFetch('/api/mic/level?gain='+encodeURIComponent(g));
+    if(!r.ok) throw new Error('HTTP '+r.status);
     const d = await r.json();
+    micFails = 0;
     $('micVu').style.width = (d.peak_pct||0) + '%';
     const st = String(d.status||'err').toUpperCase();
     $('micStat').textContent = 'Wiring Health: ' + st + (st==='ALL_ZEROS'?' (check SD/SCK/WS or 3.3V)':st==='RAILING'?' (check SD/L-R->GND)':' (16 kHz I2S OK)');
     $('micDb').textContent = 'RMS: '+d.rms_dbfs+' dBFS • Peak: '+d.peak_dbfs+' dBFS • Non-zero: '+d.nonzero_pct+'%';
-  }catch(e){ $('micStat').textContent = 'Mic poll error'; }
-  if(micMeterOn) micTimer = setTimeout(pollMic, 150);
+  }catch(e){ if(++micFails >= 3) $('micStat').textContent = 'Mic poll error'; }
+  if(micMeterOn && !micRecording) micTimer = setTimeout(pollMic, 220);
 }
 function toggleMicMeter(){
   micMeterOn = !micMeterOn;
+  micFails = 0;
   $('micMeterBtn').className = micMeterOn ? 'act' : '';
   $('micMeterBtn').textContent = micMeterOn ? 'Stop Live Meter' : 'Start Live Meter';
   if(micTimer){ clearTimeout(micTimer); micTimer = null; }
@@ -187,6 +196,7 @@ async function recMic(){
   const sec = +($('micSec').value||3), gain = +($('micGain').value||4);
   $('micStat').textContent = 'Recording ' + sec + 's (' + gain + 'x)... SPEAK NOW!';
   try{
+    await apiQ;
     const r = await fetch('/api/mic/record?sec='+sec+'&gain='+gain, {cache:'no-store'});
     if(!r.ok) throw new Error('HTTP '+r.status);
     const buf = await r.arrayBuffer();
@@ -228,18 +238,20 @@ function flashGesture(ev){
 async function evLoop(){
   if(!curTrain){ evRunning = false; return; }
   evRunning = true;
-  try{
-    const r = await fetch('/api/event',{cache:'no-store'});
-    const ev = await r.json();
-    if(lastEvSeq === null) lastEvSeq = ev.seq;
-    else if(ev.seq > lastEvSeq){ lastEvSeq = ev.seq; flashGesture(ev); }
-  }catch(e){}
-  if(curTrain) setTimeout(evLoop, 75); else evRunning = false;
+  if(!micRecording){
+    try{
+      const r = await qFetch('/api/event');
+      const ev = await r.json();
+      if(lastEvSeq === null) lastEvSeq = ev.seq;
+      else if(ev.seq > lastEvSeq){ lastEvSeq = ev.seq; flashGesture(ev); }
+    }catch(e){}
+  }
+  if(curTrain) setTimeout(evLoop, micRecording ? 500 : 75); else evRunning = false;
 }
 async function pollStatus(){
   if(micRecording){ setTimeout(pollStatus, 600); return; }
   try{
-    const r = await fetch('/api/status',{cache:'no-store'});
+    const r = await qFetch('/api/status');
     const d = await r.json();
     statusFails = 0;
     if(lastEvSeq === null && d.last_event_seq !== undefined) lastEvSeq = d.last_event_seq;
@@ -292,11 +304,11 @@ async function pollStatus(){
       $('tapLog').textContent = curTrain ? 'Listening silently for button taps...' : 'No raw taps captured yet.';
     }
   }catch(e){ if(++statusFails >= 3) $('net').textContent='Offline / Reconnecting...'; }
-  setTimeout(pollStatus, curTrain ? 800 : 2000);
+  setTimeout(pollStatus, curTrain ? 800 : micMeterOn ? 2500 : 2000);
 }
 async function post(url, txt, body){
   $('msg').textContent = 'Sending...';
-  const r = await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):'{}'});
+  const r = await qFetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):'{}'});
   $('msg').textContent = r.ok ? txt : ('Error '+r.status);
 }
 function toggleTrain(){ post('/api/train', curTrain?'Trainer stopped':'Silent Trainer ACTIVE — click to test speed!', {enabled: !curTrain}); }
