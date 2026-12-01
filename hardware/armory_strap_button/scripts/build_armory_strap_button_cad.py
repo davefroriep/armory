@@ -43,9 +43,12 @@ from build123d import (
     Align,
     Axis,
     Box,
+    BuildLine,
+    BuildSketch,
     Circle,
     Cylinder,
     FontStyle,
+    Line,
     Plane,
     Polygon,
     Polyline,
@@ -99,22 +102,35 @@ RADIAL_CLR = 0.10
 BARB_PROUD = 0.55             # DRC 10: 0.45 mm net snap interference
 ROOF_T = 1.75                 # >= 1.35 mm backing under 0.40 mm deboss
 
-# Unified Quarter-Symmetric Smooth Strap Loops (v3.9 — Beefy 2.80->4.70 mm, 31 mm Polar Pro Strap + Buckle)
-WING_EXT = 9.80               # 68.40 mm wing-to-wing (+0.40 mm/side for beefier strap bar)
-WING_OUTER_R = 5.50           # Soft outer wing corner radius
-WING_H = 2.80                 # Beefy pillow-rounded outer strap bar (+40% height vs v3.8)
-WING_BUTT_H = 4.70            # Buttress landing height (4.70 + 0.75 = 5.45 < 5.60 split shelf)
-WING_OUTER_BAR = 3.80         # Solid unbroken loop bar (zero slip-in slit, +19% width vs v3.8)
-SLOT_W_X = WING_EXT - WING_OUTER_BAR  # 6.00 mm open slot flush at X=0 / X=48.80
+# Unified Quarter-Symmetric Watch-Lug Strap Architecture & Deep Entry Ramp (v3.10)
+WING_EXT = 10.20              # 69.20 mm lug-to-lug (tucked watch-lug overhang)
+LUG_OUTER_TIP_R = 1.85        # Outer watch-lug nose corner radius at (-10.20, +/-19.30)
+LUG_INNER_TIP_R = 0.85        # Inner watch-lug nose radius at (-10.20, +/-16.30) -> flat cheek to -9.35
+LUG_ROOT_H = 4.70             # Full beefy lug height at pod wall (4.70 + 0.75 = 5.45 < 5.60 split shelf)
+LUG_TIP_H = 3.30              # Straight watch-lug taper out to lug tip (no premature S-curve drop)
+LUG_KNEE_X = -1.50            # Flat horizontal root span X in [-1.50, +7.50] for watertight R=1.40/0.75 fillets
+LUG_KNEE_R = 5.00             # G1 tangent arc transitioning root into straight 4.70->3.30 lug taper
+WING_BUTT_H = LUG_ROOT_H      # Alias for pod-junction height
+
+BAR_OUTER_X = -9.05           # Low-profile crossbar tucked 1.15 mm neatly inside watch-lug nose
+BAR_W_X = 3.00                # Clean 3.00 mm wide unbroken crossbar
+BAR_H = 2.15                  # Recessed 2.15 mm tall crossbar (strap sits smoothly below lug cheeks)
+BAR_TOP_FILLET_R = 0.75       # Silky pill crown along crossbar top
+BAR_SADDLE_FILLET_R = 0.95    # Smooth bar-to-lug cheek saddle fillet (R_saddle > BAR_TOP_FILLET_R)
+WING_OUTER_BAR = BAR_W_X      # Alias for bar checks
+SLOT_W_X = -BAR_OUTER_X - BAR_W_X  # 6.05 mm open strap slot flush at X=0 / X=48.80
 SLOT_LEN_Y = 32.60            # Y in [-16.30, +16.30] (clears Polar H10 plastic buckle clip!)
-SLOT_OUTER_R = 2.00           # Outer slot corner radius (min corner diagonal wall 2.92 mm)
-WING_S_X0 = -WING_EXT + WING_OUTER_R  # -4.30 mm (exact tangent start, zero sliver)
-WING_S_X1 = -0.40             # Leaves 1.42 mm flat landing before pod wall at X=1.023
-OUTER_Z0_CHAMFER = 0.90       # 45-deg support-free Z=0 outer perimeter chamfer
-SLOT_Z0_CHAMFER = 0.75        # 45-deg support-free Z=0 inner slot perimeter chamfer
-WING_ROOT_FILLET_R = 1.40     # Stage A1: vertical arm-to-pod inner corner root fillet (> WING_TOP_FILLET_R for zero cusp)
-WING_TOP_FILLET_R = 0.75      # Stage A2: all top & arm-to-pod step edges
-BASE_SHOULDER_FILLET_R = 0.60 # Stage C: all 45-deg Z=0 chamfer shoulder edges
+
+OUTER_Z0_CHAMFER = 0.90       # 45-deg support-free Z=0 bevel on Lid reference
+BASE_Z0_CHAMFER = 0.80        # Uniform 45-deg support-free Z=0 bevel on Base outer + slot edges
+WING_ROOT_FILLET_R = 1.40     # Stage A1: vertical lug-to-pod inner root fillet (> WING_TOP_FILLET_R)
+WING_TOP_FILLET_R = 0.75      # Stage A2: all top lug & pod-step edges
+BASE_SHOULDER_FILLET_R = 0.45 # Stage C: all 45-deg Z=0 chamfer shoulder edges
+
+POD_ENTRY_CHAMFER = 1.90      # Stage D: >2.5x deeper 45-deg under-case pod strap-entry bevel
+POD_ENTRY_ROLL_R = 1.20       # Tangent shoulder roll easing the chest strap under the case
+POD_ENTRY_Y_FLAT = 9.50       # Full-depth 1.90 mm strap-entry ramp span |Y| <= 9.50
+POD_ENTRY_Y_END = 14.40       # Cosine-eased blend terminating inside existing 0.80 mm chamfer
 
 # Bay 1 (-X): LP502030 (19.92 x 30.75 x 4.76 mm incl. PCM)
 DIV1_X0, DIV1_X1 = 24.90, 26.10
@@ -287,98 +303,160 @@ def _sharp_edges(shape, min_deg=6.0, skip_planes=()):
     return out
 
 
-def _build_unified_smooth_base_outer(h_shelf, h_buttress=WING_BUTT_H):
-    """Build unified quarter-symmetric Base exterior: pod + strap loop fused BEFORE any chamfer/fillet,
-    then smoothed in 3 stages (A1 vertical root R=1.00, A2 all top/step edges R=0.85, B 45-deg Z=0 chamfers,
-    C all chamfer shoulders R=0.60) and mirrored across Y=0 and X=ENC_L/2. Zero spikes, zero ridges, 100% support-free."""
+def _x_pod_wall(y):
+    """Exact X coordinate of the -X outer pod wall along +Y (>= 0)."""
+    y_flat = Y_MAX - CORNER_R  # 12.80 mm
+    if y <= y_flat:
+        return 0.0
+    dy = min(y - y_flat, CORNER_R - 0.01)
+    return CORNER_R - math.sqrt(CORNER_R * CORNER_R - dy * dy)
+
+
+def _rolled_ramp_face(y_pos, d, r_roll):
+    """Cross-section in XZ at Y=y_pos: 45-deg strap-entry ramp + tangent r_roll arc exiting 0.03 mm clear of pod wall."""
+    x0 = _x_pod_wall(max(0.0, y_pos))
+    s2 = math.sqrt(2.0)
+    x_tan = x0 - 0.03
+    cx = x_tan + r_roll
+    z_top = d + r_roll * (s2 - 1.0) + 0.03
+    xt = cx - r_roll / s2
+    zt = z_top - r_roll / s2
+    ang_mid = math.radians(202.5)
+    xm = cx + r_roll * math.cos(ang_mid)
+    zm = z_top + r_roll * math.sin(ang_mid)
+    with BuildSketch(Plane.XZ.offset(-y_pos)) as sk:
+        with BuildLine():
+            Line((-1.5, -1.0), (x0 + d + 1.0, -1.0))
+            Line((x0 + d + 1.0, -1.0), (x0 + d, 0.0))
+            Line((x0 + d, 0.0), (xt, zt))
+            ThreePointArc((xt, zt), (xm, zm), (x_tan, z_top))
+            Line((x_tan, z_top), (-1.5, z_top))
+            Line((-1.5, z_top), (-1.5, -1.0))
+        make_face()
+    return sk.sketch.faces()[0]
+
+
+def _build_unified_smooth_base_outer(h_shelf, h_buttress=LUG_ROOT_H):
+    """Build quarter-symmetric watch-lug Base exterior: pod + straight-taper side lugs fused & smoothed (Stages A1/A2),
+    tucked low-profile 3.00 x 2.15 mm crossbar w/ R=0.95 saddle, 0.80 mm Z=0 chamfers + R=0.45 roll (Stages B/C), and a
+    deep 1.90 mm x 45-deg + R=1.20 rolled under-case pod strap-entry ramp (Stage D), mirrored across Y=0 & X=ENC_L/2."""
     pod_raw = _rounded_rect_prism(0.0, ENC_L, Y_MIN, Y_MAX, 0.0, h_shelf, CORNER_R)
 
-    xe = CORNER_R + 1.0
-    fp = _outer_rounded_rect_prism(-WING_EXT, xe, Y_MIN, Y_MAX, 0.0, h_buttress + 2.0, WING_OUTER_R, "-X")
-    slot_sk = Plane.XY.offset(-1.0) * Rectangle(xe + 1.0 + SLOT_W_X, SLOT_LEN_Y)
-    slot_sk = fillet([v for v in slot_sk.vertices() if v.X < 0.0], SLOT_OUTER_R)
-    slot_cut = extrude(slot_sk, amount=h_buttress + 4.0).translate((0.5 * (-SLOT_W_X + xe + 1.0), 0.0, 0.0))
-    ring = fp - slot_cut
-
-    # Smooth tangent two-arc S-curve height envelope from (WING_S_X0, WING_H) to (WING_S_X1, h_buttress)
-    xs, xh = WING_S_X0, WING_S_X1
-    a_, b_ = xh - xs, h_buttress - WING_H
-    th = 2.0 * math.atan(b_ / a_)
-    rr = (a_ / 2.0) / math.sin(th)
-    hth = 0.5 * th
-    m1 = (xs + rr * math.sin(hth), WING_H + rr * (1.0 - math.cos(hth)))
-    mid = (xs + a_ / 2.0, WING_H + b_ / 2.0)
-    m2 = (xh - rr * math.sin(hth), h_buttress - rr * (1.0 - math.cos(hth)))
-    ln = (
-        Polyline((-12.0, -1.0), (xe + 1.0, -1.0), (xe + 1.0, h_buttress), (xh, h_buttress))
-        + ThreePointArc(mid, m2, (xh, h_buttress))
-        + ThreePointArc((xs, WING_H), m1, mid)
-        + Polyline((xs, WING_H), (-12.0, WING_H), (-12.0, -1.0))
+    lug_y0 = 0.5 * SLOT_LEN_Y  # 16.30 mm
+    xe = CORNER_R + 1.0        # 7.50 mm
+    lug_w_x = xe + WING_EXT
+    lug_w_y = Y_MAX - lug_y0   # 3.00 mm
+    f_lug = Plane.XY * Rectangle(lug_w_x, lug_w_y)
+    f_lug = fillet([v for v in f_lug.vertices() if v.X < 0.0 and v.Y > 0.0], LUG_OUTER_TIP_R)
+    f_lug = fillet(
+        [v for v in f_lug.vertices() if v.X < -0.49 * lug_w_x and v.Y < -0.49 * lug_w_y],
+        LUG_INNER_TIP_R,
     )
-    env = extrude(Plane.XZ * make_face(ln), amount=30.0, both=True)
-    wing_raw = ring & env
+    lug_prism = extrude(f_lug.translate((0.5 * (xe - WING_EXT), lug_y0 + 0.5 * lug_w_y, 0.0)), amount=h_buttress + 2.0)
+
+    # Flat horizontal root X in [LUG_KNEE_X, xe] transitioning via R=5.00 G1 tangent arc to straight watch-lug taper
+    f_env = Plane.XZ * make_face(Polyline(
+        (-WING_EXT - 1.0, -1.0),
+        (xe + 1.0, -1.0),
+        (xe + 1.0, h_buttress),
+        (LUG_KNEE_X, h_buttress),
+        (-WING_EXT, LUG_TIP_H),
+        (-WING_EXT - 1.0, LUG_TIP_H),
+        close=True,
+    ))
+    v_knee = [v for v in f_env.vertices() if abs(v.X - LUG_KNEE_X) < 0.05 and abs(v.Z - h_buttress) < 0.05]
+    if v_knee:
+        f_env = fillet(v_knee, LUG_KNEE_R)
+    lug_solid = lug_prism & extrude(f_env, amount=30.0, both=True)
 
     qbox = Box(0.5 * ENC_L + WING_EXT + 1.0, Y_MAX + 1.0, h_shelf + 2.0, align=(Align.MIN, Align.MIN, Align.MIN)).translate(
         (-WING_EXT - 1.0, 0.0, -1.0)
     )
-    q = (pod_raw + wing_raw) & qbox
+    q_lug = (pod_raw + lug_solid) & qbox
 
-    # Stage A1: Vertical arm-to-pod inner root corner fillet
+    # Stage A1: Vertical lug-to-pod inner root fillet (R = 1.40)
     vert_j = [
-        e for e, _ in _sharp_edges(q, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
+        e for e, _ in _sharp_edges(q_lug, min_deg=20.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
         if abs(e.bounding_box().min.X - e.bounding_box().max.X) < 0.05
         and abs(e.bounding_box().min.Y - e.bounding_box().max.Y) < 0.05
     ]
-    q = fillet(vert_j, radius=WING_ROOT_FILLET_R)
+    q_lug = fillet(vert_j, radius=WING_ROOT_FILLET_R)
 
-    # Stage A2: All top & arm-to-pod step edges
-    se_top = _sharp_edges(q, min_deg=6.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
-    q = fillet([e for e, _ in se_top], radius=WING_TOP_FILLET_R)
+    # Stage A2: All top lug & pod-step edges (R = 0.75)
+    se_top = _sharp_edges(q_lug, min_deg=8.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
+    q_lug = fillet([e for e, _ in se_top], radius=WING_TOP_FILLET_R)
 
-    # Stage B: 45-deg support-free Z=0 chamfers (outer loop & inner slot loop)
-    def _get_z0(sh, want_ext):
-        res = []
-        for e in sh.edges():
-            bb = e.bounding_box()
-            if abs(bb.min.Z) < 0.03 and abs(bb.max.Z) < 0.03:
-                if abs(bb.min.X - 0.5 * ENC_L) < 0.03 and abs(bb.max.X - 0.5 * ENC_L) < 0.03:
-                    continue
-                if abs(bb.min.Y) < 0.03 and abs(bb.max.Y) < 0.03:
-                    continue
-                c = e.center()
-                if (c.Y > 16.35 or c.X < -SLOT_W_X - 0.10) == want_ext:
-                    res.append(e)
-        return res
+    # Stage A3: Tucked low-profile 3.00 x 2.15 mm crossbar + R=0.95 bar-to-lug saddle fillet
+    bar_box = Box(BAR_W_X, lug_y0 + 1.20, BAR_H, align=(Align.MIN, Align.MIN, Align.MIN)).translate((BAR_OUTER_X, -0.20, 0.0))
+    bar_top = [
+        e for e in bar_box.edges()
+        if abs(e.bounding_box().min.Z - BAR_H) < 0.02
+        and abs(e.bounding_box().max.Z - BAR_H) < 0.02
+        and (e.bounding_box().max.Y - e.bounding_box().min.Y) > 5.0
+    ]
+    bar_arch = fillet(bar_top, radius=BAR_TOP_FILLET_R)
+    q = (q_lug + bar_arch) & qbox
 
-    q = chamfer(_get_z0(q, True), length=OUTER_Z0_CHAMFER)
-    q = chamfer(_get_z0(q, False), length=SLOT_Z0_CHAMFER)
+    seam = [
+        e for e, _ in _sharp_edges(q, min_deg=15.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
+        if abs(e.bounding_box().min.Y - lug_y0) < 0.25 and abs(e.bounding_box().max.Y - lug_y0) < 0.25
+    ]
+    q = fillet(seam, radius=BAR_SADDLE_FILLET_R)
 
-    # Stage C: Roll all 45-deg chamfer shoulder edges -> 0 sharp creases anywhere on exterior
+    # Stage B: Uniform 0.80 mm x 45-deg support-free Z=0 chamfers
+    z0_all = [
+        e for e in q.edges()
+        if abs(e.bounding_box().min.Z) < 0.03 and abs(e.bounding_box().max.Z) < 0.03
+        and not (abs(e.bounding_box().min.X - 0.5 * ENC_L) < 0.03 and abs(e.bounding_box().max.X - 0.5 * ENC_L) < 0.03)
+        and not (abs(e.bounding_box().min.Y) < 0.03 and abs(e.bounding_box().max.Y) < 0.03)
+    ]
+    q = chamfer(z0_all, length=BASE_Z0_CHAMFER)
+
+    # Stage C: Roll all Z=0 chamfer shoulder edges (R = 0.45)
     sh_edges = [
-        e for e, _ in _sharp_edges(q, min_deg=20.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
-        if e.bounding_box().max.Z < 1.20
+        e for e, _ in _sharp_edges(q, min_deg=15.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
+        if e.bounding_box().max.Z < 2.00
     ]
     q = fillet(sh_edges, radius=BASE_SHOULDER_FILLET_R)
+    rem_bc = _sharp_edges(q, min_deg=15.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
+    assert len(rem_bc) == 0, f"Unexpected sharp exterior edges before pod strap ramp: {len(rem_bc)}"
 
-    rem = _sharp_edges(q, min_deg=15.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
-    assert len(rem) == 0, f"Unexpected sharp exterior edges remaining: {len(rem)}"
+    # Stage D: Deep 1.90 mm x 45-deg + R=1.20 rolled under-case pod strap-entry ramp (cosine blend into 0.80 mm bevel)
+    y_sec = [POD_ENTRY_Y_FLAT + (POD_ENTRY_Y_END - POD_ENTRY_Y_FLAT) * i / 10.0 for i in range(11)]
+    faces_taper = []
+    for yv in y_sec:
+        t = (yv - POD_ENTRY_Y_FLAT) / (POD_ENTRY_Y_END - POD_ENTRY_Y_FLAT)
+        s = 0.5 * (1.0 + math.cos(math.pi * t))
+        dv = 0.72 + (POD_ENTRY_CHAMFER - 0.72) * s
+        rv = 0.40 + (POD_ENTRY_ROLL_R - 0.40) * s
+        faces_taper.append(_rolled_ramp_face(yv, dv, rv))
+    ramp_flat = extrude(_rolled_ramp_face(-0.5, POD_ENTRY_CHAMFER, POD_ENTRY_ROLL_R), amount=POD_ENTRY_Y_FLAT + 0.5, dir=(0, 1, 0))
+    ramp_taper = loft(faces_taper, ruled=False)
+    q = q - (ramp_flat + ramp_taper)
+
+    rem_d = _sharp_edges(q, min_deg=22.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
+    assert len(rem_d) == 0, f"Unexpected sharp exterior edges after deep strap-entry ramp: {len(rem_d)}"
 
     half_l = q + q.mirror(Plane.XZ)
     full_base = half_l + half_l.mirror(Plane.YZ.offset(0.5 * ENC_L))
 
-    bar_cx = WING_EXT - 0.5 * WING_OUTER_BAR
-    assert full_base.is_inside((-bar_cx, 0.0, 1.40)), "Left (-X) wing strap bar must be closed and unbroken!"
-    assert full_base.is_inside((ENC_L + bar_cx, 0.0, 1.40)), "Right (+X) wing strap bar must be closed and unbroken!"
+    bar_cx = -BAR_OUTER_X - 0.5 * BAR_W_X  # 7.55 mm
+    assert full_base.is_inside((-bar_cx, 0.0, 1.05)), "Left (-X) crossbar missing!"
+    assert full_base.is_inside((ENC_L + bar_cx, 0.0, 1.05)), "Right (+X) crossbar missing!"
+    assert not full_base.is_inside((-bar_cx, 0.0, 2.60)), "Left (-X) crossbar must sit recessed below lugs!"
+    assert not full_base.is_inside((ENC_L + bar_cx, 0.0, 2.60)), "Right (+X) crossbar must sit recessed below lugs!"
+    for sx in (0.0, -3.50, -bar_cx, -9.20, ENC_L, ENC_L + 3.50, ENC_L + bar_cx, ENC_L + 9.20):
+        for sy in (-17.80, +17.80):
+            assert full_base.is_inside((sx, sy, 2.50)), f"Watch-lug side rail thin or dropped prematurely at ({sx}, {sy})!"
     for sx in (-3.00, ENC_L + 3.00):
         for sy in (-15.90, +15.90):
             assert not full_base.is_inside((sx, sy, 1.00)), f"32.60 mm buckle/strap slot blocked at x={sx}, y={sy}!"
-        for sy in (-17.80, +17.80):
-            assert full_base.is_inside((sx, sy, 1.00)), f"Side arm missing at x={sx}, y={sy}!"
     for sx, sy in ((-1.50, -15.50), (-1.50, +15.50), (ENC_L + 1.50, -15.50), (ENC_L + 1.50, +15.50)):
         assert not full_base.is_inside((sx, sy, 1.00)), f"Inner slot clearance blocked at ({sx}, {sy})!"
-    for xr in (0.0, ENC_L):
-        for sy in (-17.80, +17.80):
-            assert full_base.is_inside((xr, sy, 2.50)), f"Arm-to-pod bridge thin at ({xr}, {sy})!"
+    assert not full_base.is_inside((+1.40, 0.0, 0.25)), "-X 1.90 mm pod strap-entry bevel missing!"
+    assert not full_base.is_inside((ENC_L - 1.40, 0.0, 0.25)), "+X 1.90 mm pod strap-entry bevel missing!"
+    assert full_base.is_inside((+2.60, 0.0, 0.25)), "-X pod wall/floor thinned too far past bevel!"
+    assert full_base.is_inside((ENC_L - 2.60, 0.0, 0.25)), "+X pod wall/floor thinned too far past bevel!"
     return full_base
 
 
@@ -840,7 +918,7 @@ def build_v301_pebble():
 
 
 def build_v31_pebble():
-    """Polar Soap-Bar v3.8 (+Mic Unified Smooth Base + Production v3.8 Lid)."""
+    """Polar Soap-Bar v3.10 (+Mic Watch-Lug Base + Production v3.10 Lid)."""
     h_shelf = 5.60
     lid_ceil_z = h_shelf + TONGUE_H + 0.15  # 8.95
     h_total = lid_ceil_z + ROOF_T           # 10.70
@@ -880,8 +958,8 @@ def build_v31_pebble():
 
     lid_base = lid_raw - clr_outer
 
-    def _finish_v39_a2_lid():
-        # Rotated 180 deg for right-side chest wear (-Y UP toward chin): "ARMORY" reads upright ABOVE "v3.9"
+    def _finish_v310_a2_lid():
+        # Rotated 180 deg for right-side chest wear (-Y UP toward chin): "ARMORY" reads upright ABOVE "v3.10"
         tx, y_armory, y_rev, s1, s2 = 12.2, +5.2, +10.8, 4.2, 4.0
         d1 = (
             extrude(Plane.XY.offset(h_total - 0.40) * Text("ARMORY", font_size=s1, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60)
@@ -889,7 +967,7 @@ def build_v31_pebble():
             .translate((tx, y_armory, 0.0))
         )
         d2 = (
-            extrude(Plane.XY.offset(h_total - 0.40) * Text("v3.9", font_size=s2, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60)
+            extrude(Plane.XY.offset(h_total - 0.40) * Text("v3.10", font_size=s2, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60)
             .rotate(Axis.Z, 180.0)
             .translate((tx, y_rev, 0.0))
         )
@@ -900,18 +978,18 @@ def build_v31_pebble():
         lm = _add_mic_cup_v33(lm, lid_ceil_z, h_total, hull_clip=hull_solid, clr_outer=clr_groove)
         for px in (24.5, 32.0, 40.5):
             for py in (-14.0, -8.0, -2.6):
-                assert not lm.is_inside((px, py, lid_ceil_z + 0.70)), f"v3.9 C6 pocket shallow at ({px},{py})!"
+                assert not lm.is_inside((px, py, lid_ceil_z + 0.70)), f"v3.10 C6 pocket shallow at ({px},{py})!"
                 for pz in (lid_ceil_z + 0.80, h_total - 0.10):
-                    assert lm.is_inside((px, py, pz)), f"v3.9 C6 pocket roof thin at ({px},{py},{pz})!"
-        assert lm.is_inside((SW_CX, SW_CY, 6.60)), "v3.9 normal plunger stalk tip missing at Z=6.60!"
-        assert not lm.is_inside((SW_CX, SW_CY, 6.52)), "v3.9 normal plunger stalk extends below Z=6.56!"
-        assert not lm.is_inside((PADDLE_X1 + 0.5 * SLOT_GAP, +7.4, 9.50)), "v3.9 +X U-slot bridged!"
-        assert not lm.is_inside((35.21, PADDLE_Y0 - 0.5 * SLOT_GAP, 9.50)), "v3.9 -Y U-slot bridged!"
+                    assert lm.is_inside((px, py, pz)), f"v3.10 C6 pocket roof thin at ({px},{py},{pz})!"
+        assert lm.is_inside((SW_CX, SW_CY, 6.60)), "v3.10 normal plunger stalk tip missing at Z=6.60!"
+        assert not lm.is_inside((SW_CX, SW_CY, 6.52)), "v3.10 normal plunger stalk extends below Z=6.56!"
+        assert not lm.is_inside((PADDLE_X1 + 0.5 * SLOT_GAP, +7.4, 9.50)), "v3.10 +X U-slot bridged!"
+        assert not lm.is_inside((35.21, PADDLE_Y0 - 0.5 * SLOT_GAP, 9.50)), "v3.10 -Y U-slot bridged!"
         lp = lm.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, h_total))
         return lm, lp
 
-    lid_v39_m, lid_v39_p = _finish_v39_a2_lid()
-    lids = {"v39_a2": (lid_v39_m, lid_v39_p)}
+    lid_v310_m, lid_v310_p = _finish_v310_a2_lid()
+    lids = {"v310_a2": (lid_v310_m, lid_v310_p)}
     return base, lids, snaps_spec, xiao_spec, h_total, base_sat
 
 
@@ -1009,11 +1087,11 @@ def _write_spec_json(path, title, h_total, comb_z, req_z, z_wire, snaps_spec, xi
 def main():
     os.makedirs(MODELS_DIR, exist_ok=True)
 
-    b39, v39_lids, sn39, xs39, h39, b39_sat = build_v31_pebble()
+    b310, v310_lids, sn310, xs310, h310, b310_sat = build_v31_pebble()
 
     for lbl, b, lm in [
-        ("v3.9 Opp-Side + Sunday 2-Notch Base", b39, v39_lids["v39_a2"][0]),
-        ("v3.9 Opp-Side + Saturday 1-Notch Base", b39_sat, v39_lids["v39_a2"][0]),
+        ("v3.10 Opp-Side + Sunday 2-Notch Base", b310, v310_lids["v310_a2"][0]),
+        ("v3.10 Opp-Side + Saturday 1-Notch Base", b310_sat, v310_lids["v310_a2"][0]),
     ]:
         inter = b.intersect(lm)
         vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
@@ -1021,15 +1099,15 @@ def main():
         assert vol < 0.15, f"Mated collision in {lbl}: {vol:.4f} mm^3"
 
     exports = [
-        ("armoryclicker_v39_base.step", b39),
-        ("armoryclicker_v39_lid.step", v39_lids["v39_a2"][1]),
+        ("armoryclicker_v310_base.step", b310),
+        ("armoryclicker_v310_lid.step", v310_lids["v310_a2"][1]),
     ]
     for fn, part in exports:
         p = os.path.join(MODELS_DIR, fn)
         export_step(part, p)
         print(f"  - {fn} ({os.path.getsize(p):,} bytes)")
 
-    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v39.json"), "ArmoryClicker v3.9 Beefy Smooth +Mic (68.4 x 38.6 x 10.7 mm)", h39, 4.90, 9.50, 6.45, sn39, xs39, with_mic=True, mic_side_y=-1)
+    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v310.json"), "ArmoryClicker v3.10 Watch-Lug +Mic (69.2 x 38.6 x 10.7 mm)", h310, 4.90, 9.50, 6.45, sn310, xs310, with_mic=True, mic_side_y=-1)
 
 
 if __name__ == "__main__":
