@@ -1,6 +1,5 @@
 import { bikeFrame, bikeFresh, hrBeat, hrFresh, live } from '../ble/telemetry';
 import { spinLink } from '../ble/devices';
-import { sim } from '../ble/sim';
 import { bikeStatusNote, ensureSensors } from '../ble/sources';
 import { audio, buzz } from '../audio/audio';
 import { WorkoutEngine } from '../domain/engine';
@@ -148,7 +147,6 @@ class Hud {
       this.closeTargetsSheet?.();
       this.closeTargetsSheet = null;
       audio.setMetronome(false, null);
-      sim.setTarget(0, 0);
       this.releaseErg();
       setWallboardCardioState(null);
       this.releaseLock();
@@ -403,14 +401,14 @@ class Hud {
     const base = Math.max(3, live.tlvl >= 3 ? live.tlvl : live.lvl >= 3 ? Math.round(live.lvl) : this.manualLvl);
     this.manualLvl = Math.max(3, Math.min(80, Math.round(base + delta)));
     if (this.el.lvlLbl) this.el.lvlLbl.textContent = `GEAR LVL ${this.manualLvl}`;
-    if (!getSettings().simulator && spinLink.connected) {
+    if (spinLink.connected) {
       void spinLink.command('SET_MODE:0').catch(() => {});
       void spinLink.command(`SET_LEVEL:${this.manualLvl}`).catch(() => {});
     }
   }
 
   private syncErg(running: boolean, seg: Segment | null): void {
-    if (this.eq !== 'spin' || getSettings().simulator || !spinLink.connected) return;
+    if (this.eq !== 'spin' || !spinLink.connected) return;
     const now = Date.now();
     const desiredW = running && seg?.watts != null ? Math.max(50, Math.min(800, Math.round(seg.watts))) : null;
     const action = spinErgAction({
@@ -468,7 +466,7 @@ class Hud {
     this.lastErgMode = 0;
     this.lastErgWatts = null;
     this.ergAcked = false;
-    if ((!hadErg && !staleErg) || getSettings().simulator || !spinLink.connected) return;
+    if ((!hadErg && !staleErg) || !spinLink.connected) return;
     void spinLink.command('SET_MODE:0').catch(() => {});
     if (hadErg) void spinLink.command('SET_LEVEL:5').catch(() => {});
   }
@@ -518,7 +516,6 @@ class Hud {
     this.offRec?.();
     this.offRec = null;
     audio.setMetronome(false, null);
-    sim.setTarget(0, 0);
     this.releaseErg();
     this.el.pauseModal.hidden = true;
     this.el.doneModal.hidden = true;
@@ -536,7 +533,6 @@ class Hud {
     this.offRec?.();
     this.offRec = null;
     audio.setMetronome(false, null);
-    sim.setTarget(0, 0);
     this.releaseErg();
     this.el.pauseModal.hidden = true;
     this.el.doneModal.hidden = true;
@@ -581,9 +577,7 @@ class Hud {
       ? { waiting, timerOnly: effectiveMode === 'timed' || hrNow == null, into: loc.into, minSec: seg.gate.minSec, nominal: this.p.segments[loc.index]?.seconds ?? seg.seconds, hrLimit }
       : null;
     const targetRpm = seg?.rpm ?? (this.p.segments.length === 0 ? this.p.paceRpm ?? 0 : 0);
-    const spinTargetW = this.eq === 'spin' ? (seg?.watts ?? 0) : 0;
 
-    sim.setTarget(running ? targetRpm : 0, running ? spinTargetW : 0);
     this.syncErg(running, seg);
     if (running) this.rec?.tick(elapsed, targetRpm);
 

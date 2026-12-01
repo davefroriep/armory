@@ -52,8 +52,6 @@ export interface Settings {
   haptics: boolean;
   /** Seconds of averaging on the cadence bar + cue text ('0' = raw). Stored as a string by the segmented control. */
   needleSmooth: '0' | '1' | '2' | '3';
-  /** Fake H10 + AirBike for testing the UI without hardware. */
-  simulator: boolean;
   /** Preferred weekly off-day (`0` = Sun .. `6` = Sat, `null` = None). Skipped when projecting future plan dates. */
   restDay: number | null;
   /** Local Wi-Fi HTTP/SSE server hosting the Smart TV wallboard. */
@@ -137,7 +135,6 @@ export const DEFAULTS: Settings = {
   chime: true,
   haptics: true,
   needleSmooth: '2',
-  simulator: false,
   restDay: 0,
   wallboardEnabled: false,
   wallboardPort: 8765,

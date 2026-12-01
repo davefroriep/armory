@@ -1,7 +1,5 @@
 import { bikeLink, hrLink, spinLink } from './devices';
 import { hrFresh, bikeFresh, linkStatus, live } from './telemetry';
-import { sim } from './sim';
-import { getSettings } from '../store/settings';
 
 export type BikeKind = 'airbike' | 'spin';
 
@@ -13,12 +11,6 @@ export const activeBikeLink = () => (bikeKind === 'spin' ? spinLink : bikeLink);
 /** Start (or keep) the sensors this screen needs. Silent: no chooser prompts. */
 export function ensureSensors(opts: { bike: false | boolean | BikeKind }): void {
   if (opts.bike) bikeKind = opts.bike === 'spin' ? 'spin' : 'airbike';
-  sim.setMode(bikeKind);
-  if (getSettings().simulator) {
-    sim.start();
-    return;
-  }
-  sim.stop();
   void hrLink.ensure();
   if (opts.bike) {
     if (bikeKind === 'spin') {
@@ -33,7 +25,6 @@ export function ensureSensors(opts: { bike: false | boolean | BikeKind }): void 
 
 /** Retry a stalled sensor link right now (app resumed, chip tapped). */
 export function kickSensors(): void {
-  if (getSettings().simulator) return;
   hrLink.kick();
   activeBikeLink().kick();
 }
@@ -51,10 +42,6 @@ export interface ChipView {
 
 export function chipView(kind: ChipKind): ChipView {
   const spin = bikeKind === 'spin';
-  if (getSettings().simulator) {
-    if (kind === 'hr') return { cls: 'on', text: hrFresh() ? `♥ ${live.hr}` : '♥ SIM' };
-    return { cls: 'on', text: spin ? `${Math.round(live.w)} W · SIM` : `${Math.round(live.cad)} RPM · SIM` };
-  }
   const link = kind === 'hr' ? hrLink : activeBikeLink();
   if (link.state === 'unsupported') return { cls: 'na', text: kind === 'hr' ? '♥ NO BLE' : 'NO BLE' };
   if (link.connected) {
@@ -72,7 +59,6 @@ export function chipView(kind: ChipKind): ChipView {
 
 /** Tap on a chip: pairs if not connected (needs the user gesture), otherwise does nothing. */
 export function chipTap(kind: ChipKind): void {
-  if (getSettings().simulator) return;
   const link = kind === 'hr' ? hrLink : activeBikeLink();
   if (link.connected || link.state === 'unsupported') return;
     // Already paired: just retry now. First time (or after Forget): open the chooser.
@@ -82,7 +68,6 @@ export function chipTap(kind: ChipKind): void {
 
 /** Status line for the HUD while the bike is not delivering data. */
 export function bikeStatusNote(): string {
-  if (getSettings().simulator) return '';
   const link = activeBikeLink();
   if (link.connected) return bikeFresh() ? '' : 'Connected · waiting for the first reading…';
   const d = link.diag();

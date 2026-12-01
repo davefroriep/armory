@@ -1,6 +1,5 @@
 import { activeBikeKind, activeBikeLink, chipTap } from '../ble/sources';
 import { bikeFrame, bikeFresh, linkStatus, live } from '../ble/telemetry';
-import { getSettings } from '../store/settings';
 import { wallboard } from '../wallboard/sync';
 import { esc } from './dom';
 import { confirmSheet, openSheet, toast } from './lifts/kit';
@@ -9,9 +8,8 @@ let activeBikeSheet: { close: () => void } | null = null;
 
 /** Opens AirBike or Spin Bike (SS2K) BLE diagnostics & controls when connected, or pairs on tap. */
 export function openBikeSheet(): void {
-  const s = getSettings();
   const link = activeBikeLink();
-  if (!s.simulator && !link.connected) {
+  if (!link.connected) {
     chipTap('bike');
     return;
   }
@@ -33,15 +31,15 @@ export function openBikeSheet(): void {
   activeBikeSheet = sh;
   const host = sh.body.querySelector<HTMLElement>('#bkBody')!;
 
-  const mountLayout = (isSpin: boolean, simOn: boolean): void => {
+  const mountLayout = (isSpin: boolean): void => {
     const statLabels = isSpin
       ? [['POWER', 'bkV0'], ['PEDAL', 'bkV1'], ['LEVEL', 'bkV2'], ['CONTROL', 'bkV3'], ['POT ADC', 'bkV4'], ['STEPS', 'bkV5']]
       : [['POWER', 'bkV0'], ['PEDAL', 'bkV1'], ['FAN RPM', 'bkV2'], ['PULSES', 'bkV3'], ['DT (µs)', 'bkV4'], ['RATIO', 'bkV5']];
     const row = (items: string[][]): string =>
       `<div class="stats three flat">${items.map(([lbl, id]) => `<div><small>${lbl}</small><b id="${id}">--</b></div>`).join('')}</div>`;
     const actBtns = isSpin
-      ? (!simOn ? '<button class="btn primary big" type="button" data-bk="easy">Free Spin · Easy Lvl 5</button><button class="btn big" type="button" data-bk="drop">Disconnect Spin Bike</button>' : '')
-      : (!simOn ? '<button class="btn primary big" type="button" data-bk="zero">Zero Bike Distance &amp; Calories</button><button class="btn big" type="button" data-bk="drop">Disconnect Bike</button>' : '');
+      ? '<button class="btn primary big" type="button" data-bk="easy">Free Spin · Easy Lvl 5</button><button class="btn big" type="button" data-bk="drop">Disconnect Spin Bike</button>'
+      : '<button class="btn primary big" type="button" data-bk="zero">Zero Bike Distance &amp; Calories</button><button class="btn big" type="button" data-bk="drop">Disconnect Bike</button>';
     host.innerHTML = `<h3 class="sh-title" id="bkTitle"></h3>
       <p class="sh-text" id="bkSub"></p>
       ${row(statLabels.slice(0, 3))}
@@ -53,22 +51,19 @@ export function openBikeSheet(): void {
 
   const render = (): void => {
     if (dead) return;
-    const cfg = getSettings();
     const fresh = bikeFresh();
     const curKind = activeBikeKind();
     const curLink = activeBikeLink();
     const isSpin = curKind === 'spin';
-    const nextLayout = `${isSpin ? 'spin' : 'air'}|${cfg.simulator ? 1 : 0}`;
+    const nextLayout = isSpin ? 'spin' : 'air';
     if (nextLayout !== layoutKey) {
       layoutKey = nextLayout;
-      mountLayout(isSpin, cfg.simulator);
+      mountLayout(isSpin);
     }
 
     const fallbackTitle = isSpin ? 'SS2K_Tuner' : 'AssaultBike';
-    const title = cfg.simulator
-      ? `Simulator · ${isSpin ? 'Bowflex C7 (SS2K)' : 'AssaultBike'}`
-      : (curLink.deviceName || fallbackTitle);
-    const sub = cfg.simulator ? 'Simulated 5 Hz telemetry active.' : fresh ? 'Connected · 5 Hz Direct BLE (NUS)' : 'Connected · waiting for frames…';
+    const title = curLink.deviceName || fallbackTitle;
+    const sub = fresh ? 'Connected · 5 Hz Direct BLE (NUS)' : 'Connected · waiting for frames…';
     const distMi = (live.dist / 1609.344).toFixed(2);
     const vals = isSpin
       ? [

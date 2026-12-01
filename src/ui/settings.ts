@@ -1,7 +1,5 @@
 import { bikeLink, hrLink, spinLink } from '../ble/devices';
 import { transport } from '../ble/transport';
-import { sim } from '../ble/sim';
-import { ensureSensors } from '../ble/sources';
 import { hasKey, syncAthleteFtp, testConnection } from '../intervals/api';
 import { calendar } from '../intervals/calendar';
 import { audio } from '../audio/audio';
@@ -21,7 +19,6 @@ import { backupCardHtml, wireBackupCard } from './backupUi';
 import { revFooter, topbar, wireChips } from './chrome';
 import { $, esc } from './dom';
 import { toast } from './lifts/kit';
-import { openVoiceAbShootoutSheet } from './lifts/voiceAbSheet';
 
 export function settingsScreen(root: HTMLElement): () => void {
   const s = getSettings();
@@ -57,11 +54,9 @@ export function settingsScreen(root: HTMLElement): () => void {
     <h2 class="sec">GYM DISPLAY &amp; CAMERAS</h2>
     <section class="card">
       <div class="line"><span>Auto-Wake 32&quot; TV on Workout<small>Streams wallboard via OptiPlex &amp; wakes Fire TV over ADB when a workout starts</small></span>${tog('wallboardRelayEnabled', s.wallboardRelayEnabled)}</div>
-      <div class="line"><span>Smart TV Wallboard (Pixel Direct)<small>Optional local HTTP/SSE server hosted directly on this Pixel</small></span><button class="switch ${s.wallboardEnabled ? 'on' : ''}" id="wbTog" role="switch" aria-checked="${s.wallboardEnabled}"><i></i></button></div>
       <div class="hint" id="wbInfo"></div>
       <div class="row">
         <button class="btn sm" id="wbCopy">Copy TV URL</button>
-        <a class="btn sm primary" href="#/wallboard">Open Preview &amp; Setup ›</a>
       </div>
       <div class="line" style="margin-top:10px"><span>Gym Camera DVR<small>Probes OptiPlex silently on home Wi-Fi; stays hidden away</small></span>${tog('gymCamEnabled', s.gymCamEnabled)}</div>
       <div class="line"><span>Auto-clip PR sets (★)<small>Automatically clips new 1RM–40RM personal records</small></span>${tog('gymCamAutoPr', s.gymCamAutoPr)}</div>
@@ -77,7 +72,6 @@ export function settingsScreen(root: HTMLElement): () => void {
         <span class="cam-prev-txt"><b>Realtime adjustments not available</b> — Preview ↗</span>
         <small id="camPreviewSub"></small>
       </a>
-      <div class="row" style="margin-top:2px"><button class="btn sm" id="camTest">Test Cam</button><span id="camOut" class="hint"></span></div>
     </section>
 
     <h2 class="sec">VOICE COMMANDS</h2>
@@ -85,12 +79,6 @@ export function settingsScreen(root: HTMLElement): () => void {
       <div class="line"><span>Room Mic (OptiPlex PowerConf S330)<small>Default on Armory Wi-Fi · listens on OptiPlex during active Strength workouts</small></span>${tog('voiceRoomEnabled', s.voiceRoomEnabled)}</div>
       <div class="line"><span>Phone Mic (Pixel On-Device)<small>Off by default · optional fallback when away from home Wi-Fi</small></span><button class="switch ${s.voiceEnabled ? 'on' : ''}" id="vxTog" role="switch" aria-checked="${s.voiceEnabled}"><i></i></button></div>
       <div class="line"><span>Spoken Voice Readback<small>Plays confirmations on PowerConf S330 speaker (or Pixel when away)</small></span>${tog('voiceReadback', s.voiceReadback)}</div>
-      <div class="line"><span>Dual-Mic A/B Benchmark (Workout)<small>Silently scores Room vs. Phone mic catch rate during lifts with 4.5s dedup</small></span><button class="switch ${s.voiceAbCompare ? 'on' : ''}" id="vxAbTog" role="switch" aria-checked="${s.voiceAbCompare}"><i></i></button></div>
-      <div class="hint" id="vxAbStatus"></div>
-      <div class="row" style="margin-top:4px">
-        <button class="btn sm primary" id="vxShootoutBtn" type="button">Run 10-Phrase Mic Shootout</button>
-        <button class="btn sm" id="vxAbReset" type="button">Reset A/B</button>
-      </div>
       <div class="line"><span>Room Mic wake word<small id="vxRoomWakeSub">Auto-syncs from OptiPlex on Armory Wi-Fi</small></span><b id="vxRoomWake">—</b></div>
       <label class="field">Phone Mic wake word (away fallback)<input id="vxWake" value="${esc(s.voiceWakeWord || 'armory')}" placeholder="armory" autocapitalize="off" autocomplete="off" spellcheck="false"></label>
       <div class="hint" id="vxStatus"></div>
@@ -139,11 +127,9 @@ export function settingsScreen(root: HTMLElement): () => void {
       ${seg('recoveryMode', s.recoveryMode, [['timed', 'Fixed timers'], ['gated', 'HR-gated']])}
       <div class="line"><span>Recovered at<small>% of max HR (${recoveryLimitBpm(s.hrMax, s.recoveryHrPct)} bpm now). Falls back to the timer if the HR strap is silent.</small></span>${num('recoveryHrPct', s.recoveryHrPct, 50, 90)}<em>%</em></div>
       <div class="row">
-        <button class="btn sm" id="resetProgs">Reset AirBike program list</button>
         <button class="btn sm" id="resetTargets">Reset cardio targets</button>
         <span id="resetOut" class="hint"></span>
       </div>
-      <p class="hint">Tap Reorder on the AirBike screen to pin, move or hide programs.</p>
     </section>
 
     <h2 class="sec">METRONOME</h2>
@@ -170,7 +156,6 @@ export function settingsScreen(root: HTMLElement): () => void {
     <section class="card">
       <div class="row"><button class="btn sm" id="forget">Forget Polar H10, AirBike &amp; Spin</button></div>
       <p class="hint">Remembers paired sensors so the app can reconnect silently. Use this if one stops reconnecting, then tap the chip to pair again.</p>
-      <div class="line"><span>Simulator<small>Fake H10 + AirBike to try the app without hardware</small></span>${tog('simulator', s.simulator)}</div>
     </section>
 
     <h2 class="sec">APP UPDATES</h2>
@@ -215,21 +200,14 @@ export function settingsScreen(root: HTMLElement): () => void {
       coachEl.textContent = `Coach sync (zero-APK): ${cnt} patch${cnt === 1 ? '' : 'es'} applied · Last checked ${last}`;
     }
 
-    const wbTog = $<HTMLElement>('#wbTog', root);
-    wbTog.classList.toggle('on', cur.wallboardEnabled);
-    wbTog.setAttribute('aria-checked', String(cur.wallboardEnabled));
     const relayTog = root.querySelector<HTMLElement>('[data-tog="wallboardRelayEnabled"]');
     if (relayTog) {
       relayTog.classList.toggle('on', cur.wallboardRelayEnabled);
       relayTog.setAttribute('aria-checked', String(cur.wallboardRelayEnabled));
     }
-    const wbSt = wallboard.status;
-    const localTxt = wbSt.running
-      ? `<b>● Pixel LIVE:</b> <code>${esc(wbSt.url)}</code> · ${wbSt.clients} display${wbSt.clients === 1 ? '' : 's'}`
-      : wbSt.error ? `✗ ${esc(wbSt.error)}` : `Pixel server off (port ${cur.wallboardPort})`;
     $('#wbInfo', root).innerHTML = cur.wallboardRelayEnabled
-      ? `<b>TV URL (OptiPlex):</b> <code>${esc(wallboard.relayUrl())}</code> · ${localTxt}`
-      : localTxt;
+      ? `<b>TV URL (OptiPlex):</b> <code>${esc(wallboard.relayUrl())}</code>`
+      : 'OptiPlex wallboard auto-wake off';
 
     const vxRoomTog = root.querySelector<HTMLElement>('[data-tog="voiceRoomEnabled"]');
     if (vxRoomTog) {
@@ -243,28 +221,6 @@ export function settingsScreen(root: HTMLElement): () => void {
     if (vxRb) {
       vxRb.classList.toggle('on', cur.voiceReadback);
       vxRb.setAttribute('aria-checked', String(cur.voiceReadback));
-    }
-    const vxAbTog = root.querySelector<HTMLElement>('#vxAbTog');
-    if (vxAbTog) {
-      vxAbTog.classList.toggle('on', cur.voiceAbCompare);
-      vxAbTog.setAttribute('aria-checked', String(cur.voiceAbCompare));
-    }
-    const vxAbEl = root.querySelector<HTMLElement>('#vxAbStatus');
-    if (vxAbEl) {
-      const ab = voice.abSummary;
-      const latestRun = voice.abRuns[0];
-      const parts: string[] = [];
-      if (ab && ab.totalTrials > 0) {
-        const sign = ab.deltaPts > 0 ? '+' : '';
-        parts.push(`Workout A/B (${ab.totalTrials}): Room <b>${ab.roomCatchPct}%</b> vs Phone <b>${ab.phoneCatchPct}%</b> (<b>${sign}${ab.deltaPts} pts</b>)`);
-      } else {
-        parts.push('No workout A/B trials yet');
-      }
-      if (latestRun) {
-        const rSign = latestRun.deltaPts > 0 ? '+' : '';
-        parts.push(`Last Shootout (${esc(latestRun.label)}): Room <b>${latestRun.roomIntentPct}%</b> vs Phone <b>${latestRun.phoneIntentPct}%</b> (${rSign}${latestRun.deltaPts} pts)`);
-      }
-      vxAbEl.innerHTML = parts.join(' · ');
     }
     const activeWake = voice.activeWakeWord(cur);
     const roomWakeRaw = (voice.roomWakeWord || cur.voiceRoomWakeWord || '').trim();
@@ -412,30 +368,21 @@ export function settingsScreen(root: HTMLElement): () => void {
       }
     }
   };
-  const runCamProbe = async (showBusyText: boolean): Promise<void> => {
-    const out = root.querySelector<HTMLElement>('#camOut');
-    if (showBusyText && out) out.textContent = 'Probing…';
+  const runCamProbe = async (): Promise<void> => {
     camProbing = getSettings().gymCamEnabled;
     paintFtpBox();
-    const r = await gymCam.probe(1500, true);
+    await gymCam.probe(1500, true);
     if (dead) return;
     camProbing = false;
     paintFtpBox();
-    if (showBusyText && out) {
-      out.textContent = r.online
-        ? `✓ Connected (${r.latencyMs} ms${r.cameras.length ? ` · ${r.cameras.join(', ')}` : ''})`
-        : 'Offline (normal when away from Armory Wi-Fi)';
-    }
   };
-  void runCamProbe(false);
+  void runCamProbe();
   const offSet = settingsChanged.on(paintFtpBox);
   const offWb = wallboard.changed.on(paintFtpBox);
   const offVx = voice.changed.on(paintFtpBox);
   const offCam = gymCam.changed.on(paintFtpBox);
   const offUpd = appUpdater.changed.on(paintFtpBox);
-  void wallboard.refreshStatus();
   void voice.refreshRoomStatus();
-  void voice.fetchAbSummary();
   if (hasKey()) void syncAthleteFtp(false).catch(() => {});
 
   const onClick = (e: Event) => {
@@ -448,23 +395,18 @@ export function settingsScreen(root: HTMLElement): () => void {
     }
     const tg = t.closest<HTMLElement>('[data-tog]');
     if (tg) {
-      const name = tg.dataset.tog as 'ftpAutoSync' | 'metroAutoMute' | 'chime' | 'haptics' | 'simulator' | 'gymCamEnabled' | 'gymCamAutoPr' | 'gymCamBuddyMode' | 'wallboardRelayEnabled' | 'voiceRoomEnabled' | 'voiceReadback' | 'autoUpdateApk';
+      const name = tg.dataset.tog as 'ftpAutoSync' | 'metroAutoMute' | 'chime' | 'haptics' | 'gymCamEnabled' | 'gymCamAutoPr' | 'gymCamBuddyMode' | 'wallboardRelayEnabled' | 'voiceRoomEnabled' | 'voiceReadback' | 'autoUpdateApk';
       const on = !getSettings()[name];
       updateSettings({ [name]: on });
       tg.classList.toggle('on', on);
       tg.setAttribute('aria-checked', String(on));
       if (name === 'autoUpdateApk' && on) void appUpdater.checkNow({ auto: true, silent: true });
       if (name === 'ftpAutoSync' && on) void syncAthleteFtp(true).catch(() => {});
-      if (name === 'gymCamEnabled') void runCamProbe(false);
+      if (name === 'gymCamEnabled') void runCamProbe();
       if (name === 'voiceRoomEnabled') void voice.refreshRoomStatus();
       if (name === 'gymCamBuddyMode' && lifts.active) {
         lifts.active.buddyMode = on;
         lifts.saveSession(lifts.active, true);
-      }
-      if (name === 'simulator') {
-        if (on) { hrLink.release(); bikeLink.release(); spinLink.release(); }
-        else sim.stop();
-        ensureSensors({ bike: false });
       }
     }
     if (t.closest('#coachSync')) {
@@ -490,31 +432,17 @@ export function settingsScreen(root: HTMLElement): () => void {
       toast(`Updated Spin targets for ${ftp} W FTP`);
     }
     if (t.closest('#forget')) void forget();
-    if (t.closest('#resetProgs')) {
-      updateSettings({ programOrder: [], programHidden: null, spinProgramOrder: [], spinProgramHidden: null });
-      $('#resetOut', root).textContent = '✓ Back to the default list';
-    }
     if (t.closest('#resetTargets')) {
       updateSettings({ programTargets: {} });
       $('#resetOut', root).textContent = '✓ Cardio targets reset to defaults';
       toast('Cardio targets reset to defaults');
     }
     if (t.closest('#test')) void test();
-    if (t.closest('#wbTog')) void wallboard.setEnabled(!getSettings().wallboardEnabled).then(paintFtpBox);
     if (t.closest('#wbCopy')) {
-      const u = getSettings().wallboardRelayEnabled ? wallboard.relayUrl() : wallboard.status.url;
+      const u = wallboard.relayUrl();
       void navigator.clipboard?.writeText(u).then(() => toast(`Copied ${u}`)).catch(() => toast(u));
     }
     if (t.closest('#vxTog')) void voice.setEnabled(!getSettings().voiceEnabled).then(paintFtpBox);
-    if (t.closest('#vxAbTog')) void voice.setAbCompare(!getSettings().voiceAbCompare).then(paintFtpBox);
-    if (t.closest('#vxShootoutBtn')) void openVoiceAbShootoutSheet(paintFtpBox);
-    if (t.closest('#vxAbReset')) {
-      void voice.resetAbStats(false).then((res) => {
-        if (res) toast('Cleared workout A/B stats');
-        else toast('OptiPlex offline');
-        paintFtpBox();
-      });
-    }
     if (t.closest('#vxRun')) {
       const phrase = $<HTMLInputElement>('#vxTest', root).value.trim();
       if (phrase) {
@@ -563,9 +491,6 @@ export function settingsScreen(root: HTMLElement): () => void {
         toast(res.text);
         paintFtpBox();
       }
-    }
-    if (t.closest('#camTest')) {
-      void runCamProbe(true);
     }
     if (t.closest('#appUpdCheck')) {
       if (!isNative()) toast('Auto-update check runs inside the Android APK');

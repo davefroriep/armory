@@ -14,6 +14,7 @@ import { getSettings, settingsChanged, updateSettings } from '../store/settings'
 import { EQUIPMENT_LABEL, type WorkoutMeta } from '../types';
 import { ICON, esc, syncModalInert, wireModalBackdrop } from './dom';
 import { equipmentProgramCard, revFooter, topbar, wireCalendar, wireChips } from './chrome';
+import { toast } from './lifts/kit';
 import { openStepSheet } from './program';
 
 function programCard(
@@ -204,7 +205,7 @@ function bikeEquipmentScreen(root: HTMLElement, eq: 'airbike' | 'spin'): () => v
           <h2 class="sec">PROGRAMS</h2>
           <div class="sec-acts">
             <button class="btn sm ${guest ? 'guest-on' : ''}" type="button" id="guestToggle">${guest ? 'Guest ON' : 'Guest'}</button>
-            ${guest ? '' : `<button class="btn sm ${editing ? 'primary' : ''}" type="button" id="reorder">${editing ? 'Done' : 'Reorder'}</button>`}
+            ${guest ? '' : `${editing ? '<button class="btn sm" type="button" id="resetProgOrder">Reset</button>' : ''}<button class="btn sm ${editing ? 'primary' : ''}" type="button" id="reorder">${editing ? 'Done' : 'Reorder'}</button>`}
           </div>
         </div>
         <div class="progs">${list}</div>
@@ -248,6 +249,11 @@ function bikeEquipmentScreen(root: HTMLElement, eq: 'airbike' | 'spin'): () => v
       paint();
       return;
     }
+    if (t.closest('#resetProgOrder')) {
+      updateSettings({ [orderKey]: [], [hiddenKey]: null });
+      toast('Program list reset to default');
+      return;
+    }
     const act = t.closest<HTMLElement>('[data-act]');
     if (act) {
       const id = act.closest<HTMLElement>('[data-id]')!.dataset.id!;
@@ -277,7 +283,7 @@ function bikeEquipmentScreen(root: HTMLElement, eq: 'airbike' | 'spin'): () => v
   let lastErgClearAt = 0;
   const offBikeFrame = eq === 'spin'
     ? bikeFrame.on(() => {
-        if (dead || getSettings().simulator || !spinLink.connected || live.mode !== 1) return;
+        if (dead || !spinLink.connected || live.mode !== 1) return;
         const now = Date.now();
         if (now - lastErgClearAt <= 2000) return;
         lastErgClearAt = now;

@@ -65,8 +65,7 @@ function renderSparkline(
 export function openHrSheet(): void {
   if (activeHrSheet) return;
 
-  const s = getSettings();
-  if (!s.simulator && !hrLink.connected && hrLink.hasDevice && hrLink.state !== 'unsupported') {
+  if (!hrLink.connected && hrLink.hasDevice && hrLink.state !== 'unsupported') {
     hrLink.kick();
   }
 
@@ -129,17 +128,15 @@ export function openHrSheet(): void {
     const zCol = z ? ZONE_COLOR[z.z] : '#8a94a3';
     const zLabel = z ? `Z${z.z} · ${ZONE_NAME[z.z]} · ${Math.round(z.pct * 100)}%` : 'No live signal';
 
-    const statusTxt = cfg.simulator
-      ? 'Simulator · Polar H10'
-      : hrLink.state === 'unsupported'
-        ? 'Bluetooth unavailable'
-        : hrLink.connected
-          ? `${hrLink.deviceName || 'Polar H10'} · connected`
-          : hrLink.state === 'connecting' || hrLink.state === 'lost'
-            ? `${hrLink.deviceName || 'Polar H10'} · reconnecting…`
-            : hrLink.hasDevice
-              ? `${hrLink.deviceName || 'Polar H10'} · disconnected`
-              : 'Polar H10 not paired';
+    const statusTxt = hrLink.state === 'unsupported'
+      ? 'Bluetooth unavailable'
+      : hrLink.connected
+        ? `${hrLink.deviceName || 'Polar H10'} · connected`
+        : hrLink.state === 'connecting' || hrLink.state === 'lost'
+          ? `${hrLink.deviceName || 'Polar H10'} · reconnecting…`
+          : hrLink.hasDevice
+            ? `${hrLink.deviceName || 'Polar H10'} · disconnected`
+            : 'Polar H10 not paired';
 
     const pts2m = recentHrPoints(120_000, now);
     const drop = hrDropStats(pts2m, hr, now, 60_000);
@@ -171,7 +168,7 @@ export function openHrSheet(): void {
     const totalSec = Math.max(1, secs.slice(1).reduce((a, b) => a + b, 0));
 
     q('hrHero').style.setProperty('--zc', zCol);
-    q('hrDot').className = hrLink.connected || cfg.simulator ? 'on' : '';
+    q('hrDot').className = hrLink.connected ? 'on' : '';
     q('hrConnTxt').textContent = statusTxt;
     const zp = q('hrZpill');
     zp.style.color = zCol;
@@ -196,7 +193,7 @@ export function openHrSheet(): void {
       q(`hrZsec${zn}`).textContent = mmss(secs[zn]);
     }
 
-    const showConnBtn = !cfg.simulator && !hrLink.connected && hrLink.state !== 'unsupported';
+    const showConnBtn = !hrLink.connected && hrLink.state !== 'unsupported';
     const connBtn = q('hrConnBtn');
     connBtn.hidden = !showConnBtn;
     if (showConnBtn) connBtn.textContent = hrLink.hasDevice ? 'Reconnect Polar H10' : 'Pair Polar H10';
