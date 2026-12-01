@@ -130,6 +130,11 @@ export function formatWakeDisplay(raw?: string | null): string {
     .join(' ');
 }
 
+type ReplayHandler = (req: { exQuery?: string; setNum?: number; slow?: boolean; close?: boolean }) => Promise<string | null> | string | null;
+
+/** A replay asked for before the workout screen/handler was ready is held this long, then run. */
+const PENDING_REPLAY_TTL_MS = 12_000;
+
 class VoiceController {
   cursor: CursorRef | null = null;
   armedUntilMs = 0;
@@ -152,7 +157,13 @@ class VoiceController {
   holdStarter: ((exUid: string, setId: string, seconds?: number) => boolean) | null = null;
   finishTrigger: (() => void) | null = null;
   camHandler: ((mode: 'arm' | 'clip_last' | 'guest', camera?: string) => Promise<string | null> | string | null) | null = null;
-  replayHandler: ((req: { exQuery?: string; setNum?: number; slow?: boolean; close?: boolean }) => Promise<string | null> | string | null) | null = null;
+  private _replayHandler: ReplayHandler | null = null;
+  private pendingReplay: { intent: VoiceIntent; atMs: number } | null = null;
+  get replayHandler(): ReplayHandler | null { return this._replayHandler; }
+  set replayHandler(h: ReplayHandler | null) {
+    this._replayHandler = h;
+    if (h) setTimeout(() => this.flushPendingReplay(), 0);
+  }
   switchViewHandler: (() => { ok: boolean; text: string; speech: string }) | null = null;
   buddyHandler: ((on?: boolean) => string | null) | null = null;
 
@@ -1199,6 +1210,14 @@ class VoiceController {
     return n;
   }
 
+  private flushPendingReplay(): void {
+    const p = this.pendingReplay;
+    if (!p || !this._replayHandler) return;
+    this.pendingReplay = null;
+    if (Date.now() - p.atMs > PENDING_REPLAY_TTL_MS) return;
+    this.runIntent(p.intent);
+  }
+
   private runIntent(intent: VoiceIntent): VoiceActionNotice {
     this.syncCursorToSession();
     if (intent.kind === 'arm_wake') {
@@ -1219,6 +1238,10 @@ class VoiceController {
     const fallbackSpeech = defaultReadbackForIntent(intent);
     this.armedUntilMs = 0;
     const s = lifts.active;
+    if (s && (intent.kind === 'wb_replay') && !this.replayHandler) {
+      this.pendingReplay = { intent, atMs: Date.now() };
+      return this.notice('Replay queued…', 'info', false, null);
+    }
     if (!s) {
       return this.notice('Start a Strength workout to use voice set commands', 'warn', true, 'Start a workout first');
     }
@@ -1279,6 +1302,10 @@ class VoiceController {
     }
     if (intent.kind === 'wb_replay' || intent.kind === 'wb_close_replay') {
       if (!this.replayHandler) {
+        if (intent.kind === 'wb_replay') {
+          this.pendingReplay = { intent, atMs: Date.now() };
+          return this.notice('Replay queued…', 'info', false, null);
+        }
         return this.notice('Open active Strength workout to replay on TV', 'warn', true, 'Open a workout first');
       }
       const req = intent.kind === 'wb_close_replay'

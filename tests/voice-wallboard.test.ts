@@ -906,6 +906,9 @@ describe('wallboard snapshot & routing', () => {
     expect(parseVoiceTranscript('Armory switch views alright guys')).toEqual({ kind: 'wb_switch_view' });
     expect(parseVoiceTranscript('Armory switch to bench')).toEqual({ kind: 'jump_ex', target: 'bench' });
     expect(parseVoiceTranscript('Armory close video')).toEqual({ kind: 'wb_close_replay' });
+    expect(parseVoiceTranscript('Armory cancel playback')).toEqual({ kind: 'wb_close_replay' });
+    expect(parseVoiceTranscript('Armory stop playback')).toEqual({ kind: 'wb_close_replay' });
+    expect(parseVoiceTranscript('stop the playback', { armed: true })).toEqual({ kind: 'wb_close_replay' });
     expect(parseVoiceTranscript('Armory guest record')).toEqual({ kind: 'cam_guest' });
     expect(parseVoiceTranscript('Armory guest smith')).toEqual({ kind: 'cam_guest', camera: 'Smith Cam' });
     expect(parseVoiceTranscript('Armory guest fly')).toEqual({ kind: 'cam_guest', camera: 'Fly Machine Cam' });

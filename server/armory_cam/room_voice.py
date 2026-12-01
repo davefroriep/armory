@@ -537,7 +537,7 @@ def build_whisper_prompt(wake_word: str, bias_phrases: Sequence[str] = ()) -> tu
     hotwords = ", ".join([
         wake_cap, "record this", "done", "check", "start hold", "skip rest", "next exercise",
         "go to exercise", "add set", "undo", "uncheck", "clear", "cancel", "nevermind",
-        "back", "rack", "smith", "replay", "switch views", "play music",
+        "back", "rack", "smith", "replay", "cancel playback", "stop playback", "close video", "switch views", "play music",
         "lights", "PR", "open the gym", "close the gym", "shut down",
         *extras[:6],
     ])
@@ -2290,7 +2290,7 @@ def looks_like_workout_app_command(text: str, wake_word: str = "hey armory") -> 
     if not tail:
         return False
     # Video/buddy commands containing "close" or "guest" still belong to the workout app
-    if re.search(r"\b(?:close\s+video|guest\s+(?:record|recording|rack|smith))\b", tail):
+    if re.search(r"\b(?:close\s+video|(?:cancel|stop|end)\s+(?:the\s+)?(?:playback|replay|video)|guest\s+(?:record|recording|rack|smith))\b", tail):
         return True
     # Never alert "App not connected" on room/gym open/close/stop/chatter commands
     if re.search(r"\b(?:open|close|shut\s*down|power\s*(?:on|off|down)|guests?|welcome|lights?)\b", tail):
@@ -2476,6 +2476,7 @@ class RoomVoiceService:
         self._chime_fn: Callable[[str], bool] | None = None
         self._commit_chime_cache: tuple[np.ndarray, int] | None = None
         self._last_commit_chime_mono: float = 0.0
+        self._last_ready_chime_mono: float = 0.0
         self._allow_hardware_audio = allow_hardware_audio
         self._house_audio_router = house_audio_router
         self._local_command_handler = local_command_handler
@@ -3092,7 +3093,9 @@ class RoomVoiceService:
             self._bump_status_locked()
             return self.status_dict()
 
-    def trigger_manual_wake(self, *, source: str = "bt_button", arm_window_ms: int = 7_500) -> dict[str, Any]:
+    def trigger_manual_wake(
+        self, *, source: str = "bt_button", arm_window_ms: int = 7_500, chime: bool = True
+    ) -> dict[str, Any]:
         """Arm the S330 mic & duck Denon immediately on hardware trigger (zero wake word required)."""
         now_ms = int(time.time() * 1000)
         win_ms = max(3_000, int(arm_window_ms))
@@ -3152,7 +3155,8 @@ class RoomVoiceService:
                 float(duck_info.get("fromDb") or 0.0),
                 float(duck_info.get("toDb") or 0.0),
             )
-        self.play_ready_chime()
+        if chime:
+            self.play_ready_chime()
         self._log_voice_event(
             "manual_wake",
             {
@@ -3213,36 +3217,47 @@ class RoomVoiceService:
                 self.seq += 1
                 self._cond.notify_all()
 
-        self._cancel_wake_duck_release_timer()
-        ducked = False
-        duck_info: dict[str, Any] = {}
-        begin_fn = self._wake_duck_cbs.get("begin")
-        if callable(begin_fn):
+        # Duck + ready chime run off the HTTP request thread so the clicker's blocking POST returns
+        # immediately and its single-threaded web server can serve the mic stream right away
+        # (previously the user's first words after the chime were lost while the duck/chime finished).
+        side_done = threading.Event()
+
+        def _arm_side_effects() -> None:
+            ducked = False
+            duck_info: dict[str, Any] = {}
             try:
-                res = begin_fn()
-                if isinstance(res, dict):
-                    duck_info = res
-                    ducked = bool(res.get("ducked"))
-            except Exception as exc:
-                self.log.debug("Remote mic duck begin error: %s", exc)
-        with self.lock:
-            if ducked:
-                self._wake_duck_held = True
-                self._release_wake_duck_on_play_done = False
-            self._bump_status_locked()
-        self.play_ready_chime()
-        self._log_voice_event(
-            "remote_mic_wake",
-            {
-                "source": clean_src,
-                "micUrl": mic_url,
-                "maxSec": max_sec,
-                "silenceStopSec": silence_stop_sec,
-                "leadDelayMs": lead_delay_ms,
-                "ducked": bool(ducked),
-                "dropDb": round(float(duck_info.get("dropDb") or 0.0), 1),
-            },
-        )
+                self._cancel_wake_duck_release_timer()
+                begin_fn = self._wake_duck_cbs.get("begin")
+                if callable(begin_fn):
+                    try:
+                        res = begin_fn()
+                        if isinstance(res, dict):
+                            duck_info = res
+                            ducked = bool(res.get("ducked"))
+                    except Exception as exc:
+                        self.log.debug("Remote mic duck begin error: %s", exc)
+                with self.lock:
+                    if ducked and self._remote_mic_gen == gen:
+                        self._wake_duck_held = True
+                        self._release_wake_duck_on_play_done = False
+                    self._bump_status_locked()
+                self.play_ready_chime()
+                self._log_voice_event(
+                    "remote_mic_wake",
+                    {
+                        "source": clean_src,
+                        "micUrl": mic_url,
+                        "maxSec": max_sec,
+                        "silenceStopSec": silence_stop_sec,
+                        "leadDelayMs": lead_delay_ms,
+                        "ducked": bool(ducked),
+                        "dropDb": round(float(duck_info.get("dropDb") or 0.0), 1),
+                    },
+                )
+            finally:
+                side_done.set()
+
+        threading.Thread(target=_arm_side_effects, name="armory-remote-wake-fx", daemon=True).start()
 
         def _worker() -> None:
             if lead_delay_ms > 0:
@@ -3290,12 +3305,17 @@ class RoomVoiceService:
             except Exception as exc:
                 self.log.warning("Remote mic pull failed (%s -> %s); falling back to S330", mic_url, exc)
 
+            side_done.wait(2.0)
             if not http_ok or len(audio16) < int(0.25 * SAMPLE_RATE_16K):
                 with self.lock:
                     if self._remote_mic_gen != gen:
                         return
                     self._mute_until_mono = 0.0
-                self.trigger_manual_wake(source=f"{clean_src}_fallback", arm_window_ms=int(round(max_sec * 1000.0)))
+                self.trigger_manual_wake(
+                    source=f"{clean_src}_fallback",
+                    arm_window_ms=int(round(max_sec * 1000.0)),
+                    chime=False,
+                )
                 return
 
             if not stats.get("speech_detected"):
@@ -4582,6 +4602,12 @@ class RoomVoiceService:
             return False
         if self._detector.is_user_speaking():
             return False
+        now_chime = time.monotonic()
+        with self.lock:
+            # Dedupe: remote-mic fallback / double clicker presses must never stutter the chime.
+            if (now_chime - self._last_ready_chime_mono) < 0.9:
+                return True
+            self._last_ready_chime_mono = now_chime
         sr = 48_000
         n1 = int(sr * 0.055)
         n2 = int(sr * 0.065)

@@ -101,7 +101,7 @@ export const VOICE_COMMAND_GROUPS: readonly { title: string; slot?: VoiceAliasSl
   {
     title: 'Wallboard TV Video Replay',
     slot: 'wb_replay',
-    examples: ['replay', 'replay slow', 'play set 2', 'play bench set 3', 'switch views', 'close video'],
+    examples: ['replay', 'replay slow', 'play set 2', 'play bench set 3', 'switch views', 'close video', 'cancel playback', 'stop playback'],
   },
   {
     title: 'Workout & Undo',
@@ -372,6 +372,7 @@ function parseLeadingNoisyTail(tail: string, rpe?: number): VoiceIntent | null {
   if (/^(?:delete|remove|drop|clear)\s+(?:all\s+|the\s+)?(?:empty|unlogged|unfinished|remaining)\s+sets?\b/.test(tail)) {
     return { kind: 'delete_empty_sets' };
   }
+  if (/^(?:cancel|stop|end|close)\s+(?:the\s+)?(?:replay|playback|play\s*back|video|clip)\b/.test(tail)) return { kind: 'wb_close_replay' };
   if (/^(?:cancel|never\s*mind|forget\s+it)\b/.test(tail)) return { kind: 'cancel_listen' };
   if (/^uncheck\b/.test(tail)) return { kind: 'uncheck_set' };
   if (/^clear(?:\s+(?:this|that|current)?(?:\s+(?:set|data|row|numbers?))?)?\b/.test(tail)) return { kind: 'clear_set' };
@@ -465,7 +466,7 @@ function parseBodytail(tailRaw: string, customAliases?: CustomVoiceAliases, allo
   if (/^resume(?:\s+workout)?$/.test(tail)) return { kind: 'resume_workout' };
   if (/^(?:finish|end|complete)\s+workout$/.test(tail)) return { kind: 'finish_workout' };
 
-  if (/^(?:close|stop|hide|exit|dismiss)\s+(?:replay|video|clip|tv)$/.test(tail)) {
+  if (/^(?:close|stop|hide|exit|dismiss|cancel|end|kill)\s+(?:the\s+)?(?:replay|playback|play\s*back|video|clip|tv)$/.test(tail)) {
     return { kind: 'wb_close_replay' };
   }
   if (/^(?:(?:switch|change|toggle|cycle|swap)\s+(?:the\s+)?(?:to\s+(?:the\s+)?)?(?:(?:next|other|another)\s+)?(?:views?|angles?|cameras?)|(?:next|other|another)\s+(?:view|angle|camera))$/.test(tail)) {
