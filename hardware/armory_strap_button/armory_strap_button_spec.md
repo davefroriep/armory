@@ -48,7 +48,15 @@
 
 ---
 
-## 2. Bill of Materials (BOM)"
+"### Rev v3.7 — Softer Wing Corners (Base only)
+
+- Outer wing corner radius R = 3.80 → 5.00 mm (min. corner material ≈ 2.6 mm vs 3.0 mm straight bar/arm — still fully structural).
+-  .60 mm bullnose round on the entire top outer wing rim; arm top-edge eases  .65 → 1.00 mm along the buttress, tip eased  .60 mm to match.
+- Z=0 edge count 65; mated Lid interference unchanged ( .072 mm³). File rmoryclicker_v37_base.step replaces 36.
+
+---
+
+## 2. Bill of Materials (BOM)""
 
 | Ref | Component | Qty | Dimensions / Spec | Purpose / Sourcing |
 |---|---|---|---|---|

@@ -80,6 +80,8 @@ BASE_CHEST_CHAMFER = 2.30     # Deep 45-deg chest-side boat-hull bevel on Base -
 PEBBLE_FILLET_R = 2.00        # Base shoulder tangent roll (z_span=1.414mm < 1.50mm -> DRC 14 clean)
 LID_PEBBLE_CHAMFER = 1.65     # Deep 45-deg top soap-bar lead-in chamfer on Lid
 LID_PEBBLE_FILLET_R = 2.60    # Deep full-radius soap-bar dome roll on Lid (dz=2.73mm)
+WING_OUTER_R = 5.00           # v3.7: soft outer wing corner radius (was 3.80)
+WING_TOP_ROUND = 0.60         # v3.7: bullnose round on the top outer wing rim
 WING_CHEST_CHAMFER = 0.70     # 45-deg chest-side bevel around closed outer oval bar (meets r_arc=0.80 at Z=0.70)
 
 WALL_X_L = 4.30
@@ -264,8 +266,8 @@ def _build_snap_tongue_with_custom_barb(tongue_solid, lid_clr_solid, h_shelf):
 def _add_rounded_strap_wings(base, h_buttress):
     """Indestructible Closed Un-Slotted Strap Loops w/ Full-Height Tapered Triangle Side Bridge Buttresses."""
     # A. Outer-only-rounded wing blanks (R=3.80 mm ONLY on outer wing tips; inner body-side edges stay deep into R=6.50 hull)
-    left_wing = _outer_rounded_rect_prism(-WING_EXT, CORNER_R, Y_MIN, Y_MAX, 0.0, WING_H, 3.80, "-X")
-    right_wing = _outer_rounded_rect_prism(ENC_L - CORNER_R, ENC_L + WING_EXT, Y_MIN, Y_MAX, 0.0, WING_H, 3.80, "+X")
+    left_wing = _outer_rounded_rect_prism(-WING_EXT, CORNER_R, Y_MIN, Y_MAX, 0.0, WING_H, WING_OUTER_R, "-X")
+    right_wing = _outer_rounded_rect_prism(ENC_L - CORNER_R, ENC_L + WING_EXT, Y_MIN, Y_MAX, 0.0, WING_H, WING_OUTER_R, "+X")
     wings_solid = None
     for wg, x_inner_face in ((left_wing, CORNER_R), (right_wing, ENC_L - CORNER_R)):
         wg_bot = [
@@ -275,6 +277,13 @@ def _add_rounded_strap_wings(base, h_buttress):
             and not (abs(e.bounding_box().min.X - x_inner_face) < 0.05 and abs(e.bounding_box().max.X - x_inner_face) < 0.05)
         ]
         wgc = chamfer(wg_bot, length=WING_CHEST_CHAMFER)
+        wg_top = [
+            e for e in wgc.edges()
+            if abs(e.bounding_box().min.Z - WING_H) < 0.05
+            and abs(e.bounding_box().max.Z - WING_H) < 0.05
+            and not (abs(e.bounding_box().min.X - x_inner_face) < 0.05 and abs(e.bounding_box().max.X - x_inner_face) < 0.05)
+        ]
+        wgc = fillet(wg_top, radius=WING_TOP_ROUND)
         wings_solid = wgc if wings_solid is None else (wings_solid + wgc)
 
     # B. Full-height tapered triangle side bridge arms along |Y| in [16.30, 19.30] (h_buttress at pod wall -> 1.50 mm tip)
@@ -286,8 +295,8 @@ def _add_rounded_strap_wings(base, h_buttress):
         (+CORNER_R, 0.0),
     ]
     arm_xz_r = [(ENC_L - x, z) for (x, z) in reversed(arm_xz_l)]
-    fp_l = _outer_rounded_rect_prism(-WING_EXT, CORNER_R, Y_MIN, Y_MAX, -1.0, h_buttress + 1.0, 3.80, "-X")
-    fp_r = _outer_rounded_rect_prism(ENC_L - CORNER_R, ENC_L + WING_EXT, Y_MIN, Y_MAX, -1.0, h_buttress + 1.0, 3.80, "+X")
+    fp_l = _outer_rounded_rect_prism(-WING_EXT, CORNER_R, Y_MIN, Y_MAX, -1.0, h_buttress + 1.0, WING_OUTER_R, "-X")
+    fp_r = _outer_rounded_rect_prism(ENC_L - CORNER_R, ENC_L + WING_EXT, Y_MIN, Y_MAX, -1.0, h_buttress + 1.0, WING_OUTER_R, "+X")
     for arm_pts, fp in ((arm_xz_l, fp_l), (arm_xz_r, fp_r)):
         for y0_a, y1_a in ((Y_MIN, -0.5 * SLOT_LEN_Y), (+0.5 * SLOT_LEN_Y, Y_MAX)):
             arm = extrude(
@@ -328,9 +337,9 @@ def _add_rounded_strap_wings(base, h_buttress):
                 return make_face(Plane.YZ.offset(xp) * Polyline(*pts, close=True))
 
             top_stations = [
-                (x_tip, WING_H, 0.05),
-                (x_wall, h_buttress, 0.65),
-                (x_in, h_buttress, 0.65),
+                (x_tip, WING_H, WING_TOP_ROUND),
+                (x_wall, h_buttress, 1.00),
+                (x_in, h_buttress, 1.00),
             ]
             for idx_s in range(len(top_stations) - 1):
                 xa, za, ba = top_stations[idx_s]
@@ -1207,7 +1216,7 @@ def main():
         assert vol < 0.15, f"Mated collision in {lbl}: {vol:.4f} mm^3"
 
     exports = [
-        ("armoryclicker_v36_base.step", b31),
+        ("armoryclicker_v37_base.step", b31),
         ("armoryclicker_v35_lid_a2_corner_opp.step", v31_lids["v35_a2"][1]),
         ("armoryclicker_v35f_lid_a2_fatbtn.step", v31_lids["v35f_a2"][1]),
     ]
