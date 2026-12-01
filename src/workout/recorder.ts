@@ -195,7 +195,7 @@ export class Recorder {
       this.lastKcal = kcal;
       const s: Sample = {
         t: this.nextT, w, cad, hr, dist, kcal, tr: targetRpm,
-        ...(g && g.fresh ? { lat: g.lat, lon: g.lon } : {}),
+        ...(g && g.fresh ? { lat: g.lat, lon: g.lon, ...(g.alt != null ? { alt: g.alt } : {}) } : {}),
       };
       this.samples.push(s);
       batch.push(s);
