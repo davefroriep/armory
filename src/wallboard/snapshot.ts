@@ -68,8 +68,19 @@ export interface WallboardLiftExerciseSummary {
   isPrescribedLoad: boolean;
 }
 
+/** Per-set Gym Cam tile: red = recording (live), yellow = saving (live), blue = committed clip. */
+export interface WallboardSetClip {
+  state: 'rec' | 'saving' | 'ready';
+  camera: string;
+  liveUrl?: string;
+  url?: string;
+  trimStartSec?: number;
+  trimEndSec?: number;
+}
+
 export interface WallboardSetSlot {
   label: string;
+  clip?: WallboardSetClip;
   state: 'done' | 'active' | 'queued';
   targeted?: boolean;
   kind: 'n' | 'w' | 'd' | 'f';
@@ -242,6 +253,7 @@ export interface WallboardBuildInput {
   hr: { bpm: number; fresh: boolean; recentPoints: { at: number; hr: number }[] };
   voice: { listening: boolean; armed: boolean; wakeWord?: string; banner: WallboardVoiceBanner | null; cursor: CursorRef | null };
   camera?: WallboardCameraState | null;
+  clipOf?: (set: LiftSet) => WallboardSetClip | null;
   cardioSnap: WallboardCardioSnapshot | null;
   holdSnap: ActiveHoldSnapshot | null;
   replaySnap?: WallboardReplayState | null;
@@ -304,6 +316,7 @@ function formatSetSlot(
   prev: LiftSet | null,
   u: 'lb' | 'kg',
   targeted = false,
+  clip: WallboardSetClip | null = null,
 ): WallboardSetSlot {
   let weightVal = '';
   let weightPlaceholder = `___ ${u}`;
@@ -328,6 +341,7 @@ function formatSetSlot(
     label,
     state,
     ...(targeted ? { targeted: true } : {}),
+    ...(clip ? { clip } : {}),
     kind: x.kind,
     exType: ex.type,
     weightVal,
@@ -492,7 +506,7 @@ function buildLiftStage(
           ? 'active'
           : 'queued';
       const prev = prevSetFor(prevSe, se, idx);
-      return formatSetSlot(x, setLab, state, ex, rx, prev, u, isActive && idx === curPtr.setIdx);
+      return formatSetSlot(x, setLab, state, ex, rx, prev, u, isActive && idx === curPtr.setIdx, inp.clipOf?.(x) ?? null);
     });
 
     stations.push({

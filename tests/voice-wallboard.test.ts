@@ -406,6 +406,32 @@ describe('wallboard snapshot & routing', () => {
     expect(parentHash('#/wallboard')).toBe('#/settings');
   });
 
+  it('attaches per-set Gym Cam clip tiles (rec / saving / ready) to wallboard set rows', () => {
+    const exs = mkUpper1();
+    exs[0].sets[0].done = true;
+    const session = {
+      id: 's2', name: 'Upper 1', routineId: null, eventId: null, startMs: 1_000_000, endMs: null,
+      status: 'active', started: true, exs, rpe: null, bwKg: 88.5,
+    } as LiftSession;
+    const ids = exs[0].sets.map((x) => x.id);
+    const clipOf = (set: { id: string }) =>
+      set.id === ids[0] ? { state: 'ready' as const, camera: 'Rack', url: 'http://192.168.1.152:8766/clips/a.mp4' }
+        : set.id === ids[1] ? { state: 'rec' as const, camera: 'Rack', liveUrl: 'http://192.168.1.152:8766/api/stream?camera=Rack%20Cam&cropped=1' }
+          : null;
+    const snap = buildWallboardSnapshot({
+      now: 2_000_000,
+      settings: { hrMax: 180, recoveryHrPct: 72, voiceEnabled: true, voiceWakeWord: 'armory', queue: defaultQueueState() },
+      unit: 'lb',
+      hr: { bpm: 118, fresh: true, recentPoints: [] },
+      voice: { listening: true, armed: false, banner: null, cursor: null },
+      cardioSnap: null, holdSnap: null, activeSession: session, elapsedSec: 600, rest: null,
+      todayItems: [], routines: PHASE1_ROUTINES, exOf, prevOf: () => null, clipOf,
+    });
+    const rows = snap.lift!.stage!.stations.flatMap((s) => s.sets);
+    expect(rows.some((r) => r.clip?.state === 'ready' && r.clip.url?.endsWith('a.mp4'))).toBe(true);
+    expect(rows.some((r) => r.clip?.state === 'rec' && r.clip.liveUrl?.includes('/api/stream'))).toBe(true);
+    expect(rows.filter((r) => r.clip).length).toBe(2);
+  });
   it('builds Cardio & Standby modes cleanly', () => {
     const settings = {
       hrMax: 180,

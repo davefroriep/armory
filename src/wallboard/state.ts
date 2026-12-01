@@ -10,10 +10,11 @@ import { calendar } from '../intervals/calendar';
 import { allMeta } from '../store/db';
 import { getSettings } from '../store/settings';
 import type { WorkoutMeta } from '../types';
+import type { LiftSet } from '../lifts/types';
 import {
   buildWallboardSnapshot, type ActiveHoldSnapshot, type WallboardCameraState, type WallboardCardioSnapshot,
   type WallboardHrState, type WallboardLiftExerciseSummary, type WallboardReplayState,
-  type WallboardStandbyCompletedItem, type WallboardState,
+  type WallboardSetClip, type WallboardStandbyCompletedItem, type WallboardState,
 } from './snapshot';
 
 export type {
@@ -26,6 +27,7 @@ let holdSnap: ActiveHoldSnapshot | null = null;
 let replaySnap: WallboardReplayState | null = null;
 let cachedCardioMetas: WorkoutMeta[] = [];
 let cachedCardioSig = '';
+let lastLiveClip: { setId: string; cam: string } | null = null;
 export const wallboardSnapChanged = new Emitter<void>();
 
 /** Refreshes cached saved cardio metas from IndexedDB so Standby reflects completed cardio today synchronously. */
@@ -85,6 +87,31 @@ export function buildWallboardState(now = Date.now()): WallboardState {
       }
     : null;
 
+  if (camArmed) lastLiveClip = { setId: camArmed.setId, cam: camArmed.camera || camArmed.cameras[0] || '' };
+  const clipOf = (set: LiftSet): WallboardSetClip | null => {
+    if (gymCam.isArmed(set.id) && camArmed) {
+      const cam = camArmed.camera || camArmed.cameras[0] || '';
+      return cam ? { state: 'rec', camera: shortCamLabel(cam), liveUrl: gymCam.streamUrl(cam) } : null;
+    }
+    if (gymCam.isSaving(set.id) && lastLiveClip?.setId === set.id && lastLiveClip.cam) {
+      return { state: 'saving', camera: shortCamLabel(lastLiveClip.cam), liveUrl: gymCam.streamUrl(lastLiveClip.cam) };
+    }
+    for (const vid of set.vids ?? []) {
+      const m = lifts.videos.get(vid);
+      const url = m ? gymCam.resolveLanUrl(m.lanUrl) : '';
+      if (m && url) {
+        return {
+          state: 'ready',
+          camera: shortCamLabel(m.camera || ''),
+          url,
+          ...(m.trimStartSec ? { trimStartSec: m.trimStartSec } : {}),
+          ...(m.trimEndSec ? { trimEndSec: m.trimEndSec } : {}),
+        };
+      }
+    }
+    return null;
+  };
+
   const st = getSettings();
   return buildWallboardSnapshot({
     now,
@@ -99,6 +126,7 @@ export function buildWallboardState(now = Date.now()): WallboardState {
       cursor: voice.cursor,
     },
     camera,
+    clipOf,
     cardioSnap,
     holdSnap,
     replaySnap,

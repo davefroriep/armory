@@ -201,6 +201,11 @@ class GymCamController {
     this.changed.emit();
   }
 
+  /** Live MJPEG (station-cropped) stream URL for the Wallboard TV set tiles. */
+  streamUrl(camera: string): string {
+    return `/api/stream?camera=&cropped=1`;
+  }
+
   snapshotUrl(camera?: string): string {
     const q = camera ? `?camera=${encodeURIComponent(camera)}&t=${Date.now()}` : `?t=${Date.now()}`;
     return `${this.baseUrl()}/api/snapshot${q}`;

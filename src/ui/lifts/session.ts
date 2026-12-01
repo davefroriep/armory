@@ -1743,6 +1743,14 @@ function build(root: HTMLElement, id?: string): () => void {
       const n = se.sets.slice(0, idx + 1).filter((x) => x.kind !== 'w').length;
       const setLabel = set.kind === 'w' ? 'Warm-up' : `Set ${n}`;
       const effCams = camsForEx(se);
+      if (gymCam.isSaving(set.id)) {
+        // Replay asked for while the clip is still yellow (saving): hold the command until it turns blue.
+        toast('Replay queued — clip still saving…');
+        const t0 = Date.now();
+        while (gymCam.isSaving(set.id) && Date.now() - t0 < 30_000 && !dead) {
+          await new Promise((r) => setTimeout(r, 200));
+        }
+      }
       let setClips = (set.vids ?? []).map((vidId) => lifts.videos.get(vidId)).filter((v): v is VideoMeta => !!v);
       let views = orderedRecordedViews(setClips, effCams);
       let meta = views[0];

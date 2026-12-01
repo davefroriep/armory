@@ -111,7 +111,17 @@ export const WALLBOARD_HTML = `<!doctype html>
   .s-row.active { background:rgba(56,189,248,.12); border:1.5px solid var(--blue); }
   .s-row.done { background:rgba(15,23,36,.75); border-color:rgba(34,197,94,.22); }
   .s-row.queued { opacity:.68; }
-  .s-tag { font-size:clamp(11px,1.15vw,15px); font-weight:800; letter-spacing:.06em; color:var(--mut); min-width:58px; font-variant-numeric:tabular-nums; }
+.s-row.hasclip { grid-template-columns:auto 1fr auto auto; }
+.s-clip { display:block; width:clamp(84px,9.5vw,136px); aspect-ratio:16/9; border-radius:8px; }
+#clipLayer { position:fixed; left:0; top:0; width:0; height:0; z-index:30; pointer-events:none; }
+.clip-el { position:fixed; box-sizing:border-box; border-radius:8px; overflow:hidden; border:2px solid var(--blue); background:#05080d; }
+.clip-el.rec { border-color:var(--red); box-shadow:0 0 14px rgba(239,68,68,.6); }
+.clip-el.saving { border-color:var(--amber); box-shadow:0 0 14px rgba(245,158,11,.5); }
+.clip-el.ready { border-color:var(--blue); }
+.clip-el img, .clip-el video { width:100%; height:100%; object-fit:cover; display:block; }
+.clip-el b { position:absolute; left:3px; top:3px; font-size:10px; font-weight:900; letter-spacing:.06em; padding:1px 6px; border-radius:4px; background:rgba(0,0,0,.65); color:#fff; }
+.clip-el.rec b { background:var(--red); }
+.clip-el.saving b { background:var(--amber); color:#111; }  .s-tag { font-size:clamp(11px,1.15vw,15px); font-weight:800; letter-spacing:.06em; color:var(--mut); min-width:58px; font-variant-numeric:tabular-nums; }
   .s-row.active .s-tag { color:var(--blue); }
   .s-slots { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-variant-numeric:tabular-nums; }
   .s-x { font-size:clamp(14px,1.6vw,22px); font-weight:800; color:var(--mut); }
@@ -269,6 +279,7 @@ export const WALLBOARD_HTML = `<!doctype html>
 </div>
 <div class="rec-halo" id="recHalo" aria-hidden="true"></div>
 <div class="stale-banner" id="staleBanner"></div>
+<div id="clipLayer" aria-hidden="true"></div>
 <div class="wb-replay" id="wbReplay" hidden>
   <video id="wbRepVid" playsinline muted></video>
   <div class="wb-rep-top">
@@ -402,6 +413,62 @@ function markFresh() {
   document.body.classList.remove('stale');
 }
 
+const clipLayer = document.getElementById('clipLayer');
+const clipEls = new Map();
+const CLIP_TAG = { rec: 'REC', saving: 'SAVING', ready: '' };
+function clipPlaceholder(c) {
+  const live = c.state !== 'ready';
+  const key = (live ? 'live|' + (c.liveUrl || '') : 'vid|' + (c.url || ''));
+  return '<span class="s-clip" data-ck="' + esc(key) + '" data-st="' + esc(c.state) + '" data-src="' + esc(live ? c.liveUrl : c.url) + '" data-cam="' + esc(c.camera || '') + '" data-ts="' + (c.trimStartSec || 0) + '" data-te="' + (c.trimEndSec || 0) + '"></span>';
+}
+function syncClips() {
+  if (!clipLayer) return;
+  const seen = new Set();
+  const dup = {};
+  document.querySelectorAll('#app .s-clip[data-ck]').forEach((ph) => {
+    const baseKey = ph.getAttribute('data-ck');
+    dup[baseKey] = (dup[baseKey] || 0) + 1;
+    const key = baseKey + '#' + dup[baseKey];
+    const st = ph.getAttribute('data-st') || 'ready';
+    const src = ph.getAttribute('data-src') || '';
+    if (!src) return;
+    const r = ph.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4) return;
+    seen.add(key);
+    let el = clipEls.get(key);
+    if (!el) {
+      el = document.createElement('div');
+      const live = st !== 'ready';
+      const media = document.createElement(live ? 'img' : 'video');
+      if (live) { media.src = src; }
+      else {
+        media.muted = true; media.loop = true; media.autoplay = true; media.playsInline = true; media.preload = 'auto';
+        const ts = Number(ph.getAttribute('data-ts')) || 0;
+        const te = Number(ph.getAttribute('data-te')) || 0;
+        media.src = src;
+        if (ts > 0) media.addEventListener('loadedmetadata', () => { try { media.currentTime = ts; } catch (e) {} });
+        if (te > ts) media.addEventListener('timeupdate', () => { if (media.currentTime >= te) { try { media.currentTime = ts; } catch (e) {} } });
+        media.addEventListener('canplay', () => { media.play().catch(() => {}); });
+      }
+      const tag = document.createElement('b');
+      el.appendChild(media); el.appendChild(tag);
+      clipLayer.appendChild(el);
+      clipEls.set(key, el);
+    }
+    el.className = 'clip-el ' + st;
+    const tag = el.querySelector('b');
+    if (tag) {
+      const cam = ph.getAttribute('data-cam') || '';
+      tag.textContent = st === 'ready' ? (cam || '✓') : CLIP_TAG[st] + (cam ? ' · ' + cam : '');
+    }
+    el.style.left = r.left + 'px'; el.style.top = r.top + 'px';
+    el.style.width = r.width + 'px'; el.style.height = r.height + 'px';
+  });
+  clipEls.forEach((el, key) => {
+    if (!seen.has(key)) { el.remove(); clipEls.delete(key); }
+  });
+}
+window.addEventListener('resize', () => { syncClips(); });
 function render(st) {
   if (!st) return;
   if (st.htmlVersion && window.__WB_HTML_VER && st.htmlVersion !== window.__WB_HTML_VER) {
@@ -454,6 +521,11 @@ function render(st) {
   syncReplay(st, hr, hrColor);
 
   const renderSetRow = (slot, exType) => {
+    const html = renderSetRowBase(slot, exType);
+    if (!slot.clip) return html;
+    return html.replace('class="s-row ', 'class="s-row hasclip ').slice(0, -6) + clipPlaceholder(slot.clip) + '</div>';
+  };
+  const renderSetRowBase = (slot, exType) => {
     const tagTxt = slot.kind === 'w' ? 'W' : 'SET ' + slot.label;
     if (slot.state === 'done') {
       const valTxt = exType === 'time'
@@ -607,6 +679,8 @@ function render(st) {
   }
 
   app.innerHTML = '<div class="top"><div class="brand"><b>ARMORY FIT</b>' + modePill + sincePill + '</div><div class="top-mid">' + banner + '</div><div class="top-r">' + recBadge + micBadge + '<div class="clk">' + esc(nowStr) + '</div></div></div>' + main;
+  syncClips();
+  requestAnimationFrame(syncClips);
 }
 
 window.addEventListener('message', (ev) => {
