@@ -18,7 +18,7 @@ Tracked upcoming hardware, telemetry, and programming milestones for **Armory Fi
    - Pending physical check: mounting the 32" Fire TV & final ceiling placement of the Anker PowerConf S330 behind the walking desk (plus checking pickup sensitivity once mounted).
 
 ## Ruck follow-ups (planned slot shipped v0.117)
-- [ ] Outdoor ruck: GPS distance + route tracking (needs Capacitor geolocation + route storage/map in ruck summary)
+- [x] Outdoor ruck: GPS distance + route tracking (v0.118: @capacitor/geolocation, location FGS type, route on summary/detail/share card)
 - [ ] Indoor ruck: link smart treadmill (speed / incline / distance) once the ESP32 FTMS module is installed
-- [ ] Write actual distance onto the saved ruck + Intervals upload
+- [x] Write actual distance onto the saved ruck + Intervals upload (GPS TCX with Position/Distance)
 

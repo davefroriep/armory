@@ -62,6 +62,8 @@ export class Recorder {
   z5Seconds = 0;
   lastDist = 0;
   lastKcal = 0;
+  /** Optional GPS source (outdoor ruck): position + cumulative metres for each 1 Hz sample. */
+  gpsSource: ((now: number) => { lat: number; lon: number; alt: number | null; dist: number; fresh: boolean } | null) | null = null;
 
   constructor(
     id: string, equipment: Equipment, programId: string, name: string, eventId: number | null,
@@ -186,11 +188,15 @@ export class Recorder {
       const w = this.frames && bike ? this.wSum / this.frames : bike ? live.w : 0;
       const cad = this.frames && bike ? this.cadSum / this.frames : bike ? live.cad : 0;
       const hr = hrAtTime(now - (elapsed - this.nextT) * 1000);
-      const dist = this.accDist;
+      const g = this.gpsSource ? this.gpsSource(now) : null;
+      const dist = g ? g.dist : this.accDist;
       const kcal = this.accKcal;
       this.lastDist = dist;
       this.lastKcal = kcal;
-      const s: Sample = { t: this.nextT, w, cad, hr, dist, kcal, tr: targetRpm };
+      const s: Sample = {
+        t: this.nextT, w, cad, hr, dist, kcal, tr: targetRpm,
+        ...(g && g.fresh ? { lat: g.lat, lon: g.lon, ...(g.alt != null ? { alt: g.alt } : {}) } : {}),
+      };
       this.samples.push(s);
       batch.push(s);
 
@@ -220,6 +226,7 @@ export class Recorder {
     this.meta.kj = this.kjAcc;
     this.meta.avgW = this.avgW;
     this.meta.avgHr = this.avgHr;
+    if (this.samples.some((x) => x.lat !== undefined)) this.meta.distanceM = Math.round(this.samples[this.samples.length - 1].dist * 10) / 10;
     if (this.persist) void putMeta(this.meta);
     return this.meta;
   }

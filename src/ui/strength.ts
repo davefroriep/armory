@@ -3,7 +3,10 @@ import { hrFresh, live } from '../ble/telemetry';
 import { ensureSensors } from '../ble/sources';
 import { isNative, workoutService } from '../native/service';
 import { bodyProfile, kcalFromSamples } from '../domain/energy';
+import { fmtMiles, fmtPace, paceSecPerMile } from '../domain/gps';
+import { routeFromSamples, routeSvg } from '../domain/route';
 import { formatRuckTarget, loadRuckTarget, saveRuckTarget } from '../domain/ruckTarget';
+import { GpsTracker } from '../workout/gps';
 import { allMeta, getMeta, getSamples } from '../store/db';
 import { getSettings } from '../store/settings';
 import { discard } from '../workout/sync';
@@ -12,7 +15,7 @@ import { allowNextRoute } from '../main';
 import { revFooter, topbar, wireChips } from './chrome';
 import { $, esc, hms, mmss } from './dom';
 import { ZONE_COLOR, hrZone } from './hr';
-import { confirmSheet } from './lifts/kit';
+import { confirmSheet, toast } from './lifts/kit';
 import { renderSummary } from './summaryView';
 import { setWallboardCardioState } from '../wallboard/state';
 
@@ -28,6 +31,8 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
   let tgt = loadRuckTarget();
   const planSlot = query?.get('pick') || null;
   let rec: Recorder | null = null;
+  let gps: GpsTracker | null = null;
+  let starting = false;
   let state: 'ready' | 'running' | 'paused' | 'summary' = 'ready';
   let t0 = 0;
   let accMs = 0;
@@ -66,6 +71,11 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
             <div><small>ELAPSED</small><b id="sEl">0:00</b></div>
             <div><small>AVG HR</small><b id="sAvg">--</b></div>
             <div><small>MAX HR</small><b id="sMax">--</b></div>
+          </div>
+          <div class="strip s3" id="gpsStrip"${tgt.mode === 'outdoor' ? '' : ' hidden'}>
+            <div><small>DISTANCE</small><b id="gDist">--</b></div>
+            <div><small>PACE /MI</small><b id="gPace">--:--</b></div>
+            <div><small>GPS</small><b id="gSt">ready</b></div>
           </div>
           <div class="hr-sub" id="sTgt"></div>
         </section>
@@ -113,7 +123,7 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
       tgt = { ...tgt, miles: Number.isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : null };
       persist();
     });
-    $('#go', root).addEventListener('click', () => (state === 'ready' ? start() : pause()));
+    $('#go', root).addEventListener('click', () => (state === 'ready' ? void start() : pause()));
     $('#resume', root).addEventListener('click', resume);
     $('#finish', root).addEventListener('click', finish);
     $('#discardRuck', root).addEventListener('click', () => void discardSession());
@@ -143,6 +153,20 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
       const goal = tgt.minutes * 60;
       tg.textContent = state === 'ready' ? '' : goal > 0 ? `Target ${formatRuckTarget(tgt)} · ${el >= goal ? 'goal reached' : `${mmss(goal - el)} left`}` : `Target ${formatRuckTarget(tgt)}`;
     }
+    if (gps) {
+      gps.setActive(state === 'running');
+      const dm = gps.distM;
+      const gd = root.querySelector<HTMLElement>('#gDist');
+      if (gd) gd.textContent = `${fmtMiles(dm)} mi`;
+      const gp = root.querySelector<HTMLElement>('#gPace');
+      if (gp) gp.textContent = fmtPace(paceSecPerMile(el, dm));
+      const gs = root.querySelector<HTMLElement>('#gSt');
+      if (gs) {
+        const fx = gps.latest;
+        gs.textContent = gps.status === 'tracking' && fx ? `±${Math.round(fx.acc)} m`
+          : gps.status === 'denied' ? 'denied' : gps.status === 'unavailable' ? 'n/a' : 'locating…';
+      }
+    }
     const go = $('#go', root);
     go.textContent = state === 'ready' ? `START ${sessionTitle().toUpperCase()}` : state === 'paused' ? 'PAUSED' : 'PAUSE';
     go.classList.toggle('pause', state !== 'ready');
@@ -166,10 +190,23 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     }
   };
 
-  const start = () => {
+  const attachGps = (r: Recorder, g: GpsTracker): void => {
+    r.gpsSource = (now) => g.track.sample(now);
+  };
+  const start = async (): Promise<void> => {
+    if (starting) return;
+    starting = true;
+    if (tgt.mode === 'outdoor') {
+      gps = new GpsTracker();
+      const st = await gps.start();
+      if (st === 'denied') toast('Location denied: logging heart rate only. Enable it in Android settings for distance & route.');
+      else if (st === 'unavailable') toast('GPS unavailable: logging heart rate only.');
+    }
+    if (dead) { void gps?.stop(); return; }
     const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     const title = sessionTitle();
     rec = new Recorder(id, 'strength', 'ruck', title, null, getSettings().hrMax, undefined, planSlot);
+    if (gps) attachGps(rec, gps);
     rec.meta.notes = [tgt.packLb > 0 ? `Pack weight: ${tgt.packLb} lb` : '', tgt.mode === 'indoor' ? 'Indoor' : 'Outdoor', tgt.miles ? `Target ${tgt.miles} mi` : ''].filter(Boolean).join(' · ');
     const card = root.querySelector<HTMLElement>('#tgtCard');
     if (card) card.hidden = true;
@@ -180,7 +217,8 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     t0 = Date.now();
     accMs = 0;
     if (!isNative()) void navigator.wakeLock?.request('screen').then((l) => { lock = l; }).catch(() => {});
-    void workoutService.start(`Armory Fit · ${title}`, 'Logging heart rate…');
+    void workoutService.start(`Armory Fit · ${title}`, gps ? 'Logging heart rate + GPS…' : 'Logging heart rate…');
+    starting = false;
   };
   const pause = () => {
     if (state !== 'running') return;
@@ -201,6 +239,7 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     offRec?.();
     offRec = null;
     state = 'summary';
+    void gps?.stop();
     guard.dispose();
     setWallboardCardioState(null);
     void workoutService.stop();
@@ -220,6 +259,7 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     offRec?.();
     offRec = null;
     state = 'summary';
+    void gps?.stop();
     guard.disarm();
     setWallboardCardioState(null);
     void workoutService.stop();
@@ -244,8 +284,10 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     renderSummary(root, {
       title: meta.name,
       meta,
-      stats: [['AVG HR', meta.avgHr ? String(Math.round(meta.avgHr)) : '--'], ['MAX HR', meta.maxHr ? String(Math.round(meta.maxHr)) : '--'], ['TIME', hms(meta.seconds)], ['KCAL', kcal != null ? `~${kcal}` : '--']],
-      extra: `<section class="card zones"><div class="card-h"><span>TIME IN HR ZONE</span></div>${bars}</section>`,
+      stats: meta.distanceM
+        ? [['DISTANCE', `${fmtMiles(meta.distanceM)} mi`], ['PACE /MI', fmtPace(paceSecPerMile(meta.seconds, meta.distanceM))], ['TIME', hms(meta.seconds)], ['AVG HR', meta.avgHr ? String(Math.round(meta.avgHr)) : '--'], ['MAX HR', meta.maxHr ? String(Math.round(meta.maxHr)) : '--'], ['KCAL', kcal != null ? `~${kcal}` : '--']]
+        : [['AVG HR', meta.avgHr ? String(Math.round(meta.avgHr)) : '--'], ['MAX HR', meta.maxHr ? String(Math.round(meta.maxHr)) : '--'], ['TIME', hms(meta.seconds)], ['KCAL', kcal != null ? `~${kcal}` : '--']],
+      extra: `${meta.distanceM ? `<section class="card route-card"><div class="card-h"><span>ROUTE</span></div>${routeSvg(routeFromSamples(rec.samples, 300), 340, 220)}</section>` : ''}<section class="card zones"><div class="card-h"><span>TIME IN HR ZONE</span></div>${bars}</section>`,
       backHref: '#/',
       samples: rec.samples,
       kcal,
@@ -267,12 +309,19 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
       if (PACK_OPTIONS.includes(p)) tgt = { ...tgt, packLb: p };
     }
     if (/indoor/i.test(meta.name)) tgt = { ...tgt, mode: 'indoor' };
+    const outdoorResume = !/indoor/i.test(meta.name);
     root.querySelectorAll<HTMLElement>('[data-pack]').forEach((b) =>
       b.classList.toggle('on', Number(b.dataset.pack) === tgt.packLb),
     );
     rec = new Recorder(meta.id, 'strength', 'ruck', meta.name, meta.eventId, getSettings().hrMax, { meta, samples }, meta.planSlot ?? null);
     const card = root.querySelector<HTMLElement>('#tgtCard');
     if (card) card.hidden = true;
+    if (outdoorResume) {
+      gps = new GpsTracker();
+      gps.seed(samples.length ? samples[samples.length - 1].dist : 0);
+      attachGps(rec, gps);
+      void gps.start();
+    }
     accMs = samples.length * 1000;
     t0 = Date.now();
     state = 'paused';
@@ -288,6 +337,7 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
   window.addEventListener('beforeunload', unload);
   return () => {
     dead = true;
+    void gps?.stop();
     if (timer) clearInterval(timer);
     offRec?.();
     guard.dispose();

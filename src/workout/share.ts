@@ -1,3 +1,5 @@
+import { fmtMiles, fmtPace, paceSecPerMile } from '../domain/gps';
+import { projectRoute, routeFromSamples } from '../domain/route';
 import { programById, targetWatts, type PhaseKind, type Segment } from '../domain/programs';
 import { EQUIPMENT_LABEL, type Sample, type WorkoutMeta } from '../types';
 import { hrZone, ZONE_COLOR } from '../ui/hr';
@@ -69,6 +71,10 @@ export interface CardioShareModel {
   isBillat: boolean;
   packLb: number | null;
   hiitBestW: number | null;
+  /** GPS ruck: metres walked (null when no GPS). */
+  distanceM: number | null;
+  /** GPS ruck: thinned route points [lat, lon]. */
+  route: [number, number][];
 }
 
 export interface BuildCardioShareArgs {
@@ -218,6 +224,9 @@ export function buildCardioShareModel(args: BuildCardioShareArgs): CardioShareMo
   }
 
   const packLb = mode === 'hr' ? parsePackLb(meta) : null;
+  const route = mode === 'hr' ? routeFromSamples(samples, 240) : [];
+  const rawDist = mode === 'hr' ? (meta.distanceM ?? (route.length >= 2 && samples.length ? samples[samples.length - 1].dist : 0)) : 0;
+  const distanceM = rawDist > 0 ? rawDist : null;
   const eqLabel = (EQUIPMENT_LABEL[meta.equipment] || 'CARDIO').toUpperCase();
   const badge = mode === 'hr'
     ? (packLb ? `RUCK · ${packLb} LB` : 'OUTDOOR HR')
@@ -476,6 +485,8 @@ export function buildCardioShareModel(args: BuildCardioShareArgs): CardioShareMo
     isBillat,
     packLb,
     hiitBestW,
+    distanceM,
+    route,
   };
 }
 
@@ -600,7 +611,9 @@ export function drawCardioShareCard(ctx: CanvasRenderingContext2D, m: CardioShar
       { label: 'TIME', val: fmtMs(m.durationSec), sub: m.packLb ? `${m.packLb} lb pack` : 'Outdoor HR', color: '#fbbf24' },
       { label: 'AVG HR', val: m.hasHr ? `${m.avgHr}` : '--', sub: m.hasHr ? `${Math.round((m.avgHr / m.hrMaxCfg) * 100)}% HRmax` : 'No HR strap', color: '#ff5c85' },
       { label: 'MAX HR', val: m.hasHr ? `${m.maxHr}` : '--', sub: m.hasHr ? `${Math.round((m.maxHr / m.hrMaxCfg) * 100)}% of ${m.hrMaxCfg}` : '--', color: '#fff' },
-      z45Sec >= 60
+      m.distanceM
+        ? { label: 'DISTANCE', val: `${fmtMiles(m.distanceM)} mi`, sub: `${fmtPace(paceSecPerMile(m.durationSec, m.distanceM))} /mi pace`, color: '#fbbf24' }
+        : z45Sec >= 60
         ? { label: 'Z4+Z5 HR', val: fmtMs(z45Sec), sub: `Z2+Z3 ${fmtMs(z23Sec)}`, color: '#ff6b4a' }
         : { label: 'EST KCAL', val: m.kcal ? `${m.kcal}` : fmtMs(z23Sec), sub: m.kcal ? `Z2+Z3 ${fmtMs(z23Sec)}` : 'Aerobic HR', color: '#38bdf8' },
     ];
@@ -687,7 +700,8 @@ export function drawCardioShareCard(ctx: CanvasRenderingContext2D, m: CardioShar
   const panelX = PAD;
   const panelY = 452;
   const panelW = W - PAD * 2;
-  const panelH = hasSplitsBlock ? 434 : (m.hasHr ? 636 : 756);
+  const hasRoute = isHrOnly && m.route.length >= 2;
+  const panelH = hasRoute ? 290 : hasSplitsBlock ? 434 : (m.hasHr ? 636 : 756);
 
   ctx.fillStyle = '#0b121b';
   ctx.strokeStyle = 'rgba(255,255,255,0.08)';
@@ -1183,6 +1197,55 @@ export function drawCardioShareCard(ctx: CanvasRenderingContext2D, m: CardioShar
     }
   }
 
+  // GPS route panel (outdoor ruck): the walked path drawn offline, no map tiles
+  if (hasRoute) {
+    const ry = panelY + panelH + 20;
+    const rh = 1100 - ry;
+    ctx.fillStyle = '#0b121b';
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+    ctx.lineWidth = 1.5;
+    drawRoundedRect(ctx, PAD, ry, W - PAD * 2, rh, 24);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = MUT;
+    ctx.font = font(800, 20);
+    ctx.fillText('ROUTE', PAD + 26, ry + 38);
+    if (m.distanceM) {
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = font(800, 22);
+      ctx.fillText(`${fmtMiles(m.distanceM)} MI`, W - PAD - 26, ry + 38);
+      ctx.textAlign = 'left';
+    }
+    const bw2 = W - PAD * 2 - 52;
+    const bh2 = rh - 78;
+    const pr = projectRoute(m.route, bw2, bh2, 16);
+    if (pr) {
+      ctx.save();
+      ctx.translate(PAD + 26, ry + 58);
+      ctx.beginPath();
+      pr.pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = 'rgba(245,158,11,0.28)';
+      ctx.lineWidth = 16;
+      ctx.stroke();
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 6;
+      ctx.stroke();
+      for (const [pt, col] of [[pr.start, '#22c55e'], [pr.end, '#ef4444']] as const) {
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(pt[0], pt[1], 11, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#0b121b';
+        ctx.lineWidth = 4;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
   // HR Zone Distribution Bar
   if (m.hasHr) {
     const zy = 1126;
@@ -1235,7 +1298,7 @@ export function drawCardioShareCard(ctx: CanvasRenderingContext2D, m: CardioShar
 
   // Footer matching Strength card
   const footBits = [
-    !isHrOnly ? `NP ${m.npW} W` : (m.packLb ? `${m.packLb} lb pack` : 'Outdoor HR'),
+    !isHrOnly ? `NP ${m.npW} W` : (m.packLb ? `${m.packLb} lb pack` : 'Ruck'),
     !isHrOnly && m.kj > 0 ? `${m.kj} kJ` : '',
     m.kcal ? `~${m.kcal} kcal` : '',
     m.rpe ? `RPE ${m.rpe}/10` : '',

@@ -286,8 +286,16 @@ public class WorkoutForegroundService extends Service {
             boolean hasBt = Build.VERSION.SDK_INT < Build.VERSION_CODES.S
                     || ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)
                             == PackageManager.PERMISSION_GRANTED;
-            if (Build.VERSION.SDK_INT >= 29 && hasBt) {
-                startForeground(WorkoutNotif.ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+            // Outdoor ruck GPS keeps running with the screen off only if the service also holds the
+            // `location` type. Only claim it when location permission is actually granted (Android 14 throws otherwise).
+            boolean hasLoc = Build.VERSION.SDK_INT >= 29
+                    && ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+                            == PackageManager.PERMISSION_GRANTED;
+            int fgsType = 0;
+            if (hasBt) fgsType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE;
+            if (hasLoc) fgsType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION;
+            if (Build.VERSION.SDK_INT >= 29 && fgsType != 0) {
+                startForeground(WorkoutNotif.ID, n, fgsType);
             } else {
                 startForeground(WorkoutNotif.ID, n);
             }

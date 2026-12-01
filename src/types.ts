@@ -20,6 +20,10 @@ export interface Sample {
   kcal: number;
   /** Target RPM for this second (0 = none). */
   tr: number;
+  /** GPS position for outdoor ruck (WGS84 degrees / metres). */
+  lat?: number;
+  lon?: number;
+  alt?: number;
 }
 
 export type UploadState = 'none' | 'pending' | 'done';
@@ -51,4 +55,6 @@ export interface WorkoutMeta {
   notes?: string;
   /** Released/skipped cardio segment durations (segment index -> real length in seconds) for crash resume. */
   releasedGates?: Record<number, number>;
+  /** GPS distance in metres for outdoor ruck. */
+  distanceM?: number;
 }

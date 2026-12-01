@@ -52,7 +52,7 @@ async function runSyncWorkout(meta: WorkoutMeta): Promise<WorkoutMeta> {
         m.name,
       );
       const desc = m.equipment === 'strength'
-        ? `Armory Fit • ${m.name} • ${fmt(m.seconds)} • avg HR ${Math.round(m.avgHr)} • max HR ${Math.round(m.maxHr)}` + (kcal ? ` • ~${kcal} kcal` : '') + (m.rpe ? ` • RPE ${m.rpe}/10` : '') + (m.notes ? ` • ${m.notes}` : '')
+        ? `Armory Fit • ${m.name} • ${fmt(m.seconds)} • avg HR ${Math.round(m.avgHr)} • max HR ${Math.round(m.maxHr)}` + (kcal ? ` • ~${kcal} kcal` : '') + (m.rpe ? ` • RPE ${m.rpe}/10` : '') + (m.distanceM ? ` • ${(m.distanceM / 1609.344).toFixed(2)} mi` : '') + (m.notes ? ` • ${m.notes}` : '')
         : `Armory Fit • ${fmt(m.seconds)} • avg ${Math.round(m.avgW)} W • ${Math.round(m.kj)} kJ` + (m.rpe ? ` • RPE ${m.rpe}/10` : '') + (m.notes ? ` • ${m.notes}` : '');
       m.activityId = await uploadActivity({
         tcx, name: m.name, description: desc, externalId: `armory-${m.id}`, pairedEventId: m.eventId,

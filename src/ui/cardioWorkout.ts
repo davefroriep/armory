@@ -1,4 +1,6 @@
 import { bodyProfile, kcalFromSamples } from '../domain/energy';
+import { fmtPace, paceSecPerMile } from '../domain/gps';
+import { routeFromSamples, routeSvg } from '../domain/route';
 import { RPE_STEPS, rpeLabel } from '../domain/rpe';
 import { getMeta, getSamples, putMeta } from '../store/db';
 import { getSettings } from '../store/settings';
@@ -55,6 +57,9 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
       ];
       if (avgW > 0 && kj > 0) statCards.push(['WORK', `${kj} kJ`]);
       if (distMi >= 0.05) statCards.push(['DIST', `${distMi.toFixed(2)} mi`]);
+      const route = m.programId === 'ruck' ? routeFromSamples(samples, 300) : [];
+      if (route.length >= 2 && distMi >= 0.05) statCards.push(['PACE /MI', fmtPace(paceSecPerMile(m.seconds, distMi * 1609.344))]);
+      const routeHtml = route.length >= 2 ? `<section class="card route-card"><div class="card-h"><span>ROUTE</span></div>${routeSvg(route, 340, 220)}</section>` : '';
 
       const prof = bodyProfile(settings);
       const kcal = m.programId === 'ruck' && prof && samples.length ? kcalFromSamples(samples, prof) : null;
@@ -77,6 +82,7 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
       const titleLbl = m.programId === 'ruck' ? 'Ruck' : EQUIPMENT_LABEL[m.equipment];
       const detailsHtml = `<section class="stats${statCards.length === 4 ? ' four' : ''}">${statCards.map(([l, v]) => `<div><small>${l}</small><b>${esc(v)}</b></div>`).join('')}</section>
         ${m.notes ? `<section class="card"><div class="card-h"><span>SPLITS &amp; RECOVERY</span></div><p class="note-p">${esc(m.notes)}</p></section>` : ''}
+        ${routeHtml}
         ${zoneBars}`;
 
       root.innerHTML = `${topbar({ back: backTo, title: titleLbl, share: !!shareModel })}

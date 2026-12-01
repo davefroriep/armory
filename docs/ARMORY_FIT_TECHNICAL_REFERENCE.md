@@ -372,3 +372,8 @@ npm run build && npm test
 - Phase 1 Day 6 has a 2nd slot `Ruck` (`equipment:'strength'`, `programId:'ruck'`, `modalityOf`->`ruck`; use `isLiftItem`/`isRuckItem` in `plan.ts`, never `equipment==='strength'` alone). Launches `#/strength/hr?pick=<slotKey>`; saved meta carries `planSlot` so finishing marks the slot done. Walk/Hike activities match it.
 - Targets (`src/domain/ruckTarget.ts`, `armory.ruck.target.v1`): mode outdoor/indoor, minutes, miles, packLb; editable on the ruck screen. GPS route + treadmill link: see docs/TODO.md.
 
+
+## Outdoor ruck GPS (v0.118)
+- `@capacitor/geolocation` watch -> `src/workout/gps.ts` (`GpsTracker`) -> pure `src/domain/gps.ts` (`TrackAccumulator`: drops acc>35 m, <4 m jitter, >8 m/s teleports; distance only while running). `Recorder.gpsSource` writes `lat/lon/alt` + cumulative `dist` into 1 Hz samples; `meta.distanceM` set on finalize.
+- TCX (`kind:'hr'`) carries Position/Altitude/Distance so Intervals.icu shows the map + distance; type patched to Walk. Route SVG (`src/domain/route.ts`) on ruck summary + `#/airbike/w/<id>`; share card gets DISTANCE tile + ROUTE panel.
+- Android: `ACCESS_FINE/COARSE_LOCATION` + `FOREGROUND_SERVICE_LOCATION`; `WorkoutForegroundService` adds the `location` FGS type only when location is granted (permission requested at START, before the service starts). Indoor mode = no GPS (treadmill link pending ESP32).
