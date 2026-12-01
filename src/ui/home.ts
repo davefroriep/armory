@@ -8,7 +8,7 @@ import { BACKUP_DIR_LABEL, lastBackupStatus, runBackupNow } from '../store/backu
 import { isNative } from '../native/service';
 import { activePlan, getSettings, settingsChanged } from '../store/settings';
 import { summarize } from '../workout/summary';
-import type { Equipment, WorkoutMeta } from '../types';
+import type { WorkoutMeta } from '../types';
 import { lifts } from '../lifts/store';
 import { liftSettings } from '../lifts/settings';
 import { esc, mmss } from './dom';
@@ -43,7 +43,6 @@ export function homeScreen(root: HTMLElement, _args: string[] = [], query?: URLS
       lastToday = today;
     }
     const proj = projectPlan(activePlan(), s.queue, today, s.restDay);
-    const todayEquipment = calendar.items.map((i) => i.equipment);
     const todayModalities = calendar.items.map((i) => modalityOf(i));
     const lookup = currentZoomLookup();
     const completedToday = todayCompletedItems(dayLogsByDate.get(today), lookup, { today, proj, extras: s.queue.extras });
@@ -59,7 +58,7 @@ export function homeScreen(root: HTMLElement, _args: string[] = [], query?: URLS
       lookup,
     });
     zoomAnim = '';
-    const scheduled = new Set<Equipment>(todayEquipment);
+    const scheduled = new Set<StripModality>(todayModalities);
 
     root.innerHTML = `${topbar({ cog: true })}
       ${weekStripCard(weekCells, selectedYmd, today, weekAnim)}
@@ -167,6 +166,10 @@ export function homeScreen(root: HTMLElement, _args: string[] = [], query?: URLS
     const wkDay = t.closest<HTMLElement>('[data-wk-ymd]');
     if (wkDay) {
       selectDay(wkDay.dataset.wkYmd!);
+      return;
+    }
+    if (t.closest('[data-open-month]')) {
+      location.hash = `#/calendar?date=${selectedYmd}`;
       return;
     }
     const wkShift = t.closest<HTMLElement>('[data-wk-shift]');

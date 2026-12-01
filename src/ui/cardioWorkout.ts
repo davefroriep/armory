@@ -73,7 +73,7 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
         ? `<div class="status ok">✓ Synced to Intervals.icu${m.rpe ? ` · ${esc(rpeLabel(m.rpe))} (RPE ${m.rpe})` : ''}${m.activityId ? ` · <a class="link" target="_blank" rel="noopener" href="https://intervals.icu/activities/${esc(m.activityId)}">Open ↗</a>` : ''}</div>`
         : `<div class="status warn">Saved on this phone.${m.lastError ? ` ${esc(m.lastError)}` : ''} <button class="btn sm" data-act="retry">Retry upload</button></div>`;
 
-      const backTo = m.equipment === 'strength' ? '#/strength/history' : (m.equipment === 'airbike' || m.equipment === 'spin') ? `#/${m.equipment}` : '#/';
+      const backTo = m.programId === 'ruck' ? '#/calendar' : m.equipment === 'strength' ? '#/strength/history' : (m.equipment === 'airbike' || m.equipment === 'spin') ? `#/${m.equipment}` : '#/';
       const titleLbl = m.programId === 'ruck' ? 'Ruck' : EQUIPMENT_LABEL[m.equipment];
       const detailsHtml = `<section class="stats${statCards.length === 4 ? ' four' : ''}">${statCards.map(([l, v]) => `<div><small>${l}</small><b>${esc(v)}</b></div>`).join('')}</section>
         ${m.notes ? `<section class="card"><div class="card-h"><span>SPLITS &amp; RECOVERY</span></div><p class="note-p">${esc(m.notes)}</p></section>` : ''}
@@ -140,7 +140,7 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
         return;
       }
       if (act === 'del') {
-        const backTo = m.equipment === 'strength' ? '#/strength/history' : (m.equipment === 'airbike' || m.equipment === 'spin') ? `#/${m.equipment}` : '#/';
+        const backTo = m.programId === 'ruck' ? '#/calendar' : m.equipment === 'strength' ? '#/strength/history' : (m.equipment === 'airbike' || m.equipment === 'spin') ? `#/${m.equipment}` : '#/';
         if (await confirmSheet('Delete workout?', 'Removes this workout and its 1 Hz samples from your phone. Any Intervals.icu copy stays.', 'Delete', true)) {
           await discard(id);
           toast('Workout deleted');

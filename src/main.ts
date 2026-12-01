@@ -6,6 +6,7 @@ import { homeScreen } from './ui/home';
 import { hudScreen } from './ui/hud';
 import { cardioWorkoutScreen } from './ui/cardioWorkout';
 import { programScreen } from './ui/program';
+import { calendarScreen } from './ui/calendar';
 import { reviewScreen } from './ui/review';
 import { settingsScreen } from './ui/settings';
 import { wallboardPreviewScreen } from './ui/wallboardPreview';
@@ -29,6 +30,7 @@ type Screen = (root: HTMLElement, args: string[], query: URLSearchParams) => (()
 const routes: Record<string, Screen> = {
   '': homeScreen,
   program: programScreen,
+  calendar: calendarScreen,
   review: reviewScreen,
   airbike: (root, args, q) => (args[0] === 'p' ? hudScreen(root, args.slice(1), q) : args[0] === 'w' ? cardioWorkoutScreen(root, args.slice(1)) : airbikeScreen(root)),
   spin: (root, args, q) => (args[0] === 'p' ? hudScreen(root, args.slice(1), q) : args[0] === 'w' ? cardioWorkoutScreen(root, args.slice(1)) : spinScreen(root)),

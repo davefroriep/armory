@@ -1,7 +1,7 @@
 import { $, ICON, esc, hms } from './dom';
 import { chipView, linkStatus, type ChipKind } from '../ble/sources';
 import { bikeFrame, hrBeat, hrFresh, live } from '../ble/telemetry';
-import { fmtWeekSpan, nextEquipmentSlot, parseExtraKey, parseYmd, projectPlan, type WeekDayCell } from '../domain/plan';
+import { fmtWeekSpan, nextEquipmentSlot, parseExtraKey, parseYmd, projectPlan, type StripModality, type WeekDayCell } from '../domain/plan';
 import { programById } from '../domain/programs';
 import { addDays, calendar, localDate, type TodayItem } from '../intervals/calendar';
 import { active } from '../lifts/active';
@@ -218,7 +218,7 @@ export function weekStripCard(cells: WeekDayCell[], selectedYmd?: string | null,
   const offToday = selectedYmd != null && selectedYmd !== today;
   return `<section class="cal-dock" id="calDock" aria-label="Calendar strip">
     <div class="wk-bar-h">
-      <span class="wk-span">${esc(spanTxt)}</span>
+      <button class="wk-span" type="button" data-open-month aria-label="Open month calendar">${esc(spanTxt)} <i aria-hidden="true">▾</i></button>
       <div class="wk-bar-r">
         ${offToday ? '<button class="wk-today-btn" type="button" data-back-today>Today ↩</button>' : ''}
         <button class="wk-arr" type="button" data-wk-shift="-7" aria-label="Previous week">‹</button>
@@ -230,10 +230,10 @@ export function weekStripCard(cells: WeekDayCell[], selectedYmd?: string | null,
 }
 
 /** Compact 4-icon machine dock pinned along the bottom of Home. */
-export function machineDock(scheduled: Set<Equipment>): string {
-  const SHORT: Record<Equipment, string> = { strength: 'Strength', treadmill: 'Treadmill', spin: 'Spin', airbike: 'AirBike' };
-  const btns = (['strength', 'treadmill', 'spin', 'airbike'] as Equipment[]).map((eq) =>
-    `<a class="hd-btn ${eq}${scheduled.has(eq) ? ' has-today' : ''}" href="#/${eq}" aria-label="${SHORT[eq]}">
+export function machineDock(scheduled: Set<StripModality>): string {
+  const SHORT: Record<StripModality, string> = { strength: 'Strength', treadmill: 'Treadmill', spin: 'Spin', airbike: 'AirBike', ruck: 'Ruck' };
+  const btns = (['strength', 'treadmill', 'spin', 'airbike', 'ruck'] as StripModality[]).map((eq) =>
+    `<a class="hd-btn ${eq}${scheduled.has(eq) ? ' has-today' : ''}" href="#/${eq === 'ruck' ? 'strength/hr' : eq}" aria-label="${SHORT[eq]}">
       <span class="hd-ico">${ICON[eq]}</span>
     </a>`,
   ).join('');

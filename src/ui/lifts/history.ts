@@ -3,13 +3,12 @@ import { liftSettings, fmtKg } from '../../lifts/settings';
 import { lifts } from '../../lifts/store';
 import { condenseSets, fmtDuration, fmtVolume, sessionPRs } from '../../lifts/summary';
 import { startWorkout } from './train';
-import { allMeta, getMeta, getSamples } from '../../store/db';
-import type { WorkoutMeta } from '../../types';
+import { getMeta, getSamples } from '../../store/db';
 import { hrSummary } from '../../lifts/intervals';
 import { updateFinishedDuration } from '../../lifts/intervals';
 import type { LiftSession } from '../../lifts/types';
 import { esc } from '../dom';
-import { openShareCard, ruckRow, sessionRow, stat } from './cards';
+import { openShareCard, sessionRow, stat } from './cards';
 import { LI, actionSheet, confirmSheet, mount, resumeBar, tabBar, toast, wireClock } from './kit';
 import { openEditTimeSheet } from './timeSheet';
 import { playVideo } from './video';
@@ -21,14 +20,12 @@ export function historyScreen(root: HTMLElement): () => void {
     let y = now.getFullYear();
     let m = now.getMonth();
     let sel: string | null = null;
-    let rucks: WorkoutMeta[] = [];
 
     const paint = (): void => {
       const allLifts = lifts.finished().reverse();
-      type HistEntry = { startMs: number; kind: 'lift'; s: LiftSession } | { startMs: number; kind: 'ruck'; m: WorkoutMeta };
+      type HistEntry = { startMs: number; kind: 'lift'; s: LiftSession };
       const all: HistEntry[] = [
         ...allLifts.map((s) => ({ startMs: s.startMs, kind: 'lift' as const, s })),
-        ...rucks.map((rm) => ({ startMs: rm.startEpochMs, kind: 'ruck' as const, m: rm })),
       ].sort((a, b) => b.startMs - a.startMs);
       const byDay = new Map<string, HistEntry[]>();
       for (const entry of all) {
@@ -53,7 +50,7 @@ export function historyScreen(root: HTMLElement): () => void {
       for (const entry of list) {
         const mk = new Date(entry.startMs).toLocaleDateString([], { month: 'long', year: 'numeric' });
         if (!sel && mk !== lastMonth) { html += `<h2 class="sec">${mk.toUpperCase()}</h2>`; lastMonth = mk; }
-        html += entry.kind === 'lift' ? sessionRow(entry.s) : ruckRow(entry.m);
+        html += sessionRow(entry.s);
       }
       root.innerHTML = `<header class="bar"><a class="icon-btn" href="#/strength" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></a><h1>History</h1></header>
         <main class="page has-tabs">
@@ -67,10 +64,6 @@ export function historyScreen(root: HTMLElement): () => void {
         </main>${resumeBar()}${tabBar('history')}`;
     };
     paint();
-    void allMeta().then((metas) => {
-      const nextRucks = metas.filter((rm) => rm.status === 'saved' && rm.programId === 'ruck');
-      if (nextRucks.length) { rucks = nextRucks; paint(); }
-    });
     const offClock = wireClock(root);
     const offStore = lifts.changed.on(paint);
     root.addEventListener('click', (e) => {
