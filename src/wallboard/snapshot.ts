@@ -792,9 +792,9 @@ export function buildWallboardSnapshot(inp: WallboardBuildInput): WallboardState
 
   const todayItems: WallboardStandbyItem[] = inp.todayItems.map((it) => ({
     title: it.slot.name,
-    equipmentLabel: EQUIPMENT_LABEL[it.equipment] ?? it.equipment,
+    equipmentLabel: it.programId === 'ruck' ? 'Ruck' : (EQUIPMENT_LABEL[it.equipment] ?? it.equipment),
     carried: !!it.carried,
-    preview: buildPreview(it.slot.name, it.equipment, it.slot.description || '', it.items),
+    preview: buildPreview(it.slot.name, it.programId === 'ruck' ? 'treadmill' : it.equipment, it.slot.description || '', it.items),
   }));
 
   const liftsDoneToday = (inp.finishedTodayLifts ?? [])

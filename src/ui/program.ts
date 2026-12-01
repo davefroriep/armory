@@ -1,5 +1,5 @@
 import {
-  WEEK_THEMES, extraKey, modalityOf, parseExtraKey, parseSlotKey, parseYmd, projectPlan, slotKey,
+  WEEK_THEMES, extraKey, isLiftItem, isRuckItem, modalityOf, parseExtraKey, parseSlotKey, parseYmd, projectPlan, slotKey,
   type ProjectedStep, type StripModality,
 } from '../domain/plan';
 import { addDays, calendar, localDate } from '../intervals/calendar';
@@ -107,11 +107,11 @@ export async function openStepSheet(stepIndex: number): Promise<void> {
     const slotDate = p.slotDates[si] ?? p.date;
     const key = slotKey(stepIndex, si);
     if (state === 'done') {
-      if (slot.equipment === 'strength') {
+      if (isLiftItem(slot)) {
         const ls = finishedLifts.find((x) => x.planSlot === key || (!!slotDate && localYmdFromMs(x.startMs) === slotDate));
         if (ls) return renderCompletedLiftSlot(ls, lookup);
       } else {
-        const cm = savedCardio.find((x) => x.equipment === slot.equipment && (x.planSlot === key || (!!slotDate && localYmdFromMs(x.startEpochMs) === slotDate)));
+        const cm = savedCardio.find((x) => modalityOf(x) === modalityOf(slot) && (x.planSlot === key || (!!slotDate && localYmdFromMs(x.startEpochMs) === slotDate)));
         if (cm) return renderCompletedCardioSlot(cm);
       }
     }
@@ -122,15 +122,15 @@ export async function openStepSheet(stepIndex: number): Promise<void> {
   if (p.status === 'current') {
     p.step.slots.forEach((slot, si) => {
       if (p.slotStates[si] !== 'pending') return;
-      const r = slot.equipment === 'strength' ? matchRoutineByTitle(slot.name, routines) : undefined;
-      const lbl = slot.equipment === 'strength' ? (r?.name ?? 'Lifting') : slot.name;
+      const r = isLiftItem(slot) ? matchRoutineByTitle(slot.name, routines) : undefined;
+      const lbl = isLiftItem(slot) ? (r?.name ?? 'Lifting') : slot.name;
       acts.push(`<button class="btn primary big" type="button" data-sact="cur:${si}">Start ${esc(lbl)}</button>`);
     });
   } else if (p.status === 'upcoming') {
     p.step.slots.forEach((slot, si) => {
       if (p.slotStates[si] !== 'pending') return;
-      const r = slot.equipment === 'strength' ? matchRoutineByTitle(slot.name, routines) : undefined;
-      if (slot.equipment === 'strength') {
+      const r = isLiftItem(slot) ? matchRoutineByTitle(slot.name, routines) : undefined;
+      if (isLiftItem(slot)) {
         acts.push(`<button class="btn primary big" type="button" data-sact="early:${si}">Do ${esc(r?.name ?? 'Lifting')} Today</button>`);
       } else if (slot.equipment === 'airbike' || slot.equipment === 'spin') {
         acts.push(`<button class="btn primary big" type="button" data-sact="early:${si}">Do ${esc(slot.name)} Today</button>`);
@@ -149,7 +149,7 @@ export async function openStepSheet(stepIndex: number): Promise<void> {
      <h3 class="sh-title">${esc(p.step.title)}</h3>
      ${slotsHtml}
      <div class="sh-acts">${acts.join('')}</div>`,
-    { full: p.step.slots.some((sl) => sl.equipment === 'strength') },
+    { full: p.step.slots.some((sl) => isLiftItem(sl)) },
   );
 
   sh.body.addEventListener('click', async (e) => {
@@ -165,9 +165,11 @@ export async function openStepSheet(stepIndex: number): Promise<void> {
       const slot = p.step.slots[si];
       const pick = slotKey(stepIndex, si);
       sh.close();
-      if (slot.equipment === 'strength') {
+      if (isLiftItem(slot)) {
         const r = matchRoutineByTitle(slot.name, routines);
         await startWorkout({ name: r?.name ?? slot.name, routine: r, planSlot: pick });
+      } else if (isRuckItem(slot)) {
+        location.hash = `#/strength/hr?pick=${encodeURIComponent(pick)}`;
       } else if (slot.equipment === 'airbike' || slot.equipment === 'spin') {
         location.hash = slot.programId ? `#/${slot.equipment}/p/${slot.programId}?pick=${pick}` : `#/${slot.equipment}?pick=${pick}`;
       } else {
@@ -181,9 +183,11 @@ export async function openStepSheet(stepIndex: number): Promise<void> {
       const slot = p.step.slots[si];
       const pick = slotKey(stepIndex, si);
       sh.close();
-      if (slot.equipment === 'strength') {
+      if (isLiftItem(slot)) {
         const r = matchRoutineByTitle(slot.name, routines);
         await startWorkout({ name: r?.name ?? slot.name, routine: r, planSlot: pick });
+      } else if (isRuckItem(slot)) {
+        location.hash = `#/strength/hr?pick=${encodeURIComponent(pick)}`;
       } else if (slot.equipment === 'airbike' || slot.equipment === 'spin') {
         location.hash = slot.programId ? `#/${slot.equipment}/p/${slot.programId}?pick=${pick}` : `#/${slot.equipment}?pick=${pick}`;
       }
@@ -224,10 +228,10 @@ export async function launchDayZoomSlot(planSlot: string): Promise<void> {
   if (exId) {
     const x = (s.queue.extras ?? []).find((e) => e.id === exId);
     if (!x) return;
-    if (x.equipment === 'strength') {
+    if (isLiftItem(x)) {
       await startWorkout({ name: x.name, items: x.items, planSlot });
     } else {
-      location.hash = `#/${x.equipment}?pick=${encodeURIComponent(planSlot)}`;
+      location.hash = isRuckItem(x) ? `#/strength/hr?pick=${encodeURIComponent(planSlot)}` : `#/${x.equipment}?pick=${encodeURIComponent(planSlot)}`;
     }
     return;
   }
@@ -239,9 +243,11 @@ export async function launchDayZoomSlot(planSlot: string): Promise<void> {
   const slot = p?.step.slots[parsed.slotIndex];
   if (!p || !slot) return;
 
-  if (slot.equipment === 'strength') {
+  if (isLiftItem(slot)) {
     const r = matchRoutineByTitle(slot.name, routines);
     await startWorkout({ name: r?.name ?? slot.name, routine: r, planSlot });
+  } else if (isRuckItem(slot)) {
+    location.hash = `#/strength/hr?pick=${encodeURIComponent(planSlot)}`;
   } else if (slot.equipment === 'airbike' || slot.equipment === 'spin') {
     location.hash = slot.programId
       ? `#/${slot.equipment}/p/${slot.programId}?pick=${encodeURIComponent(planSlot)}`
@@ -273,26 +279,28 @@ export async function launchDayZoomWorkout(ymd: string): Promise<void> {
   const options: { label: string; sub: string; run: () => Promise<void> }[] = [
     ...res.pendingExtras.map((x) => ({
       label: x.name,
-      sub: `${EQUIPMENT_LABEL[x.equipment]} · Carry-over · ${Math.round(x.seconds / 60)} min`,
+      sub: `${isRuckItem(x) ? 'Ruck' : EQUIPMENT_LABEL[x.equipment]} · Carry-over · ${Math.round(x.seconds / 60)} min`,
       run: async () => {
         const pick = extraKey(x.id);
-        if (x.equipment === 'strength') {
+        if (isLiftItem(x)) {
           await startWorkout({ name: x.name, items: x.items, planSlot: pick });
         } else {
-          location.hash = `#/${x.equipment}?pick=${encodeURIComponent(pick)}`;
+          location.hash = isRuckItem(x) ? `#/strength/hr?pick=${encodeURIComponent(pick)}` : `#/${x.equipment}?pick=${encodeURIComponent(pick)}`;
         }
       },
     })),
     ...res.pendingSlots.map(({ p, slot, slotIndex }) => ({
-      label: slot.equipment === 'strength'
+      label: isLiftItem(slot)
         ? (matchRoutineByTitle(slot.name, routines)?.name ?? slot.name)
         : slot.name,
-      sub: `${EQUIPMENT_LABEL[slot.equipment]} · ${Math.round(slot.seconds / 60)} min`,
+      sub: `${isRuckItem(slot) ? 'Ruck' : EQUIPMENT_LABEL[slot.equipment]} · ${Math.round(slot.seconds / 60)} min`,
       run: async () => {
         const pick = slotKey(p.step.index, slotIndex);
-        if (slot.equipment === 'strength') {
+        if (isLiftItem(slot)) {
           const r = matchRoutineByTitle(slot.name, routines);
           await startWorkout({ name: r?.name ?? slot.name, routine: r, planSlot: pick });
+        } else if (isRuckItem(slot)) {
+          location.hash = `#/strength/hr?pick=${encodeURIComponent(pick)}`;
         } else if (slot.equipment === 'airbike' || slot.equipment === 'spin') {
           location.hash = slot.programId ? `#/${slot.equipment}/p/${slot.programId}?pick=${pick}` : `#/${slot.equipment}?pick=${pick}`;
         } else if (p.status === 'current') {

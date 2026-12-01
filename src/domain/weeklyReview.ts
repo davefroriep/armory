@@ -357,7 +357,8 @@ export function buildWeeklyReport(
     const programId = slot?.programId ?? evs[0]?.programId ?? null;
     const stepIndex = projEntry?.p.step.index ?? evs.find((e) => e.stepIndex != null)?.stepIndex;
     const slotIndex = projEntry?.si ?? evs.find((e) => e.slotIndex != null)?.slotIndex;
-    const stepSlotCount = projEntry?.p.step.slots.length;
+    // Ruck rides along on Day 6 but is not a Z5 "double-session" pairing.
+    const stepSlotCount = projEntry?.p.step.slots.filter((sl) => sl.programId !== 'ruck').length;
 
     const moveEvs = evs.filter((e) => e.action === 'pushed' || e.action === 'carried_over' || e.action === 'pulled_early');
     const rolloverEvs = evs.filter((e) => e.action === 'missed_rollover');
@@ -452,7 +453,7 @@ export function buildWeeklyReport(
         }
       } else {
         const cm = savedCardio.find(
-          (m) => !claimedCardioIds.has(m.id) && m.equipment === equipment && (m.planSlot === key || (!!actualYmd && localYmdFromMs(m.startEpochMs) === actualYmd)),
+          (m) => !claimedCardioIds.has(m.id) && modalityOf(m) === equipment && (m.planSlot === key || (!!actualYmd && localYmdFromMs(m.startEpochMs) === actualYmd)),
         );
         if (cm) {
           claimedCardioIds.add(cm.id);

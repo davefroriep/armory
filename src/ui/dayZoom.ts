@@ -1,7 +1,8 @@
 import {
-  PHASE1_PLAN, dayOfWeek, extraKey, modalityOf, parseYmd, shiftYmd, slotKey,
+  PHASE1_PLAN, dayOfWeek, extraKey, isLiftItem, isRuckItem, modalityOf, parseYmd, shiftYmd, slotKey,
   type ExtraWorkout, type PlanSlot, type ProjectedStep, type SlotState, type StripModality,
 } from '../domain/plan';
+import { ruckTargetLabel } from '../domain/ruckTarget';
 import { sessionStats, type ExOf, type PRHit } from '../lifts/calc';
 import { labels } from '../lifts/logic';
 import { resolvePrescription } from '../lifts/prescriptions';
@@ -9,7 +10,7 @@ import { matchRoutineByTitle } from '../lifts/seed';
 import type { Unit } from '../lifts/settings';
 import { condenseSets, fmtDuration, fmtVolume, sessionPRs, setText } from '../lifts/summary';
 import type { ExRow, ExerciseRx, LiftSession, Routine, SessionEx } from '../lifts/types';
-import { EQUIPMENT_LABEL, type Equipment, type WorkoutMeta } from '../types';
+import { EQUIPMENT_LABEL, type WorkoutMeta } from '../types';
 import { ICON, esc, hms } from './dom';
 
 const modalityLabel = (mod: StripModality): string => (mod === 'ruck' ? 'Ruck' : EQUIPMENT_LABEL[mod]);
@@ -98,7 +99,7 @@ export function todayCompletedItems(
 ): TodayCompletedItem[] {
   const liftsDone = dayLog?.lifts ?? [];
   const cardioDone = dayLog?.cardio ?? [];
-  const doneEqs = new Set<Equipment>();
+  const doneEqs = new Set<StripModality>();
   const out: TodayCompletedItem[] = [];
   for (const s of liftsDone) {
     doneEqs.add('strength');
@@ -115,7 +116,7 @@ export function todayCompletedItems(
   }
   for (const m of cardioDone) {
     const mod = modalityOf(m);
-    if (mod !== 'ruck') doneEqs.add(m.equipment);
+    doneEqs.add(mod);
     const sub = [
       modalityLabel(mod),
       `${Math.max(1, Math.round(m.seconds / 60))} min`,
@@ -128,11 +129,11 @@ export function todayCompletedItems(
     for (const p of opts.proj ?? []) {
       p.step.slots.forEach((slot, si) => {
         const onToday = p.slotDates[si] === opts.today || (p.slotDates[si] == null && p.date === opts.today);
-        if (p.slotStates[si] === 'done' && onToday && !doneEqs.has(slot.equipment)) {
+        if (p.slotStates[si] === 'done' && onToday && !doneEqs.has(modalityOf(slot))) {
           out.push({
             equipment: slot.equipment,
             name: slot.name,
-            sub: `${EQUIPMENT_LABEL[slot.equipment]} · ${Math.max(1, Math.round(slot.seconds / 60))} min`,
+            sub: `${modalityLabel(modalityOf(slot))} · ${Math.max(1, Math.round(slot.seconds / 60))} min`,
           });
         }
       });
@@ -146,7 +147,7 @@ export function todayCompletedItems(
           out.push({
             equipment: x.equipment,
             name: x.name,
-            sub: `${EQUIPMENT_LABEL[x.equipment]} · ${Math.max(1, Math.round(x.seconds / 60))} min`,
+            sub: `${modalityLabel(modalityOf(x))} · ${Math.max(1, Math.round(x.seconds / 60))} min`,
           });
         }
       }
@@ -257,7 +258,7 @@ export function renderPlannedSlot(slot: PlanSlot, state: SlotState, lookup: Zoom
   const doBtn = state === 'pending' && planSlot
     ? `<button class="btn primary sh-do-btn" type="button" data-zact="do-slot" data-slot="${esc(planSlot)}">Do this workout</button>`
     : '';
-  if (slot.equipment === 'strength') {
+  if (isLiftItem(slot)) {
     const r = matchRoutineByTitle(slot.name, lookup.routines);
     const detail = r ? renderItemList(r.items, lookup, r.id, week) : `<p class="sh-text">${esc(slot.description)}</p>`;
     return `<div class="sh-slot${cls}">
@@ -272,8 +273,8 @@ export function renderPlannedSlot(slot: PlanSlot, state: SlotState, lookup: Zoom
   }
   return `<div class="sh-slot${cls}">
     <div class="sh-slot-h">
-      <span class="cal-ico ${slot.equipment}">${ICON[slot.equipment]}</span>
-      <span><b>${esc(slot.name)}</b><small>${EQUIPMENT_LABEL[slot.equipment]} · ${mins} min</small></span>
+      <span class="cal-ico ${modalityOf(slot)}">${ICON[modalityOf(slot)]}</span>
+      <span><b>${esc(slot.name)}</b><small>${modalityLabel(modalityOf(slot))} · ${isRuckItem(slot) ? esc(ruckTargetLabel()) : `${mins} min`}</small></span>
       ${badge}
     </div>
     <p class="sh-text">${esc(slot.description)}</p>
@@ -292,8 +293,8 @@ function renderExtraSlot(x: ExtraWorkout, state: SlotState, lookup: ZoomLookup, 
     : '';
   return `<div class="sh-slot${cls}">
     <div class="sh-slot-h">
-      <span class="cal-ico ${x.equipment}">${ICON[x.equipment]}</span>
-      <span><b>${esc(x.name)}</b><small>${EQUIPMENT_LABEL[x.equipment]} · Carry-over · ${mins} min</small></span>
+      <span class="cal-ico ${modalityOf(x)}">${ICON[modalityOf(x)]}</span>
+      <span><b>${esc(x.name)}</b><small>${modalityLabel(modalityOf(x))} · Carry-over · ${mins} min</small></span>
       ${badge || '<span class="p-badge cur">Carry-over</span>'}
     </div>
     ${detail}
@@ -313,10 +314,10 @@ export function resolveDayZoom(args: {
   const { ymd, today, proj, dayLog, extras = [] } = args;
   const liftsDone = dayLog?.lifts ?? [];
   const cardioDone = dayLog?.cardio ?? [];
-  const doneEqs = new Set<Equipment>();
+  const doneEqs = new Set<StripModality>();
   if (liftsDone.length) doneEqs.add('strength');
   for (const m of cardioDone) {
-    if (m.programId !== 'ruck') doneEqs.add(m.equipment);
+    doneEqs.add(modalityOf(m));
   }
 
   const externalDoneSlots: ResolvedDayZoom['externalDoneSlots'] = [];
@@ -326,7 +327,7 @@ export function resolveDayZoom(args: {
     p.step.slots.forEach((slot, slotIndex) => {
       const state = p.slotStates[slotIndex];
       const onYmd = p.slotDates[slotIndex] === ymd || (p.slotDates[slotIndex] == null && p.date === ymd);
-      if (state === 'done' && onYmd && !doneEqs.has(slot.equipment)) {
+      if (state === 'done' && onYmd && !doneEqs.has(modalityOf(slot))) {
         externalDoneSlots.push({ p, slot, slotIndex });
       } else if (state === 'skipped' && onYmd) {
         skippedSlots.push({ p, slot, slotIndex });

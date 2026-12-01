@@ -7,11 +7,15 @@ export function modalityOf(item: { equipment: Equipment; programId?: string | nu
   return item.programId === 'ruck' ? 'ruck' : item.equipment;
 }
 
+export const isRuckItem = (x: { equipment: Equipment; programId?: string | null }): boolean => x.programId === 'ruck';
+/** True for planned/extra items that are real lifting sessions (ruck rides on `equipment: 'strength'` + `programId: 'ruck'`). */
+export const isLiftItem = (x: { equipment: Equipment; programId?: string | null }): boolean => x.equipment === 'strength' && x.programId !== 'ruck';
+
 export interface PlanSlot {
   equipment: Equipment;
   /** Optional AirBike program id when applicable. */
   programId?: string;
-  intervalsType: 'WeightTraining' | 'VirtualRide' | 'VirtualRun';
+  intervalsType: 'WeightTraining' | 'VirtualRide' | 'VirtualRun' | 'Walk';
   name: string;
   description: string;
   seconds: number;
@@ -104,6 +108,8 @@ export interface ExtraWorkout {
   name: string;
   date: string;
   equipment: Equipment;
+  /** `'ruck'` for carry-over / ad-hoc ruck sessions. */
+  programId?: string;
   seconds: number;
   description: string;
   items?: ExtraWorkoutItem[];
@@ -171,6 +177,7 @@ export function parsePlanExternalId(extId: string | null | undefined): { planId:
 
 export function activityMatchesSlot(act: Pick<IntervalsActivityLite, 'type' | 'name'>, slot: PlanSlot): boolean {
   const t = (act.type ?? '').toLowerCase();
+  if (slot.programId === 'ruck') return t === 'walk' || t === 'hike' || t === 'rucking';
   if (slot.equipment === 'strength') return t === 'weighttraining' || t === 'workout' || t === 'strengthtraining';
   if (slot.equipment === 'airbike' || slot.equipment === 'spin') return t === 'virtualride' || t === 'ride' || t === 'indoorcycling';
   if (slot.equipment === 'treadmill') return t === 'virtualrun' || t === 'run' || t === 'walk';
@@ -316,6 +323,16 @@ const z2Slot = (mins: number, desc: string): PlanSlot => ({
   seconds: mins * 60,
 });
 
+/** Weekly ruck slot. Duration / distance / pack weight / indoor-outdoor are edited on the ruck screen (`#/strength/hr`). */
+const ruckSlot = (): PlanSlot => ({
+  equipment: 'strength',
+  programId: 'ruck',
+  intervalsType: 'Walk',
+  name: 'Ruck',
+  description: 'Weekly ruck. Set time or distance, pack weight and indoor/outdoor on the ruck screen.',
+  seconds: 30 * 60,
+});
+
 const runSlot = (name: string, mins: number, desc: string): PlanSlot => ({
   equipment: 'treadmill',
   intervalsType: 'VirtualRun',
@@ -406,8 +423,8 @@ function buildPhase1Steps(): PlanStep[] {
       index: steps.length,
       week: w,
       day: 6,
-      title: `Wk ${w} · Day 6 — Z5 #2${w === 4 ? ' + Shakeout' : ''}`,
-      slots: cfg.z5b,
+      title: `Wk ${w} · Day 6 — Z5 #2${w === 4 ? ' + Shakeout' : ''} + Ruck`,
+      slots: [...cfg.z5b, ruckSlot()],
     });
   }
   return steps;
@@ -774,13 +791,14 @@ export function todayItemsFromQueue(plan: RollingPlan, state: QueueState, today:
       slotIndex: -1,
       slot: {
         equipment: x.equipment,
-        intervalsType: intervalsTypeFor(x.equipment),
+        ...(x.programId ? { programId: x.programId } : {}),
+        intervalsType: x.programId === 'ruck' ? 'Walk' : intervalsTypeFor(x.equipment),
         name: x.name,
         description: x.description,
         seconds: x.seconds,
       },
       equipment: x.equipment,
-      programId: null,
+      programId: x.programId ?? null,
       carried: true,
       items: x.items,
     });

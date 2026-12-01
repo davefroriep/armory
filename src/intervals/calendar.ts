@@ -113,7 +113,7 @@ class Calendar {
 
   /** Today's planned workouts, for one equipment tab. */
   forEquipment(eq: string): TodayItem[] {
-    return this.items.filter((i) => i.equipment === eq);
+    return this.items.filter((i) => modalityOf(i) === eq);
   }
 
   /** Active rolling-plan step (or null if active block is complete). */

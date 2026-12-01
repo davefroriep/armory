@@ -367,3 +367,8 @@ npm run build && npm test
 - `#/calendar` (`src/ui/calendar.ts`): Sun-first month grid opened by tapping the week-span header on Home. Dots: Strength blue, Cardio (AirBike/Spin/Treadmill) green, Ruck amber; solid = logged, hollow = planned; tap a day -> `#/?date=YYYY-MM-DD`.
 - Ruck is a 5th global modality (home dock button -> `#/strength/hr`); ruck sessions no longer list in Strength History (they show on the calendar/Day Zoom).
 
+
+## Ruck planned slot (v0.117)
+- Phase 1 Day 6 has a 2nd slot `Ruck` (`equipment:'strength'`, `programId:'ruck'`, `modalityOf`->`ruck`; use `isLiftItem`/`isRuckItem` in `plan.ts`, never `equipment==='strength'` alone). Launches `#/strength/hr?pick=<slotKey>`; saved meta carries `planSlot` so finishing marks the slot done. Walk/Hike activities match it.
+- Targets (`src/domain/ruckTarget.ts`, `armory.ruck.target.v1`): mode outdoor/indoor, minutes, miles, packLb; editable on the ruck screen. GPS route + treadmill link: see docs/TODO.md.
+

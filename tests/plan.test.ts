@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-  PHASE1_PLAN, UPPER1_FINISH_ITEMS, buildWeekGlimpse, defaultQueueState, fmtWeekSpan,
-  modalityOf, projectPlan, reconcileQueue, slotKey, todayItemsFromQueue,
+  PHASE1_PLAN, UPPER1_FINISH_ITEMS, activityMatchesSlot, buildWeekGlimpse, defaultQueueState, fmtWeekSpan,
+  isLiftItem, modalityOf, projectPlan, reconcileQueue, slotKey, todayItemsFromQueue,
   type ExtraWorkout, type StripModality, type WeekDayCell,
 } from '../src/domain/plan';
 import { EQUIPMENT_LABEL, type Equipment, type WorkoutMeta } from '../src/types';
@@ -177,7 +177,7 @@ describe('local rolling schedule & queue reconciliation', () => {
       state: {
         planId: 'phase1',
         stepIndex: 5,
-        completedSlots: [0],
+        completedSlots: [0, 1], // Z5 + weekly Ruck
         stagedDate: '2026-11-21', // Sat
         doneEarly: { [slotKey(6, 0)]: '2026-11-20', [slotKey(7, 0)]: '2026-11-20' },
         consumedIds: [],
@@ -474,5 +474,17 @@ describe('local rolling schedule & queue reconciliation', () => {
     const zoom2 = renderDayZoomCard({ ymd: today, today, proj, extras: [], restDay: 0, lookup });
     expect(zoom2).not.toContain('dz-overload');
     expect(EQUIPMENT_LABEL.strength).toBe('Strength');
+  });
+
+  it('Day 6 carries a weekly Ruck slot that is its own modality and never a lifting session', () => {
+    for (const wk of [1, 2, 3, 4]) {
+      const step = PHASE1_PLAN.steps.find((x) => x.week === wk && x.day === 6)!;
+      const ruck = step.slots.find((sl) => sl.programId === 'ruck')!;
+      expect(ruck).toBeTruthy();
+      expect(modalityOf(ruck)).toBe('ruck');
+      expect(isLiftItem(ruck)).toBe(false);
+      expect(activityMatchesSlot({ type: 'Walk' }, ruck)).toBe(true);
+      expect(activityMatchesSlot({ type: 'WeightTraining' }, ruck)).toBe(false);
+    }
   });
 });

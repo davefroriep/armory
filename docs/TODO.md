@@ -16,3 +16,9 @@ Tracked upcoming hardware, telemetry, and programming milestones for **Armory Fi
    - `v0.38`–`v0.61` shipped the Pixel Wallboard Server (`:8765`), **OptiPlex `:8766/wallboard` relay + Fire TV ADB auto-wake**, **superset-interleaved execution cursor**, and **Voice Command parser**.
    - `v0.80` shipped the live **OptiPlex PowerConf S330 Room Mic Relay** (`faster-whisper` `base.en` + Silero VAD + S330 speaker confirmation readback via `:8766/api/voice/*` SSE, Pixel phone mic OFF by default) + Windows `Win + H` Voice Typing readiness.
    - Pending physical check: mounting the 32" Fire TV & final ceiling placement of the Anker PowerConf S330 behind the walking desk (plus checking pickup sensitivity once mounted).
+
+## Ruck follow-ups (planned slot shipped v0.117)
+- [ ] Outdoor ruck: GPS distance + route tracking (needs Capacitor geolocation + route storage/map in ruck summary)
+- [ ] Indoor ruck: link smart treadmill (speed / incline / distance) once the ESP32 FTMS module is installed
+- [ ] Write actual distance onto the saved ruck + Intervals upload
+

@@ -3,6 +3,7 @@ import { hrFresh, live } from '../ble/telemetry';
 import { ensureSensors } from '../ble/sources';
 import { isNative, workoutService } from '../native/service';
 import { bodyProfile, kcalFromSamples } from '../domain/energy';
+import { formatRuckTarget, loadRuckTarget, saveRuckTarget } from '../domain/ruckTarget';
 import { allMeta, getMeta, getSamples } from '../store/db';
 import { getSettings } from '../store/settings';
 import { discard } from '../workout/sync';
@@ -15,14 +16,7 @@ import { confirmSheet } from './lifts/kit';
 import { renderSummary } from './summaryView';
 import { setWallboardCardioState } from '../wallboard/state';
 
-const PACK_KEY = 'armory.ruck.packLb';
-const PACK_OPTIONS = [0, 20, 30, 35, 45];
-
-function loadPackLb(): number {
-  if (typeof localStorage === 'undefined') return 35;
-  const v = Number(localStorage.getItem(PACK_KEY));
-  return Number.isFinite(v) && PACK_OPTIONS.includes(v) ? v : 35;
-}
+const PACK_OPTIONS = [0, 10, 15, 20, 25, 30, 35, 45];
 
 /**
  * Outdoor Ruck / HR-only logger (`#/strength/hr`) powered by the Polar H10 chest strap.
@@ -31,7 +25,8 @@ function loadPackLb(): number {
 export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): () => void {
   ensureSensors({ bike: false });
 
-  let packLb = loadPackLb();
+  let tgt = loadRuckTarget();
+  const planSlot = query?.get('pick') || null;
   let rec: Recorder | null = null;
   let state: 'ready' | 'running' | 'paused' | 'summary' = 'ready';
   let t0 = 0;
@@ -44,18 +39,24 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
   let offRec: (() => void) | null = null;
   const guard = new LeaveGuard(() => state === 'running' || state === 'paused');
 
-  const sessionTitle = (): string => (packLb > 0 ? `Ruck · ${packLb} lb` : 'Outdoor HR');
+  const sessionTitle = (): string => (tgt.packLb > 0 ? `Ruck · ${tgt.packLb} lb` : 'Ruck') + (tgt.mode === 'indoor' ? ' · Indoor' : '');
+  const persist = (): void => saveRuckTarget(tgt);
   const elapsed = () => (accMs + (state === 'running' ? Date.now() - t0 : 0)) / 1000;
 
   const paintReady = () => {
     const chips = PACK_OPTIONS.map((w) =>
-      `<button class="fchip${packLb === w ? ' on' : ''}" type="button" data-pack="${w}">${w === 0 ? 'No pack' : `${w} lb`}</button>`,
+      `<button class="fchip${tgt.packLb === w ? ' on' : ''}" type="button" data-pack="${w}">${w === 0 ? 'No pack' : `${w} lb`}</button>`,
     ).join('');
-    root.innerHTML = `${topbar({ back: '#/', title: 'Ruck / Outdoor HR', cog: true })}
+    root.innerHTML = `${topbar({ back: '#/', title: 'Ruck', cog: true })}
       <main class="page">
-        <section class="card">
+        <section class="card" id="tgtCard">
+          <div class="card-h"><span>RUCK TARGET${planSlot ? ' · PLANNED' : ''}</span></div>
+          <div class="chips-row"><button class="fchip${tgt.mode === 'outdoor' ? ' on' : ''}" type="button" data-mode="outdoor">Outdoor</button><button class="fchip${tgt.mode === 'indoor' ? ' on' : ''}" type="button" data-mode="indoor">Indoor</button></div>
+          <div class="rk-row"><span>Time</span><div class="rk-step"><button class="stp" type="button" data-min="-5" aria-label="Less time">−</button><b id="rkMin">${tgt.minutes > 0 ? `${tgt.minutes} min` : 'none'}</b><button class="stp" type="button" data-min="5" aria-label="More time">+</button></div></div>
+          <div class="rk-row"><span>Distance</span><div class="rk-step"><input id="rkMi" type="number" inputmode="decimal" min="0" step="0.25" placeholder="none" value="${tgt.miles ?? ''}" aria-label="Distance in miles"><em>mi</em></div></div>
           <div class="card-h"><span>PACK WEIGHT</span></div>
           <div class="chips-row wrap">${chips}</div>
+          <p class="hint">${tgt.mode === 'outdoor' ? 'Outdoor: GPS distance &amp; route tracking is coming next.' : 'Indoor: smart-treadmill speed / incline / distance link is coming once the ESP32 module is installed.'}</p>
         </section>
         <section class="card strength">
           <small class="lbl">HEART RATE</small>
@@ -66,6 +67,7 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
             <div><small>AVG HR</small><b id="sAvg">--</b></div>
             <div><small>MAX HR</small><b id="sMax">--</b></div>
           </div>
+          <div class="hr-sub" id="sTgt"></div>
         </section>
         <div class="ctrl nopad">
           <button class="go" id="go">START ${esc(sessionTitle().toUpperCase())}</button>
@@ -83,12 +85,34 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     root.querySelectorAll<HTMLElement>('[data-pack]').forEach((b) =>
       b.addEventListener('click', () => {
         if (state !== 'ready') return;
-        packLb = Number(b.dataset.pack);
-        if (typeof localStorage !== 'undefined') localStorage.setItem(PACK_KEY, String(packLb));
+        tgt = { ...tgt, packLb: Number(b.dataset.pack) };
+        persist();
         root.querySelectorAll<HTMLElement>('[data-pack]').forEach((x) => x.classList.toggle('on', x === b));
         $('#go', root).textContent = `START ${sessionTitle().toUpperCase()}`;
       }),
     );
+    root.querySelectorAll<HTMLElement>('[data-mode]').forEach((b) =>
+      b.addEventListener('click', () => {
+        if (state !== 'ready') return;
+        tgt = { ...tgt, mode: b.dataset.mode === 'indoor' ? 'indoor' : 'outdoor' };
+        persist();
+        paintReady();
+      }),
+    );
+    root.querySelectorAll<HTMLElement>('[data-min]').forEach((b) =>
+      b.addEventListener('click', () => {
+        if (state !== 'ready') return;
+        tgt = { ...tgt, minutes: Math.max(0, tgt.minutes + Number(b.dataset.min)) };
+        persist();
+        $('#rkMin', root).textContent = tgt.minutes > 0 ? `${tgt.minutes} min` : 'none';
+      }),
+    );
+    $('#rkMi', root).addEventListener('input', (e) => {
+      if (state !== 'ready') return;
+      const v = Number((e.target as HTMLInputElement).value);
+      tgt = { ...tgt, miles: Number.isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : null };
+      persist();
+    });
     $('#go', root).addEventListener('click', () => (state === 'ready' ? start() : pause()));
     $('#resume', root).addEventListener('click', resume);
     $('#finish', root).addEventListener('click', finish);
@@ -114,15 +138,20 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
         void workoutService.update(`Armory Fit · ${sessionTitle()}`, `${mmss(el)} · ${hr || '--'} BPM`);
       }
     }
+    const tg = root.querySelector<HTMLElement>('#sTgt');
+    if (tg) {
+      const goal = tgt.minutes * 60;
+      tg.textContent = state === 'ready' ? '' : goal > 0 ? `Target ${formatRuckTarget(tgt)} · ${el >= goal ? 'goal reached' : `${mmss(goal - el)} left`}` : `Target ${formatRuckTarget(tgt)}`;
+    }
     const go = $('#go', root);
     go.textContent = state === 'ready' ? `START ${sessionTitle().toUpperCase()}` : state === 'paused' ? 'PAUSED' : 'PAUSE';
     go.classList.toggle('pause', state !== 'ready');
     if (state === 'running' || state === 'paused') {
       setWallboardCardioState({
         title: sessionTitle(),
-        phase: state === 'paused' ? 'PAUSED' : 'OUTDOOR / RUCK',
+        phase: state === 'paused' ? 'PAUSED' : tgt.mode === 'indoor' ? 'INDOOR / RUCK' : 'OUTDOOR / RUCK',
         phaseTone: state === 'paused' ? 'done' : 'work',
-        repText: packLb > 0 ? `${packLb} lb pack` : 'Bodyweight HR',
+        repText: tgt.packLb > 0 ? `${tgt.packLb} lb pack` : 'Bodyweight HR',
         countdownText: hms(el),
         targetText: z ? `Zone ${z.z} · ${Math.round(z.pct * 100)}% HRmax` : 'Polar H10 Live HR',
         watts: 0,
@@ -140,8 +169,10 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
   const start = () => {
     const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     const title = sessionTitle();
-    rec = new Recorder(id, 'strength', 'ruck', title, null, getSettings().hrMax);
-    if (packLb > 0) rec.meta.notes = `Pack weight: ${packLb} lb`;
+    rec = new Recorder(id, 'strength', 'ruck', title, null, getSettings().hrMax, undefined, planSlot);
+    rec.meta.notes = [tgt.packLb > 0 ? `Pack weight: ${tgt.packLb} lb` : '', tgt.mode === 'indoor' ? 'Indoor' : 'Outdoor', tgt.miles ? `Target ${tgt.miles} mi` : ''].filter(Boolean).join(' · ');
+    const card = root.querySelector<HTMLElement>('#tgtCard');
+    if (card) card.hidden = true;
     state = 'running';
     offRec?.();
     offRec = rec.attach(() => (state === 'running' ? { elapsed: elapsed(), targetRpm: 0 } : null));
@@ -215,7 +246,7 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
       meta,
       stats: [['AVG HR', meta.avgHr ? String(Math.round(meta.avgHr)) : '--'], ['MAX HR', meta.maxHr ? String(Math.round(meta.maxHr)) : '--'], ['TIME', hms(meta.seconds)], ['KCAL', kcal != null ? `~${kcal}` : '--']],
       extra: `<section class="card zones"><div class="card-h"><span>TIME IN HR ZONE</span></div>${bars}</section>`,
-      backHref: '#/strength',
+      backHref: '#/',
       samples: rec.samples,
       kcal,
     });
@@ -233,14 +264,15 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     const pm = (meta.notes || meta.name || '').match(/(\d+)\s*lb/i);
     if (pm) {
       const p = Number(pm[1]);
-      if (PACK_OPTIONS.includes(p)) packLb = p;
-    } else if (/outdoor/i.test(meta.name)) {
-      packLb = 0;
+      if (PACK_OPTIONS.includes(p)) tgt = { ...tgt, packLb: p };
     }
+    if (/indoor/i.test(meta.name)) tgt = { ...tgt, mode: 'indoor' };
     root.querySelectorAll<HTMLElement>('[data-pack]').forEach((b) =>
-      b.classList.toggle('on', Number(b.dataset.pack) === packLb),
+      b.classList.toggle('on', Number(b.dataset.pack) === tgt.packLb),
     );
-    rec = new Recorder(meta.id, 'strength', 'ruck', meta.name, meta.eventId, getSettings().hrMax, { meta, samples });
+    rec = new Recorder(meta.id, 'strength', 'ruck', meta.name, meta.eventId, getSettings().hrMax, { meta, samples }, meta.planSlot ?? null);
+    const card = root.querySelector<HTMLElement>('#tgtCard');
+    if (card) card.hidden = true;
     accMs = samples.length * 1000;
     t0 = Date.now();
     state = 'paused';

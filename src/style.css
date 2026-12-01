@@ -765,3 +765,9 @@ a.metro { text-decoration: none; }
 .mc-legend.sub { color: var(--mut); font-size: .72rem; margin-top: 6px; }
 .mc-stat, .mc-legend.sub span { display: inline-flex; align-items: center; gap: 5px; }
 .mc-stat b { color: #fff; }
+.rk-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; }
+.rk-row > span { font-size: .82rem; font-weight: 700; color: var(--mut); }
+.rk-step { display: flex; align-items: center; gap: 10px; }
+.rk-step b { min-width: 64px; text-align: center; }
+.rk-step input { width: 84px; text-align: right; background: var(--card2); color: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; font: inherit; }
+.rk-step em { font-style: normal; color: var(--mut); font-size: .8rem; }

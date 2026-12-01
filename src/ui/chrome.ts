@@ -1,7 +1,7 @@
 import { $, ICON, esc, hms } from './dom';
 import { chipView, linkStatus, type ChipKind } from '../ble/sources';
 import { bikeFrame, hrBeat, hrFresh, live } from '../ble/telemetry';
-import { fmtWeekSpan, nextEquipmentSlot, parseExtraKey, parseYmd, projectPlan, type StripModality, type WeekDayCell } from '../domain/plan';
+import { fmtWeekSpan, isRuckItem, modalityOf, nextEquipmentSlot, parseExtraKey, parseYmd, projectPlan, type StripModality, type WeekDayCell } from '../domain/plan';
 import { programById } from '../domain/programs';
 import { addDays, calendar, localDate, type TodayItem } from '../intervals/calendar';
 import { active } from '../lifts/active';
@@ -148,6 +148,7 @@ export const hrLive = () => (hrFresh() ? live.hr : 0);
 
 const href = (it: TodayItem): string => {
   const pick = `?pick=${encodeURIComponent(it.planSlot)}`;
+  if (isRuckItem(it)) return `#/strength/hr${pick}`;
   if (it.equipment === 'strength') return `#/strength${pick}&start=1`;
   if (it.equipment === 'airbike' || it.equipment === 'spin') {
     return it.programId ? `#/${it.equipment}/p/${it.programId}${pick}` : `#/${it.equipment}${pick}`;
@@ -166,7 +167,7 @@ function fmtPlanDate(ymd: string): string {
 }
 
 function calItemRow(it: TodayItem, actionMode: 'link' | 'strength' = 'link', compact = false): string {
-  const eq = it.equipment;
+  const eq = modalityOf(it);
   const r = eq === 'strength' && !it.items ? matchRoutineByTitle(it.slot.name, lifts.sortedRoutines()) : undefined;
   const title = compact ? (r ? r.name : it.slot.name) : it.slot.name;
   let sub = '';
@@ -175,7 +176,7 @@ function calItemRow(it: TodayItem, actionMode: 'link' | 'strength' = 'link', com
     const subParts = [
       eq === 'strength'
         ? `Strength${it.items ? ` · ${it.items.length} exercises` : r ? ` · ${r.name}` : ''}`
-        : EQUIPMENT_LABEL[eq] + ((eq === 'airbike' || eq === 'spin') && !it.programId ? ' · pick a program' : ''),
+        : (eq === 'ruck' ? 'Ruck' : EQUIPMENT_LABEL[eq]) + ((eq === 'airbike' || eq === 'spin') && !it.programId ? ' · pick a program' : ''),
       mins ? `${mins} min` : '',
       it.carried ? 'carry-over' : '',
     ].filter(Boolean);
