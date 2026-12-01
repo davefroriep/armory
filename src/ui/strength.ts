@@ -151,7 +151,14 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     const tg = root.querySelector<HTMLElement>('#sTgt');
     if (tg) {
       const goal = tgt.minutes * 60;
-      tg.textContent = state === 'ready' ? '' : goal > 0 ? `Target ${formatRuckTarget(tgt)} · ${el >= goal ? 'goal reached' : `${mmss(goal - el)} left`}` : `Target ${formatRuckTarget(tgt)}`;
+      if (state === 'ready') tg.textContent = '';
+      else if (tgt.mode === 'indoor' && goal > 0) {
+        // Treadmill: you are standing in one place, so a time-left countdown makes sense.
+        tg.textContent = `Target ${formatRuckTarget(tgt)} · ${el >= goal ? 'goal reached' : `${mmss(goal - el)} left`}`;
+      } else if (tgt.mode === 'outdoor' && tgt.miles && gps) {
+        // Outdoors you may finish anywhere: show progress against the distance target, never a countdown.
+        tg.textContent = `${fmtMiles(gps.distM)} of ${tgt.miles} mi · ${formatRuckTarget(tgt)}`;
+      } else tg.textContent = `Target ${formatRuckTarget(tgt)}`;
     }
     if (gps) {
       gps.setActive(state === 'running');
