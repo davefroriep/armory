@@ -49,6 +49,7 @@ from build123d import (
     Plane,
     Polygon,
     Polyline,
+    ThreePointArc,
     Rectangle,
     SlotOverall,
     Sphere,
@@ -65,7 +66,7 @@ WORKSPACE = r"N:\Documents\Antigravity\Strength and Conditioning"
 PROJECT_DIR = os.path.join(WORKSPACE, "hardware", "armory_strap_button")
 MODELS_DIR = os.path.join(PROJECT_DIR, "models")
 SCRATCH_DIR = (
-    r"C:\Users\davef\.gemini\antigravity\brain\56cb6b62-18d8-4348-a2a7-c3fc7b3057b1\scratch"
+    r"C:\Users\davef\.gemini\antigravity\brain\f9f302f9-914c-4450-9d80-012f387858bd\scratch"
 )
 
 # =============================================================================
@@ -76,13 +77,10 @@ ENC_W = 38.60                 # Y in [-19.30, +19.30]
 Y_MIN = -0.5 * ENC_W          # -19.30 mm
 Y_MAX = +0.5 * ENC_W          # +19.30 mm
 CORNER_R = 6.50               # True Polar-capsule plan corners
-BASE_CHEST_CHAMFER = 2.30     # Deep 45-deg chest-side boat-hull bevel on Base -> Z=3.13mm (< h_shelf=3.80)
-PEBBLE_FILLET_R = 2.00        # Base shoulder tangent roll (z_span=1.414mm < 1.50mm -> DRC 14 clean)
+BASE_CHEST_CHAMFER = 2.30     # Used by _build_pebble_hull for Lid solid reference
+PEBBLE_FILLET_R = 2.00
 LID_PEBBLE_CHAMFER = 1.65     # Deep 45-deg top soap-bar lead-in chamfer on Lid
 LID_PEBBLE_FILLET_R = 2.60    # Deep full-radius soap-bar dome roll on Lid (dz=2.73mm)
-WING_OUTER_R = 5.00           # v3.7: soft outer wing corner radius (was 3.80)
-WING_TOP_ROUND = 0.60         # v3.7: bullnose round on the top outer wing rim
-WING_CHEST_CHAMFER = 0.70     # 45-deg chest-side bevel around closed outer oval bar (meets r_arc=0.80 at Z=0.70)
 
 WALL_X_L = 4.30
 WALL_X_R = 4.48
@@ -101,16 +99,22 @@ RADIAL_CLR = 0.10
 BARB_PROUD = 0.55             # DRC 10: 0.45 mm net snap interference
 ROOF_T = 1.75                 # >= 1.35 mm backing under 0.40 mm deboss
 
-# Indestructible Closed Un-Slotted Strap Loops (31 mm Polar Pro Strap + Plastic Buckle -> 32.60 mm slot)
+# Unified Quarter-Symmetric Smooth Strap Loops (v3.8 — 31 mm Polar Pro Strap + Buckle)
 WING_EXT = 9.40               # 67.60 mm wing-to-wing (~Polar H10)
-WING_H = 1.50                 # Ultra-low 1.50 x 3.20 mm seamless pillow-oval outer strap bar
+WING_OUTER_R = 5.50           # Soft outer wing corner radius
+WING_H = 2.00                 # Strong, pillow-rounded outer strap bar
+WING_BUTT_H = 4.40            # Buttress landing height (4.40 + 0.85 = 5.25 < 5.60 split shelf)
 WING_OUTER_BAR = 3.20         # Solid unbroken loop bar (zero slip-in slit)
 SLOT_W_X = WING_EXT - WING_OUTER_BAR  # 6.20 mm open slot flush at X=0 / X=48.80
 SLOT_LEN_Y = 32.60            # Y in [-16.30, +16.30] (clears Polar H10 plastic buckle clip!)
-SLOT_RAMP_Y = 32.60           # Y in [-16.30, +16.30] == slot width (no 0.2 mm ledge hooks at slot ends)
-SLOT_INNER_FLARE_R = 0.0      # v3.6: NO body-side flare (it left sliver hooks next to the ramp cut)
-BASE_RAMP_DX = 2.60           # 45-deg bed-legal ramp -> R=1.60 mm tangent roll to Z=3.26 mm
-BASE_RAMP_DZ = 2.60
+SLOT_OUTER_R = 2.00           # Outer slot corner radius (min corner diagonal wall 2.92 mm)
+WING_S_X0 = -WING_EXT + WING_OUTER_R  # -3.90 mm (exact tangent start, zero sliver)
+WING_S_X1 = -0.40             # Leaves 1.42 mm flat landing before pod wall at X=1.023
+OUTER_Z0_CHAMFER = 0.90       # 45-deg support-free Z=0 outer perimeter chamfer
+SLOT_Z0_CHAMFER = 0.75        # 45-deg support-free Z=0 inner slot perimeter chamfer
+WING_ROOT_FILLET_R = 1.40     # Stage A1: vertical arm-to-pod inner corner root fillet (> WING_TOP_FILLET_R for zero cusp)
+WING_TOP_FILLET_R = 0.75      # Stage A2: all top & arm-to-pod step edges
+BASE_SHOULDER_FILLET_R = 0.60 # Stage C: all 45-deg Z=0 chamfer shoulder edges
 
 # Bay 1 (-X): LP502030 (19.92 x 30.75 x 4.76 mm incl. PCM)
 DIV1_X0, DIV1_X1 = 24.90, 26.10
@@ -174,20 +178,13 @@ def _outer_rounded_rect_prism(x0, x1, y0, y1, z0, z1, r_outer, outer_side):
 
 
 def _build_pebble_hull(h_total):
-    """Build true Polar-capsule R=6.50mm hull w/ 2.30mm boat-hull chest bevel & 1.65mm/R=2.60mm top soap-bar roll."""
+    """Build true Polar-capsule R=6.50mm hull w/ 0.90mm bottom chamfer & 1.65mm/R=2.60mm top soap-bar roll (for Lid)."""
     hull = _rounded_rect_prism(0.0, ENC_L, Y_MIN, Y_MAX, 0.0, h_total, CORNER_R)
     bot_edges = [e for e in hull.edges() if abs(e.bounding_box().min.Z) < 0.05 and abs(e.bounding_box().max.Z) < 0.05]
-    hull = chamfer(bot_edges, length=BASE_CHEST_CHAMFER)
+    hull = chamfer(bot_edges, length=OUTER_Z0_CHAMFER)
 
     top_edges = [e for e in hull.edges() if abs(e.bounding_box().min.Z - h_total) < 0.05 and abs(e.bounding_box().max.Z - h_total) < 0.05]
     hull = chamfer(top_edges, length=LID_PEBBLE_CHAMFER)
-
-    sh_bot = [
-        e for e in hull.edges()
-        if abs(e.bounding_box().min.Z - BASE_CHEST_CHAMFER) < 0.08
-        and abs(e.bounding_box().max.Z - BASE_CHEST_CHAMFER) < 0.08
-    ]
-    hull = fillet(sh_bot, radius=PEBBLE_FILLET_R)
 
     sh_top = [
         e for e in hull.edges()
@@ -263,204 +260,125 @@ def _build_snap_tongue_with_custom_barb(tongue_solid, lid_clr_solid, h_shelf):
     return tongue_solid, lid_clr_solid, snaps_spec
 
 
-def _add_rounded_strap_wings(base, h_buttress):
-    """Indestructible Closed Un-Slotted Strap Loops w/ Full-Height Tapered Triangle Side Bridge Buttresses."""
-    # A. Outer-only-rounded wing blanks (R=3.80 mm ONLY on outer wing tips; inner body-side edges stay deep into R=6.50 hull)
-    left_wing = _outer_rounded_rect_prism(-WING_EXT, CORNER_R, Y_MIN, Y_MAX, 0.0, WING_H, WING_OUTER_R, "-X")
-    right_wing = _outer_rounded_rect_prism(ENC_L - CORNER_R, ENC_L + WING_EXT, Y_MIN, Y_MAX, 0.0, WING_H, WING_OUTER_R, "+X")
-    wings_solid = None
-    for wg, x_inner_face in ((left_wing, CORNER_R), (right_wing, ENC_L - CORNER_R)):
-        wg_bot = [
-            e for e in wg.edges()
-            if abs(e.bounding_box().min.Z) < 0.05
-            and abs(e.bounding_box().max.Z) < 0.05
-            and not (abs(e.bounding_box().min.X - x_inner_face) < 0.05 and abs(e.bounding_box().max.X - x_inner_face) < 0.05)
-        ]
-        wgc = chamfer(wg_bot, length=WING_CHEST_CHAMFER)
-        wg_top = [
-            e for e in wgc.edges()
-            if abs(e.bounding_box().min.Z - WING_H) < 0.05
-            and abs(e.bounding_box().max.Z - WING_H) < 0.05
-            and not (abs(e.bounding_box().min.X - x_inner_face) < 0.05 and abs(e.bounding_box().max.X - x_inner_face) < 0.05)
-        ]
-        wgc = fillet(wg_top, radius=WING_TOP_ROUND)
-        wings_solid = wgc if wings_solid is None else (wings_solid + wgc)
+def _sharp_edges(shape, min_deg=6.0, skip_planes=()):
+    """Edges whose two faces meet at > min_deg (tangent seams excluded), skipping edges lying on skip_planes."""
+    faces = shape.faces()
+    out = []
+    for e in shape.edges():
+        bb = e.bounding_box()
+        skip = False
+        for axis, val in skip_planes:
+            if axis == "X" and abs(bb.min.X - val) < 0.02 and abs(bb.max.X - val) < 0.02:
+                skip = True
+            elif axis == "Y" and abs(bb.min.Y - val) < 0.02 and abs(bb.max.Y - val) < 0.02:
+                skip = True
+            elif axis == "Z" and abs(bb.min.Z - val) < 0.02 and abs(bb.max.Z - val) < 0.02:
+                skip = True
+        if skip:
+            continue
+        adj = [f for f in faces if any(e.is_same(x) for x in f.edges())]
+        if len(adj) != 2:
+            continue
+        p = e.position_at(0.5)
+        n1, n2 = adj[0].normal_at(p), adj[1].normal_at(p)
+        ang = math.degrees(math.acos(max(-1.0, min(1.0, n1.dot(n2)))))
+        if ang > min_deg:
+            out.append((e, ang))
+    return out
 
-    # B. Full-height tapered triangle side bridge arms along |Y| in [16.30, 19.30] (h_buttress at pod wall -> 1.50 mm tip)
-    arm_xz_l = [
-        (-WING_EXT + 2.20, 0.0),
-        (-WING_EXT + 2.20, WING_H),
-        (0.0, h_buttress),
-        (+CORNER_R, h_buttress),
-        (+CORNER_R, 0.0),
+
+def _build_unified_smooth_base_outer(h_shelf, h_buttress=WING_BUTT_H):
+    """Build unified quarter-symmetric Base exterior: pod + strap loop fused BEFORE any chamfer/fillet,
+    then smoothed in 3 stages (A1 vertical root R=1.00, A2 all top/step edges R=0.85, B 45-deg Z=0 chamfers,
+    C all chamfer shoulders R=0.60) and mirrored across Y=0 and X=ENC_L/2. Zero spikes, zero ridges, 100% support-free."""
+    pod_raw = _rounded_rect_prism(0.0, ENC_L, Y_MIN, Y_MAX, 0.0, h_shelf, CORNER_R)
+
+    xe = CORNER_R + 1.0
+    fp = _outer_rounded_rect_prism(-WING_EXT, xe, Y_MIN, Y_MAX, 0.0, h_buttress + 2.0, WING_OUTER_R, "-X")
+    slot_sk = Plane.XY.offset(-1.0) * Rectangle(xe + 1.0 + SLOT_W_X, SLOT_LEN_Y)
+    slot_sk = fillet([v for v in slot_sk.vertices() if v.X < 0.0], SLOT_OUTER_R)
+    slot_cut = extrude(slot_sk, amount=h_buttress + 4.0).translate((0.5 * (-SLOT_W_X + xe + 1.0), 0.0, 0.0))
+    ring = fp - slot_cut
+
+    # Smooth tangent two-arc S-curve height envelope from (WING_S_X0, WING_H) to (WING_S_X1, h_buttress)
+    xs, xh = WING_S_X0, WING_S_X1
+    a_, b_ = xh - xs, h_buttress - WING_H
+    th = 2.0 * math.atan(b_ / a_)
+    rr = (a_ / 2.0) / math.sin(th)
+    hth = 0.5 * th
+    m1 = (xs + rr * math.sin(hth), WING_H + rr * (1.0 - math.cos(hth)))
+    mid = (xs + a_ / 2.0, WING_H + b_ / 2.0)
+    m2 = (xh - rr * math.sin(hth), h_buttress - rr * (1.0 - math.cos(hth)))
+    ln = (
+        Polyline((-12.0, -1.0), (xe + 1.0, -1.0), (xe + 1.0, h_buttress), (xh, h_buttress))
+        + ThreePointArc(mid, m2, (xh, h_buttress))
+        + ThreePointArc((xs, WING_H), m1, mid)
+        + Polyline((xs, WING_H), (-12.0, WING_H), (-12.0, -1.0))
+    )
+    env = extrude(Plane.XZ * make_face(ln), amount=30.0, both=True)
+    wing_raw = ring & env
+
+    qbox = Box(0.5 * ENC_L + WING_EXT + 1.0, Y_MAX + 1.0, h_shelf + 2.0, align=(Align.MIN, Align.MIN, Align.MIN)).translate(
+        (-WING_EXT - 1.0, 0.0, -1.0)
+    )
+    q = (pod_raw + wing_raw) & qbox
+
+    # Stage A1: Vertical arm-to-pod inner root corner fillet
+    vert_j = [
+        e for e, _ in _sharp_edges(q, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
+        if abs(e.bounding_box().min.X - e.bounding_box().max.X) < 0.05
+        and abs(e.bounding_box().min.Y - e.bounding_box().max.Y) < 0.05
     ]
-    arm_xz_r = [(ENC_L - x, z) for (x, z) in reversed(arm_xz_l)]
-    fp_l = _outer_rounded_rect_prism(-WING_EXT, CORNER_R, Y_MIN, Y_MAX, -1.0, h_buttress + 1.0, WING_OUTER_R, "-X")
-    fp_r = _outer_rounded_rect_prism(ENC_L - CORNER_R, ENC_L + WING_EXT, Y_MIN, Y_MAX, -1.0, h_buttress + 1.0, WING_OUTER_R, "+X")
-    for arm_pts, fp in ((arm_xz_l, fp_l), (arm_xz_r, fp_r)):
-        for y0_a, y1_a in ((Y_MIN, -0.5 * SLOT_LEN_Y), (+0.5 * SLOT_LEN_Y, Y_MAX)):
-            arm = extrude(
-                make_face(Plane.XZ * Polyline(*arm_pts, close=True)),
-                amount=y1_a - y0_a,
-                dir=(0, 1, 0),
-            ).translate((0.0, y0_a, 0.0))
-            # Clip to the R=3.80 rounded wing footprint: no square arm-tip spur sticking past the rounded outer corner
-            wings_solid = wings_solid + arm.intersect(fp)
+    q = fillet(vert_j, radius=WING_ROOT_FILLET_R)
 
-    # C. Seamless outer |Y|=19.30 bottom chamfer transition (0.70 -> 2.30 mm) & eased top triangle bevel
-    for side in (-1, +1):
-        x_out = -WING_EXT if side < 0 else (ENC_L + WING_EXT)
-        x_tip = (-WING_EXT + 2.20) if side < 0 else (ENC_L + WING_EXT - 2.20)
-        x_wall = 0.0 if side < 0 else ENC_L
-        x_in = +CORNER_R if side < 0 else (ENC_L - CORNER_R)
-        x_in_bot = (+CORNER_R + 0.02) if side < 0 else (ENC_L - CORNER_R - 0.02)
+    # Stage A2: All top & arm-to-pod step edges
+    se_top = _sharp_edges(q, min_deg=6.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
+    q = fillet([e for e, _ in se_top], radius=WING_TOP_FILLET_R)
 
-        for ysgn in (-1.0, +1.0):
-            y_edge = Y_MAX if ysgn > 0 else Y_MIN
+    # Stage B: 45-deg support-free Z=0 chamfers (outer loop & inner slot loop)
+    def _get_z0(sh, want_ext):
+        res = []
+        for e in sh.edges():
+            bb = e.bounding_box()
+            if abs(bb.min.Z) < 0.03 and abs(bb.max.Z) < 0.03:
+                if abs(bb.min.X - 0.5 * ENC_L) < 0.03 and abs(bb.max.X - 0.5 * ENC_L) < 0.03:
+                    continue
+                if abs(bb.min.Y) < 0.03 and abs(bb.max.Y) < 0.03:
+                    continue
+                c = e.center()
+                if (c.Y > 16.35 or c.X < -6.30) == want_ext:
+                    res.append(e)
+        return res
 
-            def _bot_face(xp, c):
-                pts = (
-                    [(y_edge - c - 0.35, -0.35), (y_edge + 0.35, -0.35), (y_edge + 0.35, c + 0.35)]
-                    if ysgn > 0
-                    else [(y_edge + c + 0.35, -0.35), (y_edge - 0.35, -0.35), (y_edge - 0.35, c + 0.35)]
-                )
-                return make_face(Plane.YZ.offset(xp) * Polyline(*pts, close=True))
+    q = chamfer(_get_z0(q, True), length=OUTER_Z0_CHAMFER)
+    q = chamfer(_get_z0(q, False), length=SLOT_Z0_CHAMFER)
 
-            wings_solid = wings_solid - loft([_bot_face(x_out, WING_CHEST_CHAMFER), _bot_face(x_in_bot, BASE_CHEST_CHAMFER)])
-
-            def _top_face(xp, zt, b):
-                pts = (
-                    [(y_edge - b - 0.35, zt + 0.35), (y_edge + 0.35, zt + 0.35), (y_edge + 0.35, zt - b - 0.35)]
-                    if ysgn > 0
-                    else [(y_edge + b + 0.35, zt + 0.35), (y_edge - 0.35, zt + 0.35), (y_edge - 0.35, zt - b - 0.35)]
-                )
-                return make_face(Plane.YZ.offset(xp) * Polyline(*pts, close=True))
-
-            top_stations = [
-                (x_tip, WING_H, WING_TOP_ROUND),
-                (x_wall, h_buttress, 1.00),
-                (x_in, h_buttress, 1.00),
-            ]
-            for idx_s in range(len(top_stations) - 1):
-                xa, za, ba = top_stations[idx_s]
-                xb, zb, bb = top_stations[idx_s + 1]
-                wings_solid = wings_solid - loft([_top_face(xa, za, ba), _top_face(xb, zb, bb)])
-
-    # D. Interior cavity guard: ensure zero wing root solid enters the LiPo or XIAO compartment
-    wings_solid = wings_solid - PosBox(CAV_X0, CAV_X1, CAV_Y0, CAV_Y1, FLOOR_T, 20.0)
-
-    # E. Closed 32.60 mm slot cutouts with R=1.40 mm concave inner root flares (plastic buckle threads cleanly!)
-    left_bar_x1 = -SLOT_W_X                # -6.20 mm
-    right_bar_x0 = ENC_L + SLOT_W_X       # +55.00 mm
-    for sx0, sx1, r_left, r_right in (
-        (left_bar_x1, 0.0, 0.80, SLOT_INNER_FLARE_R),
-        (ENC_L, right_bar_x0, SLOT_INNER_FLARE_R, 0.80),
-    ):
-        cx_s = 0.5 * (sx0 + sx1)
-        sk_s = Plane.XY.offset(-0.50) * Rectangle(sx1 - sx0, SLOT_LEN_Y)
-        if r_left > 0.0:
-            sk_s = fillet([v for v in sk_s.vertices() if v.X < 0.0], r_left)
-        if r_right > 0.0:
-            sk_s = fillet([v for v in sk_s.vertices() if v.X > 0.0], r_right)
-        slot_cut = extrude(sk_s, amount=h_buttress + 1.00).translate((cx_s, 0.0, 0.0))
-        wings_solid = wings_solid - slot_cut
-
-    base = base + wings_solid
-
-    # E2. Smooth chest-side chamfer around the ENTIRE slot loop: loft of two concentric offset rounded rects
-    # (corner radii grow with the offset -> one continuous 45-deg bevel, zero cusps/hooks at slot corners).
-    d_ch = WING_CHEST_CHAMFER
-    for sx0, sx1, r_a, r_b in (
-        (left_bar_x1, 0.0, 0.80, SLOT_INNER_FLARE_R),
-        (ENC_L, right_bar_x0, SLOT_INNER_FLARE_R, 0.80),
-    ):
-        def _slot_sec(z, off):
-            w, h = (sx1 - sx0) + 2.0 * off, SLOT_LEN_Y + 2.0 * off
-            sk = Plane.XY.offset(z) * Rectangle(w, h)
-            if r_a > 0.0:
-                sk = fillet([v for v in sk.vertices() if v.X < 0.0], r_a + off)
-            if r_b > 0.0:
-                sk = fillet([v for v in sk.vertices() if v.X > 0.0], r_b + off)
-            return sk.translate((0.5 * (sx0 + sx1), 0.0, 0.0))
-        cutter = loft([_slot_sec(-0.30, d_ch + 0.30), _slot_sec(d_ch, 0.0)], ruled=True)
-        base = base - cutter
-
-    # Arm-edge bevel continuing from the slot end, tapering to nothing where the Base ramp meets the flat pod bottom
-    for x_a0, x_a1 in ((-1.0, BASE_RAMP_DX), (ENC_L + 1.0, ENC_L - BASE_RAMP_DX)):
-        for ysgn in (-1.0, +1.0):
-            y_in = ysgn * 0.5 * SLOT_LEN_Y
-
-            def _arm_tri(xp, c):
-                pts = (
-                    [(y_in - 0.30, -0.30), (y_in + c + 0.30, -0.30), (y_in, c)]
-                    if ysgn > 0
-                    else [(y_in + 0.30, -0.30), (y_in - c - 0.30, -0.30), (y_in, c)]
-                )
-                return make_face(Plane.YZ.offset(xp) * Polyline(*pts, close=True))
-
-            base = base - loft([_arm_tri(x_a0, d_ch), _arm_tri(x_a1, 0.05)], ruled=True)
-
-    # Smooth 45-deg -> R=1.60 mm tangent-rolled Base underside strap ramps across SLOT_RAMP_Y (never cuts |Y|>=16.3 bridge arms)
-    r_roll = 1.60
-    z_roll_top = (BASE_RAMP_DX - r_roll) + r_roll * math.sqrt(2.0)  # 3.2627 mm
-    n_roll = 10
-    l_roll_pts = [
-        (r_roll + r_roll * math.cos(math.pi + 0.25 * math.pi * k / n_roll),
-         z_roll_top + r_roll * math.sin(math.pi + 0.25 * math.pi * k / n_roll))
-        for k in range(n_roll + 1)
+    # Stage C: Roll all 45-deg chamfer shoulder edges -> 0 sharp creases anywhere on exterior
+    sh_edges = [
+        e for e, _ in _sharp_edges(q, min_deg=20.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
+        if e.bounding_box().max.Z < 1.20
     ]
-    ramp_l_pts = [(-0.02, -0.25), (BASE_RAMP_DX + 0.25, -0.25), (BASE_RAMP_DX, 0.0)] + list(reversed(l_roll_pts)) + [(-0.02, z_roll_top)]
-    ramp_r_pts = [(ENC_L - x, z) for (x, z) in reversed(ramp_l_pts)]
-    for rp in (ramp_l_pts, ramp_r_pts):
-        ramp_cut = extrude(
-            make_face(Plane.XZ.offset(-0.5 * SLOT_RAMP_Y) * Polyline(*rp, close=True)),
-            amount=SLOT_RAMP_Y,
-            dir=(0, -1, 0),
-        )
-        base = base - ramp_cut
+    q = fillet(sh_edges, radius=BASE_SHOULDER_FILLET_R)
 
-    # Pure rounded-oval outer strap bar crest (1.50 x 3.20 mm: r_arc = 0.80 mm meets 0.70 mm chest bevel cleanly at Z=0.70 mm)
-    r_arc = 0.80
-    z_arc_base = WING_H - r_arc  # 0.70 mm
-    n_arc = 10
-    for bar_x0, bar_x1 in ((-WING_EXT, left_bar_x1), (right_bar_x0, ENC_L + WING_EXT)):
-        x_in_c = bar_x1 - r_arc
-        x_out_c = bar_x0 + r_arc
-        out_arc = [
-            (x_out_c - r_arc * math.cos(0.5 * math.pi * k / n_arc), z_arc_base + r_arc * math.sin(0.5 * math.pi * k / n_arc))
-            for k in range(n_arc + 1)
-        ]
-        out_spandrel = [(bar_x0 - 0.20, z_arc_base), (bar_x0 - 0.20, WING_H + 0.20), (x_out_c + 0.02, WING_H + 0.20)] + list(reversed(out_arc))
-        in_arc = [
-            (x_in_c + r_arc * math.cos(0.5 * math.pi * k / n_arc), z_arc_base + r_arc * math.sin(0.5 * math.pi * k / n_arc))
-            for k in range(n_arc + 1)
-        ]
-        in_spandrel = [(bar_x1 + 0.20, z_arc_base)] + in_arc + [(x_in_c - 0.02, WING_H + 0.20), (bar_x1 + 0.20, WING_H + 0.20)]
-        for sp in (out_spandrel, in_spandrel):
-            sp_cut = extrude(
-                make_face(Plane.XZ.offset(-0.5 * SLOT_LEN_Y) * Polyline(*sp, close=True)),
-                amount=SLOT_LEN_Y,
-                dir=(0, -1, 0),
-            )
-            base = base - sp_cut
+    rem = _sharp_edges(q, min_deg=15.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
+    assert len(rem) == 0, f"Unexpected sharp exterior edges remaining: {len(rem)}"
 
-    assert base.is_inside((-WING_EXT + 1.60, 0.0, 0.75)), "Left (-X) wing strap bar must be closed and unbroken!"
-    assert base.is_inside((ENC_L + WING_EXT - 1.60, 0.0, 0.75)), "Right (+X) wing strap bar must be closed and unbroken!"
+    half_l = q + q.mirror(Plane.XZ)
+    full_base = half_l + half_l.mirror(Plane.YZ.offset(0.5 * ENC_L))
 
-    # G. Structural wing-to-body junction & cavity/strap clearance assertions
-    for xr, xin in ((0.0, -0.25), (ENC_L, ENC_L + 0.25)):
-        for sy in (-1.0, +1.0):
-            assert base.is_inside((xr, sy * 17.50, 0.20)), f"Pinched wing bed root at x={xr}, y={sy * 17.50}!"
-            assert base.is_inside((xr, sy * 17.50, 1.80)), f"Pinched wing mid root at x={xr}, y={sy * 17.50}!"
-            assert base.is_inside((xr, sy * 17.50, h_buttress - 0.35)), f"Missing upper buttress flare at x={xr}, y={sy * 17.50}!"
-            assert base.is_inside((xin, sy * 16.70, 0.80)), f"Missing slot-end arm root at x={xin}, y={sy * 16.70}!"
+    assert full_base.is_inside((-WING_EXT + 1.60, 0.0, 1.00)), "Left (-X) wing strap bar must be closed and unbroken!"
+    assert full_base.is_inside((ENC_L + WING_EXT - 1.60, 0.0, 1.00)), "Right (+X) wing strap bar must be closed and unbroken!"
     for sx in (-3.00, ENC_L + 3.00):
         for sy in (-15.90, +15.90):
-            assert not base.is_inside((sx, sy, 1.00)), f"32.60 mm buckle/strap slot blocked at x={sx}, y={sy}!"
-    for cx in (CAV_X0 + 0.50, CAV_X1 - 0.50):
-        for cy in (CAV_Y0 + 0.50, CAV_Y1 - 0.50):
-            assert not base.is_inside((cx, cy, FLOOR_T + 0.50)), f"Wing buttress intruded cavity at ({cx}, {cy})!"
-    return base
+            assert not full_base.is_inside((sx, sy, 1.00)), f"32.60 mm buckle/strap slot blocked at x={sx}, y={sy}!"
+        for sy in (-17.80, +17.80):
+            assert full_base.is_inside((sx, sy, 1.00)), f"Side arm missing at x={sx}, y={sy}!"
+    for sx, sy in ((-1.50, -15.50), (-1.50, +15.50), (ENC_L + 1.50, -15.50), (ENC_L + 1.50, +15.50)):
+        assert not full_base.is_inside((sx, sy, 1.00)), f"Inner slot clearance blocked at ({sx}, {sy})!"
+    for xr in (0.0, ENC_L):
+        for sy in (-17.80, +17.80):
+            assert full_base.is_inside((xr, sy, 2.50)), f"Arm-to-pod bridge thin at ({xr}, {sy})!"
+    return full_base
 
 
 def _add_base_internals(base, div_top_z):
@@ -889,20 +807,19 @@ def build_v301_pebble():
     lid_ceil_z = h_shelf + TONGUE_H + 0.15  # 7.15
     h_total = lid_ceil_z + ROOF_T           # 8.90
 
-    hull = _build_pebble_hull(h_total)
-    hull = hull - PosBox(CAV_X0, CAV_X1, CAV_Y0, CAV_Y1, FLOOR_T, lid_ceil_z)
+    base_outer = _build_unified_smooth_base_outer(h_shelf=h_shelf, h_buttress=3.45)
+    base_raw = base_outer - PosBox(CAV_X0, CAV_X1, CAV_Y0, CAV_Y1, FLOOR_T, h_shelf + 1.0)
 
+    hull = _build_pebble_hull(h_total) - PosBox(CAV_X0, CAV_X1, CAV_Y0, CAV_Y1, FLOOR_T, lid_ceil_z)
     deb1 = extrude(Plane.XY.offset(h_total - 0.40) * Text("ARMORY", font_size=5.6, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((24.4, -6.0, 0.0))
     deb2 = extrude(Plane.XY.offset(h_total - 0.40) * Text("v3.2", font_size=5.0, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((24.4, -12.4, 0.0))
     hull = hull - deb1 - deb2
 
-    split_upper = PosBox(-10.0, ENC_L + 10.0, CAV_Y0, 30.0, h_shelf, h_total + 5.0) + PosBox(-10.0, ENC_L + 10.0, -30.0, CAV_Y0, h_usb_wall, h_total + 5.0)
     split_lower = PosBox(-10.0, ENC_L + 10.0, CAV_Y0, 30.0, -5.0, h_shelf) + PosBox(-10.0, ENC_L + 10.0, -30.0, CAV_Y0, -5.0, h_usb_wall)
-    base_raw = hull - split_upper
     lid_raw = hull - split_lower
 
     tongue, clr_outer, snaps_spec = _build_tongue_and_clr(h_shelf)
-    base = _add_rounded_strap_wings(base_raw + tongue, h_buttress=3.45)
+    base = base_raw + tongue
     base, xiao_spec = _add_base_internals(base, div_top_z=5.80)
 
     lid_mated = _add_paddle_and_nub(lid_raw - clr_outer, lid_ceil_z, h_total)
@@ -911,30 +828,29 @@ def build_v301_pebble():
 
 
 def build_v31_pebble():
-    """Polar Soap-Bar v3.1 (+Mic Shared Base + 4 Swappable Lids: Same/Opp x 45-deg Corner Tunnel / Flat Countersink)."""
+    """Polar Soap-Bar v3.8 (+Mic Unified Smooth Base + Production v3.8 Lid)."""
     h_shelf = 5.60
     lid_ceil_z = h_shelf + TONGUE_H + 0.15  # 8.95
     h_total = lid_ceil_z + ROOF_T           # 10.70
 
+    base_outer = _build_unified_smooth_base_outer(h_shelf=h_shelf, h_buttress=WING_BUTT_H)
+    base_raw = base_outer - PosBox(CAV_X0, CAV_X1, CAV_Y0, CAV_Y1, FLOOR_T, h_shelf + 1.0)
+
     hull_solid = _build_pebble_hull(h_total)
     hull = hull_solid - PosBox(CAV_X0, CAV_X1, CAV_Y0, CAV_Y1, FLOOR_T, lid_ceil_z)
-
-    base_raw = hull - PosBox(-10.0, ENC_L + 10.0, -30.0, 30.0, h_shelf, h_total + 5.0)
     lid_raw = hull - PosBox(-10.0, ENC_L + 10.0, -30.0, 30.0, -5.0, h_shelf)
 
     tongue, clr_outer, snaps_spec = _build_tongue_and_clr(h_shelf)
-    # Simulated Saturday 1-notch Base (A1 +Y corner notch ONLY) for drop-in fit validation of v3.3 A2
+    # Simulated Saturday 1-notch Base (A1 +Y corner notch ONLY) for drop-in fit validation
     ang_sat = math.degrees(math.atan2(17.40 - abs(MIC_CY), 1.90 - MIC_CX))
     notch_sat = (
         PosBox(8.00, 19.50, -2.80, +2.80, lid_ceil_z - 1.35, h_shelf + TONGUE_H + 0.40)
         .rotate(Axis.Z, ang_sat)
         .translate((MIC_CX, abs(MIC_CY), 0.0))
     )
-    base_sat, _ = _add_base_internals(
-        _add_rounded_strap_wings(base_raw + (tongue - notch_sat), h_buttress=5.20), div_top_z=6.20
-    )
+    base_sat, _ = _add_base_internals(base_raw + (tongue - notch_sat), div_top_z=6.20)
 
-    # Symmetric 45-deg -X/+Y (A1) & -X/-Y (A2) corner tongue notches (compatible with all 4 Lids, >6.5 mm clear of -X snap tab)
+    # Symmetric 45-deg -X/+Y (A1) & -X/-Y (A2) corner tongue notches (>6.5 mm clear of -X snap tab)
     for sy in (+1, -1):
         ang_sy = math.degrees(math.atan2(sy * 17.40 - sy * abs(MIC_CY), 1.90 - MIC_CX))
         corner_notch = (
@@ -944,75 +860,18 @@ def build_v31_pebble():
         )
         tongue = tongue - corner_notch
 
-    base = _add_rounded_strap_wings(base_raw + tongue, h_buttress=5.20)
-    base, xiao_spec = _add_base_internals(base, div_top_z=6.20)
+    for cx in (CAV_X0 + 0.50, CAV_X1 - 0.50):
+        for cy in (CAV_Y0 + 0.50, CAV_Y1 - 0.50):
+            assert not (base_raw + tongue).is_inside((cx, cy, FLOOR_T + 0.50)), f"Cavity obstructed at ({cx}, {cy})!"
+
+    base, xiao_spec = _add_base_internals(base_raw + tongue, div_top_z=6.20)
 
     lid_base = lid_raw - clr_outer
 
-    def _finish_v31_lid(rev_tag, mode, side_y):
-        if side_y > 0:
-            tx, y1, y2, s1, s2 = 15.4, -6.2, -12.6, 5.4, 5.0
-        else:
-            tx, y1, y2, s1, s2 = 12.2, +10.8, +5.2, 4.2, 4.0
-        d1 = extrude(Plane.XY.offset(h_total - 0.40) * Text("ARMORY", font_size=s1, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((tx, y1, 0.0))
-        d2 = extrude(Plane.XY.offset(h_total - 0.40) * Text(rev_tag, font_size=s2, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((tx, y2, 0.0))
-        lm = _add_paddle_and_nub(lid_base - d1 - d2, lid_ceil_z, h_total)
-        lm = _add_mic_cup(lm, lid_ceil_z, h_total, mode, side_y=side_y, hull_clip=hull_solid)
-        lp = lm.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, h_total))
-        return lm, lp
-
-    def _finish_v33_a2_lid():
+    def _finish_v38_a2_lid():
         tx, y1, y2, s1, s2 = 12.2, +10.8, +5.2, 4.2, 4.0
         d1 = extrude(Plane.XY.offset(h_total - 0.40) * Text("ARMORY", font_size=s1, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((tx, y1, 0.0))
-        d2 = extrude(Plane.XY.offset(h_total - 0.40) * Text("v3.3 A2", font_size=s2, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((tx, y2, 0.0))
-        # +0.75 mm C6 + 1/4W blue resistors + DIV1 crossover ceiling pocket (8.95 -> 9.70 mm, 1.00 mm = 5 layers PETG solid roof)
-        c6_pocket = _rounded_rect_prism(22.00, 42.60, -15.00, -8.40, lid_ceil_z - 0.15, lid_ceil_z + 0.75, 2.00)
-        lm = _add_paddle_and_nub_v33(lid_base - d1 - d2 - c6_pocket, lid_ceil_z, h_total)
-        # Perimeter-only tongue groove (never hollowing interior cavity under tunnel floor)
-        clr_groove = clr_outer - PosBox(CAV_X0 + 0.05, CAV_X1 - 0.05, CAV_Y0 - 0.50, CAV_Y1 - 0.05, h_shelf - 0.20, h_shelf + TONGUE_H + 0.30)
-        lm = _add_mic_cup_v33(lm, lid_ceil_z, h_total, hull_clip=hull_solid, clr_outer=clr_groove)
-        for px in (24.0, 32.0, 40.5):
-            for py in (-14.0, -9.4):
-                assert not lm.is_inside((px, py, lid_ceil_z + 0.70)), f"v3.3 C6 pocket shallow at ({px},{py})!"
-                for pz in (lid_ceil_z + 0.80, h_total - 0.10):
-                    assert lm.is_inside((px, py, pz)), f"v3.3 C6 pocket roof thin at ({px},{py},{pz})!"
-        for px in (37.5, 40.0):
-            for py in (-5.8, -2.0):
-                assert not lm.is_inside((px, py, lid_ceil_z + 0.40)), f"v3.3 resistor pocket shallow at ({px},{py})!"
-                assert lm.is_inside((px, py, h_total - 0.55)), f"v3.3 resistor pocket roof thin at ({px},{py})!"
-        lp = lm.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, h_total))
-        return lm, lp
-
-    def _finish_v34_a2_lid():
-        tx, y1, y2, s1, s2 = 12.2, +10.8, +5.2, 4.2, 4.0
-        d1 = extrude(Plane.XY.offset(h_total - 0.40) * Text("ARMORY", font_size=s1, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((tx, y1, 0.0))
-        d2 = extrude(Plane.XY.offset(h_total - 0.40) * Text("v3.4 A2", font_size=s2, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((tx, y2, 0.0))
-        c6_pocket = _rounded_rect_prism(22.00, 42.60, -15.00, -8.40, lid_ceil_z - 0.15, lid_ceil_z + 0.75, 2.00)
-        lm = _add_paddle_and_nub_v34(lid_base - d1 - d2 - c6_pocket, lid_ceil_z, h_total)
-        clr_groove = clr_outer - PosBox(CAV_X0 + 0.05, CAV_X1 - 0.05, CAV_Y0 - 0.50, CAV_Y1 - 0.05, h_shelf - 0.20, h_shelf + TONGUE_H + 0.30)
-        lm = _add_mic_cup_v33(lm, lid_ceil_z, h_total, hull_clip=hull_solid, clr_outer=clr_groove)
-        for px in (24.0, 32.0, 40.5):
-            for py in (-14.0, -9.4):
-                assert not lm.is_inside((px, py, lid_ceil_z + 0.70)), f"v3.4 C6 pocket shallow at ({px},{py})!"
-                for pz in (lid_ceil_z + 0.80, h_total - 0.10):
-                    assert lm.is_inside((px, py, pz)), f"v3.4 C6 pocket roof thin at ({px},{py},{pz})!"
-        assert lm.is_inside((SW_CX, SW_CY, 6.40)), "v3.4 plunger stalk tip missing at Z=6.40!"
-        assert not lm.is_inside((SW_CX, SW_CY, 6.32)), "v3.4 plunger stalk extends too low below Z=6.36!"
-        for sx, sy in ((31.0, -5.5), (41.0, -5.5), (41.0, +13.0), (27.5, +13.0)):
-            assert lm.is_inside((sx, sy, 7.60)), f"v3.4 rigid slab missing at ({sx},{sy})!"
-        assert not lm.is_inside((27.5, -2.0, 7.80)), "v3.4 -X D3/D4 wire step blocked at Z=7.80!"
-        assert lm.is_inside((27.5, -2.0, 8.30)), "v3.4 -X D3/D4 wire step slab thin at Z=8.30!"
-        assert not lm.is_inside((23.8, +3.9, 9.80)), "v3.4 0.80 mm living hinge not relieved at Z=9.80!"
-        assert lm.is_inside((23.8, +3.9, 10.10)), "v3.4 0.80 mm living hinge perforated at Z=10.10!"
-        assert not lm.is_inside((43.30, +3.9, 9.50)), "v3.4 +X U-slot bridged!"
-        assert not lm.is_inside((35.21, -7.40, 9.50)), "v3.4 -Y U-slot bridged!"
-        lp = lm.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, h_total))
-        return lm, lp
-
-    def _finish_v35_a2_lid():
-        tx, y1, y2, s1, s2 = 12.2, +10.8, +5.2, 4.2, 4.0
-        d1 = extrude(Plane.XY.offset(h_total - 0.40) * Text("ARMORY", font_size=s1, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((tx, y1, 0.0))
-        d2 = extrude(Plane.XY.offset(h_total - 0.40) * Text("v3.7", font_size=s2, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((tx, y2, 0.0))
+        d2 = extrude(Plane.XY.offset(h_total - 0.40) * Text("v3.8", font_size=s2, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((tx, y2, 0.0))
         # Normal 15.20 mm paddle stops at Y=-0.20 (U-slot at -0.65 mm), unlocking a full-XIAO +0.75 mm ceiling pocket
         c6_pocket = _rounded_rect_prism(22.40, 42.60, -15.00, -1.60, lid_ceil_z - 0.15, lid_ceil_z + 0.75, 2.00)
         lm = _add_paddle_and_nub(lid_base - d1 - d2 - c6_pocket, lid_ceil_z, h_total)
@@ -1020,32 +879,18 @@ def build_v31_pebble():
         lm = _add_mic_cup_v33(lm, lid_ceil_z, h_total, hull_clip=hull_solid, clr_outer=clr_groove)
         for px in (24.5, 32.0, 40.5):
             for py in (-14.0, -8.0, -2.6):
-                assert not lm.is_inside((px, py, lid_ceil_z + 0.70)), f"v3.5 C6 pocket shallow at ({px},{py})!"
+                assert not lm.is_inside((px, py, lid_ceil_z + 0.70)), f"v3.8 C6 pocket shallow at ({px},{py})!"
                 for pz in (lid_ceil_z + 0.80, h_total - 0.10):
-                    assert lm.is_inside((px, py, pz)), f"v3.5 C6 pocket roof thin at ({px},{py},{pz})!"
-        assert lm.is_inside((SW_CX, SW_CY, 6.60)), "v3.5 normal plunger stalk tip missing at Z=6.60!"
-        assert not lm.is_inside((SW_CX, SW_CY, 6.52)), "v3.5 normal plunger stalk extends below Z=6.56!"
-        assert not lm.is_inside((43.30, +7.4, 9.50)), "v3.5 +X U-slot bridged!"
-        assert not lm.is_inside((35.21, -0.42, 9.50)), "v3.5 -Y U-slot bridged!"
+                    assert lm.is_inside((px, py, pz)), f"v3.8 C6 pocket roof thin at ({px},{py},{pz})!"
+        assert lm.is_inside((SW_CX, SW_CY, 6.60)), "v3.8 normal plunger stalk tip missing at Z=6.60!"
+        assert not lm.is_inside((SW_CX, SW_CY, 6.52)), "v3.8 normal plunger stalk extends below Z=6.56!"
+        assert not lm.is_inside((43.30, +7.4, 9.50)), "v3.8 +X U-slot bridged!"
+        assert not lm.is_inside((35.21, -0.42, 9.50)), "v3.8 -Y U-slot bridged!"
         lp = lm.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, h_total))
         return lm, lp
 
-    lid_a1_m, lid_a1_p = _finish_v31_lid("v3.2 A1", "corner", +1)
-    lid_a2_m, lid_a2_p = _finish_v31_lid("v3.2 A2", "corner", -1)
-    lid_b1_m, lid_b1_p = _finish_v31_lid("v3.2 B1", "flat", +1)
-    lid_b2_m, lid_b2_p = _finish_v31_lid("v3.2 B2", "flat", -1)
-    lid_v33_a2_m, lid_v33_a2_p = _finish_v33_a2_lid()
-    lid_v34_a2_m, lid_v34_a2_p = _finish_v34_a2_lid()
-    lid_v35_a2_m, lid_v35_a2_p = _finish_v35_a2_lid()
-    lids = {
-        "a1": (lid_a1_m, lid_a1_p),
-        "a2": (lid_a2_m, lid_a2_p),
-        "b1": (lid_b1_m, lid_b1_p),
-        "b2": (lid_b2_m, lid_b2_p),
-        "v33_a2": (lid_v33_a2_m, lid_v33_a2_p),
-        "v34_a2": (lid_v34_a2_m, lid_v34_a2_p),
-        "v35_a2": (lid_v35_a2_m, lid_v35_a2_p),
-    }
+    lid_v38_m, lid_v38_p = _finish_v38_a2_lid()
+    lids = {"v38_a2": (lid_v38_m, lid_v38_p)}
     return base, lids, snaps_spec, xiao_spec, h_total, base_sat
 
 
@@ -1136,11 +981,11 @@ def _write_spec_json(path, title, h_total, comb_z, req_z, z_wire, snaps_spec, xi
 def main():
     os.makedirs(MODELS_DIR, exist_ok=True)
 
-    b31, v31_lids, sn31, xs31, h31, b31_sat = build_v31_pebble()
+    b38, v38_lids, sn38, xs38, h38, b38_sat = build_v31_pebble()
 
     for lbl, b, lm in [
-        ("v3.5 A2 Opp-Side + Sunday 2-Notch Base", b31, v31_lids["v35_a2"][0]),
-        ("v3.5 A2 Opp-Side + Saturday 1-Notch Base", b31_sat, v31_lids["v35_a2"][0]),
+        ("v3.8 Opp-Side + Sunday 2-Notch Base", b38, v38_lids["v38_a2"][0]),
+        ("v3.8 Opp-Side + Saturday 1-Notch Base", b38_sat, v38_lids["v38_a2"][0]),
     ]:
         inter = b.intersect(lm)
         vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
@@ -1148,15 +993,15 @@ def main():
         assert vol < 0.15, f"Mated collision in {lbl}: {vol:.4f} mm^3"
 
     exports = [
-        ("armoryclicker_v37_base.step", b31),
-        ("armoryclicker_v37_lid.step", v31_lids["v35_a2"][1]),
+        ("armoryclicker_v38_base.step", b38),
+        ("armoryclicker_v38_lid.step", v38_lids["v38_a2"][1]),
     ]
     for fn, part in exports:
         p = os.path.join(MODELS_DIR, fn)
         export_step(part, p)
         print(f"  - {fn} ({os.path.getsize(p):,} bytes)")
 
-    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v35_a2.json"), "ArmoryClicker v3.5 A2 Opp-Side +Mic (67.6 x 38.6 x 10.7 mm)", h31, 4.90, 9.50, 6.45, sn31, xs31, with_mic=True, mic_side_y=-1)
+    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v38.json"), "ArmoryClicker v3.8 Unified Smooth +Mic (67.6 x 38.6 x 10.7 mm)", h38, 4.90, 9.50, 6.45, sn38, xs38, with_mic=True, mic_side_y=-1)
 
 
 if __name__ == "__main__":
