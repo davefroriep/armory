@@ -1971,7 +1971,15 @@ def deflicker_rolling_led_mp4(
                 "before": metrics,
                 "error": err_bytes.decode("utf-8", "replace").strip() or f"ffmpeg_rc_{rc}",
             }
-        tmp_out.replace(mp4_path)
+        for _attempt in range(12):
+            try:
+                tmp_out.replace(mp4_path)
+                break
+            except PermissionError:
+                # Clip may be mid-stream to the TV / phone; retry until the reader lets go.
+                if _attempt == 11:
+                    raise
+                time.sleep(2.0)
         return {
             "filtered": True,
             "kFrames": k,
@@ -8522,6 +8530,7 @@ class ArmoryCamService:
         source_filter: str = "all",
         raw_view: bool = False,
     ) -> dict[str, Any] | None:
+        t_cut_start = time.monotonic()
         if end_ms <= start_ms:
             end_ms = start_ms + 5000
 
@@ -8613,16 +8622,31 @@ class ArmoryCamService:
                 include_audio=has_aud,
                 audio_path=tmp_aud,
                 use_embedded_audio=use_emb_aud,
+                # Fast path to "blue": linear defish (2x faster than cubic) and NO inline LED deflicker /
+                # Drive copy - both run in the background after the clip is already playable.
+                fast_defish=True,
+                deflicker=False,
             ):
                 return None
         finally:
             if tmp_aud is not None:
                 tmp_aud.unlink(missing_ok=True)
 
+        t_enc_done = time.monotonic()
         bytes_len = out_path.stat().st_size
         thumb = extract_video_thumb(out_path)
         actual_dur = self._probe_duration_sec(out_path) or int(round(dur_sec))
-        drive_info = self.mirror_clip_to_drive(out_path, day_str)
+        drive_info: dict[str, str] = {}
+        self.log.info(
+            "Clip ready %s (%.1fs of video) in %.1fs (segment wait + encode + thumb); deflicker/Drive continue in background",
+            out_name, dur_sec, t_enc_done - t_cut_start,
+        )
+        threading.Thread(
+            target=self._postprocess_clip_bg,
+            args=(out_path, day_str),
+            name="armory-clip-post",
+            daemon=True,
+        ).start()
         rel_url = f"/clips/{day_str}/{out_name}"
         meta = {
             "ok": True,
@@ -8649,6 +8673,22 @@ class ArmoryCamService:
             self._timeline_cache.clear()
         self.check_calibration_milestones()
         return meta
+
+    def _postprocess_clip_bg(self, out_path: Path, day_str: str) -> None:
+        """Run the slow LED deflicker pass, then mirror to Google Drive, after the clip is already playable."""
+        t0 = time.monotonic()
+        try:
+            df_res = deflicker_rolling_led_mp4(out_path, self.ffmpeg, timeout_sec=300)
+            if df_res.get("filtered"):
+                self.log.info("LED deflicker applied (background) to %s in %.1fs", out_path.name, time.monotonic() - t0)
+            elif df_res.get("error"):
+                self.log.warning("LED deflicker skipped (%s): %s", out_path.name, df_res["error"])
+        except Exception as exc:
+            self.log.warning("Background deflicker failed for %s: %s", out_path.name, exc)
+        try:
+            self.mirror_clip_to_drive(out_path, day_str)
+        except Exception as exc:
+            self.log.warning("Background Drive mirror failed for %s: %s", out_path.name, exc)
 
     def cut_clips_multi(
         self,

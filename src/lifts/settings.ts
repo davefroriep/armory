@@ -14,6 +14,8 @@ export interface LiftSettings {
   showAutoTimer: boolean;
   /** Seconds of countdown before the camera starts recording (time to step back to the bar). */
   videoDelay: number;
+  /** Auto-play each newly committed (blue) set clip on the TV wallboard. */
+  autoPlayback: boolean;
 }
 
 const KEY = 'armory.lifts.settings.v1';
@@ -26,6 +28,7 @@ const DEFAULTS: LiftSettings = {
   showTimer: false,
   showAutoTimer: false,
   videoDelay: 5,
+  autoPlayback: false,
 };
 
 function load(): LiftSettings {

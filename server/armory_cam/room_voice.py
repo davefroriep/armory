@@ -2290,7 +2290,7 @@ def looks_like_workout_app_command(text: str, wake_word: str = "hey armory") -> 
     if not tail:
         return False
     # Video/buddy commands containing "close" or "guest" still belong to the workout app
-    if re.search(r"\b(?:close\s+video|(?:cancel|stop|end)\s+(?:the\s+)?(?:playback|replay|video)|guest\s+(?:record|recording|rack|smith))\b", tail):
+    if re.search(r"\b(?:close\s+video|(?:cancel|stop|end|exit|dismiss|kill)\s+(?:the\s+|this\s+|that\s+)?(?:play\s*back|replay|video|clip)|guest\s+(?:record|recording|rack|smith))\b", tail):
         return True
     # Never alert "App not connected" on room/gym open/close/stop/chatter commands
     if re.search(r"\b(?:open|close|shut\s*down|power\s*(?:on|off|down)|guests?|welcome|lights?)\b", tail):
@@ -4290,7 +4290,8 @@ class RoomVoiceService:
                     spoke = self.speak_confirmation(clean_speech, speed=1.10)
             elif clean_speech:
                 spoke = self.speak_confirmation(clean_speech)
-            elif armed is True and not (self._using_oww_spotter() and self._wake_duck_held):
+            elif armed is True and not self._armed_by_manual_wake and not (self._using_oww_spotter() and self._wake_duck_held):
+                # Clicker/BT manual wakes already chimed in trigger_*; the phone's SSE arm ack must not chime again.
                 self.play_ready_chime()
 
         if not keep_ducked_for_retry:

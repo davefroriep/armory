@@ -63,6 +63,7 @@ describe('Armory Fit v2 full backup & restore parser', () => {
         showTimer: false,
         showAutoTimer: false,
         videoDelay: 5,
+        autoPlayback: false,
       },
       appSettings: {
         ...DEFAULTS,

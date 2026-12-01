@@ -38,6 +38,8 @@ import { openVoiceAbShootoutSheet } from './voiceAbSheet';
 const KIND_LABEL: Record<SetKind, string> = { n: 'Normal', w: 'Warm-up', d: 'Drop set', f: 'To failure' };
 const KIND_CHAR: Record<SetKind, string> = { n: '', w: 'W', d: 'D', f: 'F' };
 const RPES = [6, 7, 7.5, 8, 8.5, 9, 9.5, 10];
+/** A replay asked for while its clip is still yellow (saving) waits this long for blue; real saves took 1-4 min before the fast path. */
+const REPLAY_SAVE_WAIT_MS = 240_000;
 
 const num = (v: string): number | null => {
   const n = parseFloat(v.replace(',', '.'));
@@ -623,6 +625,16 @@ function build(root: HTMLElement, id?: string): () => void {
           );
           save();
           syncVisibleCards();
+          if (liftSettings().autoPlayback && clips.length > 0) {
+            const views = orderedRecordedViews(clips, camsForEx(se));
+            const first = views[0] ?? clips[0];
+            const n = se.sets.slice(0, se.sets.indexOf(set) + 1).filter((x) => x.kind !== 'w').length;
+            castClipToWallboard(first, {
+              exName: ex.name,
+              setLabel: set.kind === 'w' ? 'Warm-up' : `Set ${n}`,
+              ...(views.length > 1 ? { viewIndex: 1, viewCount: views.length } : {}),
+            });
+          }
         });
         return;
       }
@@ -1745,9 +1757,9 @@ function build(root: HTMLElement, id?: string): () => void {
       const effCams = camsForEx(se);
       if (gymCam.isSaving(set.id)) {
         // Replay asked for while the clip is still yellow (saving): hold the command until it turns blue.
-        toast('Replay queued — clip still saving…');
+        toast('Replay queued — plays when the clip turns blue…');
         const t0 = Date.now();
-        while (gymCam.isSaving(set.id) && Date.now() - t0 < 30_000 && !dead) {
+        while (gymCam.isSaving(set.id) && Date.now() - t0 < REPLAY_SAVE_WAIT_MS && !dead) {
           await new Promise((r) => setTimeout(r, 200));
         }
       }

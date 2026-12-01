@@ -133,7 +133,7 @@ export function formatWakeDisplay(raw?: string | null): string {
 type ReplayHandler = (req: { exQuery?: string; setNum?: number; slow?: boolean; close?: boolean }) => Promise<string | null> | string | null;
 
 /** A replay asked for before the workout screen/handler was ready is held this long, then run. */
-const PENDING_REPLAY_TTL_MS = 12_000;
+const PENDING_REPLAY_TTL_MS = 240_000;
 
 class VoiceController {
   cursor: CursorRef | null = null;

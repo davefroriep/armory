@@ -285,6 +285,9 @@ export function normalizeVoiceText(raw: string): string {
   return joined;
 }
 
+/** Every (cancel|stop|close|…) x (playback|replay|video|clip|tv) variation, with optional article. */
+const WB_CLOSE_RE = /^(?:(?:cancel|stop|close|end|exit|hide|dismiss|kill|quit|turn\s+off|shut\s+off)\s+(?:the\s+|this\s+|that\s+|my\s+)?(?:play\s*back|replay|video|clip|tv|footage)|(?:play\s*back|replay|video|clip)\s+(?:cancel|stop|close|off))(?:\s+(?:on\s+)?(?:the\s+)?tv)?$/;
+
 function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -372,7 +375,7 @@ function parseLeadingNoisyTail(tail: string, rpe?: number): VoiceIntent | null {
   if (/^(?:delete|remove|drop|clear)\s+(?:all\s+|the\s+)?(?:empty|unlogged|unfinished|remaining)\s+sets?\b/.test(tail)) {
     return { kind: 'delete_empty_sets' };
   }
-  if (/^(?:cancel|stop|end|close)\s+(?:the\s+)?(?:replay|playback|play\s*back|video|clip)\b/.test(tail)) return { kind: 'wb_close_replay' };
+  if (WB_CLOSE_RE.test(tail.replace(/\s+(?:please|now)$/, ''))) return { kind: 'wb_close_replay' };
   if (/^(?:cancel|never\s*mind|forget\s+it)\b/.test(tail)) return { kind: 'cancel_listen' };
   if (/^uncheck\b/.test(tail)) return { kind: 'uncheck_set' };
   if (/^clear(?:\s+(?:this|that|current)?(?:\s+(?:set|data|row|numbers?))?)?\b/.test(tail)) return { kind: 'clear_set' };
@@ -402,7 +405,7 @@ function parseLeadingNoisyTail(tail: string, rpe?: number): VoiceIntent | null {
 
   const buddyLead = tail.match(/^buddy\s+mode\s+(on|off)\b/);
   if (buddyLead) return { kind: 'buddy_mode', on: buddyLead[1] === 'on' };
-  if (/^close\s+(?:the\s+)?(?:replay|video|clip|tv)\b/.test(tail)) return { kind: 'wb_close_replay' };
+  if (/^close\s+(?:the\s+)?(?:replay|video|clip|tv|play\s*back)\b/.test(tail)) return { kind: 'wb_close_replay' };
   if (/^(?:(?:switch|change|toggle|cycle|swap)\s+(?:the\s+)?(?:to\s+(?:the\s+)?)?(?:(?:next|other|another)\s+)?(?:views?|angles?|cameras?)|(?:next|other|another)\s+(?:view|angle|camera))\b/.test(tail)) {
     return { kind: 'wb_switch_view' };
   }
@@ -466,7 +469,7 @@ function parseBodytail(tailRaw: string, customAliases?: CustomVoiceAliases, allo
   if (/^resume(?:\s+workout)?$/.test(tail)) return { kind: 'resume_workout' };
   if (/^(?:finish|end|complete)\s+workout$/.test(tail)) return { kind: 'finish_workout' };
 
-  if (/^(?:close|stop|hide|exit|dismiss|cancel|end|kill)\s+(?:the\s+)?(?:replay|playback|play\s*back|video|clip|tv)$/.test(tail)) {
+  if (WB_CLOSE_RE.test(tail)) {
     return { kind: 'wb_close_replay' };
   }
   if (/^(?:(?:switch|change|toggle|cycle|swap)\s+(?:the\s+)?(?:to\s+(?:the\s+)?)?(?:(?:next|other|another)\s+)?(?:views?|angles?|cameras?)|(?:next|other|another)\s+(?:view|angle|camera))$/.test(tail)) {

@@ -935,6 +935,14 @@ describe('wallboard snapshot & routing', () => {
     expect(parseVoiceTranscript('Armory cancel playback')).toEqual({ kind: 'wb_close_replay' });
     expect(parseVoiceTranscript('Armory stop playback')).toEqual({ kind: 'wb_close_replay' });
     expect(parseVoiceTranscript('stop the playback', { armed: true })).toEqual({ kind: 'wb_close_replay' });
+    for (const verb of ['cancel', 'stop', 'close', 'end', 'exit', 'hide', 'dismiss', 'kill']) {
+      for (const noun of ['playback', 'play back', 'video', 'replay', 'clip', 'tv']) {
+        expect(parseVoiceTranscript('Armory ' + verb + ' ' + noun), verb + ' ' + noun).toEqual({ kind: 'wb_close_replay' });
+        expect(parseVoiceTranscript(verb + ' the ' + noun, { armed: true }), verb + ' the ' + noun).toEqual({ kind: 'wb_close_replay' });
+      }
+    }
+    expect(parseVoiceTranscript('Armory stop playback please')).toEqual({ kind: 'wb_close_replay' });
+    expect(parseVoiceTranscript('Armory cancel')).toEqual({ kind: 'cancel_listen' });
     expect(parseVoiceTranscript('Armory guest record')).toEqual({ kind: 'cam_guest' });
     expect(parseVoiceTranscript('Armory guest smith')).toEqual({ kind: 'cam_guest', camera: 'Smith Cam' });
     expect(parseVoiceTranscript('Armory guest fly')).toEqual({ kind: 'cam_guest', camera: 'Fly Machine Cam' });
