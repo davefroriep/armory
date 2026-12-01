@@ -425,11 +425,11 @@ class GymCamController {
     return /^https?:\/\//i.test(raw) ? raw : `${this.baseUrl()}${raw.startsWith('/') ? '' : '/'}${raw}`;
   }
 
-  /** Upgrade Gym-Cam VideoMeta rows with Drive URLs & `hasAudio` status resolved on OptiPlex. */
+  /** Upgrade Gym-Cam VideoMeta rows with Drive URLs, `hasAudio` status & byte size resolved on OptiPlex. */
   async syncDriveLinks(): Promise<number> {
     if (!this.online || this.driveSyncInFlight || typeof fetch === 'undefined') return 0;
     const candidates = [...lifts.videos.values()].filter(
-      (v) => v.source === 'gymcam' && !!v.fileName && (!/^https?:\/\/drive\.google\.com\/file\/d\//i.test(v.uri ?? '') || v.hasAudio === undefined),
+      (v) => v.source === 'gymcam' && !!v.fileName,
     );
     if (!candidates.length) return 0;
     this.driveSyncInFlight = true;
@@ -441,28 +441,30 @@ class GymCamController {
         cache: 'no-store',
       });
       if (!res.ok) return 0;
-      const body = (await res.json()) as { clips?: { fileName?: string; driveUrl?: string; hasAudio?: boolean }[] };
-      const byFile = new Map<string, { driveUrl?: string; hasAudio?: boolean }>();
+      const body = (await res.json()) as { clips?: { fileName?: string; driveUrl?: string; hasAudio?: boolean; bytes?: number }[] };
+      const byFile = new Map<string, { driveUrl?: string; hasAudio?: boolean; bytes?: number }>();
       for (const c of body.clips ?? []) {
         if (c.fileName) {
           byFile.set(c.fileName, {
             ...(c.driveUrl && /^https?:\/\//i.test(c.driveUrl) ? { driveUrl: c.driveUrl } : {}),
             ...(c.hasAudio !== undefined ? { hasAudio: !!c.hasAudio } : {}),
+            ...(typeof c.bytes === 'number' && c.bytes > 0 ? { bytes: c.bytes } : {}),
           });
         }
       }
       let updated = 0;
-      for (const v of lifts.videos.values()) {
-        if (v.source !== 'gymcam' || !v.fileName) continue;
-        const info = byFile.get(v.fileName);
+      for (const v of candidates) {
+        const info = byFile.get(v.fileName!);
         if (!info) continue;
         const nextUri = info.driveUrl && info.driveUrl !== v.uri ? info.driveUrl : v.uri;
         const nextAudio = info.hasAudio !== undefined ? info.hasAudio : v.hasAudio;
-        if (nextUri !== v.uri || nextAudio !== v.hasAudio) {
+        const nextBytes = info.bytes !== undefined && nextAudio !== v.hasAudio ? info.bytes : v.bytes;
+        if (nextUri !== v.uri || nextAudio !== v.hasAudio || nextBytes !== v.bytes) {
           await lifts.saveVideoMeta({
             ...v,
             ...(nextUri ? { uri: nextUri } : {}),
             ...(nextAudio !== undefined ? { hasAudio: nextAudio } : {}),
+            ...(nextBytes !== undefined ? { bytes: nextBytes } : {}),
           });
           updated++;
         }

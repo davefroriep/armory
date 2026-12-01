@@ -456,6 +456,67 @@ describe('tape linking & scrubbing helpers', () => {
     }
   });
 
+  it('reconciles backfilled hasAudio, bytes, and Drive URL via syncDriveLinks', async () => {
+    const origFetch = globalThis.fetch;
+    const origSettings = getSettings();
+    const vids = lifts.videos;
+    const saveSpy = vi.mocked(lifts.saveVideoMeta);
+    vids.clear();
+    saveSpy.mockClear();
+    try {
+      updateSettings({ gymCamEnabled: true, gymCamUrl: 'http://192.168.1.152:8766' });
+      gymCam.online = true;
+      vids.set('v_old', {
+        id: 'v_old',
+        sessionId: 's1',
+        exId: 'leg_machine',
+        setId: 'st1',
+        ms: 1_000_000,
+        mime: 'video/mp4',
+        bytes: 4_616_731,
+        thumb: '',
+        linkOnly: true,
+        source: 'gymcam',
+        fileName: 'Leg_machine_sit_up_192147_837744.mp4',
+        uri: 'https://drive.google.com/file/d/old123/view',
+        hasAudio: false,
+      });
+
+      globalThis.fetch = vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            clips: [
+              {
+                fileName: 'Leg_machine_sit_up_192147_837744.mp4',
+                driveUrl: 'https://drive.google.com/file/d/new456/view',
+                hasAudio: true,
+                bytes: 4_975_000,
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      ) as unknown as typeof fetch;
+
+      const count = await gymCam.syncDriveLinks();
+      expect(count).toBe(1);
+      expect(saveSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'v_old',
+          hasAudio: true,
+          bytes: 4_975_000,
+          uri: 'https://drive.google.com/file/d/new456/view',
+        }),
+      );
+    } finally {
+      vids.clear();
+      saveSpy.mockClear();
+      gymCam.online = false;
+      globalThis.fetch = origFetch;
+      updateSettings({ gymCamEnabled: origSettings.gymCamEnabled, gymCamUrl: origSettings.gymCamUrl });
+    }
+  });
+
   it('orders and cycles recorded multi-view Gym-Cam clips cleanly and returns null when no other view exists', () => {
     const cRack = { id: 'v_rack', camera: 'Rack Cam', lanUrl: 'http://192.168.1.152:8766/clips/rack.mp4' };
     const cRack2 = { id: 'v_rack2', camera: 'Rack Cam', lanUrl: 'http://192.168.1.152:8766/clips/rack2.mp4' };
