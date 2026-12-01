@@ -3669,13 +3669,30 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertIsNotNone(flushed)
             self.assertTrue(svc.room_audio.has_audio(base_ms, base_ms + 4000))
 
-            # 1. Default POST /api/clip MUST strip Wyze audio (silent MP4)
-            c_silent = client.post("/api/clip", json={
+            # 1. Default POST /api/clip includes PowerConf S330 room audio when available
+            c_def = client.post("/api/clip", json={
                 "sessionId": "sess_a",
                 "exName": "Squat",
                 "startMs": base_ms,
                 "endMs": base_ms + 3000,
                 "camera": "Rack Cam",
+            })
+            self.assertEqual(c_def.status_code, 200)
+            j_def = c_def.get_json()
+            self.assertTrue(j_def["hasAudio"])
+            self.assertEqual(j_def["audioSource"], "powerconf")
+            def_mp4 = svc.clips_root / j_def["lanUrl"].split("/clips/", 1)[1]
+            self.assertEqual(video_stream_count(def_mp4), 1)
+            self.assertEqual(audio_stream_count(def_mp4), 1)
+
+            # 1b. Explicit includeAudio=False still produces a silent MP4 (strips camera mic)
+            c_silent = client.post("/api/clip", json={
+                "sessionId": "sess_a",
+                "exName": "SquatSilent",
+                "startMs": base_ms,
+                "endMs": base_ms + 3000,
+                "camera": "Rack Cam",
+                "includeAudio": False,
             })
             self.assertEqual(c_silent.status_code, 200)
             j_silent = c_silent.get_json()
@@ -3685,7 +3702,7 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertEqual(video_stream_count(silent_mp4), 1)
             self.assertEqual(audio_stream_count(silent_mp4), 0)
 
-            # 2. Auto-PR MUST also default to silent (-an)
+            # 2. Auto-PR ALSO defaults to including room audio when available
             c_pr = client.post("/api/clip/auto-pr", json={
                 "sessionId": "sess_a",
                 "exName": "Squat",
@@ -3694,9 +3711,10 @@ class ArmoryCamTests(unittest.TestCase):
             })
             self.assertEqual(c_pr.status_code, 200)
             j_pr = c_pr.get_json()
-            self.assertFalse(j_pr["hasAudio"])
+            self.assertTrue(j_pr["hasAudio"])
+            self.assertEqual(j_pr["audioSource"], "powerconf")
             pr_mp4 = svc.clips_root / j_pr["lanUrl"].split("/clips/", 1)[1]
-            self.assertEqual(audio_stream_count(pr_mp4), 0)
+            self.assertEqual(audio_stream_count(pr_mp4), 1)
 
             # 3. Availability & Preview Audio endpoint
             ang = client.get(f"/api/tape/angles?sessionId=sess_a&startMs={base_ms}&endMs={base_ms + 3000}")
@@ -7264,10 +7282,11 @@ class ShowDirectorTests(unittest.TestCase):
             self.assertTrue(Path(ff).exists(), f"ffmpeg not found at {ff}")
             w, h, fps, n_frames = 320, 180, 25.0, 100
 
-            def write_synth_mp4(path: Path, band_amp: float) -> None:
+            def write_synth_mp4(path: Path, band_amp: float, with_audio: bool = False) -> None:
                 cmd = [
                     ff, "-y", "-hide_banner", "-loglevel", "error",
                     "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}", "-r", "25", "-i", "pipe:0",
+                    *(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4", "-c:a", "aac", "-b:a", "96k", "-shortest"] if with_audio else []),
                     "-c:v", "libx264", "-preset", "ultrafast", "-crf", "18", "-pix_fmt", "yuv420p", str(path),
                 ]
                 proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -7303,9 +7322,9 @@ class ShowDirectorTests(unittest.TestCase):
             self.assertLess(res_clean["before"]["amp5Med"], 0.2)
             self.assertEqual(clean_mp4.stat().st_mtime_ns, clean_mtime)
 
-            # 2. Banded 25 fps clip (±6 luma @ 5.00 Hz, 3 cyc/H) triggers filter and drops >= 75%
+            # 2. Banded 25 fps clip (±6 luma @ 5.00 Hz, 3 cyc/H) with audio triggers filter, drops >= 75%, and preserves audio
             banded_mp4 = tmp / "banded.mp4"
-            write_synth_mp4(banded_mp4, band_amp=6.0)
+            write_synth_mp4(banded_mp4, band_amp=6.0, with_audio=True)
             before = ac.measure_rolling_led_banding(banded_mp4)
             self.assertGreater(before["amp5Med"], 4.0)
             self.assertGreater(before["ledP2p"], 9.0)
@@ -7318,6 +7337,14 @@ class ShowDirectorTests(unittest.TestCase):
             after = ac.measure_rolling_led_banding(banded_mp4)
             self.assertLess(after["amp5Med"], before["amp5Med"] * 0.25)
             self.assertLess(after["ledP2p"], before["ledP2p"] * 0.25)
+
+            ffprobe = shutil.which("ffprobe") or str(Path(ff).with_name("ffprobe.exe"))
+            if Path(ffprobe).exists():
+                aud_res = subprocess.run(
+                    [ffprobe, "-v", "error", "-select_streams", "a", "-show_entries", "stream=codec_name", "-of", "csv=p=0", str(banded_mp4)],
+                    capture_output=True, text=True, timeout=8,
+                )
+                self.assertEqual(len([ln for ln in aud_res.stdout.splitlines() if ln.strip()]), 1)
 
             cap = cv2.VideoCapture(str(banded_mp4))
             try:

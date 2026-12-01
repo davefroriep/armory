@@ -425,13 +425,13 @@ class GymCamController {
     return /^https?:\/\//i.test(raw) ? raw : `${this.baseUrl()}${raw.startsWith('/') ? '' : '/'}${raw}`;
   }
 
-  /** Upgrade Gym-Cam VideoMeta rows with direct Google Drive `file/d/.../view` URLs resolved on OptiPlex. */
+  /** Upgrade Gym-Cam VideoMeta rows with Drive URLs & `hasAudio` status resolved on OptiPlex. */
   async syncDriveLinks(): Promise<number> {
     if (!this.online || this.driveSyncInFlight || typeof fetch === 'undefined') return 0;
-    const missing = [...lifts.videos.values()].filter(
-      (v) => v.source === 'gymcam' && !!v.fileName && !/^https?:\/\/drive\.google\.com\/file\/d\//i.test(v.uri ?? ''),
+    const candidates = [...lifts.videos.values()].filter(
+      (v) => v.source === 'gymcam' && !!v.fileName && (!/^https?:\/\/drive\.google\.com\/file\/d\//i.test(v.uri ?? '') || v.hasAudio === undefined),
     );
-    if (!missing.length) return 0;
+    if (!candidates.length) return 0;
     this.driveSyncInFlight = true;
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), 5000) : null;
@@ -441,18 +441,29 @@ class GymCamController {
         cache: 'no-store',
       });
       if (!res.ok) return 0;
-      const body = (await res.json()) as { clips?: { fileName?: string; driveUrl?: string }[] };
-      const byFile = new Map<string, string>();
+      const body = (await res.json()) as { clips?: { fileName?: string; driveUrl?: string; hasAudio?: boolean }[] };
+      const byFile = new Map<string, { driveUrl?: string; hasAudio?: boolean }>();
       for (const c of body.clips ?? []) {
-        if (c.fileName && c.driveUrl && /^https?:\/\//i.test(c.driveUrl)) {
-          byFile.set(c.fileName, c.driveUrl);
+        if (c.fileName) {
+          byFile.set(c.fileName, {
+            ...(c.driveUrl && /^https?:\/\//i.test(c.driveUrl) ? { driveUrl: c.driveUrl } : {}),
+            ...(c.hasAudio !== undefined ? { hasAudio: !!c.hasAudio } : {}),
+          });
         }
       }
       let updated = 0;
-      for (const v of missing) {
-        const url = v.fileName ? byFile.get(v.fileName) : undefined;
-        if (url && url !== v.uri) {
-          await lifts.saveVideoMeta({ ...v, uri: url });
+      for (const v of lifts.videos.values()) {
+        if (v.source !== 'gymcam' || !v.fileName) continue;
+        const info = byFile.get(v.fileName);
+        if (!info) continue;
+        const nextUri = info.driveUrl && info.driveUrl !== v.uri ? info.driveUrl : v.uri;
+        const nextAudio = info.hasAudio !== undefined ? info.hasAudio : v.hasAudio;
+        if (nextUri !== v.uri || nextAudio !== v.hasAudio) {
+          await lifts.saveVideoMeta({
+            ...v,
+            ...(nextUri ? { uri: nextUri } : {}),
+            ...(nextAudio !== undefined ? { hasAudio: nextAudio } : {}),
+          });
           updated++;
         }
       }
@@ -499,6 +510,7 @@ class GymCamController {
         startMs,
         endMs,
         requestId,
+        includeAudio: true,
         ...(camera ? { camera } : {}),
       };
       let res = await this.postJson<ClipApiResponse>('/api/clip', body, 120_000);
@@ -601,6 +613,7 @@ class GymCamController {
         requestId,
         camera: effCams[0],
         cameras: effCams,
+        includeAudio: true,
       };
       let res = await this.postJson<ClipApiResponse>('/api/clip', body, 240_000);
       if (!res) {
@@ -655,6 +668,7 @@ class GymCamController {
       ...(prevLocalAt > 0 ? { prevSetAtMs: prevLocalAt + this.clockOffsetMs } : {}),
       camera: effCams[0],
       cameras: effCams,
+      includeAudio: true,
     }, 45_000);
     const rawClips = res?.clips?.length ? res.clips : (res?.lanUrl ? [res] : []);
     const saved: VideoMeta[] = [];
@@ -870,7 +884,7 @@ class GymCamController {
       startMs: Math.round(startMs),
       endMs: Math.round(endMs),
       camera,
-      includeAudio: !!opts?.includeAudio,
+      includeAudio: opts?.includeAudio ?? true,
     }, 45_000);
     return res?.lanUrl ? this.persistClipFromServer(target, res) : null;
   }
@@ -887,7 +901,7 @@ class GymCamController {
       setId: meta.setId,
       startMs: nextStartMs,
       endMs: nextEndMs,
-      includeAudio: !!meta.hasAudio,
+      includeAudio: meta.hasAudio !== false,
       ...(meta.camera ? { camera: meta.camera } : {}),
     }, 45_000);
     if (!res?.lanUrl) return null;
@@ -994,7 +1008,7 @@ class GymCamController {
       startMs: meta.clipStartMs,
       endMs: meta.clipEndMs,
       camera: cam,
-      includeAudio: !!meta.hasAudio,
+      includeAudio: meta.hasAudio !== false,
     }, 45_000);
     if (!res?.lanUrl) return null;
     const next: VideoMeta = {
@@ -1144,7 +1158,7 @@ class GymCamController {
     const cam = nextCamera.trim();
     if (!this.online || !cam || meta.clipStartMs == null || meta.clipEndMs == null) return null;
     const saved = await this.saveWindowClip(target, cam, meta.clipStartMs, meta.clipEndMs, {
-      includeAudio: !!meta.hasAudio,
+      includeAudio: meta.hasAudio !== false,
     });
     if (saved && (meta.trimStartSec != null || meta.trimEndSec != null)) {
       if (meta.trimStartSec != null) saved.trimStartSec = meta.trimStartSec;

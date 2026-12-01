@@ -534,3 +534,80 @@ export function pickCandidateForSet<T extends SetCandidateLike>(
     batchMatches: [],
   };
 }
+
+export type ClipSoundMode = 'baked' | 'preview' | 'checking' | 'unavailable';
+
+export interface ClipSoundStateInput {
+  hasBaked: boolean;
+  legacyMaybe: boolean;
+  tapeAvail: boolean;
+  tapeAudioAvail: boolean;
+  tapeChecked: boolean;
+  gymCamOnline: boolean;
+  withinRetention: boolean;
+  hasTimestamp?: boolean;
+  daysLeft: number;
+  viewIsPreview: boolean;
+  soundPreviewOn?: boolean;
+}
+
+export interface ClipSoundState {
+  mode: ClipSoundMode;
+  disabled: boolean;
+  label: string;
+  unavailableReason: string;
+  showExpiryBanner: boolean;
+  canBake: boolean;
+}
+
+/** Resolves Coach View `🔊 Sound` button state, disable reason, and 14-day preview warning. */
+export function resolveClipSoundState(input: ClipSoundStateInput): ClipSoundState {
+  if (input.hasBaked || input.legacyMaybe) {
+    return {
+      mode: 'baked',
+      disabled: false,
+      label: '🔊 Sound',
+      unavailableReason: '',
+      showExpiryBanner: false,
+      canBake: false,
+    };
+  }
+  if (input.tapeAvail && input.tapeAudioAvail) {
+    const showExpiryBanner = !!input.soundPreviewOn;
+    return {
+      mode: 'preview',
+      disabled: false,
+      label: '🔊 Sound',
+      unavailableReason: '',
+      showExpiryBanner,
+      canBake: showExpiryBanner && !input.viewIsPreview,
+    };
+  }
+  const hasTs = input.hasTimestamp !== false;
+  if (input.gymCamOnline && input.withinRetention && hasTs && !input.tapeChecked) {
+    return {
+      mode: 'checking',
+      disabled: true,
+      label: '🔊 …',
+      unavailableReason: 'Checking OptiPlex room audio…',
+      showExpiryBanner: false,
+      canBake: false,
+    };
+  }
+  let unavailableReason = 'No room audio recorded for this clip';
+  if (!hasTs) {
+    unavailableReason = 'No room audio recorded for this clip';
+  } else if (!input.withinRetention) {
+    unavailableReason = 'Room audio expired (>14d) — clip was saved silent';
+  } else if (!input.gymCamOnline) {
+    unavailableReason = 'Connect to Gym Wi-Fi to preview room audio';
+  }
+  return {
+    mode: 'unavailable',
+    disabled: true,
+    label: '🔇 No audio',
+    unavailableReason,
+    showExpiryBanner: false,
+    canBake: false,
+  };
+}

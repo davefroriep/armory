@@ -401,6 +401,10 @@ body.dock-open .restbar { bottom: calc(63px + var(--sab)); }
 .vp-audio-row small { font-size: .7rem; font-weight: 800; color: var(--mut); }
 .vp-snd-chk { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 999px; background: var(--card2); border: 1px solid var(--line); font-size: .7rem; font-weight: 800; color: var(--fg); cursor: pointer; user-select: none; }
 .vp-snd-chk input { width: 13px; height: 13px; accent-color: var(--blue); margin: 0; }
+.vp-snd-chk.disabled { opacity: .48; color: var(--mut); border-style: dashed; }
+.vp-snd-chk.disabled input { pointer-events: none; }
+.vp-audio-warn { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 5px 8px; border-radius: 9px; background: rgba(245, 158, 11, .12); border: 1px solid rgba(245, 158, 11, .35); font-size: .7rem; font-weight: 700; color: #fcd34d; }
+.vp-audio-warn span { flex: 1; min-width: 0; }
 .vp-share-aud { font-size: .74rem; font-weight: 700; color: var(--mut); padding: 6px 8px; border-radius: 8px; background: var(--card); border: 1px solid var(--line); }
 .vsnd-opts { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 9px; border-radius: 10px; background: var(--card); border: 1px solid var(--line); }
 .vsnd-chk { display: inline-flex; align-items: center; gap: 6px; font-size: .75rem; font-weight: 700; color: var(--fg); cursor: pointer; user-select: none; }

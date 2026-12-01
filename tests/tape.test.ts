@@ -47,6 +47,7 @@ import {
   orderSheetCameras,
   pickCandidateForSet,
   pickNearestBurstIndex,
+  resolveClipSoundState,
   shortCamLabel,
   tapeDaysRemaining,
 } from '../src/lifts/tape';
@@ -378,7 +379,7 @@ describe('tape linking & scrubbing helpers', () => {
     }
   });
 
-  it('defaults Gym-Cam clip saves to silent (includeAudio=false) and supports opt-in room audio + muxing', async () => {
+  it('defaults Gym-Cam clip saves to room audio (includeAudio=true) and supports opt-out silent + stripping', async () => {
     const origFetch = globalThis.fetch;
     const origSettings = getSettings();
     const calls: { url: string; body?: Record<string, unknown> }[] = [];
@@ -431,13 +432,13 @@ describe('tape linking & scrubbing helpers', () => {
         set: { id: 'st1', w: 100, r: 5, done: true, kind: 'n' as const, vids: [] },
       };
 
-      const silentMeta = await gymCam.saveWindowClip(target, 'Rack Cam', 1_000_000, 1_012_000);
-      expect(calls[calls.length - 1].body?.includeAudio).toBe(false);
-      expect(silentMeta?.hasAudio).toBe(false);
-
-      const soundMeta = await gymCam.saveWindowClip(target, 'Rack Cam', 1_000_000, 1_012_000, { includeAudio: true });
+      const soundMeta = await gymCam.saveWindowClip(target, 'Rack Cam', 1_000_000, 1_012_000);
       expect(calls[calls.length - 1].body?.includeAudio).toBe(true);
       expect(soundMeta?.hasAudio).toBe(true);
+
+      const silentMeta = await gymCam.saveWindowClip(target, 'Rack Cam', 1_000_000, 1_012_000, { includeAudio: false });
+      expect(calls[calls.length - 1].body?.includeAudio).toBe(false);
+      expect(silentMeta?.hasAudio).toBe(false);
 
       const mediaInfo = await gymCam.getTapeMediaInfo('s1', 1_000_000, 1_012_000);
       expect(mediaInfo).toEqual({ cameras: ['Rack Cam', 'Smith Cam'], audioAvailable: true });
@@ -763,5 +764,154 @@ describe('tape linking & scrubbing helpers', () => {
       globalThis.fetch = origFetch;
       updateSettings({ gymCamEnabled: origSettings.gymCamEnabled, gymCamUrl: origSettings.gymCamUrl });
     }
+  });
+
+  it('resolves Coach View sound states across baked, live 14d preview, checking, and unavailable modes', () => {
+    // 1. Baked audio is always enabled with no expiry warning
+    expect(
+      resolveClipSoundState({
+        hasBaked: true,
+        legacyMaybe: false,
+        tapeAvail: false,
+        tapeAudioAvail: false,
+        tapeChecked: true,
+        gymCamOnline: false,
+        withinRetention: false,
+        daysLeft: 0,
+        viewIsPreview: false,
+        soundPreviewOn: true,
+      }),
+    ).toEqual({
+      mode: 'baked',
+      disabled: false,
+      label: '🔊 Sound',
+      unavailableReason: '',
+      showExpiryBanner: false,
+      canBake: false,
+    });
+
+    // 2. Live 14-day preview on a silent saved clip shows expiry warning + bake button when Sound is checked
+    expect(
+      resolveClipSoundState({
+        hasBaked: false,
+        legacyMaybe: false,
+        tapeAvail: true,
+        tapeAudioAvail: true,
+        tapeChecked: true,
+        gymCamOnline: true,
+        withinRetention: true,
+        daysLeft: 11,
+        viewIsPreview: false,
+        soundPreviewOn: true,
+      }),
+    ).toEqual({
+      mode: 'preview',
+      disabled: false,
+      label: '🔊 Sound',
+      unavailableReason: '',
+      showExpiryBanner: true,
+      canBake: true,
+    });
+
+    // 3. Live 14-day preview on a temp angle preview shows warning without bake button
+    expect(
+      resolveClipSoundState({
+        hasBaked: false,
+        legacyMaybe: false,
+        tapeAvail: true,
+        tapeAudioAvail: true,
+        tapeChecked: true,
+        gymCamOnline: true,
+        withinRetention: true,
+        daysLeft: 11,
+        viewIsPreview: true,
+        soundPreviewOn: true,
+      }),
+    ).toMatchObject({
+      mode: 'preview',
+      disabled: false,
+      showExpiryBanner: true,
+      canBake: false,
+    });
+
+    // 4. Checking OptiPlex audio availability disables checkbox temporarily
+    expect(
+      resolveClipSoundState({
+        hasBaked: false,
+        legacyMaybe: false,
+        tapeAvail: true,
+        tapeAudioAvail: false,
+        tapeChecked: false,
+        gymCamOnline: true,
+        withinRetention: true,
+        daysLeft: 11,
+        viewIsPreview: false,
+      }),
+    ).toEqual({
+      mode: 'checking',
+      disabled: true,
+      label: '🔊 …',
+      unavailableReason: 'Checking OptiPlex room audio…',
+      showExpiryBanner: false,
+      canBake: false,
+    });
+
+    // 5. Unavailable: expired (>14d), offline, or no room audio recorded
+    expect(
+      resolveClipSoundState({
+        hasBaked: false,
+        legacyMaybe: false,
+        tapeAvail: false,
+        tapeAudioAvail: false,
+        tapeChecked: true,
+        gymCamOnline: true,
+        withinRetention: false,
+        daysLeft: 0,
+        viewIsPreview: false,
+      }),
+    ).toMatchObject({
+      mode: 'unavailable',
+      disabled: true,
+      label: '🔇 No audio',
+      unavailableReason: 'Room audio expired (>14d) — clip was saved silent',
+    });
+
+    expect(
+      resolveClipSoundState({
+        hasBaked: false,
+        legacyMaybe: false,
+        tapeAvail: false,
+        tapeAudioAvail: false,
+        tapeChecked: false,
+        gymCamOnline: false,
+        withinRetention: true,
+        daysLeft: 9,
+        viewIsPreview: false,
+      }),
+    ).toMatchObject({
+      mode: 'unavailable',
+      disabled: true,
+      label: '🔇 No audio',
+      unavailableReason: 'Connect to Gym Wi-Fi to preview room audio',
+    });
+
+    expect(
+      resolveClipSoundState({
+        hasBaked: false,
+        legacyMaybe: false,
+        tapeAvail: false,
+        tapeAudioAvail: false,
+        tapeChecked: true,
+        gymCamOnline: true,
+        withinRetention: true,
+        daysLeft: 9,
+        viewIsPreview: false,
+      }),
+    ).toMatchObject({
+      mode: 'unavailable',
+      disabled: true,
+      label: '🔇 No audio',
+      unavailableReason: 'No room audio recorded for this clip',
+    });
   });
 });

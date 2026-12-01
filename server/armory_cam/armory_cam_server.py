@@ -1878,6 +1878,12 @@ def deflicker_rolling_led_mp4(
             f"{fps:.6f}",
             "-i",
             "pipe:0",
+            "-i",
+            str(mp4_path),
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a?",
             "-c:v",
             "libx264",
             "-preset",
@@ -1894,7 +1900,8 @@ def deflicker_rolling_led_mp4(
             "25",
             "-pix_fmt",
             "yuv420p",
-            "-an",
+            "-c:a",
+            "copy",
             "-movflags",
             "+faststart",
             str(tmp_out),
@@ -8526,7 +8533,7 @@ class ArmoryCamService:
         end_ms: int,
         camera_override: str | None = None,
         *,
-        include_audio: bool = False,
+        include_audio: bool = True,
         source_filter: str = "all",
         raw_view: bool = False,
     ) -> dict[str, Any] | None:
@@ -8698,7 +8705,7 @@ class ArmoryCamService:
         end_ms: int,
         cameras: Sequence[str],
         *,
-        include_audio: bool = False,
+        include_audio: bool = True,
         source_filter: str = "all",
         raw_view: bool = False,
     ) -> list[dict[str, Any]]:
@@ -8758,7 +8765,7 @@ class ArmoryCamService:
         end_ms: int,
         cameras: Sequence[str],
         *,
-        include_audio: bool = False,
+        include_audio: bool = True,
         source_filter: str = "all",
         raw_view: bool = False,
     ) -> list[dict[str, Any]]:
@@ -11612,7 +11619,7 @@ DASHBOARD_HTML = """<!doctype html>
                 <span id="tsRangeInfo" style="font-size:11px;color:var(--mut);font-family:ui-monospace,Consolas,monospace">No range</span>
                 <input id="tsClipLabel" type="text" placeholder="Clip name (e.g. Squat 315x3)" style="flex:1;min-width:165px;padding:5px 9px;font-size:12px">
                 <label style="margin:0;font-size:12px;display:inline-flex;align-items:center;gap:5px;cursor:pointer;white-space:nowrap">
-                  <input id="tsIncludeAudio" type="checkbox" style="width:auto;margin:0"> S330 Audio
+                  <input id="tsIncludeAudio" type="checkbox" checked style="width:auto;margin:0"> S330 Audio
                 </label>
                 <button class="btn sm" id="tsSaveClipBtn" type="button">💾 Save Clip to Drive</button>
                 <span id="tsOut" style="font-size:12px;color:var(--mut)"></span>
@@ -24791,7 +24798,7 @@ def create_app(service: ArmoryCamService) -> Flask:
             s_cam = str(cam_override).strip()
             if s_cam:
                 cams_list = [s_cam]
-        include_audio = bool(body.get("includeAudio", False))
+        include_audio = bool(body.get("includeAudio", True))
         raw_view = bool(body.get("rawView", False))
         src = str(body.get("source") or "all")
         request_id = str(body.get("requestId") or "").strip()
@@ -24860,7 +24867,7 @@ def create_app(service: ArmoryCamService) -> Flask:
             resolve_overlap=(single_cam is None),
         )
         start_ms, end_ms, detected_cam = select_pr_window(bursts, set_at_ms=set_at_ms, prev_set_at_ms=prev_ms)
-        include_audio = bool(body.get("includeAudio", False))
+        include_audio = bool(body.get("includeAudio", True))
         target_cams = cams_list or ([detected_cam] if detected_cam else [])
         clips = service.cut_clips_multi(
             session_id=sid,

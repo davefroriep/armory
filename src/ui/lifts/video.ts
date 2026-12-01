@@ -15,7 +15,8 @@ import {
   applyClipMarker, buildCoachAngleOptions, computeClipZoomWindow, computeScrubWindow,
   computeSetSearchContext, findNearestFrameIndex, fmtRelativeToCheck, isTapeWithinRetention,
   nextRecordedView, orderedRecordedViews, orderSheetCameras, pickCandidateForSet,
-  shortCamLabel, tapeDaysRemaining, type CandidateMatchResult, type SetSearchContext,
+  resolveClipSoundState, shortCamLabel, tapeDaysRemaining,
+  type CandidateMatchResult, type SetSearchContext,
 } from '../../lifts/tape';
 import {
   computeTrimViewport, createTrimState, dragTrimHandle, fmtPreciseTime, FRAME_FPS, isTrimDirty, isTrimmed,
@@ -726,13 +727,17 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
   let burstPlaying = true;
 
   let previewAudioOn = false;
-  let saveWithSound = false;
+  let saveWithSound = true;
   let scrubListenOn = false;
   let previewAudioEl: HTMLAudioElement | null = null;
   let previewAudioKey = '';
+  let previewAudioAbort: AbortController | null = null;
+  const previewAudioBlobs = new Map<string, string>();
 
   const stopPreviewAudio = (resetSrc = false): void => {
     scrubListenOn = false;
+    previewAudioAbort?.abort();
+    previewAudioAbort = null;
     if (previewAudioEl) {
       try {
         previewAudioEl.pause();
@@ -744,6 +749,10 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
         previewAudioEl.load();
         previewAudioKey = '';
       }
+    }
+    if (resetSrc) {
+      for (const blobUrl of previewAudioBlobs.values()) URL.revokeObjectURL(blobUrl);
+      previewAudioBlobs.clear();
     }
     const lbtn = sh?.body.querySelector<HTMLButtonElement>('[data-slisten]');
     if (lbtn) lbtn.textContent = '▶ Listen';
@@ -762,14 +771,9 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
     }
     const key = `${Math.round(startMs)}|${Math.round(endMs)}`;
     const url = gymCam.roomAudioUrl(startMs, endMs);
-    if (previewAudioKey !== key || previewAudioEl.getAttribute('src') !== url) {
-      previewAudioKey = key;
-      previewAudioEl.src = url;
-      previewAudioEl.load();
-    }
     const offsetSec = clamp((atMs - startMs) / 1000, 0, Math.max(0, (endMs - startMs) / 1000 - 0.1));
     const applyTime = () => {
-      if (!previewAudioEl) return;
+      if (!previewAudioEl || !previewAudioOn) return;
       try {
         if (Math.abs((previewAudioEl.currentTime || 0) - offsetSec) > 0.35) {
           previewAudioEl.currentTime = offsetSec;
@@ -779,12 +783,45 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
       }
       void previewAudioEl.play().catch(() => {});
     };
-    if (previewAudioEl.readyState >= 1) {
-      applyTime();
-    } else {
-      previewAudioEl.addEventListener('loadedmetadata', applyTime, { once: true });
-      void previewAudioEl.play().catch(() => {});
+
+    const cachedBlob = previewAudioBlobs.get(key);
+    if (cachedBlob) {
+      if (previewAudioKey !== key || previewAudioEl.getAttribute('src') !== cachedBlob) {
+        previewAudioKey = key;
+        previewAudioEl.src = cachedBlob;
+        previewAudioEl.load();
+      }
+      if (previewAudioEl.readyState >= 1) applyTime();
+      else previewAudioEl.addEventListener('loadedmetadata', applyTime, { once: true });
+      return;
     }
+
+    previewAudioAbort?.abort();
+    const ctrl = new AbortController();
+    previewAudioAbort = ctrl;
+    const timer = setTimeout(() => ctrl.abort(), 15_000);
+    void (async () => {
+      try {
+        const res = await fetch(url, { signal: ctrl.signal, cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        if (!blob.size || ctrl.signal.aborted || !previewAudioOn || !previewAudioEl) return;
+        const blobUrl = URL.createObjectURL(blob);
+        previewAudioBlobs.set(key, blobUrl);
+        previewAudioKey = key;
+        previewAudioEl.src = blobUrl;
+        previewAudioEl.load();
+        if (previewAudioEl.readyState >= 1) applyTime();
+        else previewAudioEl.addEventListener('loadedmetadata', applyTime, { once: true });
+      } catch (err) {
+        if ((err as { name?: string } | null)?.name !== 'AbortError' && previewAudioOn) {
+          toast('Could not load room audio preview');
+        }
+      } finally {
+        clearTimeout(timer);
+        if (previewAudioAbort === ctrl) previewAudioAbort = null;
+      }
+    })();
   };
 
   const clearImmediateFrame = (): void => {
@@ -2093,6 +2130,10 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
   let tapeAudioAvail = false;
   let soundPreviewOn = false;
   let loadedAudUrl = '';
+  let audLoading = false;
+  let audFetchUrl = '';
+  let audAbort: AbortController | null = null;
+  const audBlobCache = new Map<string, string>();
   let lastAnglesSig = '';
   const angleCache = new Map<string, { playUrl: string; objectUrl: string; blob: Blob | null; lanUrl: string; fileName: string }>();
 
@@ -2206,7 +2247,7 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
        </div>
      </div>` : ''}
      <div class="vp-stage">
-       ${canHaveDeck ? `<video class="pv" id="vpVid"${primaryPlayUrl ? ` src="${esc(primaryPlayUrl)}"` : ' hidden'} playsinline muted autoplay loop preload="auto"></video><audio id="vpAud" preload="none" hidden></audio>` : ''}
+       ${canHaveDeck ? `<video class="pv" id="vpVid"${primaryPlayUrl ? ` src="${esc(primaryPlayUrl)}"` : ' hidden'} playsinline muted autoplay loop preload="auto"></video><audio id="vpAud" preload="auto" loop hidden></audio>` : ''}
        ${posterHtml}
        <p class="hint" id="vpLoadMsg"${needsLanLoad ? '' : ' hidden'} style="text-align:center">Loading from OptiPlex on Gym Wi-Fi…</p>
        <p class="hint" id="vpLanErr" hidden style="text-align:center">Away from Gym Wi-Fi — stream this clip from Google Drive below.</p>
@@ -2216,10 +2257,14 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
        <div class="vp-readout">
          <span><span class="vp-time" id="vpTime">0:00.00 / 0:00.00</span> · <span class="vp-frame" id="vpFrame">f 0</span></span>
          <span class="vp-rbtns">
-           <label class="vp-snd-chk" id="vpSoundLbl" hidden><input type="checkbox" id="vpSoundChk"><span>🔊 Sound</span></label>
+           <label class="vp-snd-chk" id="vpSoundLbl"><input type="checkbox" id="vpSoundChk"><span id="vpSoundTxt">🔊 Sound</span></label>
            <button class="vp-zoom" type="button" id="vpZoomBtn" data-vzoom hidden>⤢ Full</button>
            <button class="vp-focus" type="button" id="vpFocus" data-vfocus-cycle>Full clip</button>
          </span>
+       </div>
+       <div class="vp-audio-warn" id="vpAudioWarn" hidden>
+         <span id="vpAudioWarnTxt"></span>
+         <button class="vp-qbtn pri" type="button" id="vpAudioBakeBtn" data-vaudio-bake>+ Bake Audio</button>
        </div>
        <div class="vp-rail" id="vpSeek">
          <div class="vp-track" id="vpTrack">
@@ -2302,6 +2347,8 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
       onClose: () => {
         closed = true;
         dlCtrl.abort();
+        audAbort?.abort();
+        audAbort = null;
         if (uiTicker) clearInterval(uiTicker);
         const a = sh.body.querySelector<HTMLAudioElement>('#vpAud');
         if (a) {
@@ -2309,6 +2356,8 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
           a.removeAttribute('src');
           a.load();
         }
+        for (const blobUrl of audBlobCache.values()) URL.revokeObjectURL(blobUrl);
+        audBlobCache.clear();
         if (primaryObjectUrl) URL.revokeObjectURL(primaryObjectUrl);
         clearAngleCache();
       },
@@ -2329,6 +2378,69 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     if (viewIsPreview || viewSiblingMeta) return false;
     return meta!.source === 'gymcam' && meta!.hasAudio === undefined;
   };
+  const applyAudReadyState = (forceSeek: boolean): void => {
+    if (!vid || !aud || !soundPreviewOn || closed) return;
+    aud.playbackRate = speed;
+    const targetT = Math.max(0, vid.currentTime || 0);
+    if (forceSeek || Math.abs((aud.currentTime || 0) - targetT) > 0.25) {
+      try {
+        if (aud.readyState >= 1) aud.currentTime = targetT;
+      } catch {
+        // ignore seek before ready
+      }
+    }
+    if (vid.paused) {
+      if (!aud.paused) aud.pause();
+    } else if (aud.paused) {
+      void aud.play().catch((err) => {
+        if ((err as { name?: string } | null)?.name !== 'AbortError' && !closed && soundPreviewOn) {
+          soundPreviewOn = false;
+          toast('Could not play room audio');
+          syncUi();
+        }
+      });
+    }
+  };
+
+  const loadRoomAudioBlob = async (url: string): Promise<void> => {
+    if (audBlobCache.has(url) || (audLoading && audFetchUrl === url)) return;
+    audAbort?.abort();
+    const ctrl = new AbortController();
+    audAbort = ctrl;
+    audLoading = true;
+    audFetchUrl = url;
+    syncUi();
+    const timer = setTimeout(() => ctrl.abort(), 15_000);
+    try {
+      const res = await fetch(url, { signal: ctrl.signal, cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      if (!blob.size) throw new Error('Empty audio response');
+      if (closed || ctrl.signal.aborted) return;
+      const blobUrl = URL.createObjectURL(blob);
+      audBlobCache.set(url, blobUrl);
+      if (aud && soundPreviewOn) {
+        loadedAudUrl = blobUrl;
+        aud.src = blobUrl;
+        aud.load();
+        if (aud.readyState >= 1) applyAudReadyState(true);
+        else aud.addEventListener('loadedmetadata', () => applyAudReadyState(true), { once: true });
+      }
+    } catch (err) {
+      if (!closed && !ctrl.signal.aborted && soundPreviewOn && (err as { name?: string } | null)?.name !== 'AbortError') {
+        soundPreviewOn = false;
+        toast('Could not load room audio preview');
+      }
+    } finally {
+      clearTimeout(timer);
+      if (audFetchUrl === url) {
+        audLoading = false;
+        audAbort = null;
+        if (!closed) syncUi();
+      }
+    }
+  };
+
   const syncSoundPlayback = (forceSeek = false): void => {
     if (!vid) return;
     if (!soundPreviewOn) {
@@ -2349,24 +2461,20 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
       return;
     }
     const url = gymCam.roomAudioUrl(cStart, cEnd);
-    if (loadedAudUrl !== url || aud.getAttribute('src') !== url) {
-      loadedAudUrl = url;
-      aud.src = url;
+    const cachedBlob = audBlobCache.get(url);
+    if (!cachedBlob) {
+      void loadRoomAudioBlob(url);
+      return;
+    }
+    if (loadedAudUrl !== cachedBlob || aud.getAttribute('src') !== cachedBlob) {
+      loadedAudUrl = cachedBlob;
+      aud.src = cachedBlob;
       aud.load();
+      aud.addEventListener('loadedmetadata', () => applyAudReadyState(true), { once: true });
+      return;
     }
-    aud.playbackRate = speed;
-    const targetT = Math.max(0, vid.currentTime || 0);
-    if (forceSeek || Math.abs((aud.currentTime || 0) - targetT) > 0.25) {
-      try {
-        if (aud.readyState >= 1) aud.currentTime = targetT;
-      } catch {
-        // ignore seek before ready
-      }
-    }
-    if (vid.paused) {
-      if (!aud.paused) aud.pause();
-    } else if (aud.paused) {
-      void aud.play().catch(() => {});
+    if (aud.readyState >= 1) {
+      applyAudReadyState(forceSeek);
     }
   };
 
@@ -2749,11 +2857,48 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
 
     const soundLbl = q<HTMLElement>('#vpSoundLbl');
     const soundChk = q<HTMLInputElement>('#vpSoundChk');
+    const soundTxt = q<HTMLElement>('#vpSoundTxt');
+    const warnEl = q<HTMLElement>('#vpAudioWarn');
+    const warnTxt = q<HTMLElement>('#vpAudioWarnTxt');
+    const bakeBtn = q<HTMLButtonElement>('#vpAudioBakeBtn');
     const hasBaked = activeHasBakedAudio();
     const legacyMaybe = activeLegacyMaybeAudio();
-    const canListen = hasBaked || legacyMaybe || (tapeAvail() && tapeAudioAvail);
-    if (soundLbl) soundLbl.hidden = !canListen;
-    if (soundChk) soundChk.checked = soundPreviewOn;
+    const soundState = resolveClipSoundState({
+      hasBaked,
+      legacyMaybe,
+      tapeAvail: tapeAvail(),
+      tapeAudioAvail,
+      tapeChecked: tapeAnglesChecked,
+      gymCamOnline: gymCam.online,
+      withinRetention: withinRetention(),
+      hasTimestamp: meta!.clipStartMs != null,
+      daysLeft,
+      viewIsPreview,
+      soundPreviewOn,
+    });
+    if (soundState.mode === 'unavailable' && soundPreviewOn) {
+      soundPreviewOn = false;
+    }
+    if (soundLbl) {
+      soundLbl.hidden = false;
+      soundLbl.classList.toggle('disabled', soundState.disabled);
+      soundLbl.dataset.reason = soundState.unavailableReason;
+    }
+    if (soundChk) {
+      soundChk.disabled = soundState.disabled;
+      soundChk.checked = !soundState.disabled && soundPreviewOn;
+    }
+    if (soundTxt) {
+      soundTxt.textContent = audLoading ? '🔊 Loading…' : soundState.label;
+    }
+    if (warnEl) warnEl.hidden = !soundState.showExpiryBanner;
+    if (warnTxt && soundState.showExpiryBanner) {
+      const dTxt = daysLeft > 0 ? `${daysLeft}d` : '<1d';
+      warnTxt.textContent = viewIsPreview
+        ? `⏳ Temp angle · room audio expires in ${dTxt}`
+        : `⏳ Preview only · room audio expires in ${dTxt}`;
+    }
+    if (bakeBtn) bakeBtn.hidden = !soundState.canBake;
     if (soundPreviewOn) syncSoundPlayback(false);
     else if (vid) {
       vid.muted = true;
@@ -2857,11 +3002,19 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
       }
       syncUi();
     };
+    vid.addEventListener('play', () => {
+      if (!closed && soundPreviewOn) syncSoundPlayback(true);
+    });
+    vid.addEventListener('pause', () => {
+      if (aud && !aud.paused) aud.pause();
+    });
     vid.ontimeupdate = () => {
       if (vid.paused) return;
       if (isTrimmed(st) && vid.currentTime >= st.end - 0.025) {
         vid.currentTime = st.start;
         if (soundPreviewOn) syncSoundPlayback(true);
+      } else if (soundPreviewOn && !activeHasBakedAudio() && !activeLegacyMaybeAudio() && aud && !aud.paused && aud.readyState >= 1) {
+        syncSoundPlayback(false);
       }
       st = { ...st, playhead: st.dur > 0 ? clamp(vid.currentTime, 0, st.dur) : vid.currentTime };
       syncUi();
@@ -3046,11 +3199,74 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
 
   syncUi();
 
+  q<HTMLElement>('#vpSoundLbl')?.addEventListener('click', (e) => {
+    const chk = q<HTMLInputElement>('#vpSoundChk');
+    if (chk?.disabled) {
+      e.preventDefault();
+      const reason = q<HTMLElement>('#vpSoundLbl')?.dataset.reason;
+      if (reason) toast(reason);
+    }
+  });
+
   q<HTMLInputElement>('#vpSoundChk')?.addEventListener('change', (e) => {
     soundPreviewOn = (e.target as HTMLInputElement).checked;
+    if (!soundPreviewOn) {
+      audAbort?.abort();
+      audAbort = null;
+      audLoading = false;
+    }
     syncSoundPlayback(true);
     syncUi();
   });
+
+  const runClipAudioToggle = async (nextInclude: boolean, btn?: HTMLButtonElement | null): Promise<void> => {
+    if (!vid || viewIsPreview) return;
+    const targetMeta = activeClipMeta();
+    const origTxt = btn?.textContent ?? '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = nextInclude ? 'Muxing…' : 'Stripping…';
+    }
+    try {
+      const updated = await gymCam.setClipAudio(targetMeta, nextInclude);
+      if (closed) return;
+      if (updated?.lanUrl) {
+        if (targetMeta.id === meta!.id) meta = updated;
+        else viewSiblingMeta = updated;
+        sessionFiles.delete(updated.id);
+        clearAngleCache();
+        if (updated.hasAudio) {
+          if (aud && !aud.paused) aud.pause();
+        }
+        const resumeTime = Number.isFinite(vid.currentTime) ? vid.currentTime : st.playhead;
+        const wasPaused = vid.paused;
+        const freshUrl = await fetchBlobUrl(`${updated.lanUrl}?v=${Date.now()}`, updated.bytes);
+        if (!closed && freshUrl) {
+          if (targetMeta.id === meta!.id) {
+            if (freshUrl.objectUrl) {
+              if (primaryObjectUrl && primaryObjectUrl !== freshUrl.objectUrl) URL.revokeObjectURL(primaryObjectUrl);
+              primaryObjectUrl = freshUrl.objectUrl;
+            }
+            primaryBlob = freshUrl.blob;
+            primaryPlayUrl = freshUrl.playUrl;
+          }
+          viewBlob = freshUrl.blob;
+          viewLanUrl = updated.lanUrl;
+          restoreAfterLoad = { time: resumeTime, paused: wasPaused };
+          vid.autoplay = !wasPaused;
+          vid.src = freshUrl.playUrl;
+          vid.load();
+        }
+        toast(updated.hasAudio ? 'Room audio added to clip' : 'Sound stripped — silent MP4 saved');
+      } else {
+        if (btn) btn.textContent = origTxt;
+        toast(nextInclude ? 'Room audio unavailable for this clip' : 'Could not strip audio');
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+    syncUi();
+  };
 
   sh.body.addEventListener('click', async (e) => {
     const t = e.target as HTMLElement;
@@ -3256,50 +3472,15 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
       return;
     }
 
+    if (t.closest('[data-vaudio-bake]') && vid && !viewIsPreview) {
+      await runClipAudioToggle(true, t.closest<HTMLButtonElement>('button'));
+      return;
+    }
+
     if (t.closest('[data-vaudio]') && vid && !viewIsPreview) {
       const targetMeta = activeClipMeta();
       const currentlyBaked = targetMeta.hasAudio === true || (targetMeta.source === 'gymcam' && targetMeta.hasAudio === undefined && targetMeta.id === meta!.id);
-      const nextInclude = !currentlyBaked;
-      const btn = t.closest<HTMLButtonElement>('button');
-      if (btn) {
-        btn.disabled = true;
-        btn.textContent = nextInclude ? 'Muxing…' : 'Stripping…';
-      }
-      try {
-        const updated = await gymCam.setClipAudio(targetMeta, nextInclude);
-        if (closed) return;
-        if (updated?.lanUrl) {
-          if (targetMeta.id === meta!.id) meta = updated;
-          else viewSiblingMeta = updated;
-          sessionFiles.delete(updated.id);
-          clearAngleCache();
-          const resumeTime = Number.isFinite(vid.currentTime) ? vid.currentTime : st.playhead;
-          const wasPaused = vid.paused;
-          const freshUrl = await fetchBlobUrl(`${updated.lanUrl}?v=${Date.now()}`, updated.bytes);
-          if (!closed && freshUrl) {
-            if (targetMeta.id === meta!.id) {
-              if (freshUrl.objectUrl) {
-                if (primaryObjectUrl && primaryObjectUrl !== freshUrl.objectUrl) URL.revokeObjectURL(primaryObjectUrl);
-                primaryObjectUrl = freshUrl.objectUrl;
-              }
-              primaryBlob = freshUrl.blob;
-              primaryPlayUrl = freshUrl.playUrl;
-            }
-            viewBlob = freshUrl.blob;
-            viewLanUrl = updated.lanUrl;
-            restoreAfterLoad = { time: resumeTime, paused: wasPaused };
-            vid.autoplay = !wasPaused;
-            vid.src = freshUrl.playUrl;
-            vid.load();
-          }
-          toast(updated.hasAudio ? 'Room audio added to clip' : 'Sound stripped — silent MP4 saved');
-        } else {
-          toast(nextInclude ? 'Room audio unavailable for this clip' : 'Could not strip audio');
-        }
-      } finally {
-        if (btn) btn.disabled = false;
-      }
-      syncUi();
+      await runClipAudioToggle(!currentlyBaked, t.closest<HTMLButtonElement>('button'));
       return;
     }
 
