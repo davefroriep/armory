@@ -40,7 +40,15 @@
 
 ---
 
-## 2. Bill of Materials (BOM)
+"### Rev v3.6 — Skin-Safe Strap Wings (Base only; Lids unchanged and still fit)
+
+- **Outer corners:** wing arms are now clipped to the R = 3.80 mm rounded wing footprint (the old square arm-tip block that stuck out past the rounded corner is gone), and the outer |Y| = 19.30 chest bevel now starts at the wing tip ( .70 mm) so no unbevelled corner block touches skin.
+- **Strap-loop interior:** removed the R = 1.40 mm body-side corner flares and the  .20 mm ramp/slot width mismatch that left small hook/post slivers; the whole slot loop now gets one continuous  .70 mm × 45° chest-side chamfer (offset-loft cutter, no cusps) and the arm-edge bevel tapers out smoothly where the strap ramp meets the flat pod bottom.
+- **File:** rmoryclicker_v36_base.step replaces rmoryclicker_v31_base.step. Z=0 edge count 61 (was 73). Mated Lid interference unchanged ( .072 mm³). The kernel's DRC 36 interior-groove check flags the strap-bar spandrels on both old and new Base (pre-existing false positive).
+
+---
+
+## 2. Bill of Materials (BOM)"
 
 | Ref | Component | Qty | Dimensions / Spec | Purpose / Sourcing |
 |---|---|---|---|---|

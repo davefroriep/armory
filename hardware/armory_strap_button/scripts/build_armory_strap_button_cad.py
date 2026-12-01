@@ -105,8 +105,8 @@ WING_H = 1.50                 # Ultra-low 1.50 x 3.20 mm seamless pillow-oval ou
 WING_OUTER_BAR = 3.20         # Solid unbroken loop bar (zero slip-in slit)
 SLOT_W_X = WING_EXT - WING_OUTER_BAR  # 6.20 mm open slot flush at X=0 / X=48.80
 SLOT_LEN_Y = 32.60            # Y in [-16.30, +16.30] (clears Polar H10 plastic buckle clip!)
-SLOT_RAMP_Y = 32.20           # Y in [-16.10, +16.10] so ramp never undercuts |Y|>=16.30 bridge arms
-SLOT_INNER_FLARE_R = 1.40     # Concave XY root fillet at (0, +/-16.3) & (48.8, +/-16.3)
+SLOT_RAMP_Y = 32.60           # Y in [-16.30, +16.30] == slot width (no 0.2 mm ledge hooks at slot ends)
+SLOT_INNER_FLARE_R = 0.0      # v3.6: NO body-side flare (it left sliver hooks next to the ramp cut)
 BASE_RAMP_DX = 2.60           # 45-deg bed-legal ramp -> R=1.60 mm tangent roll to Z=3.26 mm
 BASE_RAMP_DZ = 2.60
 
@@ -286,18 +286,21 @@ def _add_rounded_strap_wings(base, h_buttress):
         (+CORNER_R, 0.0),
     ]
     arm_xz_r = [(ENC_L - x, z) for (x, z) in reversed(arm_xz_l)]
-    for arm_pts in (arm_xz_l, arm_xz_r):
+    fp_l = _outer_rounded_rect_prism(-WING_EXT, CORNER_R, Y_MIN, Y_MAX, -1.0, h_buttress + 1.0, 3.80, "-X")
+    fp_r = _outer_rounded_rect_prism(ENC_L - CORNER_R, ENC_L + WING_EXT, Y_MIN, Y_MAX, -1.0, h_buttress + 1.0, 3.80, "+X")
+    for arm_pts, fp in ((arm_xz_l, fp_l), (arm_xz_r, fp_r)):
         for y0_a, y1_a in ((Y_MIN, -0.5 * SLOT_LEN_Y), (+0.5 * SLOT_LEN_Y, Y_MAX)):
             arm = extrude(
                 make_face(Plane.XZ * Polyline(*arm_pts, close=True)),
                 amount=y1_a - y0_a,
                 dir=(0, 1, 0),
             ).translate((0.0, y0_a, 0.0))
-            wings_solid = wings_solid + arm
+            # Clip to the R=3.80 rounded wing footprint: no square arm-tip spur sticking past the rounded outer corner
+            wings_solid = wings_solid + arm.intersect(fp)
 
     # C. Seamless outer |Y|=19.30 bottom chamfer transition (0.70 -> 2.30 mm) & eased top triangle bevel
     for side in (-1, +1):
-        x_out = -SLOT_W_X if side < 0 else (ENC_L + SLOT_W_X)
+        x_out = -WING_EXT if side < 0 else (ENC_L + WING_EXT)
         x_tip = (-WING_EXT + 2.20) if side < 0 else (ENC_L + WING_EXT - 2.20)
         x_wall = 0.0 if side < 0 else ENC_L
         x_in = +CORNER_R if side < 0 else (ENC_L - CORNER_R)
@@ -346,41 +349,47 @@ def _add_rounded_strap_wings(base, h_buttress):
     ):
         cx_s = 0.5 * (sx0 + sx1)
         sk_s = Plane.XY.offset(-0.50) * Rectangle(sx1 - sx0, SLOT_LEN_Y)
-        sk_s = fillet([v for v in sk_s.vertices() if v.X < 0.0], r_left)
-        sk_s = fillet([v for v in sk_s.vertices() if v.X > 0.0], r_right)
+        if r_left > 0.0:
+            sk_s = fillet([v for v in sk_s.vertices() if v.X < 0.0], r_left)
+        if r_right > 0.0:
+            sk_s = fillet([v for v in sk_s.vertices() if v.X > 0.0], r_right)
         slot_cut = extrude(sk_s, amount=h_buttress + 1.00).translate((cx_s, 0.0, 0.0))
         wings_solid = wings_solid - slot_cut
 
     base = base + wings_solid
 
-    # E2. Inner slot Z=0 chest-side bevels (zero 90-deg edges touching bare chest skin)
-    cbar_y_span = SLOT_LEN_Y - 0.04
-    for x_edge, xsgn in ((left_bar_x1, +1.0), (right_bar_x0, -1.0)):
-        c_pts = (
-            [(x_edge - WING_CHEST_CHAMFER - 0.15, -0.15), (x_edge + 0.05, -0.15), (x_edge + 0.05, WING_CHEST_CHAMFER + 0.05)]
-            if xsgn > 0
-            else [(x_edge + WING_CHEST_CHAMFER + 0.15, -0.15), (x_edge - 0.05, -0.15), (x_edge - 0.05, WING_CHEST_CHAMFER + 0.05)]
-        )
-        base = base - extrude(
-            make_face(Plane.XZ.offset(-0.5 * cbar_y_span) * Polyline(*c_pts, close=True)),
-            amount=cbar_y_span,
-            dir=(0, -1, 0),
-        )
+    # E2. Smooth chest-side chamfer around the ENTIRE slot loop: loft of two concentric offset rounded rects
+    # (corner radii grow with the offset -> one continuous 45-deg bevel, zero cusps/hooks at slot corners).
+    d_ch = WING_CHEST_CHAMFER
+    for sx0, sx1, r_a, r_b in (
+        (left_bar_x1, 0.0, 0.80, SLOT_INNER_FLARE_R),
+        (ENC_L, right_bar_x0, SLOT_INNER_FLARE_R, 0.80),
+    ):
+        def _slot_sec(z, off):
+            w, h = (sx1 - sx0) + 2.0 * off, SLOT_LEN_Y + 2.0 * off
+            sk = Plane.XY.offset(z) * Rectangle(w, h)
+            if r_a > 0.0:
+                sk = fillet([v for v in sk.vertices() if v.X < 0.0], r_a + off)
+            if r_b > 0.0:
+                sk = fillet([v for v in sk.vertices() if v.X > 0.0], r_b + off)
+            return sk.translate((0.5 * (sx0 + sx1), 0.0, 0.0))
+        cutter = loft([_slot_sec(-0.30, d_ch + 0.30), _slot_sec(d_ch, 0.0)], ruled=True)
+        base = base - cutter
 
-    arm_bev = 0.55
-    for x_a0, x_a1 in ((left_bar_x1, -1.20), (ENC_L + 1.20, right_bar_x0)):
+    # Arm-edge bevel continuing from the slot end, tapering to nothing where the Base ramp meets the flat pod bottom
+    for x_a0, x_a1 in ((-1.0, BASE_RAMP_DX), (ENC_L + 1.0, ENC_L - BASE_RAMP_DX)):
         for ysgn in (-1.0, +1.0):
             y_in = ysgn * 0.5 * SLOT_LEN_Y
-            arm_bev_pts = (
-                [(y_in - 0.05, -0.15), (y_in + arm_bev + 0.15, -0.15), (y_in - 0.05, arm_bev + 0.05)]
-                if ysgn > 0
-                else [(y_in + 0.05, -0.15), (y_in - arm_bev - 0.15, -0.15), (y_in + 0.05, arm_bev + 0.05)]
-            )
-            base = base - extrude(
-                make_face(Plane.YZ.offset(x_a0) * Polyline(*arm_bev_pts, close=True)),
-                amount=x_a1 - x_a0,
-                dir=(1, 0, 0),
-            )
+
+            def _arm_tri(xp, c):
+                pts = (
+                    [(y_in - 0.30, -0.30), (y_in + c + 0.30, -0.30), (y_in, c)]
+                    if ysgn > 0
+                    else [(y_in + 0.30, -0.30), (y_in - c - 0.30, -0.30), (y_in, c)]
+                )
+                return make_face(Plane.YZ.offset(xp) * Polyline(*pts, close=True))
+
+            base = base - loft([_arm_tri(x_a0, d_ch), _arm_tri(x_a1, 0.05)], ruled=True)
 
     # Smooth 45-deg -> R=1.60 mm tangent-rolled Base underside strap ramps across SLOT_RAMP_Y (never cuts |Y|>=16.3 bridge arms)
     r_roll = 1.60
@@ -435,7 +444,7 @@ def _add_rounded_strap_wings(base, h_buttress):
             assert base.is_inside((xr, sy * 17.50, 0.20)), f"Pinched wing bed root at x={xr}, y={sy * 17.50}!"
             assert base.is_inside((xr, sy * 17.50, 1.80)), f"Pinched wing mid root at x={xr}, y={sy * 17.50}!"
             assert base.is_inside((xr, sy * 17.50, h_buttress - 0.35)), f"Missing upper buttress flare at x={xr}, y={sy * 17.50}!"
-            assert base.is_inside((xin, sy * 16.10, 0.80)), f"Missing concave XY root flare at x={xin}, y={sy * 16.10}!"
+            assert base.is_inside((xin, sy * 16.70, 0.80)), f"Missing slot-end arm root at x={xin}, y={sy * 16.70}!"
     for sx in (-3.00, ENC_L + 3.00):
         for sy in (-15.90, +15.90):
             assert not base.is_inside((sx, sy, 1.00)), f"32.60 mm buckle/strap slot blocked at x={sx}, y={sy}!"
@@ -1198,7 +1207,7 @@ def main():
         assert vol < 0.15, f"Mated collision in {lbl}: {vol:.4f} mm^3"
 
     exports = [
-        ("armoryclicker_v31_base.step", b31),
+        ("armoryclicker_v36_base.step", b31),
         ("armoryclicker_v35_lid_a2_corner_opp.step", v31_lids["v35_a2"][1]),
         ("armoryclicker_v35f_lid_a2_fatbtn.step", v31_lids["v35f_a2"][1]),
     ]
