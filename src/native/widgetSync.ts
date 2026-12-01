@@ -264,7 +264,7 @@ export async function pushWidgetCalendarNow(): Promise<void> {
       unit: liftSettings().unit,
     });
     await updateNativeCalendarWidget(JSON.stringify(payload));
-  } catch { /* never disrupt workout flow */ }
+  } catch (e) { console.warn('widget sync failed', e); }
 }
 
 function schedulePush(): void {

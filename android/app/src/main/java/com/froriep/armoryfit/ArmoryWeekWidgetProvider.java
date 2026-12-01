@@ -11,6 +11,7 @@ import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
+import android.util.Log;
 import android.view.View;
 import android.widget.RemoteViews;
 
@@ -19,6 +20,7 @@ import org.json.JSONObject;
 
 import java.text.SimpleDateFormat;
 import java.util.Calendar;
+import java.util.Date;
 import java.util.Locale;
 
 /**
@@ -161,8 +163,7 @@ public class ArmoryWeekWidgetProvider extends AppWidgetProvider {
     }
 
     private static PendingIntent openDeepLinkIntent(Context ctx, String uriString, int requestCode) {
-        Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(uriString))
-                .setPackage(ctx.getPackageName())
+        Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(uriString), ctx, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         return PendingIntent.getActivity(
                 ctx, requestCode, i, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
@@ -189,7 +190,11 @@ public class ArmoryWeekWidgetProvider extends AppWidgetProvider {
             rv.setViewVisibility(R.id.widget_rows, View.GONE);
             rv.setTextViewText(R.id.widget_span, "SYNC NEEDED");
             rv.setTextViewText(R.id.widget_wk_label, "");
+            rv.setViewVisibility(R.id.widget_wk_label, View.GONE);
             rv.setViewVisibility(R.id.widget_btn_today, View.GONE);
+            rv.setViewVisibility(R.id.widget_btn_prev, View.GONE);
+            rv.setViewVisibility(R.id.widget_btn_next, View.GONE);
+            rv.setTextViewText(R.id.widget_footer_sync, "");
             mgr.updateAppWidget(appWidgetId, rv);
             return;
         }
@@ -200,6 +205,13 @@ public class ArmoryWeekWidgetProvider extends AppWidgetProvider {
             if (weeks == null || weeks.length() == 0) {
                 rv.setViewVisibility(R.id.widget_empty, View.VISIBLE);
                 rv.setViewVisibility(R.id.widget_rows, View.GONE);
+                rv.setTextViewText(R.id.widget_span, "SYNC NEEDED");
+                rv.setTextViewText(R.id.widget_wk_label, "");
+                rv.setViewVisibility(R.id.widget_wk_label, View.GONE);
+                rv.setViewVisibility(R.id.widget_btn_today, View.GONE);
+                rv.setViewVisibility(R.id.widget_btn_prev, View.GONE);
+                rv.setViewVisibility(R.id.widget_btn_next, View.GONE);
+                rv.setTextViewText(R.id.widget_footer_sync, "");
                 mgr.updateAppWidget(appWidgetId, rv);
                 return;
             }
@@ -239,6 +251,8 @@ public class ArmoryWeekWidgetProvider extends AppWidgetProvider {
             rv.setViewVisibility(R.id.widget_wk_label, wkLabel.isEmpty() ? View.GONE : View.VISIBLE);
 
             rv.setViewVisibility(R.id.widget_btn_today, effectiveOffset == 0 ? View.GONE : View.VISIBLE);
+            rv.setViewVisibility(R.id.widget_btn_prev, View.VISIBLE);
+            rv.setViewVisibility(R.id.widget_btn_next, View.VISIBLE);
             rv.setOnClickPendingIntent(R.id.widget_btn_today, actionPendingIntent(ctx, ACTION_TODAY_WEEK, appWidgetId, 3));
             rv.setOnClickPendingIntent(R.id.widget_btn_prev, actionPendingIntent(ctx, ACTION_PREV_WEEK, appWidgetId, 1));
             rv.setOnClickPendingIntent(R.id.widget_btn_next, actionPendingIntent(ctx, ACTION_NEXT_WEEK, appWidgetId, 2));
@@ -247,7 +261,7 @@ public class ArmoryWeekWidgetProvider extends AppWidgetProvider {
 
             long genMs = root.optLong("generatedMs", 0L);
             if (genMs > 0L) {
-                String syncTxt = "Updated " + new SimpleDateFormat("h:mm a", Locale.US).format(genMs);
+                String syncTxt = "Updated " + new SimpleDateFormat("h:mm a", Locale.US).format(new Date(genMs));
                 rv.setTextViewText(R.id.widget_footer_sync, syncTxt);
             } else {
                 rv.setTextViewText(R.id.widget_footer_sync, "");
@@ -309,9 +323,19 @@ public class ArmoryWeekWidgetProvider extends AppWidgetProvider {
 
                 rv.setTextColor(TITLE_IDS[i], allSkipped ? Color.parseColor("#94A3B8") : Color.parseColor("#FFFFFF"));
 
-                String sub = items.length() == 1
-                        ? first.optString("sub", "")
-                        : first.optString("sub", "");
+                String sub;
+                if (items.length() == 1) {
+                    sub = first.optString("sub", "");
+                } else {
+                    StringBuilder subSb = new StringBuilder();
+                    for (int k = 0; k < items.length(); k++) {
+                        String sPart = items.getJSONObject(k).optString("sub", "").trim();
+                        if (sPart.isEmpty()) continue;
+                        if (subSb.length() > 0) subSb.append(" · ");
+                        subSb.append(sPart);
+                    }
+                    sub = subSb.toString();
+                }
                 if (sub.isEmpty()) {
                     rv.setViewVisibility(SUB_IDS[i], View.GONE);
                 } else {
@@ -345,9 +369,13 @@ public class ArmoryWeekWidgetProvider extends AppWidgetProvider {
                     rv.setViewVisibility(BADGE_IDS[i], View.GONE);
                 }
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Log.e("ArmoryWidget", "renderWidget failed", e);
             rv.setViewVisibility(R.id.widget_empty, View.VISIBLE);
             rv.setViewVisibility(R.id.widget_rows, View.GONE);
+            rv.setViewVisibility(R.id.widget_btn_today, View.GONE);
+            rv.setViewVisibility(R.id.widget_btn_prev, View.GONE);
+            rv.setViewVisibility(R.id.widget_btn_next, View.GONE);
         }
 
         mgr.updateAppWidget(appWidgetId, rv);

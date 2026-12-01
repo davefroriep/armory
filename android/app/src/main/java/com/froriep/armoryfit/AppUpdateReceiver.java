@@ -83,6 +83,7 @@ public class AppUpdateReceiver extends BroadcastReceiver {
         }
 
         if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
+            ArmoryWeekWidgetProvider.refreshAll(context);
             AppUpdater.InstalledVersion installed = AppUpdater.getInstalledVersion(context);
             AppUpdater.cleanupOldApks(context, installed.build);
 

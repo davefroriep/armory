@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { PHASE1_PLAN, defaultQueueState } from '../src/domain/plan';
 import { buildWidgetCalendarPayload } from '../src/native/widgetSync';
@@ -73,5 +75,37 @@ describe('buildWidgetCalendarPayload', () => {
     const wed = curWeek.days[3];
     expect(wed.kind).toBe('upcoming');
     expect(wed.items.some((i) => i.modality === 'airbike' && i.state === 'moved')).toBe(true);
+  });
+
+  it('uses only @RemoteView-allowed tags in widget_armory_week.xml and includes all 7 day_bar IDs', () => {
+    const allowedTags = new Set([
+      'LinearLayout',
+      'FrameLayout',
+      'RelativeLayout',
+      'GridLayout',
+      'TextView',
+      'ImageView',
+      'ImageButton',
+      'Button',
+      'Chronometer',
+      'ProgressBar',
+      'AnalogClock',
+      'ViewFlipper',
+      'ListView',
+      'GridView',
+      'StackView',
+      'AdapterViewFlipper',
+      'ViewStub',
+    ]);
+    const xmlPath = resolve(process.cwd(), 'android/app/src/main/res/layout/widget_armory_week.xml');
+    const xml = readFileSync(xmlPath, 'utf8');
+    const tags = [...xml.matchAll(/<([A-Za-z_][A-Za-z0-9_.]*)\b/g)].map((m) => m[1]);
+    expect(tags.length).toBeGreaterThan(0);
+    for (const tag of tags) {
+      expect(allowedTags.has(tag), `Disallowed RemoteViews tag <${tag}> in widget_armory_week.xml`).toBe(true);
+    }
+    for (let i = 0; i < 7; i++) {
+      expect(xml).toContain(`android:id="@+id/day_bar_${i}"`);
+    }
   });
 });
