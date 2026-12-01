@@ -99,16 +99,16 @@ RADIAL_CLR = 0.10
 BARB_PROUD = 0.55             # DRC 10: 0.45 mm net snap interference
 ROOF_T = 1.75                 # >= 1.35 mm backing under 0.40 mm deboss
 
-# Unified Quarter-Symmetric Smooth Strap Loops (v3.8 — 31 mm Polar Pro Strap + Buckle)
-WING_EXT = 9.40               # 67.60 mm wing-to-wing (~Polar H10)
+# Unified Quarter-Symmetric Smooth Strap Loops (v3.9 — Beefy 2.80->4.70 mm, 31 mm Polar Pro Strap + Buckle)
+WING_EXT = 9.80               # 68.40 mm wing-to-wing (+0.40 mm/side for beefier strap bar)
 WING_OUTER_R = 5.50           # Soft outer wing corner radius
-WING_H = 2.00                 # Strong, pillow-rounded outer strap bar
-WING_BUTT_H = 4.40            # Buttress landing height (4.40 + 0.85 = 5.25 < 5.60 split shelf)
-WING_OUTER_BAR = 3.20         # Solid unbroken loop bar (zero slip-in slit)
-SLOT_W_X = WING_EXT - WING_OUTER_BAR  # 6.20 mm open slot flush at X=0 / X=48.80
+WING_H = 2.80                 # Beefy pillow-rounded outer strap bar (+40% height vs v3.8)
+WING_BUTT_H = 4.70            # Buttress landing height (4.70 + 0.75 = 5.45 < 5.60 split shelf)
+WING_OUTER_BAR = 3.80         # Solid unbroken loop bar (zero slip-in slit, +19% width vs v3.8)
+SLOT_W_X = WING_EXT - WING_OUTER_BAR  # 6.00 mm open slot flush at X=0 / X=48.80
 SLOT_LEN_Y = 32.60            # Y in [-16.30, +16.30] (clears Polar H10 plastic buckle clip!)
 SLOT_OUTER_R = 2.00           # Outer slot corner radius (min corner diagonal wall 2.92 mm)
-WING_S_X0 = -WING_EXT + WING_OUTER_R  # -3.90 mm (exact tangent start, zero sliver)
+WING_S_X0 = -WING_EXT + WING_OUTER_R  # -4.30 mm (exact tangent start, zero sliver)
 WING_S_X1 = -0.40             # Leaves 1.42 mm flat landing before pod wall at X=1.023
 OUTER_Z0_CHAMFER = 0.90       # 45-deg support-free Z=0 outer perimeter chamfer
 SLOT_Z0_CHAMFER = 0.75        # 45-deg support-free Z=0 inner slot perimeter chamfer
@@ -144,7 +144,7 @@ HINGE_X0 = 22.20
 PADDLE_X1 = 43.10
 PADDLE_Y0, PADDLE_Y1 = -0.20, +15.00
 PADDLE_CORNER_R = 4.00
-SLOT_GAP = 0.45               # Tight FDM PETG SOP clearance (zero bed weld, minimal sweat/shirt gap)
+SLOT_GAP = 0.34               # Tightened 25% vs 0.45 mm for minimal U-slot gap
 BTN_CX, BTN_CY = 34.10, +7.40
 
 # v3.3 A2 Expanded Y-Paddle (+46% Y: 22.20 mm), Underside Y-Stiffener Rib & Split 2-Bridge Hinge
@@ -346,7 +346,7 @@ def _build_unified_smooth_base_outer(h_shelf, h_buttress=WING_BUTT_H):
                 if abs(bb.min.Y) < 0.03 and abs(bb.max.Y) < 0.03:
                     continue
                 c = e.center()
-                if (c.Y > 16.35 or c.X < -6.30) == want_ext:
+                if (c.Y > 16.35 or c.X < -SLOT_W_X - 0.10) == want_ext:
                     res.append(e)
         return res
 
@@ -366,8 +366,9 @@ def _build_unified_smooth_base_outer(h_shelf, h_buttress=WING_BUTT_H):
     half_l = q + q.mirror(Plane.XZ)
     full_base = half_l + half_l.mirror(Plane.YZ.offset(0.5 * ENC_L))
 
-    assert full_base.is_inside((-WING_EXT + 1.60, 0.0, 1.00)), "Left (-X) wing strap bar must be closed and unbroken!"
-    assert full_base.is_inside((ENC_L + WING_EXT - 1.60, 0.0, 1.00)), "Right (+X) wing strap bar must be closed and unbroken!"
+    bar_cx = WING_EXT - 0.5 * WING_OUTER_BAR
+    assert full_base.is_inside((-bar_cx, 0.0, 1.40)), "Left (-X) wing strap bar must be closed and unbroken!"
+    assert full_base.is_inside((ENC_L + bar_cx, 0.0, 1.40)), "Right (+X) wing strap bar must be closed and unbroken!"
     for sx in (-3.00, ENC_L + 3.00):
         for sy in (-15.90, +15.90):
             assert not full_base.is_inside((sx, sy, 1.00)), f"32.60 mm buckle/strap slot blocked at x={sx}, y={sy}!"
@@ -444,6 +445,17 @@ def _add_base_internals(base, div_top_z):
         base = base - PosBox(sx0, sx1, XIAO_POCK_Y1 - 0.20, XIAO_POCK_Y1 + 1.20, FLOOR_T - 0.05, 6.20)
     assert not base.is_inside((30.20, XIAO_POCK_Y1 + 0.50, 2.50)), "Left under-C6 drop-in wire slot must be open!"
     assert not base.is_inside((40.22, XIAO_POCK_Y1 + 0.50, 2.50)), "Right under-C6 drop-in wire slot must be open!"
+
+    # v3.9: 1.00 mm drop in middle 2/3 of DIV1 (applied AFTER div1 & xiao_pocket are both fused) for wirepath headroom
+    div_len = 12.00 - CAV_Y0
+    div_drop_y0 = CAV_Y0 + div_len / 6.0
+    div_drop_y1 = 12.00 - div_len / 6.0
+    div_drop_z = div_top_z - 1.00
+    base = base - PosBox(DIV1_X0 - 0.05, DIV1_X1 + 0.05, div_drop_y0, div_drop_y1, div_drop_z, div_top_z + 0.50)
+    assert base.is_inside((25.50, -14.20, div_top_z - 0.30)), "DIV1 south full-height end post missing!"
+    assert base.is_inside((25.50, +9.60, div_top_z - 0.30)), "DIV1 north full-height end post missing!"
+    assert not base.is_inside((25.50, -2.30, div_top_z - 0.50)), "DIV1 middle 2/3 wire saddle drop not cut!"
+    assert base.is_inside((25.50, -2.30, div_drop_z - 0.25)), "DIV1 middle 2/3 lower wall missing!"
 
     assert base.is_inside((SW_CX, XIAO_POCK_Y1 + 0.50, FLOOR_T + 1.20)), "Shared C6/SW1 wall missing!"
     assert base.is_inside((SW_CX - SW_HALF_C - 0.50, SW_CY, FLOOR_T + 1.20)), "SW1 -X 3mm center bar missing!"
@@ -868,29 +880,38 @@ def build_v31_pebble():
 
     lid_base = lid_raw - clr_outer
 
-    def _finish_v38_a2_lid():
-        tx, y1, y2, s1, s2 = 12.2, +10.8, +5.2, 4.2, 4.0
-        d1 = extrude(Plane.XY.offset(h_total - 0.40) * Text("ARMORY", font_size=s1, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((tx, y1, 0.0))
-        d2 = extrude(Plane.XY.offset(h_total - 0.40) * Text("v3.8", font_size=s2, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).translate((tx, y2, 0.0))
-        # Normal 15.20 mm paddle stops at Y=-0.20 (U-slot at -0.65 mm), unlocking a full-XIAO +0.75 mm ceiling pocket
+    def _finish_v39_a2_lid():
+        # Rotated 180 deg for right-side chest wear (-Y UP toward chin): "ARMORY" reads upright ABOVE "v3.9"
+        tx, y_armory, y_rev, s1, s2 = 12.2, +5.2, +10.8, 4.2, 4.0
+        d1 = (
+            extrude(Plane.XY.offset(h_total - 0.40) * Text("ARMORY", font_size=s1, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60)
+            .rotate(Axis.Z, 180.0)
+            .translate((tx, y_armory, 0.0))
+        )
+        d2 = (
+            extrude(Plane.XY.offset(h_total - 0.40) * Text("v3.9", font_size=s2, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60)
+            .rotate(Axis.Z, 180.0)
+            .translate((tx, y_rev, 0.0))
+        )
+        # Normal 15.20 mm paddle stops at Y=-0.20 (U-slot at -0.54 mm), unlocking a full-XIAO +0.75 mm ceiling pocket
         c6_pocket = _rounded_rect_prism(22.40, 42.60, -15.00, -1.60, lid_ceil_z - 0.15, lid_ceil_z + 0.75, 2.00)
         lm = _add_paddle_and_nub(lid_base - d1 - d2 - c6_pocket, lid_ceil_z, h_total)
         clr_groove = clr_outer - PosBox(CAV_X0 + 0.05, CAV_X1 - 0.05, CAV_Y0 - 0.50, CAV_Y1 - 0.05, h_shelf - 0.20, h_shelf + TONGUE_H + 0.30)
         lm = _add_mic_cup_v33(lm, lid_ceil_z, h_total, hull_clip=hull_solid, clr_outer=clr_groove)
         for px in (24.5, 32.0, 40.5):
             for py in (-14.0, -8.0, -2.6):
-                assert not lm.is_inside((px, py, lid_ceil_z + 0.70)), f"v3.8 C6 pocket shallow at ({px},{py})!"
+                assert not lm.is_inside((px, py, lid_ceil_z + 0.70)), f"v3.9 C6 pocket shallow at ({px},{py})!"
                 for pz in (lid_ceil_z + 0.80, h_total - 0.10):
-                    assert lm.is_inside((px, py, pz)), f"v3.8 C6 pocket roof thin at ({px},{py},{pz})!"
-        assert lm.is_inside((SW_CX, SW_CY, 6.60)), "v3.8 normal plunger stalk tip missing at Z=6.60!"
-        assert not lm.is_inside((SW_CX, SW_CY, 6.52)), "v3.8 normal plunger stalk extends below Z=6.56!"
-        assert not lm.is_inside((43.30, +7.4, 9.50)), "v3.8 +X U-slot bridged!"
-        assert not lm.is_inside((35.21, -0.42, 9.50)), "v3.8 -Y U-slot bridged!"
+                    assert lm.is_inside((px, py, pz)), f"v3.9 C6 pocket roof thin at ({px},{py},{pz})!"
+        assert lm.is_inside((SW_CX, SW_CY, 6.60)), "v3.9 normal plunger stalk tip missing at Z=6.60!"
+        assert not lm.is_inside((SW_CX, SW_CY, 6.52)), "v3.9 normal plunger stalk extends below Z=6.56!"
+        assert not lm.is_inside((PADDLE_X1 + 0.5 * SLOT_GAP, +7.4, 9.50)), "v3.9 +X U-slot bridged!"
+        assert not lm.is_inside((35.21, PADDLE_Y0 - 0.5 * SLOT_GAP, 9.50)), "v3.9 -Y U-slot bridged!"
         lp = lm.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, h_total))
         return lm, lp
 
-    lid_v38_m, lid_v38_p = _finish_v38_a2_lid()
-    lids = {"v38_a2": (lid_v38_m, lid_v38_p)}
+    lid_v39_m, lid_v39_p = _finish_v39_a2_lid()
+    lids = {"v39_a2": (lid_v39_m, lid_v39_p)}
     return base, lids, snaps_spec, xiao_spec, h_total, base_sat
 
 
@@ -927,6 +948,13 @@ def _write_spec_json(path, title, h_total, comb_z, req_z, z_wire, snaps_spec, xi
     xs["name"] = "Seeed_XIAO_ESP32_C6"
     xs["pcb_top_z"] = round(FLOOR_T + float(C6["pier_height_mm"]) + 1.27, 4)
     xs.pop("aligned_vias", None)
+    if "trap_probes" in xs and "lateral_wall_probes" in xs["trap_probes"]:
+        lwp = [list(pt) for pt in xs["trap_probes"]["lateral_wall_probes"]]
+        for pt in lwp:
+            if pt[0] < XIAO_BX0:
+                pt[2] = 4.95  # DIV1 middle 2/3 drops to Z=5.20 mm; verify lateral XIAO trap below saddle
+        lwp.append([25.6, -14.2, 5.6])  # Verify full-height south post
+        xs["trap_probes"] = dict(xs["trap_probes"], lateral_wall_probes=lwp)
 
     components = [
         {"label": "LP502030 LiPo 250mAh", "x": 4.70,                    "y": -15.00,              "w": 19.92, "h": 30.75},
@@ -981,11 +1009,11 @@ def _write_spec_json(path, title, h_total, comb_z, req_z, z_wire, snaps_spec, xi
 def main():
     os.makedirs(MODELS_DIR, exist_ok=True)
 
-    b38, v38_lids, sn38, xs38, h38, b38_sat = build_v31_pebble()
+    b39, v39_lids, sn39, xs39, h39, b39_sat = build_v31_pebble()
 
     for lbl, b, lm in [
-        ("v3.8 Opp-Side + Sunday 2-Notch Base", b38, v38_lids["v38_a2"][0]),
-        ("v3.8 Opp-Side + Saturday 1-Notch Base", b38_sat, v38_lids["v38_a2"][0]),
+        ("v3.9 Opp-Side + Sunday 2-Notch Base", b39, v39_lids["v39_a2"][0]),
+        ("v3.9 Opp-Side + Saturday 1-Notch Base", b39_sat, v39_lids["v39_a2"][0]),
     ]:
         inter = b.intersect(lm)
         vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
@@ -993,15 +1021,15 @@ def main():
         assert vol < 0.15, f"Mated collision in {lbl}: {vol:.4f} mm^3"
 
     exports = [
-        ("armoryclicker_v38_base.step", b38),
-        ("armoryclicker_v38_lid.step", v38_lids["v38_a2"][1]),
+        ("armoryclicker_v39_base.step", b39),
+        ("armoryclicker_v39_lid.step", v39_lids["v39_a2"][1]),
     ]
     for fn, part in exports:
         p = os.path.join(MODELS_DIR, fn)
         export_step(part, p)
         print(f"  - {fn} ({os.path.getsize(p):,} bytes)")
 
-    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v38.json"), "ArmoryClicker v3.8 Unified Smooth +Mic (67.6 x 38.6 x 10.7 mm)", h38, 4.90, 9.50, 6.45, sn38, xs38, with_mic=True, mic_side_y=-1)
+    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v39.json"), "ArmoryClicker v3.9 Beefy Smooth +Mic (68.4 x 38.6 x 10.7 mm)", h39, 4.90, 9.50, 6.45, sn39, xs39, with_mic=True, mic_side_y=-1)
 
 
 if __name__ == "__main__":

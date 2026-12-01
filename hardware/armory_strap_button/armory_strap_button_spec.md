@@ -1,8 +1,8 @@
-# ArmoryClicker Polar Soap-Bar Pod Family — Master Engineering Spec (`Rev v3.8` — Unified Smooth Soap-Bar Base & Matched Normal-Button Lid)
+# ArmoryClicker Polar Soap-Bar Pod Family — Master Engineering Spec (`Rev v3.9` — Beefy Smooth Strap Wings, Flipped Lid Text, `0.34 mm` Button U-Slot & `DIV1` Wire Saddle)
 
 ## Executive Summary
 
-**ArmoryClicker (`Rev v3.8` — `armoryclicker_v38_base.step` & `armoryclicker_v38_lid.step`)** wraps your chest-strap Wi-Fi button pod in a **unified quarter-symmetric Polar-H10 soap-bar shell** (`48.80 × 38.60 mm`, `67.60 mm` wing-to-wing, `10.70 mm` mated height) engineered with **zero sharp exterior edges (`> 15°`)**, zero corner spikes, zero misaligned strap-pocket fillet artifacts, and 100% support-free `Z = 0` FDM PETG printability (`<= 45°` overhangs). The Base exterior fuses the pod and closed un-slotted `32.60 mm` strap loops (`R = 5.50 mm` soft outer wing corners, `R = 2.00 mm` slot outer corners, `2.00 mm` pillow-rounded strap bar, tangent S-curve buttresses rising to `4.40 mm`) BEFORE chamfering/filleting, then rounds in 3 stages (`R = 1.40 mm` root fillet, `R = 0.75 mm` top/step fillet, `0.90 mm / 0.75 mm × 45°` `Z = 0` chamfers rolled by `R = 0.60 mm` shoulders). It pairs with the **`v3.8` Lid** (original `v3.5 A2` normal `20.90 × 15.20 mm` button + `6.56 mm` stalk, expanded `+0.75 mm` XIAO ceiling pocket, `1.45 mm` `+X/+Y`-open mic cup, and `3.20 × 1.45 mm` `45°` corner acoustic tunnel, debossed `"ARMORY v3.8"`).
+**ArmoryClicker (`Rev v3.9` — `armoryclicker_v39_base.step` & `armoryclicker_v39_lid.step`)** upgrades the unified quarter-symmetric Polar-H10 soap-bar shell (`48.80 × 38.60 mm`, **`68.40 mm`** wing-to-wing, `10.70 mm` mated height) with **beefier rounded strap wings** (`2.80 mm` outer strap bar height `+40%`, `3.80 mm` bar width `+19%`, `4.70 mm` tangent S-curve buttress, `R = 5.50 mm` soft outer corners, `R = 2.00 mm` inner slot corners, `0` sharp exterior edges `> 15°`, 100% support-free `<= 45°` `Z = 0` overhangs), a **`1.00 mm` middle-2/3 wirepath saddle drop** (`Z = 6.20 → 5.20 mm` across `Y = -11.83..+7.23 mm`) in the `DIV1` wall between the `LP502030` battery and `XIAO ESP32-C6` while retaining full-height south/north end posts, a **25% tighter `0.34 mm` button U-slot** (`SLOT_GAP = 0.34 mm`, unchanged `0.25 mm` stalk gap), and **`180°` flipped `"ARMORY"` / `"v3.9"` Lid debossing** so text reads right-side-up when worn flipped on the right chest.
 
 ---
 
@@ -38,11 +38,12 @@
 
 ---
 
-### Rev v3.8 — Unified Quarter-Symmetric Smooth Soap-Bar Base & Matched `v3.8` Lid
+### Rev v3.9 — Beefy Smooth Wings, Flipped Lid Text, `0.34 mm` Button U-Slot & `DIV1` Wire Saddle
 
-- **Unified Exterior Architecture (Zero Spikes, Zero Connector Ridges):** The pod hull (`48.80 × 38.60 mm`, `R = 6.50 mm`) and closed `32.60 mm` strap loops (`WING_EXT = 9.40 mm` → `67.60 mm` wing-to-wing, `WING_OUTER_R = 5.50 mm`, `SLOT_OUTER_R = 2.00 mm`, `WING_H = 2.00 mm`, `WING_BUTT_H = 4.40 mm` tangent S-curve buttress from `X = -3.90` to `-0.40 mm`) are fused as a single quarter-symmetric solid BEFORE chamfering/filleting, smoothed in 3 stages (`R = 1.40 mm` vertical root, `R = 0.75 mm` top/step, `0.90 mm / 0.75 mm × 45°` `Z = 0` chamfers rolled at `R = 0.60 mm`), and mirrored cleanly across `Y = 0` and `X = 24.40 mm`. Result: **0 sharp exterior edges (`> 15°`)**, `<= 45°` max overhang everywhere (`DRC 29` support-free), and `Z = 0` edge count reduced `65 -> 29` (pure outer perimeter + 2 strap slots + `RESET` pinhole).
-- **Removed Strap-Pocket Ramp Artifacts:** Eliminated the separate `ramp_cut` (`BASE_RAMP_DX = 2.60`) that sliced across the curved `R = 6.50 mm` pod corners; the continuous rolled `0.75 mm × 45°` + `R = 0.60 mm` slot chamfer forms a silky strap entry with zero slivers or hooks.
-- **Current Production Set (`v3.8`): ONE Base + ONE Lid:** `armoryclicker_v38_base.step` + `armoryclicker_v38_lid.step` (`0.072 mm³` mated interference on both Saturday 1-notch & Sunday 2-notch Bases).
+- **Beefy Unified Smooth Strap Wings (Base):** `WING_EXT = 9.80 mm` (`68.40 mm` wing-to-wing), `WING_OUTER_BAR = 3.80 mm` (`+19%` width), `WING_H = 2.80 mm` (`+40%` height → `2.74×` bending stiffness), `WING_BUTT_H = 4.70 mm` tangent S-curve buttress (`X = -4.30..-0.40 mm`), `SLOT_W_X = 6.00 mm` (`32.60 mm` buckle slot), `WING_OUTER_R = 5.50 mm`, `SLOT_OUTER_R = 2.00 mm`. Smoothed in 3 stages (`R = 1.40 mm` root, `R = 0.75 mm` top/step, `0.90 / 0.75 mm × 45°` `Z = 0` chamfers rolled by `R = 0.60 mm` shoulders) with **0 sharp exterior edges (`> 15°`)**, `<= 45°` overhangs (`DRC 29`), and `29` pure `Z = 0` edges.
+- **`DIV1` Middle-2/3 Wirepath Saddle (Base):** Drops the center `2/3` (`Y = -11.83..+7.23 mm`) of the `DIV1` XIAO/battery divider by `1.00 mm` (`Z = 6.20 → 5.20 mm`) for generous wire headroom while keeping `4.77 mm` full-height (`6.20 mm`) south & north retaining posts.
+- **25% Tighter Button U-Slot & Flipped Right-Side-Wear Lid Text (Lid):** `SLOT_GAP` reduced `0.45 → 0.34 mm` (unchanged `0.25 mm` plunger stalk gap); `"ARMORY"` / `"v3.9"` rotated `180°` around Z (`Y = +5.2 / +10.8 mm`) so `"ARMORY"` reads upright above `"v3.9"` when worn button-down / `-Y` toward chin.
+- **Current Production Set (`v3.9`): ONE Base + ONE Lid:** `armoryclicker_v39_base.step` + `armoryclicker_v39_lid.step` (`0.072 mm³` mated interference on both Saturday 1-notch & Sunday 2-notch Bases).
 - **Recommended Wire:** Use thin-wall `30 AWG` PTFE/FEP stranded hookup wire (or `30 AWG` Kynar wire-wrap / `32–34 AWG` solderable magnet wire for short mic signal runs); avoid thick-jacket silicone or PVC wire.
 
 ---
@@ -56,8 +57,8 @@
 | `SW1` | **Tactile Push-Button Switch** | 1 | `6.05 × 6.05 × 5.11 mm` (`3.86 mm` body) 4-pin | Oversized scoop-paddle trigger (`1×`, `2×`, `3×`, `Hold`) |
 | `MK1` | **INMP441 I2S MEMS Mic** *(+Mic)* | 1 | `Ø14.0 × ~2.3 mm` bottom-port round PCB (no header pins) | Push-to-talk chest lavalier (`L/R` jumpered to `GND`) + stretched PTFE tape |
 | `W1–W9` | **30 AWG Thin-Wall Hookup Wire** | 4 / 9 | `30 AWG` thin-wall PTFE/FEP or Kynar wire-wrap | `4` leads (`144 mm`) for Slim; `+5` I2S leads (`+175 mm`) for +Mic |
-| `P1` | `armoryclicker_v38_base.step` | 1 | `67.6 × 38.6 × 8.8 mm` PETG | **`v3.8` unified smooth Base** (`10.70 mm` mated, `0.90 mm × 45° + R=0.60 mm` rolled chest edge, `R = 5.50 mm` wing corners, `32.6 mm` closed strap loops, `0.40 mm` LED windows) |
-| `P2` | `armoryclicker_v38_lid.step` | 1 | `48.8 × 38.6 × 5.1 mm` PETG | **Production `v3.8` Lid** (original `v3.5 A2` design: `15.20 mm` button + `6.56 mm` stalk, full-XIAO `+0.75 mm` wire pocket, open `1.45 mm` mic cup; debossed `ARMORY v3.8`) |
+| `P1` | `armoryclicker_v39_base.step` | 1 | `68.4 × 38.6 × 8.8 mm` PETG | **`v3.9` beefy smooth Base** (`10.70 mm` mated, `2.80→4.70 mm` / `3.80 mm` wings, `DIV1` `1.00 mm` middle-2/3 wire saddle, `0.40 mm` LED windows) |
+| `P2` | `armoryclicker_v39_lid.step` | 1 | `48.8 × 38.6 × 5.1 mm` PETG | **Production `v3.9` Lid** (`15.20 mm` button, `0.34 mm` U-slot, `6.56 mm` stalk, `+0.75 mm` C6 pocket, open `1.45 mm` mic cup, `180°` flipped `ARMORY v3.9`) |
 
 ---
 
@@ -89,11 +90,11 @@
 
 ## 5. Gate 4 & Gate 5 Verification
 
-All mated assemblies (including **`v3.8` Unified Smooth Base + `v3.8` Lid** on both Saturday 1-notch & Sunday 2-notch Bases) passed 100% of Gate 4 OpenCASCADE verification (`Checks 1/2/2b` watertight slicer tessellation, `Check 3` 29 clean `Z = 0` edges, `DRC 29` `0` overhangs on Base & Lid, `0.072 mm³` mated interference, `DRC 34` chiral parity, `DRC 14` stadium USB-C, `DRC 10/13/22/24/27/36/37/39`) and Gate 5 visual inspection:
+All mated assemblies (including **`v3.9` Beefy Smooth Base + `v3.9` Lid** on both Saturday 1-notch & Sunday 2-notch Bases) passed 100% of Gate 4 OpenCASCADE verification (`Checks 1/2/2b` watertight slicer tessellation, `Check 3` 29 clean `Z = 0` edges, `DRC 29` `0` overhangs on Base & Lid, `0.072 mm³` mated interference, `DRC 34` chiral parity, `DRC 14` stadium USB-C, `DRC 10/13/22/24/27/36/37/39`) and Gate 5 visual inspection:
 
-- **Interactive WebGL 3D STEP Viewer (`v3.8` Base + Lid):** [`armoryclicker_v38_step_viewer.html`](file:///C:/Users/davef/.gemini/antigravity/brain/f9f302f9-914c-4450-9d80-012f387858bd/armoryclicker_v38_step_viewer.html)
-- **`v3.8` 6-Panel Wing & Corner Close-Up Review:** [`armoryclicker_v38_wing_review.png`](file:///C:/Users/davef/.gemini/antigravity/brain/f9f302f9-914c-4450-9d80-012f387858bd/armoryclicker_v38_wing_review.png)
-- **`v3.8` BRep 3D Verification & Internal Mechanics:** [`armoryclicker_v38_verification.png`](file:///C:/Users/davef/.gemini/antigravity/brain/f9f302f9-914c-4450-9d80-012f387858bd/armoryclicker_v38_verification.png) | [`armoryclicker_v38_internal_mechanics.png`](file:///C:/Users/davef/.gemini/antigravity/brain/f9f302f9-914c-4450-9d80-012f387858bd/armoryclicker_v38_internal_mechanics.png)
+- **Interactive WebGL 3D STEP Viewer (`v3.9` Base + Lid):** [`armoryclicker_v39_step_viewer.html`](file:///C:/Users/davef/.gemini/antigravity/brain/f9f302f9-914c-4450-9d80-012f387858bd/armoryclicker_v39_step_viewer.html)
+- **`v3.9` 6-Panel Proof Sheet (Wings, DIV1 Saddle, Flipped Text, 0.34 mm Gap):** [`armoryclicker_v39_review.png`](file:///C:/Users/davef/.gemini/antigravity/brain/f9f302f9-914c-4450-9d80-012f387858bd/armoryclicker_v39_review.png)
+- **`v3.9` BRep 3D Verification & Internal Mechanics:** [`armoryclicker_v39_verification.png`](file:///C:/Users/davef/.gemini/antigravity/brain/f9f302f9-914c-4450-9d80-012f387858bd/armoryclicker_v39_verification.png) | [`armoryclicker_v39_internal_mechanics.png`](file:///C:/Users/davef/.gemini/antigravity/brain/f9f302f9-914c-4450-9d80-012f387858bd/armoryclicker_v39_internal_mechanics.png)
 
 - **Interactive Pan-and-Zoom Inspector (`v3.5 A2` Normal-Button Failsafe, `DRC 43`):** [`armoryclicker_pebble_v35_inspector.html`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v35_inspector.html)
 - **`v3.5 A2` Lid BRep 3D & Internals:** [`armoryclicker_pebble_v35_a2_verification.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v35_a2_verification.png) | [`armoryclicker_pebble_v35_a2_internal_mechanics.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v35_a2_internal_mechanics.png)
