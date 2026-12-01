@@ -1,8 +1,8 @@
-# ArmoryClicker Polar Soap-Bar Pod Family — Master Engineering Spec (`Rev v3.10` — Watch-Lug Strap Rails, Low Crossbar & Deep `1.90 mm` Strap-Entry Ramp)
+# ArmoryClicker Polar Soap-Bar Pod Family — Master Engineering Spec (`Rev v3.11` — Closed North C6 Pocket Wall, Watch-Lug Rails & `1.90 mm` Strap-Entry Ramp)
 
 ## Executive Summary
 
-**ArmoryClicker (`Rev v3.10` — `armoryclicker_v310_base.step` & `armoryclicker_v310_lid.step`)** upgrades the unified quarter-symmetric Polar-H10 soap-bar shell (`48.80 × 38.60 mm`, **`69.20 mm`** lug-to-lug, `10.70 mm` mated height) with a true **watch-lug strap wing architecture**: full-height **beefy watch-lug side rails** (`3.00 mm` wide across `|Y| = 16.30..19.30 mm`, starting at `4.70 mm` at the pod wall and tapering linearly with a `R = 5.00 mm` G1 knee down to `3.30 mm` at the `R = 1.85 / 0.85 mm` rounded lug nose — zero premature S-curve drop), flanking a sleek **recessed low-profile crossbar** (`3.00 × 2.15 mm` tucked `1.15 mm` inside the lug nose at `X = -9.05..-6.05`, `R = 0.75 mm` crown, `R = 0.95 mm` bar-to-lug cheek saddle fillet) and a **2.5× deeper under-case pod strap-entry bevel** (`1.90 mm × 45°` cosine-eased ramp rolled tangentially at `R = 1.20 mm` across `Y = ±9.50..±14.40 mm` so the chest band glides smoothly underneath while retaining `>= 2.40 mm` solid pod wall). Preserves all `v3.9` internals and Lid upgrades (`1.00 mm` `DIV1` middle-2/3 wirepath saddle drop, `SLOT_GAP = 0.34 mm`, `180°` flipped `"ARMORY"` / `"v3.10"` Lid debossing).
+**ArmoryClicker (`Rev v3.11` — `armoryclicker_v311_base.step` & `armoryclicker_v311_lid.step`)** refines the `v3.10` watch-lug enclosure (`48.80 × 38.60 mm`, **`69.20 mm`** lug-to-lug, `10.70 mm` mated height) by scoping the `1.00 mm` `DIV1` wirepath saddle drop (`Z = 6.20 → 5.20 mm`) strictly to the **middle `2/3` of the XIAO ESP32-C6 pocket (`Y = -13.03..+1.23 mm`)**, so the divider rises back to full `6.20 mm` height at `Y = +1.23 mm` (`3.57 mm` BEFORE the north end of the C6 pocket at `+4.795 mm`) and closes the C6 pocket cleanly at full height on both ends. Retains the `v3.10` **watch-lug strap wing architecture** (`4.70 → 3.30 mm` straight-taper lugs flanking a recessed `3.00 × 2.15 mm` crossbar), the **`1.90 mm × 45°` + `R = 1.20 mm` rolled under-case pod strap-entry bevel**, `SLOT_GAP = 0.34 mm`, and `180°` flipped `"ARMORY"` / `"v3.11"` Lid debossing.
 
 ---
 
@@ -38,12 +38,13 @@
 
 ---
 
-### Rev v3.10 — Watch-Lug Strap Rails, Tucked `2.15 mm` Crossbar & Deep `1.90 mm` Pod Strap-Entry Ramp
+### Rev v3.11 — Full-Height North XIAO C6 Pocket Closure, Watch-Lug Rails & Deep `1.90 mm` Strap-Entry Ramp
 
+- **`DIV1` C6-Scoped Middle-2/3 Wirepath Saddle (Base):** Computes the `1.00 mm` saddle drop (`Z = 6.20 → 5.20 mm`) across the middle `2/3` of the XIAO ESP32-C6 pocket length (`CAV_Y0 = -16.60..XIAO_POCK_Y1 = +4.795 mm`), placing the drop across **`Y = -13.03..+1.23 mm`** so `DIV1` returns to full `6.20 mm` height **`3.57 mm` before the north edge of the C6** and closes both south-west and north-west C6 corners completely.
 - **Watch-Lug Side Rails & Recessed Crossbar (Base):** `WING_EXT = 10.20 mm` (`69.20 mm` lug-to-lug); beefy `3.00 mm` side lugs (`|Y| = 16.30..19.30 mm`) hold `4.70 mm` at the pod wall and taper linearly across an `R = 5.00 mm` G1 knee down to `3.30 mm` at the rounded nose (`R = 1.85 / 0.85 mm`, zero premature S-curve drop). The sleek unbroken crossbar (`3.00 × 2.15 mm`, `R = 0.75 mm` crown, `R = 0.95 mm` cheek saddle fillet) sits tucked `1.15 mm` inside the lug nose at `X = -9.05..-6.05 mm` (`6.05 × 32.60 mm` Polar buckle slot), cradling the chest strap below the protective lug cheeks.
 - **2.5× Deeper Under-Case Pod Strap-Entry Bevel (Base):** Uniform `0.80 mm × 45°` (`R = 0.45 mm` shoulder roll) `Z = 0` chamfer transitions via a smooth cosine loft (`Y = ±9.50..±14.40 mm`) into a deep **`1.90 mm × 45°` + `R = 1.20 mm` rolled strap-entry ramp** along the `-X` (`X = 0.00`) and `+X` (`X = 48.80`) pod chest walls (`100%` support-free `<= 45°` overhangs, zero corner spikes, zero sharp ridges, `100%` watertight STL tessellation).
-- **Preserved `v3.9` Features:** `DIV1` middle-2/3 wirepath saddle drop (`Z = 6.20 → 5.20 mm` across `Y = -11.83..+7.23 mm`), `SLOT_GAP = 0.34 mm` button U-slot (`0.25 mm` plunger stalk gap), and `180°` rotated `"ARMORY"` / `"v3.10"` Lid text (`Y = +5.2 / +10.8 mm`) for right-chest wear.
-- **Current Production Set (`v3.10`): ONE Base + ONE Lid:** `armoryclicker_v310_base.step` + `armoryclicker_v310_lid.step` (`< 0.10 mm³` mated interference on both Saturday 1-notch & Sunday 2-notch Bases).
+- **Preserved Lid Upgrades:** `SLOT_GAP = 0.34 mm` button U-slot (`0.25 mm` plunger stalk gap) and `180°` rotated `"ARMORY"` / `"v3.11"` Lid text (`Y = +5.2 / +10.8 mm`) for right-chest wear.
+- **Current Production Set (`v3.11`): ONE Base + ONE Lid:** `armoryclicker_v311_base.step` + `armoryclicker_v311_lid.step` (`< 0.10 mm³` mated interference on both Saturday 1-notch & Sunday 2-notch Bases).
 - **Recommended Wire:** Use thin-wall `30 AWG` PTFE/FEP stranded hookup wire (or `30 AWG` Kynar wire-wrap / `32–34 AWG` solderable magnet wire for short mic signal runs); avoid thick-jacket silicone or PVC wire.
 
 ---
@@ -57,8 +58,8 @@
 | `SW1` | **Tactile Push-Button Switch** | 1 | `6.05 × 6.05 × 5.11 mm` (`3.86 mm` body) 4-pin | Oversized scoop-paddle trigger (`1×`, `2×`, `3×`, `Hold`) |
 | `MK1` | **INMP441 I2S MEMS Mic** *(+Mic)* | 1 | `Ø14.0 × ~2.3 mm` bottom-port round PCB (no header pins) | Push-to-talk chest lavalier (`L/R` jumpered to `GND`) + stretched PTFE tape |
 | `W1–W9` | **30 AWG Thin-Wall Hookup Wire** | 4 / 9 | `30 AWG` thin-wall PTFE/FEP or Kynar wire-wrap | `4` leads (`144 mm`) for Slim; `+5` I2S leads (`+175 mm`) for +Mic |
-| `P1` | `armoryclicker_v310_base.step` | 1 | `69.2 × 38.6 × 8.8 mm` PETG | **`v3.10` watch-lug Base** (`10.70 mm` mated, `4.70→3.30 mm` watch-lug rails, tucked `3.00×2.15 mm` crossbar, `1.90 mm` deep pod strap-entry bevel, `DIV1` saddle, `0.40 mm` LED windows) |
-| `P2` | `armoryclicker_v310_lid.step` | 1 | `48.8 × 38.6 × 5.1 mm` PETG | **Production `v3.10` Lid** (`15.20 mm` button, `0.34 mm` U-slot, `6.56 mm` stalk, `+0.75 mm` C6 pocket, open `1.45 mm` mic cup, `180°` flipped `ARMORY v3.10`) |
+| `P1` | `armoryclicker_v311_base.step` | 1 | `69.2 × 38.6 × 8.8 mm` PETG | **`v3.11` watch-lug Base** (`10.70 mm` mated, closed north C6 pocket wall w/ `DIV1` saddle `-13.03..+1.23 mm`, watch-lug rails, tucked `3.00×2.15 mm` bar, `1.90 mm` strap ramp, `0.40 mm` LED windows) |
+| `P2` | `armoryclicker_v311_lid.step` | 1 | `48.8 × 38.6 × 5.1 mm` PETG | **Production `v3.11` Lid** (`15.20 mm` button, `0.34 mm` U-slot, `6.56 mm` stalk, `+0.75 mm` C6 pocket, open `1.45 mm` mic cup, `180°` flipped `ARMORY v3.11`) |
 
 ---
 
@@ -90,11 +91,11 @@
 
 ## 5. Gate 4 & Gate 5 Verification
 
-All mated assemblies (including **`v3.10` Watch-Lug Base + `v3.10` Lid** on both Saturday 1-notch & Sunday 2-notch Bases) passed 100% of Gate 4 OpenCASCADE verification (`Checks 1/2/2b` watertight slicer tessellation, `Check 3` 45 clean `Z = 0` edges, `DRC 29` `0` overhangs on Base & Lid, `0.072 mm³` mated interference, `DRC 34` chiral parity, `DRC 14` stadium USB-C, `DRC 10/13/22/24/27/36/37/39`) and Gate 5 visual inspection:
+All mated assemblies (including **`v3.11` Watch-Lug Base + `v3.11` Lid** on both Saturday 1-notch & Sunday 2-notch Bases) passed 100% of Gate 4 OpenCASCADE verification (`Checks 1/2/2b` watertight slicer tessellation, `Check 3` 45 clean `Z = 0` edges, `DRC 29` `0` overhangs on Base & Lid, `0.072 mm³` mated interference, `DRC 34` chiral parity, `DRC 14` stadium USB-C, `DRC 10/13/22/24/27/36/37/39`) and Gate 5 visual inspection:
 
-- **Interactive WebGL 3D STEP Viewer (`v3.10` Base + Lid):** [`armoryclicker_v310_step_viewer.html`](file:///C:/Users/davef/.gemini/antigravity/brain/f9f302f9-914c-4450-9d80-012f387858bd/armoryclicker_v310_step_viewer.html)
-- **`v3.10` 6-Panel Proof Sheet (Watch Lugs, Low Bar, `1.90 mm` Ramp, DIV1, Flipped Text):** [`armoryclicker_v310_review.png`](file:///C:/Users/davef/.gemini/antigravity/brain/f9f302f9-914c-4450-9d80-012f387858bd/armoryclicker_v310_review.png)
-- **`v3.10` BRep 3D Verification & Internal Mechanics:** [`armoryclicker_v310_verification.png`](file:///C:/Users/davef/.gemini/antigravity/brain/f9f302f9-914c-4450-9d80-012f387858bd/armoryclicker_v310_verification.png) | [`armoryclicker_v310_internal_mechanics.png`](file:///C:/Users/davef/.gemini/antigravity/brain/f9f302f9-914c-4450-9d80-012f387858bd/armoryclicker_v310_internal_mechanics.png)
+- **Interactive Mobile-Ready WebGL 3D STEP Viewer (`v3.11` Base + Lid):** [`armoryclicker_v311_step_viewer.html`](file:///C:/Users/davef/.gemini/antigravity/brain/f9f302f9-914c-4450-9d80-012f387858bd/armoryclicker_v311_step_viewer.html)
+- **`v3.11` 6-Panel Proof Sheet (Watch Lugs, Low Bar, `1.90 mm` Ramp, Closed C6 Pocket `DIV1`, Flipped Text):** [`armoryclicker_v311_review.png`](file:///C:/Users/davef/.gemini/antigravity/brain/f9f302f9-914c-4450-9d80-012f387858bd/armoryclicker_v311_review.png)
+- **`v3.11` BRep 3D Verification & Internal Mechanics:** [`armoryclicker_v311_verification.png`](file:///C:/Users/davef/.gemini/antigravity/brain/f9f302f9-914c-4450-9d80-012f387858bd/armoryclicker_v311_verification.png) | [`armoryclicker_v311_internal_mechanics.png`](file:///C:/Users/davef/.gemini/antigravity/brain/f9f302f9-914c-4450-9d80-012f387858bd/armoryclicker_v311_internal_mechanics.png)
 
 - **Interactive Pan-and-Zoom Inspector (`v3.5 A2` Normal-Button Failsafe, `DRC 43`):** [`armoryclicker_pebble_v35_inspector.html`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v35_inspector.html)
 - **`v3.5 A2` Lid BRep 3D & Internals:** [`armoryclicker_pebble_v35_a2_verification.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v35_a2_verification.png) | [`armoryclicker_pebble_v35_a2_internal_mechanics.png`](file:///C:/Users/davef/.gemini/antigravity/brain/56cb6b62-18d8-4348-a2a7-c3fc7b3057b1/armoryclicker_pebble_v35_a2_internal_mechanics.png)

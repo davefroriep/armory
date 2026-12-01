@@ -524,16 +524,18 @@ def _add_base_internals(base, div_top_z):
     assert not base.is_inside((30.20, XIAO_POCK_Y1 + 0.50, 2.50)), "Left under-C6 drop-in wire slot must be open!"
     assert not base.is_inside((40.22, XIAO_POCK_Y1 + 0.50, 2.50)), "Right under-C6 drop-in wire slot must be open!"
 
-    # v3.9: 1.00 mm drop in middle 2/3 of DIV1 (applied AFTER div1 & xiao_pocket are both fused) for wirepath headroom
-    div_len = 12.00 - CAV_Y0
-    div_drop_y0 = CAV_Y0 + div_len / 6.0
-    div_drop_y1 = 12.00 - div_len / 6.0
+    # v3.11: 1.00 mm drop strictly across middle 2/3 of the XIAO C6 pocket span (-16.60..+4.795 mm)
+    # so DIV1 returns to full height (6.20 mm) at Y=+1.23 mm — 3.57 mm BEFORE the north end of the C6 pocket!
+    c6_span = XIAO_POCK_Y1 - CAV_Y0
+    div_drop_y0 = CAV_Y0 + c6_span / 6.0        # -13.034 mm (3.57 mm full-height south C6 corner post)
+    div_drop_y1 = XIAO_POCK_Y1 - c6_span / 6.0  # +1.229 mm (returns to full 6.20 mm height while still beside C6!)
     div_drop_z = div_top_z - 1.00
     base = base - PosBox(DIV1_X0 - 0.05, DIV1_X1 + 0.05, div_drop_y0, div_drop_y1, div_drop_z, div_top_z + 0.50)
-    assert base.is_inside((25.50, -14.20, div_top_z - 0.30)), "DIV1 south full-height end post missing!"
-    assert base.is_inside((25.50, +9.60, div_top_z - 0.30)), "DIV1 north full-height end post missing!"
-    assert not base.is_inside((25.50, -2.30, div_top_z - 0.50)), "DIV1 middle 2/3 wire saddle drop not cut!"
-    assert base.is_inside((25.50, -2.30, div_drop_z - 0.25)), "DIV1 middle 2/3 lower wall missing!"
+    assert base.is_inside((25.50, -14.80, div_top_z - 0.30)), "DIV1 south full-height C6 corner post missing!"
+    assert base.is_inside((25.50, +3.00, div_top_z - 0.30)), "DIV1 north full-height C6 corner post missing beside C6!"
+    assert base.is_inside((25.50, +9.60, div_top_z - 0.30)), "DIV1 north wall past C6 missing!"
+    assert not base.is_inside((25.50, XIAO_CY, div_top_z - 0.50)), "DIV1 middle-2/3 C6 wire saddle drop not cut!"
+    assert base.is_inside((25.50, XIAO_CY, div_drop_z - 0.25)), "DIV1 middle-2/3 lower wall missing!"
 
     assert base.is_inside((SW_CX, XIAO_POCK_Y1 + 0.50, FLOOR_T + 1.20)), "Shared C6/SW1 wall missing!"
     assert base.is_inside((SW_CX - SW_HALF_C - 0.50, SW_CY, FLOOR_T + 1.20)), "SW1 -X 3mm center bar missing!"
@@ -918,7 +920,7 @@ def build_v301_pebble():
 
 
 def build_v31_pebble():
-    """Polar Soap-Bar v3.10 (+Mic Watch-Lug Base + Production v3.10 Lid)."""
+    """Polar Soap-Bar v3.11 (+Mic Watch-Lug Base + Production v3.11 Lid)."""
     h_shelf = 5.60
     lid_ceil_z = h_shelf + TONGUE_H + 0.15  # 8.95
     h_total = lid_ceil_z + ROOF_T           # 10.70
@@ -958,8 +960,8 @@ def build_v31_pebble():
 
     lid_base = lid_raw - clr_outer
 
-    def _finish_v310_a2_lid():
-        # Rotated 180 deg for right-side chest wear (-Y UP toward chin): "ARMORY" reads upright ABOVE "v3.10"
+    def _finish_v311_a2_lid():
+        # Rotated 180 deg for right-side chest wear (-Y UP toward chin): "ARMORY" reads upright ABOVE "v3.11"
         tx, y_armory, y_rev, s1, s2 = 12.2, +5.2, +10.8, 4.2, 4.0
         d1 = (
             extrude(Plane.XY.offset(h_total - 0.40) * Text("ARMORY", font_size=s1, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60)
@@ -967,7 +969,7 @@ def build_v31_pebble():
             .translate((tx, y_armory, 0.0))
         )
         d2 = (
-            extrude(Plane.XY.offset(h_total - 0.40) * Text("v3.10", font_size=s2, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60)
+            extrude(Plane.XY.offset(h_total - 0.40) * Text("v3.11", font_size=s2, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60)
             .rotate(Axis.Z, 180.0)
             .translate((tx, y_rev, 0.0))
         )
@@ -978,18 +980,18 @@ def build_v31_pebble():
         lm = _add_mic_cup_v33(lm, lid_ceil_z, h_total, hull_clip=hull_solid, clr_outer=clr_groove)
         for px in (24.5, 32.0, 40.5):
             for py in (-14.0, -8.0, -2.6):
-                assert not lm.is_inside((px, py, lid_ceil_z + 0.70)), f"v3.10 C6 pocket shallow at ({px},{py})!"
+                assert not lm.is_inside((px, py, lid_ceil_z + 0.70)), f"v3.11 C6 pocket shallow at ({px},{py})!"
                 for pz in (lid_ceil_z + 0.80, h_total - 0.10):
-                    assert lm.is_inside((px, py, pz)), f"v3.10 C6 pocket roof thin at ({px},{py},{pz})!"
-        assert lm.is_inside((SW_CX, SW_CY, 6.60)), "v3.10 normal plunger stalk tip missing at Z=6.60!"
-        assert not lm.is_inside((SW_CX, SW_CY, 6.52)), "v3.10 normal plunger stalk extends below Z=6.56!"
-        assert not lm.is_inside((PADDLE_X1 + 0.5 * SLOT_GAP, +7.4, 9.50)), "v3.10 +X U-slot bridged!"
-        assert not lm.is_inside((35.21, PADDLE_Y0 - 0.5 * SLOT_GAP, 9.50)), "v3.10 -Y U-slot bridged!"
+                    assert lm.is_inside((px, py, pz)), f"v3.11 C6 pocket roof thin at ({px},{py},{pz})!"
+        assert lm.is_inside((SW_CX, SW_CY, 6.60)), "v3.11 normal plunger stalk tip missing at Z=6.60!"
+        assert not lm.is_inside((SW_CX, SW_CY, 6.52)), "v3.11 normal plunger stalk extends below Z=6.56!"
+        assert not lm.is_inside((PADDLE_X1 + 0.5 * SLOT_GAP, +7.4, 9.50)), "v3.11 +X U-slot bridged!"
+        assert not lm.is_inside((35.21, PADDLE_Y0 - 0.5 * SLOT_GAP, 9.50)), "v3.11 -Y U-slot bridged!"
         lp = lm.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, h_total))
         return lm, lp
 
-    lid_v310_m, lid_v310_p = _finish_v310_a2_lid()
-    lids = {"v310_a2": (lid_v310_m, lid_v310_p)}
+    lid_v311_m, lid_v311_p = _finish_v311_a2_lid()
+    lids = {"v311_a2": (lid_v311_m, lid_v311_p)}
     return base, lids, snaps_spec, xiao_spec, h_total, base_sat
 
 
@@ -1031,7 +1033,8 @@ def _write_spec_json(path, title, h_total, comb_z, req_z, z_wire, snaps_spec, xi
         for pt in lwp:
             if pt[0] < XIAO_BX0:
                 pt[2] = 4.95  # DIV1 middle 2/3 drops to Z=5.20 mm; verify lateral XIAO trap below saddle
-        lwp.append([25.6, -14.2, 5.6])  # Verify full-height south post
+        lwp.append([25.6, -14.8, 5.6])  # Verify full-height south C6 pocket corner post
+        lwp.append([25.6, +3.0, 5.6])   # Verify full-height north C6 pocket corner post (before +4.795 mm end)
         xs["trap_probes"] = dict(xs["trap_probes"], lateral_wall_probes=lwp)
 
     components = [
@@ -1087,11 +1090,11 @@ def _write_spec_json(path, title, h_total, comb_z, req_z, z_wire, snaps_spec, xi
 def main():
     os.makedirs(MODELS_DIR, exist_ok=True)
 
-    b310, v310_lids, sn310, xs310, h310, b310_sat = build_v31_pebble()
+    b311, v311_lids, sn311, xs311, h311, b311_sat = build_v31_pebble()
 
     for lbl, b, lm in [
-        ("v3.10 Opp-Side + Sunday 2-Notch Base", b310, v310_lids["v310_a2"][0]),
-        ("v3.10 Opp-Side + Saturday 1-Notch Base", b310_sat, v310_lids["v310_a2"][0]),
+        ("v3.11 Opp-Side + Sunday 2-Notch Base", b311, v311_lids["v311_a2"][0]),
+        ("v3.11 Opp-Side + Saturday 1-Notch Base", b311_sat, v311_lids["v311_a2"][0]),
     ]:
         inter = b.intersect(lm)
         vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
@@ -1099,15 +1102,15 @@ def main():
         assert vol < 0.15, f"Mated collision in {lbl}: {vol:.4f} mm^3"
 
     exports = [
-        ("armoryclicker_v310_base.step", b310),
-        ("armoryclicker_v310_lid.step", v310_lids["v310_a2"][1]),
+        ("armoryclicker_v311_base.step", b311),
+        ("armoryclicker_v311_lid.step", v311_lids["v311_a2"][1]),
     ]
     for fn, part in exports:
         p = os.path.join(MODELS_DIR, fn)
         export_step(part, p)
         print(f"  - {fn} ({os.path.getsize(p):,} bytes)")
 
-    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v310.json"), "ArmoryClicker v3.10 Watch-Lug +Mic (69.2 x 38.6 x 10.7 mm)", h310, 4.90, 9.50, 6.45, sn310, xs310, with_mic=True, mic_side_y=-1)
+    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v311.json"), "ArmoryClicker v3.11 Watch-Lug +Mic (69.2 x 38.6 x 10.7 mm)", h311, 4.90, 9.50, 6.45, sn311, xs311, with_mic=True, mic_side_y=-1)
 
 
 if __name__ == "__main__":
