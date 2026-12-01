@@ -348,6 +348,8 @@ class ActiveWorkout {
       await this.discard();
       return null;
     }
+    // A clip still turning yellow -> blue must land on its set before the session is frozen/closed.
+    await gymCam.waitUntilSaved(120_000);
     s.endMs = Date.now();
     resumeSessionClock(s, s.endMs);
     if (!s.bwKg) s.bwKg = getSettings().weightKg;

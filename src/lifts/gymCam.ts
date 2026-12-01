@@ -195,6 +195,15 @@ class GymCamController {
     return this.savingSetId === setId;
   }
 
+  /** Resolves once no clip is saving (or after maxMs). Used so ending a workout never orphans an in-flight clip. */
+  async waitUntilSaved(maxMs = 120_000): Promise<boolean> {
+    const t0 = Date.now();
+    while ((this.savingSetId || this.savingGuest) && Date.now() - t0 < maxMs) {
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    return !(this.savingSetId || this.savingGuest);
+  }
+
   cancelArm(): void {
     if (!this.armed) return;
     this.armed = null;
@@ -593,10 +602,10 @@ class GymCamController {
         camera: effCams[0],
         cameras: effCams,
       };
-      let res = await this.postJson<ClipApiResponse>('/api/clip', body, 120_000);
+      let res = await this.postJson<ClipApiResponse>('/api/clip', body, 240_000);
       if (!res) {
         await new Promise((r) => setTimeout(r, 1200));
-        res = await this.postJson<ClipApiResponse>('/api/clip', body, 120_000);
+        res = await this.postJson<ClipApiResponse>('/api/clip', body, 240_000);
       }
       const rawClips = res?.clips?.length ? res.clips : (res?.lanUrl ? [res] : []);
       if (!rawClips.length) return [];
