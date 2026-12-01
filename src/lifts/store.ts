@@ -188,6 +188,46 @@ class LiftStore {
       localStorage.setItem(MIG_CAMS_KEY, '1');
     }
 
+    // One-time recovery (2026-11-30): "Lower 2" Bulgarian set 3 clips were cut on the OptiPlex but the
+    // workout was ended before the phone received them. Re-attach both angles to that set.
+    const MIG_RECOVER_KEY = 'armory.lifts.mig_recover_clip_20261130.v1';
+    if (typeof localStorage !== 'undefined' && !localStorage.getItem(MIG_RECOVER_KEY)) {
+      const sess = this.sessions.get('mx3yxidhty6ct');
+      const tgtSet = sess?.exs.flatMap((se) => se.sets).find((st) => st.id === 'mx3yxidgre06c');
+      if (sess && tgtSet) {
+        if (!tgtSet.vids?.length) {
+          const base = 'http://192.168.1.152:8766';
+          const mk = (id: string, camera: string, file: string, bytes: number, createdAt: number, drive: string): VideoMeta => ({
+            id,
+            sessionId: sess.id,
+            exId: 'bulgarian-split-squat',
+            setId: tgtSet.id,
+            ms: createdAt,
+            mime: 'video/mp4',
+            bytes,
+            thumb: '',
+            linkOnly: true,
+            source: 'gymcam',
+            camera,
+            lanUrl: `${base}/clips/2026-11-30/${file}`,
+            fileName: file,
+            durationSec: 74,
+            clipStartMs: 1796087873497,
+            clipEndMs: 1796087947504,
+            hasAudio: false,
+            uri: `https://drive.google.com/file/d/${drive}/view`,
+          });
+          const recovered = [
+            mk('rec-201753-smithcam', 'Smith Cam', 'Bulgarian_Split_Squat_201753_dc2309.mp4', 38828919, 1796088017529, '1bugb6iva9MaQLGY-MXS3g7oOoI3zrJvb'),
+            mk('rec-201753-smithwide', 'Smith Wide', 'Bulgarian_Split_Squat_201753_bd202d.mp4', 42900858, 1796088082683, '1i4gT4UP6pg4Zk9op1Sdph69sViUp_hwM'),
+          ];
+          for (const m of recovered) await this.addVideo(m);
+          tgtSet.vids = recovered.map((m) => m.id);
+          await idbPut('lift_sessions', sess);
+        }
+        localStorage.setItem(MIG_RECOVER_KEY, '1');
+      }
+    }
     // Discard any leftover unstarted preview session on cold start so scratch numbers never linger.
     const stale = this.active;
     if (stale && !isSessionStarted(stale)) {
