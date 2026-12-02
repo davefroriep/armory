@@ -1,5 +1,8 @@
 /** Pure helpers for Gym Cam burst selection and tape scrubbing timelines. */
 
+import type { GymCamSavedClip, GymCamTimeline } from './gymCam';
+import { labels, supersetGroups } from './logic';
+
 /** Returns the index of the most recent burst ending at/before `checkedMs + 5s`, falling back to closest overall. */
 export function pickNearestBurstIndex(
   bursts: readonly { startMs: number; endMs: number }[],
@@ -610,4 +613,389 @@ export function resolveClipSoundState(input: ClipSoundStateInput): ClipSoundStat
     showExpiryBanner: false,
     canBake: false,
   };
+}
+
+export interface WorkoutLinkedSpan {
+  setId: string;
+  exLabel: string;
+  exName: string;
+  setLabel: string;
+  shortTag: string;
+  startMs: number;
+  endMs: number;
+  camera: string;
+  isSameEx: boolean;
+  isTargetSet: boolean;
+}
+
+export interface SetBracketAnchor {
+  ms: number;
+  label: string;
+  kind: 'clip' | 'check';
+}
+
+export interface SetBracketContext {
+  targetSetId: string;
+  checkedMs: number;
+  estimatedMs: number;
+  prevAnchor: SetBracketAnchor | null;
+  nextAnchor: SetBracketAnchor | null;
+  bracketStartMs: number;
+  bracketEndMs: number;
+  linkedSpans: WorkoutLinkedSpan[];
+  sameExLinkedSpans: WorkoutLinkedSpan[];
+}
+
+export interface TimelineCandidate {
+  id: string;
+  kind: 'saved_orphan' | 'burst';
+  startMs: number;
+  endMs: number;
+  durationSec: number;
+  peakEnergy: number;
+  inBracket: boolean;
+  ownerTag: string | null;
+  savedClip?: GymCamSavedClip;
+}
+
+type BracketSessionInput = {
+  startMs: number;
+  endMs: number | null;
+  exs: readonly {
+    exId: string;
+    ss?: boolean;
+    sets: readonly { id: string; kind?: string; done: boolean; at?: number; vids?: readonly string[] }[];
+  }[];
+};
+
+type BracketVideoMetaLike = {
+  clipStartMs?: number;
+  clipEndMs?: number;
+  durationSec?: number;
+  camera?: string;
+  lanUrl?: string;
+  fileName?: string;
+};
+
+/**
+ * Computes chronological workout neighbors and `[bracketStartMs, bracketEndMs]` around a target set,
+ * mapping all already-linked clips across exercises (`2A S1`, `2B S2`, `3A S1`, etc.) so the clip picker
+ * opens zoomed directly to the gap between neighboring sets.
+ */
+export function computeSetBracketContext(
+  session: BracketSessionInput,
+  se: BracketSessionInput['exs'][number],
+  setIdx: number,
+  exNameOf: (exId: string) => string,
+  clockOffsetMs = 0,
+  videosById?: { get: (id: string) => BracketVideoMetaLike | undefined },
+  tapeMinMs = 0,
+  tapeMaxMs = 0,
+): SetBracketContext {
+  const target = se.sets[setIdx] ?? se.sets[0];
+  const ssArg = session.exs.map((e) => ({ ss: e.ss }));
+  const exLabs = labels(ssArg);
+  const groups = supersetGroups(ssArg);
+  const linkedSpans: WorkoutLinkedSpan[] = [];
+  const anchors: { ms: number; label: string; kind: 'clip' | 'check'; order: number; setId: string; exI: number }[] = [];
+
+  // Build chronological workout execution order (interleaving superset warmups/working sets round-by-round)
+  const orderedSetIds: { setId: string; exI: number; setI: number }[] = [];
+  for (const g of groups) {
+    if (g.ssIdx !== null && g.end > g.start) {
+      let maxSets = 0;
+      for (let k = g.start; k <= g.end; k++) maxSets = Math.max(maxSets, session.exs[k].sets.length);
+      for (let si = 0; si < maxSets; si++) {
+        for (let k = g.start; k <= g.end; k++) {
+          const st = session.exs[k].sets[si];
+          if (st) orderedSetIds.push({ setId: st.id, exI: k, setI: si });
+        }
+      }
+    } else {
+      for (let k = g.start; k <= g.end; k++) {
+        session.exs[k].sets.forEach((st, si) => orderedSetIds.push({ setId: st.id, exI: k, setI: si }));
+      }
+    }
+  }
+  const orderOf = new Map<string, number>();
+  orderedSetIds.forEach((row, idx) => orderOf.set(row.setId, idx));
+  const targetOrder = target ? (orderOf.get(target.id) ?? -1) : -1;
+
+  // Detect whether target was batch-checked rapidly (<20s apart with unattached sibling)
+  const batchCtx = computeSetSearchContext(session, se, setIdx, clockOffsetMs, videosById);
+  const targetInUnattachedBatch = batchCtx.batchSize > 1 && batchCtx.unattachedBatchSetIds.includes(target?.id ?? '');
+
+  session.exs.forEach((itemEx, i) => {
+    const exLab = exLabs[i] ?? String(i + 1);
+    const exName = exNameOf(itemEx.exId);
+    let wc = 0;
+    itemEx.sets.forEach((st) => {
+      const sLab = st.kind === 'w' ? 'W' : String(++wc);
+      const shortTag = `${exLab} S${sLab}`;
+      const ord = orderOf.get(st.id) ?? 0;
+      let clipStart = 0;
+      let clipEnd = 0;
+      let clipCam = '';
+      if (videosById && st.vids?.length) {
+        for (const vidId of st.vids) {
+          const vm = videosById.get(vidId);
+          if (!vm || vm.clipStartMs == null) continue;
+          const sMs = vm.clipStartMs;
+          const eMs = vm.clipEndMs ?? (sMs + Math.max(3, vm.durationSec ?? 20) * 1000);
+          if (!clipStart || sMs < clipStart) { clipStart = sMs; clipCam = vm.camera || clipCam; }
+          if (eMs > clipEnd) clipEnd = eMs;
+          linkedSpans.push({
+            setId: st.id,
+            exLabel: exLab,
+            exName,
+            setLabel: sLab,
+            shortTag,
+            startMs: sMs,
+            endMs: eMs,
+            camera: vm.camera || '',
+            isSameEx: itemEx === se,
+            isTargetSet: !!target && st.id === target.id,
+          });
+        }
+      }
+      if (target && st.id === target.id) return;
+      if (clipStart > 0 && clipEnd > clipStart) {
+        anchors.push({ ms: clipEnd, label: shortTag, kind: 'clip', order: ord, setId: st.id, exI: i });
+        // Store clip start separately for nextAnchor lookup via clipStart on span
+      } else if (st.done && st.at != null) {
+        const atServer = st.at + clockOffsetMs;
+        // Skip sibling sets inside a <20s unattached batch so they don't collapse the search bracket
+        if (batchCtx.batchSetIds.includes(st.id) && Math.abs(atServer - batchCtx.checkedMs) <= 20_000) return;
+        anchors.push({ ms: atServer, label: shortTag, kind: 'check', order: ord, setId: st.id, exI: i });
+      }
+    });
+  });
+
+  // Sort linkedSpans chronologically for display on rail & event strip
+  linkedSpans.sort((a, b) => a.startMs - b.startMs);
+
+  const hasReliableCheck = !!target?.done && target.at != null && !targetInUnattachedBatch;
+  const rawCheckedMs = target?.at != null ? target.at + clockOffsetMs : (session.endMs ?? session.startMs) + clockOffsetMs;
+
+  // Pick nearest preceding & succeeding anchors using timestamp when reliable, or workout round order when unchecked/batched
+  let prevAnchor: (SetBracketAnchor & { order: number }) | null = null;
+  let nextAnchor: (SetBracketAnchor & { order: number }) | null = null;
+
+  const spanBySetId = new Map<string, { startMs: number; endMs: number; shortTag: string }>();
+  for (const sp of linkedSpans) {
+    if (sp.isTargetSet) continue;
+    const cur = spanBySetId.get(sp.setId);
+    if (!cur) spanBySetId.set(sp.setId, { startMs: sp.startMs, endMs: sp.endMs, shortTag: sp.shortTag });
+    else {
+      cur.startMs = Math.min(cur.startMs, sp.startMs);
+      cur.endMs = Math.max(cur.endMs, sp.endMs);
+    }
+  }
+
+  if (hasReliableCheck) {
+    for (const a of anchors) {
+      const sp = spanBySetId.get(a.setId);
+      const prevTime = sp ? sp.endMs : a.ms;
+      const nextTime = sp ? sp.startMs : a.ms;
+      if (prevTime <= rawCheckedMs - 5_000 && (!prevAnchor || prevTime > prevAnchor.ms)) {
+        prevAnchor = { ms: prevTime, label: a.label, kind: a.kind, order: a.order };
+      }
+      if (nextTime >= rawCheckedMs + 5_000 && (!nextAnchor || nextTime < nextAnchor.ms)) {
+        nextAnchor = { ms: nextTime, label: a.label, kind: a.kind, order: a.order };
+      }
+    }
+  } else {
+    // Use workout round order so unchecked or late-batch-checked sets land right between their superset neighbors!
+    for (const a of anchors) {
+      const sp = spanBySetId.get(a.setId);
+      const prevTime = sp ? sp.endMs : a.ms;
+      const nextTime = sp ? sp.startMs : a.ms;
+      if (a.order < targetOrder && (!prevAnchor || prevTime > prevAnchor.ms)) {
+        prevAnchor = { ms: prevTime, label: a.label, kind: a.kind, order: a.order };
+      }
+      if (a.order > targetOrder && (!nextAnchor || nextTime < nextAnchor.ms)) {
+        nextAnchor = { ms: nextTime, label: a.label, kind: a.kind, order: a.order };
+      }
+    }
+  }
+
+  // Also ensure `sameExIdx` order respected when two anchors invert
+  if (prevAnchor && nextAnchor && prevAnchor.ms > nextAnchor.ms) {
+    nextAnchor = null;
+  }
+
+  const estimatedMs = hasReliableCheck
+    ? rawCheckedMs
+    : prevAnchor && nextAnchor
+      ? Math.round((prevAnchor.ms + nextAnchor.ms) / 2)
+      : prevAnchor
+        ? prevAnchor.ms + 120_000
+        : nextAnchor
+          ? nextAnchor.ms - 120_000
+          : rawCheckedMs;
+
+  const loBound = tapeMinMs > 0 ? tapeMinMs : Math.max(0, Math.min(session.startMs, estimatedMs - 600_000));
+  const hiBound = tapeMaxMs > loBound ? tapeMaxMs : Math.max(loBound + 60_000, estimatedMs + 600_000);
+
+  let bStart = prevAnchor ? prevAnchor.ms - 45_000 : estimatedMs - 240_000;
+  let bEnd = nextAnchor ? nextAnchor.ms + 45_000 : estimatedMs + 120_000;
+  // Cap absurdly wide gaps (e.g. missing 30-min mid-workout anchors) around estimatedMs +- 8m
+  if (bEnd - bStart > 18 * 60_000) {
+    bStart = Math.max(bStart, estimatedMs - 8 * 60_000);
+    bEnd = Math.min(bEnd, estimatedMs + 8 * 60_000);
+  }
+  bStart = Math.max(loBound, bStart);
+  bEnd = Math.min(hiBound, bEnd);
+  if (bEnd - bStart < 90_000 && hiBound - loBound >= 90_000) {
+    const mid = Math.round((bStart + bEnd) / 2);
+    bStart = Math.max(loBound, mid - 45_000);
+    bEnd = Math.min(hiBound, bStart + 90_000);
+    if (bEnd - bStart < 90_000) bStart = Math.max(loBound, bEnd - 90_000);
+  }
+
+  const prevOut = prevAnchor ? { ms: prevAnchor.ms, label: prevAnchor.label, kind: prevAnchor.kind } : null;
+  const nextOut = nextAnchor ? { ms: nextAnchor.ms, label: nextAnchor.label, kind: nextAnchor.kind } : null;
+
+  return {
+    targetSetId: target?.id ?? '',
+    checkedMs: rawCheckedMs,
+    estimatedMs,
+    prevAnchor: prevOut,
+    nextAnchor: nextOut,
+    bracketStartMs: Math.round(bStart),
+    bracketEndMs: Math.max(Math.round(bStart) + 3_000, Math.round(bEnd)),
+    linkedSpans,
+    sameExLinkedSpans: linkedSpans.filter((sp) => sp.isSameEx),
+  };
+}
+
+/**
+ * Merges OptiPlex already-saved clips (`saved_orphan`) and motion bursts (`burst`) for `selectedCam`,
+ * tagging each item with its owning set label if already linked and picking the best unclaimed match in-bracket.
+ */
+export function buildTimelineCandidates(
+  timeline: Pick<GymCamTimeline, 'bursts' | 'bursts30' | 'savedClips'> | null | undefined,
+  selectedCam: string,
+  bracket: SetBracketContext,
+  sessionLinkedRefs: ReadonlySet<string> = new Set(),
+): { candidates: TimelineCandidate[]; bestIdx: number } {
+  if (!timeline) return { candidates: [], bestIdx: -1 };
+  const camL = selectedCam.trim().toLowerCase();
+  const findOwnerTag = (startMs: number, endMs: number): string | null => {
+    const dur = Math.max(1_000, endMs - startMs);
+    for (const sp of bracket.linkedSpans) {
+      if (sp.isTargetSet) continue;
+      const ov = Math.min(endMs, sp.endMs) - Math.max(startMs, sp.startMs);
+      if (ov > Math.min(dur, Math.max(1_000, sp.endMs - sp.startMs)) * 0.45) {
+        return sp.shortTag;
+      }
+    }
+    return null;
+  };
+
+  const candidates: TimelineCandidate[] = [];
+  const savedForCam = (timeline.savedClips ?? []).filter(
+    (c) => (c.camera || '').trim().toLowerCase() === camL && c.endMs > c.startMs,
+  );
+  for (let i = 0; i < savedForCam.length; i++) {
+    const c = savedForCam[i];
+    const refMatch =
+      sessionLinkedRefs.has(c.lanUrl) ||
+      sessionLinkedRefs.has(c.fileName) ||
+      sessionLinkedRefs.has(c.fileName.toLowerCase());
+    const ownerTag = refMatch ? (findOwnerTag(c.startMs, c.endMs) ?? 'Attached') : findOwnerTag(c.startMs, c.endMs);
+    if (ownerTag) continue; // Already attached to a set — shown via linkedSpans on timeline
+    candidates.push({
+      id: `orphan_${i}_${c.startMs}`,
+      kind: 'saved_orphan',
+      startMs: c.startMs,
+      endMs: c.endMs,
+      durationSec: c.durationSec || Math.max(1, Math.round((c.endMs - c.startMs) / 1000)),
+      peakEnergy: 99,
+      inBracket: c.endMs >= bracket.bracketStartMs && c.startMs <= bracket.bracketEndMs,
+      ownerTag: null,
+      savedClip: c,
+    });
+  }
+
+  const rawBursts = (timeline.bursts && timeline.bursts.length ? timeline.bursts : timeline.bursts30) ?? [];
+  for (let i = 0; i < rawBursts.length; i++) {
+    const b = rawBursts[i];
+    if (!b || b.endMs <= b.startMs) continue;
+    const dur = b.durationSec || Math.max(1, Math.round((b.endMs - b.startMs) / 1000));
+    if (dur < 10) continue;
+    // Avoid duplicating an orphan saved clip covering the same bout
+    const dupOrphan = candidates.some((o) => {
+      const ov = Math.min(b.endMs, o.endMs) - Math.max(b.startMs, o.startMs);
+      return ov > Math.min(b.endMs - b.startMs, o.endMs - o.startMs) * 0.6;
+    });
+    if (dupOrphan) continue;
+    const ownerTag = findOwnerTag(b.startMs, b.endMs);
+    candidates.push({
+      id: `burst_${i}_${b.startMs}`,
+      kind: 'burst',
+      startMs: b.startMs,
+      endMs: b.endMs,
+      durationSec: dur,
+      peakEnergy: Number((b as { peakEnergy?: number }).peakEnergy ?? 0),
+      inBracket: b.endMs >= bracket.bracketStartMs && b.startMs <= bracket.bracketEndMs,
+      ownerTag,
+    });
+  }
+
+  candidates.sort((a, b) => a.startMs - b.startMs);
+
+  const pickNearest = (indices: number[]): number => {
+    if (!indices.length) return -1;
+    let best = indices[0];
+    let bestScore = Infinity;
+    for (const idx of indices) {
+      const c = candidates[idx];
+      const mid = (c.startMs + c.endMs) / 2;
+      const dist = Math.abs(mid - bracket.estimatedMs);
+      // Prefer real 20s-65s lifting sets slightly over quick 10s walkbys
+      const durPenalty = c.durationSec < 16 ? 45_000 : 0;
+      const score = dist + durPenalty;
+      if (score < bestScore) {
+        bestScore = score;
+        best = idx;
+      }
+    }
+    return best;
+  };
+
+  const inBracketOrphans = candidates
+    .map((_, i) => i)
+    .filter((i) => candidates[i].kind === 'saved_orphan' && candidates[i].inBracket);
+  if (inBracketOrphans.length) return { candidates, bestIdx: pickNearest(inBracketOrphans) };
+
+  const inBracketUnclaimed = candidates
+    .map((_, i) => i)
+    .filter((i) => candidates[i].inBracket && !candidates[i].ownerTag);
+  if (inBracketUnclaimed.length) return { candidates, bestIdx: pickNearest(inBracketUnclaimed) };
+
+  const allUnclaimed = candidates.map((_, i) => i).filter((i) => !candidates[i].ownerTag);
+  return { candidates, bestIdx: pickNearest(allUnclaimed) };
+}
+
+/** Clamps a dragged IN or OUT selection handle cleanly within `[minMs, maxMs]` with a `[3s .. 120s]` span. */
+export function dragScrubTrimHandle(
+  inMs: number,
+  outMs: number,
+  targetMs: number,
+  handle: 'in' | 'out',
+  minMs: number,
+  maxMs: number,
+): { inMs: number; outMs: number; cursorMs: number } {
+  const lo = Math.min(minMs, maxMs);
+  const hi = Math.max(lo + 3_000, maxMs);
+  const cur = Math.max(lo, Math.min(hi, Math.round(targetMs)));
+  if (handle === 'in') {
+    const clampedOut = Math.max(lo + 3_000, Math.min(hi, Math.round(outMs)));
+    const nextIn = Math.max(Math.max(lo, clampedOut - 120_000), Math.min(cur, clampedOut - 3_000));
+    return { inMs: nextIn, outMs: clampedOut, cursorMs: nextIn };
+  }
+  const clampedIn = Math.max(lo, Math.min(hi - 3_000, Math.round(inMs)));
+  const nextOut = Math.min(Math.min(hi, clampedIn + 120_000), Math.max(cur, clampedIn + 3_000));
+  return { inMs: clampedIn, outMs: nextOut, cursorMs: nextOut };
 }

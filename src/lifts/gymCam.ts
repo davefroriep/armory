@@ -86,14 +86,32 @@ export interface GymCamBurst {
   markerUsed?: boolean;
 }
 
+export interface GymCamSavedClip {
+  fileName: string;
+  camera: string;
+  lanUrl: string;
+  startMs: number;
+  endMs: number;
+  durationSec: number;
+  bytes?: number;
+  exName?: string;
+  hasAudio?: boolean;
+  driveUrl?: string;
+}
+
 export interface GymCamTimeline {
   ok: boolean;
   camera: string;
   minMs: number;
   maxMs: number;
   segmentCount: number;
+  recordedSec?: number;
+  scanStatus?: string;
+  scanPct?: number;
   activity: { tMs: number; e: number }[];
+  bursts?: { startMs: number; endMs: number; durationSec: number; peakEnergy?: number }[];
   bursts30: { startMs: number; endMs: number; durationSec: number }[];
+  savedClips?: GymCamSavedClip[];
 }
 
 export interface GymCamTapeFrame {
@@ -789,7 +807,7 @@ class GymCamController {
   async getTapeTimeline(sessionId: string, camera: string): Promise<GymCamTimeline | null> {
     if (!this.online || typeof fetch === 'undefined' || typeof AbortController === 'undefined') return null;
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 6000);
+    const timer = setTimeout(() => ctrl.abort(), 12_000);
     try {
       const q = new URLSearchParams({ sessionId, camera });
       const res = await fetch(`${this.baseUrl()}/api/tape/timeline?${q.toString()}`, { signal: ctrl.signal, cache: 'no-store' });
@@ -879,6 +897,21 @@ class GymCamController {
       burst.endMs + endDeltaSec * 1000,
       opts,
     );
+  }
+
+  async linkSavedClip(target: GymCamTarget, clip: GymCamSavedClip): Promise<VideoMeta | null> {
+    if (!this.online || !clip.lanUrl) return null;
+    return this.persistClipFromServer(target, {
+      lanUrl: clip.lanUrl,
+      fileName: clip.fileName,
+      camera: clip.camera,
+      startMs: clip.startMs,
+      endMs: clip.endMs,
+      durationSec: clip.durationSec,
+      bytes: clip.bytes,
+      hasAudio: clip.hasAudio,
+      driveUrl: clip.driveUrl,
+    });
   }
 
   async saveWindowClip(

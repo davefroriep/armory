@@ -202,6 +202,7 @@ export interface WallboardState {
   camera?: WallboardCameraState;
   clicker?: WallboardClickerState | null;
   replay?: WallboardReplayState | null;
+  clipStyle?: 'icon' | 'preview';
   lift?: {
     title: string;
     elapsedSec: number;
@@ -258,6 +259,7 @@ export interface WallboardBuildInput {
   now: number;
   settings: Pick<Settings, 'hrMax' | 'recoveryHrPct' | 'voiceEnabled' | 'voiceWakeWord' | 'queue'> & {
     voiceRoomEnabled?: boolean;
+    wallboardClipStyle?: 'icon' | 'preview';
     voiceRoomWakeWord?: string;
     planStepOverrides?: Settings['planStepOverrides'];
     restDay?: number | null;
@@ -620,6 +622,7 @@ export function buildWallboardSnapshot(inp: WallboardBuildInput): WallboardState
   const activeReplay = inp.replaySnap && inp.replaySnap.expiresAtMs > now ? inp.replaySnap : undefined;
   const activeCamera = inp.camera && (inp.camera.recording || inp.camera.saving) ? { ...inp.camera } : undefined;
   const activeClicker = inp.clicker ? { ...inp.clicker } : undefined;
+  const clipStyle: 'icon' | 'preview' = st.wallboardClipStyle === 'preview' ? 'preview' : 'icon';
 
   if (inp.cardioSnap) {
     return {
@@ -627,6 +630,7 @@ export function buildWallboardSnapshot(inp: WallboardBuildInput): WallboardState
       mode: 'cardio',
       hr,
       voice: voiceState,
+      clipStyle,
       ...(activeCamera ? { camera: activeCamera } : {}),
       ...(activeClicker ? { clicker: activeClicker } : {}),
       ...(activeReplay ? { replay: activeReplay } : {}),
@@ -754,6 +758,7 @@ export function buildWallboardSnapshot(inp: WallboardBuildInput): WallboardState
       mode: 'lift',
       hr,
       voice: voiceState,
+      clipStyle,
       ...(activeCamera ? { camera: activeCamera } : {}),
       ...(activeClicker ? { clicker: activeClicker } : {}),
       ...(activeReplay ? { replay: activeReplay } : {}),
@@ -936,6 +941,7 @@ export function buildWallboardSnapshot(inp: WallboardBuildInput): WallboardState
     mode: 'standby',
     hr,
     voice: voiceState,
+    clipStyle,
     ...(activeCamera ? { camera: activeCamera } : {}),
     ...(activeClicker ? { clicker: activeClicker } : {}),
     ...(activeReplay ? { replay: activeReplay } : {}),

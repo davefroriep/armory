@@ -460,7 +460,7 @@ body.dock-open .restbar { bottom: calc(63px + var(--sab)); }
 .vburst-play:disabled { opacity: .4; pointer-events: none; }
 .vburst-prog { position: relative; flex: 1; height: 8px; border-radius: 999px; background: var(--card); border: 1px solid var(--line); overflow: hidden; }
 .vburst-fill { position: absolute; inset: 0 auto 0 0; background: var(--blue); pointer-events: none; }
-.vscrub-stage { position: relative; width: 100%; height: 42dvh; min-height: 240px; max-height: 360px; border-radius: 10px; background: #000; border: 1px solid var(--line); overflow: hidden; display: flex; align-items: center; justify-content: center; }
+.vscrub-stage { position: relative; width: 100%; height: 29dvh; min-height: 170px; max-height: 235px; border-radius: 10px; background: #000; border: 1px solid var(--line); overflow: hidden; display: flex; align-items: center; justify-content: center; }
 .vscrub-img { max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; display: block; }
 .vscrub-spin { position: absolute; font-size: .8rem; color: var(--mut); font-weight: 700; }
 .vscrub-ov { position: absolute; top: 8px; padding: 3px 8px; border-radius: 999px; background: rgba(7, 11, 18, .78); border: 1px solid rgba(255, 255, 255, .14); font-size: .72rem; font-weight: 800; font-variant-numeric: tabular-nums; color: #f2f6fc; pointer-events: none; }
@@ -486,6 +486,40 @@ body.dock-open .restbar { bottom: calc(63px + var(--sab)); }
 .vscrub-marks .btn b { font-size: .78rem; color: var(--amber); }
 .vscrub-marks .btn small { font-size: .7rem; color: var(--mut); font-variant-numeric: tabular-nums; }
 .vscrub-sum { text-align: center; font-size: .78rem; color: var(--mut); font-variant-numeric: tabular-nums; }
+.vtl-bracket { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: 10px; background: rgba(56, 189, 248, .12); border: 1px solid rgba(56, 189, 248, .35); font-size: .74rem; font-weight: 800; color: #bae6fd; font-variant-numeric: tabular-nums; }
+.vtl-bracket small { font-size: .68rem; font-weight: 700; color: var(--mut); white-space: nowrap; }
+.vtl-stage-play { position: absolute; bottom: 8px; left: 8px; height: 30px; padding: 0 11px; border-radius: 999px; background: rgba(7, 11, 18, .86); border: 1px solid rgba(255, 255, 255, .24); color: #fff; font-size: .74rem; font-weight: 800; display: inline-flex; align-items: center; gap: 5px; z-index: 3; }
+.vtl-stage-play.on { background: var(--blue); border-color: var(--blue); color: #00131f; }
+.vtl-stage-spd { position: absolute; bottom: 8px; right: 8px; z-index: 3; }
+.vtl-rail { position: relative; height: 84px; border-radius: 12px; background: #070b12; border: 1px solid var(--line); overflow: hidden; cursor: ew-resize; touch-action: none; user-select: none; }
+.vtl-strip { position: absolute; inset: 0; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; pointer-events: none; opacity: .58; }
+.vtl-strip img { width: 100%; height: 100%; object-fit: cover; display: block; border-right: 1px solid rgba(0, 0, 0, .45); }
+.vtl-bars { position: absolute; inset: auto 0 0 0; height: 28px; pointer-events: none; z-index: 1; }
+.vtl-linked-band { position: absolute; top: 3px; height: 19px; border-radius: 5px; background: rgba(99, 102, 241, .78); border: 1px solid rgba(165, 180, 252, .85); color: #fff; font-size: .62rem; font-weight: 900; padding: 0 5px; display: inline-flex; align-items: center; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; pointer-events: none; z-index: 2; box-shadow: 0 1px 4px rgba(0, 0, 0, .6); }
+.vtl-linked-band.other { background: rgba(30, 41, 59, .78); border: 1px dashed rgba(148, 163, 184, .68); color: #cbd5e1; }
+.vtl-cand-tick { position: absolute; bottom: 2px; height: 6px; border-radius: 999px; background: rgba(56, 189, 248, .78); pointer-events: none; z-index: 2; }
+.vtl-cand-tick.orphan { height: 8px; background: #4ade80; box-shadow: 0 0 8px rgba(74, 222, 128, .75); }
+.vtl-sel { position: absolute; top: 0; bottom: 0; background: rgba(245, 158, 11, .2); border-top: 2px solid var(--amber); border-bottom: 2px solid var(--amber); border-left: 3px solid var(--amber); border-right: 3px solid var(--amber); pointer-events: none; z-index: 3; }
+.vtl-handle { position: absolute; top: 0; bottom: 0; width: 26px; background: transparent; pointer-events: auto; cursor: ew-resize; touch-action: none; display: flex; align-items: center; justify-content: center; }
+.vtl-handle.l { left: -14px; }
+.vtl-handle.r { right: -14px; }
+.vtl-handle::after { content: ''; width: 10px; height: 34px; border-radius: 5px; background: var(--amber); border: 1.5px solid #090e16; box-shadow: 0 1px 6px rgba(0, 0, 0, .85); }
+.vtl-events { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 4px; scrollbar-width: none; }
+.vtl-events::-webkit-scrollbar { display: none; }
+.vtl-ev { flex: none; display: inline-flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 6px 10px; border-radius: 10px; background: var(--card); border: 1px solid var(--line); color: var(--fg); text-align: left; }
+.vtl-ev b { font-size: .74rem; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.vtl-ev small { font-size: .64rem; color: var(--mut); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.vtl-ev.is-orphan { border-color: rgba(74, 222, 128, .6); background: rgba(34, 197, 94, .12); }
+.vtl-ev.is-orphan b { color: #86efac; }
+.vtl-ev.is-cand.inb { border-color: rgba(56, 189, 248, .55); }
+.vtl-ev.is-linked { opacity: .72; background: rgba(15, 23, 36, .75); }
+.vtl-ev.is-linked b { color: #a5b4fc; }
+.vtl-ev.on { border-color: var(--amber); background: rgba(245, 158, 11, .18); box-shadow: 0 0 0 1px rgba(245, 158, 11, .5); }
+.vtl-ev.on b { color: #fde68a; }
+.vtl-cta-link { background: rgba(34, 197, 94, .22); border: 1.5px solid #22c55e; color: #dcfce7; }
+.vtl-nudge { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; }
+.vtl-nudge .btn { padding: 0; height: 32px; font-size: .7rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+.vtl-nudge .btn.mk { color: var(--amber); border-color: rgba(245, 158, 11, .45); }
 .cam-snap { width: 100%; border-radius: 12px; background: #000; border: 1px solid var(--line); }
 
 /* camera */

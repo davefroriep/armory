@@ -59,6 +59,8 @@ export interface Settings {
   wallboardPort: number;
   /** Push live wallboard to OptiPlex & auto-wake 32" Fire TV via ADB on workout start. */
   wallboardRelayEnabled: boolean;
+  /** Wallboard set-row clip indicator: compact colored camera icon vs live video preview window. */
+  wallboardClipStyle: 'icon' | 'preview';
   /** Foreground-only hands-free voice command listener ("armory ..."). */
   voiceEnabled: boolean;
   /** OptiPlex Room Mic (Anker PowerConf S330 via :8766 SSE) during active Strength workouts on home Wi-Fi. */
@@ -139,6 +141,7 @@ export const DEFAULTS: Settings = {
   wallboardEnabled: false,
   wallboardPort: 8765,
   wallboardRelayEnabled: true,
+  wallboardClipStyle: 'icon',
   voiceEnabled: false,
   voiceRoomEnabled: true,
   voiceAbCompare: false,

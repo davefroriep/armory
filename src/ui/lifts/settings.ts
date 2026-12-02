@@ -4,6 +4,8 @@ import { canShowRestOverlay, isNative, openAppInfoSettings, requestRestOverlayPe
 import { liftSettings, updateLiftSettings, type Unit } from '../../lifts/settings';
 import { lifts } from '../../lifts/store';
 import { allMeta } from '../../store/db';
+import { getSettings, updateSettings } from '../../store/settings';
+import { wallboard } from '../../wallboard/sync';
 import { retryPending } from '../../workout/sync';
 import { backupCardHtml, wireBackupCard } from '../backupUi';
 import { revFooter } from '../chrome';
@@ -33,6 +35,7 @@ export function liftSettingsScreen(root: HTMLElement): () => void {
           </section>
           <h2 class="sec">LIFT VIDEOS</h2>
           <section class="card">
+            <div class="line"><span>Wallboard set clips<small>Red/yellow/blue camera icons vs video preview boxes on TV</small></span>${seg('wallboardClipStyle', getSettings().wallboardClipStyle, [['icon', 'Camera Icon'], ['preview', 'Video Preview']])}</div>
             <div class="line"><span>Auto playback<small>Replay each set's clip on the TV as soon as it finishes saving</small></span>${tog('autoPlayback', s.autoPlayback)}</div>
             <div class="line"><span>In-app camera delay<small>Fallback countdown on desktop</small></span>${seg('videoDelay', String(s.videoDelay), [['0', 'None'], ['3', '3 s'], ['5', '5 s'], ['10', '10 s']])}</div>
             <div class="hint">${lifts.videos.size} video${lifts.videos.size === 1 ? '' : 's'} linked${vidBytes ? ` · ${(vidBytes / 1048576).toFixed(0)} MB referenced` : ''}. DCIM filename links &amp; thumbnails are lightweight, stay synced in JSON backups, and search Google Drive DCIM Backup directly.</div>
@@ -56,6 +59,10 @@ export function liftSettingsScreen(root: HTMLElement): () => void {
         const name = seg.parentElement!.dataset.seg!;
         if (name === 'unit') updateLiftSettings({ unit: seg.dataset.v as Unit });
         else if (name === 'videoDelay') updateLiftSettings({ videoDelay: Number(seg.dataset.v) });
+        else if (name === 'wallboardClipStyle') {
+          updateSettings({ wallboardClipStyle: seg.dataset.v === 'preview' ? 'preview' : 'icon' });
+          void wallboard.pushNow();
+        }
         return void paint();
       }
       const tog = t.closest<HTMLElement>('[data-tog]');

@@ -1322,4 +1322,73 @@ describe('Wave 2 Wallboard & Voice bounds hardening', () => {
     expect(wb.voice.wakeWord).toBe('hey jarvis');
     expect(wb.lift!.stage!.stations[0].voiceHint!.chips[0].say).toMatch(/^"Hey Jarvis, /);
   });
+
+  it('defaults Wallboard clip indicator to Camera Icon and toggles cleanly to Video Preview', () => {
+    expect(DEFAULTS.wallboardClipStyle).toBe('icon');
+    expect(WALLBOARD_HTML).toContain('.s-cam-ic.rec');
+    expect(WALLBOARD_HTML).toContain('.s-cam-ic.saving');
+    expect(WALLBOARD_HTML).toContain('.s-cam-ic.ready');
+    expect(WALLBOARD_HTML).toContain("clipStyle === 'preview' ? clipPlaceholder(slot.clip) : clipIconHtml(slot.clip)");
+
+    const sess: LiftSession = {
+      id: 's-clip-style',
+      name: 'Upper 2',
+      routineId: null,
+      eventId: null,
+      startMs: 1_000_000,
+      endMs: null,
+      status: 'active',
+      started: true,
+      exs: [{
+        uid: 'ex1',
+        exId: 'barbell-bench-press',
+        sets: [mkSet(185, 8, { id: 'cs1', done: true, at: 1_004_000 })],
+      }],
+      rpe: null,
+      bwKg: 88.5,
+    };
+
+    const wbIcon = buildWallboardSnapshot({
+      now: 1_005_000,
+      settings: { hrMax: 180, recoveryHrPct: 72, voiceEnabled: false, voiceWakeWord: 'armory', queue: defaultQueueState() },
+      unit: 'lb',
+      hr: { bpm: 110, fresh: true, recentPoints: [] },
+      voice: { listening: true, armed: false, banner: null, cursor: null },
+      cardioSnap: null,
+      holdSnap: null,
+      activeSession: sess,
+      elapsedSec: 60,
+      rest: null,
+      todayItems: [],
+      routines: PHASE1_ROUTINES,
+      exOf,
+      prevOf: () => null,
+    });
+    expect(wbIcon.clipStyle).toBe('icon');
+
+    const wbPrev = buildWallboardSnapshot({
+      now: 1_005_000,
+      settings: {
+        hrMax: 180,
+        recoveryHrPct: 72,
+        voiceEnabled: false,
+        voiceWakeWord: 'armory',
+        queue: defaultQueueState(),
+        wallboardClipStyle: 'preview',
+      },
+      unit: 'lb',
+      hr: { bpm: 110, fresh: true, recentPoints: [] },
+      voice: { listening: true, armed: false, banner: null, cursor: null },
+      cardioSnap: null,
+      holdSnap: null,
+      activeSession: sess,
+      elapsedSec: 60,
+      rest: null,
+      todayItems: [],
+      routines: PHASE1_ROUTINES,
+      exOf,
+      prevOf: () => null,
+    });
+    expect(wbPrev.clipStyle).toBe('preview');
+  });
 });

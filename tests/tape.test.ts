@@ -33,10 +33,13 @@ import { getSettings, updateSettings } from '../src/store/settings';
 import {
   applyClipMarker,
   buildCoachAngleOptions,
+  buildTimelineCandidates,
   burstScrubPosition,
   computeClipZoomWindow,
   computeScrubWindow,
+  computeSetBracketContext,
   computeSetSearchContext,
+  dragScrubTrimHandle,
   findNearestFrameIndex,
   fmtRelativeToCheck,
   formatCamListSummary,
@@ -973,6 +976,116 @@ describe('tape linking & scrubbing helpers', () => {
       disabled: true,
       label: '🔇 No audio',
       unavailableReason: 'No room audio recorded for this clip',
+    });
+  });
+
+  it('brackets sets between neighboring linked workout sets and prioritizes unlinked orphan saved clips', () => {
+    const t0 = 1_796_168_700_000;
+    const sec = (s: number) => t0 + s * 1000;
+    const triEx = {
+      exId: 'tricep',
+      ss: false,
+      sets: [{ id: '1s1', kind: 'n', done: true, at: sec(120), vids: ['v_1s1'] }],
+    };
+    const ohpEx = {
+      exId: 'ohp',
+      ss: true,
+      sets: [
+        { id: '2a1', kind: 'n', done: true, at: sec(305), vids: ['v_2a1'] },
+        { id: '2a2', kind: 'n', done: true, at: sec(977), vids: ['v_2a2'] },
+        { id: '2a3', kind: 'n', done: true, at: sec(1597), vids: ['v_2a3'] },
+      ],
+    };
+    const latEx = {
+      exId: 'lat',
+      ss: false,
+      sets: [
+        { id: '2b1', kind: 'n', done: true, at: sec(1320), vids: [] }, // batch-checked late!
+        { id: '2b2', kind: 'n', done: true, at: sec(1322), vids: ['v_2b2'] },
+        { id: '2b3', kind: 'n', done: true, at: sec(1955), vids: [] },
+      ],
+    };
+    const flyEx = {
+      exId: 'fly',
+      ss: true,
+      sets: [
+        { id: '3a1', kind: 'n', done: true, at: sec(2036), vids: ['v_3a1'] },
+      ],
+    };
+    const rowEx = {
+      exId: 'row',
+      ss: false,
+      sets: [{ id: '3b1', kind: 'n', done: false, vids: [] }],
+    };
+    const session = { startMs: t0, endMs: null, exs: [triEx, ohpEx, latEx, flyEx, rowEx] };
+    const videos = new Map([
+      ['v_1s1', { clipStartMs: sec(65), clipEndMs: sec(115), camera: 'Rack Cam', lanUrl: '/clips/tri1.mp4', fileName: 'tri1.mp4' }],
+      ['v_2a1', { clipStartMs: sec(264), clipEndMs: sec(305), camera: 'Smith Cam', lanUrl: '/clips/ohp1.mp4', fileName: 'ohp1.mp4' }],
+      ['v_2a2', { clipStartMs: sec(937), clipEndMs: sec(977), camera: 'Smith Cam', lanUrl: '/clips/ohp2.mp4', fileName: 'ohp2.mp4' }],
+      ['v_2b2', { clipStartMs: sec(1233), clipEndMs: sec(1270), camera: 'Rack Cam', lanUrl: '/clips/lat2.mp4', fileName: 'lat2.mp4' }],
+      ['v_2a3', { clipStartMs: sec(1562), clipEndMs: sec(1597), camera: 'Smith Cam', lanUrl: '/clips/ohp3.mp4', fileName: 'ohp3.mp4' }],
+      ['v_3a1', { clipStartMs: sec(1991), clipEndMs: sec(2036), camera: 'Fly Machine Cam', lanUrl: '/clips/fly1.mp4', fileName: 'fly1.mp4' }],
+    ]);
+
+    const nameOf = (id: string) => ({ tricep: 'Triceps Hold', ohp: 'Overhead Press', lat: 'Lat Pulldown', fly: 'Chest Fly', row: 'Cable Row' }[id] ?? id);
+
+    // Lat Pulldown Set 1 was batch-checked right alongside Set 2 -> brackets between 2A S1 (305s) and 2A S2 (937s)
+    const br1 = computeSetBracketContext(session, latEx, 0, nameOf, 0, videos, sec(0), sec(2300));
+    expect(br1.prevAnchor?.label).toBe('2A S1');
+    expect(br1.nextAnchor?.label).toBe('2A S2');
+    expect(br1.bracketStartMs).toBe(sec(305 - 45));
+    expect(br1.bracketEndMs).toBe(sec(937 + 45));
+
+    const tl = {
+      bursts: [
+        { startMs: sec(260), endMs: sec(310), durationSec: 50, peakEnergy: 12 }, // belongs to 2A S1 on Smith/shared window
+        { startMs: sec(1230), endMs: sec(1275), durationSec: 45, peakEnergy: 14 }, // already owned by 2B S2
+        { startMs: sec(1895), endMs: sec(1950), durationSec: 55, peakEnergy: 18 }, // Lat Pulldown Set 3 unclaimed bout!
+      ],
+      bursts30: [],
+      savedClips: [
+        {
+          fileName: 'Upper_2_190623_489806.mp4',
+          camera: 'Rack Cam',
+          lanUrl: '/clips/2026-12-01/Upper_2_190623_489806.mp4',
+          startMs: sec(683),
+          endMs: sec(725),
+          durationSec: 42,
+        },
+        {
+          fileName: 'lat2.mp4',
+          camera: 'Rack Cam',
+          lanUrl: '/clips/lat2.mp4',
+          startMs: sec(1233),
+          endMs: sec(1270),
+          durationSec: 37,
+        },
+      ],
+    };
+    const linkedRefs = new Set(['/clips/ohp1.mp4', '/clips/ohp2.mp4', '/clips/lat2.mp4', '/clips/ohp3.mp4', '/clips/fly1.mp4']);
+    const cands1 = buildTimelineCandidates(tl, 'Rack Cam', br1, linkedRefs);
+    expect(cands1.bestIdx).toBeGreaterThanOrEqual(0);
+    expect(cands1.candidates[cands1.bestIdx].kind).toBe('saved_orphan');
+    expect(cands1.candidates[cands1.bestIdx].savedClip?.fileName).toBe('Upper_2_190623_489806.mp4');
+
+    // Lat Pulldown Set 3 -> brackets between 2A S3 (1597s) and 3A S1 (1991s) and picks the 1895..1950 burst
+    const br3 = computeSetBracketContext(session, latEx, 2, nameOf, 0, videos, sec(0), sec(2300));
+    expect(br3.prevAnchor?.label).toBe('2A S3');
+    expect(br3.nextAnchor?.label).toBe('3A S1');
+    const cands3 = buildTimelineCandidates(tl, 'Rack Cam', br3, linkedRefs);
+    expect(cands3.bestIdx).toBeGreaterThanOrEqual(0);
+    expect(cands3.candidates[cands3.bestIdx].startMs).toBe(sec(1895));
+
+    // Handle drag clamps strictly to [3s .. 120s] within tape bounds
+    expect(dragScrubTrimHandle(100_000, 140_000, 999_000, 'in', 80_000, 200_000)).toEqual({
+      inMs: 137_000,
+      outMs: 140_000,
+      cursorMs: 137_000,
+    });
+    expect(dragScrubTrimHandle(100_000, 140_000, 250_000, 'out', 80_000, 260_000)).toEqual({
+      inMs: 100_000,
+      outMs: 220_000,
+      cursorMs: 220_000,
     });
   });
 });

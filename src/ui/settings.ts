@@ -54,6 +54,7 @@ export function settingsScreen(root: HTMLElement): () => void {
     <h2 class="sec">GYM DISPLAY &amp; CAMERAS</h2>
     <section class="card">
       <div class="line"><span>Auto-Wake 32&quot; TV on Workout<small>Streams wallboard via OptiPlex &amp; wakes Fire TV over ADB when a workout starts</small></span>${tog('wallboardRelayEnabled', s.wallboardRelayEnabled)}</div>
+      <div class="line"><span>Wallboard Set Clips<small>Show red/yellow/blue camera icons or video preview windows on set rows</small></span>${seg('wallboardClipStyle', s.wallboardClipStyle, [['icon', 'Camera Icon'], ['preview', 'Video Preview']])}</div>
       <div class="hint" id="wbInfo"></div>
       <div class="row">
         <button class="btn sm" id="wbCopy">Copy TV URL</button>
@@ -392,6 +393,7 @@ export function settingsScreen(root: HTMLElement): () => void {
       const name = (sg.parentElement as HTMLElement).dataset.seg!;
       updateSettings({ [name]: sg.dataset.v } as never);
       sg.parentElement!.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === sg));
+      if (name === 'wallboardClipStyle') void wallboard.pushNow();
     }
     const tg = t.closest<HTMLElement>('[data-tog]');
     if (tg) {
