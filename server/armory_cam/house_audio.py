@@ -2188,19 +2188,28 @@ class HouseAudioManager:
                 return {"handled": False, "route": "s330"}
             return {"handled": False, "route": "s330", "duckContext": self.denon.duck_context}
 
-        lead_ms = 80 if kind == "ready_chime" else 140
-        tail_ms = 40 if kind == "ready_chime" else 60
-        dur_sec = (float(np.asarray(mono_pcm).size) / float(max(1, sr))) + ((lead_ms + tail_ms) / 1000.0)
-        wav_bytes = encode_mono_pcm_to_wav(mono_pcm, sr, lead_ms=lead_ms, tail_ms=tail_ms)
-        if kind in ("chime", "ready_chime", "rest_done"):
+        if kind == "rec_chime":
+            mode = "duck"
+            gain = cfg.sfx_gain
+            lead_ms = 180
+            tail_ms = 60
+        elif kind in ("chime", "ready_chime", "rest_done"):
             mode = cfg.chime_mode
             gain = cfg.sfx_gain
+            lead_ms = 80 if kind == "ready_chime" else 140
+            tail_ms = 40 if kind == "ready_chime" else 60
         elif kind == "hype":
             mode = cfg.hype_mode
             gain = cfg.sfx_gain
+            lead_ms = 140
+            tail_ms = 60
         else:
             mode = cfg.readback_mode
             gain = cfg.readback_gain
+            lead_ms = 220
+            tail_ms = 60
+        dur_sec = (float(np.asarray(mono_pcm).size) / float(max(1, sr))) + ((lead_ms + tail_ms) / 1000.0)
+        wav_bytes = encode_mono_pcm_to_wav(mono_pcm, sr, lead_ms=lead_ms, tail_ms=tail_ms)
 
         if kind == "ready_chime":
             res = self.cube.play_wav_bytes(

@@ -1289,7 +1289,7 @@ class VoiceController {
         mode === 'arm' ? `Recording${camShort}…` : mode === 'guest' ? `Guest recording${camShort}…` : 'Clipping last set…',
         'info',
         false,
-        fallbackSpeech,
+        mode === 'clip_last' ? fallbackSpeech : null,
       );
     }
     if (intent.kind === 'wb_switch_view') {

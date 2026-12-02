@@ -448,10 +448,12 @@ describe('wallboard snapshot & routing', () => {
     expect(gymCam.croppedSnapshotUrl('Smith Cam', 12345)).toBe('http://192.168.1.152:8766/api/snapshot?camera=Smith%20Cam&t=12345');
     expect(gymCam.clipThumbUrl('/clips/2026-12-01/a.mp4', 360)).toBe('http://192.168.1.152:8766/api/clip/thumb?lanUrl=%2Fclips%2F2026-12-01%2Fa.mp4&w=360');
 
-    // WALLBOARD_HTML includes clicker pill, clean halo-only set cam tiles (no text overlay or <video> in syncClips)
+    // WALLBOARD_HTML includes clicker pill, clean halo-only set cam tiles (no text overlay or <video> in syncClips),
+    // and places clipPlaceholder BEFORE the far-right wb-chk checkbox
     expect(WALLBOARD_HTML).toContain('ck-pill');
     expect(WALLBOARD_HTML).toContain('clickerPillInfo');
     expect(WALLBOARD_HTML).toContain('freezeImgToDataUrl');
+    expect(WALLBOARD_HTML).toContain("html.lastIndexOf('<span class=\"wb-chk')");
     expect(WALLBOARD_HTML).not.toContain('CLIP_TAG');
     expect(WALLBOARD_HTML).not.toContain("document.createElement(live ? 'img' : 'video')");
   });
@@ -512,7 +514,8 @@ describe('wallboard snapshot & routing', () => {
   it('hardens WALLBOARD_HTML overflow & compact TV heights and computes 16:9 preview scaling', () => {
     expect(WALLBOARD_HTML).toMatch(/\.card\s*\{[^}]*overflow:\s*hidden/);
     expect(WALLBOARD_HTML).toMatch(/\.cur-body\s*\{[^}]*overflow:\s*hidden/);
-    expect(WALLBOARD_HTML).toContain('@media (max-height:700px)');
+    expect(WALLBOARD_HTML).toContain('@media (max-width:1420px)');
+    expect(WALLBOARD_HTML).toContain('@media (max-height:760px)');
     expect(WALLBOARD_HTML).toContain('.ex-ss');
     expect(WALLBOARD_HTML).toContain('.ex-main');
     expect(WALLBOARD_HTML).toContain('.wb-chk');

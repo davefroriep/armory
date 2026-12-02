@@ -8975,8 +8975,9 @@ class ShowDirectorTests(unittest.TestCase):
             spoken: list[str] = []
             ducks: list[str] = []
             chimes = [0]
+            chime_kinds: list[str] = []
             svc.voice._speak_fn = lambda txt: (spoken.append(txt), True)[1]
-            svc.voice._chime_fn = lambda _k: (chimes.__setitem__(0, chimes[0] + 1), True)[1]
+            svc.voice._chime_fn = lambda _k: (chimes.__setitem__(0, chimes[0] + 1), chime_kinds.append(str(_k)), True)[2]
             svc.voice._wake_duck_cbs = {
                 "begin": lambda: (ducks.append("begin"), {"ducked": True})[1],
                 "end": lambda: (ducks.append("end"), {"restored": True})[1],
@@ -9007,11 +9008,12 @@ class ShowDirectorTests(unittest.TestCase):
             self.assertEqual(c_res.get_json()["config"]["tripleAction"], "undo")
             self.assertEqual(c_res.get_json()["config"]["holdMs"], 500)
 
-            # Tap "record" -> arms clip & speaks Recording; tap "record" again (or "check") -> cuts & speaks Clip saved
+            # Tap "record" -> arms clip & plays subtle record chime (no spoken "Recording"); tap "record" again -> cuts & speaks Clip saved
             r1 = client.post("/api/bt-button/trigger", json={"action": "record"}).get_json()
             self.assertTrue(r1["ok"])
             self.assertIsNotNone(svc.active_server_armed_clip())
-            self.assertEqual(spoken[-1], "Recording")
+            self.assertIn("record", chime_kinds)
+            self.assertNotIn("Recording", spoken)
 
             with mock.patch.object(
                 svc,
@@ -10603,6 +10605,39 @@ class ShowDirectorTests(unittest.TestCase):
                 lead_samples = _np.frombuffer(wf.readframes(n_lead), dtype="<i2")
                 self.assertEqual(int(_np.max(_np.abs(lead_samples))), 0)
                 self.assertEqual(wf.getnframes(), 2400 + n_lead + int(round(24_000 * 0.060)))
+
+            # 4. Recording arm cue uses subtle ducked chime (no spoken "Recording"), v2 ElevenLabs cache key, and rec_chime ducking
+            self.assertTrue(rv.is_record_arm_ack(text="Recording…", speech=""))
+            self.assertTrue(rv.is_record_arm_ack(text="", speech="Recording Rack"))
+            self.assertFalse(rv.is_record_arm_ack(text="✓ Bench Press", speech="120 for 12, got it"))
+            k_el = rv._NeuralTtsSynthesizer._cache_key("120 for 12, check", "elevenlabs:nPczCjzI2devNBz1zQrb", 1.1)
+            k_kok = rv._NeuralTtsSynthesizer._cache_key("120 for 12, check", "kokoro:am_onyx", 1.1)
+            self.assertNotEqual(k_el, k_kok)
+
+            chime_calls: list[str] = []
+            orig_chime_fn = svc.voice._chime_fn
+            svc.voice._chime_fn = lambda kind: chime_calls.append(kind) or True
+            try:
+                svc.voice.context_readback = True
+                ack_rec = svc.voice.handle_ack(armed=False, text="Recording…", speech="Recording", kind="info")
+                self.assertTrue(ack_rec["chime"])
+                # Dedupe within 1.5s still returns True without re-triggering
+                ack_rec2 = svc.voice.handle_ack(armed=False, text="Recording Rack…", speech="Recording Rack", kind="info")
+                self.assertTrue(ack_rec2["chime"])
+                self.assertEqual(chime_calls, ["record"])
+            finally:
+                svc.voice._chime_fn = orig_chime_fn
+
+            captured_plays: list[dict[str, Any]] = []
+            svc.house_audio.resolve_voice_target = lambda kind="tts": "cube"
+            svc.house_audio.cube.play_wav_bytes = lambda host, port, wav_bytes, **kw: (captured_plays.append({"wav": wav_bytes, **kw}) or {"ok": True})
+            svc.house_audio.try_route_voice_pcm(_np.ones(1200, dtype=_np.float32) * 0.4, 24_000, kind="rec_chime")
+            svc.house_audio.try_route_voice_pcm(_np.ones(1200, dtype=_np.float32) * 0.4, 24_000, kind="tts")
+            self.assertEqual(captured_plays[0]["mode"], "duck")
+            with _wave.open(_io.BytesIO(captured_plays[0]["wav"]), "rb") as wf0:
+                self.assertEqual(wf0.getnframes(), 1200 + int(round(24_000 * 0.180)) + int(round(24_000 * 0.060)))
+            with _wave.open(_io.BytesIO(captured_plays[1]["wav"]), "rb") as wf1:
+                self.assertEqual(wf1.getnframes(), 1200 + int(round(24_000 * 0.220)) + int(round(24_000 * 0.060)))
         finally:
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)

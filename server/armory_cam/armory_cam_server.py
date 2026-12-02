@@ -10745,7 +10745,7 @@ class ArmoryCamService:
             if act == "arm":
                 is_guest = bool(cam_cmd.get("guest"))
                 armed_info = self.arm_server_clip(camera=cam, guest=is_guest)
-                speech = (
+                lbl = (
                     f"Guest recording {short_cam}".strip()
                     if is_guest
                     else (f"Recording {short_cam}" if short_cam else "Recording")
@@ -10757,8 +10757,9 @@ class ArmoryCamService:
                     "ok": True,
                     "target": "camera",
                     "action": "arm",
-                    "speech": speech,
-                    "ackText": f"🎥 {speech}…",
+                    "cue": "record_chime",
+                    "speech": "",
+                    "ackText": f"🎥 {lbl}…",
                     "armedClip": armed_info,
                 }
             if act in ("stop", "clip_last"):

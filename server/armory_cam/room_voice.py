@@ -242,10 +242,6 @@ PREWARM_TTS_PHRASES: tuple[str, ...] = (
     "Set added",
     "Next exercise",
     "Previous exercise",
-    "Recording",
-    "Recording Rack",
-    "Recording Smith",
-    "Guest recording",
     "Clip saved",
     "Clipping last set",
     "No other views",
@@ -700,13 +696,25 @@ def is_set_commit_ack(text: str = "", kind: str | None = None, speech: str = "")
     return clean_kind == "ok" and bool(_SET_COMMIT_SPEECH_RE.search(clean_speech))
 
 
-def _load_commit_chime_pcm(root_dir: Path | None = None) -> tuple[np.ndarray, int]:
-    """Load the studio set-commit chime WAV (custom override or Windows 11 studio chime)."""
-    candidates: list[Path] = []
-    if root_dir is not None:
-        candidates.append(Path(root_dir) / "sfx" / "commit_chime.wav")
-    candidates.append(Path(r"C:\Windows\Media\Windows Default.wav"))
+def is_record_arm_ack(text: str = "", speech: str = "") -> bool:
+    """Return True when an ack corresponds to arming camera recording (plays subtle ducked chime instead of speech)."""
+    for raw in (speech, text):
+        clean = re.sub(r"[^a-z0-9\s]", " ", str(raw or "").lower())
+        clean = re.sub(r"\s+", " ", clean).strip()
+        if not clean:
+            continue
+        if re.fullmatch(r"(?:guest\s+)?recording(?:\s+(?:rack|smith|smith wide|fly|fly machine|leg|leg machine))?", clean):
+            return True
+    return False
 
+
+def _load_wav_mono_pcm(
+    candidates: Sequence[Path],
+    *,
+    max_dur_sec: float = 0.42,
+    fallback_freqs: tuple[float, float] = (880.0, 1318.5),
+) -> tuple[np.ndarray, int]:
+    """Load and normalize the first available studio WAV chime, with clean exponential sine fallback."""
     for wav_p in candidates:
         if not wav_p.is_file():
             continue
@@ -730,11 +738,11 @@ def _load_commit_chime_pcm(root_dir: Path | None = None) -> tuple[np.ndarray, in
                 trim_len = (arr.size // ch) * ch
                 arr = arr[:trim_len].reshape(-1, ch).mean(axis=1)
             arr = arr.astype(np.float32, copy=False)
-            max_samples = int(round(sr * 0.42))
-            if arr.size > int(round(sr * 0.38)):
+            max_samples = int(round(sr * max_dur_sec))
+            if arr.size > int(round(sr * (max_dur_sec - 0.04))):
                 nz = np.flatnonzero(np.abs(arr) > 0.004)
                 tail_end = int(nz[-1]) + int(round(sr * 0.03)) if nz.size else int(round(sr * 0.28))
-                keep = min(arr.size, max(min(tail_end, max_samples), int(round(sr * 0.25))))
+                keep = min(arr.size, max(min(tail_end, max_samples), int(round(sr * 0.14))))
                 if keep < arr.size:
                     arr = arr[:keep].copy()
                     fade_n = min(int(round(sr * 0.010)), arr.size)
@@ -746,14 +754,36 @@ def _load_commit_chime_pcm(root_dir: Path | None = None) -> tuple[np.ndarray, in
             continue
 
     sr = 48_000
-    n = int(round(sr * 0.22))
-    t = np.linspace(0.0, 0.22, n, endpoint=False, dtype=np.float32)
-    env = np.exp(-14.0 * t).astype(np.float32)
+    n = int(round(sr * 0.18))
+    t = np.linspace(0.0, 0.18, n, endpoint=False, dtype=np.float32)
+    env = np.exp(-16.0 * t).astype(np.float32)
     fade_in = min(int(round(sr * 0.004)), n)
     if fade_in > 1:
         env[:fade_in] *= np.linspace(0.0, 1.0, fade_in, dtype=np.float32)
-    tone = (0.65 * np.sin(2.0 * np.pi * 880.0 * t) + 0.35 * np.sin(2.0 * np.pi * 1318.5 * t)) * env
+    tone = (0.65 * np.sin(2.0 * np.pi * fallback_freqs[0] * t) + 0.35 * np.sin(2.0 * np.pi * fallback_freqs[1] * t)) * env
     return tone.astype(np.float32), sr
+
+
+def _load_commit_chime_pcm(root_dir: Path | None = None) -> tuple[np.ndarray, int]:
+    """Load the studio set-commit chime WAV (custom override or Windows 11 studio chime)."""
+    candidates: list[Path] = []
+    if root_dir is not None:
+        candidates.append(Path(root_dir) / "sfx" / "commit_chime.wav")
+    candidates.append(Path(r"C:\Windows\Media\Windows Default.wav"))
+    return _load_wav_mono_pcm(candidates, max_dur_sec=0.42, fallback_freqs=(880.0, 1318.5))
+
+
+def _load_record_chime_pcm(root_dir: Path | None = None) -> tuple[np.ndarray, int]:
+    """Load a crisp, subtle studio click/chime WAV for camera record arming."""
+    candidates: list[Path] = []
+    if root_dir is not None:
+        candidates.append(Path(root_dir) / "sfx" / "record_chime.wav")
+    candidates.extend([
+        Path(r"C:\Windows\Media\Windows Menu Command.wav"),
+        Path(r"C:\Windows\Media\Windows Feed Discovered.wav"),
+        Path(r"C:\Windows\Media\Windows Default.wav"),
+    ])
+    return _load_wav_mono_pcm(candidates, max_dur_sec=0.22, fallback_freqs=(1046.5, 1567.98))
 
 
 _CUDA_DLL_HANDLES: list[Any] = []
@@ -1685,13 +1715,14 @@ class _NeuralTtsSynthesizer:
             self._kokoro = None
             self._kokoro_device = ""
 
-    @staticmethod
-    def _cache_key(text: str, voice: str, speed: float = 1.0) -> str:
+    @classmethod
+    def _cache_key(cls, text: str, voice: str, speed: float = 1.0) -> str:
         clean = re.sub(r"\s+", " ", text or "").strip().lower()
         sp = round(float(speed or 1.0), 2)
+        ver = "v2|" if cls.is_elevenlabs_voice(voice) else ""
         if abs(sp - 1.0) >= 0.01:
-            return hashlib.sha1(f"{voice}|@{sp:.2f}|{clean}".encode("utf-8")).hexdigest()
-        return hashlib.sha1(f"{voice}|{clean}".encode("utf-8")).hexdigest()
+            return hashlib.sha1(f"{ver}{voice}|@{sp:.2f}|{clean}".encode("utf-8")).hexdigest()
+        return hashlib.sha1(f"{ver}{voice}|{clean}".encode("utf-8")).hexdigest()
 
     def get_cached(self, text: str, voice: str, speed: float = 1.0) -> tuple[np.ndarray, int] | None:
         clean = re.sub(r"[\r\n]+", " ", str(text or "")).strip()
@@ -2532,7 +2563,9 @@ class RoomVoiceService:
         self._speak_fn = speak_fn
         self._chime_fn: Callable[[str], bool] | None = None
         self._commit_chime_cache: tuple[np.ndarray, int] | None = None
+        self._record_chime_cache: tuple[np.ndarray, int] | None = None
         self._last_commit_chime_mono: float = 0.0
+        self._last_record_chime_mono: float = 0.0
         self._last_ready_chime_mono: float = 0.0
         self._allow_hardware_audio = allow_hardware_audio
         self._house_audio_router = house_audio_router
@@ -4023,6 +4056,7 @@ class RoomVoiceService:
             }
 
         if isinstance(local_res, dict) and local_res.get("handled"):
+            cue_kind = str(local_res.get("cue") or "").strip().lower()
             speech_txt = str(local_res.get("speech") or "").strip()
             ack_txt = str(local_res.get("ackText") or speech_txt or "Done").strip()
             also_sse = bool(local_res.get("alsoEmitSse"))
@@ -4062,7 +4096,14 @@ class RoomVoiceService:
                     and self.context_readback
                     and (always_rb or self.cfg.room_command_readback)
                 )
-            if do_readback and speech_txt:
+            if do_readback and cue_kind == "record_chime":
+                with self.lock:
+                    if self._wake_duck_held:
+                        self._release_wake_duck_on_play_done = True
+                self._extend_wake_duck(5.0)
+                if not self.play_record_chime():
+                    self._release_wake_duck_async()
+            elif do_readback and speech_txt:
                 with self.lock:
                     if self._wake_duck_held:
                         self._release_wake_duck_on_play_done = True
@@ -4324,8 +4365,11 @@ class RoomVoiceService:
         spoke = False
         chime_played = False
         will_play = False
+        rec_arm_cue = is_record_arm_ack(text=text or "", speech=clean_speech)
         if do_readback:
-            if is_set_commit_ack(text=text or "", kind=kind, speech=clean_speech):
+            if rec_arm_cue:
+                will_play = True
+            elif is_set_commit_ack(text=text or "", kind=kind, speech=clean_speech):
                 will_play = (commit_mode == "chime") or bool(clean_speech)
             elif clean_speech:
                 will_play = True
@@ -4339,7 +4383,10 @@ class RoomVoiceService:
             self._extend_wake_duck(10.0 if keep_ducked_for_retry else 6.0)
 
         if do_readback:
-            if is_set_commit_ack(text=text or "", kind=kind, speech=clean_speech):
+            if rec_arm_cue:
+                chime_played = self.play_record_chime()
+                spoke = bool(chime_played)
+            elif is_set_commit_ack(text=text or "", kind=kind, speech=clean_speech):
                 if commit_mode == "chime":
                     chime_played = self.play_commit_chime()
                     spoke = bool(chime_played)
@@ -4578,6 +4625,11 @@ class RoomVoiceService:
                     self._play_pcm_blocking(
                         pcm, sr, lead_ms=lead_ms, tail_ms=tail_ms, target_peak=target_peak, kind="chime"
                     )
+                elif kind == "rec_chime":
+                    pcm, sr, lead_ms, tail_ms, target_peak = data
+                    self._play_pcm_blocking(
+                        pcm, sr, lead_ms=lead_ms, tail_ms=tail_ms, target_peak=target_peak, kind="rec_chime"
+                    )
                 elif kind == "ready_chime":
                     # Never interrupt or mute if user is already speaking their command tail ("Armory ... record this").
                     if self._detector.is_user_speaking():
@@ -4627,7 +4679,7 @@ class RoomVoiceService:
             except Exception as exc:
                 self.log.debug("Speaker worker error: %s", exc)
             finally:
-                if kind in ("pcm", "tts") and self._speaker_queue.empty():
+                if kind in ("pcm", "rec_chime", "tts") and self._speaker_queue.empty():
                     with self.lock:
                         should_rel = self._release_wake_duck_on_play_done
                     if should_rel:
@@ -4688,6 +4740,35 @@ class RoomVoiceService:
         return self._play_pcm_blocking(
             tone, sr, lead_ms=100, tail_ms=60, target_peak=0.28, kind="ready_chime", mute_mic=False
         )
+
+    def play_record_chime(self) -> bool:
+        """Play a brief, subtle studio click/chime over ducked music when arming camera recording."""
+        now_mono = time.monotonic()
+        with self.lock:
+            if (now_mono - self._last_record_chime_mono) < 1.5:
+                return True
+            self._last_record_chime_mono = now_mono
+        if self._chime_fn is not None:
+            return bool(self._chime_fn("record"))
+        if not self._allow_hardware_audio and self._house_audio_router is None:
+            return False
+        if self._resolve_speaker() is None and self._house_audio_router is None:
+            return False
+        with self.lock:
+            cached = self._record_chime_cache
+        if cached is None:
+            cached = _load_record_chime_pcm(self._root_dir)
+            with self.lock:
+                self._record_chime_cache = cached
+        pcm, sr = cached
+        if self._started:
+            try:
+                self._mute_until_mono = max(self._mute_until_mono, time.monotonic() + 0.45)
+                self._speaker_queue.put_nowait(("rec_chime", (pcm, sr, 140, 60, 0.72)))
+                return True
+            except queue.Full:
+                return False
+        return self._play_pcm_blocking(pcm, sr, lead_ms=140, tail_ms=60, target_peak=0.72, kind="rec_chime")
 
     def play_commit_chime(self) -> bool:
         """Play a crisp studio commit chime on PowerConf S330 / House Audio (~0.2-0.4s)."""
