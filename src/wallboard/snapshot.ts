@@ -102,6 +102,7 @@ export interface WallboardSetSlot {
   repsVal: string;
   repsPlaceholder: string;
   isGhost: boolean;
+  valueSource: 'logged' | 'rx' | 'prev' | 'empty';
   rpeText: string;
   hasPrev: boolean;
   prevText: string;
@@ -333,6 +334,7 @@ function formatSetSlot(
   u: 'lb' | 'kg',
   targeted = false,
   clip: WallboardSetClip | null = null,
+  hasRxLoad = false,
 ): WallboardSetSlot {
   let weightVal = '';
   let weightPlaceholder = `___ ${u}`;
@@ -353,6 +355,17 @@ function formatSetSlot(
     repsVal = x.r != null ? `${x.r} reps` : '';
   }
 
+  const isGhost = !x.done && !!(x.wAuto || x.rAuto);
+  const valueSource: WallboardSetSlot['valueSource'] = x.done
+    ? 'logged'
+    : (x.w == null && x.r == null)
+      ? 'empty'
+      : (hasRxLoad || !!x.rxLock)
+        ? 'rx'
+        : isGhost
+          ? 'prev'
+          : 'logged';
+
   return {
     label,
     state,
@@ -364,7 +377,8 @@ function formatSetSlot(
     weightPlaceholder,
     repsVal,
     repsPlaceholder,
-    isGhost: !x.done && !!(x.wAuto || x.rAuto),
+    isGhost,
+    valueSource,
     rpeText: x.rpe != null ? `@${x.rpe}` : '',
     hasPrev: !!prev,
     prevText: prev ? setText(prev, ex, u) : '',
@@ -522,7 +536,8 @@ function buildLiftStage(
           ? 'active'
           : 'queued';
       const prev = prevSetFor(prevSe, se, idx);
-      return formatSetSlot(x, setLab, state, ex, rx, prev, u, isActive && idx === curPtr.setIdx, inp.clipOf?.(x) ?? null);
+      const hasRxLoad = !!(rx.prescribedSets?.[idx]?.wKg != null || x.rxLock);
+      return formatSetSlot(x, setLab, state, ex, rx, prev, u, isActive && idx === curPtr.setIdx, inp.clipOf?.(x) ?? null, hasRxLoad);
     });
 
     stations.push({

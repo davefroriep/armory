@@ -50,6 +50,7 @@ export function syncLiftWorkout(meta: WorkoutMeta, s: LiftSession): Promise<Work
 }
 
 async function runSync(meta: WorkoutMeta, s: LiftSession): Promise<WorkoutMeta> {
+  if (meta.upload === 'done' && meta.patched && meta.activityId) return meta;
   const m = { ...meta };
   try {
     const samples = await getSamples(m.id);

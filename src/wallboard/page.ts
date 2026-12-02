@@ -112,13 +112,13 @@ export const WALLBOARD_HTML = `<!doctype html>
   .set-rows { display:flex; flex-direction:column; gap:6px; min-height:0; overflow:hidden; flex:1; justify-content:center; }
   .s-row { display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:12px; padding:6px 12px; border-radius:11px; background:rgba(7,11,18,.52); border:1px solid transparent; min-width:0; }
   .st-card.single .s-row { padding:9px 16px; gap:16px; }
-  .s-row.active { background:rgba(56,189,248,.12); border:1.5px solid var(--blue); }
+  .s-row.active { background:rgba(56,189,248,.14); border:1.5px solid var(--blue); }
   .s-row.done { background:rgba(15,23,36,.75); border-color:rgba(34,197,94,.22); }
-  .s-row.queued { opacity:.76; }
+  .s-row.queued { opacity:.94; }
 .s-row.hasclip { grid-template-columns:auto 1fr auto auto; }
 .s-clip { display:block; width:clamp(88px,9.2vw,134px); aspect-ratio:16/9; border-radius:8px; flex-shrink:0; }
 .s-cam-ic { width:clamp(30px,2.9vw,40px); height:clamp(24px,2.3vw,30px); border-radius:7px; border:2px solid var(--blue); background:rgba(56,189,248,.16); color:#7dd3fc; display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; }
-.s-cam-ic svg { width:62%; height:62%; display:block; }
+.s-cam-ic svg { width:68%; height:68%; display:block; }
 .s-cam-ic.rec { border-color:var(--red); background:rgba(239,68,68,.24); color:#fca5a5; box-shadow:0 0 14px rgba(239,68,68,.75); animation:recHaloPulse 1.4s ease-in-out infinite; }
 .s-cam-ic.saving { border-color:var(--amber); background:rgba(245,158,11,.22); color:#fde68a; box-shadow:0 0 12px rgba(245,158,11,.55); }
 .s-cam-ic.ready { border-color:var(--blue); background:rgba(56,189,248,.18); color:#7dd3fc; box-shadow:0 0 10px rgba(56,189,248,.4); }
@@ -129,18 +129,25 @@ export const WALLBOARD_HTML = `<!doctype html>
 .clip-el.ready { border-color:var(--blue); box-shadow:0 0 0 2px rgba(56,189,248,.4), 0 0 16px rgba(56,189,248,.75); }
 .clip-el img { width:100%; height:100%; object-fit:cover; display:block; }
   .s-tag { font-size:clamp(14px,1.35vw,19px); font-weight:800; letter-spacing:.05em; color:var(--mut); min-width:68px; font-variant-numeric:tabular-nums; white-space:nowrap; }
-  .s-row.active .s-tag { color:var(--blue); }
+  .s-row.active .s-tag { color:var(--blue); font-size:clamp(15px,1.5vw,21px); font-weight:900; }
   .s-slots { display:flex; align-items:center; gap:8px; flex-wrap:nowrap; min-width:0; overflow:hidden; font-variant-numeric:tabular-nums; }
   .s-x { font-size:clamp(17px,1.8vw,24px); font-weight:800; color:var(--mut); flex-shrink:0; }
+  .s-row.active .s-x { font-size:clamp(19px,2.05vw,28px); color:#cbd5e1; }
   .s-logged { font-size:clamp(21px,2.3vw,32px); font-weight:800; color:#fff; white-space:nowrap; }
+  .s-row.active .s-logged { font-size:clamp(24px,2.6vw,36px); }
   .st-card.single .s-logged { font-size:clamp(25px,2.8vw,38px); }
-  .s-queued { font-size:clamp(17px,1.85vw,25px); font-weight:700; color:rgba(168,186,210,.55); white-space:nowrap; }
+  .st-card.single .s-row.active .s-logged { font-size:clamp(28px,3.1vw,42px); }
+  .s-queued { font-size:clamp(17px,1.85vw,25px); font-weight:700; color:#a3b7d4; white-space:nowrap; }
+  .s-queued.rx { color:#7dd3fc; font-weight:800; }
   .st-card.single .s-queued { font-size:clamp(20px,2.2vw,30px); }
   .s-rpe { font-size:clamp(13px,1.35vw,18px); font-weight:800; color:#fde68a; background:rgba(245,158,11,.14); border:1px solid rgba(245,158,11,.35); padding:2px 8px; border-radius:999px; white-space:nowrap; flex-shrink:0; }
   .slot-box { padding:4px 12px; border-radius:9px; font-size:clamp(19px,2.15vw,30px); font-weight:800; letter-spacing:.01em; line-height:1.15; white-space:nowrap; }
+  .s-row.active .slot-box { padding:5px 14px; font-size:clamp(23px,2.55vw,35px); }
   .st-card.single .slot-box { padding:6px 16px; font-size:clamp(23px,2.6vw,36px); }
+  .st-card.single .s-row.active .slot-box { padding:7px 18px; font-size:clamp(27px,3vw,42px); }
   .slot-box.empty { border:2px dashed rgba(56,189,248,.8); background:rgba(7,11,18,.88); color:#7dd3fc; }
-  .slot-box.ghost { border:1.5px dashed rgba(148,163,184,.34); background:rgba(7,11,18,.55); color:rgba(186,204,228,.62); font-weight:700; }
+  .slot-box.ghost { border:1.5px dashed rgba(148,163,184,.58); background:rgba(15,23,36,.88); color:#c5d5ea; font-weight:700; font-style:italic; }
+  .slot-box.rx { border:1.5px solid rgba(56,189,248,.68); background:rgba(56,189,248,.14); color:#7dd3fc; font-weight:800; }
   .slot-box.filled { border:2px solid rgba(56,189,248,.85); background:rgba(56,189,248,.16); color:#fff; }
   .slot-box.bw { border:1px solid var(--line); background:var(--card); color:var(--mut); }
   .wb-chk { width:clamp(24px,2.3vw,30px); height:clamp(24px,2.3vw,30px); border-radius:7px; border:2px solid rgba(148,163,184,.42); background:rgba(7,11,18,.6); display:inline-flex; align-items:center; justify-content:center; font-size:clamp(15px,1.55vw,21px); font-weight:900; color:transparent; flex-shrink:0; }
@@ -284,8 +291,11 @@ export const WALLBOARD_HTML = `<!doctype html>
     .s-clip { width:clamp(72px,11vh,104px); }
     .s-cam-ic { width:26px; height:22px; border-radius:6px; border-width:1.5px; }
     .s-tag { font-size:clamp(12px,1.9vh,15px); min-width:56px; }
+    .s-row.active .s-tag { font-size:clamp(13px,2.1vh,16px); }
     .slot-box { padding:3px 10px; font-size:clamp(15px,2.6vh,21px); border-width:1.5px; }
+    .s-row.active .slot-box { padding:4px 12px; font-size:clamp(17px,2.95vh,24px); }
     .st-card.single .slot-box { padding:4px 12px; font-size:clamp(17px,3vh,25px); }
+    .st-card.single .s-row.active .slot-box { padding:5px 14px; font-size:clamp(20px,3.4vh,29px); }
     .s-logged { font-size:clamp(16px,2.75vh,23px); }
     .st-card.single .s-logged { font-size:clamp(18px,3.1vh,26px); }
     .s-queued { font-size:clamp(14px,2.2vh,18px); }
@@ -507,7 +517,7 @@ function clipPlaceholder(c) {
 function clipIconHtml(c) {
   const st = c.state === 'rec' ? 'rec' : c.state === 'saving' ? 'saving' : 'ready';
   const lbl = st === 'rec' ? 'Recording' : st === 'saving' ? 'Saving clip' : 'Clip saved';
-  return '<span class="s-cam-ic ' + st + '" aria-label="' + lbl + '"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15 8a2 2 0 0 1 2 2v.38l3.11-2.07A1 1 0 0 1 21.5 9.15v5.7a1 1 0 0 1-1.39.84L17 13.62V14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2h10z"/></svg></span>';
+  return '<span class="s-cam-ic ' + st + '" aria-label="' + lbl + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3.5"/></svg></span>';
 }
 function syncClips() {
   if (!clipLayer) return;
@@ -678,17 +688,18 @@ function render(st) {
           ? (slot.repsVal ? slot.weightVal + ' × ' + slot.repsVal : slot.weightVal)
           : ((slot.weightVal && slot.repsVal) ? slot.weightVal + ' × ' + slot.repsVal : '—');
       return '<div class="s-row queued"><span class="s-tag">' + esc(tagTxt) + '</span>'
-        + '<div class="s-slots"><span class="s-queued">' + esc(qTxt) + '</span>'
+        + '<div class="s-slots"><span class="s-queued' + (slot.valueSource === 'rx' ? ' rx' : '') + '">' + esc(qTxt) + '</span>'
         + (slot.rpeText ? '<span class="s-rpe">' + esc(slot.rpeText) + '</span>' : '')
         + '</div><span class="wb-chk"></span></div>';
     }
+    const isRx = slot.valueSource === 'rx';
     const showWeightBox = exType !== 'time' || !!slot.weightVal;
     let wCls = 'slot-box ';
     if (exType === 'bodyweight' && !slot.isGhost && slot.weightVal === 'BW') wCls += 'bw';
     else if (!slot.weightVal) wCls += 'empty';
-    else wCls += slot.isGhost ? 'ghost' : 'filled';
+    else wCls += isRx ? 'rx' : slot.isGhost ? 'ghost' : 'filled';
     const wTxt = slot.weightVal || slot.weightPlaceholder;
-    const rCls = 'slot-box ' + (!slot.repsVal ? 'empty' : slot.isGhost ? 'ghost' : 'filled');
+    const rCls = 'slot-box ' + (!slot.repsVal ? 'empty' : isRx ? 'rx' : slot.isGhost ? 'ghost' : 'filled');
     const rTxt = slot.repsVal || slot.repsPlaceholder;
     const slotsHtml = (showWeightBox ? '<span class="' + wCls + '">' + esc(wTxt) + '</span><span class="s-x">×</span>' : '')
       + '<span class="' + rCls + '">' + esc(rTxt) + '</span>'

@@ -10,7 +10,15 @@ vi.stubGlobal('localStorage', {
   removeItem: (k: string) => void store.delete(k),
 });
 
+vi.mock('../src/store/db', () => ({
+  getMeta: vi.fn(async () => undefined),
+  getSamples: vi.fn(async () => []),
+  putMeta: vi.fn(async () => {}),
+  replaceSamples: vi.fn(async () => {}),
+}));
+
 const { createManualActivity, patchActivity } = await import('../src/intervals/api');
+const { syncLiftWorkout } = await import('../src/lifts/intervals');
 const { updateSettings } = await import('../src/store/settings');
 
 describe('Intervals.icu manual lift activity', () => {
@@ -56,5 +64,43 @@ describe('Intervals.icu manual lift activity', () => {
     globalThis.fetch = vi.fn(async () => new Response('nope', { status: 401 })) as unknown as typeof fetch;
     await expect(createManualActivity({ startLocalIso: 'x', name: 'n', description: '', seconds: 60, type: 'WeightTraining', externalId: 'e', pairedEventId: null }))
       .rejects.toThrow(/HTTP 401/);
+  });
+
+  it('skips duplicate Intervals.icu network calls when already uploaded and patched', async () => {
+    const meta = {
+      id: 's_idem',
+      equipment: 'strength' as const,
+      programId: 'strength',
+      name: 'Upper 2',
+      startEpochMs: 1_000_000,
+      status: 'saved' as const,
+      seconds: 3000,
+      kj: 0,
+      avgW: 0,
+      maxW: 0,
+      avgHr: 113,
+      maxHr: 148,
+      rpe: 5,
+      eventId: null,
+      upload: 'done' as const,
+      patched: true,
+      activityId: 'i217179404',
+      lastError: null,
+    };
+    const sess = {
+      id: 's_idem',
+      name: 'Upper 2',
+      routineId: null,
+      eventId: null,
+      startMs: 1_000_000,
+      endMs: 4_000_000,
+      status: 'done' as const,
+      exs: [],
+      rpe: 5,
+      bwKg: 88.5,
+    };
+    const out = await syncLiftWorkout(meta, sess);
+    expect(out.activityId).toBe('i217179404');
+    expect(calls).toHaveLength(0);
   });
 });

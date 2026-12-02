@@ -1070,6 +1070,7 @@ function build(root: HTMLElement, id?: string): () => void {
     });
 
   const finish = async (skipConfirm = false): Promise<boolean> => {
+    if (finishing) return false;
     if (edit) { allowNextRoute(); location.hash = `#/strength/workout/${s.id}`; return true; }
     if (!s.exs.some(hasLogged)) return discardCurrentWorkout();
     if (!skipConfirm) {
@@ -1106,6 +1107,7 @@ function build(root: HTMLElement, id?: string): () => void {
       }
     }
     finishing = true;
+    root.querySelectorAll<HTMLButtonElement>('[data-act="finish"]').forEach((b) => { b.disabled = true; });
     allowNextRoute();
     const done = await active.finish();
     location.replace(done ? `#/strength/summary/${done.session.id}` : '#/');

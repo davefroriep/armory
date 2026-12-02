@@ -409,7 +409,12 @@ class GymCamController {
   async sessionFinish(s: LiftSession): Promise<void> {
     this.armed = null;
     this.guestArmed = null;
+    this.changed.emit();
     if (!this.online) return;
+    // Wait in the background so any in-flight clip finishes encoding before closing OptiPlex session segments.
+    if (this.savingSetId || this.savingGuest) {
+      await this.waitUntilSaved(120_000);
+    }
     await this.postJson('/api/session/stop', { sessionId: s.camSessionId ?? s.id, discard: false });
     this.recording = false;
     this.paused = false;
@@ -586,11 +591,14 @@ class GymCamController {
   private async persistClipFromServer(target: GymCamTarget, clip: ClipApiResponse): Promise<VideoMeta | null> {
     const lanUrl = this.resolveLanUrl(clip.lanUrl);
     if (!lanUrl) return null;
+    const liveSession = lifts.sessions.get(target.session.id) ?? target.session;
+    const liveSe = liveSession.exs.find((x) => x.uid === target.se.uid) ?? target.se;
+    const liveSet = liveSe.sets.find((x) => x.id === target.set.id) ?? target.set;
     const meta: VideoMeta = {
       id: uid(),
-      sessionId: target.session.id,
-      exId: target.se.exId,
-      setId: target.set.id,
+      sessionId: liveSession.id,
+      exId: liveSe.exId,
+      setId: liveSet.id,
       ms: Date.now(),
       mime: 'video/mp4',
       bytes: clip.bytes ?? 0,
@@ -607,8 +615,10 @@ class GymCamController {
       ...(clip.driveUrl ? { uri: clip.driveUrl } : {}),
     };
     await lifts.addVideo(meta);
-    target.set.vids = [...(target.set.vids ?? []), meta.id];
-    lifts.saveSession(target.session, true);
+    if (!(liveSet.vids ?? []).includes(meta.id)) {
+      liveSet.vids = [...(liveSet.vids ?? []), meta.id];
+    }
+    lifts.saveSession(liveSession, true);
     this.changed.emit();
     return meta;
   }
@@ -616,15 +626,17 @@ class GymCamController {
   async stopAndSaveArmed(s: LiftSession, se: SessionEx, set: LiftSet): Promise<VideoMeta[]> {
     this.lastSkippedShort = false;
     if (!this.armed || this.armed.setId !== set.id || this.savingSetId === set.id) return [];
-    const { startEpochMs: startMs, camera, cameras } = this.armed;
+    const { startEpochMs: rawStartMs, camera, cameras } = this.armed;
     const rawNowMs = this.serverNowMs();
-    if (rawNowMs - startMs < 3000) {
+    if (rawNowMs - rawStartMs < 3000) {
       this.armed = null;
       this.lastSkippedShort = true;
       this.changed.emit();
       void this.postJson('/api/clip/cancel', {}, 3000);
       return [];
     }
+    const maxArmedMs = 180_000;
+    const startMs = rawNowMs - rawStartMs > maxArmedMs ? rawNowMs - 75_000 : rawStartMs;
     const camList = normalizeCamList(cameras?.length ? cameras : camera);
     const effCams = camList.length ? camList : [DEFAULT_FALLBACK_CAM];
     const endMs = Math.max(startMs + 1000, rawNowMs);

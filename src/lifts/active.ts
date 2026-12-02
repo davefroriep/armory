@@ -53,6 +53,7 @@ class ActiveWorkout {
   private runToken = 0;
   private restSyncOff: (() => void) | null = null;
   private wavCached = false;
+  private finishingPromise: Promise<{ session: LiftSession; meta: WorkoutMeta; sync: Promise<WorkoutMeta> } | null> | null = null;
 
   get session(): LiftSession | undefined {
     return lifts.active;
@@ -342,63 +343,70 @@ class ActiveWorkout {
   // ---------- end ----------
   /** Finish: drop unlogged sets, freeze the HR recording, save, and kick off the Intervals.icu upload. */
   async finish(): Promise<{ session: LiftSession; meta: WorkoutMeta; sync: Promise<WorkoutMeta> } | null> {
+    if (this.finishingPromise) return this.finishingPromise;
     const s = this.session;
-    if (!s) return null;
+    if (!s || s.status === 'done') return null;
     if (!s.exs.some(hasLogged)) {
       await this.discard();
       return null;
     }
-    // A clip still turning yellow -> blue must land on its set before the session is frozen/closed.
-    await gymCam.waitUntilSaved(120_000);
-    s.endMs = Date.now();
-    resumeSessionClock(s, s.endMs);
-    if (!s.bwKg) s.bwKg = getSettings().weightKg;
-    pruneUnlogged(s);
-    s.status = 'done';
-    const rec = this.rec;
-    const el = elapsedSessionSec(s, s.endMs);
-    const elSec = Math.round(el);
-    let meta: WorkoutMeta;
-    if (rec) {
-      rec.meta.startEpochMs = s.startMs;
-      if (rec.samples.length > elSec + 1) rec.trimTo(elSec);
-      rec.tick(el, 0, s.endMs);
-      meta = rec.finalize();
-      meta.seconds = elSec;
-    } else {
-      const prevMeta = await getMeta(s.id);
-      if (prevMeta) {
-        const prevSamples = await getSamples(s.id);
-        const trimmed = prevSamples.length > elSec + 1 ? compactSamplesToDuration(prevSamples, elSec) : prevSamples;
-        if (trimmed.length !== prevSamples.length) await replaceSamples(s.id, trimmed);
-        meta = new Recorder(
-          s.id, 'strength', 'strength', s.name, s.eventId, getSettings().hrMax,
-          { meta: prevMeta, samples: trimmed },
-        ).finalize();
-        meta.startEpochMs = s.startMs;
+    const job = (async (): Promise<{ session: LiftSession; meta: WorkoutMeta; sync: Promise<WorkoutMeta> } | null> => {
+      s.endMs = Date.now();
+      resumeSessionClock(s, s.endMs);
+      if (!s.bwKg) s.bwKg = getSettings().weightKg;
+      pruneUnlogged(s);
+      s.status = 'done';
+      const rec = this.rec;
+      const el = elapsedSessionSec(s, s.endMs);
+      const elSec = Math.round(el);
+      let meta: WorkoutMeta;
+      if (rec) {
+        rec.meta.startEpochMs = s.startMs;
+        if (rec.samples.length > elSec + 1) rec.trimTo(elSec);
+        rec.tick(el, 0, s.endMs);
+        meta = rec.finalize();
         meta.seconds = elSec;
       } else {
-        meta = {
-          id: s.id, equipment: 'strength', programId: 'strength', name: s.name,
-          startEpochMs: s.startMs, status: 'saved', seconds: elSec,
-          kj: 0, avgW: 0, maxW: 0, avgHr: 0, maxHr: 0, rpe: null,
-          eventId: s.eventId, upload: 'pending', patched: false, activityId: null, lastError: null,
-        };
+        const prevMeta = await getMeta(s.id);
+        if (prevMeta) {
+          const prevSamples = await getSamples(s.id);
+          const trimmed = prevSamples.length > elSec + 1 ? compactSamplesToDuration(prevSamples, elSec) : prevSamples;
+          if (trimmed.length !== prevSamples.length) await replaceSamples(s.id, trimmed);
+          meta = new Recorder(
+            s.id, 'strength', 'strength', s.name, s.eventId, getSettings().hrMax,
+            { meta: prevMeta, samples: trimmed },
+          ).finalize();
+          meta.startEpochMs = s.startMs;
+          meta.seconds = elSec;
+        } else {
+          meta = {
+            id: s.id, equipment: 'strength', programId: 'strength', name: s.name,
+            startEpochMs: s.startMs, status: 'saved', seconds: elSec,
+            kj: 0, avgW: 0, maxW: 0, avgHr: 0, maxHr: 0, rpe: null,
+            eventId: s.eventId, upload: 'pending', patched: false, activityId: null, lastError: null,
+          };
+        }
       }
+      meta.name = s.name;
+      meta.planSlot = s.planSlot ?? null;
+      meta.status = 'saved';
+      meta.upload = 'pending';
+      meta.rpe = null;
+      meta.patched = false;
+      await putMeta(meta);
+      lifts.saveSession(s, true);
+      if (s.planSlot) calendar.markSlotDoneEarly(s.planSlot, null, localDate(new Date(s.startMs)));
+      this.teardown();
+      void gymCam.sessionFinish(s);
+      const sync = syncWorkout(meta);
+      return { session: s, meta, sync };
+    })();
+    this.finishingPromise = job;
+    try {
+      return await job;
+    } finally {
+      if (this.finishingPromise === job) this.finishingPromise = null;
     }
-    meta.name = s.name;
-    meta.planSlot = s.planSlot ?? null;
-    meta.status = 'saved';
-    meta.upload = 'pending';
-    meta.rpe = null;
-    meta.patched = false;
-    await putMeta(meta);
-    lifts.saveSession(s, true);
-    if (s.planSlot) calendar.markSlotDoneEarly(s.planSlot, null, localDate(new Date(s.startMs)));
-    this.teardown();
-    void gymCam.sessionFinish(s);
-    const sync = syncWorkout(meta);
-    return { session: s, meta, sync };
   }
 
   async discard(): Promise<void> {
