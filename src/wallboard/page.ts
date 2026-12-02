@@ -53,6 +53,10 @@ export const WALLBOARD_HTML = `<!doctype html>
   .mic { display:inline-flex; align-items:center; gap:8px; padding:6px 14px; border-radius:999px; border:1px solid var(--line); background:var(--card); font-size:clamp(12px,1.3vw,16px); color:var(--mut); font-weight:600; }
   .mic.on { color:#86efac; border-color:rgba(34,197,94,.5); background:rgba(34,197,94,.12); }
   .mic.armed { color:#67e8f9; border-color:var(--cyan); background:rgba(34,211,238,.2); box-shadow:0 0 20px rgba(34,211,238,.35); }
+  .ck-pill { display:inline-flex; align-items:center; gap:8px; padding:6px 13px; border-radius:999px; border:1.5px solid rgba(239,68,68,.7); background:rgba(127,29,29,.35); color:#fecaca; font-size:clamp(12px,1.25vw,15px); font-weight:800; letter-spacing:.05em; font-variant-numeric:tabular-nums; text-transform:uppercase; }
+  .ck-pill .dot { background:#ef4444; box-shadow:0 0 8px rgba(239,68,68,.75); }
+  .ck-pill.on { border-color:rgba(34,197,94,.68); background:rgba(34,197,94,.16); color:#bbf7d0; }
+  .ck-pill.on .dot { background:#22c55e; box-shadow:0 0 8px rgba(34,197,94,.75); }
   .dot { width:9px; height:9px; border-radius:50%; background:currentColor; }
   .clk { font-variant-numeric:tabular-nums; font-size:clamp(18px,2.2vw,28px); font-weight:700; color:var(--mut); }
   .vtoast { display:inline-flex; align-items:center; max-width:100%; padding:5px 14px; border-radius:999px; font-size:clamp(12px,1.4vw,17px); font-weight:800; letter-spacing:.02em; line-height:1.15; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; background:rgba(34,197,94,.18); border:1.5px solid var(--green); color:#dcfce7; }
@@ -114,14 +118,12 @@ export const WALLBOARD_HTML = `<!doctype html>
 .s-row.hasclip { grid-template-columns:auto 1fr auto auto; }
 .s-clip { display:block; width:clamp(84px,9.5vw,136px); aspect-ratio:16/9; border-radius:8px; }
 #clipLayer { position:fixed; left:0; top:0; width:0; height:0; z-index:30; pointer-events:none; }
-.clip-el { position:fixed; box-sizing:border-box; border-radius:8px; overflow:hidden; border:2px solid var(--blue); background:#05080d; }
-.clip-el.rec { border-color:var(--red); box-shadow:0 0 14px rgba(239,68,68,.6); }
-.clip-el.saving { border-color:var(--amber); box-shadow:0 0 14px rgba(245,158,11,.5); }
-.clip-el.ready { border-color:var(--blue); }
-.clip-el img, .clip-el video { width:100%; height:100%; object-fit:cover; display:block; }
-.clip-el b { position:absolute; left:3px; top:3px; font-size:10px; font-weight:900; letter-spacing:.06em; padding:1px 6px; border-radius:4px; background:rgba(0,0,0,.65); color:#fff; }
-.clip-el.rec b { background:var(--red); }
-.clip-el.saving b { background:var(--amber); color:#111; }  .s-tag { font-size:clamp(11px,1.15vw,15px); font-weight:800; letter-spacing:.06em; color:var(--mut); min-width:58px; font-variant-numeric:tabular-nums; }
+.clip-el { position:fixed; box-sizing:border-box; border-radius:8px; overflow:hidden; border:3px solid var(--blue); background:#05080d; transition:border-color .18s ease, box-shadow .18s ease; }
+.clip-el.rec { border-color:var(--red); box-shadow:0 0 0 2px rgba(239,68,68,.45), 0 0 18px rgba(239,68,68,.85); }
+.clip-el.saving { border-color:var(--amber); box-shadow:0 0 0 2px rgba(245,158,11,.45), 0 0 18px rgba(245,158,11,.8); }
+.clip-el.ready { border-color:var(--blue); box-shadow:0 0 0 2px rgba(56,189,248,.4), 0 0 16px rgba(56,189,248,.75); }
+.clip-el img { width:100%; height:100%; object-fit:cover; display:block; }
+  .s-tag { font-size:clamp(11px,1.15vw,15px); font-weight:800; letter-spacing:.06em; color:var(--mut); min-width:58px; font-variant-numeric:tabular-nums; }
   .s-row.active .s-tag { color:var(--blue); }
   .s-slots { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-variant-numeric:tabular-nums; }
   .s-x { font-size:clamp(14px,1.6vw,22px); font-weight:800; color:var(--mut); }
@@ -415,11 +417,56 @@ function markFresh() {
 
 const clipLayer = document.getElementById('clipLayer');
 const clipEls = new Map();
-const CLIP_TAG = { rec: 'REC', saving: 'SAVING', ready: '' };
+function clickerPillInfo(ck) {
+  if (!ck) return null;
+  const timeoutSec = Math.max(60, Number(ck.timeoutSec) || 600);
+  const lastSeen = Number(ck.lastSeenMs) || 0;
+  const connected = lastSeen > 0 ? (Date.now() - lastSeen) < timeoutSec * 1000 : !!ck.connected;
+  const batt = ck.battPct != null && isFinite(Number(ck.battPct)) ? Math.round(Number(ck.battPct)) : null;
+  const label = connected && batt != null ? ('CLICKER · ' + batt + '%') : 'CLICKER';
+  return { connected, label };
+}
+function fixStreamCamUrl(raw, cam) {
+  if (!raw) return '';
+  if (raw.indexOf('camera=&') >= 0 || /camera=$/.test(raw)) {
+    return raw.replace('camera=', 'camera=' + encodeURIComponent(cam || ''));
+  }
+  return raw;
+}
+function deriveClipThumbUrl(rawUrl) {
+  if (!rawUrl) return '';
+  const idx = rawUrl.indexOf('/clips/');
+  if (idx < 0) return '';
+  const prefix = rawUrl.slice(0, idx);
+  const lanUrl = rawUrl.slice(idx).split('?')[0];
+  return prefix + '/api/clip/thumb?lanUrl=' + encodeURIComponent(lanUrl) + '&w=360';
+}
+function deriveSnapUrl(rawLiveUrl, cam, stamp) {
+  if (!rawLiveUrl) return '';
+  const idx = rawLiveUrl.indexOf('/api/');
+  const prefix = idx >= 0 ? rawLiveUrl.slice(0, idx) : '';
+  return prefix + '/api/snapshot?camera=' + encodeURIComponent(cam || '') + '&t=' + (stamp || Date.now());
+}
+function freezeImgToDataUrl(img) {
+  try {
+    if (!img || !img.naturalWidth || !img.naturalHeight) return '';
+    const c = document.createElement('canvas');
+    c.width = img.naturalWidth;
+    c.height = img.naturalHeight;
+    const ctx = c.getContext('2d');
+    if (!ctx) return '';
+    ctx.drawImage(img, 0, 0);
+    return c.toDataURL('image/jpeg', 0.85);
+  } catch {
+    return '';
+  }
+}
 function clipPlaceholder(c) {
-  const live = c.state !== 'ready';
-  const key = (live ? 'live|' + (c.liveUrl || '') : 'vid|' + (c.url || ''));
-  return '<span class="s-clip" data-ck="' + esc(key) + '" data-st="' + esc(c.state) + '" data-src="' + esc(live ? c.liveUrl : c.url) + '" data-cam="' + esc(c.camera || '') + '" data-ts="' + (c.trimStartSec || 0) + '" data-te="' + (c.trimEndSec || 0) + '"></span>';
+  const key = c.setId ? ('set|' + c.setId) : ('cam|' + (c.camera || '') + '|' + (c.url || c.thumbUrl || c.liveUrl || ''));
+  const live = fixStreamCamUrl(c.liveUrl || '', c.camera || '');
+  const freeze = c.freezeUrl || (c.state === 'saving' ? deriveSnapUrl(live, c.camera || '', 0) : '');
+  const thumb = c.thumbUrl || deriveClipThumbUrl(c.url || '');
+  return '<span class="s-clip" data-ck="' + esc(key) + '" data-st="' + esc(c.state) + '" data-live="' + esc(live) + '" data-freeze="' + esc(freeze) + '" data-thumb="' + esc(thumb) + '" data-cam="' + esc(c.camera || '') + '"></span>';
 }
 function syncClips() {
   if (!clipLayer) return;
@@ -430,42 +477,81 @@ function syncClips() {
     dup[baseKey] = (dup[baseKey] || 0) + 1;
     const key = baseKey + '#' + dup[baseKey];
     const st = ph.getAttribute('data-st') || 'ready';
-    const src = ph.getAttribute('data-src') || '';
-    if (!src) return;
+    const cam = ph.getAttribute('data-cam') || '';
+    const liveSrc = ph.getAttribute('data-live') || '';
+    const freezeSrc = ph.getAttribute('data-freeze') || '';
+    const thumbSrc = ph.getAttribute('data-thumb') || '';
     const r = ph.getBoundingClientRect();
     if (r.width < 4 || r.height < 4) return;
     seen.add(key);
     let el = clipEls.get(key);
+    let img = el ? el.querySelector('img') : null;
     if (!el) {
       el = document.createElement('div');
-      const live = st !== 'ready';
-      const media = document.createElement(live ? 'img' : 'video');
-      if (live) { media.src = src; }
-      else {
-        media.muted = true; media.loop = true; media.autoplay = true; media.playsInline = true; media.preload = 'auto';
-        const ts = Number(ph.getAttribute('data-ts')) || 0;
-        const te = Number(ph.getAttribute('data-te')) || 0;
-        media.src = src;
-        if (ts > 0) media.addEventListener('loadedmetadata', () => { try { media.currentTime = ts; } catch (e) {} });
-        if (te > ts) media.addEventListener('timeupdate', () => { if (media.currentTime >= te) { try { media.currentTime = ts; } catch (e) {} } });
-        media.addEventListener('canplay', () => { media.play().catch(() => {}); });
+      img = document.createElement('img');
+      img.alt = '';
+      img.decoding = 'async';
+      if ((location.protocol === 'http:' || location.protocol === 'https:') && location.origin !== 'null') {
+        img.crossOrigin = 'anonymous';
       }
-      const tag = document.createElement('b');
-      el.appendChild(media); el.appendChild(tag);
+      el.appendChild(img);
       clipLayer.appendChild(el);
       clipEls.set(key, el);
     }
-    el.className = 'clip-el ' + st;
-    const tag = el.querySelector('b');
-    if (tag) {
-      const cam = ph.getAttribute('data-cam') || '';
-      tag.textContent = st === 'ready' ? (cam || '✓') : CLIP_TAG[st] + (cam ? ' · ' + cam : '');
+    const prevSt = el.getAttribute('data-prev-st') || '';
+    if (st === 'rec') {
+      if (liveSrc && el.getAttribute('data-src-applied') !== ('rec:' + liveSrc)) {
+        img.src = liveSrc;
+        el.setAttribute('data-src-applied', 'rec:' + liveSrc);
+      }
+    } else if (st === 'saving') {
+      if (prevSt !== 'saving') {
+        const frozen = prevSt === 'rec' ? freezeImgToDataUrl(img) : '';
+        if (frozen) {
+          img.src = frozen;
+          el.setAttribute('data-src-applied', 'saving:frozen');
+        } else {
+          const snap = freezeSrc || deriveSnapUrl(liveSrc, cam, Date.now());
+          if (snap) {
+            img.src = snap;
+            el.setAttribute('data-src-applied', 'saving:' + snap);
+          }
+        }
+      }
+    } else {
+      if (thumbSrc && el.getAttribute('data-src-applied') !== ('ready:' + thumbSrc)) {
+        const hadImage = !!(img.getAttribute('src') && img.naturalWidth > 0);
+        if (hadImage) {
+          const targetEl = el;
+          const targetImg = img;
+          const expectedTag = 'ready:' + thumbSrc;
+          targetEl.setAttribute('data-src-applied', expectedTag);
+          const pre = new Image();
+          if ((location.protocol === 'http:' || location.protocol === 'https:') && location.origin !== 'null') {
+            pre.crossOrigin = 'anonymous';
+          }
+          pre.onload = () => {
+            if (targetEl.getAttribute('data-src-applied') === expectedTag) targetImg.src = thumbSrc;
+          };
+          pre.src = thumbSrc;
+        } else {
+          img.src = thumbSrc;
+          el.setAttribute('data-src-applied', 'ready:' + thumbSrc);
+        }
+      }
     }
+    el.setAttribute('data-prev-st', st);
+    el.className = 'clip-el ' + st;
     el.style.left = r.left + 'px'; el.style.top = r.top + 'px';
     el.style.width = r.width + 'px'; el.style.height = r.height + 'px';
   });
   clipEls.forEach((el, key) => {
-    if (!seen.has(key)) { el.remove(); clipEls.delete(key); }
+    if (!seen.has(key)) {
+      const img = el.querySelector('img');
+      if (img) { img.removeAttribute('src'); img.src = ''; }
+      el.remove();
+      clipEls.delete(key);
+    }
   });
 }
 window.addEventListener('resize', () => { syncClips(); });
@@ -506,6 +592,10 @@ function render(st) {
   } else if (isCamSaving) {
     recBadge = '<div class="rec-pill saving"><i class="dot"></i><span>' + (cam.guest ? 'SAVING GUEST…' : 'SAVING CLIP…') + '</span></div>';
   }
+  const ckInfo = clickerPillInfo(st.clicker);
+  const clickerBadge = ckInfo
+    ? '<div class="ck-pill' + (ckInfo.connected ? ' on' : '') + '" id="ckPill"><i class="dot"></i><span>' + esc(ckInfo.label) + '</span></div>'
+    : '';
   const banner = st.mode === 'lift' && v.banner ? '<div class="vtoast ' + esc(v.banner.kind) + '">' + esc(v.banner.text) + '</div>' : '';
 
   const hr = st.hr || {};
@@ -678,7 +768,7 @@ function render(st) {
       + '<div class="col">' + hrHtml + '<section class="card" style="flex:1;display:flex;flex-direction:column;gap:10px"><div class="kicker' + (allDoneToday ? ' done' : '') + '">' + schedKicker + '</div>' + items + '</section></div></div>';
   }
 
-  app.innerHTML = '<div class="top"><div class="brand"><b>ARMORY FIT</b>' + modePill + sincePill + '</div><div class="top-mid">' + banner + '</div><div class="top-r">' + recBadge + micBadge + '<div class="clk">' + esc(nowStr) + '</div></div></div>' + main;
+  app.innerHTML = '<div class="top"><div class="brand"><b>ARMORY FIT</b>' + modePill + sincePill + '</div><div class="top-mid">' + banner + '</div><div class="top-r">' + recBadge + clickerBadge + micBadge + '<div class="clk">' + esc(nowStr) + '</div></div></div>' + main;
   syncClips();
   requestAnimationFrame(syncClips);
 }
@@ -741,6 +831,15 @@ setInterval(() => {
     const sbEl = document.getElementById('staleBanner');
     const agoT = new Date(lastRxMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
     if (sbEl) sbEl.textContent = 'PHONE PAUSED · last update ' + agoT;
+  }
+  if (lastState && lastState.clicker) {
+    const ckEl = document.getElementById('ckPill');
+    const ckInf = clickerPillInfo(lastState.clicker);
+    if (ckEl && ckInf) {
+      ckEl.className = 'ck-pill' + (ckInf.connected ? ' on' : '');
+      const sp = ckEl.querySelector('span');
+      if (sp) sp.textContent = ckInf.label;
+    }
   }
   if (lastState && lastState.mode === 'standby' && lastState.standby && lastState.standby.ymd) {
     const localToday = nowD.getFullYear() + '-' + String(nowD.getMonth() + 1).padStart(2, '0') + '-' + String(nowD.getDate()).padStart(2, '0');

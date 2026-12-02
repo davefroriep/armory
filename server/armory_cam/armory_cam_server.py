@@ -102,6 +102,7 @@ DEFAULT_BACKUP247_CHUNK_SEC = 300
 DEFAULT_BACKUP247_MAX_RAW_GB = 90.0
 DEFAULT_ADB_PORT = 5555
 DEFAULT_IDLE_SLEEP_SEC = 600
+CLICKER_CONNECT_TIMEOUT_SEC = 600
 DEFAULT_SCRUB_THUMB_W = 280
 DEFAULT_SCRUB_THUMB_Q = 58
 THUMB_RAW_MAX_W = 720
@@ -1749,21 +1750,64 @@ def encode_thumb_data_url(frame: np.ndarray, max_w: int = 200, quality: int = 65
     return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
 
 
-def extract_video_thumb(video_path: Path) -> str:
+def select_clip_thumbnail_frame(video_path: Path) -> np.ndarray | None:
+    """Select the highest-motion mid-set frame (25%..75%), falling back to exact center frame for static holds."""
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
-        return ""
+        return None
     try:
         total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        if total > 2:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, min(total // 2, 30))
-        ok, frm = cap.read()
-        if not ok or frm is None:
+        if total < 8:
+            mid = max(0, total // 2)
+            if mid > 0:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, mid)
+            ok, frm = cap.read()
+            if (not ok or frm is None) and mid > 0:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                ok, frm = cap.read()
+            return frm if ok and frm is not None else None
+
+        fracs = (0.25, 0.33, 0.42, 0.50, 0.58, 0.67, 0.75)
+        sampled: list[tuple[float, np.ndarray, np.ndarray]] = []
+        for frac in fracs:
+            idx = max(0, min(total - 1, int(round(frac * (total - 1)))))
+            cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+            ok, frm = cap.read()
+            if not ok or frm is None:
+                continue
+            small = cv2.resize(frm, (160, 90), interpolation=cv2.INTER_AREA)
+            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+            sampled.append((frac, frm, gray))
+
+        if not sampled:
             cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
             ok, frm = cap.read()
-        return encode_thumb_data_url(frm) if ok and frm is not None else ""
+            return frm if ok and frm is not None else None
+
+        best_idx = min(range(len(sampled)), key=lambda i: abs(sampled[i][0] - 0.50))
+        if len(sampled) >= 2:
+            best_diff = -1.0
+            best_motion_idx = best_idx
+            for i in range(len(sampled)):
+                diffs: list[float] = []
+                if i > 0:
+                    diffs.append(float(np.mean(cv2.absdiff(sampled[i][2], sampled[i - 1][2]))))
+                if i + 1 < len(sampled):
+                    diffs.append(float(np.mean(cv2.absdiff(sampled[i][2], sampled[i + 1][2]))))
+                score = max(diffs) if diffs else 0.0
+                if score > best_diff:
+                    best_diff = score
+                    best_motion_idx = i
+            if best_diff >= 3.0:
+                best_idx = best_motion_idx
+        return sampled[best_idx][1]
     finally:
         cap.release()
+
+
+def extract_video_thumb(video_path: Path) -> str:
+    frm = select_clip_thumbnail_frame(video_path)
+    return encode_thumb_data_url(frm) if frm is not None else ""
 
 
 def measure_rolling_led_banding(video_path: Path, max_frames: int = 75) -> dict[str, float]:
@@ -2894,8 +2938,13 @@ class FireTvAdbController:
 class WallboardRelay:
     """Thread-safe OptiPlex mirror of Pixel's live Wallboard state with SSE fan-out."""
 
-    def __init__(self, root_dir: Path) -> None:
+    def __init__(
+        self,
+        root_dir: Path,
+        clicker_state_fn: Callable[[int | None], dict[str, Any] | None] | None = None,
+    ) -> None:
         self.root_dir = root_dir
+        self._clicker_state_fn = clicker_state_fn
         self.cache_html_path = root_dir / "wallboard_cache.html"
         self.standby_cache_path = root_dir / "wallboard_standby.json"
         self.repo_page_ts_path = Path(__file__).resolve().parents[2] / "src" / "wallboard" / "page.ts"
@@ -2910,6 +2959,30 @@ class WallboardRelay:
         self.sse_clients = 0
         self.active_replay: dict[str, Any] | None = None
         self.saved_standby: dict[str, Any] | None = self._load_saved_standby()
+
+    def _inject_clicker(self, payload: dict[str, Any], now_ms: int) -> dict[str, Any]:
+        if callable(self._clicker_state_fn) and "clicker" not in payload:
+            ck = self._clicker_state_fn(now_ms)
+            if isinstance(ck, dict):
+                payload["clicker"] = ck
+        return payload
+
+    def bump_injected_state(self) -> None:
+        now_ms = int(time.time() * 1000)
+        with self.cond:
+            if self.mode != "standby" and self.latest_json:
+                try:
+                    parsed = json.loads(self.latest_json)
+                    if isinstance(parsed, dict):
+                        if callable(self._clicker_state_fn):
+                            ck = self._clicker_state_fn(now_ms)
+                            if isinstance(ck, dict):
+                                parsed["clicker"] = ck
+                        self.latest_json = json.dumps(parsed, separators=(",", ":")).replace("\r", " ").replace("\n", " ")
+                except Exception:
+                    pass
+            self.seq += 1
+            self.cond.notify_all()
 
     def _load_saved_standby(self) -> dict[str, Any] | None:
         if not self.standby_cache_path.is_file():
@@ -3043,7 +3116,7 @@ class WallboardRelay:
             c_items = []
             nxt_up = None
             rest_flag = None
-        return {
+        payload = {
             "ts": ts,
             "htmlVersion": self.get_html_version(),
             "mode": "standby",
@@ -3081,6 +3154,7 @@ class WallboardRelay:
                 else {}
             ),
         }
+        return self._inject_clicker(payload, ts)
 
     def current_state_json(self, stale_ms: int = 900_000) -> str:
         with self.cond:
@@ -3091,6 +3165,16 @@ class WallboardRelay:
                 and self.last_push_ms > 0
                 and (now_ms - self.last_push_ms) <= stale_ms
             ):
+                if callable(self._clicker_state_fn):
+                    try:
+                        parsed = json.loads(self.latest_json)
+                        if isinstance(parsed, dict):
+                            ck = self._clicker_state_fn(now_ms)
+                            if isinstance(ck, dict):
+                                parsed["clicker"] = ck
+                            return json.dumps(parsed, separators=(",", ":")).replace("\r", " ").replace("\n", " ")
+                    except Exception:
+                        pass
                 return self.latest_json
         return json.dumps(self.standby_state_dict(now_ms), separators=(",", ":"))
 
@@ -3103,6 +3187,7 @@ class WallboardRelay:
         now_ms = int(time.time() * 1000)
         payload = dict(state_obj) if isinstance(state_obj, dict) else self.standby_state_dict(now_ms)
         payload["htmlVersion"] = self.get_html_version()
+        self._inject_clicker(payload, now_ms)
         saved_rec: dict[str, Any] | None = None
         if payload.get("mode") == "standby" and isinstance(payload.get("standby"), dict):
             sb = dict(payload["standby"])
@@ -3540,7 +3625,10 @@ class ArmoryCamService:
         self.log = logging.getLogger("armory-cam")
         self.live_hub = LiveStreamHub()
         self.wallboard_cfg = WallboardConfig()
-        self.wallboard = WallboardRelay(self.root)
+        self.clicker_state_path = self.root / "clicker_state.json"
+        self._clicker_lock = threading.Lock()
+        self._clicker_state: dict[str, Any] = self._load_clicker_state()
+        self.wallboard = WallboardRelay(self.root, clicker_state_fn=self.get_clicker_wallboard_state)
         self.adb = adb_controller or FireTvAdbController()
         self._voice_autostart = (root_dir is None) if voice_autostart is None else bool(voice_autostart)
         self.house_audio_cfg = HouseAudioConfig()
@@ -6106,6 +6194,11 @@ class ArmoryCamService:
         q = name_or_slug.strip().lower()
         for c in self.cameras:
             if c.name.lower() == q or c.slug.lower() == q:
+                return c
+        q_slug = safe_slug(q, "")
+        for c in self.cameras:
+            short = c.name.lower().removesuffix(" cam").strip()
+            if q == short or (q_slug and c.slug.lower().startswith(q_slug)):
                 return c
         return self.cameras[0] if self.cameras else None
 
@@ -9186,7 +9279,7 @@ class ArmoryCamService:
             return None
         thumb_dir = self.clips_root / ".thumbs"
         thumb_dir.mkdir(parents=True, exist_ok=True)
-        digest = hashlib.sha1(f"{rel_str}|{mtime_ns}".encode("utf-8")).hexdigest()[:20]
+        digest = hashlib.sha1(f"{rel_str}|{mtime_ns}|v2".encode("utf-8")).hexdigest()[:20]
         cache_path = thumb_dir / f"{digest}_{tw}.jpg"
         if cache_path.is_file():
             try:
@@ -9195,6 +9288,22 @@ class ArmoryCamService:
                     return data
             except OSError:
                 pass
+        frm = select_clip_thumbnail_frame(mp4_path)
+        if frm is not None and frm.size > 0:
+            fh, fw = frm.shape[:2]
+            if fw > tw:
+                th = max(2, int(round(fh * (tw / max(1, fw)))) // 2 * 2)
+                frm = cv2.resize(frm, (tw, th), interpolation=cv2.INTER_AREA)
+            ok_jpg, buf = cv2.imencode(".jpg", frm, [int(cv2.IMWRITE_JPEG_QUALITY), 84])
+            if ok_jpg and len(buf) > 200:
+                jpg_bytes = buf.tobytes()
+                try:
+                    tmp_j = thumb_dir / f".{digest}_{tw}.{os.getpid()}.tmp"
+                    tmp_j.write_bytes(jpg_bytes)
+                    tmp_j.replace(cache_path)
+                except OSError:
+                    pass
+                return jpg_bytes
         for ss_arg in ("1.5", "0"):
             cmd = [
                 self.ffmpeg,
@@ -10693,6 +10802,105 @@ class ArmoryCamService:
                 )
         return None
 
+    def _load_clicker_state(self) -> dict[str, Any]:
+        base: dict[str, Any] = {
+            "lastSeenMs": None,
+            "timeoutSec": CLICKER_CONNECT_TIMEOUT_SEC,
+            "battPct": None,
+            "battV": None,
+            "source": "armoryclicker",
+        }
+        if not self.clicker_state_path.is_file():
+            return base
+        try:
+            raw = json.loads(self.clicker_state_path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return base
+            if raw.get("lastSeenMs") is not None:
+                base["lastSeenMs"] = int(raw["lastSeenMs"])
+            if raw.get("timeoutSec") is not None:
+                base["timeoutSec"] = max(60, min(3600, int(raw["timeoutSec"])))
+            if raw.get("battPct") is not None:
+                base["battPct"] = max(0, min(100, int(round(float(raw["battPct"])))))
+            if raw.get("battV") is not None:
+                bv = float(raw["battV"])
+                if bv > 0:
+                    base["battV"] = round(bv, 3)
+            if raw.get("source"):
+                base["source"] = str(raw["source"]).strip() or "armoryclicker"
+        except Exception:
+            pass
+        return base
+
+    def _save_clicker_state(self, state: dict[str, Any]) -> None:
+        try:
+            tmp = self.clicker_state_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
+            tmp.replace(self.clicker_state_path)
+        except OSError:
+            pass
+
+    def record_clicker_seen(self, info: dict[str, Any]) -> bool:
+        if not isinstance(info, dict):
+            return False
+        src = str(info.get("source") or "").strip().lower()
+        if src != "armoryclicker" and "batt_pct" not in info:
+            return False
+        now_ms = int(time.time() * 1000)
+        ts_raw = info.get("tsMs")
+        try:
+            seen_ms = int(ts_raw) if ts_raw is not None and int(ts_raw) > 0 else now_ms
+        except (TypeError, ValueError):
+            seen_ms = now_ms
+        with self._clicker_lock:
+            nxt = dict(self._clicker_state)
+            nxt["lastSeenMs"] = seen_ms
+            nxt["source"] = str(info.get("source") or nxt.get("source") or "armoryclicker").strip() or "armoryclicker"
+            raw_pct = info.get("batt_pct")
+            if raw_pct is not None:
+                try:
+                    pct = int(round(float(raw_pct)))
+                    if 0 <= pct <= 100:
+                        nxt["battPct"] = pct
+                except (TypeError, ValueError):
+                    pass
+            raw_v = info.get("batt_v")
+            if raw_v is not None:
+                try:
+                    bv = float(raw_v)
+                    if bv > 0:
+                        nxt["battV"] = round(bv, 3)
+                except (TypeError, ValueError):
+                    pass
+            raw_sm = info.get("sleep_min")
+            if raw_sm is not None:
+                try:
+                    sm = int(raw_sm)
+                    if 2 <= sm <= 60:
+                        nxt["timeoutSec"] = sm * 60
+                except (TypeError, ValueError):
+                    pass
+            self._clicker_state = nxt
+        self._save_clicker_state(nxt)
+        self.wallboard.bump_injected_state()
+        return True
+
+    def get_clicker_wallboard_state(self, now_ms: int | None = None) -> dict[str, Any]:
+        cur_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+        with self._clicker_lock:
+            st = dict(self._clicker_state)
+        timeout_sec = max(60, int(st.get("timeoutSec") or CLICKER_CONNECT_TIMEOUT_SEC))
+        last_seen = st.get("lastSeenMs")
+        connected = bool(last_seen is not None and (cur_ms - int(last_seen)) < timeout_sec * 1000)
+        return {
+            "connected": connected,
+            "lastSeenMs": last_seen,
+            "timeoutSec": timeout_sec,
+            "battPct": st.get("battPct"),
+            "battV": st.get("battV"),
+            "source": st.get("source") or "armoryclicker",
+        }
+
     def _maybe_warn_clicker_low_battery(self, info: dict[str, Any], *, delay_sec: float = 3.0) -> bool:
         """Announce a rate-limited (once per 30 min) voice alert when ArmoryClicker reports <= 25% battery."""
         if str(info.get("source") or "").strip().lower() != "armoryclicker":
@@ -10729,6 +10937,7 @@ class ArmoryCamService:
         """Execute a PICO V0.1 or ArmoryClicker Wi-Fi chest-strap button action on OptiPlex."""
         clean = str(action or "").strip().lower()
         info = meta if isinstance(meta, dict) else {}
+        self.record_clicker_seen(info)
         self._maybe_warn_clicker_low_battery(info)
         wake_disp = format_wake_display(str(self.voice.cfg.wake_word or "hey armory"))
         if clean == "voice":

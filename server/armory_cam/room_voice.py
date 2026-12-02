@@ -1570,6 +1570,49 @@ def get_shared_kokoro(models_dir: Path | None) -> tuple[Any, str]:
             raise
 
 
+_ONES_WORDS = (
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+    "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
+)
+_TENS_WORDS = ("", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
+
+
+def _int_to_words(n: int) -> str:
+    if n < 20:
+        return _ONES_WORDS[n]
+    if n < 100:
+        tens, rem = divmod(n, 10)
+        return _TENS_WORDS[tens] if rem == 0 else f"{_TENS_WORDS[tens]}-{_ONES_WORDS[rem]}"
+    if n < 1000:
+        hundreds, rem = divmod(n, 100)
+        head = f"{_ONES_WORDS[hundreds]} hundred"
+        return head if rem == 0 else f"{head} {_int_to_words(rem)}"
+    return str(n)
+
+
+def _spell_leading_int_for_tts(text: str) -> str:
+    """Spell out a leading 0..999 integer (e.g. '45 seconds, got it' -> 'Forty-five seconds, got it')."""
+    clean = str(text or "").strip()
+    m = re.match(r"^(\d{1,3})\b(.*)$", clean)
+    if not m:
+        return clean
+    val = int(m.group(1))
+    words = _int_to_words(val)
+    if not words:
+        return clean
+    words_cap = words[0].upper() + words[1:]
+    return f"{words_cap}{m.group(2)}"
+
+
+def _has_abrupt_audio_onset(pcm: np.ndarray, sr: int, threshold: float = 0.04) -> bool:
+    """Detect mid-waveform start clipping (e.g. ElevenLabs dropping the first syllable)."""
+    arr = np.asarray(pcm, dtype=np.float32).reshape(-1)
+    if arr.size <= 48:
+        return False
+    n = min(arr.size, max(16, int(round(max(8000, sr) * 0.002))))
+    return float(np.max(np.abs(arr[:n]))) > float(threshold)
+
+
 class _NeuralTtsSynthesizer:
     """Kokoro GPU + ElevenLabs Flash v2.5 + Microsoft Neural `edge-tts` synthesizer with persistent WAV cache."""
 
@@ -1745,40 +1788,54 @@ class _NeuralTtsSynthesizer:
             "?output_format=mp3_44100_128"
         )
         eff_speed = max(0.75, min(1.20, float(speed or 1.0)))
-        payload = json.dumps({
-            "text": text,
-            "model_id": _ELEVENLABS_LIVE_MODEL,
-            "voice_settings": {
-                "stability": 0.55,
-                "similarity_boost": 0.80,
-                "speed": round(eff_speed, 2),
-            },
-        }).encode("utf-8")
-        req = urllib.request.Request(
-            url,
-            data=payload,
-            headers={
-                "xi-api-key": el_key,
-                "Content-Type": "application/json",
-                "Accept": "audio/mpeg",
-            },
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=_ELEVENLABS_TIMEOUT_SEC) as resp:
-            mp3_bytes = resp.read()
-        if not mp3_bytes:
-            raise RuntimeError("Empty ElevenLabs audio")
-        resampler = av.AudioResampler(format="flt", layout="mono", rate=24_000)
-        parts: list[np.ndarray] = []
-        with av.open(io.BytesIO(mp3_bytes), format="mp3") as container:
-            for frame in container.decode(audio=0):
-                for rf in resampler.resample(frame):
+
+        def _request_pcm(req_text: str, prev_text: str) -> np.ndarray:
+            payload = json.dumps({
+                "text": req_text,
+                "model_id": _ELEVENLABS_LIVE_MODEL,
+                "previous_text": prev_text,
+                "voice_settings": {
+                    "stability": 0.55,
+                    "similarity_boost": 0.80,
+                    "speed": round(eff_speed, 2),
+                },
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                url,
+                data=payload,
+                headers={
+                    "xi-api-key": el_key,
+                    "Content-Type": "application/json",
+                    "Accept": "audio/mpeg",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=_ELEVENLABS_TIMEOUT_SEC) as resp:
+                mp3_bytes = resp.read()
+            if not mp3_bytes:
+                raise RuntimeError("Empty ElevenLabs audio")
+            resampler = av.AudioResampler(format="flt", layout="mono", rate=24_000)
+            parts: list[np.ndarray] = []
+            with av.open(io.BytesIO(mp3_bytes), format="mp3") as container:
+                for frame in container.decode(audio=0):
+                    for rf in resampler.resample(frame):
+                        parts.append(rf.to_ndarray().reshape(-1))
+                for rf in resampler.resample(None):
                     parts.append(rf.to_ndarray().reshape(-1))
-            for rf in resampler.resample(None):
-                parts.append(rf.to_ndarray().reshape(-1))
-        if not parts:
-            raise RuntimeError("Decoded 0 ElevenLabs audio frames")
-        return np.concatenate(parts).astype(np.float32), 24_000
+            if not parts:
+                raise RuntimeError("Decoded 0 ElevenLabs audio frames")
+            return np.concatenate(parts).astype(np.float32)
+
+        arr = _request_pcm(text, "Okay.")
+        if _has_abrupt_audio_onset(arr, 24_000):
+            spelled = _spell_leading_int_for_tts(text)
+            retry_arr = _request_pcm(spelled if spelled != text else text, "Got it.")
+            n_head = min(48, arr.size, retry_arr.size)
+            if not _has_abrupt_audio_onset(retry_arr, 24_000) or (
+                n_head > 0 and float(np.max(np.abs(retry_arr[:n_head]))) < float(np.max(np.abs(arr[:n_head])))
+            ):
+                arr = retry_arr
+        return arr, 24_000
 
     @staticmethod
     def _synth_edge_pcm(text: str, voice: str, attempts: int = 2, speed: float = 1.0) -> tuple[np.ndarray, int]:

@@ -212,7 +212,18 @@ class GymCamController {
 
   /** Live MJPEG (station-cropped) stream URL for the Wallboard TV set tiles. */
   streamUrl(camera: string): string {
-    return `/api/stream?camera=&cropped=1`;
+    return `${this.baseUrl()}/api/stream?camera=${encodeURIComponent(camera)}&cropped=1`;
+  }
+
+  /** Station-cropped single JPEG snapshot URL used to freeze a set tile while saving. */
+  croppedSnapshotUrl(camera: string, ts = Date.now()): string {
+    return `${this.baseUrl()}/api/snapshot?camera=${encodeURIComponent(camera)}&t=${ts}`;
+  }
+
+  /** Server-extracted mid-set JPEG thumbnail URL for a saved MP4 clip. */
+  clipThumbUrl(lanUrl: string, width = 360): string {
+    if (!lanUrl) return '';
+    return `${this.baseUrl()}/api/clip/thumb?lanUrl=${encodeURIComponent(lanUrl)}&w=${width}`;
   }
 
   snapshotUrl(camera?: string): string {

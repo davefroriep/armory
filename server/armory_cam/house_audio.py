@@ -1537,21 +1537,30 @@ def normalize_wav_for_cube(wav_bytes: bytes, target_sr: int = 48_000, target_ch:
     return bio.getvalue()
 
 
-def encode_mono_pcm_to_wav(mono_pcm: np.ndarray, sr: int) -> bytes:
-    """Convert mono float32 PCM (`-1..1`) into standard 16-bit PCM WAV bytes."""
+def encode_mono_pcm_to_wav(mono_pcm: np.ndarray, sr: int, *, lead_ms: int = 0, tail_ms: int = 0) -> bytes:
+    """Convert mono float32 PCM (`-1..1`) into standard 16-bit PCM WAV bytes with optional digital silence padding."""
     arr = np.asarray(mono_pcm, dtype=np.float32).reshape(-1)
+    eff_sr = max(8000, int(sr))
     if arr.size == 0:
-        arr = np.zeros(int(max(1, sr * 0.05)), dtype=np.float32)
+        arr = np.zeros(int(max(1, eff_sr * 0.05)), dtype=np.float32)
     peak = float(np.max(np.abs(arr)))
     if peak > 0.98:
         arr = arr * (0.95 / peak)
     arr = np.clip(arr, -0.98, 0.98)
+    lead_n = max(0, int(round(eff_sr * (max(0, int(lead_ms)) / 1000.0))))
+    tail_n = max(0, int(round(eff_sr * (max(0, int(tail_ms)) / 1000.0))))
+    if lead_n or tail_n:
+        arr = np.concatenate([
+            np.zeros(lead_n, dtype=np.float32),
+            arr,
+            np.zeros(tail_n, dtype=np.float32),
+        ])
     pcm16 = np.round(arr * 32767.0).astype("<i2")
     bio = io.BytesIO()
     with wave.open(bio, "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
-        wf.setframerate(max(8000, int(sr)))
+        wf.setframerate(eff_sr)
         wf.writeframes(pcm16.tobytes())
     return bio.getvalue()
 
@@ -2179,8 +2188,10 @@ class HouseAudioManager:
                 return {"handled": False, "route": "s330"}
             return {"handled": False, "route": "s330", "duckContext": self.denon.duck_context}
 
-        dur_sec = float(np.asarray(mono_pcm).size) / float(max(1, sr))
-        wav_bytes = encode_mono_pcm_to_wav(mono_pcm, sr)
+        lead_ms = 80 if kind == "ready_chime" else 140
+        tail_ms = 40 if kind == "ready_chime" else 60
+        dur_sec = (float(np.asarray(mono_pcm).size) / float(max(1, sr))) + ((lead_ms + tail_ms) / 1000.0)
+        wav_bytes = encode_mono_pcm_to_wav(mono_pcm, sr, lead_ms=lead_ms, tail_ms=tail_ms)
         if kind in ("chime", "ready_chime", "rest_done"):
             mode = cfg.chime_mode
             gain = cfg.sfx_gain

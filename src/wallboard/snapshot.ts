@@ -68,14 +68,26 @@ export interface WallboardLiftExerciseSummary {
   isPrescribedLoad: boolean;
 }
 
-/** Per-set Gym Cam tile: red = recording (live), yellow = saving (live), blue = committed clip. */
+/** Per-set Gym Cam tile: red = recording (live), yellow = saving (frozen), blue = committed clip thumbnail. */
 export interface WallboardSetClip {
   state: 'rec' | 'saving' | 'ready';
+  setId?: string;
   camera: string;
   liveUrl?: string;
+  freezeUrl?: string;
+  thumbUrl?: string;
   url?: string;
   trimStartSec?: number;
   trimEndSec?: number;
+}
+
+export interface WallboardClickerState {
+  connected: boolean;
+  lastSeenMs: number | null;
+  timeoutSec: number;
+  battPct: number | null;
+  battV?: number | null;
+  source?: string;
 }
 
 export interface WallboardSetSlot {
@@ -188,6 +200,7 @@ export interface WallboardState {
     banner: WallboardVoiceBanner | null;
   };
   camera?: WallboardCameraState;
+  clicker?: WallboardClickerState | null;
   replay?: WallboardReplayState | null;
   lift?: {
     title: string;
@@ -253,6 +266,7 @@ export interface WallboardBuildInput {
   hr: { bpm: number; fresh: boolean; recentPoints: { at: number; hr: number }[] };
   voice: { listening: boolean; armed: boolean; wakeWord?: string; banner: WallboardVoiceBanner | null; cursor: CursorRef | null };
   camera?: WallboardCameraState | null;
+  clicker?: WallboardClickerState | null;
   clipOf?: (set: LiftSet) => WallboardSetClip | null;
   cardioSnap: WallboardCardioSnapshot | null;
   holdSnap: ActiveHoldSnapshot | null;
@@ -605,6 +619,7 @@ export function buildWallboardSnapshot(inp: WallboardBuildInput): WallboardState
 
   const activeReplay = inp.replaySnap && inp.replaySnap.expiresAtMs > now ? inp.replaySnap : undefined;
   const activeCamera = inp.camera && (inp.camera.recording || inp.camera.saving) ? { ...inp.camera } : undefined;
+  const activeClicker = inp.clicker ? { ...inp.clicker } : undefined;
 
   if (inp.cardioSnap) {
     return {
@@ -613,6 +628,7 @@ export function buildWallboardSnapshot(inp: WallboardBuildInput): WallboardState
       hr,
       voice: voiceState,
       ...(activeCamera ? { camera: activeCamera } : {}),
+      ...(activeClicker ? { clicker: activeClicker } : {}),
       ...(activeReplay ? { replay: activeReplay } : {}),
       cardio: { ...inp.cardioSnap },
     };
@@ -739,6 +755,7 @@ export function buildWallboardSnapshot(inp: WallboardBuildInput): WallboardState
       hr,
       voice: voiceState,
       ...(activeCamera ? { camera: activeCamera } : {}),
+      ...(activeClicker ? { clicker: activeClicker } : {}),
       ...(activeReplay ? { replay: activeReplay } : {}),
       lift: {
         title: s.name,
@@ -920,6 +937,7 @@ export function buildWallboardSnapshot(inp: WallboardBuildInput): WallboardState
     hr,
     voice: voiceState,
     ...(activeCamera ? { camera: activeCamera } : {}),
+    ...(activeClicker ? { clicker: activeClicker } : {}),
     ...(activeReplay ? { replay: activeReplay } : {}),
     standby: {
       ymd: todayYmd,

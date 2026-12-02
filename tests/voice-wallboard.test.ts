@@ -17,6 +17,7 @@ import {
 import { prescriptionFor, resolvePrescription } from '../src/lifts/prescriptions';
 import { TV_H, TV_W, WALLBOARD_HTML, computeTvPreviewFit } from '../src/wallboard/page';
 import { buildWallboardSnapshot, isWallboardWorkoutActive, type WallboardReplayState } from '../src/wallboard/snapshot';
+import { gymCam } from '../src/lifts/gymCam';
 import type { Exercise, LiftSession, LiftSet, SessionEx } from '../src/lifts/types';
 
 const exOf = (id: string): Exercise =>
@@ -415,8 +416,16 @@ describe('wallboard snapshot & routing', () => {
     } as LiftSession;
     const ids = exs[0].sets.map((x) => x.id);
     const clipOf = (set: { id: string }) =>
-      set.id === ids[0] ? { state: 'ready' as const, camera: 'Rack', url: 'http://192.168.1.152:8766/clips/a.mp4' }
-        : set.id === ids[1] ? { state: 'rec' as const, camera: 'Rack', liveUrl: 'http://192.168.1.152:8766/api/stream?camera=Rack%20Cam&cropped=1' }
+      set.id === ids[0]
+        ? {
+            state: 'ready' as const,
+            setId: set.id,
+            camera: 'Rack',
+            url: 'http://192.168.1.152:8766/clips/a.mp4',
+            thumbUrl: 'http://192.168.1.152:8766/api/clip/thumb?lanUrl=%2Fclips%2Fa.mp4&w=360',
+          }
+        : set.id === ids[1]
+          ? { state: 'rec' as const, setId: set.id, camera: 'Rack', liveUrl: 'http://192.168.1.152:8766/api/stream?camera=Rack%20Cam&cropped=1' }
           : null;
     const snap = buildWallboardSnapshot({
       now: 2_000_000,
@@ -424,13 +433,27 @@ describe('wallboard snapshot & routing', () => {
       unit: 'lb',
       hr: { bpm: 118, fresh: true, recentPoints: [] },
       voice: { listening: true, armed: false, banner: null, cursor: null },
+      clicker: { connected: true, lastSeenMs: 1_990_000, timeoutSec: 600, battPct: 27 },
       cardioSnap: null, holdSnap: null, activeSession: session, elapsedSec: 600, rest: null,
       todayItems: [], routines: PHASE1_ROUTINES, exOf, prevOf: () => null, clipOf,
     });
+    expect(snap.clicker).toEqual({ connected: true, lastSeenMs: 1_990_000, timeoutSec: 600, battPct: 27 });
     const rows = snap.lift!.stage!.stations.flatMap((s) => s.sets);
-    expect(rows.some((r) => r.clip?.state === 'ready' && r.clip.url?.endsWith('a.mp4'))).toBe(true);
+    expect(rows.some((r) => r.clip?.state === 'ready' && r.clip.url?.endsWith('a.mp4') && r.clip.thumbUrl?.includes('/api/clip/thumb'))).toBe(true);
     expect(rows.some((r) => r.clip?.state === 'rec' && r.clip.liveUrl?.includes('/api/stream'))).toBe(true);
     expect(rows.filter((r) => r.clip).length).toBe(2);
+
+    // gymCam URL builders include baseUrl and encoded camera / lanUrl
+    expect(gymCam.streamUrl('Rack Cam')).toBe('http://192.168.1.152:8766/api/stream?camera=Rack%20Cam&cropped=1');
+    expect(gymCam.croppedSnapshotUrl('Smith Cam', 12345)).toBe('http://192.168.1.152:8766/api/snapshot?camera=Smith%20Cam&t=12345');
+    expect(gymCam.clipThumbUrl('/clips/2026-12-01/a.mp4', 360)).toBe('http://192.168.1.152:8766/api/clip/thumb?lanUrl=%2Fclips%2F2026-12-01%2Fa.mp4&w=360');
+
+    // WALLBOARD_HTML includes clicker pill, clean halo-only set cam tiles (no text overlay or <video> in syncClips)
+    expect(WALLBOARD_HTML).toContain('ck-pill');
+    expect(WALLBOARD_HTML).toContain('clickerPillInfo');
+    expect(WALLBOARD_HTML).toContain('freezeImgToDataUrl');
+    expect(WALLBOARD_HTML).not.toContain('CLIP_TAG');
+    expect(WALLBOARD_HTML).not.toContain("document.createElement(live ? 'img' : 'video')");
   });
   it('builds Cardio & Standby modes cleanly', () => {
     const settings = {

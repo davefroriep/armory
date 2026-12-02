@@ -27,7 +27,7 @@ let holdSnap: ActiveHoldSnapshot | null = null;
 let replaySnap: WallboardReplayState | null = null;
 let cachedCardioMetas: WorkoutMeta[] = [];
 let cachedCardioSig = '';
-let lastLiveClip: { setId: string; cam: string } | null = null;
+let lastLiveClip: { setId: string; cam: string; savedAtMs: number } | null = null;
 export const wallboardSnapChanged = new Emitter<void>();
 
 /** Refreshes cached saved cardio metas from IndexedDB so Standby reflects completed cardio today synchronously. */
@@ -87,23 +87,32 @@ export function buildWallboardState(now = Date.now()): WallboardState {
       }
     : null;
 
-  if (camArmed) lastLiveClip = { setId: camArmed.setId, cam: camArmed.camera || camArmed.cameras[0] || '' };
+  if (camArmed) lastLiveClip = { setId: camArmed.setId, cam: camArmed.camera || camArmed.cameras[0] || '', savedAtMs: 0 };
   const clipOf = (set: LiftSet): WallboardSetClip | null => {
     if (gymCam.isArmed(set.id) && camArmed) {
       const cam = camArmed.camera || camArmed.cameras[0] || '';
-      return cam ? { state: 'rec', camera: shortCamLabel(cam), liveUrl: gymCam.streamUrl(cam) } : null;
+      return cam ? { state: 'rec', setId: set.id, camera: shortCamLabel(cam), liveUrl: gymCam.streamUrl(cam) } : null;
     }
     if (gymCam.isSaving(set.id) && lastLiveClip?.setId === set.id && lastLiveClip.cam) {
-      return { state: 'saving', camera: shortCamLabel(lastLiveClip.cam), liveUrl: gymCam.streamUrl(lastLiveClip.cam) };
+      if (!lastLiveClip.savedAtMs) lastLiveClip.savedAtMs = now;
+      return {
+        state: 'saving',
+        setId: set.id,
+        camera: shortCamLabel(lastLiveClip.cam),
+        freezeUrl: gymCam.croppedSnapshotUrl(lastLiveClip.cam, lastLiveClip.savedAtMs),
+      };
     }
     for (const vid of set.vids ?? []) {
       const m = lifts.videos.get(vid);
       const url = m ? gymCam.resolveLanUrl(m.lanUrl) : '';
       if (m && url) {
+        const thumbUrl = gymCam.clipThumbUrl(m.lanUrl || url, 360) || m.thumb || '';
         return {
           state: 'ready',
+          setId: set.id,
           camera: shortCamLabel(m.camera || ''),
           url,
+          ...(thumbUrl ? { thumbUrl } : {}),
           ...(m.trimStartSec ? { trimStartSec: m.trimStartSec } : {}),
           ...(m.trimEndSec ? { trimEndSec: m.trimEndSec } : {}),
         };

@@ -10517,6 +10517,96 @@ class ShowDirectorTests(unittest.TestCase):
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_wallboard_clicker_pill_midset_thumb_and_tts_onset_guard(self) -> None:
+        import cv2 as _cv2
+        import numpy as _np
+        import wave as _wave
+        import io as _io
+        import room_voice as rv
+        import house_audio as ha
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_clicker_thumb_"))
+        svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False)
+        try:
+            # 1. Clicker pill state: initially disconnected, becomes connected with battPct on trigger, expires after 10 min
+            init_wb = json.loads(svc.wallboard.current_state_json())
+            self.assertIn("clicker", init_wb)
+            self.assertFalse(init_wb["clicker"]["connected"])
+            self.assertIsNone(init_wb["clicker"]["battPct"])
+
+            now_ms = int(time.time() * 1000)
+            app = ac.create_app(svc)
+            client = app.test_client()
+            res = client.post(
+                "/api/bt-button/trigger",
+                json={"action": "check", "source": "armoryclicker", "batt_pct": 27, "batt_v": 3.733, "tsMs": now_ms},
+            )
+            self.assertEqual(res.status_code, 200)
+            wb_live = json.loads(svc.wallboard.current_state_json())
+            self.assertTrue(wb_live["clicker"]["connected"])
+            self.assertEqual(wb_live["clicker"]["battPct"], 27)
+            self.assertEqual(wb_live["clicker"]["timeoutSec"], 600)
+            self.assertTrue(svc.clicker_state_path.is_file())
+
+            # Expired after 10 min + 1s
+            expired = svc.get_clicker_wallboard_state(now_ms=now_ms + 601_000)
+            self.assertFalse(expired["connected"])
+            self.assertEqual(expired["battPct"], 27)
+
+            # 2. select_clip_thumbnail_frame chooses highest-motion mid-set frame (ignoring walk-in/out & picking center for static)
+            day_dir = svc.clips_root / "2026-12-01"
+            day_dir.mkdir(parents=True, exist_ok=True)
+            motion_clip = day_dir / "Bench_motion_120000_aaaaaa.mp4"
+            vw = _cv2.VideoWriter(str(motion_clip), _cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (160, 120))
+            try:
+                for fi in range(60):
+                    fr = _np.full((120, 160, 3), 20, dtype=_np.uint8)
+                    if 22 <= fi <= 38:
+                        # Strong mid-set motion around 40-60%
+                        val = 230 if (fi % 2 == 0) else 40
+                        _cv2.rectangle(fr, (20, 20), (140, 100), (val, val, val), -1)
+                    vw.write(fr)
+            finally:
+                vw.release()
+            picked = ac.select_clip_thumbnail_frame(motion_clip)
+            self.assertIsNotNone(picked)
+            self.assertGreater(float(_np.mean(picked)), 25.0)
+            jpg = svc.get_clip_thumb_jpeg(lan_url="/clips/2026-12-01/Bench_motion_120000_aaaaaa.mp4", width=240)
+            self.assertIsNotNone(jpg)
+            self.assertTrue(jpg.startswith(b"\xff\xd8"))
+
+            static_clip = day_dir / "Iso_static_120000_bbbbbb.mp4"
+            vw2 = _cv2.VideoWriter(str(static_clip), _cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (160, 120))
+            try:
+                for fi in range(50):
+                    # Uniform static brightness 180 across the whole hold so max motion diff < 3.0 -> center frame picked
+                    fr = _np.full((120, 160, 3), 180, dtype=_np.uint8)
+                    vw2.write(fr)
+            finally:
+                vw2.release()
+            static_frm = ac.select_clip_thumbnail_frame(static_clip)
+            self.assertIsNotNone(static_frm)
+            self.assertGreater(float(_np.mean(static_frm)), 120.0)
+
+            # 3. TTS onset clipping detector & leading-number spellout + Cube WAV lead-in silence padding
+            self.assertEqual(rv._spell_leading_int_for_tts("45 seconds, got it"), "Forty-five seconds, got it")
+            self.assertEqual(rv._spell_leading_int_for_tts("30 seconds, check"), "Thirty seconds, check")
+            clipped_pcm = _np.full(2400, 0.35, dtype=_np.float32)
+            self.assertTrue(rv._has_abrupt_audio_onset(clipped_pcm, 24_000))
+            clean_pcm = _np.concatenate([_np.zeros(200, dtype=_np.float32), _np.full(2200, 0.25, dtype=_np.float32)])
+            self.assertFalse(rv._has_abrupt_audio_onset(clean_pcm, 24_000))
+
+            wav_padded = ha.encode_mono_pcm_to_wav(_np.ones(2400, dtype=_np.float32) * 0.5, 24_000, lead_ms=140, tail_ms=60)
+            with _wave.open(_io.BytesIO(wav_padded), "rb") as wf:
+                self.assertEqual(wf.getframerate(), 24_000)
+                n_lead = int(round(24_000 * 0.140))
+                lead_samples = _np.frombuffer(wf.readframes(n_lead), dtype="<i2")
+                self.assertEqual(int(_np.max(_np.abs(lead_samples))), 0)
+                self.assertEqual(wf.getnframes(), 2400 + n_lead + int(round(24_000 * 0.060)))
+        finally:
+            svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()
