@@ -9,6 +9,7 @@
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <driver/gpio.h>
+#include <driver/rtc_io.h>
 #include <driver/usb_serial_jtag.h>
 #include <esp_sleep.h>
 #include <math.h>
@@ -49,6 +50,8 @@ static bool gBootTelemetrySent = false;
 static uint32_t gLastTelemetryMs = 0;
 static bool gLastUsbPlugged = false;
 static uint32_t gUsbChangeSeenMs = 0;
+
+static void enterDeepSleep(const char* reason = "idle_timeout");
 
 RTC_DATA_ATTR static RtcWifiCache gRtcWifi = {};
 RTC_DATA_ATTR static RtcBootDiag  gDiag = {};
@@ -281,13 +284,17 @@ static void maintainWifiHealth(uint32_t now) {
     WiFi.begin(WIFI_SSID, WIFI_PASS);
   }
   if (now - gWifiLostSinceMs >= 90000UL) {
+    if (!usb_serial_jtag_is_connected()) {
+      diagLog(gDiag, "wifi 90s offline -> deep sleep");
+      enterDeepSleep("wifi_offline");
+    }
     diagLog(gDiag, "wifi 90s offline -> sw reboot");
     saveAwakeCounter();
     ESP.restart();
   }
 }
 
-static void enterDeepSleep(const char* reason = "idle_timeout") {
+static void enterDeepSleep(const char* reason) {
   gDiag.sleepCount++;
   diagLog(gDiag, "enter_sleep idle=%lus", static_cast<unsigned long>(gSleepTimeoutMs / 1000UL));
   saveAwakeCounter();
@@ -308,8 +315,20 @@ static void enterDeepSleep(const char* reason = "idle_timeout") {
   WiFi.mode(WIFI_OFF);
   delay(35);
 
+  // Cleanly release/hold peripheral pads so external 3V3 parts (INMP441, RF switch, divider) draw ~uA in sleep
   digitalWrite(PIN_LED, HIGH);
+  gpio_reset_pin(static_cast<gpio_num_t>(PIN_LED));
   selectCeramicAntenna(false);
+  gpio_reset_pin(static_cast<gpio_num_t>(PIN_RF_SW_PWR));
+  gpio_reset_pin(static_cast<gpio_num_t>(PIN_RF_SW_CFG));
+
+  pinMode(PIN_MIC_SCK, OUTPUT);
+  digitalWrite(PIN_MIC_SCK, LOW);
+  gpio_hold_en(static_cast<gpio_num_t>(PIN_MIC_SCK));
+  gpio_reset_pin(static_cast<gpio_num_t>(PIN_MIC_WS));
+  gpio_reset_pin(static_cast<gpio_num_t>(PIN_MIC_SD));
+
+  rtc_gpio_isolate(static_cast<gpio_num_t>(PIN_BATT_ADC));
 
   gpio_set_direction(static_cast<gpio_num_t>(PIN_BTN1), GPIO_MODE_INPUT);
   gpio_pulldown_dis(static_cast<gpio_num_t>(PIN_BTN1));
@@ -325,7 +344,9 @@ static void enterDeepSleep(const char* reason = "idle_timeout") {
     mask |= (1ULL << PIN_BTN2);
   }
   esp_deep_sleep_enable_gpio_wakeup(mask, ESP_GPIO_WAKEUP_GPIO_LOW);
-  Serial.flush();
+  if (usb_serial_jtag_is_connected()) {
+    Serial.flush();
+  }
   delay(15);
   esp_deep_sleep_start();
 }
@@ -561,10 +582,13 @@ static void setupHttp() {
 }
 
 void setup() {
+  setCpuFrequencyMhz(80);
   Serial.begin(115200);
   if (isDeepSleepWake()) {
     gWakeMask = esp_sleep_get_gpio_wakeup_status();
   }
+  gpio_hold_dis(static_cast<gpio_num_t>(PIN_MIC_SCK));
+  rtc_gpio_deinit(static_cast<gpio_num_t>(PIN_BATT_ADC));
 
   selectCeramicAntenna(true);
   gDiag.lastWifiMs = 0;
@@ -678,6 +702,8 @@ void loop() {
     if (nowEnd >= gLastActivityMs && (nowEnd - gLastActivityMs) >= gSleepTimeoutMs) {
       enterDeepSleep("idle_timeout");
     }
+  } else if (!usb_serial_jtag_is_connected() && now >= 900000UL) {
+    enterDeepSleep("safe_rescue_timeout");
   }
-  delay(2);
+  delay(5);
 }
