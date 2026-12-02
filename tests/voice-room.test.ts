@@ -394,7 +394,7 @@ describe('VoiceController room source relay', () => {
     }
   });
 
-  it('goes back to previous edited set on "Armory, back" / "Armory, undo" and resets it to blanks while restoring forward suggestions', () => {
+  it('goes back to previous edited set on "Armory, back" / "Armory, undo" and restores pre-action snapshot + forward suggestions', () => {
     const sess = makeBenchSession('sess_back_undo');
     mockState.activeSess = sess;
     voice.cursor = null;
@@ -413,7 +413,7 @@ describe('VoiceController room source relay', () => {
     expect(Math.round((sess.exs[0].sets[1].w ?? 0) / KG_PER_LB)).toBe(225);
     expect(voice.cursor).toEqual({ exUid: 'u1', setId: 's2' });
 
-    // 2. "Armory, back" returns cursor to s1, blanks s1, restores s2 auto suggestion, and clears rest timer
+    // 2. "Armory, back" returns cursor to s1, restores s1 pre-log hint (185x8), restores s2 auto suggestion, and clears rest timer
     voice.receiveExternalEvent({
       transcript: 'Armory, back',
       isFinal: true,
@@ -421,9 +421,8 @@ describe('VoiceController room source relay', () => {
       state: 'listening',
     });
     expect(voice.cursor).toEqual({ exUid: 'u1', setId: 's1' });
-    expect(sess.exs[0].sets[0]).toMatchObject({ id: 's1', w: null, r: null, done: false });
-    expect(sess.exs[0].sets[0].wAuto).toBeUndefined();
-    expect(sess.exs[0].sets[0].rAuto).toBeUndefined();
+    expect(Math.round((sess.exs[0].sets[0].w ?? 0) / KG_PER_LB)).toBe(185);
+    expect(sess.exs[0].sets[0]).toMatchObject({ id: 's1', r: 8, done: false, wAuto: true, rAuto: true });
     expect(sess.exs[0].sets[0].rpe).toBeUndefined();
     expect(sess.exs[0].sets[0].at).toBeUndefined();
     expect(Math.round((sess.exs[0].sets[1].w ?? 0) / KG_PER_LB)).toBe(185);
@@ -431,7 +430,7 @@ describe('VoiceController room source relay', () => {
     expect(sess.exs[0].sets[1].r).toBe(8);
     expect(sess.exs[0].sets[1].rAuto).toBe(true);
 
-    // 3. Re-speaking the corrected numbers logs directly onto s1
+    // 3. Re-speaking the corrected numbers logs directly onto s1 (and carries 205x10 to s2)
     voice.receiveExternalEvent({
       transcript: 'Armory 205 for 10',
       isFinal: true,
@@ -442,7 +441,7 @@ describe('VoiceController room source relay', () => {
     expect(Math.round((sess.exs[0].sets[0].w ?? 0) / KG_PER_LB)).toBe(205);
     expect(sess.exs[0].sets[0].r).toBe(10);
 
-    // 4. Manual touch edit tracked via recordEditedSet + "Armory, undo" blanks s2 and moves cursor to s2
+    // 4. Manual touch edit tracked via recordEditedSet + "Armory, undo" restores s2 to carried 205x10 (not blank null)
     voice.recordEditedSet(sess.id, 'u1', 's2', sess.exs[0].sets);
     sess.exs[0].sets[1].w = 215 * KG_PER_LB;
     sess.exs[0].sets[1].r = 9;
@@ -455,9 +454,10 @@ describe('VoiceController room source relay', () => {
       state: 'listening',
     });
     expect(voice.cursor).toEqual({ exUid: 'u1', setId: 's2' });
-    expect(sess.exs[0].sets[1]).toMatchObject({ id: 's2', w: null, r: null, done: false });
+    expect(Math.round((sess.exs[0].sets[1].w ?? 0) / KG_PER_LB)).toBe(205);
+    expect(sess.exs[0].sets[1]).toMatchObject({ id: 's2', r: 10, done: false, wAuto: true, rAuto: true });
 
-    // 5. Fallback when undoStack is empty still clears the latest completed set (s1) to blanks
+    // 5. Next undo pops Step 3's snapshot -> restores s1 to 185x8 (pre-action hint)
     voice.receiveExternalEvent({
       transcript: 'Armory go back',
       isFinal: true,
@@ -465,7 +465,25 @@ describe('VoiceController room source relay', () => {
       state: 'listening',
     });
     expect(voice.cursor).toEqual({ exUid: 'u1', setId: 's1' });
-    expect(sess.exs[0].sets[0]).toMatchObject({ id: 's1', w: null, r: null, done: false });
+    expect(Math.round((sess.exs[0].sets[0].w ?? 0) / KG_PER_LB)).toBe(185);
+    expect(sess.exs[0].sets[0]).toMatchObject({ id: 's1', r: 8, done: false });
+
+    // 6. True empty-stack fallback still unchecks the latest completed set while keeping 210x11
+    sess.exs[0].sets[0].w = 210 * KG_PER_LB;
+    sess.exs[0].sets[0].r = 11;
+    sess.exs[0].sets[0].wAuto = false;
+    sess.exs[0].sets[0].rAuto = false;
+    sess.exs[0].sets[0].done = true;
+    sess.exs[0].sets[0].at = Date.now();
+    voice.receiveExternalEvent({
+      transcript: 'Armory, undo',
+      isFinal: true,
+      source: 'mic',
+      state: 'listening',
+    });
+    expect(voice.cursor).toEqual({ exUid: 'u1', setId: 's1' });
+    expect(Math.round((sess.exs[0].sets[0].w ?? 0) / KG_PER_LB)).toBe(210);
+    expect(sess.exs[0].sets[0]).toMatchObject({ id: 's1', r: 11, done: false });
   });
 
   it('handles "Armory switch views" synchronously, speaking "No other views" when none exist and switching view otherwise', async () => {

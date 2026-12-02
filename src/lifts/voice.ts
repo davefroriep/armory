@@ -14,6 +14,7 @@ import { gymCam } from './gymCam';
 import { camsForExercise, canLog, editReps, editWeight, forward, labels, toggleDone } from './logic';
 import { fmtKg, fromDisplay, liftSettings } from './settings';
 import { lifts } from './store';
+import type { LiftSet } from './types';
 import {
   defaultReadbackForIntent, describeVoiceIntent, hasCommandTailAfterWake, hasWakeWord,
   parseVoiceTranscript, pickSetConfirmTag, voiceIntentKey, type VoiceIntent,
@@ -74,6 +75,9 @@ type UndoSetFieldSnap = {
   r: number | null;
   wAuto?: boolean;
   rAuto?: boolean;
+  wSrc?: LiftSet['wSrc'];
+  rSrc?: LiftSet['rSrc'];
+  rxLock?: boolean;
 };
 
 type UndoEntry =
@@ -86,6 +90,9 @@ type UndoEntry =
       r: number | null;
       wAuto?: boolean;
       rAuto?: boolean;
+      wSrc?: LiftSet['wSrc'];
+      rSrc?: LiftSet['rSrc'];
+      rxLock?: boolean;
       rpe?: number;
       prevLastLoggedExUid: string | null;
       forwardSnap?: UndoSetFieldSnap[];
@@ -251,7 +258,17 @@ class VoiceController {
   }
 
   private snapshotForward(
-    sets: { id: string; w: number | null; r: number | null; done: boolean; wAuto?: boolean; rAuto?: boolean }[],
+    sets: {
+      id: string;
+      w: number | null;
+      r: number | null;
+      done: boolean;
+      wAuto?: boolean;
+      rAuto?: boolean;
+      wSrc?: LiftSet['wSrc'];
+      rSrc?: LiftSet['rSrc'];
+      rxLock?: boolean;
+    }[],
     setId: string,
   ): UndoSetFieldSnap[] {
     const idx = sets.findIndex((x) => x.id === setId);
@@ -265,6 +282,9 @@ class VoiceController {
         r: x.r,
         ...(x.wAuto ? { wAuto: true } : {}),
         ...(x.rAuto ? { rAuto: true } : {}),
+        ...(x.wSrc ? { wSrc: x.wSrc } : {}),
+        ...(x.rSrc ? { rSrc: x.rSrc } : {}),
+        ...(x.rxLock ? { rxLock: true } : {}),
       }));
   }
 
@@ -272,7 +292,18 @@ class VoiceController {
     sessionId: string,
     exUid: string,
     setId: string,
-    sets: { id: string; w: number | null; r: number | null; done: boolean; wAuto?: boolean; rAuto?: boolean; rpe?: number }[],
+    sets: {
+      id: string;
+      w: number | null;
+      r: number | null;
+      done: boolean;
+      wAuto?: boolean;
+      rAuto?: boolean;
+      wSrc?: LiftSet['wSrc'];
+      rSrc?: LiftSet['rSrc'];
+      rxLock?: boolean;
+      rpe?: number;
+    }[],
   ): void {
     this.syncCursorToSession();
     const top = this.undoStack[this.undoStack.length - 1];
@@ -290,6 +321,9 @@ class VoiceController {
       r: target.r,
       wAuto: target.wAuto,
       rAuto: target.rAuto,
+      wSrc: target.wSrc,
+      rSrc: target.rSrc,
+      rxLock: target.rxLock,
       rpe: target.rpe,
       prevLastLoggedExUid: this.lastLoggedExUid,
       forwardSnap: this.snapshotForward(sets, setId),
@@ -1564,25 +1598,42 @@ class VoiceController {
 
       targetSet.done = false;
       delete targetSet.at;
-      targetSet.w = null;
-      targetSet.r = null;
-      delete targetSet.wAuto;
-      delete targetSet.rAuto;
-      delete targetSet.rpe;
+      if (last?.type === 'set') {
+        targetSet.w = last.w;
+        targetSet.r = last.r;
+        if (last.wAuto) targetSet.wAuto = true;
+        else delete targetSet.wAuto;
+        if (last.rAuto) targetSet.rAuto = true;
+        else delete targetSet.rAuto;
+        if (last.wSrc) targetSet.wSrc = last.wSrc;
+        else delete targetSet.wSrc;
+        if (last.rSrc) targetSet.rSrc = last.rSrc;
+        else delete targetSet.rSrc;
+        if (last.rxLock) targetSet.rxLock = true;
+        else delete targetSet.rxLock;
+        if (last.rpe != null) targetSet.rpe = last.rpe;
+        else delete targetSet.rpe;
 
-      if (last?.type === 'set' && last.forwardSnap?.length) {
-        for (const snap of last.forwardSnap) {
-          const other = targetSe.sets.find((x) => x.id === snap.id);
-          if (!other || other.done || !(other.wAuto || other.rAuto)) continue;
-          if (other.wAuto || snap.wAuto) {
-            other.w = snap.w;
-            if (snap.wAuto) other.wAuto = true;
-            else delete other.wAuto;
-          }
-          if (other.rAuto || snap.rAuto) {
-            other.r = snap.r;
-            if (snap.rAuto) other.rAuto = true;
-            else delete other.rAuto;
+        if (last.forwardSnap?.length) {
+          for (const snap of last.forwardSnap) {
+            const other = targetSe.sets.find((x) => x.id === snap.id);
+            if (!other || other.done) continue;
+            if (other.wAuto || snap.wAuto || snap.rxLock || other.wSrc === 'carry') {
+              other.w = snap.w;
+              if (snap.wAuto) other.wAuto = true;
+              else delete other.wAuto;
+              if (snap.wSrc) other.wSrc = snap.wSrc;
+              else delete other.wSrc;
+            }
+            if (other.rAuto || snap.rAuto || snap.rxLock || other.rSrc === 'carry') {
+              other.r = snap.r;
+              if (snap.rAuto) other.rAuto = true;
+              else delete other.rAuto;
+              if (snap.rSrc) other.rSrc = snap.rSrc;
+              else delete other.rSrc;
+            }
+            if (snap.rxLock) other.rxLock = true;
+            else delete other.rxLock;
           }
         }
       }
@@ -1609,7 +1660,7 @@ class VoiceController {
       void active.resetIfNoneLogged(s);
       lifts.saveSession(s, true);
       buzz(25);
-      return this.notice(`↶ Cleared ${lifts.exOrStub(targetSe.exId).name}`, 'warn', true, 'Cleared last set');
+      return this.notice(`↶ Undid ${lifts.exOrStub(targetSe.exId).name}`, 'warn', true, 'Undid last set');
     }
 
     if (!cur) return this.notice('All sets in this workout are complete!', 'ok', true, 'Workout complete');
@@ -1654,6 +1705,9 @@ class VoiceController {
           r: set.r,
           wAuto: set.wAuto,
           rAuto: set.rAuto,
+          wSrc: set.wSrc,
+          rSrc: set.rSrc,
+          rxLock: set.rxLock,
           rpe: set.rpe,
           prevLastLoggedExUid: this.lastLoggedExUid,
           forwardSnap: this.snapshotForward(se.sets, set.id),
