@@ -3774,6 +3774,7 @@ class ArmoryCamService:
         self.clicker_state_path = self.root / "clicker_state.json"
         self.clicker_batt_log_path = self.root / "logs" / "clicker_battery.jsonl"
         self._clicker_lock = threading.Lock()
+        self._last_clicker_cfg_push_mono: float = 0.0
         self._clicker_state: dict[str, Any] = self._load_clicker_state()
         self.wallboard = WallboardRelay(self.root, clicker_state_fn=self.get_clicker_wallboard_state)
         self.adb = adb_controller or FireTvAdbController()
@@ -11871,6 +11872,8 @@ class ArmoryCamService:
         base: dict[str, Any] = {
             "lastSeenMs": None,
             "timeoutSec": CLICKER_CONNECT_TIMEOUT_SEC,
+            "desiredSleepMin": 30,
+            "ip": "192.168.1.34",
             "battPct": None,
             "battV": None,
             "source": "armoryclicker",
@@ -11890,6 +11893,11 @@ class ArmoryCamService:
                 base["lastSeenMs"] = int(raw["lastSeenMs"])
             if raw.get("timeoutSec") is not None:
                 base["timeoutSec"] = max(60, min(3600, int(raw["timeoutSec"])))
+            if raw.get("desiredSleepMin") is not None:
+                base["desiredSleepMin"] = max(2, min(60, int(raw["desiredSleepMin"])))
+            raw_ip = str(raw.get("ip") or "").strip()
+            if raw_ip.startswith(("192.168.", "127.0.0.1")):
+                base["ip"] = raw_ip
             if raw.get("battPct") is not None:
                 base["battPct"] = max(0, min(100, int(round(float(raw["battPct"])))))
             if raw.get("battV") is not None:
@@ -12004,6 +12012,73 @@ class ArmoryCamService:
                 self.log.debug("Failed appending clicker_battery.jsonl: %s", exc)
         return compact
 
+    def _maybe_sync_clicker_sleep_min_async(self, *, ip: str, sleep_min: int) -> bool:
+        """Push desired idle deep-sleep timeout (min) to ArmoryClicker while it is awake."""
+        if not self._voice_autostart:
+            return False
+        clean_ip = str(ip or "").strip()
+        if not clean_ip.startswith(("192.168.", "127.0.0.1")):
+            return False
+        now_m = time.monotonic()
+        with self._clicker_lock:
+            if self._last_clicker_cfg_push_mono > 0.0 and (now_m - self._last_clicker_cfg_push_mono) < 60.0:
+                return False
+            self._last_clicker_cfg_push_mono = now_m
+
+        def _push() -> None:
+            url = f"http://{clean_ip}/api/config"
+            req = urllib.request.Request(
+                url,
+                data=json.dumps({"sleep_min": int(sleep_min)}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=2.0) as resp:
+                    if 200 <= int(getattr(resp, "status", 0) or 0) < 300:
+                        with self._clicker_lock:
+                            nxt = dict(self._clicker_state)
+                            nxt["timeoutSec"] = int(sleep_min) * 60
+                            self._clicker_state = nxt
+                        self._save_clicker_state(nxt)
+                        self.wallboard.bump_injected_state()
+                        self.log.info("Synced ArmoryClicker sleep_min=%d (%s)", int(sleep_min), clean_ip)
+            except Exception as exc:
+                self.log.debug("Clicker sleep_min sync skipped (%s): %s", clean_ip, exc)
+
+        threading.Thread(target=_push, name="armory-clicker-cfg", daemon=True).start()
+        return True
+
+    def trigger_clicker_sleep_async(self, *, reason: str = "workout_finished") -> bool:
+        """Send POST /api/sleep to ArmoryClicker so it enters deep sleep right after workout finish."""
+        if not self._voice_autostart:
+            return False
+        with self._clicker_lock:
+            clean_ip = str(self._clicker_state.get("ip") or "192.168.1.34").strip() or "192.168.1.34"
+        if not clean_ip.startswith(("192.168.", "127.0.0.1")):
+            return False
+
+        def _sleep_pod() -> None:
+            url = f"http://{clean_ip}/api/sleep"
+            req = urllib.request.Request(
+                url,
+                data=b"{}",
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=2.5) as resp:
+                    self.log.info(
+                        "ArmoryClicker deep-sleep triggered (%s, http=%s)",
+                        reason,
+                        getattr(resp, "status", 200),
+                    )
+            except Exception as exc:
+                self.log.debug("ArmoryClicker sleep call skipped (%s): %s", reason, exc)
+
+        threading.Thread(target=_sleep_pod, name="armory-clicker-sleep", daemon=True).start()
+        return True
+
     def record_clicker_seen(self, info: dict[str, Any]) -> bool:
         if not isinstance(info, dict):
             return False
@@ -12017,11 +12092,28 @@ class ArmoryCamService:
         except (TypeError, ValueError):
             seen_ms = now_ms
         evt_name = str(info.get("event") or "click").strip().lower() or "click"
+        sync_ip: str | None = None
+        sync_sm: int | None = None
         with self._clicker_lock:
             nxt = dict(self._clicker_state)
-            nxt["lastSeenMs"] = seen_ms
             nxt["source"] = str(info.get("source") or nxt.get("source") or "armoryclicker").strip() or "armoryclicker"
             nxt["lastEvent"] = evt_name
+            cand_ip = str(info.get("mic_ip") or info.get("ip") or "").strip()
+            if cand_ip.startswith(("192.168.", "127.0.0.1")):
+                nxt["ip"] = cand_ip
+            raw_sm = self._coerce_opt_int(info.get("sleep_min", info.get("sleepMin")), lo=2, hi=60)
+            if raw_sm is not None:
+                nxt["timeoutSec"] = raw_sm * 60
+            usb_raw = info.get("usb_plugged", info.get("usbPlugged"))
+            if isinstance(usb_raw, bool):
+                nxt["usbPlugged"] = usb_raw
+            raw_sis = self._coerce_opt_int(info.get("sleep_in_sec", info.get("sleepInSec")), lo=0)
+            if evt_name == "heartbeat" and raw_sis is not None and nxt.get("usbPlugged") is not True:
+                eff_timeout_sec = max(60, int(nxt.get("timeoutSec") or CLICKER_CONNECT_TIMEOUT_SEC))
+                elapsed_idle_sec = max(0, eff_timeout_sec - raw_sis)
+                nxt["lastSeenMs"] = max(0, seen_ms - elapsed_idle_sec * 1000)
+            else:
+                nxt["lastSeenMs"] = seen_ms
             if evt_name == "sleep":
                 nxt["lastSleepMs"] = seen_ms
             else:
@@ -12034,21 +12126,21 @@ class ArmoryCamService:
             bv = self._coerce_opt_float(info.get("batt_v", info.get("battV")), gt_zero=True, digits=4)
             if bv is not None:
                 nxt["battV"] = bv
-            raw_sm = self._coerce_opt_int(info.get("sleep_min", info.get("sleepMin")), lo=2, hi=60)
-            if raw_sm is not None:
-                nxt["timeoutSec"] = raw_sm * 60
-            usb_raw = info.get("usb_plugged", info.get("usbPlugged"))
-            if isinstance(usb_raw, bool):
-                nxt["usbPlugged"] = usb_raw
             awk = self._coerce_opt_int(info.get("awake_sec", info.get("awakeSec")), lo=0)
             if awk is not None:
                 nxt["awakeSec"] = awk
             if info.get("rev"):
                 nxt["rev"] = str(info["rev"]).strip()
+            desired_sm = self._coerce_opt_int(nxt.get("desiredSleepMin"), lo=2, hi=60)
+            if evt_name != "sleep" and raw_sm is not None and desired_sm is not None and raw_sm != desired_sm:
+                sync_ip = str(nxt.get("ip") or "192.168.1.34")
+                sync_sm = desired_sm
             self._clicker_state = nxt
         self._save_clicker_state(nxt)
         if not info.get("_skip_batt_log"):
             self.record_clicker_battery_sample(evt_name, {**info, "tsMs": seen_ms})
+        if sync_ip and sync_sm is not None:
+            self._maybe_sync_clicker_sleep_min_async(ip=sync_ip, sleep_min=sync_sm)
         self.wallboard.bump_injected_state()
         return True
 
@@ -12059,12 +12151,11 @@ class ArmoryCamService:
         timeout_sec = max(60, int(st.get("timeoutSec") or CLICKER_CONNECT_TIMEOUT_SEC))
         last_seen = st.get("lastSeenMs")
         last_sleep = st.get("lastSleepMs")
-        connected = bool(last_seen is not None and (cur_ms - int(last_seen)) < timeout_sec * 1000)
-        if connected and last_sleep is not None and last_seen is not None and int(last_sleep) >= int(last_seen):
-            connected = False
+        sleeping = bool(last_sleep is not None and (last_seen is None or int(last_sleep) >= int(last_seen)))
+        connected = bool(not sleeping and last_seen is not None and (cur_ms - int(last_seen)) < timeout_sec * 1000)
         return {
             "connected": connected,
-            "lastSeenMs": last_seen,
+            "lastSeenMs": None if sleeping else last_seen,
             "timeoutSec": timeout_sec,
             "battPct": st.get("battPct"),
             "battV": st.get("battV"),
@@ -25510,6 +25601,7 @@ def create_app(service: ArmoryCamService) -> Flask:
         service.wallboard.update_state(state_obj, workout_active=False)
         service.voice.set_wallboard_active(False)
         if reason in ("workout_finished", "workout_end"):
+            service.trigger_clicker_sleep_async(reason=reason)
             with service.adb.lock:
                 service.adb.manual_sleep_active = False
         with service.lock:
@@ -25598,6 +25690,11 @@ def create_app(service: ArmoryCamService) -> Flask:
     @app.post("/api/clicker/battery-log/clear")
     def api_clicker_battery_log_clear() -> Response:
         return jsonify(service.clear_clicker_battery_log())
+
+    @app.post("/api/clicker/sleep")
+    def api_clicker_sleep() -> Response:
+        queued = service.trigger_clicker_sleep_async(reason="manual_api")
+        return jsonify({"ok": True, "queued": queued})
 
     @app.get("/api/voice/status")
     def api_voice_status() -> Response:

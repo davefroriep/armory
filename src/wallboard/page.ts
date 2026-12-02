@@ -474,7 +474,7 @@ function clickerPillInfo(ck) {
   if (!ck) return null;
   const timeoutSec = Math.max(60, Number(ck.timeoutSec) || 600);
   const lastSeen = Number(ck.lastSeenMs) || 0;
-  const connected = lastSeen > 0 ? (Date.now() - lastSeen) < timeoutSec * 1000 : !!ck.connected;
+  const connected = ck.connected === false ? false : (lastSeen > 0 ? (Date.now() - lastSeen) < timeoutSec * 1000 : !!ck.connected);
   const batt = ck.battPct != null && isFinite(Number(ck.battPct)) ? Math.round(Number(ck.battPct)) : null;
   const label = connected && batt != null ? ('CLICKER · ' + batt + '%') : 'CLICKER';
   return { connected, label };

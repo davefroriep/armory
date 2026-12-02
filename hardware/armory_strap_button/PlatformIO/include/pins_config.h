@@ -48,7 +48,7 @@ constexpr float BATT_ACTIVE_MA    = 22.0f;
 constexpr uint32_t DEBOUNCE_MS          = 15;   // Crisp tactile debounce; zero minimum-hold rejection
 constexpr uint32_t MULTI_TAP_WINDOW_MS  = 280;  // Max gap between rapid taps for 2x/3x detection
 constexpr uint32_t LONG_PRESS_MS        = 500;
-constexpr uint16_t DEFAULT_SLEEP_MIN    = 10;   // Default 10 min idle timeout before deep sleep
+constexpr uint16_t DEFAULT_SLEEP_MIN    = 30;   // Default 30 min idle timeout before deep sleep
 constexpr uint32_t WORKOUT_AWAKE_MS     = static_cast<uint32_t>(DEFAULT_SLEEP_MIN) * 60UL * 1000UL;
 constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 8000;
 

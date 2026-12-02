@@ -11161,7 +11161,9 @@ class ShowDirectorTests(unittest.TestCase):
                 "awake_sec": 7300, "sleep_count": 1, "rev": "Rev v3.2.2",
             })
             self.assertEqual(r4.status_code, 200)
-            self.assertFalse(svc.get_clicker_wallboard_state(now_ms=t_wk0 + 3_600_000 + 1000)["connected"])
+            sleep_wb = svc.get_clicker_wallboard_state(now_ms=t_wk0 + 3_600_000 + 1000)
+            self.assertFalse(sleep_wb["connected"])
+            self.assertIsNone(sleep_wb["lastSeenMs"])
 
             # 3. 10-hour deep sleep: 90% (4.09V) -> 88% (4.07V) -> 0.20 %/hr
             t_boot = t_wk0 + 3_600_000 + 10 * 3_600_000
@@ -11212,6 +11214,28 @@ class ShowDirectorTests(unittest.TestCase):
             clr_resp = client.post("/api/clicker/battery-log/clear", json={})
             self.assertEqual(clr_resp.status_code, 200)
             self.assertFalse(svc.clicker_batt_log_path.is_file())
+
+            # 5. Heartbeat anchors lastSeenMs to last activity (not heartbeat ts) & Finish Workout sleeps clicker
+            hb_now = int(time.time() * 1000)
+            hb_resp = client.post("/api/clicker/telemetry", json={
+                "source": "armoryclicker", "event": "heartbeat", "tsMs": hb_now,
+                "batt_pct": 82, "batt_v": 4.030, "usb_plugged": False,
+                "sleep_min": 30, "sleep_in_sec": 1200, "rev": "Rev v3.2.4",
+            })
+            self.assertEqual(hb_resp.status_code, 200)
+            hb_wb = hb_resp.get_json()["clicker"]
+            self.assertTrue(hb_wb["connected"])
+            self.assertEqual(hb_wb["timeoutSec"], 1800)
+            self.assertEqual(hb_wb["lastSeenMs"], hb_now - 600_000)
+
+            sleep_calls: list[str] = []
+            svc.trigger_clicker_sleep_async = lambda *, reason="workout_finished": (sleep_calls.append(reason) or True)  # type: ignore[method-assign]
+            p_res = client.post("/api/wallboard/sleep", json={"reason": "workout_paused", "delaySec": 30})
+            self.assertEqual(p_res.status_code, 200)
+            self.assertEqual(sleep_calls, [])
+            f_res = client.post("/api/wallboard/sleep", json={"reason": "workout_finished", "delaySec": 30})
+            self.assertEqual(f_res.status_code, 200)
+            self.assertEqual(sleep_calls, ["workout_finished"])
         finally:
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
