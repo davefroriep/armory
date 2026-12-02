@@ -1106,4 +1106,60 @@ describe('Wave 2 lifting logic & PR parity', () => {
     expect([...fast.keys()]).toEqual(['b1']);
     expect([...fast.entries()]).toEqual([...full.entries()].filter(([id]) => id.startsWith('b')));
   });
+
+  it('tracks field provenance (prev / rx / carry) and distinguishes straight Rx vs ascending RPE ramps', () => {
+    // 1. Prev-populated card carries Set 1 weight edit forward as 'carry' while clearing Set 1 provenance
+    const prevEx: SessionEx = {
+      uid: 'p1',
+      exId: 'barbell-bench-press',
+      sets: [
+        { ...newSet('n', lb(185), 8), done: true },
+        { ...newSet('n', lb(185), 8), done: true },
+      ],
+    };
+    const fromPrev = buildExercise('barbell-bench-press', 2, prevEx);
+    expect(fromPrev.sets[0].wSrc).toBe('prev');
+    expect(fromPrev.sets[1].wSrc).toBe('prev');
+    editWeight(fromPrev, 0, fromDisplay(195, 'lb'));
+    expect(fromPrev.sets[0].wSrc).toBeUndefined();
+    expect(fromPrev.sets[1].wSrc).toBe('carry');
+    expect(Math.round(toDisplay(fromPrev.sets[1].w!, 'lb'))).toBe(195);
+    expect(fromPrev.sets[1].rSrc).toBe('prev');
+
+    // 2. Straight prescribed 3x10 @ 225 via setsRx unlocks carry-forward when Set 1 is bumped to 245
+    const straightRx = buildExercise('barbell-bench-press', 3, null, false, undefined, {
+      rx: {
+        setsRx: [
+          { loadLb: 225, reps: 10 },
+          { loadLb: 225, reps: 10 },
+          { loadLb: 225, reps: 10 },
+        ],
+      },
+      unit: 'lb',
+    });
+    expect(straightRx.sets.every((s) => !s.rxLock && s.wSrc === 'rx' && s.rSrc === 'rx')).toBe(true);
+    editWeight(straightRx, 0, fromDisplay(245, 'lb'));
+    expect(Math.round(toDisplay(straightRx.sets[1].w!, 'lb'))).toBe(245);
+    expect(Math.round(toDisplay(straightRx.sets[2].w!, 'lb'))).toBe(245);
+    expect(straightRx.sets[1].wSrc).toBe('carry');
+    expect(straightRx.sets[1].rSrc).toBe('rx');
+
+    // 3. Ascending RPE / ramped progression locks remaining sets to Rx
+    const rpeRamp = buildExercise('barbell-bench-press', 3, null, false, undefined, {
+      rx: {
+        setsRx: [
+          { loadLb: 225, reps: 10, rpe: 7 },
+          { loadLb: 235, reps: 10, rpe: 8 },
+          { loadLb: 245, reps: 10, rpe: 9 },
+        ],
+      },
+      unit: 'lb',
+    });
+    expect(rpeRamp.sets.every((s) => s.rxLock === true && s.wSrc === 'rx')).toBe(true);
+    editWeight(rpeRamp, 0, fromDisplay(235, 'lb'));
+    expect(Math.round(toDisplay(rpeRamp.sets[1].w!, 'lb'))).toBe(235);
+    expect(Math.round(toDisplay(rpeRamp.sets[2].w!, 'lb'))).toBe(245);
+    expect(rpeRamp.sets[1].wSrc).toBe('rx');
+    expect(rpeRamp.sets[2].wSrc).toBe('rx');
+  });
 });

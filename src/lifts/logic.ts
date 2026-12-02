@@ -1,9 +1,27 @@
 import { resolvePrescription } from './prescriptions';
-import { uid, type ExRow, type Exercise, type ExerciseRx, type LiftSession, type LiftSet, type Routine, type SessionEx, type SetKind, type VideoMeta } from './types';
+import { uid, type ExRow, type Exercise, type ExerciseRx, type LiftSession, type LiftSet, type Routine, type SessionEx, type SetKind, type SetValSource, type VideoMeta } from './types';
 
-export const newSet = (kind: SetKind = 'n', w: number | null = null, r: number | null = null, auto = false): LiftSet => ({
-  id: uid(), w, r, done: false, kind, wAuto: auto && w != null, rAuto: auto && r != null,
-});
+export const newSet = (
+  kind: SetKind = 'n',
+  w: number | null = null,
+  r: number | null = null,
+  auto = false,
+  src?: SetValSource,
+): LiftSet => {
+  const wAuto = auto && w != null;
+  const rAuto = auto && r != null;
+  return {
+    id: uid(),
+    w,
+    r,
+    done: false,
+    kind,
+    wAuto,
+    rAuto,
+    ...(wAuto && src ? { wSrc: src } : {}),
+    ...(rAuto && src ? { rSrc: src } : {}),
+  };
+};
 
 const working = (sets: LiftSet[]): LiftSet[] => sets.filter((s) => s.kind !== 'w' && s.done);
 
@@ -28,14 +46,24 @@ function suggestionFor(prev: SessionEx | null, se: SessionEx, idx: number): Lift
   return pool[pool.length - 1] ?? null;
 }
 
-/** Fills empty, not-yet-logged sets with last time's numbers (flagged as suggestions). */
+/** Fills empty, not-yet-logged sets with last time's numbers (flagged as 'prev' suggestions). */
 export function prefill(se: SessionEx, prev: SessionEx | null): void {
   se.sets.forEach((s, i) => {
     if (s.done) return;
     const p = suggestionFor(prev, se, i);
     if (!p) return;
-    if (s.w == null) { s.w = p.w; s.wAuto = p.w != null; }
-    if (s.r == null) { s.r = p.r; s.rAuto = p.r != null; }
+    if (s.w == null) {
+      s.w = p.w;
+      s.wAuto = p.w != null;
+      if (p.w != null) s.wSrc = 'prev';
+      else delete s.wSrc;
+    }
+    if (s.r == null) {
+      s.r = p.r;
+      s.rAuto = p.r != null;
+      if (p.r != null) s.rSrc = 'prev';
+      else delete s.rSrc;
+    }
   });
 }
 
@@ -61,23 +89,28 @@ export function buildExercise(
         { rx, sets: nSets, base1RmKg: opts.base1RmKg, unit: opts.unit },
       )
     : null;
-  const isPrescribedRamp = !!rx?.setsRx?.length || (() => {
+  const isPrescribedRamp = (() => {
     const ps = resolved?.prescribedSets?.filter((p) => (p.kind ?? 'n') !== 'w') ?? [];
     if (ps.length <= 1) return false;
     const weights = new Set(ps.map((p) => (p.wKg != null ? Math.round(p.wKg * 10) : null)));
-    const reps = new Set(ps.map((p) => p.r));
-    return weights.size > 1 || reps.size > 1;
+    const reps = new Set(ps.map((p) => p.r ?? null));
+    const rpes = new Set(
+      (rx?.setsRx ?? [])
+        .filter((p) => (p.kind ?? 'n') !== 'w')
+        .map((p) => p.rpe ?? null),
+    );
+    return weights.size > 1 || reps.size > 1 || rpes.size > 1;
   })();
   const sets = resolved?.prescribedSets?.length
     ? resolved.prescribedSets.map((ps) => ({
-        ...newSet(ps.kind ?? 'n', ps.wKg, ps.r, true),
+        ...newSet(ps.kind ?? 'n', ps.wKg, ps.r, true, 'rx'),
         ...(isPrescribedRamp ? { rxLock: true } : {}),
       }))
     : Array.from({ length: Math.max(1, nSets) }, () => newSet());
   const se: SessionEx = { uid: uid(), exId, sets, ...(ss ? { ss } : {}), ...(slot != null ? { slot } : {}), ...(rx ? { rx } : {}) };
   prefill(se, prev);
   if (exId === 'triceps-isometric-hold' && !prev) {
-    for (const s of se.sets) if (s.r == null) { s.r = 45; s.rAuto = true; }
+    for (const s of se.sets) if (s.r == null) { s.r = 45; s.rAuto = true; s.rSrc = 'rx'; }
   }
   return se;
 }
@@ -92,8 +125,18 @@ export function forward(se: SessionEx, from: number, fields: { w?: boolean; r?: 
   for (let j = from + 1; j < se.sets.length; j++) {
     const t = se.sets[j];
     if (t.done || t.kind === 'w' || t.rxLock) continue;
-    if (fields.w && (t.wAuto || t.w == null)) { t.w = src.w; t.wAuto = src.w != null; }
-    if (fields.r && (t.rAuto || t.r == null)) { t.r = src.r; t.rAuto = src.r != null; }
+    if (fields.w && (t.wAuto || t.w == null)) {
+      t.w = src.w;
+      t.wAuto = src.w != null;
+      if (src.w != null) t.wSrc = 'carry';
+      else delete t.wSrc;
+    }
+    if (fields.r && (t.rAuto || t.r == null)) {
+      t.r = src.r;
+      t.rAuto = src.r != null;
+      if (src.r != null) t.rSrc = 'carry';
+      else delete t.rSrc;
+    }
   }
 }
 
@@ -101,6 +144,7 @@ export function editWeight(se: SessionEx, idx: number, w: number | null): void {
   const s = se.sets[idx];
   s.w = w;
   s.wAuto = false;
+  delete s.wSrc;
   delete s.rxLock;
   forward(se, idx, { w: true });
 }
@@ -109,6 +153,7 @@ export function editReps(se: SessionEx, idx: number, r: number | null): void {
   const s = se.sets[idx];
   s.r = r;
   s.rAuto = false;
+  delete s.rSrc;
   delete s.rxLock;
   forward(se, idx, { r: true });
 }
@@ -134,17 +179,21 @@ export function toggleDone(se: SessionEx, idx: number, ex: Exercise | undefined,
   s.at = now;
   s.wAuto = false;
   s.rAuto = false;
+  delete s.wSrc;
+  delete s.rSrc;
   forward(se, idx, { w: true, r: true });
   return true;
 }
 
-/** + Set: a new set that copies the last set (as a suggestion), or last time's numbers if the card is empty. */
+/** + Set: a new set that copies the last set (as a carry-forward suggestion), or last time's numbers if the card is empty. */
 export function addSet(se: SessionEx, prev: SessionEx | null): LiftSet {
   const last = [...se.sets].reverse().find((s) => s.kind !== 'w') ?? se.sets[se.sets.length - 1];
   const s = newSet('n');
   if (last) {
     s.w = last.w; s.r = last.r;
     s.wAuto = last.w != null; s.rAuto = last.r != null;
+    if (last.w != null) s.wSrc = 'carry';
+    if (last.r != null) s.rSrc = 'carry';
     se.sets.push(s);
   } else {
     se.sets.push(s);

@@ -36,6 +36,8 @@ export interface ExRow extends Partial<Exercise> {
   camPref?: string;
 }
 
+export type SetValSource = 'prev' | 'rx' | 'carry';
+
 export interface LiftSet {
   id: string;
   /** Load in kg (added load for bodyweight exercises). null = not entered. */
@@ -48,9 +50,12 @@ export interface LiftSet {
   note?: string;
   /** Video ids linked to this set / attempt. */
   vids?: string[];
-  /** The value is a suggestion (last time / forward-populated), not typed by the user. */
+  /** The value is a suggestion (last time / prescribed / forward-populated), not typed by the user. */
   wAuto?: boolean;
   rAuto?: boolean;
+  /** Provenance of auto-filled weight/reps ('prev' = last session, 'rx' = program target, 'carry' = forward-filled today). */
+  wSrc?: SetValSource;
+  rSrc?: SetValSource;
   /** Protects prescribed per-set ramps/targets from being overwritten by forward-fill from an earlier set. */
   rxLock?: boolean;
   /** Epoch ms the set was logged. */

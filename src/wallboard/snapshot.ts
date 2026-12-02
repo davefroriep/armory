@@ -102,7 +102,9 @@ export interface WallboardSetSlot {
   repsVal: string;
   repsPlaceholder: string;
   isGhost: boolean;
-  valueSource: 'logged' | 'rx' | 'prev' | 'empty';
+  valueSource: 'logged' | 'rx' | 'carry' | 'prev' | 'empty';
+  wSource?: 'logged' | 'rx' | 'carry' | 'prev' | 'empty';
+  rSource?: 'logged' | 'rx' | 'carry' | 'prev' | 'empty';
   rpeText: string;
   hasPrev: boolean;
   prevText: string;
@@ -356,15 +358,31 @@ function formatSetSlot(
   }
 
   const isGhost = !x.done && !!(x.wAuto || x.rAuto);
-  const valueSource: WallboardSetSlot['valueSource'] = x.done
+  type ValSrc = WallboardSetSlot['valueSource'];
+  const fieldSource = (
+    val: unknown,
+    auto: boolean | undefined,
+    src: LiftSet['wSrc'],
+  ): ValSrc => {
+    if (x.done) return 'logged';
+    if (val == null) return 'empty';
+    if (!auto) return 'logged';
+    if (src) return src;
+    return (hasRxLoad || !!x.rxLock) ? 'rx' : 'prev';
+  };
+  const wSource = fieldSource(x.w, x.wAuto, x.wSrc);
+  const rSource = fieldSource(x.r, x.rAuto, x.rSrc);
+  const valueSource: ValSrc = x.done
     ? 'logged'
     : (x.w == null && x.r == null)
       ? 'empty'
-      : (hasRxLoad || !!x.rxLock)
-        ? 'rx'
-        : isGhost
-          ? 'prev'
-          : 'logged';
+      : ((x.w != null && !x.wAuto) || (x.r != null && !x.rAuto))
+        ? 'logged'
+        : (wSource === 'carry' || rSource === 'carry')
+          ? 'carry'
+          : (wSource === 'rx' || rSource === 'rx')
+            ? 'rx'
+            : 'prev';
 
   return {
     label,
@@ -379,6 +397,8 @@ function formatSetSlot(
     repsPlaceholder,
     isGhost,
     valueSource,
+    wSource,
+    rSource,
     rpeText: x.rpe != null ? `@${x.rpe}` : '',
     hasPrev: !!prev,
     prevText: prev ? setText(prev, ex, u) : '',

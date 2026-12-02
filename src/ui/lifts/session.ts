@@ -154,11 +154,13 @@ function build(root: HTMLElement, id?: string): () => void {
     const holdBtn = isTime
       ? `<button class="shold${holdActive ? ' on' : ''}" type="button" data-act="hold" aria-label="Hold timer">${holdActive ? `${Math.max(1, Math.ceil((hold!.endMs - Date.now()) / 1000))}s` : '▶'}</button>`
       : '';
+    const wCls = !set.done && set.wAuto ? ` auto src-${set.wSrc ?? (set.rxLock ? 'rx' : 'prev')}` : '';
+    const rCls = !set.done && set.rAuto ? ` auto src-${set.rSrc ?? (set.rxLock ? 'rx' : 'prev')}` : '';
     return `<div class="srow${isTime ? ' t-row' : ''}${set.done ? ' done' : ''}${set.kind !== 'n' ? ' k-' + set.kind : ''}" data-i="${i}" data-sid="${set.id}">
       <button class="snum${set.rpe != null ? ' has-rpe' : ''}" data-act="setmenu" aria-label="Set options">${kind}${pr ? '<i class="prstar">★</i>' : ''}${rpeTag}</button>
       <button class="sprev" data-act="usePrev" ${prev ? '' : 'disabled'}>${prev ? esc(setText(prev, ex, unit())) : '–'}</button>
-      <input class="sw${set.wAuto ? ' auto' : ''}" inputmode="decimal" enterkeyhint="next" autocomplete="off" value="${wShow}" placeholder="${ex.type === 'weight' ? '–' : 'BW'}" aria-label="Weight">
-      <input class="sr${set.rAuto ? ' auto' : ''}" inputmode="numeric" enterkeyhint="next" autocomplete="off" value="${set.r ?? ''}" placeholder="${isTime ? 'sec' : '–'}" aria-label="${isTime ? 'Seconds' : 'Reps'}">
+      <input class="sw${wCls}" inputmode="decimal" enterkeyhint="next" autocomplete="off" value="${wShow}" placeholder="${ex.type === 'weight' ? '–' : 'BW'}" aria-label="Weight">
+      <input class="sr${rCls}" inputmode="numeric" enterkeyhint="next" autocomplete="off" value="${set.r ?? ''}" placeholder="${isTime ? 'sec' : '–'}" aria-label="${isTime ? 'Seconds' : 'Reps'}">
       ${holdBtn}
       <button class="svid${isRec ? ' rec' : isSaving ? ' saving' : hasVid ? ' on' : ''}" type="button" data-act="vid" aria-label="${isSaving ? 'Saving clip…' : isRec ? 'Stop camera recording' : hasVid ? 'Play clip' : 'Record set'}">${LI.video}</button>
       <button class="schk${set.done ? ' on' : ''}" type="button" data-act="done" aria-label="Log set"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12.5l5 5L19.5 7.5"/></svg></button>

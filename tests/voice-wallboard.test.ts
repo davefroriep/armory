@@ -1331,7 +1331,9 @@ describe('Wave 2 Wallboard & Voice bounds hardening', () => {
     expect(WALLBOARD_HTML).toContain('M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z');
     expect(WALLBOARD_HTML).toContain("clipStyle === 'preview' ? clipPlaceholder(slot.clip) : clipIconHtml(slot.clip)");
     expect(WALLBOARD_HTML).toContain('.slot-box.rx');
+    expect(WALLBOARD_HTML).toContain('.slot-box.carry');
     expect(WALLBOARD_HTML).toContain('.s-queued.rx');
+    expect(WALLBOARD_HTML).toContain('.s-queued.carry');
 
     const sess: LiftSession = {
       id: 's-clip-style',
@@ -1349,7 +1351,8 @@ describe('Wave 2 Wallboard & Voice bounds hardening', () => {
           sets: [
             mkSet(185, 8, { id: 'cs1', done: true, at: 1_004_000 }),
             mkSet(185, 8, { id: 'cs2', done: false, wAuto: true, rAuto: true }),
-            mkSet(205, 5, { id: 'cs3', done: false, wAuto: true, rAuto: true, rxLock: true }),
+            mkSet(195, 10, { id: 'cs3', done: false, wAuto: true, rAuto: true, wSrc: 'carry', rSrc: 'rx' }),
+            mkSet(205, 5, { id: 'cs4', done: false, wAuto: true, rAuto: true, rxLock: true }),
           ],
         },
       ],
@@ -1376,7 +1379,10 @@ describe('Wave 2 Wallboard & Voice bounds hardening', () => {
     expect(wbIcon.clipStyle).toBe('icon');
     expect(wbIcon.lift!.stage!.stations[0].sets[0].valueSource).toBe('logged');
     expect(wbIcon.lift!.stage!.stations[0].sets[1].valueSource).toBe('prev');
-    expect(wbIcon.lift!.stage!.stations[0].sets[2].valueSource).toBe('rx');
+    expect(wbIcon.lift!.stage!.stations[0].sets[2].valueSource).toBe('carry');
+    expect(wbIcon.lift!.stage!.stations[0].sets[2].wSource).toBe('carry');
+    expect(wbIcon.lift!.stage!.stations[0].sets[2].rSource).toBe('rx');
+    expect(wbIcon.lift!.stage!.stations[0].sets[3].valueSource).toBe('rx');
 
     const wbPrev = buildWallboardSnapshot({
       now: 1_005_000,
