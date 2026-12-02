@@ -1,4 +1,4 @@
-import type { Equip, ExType, Exercise, Muscle } from './types';
+import type { Equip, ExType, Exercise, Muscle, TrackPolicy } from './types';
 
 /**
  * Master exercise list. One compact row per exercise:
@@ -160,18 +160,68 @@ export interface LibraryEntry extends Exercise {
   haystack: string;
 }
 
+const NO_TRACK_IDS = new Set([
+  'plank',
+  'side-plank',
+  'farmers-carry',
+  'ab-wheel-rollout',
+  'crunch',
+  'decline-sit-up',
+  'glute-bridge',
+  'walking-lunge',
+]);
+
+const POSE_PRIMARY_IDS = new Set([
+  'seated-cable-row',
+  'single-arm-cable-row',
+  'pull-up',
+  'chin-up',
+  'neutral-grip-pull-up',
+  'inverted-row',
+  'hanging-leg-raise',
+  'hanging-knee-raise',
+]);
+
+/** Default CV/timer tracking tier policy per exercise (`primary` -> `fallback` or `'none'`). */
+export function defaultTrackPolicyFor(ex: Pick<Exercise, 'id' | 'equip' | 'type' | 'name'>): TrackPolicy {
+  if (NO_TRACK_IDS.has(ex.id)) return { primary: 'none' };
+  if (ex.id === 'triceps-isometric-hold' || ex.id === 'dead-hang' || ex.type === 'time') {
+    return { primary: 'timer_window', fallback: 'none' };
+  }
+  if (POSE_PRIMARY_IDS.has(ex.id)) {
+    return { primary: 'pose_v2', fallback: 'none', audit: true };
+  }
+  switch (ex.equip) {
+    case 'bb':
+    case 'smith':
+      return { primary: 'marker_bar', fallback: 'pose_v2' };
+    case 'cable':
+      return { primary: 'marker_cable', fallback: 'pose_v2' };
+    case 'machine':
+      return { primary: 'marker_machine', fallback: 'pose_v2' };
+    case 'db':
+      return { primary: 'pose_db', fallback: 'none', audit: true };
+    default:
+      return { primary: 'none' };
+  }
+}
+
 function parse(): LibraryEntry[] {
   const out: LibraryEntry[] = [];
   for (const line of RAW.split('\n')) {
     if (!line.trim() || line.startsWith('#')) continue;
     const [name, equip, type, primary, secondary = '', alias = ''] = line.split('|');
+    const id = slug(name);
+    const eq = equip as Equip;
+    const tp = TYPE[type];
     out.push({
-      id: slug(name),
+      id,
       name,
-      equip: equip as Equip,
-      type: TYPE[type],
+      equip: eq,
+      type: tp,
       primary: m(primary),
       secondary: m(secondary),
+      track: defaultTrackPolicyFor({ id, name, equip: eq, type: tp }),
       haystack: `${name} ${alias}`.toLowerCase(),
     });
   }

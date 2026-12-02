@@ -11,7 +11,7 @@ import {
   jumpToExerciseCursor, jumpToSetInCurrentExercise, resolveTargetSet, stepExerciseCursor, type CursorRef,
 } from './cursor';
 import { gymCam } from './gymCam';
-import { canLog, editReps, editWeight, forward, labels, toggleDone } from './logic';
+import { camsForExercise, canLog, editReps, editWeight, forward, labels, toggleDone } from './logic';
 import { fmtKg, fromDisplay, liftSettings } from './settings';
 import { lifts } from './store';
 import {
@@ -1699,6 +1699,8 @@ class VoiceController {
     lifts.saveSession(s, true);
     if (wasArmed) {
       void gymCam.stopAndSaveArmed(s, se, set);
+    } else if (set.kind !== 'w' && !set.vids?.length && getSettings().gymCamAutoClipUnarmed) {
+      void gymCam.autoClipRecent(s, se, set, camsForExercise(ex, lifts.row(se.exId), se, gymCam.cameras));
     }
     buzz([35, 30, 50]);
 

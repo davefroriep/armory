@@ -9,6 +9,23 @@ export type ExType = 'weight' | 'bodyweight' | 'time';
 /** n = normal working set · w = warm-up (never counted) · d = drop set · f = to failure */
 export type SetKind = 'n' | 'w' | 'd' | 'f';
 
+export type TrackMethod =
+  | 'marker_bar'
+  | 'marker_cable'
+  | 'marker_cable_hold'
+  | 'marker_machine'
+  | 'pose_v2'
+  | 'pose_db'
+  | 'timer_window'
+  | 'none';
+
+export interface TrackPolicy {
+  primary: TrackMethod;
+  fallback?: TrackMethod;
+  /** True for B-tier pose/relaxed detectors whose auto-clips benefit from quick visual audit. */
+  audit?: boolean;
+}
+
 export interface Exercise {
   id: string;
   name: string;
@@ -16,6 +33,7 @@ export interface Exercise {
   equip: Equip;
   primary: Muscle[];
   secondary: Muscle[];
+  track?: TrackPolicy;
   custom?: boolean;
   /** Hidden from the picker (custom exercises that still have history). */
   archived?: boolean;
@@ -34,6 +52,8 @@ export interface ExRow extends Partial<Exercise> {
   cams?: string[];
   /** @deprecated Legacy single-camera preference migrated to `cams`. */
   camPref?: string;
+  /** Explicit override for auto-clip tracking policy (`primary` / `fallback` / `none`). */
+  track?: TrackPolicy;
 }
 
 export type SetValSource = 'prev' | 'rx' | 'carry';
@@ -79,6 +99,8 @@ export interface ExerciseRx {
   loadKg?: number;
   tmLb?: number;
   setsRx?: SetRxSpec[];
+  /** True when prescribed progression is a delta-shiftable ramp / ascending RPE pyramid rather than straight sets. */
+  ramp?: boolean;
 }
 
 export interface SessionEx {

@@ -5,13 +5,13 @@ import {
   MAX_RM, PR_MAX_REPS, computePRBaseline, computePRs, computeSessionPRs, e1rm, e1rmTrend, exerciseSessions, muscleSets, previousPerformance, repBests, sessionStats,
   setVolumeKg, weekStart, addWeeks, DAY_MS,
 } from '../src/lifts/calc';
-import { LIBRARY, LIBRARY_BY_ID } from '../src/lifts/library';
+import { LIBRARY, LIBRARY_BY_ID, defaultTrackPolicyFor } from '../src/lifts/library';
 import { buildBoostcampSessions } from '../src/lifts/boostcampSeed';
 import {
   addSet, buildExercise, canLog, collectUnfinishedItems, camsForExercise, defaultCamsForExercise, DEFAULT_FALLBACK_CAM,
   driveUrlFor, editReps, editWeight, effectiveRestAuto, elapsedSessionSec, estimateActiveSessionSec, hasSessionActivity, inferredCamForExercise,
   isSessionPaused, isSessionStarted, labels, midSuperset, newSet, normalizeCamList, pauseSessionClock,
-  preferredCamForExercise, prevSetFor, pruneUnlogged, removeExerciseAt, removeLastSet, resetSessionClock, resumeSessionClock, routineFromSession,
+  preferredCamForExercise, prevSetFor, pruneUnlogged, removeExerciseAt, removeLastSet, resetSessionClock, resolveTrackPolicy, resumeSessionClock, routineFromSession,
   setPrimaryCam, setSessionElapsedSec, startSessionClock, supersetGroups, swapExercise, toggleAssignedCam, toggleDone,
 } from '../src/lifts/logic';
 import {
@@ -1161,5 +1161,42 @@ describe('Wave 2 lifting logic & PR parity', () => {
     expect(Math.round(toDisplay(rpeRamp.sets[2].w!, 'lb'))).toBe(245);
     expect(rpeRamp.sets[1].wSrc).toBe('rx');
     expect(rpeRamp.sets[2].wSrc).toBe('rx');
+  });
+
+  it('delta-shifts subsequent locked sets on explicit rx.ramp progressions and resolves TrackPolicy defaults', () => {
+    const rampEx = buildExercise('barbell-bench-press', 3, null, false, undefined, {
+      rx: {
+        ramp: true,
+        setsRx: [
+          { loadLb: 225, reps: 10, rpe: 7 },
+          { loadLb: 235, reps: 10, rpe: 8 },
+          { loadLb: 245, reps: 10, rpe: 9 },
+        ],
+      },
+      unit: 'lb',
+    });
+    expect(rampEx.sets.every((s) => s.rxLock === true)).toBe(true);
+    // Edit Set 1 from 225 -> 235 (+10 lb): Sets 2 & 3 delta-shift to 245 & 255
+    editWeight(rampEx, 0, fromDisplay(235, 'lb'));
+    expect(Math.round(toDisplay(rampEx.sets[1].w!, 'lb'))).toBe(245);
+    expect(Math.round(toDisplay(rampEx.sets[2].w!, 'lb'))).toBe(255);
+    expect(rampEx.sets[1].wSrc).toBe('carry');
+    expect(rampEx.sets[2].wSrc).toBe('carry');
+    expect(rampEx.sets[1].rxLock).toBe(true);
+    // Edit Set 2 back down 245 -> 235 (-10 lb): Set 3 shifts down 255 -> 245 while Set 1 stays 235
+    editWeight(rampEx, 1, fromDisplay(235, 'lb'));
+    expect(Math.round(toDisplay(rampEx.sets[0].w!, 'lb'))).toBe(235);
+    expect(Math.round(toDisplay(rampEx.sets[2].w!, 'lb'))).toBe(245);
+
+    // TrackPolicy defaults + ExRow override
+    expect(defaultTrackPolicyFor(LIBRARY_BY_ID.get('plank')!)).toEqual({ primary: 'none' });
+    expect(defaultTrackPolicyFor(LIBRARY_BY_ID.get('triceps-isometric-hold')!)).toEqual({ primary: 'timer_window', fallback: 'none' });
+    expect(defaultTrackPolicyFor(LIBRARY_BY_ID.get('seated-cable-row')!)).toEqual({ primary: 'pose_v2', fallback: 'none', audit: true });
+    expect(defaultTrackPolicyFor(LIBRARY_BY_ID.get('lat-pulldown')!)).toEqual({ primary: 'marker_cable', fallback: 'pose_v2' });
+    expect(defaultTrackPolicyFor(LIBRARY_BY_ID.get('dumbbell-curl')!)).toEqual({ primary: 'pose_db', fallback: 'none', audit: true });
+    expect(defaultTrackPolicyFor(LIBRARY_BY_ID.get('deadlift')!)).toEqual({ primary: 'marker_bar', fallback: 'pose_v2' });
+    expect(
+      resolveTrackPolicy(LIBRARY_BY_ID.get('seated-cable-row'), { track: { primary: 'marker_cable', fallback: 'pose_v2' } }),
+    ).toEqual({ primary: 'marker_cable', fallback: 'pose_v2' });
   });
 });

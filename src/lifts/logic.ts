@@ -1,5 +1,17 @@
+import { defaultTrackPolicyFor } from './library';
 import { resolvePrescription } from './prescriptions';
-import { uid, type ExRow, type Exercise, type ExerciseRx, type LiftSession, type LiftSet, type Routine, type SessionEx, type SetKind, type SetValSource, type VideoMeta } from './types';
+import { uid, type ExRow, type Exercise, type ExerciseRx, type LiftSession, type LiftSet, type Routine, type SessionEx, type SetKind, type SetValSource, type TrackPolicy, type VideoMeta } from './types';
+
+/** Effective auto-clip tracking policy for an exercise: row override > exercise policy > library default. */
+export function resolveTrackPolicy(
+  ex: Pick<Exercise, 'id' | 'name' | 'equip' | 'type' | 'track'> | undefined,
+  row?: Pick<ExRow, 'track'> | null,
+): TrackPolicy {
+  if (row?.track) return row.track;
+  if (ex?.track) return ex.track;
+  if (ex) return defaultTrackPolicyFor(ex);
+  return { primary: 'none' };
+}
 
 export const newSet = (
   kind: SetKind = 'n',
@@ -89,7 +101,7 @@ export function buildExercise(
         { rx, sets: nSets, base1RmKg: opts.base1RmKg, unit: opts.unit },
       )
     : null;
-  const isPrescribedRamp = (() => {
+  const isPrescribedRamp = !!rx?.ramp || (() => {
     const ps = resolved?.prescribedSets?.filter((p) => (p.kind ?? 'n') !== 'w') ?? [];
     if (ps.length <= 1) return false;
     const weights = new Set(ps.map((p) => (p.wKg != null ? Math.round(p.wKg * 10) : null)));
@@ -142,9 +154,22 @@ export function forward(se: SessionEx, from: number, fields: { w?: boolean; r?: 
 
 export function editWeight(se: SessionEx, idx: number, w: number | null): void {
   const s = se.sets[idx];
+  const prevW = s.w;
   s.w = w;
   s.wAuto = false;
   delete s.wSrc;
+  if (se.rx?.ramp && s.kind !== 'w' && prevW != null && w != null) {
+    const delta = w - prevW;
+    if (Math.abs(delta) > 1e-4) {
+      for (let j = idx + 1; j < se.sets.length; j++) {
+        const t = se.sets[j];
+        if (t.done || t.kind === 'w' || !t.rxLock || t.w == null) continue;
+        t.w = Math.max(0, t.w + delta);
+        t.wAuto = true;
+        t.wSrc = 'carry';
+      }
+    }
+  }
   delete s.rxLock;
   forward(se, idx, { w: true });
 }

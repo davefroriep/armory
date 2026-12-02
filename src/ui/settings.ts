@@ -61,6 +61,7 @@ export function settingsScreen(root: HTMLElement): () => void {
       </div>
       <div class="line" style="margin-top:10px"><span>Gym Camera DVR<small>Probes OptiPlex silently on home Wi-Fi; stays hidden away</small></span>${tog('gymCamEnabled', s.gymCamEnabled)}</div>
       <div class="line"><span>Auto-clip PR sets (★)<small>Automatically clips new 1RM–40RM personal records</small></span>${tog('gymCamAutoPr', s.gymCamAutoPr)}</div>
+      <div class="line"><span>Auto-clip unarmed sets<small>Automatically clips the just-finished set when checked without recording (respects exercise tracking tier)</small></span>${tog('gymCamAutoClipUnarmed', s.gymCamAutoClipUnarmed)}</div>
       <div class="line"><span>Lifting With a Buddy<small>Locks Auto camera fallbacks to your exercise default (or Rack) across workouts</small></span>${tog('gymCamBuddyMode', s.gymCamBuddyMode)}</div>
       <div class="field">
         <label for="camUrl">Gym Camera DVR URL</label>
@@ -397,7 +398,7 @@ export function settingsScreen(root: HTMLElement): () => void {
     }
     const tg = t.closest<HTMLElement>('[data-tog]');
     if (tg) {
-      const name = tg.dataset.tog as 'ftpAutoSync' | 'metroAutoMute' | 'chime' | 'haptics' | 'gymCamEnabled' | 'gymCamAutoPr' | 'gymCamBuddyMode' | 'wallboardRelayEnabled' | 'voiceRoomEnabled' | 'voiceReadback' | 'autoUpdateApk';
+      const name = tg.dataset.tog as 'ftpAutoSync' | 'metroAutoMute' | 'chime' | 'haptics' | 'gymCamEnabled' | 'gymCamAutoPr' | 'gymCamAutoClipUnarmed' | 'gymCamBuddyMode' | 'wallboardRelayEnabled' | 'voiceRoomEnabled' | 'voiceReadback' | 'autoUpdateApk';
       const on = !getSettings()[name];
       updateSettings({ [name]: on });
       tg.classList.toggle('on', on);

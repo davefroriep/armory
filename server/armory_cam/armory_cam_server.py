@@ -71,6 +71,11 @@ except ImportError:
     from bar_tracker import detect_station_sets_for_video
 
 try:
+    from .lift_detector import detect_lift_bounds_in_video
+except ImportError:
+    from lift_detector import detect_lift_bounds_in_video
+
+try:
     from .house_audio import HouseAudioConfig, HouseAudioManager, encode_mono_pcm_to_wav, validate_sfx_filename
 except ImportError:
     from house_audio import HouseAudioConfig, HouseAudioManager, encode_mono_pcm_to_wav, validate_sfx_filename
@@ -8925,6 +8930,154 @@ class ArmoryCamService:
                 pair = self._clip_inflight.pop(key, None)
             if pair is not None:
                 pair[0].set()
+
+    def _detect_window_for_method(
+        self,
+        method: str,
+        *,
+        session_id: str,
+        cam_cfg: CameraConfig | None,
+        win_s: int,
+        win_e: int,
+        set_at_ms: int,
+        hold_sec: int | None = None,
+        equip: str | None = None,
+        ex_name: str | None = None,
+    ) -> tuple[int, int] | None:
+        m = (method or "").strip().lower()
+        if not m or m == "none":
+            return None
+        if m == "timer_window":
+            dur_s = max(15, min(180, int(hold_sec or 45)))
+            return (max(0, set_at_ms - (dur_s + 10) * 1000), set_at_ms + 2000)
+        if cam_cfg is None:
+            return None
+
+        clean_sid = safe_slug(session_id or "ring", "ring")
+        scan_fps = 5.0 if m in ("pose_v2", "pose_db") else 25.0
+        scan_tmp = self.previews_root / f".auto_recent_{clean_sid[:14]}_{uuid.uuid4().hex[:8]}.mp4"
+        try:
+            if not self._encode_smart_scan_clip(cam_cfg, session_id, win_s, win_e, scan_tmp, scan_fps=scan_fps):
+                return None
+            if m == "pose_v2":
+                blk = detect_lift_bounds_in_video(scan_tmp, sample_hz=2.5)
+                if not blk:
+                    return None
+                s_ms = win_s + int(round(float(blk["startSec"]) * 1000.0))
+                e_ms = win_s + int(round(float(blk["endSec"]) * 1000.0))
+                return (s_ms, e_ms) if e_ms - s_ms >= 8000 else None
+
+            if m == "pose_db":
+                station = "db_rack" if "wide" in cam_cfg.name.lower() else "db_floor"
+            else:
+                station = self._map_smart_station(cam_cfg.name, equip=equip, ex_name=ex_name)
+                if not station:
+                    if m.startswith("marker_cable"):
+                        station = "cable_stack"
+                    elif m == "marker_machine":
+                        station = "chest_fly_cam"
+                    else:
+                        station = "smith_bar" if "smith" in cam_cfg.name.lower() else "rack_barbell"
+
+            cands = detect_station_sets_for_video(scan_tmp, station, use_nvdec=True)
+            min_dur = 8.0 if m == "marker_cable_hold" else 10.0
+            valid: list[tuple[int, int]] = []
+            for item in cands or []:
+                if float(item.get("durationSec") or 0.0) < min_dur:
+                    continue
+                s_ms = win_s + int(round(float(item["startSec"]) * 1000.0))
+                e_ms = win_s + int(round(float(item["endSec"]) * 1000.0))
+                if e_ms <= set_at_ms + 5000 and e_ms - s_ms >= 4000:
+                    valid.append((s_ms, e_ms))
+            return valid[-1] if valid else None
+        finally:
+            scan_tmp.unlink(missing_ok=True)
+
+    def auto_clip_recent(
+        self,
+        *,
+        session_id: str,
+        ex_name: str,
+        set_at_ms: int,
+        prev_set_at_ms: int | None = None,
+        set_id: str | None = None,
+        cameras: Sequence[str] = (),
+        equip: str | None = None,
+        ex_type: str | None = None,
+        hold_sec: int | None = None,
+        include_audio: bool = True,
+        track_policy: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Track 3 unarmed set auto-clipper respecting per-exercise `TrackPolicy` (`primary` -> `fallback` -> `none`)."""
+        pol = track_policy if isinstance(track_policy, dict) else {}
+        primary = str(pol.get("primary") or "marker_bar").strip().lower()
+        fb_raw = str(pol.get("fallback") or ("none" if primary == "none" else "pose_v2")).strip().lower()
+        audit = bool(pol.get("audit", False))
+        if primary == "none":
+            return {"ok": True, "skipped": True, "reason": "policy_none"}
+        if prev_set_at_ms is not None and 0 <= (set_at_ms - int(prev_set_at_ms)) < 15_000:
+            return {"ok": True, "skipped": True, "reason": "batch_check"}
+
+        clean_cams = [str(c).strip() for c in cameras if isinstance(c, str) and str(c).strip()]
+        cam_cfg = self._find_camera(clean_cams[0]) if clean_cams else None
+        if cam_cfg is None:
+            cam_cfg = next(
+                (c for c in self.cameras if c.enabled and c.name == "Rack Cam"),
+                next((c for c in self.cameras if c.enabled), None),
+            )
+
+        win_e = int(set_at_ms) + 3000
+        prev_bound = (int(prev_set_at_ms) - 5000) if prev_set_at_ms else (int(set_at_ms) - 135_000)
+        win_s = max(0, max(int(set_at_ms) - 135_000, min(int(set_at_ms) - 60_000, prev_bound)))
+        if win_e - win_s < 40_000:
+            win_s = max(0, win_e - 60_000)
+
+        methods: list[str] = [primary]
+        if fb_raw and fb_raw != "none" and fb_raw != primary:
+            methods.append(fb_raw)
+
+        bounds: tuple[int, int] | None = None
+        method_used = ""
+        for meth in methods:
+            bounds = self._detect_window_for_method(
+                meth,
+                session_id=session_id,
+                cam_cfg=cam_cfg,
+                win_s=win_s,
+                win_e=win_e,
+                set_at_ms=int(set_at_ms),
+                hold_sec=hold_sec,
+                equip=equip,
+                ex_name=ex_name,
+            )
+            if bounds is not None:
+                method_used = meth
+                break
+
+        if bounds is None:
+            return {"ok": True, "skipped": True, "reason": "no_set_detected"}
+
+        start_ms, end_ms = bounds
+        target_cams = clean_cams or ([cam_cfg.name] if cam_cfg else [])
+        dedup_key = f"auto_recent|{session_id}|{set_id or (int(set_at_ms) // 1000)}"
+        clips = self.cut_clips_multi_dedup(
+            dedup_key=dedup_key,
+            session_id=session_id,
+            ex_name=ex_name,
+            start_ms=start_ms,
+            end_ms=end_ms,
+            cameras=target_cams,
+            include_audio=include_audio,
+        )
+        if not clips:
+            return {"ok": True, "skipped": True, "reason": "no_segments"}
+        return {
+            **clips[0],
+            "clips": clips,
+            "autoClip": True,
+            "methodUsed": method_used,
+            "auditSuggested": audit or method_used in ("pose_db", "pose_v2"),
+        }
 
     def mirror_clip_to_drive(self, src_path: Path, day_str: str) -> dict[str, str]:
         """Copy an encoded MP4 into Google Drive backup folder and read Drive file ID if synced."""
@@ -25887,6 +26040,43 @@ def create_app(service: ArmoryCamService) -> Flask:
         if not clips:
             return jsonify({"ok": False, "error": "No PR video segments found"}), 404
         return jsonify({**clips[0], "clips": clips})
+
+    @app.post("/api/clip/auto-recent")
+    def api_clip_auto_recent() -> Response:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "Invalid auto-recent payload"}), 400
+        sid = str(body.get("sessionId") or "")
+        ex_name = str(body.get("exName") or body.get("exId") or "lift")
+        now_ms = int(time.time() * 1000)
+        set_at_ms = int(_parse_num(body.get("setAtMs"), now_ms, 0, 9_000_000_000_000, as_int=True))
+        prev_ms = _parse_num(body.get("prevSetAtMs"), None, 0, 9_000_000_000_000, as_int=True)
+        cam_raw = body.get("camera")
+        cam_override = str(cam_raw).strip() if cam_raw else None
+        cams_raw = body.get("cameras")
+        cams_list = (
+            [str(x).strip() for x in cams_raw if isinstance(x, str) and str(x).strip()]
+            if isinstance(cams_raw, list)
+            else []
+        )
+        if not cams_list and cam_override:
+            cams_list = [cam_override]
+        hold_raw = body.get("holdSec")
+        hold_sec = int(_parse_num(hold_raw, 45, 1, 600, as_int=True)) if hold_raw is not None else None
+        res = service.auto_clip_recent(
+            session_id=sid,
+            ex_name=ex_name,
+            set_at_ms=set_at_ms,
+            prev_set_at_ms=(int(prev_ms) if prev_ms is not None else None),
+            set_id=(str(body.get("setId")).strip() if body.get("setId") else None),
+            cameras=cams_list,
+            equip=(str(body.get("equip")).strip() if body.get("equip") else None),
+            ex_type=(str(body.get("exType")).strip() if body.get("exType") else None),
+            hold_sec=hold_sec,
+            include_audio=bool(body.get("includeAudio", True)),
+            track_policy=(body.get("trackPolicy") if isinstance(body.get("trackPolicy"), dict) else None),
+        )
+        return jsonify(res)
 
     @app.post("/api/clip/trim")
     def api_clip_trim() -> Response:

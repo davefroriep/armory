@@ -650,6 +650,17 @@ function build(root: HTMLElement, id?: string): () => void {
             syncVisibleCards();
           }
         });
+        return;
+      }
+      if (getSettings().gymCamAutoClipUnarmed && set.kind !== 'w' && !set.vids?.length) {
+        const cams = camsForEx(se);
+        void gymCam.autoClipRecent(s, se, set, cams).then((clips) => {
+          if (!dead && clips.length > 0) {
+            toast(clips.length > 1 ? `Auto-clipped (${clips.length} angles)` : 'Set auto-clipped from Gym Cam');
+            save();
+            syncVisibleCards();
+          }
+        });
       }
     };
     if (fromDock && was) {

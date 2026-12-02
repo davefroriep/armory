@@ -86,6 +86,8 @@ export interface Settings {
   /** Epoch ms when the Drive Armory Cam preview screenshot was last refreshed by OptiPlex. */
   gymCamPreviewUpdatedMs: number | null;
   gymCamAutoPr: boolean;
+  /** Automatically clip just-finished unarmed sets on check-off according to per-exercise TrackPolicy. */
+  gymCamAutoClipUnarmed: boolean;
   /** Persistent Buddy Mode lock: avoids motion-based Auto camera fallbacks across workouts. */
   gymCamBuddyMode: boolean;
   /** Current position in the rolling training queue. */
@@ -156,6 +158,7 @@ export const DEFAULTS: Settings = {
   gymCamPreviewUrl: BAKED_PREVIEW_URL,
   gymCamPreviewUpdatedMs: null,
   gymCamAutoPr: true,
+  gymCamAutoClipUnarmed: false,
   gymCamBuddyMode: false,
   queue: defaultQueueState(),
   coachSyncUrl: DEFAULT_COACH_SYNC_URL,

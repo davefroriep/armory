@@ -3992,6 +3992,97 @@ class ArmoryCamTests(unittest.TestCase):
                 h.close()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_api_clip_auto_recent_policy_routing_and_none_skip(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="armory_auto_recent_"))
+        svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False)
+        try:
+            app = ac.create_app(svc)
+            client = app.test_client()
+            now_ms = int(time.time() * 1000)
+
+            svc.server_armed_clip = {"armedAtMs": now_ms - 5000, "camera": "Rack Cam", "sessionId": "s-ar"}
+
+            r_none = client.post("/api/clip/auto-recent", json={
+                "sessionId": "s-ar",
+                "exName": "Plank",
+                "setAtMs": now_ms,
+                "trackPolicy": {"primary": "none"},
+            })
+            self.assertEqual(r_none.status_code, 200)
+            self.assertEqual(r_none.get_json(), {"ok": True, "skipped": True, "reason": "policy_none"})
+            self.assertIsNotNone(svc.server_armed_clip)
+
+            r_batch = client.post("/api/clip/auto-recent", json={
+                "sessionId": "s-ar",
+                "exName": "Lat Pulldown",
+                "setAtMs": now_ms,
+                "prevSetAtMs": now_ms - 8_000,
+                "trackPolicy": {"primary": "marker_cable", "fallback": "pose_v2"},
+            })
+            self.assertEqual(r_batch.status_code, 200)
+            self.assertEqual(r_batch.get_json(), {"ok": True, "skipped": True, "reason": "batch_check"})
+
+            cut_calls: list[dict[str, Any]] = []
+
+            def fake_cut(**kw: Any) -> list[dict[str, Any]]:
+                cut_calls.append(kw)
+                return [{
+                    "fileName": "auto_mock.mp4",
+                    "lanUrl": "http://127.0.0.1:8766/clips/2026-12-02/auto_mock.mp4",
+                    "camera": "Rack Cam",
+                    "startMs": kw["start_ms"],
+                    "endMs": kw["end_ms"],
+                    "durationSec": round((kw["end_ms"] - kw["start_ms"]) / 1000.0, 1),
+                    "hasAudio": True,
+                }]
+
+            with mock.patch.object(svc, "cut_clips_multi_dedup", side_effect=fake_cut):
+                r_timer = client.post("/api/clip/auto-recent", json={
+                    "sessionId": "s-ar",
+                    "exName": "Triceps Isometric Hold",
+                    "setId": "set_iso_1",
+                    "setAtMs": now_ms,
+                    "holdSec": 45,
+                    "cameras": ["Rack Cam"],
+                    "trackPolicy": {"primary": "timer_window", "fallback": "none"},
+                })
+                self.assertEqual(r_timer.status_code, 200)
+                d_timer = r_timer.get_json()
+                self.assertTrue(d_timer["autoClip"])
+                self.assertEqual(d_timer["methodUsed"], "timer_window")
+                self.assertEqual(cut_calls[-1]["start_ms"], now_ms - 55_000)
+                self.assertEqual(cut_calls[-1]["end_ms"], now_ms + 2_000)
+
+                methods_tried: list[str] = []
+
+                def fake_detect(meth: str, **_: Any) -> tuple[int, int] | None:
+                    methods_tried.append(meth)
+                    if meth == "pose_v2":
+                        return (now_ms - 38_000, now_ms - 2_000)
+                    return None
+
+                with mock.patch.object(svc, "_detect_window_for_method", side_effect=fake_detect):
+                    r_fb = client.post("/api/clip/auto-recent", json={
+                        "sessionId": "s-ar",
+                        "exName": "Seated Cable Row",
+                        "setId": "set_row_1",
+                        "setAtMs": now_ms,
+                        "cameras": ["Rack Cam"],
+                        "trackPolicy": {"primary": "marker_cable", "fallback": "pose_v2"},
+                    })
+                    self.assertEqual(r_fb.status_code, 200)
+                    d_fb = r_fb.get_json()
+                    self.assertEqual(methods_tried, ["marker_cable", "pose_v2"])
+                    self.assertEqual(d_fb["methodUsed"], "pose_v2")
+                    self.assertTrue(d_fb["auditSuggested"])
+                    self.assertEqual(cut_calls[-1]["start_ms"], now_ms - 38_000)
+                    self.assertEqual(cut_calls[-1]["end_ms"], now_ms - 2_000)
+
+            self.assertIsNotNone(svc.server_armed_clip)
+        finally:
+            svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 class ShowDirectorTests(unittest.TestCase):
     def test_voice_triggers_prompt_and_local_interception(self) -> None:

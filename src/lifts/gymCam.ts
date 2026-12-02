@@ -1,6 +1,6 @@
 import { Emitter } from '../emitter';
 import { getSettings, updateSettings } from '../store/settings';
-import { DEFAULT_FALLBACK_CAM, camsForExercise, normalizeCamList } from './logic';
+import { DEFAULT_FALLBACK_CAM, camsForExercise, normalizeCamList, resolveTrackPolicy } from './logic';
 import { lifts } from './store';
 import { uid, type LiftSession, type LiftSet, type SessionEx, type VideoMeta } from './types';
 
@@ -161,6 +161,11 @@ interface ClipApiResponse {
   audioSource?: string;
   driveFileId?: string;
   driveUrl?: string;
+  skipped?: boolean;
+  reason?: string;
+  autoClip?: boolean;
+  methodUsed?: string;
+  auditSuggested?: boolean;
   clips?: ClipApiResponse[];
 }
 
@@ -679,6 +684,28 @@ class GymCamController {
     }
   }
 
+  private recentPrevSetAtMs(s: LiftSession, setId: string, atMs: number, gapMs: number): number {
+    let prevLocalAt = 0;
+    for (const ex of s.exs) {
+      for (const st of ex.sets) {
+        if (st.id !== setId && st.done && st.at != null && st.at < atMs - gapMs && st.at > prevLocalAt) {
+          prevLocalAt = st.at;
+        }
+      }
+    }
+    return prevLocalAt;
+  }
+
+  private async persistClipsFromRes(s: LiftSession, se: SessionEx, set: LiftSet, res: ClipApiResponse | null): Promise<VideoMeta[]> {
+    const rawClips = res?.clips?.length ? res.clips : (res?.lanUrl ? [res] : []);
+    const saved: VideoMeta[] = [];
+    for (const item of rawClips) {
+      const meta = await this.persistClipFromServer({ session: s, se, set }, item);
+      if (meta) saved.push(meta);
+    }
+    return saved;
+  }
+
   /**
    * Auto-clips a PR set across all assigned cameras using server motion-burst alignment while
    * filtering out rapid batch check-check-check timestamps (<20s apart).
@@ -692,14 +719,7 @@ class GymCamController {
   ): Promise<VideoMeta[]> {
     if (!this.online || (!force && !getSettings().gymCamAutoPr)) return [];
     const atMs = set.at ?? Date.now();
-    let prevLocalAt = 0;
-    for (const ex of s.exs) {
-      for (const st of ex.sets) {
-        if (st.id !== set.id && st.done && st.at != null && st.at < atMs - 20_000 && st.at > prevLocalAt) {
-          prevLocalAt = st.at;
-        }
-      }
-    }
+    const prevLocalAt = this.recentPrevSetAtMs(s, set.id, atMs, 20_000);
     const raw = normalizeCamList(cameras);
     const effCams = raw.length ? raw : [DEFAULT_FALLBACK_CAM];
     const res = await this.postJson<ClipApiResponse>('/api/clip/auto-pr', {
@@ -713,13 +733,61 @@ class GymCamController {
       cameras: effCams,
       includeAudio: true,
     }, 45_000);
-    const rawClips = res?.clips?.length ? res.clips : (res?.lanUrl ? [res] : []);
-    const saved: VideoMeta[] = [];
-    for (const item of rawClips) {
-      const meta = await this.persistClipFromServer({ session: s, se, set }, item);
-      if (meta) saved.push(meta);
+    return this.persistClipsFromRes(s, se, set, res);
+  }
+
+  /**
+   * Opt-in Track 3 auto-clip for working sets checked off without an armed recording.
+   * Respects per-exercise TrackPolicy (`primary: 'none'` skips immediately) and batch-check suppression.
+   */
+  async autoClipRecent(
+    s: LiftSession,
+    se: SessionEx,
+    set: LiftSet,
+    cameras?: string | string[],
+  ): Promise<VideoMeta[]> {
+    if (
+      !this.online
+      || !getSettings().gymCamAutoClipUnarmed
+      || set.kind === 'w'
+      || set.vids?.length
+      || this.isArmed(set.id)
+      || this.isSaving(set.id)
+    ) {
+      return [];
     }
-    return saved;
+    const ex = lifts.exOrStub(se.exId);
+    const policy = resolveTrackPolicy(ex, lifts.row(se.exId));
+    if (policy.primary === 'none') return [];
+
+    const atMs = set.at ?? Date.now();
+    for (const item of s.exs) {
+      for (const st of item.sets) {
+        if (st.id !== set.id && st.done && st.at != null && Math.abs(atMs - st.at) < 15_000) {
+          return [];
+        }
+      }
+    }
+    const prevLocalAt = this.recentPrevSetAtMs(s, set.id, atMs, 15_000);
+    const raw = normalizeCamList(cameras);
+    const effCams = raw.length ? raw : [DEFAULT_FALLBACK_CAM];
+    const res = await this.postJson<ClipApiResponse>('/api/clip/auto-recent', {
+      sessionId: s.camSessionId ?? s.id,
+      exId: se.exId,
+      exName: ex.name,
+      equip: ex.equip,
+      exType: ex.type,
+      setId: set.id,
+      setAtMs: atMs + this.clockOffsetMs,
+      ...(prevLocalAt > 0 ? { prevSetAtMs: prevLocalAt + this.clockOffsetMs } : {}),
+      ...(ex.type === 'time' && set.r ? { holdSec: set.r } : {}),
+      camera: effCams[0],
+      cameras: effCams,
+      includeAudio: true,
+      trackPolicy: policy,
+    }, 60_000);
+    if (!res || res.skipped) return [];
+    return this.persistClipsFromRes(s, se, set, res);
   }
 
   async listBursts(
