@@ -595,10 +595,17 @@ class BtButtonListener:
             "source": src,
             "action": clean,
             "heldMs": int(extra.get("heldMs") or 0),
-            "tsMs": int(time.time() * 1000),
+            "tsMs": int(extra.get("tsMs") or (time.time() * 1000)),
             "mode": self.cfg.mode,
         }
-        for k in ("mic_ready", "mic_url", "mic_gain", "mic_ip", "batt_pct", "batt_v", "batt_source", "rssi"):
+        for k in (
+            "mic_ready", "mic_url", "mic_gain", "mic_ip",
+            "batt_pct", "batt_v", "batt_source", "rssi",
+            "usb_plugged", "awake_sec", "uptime_sec",
+            "boot_count", "sleep_count", "panic_count",
+            "sleep_in_sec", "sleep_min", "reset_reason",
+            "wifi_ms", "rev", "event", "note",
+        ):
             if k in extra:
                 meta[k] = extra[k]
         with self._lock:

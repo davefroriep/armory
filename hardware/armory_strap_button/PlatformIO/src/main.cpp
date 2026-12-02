@@ -45,6 +45,10 @@ static uint32_t gLastSavedAwakeSec = 0;
 static uint16_t gSleepMin = DEFAULT_SLEEP_MIN;
 static uint32_t gSleepTimeoutMs = WORKOUT_AWAKE_MS;
 static uint8_t gMicGain = DEFAULT_MIC_GAIN;
+static bool gBootTelemetrySent = false;
+static uint32_t gLastTelemetryMs = 0;
+static bool gLastUsbPlugged = false;
+static uint32_t gUsbChangeSeenMs = 0;
 
 RTC_DATA_ATTR static RtcWifiCache gRtcWifi = {};
 RTC_DATA_ATTR static RtcBootDiag  gDiag = {};
@@ -125,6 +129,50 @@ static void onWifiAssociated(uint32_t now) {
   diagLog(gDiag, "wifi=%s rssi=%d ch=%u", WiFi.localIP().toString().c_str(), WiFi.RSSI(), gRtcWifi.channel);
 }
 
+static void populateTelemetryFields(JsonDocument& doc, int battPct, float battV, const char* battSrc) {
+  const uint32_t now = millis();
+  const uint32_t idleElapsed = (now >= gLastActivityMs) ? (now - gLastActivityMs) : 0UL;
+  const uint32_t sleepInSec = (idleElapsed < gSleepTimeoutMs) ? ((gSleepTimeoutMs - idleElapsed) / 1000UL) : 0;
+  doc["batt_pct"] = battPct;
+  doc["batt_v"] = battV;
+  doc["batt_source"] = battSrc;
+  doc["usb_plugged"] = usb_serial_jtag_is_connected();
+  doc["awake_sec"] = gBaseAwakeSec + (now / 1000UL);
+  doc["uptime_sec"] = now / 1000UL;
+  doc["boot_count"] = gDiag.bootCount;
+  doc["sleep_count"] = gDiag.sleepCount;
+  doc["panic_count"] = gDiag.panicCount;
+  doc["reset_reason"] = resetReasonName(static_cast<esp_reset_reason_t>(gDiag.lastResetReason));
+  doc["rssi"] = WiFi.RSSI();
+  doc["wifi_ms"] = gDiag.lastWifiMs;
+  doc["sleep_min"] = gSleepMin;
+  doc["sleep_in_sec"] = sleepInSec;
+  doc["rev"] = FW_REVISION;
+}
+
+static void sendClickerTelemetry(const char* eventName, const char* note = nullptr) {
+  if (WiFi.status() != WL_CONNECTED) return;
+  int battPct = 100;
+  float battV = -1.0f;
+  const char* battSrc = "estimate";
+  readBatteryTelemetry(battPct, battV, battSrc);
+
+  HTTPClient http;
+  http.setTimeout(1200);
+  http.begin(OPTIPLEX_TELEMETRY_URL);
+  http.addHeader("Content-Type", "application/json");
+  JsonDocument doc;
+  doc["source"] = "armoryclicker";
+  doc["event"] = eventName;
+  if (note && note[0] != '\0') doc["note"] = note;
+  populateTelemetryFields(doc, battPct, battV, battSrc);
+  String payload;
+  serializeJson(doc, payload);
+  int code = http.POST(payload);
+  http.end();
+  diagLog(gDiag, "telem:%s=%d", eventName, code);
+}
+
 static void onButtonAction(const char* action, uint8_t btnId, const char* gesture) {
   gLastActivityMs = millis();
   gLastAction = String(action) + ":" + String(gesture);
@@ -164,10 +212,7 @@ static void onButtonAction(const char* action, uint8_t btnId, const char* gestur
     doc["source"] = "armoryclicker";
     doc["button"] = btnId;
     doc["gesture"] = gesture;
-    doc["batt_pct"] = battPct;
-    doc["batt_v"] = battV;
-    doc["batt_source"] = battSrc;
-    doc["rssi"] = WiFi.RSSI();
+    populateTelemetryFields(doc, battPct, battV, battSrc);
     doc["mic_ready"] = mic.isReady();
     doc["mic_gain"] = gMicGain;
     doc["mic_ip"] = WiFi.localIP().toString();
@@ -242,11 +287,12 @@ static void maintainWifiHealth(uint32_t now) {
   }
 }
 
-static void enterDeepSleep() {
+static void enterDeepSleep(const char* reason = "idle_timeout") {
   gDiag.sleepCount++;
   diagLog(gDiag, "enter_sleep idle=%lus", static_cast<unsigned long>(gSleepTimeoutMs / 1000UL));
   saveAwakeCounter();
   prefs.putString("last_evt", gDiag.logLines[(gDiag.logHead + DIAG_LOG_CAP - 1) % DIAG_LOG_CAP]);
+  sendClickerTelemetry("sleep", reason);
 
   // Wait up to 2s if switch is held LOW so release does not spuriously wake
   uint32_t waitRel = millis();
@@ -445,7 +491,7 @@ static void setupHttp() {
   server.on("/api/sleep", HTTP_POST, []() {
     server.send(200, "application/json", "{\"ok\":true}");
     delay(200);
-    enterDeepSleep();
+    enterDeepSleep("api_sleep");
   });
 
   server.on("/api/mic/level", HTTP_GET, []() {
@@ -602,8 +648,35 @@ void loop() {
       gLastActivityMs = nowEnd;
     }
 
+    if (gWasConnected && WiFi.status() == WL_CONNECTED) {
+      if (!gBootTelemetrySent && nowEnd >= 1500UL) {
+        gBootTelemetrySent = true;
+        gLastUsbPlugged = usb_serial_jtag_is_connected();
+        gLastTelemetryMs = nowEnd;
+        sendClickerTelemetry("boot");
+      } else if (gBootTelemetrySent) {
+        const bool curUsb = usb_serial_jtag_is_connected();
+        if (curUsb != gLastUsbPlugged) {
+          if (gUsbChangeSeenMs == 0) {
+            gUsbChangeSeenMs = nowEnd;
+          } else if ((nowEnd - gUsbChangeSeenMs) >= 2000UL) {
+            gLastUsbPlugged = curUsb;
+            gUsbChangeSeenMs = 0;
+            gLastTelemetryMs = nowEnd;
+            sendClickerTelemetry(curUsb ? "usb_plug" : "usb_unplug");
+          }
+        } else {
+          gUsbChangeSeenMs = 0;
+        }
+        if ((nowEnd - gLastTelemetryMs) >= TELEMETRY_HEARTBEAT_MS) {
+          gLastTelemetryMs = nowEnd;
+          sendClickerTelemetry("heartbeat");
+        }
+      }
+    }
+
     if (nowEnd >= gLastActivityMs && (nowEnd - gLastActivityMs) >= gSleepTimeoutMs) {
-      enterDeepSleep();
+      enterDeepSleep("idle_timeout");
     }
   }
   delay(2);

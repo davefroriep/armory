@@ -10642,6 +10642,116 @@ class ShowDirectorTests(unittest.TestCase):
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_clicker_battery_log_and_telemetry(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="armory_clicker_batt_"))
+        svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False)
+        try:
+            app = ac.create_app(svc)
+            client = app.test_client()
+            base_ms = int(time.time() * 1000) - 14 * 3_600_000
+
+            # 1. USB charging span: 40% (3.80V) -> 100% (4.19V) over 60 min
+            r1 = client.post("/api/clicker/telemetry", json={
+                "source": "armoryclicker", "event": "usb_plug", "tsMs": base_ms,
+                "batt_pct": 40, "batt_v": 3.800, "batt_source": "adc_a0", "usb_plugged": True,
+                "awake_sec": 100, "boot_count": 1, "sleep_count": 0, "rev": "Rev v3.2.2",
+            })
+            self.assertEqual(r1.status_code, 200)
+            self.assertTrue(r1.get_json()["ok"])
+
+            r2 = client.post("/api/clicker/telemetry", json={
+                "source": "armoryclicker", "event": "usb_unplug", "tsMs": base_ms + 3_600_000,
+                "batt_pct": 100, "batt_v": 4.190, "batt_source": "adc_a0", "usb_plugged": False,
+                "awake_sec": 3700, "boot_count": 1, "sleep_count": 0, "rev": "Rev v3.2.2",
+            })
+            self.assertEqual(r2.status_code, 200)
+
+            # 2. 60-min awake workout (10-min steps <=15m): 100% (4.19V) -> 90% (4.09V) via clicks + heartbeats + sleep
+            t_wk0 = base_ms + 3_600_000
+            for step_min, pct, bv, kind_fn in (
+                (10, 98, 4.170, "trigger"),
+                (20, 97, 4.160, "hb"),
+                (30, 95, 4.140, "trigger"),
+                (40, 93, 4.120, "hb"),
+                (50, 92, 4.110, "hb"),
+            ):
+                t_step = t_wk0 + step_min * 60_000
+                awk_s = 3700 + step_min * 60
+                if kind_fn == "trigger":
+                    r_step = client.post("/api/bt-button/trigger", json={
+                        "action": "check", "source": "armoryclicker", "gesture": "single", "tsMs": t_step,
+                        "batt_pct": pct, "batt_v": bv, "batt_source": "adc_a0", "usb_plugged": False,
+                        "awake_sec": awk_s, "rssi": -55, "rev": "Rev v3.2.2",
+                    })
+                else:
+                    r_step = client.post("/api/clicker/telemetry", json={
+                        "source": "armoryclicker", "event": "heartbeat", "tsMs": t_step,
+                        "batt_pct": pct, "batt_v": bv, "batt_source": "adc_a0", "usb_plugged": False,
+                        "awake_sec": awk_s, "rssi": -55, "rev": "Rev v3.2.2",
+                    })
+                self.assertEqual(r_step.status_code, 200)
+
+            r4 = client.post("/api/clicker/telemetry", json={
+                "source": "armoryclicker", "event": "sleep", "note": "idle_timeout", "tsMs": t_wk0 + 3_600_000,
+                "batt_pct": 90, "batt_v": 4.090, "batt_source": "adc_a0", "usb_plugged": False,
+                "awake_sec": 7300, "sleep_count": 1, "rev": "Rev v3.2.2",
+            })
+            self.assertEqual(r4.status_code, 200)
+            self.assertFalse(svc.get_clicker_wallboard_state(now_ms=t_wk0 + 3_600_000 + 1000)["connected"])
+
+            # 3. 10-hour deep sleep: 90% (4.09V) -> 88% (4.07V) -> 0.20 %/hr
+            t_boot = t_wk0 + 3_600_000 + 10 * 3_600_000
+            r5 = client.post("/api/clicker/telemetry", json={
+                "source": "armoryclicker", "event": "boot", "reset_reason": "DEEPSLEEP", "tsMs": t_boot,
+                "batt_pct": 88, "batt_v": 4.070, "batt_source": "adc_a0", "usb_plugged": False,
+                "awake_sec": 7302, "boot_count": 2, "sleep_count": 1, "rev": "Rev v3.2.2",
+            })
+            self.assertEqual(r5.status_code, 200)
+            self.assertTrue(svc.get_clicker_wallboard_state(now_ms=t_boot + 1000)["connected"])
+
+            # 4. 2-hour stuck-awake gap (awake_sec +7200s): 88% -> 68% ending right now
+            t_stuck = t_boot + 2 * 3_600_000
+            r6 = client.post("/api/clicker/telemetry", json={
+                "source": "armoryclicker", "event": "heartbeat", "tsMs": t_stuck,
+                "batt_pct": 68, "batt_v": 3.930, "batt_source": "adc_a0", "usb_plugged": False,
+                "awake_sec": 14502, "boot_count": 2, "sleep_count": 1, "rev": "Rev v3.2.2",
+            })
+            self.assertEqual(r6.status_code, 200)
+            self.assertTrue(r6.get_json()["clicker"]["connected"])
+
+            self.assertTrue(svc.clicker_batt_log_path.is_file())
+            log_resp = client.get("/api/clicker/battery-log?hours=48")
+            self.assertEqual(log_resp.status_code, 200)
+            data = log_resp.get_json()
+            self.assertTrue(data["ok"])
+            self.assertEqual(data["totalEntries"], 10)
+            kinds = [s["kind"] for s in data["sessions"]]
+            self.assertEqual(kinds, ["charging", "awake", "deep_sleep", "stuck_awake"])
+            s_awake = data["sessions"][1]
+            self.assertEqual(s_awake["clicks"], 2)
+            self.assertEqual(s_awake["dropPct"], 10)
+            self.assertAlmostEqual(s_awake["drainPctPerHr"], 10.0, places=1)
+            s_sleep = data["sessions"][2]
+            self.assertAlmostEqual(s_sleep["drainPctPerHr"], 0.2, places=2)
+            self.assertAlmostEqual(data["summary"]["sleepDrainPctPerHr"], 0.2, places=2)
+            self.assertAlmostEqual(data["summary"]["activeDrainPctPerHr"], 10.0, places=1)
+            self.assertGreater(data["summary"]["stuckAwakeMin"], 100.0)
+            self.assertAlmostEqual(data["summary"]["estimatedWorkoutsPerCharge"], 10.0, places=1)
+
+            csv_resp = client.get("/api/clicker/battery-log?hours=48&format=csv")
+            self.assertEqual(csv_resp.status_code, 200)
+            self.assertIn("text/csv", csv_resp.content_type)
+            csv_lines = csv_resp.get_data(as_text=True).strip().splitlines()
+            self.assertEqual(len(csv_lines), 11)
+            self.assertIn("usb_plug", csv_lines[1])
+
+            clr_resp = client.post("/api/clicker/battery-log/clear", json={})
+            self.assertEqual(clr_resp.status_code, 200)
+            self.assertFalse(svc.clicker_batt_log_path.is_file())
+        finally:
+            svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

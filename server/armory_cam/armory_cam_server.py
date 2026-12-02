@@ -14,11 +14,13 @@ import base64
 import bisect
 from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
+import csv
 import ctypes
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 import glob
 import hashlib
+import io
 import json
 import logging
 import logging.handlers
@@ -3626,6 +3628,7 @@ class ArmoryCamService:
         self.live_hub = LiveStreamHub()
         self.wallboard_cfg = WallboardConfig()
         self.clicker_state_path = self.root / "clicker_state.json"
+        self.clicker_batt_log_path = self.root / "logs" / "clicker_battery.jsonl"
         self._clicker_lock = threading.Lock()
         self._clicker_state: dict[str, Any] = self._load_clicker_state()
         self.wallboard = WallboardRelay(self.root, clicker_state_fn=self.get_clicker_wallboard_state)
@@ -10810,6 +10813,11 @@ class ArmoryCamService:
             "battPct": None,
             "battV": None,
             "source": "armoryclicker",
+            "usbPlugged": None,
+            "lastEvent": None,
+            "lastSleepMs": None,
+            "awakeSec": None,
+            "rev": None,
         }
         if not self.clicker_state_path.is_file():
             return base
@@ -10826,9 +10834,19 @@ class ArmoryCamService:
             if raw.get("battV") is not None:
                 bv = float(raw["battV"])
                 if bv > 0:
-                    base["battV"] = round(bv, 3)
+                    base["battV"] = round(bv, 4)
             if raw.get("source"):
                 base["source"] = str(raw["source"]).strip() or "armoryclicker"
+            if isinstance(raw.get("usbPlugged"), bool):
+                base["usbPlugged"] = raw["usbPlugged"]
+            if raw.get("lastEvent"):
+                base["lastEvent"] = str(raw["lastEvent"]).strip()
+            if raw.get("lastSleepMs") is not None:
+                base["lastSleepMs"] = int(raw["lastSleepMs"])
+            if raw.get("awakeSec") is not None:
+                base["awakeSec"] = max(0, int(raw["awakeSec"]))
+            if raw.get("rev"):
+                base["rev"] = str(raw["rev"]).strip()
         except Exception:
             pass
         return base
@@ -10841,11 +10859,95 @@ class ArmoryCamService:
         except OSError:
             pass
 
+    @staticmethod
+    def _coerce_opt_int(val: Any, *, lo: int | None = None, hi: int | None = None) -> int | None:
+        if val is None or isinstance(val, bool):
+            return None
+        try:
+            iv = int(round(float(val)))
+        except (TypeError, ValueError):
+            return None
+        if lo is not None and iv < lo:
+            return None
+        if hi is not None and iv > hi:
+            return None
+        return iv
+
+    @staticmethod
+    def _coerce_opt_float(val: Any, *, gt_zero: bool = False, digits: int = 4) -> float | None:
+        if val is None or isinstance(val, bool):
+            return None
+        try:
+            fv = float(val)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(fv) or (gt_zero and fv <= 0.0):
+            return None
+        return round(fv, digits)
+
+    def record_clicker_battery_sample(self, event_type: str, info: dict[str, Any]) -> dict[str, Any] | None:
+        """Append one normalized ArmoryClicker battery/power telemetry row to logs/clicker_battery.jsonl."""
+        if not isinstance(info, dict):
+            return None
+        batt_pct = self._coerce_opt_int(info.get("batt_pct", info.get("battPct")), lo=0, hi=100)
+        batt_v = self._coerce_opt_float(info.get("batt_v", info.get("battV")), gt_zero=True, digits=4)
+        if batt_pct is None and batt_v is None:
+            return None
+
+        now_ms = int(time.time() * 1000)
+        ts_raw = self._coerce_opt_int(info.get("tsMs"), lo=1_000_000_000_000)
+        ts_ms = ts_raw if ts_raw is not None else now_ms
+        ts_iso = datetime.fromtimestamp(ts_ms / 1000.0).strftime("%Y-%m-%d %H:%M:%S")
+        evt = str(event_type or info.get("event") or "click").strip().lower() or "click"
+
+        usb_raw = info.get("usb_plugged", info.get("usbPlugged"))
+        usb_plugged: bool | None = bool(usb_raw) if isinstance(usb_raw, bool) else None
+
+        entry: dict[str, Any] = {
+            "tsMs": ts_ms,
+            "tsIso": ts_iso,
+            "event": evt,
+            "source": str(info.get("source") or "armoryclicker").strip() or "armoryclicker",
+            "battPct": batt_pct,
+            "battV": batt_v,
+            "battSource": str(info.get("batt_source") or info.get("battSource") or "").strip() or None,
+            "usbPlugged": usb_plugged,
+            "awakeSec": self._coerce_opt_int(info.get("awake_sec", info.get("awakeSec")), lo=0),
+            "uptimeSec": self._coerce_opt_int(info.get("uptime_sec", info.get("uptimeSec")), lo=0),
+            "bootCount": self._coerce_opt_int(info.get("boot_count", info.get("bootCount")), lo=0),
+            "sleepCount": self._coerce_opt_int(info.get("sleep_count", info.get("sleepCount")), lo=0),
+            "panicCount": self._coerce_opt_int(info.get("panic_count", info.get("panicCount")), lo=0),
+            "resetReason": str(info.get("reset_reason") or info.get("resetReason") or "").strip() or None,
+            "rssi": self._coerce_opt_int(info.get("rssi"), lo=-120, hi=0),
+            "wifiMs": self._coerce_opt_int(info.get("wifi_ms", info.get("wifiMs")), lo=0),
+            "sleepInSec": self._coerce_opt_int(info.get("sleep_in_sec", info.get("sleepInSec")), lo=0),
+            "sleepMin": self._coerce_opt_int(info.get("sleep_min", info.get("sleepMin")), lo=1, hi=120),
+            "action": str(info.get("action") or "").strip() or None,
+            "gesture": str(info.get("gesture") or "").strip() or None,
+            "rev": str(info.get("rev") or "").strip() or None,
+            "note": str(info.get("note") or "").strip() or None,
+        }
+        compact = {k: v for k, v in entry.items() if v is not None}
+
+        with self._clicker_lock:
+            try:
+                self.clicker_batt_log_path.parent.mkdir(parents=True, exist_ok=True)
+                if self.clicker_batt_log_path.is_file() and self.clicker_batt_log_path.stat().st_size > 2_000_000:
+                    bak = self.clicker_batt_log_path.with_name(self.clicker_batt_log_path.name + ".1")
+                    if bak.is_file():
+                        bak.unlink()
+                    self.clicker_batt_log_path.replace(bak)
+                with self.clicker_batt_log_path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(compact, separators=(",", ":")) + "\n")
+            except OSError as exc:
+                self.log.debug("Failed appending clicker_battery.jsonl: %s", exc)
+        return compact
+
     def record_clicker_seen(self, info: dict[str, Any]) -> bool:
         if not isinstance(info, dict):
             return False
         src = str(info.get("source") or "").strip().lower()
-        if src != "armoryclicker" and "batt_pct" not in info:
+        if src != "armoryclicker" and "batt_pct" not in info and "batt_v" not in info:
             return False
         now_ms = int(time.time() * 1000)
         ts_raw = info.get("tsMs")
@@ -10853,36 +10955,39 @@ class ArmoryCamService:
             seen_ms = int(ts_raw) if ts_raw is not None and int(ts_raw) > 0 else now_ms
         except (TypeError, ValueError):
             seen_ms = now_ms
+        evt_name = str(info.get("event") or "click").strip().lower() or "click"
         with self._clicker_lock:
             nxt = dict(self._clicker_state)
             nxt["lastSeenMs"] = seen_ms
             nxt["source"] = str(info.get("source") or nxt.get("source") or "armoryclicker").strip() or "armoryclicker"
-            raw_pct = info.get("batt_pct")
+            nxt["lastEvent"] = evt_name
+            if evt_name == "sleep":
+                nxt["lastSleepMs"] = seen_ms
+            else:
+                nxt["lastSleepMs"] = None
+            raw_pct = info.get("batt_pct", info.get("battPct"))
             if raw_pct is not None:
-                try:
-                    pct = int(round(float(raw_pct)))
-                    if 0 <= pct <= 100:
-                        nxt["battPct"] = pct
-                except (TypeError, ValueError):
-                    pass
-            raw_v = info.get("batt_v")
-            if raw_v is not None:
-                try:
-                    bv = float(raw_v)
-                    if bv > 0:
-                        nxt["battV"] = round(bv, 3)
-                except (TypeError, ValueError):
-                    pass
-            raw_sm = info.get("sleep_min")
+                pct = self._coerce_opt_int(raw_pct, lo=0, hi=100)
+                if pct is not None:
+                    nxt["battPct"] = pct
+            bv = self._coerce_opt_float(info.get("batt_v", info.get("battV")), gt_zero=True, digits=4)
+            if bv is not None:
+                nxt["battV"] = bv
+            raw_sm = self._coerce_opt_int(info.get("sleep_min", info.get("sleepMin")), lo=2, hi=60)
             if raw_sm is not None:
-                try:
-                    sm = int(raw_sm)
-                    if 2 <= sm <= 60:
-                        nxt["timeoutSec"] = sm * 60
-                except (TypeError, ValueError):
-                    pass
+                nxt["timeoutSec"] = raw_sm * 60
+            usb_raw = info.get("usb_plugged", info.get("usbPlugged"))
+            if isinstance(usb_raw, bool):
+                nxt["usbPlugged"] = usb_raw
+            awk = self._coerce_opt_int(info.get("awake_sec", info.get("awakeSec")), lo=0)
+            if awk is not None:
+                nxt["awakeSec"] = awk
+            if info.get("rev"):
+                nxt["rev"] = str(info["rev"]).strip()
             self._clicker_state = nxt
         self._save_clicker_state(nxt)
+        if not info.get("_skip_batt_log"):
+            self.record_clicker_battery_sample(evt_name, {**info, "tsMs": seen_ms})
         self.wallboard.bump_injected_state()
         return True
 
@@ -10892,7 +10997,10 @@ class ArmoryCamService:
             st = dict(self._clicker_state)
         timeout_sec = max(60, int(st.get("timeoutSec") or CLICKER_CONNECT_TIMEOUT_SEC))
         last_seen = st.get("lastSeenMs")
+        last_sleep = st.get("lastSleepMs")
         connected = bool(last_seen is not None and (cur_ms - int(last_seen)) < timeout_sec * 1000)
+        if connected and last_sleep is not None and last_seen is not None and int(last_sleep) >= int(last_seen):
+            connected = False
         return {
             "connected": connected,
             "lastSeenMs": last_seen,
@@ -10900,7 +11008,238 @@ class ArmoryCamService:
             "battPct": st.get("battPct"),
             "battV": st.get("battV"),
             "source": st.get("source") or "armoryclicker",
+            "usbPlugged": st.get("usbPlugged"),
+            "lastEvent": st.get("lastEvent"),
+            "lastSleepMs": last_sleep,
+            "awakeSec": st.get("awakeSec"),
+            "rev": st.get("rev"),
         }
+
+    def ingest_clicker_telemetry(self, info: dict[str, Any]) -> dict[str, Any]:
+        """Ingest ArmoryClicker lifecycle telemetry (boot, heartbeat, sleep, usb_plug, usb_unplug)."""
+        body = dict(info) if isinstance(info, dict) else {}
+        evt = str(body.get("event") or "heartbeat").strip().lower() or "heartbeat"
+        body["event"] = evt
+        body["source"] = str(body.get("source") or "armoryclicker").strip() or "armoryclicker"
+        now_ms = int(time.time() * 1000)
+        ts_raw = self._coerce_opt_int(body.get("tsMs"), lo=1_000_000_000_000)
+        if ts_raw is None:
+            body["tsMs"] = now_ms
+        self.record_clicker_seen({**body, "_skip_batt_log": True})
+        entry = self.record_clicker_battery_sample(evt, body)
+        if not body.get("usb_plugged") and evt != "sleep":
+            self._maybe_warn_clicker_low_battery(body)
+        return {"ok": True, "entry": entry, "clicker": self.get_clicker_wallboard_state()}
+
+    @staticmethod
+    def _classify_clicker_interval(prev: dict[str, Any], curr: dict[str, Any]) -> str:
+        """Classify the interval (prev -> curr) into charging, deep_sleep, stuck_awake, or awake."""
+        dt_ms = int(curr["tsMs"]) - int(prev["tsMs"])
+        prev_usb = prev.get("usbPlugged")
+        curr_usb = curr.get("usbPlugged")
+        prev_v = prev.get("battV")
+        curr_v = curr.get("battV")
+        v_rise = (float(curr_v) - float(prev_v)) if (prev_v is not None and curr_v is not None) else 0.0
+
+        if prev_usb is True or (curr_usb is True and prev.get("event") != "sleep" and dt_ms <= 900_000):
+            return "charging"
+        if v_rise >= 0.08 and prev.get("event") != "sleep":
+            return "charging"
+        if curr_usb is True and prev_usb is None and v_rise >= 0.03:
+            return "charging"
+
+        if prev.get("event") == "sleep" and dt_ms >= 5_000:
+            return "deep_sleep"
+
+        if dt_ms > 900_000:
+            wall_sec = dt_ms / 1000.0
+            p_awk = prev.get("awakeSec")
+            c_awk = curr.get("awakeSec")
+            if p_awk is not None and c_awk is not None:
+                delta_awk = int(c_awk) - int(p_awk)
+                if delta_awk >= 0:
+                    return "deep_sleep" if delta_awk < 0.5 * wall_sec else "stuck_awake"
+            if curr.get("event") == "boot" and str(curr.get("resetReason") or "").upper() == "DEEPSLEEP":
+                return "deep_sleep"
+            return "stuck_awake"
+
+        return "awake"
+
+    @staticmethod
+    def _build_clicker_session(kind: str, pts: list[dict[str, Any]]) -> dict[str, Any]:
+        s0, s1 = pts[0], pts[-1]
+        dur_ms = max(0, int(s1["tsMs"]) - int(s0["tsMs"]))
+        dur_min = round(dur_ms / 60_000.0, 1)
+        dur_hr = dur_ms / 3_600_000.0
+        p0, p1 = s0.get("battPct"), s1.get("battPct")
+        v0, v1 = s0.get("battV"), s1.get("battV")
+        drop_pct = (int(p0) - int(p1)) if (p0 is not None and p1 is not None) else None
+        drop_mv = round((float(v0) - float(v1)) * 1000.0, 1) if (v0 is not None and v1 is not None) else None
+        a0, a1 = s0.get("awakeSec"), s1.get("awakeSec")
+        awk_delta = (int(a1) - int(a0)) if (a0 is not None and a1 is not None and int(a1) >= int(a0)) else None
+        clicks = sum(1 for p in pts if p.get("event") == "click")
+        return {
+            "kind": kind,
+            "startMs": int(s0["tsMs"]),
+            "endMs": int(s1["tsMs"]),
+            "startIso": s0.get("tsIso") or "",
+            "endIso": s1.get("tsIso") or "",
+            "durationMin": dur_min,
+            "sampleCount": len(pts),
+            "clicks": clicks,
+            "startPct": p0,
+            "endPct": p1,
+            "startV": v0,
+            "endV": v1,
+            "dropPct": drop_pct,
+            "dropMv": drop_mv,
+            "drainPctPerHr": round(drop_pct / dur_hr, 2) if (drop_pct is not None and dur_hr >= (1.0 / 60.0)) else None,
+            "drainMvPerHr": round(drop_mv / dur_hr, 1) if (drop_mv is not None and dur_hr >= (1.0 / 60.0)) else None,
+            "awakeDeltaSec": awk_delta,
+            "endedInSleep": s1.get("event") == "sleep",
+        }
+
+    def get_clicker_battery_log(self, *, hours: float = 168.0, limit: int = 1000) -> dict[str, Any]:
+        """Return historical battery telemetry entries, segmented sessions, and drain-rate analytics."""
+        now_ms = int(time.time() * 1000)
+        cutoff_ms = (now_ms - int(hours * 3_600_000)) if hours > 0 else 0
+        raw_entries: list[dict[str, Any]] = []
+
+        with self._clicker_lock:
+            paths = [
+                self.clicker_batt_log_path.with_name(self.clicker_batt_log_path.name + ".1"),
+                self.clicker_batt_log_path,
+            ]
+            for p in paths:
+                if not p.is_file():
+                    continue
+                try:
+                    with p.open("r", encoding="utf-8") as fh:
+                        for line in fh:
+                            line = line.strip()
+                            if not line:
+                                continue
+                            try:
+                                obj = json.loads(line)
+                            except json.JSONDecodeError:
+                                continue
+                            if not isinstance(obj, dict) or obj.get("tsMs") is None:
+                                continue
+                            if cutoff_ms > 0 and int(obj["tsMs"]) < cutoff_ms:
+                                continue
+                            raw_entries.append(obj)
+                except OSError:
+                    continue
+
+        raw_entries.sort(key=lambda e: int(e["tsMs"]))
+        total_matching = len(raw_entries)
+        entries = raw_entries[-max(1, int(limit)):] if raw_entries else []
+
+        sessions: list[dict[str, Any]] = []
+        if len(entries) >= 2:
+            cur_kind: str | None = None
+            cur_pts: list[dict[str, Any]] = []
+            for idx in range(1, len(entries)):
+                prev_e, curr_e = entries[idx - 1], entries[idx]
+                iv_kind = self._classify_clicker_interval(prev_e, curr_e)
+                if cur_kind is None:
+                    cur_kind = iv_kind
+                    cur_pts = [prev_e, curr_e]
+                elif iv_kind == cur_kind:
+                    cur_pts.append(curr_e)
+                else:
+                    sessions.append(self._build_clicker_session(cur_kind, cur_pts))
+                    cur_kind = iv_kind
+                    cur_pts = [prev_e, curr_e]
+            if cur_kind is not None and len(cur_pts) >= 2:
+                sessions.append(self._build_clicker_session(cur_kind, cur_pts))
+
+        def _weighted_drain(kinds: tuple[str, ...], min_dur_min: float) -> tuple[float | None, float | None, float]:
+            tot_hr = 0.0
+            tot_pct = 0.0
+            tot_mv = 0.0
+            has_mv = False
+            tot_min = 0.0
+            for s in sessions:
+                if s["kind"] not in kinds:
+                    continue
+                tot_min += float(s["durationMin"])
+                if s["durationMin"] < min_dur_min:
+                    continue
+                if s["startV"] is not None and s["endV"] is not None and (float(s["endV"]) - float(s["startV"])) >= 0.08:
+                    continue
+                if s["dropPct"] is None:
+                    continue
+                dur_hr = max(1e-6, (s["endMs"] - s["startMs"]) / 3_600_000.0)
+                tot_hr += dur_hr
+                tot_pct += float(s["dropPct"])
+                if s["dropMv"] is not None:
+                    tot_mv += float(s["dropMv"])
+                    has_mv = True
+            if tot_hr <= 0.0:
+                return None, None, round(tot_min, 1)
+            pct_hr = round(max(0.0, tot_pct / tot_hr), 2)
+            mv_hr = round(max(0.0, tot_mv / tot_hr), 1) if has_mv else None
+            return pct_hr, mv_hr, round(tot_min, 1)
+
+        active_pct_hr, active_mv_hr, awake_sample_min = _weighted_drain(("awake", "stuck_awake"), 5.0)
+        sleep_pct_hr, sleep_mv_hr, sleep_sample_min = _weighted_drain(("deep_sleep",), 15.0)
+        stuck_min = round(sum(float(s["durationMin"]) for s in sessions if s["kind"] == "stuck_awake"), 1)
+        est_hours_awake = round(100.0 / active_pct_hr, 1) if (active_pct_hr is not None and active_pct_hr > 0.05) else None
+
+        return {
+            "ok": True,
+            "windowHours": hours,
+            "totalEntries": total_matching,
+            "returnedEntries": len(entries),
+            "latest": entries[-1] if entries else None,
+            "clicker": self.get_clicker_wallboard_state(now_ms),
+            "entries": entries,
+            "sessions": sessions,
+            "summary": {
+                "activeDrainPctPerHr": active_pct_hr,
+                "activeDrainMvPerHr": active_mv_hr,
+                "sleepDrainPctPerHr": sleep_pct_hr,
+                "sleepDrainMvPerHr": sleep_mv_hr,
+                "estimatedHoursAwake": est_hours_awake,
+                "estimatedWorkoutsPerCharge": est_hours_awake,
+                "awakeSampleMin": awake_sample_min,
+                "sleepSampleMin": sleep_sample_min,
+                "stuckAwakeMin": stuck_min,
+            },
+        }
+
+    def clicker_battery_log_csv(self, *, hours: float = 168.0, limit: int = 5000) -> str:
+        """Render the ArmoryClicker battery log window as CSV."""
+        data = self.get_clicker_battery_log(hours=hours, limit=limit)
+        cols = [
+            "tsMs", "tsIso", "event", "source", "action", "gesture",
+            "battPct", "battV", "battSource", "usbPlugged", "awakeSec",
+            "uptimeSec", "bootCount", "sleepCount", "panicCount",
+            "resetReason", "rssi", "wifiMs", "sleepInSec", "sleepMin", "rev", "note",
+        ]
+        buf = io.StringIO()
+        writer = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
+        writer.writeheader()
+        for row in data["entries"]:
+            writer.writerow(row)
+        return buf.getvalue()
+
+    def clear_clicker_battery_log(self) -> dict[str, Any]:
+        """Clear ArmoryClicker battery log files under lock."""
+        removed = 0
+        with self._clicker_lock:
+            for p in (
+                self.clicker_batt_log_path,
+                self.clicker_batt_log_path.with_name(self.clicker_batt_log_path.name + ".1"),
+            ):
+                if p.is_file():
+                    try:
+                        p.unlink()
+                        removed += 1
+                    except OSError:
+                        pass
+        return {"ok": True, "removedFiles": removed}
 
     def _maybe_warn_clicker_low_battery(self, info: dict[str, Any], *, delay_sec: float = 3.0) -> bool:
         """Announce a rate-limited (once per 30 min) voice alert when ArmoryClicker reports <= 25% battery."""
@@ -11457,6 +11796,25 @@ DASHBOARD_HTML = """<!doctype html>
     .show-acc>summary.show-acc-sum{padding:9px 10px}
     .tag-chip{padding:6px 9px;font-size:11.5px}
   }
+  .ck-kpi-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-top:8px}
+  .ck-kpi{background:#0b111a;border:1px solid var(--line);border-radius:10px;padding:9px 11px}
+  .ck-kpi-lbl{font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.04em;font-weight:700}
+  .ck-kpi-val{font-size:19px;font-weight:900;margin-top:2px;font-variant-numeric:tabular-nums}
+  .ck-kpi-sub{font-size:11.5px;color:var(--mut);margin-top:2px;font-variant-numeric:tabular-nums}
+  .ck-chart-wrap{position:relative;margin-top:10px;background:#080d14;border:1px solid var(--line);border-radius:10px;padding:8px}
+  .ck-canvas{width:100%;height:190px;display:block;cursor:crosshair}
+  .ck-tip{position:absolute;pointer-events:none;z-index:10;background:rgba(13,18,26,.96);border:1px solid #334155;border-radius:8px;padding:6px 9px;font-size:11.5px;color:var(--fg);box-shadow:0 6px 18px rgba(0,0,0,.55);white-space:nowrap;font-variant-numeric:tabular-nums}
+  .ck-legend{display:flex;flex-wrap:wrap;gap:12px;margin-top:6px;font-size:11.5px;color:var(--mut);align-items:center}
+  .ck-leg-dot{display:inline-block;width:10px;height:10px;border-radius:999px;margin-right:4px;vertical-align:middle}
+  .ck-tbl-wrap{margin-top:8px;max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:9px;background:#0b1017}
+  .ck-tbl{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
+  .ck-tbl th,.ck-tbl td{padding:6px 9px;text-align:left;border-bottom:1px solid rgba(255,255,255,.05);white-space:nowrap}
+  .ck-tbl th{position:sticky;top:0;background:#0f1621;color:var(--mut);font-size:11px;text-transform:uppercase;letter-spacing:.04em;z-index:1}
+  .ck-tag{display:inline-block;padding:2px 7px;border-radius:999px;font-size:10.5px;font-weight:800;text-transform:uppercase;border:1px solid var(--line)}
+  .ck-tag.awake{background:rgba(46,160,255,.15);border-color:rgba(46,160,255,.45);color:#93c5fd}
+  .ck-tag.deep_sleep{background:rgba(100,116,139,.18);border-color:rgba(100,116,139,.45);color:#cbd5e1}
+  .ck-tag.charging{background:rgba(34,197,94,.16);border-color:rgba(34,197,94,.45);color:#86efac}
+  .ck-tag.stuck_awake{background:rgba(239,68,68,.2);border-color:rgba(239,68,68,.55);color:#fecaca}
 </style>
 </head>
 <body>
@@ -12936,6 +13294,77 @@ DASHBOARD_HTML = """<!doctype html>
             <button class="btn sec sm" id="btBtnTestRec" type="button">Test Record/Stop</button>
             <button class="btn sec sm" id="btBtnTestUndo" type="button">Test Uncheck</button>
             <button class="btn sec sm" id="btBtnTestVoice" type="button">Test Voice Duck</button>
+          </div>
+        </div>
+
+        <div class="card" id="clickerBatteryCard">
+          <h2>
+            <span>ArmoryClicker Battery &amp; Power Diagnostics Log</span>
+            <span id="ckBattBadge" class="pill">NO DATA</span>
+          </h2>
+          <div style="color:var(--mut);font-size:12px;margin-bottom:8px">Tracks every boot, click, 5-min awake heartbeat, USB plug/unplug, and deep-sleep event in <code>logs/clicker_battery.jsonl</code> so awake vs. deep-sleep drain is measured directly on OptiPlex without waking the pod.</div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between">
+            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center" id="ckRangeBtns">
+              <button class="btn sec sm" type="button" data-ck-hours="6">6h</button>
+              <button class="btn sec sm" type="button" data-ck-hours="24">24h</button>
+              <button class="btn sec sm" type="button" data-ck-hours="72">3d</button>
+              <button class="btn sm" type="button" data-ck-hours="168">7d</button>
+              <button class="btn sec sm" type="button" data-ck-hours="0">All</button>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+              <button class="btn sec sm" id="ckRefreshBtn" type="button">Refresh</button>
+              <button class="btn sec sm" id="ckCsvBtn" type="button">Export CSV</button>
+              <button class="btn red sm" id="ckClearBtn" type="button">Clear Log</button>
+            </div>
+          </div>
+          <div class="ck-kpi-grid">
+            <div class="ck-kpi">
+              <div class="ck-kpi-lbl">Latest Battery</div>
+              <div class="ck-kpi-val" id="ckKpiLatest">--%</div>
+              <div class="ck-kpi-sub" id="ckKpiLatestSub">Waiting for sample…</div>
+            </div>
+            <div class="ck-kpi">
+              <div class="ck-kpi-lbl">Awake Drain</div>
+              <div class="ck-kpi-val" id="ckKpiAwake">-- %/hr</div>
+              <div class="ck-kpi-sub" id="ckKpiAwakeSub">--</div>
+            </div>
+            <div class="ck-kpi">
+              <div class="ck-kpi-lbl">Deep-Sleep Drain</div>
+              <div class="ck-kpi-val" id="ckKpiSleep">-- %/hr</div>
+              <div class="ck-kpi-sub" id="ckKpiSleepSub">--</div>
+            </div>
+            <div class="ck-kpi">
+              <div class="ck-kpi-lbl">Est. Workouts / Charge</div>
+              <div class="ck-kpi-val" id="ckKpiEst">--</div>
+              <div class="ck-kpi-sub" id="ckKpiEstSub">60-min workouts (from active drain)</div>
+            </div>
+          </div>
+          <div class="ck-chart-wrap">
+            <canvas id="ckBattCanvas" class="ck-canvas" height="190"></canvas>
+            <div id="ckChartTip" class="ck-tip" hidden></div>
+            <div class="ck-legend">
+              <span><span class="ck-leg-dot" style="background:#2ea0ff"></span>Awake</span>
+              <span><span class="ck-leg-dot" style="background:#64748b"></span>Deep Sleep</span>
+              <span><span class="ck-leg-dot" style="background:#22c55e"></span>USB Charging</span>
+              <span><span class="ck-leg-dot" style="background:#ef4444"></span>Stuck Awake (&gt;15m gap without sleep)</span>
+              <span id="ckChartCount" style="margin-left:auto">0 samples</span>
+            </div>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;margin-top:10px">
+            <button class="btn sm" id="ckTabSessions" type="button">Sessions (Awake / Sleep / Charge)</button>
+            <button class="btn sec sm" id="ckTabEvents" type="button">Raw Events</button>
+          </div>
+          <div id="ckSessionsWrap" class="ck-tbl-wrap">
+            <table class="ck-tbl">
+              <thead><tr><th>State</th><th>Start</th><th>Duration</th><th>Start &rarr; End</th><th>Drop</th><th>Rate</th><th>Clicks</th><th>Awake &Delta;</th></tr></thead>
+              <tbody id="ckSessionsBody"><tr><td colspan="8" style="color:var(--mut)">Waiting for 2+ telemetry samples…</td></tr></tbody>
+            </table>
+          </div>
+          <div id="ckEventsWrap" class="ck-tbl-wrap" hidden>
+            <table class="ck-tbl">
+              <thead><tr><th>Time</th><th>Event</th><th>Batt</th><th>Voltage</th><th>USB</th><th>Awake</th><th>RSSI</th><th>Rev / Note</th></tr></thead>
+              <tbody id="ckEventsBody"><tr><td colspan="8" style="color:var(--mut)">No events logged yet.</td></tr></tbody>
+            </table>
           </div>
         </div>
 
@@ -16391,13 +16820,14 @@ async function init() {
   const initRealign = realignSlugFromHash();
   if (initRealign) openRealignModal(initRealign);
   setInterval(drawAllCanvases, 100);
-  await Promise.all([pollStatus(), pollVoiceStatus(), pollAudioStatus(), pollVoiceAb(), pollClips(), loadShows(), loadTapes(), loadSecurityTapes()]);
+  await Promise.all([pollStatus(), pollVoiceStatus(), pollAudioStatus(), pollVoiceAb(), pollClickerBatteryLog(), pollClips(), loadShows(), loadTapes(), loadSecurityTapes()]);
   if (activePage === 'footage') ensureScrubberTimeline();
   if (activePage === 'security') ensureSecTimeline();
   pollLoop(pollStatus, 2000);
   pollLoop(pollVoiceStatus, 3000, () => activePage === 'audio' || activePage === 'overview');
   pollLoop(pollAudioStatus, 5000, () => activePage === 'audio' || activePage === 'gym' || activePage === 'overview');
   pollLoop(pollVoiceAb, 5000, () => activePage === 'audio');
+  pollLoop(pollClickerBatteryLog, 30000, () => activePage === 'audio');
   pollLoop(pollClips, 8000, () => activePage === 'overview' || activePage === 'footage');
   document.addEventListener('visibilitychange', () => {
     syncRawFeeds();
@@ -16408,6 +16838,7 @@ async function init() {
       if (raState.open) pollRealignLive();
       if (activePage === 'audio' || activePage === 'overview') pollVoiceStatus();
       if (activePage === 'audio' || activePage === 'gym' || activePage === 'overview') pollAudioStatus();
+      if (activePage === 'audio') pollClickerBatteryLog();
       if (activePage === 'footage' || activePage === 'overview') pollClips();
     }
   });
@@ -16988,6 +17419,335 @@ if ($('btBtnSaveBtn')) {
     };
   }
 });
+
+const ckBattState = {
+  hours: 168,
+  tab: 'sessions',
+  data: null,
+  pts: [],
+};
+
+function _ckFmtAge(ms) {
+  if (!ms) return '--';
+  const sec = Math.max(0, Math.round((Date.now() - Number(ms)) / 1000));
+  if (sec < 60) return `${sec}s ago`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
+  if (sec < 86400) return `${(sec / 3600).toFixed(1)}h ago`;
+  return `${(sec / 86400).toFixed(1)}d ago`;
+}
+
+function _ckFmtDurMin(m) {
+  const min = Math.max(0, Number(m || 0));
+  if (min < 60) return `${min.toFixed(1)}m`;
+  const h = Math.floor(min / 60);
+  const rem = Math.round(min % 60);
+  return `${h}h ${rem}m`;
+}
+
+function _ckFmtAwakeSec(s) {
+  if (s == null) return '--';
+  const sec = Math.max(0, Number(s));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  return h > 0 ? `${h}h ${m}m` : `${m}m ${sec % 60}s`;
+}
+
+function _ckSegColor(kind) {
+  if (kind === 'charging') return '#22c55e';
+  if (kind === 'deep_sleep') return '#64748b';
+  if (kind === 'stuck_awake') return '#ef4444';
+  return '#2ea0ff';
+}
+
+function _ckClassInterval(prev, curr) {
+  const dt = Number(curr.tsMs) - Number(prev.tsMs);
+  const vRise = (prev.battV != null && curr.battV != null) ? (Number(curr.battV) - Number(prev.battV)) : 0;
+  if (prev.usbPlugged === true || (curr.usbPlugged === true && prev.event !== 'sleep' && dt <= 900000)) return 'charging';
+  if (vRise >= 0.08 && prev.event !== 'sleep') return 'charging';
+  if (curr.usbPlugged === true && prev.usbPlugged == null && vRise >= 0.03) return 'charging';
+  if (prev.event === 'sleep' && dt >= 5000) return 'deep_sleep';
+  if (dt > 900000) {
+    const wallSec = dt / 1000;
+    if (prev.awakeSec != null && curr.awakeSec != null) {
+      const dAwk = Number(curr.awakeSec) - Number(prev.awakeSec);
+      if (dAwk >= 0) return dAwk < 0.5 * wallSec ? 'deep_sleep' : 'stuck_awake';
+    }
+    if (curr.event === 'boot' && String(curr.resetReason || '').toUpperCase() === 'DEEPSLEEP') return 'deep_sleep';
+    return 'stuck_awake';
+  }
+  return 'awake';
+}
+
+function drawClickerBatteryChart() {
+  const canvas = $('ckBattCanvas');
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width < 20) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const cssW = Math.round(rect.width);
+  const cssH = 190;
+  if (canvas.width !== cssW * dpr || canvas.height !== cssH * dpr) {
+    canvas.width = cssW * dpr;
+    canvas.height = cssH * dpr;
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+
+  const padL = 38, padR = 14, padT = 12, padB = 24;
+  const plotW = Math.max(20, cssW - padL - padR);
+  const plotH = Math.max(20, cssH - padT - padB);
+
+  ctx.strokeStyle = 'rgba(148,163,184,.14)';
+  ctx.lineWidth = 1;
+  ctx.font = '10.5px system-ui,sans-serif';
+  ctx.fillStyle = '#8b9cb3';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  [0, 25, 50, 75, 100].forEach(pct => {
+    const y = padT + (1 - pct / 100) * plotH;
+    ctx.beginPath();
+    ctx.moveTo(padL, y);
+    ctx.lineTo(cssW - padR, y);
+    ctx.stroke();
+    ctx.fillText(`${pct}%`, padL - 6, y);
+  });
+
+  const entries = (ckBattState.data && Array.isArray(ckBattState.data.entries)) ? ckBattState.data.entries : [];
+  const valid = entries.filter(e => e && e.tsMs != null && e.battPct != null);
+  ckBattState.pts = [];
+  if (!valid.length) {
+    ctx.fillStyle = '#8b9cb3';
+    ctx.textAlign = 'center';
+    ctx.fillText('No ArmoryClicker battery samples in this window yet.', padL + plotW / 2, padT + plotH / 2);
+    return;
+  }
+
+  let tMin = Number(valid[0].tsMs);
+  let tMax = Number(valid[valid.length - 1].tsMs);
+  if (tMax <= tMin) { tMin -= 1800000; tMax += 1800000; }
+  const span = tMax - tMin;
+
+  const toX = ts => padL + ((Number(ts) - tMin) / span) * plotW;
+  const toY = pct => padT + (1 - Math.max(0, Math.min(100, Number(pct))) / 100) * plotH;
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = '#8b9cb3';
+  [0, 0.25, 0.5, 0.75, 1].forEach(frac => {
+    const t = tMin + frac * span;
+    const d = new Date(t);
+    const lbl = span > 86400000
+      ? d.toLocaleDateString([], { month: 'numeric', day: 'numeric' }) + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const x = padL + frac * plotW;
+    ctx.fillText(lbl, Math.min(cssW - 36, Math.max(padL + 28, x)), cssH - 16);
+  });
+
+  for (let i = 1; i < valid.length; i++) {
+    const a = valid[i - 1], b = valid[i];
+    const kind = _ckClassInterval(a, b);
+    ctx.save();
+    ctx.strokeStyle = _ckSegColor(kind);
+    ctx.lineWidth = kind === 'deep_sleep' ? 2 : 2.6;
+    if (kind === 'deep_sleep') ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    ctx.moveTo(toX(a.tsMs), toY(a.battPct));
+    ctx.lineTo(toX(b.tsMs), toY(b.battPct));
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  valid.forEach(e => {
+    const x = toX(e.tsMs), y = toY(e.battPct);
+    ckBattState.pts.push({ x, y, e });
+    const col = e.usbPlugged ? '#22c55e' : (e.event === 'sleep' ? '#94a3b8' : (e.event === 'boot' ? '#f59e0b' : '#38bdf8'));
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(x, y, e.event === 'click' || e.event === 'boot' || e.event === 'sleep' ? 3.5 : 2.6, 0, Math.PI * 2);
+    ctx.fill();
+  });
+}
+
+function renderClickerBatteryUI(data) {
+  ckBattState.data = data;
+  const badge = $('ckBattBadge');
+  const latest = data && data.latest;
+  const ck = (data && data.clicker) || {};
+  const sum = (data && data.summary) || {};
+  const entries = (data && Array.isArray(data.entries)) ? data.entries : [];
+  const sessions = (data && Array.isArray(data.sessions)) ? data.sessions : [];
+
+  if (badge) {
+    if (!latest) { badge.textContent = 'NO DATA'; badge.className = 'pill'; }
+    else if (ck.usbPlugged) { badge.textContent = 'CHARGING'; badge.className = 'pill ok'; }
+    else if (ck.connected) { badge.textContent = 'ONLINE'; badge.className = 'pill ok'; }
+    else if (latest.event === 'sleep' || ck.lastEvent === 'sleep') { badge.textContent = 'SLEEPING'; badge.className = 'pill live'; }
+    else if (Number(latest.battPct) <= 25) { badge.textContent = 'LOW BATT'; badge.className = 'pill warn'; }
+    else { badge.textContent = 'IDLE / ASLEEP'; badge.className = 'pill'; }
+  }
+
+  if ($('ckKpiLatest')) {
+    $('ckKpiLatest').textContent = latest && latest.battPct != null ? `${latest.battPct}%` : '--%';
+    $('ckKpiLatest').style.color = !latest ? 'var(--fg)' : (latest.battPct <= 15 ? 'var(--red)' : latest.battPct <= 30 ? 'var(--amber)' : 'var(--green)');
+  }
+  if ($('ckKpiLatestSub')) {
+    if (latest) {
+      const vTxt = latest.battV != null ? `${Number(latest.battV).toFixed(3)} V` : '-- V';
+      const uTxt = latest.usbPlugged ? 'USB' : 'Battery';
+      $('ckKpiLatestSub').textContent = `${vTxt} · ${uTxt} · ${latest.event || 'sample'} (${_ckFmtAge(latest.tsMs)})`;
+    } else {
+      $('ckKpiLatestSub').textContent = 'Waiting for sample…';
+    }
+  }
+  if ($('ckKpiAwake')) {
+    $('ckKpiAwake').textContent = sum.activeDrainPctPerHr != null ? `${sum.activeDrainPctPerHr.toFixed(1)} %/hr` : '-- %/hr';
+  }
+  if ($('ckKpiAwakeSub')) {
+    const mvTxt = sum.activeDrainMvPerHr != null ? `${sum.activeDrainMvPerHr.toFixed(0)} mV/hr` : '-- mV/hr';
+    const stkTxt = sum.stuckAwakeMin > 0 ? ` · ⚠ ${sum.stuckAwakeMin.toFixed(0)}m stuck` : '';
+    $('ckKpiAwakeSub').textContent = `${mvTxt} · ${Number(sum.awakeSampleMin || 0).toFixed(0)}m tracked${stkTxt}`;
+  }
+  if ($('ckKpiSleep')) {
+    $('ckKpiSleep').textContent = sum.sleepDrainPctPerHr != null ? `${sum.sleepDrainPctPerHr.toFixed(2)} %/hr` : '-- %/hr';
+  }
+  if ($('ckKpiSleepSub')) {
+    const mvTxt = sum.sleepDrainMvPerHr != null ? `${sum.sleepDrainMvPerHr.toFixed(1)} mV/hr` : '-- mV/hr';
+    $('ckKpiSleepSub').textContent = `${mvTxt} · ${Number(sum.sleepSampleMin || 0).toFixed(0)}m tracked`;
+  }
+  if ($('ckKpiEst')) {
+    $('ckKpiEst').textContent = sum.estimatedWorkoutsPerCharge != null ? `${sum.estimatedWorkoutsPerCharge.toFixed(1)}×` : '--';
+  }
+  if ($('ckKpiEstSub')) {
+    $('ckKpiEstSub').textContent = sum.estimatedHoursAwake != null ? `~${sum.estimatedHoursAwake.toFixed(1)}h awake per charge` : 'Need >=5m active drain span';
+  }
+  if ($('ckChartCount')) {
+    $('ckChartCount').textContent = `${entries.length} sample${entries.length === 1 ? '' : 's'} · ${sessions.length} session${sessions.length === 1 ? '' : 's'}`;
+  }
+
+  const sb = $('ckSessionsBody');
+  if (sb) {
+    if (!sessions.length) {
+      sb.innerHTML = `<tr><td colspan="8" style="color:var(--mut)">${entries.length ? '1 sample logged — drain sessions appear after 2+ samples.' : 'No sessions logged yet.'}</td></tr>`;
+    } else {
+      const kindLbl = { awake: 'Awake', deep_sleep: 'Deep Sleep', charging: 'Charging', stuck_awake: 'Stuck Awake' };
+      sb.innerHTML = sessions.slice().reverse().map(s => {
+        const dropTxt = s.dropPct != null ? `${s.dropPct > 0 ? '-' : '+'}${Math.abs(s.dropPct)}%` : '--';
+        const mvTxt = s.dropMv != null ? ` (${s.dropMv > 0 ? '-' : '+'}${Math.abs(Math.round(s.dropMv))}mV)` : '';
+        const rateTxt = s.drainPctPerHr != null ? `${s.drainPctPerHr.toFixed(1)} %/hr` : '--';
+        const pctSpan = `${s.startPct != null ? s.startPct + '%' : '--'} &rarr; ${s.endPct != null ? s.endPct + '%' : '--'}`;
+        return `<tr>
+          <td><span class="ck-tag ${escHtml(s.kind)}">${escHtml(kindLbl[s.kind] || s.kind)}</span></td>
+          <td>${escHtml(s.startIso || '--')}</td>
+          <td>${escHtml(_ckFmtDurMin(s.durationMin))}</td>
+          <td>${pctSpan}</td>
+          <td>${escHtml(dropTxt + mvTxt)}</td>
+          <td>${escHtml(rateTxt)}</td>
+          <td>${Number(s.clicks || 0)}</td>
+          <td>${escHtml(_ckFmtAwakeSec(s.awakeDeltaSec))}</td>
+        </tr>`;
+      }).join('');
+    }
+  }
+
+  const eb = $('ckEventsBody');
+  if (eb) {
+    if (!entries.length) {
+      eb.innerHTML = '<tr><td colspan="8" style="color:var(--mut)">No events logged yet.</td></tr>';
+    } else {
+      eb.innerHTML = entries.slice(-60).reverse().map(e => {
+        const evtTxt = e.action ? `${e.event}:${e.action}` : (e.event || '--');
+        const vTxt = e.battV != null ? `${Number(e.battV).toFixed(3)}V` : '--';
+        const usbTxt = e.usbPlugged === true ? '<span style="color:var(--green)">USB</span>' : (e.usbPlugged === false ? 'Batt' : '--');
+        const noteTxt = [e.rev, e.resetReason, e.note].filter(Boolean).join(' · ') || '--';
+        return `<tr>
+          <td>${escHtml(e.tsIso || '--')}</td>
+          <td><b>${escHtml(evtTxt)}</b></td>
+          <td>${e.battPct != null ? `${Number(e.battPct)}%` : '--'}</td>
+          <td>${escHtml(vTxt)}</td>
+          <td>${usbTxt}</td>
+          <td>${escHtml(_ckFmtAwakeSec(e.awakeSec))}</td>
+          <td>${e.rssi != null ? `${Number(e.rssi)} dBm` : '--'}</td>
+          <td style="color:var(--mut)">${escHtml(noteTxt)}</td>
+        </tr>`;
+      }).join('');
+    }
+  }
+
+  drawClickerBatteryChart();
+}
+
+async function pollClickerBatteryLog() {
+  try {
+    const r = await fetch(`/api/clicker/battery-log?hours=${encodeURIComponent(ckBattState.hours)}&limit=1000`, { cache: 'no-store' }).then(x => x.json());
+    if (r && r.ok) renderClickerBatteryUI(r);
+  } catch {}
+}
+
+document.querySelectorAll('#ckRangeBtns [data-ck-hours]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    ckBattState.hours = Number(btn.dataset.ckHours || 0);
+    document.querySelectorAll('#ckRangeBtns [data-ck-hours]').forEach(b => {
+      b.className = b === btn ? 'btn sm' : 'btn sec sm';
+    });
+    pollClickerBatteryLog();
+  });
+});
+if ($('ckRefreshBtn')) $('ckRefreshBtn').onclick = () => pollClickerBatteryLog();
+if ($('ckCsvBtn')) $('ckCsvBtn').onclick = () => {
+  window.location.href = `/api/clicker/battery-log?hours=${encodeURIComponent(ckBattState.hours)}&limit=5000&format=csv`;
+};
+if ($('ckClearBtn')) $('ckClearBtn').onclick = async () => {
+  if (!window.confirm('Clear all ArmoryClicker battery log history?')) return;
+  try {
+    const r = await fetch('/api/clicker/battery-log/clear', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' }).then(x => x.json());
+    if (r && r.ok) {
+      showToast('Cleared ArmoryClicker battery log', 'ok');
+      pollClickerBatteryLog();
+    }
+  } catch {
+    showToast('Clear battery log failed', 'err');
+  }
+};
+if ($('ckTabSessions')) $('ckTabSessions').onclick = () => {
+  ckBattState.tab = 'sessions';
+  $('ckTabSessions').className = 'btn sm';
+  $('ckTabEvents').className = 'btn sec sm';
+  $('ckSessionsWrap').hidden = false;
+  $('ckEventsWrap').hidden = true;
+};
+if ($('ckTabEvents')) $('ckTabEvents').onclick = () => {
+  ckBattState.tab = 'events';
+  $('ckTabSessions').className = 'btn sec sm';
+  $('ckTabEvents').className = 'btn sm';
+  $('ckSessionsWrap').hidden = true;
+  $('ckEventsWrap').hidden = false;
+};
+if ($('ckBattCanvas')) {
+  const cvs = $('ckBattCanvas');
+  const tip = $('ckChartTip');
+  cvs.addEventListener('mousemove', ev => {
+    if (!tip || !ckBattState.pts.length) { if (tip) tip.hidden = true; return; }
+    const rect = cvs.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+    let best = null, bestD = 28;
+    ckBattState.pts.forEach(pt => {
+      const d = Math.hypot(pt.x - mx, pt.y - my);
+      if (d < bestD) { bestD = d; best = pt; }
+    });
+    if (!best) { tip.hidden = true; return; }
+    const e = best.e;
+    const vTxt = e.battV != null ? `${Number(e.battV).toFixed(3)}V` : '--';
+    const uTxt = e.usbPlugged === true ? 'USB' : (e.usbPlugged === false ? 'Batt' : '--');
+    tip.innerHTML = `<b>${escHtml(e.tsIso || '')}</b> · ${escHtml(e.event || 'sample')}<br>` +
+      `${e.battPct != null ? e.battPct + '%' : '--'} (${escHtml(vTxt)}) · ${escHtml(uTxt)} · Awake ${_ckFmtAwakeSec(e.awakeSec)}${e.rssi != null ? ` · ${e.rssi} dBm` : ''}`;
+    tip.hidden = false;
+    tip.style.left = `${Math.min(rect.width - 210, Math.max(8, best.x + 12))}px`;
+    tip.style.top = `${Math.max(8, best.y - 38)}px`;
+  });
+  cvs.addEventListener('mouseleave', () => { if (tip) tip.hidden = true; });
+}
 
 function _applyDuckPreset(stage, key) {
   const preset = stage === 'listen' ? HA_LISTEN_PRESETS[key] : HA_OUT_PRESETS[key];
@@ -18724,6 +19484,7 @@ function navigatePage(pageId, pushHash = true) {
     pollAudioStatus();
     pollVoiceAb();
     pollWakeStudio();
+    requestAnimationFrame(() => pollClickerBatteryLog());
   } else if (next === 'gym') {
     pollAudioStatus();
   } else if (next === 'overview') {
@@ -18743,6 +19504,7 @@ function wireNavigation() {
   window.addEventListener('resize', () => {
     if (activePage === 'footage') drawTapeTimeline();
     if (activePage === 'security') drawSecTimeline();
+    if (activePage === 'audio') drawClickerBatteryChart();
   });
   window.addEventListener('beforeunload', () => {
     if (tsState.playing && navigator.sendBeacon) {
@@ -23740,6 +24502,41 @@ def create_app(service: ArmoryCamService) -> Flask:
         except ValueError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
         return jsonify({**res, "btButton": service.bt_button.status_dict()})
+
+    @app.post("/api/clicker/telemetry")
+    def api_clicker_telemetry() -> Response:
+        body = request.get_json(silent=True) or {}
+        res = service.ingest_clicker_telemetry(body)
+        return jsonify(res)
+
+    @app.get("/api/clicker/battery-log")
+    def api_clicker_battery_log() -> Response:
+        raw_hours = request.args.get("hours", "168")
+        try:
+            hours = float(raw_hours)
+        except (TypeError, ValueError):
+            hours = 168.0
+        hours = max(0.0, min(8760.0, hours))
+        raw_limit = request.args.get("limit", "1000")
+        try:
+            limit = int(raw_limit)
+        except (TypeError, ValueError):
+            limit = 1000
+        limit = max(1, min(5000, limit))
+        fmt = str(request.args.get("format") or "json").strip().lower()
+        if fmt == "csv":
+            csv_txt = service.clicker_battery_log_csv(hours=hours, limit=limit)
+            resp = Response(csv_txt, mimetype="text/csv; charset=utf-8")
+            resp.headers["Content-Disposition"] = 'attachment; filename="clicker_battery_log.csv"'
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
+        resp = jsonify(service.get_clicker_battery_log(hours=hours, limit=limit))
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.post("/api/clicker/battery-log/clear")
+    def api_clicker_battery_log_clear() -> Response:
+        return jsonify(service.clear_clicker_battery_log())
 
     @app.get("/api/voice/status")
     def api_voice_status() -> Response:
