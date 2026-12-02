@@ -421,6 +421,25 @@ function build(root: HTMLElement, id?: string): () => void {
   };
   const offVoice = edit ? () => {} : voice.changed.on(syncVisibleCards);
   const offCam = edit ? () => {} : gymCam.changed.on(() => { if (!dead) syncVisibleCards(); });
+  const offClipSaved = edit
+    ? () => {}
+    : gymCam.clipSaved.on((ev) => {
+        if (dead || ev.sessionId !== s.id || !ev.clips.length) return;
+        save();
+        syncVisibleCards();
+        if (!liftSettings().autoPlayback || gymCam.armed || gymCam.guestArmed) return;
+        const liveSe = s.exs.find((x) => x.uid === ev.exUid);
+        const liveSet = liveSe?.sets.find((x) => x.id === ev.setId);
+        if (!liveSe || !liveSet) return;
+        const views = orderedRecordedViews(ev.clips, camsForEx(liveSe));
+        const first = views[0] ?? ev.clips[0];
+        const n = liveSe.sets.slice(0, liveSe.sets.indexOf(liveSet) + 1).filter((x) => x.kind !== 'w').length;
+        castClipToWallboard(first, {
+          exName: exOf(liveSe.exId).name,
+          setLabel: liveSet.kind === 'w' ? 'Warm-up' : `Set ${n}`,
+          ...(views.length > 1 ? { viewIndex: 1, viewCount: views.length } : {}),
+        });
+      });
   const offAppSet = edit ? () => {} : settingsChanged.on((cur) => {
     if (dead) return;
     const want = !!cur.gymCamBuddyMode;
@@ -627,16 +646,6 @@ function build(root: HTMLElement, id?: string): () => void {
           );
           save();
           syncVisibleCards();
-          if (liftSettings().autoPlayback && clips.length > 0) {
-            const views = orderedRecordedViews(clips, camsForEx(se));
-            const first = views[0] ?? clips[0];
-            const n = se.sets.slice(0, se.sets.indexOf(set) + 1).filter((x) => x.kind !== 'w').length;
-            castClipToWallboard(first, {
-              exName: ex.name,
-              setLabel: set.kind === 'w' ? 'Warm-up' : `Set ${n}`,
-              ...(views.length > 1 ? { viewIndex: 1, viewCount: views.length } : {}),
-            });
-          }
         });
         return;
       }
@@ -1819,7 +1828,7 @@ function build(root: HTMLElement, id?: string): () => void {
     stopHold();
     document.removeEventListener('visibilitychange', onVisKeepAwake);
     window.visualViewport?.removeEventListener('resize', onVvResize);
-    offTick(); offRest(); offChips(); offCfg(); offStore(); offVoice(); offCam(); offAppSet();
+    offTick(); offRest(); offChips(); offCfg(); offStore(); offVoice(); offCam(); offClipSaved(); offAppSet();
     if (!edit) {
       voice.holdStarter = null;
       voice.finishTrigger = null;

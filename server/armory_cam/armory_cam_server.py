@@ -3608,6 +3608,7 @@ class ArmoryCamService:
         self.clips_root = self.root / "clips"
         self.previews_root = self.root / "previews"
         self.thumbs_root = self.root / "thumbs"
+        self.shares_root = self.root / "shares"
         self.bump_refs_root = self.root / "bump_refs"
         self.bump_state_path = self.bump_refs_root / "bump_state.json"
         self.logs_root = self.root / "logs"
@@ -3622,6 +3623,7 @@ class ArmoryCamService:
             self.clips_root,
             self.previews_root,
             self.thumbs_root,
+            self.shares_root,
             self.bump_refs_root,
             self.logs_root,
         ):
@@ -8779,7 +8781,6 @@ class ArmoryCamService:
             self._clips_cache_sig = None
             self._cal_cache_sig = None
             self._timeline_cache.clear()
-        self.check_calibration_milestones()
         return meta
 
     def _postprocess_clip_bg(self, out_path: Path, day_str: str) -> None:
@@ -10440,42 +10441,8 @@ class ArmoryCamService:
         }
 
     def check_calibration_milestones(self) -> list[int]:
-        """Persist newly reached calibration clip milestones (5 / 15 / 50) and fire ntfy alert once per tier."""
-        with self._clips_index_lock:
-            st = self.calibration_status()
-            count = int(st["clipCount"])
-            notified = list(st["notified"])
-            crossed = [m for m in CALIBRATION_MILESTONES if count >= m and m not in notified]
-            if not crossed:
-                return []
-            merged = sorted(set(notified + crossed))
-            tmp = self.cal_state_path.with_suffix(".json.tmp")
-            tmp.write_text(
-                json.dumps({"notified": merged, "clipCount": count, "updatedAtMs": int(time.time() * 1000)}),
-                encoding="utf-8",
-            )
-            tmp.replace(self.cal_state_path)
-        with self.lock:
-            topic = self.ntfy_topic
-
-        if topic:
-            top = max(crossed)
-            if top == 5:
-                title = "Armory Fit: 5 Clean Clips Ready"
-                msg = f"You now have {count} clean Gym Cam clips saved. Tell Antigravity 'calibrate pose trimming' anytime for the early unrack-to-rack pass."
-            elif top == 15:
-                title = "Armory Fit: 15 Clips Collected"
-                msg = f"{count} clean clips across multiple lifts are ready for multi-exercise pose-trim tuning in Antigravity."
-            else:
-                title = "Armory Fit: 50 Clips Collected"
-                msg = f"{count} clean clips saved! Ready for full unrack-to-rack calibration lock-in in Antigravity."
-            threading.Thread(
-                target=send_ntfy_alert,
-                args=(topic, title, msg),
-                name="ntfy-cal-milestone",
-                daemon=True,
-            ).start()
-        return crossed
+        """Retired legacy 5/15/50 clip milestone alert hook (kept no-op for API compatibility)."""
+        return []
 
     def disk_stats(self) -> dict[str, Any]:
         usage = shutil.disk_usage(self.root)
@@ -26171,6 +26138,42 @@ def create_app(service: ArmoryCamService) -> Flask:
     @app.get("/previews/<path:relpath>")
     def serve_preview(relpath: str) -> Response:
         return _serve_mp4_from_root(service.previews_root, relpath)
+
+    _SHARE_MIME = {
+        ".html": "text/html; charset=utf-8",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".css": "text/css; charset=utf-8",
+        ".js": "application/javascript; charset=utf-8",
+        ".json": "application/json; charset=utf-8",
+    }
+
+    @app.get("/shares/<slug>/")
+    def serve_share_index(slug: str) -> Response:
+        return serve_share_asset(f"{slug}/index.html")
+
+    @app.get("/shares/<path:relpath>")
+    def serve_share_asset(relpath: str) -> Response:
+        clean = relpath.strip("/")
+        if not clean:
+            return Response(status=404)
+        base = service.shares_root.resolve()
+        target = (base / clean).resolve()
+        try:
+            target.relative_to(base)
+        except ValueError:
+            return Response(status=403)
+        if target.is_dir():
+            target = (target / "index.html").resolve()
+        if not target.is_file():
+            return Response(status=404)
+        ext = target.suffix.lower()
+        if ext == ".mp4":
+            rel_safe = target.relative_to(base).as_posix()
+            return _serve_mp4_from_root(service.shares_root, rel_safe)
+        mime = _SHARE_MIME.get(ext, "application/octet-stream")
+        return Response(target.read_bytes(), status=200, mimetype=mime)
 
     return app
 

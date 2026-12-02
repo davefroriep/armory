@@ -187,6 +187,7 @@ class GymCamController {
   private lastSyncMs = 0;
 
   readonly changed = new Emitter<void>();
+  readonly clipSaved = new Emitter<{ sessionId: string; exUid: string; setId: string; clips: VideoMeta[] }>();
 
   baseUrl(): string {
     return (getSettings().gymCamUrl || 'http://192.168.1.152:8766').trim().replace(/\/+$/, '');
@@ -672,12 +673,7 @@ class GymCamController {
       if (!rawClips.length) return [];
       this.online = true;
       this.probeMisses = 0;
-      const saved: VideoMeta[] = [];
-      for (const item of rawClips) {
-        const meta = await this.persistClipFromServer({ session: s, se, set }, item);
-        if (meta) saved.push(meta);
-      }
-      return saved;
+      return await this.persistClipsFromRes(s, se, set, res);
     } finally {
       if (this.savingSetId === set.id) this.savingSetId = null;
       this.changed.emit();
@@ -702,6 +698,9 @@ class GymCamController {
     for (const item of rawClips) {
       const meta = await this.persistClipFromServer({ session: s, se, set }, item);
       if (meta) saved.push(meta);
+    }
+    if (saved.length > 0) {
+      this.clipSaved.emit({ sessionId: s.id, exUid: se.uid, setId: set.id, clips: saved });
     }
     return saved;
   }

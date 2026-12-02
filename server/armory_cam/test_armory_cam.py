@@ -4083,6 +4083,34 @@ class ArmoryCamTests(unittest.TestCase):
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_shares_serving_and_retired_calibration_milestones(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="armory_shares_"))
+        svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False)
+        try:
+            share_dir = svc.shares_root / "upper2-demo"
+            (share_dir / "clips").mkdir(parents=True, exist_ok=True)
+            (share_dir / "index.html").write_text("<html><body>Demo</body></html>", encoding="utf-8")
+            (share_dir / "clips" / "set1.mp4").write_bytes(b"0123456789ABCDEF")
+            app = ac.create_app(svc)
+            client = app.test_client()
+
+            r_idx = client.get("/shares/upper2-demo/")
+            self.assertEqual(r_idx.status_code, 200)
+            self.assertIn("text/html", r_idx.content_type)
+            self.assertIn(b"Demo", r_idx.data)
+
+            r_vid = client.get("/shares/upper2-demo/clips/set1.mp4", headers={"Range": "bytes=0-3"})
+            self.assertEqual(r_vid.status_code, 206)
+            self.assertEqual(r_vid.data, b"0123")
+
+            r_esc = client.get("/shares/upper2-demo/../../secret")
+            self.assertIn(r_esc.status_code, (403, 404))
+
+            self.assertEqual(svc.check_calibration_milestones(), [])
+        finally:
+            svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 class ShowDirectorTests(unittest.TestCase):
     def test_voice_triggers_prompt_and_local_interception(self) -> None:

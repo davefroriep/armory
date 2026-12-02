@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ALERT_SAMPLE_RATE, ALERT_SPECS, encodeWav, synthesizeBellPcm } from '../src/audio/audio';
 import { parentHash } from '../src/nav';
 import {
@@ -25,6 +25,9 @@ import { EQUIPS, GROUPS } from '../src/lifts/muscles';
 import { PHASE1_EXERCISE_CAMS, PHASE1_ROUTINES, SEED_EX_ROWS, matchRoutineByTitle } from '../src/lifts/seed';
 import { applyCamsAndSmithRdlMigration } from '../src/lifts/store';
 import { KG_PER_LB, fmtNum, fromDisplay, stepsFor, toDisplay } from '../src/lifts/settings';
+import { gymCam } from '../src/lifts/gymCam';
+import { lifts } from '../src/lifts/store';
+import { updateSettings } from '../src/store/settings';
 import { condenseSets, intervalsDescription, shortLine } from '../src/lifts/summary';
 import { MUSCLES, type ExRow, type Exercise, type LiftSession, type LiftSet, type Routine, type SessionEx } from '../src/lifts/types';
 
@@ -1215,5 +1218,63 @@ describe('Wave 2 lifting logic & PR parity', () => {
     expect(
       resolveTrackPolicy(LIBRARY_BY_ID.get('seated-cable-row'), { track: { primary: 'marker_cable', fallback: 'pose_v2' } }),
     ).toEqual({ primary: 'marker_cable', fallback: 'pose_v2' });
+  });
+
+  it('emits gymCam.clipSaved when autoClipRecent attaches a clip so autoPlayback works on unarmed check-offs', async () => {
+    const se = buildExercise('lat-pulldown', 2, null);
+    se.sets[0].done = true;
+    se.sets[0].at = Date.now();
+    const sess: LiftSession = {
+      id: 'sess-ar-emit',
+      name: 'Upper 2',
+      routineId: null,
+      eventId: null,
+      startMs: Date.now() - 60_000,
+      endMs: null,
+      status: 'active',
+      rpe: null,
+      bwKg: null,
+      exs: [se],
+    };
+    lifts.sessions.set(sess.id, sess);
+    const prevFetch = globalThis.fetch;
+    const prevOnline = gymCam.online;
+    const spyAdd = vi.spyOn(lifts, 'addVideo').mockImplementation(async (v) => {
+      lifts.videos.set(v.id, v);
+    });
+    const spySave = vi.spyOn(lifts, 'saveSession').mockImplementation(() => {});
+    updateSettings({ gymCamAutoClipUnarmed: true });
+    gymCam.online = true;
+    globalThis.fetch = (async () => ({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        clips: [{
+          lanUrl: '/clips/2026-12-02/lat_auto.mp4',
+          fileName: 'lat_auto.mp4',
+          camera: 'Rack Cam',
+          durationSec: 36,
+          startMs: 1000,
+          endMs: 37_000,
+          hasAudio: true,
+        }],
+      }),
+    })) as unknown as typeof fetch;
+
+    const events: { sessionId: string; exUid: string; setId: string; count: number }[] = [];
+    const off = gymCam.clipSaved.on((ev) => events.push({ sessionId: ev.sessionId, exUid: ev.exUid, setId: ev.setId, count: ev.clips.length }));
+    try {
+      const saved = await gymCam.autoClipRecent(sess, se, se.sets[0], ['Rack Cam']);
+      expect(saved).toHaveLength(1);
+      expect(events).toEqual([{ sessionId: sess.id, exUid: se.uid, setId: se.sets[0].id, count: 1 }]);
+    } finally {
+      off();
+      spyAdd.mockRestore();
+      spySave.mockRestore();
+      gymCam.online = prevOnline;
+      globalThis.fetch = prevFetch;
+      updateSettings({ gymCamAutoClipUnarmed: false });
+      lifts.sessions.delete(sess.id);
+    }
   });
 });
