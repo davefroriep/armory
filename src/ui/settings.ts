@@ -8,7 +8,6 @@ import { scaleSpinTargetsForFtp } from '../domain/programs';
 import { syncCoachPatches } from '../store/coachPatch';
 import { activePlan, getSettings, settingsChanged, updateSettings } from '../store/settings';
 import { liftSettings, toDisplay, fmtNum, fromDisplay } from '../lifts/settings';
-import { lifts } from '../lifts/store';
 import { gymCam, gymCamConfigLinkState } from '../lifts/gymCam';
 import { formatWakeDisplay, voice } from '../lifts/voice';
 import { VOICE_ALIAS_SLOTS, VOICE_COMMAND_GROUPS, type VoiceAliasSlot } from '../lifts/voiceParser';
@@ -54,15 +53,12 @@ export function settingsScreen(root: HTMLElement): () => void {
     <h2 class="sec">GYM DISPLAY &amp; CAMERAS</h2>
     <section class="card">
       <div class="line"><span>Auto-Wake 32&quot; TV on Workout<small>Streams wallboard via OptiPlex &amp; wakes Fire TV over ADB when a workout starts</small></span>${tog('wallboardRelayEnabled', s.wallboardRelayEnabled)}</div>
-      <div class="line"><span>Wallboard Set Clips<small>Show red/yellow/blue camera icons or video preview windows on set rows</small></span>${seg('wallboardClipStyle', s.wallboardClipStyle, [['icon', 'Camera Icon'], ['preview', 'Video Preview']])}</div>
       <div class="hint" id="wbInfo"></div>
       <div class="row">
         <button class="btn sm" id="wbCopy">Copy TV URL</button>
+        <a class="btn sm" href="#/strength/settings">Instant Replay &amp; Auto-Clip ›</a>
       </div>
       <div class="line" style="margin-top:10px"><span>Gym Camera DVR<small>Probes OptiPlex silently on home Wi-Fi; stays hidden away</small></span>${tog('gymCamEnabled', s.gymCamEnabled)}</div>
-      <div class="line"><span>Auto-clip PR sets (★)<small>Automatically clips new 1RM–40RM personal records</small></span>${tog('gymCamAutoPr', s.gymCamAutoPr)}</div>
-      <div class="line"><span>Auto-clip unarmed sets<small>Automatically clips the just-finished set when checked without recording (respects exercise tracking tier)</small></span>${tog('gymCamAutoClipUnarmed', s.gymCamAutoClipUnarmed)}</div>
-      <div class="line"><span>Lifting With a Buddy<small>Locks Auto camera fallbacks to your exercise default (or Rack) across workouts</small></span>${tog('gymCamBuddyMode', s.gymCamBuddyMode)}</div>
       <div class="field">
         <label for="camUrl">Gym Camera DVR URL</label>
         <div class="cam-url-row">
@@ -323,11 +319,6 @@ export function settingsScreen(root: HTMLElement): () => void {
     }
     const prevSub = root.querySelector<HTMLElement>('#camPreviewSub');
     if (prevSub) prevSub.textContent = camLink.bannerSub;
-    const buddyTg = root.querySelector<HTMLElement>('[data-tog="gymCamBuddyMode"]');
-    if (buddyTg) {
-      buddyTg.classList.toggle('on', !!cur.gymCamBuddyMode);
-      buddyTg.setAttribute('aria-checked', String(!!cur.gymCamBuddyMode));
-    }
     const updTg = root.querySelector<HTMLElement>('[data-tog="autoUpdateApk"]');
     if (updTg) {
       updTg.classList.toggle('on', cur.autoUpdateApk !== false);
@@ -398,7 +389,7 @@ export function settingsScreen(root: HTMLElement): () => void {
     }
     const tg = t.closest<HTMLElement>('[data-tog]');
     if (tg) {
-      const name = tg.dataset.tog as 'ftpAutoSync' | 'metroAutoMute' | 'chime' | 'haptics' | 'gymCamEnabled' | 'gymCamAutoPr' | 'gymCamAutoClipUnarmed' | 'gymCamBuddyMode' | 'wallboardRelayEnabled' | 'voiceRoomEnabled' | 'voiceReadback' | 'autoUpdateApk';
+      const name = tg.dataset.tog as 'ftpAutoSync' | 'metroAutoMute' | 'chime' | 'haptics' | 'gymCamEnabled' | 'wallboardRelayEnabled' | 'voiceRoomEnabled' | 'voiceReadback' | 'autoUpdateApk';
       const on = !getSettings()[name];
       updateSettings({ [name]: on });
       tg.classList.toggle('on', on);
@@ -407,10 +398,6 @@ export function settingsScreen(root: HTMLElement): () => void {
       if (name === 'ftpAutoSync' && on) void syncAthleteFtp(true).catch(() => {});
       if (name === 'gymCamEnabled') void runCamProbe();
       if (name === 'voiceRoomEnabled') void voice.refreshRoomStatus();
-      if (name === 'gymCamBuddyMode' && lifts.active) {
-        lifts.active.buddyMode = on;
-        lifts.saveSession(lifts.active, true);
-      }
     }
     if (t.closest('#coachSync')) {
       const coachEl = root.querySelector<HTMLElement>('#coachSyncInfo');

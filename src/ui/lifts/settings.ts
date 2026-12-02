@@ -1,10 +1,10 @@
 import { audio } from '../../audio/audio';
 import { hasKey } from '../../intervals/api';
 import { canShowRestOverlay, isNative, openAppInfoSettings, requestRestOverlayPermission } from '../../native/service';
-import { liftSettings, updateLiftSettings, type Unit } from '../../lifts/settings';
+import { liftSettings, liftSettingsChanged, updateLiftSettings, type Unit } from '../../lifts/settings';
 import { lifts } from '../../lifts/store';
 import { allMeta } from '../../store/db';
-import { getSettings, updateSettings } from '../../store/settings';
+import { getSettings, settingsChanged, updateSettings } from '../../store/settings';
 import { wallboard } from '../../wallboard/sync';
 import { retryPending } from '../../workout/sync';
 import { backupCardHtml, wireBackupCard } from '../backupUi';
@@ -16,6 +16,7 @@ export function liftSettingsScreen(root: HTMLElement): () => void {
   return mount(() => {
     const paint = async (): Promise<void> => {
       const s = liftSettings();
+      const gs = getSettings();
       const [metas, overlayOn] = await Promise.all([allMeta(), canShowRestOverlay()]);
       const pending = metas.filter((m) => m.status === 'saved' && m.upload === 'pending').length;
       const vidBytes = [...lifts.videos.values()].reduce((a, v) => a + v.bytes, 0);
@@ -33,10 +34,13 @@ export function liftSettingsScreen(root: HTMLElement): () => void {
             <div class="line"><span>Rest-over chime<small>Ducks music cleanly during 3-ding alert</small></span><div class="row">${tog('restSound', s.restSound)}<button class="btn sm" data-test-chime>Test</button></div></div>
             ${isNative() ? `<div class="line"><span>Floating timer overlay<small>Top mini-bar over other apps when minimized</small></span><button class="btn sm${overlayOn ? '' : ' primary'}" data-overlay>${overlayOn ? 'Enabled' : 'Enable ›'}</button></div>` : ''}
           </section>
-          <h2 class="sec">LIFT VIDEOS</h2>
+          <h2 class="sec">CAMERAS &amp; REPLAY</h2>
           <section class="card">
-            <div class="line"><span>Wallboard set clips<small>Red/yellow/blue camera icons vs video preview boxes on TV</small></span>${seg('wallboardClipStyle', getSettings().wallboardClipStyle, [['icon', 'Camera Icon'], ['preview', 'Video Preview']])}</div>
-            <div class="line"><span>Auto playback<small>Replay each set's clip on the TV as soon as it finishes saving</small></span>${tog('autoPlayback', s.autoPlayback)}</div>
+            <div class="line"><span>Instant replay (TV)<small>Auto-play each set's clip on the TV right after it finishes saving</small></span>${tog('autoPlayback', s.autoPlayback)}</div>
+            <div class="line"><span>Auto-clip all sets<small>Automatically clip checked sets even without arming first (respects exercise tracking tier)</small></span>${tog('gymCamAutoClipUnarmed', gs.gymCamAutoClipUnarmed)}</div>
+            <div class="line"><span>Auto-clip PR sets (★)<small>Automatically clip new 1RM–40RM personal records</small></span>${tog('gymCamAutoPr', gs.gymCamAutoPr)}</div>
+            <div class="line"><span>Lifting With a Buddy<small>Locks Auto camera fallbacks to your exercise default (or Rack) across workouts</small></span>${tog('gymCamBuddyMode', !!gs.gymCamBuddyMode)}</div>
+            <div class="line"><span>Wallboard set clips<small>Red/yellow/blue camera icons vs video preview boxes on TV</small></span>${seg('wallboardClipStyle', gs.wallboardClipStyle, [['icon', 'Camera Icon'], ['preview', 'Video Preview']])}</div>
             <div class="line"><span>In-app camera delay<small>Fallback countdown on desktop</small></span>${seg('videoDelay', String(s.videoDelay), [['0', 'None'], ['3', '3 s'], ['5', '5 s'], ['10', '10 s']])}</div>
             <div class="hint">${lifts.videos.size} video${lifts.videos.size === 1 ? '' : 's'} linked${vidBytes ? ` · ${(vidBytes / 1048576).toFixed(0)} MB referenced` : ''}. DCIM filename links &amp; thumbnails are lightweight, stay synced in JSON backups, and search Google Drive DCIM Backup directly.</div>
           </section>
@@ -52,6 +56,39 @@ export function liftSettingsScreen(root: HTMLElement): () => void {
     };
     void paint();
 
+    const syncControls = (): void => {
+      const s = liftSettings();
+      const gs = getSettings();
+      const bools: Record<string, boolean> = {
+        showTimer: s.showTimer,
+        showAutoTimer: s.showAutoTimer,
+        restAuto: s.restAuto,
+        restSound: s.restSound,
+        autoPlayback: s.autoPlayback,
+        gymCamAutoClipUnarmed: gs.gymCamAutoClipUnarmed,
+        gymCamAutoPr: gs.gymCamAutoPr,
+        gymCamBuddyMode: !!gs.gymCamBuddyMode,
+      };
+      root.querySelectorAll<HTMLElement>('[data-tog]').forEach((el) => {
+        const k = el.dataset.tog || '';
+        if (k in bools) {
+          el.classList.toggle('on', bools[k]);
+          el.setAttribute('aria-checked', String(bools[k]));
+        }
+      });
+      const segs: Record<string, string> = {
+        unit: s.unit,
+        videoDelay: String(s.videoDelay),
+        wallboardClipStyle: gs.wallboardClipStyle,
+      };
+      root.querySelectorAll<HTMLElement>('[data-seg]').forEach((wrap) => {
+        const v = segs[wrap.dataset.seg || ''];
+        if (v !== undefined) {
+          wrap.querySelectorAll<HTMLElement>('button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
+        }
+      });
+    };
+
     root.addEventListener('click', async (e) => {
       const t = e.target as HTMLElement;
       const seg = t.closest<HTMLElement>('[data-seg] button');
@@ -63,14 +100,27 @@ export function liftSettingsScreen(root: HTMLElement): () => void {
           updateSettings({ wallboardClipStyle: seg.dataset.v === 'preview' ? 'preview' : 'icon' });
           void wallboard.pushNow();
         }
-        return void paint();
+        syncControls();
+        return;
       }
       const tog = t.closest<HTMLElement>('[data-tog]');
       if (tog) {
-        const k = tog.dataset.tog as 'restAuto' | 'restSound' | 'showTimer' | 'showAutoTimer' | 'autoPlayback';
-        if (k === 'restAuto') await lifts.setMasterRestAuto(!liftSettings().restAuto);
-        else updateLiftSettings({ [k]: !liftSettings()[k] });
-        return void paint();
+        const key = tog.dataset.tog!;
+        if (key === 'restAuto') {
+          await lifts.setMasterRestAuto(!liftSettings().restAuto);
+        } else if (key === 'gymCamAutoClipUnarmed' || key === 'gymCamAutoPr' || key === 'gymCamBuddyMode') {
+          const next = !getSettings()[key];
+          updateSettings({ [key]: next });
+          if (key === 'gymCamBuddyMode' && lifts.active) {
+            lifts.active.buddyMode = next;
+            lifts.saveSession(lifts.active, true);
+          }
+        } else {
+          const k = key as 'restSound' | 'showTimer' | 'showAutoTimer' | 'autoPlayback';
+          updateLiftSettings({ [k]: !liftSettings()[k] });
+        }
+        syncControls();
+        return;
       }
       if (t.closest('[data-test-chime]')) { audio.unlock(); audio.chime(); return; }
       if (t.closest('[data-overlay]')) {
@@ -103,10 +153,14 @@ export function liftSettingsScreen(root: HTMLElement): () => void {
       if (t.id === 'rest') updateLiftSettings({ restSec: Number(t.value) });
     });
     const offBackup = wireBackupCard(root, () => { void paint(); });
+    const offAppSet = settingsChanged.on(() => syncControls());
+    const offLiftSet = liftSettingsChanged.on(() => syncControls());
     const refreshVis = () => { if (!document.hidden) void paint(); };
     document.addEventListener('visibilitychange', refreshVis);
     return () => {
       offBackup();
+      offAppSet();
+      offLiftSet();
       document.removeEventListener('visibilitychange', refreshVis);
     };
   });

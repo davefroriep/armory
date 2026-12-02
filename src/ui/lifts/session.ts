@@ -1146,16 +1146,70 @@ function build(root: HTMLElement, id?: string): () => void {
     return true;
   };
 
+  const openCamReplaySheet = (): void => {
+    const sh = openSheet('<div id="camReplayBody"></div>');
+    const renderBody = (): void => {
+      const cur = getSettings();
+      const ls = liftSettings();
+      const tog = (name: string, on: boolean): string =>
+        `<button class="switch ${on ? 'on' : ''}" type="button" data-crtog="${name}" role="switch" aria-checked="${on}"><i></i></button>`;
+      const seg = (name: string, val: string, opts: [string, string][]): string =>
+        `<div class="seg" data-crseg="${name}">${opts.map(([v, l]) => `<button type="button" class="${v === val ? 'on' : ''}" data-v="${v}">${l}</button>`).join('')}</div>`;
+      sh.body.querySelector('#camReplayBody')!.innerHTML = `
+        <h3 class="sh-title">Cameras &amp; Instant Replay</h3>
+        <div class="line"><span>Instant replay (TV)<small>Auto-play each set's clip on the TV right after it saves</small></span>${tog('autoPlayback', ls.autoPlayback)}</div>
+        <div class="line"><span>Auto-clip all sets<small>Automatically clip checked sets even without arming first</small></span>${tog('gymCamAutoClipUnarmed', cur.gymCamAutoClipUnarmed)}</div>
+        <div class="line"><span>Auto-clip PR sets (★)<small>Automatically clip new 1RM–40RM personal records</small></span>${tog('gymCamAutoPr', cur.gymCamAutoPr)}</div>
+        <div class="line"><span>Lifting With a Buddy<small>Locks Auto camera fallbacks to your exercise default (or Rack)</small></span>${tog('gymCamBuddyMode', !!cur.gymCamBuddyMode)}</div>
+        <div class="line"><span>Wallboard set clips<small>Camera icons vs video preview boxes on TV</small></span>${seg('wallboardClipStyle', cur.wallboardClipStyle, [['icon', 'Camera Icon'], ['preview', 'Video Preview']])}</div>
+        <button class="btn primary big" type="button" data-crclose style="margin-top:10px">Done</button>`;
+    };
+    renderBody();
+    sh.body.addEventListener('click', (ev) => {
+      const el = ev.target as HTMLElement;
+      const tBtn = el.closest<HTMLElement>('[data-crtog]');
+      if (tBtn) {
+        const k = tBtn.dataset.crtog as 'autoPlayback' | 'gymCamAutoClipUnarmed' | 'gymCamAutoPr' | 'gymCamBuddyMode';
+        if (k === 'autoPlayback') {
+          updateLiftSettings({ autoPlayback: !liftSettings().autoPlayback });
+        } else {
+          const next = !getSettings()[k];
+          updateSettings({ [k]: next });
+          if (k === 'gymCamBuddyMode') {
+            s.buddyMode = next;
+            save();
+          }
+        }
+        renderBody();
+        return;
+      }
+      const sBtn = el.closest<HTMLElement>('[data-crseg] button');
+      if (sBtn) {
+        const style = sBtn.dataset.v === 'preview' ? 'preview' : 'icon';
+        updateSettings({ wallboardClipStyle: style });
+        void wallboard.pushNow();
+        renderBody();
+        return;
+      }
+      if (el.closest('[data-crclose]')) sh.close();
+    });
+  };
+
   const wkMenu = async (): Promise<void> => {
     const wbSt = wallboard.status;
+    const curSet = getSettings();
+    const curLs = liftSettings();
+    const camSub = `Instant replay ${curLs.autoPlayback ? 'On' : 'Off'} · Auto-clip ${curSet.gymCamAutoClipUnarmed ? 'On' : 'Off'}`;
     const k = await actionSheet(s.name, [
+      ...(!edit ? [{ key: 'cameras', label: 'Cameras & Replay', sub: camSub }] : []),
       { key: 'rename', label: 'Rename workout' },
       { key: 'time', label: 'Edit workout time', sub: edit ? fmtDuration(sessionStats(s, exOf).durationSec) : clock(active.elapsedSec()) },
       { key: 'note', label: s.note ? 'Edit workout note' : 'Add workout note' },
       ...(!edit ? [{ key: 'wallboard', label: wbSt.running ? `TV Wallboard · ${wbSt.url}` : 'TV Wallboard (Gym Display)', sub: wbSt.running ? `${wbSt.clients} TV${wbSt.clients === 1 ? '' : 's'} connected` : 'Stream live HR, rest timer & next set over Wi-Fi' }] : []),
       { key: 'del', label: edit ? 'Delete workout' : 'Discard workout', danger: true },
     ]);
-    if (k === 'rename') await rename();
+    if (k === 'cameras') openCamReplaySheet();
+    else if (k === 'rename') await rename();
     else if (k === 'time') await editTime();
     else if (k === 'note') {
       const v = await promptSheet('Workout note', s.note ?? '', 'How it felt…', true);
