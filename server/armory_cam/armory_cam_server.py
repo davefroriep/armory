@@ -20,6 +20,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 import glob
 import hashlib
+import html
 import io
 import json
 import logging
@@ -9905,6 +9906,305 @@ class ArmoryCamService:
             "localDeleted": local_deleted,
             "driveDeleted": drive_deleted,
         }
+
+    @staticmethod
+    def _sanitize_share_slug(raw: str, session_id: str = "") -> str:
+        clean = re.sub(r"[^a-z0-9-]+", "-", str(raw or "").strip().lower()).strip("-")[:64]
+        if clean:
+            return clean
+        fallback = re.sub(r"[^a-z0-9-]+", "-", str(session_id or "").strip().lower()).strip("-")[:24]
+        return f"workout-{fallback}" if fallback else f"workout-{int(time.time())}"
+
+    def _shares_drive_dir(self) -> Path | None:
+        with self.lock:
+            backup_dir = self.drive_backup_dir.strip()
+        if not backup_dir:
+            return None
+        b_path = Path(backup_dir)
+        return (b_path.parent / "Shares") if b_path.name.lower() == "clips" else (b_path / "Shares")
+
+    def list_workout_shares(self) -> list[dict[str, Any]]:
+        if not self.shares_root.exists():
+            return []
+        rows: list[dict[str, Any]] = []
+        for sub in self.shares_root.iterdir():
+            if not sub.is_dir() or sub.name.startswith("."):
+                continue
+            mf = sub / "share.json"
+            if not mf.is_file():
+                continue
+            try:
+                data = json.loads(mf.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    rows.append(data)
+            except Exception:
+                continue
+        rows.sort(key=lambda r: int(r.get("createdAtMs") or 0), reverse=True)
+        return rows
+
+    def create_workout_share(self, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
+        """Build an Option-B mobile/desktop web highlights share page (720p clips + optional audio, zero monster MP4)."""
+        raw_items = body.get("items")
+        if not isinstance(raw_items, list) or not raw_items:
+            return {"ok": False, "error": "Select at least one clip to share"}, 400
+
+        session_id = str(body.get("sessionId") or "").strip()
+        title = str(body.get("title") or "Workout Highlights").strip() or "Workout Highlights"
+        date_label = str(body.get("dateLabel") or "").strip()
+        summary_meta = str(body.get("summaryMeta") or "").strip()
+        include_audio = bool(body.get("includeAudio", False))
+        slug = self._sanitize_share_slug(str(body.get("slug") or title), session_id)
+
+        shares_base = self.shares_root.resolve()
+        share_dir = (shares_base / slug).resolve()
+        try:
+            share_dir.relative_to(shares_base)
+        except ValueError:
+            return {"ok": False, "error": "Invalid share slug"}, 400
+
+        stage_dir = shares_base / f".tmp_{slug}_{uuid.uuid4().hex[:6]}"
+        clips_dir = stage_dir / "clips"
+        posters_dir = stage_dir / "posters"
+        clips_dir.mkdir(parents=True, exist_ok=True)
+        posters_dir.mkdir(parents=True, exist_ok=True)
+
+        vf_720 = "scale='min(1280,iw)':'min(720,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2"
+        processed: list[dict[str, Any]] = []
+        skipped = 0
+        try:
+            for idx, item in enumerate(raw_items, 1):
+                if not isinstance(item, dict):
+                    skipped += 1
+                    continue
+                lan_url = str(item.get("lanUrl") or "").strip()
+                file_name = str(item.get("fileName") or "").strip()
+                src, _err, _code = self._resolve_clip_file(lan_url, file_name)
+                if src is None or not src.is_file():
+                    skipped += 1
+                    continue
+
+                ex_name = str(item.get("exName") or "Lift").strip() or "Lift"
+                sub_label = str(item.get("subLabel") or f"Set {idx}").strip()
+                load_label = str(item.get("loadLabel") or "").strip()
+                rpe_label = str(item.get("rpe") or "").strip()
+                pr_label = str(item.get("prLabel") or "").strip()
+
+                safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", src.stem).strip("_")[:48] or f"clip_{idx:02d}"
+                out_name = f"{idx:02d}_{safe_stem}.mp4"
+                poster_name = f"{idx:02d}_{safe_stem}.jpg"
+                out_clip = clips_dir / out_name
+                out_poster = posters_dir / poster_name
+
+                cmd = [
+                    self.ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                    "-i", str(src),
+                    "-map", "0:v:0",
+                ]
+                if include_audio:
+                    cmd += ["-map", "0:a:0?", "-c:a", "aac", "-b:a", "96k", "-ac", "1"]
+                else:
+                    cmd += ["-an"]
+                cmd += [
+                    "-vf", vf_720,
+                    "-c:v", "libx264", "-preset", "medium", "-crf", "24",
+                    "-maxrate", "1200k", "-bufsize", "2400k",
+                    "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                    str(out_clip),
+                ]
+                enc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+                if enc.returncode != 0 or not out_clip.is_file() or out_clip.stat().st_size == 0:
+                    return {"ok": False, "error": f"Video encode failed for {src.name}: {enc.stderr.strip()[:160]}"}, 500
+
+                dur_sec = self._probe_duration_sec(out_clip) or max(1, int(round(float(item.get("durationSec") or 1))))
+                seek_sec = "1" if dur_sec >= 2 else "0"
+                subprocess.run(
+                    [self.ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                     "-ss", seek_sec, "-i", str(out_clip), "-frames:v", "1", "-q:v", "4", str(out_poster)],
+                    capture_output=True, text=True, timeout=30,
+                )
+                sz_bytes = out_clip.stat().st_size
+                processed.append({
+                    "num": f"{len(processed) + 1:02d}",
+                    "exName": ex_name,
+                    "subLabel": sub_label,
+                    "loadLabel": load_label,
+                    "rpe": rpe_label,
+                    "prLabel": pr_label,
+                    "srcRel": f"clips/{out_name}",
+                    "posterRel": f"posters/{poster_name}" if out_poster.is_file() else "",
+                    "durSec": int(dur_sec),
+                    "bytes": int(sz_bytes),
+                    "mb": round(sz_bytes / (1024 * 1024), 2),
+                })
+
+            if not processed:
+                return {"ok": False, "error": "None of the selected clips exist on OptiPlex"}, 404
+
+            groups: list[tuple[str, list[dict[str, Any]]]] = []
+            by_ex: dict[str, list[dict[str, Any]]] = {}
+            for row in processed:
+                key = row["exName"]
+                if key not in by_ex:
+                    by_ex[key] = []
+                    groups.append((key, by_ex[key]))
+                by_ex[key].append(row)
+
+            total_bytes = sum(r["bytes"] for r in processed)
+            total_mb = round(total_bytes / (1024 * 1024), 2)
+            total_dur = sum(r["durSec"] for r in processed)
+
+            nav_pills = "".join(
+                f'<a class="pill" href="#ex-{gi}">{gi + 1:02d} · {html.escape(gname)}</a>'
+                for gi, (gname, _) in enumerate(groups)
+            )
+            vid_attrs = 'controls playsinline preload="metadata"' + ("" if include_audio else " muted")
+            sections_html: list[str] = []
+            for gi, (gname, gitems) in enumerate(groups):
+                cards: list[str] = []
+                for it in gitems:
+                    poster_attr = f' poster="{html.escape(it["posterRel"])}"' if it["posterRel"] else ""
+                    meta_badges = "".join([
+                        f'<span class="tag pr">{html.escape(it["prLabel"])}</span>' if it["prLabel"] else "",
+                        f'<span class="tag rpe">RPE {html.escape(it["rpe"])}</span>' if it["rpe"] else "",
+                        f'<span class="pill load">{html.escape(it["loadLabel"])}</span>' if it["loadLabel"] else "",
+                    ])
+                    cards.append(
+                        f'<article class="clip-card">'
+                        f'<div class="clip-top">'
+                        f'<div><div class="set-lbl">{html.escape(it["subLabel"])}</div></div>'
+                        f'<div class="badges">{meta_badges}</div>'
+                        f'</div>'
+                        f'<div class="vid-wrap"><video {vid_attrs}{poster_attr} src="{html.escape(it["srcRel"])}"></video></div>'
+                        f'<div class="clip-foot"><span>Duration {it["durSec"]}s · {it["mb"]:.1f} MB</span>'
+                        f'<a class="dl-link" href="{html.escape(it["srcRel"])}" download>↓ Clip</a></div>'
+                        f'</article>'
+                    )
+                set_word = "set" if len(gitems) == 1 else "sets"
+                sections_html.append(
+                    f'<section class="ex-group" id="ex-{gi}">'
+                    f'<header class="ex-h"><span class="num">{gi + 1:02d}</span>'
+                    f'<h2>{html.escape(gname)}</h2>'
+                    f'<span class="ex-cnt">{len(gitems)} {set_word}</span></header>'
+                    f'<div class="grid">{"".join(cards)}</div>'
+                    f'</section>'
+                )
+
+            audio_badge = "Audio On" if include_audio else "Audio Off"
+            subtitle_parts = [p for p in (date_label, summary_meta, f"{len(processed)} Clips", f"{total_mb:.1f} MB", audio_badge) if p]
+            page_title = f"{title} — Highlights"
+            html_doc = (
+                "<!DOCTYPE html>\n"
+                '<html lang="en">\n<head>\n<meta charset="utf-8">\n'
+                '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">\n'
+                f"<title>{html.escape(page_title)}</title>\n"
+                "<style>\n"
+                ":root{--bg:#070b11;--card:#0e1520;--card2:#131d2b;--line:#1e293b;--fg:#f1f5f9;--mut:#94a3b8;--acc:#38bdf8;}\n"
+                "*{box-sizing:border-box}html{scroll-behavior:smooth}\n"
+                "body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;line-height:1.4;-webkit-font-smoothing:antialiased}\n"
+                ".wrap{max-width:1040px;margin:0 auto;padding:18px 14px 48px}\n"
+                ".hero{background:linear-gradient(135deg,#0f172a,#090e17);border:1px solid var(--line);border-radius:16px;padding:18px;margin-bottom:14px}\n"
+                ".eyebrow{font-size:11px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--acc)}\n"
+                "h1{margin:4px 0 6px;font-size:clamp(22px,4vw,30px);line-height:1.15}\n"
+                ".sub{color:var(--mut);font-size:13px}\n"
+                ".controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:14px}\n"
+                ".spd{appearance:none;background:var(--card2);color:var(--fg);border:1px solid var(--line);border-radius:999px;padding:6px 13px;font-size:12px;font-weight:700;cursor:pointer}\n"
+                ".spd.on{border-color:var(--acc);color:var(--acc);background:rgba(56,189,248,.12)}\n"
+                ".nav-pills{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 18px}\n"
+                ".pill{display:inline-flex;align-items:center;padding:5px 11px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--fg);text-decoration:none;font-size:12px;font-weight:600;white-space:nowrap}\n"
+                ".pill:hover{border-color:var(--acc);color:var(--acc)}\n"
+                ".pill.load{color:var(--acc);border-color:rgba(56,189,248,.35);background:rgba(56,189,248,.08)}\n"
+                ".ex-group{margin-bottom:22px}\n"
+                ".ex-h{display:flex;align-items:center;gap:10px;margin:0 0 10px}\n"
+                ".num{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:8px;background:rgba(56,189,248,.14);color:var(--acc);font-weight:800;font-size:12px;flex:0 0 auto}\n"
+                ".ex-h h2{margin:0;font-size:18px;font-weight:800;flex:1;min-width:0}\n"
+                ".ex-cnt{font-size:12px;color:var(--mut);font-weight:600}\n"
+                ".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}\n"
+                ".clip-card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:10px}\n"
+                ".clip-top{display:flex;align-items:center;justify-content:space-between;gap:8px}\n"
+                ".set-lbl{font-size:14px;font-weight:700}\n"
+                ".badges{display:flex;flex-wrap:wrap;align-items:center;gap:6px}\n"
+                ".tag{font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;border:1px solid var(--line);color:var(--mut)}\n"
+                ".tag.pr{color:#fbbf24;border-color:rgba(251,191,36,.35);background:rgba(251,191,36,.1)}\n"
+                ".vid-wrap{background:#000;border-radius:10px;overflow:hidden;border:1px solid rgba(255,255,255,.06)}\n"
+                "video{display:block;width:100%;max-height:460px;background:#000}\n"
+                ".clip-foot{display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--mut)}\n"
+                ".dl-link{color:var(--acc);text-decoration:none;font-weight:600}\n"
+                "</style>\n</head>\n<body>\n<main class=\"wrap\">\n"
+                '<header class="hero">'
+                '<div class="eyebrow">Armory Fit · Workout Highlights</div>'
+                f'<h1>{html.escape(title)}</h1>'
+                f'<div class="sub">{html.escape(" · ".join(subtitle_parts))}</div>'
+                '<div class="controls">'
+                '<button class="spd on" type="button" data-rate="1">1×</button>'
+                '<button class="spd" type="button" data-rate="1.5">1.5×</button>'
+                '<button class="spd" type="button" data-rate="2">2×</button>'
+                '</div></header>\n'
+                f'<nav class="nav-pills" aria-label="Jump to exercise">{nav_pills}</nav>\n'
+                f'{"".join(sections_html)}\n'
+                "</main>\n<script>\n"
+                "(() => {\n"
+                "  let rate = 1;\n"
+                "  const vids = () => [...document.querySelectorAll('video')];\n"
+                "  document.querySelectorAll('.spd').forEach((btn) => {\n"
+                "    btn.addEventListener('click', () => {\n"
+                "      rate = Number(btn.dataset.rate || 1) || 1;\n"
+                "      document.querySelectorAll('.spd').forEach((b) => b.classList.toggle('on', b === btn));\n"
+                "      vids().forEach((v) => { v.playbackRate = rate; });\n"
+                "    });\n"
+                "  });\n"
+                "  vids().forEach((v) => {\n"
+                "    v.addEventListener('play', () => {\n"
+                "      v.playbackRate = rate;\n"
+                "      vids().forEach((o) => { if (o !== v && !o.paused) o.pause(); });\n"
+                "    });\n"
+                "  });\n"
+                "})();\n"
+                "</script>\n</body>\n</html>\n"
+            )
+            (stage_dir / "index.html").write_text(html_doc, encoding="utf-8")
+
+            manifest = {
+                "ok": True,
+                "slug": slug,
+                "sessionId": session_id,
+                "title": title,
+                "dateLabel": date_label,
+                "summaryMeta": summary_meta,
+                "includeAudio": include_audio,
+                "clipCount": len(processed),
+                "skippedCount": skipped,
+                "totalBytes": total_bytes,
+                "totalMb": total_mb,
+                "totalDurSec": total_dur,
+                "createdAtMs": int(time.time() * 1000),
+                "shareUrl": f"/shares/{slug}/",
+                "items": processed,
+            }
+            (stage_dir / "share.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+            if share_dir.exists():
+                shutil.rmtree(share_dir, ignore_errors=True)
+            stage_dir.replace(share_dir)
+
+            drive_shares = self._shares_drive_dir()
+            if drive_shares is not None and drive_shares.parent.exists():
+                try:
+                    drive_shares.mkdir(parents=True, exist_ok=True)
+                    dst_drive = drive_shares / slug
+                    if dst_drive.exists():
+                        shutil.rmtree(dst_drive, ignore_errors=True)
+                    shutil.copytree(share_dir, dst_drive)
+                    manifest["driveDir"] = str(dst_drive)
+                except Exception as exc:
+                    self.log.warning("Share Drive mirror failed (%s): %s", slug, exc)
+
+            return manifest, 200
+        except Exception as exc:
+            self.log.exception("create_workout_share failed: %s", exc)
+            return {"ok": False, "error": str(exc)}, 500
+        finally:
+            if stage_dir.exists():
+                shutil.rmtree(stage_dir, ignore_errors=True)
 
     def _get_raw_frame_bgr(self, source_slug: str, *, prefer_live: bool = False) -> np.ndarray | None:
         """Fetch latest uncropped/unrotated BGR frame for `source_slug` from live MJPEG hub or ring TS."""
@@ -26089,6 +26389,18 @@ def create_app(service: ArmoryCamService) -> Flask:
             end_ms=end_ms,
             include_audio=include_audio,
         )
+        return jsonify(payload), status_code
+
+    @app.get("/api/shares")
+    def api_shares_list() -> Response:
+        return jsonify({"ok": True, "shares": service.list_workout_shares()})
+
+    @app.post("/api/shares/create")
+    def api_shares_create() -> Response:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "Invalid share payload"}), 400
+        payload, status_code = service.create_workout_share(body)
         return jsonify(payload), status_code
 
     def _serve_mp4_from_root(root: Path, relpath: str, mimetype: str = "video/mp4") -> Response:

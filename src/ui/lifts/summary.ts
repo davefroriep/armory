@@ -11,7 +11,7 @@ import { retryPending } from '../../workout/sync';
 import { revFooter } from '../chrome';
 import { esc, hms } from '../dom';
 import { ZONE_COLOR, hrZone } from '../hr';
-import { openShareCard, stat } from './cards';
+import { openShareCard, openShareHighlightsSheet, sessionHasShareableClips, stat } from './cards';
 import { LI, mount, promptSheet, toast } from './kit';
 import { openEditTimeSheet } from './timeSheet';
 import { playVideo } from './video';
@@ -45,6 +45,7 @@ export function summaryScreen(root: HTMLElement, args: string[]): () => void {
       <section class="rpe" id="rpe">${RPE_STEPS.map((r) => `<button data-rpe="${r.value}" class="rpe-${r.value}${s.rpe === r.value ? ' on' : ''}">${r.label}</button>`).join('')}</section>
       <div class="sum-foot">
         <div class="sum-sec-row">
+          ${sessionHasShareableClips(s) ? '<button class="btn" id="shareHighlights">Share highlights</button>' : ''}
           <button class="btn" id="share">Share lift card</button>
           ${s.routineId && lifts.routines.has(s.routineId) ? '' : '<button class="btn" id="asday">Save as a day</button>'}
         </div>
@@ -113,6 +114,7 @@ export function summaryScreen(root: HTMLElement, args: string[]): () => void {
         return;
       }
       if (t.closest('[data-retry]')) { await retryPending(); void paintSync(); return; }
+      if (t.closest('#shareHighlights')) return void (await openShareHighlightsSheet(s));
       if (t.closest('#share')) return void (await openShareCard(s));
       if (t.closest('#asday')) {
         const name = await promptSheet('Save as a day', s.name === 'Custom Workout' ? '' : s.name, 'Upper 1, Lower 2…');

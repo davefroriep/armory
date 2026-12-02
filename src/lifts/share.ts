@@ -1,9 +1,127 @@
 import { isNative } from '../native/service';
-import { sessionStats } from './calc';
-import { fmtDuration, fmtVolume, sessionPRs, shortLine } from './summary';
-import { liftSettings } from './settings';
+import { sessionStats, type ExOf, type PRHit } from './calc';
+import { fmtDuration, fmtVolume, sessionPRs, shortLine, topSet } from './summary';
+import { fmtNum, liftSettings, toDisplay, type Unit } from './settings';
 import { lifts } from './store';
-import type { LiftSession } from './types';
+import type { Exercise, LiftSession, LiftSet, VideoMeta } from './types';
+
+export type ShareHighlightPreset = 'top' | 'work' | 'all';
+
+export interface ShareHighlightClip {
+  key: string;
+  exUid: string;
+  setId: string;
+  exName: string;
+  subLabel: string;
+  loadLabel: string;
+  rpe?: string;
+  prLabel?: string;
+  lanUrl: string;
+  fileName: string;
+  durationSec: number;
+  bytes: number;
+  isTop: boolean;
+  isWork: boolean;
+  selected: boolean;
+}
+
+function formatLoadPill(set: LiftSet, ex: Exercise | undefined, unit: Unit): string {
+  const w = toDisplay(set.w ?? 0, unit);
+  if (ex?.type === 'time') return w ? `${fmtNum(w)} ${unit} × ${set.r ?? 0}s` : `${set.r ?? 0}s`;
+  if (ex?.type === 'bodyweight') return `${w ? `+${fmtNum(w)} ${unit}` : 'BW'} × ${set.r ?? 0}`;
+  return `${fmtNum(w)} ${unit} × ${set.r ?? 0}`;
+}
+
+function primaryShareVideo(set: LiftSet, videos: Map<string, VideoMeta>): VideoMeta | null {
+  let first: VideoMeta | null = null;
+  for (const vid of set.vids ?? []) {
+    const m = videos.get(vid);
+    if (!m || (!m.lanUrl && !m.fileName)) continue;
+    if (m.source === 'gymcam' && m.lanUrl) return m;
+    if (!first) first = m;
+  }
+  return first;
+}
+
+/** Collect every shareable filmed set in session order with preset-driven default selection. */
+export function selectHighlightClips(
+  s: LiftSession,
+  preset: ShareHighlightPreset,
+  args?: {
+    unit?: Unit;
+    exOf?: ExOf;
+    prs?: Map<string, PRHit>;
+    videos?: Map<string, VideoMeta>;
+  },
+): ShareHighlightClip[] {
+  const unit = args?.unit ?? liftSettings().unit;
+  const exOf = args?.exOf ?? lifts.exOrStub;
+  const prs = args?.prs ?? lifts.prs();
+  const videos = args?.videos ?? lifts.videos;
+  const out: ShareHighlightClip[] = [];
+
+  for (const se of s.exs) {
+    const ex = exOf(se.exId);
+    const filmed = se.sets
+      .map((set, idx) => ({ set, idx, vid: primaryShareVideo(set, videos) }))
+      .filter((x): x is { set: LiftSet; idx: number; vid: VideoMeta } => Boolean(x.vid && x.set.done));
+    if (!filmed.length) continue;
+
+    const totalWork = se.sets.filter((x) => x.kind !== 'w').length;
+    const unfilmedTop = topSet(se, ex);
+    let topId = filmed.find((x) => x.set.id === unfilmedTop?.id)?.set.id ?? '';
+    if (!topId) {
+      const workFilmed = filmed.filter((x) => x.set.kind !== 'w');
+      const pool = workFilmed.length ? workFilmed : filmed;
+      const best = pool.reduce((a, b) => {
+        if (ex?.type === 'time') return (b.set.r ?? 0) > (a.set.r ?? 0) ? b : a;
+        const aw = a.set.w ?? 0;
+        const bw = b.set.w ?? 0;
+        if (bw !== aw) return bw > aw ? b : a;
+        return (b.set.r ?? 0) > (a.set.r ?? 0) ? b : a;
+      });
+      topId = best.set.id;
+    }
+
+    let workIdx = 0;
+    for (let i = 0; i < se.sets.length; i++) {
+      const set = se.sets[i];
+      if (set.kind !== 'w') workIdx++;
+      const entry = filmed.find((x) => x.set.id === set.id);
+      if (!entry) continue;
+      const isWork = set.kind !== 'w';
+      const isTop = set.id === topId;
+      const baseLbl = set.kind === 'w'
+        ? 'Warm-up'
+        : set.kind === 'd'
+          ? `Set ${workIdx} / ${totalWork} · Drop`
+          : set.kind === 'f'
+            ? `Set ${workIdx} / ${totalWork} · Failure`
+            : `Set ${workIdx} / ${Math.max(workIdx, totalWork)}`;
+      const subLabel = isTop ? `${baseLbl} · Top Set` : baseLbl;
+      const pr = prs.get(set.id);
+      const selected = preset === 'all' ? true : preset === 'work' ? isWork : isTop;
+      out.push({
+        key: `${se.uid}:${set.id}`,
+        exUid: se.uid,
+        setId: set.id,
+        exName: ex?.name || se.exId,
+        subLabel,
+        loadLabel: formatLoadPill(set, ex, unit),
+        ...(set.rpe ? { rpe: String(set.rpe) } : {}),
+        ...(pr ? { prLabel: `${pr.n}RM` } : {}),
+        lanUrl: entry.vid.lanUrl || '',
+        fileName: entry.vid.fileName || '',
+        durationSec: Math.max(1, Math.round(entry.vid.durationSec || 30)),
+        bytes: Number(entry.vid.bytes || 0),
+        isTop,
+        isWork,
+        selected,
+      });
+    }
+  }
+  return out;
+}
 
 const W = 1080;
 const H = 1350;
@@ -167,4 +285,21 @@ export async function shareImage(blob: Blob, filename: string, title: string): P
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   return 'saved';
+}
+
+/** Share a generated workout URL via native share sheet, Web Share, or clipboard fallback. */
+export async function shareUrl(url: string, title: string, text?: string): Promise<'shared' | 'copied'> {
+  if (isNative()) {
+    const { Share } = await import('@capacitor/share');
+    await Share.share({ title, text: text ?? title, url });
+    return 'shared';
+  }
+  if (typeof navigator !== 'undefined' && navigator.share) {
+    await navigator.share({ title, text: text ?? title, url });
+    return 'shared';
+  }
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(url);
+  }
+  return 'copied';
 }

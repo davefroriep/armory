@@ -99,6 +99,40 @@ export interface GymCamSavedClip {
   driveUrl?: string;
 }
 
+export interface SharePageItemInput {
+  exName: string;
+  subLabel: string;
+  loadLabel: string;
+  rpe?: string;
+  prLabel?: string;
+  lanUrl: string;
+  fileName?: string;
+  durationSec?: number;
+}
+
+export interface CreateSharePageRequest {
+  sessionId: string;
+  slug?: string;
+  title: string;
+  dateLabel?: string;
+  summaryMeta?: string;
+  includeAudio: boolean;
+  items: SharePageItemInput[];
+}
+
+export interface CreateSharePageResult {
+  ok: boolean;
+  slug: string;
+  title: string;
+  includeAudio: boolean;
+  clipCount: number;
+  totalBytes: number;
+  totalMb: number;
+  totalDurSec: number;
+  shareUrl: string;
+  error?: string;
+}
+
 export interface GymCamTimeline {
   ok: boolean;
   camera: string;
@@ -1291,6 +1325,14 @@ class GymCamController {
       await lifts.saveVideoMeta(saved);
     }
     return saved;
+  }
+
+  async createSharePage(req: CreateSharePageRequest): Promise<CreateSharePageResult | null> {
+    if (!this.online || !req.items.length) return null;
+    const res = await this.postJson<CreateSharePageResult>('/api/shares/create', req, 180_000);
+    if (!res) return null;
+    const resolvedUrl = this.resolveLanUrl(res.shareUrl) || res.shareUrl;
+    return { ...res, shareUrl: resolvedUrl };
   }
 }
 

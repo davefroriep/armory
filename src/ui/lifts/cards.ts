@@ -1,7 +1,8 @@
 import { sessionStats } from '../../lifts/calc';
+import { gymCam } from '../../lifts/gymCam';
 import { getSamples, getMeta } from '../../store/db';
 import { hrSummary } from '../../lifts/intervals';
-import { renderShareCard, shareImage } from '../../lifts/share';
+import { renderShareCard, selectHighlightClips, shareImage, shareUrl, type ShareHighlightPreset } from '../../lifts/share';
 import { liftSettings } from '../../lifts/settings';
 import { lifts } from '../../lifts/store';
 import { fmtDuration, fmtVolume, sessionPRs } from '../../lifts/summary';
@@ -72,4 +73,171 @@ export async function openShareCard(s: LiftSession): Promise<void> {
   });
   const obs = new MutationObserver(() => { if (!document.body.contains(sh.el)) { URL.revokeObjectURL(url); obs.disconnect(); } });
   obs.observe(document.body, { childList: true });
+}
+
+/** True when at least one completed set in the workout has a shareable OptiPlex clip. */
+export function sessionHasShareableClips(s: LiftSession): boolean {
+  return selectHighlightClips(s, 'all').length > 0;
+}
+
+/** Build and share an Option-B web highlights page grouped by exercise, with opt-in room audio. */
+export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
+  const unit = liftSettings().unit;
+  const st = sessionStats(s, lifts.exOrStub);
+  let preset: ShareHighlightPreset = 'top';
+  let includeAudio = false;
+  let items = selectHighlightClips(s, preset, { unit });
+  if (!items.length) {
+    toast('No filmed clips in this workout yet');
+    return;
+  }
+  const selected = new Set<string>(items.filter((x) => x.selected).map((x) => x.key));
+
+  const sh = openSheet(
+    `<h3 class="sh-title">Share video highlights</h3>
+     <div class="shl-presets">
+       <button class="chipbtn on" type="button" data-preset="top">Top sets</button>
+       <button class="chipbtn" type="button" data-preset="work">All work sets</button>
+       <button class="chipbtn" type="button" data-preset="all">All filmed sets</button>
+     </div>
+     <div class="shl-list" data-list></div>
+     <label class="shl-sound">
+       <input type="checkbox" id="shareSoundChk">
+       <span>Include gym room sound<small>Off by default (strips audio track · ~7 MB/clip)</small></span>
+     </label>
+     <div class="shl-meta" data-meta></div>
+     <div data-res></div>
+     <button class="btn primary big" type="button" data-build>${gymCam.online ? 'Build share page' : 'Connect to home Wi-Fi to build'}</button>
+     <button class="btn big" type="button" data-ok>Close</button>`,
+    { full: true },
+  );
+
+  const listEl = sh.body.querySelector<HTMLElement>('[data-list]')!;
+  const metaEl = sh.body.querySelector<HTMLElement>('[data-meta]')!;
+  const resEl = sh.body.querySelector<HTMLElement>('[data-res]')!;
+  const buildBtn = sh.body.querySelector<HTMLButtonElement>('[data-build]')!;
+  const soundChk = sh.body.querySelector<HTMLInputElement>('#shareSoundChk')!;
+  buildBtn.disabled = !gymCam.online;
+
+  const paintList = (): void => {
+    const groups = new Map<string, typeof items>();
+    for (const it of items) {
+      const arr = groups.get(it.exName) ?? [];
+      arr.push(it);
+      groups.set(it.exName, arr);
+    }
+    listEl.innerHTML = [...groups.entries()]
+      .map(([exName, rows]) => {
+        const rowsHtml = rows
+          .map(
+            (r) =>
+              `<label class="shl-row">
+                <input type="checkbox" data-clip="${esc(r.key)}"${selected.has(r.key) ? ' checked' : ''}>
+                <span class="shl-row-main"><span><b>${esc(r.subLabel)}</b> · ${esc(r.loadLabel)}</span><small>${r.durationSec}s</small></span>
+              </label>`,
+          )
+          .join('');
+        return `<div class="shl-ex"><div class="shl-ex-h">${esc(exName)}</div>${rowsHtml}</div>`;
+      })
+      .join('');
+  };
+
+  const paintMeta = (): void => {
+    const picked = items.filter((x) => selected.has(x.key));
+    const estMb = picked.length * 7.2;
+    metaEl.textContent = `${picked.length} clip${picked.length === 1 ? '' : 's'} selected · ~${estMb.toFixed(1)} MB · ${includeAudio ? 'Audio On' : 'Audio Off'}`;
+    if (gymCam.online) buildBtn.disabled = picked.length === 0;
+  };
+
+  paintList();
+  paintMeta();
+
+  sh.body.querySelector('[data-ok]')!.addEventListener('click', () => sh.close());
+  soundChk.addEventListener('change', () => {
+    includeAudio = soundChk.checked;
+    resEl.innerHTML = '';
+    paintMeta();
+  });
+
+  sh.body.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      preset = (btn.dataset.preset as ShareHighlightPreset) || 'top';
+      sh.body.querySelectorAll('[data-preset]').forEach((b) => b.classList.toggle('on', b === btn));
+      items = selectHighlightClips(s, preset, { unit });
+      selected.clear();
+      for (const it of items) {
+        if (it.selected) selected.add(it.key);
+      }
+      resEl.innerHTML = '';
+      paintList();
+      paintMeta();
+    });
+  });
+
+  listEl.addEventListener('change', (e) => {
+    const chk = (e.target as HTMLElement).closest<HTMLInputElement>('input[data-clip]');
+    if (!chk) return;
+    const key = chk.dataset.clip || '';
+    if (chk.checked) selected.add(key);
+    else selected.delete(key);
+    resEl.innerHTML = '';
+    paintMeta();
+  });
+
+  buildBtn.addEventListener('click', async () => {
+    const picked = items.filter((x) => selected.has(x.key));
+    if (!picked.length || !gymCam.online) return;
+    buildBtn.disabled = true;
+    buildBtn.textContent = `Building ${picked.length} clip${picked.length === 1 ? '' : 's'}…`;
+    resEl.innerHTML = `<div class="status busy"><span class="spinner"></span> Encoding 720p web highlights (${includeAudio ? 'with sound' : 'no sound'})…</div>`;
+
+    const d = new Date(s.startMs);
+    const dateIso = d.toISOString().slice(0, 10);
+    const slugBase = `${s.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}-${dateIso}`;
+    const res = await gymCam.createSharePage({
+      sessionId: s.id,
+      slug: slugBase,
+      title: s.name,
+      dateLabel: d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }),
+      summaryMeta: `${st.sets} sets · ${fmtVolume(st.volumeKg, unit)}`,
+      includeAudio,
+      items: picked.map((p) => ({
+        exName: p.exName,
+        subLabel: p.subLabel,
+        loadLabel: p.loadLabel,
+        ...(p.rpe ? { rpe: p.rpe } : {}),
+        ...(p.prLabel ? { prLabel: p.prLabel } : {}),
+        lanUrl: p.lanUrl,
+        fileName: p.fileName,
+        durationSec: p.durationSec,
+      })),
+    });
+
+    buildBtn.textContent = 'Rebuild share page';
+    buildBtn.disabled = false;
+
+    if (!res?.ok || !res.shareUrl) {
+      resEl.innerHTML = `<div class="status warn">${esc(res?.error || 'Could not build highlight share page on OptiPlex')}</div>`;
+      return;
+    }
+
+    const absUrl = res.shareUrl;
+    resEl.innerHTML = `
+      <div class="shl-result">
+        <b>Ready · ${res.clipCount} clips · ${res.totalMb.toFixed(1)} MB · ${res.includeAudio ? 'Audio On' : 'Audio Off'}</b>
+        <div class="shl-url">${esc(absUrl)}</div>
+        <div class="shl-res-acts">
+          <a class="btn" href="${esc(absUrl)}" target="_blank" rel="noopener">Open Page ↗</a>
+          <button class="btn primary" type="button" data-sharelink>Share Link</button>
+        </div>
+      </div>`;
+    resEl.querySelector<HTMLButtonElement>('[data-sharelink]')?.addEventListener('click', async () => {
+      try {
+        const how = await shareUrl(absUrl, `${s.name} · Armory Fit Highlights`);
+        if (how === 'copied') toast('Share link copied');
+      } catch (err) {
+        if ((err as Error).name !== 'AbortError') toast('Could not share link');
+      }
+    });
+  });
 }

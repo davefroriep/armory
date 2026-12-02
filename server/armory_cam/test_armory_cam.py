@@ -4111,6 +4111,107 @@ class ArmoryCamTests(unittest.TestCase):
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_create_workout_share_audio_toggle_and_no_monster_mp4(self) -> None:
+        ffmpeg = ac.resolve_tool_bin("ffmpeg", "ARMORY_CAM_FFMPEG")
+        if not shutil.which(ffmpeg) and not Path(ffmpeg).is_file():
+            self.skipTest("ffmpeg unavailable")
+        ffprobe_bin = ac.resolve_tool_bin("ffprobe", "ARMORY_CAM_FFPROBE")
+        if not shutil.which(ffprobe_bin) and not Path(ffprobe_bin).is_file():
+            cand_probe = Path(ffmpeg).with_name("ffprobe.exe" if os.name == "nt" else "ffprobe")
+            ffprobe_bin = str(cand_probe) if cand_probe.is_file() else ""
+        if not ffprobe_bin:
+            self.skipTest("ffprobe unavailable")
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_share_api_"))
+        svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False, drive_backup_dir="")
+        try:
+            day_dir = svc.clips_root / "2026-12-02"
+            day_dir.mkdir(parents=True, exist_ok=True)
+            clip_name = "Bench_Press_180000_aaa111.mp4"
+            src_mp4 = day_dir / clip_name
+            r_gen = subprocess.run(
+                [
+                    ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25:duration=1.6",
+                    "-f", "lavfi", "-i", "sine=frequency=440:duration=1.6",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-shortest", str(src_mp4),
+                ],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(r_gen.returncode, 0, r_gen.stderr)
+
+            app = ac.create_app(svc)
+            client = app.test_client()
+
+            def _audio_stream_count(path: Path) -> int:
+                pr = subprocess.run(
+                    [ffprobe_bin, "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "json", str(path)],
+                    capture_output=True, text=True, timeout=15,
+                )
+                return len(json.loads(pr.stdout or "{}").get("streams", []))
+
+            # 1) Default includeAudio=false strips audio & builds Option B web share without monster MP4
+            r_off = client.post("/api/shares/create", json={
+                "sessionId": "sess-1",
+                "slug": "upper-1-audio-off",
+                "title": "Upper 1",
+                "dateLabel": "Dec 2, 2026",
+                "summaryMeta": "1 Top Set · 10,000 lb",
+                "includeAudio": False,
+                "items": [{
+                    "exName": "Bench Press",
+                    "subLabel": "Set 1 / 3 · Top Set",
+                    "loadLabel": "225 lb × 5",
+                    "rpe": "9",
+                    "prLabel": "5RM",
+                    "lanUrl": f"/clips/2026-12-02/{clip_name}",
+                }],
+            })
+            self.assertEqual(r_off.status_code, 200, r_off.data)
+            d_off = r_off.get_json()
+            self.assertTrue(d_off["ok"])
+            self.assertFalse(d_off["includeAudio"])
+            self.assertEqual(d_off["clipCount"], 1)
+            share_dir_off = svc.shares_root / "upper-1-audio-off"
+            self.assertEqual(list(share_dir_off.glob("*.mp4")), [])
+            out_clip_off = share_dir_off / d_off["items"][0]["srcRel"]
+            self.assertTrue(out_clip_off.is_file())
+            self.assertEqual(_audio_stream_count(out_clip_off), 0)
+
+            html_off = client.get("/shares/upper-1-audio-off/").data.decode("utf-8")
+            self.assertIn("Audio Off", html_off)
+            self.assertIn("muted", html_off)
+            self.assertNotIn("Full Reel", html_off)
+
+            # 2) includeAudio=true keeps audio track & renders unmuted player
+            r_on = client.post("/api/shares/create", json={
+                "sessionId": "sess-1",
+                "slug": "upper-1-audio-on",
+                "title": "Upper 1",
+                "includeAudio": True,
+                "items": [{
+                    "exName": "Bench Press",
+                    "subLabel": "Set 1 / 3",
+                    "loadLabel": "225 lb × 5",
+                    "lanUrl": f"/clips/2026-12-02/{clip_name}",
+                }],
+            })
+            self.assertEqual(r_on.status_code, 200, r_on.data)
+            d_on = r_on.get_json()
+            self.assertTrue(d_on["includeAudio"])
+            out_clip_on = svc.shares_root / "upper-1-audio-on" / d_on["items"][0]["srcRel"]
+            self.assertEqual(_audio_stream_count(out_clip_on), 1)
+            html_on = client.get("/shares/upper-1-audio-on/").data.decode("utf-8")
+            self.assertIn("Audio On", html_on)
+
+            r_list = client.get("/api/shares")
+            self.assertEqual(r_list.status_code, 200)
+            self.assertEqual(len(r_list.get_json()["shares"]), 2)
+        finally:
+            svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 class ShowDirectorTests(unittest.TestCase):
     def test_voice_triggers_prompt_and_local_interception(self) -> None:

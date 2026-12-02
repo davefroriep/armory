@@ -8,7 +8,7 @@ import { hrSummary } from '../../lifts/intervals';
 import { updateFinishedDuration } from '../../lifts/intervals';
 import type { LiftSession } from '../../lifts/types';
 import { esc } from '../dom';
-import { openShareCard, sessionRow, stat } from './cards';
+import { openShareCard, openShareHighlightsSheet, sessionHasShareableClips, sessionRow, stat } from './cards';
 import { LI, actionSheet, confirmSheet, mount, resumeBar, tabBar, toast, wireClock } from './kit';
 import { openEditTimeSheet } from './timeSheet';
 import { playVideo } from './video';
@@ -155,7 +155,18 @@ export function workoutScreen(root: HTMLElement, args: string[]): () => void {
       if (p) return void (await playVideo(p.dataset.play!));
       const a = t.closest<HTMLElement>('[data-act]')?.dataset.act;
       if (a === 'edittime') return void (await editTime(s));
-      if (a === 'share') return void (await openShareCard(s));
+      if (a === 'share') {
+        if (sessionHasShareableClips(s)) {
+          const pick = await actionSheet('Share workout', [
+            { key: 'highlights', label: 'Video highlights page', sub: 'Web link · Top sets or selected clips' },
+            { key: 'card', label: 'Lift card image', sub: 'PNG summary card' },
+          ]);
+          if (pick === 'highlights') return void (await openShareHighlightsSheet(s));
+          if (pick === 'card') return void (await openShareCard(s));
+          return;
+        }
+        return void (await openShareCard(s));
+      }
       if (a === 'repeat') {
         const r = s.routineId ? lifts.routines.get(s.routineId) : undefined;
         if (r) return void (await startWorkout({ name: r.name, routine: r }));

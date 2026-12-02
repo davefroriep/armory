@@ -26,6 +26,7 @@ import { PHASE1_EXERCISE_CAMS, PHASE1_ROUTINES, SEED_EX_ROWS, matchRoutineByTitl
 import { applyCamsAndSmithRdlMigration } from '../src/lifts/store';
 import { KG_PER_LB, fmtNum, fromDisplay, stepsFor, toDisplay } from '../src/lifts/settings';
 import { gymCam } from '../src/lifts/gymCam';
+import { selectHighlightClips } from '../src/lifts/share';
 import { lifts } from '../src/lifts/store';
 import { updateSettings } from '../src/store/settings';
 import { condenseSets, intervalsDescription, shortLine } from '../src/lifts/summary';
@@ -1275,6 +1276,83 @@ describe('Wave 2 lifting logic & PR parity', () => {
       globalThis.fetch = prevFetch;
       updateSettings({ gymCamAutoClipUnarmed: false });
       lifts.sessions.delete(sess.id);
+    }
+  });
+
+  it('selects workout highlight clips (top / work / all) and calls createSharePage with explicit includeAudio toggle', async () => {
+    const se = buildExercise('lat-pulldown', 3, null);
+    se.sets[0] = { id: 's-w', kind: 'w', w: lb(90), r: 10, done: true, vids: ['v-w'] };
+    se.sets[1] = { id: 's-1', kind: 'n', w: lb(130), r: 12, rpe: 8, done: true, vids: ['v-1'] };
+    se.sets[2] = { id: 's-2', kind: 'n', w: lb(140), r: 12, rpe: 9, done: true, vids: ['v-2'] };
+    const sess: LiftSession = {
+      id: 'sess-share-test',
+      name: 'Upper 2',
+      routineId: null,
+      eventId: null,
+      startMs: Date.now() - 3600_000,
+      endMs: Date.now(),
+      status: 'done',
+      rpe: 8,
+      bwKg: null,
+      exs: [se],
+    };
+    const vids = new Map<string, import('../src/lifts/types').VideoMeta>([
+      ['v-w', { id: 'v-w', sessionId: sess.id, exId: se.exId, setId: 's-w', ms: 1, mime: 'video/mp4', bytes: 5_000_000, thumb: '', source: 'gymcam', lanUrl: '/clips/2026-12-01/warm.mp4', fileName: 'warm.mp4', durationSec: 25 }],
+      ['v-1', { id: 'v-1', sessionId: sess.id, exId: se.exId, setId: 's-1', ms: 2, mime: 'video/mp4', bytes: 6_000_000, thumb: '', source: 'gymcam', lanUrl: '/clips/2026-12-01/set1.mp4', fileName: 'set1.mp4', durationSec: 40 }],
+      ['v-2', { id: 'v-2', sessionId: sess.id, exId: se.exId, setId: 's-2', ms: 3, mime: 'video/mp4', bytes: 8_000_000, thumb: '', source: 'gymcam', lanUrl: '/clips/2026-12-01/set2.mp4', fileName: 'set2.mp4', durationSec: 55 }],
+    ]);
+
+    const topOnly = selectHighlightClips(sess, 'top', { unit: 'lb', exOf: (id) => LIBRARY_BY_ID.get(id)!, prs: new Map(), videos: vids });
+    expect(topOnly.filter((x) => x.selected).map((x) => x.setId)).toEqual(['s-2']);
+    const workOnly = selectHighlightClips(sess, 'work', { unit: 'lb', exOf: (id) => LIBRARY_BY_ID.get(id)!, prs: new Map(), videos: vids });
+    expect(workOnly.filter((x) => x.selected).map((x) => x.setId)).toEqual(['s-1', 's-2']);
+    const allFilmed = selectHighlightClips(sess, 'all', { unit: 'lb', exOf: (id) => LIBRARY_BY_ID.get(id)!, prs: new Map(), videos: vids });
+    expect(allFilmed.filter((x) => x.selected).map((x) => x.setId)).toEqual(['s-w', 's-1', 's-2']);
+
+    const prevFetch = globalThis.fetch;
+    const prevOnline = gymCam.online;
+    const bodies: unknown[] = [];
+    gymCam.online = true;
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body || '{}')));
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true,
+          slug: 'upper-2-test',
+          title: 'Upper 2',
+          includeAudio: (bodies[bodies.length - 1] as { includeAudio: boolean }).includeAudio,
+          clipCount: 1,
+          totalBytes: 7_500_000,
+          totalMb: 7.15,
+          totalDurSec: 55,
+          shareUrl: '/shares/upper-2-test/',
+        }),
+      };
+    }) as unknown as typeof fetch;
+
+    try {
+      const rOff = await gymCam.createSharePage({
+        sessionId: sess.id,
+        title: 'Upper 2',
+        includeAudio: false,
+        items: [{ exName: 'Lat Pulldown', subLabel: 'Set 2 / 2 · Top Set', loadLabel: '140 lb × 12', lanUrl: '/clips/2026-12-01/set2.mp4' }],
+      });
+      expect(rOff?.includeAudio).toBe(false);
+      expect(rOff?.shareUrl).toContain('/shares/upper-2-test/');
+
+      const rOn = await gymCam.createSharePage({
+        sessionId: sess.id,
+        title: 'Upper 2',
+        includeAudio: true,
+        items: [{ exName: 'Lat Pulldown', subLabel: 'Set 2 / 2 · Top Set', loadLabel: '140 lb × 12', lanUrl: '/clips/2026-12-01/set2.mp4' }],
+      });
+      expect(rOn?.includeAudio).toBe(true);
+      expect((bodies[0] as { includeAudio: boolean }).includeAudio).toBe(false);
+      expect((bodies[1] as { includeAudio: boolean }).includeAudio).toBe(true);
+    } finally {
+      gymCam.online = prevOnline;
+      globalThis.fetch = prevFetch;
     }
   });
 });
