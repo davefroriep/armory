@@ -4296,6 +4296,89 @@ class ArmoryCamTests(unittest.TestCase):
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_db_border_slice_rack_to_smith_wide_fallback(self) -> None:
+        self.assertTrue(ac.is_roaming_db_exercise("Rear Delt Fly"))
+        self.assertTrue(ac.is_roaming_db_exercise("Dumbbell Curl"))
+        self.assertTrue(ac.is_roaming_db_exercise("Dumbbell Row"))
+        self.assertTrue(ac.is_roaming_db_exercise("Seated Dumbbell Shoulder Press"))
+        self.assertFalse(ac.is_roaming_db_exercise("Barbell Bench Press"))
+        self.assertFalse(ac.is_roaming_db_exercise("Lat Pulldown"))
+        self.assertFalse(ac.is_roaming_db_exercise("Chest Fly Machine"))
+        self.assertFalse(ac.is_roaming_db_exercise("Seated Cable Row"))
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_db_spill_"))
+        svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False, drive_backup_dir="", share_publish_enabled=False)
+        try:
+            import cv2
+            import numpy as np
+
+            rack_crop = [0.312, 0.1198, 0.78, 1.0]
+            wide_crop = [0.4392, 0.0, 0.9316, 1.0]
+            svc.cameras = [
+                ac.CameraConfig(name="Rack Cam", slug="rack_cam", rtsp_url="", enabled=True, crop=tuple(rack_crop)),
+                ac.CameraConfig(name="Smith Wide", slug="smith_wide", rtsp_url="", enabled=True, crop=tuple(wide_crop), source_slug="rack_cam"),
+            ]
+
+            def _write_seg(path: Path, box_x0: float, box_x1: float, *, toggle: int = 0) -> None:
+                h, w = 90, 160
+                fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+                vw = cv2.VideoWriter(str(path), fourcc, 10.0, (w, h))
+                for f in range(4):
+                    img = np.zeros((h, w, 3), dtype=np.uint8)
+                    val = 220 if (f + toggle) % 2 == 0 else 40
+                    x0 = int(round(box_x0 * w))
+                    x1 = int(round(box_x1 * w))
+                    img[24:76, x0:x1] = val
+                    vw.write(img)
+                vw.release()
+
+            clean_dir = tmp / "clean"
+            clean_dir.mkdir(parents=True, exist_ok=True)
+            clean_segs: list[Path] = []
+            for idx in range(10):
+                p = clean_dir / f"seg_{idx:02d}.mp4"
+                # 8 frames inside Rack Cam (0.48..0.72), 2 frames with far-right passerby blip (0.85..0.91)
+                if idx in (3, 7):
+                    _write_seg(p, 0.85, 0.91, toggle=idx)
+                else:
+                    _write_seg(p, 0.48, 0.72, toggle=idx)
+                clean_segs.append(p)
+            res_clean = ac.measure_rack_right_border_spill(clean_segs, rack_crop, wide_crop)
+            self.assertFalse(res_clean["shouldFallback"])
+
+            spill_dir = tmp / "spill"
+            spill_dir.mkdir(parents=True, exist_ok=True)
+            spill_segs: list[Path] = []
+            now_ms = int(time.time() * 1000)
+            seg_objs: list[ac.RingSegment] = []
+            for idx in range(10):
+                p = spill_dir / f"seg_{idx:02d}.mp4"
+                _write_seg(p, 0.71, 0.87, toggle=idx)
+                spill_segs.append(p)
+                seg_objs.append(ac.SegmentInfo(path=p, start_ms=now_ms - 20_000 + idx * 2000, end_ms=now_ms - 18_000 + idx * 2000, energy=0.5, camera="rack_cam"))
+            res_spill = ac.measure_rack_right_border_spill(spill_segs, rack_crop, wide_crop)
+            self.assertTrue(res_spill["shouldFallback"])
+            self.assertGreaterEqual(res_spill["connectedFrac"], 0.40)
+
+            with (
+                mock.patch.object(svc, "find_segments", return_value=seg_objs),
+                mock.patch.object(svc, "_encode_segments_mp4", side_effect=lambda _s, _c, _st, _en, out, **_k: (out.write_bytes(b"mp4"), True)[1]),
+                mock.patch.object(svc, "_probe_duration_sec", return_value=20),
+                mock.patch.object(svc, "mirror_clip_to_drive", return_value={}),
+            ):
+                m_db = svc.cut_clip("s1", "Rear Delt Fly", now_ms - 20_000, now_ms, "Rack Cam", include_audio=False)
+                self.assertIsNotNone(m_db)
+                self.assertEqual(m_db["camera"], "Smith Wide")
+                self.assertTrue(m_db.get("autoWideFallback"))
+
+                m_barbell = svc.cut_clip("s1", "Barbell Bench Press", now_ms - 20_000, now_ms, "Rack Cam", include_audio=False)
+                self.assertIsNotNone(m_barbell)
+                self.assertEqual(m_barbell["camera"], "Rack Cam")
+                self.assertFalse(m_barbell.get("autoWideFallback", False))
+        finally:
+            svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 class ShowDirectorTests(unittest.TestCase):
     def test_voice_triggers_prompt_and_local_interception(self) -> None:

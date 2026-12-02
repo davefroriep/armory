@@ -3596,6 +3596,131 @@ class WakeWordTrainerManager:
                 self._stage = f"Failed (code {rc})"
 
 
+_ROAMING_DB_RE = re.compile(
+    r"\b(?:db|dumbbell|rear\s+delt|lateral\s+raise|front\s+raise|hammer\s+curl|arnold\s+press|concentration\s+curl|kickback|goblet)\b",
+    re.I,
+)
+_FIXED_STATION_RE = re.compile(
+    r"\b(?:machine|cable|barbell|smith|pulldown|pushdown)\b",
+    re.I,
+)
+
+
+def is_roaming_db_exercise(ex_name: str) -> bool:
+    """True for free-standing/bench DB lifts whose bench position can drift toward Rack Cam's right border."""
+    name = str(ex_name or "").strip()
+    if not name or _FIXED_STATION_RE.search(name):
+        return False
+    return bool(_ROAMING_DB_RE.search(name))
+
+
+def measure_rack_right_border_spill(
+    seg_paths: Sequence[Path],
+    rack_crop: Sequence[float],
+    wide_crop: Sequence[float],
+    *,
+    n_samples: int = 16,
+) -> dict[str, Any]:
+    """Detect sustained lifter motion slicing across Rack Cam's 100% right edge into Smith Wide (~30 ms).
+
+    Requires connected motion simultaneously straddling inside the right seam (`[rx1-6%, rx1]`) and
+    spilling immediately outside (`[rx1, rx1+11%]`) across >= 40% of active frames so isolated passersby
+    never trigger false switches.
+    """
+    rx0 = float(rack_crop[0]) if len(rack_crop) >= 4 else 0.312
+    rx1 = float(rack_crop[2]) if len(rack_crop) >= 4 else 0.78
+    wx1 = float(wide_crop[2]) if len(wide_crop) >= 4 else 0.9316
+    empty = {
+        "ok": False,
+        "frames": 0,
+        "activeFrames": 0,
+        "connectedFrac": 0.0,
+        "spillRatio": 0.0,
+        "medSeamIn": 0.0,
+        "medSpillOut": 0.0,
+        "shouldFallback": False,
+    }
+    paths = [p for p in seg_paths if p.exists()]
+    if not paths or wx1 <= rx1 + 0.04:
+        return empty
+
+    frames: list[np.ndarray] = []
+    if len(paths) >= 4:
+        idxs = np.linspace(0, len(paths) - 1, min(int(n_samples), len(paths))).astype(int)
+        for i in idxs:
+            cap = cv2.VideoCapture(str(paths[int(i)]))
+            ok, fr = cap.read()
+            cap.release()
+            if ok and fr is not None:
+                small = cv2.resize(fr, (160, 90), interpolation=cv2.INTER_AREA)
+                frames.append(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32))
+    else:
+        for p in paths:
+            cap = cv2.VideoCapture(str(p))
+            if not cap.isOpened():
+                continue
+            total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            want = max(2, int(n_samples) // len(paths))
+            if total > want:
+                for fi in np.linspace(0, total - 1, want).astype(int):
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, int(fi))
+                    ok, fr = cap.read()
+                    if ok and fr is not None:
+                        small = cv2.resize(fr, (160, 90), interpolation=cv2.INTER_AREA)
+                        frames.append(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32))
+            else:
+                while len(frames) < n_samples:
+                    ok, fr = cap.read()
+                    if not ok or fr is None:
+                        break
+                    small = cv2.resize(fr, (160, 90), interpolation=cv2.INTER_AREA)
+                    frames.append(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32))
+            cap.release()
+
+    if len(frames) < 4:
+        return {**empty, "frames": len(frames)}
+
+    arr = np.stack(frames, axis=0)
+    d = np.abs(np.diff(arr, axis=0))[:, 16:86, :]
+    m = (d > 10.0).astype(np.float32)
+
+    x_start = max(0, min(156, int(round(rx0 * 160))))
+    x_border = max(x_start + 4, min(158, int(round(rx1 * 160))))
+    x_seam_in = max(x_start, x_border - max(4, int(round(0.06 * 160))))
+    x_spill_end = max(x_border + 2, min(160, int(round(min(wx1, rx1 + 0.11) * 160))))
+
+    rack_px = m[:, :, x_start:x_border].sum(axis=(1, 2))
+    seam_in_px = m[:, :, x_seam_in:x_border].sum(axis=(1, 2))
+    spill_out_px = m[:, :, x_border:x_spill_end].sum(axis=(1, 2))
+    tot_px = rack_px + spill_out_px
+    active = tot_px >= 25.0
+    n_act = int(active.sum())
+    if n_act == 0:
+        return {**empty, "ok": True, "frames": len(frames)}
+
+    connected = (
+        active
+        & (seam_in_px >= 8.0)
+        & (spill_out_px >= 12.0)
+        & ((spill_out_px / np.maximum(1.0, tot_px)) >= 0.08)
+    )
+    conn_frac = float(connected.sum() / n_act)
+    spill_ratio = float(spill_out_px[active].sum() / np.maximum(1.0, tot_px[active].sum()))
+    med_seam = float(np.median(seam_in_px[active]))
+    med_spill = float(np.median(spill_out_px[active]))
+    should_fb = bool(n_act >= 4 and conn_frac >= 0.40 and spill_ratio >= 0.075 and med_spill >= 25.0)
+    return {
+        "ok": True,
+        "frames": len(frames),
+        "activeFrames": n_act,
+        "connectedFrac": round(conn_frac, 3),
+        "spillRatio": round(spill_ratio, 3),
+        "medSeamIn": round(med_seam, 1),
+        "medSpillOut": round(med_spill, 1),
+        "shouldFallback": should_fb,
+    }
+
+
 class ArmoryCamService:
     """Core DVR manager: config persistence, FFmpeg RTSP ring capture, motion indexing & clip cutting."""
 
@@ -8664,6 +8789,7 @@ class ArmoryCamService:
         include_audio: bool = True,
         source_filter: str = "all",
         raw_view: bool = False,
+        allow_wide_fallback: bool = True,
     ) -> dict[str, Any] | None:
         t_cut_start = time.monotonic()
         if end_ms <= start_ms:
@@ -8723,6 +8849,34 @@ class ArmoryCamService:
                         break
         if not segs:
             return None
+
+        auto_wide_fallback = False
+        if (
+            allow_wide_fallback
+            and not raw_view
+            and chosen_cam.lower() == "rack cam"
+            and is_roaming_db_exercise(ex_name)
+        ):
+            rack_cfg = self._find_camera("Rack Cam")
+            wide_cfg = self._find_camera("Smith Wide")
+            if (
+                rack_cfg is not None
+                and wide_cfg is not None
+                and self._source_slug_for(rack_cfg) == self._source_slug_for(wide_cfg)
+                and wide_cfg.crop[2] > rack_cfg.crop[2] + 0.05
+            ):
+                spill = measure_rack_right_border_spill([s.path for s in segs], rack_cfg.crop, wide_cfg.crop)
+                if spill.get("shouldFallback"):
+                    chosen_cam = wide_cfg.name
+                    auto_wide_fallback = True
+                    self.log.info(
+                        "DB border-slice fallback (%s): Rack Cam -> %s (conn=%.2f spill=%.3f medOut=%.1f)",
+                        ex_name,
+                        wide_cfg.name,
+                        spill.get("connectedFrac", 0.0),
+                        spill.get("spillRatio", 0.0),
+                        spill.get("medSpillOut", 0.0),
+                    )
 
         cam_cfg = self._cam_for_raw_view(self._find_camera(chosen_cam), raw_view)
         dur_sec = max(0.5, (end_ms - start_ms) / 1000.0)
@@ -8797,6 +8951,7 @@ class ArmoryCamService:
             "audioSource": "powerconf" if has_aud else "none",
             "exName": ex_name,
             "createdAtMs": int(time.time() * 1000),
+            **({"autoWideFallback": True} if auto_wide_fallback else {}),
             **({"driveFileId": drive_info["driveFileId"]} if drive_info.get("driveFileId") else {}),
             **({"driveUrl": drive_info["driveUrl"]} if drive_info.get("driveUrl") else {}),
         }
@@ -8868,6 +9023,7 @@ class ArmoryCamService:
                         include_audio=include_audio,
                         source_filter=source_filter,
                         raw_view=raw_view,
+                        allow_wide_fallback=("smith wide" not in seen),
                     ),
                     cam_name,
                 )
