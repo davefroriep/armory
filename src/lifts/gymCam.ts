@@ -130,6 +130,11 @@ export interface CreateSharePageResult {
   totalMb: number;
   totalDurSec: number;
   shareUrl: string;
+  publicUrl?: string;
+  publicReady?: boolean;
+  publicError?: string;
+  expiresAtMs?: number;
+  retentionDays?: number;
   error?: string;
 }
 
@@ -1329,7 +1334,7 @@ class GymCamController {
 
   async createSharePage(req: CreateSharePageRequest): Promise<CreateSharePageResult | null> {
     if (!this.online || !req.items.length) return null;
-    const res = await this.postJson<CreateSharePageResult>('/api/shares/create', req, 180_000);
+    const res = await this.postJson<CreateSharePageResult>('/api/shares/create', req, 240_000);
     if (!res) return null;
     const resolvedUrl = this.resolveLanUrl(res.shareUrl) || res.shareUrl;
     return { ...res, shareUrl: resolvedUrl };

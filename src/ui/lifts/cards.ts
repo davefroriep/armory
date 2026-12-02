@@ -107,7 +107,7 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
      </label>
      <div class="shl-meta" data-meta></div>
      <div data-res></div>
-     <button class="btn primary big" type="button" data-build>${gymCam.online ? 'Build share page' : 'Connect to home Wi-Fi to build'}</button>
+     <button class="btn primary big" type="button" data-build>${gymCam.online ? 'Publish share link' : 'Connect to home Wi-Fi to publish'}</button>
      <button class="btn big" type="button" data-ok>Close</button>`,
     { full: true },
   );
@@ -145,7 +145,7 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
   const paintMeta = (): void => {
     const picked = items.filter((x) => selected.has(x.key));
     const estMb = picked.length * 7.2;
-    metaEl.textContent = `${picked.length} clip${picked.length === 1 ? '' : 's'} selected · ~${estMb.toFixed(1)} MB · ${includeAudio ? 'Audio On' : 'Audio Off'}`;
+    metaEl.textContent = `${picked.length} clip${picked.length === 1 ? '' : 's'} selected · ~${estMb.toFixed(1)} MB · ${includeAudio ? 'Audio On' : 'Audio Off'} · Auto-deletes in 7 days (re-share anytime from History)`;
     if (gymCam.online) buildBtn.disabled = picked.length === 0;
   };
 
@@ -188,8 +188,8 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
     const picked = items.filter((x) => selected.has(x.key));
     if (!picked.length || !gymCam.online) return;
     buildBtn.disabled = true;
-    buildBtn.textContent = `Building ${picked.length} clip${picked.length === 1 ? '' : 's'}…`;
-    resEl.innerHTML = `<div class="status busy"><span class="spinner"></span> Encoding 720p web highlights (${includeAudio ? 'with sound' : 'no sound'})…</div>`;
+    buildBtn.textContent = `Publishing ${picked.length} clip${picked.length === 1 ? '' : 's'}…`;
+    resEl.innerHTML = `<div class="status busy"><span class="spinner"></span> Encoding 720p clips &amp; publishing to GitHub Pages…</div>`;
 
     const d = new Date(s.startMs);
     const dateIso = d.toISOString().slice(0, 10);
@@ -213,27 +213,43 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
       })),
     });
 
-    buildBtn.textContent = 'Rebuild share page';
+    buildBtn.textContent = 'Republish share link';
     buildBtn.disabled = false;
 
-    if (!res?.ok || !res.shareUrl) {
+    if (!res?.ok || (!res.publicUrl && !res.shareUrl)) {
       resEl.innerHTML = `<div class="status warn">${esc(res?.error || 'Could not build highlight share page on OptiPlex')}</div>`;
       return;
     }
 
-    const absUrl = res.shareUrl;
+    const primaryUrl = res.publicError && res.shareUrl ? res.shareUrl : (res.publicUrl || res.shareUrl);
+    const expLabel = res.expiresAtMs
+      ? new Date(res.expiresAtMs).toLocaleDateString([], { month: 'short', day: 'numeric' })
+      : '';
+    const pubStatus = res.publicError
+      ? `GitHub push skipped (${res.publicError}) · LAN link ready`
+      : res.publicUrl
+        ? (res.publicReady
+            ? `Live on GitHub Pages${expLabel ? ` · expires ${expLabel}` : ''}`
+            : `Published to GitHub Pages (live in ~30s)${expLabel ? ` · expires ${expLabel}` : ''}`)
+        : 'LAN preview ready';
+    const localPreviewLink = res.publicUrl && res.shareUrl && primaryUrl !== res.shareUrl
+      ? `<a class="link" style="font-size:.76rem;align-self:flex-start" href="${esc(res.shareUrl)}" target="_blank" rel="noopener">Local LAN preview ↗</a>`
+      : '';
+
     resEl.innerHTML = `
       <div class="shl-result">
-        <b>Ready · ${res.clipCount} clips · ${res.totalMb.toFixed(1)} MB · ${res.includeAudio ? 'Audio On' : 'Audio Off'}</b>
-        <div class="shl-url">${esc(absUrl)}</div>
+        <b>${res.clipCount} clips · ${res.totalMb.toFixed(1)} MB · ${res.includeAudio ? 'Audio On' : 'Audio Off'}</b>
+        <small style="color:var(--mut)">${esc(pubStatus)}</small>
+        <div class="shl-url">${esc(primaryUrl)}</div>
         <div class="shl-res-acts">
-          <a class="btn" href="${esc(absUrl)}" target="_blank" rel="noopener">Open Page ↗</a>
+          <a class="btn" href="${esc(primaryUrl)}" target="_blank" rel="noopener">Open Page ↗</a>
           <button class="btn primary" type="button" data-sharelink>Share Link</button>
         </div>
+        ${localPreviewLink}
       </div>`;
     resEl.querySelector<HTMLButtonElement>('[data-sharelink]')?.addEventListener('click', async () => {
       try {
-        const how = await shareUrl(absUrl, `${s.name} · Armory Fit Highlights`);
+        const how = await shareUrl(primaryUrl, `${s.name} · Armory Fit Highlights`);
         if (how === 'copied') toast('Share link copied');
       } catch (err) {
         if ((err as Error).name !== 'AbortError') toast('Could not share link');

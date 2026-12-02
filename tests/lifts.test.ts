@@ -1327,6 +1327,10 @@ describe('Wave 2 lifting logic & PR parity', () => {
           totalMb: 7.15,
           totalDurSec: 55,
           shareUrl: '/shares/upper-2-test/',
+          publicUrl: 'https://davefroriep.github.io/armory-shares/upper-2-test/',
+          publicReady: true,
+          expiresAtMs: 1_800_000_000_000,
+          retentionDays: 7,
         }),
       };
     }) as unknown as typeof fetch;
@@ -1340,6 +1344,9 @@ describe('Wave 2 lifting logic & PR parity', () => {
       });
       expect(rOff?.includeAudio).toBe(false);
       expect(rOff?.shareUrl).toContain('/shares/upper-2-test/');
+      expect(rOff?.publicUrl).toBe('https://davefroriep.github.io/armory-shares/upper-2-test/');
+      expect(rOff?.publicReady).toBe(true);
+      expect(rOff?.expiresAtMs).toBe(1_800_000_000_000);
 
       const rOn = await gymCam.createSharePage({
         sessionId: sess.id,

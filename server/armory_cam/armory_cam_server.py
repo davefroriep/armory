@@ -108,6 +108,10 @@ DEFAULT_MOTION_THRESHOLD = 2.2
 DEFAULT_BACKUP247_ROOT = Path(r"S:\ArmoryCam_Raw247")
 DEFAULT_BACKUP247_CHUNK_SEC = 300
 DEFAULT_BACKUP247_MAX_RAW_GB = 90.0
+SHARE_RETENTION_DAYS = 7
+SHARE_MAX_ACTIVE = 8
+SHARE_PAGES_BASE_URL = "https://davefroriep.github.io/armory-shares"
+SHARE_GITHUB_REMOTE = "https://github.com/davefroriep/armory-shares.git"
 DEFAULT_ADB_PORT = 5555
 DEFAULT_IDLE_SLEEP_SEC = 600
 CLICKER_CONNECT_TIMEOUT_SEC = 600
@@ -3602,6 +3606,7 @@ class ArmoryCamService:
         drive_backup_dir: str | Path | None = None,
         ntfy_topic: str | None = None,
         voice_autostart: bool | None = None,
+        share_publish_enabled: bool = True,
     ) -> None:
         self.root = (root_dir or default_root_dir()).resolve()
         self.ring_root = self.root / "ring"
@@ -3610,6 +3615,9 @@ class ArmoryCamService:
         self.previews_root = self.root / "previews"
         self.thumbs_root = self.root / "thumbs"
         self.shares_root = self.root / "shares"
+        self.shares_repo_dir = self.root / "shares_git"
+        self._share_publish_lock = threading.Lock()
+        self._share_publish_enabled = bool(share_publish_enabled)
         self.bump_refs_root = self.root / "bump_refs"
         self.bump_state_path = self.bump_refs_root / "bump_state.json"
         self.logs_root = self.root / "logs"
@@ -4307,8 +4315,10 @@ class ArmoryCamService:
             backfill_t.start()
             purge_t = threading.Thread(target=self._purge_orphaned_thumb_dirs, name="thumb-orphan-purge", daemon=True)
             purge_t.start()
+            share_prune_t = threading.Thread(target=self._share_prune_loop, name="share-expiry-prune", daemon=True)
+            share_prune_t.start()
             self._worker_threads = [t for t in self._worker_threads if t.is_alive()]
-            self._worker_threads.extend([poll_t, adb_t, backfill_t, purge_t])
+            self._worker_threads.extend([poll_t, adb_t, backfill_t, purge_t, share_prune_t])
             self.room_audio.start()
             if self._voice_autostart:
                 self.voice.start()
@@ -4342,6 +4352,20 @@ class ArmoryCamService:
                 idle_t.start()
                 self._worker_threads.append(idle_t)
         self.trigger_optiplex_config_backup_async()
+
+    def _share_prune_loop(self) -> None:
+        """Periodically remove expired share bundles (>7d) and sync GitHub Pages orphan repo."""
+        if self._stop_event.wait(45.0):
+            return
+        while not self._stop_event.is_set():
+            try:
+                res = self.prune_expired_shares()
+                if res.get("removed"):
+                    self.log.info("Pruned expired shares: %s", res["removed"])
+            except Exception as exc:
+                self.log.warning("Share expiry prune loop error: %s", exc)
+            if self._stop_event.wait(6 * 3600.0):
+                break
 
     def _startup_enforce_no_deep_sleep(self) -> None:
         if self._stop_event.wait(3.0):
@@ -9923,6 +9947,176 @@ class ArmoryCamService:
         b_path = Path(backup_dir)
         return (b_path.parent / "Shares") if b_path.name.lower() == "clips" else (b_path / "Shares")
 
+    def _share_expires_at_ms(self, data: dict[str, Any]) -> int:
+        exp = data.get("expiresAtMs")
+        if exp is not None:
+            try:
+                return int(exp)
+            except (TypeError, ValueError):
+                pass
+        created = int(data.get("createdAtMs") or 0)
+        ret = int(data.get("retentionDays") or SHARE_RETENTION_DAYS)
+        return (created + max(1, ret) * 86_400_000) if created > 0 else 0
+
+    def _prune_expired_share_dirs_locked(self, now_ms: int | None = None) -> tuple[list[str], list[dict[str, Any]]]:
+        """Remove expired share bundles from shares_root/shares_repo/Drive (never touches source clips)."""
+        cur_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+        removed: list[str] = []
+        active: list[dict[str, Any]] = []
+        drive_shares = self._shares_drive_dir()
+        if self.shares_root.exists():
+            for sub in list(self.shares_root.iterdir()):
+                if not sub.is_dir() or sub.name.startswith("."):
+                    continue
+                mf = sub / "share.json"
+                if not mf.is_file():
+                    continue
+                try:
+                    data = json.loads(mf.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                exp_ms = self._share_expires_at_ms(data)
+                if exp_ms > 0 and cur_ms >= exp_ms:
+                    shutil.rmtree(sub, ignore_errors=True)
+                    repo_sub = self.shares_repo_dir / sub.name
+                    if repo_sub.exists():
+                        shutil.rmtree(repo_sub, ignore_errors=True)
+                    if drive_shares is not None:
+                        d_sub = drive_shares / sub.name
+                        if d_sub.exists():
+                            shutil.rmtree(d_sub, ignore_errors=True)
+                    removed.append(sub.name)
+                else:
+                    data["_dir"] = sub
+                    active.append(data)
+        active.sort(key=lambda r: int(r.get("createdAtMs") or 0), reverse=True)
+        return removed, active
+
+    def _git_shares(self, *args: str, timeout: int = 120) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", "-C", str(self.shares_repo_dir), *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+
+    def _ensure_shares_repo_skeleton(self) -> None:
+        self.shares_repo_dir.mkdir(parents=True, exist_ok=True)
+        if not (self.shares_repo_dir / ".git").exists():
+            self._git_shares("init")
+            self._git_shares("branch", "-M", "main")
+        self._git_shares("config", "user.name", "davefroriep")
+        self._git_shares("config", "user.email", "davefroriep@users.noreply.github.com")
+        rem = self._git_shares("remote", "get-url", "origin")
+        if rem.returncode != 0 or not rem.stdout.strip():
+            self._git_shares("remote", "add", "origin", SHARE_GITHUB_REMOTE)
+        nj = self.shares_repo_dir / ".nojekyll"
+        if not nj.exists():
+            nj.write_text("", encoding="ascii")
+        rb = self.shares_repo_dir / "robots.txt"
+        if not rb.exists():
+            rb.write_text("User-agent: *\nDisallow: /\n", encoding="utf-8")
+        idx = self.shares_repo_dir / "index.html"
+        if not idx.exists():
+            idx.write_text(
+                '<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
+                '<meta name="viewport" content="width=device-width,initial-scale=1">\n'
+                '<meta name="robots" content="noindex, nofollow">\n'
+                '<title>Armory Fit Highlights</title>\n</head>\n'
+                '<body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#070b11;color:#f1f5f9;font-family:system-ui,sans-serif;text-align:center">\n'
+                '<div><h2>Armory Fit Highlights</h2><p style="color:#94a3b8">Open a workout share link to view set clips. Links auto-expire after 7 days.</p></div>\n'
+                '</body>\n</html>\n',
+                encoding="utf-8",
+            )
+
+    def _sync_and_push_shares_repo_locked(
+        self,
+        *,
+        commit_msg: str,
+        target_slug: str = "",
+        expected_created_ms: int = 0,
+        now_ms: int | None = None,
+    ) -> dict[str, Any]:
+        removed, active = self._prune_expired_share_dirs_locked(now_ms=now_ms)
+        self._ensure_shares_repo_skeleton()
+        kept_rows = active[:SHARE_MAX_ACTIVE]
+        keep_names = {str(r.get("slug") or Path(r["_dir"]).name) for r in kept_rows}
+
+        for existing in list(self.shares_repo_dir.iterdir()):
+            if not existing.is_dir() or existing.name in (".git",):
+                continue
+            if existing.name not in keep_names:
+                shutil.rmtree(existing, ignore_errors=True)
+
+        for row in kept_rows:
+            src_dir = Path(row["_dir"])
+            dst_dir = self.shares_repo_dir / src_dir.name
+            if dst_dir.exists():
+                shutil.rmtree(dst_dir, ignore_errors=True)
+            shutil.copytree(src_dir, dst_dir)
+
+        tmp_branch = f"_pub_{uuid.uuid4().hex[:8]}"
+        r1 = self._git_shares("checkout", "--orphan", tmp_branch)
+        if r1.returncode != 0:
+            return {"publicReady": False, "publicError": (r1.stderr or r1.stdout).strip()[:200], "pruned": removed}
+        self._git_shares("add", "-A")
+        r2 = self._git_shares("commit", "-m", commit_msg)
+        if r2.returncode != 0:
+            return {"publicReady": False, "publicError": (r2.stderr or r2.stdout).strip()[:200], "pruned": removed}
+        r3 = self._git_shares("branch", "-M", tmp_branch, "main")
+        if r3.returncode != 0:
+            return {"publicReady": False, "publicError": (r3.stderr or r3.stdout).strip()[:200], "pruned": removed}
+        r4 = self._git_shares("push", "-f", "origin", "main", timeout=180)
+        if r4.returncode != 0:
+            return {"publicReady": False, "publicError": f"Git push failed: {(r4.stderr or r4.stdout).strip()[:180]}", "pruned": removed}
+
+        rem_url = (self._git_shares("remote", "get-url", "origin").stdout or "").strip().lower()
+        if "github.com/davefroriep/armory-shares" not in rem_url or not target_slug:
+            return {"publicReady": True, "pruned": removed}
+
+        probe_base = f"{SHARE_PAGES_BASE_URL}/{target_slug}/share.json"
+        deadline = time.monotonic() + 55.0
+        while time.monotonic() < deadline:
+            try:
+                req = urllib.request.Request(f"{probe_base}?t={int(time.time() * 1000)}", headers={"Cache-Control": "no-cache"})
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    if resp.status == 200:
+                        data = json.loads(resp.read().decode("utf-8", "ignore"))
+                        if int(data.get("createdAtMs") or 0) == int(expected_created_ms):
+                            return {"publicReady": True, "pruned": removed}
+            except Exception:
+                pass
+            if self._stop_event.wait(3.0):
+                break
+        return {"publicReady": False, "pruned": removed}
+
+    def prune_expired_shares(self, *, now_ms: int | None = None, push: bool | None = None) -> dict[str, Any]:
+        """Delete expired local/repo/Drive share bundles (>7d) and sync GitHub Pages when changed."""
+        do_push = self._share_publish_enabled if push is None else bool(push)
+        with self._share_publish_lock:
+            removed, active = self._prune_expired_share_dirs_locked(now_ms=now_ms)
+            repo_stale = False
+            if self.shares_repo_dir.exists():
+                keep = {str(r.get("slug") or Path(r["_dir"]).name) for r in active[:SHARE_MAX_ACTIVE]}
+                for d in self.shares_repo_dir.iterdir():
+                    if d.is_dir() and d.name != ".git" and d.name not in keep:
+                        repo_stale = True
+                        break
+            pub_res: dict[str, Any] = {}
+            if do_push and (removed or repo_stale):
+                pub_res = self._sync_and_push_shares_repo_locked(
+                    commit_msg=f"chore(shares): prune {len(removed)} expired share(s)",
+                    now_ms=now_ms,
+                )
+            return {
+                "ok": True,
+                "removed": removed,
+                "activeCount": len(active),
+                **pub_res,
+            }
+
     def list_workout_shares(self) -> list[dict[str, Any]]:
         if not self.shares_root.exists():
             return []
@@ -9953,6 +10147,8 @@ class ArmoryCamService:
         date_label = str(body.get("dateLabel") or "").strip()
         summary_meta = str(body.get("summaryMeta") or "").strip()
         include_audio = bool(body.get("includeAudio", False))
+        retention_days = max(1, min(30, int(body.get("retentionDays") or SHARE_RETENTION_DAYS)))
+        publish = bool(body.get("publish", self._share_publish_enabled))
         slug = self._sanitize_share_slug(str(body.get("slug") or title), session_id)
 
         shares_base = self.shares_root.resolve()
@@ -10089,13 +10285,36 @@ class ArmoryCamService:
                     f'</section>'
                 )
 
+            created_at_ms = int(time.time() * 1000)
+            expires_at_ms = created_at_ms + retention_days * 86_400_000
+            exp_dt = datetime.fromtimestamp(expires_at_ms / 1000.0)
+            exp_label = f"{exp_dt.strftime('%b')} {exp_dt.day}"
+            public_url = f"{SHARE_PAGES_BASE_URL}/{slug}/"
+            first_poster_rel = next((r["posterRel"] for r in processed if r.get("posterRel")), "")
+            og_img_tag = (
+                f'<meta property="og:image" content="{html.escape(public_url + first_poster_rel)}">\n'
+                if first_poster_rel
+                else ""
+            )
+
             audio_badge = "Audio On" if include_audio else "Audio Off"
-            subtitle_parts = [p for p in (date_label, summary_meta, f"{len(processed)} Clips", f"{total_mb:.1f} MB", audio_badge) if p]
+            og_desc = " · ".join(
+                p for p in (date_label, summary_meta, f"{len(processed)} Clips", audio_badge) if p
+            )
+            subtitle_parts = [
+                p for p in (date_label, summary_meta, f"{len(processed)} Clips", f"{total_mb:.1f} MB", audio_badge, f"Auto-expires {exp_label}") if p
+            ]
             page_title = f"{title} — Highlights"
             html_doc = (
                 "<!DOCTYPE html>\n"
                 '<html lang="en">\n<head>\n<meta charset="utf-8">\n'
                 '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">\n'
+                '<meta name="robots" content="noindex, nofollow">\n'
+                '<meta property="og:type" content="website">\n'
+                f'<meta property="og:title" content="{html.escape(page_title)}">\n'
+                f'<meta property="og:description" content="{html.escape(og_desc)}">\n'
+                f'<meta property="og:url" content="{html.escape(public_url)}">\n'
+                f"{og_img_tag}"
                 f"<title>{html.escape(page_title)}</title>\n"
                 "<style>\n"
                 ":root{--bg:#070b11;--card:#0e1520;--card2:#131d2b;--line:#1e293b;--fg:#f1f5f9;--mut:#94a3b8;--acc:#38bdf8;}\n"
@@ -10176,8 +10395,11 @@ class ArmoryCamService:
                 "totalBytes": total_bytes,
                 "totalMb": total_mb,
                 "totalDurSec": total_dur,
-                "createdAtMs": int(time.time() * 1000),
+                "createdAtMs": created_at_ms,
+                "expiresAtMs": expires_at_ms,
+                "retentionDays": retention_days,
                 "shareUrl": f"/shares/{slug}/",
+                "publicUrl": public_url,
                 "items": processed,
             }
             (stage_dir / "share.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
@@ -10197,6 +10419,20 @@ class ArmoryCamService:
                     manifest["driveDir"] = str(dst_drive)
                 except Exception as exc:
                     self.log.warning("Share Drive mirror failed (%s): %s", slug, exc)
+
+            if publish:
+                with self._share_publish_lock:
+                    pub_res = self._sync_and_push_shares_repo_locked(
+                        commit_msg=f"chore(shares): publish {slug}",
+                        target_slug=slug,
+                        expected_created_ms=created_at_ms,
+                        now_ms=created_at_ms,
+                    )
+                manifest["publicReady"] = bool(pub_res.get("publicReady"))
+                if pub_res.get("publicError"):
+                    manifest["publicError"] = pub_res["publicError"]
+            else:
+                manifest["publicReady"] = False
 
             return manifest, 200
         except Exception as exc:
@@ -26402,6 +26638,12 @@ def create_app(service: ArmoryCamService) -> Flask:
             return jsonify({"ok": False, "error": "Invalid share payload"}), 400
         payload, status_code = service.create_workout_share(body)
         return jsonify(payload), status_code
+
+    @app.post("/api/shares/prune")
+    def api_shares_prune() -> Response:
+        body = request.get_json(silent=True) or {}
+        now_ms = _parse_num(body.get("nowMs") if isinstance(body, dict) else None, None, 0, 9_000_000_000_000, as_int=True)
+        return jsonify(service.prune_expired_shares(now_ms=now_ms))
 
     def _serve_mp4_from_root(root: Path, relpath: str, mimetype: str = "video/mp4") -> Response:
         base = root.resolve()
