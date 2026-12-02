@@ -189,29 +189,37 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
     if (!picked.length || !gymCam.online) return;
     buildBtn.disabled = true;
     buildBtn.textContent = `Publishing ${picked.length} clip${picked.length === 1 ? '' : 's'}…`;
-    resEl.innerHTML = `<div class="status busy"><span class="spinner"></span> Encoding 720p clips &amp; publishing to GitHub Pages…</div>`;
+    const setBusy = (msg: string) => {
+      resEl.innerHTML = `<div class="status busy"><span class="spinner"></span> ${esc(msg)}</div>`;
+    };
+    setBusy(`Encoding 720p clips (${includeAudio ? 'with sound' : 'no sound'})…`);
 
     const d = new Date(s.startMs);
     const dateIso = d.toISOString().slice(0, 10);
     const slugBase = `${s.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}-${dateIso}`;
-    const res = await gymCam.createSharePage({
-      sessionId: s.id,
-      slug: slugBase,
-      title: s.name,
-      dateLabel: d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }),
-      summaryMeta: `${st.sets} sets · ${fmtVolume(st.volumeKg, unit)}`,
-      includeAudio,
-      items: picked.map((p) => ({
-        exName: p.exName,
-        subLabel: p.subLabel,
-        loadLabel: p.loadLabel,
-        ...(p.rpe ? { rpe: p.rpe } : {}),
-        ...(p.prLabel ? { prLabel: p.prLabel } : {}),
-        lanUrl: p.lanUrl,
-        fileName: p.fileName,
-        durationSec: p.durationSec,
-      })),
-    });
+    const res = await gymCam.createSharePageWithProgress(
+      {
+        sessionId: s.id,
+        slug: slugBase,
+        title: s.name,
+        dateLabel: d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }),
+        summaryMeta: `${st.sets} sets · ${fmtVolume(st.volumeKg, unit)}`,
+        includeAudio,
+        items: picked.map((p) => ({
+          exName: p.exName,
+          subLabel: p.subLabel,
+          loadLabel: p.loadLabel,
+          ...(p.rpe ? { rpe: p.rpe } : {}),
+          ...(p.prLabel ? { prLabel: p.prLabel } : {}),
+          lanUrl: p.lanUrl,
+          fileName: p.fileName,
+          durationSec: p.durationSec,
+        })),
+      },
+      (prog) => {
+        if (prog.stage) setBusy(prog.stage);
+      },
+    );
 
     buildBtn.textContent = 'Republish share link';
     buildBtn.disabled = false;
@@ -232,6 +240,18 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
             ? `Live on GitHub Pages${expLabel ? ` · expires ${expLabel}` : ''}`
             : `Published to GitHub Pages (live in ~30s)${expLabel ? ` · expires ${expLabel}` : ''}`)
         : 'LAN preview ready';
+    const previewBase = (res.shareUrl || res.publicUrl || '').replace(/\/+$/, '');
+    const thumbStrip = Array.isArray(res.items) && res.items.some((it) => it.posterRel)
+      ? `<div class="shl-thumbs">${res.items
+          .filter((it) => it.posterRel)
+          .map(
+            (it) =>
+              `<a class="shl-th" href="${esc(primaryUrl)}" target="_blank" rel="noopener">` +
+              `<img src="${esc(`${previewBase}/${it.posterRel}`)}" alt="${esc(it.exName)}" loading="lazy">` +
+              `<small>${esc(it.exName)}</small></a>`,
+          )
+          .join('')}</div>`
+      : '';
     const localPreviewLink = res.publicUrl && res.shareUrl && primaryUrl !== res.shareUrl
       ? `<a class="link" style="font-size:.76rem;align-self:flex-start" href="${esc(res.shareUrl)}" target="_blank" rel="noopener">Local LAN preview ↗</a>`
       : '';
@@ -240,9 +260,10 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
       <div class="shl-result">
         <b>${res.clipCount} clips · ${res.totalMb.toFixed(1)} MB · ${res.includeAudio ? 'Audio On' : 'Audio Off'}</b>
         <small style="color:var(--mut)">${esc(pubStatus)}</small>
+        ${thumbStrip}
         <div class="shl-url">${esc(primaryUrl)}</div>
         <div class="shl-res-acts">
-          <a class="btn" href="${esc(primaryUrl)}" target="_blank" rel="noopener">Open Page ↗</a>
+          <a class="btn" href="${esc(primaryUrl)}" target="_blank" rel="noopener">Preview Page ↗</a>
           <button class="btn primary" type="button" data-sharelink>Share Link</button>
         </div>
         ${localPreviewLink}

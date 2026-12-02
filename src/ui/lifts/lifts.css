@@ -328,6 +328,8 @@ body.dock-open .restbar { bottom: calc(63px + var(--sab)); }
 .vlink-meta small { color: var(--mut); font-size: .7rem; }
 .vlink-rm { width: 32px; height: 32px; border-radius: 8px; color: var(--mut); display: grid; place-items: center; flex: none; }
 .vmini { width: 32px; height: 32px; border-radius: 9px; background: var(--card2); color: var(--blue); display: inline-grid; place-items: center; flex: none; }
+.vmini.empty { color: #64748b; background: transparent; border: 1px dashed #2b3544; }
+.vmini.empty:active { background: var(--card2); color: var(--blue); }
 .vmini svg { width: 17px; height: 17px; }
 
 /* Coach Jog Slow-Mo Player, Bracketed Trim Rail & Active-Edge Frame Stepper */
@@ -580,12 +582,13 @@ body.dock-open .restbar { bottom: calc(63px + var(--sab)); }
 .wex-h { display: flex; flex-direction: column; gap: 2px; padding-bottom: 6px; }
 .wex-h b { color: var(--blue); font-size: 1.02rem; }
 .wex-h small { color: var(--mut); font-size: .78rem; }
-.wrow { display: grid; grid-template-columns: 32px 1fr auto auto; align-items: center; gap: 10px; padding: 7px 0; border-top: 1px solid #1f2630; font-variant-numeric: tabular-nums; }
+.wrow { display: grid; grid-template-columns: 30px minmax(74px, 84px) 58px 1fr 34px; align-items: center; gap: 6px; padding: 7px 0; border-top: 1px solid #1f2630; font-variant-numeric: tabular-nums; }
 .wrow .snum { height: 28px; font-size: .8rem; }
 .wrow.k-w .snum { color: var(--amber); } .wrow.k-d .snum { color: #a78bfa; } .wrow.k-f .snum { color: var(--red); }
-.wv { font-weight: 800; font-size: 1.02rem; } .wv small { color: var(--mut); font-weight: 600; }
-.wr { font-weight: 700; color: #cbd5e1; }
-.wx { display: inline-flex; align-items: center; gap: 6px; }
+.wv { font-weight: 800; font-size: 1.02rem; white-space: nowrap; } .wv small { color: var(--mut); font-weight: 600; }
+.wr { font-weight: 700; color: #cbd5e1; text-align: left; white-space: nowrap; }
+.wx { display: inline-flex; align-items: center; justify-content: flex-end; gap: 5px; min-width: 0; }
+.wcam { display: inline-flex; justify-content: flex-end; }
 .wx em { font-style: normal; color: var(--mut); font-size: .76rem; font-weight: 700; }
 .wx .prpill { color: #fbbf24; }
 .wnote { color: var(--mut); font-size: .78rem; padding: 0 0 6px 42px; }
@@ -623,6 +626,11 @@ body.dock-open .restbar { bottom: calc(63px + var(--sab)); }
 .shl-meta { color: var(--mut); font-size: .8rem; text-align: center; margin: 4px 0 10px; }
 .shl-result { background: rgba(30, 155, 255, .08); border: 1px solid rgba(30, 155, 255, .35); border-radius: 12px; padding: 12px; margin: 8px 0 12px; display: flex; flex-direction: column; gap: 8px; }
 .shl-url { font-size: .8rem; color: #7cc4ff; word-break: break-all; font-family: ui-monospace, monospace; }
+.shl-thumbs { display: flex; gap: 8px; overflow-x: auto; padding: 2px 0; scrollbar-width: none; }
+.shl-thumbs::-webkit-scrollbar { display: none; }
+.shl-th { flex: none; width: 92px; display: flex; flex-direction: column; gap: 3px; text-decoration: none; color: var(--fg); }
+.shl-th img { width: 92px; height: 64px; object-fit: cover; border-radius: 8px; background: #000; border: 1px solid #1f2937; }
+.shl-th small { font-size: .68rem; color: var(--mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .shl-res-acts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 
 /* ---------- progress ---------- */

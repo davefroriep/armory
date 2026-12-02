@@ -3743,6 +3743,8 @@ class ArmoryCamService:
         self.shares_repo_dir = self.root / "shares_git"
         self._share_publish_lock = threading.Lock()
         self._share_publish_enabled = bool(share_publish_enabled)
+        self._share_jobs: dict[str, dict[str, Any]] = {}
+        self._share_jobs_lock = threading.Lock()
         self.bump_refs_root = self.root / "bump_refs"
         self.bump_state_path = self.bump_refs_root / "bump_state.json"
         self.logs_root = self.root / "logs"
@@ -3762,6 +3764,7 @@ class ArmoryCamService:
             self.logs_root,
         ):
             d.mkdir(parents=True, exist_ok=True)
+        self._cleanup_stale_share_temps()
 
         self.ffmpeg = resolve_tool_bin("ffmpeg", "ARMORY_CAM_FFMPEG")
         self.ffprobe = resolve_tool_bin("ffprobe", "ARMORY_CAM_FFPROBE")
@@ -10194,6 +10197,7 @@ class ArmoryCamService:
         target_slug: str = "",
         expected_created_ms: int = 0,
         now_ms: int | None = None,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         removed, active = self._prune_expired_share_dirs_locked(now_ms=now_ms)
         self._ensure_shares_repo_skeleton()
@@ -10213,6 +10217,8 @@ class ArmoryCamService:
                 shutil.rmtree(dst_dir, ignore_errors=True)
             shutil.copytree(src_dir, dst_dir)
 
+        if progress_cb:
+            progress_cb({"stage": "Publishing to GitHub Pages…"})
         tmp_branch = f"_pub_{uuid.uuid4().hex[:8]}"
         r1 = self._git_shares("checkout", "--orphan", tmp_branch)
         if r1.returncode != 0:
@@ -10232,6 +10238,8 @@ class ArmoryCamService:
         if "github.com/davefroriep/armory-shares" not in rem_url or not target_slug:
             return {"publicReady": True, "pruned": removed}
 
+        if progress_cb:
+            progress_cb({"stage": "Verifying live GitHub Pages link…"})
         probe_base = f"{SHARE_PAGES_BASE_URL}/{target_slug}/share.json"
         deadline = time.monotonic() + 55.0
         while time.monotonic() < deadline:
@@ -10292,7 +10300,19 @@ class ArmoryCamService:
         rows.sort(key=lambda r: int(r.get("createdAtMs") or 0), reverse=True)
         return rows
 
-    def create_workout_share(self, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    def _cleanup_stale_share_temps(self) -> None:
+        if not self.shares_root.exists():
+            return
+        for p in list(self.shares_root.iterdir()):
+            if p.is_dir() and p.name.startswith(".tmp_"):
+                shutil.rmtree(p, ignore_errors=True)
+
+    def create_workout_share(
+        self,
+        body: dict[str, Any],
+        *,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
+    ) -> tuple[dict[str, Any], int]:
         """Build an Option-B mobile/desktop web highlights share page (720p clips + optional audio, zero monster MP4)."""
         raw_items = body.get("items")
         if not isinstance(raw_items, list) or not raw_items:
@@ -10306,6 +10326,7 @@ class ArmoryCamService:
         retention_days = max(1, min(30, int(body.get("retentionDays") or SHARE_RETENTION_DAYS)))
         publish = bool(body.get("publish", self._share_publish_enabled))
         slug = self._sanitize_share_slug(str(body.get("slug") or title), session_id)
+        self.log.info("Share build requested: slug=%s items=%d includeAudio=%s publish=%s", slug, len(raw_items), include_audio, publish)
 
         shares_base = self.shares_root.resolve()
         share_dir = (shares_base / slug).resolve()
@@ -10323,6 +10344,7 @@ class ArmoryCamService:
         vf_720 = "scale='min(1280,iw)':'min(720,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2"
         processed: list[dict[str, Any]] = []
         skipped = 0
+        total_items = len(raw_items)
         try:
             for idx, item in enumerate(raw_items, 1):
                 if not isinstance(item, dict):
@@ -10341,6 +10363,13 @@ class ArmoryCamService:
                 rpe_label = str(item.get("rpe") or "").strip()
                 pr_label = str(item.get("prLabel") or "").strip()
 
+                if progress_cb:
+                    progress_cb({
+                        "stage": f"Encoding {idx} / {total_items} · {ex_name}",
+                        "clipDone": idx - 1,
+                        "clipTotal": total_items,
+                    })
+
                 safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", src.stem).strip("_")[:48] or f"clip_{idx:02d}"
                 out_name = f"{idx:02d}_{safe_stem}.mp4"
                 poster_name = f"{idx:02d}_{safe_stem}.jpg"
@@ -10358,7 +10387,7 @@ class ArmoryCamService:
                     cmd += ["-an"]
                 cmd += [
                     "-vf", vf_720,
-                    "-c:v", "libx264", "-preset", "medium", "-crf", "24",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
                     "-maxrate", "1200k", "-bufsize", "2400k",
                     "-pix_fmt", "yuv420p", "-movflags", "+faststart",
                     str(out_clip),
@@ -10375,6 +10404,12 @@ class ArmoryCamService:
                     capture_output=True, text=True, timeout=30,
                 )
                 sz_bytes = out_clip.stat().st_size
+                if progress_cb:
+                    progress_cb({
+                        "stage": f"Encoded {idx} / {total_items} · {ex_name}",
+                        "clipDone": idx,
+                        "clipTotal": total_items,
+                    })
                 processed.append({
                     "num": f"{len(processed) + 1:02d}",
                     "exName": ex_name,
@@ -10571,7 +10606,7 @@ class ArmoryCamService:
                     dst_drive = drive_shares / slug
                     if dst_drive.exists():
                         shutil.rmtree(dst_drive, ignore_errors=True)
-                    shutil.copytree(share_dir, dst_drive)
+                    shutil.copytree(share_dir, dst_drive, dirs_exist_ok=True)
                     manifest["driveDir"] = str(dst_drive)
                 except Exception as exc:
                     self.log.warning("Share Drive mirror failed (%s): %s", slug, exc)
@@ -10583,6 +10618,7 @@ class ArmoryCamService:
                         target_slug=slug,
                         expected_created_ms=created_at_ms,
                         now_ms=created_at_ms,
+                        progress_cb=progress_cb,
                     )
                 manifest["publicReady"] = bool(pub_res.get("publicReady"))
                 if pub_res.get("publicError"):
@@ -10590,6 +10626,10 @@ class ArmoryCamService:
             else:
                 manifest["publicReady"] = False
 
+            self.log.info(
+                "Share build complete: slug=%s clips=%d mb=%.2f publicReady=%s",
+                slug, len(processed), total_mb, manifest.get("publicReady"),
+            )
             return manifest, 200
         except Exception as exc:
             self.log.exception("create_workout_share failed: %s", exc)
@@ -10597,6 +10637,65 @@ class ArmoryCamService:
         finally:
             if stage_dir.exists():
                 shutil.rmtree(stage_dir, ignore_errors=True)
+
+    def start_workout_share_job(self, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
+        """Run `create_workout_share` asynchronously so phone WebViews/proxies never drop long POSTs."""
+        raw_items = body.get("items")
+        if not isinstance(raw_items, list) or not raw_items:
+            return {"ok": False, "error": "Select at least one clip to share"}, 400
+        job_id = uuid.uuid4().hex[:12]
+        now_ms = int(time.time() * 1000)
+        init_state: dict[str, Any] = {
+            "ok": True,
+            "jobId": job_id,
+            "status": "running",
+            "stage": "Starting share build…",
+            "clipDone": 0,
+            "clipTotal": len(raw_items),
+            "createdAtMs": now_ms,
+            "updatedAtMs": now_ms,
+        }
+        with self._share_jobs_lock:
+            # Prune old completed jobs > 1h
+            cutoff = now_ms - 3_600_000
+            for jid in list(self._share_jobs):
+                if int(self._share_jobs[jid].get("updatedAtMs") or 0) < cutoff and self._share_jobs[jid].get("status") != "running":
+                    self._share_jobs.pop(jid, None)
+            self._share_jobs[job_id] = dict(init_state)
+
+        def _on_prog(patch: dict[str, Any]) -> None:
+            with self._share_jobs_lock:
+                st = self._share_jobs.get(job_id)
+                if st and st.get("status") == "running":
+                    st.update(patch)
+                    st["updatedAtMs"] = int(time.time() * 1000)
+
+        def _run() -> None:
+            res, code = self.create_workout_share(body, progress_cb=_on_prog)
+            with self._share_jobs_lock:
+                st = self._share_jobs.get(job_id)
+                if not st:
+                    return
+                st["updatedAtMs"] = int(time.time() * 1000)
+                if code == 200 and res.get("ok"):
+                    st["status"] = "done"
+                    st["stage"] = "Ready"
+                    st["clipDone"] = int(res.get("clipCount") or st.get("clipTotal") or 0)
+                    st["result"] = res
+                else:
+                    st["status"] = "error"
+                    st["error"] = str(res.get("error") or f"Share failed (HTTP {code})")
+                    st["stage"] = st["error"]
+
+        threading.Thread(target=_run, name=f"armory-share-{job_id[:6]}", daemon=True).start()
+        return init_state, 202
+
+    def get_workout_share_job(self, job_id: str) -> tuple[dict[str, Any], int]:
+        with self._share_jobs_lock:
+            st = self._share_jobs.get(str(job_id or "").strip())
+            if st is None:
+                return {"ok": False, "error": "Share job not found"}, 404
+            return dict(st), 200
 
     def _get_raw_frame_bgr(self, source_slug: str, *, prefer_live: bool = False) -> np.ndarray | None:
         """Fetch latest uncropped/unrotated BGR frame for `source_slug` from live MJPEG hub or ring TS."""
@@ -26793,6 +26892,19 @@ def create_app(service: ArmoryCamService) -> Flask:
         if not isinstance(body, dict):
             return jsonify({"ok": False, "error": "Invalid share payload"}), 400
         payload, status_code = service.create_workout_share(body)
+        return jsonify(payload), status_code
+
+    @app.post("/api/shares/start")
+    def api_shares_start() -> Response:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "Invalid share payload"}), 400
+        payload, status_code = service.start_workout_share_job(body)
+        return jsonify(payload), status_code
+
+    @app.get("/api/shares/job/<job_id>")
+    def api_shares_job(job_id: str) -> Response:
+        payload, status_code = service.get_workout_share_job(job_id)
         return jsonify(payload), status_code
 
     @app.post("/api/shares/prune")

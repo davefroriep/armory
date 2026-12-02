@@ -120,6 +120,17 @@ export interface CreateSharePageRequest {
   items: SharePageItemInput[];
 }
 
+export interface CreateSharePageResultItem {
+  num: string;
+  exName: string;
+  subLabel: string;
+  loadLabel: string;
+  srcRel: string;
+  posterRel?: string;
+  durSec: number;
+  mb: number;
+}
+
 export interface CreateSharePageResult {
   ok: boolean;
   slug: string;
@@ -135,6 +146,18 @@ export interface CreateSharePageResult {
   publicError?: string;
   expiresAtMs?: number;
   retentionDays?: number;
+  items?: CreateSharePageResultItem[];
+  error?: string;
+}
+
+export interface ShareJobStatus {
+  ok: boolean;
+  jobId?: string;
+  status: 'running' | 'done' | 'error';
+  stage?: string;
+  clipDone?: number;
+  clipTotal?: number;
+  result?: CreateSharePageResult;
   error?: string;
 }
 
@@ -1333,11 +1356,109 @@ class GymCamController {
   }
 
   async createSharePage(req: CreateSharePageRequest): Promise<CreateSharePageResult | null> {
-    if (!this.online || !req.items.length) return null;
-    const res = await this.postJson<CreateSharePageResult>('/api/shares/create', req, 240_000);
-    if (!res) return null;
-    const resolvedUrl = this.resolveLanUrl(res.shareUrl) || res.shareUrl;
-    return { ...res, shareUrl: resolvedUrl };
+    if (!this.online || !req.items.length || typeof fetch === 'undefined' || typeof AbortController === 'undefined') return null;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 240_000);
+    try {
+      const resp = await fetch(`${this.baseUrl()}/api/shares/create`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req),
+        signal: ctrl.signal,
+      });
+      const res = (await resp.json().catch(() => null)) as CreateSharePageResult | null;
+      if (!res) return { ok: false, slug: '', title: req.title, includeAudio: req.includeAudio, clipCount: 0, totalBytes: 0, totalMb: 0, totalDurSec: 0, shareUrl: '', error: `HTTP ${resp.status}` };
+      const resolvedUrl = res.shareUrl ? (this.resolveLanUrl(res.shareUrl) || res.shareUrl) : '';
+      return { ...res, shareUrl: resolvedUrl };
+    } catch (err) {
+      return { ok: false, slug: '', title: req.title, includeAudio: req.includeAudio, clipCount: 0, totalBytes: 0, totalMb: 0, totalDurSec: 0, shareUrl: '', error: (err as Error).message || 'Network error' };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async createSharePageWithProgress(
+    req: CreateSharePageRequest,
+    onProgress?: (st: ShareJobStatus) => void,
+    pollMs = 1100,
+  ): Promise<CreateSharePageResult | null> {
+    if (!this.online || !req.items.length || typeof fetch === 'undefined' || typeof AbortController === 'undefined') return null;
+    const emptyErr = (msg: string): CreateSharePageResult => ({
+      ok: false,
+      slug: '',
+      title: req.title,
+      includeAudio: req.includeAudio,
+      clipCount: 0,
+      totalBytes: 0,
+      totalMb: 0,
+      totalDurSec: 0,
+      shareUrl: '',
+      error: msg,
+    });
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 15_000);
+    let startResp: Response;
+    let startJson: ShareJobStatus | null = null;
+    try {
+      startResp = await fetch(`${this.baseUrl()}/api/shares/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req),
+        signal: ctrl.signal,
+      });
+      startJson = (await startResp.json().catch(() => null)) as ShareJobStatus | null;
+    } catch (err) {
+      return emptyErr((err as Error).message || 'Could not reach OptiPlex');
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (startResp.status === 404) {
+      return this.createSharePage(req);
+    }
+    if (!startResp.ok || !startJson?.jobId) {
+      return emptyErr(startJson?.error || `Share start failed (HTTP ${startResp.status})`);
+    }
+
+    onProgress?.(startJson);
+    const jobId = startJson.jobId;
+    const deadline = Date.now() + 240_000;
+    let pollMisses = 0;
+
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, Math.max(1, pollMs)));
+      const pCtrl = new AbortController();
+      const pTimer = setTimeout(() => pCtrl.abort(), 8_000);
+      try {
+        const jr = await fetch(`${this.baseUrl()}/api/shares/job/${encodeURIComponent(jobId)}`, {
+          cache: 'no-store',
+          signal: pCtrl.signal,
+        });
+        const jData = (await jr.json().catch(() => null)) as ShareJobStatus | null;
+        if (!jr.ok || !jData) {
+          if (jr.status === 404) return emptyErr('Share job lost (OptiPlex restarted mid-build)');
+          pollMisses++;
+          if (pollMisses >= 8) return emptyErr(jData?.error || `Poll failed (HTTP ${jr.status})`);
+          continue;
+        }
+        pollMisses = 0;
+        onProgress?.(jData);
+        if (jData.status === 'done' && jData.result) {
+          const res = jData.result;
+          const resolvedUrl = res.shareUrl ? (this.resolveLanUrl(res.shareUrl) || res.shareUrl) : '';
+          return { ...res, shareUrl: resolvedUrl };
+        }
+        if (jData.status === 'error') {
+          return emptyErr(jData.error || jData.stage || 'Share build failed on OptiPlex');
+        }
+      } catch {
+        pollMisses++;
+        if (pollMisses >= 10) return emptyErr('Lost connection to OptiPlex while building share');
+      } finally {
+        clearTimeout(pTimer);
+      }
+    }
+    return emptyErr('Share build timed out on OptiPlex');
   }
 }
 

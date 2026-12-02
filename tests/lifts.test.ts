@@ -1362,4 +1362,79 @@ describe('Wave 2 lifting logic & PR parity', () => {
       globalThis.fetch = prevFetch;
     }
   });
+
+  it('polls async share job with live progress updates and surfaces server errors', async () => {
+    const prevFetch = globalThis.fetch;
+    const prevOnline = gymCam.online;
+    gymCam.online = true;
+    let pollStep = 0;
+    const stages: string[] = [];
+
+    globalThis.fetch = (async (url: string) => {
+      if (url.endsWith('/api/shares/start')) {
+        return {
+          ok: true,
+          status: 202,
+          json: async () => ({ ok: true, jobId: 'job-99', status: 'running', stage: 'Starting share build…', clipDone: 0, clipTotal: 1 }),
+        };
+      }
+      if (url.includes('/api/shares/job/job-99')) {
+        pollStep += 1;
+        if (pollStep === 1) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true, jobId: 'job-99', status: 'running', stage: 'Encoding 1 / 1 · Lat Pulldown', clipDone: 0, clipTotal: 1 }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            jobId: 'job-99',
+            status: 'done',
+            stage: 'Ready',
+            result: {
+              ok: true,
+              slug: 'upper-2-job',
+              title: 'Upper 2',
+              includeAudio: false,
+              clipCount: 1,
+              totalBytes: 6_000_000,
+              totalMb: 5.72,
+              totalDurSec: 40,
+              shareUrl: '/shares/upper-2-job/',
+              publicUrl: 'https://davefroriep.github.io/armory-shares/upper-2-job/',
+              publicReady: true,
+              items: [{ num: '01', exName: 'Lat Pulldown', subLabel: 'Top Set', loadLabel: '140 lb × 12', srcRel: 'clips/01.mp4', posterRel: 'posters/01.jpg', durSec: 40, mb: 5.72 }],
+            },
+          }),
+        };
+      }
+      return { ok: false, status: 500, json: async () => ({ ok: false, error: 'boom' }) };
+    }) as unknown as typeof fetch;
+
+    try {
+      const done = await gymCam.createSharePageWithProgress(
+        {
+          sessionId: 's-job',
+          title: 'Upper 2',
+          includeAudio: false,
+          items: [{ exName: 'Lat Pulldown', subLabel: 'Top Set', loadLabel: '140 lb × 12', lanUrl: '/clips/2026-12-01/set2.mp4' }],
+        },
+        (st) => {
+          if (st.stage) stages.push(st.stage);
+        },
+        1,
+      );
+      expect(done?.ok).toBe(true);
+      expect(done?.publicUrl).toBe('https://davefroriep.github.io/armory-shares/upper-2-job/');
+      expect(done?.items?.[0]?.posterRel).toBe('posters/01.jpg');
+      expect(stages).toEqual(['Starting share build…', 'Encoding 1 / 1 · Lat Pulldown', 'Ready']);
+    } finally {
+      gymCam.online = prevOnline;
+      globalThis.fetch = prevFetch;
+    }
+  });
 });

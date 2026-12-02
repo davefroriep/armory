@@ -4379,6 +4379,83 @@ class ArmoryCamTests(unittest.TestCase):
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_async_share_job_start_and_poll_progress(self) -> None:
+        ffmpeg = ac.resolve_tool_bin("ffmpeg", "ARMORY_CAM_FFMPEG")
+        if not shutil.which(ffmpeg) and not Path(ffmpeg).is_file():
+            self.skipTest("ffmpeg unavailable")
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_share_job_"))
+        svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False, drive_backup_dir="", share_publish_enabled=False)
+        try:
+            day_dir = svc.clips_root / "2026-12-02"
+            day_dir.mkdir(parents=True, exist_ok=True)
+            clip_name = "OHP_180000_ccc333.mp4"
+            src_mp4 = day_dir / clip_name
+            r_gen = subprocess.run(
+                [
+                    ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25:duration=1.2",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    str(src_mp4),
+                ],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(r_gen.returncode, 0, r_gen.stderr)
+
+            app = ac.create_app(svc)
+            client = app.test_client()
+
+            r_start = client.post("/api/shares/start", json={
+                "sessionId": "sj-1",
+                "slug": "async-job-demo",
+                "title": "Async Job Demo",
+                "includeAudio": False,
+                "items": [{
+                    "exName": "Overhead Press",
+                    "subLabel": "Top Set",
+                    "loadLabel": "130 lb × 12",
+                    "lanUrl": f"/clips/2026-12-02/{clip_name}",
+                }],
+            })
+            self.assertEqual(r_start.status_code, 202, r_start.data)
+            job_id = r_start.get_json()["jobId"]
+
+            final = None
+            for _ in range(80):
+                rj = client.get(f"/api/shares/job/{job_id}")
+                self.assertEqual(rj.status_code, 200)
+                data = rj.get_json()
+                if data["status"] != "running":
+                    final = data
+                    break
+                time.sleep(0.1)
+            self.assertIsNotNone(final)
+            self.assertEqual(final["status"], "done", final)
+            self.assertEqual(final["result"]["slug"], "async-job-demo")
+            self.assertEqual(final["result"]["clipCount"], 1)
+
+            # Error reporting when no matching clips exist
+            r_err_start = client.post("/api/shares/start", json={
+                "sessionId": "sj-missing",
+                "title": "Missing Clips",
+                "items": [{"exName": "Squat", "subLabel": "Set 1", "loadLabel": "225", "lanUrl": "/clips/2026-12-02/does_not_exist.mp4"}],
+            })
+            self.assertEqual(r_err_start.status_code, 202)
+            ejid = r_err_start.get_json()["jobId"]
+            efinal = None
+            for _ in range(40):
+                erj = client.get(f"/api/shares/job/{ejid}").get_json()
+                if erj["status"] != "running":
+                    efinal = erj
+                    break
+                time.sleep(0.05)
+            self.assertIsNotNone(efinal)
+            self.assertEqual(efinal["status"], "error")
+            self.assertIn("exist on OptiPlex", efinal["error"])
+        finally:
+            svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 class ShowDirectorTests(unittest.TestCase):
     def test_voice_triggers_prompt_and_local_interception(self) -> None:

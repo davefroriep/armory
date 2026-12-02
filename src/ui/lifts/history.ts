@@ -11,7 +11,7 @@ import { esc } from '../dom';
 import { openShareCard, openShareHighlightsSheet, sessionHasShareableClips, sessionRow, stat } from './cards';
 import { LI, actionSheet, confirmSheet, mount, resumeBar, tabBar, toast, wireClock } from './kit';
 import { openEditTimeSheet } from './timeSheet';
-import { playVideo } from './video';
+import { openSetVideoSheet, playVideo } from './video';
 
 /** Month grid with a dot on every day you trained, then the list. */
 export function historyScreen(root: HTMLElement): () => void {
@@ -102,9 +102,12 @@ export function workoutScreen(root: HTMLElement, args: string[]): () => void {
           const label = set.kind === 'w' ? 'W' : set.kind === 'd' ? 'D' : set.kind === 'f' ? 'F' : String(++n);
           const h = prs.get(set.id);
           const w = ex.type === 'bodyweight' ? (set.w ? `+${fmtKg(set.w)}` : 'BW') : ex.type === 'time' ? (set.w ? fmtKg(set.w) : '–') : fmtKg(set.w ?? 0);
-          const v = (set.vids ?? []).filter((vid) => lifts.videos.has(vid)).slice(0, 1).map((vid) => `<button class="vmini" data-play="${vid}" aria-label="Play video">${LI.video}</button>`).join('');
+          const vid = (set.vids ?? []).find((id0) => lifts.videos.has(id0));
+          const camBtn = vid
+            ? `<button class="vmini" data-play="${vid}" data-set="${e.uid}:${set.id}" aria-label="Play video">${LI.video}</button>`
+            : `<button class="vmini empty" data-findvid="${e.uid}:${set.id}" aria-label="Find or attach clip">${LI.video}</button>`;
           return `<div class="wrow k-${set.kind}"><span class="snum">${label}</span><span class="wv">${w} <small>${ex.type === 'time' ? '' : unit}</small></span><span class="wr">× ${set.r ?? 0}${ex.type === 'time' ? 's' : ''}</span>
-            <span class="wx">${set.rpe ? `<em>@${set.rpe}</em>` : ''}${h ? `<em class="prpill">★ ${h.n}RM</em>` : ''}${v}</span></div>`;
+            <span class="wx">${set.rpe ? `<em>@${set.rpe}</em>` : ''}${h ? `<em class="prpill">★ ${h.n}RM</em>` : ''}</span><span class="wcam">${camBtn}</span></div>`;
         }).join('');
         return `<section class="card wex"><div class="wex-h"><a href="#/strength/exercise/${e.exId}"><b>${esc(ex.name)}</b></a><small>${esc(condenseSets(e, ex, unit))}</small></div>${rows}</section>`;
       }).join('');
@@ -151,8 +154,31 @@ export function workoutScreen(root: HTMLElement, args: string[]): () => void {
       const s = lifts.sessions.get(id);
       if (!s) return;
       const t = e.target as HTMLElement;
+      const findTarget = (key?: string) => {
+        if (!key) return undefined;
+        const [exUid, setId] = key.split(':');
+        const se = s.exs.find((x) => x.uid === exUid);
+        const set = se?.sets.find((x) => x.id === setId);
+        if (!se || !set) return undefined;
+        let wn = 0;
+        let sl = '';
+        for (const x of se.sets) {
+          if (x.kind !== 'w') wn++;
+          if (x.id === set.id) sl = x.kind === 'w' ? 'Warmup' : x.kind === 'd' ? `Drop ${wn}` : x.kind === 'f' ? `Failure ${wn}` : `Set ${wn}`;
+        }
+        return { target: { session: s, se, set }, setLabel: sl };
+      };
       const p = t.closest<HTMLElement>('[data-play]');
-      if (p) return void (await playVideo(p.dataset.play!));
+      if (p) return void (await playVideo(p.dataset.play!, findTarget(p.dataset.set)));
+      const fv = t.closest<HTMLElement>('[data-findvid]');
+      if (fv) {
+        const ctx = findTarget(fv.dataset.findvid);
+        if (ctx) {
+          await openSetVideoSheet(ctx.target, ctx.setLabel);
+          paint();
+        }
+        return;
+      }
       const a = t.closest<HTMLElement>('[data-act]')?.dataset.act;
       if (a === 'edittime') return void (await editTime(s));
       if (a === 'share') {
