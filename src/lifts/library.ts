@@ -180,6 +180,7 @@ const POSE_PRIMARY_IDS = new Set([
   'inverted-row',
   'hanging-leg-raise',
   'hanging-knee-raise',
+  'standing-calf-raise',
 ]);
 
 /** Default CV/timer tracking tier policy per exercise (`primary` -> `fallback` or `'none'`). */
@@ -202,7 +203,7 @@ export function defaultTrackPolicyFor(ex: Pick<Exercise, 'id' | 'equip' | 'type'
     case 'db':
       return { primary: 'pose_db', fallback: 'none', audit: true };
     default:
-      return { primary: 'none' };
+      return { primary: 'pose_v2', fallback: 'motion', audit: true };
   }
 }
 

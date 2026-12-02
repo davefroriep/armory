@@ -11216,6 +11216,134 @@ class ShowDirectorTests(unittest.TestCase):
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_auto_clip_recent_shared_scan_and_motion_fallback(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="ac_autorecent_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(
+                root_dir=tmp,
+                drive_backup_dir="",
+                voice_autostart=False,
+                share_publish_enabled=False,
+            )
+            now_ms = int(time.time() * 1000)
+            cam_name = svc.cameras[0].name
+            encode_calls: list[float] = []
+            methods_tried: list[str] = []
+
+            def fake_encode(cam_cfg, sid, s_ms, e_ms, out_path, *, scan_fps=12.5):
+                encode_calls.append(float(scan_fps))
+                out_path.write_bytes(b"fake_mp4")
+                return True
+
+            orig_detect = svc._detect_window_for_method
+
+            def wrapped_detect(method, **kw):
+                methods_tried.append(method)
+                if method in ("marker_bar", "pose_v2"):
+                    return None
+                return orig_detect(method, **kw)
+
+            svc._encode_smart_scan_clip = fake_encode  # type: ignore[method-assign]
+            svc._detect_window_for_method = wrapped_detect  # type: ignore[method-assign]
+            svc.session_samples = lambda sid: [  # type: ignore[method-assign]
+                {
+                    "startMs": now_ms - 45_000 + k * 2000,
+                    "endMs": now_ms - 45_000 + k * 2000 + 2000,
+                    "camera": cam_name,
+                    "energy": 4.5,
+                }
+                for k in range(15)
+            ]
+            svc.cut_clips_multi_dedup = lambda **kw: [{  # type: ignore[method-assign]
+                "fileName": "Smith_auto.mp4",
+                "camera": "Smith Cam",
+                "lanUrl": "/clips/2026-12-02/Smith_auto.mp4",
+                "startMs": kw["start_ms"],
+                "endMs": kw["end_ms"],
+                "durationSec": (kw["end_ms"] - kw["start_ms"]) / 1000.0,
+            }]
+
+            res = svc.auto_clip_recent(
+                session_id="sess_auto",
+                ex_name="Standing Calf Raise",
+                set_at_ms=now_ms,
+                set_id="set1",
+                cameras=[cam_name],
+                equip="smith",
+                track_policy={"primary": "marker_bar", "fallback": "pose_v2"},
+            )
+            self.assertTrue(res.get("autoClip"), f"Expected autoClip, got {res}")
+            self.assertEqual(res.get("methodUsed"), "motion")
+            self.assertEqual(len(encode_calls), 1)
+            self.assertEqual(encode_calls[0], 12.5)
+            self.assertEqual(methods_tried, ["marker_bar", "pose_v2", "motion"])
+
+            # Verify empty motion returns skipped cleanly
+            svc.session_samples = lambda sid: []  # type: ignore[method-assign]
+            res_skip = svc.auto_clip_recent(
+                session_id="sess_auto",
+                ex_name="Standing Calf Raise",
+                set_at_ms=now_ms + 30_000,
+                set_id="set2",
+                cameras=[cam_name],
+                equip="smith",
+                track_policy={"primary": "marker_bar", "fallback": "pose_v2"},
+            )
+            self.assertTrue(res_skip.get("skipped"))
+            self.assertEqual(res_skip.get("reason"), "no_set_detected")
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_bar_tracker_marker_locked_stage_a_parity(self) -> None:
+        import bar_tracker as bt
+        import cv2
+        import numpy as np
+
+        tmp = Path(tempfile.mkdtemp(prefix="ac_bt_marker_"))
+        try:
+            mp4 = tmp / "smith_marker_125fps.mp4"
+            fps = 12.5
+            w, h = 240, 320
+            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+            vw = cv2.VideoWriter(str(mp4), fourcc, fps, (w, h))
+            roi_cx = int(round(0.81 * w))
+            n_frames = int(round(26.0 * fps))
+            for fi in range(n_frames):
+                t = fi / fps
+                fr = np.zeros((h, w, 3), dtype=np.uint8)
+                fr[:, :] = (28, 28, 30)
+                if 5.0 <= t <= 20.0:
+                    y_norm = 0.48 - 0.14 * np.sin(2.0 * np.pi * (t - 5.0) / 1.5)
+                else:
+                    y_norm = 0.48
+                cy = int(round(y_norm * h))
+                # Draw bright chartreuse-green marker strip for HSV detector
+                cv2.rectangle(fr, (roi_cx - 10, cy - 5), (roi_cx + 10, cy + 5), (40, 245, 190), -1)
+                vw.write(fr)
+            vw.release()
+
+            sa = bt._scan_stage_a_candidates(
+                mp4,
+                "smith_bar",
+                bt.STATION_ROIS["smith_bar"],
+                fps,
+                w,
+                h,
+                min_reps=2.5,
+                use_nvdec=False,
+                stage_a_width=56,
+            )
+            self.assertIsNotNone(sa)
+            assert sa is not None
+            self.assertTrue(sa["markerUsed"])
+            self.assertGreaterEqual(len(sa["candidates"]), 1)
+            self.assertGreaterEqual(sa["candidates"][0]["repCount"], 6.0)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

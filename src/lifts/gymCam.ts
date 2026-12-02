@@ -240,7 +240,8 @@ class GymCamController {
   clockOffsetMs = 0;
   armed: { sessionId: string; exUid: string; setId: string; startEpochMs: number; camera: string; cameras: string[] } | null = null;
   serverArmedClip: { armedAtMs?: number; camera?: string | null; guest?: boolean; sessionId?: string } | null = null;
-  savingSetId: string | null = null;
+  private savingSets = new Map<string, { cam: string; startedAtMs: number }>();
+  lastAutoClipReason: string | null = null;
   guestArmed: { sessionId: string; startEpochMs: number; camera?: string } | null = null;
   savingGuest = false;
   lastSkippedShort = false;
@@ -250,6 +251,33 @@ class GymCamController {
 
   readonly changed = new Emitter<void>();
   readonly clipSaved = new Emitter<{ sessionId: string; exUid: string; setId: string; clips: VideoMeta[] }>();
+
+  get savingSetId(): string | null {
+    for (const id of this.savingSets.keys()) return id;
+    return null;
+  }
+
+  private beginSaving(setId: string, cam: string): void {
+    this.savingSets.set(setId, { cam, startedAtMs: Date.now() });
+    this.changed.emit();
+  }
+
+  private endSaving(setId: string): void {
+    if (!this.savingSets.delete(setId)) return;
+    this.changed.emit();
+  }
+
+  savingInfo(setId: string): { cam: string; startedAtMs: number } | null {
+    return this.savingSets.get(setId) ?? null;
+  }
+
+  savingCameras(): string[] {
+    const out: string[] = [];
+    for (const info of this.savingSets.values()) {
+      if (info.cam && !out.includes(info.cam)) out.push(info.cam);
+    }
+    return out;
+  }
 
   baseUrl(): string {
     return (getSettings().gymCamUrl || 'http://192.168.1.152:8766').trim().replace(/\/+$/, '');
@@ -693,7 +721,7 @@ class GymCamController {
 
   async stopAndSaveArmed(s: LiftSession, se: SessionEx, set: LiftSet): Promise<VideoMeta[]> {
     this.lastSkippedShort = false;
-    if (!this.armed || this.armed.setId !== set.id || this.savingSetId === set.id) return [];
+    if (!this.armed || this.armed.setId !== set.id || this.isSaving(set.id)) return [];
     const { startEpochMs: rawStartMs, camera, cameras } = this.armed;
     const rawNowMs = this.serverNowMs();
     if (rawNowMs - rawStartMs < 3000) {
@@ -709,8 +737,7 @@ class GymCamController {
     const effCams = camList.length ? camList : [DEFAULT_FALLBACK_CAM];
     const endMs = Math.max(startMs + 1000, rawNowMs);
     this.armed = null;
-    this.savingSetId = set.id;
-    this.changed.emit();
+    this.beginSaving(set.id, effCams[0]);
     try {
       const exName = lifts.exOrStub(se.exId).name;
       const requestId = `set_${set.id}_${Math.round(startMs)}_${Math.round(endMs)}`;
@@ -737,8 +764,7 @@ class GymCamController {
       this.probeMisses = 0;
       return await this.persistClipsFromRes(s, se, set, res);
     } finally {
-      if (this.savingSetId === set.id) this.savingSetId = null;
-      this.changed.emit();
+      this.endSaving(set.id);
     }
   }
 
@@ -778,23 +804,28 @@ class GymCamController {
     cameras?: string | string[],
     force = false,
   ): Promise<VideoMeta[]> {
-    if (!this.online || (!force && !getSettings().gymCamAutoPr)) return [];
+    if (!this.online || (!force && !getSettings().gymCamAutoPr) || this.isSaving(set.id)) return [];
     const atMs = set.at ?? Date.now();
     const prevLocalAt = this.recentPrevSetAtMs(s, set.id, atMs, 20_000);
     const raw = normalizeCamList(cameras);
     const effCams = raw.length ? raw : [DEFAULT_FALLBACK_CAM];
-    const res = await this.postJson<ClipApiResponse>('/api/clip/auto-pr', {
-      sessionId: s.camSessionId ?? s.id,
-      exId: se.exId,
-      exName: lifts.exOrStub(se.exId).name,
-      setId: set.id,
-      setAtMs: atMs + this.clockOffsetMs,
-      ...(prevLocalAt > 0 ? { prevSetAtMs: prevLocalAt + this.clockOffsetMs } : {}),
-      camera: effCams[0],
-      cameras: effCams,
-      includeAudio: true,
-    }, 45_000);
-    return this.persistClipsFromRes(s, se, set, res);
+    this.beginSaving(set.id, effCams[0]);
+    try {
+      const res = await this.postJson<ClipApiResponse>('/api/clip/auto-pr', {
+        sessionId: s.camSessionId ?? s.id,
+        exId: se.exId,
+        exName: lifts.exOrStub(se.exId).name,
+        setId: set.id,
+        setAtMs: atMs + this.clockOffsetMs,
+        ...(prevLocalAt > 0 ? { prevSetAtMs: prevLocalAt + this.clockOffsetMs } : {}),
+        camera: effCams[0],
+        cameras: effCams,
+        includeAudio: true,
+      }, 90_000);
+      return await this.persistClipsFromRes(s, se, set, res);
+    } finally {
+      this.endSaving(set.id);
+    }
   }
 
   /**
@@ -807,6 +838,7 @@ class GymCamController {
     set: LiftSet,
     cameras?: string | string[],
   ): Promise<VideoMeta[]> {
+    this.lastAutoClipReason = null;
     if (
       !this.online
       || !getSettings().gymCamAutoClipUnarmed
@@ -832,23 +864,35 @@ class GymCamController {
     const prevLocalAt = this.recentPrevSetAtMs(s, set.id, atMs, 15_000);
     const raw = normalizeCamList(cameras);
     const effCams = raw.length ? raw : [DEFAULT_FALLBACK_CAM];
-    const res = await this.postJson<ClipApiResponse>('/api/clip/auto-recent', {
-      sessionId: s.camSessionId ?? s.id,
-      exId: se.exId,
-      exName: ex.name,
-      equip: ex.equip,
-      exType: ex.type,
-      setId: set.id,
-      setAtMs: atMs + this.clockOffsetMs,
-      ...(prevLocalAt > 0 ? { prevSetAtMs: prevLocalAt + this.clockOffsetMs } : {}),
-      ...(ex.type === 'time' && set.r ? { holdSec: set.r } : {}),
-      camera: effCams[0],
-      cameras: effCams,
-      includeAudio: true,
-      trackPolicy: policy,
-    }, 60_000);
-    if (!res || res.skipped) return [];
-    return this.persistClipsFromRes(s, se, set, res);
+    this.beginSaving(set.id, effCams[0]);
+    try {
+      const res = await this.postJson<ClipApiResponse>('/api/clip/auto-recent', {
+        sessionId: s.camSessionId ?? s.id,
+        exId: se.exId,
+        exName: ex.name,
+        equip: ex.equip,
+        exType: ex.type,
+        setId: set.id,
+        setAtMs: atMs + this.clockOffsetMs,
+        ...(prevLocalAt > 0 ? { prevSetAtMs: prevLocalAt + this.clockOffsetMs } : {}),
+        ...(ex.type === 'time' && set.r ? { holdSec: set.r } : {}),
+        camera: effCams[0],
+        cameras: effCams,
+        includeAudio: true,
+        trackPolicy: policy,
+      }, 120_000);
+      if (!res) {
+        this.lastAutoClipReason = 'timeout';
+        return [];
+      }
+      if (res.skipped) {
+        this.lastAutoClipReason = res.reason || 'no_set_detected';
+        return [];
+      }
+      return await this.persistClipsFromRes(s, se, set, res);
+    } finally {
+      this.endSaving(set.id);
+    }
   }
 
   async listBursts(

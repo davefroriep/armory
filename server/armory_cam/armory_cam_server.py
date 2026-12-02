@@ -6303,13 +6303,47 @@ class ArmoryCamService:
                     inferred_names.update(ring_inf)
                     added_fallback = True
 
+            if active_slug and active_slug not in entry_ids and (self.tapes_root / active_slug).is_dir():
+                act_dir = self.tapes_root / active_slug
+                act_motion_map = self._motion_scores_for_session(active_slug, slug, canon_name, cam)
+                act_tape_dirs = [act_dir / media_slug]
+                if slug != media_slug:
+                    act_tape_dirs.append(act_dir / slug)
+                for tape_cam_dir in act_tape_dirs:
+                    if not tape_cam_dir.exists():
+                        continue
+                    for p in sorted(tape_cam_dir.glob("seg_*.ts")):
+                        if p.name in by_key:
+                            continue
+                        m = act_motion_map.get(p.name)
+                        s_ms = m[0] if m else (parse_segment_start_ms(p.name) or 0)
+                        e_ms = m[1] if m else (s_ms + 3000)
+                        if e_ms < start_ms - 5000 or s_ms > end_ms + 5000:
+                            continue
+                        eng = m[2] if m else 0.0
+                        by_key[p.name] = SegmentInfo(
+                            path=p,
+                            start_ms=s_ms,
+                            end_ms=e_ms,
+                            energy=eng,
+                            camera=canon_name,
+                            kind="w",
+                            session_id=active_slug,
+                        )
+                        if not m:
+                            inferred_names.add(p.name)
+                        added_fallback = True
+
             day_ids: list[str] = []
+            day_compacts: set[str] = set()
             for ts_ms in (start_ms, end_ms):
                 if ts_ms > 0:
                     try:
-                        m_id = f"motion_{datetime.fromtimestamp(ts_ms / 1000.0).strftime('%Y-%m-%d')}"
+                        dt_s = datetime.fromtimestamp(ts_ms / 1000.0).strftime("%Y-%m-%d")
+                        m_id = f"motion_{dt_s}"
                     except (OSError, OverflowError, ValueError):
                         continue
+                    day_compacts.add(dt_s.replace("-", ""))
                     if m_id not in day_ids and m_id not in entry_ids:
                         day_ids.append(m_id)
             for m_id in day_ids:
@@ -6344,6 +6378,45 @@ class ArmoryCamService:
                         if not m:
                             inferred_names.add(p.name)
                         added_fallback = True
+
+            if any_dir_exists and self.tapes_root.is_dir() and day_compacts:
+                skip_ids = set(entry_ids) | set(day_ids) | ({active_slug} if active_slug else set())
+                try:
+                    other_dirs = [d for d in self.tapes_root.iterdir() if d.is_dir() and d.name not in skip_ids]
+                except OSError:
+                    other_dirs = []
+                for o_dir in other_dirs:
+                    o_tape_dirs = [o_dir / media_slug]
+                    if slug != media_slug:
+                        o_tape_dirs.append(o_dir / slug)
+                    o_motion_map: dict[str, tuple[int, int, float]] | None = None
+                    for tape_cam_dir in o_tape_dirs:
+                        if not tape_cam_dir.exists():
+                            continue
+                        for day_c in day_compacts:
+                            for p in sorted(tape_cam_dir.glob(f"seg_{day_c}_*.ts")):
+                                if p.name in by_key:
+                                    continue
+                                if o_motion_map is None:
+                                    o_motion_map = self._motion_scores_for_session(o_dir.name, slug, canon_name, cam)
+                                m = o_motion_map.get(p.name)
+                                s_ms = m[0] if m else (parse_segment_start_ms(p.name) or 0)
+                                e_ms = m[1] if m else (s_ms + 3000)
+                                if e_ms < start_ms - 5000 or s_ms > end_ms + 5000:
+                                    continue
+                                eng = m[2] if m else 0.0
+                                by_key[p.name] = SegmentInfo(
+                                    path=p,
+                                    start_ms=s_ms,
+                                    end_ms=e_ms,
+                                    energy=eng,
+                                    camera=canon_name,
+                                    kind="w",
+                                    session_id=o_dir.name,
+                                )
+                                if not m:
+                                    inferred_names.add(p.name)
+                                added_fallback = True
 
             if added_fallback:
                 ordered = self._reconcile_inferred_segments(sorted(by_key.values(), key=lambda s: s.start_ms), inferred_names)
@@ -9128,6 +9201,7 @@ class ArmoryCamService:
         hold_sec: int | None = None,
         equip: str | None = None,
         ex_name: str | None = None,
+        shared_scan_path: Path | None = None,
     ) -> tuple[int, int] | None:
         m = (method or "").strip().lower()
         if not m or m == "none":
@@ -9137,12 +9211,36 @@ class ArmoryCamService:
             return (max(0, set_at_ms - (dur_s + 10) * 1000), set_at_ms + 2000)
         if cam_cfg is None:
             return None
+        if m == "motion":
+            samples = self.session_samples(session_id)
+            sub_samples = [sm for sm in samples if sm.get("camera") == cam_cfg.name]
+            bursts = cluster_motion_bursts(
+                sub_samples,
+                threshold=cam_cfg.motion_threshold,
+                camera=cam_cfg.name,
+                resolve_overlap=False,
+            )
+            valid_bursts = [
+                b for b in bursts
+                if float(b.get("durationSec") or 0.0) >= 6.0
+                and int(b.get("endMs") or 0) >= win_s
+                and int(b.get("endMs") or 0) <= set_at_ms + 5000
+            ]
+            if not valid_bursts:
+                return None
+            last_b = valid_bursts[-1]
+            s_ms = max(win_s, int(last_b["startMs"]) - 2000)
+            e_ms = min(set_at_ms + 3000, int(last_b["endMs"]) + 2000)
+            return (s_ms, e_ms) if e_ms - s_ms >= 6000 else None
 
         clean_sid = safe_slug(session_id or "ring", "ring")
-        scan_fps = 5.0 if m in ("pose_v2", "pose_db") else 25.0
-        scan_tmp = self.previews_root / f".auto_recent_{clean_sid[:14]}_{uuid.uuid4().hex[:8]}.mp4"
+        scan_fps = 5.0 if m in ("pose_v2", "pose_db") else 12.5
+        own_scan = shared_scan_path is None
+        scan_tmp = shared_scan_path or (self.previews_root / f".auto_recent_{clean_sid[:14]}_{uuid.uuid4().hex[:8]}.mp4")
         try:
-            if not self._encode_smart_scan_clip(cam_cfg, session_id, win_s, win_e, scan_tmp, scan_fps=scan_fps):
+            if own_scan and not self._encode_smart_scan_clip(cam_cfg, session_id, win_s, win_e, scan_tmp, scan_fps=scan_fps):
+                return None
+            if not scan_tmp.is_file():
                 return None
             if m == "pose_v2":
                 blk = detect_lift_bounds_in_video(scan_tmp, sample_hz=2.5)
@@ -9176,7 +9274,8 @@ class ArmoryCamService:
                     valid.append((s_ms, e_ms))
             return valid[-1] if valid else None
         finally:
-            scan_tmp.unlink(missing_ok=True)
+            if own_scan:
+                scan_tmp.unlink(missing_ok=True)
 
     def auto_clip_recent(
         self,
@@ -9193,14 +9292,17 @@ class ArmoryCamService:
         include_audio: bool = True,
         track_policy: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Track 3 unarmed set auto-clipper respecting per-exercise `TrackPolicy` (`primary` -> `fallback` -> `none`)."""
+        """Track 3 unarmed set auto-clipper respecting per-exercise `TrackPolicy` (`primary` -> `fallback` -> `motion`)."""
+        t0 = time.perf_counter()
         pol = track_policy if isinstance(track_policy, dict) else {}
         primary = str(pol.get("primary") or "marker_bar").strip().lower()
         fb_raw = str(pol.get("fallback") or ("none" if primary == "none" else "pose_v2")).strip().lower()
         audit = bool(pol.get("audit", False))
         if primary == "none":
+            self.log.info("auto_clip_recent skipped sid=%s ex=%s reason=policy_none", session_id, ex_name)
             return {"ok": True, "skipped": True, "reason": "policy_none"}
         if prev_set_at_ms is not None and 0 <= (set_at_ms - int(prev_set_at_ms)) < 15_000:
+            self.log.info("auto_clip_recent skipped sid=%s ex=%s reason=batch_check", session_id, ex_name)
             return {"ok": True, "skipped": True, "reason": "batch_check"}
 
         clean_cams = [str(c).strip() for c in cameras if isinstance(c, str) and str(c).strip()]
@@ -9212,34 +9314,64 @@ class ArmoryCamService:
             )
 
         win_e = int(set_at_ms) + 3000
-        prev_bound = (int(prev_set_at_ms) - 5000) if prev_set_at_ms else (int(set_at_ms) - 135_000)
-        win_s = max(0, max(int(set_at_ms) - 135_000, min(int(set_at_ms) - 60_000, prev_bound)))
+        prev_bound = (int(prev_set_at_ms) - 5000) if prev_set_at_ms else (int(set_at_ms) - 95_000)
+        win_s = max(0, max(int(set_at_ms) - 95_000, min(int(set_at_ms) - 60_000, prev_bound)))
         if win_e - win_s < 40_000:
             win_s = max(0, win_e - 60_000)
 
         methods: list[str] = [primary]
-        if fb_raw and fb_raw != "none" and fb_raw != primary:
+        if fb_raw and fb_raw != "none" and fb_raw not in methods:
             methods.append(fb_raw)
+        if primary != "timer_window" and "motion" not in methods:
+            methods.append("motion")
 
+        cv_methods = [m for m in methods if m not in ("none", "timer_window", "motion")]
         bounds: tuple[int, int] | None = None
         method_used = ""
-        for meth in methods:
-            bounds = self._detect_window_for_method(
-                meth,
-                session_id=session_id,
-                cam_cfg=cam_cfg,
-                win_s=win_s,
-                win_e=win_e,
-                set_at_ms=int(set_at_ms),
-                hold_sec=hold_sec,
-                equip=equip,
-                ex_name=ex_name,
-            )
-            if bounds is not None:
-                method_used = meth
-                break
+        shared_scan: Path | None = None
+        if cv_methods and cam_cfg is not None:
+            clean_sid = safe_slug(session_id or "ring", "ring")
+            scan_fps = 5.0 if all(m in ("pose_v2", "pose_db") for m in cv_methods) else 12.5
+            cand_scan = self.previews_root / f".auto_recent_{clean_sid[:14]}_{uuid.uuid4().hex[:8]}.mp4"
+            if self._encode_smart_scan_clip(cam_cfg, session_id, win_s, win_e, cand_scan, scan_fps=scan_fps):
+                shared_scan = cand_scan
+            else:
+                cand_scan.unlink(missing_ok=True)
+
+        try:
+            for meth in methods:
+                if meth in cv_methods and cam_cfg is None:
+                    continue
+                if meth in cv_methods and shared_scan is None and getattr(self._detect_window_for_method, "__func__", None) is ArmoryCamService._detect_window_for_method:
+                    continue
+                bounds = self._detect_window_for_method(
+                    meth,
+                    session_id=session_id,
+                    cam_cfg=cam_cfg,
+                    win_s=win_s,
+                    win_e=win_e,
+                    set_at_ms=int(set_at_ms),
+                    hold_sec=hold_sec,
+                    equip=equip,
+                    ex_name=ex_name,
+                    shared_scan_path=shared_scan,
+                )
+                if bounds is not None:
+                    method_used = meth
+                    break
+        finally:
+            if shared_scan is not None:
+                shared_scan.unlink(missing_ok=True)
 
         if bounds is None:
+            self.log.info(
+                "auto_clip_recent skipped sid=%s ex=%s cams=%s methods=%s elapsed=%.2fs reason=no_set_detected",
+                session_id,
+                ex_name,
+                clean_cams or ([cam_cfg.name] if cam_cfg else []),
+                methods,
+                time.perf_counter() - t0,
+            )
             return {"ok": True, "skipped": True, "reason": "no_set_detected"}
 
         start_ms, end_ms = bounds
@@ -9255,7 +9387,25 @@ class ArmoryCamService:
             include_audio=include_audio,
         )
         if not clips:
+            self.log.info(
+                "auto_clip_recent skipped sid=%s ex=%s cams=%s method=%s elapsed=%.2fs reason=no_segments",
+                session_id,
+                ex_name,
+                target_cams,
+                method_used,
+                time.perf_counter() - t0,
+            )
             return {"ok": True, "skipped": True, "reason": "no_segments"}
+        self.log.info(
+            "auto_clip_recent saved %d clip(s) sid=%s ex=%s cams=%s method=%s elapsed=%.2fs files=%s",
+            len(clips),
+            session_id,
+            ex_name,
+            target_cams,
+            method_used,
+            time.perf_counter() - t0,
+            [c.get("fileName") for c in clips],
+        )
         return {
             **clips[0],
             "clips": clips,

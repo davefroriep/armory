@@ -445,6 +445,7 @@ def _run_flow_pass(
     store_grays: bool = True,
     mag_thresh: float = 0.30,
     axis: str = "y",
+    skip_flow_when_marker_locked: bool = False,
 ) -> tuple[list[np.ndarray], list[float], list[float], list[tuple[float, float] | None]]:
     """Run Farneback primary-axis flow (vertical `'y'` or horizontal `'x'`) and neon marker detection across ROI frames."""
     grays: list[np.ndarray] = []
@@ -453,18 +454,22 @@ def _run_flow_pass(
     marker_pts: list[tuple[float, float] | None] = []
 
     prev_gray: np.ndarray | None = None
-    flow: np.ndarray | None = None
     min_px = max(8, int(0.008 * roi_w * roi_h))
     use_x = axis == "x"
+    marker_hits = 0
 
     for fi, small_bgr in enumerate(frame_iter):
         small_gray = cv2.GaussianBlur(cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY), (3, 3), 0)
         if store_grays:
             grays.append(small_gray)
         times.append(fi / fps)
-        marker_pts.append(_detect_marker_centroid(small_bgr))
+        mpt = _detect_marker_centroid(small_bgr)
+        marker_pts.append(mpt)
+        if mpt is not None:
+            marker_hits += 1
 
-        if prev_gray is None:
+        marker_locked = skip_flow_when_marker_locked and fi >= 40 and mpt is not None and (marker_hits / float(fi + 1)) >= 0.92
+        if prev_gray is None or marker_locked:
             v_list.append(0.0)
         else:
             flow = cv2.calcOpticalFlowFarneback(
@@ -554,6 +559,7 @@ def _stream_roi_pass(
     store_grays: bool = True,
     min_frames: int = 20,
     axis: str = "y",
+    skip_flow_when_marker_locked: bool = False,
 ) -> tuple[str, int, int, list[np.ndarray], list[float], list[float], list[tuple[float, float] | None]]:
     x0, y0, x1, y1, crop_w, crop_h, roi_w, roi_h = _compute_roi_geometry(fw, fh, roi, target_w=target_w)
     mag_thr = 0.30 * (float(roi_w) / 80.0)
@@ -584,6 +590,7 @@ def _stream_roi_pass(
             store_grays=store_grays,
             mag_thresh=mag_thr,
             axis=axis,
+            skip_flow_when_marker_locked=skip_flow_when_marker_locked,
         )
         if len(times) >= min_frames:
             decoder = "nvdec"
@@ -611,6 +618,7 @@ def _stream_roi_pass(
             store_grays=store_grays,
             mag_thresh=mag_thr,
             axis=axis,
+            skip_flow_when_marker_locked=skip_flow_when_marker_locked,
         )
     return decoder, roi_w, roi_h, grays, times, vy_list, marker_pts
 
@@ -689,25 +697,28 @@ def extract_equipment_track(
 
     ext: list[tuple[int, float, str]] = []
     best_cov = -1.0
+    stroke_px = 0.0
     for prom in min_proms:
         cand = _zigzag_extrema_1d(y_detrend, times_arr, min_prom=prom)
-        if (len(cand) - 1) * 0.5 >= min_reps:
-            span_t = float(times_arr[cand[-1][0]] - times_arr[cand[0][0]])
-            cov = (len(cand) - 1) * span_t
-            if cov > best_cov:
-                best_cov = cov
-                ext = cand
+        if len(cand) < 6 or (len(cand) - 1) * 0.5 < min_reps:
+            continue
+        amps = [abs(cand[k][1] - cand[k - 1][1]) for k in range(1, len(cand))]
+        cand_stroke = float(np.median(amps)) if amps else 0.0
+        if cand_stroke < min_stroke_px:
+            continue
+        span_t = float(times_arr[cand[-1][0]] - times_arr[cand[0][0]])
+        cov = (len(cand) - 1) * span_t
+        if cov > best_cov:
+            best_cov = cov
+            ext = cand
+            stroke_px = cand_stroke
 
     rep_count = max(0.0, (len(ext) - 1) * 0.5)
-    if rep_count < min_reps or len(ext) < 6:
+    if rep_count < min_reps or len(ext) < 6 or stroke_px < min_stroke_px:
         return None
 
     first_rep_idx = int(ext[0][0])
     last_rep_idx = int(ext[-1][0])
-    amps = [abs(ext[k][1] - ext[k - 1][1]) for k in range(1, len(ext))]
-    stroke_px = float(np.median(amps)) if amps else 0.0
-    if stroke_px < min_stroke_px:
-        return None
 
     # Auto-lock onto active equipment pixels inside [first_rep_idx .. last_rep_idx]
     step = max(1, (last_rep_idx - first_rep_idx) // 45)
@@ -1036,7 +1047,7 @@ def _scan_stage_a_candidates(
     window_dur_sec: float | None = None,
     axis: str | None = None,
 ) -> dict[str, Any] | None:
-    min_frames = max(20, int(round(fps * 4.0)))
+    min_frames = max(12, int(round(fps * 4.0)))
     eff_axis = _station_axis(station, roi, axis)
     decoder, roi_w, _roi_h, _grays, times, vy_list, marker_pts = _stream_roi_pass(
         p,
@@ -1051,35 +1062,60 @@ def _scan_stage_a_candidates(
         store_grays=False,
         min_frames=min_frames,
         axis=eff_axis,
+        skip_flow_when_marker_locked=True,
     )
     n = len(times)
     if n < min_frames:
         return None
+    valid_m = [pt for pt in marker_pts if pt is not None]
+    marker_used = len(valid_m) >= int(0.75 * n)
+    if not marker_used and len(valid_m) >= 40:
+        decoder, roi_w, _roi_h, _grays, times, vy_list, marker_pts = _stream_roi_pass(
+            p,
+            fps,
+            fw,
+            fh,
+            roi,
+            target_w=max(36, int(stage_a_width)),
+            use_nvdec=use_nvdec,
+            window_start_sec=window_start_sec,
+            window_dur_sec=window_dur_sec,
+            store_grays=False,
+            min_frames=min_frames,
+            axis=eff_axis,
+            skip_flow_when_marker_locked=False,
+        )
+        n = len(times)
+        if n < min_frames:
+            return None
+        valid_m = [pt for pt in marker_pts if pt is not None]
+        marker_used = len(valid_m) >= int(0.75 * n)
+
     dur = float(times[-1] + (1.0 / fps))
     times_arr = np.asarray(times, dtype=np.float64)
     scale_to_80 = 80.0 / float(max(1, roi_w))
+    smooth_win = max(3, int(round(0.2 * fps)) | 1)
+    fps_norm = float(fps) / 25.0
 
-    valid_m = [pt for pt in marker_pts if pt is not None]
-    marker_used = len(valid_m) >= int(0.75 * n)
     if marker_used:
         pres_i = np.array([i for i, pt in enumerate(marker_pts) if pt is not None], dtype=np.float64)
         coord_idx = 0 if eff_axis == "x" else 1
         my = np.interp(np.arange(n, dtype=np.float64), pres_i, np.array([marker_pts[int(i)][coord_idx] * scale_to_80 for i in pres_i]))
         y_raw = my - np.median(my)
-        y_smooth = _boxcar_smooth(y_raw, win=5)
-        y_detrend = y_smooth - _rolling_median(y_smooth, int(round(fps * 4.0)))
+        y_smooth = _boxcar_smooth(y_raw, win=smooth_win)
+        y_detrend = y_smooth - _rolling_median(y_smooth, max(5, int(round(fps * 4.0))))
         min_proms = (10.0, 7.0, 4.5)
         min_stroke_px = 8.0
     else:
         y_cum = np.cumsum(np.asarray(vy_list, dtype=np.float64) * scale_to_80)
-        y_smooth = _boxcar_smooth(y_cum, win=5)
-        y_detrend = y_smooth - _rolling_median(y_smooth, int(round(fps * 3.0)))
+        y_smooth = _boxcar_smooth(y_cum, win=smooth_win)
+        y_detrend = y_smooth - _rolling_median(y_smooth, max(5, int(round(fps * 3.0))))
         min_proms = (10.0, 7.0)
         min_stroke_px = 45.0 if "cable" in station else 13.5
 
-    vel_raw = np.abs(np.gradient(y_smooth)) if marker_used else (np.abs(np.asarray(vy_list, dtype=np.float64)) * scale_to_80)
-    vel_smooth = _boxcar_smooth(vel_raw, win=max(5, int(round(0.4 * fps)) | 1))
-    flat_run_frames = max(25, int(round(2.2 * fps)))
+    vel_raw = (np.abs(np.gradient(y_smooth)) if marker_used else (np.abs(np.asarray(vy_list, dtype=np.float64)) * scale_to_80)) * fps_norm
+    vel_smooth = _boxcar_smooth(vel_raw, win=max(3, int(round(0.4 * fps)) | 1))
+    flat_run_frames = max(12, int(round(2.2 * fps)))
     is_flat = vel_smooth <= 0.40
 
     def _split_run_on_flat_gaps(run: list[tuple[int, float, str]]) -> list[list[tuple[int, float, str]]]:
@@ -1163,7 +1199,7 @@ def detect_bar_lifts_multi(
     post_pad_sec: float = 0.25,
     min_reps: float = 2.5,
     use_nvdec: bool = True,
-    stage_a_width: int = 80,
+    stage_a_width: int = 56,
     window_start_sec: float = 0.0,
     window_dur_sec: float | None = None,
     axis: str | None = None,

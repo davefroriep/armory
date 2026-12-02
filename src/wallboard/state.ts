@@ -70,6 +70,7 @@ export function buildWallboardState(now = Date.now()): WallboardState {
   const s = lifts.active;
   const camArmed = gymCam.armed;
   const camGuest = gymCam.guestArmed;
+  const savingCams = gymCam.savingCameras().map(shortCamLabel).filter(Boolean);
   const camSaving = !!gymCam.savingSetId || gymCam.savingGuest;
   const camera: WallboardCameraState | null = (camArmed || camGuest || camSaving)
     ? {
@@ -80,7 +81,7 @@ export function buildWallboardState(now = Date.now()): WallboardState {
           ? (camGuest.camera ? [shortCamLabel(camGuest.camera)] : [])
           : camArmed
             ? (camArmed.cameras.length ? camArmed.cameras : [camArmed.camera]).map(shortCamLabel).filter(Boolean)
-            : [],
+            : savingCams,
         ...(camGuest?.startEpochMs || camArmed?.startEpochMs
           ? { startedAtMs: camGuest?.startEpochMs ?? camArmed?.startEpochMs }
           : {}),
@@ -93,14 +94,19 @@ export function buildWallboardState(now = Date.now()): WallboardState {
       const cam = camArmed.camera || camArmed.cameras[0] || '';
       return cam ? { state: 'rec', setId: set.id, camera: shortCamLabel(cam), liveUrl: gymCam.streamUrl(cam) } : null;
     }
-    if (gymCam.isSaving(set.id) && lastLiveClip?.setId === set.id && lastLiveClip.cam) {
-      if (!lastLiveClip.savedAtMs) lastLiveClip.savedAtMs = now;
-      return {
-        state: 'saving',
-        setId: set.id,
-        camera: shortCamLabel(lastLiveClip.cam),
-        freezeUrl: gymCam.croppedSnapshotUrl(lastLiveClip.cam, lastLiveClip.savedAtMs),
-      };
+    if (gymCam.isSaving(set.id)) {
+      const savingInfo = gymCam.savingInfo(set.id);
+      const fallback = lastLiveClip?.setId === set.id ? lastLiveClip : null;
+      const cam = savingInfo?.cam || fallback?.cam || '';
+      if (cam) {
+        const ts = savingInfo?.startedAtMs || (fallback ? (fallback.savedAtMs ||= now) : now);
+        return {
+          state: 'saving',
+          setId: set.id,
+          camera: shortCamLabel(cam),
+          freezeUrl: gymCam.croppedSnapshotUrl(cam, ts),
+        };
+      }
     }
     for (const vid of set.vids ?? []) {
       const m = lifts.videos.get(vid);

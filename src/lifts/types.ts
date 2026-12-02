@@ -17,6 +17,7 @@ export type TrackMethod =
   | 'pose_v2'
   | 'pose_db'
   | 'timer_window'
+  | 'motion'
   | 'none';
 
 export interface TrackPolicy {

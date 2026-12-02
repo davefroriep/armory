@@ -1216,12 +1216,13 @@ describe('Wave 2 lifting logic & PR parity', () => {
     expect(defaultTrackPolicyFor(LIBRARY_BY_ID.get('lat-pulldown')!)).toEqual({ primary: 'marker_cable', fallback: 'pose_v2' });
     expect(defaultTrackPolicyFor(LIBRARY_BY_ID.get('dumbbell-curl')!)).toEqual({ primary: 'pose_db', fallback: 'none', audit: true });
     expect(defaultTrackPolicyFor(LIBRARY_BY_ID.get('deadlift')!)).toEqual({ primary: 'marker_bar', fallback: 'pose_v2' });
+    expect(defaultTrackPolicyFor({ id: 'leg-machine-sit-up', name: 'Leg machine sit up', equip: 'bw', type: 'bodyweight' })).toEqual({ primary: 'pose_v2', fallback: 'motion', audit: true });
     expect(
       resolveTrackPolicy(LIBRARY_BY_ID.get('seated-cable-row'), { track: { primary: 'marker_cable', fallback: 'pose_v2' } }),
     ).toEqual({ primary: 'marker_cable', fallback: 'pose_v2' });
   });
 
-  it('emits gymCam.clipSaved when autoClipRecent attaches a clip so autoPlayback works on unarmed check-offs', async () => {
+  it('marks set yellow saving synchronously on autoClipRecent and clears saving + records skip reason', async () => {
     const se = buildExercise('lat-pulldown', 2, null);
     se.sets[0].done = true;
     se.sets[0].at = Date.now();
@@ -1246,30 +1247,56 @@ describe('Wave 2 lifting logic & PR parity', () => {
     const spySave = vi.spyOn(lifts, 'saveSession').mockImplementation(() => {});
     updateSettings({ gymCamAutoClipUnarmed: true });
     gymCam.online = true;
-    globalThis.fetch = (async () => ({
-      ok: true,
-      json: async () => ({
-        ok: true,
-        clips: [{
-          lanUrl: '/clips/2026-12-02/lat_auto.mp4',
-          fileName: 'lat_auto.mp4',
-          camera: 'Rack Cam',
-          durationSec: 36,
-          startMs: 1000,
-          endMs: 37_000,
-          hasAudio: true,
-        }],
-      }),
-    })) as unknown as typeof fetch;
+
+    let resolveFetch!: (v: unknown) => void;
+    globalThis.fetch = (() => new Promise((r) => { resolveFetch = r; })) as unknown as typeof fetch;
 
     const events: { sessionId: string; exUid: string; setId: string; count: number }[] = [];
-    const off = gymCam.clipSaved.on((ev) => events.push({ sessionId: ev.sessionId, exUid: ev.exUid, setId: ev.setId, count: ev.clips.length }));
+    const offClip = gymCam.clipSaved.on((ev) => events.push({ sessionId: ev.sessionId, exUid: ev.exUid, setId: ev.setId, count: ev.clips.length }));
+    let changeCount = 0;
+    const offChg = gymCam.changed.on(() => { changeCount++; });
     try {
-      const saved = await gymCam.autoClipRecent(sess, se, se.sets[0], ['Rack Cam']);
+      const p1 = gymCam.autoClipRecent(sess, se, se.sets[0], ['Rack Cam']);
+      expect(gymCam.isSaving(se.sets[0].id)).toBe(true);
+      expect(gymCam.savingInfo(se.sets[0].id)?.cam).toBe('Rack Cam');
+      expect(gymCam.savingCameras()).toEqual(['Rack Cam']);
+      expect(changeCount).toBeGreaterThanOrEqual(1);
+
+      resolveFetch({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          clips: [{
+            lanUrl: '/clips/2026-12-02/lat_auto.mp4',
+            fileName: 'lat_auto.mp4',
+            camera: 'Rack Cam',
+            durationSec: 36,
+            startMs: 1000,
+            endMs: 37_000,
+            hasAudio: true,
+          }],
+        }),
+      });
+      const saved = await p1;
       expect(saved).toHaveLength(1);
+      expect(gymCam.isSaving(se.sets[0].id)).toBe(false);
+      expect(gymCam.lastAutoClipReason).toBeNull();
       expect(events).toEqual([{ sessionId: sess.id, exUid: se.uid, setId: se.sets[0].id, count: 1 }]);
+
+      // Verify skip reason populates cleanly & clears saving
+      globalThis.fetch = (async () => ({
+        ok: true,
+        json: async () => ({ ok: true, skipped: true, reason: 'no_set_detected' }),
+      })) as unknown as typeof fetch;
+      se.sets[1].done = true;
+      se.sets[1].at = Date.now() + 25_000;
+      const skipped = await gymCam.autoClipRecent(sess, se, se.sets[1], ['Rack Cam']);
+      expect(skipped).toEqual([]);
+      expect(gymCam.isSaving(se.sets[1].id)).toBe(false);
+      expect(gymCam.lastAutoClipReason).toBe('no_set_detected');
     } finally {
-      off();
+      offClip();
+      offChg();
       spyAdd.mockRestore();
       spySave.mockRestore();
       gymCam.online = prevOnline;
