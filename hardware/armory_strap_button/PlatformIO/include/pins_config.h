@@ -9,7 +9,7 @@
 // Host Identity
 constexpr const char* DEVICE_NAME   = "ArmoryClicker";
 constexpr const char* MDNS_HOSTNAME = "armoryclicker";
-constexpr const char* FW_REVISION   = "Rev v3.2.3";
+constexpr const char* FW_REVISION   = "Rev v3.2.4";
 
 // Static IPv4 matching Verizon CR1000A permanent lease (~250ms wake; auto-fallbacks to DHCP at 2.5s)
 constexpr uint8_t STATIC_IP_OCTETS[4]   = {192, 168, 1, 34};
@@ -29,7 +29,8 @@ constexpr int PIN_RF_SW_CFG = 14;
 // Active-LOW Tactile Switch wired to LP-capable GPIO (0..7 wake ESP32-C6 from deep sleep!)
 constexpr int PIN_BTN1 = 1;    // D1 (GPIO1) -> SW1 Single Button (1x Check / 2x Record / 3x Undo / Hold Voice)
 constexpr int PIN_BTN2 = -1;   // Disabled in v3.0.x (leaves D2/GPIO2 free for INMP441 SCK)
-constexpr int PIN_BATT_ADC = 0; // A0 (GPIO0) -> Optional 2x 200kohm divider from B+ (auto-detected)
+constexpr int PIN_BATT_ADC = 0; // A0 (GPIO0) -> 2x 220kohm divider from B+ (auto-detected)
+constexpr float BATT_ADC_CAL = 1.026f;  // Calibrated on 2x220kohm divider (4.099V raw -> 4.205V CV ceiling)
 constexpr int PIN_LED  = 15;   // Built-in yellow user LED (active LOW; strapping pin -> init post-rescue)
 
 // INMP441 I2S MEMS Microphone (v3.1+, 16 kHz / 16-bit mono, L/R strapped to GND)

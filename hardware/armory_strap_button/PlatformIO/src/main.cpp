@@ -68,12 +68,14 @@ static void readBatteryTelemetry(int& pct, float& volts, const char*& source) {
   int pdMv = analogReadMilliVolts(PIN_BATT_ADC);
   pinMode(PIN_BATT_ADC, INPUT);
   if (pdMv >= 200) {
-    delayMicroseconds(200);
+    delay(1);
+    (void)analogReadMilliVolts(PIN_BATT_ADC);
     uint32_t sumMv = 0;
     for (int i = 0; i < 16; ++i) {
+      delayMicroseconds(250);
       sumMv += analogReadMilliVolts(PIN_BATT_ADC);
     }
-    volts = (sumMv / 16.0f) * 2.0f / 1000.0f;
+    volts = (sumMv / 16.0f) * 2.0f * BATT_ADC_CAL / 1000.0f;
     source = "adc_a0";
     if (volts >= 4.18f) pct = 100;
     else if (volts >= 4.05f) pct = static_cast<int>(85.0f + (volts - 4.05f) * 15.0f / 0.13f);
