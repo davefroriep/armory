@@ -5673,6 +5673,35 @@ class ArmoryCamService:
             pass
         return best
 
+    def _tape_span_ms(self, clean_id: str) -> tuple[int, int] | None:
+        sdir = self.tapes_root / clean_id
+        if not sdir.is_dir():
+            return None
+        min_name: str | None = None
+        max_name: str | None = None
+        try:
+            with os.scandir(sdir) as sub_it:
+                for sub in sub_it:
+                    if not sub.is_dir():
+                        continue
+                    with os.scandir(sub.path) as seg_it:
+                        for f_ent in seg_it:
+                            nm = f_ent.name
+                            if nm.startswith("seg_") and nm.endswith(".ts"):
+                                if min_name is None or nm < min_name:
+                                    min_name = nm
+                                if max_name is None or nm > max_name:
+                                    max_name = nm
+        except OSError:
+            return None
+        if min_name is None or max_name is None:
+            return None
+        s_ms = parse_segment_start_ms(min_name)
+        e_ms = parse_segment_start_ms(max_name)
+        if s_ms is None or e_ms is None:
+            return None
+        return (s_ms, max(s_ms, e_ms) + 3000)
+
     def _resolve_session_entries(self, session_id: str | None, source_filter: str = "all") -> list[tuple[str, str]]:
         raw = str(session_id or "").strip()
         if not raw:
@@ -5742,6 +5771,43 @@ class ArmoryCamService:
         meta = self._tape_meta(clean_id)
         if sf != "all" and meta["kind"] != sf:
             return []
+        if sf == "all" and meta["kind"] == "workout" and (self.tapes_root / clean_id).is_dir():
+            base_span = self._tape_span_ms(clean_id)
+            if base_span is not None:
+                siblings: list[tuple[int, int, str]] = []
+                try:
+                    with os.scandir(self.tapes_root) as root_it:
+                        dirs = [e.name for e in root_it if e.is_dir()]
+                except OSError:
+                    dirs = []
+                for cid in dirs:
+                    if cid == clean_id or cid.startswith("motion_") or cid.startswith("__"):
+                        continue
+                    if self._tape_meta(cid)["kind"] != "workout":
+                        continue
+                    sp = self._tape_span_ms(cid)
+                    if sp is not None:
+                        siblings.append((sp[0], sp[1], cid))
+                if siblings:
+                    cur_s, cur_e = base_span
+                    merged: list[tuple[int, str]] = [(base_span[0], clean_id)]
+                    seen = {clean_id}
+                    gap_ms = 300_000
+                    changed = True
+                    while changed:
+                        changed = False
+                        for o_s, o_e, cid in sorted(siblings):
+                            if cid in seen:
+                                continue
+                            if o_s <= cur_e + gap_ms and o_e >= cur_s - gap_ms:
+                                cur_s = min(cur_s, o_s)
+                                cur_e = max(cur_e, o_e)
+                                merged.append((o_s, cid))
+                                seen.add(cid)
+                                changed = True
+                    if len(merged) > 1:
+                        merged.sort(key=lambda item: item[0])
+                        return [(cid, "workout") for _, cid in merged]
         return [(clean_id, meta["kind"])]
 
     def _load_motion_v2(self, clean_id: str) -> dict[str, Any]:

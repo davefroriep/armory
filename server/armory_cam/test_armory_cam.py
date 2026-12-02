@@ -11368,6 +11368,75 @@ class ShowDirectorTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_contiguous_overlapping_workout_tapes_stitch_in_timeline(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="ac_stitch_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(
+                root_dir=tmp,
+                drive_backup_dir="",
+                voice_autostart=False,
+                share_publish_enabled=False,
+            )
+            t0_ms = int(datetime(2026, 12, 2, 16, 32, 0).timestamp() * 1000)
+
+            def write_seg(sid: str, ts_ms: int) -> None:
+                d = svc.tapes_root / sid / "rack_cam"
+                d.mkdir(parents=True, exist_ok=True)
+                dt = datetime.fromtimestamp(ts_ms / 1000.0)
+                (d / f"seg_{dt.strftime('%Y%m%d_%H%M%S')}.ts").write_bytes(b"ts")
+
+            write_seg("sess_part1", t0_ms)
+            write_seg("sess_part1", t0_ms + 120_000)
+            (svc.tapes_root / "sess_part1" / "session.json").write_text(
+                json.dumps({"sessionId": "sess_part1", "name": "Lower 2", "kind": "workout", "startedMs": t0_ms}),
+                encoding="utf-8",
+            )
+
+            # Second workout tape overlaps / continues 1 min later
+            write_seg("sess_part2", t0_ms + 90_000)
+            write_seg("sess_part2", t0_ms + 600_000)
+            (svc.tapes_root / "sess_part2" / "session.json").write_text(
+                json.dumps({"sessionId": "sess_part2", "name": "Upper 1", "kind": "workout", "startedMs": t0_ms + 90_000}),
+                encoding="utf-8",
+            )
+
+            # Unrelated workout tape 3 hours later must stay separate
+            write_seg("sess_later", t0_ms + 10_800_000)
+            (svc.tapes_root / "sess_later" / "session.json").write_text(
+                json.dumps({"sessionId": "sess_later", "name": "Evening", "kind": "workout", "startedMs": t0_ms + 10_800_000}),
+                encoding="utf-8",
+            )
+
+            clip_ms = t0_ms + 540_000
+            clip_dir = svc.clips_root / "2026-12-02"
+            clip_dir.mkdir(parents=True, exist_ok=True)
+            (clip_dir / "Standing_Calf_Raise_late.mp4").write_bytes(b"mp4")
+            svc.clips_index_path.write_text(json.dumps({
+                "fileName": "Standing_Calf_Raise_late.mp4",
+                "lanUrl": "/clips/2026-12-02/Standing_Calf_Raise_late.mp4",
+                "camera": "Rack Cam",
+                "startMs": clip_ms,
+                "endMs": clip_ms + 30_000,
+                "durationSec": 30,
+                "bytes": 1234,
+            }) + "\n", encoding="utf-8")
+
+            entries = svc._resolve_session_entries("sess_part1")
+            self.assertEqual([cid for cid, _ in entries], ["sess_part1", "sess_part2"])
+
+            tl = svc.tape_timeline("Rack Cam", "sess_part1")
+            self.assertGreaterEqual(tl["maxMs"], t0_ms + 603_000)
+            self.assertIn("Standing_Calf_Raise_late.mp4", [c["fileName"] for c in tl["savedClips"]])
+
+            tl_missing = svc.tape_timeline("Rack Cam", "expired-sess")
+            self.assertEqual(tl_missing["segmentCount"], 0)
+            self.assertEqual(tl_missing["savedClips"], [])
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()
