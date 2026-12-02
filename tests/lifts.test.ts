@@ -10,8 +10,8 @@ import { buildBoostcampSessions } from '../src/lifts/boostcampSeed';
 import {
   addSet, buildExercise, canLog, collectUnfinishedItems, camsForExercise, defaultCamsForExercise, DEFAULT_FALLBACK_CAM,
   driveUrlFor, editReps, editWeight, effectiveRestAuto, elapsedSessionSec, estimateActiveSessionSec, hasSessionActivity, inferredCamForExercise,
-  isSessionPaused, isSessionStarted, labels, midSuperset, newSet, normalizeCamList, pauseSessionClock,
-  preferredCamForExercise, prevSetFor, pruneUnlogged, removeExerciseAt, removeLastSet, resetSessionClock, resolveTrackPolicy, resumeSessionClock, routineFromSession,
+  isSessionPaused, isSessionStarted, isSetDriftedFromRx, labels, midSuperset, newSet, normalizeCamList, pauseSessionClock,
+  preferredCamForExercise, prevSetFor, pruneUnlogged, removeExerciseAt, removeLastSet, resetSessionClock, resetSetToRx, resolveTrackPolicy, resumeSessionClock, routineFromSession,
   setPrimaryCam, setSessionElapsedSec, startSessionClock, supersetGroups, swapExercise, toggleAssignedCam, toggleDone,
 } from '../src/lifts/logic';
 import {
@@ -1014,18 +1014,20 @@ describe('Boostcamp history seed & SBD rep maxes', () => {
 });
 
 describe('Wave 2 lifting logic & PR parity', () => {
-  it('protects prescribed ramp sets with rxLock, unlocks only the edited set, and clears rx on swapExercise', () => {
+  it('protects anchored milestone sets with anchor/rxLock and clears rx on swapExercise', () => {
     const se = buildExercise('barbell-bench-press', 3, null, false, undefined, {
       rx: {
         setsRx: [
           { loadLb: 135, reps: 8 },
-          { loadLb: 155, reps: 6 },
-          { loadLb: 175, reps: 4 },
+          { loadLb: 155, reps: 6, anchor: true },
+          { loadLb: 175, reps: 4, anchor: true },
         ],
       },
       unit: 'lb',
     });
-    expect(se.sets.every((s) => s.rxLock === true)).toBe(true);
+    expect(se.sets[0].anchor).toBeUndefined();
+    expect(se.sets[1].anchor).toBe(true);
+    expect(se.sets[2].rxLock).toBe(true);
     editWeight(se, 0, fromDisplay(145, 'lb'));
     expect(se.sets[0].rxLock).toBeUndefined();
     expect(Math.round(toDisplay(se.sets[1].w!, 'lb'))).toBe(155);
@@ -1034,7 +1036,7 @@ describe('Wave 2 lifting logic & PR parity', () => {
 
     swapExercise(se, 'dumbbell-bench-press', null);
     expect(se.rx).toBeUndefined();
-    expect(se.sets.every((s) => !s.rxLock)).toBe(true);
+    expect(se.sets.every((s) => !s.rxLock && !s.anchor)).toBe(true);
   });
 
   it('clears orphaned superset flags in removeExerciseAt and pruneUnlogged', () => {
@@ -1144,7 +1146,7 @@ describe('Wave 2 lifting logic & PR parity', () => {
     expect(straightRx.sets[1].wSrc).toBe('carry');
     expect(straightRx.sets[1].rSrc).toBe('rx');
 
-    // 3. Ascending RPE / ramped progression locks remaining sets to Rx
+    // 3. Universal delta-shift on prescribed ascending RPE without needing ramp flag
     const rpeRamp = buildExercise('barbell-bench-press', 3, null, false, undefined, {
       rx: {
         setsRx: [
@@ -1155,38 +1157,53 @@ describe('Wave 2 lifting logic & PR parity', () => {
       },
       unit: 'lb',
     });
-    expect(rpeRamp.sets.every((s) => s.rxLock === true && s.wSrc === 'rx')).toBe(true);
+    expect(rpeRamp.sets.every((s) => s.wSrc === 'rx' && s.rxW != null && s.rxR === 10)).toBe(true);
     editWeight(rpeRamp, 0, fromDisplay(235, 'lb'));
-    expect(Math.round(toDisplay(rpeRamp.sets[1].w!, 'lb'))).toBe(235);
+    expect(Math.round(toDisplay(rpeRamp.sets[1].w!, 'lb'))).toBe(245);
+    expect(Math.round(toDisplay(rpeRamp.sets[2].w!, 'lb'))).toBe(255);
+    expect(rpeRamp.sets[1].wSrc).toBe('carry');
+    expect(isSetDriftedFromRx(rpeRamp.sets[1])).toBe(true);
+
+    // Logging Set 1 leaves shifted ramp weights & prescribed reps intact
+    expect(toggleDone(rpeRamp, 0, exOf('barbell-bench-press'))).toBe(true);
+    expect(Math.round(toDisplay(rpeRamp.sets[1].w!, 'lb'))).toBe(245);
+    expect(Math.round(toDisplay(rpeRamp.sets[2].w!, 'lb'))).toBe(255);
+
+    // Adjusting Set 2 back down 245 -> 235 snaps Set 2 & Set 3 cleanly back to original Rx!
+    editWeight(rpeRamp, 1, fromDisplay(235, 'lb'));
     expect(Math.round(toDisplay(rpeRamp.sets[2].w!, 'lb'))).toBe(245);
-    expect(rpeRamp.sets[1].wSrc).toBe('rx');
     expect(rpeRamp.sets[2].wSrc).toBe('rx');
+    expect(isSetDriftedFromRx(rpeRamp.sets[2])).toBe(false);
   });
 
-  it('delta-shifts subsequent locked sets on explicit rx.ramp progressions and resolves TrackPolicy defaults', () => {
-    const rampEx = buildExercise('barbell-bench-press', 3, null, false, undefined, {
+  it('isolates warm-ups & anchor peak singles from delta-shift, supports resetSetToRx, and resolves TrackPolicy defaults', () => {
+    const heavyDay = buildExercise('low-bar-squat', 4, null, false, undefined, {
       rx: {
-        ramp: true,
         setsRx: [
-          { loadLb: 225, reps: 10, rpe: 7 },
-          { loadLb: 235, reps: 10, rpe: 8 },
-          { loadLb: 245, reps: 10, rpe: 9 },
+          { loadLb: 135, reps: 10, kind: 'w' },
+          { loadLb: 225, reps: 5, kind: 'w' },
+          { loadLb: 315, reps: 3, kind: 'w' },
+          { loadLb: 365, reps: 1, anchor: true },
         ],
       },
       unit: 'lb',
     });
-    expect(rampEx.sets.every((s) => s.rxLock === true)).toBe(true);
-    // Edit Set 1 from 225 -> 235 (+10 lb): Sets 2 & 3 delta-shift to 245 & 255
-    editWeight(rampEx, 0, fromDisplay(235, 'lb'));
-    expect(Math.round(toDisplay(rampEx.sets[1].w!, 'lb'))).toBe(245);
-    expect(Math.round(toDisplay(rampEx.sets[2].w!, 'lb'))).toBe(255);
-    expect(rampEx.sets[1].wSrc).toBe('carry');
-    expect(rampEx.sets[2].wSrc).toBe('carry');
-    expect(rampEx.sets[1].rxLock).toBe(true);
-    // Edit Set 2 back down 245 -> 235 (-10 lb): Set 3 shifts down 255 -> 245 while Set 1 stays 235
-    editWeight(rampEx, 1, fromDisplay(235, 'lb'));
-    expect(Math.round(toDisplay(rampEx.sets[0].w!, 'lb'))).toBe(235);
-    expect(Math.round(toDisplay(rampEx.sets[2].w!, 'lb'))).toBe(245);
+    // Tweaking warm-up jump does NOT alter 365x1 anchored peak set
+    editWeight(heavyDay, 1, fromDisplay(185, 'lb'));
+    expect(Math.round(toDisplay(heavyDay.sets[3].w!, 'lb'))).toBe(365);
+    expect(heavyDay.sets[3].wSrc).toBe('rx');
+
+    // Drifting and resetting a prescribed working set restores original rxW & rxR
+    const straight = buildExercise('barbell-bench-press', 3, null, false, undefined, {
+      rx: { loadLb: 225, reps: 10 },
+      unit: 'lb',
+    });
+    editWeight(straight, 0, fromDisplay(245, 'lb'));
+    expect(isSetDriftedFromRx(straight.sets[1])).toBe(true);
+    expect(resetSetToRx(straight, 1)).toBe(true);
+    expect(Math.round(toDisplay(straight.sets[1].w!, 'lb'))).toBe(225);
+    expect(straight.sets[1].wSrc).toBe('rx');
+    expect(isSetDriftedFromRx(straight.sets[1])).toBe(false);
 
     // TrackPolicy defaults + ExRow override
     expect(defaultTrackPolicyFor(LIBRARY_BY_ID.get('plank')!)).toEqual({ primary: 'none' });

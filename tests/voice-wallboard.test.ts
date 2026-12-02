@@ -1409,4 +1409,101 @@ describe('Wave 2 Wallboard & Voice bounds hardening', () => {
     });
     expect(wbPrev.clipStyle).toBe('preview');
   });
+
+  it('emits quiet rxDriftText only on active drifted sets and hides duplicate Last pill on pure Prev boxes', () => {
+    expect(WALLBOARD_HTML).toContain('.s-rx-drift');
+    const prevBench: SessionEx = {
+      uid: 'prev-b',
+      exId: 'barbell-bench-press',
+      sets: [
+        mkSet(225, 10, { id: 'pb1', done: true, at: 500_000 }),
+        mkSet(225, 10, { id: 'pb2', done: true, at: 600_000 }),
+      ],
+    };
+
+    // 1. Pure prev active box matches last set -> lastBenchmark suppressed cleanly; no rxDriftText
+    const prevOnlySess: LiftSession = {
+      id: 's-prev-dedup',
+      name: 'Upper 1',
+      routineId: null,
+      eventId: null,
+      startMs: 1_000_000,
+      endMs: null,
+      status: 'active',
+      started: true,
+      exs: [{
+        uid: 'u1',
+        exId: 'barbell-bench-press',
+        sets: [
+          mkSet(225, 10, { id: 'sp1', done: false, wAuto: true, rAuto: true, wSrc: 'prev', rSrc: 'prev' }),
+          mkSet(225, 10, { id: 'sp2', done: false, wAuto: true, rAuto: true, wSrc: 'prev', rSrc: 'prev' }),
+        ],
+      }],
+      rpe: null,
+      bwKg: null,
+    };
+    const wbDedup = buildWallboardSnapshot({
+      now: 1_005_000,
+      settings: { hrMax: 180, recoveryHrPct: 72, voiceEnabled: false, voiceWakeWord: 'armory', queue: defaultQueueState() },
+      unit: 'lb',
+      hr: { bpm: 110, fresh: true, recentPoints: [] },
+      voice: { listening: true, armed: false, banner: null, cursor: null },
+      cardioSnap: null,
+      holdSnap: null,
+      activeSession: prevOnlySess,
+      elapsedSec: 60,
+      rest: null,
+      todayItems: [],
+      routines: PHASE1_ROUTINES,
+      exOf,
+      prevOf: () => prevBench,
+    });
+    expect(wbDedup.lift!.stage!.stations[0].lastBenchmark).toBe('');
+    expect(wbDedup.lift!.stage!.stations[0].sets[0].rxDriftText).toBeUndefined();
+
+    // 2. Active set delta-shifted from rxW shows quiet Rx drift pill while queued drifted set does not
+    const rxkg = (lbv: number) => lbv * 0.45359237;
+    const rxDriftSess: LiftSession = {
+      id: 's-rx-drift',
+      name: 'Upper 1',
+      routineId: null,
+      eventId: null,
+      startMs: 1_000_000,
+      endMs: null,
+      status: 'active',
+      started: true,
+      exs: [{
+        uid: 'u2',
+        exId: 'barbell-bench-press',
+        sets: [
+          mkSet(235, 10, { id: 'rd1', done: true, at: 1_004_000, rxW: rxkg(225), rxR: 10 }),
+          mkSet(245, 10, { id: 'rd2', done: false, wAuto: true, rAuto: true, wSrc: 'carry', rSrc: 'rx', rxW: rxkg(235), rxR: 10 }),
+          mkSet(255, 10, { id: 'rd3', done: false, wAuto: true, rAuto: true, wSrc: 'carry', rSrc: 'rx', rxW: rxkg(245), rxR: 10 }),
+        ],
+      }],
+      rpe: null,
+      bwKg: null,
+    };
+    const wbDrift = buildWallboardSnapshot({
+      now: 1_005_000,
+      settings: { hrMax: 180, recoveryHrPct: 72, voiceEnabled: false, voiceWakeWord: 'armory', queue: defaultQueueState() },
+      unit: 'lb',
+      hr: { bpm: 110, fresh: true, recentPoints: [] },
+      voice: { listening: true, armed: false, banner: null, cursor: null },
+      cardioSnap: null,
+      holdSnap: null,
+      activeSession: rxDriftSess,
+      elapsedSec: 60,
+      rest: null,
+      todayItems: [],
+      routines: PHASE1_ROUTINES,
+      exOf,
+      prevOf: () => prevBench,
+    });
+    expect(wbDrift.lift!.stage!.stations[0].lastBenchmark).toBe('225×10 lb');
+    expect(wbDrift.lift!.stage!.stations[0].sets[1].state).toBe('active');
+    expect(wbDrift.lift!.stage!.stations[0].sets[1].rxDriftText).toBe('Rx 235 lb');
+    expect(wbDrift.lift!.stage!.stations[0].sets[2].state).toBe('queued');
+    expect(wbDrift.lift!.stage!.stations[0].sets[2].rxDriftText).toBeUndefined();
+  });
 });

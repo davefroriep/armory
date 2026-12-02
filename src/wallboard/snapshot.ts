@@ -106,6 +106,8 @@ export interface WallboardSetSlot {
   wSource?: 'logged' | 'rx' | 'carry' | 'prev' | 'empty';
   rSource?: 'logged' | 'rx' | 'carry' | 'prev' | 'empty';
   rpeText: string;
+  /** Quiet Rx reminder shown ONLY on active row when delta-shifted/edited away from prescribed rxW/rxR. */
+  rxDriftText?: string;
   hasPrev: boolean;
   prevText: string;
 }
@@ -368,7 +370,7 @@ function formatSetSlot(
     if (val == null) return 'empty';
     if (!auto) return 'logged';
     if (src) return src;
-    return (hasRxLoad || !!x.rxLock) ? 'rx' : 'prev';
+    return (hasRxLoad || !!x.rxW || !!x.rxLock) ? 'rx' : 'prev';
   };
   const wSource = fieldSource(x.w, x.wAuto, x.wSrc);
   const rSource = fieldSource(x.r, x.rAuto, x.rSrc);
@@ -383,6 +385,19 @@ function formatSetSlot(
           : (wSource === 'rx' || rSource === 'rx')
             ? 'rx'
             : 'prev';
+
+  let rxDriftText: string | undefined;
+  if (!x.done && state === 'active') {
+    const wDrifted = x.rxW != null && (x.w == null || Math.abs(x.w - x.rxW) >= 0.1);
+    const rDrifted = x.rxR != null && x.r !== x.rxR;
+    if (wDrifted && rDrifted) {
+      rxDriftText = `Rx ${fmtKg(x.rxW!)} ${u} × ${x.rxR}`;
+    } else if (wDrifted) {
+      rxDriftText = `Rx ${fmtKg(x.rxW!)} ${u}`;
+    } else if (rDrifted) {
+      rxDriftText = `Rx ${ex.type === 'time' ? `${x.rxR}s` : `${x.rxR} reps`}`;
+    }
+  }
 
   return {
     label,
@@ -400,6 +415,7 @@ function formatSetSlot(
     wSource,
     rSource,
     rpeText: x.rpe != null ? `@${x.rpe}` : '',
+    ...(rxDriftText ? { rxDriftText } : {}),
     hasPrev: !!prev,
     prevText: prev ? setText(prev, ex, u) : '',
   };
@@ -545,7 +561,26 @@ function buildLiftStage(
     const prevSe = inp.prevOf(se);
     const firstOpenIdx = se.sets.findIndex((x) => !x.done);
     const refIdx = isActive ? curPtr.setIdx : Math.max(0, firstOpenIdx);
-    const lastBenchmark = formatPrevBenchmark(prevSe, se, ex, refIdx, u);
+    const prevRef = prevSe
+      ? (prevSetFor(prevSe, se, refIdx)
+          ?? [...prevSe.sets].reverse().find((x) => x.done && x.kind !== 'w')
+          ?? [...prevSe.sets].reverse().find((x) => x.done))
+      : null;
+    const rawLast = formatPrevBenchmark(prevSe, se, ex, refIdx, u);
+    const activeSet = se.sets[refIdx];
+    const activeMatchesPrev = !!(
+      activeSet
+      && !activeSet.done
+      && activeSet.rxW == null
+      && activeSet.rxR == null
+      && prevRef
+      && activeSet.wAuto
+      && activeSet.rAuto
+      && (activeSet.wSrc ?? 'prev') === 'prev'
+      && (activeSet.rSrc ?? 'prev') === 'prev'
+      && setText(activeSet, ex, u) === setText(prevRef, ex, u)
+    );
+    const lastBenchmark = activeMatchesPrev ? '' : rawLast;
 
     let wc = 0;
     const sets: WallboardSetSlot[] = se.sets.map((x, idx) => {
@@ -556,7 +591,7 @@ function buildLiftStage(
           ? 'active'
           : 'queued';
       const prev = prevSetFor(prevSe, se, idx);
-      const hasRxLoad = !!(rx.prescribedSets?.[idx]?.wKg != null || x.rxLock);
+      const hasRxLoad = !!(rx.prescribedSets?.[idx]?.wKg != null || x.rxW != null || x.rxLock);
       return formatSetSlot(x, setLab, state, ex, rx, prev, u, isActive && idx === curPtr.setIdx, inp.clipOf?.(x) ?? null, hasRxLoad);
     });
 

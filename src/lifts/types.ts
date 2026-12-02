@@ -76,6 +76,11 @@ export interface LiftSet {
   /** Provenance of auto-filled weight/reps ('prev' = last session, 'rx' = program target, 'carry' = forward-filled today). */
   wSrc?: SetValSource;
   rSrc?: SetValSource;
+  /** Immutable original prescribed load (kg) / reps when initialized from a program prescription. */
+  rxW?: number | null;
+  rxR?: number | null;
+  /** Protects heavy singles/doubles/triples or fixed milestone sets from delta-shifting when earlier sets change. */
+  anchor?: boolean;
   /** Protects prescribed per-set ramps/targets from being overwritten by forward-fill from an earlier set. */
   rxLock?: boolean;
   /** Epoch ms the set was logged. */
@@ -89,6 +94,8 @@ export interface SetRxSpec {
   loadKg?: number;
   rpe?: number;
   kind?: SetKind;
+  /** Marks this set as immune to automatic delta-shifting from earlier working sets. */
+  anchor?: boolean;
 }
 
 export interface ExerciseRx {

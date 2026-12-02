@@ -9,7 +9,7 @@ export interface CoachPrescription {
 
 export interface ResolvedPrescription extends CoachPrescription {
   roadmapLine: string;
-  prescribedSets: { wKg: number | null; r: number | null; kind?: SetKind }[] | null;
+  prescribedSets: { wKg: number | null; r: number | null; kind?: SetKind; anchor?: boolean }[] | null;
 }
 
 interface Phase1Spec {
@@ -157,7 +157,7 @@ export function resolvePrescription(
           wKg = roundLoadKg(ref1RmKg * (sp.pct / 100), unit);
         }
         const r = sp.reps ?? (typeof rx.reps === 'number' ? rx.reps : null);
-        return { wKg, r, kind: sp.kind ?? 'n' };
+        return { wKg, r, kind: sp.kind ?? 'n', ...(sp.anchor ? { anchor: true } : {}) };
       })
     : null;
 

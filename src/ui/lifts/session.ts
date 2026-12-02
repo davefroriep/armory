@@ -4,8 +4,8 @@ import { computePRBaseline, computeSessionPRs, sessionStats } from '../../lifts/
 import { advanceCursorAfterLog, jumpToExerciseCursor, resolveTargetSet } from '../../lifts/cursor';
 import {
   addSet, buildExercise, camsForExercise, canLog, collectUnfinishedItems, DEFAULT_CAM_OPTIONS, DEFAULT_FALLBACK_CAM,
-  deleteSet, editReps, editWeight, hasLogged, isSessionPaused, isSessionStarted, labels, midSuperset,
-  prevSetFor, removeExerciseAt, removeLastSet, secondsSinceLastSet, setPrimaryCam, supersetGroups, swapExercise,
+  deleteSet, editReps, editWeight, hasLogged, isSessionPaused, isSessionStarted, isSetDriftedFromRx, labels, midSuperset,
+  prevSetFor, removeExerciseAt, removeLastSet, resetSetToRx, secondsSinceLastSet, setPrimaryCam, supersetGroups, swapExercise,
   toggleAssignedCam, toggleDone,
 } from '../../lifts/logic';
 import { setKeepScreenOn } from '../../native/service';
@@ -972,6 +972,11 @@ function build(root: HTMLElement, id?: string): () => void {
     const canCustomCam = !edit && gymCam.online && !set.done && !gymCam.isArmed(set.id) && !gymCam.isSaving(set.id);
     const vids = (): string => (set.vids ?? []).map((v) => lifts.videos.get(v)).filter(Boolean)
       .map((v) => `<button class="vthumb" data-play="${v!.id}" style="${v!.thumb ? `background-image:url(${v!.thumb})` : ''}"><i>▶</i></button>`).join('');
+    const canResetRx = !set.done && isSetDriftedFromRx(set);
+    const rxDesc = [
+      set.rxW != null ? `${fmtKg(set.rxW)} ${unit()}` : '',
+      set.rxR != null ? (ex.type === 'time' ? `${set.rxR}s` : `${set.rxR}`) : '',
+    ].filter(Boolean).join(' × ');
     let sh!: Sheet;
     let resolveClosed: () => void = () => {};
     const closed = new Promise<void>((res) => { resolveClosed = res; });
@@ -983,6 +988,7 @@ function build(root: HTMLElement, id?: string): () => void {
       <div class="vrow"><div id="sv" class="vthumbs">${vids()}</div></div>
       ${canCustomCam ? '<button class="btn big" type="button" data-vcustom>Record Custom Camera…</button>' : ''}
       <button class="btn big" type="button" data-vmanage>Link or Record Video…</button>
+      ${canResetRx ? `<button class="btn big" type="button" data-resetrx>Reset to Rx (${esc(rxDesc)})</button>` : ''}
       <button class="btn danger big" data-del ${se.sets.length <= 1 ? 'disabled' : ''}>Delete set</button>
       <button class="btn primary big" data-ok>Done</button>`, { onClose: resolveClosed });
     const q = (x: string): HTMLElement => sh.body.querySelector<HTMLElement>(x)!;
@@ -1027,6 +1033,10 @@ function build(root: HTMLElement, id?: string): () => void {
         }
         await openSetVideoSheet({ session: s, se, set }, setLabel);
         draw();
+      } else if (t.closest('[data-resetrx]')) {
+        resetSetToRx(se, i);
+        sh.close();
+        toast(`Reset to Rx · ${rxDesc}`);
       } else if (t.closest('[data-del]')) {
         const snap = snapshot();
         deleteSet(se, i);

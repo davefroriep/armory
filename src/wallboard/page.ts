@@ -144,6 +144,7 @@ export const WALLBOARD_HTML = `<!doctype html>
   .s-queued.rx { color:#7dd3fc; font-style:normal; font-weight:800; }
   .st-card.single .s-queued { font-size:clamp(20px,2.2vw,30px); }
   .s-rpe { font-size:clamp(13px,1.35vw,18px); font-weight:800; color:#fde68a; background:rgba(245,158,11,.14); border:1px solid rgba(245,158,11,.35); padding:2px 8px; border-radius:999px; white-space:nowrap; flex-shrink:0; }
+  .s-rx-drift { font-size:clamp(12px,1.2vw,16px); font-weight:700; color:rgba(125,211,252,.88); background:rgba(56,189,248,.1); border:1px solid rgba(56,189,248,.34); padding:2px 9px; border-radius:999px; white-space:nowrap; flex-shrink:0; }
   .slot-box { padding:4px 12px; border-radius:9px; font-size:clamp(19px,2.15vw,30px); font-weight:800; letter-spacing:.01em; line-height:1.15; white-space:nowrap; }
   .s-row.active .slot-box { padding:5px 14px; font-size:clamp(24px,2.65vw,37px); }
   .st-card.single .slot-box { padding:6px 16px; font-size:clamp(23px,2.6vw,36px); }
@@ -304,6 +305,7 @@ export const WALLBOARD_HTML = `<!doctype html>
     .s-logged { font-size:clamp(16px,2.75vh,23px); }
     .st-card.single .s-logged { font-size:clamp(18px,3.1vh,26px); }
     .s-queued { font-size:clamp(14px,2.2vh,18px); }
+    .s-rx-drift { font-size:clamp(10px,1.65vh,13px); padding:2px 7px; }
     .vbar { padding:4px 9px; gap:6px; }
     .vbar-l { font-size:clamp(10.5px,1.7vh,13px); }
     .vchip { padding:3px 7px; font-size:clamp(10.5px,1.75vh,13.5px); }
@@ -710,7 +712,8 @@ function render(st) {
     const rTxt = slot.repsVal || slot.repsPlaceholder;
     const slotsHtml = (showWeightBox ? '<span class="' + wCls + '">' + esc(wTxt) + '</span><span class="s-x">×</span>' : '')
       + '<span class="' + rCls + '">' + esc(rTxt) + '</span>'
-      + (slot.rpeText ? '<span class="s-rpe">' + esc(slot.rpeText) + '</span>' : '');
+      + (slot.rpeText ? '<span class="s-rpe">' + esc(slot.rpeText) + '</span>' : '')
+      + (slot.rxDriftText ? '<span class="s-rx-drift">' + esc(slot.rxDriftText) + '</span>' : '');
     return '<div class="s-row active"><span class="s-tag">▶ ' + esc(tagTxt) + '</span>'
       + '<div class="s-slots">' + slotsHtml + '</div>'
       + '<span class="wb-chk active"></span></div>';

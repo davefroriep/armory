@@ -101,22 +101,12 @@ export function buildExercise(
         { rx, sets: nSets, base1RmKg: opts.base1RmKg, unit: opts.unit },
       )
     : null;
-  const isPrescribedRamp = !!rx?.ramp || (() => {
-    const ps = resolved?.prescribedSets?.filter((p) => (p.kind ?? 'n') !== 'w') ?? [];
-    if (ps.length <= 1) return false;
-    const weights = new Set(ps.map((p) => (p.wKg != null ? Math.round(p.wKg * 10) : null)));
-    const reps = new Set(ps.map((p) => p.r ?? null));
-    const rpes = new Set(
-      (rx?.setsRx ?? [])
-        .filter((p) => (p.kind ?? 'n') !== 'w')
-        .map((p) => p.rpe ?? null),
-    );
-    return weights.size > 1 || reps.size > 1 || rpes.size > 1;
-  })();
   const sets = resolved?.prescribedSets?.length
     ? resolved.prescribedSets.map((ps) => ({
         ...newSet(ps.kind ?? 'n', ps.wKg, ps.r, true, 'rx'),
-        ...(isPrescribedRamp ? { rxLock: true } : {}),
+        ...(ps.wKg != null ? { rxW: ps.wKg } : {}),
+        ...(ps.r != null ? { rxR: ps.r } : {}),
+        ...(ps.anchor ? { anchor: true, rxLock: true } : {}),
       }))
     : Array.from({ length: Math.max(1, nSets) }, () => newSet());
   const se: SessionEx = { uid: uid(), exId, sets, ...(ss ? { ss } : {}), ...(slot != null ? { slot } : {}), ...(rx ? { rx } : {}) };
@@ -127,23 +117,49 @@ export function buildExercise(
   return se;
 }
 
+/** True when a set has drifted away from its original prescribed `rxW` / `rxR` numbers. */
+export function isSetDriftedFromRx(s: LiftSet): boolean {
+  if (s.rxW != null && (s.w == null || Math.abs(s.w - s.rxW) >= 0.1)) return true;
+  if (s.rxR != null && s.r !== s.rxR) return true;
+  return false;
+}
+
+/** Restores a set back to its original programmed `rxW` / `rxR` targets (and `rx` provenance). */
+export function resetSetToRx(se: SessionEx, idx: number): boolean {
+  const s = se.sets[idx];
+  if (!s || (s.rxW == null && s.rxR == null)) return false;
+  if (s.rxW != null) {
+    s.w = s.rxW;
+    s.wAuto = true;
+    s.wSrc = 'rx';
+  }
+  if (s.rxR != null) {
+    s.r = s.rxR;
+    s.rAuto = true;
+    s.rSrc = 'rx';
+  }
+  if (s.anchor) s.rxLock = true;
+  else delete s.rxLock;
+  return true;
+}
+
 /**
- * Boostcamp-style forward fill: values entered (or accepted) in set `from` flow into the later sets that
- * are still untouched suggestions. Warm-ups and rx-locked ramp sets neither push nor receive.
+ * Boostcamp-style forward fill for non-prescribed sets: values entered (or accepted) in set `from`
+ * flow into later untouched suggestion sets without clobbering anchored or Rx-prescribed slots.
  */
 export function forward(se: SessionEx, from: number, fields: { w?: boolean; r?: boolean }): void {
   const src = se.sets[from];
   if (!src || src.kind === 'w') return;
   for (let j = from + 1; j < se.sets.length; j++) {
     const t = se.sets[j];
-    if (t.done || t.kind === 'w' || t.rxLock) continue;
-    if (fields.w && (t.wAuto || t.w == null)) {
+    if (t.done || t.kind === 'w' || t.anchor || t.rxLock) continue;
+    if (fields.w && t.rxW == null && (t.wAuto || t.w == null)) {
       t.w = src.w;
       t.wAuto = src.w != null;
       if (src.w != null) t.wSrc = 'carry';
       else delete t.wSrc;
     }
-    if (fields.r && (t.rAuto || t.r == null)) {
+    if (fields.r && t.rxR == null && (t.rAuto || t.r == null)) {
       t.r = src.r;
       t.rAuto = src.r != null;
       if (src.r != null) t.rSrc = 'carry';
@@ -158,20 +174,33 @@ export function editWeight(se: SessionEx, idx: number, w: number | null): void {
   s.w = w;
   s.wAuto = false;
   delete s.wSrc;
-  if (se.rx?.ramp && s.kind !== 'w' && prevW != null && w != null) {
+  delete s.rxLock;
+  const hasRxChain = s.rxW != null || se.sets.slice(idx + 1).some((t) => !t.done && t.kind !== 'w' && t.rxW != null);
+  if (s.kind !== 'w' && prevW != null && w != null && hasRxChain) {
     const delta = w - prevW;
     if (Math.abs(delta) > 1e-4) {
       for (let j = idx + 1; j < se.sets.length; j++) {
         const t = se.sets[j];
-        if (t.done || t.kind === 'w' || !t.rxLock || t.w == null) continue;
-        t.w = Math.max(0, t.w + delta);
-        t.wAuto = true;
-        t.wSrc = 'carry';
+        if (t.done || t.kind === 'w' || t.anchor || t.rxLock) continue;
+        if (t.wAuto && t.rxW != null && t.w != null) {
+          const nextW = Math.max(0, t.w + delta);
+          if (Math.abs(nextW - t.rxW) < 0.05) {
+            t.w = t.rxW;
+            t.wSrc = 'rx';
+          } else {
+            t.w = nextW;
+            t.wSrc = 'carry';
+          }
+        } else if (t.wAuto || t.w == null) {
+          t.w = w;
+          t.wAuto = true;
+          t.wSrc = 'carry';
+        }
       }
     }
+  } else {
+    forward(se, idx, { w: true });
   }
-  delete s.rxLock;
-  forward(se, idx, { w: true });
 }
 
 export function editReps(se: SessionEx, idx: number, r: number | null): void {
