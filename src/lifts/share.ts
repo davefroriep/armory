@@ -1,4 +1,6 @@
 import { isNative } from '../native/service';
+import { getSettings } from '../store/settings';
+import { hrZone, ZONE_COLOR } from '../ui/hr';
 import { isWorking, sessionStats, setVolumeKg, type ExOf, type PRHit } from './calc';
 import { fmtDuration, fmtVolume, sessionPRs, setText, shortLine, topSet } from './summary';
 import { fmtNum, liftSettings, toDisplay, type Unit } from './settings';
@@ -205,6 +207,7 @@ export interface LiftShareModel {
   prCount: number;
   rpe: number | null;
   hr: LiftShareHr | null;
+  hrMax: number;
   rows: LiftShareRow[];
   extraCount: number;
 }
@@ -263,6 +266,39 @@ function fitFontSize(
   return minPx;
 }
 
+/** Zone color for a given HR relative to hrMax, matching Armory Fit HR zone colors. */
+export function hrZoneColor(hr: number, hrMax: number): string {
+  const safeMax = hrMax > 0 ? hrMax : 180;
+  return ZONE_COLOR[hrZone(hr, safeMax).z] || MUT;
+}
+
+function drawDualZoneHr(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  avg: number,
+  max: number,
+  hrMax: number,
+  maxPx: number,
+  minPx: number,
+  maxWidth: number,
+): void {
+  const avgTxt = String(avg);
+  const sepTxt = ' / ';
+  const maxTxt = String(max);
+  const px = fitFontSize(ctx, `${avgTxt}${sepTxt}${maxTxt}`, 800, maxPx, minPx, maxWidth);
+  ctx.font = font(800, px);
+  let cx = x;
+  ctx.fillStyle = hrZoneColor(avg, hrMax);
+  ctx.fillText(avgTxt, cx, y);
+  cx += ctx.measureText(avgTxt).width;
+  ctx.fillStyle = '#64748b';
+  ctx.fillText(sepTxt, cx, y);
+  cx += ctx.measureText(sepTxt).width;
+  ctx.fillStyle = hrZoneColor(max, hrMax);
+  ctx.fillText(maxTxt, cx, y);
+}
+
 /** Build the pure data model for the strength lift share card. */
 export function buildLiftShareModel(
   s: LiftSession,
@@ -271,11 +307,13 @@ export function buildLiftShareModel(
     exOf?: ExOf;
     prs?: Map<string, PRHit>;
     hr?: LiftShareHr | null;
+    hrMax?: number;
   },
 ): LiftShareModel {
   const unit = args?.unit ?? liftSettings().unit;
   const exOf = args?.exOf ?? lifts.exOrStub;
   const prsMap = args?.prs ?? lifts.prs();
+  const hrMax = args?.hrMax && args.hrMax > 0 ? args.hrMax : (getSettings().hrMax || 180);
   const st = sessionStats(s, exOf);
   const prs = sessionPRs(s, prsMap);
   const d = new Date(s.startMs);
@@ -347,6 +385,7 @@ export function buildLiftShareModel(
     prCount: prs.count,
     rpe: s.rpe ?? null,
     hr,
+    hrMax,
     rows,
     extraCount,
   };
@@ -436,12 +475,24 @@ export function drawShareCard(ctx: CanvasRenderingContext2D, m: LiftShareModel):
   ctx.fillText(trunc(ctx, m.title, W - PAD * 2), PAD, 234);
 
   // 4 Hero Stat Tiles
-  interface Tile { label: string; val: string; sub: string; color: string }
+  interface Tile {
+    label: string;
+    val: string;
+    sub: string;
+    color: string;
+    dualHr?: { avg: number; max: number };
+  }
   const liftWord = m.exercises === 1 ? 'lift' : 'lifts';
   const tile4: Tile = m.prCount > 0
     ? { label: 'PRs', val: String(m.prCount), sub: m.prCount === 1 ? 'new record' : 'new records', color: '#fbbf24' }
     : m.hr
-      ? { label: 'HEART RATE', val: `${m.hr.avg} / ${m.hr.max}`, sub: 'avg / max bpm', color: '#ff5c85' }
+      ? {
+          label: 'HEART RATE',
+          val: `${m.hr.avg} / ${m.hr.max}`,
+          sub: `avg / max · Z${hrZone(m.hr.max, m.hrMax).z} peak`,
+          color: hrZoneColor(m.hr.max, m.hrMax),
+          dualHr: { avg: m.hr.avg, max: m.hr.max },
+        }
       : { label: 'REPS', val: String(m.reps), sub: 'working reps', color: ACCENT };
 
   const tiles: Tile[] = [
@@ -468,10 +519,14 @@ export function drawShareCard(ctx: CanvasRenderingContext2D, m: LiftShareModel):
     ctx.font = font(800, 20);
     ctx.fillText(t.label, x + 20, tileY + 38);
 
-    const valPx = fitFontSize(ctx, t.val, 800, 48, 28, tw - 38);
-    ctx.fillStyle = t.color;
-    ctx.font = font(800, valPx);
-    ctx.fillText(t.val, x + 20, tileY + 96);
+    if (t.dualHr) {
+      drawDualZoneHr(ctx, x + 20, tileY + 96, t.dualHr.avg, t.dualHr.max, m.hrMax, 48, 28, tw - 38);
+    } else {
+      const valPx = fitFontSize(ctx, t.val, 800, 48, 28, tw - 38);
+      ctx.fillStyle = t.color;
+      ctx.font = font(800, valPx);
+      ctx.fillText(t.val, x + 20, tileY + 96);
+    }
 
     ctx.fillStyle = '#94a3b8';
     ctx.font = font(600, 18);

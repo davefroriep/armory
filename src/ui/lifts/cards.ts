@@ -196,8 +196,8 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
            <button class="chipbtn" type="button" data-pnav="1" aria-label="Next clip">›</button>
          </div>
          <div class="shl-pv-spds">
+           <button class="chipbtn" type="button" data-pspd="0.5">0.5×</button>
            <button class="chipbtn on" type="button" data-pspd="1">1×</button>
-           <button class="chipbtn" type="button" data-pspd="1.5">1.5×</button>
            <button class="chipbtn" type="button" data-pspd="2">2×</button>
          </div>
          <button class="chipbtn" type="button" data-pmute>🔇 Muted</button>

@@ -602,15 +602,21 @@ export function drawCardioShareCard(ctx: CanvasRenderingContext2D, m: CardioShar
   ctx.fillText(trunc(ctx, m.title, W - PAD * 2), PAD, 240);
 
   // 4 Hero Stat Tiles
-  interface Tile { label: string; val: string; sub: string; color: string }
+  interface Tile { label: string; val: string; sub: string; color: string; parts?: [string, string][] }
+  const zoneCol = (hr: number): string => (hr > 0 && m.hrMaxCfg > 0 ? ZONE_COLOR[hrZone(hr, m.hrMaxCfg).z] || '#fff' : '#fff');
+  const dualHrParts = (): [string, string][] => [
+    [String(m.avgHr), zoneCol(m.avgHr)],
+    [' / ', '#64748b'],
+    [String(m.maxHr), zoneCol(m.maxHr)],
+  ];
   let tiles: Tile[];
   if (isHrOnly) {
     const z45Sec = m.hrZones[3] + m.hrZones[4];
     const z23Sec = m.hrZones[1] + m.hrZones[2];
     tiles = [
       { label: 'TIME', val: fmtMs(m.durationSec), sub: m.packLb ? `${m.packLb} lb pack` : 'Outdoor HR', color: '#fbbf24' },
-      { label: 'AVG HR', val: m.hasHr ? `${m.avgHr}` : '--', sub: m.hasHr ? `${Math.round((m.avgHr / m.hrMaxCfg) * 100)}% HRmax` : 'No HR strap', color: '#ff5c85' },
-      { label: 'MAX HR', val: m.hasHr ? `${m.maxHr}` : '--', sub: m.hasHr ? `${Math.round((m.maxHr / m.hrMaxCfg) * 100)}% of ${m.hrMaxCfg}` : '--', color: '#fff' },
+      { label: 'AVG HR', val: m.hasHr ? `${m.avgHr}` : '--', sub: m.hasHr ? `${Math.round((m.avgHr / m.hrMaxCfg) * 100)}% HRmax · Z${hrZone(m.avgHr, m.hrMaxCfg).z}` : 'No HR strap', color: m.hasHr ? zoneCol(m.avgHr) : '#94a3b8' },
+      { label: 'MAX HR', val: m.hasHr ? `${m.maxHr}` : '--', sub: m.hasHr ? `${Math.round((m.maxHr / m.hrMaxCfg) * 100)}% of ${m.hrMaxCfg} · Z${hrZone(m.maxHr, m.hrMaxCfg).z}` : '--', color: m.hasHr ? zoneCol(m.maxHr) : '#94a3b8' },
       m.distanceM
         ? { label: 'DISTANCE', val: `${fmtMiles(m.distanceM)} mi`, sub: `${fmtPace(paceSecPerMile(m.durationSec, m.distanceM))} /mi pace`, color: '#fbbf24' }
         : z45Sec >= 60
@@ -622,7 +628,7 @@ export function drawCardioShareCard(ctx: CanvasRenderingContext2D, m: CardioShar
     tiles = [
       { label: 'AVG POWER', val: `${m.avgW} W`, sub: `${Math.round((m.avgW / m.ftp) * 100)}% FTP · NP ${m.npW}W`, color: '#4ade80' },
       m.hasHr
-        ? { label: 'AVG / MAX HR', val: `${m.avgHr} / ${m.maxHr}`, sub: `${Math.round((m.maxHr / m.hrMaxCfg) * 100)}% HRmax · Z2`, color: '#fff' }
+        ? { label: 'AVG / MAX HR', val: `${m.avgHr} / ${m.maxHr}`, sub: `${Math.round((m.maxHr / m.hrMaxCfg) * 100)}% HRmax · Z${hrZone(m.maxHr, m.hrMaxCfg).z}`, color: zoneCol(m.maxHr), parts: dualHrParts() }
         : { label: 'CADENCE', val: `${m.avgCad} rpm`, sub: `${m.kj} kJ total work`, color: '#fff' },
       m.decoupling != null
         ? { label: 'AEROBIC DRIFT', val: `${m.decoupling}%`, sub: `Pw:Hr · ${m.decoupling < 5 ? 'Solid Base' : 'Mild Drift'}`, color: m.decoupling < 5 ? '#4ade80' : '#fbbf24' }
@@ -637,8 +643,8 @@ export function drawCardioShareCard(ctx: CanvasRenderingContext2D, m: CardioShar
       { label: 'AVG POWER', val: `${m.avgW} W`, sub: `${Math.round((m.avgW / m.ftp) * 100)}% FTP · Max ${m.maxW}W`, color: '#60a5fa' },
       { label: 'NORM POWER', val: `${m.npW} W`, sub: `${m.kj} kJ · ${m.avgCad} RPM`, color: '#cbd5e1' },
       m.hasHr
-        ? { label: 'AVG / MAX HR', val: `${m.avgHr} / ${m.maxHr}`, sub: `${Math.round((m.maxHr / m.hrMaxCfg) * 100)}% of ${m.hrMaxCfg} max`, color: '#ff5c85' }
-        : { label: 'MAX POWER', val: `${m.maxW} W`, sub: `${fmtMs(m.durationSec)} elapsed`, color: '#ff5c85' },
+        ? { label: 'AVG / MAX HR', val: `${m.avgHr} / ${m.maxHr}`, sub: `${Math.round((m.maxHr / m.hrMaxCfg) * 100)}% of ${m.hrMaxCfg} max`, color: zoneCol(m.maxHr), parts: dualHrParts() }
+        : { label: 'MAX POWER', val: `${m.maxW} W`, sub: `${fmtMs(m.durationSec)} elapsed`, color: '#60a5fa' },
       m.hasHr
         ? { label: 'Z4+Z5 HR', val: fmtMs(z45Sec), sub: `Z5 ${fmtMs(m.hrZones[4])}`, color: '#fbbf24' }
         : { label: 'WORK', val: `${m.kj} kJ`, sub: m.kcal ? `~${m.kcal} kcal` : 'Free ride', color: '#38bdf8' },
@@ -659,8 +665,8 @@ export function drawCardioShareCard(ctx: CanvasRenderingContext2D, m: CardioShar
         color: '#cbd5e1',
       },
       m.hasHr
-        ? { label: 'HR AVG / MAX', val: `${m.avgHr} / ${m.maxHr}`, sub: `${Math.round((m.maxHr / m.hrMaxCfg) * 100)}% of ${m.hrMaxCfg} max`, color: '#ff5c85' }
-        : { label: 'AVG CADENCE', val: `${m.avgCad} rpm`, sub: `${m.kj} kJ total`, color: '#ff5c85' },
+        ? { label: 'HR AVG / MAX', val: `${m.avgHr} / ${m.maxHr}`, sub: `${Math.round((m.maxHr / m.hrMaxCfg) * 100)}% of ${m.hrMaxCfg} max`, color: zoneCol(m.maxHr), parts: dualHrParts() }
+        : { label: 'AVG CADENCE', val: `${m.avgCad} rpm`, sub: `${m.kj} kJ total`, color: '#60a5fa' },
       m.hasHr
         ? { label: useZ5 ? 'Z5 HR BANK' : 'Z4+Z5 BANK', val: fmtMs(useZ5 ? z5Sec : z45Sec), sub: useZ5 ? `Z4+Z5 ${fmtMs(z45Sec)}` : `Peak ${m.maxHr} bpm`, color: useZ5 ? '#ff4d2e' : '#fbbf24' }
         : { label: 'TOTAL WORK', val: `${m.kj} kJ`, sub: m.kcal ? `~${m.kcal} kcal` : fmtMs(m.durationSec), color: '#fbbf24' },
@@ -681,9 +687,18 @@ export function drawCardioShareCard(ctx: CanvasRenderingContext2D, m: CardioShar
     ctx.font = font(800, 20);
     ctx.fillText(t.label, x + 20, 314);
 
-    ctx.fillStyle = t.color;
     ctx.font = font(800, t.val.length > 7 ? 38 : 48);
-    ctx.fillText(t.val, x + 20, 374);
+    if (t.parts) {
+      let cx = x + 20;
+      for (const [txt, col] of t.parts) {
+        ctx.fillStyle = col;
+        ctx.fillText(txt, cx, 374);
+        cx += ctx.measureText(txt).width;
+      }
+    } else {
+      ctx.fillStyle = t.color;
+      ctx.fillText(t.val, x + 20, 374);
+    }
 
     ctx.fillStyle = '#94a3b8';
     ctx.font = font(600, 18);

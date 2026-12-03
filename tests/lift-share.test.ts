@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildLiftShareModel, computeLiftCardHeight } from '../src/lifts/share';
+import { buildLiftShareModel, computeLiftCardHeight, hrZoneColor } from '../src/lifts/share';
 import { KG_PER_LB } from '../src/lifts/settings';
 import type { PRHit } from '../src/lifts/calc';
 import type { Exercise, LiftSession, LiftSet, SessionEx } from '../src/lifts/types';
@@ -56,6 +56,7 @@ describe('lift share card model & layout', () => {
       exOf,
       prs: new Map(),
       hr: { avg: 91, max: 121, kcal: 211 },
+      hrMax: 180,
     });
 
     expect(m.sets).toBe(6);
@@ -64,6 +65,10 @@ describe('lift share card model & layout', () => {
     expect(m.durationLabel).toBe('31m');
     expect(m.volumeVal).toBe('12,060');
     expect(m.hr).toEqual({ avg: 91, max: 121, kcal: 211 });
+    expect(m.hrMax).toBe(180);
+    expect(hrZoneColor(91, 180)).toBe('#8a94a3');
+    expect(hrZoneColor(121, 180)).toBe('#38bdf8');
+    expect(hrZoneColor(170, 180)).toBe('#ff4d2e');
     expect(m.rows).toHaveLength(2);
     expect(m.rows[0]).toMatchObject({
       num: '01',

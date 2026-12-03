@@ -11527,9 +11527,10 @@ class ArmoryCamTests(unittest.TestCase):
         self.assertIn('id="ctrlBar"', html_out)
         self.assertIn('id="playAllBtn"', html_out)
         self.assertIn('class="clip-spds"', html_out)
+        self.assertEqual(html_out.count('data-rate="0.5"'), 3)
         self.assertEqual(html_out.count('data-rate="1"'), 3)
-        self.assertEqual(html_out.count('data-rate="1.5"'), 3)
         self.assertEqual(html_out.count('data-rate="2"'), 3)
+        self.assertNotIn('data-rate="1.5"', html_out)
         self.assertIn('v.defaultPlaybackRate = rate', html_out)
 
 
