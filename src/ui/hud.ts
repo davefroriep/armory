@@ -74,6 +74,7 @@ class Hud {
   private lastChirp = 0;
   private lastSvc = 0;
   private completeShown = false;
+  private dead = false;
   private view: 'hud' | 'summary' = 'hud';
   private cadAvg = new WindowAvg(SMOOTH_MS);
   private wAvg = new WindowAvg(SMOOTH_MS);
@@ -137,6 +138,7 @@ class Hud {
     document.addEventListener('visibilitychange', vis);
     window.addEventListener('beforeunload', unload);
     return () => {
+      this.dead = true;
       if (this.timer) clearInterval(this.timer);
       this.guard.dispose();
       this.offFrame?.();
@@ -238,7 +240,7 @@ class Hud {
       </div>
       <div class="strip">
         <div><small>ELAPSED</small><b id="sEl">0:00</b></div>
-        <div><small>${segs.length ? 'LEFT' : 'AVG W'}</small><b id="sLeft">${segs.length ? mmss(total) : '0'}</b></div>
+        <div><small>${segs.length ? 'LEFT' : 'MAX W'}</small><b id="sLeft">${segs.length ? mmss(total) : '0'}</b></div>
         <div><small>AVG W</small><b id="sAvg">0</b></div>
         <div><small>KCAL</small><b id="sCal">0</b></div>
         <div><small>${p.zone === 'Z5' ? 'Z5 BANK' : 'DIST MI'}</small><b id="sX">${p.zone === 'Z5' ? '0:00' : '0.00'}</b></div>
@@ -251,12 +253,12 @@ class Hud {
       <div class="rt-note" id="sigNote"></div>
     </div>
     <div class="modal" id="pauseModal" hidden>
-      <div class="sheet"><h2>Paused</h2><p id="pauseSub"></p>
+      <div class="sheet" role="dialog" aria-modal="true"><h2>Paused</h2><p id="pauseSub"></p>
         <button class="btn primary big" id="resume">Resume</button>
         <button class="btn big" id="finish">Finish workout</button>
         <button class="btn danger big" id="discardHud">Discard workout</button></div></div>
     <div class="modal" id="doneModal" hidden>
-      <div class="sheet"><h2>Workout complete 🎉</h2><p>Nice work. Finish to rate it and save.</p>
+      <div class="sheet" role="dialog" aria-modal="true"><h2>Workout complete 🎉</h2><p>Nice work. Finish to rate it and save.</p>
         <button class="btn primary big" id="doneFinish">Finish &amp; rate</button>
         <button class="btn big" id="doneKeep">Keep riding</button></div></div>`;
 
@@ -371,7 +373,7 @@ class Hud {
 
   private async hydrateResume(id: string): Promise<void> {
     const [meta, samples] = await Promise.all([getMeta(id), getSamples(id)]);
-    if (!meta || meta.status !== 'active' || this.engine.state !== 'ready') return;
+    if (this.dead || !meta || meta.status !== 'active' || this.engine.state !== 'ready') return;
     const s = getSettings();
     this.rec = new Recorder(meta.id, meta.equipment, meta.programId, meta.name, meta.eventId, s.hrMax, { meta, samples }, meta.planSlot ?? null);
     this.attachRecorderSensors();
@@ -550,7 +552,7 @@ class Hud {
   // ------------------------------------------------------------------ main loop (10 Hz)
 
   private loop(): void {
-    if (this.view !== 'hud') return;
+    if (this.dead || this.view !== 'hud') return;
     const now = Date.now();
     const st = getSettings();
     const running = this.engine.state === 'running';
@@ -783,7 +785,7 @@ class Hud {
 
     // strip
     e.sEl.textContent = hms(elapsed);
-    e.sLeft.textContent = p.segments.length ? mmss(this.engine.remainingNominal(Date.now())) : String(Math.round(this.rec?.avgW ?? 0));
+    e.sLeft.textContent = p.segments.length ? mmss(this.engine.remainingNominal(Date.now())) : String(Math.round(this.rec?.meta.maxW ?? 0));
     e.sAvg.textContent = String(Math.round(this.rec?.avgW ?? 0));
     e.sCal.textContent = String(Math.round(this.rec?.lastKcal ?? 0));
     e.sX.textContent = p.zone === 'Z5' ? mmss(this.rec?.z5Seconds ?? 0) : ((this.rec?.lastDist ?? 0) / 1609.344).toFixed(2);

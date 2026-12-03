@@ -61,7 +61,7 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
           <div class="rk-row"><span>Distance</span><div class="rk-step"><input id="rkMi" type="number" inputmode="decimal" min="0" step="0.25" placeholder="none" value="${tgt.miles ?? ''}" aria-label="Distance in miles"><em>mi</em></div></div>
           <div class="card-h"><span>PACK WEIGHT</span></div>
           <div class="chips-row wrap">${chips}</div>
-          <p class="hint">${tgt.mode === 'outdoor' ? 'Outdoor: GPS distance &amp; route tracking is coming next.' : 'Indoor: smart-treadmill speed / incline / distance link is coming once the ESP32 module is installed.'}</p>
+          <p class="hint">${tgt.mode === 'outdoor' ? 'Outdoor: logs 1 Hz Polar H10 heart rate + GPS distance &amp; route map.' : 'Indoor: logs 1 Hz Polar H10 heart rate (smart-treadmill speed/incline link pending ESP32 pod).'}</p>
         </section>
         <section class="card strength">
           <small class="lbl">HEART RATE</small>
@@ -86,7 +86,7 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
         ${revFooter()}
       </main>
       <div class="modal" id="pauseModal" hidden>
-        <div class="sheet"><h2>Paused</h2><p id="pauseSub"></p>
+        <div class="sheet" role="dialog" aria-modal="true"><h2>Paused</h2><p id="pauseSub"></p>
           <button class="btn primary big" id="resume">Resume</button>
           <button class="btn big" id="finish">Finish session</button>
           <button class="btn danger big" id="discardRuck">Discard workout</button></div></div>`;
@@ -201,31 +201,41 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     r.gpsSource = (now) => g.track.sample(now);
   };
   const start = async (): Promise<void> => {
-    if (starting) return;
+    if (starting || state !== 'ready') return;
     starting = true;
-    if (tgt.mode === 'outdoor') {
-      gps = new GpsTracker();
-      const st = await gps.start();
-      if (st === 'denied') toast('Location denied: logging heart rate only. Enable it in Android settings for distance & route.');
-      else if (st === 'unavailable') toast('GPS unavailable: logging heart rate only.');
+    const go = root.querySelector<HTMLButtonElement>('#go');
+    if (go) {
+      go.disabled = true;
+      go.textContent = tgt.mode === 'outdoor' ? 'LOCATING…' : 'STARTING…';
     }
-    if (dead) { void gps?.stop(); return; }
-    const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-    const title = sessionTitle();
-    rec = new Recorder(id, 'strength', 'ruck', title, null, getSettings().hrMax, undefined, planSlot);
-    if (gps) attachGps(rec, gps);
-    rec.meta.notes = [tgt.packLb > 0 ? `Pack weight: ${tgt.packLb} lb` : '', tgt.mode === 'indoor' ? 'Indoor' : 'Outdoor', tgt.miles ? `Target ${tgt.miles} mi` : ''].filter(Boolean).join(' · ');
-    const card = root.querySelector<HTMLElement>('#tgtCard');
-    if (card) card.hidden = true;
-    state = 'running';
-    offRec?.();
-    offRec = rec.attach(() => (state === 'running' ? { elapsed: elapsed(), targetRpm: 0 } : null));
-    guard.arm();
-    t0 = Date.now();
-    accMs = 0;
-    if (!isNative()) void navigator.wakeLock?.request('screen').then((l) => { lock = l; }).catch(() => {});
-    void workoutService.start(`Armory Fit · ${title}`, gps ? 'Logging heart rate + GPS…' : 'Logging heart rate…');
-    starting = false;
+    try {
+      if (tgt.mode === 'outdoor') {
+        gps = new GpsTracker();
+        const st = await gps.start();
+        if (st === 'denied') toast('Location denied: logging heart rate only. Enable it in Android settings for distance & route.');
+        else if (st === 'unavailable') toast('GPS unavailable: logging heart rate only.');
+      }
+      if (dead) { void gps?.stop(); return; }
+      const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      const title = sessionTitle();
+      rec = new Recorder(id, 'strength', 'ruck', title, null, getSettings().hrMax, undefined, planSlot);
+      if (gps) attachGps(rec, gps);
+      rec.meta.notes = [tgt.packLb > 0 ? `Pack weight: ${tgt.packLb} lb` : '', tgt.mode === 'indoor' ? 'Indoor' : 'Outdoor', tgt.miles ? `Target ${tgt.miles} mi` : ''].filter(Boolean).join(' · ');
+      const card = root.querySelector<HTMLElement>('#tgtCard');
+      if (card) card.hidden = true;
+      state = 'running';
+      offRec?.();
+      offRec = rec.attach(() => (state === 'running' ? { elapsed: elapsed(), targetRpm: 0 } : null));
+      guard.arm();
+      t0 = Date.now();
+      accMs = 0;
+      if (!isNative()) void navigator.wakeLock?.request('screen').then((l) => { lock = l; }).catch(() => {});
+      void workoutService.start(`Armory Fit · ${title}`, gps ? 'Logging heart rate + GPS…' : 'Logging heart rate…');
+      paintLive();
+    } finally {
+      starting = false;
+      if (!dead && go?.isConnected) go.disabled = false;
+    }
   };
   const pause = () => {
     if (state !== 'running') return;

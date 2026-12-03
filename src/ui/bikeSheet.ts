@@ -97,35 +97,40 @@ export function openBikeSheet(): void {
     });
     const oEl = q('bkOdo');
     if (oEl) oEl.textContent = odo;
-    const zeroBtn = host.querySelector<HTMLButtonElement>('[data-bk="zero"]');
-    if (zeroBtn) zeroBtn.disabled = wallboard.latestState.mode === 'cardio';
   };
 
   sh.body.addEventListener('click', async (e) => {
-    const b = (e.target as HTMLElement).closest<HTMLElement>('[data-bk]')?.dataset.bk;
-    if (!b) return;
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-bk]');
+    const b = btn?.dataset.bk;
+    if (!b || btn?.disabled) return;
     const curLink = activeBikeLink();
     if (b === 'close') { sh.close(); return; }
     if (b === 'zero') {
       if (wallboard.latestState.mode === 'cardio') {
         const ok = await confirmSheet('Zero bike odometer?', 'A workout is currently running. Session totals will keep accumulating, but the bike odometer will reset.', 'Reset');
-        if (!ok) return;
+        if (!ok || dead) return;
       }
+      btn.disabled = true;
       try {
         await curLink.command('RESET_PULSES');
         toast('Sent RESET_PULSES to AssaultBike');
       } catch (err) {
         toast(`Command failed: ${esc((err as Error).message)}`);
+      } finally {
+        if (!dead && btn.isConnected) btn.disabled = false;
       }
       return;
     }
     if (b === 'easy') {
+      btn.disabled = true;
       try {
         await curLink.command('SET_MODE:0');
         await curLink.command('SET_LEVEL:5');
         toast('SS2K set to Free Mode · Level 5');
       } catch (err) {
         toast(`Command failed: ${esc((err as Error).message)}`);
+      } finally {
+        if (!dead && btn.isConnected) btn.disabled = false;
       }
       return;
     }

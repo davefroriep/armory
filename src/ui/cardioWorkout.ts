@@ -22,14 +22,12 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
 
   return mount(() => {
     const paint = async (): Promise<void> => {
-      const m = await getMeta(id);
+      const [m, samples] = await Promise.all([getMeta(id), getSamples(id)]);
       if (dead) return;
       if (!m || m.status !== 'saved') {
         location.replace('#/airbike');
         return;
       }
-      const samples = await getSamples(id);
-      if (dead) return;
       const settings = getSettings();
       const hrs = samples.filter((x) => x.hr > 30);
       const maxHrCfg = settings.hrMax;
@@ -118,37 +116,63 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
       }
     });
 
+    let busy = false;
     root.addEventListener('click', async (e) => {
       const t = e.target as HTMLElement;
       if ((t.closest('#sharePreview') || t.closest('[data-act="share"]')) && shareModel) {
         void openCardioShareCard(shareModel, shareStartMs);
         return;
       }
-      const m = await getMeta(id);
-      if (!m) return;
+      if (busy) return;
       const rpe = t.closest<HTMLElement>('[data-rpe]');
+      const actBtn = t.closest<HTMLButtonElement>('[data-act]');
+      const act = actBtn?.dataset.act;
+      if (!rpe && !act) return;
+      const m = await getMeta(id);
+      if (dead || !m) return;
       if (rpe) {
-        m.rpe = Number(rpe.dataset.rpe);
-        m.patched = false;
-        m.upload = 'pending';
-        await putMeta(m);
-        root.querySelectorAll('#rpe button').forEach((b) => b.classList.toggle('on', b === rpe));
-        await syncWorkout(m);
-        toast(`Saved RPE ${m.rpe}/10`);
-        void paint();
+        busy = true;
+        try {
+          m.rpe = Number(rpe.dataset.rpe);
+          m.patched = false;
+          m.upload = 'pending';
+          await putMeta(m);
+          if (dead) return;
+          root.querySelectorAll('#rpe button').forEach((b) => b.classList.toggle('on', b === rpe));
+          await syncWorkout(m);
+          if (dead) return;
+          toast(`Saved RPE ${m.rpe}/10`);
+          void paint();
+        } finally {
+          busy = false;
+        }
         return;
       }
-      const act = t.closest<HTMLElement>('[data-act]')?.dataset.act;
       if (act === 'retry') {
-        const res = await syncWorkout(m);
-        toast(res.upload === 'done' ? 'Synced to Intervals.icu' : (res.lastError || 'Sync failed'));
-        void paint();
+        busy = true;
+        if (actBtn) {
+          actBtn.disabled = true;
+          actBtn.textContent = 'Uploading…';
+        }
+        try {
+          const res = await syncWorkout(m);
+          if (dead) return;
+          toast(res.upload === 'done' ? 'Synced to Intervals.icu' : (res.lastError || 'Sync failed'));
+          void paint();
+        } finally {
+          busy = false;
+          if (!dead && actBtn?.isConnected) {
+            actBtn.disabled = false;
+            actBtn.textContent = 'Retry upload';
+          }
+        }
         return;
       }
       if (act === 'del') {
         const backTo = m.programId === 'ruck' ? '#/calendar' : m.equipment === 'strength' ? '#/strength/history' : (m.equipment === 'airbike' || m.equipment === 'spin') ? `#/${m.equipment}` : '#/';
         if (await confirmSheet('Delete workout?', 'Removes this workout and its 1 Hz samples from your phone. Any Intervals.icu copy stays.', 'Delete', true)) {
           await discard(id);
+          if (dead) return;
           toast('Workout deleted');
           location.hash = backTo;
         }

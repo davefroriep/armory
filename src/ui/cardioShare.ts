@@ -25,17 +25,22 @@ export async function openCardioShareCard(m: CardioShareModel, startEpochMs: num
     return;
   }
 
+  if (!document.body.contains(sh.el)) return;
   const url = URL.createObjectURL(blob);
   wrap.innerHTML = `<img class="sc-img" src="${url}" alt="Workout share card">`;
   btn.disabled = false;
 
   const filename = cardioShareFilename(m, startEpochMs);
   btn.addEventListener('click', async () => {
+    if (btn.disabled) return;
+    btn.disabled = true;
     try {
       const r = await shareImage(blob, filename, `${m.title} · Armory Fit`);
       if (r === 'saved') toast('Card saved to downloads');
     } catch (e) {
       if ((e as Error).name !== 'AbortError') toast('Could not share the card');
+    } finally {
+      if (document.body.contains(sh.el)) btn.disabled = false;
     }
   });
 

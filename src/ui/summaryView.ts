@@ -137,8 +137,16 @@ export function renderSummary(root: HTMLElement, o: SummaryOpts): void {
     if (!b) return;
     rpe = Number(b.dataset.rpe);
     root.querySelectorAll('#rpe button').forEach((x) => x.classList.toggle('on', x === b));
-    q<HTMLButtonElement>('save').disabled = false;
     paintCard(rpe);
+    const saveBtn = root.querySelector<HTMLButtonElement>('#save');
+    if (!saveBtn) {
+      meta.rpe = rpe;
+      meta.patched = false;
+      meta.upload = 'pending';
+      void putMeta(meta).then(() => syncWorkout(meta));
+      return;
+    }
+    saveBtn.disabled = false;
     currentAdvice = o.progression ? o.progression(rpe) : null;
     const progBox = q('progBox');
     if (!currentAdvice) {

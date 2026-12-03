@@ -41,7 +41,7 @@ function programCard(
   if (total) chips.push(fmtDur(total));
   if (!guest && gated && p.segments.some((g) => g.gate)) chips.push('HR-gated rest');
   if (p.goal) chips.push(`${p.goal.def} ${p.goal.unit}`);
-  if (!guest && last && last.avgW > 0) chips.push(`Last: ${last.avgW} W${last.maxHr ? ` · ${last.maxHr} bpm` : ''}`);
+  if (!guest && last && last.avgW > 0) chips.push(`Last: ${Math.round(last.avgW)} W${last.maxHr ? ` · ${Math.round(last.maxHr)} bpm` : ''}`);
 
   if (guest && defaultProgramTarget(raw) != null) {
     return `<button type="button" class="prog ${p.group}" data-guest-prog="${p.id}">
@@ -191,7 +191,7 @@ function bikeEquipmentScreen(root: HTMLElement, eq: 'airbike' | 'spin'): () => v
     const recentHtml = !editing && !guest && rides.length
       ? `<h2 class="sec">RECENT RIDES</h2><section class="card cal">${rides.slice(0, 6).map((m) => {
           const dStr = new Date(m.startEpochMs).toLocaleDateString([], { month: 'short', day: 'numeric' });
-          const sub = [dStr, `${Math.max(1, Math.round(m.seconds / 60))} min`, m.avgW > 0 ? `${m.avgW} W` : '', m.avgHr > 0 ? `${m.avgHr} bpm` : ''].filter(Boolean).join(' · ');
+          const sub = [dStr, `${Math.max(1, Math.round(m.seconds / 60))} min`, m.avgW > 0 ? `${Math.round(m.avgW)} W` : '', m.avgHr > 0 ? `${Math.round(m.avgHr)} bpm` : ''].filter(Boolean).join(' · ');
           return `<div class="cal-item"><a class="cal-link" href="#/${eq}/w/${m.id}"><span class="cal-ico ${eq}">${ICON[eq]}</span><span class="cal-txt"><b>${esc(m.name)}</b><small>${esc(sub)}</small></span><span class="chev">›</span></a></div>`;
         }).join('')}</section>`
       : '';
