@@ -57,6 +57,9 @@ class ButtonEngine {
   }
 
   uint32_t lastTouchMs() const { return lastTouchMs_; }
+  uint32_t activeHoldMs(uint32_t now) const {
+    return (b1_.stablePressed && !b1_.longFired && now >= b1_.pressStartMs) ? (now - b1_.pressStartMs) : 0UL;
+  }
   size_t sampleCount() const { return sampleCount_; }
   const GestureEvent& lastEvent() const { return lastEvent_; }
 

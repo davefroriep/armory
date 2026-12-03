@@ -3328,6 +3328,40 @@ class RoomVoiceService:
         )
         return {"ok": True, "armedUntilMs": armed_until, "ducked": bool(ducked), "source": source}
 
+    def _save_remote_mic_debug_clip(self, audio16: np.ndarray, meta: dict[str, Any]) -> None:
+        """Persist up to 20 recent raw ArmoryClicker WAV+JSON clips for offline quality inspection."""
+        if self._root_dir is None or audio16.size == 0:
+            return
+        try:
+            clip_dir = Path(self._root_dir) / "clicker_clips"
+            clip_dir.mkdir(parents=True, exist_ok=True)
+            ts_ms = int(meta.get("tsMs") or (time.time() * 1000))
+            reason_slug = re.sub(r"[^a-z0-9_]+", "_", str(meta.get("stop_reason") or "clip").lower()).strip("_") or "clip"
+            stem = f"{ts_ms}_{reason_slug}"
+            wav_path = clip_dir / f"{stem}.wav"
+            json_path = clip_dir / f"{stem}.json"
+            wav_path.write_bytes(encode_pcm16_wav_bytes(audio16, sr=SAMPLE_RATE_16K))
+            payload = {
+                "tsMs": ts_ms,
+                "source": str(meta.get("source") or "armoryclicker"),
+                "duration_sec": meta.get("duration_sec"),
+                "speech_sec": meta.get("speech_sec"),
+                "floor_db": meta.get("floor_db"),
+                "peak_db": meta.get("peak_db"),
+                "stop_reason": meta.get("stop_reason"),
+                "transcript": str(meta.get("transcript") or ""),
+                "latency_ms": meta.get("latency_ms"),
+            }
+            json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+            wavs = sorted(clip_dir.glob("*.wav"), key=lambda p: p.name)
+            while len(wavs) > 20:
+                old = wavs.pop(0)
+                old.unlink(missing_ok=True)
+                old.with_suffix(".json").unlink(missing_ok=True)
+        except Exception as exc:
+            self.log.debug("Failed saving clicker debug clip: %s", exc)
+
     def trigger_remote_mic_wake(
         self,
         *,
@@ -3482,6 +3516,10 @@ class RoomVoiceService:
                         self._oww_awaiting_cmd = False
                         self._armed_by_manual_wake = False
                         self._mute_until_mono = 0.0
+                self._save_remote_mic_debug_clip(
+                    audio16,
+                    {"tsMs": int(time.time() * 1000), "source": clean_src, **stats, "transcript": "", "latency_ms": 0},
+                )
                 self._log_voice_event("remote_mic_empty", {"source": clean_src, **stats})
                 self._release_wake_duck_async()
                 return
@@ -3501,6 +3539,10 @@ class RoomVoiceService:
                         self._oww_awaiting_cmd = False
                         self._armed_by_manual_wake = False
                         self._mute_until_mono = 0.0
+                self._save_remote_mic_debug_clip(
+                    audio16,
+                    {"tsMs": int(time.time() * 1000), "source": clean_src, **stats, "transcript": text, "latency_ms": dt_ms},
+                )
                 self._log_voice_event("remote_mic_no_text", {"source": clean_src, "text": text, "latencyMs": dt_ms, **stats})
                 self._release_wake_duck_async()
                 return
@@ -3508,6 +3550,10 @@ class RoomVoiceService:
             with self.lock:
                 wake = self._effective_wake_word_locked()
             full_text = text if matches_wake_word(text, wake) else f"{format_wake_display(wake)}, {text}"
+            self._save_remote_mic_debug_clip(
+                audio16,
+                {"tsMs": int(time.time() * 1000), "source": clean_src, **stats, "transcript": full_text, "latency_ms": dt_ms},
+            )
             self.log.info(
                 "Remote mic (%s, %s, %.2fs, %dms) -> %r",
                 clean_src,
@@ -3523,7 +3569,7 @@ class RoomVoiceService:
                     self._mute_until_mono = 0.0
 
         threading.Thread(target=_worker, name=f"armory-remote-mic-{gen}", daemon=True).start()
-        return {"ok": True, "mode": "remote_mic", "armedUntilMs": armed_until, "ducked": bool(ducked), "source": clean_src}
+        return {"ok": True, "mode": "remote_mic", "armedUntilMs": armed_until, "ducked": False, "duckAsync": True, "source": clean_src}
 
     @staticmethod
     def _enroll_prompt_for_rep(rep_idx: int, phrase: str) -> str:

@@ -10444,6 +10444,89 @@ class ArmoryCamTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp2, ignore_errors=True)
 
+    def test_trigger_remote_mic_wake_returns_200_and_saves_debug_clip(self) -> None:
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        sr = 16_000
+        t_sp = np.linspace(0.0, 0.85, int(0.85 * sr), endpoint=False, dtype=np.float32)
+        tone = 0.25 * np.sin(2.0 * np.pi * 440.0 * t_sp)
+        sil = np.zeros(int(0.85 * sr), dtype=np.float32)
+        wav_bytes = rv.encode_pcm16_wav_bytes(np.concatenate([tone, sil]), sr=sr)
+
+        class _MicHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(wav_bytes)))
+                self.end_headers()
+                for off in range(0, len(wav_bytes), 2048):
+                    self.wfile.write(wav_bytes[off : off + 2048])
+                    self.wfile.flush()
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), _MicHandler)
+        port = httpd.server_address[1]
+        srv_thr = threading.Thread(target=httpd.serve_forever, daemon=True)
+        srv_thr.start()
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_remote_wake_"))
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False)
+            emitted: list[str] = []
+            svc.voice._asr_transcribe_fn = lambda audio16, prompt, hotwords: "225 for 10"
+            svc.voice._remote_silero_vad.score_frame = (  # type: ignore[method-assign]
+                lambda frame, rms_gate=0.004: 0.92 if float(np.sqrt(np.mean(frame * frame))) >= 0.05 else 0.05
+            )
+            orig_emit = svc.voice._emit_transcript
+
+            def _capture_emit(text: str, **kwargs: object) -> dict[str, object]:
+                emitted.append(text)
+                return orig_emit(text, **kwargs)
+
+            svc.voice._emit_transcript = _capture_emit  # type: ignore[method-assign]
+            app = ac.create_app(svc)
+            client = app.test_client()
+
+            mic_url = f"http://127.0.0.1:{port}/api/mic/record?sec=3&gain=8"
+            resp = client.post(
+                "/api/bt-button/trigger",
+                json={
+                    "action": "voice",
+                    "source": "armoryclicker",
+                    "mic_ready": True,
+                    "mic_url": mic_url,
+                },
+            )
+            self.assertEqual(resp.status_code, 200, resp.get_data(as_text=True))
+            payload = resp.get_json()
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["result"]["mode"], "remote_mic")
+            self.assertTrue(payload["result"]["duckAsync"])
+
+            deadline = time.monotonic() + 4.0
+            clip_dir = tmp / "clicker_clips"
+            while time.monotonic() < deadline:
+                if emitted and clip_dir.is_dir() and len(list(clip_dir.glob("*.json"))) >= 1:
+                    break
+                time.sleep(0.05)
+
+            self.assertEqual(len(emitted), 1)
+            self.assertIn("225 for 10", emitted[0])
+            wavs = list(clip_dir.glob("*.wav"))
+            jsons = list(clip_dir.glob("*.json"))
+            self.assertEqual(len(wavs), 1)
+            self.assertEqual(len(jsons), 1)
+            meta = json.loads(jsons[0].read_text(encoding="utf-8"))
+            self.assertEqual(meta["source"], "armoryclicker")
+            self.assertEqual(meta["stop_reason"], "vad_silence")
+            self.assertIn("225 for 10", meta["transcript"])
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_backup247_capture_yield_and_raw_s330_audio_buffer(self) -> None:
         ff = ac.resolve_tool_bin("ffmpeg", "ARMORY_CAM_FFMPEG")
         if not shutil.which(ff) and not Path(ff).is_file():

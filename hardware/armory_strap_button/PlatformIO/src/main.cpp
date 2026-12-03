@@ -50,6 +50,8 @@ static bool gBootTelemetrySent = false;
 static uint32_t gLastTelemetryMs = 0;
 static bool gLastUsbPlugged = false;
 static uint32_t gUsbChangeSeenMs = 0;
+static uint32_t gVoiceBoostUntilMs = 0;
+static bool gWifiBoostActive = false;
 
 static void enterDeepSleep(const char* reason = "idle_timeout");
 
@@ -112,6 +114,14 @@ static void blinkLed(int count, int onMs = 45, int offMs = 55) {
     digitalWrite(PIN_LED, HIGH);
     if (i + 1 < count) delay(offMs);
   }
+}
+
+static void setVoiceWifiBoost(bool on) {
+  if (gWifiBoostActive != on) {
+    gWifiBoostActive = on;
+    WiFi.setSleep(on ? WIFI_PS_NONE : WIFI_PS_MIN_MODEM);
+  }
+  digitalWrite(PIN_LED, on ? LOW : HIGH);
 }
 
 static void onWifiAssociated(uint32_t now) {
@@ -183,6 +193,13 @@ static void onButtonAction(const char* action, uint8_t btnId, const char* gestur
   gLastAction = String(action) + ":" + String(gesture);
   diagLog(gDiag, "btn%u:%s -> %s", btnId, gesture, action);
 
+  const bool isVoice = (strcmp(action, "voice") == 0);
+  if (isVoice) {
+    setVoiceWifiBoost(true);
+    gVoiceBoostUntilMs = millis() + 6500UL;
+    mic.prewarm();
+  }
+
   // If waking from sleep or reconnecting, finish association (automatic DHCP fallback at 2.5s)
   uint32_t waitStart = millis();
   while (WiFi.status() != WL_CONNECTED && (millis() - waitStart) < WIFI_CONNECT_TIMEOUT_MS) {
@@ -193,6 +210,9 @@ static void onButtonAction(const char* action, uint8_t btnId, const char* gestur
       WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
       WiFi.begin(WIFI_SSID, WIFI_PASS);
       diagLog(gDiag, "wifi dhcp fallback");
+    }
+    if (isVoice) {
+      mic.pumpWarmup();
     }
     server.handleClient();
     delay(10);
@@ -230,15 +250,25 @@ static void onButtonAction(const char* action, uint8_t btnId, const char* gestur
     if (code >= 200 && code < 300) {
       gTriggersSent++;
       diagLog(gDiag, "post=%d (%lums)", code, static_cast<unsigned long>(gDiag.lastHttpMs));
-      int blinks = 1;
-      if (strcmp(action, "undo") == 0) blinks = 3;
-      else if (strcmp(action, "record") == 0) blinks = 2;
-      blinkLed(blinks, 35, 50);
+      if (!isVoice) {
+        int blinks = 1;
+        if (strcmp(action, "undo") == 0) blinks = 3;
+        else if (strcmp(action, "record") == 0) blinks = 2;
+        blinkLed(blinks, 35, 50);
+      }
     } else {
+      if (isVoice) {
+        setVoiceWifiBoost(false);
+        gVoiceBoostUntilMs = 0;
+      }
       diagLog(gDiag, "post FAIL (%d)", code);
       blinkLed(4, 25, 30);
     }
   } else {
+    if (isVoice) {
+      setVoiceWifiBoost(false);
+      gVoiceBoostUntilMs = 0;
+    }
     diagLog(gDiag, "wifi timeout before trigger");
     blinkLed(4, 25, 30);
   }
@@ -310,6 +340,7 @@ static void enterDeepSleep(const char* reason) {
   }
 
   // Tear down servers + I2S mic + Wi-Fi PHY cleanly BEFORE turning off antenna switch or calling esp_deep_sleep_start()
+  setVoiceWifiBoost(false);
   mic.end();
   server.stop();
   MDNS.end();
@@ -549,9 +580,12 @@ static void setupHttp() {
     }
     uint8_t sec = server.hasArg("sec") ? static_cast<uint8_t>(constrain(server.arg("sec").toInt(), 1L, 6L)) : 3;
     float gain = server.hasArg("gain") ? constrain(server.arg("gain").toFloat(), 1.0f, 16.0f) : static_cast<float>(gMicGain);
+    setVoiceWifiBoost(true);
     WiFiClient client = server.client();
     uint32_t samplesSent = 0;
     mic.streamWav(client, sec, gain, &samplesSent);
+    setVoiceWifiBoost(false);
+    gVoiceBoostUntilMs = 0;
     diagLog(gDiag, "mic stream %.2fs (%ux)", samplesSent / static_cast<float>(MIC_SAMPLE_RATE), static_cast<unsigned>(gain));
     gLastActivityMs = millis();
   });
@@ -645,6 +679,14 @@ void loop() {
 
   if (!gSafeRescueMode) {
     mic.tickIdle(now);
+    mic.pumpWarmup();
+    if (buttons.mode == ButtonLayoutMode::ONE_BUTTON && buttons.activeHoldMs(now) >= 180UL) {
+      mic.prewarm();
+    }
+    if (gWifiBoostActive && now >= gVoiceBoostUntilMs) {
+      setVoiceWifiBoost(false);
+      gVoiceBoostUntilMs = 0;
+    }
     buttons.update(now);
     const uint32_t nowEnd = millis();
     if (buttons.lastTouchMs() != gLastBtnTouchSeenMs) {

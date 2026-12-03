@@ -48,6 +48,7 @@ class MicI2S {
       return false;
     }
     enabled_ = false;
+    settled_ = false;
     return true;
   }
 
@@ -60,28 +61,82 @@ class MicI2S {
 
   bool isReady() const { return rxChan_ != nullptr; }
 
-  bool ensureEnabled() {
+  // Non-blocking I2S pre-warm during button hold so INMP441 & DC blocker settle before trigger fires.
+  bool prewarm() {
     if (!rxChan_) return false;
     if (!enabled_) {
       if (i2s_channel_enable(rxChan_) != ESP_OK) return false;
       enabled_ = true;
+      settled_ = false;
       hpX_ = 0.0f;
       hpY_ = 0.0f;
+      enabledAtMs_ = millis();
+    }
+    lastUseMs_ = millis();
+    return true;
+  }
 
-      // Discard initial ~100 ms (1600 samples) while INMP441 wakes & DC blocker settles
-      int32_t settleBuf[256];
-      uint32_t discarded = 0;
-      while (discarded < 1600) {
+  void pumpWarmup() {
+    if (!rxChan_ || !enabled_ || settled_) return;
+    int32_t settleBuf[256];
+    for (int iter = 0; iter < 4; ++iter) {
+      size_t bytesRead = 0;
+      if (i2s_channel_read(rxChan_, settleBuf, sizeof(settleBuf), &bytesRead, 0) != ESP_OK || bytesRead == 0) {
+        break;
+      }
+      const size_t n = bytesRead / sizeof(int32_t);
+      for (size_t i = 0; i < n; ++i) {
+        (void)convertSample(settleBuf[i], 1.0f);
+      }
+    }
+    if ((millis() - enabledAtMs_) >= 100UL) {
+      settled_ = true;
+    }
+  }
+
+  bool ensureEnabled() {
+    if (!rxChan_) return false;
+    int32_t settleBuf[256];
+    if (enabled_ && settled_) {
+      // Already warmed during button hold: flush stale pre-trigger DMA frames with 0 ms blocking wait.
+      for (int iter = 0; iter < 6; ++iter) {
         size_t bytesRead = 0;
-        esp_err_t err = i2s_channel_read(rxChan_, settleBuf, sizeof(settleBuf), &bytesRead, 200);
-        if (err != ESP_OK || bytesRead == 0) break;
+        if (i2s_channel_read(rxChan_, settleBuf, sizeof(settleBuf), &bytesRead, 0) != ESP_OK || bytesRead == 0) {
+          break;
+        }
         const size_t n = bytesRead / sizeof(int32_t);
         for (size_t i = 0; i < n; ++i) {
           (void)convertSample(settleBuf[i], 1.0f);
         }
-        discarded += n;
       }
+      lastUseMs_ = millis();
+      return true;
     }
+
+    if (!enabled_) {
+      if (i2s_channel_enable(rxChan_) != ESP_OK) return false;
+      enabled_ = true;
+      settled_ = false;
+      hpX_ = 0.0f;
+      hpY_ = 0.0f;
+      enabledAtMs_ = millis();
+    }
+
+    // Finish remaining ~100 ms (1600 samples) while INMP441 wakes & DC blocker settles
+    const uint32_t elapsedMs = millis() - enabledAtMs_;
+    const uint32_t needSamples = (elapsedMs >= 100UL) ? 0UL : ((100UL - elapsedMs) * MIC_SAMPLE_RATE) / 1000UL;
+    uint32_t discarded = 0;
+    while (discarded < needSamples) {
+      size_t bytesRead = 0;
+      esp_err_t err = i2s_channel_read(rxChan_, settleBuf, sizeof(settleBuf), &bytesRead, 200);
+      if (err != ESP_OK || bytesRead == 0) break;
+      const size_t n = bytesRead / sizeof(int32_t);
+      for (size_t i = 0; i < n; ++i) {
+        (void)convertSample(settleBuf[i], 1.0f);
+      }
+      discarded += n;
+    }
+    settled_ = true;
     lastUseMs_ = millis();
     return true;
   }
@@ -90,6 +145,7 @@ class MicI2S {
     if (rxChan_ && enabled_) {
       i2s_channel_disable(rxChan_);
       enabled_ = false;
+      settled_ = false;
     }
   }
 
@@ -169,6 +225,8 @@ class MicI2S {
     const uint32_t dataBytes = totalSamples * sizeof(int16_t);
     const uint32_t totalBytes = 44UL + dataBytes;
 
+    client.setNoDelay(true);
+
     char hdrHttp[240];
     snprintf(
         hdrHttp, sizeof(hdrHttp),
@@ -230,7 +288,8 @@ class MicI2S {
 
  private:
   inline int16_t convertSample(int32_t raw32, float gain) {
-    const float x = static_cast<float>(raw32 >> 16);
+    // Preserve full 24-bit INMP441 precision ([31:8]) prior to DC-blocker HPF and digital gain.
+    const float x = static_cast<float>(raw32 >> 8) * (1.0f / 256.0f);
     const float y = x - hpX_ + 0.992f * hpY_;
     hpX_ = x;
     hpY_ = y;
@@ -247,6 +306,8 @@ class MicI2S {
 
   i2s_chan_handle_t rxChan_ = nullptr;
   bool enabled_ = false;
+  bool settled_ = false;
+  uint32_t enabledAtMs_ = 0;
   uint32_t lastUseMs_ = 0;
   float hpX_ = 0.0f;
   float hpY_ = 0.0f;
