@@ -3826,11 +3826,6 @@ def render_share_page_html(
         p for p in (date_label, summary_meta, f"{len(items)} Clips", f"{total_mb:.1f} MB", audio_badge) if p
     ]
     page_title = f"{title} — Highlights"
-    play_all_btn = (
-        '<button class="spd" type="button" id="playAllBtn">▶ Play All</button>'
-        if len(items) > 1
-        else ""
-    )
     og_url_tag = f'<meta property="og:url" content="{html.escape(public_url)}">\n' if public_url else ""
 
     return (
@@ -3849,23 +3844,18 @@ def render_share_page_html(
         "*{box-sizing:border-box}html{scroll-behavior:smooth}\n"
         "body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;line-height:1.4;-webkit-font-smoothing:antialiased}\n"
         ".wrap{max-width:1040px;margin:0 auto;padding:18px 14px 48px}\n"
-        ".hero{background:linear-gradient(135deg,#0f172a,#090e17);border:1px solid var(--line);border-radius:16px;padding:18px;margin-bottom:12px}\n"
+        ".hero{background:linear-gradient(135deg,#0f172a,#090e17);border:1px solid var(--line);border-radius:16px;padding:18px;margin-bottom:14px}\n"
         ".eyebrow{font-size:11px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--acc)}\n"
         "h1{margin:4px 0 6px;font-size:clamp(22px,4vw,30px);line-height:1.15}\n"
         ".sub{color:var(--mut);font-size:13px}\n"
-        ".ctrl-bar{position:sticky;top:max(6px,env(safe-area-inset-top));z-index:30;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;background:rgba(7,11,17,.88);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid var(--line);border-radius:12px;padding:8px 10px;margin:0 0 12px;box-shadow:0 8px 24px rgba(0,0,0,.4)}\n"
-        ".ctrl-left,.ctrl-spds{display:flex;align-items:center;gap:6px;flex-wrap:wrap}\n"
-        ".ctrl-lbl{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--mut);margin-right:2px}\n"
-        ".spd{appearance:none;background:var(--card2);color:var(--fg);border:1px solid var(--line);border-radius:999px;padding:6px 13px;font-size:12px;font-weight:700;cursor:pointer;-webkit-tap-highlight-color:transparent}\n"
-        ".spd.on{border-color:var(--acc);color:var(--acc);background:rgba(56,189,248,.14)}\n"
         ".clip-spds{display:inline-flex;align-items:center;gap:2px;background:var(--card2);border:1px solid var(--line);border-radius:999px;padding:2px}\n"
-        ".spd.sm{border:0;background:transparent;padding:3px 8px;font-size:11px;color:var(--mut)}\n"
+        ".spd.sm{appearance:none;border:0;background:transparent;border-radius:999px;padding:3px 8px;font-size:11px;font-weight:700;color:var(--mut);cursor:pointer;-webkit-tap-highlight-color:transparent}\n"
         ".spd.sm.on{background:rgba(56,189,248,.16);color:var(--acc)}\n"
         ".nav-pills{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 18px}\n"
         ".pill{display:inline-flex;align-items:center;padding:5px 11px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--fg);text-decoration:none;font-size:12px;font-weight:600;white-space:nowrap}\n"
         ".pill:hover{border-color:var(--acc);color:var(--acc)}\n"
         ".pill.load{color:var(--acc);border-color:rgba(56,189,248,.35);background:rgba(56,189,248,.08)}\n"
-        ".ex-group{margin-bottom:22px;scroll-margin-top:68px}\n"
+        ".ex-group{margin-bottom:22px;scroll-margin-top:14px}\n"
         ".ex-h{display:flex;align-items:center;gap:10px;margin:0 0 10px}\n"
         ".num{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:8px;background:rgba(56,189,248,.14);color:var(--acc);font-weight:800;font-size:12px;flex:0 0 auto}\n"
         ".ex-h h2{margin:0;font-size:18px;font-weight:800;flex:1;min-width:0}\n"
@@ -3889,25 +3879,14 @@ def render_share_page_html(
         f'<h1>{html.escape(title)}</h1>'
         f'<div class="sub">{html.escape(" · ".join(subtitle_parts))}</div>'
         '</header>\n'
-        '<div class="ctrl-bar" id="ctrlBar">'
-        f'<div class="ctrl-left">{play_all_btn}</div>'
-        '<div class="ctrl-spds" role="group" aria-label="All videos playback speed">'
-        '<span class="ctrl-lbl">Speed</span>'
-        '<button class="spd" type="button" data-rate="0.5">0.5×</button>'
-        '<button class="spd on" type="button" data-rate="1">1×</button>'
-        '<button class="spd" type="button" data-rate="2">2×</button>'
-        '</div>'
-        '</div>\n'
         f'<nav class="nav-pills" aria-label="Jump to exercise">{nav_pills}</nav>\n'
         f'{"".join(sections_html)}\n'
         f'<footer class="foot">Auto-expires {html.escape(exp_label)} · Armory Fit Highlights</footer>\n'
         "</main>\n<script>\n"
         "(() => {\n"
         "  let rate = 1;\n"
-        "  let playAll = false;\n"
         "  const vids = () => [...document.querySelectorAll('video')];\n"
         "  const rateBtns = () => [...document.querySelectorAll('.spd[data-rate]')];\n"
-        "  const playAllBtn = document.getElementById('playAllBtn');\n"
         "  const applyRate = (v) => {\n"
         "    v.defaultPlaybackRate = rate;\n"
         "    if (v.playbackRate !== rate) v.playbackRate = rate;\n"
@@ -3917,51 +3896,18 @@ def render_share_page_html(
         "    rateBtns().forEach((b) => b.classList.toggle('on', Number(b.dataset.rate) === rate));\n"
         "    vids().forEach(applyRate);\n"
         "  };\n"
-        "  const setPlayAll = (on) => {\n"
-        "    playAll = on;\n"
-        "    if (playAllBtn) {\n"
-        "      playAllBtn.classList.toggle('on', on);\n"
-        "      playAllBtn.textContent = on ? '⏸ Playing All' : '▶ Play All';\n"
-        "    }\n"
-        "  };\n"
-        "  if (playAllBtn) {\n"
-        "    playAllBtn.addEventListener('click', () => {\n"
-        "      const list = vids();\n"
-        "      if (!list.length) return;\n"
-        "      if (playAll) {\n"
-        "        setPlayAll(false);\n"
-        "        list.forEach((v) => { if (!v.paused) v.pause(); });\n"
-        "        return;\n"
-        "      }\n"
-        "      setPlayAll(true);\n"
-        "      const active = list.find((v) => !v.paused) || list[0];\n"
-        "      applyRate(active);\n"
-        "      active.closest('.clip-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });\n"
-        "      active.play().catch(() => {});\n"
-        "    });\n"
-        "  }\n"
         "  document.addEventListener('click', (e) => {\n"
         "    const btn = e.target.closest('.spd[data-rate]');\n"
         "    if (!btn) return;\n"
         "    setRate(btn.dataset.rate);\n"
         "  });\n"
-        "  vids().forEach((v, idx) => {\n"
+        "  vids().forEach((v) => {\n"
         "    v.addEventListener('loadedmetadata', () => applyRate(v));\n"
         "    v.addEventListener('play', () => {\n"
         "      applyRate(v);\n"
         "      vids().forEach((o) => { if (o !== v && !o.paused) o.pause(); });\n"
         "    });\n"
         "    v.addEventListener('playing', () => applyRate(v));\n"
-        "    v.addEventListener('ended', () => {\n"
-        "      if (!playAll) return;\n"
-        "      const list = vids();\n"
-        "      const next = list[idx + 1];\n"
-        "      if (!next) { setPlayAll(false); return; }\n"
-        "      next.currentTime = 0;\n"
-        "      applyRate(next);\n"
-        "      next.closest('.clip-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });\n"
-        "      next.play().catch(() => {});\n"
-        "    });\n"
         "  });\n"
         "})();\n"
         "</script>\n</body>\n</html>\n"

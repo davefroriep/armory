@@ -11522,14 +11522,13 @@ class ArmoryCamTests(unittest.TestCase):
             expires_at_ms=1796934220860,
             total_mb=4.63,
         )
-        self.assertIn('.ctrl-bar{position:sticky;', html_out)
-        self.assertIn('scroll-margin-top:68px', html_out)
-        self.assertIn('id="ctrlBar"', html_out)
-        self.assertIn('id="playAllBtn"', html_out)
+        self.assertNotIn('id="ctrlBar"', html_out)
+        self.assertNotIn('id="playAllBtn"', html_out)
+        self.assertIn('scroll-margin-top:14px', html_out)
         self.assertIn('class="clip-spds"', html_out)
-        self.assertEqual(html_out.count('data-rate="0.5"'), 3)
-        self.assertEqual(html_out.count('data-rate="1"'), 3)
-        self.assertEqual(html_out.count('data-rate="2"'), 3)
+        self.assertEqual(html_out.count('data-rate="0.5"'), 2)
+        self.assertEqual(html_out.count('data-rate="1"'), 2)
+        self.assertEqual(html_out.count('data-rate="2"'), 2)
         self.assertNotIn('data-rate="1.5"', html_out)
         self.assertIn('v.defaultPlaybackRate = rate', html_out)
 
