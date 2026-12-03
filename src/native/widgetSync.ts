@@ -110,10 +110,12 @@ export function buildWidgetCalendarPayload(args: {
       const items: WidgetDayItem[] = [];
       const dayLifts = liftsByDate.get(ymd) ?? [];
       const dayCardio = cardioByDate.get(ymd) ?? [];
-      const doneEqs = new Set<Equipment>();
+      const donePlanSlots = new Set<string>();
+      const untaggedEqs = new Set<StripModality>();
 
       for (const s of dayLifts) {
-        doneEqs.add('strength');
+        if (s.planSlot) donePlanSlots.add(s.planSlot);
+        else untaggedEqs.add('strength');
         const st = sessionStats(s, exOf);
         items.push({
           title: shortSlotTitle(s.name),
@@ -124,7 +126,8 @@ export function buildWidgetCalendarPayload(args: {
       }
       for (const m of dayCardio) {
         const mod = modalityOf(m);
-        if (mod !== 'ruck') doneEqs.add(m.equipment);
+        if (m.planSlot) donePlanSlots.add(m.planSlot);
+        else untaggedEqs.add(mod);
         const mins = Math.max(1, Math.round(m.seconds / 60));
         const sub = [
           `${mins}m`,
@@ -139,6 +142,8 @@ export function buildWidgetCalendarPayload(args: {
         });
       }
 
+      const modLabel = (mod: StripModality, eq: Equipment): string => (mod === 'ruck' ? 'Ruck' : EQUIPMENT_LABEL[eq]);
+
       for (const p of proj) {
         p.step.slots.forEach((slot, si) => {
           const onYmd = p.slotDates[si] === ymd || (p.slotDates[si] == null && p.date === ymd);
@@ -146,13 +151,14 @@ export function buildWidgetCalendarPayload(args: {
           weekSet.add(p.step.week);
           const state = p.slotStates[si];
           const k = slotKey(p.step.index, si);
+          const mod = modalityOf(slot);
           const mins = Math.max(1, Math.round(slot.seconds / 60));
           if (state === 'done') {
-            if (!doneEqs.has(slot.equipment)) {
+            if (!donePlanSlots.has(k) && !untaggedEqs.has(mod)) {
               items.push({
                 title: shortSlotTitle(slot.name),
-                sub: `${EQUIPMENT_LABEL[slot.equipment]} · ${mins}m`,
-                modality: modalityOf(slot),
+                sub: `${modLabel(mod, slot.equipment)} · ${mins}m`,
+                modality: mod,
                 state: 'done',
               });
             }
@@ -160,15 +166,15 @@ export function buildWidgetCalendarPayload(args: {
             items.push({
               title: shortSlotTitle(slot.name),
               sub: 'Skipped',
-              modality: modalityOf(slot),
+              modality: mod,
               state: 'skipped',
             });
           } else if (state === 'pending' && ymd >= today) {
             const isMoved = movedSlotKeys.has(k);
             items.push({
               title: shortSlotTitle(slot.name),
-              sub: `${EQUIPMENT_LABEL[slot.equipment]} · ${mins}m`,
-              modality: modalityOf(slot),
+              sub: `${modLabel(mod, slot.equipment)} · ${mins}m`,
+              modality: mod,
               state: isMoved ? 'moved' : 'pending',
             });
           }
@@ -177,6 +183,7 @@ export function buildWidgetCalendarPayload(args: {
 
       for (const x of queue.extras ?? []) {
         const k = extraKey(x.id);
+        const mod = modalityOf(x);
         const mins = Math.max(1, Math.round(x.seconds / 60));
         if (x.doneDate === ymd) {
           const hasLocal = dayLifts.some((ls) => ls.planSlot === k || ls.name === x.name)
@@ -184,8 +191,8 @@ export function buildWidgetCalendarPayload(args: {
           if (!hasLocal) {
             items.push({
               title: shortSlotTitle(x.name),
-              sub: `${EQUIPMENT_LABEL[x.equipment]} · ${mins}m`,
-              modality: modalityOf(x),
+              sub: `${modLabel(mod, x.equipment)} · ${mins}m`,
+              modality: mod,
               state: 'done',
             });
           }
@@ -193,14 +200,14 @@ export function buildWidgetCalendarPayload(args: {
           items.push({
             title: shortSlotTitle(x.name),
             sub: 'Skipped',
-            modality: modalityOf(x),
+            modality: mod,
             state: 'skipped',
           });
         } else if (!x.doneDate && !x.skippedDate && ((ymd === today && x.date <= today) || (ymd > today && x.date === ymd))) {
           items.push({
             title: shortSlotTitle(x.name),
             sub: `Carry-over · ${mins}m`,
-            modality: modalityOf(x),
+            modality: mod,
             state: 'moved',
           });
         }
@@ -246,12 +253,14 @@ export function buildWidgetCalendarPayload(args: {
 
 let timer: ReturnType<typeof setTimeout> | null = null;
 let initialized = false;
+let pushSeq = 0;
 
 export async function pushWidgetCalendarNow(): Promise<void> {
   if (!isNative()) return;
+  const seq = ++pushSeq;
   try {
-    await lifts.ready;
-    const metas = await allMeta();
+    const [metas] = await Promise.all([allMeta(), lifts.ready]);
+    if (seq !== pushSeq) return;
     const s = getSettings();
     const payload = buildWidgetCalendarPayload({
       today: localDate(),

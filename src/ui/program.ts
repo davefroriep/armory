@@ -6,12 +6,12 @@ import { addDays, calendar, localDate } from '../intervals/calendar';
 import { matchRoutineByTitle } from '../lifts/seed';
 import { liftSettings } from '../lifts/settings';
 import { lifts } from '../lifts/store';
-import { allMeta } from '../store/db';
+import { allMeta, metaSaved } from '../store/db';
 import { activePlan, getSettings, settingsChanged, updateSettings } from '../store/settings';
 import { EQUIPMENT_LABEL } from '../types';
 import { revFooter, topbar, wireChips } from './chrome';
 import {
-  localYmdFromMs, renderCompletedCardioSlot, renderCompletedLiftSlot,
+  groupDayLogs, localYmdFromMs, renderCompletedCardioSlot, renderCompletedLiftSlot,
   renderPlannedSlot, resolveDayZoom, type ZoomLookup,
 } from './dayZoom';
 import { ICON, esc } from './dom';
@@ -33,23 +33,8 @@ export function fmtShortDate(ymd: string, today = localDate()): string {
 
 /** Merges finished lifts and saved cardio/ruck workouts by local YYYY-MM-DD date. */
 export async function collectLoggedByDate(): Promise<Map<string, { equipment: StripModality; name: string }[]>> {
-  await lifts.ready;
-  const map = new Map<string, { equipment: StripModality; name: string }[]>();
-  const add = (ymd: string, equipment: StripModality, name: string): void => {
-    const arr = map.get(ymd) ?? [];
-    arr.push({ equipment, name });
-    map.set(ymd, arr);
-  };
-  for (const s of lifts.finished()) {
-    add(localDate(new Date(s.startMs)), 'strength', s.name);
-  }
-  const metas = await allMeta();
-  for (const m of metas) {
-    if (m.status === 'saved' && (m.equipment !== 'strength' || m.programId === 'ruck')) {
-      add(localDate(new Date(m.startEpochMs)), modalityOf(m), m.name);
-    }
-  }
-  return map;
+  const [metas] = await Promise.all([allMeta(), lifts.ready]);
+  return groupDayLogs(lifts.finished(), metas).summaryByDate;
 }
 
 function statusPillHtml(p: ProjectedStep, today: string): string {
@@ -108,10 +93,13 @@ export async function openStepSheet(stepIndex: number): Promise<void> {
     const key = slotKey(stepIndex, si);
     if (state === 'done') {
       if (isLiftItem(slot)) {
-        const ls = finishedLifts.find((x) => x.planSlot === key || (!!slotDate && localYmdFromMs(x.startMs) === slotDate));
+        const ls = finishedLifts.find((x) => x.planSlot === key)
+          ?? finishedLifts.find((x) => !x.planSlot && !!slotDate && localYmdFromMs(x.startMs) === slotDate);
         if (ls) return renderCompletedLiftSlot(ls, lookup);
       } else {
-        const cm = savedCardio.find((x) => modalityOf(x) === modalityOf(slot) && (x.planSlot === key || (!!slotDate && localYmdFromMs(x.startEpochMs) === slotDate)));
+        const mod = modalityOf(slot);
+        const cm = savedCardio.find((x) => modalityOf(x) === mod && x.planSlot === key)
+          ?? savedCardio.find((x) => modalityOf(x) === mod && !x.planSlot && !!slotDate && localYmdFromMs(x.startEpochMs) === slotDate);
         if (cm) return renderCompletedCardioSlot(cm);
       }
     }
@@ -132,7 +120,7 @@ export async function openStepSheet(stepIndex: number): Promise<void> {
       const r = isLiftItem(slot) ? matchRoutineByTitle(slot.name, routines) : undefined;
       if (isLiftItem(slot)) {
         acts.push(`<button class="btn primary big" type="button" data-sact="early:${si}">Do ${esc(r?.name ?? 'Lifting')} Today</button>`);
-      } else if (slot.equipment === 'airbike' || slot.equipment === 'spin') {
+      } else if (slot.equipment === 'airbike' || slot.equipment === 'spin' || isRuckItem(slot)) {
         acts.push(`<button class="btn primary big" type="button" data-sact="early:${si}">Do ${esc(slot.name)} Today</button>`);
       } else {
         acts.push(`<button class="btn primary big" type="button" data-sact="ext:${si}">Mark ${esc(slot.name)} Done Today</button>`);
@@ -164,16 +152,17 @@ export async function openStepSheet(stepIndex: number): Promise<void> {
       const si = Number(act.slice(4));
       const slot = p.step.slots[si];
       const pick = slotKey(stepIndex, si);
+      const qPick = encodeURIComponent(pick);
       sh.close();
       if (isLiftItem(slot)) {
         const r = matchRoutineByTitle(slot.name, routines);
         await startWorkout({ name: r?.name ?? slot.name, routine: r, planSlot: pick });
       } else if (isRuckItem(slot)) {
-        location.hash = `#/strength/hr?pick=${encodeURIComponent(pick)}`;
+        location.hash = `#/strength/hr?pick=${qPick}`;
       } else if (slot.equipment === 'airbike' || slot.equipment === 'spin') {
-        location.hash = slot.programId ? `#/${slot.equipment}/p/${slot.programId}?pick=${pick}` : `#/${slot.equipment}?pick=${pick}`;
+        location.hash = slot.programId ? `#/${slot.equipment}/p/${slot.programId}?pick=${qPick}` : `#/${slot.equipment}?pick=${qPick}`;
       } else {
-        location.hash = `#/${slot.equipment}?pick=${pick}`;
+        location.hash = `#/${slot.equipment}?pick=${qPick}`;
       }
       return;
     }
@@ -182,14 +171,15 @@ export async function openStepSheet(stepIndex: number): Promise<void> {
       const si = Number(act.slice(6));
       const slot = p.step.slots[si];
       const pick = slotKey(stepIndex, si);
+      const qPick = encodeURIComponent(pick);
       sh.close();
       if (isLiftItem(slot)) {
         const r = matchRoutineByTitle(slot.name, routines);
         await startWorkout({ name: r?.name ?? slot.name, routine: r, planSlot: pick });
       } else if (isRuckItem(slot)) {
-        location.hash = `#/strength/hr?pick=${encodeURIComponent(pick)}`;
+        location.hash = `#/strength/hr?pick=${qPick}`;
       } else if (slot.equipment === 'airbike' || slot.equipment === 'spin') {
-        location.hash = slot.programId ? `#/${slot.equipment}/p/${slot.programId}?pick=${pick}` : `#/${slot.equipment}?pick=${pick}`;
+        location.hash = slot.programId ? `#/${slot.equipment}/p/${slot.programId}?pick=${qPick}` : `#/${slot.equipment}?pick=${qPick}`;
       }
       return;
     }
@@ -296,15 +286,16 @@ export async function launchDayZoomWorkout(ymd: string): Promise<void> {
       sub: `${isRuckItem(slot) ? 'Ruck' : EQUIPMENT_LABEL[slot.equipment]} · ${Math.round(slot.seconds / 60)} min`,
       run: async () => {
         const pick = slotKey(p.step.index, slotIndex);
+        const qPick = encodeURIComponent(pick);
         if (isLiftItem(slot)) {
           const r = matchRoutineByTitle(slot.name, routines);
           await startWorkout({ name: r?.name ?? slot.name, routine: r, planSlot: pick });
         } else if (isRuckItem(slot)) {
-          location.hash = `#/strength/hr?pick=${encodeURIComponent(pick)}`;
+          location.hash = `#/strength/hr?pick=${qPick}`;
         } else if (slot.equipment === 'airbike' || slot.equipment === 'spin') {
-          location.hash = slot.programId ? `#/${slot.equipment}/p/${slot.programId}?pick=${pick}` : `#/${slot.equipment}?pick=${pick}`;
+          location.hash = slot.programId ? `#/${slot.equipment}/p/${slot.programId}?pick=${qPick}` : `#/${slot.equipment}?pick=${qPick}`;
         } else if (p.status === 'current') {
-          location.hash = `#/${slot.equipment}?pick=${pick}`;
+          location.hash = `#/${slot.equipment}?pick=${qPick}`;
         } else {
           const ok = await confirmSheet(
             `Mark “${slot.name}” done today?`,
@@ -340,7 +331,7 @@ export function programScreen(root: HTMLElement, _args: string[], query: URLSear
 
   return mount(() => {
     let dead = false;
-    let loggedByDate = new Map<string, { equipment: StripModality; name: string }[]>();
+    let loadSeq = 0;
 
     const paint = (): void => {
       if (dead) return;
@@ -380,13 +371,12 @@ export function programScreen(root: HTMLElement, _args: string[], query: URLSear
         const slots = p.step.slots.map((sl, si) => {
           const mins = Math.round(sl.seconds / 60);
           const st = p.slotStates[si];
-          const loggedToday = p.status === 'current' && st === 'done' && loggedByDate.has(today);
-          const cls = (st === 'skipped' || st === 'removed') ? ' skipped' : (st === 'done' || loggedToday) ? ' done' : '';
+          const cls = (st === 'skipped' || st === 'removed') ? ' skipped' : st === 'done' ? ' done' : '';
           const tag = st === 'skipped'
             ? '<small class="sk-tag">(skipped)</small>'
             : st === 'removed'
               ? '<small>(removed)</small>'
-              : `<small>${st === 'done' || loggedToday ? '✓' : `${mins}m`}</small>`;
+              : `<small>${st === 'done' ? '✓' : `${mins}m`}</small>`;
           return `<div class="p-slot${cls}">
             <span class="p-sico ${sl.equipment}">${ICON[sl.equipment]}</span>
             <span class="p-sname">${esc(sl.name)}</span>
@@ -403,7 +393,7 @@ export function programScreen(root: HTMLElement, _args: string[], query: URLSear
         <main class="page">
           <section class="card p-block">
             <div class="card-h"><span>ARMORY HYBRID · PHASE 1</span><span class="hero-links"><a class="prog-link" href="#/review">Review ›</a><span class="hero-sep">·</span><button class="link" data-rest-pick>Rest: ${esc(restDayLabel(s.restDay))} ▾</button></span></div>
-            <div class="p-prog-row"><b>${doneCount} / ${total} sessions</b><span>${pct}% · Target Jan 8 10K</span></div>
+            <div class="p-prog-row"><b>${doneCount} / ${total} days</b><span>${pct}% · Target Jan 8 10K</span></div>
             <div class="p-bar"><u style="width:${pct}%"></u></div>
           </section>
           <div class="p-tabs">${weekTabs}</div>
@@ -414,7 +404,9 @@ export function programScreen(root: HTMLElement, _args: string[], query: URLSear
     };
 
     const load = async (): Promise<void> => {
-      loggedByDate = await collectLoggedByDate();
+      const seq = ++loadSeq;
+      await lifts.ready;
+      if (dead || seq !== loadSeq) return;
       paint();
     };
     paint();
@@ -445,9 +437,10 @@ export function programScreen(root: HTMLElement, _args: string[], query: URLSear
     };
     root.addEventListener('click', click);
     const offChips = wireChips(root);
-    const offCal = calendar.changed.on(() => void load());
+    const offCal = calendar.changed.on(paint);
     const offSet = settingsChanged.on(paint);
     const offStore = lifts.changed.on(() => void load());
+    const offMeta = metaSaved.on(paint);
     return () => {
       dead = true;
       root.removeEventListener('click', click);
@@ -455,6 +448,7 @@ export function programScreen(root: HTMLElement, _args: string[], query: URLSear
       offCal();
       offSet();
       offStore();
+      offMeta();
     };
   });
 }

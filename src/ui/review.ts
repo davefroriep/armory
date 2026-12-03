@@ -3,12 +3,13 @@ import {
   analyzePatterns, buildWeekPulse, formatExceptionLine, weekSunOf,
   type MoveConnector, type PatternFinding, type WeekItem, type WeekPulse, type WeeklyReport,
 } from '../domain/weeklyReview';
-import { localDate } from '../intervals/calendar';
+import { calendar, localDate } from '../intervals/calendar';
 import { liftSettings } from '../lifts/settings';
 import { lifts } from '../lifts/store';
 import { fmtVolume } from '../lifts/summary';
-import { allMeta } from '../store/db';
+import { allMeta, metaSaved } from '../store/db';
 import { activePlan, getSettings, settingsChanged } from '../store/settings';
+import type { WorkoutMeta } from '../types';
 import { revFooter, topbar, wireChips } from './chrome';
 import { ICON, esc } from './dom';
 import { mount } from './lifts/kit';
@@ -142,7 +143,7 @@ function renderFlowGrid(r: WeeklyReport, today: string): string {
   }).join('');
 
   const plannedRow = r.days.map((d) => {
-    if (!d.planned.length) return `<div class="rv-cell empty"><span>—</span></div>`;
+    if (!d.planned.length) return `<div class="rv-cell empty" data-rv-day="${d.ymd}"><span>—</span></div>`;
     const chips = d.planned.map((it) => {
       const tag = shortTag(it);
       const outBadge = it.crossWeek === 'out_next' ? '<em class="rv-xw">→</em>' : '';
@@ -150,11 +151,11 @@ function renderFlowGrid(r: WeeklyReport, today: string): string {
         <i>${ICON[it.equipment as StripModality]}</i><b>${esc(tag)}</b>${outBadge}
       </span>`;
     }).join('');
-    return `<div class="rv-cell">${chips}</div>`;
+    return `<div class="rv-cell" data-rv-day="${d.ymd}">${chips}</div>`;
   }).join('');
 
   const actualRow = r.days.map((d) => {
-    if (!d.actual.length) return `<div class="rv-cell empty"><span>—</span></div>`;
+    if (!d.actual.length) return `<div class="rv-cell empty" data-rv-day="${d.ymd}"><span>—</span></div>`;
     const chips = d.actual.map((it) => {
       const tag = shortTag(it);
       const cls = outcomeClass(it.outcome);
@@ -163,7 +164,7 @@ function renderFlowGrid(r: WeeklyReport, today: string): string {
         <b>${esc(tag)}</b><em>${esc(glyph)}</em>
       </span>`;
     }).join('');
-    return `<div class="rv-cell">${chips}</div>`;
+    return `<div class="rv-cell" data-rv-day="${d.ymd}">${chips}</div>`;
   }).join('');
 
   return `<div class="rv-flow">
@@ -270,11 +271,12 @@ export function reviewScreen(root: HTMLElement, _args: string[], query: URLSearc
 
   return mount(() => {
     let dead = false;
+    let loadSeq = 0;
+    let lastSwipeAt = 0;
+    let cachedMetas: WorkoutMeta[] = [];
     let swipe: { id: number; startX: number; startY: number; startT: number; lastX: number; locked: 'x' | 'y' | null } | null = null;
 
-    const paint = async (): Promise<void> => {
-      await lifts.ready;
-      const metas = await allMeta();
+    const paint = (): void => {
       if (dead) return;
 
       const s = getSettings();
@@ -290,7 +292,7 @@ export function reviewScreen(root: HTMLElement, _args: string[], query: URLSearc
         queue: s.queue,
         restDay: s.restDay,
         liftSessions: lifts.finished(),
-        workoutsMeta: metas,
+        workoutsMeta: cachedMetas,
         exOf: lifts.exOrStub,
         prs: lifts.prs(),
         unit,
@@ -364,16 +366,28 @@ export function reviewScreen(root: HTMLElement, _args: string[], query: URLSearc
         </main>`;
     };
 
+    const loadData = async (): Promise<void> => {
+      const seq = ++loadSeq;
+      const [metas] = await Promise.all([allMeta(), lifts.ready]);
+      if (dead || seq !== loadSeq) return;
+      cachedMetas = metas;
+      paint();
+    };
+
     const shiftWeek = (deltaDays: number): void => {
       const next = shiftYmd(selectedSun, deltaDays);
       const nowSun = weekSunOf(localDate());
       if (next > nowSun) return;
       anim = deltaDays < 0 ? 'from-left' : 'from-right';
       selectedSun = next;
-      void paint();
+      paint();
     };
 
     const onClick = (e: Event): void => {
+      if (Date.now() - lastSwipeAt < 260) {
+        e.preventDefault();
+        return;
+      }
       const t = e.target as HTMLElement;
       const sh = t.closest<HTMLElement>('[data-rv-shift]');
       if (sh) { shiftWeek(Number(sh.dataset.rvShift)); return; }
@@ -382,8 +396,13 @@ export function reviewScreen(root: HTMLElement, _args: string[], query: URLSearc
         if (selectedSun !== nowSun) {
           anim = 'from-right';
           selectedSun = nowSun;
-          void paint();
+          paint();
         }
+        return;
+      }
+      const rvDay = t.closest<HTMLElement>('[data-rv-day]');
+      if (rvDay?.dataset.rvDay) {
+        location.hash = `#/?date=${rvDay.dataset.rvDay}`;
       }
     };
 
@@ -411,18 +430,26 @@ export function reviewScreen(root: HTMLElement, _args: string[], query: URLSearc
       const dx = st.lastX - st.startX;
       const dt = Math.max(1, Date.now() - st.startT);
       if (st.locked === 'x' && (Math.abs(dx) >= 52 || (Math.abs(dx) >= 28 && Math.abs(dx) / dt > 0.5))) {
+        lastSwipeAt = Date.now();
         shiftWeek(dx < 0 ? 7 : -7);
+      } else if (st.locked === 'x' && Math.abs(dx) > 12) {
+        lastSwipeAt = Date.now();
       }
     };
+    const onTouchCancel = (): void => { swipe = null; };
 
     root.addEventListener('click', onClick);
     root.addEventListener('touchstart', onTouchStart, { passive: true });
     root.addEventListener('touchmove', onTouchMove, { passive: true });
     root.addEventListener('touchend', onTouchEnd, { passive: true });
+    root.addEventListener('touchcancel', onTouchCancel, { passive: true });
     const offChips = wireChips(root);
-    const offSet = settingsChanged.on(() => void paint());
-    const offLifts = lifts.changed.on(() => void paint());
-    void paint();
+    const offSet = settingsChanged.on(paint);
+    const offCal = calendar.changed.on(paint);
+    const offLifts = lifts.changed.on(() => void loadData());
+    const offMeta = metaSaved.on(() => void loadData());
+    paint();
+    void loadData();
 
     return () => {
       dead = true;
@@ -430,9 +457,12 @@ export function reviewScreen(root: HTMLElement, _args: string[], query: URLSearc
       root.removeEventListener('touchstart', onTouchStart);
       root.removeEventListener('touchmove', onTouchMove);
       root.removeEventListener('touchend', onTouchEnd);
+      root.removeEventListener('touchcancel', onTouchCancel);
       offChips();
       offSet();
+      offCal();
       offLifts();
+      offMeta();
     };
   });
 }

@@ -311,15 +311,16 @@ public class ArmoryWeekWidgetProvider extends AppWidgetProvider {
                 }
                 rv.setTextViewText(TITLE_IDS[i], titleSb.toString());
 
-                boolean allDone = true;
+                int doneCount = 0;
                 boolean allSkipped = true;
                 boolean anyMoved = false;
                 for (int k = 0; k < items.length(); k++) {
                     String st = items.getJSONObject(k).optString("state", "pending");
-                    if (!"done".equals(st)) allDone = false;
+                    if ("done".equals(st)) doneCount++;
                     if (!"skipped".equals(st)) allSkipped = false;
                     if ("moved".equals(st)) anyMoved = true;
                 }
+                boolean allDone = doneCount == items.length();
 
                 rv.setTextColor(TITLE_IDS[i], allSkipped ? Color.parseColor("#94A3B8") : Color.parseColor("#FFFFFF"));
 
@@ -363,8 +364,11 @@ public class ArmoryWeekWidgetProvider extends AppWidgetProvider {
                     rv.setTextViewText(BADGE_IDS[i], "MOVED");
                     rv.setTextColor(BADGE_IDS[i], Color.parseColor("#BAE6FD"));
                     rv.setInt(BADGE_IDS[i], "setBackgroundResource", R.drawable.widget_badge_moved);
-                } else if (isPast) {
-                    rv.setViewVisibility(BADGE_IDS[i], View.GONE);
+                } else if (doneCount > 0) {
+                    rv.setViewVisibility(BADGE_IDS[i], View.VISIBLE);
+                    rv.setTextViewText(BADGE_IDS[i], doneCount + "/" + items.length());
+                    rv.setTextColor(BADGE_IDS[i], Color.parseColor("#86EFAC"));
+                    rv.setInt(BADGE_IDS[i], "setBackgroundResource", R.drawable.widget_badge_done);
                 } else {
                     rv.setViewVisibility(BADGE_IDS[i], View.GONE);
                 }

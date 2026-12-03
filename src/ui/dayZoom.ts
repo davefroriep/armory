@@ -99,10 +99,12 @@ export function todayCompletedItems(
 ): TodayCompletedItem[] {
   const liftsDone = dayLog?.lifts ?? [];
   const cardioDone = dayLog?.cardio ?? [];
-  const doneEqs = new Set<StripModality>();
+  const donePlanSlots = new Set<string>();
+  const untaggedEqs = new Set<StripModality>();
   const out: TodayCompletedItem[] = [];
   for (const s of liftsDone) {
-    doneEqs.add('strength');
+    if (s.planSlot) donePlanSlots.add(s.planSlot);
+    else untaggedEqs.add('strength');
     const st = sessionStats(s, lookup.exOf);
     const pr = sessionPRs(s, lookup.prs);
     const sub = [
@@ -116,7 +118,8 @@ export function todayCompletedItems(
   }
   for (const m of cardioDone) {
     const mod = modalityOf(m);
-    doneEqs.add(mod);
+    if (m.planSlot) donePlanSlots.add(m.planSlot);
+    else untaggedEqs.add(mod);
     const sub = [
       modalityLabel(mod),
       `${Math.max(1, Math.round(m.seconds / 60))} min`,
@@ -128,8 +131,9 @@ export function todayCompletedItems(
   if (opts?.today) {
     for (const p of opts.proj ?? []) {
       p.step.slots.forEach((slot, si) => {
+        const k = slotKey(p.step.index, si);
         const onToday = p.slotDates[si] === opts.today || (p.slotDates[si] == null && p.date === opts.today);
-        if (p.slotStates[si] === 'done' && onToday && !doneEqs.has(modalityOf(slot))) {
+        if (p.slotStates[si] === 'done' && onToday && !donePlanSlots.has(k) && !untaggedEqs.has(modalityOf(slot))) {
           out.push({
             equipment: slot.equipment,
             name: slot.name,
@@ -156,7 +160,7 @@ export function todayCompletedItems(
   return out;
 }
 
-/** Rich completed strength slot showing logged exercises, sets, weights/reps, notes and PRs. */
+/** Rich completed strength slot showing logged exercises, sets, weights/reps and PRs. */
 export function renderCompletedLiftSlot(
   s: LiftSession,
   lookup: Pick<ZoomLookup, 'exOf' | 'prs' | 'unit'>,
@@ -209,6 +213,7 @@ export function renderCompletedCardioSlot(m: WorkoutMeta): string {
     kj > 0 ? `${kj} kJ` : '',
     m.rpe != null ? `RPE ${m.rpe}` : '',
   ].filter(Boolean);
+  const detailHref = `#/${m.equipment === 'spin' ? 'spin' : 'airbike'}/w/${m.id}`;
   return `<div class="sh-slot done">
     <div class="sh-slot-h">
       <span class="cal-ico ${mod}">${ICON[mod]}</span>
@@ -217,7 +222,7 @@ export function renderCompletedCardioSlot(m: WorkoutMeta): string {
     </div>
     ${pills.length ? `<div class="dz-stats">${pills.map((x) => `<i>${esc(x)}</i>`).join('')}</div>` : ''}
     ${m.notes ? `<p class="sh-text">${esc(m.notes)}</p>` : ''}
-    <div class="sh-subrow"><a class="link" href="#/airbike/w/${m.id}">Details &amp; delete ›</a></div>
+    <div class="sh-subrow"><a class="link" href="${detailHref}">Details &amp; share ›</a></div>
   </div>`;
 }
 
@@ -251,12 +256,19 @@ function slotBadgeAndClass(state: SlotState): { badge: string; cls: string } {
   };
 }
 
-/** Planned, externally completed, or skipped slot view with matched local routine exercises/sets/notes. */
-export function renderPlannedSlot(slot: PlanSlot, state: SlotState, lookup: ZoomLookup, planSlot?: string, week?: number): string {
+/** Planned, externally completed, or skipped slot view with matched local routine exercises/sets. */
+export function renderPlannedSlot(
+  slot: PlanSlot,
+  state: SlotState,
+  lookup: ZoomLookup,
+  planSlot?: string,
+  week?: number,
+  actionLabel = 'Do this workout',
+): string {
   const mins = Math.round(slot.seconds / 60);
   const { badge, cls } = slotBadgeAndClass(state);
   const doBtn = state === 'pending' && planSlot
-    ? `<button class="btn primary sh-do-btn" type="button" data-zact="do-slot" data-slot="${esc(planSlot)}">Do this workout</button>`
+    ? `<button class="btn primary sh-do-btn" type="button" data-zact="do-slot" data-slot="${esc(planSlot)}">${esc(actionLabel)}</button>`
     : '';
   if (isLiftItem(slot)) {
     const r = matchRoutineByTitle(slot.name, lookup.routines);
@@ -271,13 +283,14 @@ export function renderPlannedSlot(slot: PlanSlot, state: SlotState, lookup: Zoom
       ${doBtn}
     </div>`;
   }
+  const ruck = isRuckItem(slot);
   return `<div class="sh-slot${cls}">
     <div class="sh-slot-h">
       <span class="cal-ico ${modalityOf(slot)}">${ICON[modalityOf(slot)]}</span>
-      <span><b>${esc(slot.name)}</b><small>${modalityLabel(modalityOf(slot))} · ${isRuckItem(slot) ? esc(ruckTargetLabel()) : `${mins} min`}</small></span>
+      <span><b>${esc(slot.name)}</b><small>${modalityLabel(modalityOf(slot))} · ${ruck ? esc(ruckTargetLabel()) : `${mins} min`}</small></span>
       ${badge}
     </div>
-    <p class="sh-text">${esc(slot.description)}</p>
+    ${ruck ? '' : `<p class="sh-text">${esc(slot.description)}</p>`}
     ${doBtn}
   </div>`;
 }
@@ -314,10 +327,15 @@ export function resolveDayZoom(args: {
   const { ymd, today, proj, dayLog, extras = [] } = args;
   const liftsDone = dayLog?.lifts ?? [];
   const cardioDone = dayLog?.cardio ?? [];
-  const doneEqs = new Set<StripModality>();
-  if (liftsDone.length) doneEqs.add('strength');
+  const donePlanSlots = new Set<string>();
+  const untaggedEqs = new Set<StripModality>();
+  for (const s of liftsDone) {
+    if (s.planSlot) donePlanSlots.add(s.planSlot);
+    else untaggedEqs.add('strength');
+  }
   for (const m of cardioDone) {
-    doneEqs.add(modalityOf(m));
+    if (m.planSlot) donePlanSlots.add(m.planSlot);
+    else untaggedEqs.add(modalityOf(m));
   }
 
   const externalDoneSlots: ResolvedDayZoom['externalDoneSlots'] = [];
@@ -325,9 +343,10 @@ export function resolveDayZoom(args: {
   const pendingSlots: ResolvedDayZoom['pendingSlots'] = [];
   for (const p of proj) {
     p.step.slots.forEach((slot, slotIndex) => {
+      const k = slotKey(p.step.index, slotIndex);
       const state = p.slotStates[slotIndex];
       const onYmd = p.slotDates[slotIndex] === ymd || (p.slotDates[slotIndex] == null && p.date === ymd);
-      if (state === 'done' && onYmd && !doneEqs.has(modalityOf(slot))) {
+      if (state === 'done' && onYmd && !donePlanSlots.has(k) && !untaggedEqs.has(modalityOf(slot))) {
         externalDoneSlots.push({ p, slot, slotIndex });
       } else if (state === 'skipped' && onYmd) {
         skippedSlots.push({ p, slot, slotIndex });
@@ -431,10 +450,17 @@ export function renderDayZoomCard(args: {
   const isRestPref = restDay != null && dayOfWeek(ymd) === restDay;
 
   const pendingList = [
-    ...res.pendingExtras.map((x) => ({ kind: 'extra' as const, x, key: extraKey(x.id), week: res.week })),
-    ...res.pendingSlots.map(({ p, slot, slotIndex }) => ({ kind: 'plan' as const, slot, key: slotKey(p.step.index, slotIndex), week: p.step.week })),
+    ...res.pendingExtras.map((x) => ({ kind: 'extra' as const, x, key: extraKey(x.id), week: res.week, actionLabel: 'Do this workout' })),
+    ...res.pendingSlots.map(({ p, slot, slotIndex }) => ({
+      kind: 'plan' as const,
+      slot,
+      key: slotKey(p.step.index, slotIndex),
+      week: p.step.week,
+      actionLabel: p.status !== 'current' && slot.equipment === 'treadmill' ? 'Mark done today' : 'Do this workout',
+    })),
   ];
-  const singlePendingKey = pendingList.length === 1 ? pendingList[0].key : null;
+  const singlePending = pendingList.length === 1 ? pendingList[0] : null;
+  const singlePendingKey = singlePending?.key ?? null;
 
   const slotCards = [
     ...res.liftsDone.map((s) => renderCompletedLiftSlot(s, lookup)),
@@ -445,7 +471,7 @@ export function renderDayZoomCard(args: {
     ...res.skippedSlots.map(({ p, slot }) => renderPlannedSlot(slot, 'skipped', lookup, undefined, p.step.week)),
     ...pendingList.map((item) => item.kind === 'extra'
       ? renderExtraSlot(item.x, 'pending', lookup, singlePendingKey ? undefined : item.key)
-      : renderPlannedSlot(item.slot, 'pending', lookup, singlePendingKey ? undefined : item.key, item.week)),
+      : renderPlannedSlot(item.slot, 'pending', lookup, singlePendingKey ? undefined : item.key, item.week, item.actionLabel)),
   ];
 
   const body = slotCards.length
@@ -461,11 +487,12 @@ export function renderDayZoomCard(args: {
         </div>`;
 
   const topRowActs: string[] = [];
-  if (singlePendingKey) {
-    topRowActs.push(`<button class="btn primary dz-btn" type="button" data-zact="do-slot" data-slot="${esc(singlePendingKey)}">Do this workout</button>`);
+  if (singlePending) {
+    topRowActs.push(`<button class="btn primary dz-btn" type="button" data-zact="do-slot" data-slot="${esc(singlePending.key)}">${esc(singlePending.actionLabel)}</button>`);
   }
   if (res.canShift && res.associatedStep) {
-    topRowActs.push(`<button class="btn primary dz-btn" type="button" data-zact="shift" data-step-idx="${res.associatedStep.step.index}">Shift schedule to here</button>`);
+    const shiftCls = singlePending ? 'btn dz-btn' : 'btn primary dz-btn';
+    topRowActs.push(`<button class="${shiftCls}" type="button" data-zact="shift" data-step-idx="${res.associatedStep.step.index}">Shift schedule to here</button>`);
   }
   const actsHtml = `${topRowActs.length ? `<div class="dz-row">${topRowActs.join('')}</div>` : ''}<a class="btn dz-btn dz-full" href="#/program?w=${res.week}">View Full Program</a>`;
 

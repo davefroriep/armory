@@ -2,8 +2,9 @@ import { ensureSensors } from '../ble/sources';
 import { buildWeekGlimpse, dayOfWeek, modalityOf, projectPlan, shiftYmd, type StripModality } from '../domain/plan';
 import { buildWeeklyReport, weekSunOf } from '../domain/weeklyReview';
 import { calendar, localDate } from '../intervals/calendar';
-import { pendingCount, retryPending, syncWorkout, discard } from '../workout/sync';
-import { allMeta, getSamples, putMeta } from '../store/db';
+import { hasKey } from '../intervals/api';
+import { retryPending, syncWorkout, discard } from '../workout/sync';
+import { allMeta, getSamples, metaSaved, putMeta } from '../store/db';
 import { BACKUP_DIR_LABEL, lastBackupStatus, runBackupNow } from '../store/backup';
 import { isNative } from '../native/service';
 import { activePlan, getSettings, settingsChanged } from '../store/settings';
@@ -33,6 +34,7 @@ export function homeScreen(root: HTMLElement, _args: string[] = [], query?: URLS
   let dayLogsByDate = new Map<string, DayLogs>();
   let loggedByDate = new Map<string, { equipment: StripModality; name: string }[]>();
   let lastSwipeAt = 0;
+  let loadSeq = 0;
 
   const paint = () => {
     if (dead) return;
@@ -86,14 +88,16 @@ export function homeScreen(root: HTMLElement, _args: string[] = [], query?: URLS
   };
 
   const loadDynamic = async () => {
+    const seq = ++loadSeq;
     const [metas] = await Promise.all([allMeta(), lifts.ready]);
-    if (dead) return;
+    if (dead || seq !== loadSeq) return;
     const grouped = groupDayLogs(lifts.finished(), metas);
     dayLogsByDate = grouped.byDate;
     loggedByDate = grouped.summaryByDate;
     // A lift-tracker workout in progress is resumed from the top banner, never "recovered" as a bare HR file.
     const activeIncomplete = metas.filter((m) => (m.status === 'active' || m.status === 'finished') && !lifts.sessions.has(m.id));
-    const pend = await pendingCount();
+    const pendingMetas = metas.filter((m) => m.status === 'saved' && m.upload === 'pending');
+    const pend = pendingMetas.length;
     let h = '';
     for (const m of activeIncomplete) {
       const canCardioResume = m.status === 'active' && (m.equipment === 'airbike' || m.equipment === 'spin') && !!m.programId;
@@ -112,9 +116,10 @@ export function homeScreen(root: HTMLElement, _args: string[] = [], query?: URLS
         <div class="row">${resumeHref ? `<a class="btn primary sm" href="${resumeHref}">Resume</a>` : ''}<button class="btn ${resumeHref ? '' : 'primary '}sm" data-recover="${m.id}">Save &amp; upload</button><button class="btn sm" data-drop="${m.id}">Discard</button></div></section>`;
     }
     if (pend) {
-      const why = metas.find((m) => m.status === 'saved' && m.upload === 'pending')?.lastError;
+      const why = pendingMetas[0]?.lastError;
+      const fallbackWhy = hasKey() ? 'Intervals.icu wasn’t reachable.' : 'Set your Intervals.icu API key in Settings to sync.';
       h += `<section class="card warn"><b>${pend} workout${pend > 1 ? 's' : ''} waiting to upload</b>
-        <p>Saved on this phone. ${esc(why ?? 'Intervals.icu wasn’t reachable.')}</p><div class="row"><button class="btn primary sm" data-retry>Retry now</button></div></section>`;
+        <p>Saved on this phone. ${esc(why ?? fallbackWhy)}</p><div class="row"><button class="btn primary sm" data-retry>Retry now</button></div></section>`;
     }
     if (isNative()) {
       const bk = lastBackupStatus();
@@ -210,26 +215,51 @@ export function homeScreen(root: HTMLElement, _args: string[] = [], query?: URLS
       await openStepSheet(Number(peek.dataset.stepPeek));
       return;
     }
-    const rec = t.closest<HTMLElement>('[data-recover]');
+    const rec = t.closest<HTMLButtonElement>('[data-recover]');
     if (rec) {
-      const m = (await allMeta()).find((x) => x.id === rec.dataset.recover);
-      if (m) await recover(m);
-      await loadDynamic();
-    }
-    const drop = t.closest<HTMLElement>('[data-drop]');
-    if (drop && await confirmSheet('Discard unfinished workout?', 'Drops any saved samples from this crashed session.', 'Discard', true)) {
-      await discard(drop.dataset.drop!);
-      await loadDynamic();
-    }
-    if (t.closest('[data-retry]')) {
-      await retryPending();
-      await loadDynamic();
+      if (rec.disabled) return;
+      rec.disabled = true;
+      rec.textContent = 'Saving…';
+      try {
+        const m = (await allMeta()).find((x) => x.id === rec.dataset.recover);
+        if (m) await recover(m);
+      } finally {
+        await loadDynamic();
+      }
       return;
     }
-    if (t.closest('[data-bk-home-now]')) {
-      const st = await runBackupNow();
-      toast(st.error ? `Backup failed: ${st.error}` : `Saved to ${BACKUP_DIR_LABEL}`);
-      await loadDynamic();
+    const drop = t.closest<HTMLElement>('[data-drop]');
+    if (drop) {
+      if (await confirmSheet('Discard unfinished workout?', 'Drops any saved samples from this crashed session.', 'Discard', true)) {
+        await discard(drop.dataset.drop!);
+        await loadDynamic();
+      }
+      return;
+    }
+    const retryBtn = t.closest<HTMLButtonElement>('[data-retry]');
+    if (retryBtn) {
+      if (retryBtn.disabled) return;
+      retryBtn.disabled = true;
+      retryBtn.textContent = 'Retrying…';
+      try {
+        const done = await retryPending();
+        toast(done > 0 ? `Uploaded ${done} workout${done > 1 ? 's' : ''}` : 'Upload still pending — saved locally');
+      } finally {
+        await loadDynamic();
+      }
+      return;
+    }
+    const bkBtn = t.closest<HTMLButtonElement>('[data-bk-home-now]');
+    if (bkBtn) {
+      if (bkBtn.disabled) return;
+      bkBtn.disabled = true;
+      bkBtn.textContent = 'Backing up…';
+      try {
+        const st = await runBackupNow();
+        toast(st.error ? `Backup failed: ${st.error}` : `Saved to ${BACKUP_DIR_LABEL}`);
+      } finally {
+        await loadDynamic();
+      }
       return;
     }
     const rvDis = t.closest<HTMLElement>('[data-rv-dismiss]');
@@ -319,6 +349,7 @@ export function homeScreen(root: HTMLElement, _args: string[] = [], query?: URLS
   const offCal = wireCalendar(root, () => void loadDynamic());
   const offSet = settingsChanged.on(paint);
   const offLifts = lifts.changed.on(() => void loadDynamic());
+  const offMeta = metaSaved.on(() => void loadDynamic());
 
   return () => {
     dead = true;
@@ -333,6 +364,7 @@ export function homeScreen(root: HTMLElement, _args: string[] = [], query?: URLS
     offCal();
     offSet();
     offLifts();
+    offMeta();
   };
 }
 

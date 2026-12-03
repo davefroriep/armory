@@ -75,6 +75,11 @@ describe('buildWidgetCalendarPayload', () => {
     const wed = curWeek.days[3];
     expect(wed.kind).toBe('upcoming');
     expect(wed.items.some((i) => i.modality === 'airbike' && i.state === 'moved')).toBe(true);
+
+    // Day 6 (step 5 -> next training day across weeks) Ruck slot labels modality as 'Ruck', not 'Strength'
+    const ruckItem = payload.weeks.flatMap((w) => w.days).flatMap((d) => d.items).find((i) => i.modality === 'ruck');
+    expect(ruckItem).toBeTruthy();
+    expect(ruckItem!.sub).toContain('Ruck ·');
   });
 
   it('uses only @RemoteView-allowed tags in widget_armory_week.xml and includes all 7 day_bar IDs', () => {

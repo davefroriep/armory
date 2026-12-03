@@ -662,7 +662,7 @@ a.metro { text-decoration: none; }
 .rv-dh.today b { color: var(--blue); }
 .rv-dh span { font-size: .82rem; font-weight: 800; font-variant-numeric: tabular-nums; }
 .rv-lane-lbl { font-size: .58rem; font-weight: 800; letter-spacing: .12em; color: #64748b; margin: 4px 2px 0; }
-.rv-cell { min-height: 36px; display: flex; flex-direction: column; align-items: stretch; justify-content: center; gap: 3px; }
+.rv-cell { min-height: 36px; display: flex; flex-direction: column; align-items: stretch; justify-content: center; gap: 3px; cursor: pointer; }
 .rv-cell.empty { align-items: center; color: #39424f; font-size: .78rem; font-weight: 700; }
 .rv-chip { display: flex; align-items: center; justify-content: center; gap: 2px; padding: 4px 3px; border-radius: 8px; background: var(--card2); font-size: .64rem; font-weight: 800; letter-spacing: .02em; color: #e2e8f0; border: 1px solid rgba(255, 255, 255, .07); min-width: 0; }
 .rv-chip i { width: 12px; height: 12px; display: grid; place-items: center; flex: none; color: var(--blue); }
@@ -746,14 +746,17 @@ a.metro { text-decoration: none; }
 
 
 /* Global month calendar (#/calendar): Strength = blue, Cardio = green, Ruck = amber */
-.mc-h { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-.mc-h b { font-size: 1.02rem; }
+.mc-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.mc-h b { font-size: 1.06rem; font-weight: 800; }
+.mc-h-r { display: flex; align-items: center; gap: 6px; flex: none; }
+.mc-h-r .wk-arr { width: 34px; height: 32px; font-size: 1.2rem; }
 .mc-dow, .mc-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; text-align: center; }
 .mc-dow span { font-size: .66rem; font-weight: 800; color: var(--mut); padding-bottom: 3px; }
 .mc-d { position: relative; min-height: 54px; border-radius: 11px; background: var(--card2); display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 4px; padding: 6px 0 4px; color: #e5e7eb; border: 1.5px solid transparent; }
 .mc-d b { font-size: .84rem; font-weight: 800; }
 .mc-d.out { opacity: .32; }
 .mc-d.today { border-color: rgba(30, 155, 255, .75); background: #102438; }
+.mc-d.sel { border-color: var(--blue); box-shadow: 0 0 0 1px rgba(30, 155, 255, .45); background: #132940; }
 .mc-d:active { transform: scale(.96); }
 .mc-dots { display: flex; gap: 4px; min-height: 8px; }
 .mc-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; text-decoration: none; box-sizing: border-box; }

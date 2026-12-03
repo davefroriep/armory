@@ -74,8 +74,8 @@ class Calendar {
     }, msUntilNextLocalMidnight());
   }
 
-  /** Reconciles the local rolling queue synchronously with zero network latency. */
-  private syncLocalState(overrideQueue?: QueueState): void {
+  /** Reconciles the local rolling queue synchronously with zero network latency. Returns true if state/items changed. */
+  private syncLocalState(overrideQueue?: QueueState): boolean {
     const today = localDate();
     const s = getSettings();
     const inputQ = overrideQueue ?? s.queue;
@@ -88,10 +88,14 @@ class Calendar {
       tomorrow: addDays(today, 1),
       restDay: s.restDay,
     });
-    if (JSON.stringify(ops.nextState) !== JSON.stringify(s.queue)) {
+    const queueChanged = JSON.stringify(ops.nextState) !== JSON.stringify(s.queue);
+    if (queueChanged) {
       updateSettings({ queue: ops.nextState });
     }
-    this.items = todayItemsFromQueue(plan, ops.nextState, today);
+    const nextItems = todayItemsFromQueue(plan, ops.nextState, today);
+    const itemsChanged = JSON.stringify(nextItems) !== JSON.stringify(this.items);
+    this.items = nextItems;
+    return queueChanged || itemsChanged;
   }
 
   /** Rolls over Today if the local calendar date changed (e.g. left open overnight) and refreshes when stale. */
@@ -157,9 +161,11 @@ class Calendar {
 
   private async runRefresh(): Promise<void> {
     const today = localDate();
+    const dayChanged = this.activeDay !== today;
     this.activeDay = today;
-    this.syncLocalState();
-    this.changed.emit();
+    if (this.syncLocalState() || dayChanged) {
+      this.changed.emit();
+    }
 
     if (!hasKey()) {
       this.status = 'ok';

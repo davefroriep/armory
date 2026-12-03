@@ -265,7 +265,9 @@ export function programHeroCard(items: TodayItem[], completedToday: TodayComplet
       foot = `<div class="cal-foot"><span class="cal-sub">Next: ${esc(up.title)} (${esc(fmtPlanDate(up.date))})</span><button class="link" data-cal-pull>Pull to Today</button></div>`;
     }
   } else if (up) {
-    body = `<button class="cal-empty cal-done-empty" type="button" data-today-zoom><b>✓ Today complete</b> · Next: ${esc(up.title)}</button>`;
+    const isRestToday = s.restDay != null && new Date().getDay() === s.restDay;
+    const prefix = isRestToday ? 'Rest day' : 'Today clear';
+    body = `<button class="cal-empty cal-done-empty" type="button" data-today-zoom><b>${prefix}</b> · Next: ${esc(up.title)}</button>`;
     foot = `<div class="cal-foot"><span class="cal-sub">${esc(fmtPlanDate(up.date))}</span><button class="link" data-cal-pull>Pull to Today</button></div>`;
   } else {
     body = `<div class="cal-empty"><b>Rest · Nothing scheduled</b></div>`;

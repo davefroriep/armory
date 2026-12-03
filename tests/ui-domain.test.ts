@@ -244,7 +244,7 @@ describe('live HR sheet telemetry helpers', () => {
     expect(tomorrowHtml).toContain('Do this workout');
     expect(tomorrowHtml).toContain('Shift schedule to here');
     expect(tomorrowHtml).toContain('<div class="dz-row"><button class="btn primary dz-btn" type="button" data-zact="do-slot"');
-    expect(tomorrowHtml).toContain('data-zact="shift"');
+    expect(tomorrowHtml).toContain('<button class="btn dz-btn" type="button" data-zact="shift"');
     expect(tomorrowHtml).toContain('class="btn dz-btn dz-full"');
     expect(tomorrowHtml).toContain('View Full Program');
     expect(tomorrowHtml).toContain('data-back-today');
@@ -341,6 +341,40 @@ describe('live HR sheet telemetry helpers', () => {
     expect(removedHtml).not.toContain('(skipped)');
     expect(removedHtml).not.toContain('✓ Done');
     expect(removedHtml).not.toContain('Spin Bike Z2');
+
+    // Completed cardio link routes cleanly by modality with positive CTA text, and future treadmill shows Mark done today
+    const spinDoneHtml = renderDayZoomCard({
+      ymd: today,
+      today,
+      proj: projDoneToday,
+      dayLog: {
+        lifts: [],
+        cardio: [{
+          id: 'c-spin-1',
+          startEpochMs: new Date(2026, 10, 17, 9, 0, 0).getTime(),
+          equipment: 'spin',
+          programId: 'spin-z2',
+          name: 'Spin Bike Z2 (45m)',
+          seconds: 2700,
+          avgW: 129,
+          maxW: 135,
+          avgHr: 128,
+          maxHr: 135,
+          kj: 348,
+          eventId: null,
+          status: 'saved',
+          upload: 'done',
+          patched: true,
+          activityId: 'i99',
+          lastError: null,
+          rpe: 5,
+        }],
+      },
+      restDay: 0,
+      lookup,
+    });
+    expect(spinDoneHtml).toContain('#/spin/w/c-spin-1');
+    expect(spinDoneHtml).toContain('Details &amp; share ›');
   });
 
   it('aligns Z5 HR zone to >= 90% HRmax and migrates existing installs to timed recovery once', () => {
