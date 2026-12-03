@@ -18,8 +18,8 @@ import {
   extractMp4CreationMs, inferPixelVideoLink, parseMvhdCreationMs, sortDeviceVideosNewestFirst,
 } from '../src/lifts/mp4';
 import {
-  computeTrimViewport, createTrimState, dragTrimHandle, fmtPreciseTime, isTrimDirty, isTrimmed, jogTrimDelta,
-  MIN_TRIM_SPAN_SEC, resolvePlayStart, stepTrimFrames,
+  computeCompareSyncWindow, computeTrimViewport, createTrimState, dragTrimHandle, fmtPreciseTime,
+  isTrimDirty, isTrimmed, jogTrimDelta, MIN_TRIM_SPAN_SEC, resolvePlayStart, stepLockedCompareTimes, stepTrimFrames,
 } from '../src/lifts/trimmer';
 import { EQUIPS, GROUPS } from '../src/lifts/muscles';
 import { PHASE1_EXERCISE_CAMS, PHASE1_ROUTINES, SEED_EX_ROWS, matchRoutineByTitle } from '../src/lifts/seed';
@@ -1578,5 +1578,76 @@ describe('Wave 2 lifting logic & PR parity', () => {
     // 3. Guest clip returns null
     const guestMatch = findPrComparisonClip([s1, s2], vids, { id: 'vg', exId: 'bench', setId: 'sg', guest: true });
     expect(guestMatch).toBeNull();
+  });
+
+  it('computeCompareSyncWindow aligns equal lead-in before anchor frames across asymmetric clips', () => {
+    // Left bottom at 4.20s (trimmed from 1.0s), Right bottom at 7.50s (trimmed from 0.0s)
+    const w = computeCompareSyncWindow({
+      anchorA: 4.2,
+      anchorB: 7.5,
+      t0A: 1.0,
+      t1A: 14.0,
+      t0B: 0.0,
+      t1B: 16.0,
+    });
+    expect(w.anchorA - w.startA).toBeCloseTo(w.anchorB - w.startB, 3);
+    expect(w.startA).toBeCloseTo(2.2, 3);
+    expect(w.startB).toBeCloseTo(5.5, 3);
+    expect(w.endA).toBeCloseTo(6.7, 3);
+    expect(w.endB).toBeCloseTo(10.0, 3);
+    expect(w.offsetSec).toBeCloseTo(3.3, 3);
+
+    // No mid-clip anchor keeps full trimmed spans
+    const w0 = computeCompareSyncWindow({
+      anchorA: 0,
+      anchorB: 0,
+      t0A: 0,
+      t1A: 12,
+      t0B: 1,
+      t1B: 15,
+    });
+    expect(w0.startA).toBe(0);
+    expect(w0.endA).toBe(12);
+    expect(w0.startB).toBe(1);
+    expect(w0.endB).toBe(15);
+  });
+
+  it('stepLockedCompareTimes preserves anchor offset and prevents drift when either clip hits an edge', () => {
+    const s1 = stepLockedCompareTimes({
+      curA: 5,
+      curB: 7,
+      durA: 10,
+      durB: 8,
+      anchorA: 5,
+      anchorB: 7,
+      frames: 30, // +1s
+    });
+    expect(s1).toEqual({ nextA: 6, nextB: 8 });
+    expect(s1.nextB - s1.nextA).toBeCloseTo(2, 3);
+
+    // Stepping further past durB=8 holds A at 6 so B-A stays exact 2s
+    const sEdge = stepLockedCompareTimes({
+      curA: 6,
+      curB: 8,
+      durA: 10,
+      durB: 8,
+      anchorA: 5,
+      anchorB: 7,
+      frames: 15,
+    });
+    expect(sEdge).toEqual({ nextA: 6, nextB: 8 });
+
+    // Stepping backward -5f moves both symmetrically by -5/30s
+    const sBack = stepLockedCompareTimes({
+      curA: 6,
+      curB: 8,
+      durA: 10,
+      durB: 8,
+      anchorA: 5,
+      anchorB: 7,
+      frames: -5,
+    });
+    expect(sBack.nextB - sBack.nextA).toBeCloseTo(2, 3);
+    expect(sBack.nextA).toBeCloseTo(5.833, 3);
   });
 });

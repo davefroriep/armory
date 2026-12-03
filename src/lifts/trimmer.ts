@@ -131,3 +131,87 @@ export function resolvePlayStart(st: TrimState): TrimState {
     playhead: shouldJumpToStart ? st.start : st.playhead,
   };
 }
+
+export type CompareFocus = 'left' | 'right' | 'both';
+
+export interface CompareSyncWindow {
+  startA: number;
+  endA: number;
+  startB: number;
+  endB: number;
+  anchorA: number;
+  anchorB: number;
+  offsetSec: number;
+}
+
+/**
+ * Compute an aligned playback window around two chosen biomechanical anchor frames `(anchorA, anchorB)`
+ * so both clips start with identical lead-in time to the aligned moment and finish right after the rep.
+ */
+export function computeCompareSyncWindow(opts: {
+  anchorA: number;
+  anchorB: number;
+  t0A: number;
+  t1A: number;
+  t0B: number;
+  t1B: number;
+  leadSec?: number;
+  tailSec?: number;
+}): CompareSyncWindow {
+  const leadSec = Math.max(0, opts.leadSec ?? 2.0);
+  const tailSec = Math.max(0.5, opts.tailSec ?? 2.5);
+  const a0 = Math.max(0, roundMs(opts.t0A));
+  const b0 = Math.max(0, roundMs(opts.t0B));
+  const hasEndA = Number.isFinite(opts.t1A) && opts.t1A > a0 + 0.05;
+  const hasEndB = Number.isFinite(opts.t1B) && opts.t1B > b0 + 0.05;
+  const maxA = hasEndA ? roundMs(opts.t1A) : Math.max(roundMs(opts.anchorA), a0);
+  const maxB = hasEndB ? roundMs(opts.t1B) : Math.max(roundMs(opts.anchorB), b0);
+  const anchorA = clamp(roundMs(opts.anchorA), a0, maxA);
+  const anchorB = clamp(roundMs(opts.anchorB), b0, maxB);
+  const lead = roundMs(Math.min(leadSec, Math.max(0, anchorA - a0), Math.max(0, anchorB - b0)));
+  const startA = roundMs(anchorA - lead);
+  const startB = roundMs(anchorB - lead);
+  const noMidAnchor = anchorA <= a0 + 0.05 && anchorB <= b0 + 0.05;
+  const endA = noMidAnchor ? (hasEndA ? maxA : 0) : (hasEndA ? Math.min(maxA, roundMs(anchorA + tailSec)) : roundMs(anchorA + tailSec));
+  const endB = noMidAnchor ? (hasEndB ? maxB : 0) : (hasEndB ? Math.min(maxB, roundMs(anchorB + tailSec)) : roundMs(anchorB + tailSec));
+  return {
+    startA,
+    endA,
+    startB,
+    endB,
+    anchorA,
+    anchorB,
+    offsetSec: roundMs(anchorB - anchorA),
+  };
+}
+
+/**
+ * Step two locked clips together by `±frames` while preserving `anchorB - anchorA`
+ * and clamping the shared delta so hitting the start or end of one clip never drifts them apart.
+ */
+export function stepLockedCompareTimes(opts: {
+  curA: number;
+  curB: number;
+  durA: number;
+  durB: number;
+  anchorA: number;
+  anchorB: number;
+  frames: number;
+  fps?: number;
+}): { nextA: number; nextB: number } {
+  const delta = opts.frames / Math.max(1, opts.fps ?? FRAME_FPS);
+  const offset = opts.anchorB - opts.anchorA;
+  const limA = Number.isFinite(opts.durA) && opts.durA > 0 ? opts.durA : Number.POSITIVE_INFINITY;
+  const limB = Number.isFinite(opts.durB) && opts.durB > 0 ? opts.durB : Number.POSITIVE_INFINITY;
+  const loA = Math.max(0, -offset);
+  const hiA = Math.min(limA, limB - offset);
+  if (loA <= hiA) {
+    const nextA = roundMs(clamp(opts.curA + delta, loA, hiA));
+    const nextB = roundMs(clamp(nextA + offset, 0, limB));
+    return { nextA, nextB };
+  }
+  return {
+    nextA: roundMs(clamp(opts.curA + delta, 0, limA)),
+    nextB: roundMs(clamp(opts.curB + delta, 0, limB)),
+  };
+}

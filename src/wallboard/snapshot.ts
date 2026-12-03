@@ -158,6 +158,11 @@ export interface WallboardReplayCompareState {
   trimStartSec: number;
   trimEndSec: number;
   offsetSec?: number;
+  anchorA?: number;
+  anchorB?: number;
+  paused?: boolean;
+  refLinePct?: number | null;
+  rev?: number;
 }
 
 export interface WallboardReplayState {

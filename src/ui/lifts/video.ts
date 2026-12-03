@@ -20,8 +20,9 @@ import {
   type SetBracketContext, type TimelineCandidate,
 } from '../../lifts/tape';
 import {
-  computeTrimViewport, createTrimState, dragTrimHandle, fmtPreciseTime, FRAME_FPS, isTrimDirty, isTrimmed,
-  resolvePlayStart, roundMs, stepTrimFrames, type TrimFocus, type TrimState, type TrimViewport,
+  computeCompareSyncWindow, computeTrimViewport, createTrimState, dragTrimHandle, fmtPreciseTime,
+  FRAME_FPS, isTrimDirty, isTrimmed, resolvePlayStart, roundMs, stepLockedCompareTimes, stepTrimFrames,
+  type CompareFocus, type TrimFocus, type TrimState, type TrimViewport,
 } from '../../lifts/trimmer';
 import type { LiftSession, LiftSet, SessionEx, VideoMeta } from '../../lifts/types';
 import { uid } from '../../lifts/types';
@@ -2011,7 +2012,7 @@ export function castClipToWallboard(
   return true;
 }
 
-/** Cast two Gym-Cam clips side-by-side onto the 32" TV Wallboard for lockstep comparison (2 auto-looped plays). */
+/** Cast two Gym-Cam clips side-by-side onto the 32" TV Wallboard for aligned comparison or frozen depth inspection. */
 export function castCompareToWallboard(
   left: VideoMeta,
   right: VideoMeta,
@@ -2026,25 +2027,51 @@ export function castCompareToWallboard(
     trimStartB?: number;
     trimEndB?: number;
     offsetSec?: number;
+    anchorA?: number;
+    anchorB?: number;
+    paused?: boolean;
+    refLinePct?: number | null;
+    rev?: number;
+    startedAtMs?: number;
+    durMs?: number;
   },
 ): boolean {
   const urlA = gymCam.resolveLanUrl(left.lanUrl);
   const urlB = gymCam.resolveLanUrl(right.lanUrl);
   if (!urlA || !urlB) return false;
-  const trimStartA = Math.max(0, opts?.trimStartA ?? left.trimStartSec ?? 0);
-  const trimEndA = opts?.trimEndA ?? left.trimEndSec ?? (left.durationSec ?? 0);
-  const trimStartB = Math.max(0, opts?.trimStartB ?? right.trimStartSec ?? 0);
-  const trimEndB = opts?.trimEndB ?? right.trimEndSec ?? (right.durationSec ?? 0);
+  const baseStartA = Math.max(0, opts?.trimStartA ?? left.trimStartSec ?? 0);
+  const baseEndA = opts?.trimEndA ?? left.trimEndSec ?? (left.durationSec ?? 0);
+  const baseStartB = Math.max(0, opts?.trimStartB ?? right.trimStartSec ?? 0);
+  const baseEndB = opts?.trimEndB ?? right.trimEndSec ?? (right.durationSec ?? 0);
+  const hasAnchors = opts?.anchorA != null && opts?.anchorB != null;
+  const win = hasAnchors
+    ? computeCompareSyncWindow({
+        anchorA: opts!.anchorA!,
+        anchorB: opts!.anchorB!,
+        t0A: baseStartA,
+        t1A: baseEndA,
+        t0B: baseStartB,
+        t1B: baseEndB,
+      })
+    : null;
+  const trimStartA = win ? win.startA : baseStartA;
+  const trimEndA = win ? win.endA : baseEndA;
+  const trimStartB = win ? win.startB : baseStartB;
+  const trimEndB = win ? win.endB : baseEndB;
+  const offsetSec = win ? 0 : (opts?.offsetSec ?? 0);
   const rate = opts?.rate && opts.rate > 0 ? opts.rate : 1;
   const spanA = trimEndA > trimStartA + 0.15 ? trimEndA - trimStartA : (left.durationSec || 20);
   const spanB = trimEndB > trimStartB + 0.15 ? trimEndB - trimStartB : (right.durationSec || 20);
   const span = Math.max(spanA, spanB);
-  const durMs = Math.max(12_000, Math.min(180_000, Math.round(((span * 2) / rate) * 1000) + 4000));
+  const durMs = opts?.durMs ?? (opts?.paused
+    ? 90_000
+    : Math.max(12_000, Math.min(180_000, Math.round(((span * 2) / rate) * 1000) + 4000)));
   const title = opts?.exName || (left.guest ? 'Form Compare' : lifts.exOrStub(left.exId).name);
   const leftSub = opts?.leftSubtitle || `Current · ${new Date(left.fileMs ?? left.ms).toLocaleDateString([], { month: 'short', day: 'numeric' })}`;
   const rightTitle = opts?.rightTitle || 'PR';
   const rightSub = opts?.rightSubtitle || new Date(right.fileMs ?? right.ms).toLocaleDateString([], { month: 'short', day: 'numeric' });
   const now = Date.now();
+  const startedAtMs = opts?.startedAtMs ?? now;
   const expiresAtMs = now + durMs;
   lastWbReplayCtx = null;
   setWallboardReplay({
@@ -2056,7 +2083,7 @@ export function castCompareToWallboard(
     rate,
     trimStartSec: trimStartA,
     trimEndSec: trimEndA,
-    startedAtMs: now,
+    startedAtMs,
     expiresAtMs,
     compare: {
       url: urlB,
@@ -2065,7 +2092,12 @@ export function castCompareToWallboard(
       camera: right.camera || 'PR',
       trimStartSec: trimStartB,
       trimEndSec: trimEndB,
-      offsetSec: opts?.offsetSec ?? 0,
+      offsetSec,
+      ...(opts?.anchorA != null ? { anchorA: roundMs(opts.anchorA) } : {}),
+      ...(opts?.anchorB != null ? { anchorB: roundMs(opts.anchorB) } : {}),
+      ...(opts?.paused != null ? { paused: opts.paused } : {}),
+      ...(opts?.refLinePct !== undefined ? { refLinePct: opts.refLinePct } : {}),
+      ...(opts?.rev != null ? { rev: opts.rev } : {}),
     },
   });
   void wallboard.pushNow();
@@ -2078,7 +2110,7 @@ export function castCompareToWallboard(
   return true;
 }
 
-/** Side-by-side lockstep video comparison player (phone + optional 32" TV dual cast). */
+/** Side-by-side form comparison player with independent scrubbing, 1-frame depth alignment, Lock Here sync, and live TV mirror. */
 export async function openCompareVideoSheet(
   leftInit: VideoMeta,
   rightInit: VideoMeta,
@@ -2113,8 +2145,20 @@ export async function openCompareVideoSheet(
   };
 
   let rightMeta = rightInit;
+  let focus: CompareFocus = 'left';
   let speed = 1;
-  let offsetSec = 0;
+  let hasAnchor = false;
+  let anchorA = Math.max(0, leftInit.trimStartSec ?? 0);
+  let anchorB = Math.max(0, rightInit.trimStartSec ?? 0);
+  let refLineOn = false;
+  let refLinePct = 55;
+  let tvLive = false;
+  let tvRev = 0;
+  let tvStartedAtMs = Date.now();
+  let rafId = 0;
+  let draggingLine = false;
+  let suppressPaneClickUntil = 0;
+  let tvDragPushMs = 0;
   let closed = false;
   const objUrls: string[] = [];
 
@@ -2141,9 +2185,10 @@ export async function openCompareVideoSheet(
     `<div class="vp-head">
        <div class="vp-title">
          <h3 class="sh-title">Compare · ${esc(exName)}</h3>
-         <div class="vp-subline"><span>Side-by-side form check</span></div>
+         <div class="vp-subline"><span id="cmpStatus">Align each lift, then tap Lock Here</span></div>
        </div>
        <div class="vp-pills">
+         <button class="vp-pill" type="button" id="cmpLineBtn" data-cmp="line">📏 Line</button>
          <button class="vp-pill" type="button" id="cmpTvBtn" data-cmp="tv"${canTvCast() ? '' : ' hidden'}>📺 TV</button>
        </div>
      </div>
@@ -2158,14 +2203,33 @@ export async function openCompareVideoSheet(
        </select>
      </div>` : ''}
      <div class="cmp-stage">
-       <div class="cmp-pane">
-         <div class="cmp-lbl"><b>${esc(leftInfo.title)}</b><small>${esc(leftInfo.sub)}</small></div>
-         <video id="cmpVidA" playsinline muted loop preload="auto"></video>
+       <div class="cmp-pane focus-active" id="cmpPaneA" data-cfocus="left">
+         <div class="cmp-lbl">
+           <div class="cmp-lbl-top"><b>${esc(leftInfo.title)}</b><span class="cmp-time" id="cmpTimeA">0:00.00</span></div>
+           <small>${esc(leftInfo.sub)}</small>
+         </div>
+         <div class="cmp-vidwrap">
+           <video id="cmpVidA" playsinline muted preload="auto"></video>
+           <div class="cmp-refline" id="cmpRefA" hidden style="top:55%"><i class="cmp-ref-tab"></i></div>
+         </div>
+         <div class="cmp-scrub"><input class="cmp-range" id="cmpRangeA" type="range" min="0" max="10" step="0.01" value="0" aria-label="Left clip frame scrub"></div>
        </div>
-       <div class="cmp-pane">
-         <div class="cmp-lbl pr"><b id="cmpLblBT">${esc(rightInfo.title)}</b><small id="cmpLblBS">${esc(rightInfo.sub)}</small></div>
-         <video id="cmpVidB" playsinline muted loop preload="auto"></video>
+       <div class="cmp-pane" id="cmpPaneB" data-cfocus="right">
+         <div class="cmp-lbl pr">
+           <div class="cmp-lbl-top"><b id="cmpLblBT">${esc(rightInfo.title)}</b><span class="cmp-time" id="cmpTimeB">0:00.00</span></div>
+           <small id="cmpLblBS">${esc(rightInfo.sub)}</small>
+         </div>
+         <div class="cmp-vidwrap">
+           <video id="cmpVidB" playsinline muted preload="auto"></video>
+           <div class="cmp-refline" id="cmpRefB" hidden style="top:55%"><i class="cmp-ref-tab"></i></div>
+         </div>
+         <div class="cmp-scrub"><input class="cmp-range" id="cmpRangeB" type="range" min="0" max="10" step="0.01" value="0" aria-label="Right clip frame scrub"></div>
        </div>
+     </div>
+     <div class="cmp-focus-bar">
+       <button class="cmp-fbtn on" type="button" id="cmpFocusL" data-cfocus="left">Left</button>
+       <button class="cmp-fbtn" type="button" id="cmpFocusR" data-cfocus="right">Right</button>
+       <button class="cmp-fbtn lock" type="button" id="cmpFocusLock" data-cfocus="both">🔒 Lock Here</button>
      </div>
      <div class="vp-step-row">
        <button class="vp-btn step" type="button" data-cstep="-5">−5f</button>
@@ -2180,18 +2244,13 @@ export async function openCompareVideoSheet(
          <button class="vp-spd" type="button" data-cspeed="0.5">0.5×</button>
          <button class="vp-spd on" type="button" data-cspeed="1">1×</button>
        </div>
-       <button class="vp-qbtn" type="button" data-cmp="restart">↺ Restart</button>
-     </div>
-     <div class="cmp-sync-row">
-       <small>Sync Right Clip</small>
-       <button class="vp-nbtn" type="button" data-cnudge="-0.2">◀ −0.2s</button>
-       <span class="cmp-off" id="cmpOffTxt">0.0s</span>
-       <button class="vp-nbtn" type="button" data-cnudge="0.2">+0.2s ▶</button>
+       <button class="vp-qbtn" type="button" id="cmpResetBtn" data-cmp="restart">↺ Trim Start</button>
      </div>
      <button class="btn big" type="button" data-ok style="margin-top:8px">Close</button>`,
     {
       onClose: () => {
         closed = true;
+        if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
         for (const idSel of ['#cmpVidA', '#cmpVidB']) {
           const v = sh.body.querySelector<HTMLVideoElement>(idSel);
           if (v) {
@@ -2207,46 +2266,207 @@ export async function openCompareVideoSheet(
 
   const vidA = sh.body.querySelector<HTMLVideoElement>('#cmpVidA')!;
   const vidB = sh.body.querySelector<HTMLVideoElement>('#cmpVidB')!;
+  const paneA = sh.body.querySelector<HTMLElement>('#cmpPaneA')!;
+  const paneB = sh.body.querySelector<HTMLElement>('#cmpPaneB')!;
+  const rangeA = sh.body.querySelector<HTMLInputElement>('#cmpRangeA')!;
+  const rangeB = sh.body.querySelector<HTMLInputElement>('#cmpRangeB')!;
+  const timeAEl = sh.body.querySelector<HTMLElement>('#cmpTimeA')!;
+  const timeBEl = sh.body.querySelector<HTMLElement>('#cmpTimeB')!;
+  const statusEl = sh.body.querySelector<HTMLElement>('#cmpStatus')!;
   const playBtn = sh.body.querySelector<HTMLButtonElement>('#cmpPlayBtn')!;
-  const offTxt = sh.body.querySelector<HTMLElement>('#cmpOffTxt')!;
+  const lineBtn = sh.body.querySelector<HTMLButtonElement>('#cmpLineBtn')!;
   const tvBtn = sh.body.querySelector<HTMLButtonElement>('#cmpTvBtn');
+  const focusLBtn = sh.body.querySelector<HTMLButtonElement>('#cmpFocusL')!;
+  const focusRBtn = sh.body.querySelector<HTMLButtonElement>('#cmpFocusR')!;
+  const focusLockBtn = sh.body.querySelector<HTMLButtonElement>('#cmpFocusLock')!;
+  const resetBtn = sh.body.querySelector<HTMLButtonElement>('#cmpResetBtn')!;
+  const refA = sh.body.querySelector<HTMLElement>('#cmpRefA')!;
+  const refB = sh.body.querySelector<HTMLElement>('#cmpRefB')!;
 
-  const t0A = Math.max(0, leftInit.trimStartSec ?? 0);
+  const t0A = (): number => Math.max(0, leftInit.trimStartSec ?? 0);
+  const t1A = (): number => leftInit.trimEndSec ?? (Number.isFinite(vidA.duration) ? vidA.duration : (leftInit.durationSec ?? 0));
   const t0B = (): number => Math.max(0, rightMeta.trimStartSec ?? 0);
+  const t1B = (): number => rightMeta.trimEndSec ?? (Number.isFinite(vidB.duration) ? vidB.duration : (rightMeta.durationSec ?? 0));
+  const durOf = (v: HTMLVideoElement, fallback?: number): number => (Number.isFinite(v.duration) && v.duration > 0 ? v.duration : Math.max(0, fallback ?? 0));
 
-  const syncPlayBtn = (): void => {
-    playBtn.textContent = vidA.paused ? '▶' : '⏸';
+  const isFocusedPlaying = (): boolean => {
+    if (focus === 'left') return !vidA.paused;
+    if (focus === 'right') return !vidB.paused;
+    return !vidA.paused || !vidB.paused;
   };
-  const syncTargets = (baseTimeA: number): void => {
-    const durA = Number.isFinite(vidA.duration) ? vidA.duration : 0;
-    const durB = Number.isFinite(vidB.duration) ? vidB.duration : 0;
-    const clampedA = clamp(baseTimeA, 0, Math.max(0, durA - 0.04));
-    const rel = Math.max(0, clampedA - t0A);
-    const targetB = clamp(t0B() + rel + offsetSec, 0, Math.max(0, durB - 0.04));
-    if (durA > 0) vidA.currentTime = clampedA;
-    if (durB > 0) vidB.currentTime = targetB;
+
+  const syncTimeAndRange = (): void => {
+    const curA = vidA.currentTime || 0;
+    const curB = vidB.currentTime || 0;
+    const dA = durOf(vidA, leftInit.durationSec);
+    const dB = durOf(vidB, rightMeta.durationSec);
+    if (dA > 0 && Number(rangeA.max) !== roundMs(dA)) rangeA.max = String(roundMs(dA));
+    if (dB > 0 && Number(rangeB.max) !== roundMs(dB)) rangeB.max = String(roundMs(dB));
+    rangeA.value = String(clamp(roundMs(curA), 0, Math.max(0.01, Number(rangeA.max) || 10)));
+    rangeB.value = String(clamp(roundMs(curB), 0, Math.max(0.01, Number(rangeB.max) || 10)));
+    timeAEl.textContent = fmtPreciseTime(curA);
+    timeBEl.textContent = fmtPreciseTime(curB);
   };
-  const pauseBoth = (): void => {
+
+  const syncUi = (): void => {
+    paneA.classList.toggle('focus-active', focus === 'left' || focus === 'both');
+    paneB.classList.toggle('focus-active', focus === 'right' || focus === 'both');
+    paneA.classList.toggle('focus-locked', focus === 'both');
+    paneB.classList.toggle('focus-locked', focus === 'both');
+    focusLBtn.classList.toggle('on', focus === 'left');
+    focusRBtn.classList.toggle('on', focus === 'right');
+    focusLockBtn.classList.toggle('on', focus === 'both');
+    focusLockBtn.textContent = focus === 'both' ? '🔒 Locked' : '🔒 Lock Here';
+    playBtn.textContent = isFocusedPlaying() ? '⏸' : '▶';
+    resetBtn.textContent = hasAnchor ? '↺ Sync Pt' : '↺ Trim Start';
+    lineBtn.classList.toggle('on', refLineOn);
+    refA.hidden = !refLineOn;
+    refB.hidden = !refLineOn;
+    refA.style.top = `${refLinePct}%`;
+    refB.style.top = `${refLinePct}%`;
+    if (tvBtn) {
+      tvBtn.classList.toggle('on', tvLive);
+      tvBtn.textContent = tvLive ? '📺 TV Live' : '📺 TV';
+      tvBtn.hidden = !canTvCast();
+    }
+    statusEl.textContent = hasAnchor
+      ? `Locked · L ${fmtPreciseTime(anchorA)} ↔ R ${fmtPreciseTime(anchorB)}`
+      : 'Align each lift, then tap Lock Here';
+    syncTimeAndRange();
+  };
+
+  const pushTvState = (forceRev = true): void => {
+    if (!tvLive || !canTvCast()) return;
+    if (forceRev) tvRev += 1;
+    const paused = focus === 'both' ? (vidA.paused && vidB.paused) : true;
+    const lInfo = labelForVideo(leftInit, true);
+    const rInfo = labelForVideo(rightMeta, false);
+    const curA = roundMs(vidA.currentTime || t0A());
+    const curB = roundMs(vidB.currentTime || t0B());
+    castCompareToWallboard(leftInit, rightMeta, {
+      rate: speed,
+      exName,
+      leftSubtitle: lInfo.title,
+      rightTitle: rInfo.title,
+      rightSubtitle: rInfo.sub,
+      trimStartA: t0A(),
+      trimEndA: t1A(),
+      trimStartB: t0B(),
+      trimEndB: t1B(),
+      anchorA: paused ? curA : (hasAnchor ? anchorA : curA),
+      anchorB: paused ? curB : (hasAnchor ? anchorB : curB),
+      paused,
+      refLinePct: refLineOn ? Math.round(refLinePct * 10) / 10 : null,
+      rev: tvRev,
+      startedAtMs: tvStartedAtMs,
+    });
+  };
+
+  const stopRaf = (): void => {
+    if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+  };
+
+  const startRaf = (): void => {
+    if (rafId || closed) return;
+    const tick = (): void => {
+      rafId = 0;
+      if (closed) return;
+      if (focus === 'both' && !vidA.paused && !vidB.paused) {
+        const dA = durOf(vidA, leftInit.durationSec);
+        const dB = durOf(vidB, rightMeta.durationSec);
+        const win = hasAnchor
+          ? computeCompareSyncWindow({ anchorA, anchorB, t0A: t0A(), t1A: dA, t0B: t0B(), t1B: dB })
+          : { startA: t0A(), endA: dA, startB: t0B(), endB: dB, anchorA, anchorB, offsetSec: anchorB - anchorA };
+        const eA = win.endA > 0 ? win.endA : dA;
+        const eB = win.endB > 0 ? win.endB : dB;
+        if ((eA > 0.1 && vidA.currentTime >= eA - 0.04) || (eB > 0.1 && vidB.currentTime >= eB - 0.04)) {
+          if (dA > 0) vidA.currentTime = clamp(win.startA, 0, Math.max(0, dA - 0.04));
+          if (dB > 0) vidB.currentTime = clamp(win.startB, 0, Math.max(0, dB - 0.04));
+        }
+      } else {
+        if (focus === 'left' && !vidA.paused && vidA.duration > 0.1 && vidA.currentTime >= vidA.duration - 0.05) {
+          vidA.currentTime = t0A() < vidA.duration - 0.2 ? t0A() : 0;
+        }
+        if (focus === 'right' && !vidB.paused && vidB.duration > 0.1 && vidB.currentTime >= vidB.duration - 0.05) {
+          vidB.currentTime = t0B() < vidB.duration - 0.2 ? t0B() : 0;
+        }
+      }
+      syncTimeAndRange();
+      if (!vidA.paused || !vidB.paused) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+    rafId = requestAnimationFrame(tick);
+  };
+
+  const pauseAll = (): void => {
     vidA.pause();
     vidB.pause();
-    syncPlayBtn();
-  };
-  const playBoth = (): void => {
-    vidA.playbackRate = speed;
-    vidB.playbackRate = speed;
-    void vidA.play().catch(() => {});
-    void vidB.play().catch(() => {});
-    syncPlayBtn();
+    stopRaf();
+    syncUi();
   };
 
-  vidA.addEventListener('play', syncPlayBtn);
-  vidA.addEventListener('pause', syncPlayBtn);
+  const playFocused = (): void => {
+    vidA.playbackRate = speed;
+    vidB.playbackRate = speed;
+    if (focus === 'left') {
+      vidB.pause();
+      if (vidA.duration > 0.1 && vidA.currentTime >= vidA.duration - 0.05) vidA.currentTime = t0A();
+      void vidA.play().catch(() => {});
+    } else if (focus === 'right') {
+      vidA.pause();
+      if (vidB.duration > 0.1 && vidB.currentTime >= vidB.duration - 0.05) vidB.currentTime = t0B();
+      void vidB.play().catch(() => {});
+    } else {
+      const dA = durOf(vidA, leftInit.durationSec);
+      const dB = durOf(vidB, rightMeta.durationSec);
+      if ((dA > 0.1 && vidA.currentTime >= dA - 0.06) || (dB > 0.1 && vidB.currentTime >= dB - 0.06)) {
+        const win = computeCompareSyncWindow({ anchorA, anchorB, t0A: t0A(), t1A: dA, t0B: t0B(), t1B: dB });
+        if (dA > 0) vidA.currentTime = clamp(win.startA, 0, Math.max(0, dA - 0.04));
+        if (dB > 0) vidB.currentTime = clamp(win.startB, 0, Math.max(0, dB - 0.04));
+      }
+      void vidA.play().catch(() => {});
+      void vidB.play().catch(() => {});
+    }
+    startRaf();
+    syncUi();
+  };
+
+  const setFocus = (next: CompareFocus): void => {
+    pauseAll();
+    if (next === 'both') {
+      anchorA = roundMs(vidA.currentTime || t0A());
+      anchorB = roundMs(vidB.currentTime || t0B());
+      hasAnchor = true;
+    }
+    focus = next;
+    syncUi();
+    if (tvLive) pushTvState(true);
+  };
+
+  vidA.addEventListener('play', () => { syncUi(); startRaf(); });
+  vidA.addEventListener('pause', syncUi);
+  vidB.addEventListener('play', () => { syncUi(); startRaf(); });
+  vidB.addEventListener('pause', syncUi);
+  vidA.addEventListener('timeupdate', syncTimeAndRange);
+  vidB.addEventListener('timeupdate', syncTimeAndRange);
   vidA.addEventListener('loadedmetadata', () => {
-    if (t0A > 0 && Number.isFinite(vidA.duration) && vidA.duration > t0A) vidA.currentTime = t0A;
+    vidA.pause();
+    const dA = durOf(vidA, leftInit.durationSec);
+    if (dA > 0) rangeA.max = String(roundMs(dA));
+    const initA = clamp(t0A(), 0, Math.max(0, dA - 0.04));
+    if (dA > 0) vidA.currentTime = initA;
+    if (!hasAnchor) anchorA = roundMs(initA);
+    syncUi();
   });
   vidB.addEventListener('loadedmetadata', () => {
-    const b0 = t0B() + offsetSec;
-    if (b0 > 0 && Number.isFinite(vidB.duration) && vidB.duration > b0) vidB.currentTime = b0;
+    vidB.pause();
+    const dB = durOf(vidB, rightMeta.durationSec);
+    if (dB > 0) rangeB.max = String(roundMs(dB));
+    const initB = clamp(t0B(), 0, Math.max(0, dB - 0.04));
+    if (dB > 0) vidB.currentTime = initB;
+    if (!hasAnchor) anchorB = roundMs(initB);
+    syncUi();
   });
 
   const loadBoth = async (reloadA = true): Promise<void> => {
@@ -2265,24 +2485,103 @@ export async function openCompareVideoSheet(
     } else {
       toast('Comparison clip needs Gym Wi-Fi or local file');
     }
-    if (tvBtn) tvBtn.hidden = !canTvCast();
+    syncUi();
   };
   void loadBoth(true);
+
+  rangeA.addEventListener('input', () => {
+    vidA.pause();
+    vidB.pause();
+    stopRaf();
+    focus = 'left';
+    const dA = durOf(vidA, leftInit.durationSec);
+    const tgt = clamp(Number(rangeA.value) || 0, 0, Math.max(0, dA - 0.02));
+    if (dA > 0) vidA.currentTime = tgt;
+    timeAEl.textContent = fmtPreciseTime(tgt);
+    paneA.classList.add('focus-active');
+    paneB.classList.remove('focus-active', 'focus-locked');
+    focusLBtn.classList.add('on');
+    focusRBtn.classList.remove('on');
+    focusLockBtn.classList.remove('on');
+    focusLockBtn.textContent = '🔒 Lock Here';
+  });
+  rangeA.addEventListener('change', () => {
+    syncUi();
+    if (tvLive) pushTvState(true);
+  });
+
+  rangeB.addEventListener('input', () => {
+    vidA.pause();
+    vidB.pause();
+    stopRaf();
+    focus = 'right';
+    const dB = durOf(vidB, rightMeta.durationSec);
+    const tgt = clamp(Number(rangeB.value) || 0, 0, Math.max(0, dB - 0.02));
+    if (dB > 0) vidB.currentTime = tgt;
+    timeBEl.textContent = fmtPreciseTime(tgt);
+    paneB.classList.add('focus-active');
+    paneA.classList.remove('focus-active', 'focus-locked');
+    focusRBtn.classList.add('on');
+    focusLBtn.classList.remove('on');
+    focusLockBtn.classList.remove('on');
+    focusLockBtn.textContent = '🔒 Lock Here';
+  });
+  rangeB.addEventListener('change', () => {
+    syncUi();
+    if (tvLive) pushTvState(true);
+  });
+
+  for (const lineEl of [refA, refB]) {
+    lineEl.addEventListener('pointerdown', (ev) => {
+      if (!refLineOn) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      draggingLine = true;
+      lineEl.setPointerCapture(ev.pointerId);
+    });
+    lineEl.addEventListener('pointermove', (ev) => {
+      if (!draggingLine) return;
+      const wrap = lineEl.parentElement;
+      if (!wrap) return;
+      const rect = wrap.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      refLinePct = clamp(((ev.clientY - rect.top) / rect.height) * 100, 8, 92);
+      refA.style.top = `${refLinePct}%`;
+      refB.style.top = `${refLinePct}%`;
+      const now = Date.now();
+      if (tvLive && now - tvDragPushMs >= 160) {
+        tvDragPushMs = now;
+        pushTvState(true);
+      }
+    });
+    const finishLineDrag = (ev: PointerEvent): void => {
+      if (!draggingLine) return;
+      draggingLine = false;
+      suppressPaneClickUntil = Date.now() + 250;
+      try { lineEl.releasePointerCapture(ev.pointerId); } catch { /* ignore */ }
+      if (tvLive) pushTvState(true);
+    };
+    lineEl.addEventListener('pointerup', finishLineDrag);
+    lineEl.addEventListener('pointercancel', finishLineDrag);
+  }
 
   sh.body.querySelector<HTMLSelectElement>('#cmpRightSel')?.addEventListener('change', (ev) => {
     const nextId = (ev.target as HTMLSelectElement).value;
     const found = options.find((x) => x.id === nextId);
     if (!found) return;
-    pauseBoth();
+    pauseAll();
     rightMeta = found;
-    offsetSec = 0;
-    offTxt.textContent = '0.0s';
+    hasAnchor = false;
+    focus = 'right';
+    anchorB = t0B();
+    tvStartedAtMs = Date.now();
     const info = labelForVideo(rightMeta, false);
     const lblT = sh.body.querySelector('#cmpLblBT');
     const lblS = sh.body.querySelector('#cmpLblBS');
     if (lblT) lblT.textContent = info.title;
     if (lblS) lblS.textContent = info.sub;
     void loadBoth(false);
+    if (tvLive) pushTvState(true);
   });
 
   sh.body.addEventListener('click', (ev) => {
@@ -2291,35 +2590,90 @@ export async function openCompareVideoSheet(
       sh.close();
       return;
     }
+    if (el.closest('.cmp-scrub')) return;
+    const fEl = el.closest<HTMLElement>('[data-cfocus]');
+    if (fEl) {
+      if (fEl.classList.contains('cmp-pane') && Date.now() < suppressPaneClickUntil) return;
+      const next = fEl.dataset.cfocus as CompareFocus;
+      setFocus(next);
+      return;
+    }
     const act = el.closest<HTMLElement>('[data-cmp]')?.dataset.cmp;
+    if (act === 'line') {
+      refLineOn = !refLineOn;
+      syncUi();
+      if (tvLive) pushTvState(true);
+      return;
+    }
     if (act === 'play') {
-      if (vidA.paused) playBoth();
-      else pauseBoth();
+      if (isFocusedPlaying()) pauseAll();
+      else playFocused();
+      if (tvLive) pushTvState(true);
       return;
     }
     if (act === 'restart') {
-      syncTargets(t0A);
-      playBoth();
+      pauseAll();
+      const dA = durOf(vidA, leftInit.durationSec);
+      const dB = durOf(vidB, rightMeta.durationSec);
+      if (hasAnchor) {
+        if (dA > 0) vidA.currentTime = clamp(anchorA, 0, Math.max(0, dA - 0.04));
+        if (dB > 0) vidB.currentTime = clamp(anchorB, 0, Math.max(0, dB - 0.04));
+        focus = 'both';
+      } else if (focus === 'left') {
+        if (dA > 0) vidA.currentTime = clamp(t0A(), 0, Math.max(0, dA - 0.04));
+      } else {
+        if (dB > 0) vidB.currentTime = clamp(t0B(), 0, Math.max(0, dB - 0.04));
+      }
+      syncUi();
+      if (tvLive) pushTvState(true);
       return;
     }
     if (act === 'tv') {
-      const lInfo = labelForVideo(leftInit, true);
-      const rInfo = labelForVideo(rightMeta, false);
-      const ok = castCompareToWallboard(leftInit, rightMeta, {
-        rate: speed,
-        exName,
-        leftSubtitle: lInfo.title,
-        rightTitle: rInfo.title,
-        rightSubtitle: rInfo.sub,
-        offsetSec,
-      });
-      toast(ok ? 'Side-by-side comparison on TV Wallboard' : 'TV compare requires OptiPlex clips on Wi-Fi');
+      if (!canTvCast()) {
+        toast('TV compare requires OptiPlex clips on Wi-Fi');
+        return;
+      }
+      if (tvLive) {
+        tvLive = false;
+        closeWallboardReplay();
+        syncUi();
+        toast('TV compare cleared');
+        return;
+      }
+      tvLive = true;
+      tvStartedAtMs = Date.now();
+      pushTvState(true);
+      syncUi();
+      toast('Side-by-side live on TV Wallboard');
       return;
     }
     const cstep = el.closest<HTMLElement>('[data-cstep]')?.dataset.cstep;
     if (cstep) {
-      pauseBoth();
-      syncTargets((vidA.currentTime || 0) + Number(cstep) / FRAME_FPS);
+      pauseAll();
+      const frames = Number(cstep);
+      const dA = durOf(vidA, leftInit.durationSec);
+      const dB = durOf(vidB, rightMeta.durationSec);
+      if (focus === 'left') {
+        const nextA = roundMs(clamp((vidA.currentTime || 0) + frames / FRAME_FPS, 0, Math.max(0, dA > 0 ? dA : 9999)));
+        if (dA > 0 || Number.isFinite(vidA.duration)) vidA.currentTime = nextA;
+      } else if (focus === 'right') {
+        const nextB = roundMs(clamp((vidB.currentTime || 0) + frames / FRAME_FPS, 0, Math.max(0, dB > 0 ? dB : 9999)));
+        if (dB > 0 || Number.isFinite(vidB.duration)) vidB.currentTime = nextB;
+      } else {
+        const { nextA, nextB } = stepLockedCompareTimes({
+          curA: vidA.currentTime || 0,
+          curB: vidB.currentTime || 0,
+          durA: dA,
+          durB: dB,
+          anchorA,
+          anchorB,
+          frames,
+        });
+        if (dA > 0 || Number.isFinite(vidA.duration)) vidA.currentTime = nextA;
+        if (dB > 0 || Number.isFinite(vidB.duration)) vidB.currentTime = nextB;
+      }
+      syncUi();
+      if (tvLive) pushTvState(true);
       return;
     }
     const cspd = el.closest<HTMLElement>('[data-cspeed]')?.dataset.cspeed;
@@ -2328,13 +2682,7 @@ export async function openCompareVideoSheet(
       vidA.playbackRate = speed;
       vidB.playbackRate = speed;
       sh.body.querySelectorAll<HTMLElement>('[data-cspeed]').forEach((b) => b.classList.toggle('on', Number(b.dataset.cspeed) === speed));
-      return;
-    }
-    const cnudge = el.closest<HTMLElement>('[data-cnudge]')?.dataset.cnudge;
-    if (cnudge) {
-      offsetSec = Math.round((offsetSec + Number(cnudge)) * 10) / 10;
-      offTxt.textContent = `${offsetSec > 0 ? '+' : ''}${offsetSec.toFixed(1)}s`;
-      syncTargets(vidA.currentTime || t0A);
+      if (tvLive) pushTvState(true);
     }
   });
 }

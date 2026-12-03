@@ -923,6 +923,9 @@ describe('wallboard snapshot & routing', () => {
     expect(WALLBOARD_HTML).toContain('SINCE LAST SET');
     expect(WALLBOARD_HTML).toContain('id="wbReplay"');
     expect(WALLBOARD_HTML).toContain('id="wbRepVidB"');
+    expect(WALLBOARD_HTML).toContain('id="wbRepRefLine"');
+    expect(WALLBOARD_HTML).toContain('applyDualCompareFrame');
+    expect(WALLBOARD_HTML).toContain('replayPaused');
     expect(WALLBOARD_HTML).toContain('.wb-replay.dual');
 
     const cmpSnap: WallboardReplayState = {
@@ -935,7 +938,12 @@ describe('wallboard snapshot & routing', () => {
         camera: 'Rack Cam',
         trimStartSec: 1.5,
         trimEndSec: 14,
-        offsetSec: 0.4,
+        offsetSec: 0,
+        anchorA: 4.2,
+        anchorB: 5.5,
+        paused: true,
+        refLinePct: 58.5,
+        rev: 3,
       },
     };
     const wbDual = buildWallboardSnapshot({
@@ -956,6 +964,9 @@ describe('wallboard snapshot & routing', () => {
       prevOf: () => null,
     });
     expect(wbDual.replay?.compare?.url).toBe('http://192.168.1.152:8766/clips/pr.mp4');
+    expect(wbDual.replay?.compare?.paused).toBe(true);
+    expect(wbDual.replay?.compare?.refLinePct).toBe(58.5);
+    expect(wbDual.replay?.compare?.rev).toBe(3);
 
     const wbExpired = buildWallboardSnapshot({
       now: 255_000,

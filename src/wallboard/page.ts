@@ -242,8 +242,10 @@ export const WALLBOARD_HTML = `<!doctype html>
   body.stale .hr-bpm, body.stale .target-num, body.stale .s-logged { opacity:.55; }
   .wb-replay { position:fixed; inset:0; z-index:50; background:#030712; display:flex; flex-direction:column; }
   .wb-replay[hidden] { display:none !important; }
-  .wb-replay-stage { flex:1; min-height:0; width:100%; height:100%; display:grid; grid-template-columns:minmax(0,1fr); gap:0; background:#000; }
+  .wb-replay-stage { position:relative; flex:1; min-height:0; width:100%; height:100%; display:grid; grid-template-columns:minmax(0,1fr); gap:0; background:#000; }
   .wb-replay.dual .wb-replay-stage { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:6px; padding:6px; }
+  .wb-rep-refline { position:absolute; left:6px; right:6px; height:2px; background:#facc15; box-shadow:0 0 8px rgba(250,204,21,.85), 0 1px 3px rgba(0,0,0,.9); z-index:4; pointer-events:none; }
+  .wb-rep-refline[hidden] { display:none !important; }
   .wb-rep-pane { position:relative; min-width:0; min-height:0; background:#000; overflow:hidden; border-radius:0; }
   .wb-replay.dual .wb-rep-pane { border-radius:10px; border:1px solid rgba(56,189,248,.28); }
   .wb-rep-pane video { width:100%; height:100%; object-fit:contain; display:block; background:#000; }
@@ -349,6 +351,7 @@ export const WALLBOARD_HTML = `<!doctype html>
       <video id="wbRepVidB" playsinline muted></video>
       <div class="wb-rep-pane-lbl" id="wbRepLblB">PR</div>
     </div>
+    <div class="wb-rep-refline" id="wbRepRefLine" hidden></div>
   </div>
   <div class="wb-rep-top">
     <div class="wb-rep-title"><b id="wbRepT">—</b><small id="wbRepSub">—</small></div>
@@ -365,6 +368,11 @@ const mmss = (sec) => {
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
   return h ? h + ':' + String(m).padStart(2,'0') + ':' + String(r).padStart(2,'0') : m + ':' + String(r).padStart(2,'0');
 };
+const fmtPrec = (sec) => {
+  const s = Math.max(0, Number(sec) || 0);
+  const m = Math.floor(s / 60);
+  return m + ':' + (s - m * 60).toFixed(2).padStart(5, '0');
+};
 let lastJson = '';
 let lastRxMs = Date.now();
 let lastState = null;
@@ -380,6 +388,11 @@ let replayDual = false;
 let replayT0B = 0;
 let replayT1B = 0;
 let replayOffsetSec = 0;
+let replayPaused = false;
+let replayAnchorA = 0;
+let replayAnchorB = 0;
+let replayRefLinePct = null;
+let activeCompareRev = -1;
 let replayMeta = { camera: '', rate: 1, viewIndex: 0, viewCount: 0, label: '' };
 
 const wbReplayEl = document.getElementById('wbReplay');
@@ -389,8 +402,28 @@ const wbRepPaneB = document.getElementById('wbRepPaneB');
 const wbRepLblA = document.getElementById('wbRepLblA');
 const wbRepLblB = document.getElementById('wbRepLblB');
 const wbRepBadge = document.getElementById('wbRepBadge');
+const wbRepRefLine = document.getElementById('wbRepRefLine');
+
+function updateRefLine() {
+  if (!wbRepRefLine) return;
+  if (replayDual && replayRefLinePct != null && isFinite(replayRefLinePct)) {
+    wbRepRefLine.style.top = replayRefLinePct + '%';
+    wbRepRefLine.hidden = false;
+  } else {
+    wbRepRefLine.hidden = true;
+  }
+}
+
+function clampVidTime(vid, target) {
+  if (!vid) return 0;
+  const dur = isFinite(vid.duration) ? vid.duration : 0;
+  return dur > 0.08 ? Math.max(0, Math.min(dur - 0.04, target)) : Math.max(0, target);
+}
 
 function replayBadgeText(playNum) {
+  if (replayDual && replayPaused) {
+    return 'FROZEN · L ' + fmtPrec(replayAnchorA) + ' ↔ R ' + fmtPrec(replayAnchorB);
+  }
   return [
     replayMeta.label || replayMeta.camera || '',
     replayMeta.viewCount > 1 && replayMeta.viewIndex > 0 ? 'VIEW ' + replayMeta.viewIndex + '/' + replayMeta.viewCount : '',
@@ -402,6 +435,12 @@ function replayBadgeText(playNum) {
 function closeLocalReplay() {
   replayLoading = false;
   replayDual = false;
+  replayPaused = false;
+  replayAnchorA = 0;
+  replayAnchorB = 0;
+  replayRefLinePct = null;
+  activeCompareRev = -1;
+  updateRefLine();
   try { wbRepVid.pause(); } catch {}
   wbRepVid.removeAttribute('src');
   try { wbRepVid.load(); } catch {}
@@ -428,11 +467,47 @@ function seekReplayPaneB() {
   wbRepVidB.play().catch(() => {});
 }
 
+function applyDualCompareFrame() {
+  updateRefLine();
+  if (!replayDual) return;
+  const durA = isFinite(wbRepVid.duration) ? wbRepVid.duration : 0;
+  replayEndBound = replayT1 > replayT0 + 0.15 ? (durA ? Math.min(replayT1, durA) : replayT1) : durA;
+  if (replayPaused) {
+    try { wbRepVid.pause(); } catch {}
+    if (durA > 0.05) wbRepVid.currentTime = clampVidTime(wbRepVid, replayAnchorA);
+    if (wbRepVidB) {
+      try { wbRepVidB.pause(); } catch {}
+      const durB = isFinite(wbRepVidB.duration) ? wbRepVidB.duration : 0;
+      if (durB > 0.05) wbRepVidB.currentTime = clampVidTime(wbRepVidB, replayAnchorB);
+    }
+    if (wbRepBadge) wbRepBadge.textContent = replayBadgeText(1);
+  } else {
+    replayLoopsLeft = 2;
+    if (wbRepBadge) wbRepBadge.textContent = replayBadgeText(1);
+    if (durA > 0.05) wbRepVid.currentTime = clampVidTime(wbRepVid, replayT0);
+    wbRepVid.playbackRate = replayRate;
+    wbRepVid.play().catch(() => {});
+    seekReplayPaneB();
+  }
+}
+
 if (wbRepVid) {
   wbRepVid.addEventListener('loadedmetadata', () => {
     replayLoading = false;
     const dur = isFinite(wbRepVid.duration) ? wbRepVid.duration : 0;
     replayEndBound = replayT1 > replayT0 + 0.15 ? (dur ? Math.min(replayT1, dur) : replayT1) : dur;
+    if (replayDual && replayPaused) {
+      try { wbRepVid.pause(); } catch {}
+      if (dur > 0.05) wbRepVid.currentTime = clampVidTime(wbRepVid, replayAnchorA);
+      updateRefLine();
+      if (wbRepBadge) wbRepBadge.textContent = replayBadgeText(1);
+      if (wbRepVidB) {
+        const durB = isFinite(wbRepVidB.duration) ? wbRepVidB.duration : 0;
+        try { wbRepVidB.pause(); } catch {}
+        if (durB > 0.05) wbRepVidB.currentTime = clampVidTime(wbRepVidB, replayAnchorB);
+      }
+      return;
+    }
     if (replayT0 > 0 && dur > 0.2) wbRepVid.currentTime = Math.min(replayT0, dur - 0.1);
     wbRepVid.playbackRate = replayRate;
     wbRepVid.play().catch(() => {});
@@ -440,11 +515,18 @@ if (wbRepVid) {
   });
   if (wbRepVidB) {
     wbRepVidB.addEventListener('loadedmetadata', () => {
-      if (replayDual) seekReplayPaneB();
+      if (!replayDual) return;
+      if (replayPaused) {
+        try { wbRepVidB.pause(); } catch {}
+        const durB = isFinite(wbRepVidB.duration) ? wbRepVidB.duration : 0;
+        if (durB > 0.05) wbRepVidB.currentTime = clampVidTime(wbRepVidB, replayAnchorB);
+      } else {
+        seekReplayPaneB();
+      }
     });
   }
   const advanceReplayLoop = (fromEnded) => {
-    if (!activeReplayKey || wbReplayEl.hidden || replayLoading) return;
+    if (!activeReplayKey || wbReplayEl.hidden || replayLoading || replayPaused) return;
     if (!fromEnded && !(replayEndBound > 0 && wbRepVid.currentTime >= replayEndBound - 0.05)) return;
     replayLoopsLeft--;
     if (replayLoopsLeft > 0) {
@@ -484,6 +566,7 @@ function syncReplay(st, hr, hrColor) {
   }
   const key = String(rep.id || '') + ':' + String(rep.startedAtMs || 0);
   if (key === dismissedReplayKey) return;
+  const cmp = rep.compare && rep.compare.url ? rep.compare : null;
   if (key !== activeReplayKey) {
     activeReplayKey = key;
     replayLoading = true;
@@ -492,11 +575,15 @@ function syncReplay(st, hr, hrColor) {
     replayT1 = Number(rep.trimEndSec) || 0;
     replayEndBound = 0;
     replayRate = Number(rep.rate) || 1;
-    const cmp = rep.compare && rep.compare.url ? rep.compare : null;
     replayDual = !!cmp;
     replayT0B = cmp ? Math.max(0, Number(cmp.trimStartSec) || 0) : 0;
     replayT1B = cmp ? (Number(cmp.trimEndSec) || 0) : 0;
     replayOffsetSec = cmp ? (Number(cmp.offsetSec) || 0) : 0;
+    replayPaused = !!(cmp && cmp.paused);
+    replayAnchorA = cmp && cmp.anchorA != null ? Number(cmp.anchorA) : replayT0;
+    replayAnchorB = cmp && cmp.anchorB != null ? Number(cmp.anchorB) : replayT0B;
+    replayRefLinePct = cmp && cmp.refLinePct != null ? Number(cmp.refLinePct) : null;
+    activeCompareRev = cmp ? Number(cmp.rev || 0) : -1;
     replayMeta = {
       camera: rep.camera || '',
       rate: replayRate,
@@ -509,6 +596,7 @@ function syncReplay(st, hr, hrColor) {
     if (tEl) tEl.textContent = rep.title || 'Form Replay';
     if (sEl) sEl.textContent = rep.subtitle || '';
     if (wbRepBadge) wbRepBadge.textContent = replayBadgeText(1);
+    updateRefLine();
     if (wbReplayEl) {
       wbReplayEl.classList.toggle('dual', replayDual);
       wbReplayEl.hidden = false;
@@ -538,6 +626,25 @@ function syncReplay(st, hr, hrColor) {
     wbRepVid.defaultPlaybackRate = replayRate;
     wbRepVid.src = rep.url;
     try { wbRepVid.load(); } catch {}
+  } else if (cmp && Number(cmp.rev || 0) !== activeCompareRev) {
+    replayDual = true;
+    replayT0 = Math.max(0, Number(rep.trimStartSec) || 0);
+    replayT1 = Number(rep.trimEndSec) || 0;
+    replayRate = Number(rep.rate) || 1;
+    replayT0B = Math.max(0, Number(cmp.trimStartSec) || 0);
+    replayT1B = Number(cmp.trimEndSec) || 0;
+    replayOffsetSec = Number(cmp.offsetSec) || 0;
+    replayPaused = !!cmp.paused;
+    replayAnchorA = cmp.anchorA != null ? Number(cmp.anchorA) : replayT0;
+    replayAnchorB = cmp.anchorB != null ? Number(cmp.anchorB) : replayT0B;
+    replayRefLinePct = cmp.refLinePct != null ? Number(cmp.refLinePct) : null;
+    activeCompareRev = Number(cmp.rev || 0);
+    replayMeta.rate = replayRate;
+    const sEl = document.getElementById('wbRepSub');
+    if (sEl) sEl.textContent = rep.subtitle || '';
+    if (wbRepLblA) wbRepLblA.textContent = rep.subtitle || rep.camera || 'CURRENT';
+    if (wbRepLblB) wbRepLblB.textContent = [cmp.title, cmp.subtitle].filter(Boolean).join(' · ') || 'PR';
+    applyDualCompareFrame();
   }
 }
 

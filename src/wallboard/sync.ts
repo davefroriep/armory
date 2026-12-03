@@ -63,7 +63,7 @@ class WallboardController {
     active.tick.on(throttled);
     wallboardSnapChanged.on(() => {
       const s = buildWallboardState();
-      const key = `${s.mode}|${s.cardio?.phase ?? ''}|${s.cardio?.paused ?? ''}|${s.replay?.url ?? ''}|${s.replay?.startedAtMs ?? ''}|${s.lift?.hold?.active ?? ''}|${s.camera?.recording ?? ''}|${s.camera?.saving ?? ''}|${s.standby?.completedItems?.length ?? ''}`;
+      const key = `${s.mode}|${s.cardio?.phase ?? ''}|${s.cardio?.paused ?? ''}|${s.replay?.url ?? ''}|${s.replay?.startedAtMs ?? ''}|${s.replay?.compare?.rev ?? ''}|${s.lift?.hold?.active ?? ''}|${s.camera?.recording ?? ''}|${s.camera?.saving ?? ''}|${s.standby?.completedItems?.length ?? ''}`;
       if (key !== this.lastSnapKey) {
         this.lastSnapKey = key;
         immediate();
