@@ -227,10 +227,10 @@ export const WALLBOARD_HTML = `<!doctype html>
   .sb-next span { font-size:clamp(14px,1.45vw,19px); font-weight:700; color:var(--mut); white-space:nowrap; flex-shrink:0; }
   .sb-item b { font-size:clamp(21px,2.4vw,32px); display:block; margin-bottom:4px; }
   .sb-item span { font-size:clamp(15px,1.65vw,22px); color:var(--mut); }
-  .rec-halo { position:fixed; inset:0; z-index:40; pointer-events:none; opacity:0; transition:opacity .22s ease; box-shadow:inset 0 0 0 5px rgba(239,68,68,.94), inset 0 0 38px 6px rgba(239,68,68,.58), inset 0 0 115px 12px rgba(185,28,28,.34); }
-  body.cam-rec .rec-halo { opacity:1; animation:recHaloPulse 2.2s ease-in-out infinite; }
-  @keyframes recHaloPulse { 0%,100% { opacity:1; } 50% { opacity:.74; } }
-  .rec-pill { display:inline-flex; align-items:center; gap:8px; padding:6px 13px; border-radius:999px; border:1.5px solid rgba(239,68,68,.88); background:rgba(127,29,29,.45); color:#fecaca; font-size:clamp(13px,1.3vw,17px); font-weight:800; letter-spacing:.08em; text-transform:uppercase; box-shadow:0 0 18px rgba(239,68,68,.38); white-space:nowrap; }
+  .rec-halo { position:fixed; inset:0; z-index:40; pointer-events:none; opacity:0; transition:opacity .18s ease; box-shadow:inset 0 0 0 14px rgba(255,34,34,.98), inset 0 0 72px 18px rgba(239,68,68,.78), inset 0 0 185px 38px rgba(185,28,28,.54); }
+  body.cam-rec .rec-halo { opacity:1; animation:recHaloPulse 1.35s ease-in-out infinite; }
+  @keyframes recHaloPulse { 0%,100% { opacity:1; } 50% { opacity:.52; } }
+  .rec-pill { display:inline-flex; align-items:center; gap:8px; padding:6px 13px; border-radius:999px; border:2px solid #ff4d4d; background:rgba(220,38,38,.72); color:#fff; font-size:clamp(13px,1.3vw,17px); font-weight:800; letter-spacing:.08em; text-transform:uppercase; box-shadow:0 0 26px rgba(239,68,68,.75); white-space:nowrap; }
   .rec-pill .dot { background:#ef4444; box-shadow:0 0 10px #ef4444; animation:recDotBlink 1.4s ease-in-out infinite; }
   .rec-pill.saving { border-color:rgba(245,158,11,.78); background:rgba(120,53,15,.38); color:#fde68a; box-shadow:none; }
   .rec-pill.saving .dot { background:var(--amber); box-shadow:none; animation:none; }

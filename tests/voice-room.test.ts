@@ -713,4 +713,62 @@ describe('VoiceController room source relay', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('amends the most recently checked set in-place via "last set was / change last set to / modify last set" while preserving check, clip, rest, and cursor', async () => {
+    const sess = makeBenchSession('sess_amend_last');
+    sess.exs[0].sets[0].vids = ['vid_s1'];
+    mockState.activeSess = sess;
+    const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ ok: true, spoke: true }) }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      // Check s1 with pre-filled 185 x 8 -> cursor moves to s2
+      voice.receiveExternalEvent({ transcript: 'Armory, done', isFinal: true, source: 'room', state: 'room' });
+      const origAt = sess.exs[0].sets[0].at;
+      expect(sess.exs[0].sets[0].done).toBe(true);
+      expect(origAt).toBeTypeOf('number');
+      expect(voice.cursor).toEqual({ exUid: 'u1', setId: 's2' });
+      vi.mocked(gymCam.autoClipRecent).mockClear();
+
+      // 1. "last set was 225 for 10" -> updates s1 to 225 x 10, carries to s2, keeps check/at/clip/cursor, zero discard/autoClip
+      voice.receiveExternalEvent({ transcript: 'Armory, last set was 225 for 10', isFinal: true, source: 'room', state: 'room' });
+      expect(sess.exs[0].sets[0].done).toBe(true);
+      expect(sess.exs[0].sets[0].at).toBe(origAt);
+      expect(sess.exs[0].sets[0].vids).toEqual(['vid_s1']);
+      expect(Math.round((sess.exs[0].sets[0].w ?? 0) / KG_PER_LB)).toBe(225);
+      expect(sess.exs[0].sets[0].r).toBe(10);
+      expect(Math.round((sess.exs[0].sets[1].w ?? 0) / KG_PER_LB)).toBe(225);
+      expect(sess.exs[0].sets[1].r).toBe(10);
+      expect(voice.cursor).toEqual({ exUid: 'u1', setId: 's2' });
+      expect(gymCam.discardSetClips).not.toHaveBeenCalled();
+      expect(gymCam.autoClipRecent).not.toHaveBeenCalled();
+
+      // 2. "change last set to 235 for 6"
+      voice.receiveExternalEvent({ transcript: 'Armory, change last set to 235 for 6', isFinal: true, source: 'room', state: 'room' });
+      expect(Math.round((sess.exs[0].sets[0].w ?? 0) / KG_PER_LB)).toBe(235);
+      expect(sess.exs[0].sets[0].r).toBe(6);
+
+      // 3. "modify last set 225 for 9"
+      voice.receiveExternalEvent({ transcript: 'Armory, modify last set 225 for 9', isFinal: true, source: 'room', state: 'room' });
+      expect(Math.round((sess.exs[0].sets[0].w ?? 0) / KG_PER_LB)).toBe(225);
+      expect(sess.exs[0].sets[0].r).toBe(9);
+
+      // 4. "last set was 10 reps" (keeps 225) + "last set was rpe 8.5"
+      voice.receiveExternalEvent({ transcript: 'Armory, last set was 10 reps', isFinal: true, source: 'room', state: 'room' });
+      expect(Math.round((sess.exs[0].sets[0].w ?? 0) / KG_PER_LB)).toBe(225);
+      expect(sess.exs[0].sets[0].r).toBe(10);
+      voice.receiveExternalEvent({ transcript: 'Armory, last set was rpe 8.5', isFinal: true, source: 'room', state: 'room' });
+      expect(sess.exs[0].sets[0].rpe).toBe(8.5);
+      expect(sess.exs[0].sets[0].done).toBe(true);
+      expect(sess.exs[0].sets[0].vids).toEqual(['vid_s1']);
+
+      // 5. Voice "undo" reverts the RPE edit without unchecking s1 or discarding its clip
+      voice.receiveExternalEvent({ transcript: 'Armory, undo', isFinal: true, source: 'room', state: 'room' });
+      expect(sess.exs[0].sets[0].rpe).toBeUndefined();
+      expect(sess.exs[0].sets[0].done).toBe(true);
+      expect(sess.exs[0].sets[0].vids).toEqual(['vid_s1']);
+      expect(gymCam.discardSetClips).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

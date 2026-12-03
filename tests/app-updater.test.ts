@@ -142,6 +142,20 @@ describe('APK Auto-Updater', () => {
     h.updater.destroy();
   });
 
+  it('allows manual force-check and installReady even while a workout is active or paused', async () => {
+    const h = makeHarness({ isWorkoutBusy: () => true });
+    h.updater.init();
+
+    const st = await h.updater.checkNow({ auto: true, force: true, silent: false });
+    expect(h.deps.download).toHaveBeenCalledTimes(1);
+    expect(h.deps.install).toHaveBeenCalledTimes(1);
+    expect(st.phase).toBe('installing');
+
+    await h.updater.installReady();
+    expect(h.deps.install).toHaveBeenCalledTimes(2);
+    h.updater.destroy();
+  });
+
   it('stops auto-prompting a cancelled tag on resume until a newer release or manual force check', async () => {
     let remoteBuild = 114;
     const check = vi.fn(async () => ({

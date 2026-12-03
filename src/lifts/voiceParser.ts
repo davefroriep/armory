@@ -2,6 +2,7 @@ export type VoiceIntent =
   | { kind: 'arm_wake' }
   | { kind: 'cancel_listen' }
   | { kind: 'log_current'; weight?: number; reps?: number; seconds?: number; bodyweight?: boolean; rpe?: number }
+  | { kind: 'amend_last_set'; weight?: number; reps?: number; seconds?: number; bodyweight?: boolean; rpe?: number }
   | { kind: 'set_only'; weight?: number; reps?: number }
   | { kind: 'start_hold'; seconds?: number }
   | { kind: 'next_ex' }
@@ -106,7 +107,7 @@ export const VOICE_COMMAND_GROUPS: readonly { title: string; slot?: VoiceAliasSl
   {
     title: 'Workout & Undo',
     slot: 'undo',
-    examples: ['undo', 'uncheck', 'clear', 'cancel', 'nevermind', 'back', 'go back', 'pause workout', 'resume workout', 'finish workout'],
+    examples: ['undo', 'uncheck', 'clear', 'last set was 225 for 10', 'change last set to 225 for 10', 'modify last set 225 for 10', 'last set was 10 reps', 'cancel', 'nevermind', 'back', 'go back', 'pause workout', 'resume workout', 'finish workout'],
   },
 ];
 
@@ -208,7 +209,7 @@ export function normalizeVoiceText(raw: string): string {
   s = s
     .replace(/\bvlog\b/g, 'log')
     .replace(/\blog\s+(?:to|too)\s+(05|15|25|35|45|55|65|75|85|95)\b/g, 'log 2$1')
-    .replace(/(?:^|\b(armory|jarvis|hey\s+armory|hey\s+jarvis|bench|squat|deadlift|row|press|did|got|hit)\s+)(?:to|too)\s+(05|15|25|35|45|55|65|75|85|95)(?=\s+(?:for|by|x|times)\b)/g, (_, lead, n) => `${lead ? `${lead} ` : ''}2${n}`);
+    .replace(/(?:^|\b(armory|jarvis|hey\s+armory|hey\s+jarvis|bench|squat|deadlift|row|press|did|got|hit|was)\s+)(?:to|too)\s+(05|15|25|35|45|55|65|75|85|95)(?=\s+(?:for|by|x|times)\b)/g, (_, lead, n) => `${lead ? `${lead} ` : ''}2${n}`);
 
   // Preserve compound label words before number expansion when explicitly tagged (e.g. "exercise two b")
   s = s.replace(/\b(point|and a half)\b/g, (m) => (m === 'point' ? ' __pt__ ' : ' __half__ '));
@@ -334,6 +335,65 @@ function matchCustomVoiceAlias(
   return null;
 }
 
+const AMEND_LAST_SET_RE = /^(?:(?:change|modify|update|edit|fix|correct|make|set|amend)\s+)?(?:the\s+)?(?:last|previous|prev|that)\s+set(?:\s+(?:was|is|to|at|equals?))?(?:\s+(.*))?$/;
+
+function parseAmendLastSetPayload(bodyRaw: string, rpe?: number): VoiceIntent | null {
+  let body = (bodyRaw || '').trim().replace(/^[.,!?:;\s]+|[.,!?:;\s]+$/g, '');
+  body = body.replace(/^(?:was|is|to|at|equals?)\s+/i, '').trim();
+  const rpeOpt = rpe != null ? { rpe } : {};
+  if (!body) {
+    return rpe != null ? { kind: 'amend_last_set', ...rpeOpt } : null;
+  }
+
+  const bwM = body.match(/^(?:body\s*weight|bw)\s*(?:for|by|x|times|reps)?\s*(\d+)(?:\s*reps?)?$/);
+  if (bwM) {
+    return { kind: 'amend_last_set', bodyweight: true, weight: 0, reps: Number(bwM[1]), ...rpeOpt };
+  }
+
+  const secM = body.match(/^(?:hold\s+)?(\d+)\s*(?:s|sec|secs|seconds)$/);
+  if (secM) {
+    return { kind: 'amend_last_set', seconds: Number(secM[1]), ...rpeOpt };
+  }
+
+  const wrM = body.match(
+    /^(\d+(?:\.\d+)?)\s*(?:(?:lb|lbs|pound|pounds|kg|kgs|kilo|kilos)\s*)?(?:\s*(?:for|by|x|times|at|@)\s*|\s+)(\d+)(?:\s*reps?)?$/,
+  );
+  if (wrM) {
+    return { kind: 'amend_last_set', weight: Number(wrM[1]), reps: Number(wrM[2]), ...rpeOpt };
+  }
+
+  const rwM = body.match(
+    /^(\d+)\s*(?:reps?)?\s*(?:at|with|@|of)\s*(\d+(?:\.\d+)?)(?:\s*(?:lb|lbs|pound|pounds|kg|kgs|kilo|kilos))?$/,
+  );
+  if (rwM) {
+    return { kind: 'amend_last_set', weight: Number(rwM[2]), reps: Number(rwM[1]), ...rpeOpt };
+  }
+
+  const wOnlyM = body.match(
+    /^(?:weight\s+(?:to\s+)?(\d+(?:\.\d+)?)(?:\s*(?:lb|lbs|pound|pounds|kg|kgs|kilo|kilos))?|(\d+(?:\.\d+)?)\s*(?:lb|lbs|pound|pounds|kg|kgs|kilo|kilos))$/,
+  );
+  if (wOnlyM) {
+    return { kind: 'amend_last_set', weight: Number(wOnlyM[1] ?? wOnlyM[2]), ...rpeOpt };
+  }
+
+  const rOnlyM = body.match(/^(?:reps\s+(?:to\s+)?(\d+)|(?:for|by|x|times|did|got|hit)\s+(\d+)(?:\s*reps?)?|(\d+)\s*reps?)$/);
+  if (rOnlyM) {
+    return { kind: 'amend_last_set', reps: Number(rOnlyM[1] ?? rOnlyM[2] ?? rOnlyM[3]), ...rpeOpt };
+  }
+
+  const bareM = body.match(/^(\d+(?:\.\d+)?)$/);
+  if (bareM) {
+    const n = Number(bareM[1]);
+    if (Number.isInteger(n) && n >= 1 && n <= 30) {
+      return { kind: 'amend_last_set', reps: n, ...rpeOpt };
+    }
+    if (n > 30) {
+      return { kind: 'amend_last_set', weight: n, ...rpeOpt };
+    }
+  }
+  return null;
+}
+
 function parseLeadingNoisyTail(tail: string, rpe?: number): VoiceIntent | null {
   const rpeOpt = (rawRpe?: string): { rpe?: number } => {
     if (rawRpe != null) {
@@ -412,6 +472,13 @@ function parseLeadingNoisyTail(tail: string, rpe?: number): VoiceIntent | null {
   if (/^replay\s+slow\b/.test(tail)) return { kind: 'wb_replay', slow: true };
   if (/^(?:instant\s+)?replay\b/.test(tail)) return { kind: 'wb_replay' };
   if (/^(?:undo|go\s+back)\b/.test(tail)) return { kind: 'undo' };
+  const amendLeadM = tail.match(
+    /^(?:(?:change|modify|update|edit|fix|correct|make|set|amend)\s+)?(?:the\s+)?(?:last|previous|prev|that)\s+set(?:\s+(?:was|is|to|at|equals?))?\s+(.+)$/,
+  );
+  if (amendLeadM) {
+    const amendHit = parseAmendLastSetPayload(amendLeadM[1], rpe);
+    if (amendHit) return amendHit;
+  }
   if (/^(?:check|done|logged)\s+\S/.test(tail)) return { kind: 'log_current', ...(rpe != null ? { rpe } : {}) };
   return null;
 }
@@ -448,6 +515,11 @@ function parseBodytail(tailRaw: string, customAliases?: CustomVoiceAliases, allo
   }
   if (/^(?:undo(?:\s+(?:that|last(?:\s+set)?|set))?|(?:go\s+|step\s+)?back(?:\s+(?:1|one|a\s+set|(?:1|one)\s+set|to\s+last(?:\s+set)?))?)$/.test(tail)) {
     return { kind: 'undo' };
+  }
+  const amendM = tailNoRpe.match(AMEND_LAST_SET_RE);
+  if (amendM) {
+    const amendHit = parseAmendLastSetPayload(amendM[1] ?? '', rpe);
+    if (amendHit) return amendHit;
   }
   if (/^(?:check|check\s+it|check\s+set|log|log\s+it|log\s+set|done|same|same\s+reps|same\s+weight|repeat|mark\s+done|complete(?:\s+set)?|yep|got\s+it|crushed\s+it|nailed\s+it|good(?:\s+set)?|easy|boom|locked\s+in)$/.test(tailNoRpe)) {
     return { kind: 'log_current', ...(rpe != null ? { rpe } : {}) };
@@ -643,6 +715,7 @@ function validateVoiceIntent(intent: VoiceIntent | null): VoiceIntent | null {
   if (!intent) return null;
   switch (intent.kind) {
     case 'log_current':
+    case 'amend_last_set':
       if (intent.reps != null && (intent.reps < 1 || intent.reps > 100)) return null;
       if (intent.seconds != null && (intent.seconds < 1 || intent.seconds > 600)) return null;
       if (intent.weight != null && (intent.weight < 0 || intent.weight > 1500)) return null;
@@ -738,6 +811,14 @@ export function defaultReadbackForIntent(intent: VoiceIntent, confirmTag = 'got 
       if (intent.weight != null && intent.reps != null) return `${intent.weight} for ${intent.reps}, ${confirmTag}`;
       if (intent.reps != null) return `For ${intent.reps}, ${confirmTag}`;
       return confirmTag === 'check' ? 'Set checked' : `Checked, ${confirmTag}`;
+    case 'amend_last_set':
+      if (intent.seconds != null) return `Last set, ${intent.seconds} seconds`;
+      if (intent.bodyweight && intent.reps != null) return `Last set, bodyweight for ${intent.reps}`;
+      if (intent.weight != null && intent.reps != null) return `Last set, ${intent.weight} for ${intent.reps}`;
+      if (intent.weight != null) return `Last set, weight ${intent.weight}`;
+      if (intent.reps != null) return `Last set, ${intent.reps} reps`;
+      if (intent.rpe != null) return `Last set, RPE ${intent.rpe}`;
+      return 'Last set updated';
     case 'set_only':
       if (intent.weight != null) return `Weight ${intent.weight}, got it`;
       if (intent.reps != null) return `Reps ${intent.reps}, got it`;
@@ -836,6 +917,8 @@ export function voiceIntentKey(intent: VoiceIntent | null): string {
       return 'arm_wake';
     case 'log_current':
       return `log:${intent.bodyweight ? 'bw' : (intent.weight ?? '_')}:${intent.seconds != null ? `s${intent.seconds}` : (intent.reps ?? '_')}:${intent.rpe ?? '_'}`;
+    case 'amend_last_set':
+      return `amend_last:${intent.bodyweight ? 'bw' : (intent.weight ?? '_')}:${intent.seconds != null ? `s${intent.seconds}` : (intent.reps ?? '_')}:${intent.rpe ?? '_'}`;
     case 'set_only':
       return `set:${intent.weight ?? '_'}:${intent.reps ?? '_'}`;
     case 'start_hold':

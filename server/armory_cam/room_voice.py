@@ -727,6 +727,7 @@ def _load_wav_mono_pcm(
     *,
     max_dur_sec: float = 0.42,
     fallback_freqs: tuple[float, float] = (880.0, 1318.5),
+    target_peak: float = 0.80,
 ) -> tuple[np.ndarray, int]:
     """Load and normalize the first available studio WAV chime, with clean exponential sine fallback."""
     for wav_p in candidates:
@@ -752,9 +753,16 @@ def _load_wav_mono_pcm(
                 trim_len = (arr.size // ch) * ch
                 arr = arr[:trim_len].reshape(-1, ch).mean(axis=1)
             arr = arr.astype(np.float32, copy=False)
+            raw_peak = float(np.max(np.abs(arr))) if arr.size else 0.0
+            if raw_peak > 1e-4:
+                nz_all = np.flatnonzero(np.abs(arr) > max(1e-4, raw_peak * 0.015))
+                if nz_all.size:
+                    lead_trim = max(0, int(nz_all[0]) - int(round(sr * 0.003)))
+                    if lead_trim > 0:
+                        arr = arr[lead_trim:].copy()
             max_samples = int(round(sr * max_dur_sec))
             if arr.size > int(round(sr * (max_dur_sec - 0.04))):
-                nz = np.flatnonzero(np.abs(arr) > 0.004)
+                nz = np.flatnonzero(np.abs(arr) > max(1e-4, raw_peak * 0.015))
                 tail_end = int(nz[-1]) + int(round(sr * 0.03)) if nz.size else int(round(sr * 0.28))
                 keep = min(arr.size, max(min(tail_end, max_samples), int(round(sr * 0.14))))
                 if keep < arr.size:
@@ -762,6 +770,9 @@ def _load_wav_mono_pcm(
                     fade_n = min(int(round(sr * 0.010)), arr.size)
                     if fade_n > 1:
                         arr[-fade_n:] *= np.linspace(1.0, 0.0, fade_n, dtype=np.float32)
+            cur_peak = float(np.max(np.abs(arr))) if arr.size else 0.0
+            if cur_peak > 1e-4 and target_peak > 0:
+                arr = (arr * (float(target_peak) / cur_peak)).astype(np.float32, copy=False)
             if arr.size > 0:
                 return arr, sr
         except Exception:
@@ -788,16 +799,16 @@ def _load_commit_chime_pcm(root_dir: Path | None = None) -> tuple[np.ndarray, in
 
 
 def _load_record_chime_pcm(root_dir: Path | None = None) -> tuple[np.ndarray, int]:
-    """Load a crisp, subtle studio click/chime WAV for camera record arming."""
+    """Load a crisp, subtle studio click/boop WAV for camera record arming."""
     candidates: list[Path] = []
     if root_dir is not None:
         candidates.append(Path(root_dir) / "sfx" / "record_chime.wav")
     candidates.extend([
-        Path(r"C:\Windows\Media\Windows Menu Command.wav"),
-        Path(r"C:\Windows\Media\Windows Feed Discovered.wav"),
+        Path(r"C:\Windows\Media\Windows Hardware Insert.wav"),
+        Path(r"C:\Windows\Media\Windows Pop-up Blocked.wav"),
         Path(r"C:\Windows\Media\Windows Default.wav"),
     ])
-    return _load_wav_mono_pcm(candidates, max_dur_sec=0.22, fallback_freqs=(1046.5, 1567.98))
+    return _load_wav_mono_pcm(candidates, max_dur_sec=0.45, fallback_freqs=(1046.5, 1567.98), target_peak=0.80)
 
 
 _CUDA_DLL_HANDLES: list[Any] = []

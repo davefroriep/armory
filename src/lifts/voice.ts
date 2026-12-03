@@ -1534,6 +1534,55 @@ class VoiceController {
       return this.notice(`Unchecked ${exTitle}`, 'info', true, fallbackSpeech);
     }
 
+    if (intent.kind === 'amend_last_set') {
+      let targetSe: typeof s.exs[number] | undefined;
+      let targetSet: typeof s.exs[number]['sets'][number] | undefined;
+      let targetSetIdx = -1;
+      let bestAt = -1;
+      for (const candSe of s.exs) {
+        candSe.sets.forEach((candSet, candIdx) => {
+          if (!candSet.done) return;
+          const at = candSet.at ?? 0;
+          if (at >= bestAt) {
+            bestAt = at;
+            targetSe = candSe;
+            targetSet = candSet;
+            targetSetIdx = candIdx;
+          }
+        });
+      }
+      if (!targetSe || !targetSet || targetSetIdx < 0) {
+        return this.notice('No logged set to update', 'warn', true, 'No previous set');
+      }
+      const ex = lifts.exOrStub(targetSe.exId);
+      const u = liftSettings().unit;
+      pushExsUndo(ex.name);
+
+      if (intent.bodyweight) {
+        editWeight(targetSe, targetSetIdx, 0);
+      } else if (intent.weight != null) {
+        editWeight(targetSe, targetSetIdx, fromDisplay(intent.weight, u));
+      }
+      if (ex.type === 'time') {
+        const sec = intent.seconds ?? intent.reps;
+        if (sec != null) editReps(targetSe, targetSetIdx, sec);
+      } else if (intent.reps != null) {
+        editReps(targetSe, targetSetIdx, intent.reps);
+      }
+      if (intent.rpe != null) targetSet.rpe = intent.rpe;
+
+      lifts.saveSession(s, true);
+      buzz(20);
+
+      const valTxt = ex.type === 'time'
+        ? `${targetSet.r ?? 0}s${targetSet.w ? ` @ ${fmtKg(targetSet.w)} ${u}` : ''}`
+        : ex.type === 'bodyweight' && !targetSet.w
+          ? `BW × ${targetSet.r ?? 0}`
+          : `${targetSet.w != null ? fmtKg(targetSet.w) : '0'} ${u} × ${targetSet.r ?? 0}`;
+      const rpeTxt = intent.rpe != null ? ` · RPE ${intent.rpe}` : '';
+      return this.notice(`✎ Last set · ${ex.name} · ${valTxt}${rpeTxt}`, 'info', true, fallbackSpeech);
+    }
+
     if (intent.kind === 'clear_set') {
       if (!cur) return this.notice('No target set to clear', 'warn', true, 'Nothing to clear');
       const targetSe = s.exs[cur.exIdx];

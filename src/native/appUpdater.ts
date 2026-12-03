@@ -266,13 +266,14 @@ export function createAppUpdater(deps: AppUpdaterDeps = defaultDeps): AppUpdater
     deps.renderBar(null, dismissBar);
   };
 
-  const triggerInstall = async (path: string, tag: string, silent: boolean): Promise<void> => {
-    if (deps.isWorkoutBusy()) {
+  const triggerInstall = async (path: string, tag: string, silent: boolean, force = false): Promise<void> => {
+    if (!force && deps.isWorkoutBusy()) {
       setStatus({ phase: 'ready', cachedPath: path, latestTag: tag });
       return;
     }
     barDismissed = false;
     setStatus({ phase: 'installing', cachedPath: path, latestTag: tag, error: null });
+    await lifts.flush?.().catch(() => {});
     const res = await deps.install({ path, tag });
     if (res.needsPermission) {
       pendingPermissionInstall = { path, tag };
@@ -350,7 +351,7 @@ export function createAppUpdater(deps: AppUpdaterDeps = defaultDeps): AppUpdater
       return status;
     }
 
-    if (deps.isWorkoutBusy()) {
+    if (!force && deps.isWorkoutBusy()) {
       return status;
     }
 
@@ -382,7 +383,7 @@ export function createAppUpdater(deps: AppUpdaterDeps = defaultDeps): AppUpdater
       setStatus({ phase: 'ready', cachedPath: apkPath, pct: 100 });
     }
 
-    if (deps.isWorkoutBusy()) {
+    if (!force && deps.isWorkoutBusy()) {
       return status;
     }
 
@@ -400,7 +401,7 @@ export function createAppUpdater(deps: AppUpdaterDeps = defaultDeps): AppUpdater
       return status;
     }
 
-    await triggerInstall(apkPath, latestTag, silent);
+    await triggerInstall(apkPath, latestTag, silent, force);
     return status;
   };
 
@@ -432,7 +433,7 @@ export function createAppUpdater(deps: AppUpdaterDeps = defaultDeps): AppUpdater
   const installReady = async (): Promise<void> => {
     if (!deps.isNative()) return;
     if (status.cachedPath && status.latestTag) {
-      await triggerInstall(status.cachedPath, status.latestTag, false);
+      await triggerInstall(status.cachedPath, status.latestTag, false, true);
     } else {
       await checkNow({ auto: true, force: true, silent: false });
     }
