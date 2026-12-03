@@ -12119,6 +12119,23 @@ class ArmoryCamService:
                 "result": res,
             }
 
+        ck_tail = " ".join(
+            re.sub(r"[^a-z0-9\s]+", " ", strip_wake_word(transcript, self.voice.cfg.wake_word).lower()).split()
+        )
+        if ck_tail and re.match(
+            r"^(?:please\s+)?(?:sleep(?:\s+the)?\s+(?:armory\s+)?(?:clicker|button)|put(?:\s+the)?\s+(?:armory\s+)?(?:clicker|button)\s+to\s+sleep|(?:armory\s+)?(?:clicker|button)\s+(?:to\s+)?sleep|(?:turn|power|shut)\s+off(?:\s+the)?\s+(?:armory\s+)?(?:clicker|button)|(?:turn|power|shut)(?:\s+the)?\s+(?:armory\s+)?(?:clicker|button)\s+(?:off|down))(?:\s+(?:now|please))?$",
+            ck_tail,
+        ):
+            self.trigger_clicker_sleep_async(reason="voice_command")
+            return {
+                "handled": True,
+                "ok": True,
+                "target": "clicker",
+                "action": "sleep",
+                "speech": "Clicker sleeping",
+                "ackText": "🌙 Clicker sleeping",
+            }
+
         parsed = parse_display_voice_command(transcript, wake_word=self.voice.cfg.wake_word)
         if parsed:
             targets = parsed.get("targets") or [parsed["target"]]
@@ -14825,6 +14842,7 @@ DASHBOARD_HTML = """<!doctype html>
               <button class="btn sec sm" type="button" data-ck-hours="0">All</button>
             </div>
             <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+              <button class="btn sec sm" id="ckSleepBtn" type="button">Sleep Clicker</button>
               <button class="btn sec sm" id="ckRefreshBtn" type="button">Refresh</button>
               <button class="btn sec sm" id="ckCsvBtn" type="button">Export CSV</button>
               <button class="btn red sm" id="ckClearBtn" type="button">Clear Log</button>
@@ -19206,6 +19224,24 @@ document.querySelectorAll('#ckRangeBtns [data-ck-hours]').forEach(btn => {
     pollClickerBatteryLog();
   });
 });
+if ($('ckSleepBtn')) $('ckSleepBtn').onclick = async () => {
+  const btn = $('ckSleepBtn');
+  setBtnFeedback(btn, 'saving', 'Sleeping…');
+  try {
+    const r = await fetch('/api/clicker/sleep', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' }).then(x => x.json());
+    if (r && r.ok) {
+      setBtnFeedback(btn, 'saved', '✓ Sleep sent', 2000);
+      showToast('Sent deep-sleep to ArmoryClicker', 'ok');
+      setTimeout(() => pollClickerBatteryLog(), 1500);
+    } else {
+      setBtnFeedback(btn, 'save-err', '✗ Failed', 2200);
+      showToast('Sleep Clicker failed', 'err');
+    }
+  } catch {
+    setBtnFeedback(btn, 'save-err', '✗ Failed', 2200);
+    showToast('Sleep Clicker failed', 'err');
+  }
+};
 if ($('ckRefreshBtn')) $('ckRefreshBtn').onclick = () => pollClickerBatteryLog();
 if ($('ckCsvBtn')) $('ckCsvBtn').onclick = () => {
   window.location.href = `/api/clicker/battery-log?hours=${encodeURIComponent(ckBattState.hours)}&limit=5000&format=csv`;

@@ -11291,6 +11291,23 @@ class ArmoryCamTests(unittest.TestCase):
             f_res = client.post("/api/wallboard/sleep", json={"reason": "workout_finished", "delaySec": 30})
             self.assertEqual(f_res.status_code, 200)
             self.assertEqual(sleep_calls, ["workout_finished"])
+
+            # 6. Voice command ("sleep clicker" / "put the clicker to sleep") triggers clicker sleep cleanly
+            wake = svc.voice.cfg.wake_word or "hey armory"
+            v1 = svc._handle_local_voice_command(f"{wake}, sleep clicker.")
+            self.assertIsNotNone(v1)
+            assert v1 is not None
+            self.assertTrue(v1["handled"])
+            self.assertEqual(v1["target"], "clicker")
+            self.assertEqual(v1["action"], "sleep")
+            self.assertEqual(v1["speech"], "Clicker sleeping")
+            v2 = svc._handle_local_voice_command(f"{wake}, put the clicker to sleep")
+            self.assertIsNotNone(v2)
+            assert v2 is not None
+            self.assertTrue(v2["handled"])
+            self.assertEqual(sleep_calls, ["workout_finished", "voice_command", "voice_command"])
+            v_noop = svc._handle_local_voice_command(f"{wake}, 225 for 8")
+            self.assertIsNone(v_noop)
         finally:
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
