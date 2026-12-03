@@ -117,18 +117,45 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
   const resEl = sh.body.querySelector<HTMLElement>('[data-res]')!;
   const buildBtn = sh.body.querySelector<HTMLButtonElement>('[data-build]')!;
   const soundChk = sh.body.querySelector<HTMLInputElement>('#shareSoundChk')!;
-  buildBtn.disabled = !gymCam.online;
+
+  let building = false;
+  let hasResult = false;
+  let probing = !gymCam.online;
+
+  const syncBuildBtn = (): void => {
+    if (building) {
+      buildBtn.disabled = true;
+      return;
+    }
+    if (probing && !gymCam.online) {
+      buildBtn.disabled = true;
+      buildBtn.textContent = 'Checking OptiPlex connection…';
+      return;
+    }
+    if (gymCam.online) {
+      const pickedCount = items.filter((x) => selected.has(x.key)).length;
+      buildBtn.disabled = pickedCount === 0;
+      buildBtn.textContent = hasResult ? 'Republish share link' : 'Publish share link';
+      return;
+    }
+    buildBtn.disabled = false;
+    buildBtn.textContent = 'Connect to home Wi-Fi · Tap to retry';
+  };
+
+  const offCam = gymCam.changed.on(() => syncBuildBtn());
 
   const blobUrls: string[] = [];
   const revokeBlobs = (): void => {
     while (blobUrls.length) URL.revokeObjectURL(blobUrls.pop()!);
   };
   const clearResult = (): void => {
+    hasResult = false;
     revokeBlobs();
     resEl.innerHTML = '';
   };
   const obs = new MutationObserver(() => {
     if (!document.body.contains(sh.el)) {
+      offCam();
       revokeBlobs();
       obs.disconnect();
     }
@@ -162,11 +189,17 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
     const picked = items.filter((x) => selected.has(x.key));
     const estMb = picked.length * 7.2;
     metaEl.textContent = `${picked.length} clip${picked.length === 1 ? '' : 's'} selected · ~${estMb.toFixed(1)} MB · ${includeAudio ? 'Audio On' : 'Audio Off'} · Auto-deletes in 7 days (re-share anytime from History)`;
-    if (gymCam.online) buildBtn.disabled = picked.length === 0;
+    syncBuildBtn();
   };
 
   paintList();
   paintMeta();
+  if (!gymCam.online) {
+    void gymCam.probe(2000, true).finally(() => {
+      probing = false;
+      syncBuildBtn();
+    });
+  }
 
   sh.body.querySelector('[data-ok]')!.addEventListener('click', () => sh.close());
   soundChk.addEventListener('change', () => {
@@ -201,9 +234,19 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
   });
 
   buildBtn.addEventListener('click', async () => {
+    if (!gymCam.online) {
+      probing = true;
+      syncBuildBtn();
+      const info = await gymCam.probe(2000, true);
+      probing = false;
+      syncBuildBtn();
+      if (!info.online) toast('OptiPlex not reachable — check home Wi-Fi or Tailscale');
+      return;
+    }
     const picked = items.filter((x) => selected.has(x.key));
-    if (!picked.length || !gymCam.online) return;
+    if (!picked.length) return;
     clearResult();
+    building = true;
     buildBtn.disabled = true;
     buildBtn.textContent = `Publishing ${picked.length} clip${picked.length === 1 ? '' : 's'}…`;
     const setBusy = (msg: string) => {
@@ -238,8 +281,9 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
       },
     );
 
-    buildBtn.textContent = 'Republish share link';
-    buildBtn.disabled = false;
+    building = false;
+    hasResult = !!(res?.ok && (res.publicUrl || res.shareUrl));
+    syncBuildBtn();
 
     if (!res?.ok || (!res.publicUrl && !res.shareUrl)) {
       resEl.innerHTML = `<div class="status warn">${esc(res?.error || 'Could not build highlight share page on OptiPlex')}</div>`;

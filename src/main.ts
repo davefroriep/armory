@@ -12,6 +12,7 @@ import { settingsScreen } from './ui/settings';
 import { wallboardPreviewScreen } from './ui/wallboardPreview';
 import { liftsScreen } from './ui/lifts';
 import { toast } from './ui/lifts/kit';
+import { gymCam } from './lifts/gymCam';
 import { voice } from './lifts/voice';
 import { initWallboardSync, wallboard } from './wallboard/sync';
 import { initSetupLinks } from './setup';
@@ -147,6 +148,7 @@ initWallboardSync();
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
     kickSensors();
+    void gymCam.probe(1800);
     void syncCoachPatches({ silent: true });
   }
 });
@@ -157,6 +159,7 @@ if (isNative()) {
       kickSensors();
       calendar.checkDayRollover(true);
       ensureDailyBackup();
+      void gymCam.probe(1800);
       void syncCoachPatches({ silent: true });
       void appUpdater.onAppResume();
       void wallboard.refreshStatus();
@@ -187,10 +190,14 @@ if (isNative()) {
 }
 route();
 
-// Silently check for zero-APK Coach Patch updates (targets, routines, schedule) in the background.
+// Silently probe OptiPlex Gym Cam & check for zero-APK Coach Patch updates in the background.
+void gymCam.probe(1800);
 void syncCoachPatches({ silent: true });
 
 // Retry any workouts that were saved while offline / before the API key was set.
-const retry = () => { void retryPending().catch(() => {}); };
+const retry = () => {
+  void gymCam.probe(1800);
+  void retryPending().catch(() => {});
+};
 window.addEventListener('online', retry);
 setTimeout(retry, 2500);
