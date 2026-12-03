@@ -1326,11 +1326,17 @@ describe('Wave 2 lifting logic & PR parity', () => {
     const vids = new Map<string, import('../src/lifts/types').VideoMeta>([
       ['v-w', { id: 'v-w', sessionId: sess.id, exId: se.exId, setId: 's-w', ms: 1, mime: 'video/mp4', bytes: 5_000_000, thumb: '', source: 'gymcam', lanUrl: '/clips/2026-12-01/warm.mp4', fileName: 'warm.mp4', durationSec: 25 }],
       ['v-1', { id: 'v-1', sessionId: sess.id, exId: se.exId, setId: 's-1', ms: 2, mime: 'video/mp4', bytes: 6_000_000, thumb: '', source: 'gymcam', lanUrl: '/clips/2026-12-01/set1.mp4', fileName: 'set1.mp4', durationSec: 40 }],
-      ['v-2', { id: 'v-2', sessionId: sess.id, exId: se.exId, setId: 's-2', ms: 3, mime: 'video/mp4', bytes: 8_000_000, thumb: '', source: 'gymcam', lanUrl: '/clips/2026-12-01/set2.mp4', fileName: 'set2.mp4', durationSec: 55 }],
+      ['v-2', { id: 'v-2', sessionId: sess.id, exId: se.exId, setId: 's-2', ms: 3, mime: 'video/mp4', bytes: 8_000_000, thumb: 'data:image/jpeg;base64,/9j/set2', source: 'gymcam', lanUrl: '/clips/2026-12-01/set2.mp4', fileName: 'set2.mp4', durationSec: 55 }],
     ]);
 
     const topOnly = selectHighlightClips(sess, 'top', { unit: 'lb', exOf: (id) => LIBRARY_BY_ID.get(id)!, prs: new Map(), videos: vids });
     expect(topOnly.filter((x) => x.selected).map((x) => x.setId)).toEqual(['s-2']);
+    const topClip = topOnly.find((x) => x.setId === 's-2');
+    expect(topClip?.videoId).toBe('v-2');
+    expect(topClip?.thumb).toBe('data:image/jpeg;base64,/9j/set2');
+    expect(gymCam.clipThumbUrl('/clips/2026-12-01/set2.mp4', 200)).toContain('lanUrl=%2Fclips%2F2026-12-01%2Fset2.mp4');
+    expect(gymCam.clipThumbUrl('', 200, 'set2.mp4')).toContain('file=set2.mp4');
+    expect(gymCam.clipThumbUrl('')).toBe('');
     const workOnly = selectHighlightClips(sess, 'work', { unit: 'lb', exOf: (id) => LIBRARY_BY_ID.get(id)!, prs: new Map(), videos: vids });
     expect(workOnly.filter((x) => x.selected).map((x) => x.setId)).toEqual(['s-1', 's-2']);
     const allFilmed = selectHighlightClips(sess, 'all', { unit: 'lb', exOf: (id) => LIBRARY_BY_ID.get(id)!, prs: new Map(), videos: vids });

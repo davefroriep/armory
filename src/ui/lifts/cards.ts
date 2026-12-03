@@ -100,6 +100,7 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
        <button class="chipbtn" type="button" data-preset="work">All work sets</button>
        <button class="chipbtn" type="button" data-preset="all">All filmed sets</button>
      </div>
+     <div class="shl-preview" data-preview hidden></div>
      <div class="shl-list" data-list></div>
      <label class="shl-sound">
        <input type="checkbox" id="shareSoundChk">
@@ -112,6 +113,7 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
     { full: true },
   );
 
+  const previewEl = sh.body.querySelector<HTMLElement>('[data-preview]')!;
   const listEl = sh.body.querySelector<HTMLElement>('[data-list]')!;
   const metaEl = sh.body.querySelector<HTMLElement>('[data-meta]')!;
   const resEl = sh.body.querySelector<HTMLElement>('[data-res]')!;
@@ -121,6 +123,15 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
   let building = false;
   let hasResult = false;
   let probing = !gymCam.online;
+  let activePreviewKey: string | null = null;
+  let previewRate = 1;
+  let previewMuted = true;
+  let previewSeq = 0;
+  let previewAbort: AbortController | null = null;
+  const thumbAbort = new AbortController();
+  const thumbBlobs = new Map<string, string>();
+  const thumbInFlight = new Set<string>();
+  const videoBlobs = new Map<string, string>();
 
   const syncBuildBtn = (): void => {
     if (building) {
@@ -142,21 +153,196 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
     buildBtn.textContent = 'Connect to home Wi-Fi · Tap to retry';
   };
 
-  const offCam = gymCam.changed.on(() => syncBuildBtn());
-
   const blobUrls: string[] = [];
   const revokeBlobs = (): void => {
     while (blobUrls.length) URL.revokeObjectURL(blobUrls.pop()!);
+  };
+  const revokeAllMediaBlobs = (): void => {
+    revokeBlobs();
+    for (const u of thumbBlobs.values()) URL.revokeObjectURL(u);
+    thumbBlobs.clear();
+    for (const u of videoBlobs.values()) URL.revokeObjectURL(u);
+    videoBlobs.clear();
   };
   const clearResult = (): void => {
     hasResult = false;
     revokeBlobs();
     resEl.innerHTML = '';
   };
+
+  const syncPreviewIncludeBtn = (): void => {
+    if (!activePreviewKey) return;
+    const incBtn = previewEl.querySelector<HTMLButtonElement>('[data-pinc]');
+    if (!incBtn) return;
+    const on = selected.has(activePreviewKey);
+    incBtn.classList.toggle('on', on);
+    incBtn.textContent = on ? '✓ Included' : '+ Include';
+  };
+
+  const closeClipPreview = (): void => {
+    previewSeq += 1;
+    previewAbort?.abort();
+    previewAbort = null;
+    activePreviewKey = null;
+    previewEl.hidden = true;
+    previewEl.innerHTML = '';
+    listEl.classList.remove('has-preview');
+    listEl.querySelectorAll<HTMLElement>('[data-row]').forEach((row) => row.classList.remove('previewing'));
+  };
+
+  const getThumbForClip = (r: (typeof items)[number]): string => thumbBlobs.get(r.key) || r.thumb || '';
+
+  const loadRowThumbs = (): void => {
+    if (!gymCam.online || typeof fetch === 'undefined') return;
+    for (const r of items) {
+      if (getThumbForClip(r) || thumbInFlight.has(r.key)) continue;
+      const thumbUrl = gymCam.clipThumbUrl(r.lanUrl, 200, r.fileName);
+      if (!thumbUrl) continue;
+      thumbInFlight.add(r.key);
+      void fetch(thumbUrl, { signal: thumbAbort.signal })
+        .then((resp) => (resp.ok ? resp.blob() : null))
+        .then((blob) => {
+          if (!blob || !blob.size || thumbAbort.signal.aborted || !document.body.contains(sh.el)) return;
+          const bUrl = URL.createObjectURL(blob);
+          thumbBlobs.set(r.key, bUrl);
+          const btn = [...listEl.querySelectorAll<HTMLButtonElement>('[data-prev]')].find((b) => b.dataset.prev === r.key);
+          if (btn) {
+            const existingImg = btn.querySelector('img');
+            if (existingImg) {
+              existingImg.src = bUrl;
+            } else {
+              btn.querySelector('.shl-row-thumb-ph')?.remove();
+              const img = document.createElement('img');
+              img.src = bUrl;
+              img.alt = '';
+              img.loading = 'eager';
+              btn.prepend(img);
+            }
+          }
+          if (activePreviewKey === r.key) {
+            const vid = previewEl.querySelector<HTMLVideoElement>('.shl-pv-vid');
+            if (vid && !vid.poster) vid.poster = bUrl;
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          thumbInFlight.delete(r.key);
+        });
+    }
+  };
+
+  const openClipPreview = async (key: string): Promise<void> => {
+    if (activePreviewKey === key) {
+      closeClipPreview();
+      return;
+    }
+    const clip = items.find((x) => x.key === key);
+    if (!clip) return;
+    previewAbort?.abort();
+    previewAbort = null;
+    const seq = ++previewSeq;
+    activePreviewKey = key;
+    listEl.classList.add('has-preview');
+    listEl.querySelectorAll<HTMLElement>('[data-row]').forEach((row) => {
+      row.classList.toggle('previewing', row.dataset.row === key);
+    });
+
+    const poster = getThumbForClip(clip);
+    const isInc = selected.has(key);
+    previewEl.hidden = false;
+    previewEl.innerHTML = `
+      <div class="shl-pv-head">
+        <div class="shl-pv-title">
+          <b>${esc(clip.exName)}</b>
+          <small>${esc(clip.subLabel)} · ${esc(clip.loadLabel)}</small>
+        </div>
+        <button class="chipbtn shl-pv-inc${isInc ? ' on' : ''}" type="button" data-pinc>${isInc ? '✓ Included' : '+ Include'}</button>
+        <button class="shl-pv-close" type="button" data-pclose aria-label="Close preview">✕</button>
+      </div>
+      <div class="shl-pv-stage">
+        <video class="shl-pv-vid" playsinline controls autoplay ${previewMuted ? 'muted' : ''} loop${poster ? ` poster="${esc(poster)}"` : ''}></video>
+        <div class="shl-pv-busy" data-pbusy><span class="spinner"></span> Loading clip…</div>
+      </div>
+      <div class="shl-pv-bar">
+        <div class="shl-pv-spds">
+          ${[1, 1.5, 2].map((spd) => `<button class="chipbtn${previewRate === spd ? ' on' : ''}" type="button" data-pspd="${spd}">${spd}×</button>`).join('')}
+        </div>
+        <button class="chipbtn${previewMuted ? '' : ' on'}" type="button" data-pmute>${previewMuted ? '🔇 Muted' : '🔊 Sound'}</button>
+      </div>`;
+
+    const vid = previewEl.querySelector<HTMLVideoElement>('.shl-pv-vid')!;
+    const busyEl = previewEl.querySelector<HTMLElement>('[data-pbusy]')!;
+
+    previewEl.querySelector('[data-pclose]')!.addEventListener('click', () => closeClipPreview());
+    previewEl.querySelector('[data-pinc]')!.addEventListener('click', () => {
+      if (selected.has(key)) selected.delete(key);
+      else selected.add(key);
+      const chk = [...listEl.querySelectorAll<HTMLInputElement>('input[data-clip]')].find((c) => c.dataset.clip === key);
+      if (chk) chk.checked = selected.has(key);
+      clearResult();
+      paintMeta();
+      syncPreviewIncludeBtn();
+    });
+    previewEl.querySelectorAll<HTMLButtonElement>('[data-pspd]').forEach((b) => {
+      b.addEventListener('click', () => {
+        previewRate = Number(b.dataset.pspd || 1) || 1;
+        previewEl.querySelectorAll('[data-pspd]').forEach((x) => x.classList.toggle('on', x === b));
+        vid.playbackRate = previewRate;
+      });
+    });
+    previewEl.querySelector<HTMLButtonElement>('[data-pmute]')!.addEventListener('click', (e) => {
+      const btn = e.currentTarget as HTMLButtonElement;
+      previewMuted = !previewMuted;
+      vid.muted = previewMuted;
+      btn.classList.toggle('on', !previewMuted);
+      btn.textContent = previewMuted ? '🔇 Muted' : '🔊 Sound';
+    });
+
+    const cached = videoBlobs.get(key);
+    if (cached) {
+      vid.src = cached;
+      vid.playbackRate = previewRate;
+      busyEl.hidden = true;
+      void vid.play().catch(() => {});
+      return;
+    }
+
+    const rawLan = clip.lanUrl || (clip.fileName ? `/clips/${clip.fileName}` : '');
+    const url = gymCam.resolveLanUrl(rawLan);
+    if (!url || typeof fetch === 'undefined') {
+      busyEl.textContent = 'Clip URL unavailable';
+      return;
+    }
+    const ctrl = new AbortController();
+    previewAbort = ctrl;
+    try {
+      const resp = await fetch(url, { signal: ctrl.signal });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      if (seq !== previewSeq || ctrl.signal.aborted || !document.body.contains(sh.el)) return;
+      const bUrl = URL.createObjectURL(blob);
+      videoBlobs.set(key, bUrl);
+      vid.src = bUrl;
+      vid.playbackRate = previewRate;
+      busyEl.hidden = true;
+      void vid.play().catch(() => {});
+    } catch (err) {
+      if ((err as Error).name === 'AbortError' || seq !== previewSeq) return;
+      busyEl.textContent = 'Could not load clip from OptiPlex';
+    }
+  };
+
+  const offCam = gymCam.changed.on(() => {
+    syncBuildBtn();
+    if (gymCam.online) loadRowThumbs();
+  });
+
   const obs = new MutationObserver(() => {
     if (!document.body.contains(sh.el)) {
       offCam();
-      revokeBlobs();
+      thumbAbort.abort();
+      previewAbort?.abort();
+      revokeAllMediaBlobs();
       obs.disconnect();
     }
   });
@@ -172,17 +358,27 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
     listEl.innerHTML = [...groups.entries()]
       .map(([exName, rows]) => {
         const rowsHtml = rows
-          .map(
-            (r) =>
-              `<label class="shl-row">
+          .map((r) => {
+            const thumbSrc = getThumbForClip(r);
+            return `<div class="shl-row${activePreviewKey === r.key ? ' previewing' : ''}" data-row="${esc(r.key)}">
+              <label class="shl-chk">
                 <input type="checkbox" data-clip="${esc(r.key)}"${selected.has(r.key) ? ' checked' : ''}>
-                <span class="shl-row-main"><span><b>${esc(r.subLabel)}</b> · ${esc(r.loadLabel)}</span><small>${r.durationSec}s</small></span>
-              </label>`,
-          )
+              </label>
+              <button class="shl-row-thumb" type="button" data-prev="${esc(r.key)}" aria-label="Preview ${esc(r.exName)} ${esc(r.subLabel)}">
+                ${thumbSrc ? `<img src="${esc(thumbSrc)}" alt="" loading="eager">` : '<span class="shl-row-thumb-ph"></span>'}
+                <span class="shl-row-play">▶</span>
+              </button>
+              <div class="shl-row-main" data-toggle-clip="${esc(r.key)}">
+                <span class="shl-row-top"><b>${esc(r.subLabel)}</b><small>${r.durationSec}s</small></span>
+                <small class="shl-row-sub">${esc(r.loadLabel)}${r.rpe ? ` · RPE ${esc(r.rpe)}` : ''}</small>
+              </div>
+            </div>`;
+          })
           .join('');
         return `<div class="shl-ex"><div class="shl-ex-h">${esc(exName)}</div>${rowsHtml}</div>`;
       })
       .join('');
+    loadRowThumbs();
   };
 
   const paintMeta = (): void => {
@@ -190,6 +386,7 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
     const estMb = picked.length * 7.2;
     metaEl.textContent = `${picked.length} clip${picked.length === 1 ? '' : 's'} selected · ~${estMb.toFixed(1)} MB · ${includeAudio ? 'Audio On' : 'Audio Off'} · Auto-deletes in 7 days (re-share anytime from History)`;
     syncBuildBtn();
+    syncPreviewIncludeBtn();
   };
 
   paintList();
@@ -217,10 +414,31 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
       for (const it of items) {
         if (it.selected) selected.add(it.key);
       }
+      if (activePreviewKey && !items.some((x) => x.key === activePreviewKey)) {
+        closeClipPreview();
+      }
       clearResult();
       paintList();
       paintMeta();
     });
+  });
+
+  listEl.addEventListener('click', (e) => {
+    const t = e.target as HTMLElement;
+    const prevBtn = t.closest<HTMLButtonElement>('[data-prev]');
+    if (prevBtn) {
+      const key = prevBtn.dataset.prev || '';
+      if (key) void openClipPreview(key);
+      return;
+    }
+    const rowMain = t.closest<HTMLElement>('[data-toggle-clip]');
+    if (rowMain) {
+      const chk = rowMain.closest('.shl-row')?.querySelector<HTMLInputElement>('input[data-clip]');
+      if (chk) {
+        chk.checked = !chk.checked;
+        chk.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }
   });
 
   listEl.addEventListener('change', (e) => {

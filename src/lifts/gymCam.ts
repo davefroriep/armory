@@ -336,9 +336,13 @@ class GymCamController {
   }
 
   /** Server-extracted mid-set JPEG thumbnail URL for a saved MP4 clip. */
-  clipThumbUrl(lanUrl: string, width = 360): string {
-    if (!lanUrl) return '';
-    return `${this.baseUrl()}/api/clip/thumb?lanUrl=${encodeURIComponent(lanUrl)}&w=${width}`;
+  clipThumbUrl(lanUrl: string, width = 360, fileName = ''): string {
+    if (!lanUrl && !fileName) return '';
+    const q = new URLSearchParams();
+    if (lanUrl) q.set('lanUrl', lanUrl);
+    q.set('w', String(width));
+    if (fileName) q.set('file', fileName);
+    return `${this.baseUrl()}/api/clip/thumb?${q.toString()}`;
   }
 
   snapshotUrl(camera?: string): string {

@@ -11,6 +11,8 @@ export interface ShareHighlightClip {
   key: string;
   exUid: string;
   setId: string;
+  videoId: string;
+  thumb: string;
   exName: string;
   subLabel: string;
   loadLabel: string;
@@ -105,6 +107,8 @@ export function selectHighlightClips(
         key: `${se.uid}:${set.id}`,
         exUid: se.uid,
         setId: set.id,
+        videoId: entry.vid.id,
+        thumb: entry.vid.thumb || '',
         exName: ex?.name || se.exId,
         subLabel,
         loadLabel: formatLoadPill(set, ex, unit),
