@@ -50,24 +50,57 @@ export function wireBackupCard(root: HTMLElement, onRestored?: () => void): () =
   };
   const offBk = backupChanged.on(paintStatus);
 
+  let busy = false;
   const onClick = async (e: Event): Promise<void> => {
     const t = e.target as HTMLElement;
-    if (t.closest('[data-bk-now]')) {
-      const st = await runBackupNow();
-      paintStatus();
-      toast(st.error ? `Backup failed: ${st.error}` : `Saved to ${BACKUP_DIR_LABEL}`);
+    const nowBtn = t.closest<HTMLButtonElement>('[data-bk-now]');
+    if (nowBtn) {
+      if (busy || nowBtn.disabled) return;
+      busy = true;
+      const orig = nowBtn.textContent;
+      nowBtn.disabled = true;
+      nowBtn.textContent = 'Backing up…';
+      try {
+        const st = await runBackupNow();
+        if (!root.isConnected) return;
+        paintStatus();
+        toast(st.error ? `Backup failed: ${st.error}` : `Saved to ${BACKUP_DIR_LABEL}`);
+      } finally {
+        busy = false;
+        if (nowBtn.isConnected) {
+          nowBtn.disabled = false;
+          nowBtn.textContent = orig;
+        }
+      }
       return;
     }
-    if (t.closest('[data-bk-share]')) {
+    const shareBtn = t.closest<HTMLButtonElement>('[data-bk-share]');
+    if (shareBtn) {
+      if (busy || shareBtn.disabled) return;
+      busy = true;
+      const orig = shareBtn.textContent;
+      shareBtn.disabled = true;
+      shareBtn.textContent = 'Preparing…';
       try {
         await shareFullBackup();
-      } catch { /* cancelled */ }
+      } catch { /* cancelled */ } finally {
+        busy = false;
+        if (shareBtn.isConnected) {
+          shareBtn.disabled = false;
+          shareBtn.textContent = orig;
+        }
+      }
       return;
     }
-    if (t.closest('[data-bk-restore]')) {
-      const picked = await pickBackupText();
-      if (!picked) return;
+    const restoreBtn = t.closest<HTMLButtonElement>('[data-bk-restore]');
+    if (restoreBtn) {
+      if (busy || restoreBtn.disabled) return;
+      busy = true;
+      const orig = restoreBtn.textContent;
+      restoreBtn.disabled = true;
       try {
+        const picked = await pickBackupText();
+        if (!picked || !root.isConnected) return;
         const parsed = parseBackupJson(picked.content);
         const cardioN = parsed.app === 'armory-fit-backup' ? (parsed.workoutsMeta?.filter((m) => m.equipment !== 'strength').length ?? 0) : 0;
         const ok = await confirmSheet(
@@ -75,12 +108,20 @@ export function wireBackupCard(root: HTMLElement, onRestored?: () => void): () =
           `${picked.fileName}: ${parsed.sessions.length} lifts${cardioN ? `, ${cardioN} cardio` : ''}, ${parsed.routines?.length ?? 0} days. Matching IDs are restored; settings and Intervals API key are restored when present in the backup (a pre-restore snapshot is saved first).`,
           'Restore',
         );
-        if (!ok) return;
+        if (!ok || !root.isConnected) return;
+        restoreBtn.textContent = 'Restoring…';
         const res = await restoreFromJson(picked.content);
+        if (!root.isConnected) return;
         toast(`Restored ${res.lifts} lifts${res.cardio ? `, ${res.cardio} cardio` : ''}, ${res.routines} days`);
         onRestored?.();
       } catch (err) {
-        toast(`Restore failed: ${esc((err as Error).message)}`);
+        if (root.isConnected) toast(`Restore failed: ${esc((err as Error).message)}`);
+      } finally {
+        busy = false;
+        if (restoreBtn.isConnected) {
+          restoreBtn.disabled = false;
+          restoreBtn.textContent = orig;
+        }
       }
     }
   };

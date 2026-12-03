@@ -140,12 +140,19 @@ export async function restoreFromJson(raw: string): Promise<RestoreResult> {
   }
 
   let cardioCount = 0;
-  for (const m of b.workoutsMeta ?? []) {
-    if (!m?.id || m.status !== 'saved') continue;
-    await putMeta(m, false);
-    const smp = b.workoutSamples?.[m.id];
-    if (Array.isArray(smp) && smp.length) await putSamples(m.id, smp);
-    if (m.equipment !== 'strength') cardioCount++;
+  const savedMetas = (b.workoutsMeta ?? []).filter((m) => m?.id && m.status === 'saved');
+  const CONCURRENCY = 8;
+  for (let i = 0; i < savedMetas.length; i += CONCURRENCY) {
+    await Promise.all(
+      savedMetas.slice(i, i + CONCURRENCY).map(async (m) => {
+        const smp = b.workoutSamples?.[m.id];
+        await Promise.all([
+          putMeta(m, false),
+          ...(Array.isArray(smp) && smp.length ? [putSamples(m.id, smp)] : []),
+        ]);
+        if (m.equipment !== 'strength') cardioCount++;
+      }),
+    );
   }
   if (b.liftSettings && typeof b.liftSettings === 'object') {
     updateLiftSettings(b.liftSettings);

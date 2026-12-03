@@ -55,6 +55,7 @@ export function settingsScreen(root: HTMLElement): () => void {
       <div class="line"><span>Auto-Wake 32&quot; TV on Workout<small>Streams wallboard via OptiPlex &amp; wakes Fire TV over ADB when a workout starts</small></span>${tog('wallboardRelayEnabled', s.wallboardRelayEnabled)}</div>
       <div class="hint" id="wbInfo"></div>
       <div class="row">
+        <a class="btn sm" href="#/wallboard">TV Preview &amp; Controls ›</a>
         <button class="btn sm" id="wbCopy">Copy TV URL</button>
         <a class="btn sm" href="#/strength/settings">Instant Replay &amp; Auto-Clip ›</a>
       </div>
@@ -105,7 +106,7 @@ export function settingsScreen(root: HTMLElement): () => void {
       <p class="hint">Saved on this device and included in your private DriveSync backup (Intervals → Settings → Developer Settings).</p>
     </section>
 
-    <h2 class="sec">ROLLING PROGRAM · PHASE 1</h2>
+    <h2 class="sec">ROLLING PROGRAM</h2>
     <section class="card">
       <div class="line"><span>Rest day<small>Excluded from projected dates &amp; shown as Rest</small></span><select class="lf-input sel" id="restDay"><option value="0">Sunday</option><option value="1">Monday</option><option value="2">Tuesday</option><option value="3">Wednesday</option><option value="4">Thursday</option><option value="5">Friday</option><option value="6">Saturday</option><option value="none">None — every day</option></select></div>
       <div class="hint" id="planStepInfo"></div>
@@ -123,7 +124,7 @@ export function settingsScreen(root: HTMLElement): () => void {
     <section class="card">
       <div class="line"><span>Rest between reps<small>Fixed timers (recommended for VO2 max): exact protocol countdowns. HR-gated: stays easy past the protocol rest until HR recovers (capped at 5 min).</small></span></div>
       ${seg('recoveryMode', s.recoveryMode, [['timed', 'Fixed timers'], ['gated', 'HR-gated']])}
-      <div class="line"><span>Recovered at<small>% of max HR (${recoveryLimitBpm(s.hrMax, s.recoveryHrPct)} bpm now). Falls back to the timer if the HR strap is silent.</small></span>${num('recoveryHrPct', s.recoveryHrPct, 50, 90)}<em>%</em></div>
+      <div class="line"><span>Recovered at<small>% of max HR (<span id="recHrBpm">${recoveryLimitBpm(s.hrMax, s.recoveryHrPct)}</span> bpm now). Falls back to the timer if the HR strap is silent.</small></span>${num('recoveryHrPct', s.recoveryHrPct, 50, 90)}<em>%</em></div>
       <div class="row">
         <button class="btn sm" id="resetTargets">Reset cardio targets</button>
         <span id="resetOut" class="hint"></span>
@@ -176,11 +177,15 @@ export function settingsScreen(root: HTMLElement): () => void {
   const cleanupChips = wireChips(root);
   let dead = false;
   let camProbing = false;
+  let lastCatalogSig = '';
   const paintFtpBox = () => {
+    if (dead) return;
     const cur = getSettings();
     $('#ftpInfo', root).innerHTML = ftpStatus();
     $<HTMLButtonElement>('#useEftp', root).disabled = !cur.intervalsEftp;
     $<HTMLInputElement>('[data-num="ftp"]', root).value = String(cur.ftp);
+    const recBpmEl = root.querySelector<HTMLElement>('#recHrBpm');
+    if (recBpmEl) recBpmEl.textContent = String(recoveryLimitBpm(cur.hrMax, cur.recoveryHrPct));
     const bwEl = root.querySelector<HTMLInputElement>('#bwIn');
     if (bwEl && document.activeElement !== bwEl) {
       bwEl.value = cur.weightKg ? fmtNum(toDisplay(cur.weightKg, liftSettings().unit)) : '';
@@ -190,7 +195,7 @@ export function settingsScreen(root: HTMLElement): () => void {
     const step = plan.steps[cur.queue.stepIndex];
     $('#planStepInfo', root).innerHTML = step
       ? `Current: <b>Step ${step.index + 1}/${plan.steps.length}</b> · ${esc(step.title)} (local schedule)`
-      : '<b>Phase 1 complete!</b>';
+      : `<b>${esc(plan.title || 'Program')} complete!</b>`;
     const coachEl = root.querySelector<HTMLElement>('#coachSyncInfo');
     if (coachEl) {
       const cnt = cur.appliedCoachPatches?.length ?? 0;
@@ -273,8 +278,10 @@ export function settingsScreen(root: HTMLElement): () => void {
     }
 
     const catEl = root.querySelector<HTMLElement>('#vxCatalog');
-    if (catEl) {
-      const wake = activeWake;
+    const wake = activeWake;
+    const catSig = `${wake}|${JSON.stringify(aliases)}`;
+    if (catEl && catSig !== lastCatalogSig) {
+      lastCatalogSig = catSig;
       catEl.innerHTML = VOICE_COMMAND_GROUPS.map((g) => {
         const extra = g.slot ? (aliases[g.slot] ?? []) : [];
         return `<div class="vx-grp">
@@ -399,10 +406,17 @@ export function settingsScreen(root: HTMLElement): () => void {
       if (name === 'gymCamEnabled') void runCamProbe();
       if (name === 'voiceRoomEnabled') void voice.refreshRoomStatus();
     }
-    if (t.closest('#coachSync')) {
+    const coachBtn = t.closest<HTMLButtonElement>('#coachSync');
+    if (coachBtn) {
+      if (coachBtn.disabled) return;
+      coachBtn.disabled = true;
+      coachBtn.textContent = 'Checking…';
       const coachEl = root.querySelector<HTMLElement>('#coachSyncInfo');
       if (coachEl) coachEl.textContent = 'Checking for coach updates…';
       void syncCoachPatches({ force: true }).then((res) => {
+        if (dead) return;
+        coachBtn.disabled = false;
+        coachBtn.textContent = 'Check coach updates';
         if (!res.ok) toast(res.offline ? 'Offline — could not reach coach feed' : `Coach sync failed (${res.error ?? 'error'})`);
         else if (res.appliedCount === 0) toast('Already up to date');
         paintFtpBox();
@@ -410,7 +424,17 @@ export function settingsScreen(root: HTMLElement): () => void {
     }
     if (t.closest('#stepPrev')) void calendar.setStep(getSettings().queue.stepIndex - 1);
     if (t.closest('#stepNext')) void calendar.setStep(getSettings().queue.stepIndex + 1);
-    if (t.closest('#stepSync')) void calendar.refresh();
+    const stepSyncBtn = t.closest<HTMLButtonElement>('#stepSync');
+    if (stepSyncBtn && !stepSyncBtn.disabled) {
+      stepSyncBtn.disabled = true;
+      stepSyncBtn.textContent = 'Syncing…';
+      void calendar.refresh().finally(() => {
+        if (!dead && stepSyncBtn.isConnected) {
+          stepSyncBtn.disabled = false;
+          stepSyncBtn.textContent = 'Sync Activities';
+        }
+      });
+    }
     if (t.closest('#useEftp')) {
       const ef = getSettings().intervalsEftp;
       if (ef) updateSettings({ ftp: ef });
@@ -429,10 +453,10 @@ export function settingsScreen(root: HTMLElement): () => void {
     }
     if (t.closest('#test')) void test();
     if (t.closest('#wbCopy')) {
-      const u = wallboard.relayUrl();
+      const u = getSettings().wallboardRelayEnabled ? wallboard.relayUrl() : wallboard.status.url;
       void navigator.clipboard?.writeText(u).then(() => toast(`Copied ${u}`)).catch(() => toast(u));
     }
-    if (t.closest('#vxTog')) void voice.setEnabled(!getSettings().voiceEnabled).then(paintFtpBox);
+    if (t.closest('#vxTog')) void voice.setEnabled(!getSettings().voiceEnabled).then(() => { if (!dead) paintFtpBox(); });
     if (t.closest('#vxRun')) {
       const phrase = $<HTMLInputElement>('#vxTest', root).value.trim();
       if (phrase) {
@@ -522,27 +546,46 @@ export function settingsScreen(root: HTMLElement): () => void {
       if (Number.isFinite(v) && v >= Number(t.min) && v <= Number(t.max)) updateSettings({ [t.dataset.num]: v });
     }
   };
+  const onChange = (e: Event) => {
+    const t = e.target as HTMLInputElement;
+    if (t.id === 'camUrl' && getSettings().gymCamEnabled) void runCamProbe();
+  };
   root.addEventListener('click', onClick);
   root.addEventListener('input', onInput);
+  root.addEventListener('change', onChange);
 
   async function syncFtp() {
+    const btn = root.querySelector<HTMLButtonElement>('#syncFtp');
+    if (btn?.disabled) return;
     const infoEl = $('#ftpInfo', root);
     if (!hasKey()) { infoEl.textContent = 'Add an API key first'; return; }
+    if (btn) { btn.disabled = true; btn.textContent = 'Syncing…'; }
     infoEl.textContent = 'Syncing from Intervals.icu…';
     try {
       await syncAthleteFtp(false);
-      paintFtpBox();
+      if (!dead) paintFtpBox();
     } catch (e) {
-      infoEl.textContent = `✗ ${(e as Error).message}`;
+      if (!dead) infoEl.textContent = `✗ ${(e as Error).message}`;
+    } finally {
+      if (!dead && btn?.isConnected) { btn.disabled = false; btn.textContent = 'Sync from Intervals'; }
     }
   }
 
   async function test() {
+    const btn = root.querySelector<HTMLButtonElement>('#test');
+    if (btn?.disabled) return;
     const out = $('#testout', root);
     if (!hasKey()) { out.textContent = 'Paste an API key first'; return; }
+    if (btn) { btn.disabled = true; btn.textContent = 'Testing…'; }
     out.textContent = 'Testing…';
-    try { out.textContent = `✓ Connected as ${await testConnection()}`; }
-    catch (e) { out.textContent = `✗ ${(e as Error).message}`; }
+    try {
+      const name = await testConnection();
+      if (!dead) out.textContent = `✓ Connected as ${name}`;
+    } catch (e) {
+      if (!dead) out.textContent = `✗ ${(e as Error).message}`;
+    } finally {
+      if (!dead && btn?.isConnected) { btn.disabled = false; btn.textContent = 'Test connection'; }
+    }
   }
 
   async function forget() {
@@ -550,10 +593,10 @@ export function settingsScreen(root: HTMLElement): () => void {
     bikeLink.forget();
     spinLink.forget();
     await transport.forgetAll();
-    toast('Sensors forgotten — tap the HR or Bike chip to pair again');
+    if (!dead) toast('Sensors forgotten — tap the HR or Bike chip to pair again');
   }
 
-  const offBackup = wireBackupCard(root, paintFtpBox);
+  const offBackup = wireBackupCard(root, () => { if (!dead) paintFtpBox(); });
 
   return () => {
     dead = true;
@@ -566,6 +609,7 @@ export function settingsScreen(root: HTMLElement): () => void {
     offUpd();
     root.removeEventListener('click', onClick);
     root.removeEventListener('input', onInput);
+    root.removeEventListener('change', onChange);
     if (hasKey()) void calendar.refresh();
   };
 }

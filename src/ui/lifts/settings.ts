@@ -14,10 +14,14 @@ import { mount, openSheet, toast } from './kit';
 /** Lift tracker settings: units, rest timer, camera, Intervals.icu status, backup. */
 export function liftSettingsScreen(root: HTMLElement): () => void {
   return mount(() => {
+    let dead = false;
+    let paintSeq = 0;
     const paint = async (): Promise<void> => {
+      const seq = ++paintSeq;
       const s = liftSettings();
       const gs = getSettings();
       const [metas, overlayOn] = await Promise.all([allMeta(), canShowRestOverlay()]);
+      if (dead || seq !== paintSeq) return;
       const pending = metas.filter((m) => m.status === 'saved' && m.upload === 'pending').length;
       const vidBytes = [...lifts.videos.values()].reduce((a, v) => a + v.bytes, 0);
       const seg = (name: string, val: string, opts: [string, string][]): string => `<div class="seg" data-seg="${name}">${opts.map(([v, l]) => `<button class="${v === val ? 'on' : ''}" data-v="${v}">${l}</button>`).join('')}</div>`;
@@ -87,6 +91,8 @@ export function liftSettingsScreen(root: HTMLElement): () => void {
           wrap.querySelectorAll<HTMLElement>('button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
         }
       });
+      const restSel = root.querySelector<HTMLSelectElement>('#rest');
+      if (restSel) restSel.value = String(s.restSec);
     };
 
     root.addEventListener('click', async (e) => {
@@ -146,18 +152,36 @@ export function liftSettingsScreen(root: HTMLElement): () => void {
         });
         return;
       }
-      if (t.closest('[data-retry]')) { const n = await retryPending(); toast(n ? `${n} uploaded` : 'Still offline or key not accepted'); return void paint(); }
+      const retryBtn = t.closest<HTMLButtonElement>('[data-retry]');
+      if (retryBtn) {
+        if (retryBtn.disabled) return;
+        retryBtn.disabled = true;
+        retryBtn.textContent = 'Syncing…';
+        try {
+          const n = await retryPending();
+          if (dead) return;
+          toast(n ? `${n} uploaded` : 'Still offline or key not accepted');
+          void paint();
+        } finally {
+          if (!dead && retryBtn.isConnected) {
+            retryBtn.disabled = false;
+            retryBtn.textContent = 'Retry now';
+          }
+        }
+        return;
+      }
     });
     root.addEventListener('change', (e) => {
       const t = e.target as HTMLInputElement;
       if (t.id === 'rest') updateLiftSettings({ restSec: Number(t.value) });
     });
-    const offBackup = wireBackupCard(root, () => { void paint(); });
+    const offBackup = wireBackupCard(root, () => { if (!dead) void paint(); });
     const offAppSet = settingsChanged.on(() => syncControls());
     const offLiftSet = liftSettingsChanged.on(() => syncControls());
-    const refreshVis = () => { if (!document.hidden) void paint(); };
+    const refreshVis = () => { if (!dead && !document.hidden) void paint(); };
     document.addEventListener('visibilitychange', refreshVis);
     return () => {
+      dead = true;
       offBackup();
       offAppSet();
       offLiftSet();
