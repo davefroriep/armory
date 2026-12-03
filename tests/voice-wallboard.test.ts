@@ -1122,7 +1122,8 @@ describe('Wave 2 Wallboard & Voice bounds hardening', () => {
     expect(WALLBOARD_HTML).toContain('replayLoading');
     expect(WALLBOARD_HTML).toContain("VIEW ' + replayMeta.viewIndex");
     expect(WALLBOARD_HTML).toContain('staleBanner');
-    expect(WALLBOARD_HTML).toContain('PHONE PAUSED');
+    expect(WALLBOARD_HTML).toContain('PHONE IN BACKGROUND');
+    expect(WALLBOARD_HTML).not.toMatch(/\.stale-banner\s*\{[^}]*position\s*:\s*fixed/);
   });
 
   it('populates Standby completedItems & nextUp instead of Rest Day after finishing today, and includes camera REC halo state', () => {

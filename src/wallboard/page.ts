@@ -237,8 +237,8 @@ export const WALLBOARD_HTML = `<!doctype html>
   @keyframes recDotBlink { 0%,100% { opacity:1; } 50% { opacity:.35; } }
   .ptt { position:fixed; right:16px; bottom:16px; border:1px solid var(--line); background:var(--card2); color:var(--txt); padding:10px 16px; border-radius:999px; font-weight:700; cursor:pointer; opacity:.85; }
   .ptt.on { background:rgba(34,211,238,.25); border-color:var(--cyan); color:#fff; }
-  .stale-banner { display:none; position:fixed; top:14px; right:18px; z-index:45; padding:7px 14px; border-radius:999px; background:rgba(245,158,11,.22); border:1.5px solid var(--amber); color:#fef3c7; font-size:clamp(13px,1.3vw,17px); font-weight:800; letter-spacing:.04em; box-shadow:0 4px 18px rgba(0,0,0,.45); }
-  body.stale .stale-banner { display:inline-flex; align-items:center; gap:8px; }
+  .stale-banner { display:none; align-items:center; justify-content:center; gap:8px; flex-shrink:0; align-self:center; max-width:100%; padding:5px 16px; border-radius:999px; background:rgba(245,158,11,.18); border:1.5px solid var(--amber); color:#fef3c7; font-size:clamp(12px,1.2vw,16px); font-weight:800; letter-spacing:.04em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  body.stale .stale-banner { display:inline-flex; }
   body.stale .hr-bpm, body.stale .target-num, body.stale .s-logged { opacity:.55; }
   .wb-replay { position:fixed; inset:0; z-index:50; background:#030712; display:flex; flex-direction:column; }
   .wb-replay[hidden] { display:none !important; }
@@ -331,15 +331,16 @@ export const WALLBOARD_HTML = `<!doctype html>
     .ex-main small { font-size:clamp(11px,1.75vh,13.5px); }
     .ex-r span { font-size:clamp(11.5px,1.9vh,14.5px); }
     .ptt { right:12px; bottom:10px; padding:6px 11px; font-size:12px; }
+    .stale-banner { padding:3px 12px; font-size:clamp(11px,1.65vh,14px); }
   }
 </style>
 </head>
 <body>
 <div class="wrap" id="app">
   <div class="top"><div class="brand"><b>ARMORY FIT</b><span class="pill">Connecting…</span></div><div class="top-mid"></div><div class="top-r"><div class="clk" id="clk">--:--</div></div></div>
+  <div class="stale-banner" id="staleBanner"></div>
 </div>
 <div class="rec-halo" id="recHalo" aria-hidden="true"></div>
-<div class="stale-banner" id="staleBanner"></div>
 <div id="clipLayer" aria-hidden="true"></div>
 <div class="wb-replay" id="wbReplay" hidden>
   <div class="wb-replay-stage">
@@ -1019,7 +1020,7 @@ function render(st) {
       + '<div class="col">' + hrHtml + '<section class="card" style="flex:1;display:flex;flex-direction:column;gap:10px"><div class="kicker' + (allDoneToday ? ' done' : '') + '">' + schedKicker + '</div>' + items + '</section></div></div>';
   }
 
-  app.innerHTML = '<div class="top"><div class="brand"><b>ARMORY FIT</b>' + modePill + sincePill + '</div><div class="top-mid">' + banner + '</div><div class="top-r">' + recBadge + clickerBadge + micBadge + '<div class="clk">' + esc(nowStr) + '</div></div></div>' + main;
+  app.innerHTML = '<div class="top"><div class="brand"><b>ARMORY FIT</b>' + modePill + sincePill + '</div><div class="top-mid">' + banner + '</div><div class="top-r">' + recBadge + clickerBadge + micBadge + '<div class="clk">' + esc(nowStr) + '</div></div></div><div class="stale-banner" id="staleBanner"></div>' + main;
   syncClips();
   requestAnimationFrame(syncClips);
 }
@@ -1095,13 +1096,15 @@ setInterval(() => {
   const nowD = new Date();
   const t = nowD.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
   document.querySelectorAll('.clk, .standby-big').forEach((el) => { el.textContent = t; });
+  const wasStale = document.body.classList.contains('stale');
   const stale = !!(lastState && lastState.mode !== 'standby' && Date.now() - lastRxMs > 12000);
   document.body.classList.toggle('stale', stale);
   if (stale) {
     const sbEl = document.getElementById('staleBanner');
     const agoT = new Date(lastRxMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
-    if (sbEl) sbEl.textContent = 'PHONE PAUSED · last update ' + agoT;
+    if (sbEl) sbEl.textContent = 'PHONE IN BACKGROUND · last sync ' + agoT;
   }
+  if (stale !== wasStale) requestAnimationFrame(syncClips);
   if (lastState && lastState.clicker) {
     const ckEl = document.getElementById('ckPill');
     const ckInf = clickerPillInfo(lastState.clicker);
