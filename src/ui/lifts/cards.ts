@@ -1,5 +1,6 @@
 import { sessionStats } from '../../lifts/calc';
 import { gymCam } from '../../lifts/gymCam';
+import { getPlayableNativeVideoUrl, isNative } from '../../native/service';
 import { getSamples, getMeta } from '../../store/db';
 import { hrSummary } from '../../lifts/intervals';
 import { renderShareCard, selectHighlightClips, shareImage, shareUrl, type ShareHighlightPreset } from '../../lifts/share';
@@ -128,9 +129,13 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
   let previewMuted = true;
   let previewSeq = 0;
   let previewAbort: AbortController | null = null;
+  let previewTimer: ReturnType<typeof setTimeout> | null = null;
   const thumbAbort = new AbortController();
   const thumbBlobs = new Map<string, string>();
   const thumbInFlight = new Set<string>();
+  const thumbQueue: (typeof items)[number][] = [];
+  let thumbActive = 0;
+  const MAX_THUMB_CONCURRENCY = 2;
   const videoBlobs = new Map<string, string>();
 
   const syncBuildBtn = (): void => {
@@ -179,8 +184,16 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
     incBtn.textContent = on ? '✓ Included' : '+ Include';
   };
 
+  const clearPreviewTimer = (): void => {
+    if (previewTimer !== null) {
+      clearTimeout(previewTimer);
+      previewTimer = null;
+    }
+  };
+
   const closeClipPreview = (): void => {
     previewSeq += 1;
+    clearPreviewTimer();
     previewAbort?.abort();
     previewAbort = null;
     activePreviewKey = null;
@@ -192,14 +205,21 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
 
   const getThumbForClip = (r: (typeof items)[number]): string => thumbBlobs.get(r.key) || r.thumb || '';
 
-  const loadRowThumbs = (): void => {
-    if (!gymCam.online || typeof fetch === 'undefined') return;
-    for (const r of items) {
-      if (getThumbForClip(r) || thumbInFlight.has(r.key)) continue;
+  const pumpThumbQueue = (): void => {
+    if (!gymCam.online || typeof fetch === 'undefined' || thumbAbort.signal.aborted) return;
+    while (thumbActive < MAX_THUMB_CONCURRENCY && thumbQueue.length > 0) {
+      const r = thumbQueue.shift()!;
       const thumbUrl = gymCam.clipThumbUrl(r.lanUrl, 200, r.fileName);
-      if (!thumbUrl) continue;
-      thumbInFlight.add(r.key);
-      void fetch(thumbUrl, { signal: thumbAbort.signal })
+      if (!thumbUrl || getThumbForClip(r)) {
+        thumbInFlight.delete(r.key);
+        continue;
+      }
+      thumbActive += 1;
+      const reqCtrl = new AbortController();
+      const onSheetAbort = () => reqCtrl.abort();
+      thumbAbort.signal.addEventListener('abort', onSheetAbort, { once: true });
+      const reqTimer = setTimeout(() => reqCtrl.abort(), 8_000);
+      void fetch(thumbUrl, { signal: reqCtrl.signal })
         .then((resp) => (resp.ok ? resp.blob() : null))
         .then((blob) => {
           if (!blob || !blob.size || thumbAbort.signal.aborted || !document.body.contains(sh.el)) return;
@@ -226,9 +246,24 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
         })
         .catch(() => {})
         .finally(() => {
+          clearTimeout(reqTimer);
+          thumbAbort.signal.removeEventListener('abort', onSheetAbort);
+          thumbActive = Math.max(0, thumbActive - 1);
           thumbInFlight.delete(r.key);
+          pumpThumbQueue();
         });
     }
+  };
+
+  const loadRowThumbs = (): void => {
+    if (!gymCam.online || typeof fetch === 'undefined') return;
+    for (const r of items) {
+      if (getThumbForClip(r) || thumbInFlight.has(r.key)) continue;
+      if (!gymCam.clipThumbUrl(r.lanUrl, 200, r.fileName)) continue;
+      thumbInFlight.add(r.key);
+      thumbQueue.push(r);
+    }
+    pumpThumbQueue();
   };
 
   const openClipPreview = async (key: string): Promise<void> => {
@@ -238,6 +273,7 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
     }
     const clip = items.find((x) => x.key === key);
     if (!clip) return;
+    clearPreviewTimer();
     previewAbort?.abort();
     previewAbort = null;
     const seq = ++previewSeq;
@@ -298,38 +334,114 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
       btn.textContent = previewMuted ? '🔇 Muted' : '🔊 Sound';
     });
 
+    const showPreviewError = (msg: string): void => {
+      if (seq !== previewSeq || !document.body.contains(sh.el)) return;
+      clearPreviewTimer();
+      busyEl.hidden = false;
+      busyEl.innerHTML = `<span>${esc(msg)}</span><button class="chipbtn" type="button" data-pretry>Retry</button>`;
+      busyEl.querySelector('[data-pretry]')?.addEventListener('click', () => {
+        activePreviewKey = null;
+        void openClipPreview(key);
+      });
+    };
+
+    const attachVideoSrc = (srcUrl: string, onFail: () => void): void => {
+      if (seq !== previewSeq || !document.body.contains(sh.el)) return;
+      clearPreviewTimer();
+      let settled = false;
+      const cleanup = () => {
+        vid.removeEventListener('loadeddata', onReady);
+        vid.removeEventListener('canplay', onReady);
+        vid.removeEventListener('playing', onReady);
+        vid.removeEventListener('error', onErr);
+      };
+      const onReady = () => {
+        if (settled || seq !== previewSeq || !document.body.contains(sh.el)) return;
+        settled = true;
+        clearPreviewTimer();
+        cleanup();
+        busyEl.hidden = true;
+        vid.playbackRate = previewRate;
+        void vid.play().catch(() => {});
+      };
+      const onErr = () => {
+        if (settled || seq !== previewSeq || !document.body.contains(sh.el)) return;
+        settled = true;
+        clearPreviewTimer();
+        cleanup();
+        onFail();
+      };
+      vid.addEventListener('loadeddata', onReady);
+      vid.addEventListener('canplay', onReady);
+      vid.addEventListener('playing', onReady);
+      vid.addEventListener('error', onErr);
+      previewTimer = setTimeout(() => {
+        if (settled || seq !== previewSeq || !document.body.contains(sh.el)) return;
+        if (vid.readyState >= 2) {
+          onReady();
+        } else {
+          onErr();
+        }
+      }, 8_000);
+      vid.muted = previewMuted;
+      vid.src = srcUrl;
+      vid.playbackRate = previewRate;
+      vid.load();
+      void vid.play().catch(() => {});
+    };
+
+    const loadViaBlob = async (url: string): Promise<void> => {
+      if (typeof fetch === 'undefined') {
+        showPreviewError('Clip URL unavailable');
+        return;
+      }
+      const ctrl = new AbortController();
+      previewAbort = ctrl;
+      const fetchTimer = setTimeout(() => ctrl.abort(), 12_000);
+      try {
+        const resp = await fetch(url, { signal: ctrl.signal, cache: 'no-store' });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const blob = await resp.blob();
+        if (seq !== previewSeq || ctrl.signal.aborted || !document.body.contains(sh.el)) return;
+        if (!blob.size) throw new Error('Empty clip');
+        const bUrl = URL.createObjectURL(blob);
+        videoBlobs.set(key, bUrl);
+        attachVideoSrc(bUrl, () => showPreviewError('Could not play clip'));
+      } catch (err) {
+        if (seq !== previewSeq || !document.body.contains(sh.el)) return;
+        const msg = (err as Error).name === 'AbortError'
+          ? 'Clip load timed out'
+          : 'Could not load clip';
+        showPreviewError(msg);
+      } finally {
+        clearTimeout(fetchTimer);
+        if (previewAbort === ctrl) previewAbort = null;
+      }
+    };
+
     const cached = videoBlobs.get(key);
     if (cached) {
-      vid.src = cached;
-      vid.playbackRate = previewRate;
-      busyEl.hidden = true;
-      void vid.play().catch(() => {});
+      attachVideoSrc(cached, () => showPreviewError('Could not play clip'));
       return;
     }
 
     const rawLan = clip.lanUrl || (clip.fileName ? `/clips/${clip.fileName}` : '');
     const url = gymCam.resolveLanUrl(rawLan);
-    if (!url || typeof fetch === 'undefined') {
-      busyEl.textContent = 'Clip URL unavailable';
+    if (!url) {
+      showPreviewError('Clip URL unavailable');
       return;
     }
-    const ctrl = new AbortController();
-    previewAbort = ctrl;
-    try {
-      const resp = await fetch(url, { signal: ctrl.signal });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const blob = await resp.blob();
-      if (seq !== previewSeq || ctrl.signal.aborted || !document.body.contains(sh.el)) return;
-      const bUrl = URL.createObjectURL(blob);
-      videoBlobs.set(key, bUrl);
-      vid.src = bUrl;
-      vid.playbackRate = previewRate;
-      busyEl.hidden = true;
-      void vid.play().catch(() => {});
-    } catch (err) {
-      if ((err as Error).name === 'AbortError' || seq !== previewSeq) return;
-      busyEl.textContent = 'Could not load clip from OptiPlex';
+    if (isNative()) {
+      const nativeUrl = await getPlayableNativeVideoUrl(url, 'video/mp4');
+      if (seq !== previewSeq || !document.body.contains(sh.el)) return;
+      if (nativeUrl) {
+        attachVideoSrc(nativeUrl, () => {
+          if (seq === previewSeq) void loadViaBlob(url);
+        });
+        return;
+      }
     }
+    await loadViaBlob(url);
   };
 
   const offCam = gymCam.changed.on(() => {
@@ -340,6 +452,7 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
   const obs = new MutationObserver(() => {
     if (!document.body.contains(sh.el)) {
       offCam();
+      clearPreviewTimer();
       thumbAbort.abort();
       previewAbort?.abort();
       revokeAllMediaBlobs();
