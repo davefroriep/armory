@@ -58,7 +58,7 @@ export interface Sheet {
 export function openSheet(html: string, o: { full?: boolean; onClose?: () => void } = {}): Sheet {
   const el = document.createElement('div');
   el.className = 'modal lmodal';
-  el.innerHTML = `<div class="sheet lsheet${o.full ? ' full' : ''}" role="dialog">${html}</div>`;
+  el.innerHTML = `<div class="sheet lsheet${o.full ? ' full' : ''}" role="dialog" aria-modal="true">${html}</div>`;
   const body = el.firstElementChild as HTMLElement;
   let closed = false;
   let offBackdrop = () => {};
@@ -119,12 +119,13 @@ export function promptSheet(title: string, value = '', placeholder = '', multili
     const field = multiline
       ? `<textarea class="lf-input" id="pv" rows="3" placeholder="${esc(placeholder)}">${esc(value)}</textarea>`
       : `<input class="lf-input" id="pv" value="${esc(value)}" placeholder="${esc(placeholder)}" autocomplete="off" enterkeyhint="done">`;
+    let closed = false;
     const sh = openSheet(
       `<h3 class="sh-title">${esc(title)}</h3>${field}<button class="btn primary big" data-ok>Save</button><button class="btn big" data-no>Cancel</button>`,
-      { onClose: () => resolve(out) },
+      { onClose: () => { closed = true; resolve(out); } },
     );
     const inp = sh.body.querySelector<HTMLInputElement>('#pv')!;
-    setTimeout(() => { inp.focus(); inp.select(); }, 60);
+    setTimeout(() => { if (!closed) { inp.focus(); inp.select(); } }, 60);
     const ok = (): void => { out = inp.value.trim(); sh.close(); };
     sh.body.querySelector('[data-ok]')!.addEventListener('click', ok);
     sh.body.querySelector('[data-no]')!.addEventListener('click', () => sh.close());
@@ -142,7 +143,11 @@ export function toast(msg: string, o: { undo?: () => void; ms?: number; kind?: '
   const el = document.createElement('div');
   el.className = `ltoast${o.kind === 'pr' ? ' pr' : ''}`;
   el.innerHTML = `<span>${esc(msg)}</span>${o.undo ? '<button>UNDO</button>' : ''}`;
-  if (o.undo) el.querySelector('button')!.addEventListener('click', () => { o.undo!(); el.remove(); });
+  if (o.undo) el.querySelector('button')!.addEventListener('click', () => {
+    if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+    o.undo!();
+    el.remove();
+  });
   document.body.appendChild(el);
   toastEl = el;
   toastTimer = setTimeout(() => el.remove(), o.ms ?? (o.undo ? 5500 : 2600));

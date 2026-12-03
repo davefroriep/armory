@@ -1147,8 +1147,9 @@ class VoiceController {
     if (!intent) {
       if (hasCommandTailAfterWake(pool[0], wakeWord, armed)) {
         this.armedUntilMs = 0;
+        const escapedWake = wakeWord.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         const tailWords = pool[0]
-          .replace(new RegExp(`^.*?\\b${wakeWord.trim().replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}\\b[,.:;\\s-]*`, 'i'), '')
+          .replace(new RegExp(`^.*?\\b${escapedWake}\\b[,.:;\\s-]*`, 'i'), '')
           .trim()
           .split(/\s+/)
           .filter(Boolean);

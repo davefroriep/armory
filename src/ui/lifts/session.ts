@@ -11,7 +11,7 @@ import {
 import { setKeepScreenOn } from '../../native/service';
 import { calendar } from '../../intervals/calendar';
 import { prescriptionFor, resolvePrescription } from '../../lifts/prescriptions';
-import { PHASE1_PLAN } from '../../domain/plan';
+import { parseSlotKey } from '../../domain/plan';
 import { fmtKg, fmtNum, fromDisplay, liftSettings, liftSettingsChanged, stepsFor, updateLiftSettings } from '../../lifts/settings';
 import { lifts } from '../../lifts/store';
 import { gymCam } from '../../lifts/gymCam';
@@ -21,7 +21,7 @@ import { formatCamListSummary, orderedRecordedViews, shortCamLabel } from '../..
 import type { Exercise, LiftSession, SessionEx, SetKind, VideoMeta } from '../../lifts/types';
 import { formatWakeDisplay, voice } from '../../lifts/voice';
 import { allowNextRoute } from '../../main';
-import { getSettings, settingsChanged, updateSettings } from '../../store/settings';
+import { activePlan, getSettings, settingsChanged, updateSettings } from '../../store/settings';
 import { setWallboardHoldState } from '../../wallboard/state';
 import { wallboard } from '../../wallboard/sync';
 import { wireChips } from '../chrome';
@@ -177,7 +177,8 @@ function build(root: HTMLElement, id?: string): () => void {
     const autoOn = active.restAutoFor(s, idx);
     const ls = liftSettings();
     const showTimerGroup = !edit && (ls.showTimer || ls.showAutoTimer);
-    const curWeek = PHASE1_PLAN.steps[getSettings().queue.stepIndex]?.week ?? 2;
+    const planStepIdx = parseSlotKey(s.planSlot)?.stepIndex ?? getSettings().queue.stepIndex;
+    const curWeek = activePlan().steps[planStepIdx]?.week ?? 2;
     const rx = resolvePrescription(ex, { rx: se.rx, sets: se.sets.length, week: curWeek, base1RmKg: lifts.bestE1rm(se.exId), unit: unit() });
     const rxMeta = [rx.repTarget, rx.rpeTarget].filter(Boolean).join(' · ');
     const canBatchDone = !edit && se.sets.some((st) => !st.done && canLog(st, ex));
@@ -335,6 +336,14 @@ function build(root: HTMLElement, id?: string): () => void {
   const syncCard = (card: HTMLElement): void => {
     const se = find(card.dataset.uid!);
     const ex = exOf(se.exId);
+    const syncSrcClasses = (inp: HTMLInputElement, auto: boolean | undefined, src: string | undefined, rxLock: boolean | undefined): void => {
+      inp.classList.remove('src-rx', 'src-carry', 'src-prev');
+      if (auto) {
+        inp.classList.add('auto', `src-${src ?? (rxLock ? 'rx' : 'prev')}`);
+      } else {
+        inp.classList.remove('auto');
+      }
+    };
     card.querySelectorAll<HTMLElement>('.srow').forEach((row) => {
       const i = Number(row.dataset.i);
       const set = se.sets[i];
@@ -345,8 +354,8 @@ function build(root: HTMLElement, id?: string): () => void {
       const r = row.querySelector<HTMLInputElement>('.sr')!;
       if (document.activeElement !== w) w.value = set.w != null ? fmtKg(set.w) : '';
       if (document.activeElement !== r) r.value = set.r != null ? String(set.r) : '';
-      w.classList.toggle('auto', !!set.wAuto);
-      r.classList.toggle('auto', !!set.rAuto);
+      syncSrcClasses(w, !set.done && set.wAuto, set.wSrc, set.rxLock);
+      syncSrcClasses(r, !set.done && set.rAuto, set.rSrc, set.rxLock);
       const svid = row.querySelector('.svid');
       svid?.classList.toggle('on', !!set.vids?.length);
       svid?.classList.toggle('rec', !edit && gymCam.isArmed(set.id));
@@ -365,7 +374,17 @@ function build(root: HTMLElement, id?: string): () => void {
         srpe.remove();
       }
     });
-    void ex;
+    const xhead = card.querySelector('.xhead');
+    if (xhead && !edit) {
+      const wantBatch = se.sets.some((st) => !st.done && canLog(st, ex));
+      const existing = xhead.querySelector('.xdoneall');
+      if (wantBatch && !existing) {
+        const more = xhead.querySelector('.xmore');
+        more?.insertAdjacentHTML('beforebegin', '<button class="xdoneall" type="button" data-act="doneall" aria-label="Mark all remaining sets done" title="Mark all remaining sets done">✓✓</button>');
+      } else if (!wantBatch && existing) {
+        existing.remove();
+      }
+    }
   };
 
   // ---------- clock + rest ----------
@@ -503,6 +522,7 @@ function build(root: HTMLElement, id?: string): () => void {
   let focused: HTMLInputElement | null = null;
   let scrollT1: ReturnType<typeof setTimeout> | null = null;
   let scrollT2: ReturnType<typeof setTimeout> | null = null;
+  let focusOutT: ReturnType<typeof setTimeout> | null = null;
   const dock = (): HTMLElement => $('#dock', root);
   const ensureFieldVisible = (inp: HTMLInputElement): void => {
     if (dead || !document.body.contains(inp)) return;
@@ -553,6 +573,7 @@ function build(root: HTMLElement, id?: string): () => void {
   const hideDock = (): void => {
     if (scrollT1) { clearTimeout(scrollT1); scrollT1 = null; }
     if (scrollT2) { clearTimeout(scrollT2); scrollT2 = null; }
+    if (focusOutT) { clearTimeout(focusOutT); focusOutT = null; }
     dock().hidden = true;
     dock().classList.remove('reps', 'compact');
     document.body.classList.remove('dock-open');
@@ -567,6 +588,7 @@ function build(root: HTMLElement, id?: string): () => void {
   root.addEventListener('focusin', (e) => {
     const t = e.target as HTMLElement;
     if (!(t instanceof HTMLInputElement) || !t.closest('.srow')) return;
+    if (focusOutT) { clearTimeout(focusOutT); focusOutT = null; }
     if (!edit) {
       const { se, i } = rowOf(t);
       const stSet = se.sets[i];
@@ -579,7 +601,11 @@ function build(root: HTMLElement, id?: string): () => void {
     scrollT2 = setTimeout(() => { if (focused === t) ensureFieldVisible(t); }, 280);
   });
   root.addEventListener('focusout', () => {
-    setTimeout(() => { if (!(document.activeElement instanceof HTMLInputElement && document.activeElement.closest('.srow'))) hideDock(); }, 120);
+    if (focusOutT) clearTimeout(focusOutT);
+    focusOutT = setTimeout(() => {
+      focusOutT = null;
+      if (!dead && !(document.activeElement instanceof HTMLInputElement && document.activeElement.closest('.srow'))) hideDock();
+    }, 120);
   });
   root.addEventListener('input', (e) => {
     const t = e.target as HTMLInputElement;
@@ -755,7 +781,16 @@ function build(root: HTMLElement, id?: string): () => void {
 
   // ---------- actions ----------
   const snapshot = (): string => JSON.stringify(s.exs);
-  const restore = (snap: string): void => { s.exs = JSON.parse(snap); save(); paint(); };
+  const restore = (snap: string): void => {
+    s.exs = JSON.parse(snap);
+    if (!edit) {
+      if (active.rest) active.clearRest();
+      voice.setCursor(null);
+      void active.resetIfNoneLogged(s).then((reset) => { if (reset && !dead) paintClock(); });
+    }
+    save();
+    paint();
+  };
   const defaultSets = (ex: Exercise): number => (ex.type === 'time' ? 2 : 3);
 
   const camsForEx = (se: SessionEx): string[] =>
@@ -959,6 +994,7 @@ function build(root: HTMLElement, id?: string): () => void {
     const scope = edit ? 'today' : await actionSheet(`${cur.name} → ${pick.name}`, scopes);
     if (!scope) return;
     if (hasLogged(se) && !(await confirmSheet('Clear logged sets?', `${cur.name} has logged sets. Swapping resets them.`, 'Swap anyway', true))) return;
+    if (!edit && se.sets.some((x) => gymCam.isArmed(x.id))) gymCam.cancelArm();
     swapExercise(se, pick.id, lifts.previous(pick.id, s.startMs, s.id));
     if (scope === 'day' && routine && rIdx >= 0) {
       routine.items = routine.items.map((it, n) => (n === rIdx ? { ...it, exId: pick.id } : it));
@@ -1146,6 +1182,7 @@ function build(root: HTMLElement, id?: string): () => void {
       }
     }
     finishing = true;
+    stopHold();
     root.querySelectorAll<HTMLButtonElement>('[data-act="finish"]').forEach((b) => { b.disabled = true; });
     allowNextRoute();
     const done = await active.finish();
@@ -1317,8 +1354,13 @@ function build(root: HTMLElement, id?: string): () => void {
     if (act === 'edittime') return void (await editTime());
     if (act === 'camstatus') {
       const sh = openSheet('<div id="camStatusBody"></div>');
+      const camsInit = gymCam.cameras.length ? gymCam.cameras : [...DEFAULT_CAM_OPTIONS];
+      const tgtPtr = resolveTargetSet(s.exs, voice.cursor);
+      const tgtCam = tgtPtr ? camsForEx(s.exs[tgtPtr.exIdx])[0] : undefined;
+      let snapCam = (tgtCam && camsInit.includes(tgtCam)) ? tgtCam : (camsInit[0] || DEFAULT_FALLBACK_CAM);
       const renderCamSheet = (): void => {
         const cams = gymCam.cameras.length ? gymCam.cameras : [...DEFAULT_CAM_OPTIONS];
+        if (!cams.includes(snapCam)) snapCam = cams[0] || DEFAULT_FALLBACK_CAM;
         const guestVids = [...lifts.videos.values()]
           .filter((v) => v.sessionId === s.id && v.guest)
           .sort((a, b) => b.ms - a.ms);
@@ -1339,6 +1381,9 @@ function build(root: HTMLElement, id?: string): () => void {
                ${guestVids.map((v) => `<button class="aitem" type="button" data-gplay="${esc(v.id)}"><b>Guest Clip · ${esc(v.camera || 'Gym Cam')}</b><small>${new Date(v.ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true })}${v.durationSec ? ` · ${v.durationSec}s` : ''} · Tap to watch &amp; share</small></button>`).join('')}
              </div>`
           : '';
+        const snapTabs = gymCam.online && cams.length > 1
+          ? `<div class="chips-row" style="margin-top:6px">${cams.map((c) => `<button class="fchip${c === snapCam ? ' on' : ''}" type="button" data-csnap="${esc(c)}">${esc(shortCamLabel(c))}</button>`).join('')}</div>`
+          : '';
         sh.body.querySelector('#camStatusBody')!.innerHTML = `
           <h3 class="sh-title">Gym Camera &amp; Buddy Mode</h3>
           <p class="sh-text">${gymCam.online ? `Connected to <code>${esc(gymCam.baseUrl())}</code>${cams.length ? ` · ${esc(cams.join(', '))}` : ''}` : 'Gym Cam offline'}</p>
@@ -1348,12 +1393,15 @@ function build(root: HTMLElement, id?: string): () => void {
           </button>
           ${guestCtl}
           ${guestList}
-          ${gymCam.online ? `<img class="cam-snap" id="camSnap" src="${esc(gymCam.snapshotUrl(cams[0]))}" alt="Live camera framing" onerror="this.hidden=true">` : ''}
+          ${snapTabs}
+          ${gymCam.online ? `<img class="cam-snap" id="camSnap" src="${esc(gymCam.snapshotUrl(snapCam))}" alt="Live camera framing">` : ''}
           <div class="vp-foot-row" style="margin-top:6px">
             ${gymCam.online ? '<button class="btn sm" type="button" data-crefresh>Refresh framing</button>' : ''}
             <button class="btn sm" type="button" data-cprobe>Re-probe LAN</button>
           </div>
           <button class="btn big" type="button" data-cok>Close</button>`;
+        const snapImg = sh.body.querySelector<HTMLImageElement>('#camSnap');
+        if (snapImg) snapImg.addEventListener('error', () => { snapImg.hidden = true; }, { once: true });
       };
       renderCamSheet();
       sh.body.addEventListener('click', async (ev) => {
@@ -1361,6 +1409,12 @@ function build(root: HTMLElement, id?: string): () => void {
         if (el.closest('[data-cok]')) { sh.close(); return; }
         if (el.closest('[data-buddy]')) {
           setBuddyMode(!s.buddyMode);
+          renderCamSheet();
+          return;
+        }
+        const cSnap = el.closest<HTMLElement>('[data-csnap]');
+        if (cSnap?.dataset.csnap) {
+          snapCam = cSnap.dataset.csnap;
           renderCamSheet();
           return;
         }
@@ -1401,14 +1455,17 @@ function build(root: HTMLElement, id?: string): () => void {
           return;
         }
         if (el.closest('[data-crefresh]')) {
-          const cams = gymCam.cameras.length ? gymCam.cameras : ['Rack Cam'];
           const img = sh.body.querySelector<HTMLImageElement>('#camSnap');
-          if (img) { img.hidden = false; img.src = gymCam.snapshotUrl(cams[0]); }
+          if (img) {
+            img.hidden = false;
+            img.src = gymCam.snapshotUrl(snapCam);
+          }
         } else if (el.closest('[data-cprobe]')) {
           void gymCam.probe(1500).then((r) => {
             toast(r.online ? `Gym Cam connected (${r.latencyMs} ms)` : 'Gym Cam offline');
             if (!dead) paintCamPill();
-            sh.close();
+            if (r.online) renderCamSheet();
+            else sh.close();
           });
         }
       });

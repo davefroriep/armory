@@ -309,7 +309,7 @@ class GymCamController {
   }
 
   isSaving(setId: string): boolean {
-    return this.savingSetId === setId;
+    return this.savingSets.has(setId);
   }
 
   /** Resolves once no clip is saving (or after maxMs). Used so ending a workout never orphans an in-flight clip. */

@@ -1041,6 +1041,13 @@ describe('Wave 2 lifting logic & PR parity', () => {
     swapExercise(se, 'dumbbell-bench-press', null);
     expect(se.rx).toBeUndefined();
     expect(se.sets.every((s) => !s.rxLock && !s.anchor)).toBe(true);
+
+    // Swapping exercises must also clear prior exercise-specific station cameras
+    se.cams = ['Rack Cam'];
+    se.camPref = 'Rack Cam';
+    swapExercise(se, 'smith-machine-row', null);
+    expect(se.cams).toBeUndefined();
+    expect(se.camPref).toBeUndefined();
   });
 
   it('clears orphaned superset flags in removeExerciseAt and pruneUnlogged', () => {
@@ -1479,5 +1486,24 @@ describe('Wave 2 lifting logic & PR parity', () => {
       gymCam.online = prevOnline;
       globalThis.fetch = prevFetch;
     }
+  });
+
+  it('tracks multiple simultaneous saving setIds in gymCam.isSaving()', () => {
+    const gc = gymCam as unknown as {
+      beginSaving: (id: string, cam: string) => void;
+      endSaving: (id: string) => void;
+    };
+    gc.beginSaving('set-a', 'Rack Cam');
+    gc.beginSaving('set-b', 'Smith Cam');
+    try {
+      expect(gymCam.isSaving('set-a')).toBe(true);
+      expect(gymCam.isSaving('set-b')).toBe(true);
+      expect(gymCam.isSaving('set-c')).toBe(false);
+    } finally {
+      gc.endSaving('set-a');
+      gc.endSaving('set-b');
+    }
+    expect(gymCam.isSaving('set-a')).toBe(false);
+    expect(gymCam.isSaving('set-b')).toBe(false);
   });
 });

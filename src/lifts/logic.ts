@@ -275,6 +275,8 @@ export function swapExercise(se: SessionEx, exId: string, prev: SessionEx | null
   delete se.note;
   delete se.rest;
   delete se.restAuto;
+  delete se.cams;
+  delete se.camPref;
   prefill(se, prev);
 }
 

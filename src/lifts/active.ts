@@ -213,10 +213,13 @@ class ActiveWorkout {
       rec.meta.startEpochMs = s.startMs;
       void putMeta(rec.meta);
     }
+    if (this.timer) clearInterval(this.timer);
+    this.offRec?.();
+    this.offHrSvc?.();
+    document.removeEventListener('visibilitychange', this.onVis);
     this.rec = rec;
     // Beat-driven so heart rate keeps logging while Android throttles this page's timers in the background.
     this.offRec = rec.attach(() => ({ elapsed: this.elapsedSec(), targetRpm: 0 }));
-    this.offHrSvc?.();
     this.offHrSvc = hrBeat.on(() => this.pushServiceStatus(2000));
     this.timer = setInterval(() => this.onTick(), 250);
     if (!isNative()) this.requestLock();
@@ -354,6 +357,10 @@ class ActiveWorkout {
       s.endMs = Date.now();
       resumeSessionClock(s, s.endMs);
       if (!s.bwKg) s.bwKg = getSettings().weightKg;
+      if (gymCam.armed && !s.exs.some((e) => e.sets.some((st) => st.id === gymCam.armed?.setId && st.done))) {
+        gymCam.cancelArm();
+      }
+      if (gymCam.guestArmed) gymCam.cancelGuest();
       pruneUnlogged(s);
       s.status = 'done';
       const rec = this.rec;
