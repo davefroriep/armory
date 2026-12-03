@@ -6,7 +6,6 @@ import { gymCam } from '../lifts/gymCam';
 import { lifts } from '../lifts/store';
 import { voice } from '../lifts/voice';
 import { getSettings, settingsChanged } from '../store/settings';
-import { WALLBOARD_HTML } from './page';
 import { isWallboardWorkoutActive } from './snapshot';
 import { buildWallboardState, refreshWallboardCardioCache, wallboardSnapChanged, type WallboardState } from './state';
 
@@ -167,6 +166,7 @@ class WallboardController {
 
   private async syncRelayHtml(): Promise<void> {
     if (this.relayHtmlSynced) return;
+    const { WALLBOARD_HTML } = await import('./page');
     const r = await this.postRelayJson('/api/wallboard/html', { html: WALLBOARD_HTML }, 2000);
     if (r?.ok) this.relayHtmlSynced = true;
   }

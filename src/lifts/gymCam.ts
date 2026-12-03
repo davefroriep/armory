@@ -1225,6 +1225,50 @@ class GymCamController {
     return updatedPrimary;
   }
 
+  async autoTrimClip(
+    meta: Pick<VideoMeta, 'lanUrl' | 'fileName' | 'camera' | 'source'>,
+    opts?: { equip?: string; exName?: string },
+  ): Promise<{
+    ok: boolean;
+    trimmed: boolean;
+    startSec: number;
+    endSec: number;
+    durationSec: number;
+    method?: string;
+    repCount?: number | null;
+  } | null> {
+    if (!this.online || meta.source !== 'gymcam' || (!meta.lanUrl && !meta.fileName)) return null;
+    const res = await this.postJson<{
+      ok?: boolean;
+      trimmed?: boolean;
+      startSec?: number;
+      endSec?: number;
+      durationSec?: number;
+      method?: string;
+      repCount?: number | null;
+    }>(
+      '/api/clip/auto-trim',
+      {
+        lanUrl: meta.lanUrl ?? '',
+        fileName: meta.fileName ?? '',
+        camera: meta.camera ?? '',
+        equip: opts?.equip ?? '',
+        exName: opts?.exName ?? '',
+      },
+      35_000,
+    );
+    if (!res?.ok || typeof res.startSec !== 'number' || typeof res.endSec !== 'number') return null;
+    return {
+      ok: true,
+      trimmed: !!res.trimmed,
+      startSec: res.startSec,
+      endSec: res.endSec,
+      durationSec: Number(res.durationSec) || 0,
+      method: res.method,
+      repCount: res.repCount ?? null,
+    };
+  }
+
   async deleteClip(meta: Pick<VideoMeta, 'lanUrl' | 'fileName' | 'source'>): Promise<boolean> {
     if (!this.online || meta.source !== 'gymcam' || (!meta.lanUrl && !meta.fileName)) return false;
     const res = await this.postJson<{ ok?: boolean }>('/api/clip/delete', {

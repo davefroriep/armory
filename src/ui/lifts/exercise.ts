@@ -1,4 +1,4 @@
-import { PR_MAX_REPS, e1rmTrend, exerciseSessions, repBests, isWorking } from '../../lifts/calc';
+import { PR_MAX_REPS, e1rmTrend, exerciseSessions, findPrComparisonClip, repBests, isWorking } from '../../lifts/calc';
 import { gymCam } from '../../lifts/gymCam';
 import { camsForExercise, DEFAULT_CAM_OPTIONS, normalizeCamList, setPrimaryCam, toggleAssignedCam } from '../../lifts/logic';
 import { EQUIP_LABEL, MUSCLE_LABEL } from '../../lifts/muscles';
@@ -10,7 +10,7 @@ import { esc } from '../dom';
 import { lineChart } from './charts';
 import { LI, actionSheet, clock, confirmSheet, mount, openSheet, relDay, resumeBar, tabBar, toast, wireClock } from './kit';
 import { exerciseForm } from './picker';
-import { playVideo } from './video';
+import { openCompareVideoSheet, playVideo } from './video';
 
 const DAY = 86_400_000;
 const RANGES: [string, number][] = [['3M', 90], ['6M', 180], ['1Y', 365], ['All', 0]];
@@ -67,6 +67,7 @@ export function exerciseScreen(root: HTMLElement, args: string[]): () => void {
       const prSessions = new Set(hist.filter(({ e }) => e.sets.some((s) => prs.has(s.id))).map(({ s }) => s.startMs));
       const pts = trend.filter((t) => t.ms >= cut).map((t) => ({ x: t.ms, y: toDisplay(t.e1rm), hi: prSessions.has(t.ms) }));
       const clips = lifts.videosForExercise(exId);
+      const cmpLatest = clips[0] ? findPrComparisonClip(lifts.finished(), lifts.videos, clips[0], undefined, ex, unit) : null;
       const sessList = [...hist].reverse().slice(0, 25);
 
       const rmList = more
@@ -89,7 +90,7 @@ export function exerciseScreen(root: HTMLElement, args: string[]): () => void {
             <div class="recs">${rmList.map((n) => recRow(n)).join('')}</div>
             <p class="hint">Heaviest load for at least that many reps (1RM–${PR_MAX_REPS}RM). Tap a record to open that workout (or play its video).</p></section>
             <section class="card"><div class="card-h"><span>EST 1RM · ${unit.toUpperCase()}</span><div class="seg mini">${RANGES.map(([l], i) => `<button class="${i === range ? 'on' : ''}" data-range="${i}">${l}</button>`).join('')}</div></div>${lineChart(pts)}</section>`}
-          ${clips.length ? `<section class="card"><div class="card-h"><span>VIDEOS</span></div><div class="vgrid">${clips.map((v) => {
+          ${clips.length ? `<section class="card"><div class="card-h"><span>VIDEOS</span>${cmpLatest ? '<button class="link" data-act="compare">⇄ Compare vs PR</button>' : ''}</div><div class="vgrid">${clips.map((v) => {
             const set = v.guest ? undefined : lifts.sessions.get(v.sessionId)?.exs.flatMap((x) => x.sets).find((x) => x.id === v.setId);
             const lbl = v.guest ? 'Guest' : set ? setText(set, ex, unit) : (v.fileName ?? '');
             return `<button class="vthumb lg" data-play="${v.id}" style="${v.thumb ? `background-image:url(${v.thumb})` : ''}"><i>▶</i><small>${esc(lbl)} · ${new Date(v.ms).toLocaleDateString([], { month: 'short', day: 'numeric' })}</small></button>`;
@@ -115,6 +116,14 @@ export function exerciseScreen(root: HTMLElement, args: string[]): () => void {
       if (r) { range = Number(r.dataset.range); return paint(); }
       const a = t.closest<HTMLElement>('[data-act]')?.dataset.act;
       if (a === 'back') { if (history.length > 1) history.back(); else location.hash = '#/strength/exercises'; return; }
+      if (a === 'compare') {
+        const list = lifts.videosForExercise(exId);
+        if (!list.length) return;
+        const m = findPrComparisonClip(lifts.finished(), lifts.videos, list[0], undefined, lifts.exercise(exId), liftSettings().unit);
+        if (!m) { toast('Need at least 2 clips for this lift'); return; }
+        void openCompareVideoSheet(list[0], m.video, { exName: lifts.exOrStub(exId).name, rightBadge: m.rmLabel });
+        return;
+      }
       if (a === 'more') { more = !more; return paint(); }
       if (a === 'rest') {
         const opts = [30, 45, 60, 90, 120, 150, 180, 240, 300];

@@ -922,6 +922,40 @@ describe('wallboard snapshot & routing', () => {
     expect(wbActive.replay).toEqual(replaySnap);
     expect(WALLBOARD_HTML).toContain('SINCE LAST SET');
     expect(WALLBOARD_HTML).toContain('id="wbReplay"');
+    expect(WALLBOARD_HTML).toContain('id="wbRepVidB"');
+    expect(WALLBOARD_HTML).toContain('.wb-replay.dual');
+
+    const cmpSnap: WallboardReplayState = {
+      ...replaySnap,
+      id: 'cmp_1_2',
+      compare: {
+        url: 'http://192.168.1.152:8766/clips/pr.mp4',
+        title: '5RM PR · 225 lb × 5',
+        subtitle: 'Nov 12 · Rack',
+        camera: 'Rack Cam',
+        trimStartSec: 1.5,
+        trimEndSec: 14,
+        offsetSec: 0.4,
+      },
+    };
+    const wbDual = buildWallboardSnapshot({
+      now: 225_000,
+      settings: { hrMax: 180, recoveryHrPct: 72, voiceEnabled: true, voiceWakeWord: 'armory', queue: defaultQueueState() },
+      unit: 'lb',
+      hr: { bpm: 132, fresh: true, recentPoints: [] },
+      voice: { listening: true, armed: false, banner: null, cursor: null },
+      cardioSnap: null,
+      holdSnap: null,
+      replaySnap: cmpSnap,
+      activeSession: sess,
+      elapsedSec: 125,
+      rest: null,
+      todayItems: [],
+      routines: PHASE1_ROUTINES,
+      exOf,
+      prevOf: () => null,
+    });
+    expect(wbDual.replay?.compare?.url).toBe('http://192.168.1.152:8766/clips/pr.mp4');
 
     const wbExpired = buildWallboardSnapshot({
       now: 255_000,

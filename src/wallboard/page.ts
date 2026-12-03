@@ -242,7 +242,12 @@ export const WALLBOARD_HTML = `<!doctype html>
   body.stale .hr-bpm, body.stale .target-num, body.stale .s-logged { opacity:.55; }
   .wb-replay { position:fixed; inset:0; z-index:50; background:#030712; display:flex; flex-direction:column; }
   .wb-replay[hidden] { display:none !important; }
-  #wbRepVid { width:100%; height:100%; object-fit:contain; display:block; background:#000; }
+  .wb-replay-stage { flex:1; min-height:0; width:100%; height:100%; display:grid; grid-template-columns:minmax(0,1fr); gap:0; background:#000; }
+  .wb-replay.dual .wb-replay-stage { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:6px; padding:6px; }
+  .wb-rep-pane { position:relative; min-width:0; min-height:0; background:#000; overflow:hidden; border-radius:0; }
+  .wb-replay.dual .wb-rep-pane { border-radius:10px; border:1px solid rgba(56,189,248,.28); }
+  .wb-rep-pane video { width:100%; height:100%; object-fit:contain; display:block; background:#000; }
+  .wb-rep-pane-lbl { position:absolute; left:14px; bottom:14px; z-index:2; padding:5px 12px; border-radius:999px; background:rgba(7,11,18,.84); border:1px solid rgba(56,189,248,.45); color:#e0f2fe; font-size:clamp(12px,1.25vw,16px); font-weight:800; pointer-events:none; }
   .wb-rep-top { position:absolute; left:24px; right:24px; top:20px; display:flex; justify-content:space-between; align-items:flex-start; gap:16px; pointer-events:none; }
   .wb-rep-title { background:rgba(7,11,18,.84); border:1px solid rgba(56,189,248,.45); border-radius:14px; padding:10px 16px; display:flex; flex-direction:column; gap:2px; max-width:60%; }
   .wb-rep-title b { font-size:clamp(18px,2.2vw,28px); font-weight:900; color:#fff; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -335,7 +340,16 @@ export const WALLBOARD_HTML = `<!doctype html>
 <div class="stale-banner" id="staleBanner"></div>
 <div id="clipLayer" aria-hidden="true"></div>
 <div class="wb-replay" id="wbReplay" hidden>
-  <video id="wbRepVid" playsinline muted></video>
+  <div class="wb-replay-stage">
+    <div class="wb-rep-pane">
+      <video id="wbRepVid" playsinline muted></video>
+      <div class="wb-rep-pane-lbl" id="wbRepLblA" hidden>CURRENT</div>
+    </div>
+    <div class="wb-rep-pane" id="wbRepPaneB" hidden>
+      <video id="wbRepVidB" playsinline muted></video>
+      <div class="wb-rep-pane-lbl" id="wbRepLblB">PR</div>
+    </div>
+  </div>
   <div class="wb-rep-top">
     <div class="wb-rep-title"><b id="wbRepT">—</b><small id="wbRepSub">—</small></div>
     <div class="wb-rep-hud" id="wbRepHud"></div>
@@ -362,15 +376,23 @@ let replayT0 = 0;
 let replayT1 = 0;
 let replayEndBound = 0;
 let replayRate = 1;
-let replayMeta = { camera: '', rate: 1, viewIndex: 0, viewCount: 0 };
+let replayDual = false;
+let replayT0B = 0;
+let replayT1B = 0;
+let replayOffsetSec = 0;
+let replayMeta = { camera: '', rate: 1, viewIndex: 0, viewCount: 0, label: '' };
 
 const wbReplayEl = document.getElementById('wbReplay');
 const wbRepVid = document.getElementById('wbRepVid');
+const wbRepVidB = document.getElementById('wbRepVidB');
+const wbRepPaneB = document.getElementById('wbRepPaneB');
+const wbRepLblA = document.getElementById('wbRepLblA');
+const wbRepLblB = document.getElementById('wbRepLblB');
 const wbRepBadge = document.getElementById('wbRepBadge');
 
 function replayBadgeText(playNum) {
   return [
-    replayMeta.camera || '',
+    replayMeta.label || replayMeta.camera || '',
     replayMeta.viewCount > 1 && replayMeta.viewIndex > 0 ? 'VIEW ' + replayMeta.viewIndex + '/' + replayMeta.viewCount : '',
     replayMeta.rate && replayMeta.rate !== 1 ? replayMeta.rate + '× SLOW-MO' : '',
     'PLAY ' + playNum + '/2',
@@ -379,10 +401,31 @@ function replayBadgeText(playNum) {
 
 function closeLocalReplay() {
   replayLoading = false;
+  replayDual = false;
   try { wbRepVid.pause(); } catch {}
   wbRepVid.removeAttribute('src');
   try { wbRepVid.load(); } catch {}
-  if (wbReplayEl) wbReplayEl.hidden = true;
+  if (wbRepVidB) {
+    try { wbRepVidB.pause(); } catch {}
+    wbRepVidB.removeAttribute('src');
+    try { wbRepVidB.load(); } catch {}
+  }
+  if (wbRepPaneB) wbRepPaneB.hidden = true;
+  if (wbRepLblA) wbRepLblA.hidden = true;
+  if (wbReplayEl) {
+    wbReplayEl.classList.remove('dual');
+    wbReplayEl.hidden = true;
+  }
+}
+
+function seekReplayPaneB() {
+  if (!replayDual || !wbRepVidB) return;
+  const durB = isFinite(wbRepVidB.duration) ? wbRepVidB.duration : 0;
+  const maxB = replayT1B > replayT0B + 0.15 ? (durB ? Math.min(replayT1B, durB) : replayT1B) : durB;
+  const targetB = Math.max(replayT0B, Math.min(Math.max(0, maxB - 0.08), replayT0B + replayOffsetSec));
+  if (durB > 0.1) wbRepVidB.currentTime = targetB;
+  wbRepVidB.playbackRate = replayRate;
+  wbRepVidB.play().catch(() => {});
 }
 
 if (wbRepVid) {
@@ -393,7 +436,13 @@ if (wbRepVid) {
     if (replayT0 > 0 && dur > 0.2) wbRepVid.currentTime = Math.min(replayT0, dur - 0.1);
     wbRepVid.playbackRate = replayRate;
     wbRepVid.play().catch(() => {});
+    seekReplayPaneB();
   });
+  if (wbRepVidB) {
+    wbRepVidB.addEventListener('loadedmetadata', () => {
+      if (replayDual) seekReplayPaneB();
+    });
+  }
   const advanceReplayLoop = (fromEnded) => {
     if (!activeReplayKey || wbReplayEl.hidden || replayLoading) return;
     if (!fromEnded && !(replayEndBound > 0 && wbRepVid.currentTime >= replayEndBound - 0.05)) return;
@@ -402,6 +451,7 @@ if (wbRepVid) {
       wbRepVid.currentTime = replayT0;
       wbRepVid.playbackRate = replayRate;
       wbRepVid.play().catch(() => {});
+      seekReplayPaneB();
       if (wbRepBadge) wbRepBadge.textContent = replayBadgeText(2);
     } else {
       dismissedReplayKey = activeReplayKey;
@@ -442,18 +492,47 @@ function syncReplay(st, hr, hrColor) {
     replayT1 = Number(rep.trimEndSec) || 0;
     replayEndBound = 0;
     replayRate = Number(rep.rate) || 1;
+    const cmp = rep.compare && rep.compare.url ? rep.compare : null;
+    replayDual = !!cmp;
+    replayT0B = cmp ? Math.max(0, Number(cmp.trimStartSec) || 0) : 0;
+    replayT1B = cmp ? (Number(cmp.trimEndSec) || 0) : 0;
+    replayOffsetSec = cmp ? (Number(cmp.offsetSec) || 0) : 0;
     replayMeta = {
       camera: rep.camera || '',
       rate: replayRate,
       viewIndex: Number(rep.viewIndex) || 0,
       viewCount: Number(rep.viewCount) || 0,
+      label: cmp ? 'SIDE-BY-SIDE COMPARE' : '',
     };
     const tEl = document.getElementById('wbRepT');
     const sEl = document.getElementById('wbRepSub');
     if (tEl) tEl.textContent = rep.title || 'Form Replay';
     if (sEl) sEl.textContent = rep.subtitle || '';
     if (wbRepBadge) wbRepBadge.textContent = replayBadgeText(1);
-    if (wbReplayEl) wbReplayEl.hidden = false;
+    if (wbReplayEl) {
+      wbReplayEl.classList.toggle('dual', replayDual);
+      wbReplayEl.hidden = false;
+    }
+    if (wbRepLblA) {
+      wbRepLblA.textContent = cmp ? (rep.subtitle || rep.camera || 'CURRENT') : 'CURRENT';
+      wbRepLblA.hidden = !cmp;
+    }
+    if (wbRepPaneB && wbRepLblB && wbRepVidB) {
+      if (cmp) {
+        wbRepPaneB.hidden = false;
+        wbRepLblB.textContent = [cmp.title, cmp.subtitle].filter(Boolean).join(' · ') || 'PR';
+        try { wbRepVidB.pause(); } catch {}
+        wbRepVidB.playbackRate = replayRate;
+        wbRepVidB.defaultPlaybackRate = replayRate;
+        wbRepVidB.src = cmp.url;
+        try { wbRepVidB.load(); } catch {}
+      } else {
+        wbRepPaneB.hidden = true;
+        try { wbRepVidB.pause(); } catch {}
+        wbRepVidB.removeAttribute('src');
+        try { wbRepVidB.load(); } catch {}
+      }
+    }
     try { wbRepVid.pause(); } catch {}
     wbRepVid.playbackRate = replayRate;
     wbRepVid.defaultPlaybackRate = replayRate;
@@ -622,12 +701,12 @@ function render(st) {
   markFresh();
   const app = document.getElementById('app');
   const nowStr = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
-  const modePill = st.mode === 'lift'
+  const modePill = st.mode === 'lift' && st.lift
     ? '<span class="pill live">' + (st.lift.paused ? 'PAUSED' : 'LIVE · LIFT') + ' · ' + mmss(st.lift.elapsedSec) + '</span>'
     : st.mode === 'cardio'
       ? '<span class="pill cardio">LIVE · CARDIO</span>'
       : '<span class="pill">STANDBY' + (st.standby?.weekLabel ? ' · ' + esc(st.standby.weekLabel) : '') + '</span>';
-  const sincePill = st.mode === 'lift'
+  const sincePill = st.mode === 'lift' && st.lift
     ? '<span class="pill since">SINCE LAST SET ' + (st.lift.sinceLastSetSec != null ? mmss(st.lift.sinceLastSetSec) : '--:--') + '</span>'
     : '';
 

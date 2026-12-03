@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ALERT_SAMPLE_RATE, ALERT_SPECS, encodeWav, synthesizeBellPcm } from '../src/audio/audio';
 import { parentHash } from '../src/nav';
 import {
-  MAX_RM, PR_MAX_REPS, computePRBaseline, computePRs, computeSessionPRs, countExerciseSessions, e1rm, e1rmTrend, exerciseSessions, muscleSets, previousPerformance, repBests, sessionStats,
+  MAX_RM, PR_MAX_REPS, computePRBaseline, computePRs, computeSessionPRs, countExerciseSessions, e1rm, e1rmTrend, exerciseSessions, findPrComparisonClip, muscleSets, previousPerformance, repBests, sessionStats,
   setVolumeKg, weekStart, addWeeks, DAY_MS,
 } from '../src/lifts/calc';
 import { LIBRARY, LIBRARY_BY_ID, defaultTrackPolicyFor } from '../src/lifts/library';
@@ -1542,5 +1542,41 @@ describe('Wave 2 lifting logic & PR parity', () => {
     ]);
     const clips = selectHighlightClips(s, 'all', { unit: 'lb', exOf: (id) => LIBRARY_BY_ID.get(id)!, prs: new Map(), videos: vids });
     expect(clips.map((c) => c.videoId)).toEqual(['v-gym-legacy']);
+  });
+
+  it('findPrComparisonClip prefers exact rep-matched PR clip, falls back to best PR, and excludes same set/guest', () => {
+    const s1 = sess('s1', 1000, [
+      { uid: 'u1', exId: 'bench', ss: false, sets: [
+        { id: 's1_5rm', kind: 'n', w: lb(225), r: 5, done: true, vids: ['v_5rm'] },
+        { id: 's1_8rm', kind: 'n', w: lb(195), r: 8, done: true, vids: ['v_8rm'] },
+      ] },
+    ]);
+    const s2 = sess('s2', 5000, [
+      { uid: 'u2', exId: 'bench', ss: false, sets: [
+        { id: 's2_cur5', kind: 'n', w: lb(205), r: 5, done: true, vids: ['v_cur5', 'v_cur5_alt'] },
+        { id: 's2_cur12', kind: 'n', w: lb(165), r: 12, done: true, vids: ['v_cur12'] },
+      ] },
+    ]);
+    const vids = new Map<string, import('../src/lifts/types').VideoMeta>([
+      ['v_5rm', { id: 'v_5rm', sessionId: 's1', exId: 'bench', setId: 's1_5rm', ms: 1000, mime: 'video/mp4', bytes: 1, thumb: '', source: 'gymcam', lanUrl: '/clips/pr5.mp4' }],
+      ['v_8rm', { id: 'v_8rm', sessionId: 's1', exId: 'bench', setId: 's1_8rm', ms: 1001, mime: 'video/mp4', bytes: 1, thumb: '', source: 'gymcam', lanUrl: '/clips/pr8.mp4' }],
+      ['v_cur5', { id: 'v_cur5', sessionId: 's2', exId: 'bench', setId: 's2_cur5', ms: 5000, mime: 'video/mp4', bytes: 1, thumb: '', source: 'gymcam', lanUrl: '/clips/cur5.mp4' }],
+      ['v_cur5_alt', { id: 'v_cur5_alt', sessionId: 's2', exId: 'bench', setId: 's2_cur5', ms: 5001, mime: 'video/mp4', bytes: 1, thumb: '', source: 'gymcam', lanUrl: '/clips/cur5_alt.mp4' }],
+      ['v_cur12', { id: 'v_cur12', sessionId: 's2', exId: 'bench', setId: 's2_cur12', ms: 5002, mime: 'video/mp4', bytes: 1, thumb: '', source: 'gymcam', lanUrl: '/clips/cur12.mp4' }],
+    ]);
+
+    // 1. Exact 5RM rep-matched PR clip
+    const match5 = findPrComparisonClip([s1, s2], vids, vids.get('v_cur5')!, s2.exs[0].sets[0], BENCH, 'lb');
+    expect(match5?.video.id).toBe('v_5rm');
+    expect(match5?.rmLabel).toBe('5RM PR');
+    expect(match5?.isPr).toBe(true);
+
+    // 2. Fallback to highest-e1RM PR clip when no 12RM PR clip matches directly (and never picks same-set clip)
+    const match12 = findPrComparisonClip([s1, s2], vids, vids.get('v_cur12')!, s2.exs[0].sets[1], BENCH, 'lb');
+    expect(match12?.video.id).toBe('v_5rm');
+
+    // 3. Guest clip returns null
+    const guestMatch = findPrComparisonClip([s1, s2], vids, { id: 'vg', exId: 'bench', setId: 'sg', guest: true });
+    expect(guestMatch).toBeNull();
   });
 });

@@ -1,16 +1,7 @@
 import './style.css';
 import { App } from '@capacitor/app';
 import { retryPending } from './workout/sync';
-import { airbikeScreen, spinScreen, stubScreen } from './ui/equipment';
 import { homeScreen } from './ui/home';
-import { hudScreen } from './ui/hud';
-import { cardioWorkoutScreen } from './ui/cardioWorkout';
-import { programScreen } from './ui/program';
-import { calendarScreen } from './ui/calendar';
-import { reviewScreen } from './ui/review';
-import { settingsScreen } from './ui/settings';
-import { wallboardPreviewScreen } from './ui/wallboardPreview';
-import { liftsScreen } from './ui/lifts';
 import { toast } from './ui/lifts/kit';
 import { gymCam } from './lifts/gymCam';
 import { voice } from './lifts/voice';
@@ -28,17 +19,41 @@ import { syncModalInert, wireModalBackdrop } from './ui/dom';
 
 type Screen = (root: HTMLElement, args: string[], query: URLSearchParams) => (() => void) | void;
 
+function lazyScreen(load: () => Promise<Screen>): Screen {
+  return (r, a, q) => {
+    let dead = false;
+    let innerCleanup: (() => void) | void;
+    void load().then((fn) => {
+      if (dead) return;
+      innerCleanup = fn(r, a, q);
+    });
+    return () => {
+      dead = true;
+      innerCleanup?.();
+    };
+  };
+}
+
+const lazyCardio = (eq: 'airbike' | 'spin'): Screen => (r, a, q) =>
+  lazyScreen(
+    a[0] === 'p'
+      ? () => import('./ui/hud').then((m): Screen => (rt, ar, qu) => m.hudScreen(rt, ar.slice(1), qu))
+      : a[0] === 'w'
+        ? () => import('./ui/cardioWorkout').then((m): Screen => (rt, ar) => m.cardioWorkoutScreen(rt, ar.slice(1)))
+        : () => import('./ui/equipment').then((m): Screen => (rt) => (eq === 'airbike' ? m.airbikeScreen(rt) : m.spinScreen(rt))),
+  )(r, a, q);
+
 const routes: Record<string, Screen> = {
   '': homeScreen,
-  program: programScreen,
-  calendar: calendarScreen,
-  review: reviewScreen,
-  airbike: (root, args, q) => (args[0] === 'p' ? hudScreen(root, args.slice(1), q) : args[0] === 'w' ? cardioWorkoutScreen(root, args.slice(1)) : airbikeScreen(root)),
-  spin: (root, args, q) => (args[0] === 'p' ? hudScreen(root, args.slice(1), q) : args[0] === 'w' ? cardioWorkoutScreen(root, args.slice(1)) : spinScreen(root)),
-  treadmill: stubScreen('treadmill'),
-  strength: liftsScreen,
-  settings: settingsScreen,
-  wallboard: wallboardPreviewScreen,
+  program: lazyScreen(() => import('./ui/program').then((m) => m.programScreen)),
+  calendar: lazyScreen(() => import('./ui/calendar').then((m) => m.calendarScreen)),
+  review: lazyScreen(() => import('./ui/review').then((m) => m.reviewScreen)),
+  airbike: lazyCardio('airbike'),
+  spin: lazyCardio('spin'),
+  treadmill: lazyScreen(() => import('./ui/equipment').then((m) => m.stubScreen('treadmill'))),
+  strength: lazyScreen(() => import('./ui/lifts').then((m) => m.liftsScreen)),
+  settings: lazyScreen(() => import('./ui/settings').then((m) => m.settingsScreen)),
+  wallboard: lazyScreen(() => import('./ui/wallboardPreview').then((m) => m.wallboardPreviewScreen)),
 };
 
 const root = document.getElementById('app')!;

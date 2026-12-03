@@ -1,31 +1,21 @@
 import './lifts.css';
 import { mountTopResume } from '../chrome';
 import { syncModalInert } from '../dom';
-import { strengthHrScreen } from '../strength';
-import { exerciseScreen } from './exercise';
-import { exercisesScreen } from './exercises';
-import { historyScreen, workoutScreen } from './history';
-import { routineScreen } from './routine';
-import { sessionScreen } from './session';
-import { liftSettingsScreen } from './settings';
-import { summaryScreen } from './summary';
-import { trainScreen } from './train';
-import { progressScreen } from './progress';
 
 type Build = (host: HTMLElement, args: string[], query: URLSearchParams) => (() => void) | void;
 
-const SUB: Record<string, Build> = {
-  '': (h, _a, q) => trainScreen(h, q),
-  history: (h) => historyScreen(h),
-  progress: (h) => progressScreen(h),
-  exercises: (h) => exercisesScreen(h),
-  session: (h, a) => sessionScreen(h, a),
-  summary: (h, a) => summaryScreen(h, a),
-  workout: (h, a) => workoutScreen(h, a),
-  routine: (h, a) => routineScreen(h, a),
-  exercise: (h, a) => exerciseScreen(h, a),
-  settings: (h) => liftSettingsScreen(h),
-  hr: (h, _a, q) => strengthHrScreen(h, q),
+const SUB: Record<string, () => Promise<Build>> = {
+  '': () => import('./train').then((m) => (h, _a, q) => m.trainScreen(h, q)),
+  history: () => import('./history').then((m) => (h) => m.historyScreen(h)),
+  progress: () => import('./progress').then((m) => (h) => m.progressScreen(h)),
+  exercises: () => import('./exercises').then((m) => (h) => m.exercisesScreen(h)),
+  session: () => import('./session').then((m) => (h, a) => m.sessionScreen(h, a)),
+  summary: () => import('./summary').then((m) => (h, a) => m.summaryScreen(h, a)),
+  workout: () => import('./history').then((m) => (h, a) => m.workoutScreen(h, a)),
+  routine: () => import('./routine').then((m) => (h, a) => m.routineScreen(h, a)),
+  exercise: () => import('./exercise').then((m) => (h, a) => m.exerciseScreen(h, a)),
+  settings: () => import('./settings').then((m) => (h) => m.liftSettingsScreen(h)),
+  hr: () => import('../strength').then((m) => (h, _a, q) => m.strengthHrScreen(h, q)),
 };
 
 /**
@@ -37,9 +27,15 @@ export function liftsScreen(root: HTMLElement, args: string[], query: URLSearchP
   const host = document.createElement('div');
   host.className = 'lhost';
   root.appendChild(host);
-  const cleanup = (SUB[sub] ?? SUB[''])(host, rest, query);
+  let dead = false;
+  let cleanup: (() => void) | void;
+  void (SUB[sub] ?? SUB[''])().then((build) => {
+    if (dead) return;
+    cleanup = build(host, rest, query);
+  });
   const offResume = sub !== 'session' && sub !== 'summary' ? mountTopResume(host) : null;
   return () => {
+    dead = true;
     offResume?.();
     cleanup?.();
     document.querySelectorAll('.lmodal').forEach((e) => e.dispatchEvent(new CustomEvent('armory:dismiss')));

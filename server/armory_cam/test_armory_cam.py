@@ -4459,8 +4459,53 @@ class ArmoryCamTests(unittest.TestCase):
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_api_clip_auto_trim_bounds_and_missing_clip(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="armory_autotrim_"))
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False, drive_backup_dir="")
+            app = ac.create_app(svc)
+            client = app.test_client()
 
-class ShowDirectorTests(unittest.TestCase):
+            r_404 = client.post("/api/clip/auto-trim", json={"fileName": "missing_clip.mp4"})
+            self.assertEqual(r_404.status_code, 404)
+
+            day_dir = svc.clips_root / "2026-12-03"
+            day_dir.mkdir(parents=True, exist_ok=True)
+            mp4_path = day_dir / "Bench_autotrim_test.mp4"
+            # Synthesize 8s MP4: 2.5s static -> 3s moving bright box -> 2.5s static
+            w, h, fps = 320, 240, 10
+            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+            vw = cv2.VideoWriter(str(mp4_path), fourcc, float(fps), (w, h))
+            try:
+                for fi in range(80):
+                    frame = np.zeros((h, w, 3), dtype=np.uint8)
+                    if 25 <= fi < 55:
+                        x = 40 + ((fi - 25) * 6) % 180
+                        cv2.rectangle(frame, (x, 60), (x + 60, 160), (240, 240, 240), -1)
+                    vw.write(frame)
+            finally:
+                vw.release()
+
+            r_ok = client.post(
+                "/api/clip/auto-trim",
+                json={
+                    "lanUrl": "/clips/2026-12-03/Bench_autotrim_test.mp4",
+                    "fileName": "Bench_autotrim_test.mp4",
+                    "camera": "Rack Cam",
+                    "equip": "bb",
+                    "exName": "Barbell Bench Press",
+                },
+            )
+            self.assertEqual(r_ok.status_code, 200)
+            body = r_ok.get_json()
+            self.assertTrue(body["ok"])
+            self.assertGreaterEqual(body["durationSec"], 7.5)
+            self.assertGreaterEqual(body["endSec"], body["startSec"] + 1.5)
+            self.assertTrue(body["trimmed"])
+            self.assertLess(body["endSec"] - body["startSec"], body["durationSec"] - 0.8)
+        finally:
+            svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
     def test_voice_triggers_prompt_and_local_interception(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="armory_show_trig_"))
         try:

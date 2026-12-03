@@ -1,4 +1,5 @@
 import { active } from '../../lifts/active';
+import { findPrComparisonClip } from '../../lifts/calc';
 import {
   gymCam, type GymCamPreviewResult, type GymCamSavedClip, type GymCamTapeFrame, type GymCamTimeline,
 } from '../../lifts/gymCam';
@@ -2010,6 +2011,334 @@ export function castClipToWallboard(
   return true;
 }
 
+/** Cast two Gym-Cam clips side-by-side onto the 32" TV Wallboard for lockstep comparison (2 auto-looped plays). */
+export function castCompareToWallboard(
+  left: VideoMeta,
+  right: VideoMeta,
+  opts?: {
+    rate?: number;
+    exName?: string;
+    leftSubtitle?: string;
+    rightTitle?: string;
+    rightSubtitle?: string;
+    trimStartA?: number;
+    trimEndA?: number;
+    trimStartB?: number;
+    trimEndB?: number;
+    offsetSec?: number;
+  },
+): boolean {
+  const urlA = gymCam.resolveLanUrl(left.lanUrl);
+  const urlB = gymCam.resolveLanUrl(right.lanUrl);
+  if (!urlA || !urlB) return false;
+  const trimStartA = Math.max(0, opts?.trimStartA ?? left.trimStartSec ?? 0);
+  const trimEndA = opts?.trimEndA ?? left.trimEndSec ?? (left.durationSec ?? 0);
+  const trimStartB = Math.max(0, opts?.trimStartB ?? right.trimStartSec ?? 0);
+  const trimEndB = opts?.trimEndB ?? right.trimEndSec ?? (right.durationSec ?? 0);
+  const rate = opts?.rate && opts.rate > 0 ? opts.rate : 1;
+  const spanA = trimEndA > trimStartA + 0.15 ? trimEndA - trimStartA : (left.durationSec || 20);
+  const spanB = trimEndB > trimStartB + 0.15 ? trimEndB - trimStartB : (right.durationSec || 20);
+  const span = Math.max(spanA, spanB);
+  const durMs = Math.max(12_000, Math.min(180_000, Math.round(((span * 2) / rate) * 1000) + 4000));
+  const title = opts?.exName || (left.guest ? 'Form Compare' : lifts.exOrStub(left.exId).name);
+  const leftSub = opts?.leftSubtitle || `Current · ${new Date(left.fileMs ?? left.ms).toLocaleDateString([], { month: 'short', day: 'numeric' })}`;
+  const rightTitle = opts?.rightTitle || 'PR';
+  const rightSub = opts?.rightSubtitle || new Date(right.fileMs ?? right.ms).toLocaleDateString([], { month: 'short', day: 'numeric' });
+  const now = Date.now();
+  const expiresAtMs = now + durMs;
+  lastWbReplayCtx = null;
+  setWallboardReplay({
+    id: `cmp_${left.id}_${right.id}`,
+    url: urlA,
+    title,
+    subtitle: leftSub,
+    camera: left.camera || 'Current',
+    rate,
+    trimStartSec: trimStartA,
+    trimEndSec: trimEndA,
+    startedAtMs: now,
+    expiresAtMs,
+    compare: {
+      url: urlB,
+      title: rightTitle,
+      subtitle: rightSub,
+      camera: right.camera || 'PR',
+      trimStartSec: trimStartB,
+      trimEndSec: trimEndB,
+      offsetSec: opts?.offsetSec ?? 0,
+    },
+  });
+  void wallboard.pushNow();
+  if (wbReplayTimer) clearTimeout(wbReplayTimer);
+  wbReplayTimer = setTimeout(() => {
+    wbReplayTimer = null;
+    setWallboardReplay(null);
+    void wallboard.pushNow();
+  }, durMs + 250);
+  return true;
+}
+
+/** Side-by-side lockstep video comparison player (phone + optional 32" TV dual cast). */
+export async function openCompareVideoSheet(
+  leftInit: VideoMeta,
+  rightInit: VideoMeta,
+  ctx?: { exName?: string; leftSubtitle?: string; rightBadge?: string },
+): Promise<void> {
+  const ex = lifts.exOrStub(leftInit.exId);
+  const exName = ctx?.exName || ex.name;
+  const allOther = lifts.videosForExercise(leftInit.exId).filter((v) => !v.guest && v.id !== leftInit.id);
+  const options = allOther.some((v) => v.id === rightInit.id) ? allOther : [rightInit, ...allOther];
+  const prBest = findPrComparisonClip(lifts.finished(), lifts.videos, leftInit, undefined, ex, liftSettings().unit);
+
+  const labelForVideo = (vm: VideoMeta, isLeft = false): { title: string; sub: string } => {
+    const sess = lifts.sessions.get(vm.sessionId);
+    const sSet = sess?.exs.flatMap((x) => x.sets).find((x) => x.id === vm.setId);
+    const u = liftSettings().unit;
+    const setStr = sSet
+      ? (ex.type === 'time' ? `${sSet.r ?? 0}s` : `${sSet.w ? `${fmtKg(sSet.w, u)} ${u}` : ex.type === 'bodyweight' ? 'BW' : '–'} × ${sSet.r ?? 0}`)
+      : '';
+    const dateStr = new Date(vm.fileMs ?? vm.ms).toLocaleDateString([], { month: 'short', day: 'numeric', year: '2-digit' });
+    if (isLeft) {
+      return {
+        title: ctx?.leftSubtitle || (setStr ? `CURRENT · ${setStr}` : 'CURRENT'),
+        sub: [dateStr, vm.camera ? shortCamLabel(vm.camera) : ''].filter(Boolean).join(' · '),
+      };
+    }
+    const isTopPr = prBest && prBest.video.id === vm.id;
+    const tag = isTopPr ? prBest.rmLabel : (ctx?.rightBadge && vm.id === rightInit.id ? ctx.rightBadge : 'PRIOR');
+    return {
+      title: `${tag}${setStr ? ` · ${setStr}` : ''}`,
+      sub: [dateStr, vm.camera ? shortCamLabel(vm.camera) : ''].filter(Boolean).join(' · '),
+    };
+  };
+
+  let rightMeta = rightInit;
+  let speed = 1;
+  let offsetSec = 0;
+  let closed = false;
+  const objUrls: string[] = [];
+
+  const resolvePlayUrl = async (vm: VideoMeta): Promise<string> => {
+    const mem = sessionFiles.get(vm.id) ?? (vm.linkOnly ? null : await lifts.videoBlob(vm.id));
+    if (mem) {
+      const u = URL.createObjectURL(mem);
+      objUrls.push(u);
+      return u;
+    }
+    if (isNative() && vm.uri?.startsWith('content://')) {
+      const nat = await getPlayableNativeVideoUrl(vm.uri, vm.mime);
+      if (nat) return nat;
+    }
+    if (vm.lanUrl) return gymCam.resolveLanUrl(vm.lanUrl);
+    return '';
+  };
+
+  const leftInfo = labelForVideo(leftInit, true);
+  const rightInfo = labelForVideo(rightMeta, false);
+  const canTvCast = (): boolean => !!(gymCam.online && leftInit.lanUrl && rightMeta.lanUrl);
+
+  const sh = openSheet(
+    `<div class="vp-head">
+       <div class="vp-title">
+         <h3 class="sh-title">Compare · ${esc(exName)}</h3>
+         <div class="vp-subline"><span>Side-by-side form check</span></div>
+       </div>
+       <div class="vp-pills">
+         <button class="vp-pill" type="button" id="cmpTvBtn" data-cmp="tv"${canTvCast() ? '' : ' hidden'}>📺 TV</button>
+       </div>
+     </div>
+     ${options.length > 1 ? `
+     <div class="cmp-pick-row">
+       <label for="cmpRightSel">Compare vs</label>
+       <select id="cmpRightSel">
+         ${options.map((v) => {
+           const lbl = labelForVideo(v, false);
+           return `<option value="${esc(v.id)}"${v.id === rightMeta.id ? ' selected' : ''}>${esc(`${lbl.title} (${lbl.sub})`)}</option>`;
+         }).join('')}
+       </select>
+     </div>` : ''}
+     <div class="cmp-stage">
+       <div class="cmp-pane">
+         <div class="cmp-lbl"><b>${esc(leftInfo.title)}</b><small>${esc(leftInfo.sub)}</small></div>
+         <video id="cmpVidA" playsinline muted loop preload="auto"></video>
+       </div>
+       <div class="cmp-pane">
+         <div class="cmp-lbl pr"><b id="cmpLblBT">${esc(rightInfo.title)}</b><small id="cmpLblBS">${esc(rightInfo.sub)}</small></div>
+         <video id="cmpVidB" playsinline muted loop preload="auto"></video>
+       </div>
+     </div>
+     <div class="vp-step-row">
+       <button class="vp-btn step" type="button" data-cstep="-5">−5f</button>
+       <button class="vp-btn step" type="button" data-cstep="-1">−1f</button>
+       <button class="vp-btn play" type="button" id="cmpPlayBtn" data-cmp="play">▶</button>
+       <button class="vp-btn step" type="button" data-cstep="1">+1f</button>
+       <button class="vp-btn step" type="button" data-cstep="5">+5f</button>
+     </div>
+     <div class="vp-sub-bar">
+       <div class="vp-speeds">
+         <button class="vp-spd" type="button" data-cspeed="0.25">0.25×</button>
+         <button class="vp-spd" type="button" data-cspeed="0.5">0.5×</button>
+         <button class="vp-spd on" type="button" data-cspeed="1">1×</button>
+       </div>
+       <button class="vp-qbtn" type="button" data-cmp="restart">↺ Restart</button>
+     </div>
+     <div class="cmp-sync-row">
+       <small>Sync Right Clip</small>
+       <button class="vp-nbtn" type="button" data-cnudge="-0.2">◀ −0.2s</button>
+       <span class="cmp-off" id="cmpOffTxt">0.0s</span>
+       <button class="vp-nbtn" type="button" data-cnudge="0.2">+0.2s ▶</button>
+     </div>
+     <button class="btn big" type="button" data-ok style="margin-top:8px">Close</button>`,
+    {
+      onClose: () => {
+        closed = true;
+        for (const idSel of ['#cmpVidA', '#cmpVidB']) {
+          const v = sh.body.querySelector<HTMLVideoElement>(idSel);
+          if (v) {
+            try { v.pause(); } catch { /* ignore */ }
+            v.removeAttribute('src');
+            try { v.load(); } catch { /* ignore */ }
+          }
+        }
+        for (const u of objUrls) URL.revokeObjectURL(u);
+      },
+    },
+  );
+
+  const vidA = sh.body.querySelector<HTMLVideoElement>('#cmpVidA')!;
+  const vidB = sh.body.querySelector<HTMLVideoElement>('#cmpVidB')!;
+  const playBtn = sh.body.querySelector<HTMLButtonElement>('#cmpPlayBtn')!;
+  const offTxt = sh.body.querySelector<HTMLElement>('#cmpOffTxt')!;
+  const tvBtn = sh.body.querySelector<HTMLButtonElement>('#cmpTvBtn');
+
+  const t0A = Math.max(0, leftInit.trimStartSec ?? 0);
+  const t0B = (): number => Math.max(0, rightMeta.trimStartSec ?? 0);
+
+  const syncPlayBtn = (): void => {
+    playBtn.textContent = vidA.paused ? '▶' : '⏸';
+  };
+  const syncTargets = (baseTimeA: number): void => {
+    const durA = Number.isFinite(vidA.duration) ? vidA.duration : 0;
+    const durB = Number.isFinite(vidB.duration) ? vidB.duration : 0;
+    const clampedA = clamp(baseTimeA, 0, Math.max(0, durA - 0.04));
+    const rel = Math.max(0, clampedA - t0A);
+    const targetB = clamp(t0B() + rel + offsetSec, 0, Math.max(0, durB - 0.04));
+    if (durA > 0) vidA.currentTime = clampedA;
+    if (durB > 0) vidB.currentTime = targetB;
+  };
+  const pauseBoth = (): void => {
+    vidA.pause();
+    vidB.pause();
+    syncPlayBtn();
+  };
+  const playBoth = (): void => {
+    vidA.playbackRate = speed;
+    vidB.playbackRate = speed;
+    void vidA.play().catch(() => {});
+    void vidB.play().catch(() => {});
+    syncPlayBtn();
+  };
+
+  vidA.addEventListener('play', syncPlayBtn);
+  vidA.addEventListener('pause', syncPlayBtn);
+  vidA.addEventListener('loadedmetadata', () => {
+    if (t0A > 0 && Number.isFinite(vidA.duration) && vidA.duration > t0A) vidA.currentTime = t0A;
+  });
+  vidB.addEventListener('loadedmetadata', () => {
+    const b0 = t0B() + offsetSec;
+    if (b0 > 0 && Number.isFinite(vidB.duration) && vidB.duration > b0) vidB.currentTime = b0;
+  });
+
+  const loadBoth = async (reloadA = true): Promise<void> => {
+    const [urlA, urlB] = await Promise.all([
+      reloadA ? resolvePlayUrl(leftInit) : Promise.resolve(vidA.src),
+      resolvePlayUrl(rightMeta),
+    ]);
+    if (closed) return;
+    if (reloadA && urlA) {
+      vidA.src = urlA;
+      vidA.load();
+    }
+    if (urlB) {
+      vidB.src = urlB;
+      vidB.load();
+    } else {
+      toast('Comparison clip needs Gym Wi-Fi or local file');
+    }
+    if (tvBtn) tvBtn.hidden = !canTvCast();
+  };
+  void loadBoth(true);
+
+  sh.body.querySelector<HTMLSelectElement>('#cmpRightSel')?.addEventListener('change', (ev) => {
+    const nextId = (ev.target as HTMLSelectElement).value;
+    const found = options.find((x) => x.id === nextId);
+    if (!found) return;
+    pauseBoth();
+    rightMeta = found;
+    offsetSec = 0;
+    offTxt.textContent = '0.0s';
+    const info = labelForVideo(rightMeta, false);
+    const lblT = sh.body.querySelector('#cmpLblBT');
+    const lblS = sh.body.querySelector('#cmpLblBS');
+    if (lblT) lblT.textContent = info.title;
+    if (lblS) lblS.textContent = info.sub;
+    void loadBoth(false);
+  });
+
+  sh.body.addEventListener('click', (ev) => {
+    const el = ev.target as HTMLElement;
+    if (el.closest('[data-ok]')) {
+      sh.close();
+      return;
+    }
+    const act = el.closest<HTMLElement>('[data-cmp]')?.dataset.cmp;
+    if (act === 'play') {
+      if (vidA.paused) playBoth();
+      else pauseBoth();
+      return;
+    }
+    if (act === 'restart') {
+      syncTargets(t0A);
+      playBoth();
+      return;
+    }
+    if (act === 'tv') {
+      const lInfo = labelForVideo(leftInit, true);
+      const rInfo = labelForVideo(rightMeta, false);
+      const ok = castCompareToWallboard(leftInit, rightMeta, {
+        rate: speed,
+        exName,
+        leftSubtitle: lInfo.title,
+        rightTitle: rInfo.title,
+        rightSubtitle: rInfo.sub,
+        offsetSec,
+      });
+      toast(ok ? 'Side-by-side comparison on TV Wallboard' : 'TV compare requires OptiPlex clips on Wi-Fi');
+      return;
+    }
+    const cstep = el.closest<HTMLElement>('[data-cstep]')?.dataset.cstep;
+    if (cstep) {
+      pauseBoth();
+      syncTargets((vidA.currentTime || 0) + Number(cstep) / FRAME_FPS);
+      return;
+    }
+    const cspd = el.closest<HTMLElement>('[data-cspeed]')?.dataset.cspeed;
+    if (cspd) {
+      speed = Number(cspd);
+      vidA.playbackRate = speed;
+      vidB.playbackRate = speed;
+      sh.body.querySelectorAll<HTMLElement>('[data-cspeed]').forEach((b) => b.classList.toggle('on', Number(b.dataset.cspeed) === speed));
+      return;
+    }
+    const cnudge = el.closest<HTMLElement>('[data-cnudge]')?.dataset.cnudge;
+    if (cnudge) {
+      offsetSec = Math.round((offsetSec + Number(cnudge)) * 10) / 10;
+      offTxt.textContent = `${offsetSec > 0 ? '+' : ''}${offsetSec.toFixed(1)}s`;
+      syncTargets(vidA.currentTime || t0A);
+    }
+  });
+}
+
 /**
  * Toggles the currently replaying Wallboard clip to the next recorded camera view for that set
  * and plays it 2x. Reports "No other views" when no alternate recorded view exists.
@@ -2113,6 +2442,7 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
   const resolvedTarget: VideoTarget | undefined =
     ctx?.target ?? (s && se && set ? { session: s, se, set } : undefined);
   const ex = lifts.exOrStub(meta.exId);
+  const prMatch = !meta.guest ? findPrComparisonClip(lifts.finished(), lifts.videos, meta, set, ex, liftSettings().unit) : null;
   const clipTitle = meta.guest ? 'Guest Clip' : ex.name;
   const driveUrl = driveUrlFor(meta);
   const isDirectDrive = !!(meta.uri && /^https?:\/\/drive\.google\.com\/file\/d\//i.test(meta.uri));
@@ -2257,6 +2587,7 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
          </div>
        </div>
        <div class="vp-pills">
+         ${prMatch ? '<button class="vp-pill" type="button" id="vpCompareBtn" data-vp="compare">⇄ Compare PR</button>' : ''}
          ${meta.source === 'gymcam' ? `<button class="vp-pill" type="button" id="vpTvBtn" data-vp="tv"${meta.lanUrl && gymCam.online ? '' : ' hidden'}>📺 TV</button>` : ''}
          ${canHaveDeck ? '<button class="vp-pill" type="button" id="vpEditBtn" data-vp="edit">✂ Edit</button>' : ''}
          <button class="vp-pill" type="button" data-vp="share">Share ↗</button>
@@ -2350,6 +2681,7 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
          <div class="vp-trim-row">
            <span class="vp-trim-hint" id="vpTrimHint">Drag <b>‹</b> or <b>›</b> bars above to trim</span>
            <div class="vp-trim-quick" id="vpTrimQuick">
+             <button class="vp-qbtn" type="button" id="vpAutoTrim" data-vtrim="auto" hidden>⚡ Tighten to lift</button>
              <button class="vp-qbtn" type="button" id="vpTrimReset" data-vtrim="reset" hidden>Reset</button>
              <button class="vp-qbtn pri" type="button" id="vpTrimSave" data-vtrim="save" hidden>Save Trim</button>
            </div>
@@ -2542,9 +2874,11 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     lanUrl: string,
     bytesHint = 0,
   ): Promise<{ playUrl: string; objectUrl: string; blob: Blob | null } | null> => {
+    const absUrl = gymCam.resolveLanUrl(lanUrl);
+    if (!absUrl) return null;
     if (bytesHint > MAX_LOCAL_CACHE_BYTES) {
       if (closed) return null;
-      const directUrl = isNative() ? ((await getPlayableNativeVideoUrl(lanUrl, meta!.mime)) ?? lanUrl) : lanUrl;
+      const directUrl = isNative() ? ((await getPlayableNativeVideoUrl(absUrl, meta!.mime)) ?? absUrl) : absUrl;
       return { playUrl: directUrl, objectUrl: '', blob: null };
     }
     if (typeof fetch !== 'undefined') {
@@ -2553,7 +2887,7 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
       dlCtrl.signal.addEventListener('abort', onParentAbort, { once: true });
       const timer = setTimeout(() => tCtrl.abort(), 30_000);
       try {
-        const res = await fetch(lanUrl, { signal: tCtrl.signal, cache: 'no-store' });
+        const res = await fetch(absUrl, { signal: tCtrl.signal, cache: 'no-store' });
         if (res.ok) {
           const dlBlob = await res.blob();
           if (closed) return null;
@@ -2562,7 +2896,7 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
             return { playUrl: objectUrl, objectUrl, blob: dlBlob };
           }
           if (dlBlob.size > MAX_LOCAL_CACHE_BYTES) {
-            const directUrl = isNative() ? ((await getPlayableNativeVideoUrl(lanUrl, meta!.mime)) ?? lanUrl) : lanUrl;
+            const directUrl = isNative() ? ((await getPlayableNativeVideoUrl(absUrl, meta!.mime)) ?? absUrl) : absUrl;
             return { playUrl: directUrl, objectUrl: '', blob: null };
           }
         }
@@ -2835,10 +3169,13 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     });
 
     const showActs = trimmed || dirty;
+    const canAutoTighten = meta!.source === 'gymcam' && gymCam.online && !viewIsPreview && !!meta!.lanUrl;
     const hintEl = q('#vpTrimHint');
+    const autoEl = q<HTMLButtonElement>('#vpAutoTrim');
     const resetEl = q('#vpTrimReset');
     const saveEl = q<HTMLButtonElement>('#vpTrimSave');
-    if (hintEl) hintEl.hidden = showActs;
+    if (hintEl) hintEl.hidden = showActs || canAutoTighten;
+    if (autoEl) autoEl.hidden = !canAutoTighten;
     if (resetEl) resetEl.hidden = !showActs;
     if (saveEl) {
       saveEl.hidden = !showActs;
@@ -3388,6 +3725,18 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
       syncUi();
       return;
     }
+    if (vp === 'compare') {
+      const curMeta = activeClipMeta();
+      const match = findPrComparisonClip(lifts.finished(), lifts.videos, curMeta, set, ex, liftSettings().unit) ?? prMatch;
+      if (!match) { toast('No PR comparison clip found'); return; }
+      if (vid && !vid.paused) vid.pause();
+      void openCompareVideoSheet(curMeta, match.video, {
+        exName: clipTitle,
+        leftSubtitle: setTxt ? `CURRENT · ${setTxt}` : 'CURRENT',
+        rightBadge: match.rmLabel,
+      });
+      return;
+    }
     if (vp === 'tv') {
       const castMeta = viewSiblingMeta ?? { ...meta!, lanUrl: viewLanUrl || meta!.lanUrl, camera: viewCam || meta!.camera };
       const setClips = (set?.vids ?? []).map((vidId) => lifts.videos.get(vidId)).filter((v): v is VideoMeta => !!v);
@@ -3464,7 +3813,33 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
 
     const vtrim = t.closest<HTMLElement>('[data-vtrim]')?.dataset.vtrim;
     if (vtrim && vid) {
-      if (vtrim === 'reset') {
+      if (vtrim === 'auto') {
+        const autoBtn = q<HTMLButtonElement>('#vpAutoTrim');
+        if (autoBtn?.disabled) return;
+        const origLabel = autoBtn?.textContent || '⚡ Tighten to lift';
+        if (autoBtn) { autoBtn.disabled = true; autoBtn.textContent = 'Detecting lift…'; }
+        vid.pause();
+        try {
+          const res = await gymCam.autoTrimClip(meta!, { equip: ex.equip, exName: ex.name });
+          if (closed) return;
+          if (!res) {
+            toast('OptiPlex offline or clip unavailable');
+          } else if (!res.trimmed) {
+            toast('Clip is already tight');
+          } else {
+            const totalDur = st.dur > 0 ? st.dur : (res.durationSec || (Number.isFinite(vid.duration) ? roundMs(vid.duration) : 0));
+            const sNew = clamp(roundMs(res.startSec), 0, Math.max(0, totalDur - 0.6));
+            const eNew = clamp(roundMs(res.endSec), sNew + 0.5, Math.max(sNew + 0.5, totalDur));
+            st = { ...st, dur: totalDur, start: sNew, end: eNew, playhead: sNew, focus: 'playhead' };
+            refreshRailView(false);
+            seekVid(st.start);
+            vid.play().catch(() => {});
+            toast(`Tightened to ${(eNew - sNew).toFixed(1)}s — tap Save Trim`);
+          }
+        } finally {
+          if (!closed && autoBtn) { autoBtn.disabled = false; autoBtn.textContent = origLabel; }
+        }
+      } else if (vtrim === 'reset') {
         const resetBtn = q<HTMLButtonElement>('#vpTrimReset');
         if (resetBtn?.disabled) return;
         if (resetBtn) resetBtn.disabled = true;

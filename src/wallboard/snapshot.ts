@@ -150,6 +150,16 @@ export interface WallboardLiftStage {
   onDeck: WallboardOnDeckBlock | null;
 }
 
+export interface WallboardReplayCompareState {
+  url: string;
+  title: string;
+  subtitle: string;
+  camera: string;
+  trimStartSec: number;
+  trimEndSec: number;
+  offsetSec?: number;
+}
+
 export interface WallboardReplayState {
   id: string;
   url: string;
@@ -163,6 +173,7 @@ export interface WallboardReplayState {
   expiresAtMs: number;
   viewIndex?: number;
   viewCount?: number;
+  compare?: WallboardReplayCompareState;
 }
 
 export interface WallboardCameraState {

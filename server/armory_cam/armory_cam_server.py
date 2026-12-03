@@ -10272,6 +10272,153 @@ class ArmoryCamService:
         self._update_clip_index_row(target.name, rel_url, updated)
         return updated, 200
 
+    @staticmethod
+    def _detect_motion_bounds_fallback(video_path: Path, dur: float) -> tuple[float, float] | None:
+        """Lightweight frame-diff activity span detector used if pose/bar trackers find no reps."""
+        cap = cv2.VideoCapture(str(video_path))
+        if not cap.isOpened():
+            return None
+        try:
+            fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+            step = max(1, int(round(fps / 2.5)))
+            samples: list[tuple[float, float]] = []
+            prev_gray: np.ndarray | None = None
+            fi = 0
+            while True:
+                ok = cap.grab()
+                if not ok:
+                    break
+                if fi % step == 0:
+                    ok2, fr = cap.retrieve()
+                    if ok2 and fr is not None:
+                        small = cv2.resize(cv2.cvtColor(fr, cv2.COLOR_BGR2GRAY), (160, 90))
+                        t_s = fi / max(1.0, fps)
+                        if prev_gray is not None:
+                            diff = float(np.mean(np.abs(small.astype(np.float32) - prev_gray.astype(np.float32))))
+                            samples.append((t_s, diff))
+                        prev_gray = small
+                fi += 1
+        finally:
+            cap.release()
+        if len(samples) < 4:
+            return None
+        diffs = np.array([d for _, d in samples], dtype=np.float32)
+        peak = float(np.max(diffs))
+        if peak < 1.5:
+            return None
+        base = float(np.percentile(diffs, 20))
+        thr = max(base + 1.5, base + (peak - base) * 0.25)
+        active = [t for t, d in samples if d >= thr]
+        if not active:
+            return None
+        return float(active[0]), float(active[-1])
+
+    def auto_trim_clip(
+        self,
+        lan_url: str = "",
+        file_name: str = "",
+        *,
+        camera: str = "",
+        equip: str = "",
+        ex_name: str = "",
+    ) -> tuple[dict[str, Any], int]:
+        """Detect exact active lift `[startSec, endSec]` inside a saved MP4 (non-destructive suggestion)."""
+        target, err_msg, err_code = self._resolve_clip_file(lan_url, file_name)
+        if target is None:
+            return {"ok": False, "error": err_msg}, err_code
+
+        dur = 0.0
+        cap = cv2.VideoCapture(str(target))
+        if cap.isOpened():
+            try:
+                fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+                nf = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
+                if fps > 1.0 and nf > 0.0:
+                    dur = nf / fps
+            finally:
+                cap.release()
+        if dur <= 0.0:
+            dur = float(self._probe_duration_sec(target) or 0.0)
+        if dur <= 1.5:
+            return {
+                "ok": True,
+                "trimmed": False,
+                "startSec": 0.0,
+                "endSec": round(max(0.0, dur), 2),
+                "durationSec": round(max(0.0, dur), 2),
+                "method": "too_short",
+            }, 200
+
+        idx_row = self._find_clip_index_row(target.name) or {}
+        cam_name = (camera or str(idx_row.get("camera") or "")).strip()
+        ex_label = (ex_name or str(idx_row.get("exName") or "")).strip()
+
+        raw_span: tuple[float, float] | None = None
+        method = "none"
+        rep_count: float | None = None
+
+        station = self._map_smart_station(cam_name, equip=equip, ex_name=ex_label)
+        if station:
+            try:
+                cands = detect_station_sets_for_video(target, station, min_reps=1.5, use_nvdec=True)
+                valid_cands = [c for c in (cands or []) if float(c.get("durationSec") or 0.0) >= 2.0]
+                if valid_cands:
+                    best = max(valid_cands, key=lambda c: float(c.get("durationSec") or 0.0))
+                    raw_span = (float(best["startSec"]), float(best["endSec"]))
+                    method = f"station:{station}"
+                    if best.get("repCount") is not None:
+                        rep_count = float(best["repCount"])
+            except Exception as exc:
+                self.log.debug("auto_trim station detect failed: %s", exc)
+
+        if raw_span is None:
+            try:
+                blk = detect_lift_bounds_in_video(target, sample_hz=2.5)
+                if blk and float(blk.get("endSec", 0.0)) - float(blk.get("startSec", 0.0)) >= 2.0:
+                    raw_span = (float(blk["startSec"]), float(blk["endSec"]))
+                    method = "pose_v2"
+            except Exception as exc:
+                self.log.debug("auto_trim pose detect failed: %s", exc)
+
+        if raw_span is None:
+            mot = self._detect_motion_bounds_fallback(target, dur)
+            if mot and (mot[1] - mot[0]) >= 1.5:
+                raw_span = mot
+                method = "motion"
+
+        if raw_span is None:
+            return {
+                "ok": True,
+                "trimmed": False,
+                "startSec": 0.0,
+                "endSec": round(dur, 2),
+                "durationSec": round(dur, 2),
+                "method": "no_bounds",
+            }, 200
+
+        s_out = max(0.0, round(raw_span[0] - 1.2, 2))
+        e_out = min(round(dur, 2), round(raw_span[1] + 1.2, 2))
+        if e_out - s_out < 1.5 or (dur - (e_out - s_out)) < 1.0:
+            return {
+                "ok": True,
+                "trimmed": False,
+                "startSec": 0.0,
+                "endSec": round(dur, 2),
+                "durationSec": round(dur, 2),
+                "method": "already_tight",
+                **({"repCount": rep_count} if rep_count is not None else {}),
+            }, 200
+
+        return {
+            "ok": True,
+            "trimmed": True,
+            "startSec": s_out,
+            "endSec": e_out,
+            "durationSec": round(dur, 2),
+            "method": method,
+            **({"repCount": rep_count} if rep_count is not None else {}),
+        }, 200
+
     def delete_clip(self, lan_url: str = "", file_name: str = "") -> dict[str, Any]:
         """Delete a saved MP4 from local `clips_root`, Google Drive mirror, and `index.jsonl` (preserves raw tapes)."""
         base_resolved = self.clips_root.resolve()
@@ -27301,6 +27448,20 @@ def create_app(service: ArmoryCamService) -> Flask:
             file_name=file_name,
             start_sec=start_sec,
             end_sec=end_sec,
+        )
+        return jsonify(payload), status_code
+
+    @app.post("/api/clip/auto-trim")
+    def api_clip_auto_trim() -> Response:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "Invalid auto-trim payload"}), 400
+        payload, status_code = service.auto_trim_clip(
+            lan_url=str(body.get("lanUrl") or ""),
+            file_name=str(body.get("fileName") or ""),
+            camera=str(body.get("camera") or ""),
+            equip=str(body.get("equip") or ""),
+            ex_name=str(body.get("exName") or ""),
         )
         return jsonify(payload), status_code
 

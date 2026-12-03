@@ -1,5 +1,6 @@
-import { MUSCLES, type Exercise, type LiftSession, type LiftSet, type Muscle, type SessionEx } from './types';
+import { MUSCLES, type Exercise, type LiftSession, type LiftSet, type Muscle, type SessionEx, type VideoMeta } from './types';
 import { PRIMARY_WEIGHT, SECONDARY_WEIGHT } from './muscles';
+import { fmtKg } from './settings';
 
 export type ExOf = (id: string) => Exercise | undefined;
 
@@ -299,4 +300,118 @@ export function e1rmTrend(hist: ExSession[], ex: Exercise | undefined): TrendPoi
     if (best) out.push(best);
   }
   return out;
+}
+
+export interface PrComparisonMatch {
+  video: VideoMeta;
+  rmLabel: string;
+  setSummary: string;
+  dateMs: number;
+  isPr: boolean;
+}
+
+/**
+ * Find the best recorded PR (or heaviest prior benchmark) clip for `currentMeta.exId` to compare side-by-side.
+ * Prefers: (1) exact rep-count PR clip matching `currentSet.r`, (2) highest e1RM / heaviest Rep-Max PR clip,
+ * (3) heaviest prior recorded working set clip for that exercise (never returning `currentMeta` or same set).
+ */
+export function findPrComparisonClip(
+  sessions: LiftSession[],
+  videos: ReadonlyMap<string, VideoMeta>,
+  currentMeta: Pick<VideoMeta, 'id' | 'exId' | 'setId' | 'guest'>,
+  currentSet?: Pick<LiftSet, 'r' | 'w'>,
+  ex?: Exercise,
+  unit: 'lb' | 'kg' = 'lb',
+): PrComparisonMatch | null {
+  if (currentMeta.guest || !currentMeta.exId) return null;
+  const hist = exerciseSessions(sessions, currentMeta.exId);
+  if (!hist.length) return null;
+
+  const setLookup = new Map<string, { s: LiftSession; set: LiftSet }>();
+  for (const { s, e } of hist) {
+    for (const set of e.sets) setLookup.set(set.id, { s, set });
+  }
+
+  const formatSummary = (set: LiftSet): string => {
+    if (ex?.type === 'time') return `${set.r ?? 0}s${set.w ? ` @ ${fmtKg(set.w, unit)} ${unit}` : ''}`;
+    const wTxt = set.w ? `${fmtKg(set.w, unit)} ${unit}` : ex?.type === 'bodyweight' ? 'BW' : '–';
+    return `${wTxt} × ${set.r ?? 0}`;
+  };
+
+  const pickVideoForSet = (setId: string): VideoMeta | null => {
+    if (setId === currentMeta.setId) return null;
+    const hit = setLookup.get(setId);
+    if (!hit) return null;
+    for (const vidId of hit.set.vids ?? []) {
+      if (vidId === currentMeta.id) continue;
+      const vm = videos.get(vidId);
+      if (vm && !vm.guest) return vm;
+    }
+    return null;
+  };
+
+  const bests = repBests(hist);
+  const targetReps = currentSet?.r && currentSet.r >= 1 && currentSet.r <= PR_MAX_REPS ? Math.round(currentSet.r) : null;
+  if (targetReps != null) {
+    const rb = bests[targetReps];
+    if (rb) {
+      const vm = pickVideoForSet(rb.setId);
+      const ref = setLookup.get(rb.setId);
+      if (vm && ref) {
+        return {
+          video: vm,
+          rmLabel: `${targetReps}RM PR`,
+          setSummary: formatSummary(ref.set),
+          dateMs: vm.fileMs ?? vm.ms ?? ref.s.startMs,
+          isPr: true,
+        };
+      }
+    }
+  }
+
+  // Fallback across all 1RM..40RM records, preferring highest e1RM (or heaviest weight, then smallest RM)
+  let bestPr: { score: number; n: number; vm: VideoMeta; ref: { s: LiftSession; set: LiftSet } } | null = null;
+  for (let n = 1; n <= PR_MAX_REPS; n++) {
+    const rb = bests[n];
+    if (!rb) continue;
+    const vm = pickVideoForSet(rb.setId);
+    const ref = setLookup.get(rb.setId);
+    if (!vm || !ref) continue;
+    const score = e1rm(totalLoadKg(ref.set, ex, ref.s.bwKg), ref.set.r ?? n) ?? (rb.kg + (ref.set.r ?? 0) * 0.01);
+    if (!bestPr || score > bestPr.score) {
+      bestPr = { score, n, vm, ref };
+    }
+  }
+  if (bestPr) {
+    const labelReps = bestPr.ref.set.r && bestPr.ref.set.r >= 1 ? Math.round(bestPr.ref.set.r) : bestPr.n;
+    return {
+      video: bestPr.vm,
+      rmLabel: `${labelReps}RM PR`,
+      setSummary: formatSummary(bestPr.ref.set),
+      dateMs: bestPr.vm.fileMs ?? bestPr.vm.ms ?? bestPr.ref.s.startMs,
+      isPr: true,
+    };
+  }
+
+  // Final fallback: any heaviest recorded clip for this exercise from another set
+  let fallback: { score: number; vm: VideoMeta; ref: { s: LiftSession; set: LiftSet } } | null = null;
+  for (const vm of videos.values()) {
+    if (vm.guest || vm.exId !== currentMeta.exId || vm.id === currentMeta.id || vm.setId === currentMeta.setId) continue;
+    const ref = setLookup.get(vm.setId);
+    if (!ref) continue;
+    const score = totalLoadKg(ref.set, ex, ref.s.bwKg) * 100 + (ref.set.r ?? 0);
+    if (!fallback || score > fallback.score) {
+      fallback = { score, vm, ref };
+    }
+  }
+  if (fallback) {
+    return {
+      video: fallback.vm,
+      rmLabel: 'Best Clip',
+      setSummary: formatSummary(fallback.ref.set),
+      dateMs: fallback.vm.fileMs ?? fallback.vm.ms ?? fallback.ref.s.startMs,
+      isPr: false,
+    };
+  }
+  return null;
 }
