@@ -22,7 +22,7 @@ import type { Exercise, LiftSession, SessionEx, SetKind, VideoMeta } from '../..
 import { formatWakeDisplay, voice } from '../../lifts/voice';
 import { allowNextRoute } from '../../main';
 import { activePlan, getSettings, settingsChanged, updateSettings } from '../../store/settings';
-import { setWallboardHoldState } from '../../wallboard/state';
+import { getWallboardReplay, setWallboardHoldState } from '../../wallboard/state';
 import { wallboard } from '../../wallboard/sync';
 import { wireChips } from '../chrome';
 import { $, esc } from '../dom';
@@ -459,6 +459,14 @@ function build(root: HTMLElement, id?: string): () => void {
           ...(views.length > 1 ? { viewIndex: 1, viewCount: views.length } : {}),
         });
       });
+  const offClipDiscarded = edit
+    ? () => {}
+    : gymCam.clipDiscarded.on((ev) => {
+        if (dead) return;
+        const rep = getWallboardReplay();
+        if (rep && ev.videoIds.includes(rep.id)) closeWallboardReplay();
+        if (ev.sessionId === s.id) syncVisibleCards();
+      });
   const offAppSet = edit ? () => {} : settingsChanged.on((cur) => {
     if (dead) return;
     const want = !!cur.gymCamBuddyMode;
@@ -660,7 +668,7 @@ function build(root: HTMLElement, id?: string): () => void {
         const camLbl = list.length > 1 ? `${list.length} cams` : shortCamLabel(list[0]);
         toast(`Saving ${camLbl} clip…`);
         void gymCam.stopAndSaveArmed(s, se, set).then((clips) => {
-          if (dead) return;
+          if (dead || (!clips.length && !set.done)) return;
           toast(
             clips.length > 1
               ? `${clips.length} angles saved · ${ex.name}`
@@ -679,7 +687,7 @@ function build(root: HTMLElement, id?: string): () => void {
       if (!hadPr && hits.has(set.id) && getSettings().gymCamAutoPr && !set.vids?.length) {
         const cams = camsForEx(se);
         void gymCam.autoClipPr(s, se, set, cams).then((clips) => {
-          if (!dead && clips.length > 0) {
+          if (!dead && set.done && clips.length > 0) {
             toast(clips.length > 1 ? `★ PR auto-clipped (${clips.length} angles)` : '★ PR auto-clipped from Gym Cam');
             save();
             syncVisibleCards();
@@ -690,7 +698,7 @@ function build(root: HTMLElement, id?: string): () => void {
       if (getSettings().gymCamAutoClipUnarmed && set.kind !== 'w' && !set.vids?.length) {
         const cams = camsForEx(se);
         void gymCam.autoClipRecent(s, se, set, cams).then((clips) => {
-          if (dead) return;
+          if (dead || !set.done) return;
           if (clips.length > 0) {
             toast(clips.length > 1 ? `Auto-clipped (${clips.length} angles)` : 'Set auto-clipped from Gym Cam');
             save();
@@ -740,6 +748,7 @@ function build(root: HTMLElement, id?: string): () => void {
     } else {
       recomputePRs();
       if (!r && was) {
+        const detachedClips = !edit ? gymCam.detachSetClipsForUndo(s, se, set) : [];
         if (!edit) {
           paintClock();
           voice.setCursor({ exUid: se.uid, setId: set.id });
@@ -750,6 +759,11 @@ function build(root: HTMLElement, id?: string): () => void {
             if (dead || set.done) return;
             const restored = toggleDone(se, i, ex);
             if (restored) {
+              if (detachedClips.length) {
+                const curVids = new Set(set.vids ?? []);
+                for (const m of detachedClips) curVids.add(m.id);
+                set.vids = [...curVids];
+              }
               if (!edit) {
                 active.ensureStarted(s);
                 voice.setCursor(advanceCursorAfterLog(s.exs, { exIdx: idx, setIdx: i }));
@@ -760,6 +774,9 @@ function build(root: HTMLElement, id?: string): () => void {
               paintTarget();
               save();
             }
+          },
+          onClose: () => {
+            if (detachedClips.length) void gymCam.commitDetachedClips(detachedClips);
           },
         });
       }
@@ -1965,7 +1982,7 @@ function build(root: HTMLElement, id?: string): () => void {
     stopHold();
     document.removeEventListener('visibilitychange', onVisKeepAwake);
     window.visualViewport?.removeEventListener('resize', onVvResize);
-    offTick(); offRest(); offChips(); offCfg(); offStore(); offVoice(); offCam(); offClipSaved(); offAppSet();
+    offTick(); offRest(); offChips(); offCfg(); offStore(); offVoice(); offCam(); offClipSaved(); offClipDiscarded(); offAppSet();
     if (!edit) {
       voice.holdStarter = null;
       voice.finishTrigger = null;

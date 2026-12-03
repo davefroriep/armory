@@ -73,11 +73,15 @@ vi.mock('../src/lifts/gymCam', async () => {
       changed: new Emitter<void>(),
       online: false,
       isArmed: () => false,
+      isSaving: () => false,
       stopAndSaveArmed: vi.fn(async () => []),
+      autoClipRecent: vi.fn(async () => []),
+      discardSetClips: vi.fn(async () => 0),
     },
   };
 });
 
+import { gymCam } from '../src/lifts/gymCam';
 import { getSettings, updateSettings } from '../src/store/settings';
 import { formatWakeDisplay, voice, type AbMicSample } from '../src/lifts/voice';
 import { SET_CONFIRM_TAGS } from '../src/lifts/voiceParser';
@@ -109,6 +113,9 @@ describe('VoiceController room source relay', () => {
   beforeEach(() => {
     mockState.speakCalls.length = 0;
     mockState.saveCalls = 0;
+    vi.mocked(gymCam.discardSetClips).mockClear();
+    vi.mocked(gymCam.autoClipRecent).mockClear();
+    vi.mocked(gymCam.stopAndSaveArmed).mockClear();
     voice.listening = false;
     voice.roomOnline = false;
     voice.roomListening = false;
@@ -667,6 +674,41 @@ describe('VoiceController room source relay', () => {
       voice.roomListening = false;
       updateSettings({ voiceEnabled: true, voiceRoomEnabled: true });
       expect(voice.activeWakeWord()).toBe('armory');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('discards attached/in-flight Gym Cam clips on clicker uncheck, voice undo, and voice clear', async () => {
+    const sess = makeBenchSession('sess_discard_voice');
+    mockState.activeSess = sess;
+    const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ ok: true, spoke: true }) }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      // 1. Check s1 via clicker/voice, then triple-click ("uncheck")
+      voice.receiveExternalEvent({ transcript: 'Armory, done', isFinal: true, source: 'room', state: 'room' });
+      expect(sess.exs[0].sets[0].done).toBe(true);
+      voice.receiveExternalEvent({ transcript: 'Armory, uncheck', isFinal: true, source: 'room', state: 'room' });
+      expect(sess.exs[0].sets[0].done).toBe(false);
+      expect(gymCam.discardSetClips).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(gymCam.discardSetClips).mock.calls[0][2].id).toBe('s1');
+
+      // 2. Check s1 again, then voice "undo"
+      voice.receiveExternalEvent({ transcript: 'Armory, done', isFinal: true, source: 'room', state: 'room' });
+      expect(sess.exs[0].sets[0].done).toBe(true);
+      voice.receiveExternalEvent({ transcript: 'Armory, undo', isFinal: true, source: 'room', state: 'room' });
+      expect(sess.exs[0].sets[0].done).toBe(false);
+      expect(gymCam.discardSetClips).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(gymCam.discardSetClips).mock.calls[1][2].id).toBe('s1');
+
+      // 3. Check s1 again, jump cursor back to s1, then voice "clear"
+      voice.receiveExternalEvent({ transcript: 'Armory, done', isFinal: true, source: 'room', state: 'room' });
+      expect(sess.exs[0].sets[0].done).toBe(true);
+      voice.receiveExternalEvent({ transcript: 'Armory, go to set 1', isFinal: true, source: 'room', state: 'room' });
+      voice.receiveExternalEvent({ transcript: 'Armory, clear', isFinal: true, source: 'room', state: 'room' });
+      expect(sess.exs[0].sets[0].done).toBe(false);
+      expect(gymCam.discardSetClips).toHaveBeenCalledTimes(3);
+      expect(vi.mocked(gymCam.discardSetClips).mock.calls[2][2].id).toBe('s1');
     } finally {
       vi.unstubAllGlobals();
     }

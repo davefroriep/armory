@@ -1525,6 +1525,7 @@ class VoiceController {
       pushExsUndo(exTitle);
       targetSet.done = false;
       delete targetSet.at;
+      void gymCam.discardSetClips?.(s, targetSe, targetSet);
       active.clearRest();
       void active.resetIfNoneLogged(s);
       this.cursor = { exUid: targetSe.uid, setId: targetSet.id };
@@ -1542,6 +1543,7 @@ class VoiceController {
       const wasDone = !!targetSet.done;
       targetSet.done = false;
       delete targetSet.at;
+      void gymCam.discardSetClips?.(s, targetSe, targetSet);
       targetSet.w = null;
       targetSet.r = null;
       delete targetSet.wAuto;
@@ -1564,7 +1566,24 @@ class VoiceController {
       }
       const last = this.undoStack.pop();
       if (last?.type === 'exs') {
-        s.exs = JSON.parse(last.exsJson);
+        const prevExs = JSON.parse(last.exsJson) as typeof s.exs;
+        const prevDoneIds = new Set<string>();
+        for (const pe of prevExs) {
+          for (const ps of pe.sets) {
+            if (ps.done) prevDoneIds.add(ps.id);
+          }
+        }
+        for (const candSe of s.exs) {
+          for (const candSet of candSe.sets) {
+            if (
+              (candSet.done || candSet.vids?.length || gymCam.isSaving?.(candSet.id) || gymCam.isArmed?.(candSet.id))
+              && !prevDoneIds.has(candSet.id)
+            ) {
+              void gymCam.discardSetClips?.(s, candSe, candSet);
+            }
+          }
+        }
+        s.exs = prevExs;
         this.cursor = last.prevCursor;
         this.lastLoggedExUid = last.prevLastLoggedExUid;
         void active.resetIfNoneLogged(s);
@@ -1599,6 +1618,7 @@ class VoiceController {
 
       targetSet.done = false;
       delete targetSet.at;
+      void gymCam.discardSetClips?.(s, targetSe, targetSet);
       if (last?.type === 'set') {
         targetSet.w = last.w;
         targetSet.r = last.r;

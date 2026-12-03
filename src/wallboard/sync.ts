@@ -7,7 +7,10 @@ import { lifts } from '../lifts/store';
 import { voice } from '../lifts/voice';
 import { getSettings, settingsChanged } from '../store/settings';
 import { isWallboardWorkoutActive } from './snapshot';
-import { buildWallboardState, refreshWallboardCardioCache, wallboardSnapChanged, type WallboardState } from './state';
+import {
+  buildWallboardState, getWallboardReplay, refreshWallboardCardioCache, setWallboardReplay, wallboardSnapChanged,
+  type WallboardState,
+} from './state';
 
 export { isWallboardWorkoutActive };
 
@@ -52,6 +55,13 @@ class WallboardController {
     });
     voice.changed.on(immediate);
     gymCam.changed.on(immediate);
+    gymCam.clipDiscarded?.on((ev) => {
+      const rep = getWallboardReplay();
+      if (rep && ev.videoIds.includes(rep.id)) {
+        setWallboardReplay(null);
+        void this.pushNow();
+      }
+    });
     active.restChanged.on(immediate);
     calendar.changed.on(() => {
       void refreshWallboardCardioCache();

@@ -1313,6 +1313,156 @@ describe('Wave 2 lifting logic & PR parity', () => {
     }
   });
 
+  it('discardSetClips unlinks & deletes attached gymcam clips (preserving phone clips) and cancels in-flight autoClipRecent', async () => {
+    const se = buildExercise('lat-pulldown', 2, null);
+    se.sets[0].done = true;
+    se.sets[0].at = Date.now() - 30_000;
+    se.sets[0].vids = ['v-gc1', 'v-ph1'];
+    const sess: LiftSession = {
+      id: 'sess-discard-clips',
+      name: 'Upper 2',
+      routineId: null,
+      eventId: null,
+      startMs: Date.now() - 60_000,
+      endMs: null,
+      status: 'active',
+      rpe: null,
+      bwKg: null,
+      exs: [se],
+    };
+    lifts.sessions.set(sess.id, sess);
+    lifts.videos.set('v-gc1', {
+      id: 'v-gc1',
+      sessionId: sess.id,
+      exId: se.exId,
+      setId: se.sets[0].id,
+      ms: Date.now(),
+      mime: 'video/mp4',
+      bytes: 1234,
+      thumb: '',
+      source: 'gymcam',
+      lanUrl: '/clips/2026-12-03/accidental.mp4',
+      fileName: 'accidental.mp4',
+    });
+    lifts.videos.set('v-ph1', {
+      id: 'v-ph1',
+      sessionId: sess.id,
+      exId: se.exId,
+      setId: se.sets[0].id,
+      ms: Date.now(),
+      mime: 'video/mp4',
+      bytes: 2345,
+      thumb: '',
+      source: 'phone',
+      fileName: 'phone_keep.mp4',
+    });
+
+    const prevFetch = globalThis.fetch;
+    const prevOnline = gymCam.online;
+    const deletedMetaIds: string[] = [];
+    const spyAdd = vi.spyOn(lifts, 'addVideo').mockImplementation(async (v) => {
+      lifts.videos.set(v.id, v);
+    });
+    const spyDel = vi.spyOn(lifts, 'deleteVideo').mockImplementation(async (id) => {
+      deletedMetaIds.push(id);
+      lifts.videos.delete(id);
+    });
+    const spySave = vi.spyOn(lifts, 'saveSession').mockImplementation(() => {});
+    updateSettings({ gymCamAutoClipUnarmed: true });
+    gymCam.online = true;
+
+    const deleteCalls: { fileName?: string; lanUrl?: string }[] = [];
+    let autoCalls = 0;
+    let resolveAuto1!: (v: unknown) => void;
+    let resolveAuto2!: (v: unknown) => void;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      if (url.includes('/api/clip/delete')) {
+        deleteCalls.push({ fileName: body?.fileName, lanUrl: body?.lanUrl });
+        return { ok: true, json: async () => ({ ok: true }) };
+      }
+      if (url.includes('/api/clip/auto-recent')) {
+        autoCalls += 1;
+        if (autoCalls === 1) return await new Promise((r) => { resolveAuto1 = r; });
+        return await new Promise((r) => { resolveAuto2 = r; });
+      }
+      return { ok: true, json: async () => ({ ok: true }) };
+    }) as unknown as typeof fetch;
+
+    const discardedEvents: string[][] = [];
+    const savedEvents: string[][] = [];
+    const offDisc = gymCam.clipDiscarded.on((ev) => discardedEvents.push(ev.videoIds));
+    const offSav = gymCam.clipSaved.on((ev) => savedEvents.push(ev.clips.map((c) => c.fileName ?? '')));
+
+    try {
+      // Case 1: attached gymcam clip is removed + deleted on OptiPlex, phone clip preserved
+      const count = await gymCam.discardSetClips(sess, se, se.sets[0]);
+      expect(count).toBe(1);
+      expect(se.sets[0].vids).toEqual(['v-ph1']);
+      expect(deletedMetaIds).toEqual(['v-gc1']);
+      expect(deleteCalls).toEqual([{ fileName: 'accidental.mp4', lanUrl: '/clips/2026-12-03/accidental.mp4' }]);
+      expect(discardedEvents).toEqual([['v-gc1']]);
+
+      // Case 2: in-flight autoClipRecent is cancelled by undo/uncheck and late reply is deleted
+      delete se.sets[0].vids;
+      se.sets[1].done = true;
+      se.sets[1].at = Date.now();
+      const pFirst = gymCam.autoClipRecent(sess, se, se.sets[1], ['Rack Cam']);
+      expect(gymCam.isSaving(se.sets[1].id)).toBe(true);
+
+      se.sets[1].done = false;
+      delete se.sets[1].at;
+      await gymCam.discardSetClips(sess, se, se.sets[1]);
+      expect(gymCam.isSaving(se.sets[1].id)).toBe(false);
+
+      // Re-check the SAME set rapidly while the first autoClipRecent request is still in-flight
+      se.sets[1].done = true;
+      se.sets[1].at = Date.now() + 20_000;
+      const pSecond = gymCam.autoClipRecent(sess, se, se.sets[1], ['Rack Cam']);
+      expect(gymCam.isSaving(se.sets[1].id)).toBe(true);
+
+      // First (stale) response resolves late -> must be discarded + deleted without clearing second saving flag
+      resolveAuto1({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          clips: [{ lanUrl: '/clips/2026-12-03/stale.mp4', fileName: 'stale.mp4', camera: 'Rack Cam', durationSec: 12 }],
+        }),
+      });
+      expect(await pFirst).toEqual([]);
+      expect(gymCam.isSaving(se.sets[1].id)).toBe(true);
+      expect(se.sets[1].vids).toBeUndefined();
+      expect(deleteCalls.some((d) => d.fileName === 'stale.mp4')).toBe(true);
+
+      // Second (real) response resolves -> persists cleanly
+      resolveAuto2({
+        ok: true,
+        json: async () => ({
+          ok: true,
+          clips: [{ lanUrl: '/clips/2026-12-03/real_set.mp4', fileName: 'real_set.mp4', camera: 'Rack Cam', durationSec: 28 }],
+        }),
+      });
+      const secondSaved = await pSecond;
+      expect(secondSaved).toHaveLength(1);
+      expect(secondSaved[0].fileName).toBe('real_set.mp4');
+      expect(se.sets[1].vids).toHaveLength(1);
+      expect(gymCam.isSaving(se.sets[1].id)).toBe(false);
+      expect(savedEvents).toEqual([['real_set.mp4']]);
+    } finally {
+      offDisc();
+      offSav();
+      spyAdd.mockRestore();
+      spyDel.mockRestore();
+      spySave.mockRestore();
+      gymCam.online = prevOnline;
+      globalThis.fetch = prevFetch;
+      updateSettings({ gymCamAutoClipUnarmed: false });
+      for (const v of [...lifts.videos.values()]) if (v.sessionId === sess.id) lifts.videos.delete(v.id);
+      lifts.sessions.delete(sess.id);
+    }
+  });
+
   it('selects workout highlight clips (top / work / all) and calls createSharePage with explicit includeAudio toggle', async () => {
     const se = buildExercise('lat-pulldown', 3, null);
     se.sets[0] = { id: 's-w', kind: 'w', w: lb(90), r: 10, done: true, vids: ['v-w'] };

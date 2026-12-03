@@ -243,7 +243,8 @@ class GymCamController {
   clockOffsetMs = 0;
   armed: { sessionId: string; exUid: string; setId: string; startEpochMs: number; camera: string; cameras: string[] } | null = null;
   serverArmedClip: { armedAtMs?: number; camera?: string | null; guest?: boolean; sessionId?: string } | null = null;
-  private savingSets = new Map<string, { cam: string; startedAtMs: number }>();
+  private savingSets = new Map<string, { cam: string; startedAtMs: number; gen: number }>();
+  private setClipEpoch = new Map<string, number>();
   lastAutoClipReason: string | null = null;
   guestArmed: { sessionId: string; startEpochMs: number; camera?: string } | null = null;
   savingGuest = false;
@@ -254,18 +255,33 @@ class GymCamController {
 
   readonly changed = new Emitter<void>();
   readonly clipSaved = new Emitter<{ sessionId: string; exUid: string; setId: string; clips: VideoMeta[] }>();
+  readonly clipDiscarded = new Emitter<{ sessionId: string; exUid: string; setId: string; videoIds: string[] }>();
+
+  private clipEpochFor(setId: string): number {
+    return this.setClipEpoch.get(setId) ?? 0;
+  }
+
+  private bumpClipEpoch(setId: string): number {
+    const next = this.clipEpochFor(setId) + 1;
+    this.setClipEpoch.set(setId, next);
+    return next;
+  }
 
   get savingSetId(): string | null {
     for (const id of this.savingSets.keys()) return id;
     return null;
   }
 
-  private beginSaving(setId: string, cam: string): void {
-    this.savingSets.set(setId, { cam, startedAtMs: Date.now() });
+  private beginSaving(setId: string, cam: string, gen = this.clipEpochFor(setId)): void {
+    this.savingSets.set(setId, { cam, startedAtMs: Date.now(), gen });
     this.changed.emit();
   }
 
-  private endSaving(setId: string): void {
+  private endSaving(setId: string, gen?: number): void {
+    if (gen !== undefined) {
+      const cur = this.savingSets.get(setId);
+      if (!cur || cur.gen !== gen) return;
+    }
     if (!this.savingSets.delete(setId)) return;
     this.changed.emit();
   }
@@ -726,6 +742,95 @@ class GymCamController {
     return meta;
   }
 
+  private isLiveSetDone(s: LiftSession, se: SessionEx, set: LiftSet): boolean {
+    const liveSession = lifts.sessions.get(s.id) ?? s;
+    const liveSe = liveSession.exs.find((x) => x.uid === se.uid) ?? se;
+    const liveSet = liveSe.sets.find((x) => x.id === set.id) ?? set;
+    return !!liveSet.done;
+  }
+
+  private deleteReturnedClips(res: ClipApiResponse | null): void {
+    const rawClips = res?.clips?.length ? res.clips : (res?.lanUrl ? [res] : []);
+    for (const item of rawClips) {
+      const lanUrl = this.resolveLanUrl(item.lanUrl);
+      if (lanUrl || item.fileName) {
+        void this.deleteClip({
+          source: 'gymcam',
+          ...(lanUrl ? { lanUrl } : {}),
+          ...(item.fileName ? { fileName: item.fileName } : {}),
+        });
+      }
+    }
+  }
+
+  /**
+   * Synchronously detaches any Gym Cam clips, active arm, or in-flight save state from a set
+   * (used on undo/uncheck so phantom clips never remain linked or block re-check auto-clipping).
+   */
+  detachSetClipsForUndo(s: LiftSession, se: SessionEx, set: LiftSet): VideoMeta[] {
+    this.bumpClipEpoch(set.id);
+    let hadChange = this.savingSets.delete(set.id);
+    if (this.armed?.setId === set.id) {
+      this.armed = null;
+      void this.postJson('/api/clip/cancel', {}, 3000);
+      hadChange = true;
+    }
+
+    const liveSession = lifts.sessions.get(s.id) ?? s;
+    const liveSe = liveSession.exs.find((x) => x.uid === se.uid) ?? se;
+    const liveSet = liveSe.sets.find((x) => x.id === set.id) ?? set;
+
+    const candidateIds = new Set<string>([...(liveSet.vids ?? []), ...(set.vids ?? [])]);
+    const removedIds: string[] = [];
+    const detached: VideoMeta[] = [];
+    for (const vidId of candidateIds) {
+      const meta = lifts.videos?.get(vidId);
+      if (!meta || meta.source === 'gymcam') {
+        removedIds.push(vidId);
+        if (meta) detached.push(meta);
+      }
+    }
+
+    if (removedIds.length > 0) {
+      const removedSet = new Set(removedIds);
+      if (liveSet.vids?.length) {
+        const next = liveSet.vids.filter((id) => !removedSet.has(id));
+        if (next.length) liveSet.vids = next;
+        else delete liveSet.vids;
+      }
+      if (set !== liveSet && set.vids?.length) {
+        const next = set.vids.filter((id) => !removedSet.has(id));
+        if (next.length) set.vids = next;
+        else delete set.vids;
+      }
+      this.clipDiscarded.emit({
+        sessionId: liveSession.id,
+        exUid: liveSe.uid,
+        setId: liveSet.id,
+        videoIds: removedIds,
+      });
+      hadChange = true;
+    }
+
+    if (hadChange) this.changed.emit();
+    return detached;
+  }
+
+  /** Permanently deletes previously detached Gym Cam clips from IndexedDB and the OptiPlex DVR. */
+  async commitDetachedClips(metas: readonly VideoMeta[]): Promise<void> {
+    for (const meta of metas) {
+      if (meta.source === 'gymcam') void this.deleteClip(meta);
+      await lifts.deleteVideo?.(meta.id, false);
+    }
+  }
+
+  /** Cancels any armed/in-flight clip and deletes any attached Gym Cam clips for an unchecked/undone set. */
+  async discardSetClips(s: LiftSession, se: SessionEx, set: LiftSet): Promise<number> {
+    const detached = this.detachSetClipsForUndo(s, se, set);
+    await this.commitDetachedClips(detached);
+    return detached.length;
+  }
+
   async stopAndSaveArmed(s: LiftSession, se: SessionEx, set: LiftSet): Promise<VideoMeta[]> {
     this.lastSkippedShort = false;
     if (!this.armed || this.armed.setId !== set.id || this.isSaving(set.id)) return [];
@@ -744,7 +849,8 @@ class GymCamController {
     const effCams = camList.length ? camList : [DEFAULT_FALLBACK_CAM];
     const endMs = Math.max(startMs + 1000, rawNowMs);
     this.armed = null;
-    this.beginSaving(set.id, effCams[0]);
+    const gen = this.clipEpochFor(set.id);
+    this.beginSaving(set.id, effCams[0], gen);
     try {
       const exName = lifts.exOrStub(se.exId).name;
       const requestId = `set_${set.id}_${Math.round(startMs)}_${Math.round(endMs)}`;
@@ -761,9 +867,15 @@ class GymCamController {
         includeAudio: true,
       };
       let res = await this.postJson<ClipApiResponse>('/api/clip', body, 240_000);
-      if (!res) {
+      if (!res && this.clipEpochFor(set.id) === gen) {
         await new Promise((r) => setTimeout(r, 1200));
-        res = await this.postJson<ClipApiResponse>('/api/clip', body, 240_000);
+        if (this.clipEpochFor(set.id) === gen) {
+          res = await this.postJson<ClipApiResponse>('/api/clip', body, 240_000);
+        }
+      }
+      if (this.clipEpochFor(set.id) !== gen) {
+        this.deleteReturnedClips(res);
+        return [];
       }
       const rawClips = res?.clips?.length ? res.clips : (res?.lanUrl ? [res] : []);
       if (!rawClips.length) return [];
@@ -771,7 +883,7 @@ class GymCamController {
       this.probeMisses = 0;
       return await this.persistClipsFromRes(s, se, set, res);
     } finally {
-      this.endSaving(set.id);
+      this.endSaving(set.id, gen);
     }
   }
 
@@ -816,7 +928,8 @@ class GymCamController {
     const prevLocalAt = this.recentPrevSetAtMs(s, set.id, atMs, 20_000);
     const raw = normalizeCamList(cameras);
     const effCams = raw.length ? raw : [DEFAULT_FALLBACK_CAM];
-    this.beginSaving(set.id, effCams[0]);
+    const gen = this.clipEpochFor(set.id);
+    this.beginSaving(set.id, effCams[0], gen);
     try {
       const res = await this.postJson<ClipApiResponse>('/api/clip/auto-pr', {
         sessionId: s.camSessionId ?? s.id,
@@ -829,9 +942,13 @@ class GymCamController {
         cameras: effCams,
         includeAudio: true,
       }, 90_000);
+      if (this.clipEpochFor(set.id) !== gen || !this.isLiveSetDone(s, se, set)) {
+        this.deleteReturnedClips(res);
+        return [];
+      }
       return await this.persistClipsFromRes(s, se, set, res);
     } finally {
-      this.endSaving(set.id);
+      this.endSaving(set.id, gen);
     }
   }
 
@@ -871,7 +988,8 @@ class GymCamController {
     const prevLocalAt = this.recentPrevSetAtMs(s, set.id, atMs, 15_000);
     const raw = normalizeCamList(cameras);
     const effCams = raw.length ? raw : [DEFAULT_FALLBACK_CAM];
-    this.beginSaving(set.id, effCams[0]);
+    const gen = this.clipEpochFor(set.id);
+    this.beginSaving(set.id, effCams[0], gen);
     try {
       const res = await this.postJson<ClipApiResponse>('/api/clip/auto-recent', {
         sessionId: s.camSessionId ?? s.id,
@@ -888,6 +1006,10 @@ class GymCamController {
         includeAudio: true,
         trackPolicy: policy,
       }, 120_000);
+      if (this.clipEpochFor(set.id) !== gen || !this.isLiveSetDone(s, se, set)) {
+        this.deleteReturnedClips(res);
+        return [];
+      }
       if (!res) {
         this.lastAutoClipReason = 'timeout';
         return [];
@@ -898,7 +1020,7 @@ class GymCamController {
       }
       return await this.persistClipsFromRes(s, se, set, res);
     } finally {
-      this.endSaving(set.id);
+      this.endSaving(set.id, gen);
     }
   }
 
