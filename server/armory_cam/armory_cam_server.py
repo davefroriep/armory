@@ -9745,6 +9745,59 @@ class ArmoryCamService:
             pass
         return 0
 
+    def _probe_clip_video_info(self, path: Path) -> dict[str, Any]:
+        info: dict[str, Any] = {
+            "duration": 0.0,
+            "size": int(path.stat().st_size) if path.is_file() else 0,
+            "bit_rate": 0,
+            "width": 0,
+            "height": 0,
+            "codec": "",
+            "pix_fmt": "",
+            "has_audio": False,
+        }
+        try:
+            res = subprocess.run(
+                [
+                    self.ffprobe,
+                    "-v",
+                    "error",
+                    "-show_entries",
+                    "format=duration,size,bit_rate:stream=codec_type,codec_name,width,height,pix_fmt,bit_rate",
+                    "-of",
+                    "json",
+                    str(path),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=8,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                data = json.loads(res.stdout)
+                fmt = data.get("format") or {}
+                if fmt.get("duration"):
+                    info["duration"] = float(fmt["duration"])
+                if fmt.get("size"):
+                    info["size"] = int(fmt["size"])
+                if fmt.get("bit_rate"):
+                    info["bit_rate"] = int(fmt["bit_rate"])
+                for st in data.get("streams") or []:
+                    ct = str(st.get("codec_type") or "").lower()
+                    if ct == "video" and not info["codec"]:
+                        info["codec"] = str(st.get("codec_name") or "").lower()
+                        info["pix_fmt"] = str(st.get("pix_fmt") or "").lower()
+                        info["width"] = int(st.get("width") or 0)
+                        info["height"] = int(st.get("height") or 0)
+                        if not info["bit_rate"] and st.get("bit_rate"):
+                            info["bit_rate"] = int(st["bit_rate"])
+                    elif ct == "audio":
+                        info["has_audio"] = True
+        except Exception:
+            pass
+        return info
+
     @staticmethod
     def _is_valid_clip_filename(name: str) -> bool:
         if not name or any(ch in name for ch in ("/", "\\", "*", "?", "[", "]", "\x00")):
@@ -10378,6 +10431,32 @@ class ArmoryCamService:
                         shutil.rmtree(d_sub, ignore_errors=True)
                 removed.append(sub_dir.name)
             active = active[:SHARE_MAX_ACTIVE]
+        cache_dir = self.shares_root / ".cache"
+        if cache_dir.is_dir():
+            cutoff_sec = (cur_ms / 1000.0) - SHARE_RETENTION_DAYS * 86_400.0
+            by_stem: dict[str, tuple[float, list[Path]]] = {}
+            for cp in list(cache_dir.iterdir()):
+                if not cp.is_file():
+                    continue
+                if cp.name.startswith(".tmp_"):
+                    cp.unlink(missing_ok=True)
+                    continue
+                try:
+                    mtime = cp.stat().st_mtime
+                except OSError:
+                    continue
+                if mtime < cutoff_sec:
+                    cp.unlink(missing_ok=True)
+                    continue
+                entry = by_stem.get(cp.stem)
+                if entry is None:
+                    by_stem[cp.stem] = (mtime, [cp])
+                else:
+                    by_stem[cp.stem] = (max(entry[0], mtime), entry[1] + [cp])
+            ordered_stems = sorted(by_stem.values(), key=lambda x: x[0], reverse=True)
+            for _mt, files in ordered_stems[40:]:
+                for cp in files:
+                    cp.unlink(missing_ok=True)
         return removed, active
 
     def prune_expired_shares(self, *, now_ms: int | None = None, push: bool | None = None) -> dict[str, Any]:
@@ -10448,106 +10527,220 @@ class ArmoryCamService:
         stage_dir = shares_base / f".tmp_{slug}_{uuid.uuid4().hex[:6]}"
         clips_dir = stage_dir / "clips"
         posters_dir = stage_dir / "posters"
+        cache_dir = shares_base / ".cache"
         clips_dir.mkdir(parents=True, exist_ok=True)
         posters_dir.mkdir(parents=True, exist_ok=True)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+
+        def _opt_sec(val: Any) -> float | None:
+            if val is None or val == "":
+                return None
+            try:
+                f = float(val)
+                return f if math.isfinite(f) and f >= 0.0 else None
+            except (TypeError, ValueError):
+                return None
+
+        jobs: list[dict[str, Any]] = []
+        skipped = 0
+        for item in raw_items:
+            if not isinstance(item, dict):
+                skipped += 1
+                continue
+            lan_url = str(item.get("lanUrl") or "").strip()
+            file_name = str(item.get("fileName") or "").strip()
+            src, _err, _code = self._resolve_clip_file(lan_url, file_name)
+            if src is None or not src.is_file():
+                skipped += 1
+                continue
+            t_start = _opt_sec(item.get("trimStartSec")) or 0.0
+            t_end_raw = _opt_sec(item.get("trimEndSec"))
+            t_end = t_end_raw if (t_end_raw is not None and t_end_raw > t_start + 0.25) else 0.0
+            idx = len(jobs) + 1
+            jobs.append({
+                "idx": idx,
+                "item": item,
+                "lan_url": lan_url,
+                "file_name": file_name,
+                "src": src,
+                "trim_start": t_start,
+                "trim_end": t_end,
+            })
+
+        if not jobs:
+            return {"ok": False, "error": "None of the selected clips exist on OptiPlex"}, 404
 
         vf_720 = "scale='min(1280,iw)':'min(720,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2"
-        processed: list[dict[str, Any]] = []
-        skipped = 0
-        total_items = len(raw_items)
-        try:
-            for idx, item in enumerate(raw_items, 1):
-                if not isinstance(item, dict):
-                    skipped += 1
-                    continue
-                lan_url = str(item.get("lanUrl") or "").strip()
-                file_name = str(item.get("fileName") or "").strip()
-                src, _err, _code = self._resolve_clip_file(lan_url, file_name)
-                if src is None or not src.is_file():
-                    skipped += 1
-                    continue
+        total_items = len(jobs)
+        done_lock = threading.Lock()
+        done_count = 0
+        if progress_cb:
+            progress_cb({
+                "stage": f"Preparing {total_items} clip{'s' if total_items != 1 else ''}…",
+                "clipDone": 0,
+                "clipTotal": total_items,
+            })
 
-                ex_name = str(item.get("exName") or "Lift").strip() or "Lift"
-                sub_label = str(item.get("subLabel") or f"Set {idx}").strip()
-                load_label = str(item.get("loadLabel") or "").strip()
-                rpe_label = str(item.get("rpe") or "").strip()
-                pr_label = str(item.get("prLabel") or "").strip()
+        def _process_one(job: dict[str, Any]) -> dict[str, Any]:
+            nonlocal done_count
+            idx = int(job["idx"])
+            item = job["item"]
+            src = Path(job["src"])
+            lan_url = str(job["lan_url"])
+            file_name = str(job["file_name"])
+            trim_start = float(job["trim_start"])
+            trim_end = float(job["trim_end"])
+            has_trim = (trim_start > 0.05) or (trim_end > 0.0)
 
-                if progress_cb:
-                    progress_cb({
-                        "stage": f"Encoding {idx} / {total_items} · {ex_name}",
-                        "clipDone": idx - 1,
-                        "clipTotal": total_items,
-                    })
+            ex_name = str(item.get("exName") or "Lift").strip() or "Lift"
+            sub_label = str(item.get("subLabel") or f"Set {idx}").strip()
+            load_label = str(item.get("loadLabel") or "").strip()
+            rpe_label = str(item.get("rpe") or "").strip()
+            pr_label = str(item.get("prLabel") or "").strip()
 
-                safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", src.stem).strip("_")[:48] or f"clip_{idx:02d}"
-                out_name = f"{idx:02d}_{safe_stem}.mp4"
-                poster_name = f"{idx:02d}_{safe_stem}.jpg"
-                out_clip = clips_dir / out_name
-                out_poster = posters_dir / poster_name
+            safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", src.stem).strip("_")[:48] or f"clip_{idx:02d}"
+            out_name = f"{idx:02d}_{safe_stem}.mp4"
+            poster_name = f"{idx:02d}_{safe_stem}.jpg"
+            out_clip = clips_dir / out_name
+            out_poster = posters_dir / poster_name
 
-                cmd = [
-                    self.ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
-                    "-i", str(src),
-                    "-map", "0:v:0",
-                ]
-                if include_audio:
-                    cmd += ["-map", "0:a:0?", "-c:a", "aac", "-b:a", "96k", "-ac", "1"]
+            src_st = src.stat()
+            ckey = hashlib.sha1(
+                f"{src.resolve()}|{src_st.st_mtime_ns}|{src_st.st_size}|{int(include_audio)}|{trim_start:.2f}|{trim_end:.2f}|v2".encode("utf-8")
+            ).hexdigest()[:16]
+            cache_mp4 = cache_dir / f"{ckey}.mp4"
+            cache_jpg = cache_dir / f"{ckey}.jpg"
+
+            if cache_mp4.is_file() and cache_mp4.stat().st_size > 0:
+                shutil.copy2(cache_mp4, out_clip)
+            else:
+                vinfo = self._probe_clip_video_info(src)
+                can_copy = (
+                    (not has_trim)
+                    and vinfo["codec"] == "h264"
+                    and vinfo["pix_fmt"] == "yuv420p"
+                    and 0 < vinfo["width"] <= 1280
+                    and 0 < vinfo["height"] <= 720
+                    and 0 < vinfo["bit_rate"] <= 1_450_000
+                    and vinfo["size"] <= 6_500_000
+                )
+                cmd = [self.ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
+                if has_trim and trim_start > 0.05:
+                    cmd += ["-ss", f"{trim_start:.3f}"]
+                cmd += ["-i", str(src)]
+                if has_trim and trim_end > 0.0:
+                    cmd += ["-t", f"{max(0.25, trim_end - trim_start):.3f}"]
+                if can_copy:
+                    cmd += ["-map", "0:v:0"]
+                    if include_audio and vinfo["has_audio"]:
+                        cmd += ["-map", "0:a:0?", "-c:a", "copy"]
+                    else:
+                        cmd += ["-an"]
+                    cmd += ["-c:v", "copy", "-movflags", "+faststart", str(out_clip)]
                 else:
-                    cmd += ["-an"]
-                cmd += [
-                    "-vf", vf_720,
-                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
-                    "-maxrate", "1200k", "-bufsize", "2400k",
-                    "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-                    str(out_clip),
-                ]
+                    cmd += ["-map", "0:v:0"]
+                    if include_audio:
+                        cmd += ["-map", "0:a:0?", "-c:a", "aac", "-b:a", "96k", "-ac", "1"]
+                    else:
+                        cmd += ["-an"]
+                    cmd += [
+                        "-vf", vf_720,
+                        "-c:v", "libx264", "-preset", "veryfast", "-threads", "2", "-crf", "24",
+                        "-maxrate", "1200k", "-bufsize", "2400k",
+                        "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                        str(out_clip),
+                    ]
                 enc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
                 if enc.returncode != 0 or not out_clip.is_file() or out_clip.stat().st_size == 0:
-                    return {"ok": False, "error": f"Video encode failed for {src.name}: {enc.stderr.strip()[:160]}"}, 500
+                    raise RuntimeError(f"Video encode failed for {src.name}: {enc.stderr.strip()[:160]}")
+                try:
+                    tmp_c = cache_dir / f".tmp_{ckey}_{uuid.uuid4().hex[:6]}.mp4"
+                    shutil.copy2(out_clip, tmp_c)
+                    tmp_c.replace(cache_mp4)
+                except Exception:
+                    pass
 
-                dur_sec = self._probe_duration_sec(out_clip) or max(1, int(round(float(item.get("durationSec") or 1))))
-                seek_sec = "1" if dur_sec >= 2 else "0"
-                subprocess.run(
-                    [self.ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
-                     "-ss", seek_sec, "-i", str(out_clip), "-frames:v", "1", "-q:v", "4", str(out_poster)],
-                    capture_output=True, text=True, timeout=30,
-                )
-                thumb_data_url = ""
-                if out_poster.is_file():
+            dur_sec = self._probe_duration_sec(out_clip) or max(1, int(round(float(item.get("durationSec") or 1))))
+            if cache_jpg.is_file() and cache_jpg.stat().st_size > 0:
+                shutil.copy2(cache_jpg, out_poster)
+            else:
+                reused_jpg: bytes | None = None
+                if not has_trim:
                     try:
-                        img_bgr = cv2.imread(str(out_poster))
-                        if img_bgr is not None and img_bgr.shape[1] > 0:
-                            ih, iw = img_bgr.shape[:2]
-                            if iw > 184:
-                                nh = max(1, int(round(ih * (184.0 / iw))))
-                                img_bgr = cv2.resize(img_bgr, (184, nh), interpolation=cv2.INTER_AREA)
-                            ok_enc, enc_buf = cv2.imencode(".jpg", img_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
-                            if ok_enc:
-                                thumb_data_url = f"data:image/jpeg;base64,{base64.b64encode(enc_buf.tobytes()).decode('ascii')}"
+                        reused_jpg = self.get_clip_thumb_jpeg(lan_url=lan_url, file_name=file_name, width=720)
                     except Exception:
-                        thumb_data_url = ""
-                sz_bytes = out_clip.stat().st_size
-                if progress_cb:
-                    progress_cb({
-                        "stage": f"Encoded {idx} / {total_items} · {ex_name}",
-                        "clipDone": idx,
-                        "clipTotal": total_items,
-                    })
-                processed.append({
-                    "num": f"{len(processed) + 1:02d}",
-                    "exName": ex_name,
-                    "subLabel": sub_label,
-                    "loadLabel": load_label,
-                    "rpe": rpe_label,
-                    "prLabel": pr_label,
-                    "srcRel": f"clips/{out_name}",
-                    "posterRel": f"posters/{poster_name}" if out_poster.is_file() else "",
-                    "thumbDataUrl": thumb_data_url,
-                    "durSec": int(dur_sec),
-                    "bytes": int(sz_bytes),
-                    "mb": round(sz_bytes / (1024 * 1024), 2),
+                        reused_jpg = None
+                if reused_jpg:
+                    out_poster.write_bytes(reused_jpg)
+                else:
+                    seek_sec = f"{max(0.0, dur_sec * 0.45):.2f}" if dur_sec >= 2 else "0"
+                    subprocess.run(
+                        [self.ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                         "-ss", seek_sec, "-i", str(out_clip), "-frames:v", "1", "-q:v", "4", str(out_poster)],
+                        capture_output=True, text=True, timeout=30,
+                    )
+                if out_poster.is_file() and out_poster.stat().st_size > 0:
+                    try:
+                        tmp_j = cache_dir / f".tmp_{ckey}_{uuid.uuid4().hex[:6]}.jpg"
+                        shutil.copy2(out_poster, tmp_j)
+                        tmp_j.replace(cache_jpg)
+                    except Exception:
+                        pass
+
+            thumb_data_url = ""
+            poster_w = 0
+            poster_h = 0
+            if out_poster.is_file():
+                try:
+                    img_bgr = cv2.imread(str(out_poster))
+                    if img_bgr is not None and img_bgr.shape[1] > 0:
+                        poster_h, poster_w = int(img_bgr.shape[0]), int(img_bgr.shape[1])
+                        if poster_w > 184:
+                            nh = max(1, int(round(poster_h * (184.0 / poster_w))))
+                            img_sm = cv2.resize(img_bgr, (184, nh), interpolation=cv2.INTER_AREA)
+                        else:
+                            img_sm = img_bgr
+                        ok_enc, enc_buf = cv2.imencode(".jpg", img_sm, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
+                        if ok_enc:
+                            thumb_data_url = f"data:image/jpeg;base64,{base64.b64encode(enc_buf.tobytes()).decode('ascii')}"
+                except Exception:
+                    thumb_data_url = ""
+
+            sz_bytes = out_clip.stat().st_size
+            with done_lock:
+                done_count += 1
+                cur_done = done_count
+            if progress_cb:
+                progress_cb({
+                    "stage": f"Prepared {cur_done} / {total_items} · {ex_name}",
+                    "clipDone": cur_done,
+                    "clipTotal": total_items,
                 })
+            return {
+                "num": f"{idx:02d}",
+                "exName": ex_name,
+                "subLabel": sub_label,
+                "loadLabel": load_label,
+                "rpe": rpe_label,
+                "prLabel": pr_label,
+                "srcRel": f"clips/{out_name}",
+                "posterRel": f"posters/{poster_name}" if out_poster.is_file() else "",
+                "posterW": poster_w,
+                "posterH": poster_h,
+                "thumbDataUrl": thumb_data_url,
+                "durSec": int(dur_sec),
+                "bytes": int(sz_bytes),
+                "mb": round(sz_bytes / (1024 * 1024), 2),
+            }
+
+        processed: list[dict[str, Any]] = []
+        try:
+            workers = max(1, min(3, total_items))
+            if workers == 1:
+                processed = [_process_one(jobs[0])]
+            else:
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    processed = list(pool.map(_process_one, jobs))
 
             if not processed:
                 return {"ok": False, "error": "None of the selected clips exist on OptiPlex"}, 404
@@ -10587,7 +10780,7 @@ class ArmoryCamService:
                         f'<div class="badges">{meta_badges}</div>'
                         f'</div>'
                         f'<div class="vid-wrap"><video {vid_attrs}{poster_attr} src="{html.escape(it["srcRel"])}"></video></div>'
-                        f'<div class="clip-foot"><span>Duration {it["durSec"]}s · {it["mb"]:.1f} MB</span>'
+                        f'<div class="clip-foot"><span>{it["durSec"]}s · {it["mb"]:.1f} MB</span>'
                         f'<a class="dl-link" href="{html.escape(it["srcRel"])}" download>↓ Clip</a></div>'
                         f'</article>'
                     )
@@ -10606,21 +10799,32 @@ class ArmoryCamService:
             exp_dt = datetime.fromtimestamp(expires_at_ms / 1000.0)
             exp_label = f"{exp_dt.strftime('%b')} {exp_dt.day}"
             public_url = f"{self._share_public_base_url}/{slug}/"
-            first_poster_rel = next((r["posterRel"] for r in processed if r.get("posterRel")), "")
-            og_img_tag = (
-                f'<meta property="og:image" content="{html.escape(public_url + first_poster_rel)}">\n'
-                if first_poster_rel
-                else ""
-            )
+            first_poster = next((r for r in processed if r.get("posterRel")), None)
+            og_img_tag = ""
+            if first_poster:
+                og_img_tag = (
+                    f'<meta property="og:image" content="{html.escape(public_url + first_poster["posterRel"])}">\n'
+                    f'<meta name="twitter:card" content="summary_large_image">\n'
+                )
+                if first_poster.get("posterW") and first_poster.get("posterH"):
+                    og_img_tag += (
+                        f'<meta property="og:image:width" content="{int(first_poster["posterW"])}">\n'
+                        f'<meta property="og:image:height" content="{int(first_poster["posterH"])}">\n'
+                    )
 
             audio_badge = "Audio On" if include_audio else "Audio Off"
             og_desc = " · ".join(
                 p for p in (date_label, summary_meta, f"{len(processed)} Clips", audio_badge) if p
             )
             subtitle_parts = [
-                p for p in (date_label, summary_meta, f"{len(processed)} Clips", f"{total_mb:.1f} MB", audio_badge, f"Auto-expires {exp_label}") if p
+                p for p in (date_label, summary_meta, f"{len(processed)} Clips", f"{total_mb:.1f} MB", audio_badge) if p
             ]
             page_title = f"{title} — Highlights"
+            play_all_btn = (
+                '<button class="spd" type="button" id="playAllBtn">▶ Play All</button>'
+                if len(processed) > 1
+                else ""
+            )
             html_doc = (
                 "<!DOCTYPE html>\n"
                 '<html lang="en">\n<head>\n<meta charset="utf-8">\n'
@@ -10664,33 +10868,71 @@ class ArmoryCamService:
                 "video{display:block;width:100%;max-height:460px;background:#000}\n"
                 ".clip-foot{display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--mut)}\n"
                 ".dl-link{color:var(--acc);text-decoration:none;font-weight:600}\n"
+                ".foot{margin-top:24px;text-align:center;color:var(--mut);font-size:12px}\n"
                 "</style>\n</head>\n<body>\n<main class=\"wrap\">\n"
                 '<header class="hero">'
                 '<div class="eyebrow">Armory Fit · Workout Highlights</div>'
                 f'<h1>{html.escape(title)}</h1>'
                 f'<div class="sub">{html.escape(" · ".join(subtitle_parts))}</div>'
                 '<div class="controls">'
+                f'{play_all_btn}'
                 '<button class="spd on" type="button" data-rate="1">1×</button>'
                 '<button class="spd" type="button" data-rate="1.5">1.5×</button>'
                 '<button class="spd" type="button" data-rate="2">2×</button>'
                 '</div></header>\n'
                 f'<nav class="nav-pills" aria-label="Jump to exercise">{nav_pills}</nav>\n'
                 f'{"".join(sections_html)}\n'
+                f'<footer class="foot">Auto-expires {html.escape(exp_label)} · Armory Fit Highlights</footer>\n'
                 "</main>\n<script>\n"
                 "(() => {\n"
                 "  let rate = 1;\n"
+                "  let playAll = false;\n"
                 "  const vids = () => [...document.querySelectorAll('video')];\n"
-                "  document.querySelectorAll('.spd').forEach((btn) => {\n"
+                "  const playAllBtn = document.getElementById('playAllBtn');\n"
+                "  const setPlayAll = (on) => {\n"
+                "    playAll = on;\n"
+                "    if (playAllBtn) {\n"
+                "      playAllBtn.classList.toggle('on', on);\n"
+                "      playAllBtn.textContent = on ? '⏸ Playing All' : '▶ Play All';\n"
+                "    }\n"
+                "  };\n"
+                "  if (playAllBtn) {\n"
+                "    playAllBtn.addEventListener('click', () => {\n"
+                "      const list = vids();\n"
+                "      if (!list.length) return;\n"
+                "      if (playAll) {\n"
+                "        setPlayAll(false);\n"
+                "        list.forEach((v) => { if (!v.paused) v.pause(); });\n"
+                "        return;\n"
+                "      }\n"
+                "      setPlayAll(true);\n"
+                "      const active = list.find((v) => !v.paused) || list[0];\n"
+                "      active.playbackRate = rate;\n"
+                "      active.closest('.clip-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });\n"
+                "      active.play().catch(() => {});\n"
+                "    });\n"
+                "  }\n"
+                "  document.querySelectorAll('.spd[data-rate]').forEach((btn) => {\n"
                 "    btn.addEventListener('click', () => {\n"
                 "      rate = Number(btn.dataset.rate || 1) || 1;\n"
-                "      document.querySelectorAll('.spd').forEach((b) => b.classList.toggle('on', b === btn));\n"
+                "      document.querySelectorAll('.spd[data-rate]').forEach((b) => b.classList.toggle('on', b === btn));\n"
                 "      vids().forEach((v) => { v.playbackRate = rate; });\n"
                 "    });\n"
                 "  });\n"
-                "  vids().forEach((v) => {\n"
+                "  vids().forEach((v, idx) => {\n"
                 "    v.addEventListener('play', () => {\n"
                 "      v.playbackRate = rate;\n"
                 "      vids().forEach((o) => { if (o !== v && !o.paused) o.pause(); });\n"
+                "    });\n"
+                "    v.addEventListener('ended', () => {\n"
+                "      if (!playAll) return;\n"
+                "      const list = vids();\n"
+                "      const next = list[idx + 1];\n"
+                "      if (!next) { setPlayAll(false); return; }\n"
+                "      next.currentTime = 0;\n"
+                "      next.playbackRate = rate;\n"
+                "      next.closest('.clip-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });\n"
+                "      next.play().catch(() => {});\n"
                 "    });\n"
                 "  });\n"
                 "})();\n"
@@ -10698,7 +10940,8 @@ class ArmoryCamService:
             )
             (stage_dir / "index.html").write_text(html_doc, encoding="utf-8")
 
-            manifest = {
+            disk_items = [{k: v for k, v in it.items() if k not in ("thumbDataUrl", "posterW", "posterH")} for it in processed]
+            manifest_disk = {
                 "ok": True,
                 "slug": slug,
                 "sessionId": session_id,
@@ -10716,32 +10959,22 @@ class ArmoryCamService:
                 "retentionDays": retention_days,
                 "shareUrl": f"/shares/{slug}/",
                 "publicUrl": public_url,
-                "items": processed,
+                "items": disk_items,
             }
-            (stage_dir / "share.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+            (stage_dir / "share.json").write_text(json.dumps(manifest_disk, indent=2), encoding="utf-8")
 
             if share_dir.exists():
                 shutil.rmtree(share_dir, ignore_errors=True)
             stage_dir.replace(share_dir)
 
-            drive_shares = self._shares_drive_dir()
-            if drive_shares is not None and drive_shares.parent.exists():
-                try:
-                    drive_shares.mkdir(parents=True, exist_ok=True)
-                    dst_drive = drive_shares / slug
-                    if dst_drive.exists():
-                        shutil.rmtree(dst_drive, ignore_errors=True)
-                    if dst_drive.exists():
-                        shutil.copytree(share_dir, dst_drive, dirs_exist_ok=True)
-                    else:
-                        shutil.copytree(share_dir, dst_drive)
-                    manifest["driveDir"] = str(dst_drive)
-                except Exception as exc:
-                    self.log.warning("Share Drive mirror failed (%s): %s", slug, exc)
-
             with self._share_publish_lock:
                 self._prune_expired_share_dirs_locked(now_ms=created_at_ms)
-            manifest["publicReady"] = bool(publish and self._share_public_base_url)
+
+            manifest = {
+                **manifest_disk,
+                "items": processed,
+                "publicReady": bool(publish and self._share_public_base_url),
+            }
 
             self.log.info(
                 "Share build complete: slug=%s clips=%d mb=%.2f publicReady=%s",
@@ -27168,7 +27401,20 @@ def create_app(service: ArmoryCamService) -> Flask:
 
     @app.get("/clips/<path:relpath>")
     def serve_clip(relpath: str) -> Response:
-        return _serve_mp4_from_root(service.clips_root, relpath)
+        clean = relpath.strip("/")
+        base = service.clips_root.resolve()
+        direct = (base / clean).resolve()
+        try:
+            direct.relative_to(base)
+        except ValueError:
+            return Response(status=403)
+        if direct.is_file():
+            return _serve_mp4_from_root(service.clips_root, clean)
+        resolved, _err, code = service._resolve_clip_file(lan_url=f"/clips/{clean}", file_name=Path(clean).name)
+        if resolved is None or not resolved.is_file():
+            return Response(status=code if code in (400, 403, 404) else 404)
+        rel_safe = resolved.relative_to(base).as_posix()
+        return _serve_mp4_from_root(service.clips_root, rel_safe)
 
     @app.get("/previews/<path:relpath>")
     def serve_preview(relpath: str) -> Response:

@@ -7,12 +7,29 @@ import type { Exercise, LiftSession, LiftSet, VideoMeta } from './types';
 
 export type ShareHighlightPreset = 'top' | 'work' | 'all';
 
+export interface ShareHighlightAngle {
+  videoId: string;
+  camera: string;
+  lanUrl: string;
+  fileName: string;
+  thumb: string;
+  durationSec: number;
+  bytes: number;
+  trimStartSec?: number;
+  trimEndSec?: number;
+  hasAudio?: boolean;
+}
+
 export interface ShareHighlightClip {
   key: string;
   exUid: string;
   setId: string;
   videoId: string;
   thumb: string;
+  camera?: string;
+  trimStartSec?: number;
+  trimEndSec?: number;
+  angles: ShareHighlightAngle[];
   exName: string;
   subLabel: string;
   loadLabel: string;
@@ -34,15 +51,44 @@ function formatLoadPill(set: LiftSet, ex: Exercise | undefined, unit: Unit): str
   return `${fmtNum(w)} ${unit} × ${set.r ?? 0}`;
 }
 
-function primaryShareVideo(set: LiftSet, videos: Map<string, VideoMeta>): VideoMeta | null {
-  let first: VideoMeta | null = null;
+function effectiveClipDurationSec(v: VideoMeta): number {
+  const tStart = typeof v.trimStartSec === 'number' && Number.isFinite(v.trimStartSec) && v.trimStartSec > 0 ? v.trimStartSec : 0;
+  const tEnd = typeof v.trimEndSec === 'number' && Number.isFinite(v.trimEndSec) && v.trimEndSec > tStart + 0.25 ? v.trimEndSec : null;
+  if (tEnd != null) return Math.max(1, Math.round(tEnd - tStart));
+  return Math.max(1, Math.round(v.durationSec || 30));
+}
+
+function shareableVideosForSet(set: LiftSet, videos: Map<string, VideoMeta>): ShareHighlightAngle[] {
+  const seen = new Set<string>();
+  const primary: ShareHighlightAngle[] = [];
+  const secondary: ShareHighlightAngle[] = [];
   for (const vid of set.vids ?? []) {
+    if (!vid || seen.has(vid)) continue;
     const m = videos.get(vid);
     if (!m || (!m.lanUrl && !m.fileName)) continue;
-    if (m.source === 'gymcam' && m.lanUrl) return m;
-    if (!first) first = m;
+    seen.add(vid);
+    const angle: ShareHighlightAngle = {
+      videoId: m.id,
+      camera: (m.camera || '').trim() || `Angle ${primary.length + secondary.length + 1}`,
+      lanUrl: m.lanUrl || '',
+      fileName: m.fileName || '',
+      thumb: m.thumb || '',
+      durationSec: effectiveClipDurationSec(m),
+      bytes: Number(m.bytes || 0),
+      ...(typeof m.trimStartSec === 'number' && Number.isFinite(m.trimStartSec) && m.trimStartSec > 0 ? { trimStartSec: m.trimStartSec } : {}),
+      ...(typeof m.trimEndSec === 'number' && Number.isFinite(m.trimEndSec) && m.trimEndSec > 0 ? { trimEndSec: m.trimEndSec } : {}),
+      ...(m.hasAudio !== undefined ? { hasAudio: m.hasAudio } : {}),
+    };
+    if (m.source === 'gymcam' && m.lanUrl) primary.push(angle);
+    else secondary.push(angle);
   }
-  return first;
+  return [...primary, ...secondary];
+}
+
+/** Honest duration-based share bundle size estimate in MB. */
+export function estimateShareMb(clips: Pick<ShareHighlightClip, 'durationSec'>[], includeAudio: boolean): number {
+  const mbPerSec = includeAudio ? 0.13 : 0.11;
+  return clips.reduce((sum, c) => sum + Math.max(1, c.durationSec) * mbPerSec, 0);
 }
 
 /** Collect every shareable filmed set in session order with preset-driven default selection. */
@@ -65,8 +111,8 @@ export function selectHighlightClips(
   for (const se of s.exs) {
     const ex = exOf(se.exId);
     const filmed = se.sets
-      .map((set, idx) => ({ set, idx, vid: primaryShareVideo(set, videos) }))
-      .filter((x): x is { set: LiftSet; idx: number; vid: VideoMeta } => Boolean(x.vid && x.set.done));
+      .map((set, idx) => ({ set, idx, angles: shareableVideosForSet(set, videos) }))
+      .filter((x) => x.angles.length > 0 && x.set.done);
     if (!filmed.length) continue;
 
     const totalWork = se.sets.filter((x) => x.kind !== 'w').length;
@@ -91,6 +137,7 @@ export function selectHighlightClips(
       if (set.kind !== 'w') workIdx++;
       const entry = filmed.find((x) => x.set.id === set.id);
       if (!entry) continue;
+      const lead = entry.angles[0];
       const isWork = set.kind !== 'w';
       const isTop = set.id === topId;
       const baseLbl = set.kind === 'w'
@@ -107,17 +154,21 @@ export function selectHighlightClips(
         key: `${se.uid}:${set.id}`,
         exUid: se.uid,
         setId: set.id,
-        videoId: entry.vid.id,
-        thumb: entry.vid.thumb || '',
+        videoId: lead.videoId,
+        thumb: lead.thumb,
+        camera: lead.camera,
+        ...(lead.trimStartSec != null ? { trimStartSec: lead.trimStartSec } : {}),
+        ...(lead.trimEndSec != null ? { trimEndSec: lead.trimEndSec } : {}),
+        angles: entry.angles,
         exName: ex?.name || se.exId,
         subLabel,
         loadLabel: formatLoadPill(set, ex, unit),
         ...(set.rpe ? { rpe: String(set.rpe) } : {}),
         ...(pr ? { prLabel: `${pr.n}RM` } : {}),
-        lanUrl: entry.vid.lanUrl || '',
-        fileName: entry.vid.fileName || '',
-        durationSec: Math.max(1, Math.round(entry.vid.durationSec || 30)),
-        bytes: Number(entry.vid.bytes || 0),
+        lanUrl: lead.lanUrl,
+        fileName: lead.fileName,
+        durationSec: lead.durationSec,
+        bytes: lead.bytes,
         isTop,
         isWork,
         selected,

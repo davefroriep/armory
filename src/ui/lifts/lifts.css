@@ -611,7 +611,9 @@ body.dock-open .restbar { bottom: calc(63px + var(--sab)); }
 .sc-wrap { display: grid; place-items: center; min-height: 120px; }
 .sc-img { width: 100%; max-height: 56dvh; object-fit: contain; border-radius: 14px; }
 .sc-load { padding: 40px; }
-.shl-presets { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 10px; }
+.shl-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 4px; }
+.shl-head .sh-title { margin: 0; }
+.shl-presets { display: flex; gap: 8px; flex-wrap: wrap; margin: 2px 0 8px; }
 .shl-preview { background: #0b111b; border: 1px solid rgba(30, 155, 255, .35); border-radius: 12px; padding: 10px; margin: 0 0 10px; display: flex; flex-direction: column; gap: 8px; }
 .shl-pv-head { display: flex; align-items: center; gap: 8px; }
 .shl-pv-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
@@ -619,15 +621,19 @@ body.dock-open .restbar { bottom: calc(63px + var(--sab)); }
 .shl-pv-title small { font-size: .74rem; color: var(--mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .shl-pv-inc { padding: 5px 10px; font-size: .74rem; flex: none; }
 .shl-pv-close { appearance: none; border: 1px solid #263142; background: #121a26; color: var(--fg); width: 28px; height: 28px; border-radius: 8px; font-size: .85rem; cursor: pointer; display: grid; place-items: center; flex: none; }
+.shl-pv-angles { display: flex; gap: 6px; flex-wrap: wrap; }
+.shl-pv-angles .chipbtn { padding: 4px 9px; font-size: .72rem; }
 .shl-pv-stage { position: relative; background: #000; border-radius: 9px; overflow: hidden; border: 1px solid #1b2432; }
 .shl-pv-vid { display: block; width: 100%; max-height: 210px; background: #000; }
 .shl-pv-busy { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; padding: 8px; text-align: center; background: rgba(7, 11, 17, .68); font-size: .8rem; color: var(--fg); }
 .shl-pv-busy[hidden] { display: none; }
-.shl-pv-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.shl-pv-spds { display: flex; gap: 6px; }
-.shl-pv-bar .chipbtn { padding: 4px 10px; font-size: .74rem; }
-.shl-list { display: flex; flex-direction: column; gap: 10px; max-height: 44dvh; overflow-y: auto; padding-right: 2px; }
-.shl-list.has-preview { max-height: 28dvh; }
+.shl-pv-bar { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.shl-pv-nav { display: flex; align-items: center; gap: 4px; }
+.shl-pv-idx { font-size: .74rem; color: var(--mut); font-variant-numeric: tabular-nums; min-width: 34px; text-align: center; }
+.shl-pv-spds { display: flex; gap: 5px; }
+.shl-pv-bar .chipbtn { padding: 4px 9px; font-size: .74rem; }
+.shl-list { display: flex; flex-direction: column; gap: 10px; max-height: 48dvh; overflow-y: auto; padding-right: 2px; }
+.shl-list.has-preview { max-height: 29dvh; }
 .shl-ex { background: var(--card); border: 1px solid #1f2630; border-radius: 12px; padding: 10px 12px; }
 .shl-ex-h { font-size: .78rem; font-weight: 800; letter-spacing: .04em; color: var(--blue); text-transform: uppercase; margin-bottom: 6px; }
 .shl-row { display: flex; align-items: center; gap: 10px; padding: 7px 0; border-top: 1px solid #1a212b; font-size: .88rem; }
@@ -646,17 +652,14 @@ body.dock-open .restbar { bottom: calc(63px + var(--sab)); }
 .shl-row-top small, .shl-row-sub { color: var(--mut); font-size: .76rem; }
 .shl-row-top small { white-space: nowrap; flex: none; }
 .shl-row-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.shl-sound { display: flex; align-items: center; gap: 10px; background: var(--card); border: 1px solid #1f2630; border-radius: 12px; padding: 11px 12px; margin: 10px 0 8px; cursor: pointer; }
-.shl-sound span { display: flex; flex-direction: column; gap: 2px; font-size: .9rem; font-weight: 700; }
-.shl-sound small { color: var(--mut); font-size: .74rem; font-weight: 500; }
-.shl-meta { color: var(--mut); font-size: .8rem; text-align: center; margin: 4px 0 10px; }
-.shl-result { background: rgba(30, 155, 255, .08); border: 1px solid rgba(30, 155, 255, .35); border-radius: 12px; padding: 12px; margin: 8px 0 12px; display: flex; flex-direction: column; gap: 8px; }
-.shl-url { font-size: .8rem; color: #7cc4ff; word-break: break-all; font-family: ui-monospace, monospace; }
-.shl-thumbs { display: flex; gap: 8px; overflow-x: auto; padding: 2px 0; scrollbar-width: none; }
-.shl-thumbs::-webkit-scrollbar { display: none; }
-.shl-th { flex: none; width: 92px; display: flex; flex-direction: column; gap: 3px; text-decoration: none; color: var(--fg); }
-.shl-th img { width: 92px; height: 64px; object-fit: cover; border-radius: 8px; background: #000; border: 1px solid #1f2937; }
-.shl-th small { font-size: .68rem; color: var(--mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shl-sound { display: flex; align-items: center; gap: 10px; background: var(--card); border: 1px solid #1f2630; border-radius: 12px; padding: 9px 12px; margin: 8px 0 6px; cursor: pointer; font-size: .88rem; font-weight: 700; }
+.shl-meta { color: var(--mut); font-size: .78rem; text-align: center; margin: 2px 0 8px; }
+.shl-result { background: rgba(30, 155, 255, .08); border: 1px solid rgba(30, 155, 255, .35); border-radius: 12px; padding: 12px; margin: 8px 0 4px; display: flex; flex-direction: column; gap: 8px; }
+.shl-res-top { display: flex; flex-direction: column; gap: 2px; }
+.shl-res-top small { color: var(--mut); font-size: .76rem; }
+.shl-url-row { display: flex; align-items: center; gap: 8px; background: rgba(7, 11, 17, .55); border: 1px solid #1e293b; border-radius: 8px; padding: 6px 8px; }
+.shl-url { flex: 1; min-width: 0; font-size: .74rem; color: #7cc4ff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-family: ui-monospace, monospace; }
+.shl-copy { padding: 3px 9px; font-size: .72rem; flex: none; }
 .shl-res-acts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 
 /* ---------- progress ---------- */

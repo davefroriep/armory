@@ -26,7 +26,7 @@ import { PHASE1_EXERCISE_CAMS, PHASE1_ROUTINES, SEED_EX_ROWS, matchRoutineByTitl
 import { applyCamsAndSmithRdlMigration } from '../src/lifts/store';
 import { KG_PER_LB, fmtNum, fromDisplay, stepsFor, toDisplay } from '../src/lifts/settings';
 import { gymCam } from '../src/lifts/gymCam';
-import { selectHighlightClips } from '../src/lifts/share';
+import { estimateShareMb, selectHighlightClips } from '../src/lifts/share';
 import { lifts } from '../src/lifts/store';
 import { updateSettings } from '../src/store/settings';
 import { condenseSets, intervalsDescription, shortLine } from '../src/lifts/summary';
@@ -1310,7 +1310,7 @@ describe('Wave 2 lifting logic & PR parity', () => {
     const se = buildExercise('lat-pulldown', 3, null);
     se.sets[0] = { id: 's-w', kind: 'w', w: lb(90), r: 10, done: true, vids: ['v-w'] };
     se.sets[1] = { id: 's-1', kind: 'n', w: lb(130), r: 12, rpe: 8, done: true, vids: ['v-1'] };
-    se.sets[2] = { id: 's-2', kind: 'n', w: lb(140), r: 12, rpe: 9, done: true, vids: ['v-2'] };
+    se.sets[2] = { id: 's-2', kind: 'n', w: lb(140), r: 12, rpe: 9, done: true, vids: ['v-2', 'v-2b'] };
     const sess: LiftSession = {
       id: 'sess-share-test',
       name: 'Upper 2',
@@ -1326,7 +1326,8 @@ describe('Wave 2 lifting logic & PR parity', () => {
     const vids = new Map<string, import('../src/lifts/types').VideoMeta>([
       ['v-w', { id: 'v-w', sessionId: sess.id, exId: se.exId, setId: 's-w', ms: 1, mime: 'video/mp4', bytes: 5_000_000, thumb: '', source: 'gymcam', lanUrl: '/clips/2026-12-01/warm.mp4', fileName: 'warm.mp4', durationSec: 25 }],
       ['v-1', { id: 'v-1', sessionId: sess.id, exId: se.exId, setId: 's-1', ms: 2, mime: 'video/mp4', bytes: 6_000_000, thumb: '', source: 'gymcam', lanUrl: '/clips/2026-12-01/set1.mp4', fileName: 'set1.mp4', durationSec: 40 }],
-      ['v-2', { id: 'v-2', sessionId: sess.id, exId: se.exId, setId: 's-2', ms: 3, mime: 'video/mp4', bytes: 8_000_000, thumb: 'data:image/jpeg;base64,/9j/set2', source: 'gymcam', lanUrl: '/clips/2026-12-01/set2.mp4', fileName: 'set2.mp4', durationSec: 55 }],
+      ['v-2', { id: 'v-2', sessionId: sess.id, exId: se.exId, setId: 's-2', ms: 3, mime: 'video/mp4', bytes: 8_000_000, thumb: 'data:image/jpeg;base64,/9j/set2', source: 'gymcam', camera: 'Rack Cam', lanUrl: '/clips/2026-12-01/set2.mp4', fileName: 'set2.mp4', durationSec: 55, trimStartSec: 5, trimEndSec: 25 }],
+      ['v-2b', { id: 'v-2b', sessionId: sess.id, exId: se.exId, setId: 's-2', ms: 4, mime: 'video/mp4', bytes: 7_000_000, thumb: '', source: 'gymcam', camera: 'Smith Wide', lanUrl: '/clips/2026-12-01/set2_wide.mp4', fileName: 'set2_wide.mp4', durationSec: 55 }],
     ]);
 
     const topOnly = selectHighlightClips(sess, 'top', { unit: 'lb', exOf: (id) => LIBRARY_BY_ID.get(id)!, prs: new Map(), videos: vids });
@@ -1334,6 +1335,12 @@ describe('Wave 2 lifting logic & PR parity', () => {
     const topClip = topOnly.find((x) => x.setId === 's-2');
     expect(topClip?.videoId).toBe('v-2');
     expect(topClip?.thumb).toBe('data:image/jpeg;base64,/9j/set2');
+    expect(topClip?.durationSec).toBe(20);
+    expect(topClip?.trimStartSec).toBe(5);
+    expect(topClip?.trimEndSec).toBe(25);
+    expect(topClip?.angles.map((a) => a.camera)).toEqual(['Rack Cam', 'Smith Wide']);
+    expect(estimateShareMb([{ durationSec: 20 }], false)).toBeCloseTo(2.2, 2);
+    expect(estimateShareMb([{ durationSec: 20 }], true)).toBeCloseTo(2.6, 2);
     expect(gymCam.clipThumbUrl('/clips/2026-12-01/set2.mp4', 200)).toContain('lanUrl=%2Fclips%2F2026-12-01%2Fset2.mp4');
     expect(gymCam.clipThumbUrl('', 200, 'set2.mp4')).toContain('file=set2.mp4');
     expect(gymCam.clipThumbUrl('')).toBe('');
@@ -1373,9 +1380,11 @@ describe('Wave 2 lifting logic & PR parity', () => {
         sessionId: sess.id,
         title: 'Upper 2',
         includeAudio: false,
-        items: [{ exName: 'Lat Pulldown', subLabel: 'Set 2 / 2 · Top Set', loadLabel: '140 lb × 12', lanUrl: '/clips/2026-12-01/set2.mp4' }],
+        items: [{ exName: 'Lat Pulldown', subLabel: 'Set 2 / 2 · Top Set', loadLabel: '140 lb × 12', lanUrl: '/clips/2026-12-01/set2.mp4', trimStartSec: 5, trimEndSec: 25 }],
       });
       expect(rOff?.includeAudio).toBe(false);
+      expect((bodies[0] as { items: { trimStartSec?: number; trimEndSec?: number }[] }).items[0].trimStartSec).toBe(5);
+      expect((bodies[0] as { items: { trimStartSec?: number; trimEndSec?: number }[] }).items[0].trimEndSec).toBe(25);
       expect(rOff?.shareUrl).toContain('/shares/upper-2-test/');
       expect(rOff?.publicUrl).toBe('https://optiplex.tail985e99.ts.net:8443/shares/upper-2-test/');
       expect(rOff?.publicReady).toBe(true);

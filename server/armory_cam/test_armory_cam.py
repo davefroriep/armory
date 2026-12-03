@@ -4106,6 +4106,14 @@ class ArmoryCamTests(unittest.TestCase):
             r_esc = client.get("/shares/upper2-demo/../../secret")
             self.assertIn(r_esc.status_code, (403, 404))
 
+            # /clips/<fileName> fallback resolves across date subfolders cleanly
+            day_dir = svc.clips_root / "2026-12-02"
+            day_dir.mkdir(parents=True, exist_ok=True)
+            (day_dir / "demo_fallback.mp4").write_bytes(b"ABCDEF0123456789")
+            r_clip = client.get("/clips/demo_fallback.mp4", headers={"Range": "bytes=6-9"})
+            self.assertEqual(r_clip.status_code, 206)
+            self.assertEqual(r_clip.data, b"0123")
+
             self.assertEqual(svc.check_calibration_milestones(), [])
         finally:
             svc.stop_background()
@@ -4238,24 +4246,36 @@ class ArmoryCamTests(unittest.TestCase):
             app = ac.create_app(svc)
             client = app.test_client()
 
-            # Publish two shares via Tailscale Funnel base URL (instant, zero git repo)
+            # Publish two shares via Tailscale Funnel base URL (instant, zero git repo) + verify Play All, OG/Twitter, trim & cache
             r1 = client.post("/api/shares/create", json={
                 "sessionId": "s1",
                 "slug": "old-lift",
                 "title": "Old Lift",
                 "retentionDays": 1,
-                "items": [{"exName": "Squat", "subLabel": "Top Set", "loadLabel": "315 lb × 5", "lanUrl": f"/clips/2026-12-02/{clip_name}"}],
+                "items": [
+                    {"exName": "Squat", "subLabel": "Set 1", "loadLabel": "315 lb × 5", "lanUrl": f"/clips/2026-12-02/{clip_name}"},
+                    {"exName": "Squat", "subLabel": "Set 2 (Trimmed)", "loadLabel": "315 lb × 3", "lanUrl": f"/clips/2026-12-02/{clip_name}", "trimStartSec": 0.2, "trimEndSec": 1.0},
+                ],
             })
             self.assertEqual(r1.status_code, 200, r1.data)
             d1 = r1.get_json()
             self.assertTrue(d1["publicReady"])
             self.assertEqual(d1["publicUrl"], f"{ac.SHARE_PUBLIC_BASE_URL}/old-lift/")
             self.assertTrue(d1["items"][0]["thumbDataUrl"].startswith("data:image/jpeg;base64,"))
+            self.assertEqual(d1["items"][1]["durSec"], 1)
             self.assertGreater(d1["expiresAtMs"], d1["createdAtMs"])
             idx_html = (svc.shares_root / "old-lift" / "index.html").read_text(encoding="utf-8")
             self.assertIn('name="robots" content="noindex, nofollow"', idx_html)
             self.assertIn(f'property="og:image" content="{ac.SHARE_PUBLIC_BASE_URL}/old-lift/posters/', idx_html)
+            self.assertIn('name="twitter:card" content="summary_large_image"', idx_html)
+            self.assertIn('property="og:image:width"', idx_html)
+            self.assertIn('id="playAllBtn"', idx_html)
             self.assertIn("Auto-expires", idx_html)
+
+            # share.json on disk must NOT store bloated thumbDataUrl, and .cache should be populated
+            disk_json = json.loads((svc.shares_root / "old-lift" / "share.json").read_text(encoding="utf-8"))
+            self.assertNotIn("thumbDataUrl", disk_json["items"][0])
+            self.assertGreaterEqual(len(list((svc.shares_root / ".cache").glob("*.mp4"))), 2)
 
             r2 = client.post("/api/shares/create", json={
                 "sessionId": "s2",

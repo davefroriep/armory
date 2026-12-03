@@ -108,6 +108,8 @@ export interface SharePageItemInput {
   lanUrl: string;
   fileName?: string;
   durationSec?: number;
+  trimStartSec?: number;
+  trimEndSec?: number;
 }
 
 export interface CreateSharePageRequest {
@@ -1429,7 +1431,7 @@ class GymCamController {
   async createSharePageWithProgress(
     req: CreateSharePageRequest,
     onProgress?: (st: ShareJobStatus) => void,
-    pollMs = 1100,
+    pollMs = 300,
   ): Promise<CreateSharePageResult | null> {
     if (!this.online || !req.items.length || typeof fetch === 'undefined' || typeof AbortController === 'undefined') return null;
     const emptyErr = (msg: string): CreateSharePageResult => ({
