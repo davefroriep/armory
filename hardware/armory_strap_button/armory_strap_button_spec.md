@@ -1,5 +1,7 @@
 # ArmoryClicker Polar Soap-Bar Pod Family — Master Engineering Spec (`Rev v3.11` — Closed North C6 Pocket Wall, Watch-Lug Rails & `1.90 mm` Strap-Entry Ramp)
 
+> **Audio, Firmware (`Rev v3.2.5`), Server DSP & Benchmark Ledger:** See [ARMORY_CLICKER_MASTER_REFERENCE.md](../../docs/ARMORY_CLICKER_MASTER_REFERENCE.md) for the complete electrical/acoustic/ASR reference and settled benchmark table.
+
 ## Executive Summary
 
 **ArmoryClicker (`Rev v3.11` — `armoryclicker_v311_base.step` & `armoryclicker_v311_lid.step`)** refines the `v3.10` watch-lug enclosure (`48.80 × 38.60 mm`, **`69.20 mm`** lug-to-lug, `10.70 mm` mated height) by scoping the `1.00 mm` `DIV1` wirepath saddle drop (`Z = 6.20 → 5.20 mm`) strictly to the **middle `2/3` of the XIAO ESP32-C6 pocket (`Y = -13.03..+1.23 mm`)**, so the divider rises back to full `6.20 mm` height at `Y = +1.23 mm` (`3.57 mm` BEFORE the north end of the C6 pocket at `+4.795 mm`) and closes the C6 pocket cleanly at full height on both ends. Retains the `v3.10` **watch-lug strap wing architecture** (`4.70 → 3.30 mm` straight-taper lugs flanking a recessed `3.00 × 2.15 mm` crossbar), the **`1.90 mm × 45°` + `R = 1.20 mm` rolled under-case pod strap-entry bevel**, `SLOT_GAP = 0.34 mm`, and `180°` flipped `"ARMORY"` / `"v3.11"` Lid debossing.
