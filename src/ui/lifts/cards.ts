@@ -62,23 +62,28 @@ export async function openShareCard(s: LiftSession): Promise<void> {
   sh.body.querySelector('[data-ok]')!.addEventListener('click', () => sh.close());
   let blob: Blob;
   try {
-    const meta = await getMeta(s.id);
-    const hr = meta ? hrSummary(meta, await getSamples(s.id)) : null;
+    const [meta, samples] = await Promise.all([getMeta(s.id), getSamples(s.id)]);
+    const hr = meta ? hrSummary(meta, samples) : null;
     blob = await renderShareCard(s, hr?.has ? { avg: hr.avg, max: hr.max } : undefined);
   } catch (e) {
     wrap.innerHTML = `<div class="empty">${esc((e as Error).message)}</div>`;
     return;
   }
+  if (!document.body.contains(sh.el)) return;
   const url = URL.createObjectURL(blob);
   wrap.innerHTML = `<img class="sc-img" src="${url}" alt="Lift card">`;
   btn.disabled = false;
   const name = `lift-${new Date(s.startMs).toISOString().slice(0, 10)}-${s.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`;
   btn.addEventListener('click', async () => {
+    if (btn.disabled) return;
+    btn.disabled = true;
     try {
       const r = await shareImage(blob, name, `${s.name} · Armory Fit`);
       if (r === 'saved') toast('Card saved to downloads');
     } catch (e) {
       if ((e as Error).name !== 'AbortError') toast('Could not share the card');
+    } finally {
+      if (document.body.contains(sh.el)) btn.disabled = false;
     }
   });
   const obs = new MutationObserver(() => { if (!document.body.contains(sh.el)) { URL.revokeObjectURL(url); obs.disconnect(); } });

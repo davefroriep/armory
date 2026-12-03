@@ -26,8 +26,9 @@ export function summaryScreen(root: HTMLElement, args: string[]): () => void {
     }
     const unit = liftSettings().unit;
     const st = sessionStats(s, lifts.exOrStub);
-    const prs = sessionPRs(s, lifts.prs());
-    const prLines = s.exs.flatMap((e) => e.sets.filter((x) => lifts.prs().has(x.id)).map((x) => ({ e, x, h: lifts.prs().get(x.id)! })));
+    const prsMap = lifts.prs();
+    const prs = sessionPRs(s, prsMap);
+    const prLines = s.exs.flatMap((e) => e.sets.filter((x) => prsMap.has(x.id)).map((x) => ({ e, x, h: prsMap.get(x.id)! })));
 
     root.innerHTML = `<main class="page summary">
       <h1 class="sum-title">${esc(s.name)}</h1>
@@ -55,9 +56,11 @@ export function summaryScreen(root: HTMLElement, args: string[]): () => void {
 
     const q = <T extends HTMLElement>(id: string): T | null => root.querySelector<T>('#' + id);
 
+    let alive = true;
     // heart-rate zones (if a strap was connected)
     void (async () => {
       const samples = await getSamples(s.id);
+      if (!alive) return;
       const hrs = samples.filter((x) => x.hr > 30);
       if (hrs.length < 30) return;
       const max = getSettings().hrMax;
@@ -70,7 +73,6 @@ export function summaryScreen(root: HTMLElement, args: string[]): () => void {
       if (el) el.innerHTML = `<section class="card zones"><div class="card-h"><span>HEART RATE · AVG ${avg} · MAX ${Math.max(...hrs.map((x) => x.hr))}</span></div>${bars}</section>`;
     })();
 
-    let alive = true;
     const paintSync = async (): Promise<void> => {
       const m = await getMeta(s.id);
       const box = q('sync');
@@ -113,9 +115,36 @@ export function summaryScreen(root: HTMLElement, args: string[]): () => void {
         void resyncSession(s.id).then(() => paintSync());
         return;
       }
-      if (t.closest('[data-retry]')) { await retryPending(); void paintSync(); return; }
-      if (t.closest('#shareHighlights')) return void (await openShareHighlightsSheet(s));
-      if (t.closest('#share')) return void (await openShareCard(s));
+      const retryBtn = t.closest<HTMLButtonElement>('[data-retry]');
+      if (retryBtn) {
+        if (retryBtn.disabled) return;
+        retryBtn.disabled = true;
+        retryBtn.textContent = 'Syncing…';
+        try {
+          await retryPending();
+          if (alive) void paintSync();
+        } finally {
+          if (alive && retryBtn.isConnected) {
+            retryBtn.disabled = false;
+            retryBtn.textContent = 'Retry now';
+          }
+        }
+        return;
+      }
+      const shBtn = t.closest<HTMLButtonElement>('#shareHighlights');
+      if (shBtn) {
+        if (shBtn.disabled) return;
+        shBtn.disabled = true;
+        try { await openShareHighlightsSheet(s); } finally { if (alive && shBtn.isConnected) shBtn.disabled = false; }
+        return;
+      }
+      const scBtn = t.closest<HTMLButtonElement>('#share');
+      if (scBtn) {
+        if (scBtn.disabled) return;
+        scBtn.disabled = true;
+        try { await openShareCard(s); } finally { if (alive && scBtn.isConnected) scBtn.disabled = false; }
+        return;
+      }
       if (t.closest('#asday')) {
         const name = await promptSheet('Save as a day', s.name === 'Custom Workout' ? '' : s.name, 'Upper 1, Lower 2…');
         if (!name) return;

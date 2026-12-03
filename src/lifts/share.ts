@@ -65,7 +65,7 @@ function shareableVideosForSet(set: LiftSet, videos: Map<string, VideoMeta>): Sh
   for (const vid of set.vids ?? []) {
     if (!vid || seen.has(vid)) continue;
     const m = videos.get(vid);
-    if (!m || (!m.lanUrl && !m.fileName)) continue;
+    if (!m || (!m.lanUrl && !(m.source === 'gymcam' && m.fileName))) continue;
     seen.add(vid);
     const angle: ShareHighlightAngle = {
       videoId: m.id,

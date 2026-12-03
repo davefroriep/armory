@@ -12,9 +12,11 @@ import { playVideo } from './video';
 /** Progress = a few honest numbers: weekly sets per muscle, consistency, your best lifts, PRs, clips. */
 export function progressScreen(root: HTMLElement): () => void {
   return mount(() => {
+    let dead = false;
     let off = 0;
 
     const paint = (): void => {
+      if (dead) return;
       const unit = liftSettings().unit;
       const exOf = lifts.exOrStub;
       const sessions = lifts.finished();
@@ -64,7 +66,7 @@ export function progressScreen(root: HTMLElement): () => void {
       const prs = lifts.prs();
       const recent: { ms: number; exId: string; n: number; kg: number; vid?: string }[] = [];
       for (const s of [...sessions].reverse()) {
-        for (const e of s.exs) for (const set of e.sets) { const h = prs.get(set.id); if (h) recent.push({ ms: s.startMs, exId: e.exId, n: h.n, kg: h.kg, vid: set.vids?.[0] }); }
+        for (const e of s.exs) for (const set of e.sets) { const h = prs.get(set.id); if (h) recent.push({ ms: s.startMs, exId: e.exId, n: h.n, kg: h.kg, vid: (set.vids ?? []).find((vidId) => lifts.videos.has(vidId)) }); }
         if (recent.length >= 8) break;
       }
       const prHtml = recent.slice(0, 8).map((r) => {
@@ -100,6 +102,6 @@ export function progressScreen(root: HTMLElement): () => void {
       if (p) await playVideo(p.dataset.play!);
     });
     const offStore = lifts.changed.on(paint);
-    return () => { offClock(); offStore(); };
+    return () => { dead = true; offClock(); offStore(); };
   });
 }

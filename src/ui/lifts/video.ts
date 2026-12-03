@@ -361,12 +361,20 @@ async function openNativeVideoPickerSheet(t: VideoTarget): Promise<VideoMeta | n
 
       const vid = box.querySelector<HTMLVideoElement>('#vpickVid');
       if (vid) {
+        const genAtRender = previewGen;
         const onSync = () => syncPickScrub();
         vid.addEventListener('loadedmetadata', onSync);
         vid.addEventListener('timeupdate', onSync);
         vid.addEventListener('play', onSync);
         vid.addEventListener('pause', onSync);
         vid.addEventListener('ended', onSync);
+        vid.addEventListener('error', () => {
+          if (genAtRender === previewGen && !done && entries[selectedIdx] === entry && previewUrl) {
+            previewUrl = '';
+            previewErr = 'Inline preview unavailable — tap Link This Clip to attach it.';
+            renderPreview();
+          }
+        });
       }
       syncPickScrub();
     };
@@ -807,6 +815,13 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
         const blob = await res.blob();
         if (!blob.size || ctrl.signal.aborted || !previewAudioOn || !previewAudioEl) return;
         const blobUrl = URL.createObjectURL(blob);
+        while (previewAudioBlobs.size >= 6) {
+          const oldest = previewAudioBlobs.keys().next().value;
+          if (oldest === undefined) break;
+          const oldUrl = previewAudioBlobs.get(oldest);
+          if (oldUrl) URL.revokeObjectURL(oldUrl);
+          previewAudioBlobs.delete(oldest);
+        }
         previewAudioBlobs.set(key, blobUrl);
         previewAudioKey = key;
         previewAudioEl.src = blobUrl;
@@ -1471,6 +1486,7 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
   sh.body.addEventListener('pointerup', endScrubDrag);
   sh.body.addEventListener('pointercancel', endScrubDrag);
 
+  let pickingBusy = false;
   sh.body.querySelectorAll<HTMLInputElement>('[data-vinp]').forEach((inp) => {
     const kind = inp.dataset.vinp as 'cam' | 'pick';
     if (kind === 'cam') inp.addEventListener('click', () => startTimerForVideo(t.session));
@@ -1481,10 +1497,17 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
         if (kind === 'cam') await resetTimerIfIdle(t.session);
         return;
       }
-      const meta = await handlePickedFile(t, f, kind === 'cam' ? 'capture' : 'pick');
-      if (meta) {
-        toast(kind === 'cam' ? 'Video recorded & linked' : `Linked ${meta.fileName ?? 'video'}`);
-        sh.close();
+      if (pickingBusy) return;
+      pickingBusy = true;
+      try {
+        const meta = await handlePickedFile(t, f, kind === 'cam' ? 'capture' : 'pick');
+        if (meta) {
+          toast(kind === 'cam' ? 'Video recorded & linked' : `Linked ${meta.fileName ?? 'video'}`);
+          sh.close();
+        }
+      } finally {
+        pickingBusy = false;
+        inp.value = '';
       }
     });
   });
@@ -1710,37 +1733,49 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
       return;
     }
     if (act === 'cam') {
-      if (native) {
-        startTimerForVideo(t.session);
-        const p = await recordNativeVideo();
-        if (p?.picked && p.uri && p.fileName) {
-          const meta = await storeLinkClip(t, {
-            fileName: p.fileName,
-            bytes: p.bytes ?? 0,
-            fileMs: p.fileMs,
-            mime: p.mime || 'video/mp4',
-            durationSec: p.durationSec,
-            thumb: p.thumb ?? '',
-            uri: p.uri,
-            source: 'phone',
-          });
-          toast(`Video recorded & linked (${meta.fileName ?? 'clip'})`);
-          sh.close();
-        } else {
-          await resetTimerIfIdle(t.session);
-          if (p?.error) toast(p.error);
+      if (pickingBusy) return;
+      pickingBusy = true;
+      try {
+        if (native) {
+          startTimerForVideo(t.session);
+          const p = await recordNativeVideo();
+          if (p?.picked && p.uri && p.fileName) {
+            const meta = await storeLinkClip(t, {
+              fileName: p.fileName,
+              bytes: p.bytes ?? 0,
+              fileMs: p.fileMs,
+              mime: p.mime || 'video/mp4',
+              durationSec: p.durationSec,
+              thumb: p.thumb ?? '',
+              uri: p.uri,
+              source: 'phone',
+            });
+            toast(`Video recorded & linked (${meta.fileName ?? 'clip'})`);
+            sh.close();
+          } else {
+            await resetTimerIfIdle(t.session);
+            if (p?.error) toast(p.error);
+          }
+        } else if (!mobile) {
+          startTimerForVideo(t.session);
+          sh.el.style.visibility = 'hidden';
+          const meta = await recordVideo(t);
+          sh.el.style.visibility = '';
+          if (meta) { toast('Video recorded & linked'); sh.close(); }
+          else await resetTimerIfIdle(t.session);
         }
-      } else if (!mobile) {
-        startTimerForVideo(t.session);
-        sh.el.style.visibility = 'hidden';
-        const meta = await recordVideo(t);
-        sh.el.style.visibility = '';
-        if (meta) { toast('Video recorded & linked'); sh.close(); }
-        else await resetTimerIfIdle(t.session);
+      } finally {
+        pickingBusy = false;
       }
     } else if (act === 'pick' && native) {
-      const meta = await linkDcimVideo(t);
-      if (meta) { toast(`Linked ${meta.fileName ?? 'video'}`); sh.close(); }
+      if (pickingBusy) return;
+      pickingBusy = true;
+      try {
+        const meta = await linkDcimVideo(t);
+        if (meta) { toast(`Linked ${meta.fileName ?? 'video'}`); sh.close(); }
+      } finally {
+        pickingBusy = false;
+      }
     } else if (el.closest('[data-vok]')) {
       sh.close();
     }
@@ -3255,6 +3290,12 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
             }
             primaryBlob = freshUrl.blob;
             primaryPlayUrl = freshUrl.playUrl;
+          } else {
+            setAngleCache(`sib|${updated.id}|${updated.lanUrl}`, {
+              ...freshUrl,
+              lanUrl: updated.lanUrl,
+              fileName: updated.fileName || '',
+            });
           }
           viewBlob = freshUrl.blob;
           viewLanUrl = updated.lanUrl;
@@ -3424,12 +3465,19 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     const vtrim = t.closest<HTMLElement>('[data-vtrim]')?.dataset.vtrim;
     if (vtrim && vid) {
       if (vtrim === 'reset') {
+        const resetBtn = q<HTMLButtonElement>('#vpTrimReset');
+        if (resetBtn?.disabled) return;
+        if (resetBtn) resetBtn.disabled = true;
         vid.pause();
         st = { ...createTrimState(st.dur), savedStart: 0, savedEnd: st.dur };
         refreshRailView(false);
         seekVid(st.playhead);
-        await persistTrim();
-        toast('Trim reset');
+        try {
+          await persistTrim();
+          toast('Trim reset');
+        } finally {
+          if (resetBtn) resetBtn.disabled = false;
+        }
       } else if (vtrim === 'save') {
         const saveBtn = q<HTMLButtonElement>('#vpTrimSave');
         if (meta!.source === 'gymcam' && gymCam.online && !viewIsPreview && meta!.lanUrl) {

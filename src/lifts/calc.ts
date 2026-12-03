@@ -79,6 +79,26 @@ export function exerciseSessions(sessions: LiftSession[], exId: string): ExSessi
   return out.sort((a, b) => a.s.startMs - b.s.startMs);
 }
 
+/** Single-pass map of finished session count and latest timestamp per exercise (matches `exerciseSessions`). */
+export function countExerciseSessions(sessions: Iterable<LiftSession>): Map<string, { n: number; last: number }> {
+  const m = new Map<string, { n: number; last: number }>();
+  for (const s of sessions) {
+    const seen = new Set<string>();
+    for (const e of s.exs) {
+      if (seen.has(e.exId) || !e.sets.some(isWorking)) continue;
+      seen.add(e.exId);
+      const prev = m.get(e.exId);
+      if (prev) {
+        prev.n++;
+        if (s.startMs > prev.last) prev.last = s.startMs;
+      } else {
+        m.set(e.exId, { n: 1, last: s.startMs });
+      }
+    }
+  }
+  return m;
+}
+
 /** The most recent finished performance before `beforeMs` (prefers sessions with logged working sets). */
 export function previousPerformance(sessions: Iterable<LiftSession>, exId: string, beforeMs = Infinity, excludeId?: string): SessionEx | null {
   let bestWorking: ExSession | null = null;

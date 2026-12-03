@@ -1,4 +1,4 @@
-import { exerciseSessions } from '../../lifts/calc';
+import { countExerciseSessions } from '../../lifts/calc';
 import { EQUIP_LABEL, GROUPS, MUSCLE_LABEL } from '../../lifts/muscles';
 import { lifts } from '../../lifts/store';
 import { LIBRARY_BY_ID } from '../../lifts/library';
@@ -10,6 +10,7 @@ import { exerciseForm } from './picker';
 /** The master list: library + your custom lifts, with how often you do each. */
 export function exercisesScreen(root: HTMLElement): () => void {
   return mount(() => {
+    let dead = false;
     let q = '';
     let group = '';
     let mine = false;
@@ -25,22 +26,14 @@ export function exercisesScreen(root: HTMLElement): () => void {
     const $g = root.querySelector<HTMLElement>('#eg')!;
     const $rb = root.querySelector<HTMLElement>('#rb')!;
 
-    const counts = (): Map<string, { n: number; last: number }> => {
-      const m = new Map<string, { n: number; last: number }>();
-      const fin = lifts.finished();
-      for (const e of lifts.allExercises(true)) {
-        const h = exerciseSessions(fin, e.id);
-        if (h.length) m.set(e.id, { n: h.length, last: h[h.length - 1].s.startMs });
-      }
-      return m;
-    };
+    let cn = countExerciseSessions(lifts.finished());
 
     const drawChips = (): void => {
       const c = (k: string, l: string, on: boolean): string => `<button class="fchip${on ? ' on' : ''}" data-k="${k}">${l}</button>`;
       $g.innerHTML = c('', 'All', !group && !mine) + c('mine', 'Done before', mine) + GROUPS.map((g) => c(g.id, g.label, group === g.id)).join('');
     };
     const draw = (): void => {
-      const cn = counts();
+      if (dead) return;
       const g = GROUPS.find((x) => x.id === group);
       const list = lifts.allExercises().filter((e: Exercise) => {
         if (q && !((LIBRARY_BY_ID.get(e.id)?.haystack ?? e.name.toLowerCase()) + ' ' + e.name.toLowerCase()).includes(q)) return false;
@@ -59,7 +52,12 @@ export function exercisesScreen(root: HTMLElement): () => void {
     draw();
 
     const offClock = wireClock(root);
-    const offStore = lifts.changed.on(() => { draw(); $rb.innerHTML = resumeBar(); });
+    const offStore = lifts.changed.on(() => {
+      if (dead) return;
+      cn = countExerciseSessions(lifts.finished());
+      draw();
+      $rb.innerHTML = resumeBar();
+    });
     root.querySelector('#eq')!.addEventListener('input', (e) => { q = (e.target as HTMLInputElement).value.trim().toLowerCase(); draw(); });
     root.addEventListener('click', async (e) => {
       const t = e.target as HTMLElement;
@@ -75,6 +73,6 @@ export function exercisesScreen(root: HTMLElement): () => void {
         if (ex) { toast(`${ex.name} created`); draw(); }
       }
     });
-    return () => { offClock(); offStore(); };
+    return () => { dead = true; offClock(); offStore(); };
   });
 }

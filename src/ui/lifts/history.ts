@@ -16,17 +16,19 @@ import { openSetVideoSheet, playVideo } from './video';
 /** Month grid with a dot on every day you trained, then the list. */
 export function historyScreen(root: HTMLElement): () => void {
   return mount(() => {
+    let dead = false;
     const now = new Date();
     let y = now.getFullYear();
     let m = now.getMonth();
     let sel: string | null = null;
 
     const paint = (): void => {
-      const allLifts = lifts.finished().reverse();
+      if (dead) return;
+      const allLifts = lifts.finished();
       type HistEntry = { startMs: number; kind: 'lift'; s: LiftSession };
-      const all: HistEntry[] = [
-        ...allLifts.map((s) => ({ startMs: s.startMs, kind: 'lift' as const, s })),
-      ].sort((a, b) => b.startMs - a.startMs);
+      const all: HistEntry[] = allLifts
+        .map((s) => ({ startMs: s.startMs, kind: 'lift' as const, s }))
+        .sort((a, b) => b.startMs - a.startMs);
       const byDay = new Map<string, HistEntry[]>();
       for (const entry of all) {
         const k = dayKey(entry.startMs);
@@ -74,7 +76,7 @@ export function historyScreen(root: HTMLElement): () => void {
       if (d && !d.hasAttribute('disabled')) { sel = sel === d.dataset.day ? null : d.dataset.day!; return paint(); }
       if (t.closest('[data-clear]')) { sel = null; paint(); }
     });
-    return () => { offClock(); offStore(); };
+    return () => { dead = true; offClock(); offStore(); };
   });
 }
 
@@ -82,8 +84,10 @@ export function historyScreen(root: HTMLElement): () => void {
 export function workoutScreen(root: HTMLElement, args: string[]): () => void {
   return mount(() => {
     const id = args[0];
+    let dead = false;
     let gen = 0;
     const paint = (): void => {
+      if (dead) return;
       const s = lifts.sessions.get(id);
       if (!s || s.status !== 'done') {
         location.replace('#/strength/history');
@@ -125,9 +129,8 @@ export function workoutScreen(root: HTMLElement, args: string[]): () => void {
         </main>`;
 
       void (async () => {
-        const meta = await getMeta(s.id);
-        const samples = meta ? await getSamples(s.id) : [];
-        if (myGen !== gen) return;
+        const [meta, samples] = await Promise.all([getMeta(s.id), getSamples(s.id)]);
+        if (dead || myGen !== gen) return;
         const el = root.querySelector('#hrline');
         if (!meta || !el) return;
         const hr = hrSummary(meta, samples);
@@ -196,7 +199,12 @@ export function workoutScreen(root: HTMLElement, args: string[]): () => void {
       if (a === 'repeat') {
         const r = s.routineId ? lifts.routines.get(s.routineId) : undefined;
         if (r) return void (await startWorkout({ name: r.name, routine: r }));
-        const items = s.exs.map((x) => ({ exId: x.exId, sets: Math.max(1, x.sets.filter((z) => z.kind !== 'w').length), ...(x.ss ? { ss: true } : {}) }));
+        const items = s.exs.map((x) => ({
+          exId: x.exId,
+          sets: Math.max(1, x.sets.filter((z) => z.kind !== 'w').length),
+          ...(x.ss ? { ss: true } : {}),
+          ...(x.rx ? { rx: x.rx } : {}),
+        }));
         return void (await startWorkout({ name: s.name, items }));
       }
       if (a === 'menu') {
@@ -214,6 +222,6 @@ export function workoutScreen(root: HTMLElement, args: string[]): () => void {
         }
       }
     });
-    return () => { offStore(); };
+    return () => { dead = true; gen++; offStore(); };
   });
 }

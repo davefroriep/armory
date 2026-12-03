@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ALERT_SAMPLE_RATE, ALERT_SPECS, encodeWav, synthesizeBellPcm } from '../src/audio/audio';
 import { parentHash } from '../src/nav';
 import {
-  MAX_RM, PR_MAX_REPS, computePRBaseline, computePRs, computeSessionPRs, e1rm, e1rmTrend, exerciseSessions, muscleSets, previousPerformance, repBests, sessionStats,
+  MAX_RM, PR_MAX_REPS, computePRBaseline, computePRs, computeSessionPRs, countExerciseSessions, e1rm, e1rmTrend, exerciseSessions, muscleSets, previousPerformance, repBests, sessionStats,
   setVolumeKg, weekStart, addWeeks, DAY_MS,
 } from '../src/lifts/calc';
 import { LIBRARY, LIBRARY_BY_ID, defaultTrackPolicyFor } from '../src/lifts/library';
@@ -29,7 +29,7 @@ import { gymCam } from '../src/lifts/gymCam';
 import { estimateShareMb, selectHighlightClips } from '../src/lifts/share';
 import { lifts } from '../src/lifts/store';
 import { updateSettings } from '../src/store/settings';
-import { condenseSets, intervalsDescription, shortLine } from '../src/lifts/summary';
+import { condenseSets, intervalsDescription, setText, shortLine } from '../src/lifts/summary';
 import { MUSCLES, type ExRow, type Exercise, type LiftSession, type LiftSet, type Routine, type SessionEx } from '../src/lifts/types';
 
 const lb = (v: number): number => v * KG_PER_LB;
@@ -1505,5 +1505,42 @@ describe('Wave 2 lifting logic & PR parity', () => {
     }
     expect(gymCam.isSaving('set-a')).toBe(false);
     expect(gymCam.isSaving('set-b')).toBe(false);
+  });
+
+  it('countExerciseSessions matches exerciseSessions in a single pass', () => {
+    const s1 = sess('s1', 1000, [
+      sx('bench', [set(80, 8, { kind: 'w' }), set(100, 5)]),
+      sx('bench', [set(100, 5)]), // duplicate exercise in same session counts once
+      sx('hold', [set(0, 45, { done: false })]), // unlogged hold ignored
+    ]);
+    const s2 = sess('s2', 5000, [
+      sx('bench', [set(105, 5)]),
+      sx('hold', [set(0, 60)]),
+    ]);
+    const counts = countExerciseSessions([s1, s2]);
+    expect(counts.get('bench')).toEqual({ n: exerciseSessions([s1, s2], 'bench').length, last: 5000 });
+    expect(counts.get('hold')).toEqual({ n: exerciseSessions([s1, s2], 'hold').length, last: 5000 });
+    expect(counts.has('pullup')).toBe(false);
+  });
+
+  it('setText formats weight, bodyweight, and time clip labels cleanly without 0x placeholders', () => {
+    expect(setText(set(0, 45), exOf('hold'), 'lb')).toBe('45s');
+    expect(setText(set(lb(25), 30), exOf('hold'), 'lb')).toBe('30s @ 25');
+    expect(setText(set(0, 10), exOf('pullup'), 'lb')).toBe('BW×10');
+    expect(setText(set(lb(45), 8), exOf('pullup'), 'lb')).toBe('+45×8');
+    expect(setText(set(lb(225), 5), BENCH, 'lb')).toBe('225×5');
+  });
+
+  it('selectHighlightClips excludes local-only dcim/phone clips without lanUrl', () => {
+    const se = buildExercise('bench-press', 2, null);
+    se.sets[0] = { id: 'sd', kind: 'n', w: lb(135), r: 8, done: true, vids: ['v-dcim'] };
+    se.sets[1] = { id: 'sg', kind: 'n', w: lb(185), r: 5, done: true, vids: ['v-gym-legacy'] };
+    const s = sess('sess-dcim', 1000, [se]);
+    const vids = new Map<string, import('../src/lifts/types').VideoMeta>([
+      ['v-dcim', { id: 'v-dcim', sessionId: s.id, exId: se.exId, setId: 'sd', ms: 1, mime: 'video/mp4', bytes: 1_000_000, thumb: '', source: 'dcim', linkOnly: true, fileName: 'PXL_20261203_120000.mp4', durationSec: 20 }],
+      ['v-gym-legacy', { id: 'v-gym-legacy', sessionId: s.id, exId: se.exId, setId: 'sg', ms: 2, mime: 'video/mp4', bytes: 2_000_000, thumb: '', source: 'gymcam', fileName: 'legacy.mp4', durationSec: 18 }],
+    ]);
+    const clips = selectHighlightClips(s, 'all', { unit: 'lb', exOf: (id) => LIBRARY_BY_ID.get(id)!, prs: new Map(), videos: vids });
+    expect(clips.map((c) => c.videoId)).toEqual(['v-gym-legacy']);
   });
 });

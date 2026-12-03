@@ -4,7 +4,7 @@ import { camsForExercise, DEFAULT_CAM_OPTIONS, normalizeCamList, setPrimaryCam, 
 import { EQUIP_LABEL, MUSCLE_LABEL } from '../../lifts/muscles';
 import { fmtKg, liftSettings, toDisplay } from '../../lifts/settings';
 import { lifts } from '../../lifts/store';
-import { condenseSets } from '../../lifts/summary';
+import { condenseSets, setText } from '../../lifts/summary';
 import { formatCamListSummary, shortCamLabel } from '../../lifts/tape';
 import { esc } from '../dom';
 import { lineChart } from './charts';
@@ -24,10 +24,12 @@ export function exerciseScreen(root: HTMLElement, args: string[]): () => void {
       location.replace('#/strength/exercises');
       return;
     }
+    let dead = false;
     let range = 1;
     let more = false;
 
     const paint = (): void => {
+      if (dead) return;
       ex = lifts.exercise(exId)!;
       const unit = liftSettings().unit;
       const hist = exerciseSessions(lifts.finished(), exId);
@@ -88,8 +90,8 @@ export function exerciseScreen(root: HTMLElement, args: string[]): () => void {
             <p class="hint">Heaviest load for at least that many reps (1RM–${PR_MAX_REPS}RM). Tap a record to open that workout (or play its video).</p></section>
             <section class="card"><div class="card-h"><span>EST 1RM · ${unit.toUpperCase()}</span><div class="seg mini">${RANGES.map(([l], i) => `<button class="${i === range ? 'on' : ''}" data-range="${i}">${l}</button>`).join('')}</div></div>${lineChart(pts)}</section>`}
           ${clips.length ? `<section class="card"><div class="card-h"><span>VIDEOS</span></div><div class="vgrid">${clips.map((v) => {
-            const set = lifts.sessions.get(v.sessionId)?.exs.flatMap((x) => x.sets).find((x) => x.id === v.setId);
-            const lbl = set ? `${fmtKg(set.w ?? 0)}×${set.r ?? 0}` : (v.fileName ?? '');
+            const set = v.guest ? undefined : lifts.sessions.get(v.sessionId)?.exs.flatMap((x) => x.sets).find((x) => x.id === v.setId);
+            const lbl = v.guest ? 'Guest' : set ? setText(set, ex, unit) : (v.fileName ?? '');
             return `<button class="vthumb lg" data-play="${v.id}" style="${v.thumb ? `background-image:url(${v.thumb})` : ''}"><i>▶</i><small>${esc(lbl)} · ${new Date(v.ms).toLocaleDateString([], { month: 'short', day: 'numeric' })}</small></button>`;
           }).join('')}</div></section>` : ''}
           <section class="card"><div class="card-h"><span>HISTORY</span></div>${sessList.length ? sessList.map(({ s, e }) => `<a class="ehr" href="#/strength/workout/${s.id}"><b>${new Date(s.startMs).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })}</b><span>${esc(condenseSets(e, ex, unit))}</span></a>`).join('') : '<div class="empty">Not logged yet.</div>'}</section>
@@ -201,6 +203,6 @@ export function exerciseScreen(root: HTMLElement, args: string[]): () => void {
         }
       }
     });
-    return () => { offClock(); offStore(); };
+    return () => { dead = true; offClock(); offStore(); };
   });
 }

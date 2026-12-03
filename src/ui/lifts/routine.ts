@@ -73,11 +73,16 @@ export function routineScreen(root: HTMLElement, args: string[]): () => void {
       else if (act === 'ss' && it) { if (it.ss) delete it.ss; else it.ss = true; paint(); }
       else if ((act === 'up' || act === 'down') && it) {
         const j = act === 'up' ? i - 1 : i + 1;
+        if (j < 0 || j >= draft.items.length) return;
         [draft.items[i], draft.items[j]] = [draft.items[j], draft.items[i]];
         delete draft.items[draft.items.length - 1].ss;
         paint();
       } else if (act === 'rm' && it) { draft.items.splice(i, 1); if (draft.items.length) delete draft.items[draft.items.length - 1].ss; paint(); }
       else if (act === 'save') {
+        const saveBtn = a as HTMLButtonElement;
+        if (saveBtn.disabled) return;
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Saving…';
         draft.name = draft.name.trim();
         await lifts.saveRoutine(draft);
         toast(`${draft.name} saved`);

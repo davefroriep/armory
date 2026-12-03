@@ -1,5 +1,5 @@
 import { ensureSensors } from '../../ble/sources';
-import { PHASE1_PLAN, parseExtraKey, parseSlotKey } from '../../domain/plan';
+import { parseExtraKey, parseSlotKey } from '../../domain/plan';
 import { calendar } from '../../intervals/calendar';
 import { active } from '../../lifts/active';
 import { buildExercise, isSessionStarted } from '../../lifts/logic';
@@ -7,7 +7,7 @@ import { matchRoutineByTitle } from '../../lifts/seed';
 import { liftSettings } from '../../lifts/settings';
 import { lifts } from '../../lifts/store';
 import type { Routine, RoutineItem } from '../../lifts/types';
-import { getSettings, settingsChanged } from '../../store/settings';
+import { activePlan, getSettings, settingsChanged } from '../../store/settings';
 import { esc } from '../dom';
 import { equipmentProgramCard, revFooter, wireCalendar, wireChips } from '../chrome';
 import { openStepSheet } from '../program';
@@ -118,7 +118,7 @@ export function trainScreen(root: HTMLElement, query: URLSearchParams): () => vo
           return;
         }
         const parsed = parseSlotKey(pickParam);
-        const slot = parsed ? PHASE1_PLAN.steps[parsed.stepIndex]?.slots[parsed.slotIndex] : undefined;
+        const slot = parsed ? activePlan().steps[parsed.stepIndex]?.slots[parsed.slotIndex] : undefined;
         if (!slot) return;
         const r = matchRoutineByTitle(slot.name, lifts.sortedRoutines());
         await startWorkout({ name: r?.name ?? slot.name, routine: r, planSlot: pickParam, replace: true });
