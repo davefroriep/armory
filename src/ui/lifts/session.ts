@@ -1240,7 +1240,6 @@ function build(root: HTMLElement, id?: string): () => void {
   };
 
   const wkMenu = async (): Promise<void> => {
-    const wbSt = wallboard.status;
     const curSet = getSettings();
     const curLs = liftSettings();
     const camSub = `Instant replay ${curLs.autoPlayback ? 'On' : 'Off'} · Auto-clip ${curSet.gymCamAutoClipUnarmed ? 'On' : 'Off'}`;
@@ -1249,7 +1248,7 @@ function build(root: HTMLElement, id?: string): () => void {
       { key: 'rename', label: 'Rename workout' },
       { key: 'time', label: 'Edit workout time', sub: edit ? fmtDuration(sessionStats(s, exOf).durationSec) : clock(active.elapsedSec()) },
       { key: 'note', label: s.note ? 'Edit workout note' : 'Add workout note' },
-      ...(!edit ? [{ key: 'wallboard', label: wbSt.running ? `TV Wallboard · ${wbSt.url}` : 'TV Wallboard (Gym Display)', sub: wbSt.running ? `${wbSt.clients} TV${wbSt.clients === 1 ? '' : 's'} connected` : 'Stream live HR, rest timer & next set over Wi-Fi' }] : []),
+      ...(!edit ? [{ key: 'wallboard', label: 'TV Wallboard (32" Fire TV)', sub: curSet.wallboardRelayEnabled ? (wallboard.relayOnline ? 'OptiPlex Online · Auto-wake on' : 'OptiPlex Auto-wake on') : 'Auto-wake off' }] : []),
       { key: 'del', label: edit ? 'Delete workout' : 'Discard workout', danger: true },
     ]);
     if (k === 'cameras') openCamReplaySheet();
@@ -1259,21 +1258,41 @@ function build(root: HTMLElement, id?: string): () => void {
       const v = await promptSheet('Workout note', s.note ?? '', 'How it felt…', true);
       if (v != null) { if (v) s.note = v; else delete s.note; save(); }
     } else if (k === 'wallboard') {
+      const url = wallboard.relayUrl();
       const sh = openSheet(`
-        <h3 class="sh-title">Smart TV Wallboard</h3>
-        <p class="sh-text" id="wbSheetInfo">${wallboard.status.running ? `Live on your gym Wi-Fi at <b>${esc(wallboard.status.url)}</b> (${wallboard.status.clients} connected).` : 'Broadcast live HR readiness, rest timer, and superset progression to your gym TV browser.'}</p>
-        <button class="btn primary big" type="button" data-wbs="tog">${getSettings().wallboardEnabled ? 'Turn off TV Wallboard' : 'Turn on TV Wallboard'}</button>
+        <h3 class="sh-title">TV Wallboard (32&quot; Fire TV)</h3>
+        <p class="sh-text" id="wbSheetInfo">${getSettings().wallboardRelayEnabled ? `Streaming via OptiPlex at <b>${esc(url)}</b>${wallboard.relayOnline ? ' · OptiPlex Online' : ''}.` : `Auto-wake off · OptiPlex URL <b>${esc(url)}</b>.`}</p>
+        <div class="row" style="gap:8px;margin-bottom:8px">
+          <button class="btn big ok" type="button" data-wbs="wake" style="flex:1">Wake TV</button>
+          <button class="btn big" type="button" data-wbs="sleep" style="flex:1">Sleep TV</button>
+        </div>
         <button class="btn big" type="button" data-wbs="copy">Copy TV URL</button>
-        <a class="btn big" href="#/wallboard" data-wbs="open">Open TV Setup &amp; Preview ›</a>`);
+        <a class="btn big" href="#/wallboard" data-wbs="open">Open TV Preview &amp; Controls ›</a>`);
+      let wakeBusy = false;
+      let sleepBusy = false;
       sh.body.addEventListener('click', (ev) => {
-        const wbs = (ev.target as HTMLElement).closest<HTMLElement>('[data-wbs]')?.dataset.wbs;
-        if (wbs === 'tog') {
-          void wallboard.setEnabled(!getSettings().wallboardEnabled).then((st) => {
-            sh.body.querySelector('#wbSheetInfo')!.innerHTML = st.running ? `Live at <b>${esc(st.url)}</b>` : 'TV Wallboard turned off';
-            sh.body.querySelector('[data-wbs="tog"]')!.textContent = st.running ? 'Turn off TV Wallboard' : 'Turn on TV Wallboard';
-          });
+        const wbsEl = (ev.target as HTMLElement).closest<HTMLButtonElement | HTMLAnchorElement>('[data-wbs]');
+        const wbs = wbsEl?.dataset.wbs;
+        if (wbs === 'wake' && wbsEl instanceof HTMLButtonElement) {
+          if (wakeBusy) return;
+          wakeBusy = true;
+          wbsEl.disabled = true;
+          toast('Waking 32" Fire TV via OptiPlex…');
+          void wallboard.wakeRelayTv()
+            .then((r) => { toast(r.message); })
+            .catch(() => { toast('Could not reach OptiPlex'); })
+            .finally(() => { wakeBusy = false; if (wbsEl.isConnected) wbsEl.disabled = false; });
+        } else if (wbs === 'sleep' && wbsEl instanceof HTMLButtonElement) {
+          if (sleepBusy) return;
+          sleepBusy = true;
+          wbsEl.disabled = true;
+          toast('Sending sleep command to Fire TV…');
+          void wallboard.sleepRelayTv()
+            .then((r) => { toast(r.message); })
+            .catch(() => { toast('Could not reach OptiPlex'); })
+            .finally(() => { sleepBusy = false; if (wbsEl.isConnected) wbsEl.disabled = false; });
         } else if (wbs === 'copy') {
-          void navigator.clipboard?.writeText(wallboard.status.url).then(() => toast(`Copied ${wallboard.status.url}`));
+          void navigator.clipboard?.writeText(url).then(() => toast(`Copied ${url}`)).catch(() => toast(url));
         } else if (wbs === 'open') {
           sh.close();
         }

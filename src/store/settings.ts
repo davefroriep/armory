@@ -54,9 +54,6 @@ export interface Settings {
   needleSmooth: '0' | '1' | '2' | '3';
   /** Preferred weekly off-day (`0` = Sun .. `6` = Sat, `null` = None). Skipped when projecting future plan dates. */
   restDay: number | null;
-  /** Local Wi-Fi HTTP/SSE server hosting the Smart TV wallboard. */
-  wallboardEnabled: boolean;
-  wallboardPort: number;
   /** Push live wallboard to OptiPlex & auto-wake 32" Fire TV via ADB on workout start. */
   wallboardRelayEnabled: boolean;
   /** Wallboard set-row clip indicator: compact colored camera icon vs live video preview window. */
@@ -140,8 +137,6 @@ export const DEFAULTS: Settings = {
   haptics: true,
   needleSmooth: '2',
   restDay: 0,
-  wallboardEnabled: false,
-  wallboardPort: 8765,
   wallboardRelayEnabled: true,
   wallboardClipStyle: 'icon',
   voiceEnabled: false,

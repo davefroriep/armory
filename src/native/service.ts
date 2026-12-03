@@ -49,15 +49,6 @@ export interface NativeBackupPickResult {
   error?: string;
 }
 
-export interface WallboardStatus {
-  running: boolean;
-  port: number;
-  ip: string;
-  url: string;
-  clients: number;
-  error?: string;
-}
-
 export interface NativeVoiceStatus {
   listening: boolean;
   granted: boolean;
@@ -133,10 +124,6 @@ interface WorkoutServicePlugin {
   addListener(event: 'appUpdateState', cb: (ev: AppUpdateStateEvent) => void): Promise<PluginListenerHandle>;
   setKeepScreenOn(o: { on: boolean }): Promise<void>;
   setMetronome(o: { play: boolean; bpm: number; volume: number }): Promise<void>;
-  startWallboard(o: { port: number; html: string }): Promise<WallboardStatus>;
-  stopWallboard(): Promise<void>;
-  getWallboardStatus(): Promise<WallboardStatus>;
-  pushWallboardState(o: { stateJson: string }): Promise<{ clients: number }>;
   setVoiceListening(o: { enabled: boolean; biasPhrases: string[]; forceRestart?: boolean }): Promise<NativeVoiceStatus>;
   getVoiceStatus(): Promise<NativeVoiceStatus>;
   ensureVoicePermission(): Promise<{ granted: boolean }>;
@@ -299,28 +286,6 @@ export async function writeNativeBackupFile(fileName: string, content: string): 
 export async function pickNativeBackupFile(): Promise<NativeBackupPickResult> {
   if (!plugin) return { picked: false };
   try { return await plugin.pickBackupFile(); } catch (e) { return { picked: false, error: (e as Error).message }; }
-}
-
-export async function startNativeWallboard(port: number, html: string): Promise<WallboardStatus> {
-  if (!plugin) return { running: false, port, ip: '127.0.0.1', url: `http://127.0.0.1:${port}`, clients: 0, error: 'Android APK required for LAN server' };
-  try { return await plugin.startWallboard({ port, html }); }
-  catch (e) { return { running: false, port, ip: '127.0.0.1', url: `http://127.0.0.1:${port}`, clients: 0, error: (e as Error).message }; }
-}
-
-export async function stopNativeWallboard(): Promise<void> {
-  if (!plugin) return;
-  try { await plugin.stopWallboard(); } catch { /* ignore */ }
-}
-
-export async function getNativeWallboardStatus(): Promise<WallboardStatus> {
-  if (!plugin) return { running: false, port: 8765, ip: '127.0.0.1', url: 'http://127.0.0.1:8765', clients: 0 };
-  try { return await plugin.getWallboardStatus(); }
-  catch { return { running: false, port: 8765, ip: '127.0.0.1', url: 'http://127.0.0.1:8765', clients: 0 }; }
-}
-
-export async function pushNativeWallboardState(stateJson: string): Promise<number> {
-  if (!plugin) return 0;
-  try { return (await plugin.pushWallboardState({ stateJson })).clients; } catch { return 0; }
 }
 
 export async function setNativeVoiceListening(enabled: boolean, biasPhrases: string[], forceRestart = false): Promise<NativeVoiceStatus> {

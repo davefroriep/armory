@@ -1,5 +1,4 @@
 import { getSettings, settingsChanged, updateSettings } from '../store/settings';
-import { isNative } from '../native/service';
 import { TV_H, TV_W, WALLBOARD_HTML, computeTvPreviewFit } from '../wallboard/page';
 import { wallboard } from '../wallboard/sync';
 import { revFooter, topbar } from './chrome';
@@ -18,18 +17,10 @@ export function wallboardPreviewScreen(root: HTMLElement): () => void {
         <button class="switch ${st.wallboardRelayEnabled ? 'on' : ''}" id="wbRelayTog" role="switch" aria-checked="${st.wallboardRelayEnabled}"><i></i></button>
       </div>
       <div class="hint" id="wbRelayLine"></div>
-      <div class="row" style="margin-top:8px">
+      <div class="row" style="margin-top:10px">
         <button class="btn sm ok" type="button" id="wbWakeBtn">Wake TV</button>
         <button class="btn sm" type="button" id="wbSleepBtn">Sleep TV</button>
-      </div>
-      <div class="line" style="margin-top:12px">
-        <span>Pixel Direct Wallboard<small>Optional local Wi-Fi server hosted directly on this Pixel</small></span>
-        <button class="switch ${st.wallboardEnabled ? 'on' : ''}" id="wbTog" role="switch" aria-checked="${st.wallboardEnabled}"><i></i></button>
-      </div>
-      <div class="hint" id="wbUrlLine"></div>
-      <div class="row" style="margin-top:10px">
         <button class="btn sm primary" type="button" id="wbCopy">Copy TV URL</button>
-        <button class="btn sm" type="button" id="wbRefresh">Refresh IP</button>
       </div>
       <p class="hint" style="margin-top:10px">Point Amazon Silk on the 32&quot; Fire TV (or OptiPlex ADB config on <code>${esc(wallboard.relayUrl().replace(/\/wallboard$/, ''))}</code>) to the permanent OptiPlex URL above.</p>
     </section>
@@ -147,31 +138,16 @@ export function wallboardPreviewScreen(root: HTMLElement): () => void {
 
   let wakeBusy = false;
   let sleepBusy = false;
-  let togBusy = false;
-  let refBusy = false;
 
   const paint = (): void => {
     if (dead) return;
     const cfg = getSettings();
-    const s = wallboard.status;
     const relayTog = $<HTMLElement>('#wbRelayTog', root);
     relayTog.classList.toggle('on', cfg.wallboardRelayEnabled);
     relayTog.setAttribute('aria-checked', String(cfg.wallboardRelayEnabled));
     $('#wbRelayLine', root).innerHTML = cfg.wallboardRelayEnabled
       ? `<b>Permanent Fire TV URL:</b> <code>${esc(wallboard.relayUrl())}</code>${wallboard.relayOnline ? ' · <span style="color:#86efac">OptiPlex Online</span>' : ' · <span style="color:var(--mut)">OptiPlex Offline</span>'}`
       : 'OptiPlex Auto-Wake relay off';
-
-    const tog = $<HTMLElement>('#wbTog', root);
-    tog.classList.toggle('on', cfg.wallboardEnabled);
-    tog.setAttribute('aria-checked', String(cfg.wallboardEnabled));
-    const urlLine = $('#wbUrlLine', root);
-    if (!isNative()) {
-      urlLine.innerHTML = 'Running in desktop preview · APK on Pixel hosts live at <b>http://&lt;pixel-wifi-ip&gt;:' + cfg.wallboardPort + '</b>';
-    } else if (s.running) {
-      urlLine.innerHTML = `<b>● LIVE:</b> <code>${esc(s.url)}</code> · ${s.clients} display${s.clients === 1 ? '' : 's'} connected`;
-    } else {
-      urlLine.textContent = s.error ? `Error: ${s.error}` : 'Pixel direct server off';
-    }
     pushToFrame();
   };
 
@@ -201,30 +177,14 @@ export function wallboardPreviewScreen(root: HTMLElement): () => void {
       .catch(() => { if (!dead) toast('Could not reach OptiPlex'); })
       .finally(() => { sleepBusy = false; if (!dead) btn.disabled = false; });
   });
-  $('#wbTog', root).addEventListener('click', () => {
-    if (togBusy) return;
-    togBusy = true;
-    void wallboard.setEnabled(!getSettings().wallboardEnabled)
-      .finally(() => { togBusy = false; paint(); });
-  });
   $('#wbCopy', root).addEventListener('click', () => {
-    const cfg = getSettings();
-    const url = (cfg.wallboardRelayEnabled ? wallboard.relayUrl() : wallboard.status.url) || wallboard.relayUrl();
+    const url = wallboard.relayUrl();
     if (!url) { toast('No Wallboard URL available yet'); return; }
     void navigator.clipboard?.writeText(url).then(() => toast(`Copied ${url}`)).catch(() => toast(url));
-  });
-  $('#wbRefresh', root).addEventListener('click', () => {
-    if (refBusy) return;
-    refBusy = true;
-    const btn = $<HTMLButtonElement>('#wbRefresh', root);
-    btn.disabled = true;
-    void wallboard.refreshStatus()
-      .finally(() => { refBusy = false; if (!dead) btn.disabled = false; paint(); });
   });
 
   const offWb = wallboard.changed.on(paint);
   const offCfg = settingsChanged.on(paint);
-  void wallboard.refreshStatus();
   paint();
 
   return () => {

@@ -162,7 +162,6 @@ if (isNative()) {
       void gymCam.probe(1800);
       void syncCoachPatches({ silent: true });
       void appUpdater.onAppResume();
-      void wallboard.refreshStatus();
       wallboard.pushNow();
       void pushWidgetCalendarNow();
     }

@@ -453,7 +453,7 @@ export function settingsScreen(root: HTMLElement): () => void {
     }
     if (t.closest('#test')) void test();
     if (t.closest('#wbCopy')) {
-      const u = getSettings().wallboardRelayEnabled ? wallboard.relayUrl() : wallboard.status.url;
+      const u = wallboard.relayUrl();
       void navigator.clipboard?.writeText(u).then(() => toast(`Copied ${u}`)).catch(() => toast(u));
     }
     if (t.closest('#vxTog')) void voice.setEnabled(!getSettings().voiceEnabled).then(() => { if (!dead) paintFtpBox(); });

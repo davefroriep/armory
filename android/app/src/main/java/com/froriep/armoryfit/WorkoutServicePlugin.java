@@ -92,7 +92,6 @@ public class WorkoutServicePlugin extends Plugin {
         WorkoutMetronome.stop();
         VoiceRecognitionManager.stop();
         VoiceSpeaker.shutdown(getContext());
-        WallboardServer.stop();
         LocalMediaServer.stop();
         if (instance == this) instance = null;
         super.handleOnDestroy();
@@ -139,11 +138,6 @@ public class WorkoutServicePlugin extends Plugin {
         ret.put("state", state != null ? state : "listening");
         if (error != null) ret.put("error", error);
         p.notifyListeners("voiceResult", ret);
-    }
-
-    static void deliverExternalVoice(String transcript, String source) {
-        if (transcript == null || transcript.trim().isEmpty()) return;
-        deliverVoiceEvent(transcript.trim(), true, source != null ? source : "lan", "lan", null);
     }
 
     static void emitRestSync(String action, long remainingMs, int totalSec) {
@@ -305,33 +299,6 @@ public class WorkoutServicePlugin extends Plugin {
         float vol = call.getDouble("volume", 0.8).floatValue();
         WorkoutMetronome.set(getContext(), play, bpm, vol);
         call.resolve();
-    }
-
-    @PluginMethod
-    public void startWallboard(PluginCall call) {
-        int port = call.getInt("port", 8765);
-        String html = call.getString("html", "");
-        call.resolve(WallboardServer.start(getContext(), port, html));
-    }
-
-    @PluginMethod
-    public void stopWallboard(PluginCall call) {
-        WallboardServer.stop();
-        call.resolve();
-    }
-
-    @PluginMethod
-    public void getWallboardStatus(PluginCall call) {
-        call.resolve(WallboardServer.status());
-    }
-
-    @PluginMethod
-    public void pushWallboardState(PluginCall call) {
-        String stateJson = call.getString("stateJson", "{\"mode\":\"standby\"}");
-        int clients = WallboardServer.pushState(stateJson);
-        JSObject ret = new JSObject();
-        ret.put("clients", clients);
-        call.resolve(ret);
     }
 
     @PluginMethod
@@ -1269,7 +1236,6 @@ public class WorkoutServicePlugin extends Plugin {
         WorkoutMetronome.stop();
         VoiceRecognitionManager.stop();
         VoiceSpeaker.shutdown(getContext());
-        WallboardServer.stop();
         LocalMediaServer.stop();
         Context appCtx = getContext().getApplicationContext();
         Activity act = getActivity();

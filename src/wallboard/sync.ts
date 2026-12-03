@@ -5,11 +5,7 @@ import { active } from '../lifts/active';
 import { gymCam } from '../lifts/gymCam';
 import { lifts } from '../lifts/store';
 import { voice } from '../lifts/voice';
-import {
-  getNativeWallboardStatus, isNative, pushNativeWallboardState,
-  startNativeWallboard, stopNativeWallboard, type WallboardStatus,
-} from '../native/service';
-import { getSettings, settingsChanged, updateSettings } from '../store/settings';
+import { getSettings, settingsChanged } from '../store/settings';
 import { WALLBOARD_HTML } from './page';
 import { isWallboardWorkoutActive } from './snapshot';
 import { buildWallboardState, refreshWallboardCardioCache, wallboardSnapChanged, type WallboardState } from './state';
@@ -17,13 +13,6 @@ import { buildWallboardState, refreshWallboardCardioCache, wallboardSnapChanged,
 export { isWallboardWorkoutActive };
 
 class WallboardController {
-  status: WallboardStatus = {
-    running: false,
-    port: 8765,
-    ip: '127.0.0.1',
-    url: 'http://127.0.0.1:8765',
-    clients: 0,
-  };
   latestState: WallboardState = buildWallboardState();
   relayOnline = false;
   readonly changed = new Emitter<void>();
@@ -32,7 +21,6 @@ class WallboardController {
   private lastPushMs = 0;
   private pushTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
-  private desiredOn = false;
 
   private relayWasActive = false;
   private relayBusy = false;
@@ -84,29 +72,10 @@ class WallboardController {
         throttled();
       }
     });
-    settingsChanged.on(() => {
-      void this.syncFromSettings();
-      immediate();
-    });
+    settingsChanged.on(immediate);
 
     void refreshWallboardCardioCache();
-    void this.syncFromSettings();
     this.schedulePush(true);
-  }
-
-  async setEnabled(on: boolean, port?: number): Promise<WallboardStatus> {
-    updateSettings({
-      wallboardEnabled: on,
-      ...(port != null ? { wallboardPort: port } : {}),
-    });
-    return this.syncFromSettings();
-  }
-
-  async refreshStatus(): Promise<WallboardStatus> {
-    if (!isNative()) return this.status;
-    this.status = await getNativeWallboardStatus();
-    this.changed.emit();
-    return this.status;
   }
 
   async wakeRelayTv(): Promise<{ ok: boolean; message: string }> {
@@ -115,7 +84,6 @@ class WallboardController {
       mode: this.latestState.mode,
       title: this.latestState.lift?.title ?? this.latestState.cardio?.title ?? 'Manual Wake',
       state: this.latestState,
-      sourceUrl: this.status.running ? this.status.url : '',
       force: true,
       sync: true,
     }, 8000);
@@ -160,35 +128,10 @@ class WallboardController {
     }
   }
 
-  private async syncFromSettings(): Promise<WallboardStatus> {
-    const s = getSettings();
-    const want = s.wallboardEnabled;
-    if (want && (!this.desiredOn || this.status.port !== s.wallboardPort)) {
-      this.desiredOn = true;
-      if (isNative()) {
-        this.status = await startNativeWallboard(s.wallboardPort, WALLBOARD_HTML);
-      } else {
-        this.status = { ...this.status, running: false, port: s.wallboardPort, url: `http://localhost:${s.wallboardPort}` };
-      }
-      this.startHeartbeat();
-      this.schedulePush(true);
-      this.changed.emit();
-    } else if (!want && (this.desiredOn || this.status.running)) {
-      this.desiredOn = false;
-      if (!this.relayWasActive) this.stopHeartbeat();
-      if (isNative()) {
-        await stopNativeWallboard();
-      }
-      this.status = { ...this.status, running: false, clients: 0 };
-      this.changed.emit();
-    }
-    return this.status;
-  }
-
   private startHeartbeat(): void {
     if (this.heartbeat) return;
     this.heartbeat = setInterval(() => {
-      if (this.desiredOn || this.relayWasActive) this.schedulePush(false);
+      if (this.relayWasActive) this.schedulePush(false);
     }, 1000);
   }
 
@@ -233,7 +176,6 @@ class WallboardController {
       mode: state.mode,
       title: state.lift?.title ?? state.cardio?.title ?? 'Workout',
       state,
-      sourceUrl: this.status.running ? this.status.url : '',
       force,
     }, 2500);
     this.setRelayOnline(!!r?.ok);
@@ -246,7 +188,6 @@ class WallboardController {
       const r = await this.postRelayJson('/api/wallboard/state', {
         state,
         workoutActive: true,
-        sourceUrl: this.status.running ? this.status.url : '',
       }, 1500);
       if (r?.ok) {
         this.setRelayOnline(true);
@@ -271,7 +212,6 @@ class WallboardController {
       const r = await this.postRelayJson('/api/wallboard/state', {
         state,
         workoutActive: false,
-        sourceUrl: this.status.running ? this.status.url : '',
       }, 1500);
       if (r?.ok) {
         this.setRelayOnline(true);
@@ -314,15 +254,6 @@ class WallboardController {
     this.changed.emit();
 
     const json = JSON.stringify(next);
-    if (this.desiredOn && isNative()) {
-      void pushNativeWallboardState(json).then((clients) => {
-        if (clients !== this.status.clients) {
-          this.status = { ...this.status, clients };
-          this.changed.emit();
-        }
-      });
-    }
-
     const s = getSettings();
     if (s.wallboardRelayEnabled && typeof fetch !== 'undefined' && typeof AbortController !== 'undefined') {
       const activeNow = isWallboardWorkoutActive(next) || !!next.replay;
@@ -342,7 +273,7 @@ class WallboardController {
       } else if (this.relayWasActive) {
         this.relayWasActive = false;
         this.lastStandbySig = '';
-        if (!this.desiredOn) this.stopHeartbeat();
+        this.stopHeartbeat();
         void this.pushRelaySleep(next, next.mode === 'standby' ? 'workout_finished' : 'workout_paused', 30);
       } else if (next.mode === 'standby' && next.standby) {
         const sig = JSON.stringify({
@@ -362,7 +293,7 @@ class WallboardController {
     } else if (this.relayWasActive) {
       this.relayWasActive = false;
       this.lastStandbySig = '';
-      if (!this.desiredOn) this.stopHeartbeat();
+      this.stopHeartbeat();
     }
   }
 }
