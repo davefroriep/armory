@@ -4267,7 +4267,8 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertIn(f'property="og:image" content="{ac.SHARE_PUBLIC_BASE_URL}/old-lift/posters/', idx_html)
             self.assertIn('name="twitter:card" content="summary_large_image"', idx_html)
             self.assertIn('property="og:image:width"', idx_html)
-            self.assertIn('id="playAllBtn"', idx_html)
+            self.assertIn('class="clip-spds"', idx_html)
+            self.assertNotIn('id="playAllBtn"', idx_html)
             self.assertIn("Auto-expires", idx_html)
 
             # share.json on disk must NOT store bloated thumbDataUrl, and .cache should be populated
@@ -11548,6 +11549,213 @@ class ArmoryCamTests(unittest.TestCase):
         self.assertEqual(html_out.count('data-rate="2"'), 2)
         self.assertNotIn('data-rate="1.5"', html_out)
         self.assertIn('v.defaultPlaybackRate = rate', html_out)
+
+    def test_armed_post_wake_pause_and_lone_wake_followup_promotion(self) -> None:
+        # 1. SpeechSegmentDetector keeps armed utterance open across a ~0.95s post-wake pause,
+        #    then cuts promptly (~390ms) once the follow-up speech finishes.
+        class _FakeVad:
+            def __init__(self, probs: list[float]) -> None:
+                self._probs = list(probs)
+                self._idx = 0
+
+            def reset(self) -> None:
+                pass
+
+            def score_frame(self, _frame: np.ndarray, rms_gate: float = 0.0025) -> float:
+                val = self._probs[self._idx] if self._idx < len(self._probs) else 0.0
+                self._idx += 1
+                return val
+
+        # 30 frames (960ms) silence gap -> 6 frames (192ms) speech -> 15 frames (480ms) trailing silence
+        probs_pause = [0.05] * 30 + [0.95] * 6 + [0.05] * 15
+        det_pause = rv.UtteranceDetector(
+            vad=_FakeVad(probs_pause),
+            vad_threshold=0.45,
+            min_speech_ms=160,
+            end_silence_ms=580,
+            rms_gate=0.001,
+        )
+        det_pause.begin_armed_utterance(
+            np.zeros(512 * 10, dtype=np.float32),
+            preroll_sec=1.2,
+            max_post_sec=3.8,
+            end_silence_ms=390,
+            initial_silence_ms=1350,
+        )
+        loud = np.full(512, 0.05, dtype=np.float32)
+        out_gap = det_pause.push_samples(np.tile(loud, 30))
+        self.assertEqual(out_gap, [])  # MUST NOT cut off at 390ms during the post-wake pause
+        out_cmd = det_pause.push_samples(np.tile(loud, 6 + 13))
+        self.assertEqual(len(out_cmd), 1)  # Cuts at 390ms (12 frames) once command speech finishes
+
+        # One-breath command (>=8 speech frames immediately after wake) still cuts at 390ms
+        probs_fast = [0.95] * 9 + [0.05] * 13
+        det_fast = rv.UtteranceDetector(
+            vad=_FakeVad(probs_fast),
+            vad_threshold=0.45,
+            min_speech_ms=160,
+            end_silence_ms=580,
+            rms_gate=0.001,
+        )
+        det_fast.begin_armed_utterance(
+            np.zeros(512 * 10, dtype=np.float32),
+            preroll_sec=1.2,
+            max_post_sec=3.8,
+            end_silence_ms=390,
+            initial_silence_ms=1350,
+        )
+        out_fast = det_fast.push_samples(np.tile(loud, 9 + 12))
+        self.assertEqual(len(out_fast), 1)
+
+        # 2. Lone "Hey Jarvis" re-arms armed_until_ms, sets _oww_followup_after_lone_wake,
+        #    promotes Tier-2 follow-ups ("cancel replay") and OWW follow-ups, and blocks WASAPI re-probe.
+        from unittest import mock
+
+        class _FakeWakeOnce:
+            ready = True
+            threshold = 0.46
+            latest_score = 0.0
+
+            def reset(self) -> None:
+                pass
+
+            def push_samples(self, _pcm: np.ndarray, now_mono: float | None = None, threshold_override: float | None = None) -> tuple[bool, float]:
+                return False, 0.0
+
+        svc = rv.RoomVoiceService(
+            config=rv.RoomVoiceConfig(wake_word="hey jarvis", wake_engine="openwakeword", wake_threshold=0.46),
+            allow_hardware_audio=False,
+            wake_spotter=_FakeWakeOnce(),
+        )
+        svc.context_active = True
+        svc.sse_clients = 1
+        r_lone = svc._emit_transcript("Hey Jarvis.", latency_ms=500, from_oww=True, oww_score=0.95)
+        self.assertTrue(r_lone["awaitingCommand"])
+        self.assertFalse(r_lone["emitted"])
+        self.assertTrue(svc._oww_followup_after_lone_wake)
+        self.assertTrue(svc._oww_awaiting_cmd)
+        self.assertGreater(svc.armed_until_ms, int(time.time() * 1000) + 3000)
+
+        # Follow-up captured by Tier-2 rescue without repeating "Hey Jarvis" is promoted!
+        r_rescue = svc._emit_transcript("cancel replay", latency_ms=480, from_rescue=True, rescue_score=0.99)
+        self.assertTrue(r_rescue["emitted"])
+        self.assertEqual(r_rescue["transcript"], "Hey Jarvis, cancel replay")
+        self.assertFalse(svc._oww_followup_after_lone_wake)
+        self.assertFalse(svc._oww_awaiting_cmd)
+
+        # Follow-up captured via armed OWW path also lands cleanly
+        svc._emit_transcript("Hey Jarvis.", latency_ms=400, from_oww=True, oww_score=0.93)
+        r_oww = svc._emit_transcript("Ryder is in the gym", latency_ms=520, from_oww=True, oww_score=0.93, oww_followup=True)
+        self.assertTrue(r_oww["emitted"])
+        self.assertEqual(r_oww["transcript"], "Hey Jarvis, Ryder is in the gym")
+
+        # WASAPI fallback probe in _capture_supervisor_loop must NOT trigger while in-flight/awaiting
+        svc._stream = type("_FakeActiveStream", (), {"active": True})()
+        svc._stream_host_api = "Windows WDM-KS"
+        svc._wasapi_probe_misses = 0
+        svc._oww_awaiting_cmd = True
+        svc._oww_in_flight_until_ms = int(time.time() * 1000) + 5_000
+        svc.armed_until_ms = 0
+        svc._mute_until_mono = 0.0
+        mono_vals = iter([100.0, 100.0, 100.0, 135.0, 135.0, 135.0])
+        with mock.patch.object(rv.time, "monotonic", side_effect=lambda: next(mono_vals, 135.0)), \
+             mock.patch.object(svc, "should_capture_now", return_value=True), \
+             mock.patch.object(svc, "_close_stream") as m_close, \
+             mock.patch.object(svc._stop_event, "is_set", side_effect=[False, True]), \
+             mock.patch.object(svc._stop_event, "wait", return_value=True):
+            svc._capture_supervisor_loop()
+        self.assertEqual(svc._wasapi_probe_misses, 0)
+        self.assertEqual(m_close.call_count, 1)  # exit cleanup only, never WASAPI re-probe mid-command
+
+    def test_hey_jarvis_cancel_closes_active_replay_and_disarms_when_idle(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="armory_cancel_replay_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp)
+            svc.voice.update_config({"wakeWord": "hey jarvis", "wakeEngine": "openwakeword"})
+            svc.voice.context_active = True
+            svc.voice.sse_clients = 1
+
+            # Active replay -> "Hey Jarvis, cancel" closes the TV replay locally
+            svc.wallboard.set_replay({"clip": "clip_01.mp4", "startedAtMs": int(time.time() * 1000)})
+            self.assertTrue(svc.wallboard.has_active_replay())
+            r_close = svc.voice._emit_transcript("Hey Jarvis, cancel.", latency_ms=300, from_oww=True, oww_score=0.94)
+            self.assertTrue(r_close["localHandled"])
+            self.assertTrue(r_close["emitted"])
+            self.assertEqual(r_close["ackText"], "Closing TV replay…")
+            self.assertIsNone(svc.wallboard.active_replay)
+            self.assertFalse(svc.wallboard.has_active_replay())
+
+            # No active replay (after dedup window) -> "Hey Jarvis, cancel" still silently disarms
+            svc.voice._last_emitted_mono = 0.0
+            r_disarm = svc.voice._emit_transcript("Hey Jarvis, cancel.", latency_ms=300, from_oww=True, oww_score=0.94)
+            self.assertTrue(r_disarm["localHandled"])
+            self.assertTrue(r_disarm["cancelled"])
+            self.assertFalse(r_disarm["emitted"])
+            self.assertEqual(r_disarm["ackText"], "")
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_nightly_voice_audit_cancel_credit_and_nearest_match(self) -> None:
+        import nightly_voice_audit as nva
+
+        t0 = 1_796_247_000_000
+        cmds = [
+            nva.SpokenCommand(100.0, t0 + 100_000, "16:36:03", "Hey Jarvis, cancel.", "cancel", -21.3, -23.1, -29.6, 1.8, True),
+            nva.SpokenCommand(200.0, t0 + 200_000, "18:58:44", "Hey Jarvis, close the gym.", "close the gym", -29.9, -38.7, -54.6, 8.8, True),
+            nva.SpokenCommand(206.0, t0 + 206_000, "18:58:50", "Hey Jarvis, close the gym.", "close the gym", -27.1, -43.9, -54.4, 16.8, True),
+        ]
+        events = [
+            {"kind": "wake_tier1", "tsMs": t0 + 101_700, "score": 0.943},
+            {
+                "kind": "utterance",
+                "tier": "tier1_oww",
+                "source": "mic",
+                "utteranceTsMs": t0 + 102_800,
+                "tsMs": t0 + 102_900,
+                "emitted": False,
+                "localHandled": True,
+                "cancelled": True,
+                "transcript": "Hey Jarvis, cancel.",
+                "latencyMs": 763,
+            },
+            # Unmatched manual-wake cancel must NOT inflate falseEmits
+            {
+                "kind": "utterance",
+                "tier": "tier1_oww",
+                "source": "manual_wake",
+                "utteranceTsMs": t0 + 150_000,
+                "tsMs": t0 + 150_050,
+                "emitted": False,
+                "localHandled": True,
+                "cancelled": True,
+                "transcript": "nevermind",
+                "latencyMs": 120,
+            },
+            {"kind": "wake_tier1", "tsMs": t0 + 207_100, "score": 0.996},
+            {
+                "kind": "utterance",
+                "tier": "tier1_oww",
+                "source": "mic",
+                "utteranceTsMs": t0 + 208_600,
+                "tsMs": t0 + 215_700,
+                "emitted": True,
+                "localHandled": True,
+                "transcript": "Hey Jarvis, close the gym.",
+                "latencyMs": 835,
+            },
+        ]
+        sc = nva.match_live_events(cmds, events)
+        self.assertEqual(sc["landed"], 2)
+        self.assertEqual(sc["tier1Hits"], 2)
+        self.assertEqual(sc["missed"], 1)
+        self.assertEqual(sc["falseEmits"], 0)
+        self.assertEqual(sc["falseDucks"], 0)
+        self.assertEqual(cmds[0].status, "TIER-1 DUCKED")
+        self.assertEqual(cmds[1].status, "MISSED")
+        self.assertEqual(cmds[2].status, "TIER-1 DUCKED")
 
 
 if __name__ == "__main__":

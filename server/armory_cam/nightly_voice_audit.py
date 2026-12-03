@@ -1004,49 +1004,76 @@ def match_live_events(
     all_emits = [ev for ev in events if ev.get("kind") == "utterance" and ev.get("emitted")]
     bt_button_emits = [ev for ev in all_emits if _is_synthetic_button_emit(ev)]
     emits = [ev for ev in all_emits if not _is_synthetic_button_emit(ev)]
+    cancel_events = [
+        ev
+        for ev in events
+        if ev.get("kind") == "utterance"
+        and ev.get("localHandled")
+        and ev.get("cancelled")
+        and not ev.get("emitted")
+        and not _is_synthetic_button_emit(ev)
+    ]
+    match_pool = emits + cancel_events
     manual_wakes = [ev for ev in events if ev.get("kind") == "manual_wake"]
 
+    # Global nearest-timestamp 1-to-1 matching for emits (+ localHandled cancels);
+    # prefer causal post-onset matches (dt >= -400 ms) over pre-command negative offsets.
+    emit_candidates: list[tuple[int, int, int, int, int]] = []
+    for ci, cmd in enumerate(commands):
+        for pi, ev in enumerate(match_pool):
+            max_dt = 20_000 if ev.get("localHandled") else 7_500
+            dt = _emit_ts_ms(ev) - cmd.ts_ms
+            if -2_000 <= dt <= max_dt:
+                emit_candidates.append((0 if dt >= -400 else 1, abs(dt), ci, pi, dt))
+    emit_candidates.sort()
+
+    used_cmd_emit: set[int] = set()
+    used_pool: set[int] = set()
+    matched_emit_for_cmd: dict[int, tuple[int, int]] = {}
+    for _pre, _abs_dt, ci, pi, dt in emit_candidates:
+        if ci in used_cmd_emit or pi in used_pool:
+            continue
+        used_cmd_emit.add(ci)
+        used_pool.add(pi)
+        matched_emit_for_cmd[ci] = (pi, dt)
+
+    # Global nearest-timestamp 1-to-1 matching for Tier-1 OWW ducks
+    duck_candidates: list[tuple[int, int, int]] = []
+    for ci, cmd in enumerate(commands):
+        for di, ev in enumerate(ducks):
+            dt = int(ev.get("tsMs") or 0) - cmd.ts_ms
+            if -2_000 <= dt <= 3_500:
+                duck_candidates.append((abs(dt), ci, di))
+    duck_candidates.sort()
+
+    used_cmd_duck: set[int] = set()
     used_ducks: set[int] = set()
-    used_emits: set[int] = set()
+    matched_duck_for_cmd: dict[int, int] = {}
+    for _abs_dt, ci, di in duck_candidates:
+        if ci in used_cmd_duck or di in used_ducks:
+            continue
+        used_cmd_duck.add(ci)
+        used_ducks.add(di)
+        matched_duck_for_cmd[ci] = di
+
+    used_emits = {pi for pi in used_pool if pi < len(emits)}
     tier1_hits = 0
     tier2_hits = 0
     missed = 0
 
-    for cmd in commands:
-        # Match emitted utterance in [-2.0s, +7.5s] (or +20.0s for slow localHandled actions like open/close gym)
-        best_ei: int | None = None
-        best_dt = 10_000_000
-        for ei, ev in enumerate(emits):
-            if ei in used_emits:
-                continue
-            max_dt = 20_000 if ev.get("localHandled") else 7_500
-            dt = _emit_ts_ms(ev) - cmd.ts_ms
-            if -2_000 <= dt <= max_dt and abs(dt) < best_dt:
-                best_dt = abs(dt)
-                best_ei = ei
-
-        # Match Tier-1 OWW duck in [-2.0s, +3.5s]
-        best_di: int | None = None
-        best_ddt = 10_000_000
-        for di, ev in enumerate(ducks):
-            if di in used_ducks:
-                continue
-            dt = int(ev.get("tsMs") or 0) - cmd.ts_ms
-            if -2_000 <= dt <= 3_500 and abs(dt) < best_ddt:
-                best_ddt = abs(dt)
-                best_di = di
-
+    for ci, cmd in enumerate(commands):
+        best_di = matched_duck_for_cmd.get(ci)
         if best_di is not None:
-            used_ducks.add(best_di)
             cmd.oww_peak = round(float(ducks[best_di].get("score") or 0.0), 3)
 
-        if best_ei is not None:
-            used_emits.add(best_ei)
-            ev = emits[best_ei]
+        emit_match = matched_emit_for_cmd.get(ci)
+        if emit_match is not None:
+            pi, dt = emit_match
+            ev = match_pool[pi]
             tier = str(ev.get("tier") or "")
             cmd.matched_tier = tier
             cmd.matched_transcript = str(ev.get("transcript") or "")
-            cmd.matched_delay_ms = _emit_ts_ms(ev) - cmd.ts_ms
+            cmd.matched_delay_ms = dt
             if tier == "tier1_oww" or best_di is not None:
                 cmd.status = "TIER-1 DUCKED"
                 tier1_hits += 1

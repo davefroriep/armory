@@ -3237,6 +3237,14 @@ class WallboardRelay:
             self.seq += 1
             self.cond.notify_all()
 
+    def has_active_replay(self) -> bool:
+        now_ms = int(time.time() * 1000)
+        with self.cond:
+            return bool(
+                isinstance(self.active_replay, dict)
+                and (now_ms - int(self.active_replay.get("startedAtMs") or 0)) < 600_000
+            )
+
     def set_replay(self, replay_obj: dict[str, Any] | None) -> dict[str, Any] | None:
         now_ms = int(time.time() * 1000)
         with self.cond:
@@ -4028,6 +4036,7 @@ class ArmoryCamService:
             wake_duck_callbacks=self.house_audio.wake_duck_callbacks(),
             show_active_fn=self.shows.is_active,
             night_mode_active_fn=lambda: bool(self.house_audio.denon.get_night_mode_state().get("enabled")),
+            replay_active_fn=self.wallboard.has_active_replay,
         )
         self.wake_trainer = WakeWordTrainerManager(
             self.root,
@@ -12122,6 +12131,16 @@ class ArmoryCamService:
         ck_tail = " ".join(
             re.sub(r"[^a-z0-9\s]+", " ", strip_wake_word(transcript, self.voice.cfg.wake_word).lower()).split()
         )
+        if ck_tail in ("cancel", "cancel that", "cancel it") and self.wallboard.has_active_replay():
+            self.wallboard.set_replay(None)
+            return {
+                "handled": True,
+                "ok": True,
+                "target": "wallboard",
+                "action": "close_replay",
+                "speech": "Closing video",
+                "ackText": "Closing TV replay…",
+            }
         if ck_tail and re.match(
             r"^(?:please\s+)?(?:sleep(?:\s+the)?\s+(?:armory\s+)?(?:clicker|button)|put(?:\s+the)?\s+(?:armory\s+)?(?:clicker|button)\s+to\s+sleep|(?:armory\s+)?(?:clicker|button)\s+(?:to\s+)?sleep|(?:turn|power|shut)\s+off(?:\s+the)?\s+(?:armory\s+)?(?:clicker|button)|(?:turn|power|shut)(?:\s+the)?\s+(?:armory\s+)?(?:clicker|button)\s+(?:off|down))(?:\s+(?:now|please))?$",
             ck_tail,

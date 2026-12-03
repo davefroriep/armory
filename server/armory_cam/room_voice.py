@@ -452,6 +452,11 @@ _CANCEL_CMD_RE = re.compile(
     re.IGNORECASE,
 )
 
+_BARE_CANCEL_ACTION_RE = re.compile(
+    r"^(?:cancel(?:\s+(?:that|it))?)$",
+    re.IGNORECASE,
+)
+
 
 def is_cancel_command(text: str, wake_word: str = "armory") -> bool:
     """Return True when `text` is an explicit cancel/nevermind command to drop listening silently."""
@@ -460,6 +465,15 @@ def is_cancel_command(text: str, wake_word: str = "armory") -> bool:
     norm = re.sub(r"\s+", " ", norm).strip()
     norm = re.sub(r"^(?:please|uh|um|ok|okay|wait|actually)\s+", "", norm).strip()
     return bool(norm and _CANCEL_CMD_RE.match(norm))
+
+
+def is_bare_cancel_action(text: str, wake_word: str = "armory") -> bool:
+    """Return True when `text` is bare 'cancel' / 'cancel that' / 'cancel it' (for closing active replay)."""
+    tail = strip_wake_word(text, wake_word)
+    norm = re.sub(r"[^a-z0-9\s]", " ", tail.lower())
+    norm = re.sub(r"\s+", " ", norm).strip()
+    norm = re.sub(r"^(?:please|uh|um|ok|okay|wait|actually)\s+", "", norm).strip()
+    return bool(norm and _BARE_CANCEL_ACTION_RE.match(norm))
 
 
 def build_whisper_prompt(wake_word: str, bias_phrases: Sequence[str] = ()) -> tuple[str, str]:
@@ -1349,6 +1363,11 @@ class UtteranceDetector:
         self._idle_frames = 0
         self._active_max_frames = 0
         self._active_end_silence_frames = 0
+        self._active_initial_silence_frames = 0
+        self._armed_wait_speech = False
+        self._armed_post_speech_frames = 0
+        self._armed_saw_gap = False
+        self._armed_post_speech_after_gap = 0
         self._collected: list[np.ndarray] = []
         self.latest_rms = 0.0
         self.latest_vad = 0.0
@@ -1375,6 +1394,11 @@ class UtteranceDetector:
         self._idle_frames = 0
         self._active_max_frames = 0
         self._active_end_silence_frames = 0
+        self._active_initial_silence_frames = 0
+        self._armed_wait_speech = False
+        self._armed_post_speech_frames = 0
+        self._armed_saw_gap = False
+        self._armed_post_speech_after_gap = 0
         self._collected.clear()
         self.vad.reset()
 
@@ -1385,6 +1409,7 @@ class UtteranceDetector:
         preroll_sec: float = 1.2,
         max_post_sec: float = 2.6,
         end_silence_ms: int = 390,
+        initial_silence_ms: int = 1350,
     ) -> None:
         """Start an active utterance seeded with unbroken pre-wake audio so short 1-word commands never clip."""
         self.reset()
@@ -1404,6 +1429,14 @@ class UtteranceDetector:
         post_frames = max(25, int(round((float(max_post_sec) * 1000.0) / 32.0)))
         self._active_max_frames = len(self._collected) + post_frames
         self._active_end_silence_frames = min(self.end_silence_frames, max(4, int(round(float(end_silence_ms) / 32.0))))
+        self._active_initial_silence_frames = max(
+            self._active_end_silence_frames,
+            int(round(float(initial_silence_ms) / 32.0)),
+        )
+        self._armed_wait_speech = True
+        self._armed_post_speech_frames = 0
+        self._armed_saw_gap = False
+        self._armed_post_speech_after_gap = 0
 
     def push_samples(
         self,
@@ -1477,11 +1510,28 @@ class UtteranceDetector:
                 if is_speech:
                     self._speech_frames += 1
                     self._silence_streak = 0
+                    if self._armed_wait_speech:
+                        self._armed_post_speech_frames += 1
+                        if self._armed_saw_gap:
+                            self._armed_post_speech_after_gap += 1
+                        if self._armed_post_speech_frames >= 8 or (
+                            self._armed_saw_gap and self._armed_post_speech_after_gap >= 3
+                        ):
+                            self._armed_wait_speech = False
                 else:
                     self._silence_streak += 1
+                    if self._armed_wait_speech and self._silence_streak >= 3:
+                        self._armed_saw_gap = True
 
                 eff_max_frames = self._active_max_frames if self._active_max_frames > 0 else self.max_frames
-                eff_end_sil = self._active_end_silence_frames if self._active_end_silence_frames > 0 else self.end_silence_frames
+                if self._armed_wait_speech and self._active_initial_silence_frames > 0:
+                    eff_end_sil = self._active_initial_silence_frames
+                else:
+                    eff_end_sil = (
+                        self._active_end_silence_frames
+                        if self._active_end_silence_frames > 0
+                        else self.end_silence_frames
+                    )
                 if self._silence_streak >= eff_end_sil or len(self._collected) >= eff_max_frames:
                     clean_silence_end = self._silence_streak >= eff_end_sil
                     if self._speech_frames >= self.min_speech_frames:
@@ -1503,6 +1553,11 @@ class UtteranceDetector:
                     self._idle_frames = 0
                     self._active_max_frames = 0
                     self._active_end_silence_frames = 0
+                    self._active_initial_silence_frames = 0
+                    self._armed_wait_speech = False
+                    self._armed_post_speech_frames = 0
+                    self._armed_saw_gap = False
+                    self._armed_post_speech_after_gap = 0
 
         return completed
 
@@ -2554,6 +2609,7 @@ class RoomVoiceService:
         show_active_fn: Callable[[], bool] | None = None,
         aec_processor: Any | None = None,
         night_mode_active_fn: Callable[[], bool] | None = None,
+        replay_active_fn: Callable[[], bool] | None = None,
     ) -> None:
         self.cfg = config or RoomVoiceConfig()
         self.root_dir = root_dir
@@ -2575,6 +2631,7 @@ class RoomVoiceService:
         self._wake_duck_cbs: dict[str, Callable[..., Any]] = dict(wake_duck_callbacks or {})
         self._show_active_fn = show_active_fn
         self._night_mode_active_fn = night_mode_active_fn
+        self._replay_active_fn = replay_active_fn
 
         self.log = logging.getLogger("armory-voice")
         self.lock = threading.RLock()
@@ -2608,6 +2665,7 @@ class RoomVoiceService:
         self._oww_loading = False
         self._oww_preroll: deque[np.ndarray] = deque(maxlen=48)
         self._oww_awaiting_cmd = False
+        self._oww_in_flight_until_ms: int = 0
         self._armed_by_manual_wake = False
         self._rescue_active = False
         self._rescue_chunks: list[np.ndarray] = []
@@ -2882,6 +2940,15 @@ class RoomVoiceService:
 
     def _is_show_active(self) -> bool:
         fn = self._show_active_fn
+        if callable(fn):
+            try:
+                return bool(fn())
+            except Exception:
+                return False
+        return False
+
+    def _is_replay_active(self) -> bool:
+        fn = getattr(self, "_replay_active_fn", None)
         if callable(fn):
             try:
                 return bool(fn())
@@ -3794,6 +3861,7 @@ class RoomVoiceService:
         now_ms = int(time.time() * 1000)
         src_clean = str(source or "mic").strip().lower() or "mic"
         borderline_dropped = False
+        lone_wake_entry: dict[str, Any] | None = None
         with self.lock:
             wake = self._effective_wake_word_locked()
             client_wake = (self._client_wake_word or wake).strip().lower() or wake
@@ -3801,12 +3869,26 @@ class RoomVoiceService:
             was_manual_wake = bool(self._armed_by_manual_wake and (was_armed or self._oww_awaiting_cmd))
             log_source = src_clean if src_clean != "mic" else ("manual_wake" if was_manual_wake else "mic")
             has_wake = matches_wake_word(clean, wake)
+            promoted_followup = False
             if from_rescue:
                 # Two-Tier Silent Rescue Gate: STRICT confirmation required — must match wake word
-                # AND contain a concise, non-hallucinated gym command tail. Otherwise drop 100% silently!
+                # AND contain a concise, non-hallucinated gym command tail (or be an armed lone-wake follow-up).
+                # Otherwise drop 100% silently!
                 cmd_tail = strip_wake_word(clean, wake) if has_wake else ""
                 tail_words = re.findall(r"[a-z0-9]+", cmd_tail.lower())
-                if not has_wake or not cmd_tail or not tail_words or len(tail_words) > 9 or is_hallucination(cmd_tail):
+                if not has_wake and self._oww_followup_after_lone_wake and was_armed:
+                    cand_words = re.findall(r"[a-z0-9]+", clean.lower())
+                    if cand_words and len(cand_words) <= 9 and not is_hallucination(clean):
+                        cmd_tail = clean
+                        tail_words = cand_words
+                        promoted_followup = True
+                if (
+                    (not has_wake and not promoted_followup)
+                    or not cmd_tail
+                    or not tail_words
+                    or len(tail_words) > 9
+                    or is_hallucination(cmd_tail)
+                ):
                     self._log_voice_event(
                         "utterance",
                         {
@@ -3832,6 +3914,7 @@ class RoomVoiceService:
                     }
                 self.armed_until_ms = 0
                 self._oww_awaiting_cmd = False
+                self._oww_followup_after_lone_wake = False
                 self._armed_by_manual_wake = False
                 display_clean = f"{format_wake_display(wake)}, {cmd_tail}"
                 if client_wake != wake and not matches_wake_word(display_clean, client_wake):
@@ -3849,6 +3932,7 @@ class RoomVoiceService:
                     display_clean,
                 )
             elif from_oww:
+                self._oww_in_flight_until_ms = 0
                 if (
                     not force_emit
                     and src_clean == "mic"
@@ -3871,8 +3955,16 @@ class RoomVoiceService:
                     cmd_tail = strip_wake_word(clean, wake)
                     if not cmd_tail:
                         self._oww_followup_after_lone_wake = True
+                        self.armed_until_ms = now_ms + ARM_WINDOW_MS
+                        self._oww_awaiting_cmd = True
+                        self._oww_in_flight_until_ms = 0
+                        self._bump_status_locked()
+                        emitted = False
+                        display_clean = clean
+                        sse_clean = clean
+                        sse_wake = wake
                         # User said lone "Hey Jarvis" and paused; keep armed + Denon ducked waiting for the command!
-                        return {
+                        lone_wake_entry = {
                             "id": 0,
                             "tsMs": now_ms,
                             "transcript": clean,
@@ -3882,19 +3974,20 @@ class RoomVoiceService:
                             "latencyMs": int(latency_ms),
                             "ackText": "",
                         }
-                    self.armed_until_ms = 0
-                    self._oww_awaiting_cmd = False
-                    self._armed_by_manual_wake = False
-                    self._oww_followup_after_lone_wake = False
-                    display_clean = f"{format_wake_display(wake)}, {cmd_tail}"
-                    if client_wake != wake and not matches_wake_word(display_clean, client_wake):
-                        sse_clean = f"{format_wake_display(client_wake)}, {cmd_tail}"
-                        sse_wake = client_wake
                     else:
-                        sse_clean = display_clean
-                        sse_wake = wake
-                    has_wake = True
-                    emitted = True
+                        self.armed_until_ms = 0
+                        self._oww_awaiting_cmd = False
+                        self._armed_by_manual_wake = False
+                        self._oww_followup_after_lone_wake = False
+                        display_clean = f"{format_wake_display(wake)}, {cmd_tail}"
+                        if client_wake != wake and not matches_wake_word(display_clean, client_wake):
+                            sse_clean = f"{format_wake_display(client_wake)}, {cmd_tail}"
+                            sse_wake = client_wake
+                        else:
+                            sse_clean = display_clean
+                            sse_wake = wake
+                        has_wake = True
+                        emitted = True
             else:
                 display_clean = clean
                 sse_clean = clean
@@ -3934,7 +4027,11 @@ class RoomVoiceService:
                 if norm_cmd:
                     self._last_emitted_norm = norm_cmd
                     self._last_emitted_mono = now_mono_dedup
-            local_handler = self._local_command_handler if emitted else None
+            local_handler = self._local_command_handler if (emitted and lone_wake_entry is None) else None
+
+        if lone_wake_entry is not None:
+            self._extend_wake_duck(ARM_WINDOW_MS / 1000.0 + 1.0)
+            return lone_wake_entry
 
         if borderline_dropped:
             self._release_wake_duck_async()
@@ -3964,11 +4061,15 @@ class RoomVoiceService:
             }
 
         show_running = self._is_show_active()
-        if emitted and not show_running and is_cancel_command(display_clean, wake):
+        replay_running = self._is_replay_active()
+        skip_silent_cancel_for_replay = replay_running and is_bare_cancel_action(display_clean, wake)
+        if emitted and not show_running and not skip_silent_cancel_for_replay and is_cancel_command(display_clean, wake):
             with self.lock:
                 self.armed_until_ms = 0
                 self._oww_awaiting_cmd = False
+                self._oww_in_flight_until_ms = 0
                 self._armed_by_manual_wake = False
+                self._oww_followup_after_lone_wake = False
                 self._didnt_catch_streak = 0
                 self._detector.reset()
                 self._aec_vad_detector.reset()
@@ -4064,7 +4165,9 @@ class RoomVoiceService:
             with self.lock:
                 self.armed_until_ms = 0
                 self._oww_awaiting_cmd = False
+                self._oww_in_flight_until_ms = 0
                 self._armed_by_manual_wake = False
+                self._oww_followup_after_lone_wake = False
                 self._didnt_catch_streak = 0
                 self.event_seq += 1
                 ev_id = self.event_seq
@@ -4130,32 +4233,35 @@ class RoomVoiceService:
 
         with self.lock:
             is_app_cmd = looks_like_workout_app_command(display_clean, wake)
-            if from_rescue and not is_app_cmd:
-                self._log_voice_event(
-                    "utterance",
-                    {
-                        "tier": "tier2_rescue",
-                        "source": log_source,
-                        "utteranceTsMs": now_ms,
-                        "emitted": False,
-                        "rescueDropped": True,
-                        "reason": "non_command",
-                        "transcript": display_clean,
-                        "latencyMs": int(latency_ms),
-                        "rescueScore": round(float(rescue_score), 3),
-                    },
-                )
-                return {
-                    "id": 0,
-                    "tsMs": now_ms,
-                    "transcript": display_clean,
-                    "wakeMatched": False,
+        if from_rescue and not is_app_cmd:
+            if promoted_followup:
+                self._release_wake_duck_async()
+            self._log_voice_event(
+                "utterance",
+                {
+                    "tier": "tier2_rescue",
+                    "source": log_source,
+                    "utteranceTsMs": now_ms,
                     "emitted": False,
                     "rescueDropped": True,
+                    "reason": "non_command",
+                    "transcript": display_clean,
                     "latencyMs": int(latency_ms),
-                    "ackText": "",
-                }
+                    "rescueScore": round(float(rescue_score), 3),
+                },
+            )
+            return {
+                "id": 0,
+                "tsMs": now_ms,
+                "transcript": display_clean,
+                "wakeMatched": False,
+                "emitted": False,
+                "rescueDropped": True,
+                "latencyMs": int(latency_ms),
+                "ackText": "",
+            }
 
+        with self.lock:
             ctx_active = bool(self.context_active or self.wallboard_active)
             tv_active = (
                 bool(aec_active_at_wake)
@@ -4949,8 +5055,9 @@ class RoomVoiceService:
                 self._enqueue_utterance((utterances[0], True, False, 0.0, oww_meta))
                 # Consume armed window on first follow-up utterance so background group chatter
                 # over the remaining seconds never fires as 3-4 fake wake commands.
+                # Keep _oww_in_flight_until_ms set so WASAPI probe & duck auto-release wait for Whisper.
                 self.armed_until_ms = 0
-                self._oww_awaiting_cmd = False
+                self._oww_in_flight_until_ms = cur_ms + 3_500
             return
 
         # Idle in openWakeWord mode: NEVER mute openWakeWord during confirmation/error replies so
@@ -4986,7 +5093,13 @@ class RoomVoiceService:
             pre_chunks = list(self._oww_preroll)
             self._oww_preroll.clear()
             pre_cat = np.concatenate(pre_chunks).astype(np.float32, copy=False) if pre_chunks else np.zeros(0, dtype=np.float32)
-            self._detector.begin_armed_utterance(pre_cat, preroll_sec=1.2, max_post_sec=2.6)
+            self._detector.begin_armed_utterance(
+                pre_cat,
+                preroll_sec=1.2,
+                max_post_sec=3.8,
+                end_silence_ms=390,
+                initial_silence_ms=1350,
+            )
             pool = self._local_cmd_pool
             if pool is not None and not self._stop_event.is_set():
                 try:
@@ -5276,10 +5389,13 @@ class RoomVoiceService:
             if (
                 self._oww_awaiting_cmd
                 and now_ms >= self.armed_until_ms
+                and now_ms >= self._oww_in_flight_until_ms
                 and not self._detector.is_user_speaking()
             ):
                 self._oww_awaiting_cmd = False
+                self._oww_in_flight_until_ms = 0
                 self._armed_by_manual_wake = False
+                self._oww_followup_after_lone_wake = False
                 self._didnt_catch_streak = 0
                 self._detector.reset()
                 if self._oww_spotter is not None:
@@ -5320,11 +5436,15 @@ class RoomVoiceService:
                         self._stop_event.wait(1.0)
                         continue
                     # If on WDM-KS fallback (RDP) and idle, probe WASAPI with exponential backoff (stop after 3 misses)
+                    probe_now_ms = int(time.time() * 1000)
                     if (
                         self._stream_host_api == "Windows WDM-KS"
                         and self._wasapi_probe_misses < len(probe_intervals)
                         and not self._detector._in_speech
-                        and (time.time() * 1000.0) >= self.armed_until_ms
+                        and probe_now_ms >= self.armed_until_ms
+                        and not self._oww_awaiting_cmd
+                        and probe_now_ms >= self._oww_in_flight_until_ms
+                        and not self._wake_duck_held
                         and time.monotonic() >= self._mute_until_mono
                     ):
                         interval = probe_intervals[self._wasapi_probe_misses]
@@ -5421,6 +5541,13 @@ class RoomVoiceService:
                 continue
             dt_ms = int(round((time.perf_counter() - t0) * 1000.0))
             if not text or is_hallucination(text):
+                if from_oww:
+                    with self.lock:
+                        self._oww_in_flight_until_ms = 0
+                        self._oww_awaiting_cmd = False
+                        self._armed_by_manual_wake = False
+                        self._oww_followup_after_lone_wake = False
+                    self._release_wake_duck_async()
                 continue
             pool = self._local_cmd_pool
             if pool is not None:
