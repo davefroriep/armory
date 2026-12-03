@@ -44,6 +44,22 @@ final class VoiceSpeaker {
         MAIN.post(() -> startOnMain(app, text));
     }
 
+    static void shutdown(Context c) {
+        final Context app = c != null ? c.getApplicationContext() : null;
+        MAIN.post(() -> {
+            cancelSafetyResume();
+            pendingText = null;
+            initializing = false;
+            ready = false;
+            if (app != null) abandonFocus(app);
+            if (tts != null) {
+                try { tts.stop(); } catch (Exception ignored) {}
+                try { tts.shutdown(); } catch (Exception ignored) {}
+                tts = null;
+            }
+        });
+    }
+
     private static void startOnMain(Context app, String text) {
         VoiceRecognitionManager.pauseForTts();
         if (ready && tts != null) {

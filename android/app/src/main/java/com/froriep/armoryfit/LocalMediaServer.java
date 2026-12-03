@@ -198,21 +198,26 @@ final class LocalMediaServer {
                     long end = total - 1;
                     boolean partial = false;
                     if (rangeHdr != null && rangeHdr.startsWith("bytes=")) {
-                        String spec = rangeHdr.substring("bytes=".length()).split(",")[0].trim();
-                        int dash = spec.indexOf('-');
-                        if (dash >= 0) {
-                            String sPart = spec.substring(0, dash).trim();
-                            String ePart = spec.substring(dash + 1).trim();
-                            if (sPart.isEmpty() && !ePart.isEmpty()) {
-                                long suffix = Long.parseLong(ePart);
-                                start = Math.max(0, total - suffix);
-                                end = total - 1;
-                                partial = true;
-                            } else if (!sPart.isEmpty()) {
-                                start = Long.parseLong(sPart);
-                                end = ePart.isEmpty() ? total - 1 : Math.min(total - 1, Long.parseLong(ePart));
-                                partial = true;
+                        try {
+                            String spec = rangeHdr.substring("bytes=".length()).split(",")[0].trim();
+                            int dash = spec.indexOf('-');
+                            if (dash >= 0) {
+                                String sPart = spec.substring(0, dash).trim();
+                                String ePart = spec.substring(dash + 1).trim();
+                                if (sPart.isEmpty() && !ePart.isEmpty()) {
+                                    long suffix = Long.parseLong(ePart);
+                                    start = Math.max(0, total - suffix);
+                                    end = total - 1;
+                                    partial = true;
+                                } else if (!sPart.isEmpty()) {
+                                    start = Long.parseLong(sPart);
+                                    end = ePart.isEmpty() ? total - 1 : Math.min(total - 1, Long.parseLong(ePart));
+                                    partial = true;
+                                }
                             }
+                        } catch (NumberFormatException nfe) {
+                            sendEmpty(out, 416, "Range Not Satisfiable", "Content-Range: bytes */" + total + "\r\n");
+                            return;
                         }
                     }
 

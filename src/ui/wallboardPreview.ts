@@ -145,6 +145,11 @@ export function wallboardPreviewScreen(root: HTMLElement): () => void {
   });
   $('#wbExpand', root).addEventListener('click', openFullscreen);
 
+  let wakeBusy = false;
+  let sleepBusy = false;
+  let togBusy = false;
+  let refBusy = false;
+
   const paint = (): void => {
     if (dead) return;
     const cfg = getSettings();
@@ -153,7 +158,7 @@ export function wallboardPreviewScreen(root: HTMLElement): () => void {
     relayTog.classList.toggle('on', cfg.wallboardRelayEnabled);
     relayTog.setAttribute('aria-checked', String(cfg.wallboardRelayEnabled));
     $('#wbRelayLine', root).innerHTML = cfg.wallboardRelayEnabled
-      ? `<b>Permanent Fire TV URL:</b> <code>${esc(wallboard.relayUrl())}</code>${wallboard.relayOnline ? ' · <span style="color:#86efac">OptiPlex Online</span>' : ''}`
+      ? `<b>Permanent Fire TV URL:</b> <code>${esc(wallboard.relayUrl())}</code>${wallboard.relayOnline ? ' · <span style="color:#86efac">OptiPlex Online</span>' : ' · <span style="color:var(--mut)">OptiPlex Offline</span>'}`
       : 'OptiPlex Auto-Wake relay off';
 
     const tog = $<HTMLElement>('#wbTog', root);
@@ -175,22 +180,46 @@ export function wallboardPreviewScreen(root: HTMLElement): () => void {
     paint();
   });
   $('#wbWakeBtn', root).addEventListener('click', () => {
+    if (wakeBusy) return;
+    wakeBusy = true;
+    const btn = $<HTMLButtonElement>('#wbWakeBtn', root);
+    btn.disabled = true;
     toast('Waking 32" Fire TV via OptiPlex…');
-    void wallboard.wakeRelayTv().then((r) => { toast(r.message); paint(); });
+    void wallboard.wakeRelayTv()
+      .then((r) => { if (!dead) { toast(r.message); paint(); } })
+      .catch(() => { if (!dead) toast('Could not reach OptiPlex'); })
+      .finally(() => { wakeBusy = false; if (!dead) btn.disabled = false; });
   });
   $('#wbSleepBtn', root).addEventListener('click', () => {
+    if (sleepBusy) return;
+    sleepBusy = true;
+    const btn = $<HTMLButtonElement>('#wbSleepBtn', root);
+    btn.disabled = true;
     toast('Sending sleep command to Fire TV…');
-    void wallboard.sleepRelayTv().then((r) => { toast(r.message); paint(); });
+    void wallboard.sleepRelayTv()
+      .then((r) => { if (!dead) { toast(r.message); paint(); } })
+      .catch(() => { if (!dead) toast('Could not reach OptiPlex'); })
+      .finally(() => { sleepBusy = false; if (!dead) btn.disabled = false; });
   });
   $('#wbTog', root).addEventListener('click', () => {
-    void wallboard.setEnabled(!getSettings().wallboardEnabled).then(paint);
+    if (togBusy) return;
+    togBusy = true;
+    void wallboard.setEnabled(!getSettings().wallboardEnabled)
+      .finally(() => { togBusy = false; paint(); });
   });
   $('#wbCopy', root).addEventListener('click', () => {
-    const url = getSettings().wallboardRelayEnabled ? wallboard.relayUrl() : wallboard.status.url;
+    const cfg = getSettings();
+    const url = (cfg.wallboardRelayEnabled ? wallboard.relayUrl() : wallboard.status.url) || wallboard.relayUrl();
+    if (!url) { toast('No Wallboard URL available yet'); return; }
     void navigator.clipboard?.writeText(url).then(() => toast(`Copied ${url}`)).catch(() => toast(url));
   });
   $('#wbRefresh', root).addEventListener('click', () => {
-    void wallboard.refreshStatus().then(paint);
+    if (refBusy) return;
+    refBusy = true;
+    const btn = $<HTMLButtonElement>('#wbRefresh', root);
+    btn.disabled = true;
+    void wallboard.refreshStatus()
+      .finally(() => { refBusy = false; if (!dead) btn.disabled = false; paint(); });
   });
 
   const offWb = wallboard.changed.on(paint);

@@ -286,7 +286,6 @@ export interface WallboardBuildInput {
   finishedTodayCardio?: WorkoutMeta[];
   routines: Routine[];
   exOf: (exId: string) => Exercise;
-  noteOf?: (exId: string) => string;
   e1rmOf?: (exId: string) => number | null;
   prevOf: (se: SessionEx) => SessionEx | null;
 }

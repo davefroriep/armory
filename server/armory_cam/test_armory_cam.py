@@ -887,10 +887,12 @@ class ArmoryCamTests(unittest.TestCase):
                 )
                 self.assertEqual(res.status_code, 200)
                 body = res.get_json()
-                self.assertEqual(body["driveFileId"], "1AbCdEfGhIjKlMnOpQrStUvWxYz")
-                self.assertEqual(body["driveUrl"], "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view")
                 day_str = datetime.fromtimestamp(t0_ms / 1000.0).strftime("%Y-%m-%d")
                 mirrored = drive_dir / day_str / body["fileName"]
+                import time as _time
+                deadline = _time.monotonic() + 5.0
+                while not mirrored.is_file() and _time.monotonic() < deadline:
+                    _time.sleep(0.05)
                 self.assertTrue(mirrored.is_file())
 
                 # Simulate an existing older clip mirrored only after backfill ran
@@ -903,6 +905,7 @@ class ArmoryCamTests(unittest.TestCase):
                 self.assertTrue((drive_dir / "2026-11-17" / "Squat_180000_aaaaaa.mp4").is_file())
 
                 clips_list = client.get("/api/clips?limit=200").get_json()["clips"]
+                self.assertEqual(clips_list[0]["driveFileId"], "1AbCdEfGhIjKlMnOpQrStUvWxYz")
                 self.assertEqual(clips_list[0]["driveUrl"], "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -929,22 +932,17 @@ class ArmoryCamTests(unittest.TestCase):
                 entries.append(json.dumps({"fileName": fname, "lanUrl": f"/clips/{day}/{fname}", "camera": "Rack Cam", "durationSec": 20, "bytes": 9}))
             svc.clips_index_path.write_text("\n".join(entries) + "\n", encoding="utf-8")
 
-            # Milestone 5 fires once via ntfy and persists to calibration_state.json
+            # Legacy 5/15/50 milestone ntfy alerts were retired (kept no-op for API compat)
             with mock.patch.object(ac, "send_ntfy_alert", return_value=True) as m_ntfy:
                 crossed = svc.check_calibration_milestones()
-                self.assertEqual(crossed, [5])
-                # Wait briefly for daemon thread dispatch
-                import time as _time
-                _time.sleep(0.15)
-                self.assertEqual(m_ntfy.call_count, 1)
+                self.assertEqual(crossed, [])
+                self.assertEqual(m_ntfy.call_count, 0)
 
-                # Adding a 6th clip does not re-fire milestone 5
                 (svc.clips_root / day / "Bench_6_xyz999.mp4").write_bytes(b"mp4-bytes")
                 self.assertEqual(svc.check_calibration_milestones(), [])
 
             st = client.get("/api/status").get_json()
             self.assertEqual(st["calibration"]["clipCount"], 6)
-            self.assertEqual(st["calibration"]["notified"], [5])
             self.assertEqual(st["calibration"]["nextMilestone"], 15)
 
             # Deleting clip removes local MP4, Google Drive MP4, and index.jsonl row
@@ -7831,7 +7829,8 @@ class ShowDirectorTests(unittest.TestCase):
         # 1. RoomVoiceConfig default wake_threshold restored to 0.38
         self.assertAlmostEqual(rv.RoomVoiceConfig().wake_threshold, 0.38, places=2)
         self.assertAlmostEqual(rv.RoomVoiceConfig.from_dict({}).wake_threshold, 0.38, places=2)
-        self.assertIn("Recording", rv.PREWARM_TTS_PHRASES)
+        self.assertIn("Clip saved", rv.PREWARM_TTS_PHRASES)
+        self.assertTrue(rv.is_record_arm_ack("Recording"))
 
         # 2. Armed follow-up window closes on the first completed utterance so room chatter doesn't fire 3-4 commands
         class _FakeWakeOnce:
@@ -7871,11 +7870,13 @@ class ShowDirectorTests(unittest.TestCase):
         tmp = Path(tempfile.mkdtemp(prefix="armory_optiplex_cam_"))
         try:
             svc = ac.ArmoryCamService(root_dir=tmp)
-            # Phone workout offline -> OptiPlex arms idempotently and speaks "Recording"
+            # Phone workout offline -> OptiPlex arms idempotently with silent chime cue + ackText
             r1 = svc._handle_local_voice_command("Hey Armory, record this")
             self.assertIsNotNone(r1)
             assert r1 is not None
-            self.assertEqual(r1["speech"], "Recording")
+            self.assertEqual(r1["cue"], "record_chime")
+            self.assertEqual(r1["speech"], "")
+            self.assertEqual(r1["ackText"], "🎥 Recording…")
             self.assertIsNotNone(svc.active_server_armed_clip())
             t0 = svc.active_server_armed_clip()["armedAtMs"]
             # Repeating "record this" keeps the original start timestamp (idempotent)
@@ -7897,9 +7898,11 @@ class ShowDirectorTests(unittest.TestCase):
             self.assertIsNone(svc.active_server_armed_clip())
 
             # When an active phone workout session is live on SSE, OptiPlex STILL executes camera recording & stop
-            # immediately (zero wait on the Pixel), pushes fire-and-forget SSE, and dedups phone echo acks!
+            # immediately (zero wait on the Pixel), pushes fire-and-forget SSE, plays chime once & dedups phone echo acks!
             spoken_live: list[str] = []
+            chime_live: list[str] = []
             svc.voice._speak_fn = lambda txt: (spoken_live.append(txt), True)[1]
+            svc.voice._chime_fn = lambda kind: (chime_live.append(kind), True)[1]
             svc.voice.sse_clients = 1
             svc.voice.context_active = True
             svc.voice.cfg.speaker_readback = True
@@ -7908,11 +7911,13 @@ class ShowDirectorTests(unittest.TestCase):
             self.assertEqual(r_live["ackText"], "🎥 Recording…")
             self.assertIsNotNone(svc.active_server_armed_clip())
             self.assertEqual(svc.voice._events[-1]["transcript"], "Armory, record this")
-            self.assertEqual(spoken_live, ["Recording"])
+            self.assertEqual(chime_live, ["record"])
+            self.assertEqual(spoken_live, [])
 
-            # Phone later acks "Recording" within 4.5s -> suppressed so OptiPlex never double-speaks
+            # Phone later acks "Recording" -> suppressed via play_record_chime cooldown without double-chiming or speaking
             svc.voice.handle_ack(armed=False, kind="info", text="🎥 Recording", speech="Recording")
-            self.assertEqual(spoken_live, ["Recording"])
+            self.assertEqual(chime_live, ["record"])
+            self.assertEqual(spoken_live, [])
 
             # "stop recording" cuts immediately on OptiPlex even while phone workout is active
             with mock.patch.object(
@@ -7924,7 +7929,7 @@ class ShowDirectorTests(unittest.TestCase):
             self.assertTrue(r_stop.get("localHandled"))
             self.assertEqual(m_cut_stop.call_count, 1)
             self.assertIsNone(svc.active_server_armed_clip())
-            self.assertEqual(spoken_live, ["Recording", "Clip saved"])
+            self.assertEqual(spoken_live, ["Clip saved"])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

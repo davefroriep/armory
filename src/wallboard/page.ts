@@ -79,7 +79,6 @@ export const WALLBOARD_HTML = `<!doctype html>
   .cur-lab { font-size:clamp(22px,2.8vw,38px); font-weight:900; padding:4px 14px; border-radius:12px; background:rgba(56,189,248,.18); color:var(--blue); border:1px solid rgba(56,189,248,.4); }
   .cur-name { font-size:clamp(28px,3.8vw,52px); font-weight:800; line-height:1.1; }
   .cur-meta { font-size:clamp(16px,1.6vw,21px); color:var(--mut); margin-top:4px; }
-  .note { display:inline-block; margin-top:6px; padding:4px 10px; border-radius:8px; background:rgba(245,158,11,.14); border:1px solid rgba(245,158,11,.35); color:#fde68a; font-size:clamp(13px,1.4vw,17px); }
   .target-num { font-size:clamp(46px,6.4vw,88px); font-weight:900; font-variant-numeric:tabular-nums; letter-spacing:-.02em; margin:12px 0; line-height:1.05; }
   .set-pills { display:flex; flex-wrap:wrap; gap:10px; }
   .sp { padding:8px 14px; border-radius:12px; background:var(--card2); border:1px solid var(--line); font-size:clamp(15px,1.6vw,22px); font-weight:700; color:var(--mut); font-variant-numeric:tabular-nums; }
@@ -858,33 +857,52 @@ async function pollOnce() {
   } catch {}
 }
 
+let es = null;
+let reconnectTimer = null;
+let pollTimer = null;
+const connectSse = () => {
+  if (location.protocol === 'about:' || location.protocol === 'blob:') return;
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  if (es && es.readyState !== EventSource.CLOSED) return;
+  try {
+    es = new EventSource(wbUrl('/events'));
+    es.onmessage = (e) => {
+      markFresh();
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      if (e.data && e.data !== lastJson) {
+        lastJson = e.data;
+        try { render(JSON.parse(e.data)); } catch {}
+      }
+    };
+    es.onerror = () => {
+      if (!pollTimer) pollTimer = setInterval(pollOnce, 1000);
+      if (es && es.readyState === EventSource.CLOSED) {
+        try { es.close(); } catch {}
+        es = null;
+        if (!reconnectTimer) reconnectTimer = setTimeout(connectSse, 4000);
+      }
+    };
+  } catch {
+    es = null;
+    if (!pollTimer) pollTimer = setInterval(pollOnce, 1000);
+    if (!reconnectTimer) reconnectTimer = setTimeout(connectSse, 4000);
+  }
+};
+
 if (location.protocol !== 'about:' && location.protocol !== 'blob:') {
   pollOnce();
-  let pollTimer = null;
-  const connect = () => {
-    try {
-      const es = new EventSource(wbUrl('/events'));
-      es.onmessage = (e) => {
-        markFresh();
-        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
-        if (e.data && e.data !== lastJson) {
-          lastJson = e.data;
-          try { render(JSON.parse(e.data)); } catch {}
-        }
-      };
-      es.onerror = () => {
-        if (!pollTimer) pollTimer = setInterval(pollOnce, 1000);
-      };
-    } catch {
-      if (!pollTimer) pollTimer = setInterval(pollOnce, 1000);
-    }
-  };
-  connect();
+  connectSse();
 }
 
 const keepAwake = () => { navigator.wakeLock?.request?.('screen').catch(() => {}); };
 keepAwake();
-document.addEventListener('visibilitychange', () => { if (!document.hidden) keepAwake(); });
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    keepAwake();
+    pollOnce();
+    if (!es || es.readyState === EventSource.CLOSED) connectSse();
+  }
+});
 document.addEventListener('click', keepAwake);
 
 setInterval(() => {

@@ -87,6 +87,17 @@ public class WorkoutServicePlugin extends Plugin {
         WorkoutMetronome.warm(getContext());
     }
 
+    @Override
+    protected void handleOnDestroy() {
+        WorkoutMetronome.stop();
+        VoiceRecognitionManager.stop();
+        VoiceSpeaker.shutdown(getContext());
+        WallboardServer.stop();
+        LocalMediaServer.stop();
+        if (instance == this) instance = null;
+        super.handleOnDestroy();
+    }
+
     static void setAppVisible(Context c, boolean visible) {
         WorkoutForegroundService.appVisible = visible;
         VoiceRecognitionManager.onAppVisibilityChanged(c, visible);
@@ -1161,35 +1172,38 @@ public class WorkoutServicePlugin extends Plugin {
             return;
         }
         Uri uri = result.getData().getData();
-        Context c = getContext();
-        String fileName = uri.getLastPathSegment();
-        try (Cursor cur = c.getContentResolver().query(uri, null, null, null, null)) {
-            if (cur != null && cur.moveToFirst()) {
-                int ni = cur.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                if (ni >= 0 && cur.getString(ni) != null) fileName = cur.getString(ni);
+        Context appCtx = getContext().getApplicationContext();
+        new Thread(() -> {
+            JSObject out = new JSObject();
+            String fileName = uri.getLastPathSegment();
+            try (Cursor cur = appCtx.getContentResolver().query(uri, null, null, null, null)) {
+                if (cur != null && cur.moveToFirst()) {
+                    int ni = cur.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                    if (ni >= 0 && cur.getString(ni) != null) fileName = cur.getString(ni);
+                }
+            } catch (Exception ignored) {
             }
-        } catch (Exception ignored) {
-        }
-        try (InputStream is = c.getContentResolver().openInputStream(uri)) {
-            if (is == null) {
-                ret.put("picked", false);
-                call.resolve(ret);
-                return;
+            try (InputStream is = appCtx.getContentResolver().openInputStream(uri)) {
+                if (is == null) {
+                    out.put("picked", false);
+                    call.resolve(out);
+                    return;
+                }
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = is.read(buf)) >= 0) {
+                    baos.write(buf, 0, n);
+                }
+                out.put("picked", true);
+                out.put("fileName", fileName != null ? fileName : "backup.json");
+                out.put("content", new String(baos.toByteArray(), StandardCharsets.UTF_8));
+            } catch (Exception e) {
+                out.put("picked", false);
+                out.put("error", e.getMessage());
             }
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            byte[] buf = new byte[16384];
-            int n;
-            while ((n = is.read(buf)) >= 0) {
-                baos.write(buf, 0, n);
-            }
-            ret.put("picked", true);
-            ret.put("fileName", fileName != null ? fileName : "backup.json");
-            ret.put("content", new String(baos.toByteArray(), StandardCharsets.UTF_8));
-        } catch (Exception e) {
-            ret.put("picked", false);
-            ret.put("error", e.getMessage());
-        }
-        call.resolve(ret);
+            call.resolve(out);
+        }).start();
     }
 
     /** Persists the 1-week calendar snapshot and refreshes all home screen widget instances. */
@@ -1254,6 +1268,7 @@ public class WorkoutServicePlugin extends Plugin {
     public void forceClose(PluginCall call) {
         WorkoutMetronome.stop();
         VoiceRecognitionManager.stop();
+        VoiceSpeaker.shutdown(getContext());
         WallboardServer.stop();
         LocalMediaServer.stop();
         Context appCtx = getContext().getApplicationContext();

@@ -372,7 +372,6 @@ describe('wallboard snapshot & routing', () => {
       todayItems: [],
       routines: PHASE1_ROUTINES,
       exOf,
-      noteOf: (id) => (id === 'barbell-bench-press' ? 'Pins on hole 5' : ''),
       prevOf: () => null,
     });
     expect(snapReady.mode).toBe('lift');
@@ -399,7 +398,6 @@ describe('wallboard snapshot & routing', () => {
       todayItems: [],
       routines: PHASE1_ROUTINES,
       exOf,
-      noteOf: () => '',
       prevOf: () => null,
     });
     expect(snapRec.hr.readiness).toBe('recovering');
@@ -484,7 +482,6 @@ describe('wallboard snapshot & routing', () => {
       todayItems: [],
       routines: PHASE1_ROUTINES,
       exOf,
-      noteOf: () => '',
       prevOf: () => null,
     });
     expect(cardio.mode).toBe('cardio');
@@ -504,7 +501,6 @@ describe('wallboard snapshot & routing', () => {
       todayItems: [],
       routines: PHASE1_ROUTINES,
       exOf,
-      noteOf: () => '',
       prevOf: () => null,
     });
     expect(standby.mode).toBe('standby');
@@ -529,6 +525,8 @@ describe('wallboard snapshot & routing', () => {
     expect(WALLBOARD_HTML).not.toContain('Connect Polar H10');
     expect(WALLBOARD_HTML).not.toContain('Waiting for chest strap');
     expect(WALLBOARD_HTML).not.toContain('Say “Armory close video”');
+    expect(WALLBOARD_HTML).not.toContain('.note {');
+    expect(WALLBOARD_HTML).toContain('connectSse');
     expect(WALLBOARD_HTML).toContain('scheduleSynced === false');
 
     expect(TV_W).toBe(1600);
