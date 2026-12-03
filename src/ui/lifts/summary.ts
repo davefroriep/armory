@@ -57,20 +57,24 @@ export function summaryScreen(root: HTMLElement, args: string[]): () => void {
     const q = <T extends HTMLElement>(id: string): T | null => root.querySelector<T>('#' + id);
 
     let alive = true;
+    let loadedHr: { avg: number; max: number; kcal?: number | null } | null | undefined;
     // heart-rate zones (if a strap was connected)
     void (async () => {
       const samples = await getSamples(s.id);
       if (!alive) return;
       const hrs = samples.filter((x) => x.hr > 30);
-      if (hrs.length < 30) return;
+      if (hrs.length < 30) { loadedHr = null; return; }
       const max = getSettings().hrMax;
       const secs = [0, 0, 0, 0, 0, 0];
       for (const x of hrs) secs[hrZone(x.hr, max).z]++;
       const total = Math.max(1, secs.reduce((a, b) => a + b, 0));
-      const avg = Math.round(hrs.reduce((a, b) => a + b.hr, 0) / hrs.length);
+      const avgRaw = hrs.reduce((a, b) => a + b.hr, 0) / hrs.length;
+      const maxHr = Math.max(...hrs.map((x) => x.hr));
+      loadedHr = { avg: avgRaw, max: maxHr };
+      const avg = Math.round(avgRaw);
       const bars = [1, 2, 3, 4, 5].map((z) => `<div class="zrow"><span>Z${z}</span><i><u style="width:${(secs[z] / total) * 100}%;background:${ZONE_COLOR[z]}"></u></i><b>${hms(secs[z])}</b></div>`).join('');
       const el = q('hrzones');
-      if (el) el.innerHTML = `<section class="card zones"><div class="card-h"><span>HEART RATE · AVG ${avg} · MAX ${Math.max(...hrs.map((x) => x.hr))}</span></div>${bars}</section>`;
+      if (el) el.innerHTML = `<section class="card zones"><div class="card-h"><span>HEART RATE · AVG ${avg} · MAX ${maxHr}</span></div>${bars}</section>`;
     })();
 
     const paintSync = async (): Promise<void> => {
@@ -142,7 +146,7 @@ export function summaryScreen(root: HTMLElement, args: string[]): () => void {
       if (scBtn) {
         if (scBtn.disabled) return;
         scBtn.disabled = true;
-        try { await openShareCard(s); } finally { if (alive && scBtn.isConnected) scBtn.disabled = false; }
+        try { await openShareCard(s, loadedHr); } finally { if (alive && scBtn.isConnected) scBtn.disabled = false; }
         return;
       }
       if (t.closest('#asday')) {

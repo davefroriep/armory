@@ -11492,6 +11492,46 @@ class ArmoryCamTests(unittest.TestCase):
                 svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_render_share_page_html_has_sticky_speed_bar_and_per_clip_pills(self) -> None:
+        html_out = ac.render_share_page_html(
+            title="Lower 2 (Finish)",
+            date_label="Wed, Dec 2, 2026",
+            summary_meta="6 sets · 12,072 lb",
+            include_audio=False,
+            items=[
+                {
+                    "exName": "Standing Calf Raise",
+                    "subLabel": "Set 2 / 3",
+                    "loadLabel": "140 lb × 12",
+                    "srcRel": "clips/01.mp4",
+                    "posterRel": "posters/01.jpg",
+                    "durSec": 28,
+                    "mb": 2.03,
+                },
+                {
+                    "exName": "Leg machine sit up",
+                    "subLabel": "Set 2 / 3",
+                    "loadLabel": "BW × 12",
+                    "srcRel": "clips/02.mp4",
+                    "posterRel": "posters/02.jpg",
+                    "durSec": 18,
+                    "mb": 2.6,
+                },
+            ],
+            public_url="https://optiplex.tail985e99.ts.net:8443/shares/test/",
+            expires_at_ms=1796934220860,
+            total_mb=4.63,
+        )
+        self.assertIn('.ctrl-bar{position:sticky;', html_out)
+        self.assertIn('scroll-margin-top:68px', html_out)
+        self.assertIn('id="ctrlBar"', html_out)
+        self.assertIn('id="playAllBtn"', html_out)
+        self.assertIn('class="clip-spds"', html_out)
+        self.assertEqual(html_out.count('data-rate="1"'), 3)
+        self.assertEqual(html_out.count('data-rate="1.5"'), 3)
+        self.assertEqual(html_out.count('data-rate="2"'), 3)
+        self.assertIn('v.defaultPlaybackRate = rate', html_out)
+
 
 if __name__ == "__main__":
     unittest.main()

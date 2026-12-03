@@ -609,7 +609,7 @@ body.dock-open .restbar { bottom: calc(63px + var(--sab)); }
 .wsk-note { margin: 4px 0 0; font-size: .78rem; color: #86efac; font-weight: 700; }
 .wsk-acts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
 .sc-wrap { display: grid; place-items: center; min-height: 120px; }
-.sc-img { width: 100%; max-height: 56dvh; object-fit: contain; border-radius: 14px; }
+.sc-img, .sc-cvs { display: block; width: auto; max-width: 100%; max-height: 58dvh; height: auto; object-fit: contain; border-radius: 16px; box-shadow: 0 12px 32px rgba(0, 0, 0, .48), 0 0 0 1px rgba(255, 255, 255, .08); }
 .sc-load { padding: 40px; }
 .shl-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 4px; }
 .shl-head .sh-title { margin: 0; }

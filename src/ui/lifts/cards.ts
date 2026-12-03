@@ -1,14 +1,18 @@
+import { bodyProfile, keytelKcalPerMin } from '../../domain/energy';
 import { sessionStats } from '../../lifts/calc';
 import { gymCam } from '../../lifts/gymCam';
 import { getPlayableNativeVideoUrl, isNative } from '../../native/service';
-import { getSamples, getMeta } from '../../store/db';
-import { hrSummary } from '../../lifts/intervals';
+import { getMeta } from '../../store/db';
+import { getSettings } from '../../store/settings';
 import {
+  buildLiftShareModel,
+  computeLiftCardHeight,
+  drawShareCard,
   estimateShareMb,
-  renderShareCard,
   selectHighlightClips,
   shareImage,
   shareUrl,
+  type LiftShareHr,
   type ShareHighlightAngle,
   type ShareHighlightClip,
   type ShareHighlightPreset,
@@ -53,31 +57,72 @@ export function ruckRow(m: WorkoutMeta): string {
     <span class="chev">›</span></a>`;
 }
 
-/** Preview + share the condensed lift card for a session. */
-export async function openShareCard(s: LiftSession): Promise<void> {
-  const sh = openSheet(`<h3 class="sh-title">Lift card</h3><div class="sc-wrap"><div class="sc-load"><span class="spinner"></span></div></div>
-    <button class="btn primary big" data-share disabled>Share</button><button class="btn big" data-ok>Close</button>`);
-  const wrap = sh.body.querySelector<HTMLElement>('.sc-wrap')!;
+/** Preview + share the condensed lift card for a session (draws instantly onto inline canvas). */
+export async function openShareCard(s: LiftSession, preloadedHr?: LiftShareHr | null): Promise<void> {
+  const sh = openSheet(`<h3 class="sh-title">Lift card</h3><div class="sc-wrap"><canvas class="sc-cvs" aria-label="Lift card"></canvas></div>
+    <button class="btn primary big" data-share>Share</button><button class="btn big" data-ok>Close</button>`);
+  const cvs = sh.body.querySelector<HTMLCanvasElement>('.sc-cvs')!;
   const btn = sh.body.querySelector<HTMLButtonElement>('[data-share]')!;
   sh.body.querySelector('[data-ok]')!.addEventListener('click', () => sh.close());
-  let blob: Blob;
-  try {
-    const [meta, samples] = await Promise.all([getMeta(s.id), getSamples(s.id)]);
-    const hr = meta ? hrSummary(meta, samples) : null;
-    blob = await renderShareCard(s, hr?.has ? { avg: hr.avg, max: hr.max } : undefined);
-  } catch (e) {
-    wrap.innerHTML = `<div class="empty">${esc((e as Error).message)}</div>`;
-    return;
+
+  let renderGen = 0;
+  let cachedBlob: Blob | null = null;
+  let blobPromise: Promise<Blob> | null = null;
+  let warmTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const encodePng = (): Promise<Blob> =>
+    new Promise((resolve, reject) =>
+      cvs.toBlob((b) => (b ? resolve(b) : reject(new Error('Could not render card'))), 'image/png'),
+    );
+
+  const scheduleWarm = (gen: number): void => {
+    if (warmTimer !== null) clearTimeout(warmTimer);
+    warmTimer = setTimeout(() => {
+      warmTimer = null;
+      if (!document.body.contains(sh.el) || gen !== renderGen || cachedBlob || blobPromise) return;
+      const p = encodePng();
+      blobPromise = p;
+      void p
+        .then((b) => { if (gen === renderGen) cachedBlob = b; })
+        .catch(() => {})
+        .finally(() => { if (blobPromise === p) blobPromise = null; });
+    }, 60);
+  };
+
+  const paint = (hr?: LiftShareHr | null): void => {
+    const gen = ++renderGen;
+    cachedBlob = null;
+    blobPromise = null;
+    const model = buildLiftShareModel(s, { hr });
+    cvs.width = 1080;
+    cvs.height = computeLiftCardHeight(model);
+    const ctx = cvs.getContext('2d');
+    if (ctx) drawShareCard(ctx, model);
+    scheduleWarm(gen);
+  };
+
+  paint(preloadedHr ?? undefined);
+
+  if (preloadedHr === undefined) {
+    void getMeta(s.id)
+      .then((meta) => {
+        if (!document.body.contains(sh.el) || !meta || meta.avgHr <= 0 || meta.maxHr <= 0) return;
+        const prof = bodyProfile(getSettings());
+        const kcal = prof && meta.seconds > 0
+          ? Math.round(keytelKcalPerMin(meta.avgHr, prof) * (meta.seconds / 60))
+          : null;
+        paint({ avg: meta.avgHr, max: meta.maxHr, kcal });
+      })
+      .catch(() => {});
   }
-  if (!document.body.contains(sh.el)) return;
-  const url = URL.createObjectURL(blob);
-  wrap.innerHTML = `<img class="sc-img" src="${url}" alt="Lift card">`;
-  btn.disabled = false;
+
   const name = `lift-${new Date(s.startMs).toISOString().slice(0, 10)}-${s.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`;
   btn.addEventListener('click', async () => {
     if (btn.disabled) return;
     btn.disabled = true;
     try {
+      const blob = cachedBlob ?? (blobPromise ? await blobPromise : await encodePng());
+      cachedBlob = blob;
       const r = await shareImage(blob, name, `${s.name} · Armory Fit`);
       if (r === 'saved') toast('Card saved to downloads');
     } catch (e) {
@@ -86,7 +131,13 @@ export async function openShareCard(s: LiftSession): Promise<void> {
       if (document.body.contains(sh.el)) btn.disabled = false;
     }
   });
-  const obs = new MutationObserver(() => { if (!document.body.contains(sh.el)) { URL.revokeObjectURL(url); obs.disconnect(); } });
+
+  const obs = new MutationObserver(() => {
+    if (!document.body.contains(sh.el)) {
+      if (warmTimer !== null) clearTimeout(warmTimer);
+      obs.disconnect();
+    }
+  });
   obs.observe(document.body, { childList: true });
 }
 

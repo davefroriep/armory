@@ -1,6 +1,6 @@
 import { isNative } from '../native/service';
-import { sessionStats, type ExOf, type PRHit } from './calc';
-import { fmtDuration, fmtVolume, sessionPRs, shortLine, topSet } from './summary';
+import { isWorking, sessionStats, setVolumeKg, type ExOf, type PRHit } from './calc';
+import { fmtDuration, fmtVolume, sessionPRs, setText, shortLine, topSet } from './summary';
 import { fmtNum, liftSettings, toDisplay, type Unit } from './settings';
 import { lifts } from './store';
 import type { Exercise, LiftSession, LiftSet, VideoMeta } from './types';
@@ -178,138 +178,478 @@ export function selectHighlightClips(
   return out;
 }
 
+export interface LiftShareHr {
+  avg: number;
+  max: number;
+  kcal?: number | null;
+}
+
+export interface LiftShareRow {
+  num: string;
+  name: string;
+  summary: string;
+  detail: string;
+  prLabel?: string;
+}
+
+export interface LiftShareModel {
+  title: string;
+  dateLabel: string;
+  timeLabel: string;
+  unit: Unit;
+  sets: number;
+  reps: number;
+  exercises: number;
+  volumeVal: string;
+  durationLabel: string;
+  prCount: number;
+  rpe: number | null;
+  hr: LiftShareHr | null;
+  rows: LiftShareRow[];
+  extraCount: number;
+}
+
 const W = 1080;
-const H = 1350;
+const PAD = 72;
 const BLUE = '#1e9bff';
+const ACCENT = '#38bdf8';
 const MUT = '#8a94a3';
+const MAX_CARD_ROWS = 12;
+
+const font = (w: number, px: number): string =>
+  `${w} ${px}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
+
+function roundRectPath(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(x, y, w, h, rad);
+    return;
+  }
+  ctx.moveTo(x + rad, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rad);
+  ctx.arcTo(x + w, y + h, x, y + h, rad);
+  ctx.arcTo(x, y + h, x, y, rad);
+  ctx.arcTo(x, y, x + w, y, rad);
+  ctx.closePath();
+}
 
 function trunc(ctx: CanvasRenderingContext2D, text: string, max: number): string {
+  if (max <= 0) return '…';
   if (ctx.measureText(text).width <= max) return text;
-  let t = text;
-  while (t.length > 1 && ctx.measureText(t + '…').width > max) t = t.slice(0, -1);
-  return t + '…';
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (ctx.measureText(text.slice(0, mid) + '…').width <= max) lo = mid;
+    else hi = mid - 1;
+  }
+  return text.slice(0, Math.max(1, lo)) + '…';
+}
+
+function fitFontSize(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  weight: number,
+  maxPx: number,
+  minPx: number,
+  maxWidth: number,
+): number {
+  for (let px = maxPx; px >= minPx; px -= 2) {
+    ctx.font = font(weight, px);
+    if (ctx.measureText(text).width <= maxWidth) return px;
+  }
+  ctx.font = font(weight, minPx);
+  return minPx;
+}
+
+/** Build the pure data model for the strength lift share card. */
+export function buildLiftShareModel(
+  s: LiftSession,
+  args?: {
+    unit?: Unit;
+    exOf?: ExOf;
+    prs?: Map<string, PRHit>;
+    hr?: LiftShareHr | null;
+  },
+): LiftShareModel {
+  const unit = args?.unit ?? liftSettings().unit;
+  const exOf = args?.exOf ?? lifts.exOrStub;
+  const prsMap = args?.prs ?? lifts.prs();
+  const st = sessionStats(s, exOf);
+  const prs = sessionPRs(s, prsMap);
+  const d = new Date(s.startMs);
+  const dateLabel = d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+  const timeLabel = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const durationLabel = fmtDuration(st.durationSec).replace(' min', 'm');
+  const volumeVal = fmtVolume(st.volumeKg, unit).replace(` ${unit}`, '');
+
+  const hr = args?.hr && args.hr.avg > 0 && args.hr.max > 0
+    ? {
+        avg: Math.round(args.hr.avg),
+        max: Math.round(args.hr.max),
+        ...(args.hr.kcal != null && args.hr.kcal > 0 ? { kcal: Math.round(args.hr.kcal) } : {}),
+      }
+    : null;
+
+  const workExs = s.exs.filter((e) => e.sets.some(isWorking));
+  const shown = workExs.slice(0, MAX_CARD_ROWS);
+  const extraCount = Math.max(0, workExs.length - shown.length);
+
+  const rows: LiftShareRow[] = shown.map((e, i) => {
+    const ex = exOf(e.exId);
+    const workSets = e.sets.filter(isWorking);
+    const nSets = workSets.length;
+    const setWord = nSets === 1 ? 'set' : 'sets';
+    const exReps = ex?.type === 'time' ? 0 : workSets.reduce((sum, x) => sum + (x.r ?? 0), 0);
+    const exVolKg = workSets.reduce((sum, x) => sum + setVolumeKg(x, ex, s.bwKg), 0);
+    const exVolDisp = Math.round(toDisplay(exVolKg, unit)).toLocaleString('en-US');
+    const summary = shortLine(e, ex, unit);
+    const pr = prs.byEx.get(e.uid);
+    const allSame = workSets.every((x) => (x.w ?? 0) === (workSets[0].w ?? 0) && x.r === workSets[0].r);
+    const top = topSet(e, ex);
+
+    let detail: string;
+    if (ex?.type === 'time') {
+      const totalSec = workSets.reduce((sum, x) => sum + (x.r ?? 0), 0);
+      detail = `${nSets} ${setWord} · ${totalSec}s total`;
+    } else if (ex?.type === 'bodyweight') {
+      detail = !allSame && top && !summary.includes('top ')
+        ? `${nSets} ${setWord} · ${exReps} reps · top ${setText(top, ex, unit)}`
+        : `${nSets} ${setWord} · ${exReps} reps`;
+    } else if (!allSame && top && !summary.includes('top ')) {
+      detail = `Top ${setText(top, ex, unit)} ${unit} · ${exVolDisp} ${unit}`;
+    } else if (exVolKg > 0) {
+      detail = `${nSets} ${setWord} · ${exReps} reps · ${exVolDisp} ${unit}`;
+    } else {
+      detail = `${nSets} ${setWord} · ${exReps} reps`;
+    }
+
+    return {
+      num: String(i + 1).padStart(2, '0'),
+      name: ex?.name ?? e.exId,
+      summary,
+      detail,
+      ...(pr ? { prLabel: `${pr.n}RM` } : {}),
+    };
+  });
+
+  return {
+    title: s.name || 'Strength Workout',
+    dateLabel,
+    timeLabel,
+    unit,
+    sets: st.sets,
+    reps: st.reps,
+    exercises: st.exercises,
+    volumeVal,
+    durationLabel,
+    prCount: prs.count,
+    rpe: s.rpe ?? null,
+    hr,
+    rows,
+    extraCount,
+  };
+}
+
+function rowHeightForCount(n: number): number {
+  if (n <= 7) return 96;
+  if (n <= 9) return 88;
+  return 80;
+}
+
+/** Content-fitted height for a 1080px-wide lift card so short sessions have zero dead void. */
+export function computeLiftCardHeight(m: LiftShareModel): number {
+  const panelY = 444;
+  const panelHeaderH = 66;
+  const rowH = rowHeightForCount(m.rows.length);
+  const rowCount = Math.max(1, m.rows.length);
+  const extraH = m.extraCount > 0 ? 52 : 0;
+  const panelH = panelHeaderH + rowCount * rowH + extraH + 14;
+  const footY = panelY + panelH + 46;
+  return footY + 38;
+}
+
+/** Draw the 1080px-wide strength share card directly onto any 2D canvas context. */
+export function drawShareCard(ctx: CanvasRenderingContext2D, m: LiftShareModel): void {
+  const H = computeLiftCardHeight(m);
+
+  // Rich dark background + soft radial glow matching cardio cards
+  const bg = ctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#0e1826');
+  bg.addColorStop(0.5, '#070c13');
+  bg.addColorStop(1, '#04070b');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  const glow = ctx.createRadialGradient(210, 110, 10, 210, 110, 520);
+  glow.addColorStop(0, 'rgba(30,155,255,0.14)');
+  glow.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, W, Math.min(H, 520));
+
+  ctx.fillStyle = BLUE;
+  ctx.fillRect(0, 0, W, 6);
+
+  // Header brand + date
+  ctx.textBaseline = 'alphabetic';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#fff';
+  ctx.font = font(900, 38);
+  ctx.fillText('ARMORY', PAD, 88);
+  const aw = ctx.measureText('ARMORY').width;
+  ctx.fillStyle = BLUE;
+  ctx.fillText('FIT', PAD + aw + 10, 88);
+
+  ctx.fillStyle = MUT;
+  ctx.font = font(600, 30);
+  ctx.textAlign = 'right';
+  ctx.fillText(m.dateLabel, W - PAD, 88);
+  ctx.textAlign = 'left';
+
+  // STRENGTH pill + session meta strip
+  const badge = 'STRENGTH';
+  ctx.font = font(800, 22);
+  const bw = ctx.measureText(badge).width + 32;
+  ctx.fillStyle = 'rgba(30,155,255,0.16)';
+  ctx.strokeStyle = 'rgba(30,155,255,0.5)';
+  ctx.lineWidth = 1.5;
+  roundRectPath(ctx, PAD, 118, bw, 38, 19);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#60a5fa';
+  ctx.fillText(badge, PAD + 16, 144);
+
+  const metaBits = [
+    m.timeLabel,
+    m.hr?.kcal ? `~${m.hr.kcal} kcal` : '',
+    m.rpe ? `RPE ${m.rpe}/10` : '',
+  ].filter(Boolean);
+  ctx.fillStyle = '#b3becd';
+  ctx.font = font(600, 25);
+  ctx.fillText(trunc(ctx, metaBits.join('  ·  '), W - PAD * 2 - bw - 18), PAD + bw + 18, 145);
+
+  // Workout Title
+  const titlePx = fitFontSize(ctx, m.title, 800, 76, 54, W - PAD * 2);
+  ctx.fillStyle = '#fff';
+  ctx.font = font(800, titlePx);
+  ctx.fillText(trunc(ctx, m.title, W - PAD * 2), PAD, 234);
+
+  // 4 Hero Stat Tiles
+  interface Tile { label: string; val: string; sub: string; color: string }
+  const liftWord = m.exercises === 1 ? 'lift' : 'lifts';
+  const tile4: Tile = m.prCount > 0
+    ? { label: 'PRs', val: String(m.prCount), sub: m.prCount === 1 ? 'new record' : 'new records', color: '#fbbf24' }
+    : m.hr
+      ? { label: 'HEART RATE', val: `${m.hr.avg} / ${m.hr.max}`, sub: 'avg / max bpm', color: '#ff5c85' }
+      : { label: 'REPS', val: String(m.reps), sub: 'working reps', color: ACCENT };
+
+  const tiles: Tile[] = [
+    { label: 'VOLUME', val: m.volumeVal, sub: `${m.unit} total`, color: ACCENT },
+    { label: 'SETS', val: String(m.sets), sub: m.reps > 0 ? `${m.reps} reps · ${m.exercises} ${liftWord}` : `${m.exercises} ${liftWord}`, color: '#fff' },
+    { label: 'TIME', val: m.durationLabel, sub: m.rpe ? `RPE ${m.rpe}/10` : m.hr?.kcal ? `~${m.hr.kcal} kcal` : 'Strength', color: '#fff' },
+    tile4,
+  ];
+
+  const tileY = 270;
+  const tileH = 148;
+  const gap = 18;
+  const tw = (W - PAD * 2 - 3 * gap) / 4;
+  tiles.forEach((t, i) => {
+    const x = PAD + i * (tw + gap);
+    ctx.fillStyle = '#111a24';
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+    ctx.lineWidth = 1.5;
+    roundRectPath(ctx, x, tileY, tw, tileH, 22);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = MUT;
+    ctx.font = font(800, 20);
+    ctx.fillText(t.label, x + 20, tileY + 38);
+
+    const valPx = fitFontSize(ctx, t.val, 800, 48, 28, tw - 38);
+    ctx.fillStyle = t.color;
+    ctx.font = font(800, valPx);
+    ctx.fillText(t.val, x + 20, tileY + 96);
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = font(600, 18);
+    ctx.fillText(trunc(ctx, t.sub, tw - 36), x + 20, tileY + 130);
+  });
+
+  // Workout Breakdown Panel
+  const panelX = PAD;
+  const panelY = 444;
+  const panelW = W - PAD * 2;
+  const panelHeaderH = 66;
+  const rowH = rowHeightForCount(m.rows.length);
+  const rowCount = Math.max(1, m.rows.length);
+  const extraH = m.extraCount > 0 ? 52 : 0;
+  const panelH = panelHeaderH + rowCount * rowH + extraH + 14;
+
+  ctx.fillStyle = '#0b121b';
+  ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+  ctx.lineWidth = 1.5;
+  roundRectPath(ctx, panelX, panelY, panelW, panelH, 24);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = MUT;
+  ctx.font = font(800, 20);
+  ctx.fillText('WORKOUT BREAKDOWN', panelX + 24, panelY + 40);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = font(700, 20);
+  ctx.fillText(`${m.exercises} EXERCISE${m.exercises === 1 ? '' : 'S'}  ·  ${m.sets} SETS`, panelX + panelW - 24, panelY + 40);
+  ctx.textAlign = 'left';
+
+  if (m.rows.length === 0) {
+    ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(panelX + 24, panelY + panelHeaderH);
+    ctx.lineTo(panelX + panelW - 24, panelY + panelHeaderH);
+    ctx.stroke();
+
+    ctx.fillStyle = MUT;
+    ctx.font = font(600, 26);
+    ctx.fillText('No working sets logged', panelX + 24, panelY + panelHeaderH + Math.round(rowH * 0.56));
+  } else {
+    const namePx = rowH >= 92 ? 28 : 26;
+    const detailPx = rowH >= 92 ? 21 : 19;
+
+    m.rows.forEach((r, i) => {
+      const ry = panelY + panelHeaderH + i * rowH;
+      ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(panelX + 24, ry);
+      ctx.lineTo(panelX + panelW - 24, ry);
+      ctx.stroke();
+
+      // Left numbered badge
+      const bx = panelX + 24;
+      const bSize = 42;
+      const by = ry + Math.round((rowH - bSize) / 2);
+      ctx.fillStyle = 'rgba(56,189,248,0.14)';
+      ctx.strokeStyle = 'rgba(56,189,248,0.28)';
+      ctx.lineWidth = 1;
+      roundRectPath(ctx, bx, by, bSize, bSize, 12);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = ACCENT;
+      ctx.font = font(800, 19);
+      ctx.textAlign = 'center';
+      ctx.fillText(r.num, bx + bSize / 2, by + 28);
+      ctx.textAlign = 'left';
+
+      // Right summary pill
+      const sumPx = fitFontSize(ctx, r.summary, 800, 25, 20, 320);
+      ctx.font = font(800, sumPx);
+      const sumText = trunc(ctx, r.summary, 320);
+      const sumW = ctx.measureText(sumText).width;
+      const pillW = Math.min(356, Math.ceil(sumW) + 32);
+      const pillH = 44;
+      const pillX = panelX + panelW - 24 - pillW;
+      const pillY = ry + Math.round((rowH - pillH) / 2);
+
+      ctx.fillStyle = 'rgba(30,155,255,0.11)';
+      ctx.strokeStyle = 'rgba(30,155,255,0.28)';
+      ctx.lineWidth = 1.25;
+      roundRectPath(ctx, pillX, pillY, pillW, pillH, 14);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#60a5fa';
+      ctx.textAlign = 'center';
+      ctx.fillText(sumText, pillX + pillW / 2, pillY + 29);
+      ctx.textAlign = 'left';
+
+      // Middle exercise name + optional PR pill + detail line
+      const textX = bx + bSize + 18;
+      const maxTextW = pillX - textX - 18;
+      const nameY = ry + Math.round(rowH * 0.44);
+      const detailY = ry + Math.round(rowH * 0.76);
+
+      let prBadgeW = 0;
+      let prText = '';
+      if (r.prLabel) {
+        prText = `★ ${r.prLabel}`;
+        ctx.font = font(800, 17);
+        prBadgeW = Math.ceil(ctx.measureText(prText).width) + 18;
+      }
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = font(700, namePx);
+      const nameMaxW = prBadgeW ? maxTextW - prBadgeW - 12 : maxTextW;
+      const nm = trunc(ctx, r.name, nameMaxW);
+      ctx.fillText(nm, textX, nameY);
+
+      if (prBadgeW) {
+        const nmW = ctx.measureText(nm).width;
+        const prX = textX + nmW + 12;
+        const prY = nameY - 22;
+        ctx.fillStyle = 'rgba(251,191,36,0.16)';
+        ctx.strokeStyle = 'rgba(251,191,36,0.45)';
+        ctx.lineWidth = 1;
+        roundRectPath(ctx, prX, prY, prBadgeW, 28, 14);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#fbbf24';
+        ctx.font = font(800, 17);
+        ctx.fillText(prText, prX + 9, prY + 20);
+      }
+
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = font(600, detailPx);
+      ctx.fillText(trunc(ctx, r.detail, maxTextW), textX, detailY);
+    });
+
+    if (m.extraCount > 0) {
+      const ey = panelY + panelHeaderH + m.rows.length * rowH;
+      ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(panelX + 24, ey);
+      ctx.lineTo(panelX + panelW - 24, ey);
+      ctx.stroke();
+
+      ctx.fillStyle = MUT;
+      ctx.font = font(700, 22);
+      ctx.fillText(`+ ${m.extraCount} more exercise${m.extraCount === 1 ? '' : 's'}`, panelX + 24, ey + 34);
+    }
+  }
+
+  // Footer
+  const footY = H - 38;
+  const footLeft = m.hr && m.prCount > 0
+    ? `♥ avg ${m.hr.avg} · max ${m.hr.max} bpm${m.hr.kcal ? ` · ~${m.hr.kcal} kcal` : ''}`
+    : `${m.exercises} exercise${m.exercises === 1 ? '' : 's'} · ${m.sets} working sets`;
+  ctx.fillStyle = '#4b5563';
+  ctx.font = font(700, 24);
+  ctx.fillText(trunc(ctx, footLeft, W - PAD * 2 - 320), PAD, footY);
+
+  ctx.fillStyle = '#475569';
+  ctx.font = font(700, 26);
+  ctx.textAlign = 'right';
+  ctx.fillText('logged with Armory Fit', W - PAD, footY);
+  ctx.textAlign = 'left';
 }
 
 /**
- * The shareable "lift card": one condensed line per exercise, the headline numbers, PR stars. No photos,
- * no profile, nothing social: just a clean PNG of the day.
+ * The shareable "lift card": condensed exercise breakdown, headline numbers, PR badges, and HR.
  */
-export async function renderShareCard(s: LiftSession, hr?: { avg: number; max: number }): Promise<Blob> {
+export async function renderShareCard(s: LiftSession, hr?: LiftShareHr): Promise<Blob> {
+  const model = buildLiftShareModel(s, { hr });
   const c = document.createElement('canvas');
   c.width = W;
-  c.height = H;
-  const ctx = c.getContext('2d')!;
-  const unit = liftSettings().unit;
-  const exOf = lifts.exOrStub;
-  const st = sessionStats(s, exOf);
-  const prs = sessionPRs(s, lifts.prs());
-  const font = (w: number, px: number): string => `${w} ${px}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
-
-  const g = ctx.createLinearGradient(0, 0, 0, H);
-  g.addColorStop(0, '#0d1722');
-  g.addColorStop(0.45, '#05080c');
-  g.addColorStop(1, '#000');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, W, H);
-  ctx.fillStyle = BLUE;
-  ctx.fillRect(0, 0, W, 10);
-
-  const pad = 72;
-  ctx.textBaseline = 'alphabetic';
-  ctx.fillStyle = '#fff';
-  ctx.font = font(900, 40);
-  ctx.fillText('ARMORY', pad, 112);
-  const aw = ctx.measureText('ARMORY').width;
-  ctx.fillStyle = BLUE;
-  ctx.fillText('FIT', pad + aw + 12, 112);
-  ctx.fillStyle = MUT;
-  ctx.font = font(600, 34);
-  ctx.textAlign = 'right';
-  ctx.fillText(new Date(s.startMs).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }), W - pad, 110);
-  ctx.textAlign = 'left';
-
-  ctx.fillStyle = '#fff';
-  ctx.font = font(800, 92);
-  ctx.fillText(trunc(ctx, s.name, W - pad * 2), pad, 250);
-
-  // stat tiles
-  const tiles: [string, string][] = [
-    ['SETS', String(st.sets)],
-    ['VOLUME', fmtVolume(st.volumeKg, unit).replace(` ${unit}`, '')],
-    ['TIME', fmtDuration(st.durationSec).replace(' min', 'm')],
-    [prs.count ? 'PRs' : hr?.avg ? 'AVG HR' : 'EXERCISES', prs.count ? String(prs.count) : hr?.avg ? String(Math.round(hr.avg)) : String(st.exercises)],
-  ];
-  const tw = (W - pad * 2 - 3 * 20) / 4;
-  tiles.forEach(([label, val], i) => {
-    const x = pad + i * (tw + 20);
-    ctx.fillStyle = '#111a24';
-    ctx.beginPath();
-    ctx.roundRect(x, 300, tw, 150, 24);
-    ctx.fill();
-    ctx.fillStyle = MUT;
-    ctx.font = font(800, 24);
-    ctx.fillText(label, x + 24, 345);
-    ctx.fillStyle = label === 'PRs' ? '#fbbf24' : '#fff';
-    ctx.font = font(800, val.length > 6 ? 46 : 60);
-    ctx.fillText(val, x + 24, 418);
-  });
-  ctx.fillStyle = MUT;
-  ctx.font = font(700, 26);
-  ctx.fillText(unit === 'lb' ? 'VOLUME IN LB' : 'VOLUME IN KG', pad, 492);
-
-  // exercise lines
-  const exs = s.exs.filter((e) => e.sets.some((x) => x.done && x.kind !== 'w'));
-  const top = 530;
-  const bottom = hr?.avg ? 1210 : 1250;
-  const maxRows = 13;
-  const shown = exs.length > maxRows ? exs.slice(0, maxRows - 1) : exs;
-  const more = exs.length - shown.length;
-  const rows = shown.length + (more ? 1 : 0);
-  const rh = Math.min(76, Math.max(46, Math.floor((bottom - top) / Math.max(rows, 1))));
-  const nameFont = Math.round(rh * 0.42);
-  shown.forEach((e, i) => {
-    const y = top + i * rh;
-    ctx.fillStyle = i % 2 ? 'rgba(255,255,255,0.025)' : 'rgba(255,255,255,0.05)';
-    ctx.beginPath();
-    ctx.roundRect(pad - 16, y, W - pad * 2 + 32, rh - 6, 14);
-    ctx.fill();
-    const ex = exOf(e.exId);
-    const line = shortLine(e, ex, unit);
-    const pr = prs.byEx.get(e.uid);
-    ctx.font = font(700, nameFont);
-    ctx.textAlign = 'right';
-    ctx.fillStyle = BLUE;
-    const rightX = W - pad;
-    ctx.fillText(line, rightX, y + rh / 2 + nameFont * 0.32);
-    const lw = ctx.measureText(line).width;
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#fff';
-    ctx.font = font(700, nameFont);
-    const nameMax = W - pad * 2 - lw - 40 - (pr ? nameFont * 1.3 : 0);
-    const nm = trunc(ctx, ex.name, nameMax);
-    ctx.fillText(nm, pad, y + rh / 2 + nameFont * 0.32);
-    if (pr) {
-      ctx.fillStyle = '#fbbf24';
-      ctx.fillText('★', pad + ctx.measureText(nm).width + 14, y + rh / 2 + nameFont * 0.32);
-    }
-  });
-  if (more) {
-    ctx.fillStyle = MUT;
-    ctx.font = font(700, nameFont);
-    ctx.fillText(`+ ${more} more exercise${more > 1 ? 's' : ''}`, pad, top + shown.length * rh + rh / 2 + nameFont * 0.32);
-  }
-
-  if (hr?.avg) {
-    ctx.fillStyle = MUT;
-    ctx.font = font(700, 34);
-    ctx.fillText(`♥ avg ${Math.round(hr.avg)} · max ${Math.round(hr.max)} bpm`, pad, 1262);
-  }
-  ctx.fillStyle = '#3b4452';
-  ctx.font = font(700, 28);
-  ctx.textAlign = 'right';
-  ctx.fillText('logged with Armory Fit', W - pad, 1296);
-  ctx.textAlign = 'left';
-
+  c.height = computeLiftCardHeight(model);
+  const ctx = c.getContext('2d');
+  if (!ctx) throw new Error('Canvas 2D unavailable');
+  drawShareCard(ctx, model);
   return new Promise((resolve, reject) => c.toBlob((b) => (b ? resolve(b) : reject(new Error('Could not render card'))), 'image/png'));
 }
 

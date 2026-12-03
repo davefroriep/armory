@@ -1,6 +1,5 @@
 import { shareImage } from '../lifts/share';
-import { renderCardioShareCard, type CardioShareModel } from '../workout/share';
-import { esc } from './dom';
+import { drawCardioShareCard, type CardioShareModel } from '../workout/share';
 import { openSheet, toast } from './lifts/kit';
 
 export function cardioShareFilename(m: CardioShareModel, startEpochMs: number): string {
@@ -9,32 +8,41 @@ export function cardioShareFilename(m: CardioShareModel, startEpochMs: number): 
   return `cardio-${ymd}-${slug}.png`;
 }
 
-/** Preview + share the 1080×1350 cardio/HR shareable PNG card. */
+/** Preview + share the 1080×1350 cardio/HR shareable PNG card (draws instantly onto inline canvas). */
 export async function openCardioShareCard(m: CardioShareModel, startEpochMs: number): Promise<void> {
-  const sh = openSheet(`<h3 class="sh-title">Workout card</h3><div class="sc-wrap"><div class="sc-load"><span class="spinner"></span></div></div>
-    <button class="btn primary big" data-share disabled>Share</button><button class="btn big" data-ok>Close</button>`);
-  const wrap = sh.body.querySelector<HTMLElement>('.sc-wrap')!;
+  const sh = openSheet(`<h3 class="sh-title">Workout card</h3><div class="sc-wrap"><canvas class="sc-cvs" width="1080" height="1350" aria-label="Workout share card"></canvas></div>
+    <button class="btn primary big" data-share>Share</button><button class="btn big" data-ok>Close</button>`);
+  const cvs = sh.body.querySelector<HTMLCanvasElement>('.sc-cvs')!;
   const btn = sh.body.querySelector<HTMLButtonElement>('[data-share]')!;
   sh.body.querySelector('[data-ok]')!.addEventListener('click', () => sh.close());
 
-  let blob: Blob;
-  try {
-    blob = await renderCardioShareCard(m);
-  } catch (e) {
-    wrap.innerHTML = `<div class="empty">${esc((e as Error).message)}</div>`;
-    return;
-  }
+  const ctx = cvs.getContext('2d');
+  if (ctx) drawCardioShareCard(ctx, m);
 
-  if (!document.body.contains(sh.el)) return;
-  const url = URL.createObjectURL(blob);
-  wrap.innerHTML = `<img class="sc-img" src="${url}" alt="Workout share card">`;
-  btn.disabled = false;
+  let cachedBlob: Blob | null = null;
+  let blobPromise: Promise<Blob> | null = null;
+  const encodePng = (): Promise<Blob> =>
+    new Promise((resolve, reject) =>
+      cvs.toBlob((b) => (b ? resolve(b) : reject(new Error('Could not render cardio share card'))), 'image/png'),
+    );
+
+  const warmTimer = setTimeout(() => {
+    if (!document.body.contains(sh.el) || cachedBlob || blobPromise) return;
+    const p = encodePng();
+    blobPromise = p;
+    void p
+      .then((b) => { cachedBlob = b; })
+      .catch(() => {})
+      .finally(() => { if (blobPromise === p) blobPromise = null; });
+  }, 60);
 
   const filename = cardioShareFilename(m, startEpochMs);
   btn.addEventListener('click', async () => {
     if (btn.disabled) return;
     btn.disabled = true;
     try {
+      const blob = cachedBlob ?? (blobPromise ? await blobPromise : await encodePng());
+      cachedBlob = blob;
       const r = await shareImage(blob, filename, `${m.title} · Armory Fit`);
       if (r === 'saved') toast('Card saved to downloads');
     } catch (e) {
@@ -46,7 +54,7 @@ export async function openCardioShareCard(m: CardioShareModel, startEpochMs: num
 
   const obs = new MutationObserver(() => {
     if (!document.body.contains(sh.el)) {
-      URL.revokeObjectURL(url);
+      clearTimeout(warmTimer);
       obs.disconnect();
     }
   });

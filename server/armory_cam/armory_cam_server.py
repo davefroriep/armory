@@ -3723,6 +3723,251 @@ def measure_rack_right_border_spill(
     }
 
 
+def render_share_page_html(
+    *,
+    title: str,
+    date_label: str = "",
+    summary_meta: str = "",
+    include_audio: bool = False,
+    items: list[dict[str, Any]],
+    public_url: str = "",
+    expires_at_ms: int = 0,
+    total_mb: float | None = None,
+) -> str:
+    """Render the self-contained mobile/desktop workout highlights HTML page."""
+    groups: list[tuple[str, list[dict[str, Any]]]] = []
+    by_ex: dict[str, list[dict[str, Any]]] = {}
+    for row in items:
+        key = str(row.get("exName") or "Lift")
+        if key not in by_ex:
+            by_ex[key] = []
+            groups.append((key, by_ex[key]))
+        by_ex[key].append(row)
+
+    if total_mb is None:
+        total_bytes = sum(int(r.get("bytes") or 0) for r in items)
+        total_mb = round(total_bytes / (1024 * 1024), 2)
+
+    nav_pills = "".join(
+        f'<a class="pill" href="#ex-{gi}">{gi + 1:02d} · {html.escape(gname)}</a>'
+        for gi, (gname, _) in enumerate(groups)
+    )
+    vid_attrs = 'controls playsinline preload="metadata"' + ("" if include_audio else " muted")
+    sections_html: list[str] = []
+    for gi, (gname, gitems) in enumerate(groups):
+        cards: list[str] = []
+        for it in gitems:
+            poster_rel = str(it.get("posterRel") or "")
+            poster_attr = f' poster="{html.escape(poster_rel)}"' if poster_rel else ""
+            pr_lbl = str(it.get("prLabel") or "")
+            rpe_lbl = str(it.get("rpe") or "")
+            load_lbl = str(it.get("loadLabel") or "")
+            meta_badges = "".join([
+                f'<span class="tag pr">{html.escape(pr_lbl)}</span>' if pr_lbl else "",
+                f'<span class="tag rpe">RPE {html.escape(rpe_lbl)}</span>' if rpe_lbl else "",
+                f'<span class="pill load">{html.escape(load_lbl)}</span>' if load_lbl else "",
+            ])
+            dur_sec = int(it.get("durSec") or 0)
+            mb_val = float(it.get("mb") or 0.0)
+            src_rel = str(it.get("srcRel") or "")
+            sub_lbl = str(it.get("subLabel") or "")
+            cards.append(
+                f'<article class="clip-card">'
+                f'<div class="clip-top">'
+                f'<div><div class="set-lbl">{html.escape(sub_lbl)}</div></div>'
+                f'<div class="badges">{meta_badges}</div>'
+                f'</div>'
+                f'<div class="vid-wrap"><video {vid_attrs}{poster_attr} src="{html.escape(src_rel)}"></video></div>'
+                f'<div class="clip-foot">'
+                f'<span class="clip-meta">{dur_sec}s · {mb_val:.1f} MB</span>'
+                f'<div class="clip-spds" role="group" aria-label="Playback speed">'
+                f'<button class="spd sm on" type="button" data-rate="1">1×</button>'
+                f'<button class="spd sm" type="button" data-rate="1.5">1.5×</button>'
+                f'<button class="spd sm" type="button" data-rate="2">2×</button>'
+                f'</div>'
+                f'<a class="dl-link" href="{html.escape(src_rel)}" download>↓ Clip</a>'
+                f'</div>'
+                f'</article>'
+            )
+        set_word = "set" if len(gitems) == 1 else "sets"
+        sections_html.append(
+            f'<section class="ex-group" id="ex-{gi}">'
+            f'<header class="ex-h"><span class="num">{gi + 1:02d}</span>'
+            f'<h2>{html.escape(gname)}</h2>'
+            f'<span class="ex-cnt">{len(gitems)} {set_word}</span></header>'
+            f'<div class="grid">{"".join(cards)}</div>'
+            f'</section>'
+        )
+
+    if expires_at_ms > 0:
+        exp_dt = datetime.fromtimestamp(expires_at_ms / 1000.0)
+        exp_label = f"{exp_dt.strftime('%b')} {exp_dt.day}"
+    else:
+        exp_label = "7d"
+
+    first_poster = next((r for r in items if r.get("posterRel")), None)
+    og_img_tag = ""
+    if first_poster and public_url:
+        og_img_tag = (
+            f'<meta property="og:image" content="{html.escape(public_url + str(first_poster["posterRel"]))}">\n'
+            f'<meta name="twitter:card" content="summary_large_image">\n'
+        )
+        if first_poster.get("posterW") and first_poster.get("posterH"):
+            og_img_tag += (
+                f'<meta property="og:image:width" content="{int(first_poster["posterW"])}">\n'
+                f'<meta property="og:image:height" content="{int(first_poster["posterH"])}">\n'
+            )
+
+    audio_badge = "Audio On" if include_audio else "Audio Off"
+    og_desc = " · ".join(
+        p for p in (date_label, summary_meta, f"{len(items)} Clips", audio_badge) if p
+    )
+    subtitle_parts = [
+        p for p in (date_label, summary_meta, f"{len(items)} Clips", f"{total_mb:.1f} MB", audio_badge) if p
+    ]
+    page_title = f"{title} — Highlights"
+    play_all_btn = (
+        '<button class="spd" type="button" id="playAllBtn">▶ Play All</button>'
+        if len(items) > 1
+        else ""
+    )
+    og_url_tag = f'<meta property="og:url" content="{html.escape(public_url)}">\n' if public_url else ""
+
+    return (
+        "<!DOCTYPE html>\n"
+        '<html lang="en">\n<head>\n<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">\n'
+        '<meta name="robots" content="noindex, nofollow">\n'
+        '<meta property="og:type" content="website">\n'
+        f'<meta property="og:title" content="{html.escape(page_title)}">\n'
+        f'<meta property="og:description" content="{html.escape(og_desc)}">\n'
+        f'{og_url_tag}'
+        f"{og_img_tag}"
+        f"<title>{html.escape(page_title)}</title>\n"
+        "<style>\n"
+        ":root{--bg:#070b11;--card:#0e1520;--card2:#131d2b;--line:#1e293b;--fg:#f1f5f9;--mut:#94a3b8;--acc:#38bdf8;}\n"
+        "*{box-sizing:border-box}html{scroll-behavior:smooth}\n"
+        "body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;line-height:1.4;-webkit-font-smoothing:antialiased}\n"
+        ".wrap{max-width:1040px;margin:0 auto;padding:18px 14px 48px}\n"
+        ".hero{background:linear-gradient(135deg,#0f172a,#090e17);border:1px solid var(--line);border-radius:16px;padding:18px;margin-bottom:12px}\n"
+        ".eyebrow{font-size:11px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--acc)}\n"
+        "h1{margin:4px 0 6px;font-size:clamp(22px,4vw,30px);line-height:1.15}\n"
+        ".sub{color:var(--mut);font-size:13px}\n"
+        ".ctrl-bar{position:sticky;top:max(6px,env(safe-area-inset-top));z-index:30;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;background:rgba(7,11,17,.88);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid var(--line);border-radius:12px;padding:8px 10px;margin:0 0 12px;box-shadow:0 8px 24px rgba(0,0,0,.4)}\n"
+        ".ctrl-left,.ctrl-spds{display:flex;align-items:center;gap:6px;flex-wrap:wrap}\n"
+        ".ctrl-lbl{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--mut);margin-right:2px}\n"
+        ".spd{appearance:none;background:var(--card2);color:var(--fg);border:1px solid var(--line);border-radius:999px;padding:6px 13px;font-size:12px;font-weight:700;cursor:pointer;-webkit-tap-highlight-color:transparent}\n"
+        ".spd.on{border-color:var(--acc);color:var(--acc);background:rgba(56,189,248,.14)}\n"
+        ".clip-spds{display:inline-flex;align-items:center;gap:2px;background:var(--card2);border:1px solid var(--line);border-radius:999px;padding:2px}\n"
+        ".spd.sm{border:0;background:transparent;padding:3px 8px;font-size:11px;color:var(--mut)}\n"
+        ".spd.sm.on{background:rgba(56,189,248,.16);color:var(--acc)}\n"
+        ".nav-pills{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 18px}\n"
+        ".pill{display:inline-flex;align-items:center;padding:5px 11px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--fg);text-decoration:none;font-size:12px;font-weight:600;white-space:nowrap}\n"
+        ".pill:hover{border-color:var(--acc);color:var(--acc)}\n"
+        ".pill.load{color:var(--acc);border-color:rgba(56,189,248,.35);background:rgba(56,189,248,.08)}\n"
+        ".ex-group{margin-bottom:22px;scroll-margin-top:68px}\n"
+        ".ex-h{display:flex;align-items:center;gap:10px;margin:0 0 10px}\n"
+        ".num{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:8px;background:rgba(56,189,248,.14);color:var(--acc);font-weight:800;font-size:12px;flex:0 0 auto}\n"
+        ".ex-h h2{margin:0;font-size:18px;font-weight:800;flex:1;min-width:0}\n"
+        ".ex-cnt{font-size:12px;color:var(--mut);font-weight:600}\n"
+        ".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}\n"
+        ".clip-card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:10px}\n"
+        ".clip-top{display:flex;align-items:center;justify-content:space-between;gap:8px}\n"
+        ".set-lbl{font-size:14px;font-weight:700}\n"
+        ".badges{display:flex;flex-wrap:wrap;align-items:center;gap:6px}\n"
+        ".tag{font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;border:1px solid var(--line);color:var(--mut)}\n"
+        ".tag.pr{color:#fbbf24;border-color:rgba(251,191,36,.35);background:rgba(251,191,36,.1)}\n"
+        ".vid-wrap{background:#000;border-radius:10px;overflow:hidden;border:1px solid rgba(255,255,255,.06)}\n"
+        "video{display:block;width:100%;max-height:460px;background:#000}\n"
+        ".clip-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--mut)}\n"
+        ".clip-meta{white-space:nowrap}\n"
+        ".dl-link{color:var(--acc);text-decoration:none;font-weight:600;white-space:nowrap}\n"
+        ".foot{margin-top:24px;text-align:center;color:var(--mut);font-size:12px}\n"
+        "</style>\n</head>\n<body>\n<main class=\"wrap\">\n"
+        '<header class="hero">'
+        '<div class="eyebrow">Armory Fit · Workout Highlights</div>'
+        f'<h1>{html.escape(title)}</h1>'
+        f'<div class="sub">{html.escape(" · ".join(subtitle_parts))}</div>'
+        '</header>\n'
+        '<div class="ctrl-bar" id="ctrlBar">'
+        f'<div class="ctrl-left">{play_all_btn}</div>'
+        '<div class="ctrl-spds" role="group" aria-label="All videos playback speed">'
+        '<span class="ctrl-lbl">Speed</span>'
+        '<button class="spd on" type="button" data-rate="1">1×</button>'
+        '<button class="spd" type="button" data-rate="1.5">1.5×</button>'
+        '<button class="spd" type="button" data-rate="2">2×</button>'
+        '</div>'
+        '</div>\n'
+        f'<nav class="nav-pills" aria-label="Jump to exercise">{nav_pills}</nav>\n'
+        f'{"".join(sections_html)}\n'
+        f'<footer class="foot">Auto-expires {html.escape(exp_label)} · Armory Fit Highlights</footer>\n'
+        "</main>\n<script>\n"
+        "(() => {\n"
+        "  let rate = 1;\n"
+        "  let playAll = false;\n"
+        "  const vids = () => [...document.querySelectorAll('video')];\n"
+        "  const rateBtns = () => [...document.querySelectorAll('.spd[data-rate]')];\n"
+        "  const playAllBtn = document.getElementById('playAllBtn');\n"
+        "  const applyRate = (v) => {\n"
+        "    v.defaultPlaybackRate = rate;\n"
+        "    if (v.playbackRate !== rate) v.playbackRate = rate;\n"
+        "  };\n"
+        "  const setRate = (nextRate) => {\n"
+        "    rate = Number(nextRate) || 1;\n"
+        "    rateBtns().forEach((b) => b.classList.toggle('on', Number(b.dataset.rate) === rate));\n"
+        "    vids().forEach(applyRate);\n"
+        "  };\n"
+        "  const setPlayAll = (on) => {\n"
+        "    playAll = on;\n"
+        "    if (playAllBtn) {\n"
+        "      playAllBtn.classList.toggle('on', on);\n"
+        "      playAllBtn.textContent = on ? '⏸ Playing All' : '▶ Play All';\n"
+        "    }\n"
+        "  };\n"
+        "  if (playAllBtn) {\n"
+        "    playAllBtn.addEventListener('click', () => {\n"
+        "      const list = vids();\n"
+        "      if (!list.length) return;\n"
+        "      if (playAll) {\n"
+        "        setPlayAll(false);\n"
+        "        list.forEach((v) => { if (!v.paused) v.pause(); });\n"
+        "        return;\n"
+        "      }\n"
+        "      setPlayAll(true);\n"
+        "      const active = list.find((v) => !v.paused) || list[0];\n"
+        "      applyRate(active);\n"
+        "      active.closest('.clip-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });\n"
+        "      active.play().catch(() => {});\n"
+        "    });\n"
+        "  }\n"
+        "  document.addEventListener('click', (e) => {\n"
+        "    const btn = e.target.closest('.spd[data-rate]');\n"
+        "    if (!btn) return;\n"
+        "    setRate(btn.dataset.rate);\n"
+        "  });\n"
+        "  vids().forEach((v, idx) => {\n"
+        "    v.addEventListener('loadedmetadata', () => applyRate(v));\n"
+        "    v.addEventListener('play', () => {\n"
+        "      applyRate(v);\n"
+        "      vids().forEach((o) => { if (o !== v && !o.paused) o.pause(); });\n"
+        "    });\n"
+        "    v.addEventListener('playing', () => applyRate(v));\n"
+        "    v.addEventListener('ended', () => {\n"
+        "      if (!playAll) return;\n"
+        "      const list = vids();\n"
+        "      const next = list[idx + 1];\n"
+        "      if (!next) { setPlayAll(false); return; }\n"
+        "      next.currentTime = 0;\n"
+        "      applyRate(next);\n"
+        "      next.closest('.clip-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });\n"
+        "      next.play().catch(() => {});\n"
+        "    });\n"
+        "  });\n"
+        "})();\n"
+        "</script>\n</body>\n</html>\n"
+    )
+
+
 class ArmoryCamService:
     """Core DVR manager: config persistence, FFmpeg RTSP ring capture, motion indexing & clip cutting."""
 
@@ -10892,198 +11137,22 @@ class ArmoryCamService:
             if not processed:
                 return {"ok": False, "error": "None of the selected clips exist on OptiPlex"}, 404
 
-            groups: list[tuple[str, list[dict[str, Any]]]] = []
-            by_ex: dict[str, list[dict[str, Any]]] = {}
-            for row in processed:
-                key = row["exName"]
-                if key not in by_ex:
-                    by_ex[key] = []
-                    groups.append((key, by_ex[key]))
-                by_ex[key].append(row)
-
             total_bytes = sum(r["bytes"] for r in processed)
             total_mb = round(total_bytes / (1024 * 1024), 2)
             total_dur = sum(r["durSec"] for r in processed)
-
-            nav_pills = "".join(
-                f'<a class="pill" href="#ex-{gi}">{gi + 1:02d} · {html.escape(gname)}</a>'
-                for gi, (gname, _) in enumerate(groups)
-            )
-            vid_attrs = 'controls playsinline preload="metadata"' + ("" if include_audio else " muted")
-            sections_html: list[str] = []
-            for gi, (gname, gitems) in enumerate(groups):
-                cards: list[str] = []
-                for it in gitems:
-                    poster_attr = f' poster="{html.escape(it["posterRel"])}"' if it["posterRel"] else ""
-                    meta_badges = "".join([
-                        f'<span class="tag pr">{html.escape(it["prLabel"])}</span>' if it["prLabel"] else "",
-                        f'<span class="tag rpe">RPE {html.escape(it["rpe"])}</span>' if it["rpe"] else "",
-                        f'<span class="pill load">{html.escape(it["loadLabel"])}</span>' if it["loadLabel"] else "",
-                    ])
-                    cards.append(
-                        f'<article class="clip-card">'
-                        f'<div class="clip-top">'
-                        f'<div><div class="set-lbl">{html.escape(it["subLabel"])}</div></div>'
-                        f'<div class="badges">{meta_badges}</div>'
-                        f'</div>'
-                        f'<div class="vid-wrap"><video {vid_attrs}{poster_attr} src="{html.escape(it["srcRel"])}"></video></div>'
-                        f'<div class="clip-foot"><span>{it["durSec"]}s · {it["mb"]:.1f} MB</span>'
-                        f'<a class="dl-link" href="{html.escape(it["srcRel"])}" download>↓ Clip</a></div>'
-                        f'</article>'
-                    )
-                set_word = "set" if len(gitems) == 1 else "sets"
-                sections_html.append(
-                    f'<section class="ex-group" id="ex-{gi}">'
-                    f'<header class="ex-h"><span class="num">{gi + 1:02d}</span>'
-                    f'<h2>{html.escape(gname)}</h2>'
-                    f'<span class="ex-cnt">{len(gitems)} {set_word}</span></header>'
-                    f'<div class="grid">{"".join(cards)}</div>'
-                    f'</section>'
-                )
-
             created_at_ms = int(time.time() * 1000)
             expires_at_ms = created_at_ms + retention_days * 86_400_000
-            exp_dt = datetime.fromtimestamp(expires_at_ms / 1000.0)
-            exp_label = f"{exp_dt.strftime('%b')} {exp_dt.day}"
             public_url = f"{self._share_public_base_url}/{slug}/"
-            first_poster = next((r for r in processed if r.get("posterRel")), None)
-            og_img_tag = ""
-            if first_poster:
-                og_img_tag = (
-                    f'<meta property="og:image" content="{html.escape(public_url + first_poster["posterRel"])}">\n'
-                    f'<meta name="twitter:card" content="summary_large_image">\n'
-                )
-                if first_poster.get("posterW") and first_poster.get("posterH"):
-                    og_img_tag += (
-                        f'<meta property="og:image:width" content="{int(first_poster["posterW"])}">\n'
-                        f'<meta property="og:image:height" content="{int(first_poster["posterH"])}">\n'
-                    )
 
-            audio_badge = "Audio On" if include_audio else "Audio Off"
-            og_desc = " · ".join(
-                p for p in (date_label, summary_meta, f"{len(processed)} Clips", audio_badge) if p
-            )
-            subtitle_parts = [
-                p for p in (date_label, summary_meta, f"{len(processed)} Clips", f"{total_mb:.1f} MB", audio_badge) if p
-            ]
-            page_title = f"{title} — Highlights"
-            play_all_btn = (
-                '<button class="spd" type="button" id="playAllBtn">▶ Play All</button>'
-                if len(processed) > 1
-                else ""
-            )
-            html_doc = (
-                "<!DOCTYPE html>\n"
-                '<html lang="en">\n<head>\n<meta charset="utf-8">\n'
-                '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">\n'
-                '<meta name="robots" content="noindex, nofollow">\n'
-                '<meta property="og:type" content="website">\n'
-                f'<meta property="og:title" content="{html.escape(page_title)}">\n'
-                f'<meta property="og:description" content="{html.escape(og_desc)}">\n'
-                f'<meta property="og:url" content="{html.escape(public_url)}">\n'
-                f"{og_img_tag}"
-                f"<title>{html.escape(page_title)}</title>\n"
-                "<style>\n"
-                ":root{--bg:#070b11;--card:#0e1520;--card2:#131d2b;--line:#1e293b;--fg:#f1f5f9;--mut:#94a3b8;--acc:#38bdf8;}\n"
-                "*{box-sizing:border-box}html{scroll-behavior:smooth}\n"
-                "body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;line-height:1.4;-webkit-font-smoothing:antialiased}\n"
-                ".wrap{max-width:1040px;margin:0 auto;padding:18px 14px 48px}\n"
-                ".hero{background:linear-gradient(135deg,#0f172a,#090e17);border:1px solid var(--line);border-radius:16px;padding:18px;margin-bottom:14px}\n"
-                ".eyebrow{font-size:11px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--acc)}\n"
-                "h1{margin:4px 0 6px;font-size:clamp(22px,4vw,30px);line-height:1.15}\n"
-                ".sub{color:var(--mut);font-size:13px}\n"
-                ".controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:14px}\n"
-                ".spd{appearance:none;background:var(--card2);color:var(--fg);border:1px solid var(--line);border-radius:999px;padding:6px 13px;font-size:12px;font-weight:700;cursor:pointer}\n"
-                ".spd.on{border-color:var(--acc);color:var(--acc);background:rgba(56,189,248,.12)}\n"
-                ".nav-pills{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 18px}\n"
-                ".pill{display:inline-flex;align-items:center;padding:5px 11px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--fg);text-decoration:none;font-size:12px;font-weight:600;white-space:nowrap}\n"
-                ".pill:hover{border-color:var(--acc);color:var(--acc)}\n"
-                ".pill.load{color:var(--acc);border-color:rgba(56,189,248,.35);background:rgba(56,189,248,.08)}\n"
-                ".ex-group{margin-bottom:22px}\n"
-                ".ex-h{display:flex;align-items:center;gap:10px;margin:0 0 10px}\n"
-                ".num{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:8px;background:rgba(56,189,248,.14);color:var(--acc);font-weight:800;font-size:12px;flex:0 0 auto}\n"
-                ".ex-h h2{margin:0;font-size:18px;font-weight:800;flex:1;min-width:0}\n"
-                ".ex-cnt{font-size:12px;color:var(--mut);font-weight:600}\n"
-                ".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px}\n"
-                ".clip-card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:10px}\n"
-                ".clip-top{display:flex;align-items:center;justify-content:space-between;gap:8px}\n"
-                ".set-lbl{font-size:14px;font-weight:700}\n"
-                ".badges{display:flex;flex-wrap:wrap;align-items:center;gap:6px}\n"
-                ".tag{font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;border:1px solid var(--line);color:var(--mut)}\n"
-                ".tag.pr{color:#fbbf24;border-color:rgba(251,191,36,.35);background:rgba(251,191,36,.1)}\n"
-                ".vid-wrap{background:#000;border-radius:10px;overflow:hidden;border:1px solid rgba(255,255,255,.06)}\n"
-                "video{display:block;width:100%;max-height:460px;background:#000}\n"
-                ".clip-foot{display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--mut)}\n"
-                ".dl-link{color:var(--acc);text-decoration:none;font-weight:600}\n"
-                ".foot{margin-top:24px;text-align:center;color:var(--mut);font-size:12px}\n"
-                "</style>\n</head>\n<body>\n<main class=\"wrap\">\n"
-                '<header class="hero">'
-                '<div class="eyebrow">Armory Fit · Workout Highlights</div>'
-                f'<h1>{html.escape(title)}</h1>'
-                f'<div class="sub">{html.escape(" · ".join(subtitle_parts))}</div>'
-                '<div class="controls">'
-                f'{play_all_btn}'
-                '<button class="spd on" type="button" data-rate="1">1×</button>'
-                '<button class="spd" type="button" data-rate="1.5">1.5×</button>'
-                '<button class="spd" type="button" data-rate="2">2×</button>'
-                '</div></header>\n'
-                f'<nav class="nav-pills" aria-label="Jump to exercise">{nav_pills}</nav>\n'
-                f'{"".join(sections_html)}\n'
-                f'<footer class="foot">Auto-expires {html.escape(exp_label)} · Armory Fit Highlights</footer>\n'
-                "</main>\n<script>\n"
-                "(() => {\n"
-                "  let rate = 1;\n"
-                "  let playAll = false;\n"
-                "  const vids = () => [...document.querySelectorAll('video')];\n"
-                "  const playAllBtn = document.getElementById('playAllBtn');\n"
-                "  const setPlayAll = (on) => {\n"
-                "    playAll = on;\n"
-                "    if (playAllBtn) {\n"
-                "      playAllBtn.classList.toggle('on', on);\n"
-                "      playAllBtn.textContent = on ? '⏸ Playing All' : '▶ Play All';\n"
-                "    }\n"
-                "  };\n"
-                "  if (playAllBtn) {\n"
-                "    playAllBtn.addEventListener('click', () => {\n"
-                "      const list = vids();\n"
-                "      if (!list.length) return;\n"
-                "      if (playAll) {\n"
-                "        setPlayAll(false);\n"
-                "        list.forEach((v) => { if (!v.paused) v.pause(); });\n"
-                "        return;\n"
-                "      }\n"
-                "      setPlayAll(true);\n"
-                "      const active = list.find((v) => !v.paused) || list[0];\n"
-                "      active.playbackRate = rate;\n"
-                "      active.closest('.clip-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });\n"
-                "      active.play().catch(() => {});\n"
-                "    });\n"
-                "  }\n"
-                "  document.querySelectorAll('.spd[data-rate]').forEach((btn) => {\n"
-                "    btn.addEventListener('click', () => {\n"
-                "      rate = Number(btn.dataset.rate || 1) || 1;\n"
-                "      document.querySelectorAll('.spd[data-rate]').forEach((b) => b.classList.toggle('on', b === btn));\n"
-                "      vids().forEach((v) => { v.playbackRate = rate; });\n"
-                "    });\n"
-                "  });\n"
-                "  vids().forEach((v, idx) => {\n"
-                "    v.addEventListener('play', () => {\n"
-                "      v.playbackRate = rate;\n"
-                "      vids().forEach((o) => { if (o !== v && !o.paused) o.pause(); });\n"
-                "    });\n"
-                "    v.addEventListener('ended', () => {\n"
-                "      if (!playAll) return;\n"
-                "      const list = vids();\n"
-                "      const next = list[idx + 1];\n"
-                "      if (!next) { setPlayAll(false); return; }\n"
-                "      next.currentTime = 0;\n"
-                "      next.playbackRate = rate;\n"
-                "      next.closest('.clip-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });\n"
-                "      next.play().catch(() => {});\n"
-                "    });\n"
-                "  });\n"
-                "})();\n"
-                "</script>\n</body>\n</html>\n"
+            html_doc = render_share_page_html(
+                title=title,
+                date_label=date_label,
+                summary_meta=summary_meta,
+                include_audio=include_audio,
+                items=processed,
+                public_url=public_url,
+                expires_at_ms=expires_at_ms,
+                total_mb=total_mb,
             )
             (stage_dir / "index.html").write_text(html_doc, encoding="utf-8")
 

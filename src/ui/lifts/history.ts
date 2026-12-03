@@ -86,6 +86,7 @@ export function workoutScreen(root: HTMLElement, args: string[]): () => void {
     const id = args[0];
     let dead = false;
     let gen = 0;
+    let loadedHr: { avg: number; max: number; kcal?: number | null } | null | undefined;
     const paint = (): void => {
       if (dead) return;
       const s = lifts.sessions.get(id);
@@ -132,8 +133,10 @@ export function workoutScreen(root: HTMLElement, args: string[]): () => void {
         const [meta, samples] = await Promise.all([getMeta(s.id), getSamples(s.id)]);
         if (dead || myGen !== gen) return;
         const el = root.querySelector('#hrline');
-        if (!meta || !el) return;
+        if (!meta) { loadedHr = null; return; }
         const hr = hrSummary(meta, samples);
+        loadedHr = hr.has ? { avg: hr.avg, max: hr.max, kcal: hr.kcal } : null;
+        if (!el) return;
         const bits = [
           hr.has ? `♥ avg ${Math.round(hr.avg)} · max ${Math.round(hr.max)}` : '',
           hr.kcal ? `~${hr.kcal} kcal` : '',
@@ -191,10 +194,10 @@ export function workoutScreen(root: HTMLElement, args: string[]): () => void {
             { key: 'card', label: 'Lift card image', sub: 'PNG summary card' },
           ]);
           if (pick === 'highlights') return void (await openShareHighlightsSheet(s));
-          if (pick === 'card') return void (await openShareCard(s));
+          if (pick === 'card') return void (await openShareCard(s, loadedHr));
           return;
         }
-        return void (await openShareCard(s));
+        return void (await openShareCard(s, loadedHr));
       }
       if (a === 'repeat') {
         const r = s.routineId ? lifts.routines.get(s.routineId) : undefined;
