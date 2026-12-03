@@ -1354,7 +1354,7 @@ describe('Wave 2 lifting logic & PR parity', () => {
           totalMb: 7.15,
           totalDurSec: 55,
           shareUrl: '/shares/upper-2-test/',
-          publicUrl: 'https://davefroriep.github.io/armory-shares/upper-2-test/',
+          publicUrl: 'https://optiplex.tail985e99.ts.net:8443/shares/upper-2-test/',
           publicReady: true,
           expiresAtMs: 1_800_000_000_000,
           retentionDays: 7,
@@ -1371,7 +1371,7 @@ describe('Wave 2 lifting logic & PR parity', () => {
       });
       expect(rOff?.includeAudio).toBe(false);
       expect(rOff?.shareUrl).toContain('/shares/upper-2-test/');
-      expect(rOff?.publicUrl).toBe('https://davefroriep.github.io/armory-shares/upper-2-test/');
+      expect(rOff?.publicUrl).toBe('https://optiplex.tail985e99.ts.net:8443/shares/upper-2-test/');
       expect(rOff?.publicReady).toBe(true);
       expect(rOff?.expiresAtMs).toBe(1_800_000_000_000);
 
@@ -1432,9 +1432,9 @@ describe('Wave 2 lifting logic & PR parity', () => {
               totalMb: 5.72,
               totalDurSec: 40,
               shareUrl: '/shares/upper-2-job/',
-              publicUrl: 'https://davefroriep.github.io/armory-shares/upper-2-job/',
+              publicUrl: 'https://optiplex.tail985e99.ts.net:8443/shares/upper-2-job/',
               publicReady: true,
-              items: [{ num: '01', exName: 'Lat Pulldown', subLabel: 'Top Set', loadLabel: '140 lb × 12', srcRel: 'clips/01.mp4', posterRel: 'posters/01.jpg', durSec: 40, mb: 5.72 }],
+              items: [{ num: '01', exName: 'Lat Pulldown', subLabel: 'Top Set', loadLabel: '140 lb × 12', srcRel: 'clips/01.mp4', posterRel: 'posters/01.jpg', thumbDataUrl: 'data:image/jpeg;base64,/9j/4AAQ', durSec: 40, mb: 5.72 }],
             },
           }),
         };
@@ -1456,8 +1456,9 @@ describe('Wave 2 lifting logic & PR parity', () => {
         1,
       );
       expect(done?.ok).toBe(true);
-      expect(done?.publicUrl).toBe('https://davefroriep.github.io/armory-shares/upper-2-job/');
+      expect(done?.publicUrl).toBe('https://optiplex.tail985e99.ts.net:8443/shares/upper-2-job/');
       expect(done?.items?.[0]?.posterRel).toBe('posters/01.jpg');
+      expect(done?.items?.[0]?.thumbDataUrl).toBe('data:image/jpeg;base64,/9j/4AAQ');
       expect(stages).toEqual(['Starting share build…', 'Encoding 1 / 1 · Lat Pulldown', 'Ready']);
     } finally {
       gymCam.online = prevOnline;

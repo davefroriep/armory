@@ -4218,15 +4218,8 @@ class ArmoryCamTests(unittest.TestCase):
             self.skipTest("ffmpeg unavailable")
 
         tmp = Path(tempfile.mkdtemp(prefix="armory_share_pub_"))
-        bare_remote = tmp / "bare_remote.git"
         svc = ac.ArmoryCamService(root_dir=tmp / "srv", voice_autostart=False, drive_backup_dir="", share_publish_enabled=True)
         try:
-            subprocess.run(["git", "init", "--bare", str(bare_remote)], check=True, capture_output=True, text=True)
-            svc.shares_repo_dir.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["git", "-C", str(svc.shares_repo_dir), "init"], check=True, capture_output=True, text=True)
-            subprocess.run(["git", "-C", str(svc.shares_repo_dir), "branch", "-M", "main"], check=True, capture_output=True, text=True)
-            subprocess.run(["git", "-C", str(svc.shares_repo_dir), "remote", "add", "origin", str(bare_remote)], check=True, capture_output=True, text=True)
-
             day_dir = svc.clips_root / "2026-12-02"
             day_dir.mkdir(parents=True, exist_ok=True)
             clip_name = "Squat_180000_bbb222.mp4"
@@ -4245,7 +4238,7 @@ class ArmoryCamTests(unittest.TestCase):
             app = ac.create_app(svc)
             client = app.test_client()
 
-            # Publish two shares against local bare remote
+            # Publish two shares via Tailscale Funnel base URL (instant, zero git repo)
             r1 = client.post("/api/shares/create", json={
                 "sessionId": "s1",
                 "slug": "old-lift",
@@ -4256,11 +4249,12 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertEqual(r1.status_code, 200, r1.data)
             d1 = r1.get_json()
             self.assertTrue(d1["publicReady"])
-            self.assertIn("https://davefroriep.github.io/armory-shares/old-lift/", d1["publicUrl"])
+            self.assertEqual(d1["publicUrl"], f"{ac.SHARE_PUBLIC_BASE_URL}/old-lift/")
+            self.assertTrue(d1["items"][0]["thumbDataUrl"].startswith("data:image/jpeg;base64,"))
             self.assertGreater(d1["expiresAtMs"], d1["createdAtMs"])
             idx_html = (svc.shares_root / "old-lift" / "index.html").read_text(encoding="utf-8")
             self.assertIn('name="robots" content="noindex, nofollow"', idx_html)
-            self.assertIn('property="og:image"', idx_html)
+            self.assertIn(f'property="og:image" content="{ac.SHARE_PUBLIC_BASE_URL}/old-lift/posters/', idx_html)
             self.assertIn("Auto-expires", idx_html)
 
             r2 = client.post("/api/shares/create", json={
@@ -4273,25 +4267,16 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertEqual(r2.status_code, 200, r2.data)
             d2 = r2.get_json()
 
-            # Bare remote MUST stay at exactly 1 orphan commit (zero git history bloat)
-            rev_cnt = subprocess.run(["git", "-C", str(bare_remote), "rev-list", "--count", "main"], capture_output=True, text=True, check=True)
-            self.assertEqual(rev_cnt.stdout.strip(), "1")
-
-            # Prune at +2 days -> old-lift expires, fresh-lift stays, source clip stays, bare remote stays 1 commit
+            # Prune at +2 days -> old-lift expires, fresh-lift stays, source clip stays
             prune_now = int(d1["createdAtMs"]) + 2 * 86_400_000
             r_pr = client.post("/api/shares/prune", json={"nowMs": prune_now})
             self.assertEqual(r_pr.status_code, 200)
             dp = r_pr.get_json()
             self.assertEqual(dp["removed"], ["old-lift"])
             self.assertFalse((svc.shares_root / "old-lift").exists())
-            self.assertFalse((svc.shares_repo_dir / "old-lift").exists())
             self.assertTrue((svc.shares_root / "fresh-lift").exists())
-            self.assertTrue((svc.shares_repo_dir / "fresh-lift").exists())
             self.assertTrue(src_mp4.is_file())
             self.assertGreater(d2["expiresAtMs"], prune_now)
-
-            rev_cnt_after = subprocess.run(["git", "-C", str(bare_remote), "rev-list", "--count", "main"], capture_output=True, text=True, check=True)
-            self.assertEqual(rev_cnt_after.stdout.strip(), "1")
         finally:
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)

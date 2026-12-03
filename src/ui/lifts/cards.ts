@@ -119,6 +119,22 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
   const soundChk = sh.body.querySelector<HTMLInputElement>('#shareSoundChk')!;
   buildBtn.disabled = !gymCam.online;
 
+  const blobUrls: string[] = [];
+  const revokeBlobs = (): void => {
+    while (blobUrls.length) URL.revokeObjectURL(blobUrls.pop()!);
+  };
+  const clearResult = (): void => {
+    revokeBlobs();
+    resEl.innerHTML = '';
+  };
+  const obs = new MutationObserver(() => {
+    if (!document.body.contains(sh.el)) {
+      revokeBlobs();
+      obs.disconnect();
+    }
+  });
+  obs.observe(document.body, { childList: true });
+
   const paintList = (): void => {
     const groups = new Map<string, typeof items>();
     for (const it of items) {
@@ -155,7 +171,7 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
   sh.body.querySelector('[data-ok]')!.addEventListener('click', () => sh.close());
   soundChk.addEventListener('change', () => {
     includeAudio = soundChk.checked;
-    resEl.innerHTML = '';
+    clearResult();
     paintMeta();
   });
 
@@ -168,7 +184,7 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
       for (const it of items) {
         if (it.selected) selected.add(it.key);
       }
-      resEl.innerHTML = '';
+      clearResult();
       paintList();
       paintMeta();
     });
@@ -180,13 +196,14 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
     const key = chk.dataset.clip || '';
     if (chk.checked) selected.add(key);
     else selected.delete(key);
-    resEl.innerHTML = '';
+    clearResult();
     paintMeta();
   });
 
   buildBtn.addEventListener('click', async () => {
     const picked = items.filter((x) => selected.has(x.key));
     if (!picked.length || !gymCam.online) return;
+    clearResult();
     buildBtn.disabled = true;
     buildBtn.textContent = `Publishing ${picked.length} clip${picked.length === 1 ? '' : 's'}…`;
     const setBusy = (msg: string) => {
@@ -234,22 +251,31 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
       ? new Date(res.expiresAtMs).toLocaleDateString([], { month: 'short', day: 'numeric' })
       : '';
     const pubStatus = res.publicError
-      ? `GitHub push skipped (${res.publicError}) · LAN link ready`
+      ? `Public link unavailable (${res.publicError}) · LAN link ready`
       : res.publicUrl
         ? (res.publicReady
-            ? `Live on GitHub Pages${expLabel ? ` · expires ${expLabel}` : ''}`
-            : `Published to GitHub Pages (live in ~30s)${expLabel ? ` · expires ${expLabel}` : ''}`)
+            ? `Live public link${expLabel ? ` · expires ${expLabel}` : ''}`
+            : `Public link ready${expLabel ? ` · expires ${expLabel}` : ''}`)
         : 'LAN preview ready';
-    const previewBase = (res.shareUrl || res.publicUrl || '').replace(/\/+$/, '');
-    const thumbStrip = Array.isArray(res.items) && res.items.some((it) => it.posterRel)
-      ? `<div class="shl-thumbs">${res.items
-          .filter((it) => it.posterRel)
-          .map(
-            (it) =>
+    const publicBase = (res.publicUrl || '').replace(/\/+$/, '');
+    const lanBase = (res.shareUrl || '').replace(/\/+$/, '');
+    const thumbItems = Array.isArray(res.items)
+      ? res.items.filter((it) => it.thumbDataUrl || it.posterRel)
+      : [];
+    const thumbStrip = thumbItems.length
+      ? `<div class="shl-thumbs">${thumbItems
+          .map((it) => {
+            const lanSrc = it.posterRel && lanBase ? `${lanBase}/${it.posterRel}` : '';
+            const directSrc = it.thumbDataUrl
+              || (res.publicReady && publicBase && it.posterRel ? `${publicBase}/${it.posterRel}` : '')
+              || lanSrc;
+            const lanAttr = !it.thumbDataUrl && lanSrc ? ` data-lan-src="${esc(lanSrc)}"` : '';
+            return (
               `<a class="shl-th" href="${esc(primaryUrl)}" target="_blank" rel="noopener">` +
-              `<img src="${esc(`${previewBase}/${it.posterRel}`)}" alt="${esc(it.exName)}" loading="lazy">` +
-              `<small>${esc(it.exName)}</small></a>`,
-          )
+              `<img src="${esc(directSrc)}"${lanAttr} alt="${esc(it.exName)}" loading="eager">` +
+              `<small>${esc(it.exName)}</small></a>`
+            );
+          })
           .join('')}</div>`
       : '';
     const localPreviewLink = res.publicUrl && res.shareUrl && primaryUrl !== res.shareUrl
@@ -268,6 +294,20 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
         </div>
         ${localPreviewLink}
       </div>`;
+    resEl.querySelectorAll<HTMLImageElement>('.shl-th img[data-lan-src]').forEach((img) => {
+      img.addEventListener('error', async () => {
+        const lanSrc = img.dataset.lanSrc;
+        if (!lanSrc) return;
+        delete img.dataset.lanSrc;
+        try {
+          const r = await fetch(lanSrc);
+          if (!r.ok) return;
+          const bUrl = URL.createObjectURL(await r.blob());
+          blobUrls.push(bUrl);
+          img.src = bUrl;
+        } catch { /* ignore */ }
+      }, { once: true });
+    });
     resEl.querySelector<HTMLButtonElement>('[data-sharelink]')?.addEventListener('click', async () => {
       try {
         const how = await shareUrl(primaryUrl, `${s.name} · Armory Fit Highlights`);

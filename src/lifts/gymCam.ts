@@ -127,6 +127,7 @@ export interface CreateSharePageResultItem {
   loadLabel: string;
   srcRel: string;
   posterRel?: string;
+  thumbDataUrl?: string;
   durSec: number;
   mb: number;
 }
