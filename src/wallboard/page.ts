@@ -109,7 +109,10 @@ export const WALLBOARD_HTML = `<!doctype html>
 
   /* Fill-in-the-blank Set Slots */
   .set-rows { display:flex; flex-direction:column; gap:6px; min-height:0; overflow:hidden; flex:1; justify-content:center; }
+  .s-hdr { display:grid; grid-template-columns:clamp(76px,7.2vw,104px) clamp(88px,8.8vw,126px) 1fr auto; align-items:center; gap:12px; padding:0 12px 2px; font-size:clamp(10px,1vw,13px); font-weight:800; letter-spacing:.08em; color:var(--mut); opacity:.75; text-transform:uppercase; }
+  .st-card.single .s-hdr { padding:0 16px 2px; gap:16px; }
   .s-row { display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:12px; padding:6px 12px; border-radius:11px; background:rgba(7,11,18,.52); border:1px solid transparent; min-width:0; }
+  .s-row.hasprev { grid-template-columns:clamp(76px,7.2vw,104px) clamp(88px,8.8vw,126px) 1fr auto; }
   .st-card.single .s-row { padding:9px 16px; gap:16px; }
   .s-row.active { background:linear-gradient(90deg, rgba(56,189,248,.18) 0%, rgba(15,27,46,.95) 100%); border:1.5px solid rgba(56,189,248,.72); box-shadow:inset 5px 0 0 #38bdf8, 0 4px 16px rgba(0,0,0,.35); }
   .s-row.done { background:rgba(15,23,36,.75); border-color:rgba(34,197,94,.22); }
@@ -117,6 +120,7 @@ export const WALLBOARD_HTML = `<!doctype html>
   .s-row.done.active .s-logged { color:#fff; font-weight:800; }
   .s-row.queued { opacity:.94; }
 .s-row.hasclip { grid-template-columns:auto 1fr auto auto; }
+.s-row.hasprev.hasclip { grid-template-columns:clamp(76px,7.2vw,104px) clamp(88px,8.8vw,126px) 1fr auto auto; }
 .s-clip { display:block; width:clamp(88px,9.2vw,134px); aspect-ratio:16/9; border-radius:8px; flex-shrink:0; }
 .s-cam-ic { width:clamp(30px,2.9vw,40px); height:clamp(24px,2.3vw,30px); border-radius:7px; border:2px solid var(--blue); background:rgba(56,189,248,.16); color:#7dd3fc; display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; }
 .s-cam-ic svg { width:68%; height:68%; display:block; }
@@ -130,7 +134,11 @@ export const WALLBOARD_HTML = `<!doctype html>
 .clip-el.ready { border-color:var(--blue); box-shadow:0 0 0 2px rgba(56,189,248,.4), 0 0 16px rgba(56,189,248,.75); }
 .clip-el img { width:100%; height:100%; object-fit:cover; display:block; }
   .s-tag { font-size:clamp(14px,1.35vw,19px); font-weight:800; letter-spacing:.05em; color:var(--mut); min-width:68px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .s-row.hasprev .s-tag { min-width:0; }
   .s-row.active .s-tag { color:var(--blue); font-size:clamp(15px,1.5vw,21px); font-weight:900; }
+  .s-prev { font-size:clamp(14px,1.45vw,20px); font-weight:700; color:#9db1ce; font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .s-row.active .s-prev { color:#cbd5e1; }
+  .st-card.single .s-prev { font-size:clamp(16px,1.7vw,24px); }
   .s-slots { display:flex; align-items:center; gap:8px; flex-wrap:nowrap; min-width:0; overflow:hidden; font-variant-numeric:tabular-nums; }
   .s-x { font-size:clamp(17px,1.8vw,24px); font-weight:800; color:var(--mut); flex-shrink:0; }
   .s-row.active .s-x { font-size:clamp(19px,2.05vw,28px); color:#cbd5e1; }
@@ -178,9 +186,9 @@ export const WALLBOARD_HTML = `<!doctype html>
   .od-tag { font-size:clamp(12px,1.2vw,16px); font-weight:800; color:var(--mut); letter-spacing:.06em; }
   .od-items { display:flex; flex-direction:column; gap:5px; }
   .od-row { display:flex; align-items:baseline; gap:10px; font-size:clamp(15px,1.6vw,22px); }
-  .od-row em { font-style:normal; font-weight:800; color:var(--blue); min-width:34px; }
-  .od-row b { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .od-row span { color:var(--mut); font-size:.88em; font-weight:600; white-space:nowrap; }
+  .od-row em { font-style:normal; font-weight:800; color:var(--blue); min-width:34px; flex-shrink:0; }
+  .od-row b { flex:1 1 auto; min-width:140px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .od-row span { color:var(--mut); font-size:.84em; font-weight:600; white-space:nowrap; flex-shrink:1; overflow:hidden; text-overflow:ellipsis; }
 
   .hr-card { display:flex; align-items:center; justify-content:space-between; gap:16px; }
   .hr-slim { display:flex; align-items:center; justify-content:space-between; padding:10px 16px; flex-shrink:0; }
@@ -855,21 +863,24 @@ function render(st) {
   syncReplay(st, hr, hrColor);
 
   const clipStyle = st.clipStyle === 'preview' ? 'preview' : 'icon';
-  const renderSetRow = (slot, exType) => {
-    const html = renderSetRowBase(slot, exType);
+  const renderSetRow = (slot, exType, showPrev) => {
+    const html = renderSetRowBase(slot, exType, showPrev);
     if (!slot.clip) return html;
     const chkIdx = html.lastIndexOf('<span class="wb-chk');
     if (chkIdx < 0) return html;
     const badge = clipStyle === 'preview' ? clipPlaceholder(slot.clip) : clipIconHtml(slot.clip);
     return (html.slice(0, chkIdx) + badge + html.slice(chkIdx)).replace('class="s-row ', 'class="s-row hasclip ');
   };
-  const renderSetRowBase = (slot, exType) => {
+  const renderSetRowBase = (slot, exType, showPrev) => {
     const tagTxt = slot.kind === 'w' ? 'W' : 'SET ' + slot.label;
+    const prevCls = showPrev ? ' hasprev' : '';
+    const prevCell = showPrev ? '<span class="s-prev' + (slot.prevText ? '' : ' empty') + '">' + esc(slot.prevText || '') + '</span>' : '';
     if (slot.state === 'done') {
       const valTxt = exType === 'time'
         ? (slot.weightVal && slot.weightVal !== 'HOLD' ? slot.repsVal + ' @ ' + slot.weightVal : slot.repsVal)
         : slot.weightVal + ' × ' + slot.repsVal;
-      return '<div class="s-row done' + (slot.targeted ? ' active' : '') + '"><span class="s-tag">' + (slot.targeted ? '▶ ' : '') + esc(tagTxt) + '</span>'
+      return '<div class="s-row' + prevCls + ' done' + (slot.targeted ? ' active' : '') + '"><span class="s-tag">' + (slot.targeted ? '▶ ' : '') + esc(tagTxt) + '</span>'
+        + prevCell
         + '<div class="s-slots"><span class="s-logged">' + esc(valTxt) + '</span>'
         + (slot.rpeText ? '<span class="s-rpe">' + esc(slot.rpeText) + '</span>' : '')
         + '</div><span class="wb-chk on">✓</span></div>';
@@ -881,7 +892,8 @@ function render(st) {
           ? (slot.repsVal ? slot.weightVal + ' × ' + slot.repsVal : slot.weightVal)
           : ((slot.weightVal && slot.repsVal) ? slot.weightVal + ' × ' + slot.repsVal : '—');
       const qSrcCls = slot.valueSource === 'rx' ? ' rx' : slot.valueSource === 'carry' ? ' carry' : '';
-      return '<div class="s-row queued"><span class="s-tag">' + esc(tagTxt) + '</span>'
+      return '<div class="s-row' + prevCls + ' queued"><span class="s-tag">' + esc(tagTxt) + '</span>'
+        + prevCell
         + '<div class="s-slots"><span class="s-queued' + qSrcCls + '">' + esc(qTxt) + '</span>'
         + (slot.rpeText ? '<span class="s-rpe">' + esc(slot.rpeText) + '</span>' : '')
         + '</div><span class="wb-chk"></span></div>';
@@ -900,7 +912,8 @@ function render(st) {
       + '<span class="' + rCls + '">' + esc(rTxt) + '</span>'
       + (slot.rpeText ? '<span class="s-rpe">' + esc(slot.rpeText) + '</span>' : '')
       + (slot.rxDriftText ? '<span class="s-rx-drift">' + esc(slot.rxDriftText) + '</span>' : '');
-    return '<div class="s-row active"><span class="s-tag">▶ ' + esc(tagTxt) + '</span>'
+    return '<div class="s-row' + prevCls + ' active"><span class="s-tag">▶ ' + esc(tagTxt) + '</span>'
+      + prevCell
       + '<div class="s-slots">' + slotsHtml + '</div>'
       + '<span class="wb-chk active"></span></div>';
   };
@@ -911,13 +924,16 @@ function render(st) {
 
   const renderStation = (stCard, isSingle) => {
     const cls = 'st-card' + (isSingle ? ' card single' : '') + (stCard.isActive ? ' active' : ' partner');
+    const showPrev = stCard.sets.some((s) => s.hasPrev);
+    const hdrHtml = showPrev
+      ? '<div class="s-hdr"><span>SET</span><span>PREV</span><span>' + (stCard.exType === 'time' ? 'HOLD' : 'LOAD × REPS') + '</span><span></span></div>'
+      : '';
     return '<section class="' + cls + '">'
       + '<div class="st-top"><div class="st-title"><span class="st-lab">' + esc(stCard.label) + '</span><span class="st-name">' + esc(stCard.exName) + '</span></div>'
       + '<div class="rx-pills">'
-      + (stCard.lastBenchmark ? '<span class="rx-pill last">Last ' + esc(stCard.lastBenchmark) + '</span>' : '')
       + '<span class="rx-pill reps">' + esc(stCard.repTarget) + '</span>'
       + (stCard.rpeTarget ? '<span class="rx-pill rpe">' + esc(stCard.rpeTarget) + '</span>' : '') + '</div></div>'
-      + '<div class="set-rows cur-body">' + stCard.sets.map((s) => renderSetRow(s, stCard.exType)).join('') + '</div>'
+      + '<div class="set-rows cur-body">' + hdrHtml + stCard.sets.map((s) => renderSetRow(s, stCard.exType, showPrev)).join('') + '</div>'
       + (stCard.isActive && stCard.voiceHint ? renderVoiceBar(stCard.voiceHint) : '')
       + '</section>';
   };

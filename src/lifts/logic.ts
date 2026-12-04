@@ -147,19 +147,29 @@ export function resetSetToRx(se: SessionEx, idx: number): boolean {
  * Boostcamp-style forward fill for non-prescribed sets: values entered (or accepted) in set `from`
  * flow into later untouched suggestion sets without clobbering anchored or Rx-prescribed slots.
  */
-export function forward(se: SessionEx, from: number, fields: { w?: boolean; r?: boolean }): void {
+export function forward(
+  se: SessionEx,
+  from: number,
+  fields: { w?: boolean; r?: boolean; prevW?: number | null; prevR?: number | null; preservePrev?: boolean },
+): void {
   const src = se.sets[from];
   if (!src || src.kind === 'w') return;
+  const sameW = (a: number | null | undefined, b: number | null | undefined): boolean =>
+    a != null && b != null && Math.abs(a - b) < 0.05;
   for (let j = from + 1; j < se.sets.length; j++) {
     const t = se.sets[j];
     if (t.done || t.kind === 'w' || t.anchor || t.rxLock) continue;
-    if (fields.w && t.rxW == null && (t.wAuto || t.w == null)) {
+    const wLockedByPrev = t.wSrc === 'prev' && (fields.preservePrev || !sameW(t.w, fields.prevW));
+    const rLockedByPrev =
+      t.rSrc === 'prev' &&
+      (fields.preservePrev || fields.prevR == null || t.r !== fields.prevR || (fields.prevW != null && !sameW(t.w, fields.prevW)));
+    if (fields.w && !wLockedByPrev && t.rxW == null && (t.wAuto || t.w == null)) {
       t.w = src.w;
       t.wAuto = src.w != null;
       if (src.w != null) t.wSrc = 'carry';
       else delete t.wSrc;
     }
-    if (fields.r && t.rxR == null && (t.rAuto || t.r == null)) {
+    if (fields.r && !rLockedByPrev && t.rxR == null && (t.rAuto || t.r == null)) {
       t.r = src.r;
       t.rAuto = src.r != null;
       if (src.r != null) t.rSrc = 'carry';
@@ -199,17 +209,19 @@ export function editWeight(se: SessionEx, idx: number, w: number | null): void {
       }
     }
   } else {
-    forward(se, idx, { w: true });
+    forward(se, idx, { w: true, prevW });
   }
 }
 
 export function editReps(se: SessionEx, idx: number, r: number | null): void {
   const s = se.sets[idx];
+  const prevR = s.r;
+  const prevW = s.w;
   s.r = r;
   s.rAuto = false;
   delete s.rSrc;
   delete s.rxLock;
-  forward(se, idx, { r: true });
+  forward(se, idx, { r: true, prevR, prevW });
 }
 
 /** Can this set be logged as it stands? weight lifts need both numbers, bodyweight / time need reps. */
@@ -235,7 +247,7 @@ export function toggleDone(se: SessionEx, idx: number, ex: Exercise | undefined,
   s.rAuto = false;
   delete s.wSrc;
   delete s.rSrc;
-  forward(se, idx, { w: true, r: true });
+  forward(se, idx, { w: true, r: true, preservePrev: true });
   return true;
 }
 

@@ -1550,4 +1550,148 @@ describe('Wave 2 Wallboard & Voice bounds hardening', () => {
     expect(wbDrift.lift!.stage!.stations[0].sets[2].state).toBe('queued');
     expect(wbDrift.lift!.stage!.stations[0].sets[2].rxDriftText).toBeUndefined();
   });
+
+  it('renders Boostcamp 1-to-1 per-set PREV on Wallboard (blank on 4th set) and full multi-set summaries on On Deck & Roadmap', () => {
+    expect(WALLBOARD_HTML).toContain('.s-prev');
+    expect(WALLBOARD_HTML).toContain('.s-hdr');
+    expect(WALLBOARD_HTML).not.toContain('rx-pill last');
+
+    const prevBench: SessionEx = {
+      uid: 'pb-3',
+      exId: 'barbell-bench-press',
+      sets: [
+        mkSet(185, 8, { id: 'pb1', done: true, at: 100_000 }),
+        mkSet(225, 12, { id: 'pb2', done: true, at: 200_000 }),
+        mkSet(245, 8, { id: 'pb3', done: true, at: 300_000 }),
+      ],
+    };
+    const prevRow: SessionEx = {
+      uid: 'pr-3',
+      exId: 'smith-machine-row',
+      sets: [
+        mkSet(100, 15, { id: 'pr1', done: true, at: 150_000 }),
+        mkSet(190, 8, { id: 'pr2', done: true, at: 250_000 }),
+        mkSet(190, 8, { id: 'pr3', done: true, at: 350_000 }),
+      ],
+    };
+    const prevByEx: Record<string, SessionEx> = {
+      'barbell-bench-press': prevBench,
+      'smith-machine-row': prevRow,
+    };
+
+    const isoHold: SessionEx = {
+      uid: 'u-iso',
+      exId: 'triceps-isometric-hold',
+      rx: { reps: 45, rpe: 5 },
+      sets: [
+        { id: 'ih1', w: 50 * 0.45359237, r: 45, done: false, kind: 'n', wAuto: true, rAuto: true },
+        { id: 'ih2', w: 50 * 0.45359237, r: 45, done: false, kind: 'n', wAuto: true, rAuto: true },
+      ],
+    };
+    const bench4: SessionEx = {
+      uid: 'u-bench',
+      exId: 'barbell-bench-press',
+      ss: true,
+      rx: { reps: '8–10', rpe: 8 },
+      sets: [
+        mkSet(185, 8, { id: 'b1', done: false, wAuto: true, rAuto: true, wSrc: 'prev', rSrc: 'prev' }),
+        mkSet(225, 12, { id: 'b2', done: false, wAuto: true, rAuto: true, wSrc: 'prev', rSrc: 'prev' }),
+        mkSet(245, 8, { id: 'b3', done: false, wAuto: true, rAuto: true, wSrc: 'prev', rSrc: 'prev' }),
+        mkSet(245, 8, { id: 'b4', done: false, wAuto: true, rAuto: true, wSrc: 'carry', rSrc: 'carry' }),
+      ],
+    };
+    const row3: SessionEx = {
+      uid: 'u-row',
+      exId: 'smith-machine-row',
+      rx: { reps: '8–12', rpe: 8 },
+      sets: [
+        mkSet(100, 15, { id: 'r1', done: false, wAuto: true, rAuto: true, wSrc: 'prev', rSrc: 'prev' }),
+        mkSet(190, 8, { id: 'r2', done: false, wAuto: true, rAuto: true, wSrc: 'prev', rSrc: 'prev' }),
+        mkSet(190, 8, { id: 'r3', done: false, wAuto: true, rAuto: true, wSrc: 'prev', rSrc: 'prev' }),
+      ],
+    };
+
+    const settings = { hrMax: 180, recoveryHrPct: 72, voiceEnabled: true, voiceWakeWord: 'armory', queue: defaultQueueState() };
+
+    // 1. Single stage (Iso Hold active) -> On Deck & Roadmap show full multi-set Bench & Row
+    const onDeckSnap = buildWallboardSnapshot({
+      now: 1_000_000,
+      settings,
+      unit: 'lb',
+      hr: { bpm: 105, fresh: true, recentPoints: [] },
+      voice: { listening: true, armed: false, banner: null, cursor: null },
+      cardioSnap: null,
+      holdSnap: null,
+      activeSession: {
+        id: 's-ondeck',
+        name: 'Upper 1',
+        routineId: 'day-upper-1',
+        eventId: null,
+        startMs: 900_000,
+        endMs: null,
+        status: 'active',
+        started: true,
+        exs: [isoHold, bench4, row3],
+        rpe: null,
+        bwKg: 88.5,
+      },
+      elapsedSec: 60,
+      rest: null,
+      todayItems: [],
+      routines: PHASE1_ROUTINES,
+      exOf,
+      prevOf: (se) => prevByEx[se.exId] ?? null,
+    });
+    expect(onDeckSnap.lift!.stage!.onDeck!.items.map((x) => x.lastText)).toEqual([
+      '185×8 · 225×12 · 245×8 lb',
+      '100×15 · 190×8 · 190×8 lb',
+    ]);
+    expect(onDeckSnap.lift!.exercises[1].subText).toBe('4 × 8–10 · RPE 8 · 185×8 · 225×12 · 245×8 · 245×8 lb');
+    expect(onDeckSnap.lift!.exercises[2].subText).toBe('3 × 8–12 · RPE 8 · 100×15 · 190×8 · 190×8 lb');
+
+    // 2. Superset stage (Bench 4 sets + Row 3 sets) -> 1-to-1 prevText per row, Set 4 blank!
+    const ssBenchSets = bench4.sets.map((s, idx) => (idx < 3 ? { ...s, done: true, at: 910_000 + idx * 1000 } : s));
+    const ssSnap = buildWallboardSnapshot({
+      now: 1_000_000,
+      settings,
+      unit: 'lb',
+      hr: { bpm: 120, fresh: true, recentPoints: [] },
+      voice: { listening: true, armed: false, banner: null, cursor: null },
+      cardioSnap: null,
+      holdSnap: null,
+      activeSession: {
+        id: 's-ss-prev',
+        name: 'Upper 1',
+        routineId: 'day-upper-1',
+        eventId: null,
+        startMs: 900_000,
+        endMs: null,
+        status: 'active',
+        started: true,
+        exs: [{ ...bench4, sets: ssBenchSets }, row3],
+        rpe: null,
+        bwKg: 88.5,
+      },
+      elapsedSec: 200,
+      rest: null,
+      todayItems: [],
+      routines: PHASE1_ROUTINES,
+      exOf,
+      prevOf: (se) => prevByEx[se.exId] ?? null,
+    });
+    const stBench = ssSnap.lift!.stage!.stations[0];
+    const stRow = ssSnap.lift!.stage!.stations[1];
+    expect(stBench.sets.map((s) => [s.hasPrev, s.prevText])).toEqual([
+      [true, '185×8'],
+      [true, '225×12'],
+      [true, '245×8'],
+      [false, ''],
+    ]);
+    expect(stBench.lastBenchmark).toBe(''); // Set 4 is active and has no previous set
+    expect(stRow.sets.map((s) => [s.hasPrev, s.prevText])).toEqual([
+      [true, '100×15'],
+      [true, '190×8'],
+      [true, '190×8'],
+    ]);
+  });
 });

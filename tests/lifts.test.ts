@@ -98,15 +98,41 @@ describe('auto-fill from last time + forward fill', () => {
     const blank = buildExercise('bench', 3, null);
     expect(blank.sets.every((s) => s.w == null && s.r == null)).toBe(true);
   });
-  it('typing a weight flows forward into later untouched sets only', () => {
-    const e = buildExercise('bench', 4, prev);
-    editWeight(e, 1, lb(160));
-    expect(toDisplay(e.sets[0].w!, 'lb')).toBe(135); // before: untouched
-    expect(toDisplay(e.sets[2].w!, 'lb')).toBe(160);
-    expect(toDisplay(e.sets[3].w!, 'lb')).toBe(160);
-    editWeight(e, 2, lb(165)); // a later edit overrides the forwarded value, and flows on
-    expect(toDisplay(e.sets[3].w!, 'lb')).toBe(165);
-    expect(toDisplay(e.sets[1].w!, 'lb')).toBe(160);
+  it('typing a weight flows forward into matching/carry sets without clobbering ramped previous sets', () => {
+    const straightPrev = sx('bench', [set(lb(155), 8), set(lb(155), 8), set(lb(155), 8)]);
+    const straight = buildExercise('bench', 4, straightPrev);
+    editWeight(straight, 1, lb(160));
+    expect(toDisplay(straight.sets[0].w!, 'lb')).toBe(155); // before: untouched
+    expect(toDisplay(straight.sets[2].w!, 'lb')).toBe(160);
+    expect(toDisplay(straight.sets[3].w!, 'lb')).toBe(160);
+    editWeight(straight, 2, lb(165)); // a later edit overrides the forwarded value, and flows on
+    expect(toDisplay(straight.sets[3].w!, 'lb')).toBe(165);
+    expect(toDisplay(straight.sets[1].w!, 'lb')).toBe(160);
+
+    // Ramped previous sets (185->225->245 bench and 100->190->190 row) stay intact when Set 1 is edited or logged
+    const benchPrev = sx('bench', [set(lb(185), 8), set(lb(225), 12), set(lb(245), 8)]);
+    const bench = buildExercise('bench', 3, benchPrev);
+    addSet(bench, benchPrev); // 4th set beyond 3-set history
+    expect([0, 1, 2, 3].map((i) => prevSetFor(benchPrev, bench, i)?.r ?? null)).toEqual([8, 12, 8, null]);
+    editWeight(bench, 0, lb(195));
+    editReps(bench, 0, 10);
+    expect(toggleDone(bench, 0, BENCH)).toBe(true);
+    expect([1, 2].map((i) => [Math.round(toDisplay(bench.sets[i].w!, 'lb')), bench.sets[i].r])).toEqual([
+      [225, 12],
+      [245, 8],
+    ]);
+
+    const rowPrev = sx('row', [set(lb(100), 15), set(lb(190), 8), set(lb(190), 8)]);
+    const row = buildExercise('row', 3, rowPrev);
+    editWeight(row, 0, lb(110));
+    expect(toggleDone(row, 0, BENCH)).toBe(true);
+    expect([1, 2].map((i) => [Math.round(toDisplay(row.sets[i].w!, 'lb')), row.sets[i].r])).toEqual([
+      [190, 8],
+      [190, 8],
+    ]);
+    // Matching pair on Set 2 -> Set 3 still carries forward cleanly when Set 2 changes
+    editWeight(row, 1, lb(200));
+    expect(Math.round(toDisplay(row.sets[2].w!, 'lb'))).toBe(200);
   });
   it('never overwrites a value the user typed, nor a logged set', () => {
     const e = buildExercise('bench', 3, prev);

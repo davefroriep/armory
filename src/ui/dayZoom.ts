@@ -8,7 +8,7 @@ import { labels } from '../lifts/logic';
 import { resolvePrescription } from '../lifts/prescriptions';
 import { matchRoutineByTitle } from '../lifts/seed';
 import type { Unit } from '../lifts/settings';
-import { condenseSets, fmtDuration, fmtVolume, sessionPRs, setText } from '../lifts/summary';
+import { condenseSets, fmtDuration, fmtVolume, sessionPRs } from '../lifts/summary';
 import type { ExRow, ExerciseRx, LiftSession, Routine, SessionEx } from '../lifts/types';
 import { EQUIPMENT_LABEL, type WorkoutMeta } from '../types';
 import { ICON, esc, hms } from './dom';
@@ -232,12 +232,10 @@ function renderItemList(items: { exId: string; sets: number; ss?: boolean; rx?: 
     const ex = lookup.exOf(it.exId);
     const rx = resolvePrescription(ex, { rx: it.rx, sets: it.sets, week, base1RmKg: lookup.e1rmOf?.(it.exId) ?? null, unit: lookup.unit });
     const prev = lookup.prevOf(it.exId);
-    const best = prev?.sets.filter((x) => x.done && x.kind !== 'w').slice(-1)[0];
-    const prevTxt = best ? setText(best, ex, lookup.unit) : '';
+    const prevTxt = prev ? condenseSets(prev, ex, lookup.unit) : '';
     return `<div class="sh-ex">
       <span class="xlab">${labs[idx]}</span>
-      <span class="sh-ex-m"><b>${esc(ex?.name ?? it.exId)}</b><small>${esc(rx.roadmapLine)}</small></span>
-      ${prevTxt ? `<em>Last: ${esc(prevTxt)}</em>` : ''}
+      <span class="sh-ex-m"><b>${esc(ex?.name ?? it.exId)}</b><small>${esc(rx.roadmapLine)}</small>${prevTxt ? `<em class="sh-last">Last: ${esc(prevTxt)}</em>` : ''}</span>
     </div>`;
   }).join('');
   return `<div class="sh-exlist">${rows}</div>${templateId ? `<div class="sh-subrow"><a class="link" href="#/strength/routine/${templateId}">Edit template ›</a></div>` : ''}`;

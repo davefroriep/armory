@@ -256,8 +256,22 @@ describe('live HR sheet telemetry helpers', () => {
       today,
       proj: projActiveToday,
       restDay: 0,
-      lookup,
+      lookup: {
+        ...lookup,
+        prevOf: (id) => (id === 'barbell-bench-press'
+          ? {
+              uid: 'p-bench',
+              exId: 'barbell-bench-press',
+              sets: [
+                { id: 'p1', w: 185 * KG_PER_LB, r: 8, done: true, kind: 'n' },
+                { id: 'p2', w: 225 * KG_PER_LB, r: 12, done: true, kind: 'n' },
+                { id: 'p3', w: 245 * KG_PER_LB, r: 8, done: true, kind: 'n' },
+              ],
+            }
+          : null),
+      },
     });
+    expect(todayPendingHtml).toContain('Last: 185×8 · 225×12 · 245×8 lb');
     expect(todayPendingHtml).toContain('Do this workout');
     expect(todayPendingHtml).toContain('data-zact="do-slot" data-slot="1:0"');
     expect(todayPendingHtml).toContain('data-zact="do-slot" data-slot="1:1"');

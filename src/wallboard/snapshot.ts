@@ -335,12 +335,20 @@ function formatWeightReps(wKg: number | null, r: number | null, type: Exercise['
 
 function formatPrevBenchmark(prevSe: SessionEx | null, se: SessionEx, ex: Exercise, refIdx: number, u: 'lb' | 'kg'): string {
   if (!prevSe) return '';
-  const ref = prevSetFor(prevSe, se, refIdx)
-    ?? [...prevSe.sets].reverse().find((x) => x.done && x.kind !== 'w')
-    ?? [...prevSe.sets].reverse().find((x) => x.done);
+  const ref = prevSetFor(prevSe, se, refIdx);
   if (!ref) return '';
   const txt = setText(ref, ex, u);
   return ex.type === 'weight' ? `${txt} ${u}` : txt;
+}
+
+function condensePreviewSets(se: SessionEx, prevSe: SessionEx | null, ex: Exercise, u: 'lb' | 'kg'): string {
+  const hasFullNums = (x: LiftSet): boolean =>
+    ex.type === 'weight' ? (x.w != null && x.r != null && x.r > 0) : (x.r != null && x.r > 0);
+  const filledWorking = se.sets.filter((x) => x.kind !== 'w' && hasFullNums(x));
+  if (filledWorking.length) {
+    return condenseSets({ ...se, sets: filledWorking.map((x) => ({ ...x, done: true })) }, ex, u);
+  }
+  return prevSe ? condenseSets(prevSe, ex, u) : '';
 }
 
 function formatSetSlot(
@@ -576,11 +584,7 @@ function buildLiftStage(
     const prevSe = inp.prevOf(se);
     const firstOpenIdx = se.sets.findIndex((x) => !x.done);
     const refIdx = isActive ? curPtr.setIdx : Math.max(0, firstOpenIdx);
-    const prevRef = prevSe
-      ? (prevSetFor(prevSe, se, refIdx)
-          ?? [...prevSe.sets].reverse().find((x) => x.done && x.kind !== 'w')
-          ?? [...prevSe.sets].reverse().find((x) => x.done))
-      : null;
+    const prevRef = prevSe ? prevSetFor(prevSe, se, refIdx) : null;
     const rawLast = formatPrevBenchmark(prevSe, se, ex, refIdx, u);
     const activeSet = se.sets[refIdx];
     const activeMatchesPrev = !!(
@@ -646,7 +650,7 @@ function buildLiftStage(
         unit: u,
       });
       const prevSe = inp.prevOf(se);
-      const lastText = formatPrevBenchmark(prevSe, se, ex, 0, u);
+      const lastText = prevSe ? condenseSets(prevSe, ex, u) : '';
       items.push({
         label: labs[k] ?? String(k + 1),
         exName: ex.name,
@@ -802,18 +806,14 @@ export function buildWallboardSnapshot(inp: WallboardBuildInput): WallboardState
       } else if (isPrescribedLoad) {
         subText = rx.roadmapLine;
       } else {
-        const hasFullNums = (x: LiftSet): boolean =>
-          ex.type === 'weight' ? (x.w != null && x.r != null && x.r > 0) : (x.r != null && x.r > 0);
-        const refSet = se.sets.find((x) => x.kind !== 'w' && x.done && hasFullNums(x))
-          ?? se.sets.find((x) => x.kind !== 'w' && hasFullNums(x));
-        let bench = '';
-        if (refSet) {
-          const txt = setText(refSet, ex, u);
-          bench = ex.type === 'weight' ? `${txt} ${u}` : txt;
-        } else {
-          bench = formatPrevBenchmark(inp.prevOf(se), se, ex, 0, u);
-        }
-        const dupTimeBench = ex.type === 'time' && (!refSet?.w || refSet.w <= 0) && !!bench && rx.roadmapLine.includes(bench);
+        const prevSe = inp.prevOf(se);
+        const bench = condensePreviewSets(se, prevSe, ex, u);
+        const hasTimeWeight = se.sets.some((x) => x.kind !== 'w' && (x.w ?? 0) > 0)
+          || !!prevSe?.sets.some((x) => x.done && x.kind !== 'w' && (x.w ?? 0) > 0);
+        const dupTimeBench = ex.type === 'time'
+          && !hasTimeWeight
+          && !!bench
+          && rx.roadmapLine.replace(/\s+/g, '').includes(bench.replace(/\s+/g, ''));
         subText = bench && !dupTimeBench ? `${rx.roadmapLine} · ${bench}` : rx.roadmapLine;
       }
       return {

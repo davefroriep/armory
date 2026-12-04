@@ -1804,7 +1804,7 @@ class VoiceController {
       set.at = Date.now();
       set.wAuto = false;
       set.rAuto = false;
-      forward(se, cur.setIdx, { w: true, r: true });
+      forward(se, cur.setIdx, { w: true, r: true, preservePrev: true });
     } else {
       const logged = toggleDone(se, cur.setIdx, ex);
       if (!logged) {
