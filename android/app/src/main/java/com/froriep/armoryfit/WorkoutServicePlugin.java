@@ -14,6 +14,11 @@ import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.media.MediaMetadataRetriever;
+import android.net.ConnectivityManager;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -48,14 +53,18 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.Inet4Address;
+import java.net.InetAddress;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Date;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.TimeZone;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -1228,6 +1237,72 @@ public class WorkoutServicePlugin extends Plugin {
     public void openInstallPermissionSettings(PluginCall call) {
         AppUpdater.openUnknownSourcesSettings(getContext());
         call.resolve();
+    }
+
+    /** Returns current Wi-Fi/Cellular/VPN flags and local IPv4 addresses without location permission. */
+    @SuppressWarnings("deprecation")
+    @PluginMethod
+    public void getNetworkInfo(PluginCall call) {
+        boolean onWifi = false;
+        boolean onCellular = false;
+        boolean onVpn = false;
+        Set<String> ipv4s = new LinkedHashSet<>();
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                Network activeNet = cm.getActiveNetwork();
+                if (activeNet != null) {
+                    NetworkCapabilities caps = cm.getNetworkCapabilities(activeNet);
+                    if (caps != null) {
+                        onWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                            || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
+                        onCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR);
+                        onVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+                    }
+                    LinkProperties lp = cm.getLinkProperties(activeNet);
+                    if (lp != null) {
+                        for (LinkAddress la : lp.getLinkAddresses()) {
+                            InetAddress addr = la.getAddress();
+                            if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
+                                String host = addr.getHostAddress();
+                                if (host != null && !host.isEmpty()) ipv4s.add(host);
+                            }
+                        }
+                    }
+                }
+                Network[] allNets = cm.getAllNetworks();
+                if (allNets != null) {
+                    for (Network net : allNets) {
+                        if (net == null) continue;
+                        NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+                        if (caps == null) continue;
+                        boolean isLan = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                            || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
+                        if (!isLan) continue;
+                        onWifi = true;
+                        LinkProperties lp = cm.getLinkProperties(net);
+                        if (lp != null) {
+                            for (LinkAddress la : lp.getLinkAddresses()) {
+                                InetAddress addr = la.getAddress();
+                                if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
+                                    String host = addr.getHostAddress();
+                                    if (host != null && !host.isEmpty()) ipv4s.add(host);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        JSArray arr = new JSArray();
+        for (String ip : ipv4s) arr.put(ip);
+        JSObject out = new JSObject();
+        out.put("onWifi", onWifi);
+        out.put("onCellular", onCellular);
+        out.put("onVpn", onVpn);
+        out.put("ipv4s", arr);
+        call.resolve(out);
     }
 
     /** Stops foreground workout service, voice recognizer, wallboard/media servers & metronome, and removes all Android Recents tasks cleanly. */

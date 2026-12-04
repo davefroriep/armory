@@ -109,6 +109,13 @@ export interface AppUpdateStateEvent {
   error?: string;
 }
 
+export interface NativeNetworkInfo {
+  onWifi: boolean;
+  onCellular: boolean;
+  onVpn: boolean;
+  ipv4s: string[];
+}
+
 interface WorkoutServicePlugin {
   start(o: { title: string; text: string; startMs?: number; wavBase64?: string }): Promise<void>;
   update(o: { title: string; text: string; startMs?: number }): Promise<void>;
@@ -152,6 +159,7 @@ interface WorkoutServicePlugin {
   downloadAppUpdate(o: { apkUrl: string; tag: string; expectedBuild?: number }): Promise<AppUpdateDownloadResult>;
   installAppUpdate(o: { path: string; tag?: string }): Promise<AppUpdateInstallResult>;
   openInstallPermissionSettings(): Promise<void>;
+  getNetworkInfo(): Promise<NativeNetworkInfo>;
   forceClose(): Promise<void>;
 }
 
@@ -372,6 +380,12 @@ export function onNativeAppUpdateProgress(cb: (ev: AppUpdateProgressEvent) => vo
     dead = true;
     if (handle) void handle.remove();
   };
+}
+
+export async function getNativeNetworkInfo(): Promise<NativeNetworkInfo | null> {
+  if (!plugin) return null;
+  try { return await plugin.getNetworkInfo(); }
+  catch { return null; }
 }
 
 export function onNativeAppUpdateState(cb: (ev: AppUpdateStateEvent) => void): () => void {

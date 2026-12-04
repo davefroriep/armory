@@ -3233,9 +3233,11 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
       const tCtrl = new AbortController();
       const onParentAbort = () => tCtrl.abort();
       dlCtrl.signal.addEventListener('abort', onParentAbort, { once: true });
-      const timer = setTimeout(() => tCtrl.abort(), 30_000);
+      let timer = setTimeout(() => tCtrl.abort(), 4_000);
       try {
         const res = await fetch(absUrl, { signal: tCtrl.signal, cache: 'no-store' });
+        clearTimeout(timer);
+        timer = setTimeout(() => tCtrl.abort(), 30_000);
         if (res.ok) {
           const dlBlob = await res.blob();
           if (closed) return null;
@@ -3822,6 +3824,12 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     if (needsLanLoad && meta.lanUrl) {
       const showDriveOfflineFallback = (): void => {
         const poster = q('#vpPoster');
+        const badge = poster?.querySelector<HTMLElement>('.pv-badge');
+        if (badge) {
+          badge.textContent = meta!.source === 'gymcam' ? 'Gym Cam · Google Drive Backup' : 'DCIM Backup · Google Drive';
+        }
+        const tvBtn = q('#vpTvBtn');
+        if (tvBtn) tvBtn.hidden = true;
         const loadMsg = q('#vpLoadMsg');
         const err = q('#vpLanErr');
         const drv = q('#vpDriveFallback');
@@ -3831,8 +3839,8 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
         if (drv) drv.hidden = false;
       };
       void (async () => {
-        if (!gymCam.online) {
-          const pr = await gymCam.probe(1500);
+        if (!gymCam.isFreshOnline(8_000)) {
+          const pr = await gymCam.probe(800, true);
           if (closed) return;
           if (!pr.online) {
             showDriveOfflineFallback();

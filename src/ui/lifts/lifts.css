@@ -333,11 +333,11 @@ body.dock-open .restbar { bottom: calc(63px + var(--sab)); }
 .vmini svg { width: 17px; height: 17px; display: block; }
 
 /* Coach Jog Slow-Mo Player, Bracketed Trim Rail & Active-Edge Frame Stepper */
-.vp-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.vp-title { flex: 1; min-width: 0; }
+.vp-head { display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
+.vp-title { min-width: 0; width: 100%; }
 .vp-title .sh-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.vp-subline { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 3px; font-size: .76rem; color: var(--mut); }
-.vp-editset-pill { height: 24px; padding: 0 8px; border-radius: 999px; background: rgba(56, 189, 248, .14); border: 1px solid rgba(56, 189, 248, .42); color: #7dd3fc; font-size: .73rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+.vp-subline { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px; font-size: .76rem; color: var(--mut); }
+.vp-editset-pill { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px; border-radius: 999px; background: rgba(56, 189, 248, .14); border: 1px solid rgba(56, 189, 248, .42); color: #7dd3fc; font-size: .73rem; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0; }
 .vp-editset-pill:active { opacity: .8; }
 .vp-setedit-box { padding: 10px 11px; border-radius: 12px; background: var(--card2); border: 1px solid rgba(56, 189, 248, .45); display: flex; flex-direction: column; gap: 8px; }
 .vp-setedit-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
@@ -346,12 +346,12 @@ body.dock-open .restbar { bottom: calc(63px + var(--sab)); }
 .vp-setedit-inp-row input { width: 100%; height: 36px; border-radius: 9px; background: var(--card); border: 1px solid var(--line); color: #fff; text-align: center; font-size: .96rem; font-weight: 800; font-variant-numeric: tabular-nums; }
 .vp-setedit-step { width: 32px; height: 36px; flex: none; border-radius: 9px; background: var(--card); border: 1px solid var(--line); font-weight: 900; color: var(--fg); }
 .vp-setedit-acts { display: flex; justify-content: flex-end; gap: 6px; }
-.vp-setnav { display: inline-flex; align-items: center; gap: 3px; padding: 2px; border-radius: 999px; background: var(--card2); border: 1px solid var(--line); }
+.vp-setnav { display: inline-flex; align-items: center; gap: 3px; padding: 2px; border-radius: 999px; background: var(--card2); border: 1px solid var(--line); white-space: nowrap; flex-shrink: 0; }
 .vp-setnav-btn { height: 24px; padding: 0 7px; border-radius: 999px; color: var(--fg); font-size: .72rem; font-weight: 800; }
 .vp-setnav-btn:disabled { opacity: .35; }
-.vp-setnav-lbl { font-size: .7rem; font-weight: 800; color: var(--mut); padding: 0 4px; font-variant-numeric: tabular-nums; }
-.vp-pills { display: flex; align-items: center; gap: 5px; flex: none; }
-.vp-pill { height: 32px; padding: 0 10px; border-radius: 999px; background: var(--card2); border: 1px solid var(--line); color: var(--fg); font-size: .74rem; font-weight: 800; }
+.vp-setnav-lbl { font-size: .7rem; font-weight: 800; color: var(--mut); padding: 0 4px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.vp-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.vp-pill { display: inline-flex; align-items: center; gap: 4px; height: 32px; padding: 0 10px; border-radius: 999px; background: var(--card2); border: 1px solid var(--line); color: var(--fg); font-size: .74rem; font-weight: 800; white-space: nowrap; flex-shrink: 0; }
 .vp-pill.on { background: var(--blue); border-color: var(--blue); color: #00131f; }
 .vp-stage { display: flex; flex-direction: column; gap: 6px; }
 .vp-deck { display: flex; flex-direction: column; gap: 8px; }

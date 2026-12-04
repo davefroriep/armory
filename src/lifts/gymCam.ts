@@ -1,8 +1,39 @@
 import { Emitter } from '../emitter';
+import { getNativeNetworkInfo, type NativeNetworkInfo } from '../native/service';
 import { getSettings, updateSettings } from '../store/settings';
 import { DEFAULT_FALLBACK_CAM, camsForExercise, normalizeCamList, resolveTrackPolicy } from './logic';
 import { lifts } from './store';
 import { uid, type LiftSession, type LiftSet, type SessionEx, type VideoMeta } from './types';
+
+export type OptiPlexRoute = 'offline' | 'local' | 'vpn_fast_probe' | 'probe';
+
+/**
+ * Classifies whether OptiPlex at `baseUrl` can be reached locally without waiting for a 192.168.x.x timeout.
+ * Uses Android `ConnectivityManager` Wi-Fi + /24 IPv4 subnet hints (zero location/SSID permission needed).
+ */
+export function classifyOptiPlexRoute(baseUrl: string, net: NativeNetworkInfo | null): OptiPlexRoute {
+  if (!net) return 'probe';
+  let host = '';
+  try {
+    host = new URL(baseUrl).hostname;
+  } catch {
+    return 'probe';
+  }
+  const m = host.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+  if (!m) return 'probe';
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  const isPrivate = a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
+  if (!isPrivate) return 'probe';
+
+  const prefix = `${m[1]}.${m[2]}.${m[3]}.`;
+  const hasSameSubnet = net.ipv4s.some((ip) => ip.startsWith(prefix));
+  if (!net.onWifi && !net.onVpn) return 'offline';
+  if (net.onWifi && !net.onVpn) {
+    return net.ipv4s.length > 0 && !hasSameSubnet ? 'offline' : 'local';
+  }
+  return net.onWifi && hasSameSubnet ? 'local' : 'vpn_fast_probe';
+}
 
 export const GYM_CAM_PREVIEW_DRIVE_FALLBACK = 'https://drive.google.com/drive/search?q=Armory_Cam_Preview.jpg';
 
@@ -250,6 +281,7 @@ class GymCamController {
   savingGuest = false;
   lastSkippedShort = false;
   private probeMisses = 0;
+  lastOkMs = 0;
   private driveSyncInFlight = false;
   private lastSyncMs = 0;
 
@@ -328,6 +360,10 @@ class GymCamController {
     return this.savingSets.has(setId);
   }
 
+  isFreshOnline(maxAgeMs = 10_000): boolean {
+    return this.online && this.lastOkMs > 0 && Date.now() - this.lastOkMs <= maxAgeMs;
+  }
+
   /** Resolves once no clip is saving (or after maxMs). Used so ending a workout never orphans an in-flight clip. */
   async waitUntilSaved(maxMs = 120_000): Promise<boolean> {
     const t0 = Date.now();
@@ -372,6 +408,7 @@ class GymCamController {
     if (!getSettings().gymCamEnabled || typeof fetch === 'undefined' || typeof AbortController === 'undefined') {
       const was = this.online || this.recording;
       this.probeMisses = 0;
+      this.lastOkMs = 0;
       this.online = false;
       this.recording = false;
       this.paused = false;
@@ -390,8 +427,39 @@ class GymCamController {
       };
     }
 
+    const net = await getNativeNetworkInfo().catch(() => null);
+    const route = classifyOptiPlexRoute(this.baseUrl(), net);
+    if (route === 'offline') {
+      const was = this.online || this.recording;
+      this.probeMisses = 0;
+      this.lastOkMs = 0;
+      this.online = false;
+      this.recording = false;
+      this.paused = false;
+      this.cameras = [];
+      this.serverArmedClip = null;
+      if (was) this.changed.emit();
+      return {
+        online: false,
+        recording: false,
+        paused: false,
+        retentionDays: this.retentionDays,
+        cameras: [],
+        latencyMs: 0,
+        previewDriveUrl: this.previewDriveUrl(),
+        previewUpdatedMs: this.previewUpdatedMs(),
+      };
+    }
+
+    const effTimeout = route === 'vpn_fast_probe'
+      ? Math.min(timeoutMs, 750)
+      : route === 'local'
+        ? Math.min(timeoutMs, 1200)
+        : timeoutMs;
+    const effStrict = strict || route === 'vpn_fast_probe';
+
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    const timer = setTimeout(() => ctrl.abort(), effTimeout);
     const t0 = Date.now();
     try {
       const res = await fetch(`${this.baseUrl()}/api/ping`, { signal: ctrl.signal, cache: 'no-store' });
@@ -410,6 +478,7 @@ class GymCamController {
       };
       if (data?.service !== 'armory-cam') throw new Error('Not armory-cam');
       this.probeMisses = 0;
+      this.lastOkMs = Date.now();
       this.clockOffsetMs = typeof data.serverEpochMs === 'number' ? data.serverEpochMs - Date.now() : 0;
       this.online = true;
       this.recording = !!data.recording;
@@ -455,8 +524,9 @@ class GymCamController {
       };
     } catch {
       this.probeMisses += 1;
-      if (strict || !this.online || this.probeMisses >= 2) {
+      if (effStrict || !this.online || this.probeMisses >= 2) {
         const was = this.online || this.recording;
+        this.lastOkMs = 0;
         this.online = false;
         this.recording = false;
         this.paused = false;

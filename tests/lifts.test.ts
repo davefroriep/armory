@@ -25,7 +25,7 @@ import { EQUIPS, GROUPS } from '../src/lifts/muscles';
 import { PHASE1_EXERCISE_CAMS, PHASE1_ROUTINES, SEED_EX_ROWS, matchRoutineByTitle } from '../src/lifts/seed';
 import { applyCamsAndSmithRdlMigration } from '../src/lifts/store';
 import { KG_PER_LB, fmtNum, fromDisplay, stepsFor, toDisplay } from '../src/lifts/settings';
-import { gymCam } from '../src/lifts/gymCam';
+import { classifyOptiPlexRoute, gymCam } from '../src/lifts/gymCam';
 import { estimateShareMb, selectHighlightClips } from '../src/lifts/share';
 import { lifts } from '../src/lifts/store';
 import { updateSettings } from '../src/store/settings';
@@ -1461,6 +1461,17 @@ describe('Wave 2 lifting logic & PR parity', () => {
       for (const v of [...lifts.videos.values()]) if (v.sessionId === sess.id) lifts.videos.delete(v.id);
       lifts.sessions.delete(sess.id);
     }
+  });
+
+  it('classifyOptiPlexRoute skips 192.168.1.x probes offline on 5G/away Wi-Fi while allowing home Wi-Fi & VPN', () => {
+    const url = 'http://192.168.1.152:8766';
+    expect(classifyOptiPlexRoute(url, { onWifi: false, onCellular: true, onVpn: false, ipv4s: ['172.26.0.2'] })).toBe('offline');
+    expect(classifyOptiPlexRoute(url, { onWifi: true, onCellular: false, onVpn: false, ipv4s: ['10.0.0.42'] })).toBe('offline');
+    expect(classifyOptiPlexRoute(url, { onWifi: true, onCellular: false, onVpn: false, ipv4s: ['192.168.1.88'] })).toBe('local');
+    expect(classifyOptiPlexRoute(url, { onWifi: true, onCellular: true, onVpn: true, ipv4s: ['100.64.1.2', '192.168.1.88'] })).toBe('local');
+    expect(classifyOptiPlexRoute(url, { onWifi: false, onCellular: true, onVpn: true, ipv4s: ['100.64.1.2'] })).toBe('vpn_fast_probe');
+    expect(classifyOptiPlexRoute(url, null)).toBe('probe');
+    expect(classifyOptiPlexRoute('https://cam.example.com', { onWifi: false, onCellular: true, onVpn: false, ipv4s: [] })).toBe('probe');
   });
 
   it('selects workout highlight clips (top / work / all) and calls createSharePage with explicit includeAudio toggle', async () => {
