@@ -170,6 +170,9 @@ class LineInAecProcessor:
             self._erle_db: float = 0.0
             self._frames_processed: int = 0
             self._drift_ppm_est: float = 0.0
+            self._low_erle_blocks: int = 0
+            self._div_blocks: int = 0
+            self._recovery_resets: int = 0
 
     def _reset_filters_locked(self) -> None:
         self._W.fill(0)
@@ -185,6 +188,8 @@ class LineInAecProcessor:
         self._gain_smooth.fill(1.0)
         self._res_frames = 0
         self._dt_streak = 0
+        self._low_erle_blocks = 0
+        self._div_blocks = 0
 
     def push_ref_samples(self, ref_16k: np.ndarray) -> None:
         """Append 16 kHz mono float32 Line-In samples into the lock-free-style ring buffer."""
@@ -296,11 +301,26 @@ class LineInAecProcessor:
         y_cur = np.fft.irfft(np.sum(self._W * self._X, axis=0), FFT_SIZE)[BLOCK_SAMPLES:].astype(np.float32)
         e_cur = (d_cur - y_cur).astype(np.float32)
 
+        d_pow = float(np.mean(d_cur * d_cur))
+        e_pow = float(np.mean(e_cur * e_cur))
+        y_pow = float(np.mean(y_cur * y_cur))
         r_pow = float(np.mean(x_cur * x_cur))
-        if r_pow >= 1e-8:
-            e_pow = float(np.mean(e_cur * e_cur))
-            y_pow = float(np.mean(y_cur * y_cur))
-            d_pow = float(np.mean(d_cur * d_cur))
+        is_blowup = (
+            (not math.isfinite(e_pow))
+            or (float(np.max(np.abs(e_cur))) > 4.0)
+            or (e_pow > 25.0 * max(d_pow, 1e-4))
+        )
+        if e_pow > 9.0 * max(d_pow, 1e-4):
+            self._div_blocks += 1
+        else:
+            self._div_blocks = 0
+        if is_blowup or self._div_blocks >= 10:
+            # Linear filter diverged -> zero weights and pass clean mic forward
+            self._W.fill(0)
+            self._P.fill(1e-5)
+            self._div_blocks = 0
+            e_cur = d_cur.copy()
+        elif r_pow >= 1e-8:
             # Soft double-talk freeze: slow filter adaptation when near-end speech spikes above echo
             if y_pow > 1e-6 and e_pow > 1.35 * y_pow and d_pow > 1.50 * y_pow:
                 eff_mu = self._mu_max * 0.08
@@ -309,9 +329,11 @@ class LineInAecProcessor:
             E_fft = np.fft.rfft(np.concatenate([np.zeros(BLOCK_SAMPLES, dtype=np.float32), e_cur]))
             Px = np.sum(np.abs(self._X) ** 2, axis=0)
             self._P = 0.85 * self._P + 0.15 * Px
-            step = (eff_mu / (self._P + 1e-6)) * E_fft
+            reg = max(1e-4, float(np.mean(self._P)) * 0.02)
+            step = (eff_mu / (self._P + reg)) * E_fft
             grad_t = np.fft.irfft(np.conj(self._X) * step[None, :], FFT_SIZE, axis=1)
             grad_t[:, BLOCK_SAMPLES:] = 0.0
+            self._W *= 0.9998
             self._W += np.fft.rfft(grad_t, FFT_SIZE, axis=1).astype(np.complex64)
 
         # --- Stage 2: Causal 50%-Overlap Reference-Guided Spectral Echo Suppressor (RES) ---
@@ -382,6 +404,24 @@ class LineInAecProcessor:
             self._mic_pow_ema = 0.94 * self._mic_pow_ema + 0.06 * max(1e-9, d_p)
             self._clean_pow_ema = 0.94 * self._clean_pow_ema + 0.06 * max(1e-9, c_p)
             self._erle_db = max(0.0, 10.0 * math.log10((self._mic_pow_ema + 1e-9) / (self._clean_pow_ema + 1e-9)))
+            if self._latest_ref_rms >= 0.004 and self._res_frames > 120:
+                if self._erle_db < 1.5:
+                    self._low_erle_blocks += 1
+                    if self._low_erle_blocks >= 500:
+                        self._reset_filters_locked()
+                        self._ref_cursor = -1.0
+                        self._lag_locked = False
+                        self._cal_blocks_since = 96
+                        self._mic_pow_ema = 1e-9
+                        self._clean_pow_ema = 1e-9
+                        self._erle_db = 0.0
+                        self._recovery_resets += 1
+                else:
+                    self._low_erle_blocks = 0
+            elif self._erle_db >= 2.0:
+                self._low_erle_blocks = 0
+        elif self._erle_db >= 2.0:
+            self._low_erle_blocks = 0
 
         return e_cur, clean_cur
 
@@ -462,5 +502,6 @@ class LineInAecProcessor:
             "lagMs": round(float(self._measured_lag_ms), 1),
             "driftPpm": round(float(self._drift_ppm_est), 1),
             "frames": int(self._frames_processed),
+            "recoveryResets": int(self._recovery_resets),
             "error": self.last_error,
         }

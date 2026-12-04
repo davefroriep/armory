@@ -52,6 +52,9 @@ MAX_RECENT_TRANSCRIPTS = 12
 IDLE_TV_WAKE_THRESHOLD: float = 0.55
 AEC_TV_HANGOVER_SEC: float = 6.0
 BORDERLINE_OWW_VERIFY_THRESHOLD: float = 0.60
+OWW_MIN_TRIGGER_PEAK_LINEAR: float = 0.025  # ~ -32.0 dBFS peak floor to reject quiet-room OWW spikes
+OWW_MIN_TRIGGER_RMS_LINEAR: float = 0.0045  # ~ -46.9 dBFS RMS floor
+STALE_CONTEXT_TIMEOUT_SEC: float = 300.0    # Auto-clear orphaned context_active after 5 min with no SSE/wallboard
 HOST_API_PREFERENCE = (
     "Windows WASAPI",
     "MME",
@@ -2494,8 +2497,9 @@ def looks_like_workout_app_command(text: str, wake_word: str = "hey armory") -> 
             r"clear|uncheck|"
             r"add\s+(?:set|\d+|thirty|30)|delete(?:\s+(?:last|set|empty))?|start\s+hold|hold|bodyweight|"
             r"camera|rack|smith|record|recording|clip|replay|play\s+set|slow|switch\s+(?:views?|cameras?)|"
-            r"buddy(?:\s+mode)?|solo(?:\s+mode)?|workout|exercise|warmup|warm\s*up|working\s*set|drop\s*set|"
-            r"amrap|timer|pause(?:\s+workout)?|resume(?:\s+workout)?|finish(?:\s+workout)?|undo)\b",
+            r"buddy(?:\s+mode)?|solo(?:\s+mode)?|exercise|warmup|warm\s*up|working\s*set|drop\s*set|"
+            r"amrap|timer|pause(?:\s+workout)?|resume(?:\s+workout)?|finish(?:\s+workout)?|"
+            r"(?:start|begin|pause|resume|finish|end|complete)\s+(?:my\s+|the\s+)?workout|undo)\b",
             tail,
         )
     )
@@ -3292,6 +3296,31 @@ class RoomVoiceService:
                 self.last_client_seen_mono = time.monotonic()
             self._bump_status_locked()
 
+    def _expire_stale_context_if_needed(self, now_mono: float | None = None) -> bool:
+        """Auto-clear orphaned context_active if no SSE client or wallboard has been seen for STALE_CONTEXT_TIMEOUT_SEC."""
+        now_m = time.monotonic() if now_mono is None else float(now_mono)
+        expired = False
+        wb_active = False
+        with self.lock:
+            if (
+                self.context_active
+                and self.sse_clients <= 0
+                and not self.wallboard_active
+                and self.last_client_seen_mono > 0.0
+                and (now_m - self.last_client_seen_mono) >= STALE_CONTEXT_TIMEOUT_SEC
+            ):
+                self.context_active = False
+                wb_active = bool(self.wallboard_active)
+                self._bump_status_locked()
+                expired = True
+        if expired:
+            self._log_voice_event(
+                "context",
+                {"active": False, "wallboardActive": wb_active, "reason": "stale_client_timeout"},
+            )
+            self.log.info("Cleared stale voice context_active after %.0fs idle disconnect", STALE_CONTEXT_TIMEOUT_SEC)
+        return expired
+
     def start_test_listen(self, seconds: float = 60.0) -> dict[str, Any]:
         with self.lock:
             sec = max(0.0, min(600.0, float(seconds)))
@@ -4062,6 +4091,7 @@ class RoomVoiceService:
             return self._asr_transcribe_fn is not None or self._model is not None
 
     def status_dict(self, include_devices: bool = False) -> dict[str, Any]:
+        self._expire_stale_context_if_needed()
         devs_snap = list_audio_devices() if include_devices else None
         in_dev = resolve_audio_device("in", self.cfg.device_match, devs_snap) if devs_snap is not None else None
         out_dev = resolve_audio_device("out", self.cfg.speaker_match, devs_snap) if devs_snap is not None else None
@@ -5395,6 +5425,24 @@ class RoomVoiceService:
             triggered, score = self._oww_spotter.push_samples(
                 lin_16k, now_mono=cur_mono, threshold_override=eff_oww_thr
             )
+            if triggered:
+                recent_chunks = list(self._oww_preroll)[-30:]
+                recent = (
+                    np.concatenate(recent_chunks).astype(np.float32, copy=False)
+                    if recent_chunks
+                    else lin_16k
+                )
+                if recent.size > 0:
+                    win_peak = float(np.max(np.abs(recent)))
+                    win_rms = float(np.sqrt(np.mean(recent * recent)))
+                    if win_peak < OWW_MIN_TRIGGER_PEAK_LINEAR and win_rms < OWW_MIN_TRIGGER_RMS_LINEAR:
+                        triggered = False
+                        self.log.debug(
+                            "Suppressed quiet-room OWW spike (score=%.3f, peak=%.1f dBFS, rms=%.1f dBFS)",
+                            float(score),
+                            20.0 * math.log10(max(1e-9, win_peak)),
+                            20.0 * math.log10(max(1e-9, win_rms)),
+                        )
         else:
             triggered, score = self._oww_spotter.push_samples(lin_16k, now_mono=cur_mono)
             if triggered and float(score) < eff_oww_thr:
@@ -5725,8 +5773,9 @@ class RoomVoiceService:
         probe_intervals = (30.0, 120.0, 600.0)
         pending_force_reinit = False
         while not self._stop_event.is_set():
-            want = self.should_capture_now()
             now_m = time.monotonic()
+            self._expire_stale_context_if_needed(now_m)
+            want = self.should_capture_now(now_m)
             now_ms = int(time.time() * 1000)
 
             # Auto-release wake duck if armed window expired with no command spoken

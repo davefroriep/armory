@@ -2977,7 +2977,18 @@ class WallboardRelay:
         self.source_url = ""
         self.sse_clients = 0
         self.active_replay: dict[str, Any] | None = None
+        self._replay_from_phone: bool = False
+        self._dismissed_replay_key: tuple[str, int] | None = None
         self.saved_standby: dict[str, Any] | None = self._load_saved_standby()
+
+    @staticmethod
+    def _replay_key(rep: Any) -> tuple[str, int] | None:
+        if not isinstance(rep, dict):
+            return None
+        ident = str(rep.get("url") or rep.get("clip") or "").strip()
+        if not ident:
+            return None
+        return ident, int(rep.get("startedAtMs") or 0)
 
     def _inject_clicker(self, payload: dict[str, Any], now_ms: int) -> dict[str, Any]:
         if callable(self._clicker_state_fn) and "clicker" not in payload:
@@ -3202,6 +3213,8 @@ class WallboardRelay:
         state_obj: dict[str, Any] | None,
         workout_active: bool,
         source_url: str = "",
+        *,
+        _from_set_replay: bool = False,
     ) -> None:
         now_ms = int(time.time() * 1000)
         payload = dict(state_obj) if isinstance(state_obj, dict) else self.standby_state_dict(now_ms)
@@ -3227,8 +3240,34 @@ class WallboardRelay:
                 sb["scheduleSynced"] = True
                 sb.pop("upcomingDays", None)
                 payload["standby"] = sb
-        compact = json.dumps(payload, separators=(",", ":")).replace("\r", " ").replace("\n", " ")
         with self.cond:
+            if not _from_set_replay:
+                incoming_rep = payload.get("replay")
+                rep_key = self._replay_key(incoming_rep)
+                if rep_key is not None:
+                    if self._dismissed_replay_key is not None and rep_key == self._dismissed_replay_key:
+                        payload.pop("replay", None)
+                        self.active_replay = None
+                        self._replay_from_phone = False
+                    else:
+                        rep_copy = dict(incoming_rep)
+                        if not rep_copy.get("startedAtMs"):
+                            rep_copy["startedAtMs"] = now_ms
+                        payload["replay"] = rep_copy
+                        self.active_replay = dict(rep_copy)
+                        self._replay_from_phone = True
+                        self._dismissed_replay_key = None
+                else:
+                    if self._replay_from_phone:
+                        self.active_replay = None
+                        self._replay_from_phone = False
+                        self._dismissed_replay_key = None
+                    elif (
+                        isinstance(self.active_replay, dict)
+                        and (now_ms - int(self.active_replay.get("startedAtMs") or 0)) < 600_000
+                    ):
+                        payload["replay"] = dict(self.active_replay)
+            compact = json.dumps(payload, separators=(",", ":")).replace("\r", " ").replace("\n", " ")
             if saved_rec is not None:
                 self.saved_standby = saved_rec
             self.latest_json = compact
@@ -3250,27 +3289,41 @@ class WallboardRelay:
                 and (now_ms - int(self.active_replay.get("startedAtMs") or 0)) < 600_000
             )
 
-    def set_replay(self, replay_obj: dict[str, Any] | None) -> dict[str, Any] | None:
+    def set_replay(self, replay_obj: dict[str, Any] | None, *, dismiss: bool = False) -> dict[str, Any] | None:
         now_ms = int(time.time() * 1000)
         with self.cond:
             cur_raw = self.latest_json
             was_active = bool(self.workout_active)
             was_mode = self.mode
             source_url = self.source_url
-            self.active_replay = dict(replay_obj) if replay_obj is not None else None
+            if replay_obj is None:
+                if dismiss and isinstance(self.active_replay, dict):
+                    self._dismissed_replay_key = self._replay_key(self.active_replay)
+                elif not dismiss:
+                    self._dismissed_replay_key = None
+                self.active_replay = None
+                self._replay_from_phone = False
+                rep_copy: dict[str, Any] | None = None
+            else:
+                rep_copy = dict(replay_obj)
+                if not rep_copy.get("startedAtMs"):
+                    rep_copy["startedAtMs"] = now_ms
+                self.active_replay = dict(rep_copy)
+                self._replay_from_phone = False
+                self._dismissed_replay_key = None
         payload: dict[str, Any]
         try:
             parsed = json.loads(cur_raw) if cur_raw else None
             payload = dict(parsed) if isinstance(parsed, dict) else self.standby_state_dict(now_ms)
         except Exception:
             payload = self.standby_state_dict(now_ms)
-        if replay_obj is None:
+        if rep_copy is None:
             payload.pop("replay", None)
         else:
-            payload["replay"] = dict(replay_obj)
+            payload["replay"] = dict(rep_copy)
         if not payload.get("mode"):
             payload["mode"] = was_mode or ("lift" if was_active else "standby")
-        self.update_state(payload, workout_active=was_active, source_url=source_url)
+        self.update_state(payload, workout_active=was_active, source_url=source_url, _from_set_replay=True)
         return payload.get("replay")
 
     def mark_active_wake(self, state_obj: dict[str, Any] | None = None, source_url: str = "") -> None:
@@ -12147,7 +12200,7 @@ class ArmoryCamService:
             re.sub(r"[^a-z0-9\s]+", " ", strip_wake_word(transcript, self.voice.cfg.wake_word).lower()).split()
         )
         if ck_tail in ("cancel", "cancel that", "cancel it") and self.wallboard.has_active_replay():
-            self.wallboard.set_replay(None)
+            self.wallboard.set_replay(None, dismiss=True)
             return {
                 "handled": True,
                 "ok": True,

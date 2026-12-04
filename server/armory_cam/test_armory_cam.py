@@ -8941,7 +8941,7 @@ class ArmoryCamTests(unittest.TestCase):
             wake_spotter=spotter,
         )
 
-        frame_80ms = np.zeros(rv.OWW_FRAME_SAMPLES, dtype=np.float32)
+        frame_80ms = np.full(rv.OWW_FRAME_SAMPLES, 0.05, dtype=np.float32)
 
         # Idle + AEC active: 0.50 does NOT trigger; 0.56 DOES trigger
         svc.context_active = False
@@ -12098,6 +12098,222 @@ class ArmoryCamTests(unittest.TestCase):
         self.assertEqual(cmds[0].status, "TIER-1 DUCKED")
         self.assertEqual(cmds[1].status, "MISSED")
         self.assertEqual(cmds[2].status, "TIER-1 DUCKED")
+
+    def test_nightly_voice_audit_clicker_mic_and_stale_context_windows(self) -> None:
+        import nightly_voice_audit as nva
+
+        # 1. ArmoryClicker push-to-talk emits (armoryclicker_mic / armoryclicker_hot / remote_mic_wake)
+        # must count as manualWakeEmits rather than falseEmits.
+        t0 = 1_796_330_000_000
+        cmds = [
+            nva.SpokenCommand(100.0, t0 + 100_000, "18:16:29", "Hey Jarvis, open the gym.", "open the gym", -25.5, -40.5, -69.7, 15.0, True),
+        ]
+        events = [
+            {
+                "kind": "utterance",
+                "tier": "tier2_rescue",
+                "source": "mic",
+                "utteranceTsMs": t0 + 102_000,
+                "tsMs": t0 + 103_000,
+                "emitted": True,
+                "localHandled": True,
+                "transcript": "Hey Jarvis, open the gym.",
+                "latencyMs": 678,
+            },
+            {"kind": "remote_mic_wake", "source": "armoryclicker", "tsMs": t0 + 200_000},
+            {
+                "kind": "utterance",
+                "tier": "tier1_oww",
+                "source": "armoryclicker_mic",
+                "utteranceTsMs": t0 + 203_500,
+                "tsMs": t0 + 204_000,
+                "emitted": True,
+                "localHandled": False,
+                "transcript": "Hey Jarvis, 225 for 8.",
+                "latencyMs": 733,
+            },
+            {
+                "kind": "utterance",
+                "tier": "tier1_oww",
+                "source": "armoryclicker_hot",
+                "utteranceTsMs": t0 + 260_000,
+                "tsMs": t0 + 260_600,
+                "emitted": True,
+                "localHandled": False,
+                "transcript": "Hey Jarvis, Last set was 150.",
+                "latencyMs": 640,
+            },
+        ]
+        sc = nva.match_live_events(cmds, events)
+        self.assertEqual(sc["landed"], 1)
+        self.assertEqual(sc["falseEmits"], 0)
+        self.assertEqual(sc["manualWakeEmits"], 2)
+
+        # 2. detect_workout_windows skips multi-hour empty voice_context spans while keeping real workouts
+        tmp = Path(tempfile.mkdtemp(prefix="nva_stale_ctx_"))
+        try:
+            logs_dir = tmp / "logs"
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            day_str = "2026-12-03"
+            d0, _ = nva._day_bounds_ms(day_str)
+            rows = [
+                # 6.4h empty daytime context span with wallboardActive=False and 0 voice events -> skipped
+                {"kind": "context", "active": True, "wallboardActive": False, "tsMs": d0 + 9 * 3600_000},
+                {"kind": "context", "active": False, "wallboardActive": False, "tsMs": d0 + 15 * 3600_000 + 1440_000},
+                # Real evening workout with wallboardActive=True and voice activity -> kept
+                {"kind": "context", "active": True, "wallboardActive": True, "tsMs": d0 + 18 * 3600_000 + 900_000},
+                {"kind": "wake_tier1", "tsMs": d0 + 18 * 3600_000 + 1200_000, "score": 0.85},
+                {"kind": "context", "active": False, "wallboardActive": False, "tsMs": d0 + 20 * 3600_000 + 1500_000},
+            ]
+            (logs_dir / "voice_events.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8"
+            )
+            wins = nva.detect_workout_windows(day_str, root_dir=tmp, backup_path=None)
+            self.assertEqual(len(wins), 1)
+            self.assertGreaterEqual(wins[0].start_ms, d0 + 18 * 3600_000)
+            self.assertLess(wins[0].duration_sec, 3 * 3600.0)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_oww_energy_gate_workout_cmd_filter_and_stale_context_expiry(self) -> None:
+        class _FakeOwwModel:
+            def __init__(self) -> None:
+                self.next_score = 0.0
+
+            def predict(self, _pcm_i16):
+                return {"hey_jarvis_v0.1": self.next_score}
+
+            def reset(self) -> None:
+                pass
+
+        fake_oww = _FakeOwwModel()
+        spotter = rv.OpenWakeWordSpotter(
+            model_name="hey_jarvis_v0.1", threshold=0.46, cooldown_sec=0.0, oww_model=fake_oww
+        )
+        svc = rv.RoomVoiceService(
+            config=rv.RoomVoiceConfig(wake_word="hey jarvis", wake_engine="openwakeword", wake_threshold=0.46),
+            allow_hardware_audio=False,
+            wake_spotter=spotter,
+        )
+
+        # 1. Quiet-room OWW spike (-53.5 dB RMS / -37.6 dB peak) must be suppressed
+        quiet_80ms = np.full(rv.OWW_FRAME_SAMPLES, 0.002, dtype=np.float32)
+        fake_oww.next_score = 0.984
+        svc._ingest_pcm16_inner(quiet_80ms, vad_in=None, aec_active=False, muted=False, now_ms=10_000, cur_mono=10.0)
+        self.assertEqual(svc.armed_until_ms, 0)
+
+        # Speech-level audio passes the energy gate cleanly
+        svc._oww_preroll.clear()
+        speech_80ms = np.full(rv.OWW_FRAME_SAMPLES, 0.05, dtype=np.float32)
+        fake_oww.next_score = 0.90
+        svc._ingest_pcm16_inner(speech_80ms, vad_in=None, aec_active=False, muted=False, now_ms=20_000, cur_mono=20.0)
+        self.assertGreater(svc.armed_until_ms, 20_000)
+
+        # 2. Bare "workout" prose is rejected; explicit workout lifecycle commands still match
+        self.assertFalse(rv.looks_like_workout_app_command("Hey Jarvis, Now, we're going to do a quick workout.", "hey jarvis"))
+        self.assertTrue(rv.looks_like_workout_app_command("Hey Jarvis, finish workout", "hey jarvis"))
+        self.assertTrue(rv.looks_like_workout_app_command("Hey Jarvis, start my workout", "hey jarvis"))
+
+        # 3. Stale context_active auto-expires after STALE_CONTEXT_TIMEOUT_SEC with no SSE/wallboard
+        svc.set_context(active=True)
+        self.assertTrue(svc.context_active)
+        svc.sse_clients = 0
+        svc.wallboard_active = False
+        with svc.lock:
+            svc.last_client_seen_mono = 100.0
+        self.assertFalse(svc._expire_stale_context_if_needed(now_mono=100.0 + rv.STALE_CONTEXT_TIMEOUT_SEC - 10.0))
+        self.assertTrue(svc.context_active)
+        self.assertTrue(svc._expire_stale_context_if_needed(now_mono=100.0 + rv.STALE_CONTEXT_TIMEOUT_SEC + 1.0))
+        self.assertFalse(svc.context_active)
+
+    def test_wallboard_phone_replay_sync_and_tier2_cancel_dismissal(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="armory_phone_replay_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp)
+            svc.voice.update_config({"wakeWord": "hey jarvis", "wakeEngine": "openwakeword"})
+            svc.voice.context_active = True
+            svc.voice.sse_clients = 1
+
+            now_ms = int(time.time() * 1000)
+            rep_obj = {"url": "/api/clips/x.mp4", "startedAtMs": now_ms}
+            svc.wallboard.update_state({"mode": "lift", "replay": rep_obj}, workout_active=True)
+            self.assertTrue(svc.wallboard.has_active_replay())
+
+            # Tier-2 rescue "Hey Jarvis, cancel." must close phone-cast replay instead of silent disarm
+            r_close = svc.voice._emit_transcript(
+                "Hey Jarvis, cancel.", latency_ms=750, from_rescue=True, rescue_score=0.99
+            )
+            self.assertTrue(r_close["localHandled"])
+            self.assertTrue(r_close["emitted"])
+            self.assertEqual(r_close["ackText"], "Closing TV replay…")
+            self.assertFalse(svc.wallboard.has_active_replay())
+
+            # Stale phone heartbeat carrying the dismissed (url, startedAtMs) must NOT resurrect replay
+            svc.wallboard.update_state({"mode": "lift", "replay": rep_obj}, workout_active=True)
+            self.assertFalse(svc.wallboard.has_active_replay())
+            self.assertNotIn("replay", json.loads(svc.wallboard.latest_json))
+
+            # A newer replay with a new startedAtMs opens cleanly
+            rep_new = {"url": "/api/clips/x.mp4", "startedAtMs": now_ms + 5_000}
+            svc.wallboard.update_state({"mode": "lift", "replay": rep_new}, workout_active=True)
+            self.assertTrue(svc.wallboard.has_active_replay())
+
+            # Phone clearing replay clears server active_replay too
+            svc.wallboard.update_state({"mode": "lift"}, workout_active=True)
+            self.assertFalse(svc.wallboard.has_active_replay())
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_aec_divergence_guard_and_low_erle_recovery_watchdog(self) -> None:
+        import aec_linein as aec
+
+        rng = np.random.default_rng(42)
+        sr = aec.SAMPLE_RATE_16K
+        lag_samp = 1920  # 120 ms
+
+        # 1. Divergence guard catches corrupted _W immediately without exploding e_cur
+        proc_div = aec.LineInAecProcessor(enabled=True)
+        n_warmup = sr * 2
+        ref_w = rng.normal(0.0, 0.08, n_warmup).astype(np.float32)
+        mic_w = np.concatenate([np.zeros(lag_samp, dtype=np.float32), ref_w[:-lag_samp] * 0.6]).astype(np.float32)
+        for i in range(0, n_warmup - 512, 512):
+            proc_div.push_ref_samples(ref_w[i : i + 512])
+            proc_div.process_mic_frame(mic_w[i : i + 512])
+        with proc_div._proc_lock:
+            proc_div._W[:] = 50.0 + 50.0j
+        lin, _cln, act = proc_div.process_mic_frame(mic_w[-512:])
+        self.assertTrue(act)
+        self.assertLessEqual(float(np.mean(lin * lin)), float(np.mean(mic_w[-512:] * mic_w[-512:])) * 1.1)
+
+        # 2. Sustained low-ERLE stall with mis-anchored cursor triggers recoveryResets >= 1 and restores positive ERLE
+        proc = aec.LineInAecProcessor(enabled=True)
+        n_total = sr * 20
+        t_idx = np.arange(n_total, dtype=np.float32)
+        ref = (0.12 * np.sin(2.0 * np.pi * 600.0 * t_idx / sr)).astype(np.float32)
+        mic = (0.08 * np.sin(2.0 * np.pi * 2600.0 * t_idx / sr)).astype(np.float32)
+        # Last 5s: correlated broadband echo so real GCC-PHAT locks sharply at lag_samp=1920 and converges
+        bb = rng.normal(0.0, 0.08, n_total - sr * 15).astype(np.float32)
+        ref[sr * 15 :] = bb
+        mic[sr * 15 :] = np.concatenate([np.zeros(lag_samp, dtype=np.float32), bb[:-lag_samp] * 0.6]).astype(np.float32)
+
+        proc.push_ref_samples(ref[: sr * 2])
+        with proc._proc_lock:
+            proc._target_lag = 17920.0
+            proc._ref_cursor = float(sr * 2 - 17920 - 512)
+            proc._lag_locked = True
+        with mock.patch.object(aec, "estimate_gcc_phat_lag", return_value=(0, 0.0)):
+            for i in range(sr * 2, sr * 15, 512):
+                proc.push_ref_samples(ref[i : i + 512])
+                proc.process_mic_frame(mic[i : i + 512])
+        self.assertGreaterEqual(proc.status_dict()["recoveryResets"], 1)
+        for i in range(sr * 15, n_total - 512, 512):
+            proc.push_ref_samples(ref[i : i + 512])
+            proc.process_mic_frame(mic[i : i + 512])
+        st = proc.status_dict()
+        self.assertGreater(st["erleDb"], 3.0)
 
 
 if __name__ == "__main__":

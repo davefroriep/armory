@@ -350,21 +350,50 @@ def detect_workout_windows(
 
     # Source 1: voice_events.jsonl context spans & event clusters
     events = load_voice_events(root_dir, day_start_ms, day_end_ms)
+    activity_ts = [
+        int(ev.get("tsMs") or 0)
+        for ev in events
+        if str(ev.get("kind") or "") in ("wake_tier1", "manual_wake", "remote_mic_wake", "ack")
+        or (str(ev.get("kind") or "") == "utterance" and ev.get("emitted"))
+    ]
     ctx_start: int | None = None
+    ctx_has_wallboard: bool = False
     for ev in events:
         kind = str(ev.get("kind") or "")
         ts = int(ev.get("tsMs") or 0)
         if kind == "context":
-            if ev.get("active") and ctx_start is None:
-                ctx_start = ts
+            if ev.get("active"):
+                if ctx_start is None:
+                    ctx_start = ts
+                    ctx_has_wallboard = bool(ev.get("wallboardActive"))
+                elif ev.get("wallboardActive"):
+                    ctx_has_wallboard = True
             elif not ev.get("active") and ctx_start is not None:
                 if ts > ctx_start:
-                    raw_spans.append((ctx_start - 60_000, ts + 60_000, "voice_context", "Voice Active"))
+                    has_activity = ctx_has_wallboard or any(
+                        (ctx_start - 60_000) <= ats <= (ts + 60_000) for ats in activity_ts
+                    )
+                    dur_ms = ts - ctx_start
+                    if dur_ms > 30 * 60_000 and not has_activity:
+                        pass
+                    else:
+                        end_ms = (
+                            min(ts, ctx_start + 90 * 60_000)
+                            if (not ctx_has_wallboard and dur_ms > 90 * 60_000)
+                            else ts
+                        )
+                        raw_spans.append((ctx_start - 60_000, end_ms + 60_000, "voice_context", "Voice Active"))
                 ctx_start = None
+                ctx_has_wallboard = False
         elif kind in ("wake_tier1", "utterance") and (kind == "wake_tier1" or ev.get("emitted")):
             raw_spans.append((ts - 180_000, ts + 180_000, "voice_events", "Voice Activity"))
     if ctx_start is not None:
-        raw_spans.append((ctx_start - 60_000, min(day_end_ms, ctx_start + 90 * 60_000), "voice_context", "Voice Active"))
+        unclosed_end = min(day_end_ms, ctx_start + 90 * 60_000)
+        has_activity = ctx_has_wallboard or any(
+            (ctx_start - 60_000) <= ats <= (unclosed_end + 60_000) for ats in activity_ts
+        )
+        if not (not ctx_has_wallboard and not has_activity and (day_end_ms - ctx_start) > 30 * 60_000):
+            raw_spans.append((ctx_start - 60_000, unclosed_end, "voice_context", "Voice Active"))
 
     # Source 2: Armory Fit backup sessions
     if backup_path is not None and Path(backup_path).is_file():
@@ -982,8 +1011,9 @@ def _is_near_manual_wake(
     ev_ts: int,
     manual_wakes: Sequence[dict[str, Any]],
 ) -> bool:
-    """True when an utterance was triggered via hardware manual_wake push-to-talk."""
-    if str(ev.get("source") or "").strip().lower() == "manual_wake":
+    """True when an utterance was triggered via hardware manual_wake or ArmoryClicker push-to-talk."""
+    src = str(ev.get("source") or "").strip().lower()
+    if src in ("manual_wake", "armoryclicker_mic", "armoryclicker_hot"):
         return True
     extra_pad = 20_000 if ev.get("localHandled") else 5_000
     for mw in manual_wakes:
@@ -1014,7 +1044,7 @@ def match_live_events(
         and not _is_synthetic_button_emit(ev)
     ]
     match_pool = emits + cancel_events
-    manual_wakes = [ev for ev in events if ev.get("kind") == "manual_wake"]
+    manual_wakes = [ev for ev in events if ev.get("kind") in ("manual_wake", "remote_mic_wake")]
 
     # Global nearest-timestamp 1-to-1 matching for emits (+ localHandled cancels);
     # prefer causal post-onset matches (dt >= -400 ms) over pre-command negative offsets.
