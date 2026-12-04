@@ -99,16 +99,13 @@ ROOF_T = 1.75                 # >= 1.35 mm backing under 0.40 mm deboss
 WING_EXT = 9.05               # 66.90 mm overall wing-to-wing (zero protruding lug nubs)
 LUG_OUTER_TIP_R = 3.00        # Generous R=3.00 pillowed soap-bar outer corner at (-9.05, +/-19.30)
 SLOT_CORNER_R = 0.80          # Clean R=0.80 inner strap-slot corner at (-6.05, +/-16.30)
-LUG_ROOT_H = 4.70             # Full beefy rail root at pod wall (4.70 + 0.65 = 5.35 < 5.60 split shelf)
-LUG_TIP_H = 1.85              # Smooth unbroken taper down to 1.85 mm flush crossbar
-LUG_KNEE_X = -1.80            # Flat horizontal root span X in [-1.04, +7.50] (clear of R=1.40 pod fillet!)
-LUG_KNEE_R = 2.50             # G1 tangent arc transitioning flat root into taper cleanly past X=-1.04
-BAR_KNEE_R = 2.00             # Smooth tangent merge into flat 1.85 mm crossbar
+LUG_ROOT_H = 4.70             # Full beefy rail root at pod tangent (X=6.50, 4.70 < 5.60 split shelf)
+LUG_TIP_H = 1.90              # Single unbroken 10.2-deg straight ramp to 1.90 mm outer tip (zero S-curve)
 WING_BUTT_H = LUG_ROOT_H      # Alias for pod-junction height
 
 BAR_OUTER_X = -WING_EXT       # -9.05 mm: flush with wing outer edge (zero nubs!)
-BAR_W_X = 3.00                # Clean 3.00 mm wide unbroken crossbar
-BAR_H = 1.85                  # Sleeker 1.85 mm tall crossbar (safe above 1.75 mm PETG floor)
+BAR_W_X = 3.00                # Clean 3.00 mm wide unbroken crossbar (2.44 mm @ inner corner, 2.17 mm @ center)
+BAR_H = 1.90                  # Outer tip crossbar height (2.44 mm at inner slot edge X=-6.05)
 WING_OUTER_BAR = BAR_W_X      # Alias for bar checks
 SLOT_W_X = -BAR_OUTER_X - BAR_W_X  # 6.05 mm open strap slot flush at X=0 / X=48.80
 SLOT_LEN_Y = 32.60            # Y in [-16.30, +16.30] (clears Polar H10 plastic buckle clip!)
@@ -354,22 +351,17 @@ def _build_unified_smooth_base_outer(h_shelf, h_buttress=LUG_ROOT_H):
     slot_cut = extrude(f_slot.translate((0.5 * (slot_x0 + slot_x1), 0.5 * (slot_y0 + slot_y1), -0.50)), amount=h_buttress + 3.0)
     wing_prism = outer_prism - slot_cut
 
-    # Height envelope in XZ: 4.70 mm flat root [-1.50, xe] -> R=5.00 knee -> straight taper to 1.85 mm at bar_in_x -> R=2.00 knee -> flat 1.85 mm crossbar
+    # Height envelope in XZ: ONE single unbroken straight angle (10.2 deg) from pod tangent (CORNER_R, 4.70) to outer tip (-WING_EXT, 1.90) — zero S-curve, zero nubs
+    slope = (h_buttress - BAR_H) / (CORNER_R - (-WING_EXT))
+    z_far = BAR_H - slope * 1.0
     f_env = Plane.XZ * make_face(Polyline(
         (-WING_EXT - 1.0, -1.0),
         (xe + 1.0, -1.0),
         (xe + 1.0, h_buttress),
-        (LUG_KNEE_X, h_buttress),
-        (bar_in_x, BAR_H),
-        (-WING_EXT - 1.0, BAR_H),
+        (CORNER_R, h_buttress),
+        (-WING_EXT - 1.0, z_far),
         close=True,
     ))
-    v_top_knee = [v for v in f_env.vertices() if abs(v.X - LUG_KNEE_X) < 0.05 and abs(v.Z - h_buttress) < 0.05]
-    if v_top_knee:
-        f_env = fillet(v_top_knee, LUG_KNEE_R)
-    v_bot_knee = [v for v in f_env.vertices() if abs(v.X - bar_in_x) < 0.05 and abs(v.Z - BAR_H) < 0.05]
-    if v_bot_knee:
-        f_env = fillet(v_bot_knee, BAR_KNEE_R)
     wing_solid = wing_prism & extrude(f_env, amount=30.0, both=True)
 
     qbox = Box(0.5 * ENC_L + WING_EXT + 1.0, Y_MAX + 1.0, h_shelf + 2.0, align=(Align.MIN, Align.MIN, Align.MIN)).translate(
@@ -432,8 +424,14 @@ def _build_unified_smooth_base_outer(h_shelf, h_buttress=LUG_ROOT_H):
     bar_cx = -BAR_OUTER_X - 0.5 * BAR_W_X  # 7.55 mm
     assert full_base.is_inside((-bar_cx, 0.0, 0.90)), "Left (-X) crossbar missing!"
     assert full_base.is_inside((ENC_L + bar_cx, 0.0, 0.90)), "Right (+X) crossbar missing!"
-    assert not full_base.is_inside((-bar_cx, 0.0, 2.05)), "Left (-X) crossbar exceeds sleek 1.85 mm height!"
-    assert not full_base.is_inside((ENC_L + bar_cx, 0.0, 2.05)), "Right (+X) crossbar exceeds sleek 1.85 mm height!"
+    assert full_base.is_inside((-bar_cx, 0.0, 1.95)), "Left (-X) crossbar center thinner than expected (~2.17 mm)!"
+    assert full_base.is_inside((ENC_L + bar_cx, 0.0, 1.95)), "Right (+X) crossbar center thinner than expected (~2.17 mm)!"
+    assert not full_base.is_inside((-bar_cx, 0.0, 2.35)), "Left (-X) crossbar exceeds straight-ramp 2.17 mm center height!"
+    assert not full_base.is_inside((ENC_L + bar_cx, 0.0, 2.35)), "Right (+X) crossbar exceeds straight-ramp 2.17 mm center height!"
+    assert full_base.is_inside((-6.05, +17.80, 2.25)), "Inner -X/+Y crossbar corner too thin (< 2.25 mm)!"
+    assert full_base.is_inside((-6.05, -17.80, 2.25)), "Inner -X/-Y crossbar corner too thin (< 2.25 mm)!"
+    assert full_base.is_inside((ENC_L + 6.05, +17.80, 2.25)), "Inner +X/+Y crossbar corner too thin (< 2.25 mm)!"
+    assert full_base.is_inside((ENC_L + 6.05, -17.80, 2.25)), "Inner +X/-Y crossbar corner too thin (< 2.25 mm)!"
     assert not full_base.is_inside((-9.15, 18.0, 1.00)), "Protruding -X lug nub should be gone!"
     assert not full_base.is_inside((ENC_L + 9.15, 18.0, 1.00)), "Protruding +X lug nub should be gone!"
     for sx, min_z in ((0.0, 2.50), (-3.50, 2.00), (-bar_cx, 1.50)):
