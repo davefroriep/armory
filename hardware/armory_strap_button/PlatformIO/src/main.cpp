@@ -121,7 +121,6 @@ static void setVoiceWifiBoost(bool on) {
     gWifiBoostActive = on;
     WiFi.setSleep(on ? WIFI_PS_NONE : WIFI_PS_MIN_MODEM);
   }
-  digitalWrite(PIN_LED, on ? LOW : HIGH);
 }
 
 static void onWifiAssociated(uint32_t now) {
