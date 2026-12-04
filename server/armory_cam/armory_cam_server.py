@@ -14108,7 +14108,7 @@ DASHBOARD_HTML = """<!doctype html>
           <summary class="show-acc-sum">
             <span class="show-acc-left">
               <span class="show-chev">▸</span>
-              <span class="pill live">DEV DROP</span>
+              <span class="pill live">WALK-IN</span>
               <span class="show-acc-title">Ryder Curry Armory Debut</span>
               <span id="devKokoroPill" class="pill ok">Checking Voices…</span>
               <span id="devStagePill" class="pill">Checking MP4 &amp; Screens…</span>
@@ -14298,18 +14298,6 @@ DASHBOARD_HTML = """<!doctype html>
               <div><label>Fog Trigger URL ({sec} placeholder)</label><input id="fxFogUrl" type="text" placeholder="http://.../rpc/Switch.Set?id=0&amp;on=true&amp;toggle_after={sec}"></div>
               <div><label>Default Fog Burst (1–60s)</label><input id="fxFogBurst" type="number" min="1" max="60" step="1" value="30"></div>
             </div>
-            <details style="margin-top:0">
-              <summary style="cursor:pointer;font-size:11px;color:var(--mut)">Optional Dual-Zone Shelly Overrides (Rack / Smith / Legacy IP)</summary>
-              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;margin-top:6px">
-                <div><label>House Lights – Rack IP (Shelly)</label><input id="fxLightsRackHost" type="text" placeholder="192.168.1.xxx"></div>
-                <div><label>Rack ON URL (optional override)</label><input id="fxLightsRackOnUrl" type="text" placeholder="http://.../rpc/Switch.Set?id=0&amp;on=true"></div>
-                <div><label>Rack OFF URL (optional override)</label><input id="fxLightsRackOffUrl" type="text" placeholder="http://.../rpc/Switch.Set?id=0&amp;on=false"></div>
-                <div><label>House Lights – Smith IP (Shelly)</label><input id="fxLightsSmithHost" type="text" placeholder="192.168.1.xxx"></div>
-                <div><label>Smith ON URL (optional override)</label><input id="fxLightsSmithOnUrl" type="text" placeholder="http://.../rpc/Switch.Set?id=0&amp;on=true"></div>
-                <div><label>Smith OFF URL (optional override)</label><input id="fxLightsSmithOffUrl" type="text" placeholder="http://.../rpc/Switch.Set?id=0&amp;on=false"></div>
-                <div><label>Legacy House Lights IP</label><input id="fxLightsHost" type="text" placeholder="192.168.1.xxx"></div>
-              </div>
-            </details>
             <div class="ctrl-row" style="margin-top:0;flex-wrap:wrap;gap:6px">
               <button class="btn sm" id="fxSaveBtn" type="button">Save FX Hooks</button>
               <button class="btn sm ok" id="fxRackOnBtn" type="button">Rack ON</button>
@@ -14468,8 +14456,6 @@ DASHBOARD_HTML = """<!doctype html>
               <label>Display Client</label>
               <select id="wbClient">
                 <option value="armory">Armory Wallboard App (Kiosk APK)</option>
-                <option value="silk">Amazon Silk</option>
-                <option value="fully">Fully Kiosk Browser</option>
                 <option value="custom">Custom App / URL Intent</option>
               </select>
             </div>
@@ -14685,47 +14671,6 @@ DASHBOARD_HTML = """<!doctype html>
               <span id="haTestOut" style="color:var(--mut);font-size:12px"></span>
             </div>
           </div>
-
-          <details style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line)">
-            <summary style="cursor:pointer;font-weight:800;font-size:13px;color:#7cc4ff">Gym App Compatibility Matrix</summary>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:8px 0 6px">
-              <b>Compatibility Log</b>
-              <button class="btn sec sm" id="haMatrixResetBtn" type="button">Reset Matrix</button>
-            </div>
-            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;align-items:end;margin-bottom:8px">
-              <div>
-                <label>App</label>
-                <select id="haMxApp">
-                  <option>Spotify</option>
-                  <option>YouTube</option>
-                  <option>Netflix</option>
-                  <option>Prime Video</option>
-                  <option>Amazon / Apple Music</option>
-                  <option>Live TV / Sports</option>
-                </select>
-              </div>
-              <div>
-                <label>Mode</label>
-                <select id="haMxMode">
-                  <option value="overlay">overlay</option>
-                  <option value="duck">duck</option>
-                  <option value="takeover">takeover</option>
-                </select>
-              </div>
-              <div>
-                <label>Result</label>
-                <select id="haMxStatus">
-                  <option value="pass">pass</option>
-                  <option value="warn">warn</option>
-                  <option value="fail">fail</option>
-                  <option value="untested">untested</option>
-                </select>
-              </div>
-              <div><label>Observed Behavior</label><input id="haMxBehavior" type="text" placeholder="e.g. Clean mix, no pause"></div>
-              <div><button class="btn sm" id="haMxSaveBtn" type="button">Log Result</button></div>
-            </div>
-            <div id="haMatrixTable" style="color:var(--mut);font-size:12px">Loading compatibility matrix…</div>
-          </details>
         </div>
 
         <div class="card">
@@ -14794,10 +14739,6 @@ DASHBOARD_HTML = """<!doctype html>
                   <option value="elevenlabs:JBFqnCBsd6RMkjVDRZzb">George Studio (Warm British)</option>
                   <option value="elevenlabs:onwK4e9ZLuTAKqWW03F9">Daniel Studio (Steady Broadcaster)</option>
                 </optgroup>
-                <optgroup label="Microsoft Cloud Neural">
-                  <option value="en-US-AndrewMultilingualNeural">Andrew (Cloud Neural)</option>
-                  <option value="en-US-AvaMultilingualNeural">Ava (Cloud Neural Female)</option>
-                </optgroup>
               </select>
             </div>
             <div>
@@ -14818,15 +14759,6 @@ DASHBOARD_HTML = """<!doctype html>
             <span id="vxOut" style="color:var(--mut);font-size:12px"></span>
           </div>
           <div id="vxRecent" style="margin-top:10px;color:var(--mut);font-size:12px">No voice utterances captured yet.</div>
-          <details id="vxAbBox" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line);color:var(--mut);font-size:12px">
-            <summary style="cursor:pointer;font-weight:800;font-size:13px;color:var(--fg)">Dual-Mic A/B Metrics (PowerConf S330 vs. Pixel Phone Mic)</summary>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:8px 0 6px">
-              <div id="vxAbSummary">Enable Dual-Mic A/B Benchmark or run the 10-Phrase Shootout in Armory Fit to compare catch % and improvement.</div>
-              <button class="btn sec sm" id="vxAbResetBtn" type="button">Reset Passive A/B</button>
-            </div>
-            <div id="vxAbRuns" style="margin-top:8px"></div>
-            <div id="vxAbTrials" style="margin-top:8px"></div>
-          </details>
         </div>
 
         <div class="card" id="wakeStudioCard">
@@ -17058,7 +16990,7 @@ async function saveConfig(triggerBtn = null) {
     fireTvHost: $('wbHost').value.trim(),
     fireTvMac: $('wbMac').value.trim(),
     adbPort: Number($('wbPort').value) || 5555,
-    displayClient: $('wbClient').value || 'silk',
+    displayClient: $('wbClient').value || 'armory',
     idleSleepSec: clamp(Math.round((Number($('wbIdleMin').value) || 10) * 60), 60, 7200),
     wakeOnStart: $('wbWake').value === '1',
     sleepOnStop: $('wbSleep').value === '1',
@@ -17221,70 +17153,6 @@ async function saveVoiceConfig(triggerBtn) {
     $('vxOut').textContent = 'Save failed';
     if (triggerBtn) setBtnFeedback(triggerBtn, 'save-err', '✗ Failed', 2500);
   }
-}
-
-async function resolveAbTrial(trialId, winner) {
-  try {
-    await fetch('/api/voice/ab/resolve', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ trialId, winner }) });
-    await pollVoiceAb();
-  } catch {}
-}
-
-async function pollVoiceAb() {
-  try {
-    const ab = await fetch('/api/voice/ab').then(r => r.json());
-    const sum = ab.summary || {};
-    const sumEl = $('vxAbSummary');
-    if (sumEl) {
-      if (!sum.totalTrials) {
-        sumEl.textContent = 'No paired workout A/B trials recorded yet. Toggle Dual-Mic A/B Benchmark in Armory Fit Settings or during a lift.';
-      } else {
-        const sign = sum.deltaPts > 0 ? '+' : '';
-        const relTxt = sum.relativeGainPct != null ? ` (${sum.relativeGainPct > 0 ? '+' : ''}${sum.relativeGainPct}% relative)` : '';
-        const agreeTxt = sum.agreementPct != null ? ` · Agreement <b>${sum.agreementPct}%</b>` : '';
-        sumEl.innerHTML =
-          `Trials: <b>${sum.totalTrials}</b> · Room Catch: <b>${sum.roomCatchPct}%</b> (${sum.roomWins}/${sum.totalTrials}) · ` +
-          `Phone Catch: <b>${sum.phoneCatchPct}%</b> (${sum.phoneWins}/${sum.totalTrials}) · ` +
-          `Net: <span class="pill ${sum.deltaPts >= 0 ? 'ok' : ''}">${sign}${sum.deltaPts} pts${relTxt}</span>${agreeTxt} · ` +
-          `Room-Only Saves: <b>${sum.roomOnly}</b> · Phone-Only: <b>${sum.phoneOnly}</b>`;
-      }
-    }
-    const runsEl = $('vxAbRuns');
-    if (runsEl) {
-      const runs = Array.isArray(ab.runs) ? ab.runs : [];
-      if (!runs.length) {
-        runsEl.innerHTML = '';
-      } else {
-        runsEl.innerHTML = `<div style="margin:6px 0 4px;font-weight:700;color:var(--fg)">Saved 10-Phrase Shootout Runs</div>` +
-          `<table><thead><tr><th>Placement</th><th>Phrases</th><th>Room Intent</th><th>Phone Intent</th><th>Improvement</th><th>Room Word %</th><th>Phone Word %</th></tr></thead><tbody>` +
-          runs.map(r => {
-            const dSign = r.deltaPts > 0 ? '+' : '';
-            const ts = new Date(r.tsMs).toLocaleDateString([], { month: 'short', day: 'numeric' });
-            return `<tr><td><b>${r.label}</b> <small>(${ts})</small></td><td>${r.phrasesCount}</td><td>${r.roomIntentPct}%</td><td>${r.phoneIntentPct}%</td><td><span class="pill ${r.deltaPts >= 0 ? 'ok' : ''}">${dSign}${r.deltaPts} pts</span></td><td>${r.roomWordPct}%</td><td>${r.phoneWordPct}%</td></tr>`;
-          }).join('') +
-          `</tbody></table>`;
-      }
-    }
-    const trEl = $('vxAbTrials');
-    if (trEl) {
-      const trials = Array.isArray(ab.recentTrials) ? ab.recentTrials.slice(0, 12) : [];
-      if (!trials.length) {
-        trEl.innerHTML = '';
-      } else {
-        trEl.innerHTML = `<div style="margin:6px 0 4px;font-weight:700;color:var(--fg)">Recent Workout A/B Trials</div>` +
-          `<table><thead><tr><th>Station</th><th>Room Mic (S330)</th><th>Phone Mic (Pixel)</th><th>Outcome</th></tr></thead><tbody>` +
-          trials.map(t => {
-            const rTxt = t.room ? `${t.room.transcript || '—'} <small>(${t.room.intentLabel || t.room.intentKey})</small>` : '—';
-            const pTxt = t.phone ? `${t.phone.transcript || '—'} <small>(${t.phone.intentLabel || t.phone.intentKey})</small>` : '—';
-            const resolveBtns = t.outcome === 'disagree' && !t.resolvedWinner
-              ? ` <button class="btn sec sm" type="button" onclick="resolveAbTrial('${t.id}','room')">Room ✓</button> <button class="btn sec sm" type="button" onclick="resolveAbTrial('${t.id}','phone')">Phone ✓</button>`
-              : (t.resolvedWinner ? ` (${t.resolvedWinner} ✓)` : '');
-            return `<tr><td>${t.station || '—'}</td><td>${rTxt}</td><td>${pTxt}</td><td>${t.outcome}${resolveBtns}</td></tr>`;
-          }).join('') +
-          `</tbody></table>`;
-      }
-    }
-  } catch {}
 }
 
 async function pollStatus() {
@@ -17532,26 +17400,6 @@ function populateHouseAudioInputs(ha) {
   updateDuckCurvePreviews();
 }
 
-function renderAudioMatrix(mx) {
-  const el = $('haMatrixTable');
-  if (!el || !mx || !Array.isArray(mx.apps)) return;
-  const modes = Array.isArray(mx.modes) ? mx.modes : ['overlay', 'duck', 'takeover'];
-  const cells = mx.cells || {};
-  const pillCls = { pass: 'ok', warn: 'warn', fail: 'err', untested: '' };
-  el.innerHTML = `<table><thead><tr><th>Gym App</th>${modes.map(m => `<th>${escHtml(m.toUpperCase())}</th>`).join('')}</tr></thead><tbody>` +
-    mx.apps.map(app => {
-      const row = cells[app] || {};
-      const cols = modes.map(mode => {
-        const entry = row[mode] || { status: 'untested', behavior: '' };
-        const st = entry.status || 'untested';
-        const beh = entry.behavior ? ` <small>${escHtml(entry.behavior)}</small>` : '';
-        return `<td style="cursor:pointer" data-mxapp="${escHtml(app)}" data-mxmode="${escHtml(mode)}"><span class="pill ${pillCls[st] || ''}">${escHtml(st.toUpperCase())}</span>${beh}</td>`;
-      }).join('');
-      return `<tr><td><b>${escHtml(app)}</b></td>${cols}</tr>`;
-    }).join('') +
-    `</tbody></table>`;
-}
-
 function syncHouseAudioUI(ha) {
   if (!ha) return;
   const d = ha.denon || {};
@@ -17633,9 +17481,6 @@ function syncHouseAudioUI(ha) {
       sfxSel.innerHTML = ha.sfxFiles.map(f => `<option value="${escHtml(f.name)}">${escHtml(f.name)} (${Math.max(1, Math.round(f.bytes / 1024))} KB)</option>`).join('');
       if (curSfx && ha.sfxFiles.some(f => f.name === curSfx)) sfxSel.value = curSfx;
     }
-  }
-  if (ha.matrix) {
-    renderAudioMatrix(ha.matrix);
   }
 }
 
@@ -18458,7 +18303,7 @@ async function init() {
   $('wbHost').value = wb.fireTvHost || '';
   $('wbMac').value = wb.fireTvMac || '';
   $('wbPort').value = wb.adbPort || 5555;
-  $('wbClient').value = wb.displayClient || 'silk';
+  $('wbClient').value = wb.displayClient || 'armory';
   $('wbIdleMin').value = Math.max(1, Math.round((wb.idleSleepSec || 600) / 60));
   $('wbWake').value = wb.wakeOnStart === false ? '0' : '1';
   $('wbSleep').value = wb.sleepOnStop === false ? '0' : '1';
@@ -18495,13 +18340,12 @@ async function init() {
   const initRealign = realignSlugFromHash();
   if (initRealign) openRealignModal(initRealign);
   setInterval(drawAllCanvases, 100);
-  await Promise.all([pollStatus(), pollVoiceStatus(), pollAudioStatus(), pollVoiceAb(), pollClickerBatteryLog(), pollEspNowStatus(), pollBtButtonStatus(), pollClips(), loadShows(), loadTapes(), loadSecurityTapes()]);
+  await Promise.all([pollStatus(), pollVoiceStatus(), pollAudioStatus(), pollClickerBatteryLog(), pollEspNowStatus(), pollBtButtonStatus(), pollClips(), loadShows(), loadTapes(), loadSecurityTapes()]);
   if (activePage === 'footage') ensureScrubberTimeline();
   if (activePage === 'security') ensureSecTimeline();
   pollLoop(pollStatus, 2000);
   pollLoop(pollVoiceStatus, 3000, () => activePage === 'audio' || activePage === 'overview');
   pollLoop(pollAudioStatus, 5000, () => activePage === 'audio' || activePage === 'gym' || activePage === 'overview');
-  pollLoop(pollVoiceAb, 5000, () => activePage === 'audio');
   pollLoop(pollClickerBatteryLog, 30000, () => activePage === 'clicker');
   pollLoop(pollEspNowStatus, 5000, () => activePage === 'clicker');
   pollLoop(pollBtButtonStatus, 5000, () => activePage === 'clicker');
@@ -18594,11 +18438,6 @@ $('vxInjectBtn').onclick = async () => {
   const r = await fetch('/api/voice/inject', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ transcript: 'Armory check' }) }).then(x => x.json());
   $('vxOut').textContent = r.ok ? 'Sent "Armory check" to Pixel SSE stream' : 'Failed';
   await pollVoiceStatus();
-};
-$('vxAbResetBtn').onclick = async () => {
-  await fetch('/api/voice/ab/reset', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ clearRuns: false }) });
-  $('vxOut').textContent = 'Cleared passive workout A/B trials';
-  await pollVoiceAb();
 };
 
 const meterState = {
@@ -19785,29 +19624,6 @@ if ($('haNightModeBtn')) {
     }
   };
 }
-$('haMxSaveBtn').onclick = async () => {
-  const r = await fetch('/api/audio/matrix', {
-    method: 'POST',
-    headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({
-      app: $('haMxApp').value,
-      mode: $('haMxMode').value,
-      status: $('haMxStatus').value,
-      behavior: $('haMxBehavior').value.trim(),
-    }),
-  }).then(x => x.json());
-  if (r && r.matrix) renderAudioMatrix(r.matrix);
-};
-$('haMatrixResetBtn').onclick = async () => {
-  const r = await fetch('/api/audio/matrix', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ reset: true }) }).then(x => x.json());
-  if (r && r.matrix) renderAudioMatrix(r.matrix);
-};
-$('haMatrixTable').addEventListener('click', (ev) => {
-  const td = ev.target.closest('td[data-mxapp]');
-  if (!td) return;
-  $('haMxApp').value = td.dataset.mxapp;
-  $('haMxMode').value = td.dataset.mxmode;
-});
 document.querySelectorAll('[data-dpact]').forEach(btn => {
   btn.addEventListener('click', () => {
     const [target, action] = btn.dataset.dpact.split(':');
@@ -20217,15 +20033,8 @@ function syncShowActiveBadge(active) {
 
 function populateFxHookInputs(fx) {
   if (!fx) return;
-  if ($('fxLightsHost')) $('fxLightsHost').value = fx.lightsHost || '';
   if ($('fxLightsOffUrl')) $('fxLightsOffUrl').value = fx.lightsOffUrl || '';
   if ($('fxLightsOnUrl')) $('fxLightsOnUrl').value = fx.lightsOnUrl || '';
-  if ($('fxLightsRackHost')) $('fxLightsRackHost').value = fx.lightsRackHost || '';
-  if ($('fxLightsRackOffUrl')) $('fxLightsRackOffUrl').value = fx.lightsRackOffUrl || '';
-  if ($('fxLightsRackOnUrl')) $('fxLightsRackOnUrl').value = fx.lightsRackOnUrl || '';
-  if ($('fxLightsSmithHost')) $('fxLightsSmithHost').value = fx.lightsSmithHost || '';
-  if ($('fxLightsSmithOffUrl')) $('fxLightsSmithOffUrl').value = fx.lightsSmithOffUrl || '';
-  if ($('fxLightsSmithOnUrl')) $('fxLightsSmithOnUrl').value = fx.lightsSmithOnUrl || '';
   if ($('fxFogHost')) $('fxFogHost').value = fx.fogHost || '';
   if ($('fxTheaterHost')) $('fxTheaterHost').value = fx.theaterHost || '';
   if ($('fxFogUrl')) $('fxFogUrl').value = fx.fogTriggerUrl || '';
@@ -20902,15 +20711,8 @@ async function clearShowSong(id) {
 
 async function saveFxHooks(extraBody) {
   const body = {
-    lightsHost: ($('fxLightsHost') && $('fxLightsHost').value.trim()) || '',
     lightsOffUrl: ($('fxLightsOffUrl') && $('fxLightsOffUrl').value.trim()) || '',
     lightsOnUrl: ($('fxLightsOnUrl') && $('fxLightsOnUrl').value.trim()) || '',
-    lightsRackHost: ($('fxLightsRackHost') && $('fxLightsRackHost').value.trim()) || '',
-    lightsRackOffUrl: ($('fxLightsRackOffUrl') && $('fxLightsRackOffUrl').value.trim()) || '',
-    lightsRackOnUrl: ($('fxLightsRackOnUrl') && $('fxLightsRackOnUrl').value.trim()) || '',
-    lightsSmithHost: ($('fxLightsSmithHost') && $('fxLightsSmithHost').value.trim()) || '',
-    lightsSmithOffUrl: ($('fxLightsSmithOffUrl') && $('fxLightsSmithOffUrl').value.trim()) || '',
-    lightsSmithOnUrl: ($('fxLightsSmithOnUrl') && $('fxLightsSmithOnUrl').value.trim()) || '',
     fogHost: ($('fxFogHost') && $('fxFogHost').value.trim()) || '',
     theaterHost: ($('fxTheaterHost') && $('fxTheaterHost').value.trim()) || '',
     fogTriggerUrl: ($('fxFogUrl') && $('fxFogUrl').value.trim()) || '',
@@ -21369,7 +21171,6 @@ function navigatePage(pageId, pushHash = true) {
   } else if (next === 'audio') {
     pollVoiceStatus();
     pollAudioStatus();
-    pollVoiceAb();
     pollWakeStudio();
   } else if (next === 'clicker') {
     pollBtButtonStatus();

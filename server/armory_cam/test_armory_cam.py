@@ -2051,7 +2051,8 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertIn("vxTtsVoice", dash)
             self.assertIn("vxSetCommitMode", dash)
             self.assertIn("kokoro:am_michael", dash)
-            self.assertIn("vxAbBox", dash)
+            self.assertNotIn("vxAbBox", dash)
+            self.assertNotIn("Microsoft Cloud Neural", dash)
 
             ping = client.get("/api/ping").get_json()
             self.assertIn("voice", ping)
@@ -2506,7 +2507,7 @@ class ArmoryCamTests(unittest.TestCase):
             dash = client.get("/").get_data(as_text=True)
             self.assertIn("House Audio (Denon AVR-3313CI + Fire TV Cube Mixer)", dash)
             self.assertIn("haDenonPill", dash)
-            self.assertIn("haMatrixTable", dash)
+            self.assertNotIn("haMatrixTable", dash)
 
             st_res = client.get("/api/audio/status")
             self.assertEqual(st_res.status_code, 200)
@@ -5990,10 +5991,12 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertTrue(any("192.168.1.71/rpc/Switch.Set" in u for u in hits))
             self.assertTrue(any("192.168.1.72/rpc/Switch.Set" in u for u in hits))
 
-            # 5. Dashboard HTML exposes Rack & Smith controls
+            # 5. Dashboard HTML exposes active Rack/Smith test controls without legacy Shelly/Silk/DEV DROP clutter
             dash = client.get("/").get_data(as_text=True)
-            for tok in ("fxLightsRackHost", "fxLightsSmithHost", "fxRackOnBtn", "fxRackOffBtn", "fxSmithOnBtn", "fxSmithOffBtn", "fxTestAltFlashBtn"):
+            for tok in ("fxRackOnBtn", "fxRackOffBtn", "fxSmithOnBtn", "fxSmithOffBtn", "fxTestAltFlashBtn"):
                 self.assertIn(tok, dash)
+            for dead in ("fxLightsHost", "fxLightsRackHost", "Amazon Silk", "Fully Kiosk Browser", "Microsoft Cloud Neural", "DEV DROP"):
+                self.assertNotIn(dead, dash, msg=f"Removed legacy token still in DASHBOARD_HTML: {dead}")
 
             svc.stop_background()
         finally:

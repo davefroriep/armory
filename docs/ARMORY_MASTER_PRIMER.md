@@ -19,11 +19,6 @@ Because **"The Armory"** represents your entire home Strength & Conditioning gym
 | **Hardware Repo 2: Spin** | `N:\Documents\Antigravity\SS2K Head` | ESP32-WROOM (`SS2K_Tuner`) NEMA17 + TMC2209 actuator + Power Pedal calibration |
 | **Hardware Repo 3: Treadmill** | `N:\Documents\Antigravity\Smart Treadmill` | XIAO ESP32-C6 (`Horizon T101 Pod`) roller/MPU-6050 firmware + enclosure |
 
-### App Name Candidates (`Armory Fit` / Alternatives)
-- **`ARMORY FIT`** *(Recommended — clean separation from barbell lifting while staying clearly under The Armory banner)*
-- **`ARMORY ENGINE`** *(Strong aerobic/VO2 metabolic identity)*
-- **`ARMORY CARDIO`** / **`ARMORY DECK`** / **`ARMORY OPS`**
-
 ---
 
 ## 2. Why Primary 5 Hz Direct BLE (`NUS`) Beats FTMS for Standalone App Usage

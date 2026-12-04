@@ -35,3 +35,6 @@ __pycache__/
 # PlatformIO & local hardware secrets
 .pio/
 hardware/armory_strap_button/PlatformIO/include/secrets.h
+
+# Local runtime ML weights
+yolo11n-pose.pt

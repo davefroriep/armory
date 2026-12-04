@@ -1,11 +1,11 @@
-"""Makes one-time Intervals.icu setup QR codes for Armory Fit (the key never goes into the repo).
+"""Makes one-time Intervals.icu setup QR code for Armory Fit APK (the key never goes into the repo).
 
   python scripts/make_setup_qr.py [--out DIR]
 
 Key source (first that exists): env ARMORY_INTERVALS_KEY, then DEFAULT_API_KEY in
 j:\\My Drive\\Misc\\Health\\Scripts\\sync_intervals.py (the same key the intervals-icu skill uses).
-Scan the PNGs with the phone camera: the PWA one opens the web app, the APP one opens the Android app.
-The PNGs contain your key - keep them local, delete after use (default folder is git-ignored).
+Scan with the phone camera to open the Armory Fit Android app (`armory://setup?...`).
+The PNG contains your key - keep it local, delete after use (default folder is git-ignored).
 """
 import argparse
 import os
@@ -16,7 +16,6 @@ import qrcode
 
 SYNC = r"j:\My Drive\Misc\Health\Scripts\sync_intervals.py"
 SKILL_CREDS = r"C:\Users\davef\.gemini\config\skills\intervals-icu\intervals_creds.json"
-PWA = "https://davefroriep.github.io/armory/#setup={key}&aid={aid}"
 APP = "armory://setup?key={key}&aid={aid}"
 
 
@@ -48,10 +47,10 @@ def main() -> None:
     out = os.path.abspath(ap.parse_args().out)
     os.makedirs(out, exist_ok=True)
     key, aid = find_key()
-    for name, tmpl in (("setup_pwa.png", PWA), ("setup_app.png", APP)):
-        img = qrcode.make(tmpl.format(key=key, aid=aid), box_size=10, border=4)
-        img.save(os.path.join(out, name))
-        print("wrote", os.path.join(out, name))
+    img = qrcode.make(APP.format(key=key, aid=aid), box_size=10, border=4)
+    out_path = os.path.join(out, "setup_app.png")
+    img.save(out_path)
+    print("wrote", out_path)
 
 
 if __name__ == "__main__":
