@@ -122,7 +122,7 @@ const BASE_BIAS = [
   'armory', 'check', 'done', 'log', 'undo', 'uncheck', 'clear', 'cancel', 'nevermind',
   'back', 'go back', 'next exercise', 'previous exercise', 'go to exercise',
   'add set', 'add set to last exercise', 'delete empty sets',
-  'skip rest', 'add 30 seconds', 'start hold', 'bodyweight', 'pause workout', 'resume workout', 'finish workout', 'rpe',
+  'skip rest', 'add 30 seconds', 'start hold', 'bodyweight', 'reps', 'pause workout', 'resume workout', 'finish workout', 'rpe',
   'camera', 'record set', 'record rack', 'record smith', 'rack camera', 'smith camera', 'clip that', 'save clip', 'clip rack', 'clip smith',
   'replay', 'replay slow', 'play set', 'switch views', 'close video', 'guest record', 'guest rack', 'guest smith',
   'buddy mode', 'buddy mode on', 'buddy mode off', 'solo mode',

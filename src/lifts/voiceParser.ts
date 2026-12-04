@@ -229,8 +229,13 @@ export function normalizeVoiceText(raw: string): string {
       i++;
       continue;
     }
-    // Leave "for", "four" alone here if acting as connector; convert explicit "ate" -> 8 after connector/verb
-    if (t === 'ate' && out.length > 0 && ['for', 'by', 'x', 'times', 'did', 'got', 'hit'].includes(out[out.length - 1])) {
+    // Leave "for", "four" alone here if acting as connector; convert explicit "ate" -> 8 after connector/verb or before reps
+    if (
+      t === 'ate' && (
+        (out.length > 0 && ['for', 'by', 'x', 'times', 'did', 'got', 'hit'].includes(out[out.length - 1])) ||
+        toks[i + 1] === 'reps' || toks[i + 1] === 'rep'
+      )
+    ) {
       out.push('8');
       i++;
       continue;
@@ -403,25 +408,41 @@ function parseLeadingNoisyTail(tail: string, rpe?: number): VoiceIntent | null {
     return rpe != null ? { rpe } : {};
   };
 
-  const wrLead = tail.match(
+  const leadTail = tail.replace(/^log\s+/, '');
+
+  const wrLead = leadTail.match(
     /^(\d+(?:\.\d+)?)\s*(?:lb|lbs|pound|pounds|kg|kgs|kilo|kilos)?\s*(?:for|by|x|times)\s+(\d+)(?:\s*reps?)?(?:\s+(?:@|at\s+)?rpe\s*(\d+(?:\.\d+)?))?\b/,
   );
   if (wrLead) {
     return { kind: 'log_current', weight: Number(wrLead[1]), reps: Number(wrLead[2]), ...rpeOpt(wrLead[3]) };
   }
 
-  const bwLead = tail.match(
+  const rwLead = leadTail.match(
+    /^(\d+)\s*reps?\s*(?:at|with|@|of)\s*(\d+(?:\.\d+)?)(?:\s*(?:lb|lbs|pound|pounds|kg|kgs|kilo|kilos))?(?:\s+(?:@|at\s+)?rpe\s*(\d+(?:\.\d+)?))?\b/,
+  );
+  if (rwLead) {
+    return { kind: 'log_current', weight: Number(rwLead[2]), reps: Number(rwLead[1]), ...rpeOpt(rwLead[3]) };
+  }
+
+  const bwLead = leadTail.match(
     /^(?:body\s*weight|bw)\s*(?:for|by|x|times)\s*(\d+)(?:\s*reps?)?(?:\s+(?:@|at\s+)?rpe\s*(\d+(?:\.\d+)?))?\b/,
   );
   if (bwLead) {
     return { kind: 'log_current', bodyweight: true, weight: 0, reps: Number(bwLead[1]), ...rpeOpt(bwLead[2]) };
   }
 
-  const rLead = tail.match(
+  const rLead = leadTail.match(
     /^(?:for|by|x|times|did|got|hit)\s+(\d+)(?:\s*reps?)?(?:\s+(?:@|at\s+)?rpe\s*(\d+(?:\.\d+)?))?\b/,
   );
   if (rLead) {
     return { kind: 'log_current', reps: Number(rLead[1]), ...rpeOpt(rLead[2]) };
+  }
+
+  const rRepsLead = leadTail.match(
+    /^(\d+)\s*reps?(?:\s+(?:@|at\s+)?rpe\s*(\d+(?:\.\d+)?))?\b/,
+  );
+  if (rRepsLead) {
+    return { kind: 'log_current', reps: Number(rRepsLead[1]), ...rpeOpt(rRepsLead[2]) };
   }
 
   if (/^(?:skip|clear|end|stop)\s+rest\b/.test(tail)) return { kind: 'rest_skip' };
@@ -689,7 +710,9 @@ function parseBodytail(tailRaw: string, customAliases?: CustomVoiceAliases, allo
   }
 
   // Weight + reps ("225 for 8", "log 225 for 10", "225 by 8", "225 x 8", "225 lbs for 8 reps")
-  const wrM = logTail.match(/^(\d+(?:\.\d+)?)\s*(?:lb|lbs|pound|pounds|kg|kgs|kilo|kilos)?\s*(?:for|by|x|times|at|@)?\s*(\d+)(?:\s*reps?)?$/);
+  const wrM = logTail.match(
+    /^(\d+(?:\.\d+)?)(?:\s*(?:lb|lbs|pound|pounds|kg|kgs|kilo|kilos))?(?:\s*(?:for|by|x|times|at|@)\s*|\s+)(\d+)(?:\s*reps?)?$/,
+  );
   if (wrM) {
     return { kind: 'log_current', weight: Number(wrM[1]), reps: Number(wrM[2]), ...(rpe != null ? { rpe } : {}) };
   }

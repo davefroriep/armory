@@ -276,6 +276,30 @@ describe('voice transcript parser', () => {
     expect(parseVoiceTranscript('Armory x 8')).toEqual({ kind: 'log_current', reps: 8 });
     expect(parseVoiceTranscript('Armory times 10')).toEqual({ kind: 'log_current', reps: 10 });
     expect(parseVoiceTranscript('Armory by 5 rpe 8.5')).toEqual({ kind: 'log_current', reps: 5, rpe: 8.5 });
+    // Ensure "N reps" logs identically to "for N" across single/multi-digit, spoken numbers, RPE, armed, and noisy tails
+    expect(parseVoiceTranscript('Armory 10 reps')).toEqual({ kind: 'log_current', reps: 10 });
+    expect(parseVoiceTranscript('Armory ten reps')).toEqual({ kind: 'log_current', reps: 10 });
+    expect(parseVoiceTranscript('Armory 12 reps')).toEqual({ kind: 'log_current', reps: 12 });
+    expect(parseVoiceTranscript('Armory 15 reps')).toEqual({ kind: 'log_current', reps: 15 });
+    expect(parseVoiceTranscript('Armory 8 reps')).toEqual({ kind: 'log_current', reps: 8 });
+    expect(parseVoiceTranscript('Armory 1 rep')).toEqual({ kind: 'log_current', reps: 1 });
+    expect(parseVoiceTranscript('Armory four reps')).toEqual({ kind: 'log_current', reps: 4 });
+    expect(parseVoiceTranscript('Armory ate reps')).toEqual({ kind: 'log_current', reps: 8 });
+    expect(parseVoiceTranscript('Armory, log 10 reps')).toEqual({ kind: 'log_current', reps: 10 });
+    expect(parseVoiceTranscript('Armory 10 reps rpe 8.5')).toEqual({ kind: 'log_current', reps: 10, rpe: 8.5 });
+    expect(parseVoiceTranscript('10 reps', { armed: true })).toEqual({ kind: 'log_current', reps: 10 });
+    expect(parseVoiceTranscript('Armory 10 reps see you on the screen')).toEqual({ kind: 'log_current', reps: 10 });
+    expect(parseVoiceTranscript('Armory 10 reps rpe 8.5 see you later')).toEqual({ kind: 'log_current', reps: 10, rpe: 8.5 });
+    // Bare numbers without "reps" or a connector must not split digits into weight+reps
+    expect(parseVoiceTranscript('Armory 10')).toBeNull();
+    expect(parseVoiceTranscript('Armory 12')).toBeNull();
+    expect(parseVoiceTranscript('Armory 225')).toBeNull();
+    // Weight + reps combinations with/without spaces and "N reps at W"
+    expect(parseVoiceTranscript('Armory 8 reps at 225')).toEqual({ kind: 'log_current', weight: 225, reps: 8 });
+    expect(parseVoiceTranscript('Armory 10 reps at 185 see you later')).toEqual({ kind: 'log_current', weight: 185, reps: 10 });
+    expect(parseVoiceTranscript('Armory 225 8')).toEqual({ kind: 'log_current', weight: 225, reps: 8 });
+    expect(parseVoiceTranscript('Armory 225x8')).toEqual({ kind: 'log_current', weight: 225, reps: 8 });
+    expect(parseVoiceTranscript('Armory 225 lbs 8')).toEqual({ kind: 'log_current', weight: 225, reps: 8 });
     // Ensure 400+ weights like "four ten for five" don't break
     expect(parseVoiceTranscript('Armory four ten for five')).toEqual({ kind: 'log_current', weight: 410, reps: 5 });
 

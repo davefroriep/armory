@@ -771,4 +771,51 @@ describe('VoiceController room source relay', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('logs "10 reps" identically to "for 10" (keeps prefilled weight, updates reps, marks done, advances cursor, matches readback)', async () => {
+    const sess = makeBenchSession('sess_n_reps_parity');
+    mockState.activeSess = sess;
+    voice.cursor = null;
+    const ackBodies: { speech?: string; text?: string }[] = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).includes('/api/voice/ack') && init?.body) {
+        ackBodies.push(JSON.parse(String(init.body)) as { speech?: string; text?: string });
+        return { ok: true, json: async () => ({ ok: true, spoke: true }) };
+      }
+      return { ok: true, json: async () => ({ ok: true }) };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      voice.receiveExternalEvent({
+        transcript: 'Armory, 10 reps',
+        isFinal: true,
+        source: 'room',
+        state: 'room',
+      });
+      await new Promise((r) => setTimeout(r, 15));
+
+      expect(sess.exs[0].sets[0].done).toBe(true);
+      expect(Math.round((sess.exs[0].sets[0].w ?? 0) / KG_PER_LB)).toBe(185);
+      expect(sess.exs[0].sets[0].r).toBe(10);
+      expect(voice.cursor).toEqual({ exUid: 'u1', setId: 's2' });
+      expect(ackBodies).toHaveLength(1);
+      expect(ackBodies[0].speech).toMatch(new RegExp(`^For 10, (${SET_CONFIRM_TAGS.join('|')})$`));
+
+      voice.receiveExternalEvent({
+        transcript: 'Armory, for 10',
+        isFinal: true,
+        source: 'room',
+        state: 'room',
+      });
+      await new Promise((r) => setTimeout(r, 15));
+
+      expect(sess.exs[0].sets[1].done).toBe(true);
+      expect(Math.round((sess.exs[0].sets[1].w ?? 0) / KG_PER_LB)).toBe(185);
+      expect(sess.exs[0].sets[1].r).toBe(10);
+      expect(ackBodies).toHaveLength(2);
+      expect(ackBodies[1].speech).toMatch(new RegExp(`^For 10, (${SET_CONFIRM_TAGS.join('|')})$`));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
