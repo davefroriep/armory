@@ -1746,6 +1746,60 @@ def _has_abrupt_audio_onset(pcm: np.ndarray, sr: int, threshold: float = 0.04) -
     return float(np.max(np.abs(arr[:n]))) > float(threshold)
 
 
+_ELEVENLABS_BARITONE_VOICE_IDS = frozenset({
+    "nPczCjzI2devNBz1zQrb",  # Brian Studio
+    "pNInz6obpgDQGcFmaJgB",  # Adam Studio
+    "SOYHLrjzK2X1ezoPC6cr",  # Harry Studio
+    "pqHfZKP75CvOlQylNhV4",  # Bill Studio
+    "IKne3meq5aSn9XLyUdCD",  # Charlie Studio
+    "JBFqnCBsd6RMkjVDRZzb",  # George Studio
+    "onwK4e9ZLuTAKqWW03F9",  # Daniel Studio
+})
+
+
+def _estimate_voice_pitch_hz(pcm: np.ndarray, sr: int) -> tuple[float, float]:
+    """Return `(median_f0_hz, p90_f0_hz)` across voiced 40 ms frames (`(0.0, 0.0)` if unvoiced)."""
+    arr = np.asarray(pcm, dtype=np.float32).reshape(-1)
+    eff_sr = int(sr or 24_000)
+    win = int(round(eff_sr * 0.04))
+    hop = max(1, int(round(eff_sr * 0.01)))
+    if arr.size < win or eff_sr < 8000:
+        return 0.0, 0.0
+    min_lag = max(1, int(round(eff_sr / 260.0)))
+    max_lag = min(win - 1, int(round(eff_sr / 65.0)))
+    if max_lag <= min_lag:
+        return 0.0, 0.0
+    f0s: list[float] = []
+    for i in range(0, arr.size - win + 1, hop):
+        seg = arr[i : i + win]
+        if float(np.sqrt(np.mean(seg * seg))) < 0.03:
+            continue
+        centered = seg - float(np.mean(seg))
+        ac = np.correlate(centered, centered, mode="full")[win - 1 :]
+        if ac[0] <= 1e-9:
+            continue
+        sl = ac[min_lag:max_lag] / ac[0]
+        if sl.size == 0:
+            continue
+        idx = int(np.argmax(sl))
+        if float(sl[idx]) > 0.55:
+            f0s.append(float(eff_sr) / float(min_lag + idx))
+    if not f0s:
+        return 0.0, 0.0
+    return float(np.median(f0s)), float(np.percentile(f0s, 90))
+
+
+def _is_high_pitched_take(
+    pcm: np.ndarray,
+    sr: int,
+    max_med_hz: float = 132.0,
+    max_p90_hz: float = 160.0,
+) -> bool:
+    """Detect hyper/eager high-pitched TTS rolls on baritone voices before caching."""
+    med_hz, p90_hz = _estimate_voice_pitch_hz(pcm, sr)
+    return med_hz > 0.0 and (med_hz > float(max_med_hz) or p90_hz > float(max_p90_hz))
+
+
 class _NeuralTtsSynthesizer:
     """Kokoro GPU + ElevenLabs Flash v2.5 + Microsoft Neural `edge-tts` synthesizer with persistent WAV cache."""
 
@@ -1822,7 +1876,7 @@ class _NeuralTtsSynthesizer:
     def _cache_key(cls, text: str, voice: str, speed: float = 1.0) -> str:
         clean = re.sub(r"\s+", " ", text or "").strip().lower()
         sp = round(float(speed or 1.0), 2)
-        ver = "v3|" if cls.is_elevenlabs_voice(voice) else ""
+        ver = "v4|" if cls.is_elevenlabs_voice(voice) else ""
         if abs(sp - 1.0) >= 0.01:
             return hashlib.sha1(f"{ver}{voice}|@{sp:.2f}|{clean}".encode("utf-8")).hexdigest()
         return hashlib.sha1(f"{ver}{voice}|{clean}".encode("utf-8")).hexdigest()
@@ -1921,16 +1975,23 @@ class _NeuralTtsSynthesizer:
             f"https://api.elevenlabs.io/v1/text-to-speech/{urllib.parse.quote(el_vid, safe='')}"
             "?output_format=mp3_44100_128"
         )
-        eff_speed = max(0.75, min(1.20, float(speed or 1.0)))
+        eff_speed = max(0.75, min(1.04, float(speed or 1.0)))
 
-        def _request_pcm(req_text: str, prev_text: str) -> np.ndarray:
+        def _request_pcm(
+            req_text: str,
+            prev_text: str,
+            stability: float = 0.86,
+            model_id: str = _ELEVENLABS_LIVE_MODEL,
+        ) -> np.ndarray:
             payload = json.dumps({
                 "text": req_text,
-                "model_id": _ELEVENLABS_LIVE_MODEL,
+                "model_id": model_id,
                 "previous_text": prev_text,
                 "voice_settings": {
-                    "stability": 0.65,
-                    "similarity_boost": 0.80,
+                    "stability": round(float(stability), 2),
+                    "similarity_boost": 0.85,
+                    "style": 0.0,
+                    "use_speaker_boost": True,
                     "speed": round(eff_speed, 2),
                 },
             }).encode("utf-8")
@@ -1960,17 +2021,46 @@ class _NeuralTtsSynthesizer:
                 raise RuntimeError("Decoded 0 ElevenLabs audio frames")
             return np.concatenate(parts).astype(np.float32)
 
-        tts_text = format_tts_gym_numbers(text)
-        arr = _request_pcm(tts_text, "Okay.")
-        if _has_abrupt_audio_onset(arr, 24_000):
+        tts_text = format_tts_gym_numbers(text).strip()
+        if tts_text and tts_text[-1] not in ".!?":
+            tts_text += "."
+        is_baritone = el_vid in _ELEVENLABS_BARITONE_VOICE_IDS
+
+        def _take_penalty(pcm: np.ndarray) -> float:
+            pen = 0.0
+            if _has_abrupt_audio_onset(pcm, 24_000):
+                n_head = min(48, pcm.size)
+                head_pk = float(np.max(np.abs(pcm[:n_head]))) if n_head > 0 else 1.0
+                pen += 1000.0 + head_pk * 100.0
+            if is_baritone:
+                med_hz, p90_hz = _estimate_voice_pitch_hz(pcm, 24_000)
+                if med_hz > 0.0:
+                    pen += max(0.0, med_hz - 120.0) * 3.0 + max(0.0, p90_hz - 150.0) * 1.5
+            return pen
+
+        def _needs_retry(pcm: np.ndarray) -> bool:
+            return _has_abrupt_audio_onset(pcm, 24_000) or (
+                is_baritone and _is_high_pitched_take(pcm, 24_000)
+            )
+
+        best_arr = _request_pcm(tts_text, "Logged. Ready for the next set.", stability=0.86)
+        best_pen = _take_penalty(best_arr)
+
+        if _needs_retry(best_arr):
             spelled = _spell_leading_int_for_tts(tts_text)
-            retry_arr = _request_pcm(spelled if spelled != tts_text else tts_text, "Got it.")
-            n_head = min(48, arr.size, retry_arr.size)
-            if not _has_abrupt_audio_onset(retry_arr, 24_000) or (
-                n_head > 0 and float(np.max(np.abs(retry_arr[:n_head]))) < float(np.max(np.abs(arr[:n_head])))
+            req_retry = spelled if (_has_abrupt_audio_onset(best_arr, 24_000) and spelled != tts_text) else tts_text
+            for stab, prev, mdl in (
+                (0.94, "Understood. Set logged.", _ELEVENLABS_LIVE_MODEL),
+                (0.90, "Copy. Moving on.", "eleven_multilingual_v2"),
             ):
-                arr = retry_arr
-        return arr, 24_000
+                retry_arr = _request_pcm(req_retry, prev, stability=stab, model_id=mdl)
+                retry_pen = _take_penalty(retry_arr)
+                if retry_pen < best_pen:
+                    best_arr = retry_arr
+                    best_pen = retry_pen
+                if not _needs_retry(best_arr):
+                    break
+        return best_arr, 24_000
 
     @staticmethod
     def _synth_edge_pcm(text: str, voice: str, attempts: int = 2, speed: float = 1.0) -> tuple[np.ndarray, int]:

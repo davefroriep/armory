@@ -11504,6 +11504,125 @@ class ArmoryCamTests(unittest.TestCase):
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_elevenlabs_pitch_guard_and_calm_baritone(self) -> None:
+        import hashlib as _hl
+        import io as _io
+        import json as _json
+        import unittest.mock as _mock
+        import numpy as _np
+        import room_voice as rv
+
+        sr = 24_000
+        t = _np.arange(int(sr * 0.45), dtype=_np.float32) / float(sr)
+        # Silence padding (10ms) + harmonic voice wave so _has_abrupt_audio_onset is False
+        pad = _np.zeros(int(sr * 0.01), dtype=_np.float32)
+        low_wave = _np.concatenate([pad, (0.30 * _np.sin(2.0 * _np.pi * 95.0 * t) + 0.15 * _np.sin(2.0 * _np.pi * 190.0 * t)).astype(_np.float32)])
+        high_wave = _np.concatenate([pad, (0.30 * _np.sin(2.0 * _np.pi * 205.0 * t) + 0.15 * _np.sin(2.0 * _np.pi * 410.0 * t)).astype(_np.float32)])
+
+        low_med, low_p90 = rv._estimate_voice_pitch_hz(low_wave, sr)
+        high_med, high_p90 = rv._estimate_voice_pitch_hz(high_wave, sr)
+        self.assertGreater(low_med, 80.0)
+        self.assertLess(low_med, 110.0)
+        self.assertGreater(high_med, 185.0)
+        self.assertFalse(rv._is_high_pitched_take(low_wave, sr))
+        self.assertTrue(rv._is_high_pitched_take(high_wave, sr))
+
+        el_voice = "elevenlabs:nPczCjzI2devNBz1zQrb"
+        expected_v4 = _hl.sha1(f"v4|{el_voice}|@1.10|20 for 12, got it".encode("utf-8")).hexdigest()
+        self.assertEqual(rv._NeuralTtsSynthesizer._cache_key("20 for 12, got it", el_voice, 1.10), expected_v4)
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_tts_pitch_"))
+        try:
+            synth = rv._NeuralTtsSynthesizer(cache_dir=tmp / "tts_cache")
+            sent_payloads: list[dict[str, Any]] = []
+
+            class _FakeResp:
+                def __init__(self, data: bytes) -> None:
+                    self._data = data
+                def read(self) -> bytes:
+                    return self._data
+                def __enter__(self):
+                    return self
+                def __exit__(self, *a):
+                    return False
+
+            def _fake_urlopen(req, timeout=5.0):
+                sent_payloads.append(_json.loads(req.data.decode("utf-8")))
+                tag = b"HIGH" if len(sent_payloads) == 1 else b"LOW"
+                return _FakeResp(tag)
+
+            class _FakeFrame:
+                def __init__(self, arr: _np.ndarray) -> None:
+                    self._arr = arr
+                def to_ndarray(self) -> _np.ndarray:
+                    return self._arr
+
+            class _FakeContainer:
+                def __init__(self, tag: bytes) -> None:
+                    self._tag = tag
+                def decode(self, audio=0):
+                    return [_FakeFrame(high_wave if self._tag == b"HIGH" else low_wave)]
+                def __enter__(self):
+                    return self
+                def __exit__(self, *a):
+                    return False
+
+            class _FakeResampler:
+                def __init__(self, **kw) -> None:
+                    pass
+                def resample(self, frame):
+                    return [] if frame is None else [frame]
+
+            import av as _av
+            with (
+                _mock.patch.object(synth, "_load_elevenlabs_key", return_value="test_el_key"),
+                _mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen),
+                _mock.patch.object(_av, "open", side_effect=lambda bio, **kw: _FakeContainer(bio.read())),
+                _mock.patch.object(_av, "AudioResampler", _FakeResampler),
+            ):
+                out_pcm, out_sr = synth.synthesize("20 for 12, got it", voice=el_voice, speed=1.10) or (_np.array([]), 0)
+
+            self.assertEqual(out_sr, 24_000)
+            self.assertEqual(len(sent_payloads), 2)
+            # First request: calm baritone conditioning, capped speed <= 1.04, trailing period
+            p1 = sent_payloads[0]
+            self.assertEqual(p1["text"], "20 for 12, got it.")
+            self.assertGreaterEqual(p1["voice_settings"]["stability"], 0.85)
+            self.assertEqual(p1["voice_settings"]["style"], 0.0)
+            self.assertLessEqual(p1["voice_settings"]["speed"], 1.04)
+            # Second request: higher stability retry triggered by 205 Hz high-pitch take
+            p2 = sent_payloads[1]
+            self.assertGreaterEqual(p2["voice_settings"]["stability"], 0.94)
+            # Final cached WAV must be the calm 95 Hz take, NOT the 205 Hz eager take
+            self.assertFalse(rv._is_high_pitched_take(out_pcm, out_sr))
+            self.assertTrue((tmp / "tts_cache" / f"{expected_v4}.wav").is_file())
+
+            # Escalation check: if both Flash tries roll high-pitched, try 3 escalates to eleven_multilingual_v2
+            sent_payloads.clear()
+            calls_esc = {"n": 0}
+
+            def _fake_urlopen_esc(req, timeout=5.0):
+                sent_payloads.append(_json.loads(req.data.decode("utf-8")))
+                calls_esc["n"] += 1
+                tag = b"LOW" if calls_esc["n"] >= 3 else b"HIGH"
+                return _FakeResp(tag)
+
+            with (
+                _mock.patch.object(synth, "_load_elevenlabs_key", return_value="test_el_key"),
+                _mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen_esc),
+                _mock.patch.object(_av, "open", side_effect=lambda bio, **kw: _FakeContainer(bio.read())),
+                _mock.patch.object(_av, "AudioResampler", _FakeResampler),
+            ):
+                out_esc, out_esc_sr = synth.synthesize("Nothing to undo", voice=el_voice, speed=1.0) or (_np.array([]), 0)
+
+            self.assertEqual(len(sent_payloads), 3)
+            self.assertEqual(sent_payloads[0]["model_id"], "eleven_flash_v2_5")
+            self.assertEqual(sent_payloads[1]["model_id"], "eleven_flash_v2_5")
+            self.assertEqual(sent_payloads[2]["model_id"], "eleven_multilingual_v2")
+            self.assertFalse(rv._is_high_pitched_take(out_esc, out_esc_sr))
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_clicker_battery_log_and_telemetry(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="armory_clicker_batt_"))
         svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False)
