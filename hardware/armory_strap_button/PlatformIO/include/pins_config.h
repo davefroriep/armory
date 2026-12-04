@@ -9,7 +9,7 @@
 // Host Identity
 constexpr const char* DEVICE_NAME   = "ArmoryClicker";
 constexpr const char* MDNS_HOSTNAME = "armoryclicker";
-constexpr const char* FW_REVISION   = "Rev v3.4.0";
+constexpr const char* FW_REVISION   = "Rev v3.4.1";
 
 // Static IPv4 matching Verizon CR1000A permanent lease (~250ms wake; auto-fallbacks to DHCP at 2.5s)
 constexpr uint8_t STATIC_IP_OCTETS[4]   = {192, 168, 1, 34};

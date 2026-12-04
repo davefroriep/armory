@@ -871,21 +871,51 @@ static void setupHttp() {
     server.send(ok ? 200 : 503, "application/json", out);
   });
 
+  server.on("/api/mic/stereo-level", HTTP_GET, []() {
+    float gain = server.hasArg("gain") ? constrain(server.arg("gain").toFloat(), 1.0f, 16.0f) : static_cast<float>(gMicGain);
+    StereoMicLevelReport rep;
+    bool ok = mic.sampleStereoLevel(rep, gain, 60);
+    gLastActivityMs = millis();
+
+    JsonDocument doc;
+    doc["ok"] = ok;
+    doc["ready"] = mic.isReady();
+    doc["left_ok"] = rep.leftOk;
+    doc["right_ok"] = rep.rightOk;
+    doc["left_rms_dbfs"] = roundf(rep.leftRmsDbfs * 10.0f) / 10.0f;
+    doc["right_rms_dbfs"] = roundf(rep.rightRmsDbfs * 10.0f) / 10.0f;
+    doc["left_peak_dbfs"] = roundf(rep.leftPeakDbfs * 10.0f) / 10.0f;
+    doc["right_peak_dbfs"] = roundf(rep.rightPeakDbfs * 10.0f) / 10.0f;
+    doc["delta_db"] = roundf(rep.deltaDb * 10.0f) / 10.0f;
+    doc["left_nonzero_pct"] = rep.leftNonzeroPct;
+    doc["right_nonzero_pct"] = rep.rightNonzeroPct;
+    doc["status"] = rep.status;
+    String out;
+    serializeJson(doc, out);
+    server.send(ok ? 200 : 503, "application/json", out);
+  });
+
   server.on("/api/mic/record", HTTP_GET, []() {
     gLastActivityMs = millis();
     if (!mic.isReady()) {
       server.send(503, "application/json", "{\"ok\":false,\"error\":\"mic_not_ready\"}");
       return;
     }
-    uint8_t sec = server.hasArg("sec") ? static_cast<uint8_t>(constrain(server.arg("sec").toInt(), 1L, 6L)) : 3;
+    bool stereo = server.hasArg("ch") && (server.arg("ch").toInt() == 2);
+    long maxSec = stereo ? 15L : 6L;
+    uint8_t sec = server.hasArg("sec") ? static_cast<uint8_t>(constrain(server.arg("sec").toInt(), 1L, maxSec)) : (stereo ? 5 : 3);
     float gain = server.hasArg("gain") ? constrain(server.arg("gain").toFloat(), 1.0f, 16.0f) : static_cast<float>(gMicGain);
     setVoiceWifiBoost(true);
     WiFiClient client = server.client();
     uint32_t samplesSent = 0;
-    mic.streamWav(client, sec, gain, &samplesSent);
+    if (stereo) {
+      mic.streamStereoWav(client, sec, gain, &samplesSent);
+    } else {
+      mic.streamWav(client, sec, gain, &samplesSent);
+    }
     setVoiceWifiBoost(false);
     gVoiceBoostUntilMs = 0;
-    diagLog(gDiag, "mic stream %.2fs (%ux)", samplesSent / static_cast<float>(MIC_SAMPLE_RATE), static_cast<unsigned>(gain));
+    diagLog(gDiag, "mic %s %.2fs (%ux)", stereo ? "stereo" : "mono", samplesSent / static_cast<float>(MIC_SAMPLE_RATE), static_cast<unsigned>(gain));
     gLastActivityMs = millis();
   });
 

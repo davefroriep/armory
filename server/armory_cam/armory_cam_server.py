@@ -46,7 +46,7 @@ import uuid
 import wave
 
 import cv2
-from flask import Flask, Response, jsonify, request
+from flask import Flask, Response, jsonify, request, send_file
 import numpy as np
 from werkzeug.exceptions import HTTPException
 from werkzeug.serving import make_server
@@ -65,6 +65,11 @@ try:
     from .espnow_bridge import EspNowBridge
 except ImportError:
     from espnow_bridge import EspNowBridge
+
+try:
+    from .dual_mic_dsp import analyze_stereo_clip, summarize_ab_clips
+except ImportError:
+    from dual_mic_dsp import analyze_stereo_clip, summarize_ab_clips
 
 try:
     from .room_audio import RoomAudioRecorder
@@ -12974,6 +12979,133 @@ class ArmoryCamService:
             res["wifiPushSkipped"] = wifi_skip_reason
         return res
 
+    @property
+    def dual_mic_ab_dir(self) -> Path:
+        p = self.clicker_state_path.parent / "dual_mic_ab"
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    def _safe_clicker_ip(self) -> str:
+        with self._clicker_lock:
+            ip = str(self._clicker_state.get("ip") or "192.168.1.34").strip() or "192.168.1.34"
+        return ip
+
+    @staticmethod
+    def _validate_ab_wav_name(filename: str) -> str:
+        clean = str(filename or "").strip()
+        if not clean or Path(clean).name != clean or not re.match(r"^[A-Za-z0-9._-]+\.wav$", clean):
+            raise ValueError(f"Invalid dual-mic clip filename: {filename}")
+        return clean
+
+    def dual_mic_check(self) -> dict[str, Any]:
+        """Query `/api/mic/stereo-level` on ArmoryClicker over Wi-Fi (`3.5 s` timeout)."""
+        ip = self._safe_clicker_ip()
+        url = f"http://{ip}/api/mic/stereo-level"
+        try:
+            with urllib.request.urlopen(url, timeout=3.5) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            data["clickerIp"] = ip
+            return data
+        except Exception as exc:
+            return {
+                "ok": False,
+                "ready": False,
+                "left_ok": False,
+                "right_ok": False,
+                "status": "unreachable",
+                "clickerIp": ip,
+                "error": f"Clicker unreachable at {ip} ({exc}) — switch clicker to Wi-Fi for L/R check",
+            }
+
+    def dual_mic_capture(
+        self,
+        *,
+        lid: str = "d1",
+        condition: str = "music_voice",
+        sec: int = 8,
+        gain: int = 8,
+    ) -> dict[str, Any]:
+        """Capture a 2-channel 16 kHz stereo WAV from `/api/mic/record?ch=2`, run NLMS + metrics, and save."""
+        clean_lid = str(lid or "d1").strip().lower()
+        if clean_lid not in ("d1", "d2", "d3", "single", "custom"):
+            raise ValueError(f"Unsupported lid code: {lid}")
+        clean_cond = str(condition or "music_voice").strip().lower()
+        if clean_cond not in ("music_voice", "music_only", "voice_only"):
+            raise ValueError(f"Unsupported condition: {condition}")
+        dur = max(3, min(15, int(sec)))
+        g_val = max(2, min(12, int(gain)))
+        ip = self._safe_clicker_ip()
+        url = f"http://{ip}/api/mic/record?sec={dur}&ch=2&gain={g_val}"
+        try:
+            with urllib.request.urlopen(url, timeout=float(dur) + 8.0) as resp:
+                wav_bytes = resp.read()
+        except Exception as exc:
+            raise RuntimeError(
+                f"Stereo capture failed from {ip} ({exc}) — confirm clicker is in Wi-Fi mode (Rev v3.4.1+)"
+            ) from exc
+
+        if len(wav_bytes) < 44 or wav_bytes[:4] != b"RIFF" or wav_bytes[8:12] != b"WAVE":
+            raise RuntimeError(f"Invalid WAV response from clicker ({len(wav_bytes)} bytes)")
+        n_ch = int.from_bytes(wav_bytes[22:24], "little")
+        if n_ch != 2:
+            raise RuntimeError(
+                f"Clicker returned {n_ch}-channel WAV (expected 2-ch stereo — flash Rev v3.4.1 first)"
+            )
+
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        stem = f"{ts}_{clean_lid}_{clean_cond}"
+        ab_dir = self.dual_mic_ab_dir
+        raw_path = ab_dir / f"{stem}.wav"
+        raw_path.write_bytes(wav_bytes)
+
+        stats = analyze_stereo_clip(
+            raw_path,
+            condition=clean_cond,
+            lid=clean_lid,
+            write_cleaned_wav=True,
+        )
+        stats["capturedAt"] = datetime.now().isoformat(timespec="seconds")
+        stats["gain"] = g_val
+        meta_path = ab_dir / f"{stem}.json"
+        meta_path.write_text(json.dumps(stats, indent=2), encoding="utf-8")
+        return {"ok": True, "clip": stats, **self.dual_mic_list_clips()}
+
+    def dual_mic_list_clips(self) -> dict[str, Any]:
+        """List saved dual-mic A/B stereo test clips (newest first) + per-lid summary."""
+        ab_dir = self.dual_mic_ab_dir
+        clips: list[dict[str, Any]] = []
+        meta_files = sorted(ab_dir.glob("*.json"), key=lambda p: p.name, reverse=True)
+        for mp in meta_files[:60]:
+            try:
+                data = json.loads(mp.read_text(encoding="utf-8"))
+                wav_name = str(data.get("file") or mp.with_suffix(".wav").name)
+                if not (ab_dir / wav_name).is_file():
+                    continue
+                clips.append(data)
+            except Exception:
+                continue
+        return {
+            "ok": True,
+            "dir": str(ab_dir),
+            "clips": clips,
+            "summary": summarize_ab_clips(clips),
+        }
+
+    def dual_mic_delete_clip(self, filename: str) -> dict[str, Any]:
+        """Delete a saved dual-mic A/B clip and its companion `_nlms.wav` & `.json`."""
+        clean = self._validate_ab_wav_name(filename)
+        ab_dir = self.dual_mic_ab_dir.resolve()
+        target = (ab_dir / clean).resolve()
+        if target.parent != ab_dir:
+            raise ValueError("Invalid path")
+        stem = target.stem[:-5] if target.stem.endswith("_nlms") else target.stem
+        deleted: list[str] = []
+        for cand in (ab_dir / f"{stem}.wav", ab_dir / f"{stem}_nlms.wav", ab_dir / f"{stem}.json"):
+            if cand.is_file():
+                cand.unlink()
+                deleted.append(cand.name)
+        return {"ok": True, "deleted": deleted, **self.dual_mic_list_clips()}
+
     def execute_espnow_voice_stream(
         self,
         stream_id: int,
@@ -15002,6 +15134,59 @@ DASHBOARD_HTML = """<!doctype html>
             <button class="btn sec sm" id="enQueueOtaBtn" type="button">Queue Wi-Fi OTA on Next Click</button>
             <button class="btn sec sm" id="enCopyMacBtn" type="button" disabled>Copy Receiver MAC</button>
             <button class="btn sec sm" id="enRefreshBtn" type="button">Refresh</button>
+          </div>
+        </div>
+
+        <div class="card" id="dualMicLabCard">
+          <h2>
+            <span>Dual-Mic A/B Acoustic Lab (D1 / D2 / D3 + NLMS)</span>
+            <span id="dmStatusBadge" class="pill">READY</span>
+          </h2>
+          <div style="color:var(--mut);font-size:12px;margin-bottom:8px">Capture 2-channel <code>16 kHz</code> stereo clips over Wi-Fi (<code>L = MK1 Mouth</code>, <code>R = MK2 Cancel</code>), inspect L/R dB separation &amp; <code>2–6 kHz</code> pod shadow, and compare Raw vs. NLMS-cancelled audio across printed lids.</div>
+          <div class="row" style="align-items:end;gap:8px;flex-wrap:wrap">
+            <div>
+              <label for="dmLidSel">Lid Geometry</label>
+              <select id="dmLidSel">
+                <option value="d1">D1 — Down &amp; Center (34.8 mm)</option>
+                <option value="d2">D2 — Down &amp; Out (40.0 mm)</option>
+                <option value="d3">D3 — Front Ambient (27.6 mm)</option>
+                <option value="single">Single — Control (L only)</option>
+              </select>
+            </div>
+            <div>
+              <label for="dmCondSel">Test Condition</label>
+              <select id="dmCondSel">
+                <option value="music_voice">Music + Talking</option>
+                <option value="music_only">Music Only (Room Cal)</option>
+                <option value="voice_only">Voice Only (Shadow Cal)</option>
+              </select>
+            </div>
+            <div style="width:90px">
+              <label for="dmSecInp">Sec (3–15)</label>
+              <input id="dmSecInp" type="number" min="3" max="15" value="8">
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button class="btn sec sm" id="dmCheckBtn" type="button">Check L/R Mics</button>
+              <button class="btn ok sm" id="dmCaptureBtn" type="button">Record Stereo Clip</button>
+            </div>
+          </div>
+          <div id="dmLiveBanner" style="margin-top:8px;font-size:12px;color:var(--mut)">Plug or flash <code>Rev v3.4.1+</code> over Wi-Fi, then click <b>Check L/R Mics</b> to verify both left &amp; right <code>INMP441</code> channels.</div>
+          <div id="dmSummaryRow" style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap"></div>
+          <div style="margin-top:10px;overflow-x:auto">
+            <table class="ck-log-tbl">
+              <thead>
+                <tr>
+                  <th>Clip</th>
+                  <th>Lid / Cond</th>
+                  <th>L / R dBFS</th>
+                  <th>Δ(L−R)</th>
+                  <th>2–6k Shdw</th>
+                  <th>NLMS Gain</th>
+                  <th>Listen / Del</th>
+                </tr>
+              </thead>
+              <tbody id="dmClipsBody"><tr><td colspan="7" style="color:var(--mut)">No stereo A/B clips recorded yet.</td></tr></tbody>
+            </table>
           </div>
         </div>
 
@@ -19438,6 +19623,124 @@ if ($('enApplyModeBtn')) $('enApplyModeBtn').onclick = async () => {
 };
 if ($('enRefreshBtn')) $('enRefreshBtn').onclick = () => { espnowState.dirtyMode = false; pollEspNowStatus(); };
 
+function renderDualMicLabUI(data) {
+  if (!data) return;
+  const sumEl = $('dmSummaryRow');
+  if (sumEl) {
+    const sum = data.summary || {};
+    const keys = Object.keys(sum);
+    if (!keys.length) {
+      sumEl.innerHTML = '';
+    } else {
+      sumEl.innerHTML = keys.map(k => {
+        const s = sum[k];
+        return `<div class="pill" style="font-family:ui-monospace,Consolas,monospace;font-size:11px;padding:4px 8px"><b>${escHtml(k.toUpperCase())}</b> (${s.count}): Δ=${s.avgDeltaLRDb >= 0 ? '+' : ''}${s.avgDeltaLRDb}dB · 2-6k=${s.avgHfShadow2to6kDb >= 0 ? '+' : ''}${s.avgHfShadow2to6kDb}dB · Coh=${s.avgLowNoiseCoherence} · NLMS=${s.avgNlmsNoiseGainDb >= 0 ? '+' : ''}${s.avgNlmsNoiseGainDb}dB</div>`;
+      }).join('');
+    }
+  }
+  const body = $('dmClipsBody');
+  if (!body) return;
+  const clips = Array.isArray(data.clips) ? data.clips : [];
+  if (!clips.length) {
+    body.innerHTML = '<tr><td colspan="7" style="color:var(--mut)">No stereo A/B clips recorded yet.</td></tr>';
+    return;
+  }
+  body.innerHTML = clips.map(c => {
+    const rawUrl = `/api/clicker/dual-mic/audio/${encodeURIComponent(c.file)}`;
+    const nlmsUrl = c.cleanedFile ? `/api/clicker/dual-mic/audio/${encodeURIComponent(c.cleanedFile)}` : '';
+    const nlmsBtn = nlmsUrl ? `<a class="btn ok sm" href="${nlmsUrl}" target="_blank" title="Play NLMS cancelled WAV">NLMS</a>` : '';
+    const rWarn = c.rightActive ? '' : ' <span style="color:var(--amber)">(R silent)</span>';
+    return `<tr>
+      <td style="font-family:ui-monospace,Consolas,monospace;font-size:11px">${escHtml(c.file)} (${Number(c.durationSec || 0).toFixed(1)}s)</td>
+      <td><b>${escHtml((c.lid || '?').toUpperCase())}</b> · ${escHtml(c.condition || '')}</td>
+      <td style="font-family:ui-monospace,Consolas,monospace">${Number(c.leftRmsDbfs || -90).toFixed(1)} / ${Number(c.rightRmsDbfs || -90).toFixed(1)}${rWarn}</td>
+      <td style="font-family:ui-monospace,Consolas,monospace">${Number(c.deltaLRDb || 0) >= 0 ? '+' : ''}${Number(c.deltaLRDb || 0).toFixed(1)} dB</td>
+      <td style="font-family:ui-monospace,Consolas,monospace">${Number(c.hfShadow2to6kDb || 0) >= 0 ? '+' : ''}${Number(c.hfShadow2to6kDb || 0).toFixed(1)} dB</td>
+      <td style="font-family:ui-monospace,Consolas,monospace;font-weight:700">${Number(c.nlmsNoiseGainDb || 0) >= 0 ? '+' : ''}${Number(c.nlmsNoiseGainDb || 0).toFixed(1)} dB</td>
+      <td style="white-space:nowrap;display:flex;gap:4px">
+        <a class="btn sec sm" href="${rawUrl}" target="_blank" title="Play raw stereo L/R WAV">Raw</a>
+        ${nlmsBtn}
+        <button class="btn sec sm" type="button" onclick="deleteDualMicClip('${escHtml(c.file)}')" title="Delete clip">×</button>
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+async function refreshDualMicLab() {
+  try {
+    const r = await fetch('/api/clicker/dual-mic/clips', { cache: 'no-store' }).then(x => x.json());
+    if (r && r.ok) renderDualMicLabUI(r);
+  } catch {}
+}
+
+window.deleteDualMicClip = async (file) => {
+  try {
+    const r = await fetch(`/api/clicker/dual-mic/clips/${encodeURIComponent(file)}`, { method: 'DELETE' }).then(x => x.json());
+    if (r && r.ok) {
+      renderDualMicLabUI(r);
+      showToast('Deleted stereo test clip', 'ok');
+    }
+  } catch {
+    showToast('Delete failed', 'err');
+  }
+};
+
+if ($('dmCheckBtn')) $('dmCheckBtn').onclick = async () => {
+  const btn = $('dmCheckBtn');
+  setBtnFeedback(btn, 'saving', 'Checking…');
+  try {
+    const r = await fetch('/api/clicker/dual-mic/check', { cache: 'no-store' }).then(x => x.json());
+    const badge = $('dmStatusBadge');
+    const note = $('dmLiveBanner');
+    if (r && r.ok) {
+      if (badge) {
+        badge.textContent = (r.left_ok && r.right_ok) ? 'L + R OK' : String(r.status || 'PARTIAL').toUpperCase();
+        badge.className = (r.left_ok && r.right_ok) ? 'pill ok' : 'pill warn';
+      }
+      if (note) {
+        note.textContent = `L=${Number(r.left_rms_dbfs).toFixed(1)} dBFS (${r.left_nonzero_pct}% active) · R=${Number(r.right_rms_dbfs).toFixed(1)} dBFS (${r.right_nonzero_pct}% active) · Δ(L−R)=${Number(r.delta_db) >= 0 ? '+' : ''}${Number(r.delta_db).toFixed(1)} dB`;
+      }
+      setBtnFeedback(btn, 'saved', r.right_ok ? '✓ L+R OK' : 'L Only', 2200);
+    } else {
+      if (badge) { badge.textContent = 'OFFLINE'; badge.className = 'pill warn'; }
+      if (note) note.textContent = (r && r.error) || 'Clicker offline on Wi-Fi';
+      setBtnFeedback(btn, 'save-err', '✗ Offline', 2200);
+    }
+  } catch {
+    setBtnFeedback(btn, 'save-err', '✗ Error', 2000);
+  }
+};
+
+if ($('dmCaptureBtn')) $('dmCaptureBtn').onclick = async () => {
+  const btn = $('dmCaptureBtn');
+  const lid = ($('dmLidSel') && $('dmLidSel').value) || 'd1';
+  const condition = ($('dmCondSel') && $('dmCondSel').value) || 'music_voice';
+  const sec = Number(($('dmSecInp') && $('dmSecInp').value) || 8);
+  setBtnFeedback(btn, 'saving', `Recording ${sec}s…`);
+  try {
+    const r = await fetch('/api/clicker/dual-mic/capture', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lid, condition, sec, gain: 8 }),
+    }).then(x => x.json());
+    if (r && r.ok) {
+      renderDualMicLabUI(r);
+      const c = r.clip || {};
+      if ($('dmLiveBanner')) {
+        $('dmLiveBanner').textContent = `Saved ${c.file}: Δ(L−R)=${c.deltaLRDb >= 0 ? '+' : ''}${c.deltaLRDb} dB · 2–6k Shadow=${c.hfShadow2to6kDb >= 0 ? '+' : ''}${c.hfShadow2to6kDb} dB · NLMS Gain=${c.nlmsNoiseGainDb >= 0 ? '+' : ''}${c.nlmsNoiseGainDb} dB`;
+      }
+      setBtnFeedback(btn, 'saved', '✓ Captured', 2000);
+      showToast(`Captured ${c.file} (NLMS +${c.nlmsNoiseGainDb} dB)`, 'ok');
+    } else {
+      setBtnFeedback(btn, 'save-err', '✗ Failed', 2200);
+      showToast((r && r.error) || 'Stereo capture failed', 'err');
+    }
+  } catch {
+    setBtnFeedback(btn, 'save-err', '✗ Failed', 2200);
+    showToast('Stereo capture failed', 'err');
+  }
+};
+
 async function pollClickerBatteryLog() {
   try {
     const r = await fetch(`/api/clicker/battery-log?hours=${encodeURIComponent(ckBattState.hours)}&limit=1000`, { cache: 'no-store' }).then(x => x.json());
@@ -21228,6 +21531,7 @@ function navigatePage(pageId, pushHash = true) {
   } else if (next === 'clicker') {
     pollBtButtonStatus();
     pollEspNowStatus();
+    refreshDualMicLab();
     requestAnimationFrame(() => {
       drawClickerBatteryChart();
       pollClickerBatteryLog();
@@ -26255,6 +26559,54 @@ def create_app(service: ArmoryCamService) -> Flask:
         except ValueError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
         return jsonify(res)
+
+    @app.get("/api/clicker/dual-mic/check")
+    def api_clicker_dual_mic_check() -> Response:
+        res = service.dual_mic_check()
+        resp = jsonify(res)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.get("/api/clicker/dual-mic/clips")
+    def api_clicker_dual_mic_clips() -> Response:
+        resp = jsonify(service.dual_mic_list_clips())
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.post("/api/clicker/dual-mic/capture")
+    def api_clicker_dual_mic_capture() -> Response:
+        body = request.get_json(silent=True) or {}
+        try:
+            res = service.dual_mic_capture(
+                lid=str(body.get("lid") or "d1"),
+                condition=str(body.get("condition") or "music_voice"),
+                sec=int(body.get("sec") or 8),
+                gain=int(body.get("gain") or 8),
+            )
+            return jsonify(res)
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 502
+
+    @app.get("/api/clicker/dual-mic/audio/<path:filename>")
+    def api_clicker_dual_mic_audio(filename: str) -> Response:
+        try:
+            clean = service._validate_ab_wav_name(filename)
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        ab_dir = service.dual_mic_ab_dir.resolve()
+        target = (ab_dir / clean).resolve()
+        if target.parent != ab_dir or not target.is_file():
+            return jsonify({"ok": False, "error": "Clip not found"}), 404
+        return send_file(target, mimetype="audio/wav", as_attachment=False, download_name=clean)
+
+    @app.delete("/api/clicker/dual-mic/clips/<path:filename>")
+    def api_clicker_dual_mic_delete(filename: str) -> Response:
+        try:
+            return jsonify(service.dual_mic_delete_clip(filename))
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
 
     @app.post("/api/bt-button/config")
     def api_bt_button_config() -> Response:
