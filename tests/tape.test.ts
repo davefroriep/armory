@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../src/lifts/store', () => ({
@@ -51,6 +53,7 @@ import {
   pickCandidateForSet,
   pickNearestBurstIndex,
   resolveClipSoundState,
+  resolveStagePlaySource,
   shortCamLabel,
   tapeDaysRemaining,
 } from '../src/lifts/tape';
@@ -1087,5 +1090,54 @@ describe('tape linking & scrubbing helpers', () => {
       outMs: 220_000,
       cursorMs: 220_000,
     });
+  });
+
+  it('resolves stage play source (instant saved orphan vs trimmed tape stream) and wires native proxy', () => {
+    const orphan = {
+      camera: 'Smith Wide',
+      lanUrl: '/clips/2026-12-04/Pull-Up_175621.mp4',
+      hasAudio: true,
+    };
+    expect(resolveStagePlaySource({
+      selectedCam: 'smith wide',
+      orphan,
+      selectionEdited: false,
+    })).toEqual({
+      kind: 'saved',
+      lanUrl: '/clips/2026-12-04/Pull-Up_175621.mp4',
+      hasAudio: true,
+    });
+
+    expect(resolveStagePlaySource({
+      selectedCam: 'Smith Wide',
+      orphan: { ...orphan, hasAudio: false },
+      selectionEdited: false,
+    })).toEqual({
+      kind: 'saved',
+      lanUrl: '/clips/2026-12-04/Pull-Up_175621.mp4',
+      hasAudio: false,
+    });
+
+    // Edited window, camera mismatch, missing orphan, or forced tape fallback -> tape stream
+    expect(resolveStagePlaySource({ selectedCam: 'Smith Wide', orphan, selectionEdited: true })).toEqual({ kind: 'tape' });
+    expect(resolveStagePlaySource({ selectedCam: 'Rack Cam', orphan, selectionEdited: false })).toEqual({ kind: 'tape' });
+    expect(resolveStagePlaySource({ selectedCam: 'Smith Wide', orphan: null, selectionEdited: false })).toEqual({ kind: 'tape' });
+    expect(resolveStagePlaySource({ selectedCam: 'Smith Wide', orphan, selectionEdited: false, forceTape: true })).toEqual({ kind: 'tape' });
+
+    // Regression guard: native APK WebView (https://localhost) must proxy LAN HTTP streams through LocalMediaServer
+    const videoSrc = readFileSync(resolve(process.cwd(), 'src/ui/lifts/video.ts'), 'utf8');
+    const stagePlayBlock = videoSrc.slice(videoSrc.indexOf('const startStagePlay'), videoSrc.indexOf('const requestImmediateScrubFrame'));
+    expect(stagePlayBlock).toContain('getPlayableNativeVideoUrl');
+    expect(stagePlayBlock).toContain('resolveStagePlaySource');
+
+    const compareBlock = videoSrc.slice(videoSrc.indexOf('const resolvePlayUrl = async'), videoSrc.indexOf('const leftInfo ='));
+    expect(compareBlock).toContain('getPlayableNativeVideoUrl');
+
+    const localMediaSrc = readFileSync(
+      resolve(process.cwd(), 'android/app/src/main/java/com/froriep/armoryfit/LocalMediaServer.java'),
+      'utf8',
+    );
+    expect(localMediaSrc).toContain('headersSent');
+    expect(localMediaSrc).toContain('out.flush()');
   });
 });

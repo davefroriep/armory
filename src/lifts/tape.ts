@@ -999,3 +999,25 @@ export function dragScrubTrimHandle(
   const nextOut = Math.min(Math.min(hi, clampedIn + 120_000), Math.max(cur, clampedIn + 3_000));
   return { inMs: clampedIn, outMs: nextOut, cursorMs: nextOut };
 }
+
+export type StagePlaySource =
+  | { kind: 'saved'; lanUrl: string; hasAudio: boolean }
+  | { kind: 'tape' };
+
+/** Chooses instant saved-orphan MP4 playback when unedited & camera-matched, otherwise live fMP4 tape streaming. */
+export function resolveStagePlaySource(opts: {
+  selectedCam: string;
+  orphan: Pick<GymCamSavedClip, 'camera' | 'lanUrl' | 'hasAudio'> | null;
+  selectionEdited: boolean;
+  forceTape?: boolean;
+}): StagePlaySource {
+  if (
+    !opts.forceTape
+    && !opts.selectionEdited
+    && opts.orphan?.lanUrl
+    && (opts.orphan.camera || '').trim().toLowerCase() === opts.selectedCam.trim().toLowerCase()
+  ) {
+    return { kind: 'saved', lanUrl: opts.orphan.lanUrl, hasAudio: !!opts.orphan.hasAudio };
+  }
+  return { kind: 'tape' };
+}

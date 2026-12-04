@@ -466,7 +466,7 @@ body.dock-open .restbar { bottom: calc(63px + var(--sab)); }
 .vburst-fill { position: absolute; inset: 0 auto 0 0; background: var(--blue); pointer-events: none; }
 .vscrub-stage { position: relative; width: 100%; height: 29dvh; min-height: 170px; max-height: 235px; border-radius: 10px; background: #000; border: 1px solid var(--line); overflow: hidden; display: flex; align-items: center; justify-content: center; }
 .vscrub-img { max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; display: block; }
-.vscrub-spin { position: absolute; font-size: .8rem; color: var(--mut); font-weight: 700; }
+.vscrub-spin { position: absolute; font-size: .8rem; color: var(--mut); font-weight: 700; pointer-events: none; z-index: 2; }
 .vscrub-ov { position: absolute; top: 8px; padding: 3px 8px; border-radius: 999px; background: rgba(7, 11, 18, .78); border: 1px solid rgba(255, 255, 255, .14); font-size: .72rem; font-weight: 800; font-variant-numeric: tabular-nums; color: #f2f6fc; pointer-events: none; }
 .vscrub-ov.l { left: 8px; }
 .vscrub-ov.r { right: 8px; }
@@ -492,7 +492,7 @@ body.dock-open .restbar { bottom: calc(63px + var(--sab)); }
 .vscrub-sum { text-align: center; font-size: .78rem; color: var(--mut); font-variant-numeric: tabular-nums; }
 .vtl-bracket { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: 10px; background: rgba(56, 189, 248, .12); border: 1px solid rgba(56, 189, 248, .35); font-size: .74rem; font-weight: 800; color: #bae6fd; font-variant-numeric: tabular-nums; }
 .vtl-bracket small { font-size: .68rem; font-weight: 700; color: var(--mut); white-space: nowrap; }
-.vtl-stage-play { position: absolute; bottom: 8px; left: 8px; height: 30px; padding: 0 11px; border-radius: 999px; background: rgba(7, 11, 18, .86); border: 1px solid rgba(255, 255, 255, .24); color: #fff; font-size: .74rem; font-weight: 800; display: inline-flex; align-items: center; gap: 5px; z-index: 3; }
+.vtl-stage-play { position: absolute; bottom: 8px; left: 8px; min-height: 34px; padding: 0 13px; border-radius: 999px; background: rgba(7, 11, 18, .86); border: 1px solid rgba(255, 255, 255, .24); color: #fff; font-size: .74rem; font-weight: 800; display: inline-flex; align-items: center; gap: 5px; z-index: 3; }
 .vtl-stage-play.on { background: var(--blue); border-color: var(--blue); color: #00131f; }
 .vtl-stage-spd { position: absolute; bottom: 8px; right: 8px; z-index: 3; }
 .vtl-rail { position: relative; height: 84px; border-radius: 12px; background: #070b12; border: 1px solid var(--line); overflow: hidden; cursor: ew-resize; touch-action: none; user-select: none; }

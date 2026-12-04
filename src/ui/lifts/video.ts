@@ -16,7 +16,7 @@ import {
   applyClipMarker, buildCoachAngleOptions, buildTimelineCandidates, computeClipZoomWindow,
   computeScrubWindow, computeSetBracketContext, dragScrubTrimHandle, findNearestFrameIndex,
   fmtRelativeToCheck, isTapeWithinRetention, nextRecordedView, orderedRecordedViews,
-  orderSheetCameras, resolveClipSoundState, shortCamLabel, tapeDaysRemaining,
+  orderSheetCameras, resolveClipSoundState, resolveStagePlaySource, shortCamLabel, tapeDaysRemaining,
   type SetBracketContext, type TimelineCandidate,
 } from '../../lifts/tape';
 import {
@@ -734,7 +734,9 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
   let immediateFrameAbort: AbortController | null = null;
 
   let stagePlaying = false;
+  let playGen = 0;
   let playStreamId = '';
+  let stageHasEmbeddedAudio = false;
   let playSpeed = 1;
   let previewAudioOn = false;
   let saveWithSound = true;
@@ -866,12 +868,18 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
   let sh: ReturnType<typeof openSheet>;
 
   const stopStagePlay = (notifyServer = true): void => {
+    playGen++;
     const oldSid = playStreamId;
     playStreamId = '';
     stagePlaying = false;
+    stageHasEmbeddedAudio = false;
     stopPreviewAudio(false);
     const v = sh?.body.querySelector<HTMLVideoElement>('#vtlVid');
     if (v) {
+      v.onplaying = null;
+      v.ontimeupdate = null;
+      v.onended = null;
+      v.onerror = null;
       try {
         v.pause();
         v.removeAttribute('src');
@@ -960,7 +968,7 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
     lastPackIdx = -1;
   };
 
-  const startStagePlay = (): void => {
+  const startStagePlay = async (forceTape = false): Promise<void> => {
     if (!selectedCam || !minMs || !maxMs || outMs <= inMs) return;
     const vid = sh.body.querySelector<HTMLVideoElement>('#vtlVid');
     const img = sh.body.querySelector<HTMLImageElement>('#vscrubImg');
@@ -968,52 +976,114 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
     const playBtn = sh.body.querySelector<HTMLButtonElement>('[data-splay]');
     if (!vid) return;
 
+    const gen = ++playGen;
     const oldSid = playStreamId;
+    playStreamId = '';
     if (oldSid) void gymCam.stopTapeStream(oldSid);
-    const newSid = `vtl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    playStreamId = newSid;
-    stagePlaying = true;
-    const totalSec = Math.max(3, Math.round((outMs - inMs) / 1000));
-    const url = gymCam.tapeStreamUrl(sid, selectedCam, inMs, {
-      maxSec: Math.max(15, Math.min(300, totalSec + 4)),
-      streamId: newSid,
-      audio: previewAudioOn,
+
+    const srcSpec = resolveStagePlaySource({
+      selectedCam,
+      orphan: activeOrphanClip(),
+      selectionEdited,
+      forceTape,
     });
+    stagePlaying = true;
+    stageHasEmbeddedAudio = srcSpec.kind === 'saved' && srcSpec.hasAudio;
+
     if (playBtn) {
       playBtn.classList.add('on');
       playBtn.textContent = '⏸ Scrub';
     }
     if (spin) {
       spin.hidden = false;
-      spin.textContent = 'Streaming selection…';
+      spin.textContent = srcSpec.kind === 'saved' ? 'Loading clip…' : 'Streaming selection…';
     }
     if (img) img.hidden = true;
     vid.hidden = false;
-    vid.muted = true;
-    vid.playbackRate = playSpeed;
-    vid.src = url;
-    vid.load();
-    void vid.play().catch(() => {});
-    if (previewAudioOn) playPreviewAudioRange(inMs, outMs, inMs);
 
+    const totalSec = Math.max(3, Math.round((outMs - inMs) / 1000));
+    let newSid = '';
+    let rawUrl = '';
+    if (srcSpec.kind === 'saved') {
+      rawUrl = gymCam.resolveLanUrl(srcSpec.lanUrl);
+    } else {
+      newSid = `vtl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      playStreamId = newSid;
+      rawUrl = gymCam.tapeStreamUrl(sid, selectedCam, inMs, {
+        maxSec: Math.max(15, Math.min(300, totalSec + 4)),
+        streamId: newSid,
+        audio: false,
+      });
+    }
+    if (!rawUrl) {
+      stopStagePlay(true);
+      paintScrubFrameLocal();
+      toast('Preview URL unavailable');
+      return;
+    }
+
+    const proxied = isNative() ? await getPlayableNativeVideoUrl(rawUrl, 'video/mp4') : null;
+    if (gen !== playGen || !stagePlaying || !sh.el.isConnected) {
+      if (newSid) void gymCam.stopTapeStream(newSid);
+      return;
+    }
+    const playUrl = proxied || rawUrl;
+
+    let restarting = false;
     vid.onplaying = () => {
+      if (gen !== playGen || !stagePlaying) return;
       if (spin) spin.hidden = true;
       vid.playbackRate = playSpeed;
       if (previewAudioEl) previewAudioEl.playbackRate = playSpeed;
     };
     vid.ontimeupdate = () => {
-      if (!stagePlaying) return;
+      if (gen !== playGen || !stagePlaying) return;
       const cur = clamp(inMs + Math.round((vid.currentTime || 0) * 1000), inMs, outMs);
       cursorMs = cur;
       paintSelectionDomOnly();
-      if (cur >= outMs - 180) {
-        startStagePlay();
+      if (srcSpec.kind === 'tape' && !restarting && cur >= outMs - 180) {
+        restarting = true;
+        void startStagePlay(forceTape);
+      }
+    };
+    vid.onended = () => {
+      if (gen !== playGen || !stagePlaying) return;
+      if (srcSpec.kind === 'saved') {
+        vid.currentTime = 0;
+        void vid.play().catch(() => {});
+      } else if (!restarting) {
+        restarting = true;
+        void startStagePlay(forceTape);
       }
     };
     vid.onerror = () => {
-      if (stagePlaying) stopStagePlay(true);
+      if (gen !== playGen || !stagePlaying) return;
+      if (srcSpec.kind === 'saved' && !forceTape) {
+        void startStagePlay(true);
+        return;
+      }
+      stopStagePlay(true);
       paintScrubFrameLocal();
+      toast('Could not play clip preview from Gym Cam');
     };
+
+    if (stageHasEmbeddedAudio) {
+      vid.muted = !previewAudioOn;
+      stopPreviewAudio(false);
+    } else {
+      vid.muted = true;
+      if (previewAudioOn) playPreviewAudioRange(inMs, outMs, inMs);
+    }
+    vid.playbackRate = playSpeed;
+    vid.src = playUrl;
+    vid.load();
+    void vid.play().catch((err) => {
+      if (gen !== playGen || !stagePlaying) return;
+      if (!vid.muted && (err as { name?: string } | null)?.name === 'NotAllowedError') {
+        vid.muted = true;
+        void vid.play().catch(() => {});
+      }
+    });
   };
 
   const requestImmediateScrubFrame = (camReq: string, targetMs: number): void => {
@@ -1546,7 +1616,7 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
         stopStagePlay(true);
         paintScrubFrameLocal();
       } else {
-        startStagePlay();
+        void startStagePlay();
       }
       return;
     }
@@ -1789,6 +1859,12 @@ export async function openSetVideoSheet(t: VideoTarget, setLabel: string): Promi
       previewAudioOn = inp.checked;
       const lbtn = sh.body.querySelector<HTMLButtonElement>('[data-slisten]');
       if (lbtn) lbtn.hidden = !previewAudioOn;
+      if (stagePlaying && stageHasEmbeddedAudio) {
+        const vid = sh.body.querySelector<HTMLVideoElement>('#vtlVid');
+        if (vid) vid.muted = !previewAudioOn;
+        stopPreviewAudio(false);
+        return;
+      }
       if (!previewAudioOn) {
         stopPreviewAudio(false);
       } else if (stagePlaying) {
@@ -2173,7 +2249,14 @@ export async function openCompareVideoSheet(
       const nat = await getPlayableNativeVideoUrl(vm.uri, vm.mime);
       if (nat) return nat;
     }
-    if (vm.lanUrl) return gymCam.resolveLanUrl(vm.lanUrl);
+    if (vm.lanUrl) {
+      const absUrl = gymCam.resolveLanUrl(vm.lanUrl);
+      if (isNative() && absUrl) {
+        const nat = await getPlayableNativeVideoUrl(absUrl, vm.mime || 'video/mp4');
+        if (nat) return nat;
+      }
+      return absUrl;
+    }
     return '';
   };
 

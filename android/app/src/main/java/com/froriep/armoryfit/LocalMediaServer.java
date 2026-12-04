@@ -19,6 +19,7 @@ import java.net.Socket;
 import java.net.URI;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -51,6 +52,7 @@ final class LocalMediaServer {
 
     private static final ConcurrentHashMap<String, Entry> tokens = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, String> uriToToken = new ConcurrentHashMap<>();
+    private static final ArrayDeque<String> tokenOrder = new ArrayDeque<>();
 
     private LocalMediaServer() {}
 
@@ -65,6 +67,12 @@ final class LocalMediaServer {
             tok = UUID.randomUUID().toString().replace("-", "");
             tokens.put(tok, new Entry(uri, (mime != null && !mime.isEmpty()) ? mime : "video/mp4"));
             uriToToken.put(key, tok);
+            tokenOrder.addLast(key);
+            while (tokens.size() > 256 && !tokenOrder.isEmpty()) {
+                String oldKey = tokenOrder.removeFirst();
+                String oldTok = uriToToken.remove(oldKey);
+                if (oldTok != null) tokens.remove(oldTok);
+            }
         }
         return "http://127.0.0.1:" + boundPort + "/media/" + tok + ".mp4";
     }
@@ -101,6 +109,7 @@ final class LocalMediaServer {
         }
         tokens.clear();
         uriToToken.clear();
+        tokenOrder.clear();
     }
 
     private static void acceptLoop(ServerSocket ss) {
@@ -262,12 +271,13 @@ final class LocalMediaServer {
 
     private static void proxyHttp(String targetUrl, String fallbackMime, String method, String rangeHdr, OutputStream out) throws IOException {
         HttpURLConnection conn = null;
+        boolean headersSent = false;
         try {
             URL url = URI.create(targetUrl).toURL();
             conn = (HttpURLConnection) url.openConnection();
             conn.setInstanceFollowRedirects(true);
-            conn.setConnectTimeout(4_000);
-            conn.setReadTimeout(15_000);
+            conn.setConnectTimeout(5_000);
+            conn.setReadTimeout(30_000);
             conn.setRequestMethod(method);
             if (rangeHdr != null && !rangeHdr.isEmpty()) {
                 conn.setRequestProperty("Range", rangeHdr);
@@ -296,22 +306,29 @@ final class LocalMediaServer {
             hdr.append("Access-Control-Allow-Origin: *\r\n");
             hdr.append("Connection: close\r\n\r\n");
             out.write(hdr.toString().getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            headersSent = true;
 
             if ("GET".equals(method)) {
                 InputStream bodyIn = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream();
                 if (bodyIn != null) {
                     try (InputStream is = bodyIn) {
-                        byte[] buf = new byte[65_536];
+                        byte[] buf = new byte[32_768];
                         int n;
                         while ((n = is.read(buf)) >= 0) {
-                            out.write(buf, 0, n);
+                            if (n > 0) {
+                                out.write(buf, 0, n);
+                                out.flush();
+                            }
                         }
                     }
                 }
             }
             out.flush();
         } catch (IOException e) {
-            sendEmpty(out, 502, "Bad Gateway", null);
+            if (!headersSent) {
+                sendEmpty(out, 502, "Bad Gateway", null);
+            }
         } finally {
             if (conn != null) conn.disconnect();
         }
