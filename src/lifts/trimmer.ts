@@ -215,3 +215,32 @@ export function stepLockedCompareTimes(opts: {
     nextB: roundMs(clamp(opts.curB + delta, 0, limB)),
   };
 }
+
+export type TrimBarAction = { kind: 'start' | 'end'; label: string; timeSec: number } | null;
+
+/** Contextual Set Start / Set End confirmation action shown below the trim bar after dragging a handle. */
+export function resolveTrimBarAction(opts: {
+  editMode: boolean;
+  pendingEdge: 'in' | 'out' | null;
+  start: number;
+  end: number;
+}): TrimBarAction {
+  if (!opts.editMode || !opts.pendingEdge) return null;
+  if (opts.pendingEdge === 'in') {
+    return { kind: 'start', label: `Set Start · ${fmtPreciseTime(opts.start)}`, timeSec: opts.start };
+  }
+  return { kind: 'end', label: `Set End · ${fmtPreciseTime(opts.end)}`, timeSec: opts.end };
+}
+
+/** Discard unconfirmed handle drags back to the persisted trim window. */
+export function revertUnsavedTrim(st: TrimState): TrimState {
+  const start = clamp(st.savedStart, 0, st.dur);
+  const end = clamp(st.savedEnd, start, st.dur);
+  return {
+    ...st,
+    start,
+    end,
+    playhead: clamp(st.playhead, start, end),
+    focus: 'playhead',
+  };
+}

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { ALERT_SAMPLE_RATE, ALERT_SPECS, encodeWav, synthesizeBellPcm } from '../src/audio/audio';
 import { parentHash } from '../src/nav';
@@ -19,7 +21,8 @@ import {
 } from '../src/lifts/mp4';
 import {
   computeCompareSyncWindow, computeTrimViewport, createTrimState, dragTrimHandle, fmtPreciseTime,
-  isTrimDirty, isTrimmed, jogTrimDelta, MIN_TRIM_SPAN_SEC, resolvePlayStart, stepLockedCompareTimes, stepTrimFrames,
+  isTrimDirty, isTrimmed, jogTrimDelta, MIN_TRIM_SPAN_SEC, resolvePlayStart, resolveTrimBarAction,
+  revertUnsavedTrim, stepLockedCompareTimes, stepTrimFrames,
 } from '../src/lifts/trimmer';
 import { EQUIPS, GROUPS } from '../src/lifts/muscles';
 import { PHASE1_EXERCISE_CAMS, PHASE1_ROUTINES, SEED_EX_ROWS, matchRoutineByTitle } from '../src/lifts/seed';
@@ -454,6 +457,36 @@ describe('precision active-edge trimmer', () => {
     expect(computeTrimViewport(nearEdge, true)).toEqual({ start: 0, end: 8.64, zoomed: true });
     const mostlyKept = dragTrimHandle(dragTrimHandle(longFull, 'in', 2), 'out', 58);
     expect(computeTrimViewport(mostlyKept, true)).toEqual({ start: 0, end: 60, zoomed: false });
+  });
+
+  it('resolves contextual Set Start / Set End bar actions and reverts unconfirmed trims cleanly', () => {
+    expect(resolveTrimBarAction({ editMode: false, pendingEdge: 'in', start: 4.5, end: 18 })).toBeNull();
+    expect(resolveTrimBarAction({ editMode: true, pendingEdge: null, start: 4.5, end: 18 })).toBeNull();
+    expect(resolveTrimBarAction({ editMode: true, pendingEdge: 'in', start: 4.5, end: 18 })).toEqual({
+      kind: 'start',
+      label: 'Set Start · 0:04.50',
+      timeSec: 4.5,
+    });
+    expect(resolveTrimBarAction({ editMode: true, pendingEdge: 'out', start: 4.5, end: 15.25 })).toEqual({
+      kind: 'end',
+      label: 'Set End · 0:15.25',
+      timeSec: 15.25,
+    });
+
+    const saved = createTrimState(30, 5, 22);
+    const dragged = dragTrimHandle(dragTrimHandle(saved, 'in', 9), 'out', 14);
+    expect(isTrimDirty(dragged)).toBe(true);
+    const reverted = revertUnsavedTrim(dragged);
+    expect(reverted.start).toBe(5);
+    expect(reverted.end).toBe(22);
+    expect(reverted.focus).toBe('playhead');
+    expect(isTrimDirty(reverted)).toBe(false);
+
+    // Regression guard: Edit toggle must control yellow trim visibility without getting stuck on dirty
+    const videoSrc = readFileSync(resolve(process.cwd(), 'src/ui/lifts/video.ts'), 'utf8');
+    expect(videoSrc).toContain('const showTrimControls = editMode;');
+    expect(videoSrc).not.toContain('const showTrimControls = editMode || dirty;');
+    expect(videoSrc).toContain('data-vtrim-confirm');
   });
 });
 

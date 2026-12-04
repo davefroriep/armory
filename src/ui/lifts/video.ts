@@ -21,7 +21,8 @@ import {
 } from '../../lifts/tape';
 import {
   computeCompareSyncWindow, computeTrimViewport, createTrimState, dragTrimHandle, fmtPreciseTime,
-  FRAME_FPS, isTrimDirty, isTrimmed, resolvePlayStart, roundMs, stepLockedCompareTimes, stepTrimFrames,
+  FRAME_FPS, isTrimDirty, isTrimmed, resolvePlayStart, resolveTrimBarAction, revertUnsavedTrim,
+  roundMs, stepLockedCompareTimes, stepTrimFrames,
   type CompareFocus, type TrimFocus, type TrimState, type TrimViewport,
 } from '../../lifts/trimmer';
 import type { LiftSession, LiftSet, SessionEx, VideoMeta } from '../../lifts/types';
@@ -2912,6 +2913,9 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
   let railView: TrimViewport = computeTrimViewport(st, railZoomed);
   let speed = 1;
   let editMode = false;
+  let pendingEdge: 'in' | 'out' | null = null;
+  let startConfirmed = false;
+  let saveTrimBusy = false;
   let setEditOpen = false;
   let shareOpen = false;
   let uiTicker: ReturnType<typeof setInterval> | null = null;
@@ -3080,6 +3084,9 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
          </div>
        </div>
        <div class="vp-edges" id="vpEdges" hidden><span id="vpEdgeL"></span><span id="vpEdgeR"></span></div>
+       <div class="vp-trim-confirm" id="vpTrimConfirm" hidden>
+         <button class="vp-tconfirm-btn" type="button" id="vpTrimConfirmBtn" data-vtrim-confirm="start">Set Start</button>
+       </div>
        <div class="vp-step-row">
          <button class="vp-btn step" type="button" data-vstep="-5">−5f</button>
          <button class="vp-btn step" type="button" data-vstep="-1">−1f</button>
@@ -3549,7 +3556,7 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     const inH = q('#vpInH');
     const outH = q('#vpOutH');
     const playBtn = q('[data-vplay]');
-    const showTrimControls = editMode || dirty;
+    const showTrimControls = editMode;
 
     if (timeEl) timeEl.textContent = `${fmtPreciseTime(cur)} / ${fmtPreciseTime(total)}`;
     if (frameEl) frameEl.textContent = `f ${Math.round(cur * FRAME_FPS)}`;
@@ -3587,9 +3594,21 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
       const edgesEl = q('#vpEdges');
       const edgeL = q('#vpEdgeL');
       const edgeR = q('#vpEdgeR');
-      if (edgesEl) edgesEl.hidden = !railView.zoomed;
+      if (edgesEl) edgesEl.hidden = !showTrimControls || !railView.zoomed;
       if (edgeL) edgeL.textContent = fmtPreciseTime(vStart);
       if (edgeR) edgeR.textContent = fmtPreciseTime(vEnd);
+    }
+
+    const confirmBox = q('#vpTrimConfirm');
+    const confirmBtn = q<HTMLButtonElement>('#vpTrimConfirmBtn');
+    const barAct = resolveTrimBarAction({ editMode, pendingEdge, start: st.start, end: st.end });
+    if (confirmBox && confirmBtn) {
+      confirmBox.hidden = !barAct;
+      if (barAct) {
+        confirmBtn.dataset.vtrimConfirm = barAct.kind;
+        confirmBtn.textContent = barAct.label;
+        confirmBtn.disabled = saveTrimBusy;
+      }
     }
 
     if (playBtn) playBtn.textContent = vid.paused ? '▶' : '⏸';
@@ -3870,9 +3889,11 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
       const rect = trackEl.getBoundingClientRect();
       const { vStart, vSpan } = viewBounds();
       if (mode === 'in') {
+        pendingEdge = 'in';
         dragGrabOffsetPx = e.clientX - (rect.left + ((st.start - vStart) / vSpan) * rect.width);
         st = { ...st, focus: 'in', playhead: st.start };
       } else if (mode === 'out') {
+        pendingEdge = 'out';
         dragGrabOffsetPx = e.clientX - (rect.left + ((st.end - vStart) / vSpan) * rect.width);
         st = { ...st, focus: 'out', playhead: st.end };
       } else {
@@ -3897,7 +3918,6 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
       dragMode = null;
       dragGrabOffsetPx = 0;
       if ((finished === 'in' || finished === 'out') && st.dur > 0) {
-        refreshRailView(isTrimmed(st));
         syncUi();
       }
     };
@@ -3967,6 +3987,61 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     meta = next;
     st = { ...st, savedStart: st.start, savedEnd: st.end };
     await lifts.saveVideoMeta(next);
+  };
+
+  const saveCurrentTrim = async (btn?: HTMLButtonElement | null): Promise<void> => {
+    if (!vid || saveTrimBusy) return;
+    editMode = false;
+    pendingEdge = null;
+    startConfirmed = false;
+    st = { ...st, focus: 'playhead' };
+    refreshRailView(false);
+    syncUi();
+    if (!isTrimDirty(st)) return;
+
+    saveTrimBusy = true;
+    try {
+      if (meta!.source === 'gymcam' && gymCam.online && !viewIsPreview && meta!.lanUrl) {
+        vid.pause();
+        if (btn) { btn.disabled = true; btn.textContent = 'Cutting MP4…'; }
+        toast('Cutting trimmed clip…');
+        const sibs = [...getSavedSiblings().values()];
+        const updated = await gymCam.trimSetClips(meta!, sibs, st.start, st.end);
+        if (closed) return;
+        if (updated?.lanUrl) {
+          meta = updated;
+          sessionFiles.delete(updated.id);
+          for (const sb of sibs) sessionFiles.delete(sb.id);
+          clearAngleCache();
+          viewIsPreview = false;
+          viewSiblingMeta = null;
+          viewCam = updated.camera || '';
+          viewLanUrl = updated.lanUrl;
+          viewFileName = updated.fileName || '';
+          st = createTrimState(updated.durationSec ?? Math.max(1, st.end - st.start));
+          refreshRailView(false);
+          pendingSeekSec = null;
+          restoreAfterLoad = { time: 0, paused: false };
+          const freshUrl = await resolveLanPlayable(`${updated.lanUrl}?v=${Date.now()}`, updated.bytes);
+          if (!closed && freshUrl) {
+            vid.autoplay = true;
+            vid.src = freshUrl;
+            vid.load();
+          }
+          toast(sibs.length ? 'Trimmed MP4 saved across all angles & Drive' : 'Trimmed MP4 saved & synced to Drive');
+        } else {
+          await persistTrim();
+          toast('Trim saved locally');
+        }
+      } else {
+        await persistTrim();
+        toast('Trim saved');
+      }
+    } finally {
+      saveTrimBusy = false;
+      if (btn) btn.disabled = false;
+      syncUi();
+    }
   };
 
   const runExport = async (action: 'share' | 'save', btn?: HTMLButtonElement | null): Promise<void> => {
@@ -4150,7 +4225,35 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     const vp = t.closest<HTMLElement>('[data-vp]')?.dataset.vp;
     if (vp === 'edit') {
       editMode = !editMode;
+      if (editMode) {
+        pendingEdge = null;
+        startConfirmed = false;
+      } else {
+        if (startConfirmed && isTrimDirty(st)) {
+          void saveCurrentTrim();
+          return;
+        }
+        pendingEdge = null;
+        startConfirmed = false;
+        if (isTrimDirty(st)) st = revertUnsavedTrim(st);
+        else st = { ...st, focus: 'playhead' };
+        refreshRailView(false);
+      }
       syncUi();
+      return;
+    }
+
+    const trimConfirm = t.closest<HTMLElement>('[data-vtrim-confirm]')?.dataset.vtrimConfirm;
+    if (trimConfirm && vid) {
+      if (trimConfirm === 'start') {
+        startConfirmed = true;
+        pendingEdge = null;
+        st = { ...st, focus: 'playhead' };
+        toast(`Start set · ${fmtPreciseTime(st.start)}`);
+        syncUi();
+      } else if (trimConfirm === 'end') {
+        void saveCurrentTrim();
+      }
       return;
     }
     if (vp === 'editset' && set && resolvedTarget) {
@@ -4284,6 +4387,9 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
         if (resetBtn) resetBtn.disabled = true;
         vid.pause();
         st = { ...createTrimState(st.dur), savedStart: 0, savedEnd: st.dur };
+        editMode = false;
+        pendingEdge = null;
+        startConfirmed = false;
         refreshRailView(false);
         seekVid(st.playhead);
         try {
@@ -4293,42 +4399,7 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
           if (resetBtn) resetBtn.disabled = false;
         }
       } else if (vtrim === 'save') {
-        const saveBtn = q<HTMLButtonElement>('#vpTrimSave');
-        if (meta!.source === 'gymcam' && gymCam.online && !viewIsPreview && meta!.lanUrl) {
-          vid.pause();
-          if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Cutting MP4…'; }
-          const sibs = [...getSavedSiblings().values()];
-          const updated = await gymCam.trimSetClips(meta!, sibs, st.start, st.end);
-          if (closed) return;
-          if (updated?.lanUrl) {
-            meta = updated;
-            sessionFiles.delete(updated.id);
-            for (const sb of sibs) sessionFiles.delete(sb.id);
-            clearAngleCache();
-            viewIsPreview = false;
-            viewSiblingMeta = null;
-            viewCam = updated.camera || '';
-            viewLanUrl = updated.lanUrl;
-            viewFileName = updated.fileName || '';
-            st = createTrimState(updated.durationSec ?? Math.max(1, st.end - st.start));
-            refreshRailView(false);
-            pendingSeekSec = null;
-            restoreAfterLoad = { time: 0, paused: false };
-            const freshUrl = await resolveLanPlayable(`${updated.lanUrl}?v=${Date.now()}`, updated.bytes);
-            if (!closed && freshUrl) {
-              vid.autoplay = true;
-              vid.src = freshUrl;
-              vid.load();
-            }
-            toast(sibs.length ? 'Trimmed MP4 saved across all angles & Drive' : 'Trimmed MP4 saved & synced to Drive');
-          } else {
-            await persistTrim();
-            toast('Trim saved locally');
-          }
-        } else {
-          await persistTrim();
-          toast('Trim saved');
-        }
+        await saveCurrentTrim(q<HTMLButtonElement>('#vpTrimSave'));
       }
       syncUi();
       return;
