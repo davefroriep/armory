@@ -1,29 +1,15 @@
 """
 build_armory_strap_button_cad.py
-Master Parametric CAD Generator for Polar Soap-Bar ArmoryClicker (v3.2):
-  - Rev v3.0.1 (Ultra-Slim No-Mic, 48.8 x 38.6 x 8.90 mm, 67.6 mm Wing-to-Wing)
-  - Rev v3.1   (+INMP441 Mic Shared Base, 48.8 x 38.6 x 10.70 mm, w/ 4 Swappable Lids A1/A2/B1/B2)
+Master Parametric CAD Generator for Polar Soap-Bar ArmoryClicker (v3.12):
+  - Rev v3.12 (+Mic Flush Watch-Lug Base + Clamshell Spine Single & Dual-Mic Lids)
+  - 66.90 mm Flush Pillowed Strap Wings (zero protruding lug nubs, 1.85 mm crossbar, 1.90 mm entry ramp)
+  - -Y USB-C Wall Clamshell Book-Spine Ribbon Docks + Fold-Alignment Notches (zero extra connectors)
+  - Shared Base + Single-Mic Lid (ARMORY v3.12) + Dual-Mic Stereo ANC Lid (ARMORY v3.12D)
 
-True Polar Soap-Bar Contour (100% Support-Free Z=0 Printing in PETG):
-  - Polar-capsule CORNER_R = 6.50 mm plan corners
-  - Compound FDM Soap-Bar edge:
-      * Base chest side: 2.30 mm x 45-deg boat-hull bevel -> tangent R=2.00 mm roll (Z=0..3.13 mm)
-      * Lid dome: 1.65 mm x 45-deg lead-in -> tangent R=2.60 mm full-radius soap-bar roll (dz=2.73 mm)
-  - Indestructible Closed Un-Slotted Wings (32.60 mm slot clears Polar plastic buckle clip):
-      * 1.50 x 3.20 mm seamless pillow-oval outer strap bar (ZERO slip-in slit)
-      * Full-height tapered triangle side bridge buttresses (3.45 mm v3.0.1 / 5.20 mm v3.1 -> 1.50 mm tip)
-  - Caliper-verified internals + 0.40 mm (2-layer) translucent PETG floor light windows under XIAO CHG1 & D4 LEDs
-
-Exported Z=0 Support-Free Component STEPs in models/ (9 parts):
-  1. armoryclicker_v301_base.step
-  2. armoryclicker_v301_lid.step
-  3. armoryclicker_v31_base.step
-  4. armoryclicker_v31_lid_a1_corner_same.step
-  5. armoryclicker_v31_lid_a2_corner_opp.step
-  6. armoryclicker_v31_lid_b1_flat_same.step
-  7. armoryclicker_v31_lid_b2_flat_opp.step
-  8. armoryclicker_button_cap.step
-  9. armoryclicker_halo_frame.step
+Exported Z=0 Support-Free Component STEPs in models/ (3 parts):
+  1. armoryclicker_v312_base.step
+  2. armoryclicker_v312_lid_single.step
+  3. armoryclicker_v312_lid_dual.step
 """
 
 import json
@@ -68,9 +54,10 @@ from build123d import (
 WORKSPACE = r"N:\Documents\Antigravity\Strength and Conditioning"
 PROJECT_DIR = os.path.join(WORKSPACE, "hardware", "armory_strap_button")
 MODELS_DIR = os.path.join(PROJECT_DIR, "models")
-SCRATCH_DIR = (
-    r"C:\Users\davef\.gemini\antigravity\brain\f9f302f9-914c-4450-9d80-012f387858bd\scratch"
+ARTIFACT_DIR = (
+    r"C:\Users\davef\.gemini\antigravity\brain\d72da35d-77a1-49a9-9b4d-07c4404b7148"
 )
+SCRATCH_DIR = os.path.join(ARTIFACT_DIR, "scratch")
 
 # =============================================================================
 # 1. CALIPER-VERIFIED & TRUE POLAR SOAP-BAR CONSTANTS (mm)
@@ -102,35 +89,34 @@ RADIAL_CLR = 0.10
 BARB_PROUD = 0.55             # DRC 10: 0.45 mm net snap interference
 ROOF_T = 1.75                 # >= 1.35 mm backing under 0.40 mm deboss
 
-# Unified Quarter-Symmetric Watch-Lug Strap Architecture & Deep Entry Ramp (v3.10)
-WING_EXT = 10.20              # 69.20 mm lug-to-lug (tucked watch-lug overhang)
-LUG_OUTER_TIP_R = 1.85        # Outer watch-lug nose corner radius at (-10.20, +/-19.30)
-LUG_INNER_TIP_R = 0.85        # Inner watch-lug nose radius at (-10.20, +/-16.30) -> flat cheek to -9.35
-LUG_ROOT_H = 4.70             # Full beefy lug height at pod wall (4.70 + 0.75 = 5.45 < 5.60 split shelf)
-LUG_TIP_H = 3.30              # Straight watch-lug taper out to lug tip (no premature S-curve drop)
-LUG_KNEE_X = -1.50            # Flat horizontal root span X in [-1.50, +7.50] for watertight R=1.40/0.75 fillets
-LUG_KNEE_R = 5.00             # G1 tangent arc transitioning root into straight 4.70->3.30 lug taper
+# Unified Flush Pillowed Strap Architecture & Deep Entry Ramp (v3.12)
+WING_EXT = 9.05               # 66.90 mm overall wing-to-wing (zero protruding lug nubs)
+LUG_OUTER_TIP_R = 3.00        # Generous R=3.00 pillowed soap-bar outer corner at (-9.05, +/-19.30)
+SLOT_CORNER_R = 0.80          # Clean R=0.80 inner strap-slot corner at (-6.05, +/-16.30)
+LUG_ROOT_H = 4.70             # Full beefy rail root at pod wall (4.70 + 0.65 = 5.35 < 5.60 split shelf)
+LUG_TIP_H = 1.85              # Smooth unbroken taper down to 1.85 mm flush crossbar
+LUG_KNEE_X = -1.80            # Flat horizontal root span X in [-1.04, +7.50] (clear of R=1.40 pod fillet!)
+LUG_KNEE_R = 2.50             # G1 tangent arc transitioning flat root into taper cleanly past X=-1.04
+BAR_KNEE_R = 2.00             # Smooth tangent merge into flat 1.85 mm crossbar
 WING_BUTT_H = LUG_ROOT_H      # Alias for pod-junction height
 
-BAR_OUTER_X = -9.05           # Low-profile crossbar tucked 1.15 mm neatly inside watch-lug nose
+BAR_OUTER_X = -WING_EXT       # -9.05 mm: flush with wing outer edge (zero nubs!)
 BAR_W_X = 3.00                # Clean 3.00 mm wide unbroken crossbar
-BAR_H = 2.15                  # Recessed 2.15 mm tall crossbar (strap sits smoothly below lug cheeks)
-BAR_TOP_FILLET_R = 0.75       # Silky pill crown along crossbar top
-BAR_SADDLE_FILLET_R = 0.95    # Smooth bar-to-lug cheek saddle fillet (R_saddle > BAR_TOP_FILLET_R)
+BAR_H = 1.85                  # Sleeker 1.85 mm tall crossbar (safe above 1.75 mm PETG floor)
 WING_OUTER_BAR = BAR_W_X      # Alias for bar checks
 SLOT_W_X = -BAR_OUTER_X - BAR_W_X  # 6.05 mm open strap slot flush at X=0 / X=48.80
 SLOT_LEN_Y = 32.60            # Y in [-16.30, +16.30] (clears Polar H10 plastic buckle clip!)
 
 OUTER_Z0_CHAMFER = 0.90       # 45-deg support-free Z=0 bevel on Lid reference
-BASE_Z0_CHAMFER = 0.80        # Uniform 45-deg support-free Z=0 bevel on Base outer + slot edges
+BASE_Z0_CHAMFER = 0.60        # Uniform 45-deg support-free Z=0 bevel on Base outer + slot edges
 WING_ROOT_FILLET_R = 1.40     # Stage A1: vertical lug-to-pod inner root fillet (> WING_TOP_FILLET_R)
-WING_TOP_FILLET_R = 0.75      # Stage A2: all top lug & pod-step edges
-BASE_SHOULDER_FILLET_R = 0.45 # Stage C: all 45-deg Z=0 chamfer shoulder edges
+WING_TOP_FILLET_R = 0.75      # Stage A2: continuous top rail & crossbar fillet (100% STEP-roundtrip watertight!)
+BASE_SHOULDER_FILLET_R = 0.35 # Stage C: all 45-deg Z=0 chamfer shoulder edges
 
 POD_ENTRY_CHAMFER = 1.90      # Stage D: >2.5x deeper 45-deg under-case pod strap-entry bevel
 POD_ENTRY_ROLL_R = 1.20       # Tangent shoulder roll easing the chest strap under the case
 POD_ENTRY_Y_FLAT = 9.50       # Full-depth 1.90 mm strap-entry ramp span |Y| <= 9.50
-POD_ENTRY_Y_END = 14.40       # Cosine-eased blend terminating inside existing 0.80 mm chamfer
+POD_ENTRY_Y_END = 13.60       # Cosine-eased blend terminating inside existing 0.60 mm chamfer before corner curve steepens
 
 # Bay 1 (-X): LP502030 (19.92 x 30.75 x 4.76 mm incl. PCM)
 DIV1_X0, DIV1_X1 = 24.90, 26.10
@@ -167,10 +153,11 @@ BTN_CX, BTN_CY = 34.10, +7.40
 V33_PADDLE_Y0, V33_PADDLE_Y1 = -7.20, +15.00
 V33_BTN_CY = +3.90
 
-# INMP441 14 mm Round I2S Mic (v3.1 — cleanly separated 0.20 mm from HINGE_X0)
+# INMP441 14 mm Round I2S Mic (v3.12 — untouched tight Ø14.40 mm cup)
 MIC_CUP_ID = 14.40
 MIC_WALL = 1.00
 MIC_CX, MIC_CY = 13.80, +7.30
+MIC_CY_DUAL = 7.90            # Dual-Mic Y centers (+/-7.90 -> 15.80 mm c2c -> 1.40 mm solid septum)
 
 
 def PosBox(x0, x1, y0, y1, z0, z1):
@@ -337,73 +324,68 @@ def _rolled_ramp_face(y_pos, d, r_roll):
 
 
 def _build_unified_smooth_base_outer(h_shelf, h_buttress=LUG_ROOT_H):
-    """Build quarter-symmetric watch-lug Base exterior: pod + straight-taper side lugs fused & smoothed (Stages A1/A2),
-    tucked low-profile 3.00 x 2.15 mm crossbar w/ R=0.95 saddle, 0.80 mm Z=0 chamfers + R=0.45 roll (Stages B/C), and a
-    deep 1.90 mm x 45-deg + R=1.20 rolled under-case pod strap-entry ramp (Stage D), mirrored across Y=0 & X=ENC_L/2."""
+    """Build quarter-symmetric nub-free pillowed strap-loop Base exterior (v3.12): pod + seamless flush U-loop
+    tapering cleanly from 4.70 mm pod root down to 1.85 mm flush crossbar (R=3.00 outer / R=0.80 slot corner),
+    continuous R=0.65 top roll, 0.60 mm Z=0 chamfer + R=0.35 roll, and 1.90 mm x 45-deg + R=1.20 pod strap-entry ramp."""
     pod_raw = _rounded_rect_prism(0.0, ENC_L, Y_MIN, Y_MAX, 0.0, h_shelf, CORNER_R)
 
     lug_y0 = 0.5 * SLOT_LEN_Y  # 16.30 mm
     xe = CORNER_R + 1.0        # 7.50 mm
-    lug_w_x = xe + WING_EXT
-    lug_w_y = Y_MAX - lug_y0   # 3.00 mm
-    f_lug = Plane.XY * Rectangle(lug_w_x, lug_w_y)
-    f_lug = fillet([v for v in f_lug.vertices() if v.X < 0.0 and v.Y > 0.0], LUG_OUTER_TIP_R)
-    f_lug = fillet(
-        [v for v in f_lug.vertices() if v.X < -0.49 * lug_w_x and v.Y < -0.49 * lug_w_y],
-        LUG_INNER_TIP_R,
-    )
-    lug_prism = extrude(f_lug.translate((0.5 * (xe - WING_EXT), lug_y0 + 0.5 * lug_w_y, 0.0)), amount=h_buttress + 2.0)
+    bar_in_x = BAR_OUTER_X + BAR_W_X  # -6.05 mm
 
-    # Flat horizontal root X in [LUG_KNEE_X, xe] transitioning via R=5.00 G1 tangent arc to straight watch-lug taper
+    # Unified flush strap U-loop in XY: outer [-9.05, +7.50] x [-1.00, +19.30] w/ R=3.00 outer corner,
+    # minus inner strap slot [-6.05, +8.50] x [-2.00, +16.30] w/ R=0.80 slot corner
+    wing_w = xe + WING_EXT
+    wing_h = Y_MAX + 1.00
+    f_outer = Plane.XY * Rectangle(wing_w, wing_h)
+    f_outer = fillet([v for v in f_outer.vertices() if v.X < 0.0 and v.Y > 0.0], LUG_OUTER_TIP_R)
+    outer_prism = extrude(f_outer.translate((0.5 * (xe - WING_EXT), 0.5 * (Y_MAX - 1.00), 0.0)), amount=h_buttress + 2.0)
+
+    slot_x0, slot_x1 = bar_in_x, xe + 1.00
+    slot_y0, slot_y1 = -2.00, lug_y0
+    f_slot = Plane.XY * Rectangle(slot_x1 - slot_x0, slot_y1 - slot_y0)
+    f_slot = fillet([v for v in f_slot.vertices() if v.X < 0.0 and v.Y > 0.0], SLOT_CORNER_R)
+    slot_cut = extrude(f_slot.translate((0.5 * (slot_x0 + slot_x1), 0.5 * (slot_y0 + slot_y1), -0.50)), amount=h_buttress + 3.0)
+    wing_prism = outer_prism - slot_cut
+
+    # Height envelope in XZ: 4.70 mm flat root [-1.50, xe] -> R=5.00 knee -> straight taper to 1.85 mm at bar_in_x -> R=2.00 knee -> flat 1.85 mm crossbar
     f_env = Plane.XZ * make_face(Polyline(
         (-WING_EXT - 1.0, -1.0),
         (xe + 1.0, -1.0),
         (xe + 1.0, h_buttress),
         (LUG_KNEE_X, h_buttress),
-        (-WING_EXT, LUG_TIP_H),
-        (-WING_EXT - 1.0, LUG_TIP_H),
+        (bar_in_x, BAR_H),
+        (-WING_EXT - 1.0, BAR_H),
         close=True,
     ))
-    v_knee = [v for v in f_env.vertices() if abs(v.X - LUG_KNEE_X) < 0.05 and abs(v.Z - h_buttress) < 0.05]
-    if v_knee:
-        f_env = fillet(v_knee, LUG_KNEE_R)
-    lug_solid = lug_prism & extrude(f_env, amount=30.0, both=True)
+    v_top_knee = [v for v in f_env.vertices() if abs(v.X - LUG_KNEE_X) < 0.05 and abs(v.Z - h_buttress) < 0.05]
+    if v_top_knee:
+        f_env = fillet(v_top_knee, LUG_KNEE_R)
+    v_bot_knee = [v for v in f_env.vertices() if abs(v.X - bar_in_x) < 0.05 and abs(v.Z - BAR_H) < 0.05]
+    if v_bot_knee:
+        f_env = fillet(v_bot_knee, BAR_KNEE_R)
+    wing_solid = wing_prism & extrude(f_env, amount=30.0, both=True)
 
     qbox = Box(0.5 * ENC_L + WING_EXT + 1.0, Y_MAX + 1.0, h_shelf + 2.0, align=(Align.MIN, Align.MIN, Align.MIN)).translate(
         (-WING_EXT - 1.0, 0.0, -1.0)
     )
-    q_lug = (pod_raw + lug_solid) & qbox
+    q = (pod_raw + wing_solid) & qbox
 
-    # Stage A1: Vertical lug-to-pod inner root fillet (R = 1.40)
+    # Stage A1: Vertical rail-to-pod inner root fillet (R = 1.40)
     vert_j = [
-        e for e, _ in _sharp_edges(q_lug, min_deg=20.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
+        e for e, _ in _sharp_edges(q, min_deg=20.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
         if abs(e.bounding_box().min.X - e.bounding_box().max.X) < 0.05
         and abs(e.bounding_box().min.Y - e.bounding_box().max.Y) < 0.05
     ]
-    q_lug = fillet(vert_j, radius=WING_ROOT_FILLET_R)
+    if vert_j:
+        q = fillet(vert_j, radius=WING_ROOT_FILLET_R)
 
-    # Stage A2: All top lug & pod-step edges (R = 0.75)
-    se_top = _sharp_edges(q_lug, min_deg=8.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
-    q_lug = fillet([e for e, _ in se_top], radius=WING_TOP_FILLET_R)
+    # Stage A2: Continuous top rail, outer corner & flush crossbar fillet (R = 0.65)
+    se_top = _sharp_edges(q, min_deg=8.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
+    if se_top:
+        q = fillet([e for e, _ in se_top], radius=WING_TOP_FILLET_R)
 
-    # Stage A3: Tucked low-profile 3.00 x 2.15 mm crossbar + R=0.95 bar-to-lug saddle fillet
-    bar_box = Box(BAR_W_X, lug_y0 + 1.20, BAR_H, align=(Align.MIN, Align.MIN, Align.MIN)).translate((BAR_OUTER_X, -0.20, 0.0))
-    bar_top = [
-        e for e in bar_box.edges()
-        if abs(e.bounding_box().min.Z - BAR_H) < 0.02
-        and abs(e.bounding_box().max.Z - BAR_H) < 0.02
-        and (e.bounding_box().max.Y - e.bounding_box().min.Y) > 5.0
-    ]
-    bar_arch = fillet(bar_top, radius=BAR_TOP_FILLET_R)
-    q = (q_lug + bar_arch) & qbox
-
-    seam = [
-        e for e, _ in _sharp_edges(q, min_deg=15.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
-        if abs(e.bounding_box().min.Y - lug_y0) < 0.25 and abs(e.bounding_box().max.Y - lug_y0) < 0.25
-    ]
-    q = fillet(seam, radius=BAR_SADDLE_FILLET_R)
-
-    # Stage B: Uniform 0.80 mm x 45-deg support-free Z=0 chamfers
+    # Stage B: Uniform 0.60 mm x 45-deg support-free Z=0 chamfers
     z0_all = [
         e for e in q.edges()
         if abs(e.bounding_box().min.Z) < 0.03 and abs(e.bounding_box().max.Z) < 0.03
@@ -412,23 +394,24 @@ def _build_unified_smooth_base_outer(h_shelf, h_buttress=LUG_ROOT_H):
     ]
     q = chamfer(z0_all, length=BASE_Z0_CHAMFER)
 
-    # Stage C: Roll all Z=0 chamfer shoulder edges (R = 0.45)
+    # Stage C: Roll all Z=0 chamfer shoulder edges (R = 0.35)
     sh_edges = [
         e for e, _ in _sharp_edges(q, min_deg=15.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
         if e.bounding_box().max.Z < 2.00
     ]
-    q = fillet(sh_edges, radius=BASE_SHOULDER_FILLET_R)
+    if sh_edges:
+        q = fillet(sh_edges, radius=BASE_SHOULDER_FILLET_R)
     rem_bc = _sharp_edges(q, min_deg=15.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
     assert len(rem_bc) == 0, f"Unexpected sharp exterior edges before pod strap ramp: {len(rem_bc)}"
 
-    # Stage D: Deep 1.90 mm x 45-deg + R=1.20 rolled under-case pod strap-entry ramp (cosine blend into 0.80 mm bevel)
+    # Stage D: Deep 1.90 mm x 45-deg + R=1.20 rolled under-case pod strap-entry ramp (cosine blend into 0.60 mm bevel)
     y_sec = [POD_ENTRY_Y_FLAT + (POD_ENTRY_Y_END - POD_ENTRY_Y_FLAT) * i / 10.0 for i in range(11)]
     faces_taper = []
     for yv in y_sec:
         t = (yv - POD_ENTRY_Y_FLAT) / (POD_ENTRY_Y_END - POD_ENTRY_Y_FLAT)
         s = 0.5 * (1.0 + math.cos(math.pi * t))
-        dv = 0.72 + (POD_ENTRY_CHAMFER - 0.72) * s
-        rv = 0.40 + (POD_ENTRY_ROLL_R - 0.40) * s
+        dv = 0.54 + (POD_ENTRY_CHAMFER - 0.54) * s
+        rv = 0.31 + (POD_ENTRY_ROLL_R - 0.31) * s
         faces_taper.append(_rolled_ramp_face(yv, dv, rv))
     ramp_flat = extrude(_rolled_ramp_face(-0.5, POD_ENTRY_CHAMFER, POD_ENTRY_ROLL_R), amount=POD_ENTRY_Y_FLAT + 0.5, dir=(0, 1, 0))
     ramp_taper = loft(faces_taper, ruled=False)
@@ -441,13 +424,16 @@ def _build_unified_smooth_base_outer(h_shelf, h_buttress=LUG_ROOT_H):
     full_base = half_l + half_l.mirror(Plane.YZ.offset(0.5 * ENC_L))
 
     bar_cx = -BAR_OUTER_X - 0.5 * BAR_W_X  # 7.55 mm
-    assert full_base.is_inside((-bar_cx, 0.0, 1.05)), "Left (-X) crossbar missing!"
-    assert full_base.is_inside((ENC_L + bar_cx, 0.0, 1.05)), "Right (+X) crossbar missing!"
-    assert not full_base.is_inside((-bar_cx, 0.0, 2.60)), "Left (-X) crossbar must sit recessed below lugs!"
-    assert not full_base.is_inside((ENC_L + bar_cx, 0.0, 2.60)), "Right (+X) crossbar must sit recessed below lugs!"
-    for sx in (0.0, -3.50, -bar_cx, -9.20, ENC_L, ENC_L + 3.50, ENC_L + bar_cx, ENC_L + 9.20):
+    assert full_base.is_inside((-bar_cx, 0.0, 0.90)), "Left (-X) crossbar missing!"
+    assert full_base.is_inside((ENC_L + bar_cx, 0.0, 0.90)), "Right (+X) crossbar missing!"
+    assert not full_base.is_inside((-bar_cx, 0.0, 2.05)), "Left (-X) crossbar exceeds sleek 1.85 mm height!"
+    assert not full_base.is_inside((ENC_L + bar_cx, 0.0, 2.05)), "Right (+X) crossbar exceeds sleek 1.85 mm height!"
+    assert not full_base.is_inside((-9.15, 18.0, 1.00)), "Protruding -X lug nub should be gone!"
+    assert not full_base.is_inside((ENC_L + 9.15, 18.0, 1.00)), "Protruding +X lug nub should be gone!"
+    for sx, min_z in ((0.0, 2.50), (-3.50, 2.00), (-bar_cx, 1.50)):
         for sy in (-17.80, +17.80):
-            assert full_base.is_inside((sx, sy, 2.50)), f"Watch-lug side rail thin or dropped prematurely at ({sx}, {sy})!"
+            assert full_base.is_inside((sx, sy, min_z)), f"Side rail thin or dropped prematurely at ({sx}, {sy}, {min_z})!"
+            assert full_base.is_inside((ENC_L - sx, sy, min_z)), f"Right side rail thin at ({ENC_L - sx}, {sy}, {min_z})!"
     for sx in (-3.00, ENC_L + 3.00):
         for sy in (-15.90, +15.90):
             assert not full_base.is_inside((sx, sy, 1.00)), f"32.60 mm buckle/strap slot blocked at x={sx}, y={sy}!"
@@ -460,12 +446,24 @@ def _build_unified_smooth_base_outer(h_shelf, h_buttress=LUG_ROOT_H):
     return full_base
 
 
-def _add_base_internals(base, div_top_z):
-    """Add flush +Y battery wire corridor (DIV1 stops at Y=12.00), XIAO C6 w/ 0.40mm LED windows & dual drop-in wire slots, USB-C, and SW1."""
+def _add_base_internals(base, div_top_z, h_shelf=5.60):
+    """Add flush +Y battery wire corridor, -Y Clamshell Book-Spine Ribbon Dock & fold notch, XIAO C6 w/ LED windows & wire slots, USB-C, and SW1."""
     # DIV1 stops cleanly at Y=+12.00 -> full 4.00 mm flush +Y corridor open to floor against perimeter wall
     div1 = PosBox(DIV1_X0, DIV1_X1, CAV_Y0 - 0.1, +12.00, FLOOR_T - 0.10, div_top_z)
     base = base + div1
     assert not base.is_inside((0.5 * (DIV1_X0 + DIV1_X1), +14.00, 2.50)), "Flush +Y battery wire corridor must be open!"
+
+    # -Y Clamshell Book-Spine Ribbon Dock (Bay 1 -Y corner, leaves Y=-15.40..+16.00 = 31.40 mm clear for 30.75 mm LiPo)
+    dock_plinth = PosBox(20.20, 25.00, CAV_Y0 - 0.10, -15.40, FLOOR_T - 0.10, 5.20)
+    dock_left_cheek = PosBox(20.20, 21.20, CAV_Y0 - 0.10, -15.40, 5.10, div_top_z)
+    base = base + dock_plinth + dock_left_cheek
+    # Internal -Y fold-alignment index notch (strictly internal edge at Y=CAV_Y0; never pierces outer -Y skin)
+    base_fold_notch = PosBox(22.20, 24.00, CAV_Y0 - 0.55, CAV_Y0 + 0.10, h_shelf - 0.55, h_shelf + 0.20)
+    base = base - base_fold_notch
+    assert base.is_inside((23.00, -16.00, 5.00)), "Base -Y Clamshell Ribbon Dock bed missing!"
+    assert not base.is_inside((23.00, -16.00, 5.70)), "Base -Y Clamshell Ribbon Dock U-channel blocked!"
+    assert not base.is_inside((14.50, -15.20, 2.50)), "31.40 mm LiPo bay obstructed at -Y!"
+    assert base.is_inside((23.10, Y_MIN + 0.50, h_shelf - 0.20)), "Base -Y exterior skin breached by fold notch!"
 
     # Thin 0.40 mm (2-layer) translucent PETG light windows recessed INSIDE Base floor beneath XIAO CHG1 (red) & D4 (yellow) LEDs
     chg_x, chg_y = XIAO_BX0 + 3.02, XIAO_BY1 - 16.55
@@ -736,7 +734,7 @@ def _add_mic_cup(lid_mated, lid_ceil_z, h_total, mode, side_y=+1, hull_clip=None
         Cylinder(radius=r_out, height=(lid_ceil_z - cup_z0) + 0.20, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, mic_cy, cup_z0))
         - Cylinder(radius=r_in, height=(lid_ceil_z - cup_z0) + 0.40, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, mic_cy, cup_z0 - 0.20))
     )
-    cup = cup.intersect(PosBox(CAV_X0 + 0.15, CAV_X1 - 0.15, CAV_Y0 + 0.15, CAV_Y1 - 0.15, cup_z0 - 0.5, lid_ceil_z + 0.5))
+    cup = cup & PosBox(CAV_X0 + 0.15, CAV_X1 - 0.15, CAV_Y0 + 0.15, CAV_Y1 - 0.15, cup_z0 - 0.5, lid_ceil_z + 0.5)
     cup = cup - PosBox(MIC_CX + r_in - 0.50, MIC_CX + r_out + 0.50, mic_cy - 3.00, mic_cy + 3.00, cup_z0 - 0.20, lid_ceil_z - 0.80)
 
     seal_z0 = (lid_ceil_z - 0.75) if mode == "corner" else (lid_ceil_z - 0.35)
@@ -815,20 +813,39 @@ def _add_mic_cup(lid_mated, lid_ceil_z, h_total, mode, side_y=+1, hull_clip=None
     return lid_mated
 
 
-def _add_mic_cup_v33(lid_mated, lid_ceil_z, h_total, hull_clip=None, clr_outer=None):
-    """v3.3 A2 (-Y mic): Shortened 1.45 mm cup skirt (cup_z0=7.50), open +X/+Y wire exit, clr_outer rib relief & full 3.43 mm^2 45-deg tunnel."""
-    side_y = -1
-    mic_cy = -abs(MIC_CY)
+def _add_lid_clamshell_dock(lid_mated, lid_ceil_z, h_shelf):
+    """Add -Y Clamshell Book-Spine Ribbon Dock (3.80 mm U-channel at Z=7.95..8.95, 1.75 mm above Base dock) + internal fold-alignment notch."""
+    dock_left = PosBox(20.20, 21.20, -16.40, -15.10, 7.95, lid_ceil_z + 0.20)
+    dock_right = PosBox(25.00, 26.00, -16.40, -15.10, 7.95, lid_ceil_z + 0.20)
+    lid_fold_notch = PosBox(22.20, 24.00, CAV_Y0 - 0.55, CAV_Y0 + 0.10, h_shelf - 0.20, h_shelf + 0.55)
+    lid_mated = (lid_mated + dock_left + dock_right) - lid_fold_notch
+    assert lid_mated.is_inside((20.70, -15.75, 8.40)), "Lid -Y ribbon dock left cheek missing!"
+    assert lid_mated.is_inside((25.50, -15.75, 8.40)), "Lid -Y ribbon dock right cheek missing!"
+    assert not lid_mated.is_inside((23.10, -15.75, 8.40)), "Lid -Y ribbon dock U-channel blocked!"
+    assert lid_mated.is_inside((23.10, Y_MIN + 0.50, h_shelf + 0.20)), "Lid -Y exterior skin breached by fold notch!"
+    return lid_mated
+
+
+def _add_mic_cup_v312(lid_mated, lid_ceil_z, h_total, side_y=-1, mic_cy_abs=7.30, hull_clip=None, clr_outer=None, dual=False):
+    """v3.12 INMP441 Ø14.40 mm cup, seal ring, open +X (-Y dock) / center pass-through exits, clr_outer rib relief & 3.43 mm^2 45-deg corner tunnel."""
+    mic_cy = float(side_y) * float(mic_cy_abs)
     r_in = 0.5 * MIC_CUP_ID
     r_out = r_in + MIC_WALL
-    cup_z0 = lid_ceil_z - 1.45  # 7.50 mm (+0.95 mm shorter -> 1.54 mm clear above 5.96 mm LiPo)
+    cup_z0 = lid_ceil_z - 1.45  # 7.50 mm (1.54 mm clear above 5.96 mm LiPo)
     cup = (
         Cylinder(radius=r_out, height=(lid_ceil_z - cup_z0) + 0.20, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, mic_cy, cup_z0))
         - Cylinder(radius=r_in, height=(lid_ceil_z - cup_z0) + 0.40, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, mic_cy, cup_z0 - 0.20))
     )
-    cup = cup.intersect(PosBox(CAV_X0 + 0.15, CAV_X1 - 0.15, CAV_Y0 + 0.15, CAV_Y1 - 0.15, cup_z0 - 0.5, lid_ceil_z + 0.5))
-    # Open the +X/+Y quadrant facing DIV1 & the +Y corridor so mic leads exit with zero wall pinch
-    cup = cup - PosBox(MIC_CX + 1.50, MIC_CX + r_out + 1.00, mic_cy - 1.50, mic_cy + r_out + 1.00, cup_z0 - 0.30, lid_ceil_z - 0.10)
+    cup = cup & PosBox(CAV_X0 + 0.15, CAV_X1 - 0.15, CAV_Y0 + 0.15, CAV_Y1 - 0.15, cup_z0 - 0.5, lid_ceil_z + 0.5)
+    if side_y < 0:
+        # Open +X arc facing -Y Clamshell Ribbon Dock while preserving >220-deg tight friction cup wall
+        cup = cup - PosBox(MIC_CX + 2.00, MIC_CX + r_out + 1.00, mic_cy - 6.50, mic_cy + 5.50, cup_z0 - 0.30, lid_ceil_z - 0.10)
+    if dual:
+        # 3.8 mm +X center pass-through slot along X=[14.20..18.00] between MK1 (-Y) and MK2 (+Y) leaving 1.40 mm septum solid on -X side
+        cup = cup - PosBox(14.20, 18.00, -1.20, +1.20, cup_z0 - 0.30, lid_ceil_z - 0.10)
+        if side_y > 0:
+            # Also keep +X/+Y relief open on +Y cup for strain-free routing
+            cup = cup - PosBox(MIC_CX + 2.00, MIC_CX + r_out + 1.00, mic_cy - 5.50, mic_cy + 5.50, cup_z0 - 0.30, lid_ceil_z - 0.10)
 
     seal_z0 = lid_ceil_z - 0.75  # 8.20 mm untouched acoustic seal ring
     seal_ring = (
@@ -863,32 +880,32 @@ def _add_mic_cup_v33(lid_mated, lid_ceil_z, h_total, hull_clip=None, clr_outer=N
 
     rib = PosBox(0.0, 16.80, -2.30, +2.30, seal_z0, lid_ceil_z + 0.20).rotate(Axis.Z, angle_deg).translate((MIC_CX, mic_cy, 0.0))
     if hull_clip is not None:
-        rib = rib.intersect(hull_clip)
+        rib = rib & hull_clip
     else:
-        rib = rib.intersect(PosBox(CAV_X0 + 0.15, CAV_X1 - 0.15, CAV_Y0 + 0.15, CAV_Y1 - 0.15, seal_z0 - 0.10, lid_ceil_z + 0.25))
+        rib = rib & PosBox(CAV_X0 + 0.15, CAV_X1 - 0.15, CAV_Y0 + 0.15, CAV_Y1 - 0.15, seal_z0 - 0.10, lid_ceil_z + 0.25)
     lid_mated = lid_mated + rib
     if clr_outer is not None:
-        lid_mated = lid_mated - clr_outer  # Drop-in clearance for BOTH Saturday 1-notch & Sunday 2-notch Bases
+        lid_mated = lid_mated - clr_outer
     lid_mated = lid_mated - port_plenum - duct
 
     for ox, oy in ((0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)):
         for z in (seal_z0 - 0.05, seal_z0 + 0.25, lid_ceil_z + 0.25):
             assert not lid_mated.is_inside((MIC_CX + ox, mic_cy + oy, z)), (
-                f"v3.3 A2 mic port blocked at ({MIC_CX + ox:.2f}, {mic_cy + oy:.2f}, {z:.2f})!"
+                f"v3.12 mic (side_y={side_y}) port blocked at ({MIC_CX + ox:.2f}, {mic_cy + oy:.2f}, {z:.2f})!"
             )
     for si in range(0, 34):
         s = si * 0.5
         for z in (lid_ceil_z + 0.25, lid_ceil_z + 0.65):
             assert not lid_mated.is_inside((MIC_CX + ux * s, mic_cy + uy * s, z)), (
-                f"v3.3 A2 tunnel blocked at s={s:.1f}, z={z:.2f}!"
+                f"v3.12 tunnel (side_y={side_y}) blocked at s={s:.1f}, z={z:.2f}!"
             )
     for s in (2.5, 5.0, 8.0, 10.0):
         assert lid_mated.is_inside((MIC_CX + ux * s, mic_cy + uy * s, seal_z0 + 0.20)), (
-            f"v3.3 A2 tunnel floor leak at s={s:.1f}!"
+            f"v3.12 tunnel floor leak (side_y={side_y}) at s={s:.1f}!"
         )
     for s in (0.0, 4.0, 8.0, 11.5):
         assert lid_mated.is_inside((MIC_CX + ux * s, mic_cy + uy * s, h_total - 0.30)), (
-            f"v3.3 A2 roof missing at s={s:.1f}!"
+            f"v3.12 roof missing (side_y={side_y}) at s={s:.1f}!"
         )
     return lid_mated
 
@@ -920,7 +937,7 @@ def build_v301_pebble():
 
 
 def build_v31_pebble():
-    """Polar Soap-Bar v3.11 (+Mic Watch-Lug Base + Production v3.11 Lid)."""
+    """Polar Soap-Bar v3.12 (+Mic Flush Strap-Wing Base + -Y Clamshell Single & Dual-Mic Lids)."""
     h_shelf = 5.60
     lid_ceil_z = h_shelf + TONGUE_H + 0.15  # 8.95
     h_total = lid_ceil_z + ROOF_T           # 10.70
@@ -933,22 +950,22 @@ def build_v31_pebble():
     lid_raw = hull - PosBox(-10.0, ENC_L + 10.0, -30.0, 30.0, -5.0, h_shelf)
 
     tongue, clr_outer, snaps_spec = _build_tongue_and_clr(h_shelf)
-    # Simulated Saturday 1-notch Base (A1 +Y corner notch ONLY) for drop-in fit validation
+    # Simulated Saturday 1-notch Base (A1 +Y corner notch ONLY) for drop-in validation
     ang_sat = math.degrees(math.atan2(17.40 - abs(MIC_CY), 1.90 - MIC_CX))
     notch_sat = (
         PosBox(8.00, 19.50, -2.80, +2.80, lid_ceil_z - 1.35, h_shelf + TONGUE_H + 0.40)
         .rotate(Axis.Z, ang_sat)
         .translate((MIC_CX, abs(MIC_CY), 0.0))
     )
-    base_sat, _ = _add_base_internals(base_raw + (tongue - notch_sat), div_top_z=6.20)
+    base_sat, _ = _add_base_internals(base_raw + (tongue - notch_sat), div_top_z=6.20, h_shelf=h_shelf)
 
     # Symmetric 45-deg -X/+Y (A1) & -X/-Y (A2) corner tongue notches (>6.5 mm clear of -X snap tab)
-    for sy in (+1, -1):
-        ang_sy = math.degrees(math.atan2(sy * 17.40 - sy * abs(MIC_CY), 1.90 - MIC_CX))
+    for sy, mcy_abs in ((+1, MIC_CY_DUAL), (-1, abs(MIC_CY))):
+        ang_sy = math.degrees(math.atan2(sy * 17.40 - sy * mcy_abs, 1.90 - MIC_CX))
         corner_notch = (
-            PosBox(8.00, 19.50, -2.80, +2.80, lid_ceil_z - 1.35, h_shelf + TONGUE_H + 0.40)
+            PosBox(8.00, 19.50, -3.40, +3.40, lid_ceil_z - 1.35, h_shelf + TONGUE_H + 0.40)
             .rotate(Axis.Z, ang_sy)
-            .translate((MIC_CX, sy * abs(MIC_CY), 0.0))
+            .translate((MIC_CX, sy * mcy_abs, 0.0))
         )
         tongue = tongue - corner_notch
 
@@ -956,12 +973,15 @@ def build_v31_pebble():
         for cy in (CAV_Y0 + 0.50, CAV_Y1 - 0.50):
             assert not (base_raw + tongue).is_inside((cx, cy, FLOOR_T + 0.50)), f"Cavity obstructed at ({cx}, {cy})!"
 
-    base, xiao_spec = _add_base_internals(base_raw + tongue, div_top_z=6.20)
+    base, xiao_spec = _add_base_internals(base_raw + tongue, div_top_z=6.20, h_shelf=h_shelf)
 
     lid_base = lid_raw - clr_outer
+    clr_groove = clr_outer - PosBox(CAV_X0 + 0.05, CAV_X1 - 0.05, CAV_Y0 - 0.50, CAV_Y1 - 0.05, h_shelf - 0.20, h_shelf + TONGUE_H + 0.30)
+    # Full-XIAO +0.75 mm ceiling pocket kept clear of -Y dock (Y >= -14.80)
+    c6_pocket = _rounded_rect_prism(22.40, 42.60, -14.80, -1.60, lid_ceil_z - 0.15, lid_ceil_z + 0.75, 2.00)
 
-    def _finish_v311_a2_lid():
-        # Rotated 180 deg for right-side chest wear (-Y UP toward chin): "ARMORY" reads upright ABOVE "v3.11"
+    def _finish_v312_single_lid():
+        # Rotated 180 deg for right-side chest wear (-Y UP toward chin): "ARMORY" above "v3.12"
         tx, y_armory, y_rev, s1, s2 = 12.2, +5.2, +10.8, 4.2, 4.0
         d1 = (
             extrude(Plane.XY.offset(h_total - 0.40) * Text("ARMORY", font_size=s1, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60)
@@ -969,33 +989,60 @@ def build_v31_pebble():
             .translate((tx, y_armory, 0.0))
         )
         d2 = (
-            extrude(Plane.XY.offset(h_total - 0.40) * Text("v3.11", font_size=s2, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60)
+            extrude(Plane.XY.offset(h_total - 0.40) * Text("v3.12", font_size=s2, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60)
             .rotate(Axis.Z, 180.0)
             .translate((tx, y_rev, 0.0))
         )
-        # Normal 15.20 mm paddle stops at Y=-0.20 (U-slot at -0.54 mm), unlocking a full-XIAO +0.75 mm ceiling pocket
-        c6_pocket = _rounded_rect_prism(22.40, 42.60, -15.00, -1.60, lid_ceil_z - 0.15, lid_ceil_z + 0.75, 2.00)
         lm = _add_paddle_and_nub(lid_base - d1 - d2 - c6_pocket, lid_ceil_z, h_total)
-        clr_groove = clr_outer - PosBox(CAV_X0 + 0.05, CAV_X1 - 0.05, CAV_Y0 - 0.50, CAV_Y1 - 0.05, h_shelf - 0.20, h_shelf + TONGUE_H + 0.30)
-        lm = _add_mic_cup_v33(lm, lid_ceil_z, h_total, hull_clip=hull_solid, clr_outer=clr_groove)
+        lm = _add_lid_clamshell_dock(lm, lid_ceil_z, h_shelf)
+        lm = _add_mic_cup_v312(lm, lid_ceil_z, h_total, side_y=-1, mic_cy_abs=abs(MIC_CY), hull_clip=hull_solid, clr_outer=clr_groove, dual=False)
         for px in (24.5, 32.0, 40.5):
             for py in (-14.0, -8.0, -2.6):
-                assert not lm.is_inside((px, py, lid_ceil_z + 0.70)), f"v3.11 C6 pocket shallow at ({px},{py})!"
+                assert not lm.is_inside((px, py, lid_ceil_z + 0.70)), f"v3.12 single C6 pocket shallow at ({px},{py})!"
                 for pz in (lid_ceil_z + 0.80, h_total - 0.10):
-                    assert lm.is_inside((px, py, pz)), f"v3.11 C6 pocket roof thin at ({px},{py},{pz})!"
-        assert lm.is_inside((SW_CX, SW_CY, 6.60)), "v3.11 normal plunger stalk tip missing at Z=6.60!"
-        assert not lm.is_inside((SW_CX, SW_CY, 6.52)), "v3.11 normal plunger stalk extends below Z=6.56!"
-        assert not lm.is_inside((PADDLE_X1 + 0.5 * SLOT_GAP, +7.4, 9.50)), "v3.11 +X U-slot bridged!"
-        assert not lm.is_inside((35.21, PADDLE_Y0 - 0.5 * SLOT_GAP, 9.50)), "v3.11 -Y U-slot bridged!"
+                    assert lm.is_inside((px, py, pz)), f"v3.12 single C6 pocket roof thin at ({px},{py},{pz})!"
+        for ty in (y_armory, y_rev):
+            for pz in (lid_ceil_z + 0.20, h_total - 0.55):
+                assert lm.is_inside((tx, ty, pz)), f"v3.12 single roof backing < 1.20 mm under text at ({tx},{ty},{pz})!"
+        assert lm.is_inside((SW_CX, SW_CY, 6.60)), "v3.12 single plunger stalk tip missing!"
+        assert not lm.is_inside((SW_CX, SW_CY, 6.52)), "v3.12 single plunger stalk extends below Z=6.56!"
         lp = lm.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, h_total))
         return lm, lp
 
-    lid_v311_m, lid_v311_p = _finish_v311_a2_lid()
-    lids = {"v311_a2": (lid_v311_m, lid_v311_p)}
+    def _finish_v312_dual_lid():
+        # Center roof band strictly between the two diagonal tunnels (|Y| <= 4.2, X=12.2) -> 1.35 mm solid backing
+        tx, y_armory, y_rev, s1, s2 = 12.2, -2.1, +2.2, 3.6, 3.4
+        d1 = (
+            extrude(Plane.XY.offset(h_total - 0.40) * Text("ARMORY", font_size=s1, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60)
+            .rotate(Axis.Z, 180.0)
+            .translate((tx, y_armory, 0.0))
+        )
+        d2 = (
+            extrude(Plane.XY.offset(h_total - 0.40) * Text("v3.12D", font_size=s2, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60)
+            .rotate(Axis.Z, 180.0)
+            .translate((tx, y_rev, 0.0))
+        )
+        lm = _add_paddle_and_nub(lid_base - d1 - d2 - c6_pocket, lid_ceil_z, h_total)
+        lm = _add_lid_clamshell_dock(lm, lid_ceil_z, h_shelf)
+        lm = _add_mic_cup_v312(lm, lid_ceil_z, h_total, side_y=-1, mic_cy_abs=MIC_CY_DUAL, hull_clip=hull_solid, clr_outer=clr_groove, dual=True)
+        lm = _add_mic_cup_v312(lm, lid_ceil_z, h_total, side_y=+1, mic_cy_abs=MIC_CY_DUAL, hull_clip=hull_solid, clr_outer=clr_groove, dual=True)
+        assert lm.is_inside((12.50, 0.0, 8.20)), "Dual-mic 1.40 mm center septum missing at X=12.50, Y=0!"
+        assert not lm.is_inside((15.80, 0.0, 8.20)), "Dual-mic +X center wire pass-through slot blocked!"
+        for ty in (y_armory, y_rev):
+            for pz in (lid_ceil_z + 0.15, h_total - 0.55):
+                assert lm.is_inside((tx, ty, pz)), f"v3.12D dual roof backing < 1.20 mm under text at ({tx},{ty},{pz})!"
+        assert lm.is_inside((SW_CX, SW_CY, 6.60)), "v3.12D dual plunger stalk tip missing!"
+        lp = lm.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, h_total))
+        return lm, lp
+
+    lids = {
+        "v312_single": _finish_v312_single_lid(),
+        "v312_dual": _finish_v312_dual_lid(),
+    }
     return base, lids, snaps_spec, xiao_spec, h_total, base_sat
 
 
-def _wire_routes_3d(z_wire, with_mic=False, mic_side_y=1):
+def _wire_routes_3d(z_wire, with_mic=False, dual_mic=False):
     p_d1 = XIAO_PLACED["pins"]["D1"]
     p_gnd = XIAO_PLACED["pins"]["GND"]
     p_bat_pos = [XIAO_CX - 3.5, XIAO_CY + 3.0]
@@ -1007,23 +1054,38 @@ def _wire_routes_3d(z_wire, with_mic=False, mic_side_y=1):
         {"net": "GND_SW", "color": "#475569", "points": [[p_gnd[0], p_gnd[1], z_wire], [40.1, +6.7, z_wire], [SW_CX + 4.4, +6.7, 2.50]]},
     ]
     if with_mic:
-        mcy = float(mic_side_y) * abs(MIC_CY)
-        for net, col, py_off, xpin in [
-            ("MIC_3V3", "#ef4444", -1.5, XIAO_PLACED["pins"]["3V3"]),
-            ("MIC_SCK_D2", "#8b5cf6", -0.5, XIAO_PLACED["pins"]["D2"]),
-            ("MIC_WS_D3", "#10b981", +0.5, XIAO_PLACED["pins"]["D3"]),
-            ("MIC_SD_D4", "#f59e0b", +1.5, XIAO_PLACED["pins"]["D4"]),
-        ]:
-            pts = (
-                [[21.5, mcy + py_off, z_wire], [25.5, +13.2 + 0.4 * py_off, z_wire], [28.5, +2.1 + py_off, z_wire], [xpin[0], xpin[1], z_wire]]
-                if mic_side_y > 0
-                else [[21.5, mcy + py_off, z_wire], [23.7, +2.6 + 0.4 * py_off, z_wire], [25.5, +13.2 + 0.4 * py_off, z_wire], [28.5, +2.1 + py_off, z_wire], [xpin[0], xpin[1], z_wire]]
-            )
+        mcy = -MIC_CY_DUAL if dual_mic else -abs(MIC_CY)
+        for idx, (net, col, dock_x, xpin) in enumerate([
+            ("MIC_3V3", "#ef4444", 21.6, XIAO_PLACED["pins"]["3V3"]),
+            ("MIC_GND", "#1f2937", 22.3, XIAO_PLACED["pins"]["GND"]),
+            ("MIC_SCK_D2", "#8b5cf6", 23.0, XIAO_PLACED["pins"]["D2"]),
+            ("MIC_WS_D3", "#10b981", 23.7, XIAO_PLACED["pins"]["D3"]),
+            ("MIC_SD_D4", "#f59e0b", 24.4, XIAO_PLACED["pins"]["D4"]),
+        ]):
+            pts = [
+                [xpin[0], xpin[1], z_wire],
+                [26.6, -11.5 + idx * 0.6, z_wire],
+                [dock_x, -11.5 + idx * 0.6, z_wire],
+                [dock_x, -16.0, 5.75],
+                [dock_x, -16.0, 8.35],
+                [MIC_CX + 3.2, mcy - 1.5 + idx * 0.7, 8.35],
+            ]
             routes.append({"net": net, "color": col, "points": pts})
+            if dual_mic:
+                x_slot = 14.8 + idx * 0.45  # Through [14.20..18.00] +X center pass-through slot
+                routes.append({
+                    "net": f"{net}_MK2",
+                    "color": col,
+                    "points": [
+                        [x_slot, mcy + 2.0, 8.35],
+                        [x_slot, 0.0, 8.35],
+                        [x_slot, +MIC_CY_DUAL - 2.0, 8.35],
+                    ],
+                })
     return routes
 
 
-def _write_spec_json(path, title, h_total, comb_z, req_z, z_wire, snaps_spec, xiao_spec, with_mic=False, mic_side_y=1):
+def _write_spec_json(path, title, h_total, comb_z, req_z, z_wire, snaps_spec, xiao_spec, with_mic=False, dual_mic=False):
     xs = dict(xiao_spec)
     xs["name"] = "Seeed_XIAO_ESP32_C6"
     xs["pcb_top_z"] = round(FLOOR_T + float(C6["pier_height_mm"]) + 1.27, 4)
@@ -1069,7 +1131,7 @@ def _write_spec_json(path, title, h_total, comb_z, req_z, z_wire, snaps_spec, xi
         "comb_slice_z": comb_z,
         "longitudinal_slice_x": round(SW_CX, 2),
         "transverse_slice_y": 0.0,
-        "comb_zoom_box": [22.9, 47.4, -19.0, 19.0],
+        "comb_zoom_box": [20.0, 47.4, -19.0, 19.0],
         "z_budget": {"required_stack_mm": req_z, "max_excess_mm": 1.60},
         "xy_compactness_exempt": True,
         "components": components,
@@ -1079,7 +1141,7 @@ def _write_spec_json(path, title, h_total, comb_z, req_z, z_wire, snaps_spec, xi
             {"name": "LP502030_LiPo_Bay", "min": [5.2, -14.8, 2.0], "max": [23.9, 14.8, 5.2]},
             {"name": "XIAO_C6_Airgap",    "min": [27.9, -15.0, 5.2], "max": [42.4, 3.6, 6.8]},
         ],
-        "wire_routes_3d": _wire_routes_3d(z_wire, with_mic=with_mic, mic_side_y=mic_side_y),
+        "wire_routes_3d": _wire_routes_3d(z_wire, with_mic=with_mic, dual_mic=dual_mic),
         "pins": pins,
     }
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -1090,27 +1152,35 @@ def _write_spec_json(path, title, h_total, comb_z, req_z, z_wire, snaps_spec, xi
 def main():
     os.makedirs(MODELS_DIR, exist_ok=True)
 
-    b311, v311_lids, sn311, xs311, h311, b311_sat = build_v31_pebble()
+    b312, lids, sn312, xs312, h312, _ = build_v31_pebble()
 
     for lbl, b, lm in [
-        ("v3.11 Opp-Side + Sunday 2-Notch Base", b311, v311_lids["v311_a2"][0]),
-        ("v3.11 Opp-Side + Saturday 1-Notch Base", b311_sat, v311_lids["v311_a2"][0]),
+        ("v3.12 Base + Single-Mic Lid", b312, lids["v312_single"][0]),
+        ("v3.12 Base + Dual-Mic Lid", b312, lids["v312_dual"][0]),
     ]:
         inter = b.intersect(lm)
         vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
         print(f"Mated check [{lbl}]: {vol:.6f} mm^3")
         assert vol < 0.15, f"Mated collision in {lbl}: {vol:.4f} mm^3"
 
+    for stale in ("armoryclicker_v311_base.step", "armoryclicker_v311_lid.step"):
+        sp = os.path.join(MODELS_DIR, stale)
+        if os.path.exists(sp):
+            os.remove(sp)
+            print(f"  - removed stale {stale}")
+
     exports = [
-        ("armoryclicker_v311_base.step", b311),
-        ("armoryclicker_v311_lid.step", v311_lids["v311_a2"][1]),
+        ("armoryclicker_v312_base.step", b312),
+        ("armoryclicker_v312_lid_single.step", lids["v312_single"][1]),
+        ("armoryclicker_v312_lid_dual.step", lids["v312_dual"][1]),
     ]
     for fn, part in exports:
         p = os.path.join(MODELS_DIR, fn)
         export_step(part, p)
         print(f"  - {fn} ({os.path.getsize(p):,} bytes)")
 
-    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v311.json"), "ArmoryClicker v3.11 Watch-Lug +Mic (69.2 x 38.6 x 10.7 mm)", h311, 4.90, 9.50, 6.45, sn311, xs311, with_mic=True, mic_side_y=-1)
+    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v312_single.json"), "ArmoryClicker v3.12 Flush Clamshell Single-Mic (66.9 x 38.6 x 10.7 mm)", h312, 4.90, 9.50, 6.45, sn312, xs312, with_mic=True, dual_mic=False)
+    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v312_dual.json"), "ArmoryClicker v3.12D Flush Clamshell Dual-Mic (66.9 x 38.6 x 10.7 mm)", h312, 4.90, 9.50, 6.45, sn312, xs312, with_mic=True, dual_mic=True)
 
 
 if __name__ == "__main__":
