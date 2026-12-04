@@ -370,6 +370,8 @@ def collect_brief_context(ref_date: date) -> dict:
     wt_30d = [w for _, w in wt_vals]
 
     chart_days = [all_days[(chart_start + timedelta(days=i)).isoformat()] for i in range(14)]
+    load_chart_start = yesterday - timedelta(days=13)
+    load_chart_days = [all_days[(load_chart_start + timedelta(days=i)).isoformat()] for i in range(14)]
 
     return {
         "ref_date": ref_date,
@@ -377,6 +379,8 @@ def collect_brief_context(ref_date: date) -> dict:
         "today_rec": today_rec,
         "yest_rec": yest_rec,
         "chart_days": chart_days,
+        "load_chart_days": load_chart_days,
+        "sleep_count": len(recent_sleep_hrs),
         "sleep_status": sleep_status,
         "sleep_hours": sleep_hours,
         "avg3_sleep_h": round(avg3_sleep_h, 2) if avg3_sleep_h is not None else None,
@@ -458,15 +462,22 @@ def render_charts(ctx: dict, out_dir: Path) -> tuple[Path, Path]:
             ax1.text(i, y_pos, f"{h:.1f}h", ha="center", va="bottom" if h < 8.3 else "top",
                      fontsize=7.4, fontweight="bold", color=txt_col, zorder=5)
 
-    # Right axis: RHR (split Sleep RHR vs Waking RHR)
+    # Right axis: RHR (split Sleep RHR vs Waking RHR; drop waking points once >=3 sleep nights exist)
     ax2 = ax1.twinx()
-    rhr_vals = [d.get("rhr_val") for d in days]
+    hide_waking = ctx["sleep_rhr_count"] >= 3
+    rhr_vals = [
+        (d.get("rhr_val") if (not hide_waking or d.get("rhr_kind") == "sleep") else None)
+        for d in days
+    ]
     rhr_kinds = [d.get("rhr_kind") for d in days]
     valid_rhrs = [v for v in rhr_vals if v is not None]
     if valid_rhrs:
         r_min = min(valid_rhrs)
         r_max = max(valid_rhrs)
-        ax2.set_ylim(max(40, r_min - 6), max(78, r_max + 7))
+        if hide_waking:
+            ax2.set_ylim(max(38, r_min - 5), r_max + 6)
+        else:
+            ax2.set_ylim(max(40, r_min - 6), max(78, r_max + 7))
     else:
         ax2.set_ylim(45, 80)
 
@@ -474,16 +485,16 @@ def render_charts(ctx: dict, out_dir: Path) -> tuple[Path, Path]:
         b = ctx["sleep_rhr_baseline"]
         ax2.axhspan(b - 2.0, b + 2.0, color="#dbeafe", alpha=0.45, zorder=1)
 
-    # Plot connecting segments: blue solid when both endpoints are sleep, muted dashed otherwise
+    # Plot connecting segments ONLY between points of the same source (no fake waking->sleep cliff)
     for i in range(len(days) - 1):
-        if rhr_vals[i] is not None and rhr_vals[i + 1] is not None:
-            both_sleep = (rhr_kinds[i] == "sleep" and rhr_kinds[i + 1] == "sleep")
+        if rhr_vals[i] is not None and rhr_vals[i + 1] is not None and rhr_kinds[i] == rhr_kinds[i + 1]:
+            is_sleep_seg = rhr_kinds[i] == "sleep"
             ax2.plot(
                 [i, i + 1],
                 [rhr_vals[i], rhr_vals[i + 1]],
-                color="#1d4ed8" if both_sleep else "#94a3b8",
-                linestyle="-" if both_sleep else "--",
-                linewidth=2.3 if both_sleep else 1.4,
+                color="#1d4ed8" if is_sleep_seg else "#94a3b8",
+                linestyle="-" if is_sleep_seg else "--",
+                linewidth=2.3 if is_sleep_seg else 1.4,
                 zorder=4,
             )
 
@@ -504,7 +515,6 @@ def render_charts(ctx: dict, out_dir: Path) -> tuple[Path, Path]:
         is_extrema = valid_rhrs and (v == min(valid_rhrs) or v == max(valid_rhrs))
         show_lbl = is_sleep or is_edge or is_extrema or (i % 2 == 0)
         if show_lbl:
-            # Place above marker unless near top or next point is higher nearby
             y_lo, y_hi = ax2.get_ylim()
             dy = 1.6 if v < (y_hi - 4.5) else -2.8
             va = "bottom" if dy > 0 else "top"
@@ -529,27 +539,34 @@ def render_charts(ctx: dict, out_dir: Path) -> tuple[Path, Path]:
         mpatches.Patch(color="#10b981", label="Sleep ≥7h"),
         mpatches.Patch(color="#f59e0b", label="Sleep <7h"),
         plt.Line2D([0], [0], color="#1d4ed8", marker="o", markersize=5, lw=2, label="Sleep RHR"),
-        plt.Line2D([0], [0], color="#94a3b8", marker="o", markersize=4.5, markerfacecolor="#fff",
-                   markeredgecolor="#64748b", lw=1.3, ls="--", label="Legacy Waking RHR"),
     ]
+    if not hide_waking:
+        leg_handles.append(
+            plt.Line2D([0], [0], color="#94a3b8", marker="o", markersize=4.5, markerfacecolor="#fff",
+                       markeredgecolor="#64748b", lw=1.3, ls="--", label="Legacy Waking RHR")
+        )
     fig.legend(handles=leg_handles, loc="upper left", bbox_to_anchor=(0.082, 0.90),
-               ncol=4, frameon=False, fontsize=7.2, handlelength=1.3, columnspacing=1.0)
+               ncol=len(leg_handles), frameon=False, fontsize=7.2, handlelength=1.3, columnspacing=1.0)
     fig.subplots_adjust(left=0.09, right=0.91, top=0.77, bottom=0.14)
     fig.savefig(c1_path, dpi=200)
     plt.close(fig)
 
-    # === CHART 2: 14-Day Combined Jobsite & Gym Load ===
+    # === CHART 2: 14-Day Combined Jobsite & Gym Load (Completed Days Ending Yesterday) ===
     c2_path = out_dir / "chart_load.png"
+    load_days = ctx["load_chart_days"]
+    l_xs = list(range(len(load_days)))
+    l_labels = [f"{int(d['date'][5:7])}/{int(d['date'][8:10])}" for d in load_days]
+
     fig, ax = plt.subplots(figsize=(6.4, 2.85), dpi=200)
     fig.patch.set_facecolor("#ffffff")
     ax.set_facecolor("#f8fafc")
 
-    steps_k = [((d["steps"] or 0) / 1000.0) for d in days]
+    steps_k = [((d["steps"] or 0) / 1000.0) for d in load_days]
     s_colors = ["#f59e0b" if s >= 14.0 else ("#94a3b8" if s > 0 else "#e2e8f0") for s in steps_k]
-    ax.bar(xs, steps_k, width=0.56, color=s_colors, alpha=0.85, zorder=2)
+    ax.bar(l_xs, steps_k, width=0.56, color=s_colors, alpha=0.85, zorder=2)
     ax.axhline(14.0, color="#d97706", linestyle="--", linewidth=1.0, alpha=0.55, zorder=1)
-    ax.text(-0.52, 14.35, "14k", fontsize=6.8, color="#b45309", fontweight="bold",
-            bbox=dict(boxstyle="round,pad=0.12", facecolor="#f8fafc", edgecolor="none", alpha=0.85), zorder=3)
+    ax.text(len(l_xs) - 0.32, 14.0, "14k", ha="left", va="center", fontsize=7.2,
+            color="#b45309", fontweight="bold", clip_on=False, zorder=3)
 
     max_sk = max(steps_k) if any(steps_k) else 16.0
     y_top = max(25.5, max_sk * 1.52)
@@ -557,9 +574,9 @@ def render_charts(ctx: dict, out_dir: Path) -> tuple[Path, Path]:
     ax.set_ylabel("Steps (k)", fontsize=8.5, fontweight="bold", color="#334155", labelpad=4)
     ax.tick_params(axis="y", labelsize=8, colors="#475569", length=0)
     ax.tick_params(axis="x", labelsize=7.5, colors="#475569", length=0, pad=5)
-    ax.set_xticks(xs)
-    ax.set_xticklabels(x_labels)
-    ax.set_xlim(-0.6, len(xs) - 0.4)
+    ax.set_xticks(l_xs)
+    ax.set_xticklabels(l_labels)
+    ax.set_xlim(-0.6, len(l_xs) - 0.4)
     ax.grid(axis="y", color="#e2e8f0", linewidth=0.7, zorder=0)
     for spine in ("top", "right", "left"):
         ax.spines[spine].set_visible(False)
@@ -579,7 +596,7 @@ def render_charts(ctx: dict, out_dir: Path) -> tuple[Path, Path]:
     }
     ribbon_base = y_top * 0.925
     ribbon_step = y_top * 0.11
-    for i, d in enumerate(days):
+    for i, d in enumerate(load_days):
         wos = d.get("workouts") or []
         if not wos:
             continue
@@ -611,7 +628,7 @@ def render_charts(ctx: dict, out_dir: Path) -> tuple[Path, Path]:
     ]
     fig.legend(handles=leg2, loc="upper left", bbox_to_anchor=(0.082, 0.90),
                ncol=4, frameon=False, fontsize=7.2, handlelength=1.1, columnspacing=1.0)
-    fig.subplots_adjust(left=0.09, right=0.97, top=0.77, bottom=0.14)
+    fig.subplots_adjust(left=0.09, right=0.92, top=0.77, bottom=0.14)
     fig.savefig(c2_path, dpi=200)
     plt.close(fig)
 
@@ -638,10 +655,12 @@ def render_html(ctx: dict, chart1_src: str, chart2_src: str) -> str:
         parts = []
         if sl.get("efficiency") is not None:
             parts.append(f"{sl['efficiency']:.0f}% eff")
-        if sl.get("deep_s") is not None:
-            parts.append(f"Deep {fmt_hm(sl['deep_s'])}")
-        if sl.get("rem_s") is not None:
-            parts.append(f"REM {fmt_hm(sl['rem_s'])}")
+        if ctx["sleep_count"] >= 2 and ctx["avg3_sleep_h"] is not None:
+            parts.append(f"3d avg {ctx['avg3_sleep_h']:.1f}h")
+        elif sl.get("start_dt") and sl.get("end_dt"):
+            t1 = sl["start_dt"].strftime("%I:%M").lstrip("0") + ("p" if sl["start_dt"].hour >= 12 else "a")
+            t2 = sl["end_dt"].strftime("%I:%M").lstrip("0") + ("p" if sl["end_dt"].hour >= 12 else "a")
+            parts.append(f"{t1}–{t2}")
         sleep_sub = " · ".join(parts) if parts else "Synced from Samsung Health"
         sleep_col = "#047857" if ctx["sleep_status"] == "green" else ("#b45309" if ctx["sleep_status"] == "yellow" else "#b91c1c")
     else:
@@ -695,7 +714,15 @@ def render_html(ctx: dict, chart1_src: str, chart2_src: str) -> str:
         wt_d, wt_v = wt["latest"]
         wt_main = f"{wt_v:.1f} lb"
         wt_dlbl = datetime.strptime(wt_d, "%Y-%m-%d").strftime("%b %d").replace(" 0", " ")
-        wt_sub = f"7d {wt['avg7']} vs 30d {wt['avg30']} lb ({wt_dlbl})" if wt["avg7"] and wt["avg30"] else wt_dlbl
+        if wt["avg7"] is not None and wt["avg30"] is not None:
+            d_wt = round(wt["avg7"] - wt["avg30"], 1)
+            sign = "+" if d_wt > 0 else ""
+            if abs(d_wt) <= 0.5:
+                wt_sub = f"Steady ({sign}{d_wt:.1f} lb vs 30d) · {wt_dlbl}"
+            else:
+                wt_sub = f"{sign}{d_wt:.1f} lb vs 30d avg · {wt_dlbl}"
+        else:
+            wt_sub = wt_dlbl
     else:
         wt_main = "—"
         wt_sub = "No recent weigh-in"
@@ -737,12 +764,6 @@ def render_html(ctx: dict, chart1_src: str, chart2_src: str) -> str:
         )
     elif ctx["avg3_sleep_h"] is not None:
         bullets.append(f"<strong>3-Night Sleep Avg:</strong> {ctx['avg3_sleep_h']:.1f}h/night")
-
-    if ctx["rhr_status"] == "building":
-        bullets.append(
-            f"<strong>Baseline Calibration:</strong> Collecting overnight sleep RHR ({ctx['sleep_rhr_count']}/5 nights logged; "
-            f"auto-unlocks delta alerts at 5 nights)."
-        )
 
     bullets_html = "".join(
         f'<li style="margin:4px 0;line-height:1.45;font-size:13px;color:#334155;">{b}</li>'
