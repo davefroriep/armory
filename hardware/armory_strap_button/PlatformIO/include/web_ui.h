@@ -97,6 +97,7 @@ static const char WEB_UI_HTML[] PROGMEM = R"rawlit(<!doctype html>
       <button style="margin-top:14px" onclick="nudgeTap(20)">+20 ms</button>
       <label class="fld">Long Hold (ms)<input id="inHold" type="number" min="250" max="1500" /></label>
       <label class="fld">Deep Sleep (min)<input id="inSleep" type="number" min="2" max="60" /></label>
+      <label class="fld">Transport<select id="inTx"><option value="wifi">Wi-Fi (Router)</option><option value="espnow">ESP-NOW (Pure)</option></select></label>
       <button class="pri" style="margin-top:14px" onclick="saveCfg()">Save Timings</button>
     </div>
     <div class="log" id="tapLog">No raw taps captured yet.</div>
@@ -219,7 +220,7 @@ async function recMic(){
   if(wasMeter && micMeterOn) pollMic();
 }
 function fmtSec(s){s=Math.max(0,s|0);return Math.floor(s/60)+'m '+(s%60)+'s';}
-['inTap','inHold','inSleep'].forEach(id=>$(id).addEventListener('input',()=>{dirtyInputs=true;}));
+['inTap','inHold','inSleep','inTx'].forEach(id=>$(id).addEventListener('input',()=>{dirtyInputs=true;}));
 function flashGesture(ev){
   const colMap = {'Single Click':'var(--ac)','Double Click':'var(--ok)','Triple Click':'var(--wn)','Long Hold':'var(--vi)'};
   const col = colMap[ev.label] || 'var(--tx)';
@@ -263,12 +264,12 @@ async function pollStatus(){
     $('rev').textContent = (d.rev||'Rev ?') + ' • ' + (d.wifi_ps||'min_modem');
     if(!dirtyMicGain && d.mic_gain) $('micGain').value = String(d.mic_gain);
     if(!micMeterOn && !micRecording && $('micStat').textContent==='Mic driver: checking...') $('micStat').textContent = d.mic_ready ? 'I2S driver READY — click Start Live Meter or Record & Play WAV' : 'I2S driver NOT READY (check Safe Rescue or pin init)';
-    $('net').textContent = (d.ip||'') + ' (' + (d.mdns||'armoryclicker.local') + ')';
+    $('net').textContent = (d.ip||'') + ' (' + (d.mdns||'armoryclicker.local') + ') • TX: ' + (d.transport||'wifi').toUpperCase();
     $('battPct').textContent = d.batt_pct + '%';
     $('battPct').style.color = d.batt_pct<=15?'var(--er)':d.batt_pct<=35?'var(--wn)':'var(--ok)';
     $('battSub').textContent = (d.batt_v>0?d.batt_v.toFixed(2)+' V':'Estimated') + ' • ' + (d.batt_source==='adc_a0'?'ADC A0':'Est. (250 mAh / 22 mA)');
     $('rssi').textContent = d.rssi + ' dBm';
-    $('sleepSub').textContent = (d.usb_plugged ? 'USB connected — deep sleep paused' : ('Sleep in '+fmtSec(d.sleep_in_sec)+' ('+d.sleep_min+'m)')) + ' • Drops: '+d.wifi_drops;
+    $('sleepSub').textContent = (d.usb_plugged ? 'USB connected — deep sleep paused' : ('Sleep in '+fmtSec(d.sleep_in_sec)+' ('+d.sleep_min+'m)')) + ' • Drops: '+d.wifi_drops + ' • RX: ' + (d.rx_mac||'unpaired');
     $('diagSum').textContent = 'Reset: '+(d.reset_reason||'--')+(d.safe_rescue?' [SAFE RESCUE]':'')+' • Wi-Fi: '+(d.wifi_ms||0)+' ms • Ready: '+(d.ready_ms||0)+' ms • POST: '+(d.last_http_ms||0)+' ms • Boots: '+(d.boot_count||0)+' / Sleeps: '+(d.sleep_count||0)+' / Panics: '+(d.panic_count||0);
     const dl = d.diag_log || [];
     $('diagLog').innerHTML = dl.length ? dl.slice().reverse().map(x=>x.replace(/&/g,'&amp;').replace(/</g,'&lt;')).join('<br>') : 'No boot/wake events logged yet.';
@@ -282,6 +283,7 @@ async function pollStatus(){
       $('inTap').value = d.multi_tap_ms;
       $('inHold').value = d.long_press_ms;
       $('inSleep').value = d.sleep_min;
+      if(d.transport) $('inTx').value = d.transport;
     }
     const smps = d.samples || [];
     if(smps.length){
@@ -320,8 +322,8 @@ function nudgeTap(delta){
 function applyRec(){ $('inTap').value = recTap; saveCfg(); }
 function saveCfg(){
   dirtyInputs = false;
-  post('/api/config','Saved timings to NVS', {
-    multi_tap_ms: +$('inTap').value, long_press_ms: +$('inHold').value, sleep_min: +$('inSleep').value
+  post('/api/config','Saved settings to NVS', {
+    multi_tap_ms: +$('inTap').value, long_press_ms: +$('inHold').value, sleep_min: +$('inSleep').value, transport: $('inTx').value
   });
 }
 function testAct(a){ post('/api/test','Sent action: '+a,{action:a}); }

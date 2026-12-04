@@ -286,6 +286,27 @@ class MicI2S {
     return sent >= totalSamples;
   }
 
+  size_t readPcmBlock(int16_t* outPcm, size_t count, float gain, uint32_t timeoutMs = 100) {
+    if (!outPcm || count == 0 || !rxChan_) return 0;
+    if (!enabled_ && !ensureEnabled()) return 0;
+    gain = constrain(gain, 1.0f, 16.0f);
+    int32_t rawBuf[256];
+    size_t got = 0;
+    while (got < count) {
+      const size_t want = min<size_t>(256, count - got);
+      size_t bytesRead = 0;
+      esp_err_t err = i2s_channel_read(rxChan_, rawBuf, want * sizeof(int32_t), &bytesRead, timeoutMs);
+      if (err != ESP_OK || bytesRead == 0) break;
+      const size_t n = bytesRead / sizeof(int32_t);
+      for (size_t i = 0; i < n; ++i) {
+        outPcm[got + i] = convertSample(rawBuf[i], gain);
+      }
+      got += n;
+    }
+    lastUseMs_ = millis();
+    return got;
+  }
+
  private:
   inline int16_t convertSample(int32_t raw32, float gain) {
     // Preserve full 24-bit INMP441 precision ([31:8]) prior to DC-blocker HPF and digital gain.

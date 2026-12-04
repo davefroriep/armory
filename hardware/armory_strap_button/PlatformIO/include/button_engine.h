@@ -82,7 +82,7 @@ class ButtonEngine {
   }
 
   // Called right after deep-sleep wake so single, double, triple, or hold wake presses all dispatch!
-  void dispatchWakePress(uint64_t wakeMask) {
+  void dispatchWakePress(uint64_t wakeMask, uint32_t bootCompMs = 0) {
     if (!cb_) return;
     const bool w1 = (wakeMask & (1ULL << PIN_BTN1)) != 0;
     const bool w2 = (PIN_BTN2 >= 0) && ((wakeMask & (1ULL << PIN_BTN2)) != 0);
@@ -90,10 +90,11 @@ class ButtonEngine {
 
     const int wakePin = w2 && !w1 ? PIN_BTN2 : PIN_BTN1;
     const uint8_t bid = (PIN_BTN2 >= 0 && wakePin == PIN_BTN2) ? 2 : 1;
+    const uint32_t effLongMs = (longPressMs > bootCompMs + 40UL) ? (longPressMs - bootCompMs) : longPressMs;
     uint32_t t0 = millis();
     bool isLong = false;
     while (digitalRead(wakePin) == LOW) {
-      if (millis() - t0 >= longPressMs) {
+      if (millis() - t0 >= effLongMs) {
         isLong = true;
         break;
       }

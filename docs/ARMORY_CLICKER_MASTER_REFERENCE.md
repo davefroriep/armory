@@ -169,3 +169,22 @@ curl.exe -s http://192.168.1.34/api/mic/level
   python "C:\Users\davef\.gemini\antigravity\brain\56cb6b62-18d8-4348-a2a7-c3fc7b3057b1\scratch\field_test\run_ab_suite.py" --lid a2_new --cond all --gain 8
   ```
 - **When is it actually worth re-running?** Only after a **firmware audio capture change** (such as validating `Rev v3.2.5` 24-bit + pre-warm on a live workout) or a **physical enclosure/mic rebuild**. Do **not** re-run just to tweak Whisper beam/model or server HPF/denoiser settings—those are already settled in Section 6.
+
+---
+
+## 8. Pure ESP-NOW Mode (`Rev v3.3.0` + `ArmoryEspNowRx` v1.0.0)
+
+Pure ESP-NOW replaces router Wi-Fi during workouts with direct Channel `11` peer-to-peer packets between the clicker and a spare XIAO ESP32-C6 USB dongle (`hardware/armory_espnow_rx/PlatformIO/`), streaming `16 kHz` voice as stateless `4:1` IMA-ADPCM packets (`248` bytes each, `~29.56 ms` / packet, verified **`24/24 = 100%`** on `A2`/`A2_new` with `26.8 dB` median SNR).
+
+### Key Files
+- Shared protocol + IMA-ADPCM encoder: `hardware/armory_strap_button/PlatformIO/include/espnow_proto.h` & `hardware/armory_espnow_rx/PlatformIO/include/espnow_proto.h`
+- USB Receiver Dongle (`921600` baud): `hardware/armory_espnow_rx/PlatformIO/src/main.cpp`
+- Clicker ESP-NOW Link (`Rev v3.3.0`): `hardware/armory_strap_button/PlatformIO/include/espnow_link.h`
+- OptiPlex Serial Bridge: `server/armory_cam/espnow_bridge.py` + `RoomVoiceService.trigger_remote_mic_stream()`
+- Server endpoints: `GET /api/espnow/status`, `POST /api/espnow/queue-ota`
+
+### Post-Workout Activation Checklist
+1. **Flash USB Receiver (`ArmoryEspNowRx`):** Plug spare XIAO ESP32-C6 into OptiPlex USB (short extension recommended), run `pio run -d hardware/armory_espnow_rx/PlatformIO -t upload`.
+2. **Restart OptiPlex `armory_cam_server.py`** (after workout ends) so `EspNowBridge` connects to `ArmoryEspNowRx` (`GET http://127.0.0.1:8766/api/espnow/status`).
+3. **OTA-Flash Clicker (`Rev v3.3.0`) & Switch Transport:** Flash `hardware/armory_strap_button/PlatformIO/.pio/build/seeed_xiao_esp32c6/firmware.bin` to `http://192.168.1.34/update`, then switch **Transport → `ESP-NOW (Pure)`** at `http://192.168.1.34/` (or `POST /api/config {"transport":"espnow"}`).
+4. **Future OTA/Web UI Access:** Plugging in USB-C, queueing `POST /api/espnow/queue-ota {"enabled":true}`, or holding `SW1` for `≥ 1.5 s` across paperclip `RESET` reboots temporarily into Wi-Fi/OTA mode.

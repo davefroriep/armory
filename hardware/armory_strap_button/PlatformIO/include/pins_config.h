@@ -9,7 +9,7 @@
 // Host Identity
 constexpr const char* DEVICE_NAME   = "ArmoryClicker";
 constexpr const char* MDNS_HOSTNAME = "armoryclicker";
-constexpr const char* FW_REVISION   = "Rev v3.2.6";
+constexpr const char* FW_REVISION   = "Rev v3.3.0";
 
 // Static IPv4 matching Verizon CR1000A permanent lease (~250ms wake; auto-fallbacks to DHCP at 2.5s)
 constexpr uint8_t STATIC_IP_OCTETS[4]   = {192, 168, 1, 34};
@@ -50,6 +50,8 @@ constexpr uint32_t MULTI_TAP_WINDOW_MS  = 280;  // Max gap between rapid taps fo
 constexpr uint32_t LONG_PRESS_MS        = 500;
 constexpr uint16_t DEFAULT_SLEEP_MIN    = 30;   // Default 30 min idle timeout before deep sleep
 constexpr uint32_t WORKOUT_AWAKE_MS     = static_cast<uint32_t>(DEFAULT_SLEEP_MIN) * 60UL * 1000UL;
+constexpr uint32_t ESPNOW_IDLE_SLEEP_MS = 5000UL;  // Pure ESP-NOW sleeps 5s after last press/stream
+constexpr uint32_t WAKE_BOOT_COMP_MS    = 35UL;    // Deep-sleep wake boot compensation for hold/tap timing
 constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 8000;
 
 // Layout modes matching server/armory_cam/bt_button.py

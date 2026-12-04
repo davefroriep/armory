@@ -10527,6 +10527,140 @@ class ArmoryCamTests(unittest.TestCase):
             httpd.server_close()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_espnow_ima_adpcm_framing_and_end_to_end_voice_stream(self) -> None:
+        import struct
+        import espnow_bridge as eb
+
+        def _adpcm_encode_block(pcm: np.ndarray, idx_in: int = 0) -> tuple[int, int, bytes, int]:
+            pred = int(pcm[0])
+            idx = max(0, min(88, int(idx_in)))
+            out_pred, out_idx = pred, idx
+            out_bytes = bytearray()
+            packed = 0
+            for k, sample in enumerate(pcm[1:]):
+                step = eb._STEP_TABLE[idx]
+                diff = int(sample) - pred
+                code = 0
+                if diff < 0:
+                    code = 8
+                    diff = -diff
+                vpdiff = step >> 3
+                if diff >= step:
+                    code |= 4
+                    diff -= step
+                    vpdiff += step
+                if diff >= (step >> 1):
+                    code |= 2
+                    diff -= (step >> 1)
+                    vpdiff += (step >> 1)
+                if diff >= (step >> 2):
+                    code |= 1
+                    vpdiff += (step >> 2)
+                pred = (pred - vpdiff) if (code & 8) else (pred + vpdiff)
+                pred = max(-32768, min(32767, pred))
+                idx = max(0, min(88, idx + eb._INDEX_TABLE[code]))
+                if (k & 1) == 0:
+                    packed = code & 0x0F
+                else:
+                    out_bytes.append(packed | ((code & 0x0F) << 4))
+            if ((len(pcm) - 1) & 1) != 0:
+                out_bytes.append(packed)
+            return out_pred, out_idx, bytes(out_bytes), idx
+
+        # 1. Binary framing & CRC8 verification + IMA-ADPCM round-trip fidelity
+        parser = eb.SerialFrameParser()
+        raw_stream = b"\x00\xFF" + eb.encode_serial_frame(eb.SER_FRAME_HELLO, b'{"device":"ArmoryEspNowRx","ch":11}')
+        bad_frame = bytearray(eb.encode_serial_frame(eb.SER_FRAME_HELLO, b'{"bad":1}'))
+        bad_frame[-1] ^= 0xFF
+        frames = parser.feed(raw_stream + bytes(bad_frame))
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(frames[0][0], eb.SER_FRAME_HELLO)
+
+        sr = 16_000
+        t = np.linspace(0.0, 0.85, int(0.85 * sr), endpoint=False, dtype=np.float32)
+        tone = np.round(0.28 * 32767.0 * np.sin(2.0 * np.pi * 440.0 * t)).astype("<i2")
+        sil = np.zeros(int(0.85 * sr), dtype="<i2")
+        full_pcm = np.concatenate([tone, sil])
+
+        decoded_parts: list[np.ndarray] = []
+        adpcm_idx = 0
+        chunks: list[tuple[int, int, bytes]] = []
+        for off in range(0, len(full_pcm), 473):
+            blk = full_pcm[off : off + 473]
+            if len(blk) < 2:
+                continue
+            p0, i0, enc, adpcm_idx = _adpcm_encode_block(blk, adpcm_idx)
+            chunks.append((p0, i0, enc))
+            decoded_parts.append(eb.decode_ima_adpcm_block(p0, i0, enc))
+        rt = np.concatenate(decoded_parts)
+        tone_n = len(tone) - 100
+        err = full_pcm[:tone_n].astype(np.float64) - rt[:tone_n].astype(np.float64)
+        snr = 10.0 * np.log10(np.mean(full_pcm[:tone_n].astype(np.float64) ** 2) / np.mean(err ** 2))
+        self.assertGreater(snr, 20.0)
+
+        # 2. End-to-end ArmoryCamService ESP-NOW button, dedup, voice stream, VAD stop & API checks
+        tmp = Path(tempfile.mkdtemp(prefix="armory_espnow_"))
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False)
+            emitted: list[str] = []
+            stops: list[int] = []
+            svc.voice._asr_transcribe_fn = lambda audio16, prompt, hotwords: "185 for 8"
+            svc.voice._remote_silero_vad.score_frame = (  # type: ignore[method-assign]
+                lambda frame, rms_gate=0.004: 0.92 if float(np.sqrt(np.mean(frame * frame))) >= 0.05 else 0.05
+            )
+            orig_emit = svc.voice._emit_transcript
+
+            def _capture_emit(text: str, **kwargs: object) -> dict[str, object]:
+                emitted.append(text)
+                return orig_emit(text, **kwargs)
+
+            svc.voice._emit_transcript = _capture_emit  # type: ignore[method-assign]
+            svc.espnow_bridge.send_stop_audio = lambda sid: stops.append(sid) or True  # type: ignore[method-assign]
+
+            mac = bytes.fromhex("58E6C519A3C8")
+            # Check click + duplicate dedup
+            pkt_chk = struct.pack("<BBHBBBBHIHHH", 0xA9, 0x01, 7, 1, 5, 0x07, 0, 3960, 120, 9, 85, 0)
+            pl_chk = mac + struct.pack("<b", -58) + pkt_chk
+            svc.espnow_bridge.feed_frame(eb.SER_FRAME_BUTTON, pl_chk)
+            svc.espnow_bridge.feed_frame(eb.SER_FRAME_BUTTON, pl_chk)  # duplicate same (boot_count, seq)
+            self.assertEqual(len(emitted), 1)
+            self.assertIn("done", emitted[0].lower())
+            ck = svc.get_clicker_wallboard_state()
+            self.assertEqual(ck["battPct"], 71)
+
+            # Voice hold start + streaming ADPCM chunks + AUDIO_END
+            sid = 42
+            pkt_vox = struct.pack("<BBHBBBBHIHHH", 0xA9, 0x01, 8, 4, 8, 0x07, 0, 3950, 125, 9, 88, sid)
+            svc.espnow_bridge.feed_frame(eb.SER_FRAME_BUTTON, mac + struct.pack("<b", -55) + pkt_vox)
+            for c_seq, (p0, i0, enc) in enumerate(chunks):
+                svc.espnow_bridge.feed_frame(
+                    eb.SER_FRAME_AUDIO,
+                    struct.pack("<HHhBB", sid, c_seq, p0, i0, len(enc)) + enc,
+                )
+            svc.espnow_bridge.feed_frame(eb.SER_FRAME_AUDIO_END, struct.pack("<HHHB", sid, len(chunks), 3950, 1))
+
+            deadline = time.monotonic() + 4.0
+            clip_dir = tmp / "clicker_clips"
+            while time.monotonic() < deadline:
+                if len(emitted) >= 2 and stops and clip_dir.is_dir() and len(list(clip_dir.glob("*.json"))) >= 1:
+                    break
+                time.sleep(0.05)
+
+            self.assertEqual(len(emitted), 2)
+            self.assertIn("185 for 8", emitted[1])
+            self.assertEqual(stops[0], sid)
+
+            app = ac.create_app(svc)
+            client = app.test_client()
+            st_r = client.get("/api/espnow/status")
+            self.assertEqual(st_r.status_code, 200)
+            self.assertGreaterEqual(st_r.get_json()["voiceStreams"], 1)
+            ota_r = client.post("/api/espnow/queue-ota", json={"enabled": True})
+            self.assertEqual(ota_r.status_code, 200)
+            self.assertTrue(ota_r.get_json()["otaQueued"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_backup247_capture_yield_and_raw_s330_audio_buffer(self) -> None:
         ff = ac.resolve_tool_bin("ffmpeg", "ARMORY_CAM_FFMPEG")
         if not shutil.which(ff) and not Path(ff).is_file():

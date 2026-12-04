@@ -1,0 +1,494 @@
+"""USB Serial ESP-NOW Bridge (`ArmoryEspNowRx` <-> OptiPlex `ArmoryCamService`).
+
+Decodes binary-framed packets from the XIAO ESP32-C6 USB receiver (`921600` baud),
+reconstructs stateless 4:1 IMA-ADPCM voice frames (`16 kHz` mono), and dispatches
+clicker gestures, battery telemetry, and streaming voice directly into `RoomVoiceService`.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import queue
+import struct
+import threading
+import time
+from typing import Any, Callable
+
+import numpy as np
+
+SER_SYNC0 = 0xAA
+SER_SYNC1 = 0x55
+SER_FRAME_BUTTON = 0x01
+SER_FRAME_AUDIO = 0x02
+SER_FRAME_AUDIO_END = 0x03
+SER_FRAME_HELLO = 0x10
+SER_CMD_PING = 0x20
+SER_CMD_STOP_AUDIO = 0x21
+SER_CMD_QUEUE_OTA = 0x22
+
+ACTION_MAP = {
+    1: "check",
+    2: "record",
+    3: "undo",
+    4: "voice",
+    6: "boot",
+    7: "ping",
+}
+
+GESTURE_MAP = {
+    1: "single",
+    2: "double",
+    3: "triple",
+    4: "long",
+    5: "wake_single",
+    6: "wake_double",
+    7: "wake_triple",
+    8: "wake_long",
+}
+
+_INDEX_TABLE = (-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8)
+_STEP_TABLE = (
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+    50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
+    337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+    2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+    15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+)
+
+
+def crc8(data: bytes) -> int:
+    """CRC-8 (poly 0x07, init 0x00) matching `espnowCrc8` in `espnow_proto.h`."""
+    c = 0
+    for b in data:
+        c ^= b
+        for _ in range(8):
+            c = ((c << 1) ^ 0x07) & 0xFF if (c & 0x80) else (c << 1) & 0xFF
+    return c
+
+
+def encode_serial_frame(frame_type: int, payload: bytes = b"") -> bytes:
+    """Encode a binary frame `[0xAA, 0x55, type, len_lo, len_hi, payload..., crc8]`."""
+    hdr = bytes([SER_SYNC0, SER_SYNC1, frame_type & 0xFF, len(payload) & 0xFF, (len(payload) >> 8) & 0xFF])
+    chk = crc8(hdr[2:] + payload)
+    return hdr + payload + bytes([chk])
+
+
+def mv_to_batt_pct(mv: int) -> tuple[float, int]:
+    """Convert raw LiPo millivolts to `(volts, pct)` matching clicker firmware curve."""
+    if mv <= 0:
+        return -1.0, 100
+    volts = round(mv / 1000.0, 4)
+    if volts >= 4.18:
+        pct = 100
+    elif volts >= 4.05:
+        pct = int(85.0 + (volts - 4.05) * 15.0 / 0.13)
+    elif volts >= 3.85:
+        pct = int(55.0 + (volts - 3.85) * 30.0 / 0.20)
+    elif volts >= 3.70:
+        pct = int(20.0 + (volts - 3.70) * 35.0 / 0.15)
+    elif volts > 3.30:
+        pct = int((volts - 3.30) * 20.0 / 0.40)
+    else:
+        pct = 0
+    return volts, max(0, min(100, pct))
+
+
+def decode_ima_adpcm_block(pred: int, step_idx: int, data: bytes) -> np.ndarray:
+    """Decode one self-contained IMA-ADPCM packet (`pred` + `step_idx` + packed nibbles) to `int16`."""
+    n_samples = 1 + 2 * len(data)
+    out = np.empty(n_samples, dtype="<i2")
+    p = max(-32768, min(32767, int(pred)))
+    idx = max(0, min(88, int(step_idx)))
+    out[0] = p
+    pos = 1
+    for byte in data:
+        for code in (byte & 0x0F, (byte >> 4) & 0x0F):
+            step = _STEP_TABLE[idx]
+            vpdiff = step >> 3
+            if code & 4:
+                vpdiff += step
+            if code & 2:
+                vpdiff += step >> 1
+            if code & 1:
+                vpdiff += step >> 2
+            p = (p - vpdiff) if (code & 8) else (p + vpdiff)
+            if p > 32767:
+                p = 32767
+            elif p < -32768:
+                p = -32768
+            idx = max(0, min(88, idx + _INDEX_TABLE[code]))
+            out[pos] = p
+            pos += 1
+    return out
+
+
+class SerialFrameParser:
+    """Streaming state-machine parser for `[0xAA, 0x55, type, len_lo, len_hi, payload, crc8]`."""
+
+    def __init__(self) -> None:
+        self._buf = bytearray()
+
+    def feed(self, data: bytes) -> list[tuple[int, bytes]]:
+        frames: list[tuple[int, bytes]] = []
+        if data:
+            self._buf.extend(data)
+        buf = self._buf
+        while len(buf) >= 6:
+            if buf[0] != SER_SYNC0:
+                idx = buf.find(bytes([SER_SYNC0]))
+                if idx < 0:
+                    buf.clear()
+                    break
+                del buf[:idx]
+                if len(buf) < 6:
+                    break
+            if buf[1] != SER_SYNC1:
+                del buf[:1]
+                continue
+            ftype = buf[2]
+            plen = buf[3] | (buf[4] << 8)
+            if plen > 512:
+                del buf[:2]
+                continue
+            total = 5 + plen + 1
+            if len(buf) < total:
+                break
+            payload = bytes(buf[5 : 5 + plen])
+            chk = buf[5 + plen]
+            del buf[:total]
+            if crc8(bytes([ftype, plen & 0xFF, (plen >> 8) & 0xFF]) + payload) == chk:
+                frames.append((ftype, payload))
+        return frames
+
+
+class EspNowBridge:
+    """Auto-discovers `ArmoryEspNowRx` USB serial dongle and bridges events/voice into ArmoryCam."""
+
+    def __init__(
+        self,
+        *,
+        on_button_action: Callable[[str, dict[str, Any]], Any] | None = None,
+        on_voice_stream: Callable[[int, Any, dict[str, Any], Callable[[], None]], Any] | None = None,
+        allow_hardware: bool = True,
+        baud: int = 921600,
+    ) -> None:
+        self._on_button_cb = on_button_action
+        self._on_voice_cb = on_voice_stream
+        self._allow_hardware = bool(allow_hardware)
+        self._baud = int(baud)
+        self.log = logging.getLogger("armory-espnow")
+
+        self._lock = threading.RLock()
+        self._tx_lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._ser: Any = None
+        self._parser = SerialFrameParser()
+
+        self.connected: bool = False
+        self.port: str | None = None
+        self.receiver_mac: str | None = None
+        self.receiver_rev: str | None = None
+        self.channel: int | None = None
+        self.ota_queued: bool = False
+        self.last_rx_ms: int | None = None
+        self.last_rssi: int | None = None
+        self.last_error: str | None = None
+        self.packets_rx: int = 0
+        self.voice_streams: int = 0
+
+        self._seen_keys: dict[str, tuple[int, int]] = {}
+        self._streams: dict[int, queue.Queue[np.ndarray | None]] = {}
+
+    def start(self) -> None:
+        if not self._allow_hardware:
+            return
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop_event.clear()
+            self._thread = threading.Thread(target=self._run_loop, name="armory-espnow-bridge", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        self._close_serial()
+        if self._thread is not None:
+            self._thread.join(timeout=1.5)
+            self._thread = None
+        with self._lock:
+            for q in self._streams.values():
+                try:
+                    q.put_nowait(None)
+                except Exception:
+                    pass
+            self._streams.clear()
+
+    def status_dict(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "hardwareEnabled": self._allow_hardware,
+                "connected": bool(self.connected),
+                "port": self.port,
+                "receiverMac": self.receiver_mac,
+                "receiverRev": self.receiver_rev,
+                "channel": self.channel,
+                "otaQueued": bool(self.ota_queued),
+                "lastRxMs": self.last_rx_ms,
+                "lastRssi": self.last_rssi,
+                "lastError": self.last_error,
+                "packetsRx": int(self.packets_rx),
+                "voiceStreams": int(self.voice_streams),
+            }
+
+    def _write_cmd(self, cmd_type: int, payload: bytes = b"") -> bool:
+        frame = encode_serial_frame(cmd_type, payload)
+        with self._tx_lock:
+            ser = self._ser
+            if ser is None:
+                return False
+            try:
+                ser.write(frame)
+                ser.flush()
+                return True
+            except Exception as exc:
+                self.log.debug("ESP-NOW serial write failed: %s", exc)
+                return False
+
+    def send_stop_audio(self, stream_id: int) -> bool:
+        return self._write_cmd(SER_CMD_STOP_AUDIO, struct.pack("<H", int(stream_id) & 0xFFFF))
+
+    def queue_ota(self, enabled: bool = True) -> dict[str, Any]:
+        with self._lock:
+            self.ota_queued = bool(enabled)
+        sent = self._write_cmd(SER_CMD_QUEUE_OTA, bytes([1 if enabled else 0]))
+        return {"ok": True, "otaQueued": bool(enabled), "sentToDongle": sent, **self.status_dict()}
+
+    def _close_serial(self) -> None:
+        with self._tx_lock:
+            ser = self._ser
+            self._ser = None
+        if ser is not None:
+            try:
+                ser.close()
+            except Exception:
+                pass
+        with self._lock:
+            self.connected = False
+
+    def _probe_port(self, port_name: str) -> Any | None:
+        import serial  # type: ignore
+
+        ser = None
+        try:
+            ser = serial.Serial(port_name, baudrate=self._baud, timeout=0.08, write_timeout=0.2)
+            try:
+                ser.dtr = False
+                ser.rts = False
+            except Exception:
+                pass
+            time.sleep(0.05)
+            ser.reset_input_buffer()
+            ser.write(encode_serial_frame(SER_CMD_PING))
+            ser.flush()
+
+            parser = SerialFrameParser()
+            deadline = time.monotonic() + 0.55
+            while time.monotonic() < deadline:
+                chunk = ser.read(256)
+                if chunk:
+                    for ft, pl in parser.feed(chunk):
+                        if ft == SER_FRAME_HELLO:
+                            info = json.loads(pl.decode("utf-8", errors="replace"))
+                            if info.get("device") == "ArmoryEspNowRx":
+                                with self._lock:
+                                    self.connected = True
+                                    self.port = port_name
+                                    self.receiver_mac = info.get("mac")
+                                    self.receiver_rev = info.get("rev")
+                                    self.channel = info.get("ch")
+                                    self.ota_queued = bool(info.get("ota_queued", False))
+                                    self.last_error = None
+                                return ser
+                else:
+                    time.sleep(0.02)
+            ser.close()
+        except Exception:
+            if ser is not None:
+                try:
+                    ser.close()
+                except Exception:
+                    pass
+        return None
+
+    def _discover_dongle(self) -> Any | None:
+        try:
+            from serial.tools import list_ports  # type: ignore
+        except Exception as exc:
+            with self._lock:
+                self.last_error = f"pyserial missing: {exc}"
+            return None
+
+        ports = list(list_ports.comports())
+        # Prefer Espressif USB-Serial-JTAG (VID 0x303A) or standard USB bridges first
+        def _rank(p: Any) -> tuple[int, str]:
+            vid = getattr(p, "vid", None)
+            desc = str(getattr(p, "description", "") or "").lower()
+            if vid == 0x303A:
+                return (0, p.device)
+            if any(k in desc for k in ("usb", "jtag", "cp210", "ch340", "serial")):
+                return (1, p.device)
+            return (2, p.device)
+
+        for p in sorted(ports, key=_rank):
+            if self._stop_event.is_set():
+                return None
+            if p.device.upper() == "COM1":
+                continue
+            ser = self._probe_port(p.device)
+            if ser is not None:
+                self.log.info("ArmoryEspNowRx connected on %s (%s)", p.device, self.receiver_mac)
+                return ser
+        return None
+
+    def _run_loop(self) -> None:
+        while not self._stop_event.is_set():
+            if self._ser is None:
+                ser = self._discover_dongle()
+                if ser is None:
+                    self._stop_event.wait(3.0)
+                    continue
+                with self._tx_lock:
+                    self._ser = ser
+                if self.ota_queued:
+                    self._write_cmd(SER_CMD_QUEUE_OTA, bytes([1]))
+
+            try:
+                chunk = self._ser.read(1024)
+                if chunk:
+                    for ft, pl in self._parser.feed(chunk):
+                        self.feed_frame(ft, pl)
+            except Exception as exc:
+                self.log.warning("ESP-NOW dongle disconnected (%s): %s", self.port, exc)
+                with self._lock:
+                    self.last_error = str(exc)
+                self._close_serial()
+                self._stop_event.wait(1.5)
+
+    def feed_frame(self, frame_type: int, payload: bytes) -> None:
+        """Process one verified serial frame (called by serial loop or unit tests)."""
+        now_ms = int(time.time() * 1000)
+        if frame_type == SER_FRAME_HELLO:
+            try:
+                info = json.loads(payload.decode("utf-8", errors="replace"))
+            except Exception:
+                return
+            with self._lock:
+                self.receiver_mac = info.get("mac") or self.receiver_mac
+                self.receiver_rev = info.get("rev") or self.receiver_rev
+                self.channel = info.get("ch") if info.get("ch") is not None else self.channel
+                self.ota_queued = bool(info.get("ota_queued", self.ota_queued))
+            return
+
+        if frame_type == SER_FRAME_BUTTON and len(payload) >= 27:
+            mac_b = payload[:6]
+            mac_str = ":".join(f"{b:02X}" for b in mac_b)
+            rssi = struct.unpack("<b", payload[6:7])[0]
+            pkt = payload[7:27]
+            magic, ptype, seq, act_code, gest_code, flags, _res, batt_mv, awake_sec, boot_count, wake_ms, stream_id = struct.unpack(
+                "<BBHBBBBHIHHH", pkt
+            )
+            if magic != 0xA9 or ptype != 0x01:
+                return
+
+            with self._lock:
+                self.packets_rx += 1
+                self.last_rx_ms = now_ms
+                self.last_rssi = int(rssi)
+                prev = self._seen_keys.get(mac_str)
+                if prev == (boot_count, seq):
+                    return
+                self._seen_keys[mac_str] = (boot_count, seq)
+
+            action = ACTION_MAP.get(act_code, "ping")
+            gesture = GESTURE_MAP.get(gest_code, "single")
+            adc_valid = bool(flags & 0x02)
+            mic_ready = bool(flags & 0x04)
+            batt_v, batt_pct = mv_to_batt_pct(batt_mv if adc_valid else 0)
+            meta: dict[str, Any] = {
+                "source": "armoryclicker_espnow",
+                "transport": "espnow",
+                "mac": mac_str,
+                "rssi": int(rssi),
+                "seq": int(seq),
+                "boot_count": int(boot_count),
+                "wake_ms": int(wake_ms),
+                "awake_sec": int(awake_sec),
+                "gesture": gesture,
+                "mic_ready": mic_ready,
+                "batt_pct": batt_pct,
+                "batt_source": "adc_a0" if (adc_valid and batt_v > 0) else "estimate",
+                "rev": "Rev v3.3.0",
+                "usb_plugged": False,
+            }
+            if batt_v > 0:
+                meta["batt_v"] = batt_v
+
+            if action == "voice" and stream_id > 0:
+                q: queue.Queue[np.ndarray | None] = queue.Queue(maxsize=240)
+                with self._lock:
+                    self._streams[stream_id] = q
+                    self.voice_streams += 1
+
+                def _iter_pcm():
+                    while True:
+                        try:
+                            blk = q.get(timeout=1.2)
+                        except queue.Empty:
+                            return
+                        if blk is None:
+                            return
+                        yield blk
+
+                cb_v = self._on_voice_cb
+                if callable(cb_v):
+                    try:
+                        cb_v(stream_id, _iter_pcm(), meta, lambda sid=stream_id: self.send_stop_audio(sid))
+                    except Exception as exc:
+                        self.log.warning("ESP-NOW voice dispatch failed: %s", exc)
+            elif action in ("check", "record", "undo"):
+                cb_b = self._on_button_cb
+                if callable(cb_b):
+                    try:
+                        cb_b(action, meta)
+                    except Exception as exc:
+                        self.log.warning("ESP-NOW button dispatch failed: %s", exc)
+            return
+
+        if frame_type == SER_FRAME_AUDIO and len(payload) >= 8:
+            stream_id, _chunk_seq, pred, step_idx, n_bytes = struct.unpack("<HHhBB", payload[:8])
+            data = payload[8 : 8 + n_bytes]
+            with self._lock:
+                self.packets_rx += 1
+                self.last_rx_ms = now_ms
+                q = self._streams.get(stream_id)
+            if q is not None and len(data) > 0:
+                pcm = decode_ima_adpcm_block(pred, step_idx, data)
+                try:
+                    q.put_nowait(pcm)
+                except queue.Full:
+                    pass
+            return
+
+        if frame_type == SER_FRAME_AUDIO_END and len(payload) >= 7:
+            stream_id, _total_chunks, _batt_mv, _reason = struct.unpack("<HHHB", payload[:7])
+            with self._lock:
+                self.packets_rx += 1
+                self.last_rx_ms = now_ms
+                q = self._streams.pop(stream_id, None)
+            if q is not None:
+                try:
+                    q.put_nowait(None)
+                except Exception:
+                    pass

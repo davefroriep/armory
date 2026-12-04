@@ -62,6 +62,11 @@ except ImportError:
     from bt_button import BtButtonConfig, BtButtonListener
 
 try:
+    from .espnow_bridge import EspNowBridge
+except ImportError:
+    from espnow_bridge import EspNowBridge
+
+try:
     from .room_audio import RoomAudioRecorder
 except ImportError:
     from room_audio import RoomAudioRecorder
@@ -4048,6 +4053,11 @@ class ArmoryCamService:
             on_action=self.execute_bt_button_action,
             allow_hardware=self._voice_autostart,
         )
+        self.espnow_bridge = EspNowBridge(
+            on_button_action=self.execute_bt_button_action,
+            on_voice_stream=self.execute_espnow_voice_stream,
+            allow_hardware=self._voice_autostart,
+        )
         self.pre_roll_sec = DEFAULT_PRE_ROLL_SEC
         if drive_backup_dir is not None:
             self.drive_backup_dir = str(drive_backup_dir).strip()
@@ -4655,6 +4665,7 @@ class ArmoryCamService:
             if self._voice_autostart:
                 self.voice.start()
                 self.bt_button.start()
+                self.espnow_bridge.start()
                 denon_t = threading.Thread(
                     target=self._denon_ip_control_watch_loop,
                     name="denon-ip-control-watch",
@@ -4816,6 +4827,7 @@ class ArmoryCamService:
         self.log.info("Shutting down ArmoryCamService background workers...")
         self._stop_event.set()
         self.shows.stop_active_show()
+        self.espnow_bridge.stop()
         self.bt_button.stop()
         self.voice.stop()
         self.room_audio.stop()
@@ -12821,6 +12833,26 @@ class ArmoryCamService:
 
         threading.Thread(target=_speak_low_batt, name="armory-clicker-low-batt", daemon=True).start()
         return True
+
+    def execute_espnow_voice_stream(
+        self,
+        stream_id: int,
+        frame_iter: Any,
+        meta: dict[str, Any],
+        on_stop: Callable[[], None],
+    ) -> dict[str, Any]:
+        """Handle an incoming Pure ESP-NOW clicker voice hold stream (buttons/telemetry/VAD/ASR)."""
+        info = meta if isinstance(meta, dict) else {}
+        self.record_clicker_seen(info)
+        self._maybe_warn_clicker_low_battery(info)
+        src = str(info.get("source") or "armoryclicker_espnow").strip() or "armoryclicker_espnow"
+        return self.voice.trigger_remote_mic_stream(
+            frame_iter=frame_iter,
+            source=src,
+            max_sec=4.5,
+            silence_stop_sec=0.65,
+            on_stop=on_stop,
+        )
 
     def execute_bt_button_action(self, action: str, meta: dict[str, Any] | None = None) -> dict[str, Any]:
         """Execute a PICO V0.1 or ArmoryClicker Wi-Fi chest-strap button action on OptiPlex."""
@@ -26048,9 +26080,23 @@ def create_app(service: ArmoryCamService) -> Flask:
 
     @app.get("/api/bt-button/status")
     def api_bt_button_status() -> Response:
-        resp = jsonify(service.bt_button.status_dict())
+        st = service.bt_button.status_dict()
+        st["espnow"] = service.espnow_bridge.status_dict()
+        resp = jsonify(st)
         resp.headers["Cache-Control"] = "no-store"
         return resp
+
+    @app.get("/api/espnow/status")
+    def api_espnow_status() -> Response:
+        resp = jsonify(service.espnow_bridge.status_dict())
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.post("/api/espnow/queue-ota")
+    def api_espnow_queue_ota() -> Response:
+        body = request.get_json(silent=True) or {}
+        enabled = bool(body.get("enabled", True))
+        return jsonify(service.espnow_bridge.queue_ota(enabled))
 
     @app.post("/api/bt-button/config")
     def api_bt_button_config() -> Response:

@@ -19,16 +19,20 @@
 #include "ota_rescue.h"
 #include "button_engine.h"
 #include "mic_i2s.h"
+#include "espnow_link.h"
 #include "web_ui.h"
 
 WebServer server(80);
 Preferences prefs;
 ButtonEngine buttons;
 MicI2S mic;
+EspNowLink espnow;
 WiFiUDP keepaliveUdp;
 
 static uint64_t gWakeMask = 0;
 static bool gSafeRescueMode = false;
+static bool gUseEspNow = false;
+static String gTransportMode = "wifi";
 static bool gPanicClearedThisBoot = false;
 static uint32_t gLastActivityMs = 0;
 static uint32_t gLastBtnTouchSeenMs = 0;
@@ -52,11 +56,16 @@ static bool gLastUsbPlugged = false;
 static uint32_t gUsbChangeSeenMs = 0;
 static uint32_t gVoiceBoostUntilMs = 0;
 static bool gWifiBoostActive = false;
+static uint16_t gWakeBattMv = 0;
+static bool gWakeBattValid = false;
 
 static void enterDeepSleep(const char* reason = "idle_timeout");
 
 RTC_DATA_ATTR static RtcWifiCache gRtcWifi = {};
 RTC_DATA_ATTR static RtcBootDiag  gDiag = {};
+RTC_DATA_ATTR static bool         gForceWifiOtaNextBoot = false;
+RTC_DATA_ATTR static uint16_t     gEspNowSeq = 0;
+RTC_DATA_ATTR static uint16_t     gEspNowStreamId = 0;
 
 static void saveAwakeCounter() {
   const uint32_t total = gBaseAwakeSec + (millis() / 1000UL);
@@ -187,10 +196,157 @@ static void sendClickerTelemetry(const char* eventName, const char* note = nullp
   diagLog(gDiag, "telem:%s=%d", eventName, code);
 }
 
+static uint8_t mapActionCode(const char* action) {
+  if (strcmp(action, "check") == 0) return ACT_CHECK;
+  if (strcmp(action, "record") == 0) return ACT_RECORD;
+  if (strcmp(action, "undo") == 0) return ACT_UNDO;
+  if (strcmp(action, "voice") == 0) return ACT_VOICE_START;
+  return ACT_PING;
+}
+
+static uint8_t mapGestureCode(const char* gesture) {
+  if (strcmp(gesture, "single") == 0) return GEST_SINGLE;
+  if (strcmp(gesture, "double") == 0) return GEST_DOUBLE;
+  if (strcmp(gesture, "triple") == 0) return GEST_TRIPLE;
+  if (strcmp(gesture, "long") == 0) return GEST_LONG;
+  if (strcmp(gesture, "wake_single") == 0) return GEST_WAKE_SINGLE;
+  if (strcmp(gesture, "wake_double") == 0) return GEST_WAKE_DOUBLE;
+  if (strcmp(gesture, "wake_triple") == 0) return GEST_WAKE_TRIPLE;
+  if (strcmp(gesture, "wake_long") == 0) return GEST_WAKE_LONG;
+  return GEST_SINGLE;
+}
+
+static void onButtonActionEspNow(const char* action, uint8_t btnId, const char* gesture) {
+  const bool isVoice = (strcmp(action, "voice") == 0);
+  uint16_t streamId = 0;
+  if (isVoice) {
+    if (++gEspNowStreamId == 0) gEspNowStreamId = 1;
+    streamId = gEspNowStreamId;
+    mic.prewarm();
+  }
+  if (++gEspNowSeq == 0) gEspNowSeq = 1;
+
+  int battPct = 100;
+  float battV = -1.0f;
+  const char* battSrc = "estimate";
+  uint16_t battMv = gWakeBattMv;
+  bool battValid = gWakeBattValid;
+  if (!battValid && !isVoice) {
+    readBatteryTelemetry(battPct, battV, battSrc);
+    battValid = (strcmp(battSrc, "adc_a0") == 0);
+    battMv = (battV > 0.1f) ? static_cast<uint16_t>(roundf(battV * 1000.0f)) : 0U;
+  }
+
+  EspNowButtonPkt pkt = {};
+  pkt.magic = ESPNOW_MAGIC;
+  pkt.type = PKT_BUTTON;
+  pkt.seq = gEspNowSeq;
+  pkt.action = mapActionCode(action);
+  pkt.gesture = mapGestureCode(gesture);
+  pkt.flags = (strncmp(gesture, "wake_", 5) == 0 ? 0x01 : 0x00)
+            | (battValid ? 0x02 : 0x00)
+            | (mic.isReady() ? 0x04 : 0x00);
+  pkt.batt_mv = battMv;
+  pkt.awake_sec = gBaseAwakeSec + (millis() / 1000UL);
+  pkt.boot_count = static_cast<uint16_t>(gDiag.bootCount & 0xFFFFU);
+  pkt.wake_ms = static_cast<uint16_t>(min<uint32_t>(millis(), 65535UL));
+  pkt.stream_id = streamId;
+
+  uint8_t ackCmd = ACK_OK;
+  const uint32_t t0 = millis();
+  const bool ok = espnow.sendButtonAndWaitAck(pkt, ackCmd, 150);
+  gDiag.lastHttpMs = millis() - t0;
+  if (!ok) {
+    diagLog(gDiag, "espnow FAIL (%s)", action);
+    blinkLed(3, 25, 30);
+    return;
+  }
+
+  gTriggersSent++;
+  diagLog(gDiag, "espnow=%s ack=%u (%lums)", action, static_cast<unsigned>(ackCmd), static_cast<unsigned long>(gDiag.lastHttpMs));
+
+  if (ackCmd == ACK_ENTER_WIFI_OTA) {
+    saveAwakeCounter();
+    gForceWifiOtaNextBoot = true;
+    delay(20);
+    ESP.restart();
+    return;
+  }
+  if (ackCmd == ACK_SLEEP_NOW) {
+    enterDeepSleep("espnow_cmd");
+    return;
+  }
+
+  if (!isVoice) {
+    return;
+  }
+
+  if (!mic.ensureEnabled()) {
+    EspNowAudioEndPkt endPkt = {ESPNOW_MAGIC, PKT_AUDIO_END, streamId, 0, battMv, 2, 0};
+    espnow.sendAudioEnd(endPkt);
+    return;
+  }
+
+  espnow.clearStopFlag(streamId);
+  ImaAdpcmState adpcmSt = {};
+  int16_t pcmBlk[ESPNOW_AUDIO_SAMPLES];
+  uint16_t chunkSeq = 0;
+  uint8_t endReason = 0;  // 0 = max_sec
+
+  while (chunkSeq < 170) {
+    if (espnow.stopRequestedFor(streamId)) {
+      endReason = 1;
+      break;
+    }
+    const size_t nRead = mic.readPcmBlock(pcmBlk, ESPNOW_AUDIO_SAMPLES, static_cast<float>(gMicGain), 100);
+    if (espnow.stopRequestedFor(streamId)) {
+      endReason = 1;
+      break;
+    }
+    if (nRead == 0) {
+      endReason = 2;
+      break;
+    }
+    EspNowAudioPkt apkt = {};
+    apkt.magic = ESPNOW_MAGIC;
+    apkt.type = PKT_AUDIO;
+    apkt.stream_id = streamId;
+    apkt.chunk_seq = chunkSeq;
+    int16_t blkPred = 0;
+    uint8_t blkIdx = 0;
+    apkt.n_bytes = static_cast<uint8_t>(
+        imaAdpcmEncodeBlock(pcmBlk, nRead, apkt.data, blkPred, blkIdx, adpcmSt));
+    apkt.pred = blkPred;
+    apkt.step_idx = blkIdx;
+    espnow.sendAudioChunk(apkt);
+    chunkSeq++;
+    gLastActivityMs = millis();
+    if ((chunkSeq & 3U) == 0U) {
+      yield();
+    }
+  }
+
+  EspNowAudioEndPkt endPkt = {};
+  endPkt.magic = ESPNOW_MAGIC;
+  endPkt.type = PKT_AUDIO_END;
+  endPkt.stream_id = streamId;
+  endPkt.total_chunks = chunkSeq;
+  endPkt.batt_mv = battMv;
+  endPkt.reason = endReason;
+  espnow.sendAudioEnd(endPkt);
+  mic.disableNow();
+  gLastActivityMs = millis();
+}
+
 static void onButtonAction(const char* action, uint8_t btnId, const char* gesture) {
   gLastActivityMs = millis();
   gLastAction = String(action) + ":" + String(gesture);
   diagLog(gDiag, "btn%u:%s -> %s", btnId, gesture, action);
+
+  if (gUseEspNow) {
+    onButtonActionEspNow(action, btnId, gesture);
+    return;
+  }
 
   const bool isVoice = (strcmp(action, "voice") == 0);
   if (isVoice) {
@@ -327,10 +483,12 @@ static void maintainWifiHealth(uint32_t now) {
 
 static void enterDeepSleep(const char* reason) {
   gDiag.sleepCount++;
-  diagLog(gDiag, "enter_sleep idle=%lus", static_cast<unsigned long>(gSleepTimeoutMs / 1000UL));
+  diagLog(gDiag, "enter_sleep reason=%s", reason ? reason : "idle");
   saveAwakeCounter();
   prefs.putString("last_evt", gDiag.logLines[(gDiag.logHead + DIAG_LOG_CAP - 1) % DIAG_LOG_CAP]);
-  sendClickerTelemetry("sleep", reason);
+  if (!gUseEspNow) {
+    sendClickerTelemetry("sleep", reason);
+  }
 
   // Wait up to 2s if switch is held LOW so release does not spuriously wake
   uint32_t waitRel = millis();
@@ -338,12 +496,16 @@ static void enterDeepSleep(const char* reason) {
     delay(10);
   }
 
-  // Tear down servers + I2S mic + Wi-Fi PHY cleanly BEFORE turning off antenna switch or calling esp_deep_sleep_start()
+  // Tear down servers + I2S mic + ESP-NOW/Wi-Fi PHY cleanly BEFORE turning off antenna switch or calling esp_deep_sleep_start()
   setVoiceWifiBoost(false);
   mic.end();
-  server.stop();
-  MDNS.end();
-  WiFi.disconnect(true, false);
+  if (gUseEspNow) {
+    espnow.end();
+  } else {
+    server.stop();
+    MDNS.end();
+    WiFi.disconnect(true, false);
+  }
   WiFi.mode(WIFI_OFF);
   delay(35);
 
@@ -401,6 +563,11 @@ static void setupHttp() {
     doc["device"] = DEVICE_NAME;
     doc["rev"] = FW_REVISION;
     doc["mode"] = buttons.mode == ButtonLayoutMode::ONE_BUTTON ? "one_button" : "two_button";
+    doc["transport"] = gTransportMode;
+    doc["mac"] = WiFi.macAddress();
+    char rxMacStr[20];
+    espnow.getRxMacString(rxMacStr, sizeof(rxMacStr));
+    doc["rx_mac"] = rxMacStr;
     doc["wifi_ps"] = "min_modem";
     doc["ip"] = WiFi.localIP().toString();
     doc["mdns"] = String(MDNS_HOSTNAME) + ".local";
@@ -495,6 +662,14 @@ static void setupHttp() {
       if (body["mic_gain"].is<uint8_t>()) {
         gMicGain = constrain(body["mic_gain"].as<uint8_t>(), static_cast<uint8_t>(2), static_cast<uint8_t>(12));
         prefs.putUChar("mic_gain", gMicGain);
+      }
+      if (body["transport"].is<const char*>()) {
+        const char* tx = body["transport"];
+        gTransportMode = (strcmp(tx, "espnow") == 0) ? "espnow" : "wifi";
+        prefs.putString("transport", gTransportMode);
+      }
+      if (body["clear_rx_mac"] | false) {
+        espnow.clearRxMac(prefs);
       }
     }
     gLastActivityMs = millis();
@@ -625,12 +800,19 @@ void setup() {
   gpio_hold_dis(static_cast<gpio_num_t>(PIN_MIC_SCK));
   rtc_gpio_deinit(static_cast<gpio_num_t>(PIN_BATT_ADC));
 
-  selectCeramicAntenna(true);
-  gDiag.lastWifiMs = 0;
-  gSafeRescueMode = initBatteryFastBoot(WIFI_SSID, WIFI_PASS, MDNS_HOSTNAME, &gRtcWifi, gDiag);
-
   pinMode(PIN_LED, OUTPUT);
   digitalWrite(PIN_LED, HIGH);
+  pinMode(PIN_BTN1, INPUT_PULLUP);
+
+  // Sample A0 at rest BEFORE any Wi-Fi / ESP-NOW radio TX sag
+  {
+    int bPct = 100;
+    float bV = -1.0f;
+    const char* bSrc = "estimate";
+    readBatteryTelemetry(bPct, bV, bSrc);
+    gWakeBattValid = (strcmp(bSrc, "adc_a0") == 0);
+    gWakeBattMv = (bV > 0.1f) ? static_cast<uint16_t>(roundf(bV * 1000.0f)) : 0U;
+  }
 
   prefs.begin("armory_btn", false);
   gBaseAwakeSec = prefs.getULong("awake_s", 0);
@@ -642,6 +824,62 @@ void setup() {
   uint8_t savedMode = prefs.getUChar("mode", static_cast<uint8_t>(DEFAULT_LAYOUT_MODE));
   buttons.mode = savedMode == 1 ? ButtonLayoutMode::ONE_BUTTON : ButtonLayoutMode::TWO_BUTTON;
   gMicGain = constrain(prefs.getUChar("mic_gain", DEFAULT_MIC_GAIN), static_cast<uint8_t>(2), static_cast<uint8_t>(12));
+  gTransportMode = prefs.getString("transport", "wifi");
+  if (gTransportMode != "espnow") gTransportMode = "wifi";
+
+  // Hardware Wi-Fi/OTA override: hold button for >= 1.5s across external RESET or power-on
+  const esp_reset_reason_t rst = esp_reset_reason();
+  if ((rst == ESP_RST_EXT || rst == ESP_RST_POWERON) && digitalRead(PIN_BTN1) == LOW) {
+    uint32_t hold0 = millis();
+    while (digitalRead(PIN_BTN1) == LOW && (millis() - hold0) < 1500UL) {
+      delay(10);
+    }
+    if (digitalRead(PIN_BTN1) == LOW) {
+      gForceWifiOtaNextBoot = true;
+      blinkLed(2, 60, 60);
+    }
+  }
+
+  const bool forcedWifi = gForceWifiOtaNextBoot;
+  gForceWifiOtaNextBoot = false;
+  gUseEspNow = (gTransportMode == "espnow") && !usb_serial_jtag_is_connected() && !forcedWifi;
+
+  selectCeramicAntenna(true);
+  gDiag.lastWifiMs = 0;
+
+  if (gUseEspNow) {
+    if (gDiag.magic != RTC_DIAG_MAGIC) {
+      memset(&gDiag, 0, sizeof(gDiag));
+      gDiag.magic = RTC_DIAG_MAGIC;
+    }
+    gDiag.bootCount++;
+    gDiag.lastResetReason = static_cast<int32_t>(rst);
+    gDiag.consecutivePanics = 0;
+
+    if (!espnow.begin(prefs)) {
+      diagLog(gDiag, "espnow init FAIL -> wifi fallback");
+      gUseEspNow = false;
+    } else {
+      gDiag.lastReadyMs = millis();
+      buttons.begin(onButtonAction);
+      gLastBtnTouchSeenMs = buttons.lastTouchMs();
+      if (mic.begin()) {
+        if (digitalRead(PIN_BTN1) == LOW) {
+          mic.prewarm();
+        }
+        diagLog(gDiag, "espnow ready (ch=%u) + mic OK", static_cast<unsigned>(ESPNOW_CHANNEL));
+      } else {
+        diagLog(gDiag, "espnow ready + mic FAIL");
+      }
+      gLastActivityMs = millis();
+      if (gWakeMask != 0) {
+        buttons.dispatchWakePress(gWakeMask, WAKE_BOOT_COMP_MS);
+      }
+      return;
+    }
+  }
+
+  gSafeRescueMode = initBatteryFastBoot(WIFI_SSID, WIFI_PASS, MDNS_HOSTNAME, &gRtcWifi, gDiag);
 
   setupHttp();
   gDiag.lastReadyMs = millis();
@@ -664,12 +902,35 @@ void setup() {
   }
 
   if (!gSafeRescueMode && gWakeMask != 0) {
-    buttons.dispatchWakePress(gWakeMask);
+    buttons.dispatchWakePress(gWakeMask, WAKE_BOOT_COMP_MS);
   }
 }
 
 void loop() {
   const uint32_t now = millis();
+
+  if (gUseEspNow) {
+    mic.tickIdle(now);
+    mic.pumpWarmup();
+    if (buttons.mode == ButtonLayoutMode::ONE_BUTTON && buttons.activeHoldMs(now) >= 180UL) {
+      mic.prewarm();
+    }
+    buttons.update(now);
+    const uint32_t nowEnd = millis();
+    if (buttons.lastTouchMs() != gLastBtnTouchSeenMs) {
+      gLastBtnTouchSeenMs = buttons.lastTouchMs();
+      gLastActivityMs = nowEnd;
+    }
+    if (usb_serial_jtag_is_connected()) {
+      saveAwakeCounter();
+      ESP.restart();
+    }
+    if (nowEnd >= gLastActivityMs && (nowEnd - gLastActivityMs) >= ESPNOW_IDLE_SLEEP_MS) {
+      enterDeepSleep("espnow_idle");
+    }
+    delay(4);
+    return;
+  }
   if (gWasConnected) {
     ArduinoOTA.handle();
   }
