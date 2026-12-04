@@ -6309,12 +6309,14 @@ class ArmoryCamTests(unittest.TestCase):
                     'data-nav="shows"',
                     'data-nav="gym"',
                     'data-nav="audio"',
+                    'data-nav="clicker"',
                     'data-page="overview"',
                     'data-page="cameras"',
                     'data-page="footage"',
                     'data-page="shows"',
                     'data-page="gym"',
                     'data-page="audio"',
+                    'data-page="clicker"',
                     "tsTimelineCanvas",
                     "tsPlayBtn",
                     "tsSaveClipBtn",
@@ -10658,6 +10660,15 @@ class ArmoryCamTests(unittest.TestCase):
             ota_r = client.post("/api/espnow/queue-ota", json={"enabled": True})
             self.assertEqual(ota_r.status_code, 200)
             self.assertTrue(ota_r.get_json()["otaQueued"])
+
+            html = client.get("/").get_data(as_text=True)
+            self.assertIn('data-nav="clicker"', html)
+            audio_sec = html.split('<section class="page" data-page="audio">', 1)[1].split("</section>", 1)[0]
+            clicker_sec = html.split('<section class="page" data-page="clicker">', 1)[1].split("</section>", 1)[0]
+            self.assertNotIn("clickerBatteryCard", audio_sec)
+            self.assertNotIn("btButtonCard", audio_sec)
+            for card_id in ("clickerBatteryCard", "espnowCard", "enQueueOtaBtn", "btButtonCard"):
+                self.assertIn(card_id, clicker_sec, msg=f"Missing {card_id} inside clicker page")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

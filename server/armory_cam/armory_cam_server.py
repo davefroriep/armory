@@ -13444,12 +13444,17 @@ DASHBOARD_HTML = """<!doctype html>
         <span>Audio &amp; Voice</span>
         <span class="nav-end"><span id="navDotAudio" class="dot"></span></span>
       </button>
+      <button class="nav-btn" type="button" data-nav="clicker">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="7" y="2" width="10" height="20" rx="4"/><circle cx="12" cy="8.5" r="1.6"/><circle cx="12" cy="14.5" r="1.2"/></svg>
+        <span>Clicker</span>
+        <span class="nav-end"><span id="navBadgeClicker" class="nav-mini" hidden>--%</span><span id="navDotClicker" class="dot"></span></span>
+      </button>
     </nav>
     <div class="side-foot">
       <a class="side-link" href="/denon" target="_blank"><span>Denon Remote</span><span>↗</span></a>
       <a class="side-link" href="/wallboard" target="_blank"><span>Wallboard View</span><span>↗</span></a>
       <a class="side-link" href="/stage" target="_blank"><span>TV Stage Screen</span><span>↗</span></a>
-      <div style="color:var(--mut);font-size:11px;padding:2px 4px">Shortcuts: keys <code>1</code>–<code>7</code></div>
+      <div style="color:var(--mut);font-size:11px;padding:2px 4px">Shortcuts: keys <code>1</code>–<code>8</code></div>
     </div>
   </aside>
 
@@ -14737,6 +14742,180 @@ DASHBOARD_HTML = """<!doctype html>
           </details>
         </div>
 
+        <div class="card" id="wakeStudioCard">
+          <h2>
+            <span>Custom Wake Word Studio (S330 Voice Enrollment &amp; ONNX Trainer)</span>
+            <span id="wsStatusPill" class="pill">READY</span>
+          </h2>
+          <div style="color:var(--mut);font-size:12px;margin-bottom:10px">Record ~20 natural reps of your voice through the PowerConf S330 across gym positions, then train &amp; hot-deploy your personalized ONNX wake model (~10 min CPU retrain).</div>
+          <div id="wsWordPills" class="ws-pills"></div>
+          <div id="wsWordMeta" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--mut);padding:8px 10px;background:#0e151f;border:1px solid var(--line);border-radius:9px">
+            <span id="wsMetricsTxt">Loading wake model telemetry…</span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+              <button class="btn ok sm" id="wsActivateBtn" type="button">Set Active Wake Word</button>
+              <button class="btn sec sm" id="wsRestoreStockBtn" type="button" hidden>Restore Stock Jarvis</button>
+            </div>
+          </div>
+          <div id="wsPromptBox" class="ws-prompt">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+              <strong id="wsPromptTitle" style="font-size:14px">Guided 20-Rep Hands-Free Capture</strong>
+              <span id="wsRepCounter" class="pill">0 / 20 reps</span>
+            </div>
+            <div id="wsPromptCue" style="font-size:13px;color:#e2e8f0;margin-top:4px">Pick a wake word above and click Start Guided Capture.</div>
+            <canvas id="wsSpecCanvas" class="spec-canvas"></canvas>
+            <div id="wsLastEvent" style="font-size:11.5px;color:var(--mut)">Say only the wake phrase after each chime — training mixes in gym rock &amp; command tails automatically.</div>
+          </div>
+          <div class="ctrl-row" style="margin-top:8px">
+            <button class="btn" id="wsEnrollBtn" type="button">🎙️ Start Guided Capture (20 Reps)</button>
+            <button class="btn sec" id="wsDelLastBtn" type="button">↶ Delete Last</button>
+            <button class="btn ok" id="wsTrainBtn" type="button">⚡ Train &amp; Deploy Model</button>
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--mut);margin:0;cursor:pointer">
+              <input id="wsForceFull" type="checkbox" style="width:auto"> Force Full Synth
+            </label>
+            <button class="btn red sm" id="wsClearBtn" type="button">Clear All Reps</button>
+          </div>
+          <div id="wsTrainBox" style="margin-top:10px" hidden>
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px">
+              <strong id="wsTrainStage">Idle</strong>
+              <span id="wsTrainPct" style="font-variant-numeric:tabular-nums">0%</span>
+            </div>
+            <div class="ws-prog-wrap"><div id="wsTrainBar" class="ws-prog-bar"></div></div>
+            <pre id="wsTrainLog" class="ws-log"></pre>
+          </div>
+          <div style="margin-top:10px">
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--mut)">
+              <strong id="wsClipsHdr" style="color:var(--fg)">Recorded Voice Clips (0)</strong>
+              <span>16 kHz mono WAV · saved in S:\\ArmoryCam\\oww_training\\</span>
+            </div>
+            <div id="wsClipsList" class="ws-clips">
+              <div style="padding:10px;font-size:12px;color:var(--mut)">No personal S330 clips recorded yet for this phrase.</div>
+            </div>
+          </div>
+          <audio id="wsClipAudio" hidden></audio>
+        </div>
+      </section>
+
+      <!-- PAGE 7: CLICKER -->
+      <section class="page" data-page="clicker">
+        <div class="page-head">
+          <div>
+            <h1>ArmoryClicker</h1>
+            <div class="page-sub">Chest-strap remote battery &amp; power log, Pure ESP-NOW USB receiver, and gesture mapping.</div>
+          </div>
+          <div class="ctrl-row" style="margin-top:0">
+            <a class="btn sec sm" href="http://192.168.1.34" target="_blank">Clicker Web UI (192.168.1.34) ↗</a>
+            <a class="btn sec sm" href="http://armoryclicker.local" target="_blank">armoryclicker.local ↗</a>
+          </div>
+        </div>
+
+        <div class="card" id="clickerBatteryCard">
+          <h2>
+            <span>ArmoryClicker Battery &amp; Power Diagnostics Log</span>
+            <span id="ckBattBadge" class="pill">NO DATA</span>
+          </h2>
+          <div style="color:var(--mut);font-size:12px;margin-bottom:8px">Tracks every boot, click, 5-min awake heartbeat, USB plug/unplug, and deep-sleep event in <code>logs/clicker_battery.jsonl</code> so awake vs. deep-sleep drain is measured directly on OptiPlex without waking the pod.</div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between">
+            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center" id="ckRangeBtns">
+              <button class="btn sec sm" type="button" data-ck-hours="6">6h</button>
+              <button class="btn sec sm" type="button" data-ck-hours="24">24h</button>
+              <button class="btn sec sm" type="button" data-ck-hours="72">3d</button>
+              <button class="btn sm" type="button" data-ck-hours="168">7d</button>
+              <button class="btn sec sm" type="button" data-ck-hours="0">All</button>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+              <button class="btn sec sm" id="ckSleepBtn" type="button">Sleep Clicker</button>
+              <button class="btn sec sm" id="ckRefreshBtn" type="button">Refresh</button>
+              <button class="btn sec sm" id="ckCsvBtn" type="button">Export CSV</button>
+              <button class="btn red sm" id="ckClearBtn" type="button">Clear Log</button>
+            </div>
+          </div>
+          <div class="ck-kpi-grid">
+            <div class="ck-kpi">
+              <div class="ck-kpi-lbl">Latest Battery</div>
+              <div class="ck-kpi-val" id="ckKpiLatest">--%</div>
+              <div class="ck-kpi-sub" id="ckKpiLatestSub">Waiting for sample…</div>
+            </div>
+            <div class="ck-kpi">
+              <div class="ck-kpi-lbl">Awake Drain</div>
+              <div class="ck-kpi-val" id="ckKpiAwake">-- %/hr</div>
+              <div class="ck-kpi-sub" id="ckKpiAwakeSub">--</div>
+            </div>
+            <div class="ck-kpi">
+              <div class="ck-kpi-lbl">Deep-Sleep Drain</div>
+              <div class="ck-kpi-val" id="ckKpiSleep">-- %/hr</div>
+              <div class="ck-kpi-sub" id="ckKpiSleepSub">--</div>
+            </div>
+            <div class="ck-kpi">
+              <div class="ck-kpi-lbl">Est. Workouts / Charge</div>
+              <div class="ck-kpi-val" id="ckKpiEst">--</div>
+              <div class="ck-kpi-sub" id="ckKpiEstSub">60-min workouts (from active drain)</div>
+            </div>
+          </div>
+          <div class="ck-chart-wrap">
+            <canvas id="ckBattCanvas" class="ck-canvas" height="190"></canvas>
+            <div id="ckChartTip" class="ck-tip" hidden></div>
+            <div class="ck-legend">
+              <span><span class="ck-leg-dot" style="background:#2ea0ff"></span>Awake</span>
+              <span><span class="ck-leg-dot" style="background:#64748b"></span>Deep Sleep</span>
+              <span><span class="ck-leg-dot" style="background:#22c55e"></span>USB Charging</span>
+              <span><span class="ck-leg-dot" style="background:#ef4444"></span>Stuck Awake (&gt;15m gap without sleep)</span>
+              <span id="ckChartCount" style="margin-left:auto">0 samples</span>
+            </div>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;margin-top:10px">
+            <button class="btn sm" id="ckTabSessions" type="button">Sessions (Awake / Sleep / Charge)</button>
+            <button class="btn sec sm" id="ckTabEvents" type="button">Raw Events</button>
+          </div>
+          <div id="ckSessionsWrap" class="ck-tbl-wrap">
+            <table class="ck-tbl">
+              <thead><tr><th>State</th><th>Start</th><th>Duration</th><th>Start &rarr; End</th><th>Drop</th><th>Rate</th><th>Clicks</th><th>Awake &Delta;</th></tr></thead>
+              <tbody id="ckSessionsBody"><tr><td colspan="8" style="color:var(--mut)">Waiting for 2+ telemetry samples…</td></tr></tbody>
+            </table>
+          </div>
+          <div id="ckEventsWrap" class="ck-tbl-wrap" hidden>
+            <table class="ck-tbl">
+              <thead><tr><th>Time</th><th>Event</th><th>Batt</th><th>Voltage</th><th>USB</th><th>Awake</th><th>RSSI</th><th>Rev / Note</th></tr></thead>
+              <tbody id="ckEventsBody"><tr><td colspan="8" style="color:var(--mut)">No events logged yet.</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card" id="espnowCard">
+          <h2>
+            <span>Pure ESP-NOW USB Receiver (ArmoryEspNowRx)</span>
+            <span id="espnowBadge" class="pill">CHECKING</span>
+          </h2>
+          <div style="color:var(--mut);font-size:12px;margin-bottom:8px">Zero-Wi-Fi 150 ms wake link over USB serial dongle (<code>ArmoryEspNowRx</code>). Paste the Receiver MAC into the Clicker Web UI to switch transports, and use Queue Wi-Fi OTA below when flashing updates in ESP-NOW mode.</div>
+          <div class="ck-kpi-grid">
+            <div class="ck-kpi">
+              <div class="ck-kpi-lbl">USB Dongle</div>
+              <div class="ck-kpi-val" id="enKpiDongle">Unplugged</div>
+              <div class="ck-kpi-sub" id="enKpiDongleSub">Waiting for ArmoryEspNowRx…</div>
+            </div>
+            <div class="ck-kpi">
+              <div class="ck-kpi-lbl">Receiver MAC</div>
+              <div class="ck-kpi-val" id="enKpiMac" style="font-size:14px;font-family:ui-monospace,Consolas,monospace">--</div>
+              <div class="ck-kpi-sub" id="enKpiMacSub">Copy into Clicker UI</div>
+            </div>
+            <div class="ck-kpi">
+              <div class="ck-kpi-lbl">Link / RSSI</div>
+              <div class="ck-kpi-val" id="enKpiRssi">-- dBm</div>
+              <div class="ck-kpi-sub" id="enKpiRssiSub">No packets yet</div>
+            </div>
+            <div class="ck-kpi">
+              <div class="ck-kpi-lbl">Packets / Voice</div>
+              <div class="ck-kpi-val" id="enKpiStats">0 / 0</div>
+              <div class="ck-kpi-sub" id="enKpiStatsSub">RX packets · Voice streams</div>
+            </div>
+          </div>
+          <div id="enStatusNote" style="margin-top:8px;font-size:12px;color:var(--mut)">When running Pure ESP-NOW, queue OTA here to switch the clicker onto Wi-Fi on the very next click.</div>
+          <div class="ctrl-row" style="margin-top:8px">
+            <button class="btn sec sm" id="enQueueOtaBtn" type="button">Queue Wi-Fi OTA on Next Click</button>
+            <button class="btn sec sm" id="enCopyMacBtn" type="button" disabled>Copy Receiver MAC</button>
+            <button class="btn sec sm" id="enRefreshBtn" type="button">Refresh</button>
+          </div>
+        </div>
+
         <div class="card" id="btButtonCard">
           <h2>
             <span>Bluetooth Chest-Strap Button (PICO V0.1 · Vol+ / Vol−)</span>
@@ -14876,130 +15055,6 @@ DASHBOARD_HTML = """<!doctype html>
             <button class="btn sec sm" id="btBtnTestUndo" type="button">Test Uncheck</button>
             <button class="btn sec sm" id="btBtnTestVoice" type="button">Test Voice Duck</button>
           </div>
-        </div>
-
-        <div class="card" id="clickerBatteryCard">
-          <h2>
-            <span>ArmoryClicker Battery &amp; Power Diagnostics Log</span>
-            <span id="ckBattBadge" class="pill">NO DATA</span>
-          </h2>
-          <div style="color:var(--mut);font-size:12px;margin-bottom:8px">Tracks every boot, click, 5-min awake heartbeat, USB plug/unplug, and deep-sleep event in <code>logs/clicker_battery.jsonl</code> so awake vs. deep-sleep drain is measured directly on OptiPlex without waking the pod.</div>
-          <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between">
-            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center" id="ckRangeBtns">
-              <button class="btn sec sm" type="button" data-ck-hours="6">6h</button>
-              <button class="btn sec sm" type="button" data-ck-hours="24">24h</button>
-              <button class="btn sec sm" type="button" data-ck-hours="72">3d</button>
-              <button class="btn sm" type="button" data-ck-hours="168">7d</button>
-              <button class="btn sec sm" type="button" data-ck-hours="0">All</button>
-            </div>
-            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
-              <button class="btn sec sm" id="ckSleepBtn" type="button">Sleep Clicker</button>
-              <button class="btn sec sm" id="ckRefreshBtn" type="button">Refresh</button>
-              <button class="btn sec sm" id="ckCsvBtn" type="button">Export CSV</button>
-              <button class="btn red sm" id="ckClearBtn" type="button">Clear Log</button>
-            </div>
-          </div>
-          <div class="ck-kpi-grid">
-            <div class="ck-kpi">
-              <div class="ck-kpi-lbl">Latest Battery</div>
-              <div class="ck-kpi-val" id="ckKpiLatest">--%</div>
-              <div class="ck-kpi-sub" id="ckKpiLatestSub">Waiting for sample…</div>
-            </div>
-            <div class="ck-kpi">
-              <div class="ck-kpi-lbl">Awake Drain</div>
-              <div class="ck-kpi-val" id="ckKpiAwake">-- %/hr</div>
-              <div class="ck-kpi-sub" id="ckKpiAwakeSub">--</div>
-            </div>
-            <div class="ck-kpi">
-              <div class="ck-kpi-lbl">Deep-Sleep Drain</div>
-              <div class="ck-kpi-val" id="ckKpiSleep">-- %/hr</div>
-              <div class="ck-kpi-sub" id="ckKpiSleepSub">--</div>
-            </div>
-            <div class="ck-kpi">
-              <div class="ck-kpi-lbl">Est. Workouts / Charge</div>
-              <div class="ck-kpi-val" id="ckKpiEst">--</div>
-              <div class="ck-kpi-sub" id="ckKpiEstSub">60-min workouts (from active drain)</div>
-            </div>
-          </div>
-          <div class="ck-chart-wrap">
-            <canvas id="ckBattCanvas" class="ck-canvas" height="190"></canvas>
-            <div id="ckChartTip" class="ck-tip" hidden></div>
-            <div class="ck-legend">
-              <span><span class="ck-leg-dot" style="background:#2ea0ff"></span>Awake</span>
-              <span><span class="ck-leg-dot" style="background:#64748b"></span>Deep Sleep</span>
-              <span><span class="ck-leg-dot" style="background:#22c55e"></span>USB Charging</span>
-              <span><span class="ck-leg-dot" style="background:#ef4444"></span>Stuck Awake (&gt;15m gap without sleep)</span>
-              <span id="ckChartCount" style="margin-left:auto">0 samples</span>
-            </div>
-          </div>
-          <div style="display:flex;gap:6px;align-items:center;margin-top:10px">
-            <button class="btn sm" id="ckTabSessions" type="button">Sessions (Awake / Sleep / Charge)</button>
-            <button class="btn sec sm" id="ckTabEvents" type="button">Raw Events</button>
-          </div>
-          <div id="ckSessionsWrap" class="ck-tbl-wrap">
-            <table class="ck-tbl">
-              <thead><tr><th>State</th><th>Start</th><th>Duration</th><th>Start &rarr; End</th><th>Drop</th><th>Rate</th><th>Clicks</th><th>Awake &Delta;</th></tr></thead>
-              <tbody id="ckSessionsBody"><tr><td colspan="8" style="color:var(--mut)">Waiting for 2+ telemetry samples…</td></tr></tbody>
-            </table>
-          </div>
-          <div id="ckEventsWrap" class="ck-tbl-wrap" hidden>
-            <table class="ck-tbl">
-              <thead><tr><th>Time</th><th>Event</th><th>Batt</th><th>Voltage</th><th>USB</th><th>Awake</th><th>RSSI</th><th>Rev / Note</th></tr></thead>
-              <tbody id="ckEventsBody"><tr><td colspan="8" style="color:var(--mut)">No events logged yet.</td></tr></tbody>
-            </table>
-          </div>
-        </div>
-
-        <div class="card" id="wakeStudioCard">
-          <h2>
-            <span>Custom Wake Word Studio (S330 Voice Enrollment &amp; ONNX Trainer)</span>
-            <span id="wsStatusPill" class="pill">READY</span>
-          </h2>
-          <div style="color:var(--mut);font-size:12px;margin-bottom:10px">Record ~20 natural reps of your voice through the PowerConf S330 across gym positions, then train &amp; hot-deploy your personalized ONNX wake model (~10 min CPU retrain).</div>
-          <div id="wsWordPills" class="ws-pills"></div>
-          <div id="wsWordMeta" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--mut);padding:8px 10px;background:#0e151f;border:1px solid var(--line);border-radius:9px">
-            <span id="wsMetricsTxt">Loading wake model telemetry…</span>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-              <button class="btn ok sm" id="wsActivateBtn" type="button">Set Active Wake Word</button>
-              <button class="btn sec sm" id="wsRestoreStockBtn" type="button" hidden>Restore Stock Jarvis</button>
-            </div>
-          </div>
-          <div id="wsPromptBox" class="ws-prompt">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-              <strong id="wsPromptTitle" style="font-size:14px">Guided 20-Rep Hands-Free Capture</strong>
-              <span id="wsRepCounter" class="pill">0 / 20 reps</span>
-            </div>
-            <div id="wsPromptCue" style="font-size:13px;color:#e2e8f0;margin-top:4px">Pick a wake word above and click Start Guided Capture.</div>
-            <canvas id="wsSpecCanvas" class="spec-canvas"></canvas>
-            <div id="wsLastEvent" style="font-size:11.5px;color:var(--mut)">Say only the wake phrase after each chime — training mixes in gym rock &amp; command tails automatically.</div>
-          </div>
-          <div class="ctrl-row" style="margin-top:8px">
-            <button class="btn" id="wsEnrollBtn" type="button">🎙️ Start Guided Capture (20 Reps)</button>
-            <button class="btn sec" id="wsDelLastBtn" type="button">↶ Delete Last</button>
-            <button class="btn ok" id="wsTrainBtn" type="button">⚡ Train &amp; Deploy Model</button>
-            <label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px;color:var(--mut);margin:0;cursor:pointer">
-              <input id="wsForceFull" type="checkbox" style="width:auto"> Force Full Synth
-            </label>
-            <button class="btn red sm" id="wsClearBtn" type="button">Clear All Reps</button>
-          </div>
-          <div id="wsTrainBox" style="margin-top:10px" hidden>
-            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px">
-              <strong id="wsTrainStage">Idle</strong>
-              <span id="wsTrainPct" style="font-variant-numeric:tabular-nums">0%</span>
-            </div>
-            <div class="ws-prog-wrap"><div id="wsTrainBar" class="ws-prog-bar"></div></div>
-            <pre id="wsTrainLog" class="ws-log"></pre>
-          </div>
-          <div style="margin-top:10px">
-            <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--mut)">
-              <strong id="wsClipsHdr" style="color:var(--fg)">Recorded Voice Clips (0)</strong>
-              <span>16 kHz mono WAV · saved in S:\\ArmoryCam\\oww_training\\</span>
-            </div>
-            <div id="wsClipsList" class="ws-clips">
-              <div style="padding:10px;font-size:12px;color:var(--mut)">No personal S330 clips recorded yet for this phrase.</div>
-            </div>
-          </div>
-          <audio id="wsClipAudio" hidden></audio>
         </div>
       </section>
 
@@ -18402,14 +18457,16 @@ async function init() {
   const initRealign = realignSlugFromHash();
   if (initRealign) openRealignModal(initRealign);
   setInterval(drawAllCanvases, 100);
-  await Promise.all([pollStatus(), pollVoiceStatus(), pollAudioStatus(), pollVoiceAb(), pollClickerBatteryLog(), pollClips(), loadShows(), loadTapes(), loadSecurityTapes()]);
+  await Promise.all([pollStatus(), pollVoiceStatus(), pollAudioStatus(), pollVoiceAb(), pollClickerBatteryLog(), pollEspNowStatus(), pollBtButtonStatus(), pollClips(), loadShows(), loadTapes(), loadSecurityTapes()]);
   if (activePage === 'footage') ensureScrubberTimeline();
   if (activePage === 'security') ensureSecTimeline();
   pollLoop(pollStatus, 2000);
   pollLoop(pollVoiceStatus, 3000, () => activePage === 'audio' || activePage === 'overview');
   pollLoop(pollAudioStatus, 5000, () => activePage === 'audio' || activePage === 'gym' || activePage === 'overview');
   pollLoop(pollVoiceAb, 5000, () => activePage === 'audio');
-  pollLoop(pollClickerBatteryLog, 30000, () => activePage === 'audio');
+  pollLoop(pollClickerBatteryLog, 30000, () => activePage === 'clicker');
+  pollLoop(pollEspNowStatus, 5000, () => activePage === 'clicker');
+  pollLoop(pollBtButtonStatus, 5000, () => activePage === 'clicker');
   pollLoop(pollClips, 8000, () => activePage === 'overview' || activePage === 'footage');
   document.addEventListener('visibilitychange', () => {
     syncRawFeeds();
@@ -18420,7 +18477,11 @@ async function init() {
       if (raState.open) pollRealignLive();
       if (activePage === 'audio' || activePage === 'overview') pollVoiceStatus();
       if (activePage === 'audio' || activePage === 'gym' || activePage === 'overview') pollAudioStatus();
-      if (activePage === 'audio') pollClickerBatteryLog();
+      if (activePage === 'clicker') {
+        pollClickerBatteryLog();
+        pollEspNowStatus();
+        pollBtButtonStatus();
+      }
       if (activePage === 'footage' || activePage === 'overview') pollClips();
     }
   });
@@ -18915,6 +18976,7 @@ if ($('btBtnMode')) $('btBtnMode').onchange = _toggleBtLayoutRows;
 
 function syncBtButtonUI(bt) {
   if (!bt) return;
+  if (bt.espnow) renderEspNowUI(bt.espnow);
   const badge = $('btBtnBadge');
   if (badge) {
     if (!bt.enabled) { badge.textContent = 'OFF'; badge.className = 'pill'; }
@@ -19257,7 +19319,164 @@ function renderClickerBatteryUI(data) {
   }
 
   drawClickerBatteryChart();
+  syncClickerNavIndicator();
 }
+
+const espnowState = {
+  data: null,
+  otaQueued: false,
+};
+
+function syncClickerNavIndicator() {
+  const battData = ckBattState.data || {};
+  const latest = battData.latest;
+  const ck = battData.clicker || {};
+  const en = espnowState.data || {};
+  const badge = $('navBadgeClicker');
+  const dot = $('navDotClicker');
+  if (badge) {
+    if (latest && latest.battPct != null) {
+      badge.textContent = `${Number(latest.battPct)}%`;
+      badge.hidden = false;
+    } else {
+      badge.hidden = true;
+    }
+  }
+  if (dot) {
+    let cls = '';
+    if (latest && latest.battPct != null && Number(latest.battPct) <= 25 && !ck.usbPlugged) {
+      cls = 'warn';
+    } else if (ck.usbPlugged || ck.connected || en.connected) {
+      cls = 'ok';
+    } else if (latest) {
+      cls = 'live';
+    }
+    dot.className = 'dot' + (cls ? ' ' + cls : '');
+  }
+}
+
+function renderEspNowUI(data) {
+  if (!data) return;
+  espnowState.data = data;
+  espnowState.otaQueued = Boolean(data.otaQueued);
+
+  const badge = $('espnowBadge');
+  if (badge) {
+    if (data.hardwareEnabled === false) {
+      badge.textContent = 'DISABLED';
+      badge.className = 'pill';
+    } else if (espnowState.otaQueued) {
+      badge.textContent = 'OTA QUEUED';
+      badge.className = 'pill warn';
+    } else if (data.connected) {
+      badge.textContent = 'DONGLE ONLINE';
+      badge.className = 'pill ok';
+    } else {
+      badge.textContent = 'NOT CONNECTED';
+      badge.className = 'pill';
+    }
+  }
+
+  if ($('enKpiDongle')) {
+    $('enKpiDongle').textContent = data.connected ? (data.port || 'Connected') : 'Unplugged';
+    $('enKpiDongle').style.color = data.connected ? 'var(--green)' : 'var(--mut)';
+  }
+  if ($('enKpiDongleSub')) {
+    if (data.connected) {
+      const bits = [];
+      if (data.channel != null) bits.push(`Ch ${data.channel}`);
+      if (data.receiverRev) bits.push(String(data.receiverRev));
+      $('enKpiDongleSub').textContent = bits.join(' · ') || 'ArmoryEspNowRx ready';
+    } else {
+      $('enKpiDongleSub').textContent = data.hardwareEnabled === false ? 'Hardware probe disabled' : 'Waiting for ArmoryEspNowRx…';
+    }
+  }
+
+  if ($('enKpiMac')) {
+    $('enKpiMac').textContent = data.receiverMac || '--';
+  }
+  if ($('enKpiMacSub')) {
+    $('enKpiMacSub').textContent = data.receiverMac ? 'Paste into Clicker Web UI' : 'Connect USB dongle to read MAC';
+  }
+  if ($('enCopyMacBtn')) {
+    $('enCopyMacBtn').disabled = !data.receiverMac;
+  }
+
+  if ($('enKpiRssi')) {
+    $('enKpiRssi').textContent = data.lastRssi != null ? `${Number(data.lastRssi)} dBm` : '-- dBm';
+  }
+  if ($('enKpiRssiSub')) {
+    $('enKpiRssiSub').textContent = data.lastRxMs ? `Last packet ${_ckFmtAge(data.lastRxMs)}` : 'No packets yet';
+  }
+
+  if ($('enKpiStats')) {
+    $('enKpiStats').textContent = `${Number(data.packetsRx || 0)} / ${Number(data.voiceStreams || 0)}`;
+  }
+  if ($('enKpiStatsSub')) {
+    $('enKpiStatsSub').textContent = 'RX packets · Voice streams';
+  }
+
+  const qBtn = $('enQueueOtaBtn');
+  if (qBtn) {
+    qBtn.textContent = espnowState.otaQueued ? 'Cancel Queued OTA' : 'Queue Wi-Fi OTA on Next Click';
+    qBtn.className = espnowState.otaQueued ? 'btn warn sm' : 'btn sec sm';
+  }
+
+  if ($('enStatusNote')) {
+    if (data.lastError) {
+      $('enStatusNote').innerHTML = `<span style="color:var(--amber)">${escHtml(data.lastError)}</span>`;
+    } else if (espnowState.otaQueued) {
+      $('enStatusNote').innerHTML = '<span style="color:var(--amber)">Wi-Fi OTA queued: the next clicker packet will tell ArmoryClicker to boot into Wi-Fi STA for firmware upload.</span>';
+    } else {
+      $('enStatusNote').textContent = 'When running Pure ESP-NOW, queue OTA here to switch the clicker onto Wi-Fi on the very next click.';
+    }
+  }
+
+  syncClickerNavIndicator();
+}
+
+async function pollEspNowStatus() {
+  try {
+    const r = await fetch('/api/espnow/status', { cache: 'no-store' }).then(x => x.json());
+    if (r) renderEspNowUI(r);
+  } catch {}
+}
+
+if ($('enQueueOtaBtn')) $('enQueueOtaBtn').onclick = async () => {
+  const btn = $('enQueueOtaBtn');
+  const nextVal = !espnowState.otaQueued;
+  setBtnFeedback(btn, 'saving', nextVal ? 'Queueing…' : 'Clearing…');
+  try {
+    const r = await fetch('/api/espnow/queue-ota', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: nextVal }),
+    }).then(x => x.json());
+    if (r && r.ok) {
+      renderEspNowUI(r);
+      setBtnFeedback(btn, 'saved', nextVal ? '✓ Queued' : '✓ Cleared', 1600);
+      showToast(nextVal ? 'Wi-Fi OTA queued for next click' : 'Cleared queued Wi-Fi OTA', 'ok');
+    } else {
+      setBtnFeedback(btn, 'save-err', '✗ Failed', 2000);
+      showToast('Failed to update ESP-NOW OTA queue', 'err');
+    }
+  } catch {
+    setBtnFeedback(btn, 'save-err', '✗ Failed', 2000);
+    showToast('Failed to update ESP-NOW OTA queue', 'err');
+  }
+};
+if ($('enCopyMacBtn')) $('enCopyMacBtn').onclick = async () => {
+  const mac = espnowState.data && espnowState.data.receiverMac;
+  if (!mac) return;
+  try {
+    await navigator.clipboard.writeText(mac);
+    setBtnFeedback($('enCopyMacBtn'), 'saved', '✓ Copied', 1600);
+    showToast(`Copied Receiver MAC ${mac}`, 'ok');
+  } catch {
+    showToast(`Receiver MAC: ${mac}`, 'ok');
+  }
+};
+if ($('enRefreshBtn')) $('enRefreshBtn').onclick = () => pollEspNowStatus();
 
 async function pollClickerBatteryLog() {
   try {
@@ -21024,6 +21243,7 @@ const PAGE_TITLES = {
   shows: 'Show Lab',
   gym: 'Gym & Displays',
   audio: 'Audio & Voice',
+  clicker: 'ArmoryClicker',
 };
 
 function pageFromHash() {
@@ -21080,11 +21300,16 @@ function navigatePage(pageId, pushHash = true) {
     });
   } else if (next === 'audio') {
     pollVoiceStatus();
-    pollBtButtonStatus();
     pollAudioStatus();
     pollVoiceAb();
     pollWakeStudio();
-    requestAnimationFrame(() => pollClickerBatteryLog());
+  } else if (next === 'clicker') {
+    pollBtButtonStatus();
+    pollEspNowStatus();
+    requestAnimationFrame(() => {
+      drawClickerBatteryChart();
+      pollClickerBatteryLog();
+    });
   } else if (next === 'gym') {
     pollAudioStatus();
   } else if (next === 'overview') {
@@ -21104,7 +21329,7 @@ function wireNavigation() {
   window.addEventListener('resize', () => {
     if (activePage === 'footage') drawTapeTimeline();
     if (activePage === 'security') drawSecTimeline();
-    if (activePage === 'audio') drawClickerBatteryChart();
+    if (activePage === 'clicker') drawClickerBatteryChart();
   });
   window.addEventListener('beforeunload', () => {
     if (tsState.playing && navigator.sendBeacon) {
@@ -21126,9 +21351,9 @@ function wireNavigation() {
     if (mmState.open || raState.open) return;
     const tag = (ev.target && ev.target.tagName) || '';
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || ev.ctrlKey || ev.metaKey || ev.altKey) return;
-    const pageKeys = ['overview', 'cameras', 'footage', 'security', 'shows', 'gym', 'audio'];
+    const pageKeys = ['overview', 'cameras', 'footage', 'security', 'shows', 'gym', 'audio', 'clicker'];
     const num = Number(ev.key);
-    if (num >= 1 && num <= 7 && !Number.isNaN(num)) {
+    if (num >= 1 && num <= 8 && !Number.isNaN(num)) {
       navigatePage(pageKeys[num - 1]);
       return;
     }
