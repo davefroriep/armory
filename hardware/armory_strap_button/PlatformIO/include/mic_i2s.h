@@ -97,7 +97,8 @@ class MicI2S {
   bool ensureEnabled() {
     if (!rxChan_) return false;
     int32_t settleBuf[256];
-    if (enabled_ && settled_) {
+    if (enabled_ && (settled_ || (millis() - enabledAtMs_) >= 100UL)) {
+      settled_ = true;
       // Already warmed during button hold: flush stale pre-trigger DMA frames with 0 ms blocking wait.
       for (int iter = 0; iter < 6; ++iter) {
         size_t bytesRead = 0;
@@ -305,6 +306,25 @@ class MicI2S {
     }
     lastUseMs_ = millis();
     return got;
+  }
+
+  // Non-blocking read for continuous Always-Hot Mic mode (never delays button polling).
+  size_t readPcmAvailable(int16_t* outPcm, size_t maxCount, float gain) {
+    if (!outPcm || maxCount == 0 || !rxChan_) return 0;
+    if (!enabled_ && !ensureEnabled()) return 0;
+    gain = constrain(gain, 1.0f, 16.0f);
+    int32_t rawBuf[128];
+    const size_t want = min<size_t>(128, maxCount);
+    size_t bytesRead = 0;
+    if (i2s_channel_read(rxChan_, rawBuf, want * sizeof(int32_t), &bytesRead, 0) != ESP_OK || bytesRead == 0) {
+      return 0;
+    }
+    const size_t n = bytesRead / sizeof(int32_t);
+    for (size_t i = 0; i < n; ++i) {
+      outPcm[i] = convertSample(rawBuf[i], gain);
+    }
+    lastUseMs_ = millis();
+    return n;
   }
 
  private:

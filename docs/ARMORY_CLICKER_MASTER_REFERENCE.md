@@ -172,19 +172,24 @@ curl.exe -s http://192.168.1.34/api/mic/level
 
 ---
 
-## 8. Pure ESP-NOW Mode (`Rev v3.3.0` + `ArmoryEspNowRx` v1.0.0)
+## 8. Pure ESP-NOW 3-Mode Stack (`Rev v3.4.0` + `ArmoryEspNowRx` v1.1.0)
 
 Pure ESP-NOW replaces router Wi-Fi during workouts with direct Channel `11` peer-to-peer packets between the clicker and a spare XIAO ESP32-C6 USB dongle (`hardware/armory_espnow_rx/PlatformIO/`), streaming `16 kHz` voice as stateless `4:1` IMA-ADPCM packets (`248` bytes each, `~29.56 ms` / packet, verified **`24/24 = 100%`** on `A2`/`A2_new` with `26.8 dB` median SNR).
 
-### Key Files
-- Shared protocol + IMA-ADPCM encoder: `hardware/armory_strap_button/PlatformIO/include/espnow_proto.h` & `hardware/armory_espnow_rx/PlatformIO/include/espnow_proto.h`
-- USB Receiver Dongle (`921600` baud): `hardware/armory_espnow_rx/PlatformIO/src/main.cpp`
-- Clicker ESP-NOW Link (`Rev v3.3.0`): `hardware/armory_strap_button/PlatformIO/include/espnow_link.h`
-- OptiPlex Serial Bridge: `server/armory_cam/espnow_bridge.py` + `RoomVoiceService.trigger_remote_mic_stream()`
-- Server endpoints: `GET /api/espnow/status`, `POST /api/espnow/queue-ota`
+### 3 Operating Modes (Switchable Live from Armory Console `#clicker` / `POST /api/espnow/mode`)
+1. **`wifi` — Wi-Fi (Router / Web UI):** Full HTTP Web UI + ArduinoOTA at `192.168.1.34`.
+2. **`espnow_ptt` — ESP-NOW Push-to-Talk (Max Battery):** Sleeps `5 s` after idle (`150 ms` wake-to-ACK), streams IMA-ADPCM (`stream_id = 1..60000`) on `Hold Voice` with live Silero VAD `ACK_STOP_AUDIO`.
+3. **`espnow_hot` — ESP-NOW Always-Hot Mic (Live Voice):** Requires paired RX MAC (`hasRxMac()`). Streams continuous non-blocking `16 kHz` IMA-ADPCM (`ESPNOW_HOT_STREAM_ID = 0xFFFE`) directly into `RoomVoiceService.feed_hot_mic_pcm()` (110 Hz causal HPF -> `openWakeWord` + Silero VAD + `remote_mic=True` GPU Whisper ASR; automatically mutes S330 room-mic trigger competition while live while preserving 24/7 S330 audio backup). Button gestures (`1×`/`2×`/`3×`/PTT `Hold`) remain active in parallel; 5-minute `ACT_HEARTBEAT` + `ACT_SLEEP` keep `clicker_battery.jsonl` accurate.
 
-### Post-Workout Activation Checklist
-1. **Flash USB Receiver (`ArmoryEspNowRx`):** Plug spare XIAO ESP32-C6 into OptiPlex USB (short extension recommended), run `pio run -d hardware/armory_espnow_rx/PlatformIO -t upload`.
-2. **Restart OptiPlex `armory_cam_server.py`** (after workout ends) so `EspNowBridge` connects to `ArmoryEspNowRx` (`GET http://127.0.0.1:8766/api/espnow/status`).
-3. **OTA-Flash Clicker (`Rev v3.3.0`) & Switch Transport:** Flash `hardware/armory_strap_button/PlatformIO/.pio/build/seeed_xiao_esp32c6/firmware.bin` to `http://192.168.1.34/update`, then switch **Transport → `ESP-NOW (Pure)`** at `http://192.168.1.34/` (or `POST /api/config {"transport":"espnow"}`).
-4. **Future OTA/Web UI Access:** Plugging in USB-C, queueing `POST /api/espnow/queue-ota {"enabled":true}`, or holding `SW1` for `≥ 1.5 s` across paperclip `RESET` reboots temporarily into Wi-Fi/OTA mode.
+### Key Files
+- Shared protocol + IMA-ADPCM encoder: `hardware/armory_strap_button/PlatformIO/include/espnow_proto.h` & `hardware/armory_espnow_rx/PlatformIO/include/espnow_proto.h` (identical)
+- USB Receiver Dongle (`v1.1.0`, `921600` baud): `hardware/armory_espnow_rx/PlatformIO/src/main.cpp` (non-ISR `xQueueSend`, non-blocking CDC TX, 2s OTA/sleep retry grace, async `ACK_SET_MODE`/`ACK_ENTER_WIFI_OTA`/`ACK_SLEEP_NOW`)
+- Clicker Firmware (`Rev v3.4.0`): `hardware/armory_strap_button/PlatformIO/` (`espnow_link.h`, `mic_i2s.h`, `button_engine.h`, `main.cpp`, `web_ui.h`)
+- OptiPlex Serial Bridge & Voice: `server/armory_cam/espnow_bridge.py` + `RoomVoiceService.trigger_remote_mic_stream()` + `RoomVoiceService.feed_hot_mic_pcm()`
+- Server endpoints & UI: `#clicker` tab (`key 8`), `GET /api/espnow/status`, `POST /api/espnow/mode`, `POST /api/espnow/queue-ota`
+
+### Activation Checklist
+1. **Flash USB Receiver (`ArmoryEspNowRx` v1.1.0):** Plug spare XIAO ESP32-C6 into OptiPlex USB (short extension recommended), run `pio run -d hardware/armory_espnow_rx/PlatformIO -t upload`. `EspNowBridge` auto-discovers it (`#clicker` -> **DONGLE ONLINE**).
+2. **OTA-Flash Clicker (`Rev v3.4.0`):** Single-tap clicker awake (`192.168.1.34`), upload `hardware/armory_strap_button/PlatformIO/.pio/build/seeed_xiao_esp32c6/firmware.bin` to `http://192.168.1.34/update`.
+3. **Switch Mode (`espnow_ptt` / `espnow_hot`):** Pick your mode in Armory Console `#clicker` -> **Apply Mode** (server refuses to push non-Wi-Fi over HTTP unless the dongle is already online).
+4. **Future OTA/Web UI Access:** Plugging in USB-C, clicking **Queue Wi-Fi OTA on Next Click** (`POST /api/espnow/queue-ota`), switching Mode -> `Wi-Fi`, or holding `SW1` for `≥ 1.5 s` across paperclip `RESET` brings the clicker back onto Wi-Fi.

@@ -10667,8 +10667,117 @@ class ArmoryCamTests(unittest.TestCase):
             clicker_sec = html.split('<section class="page" data-page="clicker">', 1)[1].split("</section>", 1)[0]
             self.assertNotIn("clickerBatteryCard", audio_sec)
             self.assertNotIn("btButtonCard", audio_sec)
-            for card_id in ("clickerBatteryCard", "espnowCard", "enQueueOtaBtn", "btButtonCard"):
+            for card_id in ("clickerBatteryCard", "espnowCard", "enModeSel", "enApplyModeBtn", "enQueueOtaBtn", "btButtonCard"):
                 self.assertIn(card_id, clicker_sec, msg=f"Missing {card_id} inside clicker page")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_espnow_always_hot_mic_3_mode_control_and_dedup_fixes(self) -> None:
+        import struct
+        import espnow_bridge as eb
+
+        # Verify both espnow_proto.h copies are byte-for-byte identical
+        repo_root = Path(__file__).resolve().parents[2]
+        p_btn = (repo_root / "hardware" / "armory_strap_button" / "PlatformIO" / "include" / "espnow_proto.h").read_bytes()
+        p_rx = (repo_root / "hardware" / "armory_espnow_rx" / "PlatformIO" / "include" / "espnow_proto.h").read_bytes()
+        self.assertEqual(p_btn, p_rx)
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_espnow_hot_"))
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp)
+            svc.voice.sse_clients = 1
+            svc.voice.context_active = True
+            svc.voice._asr_transcribe_fn = lambda _a, _p, _h: "225 for 8"
+
+            # 1. Verify 3-second dedup expiry + ACT_HEARTBEAT / ACT_SLEEP telemetry logging + mode_code tracking
+            mac = bytes.fromhex("58E6C519A3C8")
+            mac_s = "58:E6:C5:19:A3:C8"
+            pl_hb = mac + struct.pack("<b", -51) + struct.pack("<BBHBBBBHIHHH", 0xA9, 0x01, 1, 8, 1, 0x0E, 3, 3910, 400, 1, 90, 0)
+            svc.espnow_bridge.feed_frame(eb.SER_FRAME_BUTTON, pl_hb)
+            svc.espnow_bridge.feed_frame(eb.SER_FRAME_BUTTON, pl_hb)  # immediate duplicate dropped (<3s)
+            entries_1 = svc.get_clicker_battery_log(hours=24)["entries"]
+            self.assertEqual(len(entries_1), 1)
+            self.assertEqual(entries_1[0]["event"], "heartbeat")
+            self.assertEqual(svc.espnow_bridge.clicker_mode, "espnow_hot")
+
+            # Simulate >3s elapsed with same (boot_count=1, seq=1) -> sleep telemetry should NOT be dropped!
+            with svc.espnow_bridge._lock:
+                svc.espnow_bridge._seen_keys[mac_s] = (1, 1, int(time.time() * 1000) - 4000)
+            pl_slp = mac + struct.pack("<b", -51) + struct.pack("<BBHBBBBHIHHH", 0xA9, 0x01, 1, 9, 1, 0x06, 2, 3890, 420, 1, 90, 0)
+            svc.espnow_bridge.feed_frame(eb.SER_FRAME_BUTTON, pl_slp)
+            entries_2 = svc.get_clicker_battery_log(hours=24)["entries"]
+            self.assertEqual(len(entries_2), 2)
+            self.assertEqual(entries_2[1]["event"], "sleep")
+            self.assertEqual(svc.espnow_bridge.clicker_mode, "espnow_ptt")
+
+            # 2. Verify Always-Hot stream_id 0xFFFE routes through feed_hot_mic_pcm -> armed OWW -> remote_mic ASR
+            app = ac.create_app(svc)
+            client = app.test_client()
+            calls: list[dict[str, Any]] = []
+            orig_tx = svc.voice._transcribe_utterance
+
+            def _spy_tx(audio16: np.ndarray, *, from_rescue: bool = False, remote_mic: bool = False) -> str:
+                calls.append({"len": len(audio16), "from_rescue": from_rescue, "remote_mic": remote_mic})
+                return orig_tx(audio16, from_rescue=from_rescue, remote_mic=remote_mic)
+
+            svc.voice._transcribe_utterance = _spy_tx  # type: ignore[method-assign]
+            class _HotOww:
+                ready = True
+                latest_score = 0.0
+                def __init__(self) -> None:
+                    self.fired = False
+                def push_samples(self, _lin: np.ndarray, *, now_mono: float = 0.0, threshold_override: float = 0.5) -> tuple[bool, float]:
+                    if not self.fired:
+                        self.fired = True
+                        return True, 0.92
+                    return False, 0.05
+                def reset(self) -> None:
+                    pass
+
+            svc.voice.cfg.wake_engine = "openwakeword"
+            svc.voice._oww_spotter = _HotOww()
+            t0_mono = time.monotonic()
+            t_mono = t0_mono
+            for _ in range(5):
+                svc.voice.feed_hot_mic_pcm(np.zeros(473, dtype=np.int16), now_ms=int(time.time() * 1000), now_mono=t_mono)
+                t_mono += 0.0295
+            self.assertTrue(svc.voice.status_dict()["hotMicActive"])
+            # Feed SER_FRAME_AUDIO on reserved ESPNOW_HOT_STREAM_ID (0xFFFE)
+            raw_hot = struct.pack("<HHhBB", eb.ESPNOW_HOT_STREAM_ID, 0, 0, 10, 4) + b"\x00\x00\x00\x00"
+            svc.espnow_bridge.feed_frame(eb.SER_FRAME_AUDIO, raw_hot)
+            self.assertEqual(svc.espnow_bridge.hot_mic_packets, 1)
+
+            # Complete utterance inside armed window & verify remote_mic=True propagates to _transcribe_utterance
+            # Simulate Detector emitting an utterance while armed:
+            speech_utt = np.ones(8000, dtype=np.float32) * 0.1
+            with mock.patch.object(svc.voice._detector, "push_samples", return_value=[speech_utt]):
+                svc.voice.feed_hot_mic_pcm(np.zeros(473, dtype=np.int16), now_ms=int((t_mono + 0.03) * 1000), now_mono=t_mono + 0.03)
+            self.assertEqual(svc.voice._utt_queue.qsize(), 1)
+            q_item = svc.voice._utt_queue.get_nowait()
+            self.assertTrue(q_item[4]["remoteMic"])
+
+            # 3. Verify POST /api/espnow/mode persists desired mode & guards against kicking off Wi-Fi without dongle
+            m_bad = client.post("/api/espnow/mode", json={"mode": "bogus"})
+            self.assertEqual(m_bad.status_code, 400)
+            m_ok = client.post("/api/espnow/mode", json={"mode": "espnow_hot"})
+            self.assertEqual(m_ok.status_code, 200)
+            mj = m_ok.get_json()
+            self.assertEqual(mj["desiredMode"], "espnow_hot")
+            self.assertEqual(mj["wifiPushSkipped"], "dongle_not_connected")
+            self.assertEqual(svc._load_clicker_state()["desiredTransport"], "espnow_hot")
+
+            # Verify SER_CMD_SET_MODE written when serial dongle is present
+            sent_frames: list[bytes] = []
+            class _FakeSer:
+                def write(self, b: bytes) -> int:
+                    sent_frames.append(bytes(b))
+                    return len(b)
+                def flush(self) -> None:
+                    pass
+            svc.espnow_bridge._ser = _FakeSer()
+            svc.espnow_bridge.connected = True
+            svc.set_clicker_transport_mode("espnow_ptt", apply_wifi=False)
+            self.assertEqual(sent_frames[-1], eb.encode_serial_frame(eb.SER_CMD_SET_MODE, bytes([2])))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

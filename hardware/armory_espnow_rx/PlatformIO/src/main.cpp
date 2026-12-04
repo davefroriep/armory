@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <WiFi.h>
+#include <driver/usb_serial_jtag.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
@@ -21,13 +22,27 @@ struct RxQueueItem {
 };
 
 static QueueHandle_t gRxQueue = nullptr;
-static uint8_t gLastPeerMac[6] = {0};
-static bool gHasPeerMac = false;
-static bool gOtaQueued = false;
-static uint16_t gStopStreamId = 0;
-static uint32_t gRxCount = 0;
-static uint32_t gLedOffAtMs = 0;
-static bool gStartupHelloSent = false;
+static uint8_t  gLastPeerMac[6]   = {0};
+static bool     gHasPeerMac       = false;
+static bool     gOtaQueued        = false;
+static uint32_t gOtaArmedUntilMs  = 0;
+static uint16_t gOtaLastSeq       = 0;
+static bool     gSleepQueued      = false;
+static uint32_t gSleepArmedUntilMs = 0;
+static uint16_t gSleepLastSeq     = 0;
+static uint8_t  gDesiredMode      = MODE_UNCHANGED;
+static uint32_t gLastAsyncCtrlMs  = 0;
+static uint16_t gStopStreamId     = 0;
+static uint32_t gRxCount          = 0;
+static uint32_t gLedOffAtMs       = 0;
+static bool     gStartupHelloSent = false;
+
+static const char* modeCodeToStr(uint8_t code) {
+  if (code == MODE_WIFI) return "wifi";
+  if (code == MODE_ESPNOW_PTT) return "espnow_ptt";
+  if (code == MODE_ESPNOW_HOT) return "espnow_hot";
+  return "";
+}
 
 static void selectCeramicAntenna(bool enable) {
   pinMode(PIN_RF_SW_PWR, OUTPUT);
@@ -46,6 +61,9 @@ static void pulseLed(uint32_t ms = 35) {
 }
 
 static void sendSerialFrame(uint8_t frameType, const uint8_t* payload, uint16_t len) {
+  if (!usb_serial_jtag_is_connected()) {
+    return;
+  }
   uint8_t hdr[5] = {
       SER_SYNC0,
       SER_SYNC1,
@@ -75,14 +93,17 @@ static void sendHelloFrame() {
   char macStr[20];
   snprintf(macStr, sizeof(macStr), "%02X:%02X:%02X:%02X:%02X:%02X",
            mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-  char buf[192];
+  char buf[240];
   int n = snprintf(
       buf, sizeof(buf),
-      "{\"device\":\"ArmoryEspNowRx\",\"rev\":\"v1.0.0\",\"mac\":\"%s\",\"ch\":%u,\"rx_count\":%lu,\"ota_queued\":%s}",
+      "{\"device\":\"ArmoryEspNowRx\",\"rev\":\"v1.1.0\",\"mac\":\"%s\",\"ch\":%u,"
+      "\"rx_count\":%lu,\"ota_queued\":%s,\"sleep_queued\":%s,\"desired_mode\":\"%s\"}",
       macStr,
       static_cast<unsigned>(ESPNOW_CHANNEL),
       static_cast<unsigned long>(gRxCount),
-      gOtaQueued ? "true" : "false");
+      gOtaQueued ? "true" : "false",
+      gSleepQueued ? "true" : "false",
+      modeCodeToStr(gDesiredMode));
   if (n > 0) {
     sendSerialFrame(SER_FRAME_HELLO, reinterpret_cast<const uint8_t*>(buf), static_cast<uint16_t>(n));
   }
@@ -101,7 +122,7 @@ static void ensurePeer(const uint8_t* mac) {
   gHasPeerMac = true;
 }
 
-static void sendAckTo(const uint8_t* mac, uint16_t ackSeq, uint8_t cmd, uint16_t streamId = 0) {
+static void sendAckTo(const uint8_t* mac, uint16_t ackSeq, uint8_t cmd, uint16_t streamId = 0, uint8_t arg = 0) {
   ensurePeer(mac);
   EspNowAckPkt ack = {};
   ack.magic = ESPNOW_MAGIC;
@@ -109,6 +130,7 @@ static void sendAckTo(const uint8_t* mac, uint16_t ackSeq, uint8_t cmd, uint16_t
   ack.ack_seq = ackSeq;
   ack.cmd = cmd;
   ack.stream_id = streamId;
+  ack.arg = arg;
   esp_now_send(mac, reinterpret_cast<const uint8_t*>(&ack), sizeof(ack));
 }
 
@@ -121,11 +143,8 @@ static void onEspNowRecv(const esp_now_recv_info_t* info, const uint8_t* data, i
   item.rssi = (info->rx_ctrl != nullptr) ? static_cast<int8_t>(info->rx_ctrl->rssi) : static_cast<int8_t>(-60);
   item.len = static_cast<uint16_t>(len);
   memcpy(item.data, data, static_cast<size_t>(len));
-  BaseType_t woken = pdFALSE;
-  xQueueSendFromISR(gRxQueue, &item, &woken);
-  if (woken == pdTRUE) {
-    portYIELD_FROM_ISR();
-  }
+  // onEspNowRecv runs in the Wi-Fi task context (non-ISR), so use xQueueSend.
+  xQueueSend(gRxQueue, &item, 0);
 }
 
 static void handleSerialCmd(uint8_t cmdType, const uint8_t* payload, uint16_t len) {
@@ -135,10 +154,27 @@ static void handleSerialCmd(uint8_t cmdType, const uint8_t* payload, uint16_t le
     uint16_t sid = static_cast<uint16_t>(payload[0]) | (static_cast<uint16_t>(payload[1]) << 8);
     gStopStreamId = sid;
     if (gHasPeerMac) {
-      sendAckTo(gLastPeerMac, 0, ACK_STOP_AUDIO, sid);
+      sendAckTo(gLastPeerMac, 0, ACK_STOP_AUDIO, sid, 0);
     }
   } else if (cmdType == SER_CMD_QUEUE_OTA && len >= 1) {
     gOtaQueued = (payload[0] != 0);
+    if (!gOtaQueued) gOtaArmedUntilMs = 0;
+    sendHelloFrame();
+  } else if (cmdType == SER_CMD_SET_MODE && len >= 1) {
+    uint8_t m = payload[0];
+    if (m <= MODE_ESPNOW_HOT) {
+      gDesiredMode = m;
+      if (gHasPeerMac && gDesiredMode != MODE_UNCHANGED) {
+        sendAckTo(gLastPeerMac, 0, ACK_SET_MODE, 0, gDesiredMode);
+      }
+      sendHelloFrame();
+    }
+  } else if (cmdType == SER_CMD_SLEEP_NOW && len >= 1) {
+    gSleepQueued = (payload[0] != 0);
+    if (!gSleepQueued) gSleepArmedUntilMs = 0;
+    if (gSleepQueued && gHasPeerMac) {
+      sendAckTo(gLastPeerMac, 0, ACK_SLEEP_NOW, 0, 0);
+    }
     sendHelloFrame();
   }
 }
@@ -201,6 +237,8 @@ static void pumpSerialRx() {
 }
 
 void setup() {
+  Serial.setTxBufferSize(4096);
+  Serial.setTxTimeoutMs(5);
   Serial.begin(921600);
   selectCeramicAntenna(true);
   pinMode(PIN_LED, OUTPUT);
@@ -228,16 +266,41 @@ void loop() {
 
   pumpSerialRx();
 
+  const uint32_t nowMs = millis();
   RxQueueItem item = {};
   while (gRxQueue && xQueueReceive(gRxQueue, &item, 0) == pdTRUE) {
     gRxCount++;
     const uint8_t pktType = item.data[1];
     if (pktType == PKT_BUTTON && item.len == sizeof(EspNowButtonPkt)) {
       const auto* pkt = reinterpret_cast<const EspNowButtonPkt*>(item.data);
-      const uint8_t ackCmd = gOtaQueued ? ACK_ENTER_WIFI_OTA : ACK_OK;
-      sendAckTo(item.mac, pkt->seq, ackCmd, pkt->stream_id);
-      if (gOtaQueued) {
-        gOtaQueued = false;
+      uint8_t ackCmd = ACK_OK;
+      uint8_t ackArg = 0;
+      bool sendHelloNow = false;
+
+      if (gOtaQueued || (gOtaArmedUntilMs != 0 && nowMs < gOtaArmedUntilMs && gOtaLastSeq == pkt->seq)) {
+        ackCmd = ACK_ENTER_WIFI_OTA;
+        if (gOtaQueued) {
+          gOtaQueued = false;
+          gOtaArmedUntilMs = nowMs + 2000UL;
+          gOtaLastSeq = pkt->seq;
+          sendHelloNow = true;
+        }
+      } else if (gSleepQueued || (gSleepArmedUntilMs != 0 && nowMs < gSleepArmedUntilMs && gSleepLastSeq == pkt->seq)) {
+        ackCmd = ACK_SLEEP_NOW;
+        if (gSleepQueued) {
+          gSleepQueued = false;
+          gSleepArmedUntilMs = nowMs + 2000UL;
+          gSleepLastSeq = pkt->seq;
+          sendHelloNow = true;
+        }
+      } else if (gDesiredMode != MODE_UNCHANGED && pkt->mode_code != gDesiredMode) {
+        ackCmd = ACK_SET_MODE;
+        ackArg = gDesiredMode;
+      }
+
+      sendAckTo(item.mac, pkt->seq, ackCmd, pkt->stream_id, ackArg);
+      if (sendHelloNow) {
+        sendHelloFrame();
       }
       if (pkt->action == ACT_VOICE_START) {
         gStopStreamId = 0;
@@ -252,7 +315,24 @@ void loop() {
       const auto* pkt = reinterpret_cast<const EspNowAudioPkt*>(item.data);
       if (pkt->n_bytes <= ESPNOW_ADPCM_MAX_BYTES && item.len >= (12U + pkt->n_bytes)) {
         if (gStopStreamId != 0 && pkt->stream_id == gStopStreamId) {
-          sendAckTo(item.mac, 0, ACK_STOP_AUDIO, gStopStreamId);
+          sendAckTo(item.mac, 0, ACK_STOP_AUDIO, gStopStreamId, 0);
+        } else if (pkt->stream_id == ESPNOW_HOT_STREAM_ID && (nowMs - gLastAsyncCtrlMs) >= 250UL) {
+          if (gOtaQueued) {
+            gLastAsyncCtrlMs = nowMs;
+            gOtaQueued = false;
+            gOtaArmedUntilMs = nowMs + 2000UL;
+            sendAckTo(item.mac, 0, ACK_ENTER_WIFI_OTA, 0, 0);
+            sendHelloFrame();
+          } else if (gSleepQueued) {
+            gLastAsyncCtrlMs = nowMs;
+            gSleepQueued = false;
+            gSleepArmedUntilMs = nowMs + 2000UL;
+            sendAckTo(item.mac, 0, ACK_SLEEP_NOW, 0, 0);
+            sendHelloFrame();
+          } else if (gDesiredMode != MODE_UNCHANGED && gDesiredMode != MODE_ESPNOW_HOT) {
+            gLastAsyncCtrlMs = nowMs;
+            sendAckTo(item.mac, 0, ACK_SET_MODE, 0, gDesiredMode);
+          }
         }
         uint8_t out[8 + ESPNOW_ADPCM_MAX_BYTES];
         memcpy(out + 0, &pkt->stream_id, 2);

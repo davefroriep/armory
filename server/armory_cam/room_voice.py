@@ -2728,6 +2728,11 @@ class RoomVoiceService:
         self._didnt_catch_streak: int = 0
         self._remote_mic_gen: int = 0
         self._remote_silero_vad = SileroStreamingVad()
+        self._ingest_lock = threading.Lock()
+        self._hot_mic_last_mono: float = 0.0
+        self._hot_mic_prev_active: bool = False
+        self._hot_hpf_sos = butter(2, 110.0, btype="highpass", fs=float(SAMPLE_RATE_16K), output="sos")
+        self._hot_hpf_zi = np.zeros((self._hot_hpf_sos.shape[0], 2), dtype=np.float64)
 
         self._stream: sd.InputStream | None = None
         self._aec_stream: sd.InputStream | None = None
@@ -4084,6 +4089,7 @@ class RoomVoiceService:
                 "idleTvGuardActive": bool(not (self.context_active or self.wallboard_active) and self._is_tv_audio_active()),
                 "nightModeActive": self._is_night_mode_active(),
                 "wakeDuckHeld": bool(self._wake_duck_held),
+                "hotMicActive": bool(self._hot_mic_last_mono > 0.0 and (now_mono - self._hot_mic_last_mono) < 1.5),
                 "device": dev_label,
                 "hostApi": self._stream_host_api or (in_dev["hostApi"] if in_dev else ""),
                 "speaker": out_dev["name"] if out_dev else self.cfg.speaker_match,
@@ -5210,6 +5216,50 @@ class RoomVoiceService:
 
     # ---------- capture & ASR loops ----------
 
+    def feed_hot_mic_pcm(
+        self,
+        pcm_int16: np.ndarray,
+        meta: dict[str, Any] | None = None,
+        *,
+        now_ms: int | None = None,
+        now_mono: float | None = None,
+    ) -> None:
+        """Feed continuous 16 kHz ESP-NOW Always-Hot chest mic PCM into OWW + Silero VAD + Whisper ASR."""
+        if self._stop_event.is_set() or not self.cfg.enabled:
+            return
+        arr = np.asarray(pcm_int16)
+        if arr.size == 0:
+            return
+        if np.issubdtype(arr.dtype, np.integer):
+            f32 = (arr.astype(np.float32) / 32768.0).clip(-1.0, 1.0)
+        else:
+            f32 = arr.astype(np.float32).clip(-1.0, 1.0)
+        cur_mono = time.monotonic() if now_mono is None else float(now_mono)
+        cur_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+
+        with self._ingest_lock:
+            if (cur_mono - self._hot_mic_last_mono) > 0.75:
+                self._hot_hpf_zi = np.zeros((self._hot_hpf_sos.shape[0], 2), dtype=np.float64)
+                self._detector.reset()
+                self._aec_vad_detector.reset()
+                self._oww_preroll.clear()
+                self._rescue_active = False
+                self._rescue_chunks.clear()
+                self._rescue_post_samples = 0
+            hp_vals, self._hot_hpf_zi = sosfilt(self._hot_hpf_sos, f32.astype(np.float64), zi=self._hot_hpf_zi)
+            hp_f32 = hp_vals.astype(np.float32)
+            self._hot_mic_last_mono = cur_mono
+            self._hot_mic_prev_active = True
+            muted = cur_mono < self._mute_until_mono
+            self._ingest_pcm16_frame(
+                hp_f32,
+                muted=muted,
+                bypass_aec=True,
+                remote_mic=True,
+                now_ms=cur_ms,
+                now_mono=cur_mono,
+            )
+
     def _enqueue_utterance(self, item: tuple[Any, ...]) -> None:
         try:
             self._utt_queue.put_nowait(item)
@@ -5228,13 +5278,15 @@ class RoomVoiceService:
         pcm16: np.ndarray,
         *,
         muted: bool = False,
+        bypass_aec: bool = False,
+        remote_mic: bool = False,
         now_ms: int | None = None,
         now_mono: float | None = None,
     ) -> None:
         """Route 16 kHz mono float32 capture frames through Line-In AEC + openWakeWord (Tier-1) + AEC-VAD (Tier-2)."""
         if pcm16.size == 0:
             return
-        if self._aec is not None and self._aec.enabled:
+        if not bypass_aec and self._aec is not None and self._aec.enabled:
             lin_16k, vad_clean_16k, aec_active = self._aec.process_mic_frame(pcm16)
         else:
             lin_16k, vad_clean_16k, aec_active = pcm16, pcm16, False
@@ -5248,6 +5300,7 @@ class RoomVoiceService:
                 vad_in=vad_in,
                 aec_active=aec_active,
                 muted=muted,
+                remote_mic=remote_mic,
                 now_ms=cur_ms,
                 cur_mono=cur_mono,
             )
@@ -5270,6 +5323,7 @@ class RoomVoiceService:
         vad_in: np.ndarray | None,
         aec_active: bool,
         muted: bool,
+        remote_mic: bool = False,
         now_ms: int | None,
         cur_mono: float,
     ) -> None:
@@ -5296,7 +5350,10 @@ class RoomVoiceService:
         if not self._using_oww_spotter():
             utterances = self._detector.push_samples(lin_16k, muted=muted, vad_samples_16k=vad_in)
             for utt in utterances:
-                self._enqueue_utterance((utt, False))
+                if remote_mic:
+                    self._enqueue_utterance((utt, False, False, 0.0, {"remoteMic": True}))
+                else:
+                    self._enqueue_utterance((utt, False))
             return
 
         self._detector.latest_rms = float(np.sqrt(np.mean(lin_16k * lin_16k)))
@@ -5316,6 +5373,7 @@ class RoomVoiceService:
                         or self._is_tv_audio_active(now_mono=cur_mono, aec_active=aec_active)
                     ),
                     "followup": bool(self._oww_followup_after_lone_wake),
+                    "remoteMic": bool(remote_mic),
                 }
                 self._pending_oww_score = None
                 self._pending_oww_aec_active = False
@@ -5400,7 +5458,10 @@ class RoomVoiceService:
                 self._rescue_active = False
                 self._rescue_chunks.clear()
                 self._rescue_post_samples = 0
-                self._enqueue_utterance((utt, False, True, vad_score))
+                if remote_mic:
+                    self._enqueue_utterance((utt, False, True, vad_score, {"remoteMic": True}))
+                else:
+                    self._enqueue_utterance((utt, False, True, vad_score))
 
         if aec_active or vad_utts or self._aec_vad_detector._in_speech:
             if aec_active or vad_utts:
@@ -5424,7 +5485,10 @@ class RoomVoiceService:
                 self._rescue_chunks.clear()
                 self._rescue_post_samples = 0
                 self._rescue_peak_score = 0.0
-                self._enqueue_utterance((cat, False, True, pk_sc))
+                if remote_mic:
+                    self._enqueue_utterance((cat, False, True, pk_sc, {"remoteMic": True}))
+                else:
+                    self._enqueue_utterance((cat, False, True, pk_sc))
         elif (
             rescue_thr > 0.0
             and rescue_thr <= score < float(self.cfg.wake_threshold)
@@ -5492,9 +5556,21 @@ class RoomVoiceService:
                         self._on_pcm_chunk(mono.copy(), sr, time.time())
                     except Exception:
                         pass
-                pcm16 = resample_to_mono_16k(mono, sr)
-                muted = time.monotonic() < self._mute_until_mono
-                self._ingest_pcm16_frame(pcm16, muted=muted)
+                cur_mono = time.monotonic()
+                with self._ingest_lock:
+                    if self._hot_mic_last_mono > 0.0 and (cur_mono - self._hot_mic_last_mono) < 0.75:
+                        return
+                    if self._hot_mic_prev_active:
+                        self._hot_mic_prev_active = False
+                        self._detector.reset()
+                        self._aec_vad_detector.reset()
+                        self._oww_preroll.clear()
+                        self._rescue_active = False
+                        self._rescue_chunks.clear()
+                        self._rescue_post_samples = 0
+                    pcm16 = resample_to_mono_16k(mono, sr)
+                    muted = cur_mono < self._mute_until_mono
+                    self._ingest_pcm16_frame(pcm16, muted=muted, now_mono=cur_mono)
 
             last_err = ""
             for ch in seen_ch:
@@ -5801,9 +5877,10 @@ class RoomVoiceService:
             oww_score = oww_meta.get("owwScore") if oww_meta else None
             aec_active_at_wake = oww_meta.get("aecActive") if oww_meta else None
             oww_followup = bool(oww_meta.get("followup")) if oww_meta else False
+            remote_mic = bool(oww_meta.get("remoteMic")) if oww_meta else False
             t0 = time.perf_counter()
             try:
-                text = self._transcribe_utterance(audio16, from_rescue=from_rescue)
+                text = self._transcribe_utterance(audio16, from_rescue=from_rescue, remote_mic=remote_mic)
             except Exception as exc:
                 self.log.warning("ASR transcription error: %s", exc)
                 continue
@@ -5817,6 +5894,18 @@ class RoomVoiceService:
                         self._oww_followup_after_lone_wake = False
                     self._release_wake_duck_async()
                 continue
+            if remote_mic:
+                self._save_remote_mic_debug_clip(
+                    audio16,
+                    {
+                        "tsMs": int(time.time() * 1000),
+                        "source": "armoryclicker_hot",
+                        "from_oww": bool(from_oww),
+                        "from_rescue": bool(from_rescue),
+                        "transcript": text,
+                        "latency_ms": dt_ms,
+                    },
+                )
             pool = self._local_cmd_pool
             if pool is not None:
                 try:

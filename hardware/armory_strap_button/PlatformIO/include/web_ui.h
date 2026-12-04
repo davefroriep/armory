@@ -97,7 +97,7 @@ static const char WEB_UI_HTML[] PROGMEM = R"rawlit(<!doctype html>
       <button style="margin-top:14px" onclick="nudgeTap(20)">+20 ms</button>
       <label class="fld">Long Hold (ms)<input id="inHold" type="number" min="250" max="1500" /></label>
       <label class="fld">Deep Sleep (min)<input id="inSleep" type="number" min="2" max="60" /></label>
-      <label class="fld">Transport<select id="inTx"><option value="wifi">Wi-Fi (Router)</option><option value="espnow">ESP-NOW (Pure)</option></select></label>
+      <label class="fld">Transport<select id="inTx"><option value="wifi">Wi-Fi (Router)</option><option value="espnow_ptt">ESP-NOW Push-to-Talk (Max Battery)</option><option value="espnow_hot">ESP-NOW Always-Hot Mic (Live Voice)</option></select></label>
       <button class="pri" style="margin-top:14px" onclick="saveCfg()">Save Timings</button>
     </div>
     <div class="log" id="tapLog">No raw taps captured yet.</div>
@@ -283,7 +283,7 @@ async function pollStatus(){
       $('inTap').value = d.multi_tap_ms;
       $('inHold').value = d.long_press_ms;
       $('inSleep').value = d.sleep_min;
-      if(d.transport) $('inTx').value = d.transport;
+      if(d.transport) $('inTx').value = (d.transport==='espnow' ? 'espnow_ptt' : d.transport);
     }
     const smps = d.samples || [];
     if(smps.length){
@@ -322,7 +322,7 @@ function nudgeTap(delta){
 function applyRec(){ $('inTap').value = recTap; saveCfg(); }
 function saveCfg(){
   dirtyInputs = false;
-  post('/api/config','Saved settings to NVS', {
+  post('/api/config','Saved settings to NVS (reboot if transport changed)', {
     multi_tap_ms: +$('inTap').value, long_press_ms: +$('inHold').value, sleep_min: +$('inSleep').value, transport: $('inTx').value
   });
 }

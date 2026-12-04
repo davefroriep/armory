@@ -82,7 +82,7 @@ class ButtonEngine {
   }
 
   // Called right after deep-sleep wake so single, double, triple, or hold wake presses all dispatch!
-  void dispatchWakePress(uint64_t wakeMask, uint32_t bootCompMs = 0) {
+  void dispatchWakePress(uint64_t wakeMask, uint32_t bootCompMs = 0, void (*onWaitTick)() = nullptr) {
     if (!cb_) return;
     const bool w1 = (wakeMask & (1ULL << PIN_BTN1)) != 0;
     const bool w2 = (PIN_BTN2 >= 0) && ((wakeMask & (1ULL << PIN_BTN2)) != 0);
@@ -94,6 +94,7 @@ class ButtonEngine {
     uint32_t t0 = millis();
     bool isLong = false;
     while (digitalRead(wakePin) == LOW) {
+      if (onWaitTick) onWaitTick();
       if (millis() - t0 >= effLongMs) {
         isLong = true;
         break;
@@ -105,12 +106,14 @@ class ButtonEngine {
     if (!isLong && (mode == ButtonLayoutMode::ONE_BUTTON || bid == 2)) {
       uint32_t lastRel = millis();
       while ((millis() - lastRel) < multiTapMs && taps < 3) {
+        if (onWaitTick) onWaitTick();
         if (digitalRead(wakePin) == LOW) {
           delay(DEBOUNCE_MS);
           if (digitalRead(wakePin) == LOW) {
             taps++;
             uint32_t pStart = millis();
             while (digitalRead(wakePin) == LOW && (millis() - pStart) < longPressMs) {
+              if (onWaitTick) onWaitTick();
               delay(4);
             }
             lastRel = millis();

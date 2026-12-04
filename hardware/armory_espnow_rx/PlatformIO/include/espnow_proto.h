@@ -14,6 +14,7 @@ constexpr uint8_t  ESPNOW_CHANNEL         = 11;
 constexpr uint8_t  ESPNOW_MAGIC           = 0xA9;
 constexpr size_t   ESPNOW_ADPCM_MAX_BYTES = 236;   // 1 + 472 = 473 samples (~29.56 ms @ 16 kHz)
 constexpr size_t   ESPNOW_AUDIO_SAMPLES   = 1 + (ESPNOW_ADPCM_MAX_BYTES * 2);
+constexpr uint16_t ESPNOW_HOT_STREAM_ID   = 0xFFFE; // Reserved continuous Always-Hot Mic stream
 
 enum EspNowPktType : uint8_t {
   PKT_BUTTON    = 0x01,
@@ -29,6 +30,15 @@ enum EspNowActionCode : uint8_t {
   ACT_VOICE_START = 4,
   ACT_BOOT        = 6,
   ACT_PING        = 7,
+  ACT_HEARTBEAT   = 8,
+  ACT_SLEEP       = 9,
+};
+
+enum EspNowModeCode : uint8_t {
+  MODE_UNCHANGED  = 0,
+  MODE_WIFI       = 1,
+  MODE_ESPNOW_PTT = 2,
+  MODE_ESPNOW_HOT = 3,
 };
 
 enum EspNowGestureCode : uint8_t {
@@ -47,6 +57,7 @@ enum EspNowAckCmd : uint8_t {
   ACK_STOP_AUDIO     = 1,
   ACK_ENTER_WIFI_OTA = 2,
   ACK_SLEEP_NOW      = 3,
+  ACK_SET_MODE       = 4,
 };
 
 // Serial framing between ArmoryEspNowRx and OptiPlex Python bridge
@@ -59,6 +70,8 @@ constexpr uint8_t SER_FRAME_HELLO     = 0x10;
 constexpr uint8_t SER_CMD_PING        = 0x20;
 constexpr uint8_t SER_CMD_STOP_AUDIO  = 0x21;
 constexpr uint8_t SER_CMD_QUEUE_OTA   = 0x22;
+constexpr uint8_t SER_CMD_SET_MODE    = 0x23;
+constexpr uint8_t SER_CMD_SLEEP_NOW   = 0x24;
 
 struct __attribute__((packed)) EspNowButtonPkt {
   uint8_t  magic;
@@ -66,8 +79,8 @@ struct __attribute__((packed)) EspNowButtonPkt {
   uint16_t seq;
   uint8_t  action;
   uint8_t  gesture;
-  uint8_t  flags;      // bit0 = cold_wake, bit1 = adc_valid, bit2 = mic_ready
-  uint8_t  reserved;
+  uint8_t  flags;      // bit0 = cold_wake, bit1 = adc_valid, bit2 = mic_ready, bit3 = hot_mic_active
+  uint8_t  mode_code;  // EspNowModeCode currently running on clicker
   uint16_t batt_mv;
   uint32_t awake_sec;
   uint16_t boot_count;
@@ -106,7 +119,7 @@ struct __attribute__((packed)) EspNowAckPkt {
   uint16_t ack_seq;
   uint8_t  cmd;
   uint16_t stream_id;
-  uint8_t  reserved;
+  uint8_t  arg;
 };
 static_assert(sizeof(EspNowAckPkt) == 8, "EspNowAckPkt size mismatch");
 

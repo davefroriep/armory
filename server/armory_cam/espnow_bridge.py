@@ -26,6 +26,10 @@ SER_FRAME_HELLO = 0x10
 SER_CMD_PING = 0x20
 SER_CMD_STOP_AUDIO = 0x21
 SER_CMD_QUEUE_OTA = 0x22
+SER_CMD_SET_MODE = 0x23
+SER_CMD_SLEEP_NOW = 0x24
+
+ESPNOW_HOT_STREAM_ID = 0xFFFE
 
 ACTION_MAP = {
     1: "check",
@@ -34,6 +38,21 @@ ACTION_MAP = {
     4: "voice",
     6: "boot",
     7: "ping",
+    8: "heartbeat",
+    9: "sleep",
+}
+
+MODE_CODE_TO_STR = {
+    1: "wifi",
+    2: "espnow_ptt",
+    3: "espnow_hot",
+}
+
+MODE_STR_TO_CODE = {
+    "wifi": 1,
+    "espnow": 2,
+    "espnow_ptt": 2,
+    "espnow_hot": 3,
 }
 
 GESTURE_MAP = {
@@ -170,11 +189,16 @@ class EspNowBridge:
         *,
         on_button_action: Callable[[str, dict[str, Any]], Any] | None = None,
         on_voice_stream: Callable[[int, Any, dict[str, Any], Callable[[], None]], Any] | None = None,
+        on_hot_mic_pcm: Callable[[np.ndarray, dict[str, Any]], Any] | None = None,
+        on_telemetry: Callable[[str, dict[str, Any]], Any] | None = None,
+        initial_desired_mode: str = "espnow_ptt",
         allow_hardware: bool = True,
         baud: int = 921600,
     ) -> None:
         self._on_button_cb = on_button_action
         self._on_voice_cb = on_voice_stream
+        self._on_hot_mic_cb = on_hot_mic_pcm
+        self._on_telemetry_cb = on_telemetry
         self._allow_hardware = bool(allow_hardware)
         self._baud = int(baud)
         self.log = logging.getLogger("armory-espnow")
@@ -192,14 +216,23 @@ class EspNowBridge:
         self.receiver_rev: str | None = None
         self.channel: int | None = None
         self.ota_queued: bool = False
+        self.sleep_queued: bool = False
+        norm_mode = str(initial_desired_mode or "espnow_ptt").strip().lower()
+        if norm_mode == "espnow":
+            norm_mode = "espnow_ptt"
+        self.desired_mode: str = norm_mode if norm_mode in ("wifi", "espnow_ptt", "espnow_hot") else "espnow_ptt"
+        self.clicker_mode: str | None = None
         self.last_rx_ms: int | None = None
         self.last_rssi: int | None = None
         self.last_error: str | None = None
         self.packets_rx: int = 0
         self.voice_streams: int = 0
+        self.hot_mic_packets: int = 0
+        self.hot_mic_last_rx_ms: int | None = None
 
-        self._seen_keys: dict[str, tuple[int, int]] = {}
+        self._seen_keys: dict[str, tuple[int, int, int]] = {}
         self._streams: dict[int, queue.Queue[np.ndarray | None]] = {}
+        self._stream_created_ms: dict[int, int] = {}
 
     def start(self) -> None:
         if not self._allow_hardware:
@@ -224,9 +257,14 @@ class EspNowBridge:
                 except Exception:
                     pass
             self._streams.clear()
+            self._stream_created_ms.clear()
 
     def status_dict(self) -> dict[str, Any]:
+        now_ms = int(time.time() * 1000)
         with self._lock:
+            hot_live = bool(
+                self.hot_mic_last_rx_ms is not None and (now_ms - int(self.hot_mic_last_rx_ms)) < 1500
+            )
             return {
                 "hardwareEnabled": self._allow_hardware,
                 "connected": bool(self.connected),
@@ -235,6 +273,12 @@ class EspNowBridge:
                 "receiverRev": self.receiver_rev,
                 "channel": self.channel,
                 "otaQueued": bool(self.ota_queued),
+                "sleepQueued": bool(self.sleep_queued),
+                "desiredMode": self.desired_mode,
+                "clickerMode": self.clicker_mode,
+                "hotMicActive": hot_live,
+                "hotMicPackets": int(self.hot_mic_packets),
+                "hotMicLastRxMs": self.hot_mic_last_rx_ms,
                 "lastRxMs": self.last_rx_ms,
                 "lastRssi": self.last_rssi,
                 "lastError": self.last_error,
@@ -264,6 +308,24 @@ class EspNowBridge:
             self.ota_queued = bool(enabled)
         sent = self._write_cmd(SER_CMD_QUEUE_OTA, bytes([1 if enabled else 0]))
         return {"ok": True, "otaQueued": bool(enabled), "sentToDongle": sent, **self.status_dict()}
+
+    def queue_sleep(self, enabled: bool = True) -> dict[str, Any]:
+        with self._lock:
+            self.sleep_queued = bool(enabled)
+        sent = self._write_cmd(SER_CMD_SLEEP_NOW, bytes([1 if enabled else 0]))
+        return {"ok": True, "sleepQueued": bool(enabled), "sentToDongle": sent, **self.status_dict()}
+
+    def set_desired_mode(self, mode: str) -> dict[str, Any]:
+        clean = str(mode or "").strip().lower()
+        if clean == "espnow":
+            clean = "espnow_ptt"
+        if clean not in MODE_STR_TO_CODE:
+            raise ValueError(f"Unsupported ESP-NOW mode: {mode}")
+        code = MODE_STR_TO_CODE[clean]
+        with self._lock:
+            self.desired_mode = clean
+        sent = self._write_cmd(SER_CMD_SET_MODE, bytes([code]))
+        return {"ok": True, "desiredMode": clean, "sentToDongle": sent, **self.status_dict()}
 
     def _close_serial(self) -> None:
         with self._tx_lock:
@@ -363,6 +425,11 @@ class EspNowBridge:
                     self._ser = ser
                 if self.ota_queued:
                     self._write_cmd(SER_CMD_QUEUE_OTA, bytes([1]))
+                if self.sleep_queued:
+                    self._write_cmd(SER_CMD_SLEEP_NOW, bytes([1]))
+                code = MODE_STR_TO_CODE.get(self.desired_mode)
+                if code:
+                    self._write_cmd(SER_CMD_SET_MODE, bytes([code]))
 
             try:
                 chunk = self._ser.read(1024)
@@ -388,7 +455,13 @@ class EspNowBridge:
                 self.receiver_mac = info.get("mac") or self.receiver_mac
                 self.receiver_rev = info.get("rev") or self.receiver_rev
                 self.channel = info.get("ch") if info.get("ch") is not None else self.channel
-                self.ota_queued = bool(info.get("ota_queued", self.ota_queued))
+                if "ota_queued" in info:
+                    self.ota_queued = bool(info.get("ota_queued"))
+                if "sleep_queued" in info:
+                    self.sleep_queued = bool(info.get("sleep_queued"))
+                dm = str(info.get("desired_mode") or "").strip().lower()
+                if dm in MODE_STR_TO_CODE:
+                    self.desired_mode = "espnow_ptt" if dm == "espnow" else dm
             return
 
         if frame_type == SER_FRAME_BUTTON and len(payload) >= 27:
@@ -396,29 +469,35 @@ class EspNowBridge:
             mac_str = ":".join(f"{b:02X}" for b in mac_b)
             rssi = struct.unpack("<b", payload[6:7])[0]
             pkt = payload[7:27]
-            magic, ptype, seq, act_code, gest_code, flags, _res, batt_mv, awake_sec, boot_count, wake_ms, stream_id = struct.unpack(
+            magic, ptype, seq, act_code, gest_code, flags, mode_code, batt_mv, awake_sec, boot_count, wake_ms, stream_id = struct.unpack(
                 "<BBHBBBBHIHHH", pkt
             )
             if magic != 0xA9 or ptype != 0x01:
                 return
 
+            clicker_mode = MODE_CODE_TO_STR.get(mode_code)
             with self._lock:
                 self.packets_rx += 1
                 self.last_rx_ms = now_ms
                 self.last_rssi = int(rssi)
+                if clicker_mode:
+                    self.clicker_mode = clicker_mode
                 prev = self._seen_keys.get(mac_str)
-                if prev == (boot_count, seq):
+                if prev is not None and prev[0] == boot_count and prev[1] == seq and (now_ms - prev[2]) < 3000:
                     return
-                self._seen_keys[mac_str] = (boot_count, seq)
+                self._seen_keys[mac_str] = (boot_count, seq, now_ms)
 
             action = ACTION_MAP.get(act_code, "ping")
             gesture = GESTURE_MAP.get(gest_code, "single")
             adc_valid = bool(flags & 0x02)
             mic_ready = bool(flags & 0x04)
+            hot_mic_flag = bool(flags & 0x08)
             batt_v, batt_pct = mv_to_batt_pct(batt_mv if adc_valid else 0)
             meta: dict[str, Any] = {
                 "source": "armoryclicker_espnow",
-                "transport": "espnow",
+                "transport": clicker_mode or "espnow_ptt",
+                "clicker_mode": clicker_mode,
+                "hot_mic_active": hot_mic_flag,
                 "mac": mac_str,
                 "rssi": int(rssi),
                 "seq": int(seq),
@@ -429,7 +508,7 @@ class EspNowBridge:
                 "mic_ready": mic_ready,
                 "batt_pct": batt_pct,
                 "batt_source": "adc_a0" if (adc_valid and batt_v > 0) else "estimate",
-                "rev": "Rev v3.3.0",
+                "rev": "Rev v3.4.0",
                 "usb_plugged": False,
             }
             if batt_v > 0:
@@ -438,18 +517,33 @@ class EspNowBridge:
             if action == "voice" and stream_id > 0:
                 q: queue.Queue[np.ndarray | None] = queue.Queue(maxsize=240)
                 with self._lock:
+                    stale = [sid for sid, ts0 in self._stream_created_ms.items() if (now_ms - ts0) > 15_000]
+                    for sid in stale:
+                        old_q = self._streams.pop(sid, None)
+                        self._stream_created_ms.pop(sid, None)
+                        if old_q is not None:
+                            try:
+                                old_q.put_nowait(None)
+                            except Exception:
+                                pass
                     self._streams[stream_id] = q
+                    self._stream_created_ms[stream_id] = now_ms
                     self.voice_streams += 1
 
                 def _iter_pcm():
-                    while True:
-                        try:
-                            blk = q.get(timeout=1.2)
-                        except queue.Empty:
-                            return
-                        if blk is None:
-                            return
-                        yield blk
+                    try:
+                        while True:
+                            try:
+                                blk = q.get(timeout=1.2)
+                            except queue.Empty:
+                                return
+                            if blk is None:
+                                return
+                            yield blk
+                    finally:
+                        with self._lock:
+                            self._streams.pop(stream_id, None)
+                            self._stream_created_ms.pop(stream_id, None)
 
                 cb_v = self._on_voice_cb
                 if callable(cb_v):
@@ -464,6 +558,13 @@ class EspNowBridge:
                         cb_b(action, meta)
                     except Exception as exc:
                         self.log.warning("ESP-NOW button dispatch failed: %s", exc)
+            elif action in ("boot", "heartbeat", "sleep"):
+                cb_t = self._on_telemetry_cb
+                if callable(cb_t):
+                    try:
+                        cb_t(action, meta)
+                    except Exception as exc:
+                        self.log.warning("ESP-NOW telemetry dispatch failed (%s): %s", action, exc)
             return
 
         if frame_type == SER_FRAME_AUDIO and len(payload) >= 8:
@@ -472,13 +573,36 @@ class EspNowBridge:
             with self._lock:
                 self.packets_rx += 1
                 self.last_rx_ms = now_ms
-                q = self._streams.get(stream_id)
-            if q is not None and len(data) > 0:
-                pcm = decode_ima_adpcm_block(pred, step_idx, data)
-                try:
-                    q.put_nowait(pcm)
-                except queue.Full:
-                    pass
+                if stream_id == ESPNOW_HOT_STREAM_ID:
+                    self.hot_mic_packets += 1
+                    self.hot_mic_last_rx_ms = now_ms
+                    self.clicker_mode = "espnow_hot"
+                    q = None
+                else:
+                    q = self._streams.get(stream_id)
+            if len(data) > 0:
+                if stream_id == ESPNOW_HOT_STREAM_ID:
+                    cb_h = self._on_hot_mic_cb
+                    if callable(cb_h):
+                        pcm = decode_ima_adpcm_block(pred, step_idx, data)
+                        try:
+                            cb_h(
+                                pcm,
+                                {
+                                    "source": "armoryclicker_hot",
+                                    "transport": "espnow_hot",
+                                    "tsMs": now_ms,
+                                    "rssi": self.last_rssi,
+                                },
+                            )
+                        except Exception as exc:
+                            self.log.debug("ESP-NOW hot-mic dispatch failed: %s", exc)
+                elif q is not None:
+                    pcm = decode_ima_adpcm_block(pred, step_idx, data)
+                    try:
+                        q.put_nowait(pcm)
+                    except queue.Full:
+                        pass
             return
 
         if frame_type == SER_FRAME_AUDIO_END and len(payload) >= 7:
@@ -487,6 +611,7 @@ class EspNowBridge:
                 self.packets_rx += 1
                 self.last_rx_ms = now_ms
                 q = self._streams.pop(stream_id, None)
+                self._stream_created_ms.pop(stream_id, None)
             if q is not None:
                 try:
                     q.put_nowait(None)

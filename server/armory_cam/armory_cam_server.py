@@ -4056,6 +4056,9 @@ class ArmoryCamService:
         self.espnow_bridge = EspNowBridge(
             on_button_action=self.execute_bt_button_action,
             on_voice_stream=self.execute_espnow_voice_stream,
+            on_hot_mic_pcm=self.execute_espnow_hot_mic_pcm,
+            on_telemetry=self.execute_espnow_telemetry,
+            initial_desired_mode=str(self._clicker_state.get("desiredTransport") or "espnow_ptt"),
             allow_hardware=self._voice_autostart,
         )
         self.pre_roll_sec = DEFAULT_PRE_ROLL_SEC
@@ -12282,6 +12285,7 @@ class ArmoryCamService:
             "lastSeenMs": None,
             "timeoutSec": CLICKER_CONNECT_TIMEOUT_SEC,
             "desiredSleepMin": 30,
+            "desiredTransport": "espnow_ptt",
             "ip": "192.168.1.34",
             "battPct": None,
             "battV": None,
@@ -12304,6 +12308,11 @@ class ArmoryCamService:
                 base["timeoutSec"] = max(60, min(3600, int(raw["timeoutSec"])))
             if raw.get("desiredSleepMin") is not None:
                 base["desiredSleepMin"] = max(2, min(60, int(raw["desiredSleepMin"])))
+            raw_tx = str(raw.get("desiredTransport") or "").strip().lower()
+            if raw_tx == "espnow":
+                raw_tx = "espnow_ptt"
+            if raw_tx in ("wifi", "espnow_ptt", "espnow_hot"):
+                base["desiredTransport"] = raw_tx
             raw_ip = str(raw.get("ip") or "").strip()
             if raw_ip.startswith(("192.168.", "127.0.0.1")):
                 base["ip"] = raw_ip
@@ -12459,13 +12468,20 @@ class ArmoryCamService:
         return True
 
     def trigger_clicker_sleep_async(self, *, reason: str = "workout_finished") -> bool:
-        """Send POST /api/sleep to ArmoryClicker so it enters deep sleep right after workout finish."""
+        """Send deep-sleep to ArmoryClicker via ESP-NOW queue (if dongle connected) and HTTP fallback."""
+        espnow_queued = False
+        if self.espnow_bridge.connected:
+            try:
+                self.espnow_bridge.queue_sleep(True)
+                espnow_queued = True
+            except Exception:
+                pass
         if not self._voice_autostart:
-            return False
+            return espnow_queued
         with self._clicker_lock:
             clean_ip = str(self._clicker_state.get("ip") or "192.168.1.34").strip() or "192.168.1.34"
         if not clean_ip.startswith(("192.168.", "127.0.0.1")):
-            return False
+            return espnow_queued
 
         def _sleep_pod() -> None:
             url = f"http://{clean_ip}/api/sleep"
@@ -12833,6 +12849,77 @@ class ArmoryCamService:
 
         threading.Thread(target=_speak_low_batt, name="armory-clicker-low-batt", daemon=True).start()
         return True
+
+    def execute_espnow_hot_mic_pcm(self, pcm_int16: Any, meta: dict[str, Any] | None = None) -> None:
+        """Route continuous Always-Hot ESP-NOW chest-mic PCM into RoomVoiceService."""
+        self.voice.feed_hot_mic_pcm(pcm_int16, meta)
+
+    def execute_espnow_telemetry(self, event_name: str, meta: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Persist ESP-NOW boot, 5-min heartbeat, and sleep telemetry into clicker_battery.jsonl."""
+        info = dict(meta) if isinstance(meta, dict) else {}
+        info["event"] = str(event_name or "heartbeat").strip().lower() or "heartbeat"
+        return self.ingest_clicker_telemetry(info)
+
+    def set_clicker_transport_mode(
+        self,
+        mode: str,
+        *,
+        apply_wifi: bool = True,
+    ) -> dict[str, Any]:
+        """Persist and propagate clicker operating mode (`wifi` | `espnow_ptt` | `espnow_hot`)."""
+        clean = str(mode or "").strip().lower()
+        if clean == "espnow":
+            clean = "espnow_ptt"
+        if clean not in ("wifi", "espnow_ptt", "espnow_hot"):
+            raise ValueError(f"Invalid clicker transport mode: {mode}")
+
+        with self._clicker_lock:
+            nxt = dict(self._clicker_state)
+            nxt["desiredTransport"] = clean
+            self._clicker_state = nxt
+            clean_ip = str(nxt.get("ip") or "192.168.1.34").strip() or "192.168.1.34"
+        self._save_clicker_state(nxt)
+
+        res = self.espnow_bridge.set_desired_mode(clean)
+        wifi_pushed = False
+        wifi_skip_reason: str | None = None
+
+        if clean != "wifi" and not self.espnow_bridge.connected:
+            wifi_skip_reason = "dongle_not_connected"
+        elif apply_wifi and self._voice_autostart and clean_ip.startswith(("192.168.", "127.0.0.1")):
+            cfg_body: dict[str, Any] = {"transport": clean}
+            if self.espnow_bridge.receiver_mac:
+                cfg_body["rx_mac"] = self.espnow_bridge.receiver_mac
+            try:
+                req = urllib.request.Request(
+                    f"http://{clean_ip}/api/config",
+                    data=json.dumps(cfg_body).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=1.2) as r1:
+                    if 200 <= int(getattr(r1, "status", 0) or 0) < 300:
+                        req2 = urllib.request.Request(
+                            f"http://{clean_ip}/api/reboot",
+                            data=b"{}",
+                            headers={"Content-Type": "application/json"},
+                            method="POST",
+                        )
+                        try:
+                            with urllib.request.urlopen(req2, timeout=1.2):
+                                pass
+                        except Exception:
+                            pass
+                        wifi_pushed = True
+            except Exception:
+                wifi_skip_reason = "clicker_not_on_wifi"
+        elif not self._voice_autostart:
+            wifi_skip_reason = "hardware_disabled"
+
+        res["wifiPushed"] = wifi_pushed
+        if wifi_skip_reason:
+            res["wifiPushSkipped"] = wifi_skip_reason
+        return res
 
     def execute_espnow_voice_stream(
         self,
@@ -14883,9 +14970,12 @@ DASHBOARD_HTML = """<!doctype html>
         <div class="card" id="espnowCard">
           <h2>
             <span>Pure ESP-NOW USB Receiver (ArmoryEspNowRx)</span>
-            <span id="espnowBadge" class="pill">CHECKING</span>
+            <span style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span id="enHotBadge" class="pill ok" hidden>HOT MIC LIVE</span>
+              <span id="espnowBadge" class="pill">CHECKING</span>
+            </span>
           </h2>
-          <div style="color:var(--mut);font-size:12px;margin-bottom:8px">Zero-Wi-Fi 150 ms wake link over USB serial dongle (<code>ArmoryEspNowRx</code>). Paste the Receiver MAC into the Clicker Web UI to switch transports, and use Queue Wi-Fi OTA below when flashing updates in ESP-NOW mode.</div>
+          <div style="color:var(--mut);font-size:12px;margin-bottom:8px">Zero-Wi-Fi 150 ms wake link over USB serial dongle (<code>ArmoryEspNowRx</code>). Switch between Push-to-Talk (max battery), Always-Hot Mic (live hands-free chest voice), or Wi-Fi directly from here.</div>
           <div class="ck-kpi-grid">
             <div class="ck-kpi">
               <div class="ck-kpi-lbl">USB Dongle</div>
@@ -14903,9 +14993,23 @@ DASHBOARD_HTML = """<!doctype html>
               <div class="ck-kpi-sub" id="enKpiRssiSub">No packets yet</div>
             </div>
             <div class="ck-kpi">
-              <div class="ck-kpi-lbl">Packets / Voice</div>
+              <div class="ck-kpi-lbl">Packets / Streams</div>
               <div class="ck-kpi-val" id="enKpiStats">0 / 0</div>
-              <div class="ck-kpi-sub" id="enKpiStatsSub">RX packets · Voice streams</div>
+              <div class="ck-kpi-sub" id="enKpiStatsSub">RX packets · PTT · Hot</div>
+            </div>
+          </div>
+          <div class="row" style="margin-top:10px;align-items:end">
+            <div style="flex:1;min-width:220px">
+              <label for="enModeSel">Operating Mode</label>
+              <select id="enModeSel">
+                <option value="espnow_ptt">ESP-NOW Push-to-Talk (Max Battery)</option>
+                <option value="espnow_hot">ESP-NOW Always-Hot Mic (Live Voice)</option>
+                <option value="wifi">Wi-Fi (Router / Web UI)</option>
+              </select>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+              <button class="btn ok sm" id="enApplyModeBtn" type="button">Apply Mode</button>
+              <span id="enModeMeta" style="font-size:12px;color:var(--mut)">Target: -- · Clicker: --</span>
             </div>
           </div>
           <div id="enStatusNote" style="margin-top:8px;font-size:12px;color:var(--mut)">When running Pure ESP-NOW, queue OTA here to switch the clicker onto Wi-Fi on the very next click.</div>
@@ -19325,6 +19429,7 @@ function renderClickerBatteryUI(data) {
 const espnowState = {
   data: null,
   otaQueued: false,
+  dirtyMode: false,
 };
 
 function syncClickerNavIndicator() {
@@ -19413,7 +19518,23 @@ function renderEspNowUI(data) {
     $('enKpiStats').textContent = `${Number(data.packetsRx || 0)} / ${Number(data.voiceStreams || 0)}`;
   }
   if ($('enKpiStatsSub')) {
-    $('enKpiStatsSub').textContent = 'RX packets · Voice streams';
+    const hotPkts = Number(data.hotMicPackets || 0);
+    $('enKpiStatsSub').textContent = hotPkts > 0 ? `RX packets · PTT · ${hotPkts} hot frames` : 'RX packets · Voice streams';
+  }
+  if ($('enHotBadge')) {
+    $('enHotBadge').hidden = !data.hotMicActive;
+  }
+
+  const desiredMode = data.desiredMode || 'espnow_ptt';
+  const modeSel = $('enModeSel');
+  if (modeSel && !espnowState.dirtyMode && document.activeElement !== modeSel) {
+    modeSel.value = desiredMode;
+  }
+  if ($('enModeMeta')) {
+    const modeLbl = { wifi: 'Wi-Fi', espnow_ptt: 'ESP-NOW PTT', espnow_hot: 'Always-Hot Mic' };
+    const tgt = modeLbl[desiredMode] || desiredMode;
+    const rep = data.clickerMode ? (modeLbl[data.clickerMode] || data.clickerMode) : 'waiting…';
+    $('enModeMeta').textContent = `Target: ${tgt} · Clicker: ${rep}`;
   }
 
   const qBtn = $('enQueueOtaBtn');
@@ -19476,7 +19597,41 @@ if ($('enCopyMacBtn')) $('enCopyMacBtn').onclick = async () => {
     showToast(`Receiver MAC: ${mac}`, 'ok');
   }
 };
-if ($('enRefreshBtn')) $('enRefreshBtn').onclick = () => pollEspNowStatus();
+if ($('enModeSel')) $('enModeSel').addEventListener('change', () => {
+  espnowState.dirtyMode = true;
+});
+if ($('enApplyModeBtn')) $('enApplyModeBtn').onclick = async () => {
+  const btn = $('enApplyModeBtn');
+  const sel = $('enModeSel');
+  const mode = (sel && sel.value) || 'espnow_ptt';
+  setBtnFeedback(btn, 'saving', 'Applying…');
+  try {
+    const r = await fetch('/api/espnow/mode', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode, applyWifi: true }),
+    }).then(x => x.json());
+    if (r && r.ok) {
+      espnowState.dirtyMode = false;
+      renderEspNowUI(r);
+      setBtnFeedback(btn, 'saved', '✓ Saved', 1800);
+      if (r.wifiPushSkipped === 'dongle_not_connected') {
+        showToast('Saved target mode — plug in ArmoryEspNowRx first before switching clicker off Wi-Fi', 'ok');
+      } else if (r.wifiPushed) {
+        showToast(`Switched clicker to ${mode} over Wi-Fi (rebooting)`, 'ok');
+      } else {
+        showToast(`Target mode set to ${mode} (will apply on next ESP-NOW packet)`, 'ok');
+      }
+    } else {
+      setBtnFeedback(btn, 'save-err', '✗ Failed', 2000);
+      showToast((r && r.error) || 'Failed to update ESP-NOW mode', 'err');
+    }
+  } catch {
+    setBtnFeedback(btn, 'save-err', '✗ Failed', 2000);
+    showToast('Failed to update ESP-NOW mode', 'err');
+  }
+};
+if ($('enRefreshBtn')) $('enRefreshBtn').onclick = () => { espnowState.dirtyMode = false; pollEspNowStatus(); };
 
 async function pollClickerBatteryLog() {
   try {
@@ -26322,6 +26477,17 @@ def create_app(service: ArmoryCamService) -> Flask:
         body = request.get_json(silent=True) or {}
         enabled = bool(body.get("enabled", True))
         return jsonify(service.espnow_bridge.queue_ota(enabled))
+
+    @app.post("/api/espnow/mode")
+    def api_espnow_mode() -> Response:
+        body = request.get_json(silent=True) or {}
+        raw_mode = str(body.get("mode") or "").strip().lower()
+        apply_wifi = bool(body.get("applyWifi", True))
+        try:
+            res = service.set_clicker_transport_mode(raw_mode, apply_wifi=apply_wifi)
+        except ValueError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 400
+        return jsonify(res)
 
     @app.post("/api/bt-button/config")
     def api_bt_button_config() -> Response:
