@@ -1897,6 +1897,8 @@ def deflicker_rolling_led_mp4(
     min_amp5: float = 0.45,
     min_p2p: float = 2.2,
     timeout_sec: int = 120,
+    low_priority: bool = False,
+    max_threads: int = 0,
 ) -> dict[str, Any]:
     """Automatically remove 5 Hz rolling-shutter LED horizontal bands with zero motion blur.
 
@@ -1954,6 +1956,7 @@ def deflicker_rolling_led_mp4(
             "1:a?",
             "-c:v",
             "libx264",
+            *(["-threads", str(int(max_threads))] if max_threads > 0 else []),
             "-preset",
             "superfast",
             "-g",
@@ -1974,7 +1977,14 @@ def deflicker_rolling_led_mp4(
             "+faststart",
             str(tmp_out),
         ]
-        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        popen_kwargs: dict[str, Any] = {
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.PIPE,
+        }
+        if low_priority and os.name == "nt":
+            popen_kwargs["creationflags"] = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000)
+        proc = subprocess.Popen(cmd, **popen_kwargs)
         assert proc.stdin is not None and proc.stderr is not None
 
         def emit_frame(yuv_buf: np.ndarray, rmed: np.ndarray, baseline: np.ndarray) -> None:
@@ -4073,6 +4083,9 @@ class ArmoryCamService:
             allow_network=self._voice_autostart,
         )
         self.lock = threading.RLock()
+        self._deflicker_sem = threading.Semaphore(1)
+        self._fg_cuts_cond = threading.Condition()
+        self._active_fg_cuts = 0
         self.port = DEFAULT_PORT
         self.retention_days = DEFAULT_RETENTION_DAYS
         self.audio_sync_offset_ms = -570
@@ -8776,8 +8789,8 @@ class ArmoryCamService:
         first_start_ms = segs[0].start_ms
         ss_sec = max(0.0, (start_ms - first_start_ms) / 1000.0)
         dur_sec = max(0.5, (end_ms - start_ms) / 1000.0)
-        enc_timeout = max(60, int(dur_sec * 1.5) + 30)
-        mux_timeout = max(45, int(dur_sec) + 30)
+        enc_timeout = max(120, int(dur_sec * 2.5) + 45)
+        mux_timeout = max(60, int(dur_sec) + 45)
         tag = uuid.uuid4().hex[:8]
         concat_path = out_path.parent / f".concat_{tag}.txt"
         tmp_vid = out_path.with_name(f".{out_path.stem}.{tag}.vid.mp4")
@@ -9310,6 +9323,8 @@ class ArmoryCamService:
         tmp_aud: Path | None = None
         has_aud = False
         use_emb_aud = False
+        with self._fg_cuts_cond:
+            self._active_fg_cuts += 1
         try:
             if include_audio:
                 if self._segment_has_audio(segs[0].path):
@@ -9337,6 +9352,9 @@ class ArmoryCamService:
             ):
                 return None
         finally:
+            with self._fg_cuts_cond:
+                self._active_fg_cuts = max(0, self._active_fg_cuts - 1)
+                self._fg_cuts_cond.notify_all()
             if tmp_aud is not None:
                 tmp_aud.unlink(missing_ok=True)
 
@@ -9383,10 +9401,24 @@ class ArmoryCamService:
         return meta
 
     def _postprocess_clip_bg(self, out_path: Path, day_str: str) -> None:
-        """Run the slow LED deflicker pass, then mirror to Google Drive, after the clip is already playable."""
+        """Serialize low-priority LED deflicker (yielding to live cuts), then mirror to Google Drive."""
         t0 = time.monotonic()
         try:
-            df_res = deflicker_rolling_led_mp4(out_path, self.ffmpeg, timeout_sec=300)
+            with self._deflicker_sem:
+                deadline = time.monotonic() + 90.0
+                with self._fg_cuts_cond:
+                    while self._active_fg_cuts > 0:
+                        rem = deadline - time.monotonic()
+                        if rem <= 0:
+                            break
+                        self._fg_cuts_cond.wait(timeout=rem)
+                df_res = deflicker_rolling_led_mp4(
+                    out_path,
+                    self.ffmpeg,
+                    timeout_sec=300,
+                    low_priority=True,
+                    max_threads=2,
+                )
             if df_res.get("filtered"):
                 self.log.info("LED deflicker applied (background) to %s in %.1fs", out_path.name, time.monotonic() - t0)
             elif df_res.get("error"):

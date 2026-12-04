@@ -12411,6 +12411,66 @@ class ArmoryCamTests(unittest.TestCase):
         pt = bt._detect_marker_centroid(small_roi)
         self.assertIsNotNone(pt)
 
+    def test_bg_deflicker_serializes_yields_to_fg_cuts_and_uses_low_priority(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="ac_bg_df_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(
+                root_dir=tmp,
+                drive_backup_dir="",
+                voice_autostart=False,
+                share_publish_enabled=False,
+            )
+            state = {"cur": 0, "max": 0, "calls": []}
+            state_lock = threading.Lock()
+            started_evt = threading.Event()
+
+            def fake_df(mp4_path, ffmpeg_bin, **kw):
+                with state_lock:
+                    state["cur"] += 1
+                    state["max"] = max(state["max"], state["cur"])
+                    state["calls"].append((mp4_path.name, kw.get("low_priority"), kw.get("max_threads")))
+                started_evt.set()
+                time.sleep(0.08)
+                with state_lock:
+                    state["cur"] -= 1
+                return {"filtered": False}
+
+            with mock.patch.object(ac, "deflicker_rolling_led_mp4", side_effect=fake_df):
+                # 1. Foreground cut active -> background deflicker waits until _active_fg_cuts drops to 0
+                with svc._fg_cuts_cond:
+                    svc._active_fg_cuts = 1
+                t_yield = threading.Thread(target=svc._postprocess_clip_bg, args=(tmp / "yield.mp4", "2026-12-04"))
+                t_yield.start()
+                self.assertFalse(started_evt.wait(timeout=0.12))
+                with svc._fg_cuts_cond:
+                    svc._active_fg_cuts = 0
+                    svc._fg_cuts_cond.notify_all()
+                self.assertTrue(started_evt.wait(timeout=1.0))
+                t_yield.join(timeout=2.0)
+
+                # 2. 3 concurrent background deflickers run strictly 1-at-a-time with low_priority & max_threads=2
+                state["cur"] = 0
+                state["max"] = 0
+                state["calls"].clear()
+                threads = [
+                    threading.Thread(target=svc._postprocess_clip_bg, args=(tmp / f"c{i}.mp4", "2026-12-04"))
+                    for i in range(3)
+                ]
+                for th in threads:
+                    th.start()
+                for th in threads:
+                    th.join(timeout=3.0)
+                self.assertEqual(state["max"], 1)
+                self.assertEqual(len(state["calls"]), 3)
+                for _name, lp, mt in state["calls"]:
+                    self.assertTrue(lp)
+                    self.assertEqual(mt, 2)
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()
