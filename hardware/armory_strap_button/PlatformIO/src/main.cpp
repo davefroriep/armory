@@ -758,8 +758,12 @@ static void setupHttp() {
     JsonDocument body;
     if (deserializeJson(body, server.arg("plain")) == DeserializationError::Ok) {
       if (body["mode"].is<const char*>()) {
-        const char* m = body["mode"];
-        buttons.mode = (strcmp(m, "one_button") == 0) ? ButtonLayoutMode::ONE_BUTTON : ButtonLayoutMode::TWO_BUTTON;
+        if constexpr (PIN_BTN2 < 0) {
+          buttons.mode = ButtonLayoutMode::ONE_BUTTON;
+        } else {
+          const char* m = body["mode"];
+          buttons.mode = (strcmp(m, "one_button") == 0) ? ButtonLayoutMode::ONE_BUTTON : ButtonLayoutMode::TWO_BUTTON;
+        }
         prefs.putUChar("mode", static_cast<uint8_t>(buttons.mode));
       }
       if (body["multi_tap_ms"].is<uint32_t>()) {
@@ -943,7 +947,7 @@ void setup() {
   buttons.longPressMs = constrain(prefs.getULong("long_ms", LONG_PRESS_MS), 250UL, 1500UL);
   buttons.trainingMode = false;
   uint8_t savedMode = prefs.getUChar("mode", static_cast<uint8_t>(DEFAULT_LAYOUT_MODE));
-  buttons.mode = savedMode == 1 ? ButtonLayoutMode::ONE_BUTTON : ButtonLayoutMode::TWO_BUTTON;
+  buttons.mode = (PIN_BTN2 < 0 || savedMode == 1) ? ButtonLayoutMode::ONE_BUTTON : ButtonLayoutMode::TWO_BUTTON;
   gMicGain = constrain(prefs.getUChar("mic_gain", DEFAULT_MIC_GAIN), static_cast<uint8_t>(2), static_cast<uint8_t>(12));
   gTransportMode = normalizeTransportMode(prefs.getString("transport", "wifi").c_str());
   espnow.loadSavedRxMac(prefs);

@@ -72,10 +72,6 @@ static const char WEB_UI_HTML[] PROGMEM = R"rawlit(<!doctype html>
       <div class="lbl">Activity</div>
       <div class="val" id="trig">0 triggers</div>
       <div class="sub" id="lastAct">Last: none</div>
-      <div class="row">
-        <button id="m1" onclick="setMode('one_button')">1-Button</button>
-        <button id="m2" onclick="setMode('two_button')">2-Button</button>
-      </div>
     </div>
   </div>
   <div class="card">
@@ -275,8 +271,6 @@ async function pollStatus(){
     $('diagLog').innerHTML = dl.length ? dl.slice().reverse().map(x=>x.replace(/&/g,'&amp;').replace(/</g,'&lt;')).join('<br>') : 'No boot/wake events logged yet.';
     $('trig').textContent = d.triggers_sent + ' triggers';
     $('lastAct').textContent = 'Last: ' + d.last_action;
-    $('m1').className = d.mode==='one_button'?'act':'';
-    $('m2').className = d.mode==='two_button'?'act':'';
     $('trnBtn').className = curTrain ? 'trn' : '';
     $('trnBtn').textContent = curTrain ? 'TRAINING ACTIVE (Click to Stop)' : 'Start Silent Trainer';
     if(!dirtyInputs){
@@ -327,7 +321,6 @@ function saveCfg(){
   });
 }
 function testAct(a){ post('/api/test','Sent action: '+a,{action:a}); }
-function setMode(m){ post('/api/config','Mode -> '+m,{mode:m}); }
 $('otaForm').onsubmit = ev => {
   ev.preventDefault();
   const f = $('bin').files[0]; if(!f) return;

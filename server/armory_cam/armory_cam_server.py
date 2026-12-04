@@ -15022,18 +15022,11 @@ DASHBOARD_HTML = """<!doctype html>
 
         <div class="card" id="btButtonCard">
           <h2>
-            <span>Bluetooth Chest-Strap Button (PICO V0.1 · Vol+ / Vol−)</span>
+            <span>Chest-Strap Button Gestures &amp; Test Triggers</span>
             <span id="btBtnBadge" class="pill">CHECKING</span>
           </h2>
-          <div style="color:var(--mut);font-size:12px;margin-bottom:8px">Captures Raw BLE HID reports &amp; Windows media events globally on OptiPlex (swallowing Windows volume changes) so Check / Record / Instant Voice work reliably with 0.0/hr false triggers.</div>
+          <div style="color:var(--mut);font-size:12px;margin-bottom:8px">Maps chest-strap click gestures and instant OptiPlex trigger tests (Single / Double / Triple / Long Hold).</div>
           <div class="row">
-            <div>
-              <label>Button Layout</label>
-              <select id="btBtnMode">
-                <option value="one_button">One-Button (Either Button Does Same — Foolproof Under Shirt)</option>
-                <option value="two_button">Two-Button (Vol+ Top / Vol− Bottom Independent)</option>
-              </select>
-            </div>
             <div>
               <label>Hold / Double-Tap Timing (ms)</label>
               <div style="display:flex;gap:8px">
@@ -15084,71 +15077,12 @@ DASHBOARD_HTML = """<!doctype html>
               </select>
             </div>
           </div>
-          <div id="btTwoBtnRow" hidden style="margin-top:8px">
-            <div class="row">
-              <div>
-                <label>Vol+ Single Click</label>
-                <select id="btUpSingle">
-                  <option value="check">Check / Done (stops rec)</option>
-                  <option value="record">Start / Stop Recording</option>
-                  <option value="voice">Instant Voice Duck</option>
-                  <option value="undo">Uncheck Last Set (keeps w/r)</option>
-                  <option value="none">Disabled</option>
-                </select>
-              </div>
-              <div>
-                <label>Vol+ Double Click</label>
-                <select id="btUpDouble">
-                  <option value="none">Disabled (0ms single click)</option>
-                  <option value="check">Check / Done (stops rec)</option>
-                  <option value="record">Start / Stop Recording</option>
-                  <option value="voice">Instant Voice Duck</option>
-                  <option value="undo">Uncheck Last Set (keeps w/r)</option>
-                </select>
-              </div>
-              <div>
-                <label>Long Press Either</label>
-                <select id="btTwoLong">
-                  <option value="voice">Instant Voice Duck</option>
-                  <option value="record">Start / Stop Recording</option>
-                  <option value="check">Check / Done (stops rec)</option>
-                  <option value="undo">Uncheck Last Set (keeps w/r)</option>
-                  <option value="none">Disabled</option>
-                </select>
-              </div>
-            </div>
-            <div class="row" style="margin-top:8px">
-              <div>
-                <label>Vol− Single Click</label>
-                <select id="btDnSingle">
-                  <option value="record">Start / Stop Recording</option>
-                  <option value="check">Check / Done (stops rec)</option>
-                  <option value="voice">Instant Voice Duck</option>
-                  <option value="undo">Uncheck Last Set (keeps w/r)</option>
-                  <option value="none">Disabled</option>
-                </select>
-              </div>
-              <div>
-                <label>Vol− Double Click</label>
-                <select id="btDnDouble">
-                  <option value="none">Disabled (0ms single click)</option>
-                  <option value="check">Check / Done (stops rec)</option>
-                  <option value="record">Start / Stop Recording</option>
-                  <option value="voice">Instant Voice Duck</option>
-                  <option value="undo">Uncheck Last Set (keeps w/r)</option>
-                </select>
-              </div>
-            </div>
-          </div>
           <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-top:8px;font-size:12px">
             <label style="display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer">
               <input id="btBtnEnabled" type="checkbox" checked style="width:auto"> Enabled
             </label>
             <label style="display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer">
               <input id="btBtnSwallow" type="checkbox" checked style="width:auto"> Swallow Windows Vol+ / Vol−
-            </label>
-            <label style="display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer" title="Optional GATT read ping while awake (coin-cell firmware may still auto-sleep on hardware timer)">
-              <input id="btBtnKeepalive" type="checkbox" style="width:auto"> Gentle BLE Keepalive Ping
             </label>
           </div>
           <div id="btBtnInfo" style="margin-top:8px;font-size:12px;color:var(--mut)">Waiting for hook status…</div>
@@ -19071,13 +19005,6 @@ if ($('wsRestoreStockBtn')) {
 }
 $('haSaveBtn').onclick = () => saveHouseAudioConfig($('haSaveBtn'));
 
-function _toggleBtLayoutRows() {
-  const mode = ($('btBtnMode') && $('btBtnMode').value) || 'one_button';
-  if ($('btOneBtnRow')) $('btOneBtnRow').hidden = (mode !== 'one_button');
-  if ($('btTwoBtnRow')) $('btTwoBtnRow').hidden = (mode !== 'two_button');
-}
-if ($('btBtnMode')) $('btBtnMode').onchange = _toggleBtLayoutRows;
-
 function syncBtButtonUI(bt) {
   if (!bt) return;
   if (bt.espnow) renderEspNowUI(bt.espnow);
@@ -19091,22 +19018,14 @@ function syncBtButtonUI(bt) {
     const el = $(id);
     if (el && document.activeElement !== el && val != null) el.value = String(val);
   };
-  setSel('btBtnMode', bt.mode || 'one_button');
   setSel('btBtnHoldMs', bt.holdMs);
   setSel('btBtnDblMs', bt.doubleTapMs);
   setSel('btSingleAct', bt.singleAction);
   setSel('btDoubleAct', bt.doubleAction);
   setSel('btTripleAct', bt.tripleAction || 'undo');
   setSel('btLongAct', bt.longAction);
-  setSel('btUpSingle', bt.volUpSingle);
-  setSel('btUpDouble', bt.volUpDouble);
-  setSel('btDnSingle', bt.volDownSingle);
-  setSel('btDnDouble', bt.volDownDouble);
-  setSel('btTwoLong', bt.twoLongAction);
   if ($('btBtnEnabled')) $('btBtnEnabled').checked = bt.enabled !== false;
   if ($('btBtnSwallow')) $('btBtnSwallow').checked = bt.swallowVolumeKeys !== false;
-  if ($('btBtnKeepalive')) $('btBtnKeepalive').checked = !!bt.bleKeepalive;
-  _toggleBtLayoutRows();
   const info = $('btBtnInfo');
   if (info) {
     const ev = bt.lastEvent;
@@ -19114,9 +19033,8 @@ function syncBtButtonUI(bt) {
       ? `Last: <b>${escHtml(ev.action)}</b> (${escHtml(ev.key)} ${escHtml(ev.gesture)}${ev.heldMs ? ` ${ev.heldMs}ms` : ''}${bt.lastSource ? ` · ${escHtml(bt.lastSource)}` : ''})`
       : 'No button presses recorded yet this session';
     const rawTxt = bt.rawInputActive ? 'Raw HID: ON' : `Raw HID: ${escHtml(bt.rawInputError || 'OFF')}`;
-    const kaTxt = bt.bleKeepalive ? ` · BLE KA: ${escHtml(bt.bleKeepaliveStatus || 'idle')}` : '';
     const errTxt = bt.hookError ? ` · <span style="color:var(--amber)">${escHtml(bt.hookError)}</span>` : '';
-    info.innerHTML = `Presses: <b>${Number(bt.pressCount || 0)}</b> · ${rawTxt} · ${evTxt}${kaTxt}${errTxt}`;
+    info.innerHTML = `Presses: <b>${Number(bt.pressCount || 0)}</b> · ${rawTxt} · ${evTxt}${errTxt}`;
   }
 }
 
@@ -19133,17 +19051,12 @@ if ($('btBtnSaveBtn')) {
     const body = {
       enabled: $('btBtnEnabled') ? $('btBtnEnabled').checked : true,
       swallowVolumeKeys: $('btBtnSwallow') ? $('btBtnSwallow').checked : true,
-      bleKeepalive: $('btBtnKeepalive') ? $('btBtnKeepalive').checked : false,
-      mode: val('btBtnMode', 'one_button'),
+      bleKeepalive: false,
+      mode: 'one_button',
       singleAction: val('btSingleAct', 'check'),
       doubleAction: val('btDoubleAct', 'record'),
       tripleAction: val('btTripleAct', 'undo'),
       longAction: val('btLongAct', 'voice'),
-      volUpSingle: val('btUpSingle', 'check'),
-      volUpDouble: val('btUpDouble', 'none'),
-      volDownSingle: val('btDnSingle', 'record'),
-      volDownDouble: val('btDnDouble', 'none'),
-      twoLongAction: val('btTwoLong', 'voice'),
       holdMs: Number(val('btBtnHoldMs', '450')) || 450,
       doubleTapMs: Number(val('btBtnDblMs', '380')) || 380,
     };

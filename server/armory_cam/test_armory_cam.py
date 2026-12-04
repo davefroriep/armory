@@ -10667,8 +10667,10 @@ class ArmoryCamTests(unittest.TestCase):
             clicker_sec = html.split('<section class="page" data-page="clicker">', 1)[1].split("</section>", 1)[0]
             self.assertNotIn("clickerBatteryCard", audio_sec)
             self.assertNotIn("btButtonCard", audio_sec)
-            for card_id in ("clickerBatteryCard", "espnowCard", "enModeSel", "enApplyModeBtn", "enQueueOtaBtn", "btButtonCard"):
+            for card_id in ("clickerBatteryCard", "espnowCard", "enModeSel", "enApplyModeBtn", "enQueueOtaBtn", "btButtonCard", "btSingleAct", "btLongAct", "btBtnSaveBtn"):
                 self.assertIn(card_id, clicker_sec, msg=f"Missing {card_id} inside clicker page")
+            for legacy_tok in ("btBtnMode", "btTwoBtnRow", "btBtnKeepalive", "PICO V0.1"):
+                self.assertNotIn(legacy_tok, html, msg=f"Legacy token still in DASHBOARD_HTML: {legacy_tok}")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
