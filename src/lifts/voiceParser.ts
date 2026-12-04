@@ -815,7 +815,7 @@ export function defaultReadbackForIntent(intent: VoiceIntent, confirmTag = 'got 
       if (intent.seconds != null) return `Last set, ${intent.seconds} seconds`;
       if (intent.bodyweight && intent.reps != null) return `Last set, bodyweight for ${intent.reps}`;
       if (intent.weight != null && intent.reps != null) return `Last set, ${intent.weight} for ${intent.reps}`;
-      if (intent.weight != null) return `Last set, weight ${intent.weight}`;
+      if (intent.weight != null) return `Last set, ${intent.weight}`;
       if (intent.reps != null) return `Last set, ${intent.reps} reps`;
       if (intent.rpe != null) return `Last set, RPE ${intent.rpe}`;
       return 'Last set updated';
