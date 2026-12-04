@@ -194,7 +194,7 @@ def extract_pose_frames(
     all_res: list[Any] = []
     for i in range(0, len(imgs), max(1, batch_size)):
         chunk = imgs[i : i + batch_size]
-        res = model.predict(chunk, imgsz=imgsz, conf=0.20, verbose=False)
+        res = model.predict(chunk, imgsz=imgsz, conf=0.14, verbose=False)
         all_res.extend(res)
 
     out: list[PoseFrame] = []

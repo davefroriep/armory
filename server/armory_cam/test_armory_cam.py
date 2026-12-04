@@ -12315,6 +12315,102 @@ class ArmoryCamTests(unittest.TestCase):
         st = proc.status_dict()
         self.assertGreater(st["erleDb"], 3.0)
 
+    def test_motion_fallback_clamps_trailing_movement_and_records_missed_autoclip_audit(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="ac_missed_audit_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(
+                root_dir=tmp,
+                drive_backup_dir="",
+                voice_autostart=False,
+                share_publish_enabled=False,
+                ntfy_topic="test-topic",
+            )
+            now_ms = int(time.time() * 1000)
+            cam_name = svc.cameras[0].name
+            svc._encode_smart_scan_clip = lambda cam_cfg, sid, s_ms, e_ms, out_path, *, scan_fps=12.5: (  # type: ignore[method-assign]
+                out_path.write_bytes(b"scan_bytes") or True
+            )
+            orig_detect = svc._detect_window_for_method
+            svc._detect_window_for_method = (  # type: ignore[method-assign]
+                lambda method, **kw: None if method in ("marker_bar", "pose_v2") else orig_detect(method, **kw)
+            )
+            # Continuous motion burst that keeps going 20s AFTER set_at_ms (previously dropped by endMs <= set_at_ms + 5000)
+            svc.session_samples = lambda sid: [  # type: ignore[method-assign]
+                {
+                    "startMs": now_ms - 40_000 + k * 2000,
+                    "endMs": now_ms - 40_000 + k * 2000 + 2000,
+                    "camera": cam_name,
+                    "energy": 9.0,
+                }
+                for k in range(30)
+            ]
+            svc.cut_clips_multi_dedup = lambda **kw: [{  # type: ignore[method-assign]
+                "fileName": "Bench_clamped.mp4",
+                "camera": cam_name,
+                "lanUrl": "/clips/2026-12-04/Bench_clamped.mp4",
+                "startMs": kw["start_ms"],
+                "endMs": kw["end_ms"],
+                "durationSec": (kw["end_ms"] - kw["start_ms"]) / 1000.0,
+            }]
+
+            res_ok = svc.auto_clip_recent(
+                session_id="sess_clamp",
+                ex_name="Barbell Bench Press",
+                set_at_ms=now_ms,
+                set_id="set_clamp",
+                cameras=[cam_name],
+                equip="barbell",
+                track_policy={"primary": "marker_bar", "fallback": "pose_v2"},
+            )
+            self.assertTrue(res_ok.get("autoClip"), f"Expected clamped motion fallback clip, got {res_ok}")
+            self.assertEqual(res_ok.get("methodUsed"), "motion")
+            self.assertLessEqual(res_ok["endMs"], now_ms + 3000)
+
+            # Now simulate zero motion -> must save audit MP4 copy, append missed_autoclips.jsonl, and trigger ntfy
+            svc.session_samples = lambda sid: []  # type: ignore[method-assign]
+            ntfy_calls: list[tuple[str, str, str]] = []
+            with mock.patch.object(
+                ac,
+                "send_ntfy_alert",
+                side_effect=lambda topic, title, msg, **kw: ntfy_calls.append((topic, title, msg)) or True,
+            ):
+                res_miss = svc.auto_clip_recent(
+                    session_id="sess_clamp",
+                    ex_name="Barbell Bench Press",
+                    set_at_ms=now_ms + 120_000,
+                    set_id="set_miss",
+                    cameras=[cam_name],
+                    equip="barbell",
+                    track_policy={"primary": "marker_bar", "fallback": "pose_v2"},
+                )
+                time.sleep(0.15)
+            self.assertTrue(res_miss.get("skipped"))
+            self.assertTrue(res_miss.get("auditSaved"))
+            jsonl = tmp / "audits" / "missed_autoclips.jsonl"
+            self.assertTrue(jsonl.is_file())
+            rows = [json.loads(ln) for ln in jsonl.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertEqual(rows[-1]["setId"], "set_miss")
+            self.assertTrue(Path(rows[-1]["scanFile"]).is_file())
+            self.assertGreaterEqual(len(ntfy_calls), 1)
+            self.assertEqual(ntfy_calls[-1][0], "test-topic")
+            self.assertIn("Barbell Bench Press", ntfy_calls[-1][2])
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_bar_tracker_scaled_marker_area_on_small_roi(self) -> None:
+        import bar_tracker as bt
+        import cv2
+        import numpy as np
+
+        small_roi = np.zeros((180, 64, 3), dtype=np.uint8)
+        # Small 4x3 neon-orange collar (~12 px) that old fixed area>=18 dropped at 64px width
+        cv2.rectangle(small_roi, (28, 90), (32, 93), (10, 110, 245), -1)
+        pt = bt._detect_marker_centroid(small_roi)
+        self.assertIsNotNone(pt)
+
 
 if __name__ == "__main__":
     unittest.main()

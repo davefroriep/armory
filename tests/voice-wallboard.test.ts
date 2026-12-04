@@ -18,6 +18,7 @@ import { prescriptionFor, resolvePrescription } from '../src/lifts/prescriptions
 import { TV_H, TV_W, WALLBOARD_HTML, computeTvPreviewFit } from '../src/wallboard/page';
 import { buildWallboardSnapshot, isWallboardWorkoutActive, type WallboardReplayState } from '../src/wallboard/snapshot';
 import { gymCam } from '../src/lifts/gymCam';
+import { voice } from '../src/lifts/voice';
 import type { Exercise, LiftSession, LiftSet, SessionEx } from '../src/lifts/types';
 
 const exOf = (id: string): Exercise =>
@@ -1717,5 +1718,18 @@ describe('Wave 2 Wallboard & Voice bounds hardening', () => {
       [true, '190×8'],
       [true, '190×8'],
     ]);
+  });
+
+  it('surfaces missed auto-clip warning on phone toast and Wallboard banner via voice.showBanner', () => {
+    const toasts: string[] = [];
+    const unsub = voice.toasted.on((ev) => toasts.push(ev.msg));
+    try {
+      const notice = voice.showBanner('Auto-clip missed Barbell Bench Press — saved for review', 'warn');
+      expect(notice.kind).toBe('warn');
+      expect(voice.lastAction?.text).toBe('Auto-clip missed Barbell Bench Press — saved for review');
+      expect(toasts).toEqual(['Auto-clip missed Barbell Bench Press — saved for review']);
+    } finally {
+      unsub();
+    }
   });
 });

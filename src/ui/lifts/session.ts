@@ -698,11 +698,11 @@ function build(root: HTMLElement, id?: string): () => void {
             toast(clips.length > 1 ? `Auto-clipped (${clips.length} angles)` : 'Set auto-clipped from Gym Cam');
             save();
           } else if (gymCam.lastAutoClipReason) {
-            toast(
-              gymCam.lastAutoClipReason === 'timeout'
-                ? 'Auto-clip timed out — tap camera to pick from tape'
-                : 'Auto-clip skipped (no lift detected)',
-            );
+            const msg = gymCam.lastAutoClipReason === 'timeout'
+              ? 'Auto-clip timed out — tap camera to pick from tape'
+              : `Auto-clip missed ${ex.name} — saved for review`;
+            toast(msg);
+            voice.showBanner(`Auto-clip missed ${ex.name} — saved for review`, 'warn', false);
           }
           syncVisibleCards();
         });

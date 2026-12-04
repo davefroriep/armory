@@ -21,7 +21,7 @@ import numpy as np
 
 # Normalized (x0, y0, x1, y1) ROIs calibrated to Armory Cam 5 station geometry
 STATION_ROIS: dict[str, tuple[float, float, float, float]] = {
-    "rack_barbell": (0.02, 0.22, 0.25, 0.86),
+    "rack_barbell": (0.14, 0.25, 0.36, 0.82),
     "smith_bar": (0.68, 0.16, 0.94, 0.86),
     "cable_stack": (0.87, 0.30, 0.99, 0.80),
     "cable_stack_wide": (0.55, 0.35, 0.67, 0.80),
@@ -157,14 +157,19 @@ def _is_overhead_pullup_veto(
 
 def _detect_marker_centroid(bgr_roi: np.ndarray) -> tuple[float, float] | None:
     """Detect optional matte neon sleeve/cable marker blob (pink, cyan, orange, lime) in ROI."""
+    roi_w = int(bgr_roi.shape[1]) if bgr_roi.ndim >= 2 else 80
+    area_scale = (max(48, roi_w) / 80.0) ** 2
+    min_area = max(8, int(round(14.0 * area_scale)))
+    max_area = max(300, int(round(2500.0 * area_scale)))
+
     hsv = cv2.cvtColor(bgr_roi, cv2.COLOR_BGR2HSV)
     m_pink = cv2.inRange(hsv, (142, 120, 100), (176, 255, 255))
     m_cyan = cv2.inRange(hsv, (82, 130, 110), (106, 255, 255))
-    # High-saturation neon orange (ignores muted skin/wood) and neon lime-green
+    # High-saturation neon orange (ignores muted skin/wood/insulation) and neon lime-green
     m_orange = cv2.inRange(hsv, (6, 155, 135), (22, 255, 255))
     m_lime = cv2.inRange(hsv, (36, 125, 115), (76, 255, 255))
     mask = cv2.bitwise_or(cv2.bitwise_or(m_pink, m_cyan), cv2.bitwise_or(m_orange, m_lime))
-    kernel = np.ones((3, 3), np.uint8)
+    kernel = np.ones((3, 3), np.uint8) if roi_w >= 64 else np.ones((2, 2), np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
 
     num_labels, _labels, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
@@ -172,7 +177,7 @@ def _detect_marker_centroid(bgr_roi: np.ndarray) -> tuple[float, float] | None:
     best_area = 0
     for i in range(1, num_labels):
         area = int(stats[i, cv2.CC_STAT_AREA])
-        if 18 <= area <= 2500 and area > best_area:
+        if min_area <= area <= max_area and area > best_area:
             best_area = area
             best_i = i
     if best_i < 0:
@@ -1049,47 +1054,27 @@ def _scan_stage_a_candidates(
 ) -> dict[str, Any] | None:
     min_frames = max(12, int(round(fps * 4.0)))
     eff_axis = _station_axis(station, roi, axis)
+    eff_target_w = max(64, int(stage_a_width))
     decoder, roi_w, _roi_h, _grays, times, vy_list, marker_pts = _stream_roi_pass(
         p,
         fps,
         fw,
         fh,
         roi,
-        target_w=max(36, int(stage_a_width)),
+        target_w=eff_target_w,
         use_nvdec=use_nvdec,
         window_start_sec=window_start_sec,
         window_dur_sec=window_dur_sec,
         store_grays=False,
         min_frames=min_frames,
         axis=eff_axis,
-        skip_flow_when_marker_locked=True,
+        skip_flow_when_marker_locked=False,
     )
     n = len(times)
     if n < min_frames:
         return None
     valid_m = [pt for pt in marker_pts if pt is not None]
     marker_used = len(valid_m) >= int(0.75 * n)
-    if not marker_used and len(valid_m) >= 40:
-        decoder, roi_w, _roi_h, _grays, times, vy_list, marker_pts = _stream_roi_pass(
-            p,
-            fps,
-            fw,
-            fh,
-            roi,
-            target_w=max(36, int(stage_a_width)),
-            use_nvdec=use_nvdec,
-            window_start_sec=window_start_sec,
-            window_dur_sec=window_dur_sec,
-            store_grays=False,
-            min_frames=min_frames,
-            axis=eff_axis,
-            skip_flow_when_marker_locked=False,
-        )
-        n = len(times)
-        if n < min_frames:
-            return None
-        valid_m = [pt for pt in marker_pts if pt is not None]
-        marker_used = len(valid_m) >= int(0.75 * n)
 
     dur = float(times[-1] + (1.0 / fps))
     times_arr = np.asarray(times, dtype=np.float64)
@@ -1097,70 +1082,79 @@ def _scan_stage_a_candidates(
     smooth_win = max(3, int(round(0.2 * fps)) | 1)
     fps_norm = float(fps) / 25.0
 
-    if marker_used:
-        pres_i = np.array([i for i, pt in enumerate(marker_pts) if pt is not None], dtype=np.float64)
-        coord_idx = 0 if eff_axis == "x" else 1
-        my = np.interp(np.arange(n, dtype=np.float64), pres_i, np.array([marker_pts[int(i)][coord_idx] * scale_to_80 for i in pres_i]))
-        y_raw = my - np.median(my)
-        y_smooth = _boxcar_smooth(y_raw, win=smooth_win)
-        y_detrend = y_smooth - _rolling_median(y_smooth, max(5, int(round(fps * 4.0))))
-        min_proms = (10.0, 7.0, 4.5)
-        min_stroke_px = 8.0
-    else:
-        y_cum = np.cumsum(np.asarray(vy_list, dtype=np.float64) * scale_to_80)
-        y_smooth = _boxcar_smooth(y_cum, win=smooth_win)
-        y_detrend = y_smooth - _rolling_median(y_smooth, max(5, int(round(fps * 3.0))))
-        min_proms = (10.0, 7.0)
-        min_stroke_px = 45.0 if "cable" in station else 13.5
+    def _eval_stage_a_signal(use_marker: bool) -> tuple[np.ndarray, list[tuple[float, float, float, float, float]]]:
+        if use_marker:
+            pres_i = np.array([i for i, pt in enumerate(marker_pts) if pt is not None], dtype=np.float64)
+            coord_idx = 0 if eff_axis == "x" else 1
+            my = np.interp(np.arange(n, dtype=np.float64), pres_i, np.array([marker_pts[int(i)][coord_idx] * scale_to_80 for i in pres_i]))
+            y_raw = my - np.median(my)
+            y_smooth = _boxcar_smooth(y_raw, win=smooth_win)
+            y_detrend = y_smooth - _rolling_median(y_smooth, max(5, int(round(fps * 4.0))))
+            min_proms = (10.0, 7.0, 4.5)
+            min_stroke_px = 8.0
+        else:
+            y_cum = np.cumsum(np.asarray(vy_list, dtype=np.float64) * scale_to_80)
+            y_smooth = _boxcar_smooth(y_cum, win=smooth_win)
+            y_detrend = y_smooth - _rolling_median(y_smooth, max(5, int(round(fps * 3.0))))
+            min_proms = (10.0, 7.0)
+            min_stroke_px = 45.0 if "cable" in station else 13.5
 
-    vel_raw = (np.abs(np.gradient(y_smooth)) if marker_used else (np.abs(np.asarray(vy_list, dtype=np.float64)) * scale_to_80)) * fps_norm
-    vel_smooth = _boxcar_smooth(vel_raw, win=max(3, int(round(0.4 * fps)) | 1))
-    flat_run_frames = max(12, int(round(2.2 * fps)))
-    is_flat = vel_smooth <= 0.40
+        vel_raw = (np.abs(np.gradient(y_smooth)) if use_marker else (np.abs(np.asarray(vy_list, dtype=np.float64)) * scale_to_80)) * fps_norm
+        vel_smooth = _boxcar_smooth(vel_raw, win=max(3, int(round(0.4 * fps)) | 1))
+        flat_run_frames = max(12, int(round(2.2 * fps)))
+        is_flat = vel_smooth <= 0.40
 
-    def _split_run_on_flat_gaps(run: list[tuple[int, float, str]]) -> list[list[tuple[int, float, str]]]:
-        if len(run) < 2:
-            return [run]
-        out_runs: list[list[tuple[int, float, str]]] = [[run[0]]]
-        for ex in run[1:]:
-            k0 = int(out_runs[-1][-1][0])
-            k1 = int(ex[0])
-            streak = 0
-            split_here = False
-            for k in range(k0, k1 + 1):
-                if is_flat[k]:
-                    streak += 1
-                    if streak >= flat_run_frames:
-                        split_here = True
-                        break
+        def _split_run_on_flat_gaps(run: list[tuple[int, float, str]]) -> list[list[tuple[int, float, str]]]:
+            if len(run) < 2:
+                return [run]
+            out_runs: list[list[tuple[int, float, str]]] = [[run[0]]]
+            for ex in run[1:]:
+                k0 = int(out_runs[-1][-1][0])
+                k1 = int(ex[0])
+                streak = 0
+                split_here = False
+                for k in range(k0, k1 + 1):
+                    if is_flat[k]:
+                        streak += 1
+                        if streak >= flat_run_frames:
+                            split_here = True
+                            break
+                    else:
+                        streak = 0
+                if split_here:
+                    out_runs.append([ex])
                 else:
-                    streak = 0
-            if split_here:
-                out_runs.append([ex])
-            else:
-                out_runs[-1].append(ex)
-        return out_runs
+                    out_runs[-1].append(ex)
+            return out_runs
 
-    raw_cands: list[tuple[float, float, float, float, float]] = []
-    for prom in min_proms:
-        for base_run in _zigzag_all_runs_1d(y_detrend, times_arr, min_prom=prom):
-            for run in _split_run_on_flat_gaps(base_run):
-                if len(run) < 6:
-                    continue
-                reps = (len(run) - 1) * 0.5
-                if reps < min_reps:
-                    continue
-                t0 = float(times_arr[run[0][0]])
-                t1 = float(times_arr[run[-1][0]])
-                span_t = t1 - t0
-                if span_t < 3.5:
-                    continue
-                amps = [abs(run[k][1] - run[k - 1][1]) for k in range(1, len(run))]
-                med_stroke = float(np.median(amps)) if amps else 0.0
-                if med_stroke < min_stroke_px:
-                    continue
-                score = (len(run) - 1) * span_t
-                raw_cands.append((t0, t1, reps, med_stroke, score))
+        cands_out: list[tuple[float, float, float, float, float]] = []
+        for prom in min_proms:
+            for base_run in _zigzag_all_runs_1d(y_detrend, times_arr, min_prom=prom):
+                for run in _split_run_on_flat_gaps(base_run):
+                    if len(run) < 6:
+                        continue
+                    reps = (len(run) - 1) * 0.5
+                    if reps < min_reps:
+                        continue
+                    t0 = float(times_arr[run[0][0]])
+                    t1 = float(times_arr[run[-1][0]])
+                    span_t = t1 - t0
+                    if span_t < 3.5:
+                        continue
+                    amps = [abs(run[k][1] - run[k - 1][1]) for k in range(1, len(run))]
+                    med_stroke = float(np.median(amps)) if amps else 0.0
+                    if med_stroke < min_stroke_px:
+                        continue
+                    score = (len(run) - 1) * span_t
+                    cands_out.append((t0, t1, reps, med_stroke, score))
+        return y_detrend, cands_out
+
+    y_detrend, raw_cands = _eval_stage_a_signal(marker_used)
+    if marker_used and not raw_cands:
+        flow_detrend, flow_cands = _eval_stage_a_signal(False)
+        if flow_cands:
+            y_detrend, raw_cands = flow_detrend, flow_cands
+            marker_used = False
 
     merged: list[list[Any]] = []
     for t0, t1, reps, stroke, score in sorted(raw_cands, key=lambda c: c[0]):

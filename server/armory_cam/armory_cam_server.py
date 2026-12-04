@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 import csv
 import ctypes
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timezone
 import glob
 import hashlib
 import html
@@ -9556,24 +9556,51 @@ class ArmoryCamService:
             return None
         if m == "motion":
             samples = self.session_samples(session_id)
-            sub_samples = [sm for sm in samples if sm.get("camera") == cam_cfg.name]
-            bursts = cluster_motion_bursts(
-                sub_samples,
-                threshold=cam_cfg.motion_threshold,
-                camera=cam_cfg.name,
-                resolve_overlap=False,
-            )
-            valid_bursts = [
-                b for b in bursts
-                if float(b.get("durationSec") or 0.0) >= 6.0
-                and int(b.get("endMs") or 0) >= win_s
-                and int(b.get("endMs") or 0) <= set_at_ms + 5000
-            ]
-            if not valid_bursts:
+            lo_ms = max(0, win_s - 15_000)
+            hi_ms = int(set_at_ms) + 3000
+            sub_samples: list[dict[str, Any]] = []
+            for sm in samples:
+                if sm.get("camera") != cam_cfg.name:
+                    continue
+                sm_s = int(sm.get("startMs") or 0)
+                sm_e = int(sm.get("endMs") or 0)
+                if sm_e < lo_ms or sm_s > hi_ms:
+                    continue
+                if sm_e > hi_ms:
+                    sm = {**sm, "endMs": hi_ms}
+                sub_samples.append(sm)
+            if not sub_samples:
                 return None
-            last_b = valid_bursts[-1]
+
+            def _pick_motion_burst(thresh: float) -> dict[str, Any] | None:
+                bursts = cluster_motion_bursts(
+                    sub_samples,
+                    threshold=thresh,
+                    camera=cam_cfg.name,
+                    resolve_overlap=False,
+                )
+                valid = [
+                    b for b in bursts
+                    if float(b.get("durationSec") or 0.0) >= 6.0
+                    and int(b.get("endMs") or 0) >= win_s
+                    and int(b.get("startMs") or 0) <= hi_ms
+                ]
+                return valid[-1] if valid else None
+
+            last_b = _pick_motion_burst(cam_cfg.motion_threshold)
+            if last_b is None:
+                return None
+            if float(last_b.get("durationSec") or 0.0) > 75.0:
+                energies = sorted(float(sm.get("energy") or 0.0) for sm in sub_samples)
+                for pct in (0.55, 0.65, 0.75):
+                    idx = min(len(energies) - 1, int(len(energies) * pct))
+                    cand_thr = max(float(cam_cfg.motion_threshold), energies[idx])
+                    tight_b = _pick_motion_burst(cand_thr)
+                    if tight_b is not None and 15.0 <= float(tight_b.get("durationSec") or 0.0) <= 75.0:
+                        last_b = tight_b
+                        break
             s_ms = max(win_s, int(last_b["startMs"]) - 2000)
-            e_ms = min(set_at_ms + 3000, int(last_b["endMs"]) + 2000)
+            e_ms = min(hi_ms, int(last_b["endMs"]) + 2000)
             return (s_ms, e_ms) if e_ms - s_ms >= 6000 else None
 
         clean_sid = safe_slug(session_id or "ring", "ring")
@@ -9619,6 +9646,87 @@ class ArmoryCamService:
         finally:
             if own_scan:
                 scan_tmp.unlink(missing_ok=True)
+
+    def _record_missed_autoclip(
+        self,
+        *,
+        session_id: str,
+        set_id: str | None,
+        ex_name: str,
+        cameras: list[str],
+        win_s: int,
+        win_e: int,
+        set_at_ms: int,
+        prev_set_at_ms: int | None,
+        methods: list[str],
+        reason: str,
+        elapsed_sec: float,
+        scan_path: Path | None,
+        cam_name: str | None,
+    ) -> bool:
+        """Persist scan clip + diagnostic JSONL and fire ntfy alert whenever an auto-clip is missed."""
+        audits_dir = self.root / "audits"
+        missed_dir = audits_dir / "missed_autoclips"
+        missed_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        saved_scan = ""
+        if scan_path is not None and scan_path.is_file():
+            dst_name = f"missed_{stamp}_{safe_slug(ex_name)[:24]}_{safe_slug(set_id or 'set')[:14]}.mp4"
+            dst_path = missed_dir / dst_name
+            try:
+                shutil.copy2(scan_path, dst_path)
+                saved_scan = str(dst_path)
+                old_scans = sorted(
+                    missed_dir.glob("missed_*.mp4"),
+                    key=lambda p: p.stat().st_mtime,
+                    reverse=True,
+                )
+                for stale in old_scans[30:]:
+                    stale.unlink(missing_ok=True)
+            except Exception:
+                saved_scan = ""
+
+        lo_ms = max(0, win_s - 15_000)
+        hi_ms = int(set_at_ms) + 3000
+        motion_energies = [
+            float(sm.get("energy") or 0.0)
+            for sm in self.session_samples(session_id)
+            if (not cam_name or sm.get("camera") == cam_name)
+            and int(sm.get("endMs") or 0) >= lo_ms
+            and int(sm.get("startMs") or 0) <= hi_ms
+        ]
+        row = {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "sessionId": session_id,
+            "setId": set_id or "",
+            "exName": ex_name,
+            "cameras": cameras,
+            "winStartMs": win_s,
+            "winEndMs": win_e,
+            "setAtMs": set_at_ms,
+            "prevSetAtMs": prev_set_at_ms,
+            "methods": methods,
+            "reason": reason,
+            "elapsedSec": round(float(elapsed_sec), 2),
+            "scanFile": saved_scan,
+            "motionSampleCount": len(motion_energies),
+            "motionMaxEnergy": round(max(motion_energies), 3) if motion_energies else 0.0,
+        }
+        with self.lock:
+            with (audits_dir / "missed_autoclips.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row) + "\n")
+
+        if self.ntfy_topic:
+            cam_str = ", ".join(cameras) if cameras else (cam_name or "Rack Cam")
+            hhmmss = datetime.fromtimestamp(set_at_ms / 1000.0).strftime("%H:%M:%S")
+            msg = f"{ex_name} ({cam_str}) @ {hhmmss} — {reason}. Saved audit clip for inspection."
+            threading.Thread(
+                target=send_ntfy_alert,
+                args=(self.ntfy_topic, "Armory Cam: Auto-Clip Missed", msg),
+                kwargs={"tags": "warning,movie_camera"},
+                daemon=True,
+            ).start()
+        return True
 
     def auto_clip_recent(
         self,
@@ -9681,6 +9789,7 @@ class ArmoryCamService:
             else:
                 cand_scan.unlink(missing_ok=True)
 
+        audit_saved = False
         try:
             for meth in methods:
                 if meth in cv_methods and cam_cfg is None:
@@ -9702,20 +9811,37 @@ class ArmoryCamService:
                 if bounds is not None:
                     method_used = meth
                     break
+            if bounds is None:
+                audit_saved = self._record_missed_autoclip(
+                    session_id=session_id,
+                    set_id=set_id,
+                    ex_name=ex_name,
+                    cameras=clean_cams or ([cam_cfg.name] if cam_cfg else []),
+                    win_s=win_s,
+                    win_e=win_e,
+                    set_at_ms=int(set_at_ms),
+                    prev_set_at_ms=prev_set_at_ms,
+                    methods=methods,
+                    reason="no_set_detected",
+                    elapsed_sec=time.perf_counter() - t0,
+                    scan_path=shared_scan,
+                    cam_name=cam_cfg.name if cam_cfg else None,
+                )
         finally:
             if shared_scan is not None:
                 shared_scan.unlink(missing_ok=True)
 
         if bounds is None:
             self.log.info(
-                "auto_clip_recent skipped sid=%s ex=%s cams=%s methods=%s elapsed=%.2fs reason=no_set_detected",
+                "auto_clip_recent skipped sid=%s ex=%s cams=%s methods=%s elapsed=%.2fs reason=no_set_detected audit=%s",
                 session_id,
                 ex_name,
                 clean_cams or ([cam_cfg.name] if cam_cfg else []),
                 methods,
                 time.perf_counter() - t0,
+                audit_saved,
             )
-            return {"ok": True, "skipped": True, "reason": "no_set_detected"}
+            return {"ok": True, "skipped": True, "reason": "no_set_detected", "auditSaved": audit_saved}
 
         start_ms, end_ms = bounds
         target_cams = clean_cams or ([cam_cfg.name] if cam_cfg else [])
@@ -9730,15 +9856,31 @@ class ArmoryCamService:
             include_audio=include_audio,
         )
         if not clips:
+            audit_saved = self._record_missed_autoclip(
+                session_id=session_id,
+                set_id=set_id,
+                ex_name=ex_name,
+                cameras=target_cams,
+                win_s=win_s,
+                win_e=win_e,
+                set_at_ms=int(set_at_ms),
+                prev_set_at_ms=prev_set_at_ms,
+                methods=methods,
+                reason="no_segments",
+                elapsed_sec=time.perf_counter() - t0,
+                scan_path=None,
+                cam_name=cam_cfg.name if cam_cfg else None,
+            )
             self.log.info(
-                "auto_clip_recent skipped sid=%s ex=%s cams=%s method=%s elapsed=%.2fs reason=no_segments",
+                "auto_clip_recent skipped sid=%s ex=%s cams=%s method=%s elapsed=%.2fs reason=no_segments audit=%s",
                 session_id,
                 ex_name,
                 target_cams,
                 method_used,
                 time.perf_counter() - t0,
+                audit_saved,
             )
-            return {"ok": True, "skipped": True, "reason": "no_segments"}
+            return {"ok": True, "skipped": True, "reason": "no_segments", "auditSaved": audit_saved}
         self.log.info(
             "auto_clip_recent saved %d clip(s) sid=%s ex=%s cams=%s method=%s elapsed=%.2fs files=%s",
             len(clips),

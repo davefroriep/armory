@@ -654,6 +654,11 @@ class VoiceController {
     void speakNativeVoice(clean);
   }
 
+  /** Surfaces an immediate phone toast + TV Wallboard banner notice without TTS speech. */
+  showBanner(text: string, kind: VoiceActionNotice['kind'] = 'warn', toastIt = true): VoiceActionNotice {
+    return this.notice(text, kind, toastIt, null);
+  }
+
   private syncCursorToSession(): void {
     const curId = lifts.active?.id ?? '';
     if (curId !== this.sessionIdBound) {
@@ -1824,7 +1829,11 @@ class VoiceController {
     if (wasArmed) {
       void gymCam.stopAndSaveArmed(s, se, set);
     } else if (set.kind !== 'w' && !set.vids?.length && getSettings().gymCamAutoClipUnarmed) {
-      void gymCam.autoClipRecent(s, se, set, camsForExercise(ex, lifts.row(se.exId), se, gymCam.cameras));
+      void gymCam.autoClipRecent(s, se, set, camsForExercise(ex, lifts.row(se.exId), se, gymCam.cameras)).then((clips) => {
+        if (set.done && clips.length === 0 && gymCam.lastAutoClipReason) {
+          this.showBanner(`Auto-clip missed ${ex.name} — saved for review`, 'warn');
+        }
+      });
     }
     buzz([35, 30, 50]);
 
