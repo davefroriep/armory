@@ -12,6 +12,7 @@
 #include <driver/rtc_io.h>
 #include <driver/usb_serial_jtag.h>
 #include <esp_sleep.h>
+#include <esp_wifi.h>
 #include <math.h>
 
 #include "pins_config.h"
@@ -111,6 +112,7 @@ static void readBatteryTelemetry(int& pct, float& volts, const char*& source) {
 }
 
 static void selectCeramicAntenna(bool enable) {
+  rtc_gpio_deinit(static_cast<gpio_num_t>(PIN_RF_SW_PWR));
   pinMode(PIN_RF_SW_PWR, OUTPUT);
   pinMode(PIN_RF_SW_CFG, OUTPUT);
   if (enable) {
@@ -626,37 +628,60 @@ static void enterDeepSleep(const char* reason) {
     WiFi.disconnect(true, false);
   }
   WiFi.mode(WIFI_OFF);
+  esp_wifi_stop();
+  esp_wifi_deinit();
   delay(35);
 
   // Cleanly release/hold peripheral pads so external 3V3 parts (INMP441, RF switch, divider) draw ~uA in sleep
   digitalWrite(PIN_LED, HIGH);
   gpio_reset_pin(static_cast<gpio_num_t>(PIN_LED));
   selectCeramicAntenna(false);
-  gpio_reset_pin(static_cast<gpio_num_t>(PIN_RF_SW_PWR));
   gpio_reset_pin(static_cast<gpio_num_t>(PIN_RF_SW_CFG));
-
-  pinMode(PIN_MIC_SCK, OUTPUT);
-  digitalWrite(PIN_MIC_SCK, LOW);
-  gpio_hold_en(static_cast<gpio_num_t>(PIN_MIC_SCK));
   gpio_reset_pin(static_cast<gpio_num_t>(PIN_MIC_WS));
   gpio_reset_pin(static_cast<gpio_num_t>(PIN_MIC_SD));
 
+  // Hold INMP441 SCK LOW in LP/RTC domain so mic stays in ~2 uA standby
+  rtc_gpio_init(static_cast<gpio_num_t>(PIN_MIC_SCK));
+  rtc_gpio_set_direction(static_cast<gpio_num_t>(PIN_MIC_SCK), RTC_GPIO_MODE_OUTPUT_ONLY);
+  rtc_gpio_set_level(static_cast<gpio_num_t>(PIN_MIC_SCK), 0);
+  rtc_gpio_hold_en(static_cast<gpio_num_t>(PIN_MIC_SCK));
+
+  // Isolate A0 divider midpoint, active-low RF switch (external 10k pull-up keeps OFF), and unused LP GPIOs 4..7
   rtc_gpio_isolate(static_cast<gpio_num_t>(PIN_BATT_ADC));
+  rtc_gpio_isolate(static_cast<gpio_num_t>(PIN_RF_SW_PWR));
+  rtc_gpio_isolate(GPIO_NUM_4);
+  rtc_gpio_isolate(GPIO_NUM_5);
+  rtc_gpio_isolate(GPIO_NUM_6);
+  rtc_gpio_isolate(GPIO_NUM_7);
 
-  gpio_set_direction(static_cast<gpio_num_t>(PIN_BTN1), GPIO_MODE_INPUT);
-  gpio_pulldown_dis(static_cast<gpio_num_t>(PIN_BTN1));
-  gpio_pullup_en(static_cast<gpio_num_t>(PIN_BTN1));
-  gpio_sleep_set_pull_mode(static_cast<gpio_num_t>(PIN_BTN1), GPIO_PULLUP_ONLY);
-
+  // Pure LP/RTC EXT1 wake on PIN_BTN1 with internal LP pull-up
+  rtc_gpio_init(static_cast<gpio_num_t>(PIN_BTN1));
+  rtc_gpio_set_direction(static_cast<gpio_num_t>(PIN_BTN1), RTC_GPIO_MODE_INPUT_ONLY);
+  rtc_gpio_pulldown_dis(static_cast<gpio_num_t>(PIN_BTN1));
+  rtc_gpio_pullup_en(static_cast<gpio_num_t>(PIN_BTN1));
   uint64_t mask = (1ULL << PIN_BTN1);
   if constexpr (PIN_BTN2 >= 0) {
-    gpio_set_direction(static_cast<gpio_num_t>(PIN_BTN2), GPIO_MODE_INPUT);
-    gpio_pulldown_dis(static_cast<gpio_num_t>(PIN_BTN2));
-    gpio_pullup_en(static_cast<gpio_num_t>(PIN_BTN2));
-    gpio_sleep_set_pull_mode(static_cast<gpio_num_t>(PIN_BTN2), GPIO_PULLUP_ONLY);
+    rtc_gpio_init(static_cast<gpio_num_t>(PIN_BTN2));
+    rtc_gpio_set_direction(static_cast<gpio_num_t>(PIN_BTN2), RTC_GPIO_MODE_INPUT_ONLY);
+    rtc_gpio_pulldown_dis(static_cast<gpio_num_t>(PIN_BTN2));
+    rtc_gpio_pullup_en(static_cast<gpio_num_t>(PIN_BTN2));
     mask |= (1ULL << PIN_BTN2);
   }
-  esp_deep_sleep_enable_gpio_wakeup(mask, ESP_GPIO_WAKEUP_GPIO_LOW);
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+  esp_sleep_enable_ext1_wakeup_io(mask, ESP_EXT1_WAKEUP_ANY_LOW);
+
+  // Explicitly power down unused sleep domains (leaving RTC_PERIPH / RTC_SLOW_MEM for gDiag, gRtcWifi, and EXT1)
+  esp_sleep_pd_config(ESP_PD_DOMAIN_XTAL, ESP_PD_OPTION_OFF);
+#if SOC_PM_SUPPORT_MODEM_PD
+  esp_sleep_pd_config(ESP_PD_DOMAIN_MODEM, ESP_PD_OPTION_OFF);
+#endif
+#if SOC_PM_SUPPORT_RC_FAST_PD
+  esp_sleep_pd_config(ESP_PD_DOMAIN_RC_FAST, ESP_PD_OPTION_OFF);
+#endif
+#if SOC_PM_SUPPORT_VDDSDIO_PD
+  esp_sleep_pd_config(ESP_PD_DOMAIN_VDDSDIO, ESP_PD_OPTION_OFF);
+#endif
+
   if (usb_serial_jtag_is_connected()) {
     Serial.flush();
   }
@@ -950,10 +975,18 @@ void setup() {
   setCpuFrequencyMhz(80);
   Serial.begin(115200);
   if (isDeepSleepWake()) {
-    gWakeMask = esp_sleep_get_gpio_wakeup_status();
+    gWakeMask = esp_sleep_get_ext1_wakeup_status();
+    if (gWakeMask == 0) {
+      gWakeMask = esp_sleep_get_gpio_wakeup_status();
+    }
   }
+  rtc_gpio_hold_dis(static_cast<gpio_num_t>(PIN_MIC_SCK));
   gpio_hold_dis(static_cast<gpio_num_t>(PIN_MIC_SCK));
+  rtc_gpio_deinit(static_cast<gpio_num_t>(PIN_MIC_SCK));
+  rtc_gpio_hold_dis(static_cast<gpio_num_t>(PIN_BTN1));
+  rtc_gpio_deinit(static_cast<gpio_num_t>(PIN_BTN1));
   rtc_gpio_deinit(static_cast<gpio_num_t>(PIN_BATT_ADC));
+  rtc_gpio_deinit(static_cast<gpio_num_t>(PIN_RF_SW_PWR));
 
   pinMode(PIN_LED, OUTPUT);
   digitalWrite(PIN_LED, HIGH);
