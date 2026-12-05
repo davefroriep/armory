@@ -12,7 +12,6 @@
 #include <driver/rtc_io.h>
 #include <driver/usb_serial_jtag.h>
 #include <esp_sleep.h>
-#include <esp_wifi.h>
 #include <math.h>
 
 #include "pins_config.h"
@@ -120,6 +119,31 @@ static void selectCeramicAntenna(bool enable) {
     digitalWrite(PIN_RF_SW_CFG, LOW);
   } else {
     digitalWrite(PIN_RF_SW_PWR, HIGH);
+  }
+}
+
+static void setMicPower(bool on) {
+  if (on) {
+    gpio_reset_pin(static_cast<gpio_num_t>(PIN_MIC_PWR));
+    pinMode(PIN_MIC_PWR, OUTPUT);
+    gpio_set_drive_capability(static_cast<gpio_num_t>(PIN_MIC_PWR), GPIO_DRIVE_CAP_3);
+    digitalWrite(PIN_MIC_PWR, HIGH);
+    delay(5);  // settle 0.1uF decoupling cap on INMP441 breakout before I2S init
+  } else {
+    // Disable I2S lines first so an unpowered mic cannot phantom-power via ESD diodes
+    gpio_set_direction(static_cast<gpio_num_t>(PIN_MIC_WS), GPIO_MODE_DISABLE);
+    gpio_pullup_dis(static_cast<gpio_num_t>(PIN_MIC_WS));
+    gpio_pulldown_dis(static_cast<gpio_num_t>(PIN_MIC_WS));
+    gpio_set_direction(static_cast<gpio_num_t>(PIN_MIC_SD), GPIO_MODE_DISABLE);
+    gpio_pullup_dis(static_cast<gpio_num_t>(PIN_MIC_SD));
+    gpio_pulldown_dis(static_cast<gpio_num_t>(PIN_MIC_SD));
+    // Actively discharge breakout 0.1uF decoupling cap to 0V, then float high-Z
+    pinMode(PIN_MIC_PWR, OUTPUT);
+    digitalWrite(PIN_MIC_PWR, LOW);
+    delay(5);
+    gpio_set_direction(static_cast<gpio_num_t>(PIN_MIC_PWR), GPIO_MODE_DISABLE);
+    gpio_pullup_dis(static_cast<gpio_num_t>(PIN_MIC_PWR));
+    gpio_pulldown_dis(static_cast<gpio_num_t>(PIN_MIC_PWR));
   }
 }
 
@@ -628,19 +652,20 @@ static void enterDeepSleep(const char* reason) {
     WiFi.disconnect(true, false);
   }
   WiFi.mode(WIFI_OFF);
-  esp_wifi_stop();
-  esp_wifi_deinit();
   delay(35);
 
-  // Cleanly release/hold peripheral pads so external 3V3 parts (INMP441, RF switch, divider) draw ~uA in sleep
+  // Cleanly disable peripheral pads with zero internal pull-up leakage in sleep
   digitalWrite(PIN_LED, HIGH);
-  gpio_reset_pin(static_cast<gpio_num_t>(PIN_LED));
+  gpio_set_direction(static_cast<gpio_num_t>(PIN_LED), GPIO_MODE_DISABLE);
+  gpio_pullup_dis(static_cast<gpio_num_t>(PIN_LED));
+  gpio_pulldown_dis(static_cast<gpio_num_t>(PIN_LED));
   selectCeramicAntenna(false);
-  gpio_reset_pin(static_cast<gpio_num_t>(PIN_RF_SW_CFG));
-  gpio_reset_pin(static_cast<gpio_num_t>(PIN_MIC_WS));
-  gpio_reset_pin(static_cast<gpio_num_t>(PIN_MIC_SD));
+  gpio_set_direction(static_cast<gpio_num_t>(PIN_RF_SW_CFG), GPIO_MODE_DISABLE);
+  gpio_pullup_dis(static_cast<gpio_num_t>(PIN_RF_SW_CFG));
+  gpio_pulldown_dis(static_cast<gpio_num_t>(PIN_RF_SW_CFG));
+  setMicPower(false);
 
-  // Hold INMP441 SCK LOW in LP/RTC domain so mic stays in ~2 uA standby
+  // Hold INMP441 SCK LOW in LP/RTC domain: 0V SCK prevents phantom power on D5-switched mics & holds 3V3-wired INMP441 in standby
   rtc_gpio_init(static_cast<gpio_num_t>(PIN_MIC_SCK));
   rtc_gpio_set_direction(static_cast<gpio_num_t>(PIN_MIC_SCK), RTC_GPIO_MODE_OUTPUT_ONLY);
   rtc_gpio_set_level(static_cast<gpio_num_t>(PIN_MIC_SCK), 0);
@@ -669,18 +694,6 @@ static void enterDeepSleep(const char* reason) {
   }
   esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
   esp_sleep_enable_ext1_wakeup_io(mask, ESP_EXT1_WAKEUP_ANY_LOW);
-
-  // Explicitly power down unused sleep domains (leaving RTC_PERIPH / RTC_SLOW_MEM for gDiag, gRtcWifi, and EXT1)
-  esp_sleep_pd_config(ESP_PD_DOMAIN_XTAL, ESP_PD_OPTION_OFF);
-#if SOC_PM_SUPPORT_MODEM_PD
-  esp_sleep_pd_config(ESP_PD_DOMAIN_MODEM, ESP_PD_OPTION_OFF);
-#endif
-#if SOC_PM_SUPPORT_RC_FAST_PD
-  esp_sleep_pd_config(ESP_PD_DOMAIN_RC_FAST, ESP_PD_OPTION_OFF);
-#endif
-#if SOC_PM_SUPPORT_VDDSDIO_PD
-  esp_sleep_pd_config(ESP_PD_DOMAIN_VDDSDIO, ESP_PD_OPTION_OFF);
-#endif
 
   if (usb_serial_jtag_is_connected()) {
     Serial.flush();
@@ -1053,6 +1066,7 @@ void setup() {
       gDiag.lastReadyMs = millis();
       buttons.begin(onButtonAction);
       gLastBtnTouchSeenMs = buttons.lastTouchMs();
+      setMicPower(true);
       if (mic.begin()) {
         if (digitalRead(PIN_BTN1) == LOW || gHotMicMode) {
           mic.prewarm();
@@ -1085,6 +1099,7 @@ void setup() {
   if (!gSafeRescueMode) {
     buttons.begin(onButtonAction);
     gLastBtnTouchSeenMs = buttons.lastTouchMs();
+    setMicPower(true);
     if (mic.begin()) {
       diagLog(gDiag, "mic i2s ready (D2/D3/D4)");
     } else {

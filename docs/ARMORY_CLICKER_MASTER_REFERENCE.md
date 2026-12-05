@@ -1,4 +1,4 @@
-# ArmoryClicker — Master Engineering & Audio Reference (`Rev v3.2.6` / `CAD v3.11`)
+# ArmoryClicker — Master Engineering & Audio Reference (`Rev v3.4.3` / `CAD v3.13`)
 
 Authoritative, permanent reference for **ArmoryClicker** — Dave Froriep's chest-strap Wi-Fi button & push-to-talk lavalier microphone pod (`hardware/armory_strap_button/`) and its OptiPlex capture/ASR pipeline (`server/armory_cam/`).
 
@@ -18,7 +18,7 @@ Authoritative, permanent reference for **ArmoryClicker** — Dave Froriep's ches
 | **Device / mDNS** | `ArmoryClicker` / `armoryclicker.local` | Defined in `include/pins_config.h` |
 | **Static IPv4** | `192.168.1.34` (GW/DNS `192.168.1.1`, `/24`) | Matches Verizon CR1000A permanent lease; auto-falls back to DHCP at `2.5 s` |
 | **OptiPlex Endpoints** | `http://192.168.1.152:8766/api/bt-button/trigger`<br>`http://192.168.1.152:8766/api/clicker/telemetry` | Active heartbeat every `300 s` (`TELEMETRY_HEARTBEAT_MS`); does not reset idle sleep timer |
-| **Firmware Revision** | **`Rev v3.2.6`** | Source: `hardware/armory_strap_button/PlatformIO/` |
+| **Firmware Revision** | **`Rev v3.4.3`** | Source: `hardware/armory_strap_button/PlatformIO/` |
 | **Mechanical CAD** | **`v3.11`** (`armoryclicker_v311_base.step` + `armoryclicker_v311_lid.step`) | `48.80 × 38.60 × 10.70 mm` pod (`69.20 mm` watch-lug span), `A2` `-Y` 45° corner snorkel |
 
 ---
@@ -32,7 +32,7 @@ Authoritative, permanent reference for **ArmoryClicker** — Dave Froriep's ches
 | **Battery ADC (`A0`)** | `GPIO0` (`PIN_BATT_ADC`) via `2 × 220 kΩ` divider | `BATT_ADC_CAL = 1.026f`; `1 ms` + `250 µs` inter-sample settle (16× avg). Isolated via `rtc_gpio_isolate(GPIO0)` in deep sleep |
 | **Tactile Switch (`SW1`)** | `D1 / GPIO1` (`PIN_BTN1`, active LOW) | `INPUT_PULLUP`; LP-GPIO deep-sleep wake (`ESP_GPIO_WAKEUP_GPIO_LOW`) |
 | **User LED** | `GPIO15` (`PIN_LED`, active LOW) | ESP32-C6 strapping pin — initialized post-rescue; reset before sleep |
-| **I2S MEMS Mic (`MK1`)** | **INMP441** bottom-port round PCB (`Ø14.0 mm`), `L/R → GND` | Left-channel mono (`16 kHz`). `PIN_MIC_SCK = D2/GPIO2`, `PIN_MIC_WS = D3/GPIO21`, `PIN_MIC_SD = D4/GPIO22`. In deep sleep, `GPIO2` (`SCK`) is driven `LOW` and locked via `gpio_hold_en()` so INMP441 stays in `~2 µA` standby |
+| **I2S MEMS Mic (`MK1`)** | **INMP441** bottom-port round PCB (`Ø14.0 mm`), `L/R → GND` | Left-channel mono (`16 kHz`). `PIN_MIC_SCK = D2/GPIO2`, `PIN_MIC_WS = D3/GPIO21`, `PIN_MIC_SD = D4/GPIO22`, `PIN_MIC_PWR = D5/GPIO23` (`40 mA` drive). Per `DS-INMP441` Table 1, stopping `SCK` with `CHIPEN=HIGH` (6-pin breakouts wired to always-on `3V3`) yields **`0.80 mA` Standby** (`~7–8%/day` leak); wiring `MK1/MK2` `VDD` to `D5 / GPIO23` cuts sleep draw to **`0 µA`** (`~24 µA` total pod sleep). On ESP32-C6 deep sleep, keep `ESP_PD_DOMAIN_VDDSDIO` on `AUTO` (`ON`) to avoid sleep-entry `PANIC` |
 
 ### Power & Sleep Management
 - **Idle Wi-Fi mode:** `WIFI_PS_MIN_MODEM` (`~22 mA` average active draw while keeping HTTP `/api/*` and OTA responsive).

@@ -9,7 +9,7 @@
 // Host Identity
 constexpr const char* DEVICE_NAME   = "ArmoryClicker";
 constexpr const char* MDNS_HOSTNAME = "armoryclicker";
-constexpr const char* FW_REVISION   = "Rev v3.4.2";
+constexpr const char* FW_REVISION   = "Rev v3.4.3";
 
 // Static IPv4 matching Verizon CR1000A permanent lease (~250ms wake; auto-fallbacks to DHCP at 2.5s)
 constexpr uint8_t STATIC_IP_OCTETS[4]   = {192, 168, 1, 34};
@@ -37,6 +37,7 @@ constexpr int PIN_LED  = 15;   // Built-in yellow user LED (active LOW; strappin
 constexpr int PIN_MIC_SCK = 2;    // D2 / GPIO2  -> SCK (BCLK)
 constexpr int PIN_MIC_WS  = 21;   // D3 / GPIO21 -> WS  (LRCLK)
 constexpr int PIN_MIC_SD  = 22;   // D4 / GPIO22 -> SD  (DOUT)
+constexpr int PIN_MIC_PWR = 23;   // D5 / GPIO23 -> Optional switched VDD for MK1/MK2 (40mA drive; cuts 0.8mA/mic INMP441 standby to 0 uA in deep sleep)
 constexpr uint32_t MIC_SAMPLE_RATE = 16000;
 constexpr uint8_t  DEFAULT_MIC_GAIN = 8;   // 8x (+18 dB) w/ soft limiter
 
