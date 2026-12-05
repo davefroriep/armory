@@ -1,21 +1,22 @@
 """
 build_armory_strap_button_cad.py
-Master Parametric CAD Generator for Polar Soap-Bar ArmoryClicker (v3.12 & v3.12F):
+Master Parametric CAD Generator for Polar Soap-Bar ArmoryClicker (v3.13 & v3.13F):
   - 66.90 mm Flush Pillowed Strap Wings (zero protruding lug nubs, 1.85 mm crossbar, 1.90 mm entry ramp)
-  - Family A (v3.12): -Y USB-C Wall Clamshell Book-Spine Ribbon Docks + Single & Dual-Mic Lids (D1/D2/D3)
-  - Family B (v3.12F): Alternate +Y Under-C6 Switch-Window Clamshell Docks (wires out SW1 window) + Single & D1/D2/D3 Lids
+  - Full 360-deg Unbroken INMP441 Mic Retaining Pockets (+0.25 mm taller walls: cup_z0 = 7.25 mm)
+  - Family A (v3.13): -Y USB-C Wall Clamshell Book-Spine Ribbon Docks + Single & Dual-Mic Lids (D1/D2/D3)
+  - Family B (v3.13F): Alternate +Y Under-C6 Switch-Window Clamshell Docks (wires out SW1 window) + Single & D1/D2/D3 Lids
 
 Exported Z=0 Support-Free Component STEPs in models/ (10 parts):
-  1. armoryclicker_v312_base.step
-  2. armoryclicker_v312_lid_single.step
-  3. armoryclicker_v312_lid_d1_down_ctr.step
-  4. armoryclicker_v312_lid_d2_down_out.step
-  5. armoryclicker_v312_lid_d3_front.step
-  6. armoryclicker_v312f_base.step
-  7. armoryclicker_v312f_lid_single.step
-  8. armoryclicker_v312f_lid_d1_down_ctr.step
-  9. armoryclicker_v312f_lid_d2_down_out.step
- 10. armoryclicker_v312f_lid_d3_front.step
+  1. armoryclicker_v313_base.step
+  2. armoryclicker_v313_lid_single.step
+  3. armoryclicker_v313_lid_d1_down_ctr.step
+  4. armoryclicker_v313_lid_d2_down_out.step
+  5. armoryclicker_v313_lid_d3_front.step
+  6. armoryclicker_v313f_base.step
+  7. armoryclicker_v313f_lid_single.step
+  8. armoryclicker_v313f_lid_d1_down_ctr.step
+  9. armoryclicker_v313f_lid_d2_down_out.step
+ 10. armoryclicker_v313f_lid_d3_front.step
 """
 
 import json
@@ -61,7 +62,7 @@ WORKSPACE = r"N:\Documents\Antigravity\Strength and Conditioning"
 PROJECT_DIR = os.path.join(WORKSPACE, "hardware", "armory_strap_button")
 MODELS_DIR = os.path.join(PROJECT_DIR, "models")
 ARTIFACT_DIR = (
-    r"C:\Users\davef\.gemini\antigravity\brain\d72da35d-77a1-49a9-9b4d-07c4404b7148"
+    r"C:\Users\davef\.gemini\antigravity\brain\073456a5-b87d-4645-b08e-5702af201feb"
 )
 SCRATCH_DIR = os.path.join(ARTIFACT_DIR, "scratch")
 
@@ -857,29 +858,16 @@ def _add_mic_cup_v312(
     lid_mated, lid_ceil_z, h_total, side_y=-1, mic_cy_abs=7.30,
     hull_clip=None, clr_outer=None, dual=False, tunnel_mode="corner", dock_side="-Y",
 ):
-    """v3.12 INMP441 Ø14.40 mm cup, seal ring, open +X (+Y/-Y corridor), center pass-through exits, clr_outer rib relief & tunnel ('corner' | 'down_out' | 'front')."""
+    """v3.13 INMP441 full 360-deg Ø14.40 mm cup (+0.25 mm taller wall: cup_z0 = 7.25 mm), seal ring, & tunnel ('corner' | 'down_out' | 'front')."""
     mic_cy = float(side_y) * float(mic_cy_abs)
     r_in = 0.5 * MIC_CUP_ID
     r_out = r_in + MIC_WALL
-    cup_z0 = lid_ceil_z - 1.45  # 7.50 mm (1.54 mm clear above 5.96 mm LiPo)
+    cup_z0 = lid_ceil_z - 1.70  # 7.25 mm (0.95 mm rim above seal_z0 = 8.20 mm; 1.29 mm clear above 5.96 mm LiPo)
     cup = (
         Cylinder(radius=r_out, height=(lid_ceil_z - cup_z0) + 0.20, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, mic_cy, cup_z0))
         - Cylinder(radius=r_in, height=(lid_ceil_z - cup_z0) + 0.40, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, mic_cy, cup_z0 - 0.20))
     )
-    cup = cup & PosBox(CAV_X0 + 0.15, CAV_X1 - 0.15, CAV_Y0 + 0.15, CAV_Y1 - 0.15, cup_z0 - 0.5, lid_ceil_z + 0.5)
-    if side_y < 0:
-        if dock_side == "+Y":
-            # Open +X/+Y arc facing DIV1 & +Y corridor -> under-C6 SW1-window spine
-            cup = cup - PosBox(MIC_CX + 1.50, MIC_CX + r_out + 1.00, mic_cy - 1.50, mic_cy + r_out + 1.00, cup_z0 - 0.30, lid_ceil_z - 0.10)
-        else:
-            # Open +X arc facing -Y Clamshell Ribbon Dock while preserving >220-deg tight friction cup wall
-            cup = cup - PosBox(MIC_CX + 2.00, MIC_CX + r_out + 1.00, mic_cy - 6.50, mic_cy + 5.50, cup_z0 - 0.30, lid_ceil_z - 0.10)
-    if dual:
-        # 3.8 mm +X center pass-through slot along X=[14.20..18.00] between MK1 (-Y) and MK2 (+Y) leaving 1.40 mm septum solid on -X side
-        cup = cup - PosBox(14.20, 18.00, -1.20, +1.20, cup_z0 - 0.30, lid_ceil_z - 0.10)
-        if side_y > 0:
-            # Keep +X/+Y relief open on +Y cup for strain-free routing (direct entry into +Y SW1-window dock on v3.12F!)
-            cup = cup - PosBox(MIC_CX + 2.00, MIC_CX + r_out + 1.00, mic_cy - 5.50, mic_cy + 5.50, cup_z0 - 0.30, lid_ceil_z - 0.10)
+    cup = cup & PosBox(CAV_X0 + 0.15, CAV_X1 - 0.15, CAV_Y0 + 0.15, CAV_Y1 - 0.10, cup_z0 - 0.5, lid_ceil_z + 0.5)
 
     seal_z0 = lid_ceil_z - 0.75  # 8.20 mm untouched acoustic seal ring
     seal_ring = (
@@ -887,6 +875,24 @@ def _add_mic_cup_v312(
         - Cylinder(radius=1.50, height=(lid_ceil_z + 0.30) - seal_z0 + 0.15, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, mic_cy, seal_z0 - 0.15))
     )
     lid_mated = lid_mated + cup + seal_ring
+
+    def _assert_360_mic_cup(solid):
+        for deg in range(0, 360, 30):
+            rad = math.radians(deg)
+            assert solid.is_inside((MIC_CX + 7.60 * math.cos(rad), mic_cy + 7.60 * math.sin(rad), cup_z0 + 0.10)), (
+                f"v3.13 360-deg cup rim broken at side_y={side_y}, mode={tunnel_mode}, deg={deg}!"
+            )
+        assert not solid.is_inside((MIC_CX + 7.60, mic_cy, cup_z0 - 0.10)), (
+            f"v3.13 cup extends below cup_z0={cup_z0:.2f} (LiPo headroom)!"
+        )
+        disc = Cylinder(
+            radius=7.15,
+            height=(seal_z0 - 0.02) - cup_z0,
+            align=(Align.CENTER, Align.CENTER, Align.MIN),
+        ).translate((MIC_CX, mic_cy, cup_z0))
+        inter = solid.intersect(disc)
+        vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
+        assert vol == 0.0, f"v3.13 Ø14.30 mm disc collision inside pocket (side_y={side_y}, mode={tunnel_mode}): {vol:.6f} mm^3"
 
     if tunnel_mode == "front":
         # D3 Front-Facing Ambient: direct vertical Ø2.80 mm bore + 45-deg exterior countersink (0 overhangs!)
@@ -902,10 +908,11 @@ def _add_mic_cup_v312(
         lid_mated = lid_mated - bore - csink
         for z in (seal_z0 - 0.10, lid_ceil_z + 0.05, h_total - 0.20):
             assert not lid_mated.is_inside((MIC_CX, mic_cy, z)), (
-                f"v3.12D3 front bore blocked at ({MIC_CX:.2f}, {mic_cy:.2f}, {z:.2f})!"
+                f"v3.13D3 front bore blocked at ({MIC_CX:.2f}, {mic_cy:.2f}, {z:.2f})!"
             )
-        assert not lid_mated.is_inside((MIC_CX + 1.75, mic_cy, h_total - 0.10)), "v3.12D3 front countersink missing!"
-        assert lid_mated.is_inside((MIC_CX + 2.20, mic_cy, seal_z0 + 0.30)), "v3.12D3 seal ring damaged!"
+        assert not lid_mated.is_inside((MIC_CX + 1.75, mic_cy, h_total - 0.10)), "v3.13D3 front countersink missing!"
+        assert lid_mated.is_inside((MIC_CX + 2.20, mic_cy, seal_z0 + 0.30)), "v3.13D3 seal ring damaged!"
+        _assert_360_mic_cup(lid_mated)
         return lid_mated
 
     if tunnel_mode == "down_out":
@@ -973,8 +980,9 @@ def _add_mic_cup_v312(
         )
     for s in roof_s_pts:
         assert lid_mated.is_inside((MIC_CX + ux * s, mic_cy + uy * s, h_total - 0.30)), (
-            f"v3.12 roof missing (side_y={side_y}, mode={tunnel_mode}) at s={s:.1f}!"
+            f"v3.13 roof missing (side_y={side_y}, mode={tunnel_mode}) at s={s:.1f}!"
         )
+    _assert_360_mic_cup(lid_mated)
     return lid_mated
 
 
@@ -1059,7 +1067,7 @@ def build_v31_pebble():
     # Full-XIAO +0.75 mm ceiling pocket kept clear of -Y dock (Y >= -14.80)
     c6_pocket = _rounded_rect_prism(22.40, 42.60, -14.80, -1.60, lid_ceil_z - 0.15, lid_ceil_z + 0.75, 2.00)
 
-    def _finish_single_lid(rev_tag="v3.12", dock_side="-Y"):
+    def _finish_single_lid(rev_tag="v3.13", dock_side="-Y"):
         tx, y_armory, y_rev, s1, s2 = 12.2, +5.2, +10.8, 4.2, 3.8
         d1 = (
             extrude(Plane.XY.offset(h_total - 0.40) * Text("ARMORY", font_size=s1, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60)
@@ -1094,7 +1102,7 @@ def build_v31_pebble():
         lp = lm.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, h_total))
         return lm, lp
 
-    def _finish_dual_lid(rev_tag="v3.12D1", mk2_tunnel_mode="corner", dock_side="-Y"):
+    def _finish_dual_lid(rev_tag="v3.13D1", mk2_tunnel_mode="corner", dock_side="-Y"):
         # Center roof band strictly between the two diagonal tunnels (|Y| <= 4.2, X=12.2) -> 1.35 mm solid backing
         tx, y_armory, y_rev, s1, s2 = 12.2, -2.1, +2.2, 3.6, 3.0
         d1 = (
@@ -1122,8 +1130,8 @@ def build_v31_pebble():
             lm, lid_ceil_z, h_total, side_y=+1, mic_cy_abs=MIC_CY_DUAL,
             hull_clip=hull_solid, clr_outer=clr_mk2, dual=True, tunnel_mode=mk2_tunnel_mode, dock_side=dock_side,
         )
-        assert lm.is_inside((12.50, 0.0, 8.20)), f"{rev_tag} 1.40 mm center septum missing at X=12.50, Y=0!"
-        assert not lm.is_inside((15.80, 0.0, 8.20)), f"{rev_tag} +X center wire pass-through slot blocked!"
+        assert lm.is_inside((12.50, 0.0, 7.35)), f"{rev_tag} 1.40 mm center septum (-X) missing!"
+        assert lm.is_inside((15.80, 0.0, 7.35)), f"{rev_tag} 1.40 mm center septum (+X) missing!"
         for ty in (y_armory, y_rev):
             for pz in (lid_ceil_z + 0.15, h_total - 0.55):
                 assert lm.is_inside((tx, ty, pz)), f"{rev_tag} roof backing < 1.20 mm under text at ({tx},{ty},{pz})!"
@@ -1134,14 +1142,14 @@ def build_v31_pebble():
         return lm, lp
 
     lids = {
-        "v312_single": _finish_single_lid("v3.12", "-Y"),
-        "v312_d1": _finish_dual_lid("v3.12D1", "corner", "-Y"),
-        "v312_d2": _finish_dual_lid("v3.12D2", "down_out", "-Y"),
-        "v312_d3": _finish_dual_lid("v3.12D3", "front", "-Y"),
-        "v312f_single": _finish_single_lid("v3.12F", "+Y"),
-        "v312f_d1": _finish_dual_lid("v3.12F1", "corner", "+Y"),
-        "v312f_d2": _finish_dual_lid("v3.12F2", "down_out", "+Y"),
-        "v312f_d3": _finish_dual_lid("v3.12F3", "front", "+Y"),
+        "v313_single": _finish_single_lid("v3.13", "-Y"),
+        "v313_d1": _finish_dual_lid("v3.13D1", "corner", "-Y"),
+        "v313_d2": _finish_dual_lid("v3.13D2", "down_out", "-Y"),
+        "v313_d3": _finish_dual_lid("v3.13D3", "front", "-Y"),
+        "v313f_single": _finish_single_lid("v3.13F", "+Y"),
+        "v313f_d1": _finish_dual_lid("v3.13F1", "corner", "+Y"),
+        "v313f_d2": _finish_dual_lid("v3.13F2", "down_out", "+Y"),
+        "v313f_d3": _finish_dual_lid("v3.13F3", "front", "+Y"),
     }
     return base_std, base_flip, lids, snaps_spec, xiao_spec, xiao_spec_f, h_total
 
@@ -1167,14 +1175,16 @@ def _wire_routes_3d(z_wire, with_mic=False, dual_mic=False, dock_side="-Y"):
             ("MIC_SD_D4", "#f59e0b", 24.4, 29.4, XIAO_PLACED["pins"]["D4"]),
         ]):
             if dock_side == "+Y":
-                # Under-C6 -> left SW1 drop-in slot (X=30.2, Y=5.3) -> +Y dock (X=26.6..29.4, Y=15.2) -> Lid
+                # Under-C6 -> left SW1 drop-in slot (X=30.2, Y=5.3) -> +Y dock (X=26.6..29.4, Y=15.2) -> over 360-deg rim (Z=6.75) -> Lid
+                target_y = +MIC_CY_DUAL if dual_mic else mcy
                 pts = [
                     [xpin[0], xpin[1], 3.00],
                     [30.2, 2.5, 3.00],
                     [30.2, 6.2, 5.40],
                     [dock_x_pos, 15.2, 5.75],
                     [dock_x_pos, 15.2, 8.35],
-                    [MIC_CX + 3.2, (+MIC_CY_DUAL if dual_mic else mcy), 8.35],
+                    [23.5, target_y, 6.75],
+                    [MIC_CX + 3.2, target_y, 6.75],
                 ]
             else:
                 pts = [
@@ -1183,7 +1193,8 @@ def _wire_routes_3d(z_wire, with_mic=False, dual_mic=False, dock_side="-Y"):
                     [dock_x_neg, -11.5 + idx * 0.6, z_wire],
                     [dock_x_neg, -16.0, 5.75],
                     [dock_x_neg, -16.0, 8.35],
-                    [MIC_CX + 3.2, mcy - 1.5 + idx * 0.7, 8.35],
+                    [dock_x_neg, -14.8, 6.75],
+                    [MIC_CX + 3.2, mcy - 1.5 + idx * 0.7, 6.75],
                 ]
             routes.append({"net": net, "color": col, "points": pts})
             if dual_mic:
@@ -1192,9 +1203,9 @@ def _wire_routes_3d(z_wire, with_mic=False, dual_mic=False, dock_side="-Y"):
                     "net": f"{net}_MK2",
                     "color": col,
                     "points": [
-                        [x_slot, mcy + 2.0, 8.35],
-                        [x_slot, 0.0, 8.35],
-                        [x_slot, +MIC_CY_DUAL - 2.0, 8.35],
+                        [x_slot, mcy + 2.0, 6.75],
+                        [x_slot, 0.0, 6.75],
+                        [x_slot, +MIC_CY_DUAL - 2.0, 6.75],
                     ],
                 })
     return routes
@@ -1270,14 +1281,14 @@ def main():
     b_std, b_flip, lids, sn312, xs312, xs312_f, h312 = build_v31_pebble()
 
     checks = [
-        ("v3.12 Base + Single-Mic Lid", b_std, lids["v312_single"][0]),
-        ("v3.12 Base + D1 Down-Ctr Lid", b_std, lids["v312_d1"][0]),
-        ("v3.12 Base + D2 Down-Out Lid", b_std, lids["v312_d2"][0]),
-        ("v3.12 Base + D3 Front Lid", b_std, lids["v312_d3"][0]),
-        ("v3.12F Base + Single-Mic Lid", b_flip, lids["v312f_single"][0]),
-        ("v3.12F Base + D1 Down-Ctr Lid", b_flip, lids["v312f_d1"][0]),
-        ("v3.12F Base + D2 Down-Out Lid", b_flip, lids["v312f_d2"][0]),
-        ("v3.12F Base + D3 Front Lid", b_flip, lids["v312f_d3"][0]),
+        ("v3.13 Base + Single-Mic Lid", b_std, lids["v313_single"][0]),
+        ("v3.13 Base + D1 Down-Ctr Lid", b_std, lids["v313_d1"][0]),
+        ("v3.13 Base + D2 Down-Out Lid", b_std, lids["v313_d2"][0]),
+        ("v3.13 Base + D3 Front Lid", b_std, lids["v313_d3"][0]),
+        ("v3.13F Base + Single-Mic Lid", b_flip, lids["v313f_single"][0]),
+        ("v3.13F Base + D1 Down-Ctr Lid", b_flip, lids["v313f_d1"][0]),
+        ("v3.13F Base + D2 Down-Out Lid", b_flip, lids["v313f_d2"][0]),
+        ("v3.13F Base + D3 Front Lid", b_flip, lids["v313f_d3"][0]),
     ]
     for lbl, b, lm in checks:
         inter = b.intersect(lm)
@@ -1285,32 +1296,48 @@ def main():
         print(f"Mated check [{lbl}]: {vol:.6f} mm^3")
         assert vol < 0.15, f"Mated collision in {lbl}: {vol:.4f} mm^3"
 
-    for stale in ("armoryclicker_v311_base.step", "armoryclicker_v311_lid.step", "armoryclicker_v312_lid_dual.step"):
+    stale_files = (
+        "armoryclicker_v311_base.step",
+        "armoryclicker_v311_lid.step",
+        "armoryclicker_v312_lid_dual.step",
+        "armoryclicker_v312_base.step",
+        "armoryclicker_v312_lid_single.step",
+        "armoryclicker_v312_lid_d1_down_ctr.step",
+        "armoryclicker_v312_lid_d2_down_out.step",
+        "armoryclicker_v312_lid_d3_front.step",
+        "armoryclicker_v312f_base.step",
+        "armoryclicker_v312f_lid_single.step",
+        "armoryclicker_v312f_lid_d1_down_ctr.step",
+        "armoryclicker_v312f_lid_d2_down_out.step",
+        "armoryclicker_v312f_lid_d3_front.step",
+    )
+    for stale in stale_files:
         sp = os.path.join(MODELS_DIR, stale)
         if os.path.exists(sp):
             os.remove(sp)
             print(f"  - removed stale {stale}")
 
     exports = [
-        ("armoryclicker_v312_base.step", b_std),
-        ("armoryclicker_v312_lid_single.step", lids["v312_single"][1]),
-        ("armoryclicker_v312_lid_d1_down_ctr.step", lids["v312_d1"][1]),
-        ("armoryclicker_v312_lid_d2_down_out.step", lids["v312_d2"][1]),
-        ("armoryclicker_v312_lid_d3_front.step", lids["v312_d3"][1]),
-        ("armoryclicker_v312f_base.step", b_flip),
-        ("armoryclicker_v312f_lid_single.step", lids["v312f_single"][1]),
-        ("armoryclicker_v312f_lid_d1_down_ctr.step", lids["v312f_d1"][1]),
-        ("armoryclicker_v312f_lid_d2_down_out.step", lids["v312f_d2"][1]),
-        ("armoryclicker_v312f_lid_d3_front.step", lids["v312f_d3"][1]),
+        ("armoryclicker_v313_base.step", b_std),
+        ("armoryclicker_v313_lid_single.step", lids["v313_single"][1]),
+        ("armoryclicker_v313_lid_d1_down_ctr.step", lids["v313_d1"][1]),
+        ("armoryclicker_v313_lid_d2_down_out.step", lids["v313_d2"][1]),
+        ("armoryclicker_v313_lid_d3_front.step", lids["v313_d3"][1]),
+        ("armoryclicker_v313f_base.step", b_flip),
+        ("armoryclicker_v313f_lid_single.step", lids["v313f_single"][1]),
+        ("armoryclicker_v313f_lid_d1_down_ctr.step", lids["v313f_d1"][1]),
+        ("armoryclicker_v313f_lid_d2_down_out.step", lids["v313f_d2"][1]),
+        ("armoryclicker_v313f_lid_d3_front.step", lids["v313f_d3"][1]),
     ]
     for fn, part in exports:
         p = os.path.join(MODELS_DIR, fn)
         export_step(part, p)
         print(f"  - {fn} ({os.path.getsize(p):,} bytes)")
 
-    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v312_single.json"), "ArmoryClicker v3.12 -Y Clamshell Single-Mic (66.9 x 38.6 x 10.7 mm)", h312, 4.90, 9.50, 6.45, sn312, xs312, with_mic=True, dual_mic=False, dock_side="-Y")
-    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v312_dual.json"), "ArmoryClicker v3.12 -Y Clamshell Dual-Mic (66.9 x 38.6 x 10.7 mm)", h312, 4.90, 9.50, 6.45, sn312, xs312, with_mic=True, dual_mic=True, dock_side="-Y")
-    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v312f_dual.json"), "ArmoryClicker v3.12F +Y Under-C6 Clamshell Dual-Mic (66.9 x 38.6 x 10.7 mm)", h312, 4.90, 9.50, 6.45, sn312, xs312_f, with_mic=True, dual_mic=True, dock_side="+Y")
+    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v313_single.json"), "ArmoryClicker v3.13 -Y Clamshell Single-Mic (66.9 x 38.6 x 10.7 mm)", h312, 4.90, 9.50, 6.45, sn312, xs312, with_mic=True, dual_mic=False, dock_side="-Y")
+    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v313_dual.json"), "ArmoryClicker v3.13 -Y Clamshell Dual-Mic (66.9 x 38.6 x 10.7 mm)", h312, 4.90, 9.50, 6.45, sn312, xs312, with_mic=True, dual_mic=True, dock_side="-Y")
+    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v313f_single.json"), "ArmoryClicker v3.13F +Y Under-C6 Clamshell Single-Mic (66.9 x 38.6 x 10.7 mm)", h312, 4.90, 9.50, 6.45, sn312, xs312_f, with_mic=True, dual_mic=False, dock_side="+Y")
+    _write_spec_json(os.path.join(SCRATCH_DIR, "armoryclicker_spec_v313f_dual.json"), "ArmoryClicker v3.13F +Y Under-C6 Clamshell Dual-Mic (66.9 x 38.6 x 10.7 mm)", h312, 4.90, 9.50, 6.45, sn312, xs312_f, with_mic=True, dual_mic=True, dock_side="+Y")
 
 
 if __name__ == "__main__":
