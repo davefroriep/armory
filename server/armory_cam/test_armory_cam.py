@@ -12731,6 +12731,233 @@ class ArmoryCamTests(unittest.TestCase):
                 svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_armory_calendar_projection_and_day_details(self) -> None:
+        from server.armory_cam.armory_calendar import ArmoryCalendarStore, KG_PER_LB
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_cal_proj_"))
+        try:
+            ts_dec04 = int(datetime(2026, 12, 4, 17, 30, 0).timestamp() * 1000)
+            ts_dec04_end = ts_dec04 + 45 * 60 * 1000
+            ts_dec04_bike = int(datetime(2026, 12, 4, 20, 15, 0).timestamp() * 1000)
+            ts_nov28_ruck = int(datetime(2026, 11, 28, 10, 0, 0).timestamp() * 1000)
+            backup_payload = {
+                "app": "armory-fit-backup",
+                "v": 2,
+                "exportedMs": int(datetime(2026, 12, 5, 16, 0, 0).timestamp() * 1000),
+                "liftSettings": {"unit": "lb"},
+                "routines": [
+                    {
+                        "id": "day-lower-2",
+                        "name": "Lower 2",
+                        "items": [
+                            {"exId": "deadlift", "sets": 3, "rx": {"reps": "5–6", "rpe": 7.5}},
+                            {"exId": "bulgarian-split-squat", "sets": 3, "rx": {"reps": "8–10", "rpe": 7.5}},
+                        ],
+                    }
+                ],
+                "exercises": [
+                    {"id": "c-custom-1", "custom": True, "name": "Cable Sit Up", "type": "bodyweight", "equip": "machine"},
+                ],
+                "sessions": [
+                    {
+                        "id": "sess-dec04",
+                        "name": "Upper 1",
+                        "planSlot": "13:0",
+                        "status": "done",
+                        "startMs": ts_dec04,
+                        "endMs": ts_dec04_end,
+                        "rpe": 8,
+                        "note": "SECRET_SESSION_NOTE_RIR_2",
+                        "exs": [
+                            {
+                                "uid": "e1",
+                                "exId": "barbell-bench-press",
+                                "ss": True,
+                                "note": "SECRET_FORM_CUE_RIR",
+                                "sets": [
+                                    {"id": "w1", "w": 60 * KG_PER_LB, "r": 5, "done": True, "kind": "w"},
+                                    {"id": "s1", "w": 225 * KG_PER_LB, "r": 10, "done": True, "kind": "n", "vids": ["v1"]},
+                                    {"id": "s2", "w": 225 * KG_PER_LB, "r": 10, "done": True, "kind": "n", "vids": ["v2"]},
+                                    {"id": "s3", "w": 225 * KG_PER_LB, "r": 9, "done": True, "kind": "n"},
+                                ],
+                            },
+                            {
+                                "uid": "e2",
+                                "exId": "smith-machine-row",
+                                "sets": [
+                                    {"id": "r1", "w": 150 * KG_PER_LB, "r": 10, "done": True, "kind": "n"},
+                                    {"id": "r2", "w": 150 * KG_PER_LB, "r": 10, "done": True, "kind": "n"},
+                                ],
+                            },
+                        ],
+                    }
+                ],
+                "workoutsMeta": [
+                    {
+                        "id": "bike-dec04",
+                        "equipment": "airbike",
+                        "programId": "n4x4",
+                        "name": "AirBike Z5 — Norwegian 4×4",
+                        "startEpochMs": ts_dec04_bike,
+                        "status": "saved",
+                        "seconds": 1740,
+                        "avgW": 193,
+                        "maxW": 248,
+                        "avgHr": 155,
+                        "maxHr": 172,
+                        "kj": 335,
+                        "rpe": 9,
+                        "notes": "SECRET_BIKE_NOTE_RIR",
+                    },
+                    {
+                        "id": "ruck-nov28",
+                        "equipment": "strength",
+                        "programId": "ruck",
+                        "name": "Ruck",
+                        "startEpochMs": ts_nov28_ruck,
+                        "status": "saved",
+                        "seconds": 1800,
+                        "avgW": 0,
+                        "maxW": 0,
+                        "avgHr": 118,
+                        "maxHr": 129,
+                        "kj": 0,
+                    },
+                ],
+                "appSettings": {
+                    "restDay": 0,
+                    "queue": {
+                        "planId": "phase1",
+                        "stepIndex": 15,  # Wk 3 Day 4 Lower 2
+                        "completedSlots": [],
+                        "stagedDate": "2026-12-05",  # Saturday
+                        "carryOver": [{"planSlot": "11:1", "date": "2026-12-05"}],
+                        "skippedSlots": {"1:1": "2026-11-16"},
+                        "doneEarly": {"16:0": "2026-12-04"},
+                        "extras": [
+                            {
+                                "id": "makeup-1",
+                                "name": "Lower 1 (Finish)",
+                                "date": "2026-12-04",
+                                "equipment": "strength",
+                                "seconds": 900,
+                                "description": "Finish calves",
+                                "items": [{"exId": "c-custom-1", "sets": 2, "rx": {"reps": "15", "rpe": 8}}],
+                            }
+                        ],
+                    },
+                },
+            }
+            (tmp / "armory-fit-latest.json").write_text(json.dumps(backup_payload), encoding="utf-8")
+
+            store = ArmoryCalendarStore(backup_dir=tmp, repo_root=Path(__file__).resolve().parents[2])
+            live_wb = {
+                "mode": "lift",
+                "lift": {"title": "Lower 2", "setsDone": 2, "setsTotal": 6},
+                "standby": {
+                    "ymd": "2026-12-05",
+                    "completedItems": [
+                        {"title": "Spin Bike Z2 (25m)", "equipmentLabel": "Spin Bike", "summary": "25 min · 130 W"}
+                    ],
+                },
+            }
+            state = store.get_state(
+                today_ymd="2026-12-05",
+                live_wallboard=live_wb,
+                remote_meta={"phoneConnected": True},
+                dvr_days=["2026-12-04"],
+            )
+
+            self.assertTrue(state["hasBackup"])
+            self.assertEqual(state["unit"], "lb")
+            self.assertEqual(state["stepIndex"], 15)
+            self.assertTrue(state["live"]["phoneConnected"])
+            self.assertEqual(state["live"]["activeTitle"], "Lower 2")
+
+            # Dec 4: logged Upper 1 (warmup excluded, volume = 225*29 + 150*20 = 9525 lb) + AirBike
+            dec04 = state["days"]["2026-12-04"]
+            self.assertTrue(dec04["hasDvr"])
+            self.assertEqual(len(dec04["liftsDone"]), 1)
+            lift04 = dec04["liftsDone"][0]
+            self.assertEqual(lift04["sets"], 5)
+            self.assertEqual(lift04["volumeDisp"], 9525)
+            self.assertEqual(lift04["clipCount"], 2)
+            self.assertEqual(lift04["exercises"][0]["label"], "1A")
+            self.assertEqual(lift04["exercises"][0]["summary"], "225×10 · 225×10 · 225×9 lb")
+            self.assertEqual(lift04["exercises"][1]["label"], "1B")
+            self.assertEqual(lift04["exercises"][1]["summary"], "2×10 @ 150 lb")
+            self.assertEqual(len(dec04["cardioDone"]), 1)
+            self.assertEqual(dec04["dots"], [{"kind": "strength", "logged": True}, {"kind": "cardio", "logged": True}])
+
+            # Dec 5 (Sat): Lower 2 planned + carryOver 11:1 + overdue extra + liveDone Spin Z2
+            dec05 = state["days"]["2026-12-05"]
+            planned_titles = [p["title"] for p in dec05["planned"]]
+            self.assertIn("Lower 2", planned_titles)
+            self.assertIn("Ruck", planned_titles)
+            self.assertEqual(dec05["extras"][0]["title"], "Lower 1 (Finish)")
+            self.assertEqual(dec05["extras"][0]["exercises"][0]["name"], "Cable Sit Up")
+            self.assertEqual(dec05["liveDone"][0]["title"], "Spin Bike Z2 (25m)")
+
+            # Dec 6 (Sun) must be Rest (step 16 was doneEarly on Dec 4, step 17 lands Mon Dec 7 skipping Sun!)
+            dec06 = state["days"].get("2026-12-06")
+            if dec06:
+                self.assertEqual(dec06["planned"], [])
+            dec07 = state["days"]["2026-12-07"]
+            self.assertTrue(any("Z5 #2" in p["stepTitle"] for p in dec07["planned"]))
+
+            # Nov 28: Ruck dot
+            self.assertEqual(state["days"]["2026-11-28"]["dots"], [{"kind": "ruck", "logged": True}])
+
+            # Zero-clutter invariant: never leak RIR or session/exercise notes
+            serialized = json.dumps(state)
+            self.assertNotIn("SECRET_SESSION_NOTE", serialized)
+            self.assertNotIn("SECRET_FORM_CUE", serialized)
+            self.assertNotIn("SECRET_BIKE_NOTE", serialized)
+            self.assertNotIn("RIR", serialized.upper())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_armory_calendar_routes_and_mission_control_pill(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="armory_cal_routes_"))
+        svc = None
+        try:
+            svc = ac.ArmoryCamService(
+                root_dir=tmp,
+                ntfy_topic="TestTopic",
+                voice_autostart=False,
+                share_publish_enabled=False,
+            )
+            svc.calendar_store.backup_dir = tmp
+            app = ac.create_app(svc)
+            client = app.test_client()
+
+            home_html = client.get("/").get_data(as_text=True)
+            self.assertIn('href="/remote"', home_html)
+            self.assertIn('href="/calendar"', home_html)
+            self.assertIn("Armory Calendar", home_html)
+
+            remote_html = client.get("/remote").get_data(as_text=True)
+            self.assertIn('href="/calendar"', remote_html)
+
+            cal_resp = client.get("/calendar")
+            self.assertEqual(cal_resp.status_code, 200)
+            cal_html = cal_resp.get_data(as_text=True)
+            self.assertIn("ARMORY CALENDAR", cal_html)
+            self.assertIn('href="/"', cal_html)
+            self.assertIn('href="/remote"', cal_html)
+
+            api_resp = client.get("/api/calendar/state")
+            self.assertEqual(api_resp.status_code, 200)
+            body = api_resp.get_json()
+            self.assertTrue(body["ok"])
+            self.assertFalse(body["hasBackup"])
+            self.assertIn("days", body)
+            self.assertIn("live", body)
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_denon_and_firetv_voice_command_suite(self) -> None:
         from server.armory_cam import house_audio as ha
 

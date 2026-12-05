@@ -115,6 +115,7 @@ WORKOUT_REMOTE_HTML = """<!doctype html>
   </div>
   <div class="head-r">
     <a class="btn sm" href="/">⚙ Config</a>
+    <a class="btn sm" href="/calendar">📅 Calendar</a>
     <a class="btn sm" href="/wallboard" target="_blank">📺 Wallboard</a>
     <a class="btn sm" href="/denon" target="_blank">🔊 Denon</a>
   </div>

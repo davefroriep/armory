@@ -98,6 +98,11 @@ except ImportError:
     from workout_remote_ui import WORKOUT_REMOTE_HTML
 
 try:
+    from .armory_calendar import ARMORY_CALENDAR_HTML, ArmoryCalendarStore
+except ImportError:
+    from armory_calendar import ARMORY_CALENDAR_HTML, ArmoryCalendarStore
+
+try:
     from .display_control import GymDisplayController, GymDisplaysConfig, parse_display_voice_command
 except ImportError:
     from display_control import GymDisplayController, GymDisplaysConfig, parse_display_voice_command
@@ -4250,6 +4255,10 @@ class ArmoryCamService:
         self._seg_dims_cache: dict[str, tuple[int, int]] = {}
         self._last_clicker_low_batt_mono: float = 0.0
         self._launch_url_fn: Callable[[str], bool] | None = None
+        self.calendar_store = ArmoryCalendarStore(
+            backup_dir=DEFAULT_DRIVE_BACKUP_BASE,
+            repo_root=Path(__file__).resolve().parents[2],
+        )
 
         self.active_session_id: str | None = None
         self.active_session_name: str = ""
@@ -14237,6 +14246,7 @@ DASHBOARD_HTML = """<!doctype html>
     </nav>
     <div class="side-foot">
       <a class="side-link" href="/remote"><span>Workout Remote</span><span>↗</span></a>
+      <a class="side-link" href="/calendar"><span>Armory Calendar</span><span>↗</span></a>
       <a class="side-link" href="/denon" target="_blank"><span>Denon Remote</span><span>↗</span></a>
       <a class="side-link" href="/wallboard" target="_blank"><span>Wallboard View</span><span>↗</span></a>
       <a class="side-link" href="/stage" target="_blank"><span>TV Stage Screen</span><span>↗</span></a>
@@ -14265,6 +14275,7 @@ DASHBOARD_HTML = """<!doctype html>
           </div>
           <div class="ctrl-row" style="margin-top:0">
             <a class="btn ok sm" href="/remote">📱 Workout Remote</a>
+            <a class="btn sm" href="/calendar">📅 Armory Calendar</a>
             <button class="btn sec sm" type="button" onclick="navigatePage('footage')">⏱ Open 14-Day Scrubber</button>
             <button class="btn sm" type="button" onclick="navigatePage('shows')">⚡ Open Show Lab</button>
           </div>
@@ -22275,7 +22286,12 @@ async function loadTapes() {
     tsState.days = Array.isArray(r.days) ? r.days : [];
     tsState.live = r.live || null;
     if (!tsState.selectedDayKey) {
-      tsState.selectedDayKey = tsState.days.length ? tsState.days[0].date : (tsState.live ? 'live' : '');
+      const qDate = new URLSearchParams(window.location.search).get('date');
+      if (qDate && tsState.days.some(d => d.date === qDate)) {
+        tsState.selectedDayKey = qDate;
+      } else {
+        tsState.selectedDayKey = tsState.days.length ? tsState.days[0].date : (tsState.live ? 'live' : '');
+      }
     } else if (tsState.selectedDayKey !== 'live' && !tsState.days.some(d => d.date === tsState.selectedDayKey)) {
       tsState.selectedDayKey = tsState.days.length ? tsState.days[0].date : (tsState.live ? 'live' : '');
     }
@@ -27981,6 +27997,41 @@ def create_app(service: ArmoryCamService) -> Flask:
         switch_tv = bool(body.get("switchTv", True)) if isinstance(body, dict) else True
         res = service.launch_workout_remote(switch_tv=switch_tv)
         return jsonify(res), (200 if res.get("ok") else 500)
+
+    @app.get("/calendar")
+    @app.get("/calendar/")
+    def armory_calendar_page() -> Response:
+        resp = Response(ARMORY_CALENDAR_HTML, mimetype="text/html; charset=utf-8")
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.get("/api/calendar/state")
+    def api_calendar_state() -> Response:
+        raw_json = service.wallboard.current_state_json()
+        with service.voice.lock:
+            sse_clients = int(service.voice.sse_clients)
+            ctx_active = bool(service.voice.context_active)
+            wb_active = bool(service.voice.wallboard_active)
+        remote_meta = {
+            "phoneConnected": sse_clients > 0,
+            "sseClients": sse_clients,
+            "contextActive": ctx_active,
+            "wallboardActive": wb_active,
+        }
+        dvr_days: list[str] = []
+        try:
+            tapes = service.list_tapes("workout")
+            dvr_days = [str(d.get("date")) for d in (tapes.get("days") or []) if d.get("date")]
+        except Exception:
+            dvr_days = []
+        payload = service.calendar_store.get_state(
+            live_wallboard=raw_json,
+            remote_meta=remote_meta,
+            dvr_days=dvr_days,
+        )
+        resp = jsonify(payload)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @app.get("/api/audio/denon/live")
     def api_audio_denon_live() -> Response:
