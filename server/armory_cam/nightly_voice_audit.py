@@ -63,6 +63,8 @@ from room_voice import (  # noqa: E402
 DEFAULT_ROOT = Path(r"S:\ArmoryCam")
 DEFAULT_BACKUP = Path(r"J:\My Drive\Backups\ArmoryFit Backup\armory-fit-latest.json")
 DEFAULT_SERVER_URL = "http://127.0.0.1:8766"
+DEFAULT_TAILNET_REPORT_BASE = "http://optiplex.tail985e99.ts.net:8766"
+DEFAULT_LAN_REPORT_BASE = "http://192.168.1.152:8766"
 DEFAULT_NTFY_SCRIPT = Path(r"C:\Users\davef\.gemini\config\skills\ntfy-alerts\scripts\send_ntfy.py")
 
 _SEG_RE = re.compile(r"^(aud|ref)_(\d+)_(\d+)\.m4a$")
@@ -96,7 +98,7 @@ _JARVIS_FUZZY_RE = re.compile(
     re.IGNORECASE,
 )
 _JARVIS_SOFT_HEY_RE = re.compile(
-    r"\bhey[\s,;:.\-]+(?:travis|service|davis|marvis|javis|garvis|jarret|jarrod)\b",
+    r"\bhey[\s,;:.\-]+(?:travis|service|davis|marvis|javis|garvis|jarret|jarrod|george)\b",
     re.IGNORECASE,
 )
 _ATLAS_FUZZY_RE = re.compile(
@@ -967,8 +969,8 @@ def dissect_ground_truth_commands(
 
     verified: list[SpokenCommand] = []
     for _ed, cmd in deduped:
-        c_i0 = max(0, int(round((cmd.offset_sec - 1.5) * SAMPLE_RATE_16K)))
-        c_i1 = min(n, int(round((cmd.offset_sec + 4.5) * SAMPLE_RATE_16K)))
+        c_i0 = max(0, int(round((cmd.offset_sec - 0.8) * SAMPLE_RATE_16K)))
+        c_i1 = min(n, int(round((cmd.offset_sec + 2.5) * SAMPLE_RATE_16K)))
         ok_unbiased, unbiased_txt = _confirm_unbiased_wake_hit(
             whisper_model,
             src_audio[c_i0:c_i1],
@@ -1861,6 +1863,35 @@ def rollback_voice_config(
 # 6. Reports, Anomaly Gate & 7:30 AM Morning Notification Delivery
 # ---------------------------------------------------------------------------
 
+def _report_slug_from_path(report_path: str | Path | None, date_str: str) -> str:
+    """Extract clean audit slug (e.g. `2026-12-04`) from `<slug>_voice_audit.md`."""
+    if report_path:
+        stem = Path(str(report_path)).stem
+        if stem.endswith("_voice_audit"):
+            stem = stem[: -len("_voice_audit")]
+        if stem:
+            return stem
+    return str(date_str or "").strip() or "latest"
+
+
+def build_audit_report_urls(
+    report_slug: str,
+    *,
+    tailnet_base: str = DEFAULT_TAILNET_REPORT_BASE,
+    lan_base: str = DEFAULT_LAN_REPORT_BASE,
+) -> tuple[str, str]:
+    """Return `(tailnet_url, lan_url)` for the mobile-first web Voice Audit viewer."""
+    clean_slug = re.sub(r"[^A-Za-z0-9_-]", "", str(report_slug or "").strip()) or "latest"
+    t_url = f"{tailnet_base.rstrip('/')}/voice-audit/{clean_slug}"
+    l_url = f"{lan_base.rstrip('/')}/voice-audit/{clean_slug}"
+    return t_url, l_url
+
+
+def _ntfy_actions_for_report(tailnet_url: str, lan_url: str) -> str:
+    """Build ntfy Actions header providing one-tap Tailnet and LAN report buttons."""
+    return f"view, Open Report, {tailnet_url}; view, Open (LAN), {lan_url}"
+
+
 def assess_audit_anomalies(
     summary: dict[str, Any],
     live_events: Sequence[dict[str, Any]] | None = None,
@@ -1921,6 +1952,253 @@ def assess_audit_anomalies(
     }
 
 
+def diagnose_audit_after_action(
+    summary: dict[str, Any],
+    live_events: Sequence[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Cross-reference missed commands and unmatched emits against `voice_events.jsonl` to produce
+    a deterministic After-Action Diagnosis and actionable Proposed Modifications."""
+    events = list(live_events or [])
+    sc = summary.get("scorecard") or {}
+    cmds = list(summary.get("commands") or [])
+    anomalies = summary.get("anomalies") or {}
+    aec_stats = anomalies.get("aecStats") or {}
+    tuning = summary.get("tuning") or {}
+
+    ducks = [ev for ev in events if ev.get("kind") == "wake_tier1"]
+    utterances = [ev for ev in events if ev.get("kind") == "utterance"]
+    manual_wakes = [ev for ev in events if ev.get("kind") in ("manual_wake", "remote_mic_wake")]
+
+    # Assign each wake_tier1 event 1-to-1 to its nearest command (same logic as match_live_events)
+    # so a subsequent command's OWW wake cannot bleed onto an earlier missed/TV candidate.
+    duck_pairs: list[tuple[int, int, int]] = []
+    for ci, c in enumerate(cmds):
+        c_ts = int(c.get("ts_ms") or 0)
+        for di, ev in enumerate(ducks):
+            dt = int(ev.get("tsMs") or 0) - c_ts
+            if -2000 <= dt <= 3500:
+                duck_pairs.append((abs(dt), ci, di))
+    duck_pairs.sort()
+    used_ci_duck: set[int] = set()
+    used_di_duck: set[int] = set()
+    duck_by_cmd: dict[int, dict[str, Any]] = {}
+    for _abs_dt, ci, di in duck_pairs:
+        if ci in used_ci_duck or di in used_di_duck:
+            continue
+        used_ci_duck.add(ci)
+        used_di_duck.add(di)
+        duck_by_cmd[ci] = ducks[di]
+
+    miss_analyses: list[dict[str, Any]] = []
+    mods: list[str] = []
+
+    def _add_mod(text: str) -> None:
+        clean = str(text or "").strip()
+        if clean and clean not in mods:
+            mods.append(clean)
+
+    likely_hallucinations = 0
+    for ci, c in enumerate(cmds):
+        if c.get("status") != "MISSED":
+            continue
+        ts_ms = int(c.get("ts_ms") or 0)
+        clock = str(c.get("clock") or "")
+        transcript = str(c.get("transcript") or "")
+        mic_db = float(c.get("mic_db") if c.get("mic_db") is not None else -99.0)
+        snr_db = float(c.get("snr_db") if c.get("snr_db") is not None else 0.0)
+        oww_peak = float(c.get("oww_peak") or 0.0)
+
+        near_duck = duck_by_cmd.get(ci)
+        near_idle = [
+            ev
+            for ev in utterances
+            if ev.get("idleDropped") and -1500 <= (_emit_ts_ms(ev) - ts_ms) <= 6000
+        ]
+        near_rescue_drops = [
+            ev
+            for ev in utterances
+            if ev.get("rescueDropped") and -500 <= (_emit_ts_ms(ev) - ts_ms) <= 6500
+        ]
+
+        ev_oww = float((near_duck or {}).get("score") or 0.0)
+        eff_oww = max(oww_peak, ev_oww)
+
+        if near_idle:
+            drop_ev = near_idle[0]
+            drop_reason = str(drop_ev.get("reason") or "idle_dropped")
+            drop_txt = str(drop_ev.get("transcript") or "").strip()
+            followup_drops = [
+                ev
+                for ev in near_rescue_drops
+                if _emit_ts_ms(ev) > _emit_ts_ms(drop_ev)
+                and (_emit_ts_ms(ev) - _emit_ts_ms(drop_ev)) <= 4500
+                and len(str(ev.get("transcript") or "").split()) <= 8
+            ]
+            if followup_drops:
+                f_txt = str(followup_drops[0].get("transcript") or "").strip()
+                category = "split_utterance_idle_drop"
+                root_cause = (
+                    f"OWW woke cleanly ({eff_oww:.3f}), but end-of-speech silence chopped the fragment "
+                    f"{drop_txt!r} -> dropped as {drop_reason}; follow-up {f_txt!r} arrived right after "
+                    f"and was dropped by Tier-2 because the mic had already disarmed."
+                )
+                proposed_fix = (
+                    "Increase post-wake end_silence_ms (390 -> 520 ms) and open a 3.0s silent local-command "
+                    "continuation window after high-confidence idle_tv_non_local drops (>= 0.72)."
+                )
+                _add_mod(
+                    "Post-wake end-silence tolerance raised (390 -> 520 ms) so mid-command pauses or self-corrections don't clip early."
+                )
+                _add_mod(
+                    "3.0s silent idle local-command continuation window after high-confidence OWW (>= 0.72) catches split follow-ups without holding TV duck."
+                )
+            else:
+                category = "command_grammar_gap_idle_drop"
+                root_cause = (
+                    f"OWW woke cleanly ({eff_oww:.3f}) and transcribed {drop_txt!r}, but no idle local rule "
+                    f"matched it so {drop_reason} silently dropped it."
+                )
+                proposed_fix = (
+                    f"Add idle local-command grammar coverage for {drop_txt!r} (e.g. bare 'resume'/'pause' when no workout is active)."
+                )
+                _add_mod(
+                    "Allow bare 'resume' / 'pause' media control when no workout is active (prevents idle_tv_non_local drops on short retries)."
+                )
+        elif eff_oww < 0.05 and snr_db < -2.0 and mic_db < -31.0:
+            likely_hallucinations += 1
+            category = "likely_tv_crosstalk_or_hallucination"
+            root_cause = (
+                f"Likely TV crosstalk / audit prompt bleed (mic {mic_db:.1f} dBFS, SNR {snr_db:.1f} dB, "
+                f"OWW peak {eff_oww:.3f}); no live wake trigger occurred."
+            )
+            proposed_fix = (
+                "Tighten audit unbiased confirmation window around each candidate slice so adjacent commands don't validate quiet TV dialogue."
+            )
+            _add_mod(
+                "Tightened audit unbiased verification window (-0.8s to +2.5s) to prevent adjacent real commands from validating TV dialogue."
+            )
+        elif eff_oww >= 0.15:
+            category = "oww_below_threshold"
+            root_cause = (
+                f"OWW peaked at {eff_oww:.3f} (below live wake threshold) and Tier-2 rescue did not emit."
+            )
+            proposed_fix = (
+                "Enroll 5-10 training reps of the missed phrasing in Wake Studio or nudge wakeThreshold down slightly if false ducks stay 0."
+            )
+            _add_mod(
+                "Add spoken reps of missed wake phrasing in Wake Studio or test a lower wakeThreshold if false ducks remain 0."
+            )
+        else:
+            category = "low_snr_or_weak_aec"
+            root_cause = (
+                f"Weak acoustic signal or heavy TV masking (mic {mic_db:.1f} dBFS, SNR {snr_db:.1f} dB, "
+                f"OWW {eff_oww:.3f})."
+            )
+            proposed_fix = (
+                "Check Denon/Line-In AEC reference level and consider ArmoryClicker push-to-talk during loud surround dialogue."
+            )
+            _add_mod(
+                "Verify Denon Line-In reference levels / ERLE headroom; use ArmoryClicker PTT during heavy TV dialogue."
+            )
+
+        miss_analyses.append(
+            {
+                "clock": clock,
+                "transcript": transcript,
+                "category": category,
+                "owwPeak": round(eff_oww, 3),
+                "micDb": round(mic_db, 1),
+                "snrDb": round(snr_db, 1),
+                "rootCause": root_cause,
+                "proposedFix": proposed_fix,
+            }
+        )
+
+    # Check if any reported "falseEmits" were actually localHandled real gym commands missed by audit Whisper
+    unmatched_emit_analyses: list[dict[str, Any]] = []
+    likely_real_false_emits = 0
+    for ev in utterances:
+        if not ev.get("emitted") or _is_synthetic_button_emit(ev):
+            continue
+        ts_ms = _emit_ts_ms(ev)
+        max_dt = 20_000 if ev.get("localHandled") else 7_500
+        if any(-3_000 <= (ts_ms - int(c.get("ts_ms") or 0)) <= max_dt for c in cmds):
+            continue
+        if _is_near_manual_wake(ev, ts_ms, manual_wakes):
+            continue
+        # Only inspect emits inside the audited workout windows
+        windows = summary.get("windows") or []
+        if windows and not any(int(w["startMs"]) - 5_000 <= ts_ms <= int(w["endMs"]) + 5_000 for w in windows):
+            continue
+        txt = str(ev.get("transcript") or "").strip()
+        if ev.get("localHandled"):
+            likely_real_false_emits += 1
+            unmatched_emit_analyses.append(
+                {
+                    "clock": _fmt_clock(ts_ms),
+                    "transcript": txt,
+                    "ackText": str(ev.get("ackText") or ""),
+                    "category": "likely_real_command_missed_by_audit",
+                    "note": "Live pipeline executed a valid local command that audit Whisper likely misheard phonetically (e.g. 'Hey George').",
+                }
+            )
+            _add_mod(
+                "Expanded audit fuzzy wake matcher (e.g. 'Hey George' + gym command hint) so real local-handled commands aren't miscounted as false emits."
+            )
+        else:
+            unmatched_emit_analyses.append(
+                {
+                    "clock": _fmt_clock(ts_ms),
+                    "transcript": txt,
+                    "ackText": str(ev.get("ackText") or ""),
+                    "category": "genuine_false_emit",
+                    "note": "Non-local utterance emitted without a matching spoken wake command in audit ground truth.",
+                }
+            )
+            _add_mod(
+                "Review unmatched false emit transcript and tighten idle-TV / rescue confirmation filters if recurring."
+            )
+
+    if aec_stats.get("count", 0) >= 20 and float(aec_stats.get("lineInMedianDb", -99.0)) < -50.0 and float(aec_stats.get("erleP90Db", 0.0)) < 8.0:
+        _add_mod(
+            f"Weak Line-In AEC reference (median {aec_stats.get('lineInMedianDb', -99.0):.1f} dB, p90 ERLE {aec_stats.get('erleP90Db', 0.0):.1f} dB): verify Denon Zone2/Pre-Out feed level."
+        )
+
+    if tuning.get("recommendedDelta"):
+        _add_mod(f"Consider bounded config tune: {json.dumps(tuning.get('recommendedDelta'))} ({tuning.get('reason', '')}).")
+
+    raw_total = int(sc.get("totalCommands") or 0)
+    raw_landed = int(sc.get("landed") or 0)
+    raw_false_emits = int(sc.get("falseEmits") or 0)
+    adj_total = max(0, raw_total - likely_hallucinations + likely_real_false_emits)
+    adj_landed = raw_landed + likely_real_false_emits
+    adj_false_emits = max(0, raw_false_emits - likely_real_false_emits)
+    adj_rate = round((adj_landed / adj_total) * 100.0, 1) if adj_total else 100.0
+
+    if not mods and int(sc.get("missed") or 0) == 0 and raw_false_emits == 0 and int(sc.get("falseDucks") or 0) == 0:
+        headline = "Clean night — 100% of spoken wake commands landed with zero false ducks or false emits."
+    else:
+        headline = (
+            f"Verified catch rate {adj_landed}/{adj_total} ({adj_rate:.1f}%) after excluding "
+            f"{likely_hallucinations} likely TV hallucination(s) and crediting {likely_real_false_emits} local-handled emit(s)."
+        )
+
+    return {
+        "headline": headline,
+        "missAnalyses": miss_analyses,
+        "unmatchedEmitAnalyses": unmatched_emit_analyses,
+        "proposedModifications": mods,
+        "adjustedScorecard": {
+            "realCommandsTotal": adj_total,
+            "realCommandsLanded": adj_landed,
+            "realHitRatePct": adj_rate,
+            "excludedHallucinations": likely_hallucinations,
+            "creditedLocalEmits": likely_real_false_emits,
+            "trueFalseEmits": adj_false_emits,
+        },
+    }
+
+
 def apply_pending_tune(
     root_dir: Path = DEFAULT_ROOT,
     server_url: str = DEFAULT_SERVER_URL,
@@ -1974,6 +2252,8 @@ def set_review_verdict(
 
     date_str = str(review_data.get("date") or _default_target_date())
     report_path = str(review_data.get("reportMd") or (audits_dir / f"{date_str}_voice_audit.md"))
+    report_slug = _report_slug_from_path(report_path, date_str)
+    tailnet_url, lan_url = build_audit_report_urls(report_slug)
 
     payload: dict[str, Any] = {}
     if notify_path.is_file():
@@ -1982,15 +2262,18 @@ def set_review_verdict(
         except Exception:
             payload = {}
 
+    clean_body = re.sub(r"\n?Report:\s*\S+\.md\s*$", "", verdict_body.strip(), flags=re.IGNORECASE).strip()
     payload.update(
         {
             "date": payload.get("date") or date_str,
             "queuedAt": payload.get("queuedAt") or datetime.now().isoformat(timespec="seconds"),
             "reviewedAt": datetime.now().isoformat(timespec="seconds"),
             "title": verdict_title.strip(),
-            "message": verdict_body.strip(),
+            "message": clean_body,
             "tags": (verdict_tags or "microphone,white_check_mark").strip(),
             "priority": payload.get("priority") or "default",
+            "clickUrl": payload.get("clickUrl") or tailnet_url,
+            "actions": payload.get("actions") or _ntfy_actions_for_report(tailnet_url, lan_url),
             "reportPath": payload.get("reportPath") or report_path,
         }
     )
@@ -2105,6 +2388,34 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
             )
         lines.append("")
 
+    after_action = summary.get("afterAction") or {}
+    miss_analyses = list(after_action.get("missAnalyses") or [])
+    unmatched_emits = list(after_action.get("unmatchedEmitAnalyses") or [])
+    proposed_mods = list(after_action.get("proposedModifications") or [])
+    if after_action or miss_analyses or proposed_mods:
+        lines += [
+            "## After-Action Diagnosis & Proposed Modifications",
+            "",
+        ]
+        if after_action.get("headline"):
+            lines.append(f"- **Summary:** {after_action['headline']}")
+        for m in miss_analyses:
+            lines.append(
+                f"- **Miss `{m.get('clock', '')}` (`{m.get('category', '')}`):** {m.get('rootCause', '')} "
+                f"*Fix:* {m.get('proposedFix', '')}"
+            )
+        for u in unmatched_emits:
+            lines.append(
+                f"- **Unmatched Emit `{u.get('clock', '')}` (`{u.get('category', '')}`):** "
+                f"`{u.get('transcript', '')}` — {u.get('note', '')}"
+            )
+        if proposed_mods:
+            lines.append("")
+            lines.append("### Proposed Modifications")
+            for idx, mod in enumerate(proposed_mods, 1):
+                lines.append(f"{idx}. {mod}")
+        lines.append("")
+
     # Missed commands callout
     missed_cmds = [c for c in cmds if c.get("status") == "MISSED"]
     if missed_cmds:
@@ -2161,11 +2472,19 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
 
 
 def build_morning_ntfy_payload(summary: dict[str, Any], md_path: Path) -> dict[str, str]:
-    """Compose a concise mobile push digest for 07:30 AM delivery."""
+    """Compose a concise mobile push digest with clickable web After-Action Report links (never bare `.md`)."""
     date_str = summary["date"]
     sc = summary["scorecard"]
     tuning = summary.get("tuning") or {}
+    after_action = summary.get("afterAction") or {}
+    adj = after_action.get("adjustedScorecard") or {}
+    miss_analyses = list(after_action.get("missAnalyses") or [])
+    proposed_mods = list(after_action.get("proposedModifications") or [])
     missed_cmds = [c for c in summary.get("commands") or [] if c.get("status") == "MISSED"]
+
+    report_slug = _report_slug_from_path(md_path, date_str)
+    tailnet_url, lan_url = build_audit_report_urls(report_slug)
+    actions_hdr = _ntfy_actions_for_report(tailnet_url, lan_url)
 
     extra_bits: list[str] = []
     if int(sc.get("btButtonEmits") or 0) > 0:
@@ -2180,15 +2499,24 @@ def build_morning_ntfy_payload(summary: dict[str, Any], md_path: Path) -> dict[s
             f"No wake-word commands found — False ducks/emits: {sc['falseDucks']}/{sc['falseEmits']}{extra_suffix}."
         ]
     else:
-        title = f"Armory Voice Audit ({date_str}): {sc['landed']}/{sc['totalCommands']} ({sc['hitRatePct']:.0f}%)"
+        disp_landed = int(adj.get("realCommandsLanded", sc["landed"])) if adj else int(sc["landed"])
+        disp_total = int(adj.get("realCommandsTotal", sc["totalCommands"])) if adj else int(sc["totalCommands"])
+        disp_pct = float(adj.get("realHitRatePct", sc["hitRatePct"])) if adj else float(sc["hitRatePct"])
+        disp_fe = int(adj.get("trueFalseEmits", sc["falseEmits"])) if adj else int(sc["falseEmits"])
+        title = f"Armory Voice Audit ({date_str}): {disp_landed}/{disp_total} ({disp_pct:.0f}%)"
         parts = [
-            f"Landed {sc['landed']}/{sc['totalCommands']} ({sc['hitRatePct']:.1f}%) — "
+            f"Landed {disp_landed}/{disp_total} ({disp_pct:.1f}%) — "
             f"Tier-1 duck: {sc['tier1Hits']}, Tier-2 rescue: {sc['tier2Hits']}, "
-            f"Missed: {sc['missed']}, False ducks/emits: {sc['falseDucks']}/{sc['falseEmits']}{extra_suffix}."
+            f"False ducks/emits: {sc['falseDucks']}/{disp_fe}{extra_suffix}."
         ]
-    if missed_cmds:
+    if miss_analyses:
+        diag_txt = "; ".join(f"{m['clock']} ({m['category']})" for m in miss_analyses[:3])
+        parts.append(f"Miss causes: {diag_txt}")
+    elif missed_cmds:
         m_txt = "; ".join(f"{c['clock']} '{c['transcript'][:42]}' ({c['mic_db']:.0f} dB)" for c in missed_cmds[:3])
         parts.append(f"Missed: {m_txt}")
+    if proposed_mods:
+        parts.append(f"Proposed fix: {proposed_mods[0]}")
     if tuning.get("applied"):
         parts.append(f"Auto-tuned: {json.dumps(tuning.get('delta', {}))} (rollback saved).")
     elif tuning.get("proposed") and tuning.get("recommendedDelta"):
@@ -2205,9 +2533,9 @@ def build_morning_ntfy_payload(summary: dict[str, Any], md_path: Path) -> dict[s
         )
         if alt_best is not None:
             parts.append(f"Tip: {alt_best['wake_model']} scored {alt_best['score']:.1f} vs {summary['baselineSweep']['score']:.1f}.")
-        else:
+        elif not proposed_mods:
             parts.append("Settings unchanged (already optimal).")
-    parts.append(f"Report: {md_path.name}")
+    parts.append("Tap notification or buttons below to open full After-Action Report.")
 
     tags = "white_check_mark,microphone" if sc["missed"] == 0 and sc["falseEmits"] == 0 else "microphone,bar_chart"
     priority = "default"
@@ -2218,6 +2546,8 @@ def build_morning_ntfy_payload(summary: dict[str, Any], md_path: Path) -> dict[s
         "message": "\n".join(parts),
         "tags": tags,
         "priority": priority,
+        "clickUrl": tailnet_url,
+        "actions": actions_hdr,
         "reportPath": str(md_path),
     }
 
@@ -2240,6 +2570,11 @@ def deliver_pending_notification(
     if not Path(ntfy_script).is_file():
         raise FileNotFoundError(f"ntfy script not found: {ntfy_script}")
 
+    report_slug = _report_slug_from_path(payload.get("reportPath"), str(payload.get("date") or ""))
+    tailnet_url, lan_url = build_audit_report_urls(report_slug)
+    click_url = str(payload.get("clickUrl") or tailnet_url).strip()
+    actions_hdr = str(payload.get("actions") or _ntfy_actions_for_report(tailnet_url, lan_url)).strip()
+
     cmd = [
         sys.executable,
         str(ntfy_script),
@@ -2252,6 +2587,10 @@ def deliver_pending_notification(
         "--tags",
         str(payload.get("tags") or "microphone"),
     ]
+    if click_url:
+        cmd.extend(["--url", click_url])
+    if actions_hdr:
+        cmd.extend(["--actions", actions_hdr])
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
     if res.returncode != 0:
         raise RuntimeError(f"send_ntfy.py failed (rc={res.returncode}): {res.stderr or res.stdout}")
@@ -2566,6 +2905,7 @@ def run_audit(
     }
     anomaly_info = assess_audit_anomalies(summary, live_events)
     summary["anomalies"] = anomaly_info
+    summary["afterAction"] = diagnose_audit_after_action(summary, live_events)
 
     md_path = audits_dir / f"{report_slug}_voice_audit.md"
     json_path = audits_dir / f"{report_slug}_voice_audit.json"

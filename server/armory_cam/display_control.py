@@ -837,7 +837,12 @@ def _extract_vol_delta(raw: str, default: float = 3.0) -> str:
     return _fmt_vol_num(default)
 
 
-def parse_display_voice_command(transcript: str, wake_word: str = "armory") -> dict[str, Any] | None:
+def parse_display_voice_command(
+    transcript: str,
+    wake_word: str = "armory",
+    *,
+    workout_active: bool = False,
+) -> dict[str, Any] | None:
     """Parse natural-language TV, Wallboard, SmartSpin, Denon, Fire TV Cube, and Open/Close Gym commands."""
     cmd = _strip_wake_prefix(transcript, wake_word=wake_word)
     if not cmd:
@@ -893,7 +898,11 @@ def parse_display_voice_command(transcript: str, wake_word: str = "armory") -> d
                     "action": f"play:{query_txt}",
                     "speech": f"Playing {query_txt}",
                 }
-        if re.search(r"\b(?:pause|stop)\s+(?:the\s+|this\s+)?(?:music|song|track|tunes)\b", cmd):
+        if re.search(
+            r"\b(?:pause|stop)\s+(?:the\s+|this\s+)?(?:music|song|track|tunes)\b"
+            + (r"|^(?:please\s+)?pause(?:\s+it)?(?:\s+(?:now|please))?$" if not workout_active else ""),
+            cmd,
+        ):
             return {"target": "music", "targets": ["music"], "action": "pause", "speech": "Music paused"}
         if not re.search(r"\b(?:workout|exercise|set|timer|rest)\b", cmd):
             if re.search(
@@ -905,6 +914,8 @@ def parse_display_voice_command(transcript: str, wake_word: str = "armory") -> d
                 return {"target": "music", "targets": ["music"], "action": "pause", "speech": "Paused"}
             if re.search(r"\b(?:resume|unpause|continue)\s+(?:the\s+|this\s+)?(?:music|song|track|tunes)\b", cmd):
                 return {"target": "music", "targets": ["music"], "action": "resume", "speech": "Resuming music"}
+            if not workout_active and re.search(r"^(?:please\s+)?resume(?:\s+it)?(?:\s+(?:now|please))?$", cmd):
+                return {"target": "music", "targets": ["music"], "action": "resume", "speech": "Resuming"}
             if re.search(
                 r"^(?:please\s+)?(?:unpause(?:\s+(?:it|(?:the\s+)?(?:tv|fire\s*tv(?:\s+cube)?|cube|show|movie)))?"
                 r"|(?:resume|continue)\s+(?:the\s+|this\s+)?(?:tv|fire\s*tv(?:\s+cube)?|cube|show|movie)"

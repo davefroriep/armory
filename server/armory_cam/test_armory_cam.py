@@ -12930,6 +12930,289 @@ class ArmoryCamTests(unittest.TestCase):
                 svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_idle_continuation_window_bare_resume_and_voice_audit_web_viewer(self) -> None:
+        from unittest import mock
+        import display_control as dc
+        import nightly_voice_audit as nva
+        import room_voice as rv
+
+        # 1. Bare "resume" / "pause" match when idle (workout_active=False), never when workout_active=True
+        r_idle_res = dc.parse_display_voice_command("Hey Jarvis, resume.", wake_word="hey jarvis", workout_active=False)
+        self.assertIsNotNone(r_idle_res)
+        self.assertEqual((r_idle_res["target"], r_idle_res["action"]), ("music", "resume"))
+
+        r_idle_pause = dc.parse_display_voice_command("Hey Jarvis, pause", wake_word="hey jarvis", workout_active=False)
+        self.assertIsNotNone(r_idle_pause)
+        self.assertEqual((r_idle_pause["target"], r_idle_pause["action"]), ("music", "pause"))
+
+        self.assertIsNone(dc.parse_display_voice_command("Hey Jarvis, resume.", wake_word="hey jarvis", workout_active=True))
+        self.assertIsNone(dc.parse_display_voice_command("Hey Jarvis, pause", wake_word="hey jarvis", workout_active=True))
+
+        # 2. RoomVoiceService 3.0s silent idle local-command continuation window
+        duck_events: list[str] = []
+        spoken: list[str] = []
+        local_calls: list[str] = []
+
+        def _local_cmd(txt: str) -> dict[str, Any]:
+            if "close the gym" in txt.lower():
+                local_calls.append(txt)
+                return {"handled": True, "speech": "Gym closed", "ackText": "✓ Gym closed"}
+            return {"handled": False}
+
+        svc_v = rv.RoomVoiceService(
+            config=rv.RoomVoiceConfig(
+                wake_word="hey jarvis",
+                wake_engine="openwakeword",
+                wake_threshold=0.46,
+                speaker_readback=True,
+                aec_enabled=True,
+            ),
+            speak_fn=lambda txt: (spoken.append(txt), True)[1],
+            on_fallback_transcript=lambda _txt: False,
+            local_command_handler=_local_cmd,
+            wake_duck_callbacks={
+                "begin": lambda: (duck_events.append("begin"), {"ducked": True, "dropDb": 1.0, "fromDb": -30.0, "toDb": -31.0})[1],
+                "end": lambda: duck_events.append("end"),
+            },
+            allow_hardware_audio=False,
+        )
+        svc_v.context_active = False
+        svc_v.wallboard_active = False
+        svc_v._wake_duck_held = True
+
+        # High-confidence OWW fragment ("Hey Jarvis, turn off.") drops as idle_tv_non_local and releases duck immediately
+        r_frag = svc_v._emit_transcript(
+            "Hey Jarvis, turn off.",
+            latency_ms=140,
+            from_oww=True,
+            oww_score=0.985,
+            aec_active_at_wake=True,
+        )
+        self.assertFalse(r_frag["emitted"])
+        self.assertTrue(r_frag.get("idleDropped"))
+        for _ in range(20):
+            if "end" in duck_events:
+                break
+            time.sleep(0.02)
+        self.assertIn("end", duck_events)
+        self.assertGreater(svc_v._idle_local_grace_until_ms, int(time.time() * 1000) + 1500)
+
+        # TV chatter during the 3s continuation window is dropped 100% silently (zero speech, keeps window alive)
+        r_tv = svc_v._emit_transcript("you think?", latency_ms=110, from_rescue=True, rescue_score=0.99)
+        self.assertFalse(r_tv["emitted"])
+        self.assertTrue(r_tv.get("rescueDropped"))
+        self.assertEqual(spoken, [])
+        self.assertEqual(local_calls, [])
+
+        # Real follow-up local command ("close the gym") within 3s executes cleanly without SSE/App-not-connected
+        r_follow = svc_v._emit_transcript("close the gym", latency_ms=120, from_rescue=True, rescue_score=0.99)
+        self.assertTrue(r_follow["emitted"])
+        self.assertTrue(r_follow.get("localHandled"))
+        self.assertEqual(local_calls, ["Hey Jarvis, close the gym"])
+        self.assertEqual(spoken, ["Gym closed"])
+        self.assertEqual(svc_v._idle_local_grace_until_ms, 0)
+
+        # 3. Audit ground truth fuzzy match ("Hey, George, open the gym") + After-Action diagnosis + ntfy payload (no .md)
+        self.assertEqual(
+            nva.extract_wake_phrase_hits("Hey, George, open the gym.", wake_words=["hey jarvis"]),
+            (True, "open the gym"),
+        )
+        self.assertEqual(
+            nva.extract_wake_phrase_hits("Hey George, how are you doing?", wake_words=["hey jarvis"])[0],
+            False,
+        )
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_audit_web_"))
+        try:
+            audits_dir = tmp / "audits"
+            logs_dir = tmp / "logs"
+            audits_dir.mkdir(parents=True, exist_ok=True)
+            logs_dir.mkdir(parents=True, exist_ok=True)
+
+            base_ts = 1_796_438_719_337
+            events = [
+                {"kind": "wake_tier1", "tsMs": base_ts + 980, "score": 0.985, "threshold": 0.55, "ducked": True},
+                {
+                    "kind": "utterance",
+                    "tier": "tier1_oww",
+                    "source": "mic",
+                    "utteranceTsMs": base_ts + 2596,
+                    "tsMs": base_ts + 2598,
+                    "emitted": False,
+                    "idleDropped": True,
+                    "reason": "idle_tv_non_local",
+                    "transcript": "Hey Jarvis, turn off.",
+                    "owwScore": 0.985,
+                },
+                {
+                    "kind": "utterance",
+                    "tier": "tier2_rescue",
+                    "source": "mic",
+                    "utteranceTsMs": base_ts + 3511,
+                    "tsMs": base_ts + 3511,
+                    "emitted": False,
+                    "rescueDropped": True,
+                    "transcript": "close the gym",
+                    "rescueScore": 0.99,
+                },
+                {
+                    "kind": "utterance",
+                    "tier": "tier2_rescue",
+                    "source": "mic",
+                    "utteranceTsMs": base_ts - 4_331_699,
+                    "tsMs": base_ts - 4_320_941,
+                    "emitted": True,
+                    "localHandled": True,
+                    "transcript": "Hey Jarvis, open the gym.",
+                    "ackText": "✓ Gym opened",
+                },
+            ]
+            (logs_dir / "voice_events.jsonl").write_text(
+                "\n".join(json.dumps(e) for e in events) + "\n",
+                encoding="utf-8",
+            )
+            summary = {
+                "skipped": False,
+                "date": "2026-12-04",
+                "generatedAt": "2026-12-05T04:23:28",
+                "elapsedSec": 12.3,
+                "whisperModel": "medium.en",
+                "whisperDevice": "cuda/int8_float16",
+                "wakeWords": ["hey jarvis"],
+                "audioMinutes": 10.0,
+                "refCoveragePct": 80.0,
+                "windows": [{"startMs": base_ts - 5_000_000, "endMs": base_ts + 60_000}],
+                "scorecard": {
+                    "source": "voice_events.jsonl",
+                    "totalCommands": 2,
+                    "landed": 0,
+                    "tier1Hits": 0,
+                    "tier2Hits": 0,
+                    "missed": 2,
+                    "falseDucks": 0,
+                    "falseEmits": 1,
+                    "btButtonEmits": 0,
+                    "manualWakeEmits": 0,
+                    "hitRatePct": 0.0,
+                    "tier1RatePct": 0.0,
+                    "score": -70.0,
+                },
+                "baselineSweep": {
+                    "label": "hey_jarvis_v0.1 thr=0.46",
+                    "score": -70.0,
+                    "landed": 0,
+                    "total_commands": 2,
+                    "tier1_hits": 0,
+                    "false_ducks": 0,
+                    "false_emits": 1,
+                },
+                "leaderboard": [],
+                "commands": [
+                    {
+                        "offset_sec": 100.0,
+                        "ts_ms": base_ts,
+                        "clock": "21:45:19",
+                        "transcript": "Hey Jarvis, turn off, close the gym.",
+                        "mic_db": -23.8,
+                        "bg_db": -37.4,
+                        "ref_db": -54.3,
+                        "snr_db": 13.6,
+                        "oww_peak": 0.985,
+                        "status": "MISSED",
+                    },
+                    {
+                        "offset_sec": 105.6,
+                        "ts_ms": base_ts + 5660,
+                        "clock": "21:45:24",
+                        "transcript": "Hey Jarvis, close the gym. Wow.",
+                        "mic_db": -33.6,
+                        "bg_db": -30.0,
+                        "ref_db": -56.0,
+                        "snr_db": -3.6,
+                        "oww_peak": 0.001,
+                        "status": "MISSED",
+                    },
+                ],
+                "tuning": {"applied": False, "proposed": False, "reason": "Optimal", "recommendedDelta": {}},
+                "anomalies": {"needsReview": True, "reasons": ["2 missed"], "aecStats": {"count": 25, "lineInMedianDb": -53.2, "erleMedianDb": 4.1, "erleP90Db": 8.8}},
+            }
+            aa = nva.diagnose_audit_after_action(summary, events)
+            summary["afterAction"] = aa
+            self.assertEqual(aa["missAnalyses"][0]["category"], "split_utterance_idle_drop")
+            self.assertEqual(aa["missAnalyses"][1]["category"], "likely_tv_crosstalk_or_hallucination")
+            self.assertEqual(aa["unmatchedEmitAnalyses"][0]["category"], "likely_real_command_missed_by_audit")
+            self.assertGreaterEqual(len(aa["proposedModifications"]), 3)
+            self.assertEqual(aa["adjustedScorecard"]["realCommandsTotal"], 2)
+            self.assertEqual(aa["adjustedScorecard"]["realCommandsLanded"], 1)
+            self.assertEqual(aa["adjustedScorecard"]["trueFalseEmits"], 0)
+
+            md_p = audits_dir / "2026-12-04_voice_audit.md"
+            md_p.write_text(nva.render_markdown_report(summary), encoding="utf-8")
+            # Write JSON WITHOUT afterAction to verify API dynamically synthesizes it on demand
+            legacy_summary = {k: v for k, v in summary.items() if k != "afterAction"}
+            (audits_dir / "2026-12-04_voice_audit.json").write_text(json.dumps(legacy_summary), encoding="utf-8")
+            (audits_dir / "reviewed_2026-12-04.json").write_text(
+                json.dumps({"date": "2026-12-04", "reviewed": True, "reviewedAt": "2026-12-05T07:20:00", "verdictTitle": "Verified 1/2", "verdictBody": "Split utterance fixed."}),
+                encoding="utf-8",
+            )
+
+            ntfy_payload = nva.build_morning_ntfy_payload(summary, md_p)
+            self.assertNotIn(".md", ntfy_payload["message"])
+            self.assertNotIn(".md", ntfy_payload["title"])
+            self.assertEqual(ntfy_payload["clickUrl"], "http://optiplex.tail985e99.ts.net:8766/voice-audit/2026-12-04")
+            self.assertIn("http://192.168.1.152:8766/voice-audit/2026-12-04", ntfy_payload["actions"])
+
+            (audits_dir / "pending_morning_notify.json").write_text(json.dumps(ntfy_payload), encoding="utf-8")
+            fake_ntfy = tmp / "send_ntfy.py"
+            fake_ntfy.write_text("# stub", encoding="utf-8")
+            with mock.patch.object(nva.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="ok", stderr="")) as m_run:
+                deliv = nva.deliver_pending_notification(root_dir=tmp, ntfy_script=fake_ntfy)
+            self.assertTrue(deliv["sent"])
+            passed_cmd = m_run.call_args[0][0]
+            self.assertIn("--url", passed_cmd)
+            self.assertIn(ntfy_payload["clickUrl"], passed_cmd)
+            self.assertIn("--actions", passed_cmd)
+            self.assertIn(ntfy_payload["actions"], passed_cmd)
+
+            # 4. Flask Voice Audit Viewer & API routes
+            svc = ac.ArmoryCamService(
+                root_dir=tmp,
+                ntfy_topic="TestTopic",
+                voice_autostart=False,
+                share_publish_enabled=False,
+            )
+            try:
+                app = ac.create_app(svc)
+                client = app.test_client()
+
+                r_html = client.get("/voice-audit/2026-12-04")
+                self.assertEqual(r_html.status_code, 200)
+                self.assertIn(b"Armory Voice After-Action Report", r_html.data)
+
+                r_list = client.get("/api/voice/audits")
+                self.assertEqual(r_list.status_code, 200)
+                aud_list = r_list.get_json()["audits"]
+                self.assertEqual(len(aud_list), 1)
+                self.assertEqual(aud_list[0]["slug"], "2026-12-04")
+                self.assertTrue(aud_list[0]["reviewed"])
+
+                r_det = client.get("/api/voice/audits/2026-12-04")
+                self.assertEqual(r_det.status_code, 200)
+                det = r_det.get_json()
+                self.assertTrue(det["ok"])
+                self.assertEqual(det["review"]["verdictTitle"], "Verified 1/2")
+                self.assertEqual(det["summary"]["afterAction"]["missAnalyses"][0]["category"], "split_utterance_idle_drop")
+                self.assertIn("After-Action Diagnosis", det["markdown"])
+
+                # Path traversal / bad slug rejected
+                self.assertEqual(client.get("/api/voice/audits/bad.slug!").status_code, 400)
+                self.assertEqual(client.get("/voice-audit/bad.slug!").status_code, 400)
+                self.assertEqual(client.get("/api/voice/audits/2026-99-99").status_code, 404)
+            finally:
+                svc.stop_background()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

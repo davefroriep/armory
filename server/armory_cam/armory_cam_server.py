@@ -12518,7 +12518,11 @@ class ArmoryCamService:
                 "ackText": "🌙 Clicker sleeping",
             }
 
-        parsed = parse_display_voice_command(transcript, wake_word=self.voice.cfg.wake_word)
+        parsed = parse_display_voice_command(
+            transcript,
+            wake_word=self.voice.cfg.wake_word,
+            workout_active=bool(self.voice.context_active or self.voice.wallboard_active),
+        )
         if parsed:
             targets = parsed.get("targets") or [parsed["target"]]
             if parsed["target"] == "multi" and isinstance(targets, list) and len(targets) > 1:
@@ -15449,6 +15453,7 @@ DASHBOARD_HTML = """<!doctype html>
           <div class="ctrl-row" style="margin-top:10px">
             <button class="btn" id="vxSaveBtn" type="button">Save Voice</button>
             <a class="btn ok" id="vxAuditionLink" href="/voice-auditions" target="_blank" style="text-decoration:none">🎧 Audition Atlas Voices</a>
+            <a class="btn sec" id="vxAuditLink" href="/voice-audit" target="_blank" style="text-decoration:none">📊 Voice Audits</a>
             <button class="btn sec" id="vxTestBtn" type="button">Test Mic (60s)</button>
             <button class="btn sec" id="vxSpeakBtn" type="button">Test Speaker</button>
             <button class="btn sec" id="vxInjectBtn" type="button">Send &ldquo;Armory check&rdquo;</button>
@@ -26639,6 +26644,295 @@ document.addEventListener('click', (ev) => {
 """
 
 
+_VOICE_AUDIT_SLUG_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
+
+
+def _import_voice_audit_mod():
+    try:
+        import nightly_voice_audit as nva  # type: ignore
+        return nva
+    except ImportError:
+        from . import nightly_voice_audit as nva  # type: ignore
+        return nva
+
+
+_VOICE_AUDIT_HTML = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Armory Voice Audit — After-Action Report</title>
+<style>
+  :root{
+    --bg:#09101c;--card:#111a2d;--card2:#0d1524;--line:#22324e;--fg:#e2e8f0;--mut:#94a3b8;
+    --acc:#38bdf8;--ok:#22c55e;--warn:#f59e0b;--bad:#ef4444;--purp:#a78bfa;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:14px}
+  .wrap{max-width:1080px;margin:0 auto}
+  .top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+  h1{margin:0;font-size:21px;letter-spacing:-.01em}
+  .sub{color:var(--mut);font-size:12.5px;margin-top:3px}
+  .nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  select,.btn{background:#16233b;color:var(--fg);border:1px solid var(--line);border-radius:9px;padding:8px 11px;font:600 13px/1.2 inherit;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
+  select{max-width:260px}
+  .btn:hover{background:#1f3152}
+  .pill{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:999px;font-size:11.5px;font-weight:700;border:1px solid var(--line);background:#172338;color:#cbd5e1}
+  .pill.ok{background:rgba(34,197,94,.16);border-color:rgba(34,197,94,.5);color:#86efac}
+  .pill.warn{background:rgba(245,158,11,.16);border-color:rgba(245,158,11,.5);color:#fcd34d}
+  .pill.bad{background:rgba(239,68,68,.16);border-color:rgba(239,68,68,.5);color:#fca5a5}
+  .pill.acc{background:rgba(56,189,248,.15);border-color:rgba(56,189,248,.45);color:#7dd3fc}
+  .banner{background:linear-gradient(135deg,rgba(34,197,94,.12),rgba(56,189,248,.08));border:1px solid rgba(34,197,94,.42);border-radius:12px;padding:12px 14px;margin-bottom:14px}
+  .banner.warn{background:linear-gradient(135deg,rgba(245,158,11,.13),rgba(239,68,68,.08));border-color:rgba(245,158,11,.45)}
+  .banner-title{font-weight:800;font-size:14px;margin-bottom:4px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+  .banner-body{font-size:13px;color:#dbeafe;white-space:pre-line}
+  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px;margin-bottom:14px}
+  .kpi{background:var(--card);border:1px solid var(--line);border-radius:11px;padding:11px 12px}
+  .kpi .lbl{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);font-weight:700}
+  .kpi .val{font-size:21px;font-weight:800;margin-top:3px}
+  .kpi .hint{font-size:11.5px;color:var(--mut);margin-top:2px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:14px}
+  .card h2{margin:0 0 10px;font-size:15.5px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+  .diag-list{display:flex;flex-direction:column;gap:10px}
+  .diag-item{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:11px 12px}
+  .diag-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:5px}
+  .diag-cmd{font-weight:700;font-size:13.5px;color:#f8fafc}
+  .diag-txt{font-size:13px;color:#cbd5e1;margin:4px 0}
+  .diag-fix{font-size:12.5px;color:#86efac;background:rgba(34,197,94,.08);border-left:3px solid var(--ok);padding:6px 9px;border-radius:0 7px 7px 0;margin-top:6px}
+  .mod-list{margin:0;padding-left:18px;display:flex;flex-direction:column;gap:7px}
+  .mod-list li{color:#e2e8f0;font-size:13px}
+  .tbl-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+  table{width:100%;border-collapse:collapse;font-size:12.5px}
+  th,td{text-align:left;padding:8px 9px;border-bottom:1px solid rgba(34,50,78,.7);vertical-align:top}
+  th{color:var(--mut);font-size:11px;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap}
+  td.mono,th.mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+  .cmd-cards{display:none;flex-direction:column;gap:8px}
+  .cmd-card{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:10px 11px}
+  .cmd-card .row1{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}
+  .cmd-card .meta{font-size:11.5px;color:var(--mut);margin-top:4px}
+  details summary{cursor:pointer;font-weight:700;font-size:14px;color:var(--fg);user-select:none}
+  pre{background:#070c16;border:1px solid var(--line);border-radius:9px;padding:11px;overflow-x:auto;font-size:12px;line-height:1.45;color:#cbd5e1;white-space:pre-wrap;word-break:break-word;margin:10px 0 0}
+  .empty{padding:28px;text-align:center;color:var(--mut)}
+  @media (max-width:680px){
+    body{padding:11px}
+    .tbl-wrap.cmds-desktop{display:none}
+    .cmd-cards{display:flex}
+    select{max-width:100%;width:100%}
+    .nav{width:100%}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div>
+      <h1>📊 Armory Voice After-Action Report</h1>
+      <div class="sub" id="metaLine">Loading overnight audit…</div>
+    </div>
+    <div class="nav">
+      <select id="reportSelect" aria-label="Select audit report"></select>
+      <a class="btn" href="/">🏠 Hub</a>
+    </div>
+  </div>
+  <div id="content"><div class="card empty">Loading audit data…</div></div>
+</div>
+<script>
+const sel = document.getElementById('reportSelect');
+const metaEl = document.getElementById('metaLine');
+const contentEl = document.getElementById('content');
+
+function esc(s){
+  return String(s == null ? '' : s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+
+function statusPill(st){
+  const u = String(st || '').toUpperCase();
+  if (u.includes('TIER-1')) return `<span class="pill ok">${esc(st)}</span>`;
+  if (u.includes('TIER-2') || u.includes('RESCUED')) return `<span class="pill acc">${esc(st)}</span>`;
+  if (u.includes('MISS')) return `<span class="pill bad">${esc(st)}</span>`;
+  return `<span class="pill">${esc(st)}</span>`;
+}
+
+function catLabel(cat){
+  const map = {
+    split_utterance_idle_drop: ['Split Utterance / Idle Drop', 'warn'],
+    command_grammar_gap_idle_drop: ['Grammar Gap / Idle Drop', 'warn'],
+    likely_tv_crosstalk_or_hallucination: ['Likely TV / Audit Hallucination', 'acc'],
+    oww_below_threshold: ['OWW Below Threshold', 'warn'],
+    low_snr_or_weak_aec: ['Low SNR / Acoustic Masking', 'bad'],
+    likely_real_command_missed_by_audit: ['Real Command (Audit Misheard)', 'ok'],
+    genuine_false_emit: ['False Emit', 'bad'],
+  };
+  const pair = map[cat] || [cat || 'Observation', ''];
+  return `<span class="pill ${pair[1]}">${esc(pair[0])}</span>`;
+}
+
+function initialSlug(){
+  const parts = location.pathname.replace(/\\/+$/, '').split('/');
+  if (parts.length >= 3 && parts[1] === 'voice-audit' && parts[2]) return decodeURIComponent(parts[2]);
+  return '';
+}
+
+function renderReport(data){
+  const s = data.summary || {};
+  const sc = s.scorecard || {};
+  const aa = s.afterAction || {};
+  const adj = aa.adjustedScorecard || {};
+  const rev = data.review || null;
+  const anom = s.anomalies || {};
+  const aec = anom.aecStats || {};
+  const cmds = Array.isArray(s.commands) ? s.commands : [];
+  const lb = Array.isArray(s.leaderboard) ? s.leaderboard.slice(0, 10) : [];
+  const missA = Array.isArray(aa.missAnalyses) ? aa.missAnalyses : [];
+  const emitA = Array.isArray(aa.unmatchedEmitAnalyses) ? aa.unmatchedEmitAnalyses : [];
+  const mods = Array.isArray(aa.proposedModifications) ? aa.proposedModifications : [];
+  const windows = Array.isArray(s.windows) ? s.windows : [];
+
+  metaEl.textContent = `${s.date || data.slug} · ${Number(s.audioMinutes || 0).toFixed(1)} min audio (${windows.length} window${windows.length===1?'':'s'}) · Line-In Ref ${Number(s.refCoveragePct || 0).toFixed(1)}% · Generated ${s.generatedAt || '—'}`;
+
+  let html = '';
+  if (rev && rev.reviewed) {
+    html += `<div class="banner">
+      <div class="banner-title"><span>✅ ${esc(rev.verdictTitle || 'Reviewed Verdict')}</span><span class="pill ok">Verified ${esc(rev.reviewedAt || '')}</span></div>
+      <div class="banner-body">${esc(rev.verdictBody || '')}</div>
+    </div>`;
+  } else if (anom.needsReview) {
+    html += `<div class="banner warn">
+      <div class="banner-title"><span>⚠️ Flagged for Review</span><span class="pill warn">${esc((anom.reasons || []).join(' · '))}</span></div>
+      <div class="banner-body">${esc(aa.headline || 'Automated diagnostics & proposed modifications below.')}</div>
+    </div>`;
+  }
+
+  const trueLanded = adj.realCommandsTotal != null ? `${adj.realCommandsLanded}/${adj.realCommandsTotal}` : `${sc.landed || 0}/${sc.totalCommands || 0}`;
+  const truePct = adj.realHitRatePct != null ? `${Number(adj.realHitRatePct).toFixed(1)}%` : `${Number(sc.hitRatePct || 0).toFixed(1)}%`;
+  const trueFe = adj.trueFalseEmits != null ? adj.trueFalseEmits : (sc.falseEmits || 0);
+
+  html += `<div class="kpis">
+    <div class="kpi"><div class="lbl">Verified Catch Rate</div><div class="val" style="color:var(--ok)">${esc(truePct)}</div><div class="hint">${esc(trueLanded)} real cmds (raw ${sc.landed||0}/${sc.totalCommands||0})</div></div>
+    <div class="kpi"><div class="lbl">Tier-1 / Tier-2</div><div class="val">${sc.tier1Hits||0} / ${sc.tier2Hits||0}</div><div class="hint">OWW instant duck / silent rescue</div></div>
+    <div class="kpi"><div class="lbl">False Ducks / Emits</div><div class="val">${sc.falseDucks||0} / ${trueFe}</div><div class="hint">Raw false emits: ${sc.falseEmits||0}</div></div>
+    <div class="kpi"><div class="lbl">Clicker / PTT</div><div class="val">${sc.btButtonEmits||0} / ${sc.manualWakeEmits||0}</div><div class="hint">Hardware triggers</div></div>
+    <div class="kpi"><div class="lbl">AEC ERLE</div><div class="val">${aec.count ? `${Number(aec.erleMedianDb||0).toFixed(1)} dB` : '—'}</div><div class="hint">${aec.count ? `p90 ${Number(aec.erleP90Db||0).toFixed(1)} dB · Ref med ${Number(aec.lineInMedianDb||-99).toFixed(1)} dB` : 'No active AEC samples'}</div></div>
+  </div>`;
+
+  html += `<div class="card"><h2><span>🔍 After-Action Diagnosis &amp; Proposed Modifications</span><span class="pill acc">${mods.length} proposal${mods.length===1?'':'s'}</span></h2>`;
+  if (aa.headline) html += `<div style="margin-bottom:10px;color:#cbd5e1;font-size:13px">${esc(aa.headline)}</div>`;
+  if (missA.length || emitA.length) {
+    html += `<div class="diag-list">`;
+    for (const m of missA) {
+      html += `<div class="diag-item">
+        <div class="diag-head">
+          <span class="diag-cmd">⏰ ${esc(m.clock)} — &ldquo;${esc(m.transcript)}&rdquo;</span>
+          <span>${catLabel(m.category)} <span class="pill">OWW ${Number(m.owwPeak||0).toFixed(3)} · SNR ${Number(m.snrDb||0).toFixed(1)} dB</span></span>
+        </div>
+        <div class="diag-txt">${esc(m.rootCause)}</div>
+        <div class="diag-fix"><strong>Proposed Fix:</strong> ${esc(m.proposedFix)}</div>
+      </div>`;
+    }
+    for (const u of emitA) {
+      html += `<div class="diag-item">
+        <div class="diag-head">
+          <span class="diag-cmd">⚡ ${esc(u.clock)} — &ldquo;${esc(u.transcript)}&rdquo; ${u.ackText ? `→ ${esc(u.ackText)}` : ''}</span>
+          ${catLabel(u.category)}
+        </div>
+        <div class="diag-txt">${esc(u.note)}</div>
+      </div>`;
+    }
+    html += `</div>`;
+  } else {
+    html += `<div style="color:var(--ok);font-size:13px">No missed commands or false triggers to diagnose.</div>`;
+  }
+  if (mods.length) {
+    html += `<h3 style="margin:14px 0 7px;font-size:13.5px;color:#7dd3fc">Actionable Modifications to Reduce Future Misses</h3><ol class="mod-list">`;
+    for (const mod of mods) html += `<li>${esc(mod)}</li>`;
+    html += `</ol>`;
+  }
+  html += `</div>`;
+
+  html += `<div class="card"><h2><span>🎙️ All Dissected Commands (${cmds.length})</span></h2>`;
+  if (cmds.length) {
+    html += `<div class="tbl-wrap cmds-desktop"><table><thead><tr><th>Clock</th><th>Status</th><th>Mic / Ref dB</th><th>OWW</th><th>Spoken Transcript</th><th>Live Matched</th></tr></thead><tbody>`;
+    for (const c of cmds) {
+      html += `<tr><td class="mono">${esc(c.clock)}</td><td>${statusPill(c.status)}</td><td class="mono">${Number(c.mic_db||-99).toFixed(1)} / ${Number(c.ref_db||-99).toFixed(1)}</td><td class="mono">${Number(c.oww_peak||0).toFixed(3)}</td><td>${esc(c.transcript)}</td><td>${esc(c.matched_transcript || '—')}</td></tr>`;
+    }
+    html += `</tbody></table></div><div class="cmd-cards">`;
+    for (const c of cmds) {
+      html += `<div class="cmd-card"><div class="row1"><span class="mono" style="font-weight:700">${esc(c.clock)}</span>${statusPill(c.status)}</div><div style="font-size:13px">${esc(c.transcript)}</div><div class="meta">Matched: ${esc(c.matched_transcript || '—')} · OWW ${Number(c.oww_peak||0).toFixed(3)} · Mic ${Number(c.mic_db||-99).toFixed(1)} / Ref ${Number(c.ref_db||-99).toFixed(1)} dB</div></div>`;
+    }
+    html += `</div>`;
+  } else {
+    html += `<div style="color:var(--mut)">No wake-word commands detected in this session.</div>`;
+  }
+  html += `</div>`;
+
+  if (lb.length) {
+    html += `<div class="card"><details><summary>📈 Parameter Sweep Leaderboard (Top ${lb.length})</summary><div class="tbl-wrap" style="margin-top:10px"><table><thead><tr><th>#</th><th>Candidate</th><th>Landed</th><th>T1</th><th>T2</th><th>FD/FE</th><th>Score</th></tr></thead><tbody>`;
+    lb.forEach((r, i) => {
+      html += `<tr><td>${i+1}</td><td class="mono">${esc(r.label)}${r.is_baseline ? ' (live)' : ''}</td><td class="mono">${r.landed}/${r.total_commands}</td><td>${r.tier1_hits}</td><td>${r.tier2_hits}</td><td>${r.false_ducks}/${r.false_emits}</td><td><strong>${Number(r.score||0).toFixed(1)}</strong></td></tr>`;
+    });
+    html += `</tbody></table></div></details></div>`;
+  }
+
+  if (data.markdown) {
+    html += `<div class="card"><details><summary>📝 Raw Audit Markdown</summary><div style="margin-top:8px"><button class="btn" id="copyMdBtn" type="button">📋 Copy Markdown</button></div><pre id="rawMdPre">${esc(data.markdown)}</pre></details></div>`;
+  }
+
+  contentEl.innerHTML = html;
+  const copyBtn = document.getElementById('copyMdBtn');
+  if (copyBtn) {
+    copyBtn.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(data.markdown || '');
+        copyBtn.textContent = '✓ Copied';
+      } catch {
+        copyBtn.textContent = 'Copy unavailable';
+      }
+    };
+  }
+}
+
+async function loadSlug(slug){
+  if (!slug) {
+    contentEl.innerHTML = '<div class="card empty">No voice audits found yet.</div>';
+    metaEl.textContent = 'No reports available';
+    return;
+  }
+  const r = await fetch(`/api/voice/audits/${encodeURIComponent(slug)}`).then(x => x.json());
+  if (!r.ok) {
+    contentEl.innerHTML = `<div class="card empty">${esc(r.error || 'Audit report not found.')}</div>`;
+    return;
+  }
+  renderReport(r);
+  if (location.pathname !== `/voice-audit/${slug}`) {
+    history.replaceState(null, '', `/voice-audit/${slug}`);
+  }
+}
+
+sel.onchange = () => loadSlug(sel.value);
+
+(async () => {
+  try {
+    const listResp = await fetch('/api/voice/audits').then(x => x.json());
+    const audits = Array.isArray(listResp.audits) ? listResp.audits : [];
+    if (!audits.length) {
+      sel.innerHTML = '<option value="">No audits</option>';
+      return loadSlug('');
+    }
+    sel.innerHTML = audits.map(a => `<option value="${esc(a.slug)}">${esc(a.date)} (${a.landed}/${a.totalCommands})${a.reviewed ? ' ✓' : ''}</option>`).join('');
+    const wanted = initialSlug();
+    const chosen = (wanted && audits.some(a => a.slug === wanted)) ? wanted : audits[0].slug;
+    sel.value = chosen;
+    await loadSlug(chosen);
+  } catch (e) {
+    contentEl.innerHTML = `<div class="card empty">Failed to load audit list: ${esc(e && e.message || e)}</div>`;
+  }
+})();
+</script>
+</body>
+</html>
+"""
+
+
 def create_app(service: ArmoryCamService) -> Flask:
     app = Flask("armory-cam")
     app.config["MAX_CONTENT_LENGTH"] = 260 * 1024 * 1024
@@ -27353,6 +27647,102 @@ def create_app(service: ArmoryCamService) -> Flask:
     @app.get("/voice-auditions")
     def voice_auditions_page() -> Response:
         resp = Response(_VOICE_AUDITIONS_HTML, mimetype="text/html; charset=utf-8")
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.get("/voice-audit")
+    @app.get("/voice-audit/<slug>")
+    def voice_audit_page(slug: str | None = None) -> Response:
+        if slug is not None and not _VOICE_AUDIT_SLUG_RE.match(str(slug)):
+            return Response("Invalid audit report slug", status=400, mimetype="text/plain")
+        resp = Response(_VOICE_AUDIT_HTML, mimetype="text/html; charset=utf-8")
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.get("/api/voice/audits")
+    def api_voice_audits() -> Response:
+        audits_dir = service.root / "audits"
+        items: list[dict[str, Any]] = []
+        if audits_dir.is_dir():
+            files = sorted(audits_dir.glob("*_voice_audit.json"), key=lambda p: p.name, reverse=True)
+            for p in files:
+                slug = p.stem[:-len("_voice_audit")] if p.stem.endswith("_voice_audit") else p.stem
+                if not _VOICE_AUDIT_SLUG_RE.match(slug):
+                    continue
+                try:
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                date_str = str(data.get("date") or slug[:10])
+                sc = data.get("scorecard") or {}
+                anom = data.get("anomalies") or {}
+                rev_p = audits_dir / f"reviewed_{date_str}.json"
+                rev_data: dict[str, Any] = {}
+                if rev_p.is_file():
+                    try:
+                        rev_data = json.loads(rev_p.read_text(encoding="utf-8"))
+                    except Exception:
+                        rev_data = {}
+                items.append({
+                    "slug": slug,
+                    "date": date_str,
+                    "generatedAt": data.get("generatedAt", ""),
+                    "totalCommands": int(sc.get("totalCommands") or 0),
+                    "landed": int(sc.get("landed") or 0),
+                    "missed": int(sc.get("missed") or 0),
+                    "falseDucks": int(sc.get("falseDucks") or 0),
+                    "falseEmits": int(sc.get("falseEmits") or 0),
+                    "hitRatePct": float(sc.get("hitRatePct") or 0.0),
+                    "needsReview": bool(anom.get("needsReview")),
+                    "reviewed": bool(rev_data.get("reviewed")),
+                    "verdictTitle": str(rev_data.get("verdictTitle") or ""),
+                })
+        resp = jsonify({"ok": True, "audits": items})
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.get("/api/voice/audits/<slug>")
+    def api_voice_audit_detail(slug: str) -> Response:
+        clean_slug = str(slug or "").strip()
+        if not _VOICE_AUDIT_SLUG_RE.match(clean_slug):
+            return jsonify({"ok": False, "error": "Invalid audit slug"}), 400
+        audits_dir = service.root / "audits"
+        json_p = audits_dir / f"{clean_slug}_voice_audit.json"
+        if not json_p.is_file():
+            return jsonify({"ok": False, "error": f"Audit {clean_slug} not found"}), 404
+        try:
+            summary = json.loads(json_p.read_text(encoding="utf-8"))
+        except Exception as exc:
+            return jsonify({"ok": False, "error": f"Failed to parse audit JSON: {exc}"}), 500
+
+        date_str = str(summary.get("date") or clean_slug[:10])
+        if not summary.get("afterAction"):
+            try:
+                nva = _import_voice_audit_mod()
+                s_ms, e_ms = nva._day_bounds_ms(date_str)
+                evs = nva.load_voice_events(service.root, s_ms, e_ms)
+                summary["afterAction"] = nva.diagnose_audit_after_action(summary, evs)
+            except Exception:
+                summary["afterAction"] = {}
+
+        md_p = audits_dir / f"{clean_slug}_voice_audit.md"
+        markdown = md_p.read_text(encoding="utf-8", errors="replace") if md_p.is_file() else ""
+
+        review: dict[str, Any] | None = None
+        rev_p = audits_dir / f"reviewed_{date_str}.json"
+        if rev_p.is_file():
+            try:
+                review = json.loads(rev_p.read_text(encoding="utf-8"))
+            except Exception:
+                review = None
+
+        resp = jsonify({
+            "ok": True,
+            "slug": clean_slug,
+            "summary": summary,
+            "markdown": markdown,
+            "review": review,
+        })
         resp.headers["Cache-Control"] = "no-store"
         return resp
 

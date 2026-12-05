@@ -2838,6 +2838,7 @@ class RoomVoiceService:
         self._pending_oww_score: float | None = None
         self._pending_oww_aec_active: bool = False
         self._oww_followup_after_lone_wake: bool = False
+        self._idle_local_grace_until_ms: int = 0
         self._wake_duck_held = False
         self._release_wake_duck_on_play_done = False
         self._wake_duck_release_timer: threading.Timer | None = None
@@ -2996,6 +2997,7 @@ class RoomVoiceService:
                 if ev is not None:
                     ev.set()
             self._pending_remote_cmds.clear()
+            self._idle_local_grace_until_ms = 0
             self._started = False
             self._cond.notify_all()
         try:
@@ -4298,9 +4300,11 @@ class RoomVoiceService:
             log_source = src_clean if src_clean != "mic" else ("manual_wake" if was_manual_wake else "mic")
             has_wake = matches_wake_word(clean, wake)
             promoted_followup = False
+            promoted_idle_local = False
             if from_rescue:
                 # Two-Tier Silent Rescue Gate: STRICT confirmation required — must match wake word
-                # AND contain a concise, non-hallucinated gym command tail (or be an armed lone-wake follow-up).
+                # AND contain a concise, non-hallucinated gym command tail (or be an armed lone-wake follow-up,
+                # or a local room command inside the 3s silent continuation window after high-confidence idle OWW).
                 # Otherwise drop 100% silently!
                 cmd_tail = strip_wake_word(clean, wake) if has_wake else ""
                 tail_words = re.findall(r"[a-z0-9]+", cmd_tail.lower())
@@ -4310,8 +4314,19 @@ class RoomVoiceService:
                         cmd_tail = clean
                         tail_words = cand_words
                         promoted_followup = True
+                elif (
+                    not has_wake
+                    and now_ms < self._idle_local_grace_until_ms
+                    and not (self.context_active or self.wallboard_active)
+                    and self._local_command_handler is not None
+                ):
+                    cand_words = re.findall(r"[a-z0-9]+", clean.lower())
+                    if cand_words and len(cand_words) <= 9 and not is_hallucination(clean):
+                        cmd_tail = clean
+                        tail_words = cand_words
+                        promoted_idle_local = True
                 if (
-                    (not has_wake and not promoted_followup)
+                    (not has_wake and not promoted_followup and not promoted_idle_local)
                     or not cmd_tail
                     or not tail_words
                     or len(tail_words) > 9
@@ -4340,10 +4355,11 @@ class RoomVoiceService:
                         "latencyMs": int(latency_ms),
                         "ackText": "",
                     }
-                self.armed_until_ms = 0
-                self._oww_awaiting_cmd = False
-                self._oww_followup_after_lone_wake = False
-                self._armed_by_manual_wake = False
+                if not promoted_idle_local:
+                    self.armed_until_ms = 0
+                    self._oww_awaiting_cmd = False
+                    self._oww_followup_after_lone_wake = False
+                    self._armed_by_manual_wake = False
                 display_clean = f"{format_wake_display(wake)}, {cmd_tail}"
                 if client_wake != wake and not matches_wake_word(display_clean, client_wake):
                     sse_clean = f"{format_wake_display(client_wake)}, {cmd_tail}"
@@ -4498,6 +4514,7 @@ class RoomVoiceService:
                 self._oww_in_flight_until_ms = 0
                 self._armed_by_manual_wake = False
                 self._oww_followup_after_lone_wake = False
+                self._idle_local_grace_until_ms = 0
                 self._didnt_catch_streak = 0
                 self._detector.reset()
                 self._aec_vad_detector.reset()
@@ -4584,6 +4601,32 @@ class RoomVoiceService:
                 "ackText": "",
             }
 
+        if promoted_idle_local and not (isinstance(local_res, dict) and local_res.get("handled")):
+            self._log_voice_event(
+                "utterance",
+                {
+                    "tier": "tier2_rescue",
+                    "source": log_source,
+                    "utteranceTsMs": now_ms,
+                    "emitted": False,
+                    "rescueDropped": True,
+                    "reason": "idle_local_grace_non_local",
+                    "transcript": clean,
+                    "latencyMs": int(latency_ms),
+                    "rescueScore": round(float(rescue_score), 3),
+                },
+            )
+            return {
+                "id": 0,
+                "tsMs": now_ms,
+                "transcript": clean,
+                "wakeMatched": False,
+                "emitted": False,
+                "rescueDropped": True,
+                "latencyMs": int(latency_ms),
+                "ackText": "",
+            }
+
         if isinstance(local_res, dict) and local_res.get("handled"):
             cue_kind = str(local_res.get("cue") or "").strip().lower()
             speech_txt = str(local_res.get("speech") or "").strip()
@@ -4596,6 +4639,7 @@ class RoomVoiceService:
                 self._oww_in_flight_until_ms = 0
                 self._armed_by_manual_wake = False
                 self._oww_followup_after_lone_wake = False
+                self._idle_local_grace_until_ms = 0
                 self._didnt_catch_streak = 0
                 self.event_seq += 1
                 ev_id = self.event_seq
@@ -4651,6 +4695,7 @@ class RoomVoiceService:
                     "utteranceTsMs": now_ms,
                     "emitted": True,
                     "localHandled": True,
+                    **({"idleLocalGrace": True} if promoted_idle_local else {}),
                     "transcript": display_clean,
                     "ackText": ack_txt,
                     "latencyMs": int(latency_ms),
@@ -4709,6 +4754,15 @@ class RoomVoiceService:
                 self._oww_awaiting_cmd = False
                 self._armed_by_manual_wake = False
                 self._oww_followup_after_lone_wake = False
+                if (
+                    drop_idle_reason == "idle_tv_non_local"
+                    and from_oww
+                    and not oww_followup
+                    and oww_score is not None
+                    and float(oww_score) >= 0.72
+                    and self._local_command_handler is not None
+                ):
+                    self._idle_local_grace_until_ms = now_ms + 3000
             else:
                 if emitted and not from_oww:
                     if has_wake and not has_command_tail(clean, wake):
@@ -5722,6 +5776,7 @@ class RoomVoiceService:
                 self._is_tv_audio_active(now_mono=cur_mono, aec_active=aec_active)
             )
             self._oww_followup_after_lone_wake = False
+            self._idle_local_grace_until_ms = 0
             # Seed an immediately-active utterance with the FULL unbroken 1.2s pre-roll so one-breath
             # short commands ("Hey Jarvis, done") are NEVER sliced mid-word or dropped by minSpeechMs!
             pre_chunks = list(self._oww_preroll)
@@ -5731,7 +5786,7 @@ class RoomVoiceService:
                 pre_cat,
                 preroll_sec=1.2,
                 max_post_sec=3.8,
-                end_silence_ms=390,
+                end_silence_ms=520,
                 initial_silence_ms=1350,
             )
             pool = self._local_cmd_pool
