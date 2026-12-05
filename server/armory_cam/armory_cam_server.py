@@ -44,6 +44,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import wave
+import webbrowser
 
 import cv2
 from flask import Flask, Response, jsonify, request, send_file
@@ -95,6 +96,11 @@ try:
     from .denon_remote_ui import DENON_REMOTE_HTML
 except ImportError:
     from denon_remote_ui import DENON_REMOTE_HTML
+
+try:
+    from .workout_remote_ui import WORKOUT_REMOTE_HTML
+except ImportError:
+    from workout_remote_ui import WORKOUT_REMOTE_HTML
 
 try:
     from .display_control import GymDisplayController, GymDisplaysConfig, parse_display_voice_command
@@ -3051,6 +3057,8 @@ class WallboardRelay:
             }
             if isinstance(obj.get("isRestDay"), bool):
                 rec["isRestDay"] = obj["isRestDay"]
+            if isinstance(obj.get("remote"), dict):
+                rec["remote"] = dict(obj["remote"])
             return rec
         return None
 
@@ -3063,6 +3071,7 @@ class WallboardRelay:
         next_up: dict[str, Any] | None = None,
         is_rest_day: bool | None = None,
         upcoming_days: dict[str, Any] | None = None,
+        remote_data: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         clean_upcoming: dict[str, Any] = {}
         if isinstance(upcoming_days, dict):
@@ -3084,6 +3093,8 @@ class WallboardRelay:
         }
         if isinstance(is_rest_day, bool):
             rec["isRestDay"] = is_rest_day
+        if isinstance(remote_data, dict):
+            rec["remote"] = dict(remote_data)
         tmp = self.standby_cache_path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(rec, indent=2), encoding="utf-8")
         tmp.replace(self.standby_cache_path)
@@ -3193,6 +3204,15 @@ class WallboardRelay:
                 "scheduleSynced": synced,
             },
             **(
+                {"remote": dict(saved["remote"])}
+                if exact_sync and saved and isinstance(saved.get("remote"), dict)
+                else (
+                    {"remote": {"todayStrength": [], "routines": list(saved["remote"].get("routines") or [])}}
+                    if saved and isinstance(saved.get("remote"), dict)
+                    else {}
+                )
+            ),
+            **(
                 {"replay": dict(self.active_replay)}
                 if isinstance(self.active_replay, dict)
                 and (now_ms - int(self.active_replay.get("startedAtMs") or 0)) < 600_000
@@ -3241,7 +3261,9 @@ class WallboardRelay:
             if sb.get("scheduleSynced") is not False:
                 ymd = datetime.fromtimestamp(now_ms / 1000.0).strftime("%Y-%m-%d")
                 existing_up = (self.saved_standby or {}).get("upcomingDays") if isinstance(self.saved_standby, dict) else {}
+                existing_remote = (self.saved_standby or {}).get("remote") if isinstance(self.saved_standby, dict) else None
                 up_in = sb.get("upcomingDays") if isinstance(sb.get("upcomingDays"), dict) else existing_up
+                remote_in = payload.get("remote") if isinstance(payload.get("remote"), dict) else existing_remote
                 saved_rec = self._save_standby_schedule(
                     ymd,
                     str(sb.get("weekLabel") or ""),
@@ -3250,6 +3272,7 @@ class WallboardRelay:
                     dict(sb["nextUp"]) if isinstance(sb.get("nextUp"), dict) else None,
                     sb.get("isRestDay") if isinstance(sb.get("isRestDay"), bool) else None,
                     up_in if isinstance(up_in, dict) else None,
+                    remote_in if isinstance(remote_in, dict) else None,
                 )
                 sb["ymd"] = ymd
                 sb["scheduleSynced"] = True
@@ -4161,6 +4184,7 @@ class ArmoryCamService:
         self._bump_overlay_cache: dict[tuple[str, int, str, str], bytes] = {}
         self._seg_dims_cache: dict[str, tuple[int, int]] = {}
         self._last_clicker_low_batt_mono: float = 0.0
+        self._launch_url_fn: Callable[[str], bool] | None = None
 
         self.active_session_id: str | None = None
         self.active_session_name: str = ""
@@ -12389,6 +12413,22 @@ class ArmoryCamService:
                 "ackText": "Closing TV replay…",
             }
         if ck_tail and re.match(
+            r"^(?:please\s+)?(?:launch|open|show|pull\s+up|bring\s+up|start)(?:\s+the)?\s+(?:armory\s+|workout\s+|lift(?:ing)?\s+)?remote(?:\s+(?:control|app|page|screen|ui))?(?:\s+(?:now|please))?$",
+            ck_tail,
+        ):
+            res = self.launch_workout_remote(switch_tv=True)
+            ok = bool(res.get("ok"))
+            return {
+                "handled": True,
+                "ok": ok,
+                "alwaysReadback": True,
+                "target": "remote",
+                "action": "launch",
+                "speech": "Launching remote" if ok else "Could not launch remote",
+                "ackText": "📱 Launching Workout Remote" if ok else "✗ Remote launch failed",
+                "result": res,
+            }
+        if ck_tail and re.match(
             r"^(?:please\s+)?(?:sleep(?:\s+the)?\s+(?:armory\s+)?(?:clicker|button)|put(?:\s+the)?\s+(?:armory\s+)?(?:clicker|button)\s+to\s+sleep|(?:armory\s+)?(?:clicker|button)\s+(?:to\s+)?sleep|(?:turn|power|shut)\s+off(?:\s+the)?\s+(?:armory\s+)?(?:clicker|button)|(?:turn|power|shut)(?:\s+the)?\s+(?:armory\s+)?(?:clicker|button)\s+(?:off|down))(?:\s+(?:now|please))?$",
             ck_tail,
         ):
@@ -13300,6 +13340,37 @@ class ArmoryCamService:
             on_stop=on_stop,
         )
 
+    def launch_workout_remote(self, *, switch_tv: bool = True) -> dict[str, Any]:
+        """Open `/remote` on the OptiPlex desktop browser and switch Main TV to HDMI 1 (PC)."""
+        url = f"http://127.0.0.1:{int(self.port or DEFAULT_PORT)}/remote"
+        opened = False
+        err = ""
+        try:
+            if callable(self._launch_url_fn):
+                opened = bool(self._launch_url_fn(url))
+            else:
+                opened = bool(webbrowser.open(url, new=0, autoraise=True))
+                if not opened and sys.platform == "win32" and hasattr(os, "startfile"):
+                    os.startfile(url)  # type: ignore[attr-defined]
+                    opened = True
+        except Exception as exc:
+            err = str(exc)
+            if sys.platform == "win32" and hasattr(os, "startfile") and not callable(self._launch_url_fn):
+                try:
+                    os.startfile(url)  # type: ignore[attr-defined]
+                    opened = True
+                    err = ""
+                except Exception as exc2:
+                    err = str(exc2)
+        if switch_tv:
+            def _switch_bg() -> None:
+                try:
+                    self.displays.execute("tv", "pc")
+                except Exception as exc_tv:
+                    self.log.debug("launch_workout_remote TV switch failed: %s", exc_tv)
+            threading.Thread(target=_switch_bg, name="armory-remote-tv-pc", daemon=True).start()
+        return {"ok": opened, "url": url, "switchTv": bool(switch_tv), **({"error": err} if err else {})}
+
     def execute_bt_button_action(self, action: str, meta: dict[str, Any] | None = None) -> dict[str, Any]:
         """Execute a PICO V0.1 or ArmoryClicker Wi-Fi chest-strap button action on OptiPlex."""
         clean = str(action or "").strip().lower()
@@ -13897,6 +13968,7 @@ DASHBOARD_HTML = """<!doctype html>
       </button>
     </nav>
     <div class="side-foot">
+      <a class="side-link" href="/remote"><span>Workout Remote</span><span>↗</span></a>
       <a class="side-link" href="/denon" target="_blank"><span>Denon Remote</span><span>↗</span></a>
       <a class="side-link" href="/wallboard" target="_blank"><span>Wallboard View</span><span>↗</span></a>
       <a class="side-link" href="/stage" target="_blank"><span>TV Stage Screen</span><span>↗</span></a>
@@ -13924,6 +13996,7 @@ DASHBOARD_HTML = """<!doctype html>
             <div class="page-sub">Live status across OptiPlex DVR, displays, audio, voice mic &amp; entrance shows</div>
           </div>
           <div class="ctrl-row" style="margin-top:0">
+            <a class="btn ok sm" href="/remote">📱 Workout Remote</a>
             <button class="btn sec sm" type="button" onclick="navigatePage('footage')">⏱ Open 14-Day Scrubber</button>
             <button class="btn sm" type="button" onclick="navigatePage('shows')">⚡ Open Show Lab</button>
           </div>
@@ -27176,6 +27249,80 @@ def create_app(service: ArmoryCamService) -> Flask:
         resp = Response(DENON_REMOTE_HTML, mimetype="text/html; charset=utf-8")
         resp.headers["Cache-Control"] = "no-store"
         return resp
+
+    @app.get("/remote")
+    @app.get("/remote/")
+    def workout_remote_page() -> Response:
+        resp = Response(WORKOUT_REMOTE_HTML, mimetype="text/html; charset=utf-8")
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.get("/api/remote/state")
+    def api_remote_state() -> Response:
+        raw_json = service.wallboard.current_state_json()
+        try:
+            payload = json.loads(raw_json)
+            if not isinstance(payload, dict):
+                payload = {}
+        except Exception:
+            payload = {}
+        with service.voice.lock:
+            sse_clients = int(service.voice.sse_clients)
+            ctx_active = bool(service.voice.context_active)
+            wb_active = bool(service.voice.wallboard_active)
+            vx_listening = bool(service.voice.listening)
+            wake_word = str(service.voice._effective_wake_word_locked())
+        with service.wallboard.cond:
+            last_push_ms = int(service.wallboard.last_push_ms)
+        payload["remoteMeta"] = {
+            "phoneConnected": sse_clients > 0,
+            "sseClients": sse_clients,
+            "contextActive": ctx_active,
+            "wallboardActive": wb_active,
+            "lastPushMs": last_push_ms,
+            "voiceListening": vx_listening,
+            "wakeWord": wake_word,
+        }
+        resp = jsonify(payload)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.post("/api/remote/cmd")
+    def api_remote_cmd() -> Response:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "Invalid JSON payload"}), 400
+        action = str(body.get("action") or "").strip()
+        if not action:
+            return jsonify({"ok": False, "error": "Missing command action"}), 400
+        payload = body.get("payload") if isinstance(body.get("payload"), dict) else {}
+        res = service.voice.enqueue_remote_cmd(action, payload, timeout_sec=3.0)
+        if not res.get("connected"):
+            return jsonify(res), 503
+        if res.get("timeout"):
+            return jsonify(res), 504
+        if res.get("needsConfirm"):
+            return jsonify(res), 200
+        return jsonify(res), (200 if res.get("ok") else 400)
+
+    @app.post("/api/remote/ack")
+    def api_remote_ack() -> Response:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "Invalid JSON payload"}), 400
+        cmd_id = str(body.get("cmdId") or "").strip()
+        if not cmd_id:
+            return jsonify({"ok": False, "error": "Missing cmdId"}), 400
+        res = {k: v for k, v in body.items() if k != "cmdId"}
+        matched = service.voice.resolve_remote_ack(cmd_id, res)
+        return jsonify({"ok": True, "matched": matched})
+
+    @app.post("/api/remote/launch")
+    def api_remote_launch() -> Response:
+        body = request.get_json(silent=True) or {}
+        switch_tv = bool(body.get("switchTv", True)) if isinstance(body, dict) else True
+        res = service.launch_workout_remote(switch_tv=switch_tv)
+        return jsonify(res), (200 if res.get("ok") else 500)
 
     @app.get("/api/audio/denon/live")
     def api_audio_denon_live() -> Response:

@@ -209,6 +209,60 @@ export interface WallboardStandbyDay {
   nextUp: { title: string; dateLabel: string } | null;
 }
 
+export interface RemoteSetItem {
+  id: string;
+  label: string;
+  kind: LiftSet['kind'];
+  wDisp: number | null;
+  wAuto: boolean;
+  r: number | null;
+  rAuto: boolean;
+  rpe: number | null;
+  done: boolean;
+  isCurrent: boolean;
+  prevText: string;
+  hasVid: boolean;
+  camState: 'rec' | 'saving' | 'ready' | null;
+}
+
+export interface RemoteExerciseItem {
+  uid: string;
+  exId: string;
+  name: string;
+  exType: Exercise['type'];
+  ss: boolean;
+  rxText: string;
+  sets: RemoteSetItem[];
+}
+
+export interface RemoteTodaySlot {
+  planSlot: string;
+  title: string;
+  equipment: Equipment;
+  equipmentLabel: string;
+  carried: boolean;
+  preview: string;
+  routineId: string | null;
+}
+
+export interface RemoteRoutineOption {
+  id: string;
+  name: string;
+  exCount: number;
+  preview: string;
+}
+
+export interface WallboardRemoteState {
+  sessionId?: string;
+  unit?: 'lb' | 'kg';
+  started?: boolean;
+  paused?: boolean;
+  buddyMode?: boolean;
+  exercises?: RemoteExerciseItem[];
+  todayStrength?: RemoteTodaySlot[];
+  routines?: RemoteRoutineOption[];
+}
+
 export interface WallboardState {
   ts: number;
   mode: 'lift' | 'cardio' | 'standby';
@@ -224,6 +278,7 @@ export interface WallboardState {
   clicker?: WallboardClickerState | null;
   replay?: WallboardReplayState | null;
   clipStyle?: 'icon' | 'preview';
+  remote?: WallboardRemoteState;
   lift?: {
     title: string;
     elapsedSec: number;
@@ -838,6 +893,49 @@ export function buildWallboardSnapshot(inp: WallboardBuildInput): WallboardState
         }
       : null;
 
+    const remoteExercises: RemoteExerciseItem[] = s.exs.map((se, i) => {
+      const ex = inp.exOf(se.exId);
+      const prevSe = inp.prevOf(se);
+      const rx = resolvePrescription(ex, {
+        rx: se.rx,
+        sets: se.sets.length,
+        week: planWeek,
+        base1RmKg: inp.e1rmOf?.(se.exId) ?? null,
+        unit: u,
+      });
+      let workIdx = 0;
+      const sets: RemoteSetItem[] = se.sets.map((x, si) => {
+        const lbl = x.kind === 'w' ? 'W' : x.kind === 'd' ? 'D' : x.kind === 'f' ? 'F' : String(++workIdx);
+        const prev = prevSetFor(prevSe, se, si);
+        const clip = inp.clipOf?.(x) ?? null;
+        const wNum = x.w != null ? Number(fmtKg(x.w)) : null;
+        return {
+          id: x.id,
+          label: lbl,
+          kind: x.kind,
+          wDisp: Number.isFinite(wNum) ? wNum : null,
+          wAuto: !!x.wAuto,
+          r: x.r ?? null,
+          rAuto: !!x.rAuto,
+          rpe: x.rpe ?? null,
+          done: !!x.done,
+          isCurrent: curPtr?.exIdx === i && curPtr?.setIdx === si,
+          prevText: prev ? setText(prev, ex, u) : '',
+          hasVid: !!(x.vids && x.vids.length > 0),
+          camState: clip?.state ?? null,
+        };
+      });
+      return {
+        uid: se.uid,
+        exId: se.exId,
+        name: ex.name,
+        exType: ex.type,
+        ss: !!se.ss,
+        rxText: rx.roadmapLine,
+        sets,
+      };
+    });
+
     return {
       ts: now,
       mode: 'lift',
@@ -847,6 +945,14 @@ export function buildWallboardSnapshot(inp: WallboardBuildInput): WallboardState
       ...(activeCamera ? { camera: activeCamera } : {}),
       ...(activeClicker ? { clicker: activeClicker } : {}),
       ...(activeReplay ? { replay: activeReplay } : {}),
+      remote: {
+        sessionId: s.id,
+        unit: u,
+        started: !!s.started || setsDone > 0,
+        paused: s.pausedAt != null,
+        buddyMode: !!s.buddyMode,
+        exercises: remoteExercises,
+      },
       lift: {
         title: s.name,
         elapsedSec: inp.elapsedSec,
@@ -1021,6 +1127,25 @@ export function buildWallboardSnapshot(inp: WallboardBuildInput): WallboardState
     };
   }
 
+  const todayStrength: RemoteTodaySlot[] = inp.todayItems
+    .filter((it) => it.equipment === 'strength')
+    .map((it) => ({
+      planSlot: it.planSlot,
+      title: it.slot.name,
+      equipment: it.equipment,
+      equipmentLabel: EQUIPMENT_LABEL[it.equipment] ?? it.equipment,
+      carried: !!it.carried,
+      preview: buildPreview(it.slot.name, it.equipment, it.slot.description || '', it.items),
+      routineId: matchRoutineByTitle(it.slot.name, inp.routines)?.id ?? null,
+    }));
+
+  const remoteRoutines: RemoteRoutineOption[] = inp.routines.map((r) => ({
+    id: r.id,
+    name: r.name,
+    exCount: r.items.length,
+    preview: r.items.slice(0, 4).map((x) => `${inp.exOf(x.exId).name} (${x.sets})`).join(' · '),
+  }));
+
   return {
     ts: now,
     mode: 'standby',
@@ -1030,6 +1155,10 @@ export function buildWallboardSnapshot(inp: WallboardBuildInput): WallboardState
     ...(activeCamera ? { camera: activeCamera } : {}),
     ...(activeClicker ? { clicker: activeClicker } : {}),
     ...(activeReplay ? { replay: activeReplay } : {}),
+    remote: {
+      todayStrength,
+      routines: remoteRoutines,
+    },
     standby: {
       ymd: todayYmd,
       dateLabel: d.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' }),

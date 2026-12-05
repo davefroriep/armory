@@ -316,6 +316,7 @@ class WallboardController {
           n: next.standby.nextUp ?? null,
           r: !!next.standby.isRestDay,
           u: next.standby.upcomingDays ?? {},
+          rm: next.remote ?? null,
         });
         if (!this.relayBusy && now >= this.relayBackoffUntil
           && (sig !== this.lastStandbySig || (forceRelay && now - this.lastStandbyPushMs >= 5000))) {

@@ -12662,6 +12662,114 @@ class ArmoryCamTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_workout_remote_ui_links_and_launch_voice_command(self) -> None:
+        from unittest import mock
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_remote_launch_"))
+        svc = None
+        try:
+            svc = ac.ArmoryCamService(
+                root_dir=tmp,
+                ntfy_topic="TestTopic",
+                voice_autostart=False,
+                share_publish_enabled=False,
+            )
+            svc.port = 8766
+            svc.voice.cfg.wake_word = "hey jarvis"
+            launched_urls: list[str] = []
+            svc._launch_url_fn = lambda url: (launched_urls.append(url), True)[1]
+            app = ac.create_app(svc)
+            client = app.test_client()
+
+            # Bidirectional navigation links between / (Console) and /remote
+            home_html = client.get("/").get_data(as_text=True)
+            self.assertIn('href="/remote"', home_html)
+            remote_html = client.get("/remote").get_data(as_text=True)
+            self.assertIn("ARMORY WORKOUT REMOTE", remote_html)
+            self.assertIn('href="/"', remote_html)
+
+            # "Hey Jarvis, launch remote" works even in standby (context_active=False)
+            svc.voice.set_context(active=False, readback=True)
+            tv_calls: list[tuple[str, str]] = []
+            with mock.patch.object(
+                svc.displays,
+                "execute",
+                side_effect=lambda tgt, act: (tv_calls.append((tgt, act)), {"ok": True})[1],
+            ):
+                res = svc._handle_local_voice_command("Hey Jarvis, launch remote")
+                self.assertIsNotNone(res)
+                self.assertTrue(res["handled"])
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["target"], "remote")
+                self.assertEqual(res["action"], "launch")
+                self.assertEqual(res["speech"], "Launching remote")
+                self.assertEqual(launched_urls, ["http://127.0.0.1:8766/remote"])
+                deadline = time.monotonic() + 1.0
+                while time.monotonic() < deadline and not tv_calls:
+                    time.sleep(0.02)
+                self.assertEqual(tv_calls, [("tv", "pc")])
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_remote_cmd_503_offline_and_200_sse_ack_roundtrip(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="armory_remote_rpc_"))
+        svc = None
+        try:
+            svc = ac.ArmoryCamService(
+                root_dir=tmp,
+                ntfy_topic="TestTopic",
+                voice_autostart=False,
+                share_publish_enabled=False,
+            )
+            app = ac.create_app(svc)
+            client = app.test_client()
+
+            # 1. No phone SSE client connected -> 503
+            r_off = client.post("/api/remote/cmd", json={"action": "start_workout", "payload": {"routineId": "upper-1"}})
+            self.assertEqual(r_off.status_code, 503)
+            self.assertFalse(r_off.get_json()["connected"])
+
+            # 2. Live SSE client receives remote_cmd and posts /api/remote/ack -> 200 round-trip
+            with svc.voice.lock:
+                svc.voice.sse_clients = 1
+
+            def _sim_phone_ack() -> None:
+                deadline = time.monotonic() + 1.5
+                cmd_ev = None
+                while time.monotonic() < deadline:
+                    with svc.voice.lock:
+                        for ev in reversed(list(svc.voice._events)):
+                            if ev.get("type") == "remote_cmd":
+                                cmd_ev = dict(ev)
+                                break
+                    if cmd_ev is not None:
+                        break
+                    time.sleep(0.01)
+                if cmd_ev is not None:
+                    svc.voice.resolve_remote_ack(
+                        str(cmd_ev["cmdId"]),
+                        {"ok": True, "message": "Started Upper 1"},
+                    )
+
+            th = threading.Thread(target=_sim_phone_ack, daemon=True)
+            th.start()
+            r_ok = client.post("/api/remote/cmd", json={"action": "start_workout", "payload": {"routineId": "upper-1"}})
+            th.join(timeout=2.0)
+            self.assertEqual(r_ok.status_code, 200)
+            body = r_ok.get_json()
+            self.assertTrue(body["ok"])
+            self.assertTrue(body["acked"])
+            self.assertEqual(body["message"], "Started Upper 1")
+
+            st = client.get("/api/remote/state").get_json()
+            self.assertTrue(st["remoteMeta"]["phoneConnected"])
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

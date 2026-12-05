@@ -139,6 +139,20 @@ export function formatWakeDisplay(raw?: string | null): string {
 
 type ReplayHandler = (req: { exQuery?: string; setNum?: number; slow?: boolean; close?: boolean }) => Promise<string | null> | string | null;
 
+export interface RemoteCommandFrame {
+  cmdId: string;
+  action: string;
+  payload: Record<string, unknown>;
+}
+
+export interface RemoteCommandResult {
+  ok: boolean;
+  message?: string;
+  error?: string;
+  needsConfirm?: boolean;
+  unfinishedCount?: number;
+}
+
 /** A replay asked for before the workout screen/handler was ready is held this long, then run. */
 const PENDING_REPLAY_TTL_MS = 240_000;
 
@@ -173,6 +187,7 @@ class VoiceController {
   }
   switchViewHandler: (() => { ok: boolean; text: string; speech: string }) | null = null;
   buddyHandler: ((on?: boolean) => string | null) | null = null;
+  remoteCmdHandler: ((cmd: RemoteCommandFrame) => Promise<RemoteCommandResult>) | null = null;
 
   readonly changed = new Emitter<void>();
   readonly toasted = new Emitter<{ msg: string; kind?: 'pr' }>();
@@ -245,10 +260,13 @@ class VoiceController {
         }
         this.roomOnline = true;
         this.roomError = null;
-        void this.pushRoomContext(true);
+        void this.pushRoomContext(this.isWorkoutContextActive());
         this.changed.emit();
       });
     }
+    gymCam.changed?.on(() => {
+      this.syncRoomStream();
+    });
     lifts.changed.on(() => {
       this.syncCursorToSession();
       this.syncSessionFromSettings();
@@ -258,7 +276,7 @@ class VoiceController {
     });
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', () => {
-        if (!document.hidden && (this.liftScreenMounted || !!lifts.active || this.shootoutActive)) this.ensureRoomConnected();
+        if (!document.hidden && this.shouldWantRoomStream()) this.ensureRoomConnected();
       });
     }
     this.syncSessionFromSettings();
@@ -502,11 +520,20 @@ class VoiceController {
     });
   }
 
+  private isWorkoutContextActive(): boolean {
+    return this.shootoutActive || this.liftScreenMounted || !!lifts.active;
+  }
+
+  private shouldWantRoomStream(s: Settings = getSettings()): boolean {
+    const wantWorkout = this.shootoutActive || ((s.voiceRoomEnabled || s.voiceAbCompare) && (this.liftScreenMounted || !!lifts.active));
+    const wantStandby = (s.wallboardRelayEnabled || s.voiceRoomEnabled) && s.gymCamEnabled && gymCam.online;
+    return (wantWorkout || wantStandby) && s.gymCamEnabled;
+  }
+
   ensureRoomConnected(): void {
     const s = getSettings();
     const nativeMode = isNative();
-    const want = (this.shootoutActive || ((s.voiceRoomEnabled || s.voiceAbCompare) && (this.liftScreenMounted || !!lifts.active)))
-      && s.gymCamEnabled
+    const want = this.shouldWantRoomStream(s)
       && (nativeMode || typeof EventSource !== 'undefined');
     if (!want) return;
     if (nativeMode) {
@@ -521,7 +548,7 @@ class VoiceController {
           reconnect: !this.roomOnline,
         });
       } else {
-        void this.pushRoomContext(true);
+        void this.pushRoomContext(this.isWorkoutContextActive());
       }
       return;
     }
@@ -529,7 +556,7 @@ class VoiceController {
       if (this.roomRetryTimer) { clearTimeout(this.roomRetryTimer); this.roomRetryTimer = null; }
       this.openRoomEs();
     } else if (this.roomEs.readyState === 1) {
-      void this.pushRoomContext(true);
+      void this.pushRoomContext(this.isWorkoutContextActive());
     }
   }
 
@@ -541,12 +568,11 @@ class VoiceController {
       this.roomListening = false;
       this.changed.emit();
       const s = getSettings();
-      const want = (this.shootoutActive || ((s.voiceRoomEnabled || s.voiceAbCompare) && (this.liftScreenMounted || !!lifts.active)))
-        && s.gymCamEnabled;
+      const want = this.shouldWantRoomStream(s);
       if (want) {
         const wake = (s.voiceWakeWord || 'armory').trim() || 'armory';
         this.nativeRoomStreamActive = true;
-        this.lastRoomCfgSig = `${this.roomBaseUrl()}|${s.voiceWakeWord}|${s.voiceReadback}`;
+        this.lastRoomCfgSig = `${this.roomBaseUrl()}|${s.voiceWakeWord}|${s.voiceReadback}|${this.isWorkoutContextActive() ? 1 : 0}`;
         void setNativeRoomVoiceStream({
           enabled: true,
           baseUrl: this.roomBaseUrl(),
@@ -795,10 +821,11 @@ class VoiceController {
   private syncRoomStream(): void {
     const s = getSettings();
     const nativeMode = isNative();
-    const want = (this.shootoutActive || ((s.voiceRoomEnabled || s.voiceAbCompare) && (this.liftScreenMounted || !!lifts.active)))
-      && s.gymCamEnabled
+    const want = this.shouldWantRoomStream(s)
       && (nativeMode || typeof EventSource !== 'undefined');
+    const ctxActive = this.isWorkoutContextActive();
     const cfgSig = `${this.roomBaseUrl()}|${s.voiceWakeWord}|${s.voiceReadback}`;
+    const fullSig = `${cfgSig}|${ctxActive ? 1 : 0}`;
     if (!want) {
       if (nativeMode) {
         if (this.nativeRoomStreamActive || this.roomOnline || this.roomListening) {
@@ -811,32 +838,35 @@ class VoiceController {
       return;
     }
     if (nativeMode) {
-      const cfgChanged = this.lastRoomCfgSig !== '' && this.lastRoomCfgSig !== cfgSig;
-      this.lastRoomCfgSig = cfgSig;
+      const prevStreamSig = this.lastRoomCfgSig.split('|').slice(0, 3).join('|');
+      const streamCfgChanged = prevStreamSig !== '' && prevStreamSig !== cfgSig;
+      const ctxChanged = this.lastRoomCfgSig !== '' && this.lastRoomCfgSig !== fullSig;
+      this.lastRoomCfgSig = fullSig;
       const wake = (s.voiceWakeWord || 'armory').trim() || 'armory';
-      if (!this.nativeRoomStreamActive || cfgChanged) {
+      if (!this.nativeRoomStreamActive || streamCfgChanged) {
         this.nativeRoomStreamActive = true;
         void setNativeRoomVoiceStream({
           enabled: true,
           baseUrl: this.roomBaseUrl(),
           wakeWord: wake,
           afterId: this.lastRoomEventId,
-          reconnect: cfgChanged,
+          reconnect: streamCfgChanged,
         });
-      } else if (this.roomOnline) {
-        void this.pushRoomContext(true);
+      } else if (this.roomOnline && ctxChanged) {
+        void this.pushRoomContext(ctxActive);
       }
       return;
     }
-    if (this.lastRoomCfgSig && this.lastRoomCfgSig !== cfgSig) {
+    const prevStreamSig = this.lastRoomCfgSig.split('|').slice(0, 3).join('|');
+    if (prevStreamSig && prevStreamSig !== cfgSig) {
       this.closeRoomEs(false);
       this.roomRetryMs = 2000;
     }
-    this.lastRoomCfgSig = cfgSig;
+    this.lastRoomCfgSig = fullSig;
     if (!this.roomEs && !this.roomRetryTimer) {
       this.openRoomEs();
     } else if (this.roomEs?.readyState === 1) {
-      void this.pushRoomContext(true);
+      void this.pushRoomContext(ctxActive);
     }
   }
 
@@ -846,6 +876,9 @@ class VoiceController {
         type?: string;
         id?: number;
         tsMs?: number;
+        cmdId?: string;
+        action?: string;
+        payload?: Record<string, unknown>;
         transcript?: string;
         candidates?: string[];
         silentArm?: boolean;
@@ -869,6 +902,21 @@ class VoiceController {
           this.armTimer = null;
         }
         this.changed.emit();
+        return;
+      }
+      if (d.type === 'remote_cmd' && d.cmdId && d.action) {
+        const cmdId = String(d.cmdId);
+        const frame: RemoteCommandFrame = {
+          cmdId,
+          action: String(d.action),
+          payload: d.payload && typeof d.payload === 'object' ? d.payload : {},
+        };
+        const exec = this.remoteCmdHandler
+          ? this.remoteCmdHandler(frame)
+          : Promise.resolve<RemoteCommandResult>({ ok: false, error: 'Remote handler not ready' });
+        void exec
+          .catch((err): RemoteCommandResult => ({ ok: false, error: (err as Error)?.message || 'Remote command failed' }))
+          .then((res) => this.postRoomJson('/api/remote/ack', { cmdId, ...res }, 3000));
         return;
       }
       if (d.type === 'transcript' && d.transcript) {
@@ -908,7 +956,7 @@ class VoiceController {
         this.roomRetryMs = 2000;
         this.roomOnline = true;
         this.roomError = null;
-        void this.pushRoomContext(true);
+        void this.pushRoomContext(this.isWorkoutContextActive());
         this.changed.emit();
       };
       es.onmessage = (msg) => {
@@ -922,7 +970,7 @@ class VoiceController {
         this.roomOnline = false;
         this.roomListening = false;
         this.changed.emit();
-        if ((this.liftScreenMounted || !!lifts.active) && getSettings().voiceRoomEnabled && getSettings().gymCamEnabled) {
+        if (this.shouldWantRoomStream()) {
           if (this.roomRetryTimer) clearTimeout(this.roomRetryTimer);
           const delay = this.roomRetryMs;
           this.roomRetryMs = Math.min(15_000, Math.round(this.roomRetryMs * 1.8));

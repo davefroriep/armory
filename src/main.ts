@@ -4,6 +4,7 @@ import { retryPending } from './workout/sync';
 import { homeScreen } from './ui/home';
 import { toast } from './ui/lifts/kit';
 import { gymCam } from './lifts/gymCam';
+import { initRemoteCommands } from './lifts/remote';
 import { voice } from './lifts/voice';
 import { initWallboardSync, wallboard } from './wallboard/sync';
 import { initSetupLinks } from './setup';
@@ -157,6 +158,7 @@ initAutoBackup();
 initWidgetSync();
 appUpdater.init();
 voice.init();
+initRemoteCommands();
 voice.toasted.on(({ msg, kind }) => toast(msg, kind ? { kind } : {}));
 initWallboardSync();
 // Coming back to the app (or the phone waking up) retries a stalled sensor link immediately.

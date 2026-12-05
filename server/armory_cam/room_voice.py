@@ -2769,6 +2769,7 @@ class RoomVoiceService:
         self._pending_ack_timer: threading.Timer | None = None
         self._last_no_ack_alert_mono: float = 0.0
         self._ack_timeout_sec: float = 3.2
+        self._pending_remote_cmds: dict[str, dict[str, Any]] = {}
         self._allow_hardware_audio = allow_hardware_audio
         self._house_audio_router = house_audio_router
         self._local_command_handler = local_command_handler
@@ -2975,6 +2976,11 @@ class RoomVoiceService:
         self._release_wake_duck_sync()
         with self.lock:
             self._cancel_pending_ack_timer_locked()
+            for waiter in list(self._pending_remote_cmds.values()):
+                ev = waiter.get("event")
+                if ev is not None:
+                    ev.set()
+            self._pending_remote_cmds.clear()
             self._started = False
             self._cond.notify_all()
         try:
@@ -4862,6 +4868,74 @@ class RoomVoiceService:
         """Inject a transcript directly into the SSE stream (for testing / dashboard probe)."""
         return self._emit_transcript(transcript, latency_ms=0, force_emit=True, source="inject")
 
+    def enqueue_remote_cmd(
+        self,
+        action: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        timeout_sec: float = 3.0,
+    ) -> dict[str, Any]:
+        """Dispatch an interactive Workout Remote command to the connected phone and wait for its ack."""
+        clean_act = str(action or "").strip()
+        if not clean_act:
+            return {"ok": False, "connected": False, "error": "Missing remote command action"}
+        clean_payload = dict(payload) if isinstance(payload, dict) else {}
+        waiter_ev = threading.Event()
+        waiter: dict[str, Any] = {"event": waiter_ev, "result": None}
+        with self.lock:
+            if self.sse_clients <= 0:
+                return {
+                    "ok": False,
+                    "connected": False,
+                    "error": "Phone not connected — open Armory Fit on your Pixel",
+                }
+            self.event_seq += 1
+            ev_id = self.event_seq
+            now_ms = int(time.time() * 1000)
+            cmd_id = f"rc_{now_ms}_{ev_id}"
+            self._pending_remote_cmds[cmd_id] = waiter
+            self._events.append({
+                "type": "remote_cmd",
+                "id": ev_id,
+                "tsMs": now_ms,
+                "cmdId": cmd_id,
+                "action": clean_act,
+                "payload": clean_payload,
+            })
+            self.seq += 1
+            self._cond.notify_all()
+
+        acked = waiter_ev.wait(timeout=max(0.2, float(timeout_sec)))
+        with self.lock:
+            done_waiter = self._pending_remote_cmds.pop(cmd_id, waiter)
+            res = done_waiter.get("result")
+        if acked and isinstance(res, dict):
+            return {"connected": True, "acked": True, "cmdId": cmd_id, **res}
+        return {
+            "ok": False,
+            "connected": True,
+            "acked": False,
+            "timeout": True,
+            "cmdId": cmd_id,
+            "error": "Phone did not respond — wake Armory Fit on Pixel",
+        }
+
+    def resolve_remote_ack(self, cmd_id: str, result: dict[str, Any] | None = None) -> bool:
+        """Complete a pending Workout Remote command waiter with the phone's execution result."""
+        clean_id = str(cmd_id or "").strip()
+        if not clean_id:
+            return False
+        clean_res = dict(result) if isinstance(result, dict) else {"ok": True}
+        with self.lock:
+            waiter = self._pending_remote_cmds.get(clean_id)
+            if waiter is None:
+                return False
+            waiter["result"] = clean_res
+            ev = waiter.get("event")
+            if ev is not None:
+                ev.set()
+            return True
+
     def handle_ack(
         self,
         *,
@@ -5031,6 +5105,8 @@ class RoomVoiceService:
                     ev_ts = int(ev.get("tsMs") or 0)
                     if ev_id > last_ev_id and (ev_ts == 0 or ev_ts >= cutoff_ms):
                         last_ev_id = ev_id
+                        if ev.get("type") == "remote_cmd":
+                            continue
                         fresh_replay.append(json.dumps(ev, separators=(",", ":")))
             for frame in fresh_replay:
                 yield f"data: {frame}\n\n".encode("utf-8")
