@@ -126,14 +126,38 @@ def has_today_sleep(today: date) -> bool:
     return False
 
 
-def wait_for_sleep(today: date, wait_mins: int) -> None:
-    if wait_mins <= 0 or has_today_sleep(today):
+def wait_for_sleep(
+    today: date,
+    wait_mins: int = 0,
+    wait_until: str = "",
+    poll_mins: int = 15,
+) -> None:
+    if wait_until:
+        hh, mm = (int(x) for x in wait_until.split(":", 1))
+        deadline = (
+            datetime.combine(today, datetime.min.time())
+            .replace(hour=hh, minute=mm)
+            .timestamp()
+        )
+    elif wait_mins > 0:
+        deadline = time.time() + wait_mins * 60
+    else:
         return
-    deadline = time.time() + wait_mins * 60
-    print(f"Today's sleep ({today.isoformat()}) not synced yet; polling up to {wait_mins}m...")
+
+    if time.time() >= deadline or has_today_sleep(today):
+        return
+
+    poll_secs = max(60, int(poll_mins) * 60)
+    until_lbl = datetime.fromtimestamp(deadline).strftime("%H:%M")
+    print(
+        f"Today's sleep ({today.isoformat()}) not synced yet; checking every {poll_mins}m until {until_lbl}..."
+    )
     while time.time() < deadline:
-        time.sleep(min(120, max(5, int(deadline - time.time()))))
+        sleep_s = min(poll_secs, max(5, int(deadline - time.time())))
+        time.sleep(sleep_s)
         if has_today_sleep(today):
+            if not load_sleep_details(today, today).get(today.isoformat()):
+                time.sleep(30)
             print(f"Sleep detected for {today.isoformat()}!")
             return
     print("Sleep wait window elapsed; proceeding with latest available data.")
@@ -296,21 +320,41 @@ def collect_brief_context(ref_date: date) -> dict:
         else:
             sleep_status = "red"
 
-    # 2. Sleeping RHR status (strictly sleep-sourced nights, never legacy waking HR)
+    # 2. Dual-baseline RHR status (Sleeping RHR vs Waking RHR, never cross-compared)
     sleep_rhr_days = [
         (d, all_days[d]["rhr_val"], all_days[d].get("avg_sleep_hr_eff"))
         for d in sorted(all_days)
         if d <= today_str and all_days[d].get("rhr_val") is not None and all_days[d].get("rhr_kind") == "sleep"
     ]
-    if sleep_rhr_days:
-        latest_rhr_date, latest_sleep_rhr, latest_avg_sleep_hr = sleep_rhr_days[-1]
-        prior_sleep_rhrs = [x[1] for x in sleep_rhr_days[:-1]]
-        sleep_rhr_baseline = round(statistics.mean(prior_sleep_rhrs), 1) if prior_sleep_rhrs else None
-        if len(sleep_rhr_days) < 5:
+    waking_rhr_days = [
+        (d, all_days[d]["rhr_val"], None)
+        for d in sorted(all_days)
+        if d <= today_str and all_days[d].get("rhr_val") is not None and all_days[d].get("rhr_kind") == "waking"
+    ]
+    sleep_rhr_fresh = bool(sleep_rhr_days) and (ref_date - date.fromisoformat(sleep_rhr_days[-1][0])).days <= 2
+    waking_newer = bool(waking_rhr_days) and bool(sleep_rhr_days) and waking_rhr_days[-1][0] > sleep_rhr_days[-1][0]
+    if sleep_rhr_fresh and not waking_newer:
+        rhr_mode = "sleep"
+        active_rhr_days = sleep_rhr_days
+    elif waking_rhr_days:
+        rhr_mode = "waking"
+        active_rhr_days = waking_rhr_days
+    elif sleep_rhr_days:
+        rhr_mode = "sleep"
+        active_rhr_days = sleep_rhr_days
+    else:
+        rhr_mode = "none"
+        active_rhr_days = []
+
+    if active_rhr_days:
+        latest_rhr_date, latest_rhr_val, latest_avg_sleep_hr = active_rhr_days[-1]
+        prior_rhrs = [x[1] for x in active_rhr_days[:-1]]
+        rhr_baseline = round(statistics.mean(prior_rhrs), 1) if prior_rhrs else None
+        if len(active_rhr_days) < 5 or rhr_baseline is None:
             rhr_status = "building"
             rhr_delta = None
         else:
-            rhr_delta = round(latest_sleep_rhr - sleep_rhr_baseline, 1)
+            rhr_delta = round(latest_rhr_val - rhr_baseline, 1)
             if rhr_delta >= 4.5:
                 rhr_status = "red"
             elif rhr_delta >= 2.5:
@@ -318,10 +362,14 @@ def collect_brief_context(ref_date: date) -> dict:
             else:
                 rhr_status = "green"
     else:
-        latest_rhr_date, latest_sleep_rhr, latest_avg_sleep_hr = None, None, None
-        sleep_rhr_baseline = None
+        latest_rhr_date, latest_rhr_val, latest_avg_sleep_hr = None, None, None
+        rhr_baseline = None
         rhr_status = "building"
         rhr_delta = None
+
+    latest_sleep_rhr = latest_rhr_val if rhr_mode == "sleep" else None
+    sleep_rhr_baseline = rhr_baseline if rhr_mode == "sleep" else None
+    watch_off_sleep = not has_recent_sleep and rhr_mode == "waking"
 
     # 3. Yesterday's combined Gym + Workday load
     y_steps = yest_rec.get("steps")
@@ -345,17 +393,18 @@ def collect_brief_context(ref_date: date) -> dict:
         verdict = "GREEN"
 
     # 5. Crisp 1-sentence Action Directive
+    rhr_label = "Sleeping RHR" if rhr_mode == "sleep" else "Waking RHR"
     if sleep_is_today:
         if verdict == "RED":
             if sleep_status == "red" and rhr_status == "red":
-                directive = "Take a recovery day or swap today's session to light Zone 2 (128–130 W) — sleep and sleeping RHR both signal strain."
+                directive = f"Take a recovery day or swap today's session to light Zone 2 (128–130 W) — sleep and {rhr_label.lower()} both signal strain."
             elif rhr_status == "red":
-                directive = f"Sleeping RHR spiked +{rhr_delta:.0f} bpm above baseline — keep today strictly easy (Zone 2 Spin or extra rest)."
+                directive = f"{rhr_label} spiked +{rhr_delta:.0f} bpm above baseline — keep today strictly easy (Zone 2 Spin or extra rest)."
             else:
                 directive = "Short sleep (<5.5h) — cap today at light movement or push heavy work to tomorrow."
         elif verdict == "YELLOW":
             if rhr_status == "yellow":
-                directive = f"Sleeping RHR is elevated (+{rhr_delta:.1f} bpm) — run today's plan but cap working sets at RPE 7 and skip extra finishers."
+                directive = f"{rhr_label} is elevated (+{rhr_delta:.1f} bpm) — run today's plan but cap working sets at RPE 7 and skip extra finishers."
             elif high_stacked_load and sleep_hours is not None and sleep_hours < 7.0:
                 directive = "Heavy jobsite/gym load yesterday with <7h sleep — train as planned, trim 1 accessory set if bar speed drags."
             else:
@@ -369,17 +418,21 @@ def collect_brief_context(ref_date: date) -> dict:
         sl_lbl = datetime.strptime(latest_sleep_date, "%Y-%m-%d").strftime("%b %d").replace(" 0", " ")
         sl_hm = fmt_hm(latest_sleep["actual_s"])
         eff_txt = f", {latest_sleep['efficiency']:.0f}% eff" if latest_sleep.get("efficiency") is not None else ""
-        rhr_txt = f" and {latest_sleep_rhr} bpm sleeping RHR" if latest_sleep_rhr is not None else ""
+        rhr_txt = (
+            f" and {latest_rhr_val} bpm {'sleeping' if rhr_mode == 'sleep' else 'waking'} RHR"
+            if latest_rhr_val is not None
+            else ""
+        )
         if verdict == "RED":
             if sleep_status == "red" and rhr_status == "red":
-                directive = f"Latest logged sleep ({sl_lbl}: {sl_hm}) and sleeping RHR both signal strain (last night still syncing) — take a recovery day or light Zone 2 (128–130 W)."
+                directive = f"Latest logged sleep ({sl_lbl}: {sl_hm}) and {rhr_label.lower()} both signal strain (last night still syncing) — take a recovery day or light Zone 2 (128–130 W)."
             elif rhr_status == "red":
-                directive = f"Sleeping RHR spiked +{rhr_delta:.0f} bpm above baseline — keep today strictly easy (Zone 2 Spin or extra rest)."
+                directive = f"{rhr_label} spiked +{rhr_delta:.0f} bpm above baseline — keep today strictly easy (Zone 2 Spin or extra rest)."
             else:
                 directive = f"Latest logged sleep ({sl_lbl}) dropped to {sl_hm} (last night still syncing) — cap today at light movement or push heavy work to tomorrow."
         elif verdict == "YELLOW":
             if rhr_status == "yellow":
-                directive = f"Sleeping RHR is elevated (+{rhr_delta:.1f} bpm) — run today's plan but cap working sets at RPE 7 and skip extra finishers."
+                directive = f"{rhr_label} is elevated (+{rhr_delta:.1f} bpm) — run today's plan but cap working sets at RPE 7 and skip extra finishers."
             else:
                 directive = f"Latest logged sleep ({sl_lbl}) dipped to {sl_hm} (last night still syncing) — proceed with today's session and prioritize an earlier lights-out tonight."
         else:
@@ -387,11 +440,20 @@ def collect_brief_context(ref_date: date) -> dict:
                 directive = f"Heavy load yesterday; latest logged sleep ({sl_lbl}: {sl_hm}{eff_txt}) was solid — last night is still syncing, so gauge morning feel before pushing top sets."
             else:
                 directive = f"Latest logged sleep ({sl_lbl}: {sl_hm}{eff_txt}){rhr_txt} looks solid — last night is still syncing, cleared to run today's Armory Fit session if you feel rested."
+    elif watch_off_sleep:
+        if verdict == "RED" and rhr_status == "red":
+            directive = f"Waking RHR spiked +{rhr_delta:.0f} bpm above baseline — keep today strictly easy (Zone 2 Spin or extra rest)."
+        elif verdict == "YELLOW" and rhr_status == "yellow":
+            directive = f"Waking RHR is elevated (+{rhr_delta:.1f} bpm) — run today's plan but cap working sets at RPE 7 and skip extra finishers."
+        elif high_stacked_load:
+            directive = "Heavy load yesterday (watch charged overnight) — waking RHR looks steady, gauge morning feel before pushing top sets."
+        else:
+            directive = "Waking RHR looks steady (watch charged overnight) — run today's scheduled Armory Fit session as planned."
     else:
         if verdict == "RED" and rhr_status == "red":
-            directive = f"Sleeping RHR spiked +{rhr_delta:.0f} bpm above baseline — keep today strictly easy (Zone 2 Spin or extra rest)."
+            directive = f"{rhr_label} spiked +{rhr_delta:.0f} bpm above baseline — keep today strictly easy (Zone 2 Spin or extra rest)."
         elif verdict == "YELLOW" and rhr_status == "yellow":
-            directive = f"Sleeping RHR is elevated (+{rhr_delta:.1f} bpm) — run today's plan but cap working sets at RPE 7 and skip extra finishers."
+            directive = f"{rhr_label} is elevated (+{rhr_delta:.1f} bpm) — run today's plan but cap working sets at RPE 7 and skip extra finishers."
         else:
             directive = "Morning sleep hasn't synced yet — check how you feel and run the scheduled Armory Fit session as planned."
 
@@ -428,12 +490,17 @@ def collect_brief_context(ref_date: date) -> dict:
         "sleep_hours": sleep_hours,
         "avg3_sleep_h": round(avg3_sleep_h, 2) if avg3_sleep_h is not None else None,
         "sleep_rhr_count": len(sleep_rhr_days),
+        "rhr_mode": rhr_mode,
+        "rhr_sample_count": len(active_rhr_days),
         "latest_rhr_date": latest_rhr_date,
+        "latest_rhr_val": latest_rhr_val,
         "latest_sleep_rhr": latest_sleep_rhr,
         "latest_avg_sleep_hr": latest_avg_sleep_hr,
+        "rhr_baseline": rhr_baseline,
         "sleep_rhr_baseline": sleep_rhr_baseline,
         "rhr_status": rhr_status,
         "rhr_delta": rhr_delta,
+        "watch_off_sleep": watch_off_sleep,
         "high_stacked_load": high_stacked_load,
         "b_steps_mean": round(b_steps_mean),
         "b_min100_mean": round(b_min100_mean, 1),
@@ -505,9 +572,9 @@ def render_charts(ctx: dict, out_dir: Path) -> tuple[Path, Path]:
             ax1.text(i, y_pos, f"{h:.1f}h", ha="center", va="bottom" if h < 8.3 else "top",
                      fontsize=7.4, fontweight="bold", color=txt_col, zorder=5)
 
-    # Right axis: RHR (split Sleep RHR vs Waking RHR; drop waking points once >=3 sleep nights exist)
+    # Right axis: RHR (split Sleep RHR vs Waking RHR; drop waking points when Sleep RHR is primary >=3 nights)
     ax2 = ax1.twinx()
-    hide_waking = ctx["sleep_rhr_count"] >= 3
+    hide_waking = (ctx["rhr_mode"] == "sleep" and ctx["sleep_rhr_count"] >= 3)
     rhr_vals = [
         (d.get("rhr_val") if (not hide_waking or d.get("rhr_kind") == "sleep") else None)
         for d in days
@@ -524,9 +591,10 @@ def render_charts(ctx: dict, out_dir: Path) -> tuple[Path, Path]:
     else:
         ax2.set_ylim(45, 80)
 
-    if ctx["sleep_rhr_count"] >= 5 and ctx["sleep_rhr_baseline"] is not None:
-        b = ctx["sleep_rhr_baseline"]
-        ax2.axhspan(b - 2.0, b + 2.0, color="#dbeafe", alpha=0.45, zorder=1)
+    if ctx["rhr_sample_count"] >= 5 and ctx["rhr_baseline"] is not None:
+        b = ctx["rhr_baseline"]
+        band_col = "#dbeafe" if ctx["rhr_mode"] == "sleep" else "#e2e8f0"
+        ax2.axhspan(b - 2.0, b + 2.0, color=band_col, alpha=0.45, zorder=1)
 
     # Plot connecting segments ONLY between points of the same source (no fake waking->sleep cliff)
     for i in range(len(days) - 1):
@@ -586,7 +654,7 @@ def render_charts(ctx: dict, out_dir: Path) -> tuple[Path, Path]:
     if not hide_waking:
         leg_handles.append(
             plt.Line2D([0], [0], color="#94a3b8", marker="o", markersize=4.5, markerfacecolor="#fff",
-                       markeredgecolor="#64748b", lw=1.3, ls="--", label="Legacy Waking RHR")
+                       markeredgecolor="#64748b", lw=1.3, ls="--", label="Waking RHR")
         )
     fig.legend(handles=leg_handles, loc="upper left", bbox_to_anchor=(0.082, 0.90),
                ncol=len(leg_handles), frameon=False, fontsize=7.2, handlelength=1.3, columnspacing=1.0)
@@ -723,31 +791,42 @@ def render_html(ctx: dict, chart1_src: str, chart2_src: str) -> str:
         parts.append("Today syncing")
         sleep_sub = " · ".join(parts)
         sleep_col = "#047857" if ctx["sleep_status"] == "green" else ("#b45309" if ctx["sleep_status"] == "yellow" else "#b91c1c")
+    elif ctx["watch_off_sleep"]:
+        sleep_title = "Sleep (Watch Off)"
+        sleep_main = "Not worn"
+        sleep_sub = "Watch charged overnight · RHR via waking"
+        sleep_col = "#64748b"
     else:
         sleep_title = "Sleep (Last Night)"
         sleep_main = "Pending"
         sleep_sub = "Waiting on morning Health Sync"
         sleep_col = "#64748b"
 
-    # KPI 2: Sleeping RHR
-    if ctx["latest_sleep_rhr"] is not None:
-        rhr_main = f"{ctx['latest_sleep_rhr']} bpm"
+    # KPI 2: Sleeping or Waking RHR
+    if ctx["latest_rhr_val"] is not None:
+        is_sleep_rhr = ctx["rhr_mode"] == "sleep"
+        rhr_title = "Sleeping RHR" if is_sleep_rhr else "Waking RHR"
+        rhr_main = f"{ctx['latest_rhr_val']} bpm"
         rhr_d = datetime.strptime(ctx["latest_rhr_date"], "%Y-%m-%d").strftime("%b %d").replace(" 0", " ")
         sub_bits = []
-        if ctx["latest_avg_sleep_hr"] is not None:
+        if is_sleep_rhr and ctx["latest_avg_sleep_hr"] is not None:
             sub_bits.append(f"Sleep avg {ctx['latest_avg_sleep_hr']}")
+        elif not is_sleep_rhr:
+            sub_bits.append("Waking floor")
         sub_bits.append(rhr_d)
         if ctx["rhr_status"] == "building":
-            sub_bits.append(f"Base {ctx['sleep_rhr_count']}/5")
-            rhr_col = "#1d4ed8"
+            sub_bits.append(f"Base {ctx['rhr_sample_count']}/5")
+            rhr_col = "#1d4ed8" if is_sleep_rhr else "#334155"
         else:
             sign = "+" if ctx["rhr_delta"] > 0 else ""
-            sub_bits.append(f"{sign}{ctx['rhr_delta']:.1f} vs {ctx['sleep_rhr_baseline']:.0f}")
-            rhr_col = "#1d4ed8" if ctx["rhr_status"] == "green" else ("#b45309" if ctx["rhr_status"] == "yellow" else "#b91c1c")
+            sub_bits.append(f"{sign}{ctx['rhr_delta']:.1f} vs {ctx['rhr_baseline']:.0f}")
+            base_col = "#1d4ed8" if is_sleep_rhr else "#334155"
+            rhr_col = base_col if ctx["rhr_status"] == "green" else ("#b45309" if ctx["rhr_status"] == "yellow" else "#b91c1c")
         rhr_sub = " · ".join(sub_bits)
     else:
+        rhr_title = "Sleeping RHR"
         rhr_main = "Building"
-        rhr_sub = "Needs overnight watch CSV"
+        rhr_sub = "Needs watch HR CSV"
         rhr_col = "#64748b"
 
     # KPI 3: Yesterday's Combined Load
@@ -879,7 +958,7 @@ def render_html(ctx: dict, chart1_src: str, chart2_src: str) -> str:
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
           <tr>
             {kpi_card(sleep_title, sleep_main, sleep_sub, sleep_col)}
-            {kpi_card("Sleeping RHR", rhr_main, rhr_sub, rhr_col)}
+            {kpi_card(rhr_title, rhr_main, rhr_sub, rhr_col)}
           </tr>
           <tr>
             {kpi_card(f"Load ({y_label})", load_main, load_sub, load_col)}
@@ -957,9 +1036,13 @@ def send_ntfy_readiness(ctx: dict) -> None:
     elif sl and ctx["latest_sleep_date"]:
         sl_dlbl = datetime.strptime(ctx["latest_sleep_date"], "%Y-%m-%d").strftime("%b %d").replace(" 0", " ")
         sl_txt = f"{fmt_hm(sl['actual_s'])} ({sl_dlbl})"
+    elif ctx["watch_off_sleep"]:
+        sl_txt = "Watch off"
     else:
         sl_txt = "Sleep pending"
-    rhr_txt = f"RHR {ctx['latest_sleep_rhr']}" if ctx["latest_sleep_rhr"] is not None else "RHR —"
+    rhr_val = ctx["latest_rhr_val"]
+    rhr_prefix = "RHR" if ctx["rhr_mode"] != "waking" else "Waking RHR"
+    rhr_txt = f"{rhr_prefix} {rhr_val}" if rhr_val is not None else "RHR —"
     title = f"{emoji} Armory Readiness — {sl_txt} · {rhr_txt}"
 
     yr = ctx["yest_rec"]
@@ -989,6 +1072,8 @@ def main() -> int:
     parser.add_argument("--date", default="", help="Override reference date (YYYY-MM-DD)")
     parser.add_argument("--sync-rhr", action="store_true", help="Sync yesterday's sleeping RHR before generating brief")
     parser.add_argument("--wait-sleep-mins", type=int, default=0, help="Wait up to N mins for today's sleep sync")
+    parser.add_argument("--wait-until", default="", help="Poll until local wall-clock HH:MM (e.g. 10:00) for today's sleep")
+    parser.add_argument("--poll-mins", type=int, default=15, help="Minutes between sleep sync checks while waiting")
     parser.add_argument("--preview-dir", default="", help="Write preview.html + PNG charts to this folder")
     parser.add_argument("--deliver", action="store_true", help="Send Gmail CID HTML + 1-line ntfy push")
     parser.add_argument("--dry-run", action="store_true", help="Compute and render without sending messages")
@@ -996,8 +1081,13 @@ def main() -> int:
 
     ref_date = date.fromisoformat(args.date) if args.date else date.today()
 
-    if args.wait_sleep_mins > 0 and not args.date:
-        wait_for_sleep(ref_date, args.wait_sleep_mins)
+    if (args.wait_until or args.wait_sleep_mins > 0) and not args.date:
+        wait_for_sleep(
+            ref_date,
+            wait_mins=args.wait_sleep_mins,
+            wait_until=args.wait_until,
+            poll_mins=args.poll_mins,
+        )
 
     if args.sync_rhr:
         sync_ns = argparse.Namespace(days=14, force=False, dry_run=args.dry_run)
@@ -1024,13 +1114,18 @@ def main() -> int:
     elif sl and ctx["latest_sleep_date"]:
         sl_dlbl = datetime.strptime(ctx["latest_sleep_date"], "%Y-%m-%d").strftime("%b %d").replace(" 0", " ")
         sl_str = f"{fmt_hm(sl['actual_s'])} ({sl_dlbl})"
+    elif ctx["watch_off_sleep"]:
+        sl_str = "Watch off"
     else:
         sl_str = "Pending"
-    rhr_str = f"{ctx['latest_sleep_rhr']} bpm" if ctx["latest_sleep_rhr"] is not None else "—"
-    subject = f"Armory Readiness ({ref_date.strftime('%a %b %d').replace(' 0', ' ')}) — {ctx['verdict']} · {sl_str} · RHR {rhr_str}"
+    rhr_val = ctx["latest_rhr_val"]
+    rhr_prefix = "RHR" if ctx["rhr_mode"] != "waking" else "Waking RHR"
+    rhr_lbl = "Sleeping RHR" if ctx["rhr_mode"] != "waking" else "Waking RHR"
+    rhr_str = f"{rhr_val} bpm" if rhr_val is not None else "—"
+    subject = f"Armory Readiness ({ref_date.strftime('%a %b %d').replace(' 0', ' ')}) — {ctx['verdict']} · {sl_str} · {rhr_prefix} {rhr_str}"
     plain_body = (
         f"{ctx['verdict']} — {ctx['directive']}\n"
-        f"Sleep: {sl_str} | Sleeping RHR: {rhr_str} | Yesterday steps: {ctx['yest_rec'].get('steps')}\n"
+        f"Sleep: {sl_str} | {rhr_lbl}: {rhr_str} | Yesterday steps: {ctx['yest_rec'].get('steps')}\n"
         f"Open Intervals.icu: https://intervals.icu\n"
     )
     email_html = render_html(ctx, "cid:chart_readiness", "cid:chart_load")
