@@ -999,7 +999,7 @@ def _emit_ts_ms(ev: dict[str, Any]) -> int:
 def _is_synthetic_button_emit(ev: dict[str, Any]) -> bool:
     """True when an emitted utterance came from clicker button or manual UI inject (not live mic)."""
     src = str(ev.get("source") or "").strip().lower()
-    if src in ("bt_button", "inject", "manual_button"):
+    if src in ("armoryclicker", "clicker", "bt_button", "inject", "manual_button"):
         return True
     # Backward compatibility for pre-source logs: bt_button explicitly logged latencyMs == 0
     lat = ev.get("latencyMs")

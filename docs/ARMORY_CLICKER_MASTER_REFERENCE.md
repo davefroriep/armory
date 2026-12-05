@@ -1,4 +1,4 @@
-# ArmoryClicker — Master Engineering & Audio Reference (`Rev v3.4.4` / `CAD v3.13`)
+# ArmoryClicker — Master Engineering & Audio Reference (`Rev v3.4.5` / `CAD v3.13`)
 
 Authoritative, permanent reference for **ArmoryClicker** — Dave Froriep's chest-strap Wi-Fi button & push-to-talk lavalier microphone pod (`hardware/armory_strap_button/`) and its OptiPlex capture/ASR pipeline (`server/armory_cam/`).
 
@@ -17,8 +17,8 @@ Authoritative, permanent reference for **ArmoryClicker** — Dave Froriep's ches
 |---|---|---|
 | **Device / mDNS** | `ArmoryClicker` / `armoryclicker.local` | Defined in `include/pins_config.h` |
 | **Static IPv4** | `192.168.1.34` (GW/DNS `192.168.1.1`, `/24`) | Matches Verizon CR1000A permanent lease; auto-falls back to DHCP at `2.5 s` |
-| **OptiPlex Endpoints** | `http://192.168.1.152:8766/api/bt-button/trigger`<br>`http://192.168.1.152:8766/api/clicker/telemetry` | Active heartbeat every `300 s` (`TELEMETRY_HEARTBEAT_MS`); does not reset idle sleep timer |
-| **Firmware Revision** | **`Rev v3.4.4`** | Source: `hardware/armory_strap_button/PlatformIO/` |
+| **OptiPlex Endpoints** | `http://192.168.1.152:8766/api/clicker/trigger`<br>`http://192.168.1.152:8766/api/clicker/telemetry` | Active heartbeat every `300 s` (`TELEMETRY_HEARTBEAT_MS`); does not reset idle sleep timer (`/api/bt-button/trigger` kept as compat alias for older pods) |
+| **Firmware Revision** | **`Rev v3.4.5`** | Source: `hardware/armory_strap_button/PlatformIO/` |
 | **Mechanical CAD** | **`v3.11`** (`armoryclicker_v311_base.step` + `armoryclicker_v311_lid.step`) | `48.80 × 38.60 × 10.70 mm` pod (`69.20 mm` watch-lug span), `A2` `-Y` 45° corner snorkel |
 
 ---
@@ -95,7 +95,7 @@ Authoritative, permanent reference for **ArmoryClicker** — Dave Froriep's ches
 | `GET /` | Dark-mode dashboard, gesture trainer (`75 ms` poll), live mic VU/waveform/record test (`include/web_ui.h`) |
 | `GET /api/status` | Telemetry JSON (`rev`, `batt_pct`, `batt_v`, `rssi`, `mic_ready`, `mic_gain`, `diag_log`, `samples`) |
 | `GET /api/event` | Latest gesture event for silent trainer |
-| `POST /api/config` | Persists `mode`, `multi_tap_ms`, `long_press_ms`, `sleep_min` (`2..60`), `mic_gain` (`2..12`) in NVS |
+| `POST /api/config` | Persists `mode`, `multi_tap_ms`, `long_press_ms`, `sleep_min` (`2..60`), `mic_gain` (`2..12`) in NVS; OptiPlex `#clicker` pushes `long_press_ms`, `multi_tap_ms`, and `sleep_min` here live or on next wake |
 | `POST /api/train` / `POST /api/test` | Silent trainer toggle/clear / manual trigger test |
 | `POST /api/batt-reset` / `POST /api/reboot` / `POST /api/sleep` | Reset awake counter / restart / immediate deep sleep |
 | `GET /api/mic/level` | `40 ms` RMS/peak/non-zero diagnostic probe |
@@ -107,7 +107,7 @@ Authoritative, permanent reference for **ArmoryClicker** — Dave Froriep's ches
 ## 5. OptiPlex Server Pipeline (`server/armory_cam/`)
 
 1. **Async Trigger & Ducking (`RoomVoiceService.trigger_remote_mic_wake`, `room_voice.py`):**
-   - Immediately updates armed UI state and spawns `_arm_side_effects()` (proportional Denon duck `-4.5` to `-8.0 dB` + `120 ms` ready chime) off the HTTP request thread so `POST /api/bt-button/trigger` returns `200 OK` (`{"ok": true, "mode": "remote_mic", "duckAsync": true}`) in `< 10 ms`.
+   - Immediately updates armed UI state and spawns `_arm_side_effects()` (proportional Denon duck `-4.5` to `-8.0 dB` + `120 ms` ready chime) off the HTTP request thread so `POST /api/clicker/trigger` returns `200 OK` (`{"ok": true, "mode": "remote_mic", "duckAsync": true}`) in `< 10 ms`.
    - If the HTTP WAV pull fails or returns `< 0.25 s`, automatically falls back to `PowerConf S330` (`trigger_manual_wake(chime=False)`).
 2. **Streaming VAD & Tail Crop (`_vad_cut_remote_pcm`):**
    - Causal 4th-order `130 Hz` Butterworth HPF → `SileroStreamingVad` (`prob >= 0.42`, `rms >= 0.0025`, `2` consecutive onset frames).

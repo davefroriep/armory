@@ -3449,7 +3449,7 @@ class RoomVoiceService:
             return self.status_dict()
 
     def trigger_manual_wake(
-        self, *, source: str = "bt_button", arm_window_ms: int = 7_500, chime: bool = True
+        self, *, source: str = "armoryclicker", arm_window_ms: int = 7_500, chime: bool = True
     ) -> dict[str, Any]:
         """Arm the S330 mic & duck Denon immediately on hardware trigger (zero wake word required)."""
         now_ms = int(time.time() * 1000)
@@ -3507,7 +3507,7 @@ class RoomVoiceService:
         if ducked:
             self.log.info(
                 "Manual wake (%s) -> Denon duck %.1f dB (%.1f -> %.1f dB)",
-                str(source or "bt_button"),
+                str(source or "armoryclicker"),
                 float(duck_info.get("dropDb") or 0.0),
                 float(duck_info.get("fromDb") or 0.0),
                 float(duck_info.get("toDb") or 0.0),
@@ -3517,7 +3517,7 @@ class RoomVoiceService:
         self._log_voice_event(
             "manual_wake",
             {
-                "source": str(source or "bt_button"),
+                "source": str(source or "armoryclicker"),
                 "armWindowMs": win_ms,
                 "ducked": bool(ducked),
                 "dropDb": round(float(duck_info.get("dropDb") or 0.0), 1),
@@ -4731,7 +4731,7 @@ class RoomVoiceService:
                 self.recent_transcripts.appendleft(entry)
 
                 if emitted:
-                    if has_command_tail(clean, wake) or was_armed or src_clean in ("armoryclicker_mic", "bt_button"):
+                    if has_command_tail(clean, wake) or was_armed or src_clean in ("armoryclicker", "armoryclicker_mic", "armoryclicker_espnow", "clicker", "bt_button"):
                         self._last_emitted_cmd_mono = time.monotonic()
                     evt = {
                         "type": "transcript",

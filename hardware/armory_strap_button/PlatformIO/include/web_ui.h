@@ -145,7 +145,7 @@ function qFetch(url, opts){
   apiQ = p.then(()=>{}, ()=>{});
   return p;
 }
-function saveMicGain(){ dirtyMicGain = true; post('/api/config','Saved mic gain ('+$('micGain').value+'x)', {mic_gain: +$('micGain').value}).then(()=>{ dirtyMicGain = false; }); }
+function saveMicGain(){ dirtyMicGain = true; post('/api/config','Saved mic gain ('+$('micGain').value+'x)', {mic_gain: +$('micGain').value}).then(ok=>{ if(ok) dirtyMicGain = false; }); }
 function drawWave(pcm){
   const c = $('micWave'), ctx = c.getContext('2d'), w = c.width, h = c.height;
   ctx.clearRect(0,0,w,h);
@@ -304,8 +304,14 @@ async function pollStatus(){
 }
 async function post(url, txt, body){
   $('msg').textContent = 'Sending...';
-  const r = await qFetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):'{}'});
-  $('msg').textContent = r.ok ? txt : ('Error '+r.status);
+  try{
+    const r = await qFetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):'{}'});
+    $('msg').textContent = r.ok ? txt : ('Error '+r.status);
+    return !!r.ok;
+  }catch(e){
+    $('msg').textContent = 'Error: ' + (e && e.message ? e.message : 'network');
+    return false;
+  }
 }
 function toggleTrain(){ post('/api/train', curTrain?'Trainer stopped':'Silent Trainer ACTIVE — click to test speed!', {enabled: !curTrain}); }
 function nudgeTap(delta){
@@ -314,11 +320,12 @@ function nudgeTap(delta){
   saveCfg();
 }
 function applyRec(){ $('inTap').value = recTap; saveCfg(); }
-function saveCfg(){
-  dirtyInputs = false;
-  post('/api/config','Saved settings to NVS (reboot if transport changed)', {
+async function saveCfg(){
+  dirtyInputs = true;
+  const ok = await post('/api/config','Saved settings to NVS (reboot if transport changed)', {
     multi_tap_ms: +$('inTap').value, long_press_ms: +$('inHold').value, sleep_min: +$('inSleep').value, transport: $('inTx').value
   });
+  if(ok) dirtyInputs = false;
 }
 function testAct(a){ post('/api/test','Sent action: '+a,{action:a}); }
 $('otaForm').onsubmit = ev => {

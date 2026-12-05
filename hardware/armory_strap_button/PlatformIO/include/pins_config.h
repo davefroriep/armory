@@ -9,7 +9,7 @@
 // Host Identity
 constexpr const char* DEVICE_NAME   = "ArmoryClicker";
 constexpr const char* MDNS_HOSTNAME = "armoryclicker";
-constexpr const char* FW_REVISION   = "Rev v3.4.4";
+constexpr const char* FW_REVISION   = "Rev v3.4.5";
 
 // Static IPv4 matching Verizon CR1000A permanent lease (~250ms wake; auto-fallbacks to DHCP at 2.5s)
 constexpr uint8_t STATIC_IP_OCTETS[4]   = {192, 168, 1, 34};
@@ -18,7 +18,7 @@ constexpr uint8_t STATIC_MASK_OCTETS[4] = {255, 255, 255, 0};
 constexpr uint8_t STATIC_DNS_OCTETS[4]  = {192, 168, 1, 1};
 
 // OptiPlex Hub Endpoints
-constexpr const char* OPTIPLEX_TRIGGER_URL   = "http://192.168.1.152:8766/api/bt-button/trigger";
+constexpr const char* OPTIPLEX_TRIGGER_URL   = "http://192.168.1.152:8766/api/clicker/trigger";
 constexpr const char* OPTIPLEX_TELEMETRY_URL = "http://192.168.1.152:8766/api/clicker/telemetry";
 constexpr uint32_t TELEMETRY_HEARTBEAT_MS    = 300000UL;  // 5 min awake heartbeat (no sleep reset)
 
@@ -55,7 +55,7 @@ constexpr uint32_t ESPNOW_IDLE_SLEEP_MS = 5000UL;  // Pure ESP-NOW sleeps 5s aft
 constexpr uint32_t WAKE_BOOT_COMP_MS    = 35UL;    // Deep-sleep wake boot compensation for hold/tap timing
 constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 8000;
 
-// Layout modes matching server/armory_cam/bt_button.py
+// Button layout modes
 enum class ButtonLayoutMode : uint8_t {
   TWO_BUTTON = 0,  // SW1: single=check (0ms!), long=undo | SW2: 1x=voice, 2x=record, 3x=undo, long=record
   ONE_BUTTON = 1   // SW1 & SW2 identical: 1x=check, 2x=record, 3x=undo, long=voice

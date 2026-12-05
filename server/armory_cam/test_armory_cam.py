@@ -9354,149 +9354,39 @@ class ArmoryCamTests(unittest.TestCase):
         self.assertIn("Hey Armory, check.", str(seen_calls[-1]["initial_prompt"]))
         self.assertAlmostEqual(float(seen_calls[-1]["no_speech_threshold"]), 0.72)
 
-    def test_bt_button_modes_long_press_double_tap_and_optiplex_actions(self) -> None:
-        from server.armory_cam import bt_button as bt
-        import numpy as np
+    def test_clicker_config_sync_gesture_mapping_and_optiplex_actions(self) -> None:
+        # 1. ClickerConfig defaults (300 ms hold, 280 ms tap, 30 min sleep), clamping & legacy btButton migration
+        d_cfg = ac.ClickerConfig()
+        self.assertEqual(d_cfg.long_press_ms, 300)
+        self.assertEqual(d_cfg.multi_tap_ms, 280)
+        self.assertEqual(d_cfg.sleep_min, 30)
 
-        # Virtual clock + scheduler for instant deterministic testing of hold & double-tap timing
-        sched_tasks: list[dict[str, object]] = []
+        migrated = ac.ClickerConfig.from_dict({
+            "mode": "one_button",
+            "holdMs": 420,
+            "doubleTapMs": 260,
+            "singleAction": "record",
+            "bleKeepalive": True,
+            "swallowVolumeKeys": True,
+        })
+        self.assertEqual(migrated.long_press_ms, 420)
+        self.assertEqual(migrated.multi_tap_ms, 260)
+        self.assertEqual(migrated.single_action, "record")
+        self.assertNotIn("bleKeepalive", migrated.to_dict())
+        self.assertNotIn("swallowVolumeKeys", migrated.to_dict())
 
-        def fake_schedule(delay_sec: float, fn):
-            task = {"delay": delay_sec, "fn": fn, "canceled": False}
-            sched_tasks.append(task)
-            return lambda: task.__setitem__("canceled", True)
-
-        def flush_timers(max_delay: float | None = None) -> None:
-            for t in list(sched_tasks):
-                if not t["canceled"] and (max_delay is None or float(t["delay"]) <= max_delay):
-                    t["canceled"] = True
-                    t["fn"]()  # type: ignore[operator]
-
-        events: list[tuple[str, dict[str, object]]] = []
-        # 1. Legacy "split" migrates cleanly to two_button (Vol+ tap -> check, Vol- tap -> record, Hold -> voice)
-        sm = bt.BtButtonStateMachine(
-            bt.BtButtonConfig.from_dict({"mode": "split", "holdMs": 450, "doubleTapMs": 380}),
-            on_action=lambda act, meta: events.append((act, meta)),
-            schedule_fn=fake_schedule,
-        )
-        self.assertEqual(sm.cfg.mode, "two_button")
-        # Zero-delay single tap when double is "none": no timer needed!
-        sm.on_key_down("vol_up", 1.00)
-        sm.on_key_up("vol_up", 1.12)
-        sm.on_key_down("vol_down", 2.00)
-        sm.on_key_up("vol_down", 2.15)
-        self.assertEqual([e[0] for e in events], ["check", "record"])
-
-        events.clear()
-        sched_tasks.clear()
-        sm.on_key_down("vol_down", 3.00)
-        sm.on_key_down("vol_down", 3.20)  # Windows auto-repeat while held -> ignored
-        sm.on_key_down("vol_down", 3.35)
-        self.assertEqual(len(sched_tasks), 1)
-        flush_timers()  # 450ms elapsed while held -> fires voice IMMEDIATELY before key_up!
-        self.assertEqual([e[0] for e in events], ["voice"])
-        self.assertEqual(events[0][1]["gesture"], "hold")
-        sm.on_key_up("vol_down", 3.70)  # Release after hold must NOT also fire short tap
-        self.assertEqual(len(events), 1)
-
-        # 2. Configurable "one_button" mode: 1x=check, 2x=record, 3x=undo (default), hold=voice
-        events.clear()
-        sched_tasks.clear()
-        sm.update_config(
-            bt.BtButtonConfig(
-                mode="one_button",
-                single_action="check",
-                double_action="record",
-                triple_action="undo",
-                long_action="voice",
-                hold_ms=450,
-                double_tap_ms=380,
-            )
-        )
-        sm.on_key_down("vol_up", 4.00)
-        sm.on_key_up("vol_up", 4.08)
-        flush_timers()
-        self.assertEqual([e[0] for e in events], ["check"])
-
-        events.clear()
-        sched_tasks.clear()
-        sm.on_key_down("vol_down", 5.00)
-        sm.on_key_up("vol_down", 5.07)
-        sm.on_key_down("vol_down", 5.20)
-        sm.on_key_up("vol_down", 5.28)
-        self.assertEqual(events, [])  # Waits for potential 3rd tap before emitting double_tap
-        flush_timers()
-        self.assertEqual([e[0] for e in events], ["record"])
-        self.assertEqual(events[0][1]["gesture"], "double_tap")
-
-        # Triple tap emits "undo" IMMEDIATELY on 3rd key-up with zero timer delay!
-        events.clear()
-        sched_tasks.clear()
-        sm.on_key_down("vol_down", 5.50)
-        sm.on_key_up("vol_down", 5.55)
-        sm.on_key_down("vol_down", 5.65)
-        sm.on_key_up("vol_down", 5.70)
-        sm.on_key_down("vol_down", 5.80)
-        sm.on_key_up("vol_down", 5.85)
-        self.assertEqual([e[0] for e in events], ["undo"])
-        self.assertEqual(events[0][1]["gesture"], "triple_tap")
-
-        events.clear()
-        sched_tasks.clear()
-        sm.on_key_down("vol_up", 6.00)
-        flush_timers()
-        sm.on_key_up("vol_up", 6.60)
-        self.assertEqual([e[0] for e in events], ["voice"])
-
-        # 2b. Single action "none" never emits on single tap; PICO HID matcher detects hardware string
-        events.clear()
-        sched_tasks.clear()
-        sm.update_config(bt.BtButtonConfig(mode="one_button", single_action="none", double_action="record", triple_action="none", long_action="none"))
-        sm.on_key_down("vol_up", 6.80)
-        sm.on_key_up("vol_up", 6.88)
-        flush_timers()
-        self.assertEqual(events, [])
-        sm.on_key_down("vol_up", 6.86)
-        sm.on_key_up("vol_up", 6.89)
-        sm.on_key_down("vol_up", 6.91)
-        sm.on_key_up("vol_up", 6.94)
-        self.assertEqual([e[0] for e in events], ["record"])
-        self.assertTrue(bt.is_pico_hid_device_name(r"\\?\HID#{00001812-0000-1000-8000-00805f9b34fb}_DEV_VID&020504_PID&0000_REV&0110_FFFF114F976F"))
-        self.assertFalse(bt.is_pico_hid_device_name(r"\\?\HID#VID_046D&PID_C548"))
-
-        # 2c. Per-edge dedup between raw_hid and ll_hook_inj must NEVER drop KEY_UP on <120ms taps or rapid triple-taps
-        listener = bt.BtButtonListener(config=bt.BtButtonConfig(mode="one_button"), allow_hardware=False)
-        kept: list[tuple[str, bool, str]] = []
-        listener.ingest_source_edge("vol_up", True, 1.000, "raw_hid") and kept.append(("vol_up", True, "raw_hid"))
-        listener.ingest_source_edge("vol_up", True, 1.006, "ll_hook_inj") and kept.append(("vol_up", True, "ll_hook_inj"))
-        listener.ingest_source_edge("vol_up", False, 1.055, "raw_hid") and kept.append(("vol_up", False, "raw_hid"))
-        listener.ingest_source_edge("vol_up", False, 1.061, "ll_hook_inj") and kept.append(("vol_up", False, "ll_hook_inj"))
-        self.assertEqual(kept, [("vol_up", True, "raw_hid"), ("vol_up", False, "raw_hid")])
-
-        kept.clear()
-        for t0 in (2.000, 2.090, 2.180):
-            listener.ingest_source_edge("vol_down", True, t0, "raw_hid") and kept.append(("vol_down", True, "raw_hid"))
-            listener.ingest_source_edge("vol_down", True, t0 + 0.005, "ll_hook_inj") and kept.append(("vol_down", True, "ll_hook_inj"))
-            listener.ingest_source_edge("vol_down", False, t0 + 0.045, "raw_hid") and kept.append(("vol_down", False, "raw_hid"))
-            listener.ingest_source_edge("vol_down", False, t0 + 0.050, "ll_hook_inj") and kept.append(("vol_down", False, "ll_hook_inj"))
-        self.assertEqual(len(kept), 6)
-        self.assertEqual([e[1] for e in kept], [True, False, True, False, True, False])
-
-        # 3. Legacy "split_voice" migrates to two_button: Vol+ -> check, Vol- -> voice, Hold -> record
-        events.clear()
-        sched_tasks.clear()
-        sm.update_config(bt.BtButtonConfig.from_dict({"mode": "split_voice", "holdMs": 450}))
-        self.assertEqual(sm.cfg.mode, "two_button")
-        sm.on_key_down("vol_up", 7.00)
-        sm.on_key_up("vol_up", 7.10)
-        sm.on_key_down("vol_down", 8.00)
-        sm.on_key_up("vol_down", 8.10)
-        self.assertEqual([e[0] for e in events], ["check", "voice"])
-
-        # 4. ArmoryCamService integration & Flask REST endpoints
-        tmp = Path(tempfile.mkdtemp(prefix="armory_bt_btn_"))
+        # 2. ArmoryCamService integration, REST endpoints, immediate + wake pod sync, & gesture mapping
+        tmp = Path(tempfile.mkdtemp(prefix="armory_clicker_cfg_"))
         try:
+            # Pre-seed a legacy btButton config.json to prove clean migration & purge on save
+            (tmp / "config.json").write_text(
+                json.dumps({"btButton": {"holdMs": 450, "doubleTapMs": 360, "bleKeepalive": True}}),
+                encoding="utf-8",
+            )
             svc = ac.ArmoryCamService(root_dir=tmp)
+            self.assertEqual(svc.clicker_cfg.long_press_ms, 450)
+            self.assertEqual(svc.clicker_cfg.multi_tap_ms, 360)
+
             spoken: list[str] = []
             ducks: list[str] = []
             chimes = [0]
@@ -9510,75 +9400,131 @@ class ArmoryCamTests(unittest.TestCase):
             svc.voice.sse_clients = 1
             svc.voice.context_active = True
 
+            pushed_calls: list[tuple[str, dict[str, object]]] = []
+            pod_online = [True]
+
+            def fake_push(ip: str, payload: dict[str, object]) -> bool:
+                if not pod_online[0]:
+                    return False
+                pushed_calls.append((ip, dict(payload)))
+                return True
+
+            svc._push_clicker_config_fn = fake_push
+
             app = ac.create_app(svc)
             client = app.test_client()
-            self.assertIn("btButtonCard", client.get("/").get_data(as_text=True))
+            html = client.get("/").get_data(as_text=True)
+            self.assertIn("clickerConfigCard", html)
+            self.assertNotIn("btButtonCard", html)
 
+            # 2a. Immediate push when pod is awake
             c_res = client.post(
-                "/api/bt-button/config",
+                "/api/clicker/config",
                 json={
-                    "mode": "one_button",
                     "singleAction": "record",
                     "doubleAction": "check",
                     "tripleAction": "undo",
                     "longAction": "voice",
-                    "holdMs": 500,
-                    "doubleTapMs": 320,
-                    "swallowVolumeKeys": True,
+                    "longPressMs": 300,
+                    "multiTapMs": 280,
+                    "sleepMin": 25,
                 },
             )
             self.assertEqual(c_res.status_code, 200)
-            self.assertEqual(c_res.get_json()["config"]["mode"], "one_button")
-            self.assertEqual(c_res.get_json()["config"]["singleAction"], "record")
-            self.assertEqual(c_res.get_json()["config"]["tripleAction"], "undo")
-            self.assertEqual(c_res.get_json()["config"]["holdMs"], 500)
+            c_json = c_res.get_json()
+            self.assertTrue(c_json["ok"])
+            self.assertTrue(c_json["syncedNow"])
+            self.assertEqual(c_json["syncStatus"], "synced")
+            self.assertEqual(c_json["config"]["longPressMs"], 300)
+            self.assertEqual(c_json["config"]["sleepMin"], 25)
+            self.assertEqual(len(pushed_calls), 1)
+            self.assertEqual(pushed_calls[-1][1], {"long_press_ms": 300, "multi_tap_ms": 280, "sleep_min": 25})
+            saved_raw = json.loads((tmp / "config.json").read_text(encoding="utf-8"))
+            self.assertIn("clicker", saved_raw)
+            self.assertNotIn("btButton", saved_raw)
 
-            # Tap "record" -> arms clip & plays subtle record chime (no spoken "Recording"); tap "record" again -> cuts & speaks Clip saved
-            r1 = client.post("/api/bt-button/trigger", json={"action": "record"}).get_json()
-            self.assertTrue(r1["ok"])
-            self.assertIsNotNone(svc.active_server_armed_clip())
-            self.assertIn("record", chime_kinds)
-            self.assertNotIn("Recording", spoken)
+            # 2b. Offline queue + automatic sync on next wake telemetry (and drift detection)
+            pod_online[0] = False
+            off_res = client.post("/api/clicker/config", json={"longPressMs": 320, "multiTapMs": 240, "sleepMin": 20}).get_json()
+            self.assertTrue(off_res["ok"])
+            self.assertFalse(off_res["syncedNow"])
+            self.assertEqual(off_res["syncStatus"], "pending_wake")
+            self.assertTrue(off_res["clickerConfig"]["cfgSyncPending"])
 
+            pod_online[0] = True
+            t_res = client.post(
+                "/api/clicker/telemetry",
+                json={
+                    "event": "boot",
+                    "source": "armoryclicker",
+                    "batt_pct": 92,
+                    "batt_v": 4.11,
+                    "long_press_ms": 500,
+                    "multi_tap_ms": 280,
+                    "sleep_min": 30,
+                },
+            )
+            self.assertEqual(t_res.status_code, 200)
+            deadline = time.monotonic() + 2.0
+            while len(pushed_calls) < 2 and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(len(pushed_calls), 2)
+            self.assertEqual(pushed_calls[-1][1], {"long_press_ms": 320, "multi_tap_ms": 240, "sleep_min": 20})
+            st_after = client.get("/api/clicker/status").get_json()
+            self.assertFalse(st_after["cfgSyncPending"])
+            self.assertEqual(st_after["podLongPressMs"], 320)
+
+            # 2c. Hardware gesture mapping (singleAction="record" maps raw single -> record) + enabled=False gating
             with mock.patch.object(
                 svc,
                 "cut_clips_multi",
-                return_value=[{"ok": True, "fileName": "Clip_BT_1.mp4", "lanUrl": "/clips/2026-11-26/Clip_BT_1.mp4"}],
+                return_value=[{"ok": True, "fileName": "Clip_CK_1.mp4", "lanUrl": "/clips/2026-11-26/Clip_CK_1.mp4"}],
             ) as m_cut:
-                r2 = client.post("/api/bt-button/trigger", json={"action": "record"}).get_json()
+                r1 = client.post("/api/clicker/trigger", json={"action": "check", "gesture": "single", "source": "armoryclicker"}).get_json()
+                self.assertTrue(r1["ok"])
+                self.assertEqual(r1["action"], "record")
+                self.assertIsNotNone(svc.active_server_armed_clip())
+                self.assertIn("record", chime_kinds)
+
+                # Second tap stops & cuts clip
+                r2 = client.post("/api/bt-button/trigger", json={"action": "check", "gesture": "wake_single", "source": "armoryclicker"}).get_json()
                 self.assertTrue(r2["ok"])
                 self.assertEqual(m_cut.call_count, 1)
                 self.assertIsNone(svc.active_server_armed_clip())
                 self.assertEqual(spoken[-1], "Clip saved")
 
-                # Check action ALSO emits "Armory, done" for phone set check AND stops armed recording!
-                client.post("/api/bt-button/trigger", json={"action": "record"})
+                # Disabled gate ignores hardware presses cleanly
+                client.post("/api/clicker/config", json={"enabled": False})
+                r_ign = client.post("/api/clicker/trigger", json={"action": "record", "gesture": "single", "source": "armoryclicker"}).get_json()
+                self.assertTrue(r_ign.get("ignored"))
+                self.assertIsNone(svc.active_server_armed_clip())
+                client.post("/api/clicker/config", json={"enabled": True})
+
+                # UI test trigger check stops armed recording & emits done
+                client.post("/api/clicker/trigger", json={"action": "record"})
                 self.assertIsNotNone(svc.active_server_armed_clip())
-                r_chk = client.post("/api/bt-button/trigger", json={"action": "check"}).get_json()
+                r_chk = client.post("/api/clicker/trigger", json={"action": "check"}).get_json()
                 self.assertTrue(r_chk["ok"])
                 self.assertIn("done", svc.voice._events[-1]["transcript"].lower())
-                # Mark claimed via /api/clip clears armed clip without double-cut
                 svc.clear_server_armed_clip()
 
-            # Triple-tap "undo" action emits non-destructive "uncheck" so single-click re-commits without losing weight/reps!
-            r_un = client.post("/api/bt-button/trigger", json={"action": "undo"}).get_json()
+            # Undo & Voice actions
+            r_un = client.post("/api/clicker/trigger", json={"action": "undo"}).get_json()
             self.assertTrue(r_un["ok"])
             self.assertIn("uncheck", svc.voice._events[-1]["transcript"].lower())
 
-            # Voice action triggers manual wake -> Denon duck + ready chime + accepts bare "50 for 8"
             with mock.patch.object(svc.voice, "play_ready_chime", side_effect=lambda: (chimes.__setitem__(0, chimes[0] + 1), True)[1]):
-                r_vx = client.post("/api/bt-button/trigger", json={"action": "voice"}).get_json()
+                r_vx = client.post("/api/clicker/trigger", json={"action": "voice"}).get_json()
             self.assertTrue(r_vx["ok"])
             self.assertIn("begin", ducks)
             self.assertGreaterEqual(chimes[0], 1)
             self.assertGreater(svc.voice.armed_until_ms, int(time.time() * 1000) + 4000)
 
-            # Status + config persistence across reload
-            self.assertEqual(client.get("/api/bt-button/status").get_json()["mode"], "one_button")
+            # Persistence across reload
             svc_reload = ac.ArmoryCamService(root_dir=tmp)
-            self.assertEqual(svc_reload.bt_button_cfg.mode, "one_button")
-            self.assertEqual(svc_reload.bt_button_cfg.single_action, "record")
-            self.assertEqual(svc_reload.bt_button_cfg.hold_ms, 500)
+            self.assertEqual(svc_reload.clicker_cfg.single_action, "record")
+            self.assertEqual(svc_reload.clicker_cfg.long_press_ms, 320)
+            self.assertEqual(svc_reload.clicker_cfg.sleep_min, 20)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -10015,7 +9961,7 @@ class ArmoryCamTests(unittest.TestCase):
 
             # 1. BLE long-press triggers manual_wake: Denon ducks -18 dB (-10 -> -28 dB), ready_chime plays on Cube,
             #    and Denon MUST stay ducked at -28.0 dB (even though denonOutputDuckMode == "off")!
-            res_mw = svc.execute_bt_button_action("voice", {"gesture": "hold"})
+            res_mw = svc.execute_clicker_action("voice", {"gesture": "hold"})
             self.assertTrue(res_mw["ok"])
             self.assertTrue(res_mw["ducked"])
             self.assertEqual(state["cube_plays"], 1)
@@ -10047,7 +9993,7 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertIn('"type":"status"', cfg_frame)
             self.assertIn('"wakeWord":"hey jarvis"', cfg_frame)
             self.assertIn('"wakeEngine":"openwakeword"', cfg_frame)
-            res_mw2 = svc.execute_bt_button_action("voice", {"gesture": "hold"})
+            res_mw2 = svc.execute_clicker_action("voice", {"gesture": "hold"})
             self.assertTrue(res_mw2["ducked"])
             self.assertAlmostEqual(state["vol"], -28.0)
             _wake_frame2 = next(stream)
@@ -10669,10 +10615,10 @@ class ArmoryCamTests(unittest.TestCase):
             audio_sec = html.split('<section class="page" data-page="audio">', 1)[1].split("</section>", 1)[0]
             clicker_sec = html.split('<section class="page" data-page="clicker">', 1)[1].split("</section>", 1)[0]
             self.assertNotIn("clickerBatteryCard", audio_sec)
-            self.assertNotIn("btButtonCard", audio_sec)
-            for card_id in ("clickerBatteryCard", "espnowCard", "enModeSel", "enApplyModeBtn", "enQueueOtaBtn", "btButtonCard", "btSingleAct", "btLongAct", "btBtnSaveBtn"):
+            self.assertNotIn("clickerConfigCard", audio_sec)
+            for card_id in ("clickerBatteryCard", "espnowCard", "enModeSel", "enApplyModeBtn", "enQueueOtaBtn", "clickerConfigCard", "ckLongPressMs", "ckMultiTapMs", "ckSleepMin", "ckSingleAct", "ckLongAct", "ckSaveBtn"):
                 self.assertIn(card_id, clicker_sec, msg=f"Missing {card_id} inside clicker page")
-            for legacy_tok in ("btBtnMode", "btTwoBtnRow", "btBtnKeepalive", "PICO V0.1"):
+            for legacy_tok in ("btButtonCard", "btBtnSwallow", "RAW HID", "btBtnMode", "btTwoBtnRow", "btBtnKeepalive", "PICO V0.1", "pollBtButtonStatus"):
                 self.assertNotIn(legacy_tok, html, msg=f"Legacy token still in DASHBOARD_HTML: {legacy_tok}")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)

@@ -201,6 +201,8 @@ static void populateTelemetryFields(JsonDocument& doc, int battPct, float battV,
   doc["wifi_ms"] = gDiag.lastWifiMs;
   doc["sleep_min"] = gSleepMin;
   doc["sleep_in_sec"] = sleepInSec;
+  doc["long_press_ms"] = buttons.longPressMs;
+  doc["multi_tap_ms"] = buttons.multiTapMs;
   doc["rev"] = FW_REVISION;
 }
 

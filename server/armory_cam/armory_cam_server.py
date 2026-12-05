@@ -58,11 +58,6 @@ except ImportError:
     from room_voice import ATLAS_VOICE_CATALOG, RoomVoiceConfig, RoomVoiceService, format_wake_display, strip_wake_word, wake_phrase_slug
 
 try:
-    from .bt_button import BtButtonConfig, BtButtonListener
-except ImportError:
-    from bt_button import BtButtonConfig, BtButtonListener
-
-try:
     from .espnow_bridge import EspNowBridge
 except ImportError:
     from espnow_bridge import EspNowBridge
@@ -2362,6 +2357,77 @@ class LiveStreamHub:
         return None
 
 
+VALID_CLICKER_ACTIONS = ("check", "record", "voice", "undo", "none")
+
+
+def _clamp_clicker_int(val: Any, lo: int, hi: int, default: int) -> int:
+    try:
+        iv = int(round(float(val)))
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, iv))
+
+
+def _clean_clicker_action(val: Any, default: str) -> str:
+    s = str(val or "").strip().lower()
+    return s if s in VALID_CLICKER_ACTIONS else default
+
+
+@dataclass
+class ClickerConfig:
+    enabled: bool = True
+    long_press_ms: int = 300
+    multi_tap_ms: int = 280
+    sleep_min: int = 30
+    single_action: str = "check"
+    double_action: str = "record"
+    triple_action: str = "undo"
+    long_action: str = "voice"
+
+    def normalized(self) -> "ClickerConfig":
+        return ClickerConfig(
+            enabled=bool(self.enabled),
+            long_press_ms=_clamp_clicker_int(self.long_press_ms, 250, 1500, 300),
+            multi_tap_ms=_clamp_clicker_int(self.multi_tap_ms, 100, 650, 280),
+            sleep_min=_clamp_clicker_int(self.sleep_min, 2, 60, 30),
+            single_action=_clean_clicker_action(self.single_action, "check"),
+            double_action=_clean_clicker_action(self.double_action, "record"),
+            triple_action=_clean_clicker_action(self.triple_action, "undo"),
+            long_action=_clean_clicker_action(self.long_action, "voice"),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        c = self.normalized()
+        return {
+            "enabled": c.enabled,
+            "longPressMs": c.long_press_ms,
+            "multiTapMs": c.multi_tap_ms,
+            "sleepMin": c.sleep_min,
+            "singleAction": c.single_action,
+            "doubleAction": c.double_action,
+            "tripleAction": c.triple_action,
+            "longAction": c.long_action,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: Any) -> "ClickerConfig":
+        if not isinstance(raw, dict):
+            return cls().normalized()
+        lp = raw.get("longPressMs", raw.get("long_press_ms", raw.get("holdMs", raw.get("hold_ms", 300))))
+        mt = raw.get("multiTapMs", raw.get("multi_tap_ms", raw.get("doubleTapMs", raw.get("double_tap_ms", 280))))
+        sm = raw.get("sleepMin", raw.get("sleep_min", 30))
+        return cls(
+            enabled=bool(raw.get("enabled", True)),
+            long_press_ms=_clamp_clicker_int(lp, 250, 1500, 300),
+            multi_tap_ms=_clamp_clicker_int(mt, 100, 650, 280),
+            sleep_min=_clamp_clicker_int(sm, 2, 60, 30),
+            single_action=_clean_clicker_action(raw.get("singleAction", raw.get("single_action", "check")), "check"),
+            double_action=_clean_clicker_action(raw.get("doubleAction", raw.get("double_action", "record")), "record"),
+            triple_action=_clean_clicker_action(raw.get("tripleAction", raw.get("triple_action", "undo")), "undo"),
+            long_action=_clean_clicker_action(raw.get("longAction", raw.get("long_action", "voice")), "voice"),
+        ).normalized()
+
+
 @dataclass
 class WallboardConfig:
     enabled: bool = True
@@ -4141,14 +4207,13 @@ class ArmoryCamService:
             self.root,
             busy_check_fn=lambda: bool(self.recording or self.wallboard.workout_active),
         )
-        self.bt_button_cfg = BtButtonConfig()
-        self.bt_button = BtButtonListener(
-            config=self.bt_button_cfg,
-            on_action=self.execute_bt_button_action,
-            allow_hardware=self._voice_autostart,
-        )
+        self.clicker_cfg = ClickerConfig()
+        self._clicker_last_event: dict[str, Any] | None = None
+        self._clicker_press_count: int = 0
+        self._clicker_last_source: str | None = None
+        self._push_clicker_config_fn: Callable[[str, dict[str, Any]], bool] | None = None
         self.espnow_bridge = EspNowBridge(
-            on_button_action=self.execute_bt_button_action,
+            on_button_action=self.execute_clicker_action,
             on_voice_stream=self.execute_espnow_voice_stream,
             on_hot_mic_pcm=self.execute_espnow_hot_mic_pcm,
             on_telemetry=self.execute_espnow_telemetry,
@@ -4384,7 +4449,7 @@ class ArmoryCamService:
             self.wallboard_cfg = WallboardConfig()
             self.voice_cfg = RoomVoiceConfig()
             self.voice.update_config(self.voice_cfg.to_dict())
-            self.bt_button_cfg = self.bt_button.update_config(BtButtonConfig().to_dict())
+            self.clicker_cfg = ClickerConfig()
             self.house_audio_cfg = self.house_audio.update_config({})
             self.displays_cfg = self.displays.update_config({})
             self.save_config()
@@ -4413,8 +4478,14 @@ class ArmoryCamService:
             self.wallboard_cfg = WallboardConfig.from_dict(raw.get("wallboard"))
             self.voice_cfg = RoomVoiceConfig.from_dict(raw.get("voice"))
             self.voice.update_config(self.voice_cfg.to_dict())
-            bt_raw = raw.get("btButton") if isinstance(raw.get("btButton"), dict) else {}
-            self.bt_button_cfg = self.bt_button.update_config(bt_raw)
+            ck_raw = raw.get("clicker") if isinstance(raw.get("clicker"), dict) else (raw.get("btButton") if isinstance(raw.get("btButton"), dict) else {})
+            self.clicker_cfg = ClickerConfig.from_dict(ck_raw)
+            with self._clicker_lock:
+                nxt_ck = dict(self._clicker_state)
+                nxt_ck["desiredLongPressMs"] = self.clicker_cfg.long_press_ms
+                nxt_ck["desiredMultiTapMs"] = self.clicker_cfg.multi_tap_ms
+                nxt_ck["desiredSleepMin"] = self.clicker_cfg.sleep_min
+                self._clicker_state = nxt_ck
             ha_raw = raw.get("houseAudio") if isinstance(raw.get("houseAudio"), dict) else {}
             self.house_audio_cfg = self.house_audio.update_config(ha_raw)
             disp_raw = raw.get("displays") if isinstance(raw.get("displays"), dict) else {}
@@ -4448,7 +4519,7 @@ class ArmoryCamService:
             "cameras": [c.to_dict() for c in self.cameras],
             "wallboard": self.wallboard_cfg.to_dict(),
             "voice": self.voice_cfg.to_dict(),
-            "btButton": self.bt_button_cfg.to_dict(),
+            "clicker": self.clicker_cfg.to_dict(),
             "houseAudio": self.house_audio_cfg.to_dict(),
             "displays": self.displays_cfg.to_dict(),
         }
@@ -4662,8 +4733,15 @@ class ArmoryCamService:
                 self.wallboard_cfg = WallboardConfig.from_dict(merged)
             if isinstance(raw.get("voice"), dict):
                 self.voice_cfg = self.voice.update_config(raw["voice"])
-            if isinstance(raw.get("btButton"), dict):
-                self.bt_button_cfg = self.bt_button.update_config(raw["btButton"])
+            if isinstance(raw.get("clicker"), dict) or isinstance(raw.get("btButton"), dict):
+                ck_patch = raw.get("clicker") if isinstance(raw.get("clicker"), dict) else raw["btButton"]
+                self.clicker_cfg = ClickerConfig.from_dict({**self.clicker_cfg.to_dict(), **ck_patch})
+                with self._clicker_lock:
+                    nxt_ck = dict(self._clicker_state)
+                    nxt_ck["desiredLongPressMs"] = self.clicker_cfg.long_press_ms
+                    nxt_ck["desiredMultiTapMs"] = self.clicker_cfg.multi_tap_ms
+                    nxt_ck["desiredSleepMin"] = self.clicker_cfg.sleep_min
+                    self._clicker_state = nxt_ck
             if isinstance(raw.get("houseAudio"), dict):
                 self.house_audio_cfg = self.house_audio.update_config(raw["houseAudio"])
             if isinstance(raw.get("displays"), dict):
@@ -4762,7 +4840,6 @@ class ArmoryCamService:
             self.room_audio.start()
             if self._voice_autostart:
                 self.voice.start()
-                self.bt_button.start()
                 self.espnow_bridge.start()
                 denon_t = threading.Thread(
                     target=self._denon_ip_control_watch_loop,
@@ -4926,7 +5003,6 @@ class ArmoryCamService:
         self._stop_event.set()
         self.shows.stop_active_show()
         self.espnow_bridge.stop()
-        self.bt_button.stop()
         self.voice.stop()
         self.room_audio.stop()
         self.thumb_store.close_all()
@@ -12206,7 +12282,7 @@ class ArmoryCamService:
             "cameras": cams,
             "wallboard": wb_status,
             "voice": self.voice.status_dict(),
-            "btButton": self.bt_button.status_dict(),
+            "clickerConfig": self.clicker_config_status(),
             "houseAudio": self.house_audio.status_dict(live_probe=False),
             "displays": self.displays.status_dict(live_probe=False),
             "shows": self.shows.status_dict(),
@@ -12557,6 +12633,12 @@ class ArmoryCamService:
             "lastSeenMs": None,
             "timeoutSec": CLICKER_CONNECT_TIMEOUT_SEC,
             "desiredSleepMin": 30,
+            "desiredLongPressMs": 300,
+            "desiredMultiTapMs": 280,
+            "podLongPressMs": None,
+            "podMultiTapMs": None,
+            "cfgSyncPending": False,
+            "lastCfgSyncMs": None,
             "desiredTransport": "espnow_ptt",
             "ip": "192.168.1.34",
             "battPct": None,
@@ -12580,6 +12662,18 @@ class ArmoryCamService:
                 base["timeoutSec"] = max(60, min(3600, int(raw["timeoutSec"])))
             if raw.get("desiredSleepMin") is not None:
                 base["desiredSleepMin"] = max(2, min(60, int(raw["desiredSleepMin"])))
+            if raw.get("desiredLongPressMs") is not None:
+                base["desiredLongPressMs"] = max(250, min(1500, int(raw["desiredLongPressMs"])))
+            if raw.get("desiredMultiTapMs") is not None:
+                base["desiredMultiTapMs"] = max(100, min(650, int(raw["desiredMultiTapMs"])))
+            if raw.get("podLongPressMs") is not None:
+                base["podLongPressMs"] = max(250, min(1500, int(raw["podLongPressMs"])))
+            if raw.get("podMultiTapMs") is not None:
+                base["podMultiTapMs"] = max(100, min(650, int(raw["podMultiTapMs"])))
+            if isinstance(raw.get("cfgSyncPending"), bool):
+                base["cfgSyncPending"] = raw["cfgSyncPending"]
+            if raw.get("lastCfgSyncMs") is not None:
+                base["lastCfgSyncMs"] = int(raw["lastCfgSyncMs"])
             raw_tx = str(raw.get("desiredTransport") or "").strip().lower()
             if raw_tx == "espnow":
                 raw_tx = "espnow_ptt"
@@ -12702,42 +12796,146 @@ class ArmoryCamService:
                 self.log.debug("Failed appending clicker_battery.jsonl: %s", exc)
         return compact
 
-    def _maybe_sync_clicker_sleep_min_async(self, *, ip: str, sleep_min: int) -> bool:
-        """Push desired idle deep-sleep timeout (min) to ArmoryClicker while it is awake."""
-        if not self._voice_autostart:
-            return False
+    def _push_clicker_config_to_pod(self, ip: str, payload: dict[str, Any]) -> bool:
+        """Push timing settings directly to ArmoryClicker /api/config over Wi-Fi."""
         clean_ip = str(ip or "").strip()
         if not clean_ip.startswith(("192.168.", "127.0.0.1")):
             return False
-        now_m = time.monotonic()
-        with self._clicker_lock:
-            if self._last_clicker_cfg_push_mono > 0.0 and (now_m - self._last_clicker_cfg_push_mono) < 60.0:
+        pushed = False
+        if callable(self._push_clicker_config_fn):
+            try:
+                pushed = bool(self._push_clicker_config_fn(clean_ip, dict(payload)))
+            except Exception as exc:
+                self.log.debug("Clicker config push hook failed (%s): %s", clean_ip, exc)
+                pushed = False
+        else:
+            if not self._voice_autostart:
                 return False
-            self._last_clicker_cfg_push_mono = now_m
-
-        def _push() -> None:
             url = f"http://{clean_ip}/api/config"
             req = urllib.request.Request(
                 url,
-                data=json.dumps({"sleep_min": int(sleep_min)}).encode("utf-8"),
+                data=json.dumps(payload).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
             try:
-                with urllib.request.urlopen(req, timeout=2.0) as resp:
-                    if 200 <= int(getattr(resp, "status", 0) or 0) < 300:
-                        with self._clicker_lock:
-                            nxt = dict(self._clicker_state)
-                            nxt["timeoutSec"] = int(sleep_min) * 60
-                            self._clicker_state = nxt
-                        self._save_clicker_state(nxt)
-                        self.wallboard.bump_injected_state()
-                        self.log.info("Synced ArmoryClicker sleep_min=%d (%s)", int(sleep_min), clean_ip)
+                with urllib.request.urlopen(req, timeout=1.5) as resp:
+                    pushed = 200 <= int(getattr(resp, "status", 0) or 0) < 300
             except Exception as exc:
-                self.log.debug("Clicker sleep_min sync skipped (%s): %s", clean_ip, exc)
-
-        threading.Thread(target=_push, name="armory-clicker-cfg", daemon=True).start()
+                self.log.debug("Clicker config push skipped (%s): %s", clean_ip, exc)
+                pushed = False
+        if not pushed:
+            return False
+        now_ms = int(time.time() * 1000)
+        with self._clicker_lock:
+            nxt = dict(self._clicker_state)
+            if "long_press_ms" in payload:
+                nxt["podLongPressMs"] = int(payload["long_press_ms"])
+            if "multi_tap_ms" in payload:
+                nxt["podMultiTapMs"] = int(payload["multi_tap_ms"])
+            if "sleep_min" in payload:
+                nxt["timeoutSec"] = int(payload["sleep_min"]) * 60
+            nxt["cfgSyncPending"] = False
+            nxt["lastCfgSyncMs"] = now_ms
+            self._clicker_state = nxt
+        self._save_clicker_state(nxt)
+        self.wallboard.bump_injected_state()
+        self.log.info("Synced ArmoryClicker config %s (%s)", payload, clean_ip)
         return True
+
+    def _maybe_sync_clicker_config_async(
+        self, *, ip: str, payload: dict[str, Any], urgent: bool = False
+    ) -> bool:
+        """Push desired ArmoryClicker timings asynchronously while the pod is awake."""
+        if not self._voice_autostart and not callable(self._push_clicker_config_fn):
+            return False
+        clean_ip = str(ip or "").strip()
+        if not clean_ip.startswith(("192.168.", "127.0.0.1")):
+            return False
+        cooldown = 15.0 if urgent else 60.0
+        now_m = time.monotonic()
+        with self._clicker_lock:
+            if self._last_clicker_cfg_push_mono > 0.0 and (now_m - self._last_clicker_cfg_push_mono) < cooldown:
+                return False
+            self._last_clicker_cfg_push_mono = now_m
+
+        threading.Thread(
+            target=lambda: self._push_clicker_config_to_pod(clean_ip, dict(payload)),
+            name="armory-clicker-cfg",
+            daemon=True,
+        ).start()
+        return True
+
+    def update_clicker_config(self, patch: dict[str, Any] | None, *, sync_pod: bool = True) -> dict[str, Any]:
+        clean_patch = patch if isinstance(patch, dict) else {}
+        timing_keys = (
+            "longPressMs", "long_press_ms", "holdMs", "hold_ms",
+            "multiTapMs", "multi_tap_ms", "doubleTapMs", "double_tap_ms",
+            "sleepMin", "sleep_min",
+        )
+        with self.lock:
+            prev_cfg = self.clicker_cfg.to_dict()
+            merged = {**prev_cfg, **clean_patch}
+            self.clicker_cfg = ClickerConfig.from_dict(merged)
+            cfg = self.clicker_cfg
+            self.save_config()
+
+        with self._clicker_lock:
+            nxt = dict(self._clicker_state)
+            timings_touched = any(k in clean_patch for k in timing_keys)
+            pod_differs = (
+                nxt.get("podLongPressMs") != cfg.long_press_ms
+                or nxt.get("podMultiTapMs") != cfg.multi_tap_ms
+                or int(nxt.get("timeoutSec") or 1800) != cfg.sleep_min * 60
+            )
+            nxt["desiredLongPressMs"] = cfg.long_press_ms
+            nxt["desiredMultiTapMs"] = cfg.multi_tap_ms
+            nxt["desiredSleepMin"] = cfg.sleep_min
+            if timings_touched or pod_differs:
+                nxt["cfgSyncPending"] = True
+            clean_ip = str(nxt.get("ip") or "192.168.1.34").strip() or "192.168.1.34"
+            self._clicker_state = nxt
+        self._save_clicker_state(nxt)
+
+        synced_now = False
+        if sync_pod:
+            payload = {
+                "long_press_ms": cfg.long_press_ms,
+                "multi_tap_ms": cfg.multi_tap_ms,
+                "sleep_min": cfg.sleep_min,
+            }
+            synced_now = self._push_clicker_config_to_pod(clean_ip, payload)
+        status = self.clicker_config_status()
+        return {
+            "ok": True,
+            "syncedNow": bool(synced_now),
+            "syncStatus": "synced" if not status.get("cfgSyncPending") else "pending_wake",
+            "config": cfg.to_dict(),
+            "clickerConfig": status,
+        }
+
+    def clicker_config_status(self) -> dict[str, Any]:
+        with self.lock:
+            cfg_dict = self.clicker_cfg.to_dict()
+            last_ev = dict(self._clicker_last_event) if isinstance(self._clicker_last_event, dict) else None
+            press_cnt = int(self._clicker_press_count)
+            last_src = self._clicker_last_source
+        with self._clicker_lock:
+            st = dict(self._clicker_state)
+        timeout_sec = max(60, int(st.get("timeoutSec") or CLICKER_CONNECT_TIMEOUT_SEC))
+        return {
+            **cfg_dict,
+            "ip": str(st.get("ip") or "192.168.1.34"),
+            "podLongPressMs": st.get("podLongPressMs"),
+            "podMultiTapMs": st.get("podMultiTapMs"),
+            "podSleepMin": int(round(timeout_sec / 60.0)),
+            "cfgSyncPending": bool(st.get("cfgSyncPending")),
+            "lastCfgSyncMs": st.get("lastCfgSyncMs"),
+            "lastSource": last_src,
+            "pressCount": press_cnt,
+            "lastEvent": last_ev,
+            "espnow": self.espnow_bridge.status_dict(),
+        }
 
     def trigger_clicker_sleep_async(self, *, reason: str = "workout_finished") -> bool:
         """Send deep-sleep to ArmoryClicker via ESP-NOW queue (if dongle connected) and HTTP fallback."""
@@ -12790,7 +12988,10 @@ class ArmoryCamService:
             seen_ms = now_ms
         evt_name = str(info.get("event") or "click").strip().lower() or "click"
         sync_ip: str | None = None
-        sync_sm: int | None = None
+        sync_payload: dict[str, Any] | None = None
+        sync_urgent = False
+        with self.lock:
+            cfg = self.clicker_cfg
         with self._clicker_lock:
             nxt = dict(self._clicker_state)
             nxt["source"] = str(info.get("source") or nxt.get("source") or "armoryclicker").strip() or "armoryclicker"
@@ -12801,6 +13002,12 @@ class ArmoryCamService:
             raw_sm = self._coerce_opt_int(info.get("sleep_min", info.get("sleepMin")), lo=2, hi=60)
             if raw_sm is not None:
                 nxt["timeoutSec"] = raw_sm * 60
+            raw_lp = self._coerce_opt_int(info.get("long_press_ms", info.get("longPressMs")), lo=250, hi=1500)
+            if raw_lp is not None:
+                nxt["podLongPressMs"] = raw_lp
+            raw_mt = self._coerce_opt_int(info.get("multi_tap_ms", info.get("multiTapMs")), lo=100, hi=650)
+            if raw_mt is not None:
+                nxt["podMultiTapMs"] = raw_mt
             usb_raw = info.get("usb_plugged", info.get("usbPlugged"))
             if isinstance(usb_raw, bool):
                 nxt["usbPlugged"] = usb_raw
@@ -12828,16 +13035,27 @@ class ArmoryCamService:
                 nxt["awakeSec"] = awk
             if info.get("rev"):
                 nxt["rev"] = str(info["rev"]).strip()
-            desired_sm = self._coerce_opt_int(nxt.get("desiredSleepMin"), lo=2, hi=60)
-            if evt_name != "sleep" and raw_sm is not None and desired_sm is not None and raw_sm != desired_sm:
+            drift_sm = raw_sm is not None and raw_sm != cfg.sleep_min
+            drift_lp = raw_lp is not None and raw_lp != cfg.long_press_ms
+            drift_mt = raw_mt is not None and raw_mt != cfg.multi_tap_ms
+            pending = bool(nxt.get("cfgSyncPending"))
+            if evt_name != "sleep" and (pending or drift_sm or drift_lp or drift_mt):
                 sync_ip = str(nxt.get("ip") or "192.168.1.34")
-                sync_sm = desired_sm
+                sync_payload = {
+                    "long_press_ms": cfg.long_press_ms,
+                    "multi_tap_ms": cfg.multi_tap_ms,
+                    "sleep_min": cfg.sleep_min,
+                }
+                sync_urgent = pending
+            elif pending and not (drift_sm or drift_lp or drift_mt):
+                if raw_sm is not None and raw_lp is not None and raw_mt is not None:
+                    nxt["cfgSyncPending"] = False
             self._clicker_state = nxt
         self._save_clicker_state(nxt)
         if not info.get("_skip_batt_log"):
             self.record_clicker_battery_sample(evt_name, {**info, "tsMs": seen_ms})
-        if sync_ip and sync_sm is not None:
-            self._maybe_sync_clicker_sleep_min_async(ip=sync_ip, sleep_min=sync_sm)
+        if sync_ip and sync_payload is not None:
+            self._maybe_sync_clicker_config_async(ip=sync_ip, payload=sync_payload, urgent=sync_urgent)
         self.wallboard.bump_injected_state()
         return True
 
@@ -13371,15 +13589,61 @@ class ArmoryCamService:
             threading.Thread(target=_switch_bg, name="armory-remote-tv-pc", daemon=True).start()
         return {"ok": opened, "url": url, "switchTv": bool(switch_tv), **({"error": err} if err else {})}
 
-    def execute_bt_button_action(self, action: str, meta: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Execute a PICO V0.1 or ArmoryClicker Wi-Fi chest-strap button action on OptiPlex."""
+    def trigger_clicker_action(self, action: str, meta: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Validate, gesture-map, record, and dispatch an ArmoryClicker button trigger or UI test."""
+        clean = str(action or "").strip().lower()
+        if clean not in VALID_CLICKER_ACTIONS:
+            raise ValueError(f"Unsupported button action '{action}'")
+        extra = dict(meta) if isinstance(meta, dict) else {}
+        src = str(extra.get("source") or "test").strip() or "test"
+        gesture = str(extra.get("gesture") or "test").strip().lower() or "test"
+
+        with self.lock:
+            cfg = self.clicker_cfg
+        eff_action = clean
+        if src != "test" and gesture != "test":
+            if not cfg.enabled:
+                self.record_clicker_seen(extra)
+                return {"ok": True, "ignored": True, "reason": "disabled", "action": clean}
+            gesture_map = {
+                "single": cfg.single_action,
+                "wake_single": cfg.single_action,
+                "double": cfg.double_action,
+                "wake_double": cfg.double_action,
+                "triple": cfg.triple_action,
+                "wake_triple": cfg.triple_action,
+                "long": cfg.long_action,
+                "wake_long": cfg.long_action,
+                "hold": cfg.long_action,
+            }
+            if gesture in gesture_map:
+                eff_action = gesture_map[gesture]
+
+        ev_meta: dict[str, Any] = {
+            **extra,
+            "gesture": gesture,
+            "source": src,
+            "action": eff_action,
+            "tsMs": int(extra.get("tsMs") or (time.time() * 1000)),
+        }
+        with self.lock:
+            self._clicker_last_event = dict(ev_meta)
+            self._clicker_last_source = src
+            self._clicker_press_count += 1
+        result = self.execute_clicker_action(eff_action, ev_meta)
+        return {"ok": True, "action": eff_action, "event": ev_meta, "result": result}
+
+    def execute_clicker_action(self, action: str, meta: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Execute an ArmoryClicker chest-strap button action on OptiPlex."""
         clean = str(action or "").strip().lower()
         info = meta if isinstance(meta, dict) else {}
         self.record_clicker_seen(info)
         self._maybe_warn_clicker_low_battery(info)
+        if clean == "none":
+            return {"ok": True, "action": "none", "ignored": True}
         wake_disp = format_wake_display(str(self.voice.cfg.wake_word or "hey armory"))
         if clean == "voice":
-            src = str(info.get("source") or "bt_button").strip() or "bt_button"
+            src = str(info.get("source") or "armoryclicker").strip() or "armoryclicker"
             mic_ready = bool(info.get("mic_ready"))
             mic_url = str(info.get("mic_url") or "").strip()
             if mic_ready and (mic_url.startswith("http://192.168.") or mic_url.startswith("http://127.0.0.1")):
@@ -13392,15 +13656,15 @@ class ArmoryCamService:
                 )
             return self.voice.trigger_manual_wake(source=src, arm_window_ms=4_500)
         if clean == "check":
-            entry = self.voice._emit_transcript(f"{wake_disp}, done", latency_ms=0, from_oww=True, source="bt_button")
+            entry = self.voice._emit_transcript(f"{wake_disp}, done", latency_ms=0, from_oww=True, source="armoryclicker")
             return {"ok": True, "action": "check", "entry": entry}
         if clean == "record":
             armed = self.active_server_armed_clip()
             phrase = f"{wake_disp}, stop recording" if armed is not None else f"{wake_disp}, record this"
-            entry = self.voice._emit_transcript(phrase, latency_ms=0, from_oww=True, source="bt_button")
+            entry = self.voice._emit_transcript(phrase, latency_ms=0, from_oww=True, source="armoryclicker")
             return {"ok": True, "action": "record", "wasArmed": armed is not None, "entry": entry}
         if clean == "undo":
-            entry = self.voice._emit_transcript(f"{wake_disp}, uncheck", latency_ms=0, from_oww=True, source="bt_button")
+            entry = self.voice._emit_transcript(f"{wake_disp}, uncheck", latency_ms=0, from_oww=True, source="armoryclicker")
             return {"ok": True, "action": "undo", "voiceIntent": "uncheck", "entry": entry}
         return {"ok": False, "error": f"Unknown button action: {action}"}
 
@@ -15437,25 +15701,30 @@ DASHBOARD_HTML = """<!doctype html>
           </div>
         </div>
 
-        <div class="card" id="btButtonCard">
+        <div class="card" id="clickerConfigCard">
           <h2>
-            <span>Chest-Strap Button Gestures &amp; Test Triggers</span>
-            <span id="btBtnBadge" class="pill">CHECKING</span>
+            <span>ArmoryClicker Timings, Gestures &amp; Test Triggers</span>
+            <span id="ckCfgBadge" class="pill">CHECKING</span>
           </h2>
-          <div style="color:var(--mut);font-size:12px;margin-bottom:8px">Maps chest-strap click gestures and instant OptiPlex trigger tests (Single / Double / Triple / Long Hold).</div>
+          <div style="color:var(--mut);font-size:12px;margin-bottom:8px">Saves on OptiPlex and pushes directly to ArmoryClicker (immediately if awake, or automatically on next Wi-Fi wake).</div>
           <div class="row">
             <div>
-              <label>Hold / Double-Tap Timing (ms)</label>
-              <div style="display:flex;gap:8px">
-                <input id="btBtnHoldMs" type="number" min="200" max="1500" step="25" value="300" title="Hold threshold (ms)">
-                <input id="btBtnDblMs" type="number" min="180" max="700" step="20" value="380" title="Double-tap window (ms)">
-              </div>
+              <label for="ckLongPressMs">Long Hold (ms)</label>
+              <input id="ckLongPressMs" type="number" min="250" max="1500" step="10" value="300" title="Hold threshold (ms)">
+            </div>
+            <div>
+              <label for="ckMultiTapMs">Multi-Tap Gap (ms)</label>
+              <input id="ckMultiTapMs" type="number" min="100" max="650" step="10" value="280" title="Max gap between rapid taps (ms)">
+            </div>
+            <div>
+              <label for="ckSleepMin">Idle Sleep (min)</label>
+              <input id="ckSleepMin" type="number" min="2" max="60" step="1" value="30" title="Deep sleep timeout (min)">
             </div>
           </div>
-          <div id="btOneBtnRow" class="row" style="margin-top:8px">
+          <div class="row" style="margin-top:8px">
             <div>
-              <label>Single Click</label>
-              <select id="btSingleAct">
+              <label for="ckSingleAct">Single Click</label>
+              <select id="ckSingleAct">
                 <option value="check">Check / Done (stops rec)</option>
                 <option value="record">Start / Stop Recording</option>
                 <option value="voice">Instant Voice Duck</option>
@@ -15464,28 +15733,28 @@ DASHBOARD_HTML = """<!doctype html>
               </select>
             </div>
             <div>
-              <label>Double Click</label>
-              <select id="btDoubleAct">
+              <label for="ckDoubleAct">Double Click</label>
+              <select id="ckDoubleAct">
                 <option value="check">Check / Done (stops rec)</option>
                 <option value="record">Start / Stop Recording</option>
                 <option value="voice">Instant Voice Duck</option>
                 <option value="undo">Uncheck Last Set (keeps w/r)</option>
-                <option value="none">Disabled (0ms single click)</option>
+                <option value="none">Disabled</option>
               </select>
             </div>
             <div>
-              <label>Triple Click</label>
-              <select id="btTripleAct">
+              <label for="ckTripleAct">Triple Click</label>
+              <select id="ckTripleAct">
                 <option value="undo">Uncheck Last Set (keeps w/r)</option>
-                <option value="none">Disabled (0ms double click)</option>
+                <option value="none">Disabled</option>
                 <option value="check">Check / Done (stops rec)</option>
                 <option value="record">Start / Stop Recording</option>
                 <option value="voice">Instant Voice Duck</option>
               </select>
             </div>
             <div>
-              <label>Long Press (Hold)</label>
-              <select id="btLongAct">
+              <label for="ckLongAct">Long Press (Hold)</label>
+              <select id="ckLongAct">
                 <option value="check">Check / Done (stops rec)</option>
                 <option value="record">Start / Stop Recording</option>
                 <option value="voice">Instant Voice Duck</option>
@@ -15496,19 +15765,16 @@ DASHBOARD_HTML = """<!doctype html>
           </div>
           <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-top:8px;font-size:12px">
             <label style="display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer">
-              <input id="btBtnEnabled" type="checkbox" checked style="width:auto"> Enabled
-            </label>
-            <label style="display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer">
-              <input id="btBtnSwallow" type="checkbox" checked style="width:auto"> Swallow Windows Vol+ / Vol−
+              <input id="ckEnabled" type="checkbox" checked style="width:auto"> Enabled
             </label>
           </div>
-          <div id="btBtnInfo" style="margin-top:8px;font-size:12px;color:var(--mut)">Waiting for hook status…</div>
+          <div id="ckCfgInfo" style="margin-top:8px;font-size:12px;color:var(--mut)">Checking ArmoryClicker sync status…</div>
           <div class="ctrl-row" style="margin-top:8px">
-            <button class="btn ok sm" id="btBtnSaveBtn" type="button">Save Button</button>
-            <button class="btn sec sm" id="btBtnTestCheck" type="button">Test Check</button>
-            <button class="btn sec sm" id="btBtnTestRec" type="button">Test Record/Stop</button>
-            <button class="btn sec sm" id="btBtnTestUndo" type="button">Test Uncheck</button>
-            <button class="btn sec sm" id="btBtnTestVoice" type="button">Test Voice Duck</button>
+            <button class="btn ok sm" id="ckSaveBtn" type="button">Save &amp; Sync to Clicker</button>
+            <button class="btn sec sm" id="ckTestCheck" type="button">Test Check</button>
+            <button class="btn sec sm" id="ckTestRec" type="button">Test Record/Stop</button>
+            <button class="btn sec sm" id="ckTestUndo" type="button">Test Uncheck</button>
+            <button class="btn sec sm" id="ckTestVoice" type="button">Test Voice Duck</button>
           </div>
         </div>
       </section>
@@ -17726,8 +17992,8 @@ async function pollStatus() {
     if (st.voice) {
       syncVoiceUI(st.voice);
     }
-    if (st.btButton) {
-      syncBtButtonUI(st.btButton);
+    if (st.clickerConfig) {
+      syncClickerConfigUI(st.clickerConfig);
     }
     if (st.houseAudio) {
       syncHouseAudioUI(st.houseAudio);
@@ -18825,7 +19091,7 @@ async function init() {
   const initRealign = realignSlugFromHash();
   if (initRealign) openRealignModal(initRealign);
   setInterval(drawAllCanvases, 100);
-  await Promise.all([pollStatus(), pollVoiceStatus(), pollAudioStatus(), pollClickerBatteryLog(), pollEspNowStatus(), pollBtButtonStatus(), pollClips(), loadShows(), loadTapes(), loadSecurityTapes()]);
+  await Promise.all([pollStatus(), pollVoiceStatus(), pollAudioStatus(), pollClickerBatteryLog(), pollEspNowStatus(), pollClickerConfigStatus(), pollClips(), loadShows(), loadTapes(), loadSecurityTapes()]);
   if (activePage === 'footage') ensureScrubberTimeline();
   if (activePage === 'security') ensureSecTimeline();
   pollLoop(pollStatus, 2000);
@@ -18833,7 +19099,7 @@ async function init() {
   pollLoop(pollAudioStatus, 5000, () => activePage === 'audio' || activePage === 'gym' || activePage === 'overview');
   pollLoop(pollClickerBatteryLog, 30000, () => activePage === 'clicker');
   pollLoop(pollEspNowStatus, 5000, () => activePage === 'clicker');
-  pollLoop(pollBtButtonStatus, 5000, () => activePage === 'clicker');
+  pollLoop(pollClickerConfigStatus, 5000, () => activePage === 'clicker');
   pollLoop(pollClips, 8000, () => activePage === 'overview' || activePage === 'footage');
   document.addEventListener('visibilitychange', () => {
     syncRawFeeds();
@@ -18847,7 +19113,7 @@ async function init() {
       if (activePage === 'clicker') {
         pollClickerBatteryLog();
         pollEspNowStatus();
-        pollBtButtonStatus();
+        pollClickerConfigStatus();
       }
       if (activePage === 'footage' || activePage === 'overview') pollClips();
     }
@@ -19329,78 +19595,83 @@ if ($('wsRestoreStockBtn')) {
 }
 $('haSaveBtn').onclick = () => saveHouseAudioConfig($('haSaveBtn'));
 
-function syncBtButtonUI(bt) {
-  if (!bt) return;
-  if (bt.espnow) renderEspNowUI(bt.espnow);
-  const badge = $('btBtnBadge');
+function syncClickerConfigUI(ck) {
+  if (!ck) return;
+  if (ck.espnow) renderEspNowUI(ck.espnow);
+  const badge = $('ckCfgBadge');
   if (badge) {
-    if (!bt.enabled) { badge.textContent = 'OFF'; badge.className = 'pill'; }
-    else if (bt.hookActive || bt.rawInputActive) { badge.textContent = bt.rawInputActive ? 'RAW HID + HOOK' : 'HOOK ACTIVE'; badge.className = 'pill ok'; }
-    else { badge.textContent = bt.hookError ? 'HOOK ERR' : 'STANDBY'; badge.className = 'pill live'; }
+    if (ck.enabled === false) { badge.textContent = 'DISABLED'; badge.className = 'pill'; }
+    else if (ck.cfgSyncPending) { badge.textContent = 'SYNC ON WAKE'; badge.className = 'pill live'; }
+    else { badge.textContent = 'SYNCED'; badge.className = 'pill ok'; }
   }
   const setSel = (id, val) => {
     const el = $(id);
     if (el && document.activeElement !== el && val != null) el.value = String(val);
   };
-  setSel('btBtnHoldMs', bt.holdMs);
-  setSel('btBtnDblMs', bt.doubleTapMs);
-  setSel('btSingleAct', bt.singleAction);
-  setSel('btDoubleAct', bt.doubleAction);
-  setSel('btTripleAct', bt.tripleAction || 'undo');
-  setSel('btLongAct', bt.longAction);
-  if ($('btBtnEnabled')) $('btBtnEnabled').checked = bt.enabled !== false;
-  if ($('btBtnSwallow')) $('btBtnSwallow').checked = bt.swallowVolumeKeys !== false;
-  const info = $('btBtnInfo');
+  setSel('ckLongPressMs', ck.longPressMs);
+  setSel('ckMultiTapMs', ck.multiTapMs);
+  setSel('ckSleepMin', ck.sleepMin);
+  setSel('ckSingleAct', ck.singleAction);
+  setSel('ckDoubleAct', ck.doubleAction);
+  setSel('ckTripleAct', ck.tripleAction || 'undo');
+  setSel('ckLongAct', ck.longAction);
+  if ($('ckEnabled')) $('ckEnabled').checked = ck.enabled !== false;
+  const info = $('ckCfgInfo');
   if (info) {
-    const ev = bt.lastEvent;
+    const ev = ck.lastEvent;
     const evTxt = ev
-      ? `Last: <b>${escHtml(ev.action)}</b> (${escHtml(ev.key)} ${escHtml(ev.gesture)}${ev.heldMs ? ` ${ev.heldMs}ms` : ''}${bt.lastSource ? ` · ${escHtml(bt.lastSource)}` : ''})`
-      : 'No button presses recorded yet this session';
-    const rawTxt = bt.rawInputActive ? 'Raw HID: ON' : `Raw HID: ${escHtml(bt.rawInputError || 'OFF')}`;
-    const errTxt = bt.hookError ? ` · <span style="color:var(--amber)">${escHtml(bt.hookError)}</span>` : '';
-    info.innerHTML = `Presses: <b>${Number(bt.pressCount || 0)}</b> · ${rawTxt} · ${evTxt}${errTxt}`;
+      ? `Last: <b>${escHtml(ev.action)}</b> (${escHtml(ev.gesture || 'click')}${ck.lastSource ? ` · ${escHtml(ck.lastSource)}` : ''})`
+      : 'No clicker actions recorded yet this session';
+    const syncTxt = ck.cfgSyncPending
+      ? `<span style="color:var(--amber)">Queued for ${escHtml(ck.ip || '192.168.1.34')} on next wake</span>`
+      : (ck.podLongPressMs != null
+        ? `Pod synced (${ck.podLongPressMs} ms hold · ${ck.podMultiTapMs ?? ck.multiTapMs} ms tap · ${ck.podSleepMin ?? ck.sleepMin}m sleep)`
+        : `Ready (${ck.longPressMs} ms hold · ${ck.multiTapMs} ms tap · ${ck.sleepMin}m sleep)`);
+    info.innerHTML = `${syncTxt} · Triggers: <b>${Number(ck.pressCount || 0)}</b> · ${evTxt}`;
   }
 }
 
-async function pollBtButtonStatus() {
+async function pollClickerConfigStatus() {
   try {
-    const r = await fetch('/api/bt-button/status', { cache: 'no-store' }).then(x => x.json());
-    syncBtButtonUI(r);
+    const r = await fetch('/api/clicker/status', { cache: 'no-store' }).then(x => x.json());
+    syncClickerConfigUI(r);
   } catch {}
 }
 
-if ($('btBtnSaveBtn')) {
-  $('btBtnSaveBtn').onclick = async () => {
+if ($('ckSaveBtn')) {
+  $('ckSaveBtn').onclick = async () => {
     const val = (id, def) => ($(id) ? $(id).value : def);
     const body = {
-      enabled: $('btBtnEnabled') ? $('btBtnEnabled').checked : true,
-      swallowVolumeKeys: $('btBtnSwallow') ? $('btBtnSwallow').checked : true,
-      bleKeepalive: false,
-      mode: 'one_button',
-      singleAction: val('btSingleAct', 'check'),
-      doubleAction: val('btDoubleAct', 'record'),
-      tripleAction: val('btTripleAct', 'undo'),
-      longAction: val('btLongAct', 'voice'),
-      holdMs: Number(val('btBtnHoldMs', '300')) || 300,
-      doubleTapMs: Number(val('btBtnDblMs', '380')) || 380,
+      enabled: $('ckEnabled') ? $('ckEnabled').checked : true,
+      singleAction: val('ckSingleAct', 'check'),
+      doubleAction: val('ckDoubleAct', 'record'),
+      tripleAction: val('ckTripleAct', 'undo'),
+      longAction: val('ckLongAct', 'voice'),
+      longPressMs: Number(val('ckLongPressMs', '300')) || 300,
+      multiTapMs: Number(val('ckMultiTapMs', '280')) || 280,
+      sleepMin: Number(val('ckSleepMin', '30')) || 30,
     };
-    const r = await fetch('/api/bt-button/config', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) }).then(x => x.json());
-    if (r && r.btButton) syncBtButtonUI(r.btButton);
-    if (r && r.ok) setBtnFeedback($('btBtnSaveBtn'), 'saved', '✓ Saved!', 1800);
+    const btn = $('ckSaveBtn');
+    const r = await fetch('/api/clicker/config', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) }).then(x => x.json());
+    if (r && r.clickerConfig) syncClickerConfigUI(r.clickerConfig);
+    if (r && r.ok) {
+      setBtnFeedback(btn, 'saved', r.syncedNow ? '✓ Synced to Pod!' : '✓ Saved (Syncs on Wake)', 2200);
+      showToast(r.syncedNow ? 'ArmoryClicker updated live' : 'Saved — will sync to pod on next wake', 'ok');
+    }
   };
 }
 [
-  ['btBtnTestCheck', 'check'],
-  ['btBtnTestRec', 'record'],
-  ['btBtnTestUndo', 'undo'],
-  ['btBtnTestVoice', 'voice'],
+  ['ckTestCheck', 'check'],
+  ['ckTestRec', 'record'],
+  ['ckTestUndo', 'undo'],
+  ['ckTestVoice', 'voice'],
 ].forEach(([id, act]) => {
   const b = $(id);
   if (b) {
     b.onclick = async () => {
-      const r = await fetch('/api/bt-button/trigger', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ action: act }) }).then(x => x.json());
-      if (r && r.btButton) syncBtButtonUI(r.btButton);
-      showToast(`BT Test -> ${act}`, r && r.ok ? 'ok' : 'err');
+      const r = await fetch('/api/clicker/trigger', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ action: act }) }).then(x => x.json());
+      if (r && r.clickerConfig) syncClickerConfigUI(r.clickerConfig);
+      showToast(`Clicker Test -> ${act}`, r && r.ok ? 'ok' : 'err');
     };
   }
 });
@@ -21776,7 +22047,7 @@ function navigatePage(pageId, pushHash = true) {
     pollAudioStatus();
     pollWakeStudio();
   } else if (next === 'clicker') {
-    pollBtButtonStatus();
+    pollClickerConfigStatus();
     pollEspNowStatus();
     refreshDualMicLab();
     requestAnimationFrame(() => {
@@ -26531,7 +26802,7 @@ def create_app(service: ArmoryCamService) -> Flask:
                 "cameras": cams,
                 "wallboard": service.wallboard_cfg.to_dict(),
                 "voice": service.voice_cfg.to_dict(),
-                "btButton": service.bt_button_cfg.to_dict(),
+                "clicker": service.clicker_cfg.to_dict(),
                 "houseAudio": service.house_audio_cfg.to_dict(),
                 "displays": service.displays_cfg.to_dict(),
                 "disk": service.disk_stats(),
@@ -26776,11 +27047,10 @@ def create_app(service: ArmoryCamService) -> Flask:
         res = service.adb.connect_and_probe(cfg)
         return jsonify(res)
 
-    @app.get("/api/bt-button/status")
-    def api_bt_button_status() -> Response:
-        st = service.bt_button.status_dict()
-        st["espnow"] = service.espnow_bridge.status_dict()
-        resp = jsonify(st)
+    @app.get("/api/clicker/status")
+    @app.get("/api/clicker/config")
+    def api_clicker_status() -> Response:
+        resp = jsonify(service.clicker_config_status())
         resp.headers["Cache-Control"] = "no-store"
         return resp
 
@@ -26855,25 +27125,23 @@ def create_app(service: ArmoryCamService) -> Flask:
         except ValueError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
 
-    @app.post("/api/bt-button/config")
-    def api_bt_button_config() -> Response:
+    @app.post("/api/clicker/config")
+    def api_clicker_config() -> Response:
         body = request.get_json(silent=True) or {}
-        with service.lock:
-            service.bt_button_cfg = service.bt_button.update_config(body)
-            service.save_config()
-            st = service.bt_button.status_dict()
-        return jsonify({"ok": True, "config": service.bt_button_cfg.to_dict(), "btButton": st})
+        res = service.update_clicker_config(body, sync_pod=True)
+        return jsonify(res)
 
+    @app.post("/api/clicker/trigger")
     @app.post("/api/bt-button/trigger")
-    def api_bt_button_trigger() -> Response:
+    def api_clicker_trigger() -> Response:
         body = request.get_json(silent=True) or {}
         act = str(body.get("action") or "").strip().lower()
         src = str(body.get("source") or "test").strip() or "test"
         try:
-            res = service.bt_button.simulate_action(act, key=src, extra_meta=body)
+            res = service.trigger_clicker_action(act, {**body, "source": src})
         except ValueError as exc:
             return jsonify({"ok": False, "error": str(exc)}), 400
-        return jsonify({**res, "btButton": service.bt_button.status_dict()})
+        return jsonify({**res, "clickerConfig": service.clicker_config_status()})
 
     @app.post("/api/clicker/telemetry")
     def api_clicker_telemetry() -> Response:
