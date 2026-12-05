@@ -297,8 +297,9 @@ class WallboardController {
         this.lastRelayPushMs = now;
         void this.pushRelayWake(next, false);
       } else if (activeNow) {
+        const minPushGap = next.mode === 'cardio' ? 250 : 400;
         if (!this.relayBusy && now >= this.relayBackoffUntil
-          && (forceRelay || (json !== this.lastRelayJson && now - this.lastRelayPushMs >= 400) || now - this.lastRelayPushMs >= 5000)) {
+          && (forceRelay || (json !== this.lastRelayJson && now - this.lastRelayPushMs >= minPushGap) || now - this.lastRelayPushMs >= 5000)) {
           void this.pushRelayState(next, json, now);
         }
       } else if (this.relayWasActive) {

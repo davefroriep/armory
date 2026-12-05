@@ -29,6 +29,10 @@ import { confirmSheet } from './lifts/kit';
 import { renderSummary } from './summaryView';
 import { openProgramTargetsSheet } from './targetSheet';
 import { LeaveGuard } from './leaveGuard';
+import { buildCardioHrTrace, buildCardioHrZones, buildCardioRepSplits, buildCardioZ2Stats } from '../wallboard/cardioMetrics';
+import type {
+  WallboardCardioProfileSeg, WallboardCardioRepSplit, WallboardCardioZ2Stats,
+} from '../wallboard/snapshot';
 import { setWallboardCardioState } from '../wallboard/state';
 
 /** Display smoothing for cadence and power. The gauge needle + cue use their own window (Settings). */
@@ -80,6 +84,14 @@ class Hud {
   private wAvg = new WindowAvg(SMOOTH_MS);
   private tlIndex = -2;
   private tlReady = true;
+  private wbProfileSegs: WallboardCardioProfileSeg[] = [];
+  private wbMetricsKey = '';
+  private wbMetricsCache: {
+    hrZones: [number, number, number, number, number];
+    hrTrace: { pts: [number, number][]; min: number; max: number } | null;
+    repSplits?: WallboardCardioRepSplit[];
+    z2Stats?: WallboardCardioZ2Stats;
+  } | null = null;
   private guard = new LeaveGuard(() => this.active);
   /** Live state of the gated recovery block (null outside gated blocks). */
   private gateState: { waiting: boolean; timerOnly: boolean; into: number; minSec: number; nominal: number; hrLimit: number } | null = null;
@@ -274,7 +286,16 @@ class Hud {
 
     this.offChips?.();
     this.offChips = wireChips(this.root);
+    this.rebuildWallboardProfileSegs();
     this.bind();
+  }
+
+  private rebuildWallboardProfileSegs(): void {
+    const ftp = getSettings().ftp;
+    this.wbProfileSegs = this.p.segments.map((g) => {
+      const b = profileBar(g, ftp);
+      return { sec: g.seconds, h: Number(b.h.toFixed(3)), color: b.color };
+    });
   }
 
   private refreshProfileBars(): void {
@@ -286,6 +307,7 @@ class Hud {
       el.style.height = `${(b.h * 100).toFixed(1)}%`;
       el.style.background = b.color;
     });
+    this.rebuildWallboardProfileSegs();
   }
 
   private setSessionTarget(nextTarget: number): void {
@@ -746,7 +768,8 @@ class Hud {
     // cue + center bar (the bar uses the Settings → cadence bar smoothing window, default 2 s)
     e.cue.textContent = cue.text || '\u00a0';
     e.cue.className = `cue ${cue.level}`;
-    this.paintGauge(shown, next, cadN, wN, cue, inRampTransition);
+    const gaugeModel = computeGaugeModel(shown, next, cadN, wN, inRampTransition);
+    this.paintGaugeModel(gaugeModel, cue);
 
     // metrics: integers only
     e.hr.textContent = hr ? String(hr) : '--';
@@ -812,6 +835,61 @@ class Hud {
         : k === 'float' ? 'float'
         : k === 'cooldown' ? 'cool'
         : 'warm';
+      const totalPlan = totalSeconds(p);
+      const headPct = p.segments.length
+        ? this.timelineHeadPct(index, seg, into, complete, ready, totalPlan)
+        : 0;
+      const plainFillPct = !p.segments.length
+        ? p.goal?.type === 'time'
+          ? Math.min(100, (elapsed / Math.max(1, this.goal * 60)) * 100)
+          : p.goal?.type === 'cal'
+            ? Math.min(100, ((this.rec?.lastKcal ?? 0) / Math.max(1, this.goal)) * 100)
+            : undefined
+        : undefined;
+      const samps = this.rec?.samples ?? [];
+      const mKey = `${samps.length}:${index}:${p.id}:${Math.round(st.ftp)}:${Math.round(st.hrMax)}`;
+      if (mKey !== this.wbMetricsKey) {
+        this.wbMetricsKey = mKey;
+        const traceDenom = Math.max(totalPlan, elapsed, samps.length, 1);
+        const hrZones = buildCardioHrZones(samps, st.hrMax);
+        const hrTrace = buildCardioHrTrace(samps, traceDenom, st.hrMax);
+        const isBillat = p.id === 'b6030' || p.id === 'spin-b6030';
+        const repSplits = (p.zone === 'Z5' || p.group === 'hiit') && p.segments.length > 0
+          ? buildCardioRepSplits({
+              segments: this.engine.segments(elapsed),
+              curIndex: index,
+              samples: samps,
+              elapsedSec: elapsed,
+              isBillat,
+            })
+          : undefined;
+        const avgWRounded = Math.round(this.rec?.avgW ?? 0);
+        const avgHrRounded = Math.round(this.rec?.avgHr ?? 0);
+        const z2Stats = p.zone === 'Z2'
+          ? buildCardioZ2Stats({
+              samples: samps,
+              ftp: st.ftp,
+              avgW: avgWRounded,
+              avgHr: avgHrRounded,
+              hasHr: samps.some((x) => x.hr > 30),
+            })
+          : undefined;
+        this.wbMetricsCache = { hrZones, hrTrace, repSplits, z2Stats };
+      }
+      const mc = this.wbMetricsCache!;
+      const gs = this.gateState;
+      const hrGateLimit = gs?.waiting && !gs.timerOnly ? gs.hrLimit : null;
+      const nextPlain = !p.segments.length
+        ? ''
+        : ready
+          ? `FIRST UP: ${p.segments[0].label}`
+          : next
+            ? `NEXT: ${next.label}${next.watts != null ? ` · ${Math.round(next.watts)} W` : next.rpm != null ? ` · ${rpmTxt(next)} RPM${next.allOut ? '' : ` · ${targetWatts(next)} W`}` : ' · full rest'}`
+            : 'LAST BLOCK';
+      const overviewLeft = p.segments.length
+        ? `${fmtDur(totalPlan)} total${workSeconds(p) ? ` · ${fmtDur(workSeconds(p))} work` : ''}`
+        : p.goal ? `Goal: ${this.goal} ${p.goal.unit}` : 'Free Ride';
+
       setWallboardCardioState({
         title: this.guest ? `GUEST · ${p.name}` : p.name,
         phase: e.ph.textContent || 'CARDIO',
@@ -827,6 +905,42 @@ class Hud {
         kcal: this.rec?.lastKcal ?? 0,
         z5Sec: this.rec?.z5Seconds ?? 0,
         paused: this.engine.state === 'paused',
+        zone: p.zone,
+        equipment: this.eq,
+        phaseColor: color,
+        overviewLeft,
+        overviewRight: e.ovRight.textContent || '',
+        countdownLabel: e.cdLabel.textContent || '',
+        countdownHot: e.cd.classList.contains('hot'),
+        nextText: nextPlain,
+        cueText: cue.text || '',
+        cueLevel: cue.level,
+        gauge: gaugeModel,
+        profile: {
+          segs: this.wbProfileSegs,
+          curIndex: index,
+          headPct: Number(headPct.toFixed(2)),
+          ftpLinePct: Number((FTP_LINE_H * 100).toFixed(2)),
+          ftpW: Math.round(st.ftp),
+          ...(plainFillPct != null ? { plainFillPct: Number(plainFillPct.toFixed(2)) } : {}),
+          ...(mc.hrTrace ? { hrTrace: mc.hrTrace.pts, hrMin: mc.hrTrace.min, hrMax: mc.hrTrace.max } : {}),
+        },
+        powerSub: e.wSub.textContent || 'watts',
+        cadSub: e.cadSub.textContent || 'rpm',
+        remainingSec: p.segments.length
+          ? this.engine.remainingNominal(Date.now())
+          : p.goal?.type === 'time'
+            ? Math.max(0, this.goal * 60 - elapsed)
+            : null,
+        avgW: Math.round(this.rec?.avgW ?? 0),
+        maxW: Math.round(this.rec?.meta.maxW ?? 0),
+        distMi: Number(((this.rec?.lastDist ?? 0) / 1609.344).toFixed(2)),
+        avgHr: Math.round(this.rec?.avgHr ?? 0),
+        maxHr: Math.round(this.rec?.meta.maxHr ?? 0),
+        hrGateLimit,
+        hrZones: mc.hrZones,
+        ...(mc.repSplits ? { repSplits: mc.repSplits } : {}),
+        ...(mc.z2Stats ? { z2Stats: mc.z2Stats } : {}),
       });
     }
   }
@@ -864,16 +978,8 @@ class Hud {
   }
 
   /** Center-bar: target in the middle, or dual-target ramp bar during the 5 s ramp-up transition. */
-  private paintGauge(
-    seg: Segment | null,
-    next: Segment | null,
-    cad: number,
-    w: number,
-    cue: Cue,
-    inRampTransition: boolean,
-  ): void {
+  private paintGaugeModel(m: ReturnType<typeof computeGaugeModel>, cue: Cue): void {
     const e = this.el;
-    const m = computeGaugeModel(seg, next, cad, w, inRampTransition);
     if (m.off) {
       e.gauge.classList.add('off');
       e.gauge.classList.remove('ramp');

@@ -17,6 +17,7 @@ import { $, esc, hms, mmss } from './dom';
 import { ZONE_COLOR, hrZone } from './hr';
 import { confirmSheet, toast } from './lifts/kit';
 import { renderSummary } from './summaryView';
+import { buildCardioHrZones } from '../wallboard/cardioMetrics';
 import { setWallboardCardioState } from '../wallboard/state';
 
 const PACK_OPTIONS = [0, 10, 15, 20, 25, 30, 35, 45];
@@ -178,6 +179,7 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     go.textContent = state === 'ready' ? `START ${sessionTitle().toUpperCase()}` : state === 'paused' ? 'PAUSED' : 'PAUSE';
     go.classList.toggle('pause', state !== 'ready');
     if (state === 'running' || state === 'paused') {
+      const samps = rec?.samples ?? [];
       setWallboardCardioState({
         title: sessionTitle(),
         phase: state === 'paused' ? 'PAUSED' : tgt.mode === 'indoor' ? 'INDOOR / RUCK' : 'OUTDOOR / RUCK',
@@ -193,6 +195,14 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
         kcal: 0,
         z5Sec: 0,
         paused: state === 'paused',
+        equipment: 'hr',
+        phaseColor: state === 'paused' ? '#64748b' : '#f59e0b',
+        countdownLabel: 'ELAPSED',
+        nextText: tg?.textContent || '',
+        avgHr: Math.round(rec?.avgHr ?? 0),
+        maxHr: Math.round(rec?.meta.maxHr ?? 0),
+        distMi: gps ? Number((gps.distM / 1609.344).toFixed(2)) : 0,
+        hrZones: samps.length ? buildCardioHrZones(samps, getSettings().hrMax) : [0, 0, 0, 0, 0],
       });
     }
   };

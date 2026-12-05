@@ -15,6 +15,44 @@ import { EQUIPMENT_LABEL, type Equipment, type WorkoutMeta } from '../types';
 import { hrDropStats, hrZone } from '../ui/hr';
 import type { Settings } from '../store/settings';
 
+export interface WallboardCardioProfileSeg {
+  /** Duration in seconds (drives flex width). */
+  sec: number;
+  /** Bar height fraction 0..1. */
+  h: number;
+  /** Phase/intensity color hex. */
+  color: string;
+}
+
+export interface WallboardCardioGauge {
+  off: boolean;
+  ramp: boolean;
+  zoneLeftPct: number;
+  zoneWidthPct: number;
+  hiZoneLeftPct: number;
+  hiZoneWidthPct: number;
+  loMarkPct: number | null;
+  loLabel: string;
+  hiMarkPct: number | null;
+  hiLabel: string;
+  needlePct: number;
+}
+
+export interface WallboardCardioRepSplit {
+  label: string;
+  state: 'done' | 'cur' | 'next';
+  avgW: number | null;
+  peakHr: number | null;
+  sub?: string;
+}
+
+export interface WallboardCardioZ2Stats {
+  inZonePct: number | null;
+  ftpPct: number | null;
+  ef: number | null;
+  driftPct: number | null;
+}
+
 export interface WallboardCardioSnapshot {
   title: string;
   phase: string;
@@ -30,6 +68,40 @@ export interface WallboardCardioSnapshot {
   kcal: number;
   z5Sec: number;
   paused: boolean;
+  zone?: 'Z2' | 'Z5' | null;
+  equipment?: 'airbike' | 'spin' | 'hr';
+  phaseColor?: string;
+  overviewLeft?: string;
+  overviewRight?: string;
+  countdownLabel?: string;
+  countdownHot?: boolean;
+  nextText?: string;
+  cueText?: string;
+  cueLevel?: 'idle' | 'ok' | 'warn' | 'bad';
+  gauge?: WallboardCardioGauge;
+  profile?: {
+    segs: WallboardCardioProfileSeg[];
+    curIndex: number;
+    headPct: number;
+    ftpLinePct: number;
+    ftpW: number;
+    plainFillPct?: number;
+    hrTrace?: [number, number][];
+    hrMin?: number;
+    hrMax?: number;
+  };
+  powerSub?: string;
+  cadSub?: string;
+  remainingSec?: number | null;
+  avgW?: number;
+  maxW?: number;
+  distMi?: number;
+  avgHr?: number;
+  maxHr?: number;
+  hrGateLimit?: number | null;
+  hrZones?: [number, number, number, number, number];
+  repSplits?: WallboardCardioRepSplit[];
+  z2Stats?: WallboardCardioZ2Stats;
 }
 
 export interface ActiveHoldSnapshot {

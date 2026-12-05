@@ -16,7 +16,11 @@ import {
 } from '../src/lifts/voiceParser';
 import { prescriptionFor, resolvePrescription } from '../src/lifts/prescriptions';
 import { TV_H, TV_W, WALLBOARD_HTML, computeTvPreviewFit } from '../src/wallboard/page';
+import {
+  buildCardioHrTrace, buildCardioHrZones, buildCardioRepSplits, buildCardioZ2Stats,
+} from '../src/wallboard/cardioMetrics';
 import { buildWallboardSnapshot, isWallboardWorkoutActive, type WallboardReplayState } from '../src/wallboard/snapshot';
+import { programById } from '../src/domain/programs';
 import { gymCam } from '../src/lifts/gymCam';
 import { voice } from '../src/lifts/voice';
 import type { Exercise, LiftSession, LiftSet, SessionEx } from '../src/lifts/types';
@@ -1731,5 +1735,74 @@ describe('Wave 2 Wallboard & Voice bounds hardening', () => {
     } finally {
       unsub();
     }
+  });
+
+  it('computes cardio Wallboard metrics (Z5 splits, Billat sets, Z2 durability, HR zones & trace) and ships Phone-HUD cardio layout', () => {
+    const n4x4 = programById('n4x4')!;
+    // 300s WU + 240s R1 + 180s Rec1 + 120s into R2 (elapsed = 840s, curIndex = 3)
+    const samps = [];
+    for (let t = 0; t < 840; t++) {
+      const w = t < 300 ? 125 : t < 540 ? 255 : t < 720 ? 105 : 265;
+      const hr = t < 300 ? 120 : t < 540 ? 162 : t < 720 ? (t > 710 ? 128 : 142) : 168;
+      samps.push({ t, w, cad: 54, hr, dist: t * 8, kcal: t * 0.2, tr: 54 });
+    }
+    const splits = buildCardioRepSplits({
+      segments: n4x4.segments,
+      curIndex: 3,
+      samples: samps,
+      elapsedSec: 840,
+      isBillat: false,
+    });
+    expect(splits).toHaveLength(4);
+    expect(splits[0]).toMatchObject({ label: 'R1', state: 'done', avgW: 255, peakHr: 162, sub: 'Rec 128' });
+    expect(splits[1]).toMatchObject({ label: 'R2', state: 'cur', avgW: 265, peakHr: 168, sub: 'LIVE' });
+    expect(splits[2]).toMatchObject({ label: 'R3', state: 'next', avgW: null, peakHr: null });
+
+    const zones = buildCardioHrZones(samps, 180);
+    expect(zones.reduce((a, b) => a + b, 0)).toBe(840);
+    expect(zones[4]).toBe(360);
+    const trace = buildCardioHrTrace(samps, 1980, 180, 40);
+    expect(trace).not.toBeNull();
+    expect(trace!.pts.length).toBeGreaterThan(5);
+    expect(trace!.pts[0][0]).toBeGreaterThanOrEqual(0);
+    expect(trace!.pts[trace!.pts.length - 1][0]).toBeLessThanOrEqual(100);
+
+    // Billat 60/30 condensed sets
+    const b6030 = programById('b6030')!;
+    const bSamps = Array.from({ length: 420 }, (_, t) => ({ t, w: 240, cad: 56, hr: 155, dist: t * 8, kcal: t * 0.2, tr: 56 }));
+    const bSplits = buildCardioRepSplits({
+      segments: b6030.segments,
+      curIndex: 3,
+      samples: bSamps,
+      elapsedSec: 420,
+      isBillat: true,
+    });
+    expect(bSplits.map((s) => s.label)).toEqual(['SET 1', 'SET 2', 'NOW · WORK']);
+
+    // Z2 durability stats (10+ min triggers drift)
+    const z2Samps = Array.from({ length: 700 }, (_, t) => ({
+      t,
+      w: 129,
+      cad: 85,
+      hr: t < 350 ? 124 : 128,
+      dist: t * 7,
+      kcal: t * 0.15,
+      tr: 85,
+    }));
+    const z2 = buildCardioZ2Stats({ samples: z2Samps, ftp: 182, avgW: 129, avgHr: 126, hasHr: true });
+    expect(z2.inZonePct).toBe(100);
+    expect(z2.ftpPct).toBe(71);
+    expect(z2.ef).toBe(1.02);
+    expect(z2.driftPct).toBeCloseTo(3.1, 1);
+
+    // WALLBOARD_HTML cardio HUD markers & script syntax check
+    expect(WALLBOARD_HTML).toContain('cw-tl');
+    expect(WALLBOARD_HTML).toContain('cw-gauge');
+    expect(WALLBOARD_HTML).toContain('cw-g-needle');
+    expect(WALLBOARD_HTML).toContain('patchCardioDom');
+    expect(WALLBOARD_HTML).toContain('mountCardioShell');
+    const scriptMatch = WALLBOARD_HTML.match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch).not.toBeNull();
+    expect(() => new Function(scriptMatch![1])).not.toThrow();
   });
 });

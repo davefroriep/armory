@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildCardioShareModel, resolveCardioSegments } from '../src/workout/share';
 import type { Sample, WorkoutMeta } from '../src/types';
@@ -232,5 +234,15 @@ describe('cardio shareable model', () => {
     expect(freeShort.hasHr).toBe(false);
     expect(Number.isNaN(freeShort.npW)).toBe(false);
     expect(freeShort.bars.length).toBeGreaterThan(0);
+  });
+
+  it('defines share-card preview and sheet styles eagerly in style.css so cold cardio launches never zoom 1080px', () => {
+    const styleCss = readFileSync(resolve(process.cwd(), 'src/style.css'), 'utf8');
+    expect(styleCss).toContain('.sc-wrap');
+    expect(styleCss).toContain('.sc-cvs');
+    expect(styleCss).toContain('.lsheet');
+    expect(styleCss).toContain('.ltoast');
+    expect(styleCss).toMatch(/\.sc-img,\s*\.sc-cvs\s*\{[^}]*max-width:\s*100%/);
+    expect(styleCss).toMatch(/\.sc-img,\s*\.sc-cvs\s*\{[^}]*max-height:\s*58dvh/);
   });
 });

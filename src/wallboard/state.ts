@@ -12,13 +12,15 @@ import { getSettings } from '../store/settings';
 import type { WorkoutMeta } from '../types';
 import type { LiftSet } from '../lifts/types';
 import {
-  buildWallboardSnapshot, type ActiveHoldSnapshot, type WallboardCameraState, type WallboardCardioSnapshot,
-  type WallboardHrState, type WallboardLiftExerciseSummary, type WallboardReplayState,
-  type WallboardSetClip, type WallboardStandbyCompletedItem, type WallboardState,
+  buildWallboardSnapshot, type ActiveHoldSnapshot, type WallboardCameraState, type WallboardCardioGauge,
+  type WallboardCardioProfileSeg, type WallboardCardioRepSplit, type WallboardCardioSnapshot,
+  type WallboardCardioZ2Stats, type WallboardHrState, type WallboardLiftExerciseSummary,
+  type WallboardReplayState, type WallboardSetClip, type WallboardStandbyCompletedItem, type WallboardState,
 } from './snapshot';
 
 export type {
-  ActiveHoldSnapshot, WallboardCameraState, WallboardCardioSnapshot, WallboardHrState,
+  ActiveHoldSnapshot, WallboardCameraState, WallboardCardioGauge, WallboardCardioProfileSeg,
+  WallboardCardioRepSplit, WallboardCardioSnapshot, WallboardCardioZ2Stats, WallboardHrState,
   WallboardLiftExerciseSummary, WallboardReplayState, WallboardStandbyCompletedItem, WallboardState,
 };
 

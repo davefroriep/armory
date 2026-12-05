@@ -96,6 +96,7 @@ export async function openShareCard(s: LiftSession, preloadedHr?: LiftShareHr | 
     const model = buildLiftShareModel(s, { hr });
     cvs.width = 1080;
     cvs.height = computeLiftCardHeight(model);
+    cvs.style.aspectRatio = `1080 / ${cvs.height}`;
     const ctx = cvs.getContext('2d');
     if (ctx) drawShareCard(ctx, model);
     scheduleWarm(gen);

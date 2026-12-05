@@ -39,6 +39,7 @@ export const WALLBOARD_HTML = `<!doctype html>
     --amber:#f59e0b; --red:#ef4444; --cyan:#22d3ee;
   }
   * { box-sizing:border-box; margin:0; padding:0; }
+  [hidden] { display:none !important; }
   html,body { height:100%; background:var(--bg); color:var(--txt); font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; overflow:hidden; }
   .wrap { height:100dvh; display:flex; flex-direction:column; gap:clamp(10px,1.4vh,18px); padding:clamp(12px,1.8vh,24px) clamp(14px,2vw,30px); }
   .top { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:14px; flex-shrink:0; overflow:hidden; }
@@ -266,7 +267,101 @@ export const WALLBOARD_HTML = `<!doctype html>
   .wb-hud-pill { background:rgba(7,11,18,.86); border:1px solid #1e2b42; border-radius:999px; padding:8px 16px; font-weight:800; font-variant-numeric:tabular-nums; font-size:clamp(14px,1.6vw,22px); color:#fff; }
   .wb-rep-foot { position:absolute; left:24px; right:24px; bottom:20px; display:flex; justify-content:space-between; align-items:center; pointer-events:none; font-size:clamp(12px,1.3vw,17px); font-weight:700; color:#cbd5e1; text-shadow:0 1px 6px #000; }
   .wb-rep-foot span { background:rgba(7,11,18,.78); padding:6px 12px; border-radius:999px; border:1px solid rgba(255,255,255,.12); }
-  @media (max-width:860px) { .grid { grid-template-columns:1fr; } }
+
+  /* Cardio TV HUD (Phone HUD Evolution) */
+  .cw-wrap { flex:1; min-height:0; display:flex; flex-direction:column; gap:clamp(8px,1.25vh,14px); }
+  .cw-tl-card { padding:clamp(9px,1.2vh,14px) clamp(14px,1.7vw,22px); flex-shrink:0; display:flex; flex-direction:column; gap:7px; }
+  .cw-tl-hdr { display:flex; align-items:center; justify-content:space-between; gap:12px; font-size:clamp(12px,1.2vw,16px); font-weight:800; letter-spacing:.06em; color:var(--mut); text-transform:uppercase; font-variant-numeric:tabular-nums; }
+  .cw-tl-r { display:flex; align-items:center; gap:10px; }
+  .cw-ftp-chip { padding:2px 9px; border-radius:999px; background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.14); color:#cbd5e1; font-size:.86em; }
+  .cw-tl { position:relative; display:flex; align-items:flex-end; gap:2px; height:clamp(66px,10vh,102px); border-radius:10px; overflow:hidden; background:#090f18; border:1px solid rgba(255,255,255,.06); }
+  .cw-tl.plain { height:24px; align-items:stretch; }
+  .cw-tl-fill { display:block; height:100%; width:0; background:linear-gradient(90deg, #0284c7, #38bdf8); transition:width .25s linear; }
+  .cw-tl-seg { opacity:.86; min-width:1px; border-radius:3px 3px 0 0; transition:opacity .2s ease; }
+  .cw-tl-seg.past { opacity:.26; }
+  .cw-tl-seg.cur { opacity:1; box-shadow:inset 0 0 0 2px #fff, 0 0 12px rgba(255,255,255,.28); }
+  .cw-tl-ftp { position:absolute; left:0; right:0; height:0; border-top:1.5px dashed rgba(255,255,255,.32); pointer-events:none; z-index:2; }
+  .cw-tl-hr-svg { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:3; overflow:visible; }
+  .cw-tl-head { position:absolute; top:0; bottom:0; width:3px; background:#fff; box-shadow:0 0 10px #fff, 0 0 4px #fff; transform:translateX(-1.5px); transition:left .24s linear; z-index:4; pointer-events:none; }
+  .cw-grid { flex:1; min-height:0; display:grid; grid-template-columns:minmax(0,1.52fr) minmax(0,1fr); gap:clamp(10px,1.4vw,18px); }
+  .cw-cockpit { display:flex; flex-direction:column; justify-content:space-between; gap:clamp(8px,1.2vh,14px); min-height:0; }
+  .cw-banner { --ph:var(--blue); padding:clamp(9px,1.2vh,14px) clamp(14px,1.6vw,20px); border-radius:14px; background:rgba(15,23,36,.95); background:color-mix(in srgb, var(--ph) 17%, #0b111a); border-left:6px solid var(--ph); display:flex; align-items:baseline; gap:12px; flex-wrap:nowrap; min-width:0; flex-shrink:0; }
+  .cw-ph { font-size:clamp(22px,2.5vw,34px); font-weight:900; letter-spacing:.08em; color:var(--ph); white-space:nowrap; }
+  .cw-tag { font-size:clamp(14px,1.45vw,20px); font-weight:800; letter-spacing:.07em; color:var(--mut); white-space:nowrap; }
+  .cw-tgt { margin-left:auto; font-size:clamp(18px,1.95vw,27px); font-weight:800; color:#fff; font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .cw-cd-wrap { flex:1; text-align:center; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; min-height:0; }
+  .cw-cd-lbl { font-size:clamp(12px,1.25vw,16px); font-weight:800; letter-spacing:.16em; color:var(--mut); text-transform:uppercase; }
+  .cw-cd { font-size:clamp(60px,11.2vh,120px); font-weight:900; line-height:.96; letter-spacing:-.03em; font-variant-numeric:tabular-nums; color:#fff; }
+  .cw-cd.hot { color:var(--red); animation:cwPulse .5s ease-in-out infinite alternate; }
+  .cw-next { font-size:clamp(15px,1.6vw,22px); font-weight:700; color:var(--mut); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%; margin-top:2px; }
+  .cw-next b { color:#fff; }
+  @keyframes cwPulse { to { opacity:.55; } }
+  .cw-pacer { display:flex; flex-direction:column; gap:10px; flex-shrink:0; }
+  .cw-cue { text-align:center; font-weight:900; letter-spacing:.1em; font-size:clamp(16px,1.95vw,26px); min-height:1.25em; color:var(--mut); text-transform:uppercase; }
+  .cw-cue.ok { color:#4ade80; }
+  .cw-cue.warn { color:var(--amber); }
+  .cw-cue.bad { color:var(--red); animation:cwPulse .35s ease-in-out infinite alternate; }
+  .cw-gauge { position:relative; height:clamp(22px,2.9vh,30px); margin:0 6px 14px; background:#141f31; border-radius:999px; border:1px solid rgba(255,255,255,.08); box-shadow:inset 0 2px 8px rgba(0,0,0,.55); }
+  .cw-gauge.off { display:none; }
+  .cw-g-zone { position:absolute; top:0; bottom:0; background:rgba(34,197,94,.42); box-shadow:0 0 18px rgba(34,197,94,.6), inset 0 0 0 1px rgba(74,222,128,.75); border-radius:999px; transition:left .18s linear, width .18s linear; }
+  .cw-gauge.ramp .cw-g-zone { background:linear-gradient(90deg, rgba(34,211,238,.25), rgba(34,197,94,.38)); box-shadow:none; }
+  .cw-g-hizone { display:none; position:absolute; top:0; bottom:0; background:rgba(34,197,94,.58); box-shadow:0 0 16px rgba(34,197,94,.72); border-radius:999px; }
+  .cw-gauge.ramp .cw-g-hizone { display:block; }
+  .cw-g-mid { position:absolute; left:50%; top:-4px; bottom:-4px; width:2px; background:rgba(255,255,255,.28); transform:translateX(-1px); }
+  .cw-gauge.ramp .cw-g-mid { display:none; }
+  .cw-g-mark { display:none; position:absolute; top:-4px; bottom:-4px; width:2px; transform:translateX(-1px); pointer-events:none; z-index:2; }
+  .cw-gauge.ramp .cw-g-mark { display:block; }
+  .cw-g-mark.lo { background:rgba(148,163,184,.9); }
+  .cw-g-mark.hi { background:#4ade80; box-shadow:0 0 8px rgba(74,222,128,.8); }
+  .cw-g-mark em { position:absolute; top:calc(100% + 5px); left:50%; transform:translateX(-50%); font-style:normal; font-size:clamp(11px,1.15vw,15px); font-weight:800; line-height:1; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .cw-g-mark.lo em { color:var(--mut); }
+  .cw-g-mark.hi em { color:#4ade80; }
+  .cw-g-needle { position:absolute; top:-6px; bottom:-6px; width:8px; border-radius:4px; background:#fff; transform:translateX(-4px); transition:left .22s linear, background-color .15s ease; box-shadow:0 0 14px rgba(255,255,255,.9), 0 0 4px #fff; z-index:3; }
+  .cw-gauge[data-level='bad'] .cw-g-needle { background:var(--red); box-shadow:0 0 14px var(--red); }
+  .cw-gauge[data-level='warn'] .cw-g-needle { background:var(--amber); box-shadow:0 0 12px var(--amber); }
+  .cw-metrics2 { display:grid; grid-template-columns:1fr 1fr; gap:clamp(10px,1.2vw,16px); flex-shrink:0; }
+  .cw-tile { background:var(--card2); border:1px solid var(--line); border-radius:14px; padding:clamp(10px,1.4vh,16px) 14px; text-align:center; display:flex; flex-direction:column; gap:2px; }
+  .cw-tile small { font-size:clamp(11px,1.1vw,14px); font-weight:800; letter-spacing:.14em; color:var(--mut); }
+  .cw-tile b { font-size:clamp(40px,6.4vh,72px); font-weight:900; line-height:1.02; font-variant-numeric:tabular-nums; color:#fff; }
+  .cw-tile em { font-style:normal; font-size:clamp(13px,1.35vw,18px); font-weight:700; color:var(--mut); font-variant-numeric:tabular-nums; }
+  .cw-tile.w b { color:var(--blue); }
+  .cw-tile.w[data-level='bad'] b { color:var(--red); }
+  .cw-tile.cad[data-level='ok'] b { color:#4ade80; }
+  .cw-tile.cad[data-level='warn'] b { color:var(--amber); }
+  .cw-tile.cad[data-level='bad'] b { color:var(--red); }
+  .cw-side { display:flex; flex-direction:column; gap:clamp(8px,1.2vh,14px); min-height:0; }
+  .cw-hr { display:flex; align-items:center; justify-content:space-between; gap:14px; flex-shrink:0; }
+  .cw-hr-row { display:flex; align-items:baseline; gap:12px; margin-top:2px; }
+  .cw-hr-bpm { font-size:clamp(50px,7.2vh,88px); font-weight:900; line-height:.98; font-variant-numeric:tabular-nums; }
+  .cw-hr-zone { font-size:clamp(15px,1.6vw,22px); font-weight:800; padding:4px 11px; border-radius:10px; background:var(--card2); border:1px solid var(--line); color:var(--txt); white-space:nowrap; }
+  .cw-hr-sub { font-size:clamp(13px,1.3vw,18px); font-weight:700; color:var(--mut); margin-top:4px; font-variant-numeric:tabular-nums; }
+  .cw-gate { padding:8px 14px; border-radius:12px; font-size:clamp(13px,1.35vw,18px); font-weight:800; text-align:right; letter-spacing:.04em; background:rgba(245,158,11,.18); border:2px solid var(--amber); color:#fde68a; white-space:nowrap; }
+  .cw-gate.ok { background:rgba(34,197,94,.2); border-color:var(--green); color:#86efac; }
+  .cw-ctx { flex:1; min-height:0; display:flex; flex-direction:column; gap:8px; }
+  .cw-splits { display:flex; flex-direction:column; gap:6px; flex:1; justify-content:center; min-height:0; }
+  .cw-split { display:grid; grid-template-columns:auto 1fr auto; align-items:center; gap:10px; padding:clamp(6px,0.9vh,10px) 12px; border-radius:11px; background:var(--card2); border:1px solid transparent; font-variant-numeric:tabular-nums; }
+  .cw-split.cur { background:rgba(56,189,248,.16); border-color:rgba(56,189,248,.65); box-shadow:inset 4px 0 0 var(--blue); }
+  .cw-split.done { border-color:rgba(34,197,94,.25); }
+  .cw-split.next { opacity:.58; }
+  .cw-split-lbl { font-size:clamp(13px,1.35vw,18px); font-weight:900; letter-spacing:.05em; color:var(--mut); min-width:44px; }
+  .cw-split.cur .cw-split-lbl { color:var(--blue); }
+  .cw-split-w { font-size:clamp(18px,1.95vw,26px); font-weight:900; color:#fff; white-space:nowrap; }
+  .cw-split.next .cw-split-w { font-size:clamp(14px,1.4vw,18px); color:var(--mut); font-weight:700; }
+  .cw-split-r { font-size:clamp(13px,1.35vw,18px); font-weight:700; color:var(--mut); white-space:nowrap; text-align:right; }
+  .cw-z2-grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; flex:1; align-content:center; }
+  .cw-z2-cell { background:var(--card2); border:1px solid var(--line); border-radius:12px; padding:clamp(8px,1.1vh,14px) 12px; }
+  .cw-z2-cell small { display:block; font-size:clamp(11px,1.05vw,14px); font-weight:800; letter-spacing:.08em; color:var(--mut); text-transform:uppercase; }
+  .cw-z2-cell b { display:block; font-size:clamp(24px,2.8vw,38px); font-weight:900; line-height:1.1; margin-top:2px; font-variant-numeric:tabular-nums; color:#fff; }
+  .cw-zones { flex-shrink:0; display:flex; flex-direction:column; gap:8px; }
+  .cw-zbar { display:flex; height:14px; border-radius:999px; overflow:hidden; background:#141f31; gap:2px; }
+  .cw-zbar span { display:block; height:100%; min-width:3px; transition:flex-grow .3s ease; }
+  .cw-zlegs { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:nowrap; font-size:clamp(12px,1.18vw,16px); font-weight:700; font-variant-numeric:tabular-nums; color:var(--mut); }
+  .cw-zleg { display:inline-flex; align-items:center; gap:5px; white-space:nowrap; }
+  .cw-zleg i { width:9px; height:9px; border-radius:50%; display:inline-block; }
+  .cw-strip { flex-shrink:0; display:grid; grid-template-columns:repeat(5, 1fr); gap:10px; padding:clamp(9px,1.2vh,14px) clamp(14px,1.6vw,22px); text-align:center; }
+  .cw-strip small { display:block; font-size:clamp(10.5px,1.05vw,14px); font-weight:800; letter-spacing:.12em; color:var(--mut); text-transform:uppercase; }
+  .cw-strip b { display:block; font-size:clamp(21px,2.3vw,32px); font-weight:900; font-variant-numeric:tabular-nums; color:#fff; margin-top:2px; }
+  @media (max-width:860px) { .grid, .cw-grid { grid-template-columns:1fr; } }
   @media (max-width:1420px) {
     .top { gap:8px; }
     .brand { gap:7px; }
@@ -283,6 +378,15 @@ export const WALLBOARD_HTML = `<!doctype html>
     .vbar-l { font-size:clamp(11px,0.95vw,13px); gap:5px; }
     .vchips { gap:5px; }
     .vchip { font-size:clamp(10.5px,0.92vw,13px); padding:3px 7px; }
+    .cw-tl { height:clamp(54px,8.5vh,76px); }
+    .cw-ph { font-size:clamp(18px,1.9vw,25px); }
+    .cw-tgt { font-size:clamp(15px,1.5vw,21px); }
+    .cw-cd { font-size:clamp(50px,9.5vh,92px); }
+    .cw-tile b { font-size:clamp(34px,5.4vh,56px); }
+    .cw-hr-bpm { font-size:clamp(42px,6.2vh,68px); }
+    .cw-split-w { font-size:clamp(15px,1.55vw,21px); }
+    .cw-z2-cell b { font-size:clamp(20px,2.2vw,28px); }
+    .cw-strip b { font-size:clamp(18px,1.9vw,25px); }
   }
   @media (max-height:760px) {
     .wrap { gap:7px; padding:8px 16px; }
@@ -340,6 +444,40 @@ export const WALLBOARD_HTML = `<!doctype html>
     .ex-r span { font-size:clamp(11.5px,1.9vh,14.5px); }
     .ptt { right:12px; bottom:10px; padding:6px 11px; font-size:12px; }
     .stale-banner { padding:3px 12px; font-size:clamp(11px,1.65vh,14px); }
+    .cw-wrap { gap:6px; }
+    .cw-tl-card { padding:6px 12px; gap:4px; }
+    .cw-tl { height:clamp(46px,7.5vh,62px); }
+    .cw-tl-hdr { font-size:clamp(10.5px,1.55vh,13px); }
+    .cw-grid { gap:8px; }
+    .cw-cockpit { gap:6px; }
+    .cw-banner { padding:6px 12px; }
+    .cw-ph { font-size:clamp(16px,2.6vh,23px); }
+    .cw-tag { font-size:clamp(11.5px,1.7vh,15px); }
+    .cw-tgt { font-size:clamp(14px,2.1vh,19px); }
+    .cw-cd-lbl { font-size:clamp(10.5px,1.5vh,13px); }
+    .cw-cd { font-size:clamp(42px,9vh,74px); }
+    .cw-next { font-size:clamp(12px,1.8vh,16px); }
+    .cw-pacer { gap:5px; }
+    .cw-cue { font-size:clamp(13px,2.1vh,18px); }
+    .cw-gauge { height:18px; margin-bottom:10px; }
+    .cw-tile { padding:6px 10px; }
+    .cw-tile b { font-size:clamp(28px,5.2vh,44px); }
+    .cw-tile em { font-size:clamp(11px,1.65vh,14px); }
+    .cw-side { gap:6px; }
+    .cw-hr-bpm { font-size:clamp(34px,6vh,52px); }
+    .cw-hr-zone { font-size:clamp(12px,1.8vh,16px); padding:3px 8px; }
+    .cw-hr-sub { font-size:clamp(11px,1.65vh,14px); }
+    .cw-split { padding:4px 9px; }
+    .cw-split-lbl, .cw-split-r { font-size:clamp(11px,1.65vh,14px); }
+    .cw-split-w { font-size:clamp(14px,2.1vh,18px); }
+    .cw-z2-cell { padding:6px 9px; }
+    .cw-z2-cell b { font-size:clamp(18px,2.8vh,24px); }
+    .cw-zones { gap:5px; }
+    .cw-zbar { height:10px; }
+    .cw-zlegs { font-size:clamp(10.5px,1.55vh,13px); }
+    .cw-strip { padding:6px 12px; }
+    .cw-strip small { font-size:clamp(9.5px,1.35vh,11.5px); }
+    .cw-strip b { font-size:clamp(15px,2.4vh,21px); }
   }
 </style>
 </head>
@@ -385,6 +523,9 @@ const fmtPrec = (sec) => {
 let lastJson = '';
 let lastRxMs = Date.now();
 let lastState = null;
+let renderedMode = '';
+let cardioProfileSig = '';
+let cardioEl = null;
 let activeReplayKey = '';
 let dismissedReplayKey = '';
 let replayLoopsLeft = 0;
@@ -807,6 +948,304 @@ function syncClips() {
   });
 }
 window.addEventListener('resize', () => { syncClips(); });
+function mountCardioShell(app) {
+  app.innerHTML = '<div class="top">'
+    + '<div class="brand"><b>ARMORY FIT</b><span class="pill cardio" id="cwModePill">LIVE · CARDIO</span></div>'
+    + '<div class="top-mid"></div>'
+    + '<div class="top-r"><span id="cwBadges" style="display:contents"></span><div class="clk" id="cwClk">--:--</div></div>'
+    + '</div>'
+    + '<div class="stale-banner" id="staleBanner"></div>'
+    + '<div class="cw-wrap">'
+    + '<section class="card cw-tl-card" id="cwTlCard" hidden>'
+    + '<div class="cw-tl-hdr"><span id="cwOvL"></span><div class="cw-tl-r"><span id="cwOvR"></span><span class="cw-ftp-chip" id="cwFtpChip" hidden></span></div></div>'
+    + '<div class="cw-tl" id="cwTl">'
+    + '<div id="cwTlBars" style="display:contents"></div>'
+    + '<span class="cw-tl-ftp" id="cwTlFtp" hidden></span>'
+    + '<svg class="cw-tl-hr-svg" id="cwTlHrSvg" viewBox="0 0 1000 100" preserveAspectRatio="none" hidden>'
+    + '<polyline id="cwTlHrGlow" fill="none" stroke="rgba(255,59,107,.28)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" points=""/>'
+    + '<polyline id="cwTlHrLine" fill="none" stroke="#ff3b6b" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" points=""/>'
+    + '</svg>'
+    + '<span class="cw-tl-head" id="cwTlHead" hidden></span>'
+    + '<span class="cw-tl-fill" id="cwTlFill" hidden></span>'
+    + '</div></section>'
+    + '<div class="cw-grid">'
+    + '<section class="card cw-cockpit">'
+    + '<div class="cw-banner" id="cwBanner"><span class="cw-ph" id="cwPh">WORK</span><span class="cw-tag" id="cwTag"></span><span class="cw-tgt" id="cwTgt"></span></div>'
+    + '<div class="cw-cd-wrap"><small class="cw-cd-lbl" id="cwCdLbl">TIME</small><div class="cw-cd" id="cwCd">0:00</div><div class="cw-next" id="cwNext"></div></div>'
+    + '<div class="cw-pacer" id="cwPacer">'
+    + '<div class="cw-cue" id="cwCue"></div>'
+    + '<div class="cw-gauge" id="cwGauge">'
+    + '<span class="cw-g-zone" id="cwGZone"></span>'
+    + '<span class="cw-g-hizone" id="cwGHiZone"></span>'
+    + '<span class="cw-g-mid"></span>'
+    + '<span class="cw-g-mark lo" id="cwGLo"><em id="cwGLoLbl"></em></span>'
+    + '<span class="cw-g-mark hi" id="cwGHi"><em id="cwGHiLbl"></em></span>'
+    + '<span class="cw-g-needle" id="cwGNeedle"></span>'
+    + '</div></div>'
+    + '<div class="cw-metrics2" id="cwMetrics2">'
+    + '<div class="cw-tile w" id="cwTileW"><small>POWER</small><b id="cwW">0</b><em id="cwWSub">watts</em></div>'
+    + '<div class="cw-tile cad" id="cwTileCad"><small>CADENCE</small><b id="cwCad">0</b><em id="cwCadSub">rpm</em></div>'
+    + '</div></section>'
+    + '<div class="cw-side">'
+    + '<section class="card cw-hr"><div><div class="kicker">HEART RATE</div>'
+    + '<div class="cw-hr-row"><span class="cw-hr-bpm" id="cwHr">--</span><span class="cw-hr-zone" id="cwHrZone">NO STRAP</span></div>'
+    + '<div class="cw-hr-sub" id="cwHrSub"></div></div>'
+    + '<div class="cw-gate" id="cwGateBadge" hidden></div></section>'
+    + '<section class="card cw-ctx" id="cwCtx" hidden><div class="kicker" id="cwCtxKicker">INTERVAL SPLITS</div><div id="cwCtxBody" style="flex:1;min-height:0;display:flex;flex-direction:column"></div></section>'
+    + '<section class="card cw-zones" id="cwZones" hidden><div class="kicker">HEART RATE ZONES</div>'
+    + '<div class="cw-zbar" id="cwZBar"><span id="cwZb1" style="background:' + ZCOL[1] + '"></span><span id="cwZb2" style="background:' + ZCOL[2] + '"></span><span id="cwZb3" style="background:' + ZCOL[3] + '"></span><span id="cwZb4" style="background:' + ZCOL[4] + '"></span><span id="cwZb5" style="background:' + ZCOL[5] + '"></span></div>'
+    + '<div class="cw-zlegs" id="cwZLegs"></div></section>'
+    + '</div></div>'
+    + '<section class="card cw-strip">'
+    + '<div><small id="cwSL1">ELAPSED</small><b id="cwSV1">0:00</b></div>'
+    + '<div><small id="cwSL2">LEFT</small><b id="cwSV2">0:00</b></div>'
+    + '<div><small id="cwSL3">AVG W</small><b id="cwSV3">0</b></div>'
+    + '<div><small id="cwSL4">KCAL</small><b id="cwSV4">0</b></div>'
+    + '<div><small id="cwSL5">Z5 BANK</small><b id="cwSV5">0:00</b></div>'
+    + '</section></div>';
+  const q = (id) => document.getElementById(id);
+  cardioEl = {
+    modePill: q('cwModePill'), badges: q('cwBadges'), clk: q('cwClk'),
+    tlCard: q('cwTlCard'), ovL: q('cwOvL'), ovR: q('cwOvR'), ftpChip: q('cwFtpChip'),
+    tl: q('cwTl'), tlBars: q('cwTlBars'), tlFtp: q('cwTlFtp'), tlHrSvg: q('cwTlHrSvg'),
+    tlHrGlow: q('cwTlHrGlow'), tlHrLine: q('cwTlHrLine'), tlHead: q('cwTlHead'), tlFill: q('cwTlFill'),
+    banner: q('cwBanner'), ph: q('cwPh'), tag: q('cwTag'), tgt: q('cwTgt'),
+    cdLbl: q('cwCdLbl'), cd: q('cwCd'), next: q('cwNext'),
+    pacer: q('cwPacer'), cue: q('cwCue'), gauge: q('cwGauge'),
+    gZone: q('cwGZone'), gHiZone: q('cwGHiZone'), gLo: q('cwGLo'), gLoLbl: q('cwGLoLbl'),
+    gHi: q('cwGHi'), gHiLbl: q('cwGHiLbl'), gNeedle: q('cwGNeedle'),
+    metrics2: q('cwMetrics2'), tileW: q('cwTileW'), w: q('cwW'), wSub: q('cwWSub'),
+    tileCad: q('cwTileCad'), cad: q('cwCad'), cadSub: q('cwCadSub'),
+    hr: q('cwHr'), hrZone: q('cwHrZone'), hrSub: q('cwHrSub'), gateBadge: q('cwGateBadge'),
+    ctx: q('cwCtx'), ctxKicker: q('cwCtxKicker'), ctxBody: q('cwCtxBody'),
+    zones: q('cwZones'), zBar: [q('cwZb1'), q('cwZb2'), q('cwZb3'), q('cwZb4'), q('cwZb5')], zLegs: q('cwZLegs'),
+    sL: [q('cwSL1'), q('cwSL2'), q('cwSL3'), q('cwSL4'), q('cwSL5')],
+    sV: [q('cwSV1'), q('cwSV2'), q('cwSV3'), q('cwSV4'), q('cwSV5')],
+  };
+}
+
+function patchCardioDom(st, nowStr, badgesHtml, hr, hrColor) {
+  const k = st.cardio;
+  const c = cardioEl;
+  if (!k || !c) return;
+  const phaseToneColors = { work:'#ff4d2e', float:'#22d3ee', rest:'#64748b', cool:'#14b8a6', warm:'#f59e0b', done:'#64748b' };
+  const phCol = k.phaseColor || phaseToneColors[k.phaseTone] || '#38bdf8';
+
+  c.modePill.className = k.paused ? 'pill' : 'pill cardio';
+  c.modePill.textContent = (k.paused ? 'PAUSED' : 'LIVE') + (k.zone ? ' · ' + k.zone : '') + ' · ' + (k.title || 'CARDIO');
+  c.badges.innerHTML = badgesHtml;
+  c.clk.textContent = nowStr;
+
+  const prof = k.profile;
+  const segs = prof && Array.isArray(prof.segs) ? prof.segs : [];
+  const hasTrace = !!(prof && Array.isArray(prof.hrTrace) && prof.hrTrace.length >= 2);
+  const showTl = !!(prof && (segs.length > 0 || prof.plainFillPct != null || hasTrace));
+  c.tlCard.hidden = !showTl;
+  if (showTl && prof) {
+    c.ovL.textContent = k.overviewLeft || '';
+    c.ovR.textContent = k.overviewRight || mmss(k.elapsedSec);
+    if (prof.ftpW && segs.length > 0) {
+      c.ftpChip.hidden = false;
+      c.ftpChip.textContent = 'FTP ' + prof.ftpW + 'W';
+    } else {
+      c.ftpChip.hidden = true;
+    }
+    if (segs.length > 0) {
+      c.tl.className = 'cw-tl';
+      c.tlFill.hidden = true;
+      c.tlHead.hidden = false;
+      c.tlFtp.hidden = false;
+      c.tlFtp.style.bottom = (prof.ftpLinePct ?? 66.67) + '%';
+      const sig = segs.map((g) => g.sec + ':' + g.h + ':' + g.color).join('|');
+      if (sig !== cardioProfileSig) {
+        cardioProfileSig = sig;
+        c.tlBars.innerHTML = segs.map((g) =>
+          '<span class="cw-tl-seg" style="flex:' + g.sec + ' 1 0;height:' + (g.h * 100).toFixed(1) + '%;background:' + esc(g.color) + '"></span>'
+        ).join('');
+      }
+      const curIdx = Number(prof.curIndex);
+      const barNodes = c.tlBars.children;
+      for (let i = 0; i < barNodes.length; i++) {
+        const el = barNodes[i];
+        el.classList.toggle('past', i < curIdx);
+        el.classList.toggle('cur', i === curIdx);
+      }
+      c.tlHead.style.left = Math.min(100, Math.max(0, Number(prof.headPct) || 0)) + '%';
+    } else if (prof.plainFillPct != null) {
+      cardioProfileSig = '';
+      c.tlBars.innerHTML = '';
+      c.tl.className = 'cw-tl plain';
+      c.tlFtp.hidden = true;
+      c.tlHead.hidden = true;
+      c.tlFill.hidden = false;
+      c.tlFill.style.width = Math.min(100, Math.max(0, Number(prof.plainFillPct) || 0)) + '%';
+    } else {
+      cardioProfileSig = '';
+      c.tlBars.innerHTML = '';
+      c.tl.className = 'cw-tl';
+      c.tlFtp.hidden = true;
+      c.tlHead.hidden = true;
+      c.tlFill.hidden = true;
+    }
+    if (hasTrace && prof.hrTrace) {
+      const hrMin = Number(prof.hrMin ?? 80);
+      const hrSpan = Math.max(20, Number(prof.hrMax ?? 185) - hrMin);
+      const ptsStr = prof.hrTrace.map((pt) => {
+        const x = Math.min(1000, Math.max(0, Number(pt[0]) * 10)).toFixed(1);
+        const y = Math.min(96, Math.max(4, 96 - ((Number(pt[1]) - hrMin) / hrSpan) * 90)).toFixed(1);
+        return x + ',' + y;
+      }).join(' ');
+      c.tlHrSvg.hidden = false;
+      c.tlHrGlow.setAttribute('points', ptsStr);
+      c.tlHrLine.setAttribute('points', ptsStr);
+    } else {
+      c.tlHrSvg.hidden = true;
+    }
+  }
+
+  c.banner.style.setProperty('--ph', phCol);
+  c.ph.textContent = k.phase || 'CARDIO';
+  c.tag.textContent = k.repText || '';
+  c.tag.hidden = !k.repText;
+  c.tgt.textContent = k.targetText || '';
+
+  c.cdLbl.textContent = k.countdownLabel || (k.equipment === 'hr' ? 'ELAPSED' : 'TIME');
+  c.cd.textContent = k.countdownText || '0:00';
+  c.cd.classList.toggle('hot', !!k.countdownHot);
+  if (k.nextText) {
+    c.next.hidden = false;
+    c.next.innerHTML = k.nextText.indexOf('NEXT: ') === 0
+      ? 'NEXT: <b>' + esc(k.nextText.slice(6)) + '</b>'
+      : esc(k.nextText);
+  } else {
+    c.next.hidden = true;
+    c.next.textContent = '';
+  }
+
+  const g = k.gauge;
+  const cueTxt = (k.cueText || '').trim();
+  const showGauge = !!(g && !g.off);
+  c.pacer.hidden = !cueTxt && !showGauge;
+  c.cue.hidden = !cueTxt;
+  c.cue.textContent = cueTxt;
+  c.cue.className = 'cw-cue ' + (k.cueLevel || 'idle');
+  if (showGauge && g) {
+    c.gauge.classList.remove('off');
+    c.gauge.classList.toggle('ramp', !!g.ramp);
+    c.gauge.setAttribute('data-level', k.cueLevel || 'idle');
+    c.gZone.style.left = g.zoneLeftPct + '%';
+    c.gZone.style.width = g.zoneWidthPct + '%';
+    c.gNeedle.style.left = g.needlePct + '%';
+    if (g.ramp && g.loMarkPct != null && g.hiMarkPct != null) {
+      c.gHiZone.style.left = g.hiZoneLeftPct + '%';
+      c.gHiZone.style.width = g.hiZoneWidthPct + '%';
+      c.gLo.style.left = g.loMarkPct + '%';
+      c.gLoLbl.textContent = g.loLabel || '';
+      c.gHi.style.left = g.hiMarkPct + '%';
+      c.gHiLbl.textContent = g.hiLabel || '';
+    }
+  } else {
+    c.gauge.classList.add('off');
+  }
+
+  const isHrOnly = k.equipment === 'hr';
+  c.metrics2.hidden = isHrOnly;
+  if (!isHrOnly) {
+    c.w.textContent = String(Math.round(k.watts || 0));
+    c.wSub.textContent = k.powerSub || (k.targetWatts ? 'target ' + k.targetWatts + ' W' : 'watts');
+    c.tileW.setAttribute('data-level', k.cueLevel === 'bad' ? 'bad' : 'idle');
+    c.cad.textContent = String(Math.round(k.rpm || 0));
+    c.cadSub.textContent = k.cadSub || (k.targetRpm ? 'target ' + Math.round(k.targetRpm) + ' rpm' : 'rpm');
+    c.tileCad.setAttribute('data-level', k.cueLevel || 'idle');
+  }
+
+  const hasLiveHr = !!(hr.fresh && hr.bpm);
+  c.hr.textContent = hasLiveHr ? String(hr.bpm) : '--';
+  c.hr.style.color = hrColor;
+  if (hasLiveHr) {
+    c.hrZone.textContent = 'Z' + hr.zone + ' · ' + hr.pctMax + '%';
+    c.hrZone.style.color = hrColor;
+    c.hrZone.style.borderColor = hrColor;
+  } else {
+    c.hrZone.textContent = 'NO STRAP';
+    c.hrZone.style.color = 'var(--mut)';
+    c.hrZone.style.borderColor = 'var(--line)';
+  }
+  const hrMetaBits = [k.avgHr ? 'Avg ' + k.avgHr : '', k.maxHr ? 'Max ' + k.maxHr + ' bpm' : ''].filter(Boolean);
+  c.hrSub.textContent = hrMetaBits.length ? hrMetaBits.join(' · ') : (hasLiveHr ? 'Polar H10 Live' : '');
+  if (k.hrGateLimit != null) {
+    c.gateBadge.hidden = false;
+    const recovered = hasLiveHr && hr.bpm <= k.hrGateLimit;
+    c.gateBadge.className = 'cw-gate' + (recovered ? ' ok' : '');
+    c.gateBadge.textContent = recovered ? 'RECOVERED ≤ ' + k.hrGateLimit : 'TARGET ≤ ' + k.hrGateLimit + ' BPM';
+  } else {
+    c.gateBadge.hidden = true;
+  }
+
+  if (Array.isArray(k.repSplits) && k.repSplits.length > 0) {
+    c.ctx.hidden = false;
+    c.ctxKicker.textContent = 'INTERVAL SPLITS';
+    c.ctxBody.innerHTML = '<div class="cw-splits">' + k.repSplits.map((sp) => {
+      const right = [sp.peakHr ? sp.peakHr + ' bpm' : '', sp.sub || ''].filter(Boolean).join(' · ');
+      return '<div class="cw-split ' + esc(sp.state) + '"><span class="cw-split-lbl">' + esc(sp.label) + '</span>'
+        + '<span class="cw-split-w">' + (sp.avgW != null ? esc(sp.avgW) + ' W' : '--') + '</span>'
+        + '<span class="cw-split-r">' + esc(right) + '</span></div>';
+    }).join('') + '</div>';
+  } else if (k.z2Stats) {
+    c.ctx.hidden = false;
+    c.ctxKicker.textContent = 'AEROBIC BASE';
+    const z2 = k.z2Stats;
+    const driftTxt = z2.driftPct != null ? ((z2.driftPct > 0 ? '+' : '') + z2.driftPct.toFixed(1) + '%') : '< 10m';
+    c.ctxBody.innerHTML = '<div class="cw-z2-grid">'
+      + '<div class="cw-z2-cell"><small>IN Z2 POWER</small><b>' + (z2.inZonePct != null ? z2.inZonePct + '%' : '--') + '</b></div>'
+      + '<div class="cw-z2-cell"><small>% FTP</small><b>' + (z2.ftpPct != null ? z2.ftpPct + '%' : '--') + '</b></div>'
+      + '<div class="cw-z2-cell"><small>EFFICIENCY</small><b>' + (z2.ef != null ? z2.ef.toFixed(2) : '--') + '</b></div>'
+      + '<div class="cw-z2-cell"><small>AEROBIC DRIFT</small><b>' + esc(driftTxt) + '</b></div>'
+      + '</div>';
+  } else {
+    c.ctx.hidden = true;
+    c.ctxBody.innerHTML = '';
+  }
+
+  const zs = Array.isArray(k.hrZones) ? k.hrZones : null;
+  const zTot = zs ? zs.reduce((a, b) => a + b, 0) : 0;
+  if (zs && zTot > 0) {
+    c.zones.hidden = false;
+    const legs = [];
+    for (let i = 0; i < 5; i++) {
+      const sec = Math.max(0, Number(zs[i]) || 0);
+      const segEl = c.zBar[i];
+      if (sec > 0) {
+        segEl.style.display = 'block';
+        segEl.style.flexGrow = String(sec);
+      } else {
+        segEl.style.display = 'none';
+      }
+      legs.push('<span class="cw-zleg"><i style="background:' + ZCOL[i + 1] + '"></i>Z' + (i + 1) + ' ' + mmss(sec) + '</span>');
+    }
+    c.zLegs.innerHTML = legs.join('');
+  } else {
+    c.zones.hidden = true;
+  }
+
+  if (isHrOnly) {
+    const z45 = zs ? ((zs[3] || 0) + (zs[4] || 0)) : 0;
+    c.sL[0].textContent = 'ELAPSED'; c.sV[0].textContent = mmss(k.elapsedSec);
+    c.sL[1].textContent = 'AVG HR'; c.sV[1].textContent = k.avgHr ? String(k.avgHr) : '--';
+    c.sL[2].textContent = 'MAX HR'; c.sV[2].textContent = k.maxHr ? String(k.maxHr) : '--';
+    c.sL[3].textContent = 'DIST MI'; c.sV[3].textContent = (k.distMi ?? 0).toFixed(2);
+    c.sL[4].textContent = 'Z4+Z5 HR'; c.sV[4].textContent = mmss(z45);
+  } else {
+    c.sL[0].textContent = 'ELAPSED'; c.sV[0].textContent = mmss(k.elapsedSec);
+    c.sL[1].textContent = k.remainingSec != null ? 'LEFT' : 'MAX W';
+    c.sV[1].textContent = k.remainingSec != null ? mmss(k.remainingSec) : String(k.maxW ?? 0);
+    c.sL[2].textContent = 'AVG W'; c.sV[2].textContent = String(k.avgW ?? Math.round(k.watts || 0));
+    c.sL[3].textContent = 'KCAL'; c.sV[3].textContent = String(Math.round(k.kcal || 0));
+    c.sL[4].textContent = k.zone === 'Z5' ? 'Z5 BANK' : 'DIST MI';
+    c.sV[4].textContent = k.zone === 'Z5' ? mmss(k.z5Sec || 0) : (k.distMi ?? 0).toFixed(2);
+  }
+}
+
 function render(st) {
   if (!st) return;
   if (st.htmlVersion && window.__WB_HTML_VER && st.htmlVersion !== window.__WB_HTML_VER) {
@@ -861,6 +1300,20 @@ function render(st) {
   const rm = readyMap[hr.readiness || 'idle'];
   const hrHtml = '<section class="card hr-card"><div><div class="kicker">POLAR H10 HEARTRATE</div><div class="hr-bpm" style="color:' + hrColor + '">' + (hr.fresh && hr.bpm ? hr.bpm : '--') + '</div>' + (hr.fresh && hr.bpm ? '<div class="cur-meta">Zone ' + hr.zone + ' · ' + hr.pctMax + '% HRmax</div>' : '') + '</div><div class="hr-ready ' + rm[0] + '"><div>' + rm[1] + '</div>' + (rm[2] ? '<div style="font-size:.7em;opacity:.85;margin-top:4px">' + rm[2] + '</div>' : '') + '</div></section>';
   syncReplay(st, hr, hrColor);
+
+  if (st.mode === 'cardio' && st.cardio) {
+    if (renderedMode !== 'cardio') {
+      renderedMode = 'cardio';
+      cardioProfileSig = '';
+      mountCardioShell(app);
+      syncClips();
+    }
+    patchCardioDom(st, nowStr, recBadge + clickerBadge, hr, hrColor);
+    return;
+  }
+  renderedMode = st.mode || '';
+  cardioProfileSig = '';
+  cardioEl = null;
 
   const clipStyle = st.clipStyle === 'preview' ? 'preview' : 'icon';
   const renderSetRow = (slot, exType, showPrev) => {
@@ -1003,17 +1456,6 @@ function render(st) {
 
     main = '<div class="grid"><div class="col">' + timerBanner + leftStage + '</div>'
       + '<div class="col">' + liftHrHtml + '<section class="card" style="flex:1;min-height:0;display:flex;flex-direction:column;gap:10px"><div class="kicker">' + esc(l.title) + ' · ' + l.setsDone + '/' + l.setsTotal + ' SETS' + (l.setsDone > 0 ? ' · ' + esc(l.volumeText) : '') + '</div><div class="ex-list' + (exArr.length >= 8 ? ' dense' : '') + '">' + exRows + '</div></section></div></div>';
-  } else if (st.mode === 'cardio' && st.cardio) {
-    const k = st.cardio;
-    main = '<div class="grid"><div class="col"><section class="card hero">'
-      + '<div class="kicker">' + esc(k.title) + ' · ' + esc(k.repText || k.phase) + '</div>'
-      + '<div class="cur-name">' + esc(k.phase) + '</div>'
-      + '<div class="target-num">' + esc(k.countdownText) + '</div>'
-      + '<div class="set-pills"><span class="sp cur">POWER: ' + Math.round(k.watts || 0) + ' W' + (k.targetWatts ? ' / ' + k.targetWatts + ' W' : '') + '</span>'
-      + '<span class="sp">CADENCE: ' + Math.round(k.rpm || 0) + ' RPM' + (k.targetRpm ? ' / ' + k.targetRpm + ' RPM' : '') + '</span>'
-      + '<span class="sp">ELAPSED: ' + mmss(k.elapsedSec) + '</span></div>'
-      + '</section></div><div class="col">' + hrHtml
-      + '<section class="card"><div class="kicker">SESSION TOTALS</div><div class="cur-head"><span class="cur-name">' + Math.round(k.kcal || 0) + ' kcal</span><span class="cur-meta">Z5 Bank: ' + mmss(k.z5Sec || 0) + '</span></div></section></div></div>';
   } else if (st.standby) {
     const sb = st.standby;
     const comp = Array.isArray(sb.completedItems) ? sb.completedItems : [];

@@ -13,6 +13,7 @@ export async function openCardioShareCard(m: CardioShareModel, startEpochMs: num
   const sh = openSheet(`<h3 class="sh-title">Workout card</h3><div class="sc-wrap"><canvas class="sc-cvs" width="1080" height="1350" aria-label="Workout share card"></canvas></div>
     <button class="btn primary big" data-share>Share</button><button class="btn big" data-ok>Close</button>`);
   const cvs = sh.body.querySelector<HTMLCanvasElement>('.sc-cvs')!;
+  cvs.style.aspectRatio = '1080 / 1350';
   const btn = sh.body.querySelector<HTMLButtonElement>('[data-share]')!;
   sh.body.querySelector('[data-ok]')!.addEventListener('click', () => sh.close());
 
