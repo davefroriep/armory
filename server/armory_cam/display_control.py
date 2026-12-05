@@ -40,6 +40,15 @@ DEFAULT_DISPLAY_IDLE_SLEEP_SEC = 3600
 AMAZON_MUSIC_PACKAGE = "com.amazon.bueller.music"
 YOUTUBE_TV_PACKAGE = "com.amazon.firetv.youtube"
 
+CUBE_APP_PACKAGES: dict[str, tuple[str, str]] = {
+    "youtube": (YOUTUBE_TV_PACKAGE, "YouTube"),
+    "amazon_music": (AMAZON_MUSIC_PACKAGE, "Amazon Music"),
+    "netflix": ("com.netflix.ninja", "Netflix"),
+    "hulu": ("com.hulu.plus", "Hulu"),
+    "disney": ("com.disney.disneyplus", "Disney Plus"),
+    "max": ("com.hbo.hbonow", "Max"),
+}
+
 DEFAULT_AMAZON_MUSIC_HITS_STATIONS: tuple[tuple[str, str], ...] = (
     ("All Hits Radio", "A3T0EGWSD7I0PD"),
     ("Classic Hits", "A102UKC71I5DU8"),
@@ -694,7 +703,7 @@ def get_windows_idle_sec() -> float | None:
 
 
 def _strip_wake_prefix(text: str, wake_word: str = "armory") -> str:
-    s = re.sub(r"[^a-z0-9\s]", " ", (text or "").lower())
+    s = re.sub(r"(?<!\d)\.|\.(?!\d)|[^a-z0-9.\s]", " ", (text or "").lower())
     s = re.sub(r"\s+", " ", s).strip()
     wake_raw = (wake_word or "armory").strip().lower() or "armory"
     if "armory" in wake_raw or "armoury" in wake_raw:
@@ -758,8 +767,78 @@ def _format_multi_speech(targets: Sequence[str], action: str) -> str:
     return f"{', '.join(names[:-1])} and {names[-1]} {verb}"
 
 
+_SPOKEN_ONES: dict[str, int] = {
+    "zero": 0, "oh": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
+    "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16,
+    "seventeen": 17, "eighteen": 18, "nineteen": 19,
+}
+
+_SPOKEN_TENS: dict[str, int] = {
+    "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+}
+
+
+def _parse_spoken_number(raw: str) -> float | None:
+    """Parse digits or spoken numbers (e.g. '50', '62.5', 'fifty five', 'thirty and a half')."""
+    txt = str(raw or "").strip().lower()
+    if not txt:
+        return None
+    txt = re.sub(r"\b(?:percent|decibels?|dbs?|level|volume)\b", " ", txt)
+    txt = txt.replace("-", " ").replace("%", " ").strip()
+    if not txt:
+        return None
+    if re.fullmatch(r"\d+(?:\.\d+)?", txt):
+        try:
+            return float(txt)
+        except ValueError:
+            return None
+
+    half = 0.0
+    m_half = re.search(r"\b(?:and\s+a\s+half|point\s+five)\b$", txt)
+    if m_half:
+        half = 0.5
+        txt = txt[: m_half.start()].strip()
+    elif re.search(r"\bpoint\s+(?:zero|oh)\b$", txt):
+        txt = re.sub(r"\bpoint\s+(?:zero|oh)\b$", "", txt).strip()
+
+    if not txt:
+        return None
+    if re.fullmatch(r"\d+(?:\.\d+)?", txt):
+        try:
+            return float(txt) + half
+        except ValueError:
+            return None
+
+    tokens = [t for t in txt.split() if t]
+    if len(tokens) == 1:
+        tok = tokens[0]
+        if tok in _SPOKEN_ONES:
+            return float(_SPOKEN_ONES[tok]) + half
+        if tok in _SPOKEN_TENS:
+            return float(_SPOKEN_TENS[tok]) + half
+        return None
+    if len(tokens) == 2 and tokens[0] in _SPOKEN_TENS and tokens[1] in _SPOKEN_ONES and _SPOKEN_ONES[tokens[1]] < 10:
+        return float(_SPOKEN_TENS[tokens[0]] + _SPOKEN_ONES[tokens[1]]) + half
+    return None
+
+
+def _fmt_vol_num(val: float) -> str:
+    r = round(float(val) * 2.0) / 2.0
+    return str(int(r)) if float(r).is_integer() else f"{r:.1f}"
+
+
+def _extract_vol_delta(raw: str, default: float = 3.0) -> str:
+    if raw:
+        parsed = _parse_spoken_number(raw)
+        if parsed is not None and 0.5 <= parsed <= 20.0:
+            return _fmt_vol_num(parsed)
+    return _fmt_vol_num(default)
+
+
 def parse_display_voice_command(transcript: str, wake_word: str = "armory") -> dict[str, Any] | None:
-    """Parse natural-language TV, Wallboard, SmartSpin, Denon, Open/Close Gym commands."""
+    """Parse natural-language TV, Wallboard, SmartSpin, Denon, Fire TV Cube, and Open/Close Gym commands."""
     cmd = _strip_wake_prefix(transcript, wake_word=wake_word)
     if not cmd:
         return None
@@ -792,13 +871,15 @@ def parse_display_voice_command(transcript: str, wake_word: str = "armory") -> d
             "silent": True,
         }
 
-    # 1b. Music playback commands on Fire TV Cube / Denon AVR (skip if user said clip/video/replay)
+    # 1b. Media playback commands on Fire TV Cube / Denon AVR (skip if user said clip/video/replay)
     if not re.search(r"\b(?:clip|video|replay)\b", cmd):
         if re.search(
             r"\b(?:play\s+(?:some\s+)?(?:music|songs?|tracks?|tunes|radio|playlist|mix)|(?:start|turn\s+on|put\s+on)\s+(?:some\s+|the\s+)?music)\b",
             cmd,
         ):
             return {"target": "music", "targets": ["music"], "action": "play", "speech": "Playing music"}
+        if re.search(r"\b(?:restart|start\s+over|play\s+again)\s+(?:this\s+|the\s+)?(?:song|track|music)\b", cmd):
+            return {"target": "music", "targets": ["music"], "action": "restart", "speech": "Restarting track"}
         q_m = re.search(
             r"\bplay\s+(?:some\s+)?(.+?)\s+(?:music|songs?|tracks?|tunes|radio|playlist|mix|on\s+youtube|on\s+amazon(?:\s+music)?|on\s+cube)\b",
             cmd,
@@ -812,16 +893,51 @@ def parse_display_voice_command(transcript: str, wake_word: str = "armory") -> d
                     "action": f"play:{query_txt}",
                     "speech": f"Playing {query_txt}",
                 }
-        if re.search(r"\b(?:pause|stop)\s+(?:the\s+)?(?:music|song|track|tunes)\b", cmd):
+        if re.search(r"\b(?:pause|stop)\s+(?:the\s+|this\s+)?(?:music|song|track|tunes)\b", cmd):
             return {"target": "music", "targets": ["music"], "action": "pause", "speech": "Music paused"}
-        if re.search(r"\b(?:resume|unpause|continue)\s+(?:the\s+)?(?:music|song|track|tunes)\b", cmd):
-            return {"target": "music", "targets": ["music"], "action": "resume", "speech": "Resuming music"}
-        if re.search(r"\b(?:next|skip)\s+(?:this\s+|the\s+)?(?:song|track|music)\b", cmd):
+        if not re.search(r"\b(?:workout|exercise|set|timer|rest)\b", cmd):
+            if re.search(
+                r"\b(?:pause\s+(?:the\s+|this\s+)?(?:tv|fire\s*tv(?:\s+cube)?|cube|show|movie)"
+                r"|stop\s+(?:the\s+|this\s+)?(?:tv|fire\s*tv(?:\s+cube)?|cube|show|movie)"
+                r"|(?:fire\s*tv(?:\s+cube)?|cube)\s+pause)\b",
+                cmd,
+            ):
+                return {"target": "music", "targets": ["music"], "action": "pause", "speech": "Paused"}
+            if re.search(r"\b(?:resume|unpause|continue)\s+(?:the\s+|this\s+)?(?:music|song|track|tunes)\b", cmd):
+                return {"target": "music", "targets": ["music"], "action": "resume", "speech": "Resuming music"}
+            if re.search(
+                r"^(?:please\s+)?(?:unpause(?:\s+(?:it|(?:the\s+)?(?:tv|fire\s*tv(?:\s+cube)?|cube|show|movie)))?"
+                r"|(?:resume|continue)\s+(?:the\s+|this\s+)?(?:tv|fire\s*tv(?:\s+cube)?|cube|show|movie)"
+                r"|(?:fire\s*tv(?:\s+cube)?|cube)\s+(?:resume|unpause|play))(?:\s+please)?$",
+                cmd,
+            ):
+                return {"target": "music", "targets": ["music"], "action": "resume", "speech": "Resuming"}
+        if re.search(
+            r"\b(?:next|skip)\s+(?:this\s+|the\s+|that\s+)?(?:song|track|music|tune|one)\b"
+            r"|^(?:please\s+)?skip(?:\s+(?:this|that|it))?(?:\s+please)?$"
+            r"|\b(?:fire\s*tv(?:\s+cube)?|cube)\s+(?:next|skip)(?:\s+(?:song|track))?\b",
+            cmd,
+        ):
             return {"target": "music", "targets": ["music"], "action": "next", "speech": "Next track"}
-        if re.search(r"\b(?:previous|last|back)\s+(?:the\s+)?(?:song|track|music)\b", cmd):
+        if re.search(
+            r"\b(?:previous|last|go\s+back\s+a|back\s+a)\s+(?:the\s+)?(?:song|track|music|tune)\b"
+            r"|\b(?:fire\s*tv(?:\s+cube)?|cube)\s+(?:previous|prev)(?:\s+(?:song|track))?\b",
+            cmd,
+        ):
             return {"target": "music", "targets": ["music"], "action": "prev", "speech": "Previous track"}
+        if not re.search(r"\b(?:rest|exercise|set|sets)\b", cmd):
+            if re.search(
+                r"\b(?:rewind|skip\s+back|jump\s+back)(?:\s+(?:the\s+)?(?:tv|fire\s*tv(?:\s+cube)?|cube|music|song|track|show|movie|(?:\d+|ten|fifteen|thirty)\s*(?:seconds?|secs?)))?\b",
+                cmd,
+            ):
+                return {"target": "music", "targets": ["music"], "action": "rewind", "speech": "Rewinding"}
+            if re.search(
+                r"\b(?:fast\s*forward|skip\s+(?:ahead|forward)|jump\s+(?:ahead|forward))(?:\s+(?:the\s+)?(?:tv|fire\s*tv(?:\s+cube)?|cube|music|song|track|show|movie|(?:\d+|ten|fifteen|thirty)\s*(?:seconds?|secs?)))?\b",
+                cmd,
+            ):
+                return {"target": "music", "targets": ["music"], "action": "ffwd", "speech": "Fast forwarding"}
 
-    # 1c. Denon Night Mode vs. Normal Mode (must run before display/AVR noun filter so "night mode"/"normal mode" match directly)
+    # 1c. Denon AVR volume, mute, Night/Normal mode & sound modes (runs before display-noun gate)
     if re.search(
         r"\b(?:normal\s+mode|day\s+mode|full\s+blast|(?:turn\s+off|disable|exit|stop|end)\s+(?:night|quiet|incognito)\s+mode|(?:night|quiet|incognito)\s+mode\s+off)\b",
         cmd,
@@ -829,6 +945,88 @@ def parse_display_voice_command(transcript: str, wake_word: str = "armory") -> d
         return {"target": "avr", "targets": ["avr"], "action": "night_mode_off", "speech": "Normal mode"}
     if re.search(r"\b(?:(?:late\s+)?night\s+mode|quiet\s+mode|incognito\s+mode)\b", cmd):
         return {"target": "avr", "targets": ["avr"], "action": "night_mode_on", "speech": "Night mode on"}
+
+    if not re.search(r"\b(?:clip|video|replay|mic|microphone)\b", cmd):
+        if re.search(
+            r"^(?:please\s+)?unmute(?:\s+(?:it|(?:the\s+)?(?:denon|avr|receiver|stereo|music|speakers|audio|volume|sound|tv)))?(?:\s+(?:now|please))?$",
+            cmd,
+        ):
+            return {"target": "avr", "targets": ["avr"], "action": "unmute", "speech": "Unmuted"}
+        if re.search(
+            r"^(?:please\s+)?mute(?:\s+(?:it|(?:the\s+)?(?:denon|avr|receiver|stereo|music|speakers|audio|volume|sound|tv)))?(?:\s+(?:now|please))?$",
+            cmd,
+        ):
+            return {"target": "avr", "targets": ["avr"], "action": "mute", "speech": "Muted"}
+
+    if not re.search(r"\b(?:reps?|pounds?|lbs?|kg|rpe|sets|seconds?|minutes?)\b", cmd):
+        m_vol_up = re.search(
+            r"^(?:please\s+)?(?:"
+            r"(?:(?:denon|avr|receiver|stereo|music)\s+)?(?:turn|crank|bump|bring|raise|increase)\s+(?:the\s+)?(?:(?:denon|avr|receiver|stereo|music|speaker|audio|master)\s+)?(?:volume|denon|avr|receiver|stereo|music|sound|it)\s+up"
+            r"|(?:(?:denon|avr|receiver|stereo|music)\s+)?(?:turn|crank|bump)\s+up\s+(?:the\s+)?(?:(?:denon|avr|receiver|stereo|music|speaker|audio|master)\s+)?(?:volume|denon|avr|receiver|stereo|music|sound)"
+            r"|(?:(?:denon|avr|receiver|stereo|music|speaker|audio|master)\s+)?volume\s+up"
+            r"|(?:raise|increase|bump|crank)\s+(?:the\s+)?(?:(?:denon|avr|receiver|stereo|music)\s+)?volume"
+            r"|(?:(?:make\s+it|a\s+little|a\s+bit|slightly)\s+)?louder"
+            r")(?:\s+(?:by\s+)?(?P<num>[a-z0-9.\-\s]+?))?(?:\s+please)?$",
+            cmd,
+        )
+        if m_vol_up:
+            delta_str = _extract_vol_delta(m_vol_up.group("num") or "", default=3.0)
+            return {"target": "avr", "targets": ["avr"], "action": f"vol_up:{delta_str}", "speech": "Volume up"}
+
+        m_vol_dn = re.search(
+            r"^(?:please\s+)?(?:"
+            r"(?:(?:denon|avr|receiver|stereo|music)\s+)?(?:turn|bring|drop|lower|decrease)\s+(?:the\s+)?(?:(?:denon|avr|receiver|stereo|music|speaker|audio|master)\s+)?(?:volume|denon|avr|receiver|stereo|music|sound|it)\s+down"
+            r"|(?:(?:denon|avr|receiver|stereo|music)\s+)?(?:turn|drop|lower|decrease)\s+down\s+(?:the\s+)?(?:(?:denon|avr|receiver|stereo|music|speaker|audio|master)\s+)?(?:volume|denon|avr|receiver|stereo|music|sound)"
+            r"|(?:(?:denon|avr|receiver|stereo|music|speaker|audio|master)\s+)?volume\s+down"
+            r"|(?:lower|decrease|drop)\s+(?:the\s+)?(?:(?:denon|avr|receiver|stereo|music)\s+)?volume"
+            r"|(?:(?:make\s+it|a\s+little|a\s+bit|slightly)\s+)?(?:quieter|softer)"
+            r")(?:\s+(?:by\s+)?(?P<num>[a-z0-9.\-\s]+?))?(?:\s+please)?$",
+            cmd,
+        )
+        if m_vol_dn:
+            delta_str = _extract_vol_delta(m_vol_dn.group("num") or "", default=3.0)
+            return {"target": "avr", "targets": ["avr"], "action": f"vol_down:{delta_str}", "speech": "Volume down"}
+
+        m_vol_set = re.search(
+            r"^(?:please\s+)?(?:(?:denon|avr|receiver|stereo|music)\s+)?(?:"
+            r"(?:set|put|change|turn)\s+(?:the\s+)?(?:(?:denon|avr|receiver|stereo|music|speaker|audio|master)\s+)?volume\s+(?:to|at|on)"
+            r"|(?:set|put)\s+(?:the\s+)?(?:denon|avr|receiver|stereo|music)\s+(?:volume\s+)?(?:to|at|on)"
+            r"|(?:(?:denon|avr|receiver|stereo|music|master)\s+)?volume(?:\s+(?:to|at|on))?"
+            r")\s+(?P<num>[a-z0-9.\-\s]+?)(?:\s+please)?$",
+            cmd,
+        )
+        if m_vol_set:
+            val = _parse_spoken_number(m_vol_set.group("num"))
+            if val is not None and 0.0 <= val <= 80.0:
+                clamped = min(float(val), 78.0)
+                vol_str = _fmt_vol_num(clamped)
+                return {"target": "avr", "targets": ["avr"], "action": f"vol_set:{vol_str}", "speech": f"Volume {vol_str}"}
+
+    if re.search(r"\b(?:(?:denon|avr|receiver)\s+)?(?:movie\s+mode|dolby\s+movie|dolby\s+5\.?1|dolby\s+digital|cinema\s+mode)\b", cmd):
+        return {"target": "avr", "targets": ["avr"], "action": "movie_mode", "speech": "Movie mode"}
+    if re.search(r"\b(?:(?:denon|avr|receiver)\s+)?dolby\s+music\b", cmd):
+        return {"target": "avr", "targets": ["avr"], "action": "dolby_music", "speech": "Dolby music"}
+    if re.search(r"\b(?:multi\s*channel(?:\s+stereo)?|multi\s*ch(?:\s+stereo)?|all\s*channel(?:\s+stereo)?|all\s*speakers(?:\s+stereo)?)\b", cmd):
+        return {"target": "avr", "targets": ["avr"], "action": "mch_stereo", "speech": "Denon multi channel stereo"}
+    if re.search(r"\b(?:(?:denon|avr|receiver)\s+)?pure\s+direct(?:\s+mode)?\b", cmd):
+        return {"target": "avr", "targets": ["avr"], "action": "pure_direct", "speech": "Pure direct"}
+    if re.search(r"\b(?:(?:denon|avr|receiver)\s+direct(?:\s+mode)?|direct\s+mode)\b", cmd):
+        return {"target": "avr", "targets": ["avr"], "action": "direct", "speech": "Direct mode"}
+    if re.search(r"\b(?:(?:denon|avr|receiver)\s+stereo(?:\s+mode)?|(?:2|two)\s*channel\s+stereo|stereo\s+mode)\b", cmd):
+        return {"target": "avr", "targets": ["avr"], "action": "stereo", "speech": "Stereo mode"}
+
+    # 1d. Fire TV Cube App Launchers (runs before display-noun gate)
+    cube_app_patterns: tuple[tuple[str, str, str], ...] = (
+        ("youtube", "YouTube", r"\b(?:open|launch|start)\s+(?:up\s+)?youtube(?!\s+music)(?:\s+on\s+(?:the\s+)?(?:tv|fire\s*tv(?:\s+cube)?|cube))?\b"),
+        ("amazon_music", "Amazon Music", r"\b(?:open|launch|start)\s+(?:up\s+)?amazon\s+music(?:\s+on\s+(?:the\s+)?(?:tv|fire\s*tv(?:\s+cube)?|cube))?\b"),
+        ("netflix", "Netflix", r"\b(?:open|launch|start)\s+(?:up\s+)?netflix(?:\s+on\s+(?:the\s+)?(?:tv|fire\s*tv(?:\s+cube)?|cube))?\b"),
+        ("hulu", "Hulu", r"\b(?:open|launch|start)\s+(?:up\s+)?hulu(?:\s+on\s+(?:the\s+)?(?:tv|fire\s*tv(?:\s+cube)?|cube))?\b"),
+        ("disney", "Disney Plus", r"\b(?:open|launch|start)\s+(?:up\s+)?disney(?:\s+plus|\+)?(?:\s+on\s+(?:the\s+)?(?:tv|fire\s*tv(?:\s+cube)?|cube))?\b"),
+        ("max", "Max", r"\b(?:open|launch|start)\s+(?:up\s+)?(?:hbo(?:\s+max)?|max\s+on\s+(?:the\s+)?(?:tv|fire\s*tv(?:\s+cube)?|cube))\b"),
+    )
+    for app_key, app_label, pat in cube_app_patterns:
+        if re.search(pat, cmd):
+            return {"target": "cube", "targets": ["cube"], "action": f"app:{app_key}", "speech": f"Opening {app_label}"}
 
     # Ignore lifting/cardio cues outright if there are no display/TV/AVR/HDMI words
     if not re.search(
@@ -848,11 +1046,14 @@ def parse_display_voice_command(transcript: str, wake_word: str = "armory") -> d
     ):
         return {"target": "tv", "targets": ["tv"], "action": "hdmi2", "speech": "TV on Fire TV"}
 
-    # 3. Denon Multi-Ch Stereo command
-    if re.search(r"\b(denon|avr|receiver|stereo)\b", cmd) and re.search(
-        r"\b(multi\s*channel|multi\s*ch|all\s*speakers)\b", cmd
-    ):
-        return {"target": "avr", "targets": ["avr"], "action": "mch_stereo", "speech": "Denon multi channel stereo"}
+    # 3. Denon HDMI Monitor Out & Multi-Ch Stereo commands
+    if re.search(r"\b(denon|avr|receiver)\b", cmd):
+        if re.search(r"\bmonitor\s*(?:1|one)\b", cmd):
+            return {"target": "avr", "targets": ["avr"], "action": "monitor1", "speech": "Denon monitor one"}
+        if re.search(r"\bmonitor\s*(?:2|two)\b", cmd):
+            return {"target": "avr", "targets": ["avr"], "action": "monitor2", "speech": "Denon monitor two"}
+        if re.search(r"\b(?:monitor\s*auto|dual\s*monitor|both\s*monitors)\b", cmd):
+            return {"target": "avr", "targets": ["avr"], "action": "monitor_auto", "speech": "Denon dual monitor"}
 
     # 3b. Fire TV Cube Home screen
     if re.search(r"\b(?:fire\s*tv(?:\s+cube)?|cube)\b", cmd) and re.search(r"\bhome\b", cmd):
@@ -870,6 +1071,21 @@ def parse_display_voice_command(transcript: str, wake_word: str = "armory") -> d
         action = "off"
 
     if action is None:
+        # 4b. Fire TV Cube Navigation (only when no power on/off verb matched, e.g. "wake up Fire TV Cube")
+        if re.search(r"\b(?:fire\s*tv(?:\s+cube)?|cube)\b", cmd):
+            cube_nav_map: tuple[tuple[str, str, str], ...] = (
+                ("back", "Cube back", r"\bback\b"),
+                ("select", "Cube select", r"\b(?:select|ok|enter)\b"),
+                ("up", "Cube up", r"\bup\b"),
+                ("down", "Cube down", r"\bdown\b"),
+                ("left", "Cube left", r"\bleft\b"),
+                ("right", "Cube right", r"\bright\b"),
+                ("menu", "Cube menu", r"\bmenu\b"),
+                ("play_pause", "Play pause", r"\bplay\s*pause\b"),
+            )
+            for nav_act, nav_speech, pat in cube_nav_map:
+                if re.search(pat, cmd):
+                    return {"target": "cube", "targets": ["cube"], "action": nav_act, "speech": nav_speech}
         return None
 
     # 5. All TVs / Everything
@@ -1939,6 +2155,58 @@ class GymDisplayController:
                 "message": "Fire TV Cube Home (KEYCODE_HOME)" if rc == 0 else (err or out).strip(),
             }
 
+        nav_keys = {
+            "back": ("4", "KEYCODE_BACK"),
+            "select": ("23", "KEYCODE_DPAD_CENTER"),
+            "up": ("19", "KEYCODE_DPAD_UP"),
+            "down": ("20", "KEYCODE_DPAD_DOWN"),
+            "left": ("21", "KEYCODE_DPAD_LEFT"),
+            "right": ("22", "KEYCODE_DPAD_RIGHT"),
+            "menu": ("82", "KEYCODE_MENU"),
+            "play_pause": ("85", "KEYCODE_MEDIA_PLAY_PAUSE"),
+        }
+        if action in nav_keys:
+            kc, kc_name = nav_keys[action]
+            self._ensure_no_deep_sleep(ser)
+            rc, out, err = self.adb._run(["-s", ser, "shell", "input", "keyevent", kc], timeout=4.0)
+            return {
+                "ok": rc == 0,
+                "target": "cube",
+                "action": action,
+                "keycode": kc,
+                "serial": ser,
+                "message": f"Fire TV Cube {action} ({kc_name})" if rc == 0 else (err or out).strip(),
+            }
+
+        if action.startswith("app:"):
+            app_key = action.split(":", 1)[1].strip().lower()
+            pkg_info = CUBE_APP_PACKAGES.get(app_key)
+            if not pkg_info:
+                return {"ok": False, "target": "cube", "action": action, "error": f"Unknown Fire TV app: {app_key}"}
+            pkg, label = pkg_info
+            self._ensure_no_deep_sleep(ser)
+            self.adb._run(["-s", ser, "shell", "input", "keyevent", "224"], timeout=4.0)
+            self._sleep(0.15)
+            shell_cmd = f"monkey -p {shlex.quote(pkg)} -c android.intent.category.LAUNCHER 1"
+            rc, out, err = self.adb._run(["-s", ser, "shell", shell_cmd], timeout=6.0)
+            if rc == 0:
+                now_ms = int(time.time() * 1000)
+                with self._lock:
+                    self._primary_last_cmd_ms = now_ms
+                    self._primary_idle_since_ms = None
+                    self._primary_idle_polls = 0
+                    self._spin_last_cmd_ms = now_ms
+                    self._spin_idle_since_ms = None
+            return {
+                "ok": rc == 0,
+                "target": "cube",
+                "action": action,
+                "package": pkg,
+                "serial": ser,
+                "speech": f"Opening {label}" if rc == 0 else f"Failed opening {label}",
+                "message": f"Launched {label} on Cube" if rc == 0 else (err or out).strip(),
+            }
+
         return {"ok": False, "target": "cube", "action": action, "error": f"Unsupported Cube action: {action}"}
 
     def _control_music(self, action: str) -> dict[str, Any]:
@@ -1965,11 +2233,14 @@ class GymDisplayController:
             "resume": ("126", "Resuming music"),
             "next": ("87", "Next track"),
             "prev": ("88", "Previous track"),
+            "restart": ("88", "Restarting track"),
+            "rewind": ("89", "Rewinding"),
+            "ffwd": ("90", "Fast forwarding"),
         }
         if low in key_map:
             kc, msg = key_map[low]
             res = self._cube_media_keyevent(kc, msg)
-            if res.get("ok") and low in ("resume", "next", "prev"):
+            if res.get("ok") and low in ("resume", "next", "prev", "restart", "rewind", "ffwd"):
                 now_ms = int(time.time() * 1000)
                 with self._lock:
                     self._primary_last_cmd_ms = now_ms
@@ -2209,6 +2480,78 @@ class GymDisplayController:
                 else f"Denon AVR mch_stereo failed: {r1.get('error', 'unreachable')}"
             )
             return {**r1, "target": "avr", "action": "mch_stereo", "message": msg}
+        if action == "movie_mode":
+            r1 = self.denon.send_command("MSDOLBY DIGITAL")
+            if r1.get("ok"):
+                self._sleep(0.15)
+                self.denon.send_command("PSMODE:CINEMA")
+            return {
+                **r1,
+                "target": "avr",
+                "action": "movie_mode",
+                "message": "Denon Movie mode (Dolby Cinema)" if r1.get("ok") else f"Denon movie_mode failed: {r1.get('error', 'unreachable')}",
+            }
+        if action == "dolby_music":
+            r1 = self.denon.send_command("MSDOLBY DIGITAL")
+            if r1.get("ok"):
+                self._sleep(0.15)
+                self.denon.send_command("PSMODE:MUSIC")
+            return {
+                **r1,
+                "target": "avr",
+                "action": "dolby_music",
+                "message": "Denon Dolby Music mode" if r1.get("ok") else f"Denon dolby_music failed: {r1.get('error', 'unreachable')}",
+            }
+        if action == "stereo":
+            r1 = self.denon.send_command("MSSTEREO")
+            return {
+                **r1,
+                "target": "avr",
+                "action": "stereo",
+                "message": "Denon Stereo mode" if r1.get("ok") else f"Denon stereo failed: {r1.get('error', 'unreachable')}",
+            }
+        if action == "direct":
+            r1 = self.denon.send_command("MSDIRECT")
+            return {
+                **r1,
+                "target": "avr",
+                "action": "direct",
+                "message": "Denon Direct mode" if r1.get("ok") else f"Denon direct failed: {r1.get('error', 'unreachable')}",
+            }
+        if action == "pure_direct":
+            r1 = self.denon.send_command("MSPURE DIRECT")
+            return {
+                **r1,
+                "target": "avr",
+                "action": "pure_direct",
+                "message": "Denon Pure Direct mode" if r1.get("ok") else f"Denon pure_direct failed: {r1.get('error', 'unreachable')}",
+            }
+        if action.startswith("vol_set:"):
+            try:
+                val = float(action.split(":", 1)[1])
+            except ValueError:
+                return {"ok": False, "target": "avr", "action": action, "error": f"Invalid volume: {action}"}
+            return {**self.denon.set_volume_abs(val), "target": "avr", "action": action}
+        if action == "vol_up" or action.startswith("vol_up:"):
+            delta = 3.0
+            if ":" in action:
+                try:
+                    delta = float(action.split(":", 1)[1])
+                except ValueError:
+                    delta = 3.0
+            return {**self.denon.adjust_volume_abs(abs(delta)), "target": "avr", "action": action}
+        if action == "vol_down" or action.startswith("vol_down:"):
+            delta = 3.0
+            if ":" in action:
+                try:
+                    delta = float(action.split(":", 1)[1])
+                except ValueError:
+                    delta = 3.0
+            return {**self.denon.adjust_volume_abs(-abs(delta)), "target": "avr", "action": action}
+        if action == "mute":
+            return {**self.denon.set_mute(True), "target": "avr", "action": "mute"}
+        if action == "unmute":
+            return {**self.denon.set_mute(False), "target": "avr", "action": "unmute"}
         if action == "night_mode_on":
             r1 = self.denon.set_night_mode(True)
             msg = r1.get("message") or ("Denon Night Mode ON" if r1.get("ok") else f"Denon Night Mode failed: {r1.get('error', 'unreachable')}")

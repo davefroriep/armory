@@ -12467,7 +12467,7 @@ class ArmoryCamService:
                     )
             silent = bool(parsed.get("silent"))
             ok = bool(res.get("ok"))
-            raw_speech = str(parsed.get("speech") or "").strip()
+            raw_speech = str(res.get("speech") or parsed.get("speech") or "").strip()
             err_msg = str(res.get("error") or "Display command failed").strip()
             speech = "" if silent else (raw_speech if ok else err_msg)
             ack_label = raw_speech or str(res.get("message") or "Done").strip()

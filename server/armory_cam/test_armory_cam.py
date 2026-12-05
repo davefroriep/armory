@@ -12770,6 +12770,220 @@ class ArmoryCamTests(unittest.TestCase):
                 svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_denon_and_firetv_voice_command_suite(self) -> None:
+        from server.armory_cam import house_audio as ha
+
+        # 1. Lifting / workout phrases must NEVER collide with Denon / Fire TV voice commands
+        for no_match in (
+            "Hey Jarvis, 225 for 10",
+            "Hey Jarvis, add 5",
+            "Hey Jarvis, up 5",
+            "Hey Jarvis, skip rest",
+            "Hey Jarvis, back",
+            "Hey Jarvis, go back",
+            "Hey Jarvis, pause workout",
+            "Hey Jarvis, resume workout",
+            "Hey Jarvis, next exercise",
+            "Hey Jarvis, volume 225",
+            "Hey Jarvis, max",
+            "Hey Jarvis, open remote",
+            "Hey Jarvis, mute microphone",
+            "Hey Jarvis, rewind set",
+        ):
+            self.assertIsNone(dc.parse_display_voice_command(no_match, wake_word="hey jarvis"), msg=no_match)
+
+        # 2. Denon volume, mute, sound mode, and monitor out parsing
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, volume up", wake_word="hey jarvis")["action"], "vol_up:3")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, turn volume down", wake_word="hey jarvis")["action"], "vol_down:3")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, turn up the music by 5", wake_word="hey jarvis")["action"], "vol_up:5")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, make it louder", wake_word="hey jarvis")["action"], "vol_up:3")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, a little quieter", wake_word="hey jarvis")["action"], "vol_down:3")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, drop the volume by 4", wake_word="hey jarvis")["action"], "vol_down:4")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, set volume to 50", wake_word="hey jarvis")["action"], "vol_set:50")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, set denon to fifty five", wake_word="hey jarvis")["action"], "vol_set:55")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, put volume at 62.5", wake_word="hey jarvis")["action"], "vol_set:62.5")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, set volume to 80", wake_word="hey jarvis")["action"], "vol_set:78")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, mute", wake_word="hey jarvis")["action"], "mute")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, unmute denon", wake_word="hey jarvis")["action"], "unmute")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, movie mode", wake_word="hey jarvis")["action"], "movie_mode")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, dolby music", wake_word="hey jarvis")["action"], "dolby_music")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, multi channel stereo", wake_word="hey jarvis")["action"], "mch_stereo")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, stereo mode", wake_word="hey jarvis")["action"], "stereo")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, direct mode", wake_word="hey jarvis")["action"], "direct")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, pure direct", wake_word="hey jarvis")["action"], "pure_direct")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, denon monitor 1", wake_word="hey jarvis")["action"], "monitor1")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, denon monitor 2", wake_word="hey jarvis")["action"], "monitor2")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, denon dual monitor", wake_word="hey jarvis")["action"], "monitor_auto")
+
+        # 3. Fire TV media, nav, and app launches
+        for next_phrase in ("Hey Jarvis, next song", "Hey Jarvis, next track", "Hey Jarvis, skip song", "Hey Jarvis, skip track", "Hey Jarvis, skip"):
+            parsed = dc.parse_display_voice_command(next_phrase, wake_word="hey jarvis")
+            self.assertEqual(parsed["target"], "music", msg=next_phrase)
+            self.assertEqual(parsed["action"], "next", msg=next_phrase)
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, restart this song", wake_word="hey jarvis")["action"], "restart")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, pause the tv", wake_word="hey jarvis")["action"], "pause")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, unpause", wake_word="hey jarvis")["action"], "resume")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, rewind 10 seconds", wake_word="hey jarvis")["action"], "rewind")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, fast forward", wake_word="hey jarvis")["action"], "ffwd")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, fire tv back", wake_word="hey jarvis")["action"], "back")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, cube select", wake_word="hey jarvis")["action"], "select")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, cube down", wake_word="hey jarvis")["action"], "down")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, cube play pause", wake_word="hey jarvis")["action"], "play_pause")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, open youtube", wake_word="hey jarvis")["action"], "app:youtube")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, open amazon music", wake_word="hey jarvis")["action"], "app:amazon_music")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, open netflix", wake_word="hey jarvis")["action"], "app:netflix")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, open hulu", wake_word="hey jarvis")["action"], "app:hulu")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, open disney plus", wake_word="hey jarvis")["action"], "app:disney")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, open hbo max", wake_word="hey jarvis")["action"], "app:max")
+        yt_music_cmd = dc.parse_display_voice_command("Hey Jarvis, play workout on youtube music", wake_word="hey jarvis")
+        self.assertIsNotNone(yt_music_cmd)
+        self.assertEqual(yt_music_cmd["target"], "music")
+
+        # 4. Wake-duck-safe DenonAvrController volume & mute
+        denon_state = {"power": "ON", "mv_db": -20.0, "muted": False, "cmds": []}
+
+        def fake_denon_get(url: str, _to: float) -> tuple[int, bytes]:
+            if "MainZoneXml" in url:
+                mute_tag = "on" if denon_state["muted"] else "off"
+                xml = (
+                    f"<item><Power><value>{denon_state['power']}</value></Power>"
+                    f"<InputFuncSelect><value>MPLAY</value></InputFuncSelect>"
+                    f"<MasterVolume><value>{denon_state['mv_db']:.1f}</value></MasterVolume>"
+                    f"<Mute><value>{mute_tag}</value></Mute>"
+                    f"<SurrMode><value>MCH STEREO</value></SurrMode></item>"
+                ).encode("utf-8")
+                return 200, xml
+            if "formiPhoneAppDirect.xml?" in url:
+                cmd = urllib.parse.unquote(url.split("?", 1)[1])
+                denon_state["cmds"].append(cmd)
+                if cmd == "MUON":
+                    denon_state["muted"] = True
+                elif cmd == "MUOFF":
+                    denon_state["muted"] = False
+                elif cmd.startswith("MV") and len(cmd) >= 4 and cmd[2:4].isdigit():
+                    whole = int(cmd[2:4])
+                    half = 0.5 if len(cmd) > 4 and cmd[4] == "5" else 0.0
+                    denon_state["mv_db"] = (whole + half) - 80.0
+                return 200, b""
+            return 404, b""
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_denon_firetv_"))
+        svc = None
+        try:
+            cfg = ha.HouseAudioConfig(
+                denon_enabled=True,
+                denon_host="192.168.1.15",
+                denon_duck_enabled=True,
+                denon_duck_threshold_db=-60.0,
+                denon_duck_drop_db=10.0,
+                denon_ramp_steps=1,
+                denon_ramp_step_ms=0,
+            )
+            denon = ha.DenonAvrClient(
+                lambda: cfg,
+                http_get=fake_denon_get,
+                sleep_fn=lambda _s: None,
+                state_dir=tmp,
+            )
+
+            # Unducked adjust + safety clamp
+            r_up = denon.adjust_volume_abs(3.0)
+            self.assertTrue(r_up["ok"])
+            self.assertEqual(r_up["volumeAbs"], 63.0)
+            self.assertEqual(r_up["speech"], "Volume 63")
+            self.assertIn("MV63", denon_state["cmds"])
+
+            r_clamp = denon.set_volume_abs(90.0)
+            self.assertEqual(r_clamp["volumeAbs"], 78.0)
+            self.assertEqual(denon_state["mv_db"], -2.0)
+
+            # Wake-ducked adjust computes off pre-duck _saved_db (-20.0 -> abs 60) and restores to new target (abs 65)
+            denon_state["mv_db"] = -20.0
+            denon_state["cmds"].clear()
+            duck = denon.begin_wake_duck(max_hold_sec=10.0, use_cache_sec=0.0)
+            self.assertTrue(duck["ducked"])
+            self.assertEqual(denon_state["mv_db"], -30.0)
+            r_duck_up = denon.adjust_volume_abs(5.0)
+            self.assertTrue(r_duck_up["ok"])
+            self.assertEqual(r_duck_up["volumeAbs"], 65.0)
+            self.assertTrue(r_duck_up["deferredToDuckRestore"])
+            restored = denon.end_wake_duck()
+            self.assertTrue(restored["restored"])
+            self.assertEqual(denon_state["mv_db"], -15.0)
+
+            # Wake-ducked lowering below _ducked_db sends immediately & keeps lower target
+            denon_state["mv_db"] = -20.0
+            denon_state["cmds"].clear()
+            denon.begin_wake_duck(max_hold_sec=10.0, use_cache_sec=0.0)
+            r_quieter = denon.set_volume_abs(40.0)
+            self.assertTrue(r_quieter["ok"])
+            self.assertFalse(r_quieter["deferredToDuckRestore"])
+            self.assertEqual(denon_state["mv_db"], -40.0)
+            denon.end_wake_duck()
+            self.assertEqual(denon_state["mv_db"], -40.0)
+
+            # Muting while wake-ducked clears duck restore so Denon stays muted
+            denon_state["mv_db"] = -20.0
+            denon_state["cmds"].clear()
+            denon.begin_wake_duck(max_hold_sec=10.0, use_cache_sec=0.0)
+            r_mute = denon.set_mute(True)
+            self.assertTrue(r_mute["ok"])
+            self.assertTrue(denon_state["muted"])
+            denon_state["cmds"].clear()
+            denon.end_wake_duck()
+            self.assertFalse(any(c.startswith("MV") for c in denon_state["cmds"]))
+            self.assertTrue(denon_state["muted"])
+
+            # 5. Controller + Service voice dispatch
+            adb_cmds: list[list[str]] = []
+
+            def fake_adb(cmd: list[str], _to: float) -> tuple[int, str, str]:
+                adb_cmds.append(cmd)
+                if "devices" in cmd:
+                    return 0, "List of devices attached\n192.168.1.151:5555\tdevice\n", ""
+                return 0, "connected", ""
+
+            svc = ac.ArmoryCamService(
+                root_dir=tmp / "svc",
+                ntfy_topic="TestTopic",
+                voice_autostart=False,
+                share_publish_enabled=False,
+            )
+            svc.voice.cfg.wake_word = "hey jarvis"
+            svc.house_audio.denon = denon
+            svc.displays.denon = denon
+            svc.displays.adb = ac.FireTvAdbController(adb_bin="adb", runner=fake_adb, settle_sec=0.0)
+            svc.displays._sleep = lambda _s: None
+
+            r_svc_vol = svc._handle_local_voice_command("Hey Jarvis, set volume to 50")
+            self.assertIsNotNone(r_svc_vol)
+            self.assertTrue(r_svc_vol["ok"])
+            self.assertEqual(r_svc_vol["speech"], "Volume 50")
+            self.assertEqual(denon_state["mv_db"], -30.0)
+            self.assertFalse(denon_state["muted"])
+
+            r_svc_next = svc._handle_local_voice_command("Hey Jarvis, skip song")
+            self.assertIsNotNone(r_svc_next)
+            self.assertTrue(r_svc_next["ok"])
+            self.assertEqual(r_svc_next["speech"], "Next track")
+            self.assertTrue(any(c[-3:] == ["input", "keyevent", "87"] for c in adb_cmds))
+
+            r_rew = svc.displays.execute("music", "rewind")
+            self.assertTrue(r_rew["ok"])
+            self.assertTrue(any(c[-3:] == ["input", "keyevent", "89"] for c in adb_cmds))
+
+            r_back = svc.displays.execute("cube", "back")
+            self.assertTrue(r_back["ok"])
+            self.assertTrue(any(c[-3:] == ["input", "keyevent", "4"] for c in adb_cmds))
+
+            r_app = svc.displays.execute("cube", "app:netflix")
+            self.assertTrue(r_app["ok"])
+            self.assertTrue(any("com.netflix.ninja" in " ".join(c) for c in adb_cmds))
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

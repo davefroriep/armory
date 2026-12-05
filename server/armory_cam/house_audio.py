@@ -1301,6 +1301,131 @@ class DenonAvrClient:
             }
         return {"ok": False, "command": clean, "error": http_err}
 
+    def _apply_volume_abs_locked(
+        self,
+        raw_target_abs: float,
+        *,
+        ducked_now: bool,
+        max_abs: float,
+        unmute_if_needed: bool,
+    ) -> dict[str, Any]:
+        clamped_abs = max(0.0, min(float(max_abs), round(float(raw_target_abs) * 2.0) / 2.0))
+        target_db = round(clamped_abs - 80.0, 1)
+        vol_str = str(int(clamped_abs)) if float(clamped_abs).is_integer() else f"{clamped_abs:.1f}"
+
+        if ducked_now:
+            immediate_sent = False
+            if self._ducked_db is not None and target_db < float(self._ducked_db):
+                mv_cmd = db_to_denon_mv(target_db)
+                res = self.send_command(mv_cmd)
+                if not res.get("ok"):
+                    return {"ok": False, "command": mv_cmd, "error": res.get("error", "Denon volume failed")}
+                self._ducked_db = target_db
+                immediate_sent = True
+                if self.last_status.get("ok"):
+                    self.last_status["volumeDb"] = target_db
+                    self.last_status["volumeAbs"] = clamped_abs
+                    self._last_status_mono = time.monotonic()
+            self._saved_db = target_db
+            self.save_volume_guard(target_db)
+            return {
+                "ok": True,
+                "volumeAbs": clamped_abs,
+                "volumeDb": target_db,
+                "deferredToDuckRestore": not immediate_sent,
+                "speech": f"Volume {vol_str}",
+                "message": f"Denon volume {vol_str} ({target_db:+.1f} dB)",
+            }
+
+        if unmute_if_needed and self.last_status.get("muted"):
+            self.send_command("MUOFF")
+            self.last_status["muted"] = False
+        mv_cmd = db_to_denon_mv(target_db)
+        res = self.send_command(mv_cmd)
+        if not res.get("ok"):
+            return {"ok": False, "command": mv_cmd, "error": res.get("error", "Denon volume failed")}
+        self.last_status["volumeDb"] = target_db
+        self.last_status["volumeAbs"] = clamped_abs
+        self._last_status_mono = time.monotonic()
+        return {
+            "ok": True,
+            "command": mv_cmd,
+            "volumeAbs": clamped_abs,
+            "volumeDb": target_db,
+            "deferredToDuckRestore": False,
+            "speech": f"Volume {vol_str}",
+            "message": f"Denon volume {vol_str} ({target_db:+.1f} dB)",
+        }
+
+    def set_volume_abs(self, target_abs: float, *, max_abs: float = 78.0) -> dict[str, Any]:
+        """Set Denon absolute volume (0-98 scale, safety-clamped) without clobbering wake-duck."""
+        with self._lock:
+            cfg = self._get_cfg()
+            if not (cfg.denon_enabled and self._base_url(cfg)):
+                return {"ok": False, "error": "Denon disabled or unconfigured"}
+            ducked_now = bool(self._duck_depth > 0 and self._saved_db is not None)
+            if not ducked_now:
+                st = self.get_status()
+                if not st.get("ok"):
+                    return {"ok": False, "error": st.get("error", "Denon unreachable")}
+                if st.get("power") != "ON":
+                    return {"ok": False, "error": "Denon is off"}
+            return self._apply_volume_abs_locked(
+                float(target_abs),
+                ducked_now=ducked_now,
+                max_abs=max_abs,
+                unmute_if_needed=float(target_abs) > 0.0,
+            )
+
+    def adjust_volume_abs(self, delta_abs: float, *, max_abs: float = 78.0) -> dict[str, Any]:
+        """Adjust Denon volume relative to pre-duck base level (or live level when idle)."""
+        with self._lock:
+            cfg = self._get_cfg()
+            if not (cfg.denon_enabled and self._base_url(cfg)):
+                return {"ok": False, "error": "Denon disabled or unconfigured"}
+            ducked_now = bool(self._duck_depth > 0 and self._saved_db is not None)
+            if ducked_now:
+                base_db = float(self._saved_db)  # type: ignore[arg-type]
+            else:
+                st = self.get_status()
+                if not st.get("ok"):
+                    return {"ok": False, "error": st.get("error", "Denon unreachable")}
+                if st.get("power") != "ON":
+                    return {"ok": False, "error": "Denon is off"}
+                if st.get("volumeDb") is None:
+                    return {"ok": False, "error": "Denon volume unknown"}
+                base_db = float(st["volumeDb"])
+            cur_abs = 80.0 + base_db
+            return self._apply_volume_abs_locked(
+                cur_abs + float(delta_abs),
+                ducked_now=ducked_now,
+                max_abs=max_abs,
+                unmute_if_needed=float(delta_abs) > 0.0,
+            )
+
+    def set_mute(self, muted: bool) -> dict[str, Any]:
+        """Mute or unmute Denon cleanly without wake-duck restore overriding Mute ON."""
+        with self._lock:
+            cfg = self._get_cfg()
+            if not (cfg.denon_enabled and self._base_url(cfg)):
+                return {"ok": False, "error": "Denon disabled or unconfigured"}
+            cmd = "MUON" if muted else "MUOFF"
+            res = self.send_command(cmd)
+            if not res.get("ok"):
+                return {"ok": False, "command": cmd, "error": res.get("error", "Denon mute failed")}
+            if muted and self._duck_depth > 0:
+                self._saved_db = None
+                self._ducked_db = None
+                self.clear_volume_guard()
+            self.last_status["muted"] = bool(muted)
+            return {
+                "ok": True,
+                "command": cmd,
+                "muted": bool(muted),
+                "speech": ("Muted" if muted else "Unmuted"),
+                "message": ("Denon muted" if muted else "Denon unmuted"),
+            }
+
     def _ramp_volume(self, start_db: float, end_db: float, steps: int, step_ms: int) -> bool:
         n_steps = max(1, int(steps))
         delay_sec = max(0.0, float(step_ms) / 1000.0)
