@@ -2068,14 +2068,14 @@ def diagnose_audit_after_action(
             likely_hallucinations += 1
             category = "likely_tv_crosstalk_or_hallucination"
             root_cause = (
-                f"Likely TV crosstalk / audit prompt bleed (mic {mic_db:.1f} dBFS, SNR {snr_db:.1f} dB, "
+                f"Likely background conversation or TV crosstalk / audit prompt bleed (mic {mic_db:.1f} dBFS, SNR {snr_db:.1f} dB, "
                 f"OWW peak {eff_oww:.3f}); no live wake trigger occurred."
             )
             proposed_fix = (
-                "Tighten audit unbiased confirmation window around each candidate slice so adjacent commands don't validate quiet TV dialogue."
+                "Tighten audit unbiased confirmation window around each candidate slice so adjacent commands don't validate background speech."
             )
             _add_mod(
-                "Tightened audit unbiased verification window (-0.8s to +2.5s) to prevent adjacent real commands from validating TV dialogue."
+                "Tightened audit unbiased verification window (-0.8s to +2.5s) to prevent adjacent real commands from validating background speech."
             )
         elif eff_oww >= 0.15:
             category = "oww_below_threshold"
@@ -2180,7 +2180,7 @@ def diagnose_audit_after_action(
     else:
         headline = (
             f"Verified catch rate {adj_landed}/{adj_total} ({adj_rate:.1f}%) after excluding "
-            f"{likely_hallucinations} likely TV hallucination(s) and crediting {likely_real_false_emits} local-handled emit(s)."
+            f"{likely_hallucinations} likely background/prompt hallucination(s) and crediting {likely_real_false_emits} local-handled emit(s)."
         )
 
     return {

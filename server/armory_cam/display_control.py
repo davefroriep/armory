@@ -2117,6 +2117,85 @@ class GymDisplayController:
             "message": label if rc == 0 else (err or out).strip(),
         }
 
+    def _cube_is_media_playing(self, ser: str) -> bool:
+        """Return True when a Fire TV Cube media session is actively playing (PlaybackState.STATE_PLAYING == 3)."""
+        if not ser or self.adb is None:
+            return False
+        rc, out, _err = self.adb._run(["-s", ser, "shell", "dumpsys media_session"], timeout=4.0)
+        if rc != 0 or not out:
+            return False
+        cur_active = False
+        for raw_line in out.splitlines():
+            line = raw_line.strip()
+            if line.startswith("package="):
+                cur_active = False
+            elif line.startswith("active="):
+                cur_active = (line.split("=", 1)[1].strip().lower() == "true")
+            elif cur_active and "PlaybackState" in line and "state=3" in line:
+                m_spd = re.search(r"speed=([0-9.+-]+)", line)
+                if m_spd is not None:
+                    try:
+                        if float(m_spd.group(1)) <= 0.0:
+                            continue
+                    except ValueError:
+                        pass
+                return True
+        return False
+
+    def _resume_cube_media(self) -> dict[str, Any]:
+        """Wake Fire TV Cube if asleep, send discrete KEYCODE_MEDIA_PLAY, and verify playback started."""
+        cfg = self.get_config()
+        ser = self._adb_serial(cfg.cube_host, cfg.cube_adb_port)
+        if not ser or self.adb is None:
+            return {"ok": False, "skipped": True, "error": "Fire TV Cube IP or ADB missing"}
+        st, detail = self.adb._connect_and_status(ser)
+        if st != "device":
+            return {"ok": False, "state": st, "error": f"Cube ADB {st}: {detail}"}
+
+        self._ensure_no_deep_sleep(ser)
+        woke = False
+        rc_p, pwr_out, _ = self.adb._run(
+            ["-s", ser, "shell", "dumpsys power | grep -E 'mWakefulness|Display Power'"],
+            timeout=4.0,
+        )
+        pwr_txt = pwr_out or ""
+        if rc_p == 0 and (
+            "mWakefulness=Asleep" in pwr_txt
+            or "mWakefulness=Dozing" in pwr_txt
+            or "Display Power: state=OFF" in pwr_txt
+            or ("mWakefulness=" in pwr_txt and "mWakefulness=Awake" not in pwr_txt)
+        ):
+            self.adb._run(["-s", ser, "shell", "input", "keyevent", "224"], timeout=4.0)
+            self._sleep(0.65)
+            woke = True
+
+        attempts = 1
+        last_kc = "126"
+        rc, out, err = self.adb._run(["-s", ser, "shell", "input", "keyevent", "126"], timeout=4.0)
+        self._sleep(0.65)
+        playing = self._cube_is_media_playing(ser) if rc == 0 else False
+
+        if rc == 0 and not playing:
+            attempts = 2
+            last_kc = "85"
+            rc, out, err = self.adb._run(["-s", ser, "shell", "input", "keyevent", "85"], timeout=4.0)
+            self._sleep(0.65)
+            playing = self._cube_is_media_playing(ser) if rc == 0 else False
+
+        if rc == 0 and not playing:
+            attempts = 3
+            last_kc = "126"
+            rc, out, err = self.adb._run(["-s", ser, "shell", "input", "keyevent", "126"], timeout=4.0)
+
+        return {
+            "ok": rc == 0,
+            "keycode": last_kc,
+            "woke": woke,
+            "attempts": attempts,
+            "verifiedPlaying": playing,
+            "message": "Resuming music" if rc == 0 else (err or out).strip(),
+        }
+
     def _pause_cube_media(self) -> dict[str, Any]:
         return self._cube_media_keyevent("127", "Paused Fire TV Cube media")
 
@@ -2239,9 +2318,19 @@ class GymDisplayController:
                     self._spin_last_cmd_ms = now_ms
                     self._spin_idle_since_ms = None
             return {**res, "target": "music", "action": raw_act}
+        if low == "resume":
+            res = self._resume_cube_media()
+            if res.get("ok"):
+                now_ms = int(time.time() * 1000)
+                with self._lock:
+                    self._primary_last_cmd_ms = now_ms
+                    self._primary_idle_since_ms = None
+                    self._primary_idle_polls = 0
+                    self._spin_last_cmd_ms = now_ms
+                    self._spin_idle_since_ms = None
+            return {**res, "target": "music", "action": low}
         key_map = {
             "pause": ("127", "Music paused"),
-            "resume": ("126", "Resuming music"),
             "next": ("87", "Next track"),
             "prev": ("88", "Previous track"),
             "restart": ("88", "Restarting track"),

@@ -2318,10 +2318,10 @@ class HouseAudioManager:
             gain = cfg.sfx_gain
             lead_ms = 180
             tail_ms = 60
-        elif kind in ("chime", "ready_chime", "rest_done"):
+        elif kind in ("chime", "ready_chime", "rest_done", "err_chime"):
             mode = cfg.chime_mode
-            gain = cfg.sfx_gain
-            lead_ms = 80 if kind == "ready_chime" else 140
+            gain = min(cfg.sfx_gain, 0.65) if kind == "err_chime" else cfg.sfx_gain
+            lead_ms = 80 if kind == "ready_chime" else (120 if kind == "err_chime" else 140)
             tail_ms = 40 if kind == "ready_chime" else 60
         elif kind == "hype":
             mode = cfg.hype_mode

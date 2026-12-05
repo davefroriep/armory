@@ -218,8 +218,6 @@ _LEGACY_TTS_VOICE_MAP = {
 _KOKORO_NEGATIVE_TTL_SEC = 60.0
 _EDGE_TTS_TIMEOUT_SEC = 3.5
 PREWARM_TTS_PHRASES: tuple[str, ...] = (
-    "App not connected",
-    "Can't find session",
     "Armory room mic ready",
     "Armory mic on",
     "Didn't catch that",
@@ -827,6 +825,18 @@ def _load_record_chime_pcm(root_dir: Path | None = None) -> tuple[np.ndarray, in
         Path(r"C:\Windows\Media\Windows Default.wav"),
     ])
     return _load_wav_mono_pcm(candidates, max_dur_sec=0.45, fallback_freqs=(1046.5, 1567.98), target_peak=0.80)
+
+
+def _load_error_chime_pcm(root_dir: Path | None = None) -> tuple[np.ndarray, int]:
+    """Load a subtle descending two-note 'bum bum' chime when an app/session isn't active."""
+    candidates: list[Path] = []
+    if root_dir is not None:
+        candidates.append(Path(root_dir) / "sfx" / "error_chime.wav")
+    candidates.extend([
+        Path(r"C:\Windows\Media\Windows Hardware Remove.wav"),
+        Path(r"C:\Windows\Media\Windows Hardware Fail.wav"),
+    ])
+    return _load_wav_mono_pcm(candidates, max_dur_sec=0.52, fallback_freqs=(392.0, 293.66), target_peak=0.38)
 
 
 _CUDA_DLL_HANDLES: list[Any] = []
@@ -2775,8 +2785,10 @@ class RoomVoiceService:
         self._chime_fn: Callable[[str], bool] | None = None
         self._commit_chime_cache: tuple[np.ndarray, int] | None = None
         self._record_chime_cache: tuple[np.ndarray, int] | None = None
+        self._error_chime_cache: tuple[np.ndarray, int] | None = None
         self._last_commit_chime_mono: float = 0.0
         self._last_record_chime_mono: float = 0.0
+        self._last_error_chime_mono: float = 0.0
         self._last_ready_chime_mono: float = 0.0
         self._last_manual_wake_mono: float = 0.0
         self._last_emitted_cmd_mono: float = 0.0
@@ -4839,8 +4851,8 @@ class RoomVoiceService:
                         entry["ackText"] = alert_txt
                         if self._wake_duck_held:
                             self._release_wake_duck_on_play_done = True
-                    self._extend_wake_duck(5.0)
-                    if not self.speak_confirmation(alert_txt):
+                    self._extend_wake_duck(2.5)
+                    if not self.play_error_chime():
                         self._schedule_wake_duck_release(0.5)
                     elif not self._started:
                         self._release_wake_duck_sync()
@@ -4861,8 +4873,8 @@ class RoomVoiceService:
                         entry["ackText"] = alert_txt
                         if self._wake_duck_held:
                             self._release_wake_duck_on_play_done = True
-                    self._extend_wake_duck(5.0)
-                    if not self.speak_confirmation(alert_txt):
+                    self._extend_wake_duck(2.5)
+                    if not self.play_error_chime():
                         self._schedule_wake_duck_release(0.5)
                     elif not self._started:
                         self._release_wake_duck_sync()
@@ -5354,6 +5366,11 @@ class RoomVoiceService:
                     self._play_pcm_blocking(
                         pcm, sr, lead_ms=lead_ms, tail_ms=tail_ms, target_peak=target_peak, kind="rec_chime"
                     )
+                elif kind == "err_chime":
+                    pcm, sr, lead_ms, tail_ms, target_peak = data
+                    self._play_pcm_blocking(
+                        pcm, sr, lead_ms=lead_ms, tail_ms=tail_ms, target_peak=target_peak, kind="err_chime"
+                    )
                 elif kind == "ready_chime":
                     # Never interrupt or mute if user is already speaking their command tail ("Armory ... record this").
                     if self._detector.is_user_speaking():
@@ -5403,7 +5420,7 @@ class RoomVoiceService:
             except Exception as exc:
                 self.log.debug("Speaker worker error: %s", exc)
             finally:
-                if kind in ("pcm", "rec_chime", "tts") and self._speaker_queue.empty():
+                if kind in ("pcm", "rec_chime", "err_chime", "tts") and self._speaker_queue.empty():
                     with self.lock:
                         should_rel = self._release_wake_duck_on_play_done
                     if should_rel:
@@ -5522,6 +5539,35 @@ class RoomVoiceService:
             except queue.Full:
                 return False
         return self._play_pcm_blocking(pcm, sr, lead_ms=140, tail_ms=80, target_peak=0.72, kind="chime")
+
+    def play_error_chime(self) -> bool:
+        """Play a subtle descending two-note 'bum bum' chime when no app/workout session is connected."""
+        now_mono = time.monotonic()
+        with self.lock:
+            if (now_mono - self._last_error_chime_mono) < 0.9:
+                return True
+            self._last_error_chime_mono = now_mono
+        if self._chime_fn is not None:
+            return bool(self._chime_fn("error"))
+        if not self._allow_hardware_audio and self._house_audio_router is None:
+            return False
+        if self._resolve_speaker() is None and self._house_audio_router is None:
+            return False
+        with self.lock:
+            cached = self._error_chime_cache
+        if cached is None:
+            cached = _load_error_chime_pcm(self._root_dir)
+            with self.lock:
+                self._error_chime_cache = cached
+        pcm, sr = cached
+        if self._started:
+            try:
+                self._mute_until_mono = max(self._mute_until_mono, time.monotonic() + 0.55)
+                self._speaker_queue.put_nowait(("err_chime", (pcm, sr, 120, 80, 0.38)))
+                return True
+            except queue.Full:
+                return False
+        return self._play_pcm_blocking(pcm, sr, lead_ms=120, tail_ms=80, target_peak=0.38, kind="err_chime")
 
     def speak_confirmation(self, text: str, *, speed: float = 1.0) -> bool:
         """Synthesize natural neural confirmation speech and queue padded playback to House Audio / S330."""

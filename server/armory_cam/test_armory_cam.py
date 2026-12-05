@@ -7329,6 +7329,7 @@ class ArmoryCamTests(unittest.TestCase):
 
     def test_no_app_session_spoken_alerts_and_atlas_voice_auditions(self) -> None:
         spoken: list[str] = []
+        chimes: list[str] = []
         vcfg = rv.RoomVoiceConfig(wake_word="hey jarvis", wake_engine="openwakeword", speaker_readback=True)
         svc_v = rv.RoomVoiceService(
             config=vcfg,
@@ -7336,19 +7337,23 @@ class ArmoryCamTests(unittest.TestCase):
             on_fallback_transcript=lambda _txt: False,
             allow_hardware_audio=False,
         )
+        svc_v._chime_fn = lambda kind: (chimes.append(kind), True)[1]
 
-        # 1. No phone app connected (sse_clients == 0 and fallback False) -> speaks "App not connected" ONLY on workout commands
+        # 1. No phone app connected (sse_clients == 0 and fallback False) -> plays subtle "bum bum" error chime ONLY on workout commands
         em_no_app = svc_v._emit_transcript("225 for 8", latency_ms=210, from_oww=True)
         self.assertTrue(em_no_app["emitted"])
         self.assertEqual(em_no_app["ackText"], "App not connected")
-        self.assertEqual(spoken, ["App not connected"])
+        self.assertEqual(spoken, [])
+        self.assertEqual(chimes, ["error"])
 
-        # 1b. Non-workout / room open phrases must NEVER speak "App not connected"
+        # 1b. Non-workout / room open phrases must NEVER play error chime or speak "App not connected"
         spoken.clear()
+        chimes.clear()
         em_open_chatter = svc_v._emit_transcript("open", latency_ms=150, from_oww=True)
         self.assertTrue(em_open_chatter["emitted"])
         self.assertEqual(em_open_chatter["ackText"], "")
         self.assertEqual(spoken, [])
+        self.assertEqual(chimes, [])
         self.assertEqual(
             dc.parse_display_voice_command("Hey Armory, open", wake_word="hey armory")["target"],
             "open_gym",
@@ -7365,23 +7370,28 @@ class ArmoryCamTests(unittest.TestCase):
             dc.parse_display_voice_command("Hey Armory, open", wake_word="hey armory").get("silent")
         )
 
-        # 2. Phone app connected (sse_clients == 1) but no active workout session -> speaks "Can't find session"
+        # 2. Phone app connected (sse_clients == 1) but no active workout session -> plays subtle error chime (no TTS)
         spoken.clear()
+        chimes.clear()
+        svc_v._last_error_chime_mono = 0.0
         svc_v.sse_clients = 1
         svc_v.context_active = False
         svc_v.wallboard_active = False
         em_no_sess = svc_v._emit_transcript("record this", latency_ms=190, from_oww=True)
         self.assertTrue(em_no_sess["emitted"])
         self.assertEqual(em_no_sess["ackText"], "Can't find session")
-        self.assertEqual(spoken, ["Can't find session"])
+        self.assertEqual(spoken, [])
+        self.assertEqual(chimes, ["error"])
 
         # 3. Active workout session -> does NOT interrupt with no-session alert (waits for phone ack)
         spoken.clear()
+        chimes.clear()
         svc_v.context_active = True
         em_ok = svc_v._emit_transcript("225 for 8", latency_ms=180, from_oww=True)
         self.assertTrue(em_ok["emitted"])
         self.assertEqual(em_ok["ackText"], "")
         self.assertEqual(spoken, [])
+        self.assertEqual(chimes, [])
 
         # 4. High-tier Atlas voice config validation (Kokoro blends + ElevenLabs + beamSize) & Audition API
         cfg_el = rv.RoomVoiceConfig.from_dict({
@@ -9018,6 +9028,7 @@ class ArmoryCamTests(unittest.TestCase):
         # 3. Idle-TV whitelist & zero "App not connected" over Netflix
         svc.context_active = False
         svc.wallboard_active = False
+        svc._last_spoken_mono = 0.0
         local_calls.clear()
         spoken.clear()
         duck_events.clear()
@@ -9077,11 +9088,15 @@ class ArmoryCamTests(unittest.TestCase):
         self.assertTrue(drop_quiet_chat.get("idleDropped"))
         self.assertEqual(spoken, [])
 
-        # Clicker / bt_button bypasses mic idle guard and still works normally
+        # Clicker / bt_button bypasses mic idle guard and plays subtle "bum bum" error chime (no speech)
+        chimes_btn: list[str] = []
+        svc._last_error_chime_mono = 0.0
+        svc._chime_fn = lambda kind: (chimes_btn.append(kind), True)[1]
         btn_ok = svc._emit_transcript("Hey Jarvis, done", latency_ms=0, from_oww=True, source="bt_button")
         self.assertTrue(btn_ok["emitted"])
         self.assertEqual(btn_ok["ackText"], "App not connected")
-        self.assertEqual(spoken, ["App not connected"])
+        self.assertEqual(spoken, [])
+        self.assertEqual(chimes_btn, ["error"])
 
     def test_denon_night_mode_snapshot_restore_voice_api_and_tv_lock(self) -> None:
         # 1. Mock Telnet transport on DenonAvrClient: snapshot, apply Night Mode, persist across reload, restore
@@ -13210,6 +13225,93 @@ class ArmoryCamTests(unittest.TestCase):
                 self.assertEqual(client.get("/api/voice/audits/2026-99-99").status_code, 404)
             finally:
                 svc.stop_background()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_cube_wake_verify_resume_and_error_chime_pcm(self) -> None:
+        import display_control as dc
+        import room_voice as rv
+        import numpy as np
+
+        # 1. _load_error_chime_pcm produces a gentle descending chime (peak <= 0.40)
+        pcm, sr = rv._load_error_chime_pcm()
+        self.assertGreater(pcm.size, int(sr * 0.12))
+        self.assertLessEqual(float(np.max(np.abs(pcm))), 0.40)
+
+        # 2. Asleep Cube: wakes (224), sends 126, detects not-yet-playing, sends 85 fallback -> playing!
+        tmp = Path(tempfile.mkdtemp(prefix="armory_cube_resume_"))
+        try:
+            cmds_asleep: list[list[str]] = []
+            play_state = {"calls": 0}
+
+            def fake_adb_asleep(cmd: list[str], _to: float) -> tuple[int, str, str]:
+                cmds_asleep.append(cmd)
+                joined = " ".join(cmd)
+                if "devices" in joined:
+                    return 0, "List of devices attached\n192.168.1.151:5555\tdevice\n", ""
+                if "dumpsys power" in joined:
+                    return 0, "  mWakefulness=Asleep\nDisplay Power: state=OFF\n", ""
+                if "dumpsys media_session" in joined:
+                    play_state["calls"] += 1
+                    if play_state["calls"] == 1:
+                        return 0, (
+                            "package=com.amazon.alexamediaplayer.runtime.ftv\n"
+                            "active=false\n"
+                            "state=PlaybackState {state=0, speed=0.0}\n"
+                        ), ""
+                    return 0, (
+                        "package=com.amazon.alexamediaplayer.runtime.ftv\n"
+                        "active=true\n"
+                        "state=PlaybackState {state=3, speed=1.0}\n"
+                    ), ""
+                return 0, "connected", ""
+
+            ctl1 = dc.GymDisplayController(
+                config=dc.GymDisplaysConfig(cube_host="192.168.1.151", cube_adb_port=5555),
+                adb_controller=ac.FireTvAdbController(adb_bin="adb", runner=fake_adb_asleep, settle_sec=0.0),
+                sleep_fn=lambda _s: None,
+                allow_network=False,
+                state_dir=tmp,
+            )
+            r1 = ctl1.execute("music", "resume")
+            self.assertTrue(r1["ok"])
+            self.assertTrue(r1["woke"])
+            self.assertTrue(r1["verifiedPlaying"])
+            self.assertEqual(r1["attempts"], 2)
+            key_seq1 = [c[-1] for c in cmds_asleep if len(c) >= 3 and c[-3:-1] == ["input", "keyevent"]]
+            self.assertEqual(key_seq1, ["224", "126", "85"])
+
+            # 3. Already Awake Cube that starts playing immediately on 126: NO wakeup (224) and NO toggle (85)!
+            cmds_awake: list[list[str]] = []
+
+            def fake_adb_awake(cmd: list[str], _to: float) -> tuple[int, str, str]:
+                cmds_awake.append(cmd)
+                joined = " ".join(cmd)
+                if "devices" in joined:
+                    return 0, "List of devices attached\n192.168.1.151:5555\tdevice\n", ""
+                if "dumpsys power" in joined:
+                    return 0, "  mWakefulness=Awake\nDisplay Power: state=ON\n", ""
+                if "dumpsys media_session" in joined:
+                    return 0, (
+                        "package=com.amazon.firetv.youtube\nactive=false\nstate=PlaybackState {state=3, speed=0.0}\n"
+                        "package=com.amazon.alexamediaplayer.runtime.ftv\nactive=true\nstate=PlaybackState {state=3, speed=1.0}\n"
+                    ), ""
+                return 0, "connected", ""
+
+            ctl2 = dc.GymDisplayController(
+                config=dc.GymDisplaysConfig(cube_host="192.168.1.151", cube_adb_port=5555),
+                adb_controller=ac.FireTvAdbController(adb_bin="adb", runner=fake_adb_awake, settle_sec=0.0),
+                sleep_fn=lambda _s: None,
+                allow_network=False,
+                state_dir=tmp,
+            )
+            r2 = ctl2.execute("music", "resume")
+            self.assertTrue(r2["ok"])
+            self.assertFalse(r2["woke"])
+            self.assertTrue(r2["verifiedPlaying"])
+            self.assertEqual(r2["attempts"], 1)
+            key_seq2 = [c[-1] for c in cmds_awake if len(c) >= 3 and c[-3:-1] == ["input", "keyevent"]]
+            self.assertEqual(key_seq2, ["126"])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
