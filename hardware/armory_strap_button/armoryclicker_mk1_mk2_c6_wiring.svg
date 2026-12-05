@@ -1,0 +1,287 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1800 1120" width="1800" height="1120" style="background:#ffffff">
+<rect x="0" y="0" width="1800" height="1120" fill="#ffffff" />
+<rect x="14" y="14" width="1772" height="1092" rx="14" fill="none" stroke="#e2e8f0" stroke-width="2" />
+<text x="34" y="48" font-family="Segoe UI, Arial, sans-serif" font-size="25" font-weight="800" fill="#0f172a">ARMORYCLICKER v3.13 / v3.13F — EXACT DUAL-MIC WIRING (MK1 → MK2 → XIAO ESP32-C6)</text>
+<text x="34" y="72" font-family="Segoe UI, Arial, sans-serif" font-size="13.5" font-weight="500" fill="#475569">Shared 5-Wire Stereo I2S Bus (16 kHz / 16-bit)  •  Firmware Rev v3.4.2  •  Full 360° Lid Retaining Cups (0.95 mm rim) + Over-Rim 30 AWG FEP Routing (Z = 6.75 mm)</text>
+<rect x="1156" y="24" width="608" height="54" rx="10" fill="#fffbeb" stroke="#f59e0b" stroke-width="1.8" />
+<text x="1460" y="46" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="800" fill="#92400e">ORIENTATION LOCK: ALL 3 BOARDS SHOWN SOLDER-SIDE UP</text>
+<text x="1460" y="65" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11.8" font-weight="600" fill="#78350f">INMP441 Gold Port faces DOWN into Lid Seal Ring  •  XIAO ESP32-C6 Belly-Down on Corner Piers</text>
+<line x1="28" y1="90" x2="1772" y2="90" stroke="#e2e8f0" stroke-width="1.5" />
+<rect x="30" y="102" width="510" height="712" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5" />
+<text x="48" y="124" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="800" fill="#334155">LID CAVITY (360° POCKETED MICS • 25 mm JUMPER BUS OVER SEPTUM)</text>
+<rect x="980" y="102" width="788" height="712" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5" />
+<text x="998" y="124" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="800" fill="#334155">BASE CAVITY (XIAO ESP32-C6 BACK SIDE + SWITCH + LIPO + DIVIDER)</text>
+<circle cx="295" cy="290" r="104" fill="#f0fdfa" stroke="#0d9488" stroke-width="2.2" stroke-dasharray="7 5" />
+<text x="295" y="409" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="600" fill="#0f766e">360° Lid Cup (Ø14.4 mm, 0.95 mm rim)</text>
+<circle cx="295" cy="290" r="88" fill="#18181b" stroke="#ca8a04" stroke-width="2.4" />
+<circle cx="295" cy="290" r="84" fill="none" stroke="#3f3f46" stroke-width="1" />
+<circle cx="295" cy="290" r="11" fill="none" stroke="#71717a" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.65" />
+<text x="295" y="357" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="800" fill="#e2e8f0">MK1 (BACK UP)</text>
+<circle cx="247" cy="250" r="9.5" fill="#eab308" stroke="#713f12" stroke-width="1.6" />
+<circle cx="247" cy="250" r="3.4" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="261" y="254.5" text-anchor="start" font-family="Consolas, monospace" font-size="12.5" font-weight="700" fill="#cbd5e1">GND</text>
+<circle cx="247" cy="290" r="9.5" fill="#eab308" stroke="#713f12" stroke-width="1.6" />
+<circle cx="247" cy="290" r="3.4" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="261" y="294.5" text-anchor="start" font-family="Consolas, monospace" font-size="12.5" font-weight="700" fill="#fca5a5">VDD</text>
+<circle cx="247" cy="330" r="9.5" fill="#eab308" stroke="#713f12" stroke-width="1.6" />
+<circle cx="247" cy="330" r="3.4" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="261" y="334.5" text-anchor="start" font-family="Consolas, monospace" font-size="12.5" font-weight="700" fill="#fcd34d">SD</text>
+<circle cx="343" cy="250" r="9.5" fill="#eab308" stroke="#713f12" stroke-width="1.6" />
+<circle cx="343" cy="250" r="3.4" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="329" y="254.5" text-anchor="end" font-family="Consolas, monospace" font-size="12.5" font-weight="700" fill="#f8fafc">L/R</text>
+<circle cx="343" cy="290" r="9.5" fill="#eab308" stroke="#713f12" stroke-width="1.6" />
+<circle cx="343" cy="290" r="3.4" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="329" y="294.5" text-anchor="end" font-family="Consolas, monospace" font-size="12.5" font-weight="700" fill="#86efac">WS</text>
+<circle cx="343" cy="330" r="9.5" fill="#eab308" stroke="#713f12" stroke-width="1.6" />
+<circle cx="343" cy="330" r="3.4" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="329" y="334.5" text-anchor="end" font-family="Consolas, monospace" font-size="12.5" font-weight="700" fill="#c4b5fd">SCK</text>
+<path d="M 343.0 250.0 L 343.0 235.0 Q 343.0 228.0 336.0 228.0 L 254.0 228.0 Q 247.0 228.0 247.0 235.0 L 247.0 250.0" fill="none" stroke="#ffffff" stroke-width="5.4" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M 343.0 250.0 L 343.0 235.0 Q 343.0 228.0 336.0 228.0 L 254.0 228.0 Q 247.0 228.0 247.0 235.0 L 247.0 250.0" fill="none" stroke="#0f172a" stroke-width="3.0" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="269.7" y="219.5" width="50.6" height="17.0" rx="8.5" fill="#0f172a" stroke="#e2e8f0" stroke-width="1.5" /><text x="295.0" y="231.3" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700" fill="#ffffff">L/R→GND</text>
+<rect x="173" y="138" width="244" height="44" rx="8" fill="#f8fafc" />
+<text x="295" y="156" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="800" fill="#0f172a">MK1 — MOUTH MIC (-Y Cup)</text>
+<rect x="221.2" y="163.0" width="147.6" height="20.0" rx="10.0" fill="#0f172a" stroke="none" /><text x="295.0" y="176.8" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" fill="#ffffff">L/R → GND  (LEFT CH)</text>
+<circle cx="295" cy="676" r="104" fill="#f0fdfa" stroke="#0d9488" stroke-width="2.2" stroke-dasharray="7 5" />
+<text x="295" y="795" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="600" fill="#0f766e">360° Lid Cup (Ø14.4 mm, 0.95 mm rim)</text>
+<circle cx="295" cy="676" r="88" fill="#18181b" stroke="#ca8a04" stroke-width="2.4" />
+<circle cx="295" cy="676" r="84" fill="none" stroke="#3f3f46" stroke-width="1" />
+<circle cx="295" cy="676" r="11" fill="none" stroke="#71717a" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.65" />
+<text x="295" y="743" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="800" fill="#e2e8f0">MK2 (BACK UP)</text>
+<circle cx="247" cy="636" r="9.5" fill="#eab308" stroke="#713f12" stroke-width="1.6" />
+<circle cx="247" cy="636" r="3.4" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="261" y="640.5" text-anchor="start" font-family="Consolas, monospace" font-size="12.5" font-weight="700" fill="#cbd5e1">GND</text>
+<circle cx="247" cy="676" r="9.5" fill="#eab308" stroke="#713f12" stroke-width="1.6" />
+<circle cx="247" cy="676" r="3.4" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="261" y="680.5" text-anchor="start" font-family="Consolas, monospace" font-size="12.5" font-weight="700" fill="#fca5a5">VDD</text>
+<circle cx="247" cy="716" r="9.5" fill="#eab308" stroke="#713f12" stroke-width="1.6" />
+<circle cx="247" cy="716" r="3.4" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="261" y="720.5" text-anchor="start" font-family="Consolas, monospace" font-size="12.5" font-weight="700" fill="#fcd34d">SD</text>
+<circle cx="343" cy="636" r="9.5" fill="#eab308" stroke="#713f12" stroke-width="1.6" />
+<circle cx="343" cy="636" r="3.4" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="329" y="640.5" text-anchor="end" font-family="Consolas, monospace" font-size="12.5" font-weight="700" fill="#f8fafc">L/R</text>
+<circle cx="343" cy="676" r="9.5" fill="#eab308" stroke="#713f12" stroke-width="1.6" />
+<circle cx="343" cy="676" r="3.4" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="329" y="680.5" text-anchor="end" font-family="Consolas, monospace" font-size="12.5" font-weight="700" fill="#86efac">WS</text>
+<circle cx="343" cy="716" r="9.5" fill="#eab308" stroke="#713f12" stroke-width="1.6" />
+<circle cx="343" cy="716" r="3.4" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="329" y="720.5" text-anchor="end" font-family="Consolas, monospace" font-size="12.5" font-weight="700" fill="#c4b5fd">SCK</text>
+<path d="M 343.0 636.0 L 343.0 621.0 Q 343.0 614.0 336.0 614.0 L 232.0 614.0 Q 225.0 614.0 225.0 621.0 L 225.0 669.0 Q 225.0 676.0 232.0 676.0 L 247.0 676.0" fill="none" stroke="#ffffff" stroke-width="5.4" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M 343.0 636.0 L 343.0 621.0 Q 343.0 614.0 336.0 614.0 L 232.0 614.0 Q 225.0 614.0 225.0 621.0 L 225.0 669.0 Q 225.0 676.0 232.0 676.0 L 247.0 676.0" fill="none" stroke="#dc2626" stroke-width="3.0" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="277.7" y="605.5" width="50.6" height="17.0" rx="8.5" fill="#dc2626" stroke="#fecaca" stroke-width="1.5" /><text x="303.0" y="617.3" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700" fill="#ffffff">L/R→VDD</text>
+<rect x="173" y="524" width="244" height="44" rx="8" fill="#f8fafc" />
+<text x="295" y="542" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="14" font-weight="800" fill="#0f172a">MK2 — CANCEL MIC (+Y Cup)</text>
+<rect x="218.0" y="549.0" width="154.0" height="20.0" rx="10.0" fill="#dc2626" stroke="none" /><text x="295.0" y="562.9" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" fill="#ffffff">L/R → VDD  (RIGHT CH)</text>
+<text x="1345" y="270.0" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="15.5" font-weight="800" fill="#0f172a">Seeed Studio XIAO ESP32-C6 (Belly-Down / Back View)</text>
+<rect x="1137.2" y="279.0" width="415.6" height="20.0" rx="10.0" fill="#eff6ff" stroke="#93c5fd" stroke-width="1.5" /><text x="1345.0" y="292.9" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11" font-weight="700" fill="#1e3a8a">Antenna TOP (+Y)  •  USB-C BOTTOM (-Y)  •  3.30 mm Pier Airgap</text>
+<rect x="1273" y="642.0" width="144" height="44" rx="8" fill="#cbd5e1" stroke="#475569" stroke-width="2" />
+<text x="1345" y="675.0" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="800" fill="#1e293b">USB-C PORT (-Y Wall)</text>
+<rect x="1180.0" y="300.0" width="330" height="360" rx="12" fill="#18181b" stroke="#334155" stroke-width="2.2" />
+<rect x="1257" y="310.0" width="176" height="20" rx="4" fill="#27272a" stroke="#52525b" stroke-width="1" stroke-dasharray="4 3" />
+<text x="1345" y="324.0" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="10" font-weight="600" fill="#a1a1aa">ONBOARD CERAMIC ANTENNA (+Y)</text>
+<text x="1345" y="532" text-anchor="middle" transform="rotate(-90 1345 532)" font-family="Consolas, monospace" font-size="13" font-weight="700" fill="#52525b" letter-spacing="0.8">seeed studio • XIAO ESP32-C6</text>
+<rect x="1309" y="360.0" width="24" height="20" rx="4" fill="#eab308" stroke="#713f12" stroke-width="1.5" />
+<text x="1321" y="394.0" text-anchor="middle" font-family="Consolas, monospace" font-size="11" font-weight="700" fill="#fca5a5">BAT+</text>
+<text x="1321" y="406.0" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" fill="#94a3b8">LiPo+</text>
+<rect x="1357" y="360.0" width="24" height="20" rx="4" fill="#eab308" stroke="#713f12" stroke-width="1.5" />
+<text x="1369" y="394.0" text-anchor="middle" font-family="Consolas, monospace" font-size="11" font-weight="700" fill="#cbd5e1">BAT-</text>
+<text x="1369" y="406.0" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" fill="#94a3b8">LiPo-</text>
+<rect x="1178.0" y="331.0" width="24" height="22" rx="4" fill="#eab308" stroke="#713f12" stroke-width="1.4" />
+<circle cx="1194.0" cy="342.0" r="4.0" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="1208.0" y="346.5" text-anchor="start" font-family="Consolas, monospace" font-size="13" font-weight="700" fill="#cbd5e1">D6</text>
+<text x="1234.0" y="346.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#94a3b8">(TX)</text>
+<text x="1168.0" y="346.0" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#94a3b8">Unused</text>
+<rect x="1178.0" y="377.0" width="24" height="22" rx="4" fill="#eab308" stroke="#713f12" stroke-width="1.4" />
+<circle cx="1194.0" cy="388.0" r="4.0" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="1208.0" y="392.5" text-anchor="start" font-family="Consolas, monospace" font-size="13" font-weight="700" fill="#cbd5e1">D5</text>
+<text x="1234.0" y="392.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#94a3b8">(GPIO23)</text>
+<text x="1168.0" y="392.0" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#94a3b8">Unused</text>
+<rect x="1178.0" y="423.0" width="24" height="22" rx="4" fill="#eab308" stroke="#d97706" stroke-width="2.6" />
+<circle cx="1194.0" cy="434.0" r="4.0" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="1208.0" y="438.5" text-anchor="start" font-family="Consolas, monospace" font-size="13" font-weight="700" fill="#ffffff">D4</text>
+<text x="1234.0" y="438.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#94a3b8">(GPIO22)</text>
+<rect x="1178.0" y="469.0" width="24" height="22" rx="4" fill="#eab308" stroke="#16a34a" stroke-width="2.6" />
+<circle cx="1194.0" cy="480.0" r="4.0" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="1208.0" y="484.5" text-anchor="start" font-family="Consolas, monospace" font-size="13" font-weight="700" fill="#ffffff">D3</text>
+<text x="1234.0" y="484.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#94a3b8">(GPIO21)</text>
+<rect x="1178.0" y="515.0" width="24" height="22" rx="4" fill="#eab308" stroke="#7c3aed" stroke-width="2.6" />
+<circle cx="1194.0" cy="526.0" r="4.0" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="1208.0" y="530.5" text-anchor="start" font-family="Consolas, monospace" font-size="13" font-weight="700" fill="#ffffff">D2</text>
+<text x="1234.0" y="530.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#94a3b8">(GPIO2)</text>
+<rect x="1178.0" y="561.0" width="24" height="22" rx="4" fill="#eab308" stroke="#713f12" stroke-width="1.4" />
+<circle cx="1194.0" cy="572.0" r="4.0" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="1208.0" y="576.5" text-anchor="start" font-family="Consolas, monospace" font-size="13" font-weight="700" fill="#cbd5e1">D1</text>
+<text x="1234.0" y="576.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#94a3b8">(GPIO1 / LP)</text>
+<text x="1168.0" y="576.0" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#2563eb">← SW1 Button + Wake</text>
+<rect x="1178.0" y="607.0" width="24" height="22" rx="4" fill="#eab308" stroke="#713f12" stroke-width="1.4" />
+<circle cx="1194.0" cy="618.0" r="4.0" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="1208.0" y="622.5" text-anchor="start" font-family="Consolas, monospace" font-size="13" font-weight="700" fill="#cbd5e1">D0</text>
+<text x="1234.0" y="622.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#94a3b8">(GPIO0 / A0)</text>
+<text x="1168.0" y="622.0" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#0284c7">← 2×220kΩ Divider</text>
+<rect x="1488.0" y="331.0" width="24" height="22" rx="4" fill="#eab308" stroke="#713f12" stroke-width="1.4" />
+<circle cx="1496.0" cy="342.0" r="4.0" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="1482.0" y="346.5" text-anchor="end" font-family="Consolas, monospace" font-size="13" font-weight="700" fill="#cbd5e1">D7</text>
+<text x="1452.0" y="346.0" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#94a3b8">(RX)</text>
+<text x="1522.0" y="346.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#94a3b8">Unused</text>
+<rect x="1488.0" y="377.0" width="24" height="22" rx="4" fill="#eab308" stroke="#713f12" stroke-width="1.4" />
+<circle cx="1496.0" cy="388.0" r="4.0" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="1482.0" y="392.5" text-anchor="end" font-family="Consolas, monospace" font-size="13" font-weight="700" fill="#cbd5e1">D8</text>
+<text x="1452.0" y="392.0" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#94a3b8">(GPIO19)</text>
+<text x="1522.0" y="392.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#94a3b8">Unused</text>
+<rect x="1488.0" y="423.0" width="24" height="22" rx="4" fill="#eab308" stroke="#713f12" stroke-width="1.4" />
+<circle cx="1496.0" cy="434.0" r="4.0" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="1482.0" y="438.5" text-anchor="end" font-family="Consolas, monospace" font-size="13" font-weight="700" fill="#cbd5e1">D9</text>
+<text x="1452.0" y="438.0" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#94a3b8">(GPIO20)</text>
+<text x="1522.0" y="438.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#94a3b8">Unused</text>
+<rect x="1488.0" y="469.0" width="24" height="22" rx="4" fill="#eab308" stroke="#713f12" stroke-width="1.4" />
+<circle cx="1496.0" cy="480.0" r="4.0" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="1482.0" y="484.5" text-anchor="end" font-family="Consolas, monospace" font-size="13" font-weight="700" fill="#cbd5e1">D10</text>
+<text x="1452.0" y="484.0" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#94a3b8">(GPIO18)</text>
+<text x="1522.0" y="484.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="600" fill="#94a3b8">Unused</text>
+<rect x="1488.0" y="515.0" width="24" height="22" rx="4" fill="#eab308" stroke="#dc2626" stroke-width="2.6" />
+<circle cx="1496.0" cy="526.0" r="4.0" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="1482.0" y="530.5" text-anchor="end" font-family="Consolas, monospace" font-size="13" font-weight="700" fill="#ffffff">3V3</text>
+<text x="1452.0" y="530.0" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#94a3b8">(+3.3V OUT)</text>
+<text x="1522.0" y="515.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#dc2626">→ MIC_3V3 (L+R Mics)</text>
+<rect x="1488.0" y="561.0" width="24" height="22" rx="4" fill="#eab308" stroke="#111827" stroke-width="2.6" />
+<circle cx="1496.0" cy="572.0" r="4.0" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="1482.0" y="576.5" text-anchor="end" font-family="Consolas, monospace" font-size="13" font-weight="700" fill="#ffffff">GND</text>
+<text x="1452.0" y="576.0" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#94a3b8">(COMMON)</text>
+<text x="1522.0" y="590.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#111827">↔ MIC_GND + SW1 + R2</text>
+<rect x="1488.0" y="607.0" width="24" height="22" rx="4" fill="#eab308" stroke="#713f12" stroke-width="1.4" />
+<circle cx="1496.0" cy="618.0" r="4.0" fill="#ffffff" stroke="#713f12" stroke-width="1" />
+<text x="1482.0" y="622.5" text-anchor="end" font-family="Consolas, monospace" font-size="13" font-weight="700" fill="#cbd5e1">5V</text>
+<text x="1452.0" y="622.0" text-anchor="end" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#94a3b8">(VBUS)</text>
+<rect x="1530.1" y="608.0" width="135.8" height="20.0" rx="10.0" fill="#fee2e2" stroke="#ef4444" stroke-width="1.5" /><text x="1598.0" y="621.7" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700" fill="#991b1b">5V VBUS — DO NOT USE</text>
+<path d="M 247.0 250.0 L 84.0 250.0 Q 74.0 250.0 74.0 260.0 L 74.0 626.0 Q 74.0 636.0 84.0 636.0 L 247.0 636.0" fill="none" stroke="#ffffff" stroke-width="7.8" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M 247.0 250.0 L 84.0 250.0 Q 74.0 250.0 74.0 260.0 L 74.0 626.0 Q 74.0 636.0 84.0 636.0 L 247.0 636.0" fill="none" stroke="#111827" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M 247.0 290.0 L 118.0 290.0 Q 108.0 290.0 108.0 300.0 L 108.0 666.0 Q 108.0 676.0 118.0 676.0 L 247.0 676.0" fill="none" stroke="#ffffff" stroke-width="7.8" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M 247.0 290.0 L 118.0 290.0 Q 108.0 290.0 108.0 300.0 L 108.0 666.0 Q 108.0 676.0 118.0 676.0 L 247.0 676.0" fill="none" stroke="#dc2626" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M 247.0 330.0 L 152.0 330.0 Q 142.0 330.0 142.0 340.0 L 142.0 706.0 Q 142.0 716.0 152.0 716.0 L 247.0 716.0" fill="none" stroke="#ffffff" stroke-width="7.8" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M 247.0 330.0 L 152.0 330.0 Q 142.0 330.0 142.0 340.0 L 142.0 706.0 Q 142.0 716.0 152.0 716.0 L 247.0 716.0" fill="none" stroke="#d97706" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M 343.0 290.0 L 438.0 290.0 Q 448.0 290.0 448.0 300.0 L 448.0 666.0 Q 448.0 676.0 438.0 676.0 L 343.0 676.0" fill="none" stroke="#ffffff" stroke-width="7.8" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M 343.0 290.0 L 438.0 290.0 Q 448.0 290.0 448.0 300.0 L 448.0 666.0 Q 448.0 676.0 438.0 676.0 L 343.0 676.0" fill="none" stroke="#16a34a" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M 343.0 330.0 L 472.0 330.0 Q 482.0 330.0 482.0 340.0 L 482.0 706.0 Q 482.0 716.0 472.0 716.0 L 343.0 716.0" fill="none" stroke="#ffffff" stroke-width="7.8" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M 343.0 330.0 L 472.0 330.0 Q 482.0 330.0 482.0 340.0 L 482.0 706.0 Q 482.0 716.0 472.0 716.0 L 343.0 716.0" fill="none" stroke="#7c3aed" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="562" y="374" width="396" height="170" rx="12" fill="#f8fafc" stroke="#0284c7" stroke-width="2" stroke-dasharray="8 5" />
+<rect x="604.6" y="363.0" width="310.8" height="22.0" rx="11.0" fill="#0284c7" stroke="none" /><text x="760.0" y="378.0" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#ffffff">CLAMSHELL RIBBON SPINE DOCK (5× 30 AWG FEP)</text>
+<text x="760" y="564" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#0369a1">v3.13 (-Y USB Spine): 37–42 mm  |  v3.13F (+Y SW1-Window Spine): 46–52 mm</text>
+<path d="M 108.0 414.0 L 985.0 414.0 Q 995.0 414.0 995.0 404.0 L 995.0 250.0 Q 995.0 240.0 1005.0 240.0 L 1682.0 240.0 Q 1692.0 240.0 1692.0 250.0 L 1692.0 516.0 Q 1692.0 526.0 1682.0 526.0 L 1496.0 526.0" fill="none" stroke="#ffffff" stroke-width="8.0" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M 108.0 414.0 L 985.0 414.0 Q 995.0 414.0 995.0 404.0 L 995.0 250.0 Q 995.0 240.0 1005.0 240.0 L 1682.0 240.0 Q 1692.0 240.0 1692.0 250.0 L 1692.0 516.0 Q 1692.0 526.0 1682.0 526.0 L 1496.0 526.0" fill="none" stroke="#dc2626" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M 142.0 440.0 L 1045.3 440.0 Q 1048.0 440.0 1048.0 437.3 L 1048.0 436.7 Q 1048.0 434.0 1050.7 434.0 L 1194.0 434.0" fill="none" stroke="#ffffff" stroke-width="8.0" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M 142.0 440.0 L 1045.3 440.0 Q 1048.0 440.0 1048.0 437.3 L 1048.0 436.7 Q 1048.0 434.0 1050.7 434.0 L 1194.0 434.0" fill="none" stroke="#d97706" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M 448.0 466.0 L 1057.7 466.0 Q 1064.0 466.0 1064.0 472.3 L 1064.0 473.7 Q 1064.0 480.0 1070.3 480.0 L 1194.0 480.0" fill="none" stroke="#ffffff" stroke-width="8.0" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M 448.0 466.0 L 1057.7 466.0 Q 1064.0 466.0 1064.0 472.3 L 1064.0 473.7 Q 1064.0 480.0 1070.3 480.0 L 1194.0 480.0" fill="none" stroke="#16a34a" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M 482.0 492.0 L 1038.0 492.0 Q 1048.0 492.0 1048.0 502.0 L 1048.0 516.0 Q 1048.0 526.0 1058.0 526.0 L 1194.0 526.0" fill="none" stroke="#ffffff" stroke-width="8.0" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M 482.0 492.0 L 1038.0 492.0 Q 1048.0 492.0 1048.0 502.0 L 1048.0 516.0 Q 1048.0 526.0 1058.0 526.0 L 1194.0 526.0" fill="none" stroke="#7c3aed" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M 74.0 518.0 L 985.0 518.0 Q 995.0 518.0 995.0 528.0 L 995.0 730.0 Q 995.0 740.0 1005.0 740.0 L 1714.0 740.0 Q 1724.0 740.0 1724.0 730.0 L 1724.0 582.0 Q 1724.0 572.0 1714.0 572.0 L 1496.0 572.0" fill="none" stroke="#ffffff" stroke-width="8.0" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M 74.0 518.0 L 985.0 518.0 Q 995.0 518.0 995.0 528.0 L 995.0 730.0 Q 995.0 740.0 1005.0 740.0 L 1714.0 740.0 Q 1724.0 740.0 1724.0 730.0 L 1724.0 582.0 Q 1724.0 572.0 1714.0 572.0 L 1496.0 572.0" fill="none" stroke="#111827" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="663.3" y="404.0" width="193.4" height="20.0" rx="10.0" fill="#dc2626" stroke="#ffffff" stroke-width="1.5" /><text x="760.0" y="418.0" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#ffffff">MIC_3V3 -&gt; 3V3 (3.3V ONLY)</text>
+<rect x="680.0" y="430.0" width="160.1" height="20.0" rx="10.0" fill="#d97706" stroke="#ffffff" stroke-width="1.5" /><text x="760.0" y="444.0" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#ffffff">MIC_SD -&gt; D4 (GPIO22)</text>
+<rect x="680.0" y="456.0" width="160.1" height="20.0" rx="10.0" fill="#16a34a" stroke="#ffffff" stroke-width="1.5" /><text x="760.0" y="470.0" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#ffffff">MIC_WS -&gt; D3 (GPIO21)</text>
+<rect x="680.0" y="482.0" width="160.1" height="20.0" rx="10.0" fill="#7c3aed" stroke="#ffffff" stroke-width="1.5" /><text x="760.0" y="496.0" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#ffffff">MIC_SCK -&gt; D2 (GPIO2)</text>
+<rect x="703.3" y="508.0" width="113.4" height="20.0" rx="10.0" fill="#111827" stroke="#ffffff" stroke-width="1.5" /><text x="760.0" y="522.0" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#ffffff">MIC_GND -&gt; GND</text>
+<circle cx="108.0" cy="414.0" r="5.5" fill="#dc2626" stroke="#ffffff" stroke-width="1.6" />
+<circle cx="142.0" cy="440.0" r="5.5" fill="#d97706" stroke="#ffffff" stroke-width="1.6" />
+<circle cx="448.0" cy="466.0" r="5.5" fill="#16a34a" stroke="#ffffff" stroke-width="1.6" />
+<circle cx="482.0" cy="492.0" r="5.5" fill="#7c3aed" stroke="#ffffff" stroke-width="1.6" />
+<circle cx="74.0" cy="518.0" r="5.5" fill="#111827" stroke="#ffffff" stroke-width="1.6" />
+<circle cx="247.0" cy="250.0" r="5.5" fill="#111827" stroke="#ffffff" stroke-width="1.6" />
+<circle cx="247.0" cy="290.0" r="5.5" fill="#dc2626" stroke="#ffffff" stroke-width="1.6" />
+<circle cx="247.0" cy="330.0" r="5.5" fill="#d97706" stroke="#ffffff" stroke-width="1.6" />
+<circle cx="343.0" cy="250.0" r="5.5" fill="#111827" stroke="#ffffff" stroke-width="1.6" />
+<circle cx="343.0" cy="290.0" r="5.5" fill="#16a34a" stroke="#ffffff" stroke-width="1.6" />
+<circle cx="343.0" cy="330.0" r="5.5" fill="#7c3aed" stroke="#ffffff" stroke-width="1.6" />
+<circle cx="247.0" cy="636.0" r="5.5" fill="#111827" stroke="#ffffff" stroke-width="1.6" />
+<circle cx="247.0" cy="676.0" r="5.5" fill="#dc2626" stroke="#ffffff" stroke-width="1.6" />
+<circle cx="247.0" cy="716.0" r="5.5" fill="#d97706" stroke="#ffffff" stroke-width="1.6" />
+<circle cx="343.0" cy="636.0" r="5.5" fill="#dc2626" stroke="#ffffff" stroke-width="1.6" />
+<circle cx="343.0" cy="676.0" r="5.5" fill="#16a34a" stroke="#ffffff" stroke-width="1.6" />
+<circle cx="343.0" cy="716.0" r="5.5" fill="#7c3aed" stroke="#ffffff" stroke-width="1.6" />
+<circle cx="1194.0" cy="434.0" r="5.5" fill="#d97706" stroke="#ffffff" stroke-width="1.6" />
+<circle cx="1194.0" cy="480.0" r="5.5" fill="#16a34a" stroke="#ffffff" stroke-width="1.6" />
+<circle cx="1194.0" cy="526.0" r="5.5" fill="#7c3aed" stroke="#ffffff" stroke-width="1.6" />
+<circle cx="1496.0" cy="526.0" r="5.5" fill="#dc2626" stroke="#ffffff" stroke-width="1.6" />
+<circle cx="1496.0" cy="572.0" r="5.5" fill="#111827" stroke="#ffffff" stroke-width="1.6" />
+<rect x="30" y="828" width="786" height="264" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5" />
+<text x="48" y="854" font-family="Segoe UI, Arial, sans-serif" font-size="13.5" font-weight="800" fill="#0f172a">1. COMPLETE PIN-TO-PIN NETLIST &amp; 30 AWG FEP CUT LENGTHS (+5 mm Trim Included)</text>
+<rect x="44" y="866" width="758" height="24" rx="4" fill="#e2e8f0" />
+<text x="48" y="883" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1e293b">Net</text>
+<text x="165" y="883" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1e293b">MK1 (Left/Mouth)</text>
+<text x="315" y="883" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1e293b">MK2 (Right/Cancel)</text>
+<text x="455" y="883" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1e293b">XIAO C6 Pin</text>
+<text x="595" y="883" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1e293b">Color</text>
+<text x="702" y="883" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1e293b">Cut (-Y / +Y)</text>
+<circle cx="53" cy="906" r="5" fill="#dc2626" />
+<text x="64" y="910" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#0f172a">MIC_3V3</text>
+<text x="165" y="910" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">VDD</text>
+<text x="315" y="910" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">VDD + L/R</text>
+<text x="455" y="910" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">3V3 (+3.3V)</text>
+<text x="595" y="910" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">Red</text>
+<text x="702" y="910" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">40 / 50 mm</text>
+<rect x="44" y="923" width="758" height="26" rx="4" fill="#f1f5f9" />
+<circle cx="53" cy="936" r="5" fill="#111827" />
+<text x="64" y="940" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#0f172a">MIC_GND</text>
+<text x="165" y="940" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">GND + L/R</text>
+<text x="315" y="940" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">GND</text>
+<text x="455" y="940" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">GND</text>
+<text x="595" y="940" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">Black</text>
+<text x="702" y="940" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">42 / 52 mm</text>
+<circle cx="53" cy="966" r="5" fill="#7c3aed" />
+<text x="64" y="970" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#0f172a">MIC_SCK</text>
+<text x="165" y="970" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">SCK</text>
+<text x="315" y="970" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">SCK</text>
+<text x="455" y="970" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">D2 (GPIO2)</text>
+<text x="595" y="970" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">Violet</text>
+<text x="702" y="970" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">38 / 48 mm</text>
+<rect x="44" y="983" width="758" height="26" rx="4" fill="#f1f5f9" />
+<circle cx="53" cy="996" r="5" fill="#16a34a" />
+<text x="64" y="1000" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#0f172a">MIC_WS</text>
+<text x="165" y="1000" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">WS</text>
+<text x="315" y="1000" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">WS</text>
+<text x="455" y="1000" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">D3 (GPIO21)</text>
+<text x="595" y="1000" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">Green</text>
+<text x="702" y="1000" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">38 / 48 mm</text>
+<circle cx="53" cy="1026" r="5" fill="#d97706" />
+<text x="64" y="1030" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#0f172a">MIC_SD</text>
+<text x="165" y="1030" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">SD</text>
+<text x="315" y="1030" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">SD</text>
+<text x="455" y="1030" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">D4 (GPIO22)</text>
+<text x="595" y="1030" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">Amber</text>
+<text x="702" y="1030" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">37 / 46 mm</text>
+<rect x="44" y="1043" width="758" height="26" rx="4" fill="#f1f5f9" />
+<circle cx="53" cy="1056" r="5" fill="#0284c7" />
+<text x="64" y="1060" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#0f172a">MK1↔MK2</text>
+<text x="165" y="1060" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">All 5 Pads</text>
+<text x="315" y="1060" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">All 5 Pads</text>
+<text x="455" y="1060" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">Bridge Only</text>
+<text x="595" y="1060" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">Match</text>
+<text x="702" y="1060" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="600" fill="#334155">25 mm × 5</text>
+<rect x="834" y="828" width="488" height="264" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5" />
+<text x="852" y="854" font-family="Segoe UI, Arial, sans-serif" font-size="13.5" font-weight="800" fill="#0f172a">2. SOLDERING &amp; ORIENTATION CHECKLIST</text>
+<text x="852" y="879" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="800" fill="#0f172a">1. Flip Check (Port Face): <tspan font-weight="600" fill="#334155">Gold acoustic ring faces DOWN into Lid seal ring.</tspan></text>
+<text x="866" y="894" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="600" fill="#334155">Port side prints [SCK WS L/R] opposite [SD VDD GND].</text>
+<text x="852" y="921" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="800" fill="#dc2626">2. L/R Straps First: <tspan font-weight="600" fill="#334155">Never leave L/R floating! Strap MK1 L/R→GND (Left Ch)</tspan></text>
+<text x="866" y="936" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="600" fill="#334155">and MK2 L/R→VDD (Right Ch) before daisy-chaining.</text>
+<text x="852" y="963" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="800" fill="#0f766e">3. Over-Rim v3.13 Dress: <tspan font-weight="600" fill="#334155">Press both mics into the 360° cups, then dress 25 mm</tspan></text>
+<text x="866" y="978" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="600" fill="#334155">jumpers cleanly over the 1.40 mm septum (Z = 6.75 mm).</text>
+<text x="852" y="1005" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="800" fill="#0284c7">4. Strain-Relief Dock: <tspan font-weight="600" fill="#334155">Kapton or tiny hot-glue dot in Base &amp; Lid docks so</tspan></text>
+<text x="866" y="1020" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="600" fill="#334155">folding flexes PTFE wire instead of tearing solder pads.</text>
+<text x="852" y="1047" font-family="Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="800" fill="#b91c1c">5. Voltage Warning: <tspan font-weight="600" fill="#334155">Double-check VDD connects strictly to 3V3 — connecting</tspan></text>
+<text x="866" y="1062" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="600" fill="#334155">to 5V VBUS destroys both INMP441 MEMS mics instantly.</text>
+<rect x="1340" y="828" width="428" height="264" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5" />
+<text x="1358" y="854" font-family="Segoe UI, Arial, sans-serif" font-size="13.5" font-weight="800" fill="#0f172a">3. NON-MIC BASE LEADS &amp; STEREO TEST</text>
+<circle cx="1364" cy="881" r="4.5" fill="#dc2626" />
+<text x="1376" y="885" font-family="Consolas, monospace" font-size="11.8" font-weight="700" fill="#0f172a">BAT+ / BAT-:</text>
+<text x="1456" y="885" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="600" fill="#334155">LP502030 250 mAh LiPo Red/Blk (33 mm)</text>
+<circle cx="1364" cy="912" r="4.5" fill="#2563eb" />
+<text x="1376" y="916" font-family="Consolas, monospace" font-size="11.8" font-weight="700" fill="#0f172a">D1 + GND:</text>
+<text x="1456" y="916" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="600" fill="#334155">SW1 tactile legs diagonally opposite (40 / 38 mm)</text>
+<circle cx="1364" cy="943" r="4.5" fill="#0284c7" />
+<text x="1376" y="947" font-family="Consolas, monospace" font-size="11.8" font-weight="700" fill="#0f172a">D0 (A0):</text>
+<text x="1456" y="947" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="600" fill="#334155">Midpoint of 220 kΩ (BAT+) + 220 kΩ (GND)</text>
+<rect x="1356" y="974" width="396" height="102" rx="8" fill="#0f172a" />
+<text x="1372" y="997" font-family="Segoe UI, Arial, sans-serif" font-size="12" font-weight="800" fill="#38bdf8">LIVE STEREO BENCH VERIFY (FW Rev v3.4.2)</text>
+<text x="1372" y="1019" font-family="Consolas, monospace" font-size="11.3" fill="#e2e8f0">GET http://192.168.1.34/api/mic/stereo-level</text>
+<text x="1372" y="1039" font-family="Consolas, monospace" font-size="11.3" fill="#86efac">Expect: "status": "both_ok", leftOk &amp; rightOk</text>
+<text x="1372" y="1059" font-family="Consolas, monospace" font-size="11.3" fill="#fcd34d">WAV Test: /api/mic/record?sec=3&amp;ch=2 (L=MK1, R=MK2)</text>
+</svg>
