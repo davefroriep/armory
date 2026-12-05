@@ -1168,7 +1168,7 @@ def _wire_routes_3d(z_wire, with_mic=False, dual_mic=False, dock_side="-Y"):
     if with_mic:
         mcy = -MIC_CY_DUAL if dual_mic else -abs(MIC_CY)
         for idx, (net, col, dock_x_neg, dock_x_pos, xpin) in enumerate([
-            ("MIC_3V3", "#ef4444", 21.6, 26.6, XIAO_PLACED["pins"]["3V3"]),
+            ("MIC_PWR_D5", "#ef4444", 21.6, 26.6, XIAO_PLACED["pins"]["D5"]),
             ("MIC_GND", "#1f2937", 22.3, 27.3, XIAO_PLACED["pins"]["GND"]),
             ("MIC_SCK_D2", "#8b5cf6", 23.0, 28.0, XIAO_PLACED["pins"]["D2"]),
             ("MIC_WS_D3", "#10b981", 23.7, 28.7, XIAO_PLACED["pins"]["D3"]),
@@ -1240,7 +1240,7 @@ def _write_spec_json(path, title, h_total, comb_z, req_z, z_wire, snaps_spec, xi
             {"name": "D2",  "x": XIAO_PLACED["pins"]["D2"][0],  "y": XIAO_PLACED["pins"]["D2"][1],  "net": "MIC_SCK_D2"},
             {"name": "D3",  "x": XIAO_PLACED["pins"]["D3"][0],  "y": XIAO_PLACED["pins"]["D3"][1],  "net": "MIC_WS_D3"},
             {"name": "D4",  "x": XIAO_PLACED["pins"]["D4"][0],  "y": XIAO_PLACED["pins"]["D4"][1],  "net": "MIC_SD_D4"},
-            {"name": "3V3", "x": XIAO_PLACED["pins"]["3V3"][0], "y": XIAO_PLACED["pins"]["3V3"][1], "net": "MIC_3V3"},
+            {"name": "D5",  "x": XIAO_PLACED["pins"]["D5"][0],  "y": XIAO_PLACED["pins"]["D5"][1],  "net": "MIC_PWR_D5"},
         ])
 
     spec = {
