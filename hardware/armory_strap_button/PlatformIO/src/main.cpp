@@ -1020,6 +1020,10 @@ void setup() {
   gSleepMin = constrain(prefs.getUShort("sleep_min", DEFAULT_SLEEP_MIN), static_cast<uint16_t>(2), static_cast<uint16_t>(60));
   gSleepTimeoutMs = static_cast<uint32_t>(gSleepMin) * 60UL * 1000UL;
   buttons.multiTapMs = constrain(prefs.getULong("multi_tap", MULTI_TAP_WINDOW_MS), 100UL, 650UL);
+  if (prefs.getUChar("long_mig", 0) < 1) {
+    prefs.putULong("long_ms", LONG_PRESS_MS);
+    prefs.putUChar("long_mig", 1);
+  }
   buttons.longPressMs = constrain(prefs.getULong("long_ms", LONG_PRESS_MS), 250UL, 1500UL);
   buttons.trainingMode = false;
   uint8_t savedMode = prefs.getUChar("mode", static_cast<uint8_t>(DEFAULT_LAYOUT_MODE));

@@ -89,7 +89,7 @@ class BtButtonConfig:
     vol_down_single: str = "record"
     vol_down_double: str = "none"
     two_long_action: str = "voice"
-    hold_ms: int = 450
+    hold_ms: int = 300
     double_tap_ms: int = 380
     swallow_volume_keys: bool = True
     ble_keepalive: bool = False
@@ -115,7 +115,7 @@ class BtButtonConfig:
             vol_down_single=_clean_action(self.vol_down_single, "record"),
             vol_down_double=_clean_action(self.vol_down_double, "none"),
             two_long_action=_clean_action(self.two_long_action, "voice"),
-            hold_ms=_clamp_int(self.hold_ms, 200, 1500, 450),
+            hold_ms=_clamp_int(self.hold_ms, 200, 1500, 300),
             double_tap_ms=_clamp_int(self.double_tap_ms, 180, 700, 380),
             swallow_volume_keys=bool(self.swallow_volume_keys),
             ble_keepalive=bool(self.ble_keepalive),
@@ -191,7 +191,7 @@ class BtButtonConfig:
             vol_down_single=str(vol_down_single),
             vol_down_double=str(vol_down_double),
             two_long_action=str(two_long_action),
-            hold_ms=_clamp_int(raw.get("holdMs", raw.get("hold_ms", 450)), 200, 1500, 450),
+            hold_ms=_clamp_int(raw.get("holdMs", raw.get("hold_ms", 300)), 200, 1500, 300),
             double_tap_ms=_clamp_int(raw.get("doubleTapMs", raw.get("double_tap_ms", 380)), 180, 700, 380),
             swallow_volume_keys=bool(raw.get("swallowVolumeKeys", raw.get("swallow_volume_keys", True))),
             ble_keepalive=bool(raw.get("bleKeepalive", raw.get("ble_keepalive", False))),

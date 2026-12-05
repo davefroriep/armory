@@ -9,7 +9,7 @@
 // Host Identity
 constexpr const char* DEVICE_NAME   = "ArmoryClicker";
 constexpr const char* MDNS_HOSTNAME = "armoryclicker";
-constexpr const char* FW_REVISION   = "Rev v3.4.3";
+constexpr const char* FW_REVISION   = "Rev v3.4.4";
 
 // Static IPv4 matching Verizon CR1000A permanent lease (~250ms wake; auto-fallbacks to DHCP at 2.5s)
 constexpr uint8_t STATIC_IP_OCTETS[4]   = {192, 168, 1, 34};
@@ -48,7 +48,7 @@ constexpr float BATT_ACTIVE_MA    = 22.0f;
 // Gesture & Power Management Timings
 constexpr uint32_t DEBOUNCE_MS          = 15;   // Crisp tactile debounce; zero minimum-hold rejection
 constexpr uint32_t MULTI_TAP_WINDOW_MS  = 280;  // Max gap between rapid taps for 2x/3x detection
-constexpr uint32_t LONG_PRESS_MS        = 500;
+constexpr uint32_t LONG_PRESS_MS        = 300;
 constexpr uint16_t DEFAULT_SLEEP_MIN    = 30;   // Default 30 min idle timeout before deep sleep
 constexpr uint32_t WORKOUT_AWAKE_MS     = static_cast<uint32_t>(DEFAULT_SLEEP_MIN) * 60UL * 1000UL;
 constexpr uint32_t ESPNOW_IDLE_SLEEP_MS = 5000UL;  // Pure ESP-NOW sleeps 5s after last press/stream

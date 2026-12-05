@@ -15447,7 +15447,7 @@ DASHBOARD_HTML = """<!doctype html>
             <div>
               <label>Hold / Double-Tap Timing (ms)</label>
               <div style="display:flex;gap:8px">
-                <input id="btBtnHoldMs" type="number" min="200" max="1500" step="25" value="450" title="Hold threshold (ms)">
+                <input id="btBtnHoldMs" type="number" min="200" max="1500" step="25" value="300" title="Hold threshold (ms)">
                 <input id="btBtnDblMs" type="number" min="180" max="700" step="20" value="380" title="Double-tap window (ms)">
               </div>
             </div>
@@ -19381,7 +19381,7 @@ if ($('btBtnSaveBtn')) {
       doubleAction: val('btDoubleAct', 'record'),
       tripleAction: val('btTripleAct', 'undo'),
       longAction: val('btLongAct', 'voice'),
-      holdMs: Number(val('btBtnHoldMs', '450')) || 450,
+      holdMs: Number(val('btBtnHoldMs', '300')) || 300,
       doubleTapMs: Number(val('btBtnDblMs', '380')) || 380,
     };
     const r = await fetch('/api/bt-button/config', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) }).then(x => x.json());

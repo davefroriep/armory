@@ -1,6 +1,6 @@
-# ArmoryClicker Polar Soap-Bar Pod Family — Master Engineering Spec (`Rev v3.13` & `v3.13F` — 360° Mic Pockets, Dual-Mic A/B Lids, `-Y` / `+Y` Clamshell Spines, Stereo FW `Rev v3.4.3`)
+# ArmoryClicker Polar Soap-Bar Pod Family — Master Engineering Spec (`Rev v3.13` & `v3.13F` — 360° Mic Pockets, Dual-Mic A/B Lids, `-Y` / `+Y` Clamshell Spines, Stereo FW `Rev v3.4.4`)
 
-> **Audio, Firmware (`Rev v3.4.3`), Server DSP & Benchmark Ledger:** See [ARMORY_CLICKER_MASTER_REFERENCE.md](../../docs/ARMORY_CLICKER_MASTER_REFERENCE.md) and [`dual_mic_dsp.py`](../../server/armory_cam/dual_mic_dsp.py) for the radio stack, NLMS adaptive noise cancellation DSP, and settled benchmarks.
+> **Audio, Firmware (`Rev v3.4.4`), Server DSP & Benchmark Ledger:** See [ARMORY_CLICKER_MASTER_REFERENCE.md](../../docs/ARMORY_CLICKER_MASTER_REFERENCE.md) and [`dual_mic_dsp.py`](../../server/armory_cam/dual_mic_dsp.py) for the radio stack, NLMS adaptive noise cancellation DSP, and settled benchmarks.
 
 ## Executive Summary
 
@@ -13,7 +13,7 @@
    - **`D1` (`v3.13D1` / `v3.13F1`) Down & Center:** `MK2` `45°` corner snorkel at `(-X, +Y)`, **`34.8 mm`** port baseline.
    - **`D2` (`v3.13D2` / `v3.13F2`) Down & Out:** `MK2` `~28.5°` outboard tunnel exiting `+Y` wall at `(20.0, +19.3)`, **`40.0 mm`** max baseline (tongue notch + cleared groove keep tunnel floor 100% sealed).
    - **`D3` (`v3.13D3` / `v3.13F3`) Front Ambient:** `MK2` `Ø2.80 → Ø4.20 mm` `45°` countersunk front face port at `(13.8, +7.9)`, **`27.6 mm`** baseline, zero shirt rustle.
-   - **OptiPlex Stereo Acoustic Lab:** Firmware `Rev v3.4.1+` (`Rev v3.4.3` live) adds `GET /api/mic/stereo-level` & `GET /api/mic/record?sec=N&ch=2` (`16 kHz / 16-bit` stereo WAV, `L = MK1 Mouth`, `R = MK2 Cancel`); the `#clicker` dashboard **Dual-Mic A/B Acoustic Lab** card + `scripts/analyze_dual_mic_ab.py` run voice-gated NLMS adaptive cancellation and play back `Mouth (L)`, `Cancel (R)`, and `NLMS Cleaned` side-by-side.
+   - **OptiPlex Stereo Acoustic Lab:** Firmware `Rev v3.4.1+` (`Rev v3.4.4` live) adds `GET /api/mic/stereo-level` & `GET /api/mic/record?sec=N&ch=2` (`16 kHz / 16-bit` stereo WAV, `L = MK1 Mouth`, `R = MK2 Cancel`); the `#clicker` dashboard **Dual-Mic A/B Acoustic Lab** card + `scripts/analyze_dual_mic_ab.py` run voice-gated NLMS adaptive cancellation and play back `Mouth (L)`, `Cancel (R)`, and `NLMS Cleaned` side-by-side.
 
 ---
 
@@ -50,7 +50,7 @@
 
 | Ref | Component | Qty | Dimensions / Spec | Purpose / Sourcing |
 |---|---|---|---|---|
-| `U1` | **Seeed Studio XIAO ESP32-C6** | 1 | `20.96 × 17.78 × 4.50 mm` (`1.27 mm` PCB) | ESP-NOW / Wi-Fi MCU (`FW Rev v3.4.3`), USB-C charger, `D1` LP wake, `D5` switched mic rail |
+| `U1` | **Seeed Studio XIAO ESP32-C6** | 1 | `20.96 × 17.78 × 4.50 mm` (`1.27 mm` PCB) | ESP-NOW / Wi-Fi MCU (`FW Rev v3.4.4`), USB-C charger, `D1` LP wake, `D5` switched mic rail |
 | `BT1` | **3.7 V `LP502030` LiPo Pouch w/ PCM** | 1 | `250 mAh`, `4.76 × 19.92 × 30.75 mm` | Internal LiPo battery (Bay 1: `31.40 mm` `v3.13` / `32.60 mm` `v3.13F`) |
 | `SW1` | **Tactile Push-Button Switch** | 1 | `6.05 × 6.05 × 5.11 mm` 4-pin | Paddle trigger (`1×`, `2×`, `3×`, `Hold` PTT) |
 | `MK1` | **INMP441 I2S MEMS Mic (Left / Mouth)** | 1 | `Ø14.0 × ~2.3 mm` (`L/R → GND`, Ch L) | `-Y` `45°` corner snorkel aiming up toward mouth (`3.43 mm²`), `360°` pocket |
@@ -91,10 +91,10 @@
 
 ---
 
-## 6. Gate 4, Gate 5 & Dual-Mic Stereo Lab Verification (`Rev v3.13` / `v3.4.3`)
+## 6. Gate 4, Gate 5 & Dual-Mic Stereo Lab Verification (`Rev v3.13` / `v3.4.4`)
 
 - **Gate 4 OpenCASCADE Verification (`verify_cad_kernel.py` — Passing w/ `D5 / GPIO23` Netlist):** Zero-overhang `DRC 29`, watertight STEP-roundtrip tessellation across all 10 `v3.13` / `v3.13F` parts, `0.132000 mm³` (`v3.13`) & `0.072000 mm³` (`v3.13F`) mated interference (`< 1.5 mm³`), chiral parity (`75.0%` `v3.13` / `83.3%` `v3.13F`, `DRC 34`), `Check 8g-snap`, `Check 8f` keep-outs, zero wire collisions (`DRC 27` `MIC_PWR_D5` + over-rim `Z = 6.75 mm`), unbroken `360°` cup wall & zero `Ø14.30 mm` interior intrusion, and `DRC 22` spec check.
-- **Firmware `Rev v3.4.3` & OptiPlex Dual-Mic A/B Lab:** [`mic_i2s.h`](PlatformIO/include/mic_i2s.h) (`I2S_SLOT_MODE_STEREO` `16 kHz / 16-bit`, `/api/mic/stereo-level`, `/api/mic/record?sec=N&ch=2`), [`dual_mic_dsp.py`](../../server/armory_cam/dual_mic_dsp.py) (voice-gated NLMS + coherence metrics), [`analyze_dual_mic_ab.py`](../../scripts/analyze_dual_mic_ab.py), and live `#clicker` **Dual-Mic A/B Acoustic Lab** UI (`126/126` unit tests + live Playwright check passing).
+- **Firmware `Rev v3.4.4` & OptiPlex Dual-Mic A/B Lab:** [`mic_i2s.h`](PlatformIO/include/mic_i2s.h) (`I2S_SLOT_MODE_STEREO` `16 kHz / 16-bit`, `/api/mic/stereo-level`, `/api/mic/record?sec=N&ch=2`), [`dual_mic_dsp.py`](../../server/armory_cam/dual_mic_dsp.py) (voice-gated NLMS + coherence metrics), [`analyze_dual_mic_ab.py`](../../scripts/analyze_dual_mic_ab.py), and live `#clicker` **Dual-Mic A/B Acoustic Lab** UI (`126/126` unit tests + live Playwright check passing).
 - **Exact `MK1 → MK2 → XIAO ESP32-C6` Pin-to-Pin Vector Wiring Diagram (Workspace SVG, `D5 / GPIO23` Switched Power):** [`armoryclicker_mk1_mk2_c6_wiring.svg`](armoryclicker_mk1_mk2_c6_wiring.svg) ([Artifact SVG](file:///C:/Users/davef/.gemini/antigravity/brain/073456a5-b87d-4645-b08e-5702af201feb/armoryclicker_v313_mk1_mk2_c6_wiring.svg) | [2× PNG](file:///C:/Users/davef/.gemini/antigravity/brain/073456a5-b87d-4645-b08e-5702af201feb/armoryclicker_v313_mk1_mk2_c6_wiring.png))
 - **Interactive Side-Pane Pan-and-Zoom Inspector (`DRC 43`, `12×` Vector Zoom, 7 Views):** [`armoryclicker_v313_inspector.html`](file:///C:/Users/davef/.gemini/antigravity/brain/073456a5-b87d-4645-b08e-5702af201feb/armoryclicker_v313_inspector.html)
 - **Gate 5 3D BRep Verification Renders:** [`D1 Down & Center`](file:///C:/Users/davef/.gemini/antigravity/brain/073456a5-b87d-4645-b08e-5702af201feb/armoryclicker_v313_dual_verification.png) | [`D2 Down & Out`](file:///C:/Users/davef/.gemini/antigravity/brain/073456a5-b87d-4645-b08e-5702af201feb/armoryclicker_v313_d2_verification.png) | [`D3 Front Ambient`](file:///C:/Users/davef/.gemini/antigravity/brain/073456a5-b87d-4645-b08e-5702af201feb/armoryclicker_v313_d3_verification.png) | [`v3.13F Flipped +Y Spine`](file:///C:/Users/davef/.gemini/antigravity/brain/073456a5-b87d-4645-b08e-5702af201feb/armoryclicker_v313f_d2_verification.png) | [`Single-Mic`](file:///C:/Users/davef/.gemini/antigravity/brain/073456a5-b87d-4645-b08e-5702af201feb/armoryclicker_v313_single_verification.png) | [`Internal Mechanics`](file:///C:/Users/davef/.gemini/antigravity/brain/073456a5-b87d-4645-b08e-5702af201feb/armoryclicker_v313_internal_mechanics.png)

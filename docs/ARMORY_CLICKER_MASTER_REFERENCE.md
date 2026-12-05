@@ -1,4 +1,4 @@
-# ArmoryClicker — Master Engineering & Audio Reference (`Rev v3.4.3` / `CAD v3.13`)
+# ArmoryClicker — Master Engineering & Audio Reference (`Rev v3.4.4` / `CAD v3.13`)
 
 Authoritative, permanent reference for **ArmoryClicker** — Dave Froriep's chest-strap Wi-Fi button & push-to-talk lavalier microphone pod (`hardware/armory_strap_button/`) and its OptiPlex capture/ASR pipeline (`server/armory_cam/`).
 
@@ -18,7 +18,7 @@ Authoritative, permanent reference for **ArmoryClicker** — Dave Froriep's ches
 | **Device / mDNS** | `ArmoryClicker` / `armoryclicker.local` | Defined in `include/pins_config.h` |
 | **Static IPv4** | `192.168.1.34` (GW/DNS `192.168.1.1`, `/24`) | Matches Verizon CR1000A permanent lease; auto-falls back to DHCP at `2.5 s` |
 | **OptiPlex Endpoints** | `http://192.168.1.152:8766/api/bt-button/trigger`<br>`http://192.168.1.152:8766/api/clicker/telemetry` | Active heartbeat every `300 s` (`TELEMETRY_HEARTBEAT_MS`); does not reset idle sleep timer |
-| **Firmware Revision** | **`Rev v3.4.3`** | Source: `hardware/armory_strap_button/PlatformIO/` |
+| **Firmware Revision** | **`Rev v3.4.4`** | Source: `hardware/armory_strap_button/PlatformIO/` |
 | **Mechanical CAD** | **`v3.11`** (`armoryclicker_v311_base.step` + `armoryclicker_v311_lid.step`) | `48.80 × 38.60 × 10.70 mm` pod (`69.20 mm` watch-lug span), `A2` `-Y` 45° corner snorkel |
 
 ---
@@ -70,11 +70,11 @@ Authoritative, permanent reference for **ArmoryClicker** — Dave Froriep's ches
 ## 4. Firmware Audio & Gesture Pipeline (`Rev v3.2.5`)
 
 ### Gesture State Machine (`include/button_engine.h`, `ONE_BUTTON` default)
-- `DEBOUNCE_MS = 15` | `MULTI_TAP_WINDOW_MS = 280` | `LONG_PRESS_MS = 500`
+- `DEBOUNCE_MS = 15` | `MULTI_TAP_WINDOW_MS = 280` | `LONG_PRESS_MS = 300`
 - **1× Tap:** `check` (Log current planned set + start rest timer)
 - **2× Tap:** `record` (Arm/stop DVR camera clip)
 - **3× Tap:** `undo` (Uncheck last set)
-- **Hold (`≥ 500 ms`):** `voice` (Push-to-talk remote mic capture)
+- **Hold (`≥ 300 ms`):** `voice` (Push-to-talk remote mic capture)
 - Deep-sleep wake presses dispatch directly through `dispatchWakePress()` so waking directly into a hold or multi-tap works without dropping the first press.
 
 ### I2S Capture & DSP (`include/mic_i2s.h`)
@@ -84,8 +84,8 @@ Authoritative, permanent reference for **ArmoryClicker** — Dave Froriep's ches
 - **Digital gain & soft limiter:** `DEFAULT_MIC_GAIN = 8` (`+18 dB`) with smooth `tanh` soft-knee above `26000` (ceiling `32767`). Across all `36` real field-test WAVs (`Quiet`, `Vol 60`, `Vol 70`), `8x` triggered the soft limiter on only **`0.00%–0.01%`** of samples with peaks at **`-0.3` to `-11.1 dBFS`**.
 
 ### Zero-Dead-Time Voice Sequence (`Rev v3.2.5` in `src/main.cpp` + `mic_i2s.h`)
-1. At **`180 ms`** of button hold (`buttons.activeHoldMs(now) >= 180`), `loop()` calls `mic.prewarm()` and pumps DMA buffers non-blockingly (`mic.pumpWarmup()`), finishing the `100 ms` `INMP441` wake & DC settle **before** the `500 ms` hold triggers.
-2. At **`500 ms`** (`onButtonAction("voice")`), firmware engages `setVoiceWifiBoost(true)` (`WIFI_PS_NONE`, LED stays off), skips blocking `blinkLed()`, and `POST`s to OptiPlex.
+1. At **`180 ms`** of button hold (`buttons.activeHoldMs(now) >= 180`), `loop()` calls `mic.prewarm()` and pumps DMA buffers non-blockingly (`mic.pumpWarmup()`), finishing the `100 ms` `INMP441` wake & DC settle **before** the `300 ms` hold triggers.
+2. At **`300 ms`** (`onButtonAction("voice")`), firmware engages `setVoiceWifiBoost(true)` (`WIFI_PS_NONE`, LED stays off), skips blocking `blinkLed()`, and `POST`s to OptiPlex.
 3. OptiPlex immediately returns `200 OK` (`duckAsync: True`) and pulls `GET /api/mic/record?sec=5&gain=8`.
 4. `ensureEnabled()` sees `enabled_ && settled_`, flushes stale pre-trigger DMA frames with **`0 ms` blocking wait**, sets `client.setNoDelay(true)`, streams PCM frames, and restores `WIFI_PS_MIN_MODEM` immediately on completion.
 
