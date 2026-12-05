@@ -1,0 +1,17 @@
+# Strength UI, Wallboard & Voice — Subsystem Truth Card
+
+## Active Reality
+- **Phone App:** Native APK (`v0.171`, `com.froriep.armoryfit`), IndexedDB `armory-fit` v2 + `localStorage`, auto-backup to `Documents/ArmoryFit Backup/` → DriveSync, zero-APK tweaks via `config/coach-patch.json`.
+- **Wallboard & Remote:** 32" Toshiba Fire TV (`.204`, `com.froriep.armorywallboard`) via OptiPlex `:8766/wallboard` relay + WoL/ADB auto-wake/sleep + Clicker battery pill; Two-Way Workout Remote (`/remote`, `v0.170`, `"Hey Jarvis, launch remote"`) + native background voice/wallboard bridge (`v0.169`) so workouts run with phone screen off.
+- **Room Voice (`room_voice.py`):** Anker PowerConf S330 uses **`Hey Jarvis`** OWW (`listenMode = "workout"`), CUDA `faster-whisper small.en`, ElevenLabs Brian `v4` calm baritone TTS, spells 3-digit gym weights (`v0.162`), `"N reps"` / `"for N"` parity (`v0.165`), amend-last-set (`v0.160`), Denon/Fire TV Cube commands (`66326e9`), and voice audit web viewer (`197b618`).
+
+## Locked Preferences & Invariants
+- **Zero-clutter UI:** NEVER show `RIR`, exercise notes, or orthopedic/form cues in Phone UI or Wallboard (pure RPE `3–10`, `%`, or `lb × reps`).
+- **Boostcamp `PREV` & Ramped Sets (`v0.164`):** Strict 1:1 per-set `PREV` (extra sets blank, no single-set `Last` pill); preserve ramped `prev` weights; summarize all working sets in roadmaps.
+- **Unfinished Sets (`v0.39+`):** Prompt on Finish (`Do later today` / `Do tomorrow` / `Delete unfinished sets`), never auto-emit `Skipped:` lines; checkboxes stay fixed far-right.
+- **Wake-word isolation:** S330 hears `Hey Jarvis` only (never `Hey Google`).
+
+## Dead Ends / Retired — DO NOT RESURRECT
+- Pixel Direct Wallboard (`:8765`, `WallboardServer.java`) is permanently removed (`v0.153`) — OptiPlex relay only.
+- Dual-Mic A/B benchmark/shootout UI removed (`6afc48a4`).
+- No Intervals.icu planned-event staging (removed `v0.33`; local `QueueState` is sole scheduler).

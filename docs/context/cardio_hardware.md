@@ -1,0 +1,16 @@
+# Cardio & Gym Hardware — Subsystem Truth Card
+
+## Active Reality
+- **Assault AirBike Elite:** `AssaultBike` XIAO ESP32-C6 (`192.168.1.240` / `AssaultBike.local`), 5 Hz BLE NUS (`6E400001-...`) + passive FTMS, calibrated `ratio = 11.1100` (FTP `182 W` / `50.6 RPM`, Z2 `~131 W`, Z5 `218–252 W`).
+- **Polar H10:** Primary 1 Hz HR strap (`0x180D / 0x2A37`, Dual-BLE) for Strength, Cardio, and Outdoor Ruck (`v0.118` GPS TCX + route).
+- **Spin & Treadmill:** Bowflex C7 + `SS2K_Tuner` ESP32-WROOM (calibration pending, target MyWhoosh Z2 `128–130 W @ 82–88 RPM`, MyWhoosh reconciles via `fetchActivities`); Horizon T101 (`Horizon T101 Pod` ESP32-C6 planned for Galloway HUD + indoor ruck); Pixel 10 Pro XL Spigen handlebar dock CAD in progress.
+
+## Locked Preferences & Invariants
+- Removing Samsung Watch during Strength lifting is preferred (Polar H10 1 Hz beats Watch 1-min CSV).
+- When cardio is dual-logged on Armory Fit + Samsung Watch, keep Armory Fit as master and delete duplicate Watch `VirtualRide` on Intervals.icu so ATL/CTL aren't double-counted.
+- Cardio TV Wallboard HUD runs via OptiPlex `:8766/wallboard` with zone-matched HR colors (`v0.171`).
+- AirBike/Spin program-list reset lives inside reorder mode, not General Settings (`6afc48a4`).
+
+## Dead Ends / Retired — DO NOT RESURRECT
+- No BLE simulator in Settings (`6afc48a4`); no GitHub Pages PWA (native Android APK only).
+- When AirBike BLE drops, check USB power cable / `http://192.168.1.240/api/telemetry` first before touching BLE code.

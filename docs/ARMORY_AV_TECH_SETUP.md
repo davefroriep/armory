@@ -60,16 +60,13 @@ Instead of pointing the 32" TV at the Pixel's changing DHCP IP (`:8765`), the 32
 
 ---
 
-## 4. Room Voice Mic Relay & Windows Voice Typing (Anker PowerConf S330)
+## 4. Room Voice Mic Relay, ArmoryClicker & Windows Voice Typing
 
-- **Hardware:** **Anker PowerConf S330** connected over USB to OptiPlex (`192.168.1.152`). Currently positioned on the treadmill walking desk (and planned for overhead ceiling placement behind the walking desk).
+- **Hardware:** **Anker PowerConf S330** (USB to OptiPlex `192.168.1.152`, `listenMode = "workout"` so **Windows 11 Voice Typing `Win + H`** works cleanly while idle) + **`ArmoryClicker`** (`192.168.1.34`, chest-strap I2S mic PTT on `>= 300 ms` hold + tap gestures; see [ARMORY_CLICKER_MASTER_REFERENCE.md](./ARMORY_CLICKER_MASTER_REFERENCE.md)).
 - **Armory Fit Room Voice Engine (`server/armory_cam/room_voice.py` on `:8766`):**
-  - Captures audio via **WASAPI Shared Mode** (automatic `Windows WDM-KS` fallback during RDP sessions), runs Silero VAD (`silero_vad_v6.onnx`) + `faster-whisper` (`base.en` `int8` CPU, ~`1.1–1.4 s`), and broadcasts wake-word-gated commands (`"Armory …"`) over `GET /api/voice/events` SSE directly to the Pixel APK (`voiceRoomEnabled` default `true`, Pixel phone mic `voiceEnabled` default `false`).
-  - Spoken confirmations (`"225 for 8, got it"` / `"locked in"` / `"banked"`, rotating non-repeating punchy gym confirmations) use Microsoft Neural TTS (`edge-tts` with automatic WebSocket retry, default `en-US-AndrewMultilingualNeural` with `en-US-AvaMultilingualNeural` and natural `Rate=0` offline SAPI fallback, cached as WAV under `S:\ArmoryCam\tts_cache\`) and play sequentially on a dedicated speaker worker with **`420 ms` USB-amp wakeup lead-in + `300 ms` tail** so the PowerConf S330 never clips leading/trailing syllables while muting capture over the playback window.
-  - **Dual-Mic A/B Benchmark & 10-Phrase Shootout (`v0.81+`):** Supports both passive workout A/B logging (`/api/voice/ab/*`, 4.5s cross-source dedup so sets never double-log) and a guided 10-phrase Desk-vs-Ceiling shootout comparing Room Mic vs Pixel Phone Mic catch %, word match %, and `+Δ pts` improvement.
-  - **Shared-Mode Coexistence (`listenMode = "workout"` default):** OptiPlex keeps the S330 microphone closed while idle and opens it ONLY when an active Strength workout (or dashboard 60 s mic test) is running, so **Windows 11 Voice Typing (`Win + H`)** works cleanly anytime at the walking desk.
-- **Ceiling vs. Walking Desk Acoustics Notes:**
-  - Moving the S330 from desk height to the ceiling behind the walking desk adds path distance (~2–4 ft → ~7–9 ft), puts the treadmill deck/motor fan closer to the bottom/rear boundary, and shifts speech slightly off-axis when facing the Hisense monitor. The S330's 4-mic omni array handles 10–15 ft rooms well; if ceiling height picks up extra motor hum or misses quiet commands, check the **Room Voice Mic** live meter at `http://192.168.1.152:8766/`, trim `vadThreshold` (`0.45 -> 0.35`), and for Windows dictation (`Win + H`) disable AGC/boost only if treadmill noise causes false starts.
+  - Captures S330 via **WASAPI Shared Mode** (`Windows WDM-KS` fallback over RDP), runs **`Hey Jarvis`** OpenWakeWord + Silero VAD + CUDA **`faster-whisper small.en`** (`int8_float16` on GTX 1650), and pushes commands over `/api/voice/events` SSE (with native background bridge `v0.169` & `/remote` `v0.170` so workouts work with phone screen off). S330 hears `Hey Jarvis` only (never `Hey Google`).
+  - Spoken confirmations use **ElevenLabs Brian `v4`** (calm baritone, cached WAVs + Kokoro/SAPI fallback) with proportional Denon AVR ducking (`-4.5` to `-8.0 dB`) and **`420 ms` USB-amp wakeup lead-in + `300 ms` tail** so the S330 never clips syllables. Also handles Denon AVR (`.15`) & Fire TV Cube (`.151`) voice commands.
+- **Ceiling vs. Walking Desk Acoustics Notes:** Moving the S330 from desk height to the ceiling behind the walking desk adds path distance (~2–4 ft → ~7–9 ft); if ceiling height picks up extra motor hum or misses quiet commands, check the **Room Voice Mic** live meter at `http://192.168.1.152:8766/` and trim `vadThreshold` (`0.45 -> 0.35`).
 
 ---
 

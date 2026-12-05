@@ -1,8 +1,14 @@
 # Armory Fit (`N:\Documents\Antigravity\Strength and Conditioning`)
 
-- **APK Only:** Native Android `.apk` (`com.froriep.armoryfit`), never GitHub Pages PWA. Release URL: `https://github.com/davefroriep/armory/releases/latest/download/armory-fit.apk`.
-- **Skill & Docs:** Activate `C:\Users\davef\.gemini\config\skills\armory-fit\SKILL.md` (`armory_cli.py`) for lookups/programming/migrations. Tech ref: `docs/ARMORY_FIT_TECHNICAL_REFERENCE.md` (update only when screens/schemas/behavior change). Roadmap: `docs/TODO.md`.
+- **APK Only:** Native Android `.apk` (`com.froriep.armoryfit`), never GitHub Pages PWA (`https://github.com/davefroriep/armory/releases/latest/download/armory-fit.apk`).
+- **Subsystem Context Router:** Read ONLY the matching truth card (`<= 40 lines`) before editing that area, and update it in place whenever a permanent decision, hardware target, or retired item changes. Treat `docs/ARMORY_FIT_TECHNICAL_REFERENCE.md` and `docs/ARMORY_MASTER_PRIMER.md` as archived deep lookups only (do not read upfront or maintain).
+  - Clicker / ESP-NOW / Pod CAD & FW -> `docs/context/clicker.md`
+  - Cameras / Auto-Clip / Compare / Highlights -> `docs/context/cameras_sharing.md`
+  - AirBike / Spin / Treadmill / Polar / Docks -> `docs/context/cardio_hardware.md`
+  - Strength UI / Wallboard / Room Voice / Remote -> `docs/context/strength_ui.md`
+  - Health Sync / Watch Sleep / RHR / Daily Brief -> `C:\Users\davef\.gemini\config\skills\intervals-icu\SKILL.md`
+  - Workouts / Mesocycles / `armory_cli.py` / APK Build -> `C:\Users\davef\.gemini\config\skills\armory-fit\SKILL.md`
 - **Local Truth & Migrations:** Phone `IndexedDB` (`armory-fit` v2) + `localStorage` (`armory.settings.v1`, `armory.lifts.settings.v1`). Editing `src/lifts/seed.ts` requires a `localStorage`-guarded migration in `src/lifts/store.ts` (`LiftStore.load()`).
-- **Cloud & Backup:** Intervals.icu (`i758105`) is post-workout logbook + MyWhoosh `fetchActivities` only (no planned-event staging; secrets stay out of git). Full backups auto-write to phone `Documents/ArmoryFit Backup/` for DriveSync -> Drive `Backups/ArmoryFit Backup`.
+- **Cloud & Backup:** Intervals.icu (`i758105`) is post-workout logbook + MyWhoosh `fetchActivities` only (no planned-event staging; secrets out of git). Auto-backups write to phone `Documents/ArmoryFit Backup/` -> Drive `Backups/ArmoryFit Backup`.
 - **Cardio & Effort:** 5 Hz BLE NUS (`6E400001-...`, passive FTMS); AirBike `ratio=11.1100`; FTP `182 W`, Z2 `128–130 W`, 4×4 `218–225 W`; RPE `3–10`.
 - **Verify & Release:** `npx tsc --noEmit && npm test` -> `npm run build && npm test` -> `git commit` + `git push origin main` -> `.\scripts\android.ps1 -NoBump -Publish`.

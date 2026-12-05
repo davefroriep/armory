@@ -1,0 +1,18 @@
+# Cameras, Auto-Clip & Sharing — Subsystem Truth Card
+
+## Active Reality
+- **OptiPlex Hub:** `ArmoryCamDVR` (`192.168.1.152:8766`, `server/armory_cam/armory_cam_server.py`) runs 24/7 NVR + Security (`/#security`, 30s motion timeline, 2-view default) + Gym DVR + Wallboard relay + Room Voice + Denon (`.15`) & Fire TV Cube (`.151`) control.
+- **Stations & Auto-Clip:** `Rack Cam` (`.13`), `Smith Cam` (`.14`), `Smith Wide`, `Fly Machine Cam`, `Leg Machine Cam`. `TrackPolicy` routes `primary → fallback → motion` (skipping `primary: 'none'` & `<15 s` batch check-offs); background LED deflicker is serialized and yields to foreground clips (`ccdb7f9`).
+- **Compare & Trim:** Biomechanics-first Compare PR (`v0.155`, starts paused, independent `Left`/`Right` 1-frame scrub + `Lock Here` + depth line + TV freeze); `Edit` trim (`Set Start`/`Set End`) & retro scrubber via `LocalMediaServer` proxy (`v0.167`–`v0.168`).
+- **Highlights & Share:** GitHub-hosted Strength highlights (per-clip `0.5x/1x/2x` pills) and zone-colored Cardio share cards (`v0.171`).
+
+## Locked Preferences & Invariants
+- Undo / uncheck MUST discard auto-clipped Gym Cam video (`v0.158`).
+- Show strictly **one** blue cam icon per set row (extra angles live inside Coach View); keep the empty grey dashed cam icon centered in the fixed far-right column so Reps stay left-aligned.
+- Prefer `Rack Cam` whenever ~90%+ of the lift stays in frame (`Smith Wide` has a rack upright obstruction).
+- Every `exId` needs `>=1` assigned cam (`rear-delt-fly` / `reverse-pec-deck` → `['Rack Cam']`, never `Fly Machine Cam`).
+
+## Dead Ends / Retired — DO NOT RESURRECT
+- No top `Play All` or global speed bar on the highlights share page (`d8fe545`).
+- No `Test Cam` button in Phone Settings (`6afc48a4`).
+- Never sync compare clips to raw `0:00` without independent biomechanical alignment (`v0.155`).

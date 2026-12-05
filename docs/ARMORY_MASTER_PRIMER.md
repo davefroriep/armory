@@ -1,4 +1,6 @@
-# THE ARMORY — Strength & Conditioning Hub + Armory Fit Telemetry Primer
+# THE ARMORY — Strength & Conditioning Hub + Armory Fit Telemetry Primer (Archive)
+
+> **ARCHIVE / DEEP LOOKUP ONLY (pre-`v0.120`):** Do not read upfront or maintain on routine changes. Live subsystem rules, locked invariants, and retired features live in `docs/context/*.md` and `C:\Users\davef\.gemini\config\skills\armory-fit\SKILL.md`.
 
 **Created:** 2026-11-14 *(Updated for `v0.35` APK-only Capacitor Architecture — see [ARMORY_FIT_TECHNICAL_REFERENCE.md](./ARMORY_FIT_TECHNICAL_REFERENCE.md) for the complete screen/module/API spec)*  
 **Umbrella Workspace:** `N:\Documents\Antigravity\Strength and Conditioning` *(Strength & Conditioning Ecosystem)*  

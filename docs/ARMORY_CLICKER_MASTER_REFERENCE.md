@@ -5,7 +5,7 @@ Authoritative, permanent reference for **ArmoryClicker** — Dave Froriep's ches
 > **Purpose of this document:** Lock down every hardware pinout, acoustic measurement, firmware timing, server DSP rule, and empirical benchmark in one place so future sessions **never re-test settled choices or chase diminishing-returns tweaks**.
 
 > Related docs:
-> - CAD & BOM Spec (`v3.11`): [armory_strap_button_spec.md](../hardware/armory_strap_button/armory_strap_button_spec.md)
+> - CAD & BOM Spec (`v3.13`): [armory_strap_button_spec.md](../hardware/armory_strap_button/armory_strap_button_spec.md)
 > - Armory Fit Tech Reference: [ARMORY_FIT_TECHNICAL_REFERENCE.md](./ARMORY_FIT_TECHNICAL_REFERENCE.md)
 > - A/V & Room Voice Setup: [ARMORY_AV_TECH_SETUP.md](./ARMORY_AV_TECH_SETUP.md)
 
@@ -17,9 +17,9 @@ Authoritative, permanent reference for **ArmoryClicker** — Dave Froriep's ches
 |---|---|---|
 | **Device / mDNS** | `ArmoryClicker` / `armoryclicker.local` | Defined in `include/pins_config.h` |
 | **Static IPv4** | `192.168.1.34` (GW/DNS `192.168.1.1`, `/24`) | Matches Verizon CR1000A permanent lease; auto-falls back to DHCP at `2.5 s` |
-| **OptiPlex Endpoints** | `http://192.168.1.152:8766/api/clicker/trigger`<br>`http://192.168.1.152:8766/api/clicker/telemetry` | Active heartbeat every `300 s` (`TELEMETRY_HEARTBEAT_MS`); does not reset idle sleep timer (`/api/bt-button/trigger` kept as compat alias for older pods) |
+| **OptiPlex Endpoints** | `http://192.168.1.152:8766/api/clicker/trigger`<br>`http://192.168.1.152:8766/api/clicker/telemetry` | Active heartbeat every `300 s` (`TELEMETRY_HEARTBEAT_MS`); does not reset idle sleep timer |
 | **Firmware Revision** | **`Rev v3.4.5`** | Source: `hardware/armory_strap_button/PlatformIO/` |
-| **Mechanical CAD** | **`v3.11`** (`armoryclicker_v311_base.step` + `armoryclicker_v311_lid.step`) | `48.80 × 38.60 × 10.70 mm` pod (`69.20 mm` watch-lug span), `A2` `-Y` 45° corner snorkel |
+| **Mechanical CAD** | **`v3.13`** (`armoryclicker_v313_base.step` + `armoryclicker_v313_lid.step`) | `48.80 × 38.60 × 10.70 mm` pod (`69.20 mm` watch-lug span), `A2` `-Y` 45° corner snorkel |
 
 ---
 
@@ -67,7 +67,7 @@ Authoritative, permanent reference for **ArmoryClicker** — Dave Froriep's ches
 
 ---
 
-## 4. Firmware Audio & Gesture Pipeline (`Rev v3.2.5`)
+## 4. Firmware Audio & Gesture Pipeline (`Rev v3.4.5`)
 
 ### Gesture State Machine (`include/button_engine.h`, `ONE_BUTTON` default)
 - `DEBOUNCE_MS = 15` | `MULTI_TAP_WINDOW_MS = 280` | `LONG_PRESS_MS = 300`

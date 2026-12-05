@@ -1,4 +1,6 @@
-# Armory Fit — Complete Technical & Programmer Reference (`v0.57+`)
+# Armory Fit — Complete Technical & Programmer Reference (`v0.57+` Archive)
+
+> **ARCHIVE / DEEP LOOKUP ONLY (pre-`v0.120`):** Do not read upfront or maintain on routine changes. Live subsystem rules, locked invariants, and retired features live in `docs/context/*.md` and `C:\Users\davef\.gemini\config\skills\armory-fit\SKILL.md`.
 
 Authoritative engineering specification for **Armory Fit** (`N:\Documents\Antigravity\Strength and Conditioning`, `com.froriep.armoryfit`), Dave Froriep's native Android Capacitor Strength & Conditioning application.
 
