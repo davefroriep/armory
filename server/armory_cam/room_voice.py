@@ -2763,6 +2763,12 @@ class RoomVoiceService:
         self._last_commit_chime_mono: float = 0.0
         self._last_record_chime_mono: float = 0.0
         self._last_ready_chime_mono: float = 0.0
+        self._last_manual_wake_mono: float = 0.0
+        self._last_emitted_cmd_mono: float = 0.0
+        self._pending_ack_ev_id: int = 0
+        self._pending_ack_timer: threading.Timer | None = None
+        self._last_no_ack_alert_mono: float = 0.0
+        self._ack_timeout_sec: float = 3.2
         self._allow_hardware_audio = allow_hardware_audio
         self._house_audio_router = house_audio_router
         self._local_command_handler = local_command_handler
@@ -2968,6 +2974,7 @@ class RoomVoiceService:
         self._cancel_wake_duck_release_timer()
         self._release_wake_duck_sync()
         with self.lock:
+            self._cancel_pending_ack_timer_locked()
             self._started = False
             self._cond.notify_all()
         try:
@@ -3437,6 +3444,7 @@ class RoomVoiceService:
             self.armed_until_ms = now_ms + win_ms
             self._oww_awaiting_cmd = True
             self._armed_by_manual_wake = True
+            self._last_manual_wake_mono = time.monotonic()
             if self._started:
                 self._ensure_model_loading_locked()
             self._bump_status_locked()
@@ -3453,6 +3461,7 @@ class RoomVoiceService:
                     "transcript": arm_text,
                     "candidates": [arm_text],
                     "wakeWord": client_wake,
+                    "silentArm": True,
                 })
                 self.seq += 1
                 self._cond.notify_all()
@@ -3558,6 +3567,7 @@ class RoomVoiceService:
             self.armed_until_ms = now_ms + win_ms
             self._oww_awaiting_cmd = True
             self._armed_by_manual_wake = True
+            self._last_manual_wake_mono = time.monotonic()
             if self._started:
                 self._ensure_model_loading_locked()
             self._bump_status_locked()
@@ -3574,6 +3584,7 @@ class RoomVoiceService:
                     "transcript": arm_text,
                     "candidates": [arm_text],
                     "wakeWord": client_wake,
+                    "silentArm": True,
                 })
                 self.seq += 1
                 self._cond.notify_all()
@@ -3768,6 +3779,7 @@ class RoomVoiceService:
             self.armed_until_ms = now_ms + win_ms
             self._oww_awaiting_cmd = True
             self._armed_by_manual_wake = True
+            self._last_manual_wake_mono = time.monotonic()
             if self._started:
                 self._ensure_model_loading_locked()
             self._bump_status_locked()
@@ -3784,6 +3796,7 @@ class RoomVoiceService:
                     "transcript": arm_text,
                     "candidates": [arm_text],
                     "wakeWord": client_wake,
+                    "silentArm": True,
                 })
                 self.seq += 1
                 self._cond.notify_all()
@@ -4697,6 +4710,8 @@ class RoomVoiceService:
                 self.recent_transcripts.appendleft(entry)
 
                 if emitted:
+                    if has_command_tail(clean, wake) or was_armed or src_clean in ("armoryclicker_mic", "bt_button"):
+                        self._last_emitted_cmd_mono = time.monotonic()
                     evt = {
                         "type": "transcript",
                         "id": ev_id,
@@ -4755,6 +4770,8 @@ class RoomVoiceService:
                     elif not self._started:
                         self._release_wake_duck_sync()
                 else:
+                    if ctx_active and is_app_cmd and do_alert and not force_emit:
+                        self._schedule_ack_watchdog(ev_id, display_clean, entry)
                     self._schedule_wake_duck_release(2.2 if ctx_active else 0.5)
             else:
                 delivered = False
@@ -4793,6 +4810,54 @@ class RoomVoiceService:
         )
         return entry
 
+    def _cancel_pending_ack_timer_locked(self) -> None:
+        if self._pending_ack_timer is not None:
+            try:
+                self._pending_ack_timer.cancel()
+            except Exception:
+                pass
+            self._pending_ack_timer = None
+        self._pending_ack_ev_id = 0
+
+    def _schedule_ack_watchdog(self, ev_id: int, display_clean: str, entry: dict[str, Any]) -> None:
+        timeout_sec = max(0.05, float(getattr(self, "_ack_timeout_sec", 3.2)))
+        with self.lock:
+            self._cancel_pending_ack_timer_locked()
+            self._pending_ack_ev_id = ev_id
+
+            def _on_timeout() -> None:
+                speak_warn = False
+                with self.lock:
+                    if self._stop_event.is_set() or self._pending_ack_ev_id != ev_id or entry.get("ackText"):
+                        return
+                    self._pending_ack_ev_id = 0
+                    self._pending_ack_timer = None
+                    entry["ackText"] = "Phone didn't respond"
+                    now_mono = time.monotonic()
+                    if (
+                        self.cfg.speaker_readback
+                        and (self._last_no_ack_alert_mono <= 0.0 or (now_mono - self._last_no_ack_alert_mono) >= 10.0)
+                    ):
+                        self._last_no_ack_alert_mono = now_mono
+                        speak_warn = True
+                        if self._wake_duck_held:
+                            self._release_wake_duck_on_play_done = True
+                self._log_voice_event(
+                    "ack_timeout",
+                    {"evId": ev_id, "transcript": display_clean},
+                )
+                if speak_warn:
+                    self._extend_wake_duck(5.0)
+                    if not self.speak_confirmation("Phone didn't respond"):
+                        self._schedule_wake_duck_release(0.5)
+                    elif not self._started:
+                        self._release_wake_duck_sync()
+
+            t = threading.Timer(timeout_sec, _on_timeout)
+            t.daemon = True
+            self._pending_ack_timer = t
+            t.start()
+
     def inject_transcript(self, transcript: str) -> dict[str, Any]:
         """Inject a transcript directly into the SSE stream (for testing / dashboard probe)."""
         return self._emit_transcript(transcript, latency_ms=0, force_emit=True, source="inject")
@@ -4819,6 +4884,8 @@ class RoomVoiceService:
         keep_ducked_for_retry = False
         need_begin_duck = False
         with self.lock:
+            if armed is not True:
+                self._cancel_pending_ack_timer_locked()
             if is_warn_miss and self._didnt_catch_streak < 2:
                 self._didnt_catch_streak += 1
                 keep_ducked_for_retry = True
@@ -4837,13 +4904,25 @@ class RoomVoiceService:
                 elif armed is False:
                     self.armed_until_ms = 0
             if text and self.recent_transcripts:
+                cur_wake = self._effective_wake_word_locked()
                 for item in self.recent_transcripts:
                     if item.get("emitted") and not item.get("ackText"):
+                        if armed is True and has_command_tail(str(item.get("transcript") or ""), cur_wake):
+                            continue
                         item["ackText"] = str(text)
                         break
             do_readback = bool(self.cfg.speaker_readback and self.context_readback)
             override_mode = str(set_commit_mode or "").strip().lower()
             commit_mode = override_mode if override_mode in ("chime", "voice") else self.cfg.set_commit_mode
+            now_mono = time.monotonic()
+            allow_arm_chime = bool(
+                armed is True
+                and not self._armed_by_manual_wake
+                and not (self._using_oww_spotter() and self._wake_duck_held)
+                and not (self._last_manual_wake_mono > 0 and (now_mono - self._last_manual_wake_mono) < 30.0)
+                and not (self._last_emitted_cmd_mono > 0 and (now_mono - self._last_emitted_cmd_mono) < 15.0)
+                and self.armed_until_ms > now_ms
+            )
 
         if keep_ducked_for_retry:
             self._cancel_wake_duck_release_timer()
@@ -4894,8 +4973,8 @@ class RoomVoiceService:
                     spoke = self.speak_confirmation(clean_speech, speed=1.10)
             elif clean_speech:
                 spoke = self.speak_confirmation(clean_speech)
-            elif armed is True and not self._armed_by_manual_wake and not (self._using_oww_spotter() and self._wake_duck_held):
-                # Clicker/BT manual wakes already chimed in trigger_*; the phone's SSE arm ack must not chime again.
+            elif allow_arm_chime:
+                # Clicker/BT manual wakes already chimed in trigger_*; stale/late SSE arm acks must not double-chime.
                 self.play_ready_chime()
 
         if not keep_ducked_for_retry:

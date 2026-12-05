@@ -1,8 +1,8 @@
 import { buzz } from '../audio/audio';
 import { Emitter } from '../emitter';
 import {
-  ensureNativeVoicePermission, getNativeVoiceStatus, isNative, onNativeVoiceResult,
-  setNativeVoiceListening, speakNativeVoice, type NativeVoiceEvent,
+  ensureNativeVoicePermission, getNativeVoiceStatus, isNative, nativeHttpJson, onNativeRoomSse, onNativeVoiceResult,
+  setNativeRoomVoiceStream, setNativeVoiceListening, speakNativeVoice, type NativeVoiceEvent,
 } from '../native/service';
 import { getSettings, settingsChanged, updateSettings, type Settings } from '../store/settings';
 import { active } from './active';
@@ -192,6 +192,7 @@ class VoiceController {
   private roomRetryMs = 2000;
   private lastRoomEventId = 0;
   private lastRoomCfgSig = '';
+  private nativeRoomStreamActive = false;
   private shootoutListener: ((sample: AbMicSample) => void) | null = null;
   private abExecAtMs = 0;
   private abExecSource: NativeVoiceEvent['source'] | null = null;
@@ -230,6 +231,24 @@ class VoiceController {
     if (this.inited) return;
     this.inited = true;
     onNativeVoiceResult((ev) => this.handleEvent(ev));
+    if (isNative()) {
+      onNativeRoomSse((ev) => {
+        if (!ev.connected) {
+          this.roomOnline = false;
+          this.roomListening = false;
+          this.changed.emit();
+          return;
+        }
+        if (ev.frameJson) {
+          this.handleRoomSseFrame(ev.frameJson);
+          return;
+        }
+        this.roomOnline = true;
+        this.roomError = null;
+        void this.pushRoomContext(true);
+        this.changed.emit();
+      });
+    }
     lifts.changed.on(() => {
       this.syncCursorToSession();
       this.syncSessionFromSettings();
@@ -427,7 +446,21 @@ class VoiceController {
 
   async fetchAbSummary(): Promise<AbSummary | null> {
     const s = getSettings();
-    if (!s.gymCamEnabled || typeof fetch === 'undefined' || typeof AbortController === 'undefined') return null;
+    if (!s.gymCamEnabled) return null;
+    if (isNative()) {
+      const res = await nativeHttpJson({ url: `${this.roomBaseUrl()}/api/voice/ab`, method: 'GET', timeoutMs: 1800 });
+      if (!res?.ok || !res.body) return null;
+      try {
+        const d = JSON.parse(res.body) as { summary?: AbSummary; runs?: AbShootoutRun[] };
+        if (d.summary) this.abSummary = d.summary;
+        if (Array.isArray(d.runs)) this.abRuns = d.runs;
+        this.changed.emit();
+        return this.abSummary;
+      } catch {
+        return null;
+      }
+    }
+    if (typeof fetch === 'undefined' || typeof AbortController === 'undefined') return null;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 1800);
     try {
@@ -471,10 +504,27 @@ class VoiceController {
 
   ensureRoomConnected(): void {
     const s = getSettings();
+    const nativeMode = isNative();
     const want = (this.shootoutActive || ((s.voiceRoomEnabled || s.voiceAbCompare) && (this.liftScreenMounted || !!lifts.active)))
       && s.gymCamEnabled
-      && typeof EventSource !== 'undefined';
+      && (nativeMode || typeof EventSource !== 'undefined');
     if (!want) return;
+    if (nativeMode) {
+      const wake = (s.voiceWakeWord || 'armory').trim() || 'armory';
+      if (!this.nativeRoomStreamActive || !this.roomOnline) {
+        this.nativeRoomStreamActive = true;
+        void setNativeRoomVoiceStream({
+          enabled: true,
+          baseUrl: this.roomBaseUrl(),
+          wakeWord: wake,
+          afterId: this.lastRoomEventId,
+          reconnect: !this.roomOnline,
+        });
+      } else {
+        void this.pushRoomContext(true);
+      }
+      return;
+    }
     if (!this.roomEs || this.roomEs.readyState === 2) {
       if (this.roomRetryTimer) { clearTimeout(this.roomRetryTimer); this.roomRetryTimer = null; }
       this.openRoomEs();
@@ -484,6 +534,29 @@ class VoiceController {
   }
 
   reconnectRoom(): void {
+    if (isNative()) {
+      this.nativeRoomStreamActive = false;
+      this.lastRoomCfgSig = '';
+      this.roomOnline = false;
+      this.roomListening = false;
+      this.changed.emit();
+      const s = getSettings();
+      const want = (this.shootoutActive || ((s.voiceRoomEnabled || s.voiceAbCompare) && (this.liftScreenMounted || !!lifts.active)))
+        && s.gymCamEnabled;
+      if (want) {
+        const wake = (s.voiceWakeWord || 'armory').trim() || 'armory';
+        this.nativeRoomStreamActive = true;
+        this.lastRoomCfgSig = `${this.roomBaseUrl()}|${s.voiceWakeWord}|${s.voiceReadback}`;
+        void setNativeRoomVoiceStream({
+          enabled: true,
+          baseUrl: this.roomBaseUrl(),
+          wakeWord: wake,
+          afterId: this.lastRoomEventId,
+          reconnect: true,
+        });
+      }
+      return;
+    }
     this.closeRoomEs(false);
     this.roomRetryMs = 2000;
     this.syncRoomStream();
@@ -528,7 +601,37 @@ class VoiceController {
 
   async refreshRoomStatus(): Promise<void> {
     const s = getSettings();
-    if (!s.gymCamEnabled || typeof fetch === 'undefined' || typeof AbortController === 'undefined') {
+    if (!s.gymCamEnabled) {
+      this.roomOnline = false;
+      this.roomListening = false;
+      this.roomReady = false;
+      this.changed.emit();
+      return;
+    }
+    if (isNative()) {
+      try {
+        const res = await nativeHttpJson({ url: `${this.roomBaseUrl()}/api/voice/status`, method: 'GET', timeoutMs: 1500 });
+        if (!res?.ok || !res.body) throw new Error(res?.error || `HTTP ${res?.status ?? 0}`);
+        const d = JSON.parse(res.body) as {
+          ready?: boolean;
+          listening?: boolean;
+          device?: string;
+          error?: string | null;
+          setCommitMode?: string;
+          wakeWord?: string;
+          wakeEngine?: string;
+        };
+        this.applyRoomStatusPayload(d);
+      } catch {
+        this.roomOnline = false;
+        this.roomListening = false;
+        this.roomReady = false;
+      } finally {
+        this.changed.emit();
+      }
+      return;
+    }
+    if (typeof fetch === 'undefined' || typeof AbortController === 'undefined') {
       this.roomOnline = false;
       this.roomListening = false;
       this.roomReady = false;
@@ -558,6 +661,11 @@ class VoiceController {
       clearTimeout(timer);
       this.changed.emit();
     }
+  }
+
+  /** Receives a raw Room Mic SSE JSON frame (used by native RoomRelayBridge and tests). */
+  receiveRoomSseFrame(rawData: string): void {
+    this.handleRoomSseFrame(rawData);
   }
 
   /** Receives an external voice event (used by Room Mic SSE and tests). */
@@ -686,15 +794,38 @@ class VoiceController {
 
   private syncRoomStream(): void {
     const s = getSettings();
+    const nativeMode = isNative();
     const want = (this.shootoutActive || ((s.voiceRoomEnabled || s.voiceAbCompare) && (this.liftScreenMounted || !!lifts.active)))
       && s.gymCamEnabled
-      && typeof EventSource !== 'undefined';
+      && (nativeMode || typeof EventSource !== 'undefined');
     const cfgSig = `${this.roomBaseUrl()}|${s.voiceWakeWord}|${s.voiceReadback}`;
     if (!want) {
-      if (this.roomEs || this.roomRetryTimer || this.roomOnline || this.roomListening) {
+      if (nativeMode) {
+        if (this.nativeRoomStreamActive || this.roomOnline || this.roomListening) {
+          this.closeRoomEs(true);
+        }
+      } else if (this.roomEs || this.roomRetryTimer || this.roomOnline || this.roomListening) {
         this.closeRoomEs(true);
       }
       this.lastRoomCfgSig = '';
+      return;
+    }
+    if (nativeMode) {
+      const cfgChanged = this.lastRoomCfgSig !== '' && this.lastRoomCfgSig !== cfgSig;
+      this.lastRoomCfgSig = cfgSig;
+      const wake = (s.voiceWakeWord || 'armory').trim() || 'armory';
+      if (!this.nativeRoomStreamActive || cfgChanged) {
+        this.nativeRoomStreamActive = true;
+        void setNativeRoomVoiceStream({
+          enabled: true,
+          baseUrl: this.roomBaseUrl(),
+          wakeWord: wake,
+          afterId: this.lastRoomEventId,
+          reconnect: cfgChanged,
+        });
+      } else if (this.roomOnline) {
+        void this.pushRoomContext(true);
+      }
       return;
     }
     if (this.lastRoomCfgSig && this.lastRoomCfgSig !== cfgSig) {
@@ -706,6 +837,62 @@ class VoiceController {
       this.openRoomEs();
     } else if (this.roomEs?.readyState === 1) {
       void this.pushRoomContext(true);
+    }
+  }
+
+  private handleRoomSseFrame(rawData: string): void {
+    try {
+      const d = JSON.parse(rawData) as {
+        type?: string;
+        id?: number;
+        tsMs?: number;
+        transcript?: string;
+        candidates?: string[];
+        silentArm?: boolean;
+        ready?: boolean;
+        listening?: boolean;
+        device?: string;
+        error?: string | null;
+        setCommitMode?: string;
+        wakeWord?: string;
+        wakeEngine?: string;
+      };
+      if (d.type === 'status') {
+        this.applyRoomStatusPayload(d);
+        this.changed.emit();
+        return;
+      }
+      if (d.type === 'disarm') {
+        this.armedUntilMs = 0;
+        if (this.armTimer) {
+          clearTimeout(this.armTimer);
+          this.armTimer = null;
+        }
+        this.changed.emit();
+        return;
+      }
+      if (d.type === 'transcript' && d.transcript) {
+        const evId = Number(d.id || 0);
+        if (evId > 0) {
+          if (evId <= this.lastRoomEventId) return;
+          this.lastRoomEventId = evId;
+        }
+        if (d.silentArm) return;
+        const wakeHint = (d.wakeWord || this.activeWakeWord()).trim() || 'armory';
+        const tsMs = Number(d.tsMs || 0);
+        if (!hasCommandTailAfterWake(d.transcript, wakeHint, false) && tsMs > 0 && Date.now() - tsMs > 4000) {
+          return;
+        }
+        this.handleEvent({
+          transcript: d.transcript,
+          candidates: Array.isArray(d.candidates) ? d.candidates : [d.transcript],
+          isFinal: true,
+          source: 'room',
+          state: 'room',
+        });
+      }
+    } catch {
+      /* ignore malformed SSE frame */
     }
   }
 
@@ -726,51 +913,7 @@ class VoiceController {
       };
       es.onmessage = (msg) => {
         if (this.roomEs !== es) return;
-        try {
-          const d = JSON.parse(msg.data) as {
-            type?: string;
-            id?: number;
-            transcript?: string;
-            candidates?: string[];
-            ready?: boolean;
-            listening?: boolean;
-            device?: string;
-            error?: string | null;
-            setCommitMode?: string;
-            wakeWord?: string;
-            wakeEngine?: string;
-          };
-          if (d.type === 'status') {
-            this.applyRoomStatusPayload(d);
-            this.changed.emit();
-            return;
-          }
-          if (d.type === 'disarm') {
-            this.armedUntilMs = 0;
-            if (this.armTimer) {
-              clearTimeout(this.armTimer);
-              this.armTimer = null;
-            }
-            this.changed.emit();
-            return;
-          }
-          if (d.type === 'transcript' && d.transcript) {
-            const evId = Number(d.id || 0);
-            if (evId > 0) {
-              if (evId <= this.lastRoomEventId) return;
-              this.lastRoomEventId = evId;
-            }
-            this.handleEvent({
-              transcript: d.transcript,
-              candidates: Array.isArray(d.candidates) ? d.candidates : [d.transcript],
-              isFinal: true,
-              source: 'room',
-              state: 'room',
-            });
-          }
-        } catch {
-          /* ignore malformed SSE frame */
-        }
+        this.handleRoomSseFrame(msg.data);
       };
       es.onerror = () => {
         if (this.roomEs !== es) return;
@@ -801,6 +944,10 @@ class VoiceController {
       clearTimeout(this.roomRetryTimer);
       this.roomRetryTimer = null;
     }
+    if (this.nativeRoomStreamActive) {
+      this.nativeRoomStreamActive = false;
+      void setNativeRoomVoiceStream({ enabled: false });
+    }
     if (this.roomEs) {
       const old = this.roomEs;
       this.roomEs = null;
@@ -813,6 +960,20 @@ class VoiceController {
   }
 
   private async postRoomJson<T>(path: string, body: unknown, timeoutMs = 1500): Promise<T | null> {
+    if (isNative()) {
+      const res = await nativeHttpJson({
+        url: `${this.roomBaseUrl()}${path}`,
+        method: 'POST',
+        bodyJson: JSON.stringify(body),
+        timeoutMs,
+      });
+      if (!res?.ok || !res.body) return null;
+      try {
+        return JSON.parse(res.body) as T;
+      } catch {
+        return null;
+      }
+    }
     if (typeof fetch === 'undefined' || typeof AbortController === 'undefined') return null;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);

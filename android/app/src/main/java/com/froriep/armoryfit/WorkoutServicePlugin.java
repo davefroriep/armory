@@ -101,6 +101,7 @@ public class WorkoutServicePlugin extends Plugin {
         WorkoutMetronome.stop();
         VoiceRecognitionManager.stop();
         VoiceSpeaker.shutdown(getContext());
+        RoomRelayBridge.stopAll();
         LocalMediaServer.stop();
         if (instance == this) instance = null;
         super.handleOnDestroy();
@@ -109,6 +110,7 @@ public class WorkoutServicePlugin extends Plugin {
     static void setAppVisible(Context c, boolean visible) {
         WorkoutForegroundService.appVisible = visible;
         VoiceRecognitionManager.onAppVisibilityChanged(c, visible);
+        RoomRelayBridge.onAppVisibilityChanged(c, visible);
         WorkoutServicePlugin p = instance;
         if (visible && p != null && keepScreenOnWanted) {
             Activity act = p.getActivity();
@@ -157,6 +159,22 @@ public class WorkoutServicePlugin extends Plugin {
         ret.put("remainingMs", remainingMs);
         ret.put("totalSec", totalSec);
         p.notifyListeners("restSync", ret);
+    }
+
+    static void deliverRoomSseEvent(boolean connected, String frameJson, String error) {
+        WorkoutServicePlugin p = instance;
+        if (p == null) return;
+        JSObject ret = new JSObject();
+        ret.put("connected", connected);
+        if (frameJson != null) ret.put("frameJson", frameJson);
+        if (error != null) ret.put("error", error);
+        p.notifyListeners("roomSse", ret);
+    }
+
+    static void deliverRelayTick() {
+        WorkoutServicePlugin p = instance;
+        if (p == null) return;
+        p.notifyListeners("relayTick", new JSObject());
     }
 
     static void emitAppUpdateProgress(JSObject data) {
@@ -365,6 +383,40 @@ public class WorkoutServicePlugin extends Plugin {
         String text = call.getString("text", "");
         VoiceSpeaker.speak(getContext(), text);
         call.resolve();
+    }
+
+    @PluginMethod
+    public void setRoomVoiceStream(PluginCall call) {
+        boolean enabled = call.getBoolean("enabled", false);
+        String baseUrl = call.getString("baseUrl", "");
+        String wakeWord = call.getString("wakeWord", "armory");
+        long afterId = call.getDouble("afterId", 0.0).longValue();
+        boolean reconnect = call.getBoolean("reconnect", false);
+        RoomRelayBridge.setStream(getContext(), enabled, baseUrl, wakeWord, afterId, reconnect);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void setWallboardRelayActive(PluginCall call) {
+        boolean active = call.getBoolean("active", false);
+        RoomRelayBridge.setWallboardActive(getContext(), active);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void httpJson(PluginCall call) {
+        String url = call.getString("url", "");
+        String method = call.getString("method", "GET");
+        String bodyJson = call.getString("bodyJson", null);
+        int timeoutMs = call.getInt("timeoutMs", 5000);
+        RoomRelayBridge.httpJson(url, method, bodyJson, timeoutMs, (ok, status, body, error) -> {
+            JSObject ret = new JSObject();
+            ret.put("ok", ok);
+            ret.put("status", status);
+            ret.put("body", body != null ? body : "");
+            if (error != null) ret.put("error", error);
+            call.resolve(ret);
+        });
     }
 
     private static ArrayList<String> readBiasPhrases(PluginCall call) {
@@ -1311,6 +1363,7 @@ public class WorkoutServicePlugin extends Plugin {
         WorkoutMetronome.stop();
         VoiceRecognitionManager.stop();
         VoiceSpeaker.shutdown(getContext());
+        RoomRelayBridge.stopAll();
         LocalMediaServer.stop();
         Context appCtx = getContext().getApplicationContext();
         Activity act = getActivity();

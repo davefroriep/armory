@@ -33,11 +33,12 @@ public class WorkoutForegroundService extends Service {
     static final String ACTION_APP_VISIBILITY = "com.froriep.armoryfit.APP_VISIBILITY";
 
     private static final String TAG = "ArmoryWorkoutSvc";
-    private static final long STALE_WATCHDOG_MS = 15L * 60L * 1000L;
+    private static final long STALE_WATCHDOG_MS = 45L * 60L * 1000L;
     private static final long WATCHDOG_POLL_MS = 5L * 60L * 1000L;
 
     static volatile boolean appVisible = true;
     static volatile boolean running = false;
+    private static volatile WorkoutForegroundService activeInstance;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private PowerManager.WakeLock wakeLock;
@@ -104,6 +105,7 @@ public class WorkoutForegroundService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        activeInstance = this;
         running = true;
         WorkoutNotif.ensureChannel(this);
         overlay = new RestOverlay(this, new RestOverlay.Actions() {
@@ -262,6 +264,11 @@ public class WorkoutForegroundService extends Service {
         lastActivityElapsedMs = SystemClock.elapsedRealtime();
     }
 
+    static void touchActivityStatic() {
+        WorkoutForegroundService svc = activeInstance;
+        if (svc != null) svc.touchActivity();
+    }
+
     private void scheduleWatchdog() {
         handler.removeCallbacks(watchdogRunnable);
         if (workoutActive || restActive) {
@@ -329,6 +336,7 @@ public class WorkoutForegroundService extends Service {
 
     @Override
     public void onDestroy() {
+        if (activeInstance == this) activeInstance = null;
         running = false;
         restActive = false;
         workoutActive = false;

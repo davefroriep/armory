@@ -8,7 +8,7 @@ import {
   prevSetFor, removeExerciseAt, removeLastSet, resetSetToRx, secondsSinceLastSet, setPrimaryCam, supersetGroups, swapExercise,
   toggleAssignedCam, toggleDone,
 } from '../../lifts/logic';
-import { setKeepScreenOn } from '../../native/service';
+import { onNativeRelayTick, setKeepScreenOn } from '../../native/service';
 import { calendar } from '../../intervals/calendar';
 import { prescriptionFor, resolvePrescription } from '../../lifts/prescriptions';
 import { parseSlotKey } from '../../domain/plan';
@@ -61,7 +61,7 @@ function build(root: HTMLElement, id?: string): () => void {
   let dirty = false;
   let finishing = false;
   let dead = false;
-  let hold: { setId: string; endMs: number; timer: ReturnType<typeof setInterval> } | null = null;
+  let hold: { setId: string; endMs: number; timer: ReturnType<typeof setInterval>; tick: () => void } | null = null;
   let hits = new Map<string, { n: number; kg: number }>();
   const prevCache = new Map<string, SessionEx | null>();
   const prevOf = (se: SessionEx): SessionEx | null => {
@@ -117,7 +117,7 @@ function build(root: HTMLElement, id?: string): () => void {
     void setKeepScreenOn(true);
     const endMs = Date.now() + sec * 1000;
     const setId = set.id;
-    const timer = setInterval(() => {
+    const tick = (): void => {
       if (dead || !hold || hold.setId !== setId) return;
       if (Date.now() < hold.endMs) {
         paintHoldBtn(setId);
@@ -131,8 +131,9 @@ function build(root: HTMLElement, id?: string): () => void {
         const curRow = curCard.querySelector<HTMLElement>(`.srow[data-sid="${setId}"]`) ?? row;
         logSet(curCard, curRow, false);
       }
-    }, 250);
-    hold = { setId, endMs, timer };
+    };
+    const timer = setInterval(tick, 250);
+    hold = { setId, endMs, timer, tick };
     setWallboardHoldState({ exUid: se.uid, setId, label: exOf(se.exId).name, endMs, totalSec: sec });
     paintHoldBtn(setId);
     save();
@@ -412,6 +413,7 @@ function build(root: HTMLElement, id?: string): () => void {
     (bar.querySelector('.rb-fill') as HTMLElement).style.width = `${Math.max(0, Math.min(100, (1 - left / r.totalSec) * 100))}%`;
   };
   const offTick = active.tick.on(() => { paintClock(); paintRest(); });
+  const offRelayTick = onNativeRelayTick(() => { hold?.tick(); });
   const offRest = active.restChanged.on(paintRest);
   const offChips = wireChips(root, { resume: false });
   const offCfg = liftSettingsChanged.on(() => { if (!dead) paint(); });
@@ -1958,7 +1960,7 @@ function build(root: HTMLElement, id?: string): () => void {
     stopHold();
     document.removeEventListener('visibilitychange', onVisKeepAwake);
     window.visualViewport?.removeEventListener('resize', onVvResize);
-    offTick(); offRest(); offChips(); offCfg(); offStore(); offVoice(); offCam(); offClipSaved(); offClipDiscarded(); offAppSet();
+    offTick(); offRelayTick(); offRest(); offChips(); offCfg(); offStore(); offVoice(); offCam(); offClipSaved(); offClipDiscarded(); offAppSet();
     if (!edit) {
       voice.holdStarter = null;
       voice.finishTrigger = null;

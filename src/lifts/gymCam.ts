@@ -1,5 +1,5 @@
 import { Emitter } from '../emitter';
-import { getNativeNetworkInfo, type NativeNetworkInfo } from '../native/service';
+import { getNativeNetworkInfo, isNative, nativeHttpJson, type NativeNetworkInfo } from '../native/service';
 import { getSettings, updateSettings } from '../store/settings';
 import { DEFAULT_FALLBACK_CAM, camsForExercise, normalizeCamList, resolveTrackPolicy } from './logic';
 import { lifts } from './store';
@@ -550,6 +550,20 @@ class GymCamController {
   }
 
   private async postJson<T>(path: string, body: unknown, timeoutMs = 6000): Promise<T | null> {
+    if (isNative()) {
+      const res = await nativeHttpJson({
+        url: `${this.baseUrl()}${path}`,
+        method: 'POST',
+        bodyJson: JSON.stringify(body),
+        timeoutMs,
+      });
+      if (!res?.ok || !res.body) return null;
+      try {
+        return JSON.parse(res.body) as T;
+      } catch {
+        return null;
+      }
+    }
     if (typeof fetch === 'undefined' || typeof AbortController === 'undefined') return null;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);

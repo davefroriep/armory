@@ -5,6 +5,7 @@ import { active } from '../lifts/active';
 import { gymCam } from '../lifts/gymCam';
 import { lifts } from '../lifts/store';
 import { voice } from '../lifts/voice';
+import { isNative, nativeHttpJson, onNativeRelayTick, setNativeWallboardRelayActive } from '../native/service';
 import { getSettings, settingsChanged } from '../store/settings';
 import { isWallboardWorkoutActive } from './snapshot';
 import {
@@ -82,6 +83,9 @@ class WallboardController {
       }
     });
     settingsChanged.on(immediate);
+    onNativeRelayTick(() => {
+      if (this.relayWasActive) this.schedulePush(false);
+    });
 
     void refreshWallboardCardioCache();
     this.schedulePush(true);
@@ -102,7 +106,7 @@ class WallboardController {
     }
     this.setRelayOnline(res.ok);
     try {
-      const data = (await res.json()) as { ok?: boolean; adb?: { ok?: boolean; message?: string } };
+      const data = (res.text ? JSON.parse(res.text) : {}) as { ok?: boolean; adb?: { ok?: boolean; message?: string } };
       const adbOk = data?.adb?.ok;
       return {
         ok: typeof adbOk === 'boolean' ? adbOk : res.ok,
@@ -126,7 +130,7 @@ class WallboardController {
     }
     this.setRelayOnline(res.ok);
     try {
-      const data = (await res.json()) as { ok?: boolean; adb?: { ok?: boolean; message?: string } };
+      const data = (res.text ? JSON.parse(res.text) : {}) as { ok?: boolean; adb?: { ok?: boolean; message?: string } };
       const adbOk = data?.adb?.ok;
       return {
         ok: typeof adbOk === 'boolean' ? adbOk : res.ok,
@@ -156,17 +160,33 @@ class WallboardController {
     this.changed.emit();
   }
 
-  private async postRelayJson(path: string, body: unknown, timeoutMs: number): Promise<Response | null> {
+  private async postRelayJson(
+    path: string,
+    body: unknown,
+    timeoutMs: number,
+  ): Promise<{ ok: boolean; status: number; text: string } | null> {
+    if (isNative()) {
+      const res = await nativeHttpJson({
+        url: `${this.relayBaseUrl()}${path}`,
+        method: 'POST',
+        bodyJson: JSON.stringify(body),
+        timeoutMs,
+      });
+      if (!res || res.status <= 0) return null;
+      return { ok: res.ok, status: res.status, text: res.body };
+    }
     if (typeof fetch === 'undefined' || typeof AbortController === 'undefined') return null;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      return await fetch(`${this.relayBaseUrl()}${path}`, {
+      const res = await fetch(`${this.relayBaseUrl()}${path}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
         signal: ctrl.signal,
       });
+      const text = await res.text().catch(() => '');
+      return { ok: res.ok, status: res.status, text };
     } catch {
       return null;
     } finally {
@@ -265,12 +285,13 @@ class WallboardController {
 
     const json = JSON.stringify(next);
     const s = getSettings();
-    if (s.wallboardRelayEnabled && typeof fetch !== 'undefined' && typeof AbortController !== 'undefined') {
+    if (s.wallboardRelayEnabled && (isNative() || (typeof fetch !== 'undefined' && typeof AbortController !== 'undefined'))) {
       const activeNow = isWallboardWorkoutActive(next) || !!next.replay;
       if (activeNow && !this.relayWasActive) {
         this.relayWasActive = true;
         this.relayBackoffUntil = 0;
         this.startHeartbeat();
+        void setNativeWallboardRelayActive(true);
         void this.syncRelayHtml();
         this.lastRelayJson = json;
         this.lastRelayPushMs = now;
@@ -284,6 +305,7 @@ class WallboardController {
         this.relayWasActive = false;
         this.lastStandbySig = '';
         this.stopHeartbeat();
+        void setNativeWallboardRelayActive(false);
         void this.pushRelaySleep(next, next.mode === 'standby' ? 'workout_finished' : 'workout_paused', 30);
       } else if (next.mode === 'standby' && next.standby) {
         const sig = JSON.stringify({
@@ -304,6 +326,7 @@ class WallboardController {
       this.relayWasActive = false;
       this.lastStandbySig = '';
       this.stopHeartbeat();
+      void setNativeWallboardRelayActive(false);
     }
   }
 }

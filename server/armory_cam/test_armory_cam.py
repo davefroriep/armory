@@ -12590,6 +12590,78 @@ class ArmoryCamTests(unittest.TestCase):
                 svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_stale_manual_wake_arm_ack_no_double_chime_and_no_acktext_overwrite(self) -> None:
+        from unittest import mock
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_voice_nochime_"))
+        try:
+            v = ac.RoomVoiceService(
+                config=ac.RoomVoiceConfig(wake_word="hey jarvis", speaker_readback=True),
+                allow_hardware_audio=False,
+                root_dir=tmp,
+            )
+            v.set_context(active=True, readback=True)
+            with v.lock:
+                v.sse_clients = 1
+            chimes = [0]
+            with mock.patch.object(v, "play_ready_chime", side_effect=lambda: (chimes.__setitem__(0, chimes[0] + 1), True)[1]):
+                v.trigger_manual_wake(source="armoryclicker")
+                self.assertEqual(chimes[0], 1)
+                self.assertTrue(v._events[-1].get("silentArm"))
+
+                # Command arrives & emits transcript ("225 for 10") -> clears _armed_by_manual_wake
+                entry = v._emit_transcript("Hey Jarvis, 225 for 10.", latency_ms=250, from_oww=True, source="armoryclicker_mic")
+                self.assertTrue(entry["emitted"])
+
+                # Delayed stale "armed: true" ack arrives later from phone
+                v.handle_ack(
+                    armed=True,
+                    kind="info",
+                    text='Listening… say weight & reps or "check"',
+                    speech="",
+                )
+                # Must NOT chime a second time, and must NOT overwrite ackText on "225 for 10"
+                self.assertEqual(chimes[0], 1)
+                self.assertEqual(v.recent_transcripts[0]["ackText"], "")
+                v.stop()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_unacked_command_watchdog_speaks_and_cancels_on_ack(self) -> None:
+        from unittest import mock
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_voice_ack_to_"))
+        try:
+            spoken: list[str] = []
+            v = ac.RoomVoiceService(
+                config=ac.RoomVoiceConfig(wake_word="hey jarvis", speaker_readback=True),
+                speak_fn=lambda txt: (spoken.append(txt), True)[1],
+                allow_hardware_audio=False,
+                root_dir=tmp,
+            )
+            v._ack_timeout_sec = 0.08
+            v.set_context(active=True, readback=True)
+            with v.lock:
+                v.sse_clients = 1
+
+            # 1. Timely ack cancels watchdog -> zero warning spoken
+            with mock.patch.object(v, "play_ready_chime", return_value=True):
+                v._emit_transcript("Hey Jarvis, 225 for 10.", latency_ms=100, from_oww=True, source="armoryclicker_mic")
+            v.handle_ack(armed=False, kind="ok", text="✓ 225 lb × 10", speech="225 for 10, got it")
+            time.sleep(0.15)
+            self.assertNotIn("Phone didn't respond", spoken)
+
+            # 2. Unacked workout command -> fires "Phone didn't respond"
+            e2 = v._emit_transcript("Hey Jarvis, 235 for 8.", latency_ms=100, from_oww=True, source="armoryclicker_mic")
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline and "Phone didn't respond" not in spoken:
+                time.sleep(0.02)
+            self.assertIn("Phone didn't respond", spoken)
+            self.assertEqual(e2["ackText"], "Phone didn't respond")
+            v.stop()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

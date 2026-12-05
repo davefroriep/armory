@@ -116,6 +116,19 @@ export interface NativeNetworkInfo {
   ipv4s: string[];
 }
 
+export interface NativeRoomSseEvent {
+  connected: boolean;
+  frameJson?: string;
+  error?: string;
+}
+
+export interface NativeHttpJsonResult {
+  ok: boolean;
+  status: number;
+  body: string;
+  error?: string;
+}
+
 interface WorkoutServicePlugin {
   start(o: { title: string; text: string; startMs?: number; wavBase64?: string }): Promise<void>;
   update(o: { title: string; text: string; startMs?: number }): Promise<void>;
@@ -127,6 +140,8 @@ interface WorkoutServicePlugin {
   openAppSettings(): Promise<void>;
   addListener(event: 'restSync', cb: (ev: NativeRestEvent) => void): Promise<PluginListenerHandle>;
   addListener(event: 'voiceResult', cb: (ev: NativeVoiceEvent) => void): Promise<PluginListenerHandle>;
+  addListener(event: 'roomSse', cb: (ev: NativeRoomSseEvent) => void): Promise<PluginListenerHandle>;
+  addListener(event: 'relayTick', cb: () => void): Promise<PluginListenerHandle>;
   addListener(event: 'appUpdateProgress', cb: (ev: AppUpdateProgressEvent) => void): Promise<PluginListenerHandle>;
   addListener(event: 'appUpdateState', cb: (ev: AppUpdateStateEvent) => void): Promise<PluginListenerHandle>;
   setKeepScreenOn(o: { on: boolean }): Promise<void>;
@@ -135,6 +150,9 @@ interface WorkoutServicePlugin {
   getVoiceStatus(): Promise<NativeVoiceStatus>;
   ensureVoicePermission(): Promise<{ granted: boolean }>;
   speakVoice(o: { text: string }): Promise<void>;
+  setRoomVoiceStream(o: { enabled: boolean; baseUrl?: string; wakeWord?: string; afterId?: number; reconnect?: boolean }): Promise<void>;
+  setWallboardRelayActive(o: { active: boolean }): Promise<void>;
+  httpJson(o: { url: string; method?: 'GET' | 'POST'; bodyJson?: string; timeoutMs?: number }): Promise<NativeHttpJsonResult>;
   launchVideoCamera(): Promise<{ opened: boolean }>;
   recordVideo(): Promise<PickedNativeVideo>;
   listDeviceVideos(o: { limit?: number }): Promise<DeviceVideoListResult>;
@@ -386,6 +404,61 @@ export async function getNativeNetworkInfo(): Promise<NativeNetworkInfo | null> 
   if (!plugin) return null;
   try { return await plugin.getNetworkInfo(); }
   catch { return null; }
+}
+
+export async function setNativeRoomVoiceStream(o: {
+  enabled: boolean;
+  baseUrl?: string;
+  wakeWord?: string;
+  afterId?: number;
+  reconnect?: boolean;
+}): Promise<void> {
+  if (!plugin) return;
+  try { await plugin.setRoomVoiceStream(o); } catch { /* ignore */ }
+}
+
+export function onNativeRoomSse(cb: (ev: NativeRoomSseEvent) => void): () => void {
+  if (!plugin) return () => {};
+  let handle: PluginListenerHandle | null = null;
+  let dead = false;
+  void plugin.addListener('roomSse', cb).then((h) => {
+    if (dead) void h.remove();
+    else handle = h;
+  }).catch(() => {});
+  return () => {
+    dead = true;
+    if (handle) void handle.remove();
+  };
+}
+
+export async function setNativeWallboardRelayActive(active: boolean): Promise<void> {
+  if (!plugin) return;
+  try { await plugin.setWallboardRelayActive({ active }); } catch { /* ignore */ }
+}
+
+export function onNativeRelayTick(cb: () => void): () => void {
+  if (!plugin) return () => {};
+  let handle: PluginListenerHandle | null = null;
+  let dead = false;
+  void plugin.addListener('relayTick', cb).then((h) => {
+    if (dead) void h.remove();
+    else handle = h;
+  }).catch(() => {});
+  return () => {
+    dead = true;
+    if (handle) void handle.remove();
+  };
+}
+
+export async function nativeHttpJson(o: {
+  url: string;
+  method?: 'GET' | 'POST';
+  bodyJson?: string;
+  timeoutMs?: number;
+}): Promise<NativeHttpJsonResult | null> {
+  if (!plugin) return null;
+  try { return await plugin.httpJson(o); }
+  catch (e) { return { ok: false, status: 0, body: '', error: (e as Error).message }; }
 }
 
 export function onNativeAppUpdateState(cb: (ev: AppUpdateStateEvent) => void): () => void {

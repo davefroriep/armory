@@ -31,6 +31,11 @@ vi.mock('../src/native/service', () => ({
   onNativeVoiceResult: vi.fn(() => () => {}),
   setNativeVoiceListening: vi.fn(async () => ({ listening: false, granted: false, available: false })),
   speakNativeVoice: vi.fn(async (text: string) => { mockState.speakCalls.push(text); }),
+  setNativeRoomVoiceStream: vi.fn(async () => {}),
+  onNativeRoomSse: vi.fn(() => () => {}),
+  setNativeWallboardRelayActive: vi.fn(async () => {}),
+  onNativeRelayTick: vi.fn(() => () => {}),
+  nativeHttpJson: vi.fn(async () => null),
 }));
 
 vi.mock('../src/lifts/store', async () => {
@@ -814,6 +819,61 @@ describe('VoiceController room source relay', () => {
       expect(sess.exs[0].sets[1].r).toBe(10);
       expect(ackBodies).toHaveLength(2);
       expect(ackBodies[1].speech).toMatch(new RegExp(`^For 10, (${SET_CONFIRM_TAGS.join('|')})$`));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('suppresses silentArm and stale lone-wake SSE frames while processing fresh command transcripts', async () => {
+    const sess = makeBenchSession('sess_sse_guard');
+    mockState.activeSess = sess;
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ ok: true, spoke: true }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      // 1. silentArm: true from clicker/manual wake must NOT arm or post /api/voice/ack
+      voice.receiveRoomSseFrame(JSON.stringify({
+        type: 'transcript',
+        id: 9001,
+        tsMs: Date.now(),
+        transcript: 'Hey Jarvis',
+        candidates: ['Hey Jarvis'],
+        wakeWord: 'hey jarvis',
+        silentArm: true,
+      }));
+      await new Promise((r) => setTimeout(r, 15));
+      expect(voice.isArmed()).toBe(false);
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // 2. Stale lone-wake frame (>4s old) must NOT arm or post /api/voice/ack
+      voice.receiveRoomSseFrame(JSON.stringify({
+        type: 'transcript',
+        id: 9002,
+        tsMs: Date.now() - 10_000,
+        transcript: 'Hey Jarvis',
+        candidates: ['Hey Jarvis'],
+        wakeWord: 'hey jarvis',
+      }));
+      await new Promise((r) => setTimeout(r, 15));
+      expect(voice.isArmed()).toBe(false);
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // 3. Real command transcript still logs set & posts /api/voice/ack
+      voice.receiveRoomSseFrame(JSON.stringify({
+        type: 'transcript',
+        id: 9003,
+        tsMs: Date.now(),
+        transcript: 'Armory, 225 for 10',
+        candidates: ['Armory, 225 for 10'],
+        wakeWord: 'armory',
+      }));
+      await new Promise((r) => setTimeout(r, 15));
+      expect(sess.exs[0].sets[0].done).toBe(true);
+      expect(Math.round((sess.exs[0].sets[0].w ?? 0) / KG_PER_LB)).toBe(225);
+      expect(sess.exs[0].sets[0].r).toBe(10);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     } finally {
       vi.unstubAllGlobals();
     }
