@@ -3,7 +3,7 @@
 ## Active Reality
 - **Assault AirBike Elite:** `AssaultBike` XIAO ESP32-C6 (`192.168.1.240` / `AssaultBike.local`), 5 Hz BLE NUS (`6E400001-...`) + passive FTMS, calibrated `ratio = 11.1100` (FTP `182 W` / `50.6 RPM`, Z2 `~131 W`, Z5 `218–252 W`).
 - **Polar H10:** Primary 1 Hz HR strap (`0x180D / 0x2A37`, Dual-BLE) for Strength, Cardio, and Outdoor Ruck (`v0.118` GPS TCX + route).
-- **Spin & Treadmill:** Bowflex C7 + `SS2K_Tuner` ESP32-WROOM (calibration pending, target MyWhoosh Z2 `128–130 W @ 82–88 RPM`, MyWhoosh reconciles via `fetchActivities`); Horizon T101 (`Horizon T101 Pod` ESP32-C6 planned for Galloway HUD + indoor ruck); Pixel 10 Pro XL Spigen handlebar dock CAD in progress.
+- **Spin & Treadmill:** Bowflex C7 + `SS2K_Tuner` ESP32-WROOM (calibration pending, target MyWhoosh Z2 `128–130 W @ 82–88 RPM`, MyWhoosh reconciles via `fetchActivities`); Horizon T101 (`Horizon T101 Pod` XIAO ESP32-C6 at `192.168.1.9` / `Treadmill-C6-Pod.local`, live in Armory Fit via FTMS `0x2ACD` + RSC `0x2A53`, calibrated `speed_scale = 1.0525`, `47.36 mm` eff Ø, `116"` / `2946 mm` belt, `incline_scale = 1.000` true physical grade); Pixel 10 Pro XL Spigen handlebar dock CAD in progress.
 
 ## Locked Preferences & Invariants
 - Removing Samsung Watch during Strength lifting is preferred (Polar H10 1 Hz beats Watch 1-min CSV).

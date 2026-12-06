@@ -41,26 +41,50 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
         : '';
 
       const avgCad = samples.length ? Math.round(samples.reduce((a, x) => a + x.cad, 0) / samples.length) : 0;
-      const distMi = samples.length ? (samples[samples.length - 1].dist / 1609.344) : 0;
+      const distM = m.distanceM ?? (samples.length ? samples[samples.length - 1].dist : 0);
+      const distMi = distM / 1609.344;
       const avgW = Math.round(m.avgW);
       const maxW = Math.round(m.maxW);
       const avgHr = Math.round(m.avgHr);
       const maxHr = Math.round(m.maxHr);
       const kj = Math.round(m.kj);
-      const statCards: [string, string][] = [
-        ['TIME', hms(m.seconds)],
-        avgW > 0 ? ['AVG W', `${avgW} W`] : ['CADENCE', avgCad ? `${avgCad} rpm` : '--'],
-        maxW > 0 ? ['MAX W', `${maxW} W`] : ['WORK', kj > 0 ? `${kj} kJ` : '--'],
-        avgHr > 0 ? ['AVG HR', `${avgHr}`] : ['MAX HR', maxHr ? `${maxHr}` : '--'],
-      ];
-      if (avgW > 0 && kj > 0) statCards.push(['WORK', `${kj} kJ`]);
-      if (distMi >= 0.05) statCards.push(['DIST', `${distMi.toFixed(2)} mi`]);
+      const lastKcal = samples.length ? Math.round(samples[samples.length - 1].kcal) : 0;
+      let statCards: [string, string][];
+      if (m.equipment === 'treadmill') {
+        const avgMph = m.seconds > 0 && distM > 0 ? (distM / m.seconds) * 2.236936 : 0;
+        const incSamps = samples.filter((x) => x.inc !== undefined);
+        const avgInc = incSamps.length ? incSamps.reduce((a, x) => a + (x.inc ?? 0), 0) / incSamps.length : 0;
+        statCards = [
+          ['TIME', hms(m.seconds)],
+          ['DIST', `${distMi.toFixed(2)} mi`],
+          ['AVG MPH', avgMph > 0 ? `${avgMph.toFixed(1)} mph` : '--'],
+          ['PACE /MI', fmtPace(paceSecPerMile(m.seconds, distM))],
+          ['AVG INCLINE', `${avgInc.toFixed(1)}%`],
+          ['AVG HR', avgHr > 0 ? `${avgHr}` : '--'],
+          ['MAX HR', maxHr > 0 ? `${maxHr}` : '--'],
+          ['CAL', lastKcal > 0 ? `${lastKcal}` : '--'],
+        ];
+      } else {
+        statCards = [
+          ['TIME', hms(m.seconds)],
+          avgW > 0 ? ['AVG W', `${avgW} W`] : ['CADENCE', avgCad ? `${avgCad} rpm` : '--'],
+          maxW > 0 ? ['MAX W', `${maxW} W`] : ['WORK', kj > 0 ? `${kj} kJ` : '--'],
+          avgHr > 0 ? ['AVG HR', `${avgHr}`] : ['MAX HR', maxHr ? `${maxHr}` : '--'],
+        ];
+        if (avgW > 0 && kj > 0) statCards.push(['WORK', `${kj} kJ`]);
+        if (distMi >= 0.05) statCards.push(['DIST', `${distMi.toFixed(2)} mi`]);
+        const route = m.programId === 'ruck' ? routeFromSamples(samples, 300) : [];
+        if (route.length >= 2 && distMi >= 0.05) statCards.push(['PACE /MI', fmtPace(paceSecPerMile(m.seconds, distMi * 1609.344))]);
+      }
       const route = m.programId === 'ruck' ? routeFromSamples(samples, 300) : [];
-      if (route.length >= 2 && distMi >= 0.05) statCards.push(['PACE /MI', fmtPace(paceSecPerMile(m.seconds, distMi * 1609.344))]);
       const routeHtml = route.length >= 2 ? `<section class="card route-card"><div class="card-h"><span>ROUTE</span></div>${routeSvg(route, 340, 220)}</section>` : '';
 
       const prof = bodyProfile(settings);
-      const kcal = m.programId === 'ruck' && prof && samples.length ? kcalFromSamples(samples, prof) : null;
+      const kcal = m.programId === 'ruck' && prof && samples.length
+        ? kcalFromSamples(samples, prof)
+        : m.equipment === 'treadmill' && lastKcal > 0
+          ? lastKcal
+          : null;
       shareModel = samples.length
         ? buildCardioShareModel({
             meta: m,
@@ -76,7 +100,7 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
         ? `<div class="status ok">✓ Synced to Intervals.icu${m.rpe ? ` · ${esc(rpeLabel(m.rpe))} (RPE ${m.rpe})` : ''}${m.activityId ? ` · <a class="link" target="_blank" rel="noopener" href="https://intervals.icu/activities/${esc(m.activityId)}">Open ↗</a>` : ''}</div>`
         : `<div class="status warn">Saved on this phone.${m.lastError ? ` ${esc(m.lastError)}` : ''} <button class="btn sm" data-act="retry">Retry upload</button></div>`;
 
-      const backTo = m.programId === 'ruck' ? '#/calendar' : m.equipment === 'strength' ? '#/strength/history' : (m.equipment === 'airbike' || m.equipment === 'spin') ? `#/${m.equipment}` : '#/';
+      const backTo = m.programId === 'ruck' ? '#/calendar' : m.equipment === 'strength' ? '#/strength/history' : (m.equipment === 'airbike' || m.equipment === 'spin' || m.equipment === 'treadmill') ? `#/${m.equipment}` : '#/';
       const titleLbl = m.programId === 'ruck' ? 'Ruck' : EQUIPMENT_LABEL[m.equipment];
       const detailsHtml = `<section class="stats${statCards.length === 4 ? ' four' : ''}">${statCards.map(([l, v]) => `<div><small>${l}</small><b>${esc(v)}</b></div>`).join('')}</section>
         ${m.notes ? `<section class="card"><div class="card-h"><span>SPLITS &amp; RECOVERY</span></div><p class="note-p">${esc(m.notes)}</p></section>` : ''}
@@ -169,7 +193,7 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
         return;
       }
       if (act === 'del') {
-        const backTo = m.programId === 'ruck' ? '#/calendar' : m.equipment === 'strength' ? '#/strength/history' : (m.equipment === 'airbike' || m.equipment === 'spin') ? `#/${m.equipment}` : '#/';
+        const backTo = m.programId === 'ruck' ? '#/calendar' : m.equipment === 'strength' ? '#/strength/history' : (m.equipment === 'airbike' || m.equipment === 'spin' || m.equipment === 'treadmill') ? `#/${m.equipment}` : '#/';
         if (await confirmSheet('Delete workout?', 'Removes this workout and its 1 Hz samples from your phone. Any Intervals.icu copy stays.', 'Delete', true)) {
           await discard(id);
           if (dead) return;

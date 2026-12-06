@@ -983,8 +983,8 @@ function mountCardioShell(app) {
     + '<span class="cw-g-needle" id="cwGNeedle"></span>'
     + '</div></div>'
     + '<div class="cw-metrics2" id="cwMetrics2">'
-    + '<div class="cw-tile w" id="cwTileW"><small>POWER</small><b id="cwW">0</b><em id="cwWSub">watts</em></div>'
-    + '<div class="cw-tile cad" id="cwTileCad"><small>CADENCE</small><b id="cwCad">0</b><em id="cwCadSub">rpm</em></div>'
+    + '<div class="cw-tile w" id="cwTileW"><small id="cwWLbl">POWER</small><b id="cwW">0</b><em id="cwWSub">watts</em></div>'
+    + '<div class="cw-tile cad" id="cwTileCad"><small id="cwCadLbl">CADENCE</small><b id="cwCad">0</b><em id="cwCadSub">rpm</em></div>'
     + '</div></section>'
     + '<div class="cw-side">'
     + '<section class="card cw-hr"><div><div class="kicker">HEART RATE</div>'
@@ -1014,8 +1014,8 @@ function mountCardioShell(app) {
     pacer: q('cwPacer'), cue: q('cwCue'), gauge: q('cwGauge'),
     gZone: q('cwGZone'), gHiZone: q('cwGHiZone'), gLo: q('cwGLo'), gLoLbl: q('cwGLoLbl'),
     gHi: q('cwGHi'), gHiLbl: q('cwGHiLbl'), gNeedle: q('cwGNeedle'),
-    metrics2: q('cwMetrics2'), tileW: q('cwTileW'), w: q('cwW'), wSub: q('cwWSub'),
-    tileCad: q('cwTileCad'), cad: q('cwCad'), cadSub: q('cwCadSub'),
+    metrics2: q('cwMetrics2'), tileW: q('cwTileW'), wLbl: q('cwWLbl'), w: q('cwW'), wSub: q('cwWSub'),
+    tileCad: q('cwTileCad'), cadLbl: q('cwCadLbl'), cad: q('cwCad'), cadSub: q('cwCadSub'),
     hr: q('cwHr'), hrZone: q('cwHrZone'), hrSub: q('cwHrSub'), gateBadge: q('cwGateBadge'),
     ctx: q('cwCtx'), ctxKicker: q('cwCtxKicker'), ctxBody: q('cwCtxBody'),
     zones: q('cwZones'), zBar: [q('cwZb1'), q('cwZb2'), q('cwZb3'), q('cwZb4'), q('cwZb5')], zLegs: q('cwZLegs'),
@@ -1149,14 +1149,28 @@ function patchCardioDom(st, nowStr, badgesHtml, hr, hrColor) {
   }
 
   const isHrOnly = k.equipment === 'hr';
+  const isTread = k.equipment === 'treadmill';
   c.metrics2.hidden = isHrOnly;
   if (!isHrOnly) {
-    c.w.textContent = String(Math.round(k.watts || 0));
-    c.wSub.textContent = k.powerSub || (k.targetWatts ? 'target ' + k.targetWatts + ' W' : 'watts');
-    c.tileW.setAttribute('data-level', k.cueLevel === 'bad' ? 'bad' : 'idle');
-    c.cad.textContent = String(Math.round(k.rpm || 0));
-    c.cadSub.textContent = k.cadSub || (k.targetRpm ? 'target ' + Math.round(k.targetRpm) + ' rpm' : 'rpm');
-    c.tileCad.setAttribute('data-level', k.cueLevel || 'idle');
+    if (isTread) {
+      c.wLbl.textContent = 'SPEED';
+      c.w.textContent = Number(k.speedMph || 0).toFixed(1);
+      c.wSub.textContent = k.powerSub || 'mph';
+      c.tileW.setAttribute('data-level', k.cueLevel || 'idle');
+      c.cadLbl.textContent = 'INCLINE';
+      c.cad.textContent = Number(k.inclinePct || 0).toFixed(1) + '%';
+      c.cadSub.textContent = k.cadSub || 'grade';
+      c.tileCad.setAttribute('data-level', 'idle');
+    } else {
+      c.wLbl.textContent = 'POWER';
+      c.w.textContent = String(Math.round(k.watts || 0));
+      c.wSub.textContent = k.powerSub || (k.targetWatts ? 'target ' + k.targetWatts + ' W' : 'watts');
+      c.tileW.setAttribute('data-level', k.cueLevel === 'bad' ? 'bad' : 'idle');
+      c.cadLbl.textContent = 'CADENCE';
+      c.cad.textContent = String(Math.round(k.rpm || 0));
+      c.cadSub.textContent = k.cadSub || (k.targetRpm ? 'target ' + Math.round(k.targetRpm) + ' rpm' : 'rpm');
+      c.tileCad.setAttribute('data-level', k.cueLevel || 'idle');
+    }
   }
 
   const hasLiveHr = !!(hr.fresh && hr.bpm);
@@ -1235,6 +1249,14 @@ function patchCardioDom(st, nowStr, badgesHtml, hr, hrColor) {
     c.sL[2].textContent = 'MAX HR'; c.sV[2].textContent = k.maxHr ? String(k.maxHr) : '--';
     c.sL[3].textContent = 'DIST MI'; c.sV[3].textContent = (k.distMi ?? 0).toFixed(2);
     c.sL[4].textContent = 'Z4+Z5 HR'; c.sV[4].textContent = mmss(z45);
+  } else if (isTread) {
+    c.sL[0].textContent = 'ELAPSED'; c.sV[0].textContent = mmss(k.elapsedSec);
+    c.sL[1].textContent = k.remainingSec != null ? 'LEFT' : 'PACE /MI';
+    c.sV[1].textContent = k.remainingSec != null ? mmss(k.remainingSec) : (k.paceText || '--:--');
+    c.sL[2].textContent = 'AVG MPH'; c.sV[2].textContent = Number(k.avgMph || 0).toFixed(1);
+    c.sL[3].textContent = 'KCAL'; c.sV[3].textContent = String(Math.round(k.kcal || 0));
+    c.sL[4].textContent = k.zone === 'Z5' ? 'Z5 BANK' : 'DIST MI';
+    c.sV[4].textContent = k.zone === 'Z5' ? mmss(k.z5Sec || 0) : (k.distMi ?? 0).toFixed(2);
   } else {
     c.sL[0].textContent = 'ELAPSED'; c.sV[0].textContent = mmss(k.elapsedSec);
     c.sL[1].textContent = k.remainingSec != null ? 'LEFT' : 'MAX W';

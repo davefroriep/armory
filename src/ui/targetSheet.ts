@@ -1,5 +1,6 @@
 import { wattsForRpm } from '../domain/airbikeCurve';
 import { recoveryLimitBpm } from '../domain/gate';
+import { fmtPace } from '../domain/gps';
 import {
   PHASE_COLOR, applyProgramTarget, clampProgramTarget, defaultProgramTarget, effectiveProgramTarget,
   fmtDur, fmtRpm, formatProgramTarget, summarizeProgramPhases, totalSeconds, workSeconds, type Program,
@@ -30,9 +31,11 @@ export interface ProgramTargetSheetOpts {
 export function openProgramTargetsSheet(opts: ProgramTargetSheetOpts): () => void {
   const { baseProgram, mode, guest = false } = opts;
   const eq = baseProgram.equipment ?? 'airbike';
+  const isTread = eq === 'treadmill' || baseProgram.segments.some((g) => g.mph != null);
   const isSpin = eq === 'spin' || baseProgram.segments.some((g) => g.watts != null);
-  const unit = isSpin ? 'W' : 'RPM';
-  const steps = isSpin ? [-25, -5, 5, 25] : [-5, -1, 1, 5];
+  const unit = isTread ? 'mph' : isSpin ? 'W' : 'RPM';
+  const steps = isTread ? [-0.5, -0.1, 0.1, 0.5] : isSpin ? [-25, -5, 5, 25] : [-5, -1, 1, 5];
+  const fmtVal = (v: number) => (isTread ? v.toFixed(1) : String(v));
   const canAdjust = defaultProgramTarget(baseProgram) != null && (baseProgram.zone === 'Z5' || baseProgram.zone === 'Z2');
   const refSeg = baseProgram.segments.find((g) => (g.kind === 'work' || g.kind === 'steady') && !g.allOut);
 
@@ -98,25 +101,27 @@ export function openProgramTargetsSheet(opts: ProgramTargetSheetOpts): () => voi
 
     if (canAdjust && val != null && savedTarget != null) {
       const valEl = el.querySelector<HTMLElement>('#tgtVal')!;
-      valEl.innerHTML = isSpin
-        ? `<b>${val} W</b><small>~${fmtRpm(refSeg?.rpm ?? 85)} RPM</small>`
-        : `<b>${val} RPM</b><small>${Math.round(wattsForRpm(val))} W</small>`;
+      valEl.innerHTML = isTread
+        ? `<b>${val.toFixed(1)} mph</b><small>${fmtPace(3600 / val)} /mi</small>`
+        : isSpin
+          ? `<b>${val} W</b><small>~${fmtRpm(refSeg?.rpm ?? 85)} RPM</small>`
+          : `<b>${val} RPM</b><small>${Math.round(wattsForRpm(val))} W</small>`;
 
-      const delta = val - savedTarget;
+      const delta = isTread ? Math.round((val - savedTarget) * 10) / 10 : val - savedTarget;
       const deltaEl = el.querySelector<HTMLElement>('#tgtDelta')!;
       if (guest) {
         deltaEl.textContent = delta === 0
           ? `Matching Dave's target (${formatProgramTarget(baseProgram, savedTarget)})`
-          : `${delta > 0 ? '+' : '−'}${Math.abs(delta)} ${unit} vs Dave's ${savedTarget} ${unit}`;
+          : `${delta > 0 ? '+' : '−'}${fmtVal(Math.abs(delta))} ${unit} vs Dave's ${fmtVal(savedTarget)} ${unit}`;
       } else {
         deltaEl.textContent = delta === 0
           ? `Saved default · ${formatProgramTarget(baseProgram, savedTarget)}`
-          : `${delta > 0 ? '+' : '−'}${Math.abs(delta)} ${unit} vs saved ${savedTarget} ${unit}`;
+          : `${delta > 0 ? '+' : '−'}${fmtVal(Math.abs(delta))} ${unit} vs saved ${fmtVal(savedTarget)} ${unit}`;
       }
       deltaEl.classList.toggle('mod', delta !== 0);
 
       const rstBtn = el.querySelector<HTMLButtonElement>('#tgtReset')!;
-      rstBtn.textContent = `Reset to saved (${savedTarget} ${unit})`;
+      rstBtn.textContent = `Reset to saved (${fmtVal(savedTarget)} ${unit})`;
       rstBtn.disabled = val === savedTarget;
     }
 
@@ -129,20 +134,20 @@ export function openProgramTargetsSheet(opts: ProgramTargetSheetOpts): () => voi
         actsEl.innerHTML = `<button class="btn primary big" type="button" data-tact="close">Done</button>`;
       } else if (guest) {
         actsEl.innerHTML = changedFromCurrent
-          ? `<button class="btn primary big" type="button" data-tact="apply">Apply target (${val} ${unit})</button>
+          ? `<button class="btn primary big" type="button" data-tact="apply">Apply target (${fmtVal(val)} ${unit})</button>
              <button class="btn big" type="button" data-tact="close">Cancel</button>`
           : `<button class="btn primary big" type="button" data-tact="close">Done</button>`;
       } else if (changedFromCurrent || changedFromSaved) {
-        actsEl.innerHTML = `<button class="btn primary big" type="button" data-tact="apply">Apply for this workout (${val} ${unit})</button>
-          ${changedFromSaved ? `<button class="btn big" type="button" data-tact="save">Save ${val} ${unit} as default</button>` : ''}
+        actsEl.innerHTML = `<button class="btn primary big" type="button" data-tact="apply">Apply for this workout (${fmtVal(val)} ${unit})</button>
+          ${changedFromSaved ? `<button class="btn big" type="button" data-tact="save">Save ${fmtVal(val)} ${unit} as default</button>` : ''}
           <button class="btn big" type="button" data-tact="close">Cancel</button>`;
       } else {
         actsEl.innerHTML = `<button class="btn primary big" type="button" data-tact="close">Done</button>`;
       }
     } else {
-      const startLbl = changedFromSaved && val != null ? `Start at ${val} ${unit} (today only)` : 'Start workout';
+      const startLbl = changedFromSaved && val != null ? `Start at ${fmtVal(val)} ${unit} (today only)` : 'Start workout';
       actsEl.innerHTML = `<button class="btn primary big" type="button" data-tact="start">${esc(startLbl)}</button>
-        ${canAdjust && changedFromSaved && val != null ? `<button class="btn big" type="button" data-tact="save">Save ${val} ${unit} as default</button>` : ''}
+        ${canAdjust && changedFromSaved && val != null ? `<button class="btn big" type="button" data-tact="save">Save ${fmtVal(val)} ${unit} as default</button>` : ''}
         <button class="btn big" type="button" data-tact="close">Close</button>`;
     }
   };

@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { bpmForRpm, rpmForWatts, wattsForRpm } from '../src/domain/airbikeCurve';
 import {
-  PROGRAMS, SPIN_PROGRAMS, applyProgramTarget, defaultProgramTarget, effectiveProgramTarget,
-  evaluateCardioProgression, fmtRpm, programById, resolveProgram, scaleSpinTargetsForFtp,
+  PROGRAMS, SPIN_PROGRAMS, TREADMILL_PROGRAMS, applyProgramTarget, defaultProgramTarget, effectiveProgramTarget,
+  evaluateCardioProgression, formatProgramTarget, fmtRpm, programById, resolveProgram, scaleSpinTargetsForFtp,
   summarizeProgramPhases, targetWatts, totalSeconds, workSeconds,
 } from '../src/domain/programs';
 import { locate } from '../src/domain/timeline';
@@ -13,7 +13,7 @@ import { arrange, moveProgram, restoreOrder, toggleHidden } from '../src/domain/
 import { repNote, repStats } from '../src/domain/reps';
 import {
   computeGaugeModel, cueFor, hrCue, isRampUpTransition, pacerDecision,
-  rampCueFor, rampWattsCueFor, wattsCueFor, type PacerConfig,
+  rampCueFor, rampSpeedCueFor, rampWattsCueFor, speedCueFor, wattsCueFor, type PacerConfig,
 } from '../src/domain/pacer';
 import { buildTcx } from '../src/domain/tcx';
 
@@ -614,5 +614,61 @@ describe('summarizeProgramPhases (Targets & Setpoints sheet)', () => {
       ['EASY SPIN', '3 × 3:00', '105 W · ~80 RPM', false],
       ['COOL-DOWN', '3:00', '95 W · ~78 RPM', false],
     ]);
+  });
+});
+
+describe('Horizon T101 Treadmill programs, cues & Running TCX', () => {
+  it('defines Galloway, Incline Z2, Ruck Climb, Norwegian 4x4, and Free Run programs', () => {
+    expect(TREADMILL_PROGRAMS.every((p) => p.equipment === 'treadmill')).toBe(true);
+    expect(new Set(TREADMILL_PROGRAMS.map((p) => p.id)).size).toBe(TREADMILL_PROGRAMS.length);
+    expect(totalSeconds(programById('tread-galloway-30-90')!)).toBe(20 * 60);
+    expect(totalSeconds(programById('tread-galloway-30-60')!)).toBe(28 * 60);
+    expect(totalSeconds(programById('tread-galloway-15')!)).toBe(15 * 60);
+    expect(totalSeconds(programById('tread-incline-z2')!)).toBe(45 * 60);
+    expect(totalSeconds(programById('tread-ruck-climb')!)).toBe(30 * 60);
+    expect(totalSeconds(programById('tread-n4x4')!)).toBe(33 * 60);
+
+    const g = programById('tread-galloway-30-90')!;
+    expect(defaultProgramTarget(g)).toBe(5.0);
+    expect(formatProgramTarget(g, 5.0)).toBe('5.0 mph · 12:00/mi');
+    const bumped = applyProgramTarget(g, 5.4);
+    expect(bumped.segments.find((s) => s.kind === 'work')!.mph).toBe(5.4);
+    expect(bumped.segments.find((s) => s.kind === 'rest')!.mph).toBe(3.2);
+  });
+
+  it('speedCueFor, rampSpeedCueFor & computeGaugeModel track MPH targets', () => {
+    const walk = { kind: 'rest' as const, label: 'WALK', seconds: 90, rpm: null, mph: 3.2, incline: 1.0 };
+    const jog = { kind: 'work' as const, label: 'JOG', seconds: 30, rpm: null, mph: 5.0, incline: 1.0 };
+    expect(speedCueFor(jog, 0)).toMatchObject({ level: 'warn', text: 'START BELT (5.0 MPH)' });
+    expect(speedCueFor(jog, 5.0)).toMatchObject({ level: 'ok', text: 'PACE ON TARGET' });
+    expect(speedCueFor(jog, 4.6)).toMatchObject({ level: 'warn' });
+    expect(speedCueFor(jog, 5.6)).toMatchObject({ level: 'bad' });
+    expect(isRampUpTransition(walk, jog)).toBe(true);
+    expect(rampSpeedCueFor(walk, jog, 4.0)).toMatchObject({ level: 'ok', text: 'SPEEDING UP → 5.0 MPH' });
+    const gSteady = computeGaugeModel(jog, walk, 0, 0, false, 5.0);
+    expect(gSteady.off).toBe(false);
+    expect(gSteady.needlePct).toBeCloseTo(50, 1);
+    const gRamp = computeGaugeModel(walk, jog, 0, 0, true, 4.1);
+    expect(gRamp.ramp).toBe(true);
+    expect(gRamp.loLabel).toBe('3.2');
+    expect(gRamp.hiLabel).toBe('5.0');
+  });
+
+  it('builds valid Running TCX XML with Speed and half-cycle RunCadence', () => {
+    const tcx = buildTcx({
+      startEpochMs: Date.UTC(2026, 11, 5, 19, 0, 0),
+      seconds: 60,
+      kj: 0,
+      kcal: 18,
+      kind: 'run',
+      samples: [
+        { t: 0, w: 0, cad: 170, hr: 132, dist: 2.2, spd: 8.05, inc: 1.0 },
+      ],
+    }, 'Treadmill Galloway 30s/90s (20m)');
+    expect(tcx).toContain('<Activity Sport="Running">');
+    expect(tcx).toContain('<Calories>18</Calories>');
+    expect(tcx).toContain('<DistanceMeters>2.2</DistanceMeters>');
+    expect(tcx).toContain('<ns3:Speed>2.236</ns3:Speed>');
+    expect(tcx).toContain('<ns3:RunCadence>85</ns3:RunCadence>');
   });
 });

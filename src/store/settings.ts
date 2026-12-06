@@ -40,7 +40,11 @@ export interface Settings {
   spinProgramOrder: string[];
   /** Hidden Spin Bike programs; null = never customised (library defaults). */
   spinProgramHidden: string[] | null;
-  /** Direct per-program work targets (whole RPM for AirBike, watts for Spin ERG). */
+  /** Treadmill program order (ids). Programs not listed follow in library order. */
+  treadmillProgramOrder: string[];
+  /** Hidden Treadmill programs; null = never customised (library defaults). */
+  treadmillProgramHidden: string[] | null;
+  /** Direct per-program work targets (whole RPM for AirBike, watts for Spin ERG, mph for Treadmill). */
   programTargets: Record<string, number>;
   metroEnabled: boolean;
   metroMode: MetroMode;
@@ -126,6 +130,8 @@ export const DEFAULTS: Settings = {
   programHidden: null,
   spinProgramOrder: [],
   spinProgramHidden: null,
+  treadmillProgramOrder: [],
+  treadmillProgramHidden: null,
   programTargets: {},
   metroEnabled: true,
   metroMode: 'transitions',
@@ -198,7 +204,7 @@ function sanitizeProgramTargets(raw: unknown): Record<string, number> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const out: Record<string, number> = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (typeof v === 'number' && Number.isFinite(v) && v > 0) out[k] = Math.round(v);
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) out[k] = Math.round(v * 10) / 10;
   }
   return out;
 }

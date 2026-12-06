@@ -26,9 +26,15 @@ export function intensityColor(pct: number, allOut = false): string {
   return '#ef4444'; // Z6+ anaerobic
 }
 
-/** Height and colour for one block of a program, from its (already FTP-resolved) target wattage. */
+/** Height and colour for one block of a program, from its (already FTP-resolved) target wattage or treadmill pace/grade. */
 export function profileBar(seg: Segment, ftp: number): ProfileBar {
   if (seg.allOut) return { pct: ALL_OUT_PCT, h: 1, color: intensityColor(ALL_OUT_PCT, true) };
+  if (seg.mph != null) {
+    const eff = seg.mph + Math.max(0, seg.incline ?? 0) * 0.25;
+    const pct = (eff / 6.5) * 100;
+    const h = Math.min(1, Math.max(PROFILE_MIN_H, pct / PROFILE_MAX_PCT));
+    return { pct, h, color: intensityColor(pct) };
+  }
   const w = targetWatts(seg);
   const pct = w == null || ftp <= 0 ? 0 : (w / ftp) * 100;
   const h = Math.min(1, Math.max(PROFILE_MIN_H, pct / PROFILE_MAX_PCT));

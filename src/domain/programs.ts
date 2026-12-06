@@ -1,4 +1,5 @@
 import { rpmForWatts, wattsForRpm } from './airbikeCurve';
+import { fmtPace } from './gps';
 
 export const BASE_FTP = 182;
 
@@ -19,6 +20,10 @@ export interface Segment {
   rpm: number | null;
   /** Direct ERG wattage target (used by Bowflex C7 / SS2K Spin; null/undefined = derive from AirBike RPM curve). */
   watts?: number | null;
+  /** Target belt speed in MPH (used by Horizon T101 Treadmill). */
+  mph?: number | null;
+  /** Target incline in % grade (used by Horizon T101 Treadmill). */
+  incline?: number | null;
   /** All-out effort: `rpm` is a minimum, not a corridor. */
   allOut?: boolean;
   /**
@@ -53,7 +58,7 @@ export interface Program {
   group: ProgramGroup | 'free';
   zone: 'Z2' | 'Z5' | null;
   /** Owning machine (defaults to `'airbike'` for existing programs). */
-  equipment?: 'airbike' | 'spin';
+  equipment?: 'airbike' | 'spin' | 'treadmill';
   segments: Segment[];
   goal?: GoalSpec;
   /** Pace used by the metronome when the program has no segment targets (free ride / goals). */
@@ -249,17 +254,118 @@ export const SPIN_PROGRAMS: Program[] = [
   },
 ];
 
-export const programsForEquipment = (eq: 'airbike' | 'spin'): Program[] => (eq === 'spin' ? SPIN_PROGRAMS : PROGRAMS);
+function gallowaySegments(
+  wuSec: number,
+  reps: number,
+  jogMph: number,
+  walkMph: number,
+  walkSec: number,
+  inclinePct: number,
+  cdSec: number,
+): Segment[] {
+  const out: Segment[] = [s('warmup', 'WARM-UP', wuSec, null, { mph: 3.0, incline: inclinePct })];
+  for (let i = 1; i <= reps; i++) {
+    out.push(s('work', 'JOG', 30, null, { mph: jogMph, incline: inclinePct, tag: `REP ${i}/${reps}` }));
+    out.push(s('rest', 'WALK', walkSec, null, { mph: walkMph, incline: inclinePct, tag: `REP ${i}/${reps}` }));
+  }
+  out.push(s('cooldown', 'COOL-DOWN', cdSec, null, { mph: 2.5, incline: 0 }));
+  return out;
+}
+
+function treadRepeats(
+  n: number,
+  workSec: number,
+  workMph: number,
+  workInc: number,
+  restSec: number,
+  restMph: number,
+  restInc: number,
+  gateMaxSec: number,
+): Segment[] {
+  const out: Segment[] = [s('warmup', 'WARM-UP', 300, null, { mph: 3.2, incline: 1.0 })];
+  for (let i = 1; i <= n; i++) {
+    out.push(s('work', 'WORK', workSec, null, { mph: workMph, incline: workInc, tag: `REP ${i}/${n}` }));
+    out.push(i < n
+      ? s('rest', 'EASY WALK', restSec, null, { mph: restMph, incline: restInc, tag: `REP ${i}/${n}`, gate: { minSec: restSec, maxSec: gateMaxSec } })
+      : s('cooldown', 'COOL-DOWN', restSec, null, { mph: restMph, incline: restInc }));
+  }
+  return out;
+}
+
+/**
+ * Calibrated Horizon T101 Treadmill library (real-ground speed & physical grade).
+ */
+export const TREADMILL_PROGRAMS: Program[] = [
+  {
+    id: 'tread-galloway-30-90', name: 'Galloway 30s/90s (20m)', intervalsName: 'Treadmill Galloway 30s/90s (20m)',
+    group: 'z2', zone: 'Z2', equipment: 'treadmill',
+    blurb: 'Run-walk durability · 8 × (30s jog @ 5.0 mph / 90s walk @ 3.2 mph) · 1.0% incline.',
+    segments: gallowaySegments(180, 8, 5.0, 3.2, 90, 1.0, 60),
+  },
+  {
+    id: 'tread-galloway-30-60', name: 'Galloway 30s/60s (28m)', intervalsName: 'Treadmill Galloway 30s/60s (28m)',
+    group: 'z2', zone: 'Z2', equipment: 'treadmill',
+    blurb: 'Disney 10K build · 15 × (30s jog @ 5.2 mph / 60s walk @ 3.2 mph) · 1.0% incline.',
+    segments: gallowaySegments(180, 15, 5.2, 3.2, 60, 1.0, 150),
+  },
+  {
+    id: 'tread-galloway-15', name: 'Galloway Shakeout (15m)', intervalsName: 'Treadmill Galloway Shakeout (15m)',
+    group: 'z2', zone: 'Z2', equipment: 'treadmill',
+    blurb: 'Easy aerobic flush · 8 × (30s jog @ 5.0 mph / 60s walk @ 3.2 mph) · 0.5% incline.',
+    segments: gallowaySegments(120, 8, 5.0, 3.2, 60, 0.5, 60),
+  },
+  {
+    id: 'tread-incline-z2', name: 'Zone 2 Incline Walk (45m)', intervalsName: 'Treadmill Z2 Incline Walk (45m)',
+    group: 'z2', zone: 'Z2', equipment: 'treadmill',
+    blurb: 'Zero-impact aerobic base · 35m @ 3.2 mph · 6.0% incline + 5m WU/CD.',
+    segments: [
+      s('warmup', 'WARM-UP', 300, null, { mph: 3.0, incline: 2.0 }),
+      s('steady', 'INCLINE Z2', 2100, null, { mph: 3.2, incline: 6.0 }),
+      s('cooldown', 'COOL-DOWN', 300, null, { mph: 2.5, incline: 0 }),
+    ],
+  },
+  {
+    id: 'tread-ruck-climb', name: 'Indoor Ruck Climb (30m)', intervalsName: 'Treadmill Indoor Ruck Climb (30m)',
+    group: 'z2', zone: 'Z2', equipment: 'treadmill',
+    blurb: 'Tough Ruck prep · 24m @ 3.0 mph · 8.0% grade + 3m WU/CD.',
+    segments: [
+      s('warmup', 'WARM-UP', 180, null, { mph: 2.8, incline: 2.0 }),
+      s('steady', 'RUCK CLIMB', 1440, null, { mph: 3.0, incline: 8.0 }),
+      s('cooldown', 'COOL-DOWN', 180, null, { mph: 2.5, incline: 0 }),
+    ],
+  },
+  {
+    id: 'tread-n4x4', name: 'Norwegian 4×4 Run', intervalsName: 'Treadmill Z5 — Norwegian 4×4',
+    group: 'z5', zone: 'Z5', equipment: 'treadmill',
+    blurb: 'NTNU CERG · 4 × 4:00 @ 6.0 mph (2.0%) / 3:00 walk @ 3.0 mph.',
+    segments: treadRepeats(4, 240, 6.0, 2.0, 180, 3.0, 1.0, 300),
+  },
+  {
+    id: 'tread-free', name: 'Free Run / Walk', intervalsName: 'Treadmill Free Run',
+    group: 'free', zone: null, equipment: 'treadmill',
+    blurb: 'No program. Walk, jog or ruck at your own pace and record.',
+    segments: [],
+  },
+];
+
+export const programsForEquipment = (eq: 'airbike' | 'spin' | 'treadmill'): Program[] =>
+  eq === 'spin' ? SPIN_PROGRAMS : eq === 'treadmill' ? TREADMILL_PROGRAMS : PROGRAMS;
 
 export function defaultProgramTarget(p: Program): number | null {
   const ref = p.segments.find((g) => (g.kind === 'work' || g.kind === 'steady') && !g.allOut);
   if (!ref) return null;
+  if (ref.mph != null) return Math.round(ref.mph * 10) / 10;
   if (ref.watts != null) return Math.round(ref.watts);
   if (ref.rpm != null) return Math.round(ref.rpm);
   return null;
 }
 
 export function clampProgramTarget(p: Program, value: number): number {
+  const isTread = p.equipment === 'treadmill' || p.segments.some((g) => g.mph != null);
+  if (isTread) {
+    const rounded = Math.round(value * 10) / 10;
+    return Math.max(1.0, Math.min(12.0, rounded));
+  }
   const isSpin = p.equipment === 'spin' || p.segments.some((g) => g.watts != null);
   const rounded = Math.round(value);
   return isSpin ? Math.max(50, Math.min(550, rounded)) : Math.max(30, Math.min(85, rounded));
@@ -280,6 +386,7 @@ export function applyProgramTarget(p: Program, target: number | null | undefined
     ...p,
     segments: p.segments.map((g) => {
       if ((g.kind !== 'work' && g.kind !== 'steady') || g.allOut) return g;
+      if (g.mph != null) return { ...g, mph: val };
       if (g.watts != null) return { ...g, watts: val };
       if (g.rpm != null) return { ...g, rpm: val };
       return g;
@@ -288,6 +395,11 @@ export function applyProgramTarget(p: Program, target: number | null | undefined
 }
 
 export function formatProgramTarget(p: Program, target: number): string {
+  const isTread = p.equipment === 'treadmill' || p.segments.some((g) => g.mph != null);
+  if (isTread) {
+    const v = Math.round(target * 10) / 10;
+    return `${v.toFixed(1)} mph · ${fmtPace(3600 / v)}/mi`;
+  }
   const isSpin = p.equipment === 'spin' || p.segments.some((g) => g.watts != null);
   const rounded = Math.round(target);
   return isSpin ? `${rounded} W` : `${rounded} RPM (${Math.round(wattsForRpm(rounded))} W)`;
@@ -332,9 +444,10 @@ export function evaluateCardioProgression(args: {
   const { program: p, storedTarget, sessionTarget, elapsedSec, totalPlannedSec, z5Seconds, maxHr, hrMax, rpe } = args;
   if (p.zone !== 'Z5' && p.zone !== 'Z2') return null;
   if (defaultProgramTarget(p) == null || totalPlannedSec <= 0 || elapsedSec < totalPlannedSec * 0.5) return null;
+  const isTread = p.equipment === 'treadmill' || p.segments.some((g) => g.mph != null);
   const isSpin = p.equipment === 'spin' || p.segments.some((g) => g.watts != null);
-  const step = isSpin ? 5 : 1;
-  const unit = isSpin ? 'W' : 'RPM';
+  const step = isTread ? 0.2 : isSpin ? 5 : 1;
+  const unit = isTread ? 'mph' : isSpin ? 'W' : 'RPM';
   const currentLabel = formatProgramTarget(p, storedTarget);
 
   if (sessionTarget !== storedTarget) {
@@ -353,13 +466,14 @@ export function evaluateCardioProgression(args: {
   }
 
   if (p.zone === 'Z5' && elapsedSec >= totalPlannedSec * 0.8 && maxHr > 0 && hrMax > 0) {
-    const cap = isSpin ? 450 : 68;
-    const floor = isSpin ? 100 : 42;
+    const cap = isTread ? 10.0 : isSpin ? 450 : 68;
+    const floor = isTread ? 2.0 : isSpin ? 100 : 42;
+    const roundT = (v: number) => (isTread ? Math.round(v * 10) / 10 : v);
     const underCooked =
       (rpe <= 6 && (z5Seconds < 210 || maxHr < Math.round(hrMax * 0.92)))
       || (rpe <= 7 && z5Seconds < 120 && maxHr < Math.round(hrMax * 0.91));
     if (underCooked) {
-      const nextTarget = Math.min(cap, storedTarget + step);
+      const nextTarget = Math.min(cap, roundT(storedTarget + step));
       if (nextTarget > storedTarget) {
         const nextLabel = formatProgramTarget(p, nextTarget);
         return {
@@ -377,7 +491,7 @@ export function evaluateCardioProgression(args: {
 
     const redlined = rpe >= 9 && (rpe === 10 || maxHr >= Math.round(hrMax * 0.97));
     if (redlined) {
-      const nextTarget = Math.max(floor, storedTarget - step);
+      const nextTarget = Math.max(floor, roundT(storedTarget - step));
       if (nextTarget < storedTarget) {
         const nextLabel = formatProgramTarget(p, nextTarget);
         return {
@@ -442,7 +556,9 @@ export function resolveProgram(
 }
 
 export const programById = (id: string | null | undefined): Program | undefined =>
-  PROGRAMS.find((p) => p.id === id) ?? SPIN_PROGRAMS.find((p) => p.id === id);
+  PROGRAMS.find((p) => p.id === id)
+  ?? SPIN_PROGRAMS.find((p) => p.id === id)
+  ?? TREADMILL_PROGRAMS.find((p) => p.id === id);
 
 export const totalSeconds = (p: Program): number => p.segments.reduce((a, g) => a + g.seconds, 0);
 export const workSeconds = (p: Program): number =>
@@ -477,7 +593,7 @@ export function summarizeProgramPhases(p: Program, opts?: { hrGated?: boolean })
   const byKey = new Map<string, ProgramPhaseSummary>();
   for (const g of p.segments) {
     const gateMax = hrGated && g.gate ? g.gate.maxSec : null;
-    const key = [g.kind, g.label, g.seconds, g.rpm ?? '', g.watts ?? '', g.allOut ? '1' : '0', gateMax ?? ''].join('|');
+    const key = [g.kind, g.label, g.seconds, g.rpm ?? '', g.watts ?? '', g.mph ?? '', g.incline ?? '', g.allOut ? '1' : '0', gateMax ?? ''].join('|');
     const existing = byKey.get(key);
     if (existing) {
       existing.count += 1;
@@ -508,6 +624,9 @@ function formatPhaseDuration(count: number, seconds: number, gateMaxSec: number 
 }
 
 function formatPhaseTarget(g: Segment): string {
+  if (g.mph != null) {
+    return `${g.mph.toFixed(1)} mph${g.incline != null ? ` · ${g.incline.toFixed(1)}%` : ''}`;
+  }
   if (g.watts != null) {
     return `${Math.round(g.watts)} W${g.rpm != null ? ` · ~${fmtRpm(g.rpm)} RPM` : ''}`;
   }

@@ -35,13 +35,15 @@ function lazyScreen(load: () => Promise<Screen>): Screen {
   };
 }
 
-const lazyCardio = (eq: 'airbike' | 'spin'): Screen => (r, a, q) =>
+const lazyCardio = (eq: 'airbike' | 'spin' | 'treadmill'): Screen => (r, a, q) =>
   lazyScreen(
     a[0] === 'p'
       ? () => import('./ui/hud').then((m): Screen => (rt, ar, qu) => m.hudScreen(rt, ar.slice(1), qu))
       : a[0] === 'w'
         ? () => import('./ui/cardioWorkout').then((m): Screen => (rt, ar) => m.cardioWorkoutScreen(rt, ar.slice(1)))
-        : () => import('./ui/equipment').then((m): Screen => (rt) => (eq === 'airbike' ? m.airbikeScreen(rt) : m.spinScreen(rt))),
+        : () => import('./ui/equipment').then((m): Screen => (rt) => (
+            eq === 'airbike' ? m.airbikeScreen(rt) : eq === 'spin' ? m.spinScreen(rt) : m.treadmillScreen(rt)
+          )),
   )(r, a, q);
 
 const routes: Record<string, Screen> = {
@@ -51,7 +53,7 @@ const routes: Record<string, Screen> = {
   review: lazyScreen(() => import('./ui/review').then((m) => m.reviewScreen)),
   airbike: lazyCardio('airbike'),
   spin: lazyCardio('spin'),
-  treadmill: lazyScreen(() => import('./ui/equipment').then((m) => m.stubScreen('treadmill'))),
+  treadmill: lazyCardio('treadmill'),
   strength: lazyScreen(() => import('./ui/lifts').then((m) => m.liftsScreen)),
   settings: lazyScreen(() => import('./ui/settings').then((m) => m.settingsScreen)),
   wallboard: lazyScreen(() => import('./ui/wallboardPreview').then((m) => m.wallboardPreviewScreen)),
@@ -114,8 +116,8 @@ function route(): void {
   cleanup?.();
   document.querySelectorAll<HTMLElement>('.lmodal, [data-exit-sheet]').forEach((m) => m.dispatchEvent(new CustomEvent('armory:dismiss')));
   syncModalInert();
-  // The bike link lives across every AirBike / Spin screen (list <-> workout); leaving both drops it.
-  if (name !== 'airbike' && name !== 'spin') releaseBike();
+  // The machine link lives across every AirBike / Spin / Treadmill screen (list <-> workout); leaving all drops it.
+  if (name !== 'airbike' && name !== 'spin' && name !== 'treadmill') releaseBike();
   root.className = 'screen';
   root.innerHTML = '';
   window.scrollTo(0, 0);

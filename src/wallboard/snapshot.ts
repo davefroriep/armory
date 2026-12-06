@@ -69,7 +69,11 @@ export interface WallboardCardioSnapshot {
   z5Sec: number;
   paused: boolean;
   zone?: 'Z2' | 'Z5' | null;
-  equipment?: 'airbike' | 'spin' | 'hr';
+  equipment?: 'airbike' | 'spin' | 'treadmill' | 'hr';
+  speedMph?: number;
+  inclinePct?: number;
+  avgMph?: number;
+  paceText?: string;
   phaseColor?: string;
   overviewLeft?: string;
   overviewRight?: string;

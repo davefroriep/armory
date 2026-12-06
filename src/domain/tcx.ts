@@ -6,6 +6,8 @@ export interface TcxSample {
   hr: number;
   /** Cumulative metres. */
   dist: number;
+  spd?: number;
+  inc?: number;
   lat?: number;
   lon?: number;
   alt?: number;
@@ -19,8 +21,8 @@ export interface TcxInput {
   /** Energy in kcal when it is not mechanical work (strength: HR-based estimate). Overrides `kj`. */
   kcal?: number;
   samples: TcxSample[];
-  /** 'bike' = power/cadence/distance; 'hr' = heart-rate-only session (strength). */
-  kind?: 'bike' | 'hr';
+  /** 'bike' = power/cadence/distance; 'run' = treadmill speed/distance/run cadence; 'hr' = heart-rate-only session (strength). */
+  kind?: 'bike' | 'run' | 'hr';
 }
 
 const esc = (s: string) => s.replace(/[<>&]/g, (c) => (c === '<' ? '&lt;' : c === '>' ? '&gt;' : '&amp;'));
@@ -37,6 +39,14 @@ export function buildTcx(input: TcxInput, name: string): string {
         const alt = p.alt !== undefined ? `<AltitudeMeters>${p.alt.toFixed(1)}</AltitudeMeters>` : '';
         return `<Trackpoint><Time>${time}</Time>${pos}${alt}<DistanceMeters>${p.dist.toFixed(1)}</DistanceMeters>${hr}</Trackpoint>`;
       }
+      if (input.kind === 'run') {
+        const spdMs = ((p.spd ?? 0) / 3.6).toFixed(3);
+        const runCad = p.cad > 0 ? `<ns3:RunCadence>${Math.round(p.cad / 2)}</ns3:RunCadence>` : '';
+        return (
+          `<Trackpoint><Time>${time}</Time><DistanceMeters>${p.dist.toFixed(1)}</DistanceMeters>${hr}` +
+          `<Extensions><ns3:TPX><ns3:Speed>${spdMs}</ns3:Speed>${runCad}</ns3:TPX></Extensions></Trackpoint>`
+        );
+      }
       return (
         `<Trackpoint><Time>${time}</Time><DistanceMeters>${p.dist.toFixed(1)}</DistanceMeters>${hr}` +
         `<Cadence>${Math.round(p.cad)}</Cadence>` +
@@ -46,9 +56,10 @@ export function buildTcx(input: TcxInput, name: string): string {
     .join('');
   const dist = input.samples.length ? input.samples[input.samples.length - 1].dist : 0;
   const hasGps = input.kind === 'hr' && input.samples.some((p) => p.lat !== undefined);
+  const sport = input.kind === 'hr' ? 'Other' : input.kind === 'run' ? 'Running' : 'Biking';
   return `<?xml version="1.0" encoding="UTF-8"?>
 <TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2" xmlns:ns3="http://www.garmin.com/xmlschemas/ActivityExtension/v2">
-<Activities><Activity Sport="${input.kind === 'hr' ? 'Other' : 'Biking'}"><Id>${start}</Id><Notes>${esc(name)}</Notes>
+<Activities><Activity Sport="${sport}"><Id>${start}</Id><Notes>${esc(name)}</Notes>
 <Lap StartTime="${start}"><TotalTimeSeconds>${input.seconds}</TotalTimeSeconds>${input.kind === 'hr' && !hasGps ? '' : `<DistanceMeters>${dist.toFixed(1)}</DistanceMeters>`}<Calories>${Math.round(input.kcal ?? input.kj)}</Calories><Intensity>Active</Intensity><TriggerMethod>Manual</TriggerMethod>
 <Track>${pts}</Track></Lap></Activity></Activities>
 </TrainingCenterDatabase>`;

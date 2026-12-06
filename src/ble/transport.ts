@@ -4,6 +4,8 @@ import { isNative } from '../native/service';
 /** What a link looks for. Full 128-bit UUIDs (the native plugin requires them). */
 export interface DeviceSpec {
   services: string[];
+  /** Extra optional GATT services to request access to during Web Bluetooth pick. */
+  optionalServices?: string[];
   /** Exact advertised names accepted in addition to the service filter (web chooser only). */
   names?: string[];
   /** Advertised device name prefix filter for native BLE picker. */
@@ -50,7 +52,10 @@ class WebTransport implements BleTransport {
         ...spec.services.map((s) => ({ services: [s] })),
         ...(spec.names ?? []).map((name) => ({ name })),
       ];
-      const d = await navigator.bluetooth.requestDevice({ filters, optionalServices: spec.services });
+      const d = await navigator.bluetooth.requestDevice({
+        filters,
+        optionalServices: [...spec.services, ...(spec.optionalServices ?? [])],
+      });
       return this.remember(d);
     } catch (e) {
       if ((e as DOMException).name !== 'NotFoundError') console.warn('pick failed', e);

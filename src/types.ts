@@ -20,6 +20,10 @@ export interface Sample {
   kcal: number;
   /** Target RPM for this second (0 = none). */
   tr: number;
+  /** Treadmill speed in km/h (optional). */
+  spd?: number;
+  /** Treadmill incline in % grade (optional). */
+  inc?: number;
   /** GPS position for outdoor ruck (WGS84 degrees / metres). */
   lat?: number;
   lon?: number;

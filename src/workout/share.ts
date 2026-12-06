@@ -168,9 +168,10 @@ export function resolveCardioSegments(
 
 function cleanCardioTitle(raw: string): string {
   return raw
-    .replace(/^(?:AirBike|Spin Bike|Spin)\s+Z[25]\s+[—–-]\s+/i, '')
+    .replace(/^(?:AirBike|Spin Bike|Spin|Treadmill)\s+Z[25]\s+[—–-]\s+/i, '')
     .replace(/^AirBike\s+(?=Sprint|Tabata|Free)/i, '')
     .replace(/^Spin Bike\s+(?=Free)/i, '')
+    .replace(/^Treadmill\s+/i, '')
     .trim() || raw;
 }
 
@@ -224,19 +225,23 @@ export function buildCardioShareModel(args: BuildCardioShareArgs): CardioShareMo
   }
 
   const packLb = mode === 'hr' ? parsePackLb(meta) : null;
-  const route = mode === 'hr' ? routeFromSamples(samples, 240) : [];
-  const rawDist = mode === 'hr' ? (meta.distanceM ?? (route.length >= 2 && samples.length ? samples[samples.length - 1].dist : 0)) : 0;
+  const route = mode === 'hr' && meta.equipment !== 'treadmill' ? routeFromSamples(samples, 240) : [];
+  const rawDist = mode === 'hr'
+    ? (meta.distanceM ?? ((meta.equipment === 'treadmill' || route.length >= 2) && samples.length ? samples[samples.length - 1].dist : 0))
+    : 0;
   const distanceM = rawDist > 0 ? rawDist : null;
   const eqLabel = (EQUIPMENT_LABEL[meta.equipment] || 'CARDIO').toUpperCase();
-  const badge = mode === 'hr'
-    ? (packLb ? `RUCK · ${packLb} LB` : 'OUTDOOR HR')
-    : mode === 'z5'
-      ? `Z5 · ${eqLabel}`
-      : mode === 'z2'
-        ? `Z2 · ${eqLabel}`
-        : mode === 'hiit'
-          ? `HIIT · ${eqLabel}`
-          : eqLabel;
+  const badge = meta.equipment === 'treadmill'
+    ? (prog?.zone ? `${prog.zone} · TREADMILL` : 'TREADMILL')
+    : mode === 'hr'
+      ? (packLb ? `RUCK · ${packLb} LB` : 'OUTDOOR HR')
+      : mode === 'z5'
+        ? `Z5 · ${eqLabel}`
+        : mode === 'z2'
+          ? `Z2 · ${eqLabel}`
+          : mode === 'hiit'
+            ? `HIIT · ${eqLabel}`
+            : eqLabel;
 
   const hrSamps = samples.filter((s) => s.hr > 30);
   const hasHr = hrSamps.length >= 5 || meta.avgHr > 30;

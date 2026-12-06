@@ -120,7 +120,7 @@ export async function openStepSheet(stepIndex: number): Promise<void> {
       const r = isLiftItem(slot) ? matchRoutineByTitle(slot.name, routines) : undefined;
       if (isLiftItem(slot)) {
         acts.push(`<button class="btn primary big" type="button" data-sact="early:${si}">Do ${esc(r?.name ?? 'Lifting')} Today</button>`);
-      } else if (slot.equipment === 'airbike' || slot.equipment === 'spin' || isRuckItem(slot)) {
+      } else if (slot.equipment === 'airbike' || slot.equipment === 'spin' || slot.equipment === 'treadmill' || isRuckItem(slot)) {
         acts.push(`<button class="btn primary big" type="button" data-sact="early:${si}">Do ${esc(slot.name)} Today</button>`);
       } else {
         acts.push(`<button class="btn primary big" type="button" data-sact="ext:${si}">Mark ${esc(slot.name)} Done Today</button>`);
@@ -159,7 +159,7 @@ export async function openStepSheet(stepIndex: number): Promise<void> {
         await startWorkout({ name: r?.name ?? slot.name, routine: r, planSlot: pick });
       } else if (isRuckItem(slot)) {
         location.hash = `#/strength/hr?pick=${qPick}`;
-      } else if (slot.equipment === 'airbike' || slot.equipment === 'spin') {
+      } else if (slot.equipment === 'airbike' || slot.equipment === 'spin' || slot.equipment === 'treadmill') {
         location.hash = slot.programId ? `#/${slot.equipment}/p/${slot.programId}?pick=${qPick}` : `#/${slot.equipment}?pick=${qPick}`;
       } else {
         location.hash = `#/${slot.equipment}?pick=${qPick}`;
@@ -178,7 +178,7 @@ export async function openStepSheet(stepIndex: number): Promise<void> {
         await startWorkout({ name: r?.name ?? slot.name, routine: r, planSlot: pick });
       } else if (isRuckItem(slot)) {
         location.hash = `#/strength/hr?pick=${qPick}`;
-      } else if (slot.equipment === 'airbike' || slot.equipment === 'spin') {
+      } else if (slot.equipment === 'airbike' || slot.equipment === 'spin' || slot.equipment === 'treadmill') {
         location.hash = slot.programId ? `#/${slot.equipment}/p/${slot.programId}?pick=${qPick}` : `#/${slot.equipment}?pick=${qPick}`;
       }
       return;
@@ -238,7 +238,7 @@ export async function launchDayZoomSlot(planSlot: string): Promise<void> {
     await startWorkout({ name: r?.name ?? slot.name, routine: r, planSlot });
   } else if (isRuckItem(slot)) {
     location.hash = `#/strength/hr?pick=${encodeURIComponent(planSlot)}`;
-  } else if (slot.equipment === 'airbike' || slot.equipment === 'spin') {
+  } else if (slot.equipment === 'airbike' || slot.equipment === 'spin' || slot.equipment === 'treadmill') {
     location.hash = slot.programId
       ? `#/${slot.equipment}/p/${slot.programId}?pick=${encodeURIComponent(planSlot)}`
       : `#/${slot.equipment}?pick=${encodeURIComponent(planSlot)}`;
@@ -292,7 +292,7 @@ export async function launchDayZoomWorkout(ymd: string): Promise<void> {
           await startWorkout({ name: r?.name ?? slot.name, routine: r, planSlot: pick });
         } else if (isRuckItem(slot)) {
           location.hash = `#/strength/hr?pick=${qPick}`;
-        } else if (slot.equipment === 'airbike' || slot.equipment === 'spin') {
+        } else if (slot.equipment === 'airbike' || slot.equipment === 'spin' || slot.equipment === 'treadmill') {
           location.hash = slot.programId ? `#/${slot.equipment}/p/${slot.programId}?pick=${qPick}` : `#/${slot.equipment}?pick=${qPick}`;
         } else if (p.status === 'current') {
           location.hash = `#/${slot.equipment}?pick=${qPick}`;

@@ -195,14 +195,14 @@ function inWeek(ymd: string | null | undefined, sun: string, sat: string): boole
 }
 
 function isZ5Session(m: Pick<WorkoutMeta, 'programId' | 'name'>): boolean {
-  if (m.programId && /^(n4x4|v5x3|b6030|sprint1020|p6x2|tabata|spin-n4x4|spin-v5x3|spin-b6030|spin-p6x2)$/i.test(m.programId)) {
+  if (m.programId && /^(n4x4|v5x3|b6030|sprint1020|p6x2|tabata|spin-n4x4|spin-v5x3|spin-b6030|spin-p6x2|tread-n4x4)$/i.test(m.programId)) {
     return true;
   }
   return /\bz5\b|vo2|4[x×]4|5[x×]3|60\/30|billat|norwegian/i.test(m.name);
 }
 
 function isZ2Session(m: Pick<WorkoutMeta, 'programId' | 'name'>): boolean {
-  if (m.programId && /^(z2|spin-z2|spin-z2-25|spin-z2-20)$/i.test(m.programId)) return true;
+  if (m.programId && /^(z2|spin-z2|spin-z2-25|spin-z2-20|tread-galloway-30-90|tread-galloway-30-60|tread-galloway-15|tread-incline-z2|tread-ruck-climb)$/i.test(m.programId)) return true;
   return /\bz2\b|zone\s*2/i.test(m.name);
 }
 

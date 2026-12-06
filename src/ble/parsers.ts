@@ -75,3 +75,51 @@ export function parseBikeLine(line: string): BikeFrame | null {
     return null;
   }
 }
+
+export interface FtmsTreadmillFrame {
+  spdKmh: number;
+  spdMph: number;
+  inclinePct: number;
+  rampDeg: number;
+}
+
+/** Standard BLE FTMS Treadmill Data (0x2ACD): speed (km/h * 100), incline (% * 10), ramp angle (deg * 10). */
+export function parseFtmsTreadmill(dv: DataView): FtmsTreadmillFrame | null {
+  if (dv.byteLength < 2) return null;
+  const flags = dv.getUint16(0, true);
+  let off = 2;
+  let spdKmh = 0;
+  if (!(flags & 0x0001)) {
+    if (off + 2 > dv.byteLength) return null;
+    spdKmh = dv.getUint16(off, true) / 100;
+    off += 2;
+  }
+  if (flags & 0x0002) off += 2; // average speed
+  if (flags & 0x0004) off += 3; // total distance (uint24)
+  let inclinePct = 0;
+  let rampDeg = 0;
+  if (flags & 0x0008 && off + 4 <= dv.byteLength) {
+    inclinePct = dv.getInt16(off, true) / 10;
+    rampDeg = dv.getInt16(off + 2, true) / 10;
+    off += 4;
+  }
+  return {
+    spdKmh,
+    spdMph: spdKmh / 1.609344,
+    inclinePct,
+    rampDeg,
+  };
+}
+
+export interface RscFrame {
+  spdMs: number;
+  cadenceSpm: number;
+}
+
+/** Standard BLE Running Speed and Cadence Measurement (0x2A53): instant speed (m/s * 256) + cadence (spm). */
+export function parseRscMeasurement(dv: DataView): RscFrame | null {
+  if (dv.byteLength < 4) return null;
+  const spdMs = dv.getUint16(1, true) / 256;
+  const cadenceSpm = dv.getUint8(3);
+  return { spdMs, cadenceSpm };
+}

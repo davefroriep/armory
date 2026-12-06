@@ -3,6 +3,7 @@ import { ensureSensors } from '../ble/sources';
 import { bikeFrame, live } from '../ble/telemetry';
 import { calendar } from '../intervals/calendar';
 import { wattsForRpm } from '../domain/airbikeCurve';
+import { fmtPace } from '../domain/gps';
 import { arrange, moveProgram, restoreOrder, toggleHidden } from '../domain/library';
 import {
   applyProgramTarget, clampProgramTarget, defaultProgramTarget, effectiveProgramTarget,
@@ -18,7 +19,7 @@ import { toast } from './lifts/kit';
 import { openStepSheet } from './program';
 
 function programCard(
-  eq: 'airbike' | 'spin',
+  eq: 'airbike' | 'spin' | 'treadmill',
   raw: Program,
   today: boolean,
   storedTargets: Record<string, number>,
@@ -32,7 +33,9 @@ function programCard(
   const work = workSeconds(p);
   const chips: string[] = [];
   const w = p.segments.find((g) => g.kind === 'work' || g.kind === 'steady');
-  if (w?.watts != null) {
+  if (w?.mph != null) {
+    chips.push(`${w.mph.toFixed(1)} mph${w.incline != null ? ` · ${w.incline.toFixed(1)}%` : ''}`);
+  } else if (w?.watts != null) {
     chips.push(`${targetWatts(w)} W${w.rpm != null ? ` · ~${fmtRpm(w.rpm)} RPM` : ''}`);
   } else if (w?.rpm != null) {
     chips.push(`${fmtRpm(w.rpm)}${w.allOut ? '+' : ''} RPM${w.allOut ? '' : ` · ${targetWatts(w)} W`}`);
@@ -41,7 +44,15 @@ function programCard(
   if (total) chips.push(fmtDur(total));
   if (!guest && gated && p.segments.some((g) => g.gate)) chips.push('HR-gated rest');
   if (p.goal) chips.push(`${p.goal.def} ${p.goal.unit}`);
-  if (!guest && last && last.avgW > 0) chips.push(`Last: ${Math.round(last.avgW)} W${last.maxHr ? ` · ${Math.round(last.maxHr)} bpm` : ''}`);
+  if (!guest && last) {
+    if (eq === 'treadmill') {
+      const distMi = last.distanceM ? `${(last.distanceM / 1609.344).toFixed(2)} mi` : '';
+      const bits = [distMi, last.avgHr ? `${Math.round(last.avgHr)} bpm` : ''].filter(Boolean);
+      if (bits.length) chips.push(`Last: ${bits.join(' · ')}`);
+    } else if (last.avgW > 0) {
+      chips.push(`Last: ${Math.round(last.avgW)} W${last.maxHr ? ` · ${Math.round(last.maxHr)} bpm` : ''}`);
+    }
+  }
 
   if (guest && defaultProgramTarget(raw) != null) {
     return `<button type="button" class="prog ${p.group}" data-guest-prog="${p.id}">
@@ -80,7 +91,7 @@ function hiddenRow(p: Program): string {
   return `<div class="prog-hid ${p.group}"><span><b>${esc(p.name)}</b><small>${esc(p.blurb)}</small></span><button class="btn sm" data-restore="${p.id}">Show</button></div>`;
 }
 
-function bikeEquipmentScreen(root: HTMLElement, eq: 'airbike' | 'spin'): () => void {
+function bikeEquipmentScreen(root: HTMLElement, eq: 'airbike' | 'spin' | 'treadmill'): () => void {
   ensureSensors({ bike: eq });
   void calendar.refresh();
   let editing = false;
@@ -88,9 +99,9 @@ function bikeEquipmentScreen(root: HTMLElement, eq: 'airbike' | 'spin'): () => v
   let rides: WorkoutMeta[] = [];
   let closeGuestModal: (() => void) | null = null;
   const lib = programsForEquipment(eq);
-  const orderKey = eq === 'spin' ? 'spinProgramOrder' : 'programOrder';
-  const hiddenKey = eq === 'spin' ? 'spinProgramHidden' : 'programHidden';
-  const freeId = eq === 'spin' ? 'spin-free' : 'free';
+  const orderKey = eq === 'spin' ? 'spinProgramOrder' : eq === 'treadmill' ? 'treadmillProgramOrder' : 'programOrder';
+  const hiddenKey = eq === 'spin' ? 'spinProgramHidden' : eq === 'treadmill' ? 'treadmillProgramHidden' : 'programHidden';
+  const freeId = eq === 'spin' ? 'spin-free' : eq === 'treadmill' ? 'tread-free' : 'free';
 
   const openGuestStartSheet = (raw: Program) => {
     const st = getSettings();
@@ -101,11 +112,12 @@ function bikeEquipmentScreen(root: HTMLElement, eq: 'airbike' | 'spin'): () => v
     }
     closeGuestModal?.();
     const isSpin = eq === 'spin';
+    const isTread = eq === 'treadmill';
     const refSeg = raw.segments.find((g) => (g.kind === 'work' || g.kind === 'steady') && !g.allOut);
     let val = baseTarget;
-    const minVal = isSpin ? 50 : 30;
-    const maxVal = isSpin ? 500 : 80;
-    const steps = isSpin ? [-25, -5, 5, 25] : [-5, -1, 1, 5];
+    const minVal = isTread ? 1.0 : isSpin ? 50 : 30;
+    const maxVal = isTread ? 12.0 : isSpin ? 500 : 80;
+    const steps = isTread ? [-0.5, -0.1, 0.1, 0.5] : isSpin ? [-25, -5, 5, 25] : [-5, -1, 1, 5];
 
     const el = document.createElement('div');
     el.className = 'modal';
@@ -116,7 +128,7 @@ function bikeEquipmentScreen(root: HTMLElement, eq: 'airbike' | 'spin'): () => v
       <div class="guest-tgt-btns">
         ${steps.map((d) => `<button type="button" data-gstep="${d}">${d > 0 ? `+${d}` : d}</button>`).join('')}
       </div>
-      <button class="btn sm" type="button" id="guestReset">Reset to ${baseTarget} ${isSpin ? 'W' : 'RPM'}</button>
+      <button class="btn sm" type="button" id="guestReset">Reset to ${isTread ? `${baseTarget.toFixed(1)} mph` : `${baseTarget} ${isSpin ? 'W' : 'RPM'}`}</button>
       <p class="hint">Fixed protocol timers · Not saved or uploaded to Intervals.icu</p>
       <button class="btn primary big" type="button" id="guestStart">Start Guest Workout</button>
       <button class="btn big" type="button" id="guestCancel">Cancel</button>
@@ -124,9 +136,11 @@ function bikeEquipmentScreen(root: HTMLElement, eq: 'airbike' | 'spin'): () => v
 
     const paintModal = () => {
       const valEl = el.querySelector<HTMLElement>('#guestTgtVal')!;
-      valEl.innerHTML = isSpin
-        ? `<b>${val} W</b><small>~${fmtRpm(refSeg?.rpm ?? 85)} RPM</small>`
-        : `<b>${val} RPM</b><small>${Math.round(wattsForRpm(val))} W</small>`;
+      valEl.innerHTML = isTread
+        ? `<b>${val.toFixed(1)} mph</b><small>${fmtPace(3600 / val)} /mi</small>`
+        : isSpin
+          ? `<b>${val} W</b><small>~${fmtRpm(refSeg?.rpm ?? 85)} RPM</small>`
+          : `<b>${val} RPM</b><small>${Math.round(wattsForRpm(val))} W</small>`;
       const rst = el.querySelector<HTMLButtonElement>('#guestReset')!;
       rst.disabled = val === baseTarget;
     };
@@ -189,9 +203,10 @@ function bikeEquipmentScreen(root: HTMLElement, eq: 'airbike' | 'spin'): () => v
       ? `<details class="hid" ${editing ? 'open' : ''}><summary>HIDDEN · ${arranged.hidden.length}</summary>${arranged.hidden.map(hiddenRow).join('')}</details>`
       : '';
     const recentHtml = !editing && !guest && rides.length
-      ? `<h2 class="sec">RECENT RIDES</h2><section class="card cal">${rides.slice(0, 6).map((m) => {
+      ? `<h2 class="sec">${eq === 'treadmill' ? 'RECENT RUNS' : 'RECENT RIDES'}</h2><section class="card cal">${rides.slice(0, 6).map((m) => {
           const dStr = new Date(m.startEpochMs).toLocaleDateString([], { month: 'short', day: 'numeric' });
-          const sub = [dStr, `${Math.max(1, Math.round(m.seconds / 60))} min`, m.avgW > 0 ? `${Math.round(m.avgW)} W` : '', m.avgHr > 0 ? `${Math.round(m.avgHr)} bpm` : ''].filter(Boolean).join(' · ');
+          const distMi = eq === 'treadmill' && m.distanceM ? `${(m.distanceM / 1609.344).toFixed(2)} mi` : '';
+          const sub = [dStr, `${Math.max(1, Math.round(m.seconds / 60))} min`, distMi, m.avgW > 0 ? `${Math.round(m.avgW)} W` : '', m.avgHr > 0 ? `${Math.round(m.avgHr)} bpm` : ''].filter(Boolean).join(' · ');
           return `<div class="cal-item"><a class="cal-link" href="#/${eq}/w/${m.id}"><span class="cal-ico ${eq}">${ICON[eq]}</span><span class="cal-txt"><b>${esc(m.name)}</b><small>${esc(sub)}</small></span><span class="chev">›</span></a></div>`;
         }).join('')}</section>`
       : '';
@@ -209,7 +224,7 @@ function bikeEquipmentScreen(root: HTMLElement, eq: 'airbike' | 'spin'): () => v
           </div>
         </div>
         <div class="progs">${list}</div>
-        ${editing ? '' : `<a class="free" href="#/${eq}/p/${freeId}${guest ? '?guest=1' : ''}"><span>${ICON[eq]}</span><b>Free Ride</b><small>${eq === 'spin' ? 'Manual resistance · ride &amp; record' : 'Just ride &amp; record'}</small><i>›</i></a>`}
+        ${editing ? '' : `<a class="free" href="#/${eq}/p/${freeId}${guest ? '?guest=1' : ''}"><span>${ICON[eq]}</span><b>${eq === 'treadmill' ? 'Free Run / Walk' : 'Free Ride'}</b><small>${eq === 'treadmill' ? 'Just walk, jog or ruck &amp; record' : eq === 'spin' ? 'Manual resistance · ride &amp; record' : 'Just ride &amp; record'}</small><i>›</i></a>`}
         ${recentHtml}
         ${hid}
         ${revFooter()}
@@ -303,37 +318,4 @@ function bikeEquipmentScreen(root: HTMLElement, eq: 'airbike' | 'spin'): () => v
 
 export const airbikeScreen = (root: HTMLElement): (() => void) => bikeEquipmentScreen(root, 'airbike');
 export const spinScreen = (root: HTMLElement): (() => void) => bikeEquipmentScreen(root, 'spin');
-
-const NOTES: Record<'treadmill', { head: string; body: string }> = {
-  treadmill: {
-    head: 'Treadmill is coming',
-    body: 'Waiting on the Horizon T101 pod (roller + tilt sensor). Programs, HUD and upload will mirror the AirBike tab.',
-  },
-};
-
-export function stubScreen(eq: 'treadmill') {
-  return (root: HTMLElement): (() => void) => {
-    ensureSensors({ bike: false });
-    void calendar.refresh();
-    const n = NOTES[eq];
-    const paint = () => {
-      root.innerHTML = `${topbar({ back: '#/', title: EQUIPMENT_LABEL[eq], cog: true })}
-        <main class="page">
-          ${equipmentProgramCard(eq, calendar.forEquipment(eq))}
-          <section class="card soon"><span class="soon-ico ${eq}">${ICON[eq]}</span><h3>${n.head}</h3><p>${n.body}</p>
-</section>
-          ${revFooter()}
-        </main>`;
-    };
-    paint();
-    const click = (e: Event) => {
-      const peek = (e.target as HTMLElement).closest<HTMLElement>('[data-step-peek]');
-      if (peek) void openStepSheet(Number(peek.dataset.stepPeek));
-    };
-    root.addEventListener('click', click);
-    const cleanup = wireChips(root);
-    const offCal = wireCalendar(root, paint);
-    const offSet = settingsChanged.on(paint);
-    return () => { root.removeEventListener('click', click); cleanup(); offCal(); offSet(); };
-  };
-}
+export const treadmillScreen = (root: HTMLElement): (() => void) => bikeEquipmentScreen(root, 'treadmill');

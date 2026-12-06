@@ -100,7 +100,7 @@ export function homeScreen(root: HTMLElement, _args: string[] = [], query?: URLS
     const pend = pendingMetas.length;
     let h = '';
     for (const m of activeIncomplete) {
-      const canCardioResume = m.status === 'active' && (m.equipment === 'airbike' || m.equipment === 'spin') && !!m.programId;
+      const canCardioResume = m.status === 'active' && (m.equipment === 'airbike' || m.equipment === 'spin' || m.equipment === 'treadmill') && !!m.programId;
       const canRuckResume = m.status === 'active' && m.programId === 'ruck';
       const resumeHref = canCardioResume
         ? `#/${esc(m.equipment)}/p/${esc(m.programId)}?resume=${esc(m.id)}`

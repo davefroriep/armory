@@ -150,7 +150,7 @@ const href = (it: TodayItem): string => {
   const pick = `?pick=${encodeURIComponent(it.planSlot)}`;
   if (isRuckItem(it)) return `#/strength/hr${pick}`;
   if (it.equipment === 'strength') return `#/strength${pick}&start=1`;
-  if (it.equipment === 'airbike' || it.equipment === 'spin') {
+  if (it.equipment === 'airbike' || it.equipment === 'spin' || it.equipment === 'treadmill') {
     return it.programId ? `#/${it.equipment}/p/${it.programId}${pick}` : `#/${it.equipment}${pick}`;
   }
   return `#/${it.equipment}${pick}`;
@@ -176,7 +176,7 @@ function calItemRow(it: TodayItem, actionMode: 'link' | 'strength' = 'link', com
     const subParts = [
       eq === 'strength'
         ? `Strength${it.items ? ` · ${it.items.length} exercises` : r ? ` · ${r.name}` : ''}`
-        : (eq === 'ruck' ? 'Ruck' : EQUIPMENT_LABEL[eq]) + ((eq === 'airbike' || eq === 'spin') && !it.programId ? ' · pick a program' : ''),
+        : (eq === 'ruck' ? 'Ruck' : EQUIPMENT_LABEL[eq]) + ((eq === 'airbike' || eq === 'spin' || eq === 'treadmill') && !it.programId ? ' · pick a program' : ''),
       mins ? `${mins} min` : '',
       it.carried ? 'carry-over' : '',
     ].filter(Boolean);
@@ -331,7 +331,7 @@ export async function openCalendarItemMenu(planSlot: string): Promise<void> {
   const it = calendar.items.find((x) => x.planSlot === planSlot);
   if (!it) return;
   const isExtra = !!parseExtraKey(planSlot);
-  const cardioProg = (it.equipment === 'airbike' || it.equipment === 'spin') && it.programId
+  const cardioProg = (it.equipment === 'airbike' || it.equipment === 'spin' || it.equipment === 'treadmill') && it.programId
     ? programById(it.programId)
     : undefined;
   const s = getSettings();

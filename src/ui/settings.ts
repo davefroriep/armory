@@ -1,4 +1,4 @@
-import { bikeLink, hrLink, spinLink } from '../ble/devices';
+import { bikeLink, hrLink, spinLink, treadmillLink } from '../ble/devices';
 import { transport } from '../ble/transport';
 import { hasKey, syncAthleteFtp, testConnection } from '../intervals/api';
 import { calendar } from '../intervals/calendar';
@@ -153,7 +153,7 @@ export function settingsScreen(root: HTMLElement): () => void {
 
     <h2 class="sec">DEVICES</h2>
     <section class="card">
-      <div class="row"><button class="btn sm" id="forget">Forget Polar H10, AirBike &amp; Spin</button></div>
+      <div class="row"><button class="btn sm" id="forget">Forget Polar H10, AirBike, Spin &amp; Treadmill</button></div>
       <p class="hint">Remembers paired sensors so the app can reconnect silently. Use this if one stops reconnecting, then tap the chip to pair again.</p>
     </section>
 
@@ -592,8 +592,9 @@ export function settingsScreen(root: HTMLElement): () => void {
     hrLink.forget();
     bikeLink.forget();
     spinLink.forget();
+    treadmillLink.forget();
     await transport.forgetAll();
-    if (!dead) toast('Sensors forgotten — tap the HR or Bike chip to pair again');
+    if (!dead) toast('Sensors forgotten — tap the HR or Machine chip to pair again');
   }
 
   const offBackup = wireBackupCard(root, () => { if (!dead) paintFtpBox(); });

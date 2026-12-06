@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LineBuffer, parseBikeLine, parseHeartRate } from '../src/ble/parsers';
+import { LineBuffer, parseBikeLine, parseFtmsTreadmill, parseHeartRate, parseRscMeasurement } from '../src/ble/parsers';
 import { summarize } from '../src/workout/summary';
 
 describe('BLE parsers', () => {
@@ -36,6 +36,28 @@ describe('BLE parsers', () => {
       dev: 'spin', w: 132, cad: 85.2, spd: 0, pls: 28798, ratio: 4.557,
       lvl: 24.3, tlvl: 24, tgt_w: 130, mode: 1, pot: 1158, pos: 8600,
     });
+  });
+  it('Horizon T101 Pod FTMS Treadmill Data (0x2ACD) and RSC (0x2A53)', () => {
+    const dv = new DataView(new ArrayBuffer(8));
+    dv.setUint16(0, 0x0008, true); // flags: instant speed + incline/ramp present
+    dv.setUint16(2, 480, true); // 4.80 km/h (~2.98 mph)
+    dv.setInt16(4, 45, true); // 4.5% grade
+    dv.setInt16(6, 26, true); // 2.6 deg ramp
+    const f = parseFtmsTreadmill(dv)!;
+    expect(f.spdKmh).toBeCloseTo(4.8, 2);
+    expect(f.spdMph).toBeCloseTo(4.8 / 1.609344, 3);
+    expect(f.inclinePct).toBeCloseTo(4.5, 1);
+    expect(f.rampDeg).toBeCloseTo(2.6, 1);
+    expect(parseFtmsTreadmill(new DataView(new ArrayBuffer(1)))).toBeNull();
+
+    const rsc = new DataView(new ArrayBuffer(4));
+    rsc.setUint8(0, 0x00);
+    rsc.setUint16(1, 340, true); // 340 / 256 m/s
+    rsc.setUint8(3, 172); // 172 spm
+    const r = parseRscMeasurement(rsc)!;
+    expect(r.spdMs).toBeCloseTo(340 / 256, 3);
+    expect(r.cadenceSpm).toBe(172);
+    expect(parseRscMeasurement(new DataView(new ArrayBuffer(3)))).toBeNull();
   });
 });
 

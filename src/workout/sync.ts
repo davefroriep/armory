@@ -1,5 +1,6 @@
 import { buildTcx } from '../domain/tcx';
 import { bodyProfile, kcalFromSamples } from '../domain/energy';
+import { fmtPace, paceSecPerMile } from '../domain/gps';
 import { patchActivity, syncAthleteFtp, uploadActivity } from '../intervals/api';
 import { getSettings } from '../store/settings';
 import { calendar, localDate } from '../intervals/calendar';
@@ -46,21 +47,61 @@ async function runSyncWorkout(meta: WorkoutMeta): Promise<WorkoutMeta> {
           prof = bodyProfile(getSettings());
         }
         if (prof) kcal = kcalFromSamples(samples, prof);
+      } else if (m.equipment === 'treadmill') {
+        const lastKcal = samples.length ? Math.round(samples[samples.length - 1].kcal) : 0;
+        if (lastKcal > 0) {
+          kcal = lastKcal;
+        } else {
+          let prof = bodyProfile(getSettings());
+          if (!prof) {
+            await syncAthleteFtp(false).catch(() => {});
+            prof = bodyProfile(getSettings());
+          }
+          if (prof) kcal = kcalFromSamples(samples, prof);
+        }
       }
+      const tcxKind = m.equipment === 'strength' ? 'hr' : m.equipment === 'treadmill' ? 'run' : 'bike';
       const tcx = buildTcx(
-        { startEpochMs: m.startEpochMs, seconds: m.seconds, kj: m.kj, kcal, samples, kind: m.equipment === 'strength' ? 'hr' : 'bike' },
+        { startEpochMs: m.startEpochMs, seconds: m.seconds, kj: m.kj, kcal, samples, kind: tcxKind },
         m.name,
       );
-      const desc = m.equipment === 'strength'
-        ? `Armory Fit • ${m.name} • ${fmt(m.seconds)} • avg HR ${Math.round(m.avgHr)} • max HR ${Math.round(m.maxHr)}` + (kcal ? ` • ~${kcal} kcal` : '') + (m.rpe ? ` • RPE ${m.rpe}/10` : '') + (m.distanceM ? ` • ${(m.distanceM / 1609.344).toFixed(2)} mi` : '') + (m.notes ? ` • ${m.notes}` : '')
-        : `Armory Fit • ${fmt(m.seconds)} • avg ${Math.round(m.avgW)} W • ${Math.round(m.kj)} kJ` + (m.rpe ? ` • RPE ${m.rpe}/10` : '') + (m.notes ? ` • ${m.notes}` : '');
+      let desc = '';
+      if (m.equipment === 'strength') {
+        desc = `Armory Fit • ${m.name} • ${fmt(m.seconds)} • avg HR ${Math.round(m.avgHr)} • max HR ${Math.round(m.maxHr)}` + (kcal ? ` • ~${kcal} kcal` : '') + (m.rpe ? ` • RPE ${m.rpe}/10` : '') + (m.distanceM ? ` • ${(m.distanceM / 1609.344).toFixed(2)} mi` : '') + (m.notes ? ` • ${m.notes}` : '');
+      } else if (m.equipment === 'treadmill') {
+        const distM = m.distanceM ?? (samples.length ? samples[samples.length - 1].dist : 0);
+        const distMi = distM / 1609.344;
+        const avgMph = m.seconds > 0 && distM > 0 ? (distM / m.seconds) * 2.236936 : 0;
+        const pace = fmtPace(paceSecPerMile(m.seconds, distM));
+        const incSamps = samples.filter((s) => s.inc !== undefined);
+        const avgInc = incSamps.length ? incSamps.reduce((a, s) => a + (s.inc ?? 0), 0) / incSamps.length : 0;
+        let elevM = 0;
+        for (let i = 1; i < samples.length; i++) {
+          const dd = Math.max(0, samples[i].dist - samples[i - 1].dist);
+          const inc = samples[i].inc ?? 0;
+          if (dd > 0 && inc > 0) elevM += dd * (inc / 100);
+        }
+        const elevFt = Math.round(elevM * 3.28084);
+        desc = [
+          `Armory Fit • ${fmt(m.seconds)}`,
+          distMi > 0 ? `${distMi.toFixed(2)} mi` : '',
+          avgMph > 0 ? `${avgMph.toFixed(1)} mph (${pace}/mi)` : '',
+          avgInc > 0.05 ? `avg ${avgInc.toFixed(1)}%` : '',
+          elevFt > 0 ? `+${elevFt} ft` : '',
+          m.avgHr > 0 ? `avg HR ${Math.round(m.avgHr)}` : '',
+          m.rpe ? `RPE ${m.rpe}/10` : '',
+          m.notes ?? '',
+        ].filter(Boolean).join(' • ');
+      } else {
+        desc = `Armory Fit • ${fmt(m.seconds)} • avg ${Math.round(m.avgW)} W • ${Math.round(m.kj)} kJ` + (m.rpe ? ` • RPE ${m.rpe}/10` : '') + (m.notes ? ` • ${m.notes}` : '');
+      }
       m.activityId = await uploadActivity({
         tcx, name: m.name, description: desc, externalId: `armory-${m.id}`, pairedEventId: m.eventId,
       });
       await putMeta(m);
     }
     if (!m.patched) {
-      const iType = m.programId === 'ruck' ? 'Walk' : m.equipment === 'strength' ? 'WeightTraining' : 'VirtualRide';
+      const iType = m.programId === 'ruck' ? 'Walk' : m.equipment === 'strength' ? 'WeightTraining' : m.equipment === 'treadmill' ? 'VirtualRun' : 'VirtualRide';
       await patchActivity(m.activityId, { type: iType, ...(m.rpe ? { icu_rpe: m.rpe } : {}) });
       m.patched = true;
     }

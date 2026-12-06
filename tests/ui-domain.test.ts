@@ -389,6 +389,40 @@ describe('live HR sheet telemetry helpers', () => {
     });
     expect(spinDoneHtml).toContain('#/spin/w/c-spin-1');
     expect(spinDoneHtml).toContain('Details &amp; share ›');
+
+    const treadDoneHtml = renderDayZoomCard({
+      ymd: today,
+      today,
+      proj: projDoneToday,
+      dayLog: {
+        lifts: [],
+        cardio: [{
+          id: 'c-tread-1',
+          startEpochMs: new Date(2026, 10, 17, 10, 0, 0).getTime(),
+          equipment: 'treadmill',
+          programId: 'tread-galloway-30-90',
+          name: 'Treadmill Galloway 30s/90s (20m)',
+          seconds: 1200,
+          avgW: 0,
+          maxW: 0,
+          avgHr: 138,
+          maxHr: 152,
+          kj: 0,
+          distanceM: 3218.7,
+          eventId: null,
+          status: 'saved',
+          upload: 'done',
+          patched: true,
+          activityId: 'i100',
+          lastError: null,
+          rpe: 6,
+        }],
+      },
+      restDay: 0,
+      lookup,
+    });
+    expect(treadDoneHtml).toContain('#/treadmill/w/c-tread-1');
+    expect(treadDoneHtml).toContain('2.00 mi');
   });
 
   it('aligns Z5 HR zone to >= 90% HRmax and migrates existing installs to timed recovery once', () => {

@@ -1,7 +1,8 @@
 import { BleLink } from './link';
-import { parseBikeLine, parseHeartRate, LineBuffer } from './parsers';
-import { live, pushBike, pushHr } from './telemetry';
+import { parseBikeLine, parseFtmsTreadmill, parseHeartRate, parseRscMeasurement, LineBuffer } from './parsers';
+import { live, pushBike, pushHr, pushTreadmill } from './telemetry';
 import { transport } from './transport';
+import { getSettings } from '../store/settings';
 
 const HR_SERVICE = '0000180d-0000-1000-8000-00805f9b34fb';
 const HR_CHAR = '00002a37-0000-1000-8000-00805f9b34fb';
@@ -70,4 +71,49 @@ export const spinLink = new NusBikeLink('armory.ble.spin', {
   names: ['SS2K_Tuner'],
   namePrefix: 'SS2K',
   matches: (n) => /^SS2K/i.test(n),
+});
+
+export const FTMS_SERVICE = '00001826-0000-1000-8000-00805f9b34fb';
+const FTMS_TREADMILL_CHAR = '00002acd-0000-1000-8000-00805f9b34fb';
+export const RSC_SERVICE = '00001814-0000-1000-8000-00805f9b34fb';
+const RSC_MEAS_CHAR = '00002a53-0000-1000-8000-00805f9b34fb';
+
+const TREADMILL_SILENCE_MS = 8000;
+
+class TreadmillLink extends BleLink {
+  private lastCadSpm = 0;
+
+  protected isHealthy(): boolean {
+    return Date.now() - Math.max(this.connectedAt, live.bikeAt) < TREADMILL_SILENCE_MS;
+  }
+
+  protected async subscribe(id: string): Promise<void> {
+    this.lastCadSpm = 0;
+    await transport.subscribe(id, FTMS_SERVICE, FTMS_TREADMILL_CHAR, (dv) => {
+      const f = parseFtmsTreadmill(dv);
+      if (!f) return;
+      pushTreadmill({
+        spdKmh: f.spdKmh,
+        inclinePct: f.inclinePct,
+        cadenceSpm: this.lastCadSpm,
+        weightKg: getSettings().weightKg ?? undefined,
+      });
+    });
+    try {
+      await transport.subscribe(id, RSC_SERVICE, RSC_MEAS_CHAR, (dv) => {
+        const r = parseRscMeasurement(dv);
+        if (r) this.lastCadSpm = r.cadenceSpm;
+      });
+    } catch {
+      /* RSC cadence is optional */
+    }
+  }
+}
+
+export const treadmillLink = new TreadmillLink('armory.ble.treadmill', {
+  services: [FTMS_SERVICE],
+  optionalServices: [RSC_SERVICE],
+  names: ['Horizon T101 Pod'],
+  namePrefix: 'Horizon',
+  matches: (n) => /horizon|t101|treadmill/i.test(n),
 });

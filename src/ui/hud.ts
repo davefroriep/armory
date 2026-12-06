@@ -4,9 +4,11 @@ import { bikeStatusNote, ensureSensors } from '../ble/sources';
 import { audio, buzz } from '../audio/audio';
 import { WorkoutEngine } from '../domain/engine';
 import {
-  CORRIDOR_RPM, CORRIDOR_WATTS, RAMP_TRANSITION_SEC, computeGaugeModel, cueFor, hrCue,
-  isRampUpTransition, pacerDecision, rampCueFor, rampWattsCueFor, spinErgAction, wattsCueFor, type Cue, type PacerConfig,
+  CORRIDOR_MPH, CORRIDOR_RPM, CORRIDOR_WATTS, RAMP_TRANSITION_SEC, computeGaugeModel, cueFor, hrCue,
+  isRampUpTransition, pacerDecision, rampCueFor, rampSpeedCueFor, rampWattsCueFor, speedCueFor,
+  spinErgAction, wattsCueFor, type Cue, type PacerConfig,
 } from '../domain/pacer';
+import { fmtPace, paceSecPerMile } from '../domain/gps';
 import { recoveryLimitBpm, type RecoveryMode } from '../domain/gate';
 import { repNote, repStats, type RepStat } from '../domain/reps';
 import {
@@ -50,7 +52,7 @@ export function hudScreen(root: HTMLElement, args: string[], query: URLSearchPar
 
 class Hud {
   private baseProgram: Program;
-  private eq: 'airbike' | 'spin';
+  private eq: 'airbike' | 'spin' | 'treadmill';
   private p: Program;
   private readonly guest: boolean;
   private storedTarget: number | null;
@@ -82,6 +84,7 @@ class Hud {
   private view: 'hud' | 'summary' = 'hud';
   private cadAvg = new WindowAvg(SMOOTH_MS);
   private wAvg = new WindowAvg(SMOOTH_MS);
+  private spdAvg = new WindowAvg(SMOOTH_MS);
   private tlIndex = -2;
   private tlReady = true;
   private wbProfileSegs: WallboardCardioProfileSeg[] = [];
@@ -133,6 +136,7 @@ class Hud {
       const t = Date.now();
       this.cadAvg.push(t, f.cad);
       this.wAvg.push(t, f.w);
+      this.spdAvg.push(t, f.spd / 1.609344);
     });
     this.timer = setInterval(() => this.loop(), 100);
     const bgTick = (): void => {
@@ -190,7 +194,11 @@ class Hud {
   /** One bar of the workout profile: width = duration, height + colour = intensity (% FTP). */
   private profileSeg(g: Segment, i: number): string {
     const b = profileBar(g, getSettings().ftp);
-    const tip = g.rpm == null ? `${g.label} · full rest` : `${g.label} · ${rpmTxt(g)} RPM${g.allOut ? ' · all out' : ` · ${segWatts(g)} · ${Math.round(b.pct)}% FTP`}`;
+    const tip = g.mph != null
+      ? `${g.label} · ${g.mph.toFixed(1)} mph${g.incline != null ? ` · ${g.incline.toFixed(1)}%` : ''}`
+      : g.rpm == null
+        ? `${g.label} · full rest`
+        : `${g.label} · ${rpmTxt(g)} RPM${g.allOut ? ' · all out' : ` · ${segWatts(g)} · ${Math.round(b.pct)}% FTP`}`;
     return `<span class="tl-seg" data-i="${i}" title="${esc(tip)}" style="flex:${g.seconds} 1 0;height:${(b.h * 100).toFixed(1)}%;background:${b.color}"></span>`;
   }
 
@@ -198,6 +206,7 @@ class Hud {
     const p = this.p;
     const segs = p.segments;
     const total = totalSeconds(p);
+    const isTread = this.eq === 'treadmill';
     const tl = segs.length
       ? `<div class="tl clickable" id="tl" role="button" tabindex="0" aria-label="View targets and setpoints">${segs.map((g, i) =>
           this.profileSeg(g, i)).join('')}<span class="tl-ftp" style="bottom:${FTP_LINE_H * 100}%"></span><span class="tl-head" id="tlHead"></span></div>`
@@ -210,8 +219,8 @@ class Hud {
       : '';
     const hasTrim = this.sessionTarget != null && (this.baseProgram.zone === 'Z5' || this.baseProgram.zone === 'Z2');
     const hasFreeLvl = this.eq === 'spin' && !segs.length;
-    const trimStep = this.eq === 'spin' ? 5 : 1;
-    const trimUnit = this.eq === 'spin' ? 'W' : 'RPM';
+    const trimStep = isTread ? 0.2 : this.eq === 'spin' ? 5 : 1;
+    const trimUnit = isTread ? 'MPH' : this.eq === 'spin' ? 'W' : 'RPM';
     const trimRow = hasTrim
       ? `<div class="trim" id="trimCtl">
           <button type="button" data-trim="-${trimStep}" aria-label="Lower target ${trimStep} ${trimUnit}">−${trimStep} ${trimUnit}</button>
@@ -247,18 +256,18 @@ class Hud {
       <div class="gauge" id="gauge"><span class="g-zone" id="gZone"></span><span class="g-hizone" id="gHiZone"></span><span class="g-mid"></span><span class="g-mark lo" id="gLo"><em id="gLoLbl"></em></span><span class="g-mark hi" id="gHi"><em id="gHiLbl"></em></span><span class="g-needle" id="gNeedle"></span></div>
       <div class="tiles3">
         <div class="metric" id="mHr"><small>HEART RATE</small><b id="hr">--</b><em id="hrSub">bpm</em></div>
-        <div class="metric" id="mW"><small>POWER</small><b id="w">0</b><em id="wSub">watts</em></div>
-        <div class="metric" id="mCad"><small>CADENCE</small><b id="cad">0</b><em id="cadSub">rpm</em></div>
+        <div class="metric" id="mW"><small>${isTread ? 'SPEED' : 'POWER'}</small><b id="w">${isTread ? '0.0' : '0'}</b><em id="wSub">${isTread ? 'mph' : 'watts'}</em></div>
+        <div class="metric" id="mCad"><small>${isTread ? 'INCLINE' : 'CADENCE'}</small><b id="cad">${isTread ? '0.0%' : '0'}</b><em id="cadSub">${isTread ? 'grade' : 'rpm'}</em></div>
       </div>
       <div class="strip">
         <div><small>ELAPSED</small><b id="sEl">0:00</b></div>
-        <div><small>${segs.length ? 'LEFT' : 'MAX W'}</small><b id="sLeft">${segs.length ? mmss(total) : '0'}</b></div>
-        <div><small>AVG W</small><b id="sAvg">0</b></div>
-        <div><small>KCAL</small><b id="sCal">0</b></div>
-        <div><small>${p.zone === 'Z5' ? 'Z5 BANK' : 'DIST MI'}</small><b id="sX">${p.zone === 'Z5' ? '0:00' : '0.00'}</b></div>
+        <div><small>${segs.length ? 'LEFT' : isTread ? 'PACE /MI' : 'MAX W'}</small><b id="sLeft">${segs.length ? mmss(total) : isTread ? '--:--' : '0'}</b></div>
+        <div><small>${isTread ? 'AVG MPH' : 'AVG W'}</small><b id="sAvg">${isTread ? '0.0' : '0'}</b></div>
+        <div><small>${isTread ? 'DIST MI' : 'KCAL'}</small><b id="sCal">${isTread ? '0.00' : '0'}</b></div>
+        <div><small>${p.zone === 'Z5' ? 'Z5 BANK' : isTread ? 'KCAL' : 'DIST MI'}</small><b id="sX">${p.zone === 'Z5' ? '0:00' : isTread ? '0' : '0.00'}</b></div>
       </div>
       <div class="ctrl">
-        <button class="metro" id="metro">${ICON.note}<span id="metroTxt">METRONOME</span></button>
+        <button class="metro" id="metro">${ICON.note}<span id="metroTxt">${isTread ? (getSettings().chime ? 'CHIME ON' : 'CHIME OFF') : 'METRONOME'}</span></button>
         <button class="skip" id="skip" hidden>SKIP</button>
         <button class="go" id="go">START</button>
       </div>
@@ -272,7 +281,7 @@ class Hud {
     <div class="modal" id="doneModal" hidden>
       <div class="sheet" role="dialog" aria-modal="true"><h2>Workout complete 🎉</h2><p>Nice work. Finish to rate it and save.</p>
         <button class="btn primary big" id="doneFinish">Finish &amp; rate</button>
-        <button class="btn big" id="doneKeep">Keep riding</button></div></div>`;
+        <button class="btn big" id="doneKeep">${isTread ? 'Keep running' : 'Keep riding'}</button></div></div>`;
 
     const q = (id: string) => this.root.querySelector<HTMLElement>('#' + id)!;
     this.el = {} as Record<string, HTMLElement>;
@@ -359,7 +368,12 @@ class Hud {
     on('doneKeep', () => { this.el.doneModal.hidden = true; this.engine.resume(Date.now()); });
     on('metro', () => {
       audio.unlock();
-      updateSettings({ metroEnabled: !getSettings().metroEnabled });
+      if (this.eq === 'treadmill') {
+        updateSettings({ chime: !getSettings().chime });
+      } else {
+        updateSettings({ metroEnabled: !getSettings().metroEnabled });
+      }
+      this.loop();
     });
     this.root.querySelector('#barMore')?.addEventListener('click', () => this.openTargetsSheet());
     if (this.p.segments.length) {
@@ -619,16 +633,21 @@ class Hud {
     const bike = bikeFresh();
     const cadS = bike ? this.cadAvg.value(now) ?? 0 : 0;
     const wS = bike ? this.wAvg.value(now) ?? 0 : 0;
+    const mphS = bike ? this.spdAvg.value(now) ?? 0 : 0;
     // bar needle + cue use their own (shorter) window so they agree with each other
     const needleMs = Number(st.needleSmooth) * 1000;
     const cadN = !bike ? 0 : needleMs <= 0 ? live.cad : this.cadAvg.value(now, needleMs) ?? 0;
     const wN = !bike ? 0 : needleMs <= 0 ? live.w : this.wAvg.value(now, needleMs) ?? 0;
+    const mphN = !bike ? 0 : needleMs <= 0 ? (live.spd / 1.609344) : this.spdAvg.value(now, needleMs) ?? 0;
 
     const isErgSeg = seg?.watts != null;
+    const isTreadSeg = seg?.mph != null;
     if (running && seg && !seg.allOut) {
-      const onTarget = isErgSeg
-        ? (cadS >= 65 && Math.abs(wS - seg.watts!) <= CORRIDOR_WATTS)
-        : (seg.rpm != null && Math.abs(cadS - seg.rpm) <= CORRIDOR_RPM);
+      const onTarget = isTreadSeg
+        ? Math.abs(mphS - seg.mph!) <= CORRIDOR_MPH
+        : isErgSeg
+          ? (cadS >= 65 && Math.abs(wS - seg.watts!) <= CORRIDOR_WATTS)
+          : (seg.rpm != null && Math.abs(cadS - seg.rpm) <= CORRIDOR_RPM);
       if (onTarget) this.lockSince ??= now;
       else this.lockSince = null;
     } else {
@@ -636,10 +655,10 @@ class Hud {
     }
     const lockedIn = this.lockSince != null && now - this.lockSince >= 3000;
 
-    // metronome
+    // metronome (cycling only; treadmill uses transition chimes)
     const cfg: PacerConfig = { mode: st.metroMode, lead: st.metroLead, tail: st.metroTail, autoMute: st.metroAutoMute };
     const dec = pacerDecision(this.p, loc, cfg, st.metroEnabled, lockedIn);
-    audio.setMetronome(running && dec.play, dec.bpm);
+    audio.setMetronome(this.eq !== 'treadmill' && running && dec.play, dec.bpm);
 
     // 5 s red ramp-up transition window (only when stepping UP into higher intensity, never when leaving work)
     const gs = this.gateState;
@@ -655,8 +674,16 @@ class Hud {
     let cue: Cue = !running
       ? { level: 'idle', text: '', chirp: false }
       : inRampTransition
-        ? (loc.next?.watts != null ? rampWattsCueFor(seg, loc.next, wN, cadS) : rampCueFor(seg, loc.next, cadN))
-        : (isErgSeg ? wattsCueFor(seg, wN, cadS, loc.into) : cueFor(seg, cadN, loc.into));
+        ? (loc.next?.mph != null
+            ? rampSpeedCueFor(seg, loc.next, mphN)
+            : loc.next?.watts != null
+              ? rampWattsCueFor(seg, loc.next, wN, cadS)
+              : rampCueFor(seg, loc.next, cadN))
+        : (isTreadSeg
+            ? speedCueFor(seg, mphN)
+            : isErgSeg
+              ? wattsCueFor(seg, wN, cadS, loc.into)
+              : cueFor(seg, cadN, loc.into));
     if (running && !inRampTransition && cue.level !== 'bad') {
       const gateLimit = waiting && !this.gateState?.timerOnly ? hrLimit : null;
       const extra = hrCue(seg, hrNow ?? 0, st.hrMax, gateLimit);
@@ -687,12 +714,15 @@ class Hud {
     if (running && now - this.lastSvc > 5000) {
       this.lastSvc = now;
       const hr = hrFresh() ? live.hr : 0;
-      void workoutService.update(`Armory Fit · ${this.p.name}`, `${mmss(elapsed)} · ${Math.round(wS)} W · ${hr || '--'} BPM`);
+      const svcBody = this.eq === 'treadmill'
+        ? `${mmss(elapsed)} · ${mphS.toFixed(1)} mph · ${live.incline.toFixed(1)}% · ${hr || '--'} BPM`
+        : `${mmss(elapsed)} · ${Math.round(wS)} W · ${hr || '--'} BPM`;
+      void workoutService.update(`Armory Fit · ${this.p.name}`, svcBody);
     }
 
     this.paint(
       loc.seg, loc.next, loc.into, loc.remaining, loc.index, loc.complete, elapsed,
-      cue, inRampTransition, dec.bpm, dec.play, running, cadS, wS, cadN, wN,
+      cue, inRampTransition, dec.bpm, dec.play, running, cadS, wS, cadN, wN, mphS, mphN,
     );
   }
 
@@ -701,7 +731,7 @@ class Hud {
   private paint(
     seg: Segment | null, next: Segment | null, into: number, remaining: number, index: number, complete: boolean,
     elapsed: number, cue: Cue, inRampTransition: boolean, bpm: number | null, playing: boolean, running: boolean,
-    cadS: number, wS: number, cadN: number, wN: number,
+    cadS: number, wS: number, cadN: number, wN: number, mphS: number, mphN: number,
   ): void {
     const e = this.el;
     const p = this.p;
@@ -709,6 +739,7 @@ class Hud {
     const ready = this.engine.state === 'ready';
     const hr = hrFresh() ? live.hr : 0;
     const bike = bikeFresh();
+    const isTread = this.eq === 'treadmill';
 
     // banner
     const shown = ready ? p.segments[0] ?? null : seg;
@@ -733,7 +764,7 @@ class Hud {
       e.cd.classList.toggle('hot', !ready && shownLeft <= 5 && running && !hrWait && !waitingOnHr);
       e.next.innerHTML = ready
         ? `FIRST UP: ${esc(p.segments[0].label)}`
-        : next ? `NEXT: <b>${esc(next.label)}</b>${next.watts != null ? ` · ${Math.round(next.watts)} W` : next.rpm != null ? ` · ${rpmTxt(next)} RPM${next.allOut ? '' : ` · ${targetWatts(next)} W`}` : ' · full rest'}` : 'LAST BLOCK';
+        : next ? `NEXT: <b>${esc(next.label)}</b>${next.mph != null ? ` · ${next.mph.toFixed(1)} mph${next.incline != null ? ` · ${next.incline.toFixed(1)}%` : ''}` : next.watts != null ? ` · ${Math.round(next.watts)} W` : next.rpm != null ? ` · ${rpmTxt(next)} RPM${next.allOut ? '' : ` · ${targetWatts(next)} W`}` : ' · full rest'}` : 'LAST BLOCK';
     } else if (p.goal?.type === 'time') {
       e.cd.textContent = mmss(Math.ceil(Math.max(0, this.goal * 60 - elapsed)));
     } else if (p.goal?.type === 'cal') {
@@ -768,37 +799,62 @@ class Hud {
     // cue + center bar (the bar uses the Settings → cadence bar smoothing window, default 2 s)
     e.cue.textContent = cue.text || '\u00a0';
     e.cue.className = `cue ${cue.level}`;
-    const gaugeModel = computeGaugeModel(shown, next, cadN, wN, inRampTransition);
+    const gaugeModel = computeGaugeModel(shown, next, cadN, wN, inRampTransition, mphN);
     this.paintGaugeModel(gaugeModel, cue);
 
-    // metrics: integers only
+    // metrics
     e.hr.textContent = hr ? String(hr) : '--';
     const hz = hr ? hrZone(hr, st.hrMax) : null;
     e.hrSub.textContent = hz ? `Z${hz.z} · ${Math.round(hz.pct * 100)}%` : 'bpm';
     e.mHr.style.setProperty('--c', hz ? ZONE_COLOR[hz.z] : '#8a94a3');
-    e.w.textContent = String(Math.round(wS));
-    e.wSub.textContent = shown?.watts != null && !ready
-      ? `target ${targetWatts(shown)} W${live.lvl > 0 ? ` · Lvl ${Math.round(live.lvl)}` : ''}`
-      : shown?.rpm != null && !ready
-      ? `target ${segWatts(shown)}`
-      : (this.eq === 'spin' && live.lvl > 0 ? `Lvl ${Math.round(live.lvl)}` : 'watts');
-    e.cad.textContent = String(Math.round(cadS));
-    e.cadSub.textContent = shown?.watts != null && shown.rpm != null
-      ? `ideal ~${rpmTxt(shown)}`
-      : shown?.rpm != null ? `target ${rpmTxt(shown)}` : 'rpm';
-    e.mCad.dataset.level = cue.level;
-    e.mW.dataset.level = cue.level === 'bad' ? 'bad' : 'idle';
+    const distM = this.rec?.lastDist ?? 0;
+    const avgMph = elapsed > 0 && distM > 0 ? (distM / elapsed) * 2.236936 : 0;
+    const paceStr = fmtPace(paceSecPerMile(elapsed, distM));
+    if (isTread) {
+      const livePace = mphS >= 0.4 ? `${fmtPace(3600 / mphS)} /mi` : '';
+      e.w.textContent = mphS.toFixed(1);
+      e.wSub.textContent = shown?.mph != null && !ready
+        ? `target ${shown.mph.toFixed(1)} mph${livePace ? ` · ${livePace}` : ''}`
+        : (livePace || 'mph');
+      const inc = bike ? live.incline : 0;
+      e.cad.textContent = `${inc.toFixed(1)}%`;
+      const cadTxt = bike && live.cad > 0 ? `${Math.round(live.cad)} spm` : '';
+      e.cadSub.textContent = shown?.incline != null && !ready
+        ? `target ${shown.incline.toFixed(1)}%${cadTxt ? ` · ${cadTxt}` : ''}`
+        : (cadTxt || 'grade');
+      e.mW.dataset.level = cue.level;
+      e.mCad.dataset.level = 'idle';
+    } else {
+      e.w.textContent = String(Math.round(wS));
+      e.wSub.textContent = shown?.watts != null && !ready
+        ? `target ${targetWatts(shown)} W${live.lvl > 0 ? ` · Lvl ${Math.round(live.lvl)}` : ''}`
+        : shown?.rpm != null && !ready
+        ? `target ${segWatts(shown)}`
+        : (this.eq === 'spin' && live.lvl > 0 ? `Lvl ${Math.round(live.lvl)}` : 'watts');
+      e.cad.textContent = String(Math.round(cadS));
+      e.cadSub.textContent = shown?.watts != null && shown.rpm != null
+        ? `ideal ~${rpmTxt(shown)}`
+        : shown?.rpm != null ? `target ${rpmTxt(shown)}` : 'rpm';
+      e.mCad.dataset.level = cue.level;
+      e.mW.dataset.level = cue.level === 'bad' ? 'bad' : 'idle';
+    }
     if (e.trimLbl) {
       const ref = p.segments.find((g) => (g.kind === 'work' || g.kind === 'steady') && !g.allOut);
       if (ref && this.sessionTarget != null) {
-        const delta = this.initialTarget != null ? this.sessionTarget - this.initialTarget : 0;
-        const unit = this.eq === 'spin' ? 'W' : 'RPM';
-        const deltaTxt = delta ? ` (${delta > 0 ? '+' : '−'}${Math.abs(delta)} ${unit})` : '';
-        e.trimLbl.textContent = ref.watts != null
-          ? `WORK ${targetWatts(ref)} W · ERG${deltaTxt} ▾`
-          : ref.rpm != null
-          ? `WORK ${fmtRpm(ref.rpm)} RPM · ${targetWatts(ref)} W${deltaTxt} ▾`
-          : '';
+        if (ref.mph != null) {
+          const delta = this.initialTarget != null ? Math.round((this.sessionTarget - this.initialTarget) * 10) / 10 : 0;
+          const deltaTxt = delta ? ` (${delta > 0 ? '+' : '−'}${Math.abs(delta).toFixed(1)} mph)` : '';
+          e.trimLbl.textContent = `WORK ${ref.mph.toFixed(1)} mph · ${fmtPace(3600 / ref.mph)}/mi${deltaTxt} ▾`;
+        } else {
+          const delta = this.initialTarget != null ? this.sessionTarget - this.initialTarget : 0;
+          const unit = this.eq === 'spin' ? 'W' : 'RPM';
+          const deltaTxt = delta ? ` (${delta > 0 ? '+' : '−'}${Math.abs(delta)} ${unit})` : '';
+          e.trimLbl.textContent = ref.watts != null
+            ? `WORK ${targetWatts(ref)} W · ERG${deltaTxt} ▾`
+            : ref.rpm != null
+            ? `WORK ${fmtRpm(ref.rpm)} RPM · ${targetWatts(ref)} W${deltaTxt} ▾`
+            : '';
+        }
       }
     }
     if (e.lvlLbl && live.lvl > 0) {
@@ -808,19 +864,32 @@ class Hud {
 
     // strip
     e.sEl.textContent = hms(elapsed);
-    e.sLeft.textContent = p.segments.length ? mmss(this.engine.remainingNominal(Date.now())) : String(Math.round(this.rec?.meta.maxW ?? 0));
-    e.sAvg.textContent = String(Math.round(this.rec?.avgW ?? 0));
-    e.sCal.textContent = String(Math.round(this.rec?.lastKcal ?? 0));
-    e.sX.textContent = p.zone === 'Z5' ? mmss(this.rec?.z5Seconds ?? 0) : ((this.rec?.lastDist ?? 0) / 1609.344).toFixed(2);
+    if (isTread) {
+      e.sLeft.textContent = p.segments.length ? mmss(this.engine.remainingNominal(Date.now())) : paceStr;
+      e.sAvg.textContent = avgMph > 0 ? avgMph.toFixed(1) : '0.0';
+      e.sCal.textContent = (distM / 1609.344).toFixed(2);
+      e.sX.textContent = p.zone === 'Z5' ? mmss(this.rec?.z5Seconds ?? 0) : String(Math.round(this.rec?.lastKcal ?? 0));
+    } else {
+      e.sLeft.textContent = p.segments.length ? mmss(this.engine.remainingNominal(Date.now())) : String(Math.round(this.rec?.meta.maxW ?? 0));
+      e.sAvg.textContent = String(Math.round(this.rec?.avgW ?? 0));
+      e.sCal.textContent = String(Math.round(this.rec?.lastKcal ?? 0));
+      e.sX.textContent = p.zone === 'Z5' ? mmss(this.rec?.z5Seconds ?? 0) : ((this.rec?.lastDist ?? 0) / 1609.344).toFixed(2);
+    }
 
-    // metronome button
-    e.metro.classList.toggle('on', st.metroEnabled);
-    e.metro.classList.toggle('playing', running && playing);
-    e.metroTxt.textContent = !st.metroEnabled ? 'METRONOME OFF'
-      : running && playing && bpm ? `${Math.round(bpm)} BPM`
-      : st.metroMode === 'whole' ? 'METRONOME ON' : 'ARMED · TRANSITIONS';
+    // metronome / chime button
+    if (isTread) {
+      e.metro.classList.toggle('on', st.chime);
+      e.metro.classList.remove('playing');
+      e.metroTxt.textContent = st.chime ? 'CHIME ON' : 'CHIME OFF';
+    } else {
+      e.metro.classList.toggle('on', st.metroEnabled);
+      e.metro.classList.toggle('playing', running && playing);
+      e.metroTxt.textContent = !st.metroEnabled ? 'METRONOME OFF'
+        : running && playing && bpm ? `${Math.round(bpm)} BPM`
+        : st.metroMode === 'whole' ? 'METRONOME ON' : 'ARMED · TRANSITIONS';
+    }
 
-    e.sigNote.textContent = !bike ? bikeStatusNote() || `Waiting for ${this.eq === 'spin' ? 'SS2K Spin' : 'AirBike'} signal…` : '';
+    e.sigNote.textContent = !bike ? bikeStatusNote() || `Waiting for ${isTread ? 'Horizon T101 Pod' : this.eq === 'spin' ? 'SS2K Spin' : 'AirBike'} signal…` : '';
 
     e.skip.hidden = !(running && seg && (seg.kind === 'rest' || seg.kind === 'warmup'));
     e.skip.textContent = seg?.kind === 'warmup' ? 'SKIP WARM-UP' : 'READY ▶';
@@ -884,11 +953,11 @@ class Hud {
         : ready
           ? `FIRST UP: ${p.segments[0].label}`
           : next
-            ? `NEXT: ${next.label}${next.watts != null ? ` · ${Math.round(next.watts)} W` : next.rpm != null ? ` · ${rpmTxt(next)} RPM${next.allOut ? '' : ` · ${targetWatts(next)} W`}` : ' · full rest'}`
+            ? `NEXT: ${next.label}${next.mph != null ? ` · ${next.mph.toFixed(1)} mph${next.incline != null ? ` · ${next.incline.toFixed(1)}%` : ''}` : next.watts != null ? ` · ${Math.round(next.watts)} W` : next.rpm != null ? ` · ${rpmTxt(next)} RPM${next.allOut ? '' : ` · ${targetWatts(next)} W`}` : ' · full rest'}`
             : 'LAST BLOCK';
       const overviewLeft = p.segments.length
         ? `${fmtDur(totalPlan)} total${workSeconds(p) ? ` · ${fmtDur(workSeconds(p))} work` : ''}`
-        : p.goal ? `Goal: ${this.goal} ${p.goal.unit}` : 'Free Ride';
+        : p.goal ? `Goal: ${this.goal} ${p.goal.unit}` : isTread ? 'Free Run / Walk' : 'Free Ride';
 
       setWallboardCardioState({
         title: this.guest ? `GUEST · ${p.name}` : p.name,
@@ -901,6 +970,12 @@ class Hud {
         targetWatts: shown ? targetWatts(shown) : null,
         rpm: cadS,
         targetRpm: shown?.rpm ?? null,
+        ...(isTread ? {
+          speedMph: Number(mphS.toFixed(1)),
+          inclinePct: Number((bike ? live.incline : 0).toFixed(1)),
+          avgMph: Number(avgMph.toFixed(1)),
+          paceText: paceStr,
+        } : {}),
         elapsedSec: elapsed,
         kcal: this.rec?.lastKcal ?? 0,
         z5Sec: this.rec?.z5Seconds ?? 0,
@@ -1020,23 +1095,51 @@ class Hud {
     const note = repNote(reps);
     if (note && !this.guest) { meta.notes = note; void putMeta(meta); }
     const avgCad = rec.samples.length ? rec.samples.reduce((a, x) => a + x.cad, 0) / rec.samples.length : 0;
-    const stats: [string, string][] = [
-      ['AVG POWER', `${Math.round(meta.avgW)} W`],
-      ['MAX POWER', `${Math.round(meta.maxW)} W`],
-      ['AVG CADENCE', `${Math.round(avgCad)} rpm`],
-      ['AVG HR', meta.avgHr ? `${Math.round(meta.avgHr)}` : '--'],
-      ['MAX HR', meta.maxHr ? `${Math.round(meta.maxHr)}` : '--'],
-      ['WORK', `${Math.round(meta.kj)} kJ`],
-      [this.eq === 'spin' ? 'SPIN CAL' : 'ASSAULT CAL', `${Math.round(rec.lastKcal)}`],
-      ['DISTANCE', `${(rec.lastDist / 1609.344).toFixed(2)} mi`],
-      this.p.zone === 'Z5' ? ['Z5 BANK (≥90%)', mmss(rec.z5Seconds)] : ['TIME', hms(meta.seconds)],
-    ];
+    let stats: [string, string][];
+    if (this.eq === 'treadmill') {
+      const distM = meta.distanceM ?? rec.lastDist;
+      const avgMph = meta.seconds > 0 && distM > 0 ? (distM / meta.seconds) * 2.236936 : 0;
+      const paceStr = fmtPace(paceSecPerMile(meta.seconds, distM));
+      const incSamps = rec.samples.filter((x) => x.inc !== undefined);
+      const avgInc = incSamps.length ? incSamps.reduce((a, x) => a + (x.inc ?? 0), 0) / incSamps.length : 0;
+      let elevM = 0;
+      for (let i = 1; i < rec.samples.length; i++) {
+        const dd = Math.max(0, rec.samples[i].dist - rec.samples[i - 1].dist);
+        const inc = rec.samples[i].inc ?? 0;
+        if (dd > 0 && inc > 0) elevM += dd * (inc / 100);
+      }
+      const elevFt = Math.round(elevM * 3.28084);
+      stats = [
+        ['AVG SPEED', `${avgMph.toFixed(1)} mph`],
+        ['AVG PACE', `${paceStr} /mi`],
+        ['DISTANCE', `${(distM / 1609.344).toFixed(2)} mi`],
+        ['AVG INCLINE', `${avgInc.toFixed(1)}%`],
+        ['ELEV GAIN', `${elevFt} ft`],
+        ['AVG HR', meta.avgHr ? `${Math.round(meta.avgHr)}` : '--'],
+        ['MAX HR', meta.maxHr ? `${Math.round(meta.maxHr)}` : '--'],
+        ['CALORIES', `${Math.round(rec.lastKcal)}`],
+        this.p.zone === 'Z5' ? ['Z5 BANK (≥90%)', mmss(rec.z5Seconds)] : ['TIME', hms(meta.seconds)],
+      ];
+    } else {
+      stats = [
+        ['AVG POWER', `${Math.round(meta.avgW)} W`],
+        ['MAX POWER', `${Math.round(meta.maxW)} W`],
+        ['AVG CADENCE', `${Math.round(avgCad)} rpm`],
+        ['AVG HR', meta.avgHr ? `${Math.round(meta.avgHr)}` : '--'],
+        ['MAX HR', meta.maxHr ? `${Math.round(meta.maxHr)}` : '--'],
+        ['WORK', `${Math.round(meta.kj)} kJ`],
+        [this.eq === 'spin' ? 'SPIN CAL' : 'ASSAULT CAL', `${Math.round(rec.lastKcal)}`],
+        ['DISTANCE', `${(rec.lastDist / 1609.344).toFixed(2)} mi`],
+        this.p.zone === 'Z5' ? ['Z5 BANK (≥90%)', mmss(rec.z5Seconds)] : ['TIME', hms(meta.seconds)],
+      ];
+    }
+    const extraHtml = this.eq === 'treadmill' ? '' : repTable(reps);
     if (this.guest) {
       renderSummary(this.root, {
         title: `Guest · ${this.p.name}`,
         meta,
         stats,
-        extra: repTable(reps),
+        extra: extraHtml,
         backHref: `#/${this.eq}`,
         guest: true,
         samples: rec.samples,
@@ -1049,7 +1152,7 @@ class Hud {
       title: this.p.name,
       meta,
       stats,
-      extra: repTable(reps),
+      extra: extraHtml,
       backHref: `#/${this.eq}`,
       samples: rec.samples,
       segments: finalSegs,
@@ -1076,6 +1179,7 @@ class Hud {
 }
 
 function segTarget(g: Segment): string {
+  if (g.mph != null) return `${g.mph.toFixed(1)} mph${g.incline != null ? ` · ${g.incline.toFixed(1)}%` : ''}`;
   if (g.watts != null) return `${Math.round(g.watts)} W${g.rpm != null ? ` · ~${fmtRpm(g.rpm)} RPM` : ''}`;
   if (g.rpm == null) return 'full rest';
   return g.allOut ? `${rpmTxt(g)} RPM · all out` : `${rpmTxt(g)} RPM · ${segWatts(g)}`;

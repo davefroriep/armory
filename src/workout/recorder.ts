@@ -14,9 +14,9 @@ export function compactSamplesToDuration(samples: Sample[], targetSec: number): 
   if (keep === 0) return [];
   const runs: { start: number; len: number }[] = [];
   for (let i = 0; i < samples.length; ) {
-    if (samples[i].hr <= 30 && samples[i].w === 0) {
+    if (samples[i].hr <= 30 && samples[i].w === 0 && (samples[i].spd ?? 0) === 0) {
       let j = i + 1;
-      while (j < samples.length && samples[j].hr <= 30 && samples[j].w === 0) j++;
+      while (j < samples.length && samples[j].hr <= 30 && samples[j].w === 0 && (samples[j].spd ?? 0) === 0) j++;
       runs.push({ start: i, len: j - i });
       i = j;
     } else {
@@ -49,6 +49,8 @@ export class Recorder {
   private nextT = 0;
   private wSum = 0;
   private cadSum = 0;
+  private spdSum = 0;
+  private incSum = 0;
   private frames = 0;
   private accDist = 0;
   private accKcal = 0;
@@ -107,11 +109,13 @@ export class Recorder {
     this.lastRawKcal = live.kcal;
   }
 
-  /** Call for every bike frame while running. */
+  /** Call for every bike/treadmill frame while running. */
   onFrame(): void {
     this.accumulateBikeTotals();
     this.wSum += live.w;
     this.cadSum += live.cad;
+    this.spdSum += live.spd;
+    this.incSum += live.incline;
     this.frames++;
   }
 
@@ -187,6 +191,12 @@ export class Recorder {
     while (this.nextT <= Math.floor(elapsed)) {
       const w = this.frames && bike ? this.wSum / this.frames : bike ? live.w : 0;
       const cad = this.frames && bike ? this.cadSum / this.frames : bike ? live.cad : 0;
+      const spd = this.meta.equipment === 'treadmill'
+        ? (this.frames && bike ? this.spdSum / this.frames : bike ? live.spd : 0)
+        : undefined;
+      const inc = this.meta.equipment === 'treadmill'
+        ? (this.frames && bike ? this.incSum / this.frames : bike ? live.incline : 0)
+        : undefined;
       const hr = hrAtTime(now - (elapsed - this.nextT) * 1000);
       const g = this.gpsSource ? this.gpsSource(now) : null;
       const dist = g ? g.dist : this.accDist;
@@ -195,6 +205,8 @@ export class Recorder {
       this.lastKcal = kcal;
       const s: Sample = {
         t: this.nextT, w, cad, hr, dist, kcal, tr: targetRpm,
+        ...(spd !== undefined ? { spd: Math.round(spd * 100) / 100 } : {}),
+        ...(inc !== undefined ? { inc: Math.round(inc * 10) / 10 } : {}),
         ...(g && g.fresh ? { lat: g.lat, lon: g.lon, ...(g.alt != null ? { alt: g.alt } : {}) } : {}),
       };
       this.samples.push(s);
@@ -209,7 +221,7 @@ export class Recorder {
         this.meta.maxHr = Math.max(this.meta.maxHr, hr);
         if (hr >= Z5_HR_FRAC * this.hrMax) this.z5Seconds++;
       }
-      this.wSum = this.cadSum = 0;
+      this.wSum = this.cadSum = this.spdSum = this.incSum = 0;
       this.frames = 0;
       this.nextT++;
     }
@@ -226,7 +238,11 @@ export class Recorder {
     this.meta.kj = this.kjAcc;
     this.meta.avgW = this.avgW;
     this.meta.avgHr = this.avgHr;
-    if (this.samples.some((x) => x.lat !== undefined)) this.meta.distanceM = Math.round(this.samples[this.samples.length - 1].dist * 10) / 10;
+    if (this.samples.some((x) => x.lat !== undefined)) {
+      this.meta.distanceM = Math.round(this.samples[this.samples.length - 1].dist * 10) / 10;
+    } else if (this.meta.equipment === 'treadmill' && this.lastDist > 0) {
+      this.meta.distanceM = Math.round(this.lastDist * 10) / 10;
+    }
     if (this.persist) void putMeta(this.meta);
     return this.meta;
   }

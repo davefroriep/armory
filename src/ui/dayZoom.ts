@@ -206,14 +206,16 @@ export function renderCompletedCardioSlot(m: WorkoutMeta): string {
   const avgHr = Math.round(m.avgHr);
   const maxHr = Math.round(m.maxHr);
   const kj = Math.round(m.kj);
+  const distMi = mod === 'treadmill' && m.distanceM ? `${(m.distanceM / 1609.344).toFixed(2)} mi` : '';
   const pills = [
     hms(m.seconds),
+    distMi,
     avgW > 0 ? `${avgW} W avg${maxW > 0 ? ` · ${maxW} W max` : ''}` : '',
     avgHr > 0 ? `${avgHr} bpm avg${maxHr > 0 ? ` · ${maxHr} max` : ''}` : '',
     kj > 0 ? `${kj} kJ` : '',
     m.rpe != null ? `RPE ${m.rpe}` : '',
   ].filter(Boolean);
-  const detailHref = `#/${m.equipment === 'spin' ? 'spin' : 'airbike'}/w/${m.id}`;
+  const detailHref = `#/${m.equipment === 'spin' ? 'spin' : m.equipment === 'treadmill' ? 'treadmill' : 'airbike'}/w/${m.id}`;
   return `<div class="sh-slot done">
     <div class="sh-slot-h">
       <span class="cal-ico ${mod}">${ICON[mod]}</span>
@@ -454,7 +456,7 @@ export function renderDayZoomCard(args: {
       slot,
       key: slotKey(p.step.index, slotIndex),
       week: p.step.week,
-      actionLabel: p.status !== 'current' && slot.equipment === 'treadmill' ? 'Mark done today' : 'Do this workout',
+      actionLabel: 'Do this workout',
     })),
   ];
   const singlePending = pendingList.length === 1 ? pendingList[0] : null;

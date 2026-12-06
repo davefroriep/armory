@@ -35,6 +35,11 @@ export function isRampUpTransition(cur: Segment | null, next: Segment | null): b
   const curEffort = cur.kind === 'work' || cur.kind === 'steady';
   const nextRecovery = next.kind === 'rest' || next.kind === 'float' || next.kind === 'cooldown';
   if (curEffort && nextRecovery) return false;
+  if (cur.mph != null || next.mph != null) {
+    if (next.mph == null) return false;
+    if (cur.mph == null) return true;
+    return next.mph > cur.mph;
+  }
   if (cur.watts != null || next.watts != null) {
     if (next.watts == null) return false;
     if (cur.watts == null) return true;
@@ -100,6 +105,35 @@ const FLOAT_FLOOR_RPM = 35;
 export const CORRIDOR_WATTS = 10;
 export const OVERSHOOT_WATTS = 25;
 export const CHIRP_WATTS = 35;
+
+export const CORRIDOR_MPH = 0.2;
+export const OVERSHOOT_MPH = 0.4;
+
+/** Live belt-speed cue for Horizon T101 Treadmill workouts. */
+export function speedCueFor(seg: Segment | null, mph: number): Cue {
+  const idle: Cue = { level: 'idle', text: '', chirp: false };
+  if (!seg || seg.mph == null) return idle;
+  if (mph < 0.4) return { level: 'warn', text: `START BELT (${seg.mph.toFixed(1)} MPH)`, chirp: false };
+  const diff = mph - seg.mph;
+  if (diff > OVERSHOOT_MPH) {
+    return { level: 'bad', text: `+${diff.toFixed(1)} MPH TOO FAST — EASE OFF`, chirp: false };
+  }
+  if (diff < -CORRIDOR_MPH) {
+    return { level: 'warn', text: `${Math.abs(diff).toFixed(1)} MPH UNDER — PICK UP`, chirp: false };
+  }
+  return { level: 'ok', text: 'PACE ON TARGET', chirp: false };
+}
+
+/** Treadmill speed cue during the 5-second red ramp-up countdown before a faster block. */
+export function rampSpeedCueFor(cur: Segment | null, next: Segment | null, mph: number): Cue {
+  if (!next || next.mph == null) return { level: 'idle', text: '', chirp: false };
+  const hi = next.mph.toFixed(1);
+  if (mph < 0.4) return { level: 'warn', text: `RAMP TO ${hi} MPH`, chirp: false };
+  if (mph >= next.mph - CORRIDOR_MPH) return { level: 'ok', text: 'ON TARGET PACE', chirp: false };
+  const lo = cur?.mph ?? null;
+  if (lo != null && mph > lo + CORRIDOR_MPH) return { level: 'ok', text: `SPEEDING UP → ${hi} MPH`, chirp: false };
+  return { level: 'ok', text: `RAMP → ${hi} MPH`, chirp: false };
+}
 
 /** Live wattage/cadence cue for Auto-ERG Spin Bike workouts (`SS2K_Tuner`). */
 export function wattsCueFor(seg: Segment | null, w: number, cad: number, into: number): Cue {
@@ -220,8 +254,35 @@ export function computeGaugeModel(
   cad: number,
   w: number,
   inRampTransition: boolean,
+  mph = 0,
 ): GaugeModel {
   if (inRampTransition && seg && next && isRampUpTransition(seg, next)) {
+    if (next.mph != null) {
+      const highTgt = Math.round(next.mph * 10) / 10;
+      const hasLow = seg.mph != null;
+      const lowTgt = hasLow ? Math.round(seg.mph! * 10) / 10 : Math.max(1.5, highTgt - 2.0);
+      const span = Math.max(0.8, highTgt - lowTgt);
+      const pad = Math.max(0.5, span * 0.28);
+      const lo = lowTgt - pad;
+      const hi = highTgt + pad;
+      const zl = clampPct(lowTgt - CORRIDOR_MPH, lo, hi);
+      const zh = clampPct(highTgt + CORRIDOR_MPH, lo, hi);
+      const hzl = clampPct(highTgt - CORRIDOR_MPH, lo, hi);
+      const hzh = clampPct(highTgt + CORRIDOR_MPH, lo, hi);
+      return {
+        off: false,
+        ramp: true,
+        zoneLeftPct: zl,
+        zoneWidthPct: Math.max(0, zh - zl),
+        hiZoneLeftPct: hzl,
+        hiZoneWidthPct: Math.max(0, hzh - hzl),
+        loMarkPct: clampPct(lowTgt, lo, hi),
+        loLabel: hasLow ? lowTgt.toFixed(1) : 'REST',
+        hiMarkPct: clampPct(highTgt, lo, hi),
+        hiLabel: highTgt.toFixed(1),
+        needlePct: clampPct(mph, lo, hi),
+      };
+    }
     if (next.watts != null) {
       const highTgt = Math.round(next.watts);
       const hasLow = seg.watts != null;
@@ -276,10 +337,21 @@ export function computeGaugeModel(
     }
   }
 
-  if (!seg || (seg.watts == null && seg.rpm == null)) {
+  if (!seg || (seg.watts == null && seg.rpm == null && seg.mph == null)) {
     return {
       off: true, ramp: false, zoneLeftPct: 0, zoneWidthPct: 0, hiZoneLeftPct: 0, hiZoneWidthPct: 0,
       loMarkPct: null, loLabel: '', hiMarkPct: null, hiLabel: '', needlePct: 50,
+    };
+  }
+
+  if (seg.mph != null) {
+    const lo = seg.mph - 1.5;
+    const hi = seg.mph + 1.5;
+    const zl = clampPct(seg.mph - CORRIDOR_MPH, lo, hi);
+    const zh = clampPct(seg.mph + CORRIDOR_MPH, lo, hi);
+    return {
+      off: false, ramp: false, zoneLeftPct: zl, zoneWidthPct: zh - zl, hiZoneLeftPct: 0, hiZoneWidthPct: 0,
+      loMarkPct: null, loLabel: '', hiMarkPct: null, hiLabel: '', needlePct: clampPct(mph, lo, hi),
     };
   }
 

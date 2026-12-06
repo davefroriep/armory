@@ -2,7 +2,7 @@ import { Emitter } from '../emitter';
 
 /** Live values from whichever source is active (real BLE or the simulator). */
 export interface Live {
-  dev: 'airbike' | 'spin';
+  dev: 'airbike' | 'spin' | 'treadmill';
   hr: number;
   hrAt: number;
   w: number;
@@ -11,6 +11,7 @@ export interface Live {
   dist: number;
   kcal: number;
   spd: number;
+  incline: number;
   fan: number;
   rfan: number;
   pls: number;
@@ -27,16 +28,18 @@ export interface Live {
 
 export const live: Live = {
   dev: 'airbike',
-  hr: 0, hrAt: 0, w: 0, cad: 0, dist: 0, kcal: 0, spd: 0,
+  hr: 0, hrAt: 0, w: 0, cad: 0, dist: 0, kcal: 0, spd: 0, incline: 0,
   fan: 0, rfan: 0, pls: 0, dt: 0, ratio: 11.11,
   lvl: 0, tlvl: 0, tgtW: 0, mode: 0, pot: 0, pos: 0, bikeAt: 0,
 };
 
 export const HR_STALE_MS = 5000;
 export const BIKE_STALE_MS = 2000;
+export const TREADMILL_STALE_MS = 4000;
 
 export const hrFresh = (now = Date.now()) => now - live.hrAt < HR_STALE_MS && live.hr > 0;
-export const bikeFresh = (now = Date.now()) => now - live.bikeAt < BIKE_STALE_MS;
+export const bikeFresh = (now = Date.now()) =>
+  now - live.bikeAt < (live.dev === 'treadmill' ? TREADMILL_STALE_MS : BIKE_STALE_MS);
 
 /** Fires for every 5 Hz bike frame. */
 export const bikeFrame = new Emitter<Live>();
@@ -174,6 +177,51 @@ export function pushBike(f: {
   if (f.mode !== undefined) live.mode = f.mode;
   if (f.pot !== undefined) live.pot = f.pot;
   if (f.pos !== undefined) live.pos = f.pos;
+  live.bikeAt = now;
+  bikeFrame.emit(live);
+}
+
+let treadDistM = 0;
+let treadKcal = 0;
+let treadLastAt = 0;
+
+/** Reset treadmill odometer & calorie accumulators (on disconnect/reset or in tests). */
+export function resetTreadmillOdometer(): void {
+  treadDistM = 0;
+  treadKcal = 0;
+  treadLastAt = 0;
+}
+
+/** Pushes a 1 Hz Horizon T101 Pod FTMS (+ optional RSC cadence) frame and integrates distance + ACSM kcal. */
+export function pushTreadmill(
+  f: { spdKmh: number; inclinePct: number; cadenceSpm?: number; weightKg?: number },
+  now = Date.now(),
+): void {
+  const dtMs = treadLastAt && now > treadLastAt ? now - treadLastAt : 0;
+  const dtSec = dtMs > 0 && dtMs <= 3000 ? dtMs / 1000 : 0;
+  treadLastAt = now;
+
+  const spdKmh = Math.max(0, f.spdKmh);
+  const inclinePct = Number.isFinite(f.inclinePct) ? f.inclinePct : 0;
+  if (dtSec > 0 && spdKmh > 0.2) {
+    const vMps = spdKmh / 3.6;
+    const wt = f.weightKg && f.weightKg > 30 ? f.weightKg : 88.5;
+    const grade = Math.max(0, inclinePct) / 100;
+    const vMpm = vMps * 60;
+    const vo2 = vMps < 2.0
+      ? 3.5 + 0.1 * vMpm + 1.8 * vMpm * grade
+      : 3.5 + 0.2 * vMpm + 0.9 * vMpm * grade;
+    treadDistM += vMps * dtSec;
+    treadKcal += ((vo2 * wt) / 200) * (dtSec / 60);
+  }
+
+  live.dev = 'treadmill';
+  live.w = 0;
+  live.spd = spdKmh;
+  live.incline = inclinePct;
+  if (f.cadenceSpm !== undefined) live.cad = f.cadenceSpm;
+  live.dist = treadDistM;
+  live.kcal = treadKcal;
   live.bikeAt = now;
   bikeFrame.emit(live);
 }
