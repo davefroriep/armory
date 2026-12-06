@@ -5,9 +5,9 @@ import { audio, buzz } from '../audio/audio';
 import { buildNativeCardioSchedule, shouldSuppressLateJsChime } from '../domain/cardioSchedule';
 import { WorkoutEngine } from '../domain/engine';
 import {
-  CORRIDOR_MPH, CORRIDOR_RPM, CORRIDOR_WATTS, RAMP_TRANSITION_SEC, computeGaugeModel, cueFor, hrCue,
+  CORRIDOR_MPH, CORRIDOR_RPM, CORRIDOR_WATTS, RAMP_TRANSITION_SEC, computeGaugeModel, computeTreadHeroModel, cueFor, hrCue,
   isRampUpTransition, pacerDecision, rampCueFor, rampSpeedCueFor, rampWattsCueFor, speedCueFor,
-  spinErgAction, wattsCueFor, type Cue, type PacerConfig,
+  spinErgAction, wattsCueFor, type Cue, type PacerConfig, type TreadHeroModel,
 } from '../domain/pacer';
 import { fmtPace, paceSecPerMile } from '../domain/gps';
 import { recoveryLimitBpm, type RecoveryMode } from '../domain/gate';
@@ -43,6 +43,8 @@ import { setWallboardCardioState } from '../wallboard/state';
 /** Display smoothing for cadence and power. The gauge needle + cue use their own window (Settings). */
 const SMOOTH_MS = 3000;
 const rpmTxt = (g: Segment): string => `${fmtRpm(g.rpm ?? 0)}${g.allOut ? '+' : ''}`;
+
+export { computeTreadHeroModel, type TreadHeroModel };
 
 export function hudScreen(root: HTMLElement, args: string[], query: URLSearchParams): () => void {
   const program = programById(args[0]);
@@ -247,6 +249,7 @@ class Hud {
     const segs = p.segments;
     const total = totalSeconds(p);
     const isTread = this.eq === 'treadmill';
+    const isTreadPlan = isTread && segs.length > 0;
     const tl = segs.length
       ? `<div class="tl clickable" id="tl" role="button" tabindex="0" aria-label="View targets and setpoints">${segs.map((g, i) =>
           this.profileSeg(g, i)).join('')}<span class="tl-ftp" style="bottom:${FTP_LINE_H * 100}%"></span><span class="tl-head" id="tlHead"></span></div>`
@@ -275,17 +278,38 @@ class Hud {
         </div>`
       : '';
 
-    this.root.innerHTML = `<div class="hud${this.guest ? ' guest' : ''}">
+    const bannerHtml = isTreadPlan
+      ? `<div class="tread-hero" id="banner" role="button" tabindex="0" aria-label="View targets and setpoints">
+          <div class="th-top">
+            <div class="th-phase">
+              <span class="ph" id="ph">READY</span>
+              <span class="tag" id="tag"></span>
+            </div>
+            <span class="th-kicker" id="thKicker">START SPEED</span>
+          </div>
+          <div class="th-main">
+            <b class="th-mph" id="thMph">${segs[0].mph != null ? segs[0].mph.toFixed(1) : '--'}</b>
+            <span class="th-unit">MPH</span>
+          </div>
+          <div class="th-pills">
+            <span class="th-pill" id="thPace"></span>
+            <span class="th-pill" id="thGrade"></span>
+            <span class="th-pill th-ramp" id="thRamp" hidden></span>
+          </div>
+        </div>`
+      : `<div class="banner" id="banner">
+          <span class="ph" id="ph">READY</span><span class="tag" id="tag"></span><span class="tgt" id="tgt"></span>
+        </div>`;
+
+    this.root.innerHTML = `<div class="hud${this.guest ? ' guest' : ''}${isTread ? ' tread' : ''}${isTreadPlan ? ' tread-plan' : ''}">
       ${topbar({ back: this.guest ? `#/${this.eq}` : '#/', title: this.guest ? `Guest · ${p.name}` : p.name, bike: true, more: segs.length > 0 })}
       ${this.guest ? '<div class="guest-strip">GUEST MODE · FIXED TIMERS · NO UPLOAD</div>' : ''}
       <div class="hud-top">
         <div class="overview"><span id="ovText">${overview}</span><span id="ovRight"></span></div>
         ${tl}
       </div>
-      <div class="banner" id="banner">
-        <span class="ph" id="ph">READY</span><span class="tag" id="tag"></span><span class="tgt" id="tgt"></span>
-      </div>
-      ${trimRow}
+      ${bannerHtml}
+      ${isTreadPlan ? '' : trimRow}
       <div class="big">
         <small id="cdLabel">${segs.length ? 'NEXT TRANSITION' : p.goal ? (p.goal.type === 'time' ? 'TIME LEFT' : 'CAL TO GO') : 'ELAPSED'}</small>
         <div class="cd" id="cd">${segs.length ? mmss(segs[0].seconds) : p.goal?.type === 'time' ? mmss(this.goal * 60) : p.goal ? String(this.goal) : '0:00'}</div>
@@ -296,7 +320,7 @@ class Hud {
       <div class="gauge" id="gauge"><span class="g-zone" id="gZone"></span><span class="g-hizone" id="gHiZone"></span><span class="g-mid"></span><span class="g-mark lo" id="gLo"><em id="gLoLbl"></em></span><span class="g-mark hi" id="gHi"><em id="gHiLbl"></em></span><span class="g-needle" id="gNeedle"></span></div>
       <div class="tiles3">
         <div class="metric" id="mHr"><small>HEART RATE</small><b id="hr">--</b><em id="hrSub">bpm</em></div>
-        <div class="metric" id="mW"><small>${isTread ? 'SPEED' : 'POWER'}</small><b id="w">${isTread ? '0.0' : '0'}</b><em id="wSub">${isTread ? 'mph' : 'watts'}</em></div>
+        <div class="metric" id="mW"><small>${isTreadPlan ? 'BELT SPEED' : isTread ? 'SPEED' : 'POWER'}</small><b id="w">${isTread ? '0.0' : '0'}</b><em id="wSub">${isTread ? 'mph' : 'watts'}</em></div>
         <div class="metric" id="mCad"><small>${isTread ? 'INCLINE' : 'CADENCE'}</small><b id="cad">${isTread ? '0.0%' : '0'}</b><em id="cadSub">${isTread ? 'grade' : 'rpm'}</em></div>
       </div>
       <div class="strip">
@@ -306,6 +330,7 @@ class Hud {
         <div><small>${isTread ? 'DIST MI' : 'KCAL'}</small><b id="sCal">${isTread ? '0.00' : '0'}</b></div>
         <div><small>${p.zone === 'Z5' ? 'Z5 BANK' : isTread ? 'KCAL' : 'DIST MI'}</small><b id="sX">${p.zone === 'Z5' ? '0:00' : isTread ? '0' : '0.00'}</b></div>
       </div>
+      ${isTreadPlan ? trimRow : ''}
       <div class="ctrl">
         <button class="metro" id="metro">${ICON.note}<span id="metroTxt">${isTread ? (getSettings().chime ? 'CHIME ON' : 'CHIME OFF') : 'METRONOME'}</span></button>
         <button class="skip" id="skip" hidden>SKIP</button>
@@ -325,9 +350,15 @@ class Hud {
 
     const q = (id: string) => this.root.querySelector<HTMLElement>('#' + id)!;
     this.el = {} as Record<string, HTMLElement>;
-    for (const id of ['banner', 'ph', 'tag', 'tgt', 'cdLabel', 'cd', 'next', 'cue', 'gauge', 'gZone', 'gHiZone', 'gLo', 'gLoLbl', 'gHi', 'gHiLbl', 'gNeedle', 'mHr', 'mW', 'mCad',
+    const baseIds = ['banner', 'ph', 'tag', 'cdLabel', 'cd', 'next', 'cue', 'gauge', 'gZone', 'gHiZone', 'gLo', 'gLoLbl', 'gHi', 'gHiLbl', 'gNeedle', 'mHr', 'mW', 'mCad',
       'hr', 'hrSub', 'w', 'wSub', 'cad', 'cadSub', 'sEl', 'sLeft', 'sAvg', 'sCal', 'sX', 'metro', 'metroTxt', 'go', 'pauseModal',
-      'pauseSub', 'doneModal', 'ovRight', 'tl', 'sigNote', 'skip']) this.el[id] = q(id);
+      'pauseSub', 'doneModal', 'ovRight', 'tl', 'sigNote', 'skip'];
+    for (const id of baseIds) this.el[id] = q(id);
+    if (isTreadPlan) {
+      for (const id of ['thKicker', 'thMph', 'thPace', 'thGrade', 'thRamp']) this.el[id] = q(id);
+    } else {
+      this.el.tgt = q('tgt');
+    }
     if (segs.length) this.el.tlHead = q('tlHead');
     else this.el.tlFill = q('tlFill');
     if (hasTrim) this.el.trimLbl = q('trimLbl');
@@ -432,6 +463,15 @@ class Hud {
           this.openTargetsSheet();
         }
       });
+      if (this.eq === 'treadmill') {
+        this.el.banner.addEventListener('click', () => this.openTargetsSheet());
+        this.el.banner.addEventListener('keydown', (e) => {
+          if ((e as KeyboardEvent).key === 'Enter' || (e as KeyboardEvent).key === ' ') {
+            e.preventDefault();
+            this.openTargetsSheet();
+          }
+        });
+      }
     }
     this.root.querySelectorAll<HTMLElement>('[data-trim]').forEach((b) =>
       b.addEventListener('click', () => {
@@ -885,37 +925,74 @@ class Hud {
     const hr = hrFresh() ? live.hr : 0;
     const bike = bikeFresh();
     const isTread = this.eq === 'treadmill';
+    const isTreadPlan = isTread && p.segments.length > 0;
 
     // banner
     const shown = ready ? p.segments[0] ?? null : seg;
     const color = shown ? PHASE_COLOR[shown.kind] : '#1e9bff';
     e.banner.style.setProperty('--ph', color);
-    e.ph.textContent = ready ? 'READY' : this.engine.state === 'paused' ? 'PAUSED' : shown?.label ?? (p.goal ? 'GOAL' : 'FREE RIDE');
+    e.ph.textContent = ready
+      ? (isTreadPlan && shown ? `READY · ${shown.label}` : 'READY')
+      : this.engine.state === 'paused' ? 'PAUSED' : shown?.label ?? (p.goal ? 'GOAL' : 'FREE RIDE');
     e.tag.textContent = shown?.tag ?? '';
-    e.tgt.textContent = shown ? segTarget(shown) : p.goal ? 'steady effort' : '';
+    const targetText = shown ? segTarget(shown) : p.goal ? 'steady effort' : '';
+    if (e.tgt) e.tgt.textContent = targetText;
 
     // countdown (whole seconds only)
+    const gs = this.gateState;
+    let shownLeft = remaining;
+    if (gs?.waiting) {
+      if (gs.timerOnly) shownLeft = Math.max(0, gs.nominal - gs.into);
+      else shownLeft = Math.max(0, gs.minSec - gs.into);
+    }
+    const hrWait = !!gs?.waiting && !gs.timerOnly && gs.into >= gs.minSec;
+    const waitingOnHr = !!gs?.waiting && !gs.timerOnly;
     if (p.segments.length) {
-      const gs = this.gateState;
-      let shownLeft = remaining;
-      if (gs?.waiting) {
-        if (gs.timerOnly) shownLeft = Math.max(0, gs.nominal - gs.into);
-        else shownLeft = Math.max(0, gs.minSec - gs.into);
-      }
-      const hrWait = !!gs?.waiting && !gs.timerOnly && gs.into >= gs.minSec;
-      const waitingOnHr = !!gs?.waiting && !gs.timerOnly;
       e.cdLabel.textContent = hrWait ? `RECOVER TO HR ≤ ${gs!.hrLimit}` : waitingOnHr ? 'MINIMUM REST' : next ? 'NEXT TRANSITION' : 'WORKOUT ENDS IN';
       e.cd.textContent = ready ? mmss(p.segments[0].seconds) : hrWait ? `+${mmss(Math.floor(gs!.into - gs!.minSec))}` : mmss(Math.ceil(shownLeft));
       e.cd.classList.toggle('hot', !ready && shownLeft <= 5 && running && !hrWait && !waitingOnHr);
+      e.next.classList.toggle('soon', !ready && running && !waitingOnHr && shownLeft <= 5 && !!next);
       e.next.innerHTML = ready
         ? `FIRST UP: ${esc(p.segments[0].label)}`
-        : next ? `NEXT: <b>${esc(next.label)}</b>${next.mph != null ? ` · ${next.mph.toFixed(1)} mph${next.incline != null ? ` · ${next.incline.toFixed(1)}%` : ''}` : next.watts != null ? ` · ${Math.round(next.watts)} W` : next.rpm != null ? ` · ${rpmTxt(next)} RPM${next.allOut ? '' : ` · ${targetWatts(next)} W`}` : ' · full rest'}` : 'LAST BLOCK';
+        : next
+          ? (next.mph != null
+              ? `NEXT: <b>${esc(next.label)} · ${next.mph.toFixed(1)} mph</b>${next.incline != null ? ` · ${next.incline.toFixed(1)}%` : ''}`
+              : `NEXT: <b>${esc(next.label)}</b>${next.watts != null ? ` · ${Math.round(next.watts)} W` : next.rpm != null ? ` · ${rpmTxt(next)} RPM${next.allOut ? '' : ` · ${targetWatts(next)} W`}` : ' · full rest'}`)
+          : 'LAST BLOCK';
     } else if (p.goal?.type === 'time') {
       e.cd.textContent = mmss(Math.ceil(Math.max(0, this.goal * 60 - elapsed)));
+      e.next.classList.remove('soon');
     } else if (p.goal?.type === 'cal') {
       e.cd.textContent = String(Math.ceil(Math.max(0, this.goal - (this.rec?.lastKcal ?? 0))));
+      e.next.classList.remove('soon');
     } else {
       e.cd.textContent = mmss(elapsed);
+      e.next.classList.remove('soon');
+    }
+
+    if (isTreadPlan) {
+      const hero = computeTreadHeroModel({
+        shown,
+        next,
+        ready,
+        running,
+        waitingOnHr,
+        shownLeft,
+        liveIncline: bike ? live.incline : 0,
+        bikeFresh: bike,
+      });
+      e.thKicker.textContent = hero.kicker;
+      e.thMph.textContent = hero.mphText;
+      e.thPace.textContent = hero.paceText;
+      e.thPace.hidden = !hero.paceText;
+      e.thGrade.textContent = hero.gradeText;
+      e.thGrade.hidden = !hero.gradeText;
+      e.thGrade.classList.toggle('ok', hero.gradeState === 'ok');
+      e.thGrade.classList.toggle('warn', hero.gradeState === 'warn');
+      e.thRamp.textContent = hero.upcomingText;
+      e.thRamp.hidden = !hero.upcomingText;
+      if (hero.upcomingDir) e.thRamp.dataset.dir = hero.upcomingDir;
+      else delete e.thRamp.dataset.dir;
     }
 
     // timeline
@@ -955,20 +1032,28 @@ class Hud {
     const distM = this.rec?.lastDist ?? 0;
     const avgMph = elapsed > 0 && distM > 0 ? (distM / elapsed) * 2.236936 : 0;
     const paceStr = fmtPace(paceSecPerMile(elapsed, distM));
+    let wbPowerSub = 'watts';
+    let wbCadSub = 'rpm';
     if (isTread) {
       const livePace = mphS >= 0.4 ? `${fmtPace(3600 / mphS)} /mi` : '';
-      e.w.textContent = mphS.toFixed(1);
-      e.wSub.textContent = shown?.mph != null && !ready
+      wbPowerSub = shown?.mph != null && !ready
         ? `target ${shown.mph.toFixed(1)} mph${livePace ? ` · ${livePace}` : ''}`
         : (livePace || 'mph');
+      e.w.textContent = mphS.toFixed(1);
+      e.wSub.textContent = isTreadPlan ? (livePace || 'mph') : wbPowerSub;
       const inc = bike ? live.incline : 0;
       e.cad.textContent = `${inc.toFixed(1)}%`;
       const cadTxt = bike && live.cad > 0 ? `${Math.round(live.cad)} spm` : '';
-      e.cadSub.textContent = shown?.incline != null && !ready
+      wbCadSub = shown?.incline != null && !ready
         ? `target ${shown.incline.toFixed(1)}%${cadTxt ? ` · ${cadTxt}` : ''}`
         : (cadTxt || 'grade');
+      e.cadSub.textContent = isTreadPlan
+        ? (cadTxt || (shown?.incline != null ? `tgt ${shown.incline.toFixed(1)}%` : 'grade'))
+        : wbCadSub;
       e.mW.dataset.level = cue.level;
-      e.mCad.dataset.level = 'idle';
+      e.mCad.dataset.level = running && bike && shown?.incline != null
+        ? (Math.abs(inc - shown.incline) >= 0.5 ? 'warn' : 'ok')
+        : 'idle';
     } else {
       e.w.textContent = String(Math.round(wS));
       e.wSub.textContent = shown?.watts != null && !ready
@@ -982,6 +1067,8 @@ class Hud {
         : shown?.rpm != null ? `target ${rpmTxt(shown)}` : 'rpm';
       e.mCad.dataset.level = cue.level;
       e.mW.dataset.level = cue.level === 'bad' ? 'bad' : 'idle';
+      wbPowerSub = e.wSub.textContent || 'watts';
+      wbCadSub = e.cadSub.textContent || 'rpm';
     }
     if (e.trimLbl) {
       const ref = p.segments.find((g) => (g.kind === 'work' || g.kind === 'steady') && !g.allOut);
@@ -989,7 +1076,7 @@ class Hud {
         if (ref.mph != null) {
           const delta = this.initialTarget != null ? Math.round((this.sessionTarget - this.initialTarget) * 10) / 10 : 0;
           const deltaTxt = delta ? ` (${delta > 0 ? '+' : '−'}${Math.abs(delta).toFixed(1)} mph)` : '';
-          e.trimLbl.textContent = `WORK ${ref.mph.toFixed(1)} mph · ${fmtPace(3600 / ref.mph)}/mi${deltaTxt} ▾`;
+          e.trimLbl.textContent = `${ref.label} ${ref.mph.toFixed(1)} mph · ${fmtPace(3600 / ref.mph)}/mi${deltaTxt} ▾`;
         } else {
           const delta = this.initialTarget != null ? this.sessionTarget - this.initialTarget : 0;
           const unit = this.eq === 'spin' ? 'W' : 'RPM';
@@ -1110,7 +1197,7 @@ class Hud {
         phaseTone: tone,
         repText: e.tag.textContent || '',
         countdownText: e.cd.textContent || '0:00',
-        targetText: e.tgt.textContent || '',
+        targetText,
         watts: wS,
         targetWatts: shown ? targetWatts(shown) : null,
         rpm: cadS,
@@ -1145,8 +1232,8 @@ class Hud {
           ...(plainFillPct != null ? { plainFillPct: Number(plainFillPct.toFixed(2)) } : {}),
           ...(mc.hrTrace ? { hrTrace: mc.hrTrace.pts, hrMin: mc.hrTrace.min, hrMax: mc.hrTrace.max } : {}),
         },
-        powerSub: e.wSub.textContent || 'watts',
-        cadSub: e.cadSub.textContent || 'rpm',
+        powerSub: wbPowerSub,
+        cadSub: wbCadSub,
         remainingSec: p.segments.length
           ? this.engine.remainingNominal(Date.now())
           : p.goal?.type === 'time'

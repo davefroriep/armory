@@ -1,4 +1,5 @@
 import { bpmForRpm, wattsForRpm } from './airbikeCurve';
+import { fmtPace } from './gps';
 import type { Program, Segment } from './programs';
 import type { Locate } from './timeline';
 
@@ -390,4 +391,63 @@ export function spinErgAction(args: {
   if (args.lastErgMode === 1) return 'release_erg';
   if (args.liveMode === 1 && args.msSinceLastCmd > 2000) return 'clear_erg';
   return 'none';
+}
+
+export interface TreadHeroModel {
+  mphText: string;
+  paceText: string;
+  gradeText: string;
+  gradeState: 'idle' | 'ok' | 'warn';
+  kicker: string;
+  upcomingText: string;
+  upcomingDir: 'up' | 'down' | null;
+}
+
+/** Builds display data for the front-and-center Treadmill Target Speed hero card. */
+export function computeTreadHeroModel(args: {
+  shown: Segment | null;
+  next: Segment | null;
+  ready: boolean;
+  running: boolean;
+  waitingOnHr: boolean;
+  shownLeft: number;
+  liveIncline: number;
+  bikeFresh: boolean;
+}): TreadHeroModel {
+  const { shown, next, ready, running, waitingOnHr, shownLeft, liveIncline, bikeFresh } = args;
+  const mphText = shown?.mph != null ? shown.mph.toFixed(1) : '--';
+  const paceText = shown?.mph != null && shown.mph > 0 ? `${fmtPace(3600 / shown.mph)} /mi` : '';
+
+  let gradeText = '';
+  let gradeState: 'idle' | 'ok' | 'warn' = 'idle';
+  if (shown?.incline != null) {
+    const tgt = shown.incline.toFixed(1);
+    if (bikeFresh && Math.abs(liveIncline - shown.incline) >= 0.5) {
+      gradeText = `SET ${tgt}% GRADE`;
+      gradeState = 'warn';
+    } else if (bikeFresh) {
+      gradeText = `✓ ${tgt}% GRADE`;
+      gradeState = 'ok';
+    } else {
+      gradeText = `${tgt}% GRADE`;
+    }
+  }
+
+  let upcomingText = '';
+  let upcomingDir: 'up' | 'down' | null = null;
+  if (!ready && running && !waitingOnHr && shownLeft <= 5 && next?.mph != null && shown?.mph != null && Math.abs(next.mph - shown.mph) >= 0.05) {
+    const up = next.mph > shown.mph;
+    upcomingDir = up ? 'up' : 'down';
+    upcomingText = `${up ? '↑' : '↓'} ${next.label} ${next.mph.toFixed(1)} MPH`;
+  }
+
+  return {
+    mphText,
+    paceText,
+    gradeText,
+    gradeState,
+    kicker: ready ? 'START SPEED' : 'TARGET SPEED',
+    upcomingText,
+    upcomingDir,
+  };
 }

@@ -16,7 +16,7 @@ import {
 } from '../src/store/settings';
 import { groupDayLogs, renderDayZoomCard, todayCompletedItems, type ZoomLookup } from '../src/ui/dayZoom';
 import { hrDropStats, hrZone } from '../src/ui/hr';
-import { spinErgAction } from '../src/domain/pacer';
+import { computeTreadHeroModel, spinErgAction } from '../src/domain/pacer';
 
 describe('3 s smoothing', () => {
   it('averages the trailing window and drops old samples', () => {
@@ -464,5 +464,118 @@ describe('live HR sheet telemetry helpers', () => {
     expect(spinErgAction({ desiredW: null, lastErgMode: 0, liveMode: 1, msSinceLastCmd: 2500 })).toBe('clear_erg');
     expect(spinErgAction({ desiredW: null, lastErgMode: 0, liveMode: 1, msSinceLastCmd: 500 })).toBe('none');
     expect(spinErgAction({ desiredW: null, lastErgMode: 0, liveMode: 0, msSinceLastCmd: 5000 })).toBe('none');
+  });
+});
+
+describe('treadmill target speed hero', () => {
+  const warmupSeg = { kind: 'warmup' as const, label: 'WARM-UP', seconds: 180, rpm: null, mph: 3.0, incline: 1.0 };
+  const jogSeg = { kind: 'work' as const, label: 'JOG', tag: 'REP 1/8', seconds: 30, rpm: null, mph: 5.0, incline: 1.0 };
+  const walkSeg = { kind: 'rest' as const, label: 'WALK', tag: 'REP 1/8', seconds: 90, rpm: null, mph: 3.2, incline: 1.0 };
+
+  it('shows START SPEED and neutral grade pill before workout start when sensor is offline', () => {
+    const model = computeTreadHeroModel({
+      shown: warmupSeg,
+      next: jogSeg,
+      ready: true,
+      running: false,
+      waitingOnHr: false,
+      shownLeft: 180,
+      liveIncline: 0,
+      bikeFresh: false,
+    });
+    expect(model).toEqual({
+      mphText: '3.0',
+      paceText: '20:00 /mi',
+      gradeText: '1.0% GRADE',
+      gradeState: 'idle',
+      kicker: 'START SPEED',
+      upcomingText: '',
+      upcomingDir: null,
+    });
+  });
+
+  it('flags incline mismatch as warn and matched incline as ok when pod telemetry is live', () => {
+    const mismatch = computeTreadHeroModel({
+      shown: jogSeg,
+      next: walkSeg,
+      ready: false,
+      running: true,
+      waitingOnHr: false,
+      shownLeft: 25,
+      liveIncline: 0.0,
+      bikeFresh: true,
+    });
+    expect(mismatch.kicker).toBe('TARGET SPEED');
+    expect(mismatch.mphText).toBe('5.0');
+    expect(mismatch.paceText).toBe('12:00 /mi');
+    expect(mismatch.gradeText).toBe('SET 1.0% GRADE');
+    expect(mismatch.gradeState).toBe('warn');
+
+    const matched = computeTreadHeroModel({
+      shown: jogSeg,
+      next: walkSeg,
+      ready: false,
+      running: true,
+      waitingOnHr: false,
+      shownLeft: 25,
+      liveIncline: 1.0,
+      bikeFresh: true,
+    });
+    expect(matched.gradeText).toBe('✓ 1.0% GRADE');
+    expect(matched.gradeState).toBe('ok');
+  });
+
+  it('shows upcoming speed transition pill only during final 5s when not waiting on HR', () => {
+    const rampUp = computeTreadHeroModel({
+      shown: warmupSeg,
+      next: jogSeg,
+      ready: false,
+      running: true,
+      waitingOnHr: false,
+      shownLeft: 4,
+      liveIncline: 1.0,
+      bikeFresh: true,
+    });
+    expect(rampUp.upcomingDir).toBe('up');
+    expect(rampUp.upcomingText).toBe('↑ JOG 5.0 MPH');
+
+    const rampDown = computeTreadHeroModel({
+      shown: jogSeg,
+      next: walkSeg,
+      ready: false,
+      running: true,
+      waitingOnHr: false,
+      shownLeft: 5,
+      liveIncline: 1.0,
+      bikeFresh: true,
+    });
+    expect(rampDown.upcomingDir).toBe('down');
+    expect(rampDown.upcomingText).toBe('↓ WALK 3.2 MPH');
+
+    const tooEarly = computeTreadHeroModel({
+      shown: warmupSeg,
+      next: jogSeg,
+      ready: false,
+      running: true,
+      waitingOnHr: false,
+      shownLeft: 6,
+      liveIncline: 1.0,
+      bikeFresh: true,
+    });
+    expect(tooEarly.upcomingText).toBe('');
+    expect(tooEarly.upcomingDir).toBeNull();
+
+    const gated = computeTreadHeroModel({
+      shown: warmupSeg,
+      next: jogSeg,
+      ready: false,
+      running: true,
+      waitingOnHr: true,
+      shownLeft: 3,
+      liveIncline: 1.0,
+      bikeFresh: true,
+    });
+    expect(gated.upcomingText).toBe('');
+    expect(gated.upcomingDir).toBeNull();
   });
 });
