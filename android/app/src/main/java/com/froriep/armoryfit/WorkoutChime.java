@@ -36,18 +36,31 @@ final class WorkoutChime {
         return new File(c.getFilesDir(), FILE_NAME);
     }
 
+    static File cacheFile(Context c, String key) {
+        if (key == null || key.isEmpty() || "chime".equals(key)) {
+            return cacheFile(c);
+        }
+        String safe = key.replaceAll("[^a-zA-Z0-9_-]", "");
+        if (safe.isEmpty()) return cacheFile(c);
+        return new File(c.getFilesDir(), "armory_" + safe + "_chime.wav");
+    }
+
     static synchronized void cacheWav(Context c, String wavBase64) {
+        cacheNamedWav(c, "chime", wavBase64);
+    }
+
+    static synchronized void cacheNamedWav(Context c, String key, String wavBase64) {
         if (wavBase64 == null || wavBase64.isEmpty()) return;
         try {
             byte[] bytes = Base64.decode(wavBase64, Base64.DEFAULT);
             if (bytes.length < 44) return;
-            File out = cacheFile(c);
+            File out = cacheFile(c, key);
             try (FileOutputStream fos = new FileOutputStream(out, false)) {
                 fos.write(bytes);
                 fos.flush();
             }
         } catch (Exception e) {
-            Log.w(TAG, "cacheWav failed", e);
+            Log.w(TAG, "cacheNamedWav failed for " + key, e);
         }
     }
 
@@ -57,19 +70,31 @@ final class WorkoutChime {
     }
 
     static void playCached(Context c, float volume) {
-        final File f = cacheFile(c);
+        playNamedCached(c, "chime", volume);
+    }
+
+    static void playNamedCached(Context c, String key, float volume) {
+        File f = cacheFile(c, key);
         if (!f.exists() || f.length() < 44) {
-            Log.w(TAG, "No cached chime WAV to play");
+            f = cacheFile(c);
+        }
+        if (!f.exists() || f.length() < 44) {
+            Log.w(TAG, "No cached chime WAV to play for " + key);
             return;
         }
+        final File target = f;
         final float vol = Math.max(0f, Math.min(1f, volume));
         final Context appCtx = c.getApplicationContext();
-        MAIN.post(() -> startOnMain(appCtx, f, vol));
+        MAIN.post(() -> startOnMain(appCtx, target, vol));
     }
 
     static void vibrateRestDone(Context c) {
+        vibratePattern(c, new long[] {0L, 220L, 90L, 220L});
+    }
+
+    static void vibratePattern(Context c, long[] pattern) {
+        if (pattern == null || pattern.length == 0) return;
         try {
-            long[] pattern = new long[] {0L, 220L, 90L, 220L};
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 VibratorManager vm = (VibratorManager) c.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
                 if (vm != null) {

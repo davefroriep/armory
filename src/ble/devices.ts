@@ -48,7 +48,8 @@ class NusBikeLink extends BleLink {
     const run = async (): Promise<void> => {
       if (!this.id || !this.connected) return;
       const wait = CMD_PACE_MS - (Date.now() - this.lastTxAt);
-      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      const hidden = typeof document !== 'undefined' && document.hidden;
+      if (wait > 0 && !hidden) await new Promise((r) => setTimeout(r, wait));
       if (!this.id || !this.connected) return;
       this.lastTxAt = Date.now();
       await transport.write(this.id, NUS_SERVICE, NUS_RX, new TextEncoder().encode(cmd + '\n'));

@@ -36,6 +36,13 @@ export interface NativeRestEvent {
   totalSec: number;
 }
 
+export interface NativeCardioEvent {
+  action: 'transition' | 'complete';
+  segIndex: number;
+  watts: number;
+  background: boolean;
+}
+
 export interface NativeBackupWriteResult {
   saved: boolean;
   path?: string;
@@ -135,10 +142,13 @@ interface WorkoutServicePlugin {
   stop(): Promise<void>;
   setRest(o: { remainingMs: number; totalSec: number; label: string; sound: boolean; volume: number; wavBase64?: string }): Promise<void>;
   clearRest(): Promise<void>;
+  setCardio(o: { scheduleJson: string; wavBase64?: string; endWavBase64?: string; warnWavBase64?: string }): Promise<void>;
+  clearCardio(): Promise<void>;
   canOverlay(): Promise<{ granted: boolean }>;
   requestOverlayPermission(): Promise<void>;
   openAppSettings(): Promise<void>;
   addListener(event: 'restSync', cb: (ev: NativeRestEvent) => void): Promise<PluginListenerHandle>;
+  addListener(event: 'cardioSync', cb: (ev: NativeCardioEvent) => void): Promise<PluginListenerHandle>;
   addListener(event: 'voiceResult', cb: (ev: NativeVoiceEvent) => void): Promise<PluginListenerHandle>;
   addListener(event: 'roomSse', cb: (ev: NativeRoomSseEvent) => void): Promise<PluginListenerHandle>;
   addListener(event: 'relayTick', cb: () => void): Promise<PluginListenerHandle>;
@@ -199,6 +209,9 @@ export const workoutService = {
   setRest: (o: { remainingMs: number; totalSec: number; label: string; sound: boolean; volume: number; wavBase64?: string }) =>
     plugin?.setRest(o).catch(() => {}),
   clearRest: () => plugin?.clearRest().catch(() => {}),
+  setCardio: (o: { scheduleJson: string; wavBase64?: string; endWavBase64?: string; warnWavBase64?: string }) =>
+    plugin?.setCardio(o).catch(() => {}),
+  clearCardio: () => plugin?.clearCardio().catch(() => {}),
 };
 
 export async function canShowRestOverlay(): Promise<boolean> {
@@ -221,6 +234,20 @@ export function onNativeRestSync(cb: (ev: NativeRestEvent) => void): () => void 
   let handle: PluginListenerHandle | null = null;
   let dead = false;
   void plugin.addListener('restSync', cb).then((h) => {
+    if (dead) void h.remove();
+    else handle = h;
+  }).catch(() => {});
+  return () => {
+    dead = true;
+    if (handle) void handle.remove();
+  };
+}
+
+export function onNativeCardioSync(cb: (ev: NativeCardioEvent) => void): () => void {
+  if (!plugin) return () => {};
+  let handle: PluginListenerHandle | null = null;
+  let dead = false;
+  void plugin.addListener('cardioSync', cb).then((h) => {
     if (dead) void h.remove();
     else handle = h;
   }).catch(() => {});

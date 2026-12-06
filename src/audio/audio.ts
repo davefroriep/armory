@@ -9,7 +9,7 @@ export interface BellHit {
   amp?: number;
 }
 
-export const ALERT_SPECS: Record<'chime' | 'end' | 'chirp', { durSec: number; hits: BellHit[] }> = {
+export const ALERT_SPECS: Record<'chime' | 'end' | 'chirp' | 'warn', { durSec: number; hits: BellHit[] }> = {
   // Pleasant warm C-major triad ("ding · ding · ding") with 40ms Bluetooth wake-up lead-in
   chime: {
     durSec: 1.30,
@@ -25,6 +25,14 @@ export const ALERT_SPECS: Record<'chime' | 'end' | 'chirp', { durSec: number; hi
     hits: [
       { at: 0.04, freq: 659.25, tau: 0.14, amp: 0.78 },
       { at: 0.28, freq: 523.25, tau: 0.22, amp: 0.82 },
+    ],
+  },
+  // Crisp 2-pip 5s transition heads-up
+  warn: {
+    durSec: 0.45,
+    hits: [
+      { at: 0.04, freq: 880, tau: 0.06, amp: 0.72 },
+      { at: 0.20, freq: 880, tau: 0.08, amp: 0.78 },
     ],
   },
   // Crisp AirBike overshoot warning

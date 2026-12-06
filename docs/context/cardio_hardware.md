@@ -8,7 +8,8 @@
 ## Locked Preferences & Invariants
 - Removing Samsung Watch during Strength lifting is preferred (Polar H10 1 Hz beats Watch 1-min CSV).
 - When cardio is dual-logged on Armory Fit + Samsung Watch, keep Armory Fit as master and delete duplicate Watch `VirtualRide` on Intervals.icu so ATL/CTL aren't double-counted.
-- Cardio TV Wallboard HUD runs via OptiPlex `:8766/wallboard` with zone-matched HR colors (`v0.171`).
+- **Cardio TV Wallboard HUD** runs via OptiPlex `:8766/wallboard` with zone-matched HR colors (`v0.171`).
+- **Background Cardio Timer, Pill & SS2K Auto-ERG:** Native `WorkoutForegroundService` runs timed cardio schedules, 5s pre-warnings + transition/finish chimes, `CardioOverlay` top pill, and direct `NativeBleBridge` `SET_MODE:1`/`SET_WATTS` writes when minimized.
 - AirBike/Spin program-list reset lives inside reorder mode, not General Settings (`6afc48a4`).
 
 ## Dead Ends / Retired — DO NOT RESURRECT

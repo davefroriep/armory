@@ -17,10 +17,16 @@ import android.util.Log;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+
 /**
- * Keeps BLE, heart rate and the rest timer alive when Armory Fit is minimized or the screen is off.
- * Uses Android's native chronometer for smooth 1s workout/rest tray clocks, schedules an exact
- * chime + heads-up transition on rest completion, and displays RestOverlay when minimized.
+ * Keeps BLE, heart rate and the rest/cardio timers alive when Armory Fit is minimized or the screen is off.
+ * Uses Android's native chronometer for smooth 1s workout/rest/cardio tray clocks, schedules exact
+ * chimes + Spin Auto-ERG writes + heads-up transitions, and displays floating overlays when minimized.
  */
 public class WorkoutForegroundService extends Service {
     static final String ACTION_START_WORKOUT = "com.froriep.armoryfit.START_WORKOUT";
@@ -30,19 +36,34 @@ public class WorkoutForegroundService extends Service {
     static final String ACTION_REST_ADJUST = "com.froriep.armoryfit.REST_ADJUST";
     static final String ACTION_REST_CLEAR = "com.froriep.armoryfit.REST_CLEAR";
     static final String ACTION_REST_SKIP = "com.froriep.armoryfit.REST_SKIP";
+    static final String ACTION_CARDIO_SET = "com.froriep.armoryfit.CARDIO_SET";
+    static final String ACTION_CARDIO_CLEAR = "com.froriep.armoryfit.CARDIO_CLEAR";
     static final String ACTION_APP_VISIBILITY = "com.froriep.armoryfit.APP_VISIBILITY";
 
     private static final String TAG = "ArmoryWorkoutSvc";
     private static final long STALE_WATCHDOG_MS = 45L * 60L * 1000L;
     private static final long WATCHDOG_POLL_MS = 5L * 60L * 1000L;
+    private static final long EARLY_FIRE_TOLERANCE_MS = 40L;
 
     static volatile boolean appVisible = true;
     static volatile boolean running = false;
     private static volatile WorkoutForegroundService activeInstance;
 
+    private static final class CardioSeg {
+        int index;
+        String label;
+        String targetText;
+        long startMs;
+        long endMs;
+        int watts;
+        boolean openGate;
+        int color;
+    }
+
     private final Handler handler = new Handler(Looper.getMainLooper());
     private PowerManager.WakeLock wakeLock;
     private RestOverlay overlay;
+    private CardioOverlay cardioOverlay;
 
     private boolean workoutActive = false;
     private long lastActivityElapsedMs = 0L;
@@ -58,6 +79,20 @@ public class WorkoutForegroundService extends Service {
     private boolean restSound = true;
     private float restVolume = 0.8f;
     private boolean restFired = false;
+
+    private boolean cardioActive = false;
+    private String cardioTitle = "Cardio";
+    private String cardioEquipment = "airbike";
+    private String cardioSpinDeviceId = "";
+    private boolean cardioSound = true;
+    private float cardioVolume = 0.8f;
+    private int cardioWarnSec = 5;
+    private long cardioBaseElapsedRealtimeMs = 0L;
+    private final List<CardioSeg> cardioSegs = new ArrayList<>();
+    private int cardioLastNotifiedIdx = -1;
+    private int cardioWarnedIdx = -1;
+    private boolean cardioCompleteFired = false;
+    private long cardioTransitionFlashUntilMs = 0L;
 
     private final Runnable fireRestRunnable = new Runnable() {
         @Override
@@ -78,21 +113,29 @@ public class WorkoutForegroundService extends Service {
         }
     };
 
+    private final Runnable cardioEventRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!cardioActive) return;
+            evaluateCardioSchedule(true);
+        }
+    };
+
     private final Runnable overlayTickRunnable = new Runnable() {
         @Override
         public void run() {
-            if (!restActive || appVisible) return;
-            updateOverlay();
-            handler.postDelayed(this, 1000L);
+            if (appVisible || (!restActive && !cardioActive)) return;
+            long periodMs = updateOverlay();
+            handler.postDelayed(this, periodMs);
         }
     };
 
     private final Runnable watchdogRunnable = new Runnable() {
         @Override
         public void run() {
-            if (!workoutActive && !restActive) return;
+            if (!workoutActive && !restActive && !cardioActive) return;
             long idleMs = SystemClock.elapsedRealtime() - lastActivityElapsedMs;
-            if (workoutActive && !restActive && !appVisible && lastActivityElapsedMs > 0L && idleMs > STALE_WATCHDOG_MS) {
+            if (workoutActive && !restActive && !cardioActive && !appVisible && lastActivityElapsedMs > 0L && idleMs > STALE_WATCHDOG_MS) {
                 Log.w(TAG, "Stopping abandoned workout service after " + (idleMs / 1000L) + "s idle");
                 workoutActive = false;
                 stopServiceCleanly();
@@ -119,6 +162,7 @@ public class WorkoutForegroundService extends Service {
                 clearRest(true);
             }
         });
+        cardioOverlay = new CardioOverlay(this);
     }
 
     @Override
@@ -152,7 +196,7 @@ public class WorkoutForegroundService extends Service {
                 if (restActive) {
                     long rem = restEndElapsedMs - SystemClock.elapsedRealtime();
                     notifySafe(WorkoutNotif.buildRest(this, restLabel, workoutText, restEndEpochMs, rem, restFired, false));
-                } else {
+                } else if (!cardioActive) {
                     notifySafe(WorkoutNotif.build(this, workoutTitle, workoutText, workoutStartEpochMs));
                 }
                 break;
@@ -160,6 +204,7 @@ public class WorkoutForegroundService extends Service {
             case ACTION_STOP_WORKOUT: {
                 workoutActive = false;
                 workoutStartEpochMs = 0L;
+                clearCardioState();
                 if (!restActive) {
                     stopServiceCleanly();
                 }
@@ -198,6 +243,16 @@ public class WorkoutForegroundService extends Service {
                 clearRest(true);
                 break;
             }
+            case ACTION_CARDIO_SET: {
+                touchActivity();
+                String json = intent != null ? intent.getStringExtra("scheduleJson") : null;
+                applyCardioScheduleJson(json);
+                break;
+            }
+            case ACTION_CARDIO_CLEAR: {
+                clearCardio();
+                break;
+            }
             case ACTION_APP_VISIBILITY: {
                 syncOverlayLoop();
                 break;
@@ -215,20 +270,286 @@ public class WorkoutForegroundService extends Service {
 
     private void syncOverlayLoop() {
         handler.removeCallbacks(overlayTickRunnable);
-        if (restActive && !appVisible) {
-            updateOverlay();
-            handler.postDelayed(overlayTickRunnable, 1000L);
+        if (!appVisible && (restActive || cardioActive)) {
+            long periodMs = updateOverlay();
+            handler.postDelayed(overlayTickRunnable, periodMs);
         } else {
-            overlay.hide();
+            if (overlay != null) overlay.hide();
+            if (cardioOverlay != null) cardioOverlay.hide();
         }
     }
 
-    private void updateOverlay() {
-        if (!restActive || appVisible) {
-            overlay.hide();
+    private long updateOverlay() {
+        if (appVisible) {
+            if (overlay != null) overlay.hide();
+            if (cardioOverlay != null) cardioOverlay.hide();
+            return 1000L;
+        }
+        if (restActive) {
+            if (cardioOverlay != null) cardioOverlay.hide();
+            overlay.showOrUpdate(restLabel, restEndElapsedMs - SystemClock.elapsedRealtime(), restFired);
+            return 1000L;
+        }
+        if (cardioActive && !cardioSegs.isEmpty()) {
+            if (overlay != null) overlay.hide();
+            long now = SystemClock.elapsedRealtime();
+            long elapsedMs = Math.max(0L, now - cardioBaseElapsedRealtimeMs);
+            CardioSeg last = cardioSegs.get(cardioSegs.size() - 1);
+            if (cardioCompleteFired || elapsedMs >= last.endMs - EARLY_FIRE_TOLERANCE_MS) {
+                cardioOverlay.showOrUpdate(last.label, last.color, 0L, last.targetText, "", "", false, false, false, true);
+                return 1000L;
+            }
+            int curPos = findCardioSegPosition(elapsedMs);
+            CardioSeg cur = cardioSegs.get(curPos);
+            CardioSeg next = (curPos + 1 < cardioSegs.size()) ? cardioSegs.get(curPos + 1) : null;
+            long remMs = Math.max(0L, cur.endMs - elapsedMs);
+            long segDurMs = cur.endMs - cur.startMs;
+            boolean preWarn = cardioWarnSec > 0
+                    && !cur.openGate
+                    && segDurMs >= (cardioWarnSec + 3L) * 1000L
+                    && remMs <= cardioWarnSec * 1000L;
+            boolean justChanged = !preWarn && now < cardioTransitionFlashUntilMs;
+            cardioOverlay.showOrUpdate(
+                    cur.label,
+                    cur.color,
+                    remMs,
+                    cur.targetText,
+                    next != null ? next.label : "",
+                    next != null ? next.targetText : "",
+                    preWarn,
+                    justChanged,
+                    cur.openGate,
+                    false
+            );
+            return (preWarn || justChanged) ? 500L : 1000L;
+        }
+        if (overlay != null) overlay.hide();
+        if (cardioOverlay != null) cardioOverlay.hide();
+        return 1000L;
+    }
+
+    private void applyCardioScheduleJson(String rawJson) {
+        if (rawJson == null || rawJson.isEmpty()) {
+            clearCardio();
             return;
         }
-        overlay.showOrUpdate(restLabel, restEndElapsedMs - SystemClock.elapsedRealtime(), restFired);
+        try {
+            JSONObject root = new JSONObject(rawJson);
+            JSONArray arr = root.optJSONArray("segments");
+            if (arr == null || arr.length() == 0) {
+                clearCardio();
+                return;
+            }
+            List<CardioSeg> parsed = new ArrayList<>(arr.length());
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                CardioSeg seg = new CardioSeg();
+                seg.index = o.optInt("index", i);
+                seg.label = o.optString("label", "ACTIVE");
+                seg.targetText = o.optString("targetText", "");
+                seg.startMs = o.optLong("startMs", 0L);
+                seg.endMs = o.optLong("endMs", seg.startMs + 1000L);
+                seg.watts = o.optInt("watts", -1);
+                seg.openGate = o.optBoolean("openGate", false);
+                seg.color = (int) o.optLong("color", 0xFF1E9BFFL);
+                parsed.add(seg);
+            }
+            if (parsed.isEmpty()) {
+                clearCardio();
+                return;
+            }
+            cardioTitle = root.optString("title", workoutTitle);
+            cardioEquipment = root.optString("equipment", "airbike");
+            cardioSpinDeviceId = root.optString("spinDeviceId", "");
+            cardioSound = root.optBoolean("sound", true);
+            cardioVolume = (float) root.optDouble("volume", 0.8);
+            cardioWarnSec = Math.max(0, root.optInt("warnSec", 5));
+            long elapsedMs = Math.max(0L, root.optLong("elapsedMs", 0L));
+            cardioBaseElapsedRealtimeMs = SystemClock.elapsedRealtime() - elapsedMs;
+            cardioSegs.clear();
+            cardioSegs.addAll(parsed);
+            cardioActive = true;
+            cardioCompleteFired = false;
+            cardioTransitionFlashUntilMs = 0L;
+
+            CardioSeg last = cardioSegs.get(cardioSegs.size() - 1);
+            if (elapsedMs >= last.endMs - EARLY_FIRE_TOLERANCE_MS) {
+                cardioLastNotifiedIdx = last.index;
+                cardioWarnedIdx = last.index;
+                cardioCompleteFired = true;
+            } else {
+                int pos = findCardioSegPosition(elapsedMs);
+                CardioSeg cur = cardioSegs.get(pos);
+                cardioLastNotifiedIdx = cur.index;
+                long warnMs = cardioWarnSec * 1000L;
+                long segDurMs = cur.endMs - cur.startMs;
+                boolean alreadyInWarn = cardioWarnSec > 0
+                        && !cur.openGate
+                        && segDurMs >= (cardioWarnSec + 3L) * 1000L
+                        && elapsedMs >= (cur.endMs - warnMs - EARLY_FIRE_TOLERANCE_MS);
+                cardioWarnedIdx = alreadyInWarn ? cur.index : -1;
+            }
+
+            ensureWakeLock();
+            promoteForeground();
+            scheduleWatchdog();
+            evaluateCardioSchedule(false);
+            syncOverlayLoop();
+        } catch (Exception e) {
+            Log.w(TAG, "applyCardioScheduleJson failed", e);
+        }
+    }
+
+    private int findCardioSegPosition(long elapsedMs) {
+        for (int i = 0; i < cardioSegs.size(); i++) {
+            if (elapsedMs < cardioSegs.get(i).endMs - EARLY_FIRE_TOLERANCE_MS) {
+                return i;
+            }
+        }
+        return cardioSegs.size() - 1;
+    }
+
+    private void evaluateCardioSchedule(boolean allowAlerts) {
+        handler.removeCallbacks(cardioEventRunnable);
+        if (!cardioActive || cardioSegs.isEmpty()) return;
+
+        long now = SystemClock.elapsedRealtime();
+        long elapsedMs = Math.max(0L, now - cardioBaseElapsedRealtimeMs);
+        CardioSeg last = cardioSegs.get(cardioSegs.size() - 1);
+
+        if (elapsedMs >= last.endMs - EARLY_FIRE_TOLERANCE_MS) {
+            if (!cardioCompleteFired) {
+                cardioCompleteFired = true;
+                touchActivity();
+                if (allowAlerts && !appVisible) {
+                    if ("spin".equals(cardioEquipment)) {
+                        NativeBleBridge.releaseSpinErg(handler, cardioSpinDeviceId);
+                    }
+                    if (cardioSound) {
+                        WorkoutChime.playNamedCached(this, "end", cardioVolume);
+                    }
+                    WorkoutChime.vibratePattern(this, new long[] {0L, 300L, 100L, 300L, 100L, 300L});
+                    notifySafe(buildCardioNotification(last, null, 0L, false, true, true));
+                    updateOverlay();
+                    WorkoutServicePlugin.emitCardioSync("complete", last.index, -1, true);
+                } else {
+                    notifySafe(buildCardioNotification(last, null, 0L, false, true, false));
+                }
+            }
+            return;
+        }
+
+        int pos = findCardioSegPosition(elapsedMs);
+        CardioSeg cur = cardioSegs.get(pos);
+        CardioSeg next = (pos + 1 < cardioSegs.size()) ? cardioSegs.get(pos + 1) : null;
+        long remMs = Math.max(0L, cur.endMs - elapsedMs);
+
+        if (cur.index != cardioLastNotifiedIdx) {
+            cardioLastNotifiedIdx = cur.index;
+            cardioTransitionFlashUntilMs = now + 3000L;
+            touchActivity();
+            if (allowAlerts && !appVisible) {
+                if ("spin".equals(cardioEquipment)) {
+                    if (cur.watts > 0) {
+                        NativeBleBridge.applySpinErg(handler, cardioSpinDeviceId, cur.watts);
+                    } else {
+                        NativeBleBridge.releaseSpinErg(handler, cardioSpinDeviceId);
+                    }
+                }
+                if (cardioSound) {
+                    WorkoutChime.playNamedCached(this, "chime", cardioVolume);
+                }
+                WorkoutChime.vibratePattern(this, new long[] {0L, 200L, 80L, 200L});
+                notifySafe(buildCardioNotification(cur, next, remMs, false, false, true));
+                updateOverlay();
+                WorkoutServicePlugin.emitCardioSync("transition", cur.index, cur.watts, true);
+            } else {
+                notifySafe(buildCardioNotification(cur, next, remMs, false, false, false));
+            }
+        }
+
+        long segDurMs = cur.endMs - cur.startMs;
+        long warnMs = cardioWarnSec * 1000L;
+        boolean canPreWarn = cardioWarnSec > 0 && !cur.openGate && segDurMs >= (cardioWarnSec + 3L) * 1000L;
+        long warnAtMs = cur.endMs - warnMs;
+
+        if (canPreWarn && cardioWarnedIdx != cur.index && elapsedMs >= warnAtMs - EARLY_FIRE_TOLERANCE_MS) {
+            cardioWarnedIdx = cur.index;
+            touchActivity();
+            if (allowAlerts && !appVisible) {
+                if (cardioSound) {
+                    WorkoutChime.playNamedCached(this, "warn", cardioVolume);
+                }
+                WorkoutChime.vibratePattern(this, new long[] {0L, 70L, 50L, 70L});
+                notifySafe(buildCardioNotification(cur, next, remMs, true, false, true));
+                updateOverlay();
+            }
+        } else if (!allowAlerts && !restActive) {
+            boolean inPreWarn = canPreWarn && elapsedMs >= warnAtMs - EARLY_FIRE_TOLERANCE_MS;
+            notifySafe(buildCardioNotification(cur, next, remMs, inPreWarn, false, false));
+        }
+
+        long nextDelayMs;
+        if (canPreWarn && cardioWarnedIdx != cur.index && elapsedMs < warnAtMs - EARLY_FIRE_TOLERANCE_MS) {
+            nextDelayMs = warnAtMs - elapsedMs;
+        } else {
+            nextDelayMs = cur.endMs - elapsedMs;
+        }
+        handler.postDelayed(cardioEventRunnable, Math.max(20L, nextDelayMs));
+    }
+
+    private android.app.Notification buildCardioNotification(
+            CardioSeg cur,
+            CardioSeg next,
+            long remMs,
+            boolean preWarn,
+            boolean complete,
+            boolean alertPop
+    ) {
+        String nextSummary = "";
+        if (next != null) {
+            nextSummary = next.label + (next.targetText != null && !next.targetText.isEmpty() ? " (" + next.targetText + ")" : "");
+        }
+        long endEpochMs = System.currentTimeMillis() + Math.max(0L, remMs);
+        return WorkoutNotif.buildCardio(
+                this,
+                cardioTitle,
+                cur.label,
+                cur.targetText,
+                nextSummary,
+                endEpochMs,
+                remMs,
+                cur.color,
+                preWarn,
+                complete,
+                cur.openGate,
+                alertPop
+        );
+    }
+
+    private void clearCardioState() {
+        cardioActive = false;
+        cardioSegs.clear();
+        cardioLastNotifiedIdx = -1;
+        cardioWarnedIdx = -1;
+        cardioCompleteFired = false;
+        cardioTransitionFlashUntilMs = 0L;
+        handler.removeCallbacks(cardioEventRunnable);
+        if (cardioOverlay != null) cardioOverlay.hide();
+    }
+
+    private void clearCardio() {
+        clearCardioState();
+        syncOverlayLoop();
+        if (restActive) {
+            long rem = restEndElapsedMs - SystemClock.elapsedRealtime();
+            notifySafe(WorkoutNotif.buildRest(this, restLabel, workoutText, restEndEpochMs, rem, restFired, false));
+        } else if (workoutActive) {
+            notifySafe(WorkoutNotif.build(this, workoutTitle, workoutText, workoutStartEpochMs));
+        } else {
+            stopServiceCleanly();
+        }
     }
 
     private void adjustRest(int deltaSec, boolean emit) {
@@ -271,13 +592,17 @@ public class WorkoutForegroundService extends Service {
 
     private void scheduleWatchdog() {
         handler.removeCallbacks(watchdogRunnable);
-        if (workoutActive || restActive) {
+        if (workoutActive || restActive || cardioActive) {
             handler.postDelayed(watchdogRunnable, WATCHDOG_POLL_MS);
         }
     }
 
     private void stopServiceCleanly() {
         handler.removeCallbacks(watchdogRunnable);
+        handler.removeCallbacks(cardioEventRunnable);
+        handler.removeCallbacks(overlayTickRunnable);
+        if (overlay != null) overlay.hide();
+        if (cardioOverlay != null) cardioOverlay.hide();
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         wakeLock = null;
         stopForeground(true);
@@ -285,10 +610,25 @@ public class WorkoutForegroundService extends Service {
     }
 
     private void promoteForeground() {
-        long rem = restEndElapsedMs - SystemClock.elapsedRealtime();
-        android.app.Notification n = restActive
-                ? WorkoutNotif.buildRest(this, restLabel, workoutText, restEndEpochMs, rem, restFired, false)
-                : WorkoutNotif.build(this, workoutTitle, workoutText, workoutStartEpochMs);
+        android.app.Notification n;
+        if (restActive) {
+            long rem = restEndElapsedMs - SystemClock.elapsedRealtime();
+            n = WorkoutNotif.buildRest(this, restLabel, workoutText, restEndEpochMs, rem, restFired, false);
+        } else if (cardioActive && !cardioSegs.isEmpty()) {
+            long elapsedMs = Math.max(0L, SystemClock.elapsedRealtime() - cardioBaseElapsedRealtimeMs);
+            CardioSeg last = cardioSegs.get(cardioSegs.size() - 1);
+            if (cardioCompleteFired || elapsedMs >= last.endMs - EARLY_FIRE_TOLERANCE_MS) {
+                n = buildCardioNotification(last, null, 0L, false, true, false);
+            } else {
+                int pos = findCardioSegPosition(elapsedMs);
+                CardioSeg cur = cardioSegs.get(pos);
+                CardioSeg next = (pos + 1 < cardioSegs.size()) ? cardioSegs.get(pos + 1) : null;
+                long remMs = Math.max(0L, cur.endMs - elapsedMs);
+                n = buildCardioNotification(cur, next, remMs, false, false, false);
+            }
+        } else {
+            n = WorkoutNotif.build(this, workoutTitle, workoutText, workoutStartEpochMs);
+        }
         try {
             boolean hasBt = Build.VERSION.SDK_INT < Build.VERSION_CODES.S
                     || ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)
@@ -339,12 +679,15 @@ public class WorkoutForegroundService extends Service {
         if (activeInstance == this) activeInstance = null;
         running = false;
         restActive = false;
+        cardioActive = false;
         workoutActive = false;
         WorkoutMetronome.stop();
         handler.removeCallbacks(fireRestRunnable);
+        handler.removeCallbacks(cardioEventRunnable);
         handler.removeCallbacks(overlayTickRunnable);
         handler.removeCallbacks(watchdogRunnable);
         if (overlay != null) overlay.hide();
+        if (cardioOverlay != null) cardioOverlay.hide();
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         wakeLock = null;
         stopForeground(true);

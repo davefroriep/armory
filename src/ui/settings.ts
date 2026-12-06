@@ -13,11 +13,11 @@ import { formatWakeDisplay, voice } from '../lifts/voice';
 import { VOICE_ALIAS_SLOTS, VOICE_COMMAND_GROUPS, type VoiceAliasSlot } from '../lifts/voiceParser';
 import { wallboard } from '../wallboard/sync';
 import { appUpdater, LATEST_APK_FALLBACK_URL } from '../native/appUpdater';
-import { isNative } from '../native/service';
+import { canShowRestOverlay, isNative, openAppInfoSettings, requestRestOverlayPermission } from '../native/service';
 import { backupCardHtml, wireBackupCard } from './backupUi';
 import { revFooter, topbar, wireChips } from './chrome';
 import { $, esc } from './dom';
-import { toast } from './lifts/kit';
+import { openSheet, toast } from './lifts/kit';
 
 export function settingsScreen(root: HTMLElement): () => void {
   const s = getSettings();
@@ -146,6 +146,7 @@ export function settingsScreen(root: HTMLElement): () => void {
     <section class="card">
       <div class="line"><span>Transition chime<small>Sound on every phase change</small></span>${tog('chime', s.chime)}</div>
       <div class="line"><span>Vibration<small>Transitions and overshoot warnings</small></span>${tog('haptics', s.haptics)}</div>
+      ${isNative() ? `<div class="line"><span>Floating timer overlay<small>Top live pill over other apps when minimized</small></span><button class="btn sm" id="overlayBtn" type="button">Checking…</button></div>` : ''}
       <div class="line"><span>Cadence bar smoothing<small>Averages the needle and the ON TARGET / PICK IT UP cue. More = steadier but laggier. Big numbers stay at 3 s.</small></span></div>
       ${seg('needleSmooth', s.needleSmooth, [['0', 'Raw'], ['1', '1 s'], ['2', '2 s'], ['3', '3 s']])}
       <div class="line"><span>Max heart rate<small>Drives HR zones &amp; the Z5 bank (≥ 90%)</small></span>${num('hrMax', s.hrMax, 120, 230)}<em>bpm</em></div>
@@ -334,6 +335,15 @@ export function settingsScreen(root: HTMLElement): () => void {
     const updInfo = root.querySelector<HTMLElement>('#appUpdInfo');
     const updInstBtn = root.querySelector<HTMLButtonElement>('#appUpdInstall');
     const updPermBtn = root.querySelector<HTMLButtonElement>('#appUpdPerm');
+    if (isNative()) {
+      void canShowRestOverlay().then((granted) => {
+        if (dead) return;
+        const ovBtn = root.querySelector<HTMLButtonElement>('#overlayBtn');
+        if (!ovBtn) return;
+        ovBtn.textContent = granted ? 'Enabled' : 'Enable ›';
+        ovBtn.classList.toggle('primary', !granted);
+      });
+    }
     if (updInfo) {
       const st = appUpdater.status;
       if (!isNative()) {
@@ -516,6 +526,30 @@ export function settingsScreen(root: HTMLElement): () => void {
     if (t.closest('#appUpdPerm')) {
       void appUpdater.openPermissionSettings();
     }
+    if (t.closest('#overlayBtn')) {
+      void (async () => {
+        if (await canShowRestOverlay()) {
+          await requestRestOverlayPermission();
+          return;
+        }
+        const sh = openSheet(
+          `<h3 class="sh-title">Unlock floating overlay</h3>
+           <p class="sh-text">Android blocks "Display over other apps" on sideloaded APKs until you allow it once:<br><br>
+           1. Tap <b>App Info</b> below -> tap <b>⋮</b> (top right) -> <b>Allow restricted settings</b><br>
+           2. Come back -> tap <b>Overlay Toggle</b> and switch it on</p>
+           <button class="btn primary big" type="button" data-ov="info">1. Open App Info</button>
+           <button class="btn big" type="button" data-ov="perm">2. Open Overlay Toggle</button>
+           <button class="btn big" type="button" data-ov="close">Done</button>`,
+        );
+        sh.body.addEventListener('click', (ev) => {
+          const b = (ev.target as HTMLElement).closest<HTMLElement>('[data-ov]');
+          if (!b) return;
+          if (b.dataset.ov === 'info') void openAppInfoSettings();
+          else if (b.dataset.ov === 'perm') void requestRestOverlayPermission();
+          else sh.close();
+        });
+      })();
+    }
   };
   const onInput = (e: Event) => {
     const t = e.target as HTMLInputElement;
@@ -599,8 +633,14 @@ export function settingsScreen(root: HTMLElement): () => void {
 
   const offBackup = wireBackupCard(root, () => { if (!dead) paintFtpBox(); });
 
+  const onVis = () => {
+    if (!dead && !document.hidden) paintFtpBox();
+  };
+  document.addEventListener('visibilitychange', onVis);
+
   return () => {
     dead = true;
+    document.removeEventListener('visibilitychange', onVis);
     offBackup();
     cleanupChips();
     offSet();

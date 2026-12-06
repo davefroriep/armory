@@ -151,6 +151,11 @@ public class WorkoutServicePlugin extends Plugin {
         p.notifyListeners("voiceResult", ret);
     }
 
+    static com.getcapacitor.Bridge getBridgeStatic() {
+        WorkoutServicePlugin p = instance;
+        return p != null ? p.getBridge() : null;
+    }
+
     static void emitRestSync(String action, long remainingMs, int totalSec) {
         WorkoutServicePlugin p = instance;
         if (p == null) return;
@@ -159,6 +164,17 @@ public class WorkoutServicePlugin extends Plugin {
         ret.put("remainingMs", remainingMs);
         ret.put("totalSec", totalSec);
         p.notifyListeners("restSync", ret);
+    }
+
+    static void emitCardioSync(String action, int segIndex, int watts, boolean background) {
+        WorkoutServicePlugin p = instance;
+        if (p == null) return;
+        JSObject ret = new JSObject();
+        ret.put("action", action);
+        ret.put("segIndex", segIndex);
+        ret.put("watts", watts);
+        ret.put("background", background);
+        p.notifyListeners("cardioSync", ret);
     }
 
     static void deliverRoomSseEvent(boolean connected, String frameJson, String error) {
@@ -272,6 +288,42 @@ public class WorkoutServicePlugin extends Plugin {
         Context c = getContext();
         if (WorkoutForegroundService.running) {
             c.startService(new Intent(c, WorkoutForegroundService.class).setAction(WorkoutForegroundService.ACTION_REST_CLEAR));
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void setCardio(PluginCall call) {
+        Context c = getContext();
+        String wavB64 = call.getString("wavBase64", "");
+        if (wavB64 != null && !wavB64.isEmpty()) {
+            WorkoutChime.cacheNamedWav(c, "chime", wavB64);
+        }
+        String endWavB64 = call.getString("endWavBase64", "");
+        if (endWavB64 != null && !endWavB64.isEmpty()) {
+            WorkoutChime.cacheNamedWav(c, "end", endWavB64);
+        }
+        String warnWavB64 = call.getString("warnWavBase64", "");
+        if (warnWavB64 != null && !warnWavB64.isEmpty()) {
+            WorkoutChime.cacheNamedWav(c, "warn", warnWavB64);
+        }
+        String scheduleJson = call.getString("scheduleJson", "");
+        if (scheduleJson == null || scheduleJson.isEmpty()) {
+            call.resolve();
+            return;
+        }
+        Intent i = new Intent(c, WorkoutForegroundService.class)
+                .setAction(WorkoutForegroundService.ACTION_CARDIO_SET)
+                .putExtra("scheduleJson", scheduleJson);
+        ContextCompat.startForegroundService(c, i);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void clearCardio(PluginCall call) {
+        Context c = getContext();
+        if (WorkoutForegroundService.running) {
+            c.startService(new Intent(c, WorkoutForegroundService.class).setAction(WorkoutForegroundService.ACTION_CARDIO_CLEAR));
         }
         call.resolve();
     }

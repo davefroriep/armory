@@ -2,6 +2,7 @@ import { bikeFrame, bikeFresh, hrBeat, hrFresh, live } from '../ble/telemetry';
 import { spinLink } from '../ble/devices';
 import { bikeStatusNote, ensureSensors } from '../ble/sources';
 import { audio, buzz } from '../audio/audio';
+import { buildNativeCardioSchedule, shouldSuppressLateJsChime } from '../domain/cardioSchedule';
 import { WorkoutEngine } from '../domain/engine';
 import {
   CORRIDOR_MPH, CORRIDOR_RPM, CORRIDOR_WATTS, RAMP_TRANSITION_SEC, computeGaugeModel, cueFor, hrCue,
@@ -18,7 +19,7 @@ import {
 import { FTP_LINE_H, profileBar } from '../domain/profile';
 import { WindowAvg } from '../domain/smooth';
 import { calendar } from '../intervals/calendar';
-import { isNative, setKeepScreenOn, workoutService } from '../native/service';
+import { isNative, onNativeCardioSync, setKeepScreenOn, workoutService } from '../native/service';
 import { getSettings, updateSettings } from '../store/settings';
 import { getMeta, getSamples, putMeta } from '../store/db';
 import { discard } from '../workout/sync';
@@ -72,10 +73,16 @@ class Hud {
   private offSmooth: (() => void) | null = null;
   private offBgDrive: (() => void) | null = null;
   private offChips: (() => void) | null = null;
+  private offCardioSync: (() => void) | null = null;
+  private offSpinLink: (() => void) | null = null;
   private closeTargetsSheet: (() => void) | null = null;
   private lastBgDriveAt = 0;
   private lock: WakeLockSentinel | null = null;
   private lastIndex = -2;
+  private nativeHandledIndex = -1;
+  private nativeHandledComplete = false;
+  private nativeScheduleActive = false;
+  private lastSyncedSpinId = '';
   private lockSince: number | null = null;
   private lastChirp = 0;
   private lastSvc = 0;
@@ -149,8 +156,31 @@ class Hud {
     const offBgHr = hrBeat.on(bgTick);
     const offBgBike = bikeFrame.on(bgTick);
     this.offBgDrive = () => { offBgHr(); offBgBike(); };
-    const vis = () => { if (!document.hidden && this.active) void this.acquireLock(); };
+    const vis = () => {
+      if (!document.hidden && this.active) void this.acquireLock();
+    };
     const unload = (e: BeforeUnloadEvent) => { if (this.active) e.preventDefault(); };
+    this.offCardioSync = onNativeCardioSync((ev) => {
+      if (this.dead) return;
+      if (ev.action === 'transition') {
+        if (ev.segIndex > this.nativeHandledIndex) this.nativeHandledIndex = ev.segIndex;
+        if (this.eq === 'spin' && ev.watts > 0) {
+          this.lastErgMode = 1;
+          this.lastErgWatts = ev.watts;
+          this.lastErgAt = Date.now();
+          this.ergAcked = false;
+        }
+      } else if (ev.action === 'complete') {
+        this.nativeHandledComplete = true;
+      }
+    });
+    this.offSpinLink = spinLink.changed.on(() => {
+      if (this.dead || this.eq !== 'spin' || this.engine.state !== 'running') return;
+      const curId = spinLink.deviceId ?? '';
+      if (curId && curId !== this.lastSyncedSpinId) {
+        this.syncNativeCardio(false);
+      }
+    });
     document.addEventListener('visibilitychange', vis);
     window.addEventListener('beforeunload', unload);
     return () => {
@@ -162,6 +192,8 @@ class Hud {
       this.offSmooth?.();
       this.offBgDrive?.();
       this.offChips?.();
+      this.offCardioSync?.();
+      this.offSpinLink?.();
       this.closeTargetsSheet?.();
       this.closeTargetsSheet = null;
       audio.setMetronome(false, null);
@@ -169,6 +201,7 @@ class Hud {
       setWallboardCardioState(null);
       this.releaseLock();
       void setKeepScreenOn(false);
+      void workoutService.clearCardio();
       void workoutService.stop();
       document.removeEventListener('visibilitychange', vis);
       window.removeEventListener('beforeunload', unload);
@@ -327,6 +360,7 @@ class Hud {
     this.p = applyProgramTarget(this.baseProgram, this.sessionTarget);
     this.engine.setProgram(this.p);
     this.refreshProfileBars();
+    if (this.engine.state === 'running') this.syncNativeCardio(false);
     this.loop();
   }
 
@@ -356,6 +390,7 @@ class Hud {
           this.rec.meta.releasedGates = this.engine.exportReleased();
           void putMeta(this.rec.meta);
         }
+        this.syncNativeCardio(false);
         if (getSettings().haptics) buzz([60]);
       }
       this.loop();
@@ -365,11 +400,17 @@ class Hud {
     on('finish', () => this.finish());
     on('discardHud', () => void this.discardActive());
     on('doneFinish', () => this.finish());
-    on('doneKeep', () => { this.el.doneModal.hidden = true; this.engine.resume(Date.now()); });
+    on('doneKeep', () => {
+      this.el.doneModal.hidden = true;
+      this.engine.resume(Date.now());
+      this.nativeScheduleActive = false;
+      void workoutService.clearCardio();
+    });
     on('metro', () => {
       audio.unlock();
       if (this.eq === 'treadmill') {
         updateSettings({ chime: !getSettings().chime });
+        if (this.engine.state === 'running') this.syncNativeCardio(false);
       } else {
         updateSettings({ metroEnabled: !getSettings().metroEnabled });
       }
@@ -509,6 +550,51 @@ class Hud {
     if (hadErg) void spinLink.command('SET_LEVEL:5').catch(() => {});
   }
 
+  private syncNativeCardio(includeWavs = false, now = Date.now()): void {
+    if (!isNative()) return;
+    if (this.engine.state !== 'running') {
+      this.nativeScheduleActive = false;
+      void workoutService.clearCardio();
+      return;
+    }
+    const st = getSettings();
+    const elapsedSec = this.engine.elapsed(now);
+    const segs = this.engine.segments(elapsedSec);
+    const loc = this.engine.locate(now);
+    const openGateIndex = this.engine.waitingOnGate(now) ? loc.index : -1;
+    const spinId = this.eq === 'spin' ? (spinLink.deviceId ?? '') : '';
+    this.lastSyncedSpinId = spinId;
+    const schedule = buildNativeCardioSchedule({
+      title: this.guest ? `Guest · ${this.p.name}` : this.p.name,
+      program: this.p,
+      segments: segs,
+      elapsedSec,
+      goalMinutes: this.p.goal?.type === 'time' ? this.goal : 0,
+      equipment: this.eq,
+      spinDeviceId: spinId,
+      sound: st.chime,
+      volume: st.metroVolume,
+      warnSec: 5,
+      openGateIndex,
+    });
+    if (!schedule) {
+      this.nativeScheduleActive = false;
+      void workoutService.clearCardio();
+      return;
+    }
+    this.nativeScheduleActive = true;
+    void workoutService.setCardio({
+      scheduleJson: JSON.stringify(schedule),
+      ...(includeWavs
+        ? {
+            wavBase64: audio.getWavBase64('chime'),
+            endWavBase64: audio.getWavBase64('end'),
+            warnWavBase64: audio.getWavBase64('warn'),
+          }
+        : {}),
+    });
+  }
+
   private start(): void {
     audio.unlock();
     audio.setVolume(getSettings().metroVolume);
@@ -518,11 +604,15 @@ class Hud {
     const recName = this.guest ? `Guest · ${this.p.intervalsName}` : this.p.intervalsName;
     this.rec = new Recorder(id, this.eq, this.p.id, recName, null, s.hrMax, undefined, slot, !this.guest);
     this.attachRecorderSensors();
-    this.engine.start(Date.now());
+    const now = Date.now();
+    this.engine.start(now);
     this.guard.arm();
     this.lastIndex = -2;
+    this.nativeHandledIndex = -1;
+    this.nativeHandledComplete = false;
     void this.acquireLock();
     void workoutService.start(this.guest ? `Guest · ${this.p.name}` : `Armory Fit · ${this.p.name}`, 'Starting…');
+    this.syncNativeCardio(true, now);
     this.el.go.textContent = 'PAUSE';
     this.el.go.classList.add('pause');
     this.root.querySelector('#goalCtl')?.setAttribute('hidden', '');
@@ -534,6 +624,8 @@ class Hud {
     audio.setMetronome(false, null);
     this.releaseErg();
     this.releaseLock();
+    this.nativeScheduleActive = false;
+    void workoutService.clearCardio();
     this.el.pauseSub.textContent = `${hms(this.engine.elapsed(Date.now()))} elapsed`;
     this.el.pauseModal.hidden = false;
     void workoutService.update(`Armory Fit · ${this.p.name}`, `PAUSED · ${hms(this.engine.elapsed(Date.now()))}`);
@@ -541,9 +633,11 @@ class Hud {
 
   private resume(): void {
     this.el.pauseModal.hidden = true;
-    this.engine.resume(Date.now());
+    const now = Date.now();
+    this.engine.resume(now);
     void this.acquireLock();
     void workoutService.start(`Armory Fit · ${this.p.name}`, 'Resumed…');
+    this.syncNativeCardio(true, now);
   }
 
   private finish(): void {
@@ -558,6 +652,8 @@ class Hud {
     this.el.pauseModal.hidden = true;
     this.el.doneModal.hidden = true;
     this.releaseLock();
+    this.nativeScheduleActive = false;
+    void workoutService.clearCardio();
     setWallboardCardioState(null);
     void workoutService.stop();
     this.showSummary();
@@ -575,6 +671,8 @@ class Hud {
     this.el.pauseModal.hidden = true;
     this.el.doneModal.hidden = true;
     this.releaseLock();
+    this.nativeScheduleActive = false;
+    void workoutService.clearCardio();
     setWallboardCardioState(null);
     void workoutService.stop();
     if (this.rec) {
@@ -604,6 +702,7 @@ class Hud {
           this.rec.meta.releasedGates = this.engine.exportReleased();
           void putMeta(this.rec.meta);
         }
+        this.syncNativeCardio(false, now);
         if (st.haptics) buzz([80, 60, 80]);
       }
     }
@@ -622,8 +721,18 @@ class Hud {
     // transitions
     if (running && loc.index !== this.lastIndex) {
       if (this.lastIndex >= 0 && this.p.segments.length) {
-        if (st.chime) audio.chime();
-        if (st.haptics) buzz([200, 80, 200]);
+        const suppress = shouldSuppressLateJsChime({
+          isNative: isNative(),
+          hidden: typeof document !== 'undefined' && document.hidden,
+          nativeScheduleActive: this.nativeScheduleActive,
+          locIndex: loc.index,
+          locIntoSec: loc.into,
+          nativeHandledIndex: this.nativeHandledIndex,
+        });
+        if (!suppress) {
+          if (st.chime) audio.chime();
+          if (st.haptics) buzz([200, 80, 200]);
+        }
       }
       this.lastIndex = loc.index;
       this.lockSince = null;
@@ -704,8 +813,13 @@ class Hud {
         this.completeShown = true;
         this.engine.pause(now);
         audio.setMetronome(false, null);
-        audio.end();
-        if (st.haptics) buzz([300, 100, 300, 100, 300]);
+        const hidden = typeof document !== 'undefined' && document.hidden;
+        if (!isNative() || (!this.nativeHandledComplete && !hidden)) {
+          audio.end();
+          if (st.haptics) buzz([300, 100, 300, 100, 300]);
+        }
+        this.nativeScheduleActive = false;
+        void workoutService.clearCardio();
         this.el.doneModal.hidden = false;
       }
     }

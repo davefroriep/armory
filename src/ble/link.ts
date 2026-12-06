@@ -77,6 +77,10 @@ export abstract class BleLink {
     return this.id != null || localStorage.getItem(this.storeKey) != null;
   }
 
+  get deviceId(): string | null {
+    return this.id ?? (typeof localStorage !== 'undefined' ? localStorage.getItem(this.storeKey) : null);
+  }
+
   /** Human-readable status for the HUD ("try 3 · Connection timeout"). */
   diag(): string {
     if (this.state === 'unsupported') return 'Bluetooth is not available here';

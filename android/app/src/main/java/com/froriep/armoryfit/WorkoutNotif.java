@@ -17,6 +17,7 @@ import androidx.core.app.NotificationCompat;
 final class WorkoutNotif {
     static final String CHANNEL = "workout";
     static final String REST_CHANNEL = "rest_timer";
+    static final String CARDIO_CHANNEL = "cardio_timer";
     static final int ID = 4242;
 
     private WorkoutNotif() {}
@@ -34,6 +35,13 @@ final class WorkoutNotif {
             rest.enableVibration(false);
             rest.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
             nm.createNotificationChannel(rest);
+
+            NotificationChannel cardio = new NotificationChannel(CARDIO_CHANNEL, "Cardio intervals", NotificationManager.IMPORTANCE_HIGH);
+            cardio.setDescription("Shows your live cardio phase countdown and transition heads-ups");
+            cardio.setSound(null, null);
+            cardio.enableVibration(false);
+            cardio.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+            nm.createNotificationChannel(cardio);
         }
     }
 
@@ -104,6 +112,69 @@ final class WorkoutNotif {
         } else if (fired) {
             b.setWhen(System.currentTimeMillis()).setShowWhen(true).setUsesChronometer(true);
             if (Build.VERSION.SDK_INT >= 24) b.setChronometerCountDown(false);
+        }
+        return b.build();
+    }
+
+    static Notification buildCardio(
+            Context c,
+            String title,
+            String phaseLabel,
+            String targetText,
+            String nextSummary,
+            long segEndEpochMs,
+            long remainingMs,
+            int phaseColor,
+            boolean preWarn,
+            boolean complete,
+            boolean openGate,
+            boolean alertPop
+    ) {
+        String cleanTitle = (title != null && !title.isEmpty()) ? title : "Armory Fit";
+        String notifTitle;
+        if (complete) {
+            notifTitle = cleanTitle + " · Workout complete";
+        } else if (preWarn) {
+            notifTitle = "Get ready · " + (nextSummary != null && !nextSummary.isEmpty() ? nextSummary : "Finish");
+        } else {
+            String p = (phaseLabel != null && !phaseLabel.isEmpty()) ? phaseLabel : "Active";
+            notifTitle = cleanTitle + " · " + p;
+        }
+
+        StringBuilder body = new StringBuilder();
+        if (complete) {
+            body.append("Tap to finish & save");
+        } else if (openGate) {
+            body.append("HR recovery");
+            if (targetText != null && !targetText.isEmpty()) body.append(" · ").append(targetText);
+        } else {
+            if (targetText != null && !targetText.isEmpty()) body.append(targetText);
+            if (nextSummary != null && !nextSummary.isEmpty()) {
+                if (body.length() > 0) body.append(" · ");
+                body.append("Next: ").append(nextSummary);
+            }
+        }
+        if (body.length() == 0) body.append("Tap to return to workout");
+
+        int color = complete ? 0xFF22C55E : preWarn ? 0xFFF59E0B : (phaseColor != 0 ? phaseColor : 0xFF1E9BFF);
+
+        NotificationCompat.Builder b = new NotificationCompat.Builder(c, CARDIO_CHANNEL)
+                .setSmallIcon(R.drawable.ic_stat_armory)
+                .setContentTitle(notifTitle)
+                .setContentText(body.toString())
+                .setOngoing(true)
+                .setOnlyAlertOnce(!alertPop)
+                .setSilent(true)
+                .setCategory(NotificationCompat.CATEGORY_WORKOUT)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setColor(color)
+                .setContentIntent(openAppIntent(c))
+                .addAction(0, "End", serviceActionIntent(c, WorkoutForegroundService.ACTION_STOP_WORKOUT, 0, 104));
+
+        if (!complete && !openGate && segEndEpochMs > System.currentTimeMillis() && remainingMs > 0L) {
+            b.setWhen(segEndEpochMs).setShowWhen(true).setUsesChronometer(true);
+            if (Build.VERSION.SDK_INT >= 24) b.setChronometerCountDown(true);
         }
         return b.build();
     }
