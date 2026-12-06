@@ -126,19 +126,19 @@ class DockConfig:
 T101_CFG = DockConfig(
     name="Horizon T101 Treadmill",
     slug="t101_dock",
-    rev="v1.1",
-    label_cap="T101 v1.1",
-    label_base="T101 BASE v1.1",
-    z_backplate=1.60,
-    z_wing_front=14.92,
-    z_split=10.60,
-    z_total=16.60,                  # Fits 16.91 mm T101 shelf cleanly
-    z_front_bot=16.60,
+    rev="v1.2",
+    label_cap="T101 v1.2",
+    label_base="T101 BASE v1.2",
+    z_backplate=0.00,               # Open back above shelf: phone sits dead-flat on Horizon console
+    z_wing_front=13.32,             # PHONE_D (13.07) + 0.25 mm front clearance
+    z_split=9.00,
+    z_total=15.00,                  # 1.60 mm slimmer than v1.1 (1.91 mm clearance in 16.91 mm pocket)
+    z_front_bot=15.00,
     y_floor_z0=0.00,
     y_pod_top=0.00,
     y_barrel_bot=4.20,              # Shelf top = 4.20 + 8.00 + 2.60 = 14.80 mm
-    tongue_h=3.40,                  # Tongues Z in [10.60, 14.00], backing = 2.60 mm
-    cap_top_above_shelf=8.50,       # Corner catch lips Y in [14.80, 23.30], Z in [14.92, 16.60]
+    tongue_h=3.40,                  # Tongues Z in [9.00, 12.40], backing = 2.60 mm
+    cap_top_above_shelf=8.50,       # Corner catch lips Y in [14.80, 23.30], Z in [13.32, 15.00]
     catch_lip_w=14.20,              # Backs R=17 Cap gusset |X| in [30.75, 44.95], 61.5 mm center open
     cap_deboss_depth=0.40,
 )
