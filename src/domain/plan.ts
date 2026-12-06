@@ -545,6 +545,38 @@ export function reconcileQueue(args: {
     return latest;
   };
 
+  const slotMatchesAct = (sl: PlanSlot | undefined, act: IntervalsActivityLite): boolean =>
+    !!sl && activityMatchesSlot(act, sl) && matchesExplicitTag(act.name, sl.name);
+
+  const alreadyDoneSameDay = (act: IntervalsActivityLite, actDate: string): boolean => {
+    const curStep = plan.steps[stepIndex];
+    if (curStep) {
+      for (const si of completedSlots) {
+        if ((slotDates[si] ?? today) === actDate && slotMatchesAct(curStep.slots[si], act)) return true;
+      }
+    }
+    for (let pIdx = 0; pIdx < stepIndex; pIdx++) {
+      if (stepDates[pIdx] !== actDate) continue;
+      const prevStep = plan.steps[pIdx];
+      if (!prevStep) continue;
+      for (let si = 0; si < prevStep.slots.length; si++) {
+        const k = slotKey(pIdx, si);
+        if (!skippedSlots[k] && !removedSlots[k] && slotMatchesAct(prevStep.slots[si], act)) return true;
+      }
+    }
+    for (const [k, d] of Object.entries(doneEarly)) {
+      if (d !== actDate) continue;
+      const p = parseSlotKey(k);
+      if (p && slotMatchesAct(plan.steps[p.stepIndex]?.slots[p.slotIndex], act)) return true;
+    }
+    for (const ev of [...(state.scheduleLog ?? []), ...incomingEvents]) {
+      if (ev.ymd !== actDate || (ev.action !== 'completed' && ev.action !== 'done_early')) continue;
+      const p = parseSlotKey(ev.planSlot);
+      if (p && slotMatchesAct(plan.steps[p.stepIndex]?.slots[p.slotIndex], act)) return true;
+    }
+    return false;
+  };
+
   let curLatest = absorbEarlyForCurrent();
   if ((state.completedSlots ?? []).length > 0 && today > curLatest) curLatest = today;
 
@@ -621,6 +653,10 @@ export function reconcileQueue(args: {
           toYmd: actDate,
           ...(act.name ? { detail: act.name } : {}),
         }));
+        continue;
+      }
+      if (alreadyDoneSameDay(act, actDate)) {
+        consumed.add(String(act.id));
         continue;
       }
       if (routineTag(act.name) || cardioTag(act.name)) {

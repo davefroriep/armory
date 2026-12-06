@@ -209,6 +209,31 @@ export async function fetchActivities(oldest: string, newest: string): Promise<I
   return res.json();
 }
 
+export interface IntervalsActivityStreams {
+  time: number[];
+  watts?: (number | null)[];
+  cadence?: (number | null)[];
+  heartrate?: (number | null)[];
+  distance?: (number | null)[];
+}
+
+export async function fetchActivityStreams(
+  activityId: string,
+  types = ['time', 'watts', 'cadence', 'heartrate', 'distance'],
+): Promise<IntervalsActivityStreams> {
+  const res = await call(`/activity/${encodeURIComponent(activityId)}/streams?types=${encodeURIComponent(types.join(','))}`);
+  const rows = (await res.json()) as { type?: string; data?: (number | null)[] }[];
+  const out: IntervalsActivityStreams = { time: [] };
+  if (Array.isArray(rows)) {
+    for (const row of rows) {
+      if (row?.type && Array.isArray(row.data)) {
+        (out as unknown as Record<string, (number | null)[]>)[row.type] = row.data;
+      }
+    }
+  }
+  return out;
+}
+
 export async function deleteEvent(id: number): Promise<void> {
   await call(`/athlete/${aid()}/events/${id}`, { method: 'DELETE' });
 }

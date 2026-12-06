@@ -487,4 +487,49 @@ describe('local rolling schedule & queue reconciliation', () => {
       expect(activityMatchesSlot({ type: 'WeightTraining' }, ruck)).toBe(false);
     }
   });
+
+  it('prevents a dual-logged external Z2 ride on the same day from stealing future Step 20 Z2 as doneEarly', () => {
+    const dupWahoo = {
+      id: 'i218853528',
+      type: 'VirtualRide',
+      name: 'Bowflex C7 Z2',
+      start_date_local: '2026-12-05T19:52:04',
+    };
+
+    // Case A: Step 14 is still active with slot 1 (Spin Bike Z2 25m) already completed today
+    const resMidStep = reconcileQueue({
+      plan: PHASE1_PLAN,
+      state: {
+        planId: 'phase1',
+        stepIndex: 14,
+        completedSlots: [1],
+        slotDates: { 1: '2026-12-05' },
+        stagedDate: '2026-12-05',
+        consumedIds: [],
+      },
+      activities: [dupWahoo],
+      today: '2026-12-05',
+      tomorrow: '2026-12-06',
+    });
+    expect(resMidStep.nextState.doneEarly?.[slotKey(20, 1)]).toBeUndefined();
+    expect(resMidStep.nextState.consumedIds).toContain('i218853528');
+
+    // Case B: Step 14 already finished today and advanced to Step 15
+    const resAdvanced = reconcileQueue({
+      plan: PHASE1_PLAN,
+      state: {
+        planId: 'phase1',
+        stepIndex: 15,
+        completedSlots: [],
+        stepDates: { 14: '2026-12-05' },
+        stagedDate: '2026-12-07',
+        consumedIds: [],
+      },
+      activities: [dupWahoo],
+      today: '2026-12-05',
+      tomorrow: '2026-12-06',
+    });
+    expect(resAdvanced.nextState.doneEarly?.[slotKey(20, 1)]).toBeUndefined();
+    expect(resAdvanced.nextState.consumedIds).toContain('i218853528');
+  });
 });

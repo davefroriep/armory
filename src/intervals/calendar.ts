@@ -6,12 +6,16 @@ import {
   type QueueState, type RollingPlan, type ScheduleEvent, type ScheduleEventAction,
 } from '../domain/plan';
 import { activePlan, getSettings, settingsChanged, updateSettings } from '../store/settings';
-import { createManualActivity, deleteEvent, fetchActivities, fetchEvents, hasKey, syncAthleteFtp } from './api';
+import { getMeta, putMeta, replaceSamples } from '../store/db';
+import type { Sample } from '../types';
+import { createManualActivity, deleteEvent, fetchActivities, fetchActivityStreams, fetchEvents, hasKey, syncAthleteFtp } from './api';
 
 export type TodayItem = LocalTodayItem;
 export type CalendarStatus = 'nokey' | 'loading' | 'ok' | 'error';
 
 const LEGACY_CLEANUP_KEY = 'armory.cleanup_staged_events.v1';
+const REPAIR_2026_12_05_Z2_KEY = 'armory.repair_2026_12_05_z2_v1';
+const REPAIR_2026_12_05_Z2_SAMPLES_KEY = 'armory.repair_2026_12_05_z2_samples_v1';
 let lastFtpSync = 0;
 
 export const localDate = (d = new Date()): string =>
@@ -50,6 +54,7 @@ class Calendar {
   }
 
   constructor() {
+    this.repair20261205DoubledZ2();
     this.syncLocalState();
     settingsChanged.on(() => {
       const q = getSettings().queue;
@@ -185,6 +190,10 @@ class Calendar {
           }
         }
         localStorage.setItem(LEGACY_CLEANUP_KEY, '1');
+      }
+
+      if (typeof localStorage !== 'undefined' && typeof indexedDB !== 'undefined' && !localStorage.getItem(REPAIR_2026_12_05_Z2_SAMPLES_KEY)) {
+        await this.sync20261205Z2Samples();
       }
 
       const activities = await fetchActivities(addDays(today, -3), tomorrow);
@@ -674,6 +683,135 @@ class Calendar {
     };
     this.syncLocalState(this.appendLog(s.queue, [ev]));
     this.changed.emit();
+  }
+
+  /** One-time cleanup: undoes the 2026-12-05 dual-logged Z2 stealing future slot 20:1 and aligns mxb4nq7r7r7i meta to i218857661. */
+  private repair20261205DoubledZ2(): void {
+    if (typeof localStorage === 'undefined' || localStorage.getItem(REPAIR_2026_12_05_Z2_KEY)) return;
+    const s = getSettings();
+    const q = s.queue;
+    let changed = false;
+
+    let nextDoneEarly = q.doneEarly;
+    if (q.doneEarly?.['20:1'] === '2026-12-05') {
+      nextDoneEarly = { ...q.doneEarly };
+      delete nextDoneEarly['20:1'];
+      changed = true;
+    }
+
+    const prevLog = q.scheduleLog ?? [];
+    const nextLog = prevLog.filter(
+      (ev) => !(ev.ymd === '2026-12-05' && ev.planSlot === '20:1' && ev.action === 'done_early'),
+    );
+    if (nextLog.length !== prevLog.length) changed = true;
+
+    const prevConsumed = q.consumedIds ?? [];
+    const nextConsumed = prevConsumed.includes('i218857661')
+      ? prevConsumed
+      : [...prevConsumed, 'i218857661'].slice(-40);
+    if (nextConsumed !== prevConsumed) changed = true;
+
+    if (changed) {
+      updateSettings({
+        queue: {
+          ...q,
+          ...(nextDoneEarly ? { doneEarly: nextDoneEarly } : {}),
+          scheduleLog: nextLog,
+          consumedIds: nextConsumed,
+        },
+      });
+    }
+    localStorage.setItem(REPAIR_2026_12_05_Z2_KEY, '1');
+
+    if (typeof indexedDB !== 'undefined') {
+      void getMeta('mxb4nq7r7r7i')
+        .then((m) => {
+          if (!m) {
+            localStorage.setItem(REPAIR_2026_12_05_Z2_SAMPLES_KEY, '1');
+            return;
+          }
+          return putMeta({
+            ...m,
+            startEpochMs: 1796518324000,
+            seconds: 1610,
+            avgW: 117.9,
+            maxW: 160,
+            avgHr: 112.91,
+            maxHr: 124,
+            kj: 189.9,
+            rpe: 4,
+            activityId: 'i218857661',
+            upload: 'done',
+            patched: true,
+            lastError: null,
+          }, true);
+        })
+        .catch(() => {});
+    }
+  }
+
+  /** One-time online hydration: replaces mxb4nq7r7r7i 1 Hz samples with the repaired Intervals.icu i218857661 streams. */
+  private async sync20261205Z2Samples(): Promise<void> {
+    if (typeof localStorage === 'undefined' || typeof indexedDB === 'undefined') return;
+    try {
+      const meta = await getMeta('mxb4nq7r7r7i');
+      if (!meta) {
+        localStorage.setItem(REPAIR_2026_12_05_Z2_SAMPLES_KEY, '1');
+        return;
+      }
+      const streams = await fetchActivityStreams('i218857661');
+      const times = streams.time;
+      if (!Array.isArray(times) || times.length < 1600) return;
+
+      const watts = streams.watts ?? [];
+      const cadences = streams.cadence ?? [];
+      const hrs = streams.heartrate ?? [];
+      const dists = streams.distance ?? [];
+
+      const samples: Sample[] = [];
+      let kcalAcc = 0;
+      let wSum = 0;
+      let maxW = 0;
+      let hrSum = 0;
+      let hrCount = 0;
+      let maxHr = 0;
+
+      for (let i = 0; i < times.length; i++) {
+        const w = typeof watts[i] === 'number' ? Number(watts[i]) : 0;
+        const cad = typeof cadences[i] === 'number' ? Number(cadences[i]) : 0;
+        const hr = typeof hrs[i] === 'number' ? Number(hrs[i]) : 0;
+        const dist = typeof dists[i] === 'number' ? Number(dists[i]) : (samples.length ? samples[samples.length - 1].dist : 0);
+        kcalAcc += w / 1000;
+        wSum += w;
+        if (w > maxW) maxW = w;
+        if (hr > 0) {
+          hrSum += hr;
+          hrCount++;
+          if (hr > maxHr) maxHr = hr;
+        }
+        samples.push({ t: times[i], w, cad, hr, dist, kcal: kcalAcc, tr: 0 });
+      }
+
+      await replaceSamples('mxb4nq7r7r7i', samples);
+      await putMeta({
+        ...meta,
+        startEpochMs: 1796518324000,
+        seconds: samples.length,
+        avgW: samples.length ? wSum / samples.length : 0,
+        maxW,
+        avgHr: hrCount ? hrSum / hrCount : 0,
+        maxHr,
+        kj: kcalAcc,
+        rpe: 4,
+        activityId: 'i218857661',
+        upload: 'done',
+        patched: true,
+        lastError: null,
+      }, true);
+      localStorage.setItem(REPAIR_2026_12_05_Z2_SAMPLES_KEY, '1');
+    } catch {
+      /* retry on next online refresh */
+    }
   }
 }
 
