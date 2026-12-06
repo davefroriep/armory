@@ -22,6 +22,7 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Keeps BLE, heart rate and the rest/cardio timers alive when Armory Fit is minimized or the screen is off.
@@ -52,13 +53,42 @@ public class WorkoutForegroundService extends Service {
 
     private static final class CardioSeg {
         int index;
+        String kind;
         String label;
+        String tag;
         String targetText;
         long startMs;
         long endMs;
         int watts;
         boolean openGate;
         int color;
+    }
+
+    static final class CardioLiveSnapshot {
+        int curIndex;
+        double elapsedSec;
+        double totalSec;
+        double remainingSec;
+        double segRemainingSec;
+        String phase;
+        String phaseTone;
+        String phaseColorHex;
+        String repText;
+        String targetText;
+        int watts;
+        String nextText;
+        boolean preWarn;
+        boolean openGate;
+        boolean complete;
+        double headPct;
+    }
+
+    static final class RestLiveSnapshot {
+        boolean active;
+        int remainingSec;
+        int totalSec;
+        String label;
+        boolean over;
     }
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -360,7 +390,9 @@ public class WorkoutForegroundService extends Service {
                 if (o == null) continue;
                 CardioSeg seg = new CardioSeg();
                 seg.index = o.optInt("index", i);
+                seg.kind = o.optString("kind", "steady");
                 seg.label = o.optString("label", "ACTIVE");
+                seg.tag = o.optString("tag", "");
                 seg.targetText = o.optString("targetText", "");
                 seg.startMs = o.optLong("startMs", 0L);
                 seg.endMs = o.optLong("endMs", seg.startMs + 1000L);
@@ -373,36 +405,38 @@ public class WorkoutForegroundService extends Service {
                 clearCardio();
                 return;
             }
-            cardioTitle = root.optString("title", workoutTitle);
-            cardioEquipment = root.optString("equipment", "airbike");
-            cardioSpinDeviceId = root.optString("spinDeviceId", "");
-            cardioSound = root.optBoolean("sound", true);
-            cardioVolume = (float) root.optDouble("volume", 0.8);
-            cardioWarnSec = Math.max(0, root.optInt("warnSec", 5));
-            long elapsedMs = Math.max(0L, root.optLong("elapsedMs", 0L));
-            cardioBaseElapsedRealtimeMs = SystemClock.elapsedRealtime() - elapsedMs;
-            cardioSegs.clear();
-            cardioSegs.addAll(parsed);
-            cardioActive = true;
-            cardioCompleteFired = false;
-            cardioTransitionFlashUntilMs = 0L;
+            synchronized (cardioSegs) {
+                cardioTitle = root.optString("title", workoutTitle);
+                cardioEquipment = root.optString("equipment", "airbike");
+                cardioSpinDeviceId = root.optString("spinDeviceId", "");
+                cardioSound = root.optBoolean("sound", true);
+                cardioVolume = (float) root.optDouble("volume", 0.8);
+                cardioWarnSec = Math.max(0, root.optInt("warnSec", 5));
+                long elapsedMs = Math.max(0L, root.optLong("elapsedMs", 0L));
+                cardioBaseElapsedRealtimeMs = SystemClock.elapsedRealtime() - elapsedMs;
+                cardioSegs.clear();
+                cardioSegs.addAll(parsed);
+                cardioActive = true;
+                cardioCompleteFired = false;
+                cardioTransitionFlashUntilMs = 0L;
 
-            CardioSeg last = cardioSegs.get(cardioSegs.size() - 1);
-            if (elapsedMs >= last.endMs - EARLY_FIRE_TOLERANCE_MS) {
-                cardioLastNotifiedIdx = last.index;
-                cardioWarnedIdx = last.index;
-                cardioCompleteFired = true;
-            } else {
-                int pos = findCardioSegPosition(elapsedMs);
-                CardioSeg cur = cardioSegs.get(pos);
-                cardioLastNotifiedIdx = cur.index;
-                long warnMs = cardioWarnSec * 1000L;
-                long segDurMs = cur.endMs - cur.startMs;
-                boolean alreadyInWarn = cardioWarnSec > 0
-                        && !cur.openGate
-                        && segDurMs >= (cardioWarnSec + 3L) * 1000L
-                        && elapsedMs >= (cur.endMs - warnMs - EARLY_FIRE_TOLERANCE_MS);
-                cardioWarnedIdx = alreadyInWarn ? cur.index : -1;
+                CardioSeg last = cardioSegs.get(cardioSegs.size() - 1);
+                if (elapsedMs >= last.endMs - EARLY_FIRE_TOLERANCE_MS) {
+                    cardioLastNotifiedIdx = last.index;
+                    cardioWarnedIdx = last.index;
+                    cardioCompleteFired = true;
+                } else {
+                    int pos = findCardioSegPosition(elapsedMs);
+                    CardioSeg cur = cardioSegs.get(pos);
+                    cardioLastNotifiedIdx = cur.index;
+                    long warnMs = cardioWarnSec * 1000L;
+                    long segDurMs = cur.endMs - cur.startMs;
+                    boolean alreadyInWarn = cardioWarnSec > 0
+                            && !cur.openGate
+                            && segDurMs >= (cardioWarnSec + 3L) * 1000L
+                            && elapsedMs >= (cur.endMs - warnMs - EARLY_FIRE_TOLERANCE_MS);
+                    cardioWarnedIdx = alreadyInWarn ? cur.index : -1;
+                }
             }
 
             ensureWakeLock();
@@ -545,14 +579,116 @@ public class WorkoutForegroundService extends Service {
     }
 
     private void clearCardioState() {
-        cardioActive = false;
-        cardioSegs.clear();
-        cardioLastNotifiedIdx = -1;
-        cardioWarnedIdx = -1;
-        cardioCompleteFired = false;
-        cardioTransitionFlashUntilMs = 0L;
+        synchronized (cardioSegs) {
+            cardioActive = false;
+            cardioSegs.clear();
+            cardioLastNotifiedIdx = -1;
+            cardioWarnedIdx = -1;
+            cardioCompleteFired = false;
+            cardioTransitionFlashUntilMs = 0L;
+        }
         handler.removeCallbacks(cardioEventRunnable);
         if (cardioOverlay != null) cardioOverlay.hide();
+    }
+
+    static CardioLiveSnapshot getCardioLiveSnapshot() {
+        WorkoutForegroundService svc = activeInstance;
+        if (svc == null) return null;
+        return svc.snapshotCardio();
+    }
+
+    static RestLiveSnapshot getRestLiveSnapshot() {
+        WorkoutForegroundService svc = activeInstance;
+        if (svc == null) return null;
+        return svc.snapshotRest();
+    }
+
+    private CardioLiveSnapshot snapshotCardio() {
+        synchronized (cardioSegs) {
+            if (!cardioActive || cardioSegs.isEmpty()) return null;
+            long now = SystemClock.elapsedRealtime();
+            long elapsedMs = Math.max(0L, now - cardioBaseElapsedRealtimeMs);
+            CardioSeg last = cardioSegs.get(cardioSegs.size() - 1);
+            double totalSec = last.endMs / 1000.0;
+            boolean complete = cardioCompleteFired || elapsedMs >= last.endMs - EARLY_FIRE_TOLERANCE_MS;
+
+            CardioLiveSnapshot s = new CardioLiveSnapshot();
+            if (complete) {
+                s.curIndex = last.index;
+                s.elapsedSec = totalSec;
+                s.totalSec = totalSec;
+                s.remainingSec = 0;
+                s.segRemainingSec = 0;
+                s.phase = last.label;
+                s.phaseTone = "done";
+                s.phaseColorHex = String.format(Locale.US, "#%06x", last.color & 0xFFFFFF);
+                s.repText = last.tag != null ? last.tag : "";
+                s.targetText = last.targetText != null ? last.targetText : "";
+                s.watts = last.watts;
+                s.nextText = "LAST BLOCK";
+                s.preWarn = false;
+                s.openGate = false;
+                s.complete = true;
+                s.headPct = 100.0;
+                return s;
+            }
+
+            int pos = findCardioSegPosition(elapsedMs);
+            CardioSeg cur = cardioSegs.get(pos);
+            CardioSeg next = (pos + 1 < cardioSegs.size()) ? cardioSegs.get(pos + 1) : null;
+            long remMs = Math.max(0L, cur.endMs - elapsedMs);
+            long segDurMs = cur.endMs - cur.startMs;
+
+            s.curIndex = cur.index;
+            s.elapsedSec = elapsedMs / 1000.0;
+            s.totalSec = totalSec;
+            s.remainingSec = Math.max(0.0, (last.endMs - elapsedMs) / 1000.0);
+            s.segRemainingSec = remMs / 1000.0;
+            s.phase = cur.label;
+            s.phaseTone = mapPhaseTone(cur.kind);
+            s.phaseColorHex = String.format(Locale.US, "#%06x", cur.color & 0xFFFFFF);
+            s.repText = cur.tag != null ? cur.tag : "";
+            s.targetText = cur.targetText != null ? cur.targetText : "";
+            s.watts = cur.watts;
+            s.nextText = next != null
+                    ? ("NEXT: " + next.label + (next.targetText != null && !next.targetText.isEmpty() ? " · " + next.targetText : ""))
+                    : "LAST BLOCK";
+            s.preWarn = cardioWarnSec > 0
+                    && !cur.openGate
+                    && segDurMs >= (cardioWarnSec + 3L) * 1000L
+                    && remMs <= cardioWarnSec * 1000L;
+            s.openGate = cur.openGate;
+            s.complete = false;
+            s.headPct = totalSec > 0 ? Math.min(100.0, Math.max(0.0, (s.elapsedSec / totalSec) * 100.0)) : 0.0;
+            return s;
+        }
+    }
+
+    private static String mapPhaseTone(String kind) {
+        if ("work".equals(kind) || "steady".equals(kind)) return "work";
+        if ("rest".equals(kind)) return "rest";
+        if ("float".equals(kind)) return "float";
+        if ("cooldown".equals(kind)) return "cool";
+        return "warm";
+    }
+
+    private RestLiveSnapshot snapshotRest() {
+        RestLiveSnapshot r = new RestLiveSnapshot();
+        if (!restActive) {
+            r.active = false;
+            r.remainingSec = 0;
+            r.totalSec = 0;
+            r.label = "";
+            r.over = false;
+            return r;
+        }
+        long remMs = restEndElapsedMs - SystemClock.elapsedRealtime();
+        r.active = true;
+        r.remainingSec = (int) Math.round(remMs / 1000.0);
+        r.totalSec = restTotalSec;
+        r.label = restLabel != null ? restLabel : "";
+        r.over = remMs <= 0L;
+        return r;
     }
 
     private void clearCardio() {

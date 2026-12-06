@@ -291,7 +291,7 @@ class WallboardController {
         this.relayWasActive = true;
         this.relayBackoffUntil = 0;
         this.startHeartbeat();
-        void setNativeWallboardRelayActive(true);
+        void setNativeWallboardRelayActive(true, s.hrMax);
         void this.syncRelayHtml();
         this.lastRelayJson = json;
         this.lastRelayPushMs = now;

@@ -3,6 +3,7 @@ package com.froriep.armoryfit;
 import android.content.Context;
 import android.net.wifi.WifiManager;
 import android.os.Build;
+import android.os.SystemClock;
 import android.util.Log;
 
 import org.json.JSONObject;
@@ -16,6 +17,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -54,6 +56,13 @@ final class RoomRelayBridge {
     private static HttpURLConnection activeConn;
 
     private static boolean wallboardActive = false;
+    private static int wallboardHrMax = 180;
+    private static String cachedStateUrl = "";
+    private static String cachedStateJson = null;
+    private static long lastJsPushElapsedMs = 0L;
+    private static long lastJsPushEpochMs = 0L;
+    private static long nativeBackoffUntilMs = 0L;
+    private static volatile boolean nativePushBusy = false;
     private static ScheduledExecutorService tickExec;
     private static ScheduledFuture<?> tickFuture;
 
@@ -112,9 +121,18 @@ final class RoomRelayBridge {
     }
 
     static void setWallboardActive(Context c, boolean active) {
+        setWallboardActive(c, active, wallboardHrMax);
+    }
+
+    static void setWallboardActive(Context c, boolean active, int hrMax) {
         synchronized (LOCK) {
             if (c != null) appCtx = c.getApplicationContext();
+            if (hrMax > 80) wallboardHrMax = hrMax;
             wallboardActive = active;
+            if (!active) {
+                cachedStateJson = null;
+                nativeBackoffUntilMs = 0L;
+            }
             updateWifiLockLocked();
             syncTickScheduleLocked();
         }
@@ -136,6 +154,7 @@ final class RoomRelayBridge {
             streamEnabled = false;
             sseConnected = false;
             wallboardActive = false;
+            cachedStateJson = null;
             streamGen++;
             closeActiveConnLocked();
             interruptStreamThreadLocked();
@@ -151,6 +170,9 @@ final class RoomRelayBridge {
         if (urlStr.isEmpty()) {
             if (cb != null) cb.onResult(false, 0, "", "Empty URL");
             return;
+        }
+        if ("POST".equals(m) && bodyJson != null) {
+            observeOutboundWallboardPost(urlStr, bodyJson);
         }
         HTTP_EXEC.execute(() -> {
             HttpURLConnection conn = null;
@@ -362,6 +384,7 @@ final class RoomRelayBridge {
                 tickFuture = tickExec.scheduleAtFixedRate(() -> {
                     if (wallboardActive && !WorkoutForegroundService.appVisible) {
                         WorkoutServicePlugin.deliverRelayTick();
+                        maybePushNativeWallboardState();
                     }
                 }, 1_000L, 1_000L, TimeUnit.MILLISECONDS);
             }
@@ -407,6 +430,247 @@ final class RoomRelayBridge {
             }
             wifiLock = null;
         }
+    }
+
+    private static void observeOutboundWallboardPost(String urlStr, String bodyJson) {
+        if (urlStr.contains("/api/wallboard/sleep")) {
+            synchronized (LOCK) {
+                cachedStateJson = null;
+            }
+            return;
+        }
+        if (!urlStr.contains("/api/wallboard/state") && !urlStr.contains("/api/wallboard/wake")) {
+            return;
+        }
+        try {
+            JSONObject req = new JSONObject(bodyJson);
+            boolean active = urlStr.contains("/api/wallboard/wake") || req.optBoolean("workoutActive", false);
+            JSONObject st = req.optJSONObject("state");
+            synchronized (LOCK) {
+                if (active && st != null) {
+                    cachedStateUrl = urlStr.replace("/api/wallboard/wake", "/api/wallboard/state");
+                    cachedStateJson = st.toString();
+                    lastJsPushElapsedMs = SystemClock.elapsedRealtime();
+                    lastJsPushEpochMs = System.currentTimeMillis();
+                    nativeBackoffUntilMs = 0L;
+                } else if (!active) {
+                    cachedStateJson = null;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void maybePushNativeWallboardState() {
+        if (nativePushBusy) return;
+        final String targetUrl;
+        final String baseJson;
+        final long jsEpochMs;
+        final int hrMax;
+        final long nowElapsed = SystemClock.elapsedRealtime();
+        synchronized (LOCK) {
+            if (!wallboardActive || WorkoutForegroundService.appVisible) return;
+            if (cachedStateJson == null || cachedStateUrl.isEmpty()) return;
+            if (nowElapsed - lastJsPushElapsedMs < 2_500L) return;
+            if (nowElapsed < nativeBackoffUntilMs) return;
+            targetUrl = cachedStateUrl;
+            baseJson = cachedStateJson;
+            jsEpochMs = lastJsPushEpochMs;
+            hrMax = wallboardHrMax > 80 ? wallboardHrMax : 180;
+        }
+
+        final long nowEpochMs = System.currentTimeMillis();
+        final String payloadJson;
+        try {
+            JSONObject patched = buildPatchedWallboardState(
+                    baseJson,
+                    jsEpochMs,
+                    nowEpochMs,
+                    hrMax,
+                    NativeTelemetryTap.getLiveSnapshot(nowEpochMs),
+                    WorkoutForegroundService.getCardioLiveSnapshot(),
+                    WorkoutForegroundService.getRestLiveSnapshot()
+            );
+            JSONObject body = new JSONObject();
+            body.put("state", patched);
+            body.put("workoutActive", true);
+            payloadJson = body.toString();
+        } catch (Exception e) {
+            return;
+        }
+
+        nativePushBusy = true;
+        postRawWallboardJson(targetUrl, payloadJson);
+    }
+
+    private static void postRawWallboardJson(String urlStr, String payloadJson) {
+        HTTP_EXEC.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(urlStr).openConnection();
+                conn.setConnectTimeout(1_500);
+                conn.setReadTimeout(1_500);
+                conn.setUseCaches(false);
+                conn.setRequestMethod("POST");
+                conn.setRequestProperty("Accept", "application/json");
+                byte[] payload = payloadJson.getBytes(StandardCharsets.UTF_8);
+                conn.setDoOutput(true);
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                conn.setFixedLengthStreamingMode(payload.length);
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(payload);
+                    os.flush();
+                }
+                int code = conn.getResponseCode();
+                if (code >= 200 && code < 300) {
+                    WorkoutForegroundService.touchActivityStatic();
+                    synchronized (LOCK) {
+                        nativeBackoffUntilMs = 0L;
+                    }
+                } else {
+                    synchronized (LOCK) {
+                        nativeBackoffUntilMs = SystemClock.elapsedRealtime() + 15_000L;
+                    }
+                }
+            } catch (Exception e) {
+                synchronized (LOCK) {
+                    nativeBackoffUntilMs = SystemClock.elapsedRealtime() + 15_000L;
+                }
+            } finally {
+                nativePushBusy = false;
+                if (conn != null) {
+                    try {
+                        conn.disconnect();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        });
+    }
+
+    private static JSONObject buildPatchedWallboardState(
+            String baseJson,
+            long baseEpochMs,
+            long nowEpochMs,
+            int hrMax,
+            NativeTelemetryTap.LiveSnapshot liveSnap,
+            WorkoutForegroundService.CardioLiveSnapshot cardioSnap,
+            WorkoutForegroundService.RestLiveSnapshot restSnap
+    ) throws Exception {
+        JSONObject state = new JSONObject(baseJson);
+        state.put("ts", nowEpochMs);
+        double dtSec = Math.max(0.0, (nowEpochMs - baseEpochMs) / 1000.0);
+        String mode = state.optString("mode", "");
+
+        JSONObject hrObj = state.optJSONObject("hr");
+        if (hrObj != null) {
+            int bpm = liveSnap.hrFresh ? liveSnap.hr : 0;
+            double pct = hrMax > 0 && bpm > 0 ? ((double) bpm / hrMax) : 0.0;
+            int zone = pct < 0.6 ? 1 : pct < 0.7 ? 2 : pct < 0.8 ? 3 : pct < 0.9 ? 4 : 5;
+            int readyLimit = hrObj.optInt("readyLimitBpm", Math.round(hrMax * 0.72f));
+            String readiness = "idle";
+            if (restSnap != null && restSnap.active && restSnap.remainingSec > 0) {
+                readiness = "resting";
+            } else if (liveSnap.hrFresh && bpm > 0) {
+                readiness = bpm <= readyLimit ? "ready" : "recovering";
+            }
+            hrObj.put("bpm", bpm);
+            hrObj.put("fresh", liveSnap.hrFresh);
+            hrObj.put("zone", zone);
+            hrObj.put("pctMax", bpm > 0 ? Math.round(pct * 100.0) : 0);
+            hrObj.put("drop60", liveSnap.drop60);
+            hrObj.put("readiness", readiness);
+        }
+
+        if ("cardio".equals(mode)) {
+            JSONObject cardio = state.optJSONObject("cardio");
+            if (cardio != null) {
+                if (cardioSnap != null) {
+                    cardio.put("phase", cardioSnap.phase);
+                    cardio.put("phaseTone", cardioSnap.phaseTone);
+                    cardio.put("phaseColor", cardioSnap.phaseColorHex);
+                    cardio.put("repText", cardioSnap.repText);
+                    cardio.put("targetText", cardioSnap.targetText);
+                    cardio.put("elapsedSec", cardioSnap.elapsedSec);
+                    cardio.put("remainingSec", cardioSnap.remainingSec);
+                    cardio.put("overviewRight", formatMmSs(cardioSnap.elapsedSec) + " / " + formatMmSs(cardioSnap.totalSec));
+                    cardio.put("paused", cardioSnap.complete);
+                    cardio.put("nextText", cardioSnap.nextText);
+                    if (cardioSnap.watts > 0) {
+                        cardio.put("targetWatts", cardioSnap.watts);
+                    }
+                    if (cardioSnap.openGate) {
+                        cardio.put("countdownLabel", "HR RECOVERY");
+                        cardio.put("countdownHot", false);
+                    } else {
+                        boolean hasNext = !"LAST BLOCK".equals(cardioSnap.nextText);
+                        cardio.put("countdownLabel", hasNext ? "NEXT TRANSITION" : "WORKOUT ENDS IN");
+                        cardio.put("countdownText", formatMmSs(Math.ceil(cardioSnap.segRemainingSec)));
+                        cardio.put("countdownHot", cardioSnap.preWarn && !cardioSnap.complete);
+                    }
+                    JSONObject profile = cardio.optJSONObject("profile");
+                    if (profile != null) {
+                        profile.put("curIndex", cardioSnap.curIndex);
+                        profile.put("headPct", Math.round(cardioSnap.headPct * 100.0) / 100.0);
+                    }
+                } else if (!cardio.optBoolean("paused", false)) {
+                    double nextEl = cardio.optDouble("elapsedSec", 0.0) + dtSec;
+                    cardio.put("elapsedSec", nextEl);
+                    if ("ELAPSED".equals(cardio.optString("countdownLabel", ""))) {
+                        cardio.put("countdownText", formatHmsOrMmSs(nextEl));
+                    } else if (!cardio.has("remainingSec") || cardio.isNull("remainingSec")) {
+                        cardio.put("countdownText", formatMmSs(nextEl));
+                    }
+                }
+                if (liveSnap.bikeFresh) {
+                    if ("treadmill".equals(liveSnap.dev)) {
+                        double mph = liveSnap.spdKmhAvg / 1.609344;
+                        cardio.put("speedMph", Math.round(mph * 10.0) / 10.0);
+                        cardio.put("inclinePct", Math.round(liveSnap.incAvg * 10.0) / 10.0);
+                        cardio.put("rpm", Math.round(liveSnap.cadAvg));
+                    } else {
+                        cardio.put("watts", Math.round(liveSnap.wAvg));
+                        cardio.put("rpm", Math.round(liveSnap.cadAvg));
+                    }
+                }
+            }
+        } else if ("lift".equals(mode)) {
+            JSONObject lift = state.optJSONObject("lift");
+            if (lift != null) {
+                if (!lift.optBoolean("paused", false) && lift.optBoolean("started", false)) {
+                    lift.put("elapsedSec", lift.optDouble("elapsedSec", 0.0) + dtSec);
+                    if (lift.has("sinceLastSetSec") && !lift.isNull("sinceLastSetSec")) {
+                        lift.put("sinceLastSetSec", lift.optDouble("sinceLastSetSec", 0.0) + dtSec);
+                    }
+                }
+                if (restSnap != null) {
+                    JSONObject restObj = lift.optJSONObject("rest");
+                    if (restObj == null) {
+                        restObj = new JSONObject();
+                        lift.put("rest", restObj);
+                    }
+                    restObj.put("active", restSnap.active);
+                    restObj.put("remainingSec", restSnap.remainingSec);
+                    restObj.put("totalSec", restSnap.totalSec);
+                    restObj.put("label", restSnap.label);
+                    restObj.put("over", restSnap.over);
+                }
+            }
+        }
+        return state;
+    }
+
+    private static String formatMmSs(double sec) {
+        long s = Math.max(0L, Math.round(Math.floor(sec)));
+        return (s / 60L) + ":" + String.format(Locale.US, "%02d", s % 60L);
+    }
+
+    private static String formatHmsOrMmSs(double sec) {
+        long s = Math.max(0L, Math.round(Math.floor(sec)));
+        if (s >= 3600L) {
+            return (s / 3600L) + ":" + String.format(Locale.US, "%02d:%02d", (s % 3600L) / 60L, s % 60L);
+        }
+        return (s / 60L) + ":" + String.format(Locale.US, "%02d", s % 60L);
     }
 
     private static String readAllUtf8(InputStream is) {

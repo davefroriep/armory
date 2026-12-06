@@ -464,7 +464,8 @@ public class WorkoutServicePlugin extends Plugin {
     @PluginMethod
     public void setWallboardRelayActive(PluginCall call) {
         boolean active = call.getBoolean("active", false);
-        RoomRelayBridge.setWallboardActive(getContext(), active);
+        int hrMax = call.getInt("hrMax", 180);
+        RoomRelayBridge.setWallboardActive(getContext(), active, hrMax);
         call.resolve();
     }
 

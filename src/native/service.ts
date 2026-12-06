@@ -187,7 +187,7 @@ interface WorkoutServicePlugin {
   ensureVoicePermission(): Promise<{ granted: boolean }>;
   speakVoice(o: { text: string }): Promise<void>;
   setRoomVoiceStream(o: { enabled: boolean; baseUrl?: string; wakeWord?: string; afterId?: number; reconnect?: boolean }): Promise<void>;
-  setWallboardRelayActive(o: { active: boolean }): Promise<void>;
+  setWallboardRelayActive(o: { active: boolean; hrMax?: number }): Promise<void>;
   httpJson(o: { url: string; method?: 'GET' | 'POST'; bodyJson?: string; timeoutMs?: number }): Promise<NativeHttpJsonResult>;
   launchVideoCamera(): Promise<{ opened: boolean }>;
   recordVideo(): Promise<PickedNativeVideo>;
@@ -528,9 +528,9 @@ export function onNativeRoomSse(cb: (ev: NativeRoomSseEvent) => void): () => voi
   };
 }
 
-export async function setNativeWallboardRelayActive(active: boolean): Promise<void> {
+export async function setNativeWallboardRelayActive(active: boolean, hrMax?: number): Promise<void> {
   if (!plugin) return;
-  try { await plugin.setWallboardRelayActive({ active }); } catch { /* ignore */ }
+  try { await plugin.setWallboardRelayActive({ active, ...(hrMax ? { hrMax } : {}) }); } catch { /* ignore */ }
 }
 
 export function onNativeRelayTick(cb: () => void): () => void {

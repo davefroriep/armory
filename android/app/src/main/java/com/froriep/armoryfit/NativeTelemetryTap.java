@@ -71,6 +71,18 @@ final class NativeTelemetryTap {
         }
     }
 
+    static final class LiveSnapshot {
+        int hr;
+        boolean hrFresh;
+        int drop60;
+        String dev = "airbike";
+        double wAvg;
+        double cadAvg;
+        double spdKmhAvg;
+        double incAvg;
+        boolean bikeFresh;
+    }
+
     private static final Object DATA_LOCK = new Object();
     private static final List<HrEntry> HR_BUF = new ArrayList<>();
     private static final List<BikeBucket> BIKE_BUF = new ArrayList<>();
@@ -368,6 +380,64 @@ final class NativeTelemetryTap {
         out.put("hr", hrArr);
         out.put("bike", bikeArr);
         return out;
+    }
+
+    static LiveSnapshot getLiveSnapshot(long nowMs) {
+        LiveSnapshot snap = new LiveSnapshot();
+        long nowSec = nowMs / 1000L;
+        synchronized (DATA_LOCK) {
+            int hn = HR_BUF.size();
+            if (hn > 0) {
+                HrEntry tail = HR_BUF.get(hn - 1);
+                if (nowMs - tail.atMs < 5000L && tail.hr > 0) {
+                    snap.hr = tail.hr;
+                    snap.hrFresh = true;
+                }
+                long cutoff60 = nowMs - 60_000L;
+                int peak = snap.hr;
+                for (int i = hn - 1; i >= 0; i--) {
+                    HrEntry e = HR_BUF.get(i);
+                    if (e.atMs < cutoff60) break;
+                    if (e.hr > peak) peak = e.hr;
+                }
+                if (snap.hrFresh && peak > snap.hr) {
+                    snap.drop60 = peak - snap.hr;
+                }
+            }
+
+            int bn = BIKE_BUF.size();
+            if (bn > 0) {
+                BikeBucket tail = BIKE_BUF.get(bn - 1);
+                snap.dev = tail.dev != null ? tail.dev : "airbike";
+                if (nowSec - tail.sec <= 4L && tail.frames > 0) {
+                    snap.bikeFresh = true;
+                    long minSec = nowSec - 2L;
+                    double wSum = 0;
+                    double cadSum = 0;
+                    double spdSum = 0;
+                    double incSum = 0;
+                    int frames = 0;
+                    for (int i = bn - 1; i >= 0; i--) {
+                        BikeBucket b = BIKE_BUF.get(i);
+                        if (b.sec < minSec) break;
+                        if (b.frames > 0) {
+                            wSum += b.wSum;
+                            cadSum += b.cadSum;
+                            spdSum += b.spdSum;
+                            incSum += b.incSum;
+                            frames += b.frames;
+                        }
+                    }
+                    if (frames > 0) {
+                        snap.wAvg = wSum / frames;
+                        snap.cadAvg = cadSum / frames;
+                        snap.spdKmhAvg = spdSum / frames;
+                        snap.incAvg = incSum / frames;
+                    }
+                }
+            }
+        }
+        return snap;
     }
 
     private static byte[] hexToBytes(String hex) {
