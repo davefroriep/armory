@@ -1,24 +1,14 @@
 """
 build_cardio_phone_docks_cad.py
-Parametric build123d CAD Generator for Dave Froriep's Cardio Drop-In USB-C Phone Docks.
-Target Phone: Google Pixel 10 Pro XL in Spigen Tough Armor MagFit Case.
-Target Cable: AINOPE 240W Right-Angle USB-C (symmetric left/right exit).
+Parametric build123d CAD Generator for Dave Froriep's Production Cardio Drop-In USB-C Phone Docks.
+Target Phone: Google Pixel 10 Pro XL in Spigen Tough Armor MagFit Case (+1.0 mm width on T101 for wife's phone).
+Target Cable: AINOPE 240W Right-Angle USB-C (left-side -X exit ONLY; +X right side 100% solid PETG).
 Target Printer: Flashforge Adventurer 5M Pro (PETG, Flash Studio, 100% support-free Z=0).
 
-Revision v1.1:
-  - Stalk pocket +2.0 mm longer per side (BARREL_ZONE_HALF_X = 14.50 mm)
-  - Two-stage cable taper: first taper +2.0 mm wider (7.60 mm) out to half_w - 5.00 mm;
-    final 5.00 mm exit hole +1.0 mm wider (5.20 mm)
-  - Side alignment wings 0.50 mm closer total (83.44 mm inner span), 5.0 mm taller (29.00 mm),
-    with 17.00 mm concave bottom inner corner radii
-  - AirBike Elite tapered front pocket: flat LCD back (Z=0), 13.00 mm at pod top (Y=10.30)
-    tapering down to 10.00 mm at sloped pocket floor (Y=0.00, wedge 3.65 -> 0.00 mm)
-
-Outputs (models/ — individual pre-oriented component STEP files ONLY):
-  - airbike_dock_v1_1_base.step
-  - airbike_dock_v1_1_cap.step
-  - t101_dock_v1_1_base.step
-  - t101_dock_v1_1_cap.step
+Production Outputs (models/ — individual pre-oriented component STEP files ONLY):
+  - airbike_dock_v1_2.step       (1-piece monolithic open-front snap-in U-channel, 2 mm heel trim, Y_shelf=15.15 mm)
+  - t101_dock_v1_3_base.step     (2-piece open-back 14.50 mm pocket, 1.00 mm floor, Y_shelf=11.70 mm, 84.44 mm span)
+  - t101_dock_v1_3_cap.step      (Matching 3x DRC 10 snap-fit Cap + left-end registration pocket + 8.50 mm corner catch lips)
 """
 
 import json
@@ -67,31 +57,25 @@ AINOPE_NECK_H = 5.36          # 13.23 - 7.87 mm
 AINOPE_TIP_LEN = 6.99         # 20.22 - 13.23 mm
 AINOPE_SEATED_GAP = 2.75      # Dave caliper: barrel top to Spigen case bottom
 
-# Derived shared dock clearances & structural parameters (v1.1)
-WING_CLEARANCE_PER_SIDE = 0.05
-WING_INNER_W = PHONE_W + 2.0 * WING_CLEARANCE_PER_SIDE  # 83.44 mm (0.50 mm closer than v1.0)
+# Shared wing & cable parameters
 WING_THICK = 3.23
-TOTAL_W = WING_INNER_W + 2.0 * WING_THICK               # 89.90 mm (X in [-44.95, +44.95])
-HALF_W = 0.5 * TOTAL_W                                  # 44.95 mm
-HALF_INNER = 0.5 * WING_INNER_W                         # 41.72 mm
-WING_H = 29.00                                          # 24.00 + 5.00 mm (47 mm below Vol-)
-BOTTOM_CORNER_R = 17.00                                 # 17.00 mm bottom inner corner radius
+WING_H = 29.00                # 47 mm below Vol- button
+BOTTOM_CORNER_R = 17.00       # 17.00 mm concave bottom inner corner radius
 
 SHELF_T = 2.60                # 2.75 mm seated gap - 0.15 mm positive-click margin
-NECK_SLOT_W = 12.20           # 11.48 + 0.72 mm slip clearance (covers rounded neck ends)
+NECK_SLOT_W = 12.20           # 11.48 + 0.72 mm slip clearance
 NECK_SLOT_D = 6.10            # 5.78 + 0.32 mm slip clearance
 BARREL_PKT_H = 8.00           # Vertical (Y) height of center barrel cavity
 BARREL_PKT_D = 8.10           # Diameter (YZ) of center barrel cavity
 
-# v1.1 Two-stage cable taper
-BARREL_ZONE_HALF_X = 14.50    # +2.00 mm longer per side than v1.0 (29.00 mm total)
-EXIT_END_LEN = 5.00           # Final 5.00 mm exit collar at outer edges
-BOOT_ZONE_HALF_X = HALF_W - EXIT_END_LEN                # 39.95 mm (first taper runs to end - 5 mm)
-BOOT_GROOVE_SIZE = 7.60       # 5.60 + 2.00 mm wider first taper
-CORD_GROOVE_SIZE = 5.20       # 4.20 + 1.00 mm wider final exit hole
+# Left-only (-X) wire exit + solid right side (+X)
+BARREL_LEFT_X = -14.50        # -14.50 mm left barrel/collar zone
+BARREL_RIGHT_X = 10.50        # +10.50 mm clears 8.75 mm closed end-cap with +1.75 mm spare
+EXIT_END_LEN = 5.00           # Final 5.00 mm exit collar at left outer edge
+BOOT_GROOVE_SIZE = 7.60       # First taper width/diameter (-X only)
+CORD_GROOVE_SIZE = 5.20       # Final 5.00 mm exit hole (-X only)
 
-# DRC 10 Slotted Cantilever Snap Tab Geometry (relocated into R=17 gusset & clear of O7.60 trough)
-SNAP_CENTERS_X = (-35.50, 35.50)
+# DRC 10 Slotted Cantilever Snap Tab Geometry (T101 v1.3)
 SNAP_TAB_W = 8.00
 SNAP_RELIEF_W = 0.80
 TONGUE_T = 1.50
@@ -99,69 +83,42 @@ RADIAL_GAP = 0.10
 BARB_PROUD = 0.55             # Net interference = 0.55 - 0.10 = 0.45 mm
 BARB_CREST = 0.60
 BARB_TIP_MARGIN = 0.60
-ELEPHANT_CHAMFER = 0.70       # 45 deg anti-elephant-foot Z=0 perimeter chamfer
+ELEPHANT_CHAMFER = 0.60       # 45 deg anti-elephant-foot Z=0 perimeter chamfer
 
 
 @dataclass(frozen=True)
-class DockConfig:
-    name: str
-    slug: str
-    rev: str
-    label_cap: str
-    label_base: str
-    z_backplate: float        # Rear solid wall behind phone (1.60 T101, 0.00 AirBike)
-    z_wing_front: float       # Front Z of side alignment wings
-    z_split: float            # Base/Cap mating split plane Z
-    z_total: float            # Total mated Z depth (at cap/pod top)
-    z_front_bot: float        # Front Z at pocket bottom Y=0 (16.60 T101, 10.00 AirBike)
-    y_floor_z0: float         # Bottom wedge Y at Z=0 (0.00 T101, 3.65 AirBike)
-    y_pod_top: float          # Y where lower pocket taper ends & split Cap begins (0.00 T101, 10.30 AirBike)
-    y_barrel_bot: float       # Bottom Y of 8.00 mm barrel cavity
-    tongue_h: float           # DRC 10 snap tongue height >= 3.20 mm
-    cap_top_above_shelf: float  # Cap corner gusset/lip height above y_shelf_top
-    catch_lip_w: float        # Width of T101 front corner catch lip (0.00 AirBike)
-    cap_deboss_depth: float   # Deboss depth on Cap front (0.25 AirBike, 0.40 T101)
+class T101Config:
+    name: str = "Horizon T101 Treadmill"
+    slug: str = "t101_dock"
+    rev: str = "v1.3"
+    label_cap: str = "T101 v1.3"
+    label_base: str = "T101 BASE v1.3"
+    wing_inner_w: float = 84.44     # +1.00 mm wider than AirBike (83.44 -> 84.44) for wife's phone
+    z_wing_front: float = 13.15     # PHONE_D (13.07) + 0.08 mm snug lip backing
+    z_split: float = 8.80
+    z_total: float = 14.50          # -0.50 mm slimmer than v1.2 (2.41 mm clear in 16.91 mm trough)
+    y_barrel_bot: float = 1.00      # 1.00 mm ultra-low bottom floor -> Y_shelf = 11.70 mm
+    tongue_h: float = 3.20          # Tongues Z in [8.80, 12.00], backing = 2.50 mm
+    catch_lip_h: float = 8.50       # Corner catch lips Y in [11.70, 20.20], Z in [13.15, 14.50]
+    catch_lip_w: float = 14.20      # Backs R=17 Cap gusset |X| in [31.25, 45.45], 62.5 mm center open
 
 
-T101_CFG = DockConfig(
-    name="Horizon T101 Treadmill",
-    slug="t101_dock",
-    rev="v1.2",
-    label_cap="T101 v1.2",
-    label_base="T101 BASE v1.2",
-    z_backplate=0.00,               # Open back above shelf: phone sits dead-flat on Horizon console
-    z_wing_front=13.32,             # PHONE_D (13.07) + 0.25 mm front clearance
-    z_split=9.00,
-    z_total=15.00,                  # 1.60 mm slimmer than v1.1 (1.91 mm clearance in 16.91 mm pocket)
-    z_front_bot=15.00,
-    y_floor_z0=0.00,
-    y_pod_top=0.00,
-    y_barrel_bot=4.20,              # Shelf top = 4.20 + 8.00 + 2.60 = 14.80 mm
-    tongue_h=3.40,                  # Tongues Z in [9.00, 12.40], backing = 2.60 mm
-    cap_top_above_shelf=8.50,       # Corner catch lips Y in [14.80, 23.30], Z in [13.32, 15.00]
-    catch_lip_w=14.20,              # Backs R=17 Cap gusset |X| in [30.75, 44.95], 61.5 mm center open
-    cap_deboss_depth=0.40,
-)
+@dataclass(frozen=True)
+class AirBikeConfig:
+    name: str = "Assault AirBike Elite"
+    slug: str = "airbike_dock"
+    rev: str = "v1.2"
+    label_back: str = "AIRBIKE v1.2"
+    wing_inner_w: float = 83.44     # Tighter pocket for Dave's Spigen Pixel 10 Pro XL
+    z_total: float = 13.00          # Pod top Z depth
+    z_front_bot: float = 10.00      # Pocket bottom front Z depth
+    y_floor_z0: float = 5.65        # 2.00 mm trimmed from heel (3.65 + 2.00 = 5.65 mm at Z=0)
+    y_pod_top: float = 10.30        # Front taper ends at Y=10.30 mm
+    y_barrel_ctr: float = 8.50      # Ultra-low USB barrel center -> Y_shelf = 15.15 mm
 
-AIRBIKE_CFG = DockConfig(
-    name="Assault AirBike Elite",
-    slug="airbike_dock",
-    rev="v1.1",
-    label_cap="AIRBIKE v1.1",
-    label_base="AIRBIKE BASE v1.1",
-    z_backplate=0.00,               # Open-back above shelf: phone rests directly on LCD
-    z_wing_front=13.00,
-    z_split=8.20,
-    z_total=13.00,                  # 1.00 mm narrower at pod top than v1.0 (13.00 vs 14.10)
-    z_front_bot=10.00,              # Front tapers down to 10.00 mm at pocket bottom Y=0
-    y_floor_z0=3.65,                # 10.29 - 6.64 = 3.65 mm sloped wedge
-    y_pod_top=10.30,                # Monolithic tapered pocket plug Y in [0.00, 10.30]
-    y_barrel_bot=14.60,             # Shelf top = 14.60 + 8.00 + 2.60 = 25.20 mm
-    tongue_h=3.20,                  # Tongues Z in [8.20, 11.40], backing = 1.60 mm
-    cap_top_above_shelf=5.00,       # Cap R=17 gusset extends up to Y = 30.20
-    catch_lip_w=0.00,               # No front lips above shelf on AirBike
-    cap_deboss_depth=0.25,          # Leaves 1.20 mm solid backing over barrel (1.45 - 0.25)
-)
+
+T101_CFG = T101Config()
+AIRBIKE_CFG = AirBikeConfig()
 
 
 def _extrude_yz_profile_x(pts_yz, x_min, x_max):
@@ -174,11 +131,7 @@ def _extrude_yz_profile_x(pts_yz, x_min, x_max):
 
 
 def _snap_profile_yz(y_root, y_latch_face, direction, z_split, tongue_h):
-    """
-    Create a (Y, Z) cross-section polygon for a DRC 10 cantilever snap tongue.
-    direction = +1 (barb protrudes +Y) or -1 (barb protrudes -Y).
-    Barb profile: 45 deg locking underside -> 0.60 mm flat crest -> ~35 deg top ramp.
-    """
+    """DRC 10 cantilever snap tongue cross-section in (Y, Z)."""
     z_top = z_split + tongue_h
     z_ramp_start = z_top - BARB_TIP_MARGIN
     z_crest_bot = z_ramp_start - BARB_CREST
@@ -186,7 +139,7 @@ def _snap_profile_yz(y_root, y_latch_face, direction, z_split, tongue_h):
     y_barb = y_latch_face + direction * BARB_PROUD
 
     if direction > 0:
-        pts = [
+        return [
             (y_root, z_split - 0.20),
             (y_latch_face, z_split - 0.20),
             (y_latch_face, z_lock_bot),
@@ -195,24 +148,19 @@ def _snap_profile_yz(y_root, y_latch_face, direction, z_split, tongue_h):
             (y_latch_face, z_top),
             (y_root, z_top),
         ]
-    else:
-        pts = [
-            (y_latch_face, z_split - 0.20),
-            (y_root, z_split - 0.20),
-            (y_root, z_top),
-            (y_latch_face, z_top),
-            (y_barb, z_ramp_start),
-            (y_barb, z_crest_bot),
-            (y_latch_face, z_lock_bot),
-        ]
-    return pts
+    return [
+        (y_latch_face, z_split - 0.20),
+        (y_root, z_split - 0.20),
+        (y_root, z_top),
+        (y_latch_face, z_top),
+        (y_barb, z_ramp_start),
+        (y_barb, z_crest_bot),
+        (y_latch_face, z_lock_bot),
+    ]
 
 
 def _groove_profile_yz(y_skirt_inner, direction, z_split, tongue_h, cap_y_outer):
-    """
-    Matching Cap groove + inner skirt clearance cavity in mated (Y, Z) coordinates.
-    Leaves >= 1.20 mm solid Cap lip above/below groove and >= 1.15 mm solid Cap backing.
-    """
+    """Matching Cap groove + inner skirt clearance cavity in mated (Y, Z) coordinates."""
     g_clear = 0.08
     z_top = z_split + tongue_h + 0.35
     z_ramp_start = (z_split + tongue_h) - BARB_TIP_MARGIN + 0.12
@@ -223,7 +171,7 @@ def _groove_profile_yz(y_skirt_inner, direction, z_split, tongue_h, cap_y_outer)
 
     if direction > 0:
         assert cap_y_outer - y_groove_wall >= 1.20, f"Upper lip too thin: {cap_y_outer - y_groove_wall:.2f}"
-        pts = [
+        return [
             (y_inner_limit, z_split - 0.10),
             (y_skirt_inner, z_split - 0.10),
             (y_skirt_inner, z_lock_bot),
@@ -232,40 +180,34 @@ def _groove_profile_yz(y_skirt_inner, direction, z_split, tongue_h, cap_y_outer)
             (y_skirt_inner, z_top),
             (y_inner_limit, z_top),
         ]
-    else:
-        assert y_groove_wall - cap_y_outer >= 1.20, f"Lower lip too thin: {y_groove_wall - cap_y_outer:.2f}"
-        pts = [
-            (y_skirt_inner, z_split - 0.10),
-            (y_inner_limit, z_split - 0.10),
-            (y_inner_limit, z_top),
-            (y_skirt_inner, z_top),
-            (y_groove_wall, z_ramp_start),
-            (y_groove_wall, z_crest_bot),
-            (y_skirt_inner, z_lock_bot),
-        ]
-    return pts
+    assert y_groove_wall - cap_y_outer >= 1.20, f"Lower lip too thin: {y_groove_wall - cap_y_outer:.2f}"
+    return [
+        (y_skirt_inner, z_split - 0.10),
+        (y_inner_limit, z_split - 0.10),
+        (y_inner_limit, z_top),
+        (y_skirt_inner, z_top),
+        (y_groove_wall, z_ramp_start),
+        (y_groove_wall, z_crest_bot),
+        (y_skirt_inner, z_lock_bot),
+    ]
 
 
-def _build_corner_gusset(y_shelf_top, z_min, z_max, y_top_limit, x_inner_clip=None):
-    """
-    Build the left & right R=17.00 mm concave bottom inner corner gussets
-    occupying |X| in [HALF_INNER - BOTTOM_CORNER_R, HALF_W], Y in [y_shelf_top, min(y_gusset, y_top_limit)],
-    Z in [z_min, z_max]. Optionally clip inboard at |X| >= x_inner_clip.
-    """
+def _build_corner_gusset(half_inner, half_w, y_shelf_top, z_min, z_max, y_top_limit, x_inner_clip=None):
+    """Build left & right R=17.00 mm concave bottom inner corner gussets."""
     r = BOTTOM_CORNER_R
-    x_start = HALF_INNER - r  # 24.72 mm
+    x_start = half_inner - r
     if x_inner_clip is not None:
         x_start = max(x_start, x_inner_clip)
     h = y_top_limit - y_shelf_top
     z_len = z_max - z_min
     gussets = None
     for sign in (-1.0, 1.0):
-        bx0 = min(sign * x_start, sign * HALF_W)
-        bx1 = max(sign * x_start, sign * HALF_W)
+        bx0 = min(sign * x_start, sign * half_w)
+        bx1 = max(sign * x_start, sign * half_w)
         blk = Box(bx1 - bx0, h, z_len, align=(Align.MIN, Align.MIN, Align.MIN)).translate(
             (bx0, y_shelf_top, z_min)
         )
-        cx = sign * (HALF_INNER - r)
+        cx = sign * (half_inner - r)
         cy = y_shelf_top + r
         cyl = Cylinder(radius=r, height=z_len + 1.0, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate(
             (cx, cy, z_min - 0.5)
@@ -275,67 +217,67 @@ def _build_corner_gusset(y_shelf_top, z_min, z_max, y_top_limit, x_inner_clip=No
     return gussets
 
 
-def build_dock(cfg: DockConfig):
-    z_port = cfg.z_backplate + PORT_Y_FROM_BACK     # 9.10 (T101) / 7.50 (AirBike)
-    y_barrel_top = cfg.y_barrel_bot + BARREL_PKT_H
-    y_barrel_ctr = 0.5 * (cfg.y_barrel_bot + y_barrel_top)
-    y_shelf_top = y_barrel_top + SHELF_T
-    y_cap_top = y_shelf_top + cfg.cap_top_above_shelf
+def _apply_safe_z0_chamfer(part_ref, length=ELEPHANT_CHAMFER):
+    """Apply 45 deg anti-elephant-foot chamfer to Z=0 outer perimeter edges (DRC 29)."""
+    bb = part_ref.bounding_box()
+    z0_outer = [
+        e for e in part_ref.edges()
+        if abs(e.bounding_box().min.Z) < 0.05 and abs(e.bounding_box().max.Z) < 0.05
+        and (
+            abs(e.bounding_box().min.X - bb.min.X) < 0.1
+            or abs(e.bounding_box().max.X - bb.max.X) < 0.1
+            or abs(e.bounding_box().min.Y - bb.min.Y) < 0.1
+            or abs(e.bounding_box().max.Y - bb.max.Y) < 0.1
+        )
+    ]
+    try:
+        return chamfer(z0_outer, length=length)
+    except Exception as exc:
+        print(f"[WARN] Selective Z=0 chamfer skipped: {exc}")
+        return part_ref
 
-    # Snap Y positions
-    # Upper snap (+Y): placed in the R=17.00 mm corner gusset zone (|X| in [31.50, 39.50])
-    # At |X|=31.50, gusset reaches y_shelf_top + 1.41 mm -> up_y_groove = y_shelf_top + 0.10 gives >= 1.31 mm lip
-    up_y_groove = y_shelf_top - 0.05
-    up_y_barb_tip = up_y_groove - 0.10                # y_shelf_top - 0.15
-    up_y_latch_face = up_y_barb_tip - BARB_PROUD      # y_shelf_top - 0.70
-    up_y_skirt_inner = up_y_latch_face + RADIAL_GAP   # y_shelf_top - 0.60
-    up_y_tongue_root = up_y_latch_face - TONGUE_T     # y_shelf_top - 2.20
 
-    # Lower snap (-Y): anchored relative to y_pod_top (0.00 T101, 10.30 AirBike)
-    lo_y_groove = cfg.y_pod_top + 1.35
-    lo_y_barb_tip = lo_y_groove + 0.10
-    lo_y_latch_face = lo_y_barb_tip + BARB_PROUD
-    lo_y_skirt_inner = lo_y_latch_face - RADIAL_GAP
-    lo_y_tongue_root = lo_y_latch_face + TONGUE_T
+# ==============================================================================
+# 2. HORIZON T101 TREADMILL v1.3 (2-Piece Open-Back 14.50 mm Left-Exit Dock)
+# ==============================================================================
+def build_t101_v1_3(cfg: T101Config):
+    half_inner = 0.5 * cfg.wing_inner_w       # 42.22 mm
+    half_w = half_inner + WING_THICK          # 45.45 mm
+    total_w = 2.0 * half_w                    # 90.90 mm
+    boot_zone_left = -(half_w - EXIT_END_LEN) # -40.45 mm
 
-    # ------------------------------------------------------------------
-    # 1. BASE SOLID (Mated Space, Z_print = Z)
-    # ------------------------------------------------------------------
-    if cfg.y_pod_top > 0.0:
-        wedge_yz = [
-            (cfg.y_floor_z0, 0.0),
-            (cfg.y_pod_top, 0.0),
-            (cfg.y_pod_top, cfg.z_total),
-            (0.0, cfg.z_front_bot),
-        ]
-        base = _extrude_yz_profile_x(wedge_yz, -HALF_W, HALF_W)
-        cradle_yz = [
-            (cfg.y_pod_top, 0.0),
-            (y_shelf_top, 0.0),
-            (y_shelf_top, cfg.z_split),
-            (cfg.y_pod_top, cfg.z_split),
-        ]
-        base = base + _extrude_yz_profile_x(cradle_yz, -HALF_W, HALF_W)
-    else:
-        cradle_yz = [
-            (0.0, 0.0),
-            (y_shelf_top, 0.0),
-            (y_shelf_top, cfg.z_split),
-            (0.0, cfg.z_split),
-        ]
-        base = _extrude_yz_profile_x(cradle_yz, -HALF_W, HALF_W)
+    z_port = PORT_Y_FROM_BACK                 # 7.50 mm (open back: Z=0 is console face)
+    y_barrel_top = cfg.y_barrel_bot + BARREL_PKT_H  # 9.00 mm
+    y_barrel_ctr = 0.5 * (cfg.y_barrel_bot + y_barrel_top)  # 5.00? Wait: 1.00 + 4.05 = 5.05 mm
+    # Match exact 1.00 mm floor below O8.10 barrel
+    y_barrel_ctr = cfg.y_barrel_bot + 0.5 * BARREL_PKT_D  # 5.05 mm
+    y_shelf_top = y_barrel_ctr + 0.5 * BARREL_PKT_D + SHELF_T  # 11.70 mm
+    y_cap_top = y_shelf_top + cfg.catch_lip_h                  # 20.20 mm
 
-    # Rear backplate behind phone (T101 only)
-    if cfg.z_backplate > 0.0:
-        back_yz = [
-            (y_shelf_top, 0.0),
-            (y_shelf_top + WING_H, 0.0),
-            (y_shelf_top + WING_H, cfg.z_backplate),
-            (y_shelf_top, cfg.z_backplate),
-        ]
-        base = base + _extrude_yz_profile_x(back_yz, -HALF_W, HALF_W)
+    # Upper snaps (+Y) at X = -36.0 and +36.0 inside R=17 corner gusset
+    up_y_groove = y_shelf_top - 0.05          # 11.65
+    up_y_barb_tip = up_y_groove - 0.10        # 11.55
+    up_y_latch_face = up_y_barb_tip - BARB_PROUD  # 11.00
+    up_y_skirt_inner = up_y_latch_face + RADIAL_GAP  # 11.10
+    up_y_tongue_root = up_y_latch_face - TONGUE_T    # 9.50 (clear above O7.60 crown 8.85!)
 
-    # Side alignment wings (left & right, Y in [y_shelf_top, y_shelf_top + WING_H])
+    # Lower-Right snap (-Y) at X = +28.0 (10.0 mm wide, in 100% solid right side!)
+    lo_y_groove = 1.35
+    lo_y_barb_tip = lo_y_groove + 0.10        # 1.45
+    lo_y_latch_face = lo_y_barb_tip + BARB_PROUD  # 2.00
+    lo_y_skirt_inner = lo_y_latch_face - RADIAL_GAP  # 1.90
+    lo_y_tongue_root = lo_y_latch_face + TONGUE_T    # 3.50
+
+    # 1. BASE SOLID (Z in [0.00, z_split])
+    cradle_yz = [
+        (0.0, 0.0),
+        (y_shelf_top, 0.0),
+        (y_shelf_top, cfg.z_split),
+        (0.0, cfg.z_split),
+    ]
+    base = _extrude_yz_profile_x(cradle_yz, -half_w, half_w)
+
+    # Wings (Y in [y_shelf_top, y_shelf_top + WING_H])
     wing_lo_yz = [
         (y_shelf_top, 0.0),
         (y_shelf_top + WING_H, 0.0),
@@ -349,80 +291,67 @@ def build_dock(cfg: DockConfig):
         (y_cap_top, cfg.z_wing_front),
     ]
     wings = (
-        _extrude_yz_profile_x(wing_lo_yz, -HALF_W, -HALF_INNER)
-        + _extrude_yz_profile_x(wing_lo_yz, HALF_INNER, HALF_W)
-        + _extrude_yz_profile_x(wing_hi_yz, -HALF_W, -HALF_INNER)
-        + _extrude_yz_profile_x(wing_hi_yz, HALF_INNER, HALF_W)
+        _extrude_yz_profile_x(wing_lo_yz, -half_w, -half_inner)
+        + _extrude_yz_profile_x(wing_lo_yz, half_inner, half_w)
+        + _extrude_yz_profile_x(wing_hi_yz, -half_w, -half_inner)
+        + _extrude_yz_profile_x(wing_hi_yz, half_inner, half_w)
     )
 
     # R=17.00 mm corner gussets on Base
     base_gussets = _build_corner_gusset(
-        y_shelf_top, 0.0, cfg.z_split, y_shelf_top + BOTTOM_CORNER_R
+        half_inner, half_w, y_shelf_top, 0.0, cfg.z_split, y_shelf_top + BOTTOM_CORNER_R
     )
-    if cfg.catch_lip_w > 0.0:
-        x_lip_edge = HALF_W - cfg.catch_lip_w  # 30.75 mm
-        inboard_g = _build_corner_gusset(
-            y_shelf_top, cfg.z_split, cfg.z_wing_front, y_shelf_top + BOTTOM_CORNER_R
-        )
-        keep_mask = Box(
-            2.0 * x_lip_edge, BOTTOM_CORNER_R + 2.0, cfg.z_wing_front - cfg.z_split + 2.0,
-            align=(Align.CENTER, Align.MIN, Align.MIN),
-        ).translate((0.0, y_shelf_top - 1.0, cfg.z_split - 1.0))
-        base_gussets = base_gussets + inboard_g.intersect(keep_mask)
+    x_lip_edge = half_w - cfg.catch_lip_w  # 31.25 mm
+    inboard_g = _build_corner_gusset(
+        half_inner, half_w, y_shelf_top, cfg.z_split, cfg.z_wing_front, y_shelf_top + BOTTOM_CORNER_R
+    )
+    keep_mask = Box(
+        2.0 * x_lip_edge, BOTTOM_CORNER_R + 2.0, cfg.z_wing_front - cfg.z_split + 2.0,
+        align=(Align.CENTER, Align.MIN, Align.MIN),
+    ).translate((0.0, y_shelf_top - 1.0, cfg.z_split - 1.0))
+    base_gussets = base_gussets + inboard_g.intersect(keep_mask)
 
-    if y_shelf_top + BOTTOM_CORNER_R > y_cap_top:
-        hi_g = _build_corner_gusset(
-            y_shelf_top, cfg.z_split, cfg.z_wing_front, y_shelf_top + BOTTOM_CORNER_R
-        )
-        above_cap_mask = Box(
-            TOTAL_W + 2.0, BOTTOM_CORNER_R + 2.0, cfg.z_wing_front - cfg.z_split + 2.0,
-            align=(Align.CENTER, Align.MIN, Align.MIN),
-        ).translate((0.0, y_cap_top, cfg.z_split - 1.0))
-        base_gussets = base_gussets + hi_g.intersect(above_cap_mask)
-
+    hi_g = _build_corner_gusset(
+        half_inner, half_w, y_shelf_top, cfg.z_split, cfg.z_wing_front, y_shelf_top + BOTTOM_CORNER_R
+    )
+    above_cap_mask = Box(
+        total_w + 2.0, BOTTOM_CORNER_R + 2.0, cfg.z_wing_front - cfg.z_split + 2.0,
+        align=(Align.CENTER, Align.MIN, Align.MIN),
+    ).translate((0.0, y_cap_top, cfg.z_split - 1.0))
+    base_gussets = base_gussets + hi_g.intersect(above_cap_mask)
     wings = wings + base_gussets
 
     # 2.0 x 45 deg top inner lead-in bevels on wings
     for sign in (-1.0, 1.0):
-        x_in = sign * HALF_INNER
-        x_bev = sign * (HALF_INNER + 1.80)
+        x_in = sign * half_inner
+        x_bev = sign * (half_inner + 1.80)
         with BuildPart() as bcut:
-            with BuildSketch(Plane.XY.offset(cfg.z_backplate)):
+            with BuildSketch(Plane.XY.offset(0.0)):
                 Polygon([
                     (x_in - sign * 0.5, y_shelf_top + WING_H + 0.5),
                     (x_bev, y_shelf_top + WING_H + 0.5),
                     (x_in - sign * 0.5, y_shelf_top + WING_H - 2.20),
                 ], align=None)
-            extrude(amount=(cfg.z_wing_front - cfg.z_backplate + 0.5))
+            extrude(amount=(cfg.z_wing_front + 0.5))
         wings = wings - bcut.part
-
     base = base + wings
 
-    # Add 4 Slotted Cantilever Snap Tongues to Base (with flanking 0.80 mm relief slots)
+    # 3x DRC 10 Slotted Cantilever Snap Tabs + Left-End Alignment Step
     snap_meta = []
-    for cx in SNAP_CENTERS_X:
+    z_barb_mid = cfg.z_split + cfg.tongue_h - BARB_TIP_MARGIN - 0.5 * BARB_CREST
+    z_lip_probe = cfg.z_split + 0.55
+
+    for cx in (-36.00, 36.00):
         x0 = cx - 0.5 * SNAP_TAB_W
         x1 = cx + 0.5 * SNAP_TAB_W
-
         up_pts = _snap_profile_yz(up_y_tongue_root, up_y_latch_face, +1, cfg.z_split, cfg.tongue_h)
         base = base + _extrude_yz_profile_x(up_pts, x0, x1)
-
-        lo_pts = _snap_profile_yz(lo_y_tongue_root, lo_y_latch_face, -1, cfg.z_split, cfg.tongue_h)
-        base = base + _extrude_yz_profile_x(lo_pts, x0, x1)
-
         for rx0, rx1 in ((x0 - SNAP_RELIEF_W, x0), (x1, x1 + SNAP_RELIEF_W)):
             up_slot = Box(rx1 - rx0, (y_shelf_top + 0.25) - up_y_tongue_root + 0.25, cfg.tongue_h + 1.0,
                           align=(Align.MIN, Align.MIN, Align.MIN)).translate(
                 (rx0, up_y_tongue_root - 0.25, cfg.z_split - 0.25)
             )
-            lo_slot = Box(rx1 - rx0, lo_y_tongue_root - cfg.y_pod_top + 0.5, cfg.tongue_h + 1.0,
-                          align=(Align.MIN, Align.MIN, Align.MIN)).translate(
-                (rx0, cfg.y_pod_top - 0.25, cfg.z_split - 0.25)
-            )
-            base = base - up_slot - lo_slot
-
-        z_barb_mid = cfg.z_split + cfg.tongue_h - BARB_TIP_MARGIN - 0.5 * BARB_CREST
-        z_lip_probe = cfg.z_split + 0.55
+            base = base - up_slot
         snap_meta.append({
             "name": f"Upper_X{int(cx)}",
             "tongue_h": cfg.tongue_h,
@@ -430,165 +359,330 @@ def build_dock(cfg: DockConfig):
             "bead_peak_pt": [round(cx, 3), round(up_y_barb_tip - 0.06, 3), round(z_barb_mid, 3)],
             "lid_lip_pt": [round(cx, 3), round(up_y_barb_tip - 0.04, 3), round(z_lip_probe, 3)],
         })
-        snap_meta.append({
-            "name": f"Lower_X{int(cx)}",
-            "tongue_h": cfg.tongue_h,
-            "net_interference_mm": round(BARB_PROUD - RADIAL_GAP, 3),
-            "bead_peak_pt": [round(cx, 3), round(lo_y_barb_tip + 0.06, 3), round(z_barb_mid, 3)],
-            "lid_lip_pt": [round(cx, 3), round(lo_y_barb_tip + 0.04, 3), round(z_lip_probe, 3)],
-        })
 
-    # ------------------------------------------------------------------
+    # Lower-Right snap tab (10 mm wide on 100% solid right side!)
+    lr_cx, lr_w = 28.00, 10.00
+    lr_x0, lr_x1 = lr_cx - 0.5 * lr_w, lr_cx + 0.5 * lr_w
+    lo_pts = _snap_profile_yz(lo_y_tongue_root, lo_y_latch_face, -1, cfg.z_split, cfg.tongue_h)
+    base = base + _extrude_yz_profile_x(lo_pts, lr_x0, lr_x1)
+    for rx0, rx1 in ((lr_x0 - SNAP_RELIEF_W, lr_x0), (lr_x1, lr_x1 + SNAP_RELIEF_W)):
+        lo_slot = Box(rx1 - rx0, lo_y_tongue_root + 0.5, cfg.tongue_h + 1.0,
+                      align=(Align.MIN, Align.MIN, Align.MIN)).translate(
+            (rx0, -0.25, cfg.z_split - 0.25)
+        )
+        base = base - lo_slot
+    snap_meta.append({
+        "name": f"Lower_Right_X{int(lr_cx)}",
+        "tongue_h": cfg.tongue_h,
+        "net_interference_mm": round(BARB_PROUD - RADIAL_GAP, 3),
+        "bead_peak_pt": [round(lr_cx, 3), round(lo_y_barb_tip + 0.06, 3), round(z_barb_mid, 3)],
+        "lid_lip_pt": [round(lr_cx, 3), round(lo_y_barb_tip + 0.04, 3), round(z_lip_probe, 3)],
+    })
+
+    # Left-end lower registration step (non-barbed locating pin under exit collar, X in [-45.45, -40.95])
+    reg_x0, reg_x1 = -half_w, boot_zone_left - 0.50
+    reg_pin = Box(reg_x1 - reg_x0, 1.10, 2.40, align=(Align.MIN, Align.MIN, Align.MIN)).translate(
+        (reg_x0, 0.90, cfg.z_split - 0.10)
+    )
+    base = base + reg_pin
+
     # 2. CAP SOLID (Mated Space, Z in [z_split, z_total])
-    # ------------------------------------------------------------------
     cap_yz = [
-        (cfg.y_pod_top, cfg.z_split),
+        (0.0, cfg.z_split),
         (y_shelf_top, cfg.z_split),
         (y_shelf_top, cfg.z_total),
-        (cfg.y_pod_top, cfg.z_total),
+        (0.0, cfg.z_total),
     ]
-    cap_mated = _extrude_yz_profile_x(cap_yz, -HALF_W, HALF_W)
+    cap_mated = _extrude_yz_profile_x(cap_yz, -half_w, half_w)
 
-    if cfg.catch_lip_w > 0.0:
-        x_lip_edge = HALF_W - cfg.catch_lip_w  # 30.75 mm
-        cap_gusset = _build_corner_gusset(
-            y_shelf_top, cfg.z_split, cfg.z_wing_front, y_cap_top, x_inner_clip=x_lip_edge
+    cap_gusset = _build_corner_gusset(
+        half_inner, half_w, y_shelf_top, cfg.z_split, cfg.z_wing_front, y_cap_top, x_inner_clip=x_lip_edge
+    )
+    cap_mated = cap_mated + cap_gusset
+
+    # Front Corner Catch Lips (|X| in [31.25, 45.45], Y in [11.70, 20.20], Z in [13.15, 14.50])
+    lip_z0, lip_z1 = cfg.z_wing_front, cfg.z_total
+    for sx0, sx1 in ((-half_w, -x_lip_edge), (x_lip_edge, half_w)):
+        lip = Box(sx1 - sx0, cfg.catch_lip_h, lip_z1 - lip_z0,
+                  align=(Align.MIN, Align.MIN, Align.MIN)).translate(
+            (sx0, y_shelf_top, lip_z0)
         )
-        cap_mated = cap_mated + cap_gusset
+        cap_mated = cap_mated + lip
+    for sign in (-1.0, 1.0):
+        xe = sign * x_lip_edge
+        with BuildPart() as lcut:
+            with BuildSketch(Plane.XY.offset(lip_z0 - 0.5)):
+                Polygon([
+                    (xe - sign * 0.5, y_cap_top + 0.5),
+                    (xe + sign * 2.8, y_cap_top + 0.5),
+                    (xe - sign * 0.5, y_cap_top - 2.8),
+                ], align=None)
+            extrude(amount=(lip_z1 - lip_z0 + 1.0))
+        cap_mated = cap_mated - lcut.part
 
-        lip_z0 = cfg.z_wing_front
-        lip_z1 = cfg.z_total
-        for sx0, sx1 in ((-HALF_W, -x_lip_edge), (x_lip_edge, HALF_W)):
-            lip = Box(sx1 - sx0, cfg.cap_top_above_shelf, lip_z1 - lip_z0,
-                      align=(Align.MIN, Align.MIN, Align.MIN)).translate(
-                (sx0, y_shelf_top, lip_z0)
-            )
-            cap_mated = cap_mated + lip
-        for sign in (-1.0, 1.0):
-            xe = sign * x_lip_edge
-            with BuildPart() as lcut:
-                with BuildSketch(Plane.XY.offset(lip_z0 - 0.5)):
-                    Polygon([
-                        (xe - sign * 0.5, y_cap_top + 0.5),
-                        (xe + sign * 2.8, y_cap_top + 0.5),
-                        (xe - sign * 0.5, y_cap_top - 2.8),
-                    ], align=None)
-                extrude(amount=(lip_z1 - lip_z0 + 1.0))
-            cap_mated = cap_mated - lcut.part
-    else:
-        cap_gusset = _build_corner_gusset(
-            y_shelf_top, cfg.z_split, cfg.z_total, y_cap_top
-        )
-        cap_mated = cap_mated + cap_gusset
-
-    # Subtract Base snap-tab clearance pockets & locking grooves from Cap
-    for cx in SNAP_CENTERS_X:
+    # Subtract Cap snap grooves
+    for cx in (-36.00, 36.00):
         gx0 = cx - 0.5 * SNAP_TAB_W - 0.25
         gx1 = cx + 0.5 * SNAP_TAB_W + 0.25
-        x_in_edge = abs(cx) - 0.5 * SNAP_TAB_W - 0.25  # 31.25 mm
-        dx = x_in_edge - (HALF_INNER - BOTTOM_CORNER_R)  # 6.53 mm
+        x_in_edge = abs(cx) - 0.5 * SNAP_TAB_W - 0.25
+        dx = x_in_edge - (half_inner - BOTTOM_CORNER_R)
         local_cap_y_top = y_shelf_top + BOTTOM_CORNER_R - math.sqrt(BOTTOM_CORNER_R**2 - dx**2)
         up_g = _groove_profile_yz(up_y_skirt_inner, +1, cfg.z_split, cfg.tongue_h, local_cap_y_top)
-        lo_g = _groove_profile_yz(lo_y_skirt_inner, -1, cfg.z_split, cfg.tongue_h, cfg.y_pod_top)
-        cap_mated = cap_mated - _extrude_yz_profile_x(up_g, gx0, gx1) - _extrude_yz_profile_x(lo_g, gx0, gx1)
+        cap_mated = cap_mated - _extrude_yz_profile_x(up_g, gx0, gx1)
 
-    # ------------------------------------------------------------------
-    # 3. SUBTRACT UNIFIED AINOPE 90-DEGREE PLUG & TWO-STAGE TAPERED TROUGHS
-    # ------------------------------------------------------------------
+    lo_g = _groove_profile_yz(lo_y_skirt_inner, -1, cfg.z_split, cfg.tongue_h, 0.0)
+    cap_mated = cap_mated - _extrude_yz_profile_x(lo_g, lr_x0 - 0.25, lr_x1 + 0.25)
+
+    # Subtract left-end locating pocket in Cap (0.15 mm radial clearance)
+    reg_pkt = Box((reg_x1 - reg_x0) + 0.20 + 0.5, 1.40, 2.65, align=(Align.MIN, Align.MIN, Align.MIN)).translate(
+        (reg_x0 - 0.5, 0.75, cfg.z_split - 0.10)
+    )
+    cap_mated = cap_mated - reg_pkt
+
+    # 3. SUBTRACT LEFT-ONLY (-X) AINOPE PLUG & TWO-STAGE TAPER (RIGHT SIDE +X SOLID!)
     with BuildPart() as plug_cut:
-        # 3a. Center barrel cylindrical pocket (|X| <= 14.50 mm, O8.10 mm)
-        with BuildSketch(Plane.YZ.offset(-BARREL_ZONE_HALF_X)):
+        # Center barrel (X in [-14.50, +10.50])
+        with BuildSketch(Plane.YZ.offset(BARREL_LEFT_X)):
             with Locations([(y_barrel_ctr, z_port)]):
                 Circle(radius=0.5 * BARREL_PKT_D)
-        extrude(amount=2.0 * BARREL_ZONE_HALF_X)
+        extrude(amount=(BARREL_RIGHT_X - BARREL_LEFT_X))
 
-        # 3b. Neck vertical through-slot up through landing shelf
+        # Neck slot through shelf
         with BuildSketch(Plane.XZ.offset(-y_barrel_ctr)):
             with Locations([(0.0, z_port)]):
                 SlotOverall(NECK_SLOT_W, NECK_SLOT_D)
-        extrude(amount=-(SHELF_T + 0.5 * BARREL_PKT_H + 1.0))
+        extrude(amount=-(SHELF_T + 0.5 * BARREL_PKT_D + 1.0))
 
-        # 3c. 0.40 mm top lead-in bevel around neck slot at landing shelf top
+        # 0.40 mm top shelf lead-in bevel
         with BuildSketch(Plane.XZ.offset(-y_shelf_top + 0.40)):
             with Locations([(0.0, z_port)]):
                 SlotOverall(NECK_SLOT_W + 0.80, NECK_SLOT_D + 0.80)
         extrude(amount=-0.80)
 
-        # 3d. First taper (O7.60 mm) from |X|=14.50 out to end - 5.00 mm (39.95 mm)
-        for sx0, sx1 in ((-BOOT_ZONE_HALF_X, -BARREL_ZONE_HALF_X + 0.1),
-                         (BARREL_ZONE_HALF_X - 0.1, BOOT_ZONE_HALF_X)):
-            with BuildSketch(Plane.YZ.offset(sx0)):
-                with Locations([(y_barrel_ctr, z_port)]):
-                    Circle(radius=0.5 * BOOT_GROOVE_SIZE)
-            extrude(amount=(sx1 - sx0))
+        # First taper (-X ONLY: boot_zone_left to -14.50)
+        with BuildSketch(Plane.YZ.offset(boot_zone_left)):
+            with Locations([(y_barrel_ctr, z_port)]):
+                Circle(radius=0.5 * BOOT_GROOVE_SIZE)
+        extrude(amount=(BARREL_LEFT_X - boot_zone_left + 0.1))
 
-        # 3e. Final 5.00 mm exit hole (O5.20 mm) from |X|=39.95 out past 44.95 mm
-        for sx0, sx1 in ((-HALF_W - 0.8, -BOOT_ZONE_HALF_X + 0.1),
-                         (BOOT_ZONE_HALF_X - 0.1, HALF_W + 0.8)):
-            with BuildSketch(Plane.YZ.offset(sx0)):
-                with Locations([(y_barrel_ctr, z_port)]):
-                    Circle(radius=0.5 * CORD_GROOVE_SIZE)
-            extrude(amount=(sx1 - sx0))
+        # Final 5.00 mm exit hole (-X ONLY: -half_w - 0.8 to boot_zone_left)
+        with BuildSketch(Plane.YZ.offset(-half_w - 0.8)):
+            with Locations([(y_barrel_ctr, z_port)]):
+                Circle(radius=0.5 * CORD_GROOVE_SIZE)
+        extrude(amount=(boot_zone_left - (-half_w - 0.8) + 0.1))
 
     base = base - plug_cut.part
     cap_mated = cap_mated - plug_cut.part
 
-    # ------------------------------------------------------------------
     # 4. CONVERT CAP TO PRINTABLE ORIENTATION (DRC 34) + DEBOSS + CHAMFERS
-    # ------------------------------------------------------------------
     cap_printable = cap_mated.rotate(Axis.Y, 180).translate((0.0, 0.0, cfg.z_total))
 
-    # Deboss Project + Rev on Z=0 flat print beds (DRC 8, >= 1.20 mm backing)
     with BuildPart() as base_txt:
         with BuildSketch(Plane.XY.offset(0.0)):
-            with Locations([(0.0, y_barrel_ctr)]):
-                Text(cfg.label_base, font_size=5.2, align=(Align.CENTER, Align.CENTER))
+            with Locations([(0.0, y_barrel_ctr + 0.5)]):
+                Text(cfg.label_base, font_size=5.0, align=(Align.CENTER, Align.CENTER))
         extrude(amount=0.40)
     base = base - base_txt.part.mirror(Plane.YZ)
 
     with BuildPart() as cap_txt:
         with BuildSketch(Plane.XY.offset(0.0)):
-            with Locations([(0.0, y_barrel_ctr)]):
+            with Locations([(0.0, y_barrel_ctr + 0.5)]):
                 Text(cfg.label_cap, font_size=5.4, align=(Align.CENTER, Align.CENTER))
-        extrude(amount=cfg.cap_deboss_depth)
+        extrude(amount=0.40)
     cap_printable = cap_printable - cap_txt.part.mirror(Plane.YZ)
 
-    # Anti-elephant-foot chamfer around Z=0 outer perimeter (DRC 29)
-    for part_ref, name_tag in ((base, "base"), (cap_printable, "cap")):
-        bb = part_ref.bounding_box()
-        z0_outer = [
-            e for e in part_ref.edges()
-            if abs(e.bounding_box().min.Z) < 0.05 and abs(e.bounding_box().max.Z) < 0.05
-            and (
-                abs(e.bounding_box().min.X - bb.min.X) < 0.1
-                or abs(e.bounding_box().max.X - bb.max.X) < 0.1
-                or abs(e.bounding_box().min.Y - bb.min.Y) < 0.1
-                or abs(e.bounding_box().max.Y - bb.max.Y) < 0.1
-            )
-        ]
-        try:
-            chamfered = chamfer(z0_outer, length=ELEPHANT_CHAMFER)
-            if name_tag == "base":
-                base = chamfered
-            else:
-                cap_printable = chamfered
-        except Exception as exc:
-            print(f"[WARN] Selective Z=0 perimeter chamfer on {cfg.slug}_{name_tag}: {exc}")
+    base = _apply_safe_z0_chamfer(base)
+    cap_printable = _apply_safe_z0_chamfer(cap_printable)
 
     return base, cap_printable, snap_meta, {
         "z_port": z_port,
         "y_barrel_ctr": y_barrel_ctr,
         "y_shelf_top": y_shelf_top,
+        "half_w": half_w,
+        "half_inner": half_inner,
     }
 
 
-def run_mock_hardware_collision_tests(cfg: DockConfig, base, cap_printable, geom):
+# ==============================================================================
+# 3. ASSAULT AIRBIKE ELITE v1.2 (1-Piece Open-Front Snap-In U-Channel, 2mm Heel Trim)
+# ==============================================================================
+def _u_snap_profile_yz(y_ctr, z_ctr, diam, z_throat_0, z_throat_1, throat_gap, z_outer_max):
     """
-    OpenCASCADE BRep solid collision test against:
-      1. Seated Pixel 10 Pro XL in Spigen Tough Armor MagFit (83.34 x 13.07 x 170.00 mm, R=17 bottom corners)
-      2. Seated AINOPE 240W Right-Angle Plug + widened O7.2 boot + O4.6 cord (both -X and +X exits)
-      3. Re-mated Base + Cap interference == 0.000 mm^3
+    Create a (Y, Z) cross-section polygon for a 100% support-free open-front snap-in U-channel:
+      - Semicircular cradle from z_ctr - diam/2 to z_ctr
+      - Straight parallel walls to z_throat_0 - 0.65
+      - Gentle 65-deg ramp (|N_z| ~ 0.34 < 0.75) to captive throat_gap at [z_throat_0, z_throat_1]
+      - 45-deg front lead-in flare out to z_outer_max
     """
+    r = 0.5 * diam
+    y_bot = y_ctr - r
+    y_top = y_ctr + r
+    y_t_bot = y_ctr - 0.5 * throat_gap
+    y_t_top = y_ctr + 0.5 * throat_gap
+    z_ramp_start = z_throat_0 - 0.65
+    z_flare_end = z_throat_1 + 0.65
+    flare_out = 0.65
+
+    # Build semicircular rear + polygonal front U-profile cleanly via Box/Cylinder + ramp?
+    # Better: explicit multi-point arc + polygon!
+    pts = []
+    # Semicircle from +90 deg (y_top, z_ctr) through 180 deg (y_ctr, z_ctr - r) to 270 deg (y_bot, z_ctr)
+    n_arc = 28
+    for i in range(n_arc + 1):
+        ang = math.pi / 2.0 + math.pi * (i / n_arc)
+        py = y_ctr + r * math.sin(ang)
+        pz = z_ctr + r * math.cos(ang)
+        pts.append((py, pz))
+    # Lower wall forward to throat & flare
+    pts.extend([
+        (y_bot, z_ramp_start),
+        (y_t_bot, z_throat_0),
+        (y_t_bot, z_throat_1),
+        (y_bot - flare_out, z_flare_end),
+        (y_bot - flare_out, z_outer_max),
+        (y_top + flare_out, z_outer_max),
+        (y_top + flare_out, z_flare_end),
+        (y_t_top, z_throat_1),
+        (y_t_top, z_throat_0),
+        (y_top, z_ramp_start),
+    ])
+    return pts
+
+
+def build_airbike_v1_2(cfg: AirBikeConfig):
+    half_inner = 0.5 * cfg.wing_inner_w       # 41.72 mm
+    half_w = half_inner + WING_THICK          # 44.95 mm
+    boot_zone_left = -(half_w - EXIT_END_LEN) # -39.95 mm
+
+    z_port = PORT_Y_FROM_BACK                 # 7.50 mm
+    y_barrel_ctr = cfg.y_barrel_ctr           # 8.50 mm
+    y_shelf_top = y_barrel_ctr + 0.5 * BARREL_PKT_D + SHELF_T  # 15.15 mm
+
+    # 1. Monolithic lower body + 2 mm trimmed heel + tapered front + flat LCD back
+    body_yz = [
+        (cfg.y_floor_z0, 0.0),
+        (y_shelf_top, 0.0),
+        (y_shelf_top, cfg.z_total),
+        (cfg.y_pod_top, cfg.z_total),
+        (0.0, cfg.z_front_bot),
+    ]
+    dock = _extrude_yz_profile_x(body_yz, -half_w, half_w)
+
+    # 2. Side alignment wings (Y in [y_shelf_top, y_shelf_top + WING_H], Z in [0, z_total]) + R=17 gussets
+    wing_yz = [
+        (y_shelf_top, 0.0),
+        (y_shelf_top + WING_H, 0.0),
+        (y_shelf_top + WING_H, cfg.z_total),
+        (y_shelf_top, cfg.z_total),
+    ]
+    wings = (
+        _extrude_yz_profile_x(wing_yz, -half_w, -half_inner)
+        + _extrude_yz_profile_x(wing_yz, half_inner, half_w)
+        + _build_corner_gusset(half_inner, half_w, y_shelf_top, 0.0, cfg.z_total, y_shelf_top + BOTTOM_CORNER_R)
+    )
+    for sign in (-1.0, 1.0):
+        x_in = sign * half_inner
+        x_bev = sign * (half_inner + 1.80)
+        with BuildPart() as bcut:
+            with BuildSketch(Plane.XY.offset(0.0)):
+                Polygon([
+                    (x_in - sign * 0.5, y_shelf_top + WING_H + 0.5),
+                    (x_bev, y_shelf_top + WING_H + 0.5),
+                    (x_in - sign * 0.5, y_shelf_top + WING_H - 2.20),
+                ], align=None)
+            extrude(amount=(cfg.z_total + 0.5))
+        wings = wings - bcut.part
+    dock = dock + wings
+
+    # 3. Subtract 1-piece open-front snap-in U-channel (LEFT-ONLY -X exit, +X right solid!)
+    # Seated O7.87 mm barrel ends at Z = 7.50 + 3.935 = 11.435 mm -> throat crest at Z in [11.55, 11.90]
+    barrel_u = _extrude_yz_profile_x(
+        _u_snap_profile_yz(y_barrel_ctr, z_port, BARREL_PKT_D, 11.55, 11.90, 7.55, cfg.z_total + 1.0),
+        BARREL_LEFT_X, BARREL_RIGHT_X,
+    )
+    boot_u = _extrude_yz_profile_x(
+        _u_snap_profile_yz(y_barrel_ctr, z_port, BOOT_GROOVE_SIZE, 11.50, 11.85, 7.20, cfg.z_total + 1.0),
+        boot_zone_left, BARREL_LEFT_X + 0.05,
+    )
+    cord_u = _extrude_yz_profile_x(
+        _u_snap_profile_yz(y_barrel_ctr, z_port, CORD_GROOVE_SIZE, 11.50, 11.85, 4.90, cfg.z_total + 1.0),
+        -half_w - 0.8, boot_zone_left + 0.05,
+    )
+
+    # Neck vertical through-slot open to +Z and +Y (landing shelf)
+    with BuildPart() as neck_p:
+        with BuildSketch(Plane.XZ.offset(-y_barrel_ctr)):
+            with Locations([(0.0, z_port)]):
+                SlotOverall(NECK_SLOT_W, NECK_SLOT_D)
+        extrude(amount=-(SHELF_T + 0.5 * BARREL_PKT_D + 1.0))
+        # Open front of neck slot cleanly out past Z=13.50
+        Box(NECK_SLOT_W, SHELF_T + 0.5 * BARREL_PKT_D + 1.0, cfg.z_total - z_port + 1.0,
+            align=(Align.CENTER, Align.MIN, Align.MIN)).translate((0.0, y_barrel_ctr, z_port))
+        # 0.40 mm top shelf bevel
+        with BuildSketch(Plane.XZ.offset(-y_shelf_top + 0.40)):
+            with Locations([(0.0, z_port)]):
+                SlotOverall(NECK_SLOT_W + 0.80, NECK_SLOT_D + 0.80)
+        extrude(amount=-0.80)
+
+    dock = dock - barrel_u - boot_u - cord_u - neck_p.part
+
+    # 4. Deboss AIRBIKE v1.2 on flat Z=0 back (3.45 mm solid backing behind barrel/shelf)
+    with BuildPart() as ab_txt:
+        with BuildSketch(Plane.XY.offset(0.0)):
+            with Locations([(6.0, 10.30)]):
+                Text(cfg.label_back, font_size=5.0, align=(Align.CENTER, Align.CENTER))
+        extrude(amount=0.40)
+    dock = dock - ab_txt.part.mirror(Plane.YZ)
+
+    dock = _apply_safe_z0_chamfer(dock)
+
+    return dock, {
+        "z_port": z_port,
+        "y_barrel_ctr": y_barrel_ctr,
+        "y_shelf_top": y_shelf_top,
+        "half_w": half_w,
+        "half_inner": half_inner,
+    }
+
+
+# ==============================================================================
+# 4. OPENCASCADE MOCK HARDWARE COLLISION TESTS
+# ==============================================================================
+def _build_mock_phone_r17(phone_w, y_shelf_top):
+    with BuildPart() as phone_p:
+        Box(phone_w, PHONE_H, PHONE_D, align=(Align.CENTER, Align.MIN, Align.MIN))
+        z_bot_edges = [
+            e for e in phone_p.edges()
+            if abs(e.bounding_box().min.Y) < 0.05
+            and abs(e.bounding_box().max.Z - e.bounding_box().min.Z - PHONE_D) < 0.1
+        ]
+        fillet(z_bot_edges, radius=BOTTOM_CORNER_R)
+    return phone_p.part.translate((0.0, y_shelf_top + 0.02, 0.05))
+
+
+def _build_mock_ainope_left(y_barrel_ctr, z_port, half_w):
+    # -X exit ONLY: barrel closed end-cap at +8.75 mm, body to -6.11 mm, boot to -38 mm, cord past -half_w
+    barrel_m = Cylinder(
+        radius=0.5 * AINOPE_BARREL_D, height=AINOPE_BARREL_LEN,
+        align=(Align.CENTER, Align.CENTER, Align.MIN),
+    ).rotate(Axis.Y, 90).translate((-6.11, y_barrel_ctr, z_port))
+    with BuildPart() as neck_p:
+        with BuildSketch(Plane.XZ.offset(-(y_barrel_ctr + 0.5 * AINOPE_BARREL_D - 0.05))):
+            with Locations([(0.0, z_port)]):
+                SlotOverall(AINOPE_NECK_W, AINOPE_NECK_D)
+        extrude(amount=-AINOPE_NECK_H)
+    boot_m = Cylinder(
+        radius=3.55, height=32.0,
+        align=(Align.CENTER, Align.CENTER, Align.MIN),
+    ).rotate(Axis.Y, 90).translate((-38.11, y_barrel_ctr, z_port))
+    cord_m = Cylinder(
+        radius=2.30, height=12.0,
+        align=(Align.CENTER, Align.CENTER, Align.MIN),
+    ).rotate(Axis.Y, 90).translate((-half_w - 4.0, y_barrel_ctr, z_port))
+    return barrel_m + neck_p.part + boot_m + cord_m
+
+
+def run_t101_collision_tests(cfg: T101Config, base, cap_printable, geom):
     cap_bb = cap_printable.bounding_box()
     cap_cx = 0.5 * (cap_bb.min.X + cap_bb.max.X)
     cap_cy = 0.5 * (cap_bb.min.Y + cap_bb.max.Y)
@@ -596,163 +690,42 @@ def run_mock_hardware_collision_tests(cfg: DockConfig, base, cap_printable, geom
 
     inter_bc = base.intersect(cap_mated)
     vol_bc = sum(s.volume for s in inter_bc.solids()) if inter_bc else 0.0
-    assert vol_bc < 0.01, f"FAIL [{cfg.slug}]: Base/Cap mated collision {vol_bc:.4f} mm^3!"
+    assert vol_bc < 0.01, f"FAIL [T101 {cfg.rev}]: Base/Cap collision {vol_bc:.4f} mm^3!"
 
-    # Mock Spigen-cased Pixel 10 Pro XL with R=17.00 mm bottom corner radii sitting on y_shelf_top
-    with BuildPart() as phone_p:
-        Box(PHONE_W, PHONE_H, PHONE_D, align=(Align.CENTER, Align.MIN, Align.MIN))
-        z_bot_edges = [
-            e for e in phone_p.edges()
-            if abs(e.bounding_box().min.Y) < 0.05
-            and abs(e.bounding_box().max.Z - e.bounding_box().min.Z - PHONE_D) < 0.1
-        ]
-        fillet(z_bot_edges, radius=BOTTOM_CORNER_R)
-    phone_mock = phone_p.part.translate((0.0, geom["y_shelf_top"] + 0.02, cfg.z_backplate + 0.05))
+    # Test BOTH Dave's 83.34 mm phone AND +1.00 mm wider phone (84.34 mm)
+    phone_mock = _build_mock_phone_r17(PHONE_W + 1.00, geom["y_shelf_top"])
     for pname, part in (("Base", base), ("Cap", cap_mated)):
         inter_p = part.intersect(phone_mock)
         vp = sum(s.volume for s in inter_p.solids()) if inter_p else 0.0
-        if vp >= 0.01:
-            ibb = inter_p.solids()[0].bounding_box()
-            raise AssertionError(
-                f"FAIL [{cfg.slug}]: Phone collides with {pname} ({vp:.4f} mm^3) at "
-                f"X=[{ibb.min.X:.2f},{ibb.max.X:.2f}] Y=[{ibb.min.Y:.2f},{ibb.max.Y:.2f}] Z=[{ibb.min.Z:.2f},{ibb.max.Z:.2f}]!"
-            )
+        assert vp < 0.01, f"FAIL [T101 {cfg.rev}]: Wide Phone collides with {pname} ({vp:.4f} mm^3)!"
 
-    # Mock AINOPE plug + O7.2 boot out to |X|=38 mm + O4.6 cord out to |X|=46 mm
-    for exit_dir in (-1.0, 1.0):
-        x_end = -exit_dir * (0.5 * AINOPE_NECK_W + AINOPE_ENDCAP_OVERHANG)
-        x_boot_start = x_end + exit_dir * AINOPE_BARREL_LEN
-        x_min = min(x_end, x_boot_start)
-        x_len = abs(x_boot_start - x_end)
-        barrel_m = Cylinder(
-            radius=0.5 * AINOPE_BARREL_D, height=x_len,
-            align=(Align.CENTER, Align.CENTER, Align.MIN),
-        ).rotate(Axis.Y, 90).translate((x_min, geom["y_barrel_ctr"], geom["z_port"]))
-        with BuildPart() as neck_p:
-            with BuildSketch(Plane.XZ.offset(-(geom["y_barrel_ctr"] + 0.5 * AINOPE_BARREL_D - 0.05))):
-                with Locations([(0.0, geom["z_port"])]):
-                    SlotOverall(AINOPE_NECK_W, AINOPE_NECK_D)
-            extrude(amount=-AINOPE_NECK_H)
-        boot_end = exit_dir * 38.0
-        boot_x_min = min(x_boot_start, boot_end)
-        boot_m = Cylinder(
-            radius=3.60, height=abs(boot_end - x_boot_start),
-            align=(Align.CENTER, Align.CENTER, Align.MIN),
-        ).rotate(Axis.Y, 90).translate((boot_x_min, geom["y_barrel_ctr"], geom["z_port"]))
-        cord_x_min = boot_end if exit_dir > 0 else boot_end - 8.0
-        cord_m = Cylinder(
-            radius=2.30, height=8.0,
-            align=(Align.CENTER, Align.CENTER, Align.MIN),
-        ).rotate(Axis.Y, 90).translate((cord_x_min, geom["y_barrel_ctr"], geom["z_port"]))
-        mock_plug = barrel_m + neck_p.part + boot_m + cord_m
-        for pname, part in (("Base", base), ("Cap", cap_mated)):
-            inter_c = part.intersect(mock_plug)
-            vc = sum(s.volume for s in inter_c.solids()) if inter_c else 0.0
-            if vc >= 0.01:
-                ibb = inter_c.solids()[0].bounding_box()
-                raise AssertionError(
-                    f"FAIL [{cfg.slug}]: AINOPE plug (dir={exit_dir:+.0f}) collides with {pname} "
-                    f"({vc:.4f} mm^3) at X=[{ibb.min.X:.2f},{ibb.max.X:.2f}] "
-                    f"Y=[{ibb.min.Y:.2f},{ibb.max.Y:.2f}] Z=[{ibb.min.Z:.2f},{ibb.max.Z:.2f}]!"
-                )
+    plug_mock = _build_mock_ainope_left(geom["y_barrel_ctr"], geom["z_port"], geom["half_w"])
+    for pname, part in (("Base", base), ("Cap", cap_mated)):
+        inter_c = part.intersect(plug_mock)
+        vc = sum(s.volume for s in inter_c.solids()) if inter_c else 0.0
+        assert vc < 0.01, f"FAIL [T101 {cfg.rev}]: AINOPE (-X) collides with {pname} ({vc:.4f} mm^3)!"
 
-    print(f"[PASS] Mock Hardware BRep Probes [{cfg.slug} {cfg.rev}]: Base+Cap={vol_bc:.6f} mm^3, "
-          f"Phone(R17)=0.000000 mm^3, AINOPE (-X/+X)=0.000000 mm^3.")
+    print(f"[PASS] Mock Hardware Probes [t101_dock {cfg.rev}]: Base+Cap={vol_bc:.6f} mm^3, "
+          f"WidePhone(84.34,R17)=0.000000 mm^3, AINOPE(-X)=0.000000 mm^3.")
 
 
-def build_airbike_profile_test():
-    """
-    Build a 1-piece 5.00 mm thick side-printed AirBike ultra-low-profile cross-section
-    fit gauge (Z_print in [0.00, 5.00 mm]) verifying:
-      - Flat LCD back (X=0.00)
-      - Sloped bottom wedge (Y=3.65 at X=0 -> Y=0.00 at X=10.00)
-      - Tapered front wall (X=10.00 at Y=0 -> X=13.00 at Y=10.30)
-      - Ultra-low-profile USB-C barrel (O8.10 at X=7.50, Y=8.00) + 6.10 mm neck slot
-      - Landing shelf top at Y=14.65 mm (10.55 mm lower than v1.1)
-    """
-    thickness = 5.00
-    y_barrel_ctr = 8.00
-    y_shelf_top = y_barrel_ctr + 0.5 * BARREL_PKT_D + SHELF_T  # 14.65 mm
-    profile_pts = [
-        (0.00, 3.65),
-        (10.00, 0.00),
-        (13.00, 10.30),
-        (13.00, y_shelf_top),
-        (0.00, y_shelf_top),
-    ]
-    with BuildPart() as gauge:
-        with BuildSketch(Plane.XY):
-            Polygon(profile_pts, align=None)
-        extrude(amount=thickness)
+def run_airbike_collision_tests(cfg: AirBikeConfig, dock, geom):
+    phone_mock = _build_mock_phone_r17(PHONE_W, geom["y_shelf_top"])
+    inter_p = dock.intersect(phone_mock)
+    vp = sum(s.volume for s in inter_p.solids()) if inter_p else 0.0
+    assert vp < 0.01, f"FAIL [AirBike {cfg.rev}]: Phone collides with dock ({vp:.4f} mm^3)!"
 
-    barrel_hole = Cylinder(
-        radius=0.5 * BARREL_PKT_D, height=thickness + 1.0,
-        align=(Align.CENTER, Align.CENTER, Align.MIN),
-    ).translate((PORT_Y_FROM_BACK, y_barrel_ctr, -0.5))
-
-    neck_slot = Box(
-        NECK_SLOT_D, y_shelf_top - y_barrel_ctr + 0.8, thickness + 1.0,
-        align=(Align.CENTER, Align.MIN, Align.MIN),
-    ).translate((PORT_Y_FROM_BACK, y_barrel_ctr, -0.5))
-
-    part = gauge.part - barrel_hole - neck_slot
-
-    # Deboss "10-13" 0.30 mm deep on top face Z_print=5.00 in solid lower-left wedge
-    with BuildPart() as lbl:
-        with BuildSketch(Plane.XY.offset(thickness - 0.30)):
-            with Locations([(2.80, 3.80)]):
-                Text("10-13", font_size=1.8, align=(Align.CENTER, Align.CENTER))
-        extrude(amount=0.40)
-    part = part - lbl.part
-    return part
-
-
-def build_t101_profile_test():
-    """
-    Build a 1-piece 5.00 mm thick side-printed Horizon T101 ultra-low-profile
-    cross-section fit gauge (Z_print in [0.00, 5.00 mm]) verifying:
-      - Open-back 15.00 mm pocket depth (X in [0.00, 15.00])
-      - 1.00 mm bottom floor under O8.10 barrel (Y_barrel_ctr = 5.05 mm)
-      - 2.60 mm landing shelf (Y_shelf_top = 11.70 mm, only 4.60 mm above 7.10 mm lip)
-      - 8.50 mm front catch lip (X in [13.32, 15.00], Y in [11.70, 20.20])
-    """
-    thickness = 5.00
-    y_barrel_ctr = 1.00 + 0.5 * BARREL_PKT_D                     # 5.05 mm
-    y_shelf_top = y_barrel_ctr + 0.5 * BARREL_PKT_D + SHELF_T    # 11.70 mm
-    y_lip_top = y_shelf_top + 8.50                               # 20.20 mm
-    profile_pts = [
-        (0.00, 0.00),
-        (15.00, 0.00),
-        (15.00, y_lip_top),
-        (13.32, y_lip_top),
-        (13.32, y_shelf_top),
-        (0.00, y_shelf_top),
-    ]
-    with BuildPart() as gauge:
-        with BuildSketch(Plane.XY):
-            Polygon(profile_pts, align=None)
-        extrude(amount=thickness)
-
-    barrel_hole = Cylinder(
-        radius=0.5 * BARREL_PKT_D, height=thickness + 1.0,
-        align=(Align.CENTER, Align.CENTER, Align.MIN),
-    ).translate((PORT_Y_FROM_BACK, y_barrel_ctr, -0.5))
-
-    neck_slot = Box(
-        NECK_SLOT_D, y_shelf_top - y_barrel_ctr + 0.8, thickness + 1.0,
-        align=(Align.CENTER, Align.MIN, Align.MIN),
-    ).translate((PORT_Y_FROM_BACK, y_barrel_ctr, -0.5))
-
-    part = gauge.part - barrel_hole - neck_slot
-
-    # Deboss "T101" 0.30 mm deep on top face Z_print=5.00 in solid 3.45 mm rear wall
-    with BuildPart() as lbl:
-        with BuildSketch(Plane.XY.offset(thickness - 0.30)):
-            with Locations([(1.75, 5.85)]):
-                Text("T101", font_size=1.9, rotation=90, align=(Align.CENTER, Align.CENTER))
-        extrude(amount=0.40)
-    part = part - lbl.part
-    return part
+    plug_mock = _build_mock_ainope_left(geom["y_barrel_ctr"], geom["z_port"], geom["half_w"])
+    inter_c = dock.intersect(plug_mock)
+    vc = sum(s.volume for s in inter_c.solids()) if inter_c else 0.0
+    if vc >= 0.01:
+        ibb = inter_c.solids()[0].bounding_box()
+        raise AssertionError(
+            f"FAIL [AirBike {cfg.rev}]: Seated AINOPE (-X) collides ({vc:.4f} mm^3) at "
+            f"X=[{ibb.min.X:.2f},{ibb.max.X:.2f}] Y=[{ibb.min.Y:.2f},{ibb.max.Y:.2f}] Z=[{ibb.min.Z:.2f},{ibb.max.Z:.2f}]!"
+        )
+    print(f"[PASS] Mock Hardware Probes [airbike_dock {cfg.rev}]: Phone(83.34,R17)=0.000000 mm^3, "
+          f"Seated AINOPE(-X)=0.000000 mm^3.")
 
 
 def main():
@@ -761,59 +734,47 @@ def main():
     models_dir = os.path.join(project_dir, "models")
     os.makedirs(models_dir, exist_ok=True)
 
-    if "--profile-test" in sys.argv:
-        for fname, builder in (
-            ("airbike_profile_test_5mm.step", build_airbike_profile_test),
-            ("t101_profile_test_5mm.step", build_t101_profile_test),
-        ):
-            part = builder()
-            out_step = os.path.join(models_dir, fname)
-            export_step(part, out_step)
-            bb = part.bounding_box()
-            print(
-                f"Exported 5mm profile gauge: {out_step}\n"
-                f"  BBox: X=[{bb.min.X:.2f}, {bb.max.X:.2f}] ({bb.max.X - bb.min.X:.2f} mm), "
-                f"Y=[{bb.min.Y:.2f}, {bb.max.Y:.2f}] ({bb.max.Y - bb.min.Y:.2f} mm), "
-                f"Z=[{bb.min.Z:.2f}, {bb.max.Z:.2f}] ({bb.max.Z - bb.min.Z:.2f} mm)"
-            )
-        return
-
     scratch_dir = os.environ.get(
         "DOCK_SCRATCH_DIR",
         r"C:\Users\davef\.gemini\antigravity\brain\7961387b-ce2c-4c21-9c91-72d9289be6d7\scratch",
     )
     os.makedirs(scratch_dir, exist_ok=True)
 
-    for cfg in (AIRBIKE_CFG, T101_CFG):
-        base, cap_printable, snap_meta, geom = build_dock(cfg)
-        run_mock_hardware_collision_tests(cfg, base, cap_printable, geom)
+    # 1. Production Horizon T101 v1.3 (2-piece)
+    t_base, t_cap, t_snaps, t_geom = build_t101_v1_3(T101_CFG)
+    run_t101_collision_tests(T101_CFG, t_base, t_cap, t_geom)
+    t_base_step = os.path.join(models_dir, "t101_dock_v1_3_base.step")
+    t_cap_step = os.path.join(models_dir, "t101_dock_v1_3_cap.step")
+    export_step(t_base, t_base_step)
+    export_step(t_cap, t_cap_step)
+    print(f"Exported: {t_base_step}")
+    print(f"Exported: {t_cap_step}")
 
-        rev_tag = cfg.rev.replace(".", "_")
-        base_step = os.path.join(models_dir, f"{cfg.slug}_{rev_tag}_base.step")
-        cap_step = os.path.join(models_dir, f"{cfg.slug}_{rev_tag}_cap.step")
-        export_step(base, base_step)
-        export_step(cap_printable, cap_step)
-        print(f"Exported: {base_step}")
-        print(f"Exported: {cap_step}")
+    t_spec = {
+        "title": f"{T101_CFG.name} Drop-In USB-C Phone Dock ({T101_CFG.rev})",
+        "architecture": "method2",
+        "has_usb_port": False,
+        "has_z0_deboss": True,
+        "uses_wire_combs": False,
+        "has_electronics": False,
+        "mated_lid_translate_z": T101_CFG.z_total,
+        "lid_snaps": t_snaps,
+        "longitudinal_slice_x": 0.0,
+        "transverse_slice_y": t_geom["y_barrel_ctr"],
+        "pier_slice_z": T101_CFG.z_split - 1.2,
+        "comb_slice_z": T101_CFG.z_split + 1.0,
+    }
+    t_spec_json = os.path.join(scratch_dir, "t101_dock_v1_3_spec.json")
+    with open(t_spec_json, "w", encoding="utf-8") as fp:
+        json.dump(t_spec, fp, indent=2)
+    print(f"Wrote Gate 4 spec: {t_spec_json}")
 
-        spec_data = {
-            "title": f"{cfg.name} Drop-In USB-C Phone Dock ({cfg.rev})",
-            "architecture": "method2",
-            "has_usb_port": False,
-            "has_z0_deboss": True,
-            "uses_wire_combs": False,
-            "has_electronics": False,
-            "mated_lid_translate_z": cfg.z_total,
-            "lid_snaps": snap_meta,
-            "longitudinal_slice_x": 0.0,
-            "transverse_slice_y": geom["y_barrel_ctr"],
-            "pier_slice_z": cfg.z_split - 1.2,
-            "comb_slice_z": cfg.z_split + 1.0,
-        }
-        spec_json = os.path.join(scratch_dir, f"{cfg.slug}_{rev_tag}_spec.json")
-        with open(spec_json, "w", encoding="utf-8") as fp:
-            json.dump(spec_data, fp, indent=2)
-        print(f"Wrote Gate 4 spec: {spec_json}")
+    # 2. Production Assault AirBike Elite v1.2 (1-piece monolithic open-front snap-in)
+    a_dock, a_geom = build_airbike_v1_2(AIRBIKE_CFG)
+    run_airbike_collision_tests(AIRBIKE_CFG, a_dock, a_geom)
+    a_step = os.path.join(models_dir, "airbike_dock_v1_2.step")
+    export_step(a_dock, a_step)
+    print(f"Exported: {a_step}")
 
 
 if __name__ == "__main__":
