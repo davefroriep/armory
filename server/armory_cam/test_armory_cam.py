@@ -7431,8 +7431,8 @@ class ArmoryCamTests(unittest.TestCase):
             dash_html = client.get("/").get_data(as_text=True)
             self.assertIn("vxWakeWord", dash_html)
             wake_sel = dash_html.split('<select id="vxWakeWord">', 1)[1].split("</select>", 1)[0]
-            self.assertIn('value="hey armory"', wake_sel)
             self.assertIn('value="hey jarvis"', wake_sel)
+            self.assertNotIn('value="hey armory"', wake_sel)
             self.assertNotIn('value="hey atlas"', wake_sel)
             self.assertNotIn('value="armory"', wake_sel)
 
@@ -8684,8 +8684,8 @@ class ArmoryCamTests(unittest.TestCase):
         try:
             oww_dir = tmp / "models" / "openwakeword"
             oww_dir.mkdir(parents=True, exist_ok=True)
-            (oww_dir / "hey_armory_v0.1.onnx").write_bytes(b"fake-onnx")
-            udir = tmp / "oww_training" / "hey_armory" / "user_positives"
+            (oww_dir / "hey_jarvis_v0.1.onnx").write_bytes(b"fake-onnx")
+            udir = tmp / "oww_training" / "hey_jarvis" / "user_positives"
             udir.mkdir(parents=True, exist_ok=True)
             clip_wav = rv.encode_pcm16_wav_bytes(np.ones(8000, dtype=np.float32) * 0.2, 16000)
             (udir / "dave_01.wav").write_bytes(clip_wav)
@@ -8696,39 +8696,39 @@ class ArmoryCamTests(unittest.TestCase):
 
             html = client.get("/").get_data(as_text=True)
             wake_sel = html.split('<select id="vxWakeWord">', 1)[1].split("</select>", 1)[0]
-            self.assertIn('value="hey armory"', wake_sel)
             self.assertIn('value="hey jarvis"', wake_sel)
+            self.assertNotIn('value="hey armory"', wake_sel)
             self.assertNotIn('value="hey atlas"', wake_sel)
             self.assertNotIn('value="armory"', wake_sel)
             self.assertIn("wakeStudioCard", html)
 
             r0 = client.get("/api/voice/wake-studio").get_json()
             self.assertTrue(r0["ok"])
-            self.assertEqual([w["slug"] for w in r0["words"]], ["hey_jarvis", "hey_armory"])
-            ha = next(w for w in r0["words"] if w["slug"] == "hey_armory")
-            self.assertTrue(ha["modelExists"])
-            self.assertEqual(ha["clipCount"], 1)
+            self.assertEqual([w["slug"] for w in r0["words"]], ["hey_jarvis"])
+            hj = next(w for w in r0["words"] if w["slug"] == "hey_jarvis")
+            self.assertTrue(hj["modelExists"])
+            self.assertEqual(hj["clipCount"], 1)
 
-            r_enr = client.post("/api/voice/wake-studio/enroll", json={"action": "start", "phrase": "hey armory", "targetReps": 20}).get_json()
+            r_enr = client.post("/api/voice/wake-studio/enroll", json={"action": "start", "phrase": "hey jarvis", "targetReps": 20}).get_json()
             self.assertTrue(r_enr["enrollment"]["active"])
             r_stop = client.post("/api/voice/wake-studio/enroll", json={"action": "stop"}).get_json()
             self.assertFalse(r_stop["enrollment"]["active"])
 
-            r_wav = client.get("/api/voice/wake-studio/clip/hey_armory/dave_01.wav")
+            r_wav = client.get("/api/voice/wake-studio/clip/hey_jarvis/dave_01.wav")
             self.assertEqual(r_wav.status_code, 200)
             self.assertEqual(r_wav.mimetype, "audio/wav")
 
-            self.assertEqual(client.get("/api/voice/wake-studio/clip/hey_armory/..%5Cconfig.json").status_code, 404)
+            self.assertEqual(client.get("/api/voice/wake-studio/clip/hey_jarvis/..%5Cconfig.json").status_code, 404)
 
-            r_del = client.delete("/api/voice/wake-studio/clip/hey_armory/dave_01.wav").get_json()
+            r_del = client.delete("/api/voice/wake-studio/clip/hey_jarvis/dave_01.wav").get_json()
             self.assertTrue(r_del["ok"])
-            self.assertEqual(next(w for w in r_del["studio"]["words"] if w["slug"] == "hey_armory")["clipCount"], 0)
+            self.assertEqual(next(w for w in r_del["studio"]["words"] if w["slug"] == "hey_jarvis")["clipCount"], 0)
 
-            r_act = client.post("/api/voice/wake-studio/activate", json={"phrase": "hey armory"}).get_json()
+            r_act = client.post("/api/voice/wake-studio/activate", json={"phrase": "hey jarvis"}).get_json()
             self.assertTrue(r_act["ok"])
-            self.assertEqual(r_act["config"]["wakeWord"], "hey armory")
-            self.assertEqual(svc.voice.cfg.wake_word, "hey armory")
-            self.assertEqual(svc.voice._oww_spotter.model_name, "hey_armory_v0.1")
+            self.assertEqual(r_act["config"]["wakeWord"], "hey jarvis")
+            self.assertEqual(svc.voice.cfg.wake_word, "hey jarvis")
+            self.assertEqual(svc.voice._oww_spotter.model_name, "hey_jarvis_v0.1")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -8897,13 +8897,13 @@ class ArmoryCamTests(unittest.TestCase):
             app = ac.create_app(svc_busy)
             client = app.test_client()
             svc_busy.recording = True
-            resp_rec = client.post("/api/voice/wake-studio/train", json={"phrase": "hey armory"})
+            resp_rec = client.post("/api/voice/wake-studio/train", json={"phrase": "hey jarvis"})
             self.assertEqual(resp_rec.status_code, 409)
             self.assertIn("active workout", resp_rec.get_json()["error"].lower())
 
             svc_busy.recording = False
             svc_busy.wallboard.workout_active = True
-            resp_wb = client.post("/api/voice/wake-studio/train", json={"phrase": "hey armory"})
+            resp_wb = client.post("/api/voice/wake-studio/train", json={"phrase": "hey jarvis"})
             self.assertEqual(resp_wb.status_code, 409)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)

@@ -15,3 +15,4 @@
 - Pixel Direct Wallboard (`:8765`, `WallboardServer.java`) is permanently removed (`v0.153`) — OptiPlex relay only.
 - Dual-Mic A/B benchmark/shootout UI removed (`6afc48a4`).
 - No Intervals.icu planned-event staging (removed `v0.33`; local `QueueState` is sole scheduler).
+- `Hey Armory` wake word is permanently retired — **`Hey Jarvis`** only.

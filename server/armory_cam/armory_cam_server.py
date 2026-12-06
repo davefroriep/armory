@@ -3477,7 +3477,6 @@ class WallboardRelay:
 
 WAKE_STUDIO_CATALOG: tuple[dict[str, str], ...] = (
     {"phrase": "hey jarvis", "slug": "hey_jarvis", "label": "Hey Jarvis", "kind": "stock"},
-    {"phrase": "hey armory", "slug": "hey_armory", "label": "Hey Armory", "kind": "custom"},
 )
 _WAKE_CLIP_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,80}\.wav$", re.IGNORECASE)
 
@@ -13654,7 +13653,7 @@ class ArmoryCamService:
         self._maybe_warn_clicker_low_battery(info)
         if clean == "none":
             return {"ok": True, "action": "none", "ignored": True}
-        wake_disp = format_wake_display(str(self.voice.cfg.wake_word or "hey armory"))
+        wake_disp = format_wake_display(str(self.voice.cfg.wake_word or "hey jarvis"))
         if clean == "voice":
             src = str(info.get("source") or "armoryclicker").strip() or "armoryclicker"
             mic_ready = bool(info.get("mic_ready"))
@@ -15426,7 +15425,6 @@ DASHBOARD_HTML = """<!doctype html>
               <label>Wake Word (Streaming ONNX)</label>
               <select id="vxWakeWord">
                 <option value="hey jarvis">Hey Jarvis (Built-in ONNX)</option>
-                <option value="hey armory">Hey Armory (Custom ONNX)</option>
               </select>
             </div>
             <div>
@@ -15467,7 +15465,7 @@ DASHBOARD_HTML = """<!doctype html>
             <a class="btn sec" id="vxAuditLink" href="/voice-audit" target="_blank" style="text-decoration:none">📊 Voice Audits</a>
             <button class="btn sec" id="vxTestBtn" type="button">Test Mic (60s)</button>
             <button class="btn sec" id="vxSpeakBtn" type="button">Test Speaker</button>
-            <button class="btn sec" id="vxInjectBtn" type="button">Send &ldquo;Armory check&rdquo;</button>
+            <button class="btn sec" id="vxInjectBtn" type="button">Send &ldquo;Hey Jarvis check&rdquo;</button>
             <span id="vxOut" style="color:var(--mut);font-size:12px"></span>
           </div>
           <div id="vxRecent" style="margin-top:10px;color:var(--mut);font-size:12px">No voice utterances captured yet.</div>
@@ -19194,7 +19192,7 @@ $('vxTestBtn').onclick = async () => {
   const sec = testing ? 0 : 60;
   const r = await fetch('/api/voice/test-listen', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ seconds: sec }) }).then(x => x.json());
   syncVoiceUI(r.status);
-  $('vxOut').textContent = sec > 0 ? 'Test mic opened for 60s — say "Armory 225 for 8"' : 'Test mic closed';
+  $('vxOut').textContent = sec > 0 ? 'Test mic opened for 60s — say "Hey Jarvis, 225 for 8"' : 'Test mic closed';
 };
 $('vxSpeakBtn').onclick = async () => {
   $('vxOut').textContent = 'Testing PowerConf S330 speaker…';
@@ -19202,8 +19200,8 @@ $('vxSpeakBtn').onclick = async () => {
   $('vxOut').textContent = r.spoke ? '✓ Played on PowerConf S330' : 'Speaker device unavailable';
 };
 $('vxInjectBtn').onclick = async () => {
-  const r = await fetch('/api/voice/inject', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ transcript: 'Armory check' }) }).then(x => x.json());
-  $('vxOut').textContent = r.ok ? 'Sent "Armory check" to Pixel SSE stream' : 'Failed';
+  const r = await fetch('/api/voice/inject', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ transcript: 'Hey Jarvis check' }) }).then(x => x.json());
+  $('vxOut').textContent = r.ok ? 'Sent "Hey Jarvis check" to Pixel SSE stream' : 'Failed';
   await pollVoiceStatus();
 };
 
@@ -19389,7 +19387,7 @@ function syncMeterStream() {
   }
 }
 
-const wsState = { data: null, selectedPhrase: 'hey armory', timer: null };
+const wsState = { data: null, selectedPhrase: 'hey jarvis', timer: null };
 
 function _wsSelectedWord() {
   const words = (wsState.data && Array.isArray(wsState.data.words)) ? wsState.data.words : [];
@@ -19408,7 +19406,7 @@ function renderWakeStudio(st) {
   const enr = st.enrollment || {};
   const trn = st.training || {};
   if (enr.active && enr.phrase) wsState.selectedPhrase = enr.phrase;
-  else if (!st.words.some(w => w.phrase === wsState.selectedPhrase)) wsState.selectedPhrase = st.activePhrase || 'hey armory';
+  else if (!st.words.some(w => w.phrase === wsState.selectedPhrase)) wsState.selectedPhrase = st.activePhrase || 'hey jarvis';
   const word = _wsSelectedWord();
 
   const pillsEl = $('wsWordPills');
@@ -19473,7 +19471,7 @@ function renderWakeStudio(st) {
   if ($('wsPromptCue')) {
     $('wsPromptCue').textContent = enr.active
       ? (enr.prompt || 'Speak clearly toward PowerConf S330…')
-      : `Click Start Guided Capture, then say "${word ? word.label : 'Hey Armory'}" 20 times at your natural gym pace (chime between reps).`;
+      : `Click Start Guided Capture, then say "${word ? word.label : 'Hey Jarvis'}" 20 times at your natural gym pace (chime between reps).`;
   }
   if ($('wsLastEvent')) {
     $('wsLastEvent').textContent = enr.lastEvent || 'Say only the wake phrase after each chime — training mixes in gym rock & command tails automatically.';
