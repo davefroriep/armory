@@ -9283,6 +9283,7 @@ class ArmoryCamTests(unittest.TestCase):
             html = pg.get_data(as_text=True)
             for needle in ("Movie (Dolby 5.1)", "Night Mode", "D.COMP", "Center", "Cinema EQ"):
                 self.assertIn(needle, html)
+            self.assertIn('<span id="volAbs">--</span><span id="volDb" class="vol-sub">', html)
             self.assertNotIn('type="range"', html)
             self.assertNotIn("type=range", html)
             self.assertIn("touch-action:pan-y", html.replace(" ", ""))

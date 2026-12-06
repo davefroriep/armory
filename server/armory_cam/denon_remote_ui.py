@@ -106,14 +106,14 @@ DENON_REMOTE_HTML = """<!doctype html>
     <div class="vol-row">
       <button class="btn" id="volDn3" type="button">-3</button>
       <button class="btn" id="volDn1" type="button">-1</button>
-      <div class="vol-read"><span id="volDb">-- dB</span><span id="volAbs" class="vol-sub">Vol --</span></div>
+      <div class="vol-read"><span id="volAbs">--</span><span id="volDb" class="vol-sub">-- dB</span></div>
       <button class="btn" id="volUp1" type="button">+1</button>
       <button class="btn" id="volUp3" type="button">+3</button>
     </div>
     <div class="meter-row" aria-hidden="true">
-      <span style="font-size:11px;color:var(--mut)">-60</span>
+      <span style="font-size:11px;color:var(--mut)">20</span>
       <div class="meter"><div id="volMeter" class="meter-fill" style="width:0%"></div></div>
-      <span style="font-size:11px;color:var(--mut)">-5</span>
+      <span style="font-size:11px;color:var(--mut)">75</span>
     </div>
   </section>
 
@@ -308,10 +308,17 @@ function dbToCvCmd(ch, db) {
   return ch + ' ' + String(whole).padStart(2, '0') + (half ? '5' : '');
 }
 
-function updateVolUI(v) {
+function fmtVolAbs(v) {
+  const n = Math.round(Number(v) * 2) / 2;
+  if (!Number.isFinite(n)) return '--';
+  return Number.isInteger(n) ? String(n) : n.toFixed(1);
+}
+
+function updateVolUI(v, explicitAbs) {
   const clamped = Math.max(-60, Math.min(-5, Number(v)));
+  const absVal = (explicitAbs != null && Number.isFinite(Number(explicitAbs))) ? Number(explicitAbs) : (80 + clamped);
+  $('volAbs').textContent = fmtVolAbs(absVal);
   $('volDb').textContent = fmtDb(clamped);
-  $('volAbs').textContent = `Vol ${(80 + clamped).toFixed(1)}`;
   const pct = Math.max(0, Math.min(100, ((clamped + 60) / 55) * 100));
   $('volMeter').style.width = pct.toFixed(1) + '%';
 }
@@ -409,8 +416,7 @@ function renderState(st) {
 
   if (Date.now() > editingUntil && st.volumeDb != null) {
     curVolDb = Math.max(-60, Math.min(-5, Number(st.volumeDb)));
-    updateVolUI(curVolDb);
-    if (st.volumeAbs != null) $('volAbs').textContent = `Vol ${st.volumeAbs}`;
+    updateVolUI(curVolDb, st.volumeAbs);
   }
   $('muteBtn').classList.toggle('active', !!st.muted);
   $('muteBtn').textContent = st.muted ? '🔊 Unmute' : '🔇 Mute';
@@ -514,7 +520,7 @@ function stepVol(delta) {
   editingUntil = Date.now() + 2500;
   updateVolUI(curVolDb);
   clearTimeout(volDebounce);
-  volDebounce = setTimeout(() => sendCmds([dbToMvCmd(curVolDb)], fmtDb(curVolDb)), 200);
+  volDebounce = setTimeout(() => sendCmds([dbToMvCmd(curVolDb)], `Vol ${fmtVolAbs(80 + curVolDb)} (${fmtDb(curVolDb)})`), 200);
 }
 
 function stepTone(kind, nextVal) {
