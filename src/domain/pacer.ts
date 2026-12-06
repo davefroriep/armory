@@ -1,6 +1,6 @@
 import { bpmForRpm, wattsForRpm } from './airbikeCurve';
 import { fmtPace } from './gps';
-import type { Program, Segment } from './programs';
+import { PHASE_COLOR, fmtDur, type Program, type Segment } from './programs';
 import type { Locate } from './timeline';
 
 export type MetroMode = 'transitions' | 'whole';
@@ -393,28 +393,43 @@ export function spinErgAction(args: {
   return 'none';
 }
 
-export interface TreadHeroModel {
+export type TreadTransitionStage = 'idle' | 'prep' | 'now' | 'final';
+
+export interface TreadHudModel {
   mphText: string;
   paceText: string;
   gradeText: string;
   gradeState: 'idle' | 'ok' | 'warn';
-  kicker: string;
-  upcomingText: string;
-  upcomingDir: 'up' | 'down' | null;
+  statusText: string;
+  statusLevel: CueLevel;
+  blockProgressPct: number;
+  nextStage: TreadTransitionStage;
+  nextKicker: string;
+  nextLabel: string;
+  nextColor: string;
+  nextMphText: string;
+  nextDir: 'up' | 'down' | 'hold' | null;
+  nextMetaText: string;
+  nextGradeChanged: boolean;
 }
 
-/** Builds display data for the front-and-center Treadmill Target Speed hero card. */
-export function computeTreadHeroModel(args: {
+/** Computes display state for the treadmill-native cockpit (Current Target Hero + Big Up Next / Transition Card). */
+export function computeTreadHudModel(args: {
   shown: Segment | null;
   next: Segment | null;
   ready: boolean;
   running: boolean;
+  paused: boolean;
   waitingOnHr: boolean;
+  hrWait: boolean;
+  into: number;
   shownLeft: number;
+  segSeconds: number;
+  mph: number;
   liveIncline: number;
   bikeFresh: boolean;
-}): TreadHeroModel {
-  const { shown, next, ready, running, waitingOnHr, shownLeft, liveIncline, bikeFresh } = args;
+}): TreadHudModel {
+  const { shown, next, ready, running, paused, waitingOnHr, hrWait, into, shownLeft, segSeconds, mph, liveIncline, bikeFresh } = args;
   const mphText = shown?.mph != null ? shown.mph.toFixed(1) : '--';
   const paceText = shown?.mph != null && shown.mph > 0 ? `${fmtPace(3600 / shown.mph)} /mi` : '';
 
@@ -433,12 +448,119 @@ export function computeTreadHeroModel(args: {
     }
   }
 
-  let upcomingText = '';
-  let upcomingDir: 'up' | 'down' | null = null;
-  if (!ready && running && !waitingOnHr && shownLeft <= 5 && next?.mph != null && shown?.mph != null && Math.abs(next.mph - shown.mph) >= 0.05) {
-    const up = next.mph > shown.mph;
-    upcomingDir = up ? 'up' : 'down';
-    upcomingText = `${up ? '↑' : '↓'} ${next.label} ${next.mph.toFixed(1)} MPH`;
+  const blockProgressPct = ready
+    ? 0
+    : hrWait
+      ? 100
+      : Math.min(100, Math.max(0, (into / Math.max(1, segSeconds)) * 100));
+
+  let statusText = '';
+  let statusLevel: CueLevel = 'idle';
+  if (ready) {
+    statusText = bikeFresh && mph >= 0.4 ? `BELT ${mph.toFixed(1)}` : 'START SPEED';
+    statusLevel = 'idle';
+  } else if (paused) {
+    statusText = 'PAUSED';
+    statusLevel = 'idle';
+  } else if (!bikeFresh) {
+    statusText = 'NO POD';
+    statusLevel = 'warn';
+  } else if (
+    running
+    && !waitingOnHr
+    && shownLeft <= 5
+    && next?.mph != null
+    && shown?.mph != null
+    && next.mph > shown.mph + 0.05
+  ) {
+    statusLevel = 'ok';
+    if (mph >= next.mph - CORRIDOR_MPH) statusText = 'ON NEXT PACE';
+    else if (mph > shown.mph + CORRIDOR_MPH) statusText = 'RAMPING UP';
+    else statusText = 'RAMP NOW';
+  } else if (
+    running
+    && !waitingOnHr
+    && shownLeft <= 5
+    && next?.mph != null
+    && shown?.mph != null
+    && next.mph < shown.mph - 0.05
+  ) {
+    statusLevel = 'ok';
+    if (mph <= next.mph + CORRIDOR_MPH) statusText = 'ON NEXT PACE';
+    else if (mph < shown.mph - CORRIDOR_MPH) statusText = 'EASING DOWN';
+    else statusText = '✓ ON PACE';
+  } else if (shown?.mph != null) {
+    if (mph < 0.4) {
+      statusText = 'START BELT';
+      statusLevel = 'warn';
+    } else if (mph - shown.mph > OVERSHOOT_MPH) {
+      statusText = `+${(mph - shown.mph).toFixed(1)} FAST`;
+      statusLevel = 'bad';
+    } else if (mph - shown.mph < -CORRIDOR_MPH) {
+      statusText = `${Math.abs(mph - shown.mph).toFixed(1)} UNDER`;
+      statusLevel = 'warn';
+    } else {
+      statusText = '✓ ON PACE';
+      statusLevel = 'ok';
+    }
+  }
+
+  if (!next) {
+    return {
+      mphText,
+      paceText,
+      gradeText,
+      gradeState,
+      statusText,
+      statusLevel,
+      blockProgressPct,
+      nextStage: 'final',
+      nextKicker: 'FINAL BLOCK',
+      nextLabel: 'WORKOUT FINISH',
+      nextColor: '#14b8a6',
+      nextMphText: '',
+      nextDir: null,
+      nextMetaText: 'Cool down & finish strong',
+      nextGradeChanged: false,
+    };
+  }
+
+  let nextDir: 'up' | 'down' | 'hold' | null = null;
+  if (next.mph != null && shown?.mph != null) {
+    const diff = next.mph - shown.mph;
+    nextDir = diff > 0.05 ? 'up' : diff < -0.05 ? 'down' : 'hold';
+  } else if (next.mph != null) {
+    nextDir = 'hold';
+  }
+
+  const nextGradeChanged = next.incline != null
+    && shown?.incline != null
+    && Math.abs(next.incline - shown.incline) >= 0.5;
+
+  const nextStage: TreadTransitionStage = !ready && running && !waitingOnHr && shownLeft <= 5
+    ? 'now'
+    : !ready && running && !waitingOnHr && shownLeft <= 10
+      ? 'prep'
+      : 'idle';
+
+  const secLeft = Math.ceil(Math.max(0, shownLeft));
+  let nextKicker: string;
+  if (nextStage === 'now') {
+    if (nextDir === 'up') nextKicker = `SET SPEED NOW · ${secLeft}s`;
+    else if (nextDir === 'down') nextKicker = `EASE DOWN NOW · ${secLeft}s`;
+    else if (nextGradeChanged) nextKicker = `SET GRADE NOW · ${secLeft}s`;
+    else nextKicker = `TRANSITION · ${secLeft}s`;
+  } else if (nextStage === 'prep') {
+    nextKicker = `UP IN ${secLeft}s · ${fmtDur(next.seconds)}`;
+  } else {
+    nextKicker = `${ready ? 'THEN' : 'UP NEXT'} · ${fmtDur(next.seconds)}`;
+  }
+
+  const nextMphText = next.mph != null ? next.mph.toFixed(1) : '';
+  const metaParts: string[] = [];
+  if (next.mph != null && next.mph > 0) metaParts.push(`${fmtPace(3600 / next.mph)} /mi`);
+  if (next.incline != null) {
+    metaParts.push(nextGradeChanged ? `GRADE → ${next.incline.toFixed(1)}%` : `${next.incline.toFixed(1)}% GRADE`);
   }
 
   return {
@@ -446,8 +568,16 @@ export function computeTreadHeroModel(args: {
     paceText,
     gradeText,
     gradeState,
-    kicker: ready ? 'START SPEED' : 'TARGET SPEED',
-    upcomingText,
-    upcomingDir,
+    statusText,
+    statusLevel,
+    blockProgressPct,
+    nextStage,
+    nextKicker,
+    nextLabel: next.label,
+    nextColor: PHASE_COLOR[next.kind],
+    nextMphText,
+    nextDir,
+    nextMetaText: metaParts.join(' · '),
+    nextGradeChanged,
   };
 }

@@ -16,7 +16,7 @@ import {
 } from '../src/store/settings';
 import { groupDayLogs, renderDayZoomCard, todayCompletedItems, type ZoomLookup } from '../src/ui/dayZoom';
 import { hrDropStats, hrZone } from '../src/ui/hr';
-import { computeTreadHeroModel, spinErgAction } from '../src/domain/pacer';
+import { computeTreadHudModel, spinErgAction } from '../src/domain/pacer';
 
 describe('3 s smoothing', () => {
   it('averages the trailing window and drops old samples', () => {
@@ -467,115 +467,225 @@ describe('live HR sheet telemetry helpers', () => {
   });
 });
 
-describe('treadmill target speed hero', () => {
+describe('treadmill cockpit model', () => {
   const warmupSeg = { kind: 'warmup' as const, label: 'WARM-UP', seconds: 180, rpm: null, mph: 3.0, incline: 1.0 };
   const jogSeg = { kind: 'work' as const, label: 'JOG', tag: 'REP 1/8', seconds: 30, rpm: null, mph: 5.0, incline: 1.0 };
   const walkSeg = { kind: 'rest' as const, label: 'WALK', tag: 'REP 1/8', seconds: 90, rpm: null, mph: 3.2, incline: 1.0 };
+  const inclineWarm = { kind: 'warmup' as const, label: 'WARM-UP', seconds: 300, rpm: null, mph: 3.0, incline: 2.0 };
+  const inclineZ2 = { kind: 'steady' as const, label: 'INCLINE Z2', seconds: 2100, rpm: null, mph: 3.2, incline: 6.0 };
 
-  it('shows START SPEED and neutral grade pill before workout start when sensor is offline', () => {
-    const model = computeTreadHeroModel({
+  it('shows START SPEED, 0% progress, and THEN preview on ready', () => {
+    const model = computeTreadHudModel({
       shown: warmupSeg,
       next: jogSeg,
       ready: true,
       running: false,
+      paused: false,
       waitingOnHr: false,
+      hrWait: false,
+      into: 0,
       shownLeft: 180,
+      segSeconds: 180,
+      mph: 0,
       liveIncline: 0,
       bikeFresh: false,
     });
-    expect(model).toEqual({
-      mphText: '3.0',
-      paceText: '20:00 /mi',
-      gradeText: '1.0% GRADE',
-      gradeState: 'idle',
-      kicker: 'START SPEED',
-      upcomingText: '',
-      upcomingDir: null,
-    });
+    expect(model.mphText).toBe('3.0');
+    expect(model.paceText).toBe('20:00 /mi');
+    expect(model.gradeText).toBe('1.0% GRADE');
+    expect(model.gradeState).toBe('idle');
+    expect(model.statusText).toBe('START SPEED');
+    expect(model.statusLevel).toBe('idle');
+    expect(model.blockProgressPct).toBe(0);
+    expect(model.nextStage).toBe('idle');
+    expect(model.nextKicker).toBe('THEN · 0:30');
+    expect(model.nextLabel).toBe('JOG');
+    expect(model.nextMphText).toBe('5.0');
+    expect(model.nextDir).toBe('up');
+    expect(model.nextMetaText).toBe('12:00 /mi · 1.0% GRADE');
+    expect(model.nextGradeChanged).toBe(false);
   });
 
-  it('flags incline mismatch as warn and matched incline as ok when pod telemetry is live', () => {
-    const mismatch = computeTreadHeroModel({
+  it('reports live pace cues, pod offline warning, and incline mismatch/match accurately mid-block', () => {
+    const base = {
       shown: jogSeg,
       next: walkSeg,
       ready: false,
       running: true,
+      paused: false,
       waitingOnHr: false,
-      shownLeft: 25,
+      hrWait: false,
+      into: 15,
+      shownLeft: 15,
+      segSeconds: 30,
       liveIncline: 0.0,
       bikeFresh: true,
-    });
-    expect(mismatch.kicker).toBe('TARGET SPEED');
-    expect(mismatch.mphText).toBe('5.0');
-    expect(mismatch.paceText).toBe('12:00 /mi');
-    expect(mismatch.gradeText).toBe('SET 1.0% GRADE');
-    expect(mismatch.gradeState).toBe('warn');
+    };
 
-    const matched = computeTreadHeroModel({
-      shown: jogSeg,
-      next: walkSeg,
-      ready: false,
-      running: true,
-      waitingOnHr: false,
-      shownLeft: 25,
-      liveIncline: 1.0,
-      bikeFresh: true,
-    });
-    expect(matched.gradeText).toBe('✓ 1.0% GRADE');
-    expect(matched.gradeState).toBe('ok');
+    const onPace = computeTreadHudModel({ ...base, mph: 5.0, liveIncline: 1.0 });
+    expect(onPace.statusText).toBe('✓ ON PACE');
+    expect(onPace.statusLevel).toBe('ok');
+    expect(onPace.gradeText).toBe('✓ 1.0% GRADE');
+    expect(onPace.gradeState).toBe('ok');
+    expect(onPace.blockProgressPct).toBe(50);
+
+    const fast = computeTreadHudModel({ ...base, mph: 5.6, liveIncline: 0.0 });
+    expect(fast.statusText).toBe('+0.6 FAST');
+    expect(fast.statusLevel).toBe('bad');
+    expect(fast.gradeText).toBe('SET 1.0% GRADE');
+    expect(fast.gradeState).toBe('warn');
+
+    const under = computeTreadHudModel({ ...base, mph: 4.2 });
+    expect(under.statusText).toBe('0.8 UNDER');
+    expect(under.statusLevel).toBe('warn');
+
+    const stopped = computeTreadHudModel({ ...base, mph: 0 });
+    expect(stopped.statusText).toBe('START BELT');
+    expect(stopped.statusLevel).toBe('warn');
+
+    const noPod = computeTreadHudModel({ ...base, mph: 0, bikeFresh: false });
+    expect(noPod.statusText).toBe('NO POD');
+    expect(noPod.statusLevel).toBe('warn');
   });
 
-  it('shows upcoming speed transition pill only during final 5s when not waiting on HR', () => {
-    const rampUp = computeTreadHeroModel({
-      shown: warmupSeg,
+  it('escalates Up Next card from idle (>10s) to prep (<=10s) to now (<=5s) with ramp grace', () => {
+    const idle = computeTreadHudModel({
+      shown: walkSeg,
       next: jogSeg,
       ready: false,
       running: true,
+      paused: false,
       waitingOnHr: false,
-      shownLeft: 4,
+      hrWait: false,
+      into: 78,
+      shownLeft: 12,
+      segSeconds: 90,
+      mph: 3.2,
       liveIncline: 1.0,
       bikeFresh: true,
     });
-    expect(rampUp.upcomingDir).toBe('up');
-    expect(rampUp.upcomingText).toBe('↑ JOG 5.0 MPH');
+    expect(idle.nextStage).toBe('idle');
+    expect(idle.nextKicker).toBe('UP NEXT · 0:30');
 
-    const rampDown = computeTreadHeroModel({
+    const prep = computeTreadHudModel({
+      shown: walkSeg,
+      next: jogSeg,
+      ready: false,
+      running: true,
+      paused: false,
+      waitingOnHr: false,
+      hrWait: false,
+      into: 82,
+      shownLeft: 8,
+      segSeconds: 90,
+      mph: 3.2,
+      liveIncline: 1.0,
+      bikeFresh: true,
+    });
+    expect(prep.nextStage).toBe('prep');
+    expect(prep.nextKicker).toBe('UP IN 8s · 0:30');
+
+    // Early speed-up 3s before JOG: no false "+1.8 FAST" alert!
+    const rampUpNow = computeTreadHudModel({
+      shown: walkSeg,
+      next: jogSeg,
+      ready: false,
+      running: true,
+      paused: false,
+      waitingOnHr: false,
+      hrWait: false,
+      into: 87,
+      shownLeft: 3,
+      segSeconds: 90,
+      mph: 5.0,
+      liveIncline: 1.0,
+      bikeFresh: true,
+    });
+    expect(rampUpNow.nextStage).toBe('now');
+    expect(rampUpNow.nextKicker).toBe('SET SPEED NOW · 3s');
+    expect(rampUpNow.nextDir).toBe('up');
+    expect(rampUpNow.statusText).toBe('ON NEXT PACE');
+    expect(rampUpNow.statusLevel).toBe('ok');
+
+    // Early ease-down 4s before WALK: no false "UNDER" alert!
+    const rampDownNow = computeTreadHudModel({
       shown: jogSeg,
       next: walkSeg,
       ready: false,
       running: true,
+      paused: false,
       waitingOnHr: false,
-      shownLeft: 5,
+      hrWait: false,
+      into: 26,
+      shownLeft: 4,
+      segSeconds: 30,
+      mph: 3.3,
       liveIncline: 1.0,
       bikeFresh: true,
     });
-    expect(rampDown.upcomingDir).toBe('down');
-    expect(rampDown.upcomingText).toBe('↓ WALK 3.2 MPH');
+    expect(rampDownNow.nextStage).toBe('now');
+    expect(rampDownNow.nextKicker).toBe('EASE DOWN NOW · 4s');
+    expect(rampDownNow.nextDir).toBe('down');
+    expect(rampDownNow.statusText).toBe('ON NEXT PACE');
+    expect(rampDownNow.statusLevel).toBe('ok');
+  });
 
-    const tooEarly = computeTreadHeroModel({
-      shown: warmupSeg,
-      next: jogSeg,
+  it('highlights incline changes, handles final block, and suppresses escalation during HR-gated wait', () => {
+    const gradeChange = computeTreadHudModel({
+      shown: inclineWarm,
+      next: inclineZ2,
       ready: false,
       running: true,
+      paused: false,
       waitingOnHr: false,
-      shownLeft: 6,
-      liveIncline: 1.0,
+      hrWait: false,
+      into: 296,
+      shownLeft: 4,
+      segSeconds: 300,
+      mph: 3.0,
+      liveIncline: 2.0,
       bikeFresh: true,
     });
-    expect(tooEarly.upcomingText).toBe('');
-    expect(tooEarly.upcomingDir).toBeNull();
+    expect(gradeChange.nextGradeChanged).toBe(true);
+    expect(gradeChange.nextMetaText).toBe('18:45 /mi · GRADE → 6.0%');
+    expect(gradeChange.nextStage).toBe('now');
 
-    const gated = computeTreadHeroModel({
-      shown: warmupSeg,
+    const finalBlk = computeTreadHudModel({
+      shown: walkSeg,
+      next: null,
+      ready: false,
+      running: true,
+      paused: false,
+      waitingOnHr: false,
+      hrWait: false,
+      into: 30,
+      shownLeft: 30,
+      segSeconds: 60,
+      mph: 2.5,
+      liveIncline: 0,
+      bikeFresh: true,
+    });
+    expect(finalBlk.nextStage).toBe('final');
+    expect(finalBlk.nextKicker).toBe('FINAL BLOCK');
+    expect(finalBlk.nextLabel).toBe('WORKOUT FINISH');
+    expect(finalBlk.nextMphText).toBe('');
+
+    const hrGated = computeTreadHudModel({
+      shown: walkSeg,
       next: jogSeg,
       ready: false,
       running: true,
+      paused: false,
       waitingOnHr: true,
-      shownLeft: 3,
+      hrWait: true,
+      into: 95,
+      shownLeft: 0,
+      segSeconds: 90,
+      mph: 3.2,
       liveIncline: 1.0,
       bikeFresh: true,
     });
-    expect(gated.upcomingText).toBe('');
-    expect(gated.upcomingDir).toBeNull();
+    expect(hrGated.nextStage).toBe('idle');
+    expect(hrGated.blockProgressPct).toBe(100);
   });
 });
