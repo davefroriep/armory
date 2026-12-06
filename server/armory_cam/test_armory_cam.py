@@ -22,6 +22,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import armory_cam_server as ac  # noqa: E402
+import cardio_nodes as cn  # noqa: E402
 import display_control as dc  # noqa: E402
 import house_audio as ha  # noqa: E402
 import room_audio as ra  # noqa: E402
@@ -13540,6 +13541,109 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertEqual(r2["attempts"], 1)
             key_seq2 = [c[-1] for c in cmds_awake if len(c) >= 3 and c[-3:-1] == ["input", "keyevent"]]
             self.assertEqual(key_seq2, ["126"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_cardio_nodes_monitor_routes_and_html(self) -> None:
+        arp_sample = (
+            "Interface: 192.168.1.152 --- 0xf\n"
+            "  192.168.1.9           58-e6-c5-19-b7-b4     dynamic\n"
+            "  192.168.1.142         58-e6-c5-19-a6-84     dynamic\n"
+        )
+        arp_map = cn.parse_arp_table(arp_sample)
+        self.assertEqual(arp_map.get("58e6c519b7b4"), "192.168.1.9")
+        self.assertEqual(arp_map.get("58e6c519a684"), "192.168.1.142")
+
+        # Validate safe command allowlist
+        self.assertEqual(cn.validate_spin_command("set_level:22"), "SET_LEVEL:22")
+        self.assertEqual(cn.validate_spin_command("ota_mode"), "OTA_MODE")
+        with self.assertRaises(ValueError):
+            cn.validate_spin_command("SET_LEVEL:999")
+        with self.assertRaises(ValueError):
+            cn.validate_spin_command("DROP_TABLE")
+
+        # Monitor with mocked HTTP (including ARP fallback for Air) + passive BLE for Spin
+        def fake_json(url: str, _to: float) -> dict[str, object]:
+            if url.startswith("http://192.168.1.9/"):
+                return {"speed_mph": 0.0, "incline_pct": 0.0, "ble_connected": False, "rssi": -66, "uptime_sec": 42}
+            if url.startswith("http://192.168.1.142/"):
+                return {"watts": 132.0, "cadence_rpm": 45.0, "ble_connected": True, "ble_sleeping": False, "uptime_s": 88}
+            raise OSError("unreachable")
+
+        wb_state = {"workoutActive": False}
+        mon = cn.CardioNodesMonitor(
+            allow_network=False,
+            wallboard_state_fn=lambda: wb_state,
+            http_get_json_fn=fake_json,
+            http_get_text_fn=lambda _u, _t: "",
+            arp_map_fn=lambda: arp_map,
+            ble_scan_fn=lambda _t: {"address": cn.SPIN_BLE_MAC, "name": cn.SPIN_BLE_NAME, "rssi": -58},
+            ble_probe_fn=lambda _t: {"dev": "spin", "w": 129, "cad": 84.0, "lvl": 24.0, "tlvl": 24, "pot": 1150, "pos": 8500, "mode": 0, "tgt_w": 0, "sg": 220, "ma": 750, "ratio": 4.557},
+            ble_cmd_fn=lambda cmd, _t: {"dev": "spin", "w": 0, "cad": 0.0, "lvl": 20.0, "tlvl": 20, "pot": 1000, "pos": 7000, "mode": 0, "tgt_w": 0, "sg": 250, "ma": 750, "ratio": 4.557},
+        )
+        snap = mon.refresh_now()
+        nodes = snap["nodes"]
+        self.assertTrue(nodes["tread"]["online"])
+        self.assertEqual(nodes["tread"]["state"], "up")
+        self.assertEqual(nodes["tread"]["url"], "http://192.168.1.9/")
+        self.assertTrue(nodes["air"]["online"])
+        self.assertEqual(nodes["air"]["state"], "active")
+        self.assertEqual(nodes["air"]["ip"], "192.168.1.142")
+        self.assertEqual(nodes["air"]["summary"], "132 W")
+        self.assertTrue(nodes["spin"]["online"])
+        self.assertEqual(nodes["spin"]["state"], "up")
+        self.assertEqual(nodes["spin"]["url"], "/spin")
+        self.assertEqual(nodes["spin"]["rssi"], -58)
+
+        # Wallboard active Spin workout -> state="active" without touching BLE
+        wb_state.update({"workoutActive": True, "equipment": "spin", "watts": 128})
+        snap2 = mon.refresh_now()
+        self.assertEqual(snap2["nodes"]["spin"]["state"], "active")
+        self.assertEqual(snap2["nodes"]["spin"]["transport"], "ble-in-use")
+        wb_state.update({"workoutActive": False, "equipment": ""})
+
+        # On-demand BLE probe & command
+        pr = mon.probe_spin_telemetry()
+        self.assertTrue(pr["ok"])
+        self.assertEqual(pr["telemetry"]["w"], 129)
+        cr = mon.send_spin_command("SET_LEVEL:20")
+        self.assertTrue(cr["ok"])
+
+        # Flask routes & HTML pills / top links
+        tmp = Path(tempfile.mkdtemp(prefix="armory_cardio_test_"))
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False)
+            svc.cardio_nodes = mon
+            app = ac.create_app(svc)
+            client = app.test_client()
+
+            r_home = client.get("/")
+            self.assertEqual(r_home.status_code, 200)
+            html_home = r_home.get_data(as_text=True)
+            self.assertIn('id="espPillTread"', html_home)
+            self.assertIn('id="espPillSpin"', html_home)
+            self.assertIn('id="espPillAir"', html_home)
+
+            r_spin = client.get("/spin")
+            self.assertEqual(r_spin.status_code, 200)
+            html_spin = r_spin.get_data(as_text=True)
+            self.assertIn('href="/"', html_spin)
+            self.assertIn("Mission Control", html_spin)
+
+            r_status = client.get("/api/status")
+            self.assertEqual(r_status.status_code, 200)
+            st_json = r_status.get_json()
+            self.assertIn("cardioNodes", st_json)
+            self.assertIn("tread", st_json["cardioNodes"]["nodes"])
+            self.assertIn("spin", st_json["cardioNodes"]["nodes"])
+            self.assertIn("air", st_json["cardioNodes"]["nodes"])
+
+            r_c = client.get("/api/cardio/status")
+            self.assertEqual(r_c.status_code, 200)
+            self.assertEqual(r_c.get_json()["nodes"]["air"]["summary"], "132 W")
+
+            r_bad = client.post("/api/spin/cmd", json={"cmd": "INVALID_CMD"})
+            self.assertEqual(r_bad.status_code, 400)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

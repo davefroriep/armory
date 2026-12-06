@@ -117,6 +117,11 @@ try:
 except ImportError:
     from thumb_store import ThumbStore, day_and_ts_from_stem
 
+try:
+    from .cardio_nodes import CardioNodesMonitor, SPIN_PAGE_HTML
+except ImportError:
+    from cardio_nodes import CardioNodesMonitor, SPIN_PAGE_HTML
+
 DEFAULT_PORT = 8766
 DEFAULT_RETENTION_DAYS = 14
 DEFAULT_PRE_ROLL_SEC = 120
@@ -4258,6 +4263,10 @@ class ArmoryCamService:
             backup_dir=DEFAULT_DRIVE_BACKUP_BASE,
             repo_root=Path(__file__).resolve().parents[2],
         )
+        self.cardio_nodes = CardioNodesMonitor(
+            allow_network=self._voice_autostart,
+            wallboard_state_fn=self._wallboard_spin_active,
+        )
 
         self.active_session_id: str | None = None
         self.active_session_name: str = ""
@@ -4846,6 +4855,7 @@ class ArmoryCamService:
             self._worker_threads = [t for t in self._worker_threads if t.is_alive()]
             self._worker_threads.extend([poll_t, adb_t, backfill_t, purge_t, share_prune_t])
             self.room_audio.start()
+            self.cardio_nodes.start()
             if self._voice_autostart:
                 self.voice.start()
                 self.espnow_bridge.start()
@@ -5010,6 +5020,7 @@ class ArmoryCamService:
         self.log.info("Shutting down ArmoryCamService background workers...")
         self._stop_event.set()
         self.shows.stop_active_show()
+        self.cardio_nodes.stop()
         self.espnow_bridge.stop()
         self.voice.stop()
         self.room_audio.stop()
@@ -12294,7 +12305,27 @@ class ArmoryCamService:
             "houseAudio": self.house_audio.status_dict(live_probe=False),
             "displays": self.displays.status_dict(live_probe=False),
             "shows": self.shows.status_dict(),
+            "cardioNodes": self.cardio_nodes.status_dict(),
         }
+
+    def _wallboard_spin_active(self) -> dict[str, Any]:
+        try:
+            raw = self.wallboard.current_state_json()
+            if not raw:
+                return {"workoutActive": False}
+            obj = json.loads(raw)
+            if not isinstance(obj, dict):
+                return {"workoutActive": False}
+            return {
+                "workoutActive": bool(obj.get("workoutActive") or self.wallboard.workout_active),
+                "equipment": obj.get("equipment") or "",
+                "mode": obj.get("mode") or "",
+                "title": obj.get("title") or obj.get("programName") or "",
+                "watts": obj.get("watts"),
+                "rpm": obj.get("rpm") or obj.get("cadence"),
+            }
+        except Exception:
+            return {"workoutActive": False}
 
     def _wake_wallboard_sync(self, force: bool = True) -> dict[str, Any]:
         with self.lock:
@@ -13764,6 +13795,21 @@ DASHBOARD_HTML = """<!doctype html>
   .pill.live{background:rgba(30,155,255,.18);color:#7cc4ff}
   .pill.warn{background:rgba(245,158,11,.20);color:#fcd34d}
   .pill.err{background:rgba(239,68,68,.20);color:#fca5a5}
+  .esp-strip{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:-4px 0 14px}
+  .esp-strip-lbl{font-size:11px;font-weight:900;letter-spacing:.07em;text-transform:uppercase;color:var(--mut);margin-right:2px}
+  .esp-pill{display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--fg);font:800 12px/1.2 inherit;text-decoration:none;transition:border-color .14s ease,transform .12s ease,background-color .14s ease}
+  .esp-pill:hover{border-color:var(--blue);transform:translateY(-1px)}
+  .esp-pill.up{border-color:rgba(34,197,94,.45);background:rgba(34,197,94,.10)}
+  .esp-pill.active{border-color:rgba(56,189,248,.6);background:rgba(46,160,255,.16)}
+  .esp-pill.ota{border-color:rgba(245,158,11,.55);background:rgba(245,158,11,.14)}
+  .esp-pill.down{border-color:rgba(239,68,68,.4);background:rgba(239,68,68,.08);color:#cbd5e1}
+  .esp-tag{font-size:10.5px;font-weight:900;padding:1px 7px;border-radius:999px;background:#1d2836;color:var(--mut);font-variant-numeric:tabular-nums}
+  .esp-pill.up .esp-tag{background:rgba(34,197,94,.20);color:#86efac}
+  .esp-pill.active .esp-tag{background:rgba(30,155,255,.24);color:#7cc4ff}
+  .esp-pill.ota .esp-tag{background:rgba(245,158,11,.24);color:#fcd34d}
+  .esp-pill.down .esp-tag{background:rgba(239,68,68,.20);color:#fca5a5}
+  .esp-refresh{border:1px solid var(--line);background:var(--card);color:var(--mut);border-radius:999px;padding:5px 9px;font:800 12px/1 inherit;cursor:pointer}
+  .esp-refresh:hover{border-color:var(--blue);color:var(--fg)}
   .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:14px;margin-top:12px}
   .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
   .card + .card{margin-top:14px}
@@ -14278,6 +14324,20 @@ DASHBOARD_HTML = """<!doctype html>
             <button class="btn sec sm" type="button" onclick="navigatePage('footage')">⏱ Open 14-Day Scrubber</button>
             <button class="btn sm" type="button" onclick="navigatePage('shows')">⚡ Open Show Lab</button>
           </div>
+        </div>
+
+        <div class="esp-strip" aria-label="Cardio ESP32 Nodes">
+          <span class="esp-strip-lbl">Cardio ESP32</span>
+          <a id="espPillTread" class="esp-pill checking" href="http://192.168.1.9/" title="Horizon T101 Pod (192.168.1.9)">
+            <span class="dot"></span><span>Tread</span><span class="esp-tag">…</span>
+          </a>
+          <a id="espPillSpin" class="esp-pill checking" href="/spin" title="SS2K Spin Bike ESP32">
+            <span class="dot"></span><span>Spin</span><span class="esp-tag">…</span>
+          </a>
+          <a id="espPillAir" class="esp-pill checking" href="http://192.168.1.240/" title="AssaultBike Elite (192.168.1.240)">
+            <span class="dot"></span><span>Air</span><span class="esp-tag">…</span>
+          </a>
+          <button id="espRefreshBtn" class="esp-refresh" type="button" title="Re-check Tread, Spin &amp; Air ESP32 status">↻</button>
         </div>
 
         <div class="kpi-grid">
@@ -19132,6 +19192,19 @@ async function init() {
       if (activePage === 'footage' || activePage === 'overview') pollClips();
     }
   });
+  if ($('espRefreshBtn')) {
+    $('espRefreshBtn').onclick = async () => {
+      const btn = $('espRefreshBtn');
+      btn.disabled = true;
+      btn.textContent = '…';
+      try {
+        const res = await fetch('/api/cardio/refresh', { method: 'POST' }).then(r => r.json());
+        if (res && res.nodes) applyCardioNodes(res.nodes);
+      } catch {}
+      btn.textContent = '↻';
+      btn.disabled = false;
+    };
+  }
   if ($('ovBackupCfgBtn')) {
     $('ovBackupCfgBtn').onclick = async () => {
       const btn = $('ovBackupCfgBtn');
@@ -22160,9 +22233,34 @@ function fmtClock(ms, withSeconds = true) {
     : { hour: 'numeric', minute: '2-digit', hour12: true });
 }
 
+function applyCardioNodes(nodes) {
+  if (!nodes || typeof nodes !== 'object') return;
+  const map = [
+    ['tread', 'espPillTread', 'http://192.168.1.9/'],
+    ['spin',  'espPillSpin',  '/spin'],
+    ['air',   'espPillAir',   'http://192.168.1.240/'],
+  ];
+  map.forEach(([key, elId, defHref]) => {
+    const el = $(elId);
+    const n = nodes[key];
+    if (!el || !n) return;
+    const st = n.state || (n.online ? 'up' : 'down');
+    el.className = 'esp-pill ' + st;
+    el.href = n.url || defHref;
+    el.title = n.detail || n.label || key;
+    const dot = el.querySelector('.dot');
+    if (dot) {
+      dot.className = 'dot ' + (st === 'up' ? 'ok' : (st === 'active' ? 'live' : (st === 'ota' ? 'warn' : (st === 'down' ? 'err' : ''))));
+    }
+    const tag = el.querySelector('.esp-tag');
+    if (tag) tag.textContent = n.summary || (n.online ? 'UP' : 'OFF');
+  });
+}
+
 function syncOverview() {
   const st = latestStatusData;
   if (st) {
+    if (st.cardioNodes && st.cardioNodes.nodes) applyCardioNodes(st.cardioNodes.nodes);
     const cams = Array.isArray(st.cameras) ? st.cameras : [];
     const physConnected = cams.filter(c => c.connected).length;
     if ($('ovKpiCamsVal')) $('ovKpiCamsVal').textContent = `${physConnected} / ${cams.length} Live`;
@@ -28002,6 +28100,38 @@ def create_app(service: ArmoryCamService) -> Flask:
         resp = Response(ARMORY_CALENDAR_HTML, mimetype="text/html; charset=utf-8")
         resp.headers["Cache-Control"] = "no-store"
         return resp
+
+    @app.get("/spin")
+    @app.get("/spin/")
+    def spin_esp32_page() -> Response:
+        resp = Response(SPIN_PAGE_HTML, mimetype="text/html; charset=utf-8")
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.get("/api/cardio/status")
+    def api_cardio_status() -> Response:
+        resp = jsonify(service.cardio_nodes.status_dict())
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.post("/api/cardio/refresh")
+    def api_cardio_refresh() -> Response:
+        resp = jsonify(service.cardio_nodes.refresh_now())
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.post("/api/spin/probe")
+    def api_spin_probe() -> Response:
+        res = service.cardio_nodes.probe_spin_telemetry()
+        return jsonify(res), (200 if res.get("ok") else 503)
+
+    @app.post("/api/spin/cmd")
+    def api_spin_cmd() -> Response:
+        body = request.get_json(silent=True) or {}
+        cmd = str(body.get("cmd") or "").strip() if isinstance(body, dict) else ""
+        res = service.cardio_nodes.send_spin_command(cmd)
+        status_code = 200 if res.get("ok") else (400 if "Unsupported" in str(res.get("error", "")) or "must be" in str(res.get("error", "")) else 503)
+        return jsonify(res), status_code
 
     @app.get("/api/calendar/state")
     def api_calendar_state() -> Response:
