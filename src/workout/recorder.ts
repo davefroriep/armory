@@ -1,4 +1,5 @@
-import { bikeFrame, bikeFresh, hrAtTime, hrBeat, live } from '../ble/telemetry';
+import { HR_MATCH_MS, bikeFrame, bikeFresh, hrAtTime, hrBeat, live } from '../ble/telemetry';
+import type { NativeBikeBucket, NativeTelemetryBatch } from '../native/service';
 import { putMeta, putSample, putSamples, replaceSamples } from '../store/db';
 import type { Equipment, Sample, WorkoutMeta } from '../types';
 import { Z5_HR_FRAC } from '../ui/hr';
@@ -66,6 +67,10 @@ export class Recorder {
   lastKcal = 0;
   /** Optional GPS source (outdoor ruck): position + cumulative metres for each 1 Hz sample. */
   gpsSource: ((now: number) => { lat: number; lon: number; alt: number | null; dist: number; fresh: boolean } | null) | null = null;
+  /** Fires when `tick()` jumps >= 3s (e.g. WebView thawed after backgrounding) so native telemetry can back-fill. */
+  onGapDetected: ((gapStartEpochMs: number) => void) | null = null;
+  private sampleTimes: number[] = [];
+  private backfilled = new Set<number>();
 
   constructor(
     id: string, equipment: Equipment, programId: string, name: string, eventId: number | null,
@@ -78,6 +83,9 @@ export class Recorder {
     if (resumeFrom) {
       this.meta = { ...resumeFrom.meta };
       this.samples.push(...resumeFrom.samples);
+      for (let i = 0; i < this.samples.length; i++) {
+        this.sampleTimes[i] = this.meta.startEpochMs + i * 1000;
+      }
       this.recomputeFromSamples();
       return;
     }
@@ -170,6 +178,8 @@ export class Recorder {
     if (next.length === this.samples.length) return false;
     this.samples.length = 0;
     this.samples.push(...next);
+    this.backfilled.clear();
+    this.sampleTimes = this.samples.map((_, idx) => this.meta.startEpochMs + idx * 1000);
     this.recomputeFromSamples();
     this.meta.seconds = this.samples.length;
     if (this.persist) {
@@ -187,8 +197,12 @@ export class Recorder {
   tick(elapsed: number, targetRpm: number, now = Date.now()): void {
     const bike = bikeFresh();
     if (bike) this.accumulateBikeTotals();
+    const endT = Math.floor(elapsed);
+    const gapLen = endT - this.nextT + 1;
+    const isGap = gapLen >= 3;
+    const firstGapEpochMs = now - (elapsed - this.nextT) * 1000;
     const batch: Sample[] = [];
-    while (this.nextT <= Math.floor(elapsed)) {
+    while (this.nextT <= endT) {
       const w = this.frames && bike ? this.wSum / this.frames : bike ? live.w : 0;
       const cad = this.frames && bike ? this.cadSum / this.frames : bike ? live.cad : 0;
       const spd = this.meta.equipment === 'treadmill'
@@ -197,7 +211,10 @@ export class Recorder {
       const inc = this.meta.equipment === 'treadmill'
         ? (this.frames && bike ? this.incSum / this.frames : bike ? live.incline : 0)
         : undefined;
-      const hr = hrAtTime(now - (elapsed - this.nextT) * 1000);
+      const tEpochMs = now - (elapsed - this.nextT) * 1000;
+      this.sampleTimes[this.nextT] = tEpochMs;
+      if (isGap && this.nextT < endT) this.backfilled.add(this.nextT);
+      const hr = hrAtTime(tEpochMs);
       const g = this.gpsSource ? this.gpsSource(now) : null;
       const dist = g ? g.dist : this.accDist;
       const kcal = this.accKcal;
@@ -229,6 +246,173 @@ export class Recorder {
       if (batch.length === 1) void putSample(this.meta.id, batch[0]);
       else if (batch.length > 1) void putSamples(this.meta.id, batch);
     }
+    if (isGap && this.onGapDetected) {
+      this.onGapDetected(firstGapEpochMs);
+    }
+  }
+
+  /**
+   * Patches any background-throttled HR=0 or frozen-machine samples using the native Java BLE ring
+   * buffer, smoothly re-integrating distance/kcal and updating live session stats.
+   */
+  applyNativeTelemetry(batch: NativeTelemetryBatch, weightKg = 88.5): number {
+    if (!this.samples.length) return 0;
+    const hrPts = batch.hr.filter((p) => p.hr > 0 && Number.isFinite(p.at)).sort((a, b) => a.at - b.at);
+    const bikeBySec = new Map<number, NativeBikeBucket>();
+    for (const b of batch.bike) {
+      if (b.secMs > 0) bikeBySec.set(Math.floor(b.secMs / 1000), b);
+    }
+    if (!hrPts.length && !bikeBySec.size) return 0;
+
+    const findNearestHr = (atMs: number): number => {
+      if (!hrPts.length) return 0;
+      let lo = 0;
+      let hi = hrPts.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (hrPts[mid].at < atMs) lo = mid + 1;
+        else hi = mid;
+      }
+      let best: { at: number; hr: number } | null = null;
+      for (const idx of [lo - 1, lo]) {
+        const p = hrPts[idx];
+        if (p && (!best || Math.abs(p.at - atMs) < Math.abs(best.at - atMs))) best = p;
+      }
+      return best && Math.abs(best.at - atMs) <= HR_MATCH_MS ? best.hr : 0;
+    };
+
+    const findBikeBucket = (atMs: number): NativeBikeBucket | undefined => {
+      const sec = Math.floor(atMs / 1000);
+      return bikeBySec.get(sec) ?? bikeBySec.get(sec - 1) ?? bikeBySec.get(sec + 1);
+    };
+
+    const earliestNativeMs = Math.min(
+      hrPts.length ? hrPts[0].at : Infinity,
+      batch.bike.length ? batch.bike[0].secMs : Infinity,
+    );
+
+    const changedIndices = new Set<number>();
+    const machinePatched = new Map<number, NativeBikeBucket>();
+    let repairedSamples = 0;
+    let firstMachinePatchedIdx = -1;
+
+    for (let i = 0; i < this.samples.length; i++) {
+      const tEpochMs = this.sampleTimes[i] ?? (this.meta.startEpochMs + i * 1000);
+      if (tEpochMs < earliestNativeMs - 3000) continue;
+      const s = this.samples[i];
+      let touched = false;
+
+      if ((s.hr <= 0 || this.backfilled.has(i)) && hrPts.length > 0) {
+        const nhr = findNearestHr(tEpochMs);
+        if (nhr > 0 && nhr !== s.hr) {
+          s.hr = nhr;
+          touched = true;
+        }
+      }
+
+      if (this.meta.equipment !== 'strength' && this.backfilled.has(i) && bikeBySec.size > 0) {
+        const b = findBikeBucket(tEpochMs);
+        if (b && b.dev === this.meta.equipment) {
+          if (this.meta.equipment === 'treadmill') {
+            const spd = Math.round(b.spd * 100) / 100;
+            const inc = Math.round(b.inc * 10) / 10;
+            const cad = Math.round(b.cad);
+            s.spd = spd;
+            s.inc = inc;
+            s.cad = cad;
+          } else {
+            s.w = Math.round(b.w * 10) / 10;
+            s.cad = Math.round(b.cad * 10) / 10;
+          }
+          machinePatched.set(i, b);
+          this.backfilled.delete(i);
+          if (firstMachinePatchedIdx < 0) firstMachinePatchedIdx = i;
+          touched = true;
+        }
+      }
+
+      if (touched) {
+        changedIndices.add(i);
+        repairedSamples++;
+      }
+    }
+
+    if (firstMachinePatchedIdx >= 0 && this.meta.equipment !== 'strength') {
+      let curDist = firstMachinePatchedIdx > 0 ? this.samples[firstMachinePatchedIdx - 1].dist : 0;
+      let curKcal = firstMachinePatchedIdx > 0 ? this.samples[firstMachinePatchedIdx - 1].kcal : 0;
+      let origPrevDist = firstMachinePatchedIdx > 0 ? this.samples[firstMachinePatchedIdx - 1].dist : 0;
+      let origPrevKcal = firstMachinePatchedIdx > 0 ? this.samples[firstMachinePatchedIdx - 1].kcal : 0;
+      let prevAirBikeB: NativeBikeBucket | null = firstMachinePatchedIdx > 0
+        ? findBikeBucket(this.sampleTimes[firstMachinePatchedIdx - 1] ?? (this.meta.startEpochMs + (firstMachinePatchedIdx - 1) * 1000)) ?? null
+        : null;
+
+      for (let i = firstMachinePatchedIdx; i < this.samples.length; i++) {
+        const s = this.samples[i];
+        const origDist = s.dist;
+        const origKcal = s.kcal;
+        const b = machinePatched.get(i);
+        let dDist = 0;
+        let dKcal = 0;
+
+        if (b) {
+          if (this.meta.equipment === 'spin') {
+            const pedaling = s.cad > 2 && s.w > 0;
+            dDist = pedaling ? Math.cbrt(s.w / 0.23) : 0;
+            dKcal = pedaling ? s.w / 1000 : 0;
+          } else if (this.meta.equipment === 'treadmill') {
+            const spdKmh = s.spd ?? 0;
+            if (spdKmh > 0.2) {
+              const vMps = spdKmh / 3.6;
+              const wt = weightKg > 30 ? weightKg : 88.5;
+              const grade = Math.max(0, s.inc ?? 0) / 100;
+              const vMpm = vMps * 60;
+              const vo2 = vMps < 2.0
+                ? 3.5 + 0.1 * vMpm + 1.8 * vMpm * grade
+                : 3.5 + 0.2 * vMpm + 0.9 * vMpm * grade;
+              dDist = vMps;
+              dKcal = (vo2 * wt) / 200 / 60;
+            }
+          } else {
+            if (prevAirBikeB && b.dist >= prevAirBikeB.dist) {
+              dDist = b.dist - prevAirBikeB.dist;
+              dKcal = Math.max(0, b.kcal - prevAirBikeB.kcal);
+            } else {
+              dDist = b.spd > 0 ? b.spd / 3.6 : 0;
+              dKcal = s.w > 0 ? s.w / 1000 : 0;
+            }
+          }
+          prevAirBikeB = b;
+        } else {
+          dDist = Math.max(0, origDist - origPrevDist);
+          dKcal = Math.max(0, origKcal - origPrevKcal);
+          prevAirBikeB = null;
+        }
+
+        origPrevDist = origDist;
+        origPrevKcal = origKcal;
+        curDist += dDist;
+        curKcal += dKcal;
+        if (s.dist !== curDist || s.kcal !== curKcal) {
+          s.dist = curDist;
+          s.kcal = curKcal;
+          changedIndices.add(i);
+        }
+      }
+    }
+
+    if (changedIndices.size > 0) {
+      this.recomputeFromSamples();
+      if (this.persist) {
+        const toSave: Sample[] = [];
+        for (const idx of changedIndices) {
+          const samp = this.samples[idx];
+          if (samp) toSave.push(samp);
+        }
+        if (toSave.length) void putSamples(this.meta.id, toSave);
+        void putMeta(this.meta, false);
+      }
+    }
+    return repairedSamples;
   }
 
   /** Freeze final stats into the meta record. */

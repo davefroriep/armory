@@ -43,6 +43,7 @@ public class WorkoutForegroundService extends Service {
     private static final String TAG = "ArmoryWorkoutSvc";
     private static final long STALE_WATCHDOG_MS = 45L * 60L * 1000L;
     private static final long WATCHDOG_POLL_MS = 5L * 60L * 1000L;
+    private static final long TELEMETRY_TAP_MS = 3_000L;
     private static final long EARLY_FIRE_TOLERANCE_MS = 40L;
 
     static volatile boolean appVisible = true;
@@ -145,6 +146,15 @@ public class WorkoutForegroundService extends Service {
         }
     };
 
+    private final Runnable telemetryTapRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!workoutActive && !restActive && !cardioActive) return;
+            NativeTelemetryTap.attachAll();
+            handler.postDelayed(this, TELEMETRY_TAP_MS);
+        }
+    };
+
     @Override
     public void onCreate() {
         super.onCreate();
@@ -183,6 +193,8 @@ public class WorkoutForegroundService extends Service {
                 ensureWakeLock();
                 promoteForeground();
                 scheduleWatchdog();
+                NativeTelemetryTap.attachAll();
+                scheduleTelemetryTap();
                 break;
             }
             case ACTION_UPDATE_WORKOUT: {
@@ -224,6 +236,8 @@ public class WorkoutForegroundService extends Service {
                 ensureWakeLock();
                 promoteForeground();
                 scheduleWatchdog();
+                NativeTelemetryTap.attachAll();
+                scheduleTelemetryTap();
                 scheduleRestAlarm(remMs);
                 notifySafe(WorkoutNotif.buildRest(this, restLabel, workoutText, restEndEpochMs, remMs, restFired, false));
                 syncOverlayLoop();
@@ -394,6 +408,8 @@ public class WorkoutForegroundService extends Service {
             ensureWakeLock();
             promoteForeground();
             scheduleWatchdog();
+            NativeTelemetryTap.attachAll();
+            scheduleTelemetryTap();
             evaluateCardioSchedule(false);
             syncOverlayLoop();
         } catch (Exception e) {
@@ -597,8 +613,16 @@ public class WorkoutForegroundService extends Service {
         }
     }
 
+    private void scheduleTelemetryTap() {
+        handler.removeCallbacks(telemetryTapRunnable);
+        if (workoutActive || restActive || cardioActive) {
+            handler.postDelayed(telemetryTapRunnable, TELEMETRY_TAP_MS);
+        }
+    }
+
     private void stopServiceCleanly() {
         handler.removeCallbacks(watchdogRunnable);
+        handler.removeCallbacks(telemetryTapRunnable);
         handler.removeCallbacks(cardioEventRunnable);
         handler.removeCallbacks(overlayTickRunnable);
         if (overlay != null) overlay.hide();
@@ -686,6 +710,7 @@ public class WorkoutForegroundService extends Service {
         handler.removeCallbacks(cardioEventRunnable);
         handler.removeCallbacks(overlayTickRunnable);
         handler.removeCallbacks(watchdogRunnable);
+        handler.removeCallbacks(telemetryTapRunnable);
         if (overlay != null) overlay.hide();
         if (cardioOverlay != null) cardioOverlay.hide();
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();

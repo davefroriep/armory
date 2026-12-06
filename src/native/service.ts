@@ -43,6 +43,27 @@ export interface NativeCardioEvent {
   background: boolean;
 }
 
+export interface NativeHrSample {
+  at: number;
+  hr: number;
+}
+
+export interface NativeBikeBucket {
+  secMs: number;
+  dev: 'airbike' | 'spin' | 'treadmill';
+  w: number;
+  cad: number;
+  spd: number;
+  inc: number;
+  dist: number;
+  kcal: number;
+}
+
+export interface NativeTelemetryBatch {
+  hr: NativeHrSample[];
+  bike: NativeBikeBucket[];
+}
+
 export interface NativeBackupWriteResult {
   saved: boolean;
   path?: string;
@@ -144,6 +165,11 @@ interface WorkoutServicePlugin {
   clearRest(): Promise<void>;
   setCardio(o: { scheduleJson: string; wavBase64?: string; endWavBase64?: string; warnWavBase64?: string }): Promise<void>;
   clearCardio(): Promise<void>;
+  attachTelemetryTap(): Promise<void>;
+  getNativeTelemetry(o: { sinceMs: number }): Promise<{
+    hr?: [number, number][];
+    bike?: [number, string, number, number, number, number, number, number][];
+  }>;
   canOverlay(): Promise<{ granted: boolean }>;
   requestOverlayPermission(): Promise<void>;
   openAppSettings(): Promise<void>;
@@ -255,6 +281,50 @@ export function onNativeCardioSync(cb: (ev: NativeCardioEvent) => void): () => v
     dead = true;
     if (handle) void handle.remove();
   };
+}
+
+export async function attachNativeTelemetryTap(): Promise<void> {
+  if (!plugin) return;
+  try { await plugin.attachTelemetryTap(); } catch { /* ignore */ }
+}
+
+export async function getNativeTelemetry(sinceMs: number, timeoutMs = 1000): Promise<NativeTelemetryBatch | null> {
+  if (!plugin) return null;
+  try {
+    const raw = await Promise.race([
+      plugin.getNativeTelemetry({ sinceMs }),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
+    ]);
+    if (!raw) return null;
+    const hr: NativeHrSample[] = [];
+    for (const entry of raw.hr ?? []) {
+      if (Array.isArray(entry) && entry.length >= 2) {
+        const at = Number(entry[0]);
+        const val = Number(entry[1]);
+        if (Number.isFinite(at) && Number.isFinite(val) && val > 0) hr.push({ at, hr: val });
+      }
+    }
+    const bike: NativeBikeBucket[] = [];
+    for (const entry of raw.bike ?? []) {
+      if (Array.isArray(entry) && entry.length >= 8) {
+        const devRaw = String(entry[1]);
+        const dev = devRaw === 'spin' || devRaw === 'treadmill' ? devRaw : 'airbike';
+        bike.push({
+          secMs: Number(entry[0]) || 0,
+          dev,
+          w: Number(entry[2]) || 0,
+          cad: Number(entry[3]) || 0,
+          spd: Number(entry[4]) || 0,
+          inc: Number(entry[5]) || 0,
+          dist: Number(entry[6]) || 0,
+          kcal: Number(entry[7]) || 0,
+        });
+      }
+    }
+    return { hr, bike };
+  } catch {
+    return null;
+  }
 }
 
 export async function setKeepScreenOn(on: boolean): Promise<void> {

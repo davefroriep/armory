@@ -1,8 +1,8 @@
 import { audio, buzz } from '../audio/audio';
 import { Emitter } from '../emitter';
-import { hrBeat, hrFresh, live } from '../ble/telemetry';
+import { hrBeat, hrFresh, live, mergeNativeHr } from '../ble/telemetry';
 import { calendar, localDate } from '../intervals/calendar';
-import { isNative, onNativeRestSync, workoutService } from '../native/service';
+import { attachNativeTelemetryTap, getNativeTelemetry, isNative, onNativeRestSync, workoutService } from '../native/service';
 import { getMeta, getSamples, putMeta, replaceSamples } from '../store/db';
 import { getSettings } from '../store/settings';
 import { discard as discardWorkout, syncWorkout } from '../workout/sync';
@@ -53,6 +53,7 @@ class ActiveWorkout {
   private runToken = 0;
   private restSyncOff: (() => void) | null = null;
   private wavCached = false;
+  private drainingNative = false;
   private finishingPromise: Promise<{ session: LiftSession; meta: WorkoutMeta; sync: Promise<WorkoutMeta> } | null> | null = null;
 
   get session(): LiftSession | undefined {
@@ -218,6 +219,9 @@ class ActiveWorkout {
     this.offHrSvc?.();
     document.removeEventListener('visibilitychange', this.onVis);
     this.rec = rec;
+    rec.onGapDetected = (gapStartMs) => {
+      void this.drainNativeTelemetry(gapStartMs - 5000);
+    };
     // Beat-driven so heart rate keeps logging while Android throttles this page's timers in the background.
     this.offRec = rec.attach(() => ({ elapsed: this.elapsedSec(), targetRpm: 0 }));
     this.offHrSvc = hrBeat.on(() => this.pushServiceStatus(2000));
@@ -227,12 +231,29 @@ class ActiveWorkout {
     if (wav) this.wavCached = true;
     const effStart = s.startMs + (s.pausedMs ?? 0);
     void workoutService.start(`Armory Fit · ${s.name}`, 'Lifting…', effStart, wav);
+    void attachNativeTelemetryTap();
     document.addEventListener('visibilitychange', this.onVis);
     this.tick.emit();
   }
 
+  private async drainNativeTelemetry(sinceMs?: number, timeoutMs = 1000): Promise<void> {
+    if (!isNative() || !this.rec || this.drainingNative) return;
+    this.drainingNative = true;
+    try {
+      const batch = await getNativeTelemetry(sinceMs ?? this.rec.meta.startEpochMs, timeoutMs);
+      if (!batch || !this.rec) return;
+      mergeNativeHr(batch.hr);
+      this.rec.applyNativeTelemetry(batch, getSettings().weightKg ?? 88.5);
+    } finally {
+      this.drainingNative = false;
+    }
+  }
+
   private onVis = (): void => {
-    if (!document.hidden && this.session && !isNative()) this.requestLock();
+    if (!document.hidden && this.session) {
+      if (!isNative()) this.requestLock();
+      else void this.drainNativeTelemetry();
+    }
   };
 
   private requestLock(): void {
@@ -371,6 +392,7 @@ class ActiveWorkout {
         rec.meta.startEpochMs = s.startMs;
         if (rec.samples.length > elSec + 1) rec.trimTo(elSec);
         rec.tick(el, 0, s.endMs);
+        await this.drainNativeTelemetry(s.startMs, 900);
         meta = rec.finalize();
         meta.seconds = elSec;
       } else {

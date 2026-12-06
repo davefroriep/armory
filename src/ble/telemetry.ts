@@ -67,6 +67,45 @@ export function pushHr(hr: number, at = Date.now()): void {
   hrBeat.emit();
 }
 
+/** Merge native-buffered Polar H10 beats chronologically into `hrLog` (deduped within 250 ms). */
+export function mergeNativeHr(points: HrPoint[]): number {
+  if (!points.length) return 0;
+  const incoming = points
+    .filter((p) => p.hr > 0 && Number.isFinite(p.at) && p.at > 0)
+    .sort((a, b) => a.at - b.at);
+  if (!incoming.length) return 0;
+
+  let added = 0;
+  const merged: HrPoint[] = [];
+  let i = 0;
+  let j = 0;
+  const pushUnique = (pt: HrPoint, isNativePt: boolean) => {
+    const prev = merged[merged.length - 1];
+    if (prev && Math.abs(pt.at - prev.at) <= 250) return;
+    merged.push(pt);
+    if (isNativePt) added++;
+  };
+  while (i < hrLog.length && j < incoming.length) {
+    if (hrLog[i].at <= incoming[j].at) pushUnique(hrLog[i++], false);
+    else pushUnique(incoming[j++], true);
+  }
+  while (i < hrLog.length) pushUnique(hrLog[i++], false);
+  while (j < incoming.length) pushUnique(incoming[j++], true);
+
+  if (merged.length > HR_LOG_MAX) {
+    merged.splice(0, merged.length - HR_LOG_MAX);
+  }
+  hrLog.length = 0;
+  hrLog.push(...merged);
+
+  const newest = incoming[incoming.length - 1];
+  if (newest && newest.at > live.hrAt) {
+    live.hr = newest.hr;
+    live.hrAt = newest.at;
+  }
+  return added;
+}
+
 /** Heart rate (bpm) from the beat nearest to `atMs`, or 0 when no beat is within `HR_MATCH_MS`. */
 export function hrAtTime(atMs: number): number {
   let lo = 0;

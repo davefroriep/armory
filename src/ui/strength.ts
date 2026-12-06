@@ -1,7 +1,7 @@
 import { LeaveGuard } from './leaveGuard';
-import { hrFresh, live } from '../ble/telemetry';
+import { hrFresh, live, mergeNativeHr } from '../ble/telemetry';
 import { ensureSensors } from '../ble/sources';
-import { isNative, workoutService } from '../native/service';
+import { attachNativeTelemetryTap, getNativeTelemetry, isNative, workoutService } from '../native/service';
 import { bodyProfile, kcalFromSamples } from '../domain/energy';
 import { fmtMiles, fmtPace, paceSecPerMile } from '../domain/gps';
 import { routeFromSamples, routeSvg } from '../domain/route';
@@ -41,6 +41,8 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
   let lock: WakeLockSentinel | null = null;
   let lastSvc = 0;
   let dead = false;
+  let finishing = false;
+  let drainingNative = false;
   let offChips: (() => void) | null = null;
   let offRec: (() => void) | null = null;
   const guard = new LeaveGuard(() => state === 'running' || state === 'paused');
@@ -126,7 +128,7 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     });
     $('#go', root).addEventListener('click', () => (state === 'ready' ? void start() : pause()));
     $('#resume', root).addEventListener('click', resume);
-    $('#finish', root).addEventListener('click', finish);
+    $('#finish', root).addEventListener('click', () => void finish());
     $('#discardRuck', root).addEventListener('click', () => void discardSession());
   };
 
@@ -207,8 +209,25 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     }
   };
 
-  const attachGps = (r: Recorder, g: GpsTracker): void => {
-    r.gpsSource = (now) => g.track.sample(now);
+  const drainNativeTelemetry = async (sinceMs?: number, timeoutMs = 1000): Promise<void> => {
+    if (!isNative() || !rec || drainingNative) return;
+    drainingNative = true;
+    try {
+      const batch = await getNativeTelemetry(sinceMs ?? rec.meta.startEpochMs, timeoutMs);
+      if (!batch || dead || !rec) return;
+      mergeNativeHr(batch.hr);
+      rec.applyNativeTelemetry(batch, getSettings().weightKg ?? 88.5);
+    } finally {
+      drainingNative = false;
+    }
+  };
+
+  const attachRecorder = (r: Recorder): void => {
+    offRec?.();
+    r.onGapDetected = (gapStartMs) => {
+      void drainNativeTelemetry(gapStartMs - 5000);
+    };
+    offRec = r.attach(() => (state === 'running' ? { elapsed: elapsed(), targetRpm: 0 } : null));
   };
   const start = async (): Promise<void> => {
     if (starting || state !== 'ready') return;
@@ -229,18 +248,18 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
       const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
       const title = sessionTitle();
       rec = new Recorder(id, 'strength', 'ruck', title, null, getSettings().hrMax, undefined, planSlot);
-      if (gps) attachGps(rec, gps);
+      if (gps) rec.gpsSource = (now) => gps!.track.sample(now);
       rec.meta.notes = [tgt.packLb > 0 ? `Pack weight: ${tgt.packLb} lb` : '', tgt.mode === 'indoor' ? 'Indoor' : 'Outdoor', tgt.miles ? `Target ${tgt.miles} mi` : ''].filter(Boolean).join(' · ');
       const card = root.querySelector<HTMLElement>('#tgtCard');
       if (card) card.hidden = true;
       state = 'running';
-      offRec?.();
-      offRec = rec.attach(() => (state === 'running' ? { elapsed: elapsed(), targetRpm: 0 } : null));
+      attachRecorder(rec);
       guard.arm();
       t0 = Date.now();
       accMs = 0;
       if (!isNative()) void navigator.wakeLock?.request('screen').then((l) => { lock = l; }).catch(() => {});
       void workoutService.start(`Armory Fit · ${title}`, gps ? 'Logging heart rate + GPS…' : 'Logging heart rate…');
+      void attachNativeTelemetryTap();
       paintLive();
     } finally {
       starting = false;
@@ -258,6 +277,8 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     $('#pauseModal', root).hidden = true;
     t0 = Date.now();
     state = 'running';
+    void workoutService.start(`Armory Fit · ${sessionTitle()}`, gps ? 'Logging heart rate + GPS…' : 'Logging heart rate…');
+    void attachNativeTelemetryTap();
   };
   const discardSession = async () => {
     if (!(await confirmSheet('Discard workout?', 'Everything recorded so far is lost.', 'Discard', true))) return;
@@ -280,9 +301,13 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     allowNextRoute();
     location.hash = '#/';
   };
-  const finish = () => {
+  const finish = async () => {
+    if (finishing) return;
+    finishing = true;
     if (state === 'running') accMs += Date.now() - t0;
     rec?.tick(elapsed(), 0);
+    await drainNativeTelemetry(rec?.meta.startEpochMs, 900);
+    if (dead) return;
     offRec?.();
     offRec = null;
     state = 'summary';
@@ -346,13 +371,13 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     if (outdoorResume) {
       gps = new GpsTracker();
       gps.seed(samples.length ? samples[samples.length - 1].dist : 0);
-      attachGps(rec, gps);
+      rec.gpsSource = (now) => gps!.track.sample(now);
       void gps.start();
     }
     accMs = samples.length * 1000;
     t0 = Date.now();
     state = 'paused';
-    offRec = rec.attach(() => (state === 'running' ? { elapsed: elapsed(), targetRpm: 0 } : null));
+    attachRecorder(rec);
     guard.arm();
     $('#pauseSub', root).textContent = `${hms(samples.length)} recovered · ready to resume`;
     $('#pauseModal', root).hidden = false;
@@ -360,10 +385,17 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
   })();
   timer = setInterval(paintLive, 250);
 
+  const onVis = () => {
+    if (!document.hidden && (state === 'running' || state === 'paused')) {
+      void drainNativeTelemetry();
+    }
+  };
+  document.addEventListener('visibilitychange', onVis);
   const unload = (e: BeforeUnloadEvent) => { if (state === 'running' || state === 'paused') e.preventDefault(); };
   window.addEventListener('beforeunload', unload);
   return () => {
     dead = true;
+    document.removeEventListener('visibilitychange', onVis);
     void gps?.stop();
     if (timer) clearInterval(timer);
     offRec?.();

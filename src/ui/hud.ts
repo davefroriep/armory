@@ -1,4 +1,4 @@
-import { bikeFrame, bikeFresh, hrBeat, hrFresh, live } from '../ble/telemetry';
+import { bikeFrame, bikeFresh, hrBeat, hrFresh, live, mergeNativeHr } from '../ble/telemetry';
 import { spinLink } from '../ble/devices';
 import { bikeStatusNote, ensureSensors } from '../ble/sources';
 import { audio, buzz } from '../audio/audio';
@@ -19,7 +19,9 @@ import {
 import { FTP_LINE_H, profileBar } from '../domain/profile';
 import { WindowAvg } from '../domain/smooth';
 import { calendar } from '../intervals/calendar';
-import { isNative, onNativeCardioSync, setKeepScreenOn, workoutService } from '../native/service';
+import {
+  attachNativeTelemetryTap, getNativeTelemetry, isNative, onNativeCardioSync, setKeepScreenOn, workoutService,
+} from '../native/service';
 import { getSettings, updateSettings } from '../store/settings';
 import { getMeta, getSamples, putMeta } from '../store/db';
 import { discard } from '../workout/sync';
@@ -87,6 +89,8 @@ class Hud {
   private lastChirp = 0;
   private lastSvc = 0;
   private completeShown = false;
+  private finishing = false;
+  private drainingNative = false;
   private dead = false;
   private view: 'hud' | 'summary' = 'hud';
   private cadAvg = new WindowAvg(SMOOTH_MS);
@@ -157,7 +161,10 @@ class Hud {
     const offBgBike = bikeFrame.on(bgTick);
     this.offBgDrive = () => { offBgHr(); offBgBike(); };
     const vis = () => {
-      if (!document.hidden && this.active) void this.acquireLock();
+      if (!document.hidden && this.active) {
+        void this.acquireLock();
+        void this.drainNativeTelemetry();
+      }
     };
     const unload = (e: BeforeUnloadEvent) => { if (this.active) e.preventDefault(); };
     this.offCardioSync = onNativeCardioSync((ev) => {
@@ -397,9 +404,9 @@ class Hud {
     });
     on('go', () => (this.engine.state === 'ready' ? this.start() : this.pause()));
     on('resume', () => this.resume());
-    on('finish', () => this.finish());
+    on('finish', () => void this.finish());
     on('discardHud', () => void this.discardActive());
-    on('doneFinish', () => this.finish());
+    on('doneFinish', () => void this.finish());
     on('doneKeep', () => {
       this.el.doneModal.hidden = true;
       this.engine.resume(Date.now());
@@ -467,6 +474,11 @@ class Hud {
   private attachRecorderSensors(): void {
     this.offFrame?.();
     this.offRec?.();
+    if (this.rec) {
+      this.rec.onGapDetected = (gapStartMs) => {
+        void this.drainNativeTelemetry(gapStartMs - 5000);
+      };
+    }
     this.offFrame = bikeFrame.on(() => { if (this.engine.state === 'running') this.rec?.onFrame(); });
     this.offRec = this.rec!.attach(() => {
       if (this.engine.state !== 'running') return null;
@@ -474,6 +486,19 @@ class Hud {
       const seg = this.engine.locate(now).seg;
       return { elapsed: this.engine.elapsed(now), targetRpm: seg?.rpm ?? (this.p.segments.length === 0 ? this.p.paceRpm ?? 0 : 0) };
     });
+  }
+
+  private async drainNativeTelemetry(sinceMs?: number, timeoutMs = 1000): Promise<void> {
+    if (!isNative() || this.guest || !this.rec || this.drainingNative) return;
+    this.drainingNative = true;
+    try {
+      const batch = await getNativeTelemetry(sinceMs ?? this.rec.meta.startEpochMs, timeoutMs);
+      if (!batch || this.dead || !this.rec) return;
+      mergeNativeHr(batch.hr);
+      this.rec.applyNativeTelemetry(batch, getSettings().weightKg ?? 88.5);
+    } finally {
+      this.drainingNative = false;
+    }
   }
 
   private adjustManualLevel(delta: number): void {
@@ -612,6 +637,7 @@ class Hud {
     this.nativeHandledComplete = false;
     void this.acquireLock();
     void workoutService.start(this.guest ? `Guest · ${this.p.name}` : `Armory Fit · ${this.p.name}`, 'Starting…');
+    void attachNativeTelemetryTap();
     this.syncNativeCardio(true, now);
     this.el.go.textContent = 'PAUSE';
     this.el.go.classList.add('pause');
@@ -637,14 +663,19 @@ class Hud {
     this.engine.resume(now);
     void this.acquireLock();
     void workoutService.start(`Armory Fit · ${this.p.name}`, 'Resumed…');
+    void attachNativeTelemetryTap();
     this.syncNativeCardio(true, now);
   }
 
-  private finish(): void {
+  private async finish(): Promise<void> {
+    if (this.finishing) return;
+    this.finishing = true;
     const now = Date.now();
     this.engine.finish(now);
     this.guard.disarm();
     if (this.rec) this.rec.tick(this.engine.elapsed(now), 0);
+    await this.drainNativeTelemetry(this.rec?.meta.startEpochMs, 900);
+    if (this.dead) return;
     this.offRec?.();
     this.offRec = null;
     audio.setMetronome(false, null);

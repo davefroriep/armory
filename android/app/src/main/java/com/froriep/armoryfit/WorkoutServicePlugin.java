@@ -329,6 +329,19 @@ public class WorkoutServicePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void attachTelemetryTap(PluginCall call) {
+        NativeTelemetryTap.attachAll();
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void getNativeTelemetry(PluginCall call) {
+        NativeTelemetryTap.attachAll();
+        long sinceMs = call.getDouble("sinceMs", 0.0).longValue();
+        call.resolve(NativeTelemetryTap.drainSince(sinceMs));
+    }
+
+    @PluginMethod
     public void canOverlay(PluginCall call) {
         JSObject ret = new JSObject();
         ret.put("granted", RestOverlay.canDraw(getContext()));
