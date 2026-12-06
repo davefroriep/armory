@@ -24,6 +24,7 @@ Outputs (models/ — individual pre-oriented component STEP files ONLY):
 import json
 import math
 import os
+import sys
 from dataclasses import dataclass
 
 from build123d import (
@@ -659,11 +660,69 @@ def run_mock_hardware_collision_tests(cfg: DockConfig, base, cap_printable, geom
           f"Phone(R17)=0.000000 mm^3, AINOPE (-X/+X)=0.000000 mm^3.")
 
 
+def build_airbike_profile_test():
+    """
+    Build a 1-piece 5.00 mm thick side-printed AirBike cross-section fit gauge
+    (Z_print in [0.00, 5.00 mm]) verifying:
+      - Flat LCD back (X=0.00)
+      - Sloped bottom wedge (Y=3.65 at X=0 -> Y=0.00 at X=10.00)
+      - Tapered front wall (X=10.00 at Y=0 -> X=13.00 at Y=10.30)
+      - Low-profile zero-lift USB-C barrel (O8.10 at X=7.50, Y=9.00) + 6.10 mm neck slot
+      - Landing shelf top at Y=15.60 mm
+    """
+    thickness = 5.00
+    profile_pts = [
+        (0.00, 3.65),
+        (10.00, 0.00),
+        (13.00, 10.30),
+        (13.00, 15.60),
+        (0.00, 15.60),
+    ]
+    with BuildPart() as gauge:
+        with BuildSketch(Plane.XY):
+            Polygon(profile_pts, align=None)
+        extrude(amount=thickness)
+
+    barrel_hole = Cylinder(
+        radius=0.5 * BARREL_PKT_D, height=thickness + 1.0,
+        align=(Align.CENTER, Align.CENTER, Align.MIN),
+    ).translate((PORT_Y_FROM_BACK, 9.00, -0.5))
+
+    neck_slot = Box(
+        NECK_SLOT_D, 15.60 - 9.00 + 0.8, thickness + 1.0,
+        align=(Align.CENTER, Align.MIN, Align.MIN),
+    ).translate((PORT_Y_FROM_BACK, 9.00, -0.5))
+
+    part = gauge.part - barrel_hole - neck_slot
+
+    # Deboss "10-13" 0.30 mm deep on top face Z_print=5.00 in solid lower-left wedge
+    with BuildPart() as lbl:
+        with BuildSketch(Plane.XY.offset(thickness - 0.30)):
+            with Locations([(3.40, 4.20)]):
+                Text("10-13", font_size=2.0, align=(Align.CENTER, Align.CENTER))
+        extrude(amount=0.40)
+    part = part - lbl.part
+    return part
+
+
 def main():
     script_dir = os.path.dirname(os.path.abspath(__file__))
     project_dir = os.path.dirname(script_dir)
     models_dir = os.path.join(project_dir, "models")
     os.makedirs(models_dir, exist_ok=True)
+
+    if "--profile-test" in sys.argv:
+        part = build_airbike_profile_test()
+        out_step = os.path.join(models_dir, "airbike_profile_test_5mm.step")
+        export_step(part, out_step)
+        bb = part.bounding_box()
+        print(
+            f"Exported AirBike 5mm profile gauge: {out_step}\n"
+            f"  BBox: X=[{bb.min.X:.2f}, {bb.max.X:.2f}] ({bb.max.X - bb.min.X:.2f} mm), "
+            f"Y=[{bb.min.Y:.2f}, {bb.max.Y:.2f}] ({bb.max.Y - bb.min.Y:.2f} mm), "
+            f"Z=[{bb.min.Z:.2f}, {bb.max.Z:.2f}] ({bb.max.Z - bb.min.Z:.2f} mm)"
+        )
+        return
 
     scratch_dir = os.environ.get(
         "DOCK_SCRATCH_DIR",
