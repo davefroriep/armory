@@ -43,11 +43,9 @@ Ultra-low-profile, **left-side (`-X`) wire exit** **PETG Drop-In USB-C Phone Doc
 
 ## 3. Flash Studio Production Print Settings (Adventurer 5M Pro)
 
-- **Material:** **PETG** (mandatory for `7.55 mm` U-channel snap flexibility, `1.50 mm` cantilever tabs, and gym sweat/heat durability; do not use brittle PLA).
-- **Orientation:** Import `.step` directly — all 3 parts already rest flat at `Z = 0.00 mm` (`AIRBIKE v1.2` flat on LCD back, `T101 BASE v1.3` flat on back, `T101 v1.3` Cap flat on front face).
-- **Quality & Strength:** `0.20 mm` layer height (`0.40 mm` nozzle), **4 wall loops**, **5 top / 5 bottom shell layers**, **25% Gyroid infill**, **Wall generator: Arachne** (recommended so `1.00 mm` floor & thin lips print cleanly).
-- **Supports & Adhesion:** **Supports: OFF (0% supports)**, **Brim: OFF** (all parts include built-in `Z = 0` anti-elephant-foot chamfers), **Seam position: Aligned or Back** (keeps the inside wing guide rails smooth).
-- **Speed / Cooling:** Standard Flash Studio Generic PETG profile (`245–250 °C` nozzle, `75–80 °C` textured PEI bed, part fan `30–40%` max for strong layer adhesion across the `Z`-axis snap tabs).
+- **Filament Preset:** `PETG - Anti-Stringing`
+- **Process Preset:** `PETG - Strength 0.20mm` (no new preset needed — already uses Arachne, 6 walls, 50% gyroid, 5 top/bottom layers, slow walls for snap strength, and 0% supports)
+- **Orientation:** Import `.step` directly — all 3 parts (`airbike_dock_v1_2.step`, `t101_dock_v1_3_base.step`, `t101_dock_v1_3_cap.step`) already sit flat at `Z = 0.00 mm` with zero supports needed.
 
 ---
 
