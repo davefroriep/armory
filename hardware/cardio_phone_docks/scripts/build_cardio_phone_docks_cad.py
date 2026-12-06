@@ -662,21 +662,23 @@ def run_mock_hardware_collision_tests(cfg: DockConfig, base, cap_printable, geom
 
 def build_airbike_profile_test():
     """
-    Build a 1-piece 5.00 mm thick side-printed AirBike cross-section fit gauge
-    (Z_print in [0.00, 5.00 mm]) verifying:
+    Build a 1-piece 5.00 mm thick side-printed AirBike ultra-low-profile cross-section
+    fit gauge (Z_print in [0.00, 5.00 mm]) verifying:
       - Flat LCD back (X=0.00)
       - Sloped bottom wedge (Y=3.65 at X=0 -> Y=0.00 at X=10.00)
       - Tapered front wall (X=10.00 at Y=0 -> X=13.00 at Y=10.30)
-      - Low-profile zero-lift USB-C barrel (O8.10 at X=7.50, Y=9.00) + 6.10 mm neck slot
-      - Landing shelf top at Y=15.60 mm
+      - Ultra-low-profile USB-C barrel (O8.10 at X=7.50, Y=8.00) + 6.10 mm neck slot
+      - Landing shelf top at Y=14.65 mm (10.55 mm lower than v1.1)
     """
     thickness = 5.00
+    y_barrel_ctr = 8.00
+    y_shelf_top = y_barrel_ctr + 0.5 * BARREL_PKT_D + SHELF_T  # 14.65 mm
     profile_pts = [
         (0.00, 3.65),
         (10.00, 0.00),
         (13.00, 10.30),
-        (13.00, 15.60),
-        (0.00, 15.60),
+        (13.00, y_shelf_top),
+        (0.00, y_shelf_top),
     ]
     with BuildPart() as gauge:
         with BuildSketch(Plane.XY):
@@ -686,20 +688,68 @@ def build_airbike_profile_test():
     barrel_hole = Cylinder(
         radius=0.5 * BARREL_PKT_D, height=thickness + 1.0,
         align=(Align.CENTER, Align.CENTER, Align.MIN),
-    ).translate((PORT_Y_FROM_BACK, 9.00, -0.5))
+    ).translate((PORT_Y_FROM_BACK, y_barrel_ctr, -0.5))
 
     neck_slot = Box(
-        NECK_SLOT_D, 15.60 - 9.00 + 0.8, thickness + 1.0,
+        NECK_SLOT_D, y_shelf_top - y_barrel_ctr + 0.8, thickness + 1.0,
         align=(Align.CENTER, Align.MIN, Align.MIN),
-    ).translate((PORT_Y_FROM_BACK, 9.00, -0.5))
+    ).translate((PORT_Y_FROM_BACK, y_barrel_ctr, -0.5))
 
     part = gauge.part - barrel_hole - neck_slot
 
     # Deboss "10-13" 0.30 mm deep on top face Z_print=5.00 in solid lower-left wedge
     with BuildPart() as lbl:
         with BuildSketch(Plane.XY.offset(thickness - 0.30)):
-            with Locations([(3.40, 4.20)]):
-                Text("10-13", font_size=2.0, align=(Align.CENTER, Align.CENTER))
+            with Locations([(2.80, 3.80)]):
+                Text("10-13", font_size=1.8, align=(Align.CENTER, Align.CENTER))
+        extrude(amount=0.40)
+    part = part - lbl.part
+    return part
+
+
+def build_t101_profile_test():
+    """
+    Build a 1-piece 5.00 mm thick side-printed Horizon T101 ultra-low-profile
+    cross-section fit gauge (Z_print in [0.00, 5.00 mm]) verifying:
+      - Open-back 15.00 mm pocket depth (X in [0.00, 15.00])
+      - 1.00 mm bottom floor under O8.10 barrel (Y_barrel_ctr = 5.05 mm)
+      - 2.60 mm landing shelf (Y_shelf_top = 11.70 mm, only 4.60 mm above 7.10 mm lip)
+      - 8.50 mm front catch lip (X in [13.32, 15.00], Y in [11.70, 20.20])
+    """
+    thickness = 5.00
+    y_barrel_ctr = 1.00 + 0.5 * BARREL_PKT_D                     # 5.05 mm
+    y_shelf_top = y_barrel_ctr + 0.5 * BARREL_PKT_D + SHELF_T    # 11.70 mm
+    y_lip_top = y_shelf_top + 8.50                               # 20.20 mm
+    profile_pts = [
+        (0.00, 0.00),
+        (15.00, 0.00),
+        (15.00, y_lip_top),
+        (13.32, y_lip_top),
+        (13.32, y_shelf_top),
+        (0.00, y_shelf_top),
+    ]
+    with BuildPart() as gauge:
+        with BuildSketch(Plane.XY):
+            Polygon(profile_pts, align=None)
+        extrude(amount=thickness)
+
+    barrel_hole = Cylinder(
+        radius=0.5 * BARREL_PKT_D, height=thickness + 1.0,
+        align=(Align.CENTER, Align.CENTER, Align.MIN),
+    ).translate((PORT_Y_FROM_BACK, y_barrel_ctr, -0.5))
+
+    neck_slot = Box(
+        NECK_SLOT_D, y_shelf_top - y_barrel_ctr + 0.8, thickness + 1.0,
+        align=(Align.CENTER, Align.MIN, Align.MIN),
+    ).translate((PORT_Y_FROM_BACK, y_barrel_ctr, -0.5))
+
+    part = gauge.part - barrel_hole - neck_slot
+
+    # Deboss "T101" 0.30 mm deep on top face Z_print=5.00 in solid 3.45 mm rear wall
+    with BuildPart() as lbl:
+        with BuildSketch(Plane.XY.offset(thickness - 0.30)):
+            with Locations([(1.75, 5.85)]):
+                Text("T101", font_size=1.9, rotation=90, align=(Align.CENTER, Align.CENTER))
         extrude(amount=0.40)
     part = part - lbl.part
     return part
@@ -712,16 +762,20 @@ def main():
     os.makedirs(models_dir, exist_ok=True)
 
     if "--profile-test" in sys.argv:
-        part = build_airbike_profile_test()
-        out_step = os.path.join(models_dir, "airbike_profile_test_5mm.step")
-        export_step(part, out_step)
-        bb = part.bounding_box()
-        print(
-            f"Exported AirBike 5mm profile gauge: {out_step}\n"
-            f"  BBox: X=[{bb.min.X:.2f}, {bb.max.X:.2f}] ({bb.max.X - bb.min.X:.2f} mm), "
-            f"Y=[{bb.min.Y:.2f}, {bb.max.Y:.2f}] ({bb.max.Y - bb.min.Y:.2f} mm), "
-            f"Z=[{bb.min.Z:.2f}, {bb.max.Z:.2f}] ({bb.max.Z - bb.min.Z:.2f} mm)"
-        )
+        for fname, builder in (
+            ("airbike_profile_test_5mm.step", build_airbike_profile_test),
+            ("t101_profile_test_5mm.step", build_t101_profile_test),
+        ):
+            part = builder()
+            out_step = os.path.join(models_dir, fname)
+            export_step(part, out_step)
+            bb = part.bounding_box()
+            print(
+                f"Exported 5mm profile gauge: {out_step}\n"
+                f"  BBox: X=[{bb.min.X:.2f}, {bb.max.X:.2f}] ({bb.max.X - bb.min.X:.2f} mm), "
+                f"Y=[{bb.min.Y:.2f}, {bb.max.Y:.2f}] ({bb.max.Y - bb.min.Y:.2f} mm), "
+                f"Z=[{bb.min.Z:.2f}, {bb.max.Z:.2f}] ({bb.max.Z - bb.min.Z:.2f} mm)"
+            )
         return
 
     scratch_dir = os.environ.get(
