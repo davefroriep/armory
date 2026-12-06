@@ -1,14 +1,14 @@
 """
 build_cardio_phone_docks_cad.py
 Parametric build123d CAD Generator for Dave Froriep's Production Cardio Drop-In USB-C Phone Docks.
-Target Phone: Google Pixel 10 Pro XL in Spigen Tough Armor MagFit Case (+1.0 mm width on T101 for wife's phone).
+Target Phone: Google Pixel 10 Pro XL in Spigen Tough Armor MagFit Case (+2.0 mm width & R8.5 mm corners on T101 for Jenna's case).
 Target Cable: AINOPE 240W Right-Angle USB-C (left-side -X exit ONLY; +X right side 100% solid PETG).
 Target Printer: Flashforge Adventurer 5M Pro (PETG, Flash Studio, 100% support-free Z=0).
 
 Production Outputs (models/ — individual pre-oriented component STEP files ONLY):
   - airbike_dock_v1_2.step       (1-piece monolithic open-front snap-in U-channel, 2 mm heel trim, Y_shelf=15.15 mm)
-  - t101_dock_v1_3_base.step     (2-piece open-back 14.50 mm pocket, 1.00 mm floor, Y_shelf=11.70 mm, 84.44 mm span)
-  - t101_dock_v1_3_cap.step      (Matching 3x DRC 10 snap-fit Cap + left-end registration pocket + 8.50 mm corner catch lips)
+  - t101_dock_v1_4_base.step     (2-piece open-back 14.50 mm pocket, 1.00 mm floor, Y_shelf=11.70 mm, 86.44 mm span, R=8.50 mm)
+  - t101_dock_v1_4_cap.step      (Matching 3x DRC 10 snap-fit Cap + left-end registration pocket + 8.50 mm corner catch lips)
 """
 
 import json
@@ -90,17 +90,18 @@ ELEPHANT_CHAMFER = 0.60       # 45 deg anti-elephant-foot Z=0 perimeter chamfer
 class T101Config:
     name: str = "Horizon T101 Treadmill"
     slug: str = "t101_dock"
-    rev: str = "v1.3"
-    label_cap: str = "T101 v1.3"
-    label_base: str = "T101 BASE v1.3"
-    wing_inner_w: float = 84.44     # +1.00 mm wider than AirBike (83.44 -> 84.44) for wife's phone
+    rev: str = "v1.4"
+    label_cap: str = "T101 v1.4"
+    label_base: str = "T101 BASE v1.4"
+    wing_inner_w: float = 86.44     # +2.00 mm wider than v1.3 (84.44 -> 86.44) for Jenna's case
+    corner_r: float = 8.50          # Half of 17.00 mm corner radius for Jenna's case
     z_wing_front: float = 13.15     # PHONE_D (13.07) + 0.08 mm snug lip backing
     z_split: float = 8.80
     z_total: float = 14.50          # -0.50 mm slimmer than v1.2 (2.41 mm clear in 16.91 mm trough)
     y_barrel_bot: float = 1.00      # 1.00 mm ultra-low bottom floor -> Y_shelf = 11.70 mm
     tongue_h: float = 3.20          # Tongues Z in [8.80, 12.00], backing = 2.50 mm
     catch_lip_h: float = 8.50       # Corner catch lips Y in [11.70, 20.20], Z in [13.15, 14.50]
-    catch_lip_w: float = 14.20      # Backs R=17 Cap gusset |X| in [31.25, 45.45], 62.5 mm center open
+    catch_lip_w: float = 12.20      # Backs 100% of R=8.50 Cap gusset |X| in [34.25, 46.45], 68.5 mm center open
 
 
 @dataclass(frozen=True)
@@ -110,6 +111,7 @@ class AirBikeConfig:
     rev: str = "v1.2"
     label_back: str = "AIRBIKE v1.2"
     wing_inner_w: float = 83.44     # Tighter pocket for Dave's Spigen Pixel 10 Pro XL
+    corner_r: float = 17.00         # 17.00 mm concave bottom inner corner radius
     z_total: float = 13.00          # Pod top Z depth
     z_front_bot: float = 10.00      # Pocket bottom front Z depth
     y_floor_z0: float = 5.65        # 2.00 mm trimmed from heel (3.65 + 2.00 = 5.65 mm at Z=0)
@@ -192,9 +194,9 @@ def _groove_profile_yz(y_skirt_inner, direction, z_split, tongue_h, cap_y_outer)
     ]
 
 
-def _build_corner_gusset(half_inner, half_w, y_shelf_top, z_min, z_max, y_top_limit, x_inner_clip=None):
-    """Build left & right R=17.00 mm concave bottom inner corner gussets."""
-    r = BOTTOM_CORNER_R
+def _build_corner_gusset(half_inner, half_w, y_shelf_top, z_min, z_max, y_top_limit, x_inner_clip=None, corner_r=BOTTOM_CORNER_R):
+    """Build left & right concave bottom inner corner gussets."""
+    r = corner_r
     x_start = half_inner - r
     if x_inner_clip is not None:
         x_start = max(x_start, x_inner_clip)
@@ -238,28 +240,26 @@ def _apply_safe_z0_chamfer(part_ref, length=ELEPHANT_CHAMFER):
 
 
 # ==============================================================================
-# 2. HORIZON T101 TREADMILL v1.3 (2-Piece Open-Back 14.50 mm Left-Exit Dock)
+# 2. HORIZON T101 TREADMILL v1.4 (2-Piece Open-Back 14.50 mm Left-Exit Dock)
 # ==============================================================================
-def build_t101_v1_3(cfg: T101Config):
-    half_inner = 0.5 * cfg.wing_inner_w       # 42.22 mm
-    half_w = half_inner + WING_THICK          # 45.45 mm
-    total_w = 2.0 * half_w                    # 90.90 mm
-    boot_zone_left = -(half_w - EXIT_END_LEN) # -40.45 mm
+def build_t101_v1_4(cfg: T101Config):
+    half_inner = 0.5 * cfg.wing_inner_w       # 43.22 mm
+    half_w = half_inner + WING_THICK          # 46.45 mm
+    total_w = 2.0 * half_w                    # 92.90 mm
+    boot_zone_left = -(half_w - EXIT_END_LEN) # -41.45 mm
 
     z_port = PORT_Y_FROM_BACK                 # 7.50 mm (open back: Z=0 is console face)
-    y_barrel_top = cfg.y_barrel_bot + BARREL_PKT_H  # 9.00 mm
-    y_barrel_ctr = 0.5 * (cfg.y_barrel_bot + y_barrel_top)  # 5.00? Wait: 1.00 + 4.05 = 5.05 mm
     # Match exact 1.00 mm floor below O8.10 barrel
     y_barrel_ctr = cfg.y_barrel_bot + 0.5 * BARREL_PKT_D  # 5.05 mm
     y_shelf_top = y_barrel_ctr + 0.5 * BARREL_PKT_D + SHELF_T  # 11.70 mm
     y_cap_top = y_shelf_top + cfg.catch_lip_h                  # 20.20 mm
 
-    # Upper snaps (+Y) at X = -36.0 and +36.0 inside R=17 corner gusset
-    up_y_groove = y_shelf_top - 0.05          # 11.65
-    up_y_barb_tip = up_y_groove - 0.10        # 11.55
-    up_y_latch_face = up_y_barb_tip - BARB_PROUD  # 11.00
-    up_y_skirt_inner = up_y_latch_face + RADIAL_GAP  # 11.10
-    up_y_tongue_root = up_y_latch_face - TONGUE_T    # 9.50 (clear above O7.60 crown 8.85!)
+    # Upper snaps (+Y) at X = -41.50 and +41.50 inside R=8.50 corner gusset
+    up_tab_w = 6.40
+    up_y_tongue_root = 8.85                   # Clear above O7.60 boot channel crown (8.85 mm)
+    up_y_latch_face = up_y_tongue_root + TONGUE_T    # 10.35 mm
+    up_y_barb_tip = up_y_latch_face + BARB_PROUD     # 10.90 mm
+    up_y_skirt_inner = up_y_latch_face + RADIAL_GAP  # 10.45 mm
 
     # Lower-Right snap (-Y) at X = +28.0 (10.0 mm wide, in 100% solid right side!)
     lo_y_groove = 1.35
@@ -297,28 +297,30 @@ def build_t101_v1_3(cfg: T101Config):
         + _extrude_yz_profile_x(wing_hi_yz, half_inner, half_w)
     )
 
-    # R=17.00 mm corner gussets on Base
+    # R=8.50 mm corner gussets on Base
     base_gussets = _build_corner_gusset(
-        half_inner, half_w, y_shelf_top, 0.0, cfg.z_split, y_shelf_top + BOTTOM_CORNER_R
+        half_inner, half_w, y_shelf_top, 0.0, cfg.z_split, y_shelf_top + cfg.corner_r, corner_r=cfg.corner_r
     )
-    x_lip_edge = half_w - cfg.catch_lip_w  # 31.25 mm
-    inboard_g = _build_corner_gusset(
-        half_inner, half_w, y_shelf_top, cfg.z_split, cfg.z_wing_front, y_shelf_top + BOTTOM_CORNER_R
-    )
-    keep_mask = Box(
-        2.0 * x_lip_edge, BOTTOM_CORNER_R + 2.0, cfg.z_wing_front - cfg.z_split + 2.0,
-        align=(Align.CENTER, Align.MIN, Align.MIN),
-    ).translate((0.0, y_shelf_top - 1.0, cfg.z_split - 1.0))
-    base_gussets = base_gussets + inboard_g.intersect(keep_mask)
+    x_lip_edge = half_w - cfg.catch_lip_w  # 34.25 mm
+    if x_lip_edge > (half_inner - cfg.corner_r) + 1e-3:
+        inboard_g = _build_corner_gusset(
+            half_inner, half_w, y_shelf_top, cfg.z_split, cfg.z_wing_front, y_shelf_top + cfg.corner_r, corner_r=cfg.corner_r
+        )
+        keep_mask = Box(
+            2.0 * x_lip_edge, cfg.corner_r + 2.0, cfg.z_wing_front - cfg.z_split + 2.0,
+            align=(Align.CENTER, Align.MIN, Align.MIN),
+        ).translate((0.0, y_shelf_top - 1.0, cfg.z_split - 1.0))
+        base_gussets = base_gussets + inboard_g.intersect(keep_mask)
 
-    hi_g = _build_corner_gusset(
-        half_inner, half_w, y_shelf_top, cfg.z_split, cfg.z_wing_front, y_shelf_top + BOTTOM_CORNER_R
-    )
-    above_cap_mask = Box(
-        total_w + 2.0, BOTTOM_CORNER_R + 2.0, cfg.z_wing_front - cfg.z_split + 2.0,
-        align=(Align.CENTER, Align.MIN, Align.MIN),
-    ).translate((0.0, y_cap_top, cfg.z_split - 1.0))
-    base_gussets = base_gussets + hi_g.intersect(above_cap_mask)
+    if (y_shelf_top + cfg.corner_r) > y_cap_top + 1e-3:
+        hi_g = _build_corner_gusset(
+            half_inner, half_w, y_shelf_top, cfg.z_split, cfg.z_wing_front, y_shelf_top + cfg.corner_r, corner_r=cfg.corner_r
+        )
+        above_cap_mask = Box(
+            total_w + 2.0, cfg.corner_r + 2.0, cfg.z_wing_front - cfg.z_split + 2.0,
+            align=(Align.CENTER, Align.MIN, Align.MIN),
+        ).translate((0.0, y_cap_top, cfg.z_split - 1.0))
+        base_gussets = base_gussets + hi_g.intersect(above_cap_mask)
     wings = wings + base_gussets
 
     # 2.0 x 45 deg top inner lead-in bevels on wings
@@ -341,9 +343,9 @@ def build_t101_v1_3(cfg: T101Config):
     z_barb_mid = cfg.z_split + cfg.tongue_h - BARB_TIP_MARGIN - 0.5 * BARB_CREST
     z_lip_probe = cfg.z_split + 0.55
 
-    for cx in (-36.00, 36.00):
-        x0 = cx - 0.5 * SNAP_TAB_W
-        x1 = cx + 0.5 * SNAP_TAB_W
+    for cx in (-41.50, 41.50):
+        x0 = cx - 0.5 * up_tab_w
+        x1 = cx + 0.5 * up_tab_w
         up_pts = _snap_profile_yz(up_y_tongue_root, up_y_latch_face, +1, cfg.z_split, cfg.tongue_h)
         base = base + _extrude_yz_profile_x(up_pts, x0, x1)
         for rx0, rx1 in ((x0 - SNAP_RELIEF_W, x0), (x1, x1 + SNAP_RELIEF_W)):
@@ -353,7 +355,7 @@ def build_t101_v1_3(cfg: T101Config):
             )
             base = base - up_slot
         snap_meta.append({
-            "name": f"Upper_X{int(cx)}",
+            "name": f"Upper_X{cx:g}",
             "tongue_h": cfg.tongue_h,
             "net_interference_mm": round(BARB_PROUD - RADIAL_GAP, 3),
             "bead_peak_pt": [round(cx, 3), round(up_y_barb_tip - 0.06, 3), round(z_barb_mid, 3)],
@@ -379,7 +381,7 @@ def build_t101_v1_3(cfg: T101Config):
         "lid_lip_pt": [round(lr_cx, 3), round(lo_y_barb_tip + 0.04, 3), round(z_lip_probe, 3)],
     })
 
-    # Left-end lower registration step (non-barbed locating pin under exit collar, X in [-45.45, -40.95])
+    # Left-end lower registration step (non-barbed locating pin under exit collar, X in [-46.45, -41.95])
     reg_x0, reg_x1 = -half_w, boot_zone_left - 0.50
     reg_pin = Box(reg_x1 - reg_x0, 1.10, 2.40, align=(Align.MIN, Align.MIN, Align.MIN)).translate(
         (reg_x0, 0.90, cfg.z_split - 0.10)
@@ -396,11 +398,12 @@ def build_t101_v1_3(cfg: T101Config):
     cap_mated = _extrude_yz_profile_x(cap_yz, -half_w, half_w)
 
     cap_gusset = _build_corner_gusset(
-        half_inner, half_w, y_shelf_top, cfg.z_split, cfg.z_wing_front, y_cap_top, x_inner_clip=x_lip_edge
+        half_inner, half_w, y_shelf_top, cfg.z_split, cfg.z_wing_front, y_cap_top,
+        x_inner_clip=x_lip_edge, corner_r=cfg.corner_r,
     )
     cap_mated = cap_mated + cap_gusset
 
-    # Front Corner Catch Lips (|X| in [31.25, 45.45], Y in [11.70, 20.20], Z in [13.15, 14.50])
+    # Front Corner Catch Lips (|X| in [34.25, 46.45], Y in [11.70, 20.20], Z in [13.15, 14.50])
     lip_z0, lip_z1 = cfg.z_wing_front, cfg.z_total
     for sx0, sx1 in ((-half_w, -x_lip_edge), (x_lip_edge, half_w)):
         lip = Box(sx1 - sx0, cfg.catch_lip_h, lip_z1 - lip_z0,
@@ -421,12 +424,12 @@ def build_t101_v1_3(cfg: T101Config):
         cap_mated = cap_mated - lcut.part
 
     # Subtract Cap snap grooves
-    for cx in (-36.00, 36.00):
-        gx0 = cx - 0.5 * SNAP_TAB_W - 0.25
-        gx1 = cx + 0.5 * SNAP_TAB_W + 0.25
-        x_in_edge = abs(cx) - 0.5 * SNAP_TAB_W - 0.25
-        dx = x_in_edge - (half_inner - BOTTOM_CORNER_R)
-        local_cap_y_top = y_shelf_top + BOTTOM_CORNER_R - math.sqrt(BOTTOM_CORNER_R**2 - dx**2)
+    for cx in (-41.50, 41.50):
+        gx0 = cx - 0.5 * up_tab_w - 0.25
+        gx1 = cx + 0.5 * up_tab_w + 0.25
+        x_in_edge = abs(cx) - 0.5 * up_tab_w - 0.25
+        dx = x_in_edge - (half_inner - cfg.corner_r)
+        local_cap_y_top = y_shelf_top + cfg.corner_r - math.sqrt(cfg.corner_r**2 - dx**2)
         up_g = _groove_profile_yz(up_y_skirt_inner, +1, cfg.z_split, cfg.tongue_h, local_cap_y_top)
         cap_mated = cap_mated - _extrude_yz_profile_x(up_g, gx0, gx1)
 
@@ -578,7 +581,7 @@ def build_airbike_v1_2(cfg: AirBikeConfig):
     wings = (
         _extrude_yz_profile_x(wing_yz, -half_w, -half_inner)
         + _extrude_yz_profile_x(wing_yz, half_inner, half_w)
-        + _build_corner_gusset(half_inner, half_w, y_shelf_top, 0.0, cfg.z_total, y_shelf_top + BOTTOM_CORNER_R)
+        + _build_corner_gusset(half_inner, half_w, y_shelf_top, 0.0, cfg.z_total, y_shelf_top + cfg.corner_r, corner_r=cfg.corner_r)
     )
     for sign in (-1.0, 1.0):
         x_in = sign * half_inner
@@ -648,7 +651,7 @@ def build_airbike_v1_2(cfg: AirBikeConfig):
 # ==============================================================================
 # 4. OPENCASCADE MOCK HARDWARE COLLISION TESTS
 # ==============================================================================
-def _build_mock_phone_r17(phone_w, y_shelf_top):
+def _build_mock_phone(phone_w, y_shelf_top, corner_r=BOTTOM_CORNER_R):
     with BuildPart() as phone_p:
         Box(phone_w, PHONE_H, PHONE_D, align=(Align.CENTER, Align.MIN, Align.MIN))
         z_bot_edges = [
@@ -656,7 +659,7 @@ def _build_mock_phone_r17(phone_w, y_shelf_top):
             if abs(e.bounding_box().min.Y) < 0.05
             and abs(e.bounding_box().max.Z - e.bounding_box().min.Z - PHONE_D) < 0.1
         ]
-        fillet(z_bot_edges, radius=BOTTOM_CORNER_R)
+        fillet(z_bot_edges, radius=corner_r)
     return phone_p.part.translate((0.0, y_shelf_top + 0.02, 0.05))
 
 
@@ -692,12 +695,16 @@ def run_t101_collision_tests(cfg: T101Config, base, cap_printable, geom):
     vol_bc = sum(s.volume for s in inter_bc.solids()) if inter_bc else 0.0
     assert vol_bc < 0.01, f"FAIL [T101 {cfg.rev}]: Base/Cap collision {vol_bc:.4f} mm^3!"
 
-    # Test BOTH Dave's 83.34 mm phone AND +1.00 mm wider phone (84.34 mm)
-    phone_mock = _build_mock_phone_r17(PHONE_W + 1.00, geom["y_shelf_top"])
-    for pname, part in (("Base", base), ("Cap", cap_mated)):
-        inter_p = part.intersect(phone_mock)
-        vp = sum(s.volume for s in inter_p.solids()) if inter_p else 0.0
-        assert vp < 0.01, f"FAIL [T101 {cfg.rev}]: Wide Phone collides with {pname} ({vp:.4f} mm^3)!"
+    # Test BOTH Jenna's wide tight-corner phone (86.34 mm, R8.5) AND Dave's Spigen Pixel 10 Pro XL (83.34 mm, R17)
+    for label, pw, cr in (
+        ("JennaPhone(86.34,R8.5)", PHONE_W + 3.00, cfg.corner_r),
+        ("DavePhone(83.34,R17)", PHONE_W, BOTTOM_CORNER_R),
+    ):
+        phone_mock = _build_mock_phone(pw, geom["y_shelf_top"], corner_r=cr)
+        for pname, part in (("Base", base), ("Cap", cap_mated)):
+            inter_p = part.intersect(phone_mock)
+            vp = sum(s.volume for s in inter_p.solids()) if inter_p else 0.0
+            assert vp < 0.01, f"FAIL [T101 {cfg.rev}]: {label} collides with {pname} ({vp:.4f} mm^3)!"
 
     plug_mock = _build_mock_ainope_left(geom["y_barrel_ctr"], geom["z_port"], geom["half_w"])
     for pname, part in (("Base", base), ("Cap", cap_mated)):
@@ -706,11 +713,11 @@ def run_t101_collision_tests(cfg: T101Config, base, cap_printable, geom):
         assert vc < 0.01, f"FAIL [T101 {cfg.rev}]: AINOPE (-X) collides with {pname} ({vc:.4f} mm^3)!"
 
     print(f"[PASS] Mock Hardware Probes [t101_dock {cfg.rev}]: Base+Cap={vol_bc:.6f} mm^3, "
-          f"WidePhone(84.34,R17)=0.000000 mm^3, AINOPE(-X)=0.000000 mm^3.")
+          f"JennaPhone(86.34,R8.5)=0.000000 mm^3, DavePhone(83.34,R17)=0.000000 mm^3, AINOPE(-X)=0.000000 mm^3.")
 
 
 def run_airbike_collision_tests(cfg: AirBikeConfig, dock, geom):
-    phone_mock = _build_mock_phone_r17(PHONE_W, geom["y_shelf_top"])
+    phone_mock = _build_mock_phone(PHONE_W, geom["y_shelf_top"], corner_r=cfg.corner_r)
     inter_p = dock.intersect(phone_mock)
     vp = sum(s.volume for s in inter_p.solids()) if inter_p else 0.0
     assert vp < 0.01, f"FAIL [AirBike {cfg.rev}]: Phone collides with dock ({vp:.4f} mm^3)!"
@@ -740,11 +747,11 @@ def main():
     )
     os.makedirs(scratch_dir, exist_ok=True)
 
-    # 1. Production Horizon T101 v1.3 (2-piece)
-    t_base, t_cap, t_snaps, t_geom = build_t101_v1_3(T101_CFG)
+    # 1. Production Horizon T101 v1.4 (2-piece)
+    t_base, t_cap, t_snaps, t_geom = build_t101_v1_4(T101_CFG)
     run_t101_collision_tests(T101_CFG, t_base, t_cap, t_geom)
-    t_base_step = os.path.join(models_dir, "t101_dock_v1_3_base.step")
-    t_cap_step = os.path.join(models_dir, "t101_dock_v1_3_cap.step")
+    t_base_step = os.path.join(models_dir, "t101_dock_v1_4_base.step")
+    t_cap_step = os.path.join(models_dir, "t101_dock_v1_4_cap.step")
     export_step(t_base, t_base_step)
     export_step(t_cap, t_cap_step)
     print(f"Exported: {t_base_step}")
@@ -764,7 +771,7 @@ def main():
         "pier_slice_z": T101_CFG.z_split - 1.2,
         "comb_slice_z": T101_CFG.z_split + 1.0,
     }
-    t_spec_json = os.path.join(scratch_dir, "t101_dock_v1_3_spec.json")
+    t_spec_json = os.path.join(scratch_dir, "t101_dock_v1_4_spec.json")
     with open(t_spec_json, "w", encoding="utf-8") as fp:
         json.dump(t_spec, fp, indent=2)
     print(f"Wrote Gate 4 spec: {t_spec_json}")
