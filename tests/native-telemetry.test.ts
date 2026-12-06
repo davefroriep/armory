@@ -153,4 +153,44 @@ describe('Recorder.applyNativeTelemetry', () => {
     expect(rec.samples[30].hr).toBe(105);
     expect(rec.samples[30].w).toBe(0);
   });
+
+  it('repairs foreground Treadmill speed=0 gaps when NativeTelemetryTap captured live speed', () => {
+    const rec = new Recorder('tr_fg', 'treadmill', 'tread-galloway-30-90', 'Galloway', null, 180);
+    rec.meta.startEpochMs = T0;
+
+    // 5s live foreground
+    for (let s = 0; s < 5; s++) {
+      const ms = T0 + s * 1000;
+      pushHr(104, ms);
+      pushTreadmill({ spdKmh: 4.83, inclinePct: 1.0, cadenceSpm: 120, weightKg: 88.5 }, ms);
+      rec.onFrame();
+      rec.tick(s, 0, ms);
+    }
+
+    // 5s foreground BLE stall (live.bikeAt stuck at T0 + 0, ticker keeps running at 1 Hz so backfilled is NOT set; >= 4s stale -> spd=0)
+    live.bikeAt = T0;
+    for (let s = 5; s < 10; s++) {
+      const ms = T0 + s * 1000;
+      pushHr(108, ms);
+      rec.tick(s, 0, ms);
+    }
+    expect(rec.samples[7].spd).toBe(0);
+
+    const nativeBatch: NativeTelemetryBatch = {
+      hr: [],
+      bike: [
+        { secMs: T0 + 5000, dev: 'treadmill', w: 0, cad: 140, spd: 8.05, inc: 1.0, dist: 0, kcal: 0 },
+        { secMs: T0 + 6000, dev: 'treadmill', w: 0, cad: 142, spd: 8.05, inc: 1.0, dist: 0, kcal: 0 },
+        { secMs: T0 + 7000, dev: 'treadmill', w: 0, cad: 144, spd: 8.05, inc: 1.0, dist: 0, kcal: 0 },
+        { secMs: T0 + 8000, dev: 'treadmill', w: 0, cad: 145, spd: 8.05, inc: 1.0, dist: 0, kcal: 0 },
+        { secMs: T0 + 9000, dev: 'treadmill', w: 0, cad: 145, spd: 8.05, inc: 1.0, dist: 0, kcal: 0 },
+      ],
+    };
+
+    const repaired = rec.applyNativeTelemetry(nativeBatch, 88.5);
+    expect(repaired).toBe(5);
+    expect(rec.samples[7].spd).toBe(8.05);
+    expect(rec.samples[7].cad).toBe(144);
+    expect(rec.samples[9].dist).toBeGreaterThan(10);
+  });
 });

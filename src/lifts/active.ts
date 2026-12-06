@@ -1,5 +1,6 @@
 import { audio, buzz } from '../audio/audio';
 import { Emitter } from '../emitter';
+import { hrLink } from '../ble/devices';
 import { hrBeat, hrFresh, live, mergeNativeHr } from '../ble/telemetry';
 import { calendar, localDate } from '../intervals/calendar';
 import { attachNativeTelemetryTap, getNativeTelemetry, isNative, onNativeRestSync, workoutService } from '../native/service';
@@ -252,7 +253,10 @@ class ActiveWorkout {
   private onVis = (): void => {
     if (!document.hidden && this.session) {
       if (!isNative()) this.requestLock();
-      else void this.drainNativeTelemetry();
+      else {
+        hrLink.kick();
+        void this.drainNativeTelemetry();
+      }
     }
   };
 

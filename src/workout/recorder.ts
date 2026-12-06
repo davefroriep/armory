@@ -195,7 +195,7 @@ export class Recorder {
    * smearing the current value backwards.
    */
   tick(elapsed: number, targetRpm: number, now = Date.now()): void {
-    const bike = bikeFresh();
+    const bike = bikeFresh(now);
     if (bike) this.accumulateBikeTotals();
     const endT = Math.floor(elapsed);
     const gapLen = endT - this.nextT + 1;
@@ -310,24 +310,29 @@ export class Recorder {
         }
       }
 
-      if (this.meta.equipment !== 'strength' && this.backfilled.has(i) && bikeBySec.size > 0) {
+      if (this.meta.equipment !== 'strength' && bikeBySec.size > 0) {
         const b = findBikeBucket(tEpochMs);
         if (b && b.dev === this.meta.equipment) {
-          if (this.meta.equipment === 'treadmill') {
-            const spd = Math.round(b.spd * 100) / 100;
-            const inc = Math.round(b.inc * 10) / 10;
-            const cad = Math.round(b.cad);
-            s.spd = spd;
-            s.inc = inc;
-            s.cad = cad;
-          } else {
-            s.w = Math.round(b.w * 10) / 10;
-            s.cad = Math.round(b.cad * 10) / 10;
+          const fgDropped = this.meta.equipment === 'treadmill'
+            ? ((s.spd ?? 0) <= 0.05 && b.spd > 0.2)
+            : (s.w <= 0 && s.cad <= 0 && (b.w > 0 || b.cad > 0));
+          if (this.backfilled.has(i) || fgDropped) {
+            if (this.meta.equipment === 'treadmill') {
+              const spd = Math.round(b.spd * 100) / 100;
+              const inc = Math.round(b.inc * 10) / 10;
+              const cad = Math.round(b.cad);
+              s.spd = spd;
+              s.inc = inc;
+              s.cad = cad;
+            } else {
+              s.w = Math.round(b.w * 10) / 10;
+              s.cad = Math.round(b.cad * 10) / 10;
+            }
+            machinePatched.set(i, b);
+            this.backfilled.delete(i);
+            if (firstMachinePatchedIdx < 0) firstMachinePatchedIdx = i;
+            touched = true;
           }
-          machinePatched.set(i, b);
-          this.backfilled.delete(i);
-          if (firstMachinePatchedIdx < 0) firstMachinePatchedIdx = i;
-          touched = true;
         }
       }
 

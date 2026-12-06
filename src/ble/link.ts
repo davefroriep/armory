@@ -35,6 +35,7 @@ export abstract class BleLink {
 
   protected id: string | null = null;
   protected wanted = false;
+  protected silenceLabel = 'sensor';
   private looping = false;
   private wake: (() => void) | null = null;
   /** Bumped on every attempt / release so disconnect events from an older session are ignored. */
@@ -105,9 +106,13 @@ export abstract class BleLink {
     void this.connectLoop();
   }
 
-  /** Skip any retry wait and try right now (app came to the foreground, chip tapped). */
+  /** Skip any retry wait and try right now (app came to the foreground, chip tapped), or recover a stalled link. */
   kick(): void {
-    if (this.state === 'unsupported' || !this.wanted || this.connected) return;
+    if (this.state === 'unsupported' || !this.wanted) return;
+    if (this.connected) {
+      if (!this.isHealthy()) this.forceReconnect(`No data from ${this.silenceLabel}`);
+      return;
+    }
     if (this.looping) this.wake?.();
     else void this.ensure();
   }
@@ -153,16 +158,24 @@ export abstract class BleLink {
     void this.connectLoop();
   };
 
+  protected forceReconnect(reason: string): void {
+    this.lastError = reason;
+    const id = this.id;
+    this.gen++;
+    this.setState('lost');
+    if (id) {
+      void this.dropLink(id).then(() => {
+        if (this.wanted && !this.connected) void this.connectLoop();
+      });
+    }
+  }
+
   private startWatchdog(): void {
     this.stopWatchdog();
     this.watchdog = setInterval(() => {
       if (!this.connected || !this.wanted || this.isHealthy()) return;
       // "Connected" but silent: rebuild the link from scratch.
-      this.lastError = 'No data from the bike';
-      const id = this.id;
-      this.gen++;
-      this.setState('lost');
-      if (id) void this.dropLink(id).then(() => void this.connectLoop());
+      this.forceReconnect(`No data from ${this.silenceLabel}`);
     }, WATCHDOG_MS);
   }
 

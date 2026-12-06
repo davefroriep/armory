@@ -24,13 +24,14 @@ export interface Live {
   pot: number;
   pos: number;
   bikeAt: number;
+  bleBikeAt: number;
 }
 
 export const live: Live = {
   dev: 'airbike',
   hr: 0, hrAt: 0, w: 0, cad: 0, dist: 0, kcal: 0, spd: 0, incline: 0,
   fan: 0, rfan: 0, pls: 0, dt: 0, ratio: 11.11,
-  lvl: 0, tlvl: 0, tgtW: 0, mode: 0, pot: 0, pos: 0, bikeAt: 0,
+  lvl: 0, tlvl: 0, tgtW: 0, mode: 0, pot: 0, pos: 0, bikeAt: 0, bleBikeAt: 0,
 };
 
 export const HR_STALE_MS = 5000;
@@ -40,6 +41,7 @@ export const TREADMILL_STALE_MS = 4000;
 export const hrFresh = (now = Date.now()) => now - live.hrAt < HR_STALE_MS && live.hr > 0;
 export const bikeFresh = (now = Date.now()) =>
   now - live.bikeAt < (live.dev === 'treadmill' ? TREADMILL_STALE_MS : BIKE_STALE_MS);
+export const treadmillBleFresh = (now = Date.now()) => now - live.bleBikeAt < TREADMILL_STALE_MS;
 
 /** Fires for every 5 Hz bike frame. */
 export const bikeFrame = new Emitter<Live>();
@@ -217,6 +219,7 @@ export function pushBike(f: {
   if (f.pot !== undefined) live.pot = f.pot;
   if (f.pos !== undefined) live.pos = f.pos;
   live.bikeAt = now;
+  live.bleBikeAt = now;
   bikeFrame.emit(live);
 }
 
@@ -235,6 +238,7 @@ export function resetTreadmillOdometer(): void {
 export function pushTreadmill(
   f: { spdKmh: number; inclinePct: number; cadenceSpm?: number; weightKg?: number },
   now = Date.now(),
+  source: 'ble' | 'lan' = 'ble',
 ): void {
   const dtMs = treadLastAt && now > treadLastAt ? now - treadLastAt : 0;
   const dtSec = dtMs > 0 && dtMs <= 3000 ? dtMs / 1000 : 0;
@@ -262,5 +266,6 @@ export function pushTreadmill(
   live.dist = treadDistM;
   live.kcal = treadKcal;
   live.bikeAt = now;
+  if (source !== 'lan') live.bleBikeAt = now;
   bikeFrame.emit(live);
 }

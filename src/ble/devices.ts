@@ -6,11 +6,20 @@ import { getSettings } from '../store/settings';
 
 const HR_SERVICE = '0000180d-0000-1000-8000-00805f9b34fb';
 const HR_CHAR = '00002a37-0000-1000-8000-00805f9b34fb';
+const HR_SILENCE_MS = 10_000;
 
 class PolarLink extends BleLink {
+  protected silenceLabel = 'Polar H10';
+
   constructor() {
     super('armory.ble.polar', { services: [HR_SERVICE], matches: (n) => /polar/i.test(n) });
   }
+
+  /** Polar H10 streams 1 Hz HR continuously; 10 s of silence means a dead/zombie GATT link. */
+  protected isHealthy(): boolean {
+    return Date.now() - Math.max(this.connectedAt, live.hrAt) < HR_SILENCE_MS;
+  }
+
   protected async subscribe(id: string): Promise<void> {
     await transport.subscribe(id, HR_SERVICE, HR_CHAR, (dv) => pushHr(parseHeartRate(dv)));
   }
@@ -24,6 +33,7 @@ const BIKE_SILENCE_MS = 6000;
 const CMD_PACE_MS = 35;
 
 class NusBikeLink extends BleLink {
+  protected silenceLabel = this.spec.namePrefix || 'bike';
   private lines = new LineBuffer();
   private txChain: Promise<void> = Promise.resolve();
   private lastTxAt = 0;
@@ -82,10 +92,11 @@ const RSC_MEAS_CHAR = '00002a53-0000-1000-8000-00805f9b34fb';
 const TREADMILL_SILENCE_MS = 8000;
 
 class TreadmillLink extends BleLink {
+  protected silenceLabel = 'Horizon T101 Pod';
   private lastCadSpm = 0;
 
   protected isHealthy(): boolean {
-    return Date.now() - Math.max(this.connectedAt, live.bikeAt) < TREADMILL_SILENCE_MS;
+    return Date.now() - Math.max(this.connectedAt, live.bleBikeAt) < TREADMILL_SILENCE_MS;
   }
 
   protected async subscribe(id: string): Promise<void> {

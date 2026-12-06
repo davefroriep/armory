@@ -1,6 +1,7 @@
-import { bikeFrame, bikeFresh, hrBeat, hrFresh, live, mergeNativeHr } from '../ble/telemetry';
-import { spinLink } from '../ble/devices';
-import { bikeStatusNote, ensureSensors } from '../ble/sources';
+import { bikeFrame, bikeFresh, hrBeat, hrFresh, linkStatus, live, mergeNativeHr } from '../ble/telemetry';
+import { hrLink, spinLink } from '../ble/devices';
+import { activeBikeLink, bikeStatusNote, ensureSensors, kickSensors } from '../ble/sources';
+import { createTreadmillLanFailover, type TreadmillLanFailover } from '../ble/treadmillLan';
 import { audio, buzz } from '../audio/audio';
 import { buildNativeCardioSchedule, shouldSuppressLateJsChime } from '../domain/cardioSchedule';
 import { WorkoutEngine } from '../domain/engine';
@@ -79,6 +80,8 @@ class Hud {
   private offChips: (() => void) | null = null;
   private offCardioSync: (() => void) | null = null;
   private offSpinLink: (() => void) | null = null;
+  private offLinkTap: (() => void) | null = null;
+  private treadLan: TreadmillLanFailover | null = null;
   private closeTargetsSheet: (() => void) | null = null;
   private lastBgDriveAt = 0;
   private lock: WakeLockSentinel | null = null;
@@ -165,6 +168,7 @@ class Hud {
     const vis = () => {
       if (!document.hidden && this.active) {
         void this.acquireLock();
+        kickSensors();
         void this.drainNativeTelemetry();
       }
     };
@@ -190,6 +194,13 @@ class Hud {
         this.syncNativeCardio(false);
       }
     });
+    this.offLinkTap = linkStatus.on(() => {
+      if (this.dead || !this.active || !isNative()) return;
+      if (hrLink.connected || activeBikeLink().connected) {
+        void attachNativeTelemetryTap();
+      }
+    });
+    if (this.eq === 'treadmill') this.treadLan = createTreadmillLanFailover();
     document.addEventListener('visibilitychange', vis);
     window.addEventListener('beforeunload', unload);
     return () => {
@@ -203,6 +214,8 @@ class Hud {
       this.offChips?.();
       this.offCardioSync?.();
       this.offSpinLink?.();
+      this.offLinkTap?.();
+      this.treadLan?.stop();
       this.closeTargetsSheet?.();
       this.closeTargetsSheet = null;
       audio.setMetronome(false, null);
@@ -708,6 +721,7 @@ class Hud {
     void this.acquireLock();
     void workoutService.start(this.guest ? `Guest · ${this.p.name}` : `Armory Fit · ${this.p.name}`, 'Starting…');
     void attachNativeTelemetryTap();
+    this.treadLan?.start();
     this.syncNativeCardio(true, now);
     this.el.go.textContent = 'PAUSE';
     this.el.go.classList.add('pause');
@@ -720,6 +734,7 @@ class Hud {
     audio.setMetronome(false, null);
     this.releaseErg();
     this.releaseLock();
+    this.treadLan?.stop();
     this.nativeScheduleActive = false;
     void workoutService.clearCardio();
     this.el.pauseSub.textContent = `${hms(this.engine.elapsed(Date.now()))} elapsed`;
@@ -734,6 +749,7 @@ class Hud {
     void this.acquireLock();
     void workoutService.start(`Armory Fit · ${this.p.name}`, 'Resumed…');
     void attachNativeTelemetryTap();
+    this.treadLan?.start();
     this.syncNativeCardio(true, now);
   }
 
@@ -753,6 +769,7 @@ class Hud {
     this.el.pauseModal.hidden = true;
     this.el.doneModal.hidden = true;
     this.releaseLock();
+    this.treadLan?.stop();
     this.nativeScheduleActive = false;
     void workoutService.clearCardio();
     setWallboardCardioState(null);
@@ -772,6 +789,7 @@ class Hud {
     this.el.pauseModal.hidden = true;
     this.el.doneModal.hidden = true;
     this.releaseLock();
+    this.treadLan?.stop();
     this.nativeScheduleActive = false;
     void workoutService.clearCardio();
     setWallboardCardioState(null);

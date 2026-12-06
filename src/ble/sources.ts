@@ -69,10 +69,15 @@ export function chipView(kind: ChipKind): ChipView {
   return { cls: 'off', text: kind === 'hr' ? '♥ CONNECT' : tread ? 'CONNECT TREAD' : spin ? 'CONNECT SPIN' : 'CONNECT BIKE' };
 }
 
-/** Tap on a chip: pairs if not connected (needs the user gesture), otherwise does nothing. */
+/** Tap on a chip: pairs if not connected (needs the user gesture), or recovers a stalled link. */
 export function chipTap(kind: ChipKind): void {
   const link = kind === 'hr' ? hrLink : activeBikeLink();
-  if (link.connected || link.state === 'unsupported') return;
+  if (link.state === 'unsupported') return;
+  if (link.connected) {
+    const fresh = kind === 'hr' ? hrFresh() : bikeFresh();
+    if (!fresh) link.kick();
+    return;
+  }
   // Already paired: just retry now. First time (or after Forget): open the chooser.
   if (link.hasDevice) link.kick();
   else void link.pair();

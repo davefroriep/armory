@@ -128,15 +128,18 @@ export function openHrSheet(): void {
     const zCol = z ? ZONE_COLOR[z.z] : '#8a94a3';
     const zLabel = z ? `Z${z.z} · ${ZONE_NAME[z.z]} · ${Math.round(z.pct * 100)}%` : 'No live signal';
 
+    const hrStale = hrLink.connected && !hrFresh(now);
     const statusTxt = hrLink.state === 'unsupported'
       ? 'Bluetooth unavailable'
-      : hrLink.connected
-        ? `${hrLink.deviceName || 'Polar H10'} · connected`
-        : hrLink.state === 'connecting' || hrLink.state === 'lost'
-          ? `${hrLink.deviceName || 'Polar H10'} · reconnecting…`
-          : hrLink.hasDevice
-            ? `${hrLink.deviceName || 'Polar H10'} · disconnected`
-            : 'Polar H10 not paired';
+      : hrStale
+        ? `${hrLink.deviceName || 'Polar H10'} · signal stalled (reconnecting…)`
+        : hrLink.connected
+          ? `${hrLink.deviceName || 'Polar H10'} · connected`
+          : hrLink.state === 'connecting' || hrLink.state === 'lost'
+            ? `${hrLink.deviceName || 'Polar H10'} · reconnecting…`
+            : hrLink.hasDevice
+              ? `${hrLink.deviceName || 'Polar H10'} · disconnected`
+              : 'Polar H10 not paired';
 
     const pts2m = recentHrPoints(120_000, now);
     const drop = hrDropStats(pts2m, hr, now, 60_000);
@@ -193,7 +196,7 @@ export function openHrSheet(): void {
       q(`hrZsec${zn}`).textContent = mmss(secs[zn]);
     }
 
-    const showConnBtn = !hrLink.connected && hrLink.state !== 'unsupported';
+    const showConnBtn = (!hrLink.connected || hrStale) && hrLink.state !== 'unsupported';
     const connBtn = q('hrConnBtn');
     connBtn.hidden = !showConnBtn;
     if (showConnBtn) connBtn.textContent = hrLink.hasDevice ? 'Reconnect Polar H10' : 'Pair Polar H10';
