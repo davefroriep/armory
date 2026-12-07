@@ -14186,6 +14186,47 @@ DASHBOARD_HTML = """<!doctype html>
     .ra-ctrls{gap:6px;padding:7px 8px}
     .ra-ctrls input[type=range]{width:76px}
   }
+  .btn.eyes-shortcut{background:rgba(56,189,248,.16);border:1px solid rgba(56,189,248,.5);color:#bae6fd}
+  .btn.eyes-shortcut:hover:not(:disabled){background:rgba(56,189,248,.24);border-color:#7dd3fc;color:#fff}
+  .eyes-modal{position:fixed;inset:0;z-index:9998;background:#05080d;display:flex;flex-direction:column;padding:10px 14px 12px;gap:8px;user-select:none;overflow:hidden}
+  .eyes-modal[hidden]{display:none!important}
+  .eyes-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;flex-shrink:0}
+  .eyes-top-l,.eyes-top-r{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+  .eyes-title{font:900 15px/1.1 inherit;color:#f1f5f9;display:inline-flex;align-items:center;gap:7px}
+  .eyes-updated{font:700 11.5px/1.2 ui-monospace,Consolas,monospace;color:var(--mut);font-variant-numeric:tabular-nums;padding:0 4px}
+  .eyes-stage-wrap{flex:1;min-height:0;position:relative;display:flex;align-items:center;justify-content:center;overflow:hidden}
+  .eyes-stage{display:flex;flex-direction:column;gap:10px;width:100%;height:100%;justify-content:center;align-items:center}
+  .eyes-band{display:flex;gap:10px;align-items:stretch;justify-content:center;flex-shrink:0}
+  .eyes-band[hidden]{display:none!important}
+  .eyes-tile{position:relative;background:#04070b;border:1px solid #1e2c3d;border-radius:10px;overflow:hidden;cursor:pointer;flex-shrink:0;transition:border-color .14s ease,box-shadow .14s ease}
+  .eyes-tile:hover{border-color:var(--blue);box-shadow:0 0 0 1px rgba(46,160,255,.3)}
+  .eyes-tile.spotlight{border-color:rgba(56,189,248,.65);box-shadow:0 10px 36px rgba(0,0,0,.65)}
+  .eyes-tile[hidden]{display:none!important}
+  .eyes-media{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block;background:#000}
+  canvas.eyes-media{z-index:1}
+  img.eyes-media{z-index:2}
+  .eyes-svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3}
+  .eyes-badge{position:absolute;left:7px;bottom:7px;z-index:4;display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:6px;background:rgba(6,10,16,.78);border:1px solid rgba(255,255,255,.12);backdrop-filter:blur(4px);font:800 11px/1.2 inherit;color:#f1f5f9;pointer-events:none;max-width:calc(100% - 14px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .eyes-badge-tag{font:700 9.5px/1.1 ui-monospace,Consolas,monospace;color:#7dd3fc;text-transform:uppercase;opacity:.9}
+  .eyes-tile-acts{position:absolute;top:7px;right:7px;z-index:5;display:inline-flex;gap:4px;opacity:0;transition:opacity .14s ease}
+  .eyes-tile:hover .eyes-tile-acts,.eyes-tile.spotlight .eyes-tile-acts{opacity:1}
+  .eyes-mini-btn{border:1px solid rgba(255,255,255,.18);background:rgba(8,12,19,.84);color:#e2e8f0;border-radius:6px;padding:3px 8px;font:800 10.5px/1.2 inherit;cursor:pointer}
+  .eyes-mini-btn:hover{border-color:var(--blue);color:#fff;background:rgba(15,23,42,.95)}
+  .eyes-spot-back{position:absolute;top:10px;left:10px;z-index:7}
+  @media (max-width:860px){
+    .eyes-modal{padding:8px}
+    .eyes-stage-wrap{overflow-y:auto;align-items:flex-start}
+    .eyes-stage{height:auto;justify-content:flex-start}
+    .eyes-band{width:100%;display:grid;gap:8px;align-items:start}
+    .eyes-band.overall{grid-template-columns:1fr 1fr}
+    .eyes-band.views{grid-template-columns:1fr 1fr}
+    .eyes-tile{width:100%!important;height:auto!important}
+    .eyes-tile.spotlight{width:auto!important}
+    .eyes-tile-acts{opacity:1}
+  }
+  @media (max-width:600px){
+    .eyes-band.overall{grid-template-columns:1fr}
+  }
   #toast{position:fixed;left:50%;bottom:20px;transform:translate(-50%,16px);opacity:0;pointer-events:none;z-index:10050;padding:10px 18px;border-radius:10px;font-weight:800;font-size:13px;background:#1d2836;color:var(--fg);border:1px solid var(--line);box-shadow:0 8px 24px rgba(0,0,0,.55);transition:opacity .18s ease,transform .18s ease}
   #toast.show{opacity:1;transform:translate(-50%,0)}
   #toast.ok{background:#15803d;border-color:#4ade80;color:#f0fdf4}
@@ -14449,6 +14490,7 @@ DASHBOARD_HTML = """<!doctype html>
             <div class="page-sub">Drag blue crop corners, <b>4-dot Mirror Masks</b>, or click <b>+ Add View</b> to crop extra stations from a camera.</div>
           </div>
           <div class="ctrl-row" style="margin-top:0">
+            <button class="btn eyes-shortcut" id="openEyesTop" type="button" title="Quick proportional snapshot wall of the 2 overall gym cameras and all 5 station views (E)">👁 Gym Eyes</button>
             <button class="btn sec" id="openEditorTop" type="button">⤢ Full-Screen Editor</button>
             <button class="btn" id="saveAllTop" type="button">Save Camera Settings</button>
           </div>
@@ -16003,6 +16045,31 @@ DASHBOARD_HTML = """<!doctype html>
   </div>
 </div>
 
+<div id="eyesModal" class="eyes-modal" hidden>
+  <div class="eyes-top">
+    <div class="eyes-top-l">
+      <div class="eyes-title">👁 Gym Eyes</div>
+      <span id="eyesStatusPill" class="pill live">LIVE</span>
+      <span id="eyesUpdatedTxt" class="eyes-updated">Loading…</span>
+    </div>
+    <div class="eyes-top-r">
+      <button class="btn sec sm on" id="eyesLiveBtn" type="button" title="Toggle continuous live refresh">● Live</button>
+      <button class="btn sec sm" id="eyesSnapBtn" type="button" title="Grab fresh snapshot now">↻ Refresh</button>
+      <button class="btn sec sm on" id="eyesDefishBtn" type="button" title="Use defished Virtual PTZ views (vs raw canvas)">Defish</button>
+      <button class="btn sec sm" id="eyesOverlayBtn" type="button" title="Overlay crop boxes &amp; mirror masks">Masks &amp; Boxes</button>
+      <button class="btn sec sm" id="eyesHiresBtn" type="button" title="Freeze crisp 1080p still snapshots">1080p Still</button>
+      <button class="btn sec sm" id="eyesCloseBtn" type="button">Done</button>
+    </div>
+  </div>
+  <div id="eyesStageWrap" class="eyes-stage-wrap">
+    <button class="btn sec sm eyes-spot-back" id="eyesSpotBack" type="button" hidden>← Back to 7-View Wall</button>
+    <div id="eyesStage" class="eyes-stage">
+      <div id="eyesOverallRow" class="eyes-band overall"></div>
+      <div id="eyesViewsRow" class="eyes-band views"></div>
+    </div>
+  </div>
+</div>
+
 <div id="rawFeeds" hidden></div>
 <div id="toast" role="status" aria-live="polite"></div>
 
@@ -16161,7 +16228,7 @@ function sourceSlugOf(cam) {
 function syncRawFeeds() {
   const box = $('rawFeeds');
   if (!box || !cfg) return;
-  const wantFeeds = !document.hidden && (activePage === 'cameras' || (mmState && mmState.open) || (raState && raState.open));
+  const wantFeeds = !document.hidden && (activePage === 'cameras' || (mmState && mmState.open) || (raState && raState.open) || (eyesState && eyesState.open));
   const activePhys = new Map();
   if (wantFeeds) {
     for (const c of cfg.cameras) {
@@ -16280,7 +16347,7 @@ function drawFeedToCanvas(canvas, rawImg, rot, tilt, crop, applyCrop) {
 
 function drawAllCanvases() {
   if (document.hidden) return;
-  if (typeof activePage !== 'undefined' && activePage !== 'cameras' && !mmState.open && !raState.open) return;
+  if (typeof activePage !== 'undefined' && activePage !== 'cameras' && !mmState.open && !raState.open && !(eyesState && eyesState.open)) return;
   if (!cfg || !cfg.cameras) return;
   cfg.cameras.forEach((c, idx) => {
     const rawImg = $(`rawFeed-${sourceSlugOf(c)}`);
@@ -16324,6 +16391,43 @@ function drawAllCanvases() {
         !!mmState.previewCropped
       );
     }
+  }
+  if (eyesState && eyesState.open && Array.isArray(eyesState.tiles)) {
+    let ratioChanged = false;
+    for (const tile of eyesState.tiles) {
+      const cam = cfg.cameras[tile.camIdx];
+      if (!cam) continue;
+      const rawImg = $(`rawFeed-${sourceSlugOf(cam)}`);
+      const cvs = $(`eyesCvs-${tile.key}`);
+      const imgEl = $(`eyesImg-${tile.key}`);
+      if (!rawImg || !cvs) continue;
+      if (tile.kind === 'overall') {
+        if (rawImg.naturalWidth > 0 && rawImg.naturalHeight > 0) {
+          const natAr = rawImg.naturalWidth / rawImg.naturalHeight;
+          const prevAr = eyesState.ratios[tile.key] || 0;
+          if (!prevAr || Math.abs(natAr - prevAr) / prevAr > 0.015) {
+            eyesState.ratios[tile.key] = natAr;
+            ratioChanged = true;
+          }
+        }
+        if (!eyesState.hires && (eyesState.live || !tile.hasCanvasFrame)) {
+          drawFeedToCanvas(cvs, rawImg, 0, 0, [0, 0, 1, 1], false);
+          tile.hasCanvasFrame = true;
+          if (eyesState.live && !tile.lastSnapAt) {
+            updateEyesUpdatedLabel();
+          }
+        }
+        if (imgEl && !eyesState.hires) imgEl.hidden = true;
+      } else {
+        const useImg = eyesState.defish && tile.hasSnap;
+        if (!useImg && (eyesState.live || !tile.hasCanvasFrame)) {
+          drawFeedToCanvas(cvs, rawImg, cam.rotate || 0, cam.tilt || 0, cam.crop, true);
+          tile.hasCanvasFrame = true;
+        }
+        if (imgEl) imgEl.hidden = !useImg;
+      }
+    }
+    if (ratioChanged) layoutEyesStage();
   }
 }
 
@@ -16977,6 +17081,7 @@ function fitInitialModalView() {
 
 function openMaskModal(idx, opts = {}) {
   if (!cfg || !cfg.cameras[idx]) return;
+  if (eyesState && eyesState.open) closeEyesModal(false);
   const normOpts = typeof opts === 'number' ? { mode: 'mask', focusMaskIdx: opts } : (opts || {});
   const mode = normOpts.mode === 'mask' ? 'mask' : 'crop';
   const focusMaskIdx = Number.isFinite(normOpts.focusMaskIdx) ? normOpts.focusMaskIdx : 0;
@@ -18941,6 +19046,7 @@ function openRealignModal(camSlugOrName) {
   const needle = String(camSlugOrName || '').trim().toLowerCase();
   const matched = physList.find(c => c.slug.toLowerCase() === needle || c.name.toLowerCase() === needle) || physList[0];
   if (mmState.open) closeMaskModal();
+  if (eyesState && eyesState.open) closeEyesModal(false);
   unlockRealignAudio();
   raState.open = true;
   raState.slug = matched.slug;
@@ -19113,6 +19219,524 @@ function wireRealignModal() {
   });
 }
 
+const eyesState = {
+  open: false,
+  live: true,
+  defish: true,
+  overlays: false,
+  hires: false,
+  spotlightKey: null,
+  gen: 0,
+  pollTimer: null,
+  inFlight: new Set(),
+  ratios: {},
+  tiles: [],
+  lastUpdatedMs: 0,
+};
+
+function eyesViewFromHash() {
+  const raw = String(window.location.hash || '').replace(/^#[/]?/, '').toLowerCase();
+  return raw === 'cameras/eyes' || raw === 'eyes';
+}
+
+function defaultEyeRatio(tile) {
+  const cam = cfg?.cameras?.[tile.camIdx];
+  if (!cam) return 16 / 9;
+  if (tile.kind === 'overall') {
+    const rawImg = $(`rawFeed-${sourceSlugOf(cam)}`);
+    if (rawImg && rawImg.naturalWidth > 0 && rawImg.naturalHeight > 0) {
+      return clamp(rawImg.naturalWidth / rawImg.naturalHeight, 0.5, 3.0);
+    }
+    return 16 / 9;
+  }
+  const [fw, fh] = viewFullDims(cam);
+  const c = Array.isArray(cam.crop) && cam.crop.length === 4 ? cam.crop : [0, 0, 1, 1];
+  const cw = Math.max(0.05, c[2] - c[0]) * fw;
+  const ch = Math.max(0.05, c[3] - c[1]) * fh;
+  return clamp(cw / ch, 0.25, 4.0);
+}
+
+function updateEyesUpdatedLabel() {
+  const txtEl = $('eyesUpdatedTxt');
+  const pill = $('eyesStatusPill');
+  if (pill) {
+    if (eyesState.hires) {
+      pill.textContent = '1080P STILL';
+      pill.className = 'pill';
+    } else if (eyesState.live) {
+      pill.textContent = 'LIVE';
+      pill.className = 'pill live';
+    } else {
+      pill.textContent = 'PAUSED';
+      pill.className = 'pill';
+    }
+  }
+  if (!txtEl) return;
+  const now = new Date();
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  const ss = String(now.getSeconds()).padStart(2, '0');
+  if (!eyesState.lastUpdatedMs && !eyesState.tiles.some(t => t.hasCanvasFrame || t.hasSnap)) {
+    txtEl.textContent = 'Connecting…';
+    return;
+  }
+  const nViews = eyesState.tiles.filter(t => t.kind === 'view').length;
+  const nOverall = eyesState.tiles.filter(t => t.kind === 'overall').length;
+  txtEl.textContent = `${nOverall} overall + ${nViews} views · ${hh}:${mm}:${ss}`;
+}
+
+function syncEyesToolbarButtons() {
+  const liveBtn = $('eyesLiveBtn');
+  const defishBtn = $('eyesDefishBtn');
+  const ovBtn = $('eyesOverlayBtn');
+  const hiBtn = $('eyesHiresBtn');
+  if (liveBtn) {
+    liveBtn.classList.toggle('on', eyesState.live && !eyesState.hires);
+    liveBtn.textContent = (eyesState.live && !eyesState.hires) ? '● Live' : '❚❚ Paused';
+  }
+  if (defishBtn) defishBtn.classList.toggle('on', eyesState.defish);
+  if (ovBtn) ovBtn.classList.toggle('on', eyesState.overlays);
+  if (hiBtn) hiBtn.classList.toggle('on', eyesState.hires);
+  updateEyesUpdatedLabel();
+}
+
+function buildEyesTiles() {
+  const ovRow = $('eyesOverallRow');
+  const vwRow = $('eyesViewsRow');
+  if (!ovRow || !vwRow || !cfg || !Array.isArray(cfg.cameras)) return;
+  const tiles = [];
+  cfg.cameras.forEach((c, idx) => {
+    if (!c.enabled || c.sourceSlug) return;
+    tiles.push({
+      key: `ov_${c.slug}`,
+      kind: 'overall',
+      camIdx: idx,
+      name: c.name,
+      slug: c.slug,
+      tag: 'OVERALL',
+      hasSnap: false,
+      hasCanvasFrame: false,
+      lastSnapAt: 0,
+    });
+  });
+  cfg.cameras.forEach((c, idx) => {
+    if (!c.enabled) return;
+    tiles.push({
+      key: `vw_${c.slug}`,
+      kind: 'view',
+      camIdx: idx,
+      name: c.name,
+      slug: c.slug,
+      tag: c.sourceSlug ? 'VIEW' : 'MAIN VIEW',
+      hasSnap: false,
+      hasCanvasFrame: false,
+      lastSnapAt: 0,
+    });
+  });
+  eyesState.tiles = tiles;
+  eyesState.ratios = {};
+  tiles.forEach(t => { eyesState.ratios[t.key] = defaultEyeRatio(t); });
+
+  const tileHtml = (t) => `
+    <div class="eyes-tile" id="eyesTile-${t.key}" data-eyes-key="${esc(t.key)}" title="Click to spotlight ${esc(t.name)}">
+      <canvas class="eyes-media" id="eyesCvs-${t.key}"></canvas>
+      <img class="eyes-media" id="eyesImg-${t.key}" alt="${esc(t.name)}" hidden>
+      <svg class="eyes-svg" id="eyesSvg-${t.key}" preserveAspectRatio="none" hidden></svg>
+      <div class="eyes-badge">
+        <span>${esc(t.name)}</span>
+        <span class="eyes-badge-tag">${t.tag}</span>
+      </div>
+      <div class="eyes-tile-acts">
+        <button class="eyes-mini-btn" type="button" data-eyes-edit="${t.camIdx}" title="Open ${esc(t.name)} in Full-Screen Calibration Editor">✎ Edit</button>
+      </div>
+    </div>`;
+
+  ovRow.innerHTML = tiles.filter(t => t.kind === 'overall').map(tileHtml).join('');
+  vwRow.innerHTML = tiles.filter(t => t.kind === 'view').map(tileHtml).join('');
+
+  tiles.forEach(t => {
+    const el = $(`eyesTile-${t.key}`);
+    if (!el) return;
+    el.addEventListener('click', (ev) => {
+      const editBtn = ev.target.closest('[data-eyes-edit]');
+      if (editBtn) {
+        ev.stopPropagation();
+        const camIdx = Number(editBtn.dataset.eyesEdit);
+        if (Number.isFinite(camIdx)) openMaskModal(camIdx, { mode: 'crop' });
+        return;
+      }
+      eyesState.spotlightKey = (eyesState.spotlightKey === t.key) ? null : t.key;
+      layoutEyesStage();
+    });
+  });
+}
+
+function layoutEyesStage() {
+  if (!eyesState.open) return;
+  const wrap = $('eyesStageWrap');
+  const ovRow = $('eyesOverallRow');
+  const vwRow = $('eyesViewsRow');
+  const backBtn = $('eyesSpotBack');
+  if (!wrap || !ovRow || !vwRow) return;
+
+  const spotKey = eyesState.spotlightKey;
+  const spotTile = spotKey ? eyesState.tiles.find(t => t.key === spotKey) : null;
+  if (spotKey && !spotTile) eyesState.spotlightKey = null;
+  if (backBtn) backBtn.hidden = !spotTile;
+
+  if (spotTile) {
+    ovRow.hidden = spotTile.kind !== 'overall';
+    vwRow.hidden = spotTile.kind !== 'view';
+    const availW = Math.max(240, wrap.clientWidth - 4);
+    const availH = Math.max(180, wrap.clientHeight - 4);
+    eyesState.tiles.forEach(t => {
+      const el = $(`eyesTile-${t.key}`);
+      if (!el) return;
+      const isMatch = t.key === spotTile.key;
+      el.hidden = !isMatch;
+      el.classList.toggle('spotlight', isMatch);
+      if (isMatch) {
+        const ar = eyesState.ratios[t.key] || defaultEyeRatio(t);
+        let w = availW;
+        let h = w / ar;
+        if (h > availH) {
+          h = availH;
+          w = h * ar;
+        }
+        el.style.width = `${Math.floor(w)}px`;
+        el.style.height = `${Math.floor(h)}px`;
+        el.style.aspectRatio = '';
+      }
+    });
+    return;
+  }
+
+  const topTiles = eyesState.tiles.filter(t => t.kind === 'overall');
+  const botTiles = eyesState.tiles.filter(t => t.kind === 'view');
+  ovRow.hidden = topTiles.length === 0;
+  vwRow.hidden = botTiles.length === 0;
+  eyesState.tiles.forEach(t => {
+    const el = $(`eyesTile-${t.key}`);
+    if (!el) return;
+    el.hidden = false;
+    el.classList.remove('spotlight');
+  });
+
+  if (window.innerWidth <= 860) {
+    eyesState.tiles.forEach(t => {
+      const el = $(`eyesTile-${t.key}`);
+      if (!el) return;
+      const ar = eyesState.ratios[t.key] || defaultEyeRatio(t);
+      el.style.width = '';
+      el.style.height = '';
+      el.style.aspectRatio = ar.toFixed(4);
+    });
+    return;
+  }
+
+  const availW = Math.max(320, wrap.clientWidth - 2);
+  const availH = Math.max(220, wrap.clientHeight - 2);
+  const gap = 10;
+  const sumAr = (list) => list.reduce((acc, t) => acc + (eyesState.ratios[t.key] || defaultEyeRatio(t)), 0);
+  const sumTop = topTiles.length ? sumAr(topTiles) : 0;
+  const sumBot = botTiles.length ? sumAr(botTiles) : 0;
+
+  let hTop = 0;
+  let hBot = 0;
+  if (sumTop > 0 && sumBot > 0) {
+    const nTopGaps = Math.max(0, topTiles.length - 1) * gap;
+    const nBotGaps = Math.max(0, botTiles.length - 1) * gap;
+    const maxWByH = ((availH - gap) + (nTopGaps / sumTop) + (nBotGaps / sumBot)) / ((1 / sumTop) + (1 / sumBot));
+    const stageW = Math.max(320, Math.min(availW, maxWByH));
+    hTop = Math.max(80, (stageW - nTopGaps) / sumTop);
+    hBot = Math.max(80, (stageW - nBotGaps) / sumBot);
+    if (hTop + gap + hBot > availH) {
+      const scale = Math.max(0.2, (availH - gap) / (hTop + hBot));
+      hTop *= scale;
+      hBot *= scale;
+    }
+  } else if (sumTop > 0) {
+    const nTopGaps = Math.max(0, topTiles.length - 1) * gap;
+    hTop = Math.min(availH, (availW - nTopGaps) / sumTop);
+  } else if (sumBot > 0) {
+    const nBotGaps = Math.max(0, botTiles.length - 1) * gap;
+    hBot = Math.min(availH, (availW - nBotGaps) / sumBot);
+  }
+
+  const applyBand = (list, rowH) => {
+    const hPx = Math.max(60, Math.floor(rowH));
+    list.forEach(t => {
+      const el = $(`eyesTile-${t.key}`);
+      if (!el) return;
+      const ar = eyesState.ratios[t.key] || defaultEyeRatio(t);
+      el.style.width = `${Math.max(60, Math.floor(hPx * ar))}px`;
+      el.style.height = `${hPx}px`;
+      el.style.aspectRatio = '';
+    });
+  };
+  if (topTiles.length) applyBand(topTiles, hTop);
+  if (botTiles.length) applyBand(botTiles, hBot);
+}
+
+function renderEyesOverlays() {
+  if (!eyesState.open || !cfg || !Array.isArray(cfg.cameras)) return;
+  const palette = ['#38bdf8', '#22c55e', '#f59e0b', '#c084fc', '#fb7185'];
+  for (const t of eyesState.tiles) {
+    const svg = $(`eyesSvg-${t.key}`);
+    if (!svg) continue;
+    if (!eyesState.overlays) {
+      svg.innerHTML = '';
+      svg.setAttribute('hidden', '');
+      continue;
+    }
+    const cam = cfg.cameras[t.camIdx];
+    if (!cam) continue;
+    svg.removeAttribute('hidden');
+    if (t.kind === 'overall') {
+      svg.setAttribute('viewBox', '0 0 1600 900');
+      const views = cfg.cameras.filter(c => c.enabled && sourceSlugOf(c) === cam.slug);
+      const parts = [];
+      views.forEach((v, vi) => {
+        const col = palette[vi % palette.length];
+        const cr = Array.isArray(v.crop) && v.crop.length === 4 ? v.crop : [0, 0, 1, 1];
+        const x = +(cr[0] * 1600).toFixed(1);
+        const y = +(cr[1] * 900).toFixed(1);
+        const w = +((cr[2] - cr[0]) * 1600).toFixed(1);
+        const h = +((cr[3] - cr[1]) * 900).toFixed(1);
+        parts.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="none" stroke="${col}" stroke-width="2.2" stroke-dasharray="8 5" vector-effect="non-scaling-stroke"/>`);
+        const tagW = Math.min(280, Math.max(96, v.name.length * 10.5 + 18));
+        const tagH = 26;
+        const tagX = clamp(x + 6, 6, 1594 - tagW);
+        const tagY = clamp(y + 6, 6, 894 - tagH);
+        parts.push(`<rect x="${tagX}" y="${tagY}" width="${tagW}" height="${tagH}" rx="5" fill="rgba(5,8,13,0.82)" stroke="${col}" stroke-width="1.3"/>`);
+        parts.push(`<text x="${tagX + 8}" y="${tagY + 17.5}" fill="${col}" font-size="15" font-weight="800" font-family="system-ui,sans-serif">${esc(v.name)}</text>`);
+        (v.exclusions || []).forEach(q => {
+          const nq = normQuad(q);
+          if (!nq) return;
+          const pts = nq.map(p => `${(p[0] * 1600).toFixed(1)},${(p[1] * 900).toFixed(1)}`).join(' ');
+          parts.push(`<polygon points="${pts}" fill="rgba(239,68,68,0.16)" stroke="rgba(248,113,113,0.88)" stroke-width="1.8" stroke-dasharray="6 4" vector-effect="non-scaling-stroke"/>`);
+        });
+      });
+      svg.innerHTML = parts.join('');
+    } else {
+      svg.setAttribute('viewBox', '0 0 1000 1000');
+      const cr = Array.isArray(cam.crop) && cam.crop.length === 4 ? cam.crop : [0, 0, 1, 1];
+      const cw = Math.max(0.05, cr[2] - cr[0]);
+      const ch = Math.max(0.05, cr[3] - cr[1]);
+      const parts = [];
+      (cam.exclusions || []).forEach(q => {
+        const nq = normQuad(q);
+        if (!nq) return;
+        const pts = nq.map(p => `${(((p[0] - cr[0]) / cw) * 1000).toFixed(1)},${(((p[1] - cr[1]) / ch) * 1000).toFixed(1)}`).join(' ');
+        parts.push(`<polygon points="${pts}" fill="rgba(239,68,68,0.18)" stroke="rgba(248,113,113,0.9)" stroke-width="2" stroke-dasharray="6 4" vector-effect="non-scaling-stroke"/>`);
+      });
+      svg.innerHTML = parts.join('');
+    }
+  }
+}
+
+function scheduleEyesPoll(delayMs = 1000) {
+  if (eyesState.pollTimer) { clearTimeout(eyesState.pollTimer); eyesState.pollTimer = null; }
+  if (!eyesState.open || !eyesState.live || eyesState.hires || !eyesState.defish || document.hidden) return;
+  eyesState.pollTimer = setTimeout(() => {
+    eyesState.pollTimer = null;
+    if (eyesState.open && eyesState.live && !eyesState.hires && eyesState.defish && !document.hidden) {
+      refreshEyesSnapshots();
+    }
+  }, delayMs);
+}
+
+function fetchEyeTileSnapshot(tile, gen, hiresMode) {
+  const cam = cfg?.cameras?.[tile.camIdx];
+  if (!cam) return Promise.resolve();
+  if (eyesState.inFlight.has(tile.key)) return Promise.resolve();
+  eyesState.inFlight.add(tile.key);
+  const qRaw = tile.kind === 'overall'
+    ? `raw=1&rotate=0&tilt=0${hiresMode ? '&hires=1' : ''}`
+    : `raw=0${hiresMode ? '&hires=1' : ''}`;
+  const url = `/api/snapshot?camera=${encodeURIComponent(cam.name)}&${qRaw}&t=${Date.now()}`;
+  return new Promise((resolve) => {
+    const probe = new Image();
+    probe.onload = () => {
+      eyesState.inFlight.delete(tile.key);
+      if (!eyesState.open || gen !== eyesState.gen) { resolve(); return; }
+      const imgEl = $(`eyesImg-${tile.key}`);
+      if (imgEl) {
+        imgEl.src = probe.src;
+        imgEl.hidden = (tile.kind === 'view' && !eyesState.defish) || (tile.kind === 'overall' && !eyesState.hires);
+      }
+      tile.hasSnap = true;
+      tile.lastSnapAt = Date.now();
+      eyesState.lastUpdatedMs = tile.lastSnapAt;
+      if (probe.naturalWidth > 0 && probe.naturalHeight > 0 && (tile.kind === 'overall' || eyesState.defish)) {
+        const natAr = clamp(probe.naturalWidth / probe.naturalHeight, 0.25, 4.0);
+        const prevAr = eyesState.ratios[tile.key] || 0;
+        if (!prevAr || Math.abs(natAr - prevAr) / prevAr > 0.015) {
+          eyesState.ratios[tile.key] = natAr;
+          layoutEyesStage();
+        }
+      }
+      updateEyesUpdatedLabel();
+      resolve();
+    };
+    probe.onerror = () => {
+      eyesState.inFlight.delete(tile.key);
+      resolve();
+    };
+    probe.src = url;
+  });
+}
+
+async function refreshEyesSnapshots(opts = {}) {
+  if (!eyesState.open || !cfg || !Array.isArray(cfg.cameras)) return;
+  const gen = eyesState.gen;
+  const forceOverall = Boolean(opts.forceOverall || eyesState.hires);
+  const targets = eyesState.tiles.filter(t => {
+    if (t.kind === 'overall') return forceOverall;
+    return eyesState.defish || forceOverall;
+  });
+  if (targets.length) {
+    await Promise.all(targets.map(t => fetchEyeTileSnapshot(t, gen, eyesState.hires)));
+  }
+  if (!eyesState.open || gen !== eyesState.gen) return;
+  scheduleEyesPoll(1000);
+}
+
+function openEyesModal(pushHash = true) {
+  if (!cfg || !Array.isArray(cfg.cameras) || !cfg.cameras.length) return;
+  if (mmState.open) closeMaskModal();
+  if (raState.open) closeRealignModal();
+  eyesState.open = true;
+  eyesState.gen += 1;
+  eyesState.inFlight.clear();
+  eyesState.spotlightKey = null;
+  eyesState.hires = false;
+  eyesState.lastUpdatedMs = 0;
+
+  const modal = $('eyesModal');
+  if (modal) modal.hidden = false;
+  document.body.style.overflow = 'hidden';
+  if (pushHash && !eyesViewFromHash()) {
+    try { window.history.replaceState(null, '', '#cameras/eyes'); } catch {}
+  }
+
+  buildEyesTiles();
+  syncRawFeeds();
+  syncEyesToolbarButtons();
+  renderEyesOverlays();
+  requestAnimationFrame(() => {
+    layoutEyesStage();
+    drawAllCanvases();
+  });
+  refreshEyesSnapshots();
+}
+
+function closeEyesModal(updateHash = true) {
+  if (!eyesState.open) return;
+  eyesState.open = false;
+  eyesState.gen += 1;
+  eyesState.spotlightKey = null;
+  if (eyesState.pollTimer) { clearTimeout(eyesState.pollTimer); eyesState.pollTimer = null; }
+  eyesState.inFlight.clear();
+  const modal = $('eyesModal');
+  if (modal) modal.hidden = true;
+  document.body.style.overflow = '';
+  if (updateHash && eyesViewFromHash()) {
+    try { window.history.replaceState(null, '', '#' + (activePage || 'cameras')); } catch {}
+  }
+  syncRawFeeds();
+}
+
+function wireEyesModal() {
+  if ($('openEyesTop')) {
+    $('openEyesTop').onclick = () => openEyesModal(true);
+  }
+  if ($('eyesCloseBtn')) {
+    $('eyesCloseBtn').onclick = () => closeEyesModal(true);
+  }
+  if ($('eyesSpotBack')) {
+    $('eyesSpotBack').onclick = () => {
+      eyesState.spotlightKey = null;
+      layoutEyesStage();
+    };
+  }
+  if ($('eyesLiveBtn')) {
+    $('eyesLiveBtn').onclick = () => {
+      eyesState.hires = false;
+      eyesState.live = !eyesState.live;
+      eyesState.tiles.forEach(t => {
+        if (t.kind === 'overall') {
+          const img = $(`eyesImg-${t.key}`);
+          if (img) img.hidden = true;
+        }
+      });
+      syncEyesToolbarButtons();
+      if (eyesState.live) {
+        drawAllCanvases();
+        refreshEyesSnapshots();
+      } else if (eyesState.pollTimer) {
+        clearTimeout(eyesState.pollTimer);
+        eyesState.pollTimer = null;
+      }
+    };
+  }
+  if ($('eyesSnapBtn')) {
+    $('eyesSnapBtn').onclick = () => {
+      eyesState.tiles.forEach(t => { t.hasCanvasFrame = false; });
+      drawAllCanvases();
+      refreshEyesSnapshots({ forceOverall: eyesState.hires });
+    };
+  }
+  if ($('eyesDefishBtn')) {
+    $('eyesDefishBtn').onclick = () => {
+      eyesState.defish = !eyesState.defish;
+      eyesState.tiles.forEach(t => {
+        if (t.kind === 'view') {
+          if (!eyesState.defish) {
+            eyesState.ratios[t.key] = defaultEyeRatio(t);
+            const img = $(`eyesImg-${t.key}`);
+            if (img) img.hidden = true;
+          } else {
+            const img = $(`eyesImg-${t.key}`);
+            if (img && t.hasSnap) img.hidden = false;
+          }
+        }
+      });
+      syncEyesToolbarButtons();
+      layoutEyesStage();
+      drawAllCanvases();
+      if (eyesState.defish) refreshEyesSnapshots();
+    };
+  }
+  if ($('eyesOverlayBtn')) {
+    $('eyesOverlayBtn').onclick = () => {
+      eyesState.overlays = !eyesState.overlays;
+      syncEyesToolbarButtons();
+      renderEyesOverlays();
+    };
+  }
+  if ($('eyesHiresBtn')) {
+    $('eyesHiresBtn').onclick = () => {
+      eyesState.hires = !eyesState.hires;
+      if (!eyesState.hires) {
+        eyesState.tiles.forEach(t => {
+          if (t.kind === 'overall') {
+            const img = $(`eyesImg-${t.key}`);
+            if (img) img.hidden = true;
+          }
+        });
+      }
+      syncEyesToolbarButtons();
+      if (eyesState.hires) {
+        refreshEyesSnapshots({ forceOverall: true });
+      } else {
+        drawAllCanvases();
+        if (eyesState.live) refreshEyesSnapshots();
+      }
+    };
+  }
+}
+
 async function init() {
   cfg = await fetch('/api/config').then(r => r.json());
   (cfg.cameras || []).forEach(c => {
@@ -19158,12 +19782,14 @@ async function init() {
   renderCameras();
   wireMaskModal();
   wireRealignModal();
+  wireEyesModal();
   wireNavigation();
   wireTapeScrubber();
   wireSecurityNvr();
   navigatePage(pageFromHash(), false);
   const initRealign = realignSlugFromHash();
   if (initRealign) openRealignModal(initRealign);
+  else if (eyesViewFromHash()) openEyesModal(false);
   setInterval(drawAllCanvases, 100);
   await Promise.all([pollStatus(), pollVoiceStatus(), pollAudioStatus(), pollClickerBatteryLog(), pollEspNowStatus(), pollClickerConfigStatus(), pollClips(), loadShows(), loadTapes(), loadSecurityTapes()]);
   if (activePage === 'footage') ensureScrubberTimeline();
@@ -19182,6 +19808,7 @@ async function init() {
     if (!document.hidden) {
       pollStatus();
       if (raState.open) pollRealignLive();
+      if (eyesState && eyesState.open && eyesState.live && !eyesState.hires && eyesState.defish) scheduleEyesPoll(50);
       if (activePage === 'audio' || activePage === 'overview') pollVoiceStatus();
       if (activePage === 'audio' || activePage === 'gym' || activePage === 'overview') pollAudioStatus();
       if (activePage === 'clicker') {
@@ -22078,7 +22705,7 @@ const PAGE_TITLES = {
 };
 
 function pageFromHash() {
-  if (realignSlugFromHash()) return 'cameras';
+  if (realignSlugFromHash() || eyesViewFromHash()) return 'cameras';
   const h = String(window.location.hash || '').replace(/^#[/]?/, '').toLowerCase();
   return Object.prototype.hasOwnProperty.call(PAGE_TITLES, h) ? h : 'overview';
 }
@@ -22154,10 +22781,14 @@ function wireNavigation() {
   });
   window.addEventListener('hashchange', () => {
     const rs = realignSlugFromHash();
+    const wantEyes = eyesViewFromHash();
     navigatePage(pageFromHash(), false);
     if (rs) openRealignModal(rs);
+    else if (wantEyes && !eyesState.open) openEyesModal(false);
+    else if (!wantEyes && eyesState.open) closeEyesModal(false);
   });
   window.addEventListener('resize', () => {
+    if (eyesState && eyesState.open) layoutEyesStage();
     if (activePage === 'footage') drawTapeTimeline();
     if (activePage === 'security') drawSecTimeline();
     if (activePage === 'clicker') drawClickerBatteryChart();
@@ -22179,9 +22810,26 @@ function wireNavigation() {
     }
   });
   document.addEventListener('keydown', (ev) => {
+    if (eyesState && eyesState.open) {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        if (eyesState.spotlightKey) {
+          eyesState.spotlightKey = null;
+          layoutEyesStage();
+        } else {
+          closeEyesModal(true);
+        }
+      }
+      return;
+    }
     if (mmState.open || raState.open) return;
     const tag = (ev.target && ev.target.tagName) || '';
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    if (activePage === 'cameras' && (ev.key === 'e' || ev.key === 'E')) {
+      ev.preventDefault();
+      openEyesModal(true);
+      return;
+    }
     const pageKeys = ['overview', 'cameras', 'footage', 'security', 'shows', 'gym', 'audio', 'clicker'];
     const num = Number(ev.key);
     if (num >= 1 && num <= 8 && !Number.isNaN(num)) {
