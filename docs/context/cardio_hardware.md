@@ -11,7 +11,7 @@
 - When cardio is dual-logged on Armory Fit + Samsung Watch, keep Armory Fit as master and delete duplicate Watch `VirtualRide` on Intervals.icu so ATL/CTL aren't double-counted.
 - **Cardio TV Wallboard HUD** runs via OptiPlex `:8766/wallboard` with zone-matched HR colors (`v0.171`), and `RoomRelayBridge` continues 1 Hz live Wallboard state pushes natively when minimized (`v0.175`).
 - **Background Cardio Timer, Pill & SS2K Auto-ERG:** Native `WorkoutForegroundService` runs timed cardio schedules, 5s pre-warnings + transition/finish chimes, `CardioOverlay` top pill, and direct `NativeBleBridge` `SET_MODE:1`/`SET_WATTS` writes when minimized (`v0.173`).
-- **Background Telemetry Ring Buffer (`NativeTelemetryTap`):** Native Java wraps `@capacitor-community/bluetooth-le` notification callbacks into a 4h HR + machine telemetry ring buffer and repairs background WebView gaps on resume/finish across Spin, AirBike, Treadmill, Strength, and Outdoor Ruck (`v0.174`).
+- **Background Telemetry Ring Buffer (`NativeTelemetryTap`) & Global `WorkoutKeepAlive`:** Native Java wraps `@capacitor-community/bluetooth-le` notification callbacks into a 4h HR + machine telemetry ring buffer (`v0.174`), while `WorkoutKeepAlive` (`src/workout/keepAlive.ts`) + `WorkoutForegroundService` (8h `PARTIAL_WAKE_LOCK` + `WifiLock` + native `FLAG_KEEP_SCREEN_ON` sync + 12s resume grace against false BLE watchdog kills + Unrestricted battery guard) keep BLE hot and screens awake across AirBike, Spin, Treadmill, Strength, and Indoor/Outdoor Ruck until finished.
 - AirBike/Spin program-list reset lives inside reorder mode, not General Settings (`6afc48a4`).
 
 ## Dead Ends / Retired — DO NOT RESURRECT

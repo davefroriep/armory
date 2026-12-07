@@ -31,6 +31,21 @@ public class MainActivity extends BridgeActivity {
         super.onStart();
         AppUpdater.cancelUpdateNotif(this);
         WorkoutServicePlugin.setAppVisible(this, true);
+        WorkoutServicePlugin.reapplyKeepScreenOn(this);
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        WorkoutServicePlugin.reapplyKeepScreenOn(this);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            WorkoutServicePlugin.reapplyKeepScreenOn(this);
+        }
     }
 
     @Override

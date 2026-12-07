@@ -1,4 +1,5 @@
 import { audio, buzz } from '../../audio/audio';
+import { ensureSensors } from '../../ble/sources';
 import { active } from '../../lifts/active';
 import { computePRBaseline, computeSessionPRs, sessionStats } from '../../lifts/calc';
 import { advanceCursorAfterLog, jumpToExerciseCursor, resolveTargetSet } from '../../lifts/cursor';
@@ -8,7 +9,8 @@ import {
   prevSetFor, removeExerciseAt, removeLastSet, resetSetToRx, secondsSinceLastSet, setPrimaryCam, supersetGroups, swapExercise,
   toggleAssignedCam, toggleDone,
 } from '../../lifts/logic';
-import { onNativeRelayTick, setKeepScreenOn } from '../../native/service';
+import { onNativeRelayTick } from '../../native/service';
+import { workoutKeepAlive } from '../../workout/keepAlive';
 import { calendar } from '../../intervals/calendar';
 import { prescriptionFor, resolvePrescription } from '../../lifts/prescriptions';
 import { parseSlotKey } from '../../domain/plan';
@@ -97,7 +99,7 @@ function build(root: HTMLElement, id?: string): () => void {
     clearInterval(hold.timer);
     hold = null;
     setWallboardHoldState(null);
-    if (edit) void setKeepScreenOn(false);
+    workoutKeepAlive.releaseScreen('hold');
     paintHoldBtn(prevId);
   };
   const startHold = (se: SessionEx, i: number, card: HTMLElement, row: HTMLElement): void => {
@@ -114,7 +116,7 @@ function build(root: HTMLElement, id?: string): () => void {
       paintClock();
     }
     if (liftSettings().restSound) audio.unlock();
-    void setKeepScreenOn(true);
+    workoutKeepAlive.acquireScreen('hold');
     const endMs = Date.now() + sec * 1000;
     const setId = set.id;
     const tick = (): void => {
@@ -1780,13 +1782,14 @@ function build(root: HTMLElement, id?: string): () => void {
   };
   const onVisKeepAwake = (): void => {
     if (!document.hidden && !dead && !edit) {
-      void setKeepScreenOn(true);
+      workoutKeepAlive.onForegroundResume();
       probeAndEnterCam();
       voice.ensureRoomConnected();
     }
   };
   if (!edit) {
-    void setKeepScreenOn(true);
+    ensureSensors({ bike: false });
+    workoutKeepAlive.acquireScreen('strength-ui');
     document.addEventListener('visibilitychange', onVisKeepAwake);
     voice.finishTrigger = () => { void finish(); };
     voice.buddyHandler = (on) => {
@@ -1969,7 +1972,8 @@ function build(root: HTMLElement, id?: string): () => void {
       voice.replayHandler = null;
       voice.switchViewHandler = null;
       voice.setLiftScreenMounted(false);
-      void setKeepScreenOn(false);
+      workoutKeepAlive.releaseScreen('strength-ui');
+      workoutKeepAlive.releaseScreen('hold');
     }
     hideDock();
     void lifts.flush();

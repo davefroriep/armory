@@ -109,6 +109,19 @@ export function mergeNativeHr(points: HrPoint[]): number {
   return added;
 }
 
+/** Updates machine freshness timestamps from native-buffered buckets so foreground resume doesn't false-trip watchdogs. */
+export function mergeNativeBikeFreshness(
+  buckets: readonly { secMs: number; dev: 'airbike' | 'spin' | 'treadmill' }[],
+): void {
+  if (!buckets.length) return;
+  let newestAt = 0;
+  for (const b of buckets) {
+    if (Number.isFinite(b.secMs) && b.secMs > newestAt) newestAt = b.secMs;
+  }
+  if (newestAt > live.bikeAt) live.bikeAt = newestAt;
+  if (newestAt > live.bleBikeAt) live.bleBikeAt = newestAt;
+}
+
 /** Heart rate (bpm) from the beat nearest to `atMs`, or 0 when no beat is within `HR_MATCH_MS`. */
 export function hrAtTime(atMs: number): number {
   let lo = 0;

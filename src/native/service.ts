@@ -181,6 +181,8 @@ interface WorkoutServicePlugin {
   addListener(event: 'appUpdateProgress', cb: (ev: AppUpdateProgressEvent) => void): Promise<PluginListenerHandle>;
   addListener(event: 'appUpdateState', cb: (ev: AppUpdateStateEvent) => void): Promise<PluginListenerHandle>;
   setKeepScreenOn(o: { on: boolean }): Promise<void>;
+  isBatteryOptimizationIgnored(): Promise<{ ignored: boolean }>;
+  requestIgnoreBatteryOptimization(): Promise<void>;
   setMetronome(o: { play: boolean; bpm: number; volume: number }): Promise<void>;
   setVoiceListening(o: { enabled: boolean; biasPhrases: string[]; forceRestart?: boolean }): Promise<NativeVoiceStatus>;
   getVoiceStatus(): Promise<NativeVoiceStatus>;
@@ -330,6 +332,16 @@ export async function getNativeTelemetry(sinceMs: number, timeoutMs = 1000): Pro
 export async function setKeepScreenOn(on: boolean): Promise<void> {
   if (!plugin) return;
   try { await plugin.setKeepScreenOn({ on }); } catch { /* ignore */ }
+}
+
+export async function isBatteryOptimizationIgnored(): Promise<boolean> {
+  if (!plugin) return true;
+  try { return (await plugin.isBatteryOptimizationIgnored()).ignored !== false; } catch { return true; }
+}
+
+export async function requestIgnoreBatteryOptimization(): Promise<void> {
+  if (!plugin) return;
+  try { await plugin.requestIgnoreBatteryOptimization(); } catch { /* ignore */ }
 }
 
 export async function setNativeMetronome(play: boolean, bpm: number, volume: number): Promise<void> {

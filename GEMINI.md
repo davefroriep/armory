@@ -1,6 +1,7 @@
 # Armory Fit (`N:\Documents\Antigravity\Strength and Conditioning`)
 
 - **APK Only:** Native Android `.apk` (`com.froriep.armoryfit`), never GitHub Pages PWA (`https://github.com/davefroriep/armory/releases/latest/download/armory-fit.apk`).
+- **One App — Shared Runtime Invariant:** Screen keep-awake, foreground service, wake/Wi-Fi locks, BLE resilience, native telemetry tap, wallboard, and chimes MUST live in shared modules (`src/workout/keepAlive.ts`, `src/ble/link.ts`, `WorkoutForegroundService.java`) and apply cohesively across **all 5 modalities** (AirBike, Spin, Treadmill, Strength, Indoor/Outdoor Ruck) on every change—never forked per screen.
 - **Subsystem Context Router:** Read ONLY the matching truth card (`<= 40 lines`) before editing that area, and update it in place whenever a permanent decision, hardware target, or retired item changes. Treat `docs/ARMORY_FIT_TECHNICAL_REFERENCE.md` and `docs/ARMORY_MASTER_PRIMER.md` as archived deep lookups only (do not read upfront or maintain).
   - Clicker / ESP-NOW / Pod CAD & FW -> `docs/context/clicker.md`
   - Cameras / Auto-Clip / Compare / Highlights -> `docs/context/cameras_sharing.md`

@@ -1,12 +1,13 @@
 import { audio, buzz } from '../audio/audio';
 import { Emitter } from '../emitter';
-import { hrLink } from '../ble/devices';
+import { ensureSensors } from '../ble/sources';
 import { hrBeat, hrFresh, live, mergeNativeHr } from '../ble/telemetry';
 import { calendar, localDate } from '../intervals/calendar';
-import { attachNativeTelemetryTap, getNativeTelemetry, isNative, onNativeRestSync, workoutService } from '../native/service';
+import { getNativeTelemetry, isNative, onNativeRestSync, workoutService } from '../native/service';
 import { getMeta, getSamples, putMeta, replaceSamples } from '../store/db';
 import { getSettings } from '../store/settings';
 import { discard as discardWorkout, syncWorkout } from '../workout/sync';
+import { workoutKeepAlive } from '../workout/keepAlive';
 import { compactSamplesToDuration, Recorder } from '../workout/recorder';
 import type { WorkoutMeta } from '../types';
 import {
@@ -48,7 +49,6 @@ class ActiveWorkout {
   private timer: ReturnType<typeof setInterval> | null = null;
   private offRec: (() => void) | null = null;
   private offHrSvc: (() => void) | null = null;
-  private lock: WakeLockSentinel | null = null;
   private lastSvc = 0;
   private booting: Promise<void> | null = null;
   private runToken = 0;
@@ -227,12 +227,16 @@ class ActiveWorkout {
     this.offRec = rec.attach(() => ({ elapsed: this.elapsedSec(), targetRpm: 0 }));
     this.offHrSvc = hrBeat.on(() => this.pushServiceStatus(2000));
     this.timer = setInterval(() => this.onTick(), 250);
-    if (!isNative()) this.requestLock();
+    ensureSensors({ bike: false });
     const wav = isNative() && !this.wavCached ? audio.getWavBase64('chime') : undefined;
     if (wav) this.wavCached = true;
     const effStart = s.startMs + (s.pausedMs ?? 0);
-    void workoutService.start(`Armory Fit · ${s.name}`, 'Lifting…', effStart, wav);
-    void attachNativeTelemetryTap();
+    workoutKeepAlive.startWorkout('strength', {
+      title: `Armory Fit · ${s.name}`,
+      text: 'Lifting…',
+      startMs: effStart,
+      wavBase64: wav,
+    });
     document.addEventListener('visibilitychange', this.onVis);
     this.tick.emit();
   }
@@ -251,18 +255,10 @@ class ActiveWorkout {
   }
 
   private onVis = (): void => {
-    if (!document.hidden && this.session) {
-      if (!isNative()) this.requestLock();
-      else {
-        hrLink.kick();
-        void this.drainNativeTelemetry();
-      }
+    if (!document.hidden && this.session && isNative()) {
+      void this.drainNativeTelemetry();
     }
   };
-
-  private requestLock(): void {
-    void navigator.wakeLock?.request('screen').then((l) => { this.lock = l; }).catch(() => {});
-  }
 
   private pushServiceStatus(minIntervalMs: number): void {
     const s = this.session;
@@ -277,7 +273,11 @@ class ActiveWorkout {
       ? (hr ? `♥ ${hr} BPM · Recording` : 'Workout active')
       : (r && !r.fired ? `Rest ${mmss((r.endMs - now) / 1000)} · ${mmss(el)}` : `${mmss(el)} · ${hr || '--'} BPM`);
     const effStart = s.startMs + (s.pausedMs ?? 0);
-    void workoutService.update(`Armory Fit · ${s.name}`, txt, effStart);
+    workoutKeepAlive.updateWorkout('strength', {
+      title: `Armory Fit · ${s.name}`,
+      text: txt,
+      startMs: effStart,
+    });
   }
 
   private onTick(): void {
@@ -463,10 +463,8 @@ class ActiveWorkout {
     this.rec = null;
     this.rest = null;
     document.removeEventListener('visibilitychange', this.onVis);
-    void this.lock?.release().catch(() => {});
-    this.lock = null;
     if (isNative()) void workoutService.clearRest();
-    void workoutService.stop();
+    workoutKeepAlive.endWorkout('strength');
     this.restChanged.emit();
     this.tick.emit();
   }

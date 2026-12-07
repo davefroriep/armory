@@ -25,7 +25,7 @@ vi.mock('../src/ble/transport', () => ({ transport: transportMocks.transport }))
 
 import { hrLink } from '../src/ble/devices';
 import {
-  live, pushHr, pushTreadmill, resetTreadmillOdometer, treadmillBleFresh,
+  live, mergeNativeBikeFreshness, pushHr, pushTreadmill, resetTreadmillOdometer, treadmillBleFresh,
 } from '../src/ble/telemetry';
 import { createTreadmillLanFailover } from '../src/ble/treadmillLan';
 
@@ -141,5 +141,41 @@ describe('BLE resilience watchdogs & treadmill LAN failover', () => {
 
     lan.stop();
     expect(lan.isActive()).toBe(false);
+  });
+
+  it('watchdog suppresses false disconnect while backgrounded or inside 12s resume grace window, while kick(true) forces reconnect', async () => {
+    vi.stubGlobal('document', { hidden: true });
+    await hrLink.ensure();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(hrLink.connected).toBe(true);
+
+    // Silence for 15s while document.hidden === true -> must NOT drop link
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(hrLink.connected).toBe(true);
+    expect(transportMocks.transport.disconnect).not.toHaveBeenCalled();
+
+    // Foreground with 12s grace window -> must NOT drop during first 10s
+    vi.stubGlobal('document', { hidden: false });
+    hrLink.noteForegroundResume(12_000);
+    hrLink.kick();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(hrLink.connected).toBe(true);
+    expect(transportMocks.transport.disconnect).not.toHaveBeenCalled();
+
+    // Manual chip tap kick(true) still forces immediate reconnect when silent
+    hrLink.kick(true);
+    expect(hrLink.state).toBe('lost');
+    await vi.advanceTimersByTimeAsync(600);
+    expect(transportMocks.transport.disconnect).toHaveBeenCalledTimes(1);
+    expect(transportMocks.transport.connect).toHaveBeenCalledTimes(2);
+  });
+
+  it('mergeNativeBikeFreshness restores machine freshness timestamps from native ring buffer', () => {
+    const now = Date.now();
+    live.bikeAt = now - 30_000;
+    live.bleBikeAt = now - 30_000;
+    mergeNativeBikeFreshness([{ secMs: now - 500, dev: 'spin' }]);
+    expect(live.bikeAt).toBe(now - 500);
+    expect(live.bleBikeAt).toBe(now - 500);
   });
 });

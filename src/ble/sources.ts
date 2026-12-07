@@ -1,5 +1,6 @@
 import { bikeLink, hrLink, spinLink, treadmillLink } from './devices';
-import { hrFresh, bikeFresh, linkStatus, live } from './telemetry';
+import { getNativeTelemetry, isNative } from '../native/service';
+import { bikeFresh, hrFresh, linkStatus, live, mergeNativeBikeFreshness, mergeNativeHr } from './telemetry';
 
 export type BikeKind = 'airbike' | 'spin' | 'treadmill';
 
@@ -37,6 +38,27 @@ export function ensureSensors(opts: { bike: false | boolean | BikeKind }): void 
 export function kickSensors(): void {
   hrLink.kick();
   activeBikeLink().kick();
+}
+
+/**
+ * Safe foreground resume recovery: grants a 12s watchdog grace window, syncs live HR/machine
+ * freshness from the native BLE ring buffer, then kicks only genuinely disconnected links.
+ */
+export async function onAppForegroundResume(): Promise<void> {
+  hrLink.noteForegroundResume(12_000);
+  bikeLink.noteForegroundResume(12_000);
+  spinLink.noteForegroundResume(12_000);
+  treadmillLink.noteForegroundResume(12_000);
+  if (isNative()) {
+    try {
+      const batch = await getNativeTelemetry(Date.now() - 20_000, 600);
+      if (batch) {
+        mergeNativeHr(batch.hr);
+        mergeNativeBikeFreshness(batch.bike);
+      }
+    } catch { /* ignore */ }
+  }
+  kickSensors();
 }
 
 export function releaseBike(): void {
@@ -79,7 +101,7 @@ export function chipTap(kind: ChipKind): void {
     return;
   }
   // Already paired: just retry now. First time (or after Forget): open the chooser.
-  if (link.hasDevice) link.kick();
+  if (link.hasDevice) link.kick(true);
   else void link.pair();
 }
 

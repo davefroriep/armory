@@ -13,12 +13,13 @@ import {
   loadRuckTarget, saveRuckTarget, type RuckTarget,
 } from '../domain/ruckTarget';
 import { allowNextRoute } from '../main';
-import { attachNativeTelemetryTap, getNativeTelemetry, isNative, workoutService } from '../native/service';
+import { getNativeTelemetry, isNative } from '../native/service';
 import { allMeta, getMeta, getSamples } from '../store/db';
 import { getSettings, updateSettings } from '../store/settings';
 import { buildCardioHrTrace, buildCardioHrZones } from '../wallboard/cardioMetrics';
 import { setWallboardCardioState } from '../wallboard/state';
 import { GpsTracker } from '../workout/gps';
+import { workoutKeepAlive } from '../workout/keepAlive';
 import { Recorder } from '../workout/recorder';
 import { discard } from '../workout/sync';
 import { revFooter, topbar, wireChips } from './chrome';
@@ -47,7 +48,6 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
   let t0 = 0;
   let accMs = 0;
   let timer: ReturnType<typeof setInterval> | null = null;
-  let lock: WakeLockSentinel | null = null;
   let lastSvc = 0;
   let dead = false;
   let finishing = false;
@@ -83,6 +83,7 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     }
   };
 
+  workoutKeepAlive.acquireScreen('ruck-ui');
   syncSensorsForMode(tgt.mode);
   offBikeFrame = bikeFrame.on(() => {
     if (!dead && state === 'running' && isIndoor()) rec?.onFrame();
@@ -588,7 +589,7 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
       const svcBody = indoor
         ? `${mmss(el)} · ${mph.toFixed(1)} mph · ${inc.toFixed(1)}% · ${distMi.toFixed(2)} mi · ${hr || '--'} BPM`
         : `${mmss(el)} · ${distMi.toFixed(2)} mi · ${hr || '--'} BPM`;
-      void workoutService.update(`Armory Fit · ${sessionTitle()}`, svcBody);
+      workoutKeepAlive.updateWorkout('ruck', { title: `Armory Fit · ${sessionTitle()}`, text: svcBody });
     }
 
     // TV Wallboard state push
@@ -751,9 +752,10 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
       guard.arm();
       t0 = Date.now();
       accMs = 0;
-      if (!isNative()) void navigator.wakeLock?.request('screen').then((l) => { lock = l; }).catch(() => {});
-      void workoutService.start(`Armory Fit · ${title}`, isIndoor() ? 'Logging SmartTread + HR…' : 'Logging GPS + HR…');
-      void attachNativeTelemetryTap();
+      workoutKeepAlive.startWorkout('ruck', {
+        title: `Armory Fit · ${title}`,
+        text: isIndoor() ? 'Logging SmartTread + HR…' : 'Logging GPS + HR…',
+      });
       paintCockpit();
       paintLive();
     } finally {
@@ -768,6 +770,10 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     state = 'paused';
     $('#pauseSub', root).textContent = `${hms(elapsed())} elapsed`;
     $('#pauseModal', root).hidden = false;
+    workoutKeepAlive.updateWorkout('ruck', {
+      title: `Armory Fit · ${sessionTitle()}`,
+      text: `PAUSED · ${hms(elapsed())}`,
+    });
     paintLive();
   };
 
@@ -775,8 +781,10 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     $('#pauseModal', root).hidden = true;
     t0 = Date.now();
     state = 'running';
-    void workoutService.start(`Armory Fit · ${sessionTitle()}`, isIndoor() ? 'Logging SmartTread + HR…' : 'Logging GPS + HR…');
-    void attachNativeTelemetryTap();
+    workoutKeepAlive.startWorkout('ruck', {
+      title: `Armory Fit · ${sessionTitle()}`,
+      text: isIndoor() ? 'Logging SmartTread + HR…' : 'Logging GPS + HR…',
+    });
     paintLive();
   };
 
@@ -792,9 +800,7 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     void gps?.stop();
     guard.dispose();
     setWallboardCardioState(null);
-    void workoutService.stop();
-    void lock?.release().catch(() => {});
-    lock = null;
+    workoutKeepAlive.endWorkout('ruck');
     $('#pauseModal', root).hidden = true;
     if (rec) {
       await discard(rec.meta.id);
@@ -819,9 +825,7 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     void gps?.stop();
     guard.disarm();
     setWallboardCardioState(null);
-    void workoutService.stop();
-    void lock?.release().catch(() => {});
-    lock = null;
+    workoutKeepAlive.endWorkout('ruck');
     offChips?.();
     offChips = null;
     const meta = rec?.finalize();
@@ -903,7 +907,8 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     }
     const indoorResume = meta.equipment === 'treadmill' || /indoor/i.test(meta.name);
     tgt = { ...tgt, mode: indoorResume ? 'indoor' : 'outdoor' };
-    syncSensorsForMode(tgt.mode);
+    workoutKeepAlive.acquireScreen('ruck-ui');
+  syncSensorsForMode(tgt.mode);
     if (indoorResume) setTreadmillPackKg(packKg());
 
     rec = new Recorder(meta.id, indoorResume ? 'treadmill' : 'strength', 'ruck', meta.name, meta.eventId, getSettings().hrMax, { meta, samples }, meta.planSlot ?? null);
@@ -949,8 +954,8 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     guard.dispose();
     setWallboardCardioState(null);
     offChips?.();
-    void workoutService.stop();
-    void lock?.release().catch(() => {});
+    workoutKeepAlive.endWorkout('ruck');
+    workoutKeepAlive.releaseScreen('ruck-ui');
     window.removeEventListener('beforeunload', unload);
   };
 }

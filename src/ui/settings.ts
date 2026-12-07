@@ -13,7 +13,10 @@ import { formatWakeDisplay, voice } from '../lifts/voice';
 import { VOICE_ALIAS_SLOTS, VOICE_COMMAND_GROUPS, type VoiceAliasSlot } from '../lifts/voiceParser';
 import { wallboard } from '../wallboard/sync';
 import { appUpdater, LATEST_APK_FALLBACK_URL } from '../native/appUpdater';
-import { canShowRestOverlay, isNative, openAppInfoSettings, requestRestOverlayPermission } from '../native/service';
+import {
+  canShowRestOverlay, isBatteryOptimizationIgnored, isNative, openAppInfoSettings,
+  requestIgnoreBatteryOptimization, requestRestOverlayPermission,
+} from '../native/service';
 import { backupCardHtml, wireBackupCard } from './backupUi';
 import { revFooter, topbar, wireChips } from './chrome';
 import { $, esc } from './dom';
@@ -147,6 +150,7 @@ export function settingsScreen(root: HTMLElement): () => void {
       <div class="line"><span>Transition chime<small>Sound on every phase change</small></span>${tog('chime', s.chime)}</div>
       <div class="line"><span>Vibration<small>Transitions and overshoot warnings</small></span>${tog('haptics', s.haptics)}</div>
       ${isNative() ? `<div class="line"><span>Floating timer overlay<small>Top live pill over other apps when minimized</small></span><button class="btn sm" id="overlayBtn" type="button">Checking…</button></div>` : ''}
+      ${isNative() ? `<div class="line"><span>Background battery<small>Unrestricted keeps Polar H10, BLE &amp; timers alive when locked</small></span><button class="btn sm" id="batteryBtn" type="button">Checking…</button></div>` : ''}
       <div class="line"><span>Cadence bar smoothing<small>Averages the needle and the ON TARGET / PICK IT UP cue. More = steadier but laggier. Big numbers stay at 3 s.</small></span></div>
       ${seg('needleSmooth', s.needleSmooth, [['0', 'Raw'], ['1', '1 s'], ['2', '2 s'], ['3', '3 s']])}
       <div class="line"><span>Max heart rate<small>Drives HR zones &amp; the Z5 bank (≥ 90%)</small></span>${num('hrMax', s.hrMax, 120, 230)}<em>bpm</em></div>
@@ -343,6 +347,13 @@ export function settingsScreen(root: HTMLElement): () => void {
         ovBtn.textContent = granted ? 'Enabled' : 'Enable ›';
         ovBtn.classList.toggle('primary', !granted);
       });
+      void isBatteryOptimizationIgnored().then((ignored) => {
+        if (dead) return;
+        const bBtn = root.querySelector<HTMLButtonElement>('#batteryBtn');
+        if (!bBtn) return;
+        bBtn.textContent = ignored ? 'Unrestricted ✓' : 'Allow Unrestricted ›';
+        bBtn.classList.toggle('primary', !ignored);
+      });
     }
     if (updInfo) {
       const st = appUpdater.status;
@@ -525,6 +536,9 @@ export function settingsScreen(root: HTMLElement): () => void {
     }
     if (t.closest('#appUpdPerm')) {
       void appUpdater.openPermissionSettings();
+    }
+    if (t.closest('#batteryBtn')) {
+      void requestIgnoreBatteryOptimization().then(() => setTimeout(() => { if (!dead) paintFtpBox(); }, 600));
     }
     if (t.closest('#overlayBtn')) {
       void (async () => {

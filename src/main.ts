@@ -14,7 +14,8 @@ import { appUpdater } from './native/appUpdater';
 import { initWidgetSync, pushWidgetCalendarNow } from './native/widgetSync';
 import { ensureDailyBackup, initAutoBackup } from './store/backup';
 import { syncCoachPatches } from './store/coachPatch';
-import { kickSensors, releaseBike } from './ble/sources';
+import { onAppForegroundResume, releaseBike } from './ble/sources';
+import { workoutKeepAlive } from './workout/keepAlive';
 import { consumeBackInterceptor, parentHash } from './nav';
 import { syncModalInert, wireModalBackdrop } from './ui/dom';
 
@@ -166,7 +167,8 @@ initWallboardSync();
 // Coming back to the app (or the phone waking up) retries a stalled sensor link immediately.
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
-    kickSensors();
+    void onAppForegroundResume();
+    workoutKeepAlive.onForegroundResume();
     void gymCam.probe(1800);
     void syncCoachPatches({ silent: true });
   }
@@ -175,7 +177,8 @@ window.addEventListener('hashchange', route);
 if (isNative()) {
   void App.addListener('appStateChange', ({ isActive }) => {
     if (isActive) {
-      kickSensors();
+      void onAppForegroundResume();
+      workoutKeepAlive.onForegroundResume();
       calendar.checkDayRollover(true);
       ensureDailyBackup();
       void gymCam.probe(1800);

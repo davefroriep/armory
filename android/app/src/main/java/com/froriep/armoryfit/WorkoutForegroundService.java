@@ -6,6 +6,7 @@ import android.app.Service;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -42,7 +43,7 @@ public class WorkoutForegroundService extends Service {
     static final String ACTION_APP_VISIBILITY = "com.froriep.armoryfit.APP_VISIBILITY";
 
     private static final String TAG = "ArmoryWorkoutSvc";
-    private static final long STALE_WATCHDOG_MS = 45L * 60L * 1000L;
+    private static final long STALE_WATCHDOG_MS = 8L * 60L * 60L * 1000L;
     private static final long WATCHDOG_POLL_MS = 5L * 60L * 1000L;
     private static final long TELEMETRY_TAP_MS = 3_000L;
     private static final long EARLY_FIRE_TOLERANCE_MS = 40L;
@@ -93,6 +94,7 @@ public class WorkoutForegroundService extends Service {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private PowerManager.WakeLock wakeLock;
+    private WifiManager.WifiLock wifiLock;
     private RestOverlay overlay;
     private CardioOverlay cardioOverlay;
 
@@ -180,6 +182,7 @@ public class WorkoutForegroundService extends Service {
         @Override
         public void run() {
             if (!workoutActive && !restActive && !cardioActive) return;
+            touchActivity();
             NativeTelemetryTap.attachAll();
             handler.postDelayed(this, TELEMETRY_TAP_MS);
         }
@@ -222,6 +225,7 @@ public class WorkoutForegroundService extends Service {
                 if (sm > 0L) workoutStartEpochMs = sm;
                 ensureWakeLock();
                 promoteForeground();
+                WorkoutServicePlugin.syncKeepScreenOnFromService(true);
                 scheduleWatchdog();
                 NativeTelemetryTap.attachAll();
                 scheduleTelemetryTap();
@@ -247,6 +251,7 @@ public class WorkoutForegroundService extends Service {
                 workoutActive = false;
                 workoutStartEpochMs = 0L;
                 clearCardioState();
+                WorkoutServicePlugin.syncKeepScreenOnFromService(restActive);
                 if (!restActive) {
                     stopServiceCleanly();
                 }
@@ -765,6 +770,9 @@ public class WorkoutForegroundService extends Service {
         if (cardioOverlay != null) cardioOverlay.hide();
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         wakeLock = null;
+        if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
+        wifiLock = null;
+        WorkoutServicePlugin.syncKeepScreenOnFromService(false);
         stopForeground(true);
         stopSelf();
     }
@@ -829,8 +837,23 @@ public class WorkoutForegroundService extends Service {
             if (pm != null) {
                 wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "armoryfit:workout");
                 wakeLock.setReferenceCounted(false);
-                wakeLock.acquire(4L * 60 * 60 * 1000);
             }
+        }
+        if (wakeLock != null && !wakeLock.isHeld()) {
+            wakeLock.acquire(8L * 60L * 60L * 1000L);
+        }
+        if (wifiLock == null) {
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+            if (wm != null) {
+                int mode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                        ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                        : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                wifiLock = wm.createWifiLock(mode, "armoryfit:wifi");
+                wifiLock.setReferenceCounted(false);
+            }
+        }
+        if (wifiLock != null && !wifiLock.isHeld()) {
+            wifiLock.acquire();
         }
     }
 
@@ -841,6 +864,7 @@ public class WorkoutForegroundService extends Service {
         restActive = false;
         cardioActive = false;
         workoutActive = false;
+        WorkoutServicePlugin.syncKeepScreenOnFromService(false);
         WorkoutMetronome.stop();
         handler.removeCallbacks(fireRestRunnable);
         handler.removeCallbacks(cardioEventRunnable);
@@ -851,6 +875,8 @@ public class WorkoutForegroundService extends Service {
         if (cardioOverlay != null) cardioOverlay.hide();
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         wakeLock = null;
+        if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
+        wifiLock = null;
         stopForeground(true);
         super.onDestroy();
     }

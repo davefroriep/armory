@@ -6,7 +6,7 @@ import { hasKey } from '../intervals/api';
 import { retryPending, syncWorkout, discard } from '../workout/sync';
 import { allMeta, getSamples, metaSaved, putMeta } from '../store/db';
 import { BACKUP_DIR_LABEL, lastBackupStatus, runBackupNow } from '../store/backup';
-import { isNative } from '../native/service';
+import { isBatteryOptimizationIgnored, isNative, requestIgnoreBatteryOptimization } from '../native/service';
 import { activePlan, getSettings, settingsChanged } from '../store/settings';
 import { summarize } from '../workout/summary';
 import type { WorkoutMeta } from '../types';
@@ -122,6 +122,13 @@ export function homeScreen(root: HTMLElement, _args: string[] = [], query?: URLS
         <p>Saved on this phone. ${esc(why ?? fallbackWhy)}</p><div class="row"><button class="btn primary sm" data-retry>Retry now</button></div></section>`;
     }
     if (isNative()) {
+      const battIgnored = await isBatteryOptimizationIgnored().catch(() => true);
+      if (dead || seq !== loadSeq) return;
+      if (!battIgnored) {
+        h += `<section class="card warn"><b>Unrestricted battery recommended</b>
+          <p>Allow Unrestricted battery for Armory Fit so Polar H10, SmartTread, and timers never drop when the phone is locked.</p>
+          <div class="row"><button class="btn primary sm" type="button" data-batt-fix>Fix now</button></div></section>`;
+      }
       const bk = lastBackupStatus();
       const stale = !!bk && !bk.error && Date.now() - bk.atMs > 2 * 86_400_000;
       if (bk?.error || stale) {
@@ -262,6 +269,10 @@ export function homeScreen(root: HTMLElement, _args: string[] = [], query?: URLS
       }
       return;
     }
+    if (t.closest('[data-batt-fix]')) {
+      await requestIgnoreBatteryOptimization();
+      return;
+    }
     const rvDis = t.closest<HTMLElement>('[data-rv-dismiss]');
     if (rvDis?.dataset.rvDismiss) {
       markReviewSeen(rvDis.dataset.rvDismiss);
@@ -343,6 +354,11 @@ export function homeScreen(root: HTMLElement, _args: string[] = [], query?: URLS
   };
   window.addEventListener('armory:select-date', onSelectDate);
 
+  const onVisRefresh = () => {
+    if (!document.hidden && !dead) void loadDynamic();
+  };
+  document.addEventListener('visibilitychange', onVisRefresh);
+
   paint();
   void loadDynamic();
   const offChips = wireChips(root);
@@ -354,6 +370,7 @@ export function homeScreen(root: HTMLElement, _args: string[] = [], query?: URLS
   return () => {
     dead = true;
     root.classList.remove('home-app');
+    document.removeEventListener('visibilitychange', onVisRefresh);
     root.removeEventListener('click', click);
     window.removeEventListener('armory:select-date', onSelectDate);
     root.removeEventListener('touchstart', onTouchStart);

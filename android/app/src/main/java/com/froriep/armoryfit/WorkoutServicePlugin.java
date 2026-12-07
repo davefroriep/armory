@@ -22,6 +22,7 @@ import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.os.PowerManager;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
@@ -83,6 +84,7 @@ import java.util.regex.Pattern;
 public class WorkoutServicePlugin extends Plugin {
     private static volatile WorkoutServicePlugin instance;
     private static volatile boolean keepScreenOnWanted = false;
+    private static volatile boolean serviceKeepScreenOn = false;
     private static final ExecutorService updateExec = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "ArmoryAppUpdater");
         t.setDaemon(true);
@@ -112,11 +114,8 @@ public class WorkoutServicePlugin extends Plugin {
         VoiceRecognitionManager.onAppVisibilityChanged(c, visible);
         RoomRelayBridge.onAppVisibilityChanged(c, visible);
         WorkoutServicePlugin p = instance;
-        if (visible && p != null && keepScreenOnWanted) {
-            Activity act = p.getActivity();
-            if (act != null) {
-                act.runOnUiThread(() -> act.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
-            }
+        if (visible && p != null) {
+            reapplyKeepScreenOn(p.getActivity());
         }
         if (WorkoutForegroundService.running) {
             Intent i = new Intent(c, WorkoutForegroundService.class)
@@ -370,16 +369,66 @@ public class WorkoutServicePlugin extends Plugin {
         call.resolve();
     }
 
+    static void applyKeepScreenOn(Activity act) {
+        if (act == null || act.isFinishing() || act.isDestroyed()) return;
+        final boolean want = keepScreenOnWanted || serviceKeepScreenOn || WorkoutForegroundService.running;
+        act.runOnUiThread(() -> {
+            if (want) act.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            else act.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        });
+    }
+
+    static void reapplyKeepScreenOn(Activity act) {
+        applyKeepScreenOn(act);
+    }
+
+    static void syncKeepScreenOnFromService(boolean active) {
+        serviceKeepScreenOn = active;
+        WorkoutServicePlugin p = instance;
+        if (p != null) {
+            applyKeepScreenOn(p.getActivity());
+        }
+    }
+
     @PluginMethod
     public void setKeepScreenOn(PluginCall call) {
-        boolean on = call.getBoolean("on", false);
-        keepScreenOnWanted = on;
-        Activity act = getActivity();
-        if (act != null) {
-            act.runOnUiThread(() -> {
-                if (on) act.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                else act.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            });
+        keepScreenOnWanted = call.getBoolean("on", false);
+        applyKeepScreenOn(getActivity());
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void isBatteryOptimizationIgnored(PluginCall call) {
+        Context c = getContext();
+        boolean ignored = true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
+            ignored = pm == null || pm.isIgnoringBatteryOptimizations(c.getPackageName());
+        }
+        JSObject ret = new JSObject();
+        ret.put("ignored", ignored);
+        call.resolve(ret);
+    }
+
+    @SuppressLint("BatteryLife")
+    @PluginMethod
+    public void requestIgnoreBatteryOptimization(PluginCall call) {
+        Context c = getContext();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                Intent i = new Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:" + c.getPackageName()));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                c.startActivity(i);
+            } catch (Exception e) {
+                try {
+                    Intent fallback = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                    fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    c.startActivity(fallback);
+                } catch (Exception ignored) {
+                }
+            }
         }
         call.resolve();
     }

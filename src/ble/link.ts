@@ -43,6 +43,7 @@ export abstract class BleLink {
   /** A disconnect still settling; the next connect waits for it (Android reports "Characteristic not found" otherwise). */
   private dropping: Promise<void> | null = null;
   private watchdog: ReturnType<typeof setInterval> | null = null;
+  private resumeGraceUntil = 0;
 
   constructor(private readonly storeKey: string, protected readonly spec: DeviceSpec) {
     if (!transport.supported()) this.state = 'unsupported';
@@ -106,11 +107,20 @@ export abstract class BleLink {
     void this.connectLoop();
   }
 
+  /** Grants a grace period after returning from lock/background so throttled JS timers never false-kill a live link. */
+  noteForegroundResume(graceMs = 12_000): void {
+    this.resumeGraceUntil = Math.max(this.resumeGraceUntil, Date.now() + Math.max(0, graceMs));
+  }
+
   /** Skip any retry wait and try right now (app came to the foreground, chip tapped), or recover a stalled link. */
-  kick(): void {
+  kick(forceHealthCheck = false): void {
     if (this.state === 'unsupported' || !this.wanted) return;
     if (this.connected) {
-      if (!this.isHealthy()) this.forceReconnect(`No data from ${this.silenceLabel}`);
+      const hidden = typeof document !== 'undefined' && document.hidden;
+      const inGrace = Date.now() < this.resumeGraceUntil;
+      if ((forceHealthCheck || (!hidden && !inGrace)) && !this.isHealthy()) {
+        this.forceReconnect(`No data from ${this.silenceLabel}`);
+      }
       return;
     }
     if (this.looping) this.wake?.();
@@ -173,8 +183,11 @@ export abstract class BleLink {
   private startWatchdog(): void {
     this.stopWatchdog();
     this.watchdog = setInterval(() => {
-      if (!this.connected || !this.wanted || this.isHealthy()) return;
-      // "Connected" but silent: rebuild the link from scratch.
+      if (!this.connected || !this.wanted) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (Date.now() < this.resumeGraceUntil) return;
+      if (this.isHealthy()) return;
+      // "Connected" but silent while foregrounded: rebuild the link from scratch.
       this.forceReconnect(`No data from ${this.silenceLabel}`);
     }, WATCHDOG_MS);
   }
