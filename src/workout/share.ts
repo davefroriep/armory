@@ -3,7 +3,7 @@ import { computeRuckVertGainFt } from '../domain/ruckHud';
 import { projectRoute, routeFromSamples } from '../domain/route';
 import { programById, targetWatts, type PhaseKind, type Segment } from '../domain/programs';
 import { EQUIPMENT_LABEL, type Sample, type WorkoutMeta } from '../types';
-import { hrZone, ZONE_COLOR } from '../ui/hr';
+import { DEFAULT_HR_MAX, hrZone, ZONE_COLOR } from '../ui/hr';
 
 export type CardioShareMode = 'z5' | 'z2' | 'hiit' | 'free' | 'hr';
 export type CardioBar = [t0: number, t1: number, watts: number, kind: PhaseKind];
@@ -200,7 +200,7 @@ interface SegmentWindow {
 export function buildCardioShareModel(args: BuildCardioShareArgs): CardioShareModel {
   const { meta, samples } = args;
   const ftp = Math.max(50, Math.round(args.ftp || 182));
-  const hrMaxCfg = Math.max(100, Math.round(args.hrMax || 180));
+  const hrMaxCfg = Math.max(100, Math.round(args.hrMax || DEFAULT_HR_MAX));
   const prog = programById(meta.programId);
   const segs = resolveCardioSegments(meta, samples, args.segments);
 

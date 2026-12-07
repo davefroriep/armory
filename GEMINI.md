@@ -11,5 +11,5 @@
   - Workouts / Mesocycles / `armory_cli.py` / APK Build -> `C:\Users\davef\.gemini\config\skills\armory-fit\SKILL.md`
 - **Local Truth & Migrations:** Phone `IndexedDB` (`armory-fit` v2) + `localStorage` (`armory.settings.v1`, `armory.lifts.settings.v1`). Editing `src/lifts/seed.ts` requires a `localStorage`-guarded migration in `src/lifts/store.ts` (`LiftStore.load()`).
 - **Cloud & Backup:** Intervals.icu (`i758105`) is post-workout logbook + MyWhoosh `fetchActivities` only (no planned-event staging; secrets out of git). Auto-backups write to phone `Documents/ArmoryFit Backup/` -> Drive `Backups/ArmoryFit Backup`.
-- **Cardio & Effort:** 5 Hz BLE NUS (`6E400001-...`, passive FTMS); AirBike `ratio=11.1100`; FTP `182 W`, Z2 `128–130 W`, 4×4 `218–225 W`; RPE `3–10`.
+- **Cardio & Effort:** 5 Hz BLE NUS (`6E400001-...`, passive FTMS); AirBike `ratio=11.1100`; FTP `182 W`, HRmax `186 bpm`, Z2 `128–130 W`, 4×4 `218–225 W`; RPE `3–10`.
 - **Verify & Release:** `npx tsc --noEmit && npm test` -> `npm run build && npm test` -> `git commit` + `git push origin main` -> `.\scripts\android.ps1 -NoBump -Publish`.

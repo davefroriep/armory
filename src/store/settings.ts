@@ -6,6 +6,7 @@ import {
   type PlanStepOverride, type QueueState, type RollingPlan,
 } from '../domain/plan';
 import type { CustomVoiceAliases, VoiceAliasSlot } from '../lifts/voiceParser';
+import { DEFAULT_HR_MAX } from '../ui/hr';
 
 export interface Settings {
   /** Intervals.icu athlete id (not a secret). */
@@ -119,7 +120,7 @@ export const DEFAULTS: Settings = {
   ftpAutoSync: false,
   intervalsEftp: null,
   intervalsSetFtp: null,
-  hrMax: 180,
+  hrMax: DEFAULT_HR_MAX,
   sex: 'M',
   weightKg: null,
   weightDate: null,

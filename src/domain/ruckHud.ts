@@ -2,6 +2,7 @@ import type { Sample } from '../types';
 import { M_PER_MILE, fmtMiles, fmtPace, paceSecPerMile } from './gps';
 import { CORRIDOR_MPH, OVERSHOOT_MPH, type Cue, type CueLevel, type GaugeModel } from './pacer';
 import type { RuckTarget } from './ruckTarget';
+import { DEFAULT_HR_MAX } from '../ui/hr';
 
 export interface PandolfArgs {
   bodyKg: number;
@@ -112,7 +113,7 @@ export interface RuckAerobicStats {
 /** Computes Zone 2 HR compliance (60–75% HRmax) and first-vs-second half speed/HR aerobic drift once >= 10 min. */
 export function computeRuckAerobicStats(samples: readonly Sample[], hrMax: number): RuckAerobicStats {
   const validHr = samples.filter((s) => s.hr > 30);
-  const maxBpm = Math.max(100, hrMax || 180);
+  const maxBpm = Math.max(100, hrMax || DEFAULT_HR_MAX);
   let z2HrPct: number | null = null;
   if (validHr.length >= 10) {
     const lo = maxBpm * 0.60;

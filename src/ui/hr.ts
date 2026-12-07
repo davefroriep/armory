@@ -1,4 +1,5 @@
 export const Z5_HR_FRAC = 0.9;
+export const DEFAULT_HR_MAX = 186;
 
 export const hrZone = (hr: number, max: number): { z: number; pct: number } => {
   const pct = hr / max;

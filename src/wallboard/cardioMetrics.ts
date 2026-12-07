@@ -1,6 +1,6 @@
 import { targetWatts, type Segment } from '../domain/programs';
 import type { Sample } from '../types';
-import { hrZone } from '../ui/hr';
+import { DEFAULT_HR_MAX, hrZone } from '../ui/hr';
 import type { WallboardCardioRepSplit, WallboardCardioZ2Stats } from './snapshot';
 
 const mean = (xs: readonly number[]): number => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
@@ -11,7 +11,7 @@ export function buildCardioHrZones(
   hrMax: number,
 ): [number, number, number, number, number] {
   const zones: [number, number, number, number, number] = [0, 0, 0, 0, 0];
-  const maxBpm = Math.max(100, hrMax || 180);
+  const maxBpm = Math.max(100, hrMax || DEFAULT_HR_MAX);
   for (const s of samples) {
     if (s.hr <= 30) continue;
     const z = hrZone(s.hr, maxBpm).z;
@@ -27,7 +27,7 @@ export function buildCardioHrZones(
 export function buildCardioHrTrace(
   samples: readonly Sample[],
   totalSec: number,
-  hrMaxCfg = 180,
+  hrMaxCfg = DEFAULT_HR_MAX,
   maxPts = 72,
 ): { pts: [number, number][]; min: number; max: number } | null {
   const valid = samples.filter((s) => s.hr > 30);

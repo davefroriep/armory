@@ -1,6 +1,6 @@
 import { isNative } from '../native/service';
 import { getSettings } from '../store/settings';
-import { hrZone, ZONE_COLOR } from '../ui/hr';
+import { DEFAULT_HR_MAX, hrZone, ZONE_COLOR } from '../ui/hr';
 import { isWorking, sessionStats, setVolumeKg, type ExOf, type PRHit } from './calc';
 import { fmtDuration, fmtVolume, sessionPRs, setText, shortLine, topSet } from './summary';
 import { fmtNum, liftSettings, toDisplay, type Unit } from './settings';
@@ -268,7 +268,7 @@ function fitFontSize(
 
 /** Zone color for a given HR relative to hrMax, matching Armory Fit HR zone colors. */
 export function hrZoneColor(hr: number, hrMax: number): string {
-  const safeMax = hrMax > 0 ? hrMax : 180;
+  const safeMax = hrMax > 0 ? hrMax : DEFAULT_HR_MAX;
   return ZONE_COLOR[hrZone(hr, safeMax).z] || MUT;
 }
 
@@ -313,7 +313,7 @@ export function buildLiftShareModel(
   const unit = args?.unit ?? liftSettings().unit;
   const exOf = args?.exOf ?? lifts.exOrStub;
   const prsMap = args?.prs ?? lifts.prs();
-  const hrMax = args?.hrMax && args.hrMax > 0 ? args.hrMax : (getSettings().hrMax || 180);
+  const hrMax = args?.hrMax && args.hrMax > 0 ? args.hrMax : (getSettings().hrMax || DEFAULT_HR_MAX);
   const st = sessionStats(s, exOf);
   const prs = sessionPRs(s, prsMap);
   const d = new Date(s.startMs);

@@ -55,8 +55,9 @@ final class RoomRelayBridge {
     private static Thread streamThread;
     private static HttpURLConnection activeConn;
 
+    static final int DEFAULT_HR_MAX = 186;
     private static boolean wallboardActive = false;
-    private static int wallboardHrMax = 180;
+    private static int wallboardHrMax = DEFAULT_HR_MAX;
     private static String cachedStateUrl = "";
     private static String cachedStateJson = null;
     private static long lastJsPushElapsedMs = 0L;
@@ -476,7 +477,7 @@ final class RoomRelayBridge {
             targetUrl = cachedStateUrl;
             baseJson = cachedStateJson;
             jsEpochMs = lastJsPushEpochMs;
-            hrMax = wallboardHrMax > 80 ? wallboardHrMax : 180;
+            hrMax = wallboardHrMax > 80 ? wallboardHrMax : DEFAULT_HR_MAX;
         }
 
         final long nowEpochMs = System.currentTimeMillis();
