@@ -14213,15 +14213,20 @@ DASHBOARD_HTML = """<!doctype html>
   .eyes-mini-btn{border:1px solid rgba(255,255,255,.18);background:rgba(8,12,19,.84);color:#e2e8f0;border-radius:6px;padding:3px 8px;font:800 10.5px/1.2 inherit;cursor:pointer}
   .eyes-mini-btn:hover{border-color:var(--blue);color:#fff;background:rgba(15,23,42,.95)}
   .eyes-spot-back{position:absolute;top:10px;left:10px;z-index:7}
+  .eyes-stage-wrap.is-spotlight{overflow:hidden;align-items:center;justify-content:center;padding-top:40px}
+  .eyes-stage.is-spotlight{height:100%;justify-content:center}
+  .eyes-stage.is-spotlight .eyes-band{display:flex;justify-content:center;align-items:center;width:100%}
   @media (max-width:860px){
     .eyes-modal{padding:8px}
     .eyes-stage-wrap{overflow-y:auto;align-items:flex-start}
+    .eyes-stage-wrap.is-spotlight{overflow:hidden;align-items:center;justify-content:center;padding-top:40px}
     .eyes-stage{height:auto;justify-content:flex-start}
+    .eyes-stage.is-spotlight{height:100%;justify-content:center}
     .eyes-band{width:100%;display:grid;gap:8px;align-items:start}
+    .eyes-stage.is-spotlight .eyes-band{display:flex;justify-content:center;align-items:center;width:100%}
     .eyes-band.overall{grid-template-columns:1fr 1fr}
     .eyes-band.views{grid-template-columns:1fr 1fr}
-    .eyes-tile{width:100%!important;height:auto!important}
-    .eyes-tile.spotlight{width:auto!important}
+    .eyes-tile:not(.spotlight){width:100%!important;height:auto!important}
     .eyes-tile-acts{opacity:1}
   }
   @media (max-width:600px){
@@ -19374,6 +19379,7 @@ function buildEyesTiles() {
 function layoutEyesStage() {
   if (!eyesState.open) return;
   const wrap = $('eyesStageWrap');
+  const stage = $('eyesStage');
   const ovRow = $('eyesOverallRow');
   const vwRow = $('eyesViewsRow');
   const backBtn = $('eyesSpotBack');
@@ -19383,12 +19389,14 @@ function layoutEyesStage() {
   const spotTile = spotKey ? eyesState.tiles.find(t => t.key === spotKey) : null;
   if (spotKey && !spotTile) eyesState.spotlightKey = null;
   if (backBtn) backBtn.hidden = !spotTile;
+  wrap.classList.toggle('is-spotlight', !!spotTile);
+  if (stage) stage.classList.toggle('is-spotlight', !!spotTile);
 
   if (spotTile) {
     ovRow.hidden = spotTile.kind !== 'overall';
     vwRow.hidden = spotTile.kind !== 'view';
-    const availW = Math.max(240, wrap.clientWidth - 4);
-    const availH = Math.max(180, wrap.clientHeight - 4);
+    const availW = Math.max(200, wrap.clientWidth - 4);
+    const availH = Math.max(180, wrap.clientHeight - 48);
     eyesState.tiles.forEach(t => {
       const el = $(`eyesTile-${t.key}`);
       if (!el) return;
