@@ -5,4 +5,5 @@ py = "C:\Python314\python.exe"
 script = dir & "\nightly_motion_compactor.py"
 logFile = "S:\ArmoryCam\logs\nightly_motion_compact.log"
 cmd = "cmd.exe /c """"" & py & """ """ & script & """ --date all-past >> """ & logFile & """ 2>&1"""
-sh.Run cmd, 0, False
+rc = sh.Run(cmd, 0, True)
+WScript.Quit rc

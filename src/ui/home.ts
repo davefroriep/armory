@@ -100,12 +100,12 @@ export function homeScreen(root: HTMLElement, _args: string[] = [], query?: URLS
     const pend = pendingMetas.length;
     let h = '';
     for (const m of activeIncomplete) {
-      const canCardioResume = m.status === 'active' && (m.equipment === 'airbike' || m.equipment === 'spin' || m.equipment === 'treadmill') && !!m.programId;
       const canRuckResume = m.status === 'active' && m.programId === 'ruck';
-      const resumeHref = canCardioResume
-        ? `#/${esc(m.equipment)}/p/${esc(m.programId)}?resume=${esc(m.id)}`
-        : canRuckResume
-          ? `#/strength/hr?resume=${esc(m.id)}`
+      const canCardioResume = !canRuckResume && m.status === 'active' && (m.equipment === 'airbike' || m.equipment === 'spin' || m.equipment === 'treadmill') && !!m.programId;
+      const resumeHref = canRuckResume
+        ? `#/strength/hr?resume=${esc(m.id)}`
+        : canCardioResume
+          ? `#/${esc(m.equipment)}/p/${esc(m.programId)}?resume=${esc(m.id)}`
           : '';
       const whenTxt = new Date(m.startEpochMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
       const msgTxt = m.status === 'finished'

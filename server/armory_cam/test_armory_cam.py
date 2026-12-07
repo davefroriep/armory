@@ -25,6 +25,7 @@ import armory_cam_server as ac  # noqa: E402
 import cardio_nodes as cn  # noqa: E402
 import display_control as dc  # noqa: E402
 import house_audio as ha  # noqa: E402
+import nightly_motion_compactor as nmc  # noqa: E402
 import room_audio as ra  # noqa: E402
 import room_voice as rv  # noqa: E402
 import show_director as sd  # noqa: E402
@@ -13646,6 +13647,87 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertEqual(r_bad.status_code, 400)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_decode_chunk_keyframes_devnull_and_timeout_cpu_fallback(self) -> None:
+        frame_bytes = nmc.SCAN_FRAME_W * nmc.SCAN_FRAME_H * 3
+        fake_frame = b"\x2a" * frame_bytes
+        calls: list[dict[str, object]] = []
+
+        class _HangingCudaStdout:
+            def __init__(self, killed_evt: threading.Event) -> None:
+                self._killed = killed_evt
+                self.closed = False
+
+            def read(self, _n: int) -> bytes:
+                self._killed.wait(timeout=3.0)
+                return b""
+
+            def close(self) -> None:
+                self.closed = True
+
+        class _FakeCpuStdout:
+            def __init__(self, payload: bytes) -> None:
+                self._buf = payload
+                self._off = 0
+                self.closed = False
+
+            def read(self, n: int) -> bytes:
+                if self._off >= len(self._buf):
+                    return b""
+                chunk = self._buf[self._off : self._off + n]
+                self._off += len(chunk)
+                return chunk
+
+            def close(self) -> None:
+                self.closed = True
+
+        class _FakeProc:
+            def __init__(self, cmd: list[str]) -> None:
+                self._cuda = "-hwaccel" in cmd
+                self._killed = threading.Event()
+                self.killed_count = 0
+                self.returncode: int | None = None
+                self.stdout = _HangingCudaStdout(self._killed) if self._cuda else _FakeCpuStdout(fake_frame)
+
+            def poll(self) -> int | None:
+                return self.returncode
+
+            def kill(self) -> None:
+                self.killed_count += 1
+                self.returncode = -9
+                self._killed.set()
+
+            def wait(self, timeout: float | None = None) -> int:
+                if self._cuda and not self._killed.is_set():
+                    raise subprocess.TimeoutExpired(cmd="ffmpeg", timeout=timeout or 1.0)
+                if self.returncode is None:
+                    self.returncode = 0
+                return self.returncode
+
+        created: list[_FakeProc] = []
+
+        def fake_popen(cmd: list[str], **kwargs: object) -> _FakeProc:
+            calls.append({"cmd": list(cmd), "stderr": kwargs.get("stderr")})
+            proc = _FakeProc(cmd)
+            created.append(proc)
+            return proc
+
+        with mock.patch.object(nmc.subprocess, "Popen", side_effect=fake_popen):
+            frames = nmc._decode_chunk_keyframes(
+                Path("raw_20261201_095156.ts"),
+                "ffmpeg",
+                use_cuda=True,
+                timeout_sec=1.0,
+            )
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0]["stderr"], subprocess.DEVNULL)
+        self.assertEqual(calls[1]["stderr"], subprocess.DEVNULL)
+        self.assertIn("-hwaccel", calls[0]["cmd"])
+        self.assertNotIn("-hwaccel", calls[1]["cmd"])
+        self.assertGreaterEqual(created[0].killed_count, 1)
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(int(frames[0][0, 0, 0]), 0x2A)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 ## Active Reality
 - **Assault AirBike Elite:** `AssaultBike` XIAO ESP32-C6 (`192.168.1.240` / `AssaultBike.local`), 5 Hz BLE NUS (`6E400001-...`) + passive FTMS, calibrated `ratio = 11.1100` (FTP `182 W` / `50.6 RPM`, Z2 `~131 W`, Z5 `218–252 W`).
-- **Horizon T101:** `Horizon T101 Pod` XIAO ESP32-C6 (`192.168.1.9` / `Treadmill-C6-Pod.local`), FTMS `0x2ACD` + RSC `0x2A53` (`speed_scale = 1.0525`, `47.36 mm` eff Ø, `116"` belt), `WIFI_PS_MIN_MODEM` + loop BLE re-adv + `/diag` Hall alignment logger, and automatic 1 Hz LAN HTTP failover (`http://192.168.1.9/api/telemetry`) whenever BLE goes stale (`>= 4 s`).
+- **Horizon T101:** `Horizon T101 Pod` XIAO ESP32-C6 (`192.168.1.9` / `Treadmill-C6-Pod.local`), FTMS `0x2ACD` + RSC `0x2A53` (`speed_scale = 1.0525`, `47.36 mm` eff Ø, `116"` belt), `WIFI_PS_MIN_MODEM` + loop BLE re-adv + `/diag` Hall alignment logger, and automatic 1 Hz LAN HTTP failover (`http://192.168.1.9/api/telemetry`) whenever BLE goes stale (`>= 4 s`). Powers both Treadmill (`#/treadmill`) and Indoor Ruck (`#/strength/hr`) with live speed/incline/vert gain, Pandolf load-carriage kcal, and TV Wallboard Ruck Coach.
 - **Polar H10:** Primary 1 Hz HR strap (`0x180D / 0x2A37`, Dual-BLE) with 10 s silence watchdog (`PolarLink`) for Strength, Cardio, and Outdoor Ruck (`v0.118` GPS TCX + route).
 - **Spin & Treadmill:** Bowflex C7 + `SS2K_Tuner` ESP32-WROOM (calibration pending, target MyWhoosh Z2 `128–130 W @ 82–88 RPM`, MyWhoosh reconciles via `fetchActivities`); Production left-exit PETG USB-C docks finalized (`AirBike v1.3` 2-piece asymmetric `3 mm` right button relief, `Horizon T101 v1.4` 2-piece `14.5 mm` open-back `86.44 mm`/`R8.5`, `hardware/cardio_phone_docks/`), Spin Bike flush handlebar tray pending `S1–S6`.
 

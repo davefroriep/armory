@@ -48,6 +48,7 @@ export const WALLBOARD_HTML = `<!doctype html>
   .pill { font-size:clamp(13px,1.3vw,17px); font-weight:700; letter-spacing:.08em; padding:6px 13px; border-radius:999px; background:var(--card2); border:1px solid var(--line); color:var(--mut); text-transform:uppercase; white-space:nowrap; }
   .pill.live { color:#86efac; border-color:rgba(34,197,94,.45); background:rgba(34,197,94,.12); }
   .pill.cardio { color:#7dd3fc; border-color:rgba(56,189,248,.45); background:rgba(56,189,248,.12); }
+  .pill.ruck { color:#fde68a; border-color:rgba(245,158,11,.52); background:rgba(245,158,11,.14); }
   .pill.since { color:#7dd3fc; border-color:rgba(56,189,248,.45); background:rgba(56,189,248,.12); font-variant-numeric:tabular-nums; }
   .top-mid { display:flex; justify-content:center; align-items:center; min-width:0; overflow:hidden; }
   .top-r { display:flex; align-items:center; gap:10px; flex-shrink:0; }
@@ -276,7 +277,10 @@ export const WALLBOARD_HTML = `<!doctype html>
   .cw-ftp-chip { padding:2px 9px; border-radius:999px; background:rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.14); color:#cbd5e1; font-size:.86em; }
   .cw-tl { position:relative; display:flex; align-items:flex-end; gap:2px; height:clamp(66px,10vh,102px); border-radius:10px; overflow:hidden; background:#090f18; border:1px solid rgba(255,255,255,.06); }
   .cw-tl.plain { height:24px; align-items:stretch; }
+  .cw-tl.plain.with-trace { height:clamp(54px,8.2vh,82px); }
   .cw-tl-fill { display:block; height:100%; width:0; background:linear-gradient(90deg, #0284c7, #38bdf8); transition:width .25s linear; }
+  .cw-tl-fill.ruck { background:linear-gradient(90deg, rgba(217,119,6,.36), rgba(245,158,11,.46)); border-right:2px solid #fbbf24; }
+  .cw-ftp-chip.ruck { color:#fde68a; border-color:rgba(245,158,11,.45); background:rgba(245,158,11,.14); }
   .cw-tl-seg { opacity:.86; min-width:1px; border-radius:3px 3px 0 0; transition:opacity .2s ease; }
   .cw-tl-seg.past { opacity:.26; }
   .cw-tl-seg.cur { opacity:1; box-shadow:inset 0 0 0 2px #fff, 0 0 12px rgba(255,255,255,.28); }
@@ -352,6 +356,8 @@ export const WALLBOARD_HTML = `<!doctype html>
   .cw-z2-cell { background:var(--card2); border:1px solid var(--line); border-radius:12px; padding:clamp(8px,1.1vh,14px) 12px; }
   .cw-z2-cell small { display:block; font-size:clamp(11px,1.05vw,14px); font-weight:800; letter-spacing:.08em; color:var(--mut); text-transform:uppercase; }
   .cw-z2-cell b { display:block; font-size:clamp(24px,2.8vw,38px); font-weight:900; line-height:1.1; margin-top:2px; font-variant-numeric:tabular-nums; color:#fff; }
+  .cw-ruck-splits { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+  .cw-ruck-sp { padding:5px 10px; border-radius:9px; background:rgba(245,158,11,.12); border:1px solid rgba(245,158,11,.35); font-size:clamp(12px,1.15vw,15px); font-weight:800; color:#fde68a; font-variant-numeric:tabular-nums; white-space:nowrap; }
   .cw-zones { flex-shrink:0; display:flex; flex-direction:column; gap:8px; }
   .cw-zbar { display:flex; height:14px; border-radius:999px; overflow:hidden; background:#141f31; gap:2px; }
   .cw-zbar span { display:block; height:100%; min-width:3px; transition:flex-grow .3s ease; }
@@ -962,8 +968,8 @@ function mountCardioShell(app) {
     + '<div id="cwTlBars" style="display:contents"></div>'
     + '<span class="cw-tl-ftp" id="cwTlFtp" hidden></span>'
     + '<svg class="cw-tl-hr-svg" id="cwTlHrSvg" viewBox="0 0 1000 100" preserveAspectRatio="none" hidden>'
-    + '<polyline id="cwTlHrGlow" fill="none" stroke="rgba(255,59,107,.28)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" points=""/>'
-    + '<polyline id="cwTlHrLine" fill="none" stroke="#ff3b6b" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" points=""/>'
+    + '<polyline id="cwTlHrGlow" fill="none" stroke="rgba(255,59,107,.32)" stroke-width="7" vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round" points=""/>'
+    + '<polyline id="cwTlHrLine" fill="none" stroke="#ff3b6b" stroke-width="3" vector-effect="non-scaling-stroke" stroke-linecap="round" stroke-linejoin="round" points=""/>'
     + '</svg>'
     + '<span class="cw-tl-head" id="cwTlHead" hidden></span>'
     + '<span class="cw-tl-fill" id="cwTlFill" hidden></span>'
@@ -1031,28 +1037,45 @@ function patchCardioDom(st, nowStr, badgesHtml, hr, hrColor) {
   const phaseToneColors = { work:'#ff4d2e', float:'#22d3ee', rest:'#64748b', cool:'#14b8a6', warm:'#f59e0b', done:'#64748b' };
   const phCol = k.phaseColor || phaseToneColors[k.phaseTone] || '#38bdf8';
 
-  c.modePill.className = k.paused ? 'pill' : 'pill cardio';
-  c.modePill.textContent = (k.paused ? 'PAUSED' : 'LIVE') + (k.zone ? ' · ' + k.zone : '') + ' · ' + (k.title || 'CARDIO');
+  const rk = k.ruck || null;
+  if (rk) {
+    c.modePill.className = k.paused ? 'pill' : 'pill ruck';
+    c.modePill.textContent = (k.paused ? 'PAUSED' : 'LIVE')
+      + (rk.mode === 'indoor' ? ' · INDOOR RUCK' : ' · OUTDOOR RUCK')
+      + (rk.packLb > 0 ? ' · ' + rk.packLb + ' LB' : '');
+  } else {
+    c.modePill.className = k.paused ? 'pill' : 'pill cardio';
+    c.modePill.textContent = (k.paused ? 'PAUSED' : 'LIVE') + (k.zone ? ' · ' + k.zone : '') + ' · ' + (k.title || 'CARDIO');
+  }
   c.badges.innerHTML = badgesHtml;
   c.clk.textContent = nowStr;
 
   const prof = k.profile;
   const segs = prof && Array.isArray(prof.segs) ? prof.segs : [];
   const hasTrace = !!(prof && Array.isArray(prof.hrTrace) && prof.hrTrace.length >= 2);
-  const showTl = !!(prof && (segs.length > 0 || prof.plainFillPct != null || hasTrace));
+  const showTl = !!(rk || (prof && (segs.length > 0 || prof.plainFillPct != null || hasTrace)));
   c.tlCard.hidden = !showTl;
-  if (showTl && prof) {
+  if (showTl) {
     c.ovL.textContent = k.overviewLeft || '';
     c.ovR.textContent = k.overviewRight || mmss(k.elapsedSec);
-    if (prof.ftpW && segs.length > 0) {
+    if (rk) {
       c.ftpChip.hidden = false;
+      c.ftpChip.className = 'cw-ftp-chip ruck';
+      c.ftpChip.textContent = rk.packLb > 0
+        ? (rk.packLb + ' LB' + (rk.bwPct ? ' · ' + rk.bwPct + '% BW' : ''))
+        : 'BODYWEIGHT';
+    } else if (prof && prof.ftpW && segs.length > 0) {
+      c.ftpChip.hidden = false;
+      c.ftpChip.className = 'cw-ftp-chip';
       c.ftpChip.textContent = 'FTP ' + prof.ftpW + 'W';
     } else {
       c.ftpChip.hidden = true;
+      c.ftpChip.className = 'cw-ftp-chip';
     }
-    if (segs.length > 0) {
+    if (segs.length > 0 && prof) {
       c.tl.className = 'cw-tl';
       c.tlFill.hidden = true;
+      c.tlFill.className = 'cw-tl-fill';
       c.tlHead.hidden = false;
       c.tlFtp.hidden = false;
       c.tlFtp.style.bottom = (prof.ftpLinePct ?? 66.67) + '%';
@@ -1071,14 +1094,16 @@ function patchCardioDom(st, nowStr, badgesHtml, hr, hrColor) {
         el.classList.toggle('cur', i === curIdx);
       }
       c.tlHead.style.left = Math.min(100, Math.max(0, Number(prof.headPct) || 0)) + '%';
-    } else if (prof.plainFillPct != null) {
+    } else if ((prof && prof.plainFillPct != null) || rk) {
       cardioProfileSig = '';
       c.tlBars.innerHTML = '';
-      c.tl.className = 'cw-tl plain';
+      c.tl.className = 'cw-tl plain' + (hasTrace ? ' with-trace' : '');
       c.tlFtp.hidden = true;
       c.tlHead.hidden = true;
       c.tlFill.hidden = false;
-      c.tlFill.style.width = Math.min(100, Math.max(0, Number(prof.plainFillPct) || 0)) + '%';
+      c.tlFill.className = 'cw-tl-fill' + (rk ? ' ruck' : '');
+      const pctFill = prof && prof.plainFillPct != null ? Number(prof.plainFillPct) : (rk && rk.goalPct != null ? Number(rk.goalPct) : 0);
+      c.tlFill.style.width = Math.min(100, Math.max(0, pctFill || 0)) + '%';
     } else {
       cardioProfileSig = '';
       c.tlBars.innerHTML = '';
@@ -1086,8 +1111,9 @@ function patchCardioDom(st, nowStr, badgesHtml, hr, hrColor) {
       c.tlFtp.hidden = true;
       c.tlHead.hidden = true;
       c.tlFill.hidden = true;
+      c.tlFill.className = 'cw-tl-fill';
     }
-    if (hasTrace && prof.hrTrace) {
+    if (hasTrace && prof && prof.hrTrace) {
       const hrMin = Number(prof.hrMin ?? 80);
       const hrSpan = Math.max(20, Number(prof.hrMax ?? 185) - hrMin);
       const ptsStr = prof.hrTrace.map((pt) => {
@@ -1095,11 +1121,11 @@ function patchCardioDom(st, nowStr, badgesHtml, hr, hrColor) {
         const y = Math.min(96, Math.max(4, 96 - ((Number(pt[1]) - hrMin) / hrSpan) * 90)).toFixed(1);
         return x + ',' + y;
       }).join(' ');
-      c.tlHrSvg.hidden = false;
+      c.tlHrSvg.removeAttribute('hidden');
       c.tlHrGlow.setAttribute('points', ptsStr);
       c.tlHrLine.setAttribute('points', ptsStr);
     } else {
-      c.tlHrSvg.hidden = true;
+      c.tlHrSvg.setAttribute('hidden', '');
     }
   }
 
@@ -1148,19 +1174,28 @@ function patchCardioDom(st, nowStr, badgesHtml, hr, hrColor) {
     c.gauge.classList.add('off');
   }
 
-  const isHrOnly = k.equipment === 'hr';
+  const isHrOnly = k.equipment === 'hr' && !rk;
   const isTread = k.equipment === 'treadmill';
   c.metrics2.hidden = isHrOnly;
   if (!isHrOnly) {
-    if (isTread) {
-      c.wLbl.textContent = 'SPEED';
+    if (rk && rk.mode === 'outdoor') {
+      c.wLbl.textContent = 'PACE /MI';
+      c.w.textContent = rk.avgPaceText || '--:--';
+      c.wSub.textContent = k.powerSub || '/mi avg';
+      c.tileW.setAttribute('data-level', k.cueLevel || 'idle');
+      c.cadLbl.textContent = 'DISTANCE';
+      c.cad.textContent = (k.distMi ?? 0).toFixed(2);
+      c.cadSub.textContent = k.cadSub || 'miles';
+      c.tileCad.setAttribute('data-level', 'idle');
+    } else if (isTread) {
+      c.wLbl.textContent = rk ? 'BELT SPEED' : 'SPEED';
       c.w.textContent = Number(k.speedMph || 0).toFixed(1);
       c.wSub.textContent = k.powerSub || 'mph';
       c.tileW.setAttribute('data-level', k.cueLevel || 'idle');
       c.cadLbl.textContent = 'INCLINE';
       c.cad.textContent = Number(k.inclinePct || 0).toFixed(1) + '%';
       c.cadSub.textContent = k.cadSub || 'grade';
-      c.tileCad.setAttribute('data-level', 'idle');
+      c.tileCad.setAttribute('data-level', rk && rk.targetInclinePct != null && Math.abs(Number(k.inclinePct || 0) - rk.targetInclinePct) >= 0.5 ? 'warn' : 'idle');
     } else {
       c.wLbl.textContent = 'POWER';
       c.w.textContent = String(Math.round(k.watts || 0));
@@ -1196,7 +1231,32 @@ function patchCardioDom(st, nowStr, badgesHtml, hr, hrColor) {
     c.gateBadge.hidden = true;
   }
 
-  if (Array.isArray(k.repSplits) && k.repSplits.length > 0) {
+  if (rk) {
+    c.ctx.hidden = false;
+    c.ctxKicker.textContent = 'RUCK COACH';
+    const packVal = rk.packLb > 0 ? (rk.packLb + ' lb' + (rk.bwPct ? ' · ' + rk.bwPct + '% BW' : '')) : 'No pack';
+    const z2Val = rk.z2Pct != null ? (rk.z2Pct + '%') : '--';
+    const fourthLbl = rk.hrDriftPct != null ? 'AEROBIC DRIFT' : rk.vertRateFtHr > 0 ? 'CLIMB RATE' : 'AVG PACE';
+    const fourthVal = rk.hrDriftPct != null
+      ? ((rk.hrDriftPct > 0 ? '+' : '') + rk.hrDriftPct.toFixed(1) + '%')
+      : rk.vertRateFtHr > 0
+        ? (rk.vertRateFtHr + ' ft/h')
+        : (rk.avgPaceText || '--:--');
+    const splitsRow = Array.isArray(rk.splits) && rk.splits.length > 0
+      ? '<div class="cw-ruck-splits">' + rk.splits.slice(-4).map((sp) =>
+          '<span class="cw-ruck-sp">M' + esc(sp.mile) + ' · ' + esc(sp.paceText)
+          + (sp.avgInc != null ? ' · ' + sp.avgInc.toFixed(1) + '%' : '')
+          + (sp.avgHr ? ' · ' + sp.avgHr + 'bpm' : '')
+          + '</span>'
+        ).join('') + '</div>'
+      : '';
+    c.ctxBody.innerHTML = '<div class="cw-z2-grid">'
+      + '<div class="cw-z2-cell"><small>PACK LOAD</small><b>' + esc(packVal) + '</b></div>'
+      + '<div class="cw-z2-cell"><small>VERT GAIN</small><b>+' + Math.round(rk.vertGainFt || 0) + ' ft</b></div>'
+      + '<div class="cw-z2-cell"><small>IN Z2 HR</small><b>' + esc(z2Val) + '</b></div>'
+      + '<div class="cw-z2-cell"><small>' + fourthLbl + '</small><b>' + esc(fourthVal) + '</b></div>'
+      + '</div>' + splitsRow;
+  } else if (Array.isArray(k.repSplits) && k.repSplits.length > 0) {
     c.ctx.hidden = false;
     c.ctxKicker.textContent = 'INTERVAL SPLITS';
     c.ctxBody.innerHTML = '<div class="cw-splits">' + k.repSplits.map((sp) => {
@@ -1242,7 +1302,14 @@ function patchCardioDom(st, nowStr, badgesHtml, hr, hrColor) {
     c.zones.hidden = true;
   }
 
-  if (isHrOnly) {
+  if (rk) {
+    c.sL[0].textContent = 'DIST MI'; c.sV[0].textContent = (k.distMi ?? 0).toFixed(2);
+    c.sL[1].textContent = 'VERT FT'; c.sV[1].textContent = '+' + Math.round(rk.vertGainFt || 0);
+    c.sL[2].textContent = 'AVG PACE'; c.sV[2].textContent = rk.avgPaceText || '--:--';
+    c.sL[3].textContent = 'KCAL'; c.sV[3].textContent = String(Math.round(k.kcal || 0));
+    c.sL[4].textContent = k.remainingSec != null ? 'LEFT' : 'ELAPSED';
+    c.sV[4].textContent = k.remainingSec != null ? mmss(k.remainingSec) : mmss(k.elapsedSec);
+  } else if (isHrOnly) {
     const z45 = zs ? ((zs[3] || 0) + (zs[4] || 0)) : 0;
     c.sL[0].textContent = 'ELAPSED'; c.sV[0].textContent = mmss(k.elapsedSec);
     c.sL[1].textContent = 'AVG HR'; c.sV[1].textContent = k.avgHr ? String(k.avgHr) : '--';

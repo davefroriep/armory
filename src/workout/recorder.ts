@@ -1,4 +1,5 @@
 import { HR_MATCH_MS, bikeFrame, bikeFresh, hrAtTime, hrBeat, live } from '../ble/telemetry';
+import { pandolfKcalPerMin } from '../domain/ruckHud';
 import type { NativeBikeBucket, NativeTelemetryBatch } from '../native/service';
 import { putMeta, putSample, putSamples, replaceSamples } from '../store/db';
 import type { Equipment, Sample, WorkoutMeta } from '../types';
@@ -255,7 +256,7 @@ export class Recorder {
    * Patches any background-throttled HR=0 or frozen-machine samples using the native Java BLE ring
    * buffer, smoothly re-integrating distance/kcal and updating live session stats.
    */
-  applyNativeTelemetry(batch: NativeTelemetryBatch, weightKg = 88.5): number {
+  applyNativeTelemetry(batch: NativeTelemetryBatch, weightKg = 88.5, packKg = 0): number {
     if (!this.samples.length) return 0;
     const hrPts = batch.hr.filter((p) => p.hr > 0 && Number.isFinite(p.at)).sort((a, b) => a.at - b.at);
     const bikeBySec = new Map<number, NativeBikeBucket>();
@@ -369,13 +370,17 @@ export class Recorder {
             if (spdKmh > 0.2) {
               const vMps = spdKmh / 3.6;
               const wt = weightKg > 30 ? weightKg : 88.5;
-              const grade = Math.max(0, s.inc ?? 0) / 100;
-              const vMpm = vMps * 60;
-              const vo2 = vMps < 2.0
-                ? 3.5 + 0.1 * vMpm + 1.8 * vMpm * grade
-                : 3.5 + 0.2 * vMpm + 0.9 * vMpm * grade;
               dDist = vMps;
-              dKcal = (vo2 * wt) / 200 / 60;
+              if (packKg > 0) {
+                dKcal = pandolfKcalPerMin({ bodyKg: wt, packKg, spdKmh, inclinePct: s.inc ?? 0 }) / 60;
+              } else {
+                const grade = Math.max(0, s.inc ?? 0) / 100;
+                const vMpm = vMps * 60;
+                const vo2 = vMps < 2.0
+                  ? 3.5 + 0.1 * vMpm + 1.8 * vMpm * grade
+                  : 3.5 + 0.2 * vMpm + 0.9 * vMpm * grade;
+                dKcal = (vo2 * wt) / 200 / 60;
+              }
             }
           } else {
             if (prevAirBikeB && b.dist >= prevAirBikeB.dist) {

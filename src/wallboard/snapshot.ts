@@ -53,6 +53,33 @@ export interface WallboardCardioZ2Stats {
   driftPct: number | null;
 }
 
+export interface WallboardRuckSplit {
+  mile: number;
+  paceText: string;
+  avgHr: number;
+  avgInc: number | null;
+}
+
+export interface WallboardRuckStats {
+  mode: 'indoor' | 'outdoor';
+  packLb: number;
+  bwPct: number | null;
+  targetMph: number | null;
+  targetInclinePct: number | null;
+  targetPaceSec: number | null;
+  vertGainFt: number;
+  vertRateFtHr: number;
+  goalText: string;
+  goalPct: number | null;
+  etaText: string;
+  livePaceText: string;
+  avgPaceText: string;
+  cadenceSpm: number;
+  splits: WallboardRuckSplit[];
+  z2Pct: number | null;
+  hrDriftPct: number | null;
+}
+
 export interface WallboardCardioSnapshot {
   title: string;
   phase: string;
@@ -106,6 +133,7 @@ export interface WallboardCardioSnapshot {
   hrZones?: [number, number, number, number, number];
   repSplits?: WallboardCardioRepSplit[];
   z2Stats?: WallboardCardioZ2Stats;
+  ruck?: WallboardRuckStats;
 }
 
 export interface ActiveHoldSnapshot {
@@ -1090,7 +1118,7 @@ export function buildWallboardSnapshot(inp: WallboardBuildInput): WallboardState
     .filter((x) => x.status === 'done' && localYmd(x.startMs) === todayYmd)
     .sort((a, b) => a.startMs - b.startMs);
   const cardioDoneToday = (inp.finishedTodayCardio ?? [])
-    .filter((m) => m.status === 'saved' && m.equipment !== 'strength' && localYmd(m.startEpochMs) === todayYmd)
+    .filter((m) => m.status === 'saved' && (m.equipment !== 'strength' || m.programId === 'ruck') && localYmd(m.startEpochMs) === todayYmd)
     .sort((a, b) => a.startEpochMs - b.startEpochMs);
   const doneEqs = new Set<Equipment>();
   const completedItems: WallboardStandbyCompletedItem[] = [];
@@ -1107,14 +1135,16 @@ export function buildWallboardSnapshot(inp: WallboardBuildInput): WallboardState
   }
   for (const cm of cardioDoneToday) {
     doneEqs.add(cm.equipment);
+    const distMi = cm.distanceM && cm.distanceM > 50 ? `${(cm.distanceM / 1609.344).toFixed(2)} mi` : '';
     const summary = [
       `${Math.max(1, Math.round(cm.seconds / 60))} min`,
+      distMi,
       cm.avgW > 0 ? `${Math.round(cm.avgW)} W` : '',
       cm.avgHr > 0 ? `${Math.round(cm.avgHr)} bpm` : '',
     ].filter(Boolean).join(' · ');
     completedItems.push({
       title: cm.name,
-      equipmentLabel: EQUIPMENT_LABEL[cm.equipment] ?? cm.equipment,
+      equipmentLabel: cm.programId === 'ruck' ? 'Ruck' : (EQUIPMENT_LABEL[cm.equipment] ?? cm.equipment),
       summary,
     });
   }

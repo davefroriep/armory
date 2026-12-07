@@ -15,13 +15,15 @@ import {
   buildWallboardSnapshot, type ActiveHoldSnapshot, type WallboardCameraState, type WallboardCardioGauge,
   type WallboardCardioProfileSeg, type WallboardCardioRepSplit, type WallboardCardioSnapshot,
   type WallboardCardioZ2Stats, type WallboardHrState, type WallboardLiftExerciseSummary,
-  type WallboardReplayState, type WallboardSetClip, type WallboardStandbyCompletedItem, type WallboardState,
+  type WallboardReplayState, type WallboardRuckSplit, type WallboardRuckStats,
+  type WallboardSetClip, type WallboardStandbyCompletedItem, type WallboardState,
 } from './snapshot';
 
 export type {
   ActiveHoldSnapshot, WallboardCameraState, WallboardCardioGauge, WallboardCardioProfileSeg,
   WallboardCardioRepSplit, WallboardCardioSnapshot, WallboardCardioZ2Stats, WallboardHrState,
-  WallboardLiftExerciseSummary, WallboardReplayState, WallboardStandbyCompletedItem, WallboardState,
+  WallboardLiftExerciseSummary, WallboardReplayState, WallboardRuckSplit, WallboardRuckStats,
+  WallboardSetClip, WallboardStandbyCompletedItem, WallboardState,
 };
 
 let cardioSnap: WallboardCardioSnapshot | null = null;
@@ -36,7 +38,7 @@ export const wallboardSnapChanged = new Emitter<void>();
 export async function refreshWallboardCardioCache(): Promise<void> {
   try {
     const metas = await allMeta();
-    const saved = metas.filter((m) => m.status === 'saved' && m.equipment !== 'strength');
+    const saved = metas.filter((m) => m.status === 'saved' && (m.equipment !== 'strength' || m.programId === 'ruck'));
     const sig = saved.map((m) => `${m.id}:${m.startEpochMs}:${m.seconds}`).join('|');
     cachedCardioMetas = saved;
     if (sig !== cachedCardioSig) {

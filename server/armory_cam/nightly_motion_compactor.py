@@ -357,9 +357,11 @@ def _decode_chunk_keyframes(
     ffmpeg_bin: str,
     *,
     use_cuda: bool,
+    timeout_sec: float = 35.0,
 ) -> list[np.ndarray]:
     frame_bytes = SCAN_FRAME_W * SCAN_FRAME_H * 3
     attempts = [True, False] if use_cuda else [False]
+    log = logging.getLogger("armory-compactor")
     for try_cuda in attempts:
         cmd = [
             ffmpeg_bin,
@@ -384,13 +386,28 @@ def _decode_chunk_keyframes(
         ]
         frames: list[np.ndarray] = []
         proc = None
+        timer: threading.Timer | None = None
+        timed_out = [False]
         try:
             proc = subprocess.Popen(
                 cmd,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
             )
+
+            def _kill_stalled() -> None:
+                timed_out[0] = True
+                try:
+                    if proc is not None and proc.poll() is None:
+                        proc.kill()
+                except Exception:
+                    pass
+
+            timer = threading.Timer(max(1.0, float(timeout_sec)), _kill_stalled)
+            timer.daemon = True
+            timer.start()
+
             assert proc.stdout is not None
             buf = bytearray()
             while True:
@@ -404,20 +421,35 @@ def _decode_chunk_keyframes(
                     ).copy()
                     del buf[:frame_bytes]
                     frames.append(arr)
-            proc.wait(timeout=30)
+            proc.wait(timeout=15)
+            if timed_out[0]:
+                if try_cuda:
+                    log.warning("CUDA keyframe decode timed out on %s; retrying on CPU", chunk_path.name)
+                    continue
+                log.warning("CPU keyframe decode timed out on %s (kept %d frame(s))", chunk_path.name, len(frames))
+                return frames
             if frames or not try_cuda:
                 return frames
-        except Exception:
-            if not try_cuda:
-                return []
+        except Exception as exc:
+            if try_cuda:
+                log.warning("CUDA keyframe decode error on %s (%s); retrying on CPU", chunk_path.name, exc)
+                continue
+            return []
         finally:
+            if timer is not None:
+                timer.cancel()
             if proc is not None:
-                for pipe in (proc.stdout, proc.stderr):
-                    if pipe is not None:
-                        try:
-                            pipe.close()
-                        except Exception:
-                            pass
+                if proc.poll() is None:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                    except Exception:
+                        pass
+                if proc.stdout is not None:
+                    try:
+                        proc.stdout.close()
+                    except Exception:
+                        pass
     return []
 
 
@@ -1656,25 +1688,32 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             target_days = [args.date]
 
+        had_error = False
+        log = logging.getLogger("armory-compactor")
         for d_str in target_days:
-            res = compact_day(
-                svc.root,
-                raw_root,
-                d_str,
-                cameras=svc.cameras,
-                room_audio=svc.room_audio,
-                thumb_store=svc.thumb_store,
-                ffmpeg_bin=svc.ffmpeg,
-                ffprobe_bin=svc.ffprobe,
-                delete_raw=(not args.no_delete) and (d_str < today_str),
-            )
-            print(json.dumps(res), flush=True)
+            try:
+                res = compact_day(
+                    svc.root,
+                    raw_root,
+                    d_str,
+                    cameras=svc.cameras,
+                    room_audio=svc.room_audio,
+                    thumb_store=svc.thumb_store,
+                    ffmpeg_bin=svc.ffmpeg,
+                    ffprobe_bin=svc.ffprobe,
+                    delete_raw=(not args.no_delete) and (d_str < today_str),
+                )
+                print(json.dumps(res), flush=True)
+            except Exception as exc:
+                had_error = True
+                log.exception("compact_day(%s) failed: %s", d_str, exc)
+                print(json.dumps({"ok": False, "day": d_str, "error": str(exc)}), flush=True)
         removed_cap = enforce_raw_storage_cap(raw_root, svc.backup247_max_raw_gb)
         if removed_cap:
-            logging.getLogger("armory-compactor").info("Raw cap trimmed %d old files", removed_cap)
+            log.info("Raw cap trimmed %d old files", removed_cap)
     finally:
         svc.thumb_store.close_all()
-    return 0
+    return 1 if had_error else 0
 
 
 if __name__ == "__main__":

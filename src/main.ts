@@ -116,8 +116,8 @@ function route(): void {
   cleanup?.();
   document.querySelectorAll<HTMLElement>('.lmodal, [data-exit-sheet]').forEach((m) => m.dispatchEvent(new CustomEvent('armory:dismiss')));
   syncModalInert();
-  // The machine link lives across every AirBike / Spin / Treadmill screen (list <-> workout); leaving all drops it.
-  if (name !== 'airbike' && name !== 'spin' && name !== 'treadmill') releaseBike();
+  // The machine link lives across every AirBike / Spin / Treadmill / Ruck screen; leaving all drops it.
+  if (name !== 'airbike' && name !== 'spin' && name !== 'treadmill' && !(name === 'strength' && args[0] === 'hr')) releaseBike();
   root.className = 'screen';
   root.innerHTML = '';
   window.scrollTo(0, 0);

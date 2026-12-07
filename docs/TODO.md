@@ -17,6 +17,6 @@ Tracked upcoming hardware, telemetry, and programming milestones for **Armory Fi
 
 ## Ruck follow-ups (planned slot shipped v0.117)
 - [x] Outdoor ruck: GPS distance + route tracking (v0.118: @capacitor/geolocation, location FGS type, route on summary/detail/share card)
-- [ ] Indoor ruck: link smart treadmill (speed / incline / distance) once the ESP32 FTMS module is installed
+- [x] Indoor ruck: link smart treadmill (speed / incline / distance) via Horizon T101 Pod + Pandolf kcal + TV Wallboard Ruck Coach
 - [x] Write actual distance onto the saved ruck + Intervals upload (GPS TCX with Position/Distance)
 

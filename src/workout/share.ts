@@ -1,4 +1,5 @@
 import { fmtMiles, fmtPace, paceSecPerMile } from '../domain/gps';
+import { computeRuckVertGainFt } from '../domain/ruckHud';
 import { projectRoute, routeFromSamples } from '../domain/route';
 import { programById, targetWatts, type PhaseKind, type Segment } from '../domain/programs';
 import { EQUIPMENT_LABEL, type Sample, type WorkoutMeta } from '../types';
@@ -75,6 +76,9 @@ export interface CardioShareModel {
   distanceM: number | null;
   /** GPS ruck: thinned route points [lat, lon]. */
   route: [number, number][];
+  isIndoorRuck: boolean;
+  vertGainFt: number;
+  avgInclinePct: number | null;
 }
 
 export interface BuildCardioShareArgs {
@@ -224,24 +228,30 @@ export function buildCardioShareModel(args: BuildCardioShareArgs): CardioShareMo
     mode = 'free';
   }
 
+  const isIndoorRuck = meta.programId === 'ruck' && meta.equipment === 'treadmill';
   const packLb = mode === 'hr' ? parsePackLb(meta) : null;
   const route = mode === 'hr' && meta.equipment !== 'treadmill' ? routeFromSamples(samples, 240) : [];
   const rawDist = mode === 'hr'
     ? (meta.distanceM ?? ((meta.equipment === 'treadmill' || route.length >= 2) && samples.length ? samples[samples.length - 1].dist : 0))
     : 0;
   const distanceM = rawDist > 0 ? rawDist : null;
+  const vertGainFt = computeRuckVertGainFt(samples);
+  const incSamps = samples.filter((s) => s.inc !== undefined).map((s) => s.inc as number);
+  const avgInclinePct = incSamps.length ? Number(mean(incSamps).toFixed(1)) : null;
   const eqLabel = (EQUIPMENT_LABEL[meta.equipment] || 'CARDIO').toUpperCase();
-  const badge = meta.equipment === 'treadmill'
-    ? (prog?.zone ? `${prog.zone} · TREADMILL` : 'TREADMILL')
-    : mode === 'hr'
-      ? (packLb ? `RUCK · ${packLb} LB` : 'OUTDOOR HR')
-      : mode === 'z5'
-        ? `Z5 · ${eqLabel}`
-        : mode === 'z2'
-          ? `Z2 · ${eqLabel}`
-          : mode === 'hiit'
-            ? `HIIT · ${eqLabel}`
-            : eqLabel;
+  const badge = isIndoorRuck
+    ? (packLb ? `INDOOR RUCK · ${packLb} LB` : 'INDOOR RUCK')
+    : meta.equipment === 'treadmill'
+      ? (prog?.zone ? `${prog.zone} · TREADMILL` : 'TREADMILL')
+      : mode === 'hr'
+        ? (packLb ? `RUCK · ${packLb} LB` : 'OUTDOOR HR')
+        : mode === 'z5'
+          ? `Z5 · ${eqLabel}`
+          : mode === 'z2'
+            ? `Z2 · ${eqLabel}`
+            : mode === 'hiit'
+              ? `HIIT · ${eqLabel}`
+              : eqLabel;
 
   const hrSamps = samples.filter((s) => s.hr > 30);
   const hasHr = hrSamps.length >= 5 || meta.avgHr > 30;
@@ -492,6 +502,9 @@ export function buildCardioShareModel(args: BuildCardioShareArgs): CardioShareMo
     hiitBestW,
     distanceM,
     route,
+    isIndoorRuck,
+    vertGainFt,
+    avgInclinePct,
   };
 }
 
@@ -615,7 +628,18 @@ export function drawCardioShareCard(ctx: CanvasRenderingContext2D, m: CardioShar
     [String(m.maxHr), zoneCol(m.maxHr)],
   ];
   let tiles: Tile[];
-  if (isHrOnly) {
+  if (m.isIndoorRuck) {
+    tiles = [
+      m.distanceM
+        ? { label: 'DISTANCE', val: `${fmtMiles(m.distanceM)} mi`, sub: `${fmtPace(paceSecPerMile(m.durationSec, m.distanceM))} /mi pace`, color: '#fbbf24' }
+        : { label: 'TIME', val: fmtMs(m.durationSec), sub: m.packLb ? `${m.packLb} lb pack` : 'Indoor Ruck', color: '#fbbf24' },
+      { label: 'VERT GAIN', val: `+${m.vertGainFt} ft`, sub: m.avgInclinePct != null ? `avg ${m.avgInclinePct.toFixed(1)}% grade` : 'SmartTread', color: '#4ade80' },
+      m.hasHr
+        ? { label: 'AVG / MAX HR', val: `${m.avgHr} / ${m.maxHr}`, sub: `${Math.round((m.maxHr / m.hrMaxCfg) * 100)}% HRmax · Z${hrZone(m.maxHr, m.hrMaxCfg).z}`, color: zoneCol(m.maxHr), parts: dualHrParts() }
+        : { label: 'EST KCAL', val: m.kcal ? `${m.kcal}` : '--', sub: m.packLb ? `${m.packLb} lb pack` : 'Pandolf', color: '#38bdf8' },
+      { label: 'TIME', val: fmtMs(m.durationSec), sub: [m.packLb ? `${m.packLb} lb` : 'No pack', m.kcal ? `~${m.kcal} kcal` : ''].filter(Boolean).join(' · '), color: '#cbd5e1' },
+    ];
+  } else if (isHrOnly) {
     const z45Sec = m.hrZones[3] + m.hrZones[4];
     const z23Sec = m.hrZones[1] + m.hrZones[2];
     tiles = [
@@ -832,7 +856,18 @@ export function drawCardioShareCard(ctx: CanvasRenderingContext2D, m: CardioShar
   }
 
   // Horizontal grid + axis ticks
-  if (isHrOnly) {
+  if (m.isIndoorRuck) {
+    tiles = [
+      m.distanceM
+        ? { label: 'DISTANCE', val: `${fmtMiles(m.distanceM)} mi`, sub: `${fmtPace(paceSecPerMile(m.durationSec, m.distanceM))} /mi pace`, color: '#fbbf24' }
+        : { label: 'TIME', val: fmtMs(m.durationSec), sub: m.packLb ? `${m.packLb} lb pack` : 'Indoor Ruck', color: '#fbbf24' },
+      { label: 'VERT GAIN', val: `+${m.vertGainFt} ft`, sub: m.avgInclinePct != null ? `avg ${m.avgInclinePct.toFixed(1)}% grade` : 'SmartTread', color: '#4ade80' },
+      m.hasHr
+        ? { label: 'AVG / MAX HR', val: `${m.avgHr} / ${m.maxHr}`, sub: `${Math.round((m.maxHr / m.hrMaxCfg) * 100)}% HRmax · Z${hrZone(m.maxHr, m.hrMaxCfg).z}`, color: zoneCol(m.maxHr), parts: dualHrParts() }
+        : { label: 'EST KCAL', val: m.kcal ? `${m.kcal}` : '--', sub: m.packLb ? `${m.packLb} lb pack` : 'Pandolf', color: '#38bdf8' },
+      { label: 'TIME', val: fmtMs(m.durationSec), sub: [m.packLb ? `${m.packLb} lb` : 'No pack', m.kcal ? `~${m.kcal} kcal` : ''].filter(Boolean).join(' · '), color: '#cbd5e1' },
+    ];
+  } else if (isHrOnly) {
     const hrTicks: number[] = [];
     for (let hv = Math.ceil(minHrScale / 20) * 20; hv <= maxHrScale; hv += 20) hrTicks.push(hv);
     ctx.font = font(600, 18);
@@ -973,7 +1008,18 @@ export function drawCardioShareCard(ctx: CanvasRenderingContext2D, m: CardioShar
   if (m.hasHr && m.hrPts.length > 1) {
     const pts = m.hrPts.map(([t, hr]) => ({ x: xOfT(t), y: yOfHr(hr) }));
 
-    if (isHrOnly) {
+    if (m.isIndoorRuck) {
+    tiles = [
+      m.distanceM
+        ? { label: 'DISTANCE', val: `${fmtMiles(m.distanceM)} mi`, sub: `${fmtPace(paceSecPerMile(m.durationSec, m.distanceM))} /mi pace`, color: '#fbbf24' }
+        : { label: 'TIME', val: fmtMs(m.durationSec), sub: m.packLb ? `${m.packLb} lb pack` : 'Indoor Ruck', color: '#fbbf24' },
+      { label: 'VERT GAIN', val: `+${m.vertGainFt} ft`, sub: m.avgInclinePct != null ? `avg ${m.avgInclinePct.toFixed(1)}% grade` : 'SmartTread', color: '#4ade80' },
+      m.hasHr
+        ? { label: 'AVG / MAX HR', val: `${m.avgHr} / ${m.maxHr}`, sub: `${Math.round((m.maxHr / m.hrMaxCfg) * 100)}% HRmax · Z${hrZone(m.maxHr, m.hrMaxCfg).z}`, color: zoneCol(m.maxHr), parts: dualHrParts() }
+        : { label: 'EST KCAL', val: m.kcal ? `${m.kcal}` : '--', sub: m.packLb ? `${m.packLb} lb pack` : 'Pandolf', color: '#38bdf8' },
+      { label: 'TIME', val: fmtMs(m.durationSec), sub: [m.packLb ? `${m.packLb} lb` : 'No pack', m.kcal ? `~${m.kcal} kcal` : ''].filter(Boolean).join(' · '), color: '#cbd5e1' },
+    ];
+  } else if (isHrOnly) {
       ctx.save();
       ctx.beginPath();
       ctx.moveTo(pts[0].x, py + ph);

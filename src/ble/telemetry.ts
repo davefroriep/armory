@@ -1,4 +1,5 @@
 import { Emitter } from '../emitter';
+import { pandolfKcalPerMin } from '../domain/ruckHud';
 
 /** Live values from whichever source is active (real BLE or the simulator). */
 export interface Live {
@@ -226,6 +227,16 @@ export function pushBike(f: {
 let treadDistM = 0;
 let treadKcal = 0;
 let treadLastAt = 0;
+let treadmillPackKg = 0;
+
+/** Sets active external pack mass (kg) for Pandolf load-carriage calorie estimation during Indoor Ruck. */
+export function setTreadmillPackKg(kg: number): void {
+  treadmillPackKg = Number.isFinite(kg) && kg > 0 ? kg : 0;
+}
+
+export function getTreadmillPackKg(): number {
+  return treadmillPackKg;
+}
 
 /** Reset treadmill odometer & calorie accumulators (on disconnect/reset or in tests). */
 export function resetTreadmillOdometer(): void {
@@ -234,9 +245,9 @@ export function resetTreadmillOdometer(): void {
   treadLastAt = 0;
 }
 
-/** Pushes a 1 Hz Horizon T101 Pod FTMS (+ optional RSC cadence) frame and integrates distance + ACSM kcal. */
+/** Pushes a 1 Hz Horizon T101 Pod FTMS (+ optional RSC cadence) frame and integrates distance + ACSM/Pandolf kcal. */
 export function pushTreadmill(
-  f: { spdKmh: number; inclinePct: number; cadenceSpm?: number; weightKg?: number },
+  f: { spdKmh: number; inclinePct: number; cadenceSpm?: number; weightKg?: number; packKg?: number },
   now = Date.now(),
   source: 'ble' | 'lan' = 'ble',
 ): void {
@@ -246,16 +257,21 @@ export function pushTreadmill(
 
   const spdKmh = Math.max(0, f.spdKmh);
   const inclinePct = Number.isFinite(f.inclinePct) ? f.inclinePct : 0;
+  const packKg = f.packKg !== undefined ? (Number.isFinite(f.packKg) && f.packKg > 0 ? f.packKg : 0) : treadmillPackKg;
   if (dtSec > 0 && spdKmh > 0.2) {
     const vMps = spdKmh / 3.6;
     const wt = f.weightKg && f.weightKg > 30 ? f.weightKg : 88.5;
-    const grade = Math.max(0, inclinePct) / 100;
-    const vMpm = vMps * 60;
-    const vo2 = vMps < 2.0
-      ? 3.5 + 0.1 * vMpm + 1.8 * vMpm * grade
-      : 3.5 + 0.2 * vMpm + 0.9 * vMpm * grade;
     treadDistM += vMps * dtSec;
-    treadKcal += ((vo2 * wt) / 200) * (dtSec / 60);
+    if (packKg > 0) {
+      treadKcal += pandolfKcalPerMin({ bodyKg: wt, packKg, spdKmh, inclinePct }) * (dtSec / 60);
+    } else {
+      const grade = Math.max(0, inclinePct) / 100;
+      const vMpm = vMps * 60;
+      const vo2 = vMps < 2.0
+        ? 3.5 + 0.1 * vMpm + 1.8 * vMpm * grade
+        : 3.5 + 0.2 * vMpm + 0.9 * vMpm * grade;
+      treadKcal += ((vo2 * wt) / 200) * (dtSec / 60);
+    }
   }
 
   live.dev = 'treadmill';
