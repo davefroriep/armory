@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { TrackAccumulator, fmtMiles, fmtPace, haversineM, paceSecPerMile, type GpsFix } from '../src/domain/gps';
-import { projectRoute, routeFromSamples } from '../src/domain/route';
+import {
+  fitMapViewport,
+  latLonToWorldPx,
+  projectLatLonToViewport,
+  projectRoute,
+  routeFromSamples,
+  routeStrokesFromSamples,
+  visibleTileRange,
+} from '../src/domain/route';
 import { buildTcx } from '../src/domain/tcx';
 import { Recorder } from '../src/workout/recorder';
 
@@ -83,5 +91,86 @@ describe('route + tcx + recorder', () => {
     expect(rec.samples[1].lat).toBeCloseTo(40.001, 5);
     expect(rec.samples[1].dist).toBeGreaterThan(100);
     expect(rec.finalize().distanceM).toBeGreaterThan(100);
+  });
+});
+
+describe('multi-stroke GPS art & Web Mercator viewport', () => {
+  it('keeps continuous tracks as 1 stroke and splits at >45m pause gaps with HR preserved', () => {
+    const continuous = Array.from({ length: 10 }, (_, i) => ({
+      t: i,
+      w: 0,
+      cad: 0,
+      hr: 120 + i,
+      dist: i * 1.4,
+      kcal: 0,
+      tr: 0,
+      lat: 40.347 + i * 0.00002,
+      lon: -74.064,
+    }));
+    const s1 = routeStrokesFromSamples(continuous, 50);
+    expect(s1).toHaveLength(1);
+    expect(s1[0].pts).toHaveLength(10);
+
+    // Pause and jump ~111 m north for second letter
+    const secondLetter = Array.from({ length: 10 }, (_, i) => ({
+      t: 40 + i,
+      w: 0,
+      cad: 0,
+      hr: 140 + i,
+      dist: 14 + i * 1.4,
+      kcal: 0,
+      tr: 0,
+      lat: 40.349 + i * 0.00002,
+      lon: -74.063,
+    }));
+    const split = routeStrokesFromSamples([...continuous, ...secondLetter], 12);
+    expect(split).toHaveLength(2);
+    expect(split[0].hrs[0]).toBe(120);
+    expect(split[0].hrs[split[0].hrs.length - 1]).toBe(129);
+    expect(split[1].hrs[0]).toBe(140);
+    expect(split[1].hrs[split[1].hrs.length - 1]).toBe(149);
+    expect(split[0].pts.length + split[1].pts.length).toBeLessThanOrEqual(12);
+  });
+
+  it('fits Web Mercator viewport inside safe map bounds and covers full canvas with tiles', () => {
+    const pts: [number, number][] = [
+      [40.342, -74.072],
+      [40.352, -74.058],
+      [40.348, -74.065],
+    ];
+    const [wx, wy] = latLonToWorldPx(40.347, -74.064, 0);
+    expect(wx).toBeGreaterThan(0);
+    expect(wx).toBeLessThan(256);
+    expect(wy).toBeGreaterThan(0);
+    expect(wy).toBeLessThan(256);
+
+    const vp = fitMapViewport(pts, {
+      width: 1080,
+      height: 1350,
+      safeTop: 398,
+      safeBottom: 414,
+      safeX: 84,
+      maxTileZoom: 16,
+    })!;
+    expect(vp).not.toBeNull();
+    expect(vp.tileZoom).toBeLessThanOrEqual(16);
+
+    for (const [lat, lon] of pts) {
+      const [px, py] = projectLatLonToViewport(lat, lon, vp);
+      expect(px).toBeGreaterThanOrEqual(83.9);
+      expect(px).toBeLessThanOrEqual(1080 - 83.9);
+      expect(py).toBeGreaterThanOrEqual(397.9);
+      expect(py).toBeLessThanOrEqual(1350 - 413.9);
+    }
+
+    const range = visibleTileRange(vp);
+    const leftEdge = range.minX * range.tilePx + range.offsetX;
+    const rightEdge = (range.maxX + 1) * range.tilePx + range.offsetX;
+    const topEdge = range.minY * range.tilePx + range.offsetY;
+    const botEdge = (range.maxY + 1) * range.tilePx + range.offsetY;
+    expect(leftEdge).toBeLessThanOrEqual(0);
+    expect(rightEdge).toBeGreaterThanOrEqual(1080);
+    expect(topEdge).toBeLessThanOrEqual(0);
+    expect(botEdge).toBeGreaterThanOrEqual(1350);
   });
 });

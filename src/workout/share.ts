@@ -1,9 +1,16 @@
 import { fmtMiles, fmtPace, paceSecPerMile } from '../domain/gps';
 import { computeRuckVertGainFt } from '../domain/ruckHud';
-import { projectRoute, routeFromSamples } from '../domain/route';
+import {
+  projectLatLonToViewport,
+  projectRoute,
+  routeFromSamples,
+  routeStrokesFromSamples,
+  type RouteStroke,
+} from '../domain/route';
 import { programById, targetWatts, type PhaseKind, type Segment } from '../domain/programs';
 import { EQUIPMENT_LABEL, type Sample, type WorkoutMeta } from '../types';
 import { DEFAULT_HR_MAX, hrZone, ZONE_COLOR } from '../ui/hr';
+import type { MapBackdrop, RuckRouteColorMode } from './mapTiles';
 
 export type CardioShareMode = 'z5' | 'z2' | 'hiit' | 'free' | 'hr';
 export type CardioBar = [t0: number, t1: number, watts: number, kind: PhaseKind];
@@ -76,9 +83,16 @@ export interface CardioShareModel {
   distanceM: number | null;
   /** GPS ruck: thinned route points [lat, lon]. */
   route: [number, number][];
+  /** GPS ruck: pause-split strokes for multi-letter GPS art. */
+  routeStrokes: RouteStroke[];
   isIndoorRuck: boolean;
   vertGainFt: number;
   avgInclinePct: number | null;
+}
+
+export interface CardioShareDrawOpts {
+  mapBackdrop?: MapBackdrop | null;
+  routeColorMode?: RuckRouteColorMode;
 }
 
 export interface BuildCardioShareArgs {
@@ -231,6 +245,7 @@ export function buildCardioShareModel(args: BuildCardioShareArgs): CardioShareMo
   const isIndoorRuck = meta.programId === 'ruck' && meta.equipment === 'treadmill';
   const packLb = mode === 'hr' ? parsePackLb(meta) : null;
   const route = mode === 'hr' && meta.equipment !== 'treadmill' ? routeFromSamples(samples, 240) : [];
+  const routeStrokes = mode === 'hr' && meta.equipment !== 'treadmill' ? routeStrokesFromSamples(samples, 300) : [];
   const rawDist = mode === 'hr'
     ? (meta.distanceM ?? ((meta.equipment === 'treadmill' || route.length >= 2) && samples.length ? samples[samples.length - 1].dist : 0))
     : 0;
@@ -502,6 +517,7 @@ export function buildCardioShareModel(args: BuildCardioShareArgs): CardioShareMo
     hiitBestW,
     distanceM,
     route,
+    routeStrokes,
     isIndoorRuck,
     vertGainFt,
     avgInclinePct,
@@ -526,12 +542,486 @@ function drawRoundedRect(
   void rad;
 }
 
+const LIGHT_ZONE_COLORS: readonly string[] = ['', '#64748b', '#0284c7', '#16a34a', '#ea580c', '#dc2626'];
+
+function drawOutdoorRuckMapCard(
+  ctx: CanvasRenderingContext2D,
+  m: CardioShareModel,
+  backdrop: MapBackdrop,
+  colorMode: RuckRouteColorMode,
+): void {
+  const isLight = backdrop.style === 'light';
+  const zoneCol = (hr: number): string => (hr > 0 && m.hrMaxCfg > 0 ? ZONE_COLOR[hrZone(hr, m.hrMaxCfg).z] || '#fff' : '#fff');
+
+  // 1. Full-bleed raster map backdrop
+  ctx.drawImage(backdrop.canvas, 0, 0, W, H);
+
+  // Top & bottom scrims so frosted HUD stays sharp while center map stays clear
+  const topVig = ctx.createLinearGradient(0, 0, 0, 390);
+  topVig.addColorStop(0, 'rgba(7, 11, 18, 0.82)');
+  topVig.addColorStop(0.55, 'rgba(7, 11, 18, 0.34)');
+  topVig.addColorStop(1, 'rgba(7, 11, 18, 0)');
+  ctx.fillStyle = topVig;
+  ctx.fillRect(0, 0, W, 390);
+
+  const botVig = ctx.createLinearGradient(0, 910, 0, H);
+  botVig.addColorStop(0, 'rgba(7, 11, 18, 0)');
+  botVig.addColorStop(0.28, 'rgba(7, 11, 18, 0.56)');
+  botVig.addColorStop(1, 'rgba(5, 9, 14, 0.90)');
+  ctx.fillStyle = botVig;
+  ctx.fillRect(0, 910, W, H - 910);
+
+  // 2. Hero GPS Route Art projected onto Web Mercator viewport
+  const strokes = m.routeStrokes.length ? m.routeStrokes : [{ pts: m.route, hrs: [] }];
+  const projected = strokes
+    .map((st) => ({
+      pts: st.pts.map(([lat, lon]) => projectLatLonToViewport(lat, lon, backdrop.viewport)),
+      hrs: st.hrs,
+    }))
+    .filter((st) => st.pts.length >= 2);
+
+  if (projected.length) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // Faint dashed transit connectors between pause-separated strokes
+    if (projected.length > 1) {
+      ctx.save();
+      ctx.setLineDash([8, 10]);
+      ctx.strokeStyle = isLight ? 'rgba(30, 41, 59, 0.45)' : 'rgba(248, 250, 252, 0.28)';
+      ctx.lineWidth = 3;
+      for (let i = 0; i < projected.length - 1; i++) {
+        const a = projected[i].pts[projected[i].pts.length - 1];
+        const b = projected[i + 1].pts[0];
+        ctx.beginPath();
+        ctx.moveTo(a[0], a[1]);
+        ctx.lineTo(b[0], b[1]);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Outer casing for map separation
+    if (isLight) {
+      ctx.save();
+      ctx.shadowColor = 'rgba(15, 23, 42, 0.35)';
+      ctx.shadowBlur = 14;
+      ctx.shadowOffsetY = 4;
+      for (const st of projected) {
+        ctx.beginPath();
+        st.pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.94)';
+        ctx.lineWidth = 18;
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else {
+      for (const st of projected) {
+        ctx.beginPath();
+        st.pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+        ctx.strokeStyle = 'rgba(4, 7, 12, 0.74)';
+        ctx.lineWidth = 24;
+        ctx.stroke();
+      }
+    }
+
+    // Core path (Amber Glow or per-segment HR-Zone colored)
+    if (colorMode === 'zone' && m.hasHr) {
+      for (const st of projected) {
+        for (let i = 0; i < st.pts.length - 1; i++) {
+          const hr = st.hrs[i] > 30 ? st.hrs[i] : m.avgHr;
+          const z = hrZone(hr, m.hrMaxCfg).z;
+          const col = isLight ? LIGHT_ZONE_COLORS[z] : ZONE_COLOR[z];
+          ctx.beginPath();
+          ctx.moveTo(st.pts[i][0], st.pts[i][1]);
+          ctx.lineTo(st.pts[i + 1][0], st.pts[i + 1][1]);
+          if (!isLight) {
+            ctx.strokeStyle = col;
+            ctx.globalAlpha = 0.25;
+            ctx.lineWidth = 20;
+            ctx.stroke();
+            ctx.globalAlpha = 1;
+          }
+          ctx.strokeStyle = col;
+          ctx.lineWidth = isLight ? 10 : 9;
+          ctx.stroke();
+        }
+      }
+    } else {
+      for (const st of projected) {
+        ctx.beginPath();
+        st.pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+        if (isLight) {
+          ctx.strokeStyle = '#ea580c';
+          ctx.lineWidth = 10;
+          ctx.stroke();
+          ctx.strokeStyle = '#f59e0b';
+          ctx.lineWidth = 4.5;
+          ctx.stroke();
+        } else {
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.28)';
+          ctx.lineWidth = 22;
+          ctx.stroke();
+          ctx.strokeStyle = '#f59e0b';
+          ctx.lineWidth = 9;
+          ctx.stroke();
+          ctx.strokeStyle = 'rgba(254, 243, 199, 0.75)';
+          ctx.lineWidth = 2.4;
+          ctx.stroke();
+        }
+      }
+    }
+
+    // Subtle directional chevrons along strokes with >= 20 points
+    for (const st of projected) {
+      if (st.pts.length < 20) continue;
+      const stepIdx = Math.max(12, Math.floor(st.pts.length / 5));
+      for (let idx = stepIdx; idx < st.pts.length - 4; idx += stepIdx) {
+        const p0 = st.pts[idx - 1];
+        const p1 = st.pts[idx + 1];
+        const ang = Math.atan2(p1[1] - p0[1], p1[0] - p0[0]);
+        ctx.save();
+        ctx.translate(st.pts[idx][0], st.pts[idx][1]);
+        ctx.rotate(ang);
+        ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(-6, -5);
+        ctx.lineTo(3, 0);
+        ctx.lineTo(-6, 5);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // Start (Green) and Finish (Red) Pins
+    const startPt = projected[0].pts[0];
+    const lastStroke = projected[projected.length - 1];
+    const endPt = lastStroke.pts[lastStroke.pts.length - 1];
+    for (const [pt, col, lbl] of [[startPt, '#22c55e', 'START'], [endPt, '#ef4444', 'FINISH']] as const) {
+      ctx.fillStyle = 'rgba(0,0,0,0.55)';
+      ctx.beginPath();
+      ctx.arc(pt[0], pt[1], 18, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(pt[0], pt[1], 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+
+      ctx.font = font(800, 13);
+      const lblW = ctx.measureText(lbl).width + 14;
+      const lx = Math.max(PAD, Math.min(W - PAD - lblW, pt[0] - lblW / 2));
+      const ly = Math.max(376, Math.min(912, pt[1] + 20));
+      ctx.fillStyle = 'rgba(11, 18, 27, 0.86)';
+      drawRoundedRect(ctx, lx, ly, lblW, 20, 10);
+      ctx.fill();
+      ctx.fillStyle = '#e2e8f0';
+      ctx.fillText(lbl, lx + 7, ly + 14.5);
+    }
+
+    ctx.restore();
+  }
+
+  // 3. Top Header
+  ctx.fillStyle = '#f59e0b';
+  ctx.fillRect(0, 0, W, 10);
+
+  ctx.textBaseline = 'alphabetic';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#fff';
+  ctx.font = font(900, 36);
+  ctx.fillText('ARMORY', PAD, 78);
+  const aw = ctx.measureText('ARMORY').width;
+  ctx.fillStyle = '#1e9bff';
+  ctx.fillText('FIT', PAD + aw + 10, 78);
+
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = font(600, 28);
+  ctx.textAlign = 'right';
+  ctx.fillText(m.date, W - PAD, 78);
+  ctx.textAlign = 'left';
+
+  ctx.font = font(800, 21);
+  const bw = ctx.measureText(m.badge).width + 30;
+  ctx.fillStyle = 'rgba(245,158,11,0.20)';
+  ctx.strokeStyle = 'rgba(245,158,11,0.58)';
+  ctx.lineWidth = 1.5;
+  drawRoundedRect(ctx, PAD, 102, bw, 36, 18);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#fbbf24';
+  ctx.fillText(m.badge, PAD + 15, 127);
+
+  const metaBits = [
+    m.rpe ? `RPE ${m.rpe}/10` : '',
+    m.kcal ? `~${m.kcal} kcal` : '',
+  ].filter(Boolean);
+  if (metaBits.length) {
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = font(600, 23);
+    ctx.fillText(trunc(ctx, metaBits.join('  ·  '), W - PAD * 2 - bw - 16), PAD + bw + 16, 127);
+  }
+
+  ctx.fillStyle = '#fff';
+  ctx.font = font(800, 64);
+  ctx.fillText(trunc(ctx, m.title, W - PAD * 2), PAD, 200);
+
+  // 4. Three Large Translucent Data-First Hero Tiles (300×144 at y = 220..364)
+  interface HeroTile { label: string; val: string; sub: string; col: string; parts?: [string, string][] }
+  const heroTiles: HeroTile[] = [
+    m.distanceM
+      ? { label: 'DISTANCE', val: `${fmtMiles(m.distanceM)} mi`, sub: `${fmtPace(paceSecPerMile(m.durationSec, m.distanceM))} /mi pace`, col: '#fbbf24' }
+      : { label: 'TIME', val: fmtMs(m.durationSec), sub: m.packLb ? `${m.packLb} lb pack` : 'Outdoor Ruck', col: '#fbbf24' },
+    {
+      label: 'TIME',
+      val: fmtMs(m.durationSec),
+      sub: [m.packLb ? `${m.packLb} lb pack` : 'Outdoor Ruck', m.vertGainFt > 0 ? `+${m.vertGainFt} ft` : ''].filter(Boolean).join('  ·  '),
+      col: '#ffffff',
+    },
+    m.hasHr
+      ? {
+          label: 'AVG / MAX HR',
+          val: `${m.avgHr} / ${m.maxHr}`,
+          sub: `Z${hrZone(m.avgHr, m.hrMaxCfg).z} avg  ·  ${Math.round((m.maxHr / m.hrMaxCfg) * 100)}% HRmax`,
+          col: zoneCol(m.maxHr),
+          parts: [[String(m.avgHr), zoneCol(m.avgHr)], [' / ', '#64748b'], [String(m.maxHr), zoneCol(m.maxHr)]],
+        }
+      : {
+          label: 'EST KCAL',
+          val: m.kcal ? `${m.kcal}` : '--',
+          sub: m.packLb ? `${m.packLb} lb pack` : 'Outdoor Ruck',
+          col: '#38bdf8',
+        },
+  ];
+
+  const tileGap = 18;
+  const tileW = (W - PAD * 2 - 2 * tileGap) / 3;
+  const tileH = 144;
+  const tileY = 220;
+  heroTiles.forEach((p, i) => {
+    const x = PAD + i * (tileW + tileGap);
+    ctx.save();
+    if (isLight) {
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.22)';
+      ctx.shadowBlur = 16;
+      ctx.shadowOffsetY = 4;
+    }
+    ctx.fillStyle = isLight ? 'rgba(11, 18, 27, 0.72)' : 'rgba(11, 18, 27, 0.64)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+    ctx.lineWidth = 1.5;
+    drawRoundedRect(ctx, x, tileY, tileW, tileH, 22);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = font(800, 21);
+    ctx.fillText(p.label, x + 22, tileY + 38);
+
+    ctx.font = font(800, p.val.length > 9 ? 46 : 54);
+    if (p.parts) {
+      let cx = x + 22;
+      for (const [txt, col] of p.parts) {
+        ctx.fillStyle = col;
+        ctx.fillText(txt, cx, tileY + 98);
+        cx += ctx.measureText(txt).width;
+      }
+    } else {
+      ctx.fillStyle = p.col;
+      ctx.fillText(p.val, x + 22, tileY + 98);
+    }
+
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = font(600, 21);
+    ctx.fillText(trunc(ctx, p.sub, tileW - 44), x + 22, tileY + 129);
+  });
+
+  // Discrete map attribution right-aligned above the dock
+  if (backdrop.attribution) {
+    ctx.font = font(600, 15);
+    const attrW = ctx.measureText(backdrop.attribution).width + 18;
+    const attrY = m.hasHr ? 924 : 1242;
+    const attrX = W - PAD - attrW;
+    ctx.fillStyle = 'rgba(11, 18, 27, 0.68)';
+    drawRoundedRect(ctx, attrX, attrY, attrW, 24, 12);
+    ctx.fill();
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillText(backdrop.attribution, attrX + 9, attrY + 17);
+  }
+
+  // 5. Bottom Frosted Telemetry Dock (y = 956..1254)
+  if (m.hasHr) {
+    const dockX = PAD;
+    const dockY = 956;
+    const dockW = W - PAD * 2;
+    const dockH = 298;
+
+    ctx.save();
+    if (isLight) {
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.24)';
+      ctx.shadowBlur = 18;
+      ctx.shadowOffsetY = 4;
+    }
+    ctx.fillStyle = isLight ? 'rgba(11, 18, 27, 0.76)' : 'rgba(11, 18, 27, 0.70)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+    ctx.lineWidth = 1.5;
+    drawRoundedRect(ctx, dockX, dockY, dockW, dockH, 24);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.fillStyle = MUT;
+    ctx.font = font(800, 19);
+    ctx.fillText('HEART RATE', dockX + 26, dockY + 38);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#ffd6e0';
+    ctx.font = font(700, 19);
+    ctx.fillText(`PEAK ${m.maxHr} BPM  ·  AVG ${m.avgHr} BPM`, dockX + dockW - 26, dockY + 38);
+    ctx.textAlign = 'left';
+
+    if (m.hrPts.length > 1) {
+      const sx = dockX + 26;
+      const sy = dockY + 54;
+      const sw = dockW - 52;
+      const sh = 94;
+      const minHrInPts = Math.min(...m.hrPts.map((p) => p[1]));
+      const minH = Math.min(85, Math.floor((minHrInPts - 6) / 10) * 10);
+      const maxH = Math.max(m.hrMaxCfg + 4, m.maxHr + 10);
+      const xS = (t: number): number => sx + Math.max(0, Math.min(1, t / m.durationSec)) * sw;
+      const yS = (hr: number): number => sy + sh - Math.max(0, Math.min(1, (hr - minH) / Math.max(20, maxH - minH))) * sh;
+      const sPts = m.hrPts.map(([t, hr]) => ({ x: xS(t), y: yS(hr) }));
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(sPts[0].x, sy + sh);
+      ctx.lineTo(sPts[0].x, sPts[0].y);
+      for (let i = 1; i < sPts.length - 1; i++) {
+        const mx = (sPts[i].x + sPts[i + 1].x) / 2;
+        const my = (sPts[i].y + sPts[i + 1].y) / 2;
+        ctx.quadraticCurveTo(sPts[i].x, sPts[i].y, mx, my);
+      }
+      ctx.lineTo(sPts[sPts.length - 1].x, sPts[sPts.length - 1].y);
+      ctx.lineTo(sPts[sPts.length - 1].x, sy + sh);
+      ctx.closePath();
+      const sArea = ctx.createLinearGradient(0, sy, 0, sy + sh);
+      sArea.addColorStop(0, 'rgba(255, 59, 107, 0.34)');
+      sArea.addColorStop(1, 'rgba(255, 59, 107, 0.02)');
+      ctx.fillStyle = sArea;
+      ctx.fill();
+      ctx.restore();
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(sPts[0].x, sPts[0].y);
+      for (let i = 1; i < sPts.length - 1; i++) {
+        const mx = (sPts[i].x + sPts[i + 1].x) / 2;
+        const my = (sPts[i].y + sPts[i + 1].y) / 2;
+        ctx.quadraticCurveTo(sPts[i].x, sPts[i].y, mx, my);
+      }
+      ctx.lineTo(sPts[sPts.length - 1].x, sPts[sPts.length - 1].y);
+      ctx.strokeStyle = '#ff3b6b';
+      ctx.lineWidth = 3.5;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+      ctx.restore();
+
+      if (m.maxHr > 0) {
+        const pkX = xS(m.peakHrT);
+        const pkY = yS(m.maxHr);
+        ctx.fillStyle = '#ff3b6b';
+        ctx.beginPath();
+        ctx.arc(pkX, pkY, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+    }
+
+    // Divider inside dock
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(dockX + 26, dockY + 164);
+    ctx.lineTo(dockX + dockW - 26, dockY + 164);
+    ctx.stroke();
+
+    // HR Zones Bar inside dock
+    const zBarX = dockX + 26;
+    const zBarY = dockY + 186;
+    const zBarW = dockW - 52;
+    const zBarH = 22;
+    const totalZ = Math.max(1, m.hrZones.reduce((a, b) => a + b, 0));
+
+    ctx.fillStyle = '#111a24';
+    drawRoundedRect(ctx, zBarX, zBarY, zBarW, zBarH, 11);
+    ctx.fill();
+
+    ctx.save();
+    drawRoundedRect(ctx, zBarX, zBarY, zBarW, zBarH, 11);
+    ctx.clip();
+    let curX = zBarX;
+    m.hrZones.forEach((sec, idx) => {
+      if (sec <= 0) return;
+      const segW = (sec / totalZ) * zBarW;
+      ctx.fillStyle = Z_COLORS[idx];
+      ctx.fillRect(curX, zBarY, Math.max(2, segW - 2), zBarH);
+      curX += segW;
+    });
+    ctx.restore();
+
+    const zColW = zBarW / 5;
+    m.hrZones.forEach((sec, idx) => {
+      const cx = zBarX + idx * zColW;
+      ctx.fillStyle = Z_COLORS[idx];
+      ctx.beginPath();
+      ctx.arc(cx + 7, dockY + 240, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = font(700, 21);
+      ctx.fillText(`Z${idx + 1}`, cx + 22, dockY + 247);
+      ctx.fillStyle = sec > 0 ? '#fff' : '#475569';
+      ctx.fillText(fmtMs(sec), cx + 58, dockY + 247);
+    });
+  }
+
+  // 6. Footer
+  const footBits = [
+    m.kcal ? `~${m.kcal} kcal` : '',
+    m.vertGainFt > 0 ? `+${m.vertGainFt} ft` : '',
+    m.rpe ? `RPE ${m.rpe}/10` : '',
+    !m.kcal && !m.vertGainFt && m.packLb ? `${m.packLb} lb pack` : '',
+  ].filter(Boolean);
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = font(700, 23);
+  ctx.fillText(trunc(ctx, footBits.join('  ·  '), W - PAD * 2 - 320), PAD, 1304);
+
+  ctx.fillStyle = '#cbd5e1';
+  ctx.font = font(700, 27);
+  ctx.textAlign = 'right';
+  ctx.fillText('logged with Armory Fit', W - PAD, 1304);
+  ctx.textAlign = 'left';
+}
+
 /** Draws a 1080×1350 Armory Fit cardio / HR share card directly onto any 2D Canvas context. */
-export function drawCardioShareCard(ctx: CanvasRenderingContext2D, m: CardioShareModel): void {
+export function drawCardioShareCard(
+  ctx: CanvasRenderingContext2D,
+  m: CardioShareModel,
+  opts?: CardioShareDrawOpts,
+): void {
   const isZ2 = m.mode === 'z2';
   const isHrOnly = m.mode === 'hr';
   const isFree = m.mode === 'free';
   const isHiit = m.mode === 'hiit';
+  if (opts?.mapBackdrop && isHrOnly && !m.isIndoorRuck && m.route.length >= 2) {
+    drawOutdoorRuckMapCard(ctx, m, opts.mapBackdrop, opts.routeColorMode ?? 'amber');
+    return;
+  }
   const accent = isZ2 ? '#22c55e' : isHrOnly ? '#f59e0b' : isFree ? '#1e9bff' : '#ff4d2e';
   const badgeBg = isZ2
     ? 'rgba(34,197,94,0.16)'
@@ -856,18 +1346,7 @@ export function drawCardioShareCard(ctx: CanvasRenderingContext2D, m: CardioShar
   }
 
   // Horizontal grid + axis ticks
-  if (m.isIndoorRuck) {
-    tiles = [
-      m.distanceM
-        ? { label: 'DISTANCE', val: `${fmtMiles(m.distanceM)} mi`, sub: `${fmtPace(paceSecPerMile(m.durationSec, m.distanceM))} /mi pace`, color: '#fbbf24' }
-        : { label: 'TIME', val: fmtMs(m.durationSec), sub: m.packLb ? `${m.packLb} lb pack` : 'Indoor Ruck', color: '#fbbf24' },
-      { label: 'VERT GAIN', val: `+${m.vertGainFt} ft`, sub: m.avgInclinePct != null ? `avg ${m.avgInclinePct.toFixed(1)}% grade` : 'SmartTread', color: '#4ade80' },
-      m.hasHr
-        ? { label: 'AVG / MAX HR', val: `${m.avgHr} / ${m.maxHr}`, sub: `${Math.round((m.maxHr / m.hrMaxCfg) * 100)}% HRmax · Z${hrZone(m.maxHr, m.hrMaxCfg).z}`, color: zoneCol(m.maxHr), parts: dualHrParts() }
-        : { label: 'EST KCAL', val: m.kcal ? `${m.kcal}` : '--', sub: m.packLb ? `${m.packLb} lb pack` : 'Pandolf', color: '#38bdf8' },
-      { label: 'TIME', val: fmtMs(m.durationSec), sub: [m.packLb ? `${m.packLb} lb` : 'No pack', m.kcal ? `~${m.kcal} kcal` : ''].filter(Boolean).join(' · '), color: '#cbd5e1' },
-    ];
-  } else if (isHrOnly) {
+  if (isHrOnly) {
     const hrTicks: number[] = [];
     for (let hv = Math.ceil(minHrScale / 20) * 20; hv <= maxHrScale; hv += 20) hrTicks.push(hv);
     ctx.font = font(600, 18);
@@ -1008,18 +1487,7 @@ export function drawCardioShareCard(ctx: CanvasRenderingContext2D, m: CardioShar
   if (m.hasHr && m.hrPts.length > 1) {
     const pts = m.hrPts.map(([t, hr]) => ({ x: xOfT(t), y: yOfHr(hr) }));
 
-    if (m.isIndoorRuck) {
-    tiles = [
-      m.distanceM
-        ? { label: 'DISTANCE', val: `${fmtMiles(m.distanceM)} mi`, sub: `${fmtPace(paceSecPerMile(m.durationSec, m.distanceM))} /mi pace`, color: '#fbbf24' }
-        : { label: 'TIME', val: fmtMs(m.durationSec), sub: m.packLb ? `${m.packLb} lb pack` : 'Indoor Ruck', color: '#fbbf24' },
-      { label: 'VERT GAIN', val: `+${m.vertGainFt} ft`, sub: m.avgInclinePct != null ? `avg ${m.avgInclinePct.toFixed(1)}% grade` : 'SmartTread', color: '#4ade80' },
-      m.hasHr
-        ? { label: 'AVG / MAX HR', val: `${m.avgHr} / ${m.maxHr}`, sub: `${Math.round((m.maxHr / m.hrMaxCfg) * 100)}% HRmax · Z${hrZone(m.maxHr, m.hrMaxCfg).z}`, color: zoneCol(m.maxHr), parts: dualHrParts() }
-        : { label: 'EST KCAL', val: m.kcal ? `${m.kcal}` : '--', sub: m.packLb ? `${m.packLb} lb pack` : 'Pandolf', color: '#38bdf8' },
-      { label: 'TIME', val: fmtMs(m.durationSec), sub: [m.packLb ? `${m.packLb} lb` : 'No pack', m.kcal ? `~${m.kcal} kcal` : ''].filter(Boolean).join(' · '), color: '#cbd5e1' },
-    ];
-  } else if (isHrOnly) {
+    if (isHrOnly) {
       ctx.save();
       ctx.beginPath();
       ctx.moveTo(pts[0].x, py + ph);
@@ -1285,20 +1753,54 @@ export function drawCardioShareCard(ctx: CanvasRenderingContext2D, m: CardioShar
     }
     const bw2 = W - PAD * 2 - 52;
     const bh2 = rh - 78;
-    const pr = projectRoute(m.route, bw2, bh2, 16);
+    const rawStrokes = m.routeStrokes.length ? m.routeStrokes.filter((st) => st.pts.length >= 2) : [];
+    const flatPts = rawStrokes.length ? rawStrokes.flatMap((st) => st.pts) : m.route;
+    const pr = projectRoute(flatPts, bw2, bh2, 16);
     if (pr) {
       ctx.save();
       ctx.translate(PAD + 26, ry + 58);
-      ctx.beginPath();
-      pr.pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
-      ctx.strokeStyle = 'rgba(245,158,11,0.28)';
-      ctx.lineWidth = 16;
-      ctx.stroke();
-      ctx.strokeStyle = '#f59e0b';
-      ctx.lineWidth = 6;
-      ctx.stroke();
+      if (rawStrokes.length > 1) {
+        const projStrokes: [number, number][][] = [];
+        let cursor = 0;
+        for (const st of rawStrokes) {
+          projStrokes.push(pr.pts.slice(cursor, cursor + st.pts.length));
+          cursor += st.pts.length;
+        }
+        ctx.save();
+        ctx.setLineDash([7, 9]);
+        ctx.strokeStyle = 'rgba(248, 250, 252, 0.22)';
+        ctx.lineWidth = 2.5;
+        for (let i = 0; i < projStrokes.length - 1; i++) {
+          const a = projStrokes[i][projStrokes[i].length - 1];
+          const b = projStrokes[i + 1][0];
+          ctx.beginPath();
+          ctx.moveTo(a[0], a[1]);
+          ctx.lineTo(b[0], b[1]);
+          ctx.stroke();
+        }
+        ctx.restore();
+        for (const pts of projStrokes) {
+          ctx.beginPath();
+          pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+          ctx.strokeStyle = 'rgba(245,158,11,0.28)';
+          ctx.lineWidth = 16;
+          ctx.stroke();
+          ctx.strokeStyle = '#f59e0b';
+          ctx.lineWidth = 6;
+          ctx.stroke();
+        }
+      } else {
+        ctx.beginPath();
+        pr.pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+        ctx.strokeStyle = 'rgba(245,158,11,0.28)';
+        ctx.lineWidth = 16;
+        ctx.stroke();
+        ctx.strokeStyle = '#f59e0b';
+        ctx.lineWidth = 6;
+        ctx.stroke();
+      }
       for (const [pt, col] of [[pr.start, '#22c55e'], [pr.end, '#ef4444']] as const) {
         ctx.fillStyle = col;
         ctx.beginPath();
@@ -1381,13 +1883,13 @@ export function drawCardioShareCard(ctx: CanvasRenderingContext2D, m: CardioShar
 }
 
 /** Renders the 1080×1350 cardio shareable card to a PNG Blob for sharing/downloading. */
-export async function renderCardioShareCard(m: CardioShareModel): Promise<Blob> {
+export async function renderCardioShareCard(m: CardioShareModel, opts?: CardioShareDrawOpts): Promise<Blob> {
   const c = document.createElement('canvas');
   c.width = W;
   c.height = H;
   const ctx = c.getContext('2d');
   if (!ctx) throw new Error('Canvas 2D unavailable');
-  drawCardioShareCard(ctx, m);
+  drawCardioShareCard(ctx, m, opts);
   return new Promise((resolve, reject) =>
     c.toBlob((b) => (b ? resolve(b) : reject(new Error('Could not render cardio share card'))), 'image/png'),
   );

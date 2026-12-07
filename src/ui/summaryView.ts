@@ -5,10 +5,10 @@ import { calendar, localDate } from '../intervals/calendar';
 import { putMeta } from '../store/db';
 import { getSettings } from '../store/settings';
 import type { Sample, WorkoutMeta } from '../types';
-import { buildCardioShareModel, drawCardioShareCard } from '../workout/share';
+import { buildCardioShareModel } from '../workout/share';
 import { discard, syncWorkout } from '../workout/sync';
 import { allowNextRoute } from '../main';
-import { openCardioShareCard } from './cardioShare';
+import { openCardioShareCard, paintCardioShareCanvas } from './cardioShare';
 import { revFooter } from './chrome';
 import { esc, hms } from './dom';
 import { confirmSheet } from './lifts/kit';
@@ -54,12 +54,15 @@ export function renderSummary(root: HTMLElement, o: SummaryOpts): void {
       kcal: o.kcal,
     });
 
+  let activePaintSignal: { cancelled: boolean } | null = null;
   const paintCard = (rpeVal: number | null) => {
     if (!hasCard) return;
     const cvs = root.querySelector<HTMLCanvasElement>('#shareCvs');
     const ctx = cvs?.getContext('2d');
     if (!ctx) return;
-    drawCardioShareCard(ctx, buildModel(rpeVal));
+    if (activePaintSignal) activePaintSignal.cancelled = true;
+    activePaintSignal = { cancelled: false };
+    void paintCardioShareCanvas(ctx, buildModel(rpeVal), activePaintSignal);
   };
 
   const cardPreviewHtml = hasCard
@@ -87,8 +90,9 @@ export function renderSummary(root: HTMLElement, o: SummaryOpts): void {
       </div>
     </main>`;
     paintCard(null);
-    root.querySelector('#sharePreview')?.addEventListener('click', () => void openCardioShareCard(buildModel(null), meta.startEpochMs));
-    root.querySelector('[data-act="share-card"]')?.addEventListener('click', () => void openCardioShareCard(buildModel(null), meta.startEpochMs));
+    const openGuestShare = () => void openCardioShareCard(buildModel(null), meta.startEpochMs, () => paintCard(null));
+    root.querySelector('#sharePreview')?.addEventListener('click', openGuestShare);
+    root.querySelector('[data-act="share-card"]')?.addEventListener('click', openGuestShare);
     root.querySelector('#guestDone')?.addEventListener('click', () => allowNextRoute());
     return;
   }
@@ -118,7 +122,8 @@ export function renderSummary(root: HTMLElement, o: SummaryOpts): void {
 
   const openShare = () => {
     if (!hasCard) return;
-    void openCardioShareCard(buildModel(rpe || meta.rpe), meta.startEpochMs);
+    const rpeVal = rpe || meta.rpe;
+    void openCardioShareCard(buildModel(rpeVal), meta.startEpochMs, () => paintCard(rpeVal));
   };
   root.querySelector('#sharePreview')?.addEventListener('click', openShare);
   root.querySelector('#sharePreview')?.addEventListener('keydown', (ev) => {

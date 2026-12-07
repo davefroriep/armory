@@ -6,9 +6,9 @@ import { RPE_STEPS, rpeLabel } from '../domain/rpe';
 import { getMeta, getSamples, putMeta } from '../store/db';
 import { getSettings } from '../store/settings';
 import { EQUIPMENT_LABEL } from '../types';
-import { buildCardioShareModel, drawCardioShareCard, type CardioShareModel } from '../workout/share';
+import { buildCardioShareModel, type CardioShareModel } from '../workout/share';
 import { discard, syncWorkout } from '../workout/sync';
-import { openCardioShareCard } from './cardioShare';
+import { openCardioShareCard, paintCardioShareCanvas } from './cardioShare';
 import { revFooter, topbar } from './chrome';
 import { esc, hms } from './dom';
 import { ZONE_COLOR, hrZone } from './hr';
@@ -20,6 +20,16 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
   let dead = false;
   let shareModel: CardioShareModel | null = null;
   let shareStartMs = 0;
+  let paintSig: { cancelled: boolean } | null = null;
+
+  const paintPreview = (): void => {
+    if (!shareModel) return;
+    const ctx = root.querySelector<HTMLCanvasElement>('#shareCvs')?.getContext('2d');
+    if (!ctx) return;
+    if (paintSig) paintSig.cancelled = true;
+    paintSig = { cancelled: false };
+    void paintCardioShareCanvas(ctx, shareModel, paintSig);
+  };
 
   return mount(() => {
     const paint = async (): Promise<void> => {
@@ -136,17 +146,14 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
           ${revFooter()}
         </main>`;
 
-      if (shareModel) {
-        const ctx = root.querySelector<HTMLCanvasElement>('#shareCvs')?.getContext('2d');
-        if (ctx) drawCardioShareCard(ctx, shareModel);
-      }
+      paintPreview();
     };
     void paint();
 
     root.addEventListener('keydown', (e) => {
       if ((e.key === 'Enter' || e.key === ' ') && (e.target as HTMLElement).closest('#sharePreview') && shareModel) {
         e.preventDefault();
-        void openCardioShareCard(shareModel, shareStartMs);
+        void openCardioShareCard(shareModel, shareStartMs, paintPreview);
       }
     });
 
@@ -154,7 +161,7 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
     root.addEventListener('click', async (e) => {
       const t = e.target as HTMLElement;
       if ((t.closest('#sharePreview') || t.closest('[data-act="share"]')) && shareModel) {
-        void openCardioShareCard(shareModel, shareStartMs);
+        void openCardioShareCard(shareModel, shareStartMs, paintPreview);
         return;
       }
       if (busy) return;
@@ -212,6 +219,9 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
         }
       }
     });
-    return () => { dead = true; };
+    return () => {
+      dead = true;
+      if (paintSig) paintSig.cancelled = true;
+    };
   });
 }

@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { buildCardioShareModel, resolveCardioSegments } from '../src/workout/share';
+import { buildCardioShareModel, drawCardioShareCard, resolveCardioSegments } from '../src/workout/share';
+import { fitMapViewport } from '../src/domain/route';
+import type { MapBackdrop } from '../src/workout/mapTiles';
 import type { Sample, WorkoutMeta } from '../src/types';
 
 function makeMeta(over: Partial<WorkoutMeta> = {}): WorkoutMeta {
@@ -244,5 +246,127 @@ describe('cardio shareable model', () => {
     expect(styleCss).toContain('.ltoast');
     expect(styleCss).toMatch(/\.sc-img,\s*\.sc-cvs\s*\{[^}]*max-width:\s*100%/);
     expect(styleCss).toMatch(/\.sc-img,\s*\.sc-cvs\s*\{[^}]*max-height:\s*58dvh/);
+  });
+
+  it('builds routeStrokes for outdoor rucks only and draws indoor, offline, and map-backed cards safely', () => {
+    const gpsSamples: Sample[] = Array.from({ length: 40 }, (_, i) => ({
+      t: i,
+      w: 0,
+      cad: 0,
+      hr: 128 + (i % 15),
+      dist: i * 12,
+      kcal: i * 0.25,
+      tr: 0,
+      lat: 40.345 + (i < 20 ? i * 0.0001 : 0.004 + (i - 20) * 0.0001),
+      lon: -74.065 + i * 0.0001,
+      alt: 10 + (i % 5),
+    }));
+
+    const outdoor = buildCardioShareModel({
+      meta: makeMeta({
+        equipment: 'strength',
+        programId: 'ruck',
+        name: 'Outdoor Ruck',
+        notes: 'Pack weight: 35 lb',
+        seconds: 40,
+        avgW: 0,
+        maxW: 0,
+        avgHr: 134,
+        maxHr: 145,
+        distanceM: 480,
+      }),
+      samples: gpsSamples,
+      ftp: 182,
+      hrMax: 186,
+      kcal: 120,
+    });
+    expect(outdoor.isIndoorRuck).toBe(false);
+    expect(outdoor.route.length).toBeGreaterThan(2);
+    expect(outdoor.routeStrokes.length).toBeGreaterThanOrEqual(1);
+
+    const indoor = buildCardioShareModel({
+      meta: makeMeta({
+        equipment: 'treadmill',
+        programId: 'ruck',
+        name: 'Indoor Ruck',
+        notes: 'Pack weight: 35 lb',
+        seconds: 40,
+        avgW: 0,
+        maxW: 0,
+        avgHr: 134,
+        maxHr: 145,
+        distanceM: 480,
+      }),
+      samples: gpsSamples.map((s) => ({ ...s, inc: 5.0 })),
+      ftp: 182,
+      hrMax: 186,
+      kcal: 120,
+    });
+    expect(indoor.isIndoorRuck).toBe(true);
+    expect(indoor.route).toHaveLength(0);
+    expect(indoor.routeStrokes).toHaveLength(0);
+
+    const noopGrad = { addColorStop: () => {} };
+    const calls: string[] = [];
+    const mockCtx = new Proxy(
+      {
+        createLinearGradient: () => noopGrad,
+        createRadialGradient: () => noopGrad,
+        measureText: (txt: string) => ({ width: txt.length * 14 }),
+        fillText: (txt: string) => { calls.push(txt); },
+      } as Record<string, unknown>,
+      {
+        get(target, prop) {
+          if (prop in target) return target[prop as string];
+          return () => {};
+        },
+        set(target, prop, value) {
+          target[prop as string] = value;
+          return true;
+        },
+      },
+    ) as unknown as CanvasRenderingContext2D;
+
+    // (a) Indoor treadmill ruck draws HR chart ticks cleanly (regression check)
+    drawCardioShareCard(mockCtx, indoor);
+    expect(calls).toContain('HEART RATE PROFILE');
+
+    // (b) Outdoor ruck offline fallback
+    calls.length = 0;
+    drawCardioShareCard(mockCtx, outdoor);
+    expect(calls).toContain('ROUTE');
+
+    // (c) Outdoor ruck with mock MapBackdrop across Light/Dark & Amber/Zone
+    const vp = fitMapViewport(outdoor.route, {
+      width: 1080,
+      height: 1350,
+      safeTop: 398,
+      safeBottom: 414,
+      safeX: 84,
+    })!;
+    const mockBackdropBase: Omit<MapBackdrop, 'style'> = {
+      canvas: {} as HTMLCanvasElement,
+      viewport: vp,
+      showLabels: true,
+      attribution: '© Esri · OpenStreetMap',
+    };
+
+    calls.length = 0;
+    drawCardioShareCard(mockCtx, outdoor, {
+      mapBackdrop: { ...mockBackdropBase, style: 'light' },
+      routeColorMode: 'amber',
+    });
+    expect(calls).toContain('DISTANCE');
+    expect(calls).toContain('HEART RATE');
+    expect(calls).toContain('© Esri · OpenStreetMap');
+
+    calls.length = 0;
+    drawCardioShareCard(mockCtx, outdoor, {
+      mapBackdrop: { ...mockBackdropBase, style: 'dark' },
+      routeColorMode: 'zone',
+    });
+    expect(calls).toContain('AVG / MAX HR');
+    expect(calls).toContain('START');
+    expect(calls).toContain('FINISH');
   });
 });

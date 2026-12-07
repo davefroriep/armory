@@ -404,6 +404,10 @@ body.dock-open .ltoast { bottom: calc(134px + var(--sab)); }
 .sc-wrap { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 120px; overflow: hidden; }
 .sc-img, .sc-cvs { display: block; width: auto; height: auto; max-width: 100%; max-height: 58dvh; object-fit: contain; border-radius: 16px; box-shadow: 0 12px 32px rgba(0, 0, 0, .48), 0 0 0 1px rgba(255, 255, 255, .08); }
 .sc-load { padding: 40px; }
+.sc-map-bar { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; padding: 2px 0; }
+.sc-pill { padding: 6px 11px; border-radius: 999px; background: var(--card2); border: 1px solid rgba(255, 255, 255, .10); color: #cbd5e1; font-size: .74rem; font-weight: 800; letter-spacing: .03em; cursor: pointer; }
+.sc-pill.on { background: rgba(245, 158, 11, .20); border-color: rgba(245, 158, 11, .58); color: #fbbf24; }
+.sc-pill:disabled { opacity: .35; cursor: default; }
 
 /* ---------- summary ---------- */
 .page.summary { min-height: 100dvh; padding: calc(10px + var(--sat)) 14px calc(10px + var(--sab)); gap: 7px; }
