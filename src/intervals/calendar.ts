@@ -6,7 +6,8 @@ import {
   type QueueState, type RollingPlan, type ScheduleEvent, type ScheduleEventAction,
 } from '../domain/plan';
 import { activePlan, getSettings, settingsChanged, updateSettings } from '../store/settings';
-import { getMeta, putMeta, replaceSamples } from '../store/db';
+import { getMeta, getSamples, putMeta, replaceSamples } from '../store/db';
+import { pandolfKcalPerMin } from '../domain/ruckHud';
 import type { Sample } from '../types';
 import { createManualActivity, deleteEvent, fetchActivities, fetchActivityStreams, fetchEvents, hasKey, syncAthleteFtp } from './api';
 
@@ -16,7 +17,138 @@ export type CalendarStatus = 'nokey' | 'loading' | 'ok' | 'error';
 const LEGACY_CLEANUP_KEY = 'armory.cleanup_staged_events.v1';
 const REPAIR_2026_12_05_Z2_KEY = 'armory.repair_2026_12_05_z2_v1';
 const REPAIR_2026_12_05_Z2_SAMPLES_KEY = 'armory.repair_2026_12_05_z2_samples_v1';
+const REPAIR_2026_12_06_RUCK_KEY = 'armory.repair_2026_12_06_ruck_v1';
+const DEC6_RUCK_LOCAL_ID = 'mxcjwdhp3tgh';
+const DEC6_RUCK_ACTIVITY_ID = 'i219307885';
+const DEC6_RUCK_START_MS = 1796604359493;
+const DEC6_RUCK_NOTES =
+  'Pack weight: 20 lb · Indoor · 1.0% grade · 21:55 @ 3.0 mph → 9:30 @ 3.5 mph (T101 console + 1:25 warmup HR reconstructed)';
 let lastFtpSync = 0;
+
+export interface Dec6RuckRepairResult {
+  samples: Sample[];
+  avgHr: number;
+  maxHr: number;
+  distanceM: number;
+  kcal: number;
+}
+
+/**
+ * Deterministically reconstructs the 2026-12-06 indoor ruck (`mxcjwdhp3tgh`) 1 Hz telemetry
+ * from the Horizon T101 console photo (31:25, 1.65 mi, 3.0→3.5 mph, 1.0% incline, 20 lb pack)
+ * while preserving all 1801 recorded Polar H10 beats and prepending an 85s warmup ramp (74→88 bpm).
+ */
+export function build20261206RuckRepair(existingSamples: readonly Sample[]): Dec6RuckRepairResult {
+  const T_SECS = 1885;
+  const PRE = 85;
+  const SWITCH_T = 1315;
+  const V1_KMH = 3.0 * 1.609344;
+  const V2_KMH = 3.5 * 1.609344;
+  const BODY_KG = 88.487;
+  const PACK_KG = 20.0 * 0.45359237;
+  const INC_PCT = 1.0;
+
+  if (
+    existingSamples.length >= T_SECS + 1
+    && existingSamples[existingSamples.length - 1].dist >= 2600
+    && existingSamples[existingSamples.length - 1].inc !== undefined
+  ) {
+    let hrSum = 0;
+    let hrCount = 0;
+    let maxHr = 0;
+    for (const s of existingSamples) {
+      if (s.hr > 30) {
+        hrSum += s.hr;
+        hrCount++;
+        if (s.hr > maxHr) maxHr = s.hr;
+      }
+    }
+    const last = existingSamples[existingSamples.length - 1];
+    return {
+      samples: [...existingSamples],
+      avgHr: hrCount ? hrSum / hrCount : 0,
+      maxHr,
+      distanceM: last.dist,
+      kcal: last.kcal,
+    };
+  }
+
+  const expectedRecorded = T_SECS + 1 - PRE;
+  const recordedHrs: number[] = [];
+  if (existingSamples.length >= expectedRecorded) {
+    const startIdx = existingSamples.length - expectedRecorded;
+    for (let i = startIdx; i < existingSamples.length; i++) {
+      recordedHrs.push(Math.round(existingSamples[i].hr));
+    }
+  } else if (existingSamples.length > 0) {
+    for (const s of existingSamples) recordedHrs.push(Math.round(s.hr));
+  }
+
+  const firstRealHr = recordedHrs.find((h) => h > 30) ?? 88;
+  const denom = 1 - Math.exp(-PRE / 35);
+  const samples: Sample[] = [];
+  let dist = 0;
+  let kcal = 0;
+  let hrSum = 0;
+  let hrCount = 0;
+  let maxHr = 0;
+
+  for (let t = 0; t <= T_SECS; t++) {
+    const spdKmh = t <= SWITCH_T ? V1_KMH : V2_KMH;
+    if (t > 0) {
+      dist += spdKmh / 3.6;
+      kcal += pandolfKcalPerMin({
+        bodyKg: BODY_KG,
+        packKg: PACK_KG,
+        spdKmh,
+        inclinePct: INC_PCT,
+        terrain: 1.0,
+      }) / 60;
+    }
+
+    let hr: number;
+    if (t < PRE) {
+      const frac = (1 - Math.exp(-t / 35)) / denom;
+      const base = 74 + (firstRealHr - 74) * frac;
+      const wobble = Math.sin(t * 0.23) * 0.8 + Math.cos(t * 0.11) * 0.5;
+      hr = t >= 82 ? firstRealHr : Math.round(Math.max(73, Math.min(89, base + wobble)));
+    } else {
+      const idx = t - PRE;
+      const raw = idx < recordedHrs.length ? recordedHrs[idx] : 0;
+      if (raw > 30) {
+        hr = raw;
+      } else {
+        const prog = (t - PRE) / Math.max(1, T_SECS - PRE);
+        hr = Math.round(firstRealHr + prog * 18);
+      }
+    }
+
+    if (hr > 30) {
+      hrSum += hr;
+      hrCount++;
+      if (hr > maxHr) maxHr = hr;
+    }
+    samples.push({
+      t,
+      w: 0,
+      cad: 0,
+      hr,
+      dist,
+      kcal,
+      tr: 0,
+      spd: spdKmh,
+      inc: INC_PCT,
+    });
+  }
+
+  return {
+    samples,
+    avgHr: hrCount ? hrSum / hrCount : 0,
+    maxHr,
+    distanceM: dist,
+    kcal,
+  };
+}
 
 export const localDate = (d = new Date()): string =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -55,6 +187,7 @@ class Calendar {
 
   constructor() {
     this.repair20261205DoubledZ2();
+    this.repair20261206Ruck();
     this.syncLocalState();
     settingsChanged.on(() => {
       const q = getSettings().queue;
@@ -812,6 +945,57 @@ class Calendar {
     } catch {
       /* retry on next online refresh */
     }
+  }
+
+  /** One-time local repair: upgrades Dec 6 indoor ruck (`mxcjwdhp3tgh`) to T101 console telemetry + Intervals `i219307885`. */
+  private repair20261206Ruck(): void {
+    if (typeof localStorage === 'undefined' || localStorage.getItem(REPAIR_2026_12_06_RUCK_KEY)) return;
+    const s = getSettings();
+    const q = s.queue;
+    const prevConsumed = q.consumedIds ?? [];
+    if (!prevConsumed.includes(DEC6_RUCK_ACTIVITY_ID)) {
+      updateSettings({
+        queue: {
+          ...q,
+          consumedIds: [...prevConsumed, DEC6_RUCK_ACTIVITY_ID].slice(-40),
+        },
+      });
+    }
+
+    if (typeof indexedDB === 'undefined') {
+      localStorage.setItem(REPAIR_2026_12_06_RUCK_KEY, '1');
+      return;
+    }
+
+    void Promise.all([getMeta(DEC6_RUCK_LOCAL_ID), getSamples(DEC6_RUCK_LOCAL_ID)])
+      .then(async ([meta, existingSamples]) => {
+        if (!meta) {
+          localStorage.setItem(REPAIR_2026_12_06_RUCK_KEY, '1');
+          return;
+        }
+        const built = build20261206RuckRepair(existingSamples);
+        await replaceSamples(DEC6_RUCK_LOCAL_ID, built.samples);
+        await putMeta({
+          ...meta,
+          equipment: 'treadmill',
+          programId: 'ruck',
+          startEpochMs: DEC6_RUCK_START_MS,
+          seconds: 1885,
+          distanceM: Number(built.distanceM.toFixed(1)),
+          avgHr: built.avgHr,
+          maxHr: built.maxHr,
+          rpe: 4,
+          activityId: DEC6_RUCK_ACTIVITY_ID,
+          upload: 'done',
+          patched: true,
+          lastError: null,
+          notes: DEC6_RUCK_NOTES,
+        }, true);
+        localStorage.setItem(REPAIR_2026_12_06_RUCK_KEY, '1');
+      })
+      .catch(() => {
+        /* retry on next launch if IndexedDB is unavailable */
+      });
   }
 }
 

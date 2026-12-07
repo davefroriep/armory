@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const dbMocks = vi.hoisted(() => ({ putMeta: vi.fn(), putSample: vi.fn(), putSamples: vi.fn(), replaceSamples: vi.fn() }));
+const dbMocks = vi.hoisted(() => ({
+  getMeta: vi.fn().mockResolvedValue(undefined),
+  getSamples: vi.fn().mockResolvedValue([]),
+  putMeta: vi.fn(),
+  putSample: vi.fn(),
+  putSamples: vi.fn(),
+  replaceSamples: vi.fn(),
+}));
 vi.mock('../src/store/db', () => dbMocks);
 
 import {
@@ -10,6 +17,7 @@ import {
   computeRuckAerobicStats, computeRuckHudModel, computeRuckMileSplits, computeRuckVertGainFt,
   pandolfKcalPerMin,
 } from '../src/domain/ruckHud';
+import { build20261206RuckRepair } from '../src/intervals/calendar';
 import { DEFAULT_RUCK_TARGET, formatRuckTarget, type RuckTarget } from '../src/domain/ruckTarget';
 import { WALLBOARD_HTML } from '../src/wallboard/page';
 import { buildWallboardSnapshot } from '../src/wallboard/snapshot';
@@ -260,5 +268,39 @@ describe('Ruck HUD view model, share card & TV Wallboard', () => {
     expect(standby.standby?.completedItems).toHaveLength(1);
     expect(standby.standby!.completedItems![0].equipmentLabel).toBe('Ruck');
     expect(standby.standby!.completedItems![0].summary).toContain('2.00 mi');
+  });
+
+  it('reconstructs Dec 6 indoor ruck (mxcjwdhp3tgh) from T101 console + preserves Polar H10 HR idempotently', () => {
+    const raw: Sample[] = Array.from({ length: 1801 }, (_, i) => ({
+      t: i,
+      w: 0,
+      cad: 0,
+      hr: i === 1200 ? 114 : Math.round(88 + (i / 1800) * 18),
+      dist: 0,
+      kcal: 0,
+      tr: 0,
+    }));
+    const repaired = build20261206RuckRepair(raw);
+    expect(repaired.samples).toHaveLength(1886);
+    expect(repaired.samples[0].t).toBe(0);
+    expect(repaired.samples[1885].t).toBe(1885);
+    expect(repaired.distanceM).toBeCloseTo(2655.42, 1);
+    expect(computeRuckVertGainFt(repaired.samples)).toBe(87);
+    const splits = computeRuckMileSplits(repaired.samples);
+    expect(splits).toHaveLength(1);
+    expect(splits[0].paceSec).toBe(1200);
+    expect(splits[0].avgInc).toBe(1.0);
+    expect(Math.round(repaired.kcal)).toBe(214);
+    expect(repaired.samples.every((s) => s.hr >= 73)).toBe(true);
+    expect(repaired.samples[85].hr).toBe(raw[0].hr);
+    expect(repaired.samples[1885].hr).toBe(raw[1800].hr);
+    expect(repaired.samples[1315].spd).toBeCloseTo(3.0 * 1.609344, 4);
+    expect(repaired.samples[1316].spd).toBeCloseTo(3.5 * 1.609344, 4);
+
+    // Idempotent second pass preserves already-repaired samples identically
+    const second = build20261206RuckRepair(repaired.samples);
+    expect(second.samples).toHaveLength(1886);
+    expect(second.distanceM).toBeCloseTo(repaired.distanceM, 2);
+    expect(second.maxHr).toBe(repaired.maxHr);
   });
 });
