@@ -40,7 +40,7 @@ export const PHASE1_ROUTINES: Routine[] = [
     order: 2,
     items: [
       { exId: 'deadlift', sets: 3, rx: { reps: '5–6', rpe: 7.5 } },
-      { exId: 'bulgarian-split-squat', sets: 3, rx: { reps: '8–10', rpe: 7.5 } },
+      { exId: 'smith-machine-bulgarian-split-squat', sets: 3, rx: { reps: '8–10', rpe: 7.5 } },
       { exId: 'standing-calf-raise', sets: 3, ss: true, rx: { reps: '12–15', rpe: 8 } },
       { exId: 'cable-crunch', sets: 3, rx: { reps: '12–15', rpe: 8 } },
     ],
@@ -77,6 +77,7 @@ export const PHASE1_EXERCISE_CAMS: Record<string, string[]> = {
   'cable-triceps-pushdown': ['Rack Cam'],
   deadlift: ['Rack Cam'],
   'bulgarian-split-squat': ['Smith Cam', 'Smith Wide'],
+  'smith-machine-bulgarian-split-squat': ['Smith Cam', 'Smith Wide'],
   'smith-machine-overhead-press': ['Smith Cam', 'Smith Wide'],
   'lat-pulldown': ['Rack Cam'],
   'chest-fly-machine': ['Fly Machine Cam'],

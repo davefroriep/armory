@@ -188,6 +188,27 @@ class LiftStore {
       localStorage.setItem(MIG_CAMS_KEY, '1');
     }
 
+    const MIG_SMITH_BSS_KEY = 'armory.lifts.mig_smith_bss.v1';
+    if (typeof localStorage !== 'undefined' && !localStorage.getItem(MIG_SMITH_BSS_KEY)) {
+      const migBss = applySmithBssMigration({
+        routines: this.routines,
+        rows: this.rows,
+        sessions: this.sessions,
+        videos: this.videos,
+        activeSession: this.active,
+        resolveEx: (id) => this.exercise(id),
+        prevFor: (id) => this.previous(id),
+        bestE1For: (id) => this.bestE1rm(id),
+        unit: liftSettings().unit,
+      });
+      if (migBss.changedRoutines.length) await idbPutMany('lift_routines', migBss.changedRoutines);
+      if (migBss.changedRows.length) await idbPutMany('lift_ex', migBss.changedRows);
+      if (migBss.changedSessions.length) await idbPutMany('lift_sessions', migBss.changedSessions);
+      if (migBss.changedVideos.length) await idbPutMany('lift_videos', migBss.changedVideos);
+      if (migBss.activeChanged && this.active) await idbPut('lift_sessions', this.active);
+      localStorage.setItem(MIG_SMITH_BSS_KEY, '1');
+    }
+
     // One-time recovery (2026-11-30): "Lower 2" Bulgarian set 3 clips were cut on the OptiPlex but the
     // workout was ended before the phone received them. Re-attach both angles to that set.
     const MIG_RECOVER_KEY = 'armory.lifts.mig_recover_clip_20261130.v1';
@@ -613,6 +634,108 @@ export function applyCamsAndSmithRdlMigration(args: {
     if (row) changedRows.push(row);
   }
   return { changedRoutines, changedRows, activeChanged };
+}
+
+export function applySmithBssMigration(args: {
+  routines: Map<string, Routine>;
+  rows: Map<string, ExRow>;
+  sessions?: Map<string, LiftSession>;
+  videos?: Map<string, VideoMeta>;
+  activeSession?: LiftSession | null;
+  resolveEx: (id: string) => Exercise | undefined;
+  prevFor: (id: string) => SessionEx | null;
+  bestE1For: (id: string) => number | null;
+  unit: 'lb' | 'kg';
+}): {
+  changedRoutines: Routine[];
+  changedRows: ExRow[];
+  changedSessions: LiftSession[];
+  changedVideos: VideoMeta[];
+  activeChanged: boolean;
+} {
+  const OLD_ID = 'bulgarian-split-squat';
+  const NEW_ID = 'smith-machine-bulgarian-split-squat';
+  const changedRoutines: Routine[] = [];
+  const changedRows: ExRow[] = [];
+  const changedSessions: LiftSession[] = [];
+  const changedVideos: VideoMeta[] = [];
+  const migratedSessionIds = new Set<string>();
+  let activeChanged = false;
+
+  const prevRow = args.rows.get(NEW_ID);
+  const desiredCams = [...(PHASE1_EXERCISE_CAMS[NEW_ID] ?? ['Smith Cam', 'Smith Wide'])];
+  if (!prevRow || JSON.stringify(prevRow.cams ?? []) !== JSON.stringify(desiredCams)) {
+    const nextRow: ExRow = { ...(prevRow ?? { id: NEW_ID }), cams: desiredCams };
+    delete nextRow.camPref;
+    args.rows.set(NEW_ID, nextRow);
+    changedRows.push(nextRow);
+  }
+
+  for (const rt of args.routines.values()) {
+    let dirty = false;
+    for (const it of rt.items) {
+      if (it.exId === OLD_ID) {
+        it.exId = NEW_ID;
+        dirty = true;
+      }
+    }
+    if (dirty) changedRoutines.push(rt);
+  }
+
+  if (args.sessions) {
+    for (const sess of args.sessions.values()) {
+      if (sess.status !== 'done') continue;
+      if (sess.routineId !== 'day-lower-2' || sess.startMs < 1794000000000) continue;
+      let sDirty = false;
+      for (const se of sess.exs) {
+        if (se.exId === OLD_ID) {
+          se.exId = NEW_ID;
+          sDirty = true;
+        }
+      }
+      if (sDirty) {
+        changedSessions.push(sess);
+        migratedSessionIds.add(sess.id);
+      }
+    }
+  }
+
+  if (args.videos && migratedSessionIds.size > 0) {
+    for (const vm of args.videos.values()) {
+      if (vm.exId === OLD_ID && migratedSessionIds.has(vm.sessionId)) {
+        vm.exId = NEW_ID;
+        changedVideos.push(vm);
+      }
+    }
+  }
+
+  const act = args.activeSession;
+  if (act && act.status === 'active') {
+    for (let i = 0; i < act.exs.length; i++) {
+      const se = act.exs[i];
+      if (se.exId === OLD_ID && !se.sets.some((st) => st.done)) {
+        const nextEx = args.resolveEx(NEW_ID);
+        const workCount = Math.max(1, se.sets.filter((st) => st.kind !== 'w').length);
+        if (nextEx) {
+          const rebuilt = buildExercise(
+            NEW_ID,
+            workCount,
+            args.prevFor(NEW_ID),
+            !!se.ss,
+            se.slot ?? i,
+            { rx: se.rx, ex: nextEx, base1RmKg: args.bestE1For(NEW_ID), unit: args.unit },
+          );
+          rebuilt.uid = se.uid;
+          act.exs[i] = rebuilt;
+        } else {
+          se.exId = NEW_ID;
+        }
+        activeChanged = true;
+      }
+    }
+  }
+
+  return { changedRoutines, changedRows, changedSessions, changedVideos, activeChanged };
 }
 
 function pickDef(r: ExRow): Partial<Exercise> {

@@ -33,6 +33,7 @@ const PHASE1_RX: Record<string, Phase1Spec> = {
   'cable-triceps-pushdown': { repTarget: '12–15 reps', tier: 'tendon', sampleRep: 12 },
   deadlift: { repTarget: '5–6 reps', tier: 'compound', sampleRep: 5 },
   'bulgarian-split-squat': { repTarget: '8–10 / leg', tier: 'compound', sampleRep: 10 },
+  'smith-machine-bulgarian-split-squat': { repTarget: '8–10 / leg', tier: 'compound', sampleRep: 10 },
   'smith-machine-overhead-press': { repTarget: '8–10 reps', tier: 'compound', sampleRep: 10 },
   'lat-pulldown': { repTarget: '10–12 reps', tier: 'compound', sampleRep: 12 },
   'chest-fly-machine': { repTarget: '12–15 reps', tier: 'isolation', sampleRep: 12 },

@@ -26,7 +26,7 @@ import {
 } from '../src/lifts/trimmer';
 import { EQUIPS, GROUPS } from '../src/lifts/muscles';
 import { PHASE1_EXERCISE_CAMS, PHASE1_ROUTINES, SEED_EX_ROWS, matchRoutineByTitle } from '../src/lifts/seed';
-import { applyCamsAndSmithRdlMigration } from '../src/lifts/store';
+import { applyCamsAndSmithRdlMigration, applySmithBssMigration } from '../src/lifts/store';
 import { KG_PER_LB, fmtNum, fromDisplay, stepsFor, toDisplay } from '../src/lifts/settings';
 import { classifyOptiPlexRoute, gymCam } from '../src/lifts/gymCam';
 import { estimateShareMb, selectHighlightClips } from '../src/lifts/share';
@@ -909,7 +909,7 @@ describe('Boostcamp history seed & SBD rep maxes', () => {
     for (const r of PHASE1_ROUTINES) {
       for (const it of r.items) {
         expect(LIBRARY_BY_ID.has(it.exId), `missing library slug ${it.exId}`).toBe(true);
-        if (it.exId === 'smith-machine-romanian-deadlift') continue;
+        if (it.exId === 'smith-machine-romanian-deadlift' || it.exId === 'smith-machine-bulgarian-split-squat') continue;
         expect(previousPerformance(sessions, it.exId), `missing PREVIOUS for ${it.exId}`).not.toBeNull();
       }
     }
@@ -1025,7 +1025,7 @@ describe('Boostcamp history seed & SBD rep maxes', () => {
 
   it('seeds all 19 Phase 1 exercise camera mappings, swaps Lower 1 to Smith RDL, and migrates legacy ExRow/Routine data', () => {
     const phase1Ids = Object.keys(PHASE1_EXERCISE_CAMS);
-    expect(phase1Ids).toHaveLength(19);
+    expect(phase1Ids).toHaveLength(20);
     const seedById = new Map(SEED_EX_ROWS.map((r) => [r.id, r]));
     for (const id of phase1Ids) {
       expect(PHASE1_EXERCISE_CAMS[id].length).toBeGreaterThanOrEqual(1);
@@ -1073,6 +1073,71 @@ describe('Boostcamp history seed & SBD rep maxes', () => {
     expect(rows.get('barbell-bench-press')!.camPref).toBeUndefined();
     expect(rows.get('custom-move')!.cams).toEqual(['Smith Wide']);
     expect(rows.get('rear-delt-fly')!.cams).toEqual(['Rack Cam']);
+  });
+
+  it('migrates Lower 2 Bulgarian Split Squat to smith-machine-bulgarian-split-squat with marker_bar policy and PREV carry-over', () => {
+    const routines = new Map<string, Routine>([
+      ['day-lower-2', {
+        id: 'day-lower-2',
+        name: 'Lower 2',
+        createdMs: 3,
+        order: 2,
+        items: [
+          { exId: 'deadlift', sets: 3 },
+          { exId: 'bulgarian-split-squat', sets: 3, rx: { reps: '8–10', rpe: 7.5 } },
+        ],
+      }],
+    ]);
+    const rows = new Map<string, ExRow>();
+    const sessions = new Map<string, LiftSession>([
+      ['mxe0y2n54w38i', {
+        id: 'mxe0y2n54w38i',
+        routineId: 'day-lower-2',
+        eventId: null,
+        rpe: null,
+        bwKg: null,
+        name: 'Lower 2',
+        startMs: 1796693883914,
+        endMs: 1796697218184,
+        status: 'done',
+        exs: [{ uid: 'ex1', exId: 'bulgarian-split-squat', sets: [{ id: 's1', kind: 'n', w: 22.68, r: 11, done: true, vids: ['v1'] }] }],
+      }],
+      ['old-db-session', {
+        id: 'old-db-session',
+        routineId: 'day-other',
+        eventId: null,
+        rpe: null,
+        bwKg: null,
+        name: 'Extra',
+        startMs: 1796000000000,
+        endMs: 1796001000000,
+        status: 'done',
+        exs: [{ uid: 'ex2', exId: 'bulgarian-split-squat', sets: [{ id: 's2', kind: 'n', w: 15, r: 10, done: true }] }],
+      }],
+    ]);
+    const videos = new Map([
+      ['v1', { id: 'v1', sessionId: 'mxe0y2n54w38i', exId: 'bulgarian-split-squat', setId: 's1', ms: 1796695000000, mime: 'video/mp4', bytes: 100, thumb: '' }],
+    ]);
+    const mig = applySmithBssMigration({
+      routines,
+      rows,
+      sessions,
+      videos,
+      resolveEx: (id) => LIBRARY_BY_ID.get(id),
+      prevFor: () => null,
+      bestE1For: () => null,
+      unit: 'lb',
+    });
+    expect(mig.changedRoutines).toHaveLength(1);
+    expect(routines.get('day-lower-2')!.items[1].exId).toBe('smith-machine-bulgarian-split-squat');
+    expect(rows.get('smith-machine-bulgarian-split-squat')!.cams).toEqual(['Smith Cam', 'Smith Wide']);
+    expect(sessions.get('mxe0y2n54w38i')!.exs[0].exId).toBe('smith-machine-bulgarian-split-squat');
+    expect(sessions.get('old-db-session')!.exs[0].exId).toBe('bulgarian-split-squat');
+    expect(videos.get('v1')!.exId).toBe('smith-machine-bulgarian-split-squat');
+    expect(defaultTrackPolicyFor(LIBRARY_BY_ID.get('smith-machine-bulgarian-split-squat')!)).toEqual({
+      primary: 'marker_bar',
+      fallback: 'pose_v2',
+    });
   });
 });
 

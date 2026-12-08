@@ -619,8 +619,10 @@ export interface WorkoutLinkedSpan {
   setId: string;
   exLabel: string;
   exName: string;
+  shortName: string;
   setLabel: string;
   shortTag: string;
+  displayTag: string;
   startMs: number;
   endMs: number;
   camera: string;
@@ -631,6 +633,7 @@ export interface WorkoutLinkedSpan {
 export interface SetBracketAnchor {
   ms: number;
   label: string;
+  displayLabel?: string;
   kind: 'clip' | 'check';
 }
 
@@ -648,14 +651,63 @@ export interface SetBracketContext {
 
 export interface TimelineCandidate {
   id: string;
-  kind: 'saved_orphan' | 'burst';
+  kind: 'saved_orphan' | 'smart_set' | 'burst';
   startMs: number;
   endMs: number;
   durationSec: number;
   peakEnergy: number;
   inBracket: boolean;
   ownerTag: string | null;
+  note?: string;
+  repCount?: number | null;
+  source?: string;
   savedClip?: GymCamSavedClip;
+}
+
+const SHORT_EX_OVERRIDES: readonly [RegExp, string][] = [
+  [/\btriceps?\s+isometric\s+hold\b/i, 'Tri Iso'],
+  [/\bleg\s+machine\s+sit\s*up\b/i, 'Sit-Up'],
+  [/\bstanding\s+calf\s+raise\b/i, 'Calf Raise'],
+  [/\bbulgarian\s+split\s+squat\b/i, 'Split Squat'],
+  [/\bromanian\s+deadlift\b/i, 'RDL'],
+  [/\blow\s+bar\s+squat\b/i, 'Squat'],
+  [/\bbarbell\s+back\s+squat\b/i, 'Squat'],
+  [/\bdeadlift\b/i, 'Deadlift'],
+  [/\bbarbell\s+bench\s+press\b/i, 'Bench'],
+  [/\bsmith\s+machine\s+row\b/i, 'Smith Row'],
+  [/\bsmith\s+machine\s+overhead\s+press\b/i, 'Smith OHP'],
+  [/\bseated\s+dumbbell\s+shoulder\s+press\b/i, 'DB OHP'],
+  [/\bdumbbell\s+lateral\s+raise\b/i, 'Lat Raise'],
+  [/\bcable\s+triceps?\s+pushdown\b/i, 'Pushdown'],
+  [/\bneutral[- ]grip\s+lat\s+pulldown\b/i, 'Pulldown'],
+  [/\blat\s+pulldown\b/i, 'Pulldown'],
+  [/\bchest\s+fly\s+machine\b/i, 'Chest Fly'],
+  [/\bdumbbell\s+row\b/i, 'DB Row'],
+  [/\brear\s+delt\s+fly\b/i, 'Rear Delt'],
+  [/\bdumbbell\s+curl\b/i, 'DB Curl'],
+  [/\bcable\s+crunch\b/i, 'Crunch'],
+  [/\bpull[- ]?up\b/i, 'Pull-Up'],
+  [/\bchin[- ]?up\b/i, 'Chin-Up'],
+  [/\boverhead\s+press\b/i, 'OHP'],
+];
+
+/** Short readable athlete-facing exercise label for timeline bands and pills (never cryptic `3B S2`). */
+export function shortExerciseName(name: string): string {
+  const raw = (name || '').trim();
+  if (!raw) return 'Set';
+  for (const [re, label] of SHORT_EX_OVERRIDES) {
+    if (re.test(raw)) return label;
+  }
+  const stripped = raw
+    .replace(/\b(barbell|smith\s+machine|standing|seated|machine|cable)\b/gi, '')
+    .replace(/\bdumbbell\b/gi, 'DB')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const base = stripped || raw;
+  if (base.length <= 13) return base;
+  const words = base.split(' ').filter(Boolean);
+  if (words.length >= 2 && `${words[0]} ${words[1]}`.length <= 13) return `${words[0]} ${words[1]}`;
+  return `${base.slice(0, 12).trim()}…`;
 }
 
 type BracketSessionInput = {
@@ -697,7 +749,7 @@ export function computeSetBracketContext(
   const exLabs = labels(ssArg);
   const groups = supersetGroups(ssArg);
   const linkedSpans: WorkoutLinkedSpan[] = [];
-  const anchors: { ms: number; label: string; kind: 'clip' | 'check'; order: number; setId: string; exI: number }[] = [];
+  const anchors: { ms: number; label: string; displayLabel: string; kind: 'clip' | 'check'; order: number; setId: string; exI: number }[] = [];
 
   // Build chronological workout execution order (interleaving superset warmups/working sets round-by-round)
   const orderedSetIds: { setId: string; exI: number; setI: number }[] = [];
@@ -728,28 +780,31 @@ export function computeSetBracketContext(
   session.exs.forEach((itemEx, i) => {
     const exLab = exLabs[i] ?? String(i + 1);
     const exName = exNameOf(itemEx.exId);
+    const shortName = shortExerciseName(exName);
     let wc = 0;
     itemEx.sets.forEach((st) => {
       const sLab = st.kind === 'w' ? 'W' : String(++wc);
       const shortTag = `${exLab} S${sLab}`;
+      const displayTag = `${shortName} S${sLab}`;
       const ord = orderOf.get(st.id) ?? 0;
       let clipStart = 0;
       let clipEnd = 0;
-      let clipCam = '';
       if (videosById && st.vids?.length) {
         for (const vidId of st.vids) {
           const vm = videosById.get(vidId);
           if (!vm || vm.clipStartMs == null) continue;
           const sMs = vm.clipStartMs;
           const eMs = vm.clipEndMs ?? (sMs + Math.max(3, vm.durationSec ?? 20) * 1000);
-          if (!clipStart || sMs < clipStart) { clipStart = sMs; clipCam = vm.camera || clipCam; }
+          if (!clipStart || sMs < clipStart) clipStart = sMs;
           if (eMs > clipEnd) clipEnd = eMs;
           linkedSpans.push({
             setId: st.id,
             exLabel: exLab,
             exName,
+            shortName,
             setLabel: sLab,
             shortTag,
+            displayTag,
             startMs: sMs,
             endMs: eMs,
             camera: vm.camera || '',
@@ -760,13 +815,12 @@ export function computeSetBracketContext(
       }
       if (target && st.id === target.id) return;
       if (clipStart > 0 && clipEnd > clipStart) {
-        anchors.push({ ms: clipEnd, label: shortTag, kind: 'clip', order: ord, setId: st.id, exI: i });
-        // Store clip start separately for nextAnchor lookup via clipStart on span
+        anchors.push({ ms: clipEnd, label: shortTag, displayLabel: displayTag, kind: 'clip', order: ord, setId: st.id, exI: i });
       } else if (st.done && st.at != null) {
         const atServer = st.at + clockOffsetMs;
         // Skip sibling sets inside a <20s unattached batch so they don't collapse the search bracket
         if (batchCtx.batchSetIds.includes(st.id) && Math.abs(atServer - batchCtx.checkedMs) <= 20_000) return;
-        anchors.push({ ms: atServer, label: shortTag, kind: 'check', order: ord, setId: st.id, exI: i });
+        anchors.push({ ms: atServer, label: shortTag, displayLabel: displayTag, kind: 'check', order: ord, setId: st.id, exI: i });
       }
     });
   });
@@ -774,23 +828,44 @@ export function computeSetBracketContext(
   // Sort linkedSpans chronologically for display on rail & event strip
   linkedSpans.sort((a, b) => a.startMs - b.startMs);
 
-  const hasReliableCheck = !!target?.done && target.at != null && !targetInUnattachedBatch;
   const rawCheckedMs = target?.at != null ? target.at + clockOffsetMs : (session.endMs ?? session.startMs) + clockOffsetMs;
 
-  // Pick nearest preceding & succeeding anchors using timestamp when reliable, or workout round order when unchecked/batched
+  // Pick nearest preceding & succeeding anchors using timestamp when reliable, or workout round order when unchecked/batched/late
   let prevAnchor: (SetBracketAnchor & { order: number }) | null = null;
   let nextAnchor: (SetBracketAnchor & { order: number }) | null = null;
 
-  const spanBySetId = new Map<string, { startMs: number; endMs: number; shortTag: string }>();
+  const spanBySetId = new Map<string, { startMs: number; endMs: number; shortTag: string; displayTag: string }>();
   for (const sp of linkedSpans) {
     if (sp.isTargetSet) continue;
     const cur = spanBySetId.get(sp.setId);
-    if (!cur) spanBySetId.set(sp.setId, { startMs: sp.startMs, endMs: sp.endMs, shortTag: sp.shortTag });
+    if (!cur) spanBySetId.set(sp.setId, { startMs: sp.startMs, endMs: sp.endMs, shortTag: sp.shortTag, displayTag: sp.displayTag });
     else {
       cur.startMs = Math.min(cur.startMs, sp.startMs);
       cur.endMs = Math.max(cur.endMs, sp.endMs);
     }
   }
+
+  // Check workout-order linked neighbors first so late clicks / misheard unchecks cannot escape the real gap!
+  let orderPrevLinked: (SetBracketAnchor & { order: number }) | null = null;
+  let orderNextLinked: (SetBracketAnchor & { order: number }) | null = null;
+  for (const a of anchors) {
+    if (a.kind !== 'clip') continue;
+    const sp = spanBySetId.get(a.setId);
+    const prevTime = sp ? sp.endMs : a.ms;
+    const nextTime = sp ? sp.startMs : a.ms;
+    if (a.order < targetOrder && (!orderPrevLinked || prevTime > orderPrevLinked.ms)) {
+      orderPrevLinked = { ms: prevTime, label: a.label, displayLabel: a.displayLabel, kind: a.kind, order: a.order };
+    }
+    if (a.order > targetOrder && (!orderNextLinked || nextTime < orderNextLinked.ms)) {
+      orderNextLinked = { ms: nextTime, label: a.label, displayLabel: a.displayLabel, kind: a.kind, order: a.order };
+    }
+  }
+
+  const checkOutOfOrder =
+    (orderPrevLinked != null && rawCheckedMs < orderPrevLinked.ms - 10_000) ||
+    (orderNextLinked != null && rawCheckedMs > orderNextLinked.ms + 10_000) ||
+    (orderPrevLinked != null && orderNextLinked == null && rawCheckedMs > orderPrevLinked.ms + 20 * 60_000);
+  const hasReliableCheck = !!target?.done && target.at != null && !targetInUnattachedBatch && !checkOutOfOrder;
 
   if (hasReliableCheck) {
     for (const a of anchors) {
@@ -798,28 +873,28 @@ export function computeSetBracketContext(
       const prevTime = sp ? sp.endMs : a.ms;
       const nextTime = sp ? sp.startMs : a.ms;
       if (prevTime <= rawCheckedMs - 5_000 && (!prevAnchor || prevTime > prevAnchor.ms)) {
-        prevAnchor = { ms: prevTime, label: a.label, kind: a.kind, order: a.order };
+        prevAnchor = { ms: prevTime, label: a.label, displayLabel: a.displayLabel, kind: a.kind, order: a.order };
       }
       if (nextTime >= rawCheckedMs + 5_000 && (!nextAnchor || nextTime < nextAnchor.ms)) {
-        nextAnchor = { ms: nextTime, label: a.label, kind: a.kind, order: a.order };
+        nextAnchor = { ms: nextTime, label: a.label, displayLabel: a.displayLabel, kind: a.kind, order: a.order };
       }
     }
   } else {
-    // Use workout round order so unchecked or late-batch-checked sets land right between their superset neighbors!
+    // Use workout round order so unchecked, late-clicked, or batch-checked sets land right between neighbors!
     for (const a of anchors) {
       const sp = spanBySetId.get(a.setId);
       const prevTime = sp ? sp.endMs : a.ms;
       const nextTime = sp ? sp.startMs : a.ms;
       if (a.order < targetOrder && (!prevAnchor || prevTime > prevAnchor.ms)) {
-        prevAnchor = { ms: prevTime, label: a.label, kind: a.kind, order: a.order };
+        prevAnchor = { ms: prevTime, label: a.label, displayLabel: a.displayLabel, kind: a.kind, order: a.order };
       }
       if (a.order > targetOrder && (!nextAnchor || nextTime < nextAnchor.ms)) {
-        nextAnchor = { ms: nextTime, label: a.label, kind: a.kind, order: a.order };
+        nextAnchor = { ms: nextTime, label: a.label, displayLabel: a.displayLabel, kind: a.kind, order: a.order };
       }
     }
   }
 
-  // Also ensure `sameExIdx` order respected when two anchors invert
+  // Also ensure order respected when two anchors invert
   if (prevAnchor && nextAnchor && prevAnchor.ms > nextAnchor.ms) {
     nextAnchor = null;
   }
@@ -853,8 +928,8 @@ export function computeSetBracketContext(
     if (bEnd - bStart < 90_000) bStart = Math.max(loBound, bEnd - 90_000);
   }
 
-  const prevOut = prevAnchor ? { ms: prevAnchor.ms, label: prevAnchor.label, kind: prevAnchor.kind } : null;
-  const nextOut = nextAnchor ? { ms: nextAnchor.ms, label: nextAnchor.label, kind: nextAnchor.kind } : null;
+  const prevOut = prevAnchor ? { ms: prevAnchor.ms, label: prevAnchor.label, displayLabel: prevAnchor.displayLabel, kind: prevAnchor.kind } : null;
+  const nextOut = nextAnchor ? { ms: nextAnchor.ms, label: nextAnchor.label, displayLabel: nextAnchor.displayLabel, kind: nextAnchor.kind } : null;
 
   return {
     targetSetId: target?.id ?? '',
@@ -869,15 +944,29 @@ export function computeSetBracketContext(
   };
 }
 
+export interface SmartSetCandidateLike {
+  id?: string;
+  camera?: string;
+  startMs: number;
+  endMs: number;
+  durationSec?: number;
+  peakEnergy?: number;
+  source?: string;
+  repCount?: number | null;
+  note?: string;
+}
+
 /**
- * Merges OptiPlex already-saved clips (`saved_orphan`) and motion bursts (`burst`) for `selectedCam`,
- * tagging each item with its owning set label if already linked and picking the best unclaimed match in-bracket.
+ * Merges OptiPlex already-saved clips (`saved_orphan`), smart set detections (`smart_set`),
+ * and motion bursts (`burst`) for `selectedCam`, tagging each item with its owning set label if already linked
+ * and picking the best unclaimed match in-bracket.
  */
 export function buildTimelineCandidates(
   timeline: Pick<GymCamTimeline, 'bursts' | 'bursts30' | 'savedClips'> | null | undefined,
   selectedCam: string,
   bracket: SetBracketContext,
   sessionLinkedRefs: ReadonlySet<string> = new Set(),
+  smartSets: readonly SmartSetCandidateLike[] = [],
 ): { candidates: TimelineCandidate[]; bestIdx: number } {
   if (!timeline) return { candidates: [], bestIdx: -1 };
   const camL = selectedCam.trim().toLowerCase();
@@ -887,7 +976,7 @@ export function buildTimelineCandidates(
       if (sp.isTargetSet) continue;
       const ov = Math.min(endMs, sp.endMs) - Math.max(startMs, sp.startMs);
       if (ov > Math.min(dur, Math.max(1_000, sp.endMs - sp.startMs)) * 0.45) {
-        return sp.shortTag;
+        return sp.displayTag;
       }
     }
     return null;
@@ -918,18 +1007,46 @@ export function buildTimelineCandidates(
     });
   }
 
+  for (let i = 0; i < smartSets.length; i++) {
+    const s = smartSets[i];
+    if (!s || s.endMs <= s.startMs) continue;
+    if (s.camera && s.camera.trim().toLowerCase() !== camL) continue;
+    if (s.source === 'motion') continue; // Raw motion bursts are added below with deduplication
+    const dur = s.durationSec || Math.max(1, Math.round((s.endMs - s.startMs) / 1000));
+    if (dur < 6) continue;
+    const dupOrphan = candidates.some((o) => {
+      const ov = Math.min(s.endMs, o.endMs) - Math.max(s.startMs, o.startMs);
+      return ov > Math.min(s.endMs - s.startMs, o.endMs - o.startMs) * 0.6;
+    });
+    if (dupOrphan) continue;
+    const ownerTag = findOwnerTag(s.startMs, s.endMs);
+    candidates.push({
+      id: s.id || `smart_${i}_${s.startMs}`,
+      kind: 'smart_set',
+      startMs: s.startMs,
+      endMs: s.endMs,
+      durationSec: dur,
+      peakEnergy: Number(s.peakEnergy ?? 20),
+      inBracket: s.endMs >= bracket.bracketStartMs && s.startMs <= bracket.bracketEndMs,
+      ownerTag,
+      note: s.note,
+      repCount: s.repCount ?? null,
+      source: s.source,
+    });
+  }
+
   const rawBursts = (timeline.bursts && timeline.bursts.length ? timeline.bursts : timeline.bursts30) ?? [];
   for (let i = 0; i < rawBursts.length; i++) {
     const b = rawBursts[i];
     if (!b || b.endMs <= b.startMs) continue;
     const dur = b.durationSec || Math.max(1, Math.round((b.endMs - b.startMs) / 1000));
     if (dur < 10) continue;
-    // Avoid duplicating an orphan saved clip covering the same bout
-    const dupOrphan = candidates.some((o) => {
+    // Avoid duplicating an orphan saved clip or smart set covering the same bout
+    const dupExisting = candidates.some((o) => {
       const ov = Math.min(b.endMs, o.endMs) - Math.max(b.startMs, o.startMs);
-      return ov > Math.min(b.endMs - b.startMs, o.endMs - o.startMs) * 0.6;
+      return ov > Math.min(b.endMs - b.startMs, o.endMs - o.startMs) * 0.55;
     });
-    if (dupOrphan) continue;
+    if (dupExisting) continue;
     const ownerTag = findOwnerTag(b.startMs, b.endMs);
     candidates.push({
       id: `burst_${i}_${b.startMs}`,
@@ -953,9 +1070,9 @@ export function buildTimelineCandidates(
       const c = candidates[idx];
       const mid = (c.startMs + c.endMs) / 2;
       const dist = Math.abs(mid - bracket.estimatedMs);
-      // Prefer real 20s-65s lifting sets slightly over quick 10s walkbys
+      const smartBonus = c.kind === 'smart_set' ? -25_000 : 0;
       const durPenalty = c.durationSec < 16 ? 45_000 : 0;
-      const score = dist + durPenalty;
+      const score = dist + durPenalty + smartBonus;
       if (score < bestScore) {
         bestScore = score;
         best = idx;
@@ -968,6 +1085,11 @@ export function buildTimelineCandidates(
     .map((_, i) => i)
     .filter((i) => candidates[i].kind === 'saved_orphan' && candidates[i].inBracket);
   if (inBracketOrphans.length) return { candidates, bestIdx: pickNearest(inBracketOrphans) };
+
+  const inBracketSmart = candidates
+    .map((_, i) => i)
+    .filter((i) => candidates[i].kind === 'smart_set' && candidates[i].inBracket && !candidates[i].ownerTag);
+  if (inBracketSmart.length) return { candidates, bestIdx: pickNearest(inBracketSmart) };
 
   const inBracketUnclaimed = candidates
     .map((_, i) => i)

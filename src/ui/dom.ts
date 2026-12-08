@@ -47,6 +47,7 @@ export function wireModalBackdrop(
   el: EventTarget,
   close: () => void,
   keyTarget: EventTarget | null = typeof window !== 'undefined' ? window : null,
+  onBack?: () => boolean,
 ): () => void {
   let armed = false;
   const onDown = (e: Event): void => { armed = e.target === el; };
@@ -62,7 +63,10 @@ export function wireModalBackdrop(
     }
     armed = false;
   };
-  const onDismiss = (): void => { close(); };
+  const onDismiss = (): void => {
+    if (onBack?.()) return;
+    close();
+  };
   const onKey = (e: Event): void => {
     if ((e as KeyboardEvent).key !== 'Escape') return;
     if (typeof document !== 'undefined') {
@@ -71,6 +75,7 @@ export function wireModalBackdrop(
     }
     e.preventDefault();
     e.stopImmediatePropagation();
+    if (onBack?.()) return;
     close();
   };
 

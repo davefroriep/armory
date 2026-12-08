@@ -55,7 +55,7 @@ export interface Sheet {
   close: () => void;
 }
 
-export function openSheet(html: string, o: { full?: boolean; onClose?: () => void } = {}): Sheet {
+export function openSheet(html: string, o: { full?: boolean; onClose?: () => void; onBack?: () => boolean } = {}): Sheet {
   const el = document.createElement('div');
   el.className = 'modal lmodal';
   el.innerHTML = `<div class="sheet lsheet${o.full ? ' full' : ''}" role="dialog" aria-modal="true">${html}</div>`;
@@ -70,7 +70,7 @@ export function openSheet(html: string, o: { full?: boolean; onClose?: () => voi
     syncModalInert();
     o.onClose?.();
   };
-  offBackdrop = wireModalBackdrop(el, close);
+  offBackdrop = wireModalBackdrop(el, close, undefined, o.onBack);
   document.body.appendChild(el);
   syncModalInert();
   return { el, body, close };

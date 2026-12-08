@@ -93,4 +93,35 @@ describe('wireModalBackdrop', () => {
     keys.dispatchEvent(makeEvent('keydown', { key: 'Escape', cancelable: true }));
     expect(close).toHaveBeenCalledTimes(1);
   });
+
+  it('lets onBack intercept armory:dismiss and Escape step-by-step before closing', () => {
+    const el = new EventTarget();
+    const keys = new EventTarget();
+    const close = vi.fn();
+    let step = 2;
+    const off = wireModalBackdrop(el, close, keys, () => {
+      if (step > 1) {
+        step -= 1;
+        return true;
+      }
+      return false;
+    });
+
+    el.dispatchEvent(new CustomEvent('armory:dismiss'));
+    expect(step).toBe(1);
+    expect(close).not.toHaveBeenCalled();
+
+    el.dispatchEvent(new CustomEvent('armory:dismiss'));
+    expect(close).toHaveBeenCalledTimes(1);
+
+    step = 2;
+    keys.dispatchEvent(makeEvent('keydown', { key: 'Escape', cancelable: true }));
+    expect(step).toBe(1);
+    expect(close).toHaveBeenCalledTimes(1);
+
+    keys.dispatchEvent(makeEvent('keydown', { key: 'Escape', cancelable: true }));
+    expect(close).toHaveBeenCalledTimes(2);
+
+    off();
+  });
 });

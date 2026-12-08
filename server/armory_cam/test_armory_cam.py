@@ -14043,5 +14043,155 @@ class TestSecurityWorkoutBlocks(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class TestAutoClipPrecisionAndAudit(unittest.TestCase):
+    def test_marker_track_rejects_static_wall_clutter_and_locks_moving_clamp(self) -> None:
+        from server.armory_cam import bar_tracker as bt
+
+        n = 150
+        fps = 25.0
+        cands: list[list[tuple[float, float, int]]] = []
+        for i in range(n):
+            t = i / fps
+            y_bar = 60.0 + 28.0 * np.sin(2.0 * np.pi * t / 1.8) if 1.0 <= t <= 5.2 else 88.0
+            # Frame has huge static orange clutter at (10, 40) AND smaller moving clamp at (45, y_bar)
+            cands.append([(10.0, 40.0, 220), (45.0, float(y_bar), 18)])
+        pts, locked = bt._resolve_best_marker_track(cands, n, fps, "y")
+        self.assertTrue(locked)
+        valid_xs = [p[0] for p in pts if p is not None]
+        self.assertGreater(len(valid_xs), 120)
+        self.assertAlmostEqual(float(np.median(valid_xs)), 45.0, delta=0.5)
+
+    def test_motion_fallback_rejects_decodable_non_lift_clip(self) -> None:
+        import cv2
+        import numpy as np
+
+        tmp = Path(tempfile.mkdtemp(prefix="ac_nomot_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(
+                root_dir=tmp,
+                drive_backup_dir="",
+                voice_autostart=False,
+                share_publish_enabled=False,
+            )
+            now_ms = int(time.time() * 1000)
+            cam_name = svc.cameras[0].name
+
+            def real_blank_encode(cam_cfg, sid, s_ms, e_ms, out_path, *, scan_fps=12.5):
+                vw = cv2.VideoWriter(str(out_path), cv2.VideoWriter_fourcc(*"mp4v"), 5.0, (160, 120))
+                blank = np.zeros((120, 160, 3), dtype=np.uint8)
+                for _ in range(55):
+                    vw.write(blank)
+                vw.release()
+                return True
+
+            svc._encode_smart_scan_clip = real_blank_encode  # type: ignore[method-assign]
+            svc.session_samples = lambda sid: [  # type: ignore[method-assign]
+                {
+                    "startMs": now_ms - 40_000 + k * 2000,
+                    "endMs": now_ms - 40_000 + k * 2000 + 2000,
+                    "camera": cam_name,
+                    "energy": 4.5,
+                }
+                for k in range(14)
+            ]
+            svc.cut_clips_multi_dedup = lambda **kw: [{"fileName": "should_not_exist.mp4"}]  # type: ignore[method-assign]
+
+            res = svc.auto_clip_recent(
+                session_id="sess_blank",
+                ex_name="Barbell Bench Press",
+                set_at_ms=now_ms,
+                set_id="set_blank",
+                cameras=[cam_name],
+                equip="bb",
+                track_policy={"primary": "motion", "fallback": "none"},
+            )
+            self.assertTrue(res.get("skipped"))
+            self.assertEqual(res.get("reason"), "no_set_detected")
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_clip_audit_flags_missing_and_bogus_and_serves_api(self) -> None:
+        import cv2
+        import numpy as np
+        from server.armory_cam import nightly_clip_audit as nca
+
+        tmp = Path(tempfile.mkdtemp(prefix="ac_clipaudit_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            bdir = tmp / "backup"
+            bdir.mkdir(parents=True, exist_ok=True)
+            clips_day = tmp / "clips" / "2026-12-07"
+            clips_day.mkdir(parents=True, exist_ok=True)
+
+            # Create a static empty MP4 (non-lift bogus clip)
+            bogus_mp4 = clips_day / "Bench_bogus_120000_aaaaaa.mp4"
+            vw = cv2.VideoWriter(str(bogus_mp4), cv2.VideoWriter_fourcc(*"mp4v"), 5.0, (160, 120))
+            for _ in range(30):
+                vw.write(np.zeros((120, 160, 3), dtype=np.uint8))
+            vw.release()
+
+            day_ms = int(datetime(2026, 12, 7, 18, 0, 0).timestamp() * 1000)
+            backup_doc = {
+                "sessions": [
+                    {
+                        "id": "sess_ca",
+                        "name": "Upper 1",
+                        "startMs": day_ms,
+                        "exs": [
+                            {
+                                "exId": "barbell-bench-press",
+                                "sets": [
+                                    {"id": "s1", "kind": "n", "done": True, "vids": ["v1"]},
+                                    {"id": "s2", "kind": "n", "done": True, "vids": []},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+                "videos": [
+                    {
+                        "id": "v1",
+                        "fileName": bogus_mp4.name,
+                        "camera": "Rack Cam",
+                        "lanUrl": f"/clips/2026-12-07/{bogus_mp4.name}",
+                    }
+                ],
+            }
+            (bdir / "armory-fit-latest.json").write_text(json.dumps(backup_doc), encoding="utf-8")
+
+            rep = nca.run_clip_audit("2026-12-07", root=tmp, backup_dir=bdir)
+            self.assertFalse(rep["skipped"])
+            self.assertEqual(rep["scorecard"]["totalSets"], 2)
+            self.assertEqual(rep["scorecard"]["bogus"], 1)
+            self.assertEqual(rep["scorecard"]["missing"], 1)
+            self.assertTrue((tmp / "audits" / "2026-12-07_clip_audit.json").is_file())
+            self.assertTrue((tmp / "audits" / "clip_proofs" / f"2026-12-07_{bogus_mp4.stem}.jpg").is_file())
+
+            svc = ac.ArmoryCamService(
+                root_dir=tmp,
+                drive_backup_dir="",
+                voice_autostart=False,
+                share_publish_enabled=False,
+            )
+            app = ac.create_app(svc)
+            cli = app.test_client()
+            r_list = cli.get("/api/clips/audits").get_json()
+            self.assertTrue(r_list["ok"])
+            self.assertEqual(len(r_list["audits"]), 1)
+            self.assertEqual(r_list["audits"][0]["bogus"], 1)
+            r_det = cli.get("/api/clips/audits/2026-12-07").get_json()
+            self.assertTrue(r_det["ok"])
+            self.assertEqual(len(r_det["report"]["sets"]), 2)
+            r_page = cli.get("/clip-audit/2026-12-07")
+            self.assertEqual(r_page.status_code, 200)
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

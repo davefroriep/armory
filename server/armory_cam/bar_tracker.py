@@ -9,6 +9,7 @@ around exact first/last equipment movement.
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 import subprocess
@@ -155,34 +156,118 @@ def _is_overhead_pullup_veto(
         cap.release()
 
 
-def _detect_marker_centroid(bgr_roi: np.ndarray) -> tuple[float, float] | None:
-    """Detect optional matte neon sleeve/cable marker blob (pink, cyan, orange, lime) in ROI."""
+def _detect_marker_candidates(bgr_roi: np.ndarray) -> list[tuple[float, float, int]]:
+    """Detect matte neon / vivid orange sleeve/clamp/cable marker blobs `(cx, cy, area)` in ROI."""
     roi_w = int(bgr_roi.shape[1]) if bgr_roi.ndim >= 2 else 80
-    area_scale = (max(48, roi_w) / 80.0) ** 2
-    min_area = max(8, int(round(14.0 * area_scale)))
-    max_area = max(300, int(round(2500.0 * area_scale)))
+    area_scale = (max(48, roi_w) / 160.0) ** 2
+    min_area = max(5, int(round(8.0 * area_scale)))
+    max_area = max(400, int(round(6000.0 * area_scale)))
 
     hsv = cv2.cvtColor(bgr_roi, cv2.COLOR_BGR2HSV)
     m_pink = cv2.inRange(hsv, (142, 120, 100), (176, 255, 255))
     m_cyan = cv2.inRange(hsv, (82, 130, 110), (106, 255, 255))
-    # High-saturation neon orange (ignores muted skin/wood/insulation) and neon lime-green
-    m_orange = cv2.inRange(hsv, (6, 155, 135), (22, 255, 255))
+    # High-saturation vivid orange clamps/markers (rejects tan/brown fiberglass wall insulation S<150)
+    m_orange = cv2.inRange(hsv, (5, 155, 130), (22, 255, 255))
     m_lime = cv2.inRange(hsv, (36, 125, 115), (76, 255, 255))
     mask = cv2.bitwise_or(cv2.bitwise_or(m_pink, m_cyan), cv2.bitwise_or(m_orange, m_lime))
-    kernel = np.ones((3, 3), np.uint8) if roi_w >= 64 else np.ones((2, 2), np.uint8)
+    kernel = np.ones((2, 2), np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
 
     num_labels, _labels, stats, centroids = cv2.connectedComponentsWithStats(mask, connectivity=8)
-    best_i = -1
-    best_area = 0
+    out: list[tuple[float, float, int]] = []
     for i in range(1, num_labels):
         area = int(stats[i, cv2.CC_STAT_AREA])
-        if min_area <= area <= max_area and area > best_area:
-            best_area = area
-            best_i = i
-    if best_i < 0:
+        if min_area <= area <= max_area:
+            out.append((float(centroids[i][0]), float(centroids[i][1]), area))
+    out.sort(key=lambda item: item[2], reverse=True)
+    return out
+
+
+def _detect_marker_centroid(bgr_roi: np.ndarray) -> tuple[float, float] | None:
+    """Detect largest optional matte neon sleeve/cable marker blob (pink, cyan, orange, lime) in ROI."""
+    cands = _detect_marker_candidates(bgr_roi)
+    if not cands:
         return None
-    return (float(centroids[best_i][0]), float(centroids[best_i][1]))
+    return (cands[0][0], cands[0][1])
+
+
+def _resolve_best_marker_track(
+    cands_per_frame: list[list[tuple[float, float, int]]],
+    n_frames: int,
+    fps: float,
+    axis: str,
+) -> tuple[list[tuple[float, float] | None], bool]:
+    """Link per-frame marker blobs into continuous tracks and pick the strongest moving clamp/marker."""
+    if n_frames <= 0 or not cands_per_frame:
+        return [None] * max(0, n_frames), False
+    coord_idx = 0 if axis == "x" else 1
+    tracks: list[dict[str, Any]] = []
+    max_prim_jump = 45.0
+    max_orth_jump = 18.0
+    max_stale_frames = max(4, int(round(0.6 * fps)))
+
+    for fi, cands in enumerate(cands_per_frame):
+        used_cands: set[int] = set()
+        # Extend active tracks by anisotropic nearest match (large travel along rep axis, tight orthogonal)
+        for tr in tracks:
+            if fi - tr["last_fi"] > max_stale_frames:
+                continue
+            lx, ly = tr["last_pt"]
+            best_ci = -1
+            best_d = 1e9
+            for ci, (cx, cy, _area) in enumerate(cands):
+                if ci in used_cands:
+                    continue
+                dx = abs(cx - lx)
+                dy = abs(cy - ly)
+                d_prim = dx if axis == "x" else dy
+                d_orth = dy if axis == "x" else dx
+                if d_prim <= max_prim_jump and d_orth <= max_orth_jump:
+                    score_d = d_orth * 2.0 + d_prim
+                    if score_d < best_d:
+                        best_d = score_d
+                        best_ci = ci
+            if best_ci >= 0:
+                cx, cy, area = cands[best_ci]
+                used_cands.add(best_ci)
+                tr["pts"][fi] = (cx, cy)
+                tr["last_fi"] = fi
+                tr["last_pt"] = (cx, cy)
+                tr["areas"].append(area)
+        for ci, (cx, cy, area) in enumerate(cands):
+            if ci in used_cands:
+                continue
+            tracks.append({
+                "pts": {fi: (cx, cy)},
+                "last_fi": fi,
+                "last_pt": (cx, cy),
+                "areas": [area],
+            })
+
+    best_pts: list[tuple[float, float] | None] = [None] * n_frames
+    best_score = -1.0
+    min_hits = max(8, int(0.42 * n_frames))
+
+    for tr in tracks:
+        pts_map: dict[int, tuple[float, float]] = tr["pts"]
+        if len(pts_map) < min_hits:
+            continue
+        vals = [pt[coord_idx] for pt in pts_map.values()]
+        span = float(np.percentile(vals, 95) - np.percentile(vals, 5))
+        if span < 6.0:
+            # Reject static orange/tan background objects
+            continue
+        cov = len(pts_map) / float(n_frames)
+        med_area = float(np.median(tr["areas"]))
+        score = span * cov * (1.0 + min(1.0, med_area / 30.0))
+        if score > best_score:
+            best_score = score
+            arr: list[tuple[float, float] | None] = [None] * n_frames
+            for fi, pt in pts_map.items():
+                arr[fi] = pt
+            best_pts = arr
+
+    return best_pts, best_score > 0.0
 
 
 def _rolling_median(vals: np.ndarray, half_win: int) -> np.ndarray:
@@ -452,29 +537,34 @@ def _run_flow_pass(
     axis: str = "y",
     skip_flow_when_marker_locked: bool = False,
 ) -> tuple[list[np.ndarray], list[float], list[float], list[tuple[float, float] | None]]:
-    """Run Farneback primary-axis flow (vertical `'y'` or horizontal `'x'`) and neon marker detection across ROI frames."""
+    """Run Farneback primary-axis flow (vertical `'y'` or horizontal `'x'`) and high-res marker tracking."""
     grays: list[np.ndarray] = []
     times: list[float] = []
     v_list: list[float] = []
-    marker_pts: list[tuple[float, float] | None] = []
+    raw_cands: list[list[tuple[float, float, int]]] = []
 
     prev_gray: np.ndarray | None = None
     min_px = max(8, int(0.008 * roi_w * roi_h))
     use_x = axis == "x"
-    marker_hits = 0
 
-    for fi, small_bgr in enumerate(frame_iter):
+    for fi, hi_bgr in enumerate(frame_iter):
+        hi_h, hi_w = hi_bgr.shape[:2]
+        cands = _detect_marker_candidates(hi_bgr)
+        if hi_w != roi_w or hi_h != roi_h:
+            sx = float(roi_w) / float(max(1, hi_w))
+            sy = float(roi_h) / float(max(1, hi_h))
+            cands = [(cx * sx, cy * sy, area) for cx, cy, area in cands]
+            small_bgr = cv2.resize(hi_bgr, (roi_w, roi_h), interpolation=cv2.INTER_AREA)
+        else:
+            small_bgr = hi_bgr
+        raw_cands.append(cands)
+
         small_gray = cv2.GaussianBlur(cv2.cvtColor(small_bgr, cv2.COLOR_BGR2GRAY), (3, 3), 0)
         if store_grays:
             grays.append(small_gray)
         times.append(fi / fps)
-        mpt = _detect_marker_centroid(small_bgr)
-        marker_pts.append(mpt)
-        if mpt is not None:
-            marker_hits += 1
 
-        marker_locked = skip_flow_when_marker_locked and fi >= 40 and mpt is not None and (marker_hits / float(fi + 1)) >= 0.92
-        if prev_gray is None or marker_locked:
+        if prev_gray is None:
             v_list.append(0.0)
         else:
             flow = cv2.calcOpticalFlowFarneback(
@@ -507,6 +597,8 @@ def _run_flow_pass(
             else:
                 v_list.append(0.0)
         prev_gray = small_gray
+
+    marker_pts, _locked = _resolve_best_marker_track(raw_cands, len(times), fps, axis)
     return grays, times, v_list, marker_pts
 
 
@@ -567,6 +659,9 @@ def _stream_roi_pass(
     skip_flow_when_marker_locked: bool = False,
 ) -> tuple[str, int, int, list[np.ndarray], list[float], list[float], list[tuple[float, float] | None]]:
     x0, y0, x1, y1, crop_w, crop_h, roi_w, roi_h = _compute_roi_geometry(fw, fh, roi, target_w=target_w)
+    # Decode at >=160px width (never smaller than target_w) so thin orange bar clamps survive
+    decode_w = max(target_w, min(max(target_w, crop_w), 160))
+    _dx0, _dy0, _dx1, _dy1, _dcw, _dch, dec_w, dec_h = _compute_roi_geometry(fw, fh, roi, target_w=decode_w)
     mag_thr = 0.30 * (float(roi_w) / 80.0)
     decoder = "cpu"
     grays: list[np.ndarray] = []
@@ -583,8 +678,8 @@ def _stream_roi_pass(
                 y0,
                 crop_w,
                 crop_h,
-                roi_w,
-                roi_h,
+                dec_w,
+                dec_h,
                 ff_bin,
                 window_start_sec=window_start_sec,
                 window_dur_sec=window_dur_sec,
@@ -611,8 +706,8 @@ def _stream_roi_pass(
                 y0,
                 x1,
                 y1,
-                roi_w,
-                roi_h,
+                dec_w,
+                dec_h,
                 window_start_sec=window_start_sec,
                 window_dur_sec=window_dur_sec,
                 fps=fps,
@@ -680,46 +775,64 @@ def extract_equipment_track(
     dur = float(times[-1] + (1.0 / fps))
     times_arr = np.asarray(times, dtype=np.float64)
 
-    # Check if high-contrast sleeve/stack marker was reliably seen on >= 75% of frames
-    valid_m = [pt for pt in marker_pts if pt is not None]
-    marker_used = len(valid_m) >= int(0.75 * n)
-    if marker_used:
-        pres_i = np.array([i for i, pt in enumerate(marker_pts) if pt is not None], dtype=np.float64)
-        mx = np.interp(np.arange(n, dtype=np.float64), pres_i, np.array([marker_pts[int(i)][0] for i in pres_i]))
-        my = np.interp(np.arange(n, dtype=np.float64), pres_i, np.array([marker_pts[int(i)][1] for i in pres_i]))
-        primary_c = mx if eff_axis == "x" else my
-        y_raw = primary_c - np.median(primary_c)
-        y_smooth = _boxcar_smooth(y_raw, win=5)
-        y_detrend = y_smooth - _rolling_median(y_smooth, int(round(fps * 4.0)))
-        min_proms = (10.0, 7.0, 4.5)
-        min_stroke_px = 8.0
-    else:
-        y_cum = np.cumsum(np.asarray(vy_list, dtype=np.float64))
-        y_smooth = _boxcar_smooth(y_cum, win=5)
-        y_detrend = y_smooth - _rolling_median(y_smooth, int(round(fps * 3.0)))
-        min_proms = (10.0, 7.0)
-        min_stroke_px = 45.0 if "cable" in station else 13.5
+    # Require >= 70% marker visibility AND no >1.5s dropout gap so partial clamp shadows never amputate late reps
+    valid_idx = [i for i, pt in enumerate(marker_pts) if pt is not None]
+    max_gap_fr = 0
+    if len(valid_idx) >= 2:
+        max_gap_fr = max(valid_idx[k] - valid_idx[k - 1] for k in range(1, len(valid_idx)))
+    has_marker_track = (
+        len(valid_idx) >= max(8, int(0.70 * n))
+        and max_gap_fr <= max(10, int(round(1.5 * fps)))
+    )
 
-    ext: list[tuple[int, float, str]] = []
-    best_cov = -1.0
-    stroke_px = 0.0
-    for prom in min_proms:
-        cand = _zigzag_extrema_1d(y_detrend, times_arr, min_prom=prom)
-        if len(cand) < 6 or (len(cand) - 1) * 0.5 < min_reps:
-            continue
-        amps = [abs(cand[k][1] - cand[k - 1][1]) for k in range(1, len(cand))]
-        cand_stroke = float(np.median(amps)) if amps else 0.0
-        if cand_stroke < min_stroke_px:
-            continue
-        span_t = float(times_arr[cand[-1][0]] - times_arr[cand[0][0]])
-        cov = (len(cand) - 1) * span_t
-        if cov > best_cov:
-            best_cov = cov
-            ext = cand
-            stroke_px = cand_stroke
+    def _run_track_ext(use_marker: bool) -> tuple[list[tuple[int, float, str]], float, np.ndarray, np.ndarray | None, np.ndarray | None]:
+        if use_marker:
+            pres_i = np.array([i for i, pt in enumerate(marker_pts) if pt is not None], dtype=np.float64)
+            mx_arr = np.interp(np.arange(n, dtype=np.float64), pres_i, np.array([marker_pts[int(i)][0] for i in pres_i]))
+            my_arr = np.interp(np.arange(n, dtype=np.float64), pres_i, np.array([marker_pts[int(i)][1] for i in pres_i]))
+            primary_c = mx_arr if eff_axis == "x" else my_arr
+            y_raw = primary_c - np.median(primary_c)
+            y_smooth = _boxcar_smooth(y_raw, win=5)
+            y_det = y_smooth - _rolling_median(y_smooth, int(round(fps * 4.0)))
+            min_proms = (10.0, 7.0, 4.5)
+            min_stroke_px = 6.5
+        else:
+            mx_arr = None
+            my_arr = None
+            y_cum = np.cumsum(np.asarray(vy_list, dtype=np.float64))
+            y_smooth = _boxcar_smooth(y_cum, win=5)
+            y_det = y_smooth - _rolling_median(y_smooth, int(round(fps * 3.0)))
+            min_proms = (10.0, 7.0)
+            min_stroke_px = 18.0 if "cable" in station else 13.5
+
+        best_ext: list[tuple[int, float, str]] = []
+        best_cov = -1.0
+        best_stroke = 0.0
+        for prom in min_proms:
+            cand = _zigzag_extrema_1d(y_det, times_arr, min_prom=prom)
+            if len(cand) < 6 or (len(cand) - 1) * 0.5 < min_reps:
+                continue
+            amps = [abs(cand[k][1] - cand[k - 1][1]) for k in range(1, len(cand))]
+            cand_stroke = float(np.median(amps)) if amps else 0.0
+            if cand_stroke < min_stroke_px:
+                continue
+            span_t = float(times_arr[cand[-1][0]] - times_arr[cand[0][0]])
+            cov = (len(cand) - 1) * span_t
+            if cov > best_cov:
+                best_cov = cov
+                best_ext = cand
+                best_stroke = cand_stroke
+        return best_ext, best_stroke, y_det, mx_arr, my_arr
+
+    marker_used = has_marker_track
+    ext, stroke_px, y_detrend, mx, my = _run_track_ext(marker_used)
+    if marker_used and not ext:
+        # Fall back to bare-steel Farneback flow if marker was partially occluded
+        marker_used = False
+        ext, stroke_px, y_detrend, mx, my = _run_track_ext(False)
 
     rep_count = max(0.0, (len(ext) - 1) * 0.5)
-    if rep_count < min_reps or len(ext) < 6 or stroke_px < min_stroke_px:
+    if rep_count < min_reps or len(ext) < 6 or stroke_px <= 0.0:
         return None
 
     first_rep_idx = int(ext[0][0])
@@ -868,10 +981,10 @@ def detect_bar_lift_bounds(
 
     quiet_run = max(7, int(round(0.32 * fps)))
     if station == "rack_barbell":
-        max_lookback_sec = 14.0
-        max_lookahead_sec = 14.0
+        max_lookback_sec = 7.5
+        max_lookahead_sec = 6.0
     elif station == "smith_bar":
-        max_lookback_sec = 8.0
+        max_lookback_sec = 7.5
         max_lookahead_sec = 4.5
     else:
         max_lookback_sec = 4.0
@@ -883,9 +996,9 @@ def detect_bar_lift_bounds(
         eff_m_thr = m_thr * (1.75 if (has_rest_sig and rest_dist[k] <= r_thr * 0.65) else 1.0)
         return motion_sig[k] <= eff_m_thr
 
-    # Split extrema chain on any >= 0.65s settled rest gap (1.25s on cable stacks for top lockouts)
-    # and keep the longest continuous work segment.
-    rest_gap_run = max(12, int(round((1.25 if "cable" in station else 0.65) * fps)))
+    # Split extrema chain on settled rest gap (>=2.2s on rack deadlifts/squats so floor resets don't split sets)
+    gap_sec = 2.2 if station == "rack_barbell" else (1.25 if "cable" in station else 0.85)
+    rest_gap_run = max(12, int(round(gap_sec * fps)))
     raw_ext = list(trk["extrema"])
     segs: list[list[tuple[int, float, str]]] = [[raw_ext[0]]]
     for ex in raw_ext[1:]:
@@ -1074,7 +1187,7 @@ def _scan_stage_a_candidates(
     if n < min_frames:
         return None
     valid_m = [pt for pt in marker_pts if pt is not None]
-    marker_used = len(valid_m) >= int(0.75 * n)
+    marker_used = len(valid_m) >= max(8, int(0.42 * n))
 
     dur = float(times[-1] + (1.0 / fps))
     times_arr = np.asarray(times, dtype=np.float64)
@@ -1091,13 +1204,13 @@ def _scan_stage_a_candidates(
             y_smooth = _boxcar_smooth(y_raw, win=smooth_win)
             y_detrend = y_smooth - _rolling_median(y_smooth, max(5, int(round(fps * 4.0))))
             min_proms = (10.0, 7.0, 4.5)
-            min_stroke_px = 8.0
+            min_stroke_px = 6.5
         else:
             y_cum = np.cumsum(np.asarray(vy_list, dtype=np.float64) * scale_to_80)
             y_smooth = _boxcar_smooth(y_cum, win=smooth_win)
             y_detrend = y_smooth - _rolling_median(y_smooth, max(5, int(round(fps * 3.0))))
             min_proms = (10.0, 7.0)
-            min_stroke_px = 45.0 if "cable" in station else 13.5
+            min_stroke_px = 18.0 if "cable" in station else 13.5
 
         vel_raw = (np.abs(np.gradient(y_smooth)) if use_marker else (np.abs(np.asarray(vy_list, dtype=np.float64)) * scale_to_80)) * fps_norm
         vel_smooth = _boxcar_smooth(vel_raw, win=max(3, int(round(0.4 * fps)) | 1))

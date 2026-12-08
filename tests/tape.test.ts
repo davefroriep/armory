@@ -55,6 +55,7 @@ import {
   resolveClipSoundState,
   resolveStagePlaySource,
   shortCamLabel,
+  shortExerciseName,
   tapeDaysRemaining,
 } from '../src/lifts/tape';
 
@@ -1139,5 +1140,74 @@ describe('tape linking & scrubbing helpers', () => {
     );
     expect(localMediaSrc).toContain('headersSent');
     expect(localMediaSrc).toContain('out.flush()');
+  });
+
+  it('produces readable shortExerciseName labels, ignores late-click timestamps when out of workout order, and prioritizes smart_set candidates', () => {
+    expect(shortExerciseName('Smith Machine Bulgarian Split Squat')).toBe('Split Squat');
+    expect(shortExerciseName('Standing Calf Raise')).toBe('Calf Raise');
+    expect(shortExerciseName('Leg machine sit up')).toBe('Sit-Up');
+    expect(shortExerciseName('Cable Triceps Pushdown')).toBe('Pushdown');
+    expect(shortExerciseName('Triceps Isometric Hold')).toBe('Tri Iso');
+
+    const t0 = 1_796_693_880_000;
+    const sec = (s: number) => t0 + s * 1000;
+    const dlEx = {
+      exId: 'deadlift',
+      ss: false,
+      sets: [
+        { id: 'dl1', kind: 'n', done: true, at: sec(100), vids: ['v_dl1'] },
+      ],
+    };
+    const bssEx = {
+      exId: 'smith-machine-bulgarian-split-squat',
+      ss: false,
+      sets: [
+        { id: 'bss1', kind: 'n', done: true, at: sec(300), vids: ['v_bss1'] },
+        // User forgot to click Set 2 and clicked it way later AFTER Calf Raise Set 1!
+        { id: 'bss2', kind: 'n', done: true, at: sec(950), vids: [] },
+        { id: 'bss3', kind: 'n', done: true, at: sec(640), vids: ['v_bss3'] },
+      ],
+    };
+    const calfEx = {
+      exId: 'standing-calf-raise',
+      ss: true,
+      sets: [{ id: 'calf1', kind: 'n', done: true, at: sec(920), vids: ['v_calf1'] }],
+    };
+    const sess = { startMs: t0, endMs: null, exs: [dlEx, bssEx, calfEx] };
+    const videos = new Map([
+      ['v_dl1', { clipStartMs: sec(65), clipEndMs: sec(95), camera: 'Rack Cam', lanUrl: '/clips/dl1.mp4', fileName: 'dl1.mp4' }],
+      ['v_bss1', { clipStartMs: sec(255), clipEndMs: sec(295), camera: 'Smith Cam', lanUrl: '/clips/bss1.mp4', fileName: 'bss1.mp4' }],
+      ['v_bss3', { clipStartMs: sec(590), clipEndMs: sec(635), camera: 'Smith Cam', lanUrl: '/clips/bss3.mp4', fileName: 'bss3.mp4' }],
+      ['v_calf1', { clipStartMs: sec(875), clipEndMs: sec(915), camera: 'Smith Cam', lanUrl: '/clips/calf1.mp4', fileName: 'calf1.mp4' }],
+    ]);
+    const nameOf = (id: string) => ({
+      deadlift: 'Deadlift',
+      'smith-machine-bulgarian-split-squat': 'Smith Machine Bulgarian Split Squat',
+      'standing-calf-raise': 'Standing Calf Raise',
+    }[id] ?? id);
+
+    // Even though bss2.at is 950s (after bss3 and calf1), workout-order bracketing traps it strictly between bss1 (295s) and bss3 (590s)!
+    const br = computeSetBracketContext(sess, bssEx, 1, nameOf, 0, videos, sec(0), sec(1100));
+    expect(br.prevAnchor?.displayLabel).toBe('Split Squat S1');
+    expect(br.nextAnchor?.displayLabel).toBe('Split Squat S3');
+    expect(br.bracketStartMs).toBe(sec(295 - 45));
+    expect(br.bracketEndMs).toBe(sec(590 + 45));
+    expect(br.linkedSpans.some((sp) => sp.displayTag === 'Calf Raise S1')).toBe(true);
+
+    // Smart sets appear as smart_set candidates ahead of raw motion bursts
+    const tl = {
+      bursts: [{ startMs: sec(415), endMs: sec(485), durationSec: 70, peakEnergy: 18 }],
+      bursts30: [],
+      savedClips: [],
+    };
+    const smart = [
+      { startMs: sec(425), endMs: sec(460), durationSec: 35, camera: 'Smith Cam', source: 'equipment', repCount: 10, note: 'Bar · ~10 reps' },
+      { startMs: sec(415), endMs: sec(485), durationSec: 70, camera: 'Smith Cam', source: 'motion', note: 'Motion' },
+    ];
+    const res = buildTimelineCandidates(tl, 'Smith Cam', br, new Set(), smart);
+    expect(res.candidates).toHaveLength(1);
+    expect(res.candidates[0].kind).toBe('smart_set');
+    expect(res.candidates[0].note).toBe('Bar · ~10 reps');
+    expect(res.bestIdx).toBe(0);
   });
 });
