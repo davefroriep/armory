@@ -14680,12 +14680,17 @@ class TestAutoClipPrecisionAndAudit(unittest.TestCase):
         )
         self.assertEqual(st_11, "OK")
 
-        # Dumbbell lateral raises route to Smith Cam and Review UI auto-derives verdicts from trim deltas
+        # Dumbbell lateral raises route to Smith Cam and Review UI defaults to Blind GT + compact layout
         from server.armory_cam import clip_audit_ui as cau
         self.assertEqual(nca._default_camera_for_ex("dumbbell-lateral-raise", "Dumbbell Lateral Raise"), "Smith Cam")
         ui_html = cau.CLIP_AUDIT_HTML
         self.assertIn("hasExplicitIssue", ui_html)
         self.assertIn("autoDispReps", ui_html)
+        self.assertIn("blind-mode", ui_html)
+        self.assertIn("blindMode", ui_html)
+        self.assertIn("fullClipCutoff", ui_html)
+        self.assertIn("data-save-next-btn", ui_html)
+        self.assertIn("card-body", ui_html)
 
     def test_auto_clip_fragment_merge_hard_floor_lookback_soft_trash_and_smart_batch(self) -> None:
         from unittest import mock

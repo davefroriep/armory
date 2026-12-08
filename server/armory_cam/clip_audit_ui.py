@@ -19,156 +19,185 @@ html{scroll-behavior:smooth}
 body{
   margin:0;background:var(--bg);color:var(--fg);
   font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
-  line-height:1.4;-webkit-font-smoothing:antialiased;overflow-x:hidden;
+  line-height:1.35;-webkit-font-smoothing:antialiased;overflow-x:hidden;
 }
-.wrap{max-width:1180px;margin:0 auto;padding:14px 12px 64px}
+body.blind-mode .auto-only{display:none!important}
+.wrap{max-width:1380px;margin:0 auto;padding:8px 14px 48px}
+
 .hero{
   background:linear-gradient(135deg,#0f172a,#090e17);
-  border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:12px;
+  border:1px solid var(--line);border-radius:14px;padding:10px 14px;margin-bottom:8px;
 }
-.hero-top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
-.eyebrow{font-size:11px;font-weight:800;letter-spacing:.11em;text-transform:uppercase;color:var(--acc)}
-h1{margin:4px 0 4px;font-size:clamp(22px,4vw,28px);line-height:1.15}
-.sub{color:var(--mut);font-size:13px}
-.nav{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.hero-top{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.eyebrow{font-size:10.5px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:var(--acc)}
+h1{margin:2px 0;font-size:clamp(18px,2.2vw,22px);line-height:1.15}
+.sub{color:var(--mut);font-size:12px}
+.nav{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 select,button,input,textarea{font:inherit;color:inherit}
 select{
   background:var(--card2);color:var(--fg);border:1px solid var(--line);
-  border-radius:10px;padding:8px 10px;font-size:13px;font-weight:600;max-width:100%;
+  border-radius:9px;padding:6px 9px;font-size:12.5px;font-weight:600;max-width:100%;
 }
 .btn{
-  appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;
   background:var(--card2);color:var(--fg);border:1px solid var(--line);
-  border-radius:10px;padding:7px 11px;font-size:12.5px;font-weight:700;cursor:pointer;
+  border-radius:9px;padding:6px 10px;font-size:12px;font-weight:700;cursor:pointer;
   text-decoration:none;white-space:nowrap;-webkit-tap-highlight-color:transparent;
 }
 .btn:hover{border-color:var(--acc);color:var(--acc)}
 .btn:disabled{opacity:.42;cursor:not-allowed}
-.btn.sm{padding:5px 9px;font-size:12px;border-radius:8px}
+.btn.sm{padding:4px 8px;font-size:11.5px;border-radius:7px}
 .btn.acc{background:rgba(56,189,248,.16);border-color:rgba(56,189,248,.5);color:#7dd3fc}
 .btn.ok{background:rgba(34,197,94,.16);border-color:rgba(34,197,94,.5);color:#86efac}
 .btn.warn{background:rgba(245,158,11,.16);border-color:rgba(245,158,11,.5);color:#fcd34d}
-.prog-wrap{margin-top:12px}
-.prog-head{display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--mut);margin-bottom:5px;font-weight:700}
-.prog-bar{height:8px;background:#0a1019;border:1px solid var(--line);border-radius:999px;overflow:hidden}
+.prog-wrap{margin-top:6px}
+.prog-head{display:flex;align-items:center;justify-content:space-between;font-size:11.5px;color:var(--mut);margin-bottom:4px;font-weight:700;gap:8px;flex-wrap:wrap}
+.prog-bar{height:6px;background:#0a1019;border:1px solid var(--line);border-radius:999px;overflow:hidden}
 .prog-fill{height:100%;background:linear-gradient(90deg,var(--acc),var(--ok));width:0%;transition:width .25s ease}
 
-.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin-bottom:12px}
-.kpi{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:11px 12px}
-.kpi .lbl{font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut);font-weight:700}
-.kpi .val{font-size:21px;font-weight:800;margin-top:2px}
-.kpi .hint{font-size:11.5px;color:var(--mut);margin-top:2px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin-bottom:8px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:11px;padding:8px 10px}
+.kpi .lbl{font-size:10px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut);font-weight:700}
+.kpi .val{font-size:19px;font-weight:800;margin-top:1px}
+.kpi .hint{font-size:11px;color:var(--mut);margin-top:1px}
 
 .sticky-bar{
-  position:sticky;top:6px;z-index:20;
-  background:rgba(14,21,32,.94);backdrop-filter:blur(10px);
-  border:1px solid var(--line);border-radius:14px;padding:9px 11px;margin-bottom:14px;
-  display:flex;flex-direction:column;gap:8px;
+  position:sticky;top:4px;z-index:20;
+  background:rgba(14,21,32,.95);backdrop-filter:blur(10px);
+  border:1px solid var(--line);border-radius:12px;padding:6px 10px;margin-bottom:10px;
+  display:flex;flex-direction:row;align-items:center;gap:8px;flex-wrap:nowrap;max-width:100%;
 }
-.bar-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.bar-controls{display:flex;align-items:center;gap:6px;flex:0 0 auto;flex-wrap:nowrap;max-width:100%;min-width:0}
 .seg{
   display:inline-flex;align-items:center;gap:2px;
-  background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:2px;
+  background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:2px;flex:0 0 auto;
 }
 .spd{
   appearance:none;border:0;background:transparent;border-radius:999px;
-  padding:4px 9px;font-size:11.5px;font-weight:800;color:var(--mut);cursor:pointer;
-  -webkit-tap-highlight-color:transparent;
+  padding:4px 8px;font-size:11px;font-weight:800;color:var(--mut);cursor:pointer;
+  white-space:nowrap;-webkit-tap-highlight-color:transparent;
 }
 .spd.on{background:rgba(56,189,248,.18);color:var(--acc)}
-.nav-pills{display:flex;flex-wrap:wrap;gap:6px}
+.nav-pills{
+  display:flex;flex:1;min-width:0;flex-wrap:nowrap;overflow-x:auto;gap:5px;
+  scrollbar-width:none;-ms-overflow-style:none;align-items:center;
+}
+.nav-pills::-webkit-scrollbar{display:none}
 .pill-link{
-  display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;
+  display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:999px;
   border:1px solid var(--line);background:var(--card2);color:var(--fg);
-  text-decoration:none;font-size:11.5px;font-weight:700;white-space:nowrap;
+  text-decoration:none;font-size:11px;font-weight:700;white-space:nowrap;flex:0 0 auto;
 }
 .pill-link:hover{border-color:var(--acc);color:var(--acc)}
 .pill-link.done{border-color:rgba(34,197,94,.55);background:rgba(34,197,94,.12);color:#86efac}
 
 .pill{
-  display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;
-  font-size:11px;font-weight:800;border:1px solid var(--line);background:#172338;color:#cbd5e1;white-space:nowrap;
+  display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:999px;
+  font-size:10.5px;font-weight:800;border:1px solid var(--line);background:#172338;color:#cbd5e1;white-space:nowrap;
 }
 .pill.ok{background:rgba(34,197,94,.16);border-color:rgba(34,197,94,.5);color:#86efac}
 .pill.warn{background:rgba(245,158,11,.16);border-color:rgba(245,158,11,.5);color:#fcd34d}
 .pill.bad{background:rgba(239,68,68,.16);border-color:rgba(239,68,68,.5);color:#fca5a5}
 .pill.acc{background:rgba(56,189,248,.15);border-color:rgba(56,189,248,.45);color:#7dd3fc}
 
-.ex-group{margin-bottom:22px;scroll-margin-top:110px}
-.ex-h{display:flex;align-items:center;gap:10px;margin:0 0 10px}
+.ex-group{margin-bottom:16px;scroll-margin-top:56px}
+.ex-h{display:flex;align-items:center;gap:8px;margin:0 0 8px}
 .num{
-  display:inline-grid;place-items:center;width:28px;height:28px;border-radius:8px;
-  background:rgba(56,189,248,.15);color:var(--acc);font-weight:800;font-size:12px;flex:0 0 auto;
+  display:inline-grid;place-items:center;width:24px;height:24px;border-radius:7px;
+  background:rgba(56,189,248,.15);color:var(--acc);font-weight:800;font-size:11.5px;flex:0 0 auto;
 }
-.ex-h h2{margin:0;font-size:17.5px;font-weight:800;flex:1;min-width:0}
-.ex-cnt{font-size:12px;color:var(--mut);font-weight:700}
+.ex-h h2{margin:0;font-size:16px;font-weight:800;flex:1;min-width:0}
+.ex-cnt{font-size:11.5px;color:var(--mut);font-weight:700}
 
-.grid{display:grid;grid-template-columns:1fr;gap:14px}
-@media (min-width:1060px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.grid{display:grid;grid-template-columns:1fr;gap:12px}
 
 .clip-card{
-  background:var(--card);border:1px solid var(--line);border-radius:14px;
-  padding:12px;display:flex;flex-direction:column;gap:9px;min-width:0;
+  background:var(--card);border:1px solid var(--line);border-radius:13px;
+  padding:10px 12px;display:flex;flex-direction:column;gap:7px;min-width:0;
+  scroll-margin-top:56px;
 }
 .clip-card.reviewed{border-color:rgba(34,197,94,.45)}
+.clip-card.active-card{box-shadow:0 0 0 1px rgba(56,189,248,.35)}
 .clip-card.hidden{display:none}
-.clip-top{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.set-lbl{font-size:14.5px;font-weight:800}
-.set-sub{font-size:11.5px;color:var(--mut);margin-top:1px}
+.clip-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.clip-top-main{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;min-width:0}
+.set-lbl{font-size:14px;font-weight:800;white-space:nowrap}
+.set-sub{font-size:11.5px;color:var(--mut);overflow:hidden;text-overflow:ellipsis}
 .badges{display:flex;flex-wrap:wrap;align-items:center;gap:5px}
 
 .cmp-strip{
   display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;
-  background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:7px 9px;font-size:12px;
+  background:var(--card2);border:1px solid var(--line);border-radius:9px;padding:5px 9px;font-size:11.5px;
 }
 .cmp-item strong{color:#fff}
 .cmp-item.diff strong{color:var(--warn)}
 .cmp-note{font-size:11px;color:var(--mut)}
-.warn-line{font-size:12px;color:#fcd34d;background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.32);border-radius:8px;padding:5px 8px}
+.warn-line{font-size:11.5px;color:#fcd34d;background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.32);border-radius:8px;padding:4px 8px}
+
+.card-body{display:flex;flex-direction:column;gap:8px;min-width:0}
+@media (min-width:820px){
+  .card-body{
+    display:grid;
+    grid-template-columns:minmax(0,1.35fr) minmax(350px,430px);
+    gap:12px;
+    align-items:start;
+  }
+}
+.card-media{display:flex;flex-direction:column;gap:6px;min-width:0}
+.card-controls{display:flex;flex-direction:column;gap:7px;min-width:0}
 
 .vid-wrap{background:#000;border-radius:10px;overflow:hidden;border:1px solid rgba(255,255,255,.08)}
-video{display:block;width:100%;max-height:390px;background:#000}
-.vid-missing{padding:24px 12px;text-align:center;color:var(--mut);font-size:12.5px}
-
-.play-bar{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
-.btn-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
-
-.trim-box{
-  background:var(--card2);border:1px solid var(--line);border-radius:11px;padding:9px;
-  display:flex;flex-direction:column;gap:7px;
+video{
+  display:block;width:100%;
+  max-height:min(calc(100vh - 210px), 480px);
+  min-height:200px;object-fit:contain;background:#000;
 }
-.trim-head{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11.5px;color:var(--mut);flex-wrap:wrap}
+.vid-missing{padding:24px 12px;text-align:center;color:var(--mut);font-size:12px}
+
 .trim-bar{
-  position:relative;height:28px;background:#070c14;border:1px solid var(--line);
+  position:relative;height:24px;background:#070c14;border:1px solid var(--line);
   border-radius:8px;overflow:hidden;cursor:pointer;touch-action:none;
 }
 .trim-keep{position:absolute;top:0;bottom:0;background:rgba(56,189,248,.28);border-left:2px solid var(--acc);border-right:2px solid var(--acc);pointer-events:none}
 .trim-orig{position:absolute;bottom:0;height:3px;background:rgba(255,255,255,.22);pointer-events:none}
 .trim-needle{position:absolute;top:0;bottom:0;width:2px;background:#fff;box-shadow:0 0 6px rgba(255,255,255,.8);pointer-events:none}
-.trim-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
-.trim-lbl{font-size:11px;font-weight:800;text-transform:uppercase;color:var(--acc);width:32px;flex:0 0 auto}
+
+.play-bar{display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:wrap}
+.btn-row{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
+
+.trim-box{
+  background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:8px;
+  display:flex;flex-direction:column;gap:6px;
+}
+.trim-head{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;color:var(--mut);flex-wrap:wrap}
+.trim-head strong{color:var(--fg);font-size:11.5px}
+.trim-row{display:flex;align-items:center;gap:4px;flex-wrap:nowrap}
+.trim-lbl{font-size:11px;font-weight:800;text-transform:uppercase;color:var(--acc);width:28px;flex:0 0 auto}
 .num-in{
-  width:72px;background:var(--bg);border:1px solid var(--line);border-radius:8px;
-  padding:5px 7px;font-size:13px;font-weight:700;text-align:center;
+  width:62px;background:var(--bg);border:1px solid var(--line);border-radius:7px;
+  padding:4px 5px;font-size:12.5px;font-weight:700;text-align:center;
   font-family:ui-monospace,SFMono-Regular,Consolas,monospace;
 }
+.kbd-hint{font-size:10.5px;color:var(--mut);margin-left:auto;white-space:nowrap}
 
 .rep-box{
-  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
-  background:var(--card2);border:1px solid var(--line);border-radius:11px;padding:8px 9px;
+  display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;
+  background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:6px 9px;
 }
 .rep-title{font-size:12px;font-weight:800}
-.rep-hint{font-size:11px;color:var(--mut)}
-.rep-ctrl{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.rep-hint{font-size:10.5px;color:var(--mut)}
+.rep-ctrl{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
 .rep-in{
-  width:64px;background:var(--bg);border:1px solid var(--line);border-radius:8px;
-  padding:5px 6px;font-size:14px;font-weight:800;text-align:center;
+  width:58px;background:var(--bg);border:1px solid var(--line);border-radius:7px;
+  padding:4px 5px;font-size:13.5px;font-weight:800;text-align:center;
 }
 
-.chips{display:flex;flex-wrap:wrap;gap:5px}
+.chips-wrap{display:flex;flex-direction:column;gap:4px}
+.chips-lbl{font-size:10.5px;color:var(--mut);font-weight:600}
+.chips{display:flex;flex-wrap:wrap;gap:4px}
 .chip{
   appearance:none;border:1px solid var(--line);background:var(--card2);color:var(--mut);
-  border-radius:999px;padding:5px 10px;font-size:11.5px;font-weight:700;cursor:pointer;
+  border-radius:999px;padding:4px 9px;font-size:11px;font-weight:700;cursor:pointer;
   -webkit-tap-highlight-color:transparent;
 }
 .chip.on-ok{background:rgba(34,197,94,.2);border-color:rgba(34,197,94,.6);color:#86efac}
@@ -176,32 +205,41 @@ video{display:block;width:100%;max-height:390px;background:#000}
 .chip.on-bogus{background:rgba(239,68,68,.22);border-color:rgba(239,68,68,.65);color:#fca5a5}
 
 .notes-in{
-  width:100%;background:var(--bg);border:1px solid var(--line);border-radius:10px;
-  padding:8px 10px;font-size:12.5px;resize:vertical;min-height:48px;color:var(--fg);
+  width:100%;background:var(--bg);border:1px solid var(--line);border-radius:9px;
+  padding:6px 9px;font-size:12px;resize:vertical;min-height:34px;height:36px;color:var(--fg);
 }
-.card-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.save-status{font-size:11.5px;color:var(--mut)}
+.card-foot{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.save-status{font-size:11px;color:var(--mut)}
 .save-status.saved{color:#86efac;font-weight:700}
 
-details.proof-det{border-top:1px solid rgba(30,41,59,.8);padding-top:6px;font-size:12px;color:var(--mut)}
+details.proof-det{border-top:1px solid rgba(30,41,59,.8);padding-top:6px;font-size:11.5px;color:var(--mut)}
 details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
-.proof-img{width:100%;height:auto;border-radius:8px;border:1px solid var(--line);display:block;margin-top:8px}
-.empty{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:28px;text-align:center;color:var(--mut)}
+.proof-img{width:100%;height:auto;border-radius:8px;border:1px solid var(--line);display:block;margin-top:6px}
+.empty{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:24px;text-align:center;color:var(--mut)}
+
+@media (max-width:819px){
+  .sticky-bar{flex-wrap:wrap}
+  .bar-controls{flex:1 1 100%;flex-wrap:wrap}
+  .nav-pills{flex:1 1 100%}
+  .trim-row{flex-wrap:wrap}
+  .kbd-hint{display:none}
+  video{max-height:320px;min-height:160px}
+}
 @media (max-width:520px){
-  .wrap{padding:10px 9px 56px}
-  .btn.sm{padding:5px 7px;font-size:11.5px}
-  .num-in{width:64px}
+  .wrap{padding:8px 8px 48px}
+  .btn.sm{padding:4px 7px;font-size:11px}
+  .num-in{width:58px}
 }
 </style>
 </head>
-<body>
+<body class="blind-mode">
 <main class="wrap">
   <header class="hero">
     <div class="hero-top">
       <div>
         <div class="eyebrow">Armory Fit · Daily Auto-Clip Ground Truth</div>
-        <h1 id="heroTitle">Auto-Clip Review</h1>
-        <div class="sub" id="metaLine">Loading overnight auto-clip audit…</div>
+        <h1 id="heroTitle">Blind Ground-Truth Review</h1>
+        <div class="sub" id="metaLine">Loading full workout clips…</div>
       </div>
       <div class="nav">
         <select id="reportSelect" aria-label="Select workout audit"></select>
@@ -213,16 +251,20 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     <div class="prog-wrap">
       <div class="prog-head">
         <span id="progText">Reviewed 0 / 0 sets</span>
-        <span id="progHint">Your review overrides session log checkmarks as ground truth</span>
+        <span id="progHint">Full clips only — set IN, OUT, and GT Reps blind (auto guesses hidden)</span>
       </div>
       <div class="prog-bar"><div class="prog-fill" id="progFill"></div></div>
     </div>
   </header>
 
-  <section class="kpis" id="kpiRow"></section>
+  <section class="kpis auto-only" id="kpiRow"></section>
 
   <div class="sticky-bar" id="stickyBar" style="display:none">
-    <div class="bar-row">
+    <div class="bar-controls">
+      <div class="seg" role="group" aria-label="Review mode" id="modeSeg">
+        <button class="spd on" type="button" data-mode="blind">Blind GT</button>
+        <button class="spd" type="button" data-mode="auto">Show Auto</button>
+      </div>
       <div class="seg" role="group" aria-label="Global playback speed" id="globalSpeedSeg">
         <button class="spd" type="button" data-gspeed="0.5">0.5×</button>
         <button class="spd on" type="button" data-gspeed="1">1×</button>
@@ -232,13 +274,13 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
       <div class="seg" role="group" aria-label="Filter sets" id="filterSeg">
         <button class="spd on" type="button" data-filter="all">All</button>
         <button class="spd" type="button" data-filter="unreviewed">Unreviewed</button>
-        <button class="spd" type="button" data-filter="flagged">Flagged</button>
+        <button class="spd auto-only" type="button" data-filter="flagged">Flagged</button>
       </div>
     </div>
     <nav class="nav-pills" id="exJumpPills" aria-label="Jump to exercise"></nav>
   </div>
 
-  <div id="content"><div class="empty">Loading audit data…</div></div>
+  <div id="content"><div class="empty">Loading clips…</div></div>
 </main>
 
 <script>
@@ -247,6 +289,7 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
   const heroTitleEl = document.getElementById('heroTitle');
   const metaEl = document.getElementById('metaLine');
   const progTextEl = document.getElementById('progText');
+  const progHintEl = document.getElementById('progHint');
   const progFillEl = document.getElementById('progFill');
   const kpiRowEl = document.getElementById('kpiRow');
   const stickyBarEl = document.getElementById('stickyBar');
@@ -255,13 +298,13 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
   const copySummaryBtn = document.getElementById('copySummaryBtn');
 
   const VERDICT_CHIPS = [
-    { id: 'clean', label: '✅ Clean', kind: 'ok' },
-    { id: 'start_early', label: '⏪ Start Early', kind: 'bad' },
-    { id: 'start_cut_off', label: '✂️ Start Cut Off', kind: 'bad' },
-    { id: 'end_late', label: '⏩ End Late', kind: 'bad' },
-    { id: 'end_cut_off', label: '✂️ End Cut Off', kind: 'bad' },
-    { id: 'rep_count_off', label: '🔢 Rep Count Off', kind: 'bad' },
-    { id: 'not_a_lift', label: '🚫 Not a Lift / Wrong Set', kind: 'bogus' },
+    { id: 'clean', label: '✅ Clean', kind: 'ok', autoOnly: true },
+    { id: 'start_early', label: '⏪ Start Early', kind: 'bad', autoOnly: true },
+    { id: 'start_cut_off', label: '✂️ Start Cut Off', kind: 'bad', autoOnly: false },
+    { id: 'end_late', label: '⏩ End Late', kind: 'bad', autoOnly: true },
+    { id: 'end_cut_off', label: '✂️ End Cut Off', kind: 'bad', autoOnly: false },
+    { id: 'rep_count_off', label: '🔢 Rep Count Off', kind: 'bad', autoOnly: true },
+    { id: 'not_a_lift', label: '🚫 Not a Lift / Bad Video', kind: 'bogus', autoOnly: false },
   ];
 
   const state = {
@@ -270,8 +313,11 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     sets: [],
     reviewSets: {},
     cardState: {},
+    auditsMeta: [],
     globalRate: 1,
     filter: 'all',
+    blindMode: new URLSearchParams(location.search).get('mode') !== 'auto',
+    activeSetKey: '',
   };
 
   function esc(s) {
@@ -292,13 +338,13 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
   }
   function statusPill(st) {
     const u = String(st || '').toUpperCase();
-    if (u === 'OK') return '<span class="pill ok">AUTO OK</span>';
-    if (u === 'TRIM_LOOSE') return '<span class="pill warn">LOOSE TRIM</span>';
-    if (u === 'CUT_SHORT') return '<span class="pill warn">CUT SHORT</span>';
-    if (u === 'OVERLAP') return '<span class="pill bad">OVERLAP</span>';
-    if (u === 'BOGUS_NON_LIFT') return '<span class="pill bad">NON-LIFT</span>';
-    if (u === 'MISSING_CLIP') return '<span class="pill bad">MISSING</span>';
-    return `<span class="pill bad">${esc(st)}</span>`;
+    if (u === 'OK') return '<span class="pill ok auto-only">AUTO OK</span>';
+    if (u === 'TRIM_LOOSE') return '<span class="pill warn auto-only">LOOSE TRIM</span>';
+    if (u === 'CUT_SHORT') return '<span class="pill warn auto-only">CUT SHORT</span>';
+    if (u === 'OVERLAP') return '<span class="pill bad auto-only">OVERLAP</span>';
+    if (u === 'BOGUS_NON_LIFT') return '<span class="pill bad auto-only">NON-LIFT</span>';
+    if (u === 'MISSING_CLIP') return '<span class="pill bad auto-only">MISSING</span>';
+    return `<span class="pill bad auto-only">${esc(st)}</span>`;
   }
   function initialSlug() {
     const parts = location.pathname.replace(/\/+$/, '').split('/');
@@ -321,22 +367,103 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     document.querySelectorAll('video').forEach(applyRateToVideo);
   }
 
+  function setActiveCard(setKey) {
+    if (!setKey || state.activeSetKey === setKey) return;
+    state.activeSetKey = setKey;
+    document.querySelectorAll('.clip-card').forEach((c) => {
+      c.classList.toggle('active-card', c.dataset.setKey === setKey);
+    });
+  }
+
+  function formatAuditOptionLabel(a, revOverride) {
+    const rev = revOverride != null ? revOverride : (a.reviewedCount != null ? a.reviewedCount : 0);
+    const total = a.totalSets != null ? a.totalSets : 0;
+    if (state.blindMode) return `${a.date} (${rev}/${total} rev)`;
+    return `${a.date} (${a.ok || 0}/${total} OK · ${rev}/${total} rev)`;
+  }
+
+  function syncModeChrome() {
+    document.body.classList.toggle('blind-mode', state.blindMode);
+    document.querySelectorAll('[data-mode]').forEach((b) => {
+      const isB = b.dataset.mode === 'blind';
+      b.classList.toggle('on', isB === state.blindMode);
+    });
+    if (progHintEl) {
+      progHintEl.textContent = state.blindMode
+        ? 'Full clips only — set IN, OUT, and GT Reps blind (auto guesses hidden)'
+        : 'Auto overlay visible · Save auto-derives trim/rep verdicts when no issue chip is toggled';
+    }
+    if (state.report) {
+      const sessions = Array.isArray(state.report.sessions)
+        ? state.report.sessions.map((x) => x.name).filter(Boolean).join(', ')
+        : 'Strength';
+      heroTitleEl.textContent = state.blindMode
+        ? `${sessions} — Blind Ground Truth`
+        : `${sessions} — Auto-Clip Review`;
+    }
+    for (const a of state.auditsMeta) {
+      const opt = reportSel.querySelector(`option[value="${CSS.escape(a.slug)}"]`);
+      if (opt) opt.textContent = formatAuditOptionLabel(a);
+    }
+  }
+
+  function setReviewMode(nextBlind) {
+    state.blindMode = Boolean(nextBlind);
+    if (state.blindMode && state.filter === 'flagged') {
+      state.filter = 'all';
+      document.querySelectorAll('[data-filter]').forEach((b) => {
+        b.classList.toggle('on', b.dataset.filter === 'all');
+      });
+    }
+    syncModeChrome();
+    for (const s of state.sets) {
+      const sk = s.setKey;
+      const saved = state.reviewSets[sk];
+      const cs = state.cardState[sk];
+      if (!cs) continue;
+      if (!(saved && saved.reviewed) && !cs.dirty) {
+        const nextDefaults = defaultCardState(s, null);
+        cs.trimStartSec = nextDefaults.trimStartSec;
+        cs.trimEndSec = nextDefaults.trimEndSec;
+        cs.groundTruthReps = nextDefaults.groundTruthReps;
+        const card = cardElFor(sk);
+        const repIn = card ? card.querySelector('[data-rep-input]') : null;
+        if (repIn) repIn.value = cs.groundTruthReps === '' ? '' : String(cs.groundTruthReps);
+        updateCardTrimVisuals(sk);
+      }
+    }
+    updateHeaderStats();
+    applyFilter();
+  }
+
   function defaultCardState(s, saved) {
     const dur = Number(s.clipDurSec || 0);
     const sugIn = s.suggestStartSec != null ? round1(s.suggestStartSec) : 0;
     const sugOut = s.suggestEndSec != null ? round1(s.suggestEndSec) : round1(dur);
-    const defaultIn = saved && typeof saved.trimStartSec === 'number' ? round1(saved.trimStartSec) : sugIn;
-    const defaultOut = saved && typeof saved.trimEndSec === 'number' ? round1(saved.trimEndSec) : (sugOut > 0 ? sugOut : round1(dur));
+    const isReviewed = Boolean(saved && saved.reviewed);
+
+    let defaultIn = 0;
+    let defaultOut = round1(dur);
     let defReps = '';
-    if (saved && saved.groundTruthReps != null && saved.groundTruthReps !== '') {
-      defReps = saved.groundTruthReps;
-    } else if (s.isUnilateral && s.repsPerLeg != null && Number(s.repsPerLeg) > 0) {
-      defReps = Number(s.repsPerLeg);
-    } else if (s.repsDetected != null && Number(s.repsDetected) > 0) {
-      defReps = Number(s.repsDetected);
-    } else if (s.loggedReps != null) {
-      defReps = Number(s.loggedReps);
+
+    if (isReviewed) {
+      defaultIn = typeof saved.trimStartSec === 'number' ? round1(saved.trimStartSec) : 0;
+      defaultOut = typeof saved.trimEndSec === 'number' ? round1(saved.trimEndSec) : round1(dur);
+      if (saved.groundTruthReps != null && saved.groundTruthReps !== '') {
+        defReps = saved.groundTruthReps;
+      }
+    } else if (!state.blindMode) {
+      defaultIn = sugIn;
+      defaultOut = sugOut > 0 ? sugOut : round1(dur);
+      if (s.isUnilateral && s.repsPerLeg != null && Number(s.repsPerLeg) > 0) {
+        defReps = Number(s.repsPerLeg);
+      } else if (s.repsDetected != null && Number(s.repsDetected) > 0) {
+        defReps = Number(s.repsDetected);
+      } else if (s.loggedReps != null) {
+        defReps = Number(s.loggedReps);
+      }
     }
+
     const savedVerdicts = Array.isArray(saved && saved.verdicts) ? [...saved.verdicts] : [];
     const savedNotes = saved && typeof saved.notes === 'string' ? saved.notes : '';
     return {
@@ -409,10 +536,14 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
       if (ec) ec.textContent = `${st.done}/${st.total} reviewed`;
     });
 
-    // Update dropdown option label live
     const opt = reportSel.querySelector(`option[value="${CSS.escape(state.slug)}"]`);
-    if (opt) {
-      opt.textContent = `${state.report.date} (${sc.ok || 0}/${sc.totalSets || 0} OK · ${revCount}/${total} rev)`;
+    if (opt && state.report) {
+      const meta = state.auditsMeta.find((x) => x.slug === state.slug);
+      if (meta) meta.reviewedCount = revCount;
+      opt.textContent = formatAuditOptionLabel(
+        { date: state.report.date, ok: sc.ok || 0, totalSets: total },
+        revCount
+      );
     }
   }
 
@@ -424,7 +555,7 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
       let show = true;
       if (state.filter === 'unreviewed') {
         show = !(saved && saved.reviewed);
-      } else if (state.filter === 'flagged') {
+      } else if (state.filter === 'flagged' && !state.blindMode) {
         const humanIssue = saved && Array.isArray(saved.verdicts) && saved.verdicts.some((v) => v !== 'clean');
         show = autoSt !== 'OK' || Boolean(humanIssue);
       }
@@ -481,7 +612,7 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
       const dEnd = round1(cs.trimEndSec - cs.origDur);
       const sTag = dStart >= 0 ? `+${dStart}s` : `${dStart}s`;
       const eTag = dEnd >= 0 ? `+${dEnd}s` : `${dEnd}s`;
-      deltaEl.textContent = `Start ${sTag} · End ${eTag} · ${kept}s kept${cs.expanded ? ' (Tape ±15s)' : ''}`;
+      deltaEl.textContent = `Start ${sTag} · End ${eTag} · ${kept}s kept${cs.expanded ? ' (±15s)' : ''}`;
     }
   }
 
@@ -534,7 +665,9 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
 
     let verdicts = [...cs.verdicts];
     const hasExplicitIssue = verdicts.some((v) => v && v !== 'clean');
-    if (!hasExplicitIssue) {
+    if (state.blindMode) {
+      verdicts = hasExplicitIssue ? verdicts.filter((v) => v && v !== 'clean') : ['clean'];
+    } else if (!hasExplicitIssue) {
       const derived = [];
       const sugIn = s.suggestStartSec != null ? Number(s.suggestStartSec) : 0;
       const sugOut = s.suggestEndSec != null ? Number(s.suggestEndSec) : cs.origDur;
@@ -554,6 +687,11 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     const entry = {
       reviewed: true,
       reviewedAt: new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
+      blindMode: Boolean(state.blindMode),
+      fullClipCutoff: {
+        start: verdicts.includes('start_cut_off'),
+        end: verdicts.includes('end_cut_off'),
+      },
       exId: s.exId,
       exName: s.exName,
       setLabel: s.setLabel,
@@ -573,6 +711,7 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
 
     if (statusEl) {
       statusEl.className = 'save-status';
+      statusEl.style.color = '';
       statusEl.textContent = 'Saving…';
     }
     try {
@@ -612,7 +751,10 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
       const sv = state.reviewSets[c.dataset.setKey];
       return !(sv && sv.reviewed);
     }) || ordered[0];
-    if (next) next.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (next) {
+      setActiveCard(next.dataset.setKey);
+      next.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
   }
 
   async function expandTapeContext(setKey, btn) {
@@ -626,7 +768,7 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     if (!vid) return;
     const prevText = btn.textContent;
     btn.disabled = true;
-    btn.textContent = '⏳ Loading ±15s…';
+    btn.textContent = '⏳ ±15s…';
     try {
       const resp = await fetch('/api/clips/audits/context', {
         method: 'POST',
@@ -656,12 +798,12 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
         updatePlayhead(setKey);
       });
       vid.load();
-      btn.textContent = '✓ ±15s Loaded';
+      btn.textContent = '✓ ±15s';
     } catch (err) {
       btn.textContent = prevText;
       btn.disabled = false;
       const stEl = card.querySelector('.save-status');
-      if (stEl) stEl.textContent = `Tape load error: ${err && err.message ? err.message : err}`;
+      if (stEl) stEl.textContent = `Tape error: ${err && err.message ? err.message : err}`;
     }
   }
 
@@ -671,10 +813,10 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     state.sets = Array.isArray(r.sets) ? r.sets : [];
     state.reviewSets = (data.review && data.review.sets) || {};
     state.cardState = {};
+    state.activeSetKey = state.sets[0] ? state.sets[0].setKey : '';
 
-    const sessions = Array.isArray(r.sessions) ? r.sessions.map((x) => x.name).filter(Boolean).join(', ') : 'Strength';
-    heroTitleEl.textContent = `${sessions} — Auto-Clip Review`;
-    metaEl.textContent = `${r.date || data.slug} · Generated ${r.generatedAt || '—'} (${r.elapsedSec || 0}s) · ${state.sets.length} sets`;
+    syncModeChrome();
+    metaEl.textContent = `${r.date || data.slug} · ${state.sets.length} sets`;
 
     if (!state.sets.length) {
       stickyBarEl.style.display = 'none';
@@ -684,7 +826,6 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     }
 
     stickyBarEl.style.display = 'flex';
-    // Group by exercise order
     const groups = [];
     const byKey = {};
     for (const s of state.sets) {
@@ -713,12 +854,11 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
         const cs = defaultCardState(s, saved);
         state.cardState[s.setKey] = cs;
         const isReviewed = Boolean(saved && saved.reviewed);
-        const posterAttr = s.posterImage ? `poster="/api/clips/audits/proof/${encodeURIComponent(s.posterImage)}"` : '';
         const timeTxt = fmtTimeMs(s.setAtMs);
         const wtTxt = s.loggedWeightLb != null ? `${s.loggedWeightLb} lb` : '';
         const sessRepTxt = s.loggedReps != null
           ? `${wtTxt ? wtTxt + ' × ' : ''}${s.loggedReps}${s.isUnilateral ? '/leg' : ''}`
-          : (wtTxt || 'not logged');
+          : (wtTxt || '');
         let autoRepTxt = '—';
         if (s.isUnilateral && s.unilateralMode === 'both_legs' && s.repsPerLeg != null && Number(s.repsDetected) > 0) {
           if (Array.isArray(s.legReps) && s.legReps.length === 2) {
@@ -739,41 +879,52 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
         const sugTxt = s.suggestStartSec != null ? `${round1(s.suggestStartSec)}s → ${round1(s.suggestEndSec)}s${switchNote}` : '—';
         const tapeReady = Boolean(s.hasTape && s.clipStartMs && s.clipEndMs);
         const warnLines = Array.isArray(s.warnings) ? s.warnings : [];
+        const isActive = s.setKey === state.activeSetKey;
 
-        html += `<article class="clip-card ${isReviewed ? 'reviewed' : ''}" data-set-key="${esc(s.setKey)}" data-auto-status="${esc(s.status)}">`;
+        html += `<article class="clip-card ${isReviewed ? 'reviewed' : ''} ${isActive ? 'active-card' : ''}" data-set-key="${esc(s.setKey)}" data-auto-status="${esc(s.status)}">`;
         html += `<div class="clip-top">
-          <div>
-            <div class="set-lbl">${esc(s.setLabel)}${timeTxt ? ` · <span style="color:var(--mut);font-weight:600;font-size:12px">${esc(timeTxt)}</span>` : ''}</div>
-            <div class="set-sub">${esc(s.fileName || 'No saved MP4')} · ${Number(s.clipDurSec || 0).toFixed(1)}s</div>
+          <div class="clip-top-main">
+            <span class="set-lbl">${esc(s.setLabel)}${timeTxt ? ` · <span style="color:var(--mut);font-weight:600;font-size:11.5px">${esc(timeTxt)}</span>` : ''}</span>
+            <span class="set-sub">${esc(s.fileName || 'No saved MP4')} · ${Number(s.clipDurSec || 0).toFixed(1)}s${sessRepTxt ? ` · Logged: ${esc(sessRepTxt)}` : ''}</span>
           </div>
           <div class="badges">
             ${statusPill(s.status)}
             ${s.camera ? `<span class="pill acc">${esc(s.camera)}</span>` : ''}
-            ${s.detector ? `<span class="pill">${esc(s.detector)}</span>` : ''}
+            ${s.detector ? `<span class="pill auto-only">${esc(s.detector)}</span>` : ''}
             <span class="pill ok" data-rev-badge style="display:${isReviewed ? 'inline-flex' : 'none'}">✓ Reviewed</span>
           </div>
         </div>`;
 
-        html += `<div class="cmp-strip">
-          <span class="cmp-item">Session Logged: <strong>${esc(sessRepTxt)}</strong> <span class="cmp-note">(session check)</span></span>
+        html += `<div class="cmp-strip auto-only">
+          <span class="cmp-item">Session: <strong>${esc(sessRepTxt || 'not logged')}</strong></span>
           <span class="cmp-item ${repMismatch ? 'diff' : ''}">Auto Counted: <strong>${esc(autoRepTxt)}</strong></span>
           <span class="cmp-item">Auto Suggest: <strong>${esc(sugTxt)}</strong></span>
         </div>`;
 
         if (warnLines.length || (s.status && s.status !== 'OK' && s.reason)) {
           const msg = warnLines.length ? warnLines.join(' · ') : s.reason;
-          html += `<div class="warn-line">${esc(msg)}</div>`;
+          html += `<div class="warn-line auto-only">${esc(msg)}</div>`;
         }
 
+        html += `<div class="card-body">`;
+
+        // Left pane: Full video + full-width scrub bar + compact playback controls
+        html += `<div class="card-media">`;
         html += `<div class="vid-wrap">`;
         if (s.lanUrl) {
-          html += `<video controls playsinline preload="metadata" muted ${posterAttr} src="${esc(s.lanUrl)}"></video>`;
+          html += `<video controls playsinline preload="metadata" muted src="${esc(s.lanUrl)}"></video>`;
         } else {
-          html += `<div class="vid-missing">No MP4 clip available for this set. Run with <code>--generate-missing</code> to cut from DVR tape.</div>`;
+          html += `<div class="vid-missing">No MP4 clip available for this set. Run audit with <code>--generate-missing</code> to cut from DVR tape.</div>`;
         }
         html += `</div>`;
 
         if (s.lanUrl) {
+          html += `<div class="trim-bar" data-trim-bar title="Click or drag anywhere on full clip timeline to seek">
+            <div class="trim-orig" style="display:none"></div>
+            <div class="trim-keep"></div>
+            <div class="trim-needle"></div>
+          </div>`;
+
           html += `<div class="play-bar">
             <div class="seg" role="group" aria-label="Clip playback speed">
               <button class="spd" type="button" data-cspeed="0.5">0.5×</button>
@@ -785,78 +936,82 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
               <button class="btn sm" type="button" data-mute-btn>🔇 Muted</button>
               <button class="btn sm" type="button" data-step="-1">−1s</button>
               <button class="btn sm" type="button" data-step="1">+1s</button>
-              <button class="btn sm" type="button" data-loop-btn>🔁 Loop IN→OUT</button>
-              <button class="btn sm acc" type="button" data-expand-btn ${tapeReady ? '' : 'disabled'}>⏪ ±15s Tape</button>
+              <button class="btn sm" type="button" data-loop-btn>🔁 Loop</button>
+              <button class="btn sm acc" type="button" data-expand-btn ${tapeReady ? '' : 'disabled'}>⏪ ±15s</button>
             </div>
           </div>`;
+        }
+        html += `</div>`;
 
+        // Right pane: Trim IN/OUT, GT Reps, Cutoff chips, Notes, Save buttons
+        html += `<div class="card-controls">`;
+        if (s.lanUrl) {
           html += `<div class="trim-box">
             <div class="trim-head">
-              <strong>Ground-Truth Trim Window</strong>
+              <strong>Trim Window</strong>
               <span data-trim-delta></span>
-            </div>
-            <div class="trim-bar" data-trim-bar title="Tap or drag to seek">
-              <div class="trim-orig" style="display:none"></div>
-              <div class="trim-keep"></div>
-              <div class="trim-needle"></div>
             </div>
             <div class="trim-row">
               <span class="trim-lbl">IN</span>
-              <button class="btn sm" type="button" data-set-in>⏮ Set IN</button>
-              <button class="btn sm" type="button" data-nudge-in="-0.5">−0.5s</button>
+              <button class="btn sm acc" type="button" data-set-in>⏮ Set IN</button>
+              <button class="btn sm" type="button" data-nudge-in="-0.5">−.5</button>
               <input class="num-in" type="number" step="0.1" data-in-input aria-label="Trim start seconds">
-              <button class="btn sm" type="button" data-nudge-in="0.5">+0.5s</button>
-              <button class="btn sm" type="button" data-play-in>▶ IN</button>
+              <button class="btn sm" type="button" data-nudge-in="0.5">+.5</button>
+              <button class="btn sm" type="button" data-play-in title="Play from IN">▶</button>
             </div>
             <div class="trim-row">
               <span class="trim-lbl">OUT</span>
-              <button class="btn sm" type="button" data-set-out>⏭ Set OUT</button>
-              <button class="btn sm" type="button" data-nudge-out="-0.5">−0.5s</button>
+              <button class="btn sm acc" type="button" data-set-out>⏭ Set OUT</button>
+              <button class="btn sm" type="button" data-nudge-out="-0.5">−.5</button>
               <input class="num-in" type="number" step="0.1" data-out-input aria-label="Trim end seconds">
-              <button class="btn sm" type="button" data-nudge-out="0.5">+0.5s</button>
-              <button class="btn sm" type="button" data-play-out>▶ OUT</button>
+              <button class="btn sm" type="button" data-nudge-out="0.5">+.5</button>
+              <button class="btn sm" type="button" data-play-out title="Preview last 2s before OUT">▶</button>
             </div>
             <div class="btn-row">
-              ${s.suggestStartSec != null ? `<button class="btn sm warn" type="button" data-use-auto-trim>✨ Use Auto Trim</button>` : ''}
               <button class="btn sm" type="button" data-full-clip>↺ Full Clip</button>
+              ${s.suggestStartSec != null ? `<button class="btn sm warn auto-only" type="button" data-use-auto-trim>✨ Auto Trim</button>` : ''}
+              <span class="kbd-hint">Keys: I=IN · O=OUT · ,/.=±0.5s</span>
             </div>
           </div>`;
         }
 
         html += `<div class="rep-box">
           <div>
-            <div class="rep-title">Ground-Truth Reps</div>
-            <div class="rep-hint">Review = ground truth (overrides session log)</div>
+            <div class="rep-title">GT Reps${s.isUnilateral ? ' <span class="rep-hint">(per leg)</span>' : ''}</div>
           </div>
           <div class="rep-ctrl">
             ${(s.isUnilateral && s.repsPerLeg != null && Number(s.repsPerLeg) > 0)
-              ? `<button class="btn sm" type="button" data-fill-reps="${esc(Number(s.repsPerLeg))}">✓ Auto: ${esc(Number(s.repsPerLeg))}/leg</button>`
-              : (s.repsDetected != null && Number(s.repsDetected) > 0 ? `<button class="btn sm" type="button" data-fill-reps="${esc(Number(s.repsDetected))}">✓ Auto: ${esc(Number(s.repsDetected))}</button>` : '')}
-            ${s.loggedReps != null ? `<button class="btn sm" type="button" data-fill-reps="${esc(Number(s.loggedReps))}">Session: ${esc(Number(s.loggedReps))}</button>` : ''}
+              ? `<button class="btn sm auto-only" type="button" data-fill-reps="${esc(Number(s.repsPerLeg))}">✓ Auto: ${esc(Number(s.repsPerLeg))}/leg</button>`
+              : (s.repsDetected != null && Number(s.repsDetected) > 0 ? `<button class="btn sm auto-only" type="button" data-fill-reps="${esc(Number(s.repsDetected))}">✓ Auto: ${esc(Number(s.repsDetected))}</button>` : '')}
             <button class="btn sm" type="button" data-rep-step="-1">−</button>
-            <input class="rep-in" type="number" step="0.5" min="0" data-rep-input aria-label="Ground truth reps" value="${esc(cs.groundTruthReps)}">
+            <input class="rep-in" type="number" step="0.5" min="0" data-rep-input aria-label="Ground truth reps" placeholder="—" value="${esc(cs.groundTruthReps)}">
             <button class="btn sm" type="button" data-rep-step="1">+</button>
           </div>
         </div>`;
 
-        html += `<div class="chips">`;
+        html += `<div class="chips-wrap">
+          <div class="chips-lbl">Full-clip cutoff / issue (only if raw clip cut off lift):</div>
+          <div class="chips">`;
         for (const ch of VERDICT_CHIPS) {
-          html += `<button class="chip" type="button" data-verdict="${esc(ch.id)}">${esc(ch.label)}</button>`;
+          html += `<button class="chip${ch.autoOnly ? ' auto-only' : ''}" type="button" data-verdict="${esc(ch.id)}">${esc(ch.label)}</button>`;
         }
-        html += `</div>`;
+        html += `</div></div>`;
 
-        html += `<textarea class="notes-in" rows="2" data-notes-input placeholder="Notes (e.g. not me, walking around, wrong exercise, cut off last rep)...">${esc(cs.notes)}</textarea>`;
+        html += `<textarea class="notes-in" rows="1" data-notes-input placeholder="Notes (e.g. cut off first rep, camera angle off, distraction)...">${esc(cs.notes)}</textarea>`;
 
         html += `<div class="card-foot">
           <div class="btn-row">
-            <button class="btn ok" type="button" data-save-btn>💾 Save Review</button>
-            <button class="btn sm" type="button" data-next-btn>Next Unreviewed ↓</button>
+            <button class="btn ok" type="button" data-save-btn>💾 Save</button>
+            <button class="btn sm acc" type="button" data-save-next-btn>Save &amp; Next ↓</button>
+            <button class="btn sm" type="button" data-next-btn>Skip ↓</button>
           </div>
-          <span class="save-status ${isReviewed ? 'saved' : ''}">${isReviewed ? `Saved ✓ ${esc(cs.reviewedAt)}` : 'Not reviewed yet'}</span>
+          <span class="save-status ${isReviewed ? 'saved' : ''}">${isReviewed ? `Saved ✓ ${esc(cs.reviewedAt)}` : 'Not reviewed'}</span>
         </div>`;
 
+        html += `</div></div>`; // .card-controls, .card-body
+
         if (s.proofImage) {
-          html += `<details class="proof-det"><summary>🖼 5-Frame Audit Strip</summary><img class="proof-img" loading="lazy" src="/api/clips/audits/proof/${encodeURIComponent(s.proofImage)}" alt="5-frame audit proof strip"></details>`;
+          html += `<details class="proof-det auto-only"><summary>🖼 5-Frame Audit Strip</summary><img class="proof-img" loading="lazy" src="/api/clips/audits/proof/${encodeURIComponent(s.proofImage)}" alt="5-frame audit proof strip"></details>`;
         }
 
         html += `</article>`;
@@ -866,7 +1021,6 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
 
     contentEl.innerHTML = html;
 
-    // Bind video events and initial trim/chip states
     document.querySelectorAll('.clip-card').forEach((card) => {
       const sk = card.dataset.setKey;
       const cs = state.cardState[sk];
@@ -879,12 +1033,18 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
           if (!cs.expanded && vid.duration && Number.isFinite(vid.duration)) {
             cs.origDur = round1(vid.duration);
             cs.playerDur = round1(vid.duration);
-            if (!cs.trimEndSec || cs.trimEndSec > cs.origDur) cs.trimEndSec = cs.origDur;
+            if (!cs.reviewedAt && !cs.dirty && state.blindMode) {
+              cs.trimStartSec = 0;
+              cs.trimEndSec = cs.origDur;
+            } else if (!cs.trimEndSec || cs.trimEndSec > cs.origDur) {
+              cs.trimEndSec = cs.origDur;
+            }
             updateCardTrimVisuals(sk);
           }
           applyRateToVideo(vid);
         });
         vid.addEventListener('play', () => {
+          setActiveCard(sk);
           applyRateToVideo(vid);
           document.querySelectorAll('video').forEach((other) => {
             if (other !== vid && !other.paused) other.pause();
@@ -900,8 +1060,10 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     applyFilter();
   }
 
-  // Event delegation across all cards
   document.addEventListener('click', (e) => {
+    const modeBtn = e.target.closest('[data-mode]');
+    if (modeBtn) return setReviewMode(modeBtn.dataset.mode !== 'auto');
+
     const gSpd = e.target.closest('[data-gspeed]');
     if (gSpd) return setGlobalRate(gSpd.dataset.gspeed);
 
@@ -918,6 +1080,7 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     const card = e.target.closest('.clip-card');
     if (!card) return;
     const sk = card.dataset.setKey;
+    setActiveCard(sk);
     const cs = state.cardState[sk];
     const s = state.sets.find((x) => x.setKey === sk);
     const vid = card.querySelector('video');
@@ -954,12 +1117,14 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     if (expBtn) return expandTapeContext(sk, expBtn);
 
     if (e.target.closest('[data-set-in]') && vid) {
+      cs.dirty = true;
       cs.trimStartSec = round1(vid.currentTime - cs.tapeOffsetSec);
       if (cs.trimEndSec < cs.trimStartSec) cs.trimEndSec = cs.trimStartSec;
       return updateCardTrimVisuals(sk);
     }
 
     if (e.target.closest('[data-set-out]') && vid) {
+      cs.dirty = true;
       cs.trimEndSec = round1(vid.currentTime - cs.tapeOffsetSec);
       if (cs.trimStartSec > cs.trimEndSec) cs.trimStartSec = cs.trimEndSec;
       return updateCardTrimVisuals(sk);
@@ -967,6 +1132,7 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
 
     const nIn = e.target.closest('[data-nudge-in]');
     if (nIn) {
+      cs.dirty = true;
       cs.trimStartSec = round1(cs.trimStartSec + Number(nIn.dataset.nudgeIn));
       if (vid) {
         vid.currentTime = Math.max(0, cs.trimStartSec + cs.tapeOffsetSec);
@@ -977,6 +1143,7 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
 
     const nOut = e.target.closest('[data-nudge-out]');
     if (nOut) {
+      cs.dirty = true;
       cs.trimEndSec = round1(cs.trimEndSec + Number(nOut.dataset.nudgeOut));
       if (vid) {
         vid.currentTime = Math.max(0, cs.trimEndSec + cs.tapeOffsetSec);
@@ -999,6 +1166,7 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     }
 
     if (e.target.closest('[data-use-auto-trim]') && s.suggestStartSec != null) {
+      cs.dirty = true;
       cs.trimStartSec = round1(s.suggestStartSec);
       cs.trimEndSec = round1(s.suggestEndSec);
       if (vid) {
@@ -1009,6 +1177,7 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     }
 
     if (e.target.closest('[data-full-clip]')) {
+      cs.dirty = true;
       cs.trimStartSec = 0;
       cs.trimEndSec = round1(cs.origDur);
       return updateCardTrimVisuals(sk);
@@ -1016,6 +1185,7 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
 
     const fillBtn = e.target.closest('[data-fill-reps]');
     if (fillBtn) {
+      cs.dirty = true;
       cs.groundTruthReps = Number(fillBtn.dataset.fillReps);
       const rIn = card.querySelector('[data-rep-input]');
       if (rIn) rIn.value = cs.groundTruthReps;
@@ -1024,6 +1194,7 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
 
     const repStepBtn = e.target.closest('[data-rep-step]');
     if (repStepBtn) {
+      cs.dirty = true;
       const rIn = card.querySelector('[data-rep-input]');
       const cur = parseFloat(rIn && rIn.value !== '' ? rIn.value : '0') || 0;
       const next = Math.max(0, cur + Number(repStepBtn.dataset.repStep));
@@ -1034,6 +1205,7 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
 
     const chipBtn = e.target.closest('.chip[data-verdict]');
     if (chipBtn) {
+      cs.dirty = true;
       const vId = chipBtn.dataset.verdict;
       if (vId === 'clean') {
         cs.verdicts = cs.verdicts.includes('clean') ? [] : ['clean'];
@@ -1048,6 +1220,10 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
       return syncVerdictChipsUI(card, cs);
     }
 
+    if (e.target.closest('[data-save-next-btn]')) {
+      return saveSetReview(sk, { scrollNext: true });
+    }
+
     if (e.target.closest('[data-save-btn]')) {
       return saveSetReview(sk);
     }
@@ -1057,11 +1233,43 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     }
   });
 
-  // Seek by clicking/dragging the trim bar
+  document.addEventListener('keydown', (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const tag = (e.target && e.target.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) return;
+    const key = String(e.key || '').toLowerCase();
+    if (!['i', 'o', ',', '.'].includes(key)) return;
+    const sk = state.activeSetKey || (state.sets[0] && state.sets[0].setKey);
+    const card = sk ? cardElFor(sk) : null;
+    const cs = sk ? state.cardState[sk] : null;
+    const vid = card ? card.querySelector('video') : null;
+    if (!cs || !vid) return;
+    if (key === 'i') {
+      e.preventDefault();
+      cs.dirty = true;
+      cs.trimStartSec = round1(vid.currentTime - cs.tapeOffsetSec);
+      if (cs.trimEndSec < cs.trimStartSec) cs.trimEndSec = cs.trimStartSec;
+      updateCardTrimVisuals(sk);
+    } else if (key === 'o') {
+      e.preventDefault();
+      cs.dirty = true;
+      cs.trimEndSec = round1(vid.currentTime - cs.tapeOffsetSec);
+      if (cs.trimStartSec > cs.trimEndSec) cs.trimStartSec = cs.trimEndSec;
+      updateCardTrimVisuals(sk);
+    } else if (key === ',' || key === '.') {
+      e.preventDefault();
+      const d = key === ',' ? -0.5 : 0.5;
+      const dur = vid.duration || cs.playerDur || 0;
+      vid.currentTime = Math.max(0, Math.min(dur, vid.currentTime + d));
+      updatePlayhead(sk);
+    }
+  });
+
   function seekFromBarEvent(bar, clientX) {
     const card = bar.closest('.clip-card');
     if (!card) return;
     const sk = card.dataset.setKey;
+    setActiveCard(sk);
     const cs = state.cardState[sk];
     const vid = card.querySelector('video');
     if (!cs || !vid) return;
@@ -1091,6 +1299,8 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     const sk = card.dataset.setKey;
     const cs = state.cardState[sk];
     if (!cs) return;
+    cs.dirty = true;
+    setActiveCard(sk);
     if (e.target.matches('[data-in-input]')) {
       const v = parseFloat(e.target.value);
       if (Number.isFinite(v)) {
@@ -1103,19 +1313,23 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
         cs.trimEndSec = round1(v);
         updateCardTrimVisuals(sk);
       }
+    } else if (e.target.matches('[data-rep-input]')) {
+      cs.groundTruthReps = e.target.value === '' ? null : Number(e.target.value);
+    } else if (e.target.matches('[data-notes-input]')) {
+      cs.notes = e.target.value;
     }
   });
 
   copySummaryBtn.addEventListener('click', async () => {
     if (!state.report) return;
-    const lines = [`# Ground-Truth Auto-Clip Review (${state.report.date})`];
+    const lines = [`# Ground-Truth Review (${state.report.date})`];
     for (const s of state.sets) {
       const sv = state.reviewSets[s.setKey];
       const vTxt = sv ? (sv.verdicts || []).join(',') : 'UNREVIEWED';
       const rTxt = sv && sv.groundTruthReps != null ? `${sv.groundTruthReps}r` : '—';
       const tTxt = sv ? `${sv.trimStartSec}..${sv.trimEndSec}s` : '—';
       const note = sv && sv.notes ? ` | "${sv.notes}"` : '';
-      lines.push(`- ${s.exName} ${s.setLabel} [${s.status}] -> [${vTxt}] trim=${tTxt} gtReps=${rTxt} (auto=${s.repsDetected ?? '—'}, logged=${s.loggedReps ?? '—'})${note}`);
+      lines.push(`- ${s.exName} ${s.setLabel} -> [${vTxt}] trim=${tTxt} gtReps=${rTxt}${note}`);
     }
     const text = lines.join('\n');
     try {
@@ -1147,16 +1361,17 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
   reportSel.onchange = () => loadSlug(reportSel.value);
 
   (async () => {
+    syncModeChrome();
     try {
       const listResp = await fetch('/api/clips/audits').then((x) => x.json());
       const audits = Array.isArray(listResp.audits) ? listResp.audits : [];
+      state.auditsMeta = audits;
       if (!audits.length) {
         reportSel.innerHTML = '<option value="">No audits</option>';
         return loadSlug('');
       }
       reportSel.innerHTML = audits.map((a) => {
-        const revPart = a.reviewedCount != null ? ` · ${a.reviewedCount}/${a.totalSets} rev` : '';
-        return `<option value="${esc(a.slug)}">${esc(a.date)} (${a.ok}/${a.totalSets} OK${revPart})</option>`;
+        return `<option value="${esc(a.slug)}">${esc(formatAuditOptionLabel(a))}</option>`;
       }).join('');
       const wanted = initialSlug();
       const pick = (wanted && audits.some((a) => a.slug === wanted)) ? wanted : audits[0].slug;
