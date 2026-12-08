@@ -14251,7 +14251,8 @@ DASHBOARD_HTML = """<!doctype html>
   .sec-ribbon-head{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:5px;flex-wrap:nowrap}
   .sec-ribbon-l{display:flex;align-items:center;gap:6px;min-width:0;overflow:hidden;font:700 11px/1.2 inherit;color:var(--mut)}
   .sec-dot-lbl{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
-  .sec-snap-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:rgba(56,189,248,.14);border:1px solid rgba(56,189,248,.36);color:#e0f2fe;font:800 11px/1.25 inherit;white-space:nowrap;transition:background-color .15s,border-color .15s}
+  .sec-snap-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:rgba(56,189,248,.14);border:1px solid rgba(56,189,248,.36);color:#e0f2fe;font:800 11px/1.25 inherit;white-space:nowrap;cursor:pointer;transition:background-color .15s,border-color .15s}
+  .sec-snap-chip:hover{filter:brightness(1.12)}
   .sec-snap-chip.mot{background:rgba(245,158,11,.15);border-color:rgba(245,158,11,.42);color:#fef3c7}
   .sec-snap-chip.wk{background:rgba(16,185,129,.16);border-color:rgba(16,185,129,.45);color:#d1fae5}
   .sec-snap-chip.idle{background:#121b28;border-color:var(--line);color:var(--mut)}
@@ -14260,19 +14261,35 @@ DASHBOARD_HTML = """<!doctype html>
   .sec-zoom-ctrl button{border:0;background:transparent;color:#cbd5e1;font:900 13px/1 inherit;padding:3px 8px;border-radius:6px;cursor:pointer}
   .sec-zoom-ctrl button:hover{background:#182334;color:#fff}
   .sec-zoom-ctrl span{font:800 11px/1 ui-monospace,Consolas,monospace;color:#9cc7f5;padding:0 5px;min-width:32px;text-align:center}
-  .sec-ev-list{display:flex;flex-direction:column;gap:10px;overflow-y:auto;padding-right:3px;flex:1;min-height:220px;max-height:600px}
-  .sec-ev-card{background:#0e1520;border:1px solid #223246;border-radius:10px;overflow:hidden;cursor:pointer;transition:border-color .13s ease,transform .1s ease;flex-shrink:0}
+  .sec-locate-btn{display:inline-flex;align-items:center;gap:4px;border:1px solid rgba(56,189,248,.42);background:rgba(56,189,248,.14);color:#bae6fd;border-radius:999px;padding:2px 9px;font:800 11px/1.25 ui-monospace,Consolas,monospace;cursor:pointer;white-space:nowrap;transition:background-color .14s,border-color .14s,color .14s}
+  .sec-locate-btn:hover{background:rgba(56,189,248,.24);border-color:#38bdf8;color:#fff}
+  .sec-locate-btn.is-playing{border-color:rgba(34,197,94,.6);background:rgba(34,197,94,.18);color:#bbf7d0}
+  .sec-ev-list{display:flex;flex-direction:column;gap:10px;overflow-y:auto;padding-right:3px;flex:1;min-height:220px;max-height:600px;position:relative;scroll-behavior:smooth}
+  .sec-ev-card{background:#0e1520;border:1px solid #223246;border-left:3px solid transparent;border-radius:10px;overflow:hidden;cursor:pointer;transition:border-color .13s ease,background-color .13s ease,box-shadow .13s ease,opacity .13s ease;flex-shrink:0}
   .sec-ev-card:hover{border-color:#38bdf8;background:#131d2c}
-  .sec-ev-card.on{border-color:#22c55e;box-shadow:0 0 0 1px rgba(34,197,94,.4)}
+  .sec-ev-card.seen:not(.on){border-left-color:#334155}
+  .sec-ev-card.seen:not(.on) .sec-ev-seen{display:inline-flex}
+  .sec-ev-card.on{border-color:#22c55e;border-left-color:#22c55e;background:linear-gradient(90deg,rgba(34,197,94,.16),#0f1826 70%);box-shadow:0 0 0 1px rgba(34,197,94,.45),0 4px 14px rgba(34,197,94,.14)}
+  .sec-ev-card.on.is-wk{border-color:#10b981;border-left-color:#10b981;background:linear-gradient(90deg,rgba(16,185,129,.18),#0f1826 70%);box-shadow:0 0 0 1px rgba(16,185,129,.45),0 4px 14px rgba(16,185,129,.14)}
+  @keyframes secEvPulse{0%{box-shadow:0 0 0 0 rgba(56,189,248,.85)}70%{box-shadow:0 0 0 6px rgba(56,189,248,0)}100%{box-shadow:0 0 0 0 rgba(56,189,248,0)}}
+  .sec-ev-card.pulse{animation:secEvPulse .75s ease-out}
   .sec-ev-media{position:relative;aspect-ratio:16/9;background:#05080d;overflow:hidden}
   .sec-ev-media img{width:100%;height:100%;object-fit:cover;display:block}
-  .sec-ev-tag{position:absolute;top:7px;left:7px;z-index:2;padding:2px 8px;border-radius:6px;font:900 10.5px/1.25 inherit;backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.14)}
+  .sec-ev-tag{position:absolute;top:7px;left:7px;z-index:2;padding:2px 8px;border-radius:6px;font:900 10.5px/1.25 inherit;backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.14);max-width:calc(100% - 14px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .sec-ev-tag.person{background:rgba(14,116,144,.86);color:#e0f2fe;border-color:rgba(56,189,248,.55)}
   .sec-ev-tag.motion{background:rgba(146,64,14,.86);color:#fef3c7;border-color:rgba(245,158,11,.55)}
   .sec-ev-tag.workout{background:rgba(6,95,70,.9);color:#d1fae5;border-color:rgba(16,185,129,.6)}
   .sec-ev-dur{position:absolute;right:7px;bottom:7px;z-index:2;padding:2px 6px;border-radius:5px;background:rgba(5,8,13,.84);color:#f1f5f9;font:800 10.5px/1.2 ui-monospace,Consolas,monospace}
   .sec-ev-foot{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 9px;font-size:11.5px;color:#cbd5e1}
-  .sec-ev-time{font:800 12px/1.2 ui-monospace,Consolas,monospace;color:#f8fafc}
+  .sec-ev-meta{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
+  .sec-ev-title-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0}
+  .sec-ev-idx{font:800 10px/1.2 ui-monospace,Consolas,monospace;color:#7dd3fc;background:#162231;border:1px solid #263950;border-radius:4px;padding:1px 4px;flex-shrink:0}
+  .sec-ev-card.on .sec-ev-idx{background:rgba(34,197,94,.2);border-color:rgba(34,197,94,.5);color:#bbf7d0}
+  .sec-ev-time{font:800 12px/1.2 ui-monospace,Consolas,monospace;color:#f8fafc;white-space:nowrap}
+  .sec-ev-now{display:inline-flex;align-items:center;gap:3px;padding:1px 6px;border-radius:999px;font:900 9.5px/1.2 inherit;letter-spacing:.03em;white-space:nowrap;flex-shrink:0;background:rgba(56,189,248,.18);border:1px solid rgba(56,189,248,.48);color:#bae6fd}
+  .sec-ev-now.playing{background:rgba(34,197,94,.24);border-color:rgba(34,197,94,.65);color:#bbf7d0}
+  .sec-ev-seen{display:none;align-items:center;justify-content:center;font:900 10px/1 inherit;color:#64748b;flex-shrink:0}
+  .sec-ev-sub{font-size:10.5px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .ts-set-card{background:#0e1520;border:1px solid #26384d;border-radius:10px;overflow:hidden;cursor:pointer;transition:border-color .12s ease,background-color .12s ease;flex-shrink:0}
   .ts-set-card:hover{border-color:#fbbf24;background:#141e2e}
   .ts-set-card.on{border-color:#22c55e;box-shadow:0 0 0 1px rgba(34,197,94,.45)}
@@ -14302,6 +14319,69 @@ DASHBOARD_HTML = """<!doctype html>
     .ts-bursts{max-height:380px}
     .sec-ev-list{max-height:none;overflow-y:visible}
     .sec-stage-grid.dual,.ts-stage-grid.dual{grid-template-columns:1fr;gap:2px}
+    /* Security Review Page: Viewport-locked Pro NVR Split-Pane on Pixel/Mobile */
+    body.page-security{height:100vh;height:100dvh;overflow:hidden}
+    body.page-security .app-shell{height:100%;min-height:0;overflow:hidden;flex-direction:column}
+    body.page-security .sidebar{width:100%;height:auto;position:static;flex-shrink:0;border-right:0;border-bottom:1px solid var(--line);padding:5px 8px;gap:6px;flex-direction:row;align-items:center;overflow:hidden}
+    body.page-security .brand{border-bottom:0;padding:0 8px 0 0;border-right:1px solid var(--line);flex-shrink:0}
+    body.page-security .brand-title{font-size:13px}
+    body.page-security .brand-sub,body.page-security .side-foot{display:none}
+    body.page-security .nav-list{flex:1;min-width:0;flex-direction:row;gap:4px;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+    body.page-security .nav-list::-webkit-scrollbar{display:none}
+    body.page-security .nav-btn{width:auto;padding:5px 9px;font-size:11.5px;gap:5px;white-space:nowrap;flex-shrink:0}
+    body.page-security .topbar{display:none}
+    body.page-security .app-main{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+    body.page-security .page-wrap{flex:1;min-height:0;display:flex;flex-direction:column;padding:4px 6px 6px;overflow:hidden;max-width:none}
+    body.page-security .page[data-page="security"].active{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;gap:4px}
+    body.page-security .nvr-cmdbar{flex-shrink:0;padding:5px 7px;gap:4px;margin-bottom:0;border-radius:10px}
+    body.page-security .nvr-cmd-l{display:none}
+    body.page-security .nvr-cmd-c{flex:1 1 100%;min-width:0}
+    body.page-security .nvr-date-nav{width:100%;justify-content:space-between}
+    body.page-security .nvr-day-sel{flex:1;min-width:0;max-width:none;font-size:12px;padding:3px 4px}
+    body.page-security .nvr-cmd-r{width:100%;justify-content:space-between;gap:4px}
+    body.page-security #secNvrCard{flex:1;min-height:0;display:flex;flex-direction:column;padding:6px!important;border-radius:10px;overflow:hidden}
+    body.page-security #secNvrCard .ts-workspace{flex:1;min-height:0;display:flex;flex-direction:column;gap:5px;margin-top:0;overflow:hidden}
+    body.page-security #secNvrCard .ts-player-col{flex:0 0 auto;gap:4px}
+    body.page-security #secNvrCard .sec-stage-bar{order:1;min-height:24px;padding:3px 7px;border-radius:8px 8px 0 0}
+    body.page-security #secNvrCard .sec-bar-clock{font-size:11.5px}
+    body.page-security #secNvrCard .sec-bar-meta{font-size:10.5px}
+    body.page-security #secNvrCard .sec-stage{order:2;border-radius:0 0 8px 8px}
+    body.page-security #secNvrCard .sec-stage-grid.dual{grid-template-columns:1fr 1fr;gap:2px}
+    body.page-security #secNvrCard .sec-stage-grid:not(.dual) .sec-pane{max-height:25dvh;width:100%}
+    body.page-security #secRailWrap{order:3;padding:4px 6px;border-radius:8px}
+    body.page-security #secNvrCard .sec-ribbon-head{margin-bottom:3px}
+    body.page-security #secNvrCard .sec-dot-lbl{display:none}
+    body.page-security #secTimelineCanvas{height:46px;touch-action:none}
+    body.page-security #secNvrCard .ts-transport{order:4;flex-wrap:nowrap;justify-content:space-between;gap:3px;padding:4px 5px;border-radius:8px}
+    body.page-security #secNvrCard .ts-transport .btn.sm{padding:4px 5px;font-size:11px;min-height:30px}
+    body.page-security #secPlayBtn{flex:1.25;min-width:58px}
+    body.page-security #secClipBar{order:5;padding:5px 6px;gap:4px}
+    body.page-security #secNvrCard .ts-sidebar{flex:1;min-height:0;display:flex;flex-direction:column;position:static;max-height:none;overflow:hidden;padding:6px;gap:5px;border-radius:9px}
+    body.page-security #secNvrCard .ts-side-head{flex-shrink:0}
+    body.page-security #secNvrCard .ts-side-title{font-size:12.5px}
+    body.page-security #secNvrCard .ts-filter-box{flex-shrink:0;padding:4px 5px;gap:4px}
+    body.page-security #secNvrCard .ts-filter-box .ts-seg-btn{padding:3px 4px;font-size:10.5px}
+    body.page-security #secEventList{flex:1;min-height:0;max-height:none;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;gap:6px;padding-right:2px}
+    body.page-security #secEventList .sec-ev-card{display:grid;grid-template-columns:108px minmax(0,1fr);align-items:stretch;gap:0;border-radius:9px}
+    body.page-security #secEventList .sec-ev-media{width:108px;height:100%;min-height:64px;aspect-ratio:16/9}
+    body.page-security #secEventList .sec-ev-tag{top:4px;left:4px;padding:1px 5px;font-size:9.5px;max-width:calc(100% - 8px)}
+    body.page-security #secEventList .sec-ev-dur{right:4px;bottom:4px;padding:1px 4px;font-size:9.5px}
+    body.page-security #secEventList .sec-ev-foot{padding:6px 8px;gap:6px;min-width:0;align-items:center}
+    body.page-security #secEventList .sec-ev-time{font-size:11.5px}
+    body.page-security #secEventList .sec-ev-sub{font-size:10px}
+    body.page-security #secEventList .ts-ev-clip{padding:4px 7px;font-size:10.5px;flex-shrink:0}
+  }
+  @media (hover:none){
+    .sec-pane-focus{opacity:.88;padding:2px 5px;font-size:9.5px;right:4px;bottom:4px}
+  }
+  @media (max-width:960px) and (max-height:540px) and (orientation:landscape){
+    body.page-security .nvr-cmdbar{flex-wrap:nowrap}
+    body.page-security .nvr-cmd-c{flex:1 1 auto}
+    body.page-security .nvr-cmd-r{width:auto}
+    body.page-security #secNvrCard .ts-workspace{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(240px,0.85fr);gap:6px;align-items:stretch}
+    body.page-security #secNvrCard .ts-player-col{min-height:0;overflow:hidden;justify-content:center}
+    body.page-security #secNvrCard .sec-stage-grid:not(.dual) .sec-pane{max-height:46dvh}
+    body.page-security #secTimelineCanvas{height:40px}
   }
   .cam-head-l{display:flex;align-items:center;gap:8px;min-width:0;flex:1;flex-wrap:wrap}
   .cam-head-r{display:flex;align-items:center;gap:6px;flex-shrink:0}
@@ -15212,6 +15292,7 @@ DASHBOARD_HTML = """<!doctype html>
                   <span>Surveillance Events</span>
                   <span id="secEvCountPill" class="pill ok">0</span>
                 </div>
+                <button class="sec-locate-btn" id="secLocateActiveBtn" type="button" hidden title="Scroll to currently playing event">📍 #1</button>
               </div>
               <div class="ts-filter-box" style="gap:6px">
                 <div class="ts-seg-ctrl" style="width:100%;justify-content:space-between;flex-wrap:wrap" role="group" aria-label="Security event tag filter">
@@ -23062,6 +23143,7 @@ function navigatePage(pageId, pushHash = true) {
     _wsSchedulePoll(0);
   }
   activePage = next;
+  document.body.classList.toggle('page-security', next === 'security');
   document.querySelectorAll('.nav-btn[data-nav]').forEach(btn => {
     const on = btn.dataset.nav === next;
     btn.classList.toggle('on', on);
@@ -25854,6 +25936,11 @@ const secState = {
   frameObjUrlB: '',
   eventsAll: [],
   eventsFiltered: [],
+  activeEvIdx: -1,
+  selectedEvKey: '',
+  seenEvKeys: new Set(),
+  evListUserScrollAt: 0,
+  lastActivePlaying: null,
   evObserver: null,
   compactPollTimer: null,
   tapesReqSeq: 0,
@@ -26020,6 +26107,7 @@ function syncSecPlayControlsUI() {
   if (dot) {
     dot.className = `sec-live-dot${isPlayActive ? ' play' : (secState.buffering ? ' buf' : '')}`;
   }
+  syncActiveSecEventUI(secState.curMs, { noScroll: true });
 }
 
 function flashSecTap(msg) {
@@ -26115,6 +26203,7 @@ function updateSecHudAtMs(ms, gapInfo = null) {
     meta.textContent = gapInfo ? `${dayStr} · Quiet` : `${dayStr} · ${modeStr}`;
   }
   updateSecSnapChip(ms, gapInfo, false);
+  syncActiveSecEventUI(ms);
 }
 
 async function loadSecurityTapes() {
@@ -26328,6 +26417,10 @@ async function loadSecTimelines(preservePlayhead = false, opts = {}) {
     if (tl && (tl.hasEmbeddedAudio || tl.hasAudio) && !secState.userMuted) secState.audioOn = true;
     syncSecAudioBtnUI();
 
+    secState.activeEvIdx = -1;
+    secState.lastActivePlaying = null;
+    if (!preservePlayhead) secState.selectedEvKey = '';
+
     rebuildSecTrackMap();
     applySecEventFilters(false);
 
@@ -26404,6 +26497,112 @@ function applySecEventFilters(redraw = true) {
   }
 }
 
+function secEvKey(ev) {
+  if (!ev) return '';
+  return `${ev.kind || 'motion'}|${ev.camera || ''}|${ev.startMs || 0}|${ev.endMs || 0}`;
+}
+
+function scrollSecCardIntoList(cardEl, instant = false) {
+  const box = $('secEventList');
+  if (!box || !cardEl || box.clientHeight <= 0) return;
+  const targetTop = Math.max(0, cardEl.offsetTop - Math.max(0, (box.clientHeight - cardEl.offsetHeight) * 0.42));
+  try {
+    box.scrollTo({ top: targetTop, behavior: instant ? 'auto' : 'smooth' });
+  } catch {
+    box.scrollTop = targetTop;
+  }
+}
+
+function findActiveSecEvIndex(ms) {
+  const evs = secState.eventsFiltered || [];
+  if (!evs.length || !ms) return -1;
+  if (secState.selectedEvKey) {
+    const selIdx = evs.findIndex(ev => secEvKey(ev) === secState.selectedEvKey && ms >= ev.startMs - 1500 && ms <= ev.endMs + 1500);
+    if (selIdx >= 0) return selIdx;
+  }
+  const hit = secPickActiveEventAt(ms, 1500);
+  if (!hit) return -1;
+  const hitKey = secEvKey(hit);
+  const idx = evs.findIndex(ev => secEvKey(ev) === hitKey);
+  return idx >= 0 ? idx : evs.indexOf(hit);
+}
+
+function syncActiveSecEventUI(ms, opts = {}) {
+  const box = $('secEventList');
+  const evs = secState.eventsFiltered || [];
+  const idx = findActiveSecEvIndex(ms);
+  const isPlaying = Boolean(secState.playing);
+  const changedIdx = idx !== secState.activeEvIdx;
+  const changedPlay = isPlaying !== secState.lastActivePlaying;
+  if (!opts.force && !changedIdx && !changedPlay) return;
+
+  secState.activeEvIdx = idx;
+  secState.lastActivePlaying = isPlaying;
+
+  if (idx >= 0 && evs[idx]) {
+    const activeEv = evs[idx];
+    const key = secEvKey(activeEv);
+    if (isPlaying || opts.markSeen) secState.seenEvKeys.add(key);
+    secState.selectedEvKey = key;
+  } else if (ms && !secPickActiveEventAt(ms, 1500)) {
+    secState.selectedEvKey = '';
+  }
+
+  const locBtn = $('secLocateActiveBtn');
+  if (locBtn) {
+    if (idx >= 0 && evs.length) {
+      locBtn.hidden = false;
+      locBtn.textContent = `📍 #${idx + 1} / ${evs.length}`;
+      locBtn.classList.toggle('is-playing', isPlaying);
+    } else {
+      locBtn.hidden = true;
+    }
+  }
+
+  if (!box) return;
+  let activeCard = null;
+  box.querySelectorAll('.sec-ev-card[data-secev]').forEach(card => {
+    const cIdx = Number(card.dataset.secev);
+    const isOn = cIdx === idx;
+    card.classList.toggle('on', isOn);
+    const ev = evs[cIdx];
+    if (ev && secState.seenEvKeys.has(secEvKey(ev))) {
+      card.classList.add('seen');
+    }
+    const nowEl = card.querySelector('.sec-ev-now');
+    if (nowEl) {
+      nowEl.hidden = !isOn;
+      if (isOn) {
+        nowEl.textContent = isPlaying ? '▶ PLAYING' : '● VIEWING';
+        nowEl.classList.toggle('playing', isPlaying);
+      }
+    }
+    if (isOn) activeCard = card;
+  });
+
+  if (activeCard && !opts.noScroll) {
+    const allowAutoScroll = Boolean(opts.scroll) || (changedIdx && isPlaying && (Date.now() - (secState.evListUserScrollAt || 0) > 4000));
+    if (allowAutoScroll) scrollSecCardIntoList(activeCard, false);
+  }
+}
+
+function locateActiveSecEvent() {
+  const box = $('secEventList');
+  if (!box) return;
+  let card = box.querySelector('.sec-ev-card.on');
+  if (!card) {
+    const idx = findActiveSecEvIndex(secState.curMs);
+    if (idx >= 0) card = box.querySelector(`.sec-ev-card[data-secev="${idx}"]`);
+  }
+  if (!card) return;
+  secState.evListUserScrollAt = 0;
+  scrollSecCardIntoList(card, false);
+  card.classList.remove('pulse');
+  void card.offsetWidth;
+  card.classList.add('pulse');
+  setTimeout(() => card.classList.remove('pulse'), 800);
+}
+
 function renderSecEvents() {
   const box = $('secEventList');
   if (!box) return;
@@ -26414,16 +26613,24 @@ function renderSecEvents() {
   const evs = secState.eventsFiltered || [];
   if (!secState.sessionId || !secState.eventsAll.length) {
     box.innerHTML = '<span style="font-size:12px;color:var(--mut)">No 24/7 motion events stored for this date. Click <b>⚡ Scan</b> to process raw S: buffer now.</span>';
+    syncActiveSecEventUI(0, { force: true, noScroll: true });
     return;
   }
   if (!evs.length) {
     box.innerHTML = '<span style="font-size:12px;color:var(--mut)">No events match the active tag/camera filter.</span>';
+    syncActiveSecEventUI(0, { force: true, noScroll: true });
     return;
   }
 
+  const activeIdx = findActiveSecEvIndex(secState.curMs);
   box.innerHTML = evs.map((ev, i) => {
-    const active = (secState.curMs >= ev.startMs - 1500 && secState.curMs <= ev.endMs + 1500) ? ' on' : '';
+    const evKey = secEvKey(ev);
+    const isOn = i === activeIdx;
     const isWk = ev.kind === 'workout';
+    const isSeen = secState.seenEvKeys.has(evKey);
+    const active = isOn ? ' on' : '';
+    const wkCls = isWk ? ' is-wk' : '';
+    const seenCls = isSeen ? ' seen' : '';
     const isPerson = !isWk && Boolean(ev.personDetected);
     const tagCls = isWk ? 'workout' : (isPerson ? 'person' : 'motion');
     const tagLbl = isWk
@@ -26449,16 +26656,23 @@ function renderSecEvents() {
     const subLine = isWk
       ? `${fmtClock(ev.startMs)} – ${fmtClock(ev.endMs)} · ${(Array.isArray(ev.cameras) && ev.cameras.length > 1) ? 'Both Cams' : escHtml(camForThumb)}`
       : `${escHtml(ev.camera)} · peak ${ev.peakEnergy.toFixed(1)}`;
-    return `<div class="sec-ev-card${active}" role="button" tabindex="0" data-secev="${i}">
+    const nowText = secState.playing ? '▶ PLAYING' : '● VIEWING';
+    const nowPlayCls = secState.playing ? ' playing' : '';
+    return `<div class="sec-ev-card${active}${wkCls}${seenCls}" role="button" tabindex="0" data-secev="${i}">
       <div class="sec-ev-media">
         <img data-src="${thumbUrl}" alt="${escHtml(camForThumb)} ${tagLbl}">
         <span class="sec-ev-tag ${tagCls}">${tagLbl}</span>
         <span class="sec-ev-dur">${durStr}</span>
       </div>
       <div class="sec-ev-foot">
-        <div>
-          <div class="sec-ev-time">${fmtClock(ev.startMs)}</div>
-          <div style="font-size:10.5px;color:#94a3b8">${subLine}</div>
+        <div class="sec-ev-meta">
+          <div class="sec-ev-title-row">
+            <span class="sec-ev-idx">#${i + 1}</span>
+            <span class="sec-ev-time">${fmtClock(ev.startMs)}</span>
+            <span class="sec-ev-now${nowPlayCls}"${isOn ? '' : ' hidden'}>${nowText}</span>
+            <span class="sec-ev-seen" title="Viewed">✓</span>
+          </div>
+          <div class="sec-ev-sub">${subLine}</div>
         </div>
         <button class="ts-ev-clip" type="button" data-secclip="${i}">💾 Save</button>
       </div>
@@ -26466,7 +26680,6 @@ function renderSecEvents() {
   }).join('');
 
   if (typeof IntersectionObserver !== 'undefined') {
-    const obsRoot = window.innerWidth > 1100 ? box : null;
     secState.evObserver = new IntersectionObserver((entries) => {
       entries.forEach(en => {
         if (!en.isIntersecting) return;
@@ -26478,7 +26691,7 @@ function renderSecEvents() {
         }
         secState.evObserver.unobserve(img);
       });
-    }, { root: obsRoot, rootMargin: '180px' });
+    }, { root: box, rootMargin: '220px' });
     box.querySelectorAll('img[data-src]').forEach(img => secState.evObserver.observe(img));
   } else {
     box.querySelectorAll('img[data-src]').forEach(img => { img.src = img.getAttribute('data-src'); });
@@ -26498,9 +26711,12 @@ function renderSecEvents() {
         syncSecStageLayout();
         drawSecTimeline();
       }
-      box.querySelectorAll('.sec-ev-card.on').forEach(el => el.classList.remove('on'));
-      card.classList.add('on');
-      startSecPlayback(Math.max((tl && tl.minMs) || startAt, startAt));
+      const key = secEvKey(evObj);
+      secState.selectedEvKey = key;
+      secState.seenEvKeys.add(key);
+      const targetStart = Math.max((tl && tl.minMs) || startAt, startAt);
+      syncActiveSecEventUI(targetStart, { force: true, noScroll: true, markSeen: true });
+      startSecPlayback(targetStart);
     };
   });
 
@@ -26525,6 +26741,8 @@ function renderSecEvents() {
       showToast(`Export range set: ${fmtClock(secState.inMs)} → ${fmtClock(secState.outMs)}`, 'ok');
     };
   });
+
+  syncActiveSecEventUI(secState.curMs, { force: true, noScroll: true });
 }
 
 function secTickStepMs(spanMs) {
@@ -26541,8 +26759,9 @@ function drawSecTimeline() {
   const rect = canvas.getBoundingClientRect();
   if (rect.width < 40) return;
   const dpr = window.devicePixelRatio || 1;
+  const cssH = Math.max(40, Math.round(rect.height || 68));
   const w = Math.round(rect.width * dpr);
-  const h = Math.round(68 * dpr);
+  const h = Math.round(cssH * dpr);
   if (canvas.width !== w) canvas.width = w;
   if (canvas.height !== h) canvas.height = h;
   const ctx = canvas.getContext('2d');
@@ -27023,6 +27242,9 @@ function jumpSecEvent(dir) {
   else pick = [...evs].reverse().find(e => e.endMs < secState.curMs - 1500) || evs[evs.length - 1];
   if (!pick) return;
   const tMs = Math.max(tl.minMs, secEventActionStartMs(pick));
+  secState.selectedEvKey = secEvKey(pick);
+  secState.seenEvKeys.add(secState.selectedEvKey);
+  syncActiveSecEventUI(tMs, { force: true, scroll: true, markSeen: true });
   if (secState.playing) startSecPlayback(tMs);
   else scrubSecToMs(tMs, true);
 }
@@ -27399,6 +27621,14 @@ function wireSecurityNvr() {
     };
   });
 
+  if ($('secLocateActiveBtn')) $('secLocateActiveBtn').onclick = () => locateActiveSecEvent();
+  if ($('secSnapChip')) $('secSnapChip').onclick = () => locateActiveSecEvent();
+  if ($('secEventList')) {
+    const markListScroll = () => { secState.evListUserScrollAt = Date.now(); };
+    $('secEventList').addEventListener('scroll', markListScroll, { passive: true });
+    $('secEventList').addEventListener('touchstart', markListScroll, { passive: true });
+  }
+
   const canvas = $('secTimelineCanvas');
   if (canvas) {
     canvas.addEventListener('pointerdown', (ev) => {
@@ -27482,7 +27712,7 @@ function wireSecurityNvr() {
       let commit = false;
       if (axisLock === 'x' && dragMoved) {
         commit = true;
-      } else if (pType !== 'touch' && !dragMoved && ev && ev.type === 'pointerup') {
+      } else if (!dragMoved && ev && ev.type === 'pointerup') {
         const rect = canvas.getBoundingClientRect();
         const rel = clamp((ev.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
         const targetMs = Math.round(clamp((secState.curMs || tl.minMs) + (rel - 0.5) * (secState.ribbonSpanMs || 900_000), tl.minMs, tl.maxMs));
@@ -27494,6 +27724,7 @@ function wireSecurityNvr() {
       const snapRes = applySecMagneticSnap(secState.curMs);
       secState.curMs = snapRes.ms;
       if (snapRes.snapped) updateSecSnapChip(secState.curMs, secFindGapAt(secState.curMs), true);
+      syncActiveSecEventUI(secState.curMs, { scroll: true });
 
       if (wasPlaying && !secFindGapAt(secState.curMs)) {
         startSecPlayback(secState.curMs);
