@@ -2917,6 +2917,7 @@ class RoomVoiceService:
         self.last_client_seen_mono = 0.0
         self.armed_until_ms = 0
         self._mute_until_mono = 0.0
+        self._remote_mic_mute_until_mono = 0.0
         self._last_spoken_text: str = ""
         self._last_spoken_mono: float = 0.0
 
@@ -3474,6 +3475,7 @@ class RoomVoiceService:
             self._rescue_post_samples = 0
             self._didnt_catch_streak = 0
             self._mute_until_mono = 0.0
+            self._remote_mic_mute_until_mono = 0.0
             self._detector.reset()
             self._aec_vad_detector.reset()
             self.armed_until_ms = now_ms + win_ms
@@ -3596,7 +3598,7 @@ class RoomVoiceService:
             self._rescue_chunks.clear()
             self._rescue_post_samples = 0
             self._didnt_catch_streak = 0
-            self._mute_until_mono = time.monotonic() + max_sec + 1.5
+            self._remote_mic_mute_until_mono = time.monotonic() + max_sec + 1.5
             self._detector.reset()
             self._aec_vad_detector.reset()
             self.armed_until_ms = now_ms + win_ms
@@ -3717,7 +3719,7 @@ class RoomVoiceService:
                 with self.lock:
                     if self._remote_mic_gen != gen:
                         return
-                    self._mute_until_mono = 0.0
+                    self._remote_mic_mute_until_mono = 0.0
                 self.trigger_manual_wake(
                     source=f"{clean_src}_fallback",
                     arm_window_ms=int(round(max_sec * 1000.0)),
@@ -3731,7 +3733,7 @@ class RoomVoiceService:
                         self.armed_until_ms = 0
                         self._oww_awaiting_cmd = False
                         self._armed_by_manual_wake = False
-                        self._mute_until_mono = 0.0
+                        self._remote_mic_mute_until_mono = 0.0
                 self._save_remote_mic_debug_clip(
                     audio16,
                     {"tsMs": int(time.time() * 1000), "source": clean_src, **stats, "transcript": "", "latency_ms": 0},
@@ -3754,7 +3756,7 @@ class RoomVoiceService:
                         self.armed_until_ms = 0
                         self._oww_awaiting_cmd = False
                         self._armed_by_manual_wake = False
-                        self._mute_until_mono = 0.0
+                        self._remote_mic_mute_until_mono = 0.0
                 self._save_remote_mic_debug_clip(
                     audio16,
                     {"tsMs": int(time.time() * 1000), "source": clean_src, **stats, "transcript": text, "latency_ms": dt_ms},
@@ -3782,7 +3784,7 @@ class RoomVoiceService:
             time.sleep(0.25)
             with self.lock:
                 if self._remote_mic_gen == gen:
-                    self._mute_until_mono = 0.0
+                    self._remote_mic_mute_until_mono = 0.0
 
         threading.Thread(target=_worker, name=f"armory-remote-mic-{gen}", daemon=True).start()
         return {"ok": True, "mode": "remote_mic", "armedUntilMs": armed_until, "ducked": False, "duckAsync": True, "source": clean_src}
@@ -3808,7 +3810,7 @@ class RoomVoiceService:
             self._rescue_chunks.clear()
             self._rescue_post_samples = 0
             self._didnt_catch_streak = 0
-            self._mute_until_mono = time.monotonic() + max_sec + 1.5
+            self._remote_mic_mute_until_mono = time.monotonic() + max_sec + 1.5
             self._detector.reset()
             self._aec_vad_detector.reset()
             self.armed_until_ms = now_ms + win_ms
@@ -3908,7 +3910,7 @@ class RoomVoiceService:
                         self.armed_until_ms = 0
                         self._oww_awaiting_cmd = False
                         self._armed_by_manual_wake = False
-                        self._mute_until_mono = 0.0
+                        self._remote_mic_mute_until_mono = 0.0
                 if len(audio16) > 0:
                     self._save_remote_mic_debug_clip(
                         audio16,
@@ -3932,7 +3934,7 @@ class RoomVoiceService:
                         self.armed_until_ms = 0
                         self._oww_awaiting_cmd = False
                         self._armed_by_manual_wake = False
-                        self._mute_until_mono = 0.0
+                        self._remote_mic_mute_until_mono = 0.0
                 self._save_remote_mic_debug_clip(
                     audio16,
                     {"tsMs": int(time.time() * 1000), "source": clean_src, **stats, "transcript": text, "latency_ms": dt_ms},
@@ -3960,7 +3962,7 @@ class RoomVoiceService:
             time.sleep(0.25)
             with self.lock:
                 if self._remote_mic_gen == gen:
-                    self._mute_until_mono = 0.0
+                    self._remote_mic_mute_until_mono = 0.0
 
         threading.Thread(target=_worker, name=f"armory-espnow-mic-{gen}", daemon=True).start()
         return {"ok": True, "mode": "espnow_mic", "armedUntilMs": armed_until, "duckAsync": True, "source": clean_src}
@@ -5640,7 +5642,7 @@ class RoomVoiceService:
             hp_f32 = hp_vals.astype(np.float32)
             self._hot_mic_last_mono = cur_mono
             self._hot_mic_prev_active = True
-            muted = cur_mono < self._mute_until_mono
+            muted = cur_mono < max(self._mute_until_mono, self._remote_mic_mute_until_mono)
             self._ingest_pcm16_frame(
                 hp_f32,
                 muted=muted,
@@ -5814,6 +5816,7 @@ class RoomVoiceService:
             self._aec_vad_detector.reset()
             self._didnt_catch_streak = 0
             self._mute_until_mono = 0.0
+            self._remote_mic_mute_until_mono = 0.0
             self.armed_until_ms = cur_ms + ARM_WINDOW_MS
             self._oww_awaiting_cmd = True
             self._armed_by_manual_wake = False
@@ -5978,7 +5981,7 @@ class RoomVoiceService:
                         self._rescue_chunks.clear()
                         self._rescue_post_samples = 0
                     pcm16 = resample_to_mono_16k(mono, sr)
-                    muted = cur_mono < self._mute_until_mono
+                    muted = cur_mono < max(self._mute_until_mono, self._remote_mic_mute_until_mono)
                     self._ingest_pcm16_frame(pcm16, muted=muted, now_mono=cur_mono)
 
             last_err = ""
@@ -6199,7 +6202,7 @@ class RoomVoiceService:
                         and not self._oww_awaiting_cmd
                         and probe_now_ms >= self._oww_in_flight_until_ms
                         and not self._wake_duck_held
-                        and time.monotonic() >= self._mute_until_mono
+                        and time.monotonic() >= max(self._mute_until_mono, self._remote_mic_mute_until_mono)
                     ):
                         interval = probe_intervals[self._wasapi_probe_misses]
                         if (time.monotonic() - last_wasapi_probe) >= interval:

@@ -111,6 +111,8 @@ static void readBatteryTelemetry(int& pct, float& volts, const char*& source) {
 }
 
 static void selectCeramicAntenna(bool enable) {
+  rtc_gpio_hold_dis(static_cast<gpio_num_t>(PIN_RF_SW_PWR));
+  gpio_hold_dis(static_cast<gpio_num_t>(PIN_RF_SW_PWR));
   rtc_gpio_deinit(static_cast<gpio_num_t>(PIN_RF_SW_PWR));
   pinMode(PIN_RF_SW_PWR, OUTPUT);
   pinMode(PIN_RF_SW_CFG, OUTPUT);
@@ -1000,7 +1002,11 @@ void setup() {
   rtc_gpio_deinit(static_cast<gpio_num_t>(PIN_MIC_SCK));
   rtc_gpio_hold_dis(static_cast<gpio_num_t>(PIN_BTN1));
   rtc_gpio_deinit(static_cast<gpio_num_t>(PIN_BTN1));
+  rtc_gpio_hold_dis(static_cast<gpio_num_t>(PIN_BATT_ADC));
+  gpio_hold_dis(static_cast<gpio_num_t>(PIN_BATT_ADC));
   rtc_gpio_deinit(static_cast<gpio_num_t>(PIN_BATT_ADC));
+  rtc_gpio_hold_dis(static_cast<gpio_num_t>(PIN_RF_SW_PWR));
+  gpio_hold_dis(static_cast<gpio_num_t>(PIN_RF_SW_PWR));
   rtc_gpio_deinit(static_cast<gpio_num_t>(PIN_RF_SW_PWR));
 
   pinMode(PIN_LED, OUTPUT);

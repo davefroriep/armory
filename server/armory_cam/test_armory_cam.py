@@ -10526,6 +10526,65 @@ class ArmoryCamTests(unittest.TestCase):
             httpd.server_close()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_remote_mic_cleanup_does_not_clobber_tts_mute(self) -> None:
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        sr = 16_000
+        t_sp = np.linspace(0.0, 0.70, int(0.70 * sr), endpoint=False, dtype=np.float32)
+        tone = 0.25 * np.sin(2.0 * np.pi * 440.0 * t_sp)
+        sil = np.zeros(int(0.75 * sr), dtype=np.float32)
+        wav_bytes = rv.encode_pcm16_wav_bytes(np.concatenate([tone, sil]), sr=sr)
+
+        class _MicHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(wav_bytes)))
+                self.end_headers()
+                self.wfile.write(wav_bytes)
+                self.wfile.flush()
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), _MicHandler)
+        port = httpd.server_address[1]
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_remote_tts_mute_"))
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False)
+            svc.voice._asr_transcribe_fn = lambda audio16, prompt, hotwords: "and skip for 12"
+            svc.voice._remote_silero_vad.score_frame = (  # type: ignore[method-assign]
+                lambda frame, rms_gate=0.004: 0.92 if float(np.sqrt(np.mean(frame * frame))) >= 0.05 else 0.05
+            )
+            emitted = threading.Event()
+            orig_emit = svc.voice._emit_transcript
+
+            def _emit_and_tts_mute(text: str, **kwargs: object) -> dict[str, object]:
+                res = orig_emit(text, **kwargs)
+                # Simulate phone ack -> speak_confirmation("Didn't catch that") extending TTS mute
+                svc.voice._mute_until_mono = time.monotonic() + 2.0
+                emitted.set()
+                return res
+
+            svc.voice._emit_transcript = _emit_and_tts_mute  # type: ignore[method-assign]
+            svc.voice.trigger_remote_mic_wake(
+                mic_url=f"http://127.0.0.1:{port}/api/mic/record?sec=3&gain=8",
+                source="armoryclicker",
+            )
+            self.assertTrue(emitted.wait(timeout=3.5))
+            # Wait past the worker's 0.25s post-emit cleanup sleep
+            deadline = time.monotonic() + 1.5
+            while time.monotonic() < deadline and svc.voice._remote_mic_mute_until_mono != 0.0:
+                time.sleep(0.02)
+            self.assertEqual(svc.voice._remote_mic_mute_until_mono, 0.0)
+            self.assertGreater(svc.voice._mute_until_mono, time.monotonic() + 0.5)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_espnow_ima_adpcm_framing_and_end_to_end_voice_stream(self) -> None:
         import struct
         import espnow_bridge as eb
