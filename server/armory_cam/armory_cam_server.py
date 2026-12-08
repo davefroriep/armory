@@ -4341,6 +4341,9 @@ class ArmoryCamService:
         self._clip_dedup_lock = threading.Lock()
         self._clip_inflight: dict[str, tuple[threading.Event, dict[str, Any]]] = {}
         self._clip_recent: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+        self._soft_trash: dict[tuple[str, str], dict[str, Any]] = {}
+        self._auto_clip_set_by_file: dict[str, tuple[str, str]] = {}
+        self._last_auto_clip_info: dict[str, tuple[int, str, bool]] = {}
         self._backup_lock = threading.Lock()
         self._last_camera_ui_mono: float = 0.0
         self._live_demand_until_mono: float = 0.0
@@ -10121,13 +10124,24 @@ class ArmoryCamService:
 
             dl_lead = 2.0 if (station == "rack_barbell" and "deadlift" in (ex_name or "").lower()) else 0.25
             cands = detect_station_sets_for_video(scan_tmp, station, use_nvdec=True, pre_pad_sec=dl_lead)
+            # Merge same-set fragments (<= 15s pause, e.g. unilateral foot switches or breath pauses)
+            merged_items: list[tuple[float, float]] = []
+            for item in sorted(cands or [], key=lambda it: float(it.get("startSec") or 0.0)):
+                s_sec = float(item.get("startSec") or 0.0)
+                e_sec = float(item.get("endSec") or 0.0)
+                if e_sec <= s_sec:
+                    continue
+                if merged_items and (s_sec - merged_items[-1][1]) <= 15.0:
+                    merged_items[-1] = (merged_items[-1][0], max(merged_items[-1][1], e_sec))
+                else:
+                    merged_items.append((s_sec, e_sec))
             min_dur = 8.0 if m == "marker_cable_hold" else 10.0
             valid: list[tuple[int, int]] = []
-            for item in cands or []:
-                if float(item.get("durationSec") or 0.0) < min_dur:
+            for s_sec, e_sec in merged_items:
+                if (e_sec - s_sec) < min_dur:
                     continue
-                s_ms = win_s + int(round(float(item["startSec"]) * 1000.0))
-                e_ms = win_s + int(round(float(item["endSec"]) * 1000.0))
+                s_ms = win_s + int(round(s_sec * 1000.0))
+                e_ms = win_s + int(round(e_sec * 1000.0))
                 if e_ms <= set_at_ms + 5000 and e_ms - s_ms >= 4000:
                     valid.append((s_ms, e_ms))
             return valid[-1] if valid else None
@@ -10216,6 +10230,148 @@ class ArmoryCamService:
             ).start()
         return True
 
+    def _last_saved_clip_end_ms(
+        self,
+        camera_name: str,
+        before_ms: int,
+        max_age_ms: int = 3_600_000,
+    ) -> int | None:
+        """Return latest `endMs` of a still-existing saved clip on `camera_name` before `before_ms`."""
+        cam_l = (camera_name or "").strip().lower()
+        if not cam_l or not self.clips_index_path.exists():
+            return None
+        best_end: int | None = None
+        with self._clips_index_lock:
+            try:
+                lines = self.clips_index_path.read_text(encoding="utf-8").splitlines()
+            except OSError:
+                return None
+            for line in lines:
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                except Exception:
+                    continue
+                if str(row.get("camera") or "").strip().lower() != cam_l:
+                    continue
+                end_ms = row.get("endMs")
+                if not isinstance(end_ms, (int, float)):
+                    continue
+                end_i = int(end_ms)
+                if end_i > int(before_ms) + 3000 or (int(before_ms) - end_i) > max_age_ms:
+                    continue
+                _raw, _tname, _parts, cands = self._resolve_clip_candidates(
+                    str(row.get("lanUrl") or ""),
+                    str(row.get("fileName") or ""),
+                )
+                if any(c.is_file() for c in cands):
+                    if best_end is None or end_i > best_end:
+                        best_end = end_i
+        return best_end
+
+    def _purge_soft_trash_locked(self, max_age_sec: float = 600.0) -> None:
+        """Remove expired soft-trash entries and their hidden `.trash/` MP4s."""
+        now_mono = time.monotonic()
+        expired = [
+            k for k, v in self._soft_trash.items()
+            if (now_mono - float(v.get("deletedAtMono") or 0.0)) > max_age_sec
+        ]
+        for k in expired:
+            ent = self._soft_trash.pop(k, None) or {}
+            for item in ent.get("items") or []:
+                tp = Path(str(item.get("trashPath") or ""))
+                if tp.is_file():
+                    try:
+                        tp.unlink()
+                    except OSError:
+                        pass
+        trash_dir = self.clips_root / ".trash"
+        if trash_dir.is_dir():
+            now_wall = time.time()
+            for p in trash_dir.iterdir():
+                if p.is_file():
+                    try:
+                        if (now_wall - p.stat().st_mtime) > max_age_sec:
+                            p.unlink()
+                    except OSError:
+                        pass
+
+    def _restore_soft_trash(
+        self,
+        trash_key: tuple[str, str],
+        set_at_ms: int,
+        ex_name: str,
+    ) -> dict[str, Any] | None:
+        """Restore recently unchecked auto-clip(s) from `.trash/` back to `clips_root` and `index.jsonl`."""
+        with self._clip_dedup_lock:
+            self._purge_soft_trash_locked()
+            ent = self._soft_trash.pop(trash_key, None)
+        if not ent or not ent.get("items"):
+            return None
+
+        restored_clips: list[dict[str, Any]] = []
+        with self._clips_index_lock:
+            for item in ent["items"]:
+                trash_path = Path(str(item.get("trashPath") or ""))
+                day_str = str(item.get("dayStr") or "")
+                fname = str(item.get("fileName") or "")
+                if not trash_path.is_file() or not fname or not day_str:
+                    continue
+                dest_dir = self.clips_root / day_str
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                dest_path = dest_dir / fname
+                try:
+                    shutil.move(str(trash_path), str(dest_path))
+                except OSError:
+                    continue
+                row = dict(item.get("meta") or {})
+                if not row:
+                    row = {
+                        "ok": True,
+                        "lanUrl": f"/clips/{day_str}/{fname}",
+                        "fileName": fname,
+                        "camera": str(item.get("camera") or ""),
+                        "exName": ex_name,
+                    }
+                row["ok"] = True
+                try:
+                    with self.clips_index_path.open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps({k: v for k, v in row.items() if k != "thumb"}) + "\n")
+                except OSError:
+                    pass
+                restored_clips.append(row)
+                with self.lock:
+                    has_drive = bool(self.drive_backup_dir.strip())
+                if has_drive:
+                    threading.Thread(
+                        target=self.mirror_clip_to_drive,
+                        args=(dest_path, day_str),
+                        name="armory-trash-mirror",
+                        daemon=True,
+                    ).start()
+            self._clips_cache_sig = None
+            self._cal_cache_sig = None
+            self._timeline_cache.clear()
+
+        if not restored_clips:
+            return None
+        with self._clip_dedup_lock:
+            for row in restored_clips:
+                fn = str(row.get("fileName") or "").strip()
+                if fn:
+                    self._auto_clip_set_by_file[fn] = trash_key
+            self._last_auto_clip_info[trash_key[0]] = (int(set_at_ms), ex_name.strip().lower(), True)
+        method_used = str(ent.get("methodUsed") or "restored")
+        return {
+            **restored_clips[0],
+            "clips": restored_clips,
+            "autoClip": True,
+            "restoredFromTrash": True,
+            "methodUsed": method_used,
+            "auditSuggested": method_used in ("pose_db", "pose_v2"),
+        }
+
     def auto_clip_recent(
         self,
         *,
@@ -10231,7 +10387,7 @@ class ArmoryCamService:
         include_audio: bool = True,
         track_policy: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Track 3 unarmed set auto-clipper respecting per-exercise `TrackPolicy` (`primary` -> `fallback` -> `motion`)."""
+        """Track 3 unarmed set auto-clipper with <=15s fragment merge, hard-floor lookback, and soft-trash restore."""
         t0 = time.perf_counter()
         pol = track_policy if isinstance(track_policy, dict) else {}
         primary = str(pol.get("primary") or "marker_bar").strip().lower()
@@ -10240,9 +10396,41 @@ class ArmoryCamService:
         if primary == "none":
             self.log.info("auto_clip_recent skipped sid=%s ex=%s reason=policy_none", session_id, ex_name)
             return {"ok": True, "skipped": True, "reason": "policy_none"}
-        if prev_set_at_ms is not None and 0 <= (set_at_ms - int(prev_set_at_ms)) < 15_000:
-            self.log.info("auto_clip_recent skipped sid=%s ex=%s reason=batch_check", session_id, ex_name)
-            return {"ok": True, "skipped": True, "reason": "batch_check"}
+
+        clean_set_id = (set_id or "").strip()
+        trash_key = (session_id, clean_set_id) if (session_id and clean_set_id) else None
+        trash_ent: dict[str, Any] | None = None
+        with self._clip_dedup_lock:
+            self._purge_soft_trash_locked()
+            if trash_key is not None:
+                trash_ent = self._soft_trash.get(trash_key)
+            last_info = self._last_auto_clip_info.get(session_id)
+
+        if (
+            prev_set_at_ms is not None
+            and 0 <= (set_at_ms - int(prev_set_at_ms)) < 15_000
+            and trash_ent is None
+        ):
+            ex_norm = ex_name.strip().lower()
+            same_ex_batch = (last_info is None) or ((not last_info[2]) and last_info[1] == ex_norm)
+            if same_ex_batch:
+                self.log.info("auto_clip_recent skipped sid=%s ex=%s reason=batch_check", session_id, ex_name)
+                return {"ok": True, "skipped": True, "reason": "batch_check"}
+
+        # Quick accidental uncheck -> recheck within 25s: restore exact deleted clip immediately
+        if trash_key is not None and trash_ent is not None:
+            dt_del = int(set_at_ms) - int(trash_ent.get("deletedAtMs") or 0)
+            if 0 <= dt_del <= 25_000:
+                restored = self._restore_soft_trash(trash_key, int(set_at_ms), ex_name)
+                if restored is not None:
+                    self.log.info(
+                        "auto_clip_recent restored from trash sid=%s setId=%s ex=%s dt=%.1fs",
+                        session_id,
+                        clean_set_id,
+                        ex_name,
+                        dt_del / 1000.0,
+                    )
+                    return restored
 
         clean_cams = [str(c).strip() for c in cameras if isinstance(c, str) and str(c).strip()]
         cam_cfg = self._find_camera(clean_cams[0]) if clean_cams else None
@@ -10252,11 +10440,19 @@ class ArmoryCamService:
                 next((c for c in self.cameras if c.enabled), None),
             )
 
+        last_end_ms = self._last_saved_clip_end_ms(cam_cfg.name, int(set_at_ms)) if cam_cfg is not None else None
+        hard_floor_ms = max(
+            0,
+            int(set_at_ms) - 600_000,
+            (last_end_ms + 2_000) if last_end_ms is not None else 0,
+        )
+        if trash_ent is not None:
+            hard_floor_ms = max(hard_floor_ms, int(trash_ent.get("deletedAtMs") or 0) - 5_000)
+
         win_e = int(set_at_ms) + 3000
-        prev_bound = (int(prev_set_at_ms) - 5000) if prev_set_at_ms else (int(set_at_ms) - 95_000)
-        win_s = max(0, max(int(set_at_ms) - 95_000, min(int(set_at_ms) - 60_000, prev_bound)))
-        if win_e - win_s < 40_000:
-            win_s = max(0, win_e - 60_000)
+        win_s = max(hard_floor_ms, int(set_at_ms) - 105_000)
+        if win_e - win_s < 40_000 and hard_floor_ms < win_e - 40_000:
+            win_s = max(hard_floor_ms, win_e - 60_000)
 
         methods: list[str] = [primary]
         if fb_raw and fb_raw != "none" and fb_raw not in methods:
@@ -10265,40 +10461,96 @@ class ArmoryCamService:
             methods.append("motion")
 
         cv_methods = [m for m in methods if m not in ("none", "timer_window", "motion")]
-        bounds: tuple[int, int] | None = None
-        method_used = ""
-        shared_scan: Path | None = None
-        if cv_methods and cam_cfg is not None:
-            clean_sid = safe_slug(session_id or "ring", "ring")
-            scan_fps = 5.0 if all(m in ("pose_v2", "pose_db") for m in cv_methods) else 12.5
-            cand_scan = self.previews_root / f".auto_recent_{clean_sid[:14]}_{uuid.uuid4().hex[:8]}.mp4"
-            if self._encode_smart_scan_clip(cam_cfg, session_id, win_s, win_e, cand_scan, scan_fps=scan_fps):
-                shared_scan = cand_scan
-            else:
-                cand_scan.unlink(missing_ok=True)
+        can_use_shared_scan = getattr(self._detect_window_for_method, "__func__", None) is ArmoryCamService._detect_window_for_method
 
-        audit_saved = False
-        try:
+        def _scan_window(w_s: int, w_e: int) -> tuple[tuple[int, int] | None, str, Path | None]:
+            if w_e - w_s < 4000:
+                return None, "", None
+            scan_file: Path | None = None
+            if cv_methods and cam_cfg is not None:
+                clean_sid = safe_slug(session_id or "ring", "ring")
+                scan_fps = 5.0 if all(m in ("pose_v2", "pose_db") for m in cv_methods) else 12.5
+                cand_scan = self.previews_root / f".auto_recent_{clean_sid[:14]}_{uuid.uuid4().hex[:8]}.mp4"
+                if self._encode_smart_scan_clip(cam_cfg, session_id, w_s, w_e, cand_scan, scan_fps=scan_fps):
+                    scan_file = cand_scan
+                else:
+                    cand_scan.unlink(missing_ok=True)
+
+            found_b: tuple[int, int] | None = None
+            found_m = ""
             for meth in methods:
                 if meth in cv_methods and cam_cfg is None:
                     continue
-                if meth in cv_methods and shared_scan is None and getattr(self._detect_window_for_method, "__func__", None) is ArmoryCamService._detect_window_for_method:
+                if meth in cv_methods and scan_file is None and can_use_shared_scan:
                     continue
-                bounds = self._detect_window_for_method(
+                cand_b = self._detect_window_for_method(
                     meth,
                     session_id=session_id,
                     cam_cfg=cam_cfg,
-                    win_s=win_s,
-                    win_e=win_e,
+                    win_s=w_s,
+                    win_e=w_e,
                     set_at_ms=int(set_at_ms),
                     hold_sec=hold_sec,
                     equip=equip,
                     ex_name=ex_name,
-                    shared_scan_path=shared_scan,
+                    shared_scan_path=scan_file,
                 )
-                if bounds is not None:
-                    method_used = meth
+                if cand_b is not None:
+                    if cand_b[1] <= hard_floor_ms + 4_000 or cand_b[0] < max(0, hard_floor_ms - 3_000):
+                        continue
+                    found_b = cand_b
+                    found_m = meth
                     break
+            return found_b, found_m, scan_file
+
+        bounds: tuple[int, int] | None = None
+        method_used = ""
+        shared_scan: Path | None = None
+        lookback_scan: Path | None = None
+        audit_saved = False
+        try:
+            bounds, method_used, shared_scan = _scan_window(win_s, win_e)
+
+            # Pass 2: Hard-floor progressive lookback (forgotten checkmark / away from phone, stops at last saved clip)
+            if bounds is None and cam_cfg is not None and hard_floor_ms < win_s - 8_000:
+                gap_samples = [
+                    sm for sm in self.session_samples(session_id)
+                    if str(sm.get("camera") or "") == cam_cfg.name
+                    and int(sm.get("endMs") or 0) >= hard_floor_ms
+                    and int(sm.get("startMs") or 0) <= win_s + 10_000
+                ]
+                if gap_samples:
+                    bursts = cluster_motion_bursts(
+                        gap_samples,
+                        threshold=cam_cfg.motion_threshold,
+                        min_dur_ms=5000,
+                        merge_gap_ms=10_000,
+                        pad_before_ms=0,
+                        pad_after_ms=0,
+                        camera=cam_cfg.name,
+                        resolve_overlap=False,
+                    )
+                    valid_b = [b for b in bursts if int(b.get("endMs") or 0) > hard_floor_ms + 4_000]
+                    if valid_b:
+                        latest_b = max(valid_b, key=lambda b: int(b["endMs"]))
+                        ext_e = min(win_e, int(latest_b["endMs"]) + 10_000)
+                        ext_s = max(hard_floor_ms, int(latest_b["startMs"]) - 12_000)
+                        if ext_e - ext_s > 120_000:
+                            ext_s = max(hard_floor_ms, ext_e - 120_000)
+                        if ext_e - ext_s >= 10_000:
+                            bounds, method_used, lookback_scan = _scan_window(ext_s, ext_e)
+
+            if bounds is None and trash_key is not None and trash_ent is not None:
+                restored = self._restore_soft_trash(trash_key, int(set_at_ms), ex_name)
+                if restored is not None:
+                    self.log.info(
+                        "auto_clip_recent restored from trash after empty scan sid=%s setId=%s ex=%s",
+                        session_id,
+                        clean_set_id,
+                        ex_name,
+                    )
+                    return restored
+
             if bounds is None:
                 audit_saved = self._record_missed_autoclip(
                     session_id=session_id,
@@ -10318,6 +10570,8 @@ class ArmoryCamService:
         finally:
             if shared_scan is not None:
                 shared_scan.unlink(missing_ok=True)
+            if lookback_scan is not None:
+                lookback_scan.unlink(missing_ok=True)
 
         if bounds is None:
             self.log.info(
@@ -10369,6 +10623,24 @@ class ArmoryCamService:
                 audit_saved,
             )
             return {"ok": True, "skipped": True, "reason": "no_segments", "auditSaved": audit_saved}
+
+        with self._clip_dedup_lock:
+            if trash_key is not None:
+                old_trash = self._soft_trash.pop(trash_key, None) or {}
+                for item in old_trash.get("items") or []:
+                    tp = Path(str(item.get("trashPath") or ""))
+                    if tp.is_file():
+                        try:
+                            tp.unlink()
+                        except OSError:
+                            pass
+                for c in clips:
+                    fn = str(c.get("fileName") or "").strip()
+                    if fn:
+                        self._auto_clip_set_by_file[fn] = trash_key
+            if session_id:
+                self._last_auto_clip_info[session_id] = (int(set_at_ms), ex_name.strip().lower(), False)
+
         self.log.info(
             "auto_clip_recent saved %d clip(s) sid=%s ex=%s cams=%s method=%s elapsed=%.2fs files=%s",
             len(clips),
@@ -11358,7 +11630,43 @@ class ArmoryCamService:
             backup_dir = self.drive_backup_dir.strip()
         backup_resolved = Path(backup_dir).resolve() if backup_dir else None
 
+        # Evict any cached cut_clips_multi_dedup entry referencing this deleted file
+        with self._clip_dedup_lock:
+            stale_keys = [
+                k for k, (_ts, clip_list) in self._clip_recent.items()
+                if any(str(item.get("fileName") or "") == target_name for item in clip_list)
+            ]
+            for k in stale_keys:
+                self._clip_recent.pop(k, None)
+            trash_key = self._auto_clip_set_by_file.get(target_name)
+            self._purge_soft_trash_locked()
+
+        stashed_trash_path: Path | None = None
+        stashed_day_str = ""
+        captured_meta: dict[str, Any] | None = None
+
         with self._clips_index_lock:
+            if self.clips_index_path.exists():
+                kept: list[str] = []
+                for line in self.clips_index_path.read_text(encoding="utf-8").splitlines():
+                    if not line.strip():
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except Exception:
+                        kept.append(line)
+                        continue
+                    fname = str(obj.get("fileName") or "")
+                    lurl = str(obj.get("lanUrl") or "")
+                    if fname == target_name or lurl.endswith(f"/{target_name}"):
+                        if captured_meta is None:
+                            captured_meta = obj
+                        continue
+                    kept.append(line)
+                tmp = self.clips_index_path.with_suffix(".jsonl.tmp")
+                tmp.write_text(("\n".join(kept) + "\n") if kept else "", encoding="utf-8")
+                tmp.replace(self.clips_index_path)
+
             for cand in candidates:
                 try:
                     resolved = cand.resolve()
@@ -11366,6 +11674,21 @@ class ArmoryCamService:
                 except Exception:
                     continue
                 if resolved.is_file():
+                    if (
+                        trash_key is not None
+                        and stashed_trash_path is None
+                        and len(rel.parts) >= 2
+                        and re.fullmatch(r"\d{4}-\d{2}-\d{2}", rel.parts[-2])
+                    ):
+                        try:
+                            trash_dir = self.clips_root / ".trash"
+                            trash_dir.mkdir(parents=True, exist_ok=True)
+                            tp = trash_dir / target_name
+                            shutil.copy2(resolved, tp)
+                            stashed_trash_path = tp
+                            stashed_day_str = rel.parts[-2]
+                        except OSError:
+                            stashed_trash_path = None
                     try:
                         resolved.unlink()
                         local_deleted = True
@@ -11401,27 +11724,32 @@ class ArmoryCamService:
                         drive_deleted = True
                     except OSError:
                         pass
-            if self.clips_index_path.exists():
-                kept: list[str] = []
-                for line in self.clips_index_path.read_text(encoding="utf-8").splitlines():
-                    if not line.strip():
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except Exception:
-                        kept.append(line)
-                        continue
-                    fname = str(obj.get("fileName") or "")
-                    lurl = str(obj.get("lanUrl") or "")
-                    if fname == target_name or lurl.endswith(f"/{target_name}"):
-                        continue
-                    kept.append(line)
-                tmp = self.clips_index_path.with_suffix(".jsonl.tmp")
-                tmp.write_text(("\n".join(kept) + "\n") if kept else "", encoding="utf-8")
-                tmp.replace(self.clips_index_path)
             self._clips_cache_sig = None
             self._cal_cache_sig = None
             self._timeline_cache.clear()
+
+        if trash_key is not None and stashed_trash_path is not None:
+            with self._clip_dedup_lock:
+                ent = self._soft_trash.setdefault(
+                    trash_key,
+                    {
+                        "deletedAtMs": int(time.time() * 1000),
+                        "deletedAtMono": time.monotonic(),
+                        "methodUsed": "restored",
+                        "items": [],
+                    },
+                )
+                ent["deletedAtMs"] = int(time.time() * 1000)
+                ent["deletedAtMono"] = time.monotonic()
+                items_list = ent.setdefault("items", [])
+                if not any(it.get("fileName") == target_name for it in items_list):
+                    items_list.append({
+                        "fileName": target_name,
+                        "dayStr": stashed_day_str,
+                        "trashPath": str(stashed_trash_path),
+                        "camera": str((captured_meta or {}).get("camera") or ""),
+                        "meta": captured_meta,
+                    })
 
         return {
             "ok": True,

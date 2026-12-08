@@ -14474,6 +14474,195 @@ class TestAutoClipPrecisionAndAudit(unittest.TestCase):
         self.assertIn("started mid-set", msg_cut or "")
         self.assertNotIn("touches_start", msg_cut or "")
 
+    def test_auto_clip_fragment_merge_hard_floor_lookback_soft_trash_and_smart_batch(self) -> None:
+        from unittest import mock
+
+        tmp = Path(tempfile.mkdtemp(prefix="ac_live_hardening_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(
+                root_dir=tmp,
+                drive_backup_dir="",
+                voice_autostart=False,
+                share_publish_enabled=False,
+            )
+            now_ms = int(time.time() * 1000)
+            smith_cfg = svc._find_camera("Smith Cam") or svc.cameras[0]
+
+            # 1. Same-set fragment merge (5.3s foot-switch gap <= 15s merges into 1 full window)
+            scan_dummy = tmp / "scan.mp4"
+            scan_dummy.write_bytes(b"mp4")
+            with mock.patch.object(
+                ac,
+                "detect_station_sets_for_video",
+                return_value=[
+                    {"startSec": 5.0, "endSec": 32.0, "durationSec": 27.0, "repCount": 11},
+                    {"startSec": 37.3, "endSec": 65.0, "durationSec": 27.7, "repCount": 11},
+                ],
+            ):
+                merged_bounds = svc._detect_window_for_method(
+                    "marker_bar",
+                    session_id="s_merge",
+                    cam_cfg=smith_cfg,
+                    win_s=now_ms - 80_000,
+                    win_e=now_ms + 3_000,
+                    set_at_ms=now_ms,
+                    equip="smith",
+                    ex_name="Bulgarian Split Squat",
+                    shared_scan_path=scan_dummy,
+                )
+            self.assertIsNotNone(merged_bounds)
+            self.assertEqual(merged_bounds, (now_ms - 80_000 + 5_000, now_ms - 80_000 + 65_000))
+
+            # 2. Per-camera hard-floor progressive lookback (forgotten checkmark 3 min late) + hard stop at last clip
+            day_str = datetime.fromtimestamp(now_ms / 1000.0).strftime("%Y-%m-%d")
+            day_dir = svc.clips_root / day_str
+            day_dir.mkdir(parents=True, exist_ok=True)
+            prev_fname = "Smith_prev_111111.mp4"
+            (day_dir / prev_fname).write_bytes(b"old-mp4")
+            prev_end_ms = now_ms - 260_000
+            svc.clips_index_path.write_text(
+                json.dumps({
+                    "fileName": prev_fname,
+                    "lanUrl": f"/clips/{day_str}/{prev_fname}",
+                    "camera": smith_cfg.name,
+                    "startMs": prev_end_ms - 35_000,
+                    "endMs": prev_end_ms,
+                }) + "\n",
+                encoding="utf-8",
+            )
+
+            # A forgotten lift sits at [now - 200s .. now - 165s] (after prev_end_ms, before Pass 1's 105s window),
+            # plus an older motion burst BEFORE prev_end_ms that MUST NEVER be grabbed.
+            lift_s = now_ms - 200_000
+            lift_e = now_ms - 165_000
+            svc.session_samples = lambda sid: (  # type: ignore[method-assign]
+                [{"startMs": prev_end_ms - 40_000, "endMs": prev_end_ms - 10_000, "camera": smith_cfg.name, "energy": 6.0}]
+                + [
+                    {"startMs": lift_s + k * 2000, "endMs": lift_s + k * 2000 + 2000, "camera": smith_cfg.name, "energy": 5.0}
+                    for k in range(17)
+                ]
+            )
+
+            def fake_encode(cam_cfg, sid, s_ms, e_ms, out_path, *, scan_fps=12.5):
+                out_path.write_bytes(b"scan")
+                return True
+
+            def fake_cut(**kw):
+                fn = f"Auto_{int(kw['start_ms']) % 100000}.mp4"
+                p = day_dir / fn
+                p.write_bytes(b"new-mp4")
+                row = {
+                    "ok": True,
+                    "fileName": fn,
+                    "lanUrl": f"/clips/{day_str}/{fn}",
+                    "camera": kw["cameras"][0],
+                    "startMs": kw["start_ms"],
+                    "endMs": kw["end_ms"],
+                    "durationSec": round((kw["end_ms"] - kw["start_ms"]) / 1000.0, 1),
+                }
+                with svc.clips_index_path.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(row) + "\n")
+                return [row]
+
+            svc._encode_smart_scan_clip = fake_encode  # type: ignore[method-assign]
+            svc.cut_clips_multi = fake_cut  # type: ignore[method-assign]
+
+            with mock.patch.object(ac, "detect_station_sets_for_video", return_value=[]):
+                with mock.patch.object(ac, "detect_lift_bounds_in_video", return_value=None):
+                    res_lb = svc.auto_clip_recent(
+                        session_id="sess_hard",
+                        ex_name="Standing Calf Raise",
+                        set_at_ms=now_ms,
+                        set_id="calf_1",
+                        cameras=[smith_cfg.name],
+                        equip="smith",
+                        track_policy={"primary": "marker_bar", "fallback": "pose_v2"},
+                    )
+            self.assertTrue(res_lb.get("autoClip"), f"Expected lookback autoClip, got {res_lb}")
+            self.assertGreaterEqual(int(res_lb["startMs"]), prev_end_ms)
+            self.assertLessEqual(int(res_lb["startMs"]), lift_s)
+            self.assertGreaterEqual(int(res_lb["endMs"]), lift_e - 2000)
+
+            # 3. Soft-trash restore on quick uncheck -> recheck + dedup cache eviction + smart batch_check
+            saved_fn = str(res_lb["fileName"])
+            saved_url = str(res_lb["lanUrl"])
+            del_out = svc.delete_clip(lan_url=saved_url, file_name=saved_fn)
+            self.assertTrue(del_out["localDeleted"])
+            self.assertFalse((day_dir / saved_fn).exists())
+
+            # Recheck 5s later (despite <15s prevSetAtMs): restores exact original clip instead of skipping/re-cutting!
+            with mock.patch.object(svc, "cut_clips_multi", side_effect=AssertionError("Should restore from trash, not re-cut")):
+                res_restored = svc.auto_clip_recent(
+                    session_id="sess_hard",
+                    ex_name="Standing Calf Raise",
+                    set_at_ms=now_ms + 5_000,
+                    prev_set_at_ms=now_ms,
+                    set_id="calf_1",
+                    cameras=[smith_cfg.name],
+                    equip="smith",
+                    track_policy={"primary": "marker_bar", "fallback": "pose_v2"},
+                )
+            self.assertTrue(res_restored.get("restoredFromTrash"))
+            self.assertEqual(res_restored.get("fileName"), saved_fn)
+            self.assertTrue((day_dir / saved_fn).exists())
+
+            # Different exercise checked 6s after that restore must NOT be blocked by batch_check
+            rack_cfg = svc._find_camera("Rack Cam") or svc.cameras[0]
+            svc.session_samples = lambda sid: [  # type: ignore[method-assign]
+                {"startMs": now_ms - 25_000, "endMs": now_ms - 5_000, "camera": rack_cfg.name, "energy": 5.0}
+            ]
+            with mock.patch.object(ac, "detect_station_sets_for_video", return_value=[]):
+                with mock.patch.object(ac, "detect_lift_bounds_in_video", return_value=None):
+                    res_cross = svc.auto_clip_recent(
+                        session_id="sess_hard",
+                        ex_name="Deadlift",
+                        set_at_ms=now_ms + 11_000,
+                        prev_set_at_ms=now_ms + 5_000,
+                        set_id="dl_1",
+                        cameras=[rack_cfg.name],
+                        equip="bb",
+                        track_policy={"primary": "marker_bar", "fallback": "pose_v2"},
+                    )
+            self.assertTrue(res_cross.get("autoClip"), f"Cross-exercise check should not batch_skip: {res_cross}")
+
+            # Same exercise checked 6s later (non-restored) STILL skips as batch_check
+            res_same_batch = svc.auto_clip_recent(
+                session_id="sess_hard",
+                ex_name="Deadlift",
+                set_at_ms=now_ms + 17_000,
+                prev_set_at_ms=now_ms + 11_000,
+                set_id="dl_2",
+                cameras=[rack_cfg.name],
+                equip="bb",
+                track_policy={"primary": "marker_bar", "fallback": "pose_v2"},
+            )
+            self.assertTrue(res_same_batch.get("skipped"))
+            self.assertEqual(res_same_batch.get("reason"), "batch_check")
+
+            # Checking a brand-new set on Smith Cam right now with NO lift since prev_end_ms must stop at hard_floor & skip
+            svc.session_samples = lambda sid: [  # type: ignore[method-assign]
+                {"startMs": prev_end_ms - 40_000, "endMs": prev_end_ms - 10_000, "camera": smith_cfg.name, "energy": 6.0}
+            ]
+            with mock.patch.object(ac, "detect_station_sets_for_video", return_value=[]):
+                with mock.patch.object(ac, "detect_lift_bounds_in_video", return_value=None):
+                    res_no_jump = svc.auto_clip_recent(
+                        session_id="sess_hard",
+                        ex_name="Standing Calf Raise",
+                        set_at_ms=now_ms + 45_000,
+                        prev_set_at_ms=now_ms + 11_000,
+                        set_id="calf_2",
+                        cameras=[smith_cfg.name],
+                        equip="smith",
+                        track_policy={"primary": "marker_bar", "fallback": "pose_v2"},
+                    )
+            self.assertTrue(res_no_jump.get("skipped"))
+            self.assertEqual(res_no_jump.get("reason"), "no_set_detected")
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

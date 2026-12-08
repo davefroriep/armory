@@ -1212,6 +1212,7 @@ def detect_bar_lift_bounds(
     # Advance last_rep_idx across active equipment pulses if flow missed trailing floor-touch reps (e.g. Deadlift)
     still_run = max(28, int(round(1.35 * fps)))
     if station == "rack_barbell":
+        rack_still_run = max(still_run, rest_gap_run)
         pulse_scan_max = min(n - 1, int(round(last_rep_idx + 14.0 * fps)))
         rep_mot_med = float(np.median(motion_sig[first_rep_idx : last_rep_idx + 1]))
         pulse_thr = max(m_thr * 1.8, rep_mot_med * 0.55)
@@ -1226,7 +1227,7 @@ def detect_bar_lift_bounds(
                 r_still_cnt = 0
             if motion_sig[k] <= m_thr * 1.1:
                 m_still_cnt += 1
-                if m_still_cnt >= still_run:
+                if m_still_cnt >= rack_still_run:
                     break
             else:
                 m_still_cnt = 0
