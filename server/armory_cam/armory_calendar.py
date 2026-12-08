@@ -1330,6 +1330,9 @@ let viewYear = null;
 let viewMonth = null; // 0-indexed
 let selectedYmd = null;
 let sseTimer = null;
+let retryTimer = null;
+let retryDelayMs = 2500;
+let fetchInFlight = false;
 
 function esc(v) {
   return String(v == null ? '' : v)
@@ -1664,17 +1667,76 @@ function renderDayDetail(ymd) {
   document.getElementById('dayBody').innerHTML = blocks.join('');
 }
 
-async function fetchCalendarState() {
+async function fetchCalendarState(opts) {
+  if (fetchInFlight) return;
+  fetchInFlight = true;
+  const ctrl = new AbortController();
+  const tmo = setTimeout(() => ctrl.abort(), 10000);
   try {
-    const r = await fetch('/api/calendar/state?t=' + Date.now(), { cache: 'no-store' });
-    if (!r.ok) return;
-    calState = await r.json();
+    const r = await fetch('/api/calendar/state?t=' + Date.now(), { cache: 'no-store', signal: ctrl.signal });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const data = await r.json();
+    if (!data || typeof data !== 'object' || !data.today) {
+      throw new Error('Invalid calendar payload');
+    }
+    retryDelayMs = 2500;
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    calState = data;
     renderAll();
-  } catch {}
+  } catch (err) {
+    console.error('[armory-calendar] state load failed:', err);
+    const reason = (err && err.name === 'AbortError')
+      ? 'Timed out'
+      : ((err && err.message) || 'Network error');
+    if (!calState) {
+      const stPill = document.getElementById('statusPill');
+      if (stPill) {
+        stPill.className = 'pill err';
+        stPill.textContent = reason + ' · retrying…';
+      }
+      const dayBody = document.getElementById('dayBody');
+      if (dayBody) {
+        dayBody.innerHTML = '<div class="empty-day"><b>Could Not Load Calendar</b><span>'
+          + esc(reason) + ' — retrying automatically.</span>'
+          + '<div style="margin-top:10px"><button class="btn sm pri" type="button" data-retry-cal="1">↻ Retry Now</button></div></div>';
+      }
+      if (!retryTimer) {
+        const waitMs = retryDelayMs;
+        retryDelayMs = Math.min(10000, Math.round(retryDelayMs * 1.6));
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          void fetchCalendarState();
+        }, waitMs);
+      }
+    } else if (opts && opts.manual) {
+      showToast('Refresh failed: ' + reason);
+    }
+  } finally {
+    clearTimeout(tmo);
+    fetchInFlight = false;
+  }
 }
 
 document.addEventListener('click', async (ev) => {
   const t = ev.target;
+  const retryBtn = t.closest('[data-retry-cal]');
+  if (retryBtn) {
+    if (retryTimer) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    retryDelayMs = 2500;
+    const stPill = document.getElementById('statusPill');
+    if (stPill) {
+      stPill.className = 'pill';
+      stPill.textContent = 'Retrying…';
+    }
+    void fetchCalendarState({ manual: true });
+    return;
+  }
   const dayBtn = t.closest('[data-cal-day]');
   if (dayBtn) {
     selectDay(dayBtn.getAttribute('data-cal-day'), true);
@@ -1734,7 +1796,12 @@ document.getElementById('nextDayBtn').addEventListener('click', () => {
 });
 
 document.getElementById('refreshBtn').addEventListener('click', () => {
-  void fetchCalendarState();
+  if (retryTimer) {
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  }
+  retryDelayMs = 2500;
+  void fetchCalendarState({ manual: true });
   showToast('Refreshing calendar…');
 });
 

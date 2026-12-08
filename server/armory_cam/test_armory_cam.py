@@ -13037,6 +13037,9 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertIn("ARMORY CALENDAR", cal_html)
             self.assertIn('href="/"', cal_html)
             self.assertIn('href="/remote"', cal_html)
+            self.assertIn("AbortController", cal_html)
+            self.assertIn("data-retry-cal", cal_html)
+            self.assertIn("Could Not Load Calendar", cal_html)
 
             api_resp = client.get("/api/calendar/state")
             self.assertEqual(api_resp.status_code, 200)
