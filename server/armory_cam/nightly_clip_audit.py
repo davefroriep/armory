@@ -336,32 +336,56 @@ def check_cut_short_and_boundaries(
     logged_reps: float | int | None,
     is_unilateral: bool = False,
     is_hold: bool = False,
+    unilateral_mode: str | None = None,
+    started_mid_rep: bool = False,
+    ended_mid_rep: bool = False,
+    mid_rep_checked: bool = False,
 ) -> tuple[str, list[str], str | None]:
-    """Check whether a lift runs right against a clip boundary with a logged-rep deficit."""
+    """Check whether a lift runs against a clip boundary or starts/ends mid-rep with a rep deficit."""
     boundary_flags: list[str] = []
     if suggest_start_sec is not None and suggest_end_sec is not None and clip_dur_sec >= 4.0:
-        if float(suggest_start_sec) <= 0.25:
+        if float(suggest_start_sec) <= 0.25 or started_mid_rep:
             boundary_flags.append("touches_start")
-        if (float(clip_dur_sec) - float(suggest_end_sec)) <= 0.25:
+        if (float(clip_dur_sec) - float(suggest_end_sec)) <= 0.25 or ended_mid_rep:
             boundary_flags.append("touches_end")
 
-    expected_total = (
-        float(logged_reps) * 2.0
-        if (logged_reps is not None and float(logged_reps) > 0 and is_unilateral)
-        else (float(logged_reps) if (logged_reps is not None and float(logged_reps) > 0) else None)
-    )
+    expected_total: float | None = None
+    if logged_reps is not None and float(logged_reps) > 0:
+        if unilateral_mode == "single_leg":
+            expected_total = float(logged_reps)
+        elif unilateral_mode == "both_legs" or is_unilateral:
+            expected_total = float(logged_reps) * 2.0
+        else:
+            expected_total = float(logged_reps)
+
+    has_mid_cut = bool(started_mid_rep or ended_mid_rep)
+    min_deficit = 1.5 if has_mid_cut else (3.0 if mid_rep_checked else 2.0)
+
     if (
-        status == "OK"
+        status in ("OK", "TRIM_LOOSE")
         and not is_hold
         and expected_total is not None
         and reps_detected > 0.0
-        and (reps_detected + 2.0 <= expected_total)
-        and boundary_flags
+        and (reps_detected + min_deficit <= expected_total)
+        and (has_mid_cut or boundary_flags)
     ):
-        msg = (
-            f"Possible cut-off: detected {reps_detected:g} reps vs "
-            f"{expected_total:g} logged (touches clip boundary)"
-        )
+        touches_s = started_mid_rep or ("touches_start" in boundary_flags)
+        touches_e = ended_mid_rep or ("touches_end" in boundary_flags)
+        if touches_s and not touches_e:
+            msg = (
+                f"Clip may have started mid-set — counted {reps_detected:g} reps vs "
+                f"{expected_total:g} logged (tap ⏪ ±15s Tape to check start)"
+            )
+        elif touches_e and not touches_s:
+            msg = (
+                f"Clip may have ended early — counted {reps_detected:g} reps vs "
+                f"{expected_total:g} logged (tap ⏪ ±15s Tape to check end)"
+            )
+        else:
+            msg = (
+                f"Clip may be cut off at start/end — counted {reps_detected:g} reps vs "
+                f"{expected_total:g} logged (tap ⏪ ±15s Tape to check)"
+            )
         return "CUT_SHORT", boundary_flags, msg
     return status, boundary_flags, None
 
@@ -451,22 +475,37 @@ def audit_single_clip(
     is_hold = ex_id in _TIME_HOLD_IDS
     unilat = _is_unilateral_ex(ex_id, ex_name) if is_unilateral is None else bool(is_unilateral)
     station = _station_for_clip(ex_id, camera)
+    ex_hay = f"{ex_id} {ex_name}".lower()
+    is_situp = (
+        station == "leg_machine"
+        or "leg machine" in (camera or "").lower()
+        or any(k in ex_hay for k in ("sit-up", "sit up", "situp", "crunch"))
+    )
+
     bar_res: dict[str, Any] | None = None
-    if station and not is_hold:
+    if station and not is_hold and not is_situp:
         try:
             bar_res = bt.detect_bar_lift_bounds(video_path, station, use_nvdec=True)
         except Exception:
             bar_res = None
 
+    situp_blk: dict[str, Any] | None = None
+    if is_situp and not is_hold:
+        try:
+            situp_blk = ld.detect_situp_pose_bounds(video_path)
+        except Exception:
+            situp_blk = None
+
     pose_blk: dict[str, Any] | None = None
-    try:
-        pose_blk = ld.detect_lift_bounds_in_video(video_path, sample_hz=2.5)
-    except Exception:
-        pose_blk = None
+    if bar_res is None and situp_blk is None:
+        try:
+            pose_blk = ld.detect_lift_bounds_in_video(video_path, sample_hz=2.5)
+        except Exception:
+            pose_blk = None
 
     db_pose_blk: dict[str, Any] | None = None
-    is_db_move = any(k in ex_id.lower() or k in ex_name.lower() for k in ("dumbbell", "db ", "lateral-raise", "curl", "rear-delt"))
-    if bar_res is None and pose_blk is None and is_db_move:
+    is_db_move = any(k in ex_hay for k in ("dumbbell", "db ", "lateral-raise", "curl", "rear-delt"))
+    if bar_res is None and situp_blk is None and pose_blk is None and is_db_move:
         try:
             db_sets = bt.detect_pose_rep_sets(video_path, min_reps=2.0)
             if db_sets:
@@ -479,6 +518,9 @@ def audit_single_clip(
     if bar_res and float(bar_res.get("repCount") or 0.0) >= 2.5:
         chosen = bar_res
         detector = "bar_marker" if bar_res.get("markerUsed") else f"flow:{station}"
+    elif situp_blk:
+        chosen = situp_blk
+        detector = "pose_situp:sh_y"
     elif pose_blk:
         chosen = pose_blk
         detector = f"pose_v2:{pose_blk.get('posture', 'dynamic')}"
@@ -494,7 +536,7 @@ def audit_single_clip(
             "boundaryFlags": [],
             "warnings": [],
             "detector": "none",
-            "reason": "No lifting rep cycles or stationary brace detected (likely walk-by, sitting idle, or OptiPlex).",
+            "reason": "No lifting reps or hold detected (likely walk-by or idle setup).",
         }
 
     if is_hold:
@@ -513,10 +555,43 @@ def audit_single_clip(
     e_sec = float(chosen["endSec"])
     lead_dead = round(max(0.0, s_sec), 2)
     tail_dead = round(max(0.0, dur_s - e_sec), 2)
-    reps = float(chosen.get("repCount") or 0.0)
+    raw_reps = float(chosen.get("repCount") or 0.0)
+    reps: int | float = int(round(raw_reps)) if abs(raw_reps - round(raw_reps)) < 1e-6 else round(raw_reps, 1)
     sug_start = round(s_sec, 2)
     sug_end = round(e_sec, 2)
     sug_dur = round(max(0.0, e_sec - s_sec), 2)
+
+    started_mid_rep = bool(chosen.get("startedMidRep")) if chosen is situp_blk else False
+    ended_mid_rep = bool(chosen.get("endedMidRep")) if chosen is situp_blk else False
+
+    unilateral_mode: str | None = None
+    reps_per_leg: int | float | None = None
+    leg_reps: list[int] | None = None
+    foot_switch_sec: float | None = None
+    if unilat and not is_hold:
+        split_info = chosen.get("unilateralSplit") if chosen is bar_res else None
+        if isinstance(split_info, dict) and split_info.get("detected"):
+            unilateral_mode = "both_legs"
+            leg_reps = [int(split_info["leg1Reps"]), int(split_info["leg2Reps"])]
+            reps_per_leg = split_info["perLegReps"]
+            foot_switch_sec = float(split_info["splitSec"])
+        elif logged_reps is not None and float(logged_reps) > 0:
+            lr = float(logged_reps)
+            if abs(float(reps) - lr) <= max(2.0, 0.30 * lr):
+                unilateral_mode = "single_leg"
+                reps_per_leg = reps
+            else:
+                unilateral_mode = "both_legs"
+                half_r = float(reps) * 0.5
+                reps_per_leg = int(round(half_r)) if abs(half_r - round(half_r)) < 1e-6 else round(half_r, 1)
+        else:
+            if float(reps) >= 14.0:
+                unilateral_mode = "both_legs"
+                half_r = float(reps) * 0.5
+                reps_per_leg = int(round(half_r)) if abs(half_r - round(half_r)) < 1e-6 else round(half_r, 1)
+            else:
+                unilateral_mode = "single_leg"
+                reps_per_leg = reps
 
     base_status = "OK"
     reason = "Clean lift window"
@@ -524,27 +599,29 @@ def audit_single_clip(
         base_status = "TRIM_LOOSE"
         reasons: list[str] = []
         if lead_dead >= 4.5:
-            reasons.append(f"{lead_dead:.1f}s dead lead-in")
+            reasons.append(f"{lead_dead:.1f}s idle before lift")
         if tail_dead >= 3.5:
-            reasons.append(f"{tail_dead:.1f}s dead tail")
-        reason = "Loose trim: " + " + ".join(reasons)
+            reasons.append(f"{tail_dead:.1f}s idle after lift")
+        reason = "Extra idle footage: " + " + ".join(reasons)
 
     final_status, boundary_flags, cut_msg = check_cut_short_and_boundaries(
         status=base_status,
         clip_dur_sec=dur_s,
         suggest_start_sec=sug_start,
         suggest_end_sec=sug_end,
-        reps_detected=reps,
+        reps_detected=float(reps),
         logged_reps=logged_reps,
         is_unilateral=unilat,
         is_hold=is_hold,
+        unilateral_mode=unilateral_mode,
+        started_mid_rep=started_mid_rep,
+        ended_mid_rep=ended_mid_rep,
+        mid_rep_checked=(chosen is situp_blk),
     )
     warnings: list[str] = []
     if cut_msg:
         reason = cut_msg
         warnings.append(cut_msg)
-    elif boundary_flags:
-        warnings.append("Motion touches clip boundary (" + ", ".join(boundary_flags) + ")")
 
     return {
         "status": final_status,
@@ -555,6 +632,12 @@ def audit_single_clip(
         "leadDeadSec": lead_dead,
         "tailDeadSec": tail_dead,
         "repsDetected": reps,
+        "unilateralMode": unilateral_mode,
+        "repsPerLeg": reps_per_leg,
+        "legReps": leg_reps,
+        "footSwitchSec": foot_switch_sec,
+        "startedMidRep": started_mid_rep,
+        "endedMidRep": ended_mid_rep,
         "boundaryFlags": boundary_flags,
         "warnings": warnings,
         "detector": detector,

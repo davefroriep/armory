@@ -1224,6 +1224,160 @@ def detect_lift_bounds_in_video(
     return best
 
 
+def detect_situp_pose_from_frames(
+    frames: Sequence[PoseFrame],
+    *,
+    clip_dur_sec: float | None = None,
+    pre_pad_sec: float = 0.4,
+    post_pad_sec: float = 0.4,
+) -> dict[str, Any] | None:
+    """Detect sit-up / torso-flexion rep cycles using `sh_y` + `torso_ang` corroboration and stable `hip_y`."""
+    pres = [pf for pf in frames if pf.present]
+    if len(pres) < 8:
+        return None
+    dur = float(clip_dur_sec) if clip_dur_sec is not None else float(frames[-1].t)
+    times = np.array([pf.t for pf in frames], dtype=np.float64)
+    p_times = np.array([pf.t for pf in pres], dtype=np.float64)
+
+    sh_raw = np.array([pf.sh_y for pf in pres], dtype=np.float64)
+    tang_raw = np.array([pf.torso_ang for pf in pres], dtype=np.float64)
+    sh_sm = _binomial_smooth(np.interp(times, p_times, sh_raw) if len(pres) < len(frames) else sh_raw)
+    tang_sm = _binomial_smooth(np.interp(times, p_times, tang_raw) if len(pres) < len(frames) else tang_raw)
+
+    ext = _zigzag_extrema(sh_sm, times, 0.048, min_half_sec=0.35, max_half_sec=3.0)
+    if len(ext) < 5:
+        return None
+
+    amps = [abs(ext[k][1] - ext[k - 1][1]) for k in range(1, len(ext))]
+    med_amp = float(np.median(amps)) if amps else 0.0
+    adapt_prom = max(0.048, 0.42 * med_amp)
+    if adapt_prom > 0.052:
+        ext2 = _zigzag_extrema(sh_sm, times, adapt_prom, min_half_sec=0.35, max_half_sec=3.0)
+        if len(ext2) >= 5:
+            ext = ext2
+            amps = [abs(ext[k][1] - ext[k - 1][1]) for k in range(1, len(ext))]
+            med_amp = float(np.median(amps)) if amps else 0.0
+
+    # Check seated/anchored hip stability + true torso-angle oscillation over the candidate run
+    i0, i1 = int(ext[0][0]), int(ext[-1][0])
+    rep_pts = [frames[k] for k in range(i0, i1 + 1) if frames[k].present]
+    if len(rep_pts) < 6:
+        return None
+    hip_vals = [p.hip_y for p in rep_pts]
+    hip_span = float(np.percentile(hip_vals, 90) - np.percentile(hip_vals, 10))
+    tang_vals = [p.torso_ang for p in rep_pts]
+    tang_span = float(np.percentile(tang_vals, 90) - np.percentile(tang_vals, 10))
+    cx_std = float(np.std([p.cx for p in rep_pts]))
+    if hip_span > 0.095 or tang_span < 20.0 or cx_std > 0.085:
+        return None
+
+    upright_sh = float(np.median([sh_sm[ex[0]] for ex in ext if ex[2] == "min"]))
+    reclined_sh = float(np.median([sh_sm[ex[0]] for ex in ext if ex[2] == "max"]))
+    sh_span = max(0.04, reclined_sh - upright_sh)
+    upright_tang = float(np.median([tang_sm[ex[0]] for ex in ext if ex[2] == "min"]))
+
+    started_mid = bool(
+        times[ext[0][0]] <= 0.65
+        and ext[0][2] == "max"
+        and (
+            sh_sm[ext[0][0]] >= upright_sh + 0.35 * sh_span
+            or tang_sm[ext[0][0]] >= upright_tang + 18.0
+        )
+    )
+    ended_mid = bool(
+        (dur - times[ext[-1][0]]) <= 0.65
+        and ext[-1][2] == "max"
+        and (
+            sh_sm[ext[-1][0]] >= upright_sh + 0.35 * sh_span
+            or tang_sm[ext[-1][0]] >= upright_tang + 18.0
+        )
+    )
+
+    # Trim weak edge blips unless that edge is a genuine mid-rep boundary cut
+    while len(ext) >= 6 and not started_mid and abs(ext[1][1] - ext[0][1]) < 0.45 * med_amp:
+        ext = ext[1:]
+    while len(ext) >= 6 and not ended_mid and abs(ext[-1][1] - ext[-2][1]) < 0.45 * med_amp:
+        ext = ext[:-1]
+
+    if len(ext) < 5:
+        return None
+    half_count = (len(ext) - 1) + (1 if started_mid else 0) + (1 if ended_mid else 0)
+    rep_count = int(half_count // 2)
+    if rep_count < 2:
+        return None
+
+    t_first = float(times[ext[0][0]])
+    t_last = float(times[ext[-1][0]])
+    start_s = 0.0 if started_mid else max(0.0, round(t_first - pre_pad_sec, 2))
+    end_s = round(dur, 2) if ended_mid else min(round(dur, 2), round(t_last + post_pad_sec, 2))
+    if end_s <= start_s:
+        return None
+
+    return {
+        "startSec": start_s,
+        "endSec": end_s,
+        "durationSec": round(end_s - start_s, 2),
+        "clipDurSec": round(dur, 2),
+        "coreStartSec": round(t_first, 2),
+        "coreEndSec": round(t_last, 2),
+        "posture": "situp",
+        "channel": "sh_y",
+        "repCount": rep_count,
+        "startedMidRep": started_mid,
+        "endedMidRep": ended_mid,
+    }
+
+
+def detect_situp_pose_bounds(
+    video_path: str | Path,
+    *,
+    sample_hz: float = 5.0,
+    imgsz: int = 480,
+    pre_pad_sec: float = 0.4,
+    post_pad_sec: float = 0.4,
+    model_path: str | Path | None = None,
+) -> dict[str, Any] | None:
+    """Detect sit-up / leg-machine crunch rep cycles and trim bounds inside an MP4 clip."""
+    p = Path(video_path)
+    if not p.is_file():
+        return None
+    cap = cv2.VideoCapture(str(p))
+    if not cap.isOpened():
+        return None
+    try:
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+        if fps <= 1.0 or fps > 120.0:
+            fps = 25.0
+        nfr = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        dur = (nfr / fps) if (fps > 0 and nfr > 0) else 0.0
+        step = max(1, int(round(fps / max(1.0, sample_hz))))
+        frames_t: list[tuple[float, np.ndarray]] = []
+        fi = 0
+        while True:
+            ok = cap.grab()
+            if not ok:
+                break
+            if fi % step == 0:
+                ok2, fr = cap.retrieve()
+                if ok2 and fr is not None:
+                    frames_t.append((fi / fps, fr))
+            fi += 1
+        if dur <= 0.0 and fi > 0:
+            dur = fi / fps
+    finally:
+        cap.release()
+
+    if len(frames_t) < 8:
+        return None
+    pose_frames = extract_pose_frames(frames_t, imgsz=imgsz, model_path=model_path)
+    return detect_situp_pose_from_frames(
+        pose_frames,
+        clip_dur_sec=dur,
+        pre_pad_sec=pre_pad_sec,
+        post_pad_sec=post_pad_sec,
+    )
+
+
 def decode_tape_window_frames(
     segs: Sequence[Any],
     cam_cfg: Any,

@@ -85,21 +85,22 @@ def _get_pose_veto_model() -> tuple[Any | None, str]:
     return _POSE_VETO_CACHE["model"], str(_POSE_VETO_CACHE["device"])
 
 
-def _is_overhead_pullup_veto(
+def _inspect_smith_pose_and_tail(
     video_path: Path,
-    t0_sec: float,
-    t1_sec: float,
+    ext_list: list[tuple[int, float, str]],
+    times: np.ndarray,
     *,
+    window_start_sec: float = 0.0,
     wrist_y_ceil: float = 0.22,
     min_overhead_frac: float = 0.45,
-) -> bool:
-    """Return True if YOLO Pose shows hands gripping overhead above the Smith rail (e.g. Pull-Ups)."""
+) -> tuple[bool, list[tuple[int, float, str]]]:
+    """Single-pass Smith pose veto: reject overhead pull-ups and trim post-set bar-duck/hands-off cycles."""
     model, dev = _get_pose_veto_model()
-    if model is None:
-        return False
+    if model is None or not ext_list:
+        return False, ext_list
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
-        return False
+        return False, ext_list
     try:
         fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
         if fps <= 1.0 or fps > 120.0:
@@ -107,19 +108,30 @@ def _is_overhead_pullup_veto(
         fh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
         fw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
         if fh < 64 or fw < 64:
-            return False
-        s_lo = max(0.0, t0_sec + 1.0)
-        s_hi = max(s_lo + 0.5, t1_sec - 1.0)
-        sample_ts = np.linspace(s_lo, s_hi, 12)
-        wy_vals: list[float] = []
-        for t_s in sample_ts:
+            return False, ext_list
+
+        t_first = float(window_start_sec) + float(times[ext_list[0][0]])
+        t_last = float(window_start_sec) + float(times[ext_list[-1][0]])
+        s_lo = max(0.0, t_first + 1.0)
+        s_hi = max(s_lo + 0.5, t_last - 1.0)
+        core_ts = np.linspace(s_lo, s_hi, 12).tolist()
+
+        tail_ts: list[float] = []
+        tail_anchor_t = 0.0
+        if len(ext_list) >= 8:
+            tail_anchor_idx = ext_list[-3][0] if (len(ext_list) % 2 == 1) else ext_list[-2][0]
+            tail_anchor_t = float(window_start_sec) + float(times[tail_anchor_idx])
+            if t_last > tail_anchor_t + 0.35:
+                tail_ts = np.linspace(tail_anchor_t + 0.25, t_last - 0.05, 10).tolist()
+
+        def _extract_person_pose(t_s: float) -> tuple[float | None, float | None]:
             cap.set(cv2.CAP_PROP_POS_FRAMES, int(round(float(t_s) * fps)))
             ok, fr = cap.read()
             if not ok or fr is None:
-                continue
+                return None, None
             res = model.predict(fr, device=dev, verbose=False)[0]
             if res.keypoints is None or len(res.keypoints.xy) == 0:
-                continue
+                return None, None
             kxy = res.keypoints.xy.cpu().numpy()
             kcf = res.keypoints.conf.cpu().numpy() if res.keypoints.conf is not None else np.ones(kxy.shape[:2])
             boxes = res.boxes.xyxy.cpu().numpy() if res.boxes is not None else None
@@ -140,20 +152,80 @@ def _is_overhead_pullup_veto(
                     best_area = area
                     best_i = idx
             if best_i < 0:
-                continue
+                return None, None
             kp = kxy[best_i]
             cf = kcf[best_i]
             ys = [float(kp[j][1]) / fh for j in (9, 10) if float(cf[j]) > 0.25 and float(kp[j][1]) > 0.0]
-            if ys:
-                wy_vals.append(float(np.mean(ys)))
-        if len(wy_vals) < 4:
-            return False
-        overhead_frac = sum(1 for y in wy_vals if y < wrist_y_ceil) / float(len(wy_vals))
-        return overhead_frac >= min_overhead_frac
+            wy_mean = float(np.mean(ys)) if ys else None
+
+            sh_ys = [float(kp[j][1]) / fh for j in (5, 6) if float(cf[j]) > 0.25 and float(kp[j][1]) > 1.0]
+            hp_ys = [float(kp[j][1]) / fh for j in (11, 12) if float(cf[j]) > 0.25 and float(kp[j][1]) > 1.0]
+            w2s: float | None = None
+            if ys and sh_ys and hp_ys:
+                sh_y = float(np.mean(sh_ys))
+                hp_y = float(np.mean(hp_ys))
+                torso_len = abs(hp_y - sh_y)
+                if torso_len >= 0.06:
+                    w2s = (float(np.mean(ys)) - sh_y) / torso_len
+            return wy_mean, w2s
+
+        wy_vals: list[float] = []
+        core_w2s: list[float] = []
+        for t_s in core_ts:
+            wy, w2s = _extract_person_pose(t_s)
+            if wy is not None:
+                wy_vals.append(wy)
+            if w2s is not None and float(t_s) <= (tail_anchor_t if tail_ts else t_last):
+                core_w2s.append(w2s)
+
+        if len(wy_vals) >= 4:
+            overhead_frac = sum(1 for y in wy_vals if y < wrist_y_ceil) / float(len(wy_vals))
+            if overhead_frac >= min_overhead_frac:
+                return True, ext_list
+
+        out_ext = list(ext_list)
+        if tail_ts and len(core_w2s) >= 3 and len(out_ext) >= 8:
+            med_w2s = float(np.median(core_w2s))
+            tail_w2s: list[float] = []
+            for t_s in tail_ts:
+                _, w2s = _extract_person_pose(t_s)
+                if w2s is not None:
+                    tail_w2s.append(w2s)
+            if tail_w2s:
+                duck_hits = sum(1 for w in tail_w2s if w <= med_w2s - 0.22)
+                release_hits = sum(1 for w in tail_w2s if w >= med_w2s + 0.35)
+                if duck_hits >= 2 or release_hits >= 2:
+                    if len(out_ext) % 2 == 1:
+                        out_ext = out_ext[:-2]
+                    else:
+                        out_ext = out_ext[:-1]
+        return False, out_ext
     except Exception:
-        return False
+        return False, ext_list
     finally:
         cap.release()
+
+
+def _is_overhead_pullup_veto(
+    video_path: Path,
+    t0_sec: float,
+    t1_sec: float,
+    *,
+    wrist_y_ceil: float = 0.22,
+    min_overhead_frac: float = 0.45,
+) -> bool:
+    """Return True if YOLO Pose shows hands gripping overhead above the Smith rail (e.g. Pull-Ups)."""
+    dummy_times = np.array([max(0.0, t0_sec), max(0.5, t1_sec)], dtype=np.float64)
+    dummy_ext = [(0, 0.0, "min"), (1, 1.0, "max")]
+    vetoed, _ = _inspect_smith_pose_and_tail(
+        video_path,
+        dummy_ext,
+        dummy_times,
+        window_start_sec=0.0,
+        wrist_y_ceil=wrist_y_ceil,
+        min_overhead_frac=min_overhead_frac,
+    )
+    return vetoed
 
 
 def _detect_marker_candidates(bgr_roi: np.ndarray) -> list[tuple[float, float, int]]:
@@ -301,6 +373,94 @@ def _boxcar_smooth(vals: np.ndarray, win: int = 5) -> np.ndarray:
     pad_r = win - 1 - pad_l
     padded = np.pad(vals, (pad_l, pad_r), mode="edge")
     return np.convolve(padded, k, mode="valid")
+
+
+def _prune_edge_and_phantom_extrema(
+    ext: list[tuple[int, float, str]],
+    y_smooth: np.ndarray,
+    times: np.ndarray,
+) -> list[tuple[int, float, str]]:
+    """Trim phantom rolling-median edge strokes and weak unrack/rerack half-cycles."""
+    out = list(ext)
+    if len(out) < 6 or len(y_smooth) == 0:
+        return out
+
+    raw_amps = [abs(float(y_smooth[out[k][0]]) - float(y_smooth[out[k - 1][0]])) for k in range(1, len(out))]
+    det_amps = [abs(float(out[k][1]) - float(out[k - 1][1])) for k in range(1, len(out))]
+    med_raw = float(np.median(raw_amps)) if raw_amps else 0.0
+    med_det = float(np.median(det_amps)) if det_amps else 0.0
+
+    def _is_weak_edge(idx_a: int, v_a: float, idx_b: int, v_b: float) -> bool:
+        d_raw = float(y_smooth[idx_b]) - float(y_smooth[idx_a])
+        d_det = float(v_b) - float(v_a)
+        if med_raw > 0.0:
+            if abs(d_raw) < 0.35 * med_raw:
+                return True
+            if d_raw * d_det < 0.0 and abs(d_raw) < 0.65 * med_raw:
+                return True
+        if med_det > 0.0 and abs(d_det) < 0.50 * med_det:
+            return True
+        return False
+
+    while len(out) >= 6 and _is_weak_edge(out[0][0], out[0][1], out[1][0], out[1][1]):
+        out = out[1:]
+    while len(out) >= 6 and _is_weak_edge(out[-2][0], out[-2][1], out[-1][0], out[-1][1]):
+        out = out[:-1]
+    return out
+
+
+def detect_unilateral_split(
+    ext_list: list[tuple[int, float, str]],
+    times: np.ndarray,
+) -> dict[str, Any] | None:
+    """Detect a mid-set unilateral foot-switch pause inside a combined rep chain."""
+    if len(ext_list) < 13 or len(times) == 0:
+        return None
+    dts = [float(times[ext_list[k][0]] - times[ext_list[k - 1][0]]) for k in range(1, len(ext_list))]
+    if len(dts) < 6:
+        return None
+    med_dt = float(np.median(dts))
+    pause_thr = max(2.6, 2.2 * med_dt)
+
+    lo_k = max(4, int(math.floor(0.25 * len(ext_list))))
+    hi_k = min(len(ext_list) - 4, int(math.ceil(0.75 * len(ext_list))))
+    if hi_k < lo_k:
+        return None
+
+    best_k = -1
+    best_dt = 0.0
+    for k in range(lo_k, hi_k + 1):
+        dt_k = float(times[ext_list[k][0]] - times[ext_list[k - 1][0]])
+        if dt_k >= pause_thr and dt_k > best_dt:
+            best_dt = dt_k
+            best_k = k
+    if best_k < 0:
+        return None
+
+    if ext_list[best_k][2] == "min":
+        split_idx = best_k
+    elif ext_list[best_k - 1][2] == "min":
+        split_idx = best_k - 1
+    else:
+        split_idx = best_k
+
+    leg1 = split_idx // 2
+    leg2 = (len(ext_list) - 1 - split_idx) // 2
+    if leg1 < 3 or leg2 < 3:
+        return None
+    if abs(leg1 - leg2) > max(3, int(round(0.35 * max(leg1, leg2)))):
+        return None
+
+    per_leg: int | float = leg1 if leg1 == leg2 else round(0.5 * (leg1 + leg2), 1)
+    return {
+        "detected": True,
+        "splitSec": round(float(times[ext_list[split_idx][0]]), 2),
+        "pauseSec": round(best_dt, 2),
+        "leg1Reps": int(leg1),
+        "leg2Reps": int(leg2),
+        "perLegReps": per_leg,
+        "totalReps": int(leg1 + leg2),
+    }
 
 
 def _zigzag_all_runs_1d(
@@ -785,7 +945,7 @@ def extract_equipment_track(
         and max_gap_fr <= max(10, int(round(1.5 * fps)))
     )
 
-    def _run_track_ext(use_marker: bool) -> tuple[list[tuple[int, float, str]], float, np.ndarray, np.ndarray | None, np.ndarray | None]:
+    def _run_track_ext(use_marker: bool) -> tuple[list[tuple[int, float, str]], float, np.ndarray, np.ndarray, np.ndarray | None, np.ndarray | None]:
         if use_marker:
             pres_i = np.array([i for i, pt in enumerate(marker_pts) if pt is not None], dtype=np.float64)
             mx_arr = np.interp(np.arange(n, dtype=np.float64), pres_i, np.array([marker_pts[int(i)][0] for i in pres_i]))
@@ -803,36 +963,48 @@ def extract_equipment_track(
             y_smooth = _boxcar_smooth(y_cum, win=5)
             y_det = y_smooth - _rolling_median(y_smooth, int(round(fps * 3.0)))
             min_proms = (10.0, 7.0)
-            min_stroke_px = 18.0 if "cable" in station else 13.5
+            min_stroke_px = 18.0 if "cable" in station else (10.5 if station == "smith_bar" else 13.5)
 
         best_ext: list[tuple[int, float, str]] = []
         best_cov = -1.0
         best_stroke = 0.0
         for prom in min_proms:
             cand = _zigzag_extrema_1d(y_det, times_arr, min_prom=prom)
-            if len(cand) < 6 or (len(cand) - 1) * 0.5 < min_reps:
+            if len(cand) < 6 or ((len(cand) - 1) // 2) < int(math.floor(min_reps)):
                 continue
             amps = [abs(cand[k][1] - cand[k - 1][1]) for k in range(1, len(cand))]
             cand_stroke = float(np.median(amps)) if amps else 0.0
             if cand_stroke < min_stroke_px:
                 continue
+            adapt_prom = max(prom, 0.48 * cand_stroke)
+            if adapt_prom > prom + 0.5:
+                cand_adapt = _zigzag_extrema_1d(y_det, times_arr, min_prom=adapt_prom)
+                if len(cand_adapt) >= 6:
+                    a_amps = [abs(cand_adapt[k][1] - cand_adapt[k - 1][1]) for k in range(1, len(cand_adapt))]
+                    a_stroke = float(np.median(a_amps)) if a_amps else 0.0
+                    if a_stroke >= min_stroke_px:
+                        cand = cand_adapt
+                        cand_stroke = a_stroke
+            cand = _prune_edge_and_phantom_extrema(cand, y_smooth, times_arr)
+            if len(cand) < 6 or ((len(cand) - 1) // 2) < int(math.floor(min_reps)):
+                continue
             span_t = float(times_arr[cand[-1][0]] - times_arr[cand[0][0]])
-            cov = (len(cand) - 1) * span_t
-            if cov > best_cov:
+            cov = span_t + 0.25 * float(len(cand) - 1)
+            if cov > best_cov + 0.5:
                 best_cov = cov
                 best_ext = cand
                 best_stroke = cand_stroke
-        return best_ext, best_stroke, y_det, mx_arr, my_arr
+        return best_ext, best_stroke, y_det, y_smooth, mx_arr, my_arr
 
     marker_used = has_marker_track
-    ext, stroke_px, y_detrend, mx, my = _run_track_ext(marker_used)
+    ext, stroke_px, y_detrend, y_smooth_sel, mx, my = _run_track_ext(marker_used)
     if marker_used and not ext:
         # Fall back to bare-steel Farneback flow if marker was partially occluded
         marker_used = False
-        ext, stroke_px, y_detrend, mx, my = _run_track_ext(False)
+        ext, stroke_px, y_detrend, y_smooth_sel, mx, my = _run_track_ext(False)
 
-    rep_count = max(0.0, (len(ext) - 1) * 0.5)
-    if rep_count < min_reps or len(ext) < 6 or stroke_px <= 0.0:
+    rep_count = float((len(ext) - 1) // 2)
+    if (len(ext) - 1) * 0.5 < min_reps or len(ext) < 6 or stroke_px <= 0.0:
         return None
 
     first_rep_idx = int(ext[0][0])
@@ -1021,8 +1193,21 @@ def detect_bar_lift_bounds(
     ext_list = max(segs, key=lambda s: (len(s), float(times[s[-1][0]] - times[s[0][0]])))
     if len(ext_list) < 6 or (len(ext_list) - 1) * 0.5 < min_reps:
         return None
+
+    move_last_rep_idx = int(ext_list[-1][0])
+    if use_pose_veto and station == "smith_bar":
+        vetoed, ext_list = _inspect_smith_pose_and_tail(
+            Path(video_path),
+            ext_list,
+            times,
+            window_start_sec=float(window_start_sec),
+        )
+        if vetoed or len(ext_list) < 6:
+            return None
+
     first_rep_idx = int(ext_list[0][0])
     last_rep_idx = int(ext_list[-1][0])
+    tail_scan_idx = max(last_rep_idx, move_last_rep_idx)
 
     # Advance last_rep_idx across active equipment pulses if flow missed trailing floor-touch reps (e.g. Deadlift)
     still_run = max(28, int(round(1.35 * fps)))
@@ -1072,17 +1257,17 @@ def detect_bar_lift_bounds(
     while first_move_idx < first_rep_idx and motion_sig[first_move_idx] <= m_thr * 0.9:
         first_move_idx += 1
 
-    # 2. Snap last bar movement (walk forward until settled rest plateau OR >=1.0s stillness e.g. shifted floor deadlift)
-    last_move_idx = last_rep_idx
-    max_k = min(n - 1, int(round(last_rep_idx + max_lookahead_sec * fps)))
+    # 2. Snap last bar movement (walk forward from tail_scan_idx so post-rep rerack stays inside clip)
+    last_move_idx = tail_scan_idx
+    max_k = min(n - 1, int(round(tail_scan_idx + max_lookahead_sec * fps)))
     streak = 0
     m_streak = 0
     found_post_rest = False
-    for k in range(last_rep_idx, max_k + 1):
+    for k in range(tail_scan_idx, max_k + 1):
         if _is_at_rest(k):
             streak += 1
             if streak >= quiet_run:
-                last_move_idx = max(last_rep_idx, k - quiet_run)
+                last_move_idx = max(tail_scan_idx, k - quiet_run)
                 found_post_rest = True
                 break
         else:
@@ -1090,7 +1275,7 @@ def detect_bar_lift_bounds(
         if motion_sig[k] <= m_thr * 1.1:
             m_streak += 1
             if m_streak >= still_run:
-                last_move_idx = max(last_rep_idx, k - still_run)
+                last_move_idx = max(tail_scan_idx, k - still_run)
                 found_post_rest = True
                 break
         else:
@@ -1098,19 +1283,19 @@ def detect_bar_lift_bounds(
 
     if not found_post_rest:
         streak_m = 0
-        for k in range(last_rep_idx, max_k + 1):
+        for k in range(tail_scan_idx, max_k + 1):
             if motion_sig[k] <= m_thr * 1.25:
                 streak_m += 1
                 if streak_m >= quiet_run:
-                    last_move_idx = max(last_rep_idx, k - quiet_run)
+                    last_move_idx = max(tail_scan_idx, k - quiet_run)
                     found_post_rest = True
                     break
             else:
                 streak_m = 0
         if not found_post_rest:
-            last_move_idx = min(n - 1, last_rep_idx + int(round(1.5 * fps)))
+            last_move_idx = min(n - 1, tail_scan_idx + int(round(1.5 * fps)))
 
-    while last_move_idx > last_rep_idx and motion_sig[last_move_idx] <= m_thr * 0.9:
+    while last_move_idx > tail_scan_idx and motion_sig[last_move_idx] <= m_thr * 0.9:
         last_move_idx -= 1
 
     first_move_s = float(times[first_move_idx])
@@ -1118,11 +1303,19 @@ def detect_bar_lift_bounds(
     start_s = max(0.0, round(first_move_s - pre_pad_sec, 3))
     end_s = min(dur, round(last_move_s + post_pad_sec, 3))
 
-    if use_pose_veto and station == "smith_bar":
-        abs_t0 = float(window_start_sec) + float(times[first_rep_idx])
-        abs_t1 = float(window_start_sec) + float(times[last_rep_idx])
-        if _is_overhead_pullup_veto(Path(video_path), abs_t0, abs_t1):
-            return None
+    # If a pre-rep setup pause split off the initial rest anchor (e.g. Deadlift pull from floor),
+    # prepend `first_move_idx` when a real half-stroke happened between `first_move_idx` and `first_rep_idx`.
+    y_det_arr = trk["yDetrend"]
+    if (
+        len(ext_list) % 2 == 0
+        and (first_rep_idx - first_move_idx) >= max(6, int(round(0.35 * fps)))
+        and abs(float(y_det_arr[first_rep_idx]) - float(y_det_arr[first_move_idx])) >= 0.45 * float(trk["strokePx"])
+    ):
+        first_kind = "max" if ext_list[0][2] == "min" else "min"
+        ext_list = [(first_move_idx, float(y_det_arr[first_move_idx]), first_kind)] + ext_list
+
+    full_reps = int((len(ext_list) - 1) // 2)
+    unilateral_split = detect_unilateral_split(ext_list, times)
 
     return {
         "startSec": start_s,
@@ -1133,7 +1326,8 @@ def detect_bar_lift_bounds(
         "lastMoveSec": round(last_move_s, 3),
         "repStartSec": round(float(times[first_rep_idx]), 3),
         "repEndSec": round(float(times[last_rep_idx]), 3),
-        "repCount": round((len(ext_list) - 1) * 0.5, 1),
+        "repCount": full_reps,
+        "unilateralSplit": unilateral_split,
         "strokePx": trk["strokePx"],
         "hasRestSig": has_rest_sig,
         "foundPreRest": found_pre_rest,
@@ -1210,7 +1404,7 @@ def _scan_stage_a_candidates(
             y_smooth = _boxcar_smooth(y_cum, win=smooth_win)
             y_detrend = y_smooth - _rolling_median(y_smooth, max(5, int(round(fps * 3.0))))
             min_proms = (10.0, 7.0)
-            min_stroke_px = 18.0 if "cable" in station else 13.5
+            min_stroke_px = 18.0 if "cable" in station else (10.5 if station == "smith_bar" else 13.5)
 
         vel_raw = (np.abs(np.gradient(y_smooth)) if use_marker else (np.abs(np.asarray(vy_list, dtype=np.float64)) * scale_to_80)) * fps_norm
         vel_smooth = _boxcar_smooth(vel_raw, win=max(3, int(round(0.4 * fps)) | 1))
@@ -1243,23 +1437,33 @@ def _scan_stage_a_candidates(
         cands_out: list[tuple[float, float, float, float, float]] = []
         for prom in min_proms:
             for base_run in _zigzag_all_runs_1d(y_detrend, times_arr, min_prom=prom):
-                for run in _split_run_on_flat_gaps(base_run):
-                    if len(run) < 6:
-                        continue
-                    reps = (len(run) - 1) * 0.5
-                    if reps < min_reps:
-                        continue
-                    t0 = float(times_arr[run[0][0]])
-                    t1 = float(times_arr[run[-1][0]])
-                    span_t = t1 - t0
-                    if span_t < 3.5:
-                        continue
-                    amps = [abs(run[k][1] - run[k - 1][1]) for k in range(1, len(run))]
-                    med_stroke = float(np.median(amps)) if amps else 0.0
-                    if med_stroke < min_stroke_px:
-                        continue
-                    score = (len(run) - 1) * span_t
-                    cands_out.append((t0, t1, reps, med_stroke, score))
+                amps_b = [abs(base_run[k][1] - base_run[k - 1][1]) for k in range(1, len(base_run))]
+                med_b = float(np.median(amps_b)) if amps_b else 0.0
+                adapt_p = max(prom, 0.48 * med_b)
+                runs_to_check = (
+                    _zigzag_all_runs_1d(y_detrend, times_arr, min_prom=adapt_p)
+                    if adapt_p > prom + 0.5
+                    else [base_run]
+                )
+                for arun in runs_to_check:
+                    for run in _split_run_on_flat_gaps(arun):
+                        run = _prune_edge_and_phantom_extrema(run, y_smooth, times_arr)
+                        if len(run) < 6:
+                            continue
+                        reps = float((len(run) - 1) // 2)
+                        if (len(run) - 1) * 0.5 < min_reps:
+                            continue
+                        t0 = float(times_arr[run[0][0]])
+                        t1 = float(times_arr[run[-1][0]])
+                        span_t = t1 - t0
+                        if span_t < 3.5:
+                            continue
+                        amps = [abs(run[k][1] - run[k - 1][1]) for k in range(1, len(run))]
+                        med_stroke = float(np.median(amps)) if amps else 0.0
+                        if med_stroke < min_stroke_px:
+                            continue
+                        score = span_t + 0.25 * float(len(run) - 1)
+                        cands_out.append((t0, t1, reps, med_stroke, score))
         return y_detrend, cands_out
 
     y_detrend, raw_cands = _eval_stage_a_signal(marker_used)
@@ -1881,6 +2085,8 @@ def detect_station_sets_for_video(
     window_dur_sec: float | None = None,
     min_reps: float = 2.5,
     use_nvdec: bool = True,
+    pre_pad_sec: float = 0.25,
+    post_pad_sec: float = 0.25,
 ) -> list[dict[str, Any]]:
     """Unified Smart Set Detector dispatching to bar/stack flow or YOLO-Pose primary + DB-stand marker/fallback."""
     p = Path(video_path)
@@ -1935,6 +2141,8 @@ def detect_station_sets_for_video(
         p,
         station=st,
         roi_norm=roi_norm,
+        pre_pad_sec=pre_pad_sec,
+        post_pad_sec=post_pad_sec,
         min_reps=min_reps,
         use_nvdec=use_nvdec,
         window_start_sec=window_start_sec,

@@ -14307,6 +14307,173 @@ class TestAutoClipPrecisionAndAudit(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_bar_tracker_adaptive_prom_phantom_prune_and_unilateral_split(self) -> None:
+        from server.armory_cam import bar_tracker as bt
+
+        # 1. Phantom rolling-median start edge pruned using non-detrended y_smooth
+        times = np.arange(0.0, 20.0, 0.25, dtype=np.float64)
+        y_smooth = np.zeros_like(times)
+        # Real 5-rep oscillation from t=3.0..15.0s
+        for idx, t in enumerate(times):
+            if 3.0 <= t <= 15.0:
+                y_smooth[idx] = 20.0 * (0.5 - 0.5 * np.cos(2.0 * np.pi * (t - 3.0) / 2.4))
+        ext_with_phantom = [
+            (0, -15.0, "max"),   # phantom rolling-median drop at t=0 where y_smooth=0
+            (12, -10.0, "min"),  # t=3.0s
+            (17, 15.0, "max"),
+            (22, -10.0, "min"),
+            (26, 15.0, "max"),
+            (31, -10.0, "min"),
+            (36, 15.0, "max"),
+            (41, -10.0, "min"),
+            (46, 15.0, "max"),
+            (50, -10.0, "min"),
+            (55, 15.0, "max"),
+            (60, -10.0, "min"),
+        ]
+        # Force smooth signal values at extrema indices to match real 5-rep peaks/troughs
+        for k, (idx, _, kind) in enumerate(ext_with_phantom):
+            if k == 0:
+                y_smooth[idx] = 0.0
+            elif kind == "min":
+                y_smooth[idx] = 0.0
+            else:
+                y_smooth[idx] = 20.0
+        pruned = bt._prune_edge_and_phantom_extrema(ext_with_phantom, y_smooth, times)
+        self.assertEqual(len(pruned), 11)
+        self.assertEqual((len(pruned) - 1) // 2, 5)
+
+        # 2. Unilateral split detection: 8/8 with 3.5s mid-set pause -> detected, single-leg 8 reps -> None
+        uni_times = np.arange(0.0, 40.0, 0.2, dtype=np.float64)
+        uni_ext: list[tuple[int, float, str]] = []
+        t_cur = 1.0
+        for rep in range(8):
+            uni_ext.append((int(round(t_cur / 0.2)), -10.0, "min"))
+            uni_ext.append((int(round((t_cur + 0.7) / 0.2)), 12.0, "max"))
+            t_cur += 1.4
+        uni_ext.append((int(round(t_cur / 0.2)), -10.0, "min"))
+        # Foot switch pause of 3.6s
+        t_cur += 3.6
+        for rep in range(8):
+            uni_ext.append((int(round(t_cur / 0.2)), 12.0, "max"))
+            uni_ext.append((int(round((t_cur + 0.7) / 0.2)), -10.0, "min"))
+            t_cur += 1.4
+        sp = bt.detect_unilateral_split(uni_ext, uni_times)
+        self.assertIsNotNone(sp)
+        self.assertTrue(sp["detected"])
+        self.assertEqual(sp["leg1Reps"], 8)
+        self.assertEqual(sp["leg2Reps"], 8)
+        self.assertEqual(sp["perLegReps"], 8)
+        self.assertEqual(sp["totalReps"], 16)
+
+        # Continuous single-leg 8 reps without pause -> None
+        single_ext = uni_ext[:17]
+        self.assertIsNone(bt.detect_unilateral_split(single_ext, uni_times))
+
+    def test_situp_pose_tracker_full_and_started_mid_rep(self) -> None:
+        import math
+        from server.armory_cam import lift_detector as ld
+
+        def _mk_sit(t: float, sh_y: float, tang: float) -> ld.PoseFrame:
+            return ld.PoseFrame(
+                t=float(t),
+                present=True,
+                cx=0.58,
+                cy=0.50,
+                bw=0.35,
+                bh=0.60,
+                torso_ang=tang,
+                sh_y=sh_y,
+                hip_y=0.48,
+                wrist_y=sh_y,
+                wrist_to_sh_y=0.0,
+                elbow_ang=120.0,
+                knee_ang=120.0,
+                ankle_x=0.55,
+                ankle_y=0.72,
+                torso_len=0.22,
+                hip_ankle_dy=0.24,
+            )
+
+        # 1. 6s idle setup + 6 clean sit-up reps (6..21s) + 3s idle tail
+        frames_full: list[ld.PoseFrame] = []
+        t = 0.0
+        while t <= 24.0:
+            if 6.0 <= t <= 21.0:
+                ph = 0.5 - 0.5 * math.cos(2.0 * math.pi * (t - 6.0) / 2.5)
+                frames_full.append(_mk_sit(t, 0.26 + 0.15 * ph, 10.0 + 50.0 * ph))
+            else:
+                frames_full.append(_mk_sit(t, 0.27, 12.0))
+            t += 0.2
+        res_full = ld.detect_situp_pose_from_frames(frames_full, clip_dur_sec=24.0)
+        self.assertIsNotNone(res_full)
+        self.assertEqual(res_full["repCount"], 6)
+        self.assertFalse(res_full["startedMidRep"])
+        self.assertGreaterEqual(res_full["startSec"], 5.2)
+        self.assertLessEqual(res_full["endSec"], 22.0)
+
+        # 2. Clip starts mid-rep (already reclined at t=0.0s, finishes Rep 1 upright at 0.6s, + 5 more reps)
+        frames_mid: list[ld.PoseFrame] = []
+        t = 0.0
+        while t <= 16.0:
+            if t <= 13.6:
+                ph = 0.5 - 0.5 * math.cos(2.0 * math.pi * (t + 1.0) / 2.5)
+                frames_mid.append(_mk_sit(t, 0.26 + 0.15 * ph, 10.0 + 50.0 * ph))
+            else:
+                frames_mid.append(_mk_sit(t, 0.27, 10.0))
+            t += 0.2
+        res_mid = ld.detect_situp_pose_from_frames(frames_mid, clip_dur_sec=16.0)
+        self.assertIsNotNone(res_mid)
+        self.assertTrue(res_mid["startedMidRep"])
+        self.assertEqual(res_mid["repCount"], 6)
+        self.assertEqual(res_mid["startSec"], 0.0)
+
+    def test_clip_audit_plain_english_and_unilateral_modes(self) -> None:
+        from server.armory_cam import nightly_clip_audit as nca
+
+        # Clean boundary-touching set with matching reps must NOT trigger boundary spam
+        st_ok, bflags, msg = nca.check_cut_short_and_boundaries(
+            status="OK",
+            clip_dur_sec=36.9,
+            suggest_start_sec=0.0,
+            suggest_end_sec=36.9,
+            reps_detected=12,
+            logged_reps=12,
+            is_unilateral=False,
+        )
+        self.assertEqual(st_ok, "OK")
+        self.assertIn("touches_start", bflags)
+        self.assertIsNone(msg)
+
+        # Single-leg unilateral set (11 detected vs 11 logged) stays OK
+        st_single, _, msg_single = nca.check_cut_short_and_boundaries(
+            status="OK",
+            clip_dur_sec=30.0,
+            suggest_start_sec=0.0,
+            suggest_end_sec=29.0,
+            reps_detected=11,
+            logged_reps=11,
+            is_unilateral=True,
+            unilateral_mode="single_leg",
+        )
+        self.assertEqual(st_single, "OK")
+        self.assertIsNone(msg_single)
+
+        # Mid-rep start cut-off produces plain-English CUT_SHORT warning
+        st_cut, _, msg_cut = nca.check_cut_short_and_boundaries(
+            status="OK",
+            clip_dur_sec=26.4,
+            suggest_start_sec=0.0,
+            suggest_end_sec=23.84,
+            reps_detected=9,
+            logged_reps=13,
+            started_mid_rep=True,
+            mid_rep_checked=True,
+        )
+        self.assertEqual(st_cut, "CUT_SHORT")
+        self.assertIn("started mid-set", msg_cut or "")
+        self.assertNotIn("touches_start", msg_cut or "")
+
 
 if __name__ == "__main__":
     unittest.main()

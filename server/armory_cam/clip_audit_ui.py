@@ -330,6 +330,8 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     let defReps = '';
     if (saved && saved.groundTruthReps != null && saved.groundTruthReps !== '') {
       defReps = saved.groundTruthReps;
+    } else if (s.isUnilateral && s.repsPerLeg != null && Number(s.repsPerLeg) > 0) {
+      defReps = Number(s.repsPerLeg);
     } else if (s.repsDetected != null && Number(s.repsDetected) > 0) {
       defReps = Number(s.repsDetected);
     } else if (s.loggedReps != null) {
@@ -702,12 +704,24 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
         const sessRepTxt = s.loggedReps != null
           ? `${wtTxt ? wtTxt + ' × ' : ''}${s.loggedReps}${s.isUnilateral ? '/leg' : ''}`
           : (wtTxt || 'not logged');
-        const autoRepTxt = s.repsDetected != null && Number(s.repsDetected) > 0
-          ? `${Number(s.repsDetected)} reps`
-          : '—';
-        const expectedReps = (s.loggedReps != null && s.isUnilateral) ? Number(s.loggedReps) * 2 : (s.loggedReps != null ? Number(s.loggedReps) : null);
-        const repMismatch = expectedReps != null && s.repsDetected != null && Number(s.repsDetected) > 0 && Math.abs(Number(s.repsDetected) - expectedReps) >= 1.5;
-        const sugTxt = s.suggestStartSec != null ? `${round1(s.suggestStartSec)}s → ${round1(s.suggestEndSec)}s` : '—';
+        let autoRepTxt = '—';
+        if (s.isUnilateral && s.unilateralMode === 'both_legs' && s.repsPerLeg != null && Number(s.repsDetected) > 0) {
+          if (Array.isArray(s.legReps) && s.legReps.length === 2) {
+            autoRepTxt = `${s.legReps[0]}/${s.legReps[1]} (${Number(s.repsDetected)} total)`;
+          } else {
+            autoRepTxt = `${Number(s.repsPerLeg)}/leg (${Number(s.repsDetected)} total)`;
+          }
+        } else if (s.isUnilateral && s.unilateralMode === 'single_leg' && Number(s.repsDetected) > 0) {
+          autoRepTxt = `${Number(s.repsDetected)} reps (1 leg)`;
+        } else if (s.repsDetected != null && Number(s.repsDetected) > 0) {
+          autoRepTxt = `${Number(s.repsDetected)} reps`;
+        }
+        const cmpAuto = (s.isUnilateral && s.repsPerLeg != null)
+          ? Number(s.repsPerLeg)
+          : (s.repsDetected != null ? Number(s.repsDetected) : null);
+        const repMismatch = s.loggedReps != null && cmpAuto != null && cmpAuto > 0 && Math.abs(cmpAuto - Number(s.loggedReps)) >= 1.5;
+        const switchNote = (s.footSwitchSec != null) ? ` · switch @ ${round1(s.footSwitchSec)}s` : '';
+        const sugTxt = s.suggestStartSec != null ? `${round1(s.suggestStartSec)}s → ${round1(s.suggestEndSec)}s${switchNote}` : '—';
         const tapeReady = Boolean(s.hasTape && s.clipStartMs && s.clipEndMs);
         const warnLines = Array.isArray(s.warnings) ? s.warnings : [];
 
@@ -800,7 +814,9 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
             <div class="rep-hint">Review = ground truth (overrides session log)</div>
           </div>
           <div class="rep-ctrl">
-            ${s.repsDetected != null && Number(s.repsDetected) > 0 ? `<button class="btn sm" type="button" data-fill-reps="${esc(Number(s.repsDetected))}">✓ Auto: ${esc(Number(s.repsDetected))}</button>` : ''}
+            ${(s.isUnilateral && s.repsPerLeg != null && Number(s.repsPerLeg) > 0)
+              ? `<button class="btn sm" type="button" data-fill-reps="${esc(Number(s.repsPerLeg))}">✓ Auto: ${esc(Number(s.repsPerLeg))}/leg</button>`
+              : (s.repsDetected != null && Number(s.repsDetected) > 0 ? `<button class="btn sm" type="button" data-fill-reps="${esc(Number(s.repsDetected))}">✓ Auto: ${esc(Number(s.repsDetected))}</button>` : '')}
             ${s.loggedReps != null ? `<button class="btn sm" type="button" data-fill-reps="${esc(Number(s.loggedReps))}">Session: ${esc(Number(s.loggedReps))}</button>` : ''}
             <button class="btn sm" type="button" data-rep-step="-1">−</button>
             <input class="rep-in" type="number" step="0.5" min="0" data-rep-input aria-label="Ground truth reps" value="${esc(cs.groundTruthReps)}">

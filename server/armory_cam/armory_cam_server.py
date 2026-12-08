@@ -78,9 +78,9 @@ except ImportError:
     from bar_tracker import detect_station_sets_for_video
 
 try:
-    from .lift_detector import detect_lift_bounds_in_video
+    from .lift_detector import detect_lift_bounds_in_video, detect_situp_pose_bounds
 except ImportError:
-    from lift_detector import detect_lift_bounds_in_video
+    from lift_detector import detect_lift_bounds_in_video, detect_situp_pose_bounds
 
 try:
     from .house_audio import HouseAudioConfig, HouseAudioManager, encode_mono_pcm_to_wav, validate_sfx_filename
@@ -10064,7 +10064,13 @@ class ArmoryCamService:
                     except Exception:
                         meta_ok = False
                     if meta_ok:
-                        blk = detect_lift_bounds_in_video(probe_scan, sample_hz=2.5)
+                        is_situp = (
+                            "leg machine" in cam_cfg.name.lower()
+                            or any(w in (ex_name or "").lower() for w in ("sit up", "sit-up", "situp", "crunch"))
+                        )
+                        blk = detect_situp_pose_bounds(probe_scan) if is_situp else None
+                        if not blk:
+                            blk = detect_lift_bounds_in_video(probe_scan, sample_hz=2.5)
                         if not blk:
                             return None
                         base_ms = s_ms if own_motion_scan else win_s
@@ -10088,7 +10094,13 @@ class ArmoryCamService:
             if not scan_tmp.is_file():
                 return None
             if m == "pose_v2":
-                blk = detect_lift_bounds_in_video(scan_tmp, sample_hz=2.5)
+                is_situp = (
+                    "leg machine" in cam_cfg.name.lower()
+                    or any(w in (ex_name or "").lower() for w in ("sit up", "sit-up", "situp", "crunch"))
+                )
+                blk = detect_situp_pose_bounds(scan_tmp) if is_situp else None
+                if not blk:
+                    blk = detect_lift_bounds_in_video(scan_tmp, sample_hz=2.5)
                 if not blk:
                     return None
                 s_ms = win_s + int(round(float(blk["startSec"]) * 1000.0))
@@ -10107,7 +10119,8 @@ class ArmoryCamService:
                     else:
                         station = "smith_bar" if "smith" in cam_cfg.name.lower() else "rack_barbell"
 
-            cands = detect_station_sets_for_video(scan_tmp, station, use_nvdec=True)
+            dl_lead = 2.0 if (station == "rack_barbell" and "deadlift" in (ex_name or "").lower()) else 0.25
+            cands = detect_station_sets_for_video(scan_tmp, station, use_nvdec=True, pre_pad_sec=dl_lead)
             min_dur = 8.0 if m == "marker_cable_hold" else 10.0
             valid: list[tuple[int, int]] = []
             for item in cands or []:
@@ -11248,7 +11261,23 @@ class ArmoryCamService:
         rep_count: float | None = None
 
         station = self._map_smart_station(cam_name, equip=equip, ex_name=ex_label)
-        if station:
+        is_situp_trim = (
+            station == "leg_machine"
+            or "leg machine" in cam_name.lower()
+            or any(w in ex_label.lower() for w in ("sit up", "sit-up", "situp", "crunch"))
+        )
+        if is_situp_trim:
+            try:
+                sblk = detect_situp_pose_bounds(target)
+                if sblk and float(sblk.get("endSec", 0.0)) - float(sblk.get("startSec", 0.0)) >= 2.0:
+                    raw_span = (float(sblk["startSec"]), float(sblk["endSec"]))
+                    method = "pose_situp"
+                    if sblk.get("repCount") is not None:
+                        rep_count = float(sblk["repCount"])
+            except Exception as exc:
+                self.log.debug("auto_trim situp detect failed: %s", exc)
+
+        if raw_span is None and station and station != "leg_machine":
             try:
                 cands = detect_station_sets_for_video(target, station, min_reps=1.5, use_nvdec=True)
                 valid_cands = [c for c in (cands or []) if float(c.get("durationSec") or 0.0) >= 2.0]
@@ -11286,7 +11315,8 @@ class ArmoryCamService:
                 "method": "no_bounds",
             }, 200
 
-        s_out = max(0.0, round(raw_span[0] - 1.2, 2))
+        pre_pad = 2.0 if "deadlift" in ex_label.lower() else 1.2
+        s_out = max(0.0, round(raw_span[0] - pre_pad, 2))
         e_out = min(round(dur, 2), round(raw_span[1] + 1.2, 2))
         if e_out - s_out < 1.5 or (dur - (e_out - s_out)) < 1.0:
             return {
