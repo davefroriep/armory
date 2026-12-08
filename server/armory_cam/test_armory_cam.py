@@ -14370,6 +14370,86 @@ class TestAutoClipPrecisionAndAudit(unittest.TestCase):
         single_ext = uni_ext[:17]
         self.assertIsNone(bt.detect_unilateral_split(single_ext, uni_times))
 
+        # 3. Smith head setup trim drops pre-set walk-in/unrack cycles and restores trailing floor return anchor
+        import shutil
+        import subprocess
+        from types import SimpleNamespace
+        from unittest import mock
+
+        tmp_smith = Path(tempfile.mkdtemp(prefix="smith_head_trim_"))
+        try:
+            fps_s, fw_s, fh_s = 25.0, 320, 240
+            n_fr_s = 250  # 10.0s
+            p_vid = tmp_smith / "smith_setup.mp4"
+            ff_bin = bt._resolve_ffmpeg_bin() or "ffmpeg"
+            blank = np.zeros((fh_s, fw_s, 3), dtype=np.uint8)
+            subprocess.run(
+                [
+                    ff_bin, "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{fw_s}x{fh_s}", "-r", f"{fps_s:.2f}", "-i", "-",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-pix_fmt", "yuv420p", str(p_vid),
+                ],
+                input=blank.tobytes() * n_fr_s,
+                check=True,
+            )
+            times_s = np.arange(n_fr_s, dtype=np.float64) / fps_s
+            ext_s = [
+                (15, 0.0, "min"),   # 0.6s walk-in
+                (35, 10.0, "max"),  # 1.4s unrack
+                (75, 0.0, "min"),   # 3.0s settled rep 1
+                (95, 10.0, "max"),
+                (115, 0.0, "min"),
+                (135, 10.0, "max"),
+                (155, 0.0, "min"),
+                (175, 10.0, "max"),
+                (195, 0.0, "min"),
+                (215, 10.0, "max"),  # ends even after head trim (len=8)
+            ]
+
+            def _make_batched_smith_model():
+                class _Tensor:
+                    def __init__(self, arr: np.ndarray) -> None:
+                        self._arr = arr
+                    def __len__(self) -> int:
+                        return len(self._arr)
+                    def cpu(self):
+                        return self
+                    def numpy(self) -> np.ndarray:
+                        return self._arr
+
+                def _predict(frames, **_kw):
+                    # Walk-in/unrack in early frames (first ~6 head frames up to ~2.4s), then centered
+                    out_res = []
+                    for i in range(len(frames)):
+                        is_head_setup = i < 4
+                        cx_px = (0.78 if is_head_setup else 0.56) * fw_s
+                        w_px = (0.20 if is_head_setup else 0.34) * fh_s
+                        kpts = np.zeros((1, 17, 2), dtype=np.float32)
+                        kpts[0, 5] = [cx_px - 12, 0.32 * fh_s]
+                        kpts[0, 6] = [cx_px + 12, 0.32 * fh_s]
+                        kpts[0, 11] = [cx_px - 10, 0.62 * fh_s]
+                        kpts[0, 12] = [cx_px + 10, 0.62 * fh_s]
+                        kpts[0, 9] = [cx_px - 14, w_px]
+                        kpts[0, 10] = [cx_px + 14, w_px]
+                        conf = np.ones((1, 17), dtype=np.float32) * 0.9
+                        box = np.array([[cx_px - 30, 0.25 * fh_s, cx_px + 30, 0.85 * fh_s]], dtype=np.float32)
+                        out_res.append(SimpleNamespace(
+                            keypoints=SimpleNamespace(xy=_Tensor(kpts), conf=_Tensor(conf)),
+                            boxes=SimpleNamespace(xyxy=_Tensor(box)),
+                        ))
+                    return out_res
+
+                return SimpleNamespace(predict=_predict)
+
+            with mock.patch.object(bt, "_get_pose_veto_model", return_value=(_make_batched_smith_model(), "cpu")):
+                vetoed, trimmed_ext, head_settled, _tail_ex = bt._inspect_smith_pose_and_tail(p_vid, ext_s, times_s)
+            self.assertFalse(vetoed)
+            self.assertIsNotNone(head_settled)
+            self.assertEqual(len(trimmed_ext), 8)
+            self.assertGreaterEqual(times_s[trimmed_ext[0][0]], 2.5)
+        finally:
+            shutil.rmtree(tmp_smith, ignore_errors=True)
+
     def test_situp_pose_tracker_full_and_started_mid_rep(self) -> None:
         import math
         from server.armory_cam import lift_detector as ld
@@ -14428,6 +14508,38 @@ class TestAutoClipPrecisionAndAudit(unittest.TestCase):
         self.assertEqual(res_mid["repCount"], 6)
         self.assertEqual(res_mid["startSec"], 0.0)
 
+        # 3. Foreground standing passerby occlusion inside rep window + 2.0s upright sitting plateau -> inlier pass & snaps to ~1.6s
+        frames_occ: list[ld.PoseFrame] = []
+        t = 0.0
+        while t <= 16.0:
+            if t <= 2.0:
+                frames_occ.append(_mk_sit(t, 0.27, 8.0))
+            elif abs(t - 8.2) <= 0.25:
+                # Standing foreground passerby temporarily selected
+                frames_occ.append(
+                    ld.PoseFrame(
+                        t=float(t), present=True, cx=0.80, cy=0.55, bw=0.35, bh=0.88,
+                        torso_ang=3.0, sh_y=0.38, hip_y=0.82, wrist_y=0.45, wrist_to_sh_y=0.2,
+                        elbow_ang=150.0, knee_ang=165.0, ankle_x=0.78, ankle_y=0.92, torso_len=0.44, hip_ankle_dy=0.10,
+                    )
+                )
+            elif 2.0 < t <= 14.5:
+                ph = 0.5 - 0.5 * math.cos(2.0 * math.pi * (t - 2.0) / 2.5)
+                frames_occ.append(_mk_sit(t, 0.26 + 0.15 * ph, 10.0 + 50.0 * ph))
+            else:
+                frames_occ.append(_mk_sit(t, 0.27, 10.0))
+            t += 0.2
+        res_occ = ld.detect_situp_pose_from_frames(frames_occ, clip_dur_sec=16.0)
+        self.assertIsNotNone(res_occ)
+        self.assertGreaterEqual(res_occ["startSec"], 1.3)
+        self.assertLessEqual(res_occ["startSec"], 2.1)
+        self.assertEqual(res_occ["repCount"], 5)
+
+        # prefer_seated=True picks seated bench lifter over taller foreground passerby
+        xyxy = np.array([[50.0, 10.0, 260.0, 450.0], [180.0, 140.0, 360.0, 400.0]], dtype=np.float32)
+        confs = np.array([0.92, 0.85], dtype=np.float32)
+        self.assertEqual(ld._pick_primary_person(xyxy, confs, 480, 480, None, None, prefer_seated=True), 1)
+
     def test_clip_audit_plain_english_and_unilateral_modes(self) -> None:
         from server.armory_cam import nightly_clip_audit as nca
 
@@ -14473,6 +14585,28 @@ class TestAutoClipPrecisionAndAudit(unittest.TestCase):
         self.assertEqual(st_cut, "CUT_SHORT")
         self.assertIn("started mid-set", msg_cut or "")
         self.assertNotIn("touches_start", msg_cut or "")
+
+        # 2-rep end-touching sit-up deficit (10 vs 12) flags CUT_SHORT; 11 vs 13 with start-touch only stays OK
+        st_10, _, _ = nca.check_cut_short_and_boundaries(
+            status="OK",
+            clip_dur_sec=23.24,
+            suggest_start_sec=2.0,
+            suggest_end_sec=23.20,
+            reps_detected=10,
+            logged_reps=12,
+            mid_rep_checked=True,
+        )
+        self.assertEqual(st_10, "CUT_SHORT")
+        st_11, _, _ = nca.check_cut_short_and_boundaries(
+            status="OK",
+            clip_dur_sec=26.64,
+            suggest_start_sec=0.0,
+            suggest_end_sec=26.0,
+            reps_detected=11,
+            logged_reps=13,
+            mid_rep_checked=True,
+        )
+        self.assertEqual(st_11, "OK")
 
     def test_auto_clip_fragment_merge_hard_floor_lookback_soft_trash_and_smart_batch(self) -> None:
         from unittest import mock

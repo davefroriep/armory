@@ -93,14 +93,14 @@ def _inspect_smith_pose_and_tail(
     window_start_sec: float = 0.0,
     wrist_y_ceil: float = 0.22,
     min_overhead_frac: float = 0.45,
-) -> tuple[bool, list[tuple[int, float, str]]]:
-    """Single-pass Smith pose veto: reject overhead pull-ups and trim post-set bar-duck/hands-off cycles."""
+) -> tuple[bool, list[tuple[int, float, str]], float | None, float | None]:
+    """Single-pass batched Smith pose verifier: pull-up veto, pre-set setup trim, and post-set tail trim."""
     model, dev = _get_pose_veto_model()
     if model is None or not ext_list:
-        return False, ext_list
+        return False, ext_list, None, None
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
-        return False, ext_list
+        return False, ext_list, None, None
     try:
         fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
         if fps <= 1.0 or fps > 120.0:
@@ -108,35 +108,83 @@ def _inspect_smith_pose_and_tail(
         fh = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
         fw = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
         if fh < 64 or fw < 64:
-            return False, ext_list
+            return False, ext_list, None, None
+        n_fr = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        dur_abs = (n_fr / fps) if (n_fr > 0 and fps > 0) else (float(window_start_sec) + float(times[-1]) + 1.5)
 
         t_first = float(window_start_sec) + float(times[ext_list[0][0]])
         t_last = float(window_start_sec) + float(times[ext_list[-1][0]])
-        s_lo = max(0.0, t_first + 1.0)
-        s_hi = max(s_lo + 0.5, t_last - 1.0)
-        core_ts = np.linspace(s_lo, s_hi, 12).tolist()
 
         tail_ts: list[float] = []
-        tail_anchor_t = 0.0
+        tail_anchor_t = t_last
         if len(ext_list) >= 8:
             tail_anchor_idx = ext_list[-3][0] if (len(ext_list) % 2 == 1) else ext_list[-2][0]
             tail_anchor_t = float(window_start_sec) + float(times[tail_anchor_idx])
             if t_last > tail_anchor_t + 0.35:
                 tail_ts = np.linspace(tail_anchor_t + 0.25, t_last - 0.05, 10).tolist()
+            tail_ts.extend(t_last + d for d in (0.20, 0.45, 0.70, 0.95, 1.20) if (t_last + d) <= dur_abs)
 
-        def _extract_person_pose(t_s: float) -> tuple[float | None, float | None]:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, int(round(float(t_s) * fps)))
-            ok, fr = cap.read()
-            if not ok or fr is None:
-                return None, None
-            res = model.predict(fr, device=dev, verbose=False)[0]
+        head_ts: list[float] = []
+        if len(ext_list) >= 8:
+            h_lo = max(float(window_start_sec), t_first - 0.8)
+            h_hi = float(window_start_sec) + float(times[ext_list[2][0]]) + 0.8
+            if h_hi > h_lo + 0.2:
+                n_h = min(14, max(4, int(round((h_hi - h_lo) / 0.4)) + 1))
+                head_ts = np.linspace(h_lo, h_hi, n_h).tolist()
+
+        if len(ext_list) >= 8:
+            t_core_lo = max(t_first + 1.0, float(window_start_sec) + float(times[ext_list[2][0]]))
+            t_core_hi = max(t_core_lo + 0.5, tail_anchor_t if tail_ts else (t_last - 1.0))
+            core_ts = np.linspace(t_core_lo, t_core_hi, 10).tolist()
+        else:
+            s_lo = max(0.0, t_first + 1.0)
+            s_hi = max(s_lo + 0.5, t_last - 1.0)
+            core_ts = np.linspace(s_lo, s_hi, 12).tolist()
+
+        def _t_to_fi(t_s: float) -> int:
+            fi_val = max(0, int(round(float(t_s) * fps)))
+            if n_fr > 0:
+                fi_val = min(fi_val, n_fr - 1)
+            return fi_val
+
+        all_ts = head_ts + core_ts + tail_ts
+        req_fis = sorted({_t_to_fi(t_s) for t_s in all_ts})
+        if not req_fis:
+            return False, ext_list, None, None
+        req_set = set(req_fis)
+        max_fi = req_fis[-1]
+
+        decoded_fis: list[int] = []
+        decoded_frames: list[np.ndarray] = []
+        fi = 0
+        while fi <= max_fi:
+            if not cap.grab():
+                break
+            if fi in req_set:
+                ok, fr = cap.retrieve()
+                if ok and fr is not None:
+                    decoded_fis.append(fi)
+                    decoded_frames.append(fr)
+            fi += 1
+        if not decoded_frames:
+            return False, ext_list, None, None
+
+        results = model.predict(decoded_frames, device=dev, verbose=False)
+        if not results:
+            return False, ext_list, None, None
+
+        pose_by_fi: dict[int, tuple[float | None, float | None, float | None]] = {}
+        for idx_f, fr_idx in enumerate(decoded_fis):
+            res = results[idx_f] if idx_f < len(results) else results[0]
             if res.keypoints is None or len(res.keypoints.xy) == 0:
-                return None, None
+                pose_by_fi[fr_idx] = (None, None, None)
+                continue
             kxy = res.keypoints.xy.cpu().numpy()
             kcf = res.keypoints.conf.cpu().numpy() if res.keypoints.conf is not None else np.ones(kxy.shape[:2])
             boxes = res.boxes.xyxy.cpu().numpy() if res.boxes is not None else None
             best_i = -1
             best_area = -1.0
+            best_cx = 0.5
             for idx in range(len(kxy)):
                 cx = (
                     0.5 * float(boxes[idx][0] + boxes[idx][2]) / fw
@@ -151,14 +199,17 @@ def _inspect_smith_pose_and_tail(
                 if 0.22 <= cx <= 0.90 and area > best_area:
                     best_area = area
                     best_i = idx
+                    best_cx = cx
             if best_i < 0:
-                return None, None
+                pose_by_fi[fr_idx] = (None, None, None)
+                continue
             kp = kxy[best_i]
             cf = kcf[best_i]
             ys = [float(kp[j][1]) / fh for j in (9, 10) if float(cf[j]) > 0.25 and float(kp[j][1]) > 0.0]
             wy_mean = float(np.mean(ys)) if ys else None
 
             sh_ys = [float(kp[j][1]) / fh for j in (5, 6) if float(cf[j]) > 0.25 and float(kp[j][1]) > 1.0]
+            sh_xs = [float(kp[j][0]) / fw for j in (5, 6) if float(cf[j]) > 0.25 and float(kp[j][0]) > 1.0]
             hp_ys = [float(kp[j][1]) / fh for j in (11, 12) if float(cf[j]) > 0.25 and float(kp[j][1]) > 1.0]
             w2s: float | None = None
             if ys and sh_ys and hp_ys:
@@ -167,41 +218,117 @@ def _inspect_smith_pose_and_tail(
                 torso_len = abs(hp_y - sh_y)
                 if torso_len >= 0.06:
                     w2s = (float(np.mean(ys)) - sh_y) / torso_len
-            return wy_mean, w2s
+            cx_sh = float(np.mean(sh_xs)) if sh_xs else best_cx
+            pose_by_fi[fr_idx] = (wy_mean, w2s, cx_sh)
+
+        def _nearest_pose(t_s: float) -> tuple[float | None, float | None, float | None]:
+            want_fi = _t_to_fi(t_s)
+            if want_fi in pose_by_fi:
+                return pose_by_fi[want_fi]
+            if not decoded_fis:
+                return None, None, None
+            nearest = min(decoded_fis, key=lambda x: abs(x - want_fi))
+            return pose_by_fi.get(nearest, (None, None, None))
 
         wy_vals: list[float] = []
         core_w2s: list[float] = []
+        core_cxs: list[float] = []
         for t_s in core_ts:
-            wy, w2s = _extract_person_pose(t_s)
+            wy, w2s, cx_sh = _nearest_pose(t_s)
             if wy is not None:
                 wy_vals.append(wy)
-            if w2s is not None and float(t_s) <= (tail_anchor_t if tail_ts else t_last):
+            if w2s is not None:
                 core_w2s.append(w2s)
+            if cx_sh is not None:
+                core_cxs.append(cx_sh)
 
         if len(wy_vals) >= 4:
             overhead_frac = sum(1 for y in wy_vals if y < wrist_y_ceil) / float(len(wy_vals))
             if overhead_frac >= min_overhead_frac:
-                return True, ext_list
+                return True, ext_list, None, None
 
         out_ext = list(ext_list)
-        if tail_ts and len(core_w2s) >= 3 and len(out_ext) >= 8:
-            med_w2s = float(np.median(core_w2s))
-            tail_w2s: list[float] = []
+        head_settled_sec: float | None = None
+        tail_exit_sec: float | None = None
+        if len(core_w2s) < 3 or not core_cxs or len(out_ext) < 8:
+            return False, out_ext, None, None
+
+        med_w2s = float(np.median(core_w2s))
+        med_cx = float(np.median(core_cxs))
+
+        # 1. Head walk-in / unrack setup trim
+        if head_ts:
+            head_samples: list[tuple[float, float | None, float]] = []
+            for t_s in head_ts:
+                _wy, w2s, cx_sh = _nearest_pose(t_s)
+                if cx_sh is not None:
+                    head_samples.append((float(t_s), w2s, cx_sh))
+
+            def _is_head_setup(smp: tuple[float, float | None, float]) -> bool:
+                _t, w2s, cx_sh = smp
+                if abs(cx_sh - med_cx) > 0.075:
+                    return True
+                if w2s is not None and ((w2s - med_w2s) <= -0.22 or (w2s - med_w2s) >= 0.35):
+                    return True
+                return False
+
+            setup_flags = [_is_head_setup(s) for s in head_samples]
+            if sum(1 for f in setup_flags if f) >= 2:
+                last_setup_i = max(i for i, f in enumerate(setup_flags) if f)
+                if last_setup_i + 1 < len(head_samples):
+                    cand_settled = max(0.0, head_samples[last_setup_i + 1][0] - float(window_start_sec))
+                    head_trimmed_pair = False
+                    while (
+                        len(out_ext) >= 8
+                        and float(times[out_ext[0][0]]) < cand_settled - 0.15
+                        and float(times[out_ext[1][0]]) < cand_settled + 0.25
+                    ):
+                        out_ext = out_ext[2:]
+                        head_trimmed_pair = True
+                    if (
+                        len(out_ext) >= 7
+                        and len(out_ext) % 2 == 0
+                        and float(times[out_ext[0][0]]) < cand_settled - 0.15
+                    ):
+                        out_ext = out_ext[1:]
+                    if head_trimmed_pair or cand_settled >= 2.0:
+                        head_settled_sec = cand_settled
+
+        # 2. Tail bar-duck / hands-off exit trim
+        if tail_ts and len(out_ext) >= 8:
+            tail_samples: list[tuple[float, float | None, float]] = []
             for t_s in tail_ts:
-                _, w2s = _extract_person_pose(t_s)
-                if w2s is not None:
-                    tail_w2s.append(w2s)
-            if tail_w2s:
-                duck_hits = sum(1 for w in tail_w2s if w <= med_w2s - 0.22)
-                release_hits = sum(1 for w in tail_w2s if w >= med_w2s + 0.35)
-                if duck_hits >= 2 or release_hits >= 2:
+                _wy, w2s, cx_sh = _nearest_pose(t_s)
+                if cx_sh is not None:
+                    tail_samples.append((float(t_s), w2s, cx_sh))
+
+            def _is_tail_exit(smp: tuple[float, float | None, float]) -> bool:
+                _t, w2s, _cx_sh = smp
+                if w2s is not None and ((w2s - med_w2s) <= -0.22 or (w2s - med_w2s) >= 0.35):
+                    return True
+                return False
+
+            exit_flags = [_is_tail_exit(s) for s in tail_samples]
+            if sum(1 for f in exit_flags if f) >= 2:
+                first_exit_i = next(i for i, f in enumerate(exit_flags) if f)
+                tail_exit_sec = max(0.0, tail_samples[first_exit_i][0] - float(window_start_sec))
+                in_cycle_exits = sum(
+                    1 for smp, flg in zip(tail_samples, exit_flags)
+                    if flg and smp[0] <= t_last - 0.05
+                )
+                if (
+                    in_cycle_exits >= 2
+                    and len(out_ext) >= 8
+                    and float(times[out_ext[-1][0]]) >= tail_exit_sec - 0.20
+                ):
                     if len(out_ext) % 2 == 1:
                         out_ext = out_ext[:-2]
                     else:
                         out_ext = out_ext[:-1]
-        return False, out_ext
+
+        return False, out_ext, head_settled_sec, tail_exit_sec
     except Exception:
-        return False, ext_list
+        return False, ext_list, None, None
     finally:
         cap.release()
 
@@ -217,7 +344,7 @@ def _is_overhead_pullup_veto(
     """Return True if YOLO Pose shows hands gripping overhead above the Smith rail (e.g. Pull-Ups)."""
     dummy_times = np.array([max(0.0, t0_sec), max(0.5, t1_sec)], dtype=np.float64)
     dummy_ext = [(0, 0.0, "min"), (1, 1.0, "max")]
-    vetoed, _ = _inspect_smith_pose_and_tail(
+    vetoed, _, _, _ = _inspect_smith_pose_and_tail(
         video_path,
         dummy_ext,
         dummy_times,
@@ -1195,8 +1322,10 @@ def detect_bar_lift_bounds(
         return None
 
     move_last_rep_idx = int(ext_list[-1][0])
+    head_settled_sec: float | None = None
+    tail_exit_sec: float | None = None
     if use_pose_veto and station == "smith_bar":
-        vetoed, ext_list = _inspect_smith_pose_and_tail(
+        vetoed, ext_list, head_settled_sec, tail_exit_sec = _inspect_smith_pose_and_tail(
             Path(video_path),
             ext_list,
             times,
@@ -1237,6 +1366,11 @@ def detect_bar_lift_bounds(
     # 1. Snap first bar movement (strictly require bar back at rest height `rest_dist <= r_thr` so walkout pauses aren't skipped)
     first_move_idx = first_rep_idx
     min_k = max(0, int(round(first_rep_idx - max_lookback_sec * fps)))
+    if head_settled_sec is not None:
+        min_first_idx = min(first_rep_idx, int(np.searchsorted(times, head_settled_sec)))
+        min_k = max(min_k, min_first_idx)
+    else:
+        min_first_idx = 0
     streak = 0
     found_pre_rest = False
     for k in range(first_rep_idx, min_k - 1, -1):
@@ -1254,6 +1388,9 @@ def detect_bar_lift_bounds(
         if len(search_slice):
             low_rel = int(np.argmin(search_slice))
             first_move_idx = min_k + low_rel
+
+    if head_settled_sec is not None:
+        first_move_idx = max(first_move_idx, min_first_idx)
 
     while first_move_idx < first_rep_idx and motion_sig[first_move_idx] <= m_thr * 0.9:
         first_move_idx += 1
@@ -1296,6 +1433,10 @@ def detect_bar_lift_bounds(
         if not found_post_rest:
             last_move_idx = min(n - 1, tail_scan_idx + int(round(1.5 * fps)))
 
+    if not found_post_rest and tail_exit_sec is not None:
+        max_last_idx = min(n - 1, max(last_rep_idx, int(np.searchsorted(times, tail_exit_sec + 0.25))))
+        last_move_idx = min(last_move_idx, max_last_idx)
+
     while last_move_idx > tail_scan_idx and motion_sig[last_move_idx] <= m_thr * 0.9:
         last_move_idx -= 1
 
@@ -1314,6 +1455,16 @@ def detect_bar_lift_bounds(
     ):
         first_kind = "max" if ext_list[0][2] == "min" else "min"
         ext_list = [(first_move_idx, float(y_det_arr[first_move_idx]), first_kind)] + ext_list
+
+    # Symmetric trailing floor-return anchor restoration (e.g. Deadlift set ends on final lock-out max)
+    last_ext_idx = int(ext_list[-1][0])
+    if (
+        len(ext_list) % 2 == 0
+        and (last_move_idx - last_ext_idx) >= max(6, int(round(0.35 * fps)))
+        and abs(float(y_det_arr[last_move_idx]) - float(y_det_arr[last_ext_idx])) >= 0.45 * float(trk["strokePx"])
+    ):
+        last_kind = "max" if ext_list[-1][2] == "min" else "min"
+        ext_list = ext_list + [(last_move_idx, float(y_det_arr[last_move_idx]), last_kind)]
 
     full_reps = int((len(ext_list) - 1) // 2)
     unilateral_split = detect_unilateral_split(ext_list, times)

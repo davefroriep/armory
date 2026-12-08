@@ -139,6 +139,8 @@ def _pick_primary_person(
     frame_h: int,
     prev_cx: float | None,
     prev_bh: float | None,
+    *,
+    prefer_seated: bool = False,
 ) -> int:
     """Select the foreground lifter while suppressing mirror ghosts and edge bystanders."""
     n = len(xyxy)
@@ -149,6 +151,15 @@ def _pick_primary_person(
         0.22 <= (((float(xyxy[i][0]) + float(xyxy[i][2])) * 0.5) / max(1, frame_w)) <= 0.80
         and float(confs[i]) >= 0.25
         for i in range(n)
+    )
+    has_seated = bool(
+        prefer_seated
+        and any(
+            0.18 <= (((float(xyxy[i][0]) + float(xyxy[i][2])) * 0.5) / max(1, frame_w)) <= 0.85
+            and (float(xyxy[i][3] - xyxy[i][1]) / max(1, frame_h)) <= 0.78
+            and float(confs[i]) >= 0.20
+            for i in range(n)
+        )
     )
     best_i = -1
     best_score = -1e9
@@ -161,6 +172,8 @@ def _pick_primary_person(
         if max_h >= 0.30 and bh < max_h * 0.55 and bh < 0.28:
             continue
         score = bh * (0.65 + 0.35 * conf) + 0.15 * bw
+        if has_seated and bh >= 0.84:
+            score -= 0.90
         if max_h >= 0.30 and cx < 0.30 and bh < max_h * 0.78:
             score -= 0.45
         if (cx < 0.14 or cx > 0.88) and (has_centered or (prev_cx is not None and 0.25 <= prev_cx <= 0.78)):
@@ -185,6 +198,7 @@ def extract_pose_frames(
     imgsz: int = 480,
     batch_size: int = 16,
     model_path: str | Path | None = None,
+    prefer_seated: bool = False,
 ) -> list[PoseFrame]:
     """Run batched YOLO11n-Pose on `(t_sec, bgr_frame)` pairs and compute normalized kinematics."""
     if not frames_t:
@@ -217,21 +231,18 @@ def extract_pose_frames(
         xyxy = boxes.xyxy.cpu().numpy()
         confs = boxes.conf.cpu().numpy()
         kp_data = kps_obj.data.cpu().numpy()
-        idx = _pick_primary_person(xyxy, confs, fw, fh, prev_cx, prev_bh)
+        idx = _pick_primary_person(xyxy, confs, fw, fh, prev_cx, prev_bh, prefer_seated=prefer_seated)
         if idx < 0:
             miss_streak += 1
             out.append(PoseFrame(t=float(t_s), present=False))
             continue
 
-        miss_streak = 0
         x0, y0, x1, y1 = [float(v) for v in xyxy[idx]]
         kp = kp_data[idx]
         cx = ((x0 + x1) * 0.5) / max(1, fw)
         cy = ((y0 + y1) * 0.5) / max(1, fh)
         bw = max(1.0, x1 - x0) / max(1, fw)
         bh = max(1.0, y1 - y0) / max(1, fh)
-        prev_cx = cx
-        prev_bh = bh
 
         sh = _mid_pt(kp, KP_L_SHOULDER, KP_R_SHOULDER)
         hp = _mid_pt(kp, KP_L_HIP, KP_R_HIP)
@@ -248,6 +259,15 @@ def extract_pose_frames(
 
         sh_y = (sh[1] / max(1, fh)) if sh is not None else (y0 / max(1, fh) + 0.18 * bh)
         hip_y = (hp[1] / max(1, fh)) if hp is not None else cy
+
+        if prefer_seated and bh >= 0.84 and hip_y >= 0.60 and torso_ang < 16.0:
+            miss_streak += 1
+            out.append(PoseFrame(t=float(t_s), present=False))
+            continue
+
+        miss_streak = 0
+        prev_cx = cx
+        prev_bh = bh
         wrist_y = (wr[1] / max(1, fh)) if wr is not None else sh_y
         wrist_to_sh_y = (wrist_y - sh_y) / max(0.08, torso_len)
         ankle_x = (ak[0] / max(1, fw)) if ak is not None else cx
@@ -1258,16 +1278,21 @@ def detect_situp_pose_from_frames(
             amps = [abs(ext[k][1] - ext[k - 1][1]) for k in range(1, len(ext))]
             med_amp = float(np.median(amps)) if amps else 0.0
 
-    # Check seated/anchored hip stability + true torso-angle oscillation over the candidate run
+    # Check seated/anchored hip stability + true torso-angle oscillation over the candidate run (with outlier guard)
     i0, i1 = int(ext[0][0]), int(ext[-1][0])
     rep_pts = [frames[k] for k in range(i0, i1 + 1) if frames[k].present]
     if len(rep_pts) < 6:
         return None
-    hip_vals = [p.hip_y for p in rep_pts]
+    med_hip = float(np.median([p.hip_y for p in rep_pts]))
+    med_cx = float(np.median([p.cx for p in rep_pts]))
+    inliers = [p for p in rep_pts if abs(p.hip_y - med_hip) <= 0.14 and abs(p.cx - med_cx) <= 0.20]
+    if len(inliers) < max(6, int(0.75 * len(rep_pts))):
+        return None
+    hip_vals = [p.hip_y for p in inliers]
     hip_span = float(np.percentile(hip_vals, 90) - np.percentile(hip_vals, 10))
-    tang_vals = [p.torso_ang for p in rep_pts]
+    tang_vals = [p.torso_ang for p in inliers]
     tang_span = float(np.percentile(tang_vals, 90) - np.percentile(tang_vals, 10))
-    cx_std = float(np.std([p.cx for p in rep_pts]))
+    cx_std = float(np.std([p.cx for p in inliers]))
     if hip_span > 0.095 or tang_span < 20.0 or cx_std > 0.085:
         return None
 
@@ -1307,6 +1332,13 @@ def detect_situp_pose_from_frames(
         return None
 
     t_first = float(times[ext[0][0]])
+    if not started_mid and ext[0][2] == "min" and len(ext) >= 2 and (times[ext[1][0]] - times[ext[0][0]]) > 1.8:
+        last_up = int(ext[0][0])
+        for k in range(int(ext[0][0]), int(ext[1][0])):
+            if sh_sm[k] <= upright_sh + 0.18 * sh_span and tang_sm[k] <= upright_tang + 10.0:
+                last_up = k
+        if last_up > int(ext[0][0]):
+            t_first = float(times[last_up])
     t_last = float(times[ext[-1][0]])
     start_s = 0.0 if started_mid else max(0.0, round(t_first - pre_pad_sec, 2))
     end_s = round(dur, 2) if ended_mid else min(round(dur, 2), round(t_last + post_pad_sec, 2))
@@ -1369,7 +1401,7 @@ def detect_situp_pose_bounds(
 
     if len(frames_t) < 8:
         return None
-    pose_frames = extract_pose_frames(frames_t, imgsz=imgsz, model_path=model_path)
+    pose_frames = extract_pose_frames(frames_t, imgsz=imgsz, model_path=model_path, prefer_seated=True)
     return detect_situp_pose_from_frames(
         pose_frames,
         clip_dur_sec=dur,

@@ -359,7 +359,8 @@ def check_cut_short_and_boundaries(
             expected_total = float(logged_reps)
 
     has_mid_cut = bool(started_mid_rep or ended_mid_rep)
-    min_deficit = 1.5 if has_mid_cut else (3.0 if mid_rep_checked else 2.0)
+    touches_end = "touches_end" in boundary_flags
+    min_deficit = 1.5 if has_mid_cut else (2.0 if (not mid_rep_checked or touches_end) else 3.0)
 
     if (
         status in ("OK", "TRIM_LOOSE")
