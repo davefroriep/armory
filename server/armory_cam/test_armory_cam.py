@@ -7805,6 +7805,36 @@ class ArmoryCamTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_split_second_nonblocking_fx_and_stage_preload(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="armory_fast_fx_"))
+        try:
+            d = sd.ShowDirector(root_dir=tmp, allow_network=False)
+            d.fx_hooks.theater_host = "offline-fx-test.local"
+            d.fx_hooks.lights_off_url = "http://127.0.0.1:8787/api/armory-lights?on=0"
+
+            # 1. Negative mDNS cache skips repeat getaddrinfo stalls for 30s
+            with mock.patch("socket.getaddrinfo", side_effect=OSError("no mdns")) as m_ga:
+                u1, _ = d._resolve_local_url_ipv4("http://offline-fx-test.local/api/scene")
+                u2, _ = d._resolve_local_url_ipv4("http://offline-fx-test.local/api/stop")
+                self.assertEqual(m_ga.call_count, 1)
+                self.assertEqual(u1, "http://offline-fx-test.local/api/scene")
+                self.assertEqual(u2, "http://offline-fx-test.local/api/stop")
+
+            # 2. Async FX hook never blocks show thread in live mode
+            t0 = time.monotonic()
+            with mock.patch.object(d, "_fire_http_hook", side_effect=lambda u: time.sleep(0.5) or {"ok": False}):
+                res_async = d._fire_http_hook_async("http://offline-fx-test.local/api/scene")
+                self.assertTrue(res_async.get("ok"))
+                self.assertTrue(res_async.get("async"))
+            self.assertLess(time.monotonic() - t0, 0.15)
+
+            # 3. Stage page preloads query videoUrl immediately and acks ready on loadeddata
+            self.assertIn("initVideoUrl", ac.STAGE_PAGE_HTML)
+            self.assertIn("vid.onloadeddata = function(){ try { vid.currentTime = 0; } catch(e){} clearTimeout(fallbackT); sendReady(); };", ac.STAGE_PAGE_HTML)
+            self.assertIn("vid.onloadeddata = function(){ try { vid.currentTime = 0; } catch(e){} clearTimeout(fallbackT); sendReady(); };", ac.WALLBOARD_STAGE_OVERLAY_SNIPPET)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_rolling_led_banding_detection_and_deflicker_filter(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="armory_led_deflicker_"))
         try:

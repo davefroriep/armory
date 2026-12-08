@@ -3091,6 +3091,7 @@ class ShowDirector:
         self.log = logging.getLogger("armory-shows")
         self._http_fail_until: dict[str, float] = {}
         self._mdns_ipv4_cache: dict[str, tuple[str, float]] = {}
+        self._mdns_neg_cache: dict[str, float] = {}
         self._active_run_id: int = 0
         self._active_cancel: threading.Event | None = None
         self._active_thread: threading.Thread | None = None
@@ -3106,6 +3107,20 @@ class ShowDirector:
         self._last_result: dict[str, Any] = {}
 
         self._load_or_init()
+        if self.allow_network and self._http_get is None and not self._has_custom_sleep:
+            threading.Thread(target=self._prewarm_fx_dns, name="ArmoryFxDnsPrewarm", daemon=True).start()
+
+    def _prewarm_fx_dns(self) -> None:
+        """Warm `.local` mDNS IPv4 cache on startup so first show has zero DNS latency."""
+        with self._lock:
+            hosts = [self.fx_hooks.theater_host, self.fx_hooks.fog_host]
+        for h in hosts:
+            clean = str(h or "").strip()
+            if clean and clean.lower().endswith(".local"):
+                try:
+                    self._resolve_local_url_ipv4(f"http://{clean}/")
+                except Exception:
+                    pass
 
     # ---------- Cue & Synchronized Stage Event Bus (SSE) ----------
 
@@ -4916,13 +4931,17 @@ class ShowDirector:
                 cached = self._mdns_ipv4_cache.get(host)
                 now_m = time.monotonic()
                 ip_addr = cached[0] if (cached and (now_m - cached[1]) < 300.0) else ""
-                if not ip_addr:
+                if not ip_addr and now_m < self._mdns_neg_cache.get(host, 0.0):
+                    ip_addr = cached[0] if cached else ""
+                elif not ip_addr:
                     try:
                         infos = socket.getaddrinfo(host, parts.port or 80, socket.AF_INET, socket.SOCK_STREAM)
                         if infos:
                             ip_addr = str(infos[0][4][0])
                             self._mdns_ipv4_cache[host] = (ip_addr, now_m)
+                            self._mdns_neg_cache.pop(host, None)
                     except Exception:
+                        self._mdns_neg_cache[host] = now_m + 30.0
                         ip_addr = cached[0] if cached else ""
                 if ip_addr:
                     new_netloc = f"{ip_addr}:{parts.port}" if parts.port else ip_addr
@@ -4950,11 +4969,11 @@ class ShowDirector:
             if not self.allow_network:
                 return {"ok": False, "skipped": True, "error": "Network disabled"}
             last_exc: Exception | None = None
-            for attempt in range(3):
+            for attempt in range(2):
                 try:
                     target_url, hdrs = self._resolve_local_url_ipv4(clean)
                     req = urllib.request.Request(target_url, method="GET", headers=hdrs)
-                    with urllib.request.urlopen(req, timeout=2.5) as resp:
+                    with urllib.request.urlopen(req, timeout=1.0) as resp:
                         try:
                             resp.read()
                         except Exception:
@@ -4964,18 +4983,35 @@ class ShowDirector:
                         return {"ok": int(resp.status) < 400, "url": clean, "status": int(resp.status)}
                 except Exception as exc:
                     last_exc = exc
-                    if attempt < 2:
-                        time.sleep(0.15 * (attempt + 1))
+                    if attempt < 1:
+                        time.sleep(0.06)
             raise last_exc if last_exc is not None else RuntimeError("HTTP hook failed")
         except Exception as exc:
             if host_key and self._http_get is None:
-                self._http_fail_until[host_key] = time.monotonic() + 10.0
+                self._http_fail_until[host_key] = time.monotonic() + 25.0
             return {"ok": False, "url": clean, "error": str(exc)}
 
-    def _fire_http_hooks_parallel(self, urls: Sequence[str]) -> list[dict[str, Any]]:
+    def _fire_http_hook_async(self, url: str) -> dict[str, Any]:
+        """Fire HTTP hook without blocking show playback in live mode (sync in unit tests)."""
+        clean = str(url or "").strip()
+        if not clean:
+            return {"ok": False, "skipped": True}
+        if self._http_get is not None or self._has_custom_sleep:
+            return self._fire_http_hook(clean)
+        threading.Thread(
+            target=self._fire_http_hook,
+            args=(clean,),
+            name="ArmoryFxHookAsync",
+            daemon=True,
+        ).start()
+        return {"ok": True, "async": True, "url": clean}
+
+    def _fire_http_hooks_parallel(self, urls: Sequence[str], *, async_fire: bool = False) -> list[dict[str, Any]]:
         clean_urls = [str(u or "").strip() for u in urls if str(u or "").strip()]
         if not clean_urls:
             return []
+        if async_fire and self._http_get is None and not self._has_custom_sleep:
+            return [self._fire_http_hook_async(u) for u in clean_urls]
         if len(clean_urls) == 1:
             return [self._fire_http_hook(clean_urls[0])]
         ex = concurrent.futures.ThreadPoolExecutor(max_workers=len(clean_urls))
@@ -4984,7 +5020,7 @@ class ShowDirector:
             out: list[dict[str, Any]] = []
             for u, fut in zip(clean_urls, futs):
                 try:
-                    out.append(fut.result(timeout=2.0))
+                    out.append(fut.result(timeout=1.5))
                 except Exception as exc:
                     out.append({"ok": False, "url": u, "error": str(exc)})
             return out
@@ -5000,6 +5036,7 @@ class ShowDirector:
         label: str = "",
         show_id: str = "",
         duration_ms: int = 1200,
+        async_fire: bool = False,
     ) -> dict[str, Any]:
         with self._lock:
             fx = self.fx_hooks
@@ -5008,7 +5045,7 @@ class ShowDirector:
         urls = fx.resolve_lights_urls(on, zone=zone)
         if not urls:
             return {"ok": False, "skipped": True, "zone": zone}
-        res_list = self._fire_http_hooks_parallel(urls)
+        res_list = self._fire_http_hooks_parallel(urls, async_fire=async_fire)
         ok = all(bool(r.get("ok")) for r in res_list)
         return {"ok": ok, "zone": zone, "on": bool(on), "results": res_list}
 
@@ -5332,7 +5369,7 @@ class ShowDirector:
         theater_started = False
         if spec.lights_out:
             out_res["lightsOff"] = self._fire_lights_state(
-                False, tag="lights_off", label="(LIGHTS OFF)", show_id=spec.id, duration_ms=1500
+                False, tag="lights_off", label="(LIGHTS OFF)", show_id=spec.id, duration_ms=1500, async_fire=True
             )
             lights_turned_off = True
 
@@ -5360,7 +5397,7 @@ class ShowDirector:
                     scene=spec.theater_scene,
                     fogMs=scene_fog_ms,
                 )
-                out_res["theaterFx"] = self._fire_http_hook(theater_url)
+                out_res["theaterFx"] = self._fire_http_hook_async(theater_url)
                 theater_started = True
                 if scene_fog_ms > 0:
                     burst_str = f"{float(burst_val):.1f}".rstrip("0").rstrip(".")
@@ -5384,7 +5421,7 @@ class ShowDirector:
             )
             fog_url = fx.resolve_fog_url(burst_sec=burst_val)
             if fog_url:
-                out_res["fog"] = self._fire_http_hook(fog_url)
+                out_res["fog"] = self._fire_http_hook_async(fog_url)
 
         return lights_turned_off, theater_started
 
@@ -5401,7 +5438,7 @@ class ShowDirector:
         if theater_started:
             stop_u = fx.resolve_theater_stop_url()
             if stop_u:
-                self._fire_http_hook(stop_u)
+                self._fire_http_hook_async(stop_u)
         if lights_turned_off and not lights_restored:
             self._fire_lights_state(
                 True,
@@ -5409,6 +5446,7 @@ class ShowDirector:
                 label="(SAFETY HOUSE LIGHTS ON)",
                 show_id=spec.id,
                 duration_ms=1500,
+                async_fire=True,
             )
 
     def _run_multimedia_show_sequence(
@@ -5461,6 +5499,7 @@ class ShowDirector:
                     "count": int(fc.get("count") or 1),
                 })
 
+        t_seq0 = time.monotonic()
         try:
             # 1. Snapshot Denon AVR baseline BEFORE raising volume or changing inputs
             if self.house_audio is not None:
@@ -5552,11 +5591,47 @@ class ShowDirector:
             def _prep_cube() -> dict[str, Any]:
                 if not cube_ser or self.adb is None:
                     return {"ok": False, "skipped": True}
+                if not self._has_custom_sleep and self.has_stage_client("cube"):
+                    return {"ok": True, "alreadyActive": True, "prevMedia": {}}
                 st, detail = self.adb._connect_and_status(cube_ser)
                 if st != "device":
                     return {"ok": False, "state": st, "error": detail}
                 try:
-                    snap_info: dict[str, Any] = {
+                    stage_url = (
+                        f"{base_url}/stage?role=cube&audio=1"
+                        f"&runId={run_id}&videoUrl={urllib.parse.quote(video_url, safe='')}"
+                    )
+                    am_cmd = (
+                        f"am start -a android.intent.action.VIEW -d {shlex.quote(stage_url)} "
+                        "-n com.froriep.armorywallboard/.WallboardActivity"
+                    )
+                    if not self._has_custom_sleep:
+                        combined_cmd = (
+                            "dumpsys media_session; "
+                            "echo ---ARMORY_WIN---; "
+                            "dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'; "
+                            "echo ---ARMORY_LAUNCH---; "
+                            "input keyevent 224; input keyevent 127; "
+                            f"{am_cmd}"
+                        )
+                        rc, out, err = self.adb._run(["-s", cube_ser, "shell", combined_cmd], timeout=4.0)
+                        raw_out = out or ""
+                        snap_part, _, launch_part = raw_out.partition("---ARMORY_LAUNCH---")
+                        snap_info = parse_cube_media_snapshot(snap_part) if snap_part.strip() else {
+                            "wasPlaying": False,
+                            "mediaPackage": "",
+                            "mediaState": 0,
+                            "focusedComponent": "",
+                            "focusedPackage": "",
+                        }
+                        return {
+                            "ok": rc == 0,
+                            "url": stage_url,
+                            "out": (launch_part or err or raw_out).strip(),
+                            "prevMedia": snap_info,
+                        }
+
+                    snap_info = {
                         "wasPlaying": False,
                         "mediaPackage": "",
                         "mediaState": 0,
@@ -5579,12 +5654,7 @@ class ShowDirector:
                         pass
                     self.adb._run(["-s", cube_ser, "shell", "input", "keyevent", "224"], timeout=4.0)
                     self.adb._run(["-s", cube_ser, "shell", "input", "keyevent", "127"], timeout=4.0)
-                    stage_url = f"{base_url}/stage?role=cube&audio=1"
-                    cmd = (
-                        f"am start -a android.intent.action.VIEW -d {shlex.quote(stage_url)} "
-                        "-n com.froriep.armorywallboard/.WallboardActivity"
-                    )
-                    rc, out, err = self.adb._run(["-s", cube_ser, "shell", cmd], timeout=6.0)
+                    rc, out, err = self.adb._run(["-s", cube_ser, "shell", am_cmd], timeout=6.0)
                     return {"ok": rc == 0, "url": stage_url, "out": (out or err).strip(), "prevMedia": snap_info}
                 finally:
                     if hasattr(self.adb, "disconnect_serial"):
@@ -5643,6 +5713,7 @@ class ShowDirector:
                         except Exception:
                             pass
 
+            t_pre0 = time.monotonic()
             prestage: dict[str, Any] = {}
             ex = concurrent.futures.ThreadPoolExecutor(max_workers=5)
             try:
@@ -5653,15 +5724,33 @@ class ShowDirector:
                     "cube": ex.submit(_prep_cube),
                     "wallboard": ex.submit(_prep_wallboard),
                 }
-                for key, fut in futs.items():
-                    try:
-                        prestage[key] = fut.result(timeout=12.0)
-                    except Exception as exc:
-                        prestage[key] = {"ok": False, "error": str(exc)}
+                if self._has_custom_sleep:
+                    for key, fut in futs.items():
+                        try:
+                            prestage[key] = fut.result(timeout=12.0)
+                        except Exception as exc:
+                            prestage[key] = {"ok": False, "error": str(exc)}
+                else:
+                    # Live mode: block only on Cube (3.5s) and Denon (1.2s); let secondary TVs wake asynchronously
+                    for key, limit in (("cube", 3.5), ("denon", 1.2)):
+                        rem_t = max(0.15, limit - (time.monotonic() - t_pre0))
+                        try:
+                            prestage[key] = futs[key].result(timeout=rem_t)
+                        except Exception as exc:
+                            prestage[key] = {"ok": False, "timeout": True, "error": str(exc)}
+                    for key in ("tv", "spin", "wallboard"):
+                        fut = futs[key]
+                        if fut.done():
+                            try:
+                                prestage[key] = fut.result(timeout=0.05)
+                            except Exception as exc:
+                                prestage[key] = {"ok": False, "error": str(exc)}
+                        else:
+                            prestage[key] = {"ok": True, "asyncPending": True, "switched": False}
             finally:
                 ex.shutdown(wait=False, cancel_futures=True)
 
-            switch_done_mono = time.monotonic()
+            prestage_ms = int(round((time.monotonic() - t_pre0) * 1000))
             out_res["prestage"] = prestage
             cube_stage_launched = bool(prestage.get("cube", {}).get("ok"))
             prev_media = dict(prestage.get("cube", {}).get("prevMedia") or {})
@@ -5669,45 +5758,38 @@ class ShowDirector:
             if cancel_ev.is_set():
                 return {"ok": False, "canceled": True}
 
-            # 5. Wait for Cube & Wallboard stages to finish buffering FIRST (while room is still lit & quiet!)
+            # 5. Wait ONLY for Cube stage to stream first frame (never hold the room for sleeping Wallboard)
+            t_ready0 = time.monotonic()
             roles_to_wait: list[str] = []
             if cube_stage_launched:
                 roles_to_wait.append("cube")
-            if prestage.get("wallboard", {}).get("ok") or self.has_stage_client("wallboard"):
+            if self._has_custom_sleep and (prestage.get("wallboard", {}).get("ok") or self.has_stage_client("wallboard")):
                 roles_to_wait.append("wallboard")
-            ack_timeout = 0.05 if self._has_custom_sleep else 8.0
+            ack_timeout = 0.05 if self._has_custom_sleep else 2.2
             out_res["stageReady"] = self._wait_for_stage_acks(
                 run_id, roles_to_wait, target_states=("ready",), cancel_ev=cancel_ev, timeout_sec=ack_timeout
             )
+            stage_ready_ms = int(round((time.monotonic() - t_ready0) * 1000))
             if cancel_ev.is_set():
                 return {"ok": False, "canceled": True}
 
-            any_hdmi_switched = bool(
-                prestage.get("tv", {}).get("switched") or prestage.get("spin", {}).get("switched")
-            )
-            if any_hdmi_switched and not self._has_custom_sleep:
-                rem_settle = max(0.0, 2.8 - (time.monotonic() - switch_done_mono))
-                if rem_settle > 0.0 and self._wait_cancelable(cancel_ev, rem_settle):
-                    return {"ok": False, "canceled": True}
-
-            # 5.5 Fire Lights Out + Theater FX + Fog Machine right before playback (~1.6s fog head-start, never 10-15s dead silence)
+            # 5.5 Fire Lights Out + Theater FX + Fog Blast non-blocking with zero dead sleeps
+            t_fx0 = time.monotonic()
             lights_turned_off, theater_started = self._trigger_pre_show_fx(
                 spec, fx, scene_dur_ms=mm_scene_dur_ms, out_res=out_res
             )
-            if (lights_turned_off or theater_started) and not self._has_custom_sleep:
-                if self._wait_cancelable(cancel_ev, 1.6):
-                    return {"ok": False, "canceled": True}
+            fx_ms = int(round((time.monotonic() - t_fx0) * 1000))
 
-            # 6. Ramp Denon to MV70, then fire clock-synced `stage_play` across stage screens!
+            # 6. Ramp Denon to show target, then fire clock-synced `stage_play` across stage screens immediately!
             if self.house_audio is not None and has_baseline and prev_db is not None:
                 save_guard = getattr(self.house_audio.denon, "save_volume_guard", None)
                 if callable(save_guard):
                     save_guard(prev_db)
-                self.house_audio.denon._ramp_volume(prev_db, target_db, steps=4, step_ms=35)
+                self.house_audio.denon._ramp_volume(prev_db, target_db, steps=3, step_ms=20)
                 current_db = target_db
                 denon_raised = True
 
-            lead_sec = 0.0 if self._has_custom_sleep else 0.45
+            lead_sec = 0.0 if self._has_custom_sleep else 0.12
             start_at_ms = int(time.time() * 1000) + int(round(lead_sec * 1000))
             with self._lock:
                 self._active_state["phase"] = "playing"
@@ -5733,17 +5815,33 @@ class ShowDirector:
             if lead_sec > 0.0 and self._wait_cancelable(cancel_ev, lead_sec):
                 return {"ok": False, "canceled": True}
 
-            # Lock server light/FX clock to actual Cube video playback start (`playing` ack) so lights never run 2-3s early!
+            # Lock server light/FX clock to actual Cube video playback start (`playing` ack, tight 0.8s cap)
             if cube_stage_launched and not self._has_custom_sleep:
                 self._wait_for_stage_acks(
                     run_id,
                     ["cube"],
                     target_states=("playing", "ended"),
                     cancel_ev=cancel_ev,
-                    timeout_sec=2.5,
+                    timeout_sec=0.8,
                 )
                 if cancel_ev.is_set():
                     return {"ok": False, "canceled": True}
+
+            total_to_play_ms = int(round((time.monotonic() - t_seq0) * 1000))
+            out_res["timingsMs"] = {
+                "prestageMs": prestage_ms,
+                "stageReadyMs": stage_ready_ms,
+                "fxMs": fx_ms,
+                "totalToPlayMs": total_to_play_ms,
+            }
+            self.log.info(
+                "ShowDirector timing(%s): prestageMs=%d stageReadyMs=%d fxMs=%d totalToPlayMs=%d",
+                spec.id,
+                prestage_ms,
+                stage_ready_ms,
+                fx_ms,
+                total_to_play_ms,
+            )
 
             play_t0 = time.monotonic()
             sim_clock = 0.0
@@ -5942,14 +6040,14 @@ class ShowDirector:
                             )
                     elif fx_type == "lights_off":
                         self._fire_lights_state(
-                            False, zone=zone_fx, tag="lights_off", label="(LIGHTS OFF · FX)", show_id=spec.id, duration_ms=1200
+                            False, zone=zone_fx, tag="lights_off", label="(LIGHTS OFF · FX)", show_id=spec.id, duration_ms=1200, async_fire=True
                         )
                         if zone_fx == "all":
                             lights_turned_off = True
                             lights_restored = False
                     elif fx_type == "lights_on":
                         self._fire_lights_state(
-                            True, zone=zone_fx, tag="lights_on", label="(LIGHTS ON · FX)", show_id=spec.id, duration_ms=1200
+                            True, zone=zone_fx, tag="lights_on", label="(LIGHTS ON · FX)", show_id=spec.id, duration_ms=1200, async_fire=True
                         )
                         if zone_fx == "all":
                             lights_restored = True
@@ -5964,7 +6062,7 @@ class ShowDirector:
                         )
                         fog_u = fx.resolve_fog_url(burst_sec=dur_fx)
                         if fog_u:
-                            self._fire_http_hook(fog_u)
+                            self._fire_http_hook_async(fog_u)
 
             # 8. Hold until video ends (either Cube ACK `ended` or full MP4 duration)
             with self._lock:
@@ -6130,6 +6228,7 @@ class ShowDirector:
         wallboard_youtube_launched = False
         out_res: dict[str, Any] = {"ok": True, "showId": spec.id}
 
+        t_seq0 = time.monotonic()
         try:
             # 1. Guarantee tight preview WAV (and optional overlay WAV) exists
             build_info = self.build_show_preview(spec.id, force=False)
@@ -6139,7 +6238,7 @@ class ShowDirector:
             raw_wav = p_wav.read_bytes()
             preview_dur = wav_duration_sec(p_wav)
 
-            lead_ms = 220
+            lead_ms = 220 if self._has_custom_sleep else 90
             tail_ms = 250 if spec.three_screen_video else 1400
             padded_wav, total_padded_sec = pad_wav_for_cube_duck(
                 raw_wav, lead_silence_ms=lead_ms, tail_silence_ms=tail_ms
@@ -6163,7 +6262,7 @@ class ShowDirector:
                             prev_db = min(prev_db, target_db)
             current_db = prev_db if prev_db is not None else target_db
 
-            # 3. Pre-show smart FX hooks (lights out + Theater FX + fog burst + live SSE cue simulation)
+            # 3. Pre-show smart FX hooks (lights out + Theater FX + fog blast, non-blocking in live mode)
             seq_scene_dur_ms = int(
                 max(
                     15_000,
@@ -6177,7 +6276,7 @@ class ShowDirector:
                 spec, fx, scene_dur_ms=seq_scene_dur_ms, out_res=out_res
             )
 
-            # 4. PHASE 1 (ANTI-ROLLER-COASTER ENTRY): Cube ducks FIRST during 220ms silent lead-in
+            # 4. PHASE 1 (ANTI-ROLLER-COASTER ENTRY): Cube ducks FIRST during 90ms silent lead-in
             if self.house_audio is not None:
                 cfg_ha = self.house_audio.get_config()
                 if cfg_ha.cube_host:
@@ -6196,17 +6295,17 @@ class ShowDirector:
                     out_res["cubePlay"] = c_res
                     cube_started = bool(c_res.get("ok"))
 
-            if self._wait_cancelable(cancel_ev, 0.08):
-                return {"ok": False, "canceled": True}
-
-            # 5. Ramp Denon smoothly up to show target level (e.g., MV70 = -10.0 dB) right during lead-in
+            # 5. Ramp Denon smoothly up to show target level immediately
             if self.house_audio is not None and has_baseline and prev_db is not None:
                 save_guard = getattr(self.house_audio.denon, "save_volume_guard", None)
                 if callable(save_guard):
                     save_guard(prev_db)
-                self.house_audio.denon._ramp_volume(prev_db, target_db, steps=4, step_ms=35)
+                self.house_audio.denon._ramp_volume(prev_db, target_db, steps=3, step_ms=20)
                 current_db = target_db
                 denon_raised = True
+            total_to_play_ms = int(round((time.monotonic() - t_seq0) * 1000))
+            out_res["timingsMs"] = {"totalToPlayMs": total_to_play_ms}
+            self.log.info("ShowDirector timing(%s): totalToPlayMs=%d", spec.id, total_to_play_ms)
             self._emit_cue(
                 "intro",
                 f"(DENON VOL {spec.denon_vol} · ANNOUNCER + FX)",
@@ -6217,7 +6316,7 @@ class ShowDirector:
             )
 
             # 6. Wait through intro audio, firing optional lightning crack flash during opening thunder
-            intro_elapsed = 0.22
+            intro_elapsed = lead_ms / 1000.0
             if spec.lightning_flash_sec > 0.0 and spec.lightning_flash_sec < (preview_dur - 0.5):
                 pre_flash_wait = max(0.0, spec.lightning_flash_sec - intro_elapsed)
                 if self._wait_cancelable(cancel_ev, pre_flash_wait):
@@ -6308,14 +6407,14 @@ class ShowDirector:
                             cur_t += cnt_fx * max(0.1, min(2.0, dur_fx)) + (cnt_fx if not end_on_fx else max(0, cnt_fx - 1)) * off_fx
                     elif fx_type == "lights_off":
                         self._fire_lights_state(
-                            False, zone=zone_fx, tag="lights_off", label="(LIGHTS OFF · FX)", show_id=spec.id, duration_ms=1200
+                            False, zone=zone_fx, tag="lights_off", label="(LIGHTS OFF · FX)", show_id=spec.id, duration_ms=1200, async_fire=True
                         )
                         if zone_fx == "all":
                             lights_turned_off = True
                             lights_restored = False
                     elif fx_type == "lights_on":
                         self._fire_lights_state(
-                            True, zone=zone_fx, tag="lights_on", label="(LIGHTS ON · FX)", show_id=spec.id, duration_ms=1200
+                            True, zone=zone_fx, tag="lights_on", label="(LIGHTS ON · FX)", show_id=spec.id, duration_ms=1200, async_fire=True
                         )
                         if zone_fx == "all":
                             lights_restored = True
@@ -6330,7 +6429,7 @@ class ShowDirector:
                         )
                         fog_u = fx.resolve_fog_url(burst_sec=dur_fx)
                         if fog_u:
-                            self._fire_http_hook(fog_u)
+                            self._fire_http_hook_async(fog_u)
                 tail_wait = max(0.0, end_t - cur_t)
                 if tail_wait > 0.0 and self._wait_cancelable(cancel_ev, tail_wait):
                     return {"ok": False, "canceled": True}

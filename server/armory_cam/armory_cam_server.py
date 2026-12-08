@@ -333,9 +333,9 @@ WALLBOARD_STAGE_OVERLAY_SNIPPET = """
       readyAcked = true;
       postAck('ready');
     };
-    var fallbackT = setTimeout(sendReady, 2600);
+    var fallbackT = setTimeout(sendReady, 1500);
     vid.oncanplay = function(){ clearTimeout(fallbackT); sendReady(); };
-    vid.onloadeddata = function(){ try { vid.currentTime = 0; } catch(e){} };
+    vid.onloadeddata = function(){ try { vid.currentTime = 0; } catch(e){} clearTimeout(fallbackT); sendReady(); };
     vid.onerror = function(){ stopStage(); };
     safetyTimer = setTimeout(stopStage, 30000);
     vid.onended = function(){
@@ -410,7 +410,13 @@ WALLBOARD_STAGE_OVERLAY_SNIPPET = """
   }
 
   try {
-    var es = new EventSource('/api/shows/events?role=' + encodeURIComponent(role));
+    var initRunId = Number(q.get('runId') || 0);
+  var initVideoUrl = String(q.get('videoUrl') || '').trim();
+  if (initRunId && initVideoUrl) {
+    prepareStage({ runId: initRunId, videoUrl: initVideoUrl });
+  }
+
+  var es = new EventSource('/api/shows/events?role=' + encodeURIComponent(role));
     es.onmessage = function(msg){
       try {
         var d = JSON.parse(msg.data);
@@ -563,9 +569,9 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
       readyAcked = true;
       postAck('ready', curRunId);
     };
-    var fallbackT = setTimeout(sendReady, 4000);
+    var fallbackT = setTimeout(sendReady, 1500);
     vid.oncanplay = function(){ clearTimeout(fallbackT); sendReady(); };
-    vid.onloadeddata = function(){ try { vid.currentTime = 0; } catch(e){} };
+    vid.onloadeddata = function(){ try { vid.currentTime = 0; } catch(e){} clearTimeout(fallbackT); sendReady(); };
     vid.onplaying = function(){
       if (!playingAcked && curRunId) {
         playingAcked = true;
@@ -640,6 +646,12 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
     } else {
       beginPlayback();
     }
+  }
+
+  var initRunId = Number(q.get('runId') || 0);
+  var initVideoUrl = String(q.get('videoUrl') || '').trim();
+  if (initRunId && initVideoUrl) {
+    prepareStage({ runId: initRunId, videoUrl: initVideoUrl });
   }
 
   var es = new EventSource('/api/shows/events?role=' + encodeURIComponent(role));
