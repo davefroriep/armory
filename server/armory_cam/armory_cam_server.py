@@ -88,6 +88,11 @@ except ImportError:
     from house_audio import HouseAudioConfig, HouseAudioManager, encode_mono_pcm_to_wav, validate_sfx_filename
 
 try:
+    from .clip_audit_ui import CLIP_AUDIT_HTML
+except ImportError:
+    from clip_audit_ui import CLIP_AUDIT_HTML
+
+try:
     from .denon_remote_ui import DENON_REMOTE_HTML
 except ImportError:
     from denon_remote_ui import DENON_REMOTE_HTML
@@ -28946,191 +28951,24 @@ def create_app(service: ArmoryCamService) -> Flask:
         resp.headers["Cache-Control"] = "no-store"
         return resp
 
-    _CLIP_AUDIT_HTML = """<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Armory Auto-Clip Audit</title>
-<style>
-  :root{
-    --bg:#09101c;--card:#111a2d;--card2:#0d1524;--line:#22324e;--fg:#e2e8f0;--mut:#94a3b8;
-    --acc:#38bdf8;--ok:#22c55e;--warn:#f59e0b;--bad:#ef4444;
-  }
-  *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:14px}
-  .wrap{max-width:1080px;margin:0 auto}
-  .top{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
-  h1{margin:0;font-size:21px;letter-spacing:-.01em}
-  .sub{color:var(--mut);font-size:12.5px;margin-top:3px}
-  .nav{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-  select,.btn{background:#16233b;color:var(--fg);border:1px solid var(--line);border-radius:9px;padding:8px 11px;font:600 13px/1.2 inherit;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px}
-  select{max-width:260px}
-  .btn:hover{background:#1f3152}
-  .pill{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:999px;font-size:11.5px;font-weight:700;border:1px solid var(--line);background:#172338;color:#cbd5e1}
-  .pill.ok{background:rgba(34,197,94,.16);border-color:rgba(34,197,94,.5);color:#86efac}
-  .pill.warn{background:rgba(245,158,11,.16);border-color:rgba(245,158,11,.5);color:#fcd34d}
-  .pill.bad{background:rgba(239,68,68,.16);border-color:rgba(239,68,68,.5);color:#fca5a5}
-  .pill.acc{background:rgba(56,189,248,.15);border-color:rgba(56,189,248,.45);color:#7dd3fc}
-  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:14px}
-  .kpi{background:var(--card);border:1px solid var(--line);border-radius:11px;padding:11px 12px}
-  .kpi .lbl{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);font-weight:700}
-  .kpi .val{font-size:21px;font-weight:800;margin-top:3px}
-  .kpi .hint{font-size:11.5px;color:var(--mut);margin-top:2px}
-  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:14px}
-  .card h2{margin:0 0 10px;font-size:15.5px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-  .proof-list{display:flex;flex-direction:column;gap:12px}
-  .proof-item{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:11px}
-  .proof-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px}
-  .proof-img{width:100%;height:auto;border-radius:8px;border:1px solid var(--line);display:block;margin-top:8px}
-  .tbl-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
-  table{width:100%;border-collapse:collapse;font-size:12.5px}
-  th,td{text-align:left;padding:8px 9px;border-bottom:1px solid rgba(34,50,78,.7);vertical-align:top}
-  th{color:var(--mut);font-size:11px;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap}
-  td.mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
-  .set-cards{display:none;flex-direction:column;gap:8px}
-  .set-card{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:10px 11px}
-  .set-card .row1{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px}
-  .set-card .meta{font-size:11.5px;color:var(--mut);margin-top:4px}
-  .empty{padding:28px;text-align:center;color:var(--mut)}
-  @media (max-width:680px){
-    body{padding:11px}
-    .tbl-wrap.desktop{display:none}
-    .set-cards{display:flex}
-    select{max-width:100%;width:100%}
-    .nav{width:100%}
-  }
-</style>
-</head>
-<body>
-<div class="wrap">
-  <div class="top">
-    <div>
-      <h1>🎬 Armory Auto-Clip Audit</h1>
-      <div class="sub" id="metaLine">Loading overnight clip audit…</div>
-    </div>
-    <div class="nav">
-      <select id="reportSelect" aria-label="Select clip audit"></select>
-      <a class="btn" href="/voice-audit">🎙️ Voice Audit</a>
-      <a class="btn" href="/">🏠 Hub</a>
-    </div>
-  </div>
-  <div id="content"><div class="card empty">Loading audit data…</div></div>
-</div>
-<script>
-const sel = document.getElementById('reportSelect');
-const metaEl = document.getElementById('metaLine');
-const contentEl = document.getElementById('content');
-
-function esc(s){
-  return String(s == null ? '' : s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
-}
-function statusPill(st){
-  const u = String(st || '').toUpperCase();
-  if (u === 'OK') return '<span class="pill ok">OK</span>';
-  if (u === 'TRIM_LOOSE') return '<span class="pill warn">LOOSE TRIM</span>';
-  if (u === 'BOGUS_NON_LIFT') return '<span class="pill bad">NON-LIFT</span>';
-  return `<span class="pill bad">${esc(st)}</span>`;
-}
-function initialSlug(){
-  const parts = location.pathname.replace(/\\/+$/, '').split('/');
-  if (parts.length >= 3 && parts[1] === 'clip-audit' && parts[2]) return decodeURIComponent(parts[2]);
-  return '';
-}
-function renderReport(data){
-  const r = data.report || {};
-  const sc = r.scorecard || {};
-  const sets = Array.isArray(r.sets) ? r.sets : [];
-  const flagged = sets.filter(x => x.status !== 'OK');
-  const sessions = Array.isArray(r.sessions) ? r.sessions.map(s => s.name).filter(Boolean).join(', ') : '';
-
-  metaEl.textContent = `${r.date || data.slug} · ${sessions || 'Strength'} · Generated ${r.generatedAt || '—'} (${r.elapsedSec || 0}s)`;
-
-  let html = `<div class="kpis">
-    <div class="kpi"><div class="lbl">Clean Rate</div><div class="val" style="color:var(--ok)">${Number(sc.cleanRatePct || 0).toFixed(1)}%</div><div class="hint">${sc.ok || 0}/${sc.totalSets || 0} sets OK</div></div>
-    <div class="kpi"><div class="lbl">Loose Trims</div><div class="val" style="color:var(--warn)">${sc.trimLoose || 0}</div><div class="hint">${Number(sc.reclaimableDeadSec || 0).toFixed(1)}s dead time</div></div>
-    <div class="kpi"><div class="lbl">Non-Lift / Bogus</div><div class="val" style="color:var(--bad)">${sc.bogus || 0}</div><div class="hint">Walk-around / idle clips</div></div>
-    <div class="kpi"><div class="lbl">Missing Clips</div><div class="val">${sc.missing || 0}</div><div class="hint">Missed auto-clips: ${sc.missedAutoEvents || 0}</div></div>
-  </div>`;
-
-  html += `<div class="card"><h2><span>🚩 Flagged Clips &amp; Visual Proof Strips (${flagged.length})</span></h2>`;
-  if (flagged.length) {
-    html += `<div class="proof-list">`;
-    for (const f of flagged) {
-      const sug = f.suggestStartSec != null ? `Keep ${f.suggestStartSec}s → ${f.suggestEndSec}s (${f.suggestDurSec}s)` : '';
-      html += `<div class="proof-item">
-        <div class="proof-head">
-          <strong>${esc(f.exName)} · ${esc(f.setLabel)}</strong>
-          <span>${statusPill(f.status)} ${f.camera ? `<span class="pill acc">${esc(f.camera)}</span>` : ''}</span>
-        </div>
-        <div style="font-size:13px;color:#cbd5e1">${esc(f.reason)} ${sug ? `· <strong>${esc(sug)}</strong>` : ''}</div>
-        <div style="font-size:12px;color:var(--mut);margin-top:3px">${esc(f.fileName || 'No file')} (${f.clipDurSec || 0}s) · Detector: ${esc(f.detector || '—')}${f.lanUrl ? ` · <a href="${esc(f.lanUrl)}" target="_blank" rel="noopener" style="color:#7dd3fc">Watch MP4 ↗</a>` : ''}</div>
-        ${f.proofImage ? `<img class="proof-img" loading="lazy" src="/api/clips/audits/proof/${encodeURIComponent(f.proofImage)}" alt="Proof strip">` : ''}
-      </div>`;
-    }
-    html += `</div>`;
-  } else {
-    html += `<div style="color:var(--ok);font-size:13px">Every completed set clip passed verification cleanly.</div>`;
-  }
-  html += `</div>`;
-
-  html += `<div class="card"><h2><span>🏋️ All Audited Sets (${sets.length})</span></h2>
-    <div class="tbl-wrap desktop"><table><thead><tr><th>Exercise</th><th>Set</th><th>Status</th><th>Clip</th><th>Dur</th><th>Suggested</th><th>Detector</th><th>Notes</th></tr></thead><tbody>`;
-  for (const s of sets) {
-    const sug = s.suggestStartSec != null ? `${s.suggestStartSec}..${s.suggestEndSec}s` : '—';
-    html += `<tr><td><strong>${esc(s.exName)}</strong></td><td>${esc(s.setLabel)}</td><td>${statusPill(s.status)}</td><td class="mono">${s.lanUrl ? `<a href="${esc(s.lanUrl)}" target="_blank" rel="noopener" style="color:#7dd3fc">${esc(s.fileName)}</a>` : esc(s.fileName || '—')}</td><td class="mono">${s.clipDurSec || 0}s</td><td class="mono">${esc(sug)}</td><td class="mono">${esc(s.detector || '—')}</td><td>${esc(s.reason)}</td></tr>`;
-  }
-  html += `</tbody></table></div><div class="set-cards">`;
-  for (const s of sets) {
-    const sug = s.suggestStartSec != null ? `Keep ${s.suggestStartSec}..${s.suggestEndSec}s` : '';
-    html += `<div class="set-card"><div class="row1"><strong>${esc(s.exName)} · ${esc(s.setLabel)}</strong>${statusPill(s.status)}</div><div style="font-size:12.5px">${esc(s.reason)} ${sug ? `· ${esc(sug)}` : ''}</div><div class="meta">${esc(s.fileName || 'No clip')} · ${s.clipDurSec || 0}s · ${esc(s.detector || '—')}</div></div>`;
-  }
-  html += `</div></div>`;
-  contentEl.innerHTML = html;
-}
-async function loadSlug(slug){
-  if (!slug) {
-    contentEl.innerHTML = '<div class="card empty">No clip audits generated yet.</div>';
-    metaEl.textContent = 'No reports available';
-    return;
-  }
-  const r = await fetch(`/api/clips/audits/${encodeURIComponent(slug)}`).then(x => x.json());
-  if (!r.ok) {
-    contentEl.innerHTML = `<div class="card empty">${esc(r.error || 'Audit not found.')}</div>`;
-    return;
-  }
-  renderReport(r);
-  if (location.pathname !== `/clip-audit/${slug}`) history.replaceState(null, '', `/clip-audit/${slug}`);
-}
-sel.onchange = () => loadSlug(sel.value);
-(async () => {
-  try {
-    const listResp = await fetch('/api/clips/audits').then(x => x.json());
-    const audits = Array.isArray(listResp.audits) ? listResp.audits : [];
-    if (!audits.length) {
-      sel.innerHTML = '<option value="">No audits</option>';
-      return loadSlug('');
-    }
-    sel.innerHTML = audits.map(a => `<option value="${esc(a.slug)}">${esc(a.date)} (${a.ok}/${a.totalSets} OK)</option>`).join('');
-    const wanted = initialSlug();
-    const pick = (wanted && audits.some(a => a.slug === wanted)) ? wanted : audits[0].slug;
-    sel.value = pick;
-    await loadSlug(pick);
-  } catch (err) {
-    contentEl.innerHTML = `<div class="card empty">Failed to load clip audits: ${esc(err && err.message || err)}</div>`;
-  }
-})();
-</script>
-</body>
-</html>
-"""
+    def _load_clip_review_doc(slug: str) -> dict[str, Any]:
+        rev_p = service.root / "audits" / "reviews" / f"{slug}_clip_review.json"
+        if not rev_p.is_file():
+            return {"slug": slug, "sets": {}}
+        try:
+            data = json.loads(rev_p.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("sets"), dict):
+                return data
+        except Exception:
+            pass
+        return {"slug": slug, "sets": {}}
 
     @app.get("/clip-audit")
     @app.get("/clip-audit/<slug>")
     def clip_audit_page(slug: str | None = None) -> Response:
         if slug is not None and not _VOICE_AUDIT_SLUG_RE.match(str(slug)):
             return Response("Invalid clip audit slug", status=400, mimetype="text/plain")
-        resp = Response(_CLIP_AUDIT_HTML, mimetype="text/html; charset=utf-8")
+        resp = Response(CLIP_AUDIT_HTML, mimetype="text/html; charset=utf-8")
         resp.headers["Cache-Control"] = "no-store"
         return resp
 
@@ -29149,6 +28987,9 @@ sel.onchange = () => loadSlug(sel.value);
                 except Exception:
                     continue
                 sc = data.get("scorecard") or {}
+                rev_doc = _load_clip_review_doc(slug)
+                rev_sets = rev_doc.get("sets") or {}
+                rev_count = sum(1 for v in rev_sets.values() if isinstance(v, dict) and v.get("reviewed"))
                 items.append({
                     "slug": slug,
                     "date": str(data.get("date") or slug[:10]),
@@ -29156,11 +28997,14 @@ sel.onchange = () => loadSlug(sel.value);
                     "totalSets": int(sc.get("totalSets") or 0),
                     "ok": int(sc.get("ok") or 0),
                     "trimLoose": int(sc.get("trimLoose") or 0),
+                    "cutShort": int(sc.get("cutShort") or 0),
+                    "overlap": int(sc.get("overlap") or 0),
                     "bogus": int(sc.get("bogus") or 0),
                     "missing": int(sc.get("missing") or 0),
                     "cleanRatePct": float(sc.get("cleanRatePct") or 0.0),
                     "reclaimableDeadSec": float(sc.get("reclaimableDeadSec") or 0.0),
                     "needsReview": bool(data.get("needsReview")),
+                    "reviewedCount": rev_count,
                 })
         resp = jsonify({"ok": True, "audits": items})
         resp.headers["Cache-Control"] = "no-store"
@@ -29181,9 +29025,147 @@ sel.onchange = () => loadSlug(sel.value);
             return jsonify({"ok": False, "error": f"Failed to parse clip audit JSON: {exc}"}), 500
         md_p = audits_dir / f"{clean_slug}_clip_audit.md"
         markdown = md_p.read_text(encoding="utf-8", errors="replace") if md_p.is_file() else ""
-        resp = jsonify({"ok": True, "slug": clean_slug, "report": report, "markdown": markdown})
+        review_doc = _load_clip_review_doc(clean_slug)
+        resp = jsonify({
+            "ok": True,
+            "slug": clean_slug,
+            "report": report,
+            "markdown": markdown,
+            "review": review_doc,
+        })
         resp.headers["Cache-Control"] = "no-store"
         return resp
+
+    @app.post("/api/clips/audits/<slug>/review")
+    def api_clips_audit_save_review(slug: str) -> Response:
+        clean_slug = str(slug or "").strip()
+        if not _VOICE_AUDIT_SLUG_RE.match(clean_slug):
+            return jsonify({"ok": False, "error": "Invalid audit slug"}), 400
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "Expected JSON body"}), 400
+
+        audits_dir = service.root / "audits"
+        reviews_dir = audits_dir / "reviews"
+        reviews_dir.mkdir(parents=True, exist_ok=True)
+        audit_json = audits_dir / f"{clean_slug}_clip_audit.json"
+        audit_date = clean_slug[:10]
+        if audit_json.is_file():
+            try:
+                audit_date = str(json.loads(audit_json.read_text(encoding="utf-8")).get("date") or audit_date)
+            except Exception:
+                pass
+
+        with service.lock:
+            rev_doc = _load_clip_review_doc(clean_slug)
+            sets_map = rev_doc.setdefault("sets", {})
+            updated_keys: list[str] = []
+
+            if isinstance(body.get("sets"), dict):
+                for k, v in body["sets"].items():
+                    sk = str(k or "").strip()
+                    if sk and isinstance(v, dict):
+                        sets_map[sk] = v
+                        updated_keys.append(sk)
+            elif body.get("setKey") and isinstance(body.get("entry"), dict):
+                sk = str(body["setKey"]).strip()
+                if not sk:
+                    return jsonify({"ok": False, "error": "Empty setKey"}), 400
+                sets_map[sk] = body["entry"]
+                updated_keys.append(sk)
+            else:
+                return jsonify({"ok": False, "error": "Provide {setKey, entry} or {sets}"}), 400
+
+            now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            rev_doc["slug"] = clean_slug
+            rev_doc["date"] = audit_date
+            rev_doc["updatedAt"] = now_iso
+
+            rev_path = reviews_dir / f"{clean_slug}_clip_review.json"
+            tmp_rev = reviews_dir / f".{clean_slug}_clip_review.tmp"
+            tmp_rev.write_text(json.dumps(rev_doc, indent=2), encoding="utf-8")
+            os.replace(tmp_rev, rev_path)
+
+            idx_path = audits_dir / "ground_truth_index.json"
+            idx_map: dict[str, Any] = {}
+            if idx_path.is_file():
+                try:
+                    loaded = json.loads(idx_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        idx_map = loaded
+                except Exception:
+                    idx_map = {}
+            for sk in updated_keys:
+                ent = sets_map[sk]
+                idx_map[f"{clean_slug}|{sk}"] = {
+                    "slug": clean_slug,
+                    "date": audit_date,
+                    "setKey": sk,
+                    "exId": ent.get("exId"),
+                    "exName": ent.get("exName"),
+                    "setLabel": ent.get("setLabel"),
+                    "fileName": ent.get("fileName"),
+                    "autoStatus": ent.get("autoStatus"),
+                    "autoReps": ent.get("autoReps"),
+                    "loggedReps": ent.get("loggedReps"),
+                    "trimStartSec": ent.get("trimStartSec"),
+                    "trimEndSec": ent.get("trimEndSec"),
+                    "origDurSec": ent.get("origDurSec"),
+                    "groundTruthReps": ent.get("groundTruthReps"),
+                    "verdicts": ent.get("verdicts"),
+                    "notes": ent.get("notes"),
+                    "updatedAt": now_iso,
+                }
+            tmp_idx = audits_dir / ".ground_truth_index.tmp"
+            tmp_idx.write_text(json.dumps(idx_map, indent=2), encoding="utf-8")
+            os.replace(tmp_idx, idx_path)
+
+            rev_count = sum(1 for v in sets_map.values() if isinstance(v, dict) and v.get("reviewed"))
+
+        resp = jsonify({
+            "ok": True,
+            "reviewedCount": rev_count,
+            "review": rev_doc,
+        })
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.post("/api/clips/audits/context")
+    def api_clips_audit_context() -> Response:
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "Expected JSON body"}), 400
+        sid = str(body.get("sessionId") or "").strip()
+        cam = str(body.get("camera") or "Rack Cam").strip()
+        try:
+            s_ms = int(body.get("clipStartMs") or 0)
+            e_ms = int(body.get("clipEndMs") or 0)
+            pad_sec = max(5, min(30, int(body.get("padSec") or 15)))
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "Invalid timestamps or padSec"}), 400
+        if not sid or s_ms <= 0 or e_ms <= s_ms:
+            return jsonify({"ok": False, "error": "Missing sessionId or clipStartMs/clipEndMs"}), 400
+
+        pad_ms = pad_sec * 1000
+        prev = service.cut_preview(sid, max(0, s_ms - pad_ms), e_ms + pad_ms, cam)
+        if not prev or not prev.get("lanUrl"):
+            return jsonify({"ok": False, "error": f"DVR tape segments unavailable for {cam}"}), 404
+        actual_offset = max(0.0, (s_ms - int(prev.get("startMs") or max(0, s_ms - pad_ms))) / 1000.0)
+        resp = jsonify({
+            "ok": True,
+            "url": prev["lanUrl"],
+            "offsetSec": round(actual_offset, 2),
+            "durationSec": prev.get("durationSec"),
+        })
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.get("/api/clips/audits/review-clip/<path:relpath>")
+    def api_clips_audit_review_clip(relpath: str) -> Response:
+        clean = relpath.strip("/\\")
+        if not clean:
+            return Response(status=400)
+        return _serve_mp4_from_root(service.root / "audits" / "review_clips", clean)
 
     @app.get("/api/clips/audits/proof/<filename>")
     def api_clips_audit_proof(filename: str) -> Response:

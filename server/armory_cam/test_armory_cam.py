@@ -14185,11 +14185,126 @@ class TestAutoClipPrecisionAndAudit(unittest.TestCase):
             r_det = cli.get("/api/clips/audits/2026-12-07").get_json()
             self.assertTrue(r_det["ok"])
             self.assertEqual(len(r_det["report"]["sets"]), 2)
+            self.assertEqual(r_det["review"]["sets"], {})
             r_page = cli.get("/clip-audit/2026-12-07")
             self.assertEqual(r_page.status_code, 200)
+            self.assertIn("Daily Auto-Clip Ground Truth", r_page.get_data(as_text=True))
+
+            # Persist a ground-truth review entry and verify reload + idempotent index
+            set_key = r_det["report"]["sets"][0]["setKey"]
+            post_res = cli.post(
+                "/api/clips/audits/2026-12-07/review",
+                json={
+                    "setKey": set_key,
+                    "entry": {
+                        "reviewed": True,
+                        "exId": "barbell-bench-press",
+                        "exName": "Barbell Bench Press",
+                        "setLabel": "Set 1",
+                        "fileName": bogus_mp4.name,
+                        "autoStatus": "BOGUS_NON_LIFT",
+                        "trimStartSec": 1.5,
+                        "trimEndSec": 5.0,
+                        "origDurSec": 6.0,
+                        "groundTruthReps": 8,
+                        "verdicts": ["not_a_lift"],
+                        "notes": "Wrong clip — walking by",
+                    },
+                },
+            ).get_json()
+            self.assertTrue(post_res["ok"])
+            self.assertEqual(post_res["reviewedCount"], 1)
+
+            r_det2 = cli.get("/api/clips/audits/2026-12-07").get_json()
+            self.assertEqual(r_det2["review"]["sets"][set_key]["groundTruthReps"], 8)
+            self.assertEqual(r_det2["review"]["sets"][set_key]["notes"], "Wrong clip — walking by")
+            idx_data = json.loads((tmp / "audits" / "ground_truth_index.json").read_text(encoding="utf-8"))
+            self.assertIn(f"2026-12-07|{set_key}", idx_data)
+            r_list2 = cli.get("/api/clips/audits").get_json()
+            self.assertEqual(r_list2["audits"][0]["reviewedCount"], 1)
         finally:
             if svc is not None:
                 svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_clip_audit_latest_override_cut_short_and_overlap(self) -> None:
+        from server.armory_cam import nightly_clip_audit as nca
+
+        tmp = Path(tempfile.mkdtemp(prefix="ac_audit_hardening_"))
+        try:
+            bdir = tmp / "backup"
+            bdir.mkdir(parents=True, exist_ok=True)
+            stale = {
+                "sessions": [{"id": "s1", "name": "Lower 2", "startMs": 1700000000000, "exs": []}],
+                "videos": [{"id": "v_old", "fileName": "old.mp4"}],
+            }
+            latest = {
+                "sessions": [{"id": "s1", "name": "Lower 2", "startMs": 1700000000000, "exs": [{"exId": "deadlift", "sets": []}]}],
+                "videos": [{"id": "v_old", "fileName": "new_latest.mp4"}],
+            }
+            (bdir / "armory-fit-2026-12-07.json").write_text(json.dumps(stale), encoding="utf-8")
+            (bdir / "armory-fit-latest.json").write_text(json.dumps(latest), encoding="utf-8")
+            merged = nca._load_backup_doc(bdir, "2026-12-07")
+            self.assertIsNotNone(merged)
+            self.assertEqual(merged["videos"][0]["fileName"], "new_latest.mp4")
+
+            # CUT_SHORT fires when rep deficit >= 2 AND boundary touched
+            st_cut, bflags, msg = nca.check_cut_short_and_boundaries(
+                status="OK",
+                clip_dur_sec=20.0,
+                suggest_start_sec=0.1,
+                suggest_end_sec=18.0,
+                reps_detected=4.0,
+                logged_reps=6,
+                is_unilateral=False,
+            )
+            self.assertEqual(st_cut, "CUT_SHORT")
+            self.assertIn("touches_start", bflags)
+            self.assertIn("4", msg or "")
+
+            # Unilateral (Bulgarian Split Squat): 11 logged/leg => 22 expected; 21 detected must NOT cut-short
+            st_uni, _, _ = nca.check_cut_short_and_boundaries(
+                status="OK",
+                clip_dur_sec=60.0,
+                suggest_start_sec=0.1,
+                suggest_end_sec=59.9,
+                reps_detected=21.0,
+                logged_reps=11,
+                is_unilateral=True,
+            )
+            self.assertEqual(st_uni, "OK")
+
+            # OVERLAP checks: duplicate fileName or >= 3s overlapping tape on same cam
+            rows = [
+                {
+                    "sessionId": "s1",
+                    "exName": "Deadlift",
+                    "setLabel": "Set 1",
+                    "status": "OK",
+                    "fileName": "dl1.mp4",
+                    "camera": "Rack Cam",
+                    "clipStartMs": 100_000,
+                    "clipEndMs": 130_000,
+                    "warnings": [],
+                },
+                {
+                    "sessionId": "s1",
+                    "exName": "Deadlift",
+                    "setLabel": "Set 2",
+                    "status": "OK",
+                    "fileName": "dl2.mp4",
+                    "camera": "Rack Cam",
+                    "clipStartMs": 120_000,
+                    "clipEndMs": 150_000,
+                    "warnings": [],
+                },
+            ]
+            prom = nca.apply_overlap_checks(rows)
+            self.assertEqual(prom, 2)
+            self.assertEqual(rows[0]["status"], "OVERLAP")
+            self.assertEqual(rows[1]["status"], "OVERLAP")
+            self.assertIn("Deadlift Set 2", rows[0]["overlapWith"])
+        finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
 

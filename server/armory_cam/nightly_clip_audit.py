@@ -2,16 +2,20 @@
 
 Runs at 02:35 AM daily via Windows Scheduled Task (`ArmoryClipNightlyAudit`):
   1. Smart-skips rest / non-strength days (zero GPU work, zero morning alert).
-  2. Reads Armory Fit backup (`armory-fit-latest.json` + daily snapshots),
-     `S:\\ArmoryCam\\clips\\index.jsonl`, and `S:\\ArmoryCam\\audits\\missed_autoclips.jsonl`.
+  2. Reads Armory Fit backup (`armory-fit-YYYY-MM-DD.json` + `armory-fit-latest.json`
+     taking latest as authoritative), `S:\\ArmoryCam\\clips\\index.jsonl`, and
+     `S:\\ArmoryCam\\audits\\missed_autoclips.jsonl`.
   3. Audits every completed set of every exercise for that day:
      - `MISSING_CLIP`: completed set has no linked clip or file missing on disk.
      - `BOGUS_NON_LIFT`: GPU YOLO11n-Pose + bar_tracker find no valid lift / stationary
        work inside the clip (catches walking around, sitting idle, typing at OptiPlex, etc.).
+     - `CUT_SHORT`: detected reps are well below logged reps and motion touches
+       the clip boundary (`<= 0.25s` from start or end), catching clipped first/last reps.
+     - `OVERLAP`: duplicate clip filename or >= 3s overlapping tape window on the same camera.
      - `TRIM_LOOSE`: valid lift found, but `leadDeadSec >= 4.5s` or `tailDeadSec >= 3.5s`.
      - `OK`: crisp, verified exercise clip.
-  4. Renders 5-frame visual proof strips into `S:\\ArmoryCam\\audits\\clip_proofs\\` for
-     every flagged (`BOGUS_NON_LIFT` or `TRIM_LOOSE`) clip.
+  4. Renders 5-frame visual proof strips AND 720px posters into
+     `S:\\ArmoryCam\\audits\\clip_proofs\\` for EVERY resolved clip (including `OK`).
   5. Writes `S:\\ArmoryCam\\audits\\YYYY-MM-DD_clip_audit.{json,md}` and optionally
      queues `pending_morning_clip_notify.json` for 07:32 AM `ntfy` delivery (`--deliver-pending`).
 """
@@ -22,6 +26,7 @@ import argparse
 from datetime import datetime, timedelta
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -44,20 +49,64 @@ DEFAULT_LAN_BASE = "http://192.168.1.152:8766"
 DEFAULT_NTFY_TOPIC = "FroriepAntigravity"
 
 _TIME_HOLD_IDS = {"triceps-isometric-hold", "dead-hang"}
+_UNILATERAL_KEYS = (
+    "bulgarian",
+    "split-squat",
+    "split squat",
+    "single-arm",
+    "single-leg",
+    "one-arm",
+    "lunge",
+)
+_KG_TO_LB = 2.20462262
 
 
 def _local_day(ms: int | float) -> str:
     return datetime.fromtimestamp(float(ms) / 1000.0).strftime("%Y-%m-%d")
 
 
+def _safe_slug(s: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", str(s or "").strip()).strip("_")
+    return cleaned or "clip"
+
+
+def _normalize_clip_url(lan_url: str, rel_fallback: str) -> str:
+    raw = str(lan_url or "").strip()
+    if "/clips/" in raw:
+        tail = raw.split("/clips/", 1)[1].lstrip("/\\").replace("\\", "/")
+        if tail:
+            return f"/clips/{tail}"
+    if raw.startswith("/api/clips/audits/review-clip/"):
+        return raw
+    return rel_fallback
+
+
+def _is_unilateral_ex(ex_id: str, ex_name: str) -> bool:
+    hay = f"{ex_id} {ex_name}".lower()
+    return any(k in hay for k in _UNILATERAL_KEYS)
+
+
+def _default_camera_for_ex(ex_id: str, ex_name: str) -> str:
+    hay = f"{ex_id} {ex_name}".lower()
+    if "fly machine" in hay or "chest-fly" in hay or "pec-deck" in hay:
+        return "Fly Machine"
+    if "leg-machine" in hay or "leg machine" in hay or "sit-up" in hay or "sit up" in hay:
+        return "Leg Machine"
+    if any(k in hay for k in ("smith", "calf", "bulgarian", "split-squat", "split squat")):
+        return "Smith Cam"
+    return "Rack Cam"
+
+
 def _load_backup_doc(backup_dir: Path, target_date: str) -> dict[str, Any] | None:
+    """Merge target-date snapshot with armory-fit-latest.json, letting latest win."""
     candidates = [
-        backup_dir / "armory-fit-latest.json",
         backup_dir / f"armory-fit-{target_date}.json",
+        backup_dir / "armory-fit-latest.json",
     ]
     merged: dict[str, Any] | None = None
     sessions_by_id: dict[str, dict[str, Any]] = {}
     videos_by_id: dict[str, dict[str, Any]] = {}
+    exercises_by_id: dict[str, dict[str, Any]] = {}
     for p in candidates:
         if not p.is_file():
             continue
@@ -67,16 +116,23 @@ def _load_backup_doc(backup_dir: Path, target_date: str) -> dict[str, Any] | Non
             continue
         if merged is None:
             merged = dict(doc)
+        else:
+            # Preserve latest top-level scalar metadata while overwriting merged collections below
+            merged.update(doc)
         for s in doc.get("sessions") or []:
             if isinstance(s, dict) and s.get("id"):
                 sessions_by_id[str(s["id"])] = s
         for v in doc.get("videos") or []:
             if isinstance(v, dict) and v.get("id"):
                 videos_by_id[str(v["id"])] = v
+        for ex in doc.get("exercises") or []:
+            if isinstance(ex, dict) and ex.get("id"):
+                exercises_by_id[str(ex["id"])] = ex
     if merged is None:
         return None
     merged["sessions"] = list(sessions_by_id.values())
     merged["videos"] = list(videos_by_id.values())
+    merged["exercises"] = list(exercises_by_id.values())
     return merged
 
 
@@ -121,8 +177,8 @@ def _load_missed_autoclips(audits_dir: Path, target_date: str) -> list[dict[str,
 def _resolve_clip_path(clips_root: Path, vmeta: dict[str, Any], target_date: str) -> Path | None:
     lan_url = str(vmeta.get("lanUrl") or "").strip()
     file_name = str(vmeta.get("fileName") or "").strip()
-    if lan_url.startswith("/clips/"):
-        rel = lan_url[len("/clips/"):].lstrip("/\\")
+    if "/clips/" in lan_url:
+        rel = lan_url.split("/clips/", 1)[1].lstrip("/\\")
         cand = clips_root / Path(rel)
         if cand.is_file():
             return cand
@@ -154,7 +210,7 @@ def _station_for_clip(ex_id: str, camera: str) -> str | None:
             return "marcy_cable_stack_leg"
         if "rack cam" in cam or not cam:
             return "cable_stack"
-    if "smith" in ex or "calf-raise" in ex:
+    if "smith" in ex or "calf-raise" in ex or "bulgarian" in ex:
         if "smith cam" in cam:
             return "smith_bar"
     if any(k in ex for k in ("deadlift", "squat", "bench-press", "row", "overhead-press")):
@@ -195,7 +251,14 @@ def _render_proof_strip(
             tile = cv2.resize(fr, (tw, 240), interpolation=cv2.INTER_AREA)
             t_s = fi / fps
             in_keep = suggest_range is not None and (suggest_range[0] <= t_s <= suggest_range[1])
-            col = (80, 230, 120) if in_keep else ((60, 80, 240) if status == "BOGUS_NON_LIFT" else (40, 190, 250))
+            if in_keep:
+                col = (80, 230, 120)
+            elif status == "BOGUS_NON_LIFT":
+                col = (60, 80, 240)
+            elif status in ("CUT_SHORT", "OVERLAP"):
+                col = (40, 150, 250)
+            else:
+                col = (40, 190, 250)
             cv2.rectangle(tile, (0, 0), (tw - 1, 239), col, 3)
             cv2.putText(tile, f"{t_s:.1f}s", (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, col, 2)
             tiles.append(tile)
@@ -212,6 +275,45 @@ def _render_proof_strip(
         cap.release()
 
 
+def _render_poster_frame(
+    video_path: Path,
+    out_jpg: Path,
+    suggest_range: tuple[float, float] | None = None,
+) -> bool:
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return False
+    try:
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+        if fps <= 1.0 or fps > 120.0:
+            fps = 25.0
+        nf = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        dur = (nf / fps) if nf > 0 else 0.0
+        if nf < 2 or dur <= 0.2:
+            return False
+        if suggest_range is not None and suggest_range[1] > suggest_range[0]:
+            target_s = 0.5 * (suggest_range[0] + suggest_range[1])
+            target_s = min(max(0.1, target_s), max(0.1, dur - 0.1))
+            fi = min(max(0, int(round(target_s * fps))), nf - 1)
+        else:
+            fi = min(max(0, int(round(0.35 * (nf - 1)))), nf - 1)
+        cap.set(cv2.CAP_PROP_POS_FRAMES, fi)
+        ok, fr = cap.read()
+        if not ok or fr is None:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+            ok, fr = cap.read()
+        if not ok or fr is None:
+            return False
+        h, w = fr.shape[:2]
+        if w > 720:
+            nh = max(120, int(round(720 * h / max(1, w))))
+            fr = cv2.resize(fr, (720, nh), interpolation=cv2.INTER_AREA)
+        out_jpg.parent.mkdir(parents=True, exist_ok=True)
+        return bool(cv2.imwrite(str(out_jpg), fr, [int(cv2.IMWRITE_JPEG_QUALITY), 85]))
+    finally:
+        cap.release()
+
+
 def _probe_clip_dur(video_path: Path) -> float:
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
@@ -224,24 +326,130 @@ def _probe_clip_dur(video_path: Path) -> float:
         cap.release()
 
 
+def check_cut_short_and_boundaries(
+    *,
+    status: str,
+    clip_dur_sec: float,
+    suggest_start_sec: float | None,
+    suggest_end_sec: float | None,
+    reps_detected: float,
+    logged_reps: float | int | None,
+    is_unilateral: bool = False,
+    is_hold: bool = False,
+) -> tuple[str, list[str], str | None]:
+    """Check whether a lift runs right against a clip boundary with a logged-rep deficit."""
+    boundary_flags: list[str] = []
+    if suggest_start_sec is not None and suggest_end_sec is not None and clip_dur_sec >= 4.0:
+        if float(suggest_start_sec) <= 0.25:
+            boundary_flags.append("touches_start")
+        if (float(clip_dur_sec) - float(suggest_end_sec)) <= 0.25:
+            boundary_flags.append("touches_end")
+
+    expected_total = (
+        float(logged_reps) * 2.0
+        if (logged_reps is not None and float(logged_reps) > 0 and is_unilateral)
+        else (float(logged_reps) if (logged_reps is not None and float(logged_reps) > 0) else None)
+    )
+    if (
+        status == "OK"
+        and not is_hold
+        and expected_total is not None
+        and reps_detected > 0.0
+        and (reps_detected + 2.0 <= expected_total)
+        and boundary_flags
+    ):
+        msg = (
+            f"Possible cut-off: detected {reps_detected:g} reps vs "
+            f"{expected_total:g} logged (touches clip boundary)"
+        )
+        return "CUT_SHORT", boundary_flags, msg
+    return status, boundary_flags, None
+
+
+def apply_overlap_checks(audited_sets: list[dict[str, Any]]) -> int:
+    """Detect duplicate filenames or >= 3s overlapping tape windows within the same session."""
+    n = len(audited_sets)
+    new_overlap_promotions = 0
+    overlaps_by_idx: dict[int, list[str]] = {}
+
+    for i in range(n):
+        a = audited_sets[i]
+        if a.get("status") == "MISSING_CLIP":
+            continue
+        fn_a = str(a.get("fileName") or "").strip()
+        cam_a = str(a.get("camera") or "").strip().lower()
+        s_a = a.get("clipStartMs")
+        e_a = a.get("clipEndMs")
+        for j in range(i + 1, n):
+            b = audited_sets[j]
+            if b.get("status") == "MISSING_CLIP":
+                continue
+            if str(a.get("sessionId") or "") != str(b.get("sessionId") or ""):
+                continue
+            fn_b = str(b.get("fileName") or "").strip()
+            cam_b = str(b.get("camera") or "").strip().lower()
+            s_b = b.get("clipStartMs")
+            e_b = b.get("clipEndMs")
+
+            same_file = bool(fn_a and fn_b and fn_a == fn_b)
+            same_cam_window = (
+                bool(cam_a and cam_b and cam_a == cam_b)
+                and isinstance(s_a, (int, float))
+                and isinstance(e_a, (int, float))
+                and isinstance(s_b, (int, float))
+                and isinstance(e_b, (int, float))
+                and (min(int(e_a), int(e_b)) - max(int(s_a), int(s_b))) >= 3000
+            )
+            if same_file or same_cam_window:
+                lbl_b = f"{b.get('exName', '')} {b.get('setLabel', '')}".strip()
+                lbl_a = f"{a.get('exName', '')} {a.get('setLabel', '')}".strip()
+                overlaps_by_idx.setdefault(i, [])
+                overlaps_by_idx.setdefault(j, [])
+                if lbl_b and lbl_b not in overlaps_by_idx[i]:
+                    overlaps_by_idx[i].append(lbl_b)
+                if lbl_a and lbl_a not in overlaps_by_idx[j]:
+                    overlaps_by_idx[j].append(lbl_a)
+
+    for idx, partners in overlaps_by_idx.items():
+        row = audited_sets[idx]
+        partner_txt = ", ".join(partners)
+        row["overlapWith"] = partners
+        warnings = list(row.get("warnings") or [])
+        warn_msg = f"Overlaps {partner_txt}"
+        if warn_msg not in warnings:
+            warnings.append(warn_msg)
+        row["warnings"] = warnings
+        if row.get("status") == "OK":
+            row["status"] = "OVERLAP"
+            row["reason"] = warn_msg
+            new_overlap_promotions += 1
+    return new_overlap_promotions
+
+
 def audit_single_clip(
     video_path: Path,
     *,
     ex_id: str,
     camera: str,
     ex_name: str,
+    logged_reps: float | int | None = None,
+    is_unilateral: bool | None = None,
 ) -> dict[str, Any]:
-    """Run GPU YOLO-Pose + station bar/cable tracker on a saved clip and classify OK / TRIM_LOOSE / BOGUS_NON_LIFT."""
+    """Run GPU YOLO-Pose + station bar/cable tracker on a saved clip and classify its quality."""
     dur_s = _probe_clip_dur(video_path)
     if dur_s < 2.0:
         return {
             "status": "BOGUS_NON_LIFT",
             "clipDurSec": dur_s,
+            "repsDetected": 0.0,
+            "boundaryFlags": [],
+            "warnings": [],
             "reason": "Clip unreadable or < 2s",
             "detector": "probe",
         }
 
     is_hold = ex_id in _TIME_HOLD_IDS
+    unilat = _is_unilateral_ex(ex_id, ex_name) if is_unilateral is None else bool(is_unilateral)
     station = _station_for_clip(ex_id, camera)
     bar_res: dict[str, Any] | None = None
     if station and not is_hold:
@@ -266,7 +474,6 @@ def audit_single_clip(
         except Exception:
             db_pose_blk = None
 
-    # Choose best authoritative detection
     chosen: dict[str, Any] | None = None
     detector = "none"
     if bar_res and float(bar_res.get("repCount") or 0.0) >= 2.5:
@@ -284,17 +491,20 @@ def audit_single_clip(
             "status": "BOGUS_NON_LIFT",
             "clipDurSec": dur_s,
             "repsDetected": 0.0,
+            "boundaryFlags": [],
+            "warnings": [],
             "detector": "none",
             "reason": "No lifting rep cycles or stationary brace detected (likely walk-by, sitting idle, or OptiPlex).",
         }
 
     if is_hold:
-        # Isometric primer holds should span a real stationary hold (>= 12s)
         if float(chosen.get("durationSec") or 0.0) < 12.0:
             return {
                 "status": "BOGUS_NON_LIFT",
                 "clipDurSec": dur_s,
                 "repsDetected": 0.0,
+                "boundaryFlags": [],
+                "warnings": [],
                 "detector": detector,
                 "reason": "Hold duration < 12s — likely setup or walk-by.",
             }
@@ -304,38 +514,52 @@ def audit_single_clip(
     lead_dead = round(max(0.0, s_sec), 2)
     tail_dead = round(max(0.0, dur_s - e_sec), 2)
     reps = float(chosen.get("repCount") or 0.0)
+    sug_start = round(s_sec, 2)
+    sug_end = round(e_sec, 2)
+    sug_dur = round(max(0.0, e_sec - s_sec), 2)
 
+    base_status = "OK"
+    reason = "Clean lift window"
     if lead_dead >= 4.5 or tail_dead >= 3.5:
+        base_status = "TRIM_LOOSE"
         reasons: list[str] = []
         if lead_dead >= 4.5:
             reasons.append(f"{lead_dead:.1f}s dead lead-in")
         if tail_dead >= 3.5:
             reasons.append(f"{tail_dead:.1f}s dead tail")
-        return {
-            "status": "TRIM_LOOSE",
-            "clipDurSec": dur_s,
-            "suggestStartSec": round(s_sec, 2),
-            "suggestEndSec": round(e_sec, 2),
-            "suggestDurSec": round(max(0.0, e_sec - s_sec), 2),
-            "leadDeadSec": lead_dead,
-            "tailDeadSec": tail_dead,
-            "repsDetected": reps,
-            "detector": detector,
-            "markerUsed": bool(bar_res.get("markerUsed")) if bar_res else False,
-            "reason": "Loose trim: " + " + ".join(reasons),
-        }
+        reason = "Loose trim: " + " + ".join(reasons)
+
+    final_status, boundary_flags, cut_msg = check_cut_short_and_boundaries(
+        status=base_status,
+        clip_dur_sec=dur_s,
+        suggest_start_sec=sug_start,
+        suggest_end_sec=sug_end,
+        reps_detected=reps,
+        logged_reps=logged_reps,
+        is_unilateral=unilat,
+        is_hold=is_hold,
+    )
+    warnings: list[str] = []
+    if cut_msg:
+        reason = cut_msg
+        warnings.append(cut_msg)
+    elif boundary_flags:
+        warnings.append("Motion touches clip boundary (" + ", ".join(boundary_flags) + ")")
 
     return {
-        "status": "OK",
+        "status": final_status,
         "clipDurSec": dur_s,
-        "suggestStartSec": round(s_sec, 2),
-        "suggestEndSec": round(e_sec, 2),
+        "suggestStartSec": sug_start,
+        "suggestEndSec": sug_end,
+        "suggestDurSec": sug_dur,
         "leadDeadSec": lead_dead,
         "tailDeadSec": tail_dead,
         "repsDetected": reps,
+        "boundaryFlags": boundary_flags,
+        "warnings": warnings,
         "detector": detector,
         "markerUsed": bool(bar_res.get("markerUsed")) if bar_res else False,
-        "reason": "Clean lift window",
+        "reason": reason,
     }
 
 
@@ -345,10 +569,69 @@ def _human_ex_name(ex_id: str, file_name: str = "", custom_names: dict[str, str]
     if file_name:
         stem = Path(file_name).stem
         parts = stem.split("_")
-        # Strip trailing _HHMMSS_hex6
         if len(parts) >= 3 and parts[-2].isdigit() and len(parts[-2]) == 6:
             return " ".join(parts[:-2]).replace("-", " ")
     return ex_id.replace("-", " ").title()
+
+
+def _create_offline_cam_service(root: Path) -> Any | None:
+    """Instantiate ArmoryCamService strictly offline (no RTSP threads) for tape cutting."""
+    try:
+        from armory_cam_server import ArmoryCamService  # type: ignore
+
+        return ArmoryCamService(
+            root_dir=root,
+            voice_autostart=False,
+            share_publish_enabled=False,
+        )
+    except Exception:
+        return None
+
+
+def _generate_tape_review_clip(
+    svc: Any,
+    *,
+    root: Path,
+    target_date: str,
+    session_id: str,
+    ex_id: str,
+    ex_name: str,
+    set_tag: str,
+    set_at_ms: int,
+) -> tuple[Path, str, int, int] | None:
+    if svc is None or not session_id or not set_at_ms:
+        return None
+    cam_name = _default_camera_for_ex(ex_id, ex_name)
+    cam_cfg = svc._find_camera_exact(cam_name) or svc._find_camera(cam_name)
+    if cam_cfg is None:
+        return None
+    win_s = max(0, int(set_at_ms) - 75_000)
+    win_e = int(set_at_ms) + 5_000
+    segs = svc.find_segments(cam_cfg.name, session_id, win_s, win_e, source_filter="all")
+    if not any(s.end_ms > win_s and s.start_ms < win_e for s in segs):
+        # Try Rack Cam / Smith Cam fallback if default camera wasn't recording
+        for fb in ("Rack Cam", "Smith Cam"):
+            if fb == cam_cfg.name:
+                continue
+            fb_cfg = svc._find_camera_exact(fb)
+            if fb_cfg is not None:
+                fb_segs = svc.find_segments(fb_cfg.name, session_id, win_s, win_e, source_filter="all")
+                if any(s.end_ms > win_s and s.start_ms < win_e for s in fb_segs):
+                    cam_cfg = fb_cfg
+                    segs = fb_segs
+                    break
+        else:
+            return None
+
+    out_dir = root / "audits" / "review_clips" / target_date
+    out_dir.mkdir(parents=True, exist_ok=True)
+    fname = f"{_safe_slug(ex_name)}_{_safe_slug(set_tag)}.mp4"
+    out_path = out_dir / fname
+    if not (out_path.is_file() and out_path.stat().st_size > 1000):
+        ok = svc._encode_segments_mp4(segs, cam_cfg, win_s, win_e, out_path, fast_defish=True)
+        if not ok or not out_path.is_file():
+            return None
+    return out_path, cam_cfg.name, win_s, win_e
 
 
 def run_clip_audit(
@@ -356,11 +639,13 @@ def run_clip_audit(
     *,
     root: Path = DEFAULT_ROOT,
     backup_dir: Path = DEFAULT_BACKUP_DIR,
+    generate_missing: bool = False,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     audits_dir = root / "audits"
     clips_root = root / "clips"
     proofs_dir = audits_dir / "clip_proofs"
+    tapes_root = root / "tapes"
     audits_dir.mkdir(parents=True, exist_ok=True)
     proofs_dir.mkdir(parents=True, exist_ok=True)
 
@@ -396,26 +681,49 @@ def run_clip_audit(
     }
     clip_idx = _load_clip_index(clips_root)
     missed_events = _load_missed_autoclips(audits_dir, target_date)
+    offline_svc: Any | None = _create_offline_cam_service(root) if generate_missing else None
 
     audited_sets: list[dict[str, Any]] = []
-    counts = {"totalSets": 0, "ok": 0, "trimLoose": 0, "bogus": 0, "missing": 0}
+    counts = {
+        "totalSets": 0,
+        "ok": 0,
+        "trimLoose": 0,
+        "cutShort": 0,
+        "overlap": 0,
+        "bogus": 0,
+        "missing": 0,
+    }
     total_dead_saved = 0.0
 
     for sess in sorted(day_sessions, key=lambda x: x.get("startMs", 0)):
         sess_name = str(sess.get("name") or "Strength")
         sess_id = str(sess.get("id") or "")
+        has_tape = bool(sess_id and (tapes_root / sess_id).is_dir())
         for ex_i, se in enumerate(sess.get("exs") or []):
             ex_id = str(se.get("exId") or "")
             work_n = 0
-            for st in se.get("sets") or []:
+            for st_idx, st in enumerate(se.get("sets") or []):
                 is_w = st.get("kind") == "w"
                 if not is_w:
                     work_n += 1
                 if not st.get("done"):
                     continue
                 set_lbl = "Warm-up" if is_w else f"Set {work_n}"
+                set_tag = f"w{st_idx + 1}" if is_w else f"s{work_n}"
+                set_id = str(st.get("id") or (f"w{st_idx + 1}" if is_w else work_n))
+                set_key = f"{sess_id}:{ex_id}:{set_id}"
+
+                raw_r = st.get("r")
+                logged_reps: float | int | None = None
+                if isinstance(raw_r, (int, float)):
+                    logged_reps = int(raw_r) if float(raw_r).is_integer() else round(float(raw_r), 1)
+                raw_w = st.get("w")
+                logged_w_kg = round(float(raw_w), 2) if isinstance(raw_w, (int, float)) else None
+                logged_w_lb = round(float(raw_w) * _KG_TO_LB, 1) if isinstance(raw_w, (int, float)) else None
+                set_at_ms = int(st["at"]) if isinstance(st.get("at"), (int, float)) else None
+
                 counts["totalSets"] += 1
-                vids = [videos_by_id[vid] for vid in (st.get("vids") or []) if vid in videos_by_id]
+                vids = [videos_by_id[str(vid)] for vid in (st.get("vids") or []) if str(vid) in videos_by_id]
                 resolved_files: list[tuple[dict[str, Any], Path]] = []
                 for vm in vids:
                     cp = _resolve_clip_path(clips_root, vm, target_date)
@@ -427,8 +735,42 @@ def run_clip_audit(
                     resolved_files[0][1].name if resolved_files else "",
                     custom_ex_names,
                 )
+                is_unilateral = _is_unilateral_ex(ex_id, ex_name)
 
-                if not resolved_files:
+                clip_source = "saved"
+                vm0: dict[str, Any] = {}
+                cp0: Path | None = None
+                lan_url = ""
+                cam0 = ""
+                clip_start_ms: int | None = None
+                clip_end_ms: int | None = None
+
+                if resolved_files:
+                    vm0, cp0 = resolved_files[0]
+                    cam0 = str(vm0.get("camera") or "")
+                    lan_url = _normalize_clip_url(
+                        str(vm0.get("lanUrl") or ""),
+                        f"/clips/{target_date}/{cp0.name}",
+                    )
+                    clip_start_ms = int(vm0["clipStartMs"]) if isinstance(vm0.get("clipStartMs"), (int, float)) else None
+                    clip_end_ms = int(vm0["clipEndMs"]) if isinstance(vm0.get("clipEndMs"), (int, float)) else None
+                elif generate_missing and has_tape and set_at_ms and offline_svc is not None:
+                    gen = _generate_tape_review_clip(
+                        offline_svc,
+                        root=root,
+                        target_date=target_date,
+                        session_id=sess_id,
+                        ex_id=ex_id,
+                        ex_name=ex_name,
+                        set_tag=set_tag,
+                        set_at_ms=set_at_ms,
+                    )
+                    if gen is not None:
+                        cp0, cam0, clip_start_ms, clip_end_ms = gen
+                        clip_source = "tape_generated"
+                        lan_url = f"/api/clips/audits/review-clip/{target_date}/{cp0.name}"
+
+                if cp0 is None:
                     counts["missing"] += 1
                     audited_sets.append({
                         "sessionId": sess_id,
@@ -436,45 +778,60 @@ def run_clip_audit(
                         "exOrder": ex_i + 1,
                         "exId": ex_id,
                         "exName": ex_name,
-                        "setId": str(st.get("id") or ""),
+                        "setId": set_id,
+                        "setKey": set_key,
                         "setLabel": set_lbl,
                         "status": "MISSING_CLIP",
+                        "clipSource": "missing",
                         "camera": "",
                         "fileName": "",
                         "lanUrl": "",
+                        "loggedReps": logged_reps,
+                        "loggedWeightKg": logged_w_kg,
+                        "loggedWeightLb": logged_w_lb,
+                        "setAtMs": set_at_ms,
+                        "clipStartMs": None,
+                        "clipEndMs": None,
+                        "hasTape": has_tape,
+                        "isUnilateral": is_unilateral,
                         "clipDurSec": 0.0,
+                        "boundaryFlags": [],
+                        "warnings": [],
                         "reason": "Completed set has no clip linked/on disk.",
                     })
                     continue
 
-                vm0, cp0 = resolved_files[0]
-                cam0 = str(vm0.get("camera") or "")
                 idx_row = clip_idx.get(cp0.name, {})
-                res = audit_single_clip(cp0, ex_id=ex_id, camera=cam0, ex_name=ex_name)
+                res = audit_single_clip(
+                    cp0,
+                    ex_id=ex_id,
+                    camera=cam0,
+                    ex_name=ex_name,
+                    logged_reps=logged_reps,
+                    is_unilateral=is_unilateral,
+                )
                 status = res["status"]
-                proof_name = ""
                 if status == "OK":
                     counts["ok"] += 1
                 elif status == "TRIM_LOOSE":
                     counts["trimLoose"] += 1
                     total_dead_saved += float(res.get("leadDeadSec") or 0.0) + float(res.get("tailDeadSec") or 0.0)
-                    proof_name = f"{target_date}_{cp0.stem}.jpg"
-                    _render_proof_strip(
-                        cp0,
-                        proofs_dir / proof_name,
-                        status,
-                        f"{ex_name} {set_lbl} | {res['reason']} | keep {res['suggestStartSec']:.1f}..{res['suggestEndSec']:.1f}s",
-                        suggest_range=(float(res["suggestStartSec"]), float(res["suggestEndSec"])),
-                    )
+                elif status == "CUT_SHORT":
+                    counts["cutShort"] += 1
                 else:
                     counts["bogus"] += 1
-                    proof_name = f"{target_date}_{cp0.stem}.jpg"
-                    _render_proof_strip(
-                        cp0,
-                        proofs_dir / proof_name,
-                        status,
-                        f"BOGUS: {ex_name} {set_lbl} ({cp0.name})",
-                    )
+
+                sug_rng: tuple[float, float] | None = None
+                if res.get("suggestStartSec") is not None and res.get("suggestEndSec") is not None:
+                    sug_rng = (float(res["suggestStartSec"]), float(res["suggestEndSec"]))
+
+                proof_name = f"{target_date}_{cp0.stem}.jpg"
+                poster_name = f"{target_date}_{cp0.stem}_poster.jpg"
+                title_line = f"{ex_name} {set_lbl} | {status}"
+                if sug_rng is not None:
+                    title_line += f" | {sug_rng[0]:.1f}..{sug_rng[1]:.1f}s ({res.get('repsDetected', 0):g}r)"
+                _render_proof_strip(cp0, proofs_dir / proof_name, status, title_line, suggest_range=sug_rng)
+                _render_poster_frame(cp0, proofs_dir / poster_name, suggest_range=sug_rng)
 
                 audited_sets.append({
                     "sessionId": sess_id,
@@ -482,21 +839,39 @@ def run_clip_audit(
                     "exOrder": ex_i + 1,
                     "exId": ex_id,
                     "exName": ex_name,
-                    "setId": str(st.get("id") or ""),
+                    "setId": set_id,
+                    "setKey": set_key,
                     "setLabel": set_lbl,
                     "status": status,
+                    "clipSource": clip_source,
                     "camera": cam0,
-                    "allCameras": [str(vm.get("camera") or "") for vm, _ in resolved_files],
+                    "allCameras": [str(vm.get("camera") or "") for vm, _ in resolved_files] or ([cam0] if cam0 else []),
                     "fileName": cp0.name,
-                    "lanUrl": str(vm0.get("lanUrl") or f"/clips/{target_date}/{cp0.name}"),
-                    "autoClip": bool(idx_row.get("autoClip", True)),
+                    "lanUrl": lan_url,
+                    "autoClip": bool(idx_row.get("autoClip", clip_source == "saved")),
+                    "loggedReps": logged_reps,
+                    "loggedWeightKg": logged_w_kg,
+                    "loggedWeightLb": logged_w_lb,
+                    "setAtMs": set_at_ms,
+                    "clipStartMs": clip_start_ms,
+                    "clipEndMs": clip_end_ms,
+                    "hasTape": has_tape,
+                    "isUnilateral": is_unilateral,
                     "proofImage": proof_name,
+                    "posterImage": poster_name,
                     **res,
                 })
 
+    overlap_promotions = apply_overlap_checks(audited_sets)
+    if overlap_promotions:
+        counts["overlap"] += overlap_promotions
+        counts["ok"] = max(0, counts["ok"] - overlap_promotions)
+
     tot = max(1, counts["totalSets"])
     clean_pct = round(100.0 * counts["ok"] / tot, 1)
-    needs_review = (counts["bogus"] + counts["missing"] + counts["trimLoose"]) > 0
+    needs_review = (
+        counts["bogus"] + counts["missing"] + counts["trimLoose"] + counts["cutShort"] + counts["overlap"]
+    ) > 0
     report = {
         "ok": True,
         "skipped": False,
@@ -518,11 +893,15 @@ def run_clip_audit(
     md_lines = [
         f"# Armory Auto-Clip Audit — {target_date}",
         f"- **Sessions:** {', '.join(str(s.get('name') or 'Strength') for s in day_sessions)}",
-        f"- **Sets Audited:** {counts['totalSets']} | **Clean:** {counts['ok']} ({clean_pct}%) | **Loose Trim:** {counts['trimLoose']} | **Bogus Non-Lift:** {counts['bogus']} | **Missing:** {counts['missing']}",
+        (
+            f"- **Sets Audited:** {counts['totalSets']} | **Clean:** {counts['ok']} ({clean_pct}%) | "
+            f"**Loose Trim:** {counts['trimLoose']} | **Cut Short:** {counts['cutShort']} | "
+            f"**Overlap:** {counts['overlap']} | **Bogus Non-Lift:** {counts['bogus']} | **Missing:** {counts['missing']}"
+        ),
         f"- **Reclaimable Dead Time:** {round(total_dead_saved, 1)}s | **Runtime:** {report['elapsedSec']}s",
         "",
-        "| Ex | Set | Status | Clip | Dur | Suggested | Detector | Notes |",
-        "|---|---|---|---|---:|---|---|---|",
+        "| Ex | Set | Status | Clip | Dur | Suggested | Logged / Auto Reps | Detector | Notes |",
+        "|---|---|---|---|---:|---|---|---|---|",
     ]
     for row in audited_sets:
         sug = (
@@ -530,14 +909,47 @@ def run_clip_audit(
             if row.get("suggestStartSec") is not None
             else "—"
         )
+        rep_cmp = f"{row.get('loggedReps') if row.get('loggedReps') is not None else '—'} / {row.get('repsDetected') if row.get('repsDetected') is not None else '—'}"
         md_lines.append(
-            f"| {row['exName']} | {row['setLabel']} | {row['status']} | {row['fileName'] or '—'} | {row['clipDurSec']}s | {sug} | {row.get('detector','—')} | {row['reason']} |"
+            f"| {row['exName']} | {row['setLabel']} | {row['status']} | {row['fileName'] or '—'} | {row['clipDurSec']}s | {sug} | {rep_cmp} | {row.get('detector','—')} | {row['reason']} |"
         )
     md_text = "\n".join(md_lines) + "\n"
 
     (audits_dir / f"{target_date}_clip_audit.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     (audits_dir / f"{target_date}_clip_audit.md").write_text(md_text, encoding="utf-8")
     return report
+
+
+def recent_strength_dates(
+    backup_dir: Path,
+    count: int = 10,
+    *,
+    include_today: bool = False,
+) -> list[str]:
+    latest = backup_dir / "armory-fit-latest.json"
+    if not latest.is_file():
+        return []
+    try:
+        doc = json.loads(latest.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    seen: set[str] = set()
+    dates: list[str] = []
+    for s in sorted((doc.get("sessions") or []), key=lambda x: x.get("startMs") or 0, reverse=True):
+        if not isinstance(s, dict) or not s.get("startMs"):
+            continue
+        if not any(st.get("done") for ex in (s.get("exs") or []) for st in (ex.get("sets") or [])):
+            continue
+        d_str = _local_day(s["startMs"])
+        if not include_today and d_str == today_str:
+            continue
+        if d_str not in seen:
+            seen.add(d_str)
+            dates.append(d_str)
+            if len(dates) >= count:
+                break
+    return dates
 
 
 def queue_morning_notify(report: dict[str, Any], *, root: Path = DEFAULT_ROOT) -> Path | None:
@@ -547,13 +959,14 @@ def queue_morning_notify(report: dict[str, Any], *, root: Path = DEFAULT_ROOT) -
     audits_dir.mkdir(parents=True, exist_ok=True)
     sc = report.get("scorecard") or {}
     d_str = str(report.get("date") or "")
+    cut_ov = int(sc.get("cutShort") or 0) + int(sc.get("overlap") or 0)
     pending = {
         "date": d_str,
         "title": f"Armory Clip Audit ({d_str}): {sc.get('ok', 0)}/{sc.get('totalSets', 0)} clean",
         "message": (
             f"Clean {sc.get('cleanRatePct', 0)}% · Loose {sc.get('trimLoose', 0)} "
-            f"· Bogus {sc.get('bogus', 0)} · Missing {sc.get('missing', 0)} "
-            f"({sc.get('reclaimableDeadSec', 0)}s dead time)"
+            f"· Cut/Overlap {cut_ov} · Bogus {sc.get('bogus', 0)} · Missing {sc.get('missing', 0)} "
+            f"({sc.get('reclaimableDeadSec', 0)}s dead time) · Tap to watch & mark ground truth."
         ),
         "url": f"{DEFAULT_LAN_BASE}/clip-audit/{d_str}",
         "tags": "movie_camera,clipboard" if not report.get("needsReview") else "warning,movie_camera",
@@ -593,6 +1006,9 @@ def deliver_pending_notify(*, root: Path = DEFAULT_ROOT) -> bool:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Nightly Armory Fit Auto-Clip Audit")
     ap.add_argument("--date", help="YYYY-MM-DD (defaults to yesterday)")
+    ap.add_argument("--last-n", type=int, default=0, help="Audit the N most recent strength workout dates")
+    ap.add_argument("--include-today", action="store_true", help="Include today's date when using --last-n")
+    ap.add_argument("--generate-missing", action="store_true", help="Cut missing sets from DVR tape when available")
     ap.add_argument("--auto-queue", action="store_true", help="Queue morning ntfy summary if workout ran")
     ap.add_argument("--deliver-pending", action="store_true", help="Deliver queued morning ntfy summary")
     ap.add_argument("--root", default=str(DEFAULT_ROOT))
@@ -600,13 +1016,33 @@ def main() -> int:
     args = ap.parse_args()
 
     root = Path(args.root)
+    backup_dir = Path(args.backup_dir)
     if args.deliver_pending:
         sent = deliver_pending_notify(root=root)
         print("Delivered pending clip audit notify:" if sent else "No pending clip audit notify.")
         return 0
 
+    if args.last_n and args.last_n > 0:
+        dates = recent_strength_dates(backup_dir, args.last_n, include_today=args.include_today)
+        if not dates:
+            print("No recent strength sessions found in backup.")
+            return 0
+        for d in dates:
+            rep = run_clip_audit(d, root=root, backup_dir=backup_dir, generate_missing=args.generate_missing)
+            if rep.get("skipped"):
+                print(f"[{d}] Skipped: {rep.get('reason')}")
+                continue
+            sc = rep["scorecard"]
+            print(
+                f"[{d}] Audited {sc['totalSets']} sets: "
+                f"OK={sc['ok']} TRIM_LOOSE={sc['trimLoose']} CUT_SHORT={sc['cutShort']} "
+                f"OVERLAP={sc['overlap']} BOGUS={sc['bogus']} MISSING={sc['missing']} "
+                f"({sc['cleanRatePct']}% clean, {sc['reclaimableDeadSec']}s reclaimable)"
+            )
+        return 0
+
     target_date = args.date or (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
-    report = run_clip_audit(target_date, root=root, backup_dir=Path(args.backup_dir))
+    report = run_clip_audit(target_date, root=root, backup_dir=backup_dir, generate_missing=args.generate_missing)
     if report.get("skipped"):
         print(f"[{target_date}] Skipped: {report.get('reason')}")
         return 0
@@ -615,7 +1051,8 @@ def main() -> int:
     sc = report["scorecard"]
     print(
         f"[{target_date}] Audited {sc['totalSets']} sets: "
-        f"OK={sc['ok']} TRIM_LOOSE={sc['trimLoose']} BOGUS={sc['bogus']} MISSING={sc['missing']} "
+        f"OK={sc['ok']} TRIM_LOOSE={sc['trimLoose']} CUT_SHORT={sc['cutShort']} "
+        f"OVERLAP={sc['overlap']} BOGUS={sc['bogus']} MISSING={sc['missing']} "
         f"({sc['cleanRatePct']}% clean, {sc['reclaimableDeadSec']}s reclaimable)"
     )
     return 0
