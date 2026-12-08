@@ -20,8 +20,10 @@ import {
   buildCardioHrTrace, buildCardioHrZones, buildCardioRepSplits, buildCardioZ2Stats,
 } from '../src/wallboard/cardioMetrics';
 import { buildWallboardSnapshot, isWallboardWorkoutActive, type WallboardReplayState } from '../src/wallboard/snapshot';
+import { buildWallboardState } from '../src/wallboard/state';
 import { programById } from '../src/domain/programs';
 import { gymCam } from '../src/lifts/gymCam';
+import { lifts } from '../src/lifts/store';
 import { voice } from '../src/lifts/voice';
 import type { Exercise, LiftSession, LiftSet, SessionEx } from '../src/lifts/types';
 
@@ -834,6 +836,8 @@ describe('wallboard snapshot & routing', () => {
     expect(WALLBOARD_HTML).toContain("location.pathname.endsWith('/wallboard')");
     expect(WALLBOARD_HTML).toContain('<div class="top-mid">\' + banner + \'</div>');
     expect(WALLBOARD_HTML).not.toContain("</div>' + banner + main");
+    expect(WALLBOARD_HTML).toContain("'READY · LIFT'");
+    expect(WALLBOARD_HTML).toContain("'LIVE · LIFT · '");
 
     const standby = buildWallboardSnapshot({
       now: 1_000,
@@ -869,7 +873,7 @@ describe('wallboard snapshot & routing', () => {
       exOf,
       prevOf: () => null,
     });
-    expect(isWallboardWorkoutActive(previewLift)).toBe(false);
+    expect(isWallboardWorkoutActive(previewLift)).toBe(true);
 
     const activeLift = { ...previewLift, lift: { ...previewLift.lift!, started: true, paused: false } };
     expect(isWallboardWorkoutActive(activeLift)).toBe(true);
@@ -888,6 +892,43 @@ describe('wallboard snapshot & routing', () => {
     };
     expect(isWallboardWorkoutActive(activeCardio)).toBe(true);
     expect(isWallboardWorkoutActive({ ...activeCardio, cardio: { ...activeCardio.cardio, paused: true } })).toBe(false);
+
+    const sessId = 'wb_preview_open_test';
+    const unstartedSess: LiftSession = {
+      id: sessId,
+      name: 'Lower 2',
+      routineId: null,
+      eventId: null,
+      startMs: 1_000,
+      endMs: null,
+      status: 'active',
+      started: false,
+      exs: mkUpper1(),
+      rpe: null,
+      bwKg: 88.5,
+    };
+    lifts.sessions.set(sessId, unstartedSess);
+    try {
+      voice.setLiftScreenMounted(true);
+      const mountedUnstarted = buildWallboardState(2_000);
+      expect(mountedUnstarted.mode).toBe('lift');
+      expect(mountedUnstarted.lift?.started).toBe(false);
+      expect(isWallboardWorkoutActive(mountedUnstarted)).toBe(true);
+
+      voice.setLiftScreenMounted(false);
+      const unmountedUnstarted = buildWallboardState(3_000);
+      expect(unmountedUnstarted.mode).toBe('standby');
+      expect(isWallboardWorkoutActive(unmountedUnstarted)).toBe(false);
+
+      unstartedSess.started = true;
+      const unmountedStarted = buildWallboardState(4_000);
+      expect(unmountedStarted.mode).toBe('lift');
+      expect(unmountedStarted.lift?.started).toBe(true);
+      expect(isWallboardWorkoutActive(unmountedStarted)).toBe(true);
+    } finally {
+      voice.setLiftScreenMounted(false);
+      lifts.sessions.delete(sessId);
+    }
   });
 
   it('tracks since-last-set timer, Wallboard TV replay snapshots & expiry, Drive fallback suppression, and v0.70 voice intents', () => {

@@ -7,6 +7,7 @@ import { lifts } from '../lifts/store';
 import { shortCamLabel } from '../lifts/tape';
 import { voice } from '../lifts/voice';
 import { calendar } from '../intervals/calendar';
+import { isSessionStarted } from '../lifts/logic';
 import { allMeta } from '../store/db';
 import { getSettings } from '../store/settings';
 import type { WorkoutMeta } from '../types';
@@ -71,7 +72,8 @@ export function setWallboardReplay(snap: WallboardReplayState | null): void {
 
 /** Reads live store/BLE singletons and builds the current TV wallboard snapshot. */
 export function buildWallboardState(now = Date.now()): WallboardState {
-  const s = lifts.active;
+  const rawActive = lifts.active;
+  const s = rawActive && (isSessionStarted(rawActive) || voice.isLiftScreenMounted()) ? rawActive : undefined;
   const camArmed = gymCam.armed;
   const camGuest = gymCam.guestArmed;
   const savingCams = gymCam.savingCameras().map(shortCamLabel).filter(Boolean);

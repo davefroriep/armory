@@ -284,9 +284,15 @@ class VoiceController {
     if (st.gymCamEnabled && st.voiceRoomEnabled) void this.refreshRoomStatus();
   }
 
+  isLiftScreenMounted(): boolean {
+    return this.liftScreenMounted;
+  }
+
   setLiftScreenMounted(mounted: boolean): void {
+    const changed = this.liftScreenMounted !== mounted;
     this.liftScreenMounted = mounted;
     this.syncSessionFromSettings();
+    if (changed) this.changed.emit();
   }
 
   recordLoggedExercise(exUid: string): void {

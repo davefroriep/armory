@@ -1346,7 +1346,7 @@ function render(st) {
   const app = document.getElementById('app');
   const nowStr = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
   const modePill = st.mode === 'lift' && st.lift
-    ? '<span class="pill live">' + (st.lift.paused ? 'PAUSED' : 'LIVE · LIFT') + ' · ' + mmss(st.lift.elapsedSec) + '</span>'
+    ? '<span class="pill live">' + (st.lift.paused ? 'PAUSED · ' + mmss(st.lift.elapsedSec) : st.lift.started ? 'LIVE · LIFT · ' + mmss(st.lift.elapsedSec) : 'READY · LIFT') + '</span>'
     : st.mode === 'cardio'
       ? '<span class="pill cardio">LIVE · CARDIO</span>'
       : '<span class="pill">STANDBY' + (st.standby?.weekLabel ? ' · ' + esc(st.standby.weekLabel) : '') + '</span>';
