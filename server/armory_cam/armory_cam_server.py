@@ -4346,6 +4346,8 @@ class ArmoryCamService:
         self._clips_cache_sig: tuple[int, int] | None = None
         self._clips_cache_rows: list[dict[str, Any]] = []
         self._tape_dir_cache: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}
+        self._seg_list_cache: OrderedDict[tuple[str, str, str], tuple[tuple[Any, ...], list[SegmentInfo]]] = OrderedDict()
+        self._day_entries_cache: OrderedDict[tuple[str, str], tuple[tuple[Any, ...], list[tuple[str, str]]]] = OrderedDict()
         self._timeline_cache: OrderedDict[tuple[str, str, int, str], tuple[tuple[Any, ...], list[tuple[str, str]], dict[str, Any]]] = OrderedDict()
         self._prewarm_inflight: set[tuple[str, str]] = set()
         self._drive_neg_cache: dict[str, float] = {}
@@ -6205,16 +6207,39 @@ class ArmoryCamService:
             if not day_str:
                 return []
             day_compact = day_str.replace("-", "")
-            matched: list[tuple[int, str, str, bool]] = []
+            entries: list[os.DirEntry[str]] = []
+            sig_items: list[tuple[str, int, tuple[tuple[str, int], ...]]] = []
+            root_mtime = 0
             if self.tapes_root.is_dir():
                 try:
+                    root_mtime = self.tapes_root.stat().st_mtime_ns
                     with os.scandir(self.tapes_root) as root_it:
-                        entries = list(root_it)
+                        entries = [e for e in root_it if e.is_dir()]
                 except OSError:
                     entries = []
+                entries.sort(key=lambda e: e.name)
                 for ent in entries:
-                    if not ent.is_dir():
+                    try:
+                        d_mtime = ent.stat().st_mtime_ns
+                        sub_sigs: list[tuple[str, int]] = []
+                        with os.scandir(ent.path) as sub_it:
+                            for sub in sub_it:
+                                if sub.is_dir():
+                                    sub_sigs.append((sub.name, sub.stat().st_mtime_ns))
+                        sub_sigs.sort()
+                        sig_items.append((ent.name, d_mtime, tuple(sub_sigs)))
+                    except OSError:
                         continue
+            root_sig = (root_mtime, tuple(sig_items))
+            cache_key = (day_str, sf)
+            with self._thumb_lock:
+                cached = self._day_entries_cache.get(cache_key)
+                if cached is not None and cached[0] == root_sig:
+                    self._day_entries_cache.move_to_end(cache_key)
+                    return list(cached[1])
+            matched: list[tuple[int, str, str, bool]] = []
+            if entries:
+                for ent in entries:
                     cid = ent.name
                     meta = self._tape_meta(cid)
                     kind = meta["kind"]
@@ -6258,7 +6283,13 @@ class ArmoryCamService:
             non_stubs = [m for m in matched if not m[3]]
             kept = non_stubs if non_stubs else matched
             kept.sort(key=lambda item: item[0])
-            return [(cid, kind) for _, cid, kind, _ in kept]
+            resolved = [(cid, kind) for _, cid, kind, _ in kept]
+            with self._thumb_lock:
+                self._day_entries_cache[cache_key] = (root_sig, list(resolved))
+                self._day_entries_cache.move_to_end(cache_key)
+                while len(self._day_entries_cache) > 64:
+                    self._day_entries_cache.popitem(last=False)
+            return resolved
 
         clean_id = safe_slug(raw, "session")
         meta = self._tape_meta(clean_id)
@@ -6769,6 +6800,37 @@ class ArmoryCamService:
         entries = self._resolve_session_entries(session_id, source_filter)
         entry_ids = {cid for cid, _ in entries}
         any_dir_exists = any((self.tapes_root / cid).is_dir() for cid, _ in entries)
+        include_ring = (
+            (not session_id)
+            or (active_slug in entry_ids)
+            or (not any_dir_exists and not str(session_id or "").startswith("__day__:"))
+        )
+        seg_cache_key: tuple[str, str, str] | None = None
+        seg_cache_sig: tuple[Any, ...] | None = None
+        if session_id and entries and not include_ring:
+            sf_norm = self._normalize_source_filter(source_filter)
+            sig_parts: list[Any] = [canon_name, media_slug, slug, sf_norm]
+            for clean_id, kind in entries:
+                sdir = self.tapes_root / clean_id
+                try:
+                    cdirs = [sdir / media_slug] + ([sdir / slug] if slug != media_slug else [])
+                    d_mtimes = tuple(d.stat().st_mtime_ns if d.is_dir() else 0 for d in cdirs)
+                    f_mtimes = tuple(
+                        (sdir / fn).stat().st_mtime_ns if (sdir / fn).is_file() else 0
+                        for fn in ("motion.jsonl", "motion_v2.json")
+                    )
+                    sig_parts.append((clean_id, kind, d_mtimes, f_mtimes))
+                except OSError:
+                    sig_parts = []
+                    break
+            if sig_parts:
+                seg_cache_key = (canon_name, session_id, sf_norm)
+                seg_cache_sig = tuple(sig_parts)
+                with self._thumb_lock:
+                    cached = self._seg_list_cache.get(seg_cache_key)
+                    if cached is not None and cached[0] == seg_cache_sig:
+                        self._seg_list_cache.move_to_end(seg_cache_key)
+                        return list(cached[1])
 
         for clean_id, kind in entries:
             kind_ch = "m" if kind == "motion" else "w"
@@ -7030,6 +7092,37 @@ class ArmoryCamService:
         entries = self._resolve_session_entries(session_id, source_filter)
         entry_ids = {cid for cid, _ in entries}
         any_dir_exists = any((self.tapes_root / cid).is_dir() for cid, _ in entries)
+        include_ring = (
+            (not session_id)
+            or (active_slug in entry_ids)
+            or (not any_dir_exists and not str(session_id or "").startswith("__day__:"))
+        )
+        seg_cache_key: tuple[str, str, str] | None = None
+        seg_cache_sig: tuple[Any, ...] | None = None
+        if session_id and entries and not include_ring:
+            sf_norm = self._normalize_source_filter(source_filter)
+            sig_parts: list[Any] = [canon_name, media_slug, slug, sf_norm]
+            for clean_id, kind in entries:
+                sdir = self.tapes_root / clean_id
+                try:
+                    cdirs = [sdir / media_slug] + ([sdir / slug] if slug != media_slug else [])
+                    d_mtimes = tuple(d.stat().st_mtime_ns if d.is_dir() else 0 for d in cdirs)
+                    f_mtimes = tuple(
+                        (sdir / fn).stat().st_mtime_ns if (sdir / fn).is_file() else 0
+                        for fn in ("motion.jsonl", "motion_v2.json")
+                    )
+                    sig_parts.append((clean_id, kind, d_mtimes, f_mtimes))
+                except OSError:
+                    sig_parts = []
+                    break
+            if sig_parts:
+                seg_cache_key = (canon_name, session_id, sf_norm)
+                seg_cache_sig = tuple(sig_parts)
+                with self._thumb_lock:
+                    cached = self._seg_list_cache.get(seg_cache_key)
+                    if cached is not None and cached[0] == seg_cache_sig:
+                        self._seg_list_cache.move_to_end(seg_cache_key)
+                        return list(cached[1])
 
         for clean_id, kind in entries:
             kind_ch = "m" if kind == "motion" else "w"
@@ -7088,7 +7181,14 @@ class ArmoryCamService:
                             )
 
             inferred_names.update(self._scan_ring_disk_segments(media_slug, slug, canon_name, by_name))
-        return self._reconcile_inferred_segments(sorted(by_name.values(), key=lambda s: s.start_ms), inferred_names)
+        result = self._reconcile_inferred_segments(sorted(by_name.values(), key=lambda s: s.start_ms), inferred_names)
+        if seg_cache_key is not None and seg_cache_sig is not None:
+            with self._thumb_lock:
+                self._seg_list_cache[seg_cache_key] = (seg_cache_sig, list(result))
+                self._seg_list_cache.move_to_end(seg_cache_key)
+                while len(self._seg_list_cache) > 32:
+                    self._seg_list_cache.popitem(last=False)
+        return result
 
     @staticmethod
     def _build_runs(segs: list[SegmentInfo], gap_ms: int = TAPE_GAP_MS) -> list[dict[str, Any]]:
@@ -7528,6 +7628,7 @@ class ArmoryCamService:
         ]
         has_emb_aud = self._timeline_has_embedded_audio(entries, enriched_segs)
         saved_clips = self._clips_for_range(min_ms, max_ms) if sf_norm != "motion" else []
+        workout_events = self._load_workout_blocks_for_entries(entries) if sf_norm != "motion" else []
         if sf_norm != "motion" and session_id and bursts:
             self._prewarm_workout_thumbs_async(session_id, cam, enriched_segs, bursts)
         payload = {
@@ -7547,6 +7648,7 @@ class ArmoryCamService:
             "hasAudio": bool(has_emb_aud or self.room_audio.has_audio(min_ms, max_ms)),
             "savedClips": saved_clips,
             "motionEvents": self._load_motion_events_for_entries(entries),
+            "workoutEvents": workout_events,
             "scanStatus": scan_status,
             "scanPct": scan_pct,
             "activity": activity,
@@ -7579,6 +7681,76 @@ class ArmoryCamService:
                 pass
         events.sort(key=lambda x: int(x.get("startMs") or 0))
         return events
+
+    def _load_workout_blocks_for_entries(self, entries: Sequence[tuple[str, str]]) -> list[dict[str, Any]]:
+        """Summarize each workout tape in `entries` as one scrubbable Surveillance block."""
+        phys_cams = [c for c in self._physical_cameras() if c.enabled]
+        if not phys_cams:
+            return []
+        blocks: list[dict[str, Any]] = []
+        seen_sids: set[str] = set()
+        for cid, kind in entries:
+            if not cid or cid in seen_sids or kind == "motion" or cid.startswith("motion_"):
+                continue
+            seen_sids.add(cid)
+            sdir = self.tapes_root / cid
+            if not sdir.is_dir():
+                continue
+            meta = self._tape_meta(cid)
+            min_ms: int | None = None
+            max_ms: int | None = None
+            seg_count = 0
+            trigger_cams: list[str] = []
+            for pcam in phys_cams:
+                cdir = sdir / pcam.slug
+                if not cdir.is_dir():
+                    continue
+                cam_segs = 0
+                try:
+                    with os.scandir(cdir) as it:
+                        for ent in it:
+                            nm = ent.name
+                            if not (nm.startswith("seg_") and nm.endswith(".ts") and ent.is_file()):
+                                continue
+                            s_ms = parse_segment_start_ms(nm)
+                            if s_ms is None:
+                                try:
+                                    s_ms = int(ent.stat().st_mtime * 1000) - 2000
+                                except OSError:
+                                    continue
+                            e_ms = s_ms + 2500
+                            min_ms = s_ms if (min_ms is None or s_ms < min_ms) else min_ms
+                            max_ms = e_ms if (max_ms is None or e_ms > max_ms) else max_ms
+                            seg_count += 1
+                            cam_segs += 1
+                except OSError:
+                    continue
+                if cam_segs > 0:
+                    trigger_cams.append(pcam.name)
+            if seg_count < 2 or min_ms is None or max_ms is None:
+                continue
+            has_aud = bool(self.room_audio.has_audio(min_ms, max_ms))
+            blocks.append(
+                {
+                    "kind": "workout",
+                    "sessionId": cid,
+                    "name": str(meta.get("name") or cid),
+                    "startMs": int(min_ms),
+                    "endMs": int(max_ms),
+                    "durationSec": max(1, int(round((max_ms - min_ms) / 1000.0))),
+                    "actionStartMs": int(min_ms),
+                    "peakMs": int((min_ms + max_ms) // 2),
+                    "peakEnergy": 0.0,
+                    "triggerCameras": trigger_cams,
+                    "personDetected": False,
+                    "personCount": 0,
+                    "personMaxConf": 0.0,
+                    "personPeakMs": None,
+                    "audioSource": "powerconf" if has_aud else "",
+                }
+            )
+        blocks.sort(key=lambda x: int(x.get("startMs") or 0))
+        return blocks
 
     def _timeline_has_embedded_audio(
         self,
@@ -9211,12 +9383,18 @@ class ArmoryCamService:
             return None
 
         first_has_aud = self._segment_has_audio(segs[start_idx].path)
+        dir_has_aud: dict[Path, bool] = {segs[start_idx].path.parent: first_has_aud}
         run_segs: list[SegmentInfo] = [segs[start_idx]]
         max_end_ms = max(req_ms, int(run_segs[0].start_ms)) + max(15, min(1800, int(max_sec))) * 1000
         for s in segs[start_idx + 1 :]:
             if s.start_ms - run_segs[-1].end_ms > 12_000:
                 break
-            if self._segment_has_audio(s.path) != first_has_aud:
+            pdir = s.path.parent
+            s_has_aud = dir_has_aud.get(pdir)
+            if s_has_aud is None:
+                s_has_aud = self._segment_has_audio(s.path)
+                dir_has_aud[pdir] = s_has_aud
+            if s_has_aud != first_has_aud:
                 break
             if s.start_ms >= max_end_ms or len(run_segs) >= 300:
                 break
@@ -9225,7 +9403,24 @@ class ArmoryCamService:
         actual_start_ms = max(req_ms, int(run_segs[0].start_ms))
         run_end_ms = int(run_segs[-1].end_ms)
         ss_sec = max(0.0, (actual_start_ms - int(run_segs[0].start_ms)) / 1000.0)
+        tag = uuid.uuid4().hex[:10]
         use_emb_aud = bool(include_audio and first_has_aud)
+        use_ext_aud = False
+        ext_aud_path: Path | None = None
+        if include_audio and not first_has_aud:
+            cand_aud = self.previews_root / f".stream_aud_{tag}.m4a"
+            try:
+                if (
+                    self.room_audio.extract_window_m4a(int(run_segs[0].start_ms), run_end_ms, cand_aud)
+                    and cand_aud.is_file()
+                    and cand_aud.stat().st_size > 128
+                ):
+                    ext_aud_path = cand_aud
+                    use_ext_aud = True
+                else:
+                    cand_aud.unlink(missing_ok=True)
+            except Exception:
+                cand_aud.unlink(missing_ok=True)
 
         src_size = self._probe_segment_dims(run_segs[0].path) if (cam_cfg and cam_cfg.defish) else (WYZE_V3_REF_W, WYZE_V3_REF_H)
         vf = (
@@ -9241,7 +9436,6 @@ class ArmoryCamService:
             else None
         )
 
-        tag = uuid.uuid4().hex[:10]
         s_key = stream_id.strip() or f"anon_{tag}"
         concat_path = self.previews_root / f".stream_{tag}.txt"
         concat_lines = [
@@ -9250,11 +9444,12 @@ class ArmoryCamService:
         ]
         concat_path.write_text("\n".join(concat_lines) + "\n", encoding="utf-8")
 
-        audio_args = (
-            ["-map", "0:v:0", "-map", "0:a:0?", "-c:a", "aac", "-ar", "48000", "-ac", "1", "-b:a", "96k"]
-            if use_emb_aud
-            else ["-map", "0:v:0", "-an"]
-        )
+        if use_emb_aud:
+            audio_args = ["-map", "0:v:0", "-map", "0:a:0?", "-c:a", "aac", "-ar", "48000", "-ac", "1", "-b:a", "96k"]
+        elif use_ext_aud:
+            audio_args = ["-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-ar", "48000", "-ac", "1", "-b:a", "96k", "-shortest"]
+        else:
+            audio_args = ["-map", "0:v:0", "-an"]
 
         cmd = [
             self.ffmpeg,
@@ -9267,6 +9462,7 @@ class ArmoryCamService:
             "0",
             "-i",
             str(concat_path),
+            *(["-i", str(ext_aud_path)] if use_ext_aud and ext_aud_path else []),
             *(["-ss", f"{ss_sec:.3f}"] if ss_sec >= 0.08 else []),
             *(["-vf", vf] if vf else []),
             "-c:v",
@@ -9322,6 +9518,8 @@ class ArmoryCamService:
             _assign_child_to_job(proc)
         except Exception:
             concat_path.unlink(missing_ok=True)
+            if ext_aud_path is not None:
+                ext_aud_path.unlink(missing_ok=True)
             return None
 
         with self._stream_lock:
@@ -9355,8 +9553,10 @@ class ArmoryCamService:
                     except Exception:
                         pass
                 concat_path.unlink(missing_ok=True)
+                if ext_aud_path is not None:
+                    ext_aud_path.unlink(missing_ok=True)
 
-        setattr(_gen, "has_audio", use_emb_aud)
+        setattr(_gen, "has_audio", use_emb_aud or use_ext_aud)
         return actual_start_ms, run_end_ms, _gen
 
     def cut_preview(
@@ -14014,6 +14214,7 @@ DASHBOARD_HTML = """<!doctype html>
   .sec-dot-lbl{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
   .sec-snap-chip{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:rgba(56,189,248,.14);border:1px solid rgba(56,189,248,.36);color:#e0f2fe;font:800 11px/1.25 inherit;white-space:nowrap;transition:background-color .15s,border-color .15s}
   .sec-snap-chip.mot{background:rgba(245,158,11,.15);border-color:rgba(245,158,11,.42);color:#fef3c7}
+  .sec-snap-chip.wk{background:rgba(16,185,129,.16);border-color:rgba(16,185,129,.45);color:#d1fae5}
   .sec-snap-chip.idle{background:#121b28;border-color:var(--line);color:var(--mut)}
   .sec-snap-chip.hot{background:rgba(34,197,94,.24);border-color:#22c55e;color:#dcfce7}
   .sec-zoom-ctrl{display:inline-flex;align-items:center;gap:2px;background:#0e1520;border:1px solid var(--line);border-radius:8px;padding:2px}
@@ -14029,6 +14230,7 @@ DASHBOARD_HTML = """<!doctype html>
   .sec-ev-tag{position:absolute;top:7px;left:7px;z-index:2;padding:2px 8px;border-radius:6px;font:900 10.5px/1.25 inherit;backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.14)}
   .sec-ev-tag.person{background:rgba(14,116,144,.86);color:#e0f2fe;border-color:rgba(56,189,248,.55)}
   .sec-ev-tag.motion{background:rgba(146,64,14,.86);color:#fef3c7;border-color:rgba(245,158,11,.55)}
+  .sec-ev-tag.workout{background:rgba(6,95,70,.9);color:#d1fae5;border-color:rgba(16,185,129,.6)}
   .sec-ev-dur{position:absolute;right:7px;bottom:7px;z-index:2;padding:2px 6px;border-radius:5px;background:rgba(5,8,13,.84);color:#f1f5f9;font:800 10.5px/1.2 ui-monospace,Consolas,monospace}
   .sec-ev-foot{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 9px;font-size:11.5px;color:#cbd5e1}
   .sec-ev-time{font:800 12px/1.2 ui-monospace,Consolas,monospace;color:#f8fafc}
@@ -14933,6 +15135,7 @@ DASHBOARD_HTML = """<!doctype html>
                   <div class="sec-ribbon-l">
                     <span class="sec-dot-lbl"><span class="ts-sw" style="background:#38bdf8"></span>Person</span>
                     <span class="sec-dot-lbl"><span class="ts-sw" style="background:#f59e0b"></span>Motion</span>
+                    <span class="sec-dot-lbl"><span class="ts-sw" style="background:#10b981"></span>Lift</span>
                     <span id="secSnapChip" class="sec-snap-chip idle">Ready</span>
                   </div>
                   <div class="sec-zoom-ctrl" role="group" aria-label="Timeline zoom">
@@ -14972,10 +15175,11 @@ DASHBOARD_HTML = """<!doctype html>
                 </div>
               </div>
               <div class="ts-filter-box" style="gap:6px">
-                <div class="ts-seg-ctrl" style="width:100%;justify-content:space-between" role="group" aria-label="Security event tag filter">
-                  <button class="ts-seg-btn on" style="flex:1" type="button" id="secTagAllBtn" data-sectag="all">All (0)</button>
-                  <button class="ts-seg-btn" style="flex:1" type="button" id="secTagPersonBtn" data-sectag="person">👤 Person (0)</button>
-                  <button class="ts-seg-btn" style="flex:1" type="button" id="secTagOtherBtn" data-sectag="nonperson">⚡ Other (0)</button>
+                <div class="ts-seg-ctrl" style="width:100%;justify-content:space-between;flex-wrap:wrap" role="group" aria-label="Security event tag filter">
+                  <button class="ts-seg-btn on" style="flex:1;white-space:nowrap" type="button" id="secTagAllBtn" data-sectag="all">All (0)</button>
+                  <button class="ts-seg-btn" style="flex:1;white-space:nowrap" type="button" id="secTagPersonBtn" data-sectag="person">👤 Person (0)</button>
+                  <button class="ts-seg-btn" style="flex:1;white-space:nowrap" type="button" id="secTagWorkoutBtn" data-sectag="workout">🏋️ Lift (0)</button>
+                  <button class="ts-seg-btn" style="flex:1;white-space:nowrap" type="button" id="secTagOtherBtn" data-sectag="nonperson">⚡ Other (0)</button>
                 </div>
                 <div class="ts-seg-ctrl" style="width:100%;justify-content:space-between" role="group" aria-label="Security camera filter">
                   <button class="ts-seg-btn on" style="flex:1" type="button" data-seccam="both">Both Cams</button>
@@ -25629,6 +25833,7 @@ function secPrimaryCam() {
 
 function secEventActionStartMs(ev) {
   if (!ev) return 0;
+  if (ev.kind === 'workout') return Math.round(ev.startMs);
   const anchor = ev.actionStartMs || Math.min(ev.peakMs || ev.endMs, ev.startMs + 8000);
   return Math.round(clamp(anchor - 2000, ev.startMs, Math.max(ev.startMs, ev.endMs - 2000)));
 }
@@ -25815,6 +26020,23 @@ function flashSecSkipToast(msg) {
   secState.skipToastTimer = setTimeout(() => { el.hidden = true; }, 2200);
 }
 
+function secPickActiveEventAt(ms, padMs = 0) {
+  const evs = secState.eventsFiltered || [];
+  let bestWk = null;
+  let bestMot = null;
+  for (let i = 0; i < evs.length; i++) {
+    const ev = evs[i];
+    if (ms < ev.startMs - padMs || ms > ev.endMs + padMs) continue;
+    if (ev.kind !== 'workout' && ev.personDetected) return ev;
+    if (ev.kind === 'workout') {
+      if (!bestWk) bestWk = ev;
+    } else if (!bestMot) {
+      bestMot = ev;
+    }
+  }
+  return bestWk || bestMot;
+}
+
 function updateSecSnapChip(ms, gapInfo = null, highlightSnap = false) {
   const chip = $('secSnapChip');
   if (!chip) return;
@@ -25823,13 +26045,17 @@ function updateSecSnapChip(ms, gapInfo = null, highlightSnap = false) {
     chip.className = 'sec-snap-chip idle';
     return;
   }
-  const evs = secState.eventsFiltered || [];
-  const hit = evs.find(ev => ms >= ev.startMs - 1500 && ms <= ev.endMs + 1500);
+  const hit = secPickActiveEventAt(ms, 1500);
   if (hit) {
-    chip.textContent = hit.personDetected
-      ? `👤 Person · ${hit.durationSec}s`
-      : `⚡ Motion · ${hit.durationSec}s`;
-    chip.className = `sec-snap-chip${highlightSnap ? ' hot' : (hit.personDetected ? '' : ' mot')}`;
+    if (hit.kind === 'workout') {
+      chip.textContent = `🏋️ ${hit.name || 'Workout'} · ${fmtDurShort(hit.durationSec)}`;
+      chip.className = `sec-snap-chip${highlightSnap ? ' hot' : ' wk'}`;
+    } else {
+      chip.textContent = hit.personDetected
+        ? `👤 Person · ${hit.durationSec}s`
+        : `⚡ Motion · ${hit.durationSec}s`;
+      chip.className = `sec-snap-chip${highlightSnap ? ' hot' : (hit.personDetected ? '' : ' mot')}`;
+    }
     if (highlightSnap) {
       if (secState.snapHotTimer) clearTimeout(secState.snapHotTimer);
       secState.snapHotTimer = setTimeout(() => updateSecSnapChip(secState.curMs, secFindGapAt(secState.curMs), false), 900);
@@ -25859,7 +26085,7 @@ async function loadSecurityTapes() {
   }
   secState.tapesAbort = new AbortController();
   try {
-    const r = await fetch('/api/tapes?source=motion', {
+    const r = await fetch('/api/tapes?source=all', {
       cache: 'no-store',
       signal: secState.tapesAbort.signal,
     }).then(x => x.json());
@@ -25894,7 +26120,9 @@ function renderSecDaySelect() {
         const recSec = d.recordedSec != null ? d.recordedSec : d.totalDurationSec;
         const pCnt = d.personCount != null ? d.personCount : 0;
         const evCnt = d.eventCount != null ? d.eventCount : 0;
-        return `<option value="${escHtml(d.date)}">${escHtml(d.label)} · ${pCnt} person · ${evCnt} events (${fmtDurShort(recSec)})</option>`;
+        const wCnt = d.workoutCount != null ? d.workoutCount : 0;
+        const wPart = wCnt ? ` · ${wCnt} lift` : '';
+        return `<option value="${escHtml(d.date)}">${escHtml(d.label)} · ${pCnt} person · ${evCnt} events${wPart} (${fmtDurShort(recSec)})</option>`;
       }).join('');
       if (secState.selectedDayKey) sel.value = secState.selectedDayKey;
     }
@@ -25969,7 +26197,7 @@ async function loadSecTimelines(preservePlayhead = false, opts = {}) {
       const q = new URLSearchParams({
         sessionId: secState.sessionId,
         camera: camName,
-        source: 'motion',
+        source: 'all',
         buckets: '240',
       });
       return fetch(`/api/tape/timeline?${q.toString()}`, { cache: 'no-store' }).then(x => x.json());
@@ -26003,6 +26231,7 @@ async function loadSecTimelines(preservePlayhead = false, opts = {}) {
         if (seenKeys.has(key)) return;
         seenKeys.add(key);
         combined.push({
+          kind: 'motion',
           startMs: sMs,
           endMs: eMs,
           durationSec: Number(me.durationSec || Math.max(1, Math.round((eMs - sMs) / 1000))),
@@ -26010,11 +26239,42 @@ async function loadSecTimelines(preservePlayhead = false, opts = {}) {
           peakMs: Number(me.peakMs || Math.round((sMs + eMs) / 2)),
           peakEnergy: Number(me.peakEnergy || 0),
           camera: camName,
+          cameras: [camName],
           personDetected: Boolean(me.personDetected),
           personCount: Number(me.personCount || (me.personDetected ? 1 : 0)),
           personMaxConf: Number(me.personMaxConf || 0),
           personPeakMs: me.personPeakMs != null ? Number(me.personPeakMs) : null,
           audioSource: me.audioSource || '',
+        });
+      });
+    });
+    SEC_PHYSICAL_CAMS.forEach(camName => {
+      const tl = secState.timelines[camName];
+      const weList = (tl && Array.isArray(tl.workoutEvents)) ? tl.workoutEvents : [];
+      weList.forEach(we => {
+        const sMs = Number(we.startMs || 0);
+        const eMs = Math.max(sMs + 1000, Number(we.endMs || 0));
+        const key = `workout|${we.sessionId || sMs}`;
+        if (seenKeys.has(key)) return;
+        seenKeys.add(key);
+        const cams = Array.isArray(we.triggerCameras) && we.triggerCameras.length ? we.triggerCameras : ['Rack Cam'];
+        combined.push({
+          kind: 'workout',
+          sessionId: String(we.sessionId || ''),
+          name: String(we.name || 'Workout'),
+          startMs: sMs,
+          endMs: eMs,
+          durationSec: Number(we.durationSec || Math.max(1, Math.round((eMs - sMs) / 1000))),
+          actionStartMs: sMs,
+          peakMs: Number(we.peakMs || Math.round((sMs + eMs) / 2)),
+          peakEnergy: 0,
+          camera: cams[0] || 'Rack Cam',
+          cameras: cams,
+          personDetected: false,
+          personCount: 0,
+          personMaxConf: 0,
+          personPeakMs: null,
+          audioSource: we.audioSource || '',
         });
       });
     });
@@ -26026,7 +26286,7 @@ async function loadSecTimelines(preservePlayhead = false, opts = {}) {
     const nSegs = tl ? (tl.segmentCount || 0) : 0;
     const recSec = tl ? Number(tl.recordedSec || 0) : 0;
 
-    if (tl && tl.hasEmbeddedAudio && !secState.userMuted) secState.audioOn = true;
+    if (tl && (tl.hasEmbeddedAudio || tl.hasAudio) && !secState.userMuted) secState.audioOn = true;
     syncSecAudioBtnUI();
 
     rebuildSecTrackMap();
@@ -26075,16 +26335,25 @@ async function loadSecTimelines(preservePlayhead = false, opts = {}) {
 function applySecEventFilters(redraw = true) {
   const camF = secState.camFilter;
   const tagF = secState.tagFilter;
-  const byCam = secState.eventsAll.filter(ev => camF === 'both' || ev.camera === camF);
-  const pCount = byCam.filter(ev => ev.personDetected).length;
-  const oCount = byCam.length - pCount;
+  const byCam = secState.eventsAll.filter(ev => {
+    if (camF === 'both') return true;
+    if (ev.kind === 'workout') {
+      return (Array.isArray(ev.cameras) && ev.cameras.includes(camF)) || ev.camera === camF;
+    }
+    return ev.camera === camF;
+  });
+  const wCount = byCam.filter(ev => ev.kind === 'workout').length;
+  const pCount = byCam.filter(ev => ev.kind !== 'workout' && ev.personDetected).length;
+  const oCount = byCam.filter(ev => ev.kind !== 'workout' && !ev.personDetected).length;
   if ($('secTagAllBtn')) $('secTagAllBtn').textContent = `All (${byCam.length})`;
   if ($('secTagPersonBtn')) $('secTagPersonBtn').textContent = `👤 Person (${pCount})`;
+  if ($('secTagWorkoutBtn')) $('secTagWorkoutBtn').textContent = `🏋️ Lift (${wCount})`;
   if ($('secTagOtherBtn')) $('secTagOtherBtn').textContent = `⚡ Other (${oCount})`;
 
   secState.eventsFiltered = byCam.filter(ev => {
-    if (tagF === 'person') return Boolean(ev.personDetected);
-    if (tagF === 'nonperson') return !ev.personDetected;
+    if (tagF === 'workout') return ev.kind === 'workout';
+    if (tagF === 'person') return ev.kind !== 'workout' && Boolean(ev.personDetected);
+    if (tagF === 'nonperson') return ev.kind !== 'workout' && !ev.personDetected;
     return true;
   });
   if ($('secEvCountPill')) $('secEvCountPill').textContent = String(secState.eventsFiltered.length);
@@ -26115,32 +26384,42 @@ function renderSecEvents() {
 
   box.innerHTML = evs.map((ev, i) => {
     const active = (secState.curMs >= ev.startMs - 1500 && secState.curMs <= ev.endMs + 1500) ? ' on' : '';
-    const isPerson = Boolean(ev.personDetected);
-    const tagCls = isPerson ? 'person' : 'motion';
-    const tagLbl = isPerson
-      ? `👤 ${ev.personCount > 1 ? ev.personCount + ' People' : 'Person'}${ev.personMaxConf ? ' ' + Math.round(ev.personMaxConf * 100) + '%' : ''}`
-      : '⚡ Motion';
-    const thumbTs = ev.personPeakMs || ev.peakMs || ev.startMs;
+    const isWk = ev.kind === 'workout';
+    const isPerson = !isWk && Boolean(ev.personDetected);
+    const tagCls = isWk ? 'workout' : (isPerson ? 'person' : 'motion');
+    const tagLbl = isWk
+      ? `🏋️ ${escHtml(ev.name || 'Workout')}`
+      : (isPerson
+        ? `👤 ${ev.personCount > 1 ? ev.personCount + ' People' : 'Person'}${ev.personMaxConf ? ' ' + Math.round(ev.personMaxConf * 100) + '%' : ''}`
+        : '⚡ Motion');
+    const thumbTs = isWk ? (ev.peakMs || ev.startMs) : (ev.personPeakMs || ev.peakMs || ev.startMs);
+    const camForThumb = (isWk && secState.camFilter !== 'both' && Array.isArray(ev.cameras) && ev.cameras.includes(secState.camFilter))
+      ? secState.camFilter
+      : ev.camera;
     const q = new URLSearchParams({
       sessionId: secState.sessionId,
-      camera: ev.camera,
-      source: 'motion',
+      camera: camForThumb,
+      source: 'all',
       raw: '1',
       tsMs: String(thumbTs),
-      w: '360',
+      w: '280',
       maxGapMs: '15000',
     });
     const thumbUrl = `/api/tape/frame?${q.toString()}`;
+    const durStr = (isWk || ev.durationSec >= 120) ? fmtDurShort(ev.durationSec) : `${ev.durationSec}s`;
+    const subLine = isWk
+      ? `${fmtClock(ev.startMs)} – ${fmtClock(ev.endMs)} · ${(Array.isArray(ev.cameras) && ev.cameras.length > 1) ? 'Both Cams' : escHtml(camForThumb)}`
+      : `${escHtml(ev.camera)} · peak ${ev.peakEnergy.toFixed(1)}`;
     return `<div class="sec-ev-card${active}" role="button" tabindex="0" data-secev="${i}">
       <div class="sec-ev-media">
-        <img data-src="${thumbUrl}" alt="${escHtml(ev.camera)} ${escHtml(tagLbl)}">
+        <img data-src="${thumbUrl}" alt="${escHtml(camForThumb)} ${tagLbl}">
         <span class="sec-ev-tag ${tagCls}">${tagLbl}</span>
-        <span class="sec-ev-dur">${ev.durationSec}s</span>
+        <span class="sec-ev-dur">${durStr}</span>
       </div>
       <div class="sec-ev-foot">
         <div>
           <div class="sec-ev-time">${fmtClock(ev.startMs)}</div>
-          <div style="font-size:10.5px;color:#94a3b8">${escHtml(ev.camera)} · peak ${ev.peakEnergy.toFixed(1)}</div>
+          <div style="font-size:10.5px;color:#94a3b8">${subLine}</div>
         </div>
         <button class="ts-ev-clip" type="button" data-secclip="${i}">💾 Save</button>
       </div>
@@ -26198,7 +26477,9 @@ function renderSecEvents() {
         if ($('secClipToggleBtn')) $('secClipToggleBtn').classList.add('on');
       }
       if ($('secClipLabel') && !$('secClipLabel').value.trim()) {
-        $('secClipLabel').value = evObj.personDetected ? 'Security Person' : 'Security Motion';
+        $('secClipLabel').value = evObj.kind === 'workout'
+          ? (evObj.name || 'Workout')
+          : (evObj.personDetected ? 'Security Person' : 'Security Motion');
       }
       updateSecRangeInfo();
       drawSecTimeline();
@@ -26267,11 +26548,22 @@ function drawSecTimeline() {
     ctx.fillRect(x0, rulerY - 3 * dpr, sw, 3 * dpr);
   }
 
-  // 2. Motion & Person markers + peak-action ticks
+  // 2. Workout blocks (emerald band) + Motion & Person markers + peak-action ticks
   const evs = secState.eventsFiltered || [];
   for (let i = 0; i < evs.length; i++) {
     const ev = evs[i];
-    if (ev.endMs < vStart || ev.startMs > vEnd) continue;
+    if (ev.kind !== 'workout' || ev.endMs < vStart || ev.startMs > vEnd) continue;
+    const x0 = clamp(msToX(ev.startMs), 0, w);
+    const x1 = clamp(msToX(ev.endMs), 0, w);
+    const bw = Math.max(4 * dpr, x1 - x0);
+    ctx.fillStyle = 'rgba(16,185,129,0.46)';
+    ctx.fillRect(x0, barTop, bw, laneH);
+    ctx.fillStyle = '#10b981';
+    ctx.fillRect(x0, barTop, bw, 2.5 * dpr);
+  }
+  for (let i = 0; i < evs.length; i++) {
+    const ev = evs[i];
+    if (ev.kind === 'workout' || ev.endMs < vStart || ev.startMs > vEnd) continue;
     const x0 = clamp(msToX(ev.startMs), 0, w);
     const x1 = clamp(msToX(ev.endMs), 0, w);
     const bw = Math.max(4 * dpr, x1 - x0);
@@ -26396,7 +26688,7 @@ async function preloadSecPacks() {
     const q = new URLSearchParams({
       sessionId: secState.sessionId,
       camera: camName,
-      source: 'motion',
+      source: 'all',
       raw: '1',
       startMs: String(sMs),
       endMs: String(eMs),
@@ -26461,7 +26753,7 @@ function scrubSecToMs(ms, immediate = false) {
     const q = new URLSearchParams({
       sessionId: secState.sessionId,
       camera: camName,
-      source: 'motion',
+      source: 'all',
       raw: '1',
       tsMs: String(clamped),
       w: '960',
@@ -26516,8 +26808,9 @@ function startSecPlayback(startAtMs) {
   secState.buffering = true;
   const gen = ++secState.playGen;
   secState.streamStartMs = targetMs;
-  secState.streamEndMs = Math.min(run.endMs, targetMs + 600_000);
+  secState.streamEndMs = Math.min(run.endMs, targetMs + 120_000);
   secState.curMs = targetMs;
+  updateSecHudAtMs(targetMs, null);
   syncSecPlayControlsUI();
 
   const isDual = (secState.viewMode === 'dual');
@@ -26541,11 +26834,11 @@ function startSecPlayback(startAtMs) {
     const q = new URLSearchParams({
       sessionId: secState.sessionId,
       camera: camName,
-      source: 'motion',
+      source: 'all',
       raw: '1',
       startMs: String(targetMs),
-      maxSec: '600',
-      audio: '1',
+      maxSec: '120',
+      audio: allowAudio ? '1' : '0',
       streamId,
       _: String(Date.now()),
     });
@@ -26569,6 +26862,13 @@ function startSecPlayback(startAtMs) {
     vid.onended = () => {
       if (gen !== secState.playGen || !secState.playing) return;
       if (allowAudio || !hasA) {
+        const endedAtMs = (Number.isFinite(vid.duration) && vid.duration > 5)
+          ? Math.round(secState.streamStartMs + vid.duration * 1000)
+          : secState.streamEndMs;
+        if (endedAtMs < run.endMs - 2500) {
+          startSecPlayback(endedAtMs);
+          return;
+        }
         const nextRun = (rInfo.runs || []).find(r => r.startMs > run.endMs + 1000);
         if (nextRun) {
           flashSecSkipToast(`Skipped ${fmtDurShort((nextRun.startMs - run.endMs) / 1000)} quiet →`);
@@ -26763,7 +27063,7 @@ async function saveSecClip() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         sessionId: secState.sessionId,
-        source: 'motion',
+        source: 'all',
         exName,
         startMs: sMs,
         endMs: eMs,
@@ -26847,14 +27147,22 @@ function updateSecHoverPopover(ev, canvas) {
   secState.hoverMs = hMs;
 
   const isGap = Boolean(secFindGapAt(hMs));
-  const hitEv = (secState.eventsFiltered || []).find(x => hMs >= x.startMs && hMs <= x.endMs);
+  const hitEv = secPickActiveEventAt(hMs, 0);
   const clampedLeft = clamp(ev.clientX - railRect.left, 104, Math.max(104, railRect.width - 104));
   pop.hidden = false;
   pop.style.left = `${clampedLeft.toFixed(1)}px`;
   if ($('secHoverTime')) $('secHoverTime').textContent = fmtClock(hMs);
   if ($('secHoverTag')) {
-    $('secHoverTag').textContent = isGap ? 'QUIET' : (hitEv ? (hitEv.personDetected ? '👤 Person' : '⚡ Motion') : 'Active');
-    $('secHoverTag').style.color = hitEv ? (hitEv.personDetected ? '#7dd3fc' : '#fcd34d') : '#cbd5e1';
+    $('secHoverTag').textContent = isGap
+      ? 'QUIET'
+      : (hitEv
+        ? (hitEv.kind === 'workout'
+          ? `🏋️ ${hitEv.name || 'Workout'}`
+          : (hitEv.personDetected ? '👤 Person' : '⚡ Motion'))
+        : 'Active');
+    $('secHoverTag').style.color = hitEv
+      ? (hitEv.kind === 'workout' ? '#6ee7b7' : (hitEv.personDetected ? '#7dd3fc' : '#fcd34d'))
+      : '#cbd5e1';
   }
   const hImg = $('secHoverImg');
   const hGap = $('secHoverGap');
@@ -26885,6 +27193,7 @@ function applySecMagneticSnap(ms) {
   let bestDist = Infinity;
   for (let i = 0; i < evs.length; i++) {
     const ev = evs[i];
+    if (!inGap && ev.kind === 'workout') continue;
     const aMs = secEventActionStartMs(ev);
     const dAnchor = Math.abs(ms - aMs);
     if (dAnchor <= snapWin && dAnchor < bestDist) {

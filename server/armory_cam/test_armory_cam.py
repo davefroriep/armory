@@ -13922,5 +13922,126 @@ class TestCompactorScoring(unittest.TestCase):
         self.assertGreater(samples[2]["energy"], 50.0)
 
 
+class TestSecurityWorkoutBlocks(unittest.TestCase):
+    def test_day_timeline_exposes_workout_blocks_and_stream_muxes_room_audio(self) -> None:
+        from datetime import timedelta
+
+        ff = ac.resolve_tool_bin("ffmpeg", "ARMORY_CAM_FFMPEG")
+        fp = ac.resolve_tool_bin("ffprobe", "ARMORY_CAM_FFPROBE")
+        if not ((shutil.which(ff) or Path(ff).is_file()) and (shutil.which(fp) or Path(fp).is_file())):
+            self.skipTest("ffmpeg/ffprobe unavailable")
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_sec_wk_"))
+        svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False)
+        try:
+            svc.cameras = [
+                ac.CameraConfig(name="Rack Cam", slug="rack_cam", rtsp_url="", enabled=True, defish=False),
+                ac.CameraConfig(name="Smith Cam", slug="smith_cam", rtsp_url="", enabled=True, defish=False),
+            ]
+            # Base day: 2026-12-07 10:00:00 -> motion event, 20:00:00 -> workout tape
+            day_str = "2026-12-07"
+            mot_dt = datetime(2026, 12, 7, 10, 0, 0)
+            wk_dt = datetime(2026, 12, 7, 20, 0, 0)
+            mot_s_ms = int(mot_dt.timestamp() * 1000)
+            wk_s_ms = int(wk_dt.timestamp() * 1000)
+
+            mot_dir = svc.tapes_root / f"motion_{day_str}"
+            (mot_dir / "rack_cam").mkdir(parents=True, exist_ok=True)
+            (mot_dir / "session.json").write_text(
+                json.dumps({"sessionId": f"motion_{day_str}", "name": "24/7 Motion", "kind": "motion", "startedMs": mot_s_ms, "audioMuxed": True}),
+                encoding="utf-8",
+            )
+            (mot_dir / "motion_events.json").write_text(
+                json.dumps({
+                    "version": 1,
+                    "events": [{
+                        "startMs": mot_s_ms,
+                        "endMs": mot_s_ms + 4000,
+                        "durationSec": 4,
+                        "peakMs": mot_s_ms + 2000,
+                        "peakEnergy": 8.5,
+                        "triggerCameras": ["Rack Cam"],
+                        "personDetected": True,
+                        "personCount": 1,
+                        "personMaxConf": 0.9,
+                    }],
+                }),
+                encoding="utf-8",
+            )
+
+            wk_dir = svc.tapes_root / "sess_wk_test"
+            (wk_dir / "rack_cam").mkdir(parents=True, exist_ok=True)
+            (wk_dir / "smith_cam").mkdir(parents=True, exist_ok=True)
+            (wk_dir / "session.json").write_text(
+                json.dumps({"sessionId": "sess_wk_test", "name": "Lower 2", "kind": "workout", "startedMs": wk_s_ms}),
+                encoding="utf-8",
+            )
+
+            def _make_vid_ts(out_p: Path, has_aud: bool = False) -> None:
+                cmd = [
+                    ff, "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "color=c=navy:s=320x180:r=10:d=2",
+                    *(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2"] if has_aud else []),
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    *(["-c:a", "aac", "-b:a", "64k"] if has_aud else ["-an"]),
+                    "-f", "mpegts", str(out_p),
+                ]
+                subprocess.check_call(cmd)
+
+            for idx in range(2):
+                m_i = mot_dt + timedelta(seconds=idx * 2)
+                _make_vid_ts(mot_dir / "rack_cam" / f"seg_{m_i.strftime('%Y%m%d_%H%M%S')}.ts", has_aud=True)
+            for idx in range(3):
+                t_i = wk_dt + timedelta(seconds=idx * 2)
+                _make_vid_ts(wk_dir / "rack_cam" / f"seg_{t_i.strftime('%Y%m%d_%H%M%S')}.ts", has_aud=False)
+                _make_vid_ts(wk_dir / "smith_cam" / f"seg_{t_i.strftime('%Y%m%d_%H%M%S')}.ts", has_aud=False)
+
+            # Write matching PowerConf room audio file for the workout window
+            aud_day_dir = svc.root / "audio_tapes" / day_str
+            aud_day_dir.mkdir(parents=True, exist_ok=True)
+            aud_file = aud_day_dir / f"aud_{wk_s_ms - 2000}_{wk_s_ms + 10000}.m4a"
+            subprocess.check_call([
+                ff, "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", "sine=frequency=520:sample_rate=48000:duration=12",
+                "-c:a", "aac", "-ac", "1", "-b:a", "64k", str(aud_file),
+            ])
+
+            tl_all = svc.tape_timeline("Rack Cam", f"__day__:{day_str}", source_filter="all")
+            self.assertEqual(len(tl_all["motionEvents"]), 1)
+            self.assertEqual(len(tl_all["workoutEvents"]), 1)
+            wk_ev = tl_all["workoutEvents"][0]
+            self.assertEqual(wk_ev["kind"], "workout")
+            self.assertEqual(wk_ev["name"], "Lower 2")
+            self.assertEqual(wk_ev["triggerCameras"], ["Rack Cam", "Smith Cam"])
+            self.assertEqual(wk_ev["audioSource"], "powerconf")
+            self.assertTrue(tl_all["hasAudio"])
+
+            tl_mot = svc.tape_timeline("Rack Cam", f"__day__:{day_str}", source_filter="motion")
+            self.assertEqual(len(tl_mot["motionEvents"]), 1)
+            self.assertEqual(tl_mot["workoutEvents"], [])
+
+            # Stream video-only workout segment with room audio muxed on the fly
+            res = svc.stream_tape_fmp4(
+                "Rack Cam",
+                f"__day__:{day_str}",
+                wk_s_ms + 500,
+                source_filter="all",
+                max_sec=15,
+                stream_id="sec_wk_test",
+                include_audio=True,
+                raw_view=True,
+            )
+            self.assertIsNotNone(res)
+            _, _, gen_fn = res
+            self.assertTrue(getattr(gen_fn, "has_audio", False))
+            mp4_bytes = b"".join(gen_fn())
+            self.assertGreater(len(mp4_bytes), 4000)
+            self.assertIn(b"mp4a", mp4_bytes)
+            self.assertEqual(list(svc.previews_root.glob(".stream_aud_*.m4a")), [])
+        finally:
+            svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()
