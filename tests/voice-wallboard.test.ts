@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parentHash } from '../src/nav';
 import { LIBRARY_BY_ID } from '../src/lifts/library';
@@ -1868,6 +1870,19 @@ describe('Wave 2 Wallboard & Voice bounds hardening', () => {
     expect(stripSlotUnit('BW')).toBe('BW');
     expect(stripSlotUnit('HOLD')).toBe('HOLD');
     expect(stripSlotUnit('45s')).toBe('45s');
+
+    // Also verify raw .ts source extraction (used by OptiPlex :8766/wallboard relay) matches compiled export
+    const rawTs = readFileSync(resolve(__dirname, '../src/wallboard/page.ts'), 'utf8');
+    const marker = 'export const WALLBOARD_HTML = `';
+    const rawStart = rawTs.indexOf(marker) + marker.length;
+    const rawEnd = rawTs.lastIndexOf('`;');
+    const rawSlice = rawTs.slice(rawStart, rawEnd);
+    const rawStripMatch = rawSlice.match(/const stripSlotUnit = ([^;]+);/);
+    expect(rawStripMatch).not.toBeNull();
+    const rawStripSlotUnit = new Function(`return (${rawStripMatch![1]});`)() as (s: string) => string;
+    for (const sample of ['225 lb', '225 lbs', '100 kg', '12 reps', '1 rep', '___ lb', '___ reps', '+25 lb', 'BW', 'HOLD', '45s']) {
+      expect(rawStripSlotUnit(sample)).toBe(stripSlotUnit(sample));
+    }
 
     const scriptMatch = WALLBOARD_HTML.match(/<script>([\s\S]*?)<\/script>/);
     expect(scriptMatch).not.toBeNull();

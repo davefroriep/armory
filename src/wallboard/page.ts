@@ -1455,7 +1455,7 @@ function render(st) {
     const clsForSrc = (src, hasVal) => !hasVal ? 'empty' : src === 'rx' ? 'rx' : src === 'carry' ? 'carry' : src === 'prev' ? 'ghost' : 'filled';
     const wSrc = slot.wSource || slot.valueSource;
     const rSrc = slot.rSource || slot.valueSource;
-    const stripSlotUnit = (s) => String(s || '').replace(/\\s*(?:lbs?|kg|reps?)\\b/gi, '').trim();
+    const stripSlotUnit = (s) => String(s || '').replace(/[ ]*(?:lbs?|kg|reps?)$/i, '').trim();
     const showWeightBox = exType !== 'time' || !!slot.weightVal;
     let wCls = 'slot-box ';
     if (exType === 'bodyweight' && !slot.isGhost && slot.weightVal === 'BW') wCls += 'bw';

@@ -813,8 +813,8 @@ def extract_wallboard_html_from_ts(ts_path: Path) -> str | None:
         end = raw.rfind("`;")
         if end <= start:
             return None
-        html = raw[start:end]
-        return html if "<!doctype html" in html[:200].lower() else None
+        html_text = re.sub(r"\\([\\`$])", r"\1", raw[start:end])
+        return html_text if "<!doctype html" in html_text[:200].lower() else None
     except Exception:
         return None
 
