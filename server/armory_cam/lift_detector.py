@@ -1324,6 +1324,13 @@ def detect_situp_pose_from_frames(
     while len(ext) >= 6 and not ended_mid and abs(ext[-1][1] - ext[-2][1]) < 0.45 * med_amp:
         ext = ext[:-1]
 
+    # Trim trailing forward-lean / bench-exit peak (cx jumps far forward off reclined posture)
+    if not ended_mid and len(ext) >= 6 and len(ext) % 2 == 0 and ext[-1][2] == "max":
+        rec_cxs = [frames[ex[0]].cx for ex in ext[:-1] if ex[2] == "max" and frames[ex[0]].present]
+        last_pf = frames[ext[-1][0]]
+        if rec_cxs and last_pf.present and abs(last_pf.cx - float(np.median(rec_cxs))) > 0.12:
+            ext = ext[:-1]
+
     if len(ext) < 5:
         return None
     half_count = (len(ext) - 1) + (1 if started_mid else 0) + (1 if ended_mid else 0)

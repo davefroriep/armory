@@ -92,7 +92,7 @@ def _default_camera_for_ex(ex_id: str, ex_name: str) -> str:
         return "Fly Machine"
     if "leg-machine" in hay or "leg machine" in hay or "sit-up" in hay or "sit up" in hay:
         return "Leg Machine"
-    if any(k in hay for k in ("smith", "calf", "bulgarian", "split-squat", "split squat")):
+    if any(k in hay for k in ("smith", "calf", "bulgarian", "split-squat", "split squat", "lateral-raise", "lateral raise", "rear-delt", "rear delt", "dumbbell-curl", "bicep-curl", "hammer-curl")):
         return "Smith Cam"
     return "Rack Cam"
 

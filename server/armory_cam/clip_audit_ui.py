@@ -532,7 +532,22 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     if (repVal) cs.groundTruthReps = repVal.value === '' ? null : Number(repVal.value);
     if (noteVal) cs.notes = noteVal.value;
 
-    const verdicts = cs.verdicts.length ? [...cs.verdicts] : ['clean'];
+    let verdicts = [...cs.verdicts];
+    const hasExplicitIssue = verdicts.some((v) => v && v !== 'clean');
+    if (!hasExplicitIssue) {
+      const derived = [];
+      const sugIn = s.suggestStartSec != null ? Number(s.suggestStartSec) : 0;
+      const sugOut = s.suggestEndSec != null ? Number(s.suggestEndSec) : cs.origDur;
+      if (cs.trimStartSec < -0.5 || cs.trimStartSec < sugIn - 1.0) derived.push('start_cut_off');
+      else if (cs.trimStartSec > sugIn + 1.0) derived.push('start_early');
+      if (cs.trimEndSec > cs.origDur + 0.5 || cs.trimEndSec > sugOut + 1.5) derived.push('end_cut_off');
+      else if (cs.trimEndSec < sugOut - 1.5) derived.push('end_late');
+      const autoDispReps = s.repsPerLeg != null ? Number(s.repsPerLeg) : (s.repsDetected != null ? Number(s.repsDetected) : null);
+      if (cs.groundTruthReps != null && autoDispReps != null && Math.abs(cs.groundTruthReps - autoDispReps) >= 0.4) {
+        derived.push('rep_count_off');
+      }
+      verdicts = derived.length ? derived : ['clean'];
+    }
     cs.verdicts = verdicts;
     syncVerdictChipsUI(card, cs);
 

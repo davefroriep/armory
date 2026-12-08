@@ -255,6 +255,8 @@ def _inspect_smith_pose_and_tail(
 
         med_w2s = float(np.median(core_w2s))
         med_cx = float(np.median(core_cxs))
+        if med_w2s > 0.45:
+            return False, out_ext, None, None
 
         # 1. Head walk-in / unrack setup trim
         if head_ts:
@@ -736,6 +738,8 @@ def _iter_roi_frames_nvdec(
     if window_dur_sec is not None and window_dur_sec > 0.0:
         cmd.extend(["-t", f"{window_dur_sec:.3f}"])
     cmd.extend([
+        "-fps_mode",
+        "passthrough",
         "-vf",
         f"crop={crop_w}:{crop_h}:{x0}:{y0},scale={roi_w}:{roi_h}:flags=area",
         "-f",
@@ -1036,7 +1040,7 @@ def extract_equipment_track(
     meta = _probe_video_meta(p)
     if meta is None:
         return None
-    fps, fw, fh, _ = meta
+    fps, fw, fh, dur_est = meta
     roi = roi_norm or STATION_ROIS.get(station, STATION_ROIS["rack_barbell"])
     eff_axis = _station_axis(station, roi, axis)
     min_frames = max(20, int(round(fps * 3.0)))
@@ -1059,8 +1063,19 @@ def extract_equipment_track(
     n = len(grays)
     if n < min_frames:
         return None
-    dur = float(times[-1] + (1.0 / fps))
-    times_arr = np.asarray(times, dtype=np.float64)
+    if (
+        window_dur_sec is None
+        and window_start_sec == 0.0
+        and dur_est > 1.0
+        and n > 0
+        and abs((n / fps) - dur_est) > max(1.5, 0.08 * dur_est)
+    ):
+        fps = float(n) / float(dur_est)
+        times_arr = np.arange(n, dtype=np.float64) / fps
+        dur = float(dur_est)
+    else:
+        dur = float(times[-1] + (1.0 / fps))
+        times_arr = np.asarray(times, dtype=np.float64)
 
     # Require >= 70% marker visibility AND no >1.5s dropout gap so partial clamp shadows never amputate late reps
     valid_idx = [i for i, pt in enumerate(marker_pts) if pt is not None]
@@ -1295,20 +1310,24 @@ def detect_bar_lift_bounds(
         eff_m_thr = m_thr * (1.75 if (has_rest_sig and rest_dist[k] <= r_thr * 0.65) else 1.0)
         return motion_sig[k] <= eff_m_thr
 
-    # Split extrema chain on settled rest gap (>=2.2s on rack deadlifts/squats so floor resets don't split sets)
+    # Split extrema chain on settled rest gap (>=2.2s on rack lifts, >=1.8s mid-set for lifted Smith bars vs 0.85s at rest height)
     gap_sec = 2.2 if station == "rack_barbell" else (1.25 if "cable" in station else 0.85)
     rest_gap_run = max(12, int(round(gap_sec * fps)))
+    smith_lifted_gap_run = max(rest_gap_run, int(round(1.8 * fps)))
     raw_ext = list(trk["extrema"])
     segs: list[list[tuple[int, float, str]]] = [[raw_ext[0]]]
     for ex in raw_ext[1:]:
         p_prev = int(segs[-1][-1][0])
         p_cur = int(ex[0])
+        req_run = rest_gap_run
+        if station == "smith_bar" and has_rest_sig and float(np.median(rest_dist[p_prev : p_cur + 1])) > 1.15 * r_thr:
+            req_run = smith_lifted_gap_run
         streak_g = 0
         has_gap = False
         for k in range(p_prev, p_cur + 1):
             if _is_at_rest(k):
                 streak_g += 1
-                if streak_g >= rest_gap_run:
+                if streak_g >= req_run:
                     has_gap = True
                     break
             else:
@@ -1362,13 +1381,15 @@ def detect_bar_lift_bounds(
                 m_still_cnt = 0
                 if motion_sig[k] >= pulse_thr:
                     last_rep_idx = k
+        tail_scan_idx = max(tail_scan_idx, last_rep_idx)
 
     # 1. Snap first bar movement (strictly require bar back at rest height `rest_dist <= r_thr` so walkout pauses aren't skipped)
     first_move_idx = first_rep_idx
     min_k = max(0, int(round(first_rep_idx - max_lookback_sec * fps)))
     if head_settled_sec is not None:
-        min_first_idx = min(first_rep_idx, int(np.searchsorted(times, head_settled_sec)))
-        min_k = max(min_k, min_first_idx)
+        cap_idx = int(ext_list[1][0]) if len(ext_list) > 1 else first_rep_idx
+        min_first_idx = min(cap_idx, int(np.searchsorted(times, head_settled_sec)))
+        min_k = max(min_k, min(first_rep_idx, min_first_idx))
     else:
         min_first_idx = 0
     streak = 0
@@ -1384,10 +1405,23 @@ def detect_bar_lift_bounds(
             streak = 0
 
     if not found_pre_rest:
-        search_slice = motion_sig[min_k : first_rep_idx + 1]
-        if len(search_slice):
-            low_rel = int(np.argmin(search_slice))
-            first_move_idx = min_k + low_rel
+        if station == "rack_barbell" and has_rest_sig and not marker_used:
+            rest_hit = None
+            for k in range(first_rep_idx, min_k - 1, -1):
+                if rest_dist[k] <= r_thr:
+                    rest_hit = k
+                    break
+            if rest_hit is not None:
+                first_move_idx = rest_hit
+            else:
+                r_slice = rest_dist[min_k : first_rep_idx + 1]
+                if len(r_slice):
+                    first_move_idx = min_k + int(np.argmin(r_slice))
+        else:
+            search_slice = motion_sig[min_k : first_rep_idx + 1]
+            if len(search_slice):
+                low_rel = int(np.argmin(search_slice))
+                first_move_idx = min_k + low_rel
 
     if head_settled_sec is not None:
         first_move_idx = max(first_move_idx, min_first_idx)
@@ -1510,6 +1544,7 @@ def _scan_stage_a_candidates(
     window_start_sec: float = 0.0,
     window_dur_sec: float | None = None,
     axis: str | None = None,
+    dur_est: float = 0.0,
 ) -> dict[str, Any] | None:
     min_frames = max(12, int(round(fps * 4.0)))
     eff_axis = _station_axis(station, roi, axis)
@@ -1535,8 +1570,19 @@ def _scan_stage_a_candidates(
     valid_m = [pt for pt in marker_pts if pt is not None]
     marker_used = len(valid_m) >= max(8, int(0.42 * n))
 
-    dur = float(times[-1] + (1.0 / fps))
-    times_arr = np.asarray(times, dtype=np.float64)
+    if (
+        window_dur_sec is None
+        and window_start_sec == 0.0
+        and dur_est > 1.0
+        and n > 0
+        and abs((n / fps) - dur_est) > max(1.5, 0.08 * dur_est)
+    ):
+        fps = float(n) / float(dur_est)
+        times_arr = np.arange(n, dtype=np.float64) / fps
+        dur = float(dur_est)
+    else:
+        dur = float(times[-1] + (1.0 / fps))
+        times_arr = np.asarray(times, dtype=np.float64)
     scale_to_80 = 80.0 / float(max(1, roi_w))
     smooth_win = max(3, int(round(0.2 * fps)) | 1)
     fps_norm = float(fps) / 25.0
@@ -1703,6 +1749,7 @@ def detect_bar_lifts_multi(
         window_start_sec=window_start_sec,
         window_dur_sec=window_dur_sec,
         axis=axis,
+        dur_est=dur_est,
     )
     if stage_a is not None and not stage_a["candidates"] and roi_norm is None and station in STATION_FALLBACK_ROIS:
         fb_roi = STATION_FALLBACK_ROIS[station]
@@ -1719,6 +1766,7 @@ def detect_bar_lifts_multi(
             window_start_sec=window_start_sec,
             window_dur_sec=window_dur_sec,
             axis=axis,
+            dur_est=dur_est,
         )
         if fb_stage_a is not None and fb_stage_a["candidates"]:
             stage_a = fb_stage_a

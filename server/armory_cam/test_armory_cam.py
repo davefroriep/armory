@@ -14447,6 +14447,48 @@ class TestAutoClipPrecisionAndAudit(unittest.TestCase):
             self.assertIsNotNone(head_settled)
             self.assertEqual(len(trimmed_ext), 8)
             self.assertGreaterEqual(times_s[trimmed_ext[0][0]], 2.5)
+
+            # 4. Hanging-arms Smith lift (e.g. Smith RDL, med_w2s > 0.45) skips bar-on-traps w2s head/tail trim
+            def _make_hanging_smith_model():
+                class _Tensor:
+                    def __init__(self, arr: np.ndarray) -> None:
+                        self._arr = arr
+                    def __len__(self) -> int:
+                        return len(self._arr)
+                    def cpu(self):
+                        return self
+                    def numpy(self) -> np.ndarray:
+                        return self._arr
+
+                def _predict(frames, **_kw):
+                    out_res = []
+                    for i in range(len(frames)):
+                        is_head_setup = i < 4
+                        cx_px = (0.76 if is_head_setup else 0.56) * fw_s
+                        w_px = (0.34 if is_head_setup else 0.56) * fh_s  # med_w2s = (0.56-0.32)/0.30 = 0.80 > 0.45
+                        kpts = np.zeros((1, 17, 2), dtype=np.float32)
+                        kpts[0, 5] = [cx_px - 12, 0.32 * fh_s]
+                        kpts[0, 6] = [cx_px + 12, 0.32 * fh_s]
+                        kpts[0, 11] = [cx_px - 10, 0.62 * fh_s]
+                        kpts[0, 12] = [cx_px + 10, 0.62 * fh_s]
+                        kpts[0, 9] = [cx_px - 14, w_px]
+                        kpts[0, 10] = [cx_px + 14, w_px]
+                        conf = np.ones((1, 17), dtype=np.float32) * 0.9
+                        box = np.array([[cx_px - 30, 0.25 * fh_s, cx_px + 30, 0.85 * fh_s]], dtype=np.float32)
+                        out_res.append(SimpleNamespace(
+                            keypoints=SimpleNamespace(xy=_Tensor(kpts), conf=_Tensor(conf)),
+                            boxes=SimpleNamespace(xyxy=_Tensor(box)),
+                        ))
+                    return out_res
+
+                return SimpleNamespace(predict=_predict)
+
+            with mock.patch.object(bt, "_get_pose_veto_model", return_value=(_make_hanging_smith_model(), "cpu")):
+                vetoed_h, trimmed_h, hs_h, te_h = bt._inspect_smith_pose_and_tail(p_vid, ext_s, times_s)
+            self.assertFalse(vetoed_h)
+            self.assertEqual(len(trimmed_h), len(ext_s))
+            self.assertIsNone(hs_h)
+            self.assertIsNone(te_h)
         finally:
             shutil.rmtree(tmp_smith, ignore_errors=True)
 
@@ -14540,6 +14582,33 @@ class TestAutoClipPrecisionAndAudit(unittest.TestCase):
         confs = np.array([0.92, 0.85], dtype=np.float32)
         self.assertEqual(ld._pick_primary_person(xyxy, confs, 480, 480, None, None, prefer_seated=True), 1)
 
+        # 4. Trailing forward-lean / bench-exit peak (cx jumps far forward) is trimmed off the tail
+        def _mk_sit_cx(t: float, sh_y: float, tang: float, cx_v: float) -> ld.PoseFrame:
+            return ld.PoseFrame(
+                t=float(t), present=True, cx=cx_v, cy=0.50, bw=0.35, bh=0.60, torso_ang=tang,
+                sh_y=sh_y, hip_y=0.48, wrist_y=sh_y, wrist_to_sh_y=0.0, elbow_ang=120.0, knee_ang=120.0,
+                ankle_x=0.55, ankle_y=0.72, torso_len=0.22, hip_ankle_dy=0.24,
+            )
+
+        frames_tail: list[ld.PoseFrame] = []
+        t = 0.0
+        while t <= 16.0:
+            if t <= 10.0:
+                ph = 0.5 - 0.5 * math.cos(2.0 * math.pi * t / 2.5)
+                frames_tail.append(_mk_sit_cx(t, 0.26 + 0.15 * ph, 10.0 + 50.0 * ph, 0.58 - 0.09 * ph))
+            elif t <= 11.4:
+                frames_tail.append(_mk_sit_cx(t, 0.26, 8.0, 0.60))
+            elif t <= 13.0:
+                # Forward bend to unhook ankles -> sh_y rises temporarily at far-forward cx=0.69
+                frames_tail.append(_mk_sit_cx(t, 0.35, 34.0, 0.69))
+            else:
+                frames_tail.append(_mk_sit_cx(t, 0.32, 16.0, 0.70))
+            t += 0.2
+        res_tail = ld.detect_situp_pose_from_frames(frames_tail, clip_dur_sec=16.0)
+        self.assertIsNotNone(res_tail)
+        self.assertEqual(res_tail["repCount"], 4)
+        self.assertLessEqual(res_tail["endSec"], 12.0)
+
     def test_clip_audit_plain_english_and_unilateral_modes(self) -> None:
         from server.armory_cam import nightly_clip_audit as nca
 
@@ -14607,6 +14676,13 @@ class TestAutoClipPrecisionAndAudit(unittest.TestCase):
             mid_rep_checked=True,
         )
         self.assertEqual(st_11, "OK")
+
+        # Dumbbell lateral raises route to Smith Cam and Review UI auto-derives verdicts from trim deltas
+        from server.armory_cam import clip_audit_ui as cau
+        self.assertEqual(nca._default_camera_for_ex("dumbbell-lateral-raise", "Dumbbell Lateral Raise"), "Smith Cam")
+        ui_html = cau.CLIP_AUDIT_HTML
+        self.assertIn("hasExplicitIssue", ui_html)
+        self.assertIn("autoDispReps", ui_html)
 
     def test_auto_clip_fragment_merge_hard_floor_lookback_soft_trash_and_smart_batch(self) -> None:
         from unittest import mock
