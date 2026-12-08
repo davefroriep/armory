@@ -1870,4 +1870,22 @@ describe('Wave 2 lifting logic & PR parity', () => {
     expect(sBack.nextB - sBack.nextA).toBeCloseTo(2, 3);
     expect(sBack.nextA).toBeCloseTo(5.833, 3);
   });
+
+  it('probeAndEnterCam only enters OptiPlex recording for started, unpaused sessions (never 0:00 previews)', () => {
+    const src = readFileSync(resolve(process.cwd(), 'src/ui/lifts/session.ts'), 'utf8');
+    expect(src).toMatch(/if\s*\(\s*r\.online\s*&&\s*isSessionStarted\(s\)\s*&&\s*!isSessionPaused\(s\)\s*\)\s*void\s+gymCam\.sessionEnter\(s\)/);
+
+    const s = sess('prev-cam', 1_000_000, [sx('bench', [set(lb(135), 8, { done: false })])], { status: 'active', started: false });
+    const shouldEnter = (): boolean => isSessionStarted(s) && !isSessionPaused(s);
+    expect(shouldEnter()).toBe(false);
+
+    startSessionClock(s, 1_010_000, true);
+    expect(shouldEnter()).toBe(true);
+
+    pauseSessionClock(s, 1_020_000);
+    expect(shouldEnter()).toBe(false);
+
+    resumeSessionClock(s, 1_050_000);
+    expect(shouldEnter()).toBe(true);
+  });
 });

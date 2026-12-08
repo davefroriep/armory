@@ -137,6 +137,8 @@ SHARE_PUBLIC_BASE_URL = (
 ).rstrip("/")
 DEFAULT_ADB_PORT = 5555
 DEFAULT_IDLE_SLEEP_SEC = 600
+ORPHAN_RECORDING_TIMEOUT_SEC = 1800.0
+ORPHAN_PAUSED_TIMEOUT_SEC = 14400.0
 CLICKER_CONNECT_TIMEOUT_SEC = 600
 DEFAULT_SCRUB_THUMB_W = 280
 DEFAULT_SCRUB_THUMB_Q = 58
@@ -4284,6 +4286,7 @@ class ArmoryCamService:
         self.active_session_name: str = ""
         self.recording: bool = False
         self.paused: bool = False
+        self._session_last_activity_mono: float = 0.0
         self.server_armed_clip: dict[str, Any] | None = None
 
         self.ring_segments: dict[str, list[SegmentInfo]] = {}
@@ -5590,6 +5593,10 @@ class ArmoryCamService:
                         self._prune_storage(now)
                     except Exception as exc:
                         self.log.exception("Storage prune error: %s", exc)
+                try:
+                    self.check_orphaned_recording_watchdog()
+                except Exception as exc:
+                    self.log.debug("Orphaned recording watchdog error: %s", exc)
                 self._last_poll_ok_ms = int(time.time() * 1000)
             except Exception as exc:
                 self.log.exception("Segment poll loop unexpected error: %s", exc)
@@ -5980,14 +5987,75 @@ class ArmoryCamService:
             self._last_long_prune_mono = now_m
             self._prune_long_term(now_s)
 
+    def touch_active_session(self, now_mono: float | None = None) -> None:
+        now_m = time.monotonic() if now_mono is None else float(now_mono)
+        with self.lock:
+            if self.recording:
+                self._session_last_activity_mono = now_m
+
+    def check_orphaned_recording_watchdog(
+        self,
+        now_mono: float | None = None,
+        *,
+        orphan_timeout_sec: float | None = None,
+        paused_timeout_sec: float | None = None,
+    ) -> bool:
+        """Auto-stop an abandoned workout recording so 24/7 Security capture resumes."""
+        now_m = time.monotonic() if now_mono is None else float(now_mono)
+        act_lim = max(
+            60.0,
+            float(ORPHAN_RECORDING_TIMEOUT_SEC if orphan_timeout_sec is None else orphan_timeout_sec),
+        )
+        pause_lim = max(
+            act_lim,
+            float(ORPHAN_PAUSED_TIMEOUT_SEC if paused_timeout_sec is None else paused_timeout_sec),
+        )
+        with self.wallboard.cond:
+            wb_active = bool(self.wallboard.workout_active)
+            wb_last_ms = int(self.wallboard.last_active_push_ms or 0)
+        with self.voice.lock:
+            voice_connected = bool(self.voice.sse_clients > 0 and self.voice.context_active)
+        with self.lock:
+            if not self.recording:
+                return False
+            idle_sleep_sec = int(self.wallboard_cfg.idle_sleep_sec or DEFAULT_IDLE_SLEEP_SEC)
+            wb_fresh_ms = max(120, idle_sleep_sec) * 1000
+            now_ms = int(time.time() * 1000)
+            wb_live = bool(wb_active and (wb_last_ms <= 0 or (now_ms - wb_last_ms) < wb_fresh_ms))
+            if wb_live or voice_connected:
+                self._session_last_activity_mono = now_m
+                return False
+            if self._session_last_activity_mono <= 0.0:
+                self._session_last_activity_mono = now_m
+                return False
+            idle_sec = now_m - self._session_last_activity_mono
+            limit = pause_lim if self.paused else act_lim
+            if idle_sec < limit:
+                return False
+            sid = self.active_session_id
+            sname = self.active_session_name
+            was_paused = self.paused
+
+        self.log.warning(
+            "Orphaned workout recording watchdog: stopping '%s' (%s) after %.0fs idle (paused=%s); resuming 24/7 security",
+            sname,
+            sid,
+            idle_sec,
+            was_paused,
+        )
+        self.stop_session(sid, discard=False)
+        return True
+
     def start_session(self, session_id: str, name: str = "") -> None:
         self.room_audio.mark_activity(hold_sec=60.0)
         clean_id = safe_slug(session_id, f"sess_{int(time.time())}")
+        now_m = time.monotonic()
         with self.lock:
             self.active_session_id = clean_id
             self.active_session_name = name
             self.recording = True
             self.paused = False
+            self._session_last_activity_mono = now_m
             sdir = self.tapes_root / clean_id
             sdir.mkdir(parents=True, exist_ok=True)
             (sdir / "session.json").write_text(
@@ -6010,18 +6078,22 @@ class ArmoryCamService:
                 self._restart_capture_workers()
 
     def pause_session(self, session_id: str | None = None) -> None:
+        now_m = time.monotonic()
         with self.lock:
             if session_id and self.active_session_id and safe_slug(session_id) != self.active_session_id:
                 return
             self.paused = True
-            self._camera_stop_grace_until_mono = max(self._camera_stop_grace_until_mono, time.monotonic() + 8.0)
+            self._session_last_activity_mono = now_m
+            self._camera_stop_grace_until_mono = max(self._camera_stop_grace_until_mono, now_m + 8.0)
 
     def resume_session(self, session_id: str | None = None) -> None:
+        now_m = time.monotonic()
         with self.lock:
             if session_id and not self.active_session_id:
                 self.active_session_id = safe_slug(session_id)
             self.recording = True
             self.paused = False
+            self._session_last_activity_mono = now_m
             if self._started:
                 self._restart_capture_workers()
 
@@ -6030,6 +6102,7 @@ class ArmoryCamService:
             target = safe_slug(session_id) if session_id else self.active_session_id
             self.recording = False
             self.paused = False
+            self._session_last_activity_mono = 0.0
             self._camera_stop_grace_until_mono = max(self._camera_stop_grace_until_mono, time.monotonic() + 8.0)
             if target and target == self.active_session_id:
                 self.active_session_id = None
@@ -12372,6 +12445,8 @@ class ArmoryCamService:
                 "sessionId": self.active_session_id or "",
             }
             self.server_armed_clip = entry
+            if self.recording:
+                self._session_last_activity_mono = time.monotonic()
             return dict(entry)
 
     def clear_server_armed_clip(self) -> dict[str, Any] | None:
@@ -27994,6 +28069,7 @@ def create_app(service: ArmoryCamService) -> Flask:
         with service.lock:
             cfg = WallboardConfig.from_dict(service.wallboard_cfg.to_dict())
         if workout_active:
+            service.touch_active_session()
             with service.adb.lock:
                 service.adb.pending_sleep_at_ms = None
                 service.adb.pending_sleep_reason = ""
@@ -28019,6 +28095,7 @@ def create_app(service: ArmoryCamService) -> Flask:
         force = bool(body.get("force", False))
         sync_flag = bool(body.get("sync", False))
         service.wallboard.mark_active_wake(state_obj=state_obj, source_url=source_url)
+        service.touch_active_session()
         if isinstance(state_obj, dict):
             service.voice.set_wallboard_active(state_obj.get("mode") == "lift")
         with service.lock:
@@ -29513,6 +29590,7 @@ def create_app(service: ArmoryCamService) -> Flask:
 
     @app.get("/api/sets/detect")
     def api_sets_detect() -> Response:
+        service.touch_active_session()
         sid = request.args.get("sessionId", "")
         cam = request.args.get("camera")
         equip = request.args.get("equip")
@@ -29742,6 +29820,7 @@ def create_app(service: ArmoryCamService) -> Flask:
 
     @app.post("/api/clip")
     def api_clip() -> Response:
+        service.touch_active_session()
         body = request.get_json(silent=True) or {}
         if not isinstance(body, dict):
             return jsonify({"ok": False, "error": "Invalid clip payload"}), 400
@@ -29796,6 +29875,7 @@ def create_app(service: ArmoryCamService) -> Flask:
 
     @app.post("/api/clip/auto-pr")
     def api_clip_auto_pr() -> Response:
+        service.touch_active_session()
         body = request.get_json(silent=True) or {}
         if not isinstance(body, dict):
             return jsonify({"ok": False, "error": "Invalid auto-PR payload"}), 400
@@ -29846,6 +29926,7 @@ def create_app(service: ArmoryCamService) -> Flask:
 
     @app.post("/api/clip/auto-recent")
     def api_clip_auto_recent() -> Response:
+        service.touch_active_session()
         body = request.get_json(silent=True) or {}
         if not isinstance(body, dict):
             return jsonify({"ok": False, "error": "Invalid auto-recent payload"}), 400

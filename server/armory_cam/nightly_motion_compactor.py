@@ -507,7 +507,7 @@ def _score_chunk_frames(
             prev_entry = prev_by_view.get(pkey)
             prev_frm = (
                 prev_entry[1]
-                if prev_entry is not None and 0 < (b_start_ms - prev_entry[0]) <= 6000
+                if prev_entry is not None and -2000 <= (b_start_ms - prev_entry[0]) <= 6000
                 else None
             )
             roi = (0.0, 0.0, 1.0, 1.0) if full_frame_only else v.effective_roi()

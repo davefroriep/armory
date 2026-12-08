@@ -13819,5 +13819,108 @@ class ArmoryCamTests(unittest.TestCase):
         self.assertEqual(int(frames[0][0, 0, 0]), 0x2A)
 
 
+class TestOrphanedRecordingWatchdog(unittest.TestCase):
+    def test_orphaned_recording_watchdog_respects_live_clients_and_stops_abandoned_sessions(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="armory_orphan_wd_"))
+        svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False)
+        try:
+            svc.start_session("sess_orphan_1", "Lower 1 (Finish)")
+            tape_dir = svc.tapes_root / "sess_orphan_1"
+            self.assertTrue(tape_dir.is_dir())
+            t0 = svc._session_last_activity_mono
+            self.assertGreater(t0, 0.0)
+
+            # 1. Live wallboard workout keeps recording alive even past orphan timeout
+            svc.wallboard.workout_active = True
+            svc.wallboard.last_active_push_ms = int(time.time() * 1000)
+            self.assertFalse(
+                svc.check_orphaned_recording_watchdog(
+                    now_mono=t0 + 2500.0,
+                    orphan_timeout_sec=1800.0,
+                )
+            )
+            self.assertTrue(svc.recording)
+
+            # 2. Live SSE voice client also keeps recording alive
+            svc.wallboard.workout_active = False
+            svc.wallboard.last_active_push_ms = 0
+            with svc.voice.lock:
+                svc.voice.sse_clients = 1
+                svc.voice.context_active = True
+            self.assertFalse(
+                svc.check_orphaned_recording_watchdog(
+                    now_mono=t0 + 5000.0,
+                    orphan_timeout_sec=1800.0,
+                )
+            )
+            self.assertTrue(svc.recording)
+
+            # 3. Disconnect phone & wallboard -> auto-stops after orphan timeout, preserving tape files
+            with svc.voice.lock:
+                svc.voice.sse_clients = 0
+                svc.voice.context_active = False
+            self.assertFalse(
+                svc.check_orphaned_recording_watchdog(
+                    now_mono=t0 + 5500.0,
+                    orphan_timeout_sec=1800.0,
+                )
+            )
+            self.assertTrue(
+                svc.check_orphaned_recording_watchdog(
+                    now_mono=t0 + 5000.0 + 1850.0,
+                    orphan_timeout_sec=1800.0,
+                )
+            )
+            self.assertFalse(svc.recording)
+            self.assertIsNone(svc.active_session_id)
+            self.assertTrue((tape_dir / "session.json").is_file())
+
+            # 4. Paused session survives past 30m active timeout and auto-stops past 4h paused timeout
+            svc.start_session("sess_orphan_2", "Upper 1")
+            svc.pause_session("sess_orphan_2")
+            t_pause = svc._session_last_activity_mono
+            self.assertFalse(
+                svc.check_orphaned_recording_watchdog(
+                    now_mono=t_pause + 2500.0,
+                    orphan_timeout_sec=1800.0,
+                    paused_timeout_sec=14400.0,
+                )
+            )
+            self.assertTrue(svc.recording)
+            self.assertTrue(svc.paused)
+            self.assertTrue(
+                svc.check_orphaned_recording_watchdog(
+                    now_mono=t_pause + 14450.0,
+                    orphan_timeout_sec=1800.0,
+                    paused_timeout_sec=14400.0,
+                )
+            )
+            self.assertFalse(svc.recording)
+            self.assertFalse(svc.paused)
+            self.assertIsNone(svc.active_session_id)
+        finally:
+            svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+class TestCompactorScoring(unittest.TestCase):
+    def test_score_chunk_frames_compares_adjacent_single_keyframe_bins(self) -> None:
+        try:
+            from server.armory_cam import nightly_motion_compactor as nmc
+        except ImportError:
+            import nightly_motion_compactor as nmc
+
+        cam = ac.CameraConfig(name="Rack Cam", slug="rack_cam", rtsp_url="", enabled=True, defish=False)
+        dark = np.zeros((270, 480, 3), dtype=np.uint8)
+        bright = np.full((270, 480, 3), 220, dtype=np.uint8)
+        # 5 keyframes across 10s -> exactly 1 keyframe per 2s bin
+        frames = [dark.copy(), dark.copy(), bright.copy(), bright.copy(), bright.copy()]
+        ch = {"path": Path("raw_20261206_151125.ts"), "startMs": 1_796_587_885_000, "endMs": 1_796_587_895_000}
+        samples = nmc._score_chunk_frames(ch, frames, [cam], prev_by_view={}, full_frame_only=True)
+        self.assertEqual(len(samples), 5)
+        self.assertLess(samples[1]["energy"], 0.5)
+        self.assertGreater(samples[2]["energy"], 50.0)
+
+
 if __name__ == "__main__":
     unittest.main()

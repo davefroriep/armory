@@ -1777,7 +1777,7 @@ function build(root: HTMLElement, id?: string): () => void {
     void gymCam.probe().then((r) => {
       if (dead) return;
       paintCamPill();
-      if (r.online) void gymCam.sessionEnter(s);
+      if (r.online && isSessionStarted(s) && !isSessionPaused(s)) void gymCam.sessionEnter(s);
     });
   };
   const onVisKeepAwake = (): void => {
