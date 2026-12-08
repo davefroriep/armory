@@ -1846,4 +1846,31 @@ describe('Wave 2 Wallboard & Voice bounds hardening', () => {
     expect(scriptMatch).not.toBeNull();
     expect(() => new Function(scriptMatch![1])).not.toThrow();
   });
+
+  it('enlarges active set .slot-box numbers in bright white and strips lb/kg/reps units', () => {
+    expect(WALLBOARD_HTML).toMatch(/\.s-row\.active\s+\.slot-box\s*\{[^}]*color:#ffffff;[^}]*font-weight:900;/);
+    expect(WALLBOARD_HTML).toMatch(/\.st-card\.single\s+\.s-row\.active\s+\.slot-box\s*\{[^}]*clamp\(34px,3\.8vw,56px\)/);
+    expect(WALLBOARD_HTML).toMatch(/@media\s*\(max-height:760px\)[\s\S]*?\.s-row\.active\s+\.slot-box\s*\{[^}]*clamp\(24px,4\.0vh,34px\)/);
+    expect(WALLBOARD_HTML).toMatch(/@media\s*\(max-height:760px\)[\s\S]*?\.st-card\.single\s+\.s-row\.active\s+\.slot-box\s*\{[^}]*clamp\(28px,4\.8vh,40px\)/);
+
+    const stripMatch = WALLBOARD_HTML.match(/const stripSlotUnit = ([^;]+);/);
+    expect(stripMatch).not.toBeNull();
+    const stripSlotUnit = new Function(`return (${stripMatch![1]});`)() as (s: string) => string;
+
+    expect(stripSlotUnit('225 lb')).toBe('225');
+    expect(stripSlotUnit('225 lbs')).toBe('225');
+    expect(stripSlotUnit('100 kg')).toBe('100');
+    expect(stripSlotUnit('12 reps')).toBe('12');
+    expect(stripSlotUnit('1 rep')).toBe('1');
+    expect(stripSlotUnit('___ lb')).toBe('___');
+    expect(stripSlotUnit('___ reps')).toBe('___');
+    expect(stripSlotUnit('+25 lb')).toBe('+25');
+    expect(stripSlotUnit('BW')).toBe('BW');
+    expect(stripSlotUnit('HOLD')).toBe('HOLD');
+    expect(stripSlotUnit('45s')).toBe('45s');
+
+    const scriptMatch = WALLBOARD_HTML.match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch).not.toBeNull();
+    expect(() => new Function(scriptMatch![1])).not.toThrow();
+  });
 });
