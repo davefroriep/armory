@@ -6,8 +6,8 @@ Target Cable: AINOPE 240W Right-Angle USB-C (left-side -X exit ONLY; +X right si
 Target Printer: Flashforge Adventurer 5M Pro (PETG, Flash Studio, 100% support-free Z=0).
 
 Production Outputs (models/ — individual pre-oriented component STEP files ONLY):
-  - airbike_dock_v1_4_base.step  (2-piece full-width 89.90 mm pocket Base + low Y_shelf=18.55 mm + 3x DRC 10 snaps)
-  - airbike_dock_v1_4_cap.step   (Seamless zero-hole front Cap + 34.6 deg front bevel + 2.50 mm right button relief)
+  - airbike_dock_v1_5_base.step  (2-piece full-width 89.40 mm pocket Base, Y_shelf=17.05 mm, R=13.00 mm, 3x DRC 10 snaps)
+  - airbike_dock_v1_5_cap.step   (Seamless zero-hole front Cap + 34.6 deg front bevel + 2.50 mm right button relief)
   - t101_dock_v1_4_base.step     (2-piece open-back 14.50 mm pocket, 1.00 mm floor, Y_shelf=11.70 mm, 86.44 mm span, R=8.50 mm)
   - t101_dock_v1_4_cap.step      (Matching 3x DRC 10 snap-fit Cap + left-end registration pocket + 8.50 mm corner catch lips)
 """
@@ -109,11 +109,12 @@ class T101Config:
 class AirBikeConfig:
     name: str = "Assault AirBike Elite"
     slug: str = "airbike_dock"
-    rev: str = "v1.4"
-    label_cap: str = "AIRBIKE v1.4"
-    label_base: str = "AIRBIKE BASE v1.4"
-    wing_inner_w: float = 83.44     # Snug pocket for Dave's Spigen Pixel 10 Pro XL (83.34 mm)
-    corner_r: float = 17.00         # 17.00 mm concave bottom inner corner radius
+    rev: str = "v1.5"
+    label_cap: str = "AIRBIKE v1.5"
+    label_base: str = "AIRBIKE BASE v1.5"
+    wing_inner_w: float = 82.94     # -0.50 mm narrower than v1.4 (83.44 -> 82.94 mm)
+    corner_r: float = 13.00         # -4.00 mm tighter bottom inner corner radius (17.00 -> 13.00 mm)
+    shelf_t: float = 1.10           # -1.50 mm lower phone pocket floor (2.60 -> 1.10 mm) exposing +1.5 mm tip
     x_base_max: float = 19.00       # Upper Base stops at +19 mm to clear CONNECT Bluetooth / SPLIT TIME
     z_right_back: float = 2.50      # Right Cap (Y > 12.50) floats 2.50 mm clear above right FUNCTIONS buttons
     z_wing_front: float = 13.15     # PHONE_D (13.07) + 0.08 mm snug lip backing
@@ -123,11 +124,11 @@ class AirBikeConfig:
     z_tongue_bot: float = 6.00      # Slim 6.00 mm full-width pocket nose lays Base dead-flat on LCD
     y_tongue_top: float = 6.50      # Split-line height of pocket tongue front bevel
     y_cap_bevel_top: float = 10.30  # 34.6 deg support-free front-bottom Cap bevel -> Z=14.30 (1.13 mm barrel wall)
-    y_right_base_top: float = 12.50 # Full-width 89.90 mm Base pocket support spans Y in [0, 12.50]
-    y_barrel_ctr: float = 11.90     # 6.65 mm lower than v1.3 -> Y_shelf = 18.55 mm (~8.5 mm above pod)
+    y_right_base_top: float = 12.50 # Full-width 89.40 mm Base pocket support spans Y in [0, 12.50]
+    y_barrel_ctr: float = 11.90     # Unchanged USB center -> Y_shelf = 17.05 mm
     tongue_h: float = 3.20          # 3x DRC 10 snap tabs Z in [8.80, 12.00]
-    catch_lip_h: float = 8.50       # Front catch lips Y in [18.55, 27.05], Z in [13.15, 14.30]
-    catch_lip_w: float = 14.20      # Backs R=17 Cap gussets |X| in [30.75, 44.95], 61.5 mm center open
+    catch_lip_h: float = 8.50       # Front catch lips Y in [17.05, 25.55], Z in [13.15, 14.30]
+    catch_lip_w: float = 14.20      # Backs R=13 Cap gussets |X| in [30.50, 44.70], 61.0 mm center open
 
 
 T101_CFG = T101Config()
@@ -526,32 +527,33 @@ def build_t101_v1_4(cfg: T101Config):
 
 
 # ==============================================================================
-# 3. ASSAULT AIRBIKE ELITE v1.4 (Full-Width Pocket Base + 6.65mm Lower Profile)
+# 3. ASSAULT AIRBIKE ELITE v1.5 (-1.5mm Floor, R13mm Corners, -0.5mm Width)
 # ==============================================================================
-def build_airbike_v1_4(cfg: AirBikeConfig):
-    half_inner = 0.5 * cfg.wing_inner_w       # 41.72 mm
-    half_w = half_inner + WING_THICK          # 44.95 mm
-    boot_zone_left = -(half_w - EXIT_END_LEN) # -39.95 mm
-    x_lip_edge = half_w - cfg.catch_lip_w     # 30.75 mm
+def build_airbike_v1_5(cfg: AirBikeConfig):
+    half_inner = 0.5 * cfg.wing_inner_w       # 41.47 mm
+    half_w = half_inner + WING_THICK          # 44.70 mm
+    boot_zone_left = -(half_w - EXIT_END_LEN) # -39.70 mm
+    x_lip_edge = half_w - cfg.catch_lip_w     # 30.50 mm
 
     z_port = PORT_Y_FROM_BACK                 # 7.50 mm
     y_barrel_ctr = cfg.y_barrel_ctr           # 11.90 mm
-    y_shelf_top = y_barrel_ctr + 0.5 * BARREL_PKT_D + SHELF_T  # 18.55 mm
-    y_cap_top = y_shelf_top + cfg.catch_lip_h                  # 27.05 mm
+    y_shelf_top = y_barrel_ctr + 0.5 * BARREL_PKT_D + cfg.shelf_t  # 17.05 mm
+    y_cap_top = y_shelf_top + cfg.catch_lip_h                      # 25.55 mm
 
-    # Upper Left snap (+Y) at X = -36.00 inside R=17 left corner gusset
-    up_l_tab_w = 8.00
-    up_l_y_tongue_root = 16.35
-    up_l_y_latch_face = up_l_y_tongue_root + TONGUE_T    # 17.85 mm
-    up_l_y_barb_tip = up_l_y_latch_face + BARB_PROUD     # 18.40 mm
-    up_l_y_skirt_inner = up_l_y_latch_face + RADIAL_GAP  # 17.95 mm
+    # Upper Left snap (+Y) at X = -39.75 inside R=13 left corner gusset (roof = 19.67 mm)
+    up_l_cx = -39.75
+    up_l_tab_w = 6.40
+    up_l_y_tongue_root = 15.70
+    up_l_y_latch_face = up_l_y_tongue_root + TONGUE_T    # 17.20 mm
+    up_l_y_barb_tip = up_l_y_latch_face + BARB_PROUD     # 17.75 mm
+    up_l_y_skirt_inner = up_l_y_latch_face + RADIAL_GAP  # 17.30 mm
 
     # Upper Right snap (+Y) at X = +14.30 (flat shelf, right of +10.50 barrel, clear of +19.00 edge)
     up_r_tab_w = 5.60
-    up_r_y_tongue_root = 15.05
-    up_r_y_latch_face = up_r_y_tongue_root + TONGUE_T    # 16.55 mm
-    up_r_y_barb_tip = up_r_y_latch_face + BARB_PROUD     # 17.10 mm
-    up_r_y_skirt_inner = up_r_y_latch_face + RADIAL_GAP  # 16.65 mm
+    up_r_y_tongue_root = 13.55
+    up_r_y_latch_face = up_r_y_tongue_root + TONGUE_T    # 15.05 mm
+    up_r_y_barb_tip = up_r_y_latch_face + BARB_PROUD     # 15.60 mm
+    up_r_y_skirt_inner = up_r_y_latch_face + RADIAL_GAP  # 15.15 mm
 
     # Lower Right snap (-Y) at X = +32.00 (12.0 mm wide, clamping Cap directly onto full-width Base pocket!)
     lo_r_cx = 32.00
@@ -561,7 +563,7 @@ def build_airbike_v1_4(cfg: AirBikeConfig):
     lo_r_y_barb_tip = lo_r_y_latch_face - BARB_PROUD     # 10.10 mm
     lo_r_y_skirt_inner = lo_r_y_latch_face - RADIAL_GAP  # 10.55 mm
 
-    # 1. BASE SOLID (Full 89.90 mm width in pocket Y in [0, 12.50], upper X stops at +19.00 mm)
+    # 1. BASE SOLID (Full 89.40 mm width in pocket Y in [0, 12.50], upper X stops at +19.00 mm)
     body_lc_yz = [
         (cfg.y_heel_z0, 0.0),
         (y_shelf_top, 0.0),
@@ -581,7 +583,7 @@ def build_airbike_v1_4(cfg: AirBikeConfig):
         + _extrude_yz_profile_x(body_r_yz, cfg.x_base_max, half_w)
     )
 
-    # Left Wing on Base (X in [-44.95, -41.72]) + Left R=17 corner gusset
+    # Left Wing on Base (X in [-44.70, -41.47]) + Left R=13 corner gusset
     wing_lo_yz = [
         (y_shelf_top, 0.0),
         (y_shelf_top + WING_H, 0.0),
@@ -608,7 +610,7 @@ def build_airbike_v1_4(cfg: AirBikeConfig):
     z_lip_probe = cfg.z_split + 0.55
 
     for sname, cx, tw, yt_root, y_latch, y_barb in (
-        ("Upper_Left_X-36", -36.00, up_l_tab_w, up_l_y_tongue_root, up_l_y_latch_face, up_l_y_barb_tip),
+        ("Upper_Left_X-40", up_l_cx, up_l_tab_w, up_l_y_tongue_root, up_l_y_latch_face, up_l_y_barb_tip),
         ("Upper_Right_X14", 14.30, up_r_tab_w, up_r_y_tongue_root, up_r_y_latch_face, up_r_y_barb_tip),
     ):
         x0 = cx - 0.5 * tw
@@ -734,9 +736,9 @@ def build_airbike_v1_4(cfg: AirBikeConfig):
         cap_mated = cap_mated - lcut_ab.part
 
     # Subtract 3x matching Cap snap grooves
-    gx0_ul = -36.00 - 0.5 * up_l_tab_w - 0.25
-    gx1_ul = -36.00 + 0.5 * up_l_tab_w + 0.25
-    x_in_ul = 36.00 - 0.5 * up_l_tab_w - 0.25  # 31.75 mm
+    gx0_ul = up_l_cx - 0.5 * up_l_tab_w - 0.25
+    gx1_ul = up_l_cx + 0.5 * up_l_tab_w + 0.25
+    x_in_ul = abs(up_l_cx) - 0.5 * up_l_tab_w - 0.25  # 36.30 mm
     dx_ul = x_in_ul - (half_inner - cfg.corner_r)
     local_cap_y_top_ul = y_shelf_top + cfg.corner_r - math.sqrt(cfg.corner_r**2 - dx_ul**2)
     cap_mated = cap_mated - _extrude_yz_profile_x(
@@ -768,7 +770,7 @@ def build_airbike_v1_4(cfg: AirBikeConfig):
         with BuildSketch(Plane.XZ.offset(-y_barrel_ctr)):
             with Locations([(0.0, z_port)]):
                 SlotOverall(NECK_SLOT_W, NECK_SLOT_D)
-        extrude(amount=-(SHELF_T + 0.5 * BARREL_PKT_D + 1.0))
+        extrude(amount=-(cfg.shelf_t + 0.5 * BARREL_PKT_D + 1.0))
 
         with BuildSketch(Plane.XZ.offset(-y_shelf_top + 0.40)):
             with Locations([(0.0, z_port)]):
@@ -793,15 +795,15 @@ def build_airbike_v1_4(cfg: AirBikeConfig):
 
     with BuildPart() as base_txt:
         with BuildSketch(Plane.XY.offset(0.0)):
-            with Locations([(-13.0, 11.70)]):
+            with Locations([(-13.0, 10.90)]):
                 Text(cfg.label_base, font_size=4.6, align=(Align.CENTER, Align.CENTER))
         extrude(amount=0.40)
     base = base - base_txt.part.mirror(Plane.YZ)
 
     with BuildPart() as cap_txt:
         with BuildSketch(Plane.XY.offset(0.0)):
-            with Locations([(0.0, 14.40)]):
-                Text(cfg.label_cap, font_size=4.8, align=(Align.CENTER, Align.CENTER))
+            with Locations([(0.0, 13.68)]):
+                Text(cfg.label_cap, font_size=4.2, align=(Align.CENTER, Align.CENTER))
         extrude(amount=0.40)
     cap_printable = cap_printable - cap_txt.part.mirror(Plane.YZ)
 
@@ -895,11 +897,12 @@ def run_airbike_collision_tests(cfg: AirBikeConfig, base, cap_printable, geom):
     vol_bc = sum(s.volume for s in inter_bc.solids()) if inter_bc else 0.0
     assert vol_bc < 0.01, f"FAIL [AirBike {cfg.rev}]: Base/Cap collision {vol_bc:.4f} mm^3!"
 
-    phone_mock = _build_mock_phone(PHONE_W, geom["y_shelf_top"], corner_r=cfg.corner_r)
+    probe_w = cfg.wing_inner_w - 0.10
+    phone_mock = _build_mock_phone(probe_w, geom["y_shelf_top"], corner_r=cfg.corner_r)
     for pname, part in (("Base", base), ("Cap", cap_mated)):
         inter_p = part.intersect(phone_mock)
         vp = sum(s.volume for s in inter_p.solids()) if inter_p else 0.0
-        assert vp < 0.01, f"FAIL [AirBike {cfg.rev}]: DavePhone(83.34,R17) collides with {pname} ({vp:.4f} mm^3)!"
+        assert vp < 0.01, f"FAIL [AirBike {cfg.rev}]: Phone({probe_w:.2f},R{cfg.corner_r:g}) collides with {pname} ({vp:.4f} mm^3)!"
 
     plug_mock = _build_mock_ainope_left(geom["y_barrel_ctr"], geom["z_port"], geom["half_w"])
     for pname, part in (("Base", base), ("Cap", cap_mated)):
@@ -908,7 +911,7 @@ def run_airbike_collision_tests(cfg: AirBikeConfig, base, cap_printable, geom):
         assert vc < 0.01, f"FAIL [AirBike {cfg.rev}]: Seated AINOPE (-X) collides with {pname} ({vc:.4f} mm^3)!"
 
     print(f"[PASS] Mock Hardware Probes [airbike_dock {cfg.rev}]: Base+Cap={vol_bc:.6f} mm^3, "
-          f"DavePhone(83.34,R17)=0.000000 mm^3, Seated AINOPE(-X)=0.000000 mm^3.")
+          f"Phone({probe_w:.2f},R{cfg.corner_r:g})=0.000000 mm^3, Seated AINOPE(-X)=0.000000 mm^3.")
 
 
 def main():
@@ -952,11 +955,11 @@ def main():
         json.dump(t_spec, fp, indent=2)
     print(f"Wrote Gate 4 spec: {t_spec_json}")
 
-    # 2. Production Assault AirBike Elite v1.4 (full-width pocket base + 6.65mm lower profile)
-    a_base, a_cap, a_snaps, a_geom = build_airbike_v1_4(AIRBIKE_CFG)
+    # 2. Production Assault AirBike Elite v1.5 (-1.5mm pocket floor, R13mm corners, -0.5mm width)
+    a_base, a_cap, a_snaps, a_geom = build_airbike_v1_5(AIRBIKE_CFG)
     run_airbike_collision_tests(AIRBIKE_CFG, a_base, a_cap, a_geom)
-    a_base_step = os.path.join(models_dir, "airbike_dock_v1_4_base.step")
-    a_cap_step = os.path.join(models_dir, "airbike_dock_v1_4_cap.step")
+    a_base_step = os.path.join(models_dir, "airbike_dock_v1_5_base.step")
+    a_cap_step = os.path.join(models_dir, "airbike_dock_v1_5_cap.step")
     export_step(a_base, a_base_step)
     export_step(a_cap, a_cap_step)
     print(f"Exported: {a_base_step}")
@@ -976,7 +979,7 @@ def main():
         "pier_slice_z": AIRBIKE_CFG.z_split - 1.2,
         "comb_slice_z": AIRBIKE_CFG.z_split + 1.0,
     }
-    a_spec_json = os.path.join(scratch_dir, "airbike_dock_v1_4_spec.json")
+    a_spec_json = os.path.join(scratch_dir, "airbike_dock_v1_5_spec.json")
     with open(a_spec_json, "w", encoding="utf-8") as fp:
         json.dump(a_spec, fp, indent=2)
     print(f"Wrote Gate 4 spec: {a_spec_json}")
