@@ -510,11 +510,26 @@ def build_base_installed_svg() -> str:
         tcol = "#ffffff" if pname in active_pins else "#94a3b8"
         parts.append(f'<text x="{xx + xw - 25:.1f}" y="{py_v + 4:.1f}" text-anchor="end" font-family="Consolas, monospace" font-size="10.5" font-weight="800" fill="{tcol}">{pname}</text>')
 
-    # 4) 2 × 220 kΩ Voltage Divider Resistors (R1, R2) tucked cleanly below D0/5V row (Y = -15.0)
+    # 4) 2 × 220 kΩ Voltage Divider Resistors (R1, R2): BAT+ -> R1 -> [midpoint -> D0] -> R2 -> GND
     r_mid = pt(35.2, -15.0)
     r1_c = pt(31.8, -15.0)
     r2_c = pt(38.6, -15.0)
-    parts.append(wire_3d([pin_px["D0"], pt(27.6, -15.0), r1_c, r_mid, r2_c, pt(42.8, -15.0), pin_px["GND"]], "#94a3b8", width=2.2, r=3.5))
+    r1_left = (r1_c[0] - 14.0, r1_c[1])
+    r1_right = (r1_c[0] + 14.0, r1_c[1])
+    r2_left = (r2_c[0] - 14.0, r2_c[1])
+    r2_right = (r2_c[0] + 14.0, r2_c[1])
+
+    # BAT+ -> R1 (Red feed tucked cleanly down X=30.2 clear of JTAG pads & left pin text)
+    parts.append(wire_3d([bat_pos_px, pt(30.2, -2.5), pt(30.2, -15.0), r1_left], NET_COLORS["BAT+"], width=2.4, r=4.0))
+    # R1 <-> R2 metallic midpoint link
+    parts.append(wire_3d([r1_right, r_mid, r2_left], "#94a3b8", width=2.4, r=2.0))
+    # Midpoint -> D0 (BATT_ADC sky-blue tap routed below R1 at Y=-15.9 straight into bottom of D0 pad)
+    parts.append(wire_3d([r_mid, pt(35.2, -15.9), pt(27.59, -15.9), pin_px["D0"]], NET_COLORS["BATT_ADC"], width=2.4, r=4.0))
+    # R2 -> GND (Slate ground return into bottom of GND pad, clear of 5V pad at X=42.83? Route at X=41.5 -> GND)
+    parts.append(wire_3d([r2_right, pt(41.3, -15.0), pt(41.3, -10.915), pin_px["GND"]], NET_COLORS["GND_SW"], width=2.4, r=4.0))
+    # Midpoint junction dot
+    parts.append(f'<circle cx="{r_mid[0]:.1f}" cy="{r_mid[1]:.1f}" r="3.4" fill="{NET_COLORS["BATT_ADC"]}" stroke="#ffffff" stroke-width="1.1" />')
+
     for rx_c, ry_c, rlbl in ((r1_c[0], r1_c[1], "R1"), (r2_c[0], r2_c[1], "R2")):
         # Metallic end caps + epoxy cylinder + 220kΩ bands (Red, Red, Yellow, Gold)
         parts.append(f'<rect x="{rx_c - 13:.1f}" y="{ry_c - 5.2:.1f}" width="26" height="10.4" rx="3.2" fill="url(#resBody)" stroke="#78350f" stroke-width="1.0" />')
