@@ -2842,6 +2842,64 @@ class FireTvAdbController:
             "-d", safe_url, "-n", "com.amazon.cloud9/.BrowserActivity",
         ]
 
+    def ensure_awake_and_launched(self, cfg: WallboardConfig, wallboard_url: str) -> dict[str, Any]:
+        """Wake and launch Wallboard only if it is not already awake with display ON and target app resumed."""
+        ser = self.serial(cfg)
+        if not cfg.enabled or not ser:
+            return self.wake_and_launch(cfg, wallboard_url, force=True)
+
+        expected_pkg = {
+            "armory": "com.froriep.armorywallboard",
+            "fully": "de.ozerov.fully",
+            "silk": "com.amazon.cloud9",
+        }.get(cfg.display_client, "")
+        if cfg.display_client == "custom":
+            expected_pkg = cfg.custom_component.strip().split("/", 1)[0].strip()
+
+        already_ready = False
+        with self.op_lock:
+            st, _detail = self._connect_and_status(ser)
+            if st == "device":
+                try:
+                    probe_cmd = (
+                        "dumpsys power | grep -E 'mWakefulness|Display Power'; "
+                        "echo '---ACT---'; "
+                        "dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'"
+                    )
+                    rc, out, _ = self._run(["-s", ser, "shell", probe_cmd], timeout=4.5)
+                    if rc == 0 and out:
+                        pwr_part, _, act_part = out.partition("---ACT---")
+                        is_on = "Display Power: state=ON" in pwr_part and "mWakefulness=Awake" in pwr_part
+                        pkg_ok = (not expected_pkg) or (expected_pkg in act_part)
+                        if is_on and pkg_ok:
+                            already_ready = True
+                finally:
+                    self.disconnect_serial(ser)
+
+        if already_ready:
+            now_ms = int(time.time() * 1000)
+            with self.state_lock:
+                self.pending_sleep_at_ms = None
+                self.pending_sleep_reason = ""
+                self._sleep_retry_count = 0
+                self.manual_sleep_active = False
+                self.tv_awake_requested = True
+                self.last_wake_ms = now_ms
+                self.adb_state = "ready"
+                self.last_error = ""
+                cur_model = self.last_model
+            return {
+                "ok": True,
+                "alreadyReady": True,
+                "switched": False,
+                "configured": True,
+                "state": "ready",
+                "serial": ser,
+                "model": cur_model,
+                "message": "Wallboard already ON",
+            }
+        return self.wake_and_launch(cfg, wallboard_url, force=True)
+
     def wake_and_launch(self, cfg: WallboardConfig, wallboard_url: str, force: bool = False) -> dict[str, Any]:
         with self.state_lock:
             self.pending_sleep_at_ms = None
@@ -4220,7 +4278,9 @@ class ArmoryCamService:
             adb_controller=self.adb,
             denon_client=self.house_audio.denon,
             wake_wallboard_fn=self._wake_wallboard_sync,
+            ensure_wallboard_fn=self._ensure_wallboard_sync,
             sleep_wallboard_fn=self._sleep_wallboard_sync,
+            lights_on_fn=self._ensure_gym_lights_on,
             wol_sender=send_wol_magic_packet if self._voice_autostart else None,
             allow_network=self._voice_autostart,
             state_dir=self.root,
@@ -13100,6 +13160,23 @@ class ArmoryCamService:
             self.voice.set_wallboard_active(False)
         return self.adb.wake_and_launch(cfg, url, force=force)
 
+    def _ensure_wallboard_sync(self) -> dict[str, Any]:
+        with self.lock:
+            cfg = WallboardConfig.from_dict(self.wallboard_cfg.to_dict())
+            url = self.effective_wallboard_url()
+        if self.wallboard.clear_stale_active(cfg.idle_sleep_sec):
+            self.voice.set_wallboard_active(False)
+        return self.adb.ensure_awake_and_launched(cfg, url)
+
+    def _ensure_gym_lights_on(self) -> dict[str, Any]:
+        res = self.shows._fire_lights_state(
+            True,
+            zone="all",
+            tag="lights_on",
+            label="(ALL LIGHTS ON)",
+        )
+        return {"target": "lights", "action": "on", **res}
+
     def _sleep_wallboard_sync(self) -> dict[str, Any]:
         with self.lock:
             cfg = WallboardConfig.from_dict(self.wallboard_cfg.to_dict())
@@ -16195,20 +16272,7 @@ DASHBOARD_HTML = """<!doctype html>
               <label>Primary Denon Monitor</label>
               <select id="dpPrimDenonMon"><option value="1">Monitor 1 (Hisense)</option><option value="2">Monitor 2</option></select>
             </div>
-            <div>
-              <label>Open Gym Music (Cube)</label>
-              <select id="dpOpenMusic"><option value="1">Yes (Auto-Launch Music)</option><option value="0">No</option></select>
-            </div>
-            <div>
-              <label>Open Gym Music Provider</label>
-              <select id="dpMusicProvider">
-                <option value="amazon_music">Amazon Music (Random Hits Station)</option>
-                <option value="youtube">YouTube (Playlist / Search)</option>
-              </select>
-            </div>
             <div><label>Fire TV Cube IP</label><input id="dpCubeHost" type="text" value="192.168.1.151"></div>
-            <div><label>Custom Music Station / Playlist URL</label><input id="dpMusicUrl" type="text" placeholder="https://music.amazon.com/stations/... or https://music.youtube.com/..."></div>
-            <div><label>Music Genre / Search Fallback</label><input id="dpMusicQuery" type="text" value="workout music mix" placeholder="hits, 90s, rock, workout..."></div>
             <div><label>Idle Auto-Sleep (minutes, 0=off)</label><input id="dpIdleMin" type="number" min="0" max="480" value="60"></div>
           </div>
           <div class="ctrl-row" style="margin-top:10px">
@@ -19485,11 +19549,7 @@ function populateDisplaysInputs(dc) {
   $('dpSpinHdmi').value = s.hdmiInput || 'InputHDMI1';
   $('dpSpinDual').value = s.autoDenonDual === false ? '0' : '1';
   if ($('dpPrimDenonMon')) $('dpPrimDenonMon').value = s.primaryDenonMonitor === '2' ? '2' : '1';
-  if ($('dpOpenMusic')) $('dpOpenMusic').value = dc.openGymPlayMusic === false ? '0' : '1';
-  if ($('dpMusicProvider')) $('dpMusicProvider').value = dc.openGymMusicProvider === 'youtube' ? 'youtube' : 'amazon_music';
   if ($('dpCubeHost')) $('dpCubeHost').value = dc.cubeHost || '192.168.1.151';
-  if ($('dpMusicUrl')) $('dpMusicUrl').value = dc.openGymMusicUrl || '';
-  if ($('dpMusicQuery')) $('dpMusicQuery').value = dc.openGymMusicQuery || 'workout music mix';
   if ($('dpIdleMin')) $('dpIdleMin').value = dc.idleSleepSec === 0 ? 0 : Math.round(Number(dc.idleSleepSec || 3600) / 60);
 }
 
@@ -19558,10 +19618,6 @@ async function saveDisplaysConfig(triggerBtn) {
       primaryDenonMonitor: $('dpPrimDenonMon') ? $('dpPrimDenonMon').value : '1',
     },
     cubeHost: ($('dpCubeHost') ? $('dpCubeHost').value.trim() : '') || '192.168.1.151',
-    openGymPlayMusic: $('dpOpenMusic') ? ($('dpOpenMusic').value !== '0') : true,
-    openGymMusicProvider: $('dpMusicProvider') ? $('dpMusicProvider').value : 'amazon_music',
-    openGymMusicUrl: $('dpMusicUrl') ? $('dpMusicUrl').value.trim() : '',
-    openGymMusicQuery: ($('dpMusicQuery') ? $('dpMusicQuery').value.trim() : '') || 'workout music mix',
     idleSleepSec: idleSec,
   };
   try {

@@ -2667,6 +2667,7 @@ class ArmoryCamTests(unittest.TestCase):
             return 200, b""
 
         wb_calls: list[str] = []
+        lights_calls: list[str] = []
         ha_cfg = ha.HouseAudioConfig(denon_enabled=True, denon_host="192.168.1.15")
         denon_cli = ha.DenonAvrClient(lambda: ha_cfg, http_get=fake_denon_get, sleep_fn=lambda _s: None)
         ctrl = dc.GymDisplayController(
@@ -2677,7 +2678,9 @@ class ArmoryCamTests(unittest.TestCase):
             adb_controller=fake_adb,
             denon_client=denon_cli,
             wake_wallboard_fn=lambda force=True: (wb_calls.append("wake"), {"ok": True, "message": "Wallboard on"})[1],
+            ensure_wallboard_fn=lambda: (wb_calls.append("ensure"), {"ok": True, "message": "Wallboard on"})[1],
             sleep_wallboard_fn=lambda: (wb_calls.append("sleep"), {"ok": True, "message": "Wallboard off"})[1],
+            lights_on_fn=lambda: (lights_calls.append("on"), {"ok": True, "target": "lights", "action": "on"})[1],
             http_get=fake_ctrl_get,
             http_post=fake_ctrl_post,
             sleep_fn=lambda _s: None,
@@ -2727,22 +2730,136 @@ class ArmoryCamTests(unittest.TestCase):
         self.assertTrue(ctrl.execute("wallboard", "off")["ok"])
         self.assertEqual(wb_calls, ["wake", "sleep"])
 
-        # Open Gym & Close Gym macros with normalized YouTube Music playlist URL
-        ctrl.update_config({"openGymMusicUrl": "https://music.youtube.com/playlist?list=PLgym99"})
+        # Open Gym & Close Gym macros: never launch Amazon Music or YouTube, turn on TVs + Fire TV + Denon + Lights
+        ctrl.update_config({
+            "openGymPlayMusic": True,
+            "openGymMusicProvider": "youtube",
+            "openGymMusicUrl": "https://music.youtube.com/playlist?list=PLgym99",
+        })
+        self.assertFalse(ctrl.get_config().open_gym_play_music)
         adb_cmds.clear()
         denon_cmds.clear()
         roku_posts.clear()
         wb_calls.clear()
+        lights_calls.clear()
         og = ctrl.execute("open_gym", "run")
         self.assertTrue(og["ok"])
+        self.assertEqual(og["message"], "Gym opened (TVs, Fire TV, Denon, Lights)")
+        self.assertNotIn("music", og["results"])
         self.assertIn("PWON", denon_cmds)
         self.assertIn("SIMPLAY", denon_cmds)
         self.assertIn("MSMCH%20STEREO", denon_cmds)
-        self.assertEqual(wb_calls, ["wake"])
+        self.assertEqual(wb_calls, ["ensure"])
+        self.assertEqual(lights_calls, ["on"])
         self.assertIn("http://192.168.1.88:8060/keypress/PowerOn", roku_posts)
         self.assertIn("http://192.168.1.88:8060/keypress/InputHDMI1", roku_posts)
         self.assertTrue(any("192.168.1.230:5555" in c and c[-3:] == ["input", "keyevent", "244"] for c in adb_cmds))
-        self.assertTrue(any("https://www.youtube.com/playlist?list=PLgym99" in " ".join(c) and "192.168.1.151:5555" in c for c in adb_cmds))
+        self.assertFalse(any(dc.YOUTUBE_TV_PACKAGE in " ".join(c) or dc.AMAZON_MUSIC_PACKAGE in " ".join(c) for c in adb_cmds))
+
+        # Open Gym also ignores Amazon Music even if configured, and wakes Cube when asleep
+        ctrl.update_config({"openGymMusicProvider": "amazon_music", "openGymMusicUrl": "https://music.amazon.com/stations/A3T0EGWSD7I0PD"})
+        asleep_cmds: list[list[str]] = []
+
+        def asleep_cube_runner(cmd: list[str], _timeout: float) -> tuple[int, str, str]:
+            asleep_cmds.append(cmd)
+            if "devices" in cmd:
+                return 0, "List of devices attached\n192.168.1.151:5555\tdevice\n", ""
+            if "dumpsys" in cmd and "power" in cmd:
+                return 0, "  mWakefulness=Asleep\nDisplay Power: state=OFF\n", ""
+            return 0, "connected", ""
+
+        cube_wake_ctrl = dc.GymDisplayController(
+            config=dc.GymDisplaysConfig(
+                primary=dc.PrimaryDisplayConfig(enabled=False, host=""),
+                spin=dc.SpinDisplayConfig(enabled=False, host=""),
+            ),
+            adb_controller=ac.FireTvAdbController(adb_bin="adb", runner=asleep_cube_runner, settle_sec=0.0),
+            lights_on_fn=lambda: {"ok": True, "target": "lights", "action": "on"},
+            sleep_fn=lambda _s: None,
+            allow_network=False,
+        )
+        og_wake = cube_wake_ctrl.execute("open_gym", "run")
+        self.assertTrue(og_wake["ok"])
+        self.assertFalse(og_wake["results"]["cube"]["alreadyReady"])
+        self.assertTrue(og_wake["results"]["cube"]["switched"])
+        self.assertTrue(any("192.168.1.151:5555" in c and c[-3:] == ["input", "keyevent", "224"] for c in asleep_cmds))
+        self.assertFalse(any(dc.AMAZON_MUSIC_PACKAGE in " ".join(c) or dc.YOUTUBE_TV_PACKAGE in " ".join(c) for c in asleep_cmds))
+
+        # Idempotency: when Main TV, SmartSpin, Fire TV Cube, Denon, and Wallboard are ALREADY ON, Open Gym skips redundant power/input cmds
+        ready_adb_cmds: list[list[str]] = []
+
+        def already_ready_runner(cmd: list[str], _timeout: float) -> tuple[int, str, str]:
+            ready_adb_cmds.append(cmd)
+            if "devices" in cmd:
+                return 0, "List of devices attached\n192.168.1.230:5555\tdevice\n192.168.1.151:5555\tdevice\n192.168.1.204:5555\tdevice\n", ""
+            joined = " ".join(cmd)
+            if "dumpsys tv_input" in joined:
+                return 0, (
+                    "  inputId: com.mediatek.tis/.HdmiInputService/HW2\n"
+                    "  com.mediatek.tis/.HdmiInputService/HW1\n"
+                    "  com.mediatek.tis/.HdmiInputService/HW2\n"
+                ), ""
+            if "dumpsys" in joined and "power" in joined:
+                return 0, (
+                    "  mWakefulness=Awake\nDisplay Power: state=ON\n"
+                    "---ACT---\n"
+                    "  mResumedActivity: ActivityRecord{abc com.froriep.armorywallboard/.WallboardActivity}\n"
+                ), ""
+            return 0, "connected", ""
+
+        ready_adb = ac.FireTvAdbController(adb_bin="adb", runner=already_ready_runner, settle_sec=0.0)
+        wb_cfg_ready = ac.WallboardConfig(enabled=True, fire_tv_host="192.168.1.204", display_client="armory")
+        ready_denon_cmds: list[str] = []
+        ready_roku_posts: list[str] = []
+        ready_lights_calls: list[str] = []
+
+        def ready_denon_get(url: str, _to: float) -> tuple[int, bytes]:
+            if "formMainZone_MainZoneXmlStatus.xml" in url:
+                return 200, b"<item><Power><value>ON</value></Power><InputFuncSelect><value>MPLAY</value></InputFuncSelect></item>"
+            if "d_video.asp" in url:
+                return 200, b'<FORM name="video"><INPUT type="radio" name="radioMonitorOut" value="AUTO" checked></FORM>'
+            if "formiPhoneAppDirect.xml?" in url:
+                ready_denon_cmds.append(url.split("?", 1)[1])
+                return 200, b""
+            return 404, b""
+
+        def ready_ctrl_get(url: str, _to: float) -> tuple[int, bytes]:
+            if "192.168.1.88:8060/query/device-info" in url:
+                return 200, b"<device-info><power-mode>PowerOn</power-mode></device-info>"
+            if "192.168.1.88:8060/query/active-app" in url:
+                return 200, b'<active-app><app id="tvinput.hdmi1">HDMI 1</app></active-app>'
+            return ready_denon_get(url, _to)
+
+        def ready_ctrl_post(url: str, _b: bytes, _h: dict[str, str] | None, _to: float) -> tuple[int, bytes]:
+            if "192.168.1.88:8060" in url:
+                ready_roku_posts.append(url)
+            return 200, b""
+
+        ready_denon = ha.DenonAvrClient(lambda: ha_cfg, http_get=ready_denon_get, sleep_fn=lambda _s: None)
+        ready_ctrl = dc.GymDisplayController(
+            config=dc.GymDisplaysConfig(
+                primary=dc.PrimaryDisplayConfig(host="192.168.1.230", mac="bc:09:b9:e7:35:26"),
+                spin=dc.SpinDisplayConfig(host="192.168.1.88", auto_denon_dual=True),
+            ),
+            adb_controller=ready_adb,
+            denon_client=ready_denon,
+            ensure_wallboard_fn=lambda: ready_adb.ensure_awake_and_launched(wb_cfg_ready, "http://192.168.1.152:8766/wallboard"),
+            lights_on_fn=lambda: (ready_lights_calls.append("on"), {"ok": True, "target": "lights", "action": "on"})[1],
+            http_get=ready_ctrl_get,
+            http_post=ready_ctrl_post,
+            sleep_fn=lambda _s: None,
+            allow_network=False,
+        )
+        og_ready = ready_ctrl.execute("open_gym", "run")
+        self.assertTrue(og_ready["ok"])
+        self.assertEqual(og_ready["message"], "Gym opened (TVs, Fire TV, Denon, Lights)")
+        for key in ("tv", "spin", "wallboard", "cube", "avr"):
+            self.assertTrue(og_ready["results"][key]["alreadyReady"], msg=key)
+            self.assertFalse(og_ready["results"][key]["switched"], msg=key)
+        self.assertEqual(ready_denon_cmds, [])
+        self.assertEqual(ready_roku_posts, [])
+        self.assertEqual(ready_lights_calls, ["on"])
+        self.assertFalse(any("keyevent" in " ".join(c) or "am start" in " ".join(c) for c in ready_adb_cmds))
 
         adb_cmds.clear()
         self.assertTrue(ctrl.execute("cube", "on")["ok"])
@@ -2772,23 +2889,20 @@ class ArmoryCamTests(unittest.TestCase):
         self.assertIn("http://192.168.1.88:8060/keypress/PowerOff", roku_posts)
         self.assertEqual(wb_calls, ["sleep"])
 
-        # Default Open Gym launches Amazon Music with a random Hits station (no back-to-back repeats, no YouTube)
+        # Standalone voice/API music control still works (Amazon Music random Hits station + explicit YouTube)
         ctrl.update_config({"openGymMusicProvider": "amazon_music", "openGymMusicUrl": "", "openGymMusicQuery": "workout music mix"})
         adb_cmds.clear()
-        og_amz_1 = ctrl.execute("open_gym", "run")
-        self.assertTrue(og_amz_1["ok"])
-        m1 = og_amz_1["results"]["music"]
+        m1 = ctrl.execute("music", "play")
+        self.assertTrue(m1["ok"])
         self.assertEqual(m1["provider"], "amazon_music")
         self.assertEqual(m1["mode"], "station")
         self.assertIn(m1["stationId"], station_pool_ids)
-        self.assertIn(f"Amazon Music · {m1['stationName']}", og_amz_1["message"])
         self.assertTrue(any(f"https://music.amazon.com/stations/{m1['stationId']}?do=play" in " ".join(c) and dc.AMAZON_MUSIC_PACKAGE in " ".join(c) and "192.168.1.151:5555" in c for c in adb_cmds))
         self.assertFalse(any(dc.YOUTUBE_TV_PACKAGE in " ".join(c) for c in adb_cmds))
 
         adb_cmds.clear()
-        og_amz_2 = ctrl.execute("open_gym", "run")
-        self.assertTrue(og_amz_2["ok"])
-        m2 = og_amz_2["results"]["music"]
+        m2 = ctrl.execute("music", "play")
+        self.assertTrue(m2["ok"])
         self.assertEqual(m2["provider"], "amazon_music")
         self.assertIn(m2["stationId"], station_pool_ids)
         self.assertNotEqual(m2["stationId"], m1["stationId"])
@@ -2802,9 +2916,9 @@ class ArmoryCamTests(unittest.TestCase):
 
         adb_cmds.clear()
         ctrl.update_config({"openGymMusicUrl": "https://music.amazon.com/stations/A3T0EGWSD7I0PD"})
-        og_amz_url = ctrl.execute("open_gym", "run")
-        self.assertTrue(og_amz_url["ok"])
-        self.assertEqual(og_amz_url["results"]["music"]["mode"], "url")
+        m_amz_url = ctrl.execute("music", "play")
+        self.assertTrue(m_amz_url["ok"])
+        self.assertEqual(m_amz_url["mode"], "url")
         self.assertTrue(any("https://music.amazon.com/stations/A3T0EGWSD7I0PD?do=play" in " ".join(c) and dc.AMAZON_MUSIC_PACKAGE in " ".join(c) for c in adb_cmds))
 
         # Explicit YouTube provider fallback still works for YouTube mix queries
@@ -2836,8 +2950,12 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertIn("vxRoomCmdReadback", dash)
             self.assertIn("dpPrimHost", dash)
             self.assertIn("dpSpinHost", dash)
-            self.assertIn("dpMusicProvider", dash)
-            self.assertIn("dpMusicUrl", dash)
+            self.assertIn("dpCubeHost", dash)
+            self.assertIn('data-dpact="open_gym:run"', dash)
+            self.assertNotIn("dpOpenMusic", dash)
+            self.assertNotIn("dpMusicProvider", dash)
+            self.assertNotIn("dpMusicUrl", dash)
+            self.assertNotIn("dpMusicQuery", dash)
             self.assertIn('data-dpact="cube:on"', dash)
             self.assertIn('data-dpact="cube:off"', dash)
             self.assertIn('data-dpact="cube:home"', dash)
@@ -3577,7 +3695,8 @@ class ArmoryCamTests(unittest.TestCase):
         og_ok = og_ctrl.execute("open_gym", "run")
         self.assertTrue(og_ok["ok"])
         self.assertNotIn("failedTargets", og_ok)
-        self.assertEqual(og_ok["message"], "Gym opened (All 3 TVs, Denon, YouTube Music)")
+        self.assertNotIn("music", og_ok["results"])
+        self.assertEqual(og_ok["message"], "Gym opened (TVs, Fire TV, Denon)")
 
         # 4. Telnet (:23) fallback on DenonAvrClient.send_command("PWON") when HTTP fails
         telnet_cli = ha.DenonAvrClient(lambda: ha_cfg, sleep_fn=lambda _s: None, allow_network=True)

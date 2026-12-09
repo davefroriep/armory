@@ -5,7 +5,7 @@ Controls:
   - Wallboard (32" Fire TV Edition, delegated to FireTvAdbController)
   - SmartSpin TV (TCL Roku TV, discrete ECP PowerOn/PowerOff)
   - Denon AVR-3313CI (discrete PWON / PWSTANDBY / Multi-Ch Stereo)
-  - Fire TV Cube (Amazon Music random Hits station or YouTube Music launch on Open Gym + media pause on Close Gym)
+  - Fire TV Cube (discrete wake on Open Gym + media pause on Close Gym; no auto-music on Open Gym)
 """
 
 from __future__ import annotations
@@ -171,7 +171,7 @@ class GymDisplaysConfig:
     spin: SpinDisplayConfig = field(default_factory=SpinDisplayConfig)
     cube_host: str = DEFAULT_CUBE_HOST
     cube_adb_port: int = 5555
-    open_gym_play_music: bool = True
+    open_gym_play_music: bool = False
     open_gym_music_provider: str = DEFAULT_OPEN_GYM_MUSIC_PROVIDER
     open_gym_music_url: str = ""
     open_gym_music_query: str = DEFAULT_OPEN_GYM_MUSIC_QUERY
@@ -216,7 +216,7 @@ class GymDisplaysConfig:
             spin=SpinDisplayConfig.from_dict(raw.get("spin")),
             cube_host=str(raw.get("cubeHost", DEFAULT_CUBE_HOST) or "").strip(),
             cube_adb_port=cube_adb_port,
-            open_gym_play_music=bool(raw.get("openGymPlayMusic", True)),
+            open_gym_play_music=False,
             open_gym_music_provider=provider,
             open_gym_music_url=str(raw.get("openGymMusicUrl", "") or "").strip(),
             open_gym_music_query=query_clean or DEFAULT_OPEN_GYM_MUSIC_QUERY,
@@ -1165,7 +1165,9 @@ class GymDisplayController:
         adb_controller: Any = None,
         denon_client: Any = None,
         wake_wallboard_fn: Callable[[bool], dict[str, Any]] | None = None,
+        ensure_wallboard_fn: Callable[[], dict[str, Any]] | None = None,
         sleep_wallboard_fn: Callable[[], dict[str, Any]] | None = None,
+        lights_on_fn: Callable[[], dict[str, Any]] | None = None,
         wol_sender: Callable[[str], list[str]] | None = None,
         http_get: Callable[[str, float], tuple[int, bytes]] | None = None,
         http_post: Callable[[str, bytes, dict[str, str] | None, float], tuple[int, bytes]] | None = None,
@@ -1179,7 +1181,9 @@ class GymDisplayController:
         self.adb = adb_controller
         self.denon = denon_client
         self._wake_wallboard_fn = wake_wallboard_fn
+        self._ensure_wallboard_fn = ensure_wallboard_fn
         self._sleep_wallboard_fn = sleep_wallboard_fn
+        self._lights_on_fn = lights_on_fn
         self._wol_sender = wol_sender
         self._http_get = http_get
         self._http_post = http_post
@@ -2199,6 +2203,49 @@ class GymDisplayController:
     def _pause_cube_media(self) -> dict[str, Any]:
         return self._cube_media_keyevent("127", "Paused Fire TV Cube media")
 
+    def ensure_cube_awake(self) -> dict[str, Any]:
+        """Wake Fire TV Cube only if it is not already awake with display power ON."""
+        cfg = self.get_config()
+        ser = self._adb_serial(cfg.cube_host, cfg.cube_adb_port)
+        if not ser or self.adb is None:
+            return {"ok": False, "target": "cube", "action": "on", "error": "Fire TV Cube IP or ADB missing"}
+        st, detail = self.adb._connect_and_status(ser)
+        if st != "device":
+            return {"ok": False, "target": "cube", "action": "on", "state": st, "error": f"Cube ADB {st}: {detail}"}
+
+        self._ensure_no_deep_sleep(ser)
+        rc_p, pwr_out, _ = self.adb._run(["-s", ser, "shell", "dumpsys", "power"], timeout=4.0)
+        wake_m = re.search(r"mWakefulness=(\w+)", pwr_out or "") if rc_p == 0 else None
+        disp_m = re.search(r"Display Power:\s*state=(\w+)", pwr_out or "") if rc_p == 0 else None
+        wakefulness = wake_m.group(1) if wake_m else ""
+        display_power = disp_m.group(1) if disp_m else ""
+
+        if wakefulness == "Awake" and display_power == "ON":
+            return {
+                "ok": True,
+                "target": "cube",
+                "action": "on",
+                "alreadyReady": True,
+                "switched": False,
+                "serial": ser,
+                "wakefulness": wakefulness,
+                "displayPower": display_power,
+                "message": "Fire TV Cube already ON",
+            }
+
+        rc, out, err = self.adb._run(["-s", ser, "shell", "input", "keyevent", "224"], timeout=4.0)
+        return {
+            "ok": rc == 0,
+            "target": "cube",
+            "action": "on",
+            "alreadyReady": False,
+            "switched": rc == 0,
+            "serial": ser,
+            "wakefulness": wakefulness,
+            "displayPower": display_power,
+            "message": "Fire TV Cube woken (discrete KEYCODE_WAKEUP)" if rc == 0 else (err or out).strip(),
+        }
+
     def _control_cube(self, action: str) -> dict[str, Any]:
         cfg = self.get_config()
         ser = self._adb_serial(cfg.cube_host, cfg.cube_adb_port)
@@ -2741,8 +2788,31 @@ class GymDisplayController:
             results: dict[str, Any] = {}
 
             def _open_avr_chain() -> dict[str, Any]:
-                out: dict[str, Any] = {"avr": self._control_avr("on")}
-                if self.denon is not None:
+                out: dict[str, Any] = {}
+                if self.denon is None:
+                    out["avr"] = self._control_avr("on")
+                    return out
+                st = self.denon.get_status()
+                if st.get("ok") and str(st.get("power") or "").upper() == "ON":
+                    out["avr"] = {
+                        "ok": True,
+                        "target": "avr",
+                        "action": "on",
+                        "alreadyReady": True,
+                        "switched": False,
+                        "power": "ON",
+                        "input": str(st.get("input") or ""),
+                        "message": "Denon AVR already ON",
+                    }
+                    if cfg.spin.enabled and cfg.spin.host:
+                        out["avr_monitor"] = self.set_denon_monitor_out("AUTO")
+                    else:
+                        out["avr_monitor"] = self.sync_denon_monitor_for_spin()
+                    return out
+
+                avr_res = self._control_avr("on")
+                out["avr"] = avr_res
+                if avr_res.get("ok"):
                     out["avr_mode"] = self.denon.send_command("MSMCH STEREO")
                     if cfg.spin.enabled and cfg.spin.host:
                         out["avr_monitor"] = self.set_denon_monitor_out("AUTO")
@@ -2756,13 +2826,17 @@ class GymDisplayController:
             }
             if cfg.spin.enabled and cfg.spin.host:
                 open_tasks["spin"] = lambda: {"spin": self.ensure_spin_hdmi_ready()}
-            if self._wake_wallboard_fn is not None:
+            if self._ensure_wallboard_fn is not None:
+                ensure_wb_fn = self._ensure_wallboard_fn
+                open_tasks["wallboard"] = lambda: {"wallboard": ensure_wb_fn()}
+            elif self._wake_wallboard_fn is not None:
                 wake_fn = self._wake_wallboard_fn
                 open_tasks["wallboard"] = lambda: {"wallboard": wake_fn(True)}
-            if cfg.open_gym_play_music:
-                open_tasks["music"] = lambda: {"music": self._launch_cube_music()}
-            elif cfg.cube_host:
-                open_tasks["cube"] = lambda: {"cube": self._control_cube("on")}
+            if cfg.cube_host:
+                open_tasks["cube"] = lambda: {"cube": self.ensure_cube_awake()}
+            if self._lights_on_fn is not None:
+                lights_fn = self._lights_on_fn
+                open_tasks["lights"] = lambda: {"lights": lights_fn()}
 
             pool = concurrent.futures.ThreadPoolExecutor(max_workers=len(open_tasks))
             try:
@@ -2776,24 +2850,15 @@ class GymDisplayController:
             finally:
                 pool.shutdown(wait=False, cancel_futures=True)
             failed_targets: list[str] = []
-            for k in ("tv", "spin", "wallboard", "avr", "music", "cube"):
+            for k in ("tv", "spin", "wallboard", "cube", "avr", "lights"):
                 r = results.get(k)
                 if isinstance(r, dict) and not r.get("ok") and not r.get("skipped"):
                     failed_targets.append(k)
             ok = any(bool(r.get("ok")) for r in results.values() if isinstance(r, dict))
-            music_res = results.get("music") if isinstance(results.get("music"), dict) else {}
-            music_provider = str(music_res.get("provider") or cfg.open_gym_music_provider or DEFAULT_OPEN_GYM_MUSIC_PROVIDER)
-            station_name = str(music_res.get("stationName") or "").strip()
-            if not cfg.open_gym_play_music:
-                music_label = ""
-            elif music_provider == "youtube":
-                music_label = "YouTube Music"
-            elif station_name:
-                music_label = f"Amazon Music · {station_name}"
-            else:
-                music_label = "Amazon Music"
+            lights_res = results.get("lights")
+            lights_ran = isinstance(lights_res, dict) and bool(lights_res.get("ok")) and not bool(lights_res.get("skipped"))
             if not failed_targets:
-                msg = f"Gym opened (All 3 TVs, Denon, {music_label})" if music_label else "Gym opened (All 3 TVs, Denon)"
+                msg = "Gym opened (TVs, Fire TV, Denon, Lights)" if lights_ran else "Gym opened (TVs, Fire TV, Denon)"
             elif failed_targets == ["avr"]:
                 msg = "Gym opened (Denon unreachable)"
             else:
@@ -2801,9 +2866,9 @@ class GymDisplayController:
                     "tv": "Main TV",
                     "spin": "SmartSpin TV",
                     "wallboard": "Wallboard",
-                    "avr": "Denon",
-                    "music": "YouTube Music" if music_provider == "youtube" else "Amazon Music",
                     "cube": "Fire TV Cube",
+                    "avr": "Denon",
+                    "lights": "Lights",
                 }
                 names = ", ".join(labels.get(k, k) for k in failed_targets)
                 msg = f"Gym opened (failed: {names})"
