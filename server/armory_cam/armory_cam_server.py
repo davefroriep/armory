@@ -22,6 +22,7 @@ import glob
 import hashlib
 import html
 import io
+import ipaddress
 import json
 import logging
 import logging.handlers
@@ -804,6 +805,40 @@ def detect_lan_ip() -> str:
     except Exception:
         pass
     return "192.168.1.152"
+
+
+_TAILSCALE_V4_NET = ipaddress.ip_network("100.64.0.0/10")
+_TAILSCALE_V6_NET = ipaddress.ip_network("fd7a:115c:a1e0::/48")
+
+
+def _resolve_tailscale_bin() -> str | None:
+    found = shutil.which("tailscale")
+    if found:
+        return found
+    win_default = Path(r"C:\Program Files\Tailscale\tailscale.exe")
+    return str(win_default) if win_default.is_file() else None
+
+
+def _fetch_tailscale_status_json() -> dict[str, Any] | None:
+    ts_bin = _resolve_tailscale_bin()
+    if not ts_bin:
+        return None
+    try:
+        res = subprocess.run(
+            [ts_bin, "status", "--json"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=2.5,
+            **_subprocess_no_window_kwargs(),
+        )
+        if res.returncode != 0 or not res.stdout:
+            return None
+        parsed = json.loads(res.stdout)
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
 
 
 def extract_wallboard_html_from_ts(ts_path: Path) -> str | None:
@@ -2618,6 +2653,8 @@ class FireTvAdbController:
         self.last_action = ""
         self.last_error = ""
         self.last_wake_ms = 0
+        self.last_wake_was_manual = False
+        self.standby_since_ms: int | None = None
         self.tv_awake_requested = False
         self.manual_sleep_active = False
         self.pending_sleep_at_ms: int | None = None
@@ -3004,6 +3041,8 @@ class FireTvAdbController:
                         self.tv_awake_requested = True
                         self.manual_sleep_active = False
                         self.last_wake_ms = int(time.time() * 1000)
+                        self.last_wake_was_manual = bool(force)
+                        self.standby_since_ms = None
                         self.adb_state = "awake"
                         self.last_action = f"wake -> {cfg.display_client}"
                         self.last_error = ""
@@ -3057,6 +3096,8 @@ class FireTvAdbController:
                     self.pending_sleep_reason = ""
                     self.tv_awake_requested = False
                     self.last_wake_ms = 0
+                    self.last_wake_was_manual = False
+                    self.standby_since_ms = None
                     self._sleep_retry_count = 0
                     self.adb_state = "unconfigured"
                     self.last_action = f"sleep skipped ({reason or 'unconfigured'})"
@@ -3084,6 +3125,8 @@ class FireTvAdbController:
                         self.pending_sleep_reason = ""
                         self.tv_awake_requested = False
                         self.last_wake_ms = 0
+                        self.last_wake_was_manual = False
+                        self.standby_since_ms = None
                         self._sleep_retry_count = 0
                 return {"ok": False, "configured": True, "state": st, "serial": ser, "message": msg}
             try:
@@ -3098,6 +3141,8 @@ class FireTvAdbController:
                 self.pending_sleep_reason = ""
                 self.tv_awake_requested = False
                 self.last_wake_ms = 0
+                self.last_wake_was_manual = False
+                self.standby_since_ms = None
                 self._sleep_retry_count = 0
                 self.adb_state = "asleep"
                 self.last_action = f"sleep ({reason or 'manual'})"
@@ -3118,6 +3163,11 @@ class FireTvAdbController:
         last_active_push_ms: int,
         workout_active: bool,
         now_ms: int | None = None,
+        *,
+        last_activity_ms: int | None = None,
+        active_no_progress_sec: int | None = None,
+        manual_standby_sleep_sec: int = 3600,
+        replay_active: bool = False,
     ) -> dict[str, Any] | None:
         cur_ms = now_ms if now_ms is not None else int(time.time() * 1000)
         reason_to_sleep: str | None = None
@@ -3128,14 +3178,34 @@ class FireTvAdbController:
                 else:
                     self.pending_sleep_at_ms = None
                     self.pending_sleep_reason = ""
-            elif (
-                self.tv_awake_requested
-                and workout_active
-                and cfg.idle_sleep_sec > 0
-                and last_active_push_ms > 0
-                and (cur_ms - max(last_active_push_ms, self.last_wake_ms)) >= cfg.idle_sleep_sec * 1000
-            ):
-                reason_to_sleep = "idle_timeout"
+            elif self.tv_awake_requested and workout_active:
+                self.standby_since_ms = None
+                if (
+                    cfg.idle_sleep_sec > 0
+                    and last_active_push_ms > 0
+                    and (cur_ms - max(last_active_push_ms, self.last_wake_ms)) >= cfg.idle_sleep_sec * 1000
+                ):
+                    reason_to_sleep = "idle_timeout"
+                elif cfg.idle_sleep_sec > 0 and last_activity_ms is not None and last_activity_ms > 0:
+                    no_prog_sec = max(
+                        cfg.idle_sleep_sec,
+                        int(active_no_progress_sec if active_no_progress_sec is not None else 1200),
+                    )
+                    if (cur_ms - max(last_activity_ms, self.last_wake_ms)) >= no_prog_sec * 1000:
+                        reason_to_sleep = "workout_no_progress_timeout"
+            elif self.tv_awake_requested and not workout_active:
+                if replay_active:
+                    self.standby_since_ms = cur_ms
+                elif cfg.idle_sleep_sec > 0:
+                    if self.standby_since_ms is None:
+                        self.standby_since_ms = max(self.last_wake_ms, last_active_push_ms) or cur_ms
+                    standby_timeout_sec = (
+                        max(cfg.idle_sleep_sec, int(manual_standby_sleep_sec))
+                        if self.last_wake_was_manual
+                        else cfg.idle_sleep_sec
+                    )
+                    if standby_timeout_sec > 0 and (cur_ms - self.standby_since_ms) >= standby_timeout_sec * 1000:
+                        reason_to_sleep = "standby_idle_timeout"
         if reason_to_sleep:
             return self.sleep_now(cfg, reason=reason_to_sleep, only_if_pending=True)
         return None
@@ -3184,6 +3254,8 @@ class WallboardRelay:
         self.workout_active = False
         self.last_push_ms = 0
         self.last_active_push_ms = 0
+        self.last_meaningful_activity_ms = 0
+        self._last_activity_sig = ""
         self.source_url = ""
         self.sse_clients = 0
         self.active_replay: dict[str, Any] | None = None
@@ -3432,6 +3504,88 @@ class WallboardRelay:
                 return self.latest_json
         return json.dumps(self.standby_state_dict(now_ms), separators=(",", ":"))
 
+    @staticmethod
+    def _meaningful_activity_sig(payload: dict[str, Any]) -> tuple[str, bool]:
+        """Return `(progress_signature, live_signal_active)` ignoring passive clock/poll fields."""
+        hr = payload.get("hr") if isinstance(payload.get("hr"), dict) else {}
+        cam = payload.get("camera") if isinstance(payload.get("camera"), dict) else {}
+        voice = payload.get("voice") if isinstance(payload.get("voice"), dict) else {}
+        mode = str(payload.get("mode") or "standby")
+        lift = payload.get("lift") if isinstance(payload.get("lift"), dict) else {}
+        cardio = payload.get("cardio") if isinstance(payload.get("cardio"), dict) else {}
+        rep = payload.get("replay") if isinstance(payload.get("replay"), dict) else {}
+
+        hr_live = bool(hr.get("fresh") and int(hr.get("bpm") or 0) > 0)
+        cam_live = bool(cam.get("recording") or cam.get("saving"))
+        voice_armed = bool(voice.get("armed"))
+        rest_active = bool((lift.get("rest") or {}).get("active")) if isinstance(lift.get("rest"), dict) else False
+        hold_active = bool((lift.get("hold") or {}).get("active")) if isinstance(lift.get("hold"), dict) else False
+        always_active = hr_live or cam_live or voice_armed or (mode == "lift" and (rest_active or hold_active))
+
+        sig_obj: dict[str, Any] = {"mode": mode}
+        if mode == "cardio" and cardio:
+            sig_obj["cardio"] = {
+                "title": cardio.get("title"),
+                "phase": cardio.get("phase"),
+                "paused": cardio.get("paused"),
+                "elapsedSec": cardio.get("elapsedSec"),
+                "watts": cardio.get("watts"),
+                "rpm": cardio.get("rpm"),
+                "speedMph": cardio.get("speedMph"),
+                "distMi": cardio.get("distMi"),
+                "kcal": cardio.get("kcal"),
+                "repText": cardio.get("repText"),
+            }
+        elif mode == "lift" and lift:
+            cur = lift.get("current") if isinstance(lift.get("current"), dict) else {}
+            stage = lift.get("stage") if isinstance(lift.get("stage"), dict) else {}
+            stations_sig = []
+            for st in stage.get("stations") or []:
+                if not isinstance(st, dict):
+                    continue
+                stations_sig.append(
+                    [
+                        st.get("label"),
+                        bool(st.get("isActive")),
+                        [
+                            [x.get("state"), x.get("weightVal"), x.get("repsVal"), x.get("rpeText"), bool(x.get("targeted"))]
+                            for x in (st.get("sets") or [])
+                            if isinstance(x, dict)
+                        ],
+                    ]
+                )
+            sig_obj["lift"] = {
+                "title": lift.get("title"),
+                "started": bool(lift.get("started")),
+                "paused": bool(lift.get("paused")),
+                "setsDone": lift.get("setsDone"),
+                "setsTotal": lift.get("setsTotal"),
+                "volumeText": lift.get("volumeText"),
+                "current": {
+                    "label": cur.get("label"),
+                    "exName": cur.get("exName"),
+                    "setNumber": cur.get("setNumber"),
+                    "weightText": cur.get("weightText"),
+                    "repsText": cur.get("repsText"),
+                    "sets": cur.get("sets"),
+                }
+                if cur
+                else None,
+                "stageSets": stations_sig,
+            }
+        banner = voice.get("banner") if isinstance(voice.get("banner"), dict) else {}
+        if banner.get("atMs"):
+            sig_obj["voiceBannerAt"] = banner.get("atMs")
+        if rep:
+            cmp_obj = rep.get("compare") if isinstance(rep.get("compare"), dict) else {}
+            sig_obj["replay"] = [rep.get("id"), rep.get("startedAtMs"), cmp_obj.get("rev")]
+        return json.dumps(sig_obj, sort_keys=True, separators=(",", ":")), always_active
+
+    def touch_meaningful_activity(self, now_ms: int | None = None) -> None:
+        cur_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+        with self.cond:
+            self.last_meaningful_activity_ms = cur_ms
+
     def update_state(
         self,
         state_obj: dict[str, Any] | None,
@@ -3497,12 +3651,24 @@ class WallboardRelay:
             compact = json.dumps(payload, separators=(",", ":")).replace("\r", " ").replace("\n", " ")
             if saved_rec is not None:
                 self.saved_standby = saved_rec
+            prev_workout_active = bool(self.workout_active)
             self.latest_json = compact
             self.workout_active = bool(workout_active)
             self.mode = str(payload.get("mode") or ("lift" if workout_active else "standby"))
             self.last_push_ms = now_ms
             if workout_active:
                 self.last_active_push_ms = now_ms
+                act_sig, live_now = self._meaningful_activity_sig(payload)
+                if (
+                    live_now
+                    or not prev_workout_active
+                    or act_sig != self._last_activity_sig
+                    or self.last_meaningful_activity_ms <= 0
+                ):
+                    self.last_meaningful_activity_ms = now_ms
+                    self._last_activity_sig = act_sig
+            else:
+                self._last_activity_sig = ""
             if source_url and source_url.strip():
                 self.source_url = source_url.strip().rstrip("/")
             self.seq += 1
@@ -3551,33 +3717,38 @@ class WallboardRelay:
         if not payload.get("mode"):
             payload["mode"] = was_mode or ("lift" if was_active else "standby")
         self.update_state(payload, workout_active=was_active, source_url=source_url, _from_set_replay=True)
+        if rep_copy is not None:
+            self.touch_meaningful_activity(now_ms)
         return payload.get("replay")
 
     def mark_active_wake(self, state_obj: dict[str, Any] | None = None, source_url: str = "") -> None:
         now_ms = int(time.time() * 1000)
         if isinstance(state_obj, dict):
             self.update_state(state_obj, workout_active=True, source_url=source_url)
+            self.touch_meaningful_activity(now_ms)
             return
         with self.cond:
             self.workout_active = True
             self.last_push_ms = now_ms
             self.last_active_push_ms = now_ms
+            self.last_meaningful_activity_ms = now_ms
             if source_url and source_url.strip():
                 self.source_url = source_url.strip().rstrip("/")
 
-    def clear_stale_active(self, idle_sleep_sec: int, now_ms: int | None = None) -> bool:
+    def clear_stale_active(self, idle_sleep_sec: int, now_ms: int | None = None, *, force: bool = False) -> bool:
         cur_ms = int(time.time() * 1000) if now_ms is None else now_ms
         stale_ms = max(60, int(idle_sleep_sec or DEFAULT_IDLE_SLEEP_SEC)) * 1000
         with self.cond:
             if not self.workout_active:
                 return False
-            if self.last_active_push_ms > 0 and (cur_ms - self.last_active_push_ms) < stale_ms:
+            if not force and self.last_active_push_ms > 0 and (cur_ms - self.last_active_push_ms) < stale_ms:
                 return False
             standby_payload = self.standby_state_dict(cur_ms)
             self.latest_json = json.dumps(standby_payload, separators=(",", ":")).replace("\r", " ").replace("\n", " ")
             self.workout_active = False
             self.mode = "standby"
             self.last_active_push_ms = 0
+            self._last_activity_sig = ""
             self.seq += 1
             self.cond.notify_all()
             return True
@@ -3590,6 +3761,7 @@ class WallboardRelay:
                 "workoutActive": self.workout_active,
                 "lastPushMs": self.last_push_ms,
                 "lastActivePushMs": self.last_active_push_ms,
+                "lastMeaningfulActivityMs": self.last_meaningful_activity_ms,
             }
 
 
@@ -4216,6 +4388,7 @@ class ArmoryCamService:
         voice_autostart: bool | None = None,
         share_publish_enabled: bool = True,
         share_public_base_url: str | None = None,
+        tailscale_status_fn: Callable[[], dict[str, Any] | None] | None = None,
     ) -> None:
         self.root = (root_dir or default_root_dir()).resolve()
         self.ring_root = self.root / "ring"
@@ -4264,6 +4437,9 @@ class ArmoryCamService:
         self._clicker_state: dict[str, Any] = self._load_clicker_state()
         self.wallboard = WallboardRelay(self.root, clicker_state_fn=self.get_clicker_wallboard_state)
         self.adb = adb_controller or FireTvAdbController()
+        self._tailscale_status_fn = tailscale_status_fn or _fetch_tailscale_status_json
+        self._ts_peer_cache: dict[str, tuple[float, bool, str]] = {}
+        self._ts_cache_lock = threading.Lock()
         self._voice_autostart = (root_dir is None) if voice_autostart is None else bool(voice_autostart)
         self.house_audio_cfg = HouseAudioConfig()
         self.house_audio = HouseAudioManager(
@@ -4799,6 +4975,93 @@ class ArmoryCamService:
                 return int(getattr(resp, "status", 200)) < 400
         except Exception:
             return False
+
+    def is_remote_tailscale_client(self, remote_addr: str | None) -> tuple[bool, str]:
+        """Return `(True, reason)` when `remote_addr` is a Tailscale peer NOT on the home LAN."""
+        raw = str(remote_addr or "").strip()
+        if not raw:
+            return False, "empty"
+        try:
+            addr = ipaddress.ip_address(raw)
+        except ValueError:
+            return False, "unparsed"
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        in_ts = (
+            (addr in _TAILSCALE_V4_NET)
+            if isinstance(addr, ipaddress.IPv4Address)
+            else (addr in _TAILSCALE_V6_NET)
+        )
+        if not in_ts:
+            return False, "lan"
+
+        addr_str = str(addr)
+        now_m = time.monotonic()
+        with self._ts_cache_lock:
+            cached = self._ts_peer_cache.get(addr_str)
+            if cached and (now_m - cached[0]) < 15.0:
+                return cached[1], cached[2]
+
+        is_remote = True
+        reason = "tailscale_remote:status_unavailable"
+        try:
+            st = self._tailscale_status_fn()
+        except Exception:
+            st = None
+        if isinstance(st, dict):
+            peers = st.get("Peer") if isinstance(st.get("Peer"), dict) else {}
+            matched_peer: dict[str, Any] | None = None
+            for peer in peers.values():
+                if not isinstance(peer, dict):
+                    continue
+                ips = peer.get("TailscaleIPs") or []
+                if any(str(x).strip() == addr_str for x in ips):
+                    matched_peer = peer
+                    break
+            if matched_peer is None:
+                reason = "tailscale_remote:unknown_peer"
+            else:
+                cur_addr = str(matched_peer.get("CurAddr") or "").strip()
+                if not cur_addr:
+                    reason = "tailscale_remote:derp"
+                else:
+                    cur_host = cur_addr
+                    if cur_host.startswith("["):
+                        cur_host = cur_host[1:].partition("]")[0]
+                    elif cur_host.count(":") == 1:
+                        cur_host = cur_host.rpartition(":")[0]
+                    try:
+                        cur_ip = ipaddress.ip_address(cur_host)
+                        if isinstance(cur_ip, ipaddress.IPv6Address) and cur_ip.ipv4_mapped is not None:
+                            cur_ip = cur_ip.ipv4_mapped
+                        cur_in_ts = (
+                            (cur_ip in _TAILSCALE_V4_NET)
+                            if isinstance(cur_ip, ipaddress.IPv4Address)
+                            else (cur_ip in _TAILSCALE_V6_NET)
+                        )
+                        lan_match = False
+                        if isinstance(cur_ip, ipaddress.IPv4Address) and not cur_in_ts and not cur_ip.is_loopback:
+                            try:
+                                lan_ip = ipaddress.ip_address(detect_lan_ip())
+                                if isinstance(lan_ip, ipaddress.IPv4Address) and not (lan_ip in _TAILSCALE_V4_NET):
+                                    lan_match = cur_ip in ipaddress.ip_network(f"{lan_ip}/24", strict=False)
+                                else:
+                                    lan_match = cur_ip.is_private
+                            except Exception:
+                                lan_match = cur_ip.is_private
+                        elif cur_ip.is_private and not cur_in_ts and not cur_ip.is_loopback:
+                            lan_match = True
+                        if lan_match:
+                            is_remote = False
+                            reason = f"tailscale_lan:{cur_addr}"
+                        else:
+                            reason = f"tailscale_remote:{cur_addr}"
+                    except ValueError:
+                        reason = f"tailscale_remote:{cur_addr}"
+
+        with self._ts_cache_lock:
+            self._ts_peer_cache[addr_str] = (now_m, is_remote, reason)
+        return is_remote, reason
 
     def effective_wallboard_url(self) -> str:
         with self.lock:
@@ -5569,12 +5832,27 @@ class ArmoryCamService:
             try:
                 with self.lock:
                     wb_cfg = WallboardConfig.from_dict(self.wallboard_cfg.to_dict())
+                    disp_idle = int(self.displays.get_config().idle_sleep_sec or 3600)
+                if disp_idle <= 0:
+                    disp_idle = 3600
                 with self.wallboard.cond:
                     last_active_ms = self.wallboard.last_active_push_ms
+                    last_activity_ms = self.wallboard.last_meaningful_activity_ms
                     workout_active = self.wallboard.workout_active
-                res = self.adb.check_timers(wb_cfg, last_active_ms, workout_active)
+                replay_active = self.wallboard.has_active_replay()
+                res = self.adb.check_timers(
+                    wb_cfg,
+                    last_active_ms,
+                    workout_active,
+                    last_activity_ms=last_activity_ms,
+                    active_no_progress_sec=max(wb_cfg.idle_sleep_sec, 1200),
+                    manual_standby_sleep_sec=disp_idle,
+                    replay_active=replay_active,
+                )
                 if isinstance(res, dict) and res.get("ok") and not res.get("skipped"):
-                    if self.wallboard.clear_stale_active(wb_cfg.idle_sleep_sec):
+                    self.log.info("Wallboard ADB auto-sleep: %s (%s)", res.get("message", res), self.adb.last_action)
+                    force_clear = "workout_no_progress_timeout" in str(self.adb.last_action or "")
+                    if self.wallboard.clear_stale_active(wb_cfg.idle_sleep_sec, force=force_clear):
                         self.voice.set_wallboard_active(False)
             except Exception as exc:
                 self.log.debug("ADB timer loop error: %s", exc)
@@ -29254,6 +29532,16 @@ def create_app(service: ArmoryCamService) -> Flask:
         state_obj = body.get("state") if isinstance(body.get("state"), dict) else None
         workout_active = bool(body.get("workoutActive", False))
         source_url = str(body.get("sourceUrl") or "")
+        remote_ts, ts_detail = service.is_remote_tailscale_client(request.remote_addr)
+        if workout_active and remote_ts:
+            return jsonify(
+                {
+                    "ok": True,
+                    "armedClip": service.active_server_armed_clip(),
+                    "suppressedAutoWake": True,
+                    "reason": ts_detail,
+                }
+            )
         service.wallboard.update_state(state_obj, workout_active=workout_active, source_url=source_url)
         service.voice.set_wallboard_active(bool(workout_active and isinstance(state_obj, dict) and state_obj.get("mode") == "lift"))
         with service.lock:
@@ -29273,8 +29561,10 @@ def create_app(service: ArmoryCamService) -> Flask:
             if should_wake:
                 service.trigger_adb_wake_async(force=False)
         else:
-            with service.adb.lock:
-                service.adb.manual_sleep_active = False
+            mode_str = str(state_obj.get("mode") or "standby") if isinstance(state_obj, dict) else "standby"
+            if mode_str == "standby":
+                with service.adb.lock:
+                    service.adb.manual_sleep_active = False
         return jsonify({"ok": True, "armedClip": service.active_server_armed_clip()})
 
     @app.post("/api/wallboard/wake")
@@ -29284,13 +29574,30 @@ def create_app(service: ArmoryCamService) -> Flask:
         source_url = str(body.get("sourceUrl") or "")
         force = bool(body.get("force", False))
         sync_flag = bool(body.get("sync", False))
+        with service.lock:
+            cfg = WallboardConfig.from_dict(service.wallboard_cfg.to_dict())
+            url = service.effective_wallboard_url()
+        if not force:
+            remote_ts, ts_detail = service.is_remote_tailscale_client(request.remote_addr)
+            if remote_ts:
+                service.log.info("Wallboard ADB auto-wake suppressed (%s)", ts_detail)
+                return jsonify(
+                    {
+                        "ok": True,
+                        "wallboardUrl": url,
+                        "fireTvHost": cfg.fire_tv_host,
+                        "adb": {
+                            "ok": True,
+                            "skipped": True,
+                            "state": service.adb.adb_state,
+                            "message": f"Auto-wake suppressed for away Tailscale client ({ts_detail})",
+                        },
+                    }
+                )
         service.wallboard.mark_active_wake(state_obj=state_obj, source_url=source_url)
         service.touch_active_session()
         if isinstance(state_obj, dict):
             service.voice.set_wallboard_active(state_obj.get("mode") == "lift")
-        with service.lock:
-            cfg = WallboardConfig.from_dict(service.wallboard_cfg.to_dict())
-            url = service.effective_wallboard_url()
         with service.adb.lock:
             blocked_by_manual_sleep = bool(not force and service.adb.manual_sleep_active)
         if not (cfg.enabled and cfg.wake_on_start) and not force:
@@ -29343,10 +29650,12 @@ def create_app(service: ArmoryCamService) -> Flask:
         }
         saved = service.wallboard.set_replay(replay_obj)
         if bool(body.get("wake", True)):
-            with service.lock:
-                wcfg = WallboardConfig.from_dict(service.wallboard_cfg.to_dict())
-            if wcfg.enabled and service.adb.serial(wcfg):
-                service.trigger_adb_wake_async(force=False)
+            remote_ts, _ = service.is_remote_tailscale_client(request.remote_addr)
+            if not remote_ts:
+                with service.lock:
+                    wcfg = WallboardConfig.from_dict(service.wallboard_cfg.to_dict())
+                if wcfg.enabled and service.adb.serial(wcfg):
+                    service.trigger_adb_wake_async(force=False)
         return jsonify({"ok": True, "replay": saved})
 
     @app.post("/api/wallboard/sleep")

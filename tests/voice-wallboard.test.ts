@@ -21,7 +21,8 @@ import { TV_H, TV_W, WALLBOARD_HTML, computeTvPreviewFit } from '../src/wallboar
 import {
   buildCardioHrTrace, buildCardioHrZones, buildCardioRepSplits, buildCardioZ2Stats,
 } from '../src/wallboard/cardioMetrics';
-import { buildWallboardSnapshot, isWallboardWorkoutActive, type WallboardReplayState } from '../src/wallboard/snapshot';
+import { buildWallboardSnapshot, isWallboardPassiveMirror, isWallboardWorkoutActive, type WallboardReplayState } from '../src/wallboard/snapshot';
+import { shouldSuppressBackgroundAutoWake } from '../src/wallboard/sync';
 import { buildWallboardState } from '../src/wallboard/state';
 import { programById } from '../src/domain/programs';
 import { gymCam } from '../src/lifts/gymCam';
@@ -875,13 +876,26 @@ describe('wallboard snapshot & routing', () => {
       exOf,
       prevOf: () => null,
     });
-    expect(isWallboardWorkoutActive(previewLift)).toBe(true);
+    expect(isWallboardWorkoutActive(previewLift)).toBe(false);
+    expect(isWallboardPassiveMirror(previewLift)).toBe(true);
 
     const activeLift = { ...previewLift, lift: { ...previewLift.lift!, started: true, paused: false } };
     expect(isWallboardWorkoutActive(activeLift)).toBe(true);
+    expect(isWallboardPassiveMirror(activeLift)).toBe(false);
 
     const pausedLift = { ...previewLift, lift: { ...previewLift.lift!, started: true, paused: true } };
     expect(isWallboardWorkoutActive(pausedLift)).toBe(false);
+    expect(isWallboardPassiveMirror(pausedLift)).toBe(false);
+
+    const standbyReplay = {
+      ...standby,
+      replay: {
+        id: 'r1', url: 'http://192.168.1.152:8766/clips/a.mp4', title: 'Squat', subtitle: 'Set 1',
+        camera: 'Rack', rate: 1, trimStartSec: 0, trimEndSec: 10, startedAtMs: 1_000, expiresAtMs: 20_000,
+      },
+    };
+    expect(isWallboardWorkoutActive(standbyReplay)).toBe(false);
+    expect(isWallboardPassiveMirror(standbyReplay)).toBe(true);
 
     const activeCardio = {
       ...standby,
@@ -915,22 +929,38 @@ describe('wallboard snapshot & routing', () => {
       const mountedUnstarted = buildWallboardState(2_000);
       expect(mountedUnstarted.mode).toBe('lift');
       expect(mountedUnstarted.lift?.started).toBe(false);
-      expect(isWallboardWorkoutActive(mountedUnstarted)).toBe(true);
+      expect(isWallboardWorkoutActive(mountedUnstarted)).toBe(false);
+      expect(isWallboardPassiveMirror(mountedUnstarted)).toBe(true);
 
       voice.setLiftScreenMounted(false);
       const unmountedUnstarted = buildWallboardState(3_000);
       expect(unmountedUnstarted.mode).toBe('standby');
       expect(isWallboardWorkoutActive(unmountedUnstarted)).toBe(false);
+      expect(isWallboardPassiveMirror(unmountedUnstarted)).toBe(false);
 
       unstartedSess.started = true;
       const unmountedStarted = buildWallboardState(4_000);
       expect(unmountedStarted.mode).toBe('lift');
       expect(unmountedStarted.lift?.started).toBe(true);
       expect(isWallboardWorkoutActive(unmountedStarted)).toBe(true);
+      expect(isWallboardPassiveMirror(unmountedStarted)).toBe(false);
     } finally {
       voice.setLiftScreenMounted(false);
       lifts.sessions.delete(sessId);
     }
+
+    // Background auto-wake suppression: stale unmonitored backgrounded workout stays asleep,
+    // while foreground, freshly started, HR-monitored, or active-rest workouts still auto-wake.
+    const staleBgLift = {
+      ...activeLift,
+      hr: { ...activeLift.hr, fresh: false },
+      lift: { ...activeLift.lift!, elapsedSec: 1500, sinceLastSetSec: 1500, rest: { ...activeLift.lift!.rest, active: false }, hold: null },
+    };
+    expect(shouldSuppressBackgroundAutoWake(staleBgLift, true)).toBe(true);
+    expect(shouldSuppressBackgroundAutoWake(staleBgLift, false)).toBe(false);
+    expect(shouldSuppressBackgroundAutoWake({ ...staleBgLift, lift: { ...staleBgLift.lift!, elapsedSec: 5, sinceLastSetSec: null } }, true)).toBe(false);
+    expect(shouldSuppressBackgroundAutoWake({ ...staleBgLift, hr: { ...staleBgLift.hr, fresh: true } }, true)).toBe(false);
+    expect(shouldSuppressBackgroundAutoWake({ ...staleBgLift, lift: { ...staleBgLift.lift!, rest: { ...staleBgLift.lift!.rest, active: true } } }, true)).toBe(false);
   });
 
   it('tracks since-last-set timer, Wallboard TV replay snapshots & expiry, Drive fallback suppression, and v0.70 voice intents', () => {

@@ -7,13 +7,21 @@ import { lifts } from '../lifts/store';
 import { voice } from '../lifts/voice';
 import { isNative, nativeHttpJson, onNativeRelayTick, setNativeWallboardRelayActive } from '../native/service';
 import { getSettings, settingsChanged } from '../store/settings';
-import { isWallboardWorkoutActive } from './snapshot';
+import { isWallboardPassiveMirror, isWallboardWorkoutActive } from './snapshot';
 import {
   buildWallboardState, getWallboardReplay, refreshWallboardCardioCache, setWallboardReplay, wallboardSnapChanged,
   type WallboardState,
 } from './state';
 
-export { isWallboardWorkoutActive };
+export { isWallboardPassiveMirror, isWallboardWorkoutActive };
+
+/** Suppresses auto-wake when a stale, unmonitored lift sits in a backgrounded app (e.g., walking home later). */
+export function shouldSuppressBackgroundAutoWake(st: WallboardState, isHidden: boolean): boolean {
+  if (!isHidden || st.mode !== 'lift' || !st.lift) return false;
+  if (st.hr.fresh || st.lift.rest.active || st.lift.hold?.active) return false;
+  const idleSec = st.lift.sinceLastSetSec ?? st.lift.elapsedSec;
+  return idleSec >= 1200;
+}
 
 class WallboardController {
   latestState: WallboardState = buildWallboardState();
@@ -26,7 +34,6 @@ class WallboardController {
   private heartbeat: ReturnType<typeof setInterval> | null = null;
 
   private relayWasActive = false;
-  private relayHadStartedWorkout = false;
   private relayBusy = false;
   private relayBackoffUntil = 0;
   private relayHtmlSynced = false;
@@ -293,6 +300,17 @@ class WallboardController {
     });
   }
 
+  private passiveSig(st: WallboardState): string {
+    return JSON.stringify({
+      m: st.mode,
+      r: st.replay ?? null,
+      l: st.lift ? { ...st.lift, elapsedSec: 0, sinceLastSetSec: null } : null,
+      hr: st.hr.fresh ? st.hr.bpm : 0,
+      v: st.voice,
+      c: st.camera ?? null,
+    });
+  }
+
   private flushPush(now: number, forceRelay = false): void {
     this.lastPushMs = now;
     const next = buildWallboardState(now);
@@ -302,35 +320,38 @@ class WallboardController {
     const json = JSON.stringify(next);
     const s = getSettings();
     if (s.wallboardRelayEnabled && (isNative() || (typeof fetch !== 'undefined' && typeof AbortController !== 'undefined'))) {
-      const activeNow = isWallboardWorkoutActive(next) || !!next.replay;
+      const activeNow = isWallboardWorkoutActive(next);
+      const passiveNow = isWallboardPassiveMirror(next);
+      const isHidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
       if (activeNow && !this.relayWasActive) {
-        this.relayWasActive = true;
-        this.relayHadStartedWorkout = next.mode === 'cardio' || !!next.lift?.started;
-        this.relayBackoffUntil = 0;
-        this.startHeartbeat();
-        void setNativeWallboardRelayActive(true, s.hrMax);
-        void this.syncRelayHtml();
-        this.lastRelayJson = json;
-        this.lastRelayPushMs = now;
-        void this.pushRelayWake(next, false);
+        if (!shouldSuppressBackgroundAutoWake(next, isHidden)) {
+          this.relayWasActive = true;
+          this.lastStandbySig = '';
+          this.relayBackoffUntil = 0;
+          this.startHeartbeat();
+          void setNativeWallboardRelayActive(true, s.hrMax);
+          void this.syncRelayHtml();
+          this.lastRelayJson = json;
+          this.lastRelayPushMs = now;
+          void this.pushRelayWake(next, false);
+        }
       } else if (activeNow) {
-        if (next.mode === 'cardio' || next.lift?.started) this.relayHadStartedWorkout = true;
         const minPushGap = next.mode === 'cardio' ? 250 : 400;
         if (!this.relayBusy && now >= this.relayBackoffUntil
           && (forceRelay || (json !== this.lastRelayJson && now - this.lastRelayPushMs >= minPushGap) || now - this.lastRelayPushMs >= 5000)) {
           void this.pushRelayState(next, json, now);
         }
       } else if (this.relayWasActive) {
-        const hadStarted = this.relayHadStartedWorkout;
         this.relayWasActive = false;
-        this.relayHadStartedWorkout = false;
         this.lastStandbySig = '';
         this.stopHeartbeat();
         void setNativeWallboardRelayActive(false);
-        if (hadStarted || next.mode !== 'standby') {
-          void this.pushRelaySleep(next, next.mode === 'standby' ? 'workout_finished' : 'workout_paused', 30);
-        } else {
-          void this.pushRelayStandby(next, this.standbySig(next), now);
+        void this.pushRelaySleep(next, next.mode === 'standby' ? 'workout_finished' : 'workout_paused', 30);
+      } else if (passiveNow) {
+        const sig = this.passiveSig(next);
+        if (!this.relayBusy && now >= this.relayBackoffUntil && now - this.lastStandbyPushMs >= 400
+          && (sig !== this.lastStandbySig || (forceRelay && now - this.lastStandbyPushMs >= 5000))) {
+          void this.pushRelayStandby(next, sig, now);
         }
       } else if (next.mode === 'standby' && next.standby) {
         const sig = this.standbySig(next);
@@ -341,7 +362,6 @@ class WallboardController {
       }
     } else if (this.relayWasActive) {
       this.relayWasActive = false;
-      this.relayHadStartedWorkout = false;
       this.lastStandbySig = '';
       this.stopHeartbeat();
       void setNativeWallboardRelayActive(false);

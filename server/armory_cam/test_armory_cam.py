@@ -15342,6 +15342,245 @@ class TestTonightFixesRegression(unittest.TestCase):
             self.assertTrue(ac._set_current_process_priority("below_normal"))
             self.assertTrue(ac._set_current_process_priority("normal"))
 
+    def test_wallboard_tailscale_guard_standby_and_no_progress_autosleep(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="armory_wb_guard_"))
+        cmds: list[list[str]] = []
+        ts_peer = {"cur_addr": ""}
+
+        def fake_runner(cmd: list[str], timeout: float) -> tuple[int, str, str]:
+            cmds.append(cmd[1:])
+            args = cmd[1:]
+            if args[:1] == ["connect"]:
+                return 0, f"connected to {args[1]}", ""
+            if args[:1] == ["devices"]:
+                return 0, "List of devices attached\n192.168.1.99:5555\tdevice\n", ""
+            if args[-2:] == ["getprop", "ro.product.model"]:
+                return 0, "AFTR\n", ""
+            return 0, "Status: ok\n", ""
+
+        def fake_ts_status() -> dict[str, Any]:
+            return {
+                "Peer": {
+                    "pixel": {
+                        "HostName": "pixel-10-pro-xl",
+                        "TailscaleIPs": ["100.92.106.102", "fd7a:115c:a1e0::4228:6a67"],
+                        "CurAddr": ts_peer["cur_addr"],
+                    }
+                }
+            }
+
+        svc: ac.ArmoryCamService | None = None
+        try:
+            adb = ac.FireTvAdbController(adb_bin="adb.exe", runner=fake_runner, settle_sec=0.0)
+            svc = ac.ArmoryCamService(
+                root_dir=tmp,
+                adb_controller=adb,
+                voice_autostart=False,
+                tailscale_status_fn=fake_ts_status,
+            )
+            svc.update_config(
+                {
+                    "wallboard": {
+                        "enabled": True,
+                        "fireTvHost": "192.168.1.99",
+                        "adbPort": 5555,
+                        "wakeOnStart": True,
+                        "sleepOnStop": True,
+                        "idleSleepSec": 600,
+                    },
+                    "displays": {"idleSleepSec": 3600},
+                }
+            )
+            app = ac.create_app(svc)
+            client = app.test_client()
+            snap_lift = {
+                "ts": 1_763_500_000_000,
+                "mode": "lift",
+                "hr": {"bpm": 0, "fresh": False, "zone": 0, "pctMax": 0, "readyLimitBpm": 130, "drop60": 0, "readiness": "idle"},
+                "voice": {"enabled": True, "listening": True, "armed": False, "wakeWord": "hey jarvis", "banner": None},
+                "lift": {
+                    "title": "Upper 2",
+                    "started": True,
+                    "paused": False,
+                    "elapsedSec": 10,
+                    "sinceLastSetSec": 10,
+                    "setsDone": 0,
+                    "setsTotal": 6,
+                    "volumeText": "0 lb",
+                    "rest": {"active": False, "remainingSec": 0, "totalSec": 0, "label": "", "over": False},
+                    "hold": None,
+                    "stage": {"kind": "single", "kicker": "1", "stations": [], "onDeck": None},
+                },
+            }
+
+            # 1. Away on Tailscale (DERP / cellular): auto-wake via state, wake(force=False), and replay(wake=True) are suppressed
+            for away_cur in ("", "172.58.10.5:41234"):
+                ts_peer["cur_addr"] = away_cur
+                svc._ts_peer_cache.clear()
+                cmds.clear()
+
+                r_wk = client.post(
+                    "/api/wallboard/wake",
+                    json={"state": snap_lift, "force": False, "sync": True},
+                    environ_base={"REMOTE_ADDR": "100.92.106.102"},
+                ).get_json()
+                self.assertTrue(r_wk["adb"]["skipped"])
+                self.assertFalse(adb.tv_awake_requested)
+
+                r_st = client.post(
+                    "/api/wallboard/state",
+                    json={"state": snap_lift, "workoutActive": True},
+                    environ_base={"REMOTE_ADDR": "100.92.106.102"},
+                ).get_json()
+                self.assertTrue(r_st.get("suppressedAutoWake"))
+                self.assertFalse(adb.tv_awake_requested)
+
+                r_rep = client.post(
+                    "/api/wallboard/replay",
+                    json={"url": "/clips/test.mp4", "wake": True},
+                    environ_base={"REMOTE_ADDR": "100.92.106.102"},
+                ).get_json()
+                self.assertTrue(r_rep["ok"])
+                time.sleep(0.06)
+                self.assertFalse(adb.tv_awake_requested)
+                self.assertFalse(any("KEYCODE_WAKEUP" in " ".join(c) for c in cmds))
+
+            # Standby schedule sync over away Tailscale STILL succeeds (never wakes TV)
+            r_sb = client.post(
+                "/api/wallboard/state",
+                json={
+                    "state": {
+                        "mode": "standby",
+                        "standby": {"weekLabel": "Wk 3 · Away Sync", "todayItems": [], "scheduleSynced": True},
+                    },
+                    "workoutActive": False,
+                },
+                environ_base={"REMOTE_ADDR": "100.92.106.102"},
+            ).get_json()
+            self.assertTrue(r_sb["ok"])
+            self.assertEqual(client.get("/wallboard/state").get_json()["standby"]["weekLabel"], "Wk 3 · Away Sync")
+            self.assertFalse(adb.tv_awake_requested)
+
+            # Manual force=True wake over away Tailscale still succeeds
+            r_force = client.post(
+                "/api/wallboard/wake",
+                json={"state": snap_lift, "force": True, "sync": True},
+                environ_base={"REMOTE_ADDR": "100.92.106.102"},
+            ).get_json()
+            self.assertTrue(r_force["adb"]["ok"])
+            self.assertTrue(adb.tv_awake_requested)
+            adb.sleep_now(svc.wallboard_cfg, reason="workout_finished")
+            self.assertFalse(adb.tv_awake_requested)
+
+            # 2. Tailscale client with home-LAN CurAddr OR direct LAN IP wakes normally
+            ts_peer["cur_addr"] = f"{ac.detect_lan_ip().rsplit('.', 1)[0]}.242:53534"
+            svc._ts_peer_cache.clear()
+            cmds.clear()
+            r_ts_lan = client.post(
+                "/api/wallboard/wake",
+                json={"state": snap_lift, "force": False, "sync": True},
+                environ_base={"REMOTE_ADDR": "100.92.106.102"},
+            ).get_json()
+            self.assertTrue(r_ts_lan["adb"]["ok"], f"Unexpected skip: {r_ts_lan}")
+            self.assertFalse(r_ts_lan["adb"].get("skipped", False), f"Unexpected skip: {r_ts_lan}")
+            self.assertTrue(adb.tv_awake_requested)
+            adb.sleep_now(svc.wallboard_cfg, reason="workout_finished")
+
+            r_lan = client.post(
+                "/api/wallboard/wake",
+                json={"state": snap_lift, "force": False, "sync": True},
+                environ_base={"REMOTE_ADDR": "192.168.1.242"},
+            ).get_json()
+            self.assertTrue(r_lan["adb"]["ok"])
+            self.assertTrue(adb.tv_awake_requested)
+            self.assertFalse(adb.last_wake_was_manual)
+
+            # 3. Standby idle auto-sleep: auto-wake sleeps at 600s; active replay defers; manual wake waits for 3600s
+            base_ms = adb.last_wake_ms
+            self.assertIsNone(
+                adb.check_timers(svc.wallboard_cfg, base_ms, workout_active=False, now_ms=base_ms + 300_000, replay_active=False)
+            )
+            # Active replay resets standby timer
+            self.assertIsNone(
+                adb.check_timers(svc.wallboard_cfg, base_ms, workout_active=False, now_ms=base_ms + 650_000, replay_active=True)
+            )
+            # Clear replay and let 600s pass -> sleeps via standby_idle_timeout
+            cmds.clear()
+            res_sb_sleep = adb.check_timers(
+                svc.wallboard_cfg,
+                base_ms,
+                workout_active=False,
+                now_ms=base_ms + 650_000 + 601_000,
+                replay_active=False,
+            )
+            self.assertIsNotNone(res_sb_sleep)
+            self.assertFalse(adb.tv_awake_requested)
+            self.assertIn("standby_idle_timeout", adb.last_action)
+            self.assertTrue(any("KEYCODE_SLEEP" in " ".join(c) for c in cmds))
+
+            # Manual wake (Open Gym / voice) respects manual_standby_sleep_sec=3600
+            adb.wake_and_launch(svc.wallboard_cfg, "http://192.168.1.152:8766/wallboard", force=True)
+            self.assertTrue(adb.last_wake_was_manual)
+            m_ms = adb.last_wake_ms
+            self.assertIsNone(
+                adb.check_timers(
+                    svc.wallboard_cfg, m_ms, workout_active=False, now_ms=m_ms + 700_000, manual_standby_sleep_sec=3600
+                )
+            )
+            self.assertTrue(adb.tv_awake_requested)
+            res_man_sleep = adb.check_timers(
+                svc.wallboard_cfg, m_ms, workout_active=False, now_ms=m_ms + 3_605_000, manual_standby_sleep_sec=3600
+            )
+            self.assertIsNotNone(res_man_sleep)
+            self.assertFalse(adb.tv_awake_requested)
+
+            # 4. No-progress active workout heartbeat does NOT hold TV awake past active_no_progress_sec (1200s)
+            adb.wake_and_launch(svc.wallboard_cfg, "http://192.168.1.152:8766/wallboard", force=False)
+            svc.wallboard.update_state(snap_lift, workout_active=True)
+            first_act_ms = svc.wallboard.last_meaningful_activity_ms
+            self.assertGreater(first_act_ms, 0)
+            time.sleep(0.02)
+            # Tick only passive clocks (ts, elapsedSec, sinceLastSetSec) -> meaningful activity must NOT advance
+            snap_tick = json.loads(json.dumps(snap_lift))
+            snap_tick["ts"] += 5000
+            snap_tick["lift"]["elapsedSec"] += 5
+            snap_tick["lift"]["sinceLastSetSec"] += 5
+            svc.wallboard.update_state(snap_tick, workout_active=True)
+            self.assertEqual(svc.wallboard.last_meaningful_activity_ms, first_act_ms)
+
+            # Even if last_active_push_ms is fresh, stale last_activity_ms triggers workout_no_progress_timeout at >=1200s
+            adb.last_wake_ms = first_act_ms
+            res_no_prog = adb.check_timers(
+                svc.wallboard_cfg,
+                last_active_push_ms=first_act_ms + 1_250_000,
+                workout_active=True,
+                now_ms=first_act_ms + 1_260_000,
+                last_activity_ms=first_act_ms,
+                active_no_progress_sec=1200,
+            )
+            self.assertIsNotNone(res_no_prog)
+            self.assertIn("workout_no_progress_timeout", adb.last_action)
+            self.assertFalse(adb.tv_awake_requested)
+
+            # Meaningful changes (fresh HR, active rest, or setsDone change) DO advance last_meaningful_activity_ms
+            time.sleep(0.02)
+            snap_hr = json.loads(json.dumps(snap_tick))
+            snap_hr["hr"]["fresh"] = True
+            snap_hr["hr"]["bpm"] = 128
+            svc.wallboard.update_state(snap_hr, workout_active=True)
+            hr_act_ms = svc.wallboard.last_meaningful_activity_ms
+            self.assertGreater(hr_act_ms, first_act_ms)
+
+            time.sleep(0.02)
+            snap_set = json.loads(json.dumps(snap_tick))
+            snap_set["lift"]["setsDone"] = 1
+            svc.wallboard.update_state(snap_set, workout_active=True)
+            self.assertGreater(svc.wallboard.last_meaningful_activity_ms, hr_act_ms)
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

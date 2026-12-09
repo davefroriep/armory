@@ -1279,9 +1279,17 @@ export function buildWallboardSnapshot(inp: WallboardBuildInput): WallboardState
   };
 }
 
-/** True whenever an open (non-paused) strength or cardio workout should own the TV wallboard. */
+/** True whenever a started (non-paused) strength or cardio workout should auto-wake & own the TV wallboard. */
 export function isWallboardWorkoutActive(st: WallboardState): boolean {
   if (st.mode === 'cardio' && !!st.cardio && !st.cardio.paused) return true;
+  if (st.mode === 'lift' && !!st.lift?.started && !st.lift.paused) return true;
+  return false;
+}
+
+/** True for unstarted lift previews or standby replays that mirror to an already-awake TV without waking it. */
+export function isWallboardPassiveMirror(st: WallboardState): boolean {
+  if (isWallboardWorkoutActive(st)) return false;
   if (st.mode === 'lift' && !!st.lift && !st.lift.paused) return true;
+  if (!!st.replay) return true;
   return false;
 }
