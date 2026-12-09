@@ -1305,6 +1305,10 @@ export async function openSetVideoSheet(
         saveBtn.textContent = `${saveWithSound ? `Save Clip w/ Sound (${clipSec}s)` : `Save Clip (${clipSec}s)`} to ${setLabel}`;
       }
     }
+    const recutBtn = sh.body.querySelector<HTMLButtonElement>('[data-srecut]');
+    if (recutBtn && !recutBtn.disabled) {
+      recutBtn.textContent = `${saveWithSound ? `Save Clip w/ Sound (${clipSec}s)` : `Save Clip (${clipSec}s)`} to ${setLabel}`;
+    }
   };
 
   const renderGymCam = (): void => {
@@ -1898,9 +1902,14 @@ export async function openSetVideoSheet(
       const orphan = activeOrphanClip();
       ssave.disabled = true;
       ssave.textContent = orphan ? 'Linking…' : 'Saving…';
-      const meta = orphan
-        ? await gymCam.linkSavedClip(t, orphan)
-        : await gymCam.saveWindowClip(t, selectedCam, inMs, outMs, { includeAudio: saveWithSound });
+      let meta: VideoMeta | null = null;
+      try {
+        meta = orphan
+          ? await gymCam.linkSavedClip(t, orphan)
+          : await gymCam.saveWindowClip(t, selectedCam, inMs, outMs, { includeAudio: saveWithSound });
+      } catch {
+        meta = null;
+      }
       if (meta) {
         toast(orphan ? 'Saved clip linked' : meta.hasAudio ? 'Clip + room audio saved & linked' : 'Clip saved & linked');
         sh.close();
@@ -1919,12 +1928,18 @@ export async function openSetVideoSheet(
       selectionEdited = true;
       srecut.disabled = true;
       srecut.textContent = 'Cutting…';
-      const meta = await gymCam.saveWindowClip(t, selectedCam, inMs, outMs, { includeAudio: saveWithSound });
+      let meta: VideoMeta | null = null;
+      try {
+        meta = await gymCam.saveWindowClip(t, selectedCam, inMs, outMs, { includeAudio: saveWithSound });
+      } catch {
+        meta = null;
+      }
       if (meta) {
         toast(meta.hasAudio ? 'Trimmed clip + audio saved & linked' : 'Trimmed clip saved & linked');
         sh.close();
       } else {
         srecut.disabled = false;
+        paintSelectionDomOnly();
         toast('Could not cut clip from Gym Cam');
       }
       return;

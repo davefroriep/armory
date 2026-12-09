@@ -255,6 +255,10 @@ public class WorkoutForegroundService extends Service {
                 if (!restActive) {
                     stopServiceCleanly();
                 }
+                if (!appVisible) {
+                    com.getcapacitor.Bridge bridge = WorkoutServicePlugin.getBridgeStatic();
+                    ArmoryWebView.allowBackgroundSleepIfIdle(bridge != null ? bridge.getWebView() : null);
+                }
                 break;
             }
             case ACTION_REST_SET: {

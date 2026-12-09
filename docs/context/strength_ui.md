@@ -1,7 +1,7 @@
 # Strength UI, Wallboard & Voice — Subsystem Truth Card
 
 ## Active Reality
-- **Phone App:** Native APK (`v0.171`, `com.froriep.armoryfit`), IndexedDB `armory-fit` v2 + `localStorage`, auto-backup to `Documents/ArmoryFit Backup/` → DriveSync, zero-APK tweaks via `config/coach-patch.json`.
+- **Phone App:** Native APK (`v0.193`, `com.froriep.armoryfit`), IndexedDB `armory-fit` v2 + `localStorage`, auto-backup to `Documents/ArmoryFit Backup/` → DriveSync, zero-APK tweaks via `config/coach-patch.json`, `ArmoryWebView` keeps Chromium JS awake while minimized during workouts/relay.
 - **Wallboard & Remote:** 32" Toshiba Fire TV (`.204`, `com.froriep.armorywallboard`) via OptiPlex `:8766/wallboard` relay + WoL/ADB auto-wake/sleep + Clicker battery pill; Two-Way Workout Remote (`/remote`, `v0.170`, `"Hey Jarvis, launch remote"`), Armory Calendar (`/calendar`, top pill on Mission Control), live Tread/Spin/Air ESP32 status pills + `/spin` BLE bridge (`cardio_nodes.py`), and native background voice/wallboard bridge (`v0.169`) so workouts run with phone screen off.
 - **Room Voice (`room_voice.py`):** Anker PowerConf S330 uses **`Hey Jarvis`** OWW (`listenMode = "workout"`), CUDA `faster-whisper small.en`, ElevenLabs Brian `v4` calm baritone TTS, spells 3-digit gym weights (`v0.162`), `"N reps"` / `"for N"` parity (`v0.165`), amend-last-set (`v0.160`), Denon/Fire TV Cube commands (`66326e9`), and voice audit web viewer (`197b618`).
 

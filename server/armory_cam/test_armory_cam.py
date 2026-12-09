@@ -14964,5 +14964,237 @@ class TestAutoClipPrecisionAndAudit(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class TestTonightFixesRegression(unittest.TestCase):
+    def test_remote_mic_wake_retries_transient_http_failure(self) -> None:
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        sr = 16_000
+        t_sp = np.linspace(0.0, 0.9, int(0.9 * sr), endpoint=False, dtype=np.float32)
+        tone = 0.25 * np.sin(2.0 * np.pi * 440.0 * t_sp)
+        sil = np.zeros(int(1.0 * sr), dtype=np.float32)
+        wav_bytes = rv.encode_pcm16_wav_bytes(np.concatenate([tone, sil]), sr=sr)
+        attempts = {"n": 0}
+
+        class _FlakyMicHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                attempts["n"] += 1
+                if attempts["n"] == 1:
+                    # Drop connection immediately before headers on first pull
+                    self.connection.close()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(wav_bytes)))
+                self.end_headers()
+                self.wfile.write(wav_bytes)
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), _FlakyMicHandler)
+        port = httpd.server_address[1]
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_retry_wake_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False)
+            emitted: list[str] = []
+            svc.voice._asr_transcribe_fn = lambda audio16, prompt, hotwords: "140 for 12"
+            svc.voice._remote_silero_vad.score_frame = (  # type: ignore[method-assign]
+                lambda frame, rms_gate=0.004: 0.92 if float(np.sqrt(np.mean(frame * frame))) >= 0.05 else 0.05
+            )
+            orig_emit = svc.voice._emit_transcript
+
+            def _capture_emit(text: str, **kwargs: object) -> dict[str, object]:
+                emitted.append(text)
+                return orig_emit(text, **kwargs)
+
+            svc.voice._emit_transcript = _capture_emit  # type: ignore[method-assign]
+            res = svc.voice.trigger_remote_mic_wake(
+                mic_url=f"http://127.0.0.1:{port}/api/mic/record?sec=3&gain=8",
+                source="armoryclicker",
+            )
+            self.assertEqual(res["mode"], "remote_mic")
+            deadline = time.monotonic() + 4.0
+            while time.monotonic() < deadline and not emitted:
+                time.sleep(0.05)
+            self.assertGreaterEqual(attempts["n"], 2)
+            self.assertEqual(len(emitted), 1)
+            self.assertIn("140 for 12", emitted[0])
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            httpd.shutdown()
+            httpd.server_close()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_vad_ignores_initial_transient_and_music_floor(self) -> None:
+        sr = 16_000
+        # Simulate -33 dB steady music bed (amp ~ 0.032) + initial 150ms chime/duck transient,
+        # then real speech (-12 dB, amp ~ 0.25) from 0.45s..1.45s, then 1.1s music bed.
+        n_total = int(2.6 * sr)
+        t = np.arange(n_total, dtype=np.float32) / float(sr)
+        pcm = 0.032 * np.sin(2.0 * np.pi * 220.0 * t)
+        # Initial transient in first 160ms
+        pcm[: int(0.16 * sr)] += 0.20 * np.sin(2.0 * np.pi * 880.0 * t[: int(0.16 * sr)])
+        # Real speech 0.45s..1.45s
+        s0, s1 = int(0.45 * sr), int(1.45 * sr)
+        pcm[s0:s1] += 0.25 * np.sin(2.0 * np.pi * 500.0 * t[s0:s1])
+
+        frames = [pcm[i : i + 512] for i in range(0, len(pcm), 512)]
+        fake_vad = mock.MagicMock()
+        fake_vad._ensure_session.return_value = object()
+        # Even if Silero scores 0.70 on everything (simulating vocal music), music_gate must keep
+        # the -33 dB bed out and prevent premature cutoff before real speech finishes!
+        fake_vad.score_frame.return_value = 0.70
+
+        cut, st = rv._vad_cut_remote_pcm(iter(frames), sr=sr, vad=fake_vad)
+        self.assertTrue(st["speech_detected"])
+        self.assertEqual(st["stop_reason"], "vad_silence")
+        self.assertGreaterEqual(st["speech_sec"], 0.80, f"Premature speech cut under music: {st}")
+        self.assertGreaterEqual(float(len(cut)) / float(sr), 1.50)
+
+    def test_idle_no_workout_speaks_prompt_for_high_conf_command(self) -> None:
+        spoken: list[str] = []
+        duck_events: list[str] = []
+        svc_v = rv.RoomVoiceService(
+            config=rv.RoomVoiceConfig(
+                wake_word="hey jarvis",
+                wake_engine="openwakeword",
+                wake_threshold=0.46,
+                speaker_readback=True,
+                aec_enabled=True,
+            ),
+            speak_fn=lambda text: spoken.append(text) or True,
+            on_fallback_transcript=lambda _txt: False,
+            local_command_handler=lambda text: {"handled": True, "ackText": "ok", "speech": "ok"} if "close" in text.lower() else None,
+            wake_duck_callbacks={
+                "begin": lambda: duck_events.append("begin") or {"ducked": True, "dropDb": 5.0},
+                "end": lambda: duck_events.append("end") or True,
+            },
+            allow_hardware_audio=False,
+        )
+        svc_v.context_active = False
+        svc_v.wallboard_active = False
+        svc_v._wake_duck_held = True
+
+        r_cmd = svc_v._emit_transcript(
+            "Hey Jarvis, 225 for 8.",
+            latency_ms=140,
+            from_oww=True,
+            oww_score=0.95,
+            aec_active_at_wake=True,
+        )
+        self.assertFalse(r_cmd["emitted"])
+        self.assertTrue(r_cmd.get("idleDropped"))
+        self.assertEqual(spoken, ["Start a workout first"])
+
+        # Non-command TV chatter still drops completely silently
+        spoken.clear()
+        r_tv = svc_v._emit_transcript(
+            "Hey Jarvis, turn off.",
+            latency_ms=120,
+            from_oww=True,
+            oww_score=0.95,
+            aec_active_at_wake=True,
+        )
+        self.assertFalse(r_tv["emitted"])
+        self.assertEqual(spoken, [])
+
+    def test_pass2_lookback_walks_past_empty_walkby_burst(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="ac_pass2_walkby_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(
+                root_dir=tmp,
+                drive_backup_dir="",
+                voice_autostart=False,
+                share_publish_enabled=False,
+            )
+            now_ms = int(time.time() * 1000)
+            rack_cfg = svc._find_camera("Rack Cam") or svc.cameras[0]
+            # Real lift burst at [now-220s .. now-185s], followed by newer walk-by burst at [now-140s .. now-120s]
+            lift_s, lift_e = now_ms - 220_000, now_ms - 185_000
+            walk_s, walk_e = now_ms - 140_000, now_ms - 120_000
+            svc.session_samples = lambda sid: (  # type: ignore[method-assign]
+                [{"startMs": lift_s + k * 2000, "endMs": lift_s + k * 2000 + 2000, "camera": rack_cfg.name, "energy": 46.0} for k in range(17)]
+                + [{"startMs": walk_s + k * 2000, "endMs": walk_s + k * 2000 + 2000, "camera": rack_cfg.name, "energy": 7.5} for k in range(10)]
+            )
+
+            def fake_encode(cam_cfg, sid, s_ms, e_ms, out_path, *, scan_fps=12.5):
+                out_path.write_bytes(b"scan")
+                return True
+
+            svc._encode_smart_scan_clip = fake_encode  # type: ignore[method-assign]
+
+            scanned_windows: list[tuple[int, int]] = []
+
+            def fake_detect(method, *, session_id, cam_cfg, win_s, win_e, set_at_ms, hold_sec, equip, ex_name, shared_scan_path=None):
+                if method == "marker_cable":
+                    scanned_windows.append((win_s, win_e))
+                    if win_s <= lift_e and win_e >= lift_s:
+                        return (lift_s, lift_e)
+                return None
+
+            svc._detect_window_for_method = fake_detect  # type: ignore[method-assign]
+            svc.cut_clips_multi_dedup = lambda **kw: [{  # type: ignore[method-assign]
+                "fileName": "Lat_Pulldown_test.mp4",
+                "lanUrl": "/clips/test/Lat_Pulldown_test.mp4",
+                "camera": rack_cfg.name,
+                "startMs": kw["start_ms"],
+                "endMs": kw["end_ms"],
+            }]
+
+            res = svc.auto_clip_recent(
+                session_id="sess_walkby",
+                ex_name="Lat Pulldown",
+                set_at_ms=now_ms,
+                set_id="lat_1",
+                cameras=[rack_cfg.name],
+                equip="cable",
+                track_policy={"primary": "marker_cable", "fallback": "pose_v2"},
+            )
+            self.assertTrue(res.get("autoClip"), f"Expected Pass 2 to recover earlier lift burst: {res}")
+            self.assertEqual(res.get("startMs"), lift_s)
+            self.assertEqual(res.get("endMs"), lift_e)
+            self.assertGreaterEqual(len(scanned_windows), 2)
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_record_clicker_seen_auto_ota_only_on_boot_or_heartbeat(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="ac_clicker_ota_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False)
+            ota_calls: list[tuple[str, str]] = []
+            svc._push_clicker_ota_fn = lambda ip, fw: ota_calls.append((ip, fw.name)) or True  # type: ignore[method-assign]
+            target_rev = svc._target_clicker_rev()
+            self.assertEqual(target_rev, "Rev v3.4.6")
+
+            # Click event with old rev must NOT interrupt workout button press with OTA
+            svc.record_clicker_seen({"source": "armoryclicker", "event": "click", "ip": "192.168.1.34", "rev": "Rev v3.4.3"})
+            time.sleep(0.08)
+            self.assertEqual(ota_calls, [])
+
+            # Boot event with target rev must NOT trigger OTA
+            svc.record_clicker_seen({"source": "armoryclicker", "event": "boot", "ip": "192.168.1.34", "rev": target_rev})
+            time.sleep(0.08)
+            self.assertEqual(ota_calls, [])
+
+            # Heartbeat with old rev MUST trigger background OTA
+            svc.record_clicker_seen({"source": "armoryclicker", "event": "heartbeat", "ip": "192.168.1.34", "rev": "Rev v3.4.3"})
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and not ota_calls:
+                time.sleep(0.02)
+            self.assertEqual(ota_calls, [("192.168.1.34", "firmware.bin")])
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

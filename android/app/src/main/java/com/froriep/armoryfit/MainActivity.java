@@ -49,8 +49,19 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    public void onPause() {
+        super.onPause();
+        if (ArmoryWebView.shouldStayAwakeInBackground() && getBridge() != null) {
+            ArmoryWebView.wakeIfNeeded(getBridge().getWebView());
+        }
+    }
+
+    @Override
     public void onStop() {
         WorkoutServicePlugin.setAppVisible(this, false);
         super.onStop();
+        if (ArmoryWebView.shouldStayAwakeInBackground() && getBridge() != null) {
+            ArmoryWebView.wakeIfNeeded(getBridge().getWebView());
+        }
     }
 }

@@ -179,6 +179,10 @@ public class WorkoutServicePlugin extends Plugin {
     static void deliverRoomSseEvent(boolean connected, String frameJson, String error) {
         WorkoutServicePlugin p = instance;
         if (p == null) return;
+        if (frameJson != null && !WorkoutForegroundService.appVisible) {
+            com.getcapacitor.Bridge bridge = p.getBridge();
+            ArmoryWebView.wakeIfNeeded(bridge != null ? bridge.getWebView() : null);
+        }
         JSObject ret = new JSObject();
         ret.put("connected", connected);
         if (frameJson != null) ret.put("frameJson", frameJson);

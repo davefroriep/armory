@@ -1329,7 +1329,7 @@ class GymCamController {
       endMs: Math.round(endMs),
       camera,
       includeAudio: opts?.includeAudio ?? true,
-    }, 45_000);
+    }, 120_000);
     return res?.lanUrl ? this.persistClipFromServer(target, res) : null;
   }
 
@@ -1347,7 +1347,7 @@ class GymCamController {
       endMs: nextEndMs,
       includeAudio: meta.hasAudio !== false,
       ...(meta.camera ? { camera: meta.camera } : {}),
-    }, 45_000);
+    }, 120_000);
     if (!res?.lanUrl) return null;
     const next: VideoMeta = {
       ...meta,

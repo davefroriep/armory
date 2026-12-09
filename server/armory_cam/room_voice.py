@@ -2625,9 +2625,10 @@ def _vad_cut_remote_pcm(
     *,
     sr: int = SAMPLE_RATE_16K,
     max_sec: float = 4.5,
-    silence_stop_sec: float = 0.65,
-    min_speech_sec: float = 0.18,
+    silence_stop_sec: float = 0.80,
+    min_speech_sec: float = 0.32,
     no_speech_timeout_sec: float = 2.8,
+    ignore_initial_sec: float = 0.25,
     vad: SileroStreamingVad | None = None,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Consume streaming 16 kHz PCM via causal 130 Hz HPF + Silero (or P20 RMS fallback) and crop trailing noise."""
@@ -2665,9 +2666,11 @@ def _vad_cut_remote_pcm(
             if len(pre_dbs) > 40:
                 del pre_dbs[:-40]
             floor_db = max(-65.0, min(-26.0, float(np.percentile(pre_dbs, 20))))
-            if is_sp:
+            if elapsed_sec <= ignore_initial_sec:
+                consec_speech = 0
+            elif is_sp:
                 consec_speech += 1
-                if consec_speech >= 2:
+                if consec_speech >= 3:
                     speech_detected = True
                     speech_sec += dur * consec_speech
                     last_speech_sample = blk_end_sample
@@ -2719,7 +2722,8 @@ def _vad_cut_remote_pcm(
                 blk_rms = float(np.sqrt(np.mean(blk * blk) + 1e-12))
                 blk_db = 20.0 * math.log10(max(blk_rms, 1e-5))
                 prob = vad.score_frame(blk)
-                is_sp = (prob >= 0.42) and (blk_rms >= 0.0025)
+                music_gate = (blk_db >= floor_db + 3.5) if floor_db > -42.0 else True
+                is_sp = (prob >= 0.42) and (blk_rms >= 0.0025) and music_gate
                 if _step_analysis(blk, is_sp, blk_db, vad_samples_processed):
                     done = True
                     break
@@ -2795,6 +2799,7 @@ class RoomVoiceService:
         self._pending_ack_ev_id: int = 0
         self._pending_ack_timer: threading.Timer | None = None
         self._last_no_ack_alert_mono: float = 0.0
+        self._last_idle_no_workout_warn_mono: float = 0.0
         self._ack_timeout_sec: float = 3.2
         self._pending_remote_cmds: dict[str, dict[str, Any]] = {}
         self._allow_hardware_audio = allow_hardware_audio
@@ -3589,7 +3594,7 @@ class RoomVoiceService:
         mic_url: str,
         source: str = "armoryclicker",
         max_sec: float = 4.5,
-        silence_stop_sec: float = 0.65,
+        silence_stop_sec: float = 0.80,
         lead_delay_ms: int = 0,
     ) -> dict[str, Any]:
         """Duck audio, wait briefly for hand clear, pull INMP441 WAV stream w/ VAD early-stop & transcribe."""
@@ -3683,9 +3688,14 @@ class RoomVoiceService:
             audio16 = np.zeros(0, dtype=np.float32)
             stats: dict[str, Any] = {}
             http_ok = False
-            try:
-                resp = urllib.request.urlopen(mic_url, timeout=1.5)
+            last_exc: Exception | None = None
+            for attempt in range(3):
+                with self.lock:
+                    if self._remote_mic_gen != gen:
+                        return
+                resp = None
                 try:
+                    resp = urllib.request.urlopen(mic_url, timeout=2.2)
                     raw_sock = getattr(getattr(resp, "fp", None), "raw", None)
                     sock = getattr(raw_sock, "_sock", None)
                     if sock is not None:
@@ -3714,10 +3724,20 @@ class RoomVoiceService:
                             vad=self._remote_silero_vad,
                         )
                         http_ok = True
+                        break
+                    last_exc = ValueError(f"Invalid WAV header ({len(hdr)}B)")
+                except Exception as exc:
+                    last_exc = exc
                 finally:
-                    resp.close()
-            except Exception as exc:
-                self.log.warning("Remote mic pull failed (%s -> %s); falling back to S330", mic_url, exc)
+                    if resp is not None:
+                        try:
+                            resp.close()
+                        except Exception:
+                            pass
+                if attempt < 2:
+                    time.sleep(0.15 * (attempt + 1))
+            if not http_ok and last_exc is not None:
+                self.log.warning("Remote mic pull failed (%s -> %s); falling back to S330", mic_url, last_exc)
 
             side_done.wait(2.0)
             if not http_ok or len(audio16) < int(0.25 * SAMPLE_RATE_16K):
@@ -4764,7 +4784,15 @@ class RoomVoiceService:
             drop_idle_reason = ""
             if emitted and is_mic_origin and not ctx_active:
                 if tv_active:
-                    drop_idle_reason = "idle_tv_non_local"
+                    if (
+                        is_app_cmd
+                        and from_oww
+                        and oww_score is not None
+                        and float(oww_score) >= 0.72
+                    ):
+                        drop_idle_reason = "idle_no_workout"
+                    else:
+                        drop_idle_reason = "idle_tv_non_local"
                 elif not is_app_cmd and self._local_command_handler is not None:
                     drop_idle_reason = "idle_non_command"
 
@@ -4824,7 +4852,27 @@ class RoomVoiceService:
                     do_alert = False
 
         if drop_idle_reason:
-            self._release_wake_duck_async()
+            speak_no_workout = False
+            if drop_idle_reason == "idle_no_workout":
+                with self.lock:
+                    now_mono = time.monotonic()
+                    if (
+                        self.cfg.speaker_readback
+                        and (
+                            self._last_idle_no_workout_warn_mono <= 0.0
+                            or (now_mono - self._last_idle_no_workout_warn_mono) >= 15.0
+                        )
+                    ):
+                        self._last_idle_no_workout_warn_mono = now_mono
+                        speak_no_workout = True
+                        if self._wake_duck_held:
+                            self._release_wake_duck_on_play_done = True
+            if speak_no_workout:
+                self._extend_wake_duck(5.0)
+                if not self.speak_confirmation("Start a workout first"):
+                    self._release_wake_duck_async()
+            else:
+                self._release_wake_duck_async()
             ev_payload: dict[str, Any] = {
                 "tier": ("tier2_rescue" if from_rescue else ("tier1_oww" if from_oww else "whisper")),
                 "source": log_source,

@@ -4167,6 +4167,8 @@ class ArmoryCamService:
         self.clicker_batt_log_path = self.root / "logs" / "clicker_battery.jsonl"
         self._clicker_lock = threading.Lock()
         self._last_clicker_cfg_push_mono: float = 0.0
+        self._clicker_ota_in_flight: bool = False
+        self._clicker_ota_last_try_mono: float = 0.0
         self._clicker_state: dict[str, Any] = self._load_clicker_state()
         self.wallboard = WallboardRelay(self.root, clicker_state_fn=self.get_clicker_wallboard_state)
         self.adb = adb_controller or FireTvAdbController()
@@ -4201,6 +4203,7 @@ class ArmoryCamService:
         )
         self.lock = threading.RLock()
         self._deflicker_sem = threading.Semaphore(1)
+        self._fg_encode_sem = threading.Semaphore(2)
         self._fg_cuts_cond = threading.Condition()
         self._active_fg_cuts = 0
         self.port = DEFAULT_PORT
@@ -4240,6 +4243,10 @@ class ArmoryCamService:
         self._clicker_press_count: int = 0
         self._clicker_last_source: str | None = None
         self._push_clicker_config_fn: Callable[[str, dict[str, Any]], bool] | None = None
+        self._push_clicker_ota_fn: Callable[[str, Path], bool] | None = None
+        _repo_root = Path(__file__).resolve().parents[2]
+        self._clicker_pins_cfg_path: Path = _repo_root / "hardware" / "armory_strap_button" / "PlatformIO" / "include" / "pins_config.h"
+        self._clicker_fw_bin_path: Path = _repo_root / "hardware" / "armory_strap_button" / "PlatformIO" / ".pio" / "build" / "seeed_xiao_esp32c6" / "firmware.bin"
         self.espnow_bridge = EspNowBridge(
             on_button_action=self.execute_clicker_action,
             on_voice_stream=self.execute_espnow_voice_stream,
@@ -9223,6 +9230,7 @@ class ArmoryCamService:
                     pass
 
             # Always strip Wyze pinhole camera mic audio (-an); only mux PowerConf audio when explicitly requested
+            enc_preset = "ultrafast" if fast_defish else "superfast"
             cmd = [
                 self.ffmpeg,
                 "-y",
@@ -9243,7 +9251,8 @@ class ArmoryCamService:
                 "-c:v",
                 "libx264",
                 "-preset",
-                "superfast",
+                enc_preset,
+                *(["-threads", "4"] if fast_defish else []),
                 "-g",
                 "15",
                 "-keyint_min",
@@ -9262,7 +9271,12 @@ class ArmoryCamService:
                 str(tmp_vid),
             ]
             try:
-                res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=enc_timeout)
+                fg_sem = getattr(self, "_fg_encode_sem", None)
+                if fg_sem is not None:
+                    with fg_sem:
+                        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=enc_timeout)
+                else:
+                    res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=enc_timeout)
             except subprocess.TimeoutExpired:
                 self.log.warning("FFmpeg clip encode timed out after %ss", enc_timeout)
                 tmp_vid.unlink(missing_ok=True)
@@ -10532,13 +10546,42 @@ class ArmoryCamService:
                     )
                     valid_b = [b for b in bursts if int(b.get("endMs") or 0) > hard_floor_ms + 4_000]
                     if valid_b:
-                        latest_b = max(valid_b, key=lambda b: int(b["endMs"]))
-                        ext_e = min(win_e, int(latest_b["endMs"]) + 10_000)
-                        ext_s = max(hard_floor_ms, int(latest_b["startMs"]) - 12_000)
-                        if ext_e - ext_s > 120_000:
-                            ext_s = max(hard_floor_ms, ext_e - 120_000)
-                        if ext_e - ext_s >= 10_000:
-                            bounds, method_used, lookback_scan = _scan_window(ext_s, ext_e)
+                        # Prioritize bursts that are not tiny walk-by/flicker while walking newest-first
+                        def _burst_priority(b: dict[str, Any]) -> tuple[int, int]:
+                            dur_b = int(b.get("endMs") or 0) - int(b.get("startMs") or 0)
+                            peak_b = float(b.get("peakEnergy") or b.get("maxEnergy") or 0.0)
+                            substantial = 1 if (dur_b >= 12_000 or peak_b >= max(12.0, cam_cfg.motion_threshold * 4.0)) else 0
+                            return (substantial, int(b.get("endMs") or 0))
+
+                        ordered_b = sorted(valid_b, key=_burst_priority, reverse=True)
+                        cand_windows: list[tuple[int, int]] = []
+                        for b in ordered_b:
+                            ext_e = min(win_e, int(b["endMs"]) + 10_000)
+                            ext_s = max(hard_floor_ms, int(b["startMs"]) - 12_000)
+                            if ext_e - ext_s > 120_000:
+                                ext_s = max(hard_floor_ms, ext_e - 120_000)
+                            if ext_e - ext_s < 10_000:
+                                continue
+                            # Skip windows largely covered (>75%) by an already-queued candidate window
+                            dup = False
+                            for prev_s, prev_e in cand_windows:
+                                ov = max(0, min(ext_e, prev_e) - max(ext_s, prev_s))
+                                if ov >= 0.75 * max(1, ext_e - ext_s):
+                                    dup = True
+                                    break
+                            if not dup:
+                                cand_windows.append((ext_s, ext_e))
+                                if len(cand_windows) >= 3:
+                                    break
+                        for ext_s, ext_e in cand_windows:
+                            if time.perf_counter() - t0 > 40.0:
+                                break
+                            cand_bounds, cand_method, cand_scan = _scan_window(ext_s, ext_e)
+                            if cand_bounds is not None:
+                                bounds, method_used, lookback_scan = cand_bounds, cand_method, cand_scan
+                                break
+                            if cand_scan is not None:
+                                cand_scan.unlink(missing_ok=True)
 
             if bounds is None and trash_key is not None and trash_ent is not None:
                 restored = self._restore_soft_trash(trash_key, int(set_at_ms), ex_name)
@@ -13641,6 +13684,107 @@ class ArmoryCamService:
             "clickerConfig": status,
         }
 
+    def _target_clicker_rev(self) -> str:
+        try:
+            if self._clicker_pins_cfg_path.is_file():
+                txt = self._clicker_pins_cfg_path.read_text(encoding="utf-8", errors="replace")
+                m = re.search(r'FW_REVISION\s*=\s*"([^"]+)"', txt)
+                if m and m.group(1).strip():
+                    return m.group(1).strip()
+        except Exception:
+            pass
+        return "Rev v3.4.6"
+
+    def push_clicker_ota(self, ip: str | None = None) -> dict[str, Any]:
+        """Upload compiled firmware.bin to ArmoryClicker /update endpoint over Wi-Fi."""
+        clean_ip = str(ip or self._safe_clicker_ip() or "192.168.1.34").strip()
+        if not clean_ip.startswith(("192.168.", "127.0.0.1")):
+            return {"ok": False, "error": f"Invalid clicker IP: {clean_ip}"}
+        fw_path = self._clicker_fw_bin_path
+        has_hook = callable(self._push_clicker_ota_fn)
+        if not has_hook and not fw_path.is_file():
+            return {"ok": False, "error": f"Firmware binary not found: {fw_path}"}
+        with self._clicker_lock:
+            if self._clicker_ota_in_flight:
+                return {"ok": False, "error": "OTA already in flight", "inFlight": True}
+            self._clicker_ota_in_flight = True
+            self._clicker_ota_last_try_mono = time.monotonic()
+        target_rev = self._target_clicker_rev()
+        try:
+            pushed = False
+            err_msg = ""
+            if has_hook and self._push_clicker_ota_fn is not None:
+                try:
+                    pushed = bool(self._push_clicker_ota_fn(clean_ip, fw_path))
+                except Exception as exc:
+                    err_msg = str(exc)
+                    pushed = False
+            else:
+                if not self._voice_autostart:
+                    return {"ok": False, "error": "Network OTA disabled in test mode"}
+                fw_bytes = fw_path.read_bytes()
+                boundary = f"----ArmoryOta{uuid.uuid4().hex}"
+                head = (
+                    f"--{boundary}\r\n"
+                    f'Content-Disposition: form-data; name="update"; filename="firmware.bin"\r\n'
+                    f"Content-Type: application/octet-stream\r\n\r\n"
+                ).encode("utf-8")
+                tail = f"\r\n--{boundary}--\r\n".encode("utf-8")
+                body_bytes = head + fw_bytes + tail
+                req = urllib.request.Request(
+                    f"http://{clean_ip}/update",
+                    data=body_bytes,
+                    headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+                    method="POST",
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=30.0) as resp:
+                        raw = resp.read().decode("utf-8", "replace")
+                        status = int(getattr(resp, "status", 0) or 0)
+                        if 200 <= status < 300:
+                            try:
+                                parsed = json.loads(raw)
+                                pushed = bool(parsed.get("ok", True))
+                            except Exception:
+                                pushed = True
+                except Exception as exc:
+                    err_msg = str(exc)
+                    pushed = False
+            if pushed:
+                self.log.info("Pushed ArmoryClicker OTA %s (%s)", target_rev, clean_ip)
+                return {"ok": True, "ip": clean_ip, "targetRev": target_rev}
+            self.log.warning("ArmoryClicker OTA failed (%s -> %s): %s", clean_ip, target_rev, err_msg or "upload failed")
+            return {"ok": False, "ip": clean_ip, "targetRev": target_rev, "error": err_msg or "upload failed"}
+        finally:
+            with self._clicker_lock:
+                self._clicker_ota_in_flight = False
+
+    def _maybe_ota_clicker_async(self, *, ip: str, reported_rev: str) -> bool:
+        """Queue background OTA to targetRev when pod reports an older firmware on boot/heartbeat."""
+        if not self._voice_autostart and not callable(self._push_clicker_ota_fn):
+            return False
+        clean_ip = str(ip or "").strip()
+        if not clean_ip.startswith(("192.168.", "127.0.0.1")):
+            return False
+        clean_rev = str(reported_rev or "").strip()
+        target_rev = self._target_clicker_rev()
+        if not clean_rev or clean_rev == target_rev:
+            return False
+        if not callable(self._push_clicker_ota_fn) and not self._clicker_fw_bin_path.is_file():
+            return False
+        now_m = time.monotonic()
+        with self._clicker_lock:
+            if self._clicker_ota_in_flight:
+                return False
+            if self._clicker_ota_last_try_mono > 0.0 and (now_m - self._clicker_ota_last_try_mono) < 120.0:
+                return False
+        threading.Thread(
+            target=lambda: self.push_clicker_ota(clean_ip),
+            name="armory-clicker-ota",
+            daemon=True,
+        ).start()
+        return True
+
     def clicker_config_status(self) -> dict[str, Any]:
         with self.lock:
             cfg_dict = self.clicker_cfg.to_dict()
@@ -13649,7 +13793,11 @@ class ArmoryCamService:
             last_src = self._clicker_last_source
         with self._clicker_lock:
             st = dict(self._clicker_state)
+            ota_in_flight = bool(self._clicker_ota_in_flight)
         timeout_sec = max(60, int(st.get("timeoutSec") or CLICKER_CONNECT_TIMEOUT_SEC))
+        target_rev = self._target_clicker_rev()
+        pod_rev = str(st.get("rev") or (last_ev.get("rev") if isinstance(last_ev, dict) else "") or "").strip()
+        ota_avail = bool(self._clicker_fw_bin_path.is_file() or callable(self._push_clicker_ota_fn))
         return {
             **cfg_dict,
             "ip": str(st.get("ip") or "192.168.1.34"),
@@ -13662,6 +13810,10 @@ class ArmoryCamService:
             "pressCount": press_cnt,
             "lastEvent": last_ev,
             "espnow": self.espnow_bridge.status_dict(),
+            "targetRev": target_rev,
+            "otaAvailable": ota_avail,
+            "otaNeeded": bool(pod_rev and pod_rev != target_rev),
+            "otaInFlight": ota_in_flight,
         }
 
     def trigger_clicker_sleep_async(self, *, reason: str = "workout_finished") -> bool:
@@ -13783,6 +13935,11 @@ class ArmoryCamService:
             self.record_clicker_battery_sample(evt_name, {**info, "tsMs": seen_ms})
         if sync_ip and sync_payload is not None:
             self._maybe_sync_clicker_config_async(ip=sync_ip, payload=sync_payload, urgent=sync_urgent)
+        if evt_name in ("boot", "heartbeat") and nxt.get("rev"):
+            self._maybe_ota_clicker_async(
+                ip=str(nxt.get("ip") or "192.168.1.34"),
+                reported_rev=str(nxt.get("rev") or ""),
+            )
         self.wallboard.bump_injected_state()
         return True
 
@@ -14281,7 +14438,7 @@ class ArmoryCamService:
             frame_iter=frame_iter,
             source=src,
             max_sec=4.5,
-            silence_stop_sec=0.65,
+            silence_stop_sec=0.80,
             on_stop=on_stop,
         )
 
@@ -14378,7 +14535,7 @@ class ArmoryCamService:
                     mic_url=mic_url,
                     source=src,
                     max_sec=4.5,
-                    silence_stop_sec=0.65,
+                    silence_stop_sec=0.80,
                     lead_delay_ms=0,
                 )
             return self.voice.trigger_manual_wake(source=src, arm_window_ms=4_500)
@@ -29270,6 +29427,14 @@ def create_app(service: ArmoryCamService) -> Flask:
     def api_clicker_sleep() -> Response:
         queued = service.trigger_clicker_sleep_async(reason="manual_api")
         return jsonify({"ok": True, "queued": queued})
+
+    @app.post("/api/clicker/ota")
+    def api_clicker_ota() -> Response:
+        body = request.get_json(silent=True) or {}
+        ip_arg = str(body.get("ip") or "").strip() or None
+        res = service.push_clicker_ota(ip=ip_arg)
+        code = 200 if res.get("ok") else 502
+        return jsonify({**res, "clickerConfig": service.clicker_config_status()}), code
 
     @app.get("/api/voice/status")
     def api_voice_status() -> Response:

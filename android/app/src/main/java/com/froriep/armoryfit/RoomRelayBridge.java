@@ -69,6 +69,10 @@ final class RoomRelayBridge {
 
     private RoomRelayBridge() {}
 
+    static boolean isStreamActive() {
+        return streamEnabled || wallboardActive;
+    }
+
     static void setStream(
             Context c,
             boolean enabled,
