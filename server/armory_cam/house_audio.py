@@ -545,6 +545,8 @@ class DenonAvrClient:
         self._last_audio_info_mono: float = 0.0
         self._last_audio_info: dict[str, str] = {}
         self._audio_info_inflight: bool = False
+        self._live_state_cache: dict[str, Any] | None = None
+        self._live_state_mono: float = 0.0
         self.last_status: dict[str, Any] = {"ok": False, "error": "Not polled yet"}
         self.last_duck_info: dict[str, Any] = {}
         self._night_mode_state: dict[str, Any] = self._load_night_mode_state()
@@ -600,8 +602,9 @@ class DenonAvrClient:
         cmds: Sequence[str],
         *,
         is_query: bool = False,
-        spacing_sec: float = 0.16,
+        spacing_sec: float = 0.09,
         timeout: float = 2.5,
+        follow_up_queries: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         host = self._extract_host(cfg)
         if not host:
@@ -612,47 +615,60 @@ class DenonAvrClient:
             return {"ok": False, "error": "Network disabled", "responses": {}}
         sock: socket.socket | None = None
         responses: dict[str, str] = {}
+        clean_cmds = [str(c).strip() for c in cmds if str(c).strip()]
+        clean_fq = [str(c).strip() for c in (follow_up_queries or []) if str(c).strip()]
+
+        def _drain_pipelined(q_list: Sequence[str]) -> None:
+            if not q_list or sock is None:
+                return
+            for qi, q_str in enumerate(q_list):
+                sock.sendall((q_str + "\r").encode("ascii"))
+                if qi < len(q_list) - 1:
+                    self._sleep(0.025)
+            self._sleep(0.04)
+            sock.settimeout(0.18)
+            chunks: list[str] = []
+            while True:
+                try:
+                    data = sock.recv(4096)
+                    if not data:
+                        break
+                    chunks.append(data.decode("ascii", errors="replace"))
+                    sock.settimeout(0.06)
+                except socket.timeout:
+                    break
+            responses[q_list[0]] = "".join(chunks)
+
         try:
             sock = socket.create_connection((host, 23), timeout=timeout)
-            sock.settimeout(0.05)
+            sock.settimeout(0.03)
             try:
                 while sock.recv(4096):
                     pass
             except socket.timeout:
                 pass
-            for cmd in cmds:
-                c_str = str(cmd).strip()
-                if not c_str:
-                    continue
-                sock.sendall((c_str + "\r").encode("ascii"))
-                if is_query:
-                    self._sleep(0.05)
-                    sock.settimeout(0.18)
-                    chunks: list[str] = []
-                    while True:
-                        try:
-                            data = sock.recv(4096)
-                            if not data:
-                                break
-                            chunks.append(data.decode("ascii", errors="replace"))
-                            sock.settimeout(0.04)
-                        except socket.timeout:
-                            break
-                    responses[c_str] = "".join(chunks)
-                else:
+            if is_query:
+                _drain_pipelined(clean_cmds)
+            else:
+                has_followup = bool(clean_fq)
+                for idx, c_str in enumerate(clean_cmds):
+                    sock.sendall((c_str + "\r").encode("ascii"))
+                    has_more = (idx < len(clean_cmds) - 1) or has_followup
                     up = c_str.upper()
                     if up.startswith("MS"):
-                        wait_s = max(0.38, spacing_sec)
+                        wait_s = max(0.22, spacing_sec) if has_more else 0.06
                     elif up.startswith("PS"):
-                        wait_s = max(0.22, spacing_sec)
+                        wait_s = max(0.10, spacing_sec) if has_more else 0.05
                     else:
-                        wait_s = spacing_sec
+                        wait_s = spacing_sec if has_more else 0.04
                     self._sleep(wait_s)
                     try:
                         while sock.recv(1024):
                             pass
                     except socket.timeout:
                         pass
+                if clean_fq:
+                    _drain_pipelined(clean_fq)
             return {"ok": True, "host": host, "responses": responses}
         except Exception as exc:
             return {"ok": False, "host": host, "error": str(exc), "responses": responses}
@@ -732,6 +748,7 @@ class DenonAvrClient:
                 self._save_night_mode_state()
                 self._last_status_mono = 0.0
                 self._last_audio_info_mono = 0.0
+                self._live_state_mono = 0.0
                 return {
                     "ok": True,
                     "enabled": True,
@@ -764,6 +781,7 @@ class DenonAvrClient:
             self._save_night_mode_state()
             self._last_status_mono = 0.0
             self._last_audio_info_mono = 0.0
+            self._live_state_mono = 0.0
             return {
                 "ok": True,
                 "enabled": False,
@@ -839,7 +857,7 @@ class DenonAvrClient:
 
         return dict(self._last_audio_info)
 
-    def get_live_remote_state(self) -> dict[str, Any]:
+    def get_live_remote_state(self, *, force: bool = False) -> dict[str, Any]:
         """Query live Denon Telnet + HTTP signal metadata for the `/denon` remote control UI."""
         with self._lock:
             cfg = self._get_cfg()
@@ -848,6 +866,9 @@ class DenonAvrClient:
             host = self._extract_host(cfg)
             if not host:
                 return {"ok": False, "error": "Denon host empty"}
+            now_m = time.monotonic()
+            if not force and self._live_state_cache is not None and (now_m - self._live_state_mono) < 1.5:
+                return copy.deepcopy(self._live_state_cache)
             # Note: `MS?` returns surround mode + PSDCO + PSDRC + PSBAS + PSTRE + PSTONE CTRL in one reply.
             q_cmds = [
                 "PW?",
@@ -864,7 +885,7 @@ class DenonAvrClient:
                 return {"ok": False, "error": str(q_res.get("error") or "Denon telnet query failed")}
             parsed = _parse_denon_live_remote_responses(q_res.get("responses") or {})
             sig_info = self._fetch_denon_audio_info(cfg)
-            return {
+            out = {
                 "ok": True,
                 "host": host,
                 **parsed,
@@ -874,6 +895,9 @@ class DenonAvrClient:
                 "soundModeLabel": sig_info.get("soundModeLabel", ""),
                 "nightMode": copy.deepcopy(self._night_mode_state),
             }
+            self._live_state_cache = copy.deepcopy(out)
+            self._live_state_mono = time.monotonic()
+            return out
 
     def send_remote_commands(self, commands: Sequence[str]) -> dict[str, Any]:
         """Validate and send safe Denon Telnet commands (e.g. from `/denon`), returning fresh state."""
@@ -896,27 +920,47 @@ class DenonAvrClient:
             if not host:
                 return {"ok": False, "error": "Denon host empty"}
 
-            s_res = self._telnet_session(cfg, clean_cmds, is_query=False)
-            if not s_res.get("ok"):
-                return {"ok": False, "error": str(s_res.get("error") or "Denon telnet send failed")}
+            self._live_state_mono = 0.0
+            self._last_status_mono = 0.0
+            self._last_audio_info_mono = 0.0
+            q_cmds = ["PW?", "SI?", "MV?", "MU?", "MS?", "PSMODE: ?", "PSCINEMA EQ. ?", "CV?"]
 
-            # Verify/retry any CV* channel trim commands on real hardware
             cv_targets: dict[str, str] = {}
             for c in clean_cmds:
                 m_cv = re.match(r"^(CV(?:FL|FR|C|SL|SR))\s+(\d{2,3})$", c)
                 if m_cv:
                     cv_targets[m_cv.group(1)] = m_cv.group(2)
-            if cv_targets and self._telnet_exec is None:
-                q_cv = self._telnet_session(cfg, ["CV?"], is_query=True)
-                if q_cv.get("ok"):
-                    actual_cv = (_parse_denon_dsp_snapshot(q_cv.get("responses") or {}).get("cv") or {})
+
+            if self._telnet_exec is None:
+                # Single-TCP send + readback avoids Denon close/reopen wait & cuts mode-switch lag >2x
+                s_res = self._telnet_session(cfg, clean_cmds, is_query=False, follow_up_queries=q_cmds)
+                if not s_res.get("ok"):
+                    return {"ok": False, "error": str(s_res.get("error") or "Denon telnet send failed")}
+                if cv_targets:
+                    actual_cv = (_parse_denon_dsp_snapshot(s_res.get("responses") or {}).get("cv") or {})
                     retry_cmds = [f"{ch} {val}" for ch, val in cv_targets.items() if actual_cv.get(ch) != val]
                     if retry_cmds:
-                        self._telnet_session(cfg, retry_cmds, is_query=False, spacing_sec=0.22)
+                        s_res = self._telnet_session(cfg, retry_cmds, is_query=False, spacing_sec=0.14, follow_up_queries=q_cmds)
+                parsed = _parse_denon_live_remote_responses(s_res.get("responses") or {})
+                sig_info = self._fetch_denon_audio_info(cfg)
+                state = {
+                    "ok": True,
+                    "host": host,
+                    **parsed,
+                    "signal": sig_info.get("signal", ""),
+                    "format": sig_info.get("format", ""),
+                    "fs": sig_info.get("fs", ""),
+                    "soundModeLabel": sig_info.get("soundModeLabel", ""),
+                    "nightMode": copy.deepcopy(self._night_mode_state),
+                }
+                self._live_state_cache = copy.deepcopy(state)
+                self._live_state_mono = time.monotonic()
+                return {"ok": True, "commands": clean_cmds, "state": state}
 
-            self._last_status_mono = 0.0
-            self._last_audio_info_mono = 0.0
-            state = self.get_live_remote_state()
+            s_res = self._telnet_session(cfg, clean_cmds, is_query=False)
+            if not s_res.get("ok"):
+                return {"ok": False, "error": str(s_res.get("error") or "Denon telnet send failed")}
+            state = self.get_live_remote_state(force=True)
             return {"ok": True, "commands": clean_cmds, "state": state}
 
     def save_volume_guard(self, saved_db: float) -> None:

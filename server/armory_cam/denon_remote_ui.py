@@ -472,12 +472,16 @@ function renderState(st) {
 }
 
 let pollInFlight = false;
+let cmdGen = 0;
+let cmdInFlight = 0;
+
 async function pollLive() {
-  if (pollInFlight) return;
+  if (pollInFlight || cmdInFlight > 0) return;
   pollInFlight = true;
+  const myGen = cmdGen;
   try {
     const r = await fetch('/api/audio/denon/live', { cache: 'no-store' }).then(x => x.json());
-    renderState(r);
+    if (myGen === cmdGen && cmdInFlight === 0) renderState(r);
   } catch {}
   finally {
     pollInFlight = false;
@@ -486,21 +490,29 @@ async function pollLive() {
 
 async function sendCmds(commands, label) {
   if (label) toast(label);
+  const myGen = ++cmdGen;
+  cmdInFlight++;
   try {
     const r = await fetch('/api/audio/denon/cmd', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ commands }),
     }).then(x => x.json());
-    if (r.ok && r.state) renderState(r.state);
+    if (r.ok && r.state && myGen === cmdGen) renderState(r.state);
     else if (!r.ok) toast('Error: ' + (r.error || 'Failed'));
   } catch {
     toast('Request failed');
+  } finally {
+    cmdInFlight = Math.max(0, cmdInFlight - 1);
   }
 }
 
-async function setNightMode(enabled) {
+async function setNightMode(enabled, opts) {
   toast(enabled ? 'Enabling Night Mode…' : 'Restoring Normal Mode…');
+  const myGen = ++cmdGen;
+  cmdInFlight++;
+  $('qmNight').classList.toggle('active', !!enabled);
+  $('qmNormal').classList.toggle('active', !enabled);
   try {
     const r = await fetch('/api/audio/night-mode', {
       method: 'POST',
@@ -509,9 +521,13 @@ async function setNightMode(enabled) {
     }).then(x => x.json());
     if (r.ok) toast(r.message || (enabled ? 'Night Mode ON' : 'Normal Mode'));
     else toast('Error: ' + (r.error || 'Failed'));
-    await pollLive();
   } catch {
     toast('Request failed');
+  } finally {
+    cmdInFlight = Math.max(0, cmdInFlight - 1);
+  }
+  if (!opts || !opts.skipPoll) {
+    if (myGen === cmdGen) await pollLive();
   }
 }
 
@@ -553,8 +569,11 @@ function resetPendingEdits() {
 onTap($('refreshBtn'), () => { resetPendingEdits(); pollLive(); toast('Refreshed'); });
 onTap($('qmMovie'), async () => {
   resetPendingEdits();
+  $('qmMovie').classList.add('active');
+  $('qmNight').classList.remove('active');
+  $('qmNormal').classList.remove('active');
   if (live && live.nightMode && live.nightMode.enabled) {
-    await setNightMode(false);
+    await setNightMode(false, { skipPoll: true });
   }
   await sendCmds(['MSDOLBY DIGITAL', 'PSMODE:CINEMA', 'PSDCO OFF', 'CVFL 50', 'CVFR 50', 'CVC 50', 'CVSL 50', 'CVSR 50'], 'Movie (Dolby 5.1)');
 });
@@ -565,20 +584,41 @@ onTap($('volDn3'), () => stepVol(-3));
 onTap($('volDn1'), () => stepVol(-1));
 onTap($('volUp1'), () => stepVol(1));
 onTap($('volUp3'), () => stepVol(3));
-onTap($('muteBtn'), () => sendCmds([live && live.muted ? 'MUOFF' : 'MUON'], live && live.muted ? 'Unmuted' : 'Muted'));
+onTap($('muteBtn'), () => {
+  const nextMuted = !(live && live.muted);
+  if (live) live.muted = nextMuted;
+  $('muteBtn').classList.toggle('active', nextMuted);
+  $('muteBtn').textContent = nextMuted ? '🔊 Unmute' : '🔇 Mute';
+  sendCmds([nextMuted ? 'MUON' : 'MUOFF'], nextMuted ? 'Muted' : 'Unmuted');
+});
 
 document.querySelectorAll('[data-cmds]').forEach(btn => {
-  onTap(btn, () => sendCmds(btn.dataset.cmds.split(','), btn.textContent.trim()));
+  onTap(btn, () => {
+    document.querySelectorAll('[data-cmds][data-match]').forEach(b => b.classList.toggle('active', b === btn));
+    $('surrPill').textContent = `Mode: ${btn.textContent.trim()}`;
+    sendCmds(btn.dataset.cmds.split(','), btn.textContent.trim());
+  });
 });
 document.querySelectorAll('[data-dco]').forEach(btn => {
-  onTap(btn, () => sendCmds([`PSDCO ${btn.dataset.dco}`], `D.COMP ${btn.dataset.dco}`));
+  onTap(btn, () => {
+    const val = btn.dataset.dco;
+    document.querySelectorAll('[data-dco]').forEach(b => b.classList.toggle('active', b === btn));
+    $('dcoInfo').textContent = `D.COMP: ${val}`;
+    sendCmds([`PSDCO ${val}`], `D.COMP ${val}`);
+  });
 });
 onTap($('cinemaEqBtn'), () => {
   const next = (live && live.cinemaEq === 'ON') ? 'OFF' : 'ON';
+  if (live) live.cinemaEq = next;
+  $('cinemaEqBtn').textContent = `Cinema EQ: ${next}`;
+  $('cinemaEqBtn').classList.toggle('active', next === 'ON');
   sendCmds([`PSCINEMA EQ.${next}`], `Cinema EQ ${next}`);
 });
 onTap($('toneCtrlBtn'), () => {
   const next = (live && live.toneCtrl === 'ON') ? 'OFF' : 'ON';
+  if (live) live.toneCtrl = next;
+  $('toneCtrlBtn').textContent = `Tone Control: ${next}`;
+  $('toneCtrlBtn').classList.toggle('active', next === 'ON');
   sendCmds([`PSTONE CTRL ${next}`], `Tone Control ${next}`);
 });
 
@@ -600,6 +640,7 @@ wireTwoTap($('standbyBtn'), 'Standby', 'Tap again: Standby', () => {
 document.querySelectorAll('[data-mon]').forEach(btn => {
   onTap(btn, async () => {
     const action = btn.dataset.mon;
+    document.querySelectorAll('[data-mon]').forEach(b => b.classList.toggle('active', b === btn));
     toast('Switching HDMI Out…');
     try {
       const r = await fetch('/api/displays/action', {
@@ -616,7 +657,7 @@ document.querySelectorAll('[data-mon]').forEach(btn => {
 });
 
 pollLive();
-setInterval(() => { if (!document.hidden) pollLive(); }, 5000);
+setInterval(() => { if (!document.hidden) pollLive(); }, 12000);
 </script>
 </body>
 </html>
