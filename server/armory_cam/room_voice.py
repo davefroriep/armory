@@ -2875,10 +2875,15 @@ class RoomVoiceService:
             )
         )
         self._stream_sr: int = 48_000
+        self._stream_dev_index: int = -1
         self._stream_dev_name: str = ""
         self._stream_host_api: str = ""
         self._wasapi_probe_misses: int = 0
         self._host_api_diag_logged: bool = False
+        self._aec_opened_mono: float = 0.0
+        self._aec_last_reopen_mono: float = 0.0
+        self._aec_consec_stalls: int = 0
+        self._aec_stall_window_mono: float = 0.0
         self._local_cmd_pool: concurrent.futures.ThreadPoolExecutor | None = None
         self._detector = UtteranceDetector(
             vad_threshold=self.cfg.vad_threshold,
@@ -5999,6 +6004,7 @@ class RoomVoiceService:
                         stream.start()
                     self._stream = stream
                     self._stream_sr = sr
+                    self._stream_dev_index = int(dev["index"])
                     self._stream_dev_name = dev["name"]
                     self._stream_host_api = dev["hostApi"]
                     if dev["hostApi"] == "Windows WASAPI":
@@ -6071,6 +6077,7 @@ class RoomVoiceService:
                     )
                     astream.start()
                 self._aec_stream = astream
+                self._aec_opened_mono = time.monotonic()
                 self._aec.stream_open = True
                 self._aec.device_name = str(aec_dev["name"])
                 self._aec.host_api = str(aec_dev["hostApi"])
@@ -6104,7 +6111,68 @@ class RoomVoiceService:
                     pass
             self.log.info("Line-In AEC ref closed (%s)", self._aec.device_name or "idle")
         self._aec.stream_open = False
+        self._aec_opened_mono = 0.0
         self._aec.reset()
+
+    def _check_and_recover_aec_stream(self, now_m: float, *, can_reinit_all: bool = True) -> bool:
+        """Detect stalled/inactive Line-In AEC reference stream and reopen in-place (returns True to request full PA reinit)."""
+        if not (self.cfg.aec_enabled and self._allow_hardware_audio and self.cfg.aec_device_match):
+            return False
+        if self._stream is None:
+            return False
+
+        astream = self._aec_stream
+        if astream is None:
+            if (now_m - self._aec_last_reopen_mono) < 15.0:
+                return False
+            self._aec_last_reopen_mono = now_m
+            with self._audio_lock:
+                if self._stream is not None and self._aec_stream is None:
+                    snap = list_audio_devices(force_refresh=False)
+                    self._open_aec_stream_locked(snap, main_dev_index=self._stream_dev_index)
+            with self.lock:
+                self._bump_status_locked()
+            return False
+
+        try:
+            aec_active = bool(astream.active)
+        except Exception:
+            aec_active = False
+        aec_stale = self._aec.is_ref_stale(now_m, opened_mono=self._aec_opened_mono)
+
+        if aec_active and not aec_stale:
+            if self._aec_consec_stalls > 0 and self._aec_opened_mono > 0.0 and (now_m - self._aec_opened_mono) >= 30.0:
+                self._aec_consec_stalls = 0
+            return False
+
+        if (now_m - self._aec_last_reopen_mono) < 5.0:
+            return False
+
+        self._aec_last_reopen_mono = now_m
+        self._aec.ref_stall_reopens += 1
+        if (now_m - self._aec_stall_window_mono) > 90.0:
+            self._aec_consec_stalls = 0
+            self._aec_stall_window_mono = now_m
+        self._aec_consec_stalls += 1
+        age = self._aec.ref_age_sec(now_m)
+        self.log.warning(
+            "Line-In AEC ref stalled/inactive (active=%s, age=%.2fs, streak=%d) -> reopening",
+            aec_active,
+            age if age is not None else -1.0,
+            self._aec_consec_stalls,
+        )
+
+        if self._aec_consec_stalls >= 3 and can_reinit_all:
+            self._aec_consec_stalls = 0
+            return True
+
+        with self._audio_lock:
+            if self._stream is not None:
+                snap = list_audio_devices(force_refresh=False)
+                self._open_aec_stream_locked(snap, main_dev_index=self._stream_dev_index)
+        with self.lock:
+            self._bump_status_locked()
+        return False
 
     def _close_stream(self) -> None:
         with self._audio_lock:
@@ -6122,6 +6190,7 @@ class RoomVoiceService:
                     except Exception:
                         pass
                 self.log.info("Room mic closed (%s)", self._stream_dev_name or "idle")
+            self._stream_dev_index = -1
             self._stream_dev_name = ""
             self._stream_host_api = ""
         self._detector.reset()
@@ -6192,17 +6261,25 @@ class RoomVoiceService:
                         self._close_stream()
                         self._stop_event.wait(1.0)
                         continue
-                    # If on WDM-KS fallback (RDP) and idle, probe WASAPI with exponential backoff (stop after 3 misses)
                     probe_now_ms = int(time.time() * 1000)
-                    if (
-                        self._stream_host_api == "Windows WDM-KS"
-                        and self._wasapi_probe_misses < len(probe_intervals)
-                        and not self._detector._in_speech
+                    voice_idle = (
+                        not self._detector._in_speech
                         and probe_now_ms >= self.armed_until_ms
                         and not self._oww_awaiting_cmd
                         and probe_now_ms >= self._oww_in_flight_until_ms
                         and not self._wake_duck_held
-                        and time.monotonic() >= max(self._mute_until_mono, self._remote_mic_mute_until_mono)
+                        and now_m >= max(self._mute_until_mono, self._remote_mic_mute_until_mono)
+                    )
+                    if self._check_and_recover_aec_stream(now_m, can_reinit_all=voice_idle):
+                        pending_force_reinit = True
+                        self._close_stream()
+                        self._stop_event.wait(0.5)
+                        continue
+                    # If on WDM-KS fallback (RDP) and idle, probe WASAPI with exponential backoff (stop after 3 misses)
+                    if (
+                        self._stream_host_api == "Windows WDM-KS"
+                        and self._wasapi_probe_misses < len(probe_intervals)
+                        and voice_idle
                     ):
                         interval = probe_intervals[self._wasapi_probe_misses]
                         if (time.monotonic() - last_wasapi_probe) >= interval:

@@ -12487,6 +12487,88 @@ class ArmoryCamTests(unittest.TestCase):
         st = proc.status_dict()
         self.assertGreater(st["erleDb"], 3.0)
 
+    def test_aec_line_in_callback_stall_watchdog_and_recovery(self) -> None:
+        import aec_linein as aec
+
+        # 1. LineInAecProcessor freshness tracking + stale auto-bypass + status_dict telemetry
+        proc = aec.LineInAecProcessor(enabled=True, ref_stale_sec=3.0)
+        ref_blk = np.ones(4096, dtype=np.float32) * 0.05
+        mic_blk = (0.04 * np.sin(2.0 * np.pi * 440.0 * np.arange(512) / 16000.0)).astype(np.float32)
+        proc.push_ref_samples(ref_blk, now_mono=100.0)
+        self.assertFalse(proc.is_ref_stale(101.0))
+        self.assertTrue(proc.is_ref_stale(103.5))
+        self.assertAlmostEqual(proc.ref_age_sec(102.0) or 0.0, 2.0, delta=1e-6)
+
+        proc.reset()
+        proc.push_ref_samples(ref_blk)
+        _lin, _cln, act_live = proc.process_mic_frame(mic_blk)
+        self.assertTrue(act_live)
+
+        with proc._ring_lock:
+            proc._last_ref_mono = time.monotonic() - 5.0
+        lin_s, cln_s, act_stale = proc.process_mic_frame(mic_blk)
+        self.assertFalse(act_stale)
+        np.testing.assert_allclose(lin_s, mic_blk, atol=1e-6)
+        np.testing.assert_allclose(cln_s, mic_blk, atol=1e-6)
+        st = proc.status_dict()
+        self.assertTrue(st["refStale"])
+        self.assertFalse(st["active"])
+        self.assertEqual(st["lineInDb"], -99.0)
+        self.assertGreaterEqual(st["refAgeSec"], 3.0)
+
+        # 2. RoomVoiceService._check_and_recover_aec_stream() reopens in-place, escalates on 3rd stall
+        class _DummySpotter:
+            ready = True
+            threshold = 0.46
+            latest_score = 0.0
+            def push_samples(self, _x, now_mono=0.0):
+                return False, 0.0
+            def reset(self):
+                pass
+
+        class _FakeStream:
+            active = True
+
+        aec_live = aec.LineInAecProcessor(enabled=True, ref_stale_sec=3.0)
+        cfg = rv.RoomVoiceConfig(enabled=True, aec_enabled=True, aec_device_match="Line In", speaker_readback=False)
+        svc = rv.RoomVoiceService(
+            config=cfg,
+            allow_hardware_audio=True,
+            wake_spotter=_DummySpotter(),
+            aec_processor=aec_live,
+        )
+        main_stream = _FakeStream()
+        aec_stream = _FakeStream()
+        svc._stream = main_stream  # type: ignore[assignment]
+        svc._stream_dev_index = 11
+        svc._aec_stream = aec_stream  # type: ignore[assignment]
+        svc._aec_opened_mono = 100.0
+        aec_live.push_ref_samples(ref_blk, now_mono=100.0)
+
+        reopen_calls: list[int] = []
+        def _fake_open_aec(_snap, *, main_dev_index: int) -> None:
+            reopen_calls.append(main_dev_index)
+            svc._aec_opened_mono = 100.0 + len(reopen_calls) * 6.0
+            aec_live.push_ref_samples(ref_blk, now_mono=100.0)
+
+        with mock.patch.object(rv, "list_audio_devices", return_value={"inputs": [], "outputs": []}), \
+             mock.patch.object(svc, "_open_aec_stream_locked", side_effect=_fake_open_aec):
+            # Stall #1 -> reopen in-place without closing main_stream
+            self.assertFalse(svc._check_and_recover_aec_stream(105.0, can_reinit_all=True))
+            self.assertEqual(len(reopen_calls), 1)
+            self.assertIs(svc._stream, main_stream)
+            self.assertEqual(aec_live.ref_stall_reopens, 1)
+
+            # Stall #2 -> reopen in-place
+            self.assertFalse(svc._check_and_recover_aec_stream(111.0, can_reinit_all=True))
+            self.assertEqual(len(reopen_calls), 2)
+            self.assertEqual(aec_live.ref_stall_reopens, 2)
+
+            # Stall #3 within 90s -> escalates to full PortAudio reinit (returns True)
+            self.assertTrue(svc._check_and_recover_aec_stream(117.0, can_reinit_all=True))
+            self.assertEqual(aec_live.ref_stall_reopens, 3)
+            self.assertEqual(svc._aec_consec_stalls, 0)
+
     def test_motion_fallback_clamps_trailing_movement_and_records_missed_autoclip_audit(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="ac_missed_audit_"))
         svc: ac.ArmoryCamService | None = None

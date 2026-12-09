@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import math
 import threading
+import time
 from typing import Any
 
 import numpy as np
@@ -93,6 +94,7 @@ class LineInAecProcessor:
         res_g_min: float = 0.20,
         active_ref_rms_threshold: float = 0.00025,  # ~ -72 dBFS
         idle_hold_sec: float = 1.5,
+        ref_stale_sec: float = 3.0,
     ) -> None:
         self.enabled = bool(enabled)
         self._precursor = max(32, min(384, int(precursor_margin_samples)))
@@ -108,6 +110,7 @@ class LineInAecProcessor:
         self._res_g_min = float(res_g_min)
         self._ref_rms_thr = float(active_ref_rms_threshold)
         self._idle_hold_blocks = max(10, int(round(float(idle_hold_sec) * SAMPLE_RATE_16K / BLOCK_SAMPLES)))
+        self._ref_stale_sec = max(0.5, float(ref_stale_sec))
 
         self._ring_lock = threading.Lock()
         self._proc_lock = threading.Lock()
@@ -118,6 +121,7 @@ class LineInAecProcessor:
         self.device_name: str = ""
         self.host_api: str = ""
         self.last_error: str | None = None
+        self.ref_stall_reopens: int = 0
 
         self.reset()
 
@@ -127,6 +131,7 @@ class LineInAecProcessor:
             self._ref_ring = np.zeros(RING_SIZE, dtype=np.float32)
             self._ref_written: int = 0
             self._latest_ref_rms: float = 0.0
+            self._last_ref_mono: float = 0.0
         with self._proc_lock:
             self._ref_cursor: float = -1.0
             self._gap_ema: float = self._target_lag
@@ -191,13 +196,14 @@ class LineInAecProcessor:
         self._low_erle_blocks = 0
         self._div_blocks = 0
 
-    def push_ref_samples(self, ref_16k: np.ndarray) -> None:
+    def push_ref_samples(self, ref_16k: np.ndarray, *, now_mono: float | None = None) -> None:
         """Append 16 kHz mono float32 Line-In samples into the lock-free-style ring buffer."""
         arr = np.asarray(ref_16k, dtype=np.float32).reshape(-1)
         n = int(arr.size)
         if n == 0:
             return
         rms = float(np.sqrt(np.mean(arr * arr)))
+        ts_m = float(time.monotonic() if now_mono is None else now_mono)
         with self._ring_lock:
             w_start = self._ref_written % RING_SIZE
             if n >= RING_SIZE:
@@ -210,6 +216,25 @@ class LineInAecProcessor:
                 self._ref_ring[: n - first] = arr[first:]
             self._ref_written += n
             self._latest_ref_rms = 0.65 * self._latest_ref_rms + 0.35 * rms
+            self._last_ref_mono = ts_m
+
+    def ref_age_sec(self, now_mono: float | None = None) -> float | None:
+        """Return seconds since the last Line-In reference callback, or ``None`` if none arrived."""
+        now = float(time.monotonic() if now_mono is None else now_mono)
+        with self._ring_lock:
+            if self._ref_written <= 0 or self._last_ref_mono <= 0.0:
+                return None
+            return max(0.0, now - self._last_ref_mono)
+
+    def is_ref_stale(self, now_mono: float | None = None, *, opened_mono: float = 0.0) -> bool:
+        """Return ``True`` when the Line-In reference callback has stalled past ``_ref_stale_sec``."""
+        now = float(time.monotonic() if now_mono is None else now_mono)
+        with self._ring_lock:
+            if self._ref_written > 0 and self._last_ref_mono > 0.0:
+                return (now - self._last_ref_mono) >= self._ref_stale_sec
+            if self._ref_written == 0 and opened_mono > 0.0:
+                return (now - opened_mono) >= self._ref_stale_sec
+            return False
 
     def _read_ring_slice_locked(self, start_pos: float, n: int) -> np.ndarray:
         """Read ``n`` linearly interpolated samples starting at absolute position ``start_pos``."""
@@ -226,9 +251,12 @@ class LineInAecProcessor:
         with self._ring_lock:
             written = self._ref_written
             ref_rms = self._latest_ref_rms
-            if written < int(self._target_lag) + n + 512:
+            last_ref_mono = self._last_ref_mono
+            if (last_ref_mono > 0.0 and (time.monotonic() - last_ref_mono) >= self._ref_stale_sec) or (
+                written < int(self._target_lag) + n + 512
+            ):
                 zeros = np.zeros(n, dtype=np.float32)
-                return zeros, zeros, ref_rms, False
+                return zeros, zeros, 0.0, False
 
             if self._ref_cursor < 0.0:
                 self._ref_cursor = float(written - self._target_lag - n)
@@ -490,18 +518,25 @@ class LineInAecProcessor:
         with self._ring_lock:
             ref_rms = self._latest_ref_rms
             ref_written = self._ref_written
+            last_ref_mono = self._last_ref_mono
+        ref_age = round(max(0.0, time.monotonic() - last_ref_mono), 2) if (ref_written > 0 and last_ref_mono > 0.0) else None
+        ref_stale = bool(ref_age is not None and ref_age >= self._ref_stale_sec)
         return {
             "enabled": bool(self.enabled),
             "streamOpen": bool(self.stream_open),
             "device": self.device_name,
             "hostApi": self.host_api,
-            "active": bool(self._active),
+            "active": bool(self._active and not ref_stale),
             "locked": bool(self._lag_locked),
-            "lineInDb": round(_dbfs(ref_rms), 1) if ref_written > 0 else -99.0,
-            "erleDb": round(float(self._erle_db), 1) if self._active else 0.0,
+            "lineInDb": -99.0 if (ref_written <= 0 or ref_stale) else round(_dbfs(ref_rms), 1),
+            "erleDb": round(float(self._erle_db), 1) if (self._active and not ref_stale) else 0.0,
             "lagMs": round(float(self._measured_lag_ms), 1),
             "driftPpm": round(float(self._drift_ppm_est), 1),
             "frames": int(self._frames_processed),
             "recoveryResets": int(self._recovery_resets),
+            "refAgeSec": ref_age,
+            "refWritten": int(ref_written),
+            "refStale": ref_stale,
+            "refStallReopens": int(self.ref_stall_reopens),
             "error": self.last_error,
         }
