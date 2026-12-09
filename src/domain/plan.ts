@@ -3,7 +3,7 @@ import type { ExerciseRx } from '../lifts/types';
 
 export type StripModality = Equipment | 'ruck';
 
-export const STRIP_MODALITY_ORDER: readonly StripModality[] = ['strength', 'airbike', 'spin', 'treadmill', 'ruck'];
+export const STRIP_MODALITY_ORDER: readonly StripModality[] = ['strength', 'ruck', 'treadmill', 'airbike', 'spin'];
 
 export function stripModalityRank(m: StripModality): number {
   const idx = STRIP_MODALITY_ORDER.indexOf(m);

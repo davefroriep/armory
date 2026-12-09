@@ -1,4 +1,4 @@
-# ArmoryClicker — Master Engineering & Audio Reference (`Rev v3.4.5` / `CAD v3.13`)
+# ArmoryClicker — Master Engineering & Audio Reference (`Rev v3.4.6` / `CAD v3.13`)
 
 Authoritative, permanent reference for **ArmoryClicker** — Dave Froriep's chest-strap Wi-Fi button & push-to-talk lavalier microphone pod (`hardware/armory_strap_button/`) and its OptiPlex capture/ASR pipeline (`server/armory_cam/`).
 
@@ -18,8 +18,8 @@ Authoritative, permanent reference for **ArmoryClicker** — Dave Froriep's ches
 | **Device / mDNS** | `ArmoryClicker` / `armoryclicker.local` | Defined in `include/pins_config.h` |
 | **Static IPv4** | `192.168.1.34` (GW/DNS `192.168.1.1`, `/24`) | Matches Verizon CR1000A permanent lease; auto-falls back to DHCP at `2.5 s` |
 | **OptiPlex Endpoints** | `http://192.168.1.152:8766/api/clicker/trigger`<br>`http://192.168.1.152:8766/api/clicker/telemetry` | Active heartbeat every `300 s` (`TELEMETRY_HEARTBEAT_MS`); does not reset idle sleep timer |
-| **Firmware Revision** | **`Rev v3.4.5`** | Source: `hardware/armory_strap_button/PlatformIO/` |
-| **Mechanical CAD** | **`v3.13`** (`armoryclicker_v313_base.step` + `armoryclicker_v313_lid.step`) | `48.80 × 38.60 × 10.70 mm` pod (`69.20 mm` watch-lug span), `A2` `-Y` 45° corner snorkel |
+| **Firmware Revision** | **`Rev v3.4.6`** | Source: `hardware/armory_strap_button/PlatformIO/` |
+| **Mechanical CAD** | **`v3.13`** (`armoryclicker_v313_base.step` + `armoryclicker_v313_lid_d2_down_out.step` / `armoryclicker_v313_lid_single.step`) | `48.80 × 38.60 × 10.70 mm` pod (`66.90 mm` flush strap-wing span), `-Y` USB-C Clamshell Spine, `MK1` `45°` corner snorkel + optional `D2` `28.5°` outboard cancel tunnel (`40.0 mm` baseline) |
 
 ---
 

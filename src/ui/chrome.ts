@@ -201,12 +201,26 @@ export function weekStripCard(cells: WeekDayCell[], selectedYmd?: string | null,
     let mid = '';
     if (c.kind === 'rest') {
       mid = '<span class="wk-rest">REST</span>';
-    } else if (icos.length >= 3) {
-      const shown = icos.length <= 4 ? icos : icos.slice(0, 3);
-      const more = icos.length > 4 ? `<i class="wk-ico wk-more">+${icos.length - 3}</i>` : '';
-      mid = `<span class="wk-icos grid">${shown.map((eq) => `<i class="wk-ico ${eq}">${ICON[eq]}</i>`).join('')}${more}</span>`;
     } else {
-      mid = `<span class="wk-icos${icos.length > 1 ? ' two' : ''}">${icos.map((eq) => `<i class="wk-ico ${eq}">${ICON[eq]}</i>`).join('')}</span>`;
+      const hasStrength = icos.includes('strength');
+      const endurance = icos.filter((eq) => eq !== 'strength');
+      const l1 = hasStrength
+        ? `<span class="wk-lane wk-l1"><i class="wk-ico strength">${ICON.strength}</i></span>`
+        : '<span class="wk-lane wk-l1 empty"></span>';
+      let l2 = '<span class="wk-lane wk-l2 empty"></span>';
+      if (endurance.length === 1) {
+        const eq = endurance[0];
+        l2 = `<span class="wk-lane wk-l2"><i class="wk-ico ${eq}">${ICON[eq]}</i></span>`;
+      } else if (endurance.length === 2) {
+        l2 = `<span class="wk-lane wk-l2 pair">${endurance.map((eq) => `<i class="wk-ico ${eq}">${ICON[eq]}</i>`).join('')}</span>`;
+      } else if (endurance.length === 3) {
+        l2 = `<span class="wk-lane wk-l2 trio">${endurance.map((eq) => `<i class="wk-ico ${eq}">${ICON[eq]}</i>`).join('')}</span>`;
+      } else if (endurance.length >= 4) {
+        const shown = endurance.slice(0, 2);
+        const more = `<i class="wk-ico wk-more">+${endurance.length - 2}</i>`;
+        l2 = `<span class="wk-lane wk-l2 trio">${shown.map((eq) => `<i class="wk-ico ${eq}">${ICON[eq]}</i>`).join('')}${more}</span>`;
+      }
+      mid = `<span class="wk-lanes">${l1}${l2}</span>`;
     }
     return `<button class="wk-d ${c.kind}${c.isToday ? ' today' : ''}${sel ? ' sel' : ''}" type="button" data-wk-ymd="${c.ymd}" aria-pressed="${sel}" aria-label="${DOW[c.dow]} ${dayNum}">
       ${chk}

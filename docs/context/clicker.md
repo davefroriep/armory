@@ -1,7 +1,7 @@
 # ArmoryClicker — Subsystem Truth Card
 
 ## Active Reality
-- **Pod:** `ArmoryClicker` (`Rev v3.4.6`, CAD `v3.13`/`v3.13F`, `192.168.1.34` / `armoryclicker.local`), Seeed XIAO ESP32-C6, `LP502030` `250 mAh` LiPo (`A0/GPIO0` `2×220 kΩ`), `SW1` (`D1/GPIO1`), `INMP441` I2S mic (`D2=SCK`, `D3=WS`, `D4=SD`, `D5/GPIO23=mic VDD power gate`).
+- **Pod:** `ArmoryClicker` (`Rev v3.4.6`, CAD `v3.13` `-Y` USB-C Spine: Base + `D2` Down & Out Dual-Mic + Single-Mic Lids, `192.168.1.34` / `armoryclicker.local`), Seeed XIAO ESP32-C6, `LP502030` `250 mAh` LiPo (`A0/GPIO0` `2×220 kΩ`), `SW1` (`D1/GPIO1`), `INMP441` I2S mic (`D2=SCK`, `D3=WS`, `D4=SD`, `D5/GPIO23=mic VDD power gate`).
 - **Modes & Sync:** 3-mode stack in `hardware/armory_strap_button/PlatformIO/` (Wi-Fi `:8766/api/clicker/trigger`, Pure ESP-NOW PTT via `hardware/armory_espnow_rx/`, Always-Hot Mic); two-way NVS config sync + auto-OTA on `boot`/`heartbeat` when pod `rev != FW_REVISION` from OptiPlex `#clicker` (`long_press_ms=300`, `multi_tap_ms=280`, `sleep_min=30`).
 - **Voice Flow:** `180 ms` pre-warm → `300 ms` hold → async Denon duck + chime + 3-attempt HTTP pull → `16 kHz` 24-bit I2S → Silero VAD (`0.25s` transient guard, `0.80s` silence stop, `-42 dB` music gate) + `faster-whisper small.en` CUDA → ElevenLabs Brian `v4`.
 - **Deep Refs:** `docs/ARMORY_CLICKER_MASTER_REFERENCE.md` and `hardware/armory_strap_button/armory_strap_button_spec.md`.

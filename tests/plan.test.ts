@@ -402,7 +402,10 @@ describe('local rolling schedule & queue reconciliation', () => {
       stepIndices: [4],
     };
     const stripHtml = weekStripCard([day3, day4, day5], '2026-11-19', '2026-11-19');
-    expect(stripHtml).toContain('class="wk-icos grid"');
+    expect(stripHtml).toContain('class="wk-lanes"');
+    expect(stripHtml).toContain('class="wk-lane wk-l1"');
+    expect(stripHtml).toContain('class="wk-lane wk-l2 pair"');
+    expect(stripHtml).toContain('class="wk-lane wk-l2 trio"');
     expect(stripHtml).toContain('wk-ico ruck');
     expect(stripHtml).toContain('>+2</i>');
 
@@ -575,9 +578,9 @@ describe('local rolling schedule & queue reconciliation', () => {
     expect(resAdvanced.nextState.consumedIds).toContain('i218853528');
   });
 
-  it('orders calendar strip modalities canonically with strength first across past, today, upcoming, and weekStripCard', () => {
+  it('orders calendar strip modalities canonically with strength first, ruck second, and cardio bottom across past, today, upcoming, and weekStripCard', () => {
     expect(sortStripModalities(['ruck', 'treadmill', 'airbike', 'strength', 'spin'])).toEqual([
-      'strength', 'airbike', 'spin', 'treadmill', 'ruck',
+      'strength', 'ruck', 'treadmill', 'airbike', 'spin',
     ]);
 
     const today = '2026-12-09'; // Wed: Step 17 (AirBike Z5) + carry-over Strength extra
@@ -585,6 +588,7 @@ describe('local rolling schedule & queue reconciliation', () => {
     const extras: ExtraWorkout[] = [
       { id: 'u2-finish', name: 'Upper 2 (Finish)', date: today, equipment: 'strength', seconds: 1800, description: 'Carry-over' },
       { id: 'u1-extra', name: 'Upper 1 Extra', date: '2026-12-12', equipment: 'strength', seconds: 1800, description: 'Upcoming extra' },
+      { id: 'sat-ruck', name: 'Ruck', date: '2026-12-12', equipment: 'strength', programId: 'ruck', seconds: 1800, description: 'Ruck' },
     ];
     const logged = new Map<string, { equipment: StripModality; name: string }[]>([
       ['2026-12-08', [{ equipment: 'treadmill', name: 'Run' }, { equipment: 'strength', name: 'Upper 2' }]],
@@ -598,7 +602,7 @@ describe('local rolling schedule & queue reconciliation', () => {
     });
     expect(cells.find((c) => c.ymd === '2026-12-08')?.equipments).toEqual(['strength', 'treadmill']);
     expect(cells.find((c) => c.ymd === '2026-12-09')?.equipments).toEqual(['strength', 'airbike']);
-    expect(cells.find((c) => c.ymd === '2026-12-12')?.equipments).toEqual(['strength', 'treadmill']);
+    expect(cells.find((c) => c.ymd === '2026-12-12')?.equipments).toEqual(['strength', 'ruck', 'treadmill']);
 
     const unsortedHtml = weekStripCard([{
       ymd: today,
@@ -610,5 +614,31 @@ describe('local rolling schedule & queue reconciliation', () => {
       stepIndices: [17],
     }], today, today);
     expect(unsortedHtml.indexOf('wk-ico strength')).toBeLessThan(unsortedHtml.indexOf('wk-ico airbike'));
+
+    // Ruck + AirBike day keeps Lane 1 blank and puts Ruck left of AirBike in Lane 2 pair
+    const ruckCardioHtml = weekStripCard([{
+      ymd: '2026-12-12',
+      dow: 6,
+      isToday: false,
+      isPast: false,
+      kind: 'upcoming',
+      equipments: ['airbike', 'ruck'],
+      stepIndices: [],
+    }], today, today);
+    expect(ruckCardioHtml).toContain('class="wk-lane wk-l1 empty"');
+    expect(ruckCardioHtml).toContain('class="wk-lane wk-l2 pair"');
+    expect(ruckCardioHtml.indexOf('wk-ico ruck')).toBeLessThan(ruckCardioHtml.indexOf('wk-ico airbike'));
+
+    // Cardio-only day keeps Lane 1 empty and places treadmill in Lane 2
+    const cardioOnlyHtml = weekStripCard([{
+      ymd: '2026-12-12',
+      dow: 6,
+      isToday: false,
+      isPast: false,
+      kind: 'upcoming',
+      equipments: ['treadmill'],
+      stepIndices: [],
+    }], today, today);
+    expect(cardioOnlyHtml).toContain('<span class="wk-lane wk-l1 empty"></span><span class="wk-lane wk-l2"><i class="wk-ico treadmill">');
   });
 });

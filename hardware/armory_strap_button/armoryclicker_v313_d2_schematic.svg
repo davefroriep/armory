@@ -1340,18 +1340,17 @@
 <circle cx="2120" cy="1000" r="1.0" fill="#CBD5E1" />
 <circle cx="2120" cy="1040" r="1.0" fill="#CBD5E1" />
 </g>
-<text x="64.0" y="74.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="18.5" font-weight="800" fill="#0F172A">ARMORYCLICKER v3.13 / v3.13F (D2 DOWN &amp; OUT DUAL-MIC) — FULL ELECTRICAL SCHEMATIC</text>
-<text x="64.0" y="96.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#475569">Verified against pins_config.h &amp; main.cpp (FW Rev v3.4.5)  •  Seeed XIAO ESP32-C6 + Dual INMP441 Stereo I2S + LP502030 LiPo + SW1 Wake</text>
+<text x="64.0" y="74.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="18.5" font-weight="800" fill="#0F172A">ARMORYCLICKER v3.13 (D2 DOWN &amp; OUT DUAL-MIC) — FULL ELECTRICAL SCHEMATIC</text>
+<text x="64.0" y="96.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#475569">Verified against pins_config.h &amp; main.cpp (FW Rev v3.4.6)  •  Seeed XIAO ESP32-C6 + Dual INMP441 Stereo I2S + LP502030 LiPo + SW1 Wake</text>
 <rect x="56.0" y="110.0" width="1188.0" height="942.0" rx="8.0" fill="#FAFBFD" stroke="#E2E8F0" stroke-width="1.20" />
 <text x="72.0" y="132.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="12.0" font-weight="800" fill="#334155">BASE CAVITY  (XIAO ESP32-C6 • LP502030 LiPo • 2×220kΩ Divider • SW1 Tactile)</text>
 <rect x="1332.0" y="110.0" width="810.0" height="942.0" rx="8.0" fill="#FAFBFD" stroke="#E2E8F0" stroke-width="1.20" />
 <text x="1348.0" y="132.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="12.0" font-weight="800" fill="#334155">LID CAVITY — D2 DOWN &amp; OUT (40.0 mm Baseline • 360° Cups • Z = 6.75 mm Rim Dress)</text>
 <rect x="1252.0" y="742.0" width="72.0" height="232.0" rx="8.0" fill="#EFF6FF" stroke="#0284C7" stroke-width="1.80" stroke-dasharray="6 4" />
-<text x="1288.0" y="728.0" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11.0" font-weight="800" fill="#0369A1">SPINE</text>
-<text x="1288.0" y="992.0" text-anchor="middle" font-family="Consolas, 'Cascadia Mono', monospace" font-size="10.0" font-weight="700" fill="#0369A1">-Y: 37–42 mm</text>
-<text x="1288.0" y="1007.0" text-anchor="middle" font-family="Consolas, 'Cascadia Mono', monospace" font-size="10.0" font-weight="700" fill="#0369A1">+Y: 46–52 mm</text>
+<text x="1288.0" y="728.0" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="11.0" font-weight="800" fill="#0369A1">-Y SPINE</text>
+<text x="1288.0" y="992.0" text-anchor="middle" font-family="Consolas, 'Cascadia Mono', monospace" font-size="10.0" font-weight="700" fill="#0369A1">37–42 mm</text>
 <line x1="1288.0" y1="110.0" x2="1288.0" y2="712.0" stroke="#94A3B8" stroke-width="1.40" stroke-linecap="round" stroke-dasharray="7 6" />
-<line x1="1288.0" y1="1016.0" x2="1288.0" y2="1052.0" stroke="#94A3B8" stroke-width="1.40" stroke-linecap="round" stroke-dasharray="7 6" />
+<line x1="1288.0" y1="1002.0" x2="1288.0" y2="1052.0" stroke="#94A3B8" stroke-width="1.40" stroke-linecap="round" stroke-dasharray="7 6" />
 <rect x="742.0" y="304.0" width="286.0" height="412.0" rx="4.0" fill="#FFFFC2" stroke="#840000" stroke-width="2.60" />
 <text x="742.0" y="292.0" text-anchor="start" font-family="Consolas, 'Cascadia Mono', monospace" font-size="16.0" font-weight="800" fill="#006464">U1</text>
 <text x="1028.0" y="292.0" text-anchor="end" font-family="Consolas, 'Cascadia Mono', monospace" font-size="14.0" font-weight="700" fill="#006464">XIAO_ESP32-C6</text>
@@ -1522,14 +1521,14 @@
 <circle cx="1216.0" cy="918.0" r="4.8" fill="#111827" stroke="#FFFFFF" stroke-width="1.10" />
 <rect x="775.5" y="748.0" width="309.1" height="20.0" rx="10.0" fill="#DC2626" stroke="#FFFFFF" stroke-width="1.50" />
 <text x="930.0" y="762.0" text-anchor="middle" font-family="Consolas, 'Cascadia Mono', monospace" font-size="10.6" font-weight="700" fill="#FFFFFF">MIC_VDD_SW (D5/GPIO23 • 40mA • 0µA Sleep)</text>
-<rect x="793.2" y="788.0" width="273.6" height="20.0" rx="10.0" fill="#D97706" stroke="#FFFFFF" stroke-width="1.50" />
-<text x="930.0" y="802.0" text-anchor="middle" font-family="Consolas, 'Cascadia Mono', monospace" font-size="10.6" font-weight="700" fill="#FFFFFF">I2S_SD (D4/GPIO22 • Amber • 37/46mm)</text>
-<rect x="793.2" y="828.0" width="273.6" height="20.0" rx="10.0" fill="#16A34A" stroke="#FFFFFF" stroke-width="1.50" />
-<text x="930.0" y="842.0" text-anchor="middle" font-family="Consolas, 'Cascadia Mono', monospace" font-size="10.6" font-weight="700" fill="#FFFFFF">I2S_WS (D3/GPIO21 • Green • 38/48mm)</text>
-<rect x="789.6" y="868.0" width="280.7" height="20.0" rx="10.0" fill="#7C3AED" stroke="#FFFFFF" stroke-width="1.50" />
-<text x="930.0" y="882.0" text-anchor="middle" font-family="Consolas, 'Cascadia Mono', monospace" font-size="10.6" font-weight="700" fill="#FFFFFF">I2S_SCK (D2/GPIO2 • Violet • 38/48mm)</text>
-<rect x="811.0" y="908.0" width="238.1" height="20.0" rx="10.0" fill="#111827" stroke="#FFFFFF" stroke-width="1.50" />
-<text x="930.0" y="922.0" text-anchor="middle" font-family="Consolas, 'Cascadia Mono', monospace" font-size="10.6" font-weight="700" fill="#FFFFFF">MIC_GND (GND • Black • 42/52mm)</text>
+<rect x="800.3" y="788.0" width="259.4" height="20.0" rx="10.0" fill="#D97706" stroke="#FFFFFF" stroke-width="1.50" />
+<text x="930.0" y="802.0" text-anchor="middle" font-family="Consolas, 'Cascadia Mono', monospace" font-size="10.6" font-weight="700" fill="#FFFFFF">I2S_SD (D4/GPIO22 • Amber • 37 mm)</text>
+<rect x="800.3" y="828.0" width="259.4" height="20.0" rx="10.0" fill="#16A34A" stroke="#FFFFFF" stroke-width="1.50" />
+<text x="930.0" y="842.0" text-anchor="middle" font-family="Consolas, 'Cascadia Mono', monospace" font-size="10.6" font-weight="700" fill="#FFFFFF">I2S_WS (D3/GPIO21 • Green • 38 mm)</text>
+<rect x="796.8" y="868.0" width="266.5" height="20.0" rx="10.0" fill="#7C3AED" stroke="#FFFFFF" stroke-width="1.50" />
+<text x="930.0" y="882.0" text-anchor="middle" font-family="Consolas, 'Cascadia Mono', monospace" font-size="10.6" font-weight="700" fill="#FFFFFF">I2S_SCK (D2/GPIO2 • Violet • 38 mm)</text>
+<rect x="818.0" y="908.0" width="223.9" height="20.0" rx="10.0" fill="#111827" stroke="#FFFFFF" stroke-width="1.50" />
+<text x="930.0" y="922.0" text-anchor="middle" font-family="Consolas, 'Cascadia Mono', monospace" font-size="10.6" font-weight="700" fill="#FFFFFF">MIC_GND (GND • Black • 42 mm)</text>
 <circle cx="1288.0" cy="758.0" r="5.2" fill="#DC2626" stroke="#FFFFFF" stroke-width="1.50" />
 <circle cx="1288.0" cy="798.0" r="5.2" fill="#D97706" stroke="#FFFFFF" stroke-width="1.50" />
 <circle cx="1288.0" cy="838.0" r="5.2" fill="#16A34A" stroke="#FFFFFF" stroke-width="1.50" />
@@ -1636,7 +1635,7 @@
 <text x="204.0" y="1138.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="800" fill="#1E293B">From (U1 / BT1)</text>
 <text x="402.0" y="1138.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="800" fill="#1E293B">To (MK1 / MK2 / SW1)</text>
 <text x="640.0" y="1138.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="800" fill="#1E293B">Color</text>
-<text x="758.0" y="1138.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="800" fill="#1E293B">-Y / +Y Cut</text>
+<text x="758.0" y="1138.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.2" font-weight="800" fill="#1E293B">Cut Length</text>
 <circle cx="89.0" cy="1162.0" r="4.5" fill="#DC2626" stroke="none" stroke-width="1.50" />
 <text x="100.0" y="1166.0" text-anchor="start" font-family="Consolas, 'Cascadia Mono', monospace" font-size="11.5" font-weight="700" fill="#0F172A">VBAT</text>
 <text x="204.0" y="1166.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.0" font-weight="600" fill="#334155">BT1 (+ Red PCM)</text>
@@ -1675,33 +1674,33 @@
 <text x="204.0" y="1313.5" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.0" font-weight="600" fill="#334155">U1 (D5 / GPIO23)</text>
 <text x="402.0" y="1313.5" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.0" font-weight="600" fill="#334155">MK1 (VDD) + MK2 (VDD+L/R)</text>
 <text x="640.0" y="1313.5" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.0" font-weight="600" fill="#334155">Red</text>
-<text x="758.0" y="1313.5" text-anchor="start" font-family="Consolas, 'Cascadia Mono', monospace" font-size="11.2" font-weight="700" fill="#0F172A">40 / 50 mm</text>
+<text x="758.0" y="1313.5" text-anchor="start" font-family="Consolas, 'Cascadia Mono', monospace" font-size="11.2" font-weight="700" fill="#0F172A">40 mm</text>
 <circle cx="89.0" cy="1339.0" r="4.5" fill="#111827" stroke="none" stroke-width="1.50" />
 <text x="100.0" y="1343.0" text-anchor="start" font-family="Consolas, 'Cascadia Mono', monospace" font-size="11.5" font-weight="700" fill="#0F172A">MIC_GND</text>
 <text x="204.0" y="1343.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.0" font-weight="600" fill="#334155">U1 (GND)</text>
 <text x="402.0" y="1343.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.0" font-weight="600" fill="#334155">MK1 (GND+L/R) + MK2 (GND)</text>
 <text x="640.0" y="1343.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.0" font-weight="600" fill="#334155">Black</text>
-<text x="758.0" y="1343.0" text-anchor="start" font-family="Consolas, 'Cascadia Mono', monospace" font-size="11.2" font-weight="700" fill="#0F172A">42 / 52 mm</text>
+<text x="758.0" y="1343.0" text-anchor="start" font-family="Consolas, 'Cascadia Mono', monospace" font-size="11.2" font-weight="700" fill="#0F172A">42 mm</text>
 <rect x="74.0" y="1354.5" width="902.0" height="26.0" rx="3.0" fill="#F1F5F9" stroke="none" stroke-width="1.50" />
 <circle cx="89.0" cy="1368.5" r="4.5" fill="#7C3AED" stroke="none" stroke-width="1.50" />
 <text x="100.0" y="1372.5" text-anchor="start" font-family="Consolas, 'Cascadia Mono', monospace" font-size="11.5" font-weight="700" fill="#0F172A">I2S_SCK</text>
 <text x="204.0" y="1372.5" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.0" font-weight="600" fill="#334155">U1 (D2 / GPIO2)</text>
 <text x="402.0" y="1372.5" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.0" font-weight="600" fill="#334155">MK1 (SCK) + MK2 (SCK)</text>
 <text x="640.0" y="1372.5" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.0" font-weight="600" fill="#334155">Violet</text>
-<text x="758.0" y="1372.5" text-anchor="start" font-family="Consolas, 'Cascadia Mono', monospace" font-size="11.2" font-weight="700" fill="#0F172A">38 / 48 mm</text>
+<text x="758.0" y="1372.5" text-anchor="start" font-family="Consolas, 'Cascadia Mono', monospace" font-size="11.2" font-weight="700" fill="#0F172A">38 mm</text>
 <circle cx="89.0" cy="1398.0" r="4.5" fill="#16A34A" stroke="none" stroke-width="1.50" />
 <text x="100.0" y="1402.0" text-anchor="start" font-family="Consolas, 'Cascadia Mono', monospace" font-size="11.5" font-weight="700" fill="#0F172A">I2S_WS</text>
 <text x="204.0" y="1402.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.0" font-weight="600" fill="#334155">U1 (D3 / GPIO21)</text>
 <text x="402.0" y="1402.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.0" font-weight="600" fill="#334155">MK1 (WS)  + MK2 (WS)</text>
 <text x="640.0" y="1402.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.0" font-weight="600" fill="#334155">Green</text>
-<text x="758.0" y="1402.0" text-anchor="start" font-family="Consolas, 'Cascadia Mono', monospace" font-size="11.2" font-weight="700" fill="#0F172A">38 / 48 mm</text>
+<text x="758.0" y="1402.0" text-anchor="start" font-family="Consolas, 'Cascadia Mono', monospace" font-size="11.2" font-weight="700" fill="#0F172A">38 mm</text>
 <rect x="74.0" y="1413.5" width="902.0" height="26.0" rx="3.0" fill="#F1F5F9" stroke="none" stroke-width="1.50" />
 <circle cx="89.0" cy="1427.5" r="4.5" fill="#D97706" stroke="none" stroke-width="1.50" />
 <text x="100.0" y="1431.5" text-anchor="start" font-family="Consolas, 'Cascadia Mono', monospace" font-size="11.5" font-weight="700" fill="#0F172A">I2S_SD</text>
 <text x="204.0" y="1431.5" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.0" font-weight="600" fill="#334155">U1 (D4 / GPIO22)</text>
 <text x="402.0" y="1431.5" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.0" font-weight="600" fill="#334155">MK1 (SD)  + MK2 (SD)</text>
 <text x="640.0" y="1431.5" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.0" font-weight="600" fill="#334155">Amber</text>
-<text x="758.0" y="1431.5" text-anchor="start" font-family="Consolas, 'Cascadia Mono', monospace" font-size="11.2" font-weight="700" fill="#0F172A">37 / 46 mm</text>
+<text x="758.0" y="1431.5" text-anchor="start" font-family="Consolas, 'Cascadia Mono', monospace" font-size="11.2" font-weight="700" fill="#0F172A">37 mm</text>
 <circle cx="89.0" cy="1457.0" r="4.5" fill="#0284C7" stroke="none" stroke-width="1.50" />
 <text x="100.0" y="1461.0" text-anchor="start" font-family="Consolas, 'Cascadia Mono', monospace" font-size="11.5" font-weight="700" fill="#0F172A">MK1↔MK2</text>
 <text x="204.0" y="1461.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="11.0" font-weight="600" fill="#334155">MK1 (All 5 Pads)</text>
@@ -1740,10 +1739,10 @@
 <text x="1569.0" y="1130.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="16.5" font-weight="800" fill="#0F172A">Armory Fit — ArmoryClicker Chest-Strap Pod</text>
 <text x="1569.0" y="1166.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="10.0" font-weight="700" fill="#64748B">TITLE</text>
 <text x="1569.0" y="1194.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="15.5" font-weight="800" fill="#0F172A">D2 Down &amp; Out Dual-Mic Full Electrical Schematic</text>
-<text x="1569.0" y="1236.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="10.0" font-weight="700" fill="#64748B">MECHANICAL / CAD VARIANTS</text>
-<text x="1569.0" y="1264.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="13.0" font-weight="700" fill="#1E293B">v3.13 (-Y USB Spine) &amp; v3.13F (+Y SW1-Window Spine) • D2 Lid</text>
+<text x="1569.0" y="1236.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="10.0" font-weight="700" fill="#64748B">MECHANICAL / CAD VARIANT</text>
+<text x="1569.0" y="1264.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="13.0" font-weight="700" fill="#1E293B">v3.13 (-Y USB-C Spine) • D2 Lid &amp; Single-Mic Lid</text>
 <text x="1569.0" y="1310.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="10.0" font-weight="700" fill="#64748B">FIRMWARE</text>
-<text x="1569.0" y="1340.0" text-anchor="start" font-family="Consolas, 'Cascadia Mono', monospace" font-size="13.5" font-weight="800" fill="#0F172A">Rev v3.4.5 (Wi-Fi + ESP-NOW)</text>
+<text x="1569.0" y="1340.0" text-anchor="start" font-family="Consolas, 'Cascadia Mono', monospace" font-size="13.5" font-weight="800" fill="#0F172A">Rev v3.4.6 (Wi-Fi + ESP-NOW)</text>
 <text x="1861.0" y="1310.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="10.0" font-weight="700" fill="#64748B">HARDWARE REV</text>
 <text x="1861.0" y="1340.0" text-anchor="start" font-family="Consolas, 'Cascadia Mono', monospace" font-size="13.5" font-weight="800" fill="#0F172A">HW v3.13-D2</text>
 <text x="1569.0" y="1384.0" text-anchor="start" font-family="Segoe UI, Arial, sans-serif" font-size="10.0" font-weight="700" fill="#64748B">AUTHOR / OWNER</text>

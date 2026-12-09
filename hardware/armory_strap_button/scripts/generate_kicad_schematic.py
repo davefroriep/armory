@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate a KiCad Eeschema-grade full electrical schematic for ArmoryClicker v3.13 / v3.13F (D2 Dual-Mic).
+"""Generate a KiCad Eeschema-grade full electrical schematic for ArmoryClicker v3.13 (D2 Dual-Mic).
 
 Outputs:
   1. hardware/armory_strap_button/armoryclicker_v313_d2_schematic.svg
@@ -346,7 +346,7 @@ def build_svg() -> str:
     svg.text(
         64,
         74,
-        "ARMORYCLICKER v3.13 / v3.13F (D2 DOWN & OUT DUAL-MIC) — FULL ELECTRICAL SCHEMATIC",
+        "ARMORYCLICKER v3.13 (D2 DOWN & OUT DUAL-MIC) — FULL ELECTRICAL SCHEMATIC",
         size=18.5,
         weight="800",
         fill="#0F172A",
@@ -355,7 +355,7 @@ def build_svg() -> str:
     svg.text(
         64,
         96,
-        "Verified against pins_config.h & main.cpp (FW Rev v3.4.5)  •  Seeed XIAO ESP32-C6 + Dual INMP441 Stereo I2S + LP502030 LiPo + SW1 Wake",
+        "Verified against pins_config.h & main.cpp (FW Rev v3.4.6)  •  Seeed XIAO ESP32-C6 + Dual INMP441 Stereo I2S + LP502030 LiPo + SW1 Wake",
         size=12.5,
         weight="600",
         fill="#475569",
@@ -371,11 +371,10 @@ def build_svg() -> str:
 
     # Clamshell Spine Dashed Separator
     svg.rect(1252, 742, 72, 232, fill="#EFF6FF", stroke="#0284C7", sw=1.8, rx=8.0, dash="6 4")
-    svg.text(1288, 728, "SPINE", size=11.0, weight="800", fill="#0369A1", anchor="middle", family="Segoe UI, Arial, sans-serif")
-    svg.text(1288, 992, "-Y: 37–42 mm", size=10.0, weight="700", fill="#0369A1", anchor="middle")
-    svg.text(1288, 1007, "+Y: 46–52 mm", size=10.0, weight="700", fill="#0369A1", anchor="middle")
+    svg.text(1288, 728, "-Y SPINE", size=11.0, weight="800", fill="#0369A1", anchor="middle", family="Segoe UI, Arial, sans-serif")
+    svg.text(1288, 992, "37–42 mm", size=10.0, weight="700", fill="#0369A1", anchor="middle")
     svg.line(1288, 110, 1288, 712, stroke="#94A3B8", sw=1.4, dash="7 6")
-    svg.line(1288, 1016, 1288, 1052, stroke="#94A3B8", sw=1.4, dash="7 6")
+    svg.line(1288, 1002, 1288, 1052, stroke="#94A3B8", sw=1.4, dash="7 6")
 
     # -----------------------------------------------------------------------
     # COMPONENT 1: U1 — Seeed Studio XIAO ESP32-C6 (Center of Base Cavity)
@@ -579,10 +578,10 @@ def build_svg() -> str:
 
     # Wire color/net badges along horizontal runs under U1 (around x=940) and in Spine
     svg.wire_spec_pill(930.0, y_pwr, "MIC_VDD_SW (D5/GPIO23 • 40mA • 0µA Sleep)", "#DC2626")
-    svg.wire_spec_pill(930.0, y_sd,  "I2S_SD (D4/GPIO22 • Amber • 37/46mm)", "#D97706")
-    svg.wire_spec_pill(930.0, y_ws,  "I2S_WS (D3/GPIO21 • Green • 38/48mm)", "#16A34A")
-    svg.wire_spec_pill(930.0, y_sck, "I2S_SCK (D2/GPIO2 • Violet • 38/48mm)", "#7C3AED")
-    svg.wire_spec_pill(930.0, y_gnd, "MIC_GND (GND • Black • 42/52mm)", "#111827")
+    svg.wire_spec_pill(930.0, y_sd,  "I2S_SD (D4/GPIO22 • Amber • 37 mm)", "#D97706")
+    svg.wire_spec_pill(930.0, y_ws,  "I2S_WS (D3/GPIO21 • Green • 38 mm)", "#16A34A")
+    svg.wire_spec_pill(930.0, y_sck, "I2S_SCK (D2/GPIO2 • Violet • 38 mm)", "#7C3AED")
+    svg.wire_spec_pill(930.0, y_gnd, "MIC_GND (GND • Black • 42 mm)", "#111827")
 
     # Spine terminal dots inside SPINE dock box (x=1288)
     for yy, col in [(y_pwr, "#DC2626"), (y_sd, "#D97706"), (y_ws, "#16A34A"), (y_sck, "#7C3AED"), (y_gnd, "#111827")]:
@@ -691,7 +690,7 @@ def build_svg() -> str:
     svg.rect(60, 1082, 930, 416, fill="#FAFBFD", stroke="#CBD5E1", sw=1.5, rx=6.0)
     svg.text(78, 1108, "1. COMPLETE NETLIST & 30 AWG FEP CUT LENGTHS (+5 mm Trim)", size=13.0, weight="800", fill="#0F172A", family="Segoe UI, Arial, sans-serif")
     svg.rect(74, 1120, 902, 26, fill="#E2E8F0", rx=4.0)
-    hdrs = [(84, "Net"), (204, "From (U1 / BT1)"), (402, "To (MK1 / MK2 / SW1)"), (640, "Color"), (758, "-Y / +Y Cut")]
+    hdrs = [(84, "Net"), (204, "From (U1 / BT1)"), (402, "To (MK1 / MK2 / SW1)"), (640, "Color"), (758, "Cut Length")]
     for hx, ht in hdrs:
         svg.text(hx, 1138, ht, size=11.2, weight="800", fill="#1E293B", family="Segoe UI, Arial, sans-serif")
 
@@ -701,11 +700,11 @@ def build_svg() -> str:
         ("BATT_ADC",   "R1/R2 Midpoint",    "U1 (D0 / GPIO0)",            "Any",    "Tucked <6mm",   "#0284C7"),
         ("BTN1_N",     "U1 (D1 / GPIO1)",   "SW1 (Pin 1–2)",              "Blue",   "40 mm",         "#2563EB"),
         ("GND_SW",     "U1 (GND)",          "SW1 (Pin 3–4)",              "Slate",  "38 mm",         "#475569"),
-        ("MIC_VDD_SW", "U1 (D5 / GPIO23)",  "MK1 (VDD) + MK2 (VDD+L/R)",  "Red",    "40 / 50 mm",    "#DC2626"),
-        ("MIC_GND",    "U1 (GND)",          "MK1 (GND+L/R) + MK2 (GND)",  "Black",  "42 / 52 mm",    "#111827"),
-        ("I2S_SCK",    "U1 (D2 / GPIO2)",   "MK1 (SCK) + MK2 (SCK)",      "Violet", "38 / 48 mm",    "#7C3AED"),
-        ("I2S_WS",     "U1 (D3 / GPIO21)",  "MK1 (WS)  + MK2 (WS)",       "Green",  "38 / 48 mm",    "#16A34A"),
-        ("I2S_SD",     "U1 (D4 / GPIO22)",  "MK1 (SD)  + MK2 (SD)",       "Amber",  "37 / 46 mm",    "#D97706"),
+        ("MIC_VDD_SW", "U1 (D5 / GPIO23)",  "MK1 (VDD) + MK2 (VDD+L/R)",  "Red",    "40 mm",         "#DC2626"),
+        ("MIC_GND",    "U1 (GND)",          "MK1 (GND+L/R) + MK2 (GND)",  "Black",  "42 mm",         "#111827"),
+        ("I2S_SCK",    "U1 (D2 / GPIO2)",   "MK1 (SCK) + MK2 (SCK)",      "Violet", "38 mm",         "#7C3AED"),
+        ("I2S_WS",     "U1 (D3 / GPIO21)",  "MK1 (WS)  + MK2 (WS)",       "Green",  "38 mm",         "#16A34A"),
+        ("I2S_SD",     "U1 (D4 / GPIO22)",  "MK1 (SD)  + MK2 (SD)",       "Amber",  "37 mm",         "#D97706"),
         ("MK1↔MK2",    "MK1 (All 5 Pads)",  "MK2 (All 5 Pads)",           "Match",  "25 mm × 5",     "#0284C7"),
     ]
     for i, (nname, frm, to, col, cut, dot) in enumerate(net_rows):
@@ -762,11 +761,11 @@ def build_svg() -> str:
     svg.text(tb_x + 14, tb_y + 84, "TITLE", size=10.0, weight="700", fill="#64748B", family="Segoe UI, Arial, sans-serif")
     svg.text(tb_x + 14, tb_y + 112, "D2 Down & Out Dual-Mic Full Electrical Schematic", size=15.5, weight="800", fill="#0F172A", family="Segoe UI, Arial, sans-serif")
 
-    svg.text(tb_x + 14, tb_y + 154, "MECHANICAL / CAD VARIANTS", size=10.0, weight="700", fill="#64748B", family="Segoe UI, Arial, sans-serif")
-    svg.text(tb_x + 14, tb_y + 182, "v3.13 (-Y USB Spine) & v3.13F (+Y SW1-Window Spine) • D2 Lid", size=13.0, weight="700", fill="#1E293B", family="Segoe UI, Arial, sans-serif")
+    svg.text(tb_x + 14, tb_y + 154, "MECHANICAL / CAD VARIANT", size=10.0, weight="700", fill="#64748B", family="Segoe UI, Arial, sans-serif")
+    svg.text(tb_x + 14, tb_y + 182, "v3.13 (-Y USB-C Spine) • D2 Lid & Single-Mic Lid", size=13.0, weight="700", fill="#1E293B", family="Segoe UI, Arial, sans-serif")
 
     svg.text(tb_x + 14, tb_y + 228, "FIRMWARE", size=10.0, weight="700", fill="#64748B", family="Segoe UI, Arial, sans-serif")
-    svg.text(tb_x + 14, tb_y + 258, "Rev v3.4.5 (Wi-Fi + ESP-NOW)", size=13.5, weight="800", fill="#0F172A")
+    svg.text(tb_x + 14, tb_y + 258, "Rev v3.4.6 (Wi-Fi + ESP-NOW)", size=13.5, weight="800", fill="#0F172A")
     svg.text(tb_x + 306, tb_y + 228, "HARDWARE REV", size=10.0, weight="700", fill="#64748B", family="Segoe UI, Arial, sans-serif")
     svg.text(tb_x + 306, tb_y + 258, "HW v3.13-D2", size=13.5, weight="800", fill="#0F172A")
 
@@ -1076,8 +1075,8 @@ def build_kicad_sch() -> str:
     items.append(label("MIC_VDD_SW", mk2_cx + 17.78, mk2_cy, "mk2_lr_vdd"))
 
     # Schematic Text Notes
-    items.append(note_txt("30 AWG FEP Cuts: v3.13 (-Y USB spine) 37-42 mm | v3.13F (+Y SW1 spine) 46-52 mm | MK1<->MK2 septum 25 mm x5", 35.56, 218.44, "cuts"))
-    items.append(note_txt("FW Rev v3.4.5: D5 (GPIO23) powers MK1/MK2 (~24 uA deep sleep vs ~1.6 mA leak on 3V3). VDDSDIO stays AUTO.", 35.56, 226.06, "sleep"))
+    items.append(note_txt("30 AWG FEP Cuts: v3.13 (-Y USB spine) 37-42 mm | MK1<->MK2 septum 25 mm x5", 35.56, 218.44, "cuts"))
+    items.append(note_txt("FW Rev v3.4.6: D5 (GPIO23) powers MK1/MK2 (~24 uA deep sleep vs ~1.6 mA leak on 3V3). VDDSDIO stays AUTO.", 35.56, 226.06, "sleep"))
     items.append(note_txt("D2 Down & Out Lid: MK1 (-Y 45 deg mouth snorkel, L/R->GND) <-> MK2 (+Y 28.5 deg cancel tunnel, L/R->VDD) = 40.0 mm baseline", 35.56, 233.68, "d2"))
 
     body = "\n".join(items)
@@ -1089,9 +1088,9 @@ def build_kicad_sch() -> str:
         f'  (uuid "{uid("root")}")\n'
         f'  (paper "A3")\n'
         f'  (title_block\n'
-        f'    (title "ArmoryClicker v3.13 / v3.13F (D2 Dual-Mic) Full Electrical Schematic")\n'
-        f'    (date "2026-12-05")\n'
-        f'    (rev "HW v3.13-D2 / FW v3.4.5")\n'
+        f'    (title "ArmoryClicker v3.13 (D2 Dual-Mic) Full Electrical Schematic")\n'
+        f'    (date "2026-12-09")\n'
+        f'    (rev "HW v3.13-D2 / FW v3.4.6")\n'
         f'    (company "Dave Froriep - Armory Fit")\n'
         f'    (comment 1 "Seeed XIAO ESP32-C6 + Dual INMP441 Stereo I2S + LP502030 LiPo + SW1")\n'
         f'    (comment 2 "D5 (GPIO23) Switched Mic Power | 30 AWG Stranded FEP Clamshell Ribbon")\n'
@@ -1111,7 +1110,7 @@ def build_html_viewer(svg_text: str) -> str:
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>ArmoryClicker v3.13 / v3.13F (D2) — KiCad Schematic Inspector</title>
+<title>ArmoryClicker v3.13 (D2) — KiCad Schematic Inspector</title>
 <style>
   * {{ box-sizing: border-box; }}
   html, body {{ margin: 0; height: 100%; background: #0f172a; color: #e2e8f0; font-family: Segoe UI, system-ui, sans-serif; overflow: hidden; }}
@@ -1133,7 +1132,7 @@ def build_html_viewer(svg_text: str) -> str:
 </head>
 <body>
 <header>
-  <div><strong>ArmoryClicker v3.13 / v3.13F (D2 Dual-Mic)</strong> &mdash; Full KiCad-Grade Schematic (FW Rev v3.4.5)</div>
+  <div><strong>ArmoryClicker v3.13 (D2 Dual-Mic)</strong> &mdash; Full KiCad-Grade Schematic (FW Rev v3.4.6)</div>
   <div class="btns">
     <span id="zoomLbl">100%</span>
     <button onclick="zoomBy(1.25)">Zoom +</button>
