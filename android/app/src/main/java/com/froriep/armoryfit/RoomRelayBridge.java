@@ -171,7 +171,7 @@ final class RoomRelayBridge {
     static void httpJson(String rawUrl, String method, String bodyJson, int timeoutMs, HttpCallback cb) {
         final String urlStr = rawUrl != null ? rawUrl.trim() : "";
         final String m = (method != null && !method.trim().isEmpty()) ? method.trim().toUpperCase() : "GET";
-        final int effTimeout = Math.max(500, Math.min(60_000, timeoutMs > 0 ? timeoutMs : 5_000));
+        final int effTimeout = Math.max(500, Math.min(240_000, timeoutMs > 0 ? timeoutMs : 5_000));
         if (urlStr.isEmpty()) {
             if (cb != null) cb.onResult(false, 0, "", "Empty URL");
             return;
@@ -315,7 +315,8 @@ final class RoomRelayBridge {
 
             try {
                 Thread.sleep(backoffMs);
-                backoffMs = Math.min(15_000L, Math.round(backoffMs * 1.8));
+                long maxBackoff = (wallboardActive || WorkoutForegroundService.running) ? 3_000L : 15_000L;
+                backoffMs = Math.min(maxBackoff, Math.round(backoffMs * 1.8));
             } catch (InterruptedException ie) {
                 if (wakeFromSleep && isGenActive(myGen)) {
                     wakeFromSleep = false;

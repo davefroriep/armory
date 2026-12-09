@@ -1657,6 +1657,16 @@ def find_pending_past_days(raw_backup_root: Path, today_str: str | None = None) 
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    if os.name == "nt":
+        try:
+            import ctypes as _ct
+            _k32 = _ct.windll.kernel32
+            _k32.GetCurrentProcess.restype = _ct.c_void_p
+            _k32.SetPriorityClass.argtypes = [_ct.c_void_p, _ct.c_uint32]
+            _k32.SetPriorityClass.restype = _ct.c_int
+            _k32.SetPriorityClass(_k32.GetCurrentProcess(), 0x00004000)
+        except Exception:
+            pass
     parser = argparse.ArgumentParser(description="ArmoryCam 1 AM motion + YOLO compactor")
     parser.add_argument("--date", default="all-past", help="'today', 'yesterday', 'all-past', or YYYY-MM-DD")
     parser.add_argument("--root", default="", help="ArmoryCam root (default: S:\\ArmoryCam or ARMORY_CAM_ROOT)")

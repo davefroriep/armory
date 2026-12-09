@@ -826,10 +826,44 @@ def extract_wallboard_html_from_ts(ts_path: Path) -> str | None:
         return None
 
 
+_WIN_PRIORITY_CLASSES: dict[str, int] = {
+    "high": 0x00000080,
+    "above_normal": 0x00008000,
+    "normal": 0x00000020,
+    "below_normal": 0x00004000,
+    "idle": 0x00000040,
+}
+
+
 def _subprocess_no_window_kwargs() -> dict[str, Any]:
     if os.name == "nt":
         return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
     return {}
+
+
+def _subprocess_priority_kwargs(level: str = "normal") -> dict[str, Any]:
+    if os.name == "nt":
+        no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        prio = _WIN_PRIORITY_CLASSES.get(str(level or "").strip().lower(), 0x00000020)
+        return {"creationflags": no_win | prio}
+    return {}
+
+
+def _set_current_process_priority(level: str) -> bool:
+    if os.name != "nt":
+        return False
+    flag = _WIN_PRIORITY_CLASSES.get(str(level or "").strip().lower())
+    if not flag:
+        return False
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.GetCurrentProcess.restype = ctypes.c_void_p
+        k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        k32.SetPriorityClass.restype = ctypes.c_int
+        hproc = k32.GetCurrentProcess()
+        return bool(k32.SetPriorityClass(hproc, flag))
+    except Exception:
+        return False
 
 
 _WIN_JOB_LOCK = threading.Lock()
@@ -2012,8 +2046,10 @@ def deflicker_rolling_led_mp4(
             "stdout": subprocess.DEVNULL,
             "stderr": subprocess.PIPE,
         }
-        if low_priority and os.name == "nt":
-            popen_kwargs["creationflags"] = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000)
+        if low_priority:
+            popen_kwargs.update(_subprocess_priority_kwargs("below_normal"))
+        else:
+            popen_kwargs.update(_subprocess_no_window_kwargs())
         proc = subprocess.Popen(cmd, **popen_kwargs)
         assert proc.stdin is not None and proc.stderr is not None
 
@@ -3731,9 +3767,7 @@ class WakeWordTrainerManager:
         rc = 1
         err_msg: str | None = None
         try:
-            popen_kwargs: dict[str, Any] = {}
-            if os.name == "nt":
-                popen_kwargs["creationflags"] = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000)
+            popen_kwargs = _subprocess_priority_kwargs("below_normal")
             proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
@@ -5278,7 +5312,7 @@ class ArmoryCamService:
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
-                    **_subprocess_no_window_kwargs(),
+                    **_subprocess_priority_kwargs("above_normal"),
                 )
                 _assign_child_to_job(proc)
                 with self.lock:
@@ -5385,7 +5419,7 @@ class ArmoryCamService:
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
-                    **_subprocess_no_window_kwargs(),
+                    **_subprocess_priority_kwargs("above_normal"),
                 )
                 _assign_child_to_job(proc)
                 with self.lock:
@@ -8722,7 +8756,7 @@ class ArmoryCamService:
                 capture_output=True,
                 text=True,
                 timeout=max(20, int(dur_sec * 0.5) + 15),
-                **_subprocess_no_window_kwargs(),
+                **_subprocess_priority_kwargs("above_normal"),
             )
             return res.returncode == 0 and out_path.is_file() and out_path.stat().st_size > 1000
         except Exception:
@@ -9230,7 +9264,6 @@ class ArmoryCamService:
                     pass
 
             # Always strip Wyze pinhole camera mic audio (-an); only mux PowerConf audio when explicitly requested
-            enc_preset = "ultrafast" if fast_defish else "superfast"
             cmd = [
                 self.ffmpeg,
                 "-y",
@@ -9251,8 +9284,7 @@ class ArmoryCamService:
                 "-c:v",
                 "libx264",
                 "-preset",
-                enc_preset,
-                *(["-threads", "4"] if fast_defish else []),
+                "superfast",
                 "-g",
                 "15",
                 "-keyint_min",
@@ -9272,11 +9304,19 @@ class ArmoryCamService:
             ]
             try:
                 fg_sem = getattr(self, "_fg_encode_sem", None)
+                enc_kw = {
+                    "capture_output": True,
+                    "text": True,
+                    "encoding": "utf-8",
+                    "errors": "replace",
+                    "timeout": enc_timeout,
+                    **_subprocess_priority_kwargs("above_normal"),
+                }
                 if fg_sem is not None:
                     with fg_sem:
-                        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=enc_timeout)
+                        res = subprocess.run(cmd, **enc_kw)
                 else:
-                    res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=enc_timeout)
+                    res = subprocess.run(cmd, **enc_kw)
             except subprocess.TimeoutExpired:
                 self.log.warning("FFmpeg clip encode timed out after %ss", enc_timeout)
                 tmp_vid.unlink(missing_ok=True)
@@ -9535,7 +9575,7 @@ class ArmoryCamService:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                **_subprocess_no_window_kwargs(),
+                **_subprocess_priority_kwargs("above_normal"),
             )
             _assign_child_to_job(proc)
         except Exception:
@@ -31586,6 +31626,8 @@ def run_server(root_dir: Path | None = None, port_override: int | None = None) -
         force=True,
     )
     logging.getLogger("werkzeug").setLevel(logging.WARNING)
+    if _set_current_process_priority("high"):
+        logging.info("Process priority set to HIGH_PRIORITY_CLASS")
 
     def _log_sys_exc(exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
         if issubclass(exc_type, KeyboardInterrupt):

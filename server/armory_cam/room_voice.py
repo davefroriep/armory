@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 from collections import Counter, OrderedDict, deque
 import concurrent.futures
+from collections import deque
 import ctypes
 from dataclasses import dataclass
 import hashlib
@@ -2758,6 +2759,64 @@ def _vad_cut_remote_pcm(
     }
 
 
+class _UtterancePriorityQueue:
+    """Thread-safe 2-tier utterance queue: real wakes (`not from_rescue`) jump ahead of & purge `tier2_rescue` backlog."""
+
+    def __init__(self, maxsize: int = 6) -> None:
+        self.maxsize = max(1, int(maxsize))
+        self._hi: deque[Any] = deque()
+        self._lo: deque[Any] = deque()
+        self._cond = threading.Condition()
+
+    @staticmethod
+    def _is_rescue(item: Any) -> bool:
+        return bool(isinstance(item, tuple) and len(item) >= 3 and item[2])
+
+    def put_nowait(self, item: Any) -> None:
+        is_rescue = self._is_rescue(item)
+        with self._cond:
+            if not is_rescue:
+                self._lo.clear()
+                if len(self._hi) >= self.maxsize:
+                    self._hi.popleft()
+                self._hi.append(item)
+            else:
+                if len(self._hi) + len(self._lo) >= self.maxsize:
+                    if self._lo:
+                        self._lo.popleft()
+                    else:
+                        return
+                self._lo.append(item)
+            self._cond.notify()
+
+    def get(self, block: bool = True, timeout: float | None = None) -> Any:
+        deadline = (time.monotonic() + float(timeout)) if (block and timeout is not None) else None
+        with self._cond:
+            while not self._hi and not self._lo:
+                if not block:
+                    raise queue.Empty
+                if deadline is not None:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0.0:
+                        raise queue.Empty
+                    self._cond.wait(timeout=rem)
+                else:
+                    self._cond.wait()
+            if self._hi:
+                return self._hi.popleft()
+            return self._lo.popleft()
+
+    def get_nowait(self) -> Any:
+        return self.get(block=False)
+
+    def qsize(self) -> int:
+        with self._cond:
+            return len(self._hi) + len(self._lo)
+
+    def empty(self) -> bool:
+        return self.qsize() == 0
+
+
 class RoomVoiceService:
     """Manages PowerConf S330 audio capture, Whisper ASR, SSE broadcast, and speaker feedback."""
 
@@ -2800,7 +2859,7 @@ class RoomVoiceService:
         self._pending_ack_timer: threading.Timer | None = None
         self._last_no_ack_alert_mono: float = 0.0
         self._last_idle_no_workout_warn_mono: float = 0.0
-        self._ack_timeout_sec: float = 3.2
+        self._ack_timeout_sec: float = 4.5
         self._pending_remote_cmds: dict[str, dict[str, Any]] = {}
         self._allow_hardware_audio = allow_hardware_audio
         self._house_audio_router = house_audio_router
@@ -2820,7 +2879,7 @@ class RoomVoiceService:
         self._started = False
         self._stop_event = threading.Event()
         self._worker_threads: list[threading.Thread] = []
-        self._utt_queue: queue.Queue[Any] = queue.Queue(maxsize=6)
+        self._utt_queue: _UtterancePriorityQueue = _UtterancePriorityQueue(maxsize=6)
         self._speaker_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=16)
 
         self._model: Any = None
@@ -5706,17 +5765,7 @@ class RoomVoiceService:
             )
 
     def _enqueue_utterance(self, item: tuple[Any, ...]) -> None:
-        try:
-            self._utt_queue.put_nowait(item)
-        except queue.Full:
-            try:
-                _ = self._utt_queue.get_nowait()
-            except queue.Empty:
-                pass
-            try:
-                self._utt_queue.put_nowait(item)
-            except queue.Full:
-                pass
+        self._utt_queue.put_nowait(item)
 
     def _ingest_pcm16_frame(
         self,

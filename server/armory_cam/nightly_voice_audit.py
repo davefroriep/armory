@@ -2952,6 +2952,16 @@ def run_audit(
 
 
 def main(argv: list[str] | None = None) -> int:
+    if os.name == "nt":
+        try:
+            import ctypes as _ct
+            _k32 = _ct.windll.kernel32
+            _k32.GetCurrentProcess.restype = _ct.c_void_p
+            _k32.SetPriorityClass.argtypes = [_ct.c_void_p, _ct.c_uint32]
+            _k32.SetPriorityClass.restype = _ct.c_int
+            _k32.SetPriorityClass(_k32.GetCurrentProcess(), 0x00004000)
+        except Exception:
+            pass
     parser = argparse.ArgumentParser(
         description="Armory Fit Overnight Post-Workout Voice Dissection & Safe Revertible Optimizer"
     )

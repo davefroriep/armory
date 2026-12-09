@@ -15195,6 +15195,34 @@ class TestTonightFixesRegression(unittest.TestCase):
                 svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_utterance_priority_queue_jumps_and_purges_rescue_backlog(self) -> None:
+        q = rv._UtterancePriorityQueue(maxsize=4)
+        q.put_nowait(("lyric_1", False, True, 0.99))
+        q.put_nowait(("lyric_2", False, True, 0.99))
+        self.assertEqual(q.qsize(), 2)
+        # Real OWW command arrives -> purges queued rescue song-lyric backlog and goes straight to front
+        q.put_nowait(("hey_jarvis_cmd", True, False, 0.0, {"owwScore": 0.95}))
+        self.assertEqual(q.qsize(), 1)
+        # Subsequent rescue item cannot displace or jump ahead of high-priority item
+        q.put_nowait(("lyric_3", False, True, 0.98))
+        self.assertEqual(q.qsize(), 2)
+        first = q.get(timeout=0.1)
+        second = q.get(timeout=0.1)
+        self.assertEqual(first[0], "hey_jarvis_cmd")
+        self.assertEqual(second[0], "lyric_3")
+
+    def test_subprocess_priority_kwargs_flags(self) -> None:
+        if os.name == "nt":
+            no_win = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            hi = ac._subprocess_priority_kwargs("above_normal")["creationflags"]
+            lo = ac._subprocess_priority_kwargs("below_normal")["creationflags"]
+            self.assertTrue(hi & no_win)
+            self.assertTrue(hi & 0x00008000)
+            self.assertTrue(lo & no_win)
+            self.assertTrue(lo & 0x00004000)
+            self.assertTrue(ac._set_current_process_priority("below_normal"))
+            self.assertTrue(ac._set_current_process_priority("normal"))
+
 
 if __name__ == "__main__":
     unittest.main()

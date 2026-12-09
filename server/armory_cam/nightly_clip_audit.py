@@ -1088,6 +1088,16 @@ def deliver_pending_notify(*, root: Path = DEFAULT_ROOT) -> bool:
 
 
 def main() -> int:
+    if os.name == "nt":
+        try:
+            import ctypes as _ct
+            _k32 = _ct.windll.kernel32
+            _k32.GetCurrentProcess.restype = _ct.c_void_p
+            _k32.SetPriorityClass.argtypes = [_ct.c_void_p, _ct.c_uint32]
+            _k32.SetPriorityClass.restype = _ct.c_int
+            _k32.SetPriorityClass(_k32.GetCurrentProcess(), 0x00004000)
+        except Exception:
+            pass
     ap = argparse.ArgumentParser(description="Nightly Armory Fit Auto-Clip Audit")
     ap.add_argument("--date", help="YYYY-MM-DD (defaults to yesterday)")
     ap.add_argument("--last-n", type=int, default=0, help="Audit the N most recent strength workout dates")

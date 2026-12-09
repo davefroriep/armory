@@ -1115,7 +1115,7 @@ class GymCamController {
   ): Promise<GymCamBurst[]> {
     if (!this.online || typeof fetch === 'undefined' || typeof AbortController === 'undefined') return [];
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 10_000);
+    const timer = setTimeout(() => ctrl.abort(), 15_000);
     try {
       const q = new URLSearchParams({ sessionId });
       if (aroundMs != null) q.set('aroundMs', String(Math.round(aroundMs)));
@@ -1146,7 +1146,7 @@ class GymCamController {
   ): Promise<GymCamBurst[]> {
     if (!this.online || typeof fetch === 'undefined' || typeof AbortController === 'undefined') return [];
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 45_000);
+    const timer = setTimeout(() => ctrl.abort(), 90_000);
     try {
       const q = new URLSearchParams({ sessionId });
       if (opts?.camera) q.set('camera', opts.camera);
@@ -1380,7 +1380,7 @@ class GymCamController {
       fileName: meta.fileName ?? '',
       startSec,
       endSec,
-    }, 60_000);
+    }, 120_000);
     if (!res?.ok) return null;
     const next: VideoMeta = {
       ...meta,

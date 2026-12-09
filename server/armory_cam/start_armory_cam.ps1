@@ -1,4 +1,5 @@
 $ErrorActionPreference = 'Stop'
+try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'High' } catch {}
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $py = 'C:\Python314\python.exe'
 if (-not (Test-Path $py)) { $py = 'python' }
