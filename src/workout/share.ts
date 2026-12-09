@@ -86,6 +86,8 @@ export interface CardioShareModel {
   /** GPS ruck: pause-split strokes for multi-letter GPS art. */
   routeStrokes: RouteStroke[];
   isIndoorRuck: boolean;
+  isOutdoorRun: boolean;
+  isRun: boolean;
   vertGainFt: number;
   avgInclinePct: number | null;
 }
@@ -186,10 +188,10 @@ export function resolveCardioSegments(
 
 function cleanCardioTitle(raw: string): string {
   return raw
-    .replace(/^(?:AirBike|Spin Bike|Spin|Treadmill)\s+Z[25]\s+[—–-]\s+/i, '')
+    .replace(/^(?:AirBike|Spin Bike|Spin|Treadmill|Run)\s+Z[25]\s+[—–-]\s+/i, '')
     .replace(/^AirBike\s+(?=Sprint|Tabata|Free)/i, '')
     .replace(/^Spin Bike\s+(?=Free)/i, '')
-    .replace(/^Treadmill\s+/i, '')
+    .replace(/^(?:Treadmill|Run)\s+/i, '')
     .trim() || raw;
 }
 
@@ -243,9 +245,11 @@ export function buildCardioShareModel(args: BuildCardioShareArgs): CardioShareMo
   }
 
   const isIndoorRuck = meta.programId === 'ruck' && meta.equipment === 'treadmill';
+  const isRun = meta.equipment === 'treadmill' && !isIndoorRuck;
   const packLb = mode === 'hr' ? parsePackLb(meta) : null;
-  const route = mode === 'hr' && meta.equipment !== 'treadmill' ? routeFromSamples(samples, 240) : [];
-  const routeStrokes = mode === 'hr' && meta.equipment !== 'treadmill' ? routeStrokesFromSamples(samples, 300) : [];
+  const route = mode === 'hr' && !isIndoorRuck ? routeFromSamples(samples, 240) : [];
+  const routeStrokes = mode === 'hr' && !isIndoorRuck ? routeStrokesFromSamples(samples, 300) : [];
+  const isOutdoorRun = isRun && route.length >= 2;
   const rawDist = mode === 'hr'
     ? (meta.distanceM ?? ((meta.equipment === 'treadmill' || route.length >= 2) && samples.length ? samples[samples.length - 1].dist : 0))
     : 0;
@@ -256,8 +260,10 @@ export function buildCardioShareModel(args: BuildCardioShareArgs): CardioShareMo
   const eqLabel = (EQUIPMENT_LABEL[meta.equipment] || 'CARDIO').toUpperCase();
   const badge = isIndoorRuck
     ? (packLb ? `INDOOR RUCK · ${packLb} LB` : 'INDOOR RUCK')
-    : meta.equipment === 'treadmill'
-      ? (prog?.zone ? `${prog.zone} · TREADMILL` : 'TREADMILL')
+    : isRun
+      ? (isOutdoorRun || meta.outdoor
+          ? (prog?.zone ? `${prog.zone} · OUTDOOR RUN` : 'OUTDOOR RUN')
+          : (prog?.zone ? `${prog.zone} · RUN` : 'RUN'))
       : mode === 'hr'
         ? (packLb ? `RUCK · ${packLb} LB` : 'OUTDOOR HR')
         : mode === 'z5'
@@ -519,6 +525,8 @@ export function buildCardioShareModel(args: BuildCardioShareArgs): CardioShareMo
     route,
     routeStrokes,
     isIndoorRuck,
+    isOutdoorRun,
+    isRun,
     vertGainFt,
     avgInclinePct,
   };
@@ -773,14 +781,15 @@ function drawOutdoorRuckMapCard(
 
   // 4. Three Large Translucent Data-First Hero Tiles (300×144 at y = 220..364)
   interface HeroTile { label: string; val: string; sub: string; col: string; parts?: [string, string][] }
+  const outdoorFallback = m.isOutdoorRun ? 'Outdoor Run' : 'Outdoor Ruck';
   const heroTiles: HeroTile[] = [
     m.distanceM
       ? { label: 'DISTANCE', val: `${fmtMiles(m.distanceM)} mi`, sub: `${fmtPace(paceSecPerMile(m.durationSec, m.distanceM))} /mi pace`, col: '#fbbf24' }
-      : { label: 'TIME', val: fmtMs(m.durationSec), sub: m.packLb ? `${m.packLb} lb pack` : 'Outdoor Ruck', col: '#fbbf24' },
+      : { label: 'TIME', val: fmtMs(m.durationSec), sub: m.packLb ? `${m.packLb} lb pack` : outdoorFallback, col: '#fbbf24' },
     {
       label: 'TIME',
       val: fmtMs(m.durationSec),
-      sub: [m.packLb ? `${m.packLb} lb pack` : 'Outdoor Ruck', m.vertGainFt > 0 ? `+${m.vertGainFt} ft` : ''].filter(Boolean).join('  ·  '),
+      sub: [m.packLb ? `${m.packLb} lb pack` : outdoorFallback, m.vertGainFt > 0 ? `+${m.vertGainFt} ft` : ''].filter(Boolean).join('  ·  '),
       col: '#ffffff',
     },
     m.hasHr
@@ -794,7 +803,7 @@ function drawOutdoorRuckMapCard(
       : {
           label: 'EST KCAL',
           val: m.kcal ? `${m.kcal}` : '--',
-          sub: m.packLb ? `${m.packLb} lb pack` : 'Outdoor Ruck',
+          sub: m.packLb ? `${m.packLb} lb pack` : outdoorFallback,
           col: '#38bdf8',
         },
   ];
@@ -1133,7 +1142,7 @@ export function drawCardioShareCard(
     const z45Sec = m.hrZones[3] + m.hrZones[4];
     const z23Sec = m.hrZones[1] + m.hrZones[2];
     tiles = [
-      { label: 'TIME', val: fmtMs(m.durationSec), sub: m.packLb ? `${m.packLb} lb pack` : 'Outdoor HR', color: '#fbbf24' },
+      { label: 'TIME', val: fmtMs(m.durationSec), sub: m.packLb ? `${m.packLb} lb pack` : m.isOutdoorRun ? 'Outdoor Run' : m.isRun ? 'Run' : 'Outdoor HR', color: '#fbbf24' },
       { label: 'AVG HR', val: m.hasHr ? `${m.avgHr}` : '--', sub: m.hasHr ? `${Math.round((m.avgHr / m.hrMaxCfg) * 100)}% HRmax · Z${hrZone(m.avgHr, m.hrMaxCfg).z}` : 'No HR strap', color: m.hasHr ? zoneCol(m.avgHr) : '#94a3b8' },
       { label: 'MAX HR', val: m.hasHr ? `${m.maxHr}` : '--', sub: m.hasHr ? `${Math.round((m.maxHr / m.hrMaxCfg) * 100)}% of ${m.hrMaxCfg} · Z${hrZone(m.maxHr, m.hrMaxCfg).z}` : '--', color: m.hasHr ? zoneCol(m.maxHr) : '#94a3b8' },
       m.distanceM
@@ -1866,7 +1875,7 @@ export function drawCardioShareCard(
 
   // Footer matching Strength card
   const footBits = [
-    !isHrOnly ? `NP ${m.npW} W` : (m.packLb ? `${m.packLb} lb pack` : 'Ruck'),
+    !isHrOnly ? `NP ${m.npW} W` : (m.packLb ? `${m.packLb} lb pack` : m.isOutdoorRun ? 'Outdoor Run' : m.isRun ? 'Run' : 'Ruck'),
     !isHrOnly && m.kj > 0 ? `${m.kj} kJ` : '',
     m.kcal ? `~${m.kcal} kcal` : '',
     m.rpe ? `RPE ${m.rpe}/10` : '',

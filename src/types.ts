@@ -1,8 +1,10 @@
 export type Equipment = 'strength' | 'treadmill' | 'spin' | 'airbike';
 
+export type RunSourceMode = 'smart' | 'manual' | 'gps';
+
 export const EQUIPMENT_LABEL: Record<Equipment, string> = {
   strength: 'Strength',
-  treadmill: 'Treadmill',
+  treadmill: 'Run',
   spin: 'Spin Bike',
   airbike: 'AirBike',
 };
@@ -59,6 +61,8 @@ export interface WorkoutMeta {
   notes?: string;
   /** Released/skipped cardio segment durations (segment index -> real length in seconds) for crash resume. */
   releasedGates?: Record<number, number>;
-  /** GPS distance in metres for outdoor ruck. */
+  /** GPS distance in metres for outdoor ruck / run. */
   distanceM?: number;
+  /** True when recorded outdoors via GPS (instead of indoor treadmill belt). */
+  outdoor?: boolean;
 }

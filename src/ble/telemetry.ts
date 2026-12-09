@@ -258,11 +258,24 @@ export function resetTreadmillOdometer(): void {
   treadLastAt = 0;
 }
 
-/** Pushes a 1 Hz Horizon T101 Pod FTMS (+ optional RSC cadence) frame and integrates distance + ACSM/Pandolf kcal. */
+/** ACSM running/walking treadmill metabolic rate in kcal/min (walk < 2.0 m/s, run >= 2.0 m/s). */
+export function acsmTreadmillKcalPerMin(spdKmh: number, inclinePct: number, weightKg = 88.5): number {
+  if (!Number.isFinite(spdKmh) || spdKmh <= 0.2) return 0;
+  const vMps = spdKmh / 3.6;
+  const wt = weightKg > 30 ? weightKg : 88.5;
+  const grade = Math.max(0, inclinePct) / 100;
+  const vMpm = vMps * 60;
+  const vo2 = vMps < 2.0
+    ? 3.5 + 0.1 * vMpm + 1.8 * vMpm * grade
+    : 3.5 + 0.2 * vMpm + 0.9 * vMpm * grade;
+  return (vo2 * wt) / 200;
+}
+
+/** Pushes a 1 Hz Horizon T101 Pod FTMS (+ optional RSC cadence) or manual treadmill frame and integrates distance + ACSM/Pandolf kcal. */
 export function pushTreadmill(
   f: { spdKmh: number; inclinePct: number; cadenceSpm?: number; weightKg?: number; packKg?: number },
   now = Date.now(),
-  source: 'ble' | 'lan' = 'ble',
+  source: 'ble' | 'lan' | 'manual' = 'ble',
 ): void {
   const dtMs = treadLastAt && now > treadLastAt ? now - treadLastAt : 0;
   const dtSec = dtMs > 0 && dtMs <= 3000 ? dtMs / 1000 : 0;
@@ -278,12 +291,7 @@ export function pushTreadmill(
     if (packKg > 0) {
       treadKcal += pandolfKcalPerMin({ bodyKg: wt, packKg, spdKmh, inclinePct }) * (dtSec / 60);
     } else {
-      const grade = Math.max(0, inclinePct) / 100;
-      const vMpm = vMps * 60;
-      const vo2 = vMps < 2.0
-        ? 3.5 + 0.1 * vMpm + 1.8 * vMpm * grade
-        : 3.5 + 0.2 * vMpm + 0.9 * vMpm * grade;
-      treadKcal += ((vo2 * wt) / 200) * (dtSec / 60);
+      treadKcal += acsmTreadmillKcalPerMin(spdKmh, inclinePct, wt) * (dtSec / 60);
     }
   }
 
@@ -295,6 +303,6 @@ export function pushTreadmill(
   live.dist = treadDistM;
   live.kcal = treadKcal;
   live.bikeAt = now;
-  if (source !== 'lan') live.bleBikeAt = now;
+  if (source === 'ble') live.bleBikeAt = now;
   bikeFrame.emit(live);
 }

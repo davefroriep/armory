@@ -1,15 +1,28 @@
 import { bikeLink, hrLink, spinLink, treadmillLink } from './devices';
 import { getNativeTelemetry, isNative } from '../native/service';
+import { getSettings } from '../store/settings';
+import type { GpsStatus } from '../workout/gps';
 import { bikeFresh, hrFresh, linkStatus, live, mergeNativeBikeFreshness, mergeNativeHr } from './telemetry';
 
 export type BikeKind = 'airbike' | 'spin' | 'treadmill';
 
 let bikeKind: BikeKind = 'airbike';
+let runGpsStatus: GpsStatus = 'idle';
 
 export const activeBikeKind = (): BikeKind => bikeKind;
 export const activeBikeLink = () => (
   bikeKind === 'spin' ? spinLink : bikeKind === 'treadmill' ? treadmillLink : bikeLink
 );
+
+export function setRunGpsStatus(status: GpsStatus): void {
+  if (runGpsStatus === status) return;
+  runGpsStatus = status;
+  linkStatus.emit();
+}
+
+export function getRunGpsStatus(): GpsStatus {
+  return runGpsStatus;
+}
 
 /** Start (or keep) the sensors this screen needs. Silent: no chooser prompts. */
 export function ensureSensors(opts: { bike: false | boolean | BikeKind }): void {
@@ -25,7 +38,8 @@ export function ensureSensors(opts: { bike: false | boolean | BikeKind }): void 
     } else if (bikeKind === 'treadmill') {
       bikeLink.release();
       spinLink.release();
-      void treadmillLink.ensure();
+      if (getSettings().runSource === 'smart') void treadmillLink.ensure();
+      else treadmillLink.release();
     } else {
       spinLink.release();
       treadmillLink.release();
@@ -76,6 +90,17 @@ export interface ChipView {
 export function chipView(kind: ChipKind): ChipView {
   const spin = bikeKind === 'spin';
   const tread = bikeKind === 'treadmill';
+  if (kind === 'bike' && tread) {
+    const src = getSettings().runSource;
+    if (src === 'manual') return { cls: 'on', text: 'MANUAL' };
+    if (src === 'gps') {
+      if (runGpsStatus === 'tracking') return { cls: 'on', text: 'GPS' };
+      if (runGpsStatus === 'denied' || runGpsStatus === 'unavailable') {
+        return { cls: 'off', text: runGpsStatus === 'denied' ? 'NO GPS' : 'GPS OFF' };
+      }
+      return { cls: 'busy', text: 'GPS …' };
+    }
+  }
   const link = kind === 'hr' ? hrLink : activeBikeLink();
   if (link.state === 'unsupported') return { cls: 'na', text: kind === 'hr' ? '♥ NO BLE' : 'NO BLE' };
   if (link.connected) {
@@ -107,6 +132,16 @@ export function chipTap(kind: ChipKind): void {
 
 /** Status line for the HUD while the machine is not delivering data. */
 export function bikeStatusNote(): string {
+  if (bikeKind === 'treadmill') {
+    const src = getSettings().runSource;
+    if (src === 'manual') return '';
+    if (src === 'gps') {
+      if (runGpsStatus === 'tracking') return '';
+      if (runGpsStatus === 'denied') return 'Location permission denied — tap GPS pill to switch source or allow location.';
+      if (runGpsStatus === 'unavailable') return 'GPS unavailable — tap GPS pill to switch to Manual or Smart Tread.';
+      return 'Acquiring outdoor GPS fix…';
+    }
+  }
   const link = activeBikeLink();
   if (link.connected) return bikeFresh() ? '' : 'Connected · waiting for the first reading…';
   const raw = link.diag();

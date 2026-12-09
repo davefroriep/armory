@@ -1,6 +1,7 @@
 import { bpmForRpm, wattsForRpm } from './airbikeCurve';
 import { fmtPace } from './gps';
 import { PHASE_COLOR, fmtDur, type Program, type Segment } from './programs';
+import type { RunSourceMode } from '../types';
 import type { Locate } from './timeline';
 
 export type MetroMode = 'transitions' | 'whole';
@@ -428,16 +429,23 @@ export function computeTreadHudModel(args: {
   mph: number;
   liveIncline: number;
   bikeFresh: boolean;
+  runSource?: RunSourceMode;
 }): TreadHudModel {
-  const { shown, next, ready, running, paused, waitingOnHr, hrWait, into, shownLeft, segSeconds, mph, liveIncline, bikeFresh } = args;
+  const {
+    shown, next, ready, running, paused, waitingOnHr, hrWait, into, shownLeft, segSeconds,
+    mph, liveIncline, bikeFresh, runSource = 'smart',
+  } = args;
   const mphText = shown?.mph != null ? shown.mph.toFixed(1) : '--';
   const paceText = shown?.mph != null && shown.mph > 0 ? `${fmtPace(3600 / shown.mph)} /mi` : '';
 
   let gradeText = '';
   let gradeState: 'idle' | 'ok' | 'warn' = 'idle';
-  if (shown?.incline != null) {
+  if (shown?.incline != null && runSource !== 'gps') {
     const tgt = shown.incline.toFixed(1);
-    if (bikeFresh && Math.abs(liveIncline - shown.incline) >= 0.5) {
+    if (runSource === 'manual') {
+      gradeText = `${tgt}% GRADE`;
+      gradeState = 'ok';
+    } else if (bikeFresh && Math.abs(liveIncline - shown.incline) >= 0.5) {
       gradeText = `SET ${tgt}% GRADE`;
       gradeState = 'warn';
     } else if (bikeFresh) {
@@ -457,13 +465,20 @@ export function computeTreadHudModel(args: {
   let statusText = '';
   let statusLevel: CueLevel = 'idle';
   if (ready) {
-    statusText = bikeFresh && mph >= 0.4 ? `BELT ${mph.toFixed(1)}` : 'START SPEED';
+    statusText = runSource === 'gps'
+      ? 'OUTDOOR GPS'
+      : runSource === 'manual'
+        ? 'MANUAL TREAD'
+        : (bikeFresh && mph >= 0.4 ? `BELT ${mph.toFixed(1)}` : 'START SPEED');
     statusLevel = 'idle';
   } else if (paused) {
     statusText = 'PAUSED';
     statusLevel = 'idle';
+  } else if (runSource === 'manual') {
+    statusText = 'PRESCRIBED';
+    statusLevel = 'ok';
   } else if (!bikeFresh) {
-    statusText = 'NO POD';
+    statusText = runSource === 'gps' ? 'ACQUIRING GPS' : 'NO POD';
     statusLevel = 'warn';
   } else if (
     running
@@ -491,7 +506,7 @@ export function computeTreadHudModel(args: {
     else statusText = '✓ ON PACE';
   } else if (shown?.mph != null) {
     if (mph < 0.4) {
-      statusText = 'START BELT';
+      statusText = runSource === 'gps' ? 'START MOVING' : 'START BELT';
       statusLevel = 'warn';
     } else if (mph - shown.mph > OVERSHOOT_MPH) {
       statusText = `+${(mph - shown.mph).toFixed(1)} FAST`;
@@ -533,7 +548,8 @@ export function computeTreadHudModel(args: {
     nextDir = 'hold';
   }
 
-  const nextGradeChanged = next.incline != null
+  const nextGradeChanged = runSource !== 'gps'
+    && next.incline != null
     && shown?.incline != null
     && Math.abs(next.incline - shown.incline) >= 0.5;
 
@@ -546,7 +562,9 @@ export function computeTreadHudModel(args: {
   const secLeft = Math.ceil(Math.max(0, shownLeft));
   let nextKicker: string;
   if (nextStage === 'now') {
-    if (nextDir === 'up') nextKicker = `SET SPEED NOW · ${secLeft}s`;
+    if (runSource === 'gps') {
+      nextKicker = nextDir === 'up' ? `JOG NOW · ${secLeft}s` : nextDir === 'down' ? `WALK NOW · ${secLeft}s` : `TRANSITION · ${secLeft}s`;
+    } else if (nextDir === 'up') nextKicker = `SET SPEED NOW · ${secLeft}s`;
     else if (nextDir === 'down') nextKicker = `EASE DOWN NOW · ${secLeft}s`;
     else if (nextGradeChanged) nextKicker = `SET GRADE NOW · ${secLeft}s`;
     else nextKicker = `TRANSITION · ${secLeft}s`;
@@ -559,7 +577,7 @@ export function computeTreadHudModel(args: {
   const nextMphText = next.mph != null ? next.mph.toFixed(1) : '';
   const metaParts: string[] = [];
   if (next.mph != null && next.mph > 0) metaParts.push(`${fmtPace(3600 / next.mph)} /mi`);
-  if (next.incline != null) {
+  if (next.incline != null && runSource !== 'gps') {
     metaParts.push(nextGradeChanged ? `GRADE → ${next.incline.toFixed(1)}%` : `${next.incline.toFixed(1)}% GRADE`);
   }
 

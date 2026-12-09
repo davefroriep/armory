@@ -1,4 +1,4 @@
-import { HR_MATCH_MS, bikeFrame, bikeFresh, hrAtTime, hrBeat, live } from '../ble/telemetry';
+import { HR_MATCH_MS, acsmTreadmillKcalPerMin, bikeFrame, bikeFresh, hrAtTime, hrBeat, live } from '../ble/telemetry';
 import { pandolfKcalPerMin } from '../domain/ruckHud';
 import type { NativeBikeBucket, NativeTelemetryBatch } from '../native/service';
 import { putMeta, putSample, putSamples, replaceSamples } from '../store/db';
@@ -66,8 +66,12 @@ export class Recorder {
   z5Seconds = 0;
   lastDist = 0;
   lastKcal = 0;
-  /** Optional GPS source (outdoor ruck): position + cumulative metres for each 1 Hz sample. */
-  gpsSource: ((now: number) => { lat: number; lon: number; alt: number | null; dist: number; fresh: boolean } | null) | null = null;
+  /** Optional GPS source (outdoor ruck / outdoor run): position + cumulative metres + optional speed (m/s) for each 1 Hz sample. */
+  gpsSource: ((now: number) => { lat: number; lon: number; alt: number | null; dist: number; fresh: boolean; speedMs?: number } | null) | null = null;
+  /** Optional body mass (kg) used when estimating outdoor GPS running kcal. */
+  gpsWeightKg = 88.5;
+  /** Optional prescribed-pace source (manual / hotel treadmill): resolves target km/h, incline %, and weightKg at `tSec`. */
+  manualPaceSource: ((tSec: number) => { spdKmh: number; inclinePct: number; weightKg: number } | null) | null = null;
   /** Fires when `tick()` jumps >= 3s (e.g. WebView thawed after backgrounding) so native telemetry can back-fill. */
   onGapDetected: ((gapStartEpochMs: number) => void) | null = null;
   private sampleTimes: number[] = [];
@@ -204,21 +208,53 @@ export class Recorder {
     const firstGapEpochMs = now - (elapsed - this.nextT) * 1000;
     const batch: Sample[] = [];
     while (this.nextT <= endT) {
-      const w = this.frames && bike ? this.wSum / this.frames : bike ? live.w : 0;
-      const cad = this.frames && bike ? this.cadSum / this.frames : bike ? live.cad : 0;
-      const spd = this.meta.equipment === 'treadmill'
-        ? (this.frames && bike ? this.spdSum / this.frames : bike ? live.spd : 0)
-        : undefined;
-      const inc = this.meta.equipment === 'treadmill'
-        ? (this.frames && bike ? this.incSum / this.frames : bike ? live.incline : 0)
-        : undefined;
       const tEpochMs = now - (elapsed - this.nextT) * 1000;
       this.sampleTimes[this.nextT] = tEpochMs;
       if (isGap && this.nextT < endT) this.backfilled.add(this.nextT);
       const hr = hrAtTime(tEpochMs);
       const g = this.gpsSource ? this.gpsSource(now) : null;
-      const dist = g ? g.dist : this.accDist;
-      const kcal = this.accKcal;
+      const isGpsRun = this.meta.equipment === 'treadmill' && !!this.gpsSource;
+      const mp = !isGpsRun && this.meta.equipment === 'treadmill' && this.manualPaceSource
+        ? this.manualPaceSource(this.nextT)
+        : null;
+
+      let w = this.frames && bike ? this.wSum / this.frames : bike ? live.w : 0;
+      let cad = this.frames && bike ? this.cadSum / this.frames : bike ? live.cad : 0;
+      let spd: number | undefined;
+      let inc: number | undefined;
+      let dist = g ? g.dist : this.accDist;
+      let kcal = this.accKcal;
+
+      if (isGpsRun) {
+        w = 0;
+        cad = 0;
+        const deltaDist = Math.max(0, dist - this.lastDist);
+        const spdKmh = g && g.fresh
+          ? (g.speedMs != null && g.speedMs > 0 ? g.speedMs * 3.6 : deltaDist * 3.6)
+          : 0;
+        spd = Math.max(0, spdKmh);
+        if (spd > 0.2) {
+          this.accKcal += acsmTreadmillKcalPerMin(spd, 0, this.gpsWeightKg) / 60;
+        }
+        kcal = this.accKcal;
+      } else if (mp) {
+        w = 0;
+        cad = 0;
+        const spdKmh = Math.max(0, mp.spdKmh);
+        const incPct = Number.isFinite(mp.inclinePct) ? mp.inclinePct : 0;
+        if (spdKmh > 0.2) {
+          this.accDist += spdKmh / 3.6;
+          this.accKcal += acsmTreadmillKcalPerMin(spdKmh, incPct, mp.weightKg) / 60;
+        }
+        dist = this.accDist;
+        kcal = this.accKcal;
+        spd = spdKmh;
+        inc = incPct;
+      } else if (this.meta.equipment === 'treadmill') {
+        spd = this.frames && bike ? this.spdSum / this.frames : bike ? live.spd : 0;
+        inc = this.frames && bike ? this.incSum / this.frames : bike ? live.incline : 0;
+      }
+
       this.lastDist = dist;
       this.lastKcal = kcal;
       const s: Sample = {
@@ -311,7 +347,7 @@ export class Recorder {
         }
       }
 
-      if (this.meta.equipment !== 'strength' && bikeBySec.size > 0) {
+      if (this.meta.equipment !== 'strength' && !this.gpsSource && !this.manualPaceSource && !this.meta.outdoor && bikeBySec.size > 0) {
         const b = findBikeBucket(tEpochMs);
         if (b && b.dev === this.meta.equipment) {
           const fgDropped = this.meta.equipment === 'treadmill'

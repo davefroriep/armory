@@ -1,6 +1,7 @@
 import { buildTcx } from '../domain/tcx';
 import { bodyProfile, kcalFromSamples } from '../domain/energy';
 import { fmtPace, paceSecPerMile } from '../domain/gps';
+import { computeRuckVertGainFt } from '../domain/ruckHud';
 import { patchActivity, syncAthleteFtp, uploadActivity } from '../intervals/api';
 import { getSettings } from '../store/settings';
 import { calendar, localDate } from '../intervals/calendar';
@@ -69,24 +70,20 @@ async function runSyncWorkout(meta: WorkoutMeta): Promise<WorkoutMeta> {
       if (m.equipment === 'strength') {
         desc = `Armory Fit • ${m.name} • ${fmt(m.seconds)} • avg HR ${Math.round(m.avgHr)} • max HR ${Math.round(m.maxHr)}` + (kcal ? ` • ~${kcal} kcal` : '') + (m.rpe ? ` • RPE ${m.rpe}/10` : '') + (m.distanceM ? ` • ${(m.distanceM / 1609.344).toFixed(2)} mi` : '') + (m.notes ? ` • ${m.notes}` : '');
       } else if (m.equipment === 'treadmill') {
+        const hasGps = !!m.outdoor || samples.some((s) => s.lat !== undefined);
+        if (hasGps && !m.outdoor) m.outdoor = true;
         const distM = m.distanceM ?? (samples.length ? samples[samples.length - 1].dist : 0);
         const distMi = distM / 1609.344;
         const avgMph = m.seconds > 0 && distM > 0 ? (distM / m.seconds) * 2.236936 : 0;
         const pace = fmtPace(paceSecPerMile(m.seconds, distM));
         const incSamps = samples.filter((s) => s.inc !== undefined);
         const avgInc = incSamps.length ? incSamps.reduce((a, s) => a + (s.inc ?? 0), 0) / incSamps.length : 0;
-        let elevM = 0;
-        for (let i = 1; i < samples.length; i++) {
-          const dd = Math.max(0, samples[i].dist - samples[i - 1].dist);
-          const inc = samples[i].inc ?? 0;
-          if (dd > 0 && inc > 0) elevM += dd * (inc / 100);
-        }
-        const elevFt = Math.round(elevM * 3.28084);
+        const elevFt = computeRuckVertGainFt(samples);
         desc = [
           `Armory Fit • ${fmt(m.seconds)}`,
           distMi > 0 ? `${distMi.toFixed(2)} mi` : '',
           avgMph > 0 ? `${avgMph.toFixed(1)} mph (${pace}/mi)` : '',
-          avgInc > 0.05 ? `avg ${avgInc.toFixed(1)}%` : '',
+          !hasGps && avgInc > 0.05 ? `avg ${avgInc.toFixed(1)}%` : '',
           elevFt > 0 ? `+${elevFt} ft` : '',
           m.avgHr > 0 ? `avg HR ${Math.round(m.avgHr)}` : '',
           m.rpe ? `RPE ${m.rpe}/10` : '',
@@ -101,7 +98,13 @@ async function runSyncWorkout(meta: WorkoutMeta): Promise<WorkoutMeta> {
       await putMeta(m);
     }
     if (!m.patched) {
-      const iType = m.programId === 'ruck' ? 'Walk' : m.equipment === 'strength' ? 'WeightTraining' : m.equipment === 'treadmill' ? 'VirtualRun' : 'VirtualRide';
+      const iType = m.programId === 'ruck'
+        ? 'Walk'
+        : m.equipment === 'strength'
+          ? 'WeightTraining'
+          : m.equipment === 'treadmill'
+            ? (m.outdoor ? 'Run' : 'VirtualRun')
+            : 'VirtualRide';
       await patchActivity(m.activityId, { type: iType, ...(m.rpe ? { icu_rpe: m.rpe } : {}) });
       m.patched = true;
     }

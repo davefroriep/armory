@@ -476,8 +476,8 @@ describe('local rolling schedule & queue reconciliation', () => {
     expect(EQUIPMENT_LABEL.strength).toBe('Strength');
   });
 
-  it('Day 6 carries a weekly Ruck slot that is its own modality and never a lifting session', () => {
-    for (const wk of [1, 2, 3, 4]) {
+  it('keeps Day 6 Ruck in Wks 1–2 and drops Ruck & Spin Z2 from Step 17 through Disney 10K (Steps 17–43)', () => {
+    for (const wk of [1, 2]) {
       const step = PHASE1_PLAN.steps.find((x) => x.week === wk && x.day === 6)!;
       const ruck = step.slots.find((sl) => sl.programId === 'ruck')!;
       expect(ruck).toBeTruthy();
@@ -485,6 +485,48 @@ describe('local rolling schedule & queue reconciliation', () => {
       expect(isLiftItem(ruck)).toBe(false);
       expect(activityMatchesSlot({ type: 'Walk' }, ruck)).toBe(true);
       expect(activityMatchesSlot({ type: 'WeightTraining' }, ruck)).toBe(false);
+    }
+
+    const tail = PHASE1_PLAN.steps.slice(17);
+    expect(tail.some((st) => st.slots.some((sl) => sl.programId === 'ruck'))).toBe(false);
+    expect(tail.some((st) => st.slots.some((sl) => sl.equipment === 'spin'))).toBe(false);
+
+    const proj = projectPlan(
+      PHASE1_PLAN,
+      { ...defaultQueueState(), stepIndex: 17, stagedDate: '2026-12-09' },
+      '2026-12-09',
+      0,
+    );
+    const raceStep = proj[43];
+    expect(raceStep.step.week).toBe(8);
+    expect(raceStep.step.day).toBe(2);
+    expect(raceStep.date).toBe('2027-01-08');
+    expect(raceStep.step.slots[0].programId).toBe('tread-disney-10k');
+
+    // All Galloway interval runs from Step 17 onward have >= 2 calendar days spacing
+    const gallowayDates = proj
+      .slice(17)
+      .filter((p) => p.step.slots.some((sl) => (sl.programId ?? '').startsWith('tread-galloway-') || sl.programId === 'tread-disney-10k'))
+      .map((p) => p.date!);
+    expect(gallowayDates.length).toBeGreaterThanOrEqual(10);
+    for (let i = 1; i < gallowayDates.length; i++) {
+      const d0 = new Date(gallowayDates[i - 1] + 'T00:00:00Z').getTime();
+      const d1 = new Date(gallowayDates[i] + 'T00:00:00Z').getTime();
+      expect((d1 - d0) / 86_400_000).toBeGreaterThanOrEqual(2);
+    }
+
+    // Weekly Z5 count: 1x/wk in Wks 4–6, 0 in Wks 7–8
+    for (const wk of [4, 5, 6]) {
+      const z5Count = PHASE1_PLAN.steps
+        .filter((s) => s.week === wk)
+        .reduce((n, s) => n + s.slots.filter((sl) => sl.equipment === 'airbike').length, 0);
+      expect(z5Count).toBe(1);
+    }
+    for (const wk of [7, 8]) {
+      const z5Count = PHASE1_PLAN.steps
+        .filter((s) => s.week === wk)
+        .reduce((n, s) => n + s.slots.filter((sl) => sl.equipment === 'airbike').length, 0);
+      expect(z5Count).toBe(0);
     }
   });
 

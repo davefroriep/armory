@@ -324,10 +324,10 @@ export async function launchDayZoomWorkout(ymd: string): Promise<void> {
   await chosen.run();
 }
 
-/** 4-week zoomable block overview screen (`#/program`). */
+/** Multi-week zoomable block overview screen (`#/program`). */
 export function programScreen(root: HTMLElement, _args: string[], query: URLSearchParams): () => void {
   const qW = Number(query.get('w'));
-  let selectedWeek = qW >= 1 && qW <= 4 ? qW : 0;
+  let selectedWeek = qW >= 1 ? qW : 0;
 
   return mount(() => {
     let dead = false;
@@ -339,16 +339,17 @@ export function programScreen(root: HTMLElement, _args: string[], query: URLSear
       const today = localDate();
       const plan = activePlan();
       const proj = projectPlan(plan, s.queue, today, s.restDay);
+      const weeks = [...new Set(plan.steps.map((st) => st.week))].sort((a, b) => a - b);
       const curIdx = Math.min(s.queue.stepIndex, plan.steps.length - 1);
-      const activeWeek = plan.steps[curIdx]?.week ?? 1;
-      const w = selectedWeek >= 1 && selectedWeek <= 4 ? selectedWeek : activeWeek;
+      const activeWeek = plan.steps[curIdx]?.week ?? weeks[0] ?? 1;
+      const w = weeks.includes(selectedWeek) ? selectedWeek : activeWeek;
       selectedWeek = w;
 
       const doneCount = proj.filter((p) => p.slotStates.some((st) => st === 'done')).length;
       const total = plan.steps.length;
       const pct = Math.round((doneCount / total) * 100);
 
-      const weekTabs = [1, 2, 3, 4].map((wk) => {
+      const weekTabs = weeks.map((wk) => {
         const wkSteps = proj.filter((p) => p.step.week === wk);
         const allResolved = wkSteps.every((p) => p.slotStates.every((st) => st !== 'pending'));
         const anyDone = wkSteps.some((p) => p.slotStates.some((st) => st === 'done'));

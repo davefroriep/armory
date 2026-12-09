@@ -257,15 +257,16 @@ export const SPIN_PROGRAMS: Program[] = [
 function gallowaySegments(
   wuSec: number,
   reps: number,
+  jogSec: number,
   jogMph: number,
-  walkMph: number,
   walkSec: number,
+  walkMph: number,
   inclinePct: number,
   cdSec: number,
 ): Segment[] {
   const out: Segment[] = [s('warmup', 'WARM-UP', wuSec, null, { mph: 3.0, incline: inclinePct })];
   for (let i = 1; i <= reps; i++) {
-    out.push(s('work', 'JOG', 30, null, { mph: jogMph, incline: inclinePct, tag: `REP ${i}/${reps}` }));
+    out.push(s('work', 'JOG', jogSec, null, { mph: jogMph, incline: inclinePct, tag: `REP ${i}/${reps}` }));
     out.push(s('rest', 'WALK', walkSec, null, { mph: walkMph, incline: inclinePct, tag: `REP ${i}/${reps}` }));
   }
   out.push(s('cooldown', 'COOL-DOWN', cdSec, null, { mph: 2.5, incline: 0 }));
@@ -293,26 +294,86 @@ function treadRepeats(
 }
 
 /**
- * Calibrated Horizon T101 Treadmill library (real-ground speed & physical grade).
+ * Calibrated Run / Horizon T101 Treadmill library (real-ground speed & physical grade).
  */
 export const TREADMILL_PROGRAMS: Program[] = [
   {
-    id: 'tread-galloway-30-90', name: 'Galloway 30s/90s (20m)', intervalsName: 'Treadmill Galloway 30s/90s (20m)',
+    id: 'tread-galloway-1-1-20', name: 'Galloway 1:1 (20m)', intervalsName: 'Run Galloway 1:1 (20m)',
     group: 'z2', zone: 'Z2', equipment: 'treadmill',
-    blurb: 'Run-walk durability · 8 × (30s jog @ 5.0 mph / 90s walk @ 3.2 mph) · 1.0% incline.',
-    segments: gallowaySegments(180, 8, 5.0, 3.2, 90, 1.0, 60),
+    blurb: '1:1 intro · 8 × (1:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph) · 1.0% grade.',
+    segments: gallowaySegments(180, 8, 60, 5.5, 60, 3.3, 1.0, 60),
   },
   {
-    id: 'tread-galloway-30-60', name: 'Galloway 30s/60s (28m)', intervalsName: 'Treadmill Galloway 30s/60s (28m)',
-    group: 'z2', zone: 'Z2', equipment: 'treadmill',
-    blurb: 'Disney 10K build · 15 × (30s jog @ 5.2 mph / 60s walk @ 3.2 mph) · 1.0% incline.',
-    segments: gallowaySegments(180, 15, 5.2, 3.2, 60, 1.0, 150),
+    id: 'tread-galloway-1-1-25', name: 'Galloway 1:1 (25m)', intervalsName: 'Run Galloway 1:1 (25m)',
+    group: 'z2', zone: 'Z2', equipment: 'treadmill', hidden: true,
+    blurb: '1:1 consolidation · 10 × (1:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph) · 1.0% grade.',
+    segments: gallowaySegments(180, 10, 60, 5.5, 60, 3.3, 1.0, 120),
   },
   {
-    id: 'tread-galloway-15', name: 'Galloway Shakeout (15m)', intervalsName: 'Treadmill Galloway Shakeout (15m)',
+    id: 'tread-galloway-1-1-28', name: 'Galloway 1:1 (28m)', intervalsName: 'Run Galloway 1:1 (28m)',
     group: 'z2', zone: 'Z2', equipment: 'treadmill',
-    blurb: 'Easy aerobic flush · 8 × (30s jog @ 5.0 mph / 60s walk @ 3.2 mph) · 0.5% incline.',
-    segments: gallowaySegments(120, 8, 5.0, 3.2, 60, 0.5, 60),
+    blurb: '1:1 long · 12 × (1:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph) · 1.0% grade.',
+    segments: gallowaySegments(180, 12, 60, 5.5, 60, 3.3, 1.0, 60),
+  },
+  {
+    id: 'tread-galloway-2-1-25', name: 'Galloway 2:1 (25m)', intervalsName: 'Run Galloway 2:1 (25m)',
+    group: 'z2', zone: 'Z2', equipment: 'treadmill',
+    blurb: '2:1 intro · 7 × (2:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph) · 1.0% grade.',
+    segments: gallowaySegments(180, 7, 120, 5.5, 60, 3.3, 1.0, 60),
+  },
+  {
+    id: 'tread-galloway-2-1-30', name: 'Galloway 2:1 (30m)', intervalsName: 'Run Galloway 2:1 (30m)',
+    group: 'z2', zone: 'Z2', equipment: 'treadmill', hidden: true,
+    blurb: '2:1 consolidation · 9 × (2:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph) · 1.0% grade.',
+    segments: gallowaySegments(120, 9, 120, 5.5, 60, 3.3, 1.0, 60),
+  },
+  {
+    id: 'tread-galloway-2-1-40', name: 'Galloway 2:1 Long (40m)', intervalsName: 'Run Galloway 2:1 Long (40m)',
+    group: 'z2', zone: 'Z2', equipment: 'treadmill',
+    blurb: '2:1 long run · 12 × (2:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph) · 1.0% grade.',
+    segments: gallowaySegments(180, 12, 120, 5.5, 60, 3.3, 1.0, 60),
+  },
+  {
+    id: 'tread-galloway-3-1-25', name: 'Galloway 3:1 (25m)', intervalsName: 'Run Galloway 3:1 (25m)',
+    group: 'z2', zone: 'Z2', equipment: 'treadmill',
+    blurb: '3:1 intro · 5 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph) · 1.0% grade.',
+    segments: gallowaySegments(180, 5, 180, 5.5, 60, 3.3, 1.0, 120),
+  },
+  {
+    id: 'tread-galloway-3-1-30', name: 'Galloway 3:1 (30m)', intervalsName: 'Run Galloway 3:1 (30m)',
+    group: 'z2', zone: 'Z2', equipment: 'treadmill', hidden: true,
+    blurb: '3:1 consolidation · 6 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph) · 1.0% grade.',
+    segments: gallowaySegments(180, 6, 180, 5.5, 60, 3.3, 1.0, 180),
+  },
+  {
+    id: 'tread-galloway-3-1-48', name: 'Galloway 3:1 Peak (48m)', intervalsName: 'Run Galloway 3:1 Peak (48m)',
+    group: 'z2', zone: 'Z2', equipment: 'treadmill',
+    blurb: 'Peak long run · 11 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph) · 1.0% grade.',
+    segments: gallowaySegments(180, 11, 180, 5.5, 60, 3.3, 1.0, 60),
+  },
+  {
+    id: 'tread-galloway-4-1-25', name: 'Galloway 4:1 Test (25m)', intervalsName: 'Run Galloway 4:1 Test (25m)',
+    group: 'z2', zone: 'Z2', equipment: 'treadmill', hidden: true,
+    blurb: '4:1 test · 4 × (4:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph) · 1.0% grade.',
+    segments: gallowaySegments(180, 4, 240, 5.5, 60, 3.3, 1.0, 120),
+  },
+  {
+    id: 'tread-galloway-4-1-35', name: 'Galloway 4:1 Dress (35m)', intervalsName: 'Run Galloway 4:1 Dress Rehearsal (35m)',
+    group: 'z2', zone: 'Z2', equipment: 'treadmill',
+    blurb: 'Dress rehearsal · 6 × (4:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph) · 1.0% grade.',
+    segments: gallowaySegments(180, 6, 240, 5.5, 60, 3.3, 1.0, 120),
+  },
+  {
+    id: 'tread-galloway-3-1-20', name: 'Galloway 3:1 Shakeout (20m)', intervalsName: 'Run Galloway 3:1 Shakeout (20m)',
+    group: 'z2', zone: 'Z2', equipment: 'treadmill', hidden: true,
+    blurb: 'Race-week shakeout · 4 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph) · 1.0% grade.',
+    segments: gallowaySegments(120, 4, 180, 5.5, 60, 3.3, 1.0, 120),
+  },
+  {
+    id: 'tread-disney-10k', name: 'Disney 10K Race (4:1)', intervalsName: 'Disney 10K · Galloway',
+    group: 'z2', zone: 'Z2', equipment: 'treadmill',
+    blurb: 'Race day 6.2 mi · 14 × (4:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).',
+    segments: gallowaySegments(120, 14, 240, 5.5, 60, 3.3, 1.0, 120),
   },
   {
     id: 'tread-incline-z2', name: 'Zone 2 Incline Walk (45m)', intervalsName: 'Treadmill Z2 Incline Walk (45m)',
@@ -325,20 +386,38 @@ export const TREADMILL_PROGRAMS: Program[] = [
     ],
   },
   {
+    id: 'tread-n4x4', name: 'Norwegian 4×4 Run', intervalsName: 'Treadmill Z5 — Norwegian 4×4',
+    group: 'z5', zone: 'Z5', equipment: 'treadmill',
+    blurb: 'NTNU CERG · 4 × 4:00 @ 6.0 mph (2.0%) / 3:00 walk @ 3.0 mph.',
+    segments: treadRepeats(4, 240, 6.0, 2.0, 180, 3.0, 1.0, 300),
+  },
+  {
+    id: 'tread-galloway-30-90', name: 'Galloway 30s/90s (20m)', intervalsName: 'Treadmill Galloway 30s/90s (20m)',
+    group: 'z2', zone: 'Z2', equipment: 'treadmill', hidden: true,
+    blurb: 'Run-walk durability · 8 × (30s jog @ 5.0 mph / 90s walk @ 3.2 mph) · 1.0% incline.',
+    segments: gallowaySegments(180, 8, 30, 5.0, 90, 3.2, 1.0, 60),
+  },
+  {
+    id: 'tread-galloway-30-60', name: 'Galloway 30s/60s (28m)', intervalsName: 'Treadmill Galloway 30s/60s (28m)',
+    group: 'z2', zone: 'Z2', equipment: 'treadmill', hidden: true,
+    blurb: 'Disney 10K build · 15 × (30s jog @ 5.2 mph / 60s walk @ 3.2 mph) · 1.0% incline.',
+    segments: gallowaySegments(180, 15, 30, 5.2, 60, 3.2, 1.0, 150),
+  },
+  {
+    id: 'tread-galloway-15', name: 'Galloway Shakeout (15m)', intervalsName: 'Treadmill Galloway Shakeout (15m)',
+    group: 'z2', zone: 'Z2', equipment: 'treadmill', hidden: true,
+    blurb: 'Easy aerobic flush · 8 × (30s jog @ 5.0 mph / 60s walk @ 3.2 mph) · 0.5% incline.',
+    segments: gallowaySegments(120, 8, 30, 5.0, 60, 3.2, 0.5, 60),
+  },
+  {
     id: 'tread-ruck-climb', name: 'Indoor Ruck Climb (30m)', intervalsName: 'Treadmill Indoor Ruck Climb (30m)',
-    group: 'z2', zone: 'Z2', equipment: 'treadmill',
+    group: 'z2', zone: 'Z2', equipment: 'treadmill', hidden: true,
     blurb: 'Tough Ruck prep · 24m @ 3.0 mph · 8.0% grade + 3m WU/CD.',
     segments: [
       s('warmup', 'WARM-UP', 180, null, { mph: 2.8, incline: 2.0 }),
       s('steady', 'RUCK CLIMB', 1440, null, { mph: 3.0, incline: 8.0 }),
       s('cooldown', 'COOL-DOWN', 180, null, { mph: 2.5, incline: 0 }),
     ],
-  },
-  {
-    id: 'tread-n4x4', name: 'Norwegian 4×4 Run', intervalsName: 'Treadmill Z5 — Norwegian 4×4',
-    group: 'z5', zone: 'Z5', equipment: 'treadmill',
-    blurb: 'NTNU CERG · 4 × 4:00 @ 6.0 mph (2.0%) / 3:00 walk @ 3.0 mph.',
-    segments: treadRepeats(4, 240, 6.0, 2.0, 180, 3.0, 1.0, 300),
   },
   {
     id: 'tread-free', name: 'Free Run / Walk', intervalsName: 'Treadmill Free Run',

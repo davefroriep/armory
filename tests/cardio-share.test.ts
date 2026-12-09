@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { buildCardioShareModel, drawCardioShareCard, resolveCardioSegments } from '../src/workout/share';
+import { isOutdoorRuckCard } from '../src/ui/cardioShare';
 import { fitMapViewport } from '../src/domain/route';
 import type { MapBackdrop } from '../src/workout/mapTiles';
 import type { Sample, WorkoutMeta } from '../src/types';
@@ -368,5 +369,42 @@ describe('cardio shareable model', () => {
     expect(calls).toContain('AVG / MAX HR');
     expect(calls).toContain('START');
     expect(calls).toContain('FINISH');
+
+    // (d) Outdoor Run gets the exact same GPS map overlay card & Outdoor Run labels
+    const outdoorRun = buildCardioShareModel({
+      meta: makeMeta({
+        equipment: 'treadmill',
+        programId: 'tread-galloway-3-1-48',
+        name: 'Run Galloway 3:1 Peak (48m)',
+        outdoor: true,
+        seconds: 40,
+        avgW: 0,
+        maxW: 0,
+        avgHr: 136,
+        maxHr: 148,
+        distanceM: 480,
+      }),
+      samples: gpsSamples,
+      ftp: 182,
+      hrMax: 186,
+      kcal: 95,
+    });
+    expect(outdoorRun.isIndoorRuck).toBe(false);
+    expect(outdoorRun.isOutdoorRun).toBe(true);
+    expect(outdoorRun.badge).toBe('Z2 · OUTDOOR RUN');
+    expect(outdoorRun.route.length).toBeGreaterThan(2);
+    expect(isOutdoorRuckCard(outdoorRun)).toBe(true);
+
+    calls.length = 0;
+    drawCardioShareCard(mockCtx, outdoorRun, {
+      mapBackdrop: { ...mockBackdropBase, style: 'light' },
+      routeColorMode: 'amber',
+    });
+    expect(calls).toContain('DISTANCE');
+    expect(calls).toContain('AVG / MAX HR');
+    expect(calls).toContain('START');
+    expect(calls).toContain('FINISH');
+    expect(calls.some((c) => c.includes('Outdoor Run'))).toBe(true);
+    expect(calls.some((c) => c.includes('Outdoor Ruck'))).toBe(false);
   });
 });

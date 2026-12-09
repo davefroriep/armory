@@ -1,5 +1,6 @@
 import { Emitter } from '../emitter';
 import type { MetroMode } from '../domain/pacer';
+import type { RunSourceMode } from '../types';
 import type { RecoveryMode } from '../domain/gate';
 import {
   applyPlanOverrides, defaultQueueState, planById,
@@ -104,6 +105,8 @@ export interface Settings {
   planStepOverrides: Record<number, PlanStepOverride>;
   /** Automatically check for and download newer Armory Fit APKs from GitHub Releases on startup. */
   autoUpdateApk: boolean;
+  /** Run telemetry source: Smart Treadmill (FTMS/T101), Manual Treadmill (prescribed pace), or Outdoor GPS. */
+  runSource: RunSourceMode;
 }
 
 const KEY = 'armory.settings.v1';
@@ -168,6 +171,7 @@ export const DEFAULTS: Settings = {
   coachSyncLastMs: null,
   planStepOverrides: {},
   autoUpdateApk: true,
+  runSource: 'smart',
 };
 
 function sanitizeAliases(raw: unknown): CustomVoiceAliases {
@@ -305,6 +309,7 @@ function load(): Settings {
       coachSyncLastMs: typeof parsed.coachSyncLastMs === 'number' && Number.isFinite(parsed.coachSyncLastMs) ? parsed.coachSyncLastMs : null,
       planStepOverrides: sanitizePlanStepOverrides(parsed.planStepOverrides),
       autoUpdateApk: typeof parsed.autoUpdateApk === 'boolean' ? parsed.autoUpdateApk : DEFAULTS.autoUpdateApk,
+      runSource: parsed.runSource === 'manual' || parsed.runSource === 'gps' ? parsed.runSource : 'smart',
     };
     if (typeof localStorage === 'undefined') return base;
     const afterVoice = migrateRoomVoiceDefault(base, localStorage).settings;

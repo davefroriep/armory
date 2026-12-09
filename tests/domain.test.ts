@@ -634,6 +634,18 @@ describe('Horizon T101 Treadmill programs, cues & Running TCX', () => {
     const bumped = applyProgramTarget(g, 5.4);
     expect(bumped.segments.find((s) => s.kind === 'work')!.mph).toBe(5.4);
     expect(bumped.segments.find((s) => s.kind === 'rest')!.mph).toBe(3.2);
+
+    const g11 = programById('tread-galloway-1-1-20')!;
+    expect(totalSeconds(g11)).toBe(20 * 60);
+    expect(g11.segments.find((s) => s.kind === 'work')!).toMatchObject({ seconds: 60, mph: 5.5, incline: 1.0 });
+    expect(g11.segments.find((s) => s.kind === 'rest')!).toMatchObject({ seconds: 60, mph: 3.3, incline: 1.0 });
+    expect(totalSeconds(programById('tread-galloway-1-1-28')!)).toBe(28 * 60);
+    expect(totalSeconds(programById('tread-galloway-2-1-25')!)).toBe(25 * 60);
+    expect(totalSeconds(programById('tread-galloway-2-1-40')!)).toBe(40 * 60);
+    expect(totalSeconds(programById('tread-galloway-3-1-25')!)).toBe(25 * 60);
+    expect(totalSeconds(programById('tread-galloway-3-1-48')!)).toBe(48 * 60);
+    expect(totalSeconds(programById('tread-galloway-4-1-35')!)).toBe(35 * 60);
+    expect(totalSeconds(programById('tread-disney-10k')!)).toBe(74 * 60);
   });
 
   it('speedCueFor, rampSpeedCueFor & computeGaugeModel track MPH targets', () => {
@@ -654,7 +666,7 @@ describe('Horizon T101 Treadmill programs, cues & Running TCX', () => {
     expect(gRamp.hiLabel).toBe('5.0');
   });
 
-  it('builds valid Running TCX XML with Speed and half-cycle RunCadence', () => {
+  it('builds valid Running TCX XML with Speed, half-cycle RunCadence, and optional outdoor GPS Position', () => {
     const tcx = buildTcx({
       startEpochMs: Date.UTC(2026, 11, 5, 19, 0, 0),
       seconds: 60,
@@ -670,5 +682,22 @@ describe('Horizon T101 Treadmill programs, cues & Running TCX', () => {
     expect(tcx).toContain('<DistanceMeters>2.2</DistanceMeters>');
     expect(tcx).toContain('<ns3:Speed>2.236</ns3:Speed>');
     expect(tcx).toContain('<ns3:RunCadence>85</ns3:RunCadence>');
+    expect(tcx).not.toContain('<Position>');
+
+    const gpsTcx = buildTcx({
+      startEpochMs: Date.UTC(2026, 11, 10, 17, 0, 0),
+      seconds: 30,
+      kj: 0,
+      kcal: 12,
+      kind: 'run',
+      samples: [
+        { t: 0, w: 0, cad: 0, hr: 126, dist: 3.0, spd: 8.85, lat: 40.345678, lon: -74.065432, alt: 14.2 },
+      ],
+    }, 'Run Galloway 1:1 (20m)');
+    expect(gpsTcx).toContain('<Activity Sport="Running">');
+    expect(gpsTcx).toContain('<Position><LatitudeDegrees>40.345678</LatitudeDegrees><LongitudeDegrees>-74.065432</LongitudeDegrees></Position>');
+    expect(gpsTcx).toContain('<AltitudeMeters>14.2</AltitudeMeters>');
+    expect(gpsTcx).toContain('<DistanceMeters>3.0</DistanceMeters>');
+    expect(gpsTcx).toContain('<ns3:Speed>2.458</ns3:Speed>');
   });
 });

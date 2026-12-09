@@ -218,4 +218,55 @@ describe('HR-based calories (Keytel et al. 2005)', () => {
     expect(rec.z5Seconds).toBe(1);
     expect(rec.meta.maxHr).toBe(165);
   });
+
+  it('logs prescribed distance, speed, incline, and ACSM kcal for Manual Treadmill across background gaps', () => {
+    clearHrLog();
+    for (let i = 0; i <= 30; i++) pushHr(122, T0 + i * 1000);
+    const rec = new Recorder('man-1', 'treadmill', 'tread-galloway-1-1-20', 'Run Galloway 1:1 (20m)', null, 186);
+    rec.manualPaceSource = (tSec) => ({
+      spdKmh: (tSec < 15 ? 3.0 : 5.5) * 1.609344,
+      inclinePct: 1.0,
+      weightKg: 87.2,
+    });
+    // Simulate a 30s gap where WebView was asleep: single tick fills 0..30 accurately
+    rec.tick(30, 0, T0 + 30_000);
+    expect(rec.samples).toHaveLength(31);
+    expect(rec.samples[0].spd).toBeCloseTo(4.83, 1);
+    expect(rec.samples[20].spd).toBeCloseTo(8.85, 1);
+    expect(rec.samples[20].inc).toBe(1.0);
+    // 16 ticks @ 3.0 mph (0..14 = 15s) + 16 ticks @ 5.5 mph (15..30 = 16s)
+    const expectedDist = 15 * (3.0 * 1.609344 / 3.6) + 16 * (5.5 * 1.609344 / 3.6);
+    expect(rec.lastDist).toBeCloseTo(expectedDist, 1);
+    expect(rec.lastKcal).toBeGreaterThan(2.5);
+    const meta = rec.finalize();
+    expect(meta.distanceM).toBeCloseTo(expectedDist, 0);
+  });
+
+  it('logs Outdoor GPS Run distance, lat/lon/alt, speed, and kcal while omitting treadmill incline', () => {
+    clearHrLog();
+    pushHr(138, T0);
+    pushHr(140, T0 + 1000);
+    const rec = new Recorder('gps-run-1', 'treadmill', 'tread-galloway-2-1-25', 'Run Galloway 2:1 (25m)', null, 186);
+    rec.meta.outdoor = true;
+    rec.gpsWeightKg = 87.2;
+    let step = 0;
+    rec.gpsSource = () => {
+      const idx = step++;
+      return {
+        lat: 40.345 + idx * 0.00002,
+        lon: -74.065 + idx * 0.00002,
+        alt: 12 + idx * 0.5,
+        dist: idx * 2.5,
+        speedMs: 2.5,
+        fresh: true,
+      };
+    };
+    rec.tick(1, 0, T0 + 1000);
+    expect(rec.samples).toHaveLength(2);
+    expect(rec.samples[1].lat).toBeCloseTo(40.34502, 5);
+    expect(rec.samples[1].inc).toBeUndefined();
+    expect(rec.samples[1].spd).toBeCloseTo(9.0, 1);
+    expect(rec.lastDist).toBe(2.5);
+    expect(rec.lastKcal).toBeGreaterThan(0.1);
+  });
 });

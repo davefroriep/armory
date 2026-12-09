@@ -42,8 +42,14 @@ export function buildTcx(input: TcxInput, name: string): string {
       if (input.kind === 'run') {
         const spdMs = ((p.spd ?? 0) / 3.6).toFixed(3);
         const runCad = p.cad > 0 ? `<ns3:RunCadence>${Math.round(p.cad / 2)}</ns3:RunCadence>` : '';
+        const pos = p.lat !== undefined && p.lon !== undefined
+          ? `<Position><LatitudeDegrees>${p.lat.toFixed(6)}</LatitudeDegrees><LongitudeDegrees>${p.lon.toFixed(6)}</LongitudeDegrees></Position>`
+          : '';
+        const alt = p.lat !== undefined && p.lon !== undefined && p.alt !== undefined
+          ? `<AltitudeMeters>${p.alt.toFixed(1)}</AltitudeMeters>`
+          : '';
         return (
-          `<Trackpoint><Time>${time}</Time><DistanceMeters>${p.dist.toFixed(1)}</DistanceMeters>${hr}` +
+          `<Trackpoint><Time>${time}</Time>${pos}${alt}<DistanceMeters>${p.dist.toFixed(1)}</DistanceMeters>${hr}` +
           `<Extensions><ns3:TPX><ns3:Speed>${spdMs}</ns3:Speed>${runCad}</ns3:TPX></Extensions></Trackpoint>`
         );
       }

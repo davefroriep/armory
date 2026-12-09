@@ -8,6 +8,8 @@ export interface GpsFix {
   acc: number;
   /** Epoch ms of the fix. */
   ms: number;
+  /** Optional native GPS speed in m/s (`>= 0`). */
+  spdMs?: number | null;
 }
 
 export const M_PER_MILE = 1609.344;
@@ -42,6 +44,8 @@ export class TrackAccumulator {
   active = false;
   /** Fixes accepted (for UI "tracking" state). */
   accepted = 0;
+  /** Smoothed instantaneous speed in m/s (for Outdoor Run HUD). */
+  speedMs = 0;
 
   seed(distM: number): void {
     this.distM = Math.max(0, distM);
@@ -52,24 +56,42 @@ export class TrackAccumulator {
     if (!(fix.acc <= MAX_ACCURACY_M)) return false;
     this.latest = fix;
     this.accepted++;
+    const hasNativeSpd = typeof fix.spdMs === 'number' && Number.isFinite(fix.spdMs) && fix.spdMs >= 0 && fix.spdMs <= MAX_SPEED_MS;
+    if (hasNativeSpd) {
+      this.speedMs = this.speedMs > 0 ? this.speedMs * 0.4 + fix.spdMs! * 0.6 : fix.spdMs!;
+    }
     if (!this.anchor || !this.active) {
       this.anchor = fix;
       return true;
     }
     const d = haversineM(this.anchor, fix);
     const dt = Math.max(0.001, (fix.ms - this.anchor.ms) / 1000);
-    if (d < Math.max(MIN_STEP_M, fix.acc * 0.25)) return true;
+    if (d < Math.max(MIN_STEP_M, fix.acc * 0.25)) {
+      if (!hasNativeSpd && dt > 4) this.speedMs = 0;
+      return true;
+    }
     if (d / dt > MAX_SPEED_MS) return false;
+    if (!hasNativeSpd) {
+      const inst = d / dt;
+      this.speedMs = this.speedMs > 0 ? this.speedMs * 0.4 + inst * 0.6 : inst;
+    }
     this.distM += d;
     this.anchor = fix;
     return true;
   }
 
-  /** Position + cumulative distance for a 1 Hz sample, or null if no usable fix yet. */
-  sample(nowMs: number): { lat: number; lon: number; alt: number | null; dist: number; fresh: boolean } | null {
+  /** Position + cumulative distance + instantaneous speed for a 1 Hz sample, or null if no usable fix yet. */
+  sample(nowMs: number): { lat: number; lon: number; alt: number | null; dist: number; speedMs: number; fresh: boolean } | null {
     if (!this.latest) return null;
     const fresh = nowMs - this.latest.ms <= FIX_STALE_MS;
-    return { lat: this.latest.lat, lon: this.latest.lon, alt: this.latest.alt, dist: this.distM, fresh };
+    return {
+      lat: this.latest.lat,
+      lon: this.latest.lon,
+      alt: this.latest.alt,
+      dist: this.distM,
+      speedMs: fresh ? this.speedMs : 0,
+      fresh,
+    };
   }
 }
 

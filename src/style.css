@@ -652,7 +652,7 @@ a.metro { text-decoration: none; }
 .p-bar { height: 8px; border-radius: 999px; background: var(--card2); overflow: hidden; }
 .p-bar u { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--blue), var(--green)); }
 .p-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-.p-tab { height: 42px; border-radius: 12px; background: var(--card); color: var(--mut); font-weight: 800; font-size: .86rem; }
+.p-tab { height: 40px; border-radius: 12px; background: var(--card); color: var(--mut); font-weight: 800; font-size: .82rem; white-space: nowrap; }
 .p-tab.done { color: #86efac; }
 .p-tab.on { background: var(--blue); color: #00131f; }
 .p-theme { color: var(--mut); font-size: .8rem; padding: 0 4px; }

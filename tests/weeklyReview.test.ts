@@ -206,10 +206,32 @@ describe('weeklyReview report, pulse & signal-vs-noise patterns', () => {
   });
 
   it('gates patterns strictly: 1x is noise, 2x is watchlist, 3x+ in 4-6 wks is confirmed', () => {
+    // Use a plan fixture where Step 19 still pairs Upper 1 + AirBike Z5 (4 paired Z5 exposures across Wks 1–4)
+    const pairedPlan = {
+      ...PHASE1_PLAN,
+      steps: PHASE1_PLAN.steps.map((st) =>
+        st.index === 19
+          ? {
+              ...st,
+              slots: [
+                st.slots[0],
+                {
+                  equipment: 'airbike' as const,
+                  programId: 'n4x4',
+                  intervalsType: 'VirtualRide' as const,
+                  name: 'AirBike Z5 — Norwegian 4×4',
+                  description: '4x4',
+                  seconds: 1980,
+                },
+              ],
+            }
+          : st,
+      ),
+    };
     const baseArgs = {
       weekSunYmd: '2026-11-22',
       today: '2026-11-28',
-      plan: PHASE1_PLAN,
+      plan: pairedPlan,
       restDay: 0,
       liftSessions: [] as LiftSession[],
       workoutsMeta: [] as WorkoutMeta[],

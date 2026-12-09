@@ -232,7 +232,7 @@ export function weekStripCard(cells: WeekDayCell[], selectedYmd?: string | null,
 
 /** Compact 4-icon machine dock pinned along the bottom of Home. */
 export function machineDock(scheduled: Set<StripModality>): string {
-  const SHORT: Record<StripModality, string> = { strength: 'Strength', treadmill: 'Treadmill', spin: 'Spin', airbike: 'AirBike', ruck: 'Ruck' };
+  const SHORT: Record<StripModality, string> = { strength: 'Strength', treadmill: 'Run', spin: 'Spin', airbike: 'AirBike', ruck: 'Ruck' };
   const btns = (['strength', 'treadmill', 'spin', 'airbike', 'ruck'] as StripModality[]).map((eq) =>
     `<a class="hd-btn ${eq}${scheduled.has(eq) ? ' has-today' : ''}" href="#/${eq === 'ruck' ? 'strength/hr' : eq}" aria-label="${SHORT[eq]}">
       <span class="hd-ico">${ICON[eq]}</span>

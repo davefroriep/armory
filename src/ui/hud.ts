@@ -1,6 +1,6 @@
-import { bikeFrame, bikeFresh, hrBeat, hrFresh, live, mergeNativeHr } from '../ble/telemetry';
+import { bikeFrame, bikeFresh, hrBeat, hrFresh, live, mergeNativeHr, pushTreadmill, resetTreadmillOdometer } from '../ble/telemetry';
 import { spinLink } from '../ble/devices';
-import { bikeStatusNote, ensureSensors } from '../ble/sources';
+import { bikeStatusNote, ensureSensors, setRunGpsStatus } from '../ble/sources';
 import { createTreadmillLanFailover, type TreadmillLanFailover } from '../ble/treadmillLan';
 import { audio, buzz } from '../audio/audio';
 import { buildNativeCardioSchedule, shouldSuppressLateJsChime } from '../domain/cardioSchedule';
@@ -11,6 +11,7 @@ import {
   spinErgAction, wattsCueFor, type Cue, type PacerConfig, type TreadHudModel,
 } from '../domain/pacer';
 import { fmtPace, paceSecPerMile } from '../domain/gps';
+import { computeRuckVertGainFt } from '../domain/ruckHud';
 import { recoveryLimitBpm, type RecoveryMode } from '../domain/gate';
 import { repNote, repStats, type RepStat } from '../domain/reps';
 import {
@@ -23,9 +24,11 @@ import { calendar } from '../intervals/calendar';
 import {
   getNativeTelemetry, isNative, onNativeCardioSync, workoutService,
 } from '../native/service';
-import { getSettings, updateSettings } from '../store/settings';
+import { getSettings, settingsChanged, updateSettings } from '../store/settings';
 import { getMeta, getSamples, putMeta } from '../store/db';
+import type { RunSourceMode } from '../types';
 import { discard } from '../workout/sync';
+import { GpsTracker } from '../workout/gps';
 import { workoutKeepAlive } from '../workout/keepAlive';
 import { Recorder } from '../workout/recorder';
 import { allowNextRoute } from '../main';
@@ -81,7 +84,13 @@ class Hud {
   private offChips: (() => void) | null = null;
   private offCardioSync: (() => void) | null = null;
   private offSpinLink: (() => void) | null = null;
+  private offSettings: (() => void) | null = null;
   private treadLan: TreadmillLanFailover | null = null;
+  private gps: GpsTracker | null = null;
+  private lastRunSource: RunSourceMode = 'smart';
+  private manualMph = 3.5;
+  private manualIncline = 1.0;
+  private lastManualPushSec = -1;
   private closeTargetsSheet: (() => void) | null = null;
   private lastBgDriveAt = 0;
   private lastIndex = -2;
@@ -142,12 +151,72 @@ class Hud {
 
   // ------------------------------------------------------------------ mount / teardown
 
+  private runSource(): RunSourceMode {
+    return this.eq === 'treadmill' ? getSettings().runSource : 'smart';
+  }
+
+  private resolveManualPace(tSec: number): { spdKmh: number; inclinePct: number; weightKg: number } {
+    const wt = getSettings().weightKg ?? 88.5;
+    if (!this.p.segments.length) {
+      return { spdKmh: this.manualMph * 1.609344, inclinePct: this.manualIncline, weightKg: wt };
+    }
+    const segs = this.engine.segments(Math.max(tSec, this.engine.elapsed(Date.now())));
+    let acc = 0;
+    let targetSeg: Segment | null = segs[segs.length - 1] ?? null;
+    for (const seg of segs) {
+      acc += Math.max(0, seg.seconds);
+      if (tSec < acc) { targetSeg = seg; break; }
+    }
+    const mph = targetSeg?.mph ?? 0;
+    const inc = targetSeg?.incline ?? 0;
+    return { spdKmh: mph * 1.609344, inclinePct: inc, weightKg: wt };
+  }
+
+  private syncTreadmillSourceMode(): void {
+    if (this.eq !== 'treadmill') return;
+    const src = this.runSource();
+    if (src === 'smart') {
+      void this.gps?.stop();
+      this.gps = null;
+      setRunGpsStatus('idle');
+      if (!this.treadLan) this.treadLan = createTreadmillLanFailover();
+      if (this.engine.state === 'running') this.treadLan.start();
+    } else if (src === 'manual') {
+      this.treadLan?.stop();
+      void this.gps?.stop();
+      this.gps = null;
+      setRunGpsStatus('idle');
+    } else {
+      this.treadLan?.stop();
+      if (!this.gps) this.gps = new GpsTracker();
+      void this.gps.start((st) => setRunGpsStatus(st));
+      this.gps.setActive(this.engine.state === 'running');
+    }
+    if (this.rec) {
+      this.rec.manualPaceSource = src === 'manual' ? (tSec) => this.resolveManualPace(tSec) : null;
+    }
+  }
+
   mount(): () => void {
+    this.lastRunSource = this.runSource();
     ensureSensors({ bike: this.eq });
     workoutKeepAlive.acquireScreen('hud');
     this.paintHud();
+    if (this.eq === 'treadmill') this.syncTreadmillSourceMode();
     if (this.resumeId && !this.guest) void this.hydrateResume(this.resumeId);
     this.loop();
+    this.offSettings = settingsChanged.on(() => {
+      if (this.dead || this.eq !== 'treadmill') return;
+      const nextSrc = this.runSource();
+      if (nextSrc !== this.lastRunSource) {
+        this.lastRunSource = nextSrc;
+        this.syncTreadmillSourceMode();
+        if (this.view === 'hud' && this.engine.state === 'ready') {
+          this.paintHud();
+        }
+        this.loop();
+      }
+    });
     this.offSmooth = bikeFrame.on((f) => {
       const t = Date.now();
       this.cadAvg.push(t, f.cad);
@@ -192,7 +261,6 @@ class Hud {
         this.syncNativeCardio(false);
       }
     });
-    if (this.eq === 'treadmill') this.treadLan = createTreadmillLanFailover();
     document.addEventListener('visibilitychange', vis);
     window.addEventListener('beforeunload', unload);
     return () => {
@@ -206,7 +274,10 @@ class Hud {
       this.offChips?.();
       this.offCardioSync?.();
       this.offSpinLink?.();
+      this.offSettings?.();
       this.treadLan?.stop();
+      void this.gps?.stop();
+      setRunGpsStatus('idle');
       this.closeTargetsSheet?.();
       this.closeTargetsSheet = null;
       audio.setMetronome(false, null);
@@ -253,8 +324,11 @@ class Hud {
     const goalCtl = p.goal
       ? `<div class="goal" id="goalCtl"><button data-goal="-1" aria-label="Less">−</button><div><b id="goalVal">${this.goal}</b> <small>${p.goal.unit}</small></div><button data-goal="1" aria-label="More">+</button></div>`
       : '';
+    this.tlIndex = -2;
+    this.tlReady = true;
     const hasTrim = this.sessionTarget != null && (this.baseProgram.zone === 'Z5' || this.baseProgram.zone === 'Z2');
     const hasFreeLvl = this.eq === 'spin' && !segs.length;
+    const hasFreeManual = isTread && !segs.length && this.runSource() === 'manual';
     const trimStep = isTread ? 0.2 : this.eq === 'spin' ? 5 : 1;
     const trimUnit = isTread ? 'MPH' : this.eq === 'spin' ? 'W' : 'RPM';
     const trimRow = hasTrim
@@ -268,6 +342,17 @@ class Hud {
           <button type="button" data-lvl="-2" aria-label="Lower resistance level">−2 Lvl</button>
           <button type="button" class="trim-mid" id="lvlLbl">GEAR LVL ${this.manualLvl}</button>
           <button type="button" data-lvl="2" aria-label="Raise resistance level">+2 Lvl</button>
+        </div>`
+      : hasFreeManual
+      ? `<div class="trim" id="trimCtl">
+          <button type="button" data-mmph="-0.2" aria-label="Lower manual speed 0.2 mph">−0.2 MPH</button>
+          <span class="trim-mid" id="manualLbl" style="display:grid;place-items:center">${this.manualMph.toFixed(1)} MPH · ${this.manualIncline.toFixed(1)}%</span>
+          <button type="button" data-mmph="0.2" aria-label="Raise manual speed 0.2 mph">+0.2 MPH</button>
+        </div>
+        <div class="trim" id="trimIncCtl">
+          <button type="button" data-minc="-0.5" aria-label="Lower manual grade 0.5%">−0.5%</button>
+          <span class="trim-mid" id="manualIncLbl" style="display:grid;place-items:center">GRADE ${this.manualIncline.toFixed(1)}%</span>
+          <button type="button" data-minc="0.5" aria-label="Raise manual grade 0.5%">+0.5%</button>
         </div>`
       : '';
 
@@ -335,6 +420,14 @@ class Hud {
           <div><small>${p.zone === 'Z5' ? 'Z5 BANK' : 'DIST MI'}</small><b id="sX">${p.zone === 'Z5' ? '0:00' : '0.00'}</b></div>
         </div>`;
 
+    const src = this.runSource();
+    const speedTileLbl = isTread
+      ? (src === 'manual' ? 'SET SPEED' : src === 'gps' ? 'GPS SPEED' : (isTreadPlan ? 'BELT SPEED' : 'SPEED'))
+      : 'POWER';
+    const incTileLbl = isTread ? (src === 'gps' ? 'ELEV GAIN' : 'INCLINE') : 'CADENCE';
+    const incTileInit = isTread ? (src === 'gps' ? '+0 ft' : '0.0%') : '0';
+    const incSubInit = isTread ? (src === 'gps' ? 'GPS' : 'grade') : 'rpm';
+
     this.root.innerHTML = `<div class="hud${this.guest ? ' guest' : ''}${isTread ? ' tread' : ''}${isTreadPlan ? ' tread-plan' : ''}">
       ${topbar({ back: this.guest ? `#/${this.eq}` : '#/', title: this.guest ? `Guest · ${p.name}` : p.name, bike: true, more: segs.length > 0 })}
       ${this.guest ? '<div class="guest-strip">GUEST MODE · FIXED TIMERS · NO UPLOAD</div>' : ''}
@@ -345,8 +438,8 @@ class Hud {
       ${treadCockpitHtml}
       <div class="tiles3">
         <div class="metric" id="mHr"><small>HEART RATE</small><b id="hr">--</b><em id="hrSub">bpm</em></div>
-        <div class="metric" id="mW"><small>${isTreadPlan ? 'BELT SPEED' : isTread ? 'SPEED' : 'POWER'}</small><b id="w">${isTread ? '0.0' : '0'}</b><em id="wSub">${isTread ? 'mph' : 'watts'}</em></div>
-        <div class="metric" id="mCad"><small>${isTread ? 'INCLINE' : 'CADENCE'}</small><b id="cad">${isTread ? '0.0%' : '0'}</b><em id="cadSub">${isTread ? 'grade' : 'rpm'}</em></div>
+        <div class="metric" id="mW"><small>${speedTileLbl}</small><b id="w">${isTread ? '0.0' : '0'}</b><em id="wSub">${isTread ? 'mph' : 'watts'}</em></div>
+        <div class="metric" id="mCad"><small>${incTileLbl}</small><b id="cad">${incTileInit}</b><em id="cadSub">${incSubInit}</em></div>
       </div>
       ${stripHtml}
       ${isTreadPlan ? trimRow : ''}
@@ -503,6 +596,22 @@ class Hud {
     this.root.querySelector('#trimLbl')?.addEventListener('click', () => this.openTargetsSheet());
     this.root.querySelectorAll<HTMLElement>('[data-lvl]').forEach((b) =>
       b.addEventListener('click', () => this.adjustManualLevel(Number(b.dataset.lvl))));
+    this.root.querySelectorAll<HTMLElement>('[data-mmph]').forEach((b) =>
+      b.addEventListener('click', () => {
+        this.manualMph = Math.max(1.0, Math.min(12.0, Math.round((this.manualMph + Number(b.dataset.mmph)) * 10) / 10));
+        const lbl = this.root.querySelector('#manualLbl');
+        if (lbl) lbl.textContent = `${this.manualMph.toFixed(1)} MPH · ${this.manualIncline.toFixed(1)}%`;
+        this.loop();
+      }));
+    this.root.querySelectorAll<HTMLElement>('[data-minc]').forEach((b) =>
+      b.addEventListener('click', () => {
+        this.manualIncline = Math.max(0, Math.min(15.0, Math.round((this.manualIncline + Number(b.dataset.minc)) * 10) / 10));
+        const lbl = this.root.querySelector('#manualLbl');
+        if (lbl) lbl.textContent = `${this.manualMph.toFixed(1)} MPH · ${this.manualIncline.toFixed(1)}%`;
+        const iLbl = this.root.querySelector('#manualIncLbl');
+        if (iLbl) iLbl.textContent = `GRADE ${this.manualIncline.toFixed(1)}%`;
+        this.loop();
+      }));
     this.root.querySelectorAll<HTMLElement>('[data-goal]').forEach((b) =>
       b.addEventListener('click', () => {
         if (this.engine.state !== 'ready' || !this.p.goal) return;
@@ -522,7 +631,23 @@ class Hud {
     const [meta, samples] = await Promise.all([getMeta(id), getSamples(id)]);
     if (this.dead || !meta || meta.status !== 'active' || this.engine.state !== 'ready') return;
     const s = getSettings();
+    if (meta.outdoor && this.eq === 'treadmill' && s.runSource !== 'gps') {
+      updateSettings({ runSource: 'gps' });
+      this.syncTreadmillSourceMode();
+    }
     this.rec = new Recorder(meta.id, meta.equipment, meta.programId, meta.name, meta.eventId, s.hrMax, { meta, samples }, meta.planSlot ?? null);
+    if (this.eq === 'treadmill') {
+      const src = this.runSource();
+      if (src === 'gps' || meta.outdoor) {
+        this.rec.meta.outdoor = true;
+        this.rec.gpsWeightKg = s.weightKg ?? 88.5;
+        const seedDist = meta.distanceM ?? (samples.length ? samples[samples.length - 1].dist : 0);
+        this.gps?.seed(seedDist);
+        this.rec.gpsSource = (tNow) => this.gps?.track.sample(tNow) ?? null;
+      } else if (src === 'manual') {
+        this.rec.manualPaceSource = (tSec) => this.resolveManualPace(tSec);
+      }
+    }
     this.attachRecorderSensors();
     this.engine.hydratePaused(samples.length, meta.releasedGates);
     this.guard.arm();
@@ -687,10 +812,24 @@ class Hud {
     audio.unlock();
     audio.setVolume(getSettings().metroVolume);
     const s = getSettings();
+    const src = this.runSource();
     const slot = this.guest ? null : (this.planSlot ?? calendar.forEquipment(this.eq).find((i) => i.programId === this.p.id)?.planSlot ?? null);
     const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     const recName = this.guest ? `Guest · ${this.p.intervalsName}` : this.p.intervalsName;
     this.rec = new Recorder(id, this.eq, this.p.id, recName, null, s.hrMax, undefined, slot, !this.guest);
+    this.lastManualPushSec = -1;
+    if (this.eq === 'treadmill') {
+      if (src === 'gps') {
+        this.rec.meta.outdoor = true;
+        this.rec.gpsWeightKg = s.weightKg ?? 88.5;
+        this.rec.gpsSource = (tNow) => this.gps?.track.sample(tNow) ?? null;
+        this.gps?.setActive(true);
+        if (!this.guest) void putMeta(this.rec.meta);
+      } else if (src === 'manual') {
+        resetTreadmillOdometer();
+        this.rec.manualPaceSource = (tSec) => this.resolveManualPace(tSec);
+      }
+    }
     this.attachRecorderSensors();
     const now = Date.now();
     this.engine.start(now);
@@ -702,7 +841,7 @@ class Hud {
       title: this.guest ? `Guest · ${this.p.name}` : `Armory Fit · ${this.p.name}`,
       text: 'Starting…',
     });
-    this.treadLan?.start();
+    if (src === 'smart') this.treadLan?.start();
     this.syncNativeCardio(true, now);
     this.el.go.textContent = 'PAUSE';
     this.el.go.classList.add('pause');
@@ -715,6 +854,7 @@ class Hud {
     audio.setMetronome(false, null);
     this.releaseErg();
     this.treadLan?.stop();
+    this.gps?.setActive(false);
     this.nativeScheduleActive = false;
     void workoutService.clearCardio();
     this.el.pauseSub.textContent = `${hms(this.engine.elapsed(Date.now()))} elapsed`;
@@ -733,7 +873,9 @@ class Hud {
       title: this.guest ? `Guest · ${this.p.name}` : `Armory Fit · ${this.p.name}`,
       text: 'Resumed…',
     });
-    this.treadLan?.start();
+    const src = this.runSource();
+    if (src === 'smart') this.treadLan?.start();
+    else if (src === 'gps') this.gps?.setActive(true);
     this.syncNativeCardio(true, now);
   }
 
@@ -753,6 +895,8 @@ class Hud {
     this.el.pauseModal.hidden = true;
     this.el.doneModal.hidden = true;
     this.treadLan?.stop();
+    void this.gps?.stop();
+    setRunGpsStatus('idle');
     this.nativeScheduleActive = false;
     void workoutService.clearCardio();
     setWallboardCardioState(null);
@@ -772,6 +916,8 @@ class Hud {
     this.el.pauseModal.hidden = true;
     this.el.doneModal.hidden = true;
     this.treadLan?.stop();
+    void this.gps?.stop();
+    setRunGpsStatus('idle');
     this.nativeScheduleActive = false;
     void workoutService.clearCardio();
     setWallboardCardioState(null);
@@ -816,6 +962,15 @@ class Hud {
       : null;
     const targetRpm = seg?.rpm ?? (this.p.segments.length === 0 ? this.p.paceRpm ?? 0 : 0);
 
+    const src = this.runSource();
+    if (this.eq === 'treadmill' && src === 'manual' && running) {
+      const secInt = Math.floor(elapsed);
+      if (secInt !== this.lastManualPushSec) {
+        this.lastManualPushSec = secInt;
+        pushTreadmill(this.resolveManualPace(secInt), now, 'manual');
+      }
+    }
+
     this.syncErg(running, seg);
     if (running) this.rec?.tick(elapsed, targetRpm);
 
@@ -840,15 +995,29 @@ class Hud {
     }
 
     // 3 s smoothed readings drive the numbers, the cue text and the lock-in test
-    const bike = bikeFresh();
+    const isTread = this.eq === 'treadmill';
+    const gpsSample = isTread && src === 'gps' ? (this.gps?.track.sample(now) ?? null) : null;
+    const gpsFresh = !!(gpsSample && gpsSample.fresh);
+    const manualPace = isTread && src === 'manual' ? this.resolveManualPace(Math.floor(elapsed)) : null;
+    const bike = isTread
+      ? (src === 'manual' ? true : src === 'gps' ? gpsFresh : bikeFresh())
+      : bikeFresh();
     const cadS = bike ? this.cadAvg.value(now) ?? 0 : 0;
     const wS = bike ? this.wAvg.value(now) ?? 0 : 0;
-    const mphS = bike ? this.spdAvg.value(now) ?? 0 : 0;
+    const mphS = isTread && src === 'manual'
+      ? (manualPace!.spdKmh / 1.609344)
+      : isTread && src === 'gps'
+        ? (gpsFresh ? gpsSample!.speedMs * 2.236936 : 0)
+        : (bike ? this.spdAvg.value(now) ?? 0 : 0);
     // bar needle + cue use their own (shorter) window so they agree with each other
     const needleMs = Number(st.needleSmooth) * 1000;
     const cadN = !bike ? 0 : needleMs <= 0 ? live.cad : this.cadAvg.value(now, needleMs) ?? 0;
     const wN = !bike ? 0 : needleMs <= 0 ? live.w : this.wAvg.value(now, needleMs) ?? 0;
-    const mphN = !bike ? 0 : needleMs <= 0 ? (live.spd / 1.609344) : this.spdAvg.value(now, needleMs) ?? 0;
+    const mphN = isTread && src === 'manual'
+      ? mphS
+      : isTread && src === 'gps'
+        ? mphS
+        : (!bike ? 0 : needleMs <= 0 ? (live.spd / 1.609344) : this.spdAvg.value(now, needleMs) ?? 0);
 
     const isErgSeg = seg?.watts != null;
     const isTreadSeg = seg?.mph != null;
@@ -883,6 +1052,8 @@ class Hud {
     // cue + overshoot chirp (smoothed, so a single hard pedal stroke doesn't nag)
     let cue: Cue = !running
       ? { level: 'idle', text: '', chirp: false }
+      : (isTread && src === 'manual')
+        ? { level: 'ok', text: 'PRESCRIBED PACE', chirp: false }
       : inRampTransition
         ? (loc.next?.mph != null
             ? rampSpeedCueFor(seg, loc.next, mphN)
@@ -929,8 +1100,11 @@ class Hud {
     if (running && now - this.lastSvc > 5000) {
       this.lastSvc = now;
       const hr = hrFresh() ? live.hr : 0;
+      const incNow = src === 'manual' ? this.resolveManualPace(Math.floor(elapsed)).inclinePct : live.incline;
       const svcBody = this.eq === 'treadmill'
-        ? `${mmss(elapsed)} · ${mphS.toFixed(1)} mph · ${live.incline.toFixed(1)}% · ${hr || '--'} BPM`
+        ? (src === 'gps'
+            ? `${mmss(elapsed)} · ${((this.rec?.lastDist ?? 0) / 1609.344).toFixed(2)} mi · ${mphS.toFixed(1)} mph · ${hr || '--'} BPM`
+            : `${mmss(elapsed)} · ${mphS.toFixed(1)} mph · ${incNow.toFixed(1)}% · ${hr || '--'} BPM`)
         : `${mmss(elapsed)} · ${Math.round(wS)} W · ${hr || '--'} BPM`;
       workoutKeepAlive.updateWorkout('cardio', { title: `Armory Fit · ${this.p.name}`, text: svcBody });
     }
@@ -953,8 +1127,13 @@ class Hud {
     const st = getSettings();
     const ready = this.engine.state === 'ready';
     const hr = hrFresh() ? live.hr : 0;
-    const bike = bikeFresh();
     const isTread = this.eq === 'treadmill';
+    const src = this.runSource();
+    const gpsSample = isTread && src === 'gps' ? (this.gps?.track.sample(Date.now()) ?? null) : null;
+    const manualPace = isTread && src === 'manual' ? this.resolveManualPace(Math.floor(elapsed)) : null;
+    const bike = isTread
+      ? (src === 'manual' ? true : src === 'gps' ? !!(gpsSample && gpsSample.fresh) : bikeFresh())
+      : bikeFresh();
     const isTreadPlan = isTread && p.segments.length > 0;
 
     // banner
@@ -963,7 +1142,7 @@ class Hud {
     e.banner.style.setProperty('--ph', color);
     e.ph.textContent = ready
       ? (isTreadPlan && shown ? `READY · ${shown.label}` : 'READY')
-      : this.engine.state === 'paused' ? 'PAUSED' : shown?.label ?? (p.goal ? 'GOAL' : 'FREE RIDE');
+      : this.engine.state === 'paused' ? 'PAUSED' : shown?.label ?? (p.goal ? 'GOAL' : isTread ? 'FREE RUN' : 'FREE RIDE');
     e.tag.textContent = shown?.tag ?? '';
     const targetText = shown ? segTarget(shown) : p.goal ? 'steady effort' : '';
     if (e.tgt) e.tgt.textContent = targetText;
@@ -995,8 +1174,9 @@ class Hud {
         shownLeft,
         segSeconds,
         mph: mphS,
-        liveIncline: bike ? live.incline : 0,
+        liveIncline: src === 'manual' ? manualPace!.inclinePct : (bike ? live.incline : 0),
         bikeFresh: bike,
+        runSource: src,
       });
       e.tnStatus.textContent = treadModel.statusText;
       e.tnStatus.dataset.level = treadModel.statusLevel;
@@ -1083,25 +1263,39 @@ class Hud {
     let wbPowerSub = 'watts';
     let wbCadSub = 'rpm';
     if (isTread) {
+      const mWLbl = e.mW.querySelector('small');
+      if (mWLbl) mWLbl.textContent = src === 'manual' ? 'SET SPEED' : src === 'gps' ? 'GPS SPEED' : (isTreadPlan ? 'BELT SPEED' : 'SPEED');
+      const mCadLbl = e.mCad.querySelector('small');
+      if (mCadLbl) mCadLbl.textContent = src === 'gps' ? 'ELEV GAIN' : 'INCLINE';
+
       const livePace = mphS >= 0.4 ? `${fmtPace(3600 / mphS)} /mi` : '';
       wbPowerSub = shown?.mph != null && !ready
         ? `target ${shown.mph.toFixed(1)} mph${livePace ? ` · ${livePace}` : ''}`
         : (livePace || 'mph');
       e.w.textContent = mphS.toFixed(1);
       e.wSub.textContent = isTreadPlan ? (livePace || 'mph') : wbPowerSub;
-      const inc = bike ? live.incline : 0;
-      e.cad.textContent = `${inc.toFixed(1)}%`;
-      const cadTxt = bike && live.cad > 0 ? `${Math.round(live.cad)} spm` : '';
-      wbCadSub = shown?.incline != null && !ready
-        ? `target ${shown.incline.toFixed(1)}%${cadTxt ? ` · ${cadTxt}` : ''}`
-        : (cadTxt || 'grade');
-      e.cadSub.textContent = isTreadPlan
-        ? (cadTxt || (shown?.incline != null ? `tgt ${shown.incline.toFixed(1)}%` : 'grade'))
-        : wbCadSub;
-      e.mW.dataset.level = cue.level;
-      e.mCad.dataset.level = running && bike && shown?.incline != null
-        ? (Math.abs(inc - shown.incline) >= 0.5 ? 'warn' : 'ok')
-        : 'idle';
+      if (src === 'gps') {
+        const vertFt = computeRuckVertGainFt(this.rec?.samples ?? []);
+        e.cad.textContent = `+${vertFt} ft`;
+        e.cadSub.textContent = gpsSample?.alt != null ? `alt ${Math.round(gpsSample.alt * 3.28084)} ft` : 'GPS';
+        wbCadSub = e.cadSub.textContent;
+        e.mW.dataset.level = cue.level;
+        e.mCad.dataset.level = 'idle';
+      } else {
+        const inc = src === 'manual' ? manualPace!.inclinePct : (bike ? live.incline : 0);
+        e.cad.textContent = `${inc.toFixed(1)}%`;
+        const cadTxt = src === 'smart' && bike && live.cad > 0 ? `${Math.round(live.cad)} spm` : '';
+        wbCadSub = shown?.incline != null && !ready
+          ? `target ${shown.incline.toFixed(1)}%${cadTxt ? ` · ${cadTxt}` : ''}`
+          : (cadTxt || 'grade');
+        e.cadSub.textContent = isTreadPlan
+          ? (cadTxt || (shown?.incline != null ? `tgt ${shown.incline.toFixed(1)}%` : 'grade'))
+          : wbCadSub;
+        e.mW.dataset.level = cue.level;
+        e.mCad.dataset.level = running && bike && shown?.incline != null
+          ? (Math.abs(inc - shown.incline) >= 0.5 ? 'warn' : 'ok')
+          : 'idle';
+      }
     } else {
       e.w.textContent = String(Math.round(wS));
       e.wSub.textContent = shown?.watts != null && !ready
@@ -1169,7 +1363,11 @@ class Hud {
         : st.metroMode === 'whole' ? 'METRONOME ON' : 'ARMED · TRANSITIONS';
     }
 
-    e.sigNote.textContent = !bike ? bikeStatusNote() || `Waiting for ${isTread ? 'Horizon T101 Pod' : this.eq === 'spin' ? 'SS2K Spin' : 'AirBike'} signal…` : '';
+    e.sigNote.textContent = isTread && src === 'manual'
+      ? 'Manual treadmill · logging prescribed pace'
+      : !bike
+        ? bikeStatusNote() || `Waiting for ${isTread ? 'Horizon T101 Pod' : this.eq === 'spin' ? 'SS2K Spin' : 'AirBike'} signal…`
+        : '';
 
     e.skip.hidden = !(running && seg && (seg.kind === 'rest' || seg.kind === 'warmup'));
     e.skip.textContent = seg?.kind === 'warmup' ? 'SKIP WARM-UP' : 'READY ▶';
@@ -1252,7 +1450,7 @@ class Hud {
         targetRpm: shown?.rpm ?? null,
         ...(isTread ? {
           speedMph: Number(mphS.toFixed(1)),
-          inclinePct: Number((bike ? live.incline : 0).toFixed(1)),
+          inclinePct: Number((src === 'manual' ? manualPace!.inclinePct : src === 'gps' ? 0 : (bike ? live.incline : 0)).toFixed(1)),
           avgMph: Number(avgMph.toFixed(1)),
           paceText: paceStr,
         } : {}),
@@ -1380,20 +1578,15 @@ class Hud {
       const distM = meta.distanceM ?? rec.lastDist;
       const avgMph = meta.seconds > 0 && distM > 0 ? (distM / meta.seconds) * 2.236936 : 0;
       const paceStr = fmtPace(paceSecPerMile(meta.seconds, distM));
+      const hasGps = !!meta.outdoor || rec.samples.some((x) => x.lat !== undefined);
       const incSamps = rec.samples.filter((x) => x.inc !== undefined);
       const avgInc = incSamps.length ? incSamps.reduce((a, x) => a + (x.inc ?? 0), 0) / incSamps.length : 0;
-      let elevM = 0;
-      for (let i = 1; i < rec.samples.length; i++) {
-        const dd = Math.max(0, rec.samples[i].dist - rec.samples[i - 1].dist);
-        const inc = rec.samples[i].inc ?? 0;
-        if (dd > 0 && inc > 0) elevM += dd * (inc / 100);
-      }
-      const elevFt = Math.round(elevM * 3.28084);
+      const elevFt = computeRuckVertGainFt(rec.samples);
       stats = [
         ['AVG SPEED', `${avgMph.toFixed(1)} mph`],
         ['AVG PACE', `${paceStr} /mi`],
         ['DISTANCE', `${(distM / 1609.344).toFixed(2)} mi`],
-        ['AVG INCLINE', `${avgInc.toFixed(1)}%`],
+        ...(hasGps ? [] : [['AVG INCLINE', `${avgInc.toFixed(1)}%`] as [string, string]]),
         ['ELEV GAIN', `${elevFt} ft`],
         ['AVG HR', meta.avgHr ? `${Math.round(meta.avgHr)}` : '--'],
         ['MAX HR', meta.maxHr ? `${Math.round(meta.maxHr)}` : '--'],
