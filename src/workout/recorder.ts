@@ -124,6 +124,7 @@ export class Recorder {
 
   /** Call for every bike/treadmill frame while running. */
   onFrame(): void {
+    if (this.manualPaceSource || this.gpsSource) return;
     this.accumulateBikeTotals();
     this.wSum += live.w;
     this.cadSum += live.cad;
@@ -201,7 +202,7 @@ export class Recorder {
    */
   tick(elapsed: number, targetRpm: number, now = Date.now()): void {
     const bike = bikeFresh(now);
-    if (bike) this.accumulateBikeTotals();
+    if (bike && !this.manualPaceSource && !this.gpsSource) this.accumulateBikeTotals();
     const endT = Math.floor(elapsed);
     const gapLen = endT - this.nextT + 1;
     const isGap = gapLen >= 3;

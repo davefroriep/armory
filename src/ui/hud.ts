@@ -199,7 +199,7 @@ class Hud {
 
   mount(): () => void {
     this.lastRunSource = this.runSource();
-    ensureSensors({ bike: this.eq });
+    ensureSensors({ bike: this.eq, useRunSource: this.eq === 'treadmill' });
     workoutKeepAlive.acquireScreen('hud');
     this.paintHud();
     if (this.eq === 'treadmill') this.syncTreadmillSourceMode();
@@ -328,7 +328,8 @@ class Hud {
     this.tlReady = true;
     const hasTrim = this.sessionTarget != null && (this.baseProgram.zone === 'Z5' || this.baseProgram.zone === 'Z2');
     const hasFreeLvl = this.eq === 'spin' && !segs.length;
-    const hasFreeManual = isTread && !segs.length && this.runSource() === 'manual';
+    const hasFreeTread = isTread && !segs.length;
+    const manualHiddenAttr = this.runSource() === 'manual' ? '' : ' hidden';
     const trimStep = isTread ? 0.2 : this.eq === 'spin' ? 5 : 1;
     const trimUnit = isTread ? 'MPH' : this.eq === 'spin' ? 'W' : 'RPM';
     const trimRow = hasTrim
@@ -343,13 +344,13 @@ class Hud {
           <button type="button" class="trim-mid" id="lvlLbl">GEAR LVL ${this.manualLvl}</button>
           <button type="button" data-lvl="2" aria-label="Raise resistance level">+2 Lvl</button>
         </div>`
-      : hasFreeManual
-      ? `<div class="trim" id="trimCtl">
+      : hasFreeTread
+      ? `<div class="trim" id="trimCtl"${manualHiddenAttr}>
           <button type="button" data-mmph="-0.2" aria-label="Lower manual speed 0.2 mph">−0.2 MPH</button>
           <span class="trim-mid" id="manualLbl" style="display:grid;place-items:center">${this.manualMph.toFixed(1)} MPH · ${this.manualIncline.toFixed(1)}%</span>
           <button type="button" data-mmph="0.2" aria-label="Raise manual speed 0.2 mph">+0.2 MPH</button>
         </div>
-        <div class="trim" id="trimIncCtl">
+        <div class="trim" id="trimIncCtl"${manualHiddenAttr}>
           <button type="button" data-minc="-0.5" aria-label="Lower manual grade 0.5%">−0.5%</button>
           <span class="trim-mid" id="manualIncLbl" style="display:grid;place-items:center">GRADE ${this.manualIncline.toFixed(1)}%</span>
           <button type="button" data-minc="0.5" aria-label="Raise manual grade 0.5%">+0.5%</button>
@@ -1263,6 +1264,12 @@ class Hud {
     let wbPowerSub = 'watts';
     let wbCadSub = 'rpm';
     if (isTread) {
+      if (!p.segments.length) {
+        const trimCtl = this.root.querySelector<HTMLElement>('#trimCtl');
+        if (trimCtl) trimCtl.hidden = src !== 'manual';
+        const trimIncCtl = this.root.querySelector<HTMLElement>('#trimIncCtl');
+        if (trimIncCtl) trimIncCtl.hidden = src !== 'manual';
+      }
       const mWLbl = e.mW.querySelector('small');
       if (mWLbl) mWLbl.textContent = src === 'manual' ? 'SET SPEED' : src === 'gps' ? 'GPS SPEED' : (isTreadPlan ? 'BELT SPEED' : 'SPEED');
       const mCadLbl = e.mCad.querySelector('small');

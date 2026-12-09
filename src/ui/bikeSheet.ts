@@ -1,5 +1,5 @@
 import { bikeLink, spinLink } from '../ble/devices';
-import { activeBikeKind, activeBikeLink, chipTap, ensureSensors, getRunGpsStatus } from '../ble/sources';
+import { activeBikeKind, activeBikeLink, chipTap, ensureSensors, getRunGpsStatus, isRunSourceActive } from '../ble/sources';
 import { bikeFrame, bikeFresh, linkStatus, live, resetTreadmillOdometer } from '../ble/telemetry';
 import { fmtPace } from '../domain/gps';
 import { getSettings, settingsChanged, updateSettings } from '../store/settings';
@@ -12,9 +12,9 @@ let activeBikeSheet: { close: () => void } | null = null;
 
 /** Opens AirBike / Spin Bike diagnostics, or the 3-way Run Source Sheet (Smart Tread / Manual Tread / Outdoor GPS). */
 export function openBikeSheet(): void {
-  const kind = activeBikeKind();
+  const runSrcMode = isRunSourceActive();
   const link = activeBikeLink();
-  if (kind !== 'treadmill' && !link.connected) {
+  if (!runSrcMode && !link.connected) {
     chipTap('bike');
     return;
   }
@@ -83,14 +83,19 @@ export function openBikeSheet(): void {
     }
 
     const isSpin = kindPart === 'spin';
-    const statLabels = isSpin
-      ? [['POWER', 'bkV0'], ['PEDAL', 'bkV1'], ['LEVEL', 'bkV2'], ['CONTROL', 'bkV3'], ['POT ADC', 'bkV4'], ['STEPS', 'bkV5']]
-      : [['POWER', 'bkV0'], ['PEDAL', 'bkV1'], ['FAN RPM', 'bkV2'], ['PULSES', 'bkV3'], ['DT (µs)', 'bkV4'], ['RATIO', 'bkV5']];
+    const isPodOnly = kindPart === 'tread-pod';
+    const statLabels = isPodOnly
+      ? [['SPEED', 'bkV0'], ['PACE', 'bkV1'], ['INCLINE', 'bkV2'], ['CADENCE', 'bkV3'], ['DIST', 'bkV4'], ['CAL', 'bkV5']]
+      : isSpin
+        ? [['POWER', 'bkV0'], ['PEDAL', 'bkV1'], ['LEVEL', 'bkV2'], ['CONTROL', 'bkV3'], ['POT ADC', 'bkV4'], ['STEPS', 'bkV5']]
+        : [['POWER', 'bkV0'], ['PEDAL', 'bkV1'], ['FAN RPM', 'bkV2'], ['PULSES', 'bkV3'], ['DT (µs)', 'bkV4'], ['RATIO', 'bkV5']];
     const row = (items: string[][]): string =>
       `<div class="stats three flat">${items.map(([lbl, id]) => `<div><small>${lbl}</small><b id="${id}">--</b></div>`).join('')}</div>`;
-    const actBtns = isSpin
-      ? '<button class="btn primary big" type="button" data-bk="easy">Free Spin · Easy Lvl 5</button><button class="btn big" type="button" data-bk="drop">Disconnect Spin Bike</button>'
-      : '<button class="btn primary big" type="button" data-bk="zero">Zero Bike Distance &amp; Calories</button><button class="btn big" type="button" data-bk="drop">Disconnect Bike</button>';
+    const actBtns = isPodOnly
+      ? '<button class="btn primary big" type="button" data-bk="zero-tread">Reset Pod Odometer</button><button class="btn big" type="button" data-bk="drop">Disconnect Treadmill</button>'
+      : isSpin
+        ? '<button class="btn primary big" type="button" data-bk="easy">Free Spin · Easy Lvl 5</button><button class="btn big" type="button" data-bk="drop">Disconnect Spin Bike</button>'
+        : '<button class="btn primary big" type="button" data-bk="zero">Zero Bike Distance &amp; Calories</button><button class="btn big" type="button" data-bk="drop">Disconnect Bike</button>';
     host.innerHTML = `<h3 class="sh-title" id="bkTitle"></h3>
       <p class="sh-text" id="bkSub"></p>
       ${row(statLabels.slice(0, 3))}
@@ -107,17 +112,18 @@ export function openBikeSheet(): void {
     const curLink = activeBikeLink();
     const isSpin = curKind === 'spin';
     const isTread = curKind === 'treadmill';
+    const runSheet = isRunSourceActive();
     const runSrc = getSettings().runSource;
-    const nextLayout = isTread
+    const nextLayout = runSheet
       ? `tread:${runSrc}:${curLink.connected ? '1' : '0'}`
-      : isSpin ? 'spin' : 'air';
+      : isTread ? 'tread-pod' : isSpin ? 'spin' : 'air';
     if (nextLayout !== layoutKey) {
       layoutKey = nextLayout;
       mountLayout(nextLayout);
     }
 
     const q = (id: string) => host.querySelector<HTMLElement>('#' + id);
-    if (isTread) {
+    if (runSheet) {
       const gpsSt = getRunGpsStatus();
       const title = runSrc === 'manual'
         ? 'Manual Treadmill'
@@ -161,11 +167,24 @@ export function openBikeSheet(): void {
       return;
     }
 
-    const fallbackTitle = isSpin ? 'SS2K_Tuner' : 'AssaultBike';
+    const fallbackTitle = isTread ? 'Horizon T101 Pod' : isSpin ? 'SS2K_Tuner' : 'AssaultBike';
     const title = curLink.deviceName || fallbackTitle;
-    const sub = fresh ? 'Connected · 5 Hz Direct BLE (NUS)' : 'Connected · waiting for frames…';
+    const sub = fresh
+      ? (isTread ? 'Connected · 1 Hz FTMS + RSC BLE' : 'Connected · 5 Hz Direct BLE (NUS)')
+      : 'Connected · waiting for frames…';
     const distMi = (live.dist / 1609.344).toFixed(2);
-    const vals = isSpin
+    const mph = live.spd / 1.609344;
+    const pace = mph >= 0.5 ? `${fmtPace(3600 / mph)} /mi` : '--:--';
+    const vals = isTread
+      ? [
+          `${mph.toFixed(1)} mph`,
+          pace,
+          `${live.incline.toFixed(1)}%`,
+          live.cad > 0 ? `${Math.round(live.cad)} spm` : '--',
+          `${distMi} mi`,
+          `${Math.round(live.kcal)} kcal`,
+        ]
+      : isSpin
       ? [
           `${Math.round(live.w)} W`,
           `${live.cad.toFixed(1)} RPM`,
@@ -182,7 +201,9 @@ export function openBikeSheet(): void {
           live.dt ? String(live.dt) : '--',
           live.ratio.toFixed(2),
         ];
-    const odo = isSpin
+    const odo = isTread
+      ? `Pod odometer: ${distMi} mi · ${live.kcal.toFixed(1)} ACSM kcal`
+      : isSpin
       ? `Virtual odometer: ${distMi} mi · ${live.kcal.toFixed(1)} kcal (1:1 kJ)`
       : `Bike odometer: ${distMi} mi · ${live.kcal.toFixed(1)} Assault kcal`;
 
@@ -209,13 +230,11 @@ export function openBikeSheet(): void {
           return;
         }
         updateSettings({ runSource: mode });
-        ensureSensors({ bike: 'treadmill' });
+        ensureSensors({ bike: 'treadmill', useRunSource: true });
         linkStatus.emit();
-        if (mode === 'smart') {
-          if (!activeBikeLink().connected) chipTap('bike');
-        } else if (mode === 'manual') {
+        if (mode === 'manual') {
           toast('Manual treadmill · logging prescribed pace');
-        } else {
+        } else if (mode === 'gps') {
           toast('Outdoor GPS Run mode');
         }
       }
@@ -229,7 +248,7 @@ export function openBikeSheet(): void {
     const curLink = activeBikeLink();
     if (b === 'close') { sh.close(); return; }
     if (b === 'connect-tread') {
-      ensureSensors({ bike: 'treadmill' });
+      ensureSensors({ bike: 'treadmill', useRunSource: true });
       chipTap('bike');
       render();
       return;

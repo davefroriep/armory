@@ -92,7 +92,7 @@ function hiddenRow(p: Program): string {
 }
 
 function bikeEquipmentScreen(root: HTMLElement, eq: 'airbike' | 'spin' | 'treadmill'): () => void {
-  ensureSensors({ bike: eq });
+  ensureSensors({ bike: eq, useRunSource: eq === 'treadmill' });
   void calendar.refresh();
   let editing = false;
   let guest = new URLSearchParams(location.hash.split('?')[1] ?? '').get('guest') === '1';

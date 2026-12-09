@@ -7,9 +7,11 @@ import { bikeFresh, hrFresh, linkStatus, live, mergeNativeBikeFreshness, mergeNa
 export type BikeKind = 'airbike' | 'spin' | 'treadmill';
 
 let bikeKind: BikeKind = 'airbike';
+let runSourceActive = false;
 let runGpsStatus: GpsStatus = 'idle';
 
 export const activeBikeKind = (): BikeKind => bikeKind;
+export const isRunSourceActive = (): boolean => bikeKind === 'treadmill' && runSourceActive;
 export const activeBikeLink = () => (
   bikeKind === 'spin' ? spinLink : bikeKind === 'treadmill' ? treadmillLink : bikeLink
 );
@@ -25,9 +27,10 @@ export function getRunGpsStatus(): GpsStatus {
 }
 
 /** Start (or keep) the sensors this screen needs. Silent: no chooser prompts. */
-export function ensureSensors(opts: { bike: false | boolean | BikeKind }): void {
+export function ensureSensors(opts: { bike: false | boolean | BikeKind; useRunSource?: boolean }): void {
   if (opts.bike) {
     bikeKind = opts.bike === 'spin' ? 'spin' : opts.bike === 'treadmill' ? 'treadmill' : 'airbike';
+    runSourceActive = bikeKind === 'treadmill' && !!opts.useRunSource;
   }
   void hrLink.ensure();
   if (opts.bike) {
@@ -38,7 +41,7 @@ export function ensureSensors(opts: { bike: false | boolean | BikeKind }): void 
     } else if (bikeKind === 'treadmill') {
       bikeLink.release();
       spinLink.release();
-      if (getSettings().runSource === 'smart') void treadmillLink.ensure();
+      if (!runSourceActive || getSettings().runSource === 'smart') void treadmillLink.ensure();
       else treadmillLink.release();
     } else {
       spinLink.release();
@@ -90,11 +93,11 @@ export interface ChipView {
 export function chipView(kind: ChipKind): ChipView {
   const spin = bikeKind === 'spin';
   const tread = bikeKind === 'treadmill';
-  if (kind === 'bike' && tread) {
+  if (kind === 'bike' && isRunSourceActive()) {
     const src = getSettings().runSource;
     if (src === 'manual') return { cls: 'on', text: 'MANUAL' };
     if (src === 'gps') {
-      if (runGpsStatus === 'tracking') return { cls: 'on', text: 'GPS' };
+      if (runGpsStatus === 'tracking' || runGpsStatus === 'idle') return { cls: 'on', text: 'GPS' };
       if (runGpsStatus === 'denied' || runGpsStatus === 'unavailable') {
         return { cls: 'off', text: runGpsStatus === 'denied' ? 'NO GPS' : 'GPS OFF' };
       }
@@ -132,7 +135,7 @@ export function chipTap(kind: ChipKind): void {
 
 /** Status line for the HUD while the machine is not delivering data. */
 export function bikeStatusNote(): string {
-  if (bikeKind === 'treadmill') {
+  if (isRunSourceActive()) {
     const src = getSettings().runSource;
     if (src === 'manual') return '';
     if (src === 'gps') {

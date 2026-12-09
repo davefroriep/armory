@@ -24,10 +24,12 @@ const transportMocks = vi.hoisted(() => {
 vi.mock('../src/ble/transport', () => ({ transport: transportMocks.transport }));
 
 import { hrLink } from '../src/ble/devices';
+import { chipView, ensureSensors, isRunSourceActive, releaseBike } from '../src/ble/sources';
 import {
   live, mergeNativeBikeFreshness, pushHr, pushTreadmill, resetTreadmillOdometer, treadmillBleFresh,
 } from '../src/ble/telemetry';
 import { createTreadmillLanFailover } from '../src/ble/treadmillLan';
+import { updateSettings } from '../src/store/settings';
 
 describe('BLE resilience watchdogs & treadmill LAN failover', () => {
   const storage = new Map<string, string>();
@@ -177,5 +179,24 @@ describe('BLE resilience watchdogs & treadmill LAN failover', () => {
     mergeNativeBikeFreshness([{ secMs: now - 500, dev: 'spin' }]);
     expect(live.bikeAt).toBe(now - 500);
     expect(live.bleBikeAt).toBe(now - 500);
+  });
+
+  it('isolates Indoor Ruck treadmillLink/chipView from Run runSource mode', () => {
+    updateSettings({ runSource: 'gps' });
+    ensureSensors({ bike: 'treadmill', useRunSource: true });
+    expect(isRunSourceActive()).toBe(true);
+    expect(chipView('bike')).toEqual({ cls: 'on', text: 'GPS' });
+
+    updateSettings({ runSource: 'manual' });
+    expect(chipView('bike')).toEqual({ cls: 'on', text: 'MANUAL' });
+
+    // Switching to Indoor Ruck (useRunSource omitted/false) ignores runSource and uses SmartTread Pod
+    ensureSensors({ bike: 'treadmill' });
+    expect(isRunSourceActive()).toBe(false);
+    expect(chipView('bike').text).not.toBe('MANUAL');
+    expect(chipView('bike').text).not.toBe('GPS');
+
+    releaseBike();
+    updateSettings({ runSource: 'smart' });
   });
 });

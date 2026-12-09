@@ -5,7 +5,7 @@ vi.mock('../src/store/db', () => mocks);
 
 import { ageOn, bodyProfile, kcalFromSamples, keytelKcalPerMin } from '../src/domain/energy';
 import { buildTcx } from '../src/domain/tcx';
-import { clearHrLog, hrAtTime, live, pushBike, pushHr, resetSpinOdometer } from '../src/ble/telemetry';
+import { clearHrLog, hrAtTime, live, pushBike, pushHr, pushTreadmill, resetSpinOdometer, resetTreadmillOdometer } from '../src/ble/telemetry';
 import { compactSamplesToDuration, Recorder } from '../src/workout/recorder';
 
 const T0 = 1_800_000_000_000;
@@ -268,5 +268,24 @@ describe('HR-based calories (Keytel et al. 2005)', () => {
     expect(rec.samples[1].spd).toBeCloseTo(9.0, 1);
     expect(rec.lastDist).toBe(2.5);
     expect(rec.lastKcal).toBeGreaterThan(0.1);
+  });
+
+  it('never double-counts distance or kcal when pushTreadmill(manual) and onFrame run alongside manualPaceSource', () => {
+    clearHrLog();
+    resetTreadmillOdometer();
+    const rec = new Recorder('man-nodup', 'treadmill', 'tread-galloway-1-1-20', 'Run Galloway 1:1 (20m)', null, 186);
+    const spdKmh = 5.5 * 1.609344; // 8.851392 km/h
+    rec.manualPaceSource = () => ({ spdKmh, inclinePct: 1.0, weightKg: 88.5 });
+    for (let s = 0; s < 20; s++) {
+      const tNow = T0 + s * 1000;
+      pushTreadmill({ spdKmh, inclinePct: 1.0, weightKg: 88.5 }, tNow, 'manual');
+      rec.onFrame();
+      rec.tick(s, 0, tNow);
+    }
+    expect(rec.samples).toHaveLength(20);
+    const expectedDist = 20 * (spdKmh / 3.6); // ~49.17 m (NOT ~98 m!)
+    expect(rec.lastDist).toBeCloseTo(expectedDist, 1);
+    const avgMph = (rec.lastDist / rec.samples.length) * 2.236936;
+    expect(avgMph).toBeCloseTo(5.5, 1);
   });
 });
