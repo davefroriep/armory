@@ -1,7 +1,7 @@
 import { $, ICON, esc, hms } from './dom';
 import { chipView, linkStatus, type ChipKind } from '../ble/sources';
 import { bikeFrame, hrBeat, hrFresh, live } from '../ble/telemetry';
-import { fmtWeekSpan, isRuckItem, modalityOf, nextEquipmentSlot, parseExtraKey, parseYmd, projectPlan, type StripModality, type WeekDayCell } from '../domain/plan';
+import { fmtWeekSpan, isRuckItem, modalityOf, nextEquipmentSlot, parseExtraKey, parseYmd, projectPlan, sortStripModalities, type StripModality, type WeekDayCell } from '../domain/plan';
 import { programById } from '../domain/programs';
 import { addDays, calendar, localDate, type TodayItem } from '../intervals/calendar';
 import { active } from '../lifts/active';
@@ -196,7 +196,7 @@ export function weekStripCard(cells: WeekDayCell[], selectedYmd?: string | null,
   const cols = cells.map((c) => {
     const dayNum = Number(c.ymd.slice(8));
     const sel = selectedYmd === c.ymd;
-    const icos = c.equipments;
+    const icos = sortStripModalities(c.equipments);
     const chk = c.kind === 'done' ? '<em class="wk-chk" aria-hidden="true">✓</em>' : '';
     let mid = '';
     if (c.kind === 'rest') {

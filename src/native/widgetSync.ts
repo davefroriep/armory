@@ -1,5 +1,5 @@
 import {
-  dayOfWeek, extraKey, fmtWeekSpan, modalityOf, projectPlan, shiftYmd, slotKey,
+  dayOfWeek, extraKey, fmtWeekSpan, modalityOf, projectPlan, shiftYmd, slotKey, stripModalityRank,
   type QueueState, type RollingPlan, type StripModality,
 } from '../domain/plan';
 import { shortSlotTitle, weekSunOf } from '../domain/weeklyReview';
@@ -218,6 +218,8 @@ export function buildWidgetCalendarPayload(args: {
       else if (items.some((i) => i.state === 'pending' || i.state === 'moved')) kind = 'upcoming';
       else if (items.some((i) => i.state === 'done')) kind = 'done';
       else if (items.length > 0 && items.every((i) => i.state === 'skipped')) kind = 'skipped';
+
+      items.sort((a, b) => stripModalityRank(a.modality) - stripModalityRank(b.modality));
 
       days.push({
         ymd,

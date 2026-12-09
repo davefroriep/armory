@@ -80,6 +80,33 @@ describe('buildWidgetCalendarPayload', () => {
     const ruckItem = payload.weeks.flatMap((w) => w.days).flatMap((d) => d.items).find((i) => i.modality === 'ruck');
     expect(ruckItem).toBeTruthy();
     expect(ruckItem!.sub).toContain('Ruck ·');
+
+    // Carry-over Strength extra on a cardio-only day sorts before planned AirBike in widget items
+    const carryPayload = buildWidgetCalendarPayload({
+      today: '2026-12-09',
+      nowMs: 1_700_000_000_000,
+      plan: PHASE1_PLAN,
+      queue: {
+        ...defaultQueueState(),
+        stepIndex: 17,
+        stagedDate: '2026-12-09',
+        extras: [{
+          id: 'u2-fin',
+          name: 'Upper 2 (Finish)',
+          date: '2026-12-09',
+          equipment: 'strength',
+          seconds: 2160,
+          description: 'Carry-over',
+        }],
+      },
+      restDay: 0,
+      liftSessions: [],
+      workoutsMeta: [],
+      exOf: stubEx,
+      unit: 'lb',
+    });
+    const wedItems = carryPayload.weeks[2].days[3].items;
+    expect(wedItems.map((i) => i.modality)).toEqual(['strength', 'airbike']);
   });
 
   it('uses only @RemoteView-allowed tags in widget_armory_week.xml and includes all 7 day_bar IDs', () => {

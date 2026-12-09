@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   PHASE1_PLAN, UPPER1_FINISH_ITEMS, activityMatchesSlot, buildWeekGlimpse, defaultQueueState, fmtWeekSpan,
-  isLiftItem, modalityOf, projectPlan, reconcileQueue, slotKey, todayItemsFromQueue,
+  isLiftItem, modalityOf, projectPlan, reconcileQueue, slotKey, sortStripModalities, todayItemsFromQueue,
   type ExtraWorkout, type StripModality, type WeekDayCell,
 } from '../src/domain/plan';
 import { EQUIPMENT_LABEL, type Equipment, type WorkoutMeta } from '../src/types';
@@ -573,5 +573,42 @@ describe('local rolling schedule & queue reconciliation', () => {
     });
     expect(resAdvanced.nextState.doneEarly?.[slotKey(20, 1)]).toBeUndefined();
     expect(resAdvanced.nextState.consumedIds).toContain('i218853528');
+  });
+
+  it('orders calendar strip modalities canonically with strength first across past, today, upcoming, and weekStripCard', () => {
+    expect(sortStripModalities(['ruck', 'treadmill', 'airbike', 'strength', 'spin'])).toEqual([
+      'strength', 'airbike', 'spin', 'treadmill', 'ruck',
+    ]);
+
+    const today = '2026-12-09'; // Wed: Step 17 (AirBike Z5) + carry-over Strength extra
+    const proj = projectPlan(PHASE1_PLAN, { ...defaultQueueState(), stepIndex: 17, stagedDate: today }, today, 0);
+    const extras: ExtraWorkout[] = [
+      { id: 'u2-finish', name: 'Upper 2 (Finish)', date: today, equipment: 'strength', seconds: 1800, description: 'Carry-over' },
+      { id: 'u1-extra', name: 'Upper 1 Extra', date: '2026-12-12', equipment: 'strength', seconds: 1800, description: 'Upcoming extra' },
+    ];
+    const logged = new Map<string, { equipment: StripModality; name: string }[]>([
+      ['2026-12-08', [{ equipment: 'treadmill', name: 'Run' }, { equipment: 'strength', name: 'Upper 2' }]],
+    ]);
+    const cells = buildWeekGlimpse({
+      today,
+      proj,
+      todayEquipment: ['airbike', 'strength'],
+      extras,
+      loggedByDate: logged,
+    });
+    expect(cells.find((c) => c.ymd === '2026-12-08')?.equipments).toEqual(['strength', 'treadmill']);
+    expect(cells.find((c) => c.ymd === '2026-12-09')?.equipments).toEqual(['strength', 'airbike']);
+    expect(cells.find((c) => c.ymd === '2026-12-12')?.equipments).toEqual(['strength', 'treadmill']);
+
+    const unsortedHtml = weekStripCard([{
+      ymd: today,
+      dow: 3,
+      isToday: true,
+      isPast: false,
+      kind: 'today',
+      equipments: ['airbike', 'strength'],
+      stepIndices: [17],
+    }], today, today);
+    expect(unsortedHtml.indexOf('wk-ico strength')).toBeLessThan(unsortedHtml.indexOf('wk-ico airbike'));
   });
 });

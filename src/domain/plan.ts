@@ -3,6 +3,18 @@ import type { ExerciseRx } from '../lifts/types';
 
 export type StripModality = Equipment | 'ruck';
 
+export const STRIP_MODALITY_ORDER: readonly StripModality[] = ['strength', 'airbike', 'spin', 'treadmill', 'ruck'];
+
+export function stripModalityRank(m: StripModality): number {
+  const idx = STRIP_MODALITY_ORDER.indexOf(m);
+  return idx === -1 ? 99 : idx;
+}
+
+export function sortStripModalities(modalities: Iterable<StripModality>): StripModality[] {
+  const seen = new Set<StripModality>(modalities);
+  return STRIP_MODALITY_ORDER.filter((m) => seen.has(m));
+}
+
 export function modalityOf(item: { equipment: Equipment; programId?: string | null }): StripModality {
   return item.programId === 'ruck' ? 'ruck' : item.equipment;
 }
@@ -1135,7 +1147,7 @@ export function buildWeekGlimpse(args: {
         isToday: false,
         isPast: true,
         kind: doneCount > 0 ? 'done' : 'rest',
-        equipments: Array.from(eqSet),
+        equipments: sortStripModalities(eqSet),
         stepIndices: Array.from(stepSet),
       });
       continue;
@@ -1163,7 +1175,7 @@ export function buildWeekGlimpse(args: {
         remaining++;
       }
       const kind: WeekDayCell['kind'] = remaining > 0 ? 'today' : doneCount > 0 ? 'done' : 'rest';
-      cells.push({ ymd, dow: d, isToday: true, isPast: false, kind, equipments: Array.from(eqSet), stepIndices: Array.from(stepSet) });
+      cells.push({ ymd, dow: d, isToday: true, isPast: false, kind, equipments: sortStripModalities(eqSet), stepIndices: Array.from(stepSet) });
       continue;
     }
 
@@ -1184,7 +1196,7 @@ export function buildWeekGlimpse(args: {
       isToday: false,
       isPast: false,
       kind: eqSet.size ? 'upcoming' : 'rest',
-      equipments: Array.from(eqSet),
+      equipments: sortStripModalities(eqSet),
       stepIndices: Array.from(stepSet),
     });
   }
