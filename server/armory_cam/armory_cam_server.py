@@ -13778,7 +13778,7 @@ class ArmoryCamService:
                     method="POST",
                 )
                 try:
-                    with urllib.request.urlopen(req, timeout=30.0) as resp:
+                    with urllib.request.urlopen(req, timeout=90.0) as resp:
                         raw = resp.read().decode("utf-8", "replace")
                         status = int(getattr(resp, "status", 0) or 0)
                         if 200 <= status < 300:
