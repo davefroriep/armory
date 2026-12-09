@@ -203,6 +203,10 @@ export class Recorder {
   tick(elapsed: number, targetRpm: number, now = Date.now()): void {
     const bike = bikeFresh(now);
     if (bike && !this.manualPaceSource && !this.gpsSource) this.accumulateBikeTotals();
+    if (this.manualPaceSource || this.gpsSource) {
+      this.lastRawDist = null;
+      this.lastRawKcal = null;
+    }
     const endT = Math.floor(elapsed);
     const gapLen = endT - this.nextT + 1;
     const isGap = gapLen >= 3;
@@ -229,6 +233,7 @@ export class Recorder {
       if (isGpsRun) {
         w = 0;
         cad = 0;
+        this.accDist = Math.max(this.accDist, dist);
         const deltaDist = Math.max(0, dist - this.lastDist);
         const spdKmh = g && g.fresh
           ? (g.speedMs != null && g.speedMs > 0 ? g.speedMs * 3.6 : deltaDist * 3.6)

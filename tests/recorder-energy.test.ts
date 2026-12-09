@@ -288,4 +288,69 @@ describe('HR-based calories (Keytel et al. 2005)', () => {
     const avgMph = (rec.lastDist / rec.samples.length) * 2.236936;
     expect(avgMph).toBeCloseTo(5.5, 1);
   });
+
+  it('keeps distance and kcal strictly monotonic across mid-run GPS -> Manual -> GPS source switches', () => {
+    clearHrLog();
+    const rec = new Recorder('mix-1', 'treadmill', 'tread-galloway-1-1-20', 'Run Galloway 1:1 (20m)', null, 186);
+    let gpsDist = 0;
+    rec.gpsSource = () => {
+      gpsDist += 2.5;
+      return { lat: 40.345, lon: -74.065, alt: 10, dist: gpsDist, speedMs: 2.5, fresh: true };
+    };
+    for (let s = 0; s < 4; s++) rec.tick(s, 0, T0 + s * 1000);
+    const distAfterGps = rec.lastDist;
+    expect(distAfterGps).toBe(10);
+
+    // Switch mid-run GPS -> Manual
+    rec.gpsSource = null;
+    const spdKmh = 5.5 * 1.609344; // ~2.459 m/s
+    rec.manualPaceSource = () => ({ spdKmh, inclinePct: 1.0, weightKg: 88.5 });
+    for (let s = 4; s < 8; s++) rec.tick(s, 0, T0 + s * 1000);
+    expect(rec.lastDist).toBeCloseTo(10 + 4 * (spdKmh / 3.6), 1);
+
+    // Switch back Manual -> GPS (seeded from rec.lastDist)
+    gpsDist = rec.lastDist;
+    rec.manualPaceSource = null;
+    rec.gpsSource = () => {
+      gpsDist += 2.5;
+      return { lat: 40.346, lon: -74.066, alt: 12, dist: gpsDist, speedMs: 2.5, fresh: true };
+    };
+    for (let s = 8; s < 10; s++) rec.tick(s, 0, T0 + s * 1000);
+
+    for (let i = 1; i < rec.samples.length; i++) {
+      expect(rec.samples[i].dist).toBeGreaterThanOrEqual(rec.samples[i - 1].dist);
+      expect(rec.samples[i].kcal).toBeGreaterThanOrEqual(rec.samples[i - 1].kcal);
+    }
+  });
+
+  it('resets lastRawDist/lastRawKcal on Manual/GPS ticks so switching to Smart never jumps distance', () => {
+    clearHrLog();
+    resetTreadmillOdometer();
+    // Seed a pre-existing live odometer before switching to Manual
+    pushTreadmill({ spdKmh: 8.85, inclinePct: 1.0, weightKg: 88.5 }, T0 - 5000, 'ble');
+    live.dist = 500;
+    live.kcal = 40;
+
+    const rec = new Recorder('mix-smart', 'treadmill', 'tread-free', 'Free Run', null, 186);
+    const spdKmh = 5.0 * 1.609344;
+    rec.manualPaceSource = () => ({ spdKmh, inclinePct: 0, weightKg: 88.5 });
+    for (let s = 0; s < 4; s++) rec.tick(s, 0, T0 + s * 1000);
+    const distAfterMan = rec.lastDist;
+
+    // Switch mid-run Manual -> Smart where live.dist is already 500m
+    rec.manualPaceSource = null;
+    live.bikeAt = T0 + 4000;
+    live.dist = 500;
+    live.kcal = 40;
+    rec.tick(4, 0, T0 + 4000);
+    expect(rec.lastDist).toBeCloseTo(distAfterMan, 2);
+
+    // Next Smart odometer delta (+5m, +0.5 kcal) adds cleanly from distAfterMan
+    live.bikeAt = T0 + 5000;
+    live.dist = 505;
+    live.kcal = 40.5;
+    rec.tick(5, 0, T0 + 5000);
+    expect(rec.lastDist).toBeCloseTo(distAfterMan + 5, 2);
+    expect(rec.lastKcal).toBeGreaterThan(0.5);
+  });
 });

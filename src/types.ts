@@ -65,4 +65,6 @@ export interface WorkoutMeta {
   distanceM?: number;
   /** True when recorded outdoors via GPS (instead of indoor treadmill belt). */
   outdoor?: boolean;
+  /** Run source mode used during a treadmill/run session for exact crash recovery. */
+  runSource?: RunSourceMode;
 }

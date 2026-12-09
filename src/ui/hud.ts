@@ -181,19 +181,42 @@ class Hud {
       setRunGpsStatus('idle');
       if (!this.treadLan) this.treadLan = createTreadmillLanFailover();
       if (this.engine.state === 'running') this.treadLan.start();
+      if (this.rec) {
+        this.rec.gpsSource = null;
+        this.rec.manualPaceSource = null;
+        this.rec.meta.runSource = 'smart';
+        if (!this.rec.samples.some((x) => x.lat !== undefined)) delete this.rec.meta.outdoor;
+        if (!this.guest) void putMeta(this.rec.meta);
+      }
     } else if (src === 'manual') {
       this.treadLan?.stop();
       void this.gps?.stop();
       this.gps = null;
       setRunGpsStatus('idle');
+      this.lastManualPushSec = -1;
+      resetTreadmillOdometer();
+      if (this.rec) {
+        this.rec.gpsSource = null;
+        this.rec.manualPaceSource = (tSec) => this.resolveManualPace(tSec);
+        this.rec.meta.runSource = 'manual';
+        if (!this.rec.samples.some((x) => x.lat !== undefined)) delete this.rec.meta.outdoor;
+        if (!this.guest) void putMeta(this.rec.meta);
+      }
     } else {
       this.treadLan?.stop();
+      const freshGps = !this.gps;
       if (!this.gps) this.gps = new GpsTracker();
+      if (this.rec && freshGps) this.gps.seed(this.rec.lastDist);
       void this.gps.start((st) => setRunGpsStatus(st));
       this.gps.setActive(this.engine.state === 'running');
-    }
-    if (this.rec) {
-      this.rec.manualPaceSource = src === 'manual' ? (tSec) => this.resolveManualPace(tSec) : null;
+      if (this.rec) {
+        this.rec.manualPaceSource = null;
+        this.rec.gpsWeightKg = getSettings().weightKg ?? 88.5;
+        this.rec.gpsSource = (tNow) => this.gps?.track.sample(tNow) ?? null;
+        this.rec.meta.outdoor = true;
+        this.rec.meta.runSource = 'gps';
+        if (!this.guest) void putMeta(this.rec.meta);
+      }
     }
   }
 
@@ -558,6 +581,9 @@ class Hud {
     on('doneKeep', () => {
       this.el.doneModal.hidden = true;
       this.engine.resume(Date.now());
+      const src = this.runSource();
+      if (src === 'smart') this.treadLan?.start();
+      else if (src === 'gps') this.gps?.setActive(true);
       this.nativeScheduleActive = false;
       void workoutService.clearCardio();
     });
@@ -632,21 +658,28 @@ class Hud {
     const [meta, samples] = await Promise.all([getMeta(id), getSamples(id)]);
     if (this.dead || !meta || meta.status !== 'active' || this.engine.state !== 'ready') return;
     const s = getSettings();
-    if (meta.outdoor && this.eq === 'treadmill' && s.runSource !== 'gps') {
-      updateSettings({ runSource: 'gps' });
+    const targetSrc: RunSourceMode = meta.outdoor
+      ? 'gps'
+      : (meta.runSource ?? (s.runSource === 'gps' ? 'smart' : s.runSource));
+    if (this.eq === 'treadmill' && s.runSource !== targetSrc) {
+      this.lastRunSource = targetSrc;
+      updateSettings({ runSource: targetSrc });
       this.syncTreadmillSourceMode();
     }
     this.rec = new Recorder(meta.id, meta.equipment, meta.programId, meta.name, meta.eventId, s.hrMax, { meta, samples }, meta.planSlot ?? null);
     if (this.eq === 'treadmill') {
-      const src = this.runSource();
-      if (src === 'gps' || meta.outdoor) {
+      if (targetSrc === 'gps') {
         this.rec.meta.outdoor = true;
+        this.rec.meta.runSource = 'gps';
         this.rec.gpsWeightKg = s.weightKg ?? 88.5;
         const seedDist = meta.distanceM ?? (samples.length ? samples[samples.length - 1].dist : 0);
         this.gps?.seed(seedDist);
         this.rec.gpsSource = (tNow) => this.gps?.track.sample(tNow) ?? null;
-      } else if (src === 'manual') {
+      } else if (targetSrc === 'manual') {
+        this.rec.meta.runSource = 'manual';
         this.rec.manualPaceSource = (tSec) => this.resolveManualPace(tSec);
+      } else {
+        this.rec.meta.runSource = 'smart';
       }
     }
     this.attachRecorderSensors();
@@ -820,16 +853,17 @@ class Hud {
     this.rec = new Recorder(id, this.eq, this.p.id, recName, null, s.hrMax, undefined, slot, !this.guest);
     this.lastManualPushSec = -1;
     if (this.eq === 'treadmill') {
+      this.rec.meta.runSource = src;
       if (src === 'gps') {
         this.rec.meta.outdoor = true;
         this.rec.gpsWeightKg = s.weightKg ?? 88.5;
         this.rec.gpsSource = (tNow) => this.gps?.track.sample(tNow) ?? null;
         this.gps?.setActive(true);
-        if (!this.guest) void putMeta(this.rec.meta);
       } else if (src === 'manual') {
         resetTreadmillOdometer();
         this.rec.manualPaceSource = (tSec) => this.resolveManualPace(tSec);
       }
+      if (!this.guest) void putMeta(this.rec.meta);
     }
     this.attachRecorderSensors();
     const now = Date.now();
@@ -1086,6 +1120,8 @@ class Hud {
         this.completeShown = true;
         this.engine.pause(now);
         audio.setMetronome(false, null);
+        this.treadLan?.stop();
+        this.gps?.setActive(false);
         const hidden = typeof document !== 'undefined' && document.hidden;
         if (!isNative() || (!this.nativeHandledComplete && !hidden)) {
           audio.end();

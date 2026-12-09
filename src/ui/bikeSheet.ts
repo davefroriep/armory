@@ -225,10 +225,6 @@ export function openBikeSheet(): void {
       const mode = srcBtn.dataset.runSrc as RunSourceMode;
       const curMode = getSettings().runSource;
       if (mode !== curMode) {
-        if (wallboard.latestState.mode === 'cardio' && (mode === 'gps' || curMode === 'gps')) {
-          toast('Finish or discard active workout before toggling GPS mode');
-          return;
-        }
         updateSettings({ runSource: mode });
         ensureSensors({ bike: 'treadmill', useRunSource: true });
         linkStatus.emit();
