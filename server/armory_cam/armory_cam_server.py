@@ -143,6 +143,8 @@ DEFAULT_BACKUP247_CHUNK_SEC = 300
 DEFAULT_BACKUP247_MAX_RAW_GB = 160.0
 SHARE_RETENTION_DAYS = 7
 SHARE_MAX_ACTIVE = 8
+SHARE_PORTRAIT_W = 900
+SHARE_PORTRAIT_H = 1124
 SHARE_PUBLIC_BASE_URL = (
     os.environ.get("ARMORY_SHARE_PUBLIC_BASE_URL")
     or "https://optiplex.tail985e99.ts.net:8443/shares"
@@ -768,6 +770,87 @@ def resolve_tool_bin(tool_name: str, env_key: str) -> str:
             return str(c)
     found = shutil.which(tool_name)
     return found or exe
+
+
+_NVENC_PROBE_LOCK = threading.Lock()
+_NVENC_PROBE_CACHE: dict[str, bool] = {}
+
+
+def probe_ffmpeg_h264_nvenc(ffmpeg_bin: str) -> bool:
+    """Return True if `ffmpeg_bin` can encode `h264_nvenc` on the host GPU (cached per binary)."""
+    key = str(ffmpeg_bin or "").strip() or "ffmpeg"
+    with _NVENC_PROBE_LOCK:
+        cached = _NVENC_PROBE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    ok = False
+    try:
+        res = subprocess.run(
+            [
+                key,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=0.2:size=320x240:rate=25",
+                "-c:v",
+                "h264_nvenc",
+                "-f",
+                "null",
+                "-",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            **_subprocess_no_window_kwargs(),
+        )
+        ok = res.returncode == 0
+    except Exception:
+        ok = False
+    with _NVENC_PROBE_LOCK:
+        _NVENC_PROBE_CACHE[key] = ok
+    return ok
+
+
+def build_h264_video_enc_args(
+    ffmpeg_bin: str,
+    *,
+    quality: str = "best",
+    max_threads: int = 0,
+    force_cpu: bool = False,
+) -> tuple[list[str], bool]:
+    """Build hardware `h264_nvenc` args when supported, or clean `libx264` CPU fallback args."""
+    mode = str(quality or "best").strip().lower()
+    use_nvenc = (not force_cpu) and probe_ffmpeg_h264_nvenc(ffmpeg_bin)
+    if use_nvenc:
+        if mode == "share":
+            return [
+                "-c:v", "h264_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "19",
+                "-b:v", "0", "-maxrate", "6500k", "-bufsize", "13000k", "-pix_fmt", "yuv420p",
+            ], True
+        if mode == "fast":
+            return [
+                "-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "23",
+                "-b:v", "0", "-g", "15", "-bf", "0", "-pix_fmt", "yuv420p",
+            ], True
+        return [
+            "-c:v", "h264_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "18",
+            "-b:v", "0", "-g", "15", "-bf", "0", "-pix_fmt", "yuv420p",
+        ], True
+
+    t_args = ["-threads", str(int(max_threads))] if max_threads > 0 else []
+    if mode == "share":
+        return [
+            "-c:v", "libx264", "-preset", "medium", "-threads", str(int(max_threads) if max_threads > 0 else 4),
+            "-crf", "19", "-maxrate", "6500k", "-bufsize", "13000k", "-pix_fmt", "yuv420p",
+        ], False
+    crf = "25" if mode == "fast" else "18"
+    return [
+        "-c:v", "libx264", *t_args, "-preset", "superfast", "-g", "15",
+        "-keyint_min", "15", "-sc_threshold", "0", "-bf", "0", "-crf", crf, "-pix_fmt", "yuv420p",
+    ], False
 
 
 def resolve_adb_bin() -> str | None:
@@ -1999,7 +2082,7 @@ def deflicker_rolling_led_mp4(
     mp4_path: Path,
     ffmpeg_bin: str,
     *,
-    min_amp5: float = 0.45,
+    min_amp5: float = 0.12,
     min_p2p: float = 2.2,
     timeout_sec: int = 120,
     low_priority: bool = False,
@@ -2043,6 +2126,12 @@ def deflicker_rolling_led_mp4(
 
         ky = max(5, int(round(h * 0.03)) | 1)
         col_step = 4 if w >= 320 else 1
+        enc_args, _ = build_h264_video_enc_args(
+            ffmpeg_bin,
+            quality="best",
+            max_threads=max_threads,
+            force_cpu=(w < 160 or h < 64),
+        )
         cmd = [
             ffmpeg_bin,
             "-y",
@@ -2065,23 +2154,7 @@ def deflicker_rolling_led_mp4(
             "0:v:0",
             "-map",
             "1:a?",
-            "-c:v",
-            "libx264",
-            *(["-threads", str(int(max_threads))] if max_threads > 0 else []),
-            "-preset",
-            "superfast",
-            "-g",
-            "15",
-            "-keyint_min",
-            "15",
-            "-sc_threshold",
-            "0",
-            "-bf",
-            "0",
-            "-crf",
-            "25",
-            "-pix_fmt",
-            "yuv420p",
+            *enc_args,
             "-c:a",
             "copy",
             "-movflags",
@@ -4347,8 +4420,9 @@ def render_share_page_html(
         ".badges{display:flex;flex-wrap:wrap;align-items:center;gap:6px}\n"
         ".tag{font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;border:1px solid var(--line);color:var(--mut)}\n"
         ".tag.pr{color:#fbbf24;border-color:rgba(251,191,36,.35);background:rgba(251,191,36,.1)}\n"
-        ".vid-wrap{background:#000;border-radius:10px;overflow:hidden;border:1px solid rgba(255,255,255,.06)}\n"
-        "video{display:block;width:100%;max-height:460px;background:#000}\n"
+        ".vid-wrap{background:#070b11;border-radius:10px;overflow:hidden;border:1px solid rgba(255,255,255,.06);aspect-ratio:4/5;display:flex;align-items:center;justify-content:center;max-height:76dvh;width:100%}\n"
+        "video{display:block;width:100%;height:100%;object-fit:contain;background:#070b11}\n"
+        "@media (min-width:720px){.vid-wrap{max-height:540px}}\n"
         ".clip-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--mut)}\n"
         ".clip-meta{white-space:nowrap}\n"
         ".dl-link{color:var(--acc);text-decoration:none;font-weight:600;white-space:nowrap}\n"
@@ -9630,65 +9704,60 @@ class ArmoryCamService:
                     pass
 
             # Always strip Wyze pinhole camera mic audio (-an); only mux PowerConf audio when explicitly requested
-            cmd = [
-                self.ffmpeg,
-                "-y",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-f",
-                "concat",
-                "-safe",
-                "0",
-                "-i",
-                str(concat_path),
-                "-ss",
-                f"{ss_sec:.3f}",
-                "-t",
-                f"{dur_sec:.3f}",
-                *(["-vf", vf] if vf else []),
-                "-c:v",
-                "libx264",
-                "-preset",
-                "superfast",
-                "-g",
-                "15",
-                "-keyint_min",
-                "15",
-                "-sc_threshold",
-                "0",
-                "-bf",
-                "0",
-                "-crf",
-                "25",
-                "-pix_fmt",
-                "yuv420p",
-                "-an",
-                "-movflags",
-                "+faststart",
-                str(tmp_vid),
-            ]
-            try:
-                fg_sem = getattr(self, "_fg_encode_sem", None)
-                enc_kw = {
-                    "capture_output": True,
-                    "text": True,
-                    "encoding": "utf-8",
-                    "errors": "replace",
-                    "timeout": enc_timeout,
-                    **_subprocess_priority_kwargs("above_normal"),
-                }
-                if fg_sem is not None:
-                    with fg_sem:
+            enc_quality = "fast" if fast_defish else "best"
+            fg_sem = getattr(self, "_fg_encode_sem", None)
+            enc_kw = {
+                "capture_output": True,
+                "text": True,
+                "encoding": "utf-8",
+                "errors": "replace",
+                "timeout": enc_timeout,
+                **_subprocess_priority_kwargs("above_normal"),
+            }
+            res: subprocess.CompletedProcess[str] | None = None
+            for force_cpu in (False, True):
+                enc_args, used_nvenc = build_h264_video_enc_args(self.ffmpeg, quality=enc_quality, force_cpu=force_cpu)
+                cmd = [
+                    self.ffmpeg,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    str(concat_path),
+                    "-ss",
+                    f"{ss_sec:.3f}",
+                    "-t",
+                    f"{dur_sec:.3f}",
+                    *(["-vf", vf] if vf else []),
+                    *enc_args,
+                    "-an",
+                    "-movflags",
+                    "+faststart",
+                    str(tmp_vid),
+                ]
+                try:
+                    if fg_sem is not None:
+                        with fg_sem:
+                            res = subprocess.run(cmd, **enc_kw)
+                    else:
                         res = subprocess.run(cmd, **enc_kw)
-                else:
-                    res = subprocess.run(cmd, **enc_kw)
-            except subprocess.TimeoutExpired:
-                self.log.warning("FFmpeg clip encode timed out after %ss", enc_timeout)
+                except subprocess.TimeoutExpired:
+                    self.log.warning("FFmpeg clip encode timed out after %ss", enc_timeout)
+                    tmp_vid.unlink(missing_ok=True)
+                    return False
+                if res.returncode == 0 and tmp_vid.exists() and tmp_vid.stat().st_size > 0:
+                    break
+                if not used_nvenc:
+                    break
+                self.log.warning("NVENC clip encode failed, retrying on CPU: %s", res.stderr.strip()[:160])
                 tmp_vid.unlink(missing_ok=True)
-                return False
-            if res.returncode != 0 or not tmp_vid.exists() or tmp_vid.stat().st_size == 0:
-                self.log.warning("FFmpeg clip failed: %s", res.stderr.strip())
+            if res is None or res.returncode != 0 or not tmp_vid.exists() or tmp_vid.stat().st_size == 0:
+                self.log.warning("FFmpeg clip failed: %s", res.stderr.strip() if res else "unknown")
                 tmp_vid.unlink(missing_ok=True)
                 return False
 
@@ -10177,10 +10246,9 @@ class ArmoryCamService:
                 include_audio=has_aud,
                 audio_path=tmp_aud,
                 use_embedded_audio=use_emb_aud,
-                # Fast path to "blue": linear defish (2x faster than cubic) and NO inline LED deflicker /
-                # Drive copy - both run in the background after the clip is already playable.
-                fast_defish=True,
-                deflicker=False,
+                # Best-in-Yellow: cubic v360 + NVENC CQ 18 + inline LED deflicker so Yellow->Blue is already final.
+                fast_defish=False,
+                deflicker=True,
             ):
                 return None
         finally:
@@ -10196,12 +10264,13 @@ class ArmoryCamService:
         actual_dur = self._probe_duration_sec(out_path) or int(round(dur_sec))
         drive_info: dict[str, str] = {}
         self.log.info(
-            "Clip ready %s (%.1fs of video) in %.1fs (segment wait + encode + thumb); deflicker/Drive continue in background",
+            "Clip ready (Best) %s (%.1fs of video) in %.1fs (segment wait + encode + deflicker + thumb); Drive mirror continues in background",
             out_name, dur_sec, t_enc_done - t_cut_start,
         )
         threading.Thread(
             target=self._postprocess_clip_bg,
             args=(out_path, day_str),
+            kwargs={"skip_deflicker": True},
             name="armory-clip-post",
             daemon=True,
         ).start()
@@ -10232,35 +10301,36 @@ class ArmoryCamService:
             self._timeline_cache.clear()
         return meta
 
-    def _postprocess_clip_bg(self, out_path: Path, day_str: str) -> None:
+    def _postprocess_clip_bg(self, out_path: Path, day_str: str, *, skip_deflicker: bool = False) -> None:
         """Serialize low-priority LED deflicker (yielding to live cuts), then mirror to Google Drive."""
         t0 = time.monotonic()
         df_skipped = False
-        try:
-            with self._deflicker_sem:
-                deadline = time.monotonic() + 90.0
-                with self._fg_cuts_cond:
-                    while self._active_fg_cuts > 0:
-                        rem = deadline - time.monotonic()
-                        if rem <= 0:
-                            break
-                        self._fg_cuts_cond.wait(timeout=rem)
-                df_res = deflicker_rolling_led_mp4(
-                    out_path,
-                    self.ffmpeg,
-                    timeout_sec=300,
-                    low_priority=True,
-                    max_threads=2,
-                )
-            if df_res.get("skipped") == "modified_during_deflicker":
-                df_skipped = True
-                self.log.info("LED deflicker skipped (%s): modified or deleted while filtering", out_path.name)
-            elif df_res.get("filtered"):
-                self.log.info("LED deflicker applied (background) to %s in %.1fs", out_path.name, time.monotonic() - t0)
-            elif df_res.get("error"):
-                self.log.warning("LED deflicker skipped (%s): %s", out_path.name, df_res["error"])
-        except Exception as exc:
-            self.log.warning("Background deflicker failed for %s: %s", out_path.name, exc)
+        if not skip_deflicker:
+            try:
+                with self._deflicker_sem:
+                    deadline = time.monotonic() + 90.0
+                    with self._fg_cuts_cond:
+                        while self._active_fg_cuts > 0:
+                            rem = deadline - time.monotonic()
+                            if rem <= 0:
+                                break
+                            self._fg_cuts_cond.wait(timeout=rem)
+                    df_res = deflicker_rolling_led_mp4(
+                        out_path,
+                        self.ffmpeg,
+                        timeout_sec=300,
+                        low_priority=True,
+                        max_threads=2,
+                    )
+                if df_res.get("skipped") == "modified_during_deflicker":
+                    df_skipped = True
+                    self.log.info("LED deflicker skipped (%s): modified or deleted while filtering", out_path.name)
+                elif df_res.get("filtered"):
+                    self.log.info("LED deflicker applied (background) to %s in %.1fs", out_path.name, time.monotonic() - t0)
+                elif df_res.get("error"):
+                    self.log.warning("LED deflicker skipped (%s): %s", out_path.name, df_res["error"])
+            except Exception as exc:
+                self.log.warning("Background deflicker failed for %s: %s", out_path.name, exc)
         if not df_skipped and out_path.is_file():
             try:
                 self.mirror_clip_to_drive(out_path, day_str)
@@ -12095,37 +12165,6 @@ class ArmoryCamService:
             else ["-an"]
         )
         try:
-            cmd = [
-                self.ffmpeg,
-                "-y",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-ss",
-                f"{s_sec:.3f}",
-                "-i",
-                str(target),
-                "-t",
-                f"{dur_req:.3f}",
-                "-map",
-                "0:v:0",
-                "-vf",
-                "setpts=PTS-STARTPTS",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "superfast",
-                "-bf",
-                "0",
-                "-crf",
-                "18",
-                "-pix_fmt",
-                "yuv420p",
-                *aud_args,
-                "-movflags",
-                "+faststart",
-                str(tmp_out),
-            ]
             fg_sem = getattr(self, "_fg_encode_sem", None)
             enc_kw = {
                 "capture_output": True,
@@ -12135,13 +12174,44 @@ class ArmoryCamService:
                 "timeout": 90,
                 **_subprocess_priority_kwargs("above_normal"),
             }
-            if fg_sem is not None:
-                with fg_sem:
+            res: subprocess.CompletedProcess[str] | None = None
+            for force_cpu in (False, True):
+                enc_args, used_nvenc = build_h264_video_enc_args(self.ffmpeg, quality="best", force_cpu=force_cpu)
+                cmd = [
+                    self.ffmpeg,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-ss",
+                    f"{s_sec:.3f}",
+                    "-i",
+                    str(target),
+                    "-t",
+                    f"{dur_req:.3f}",
+                    "-map",
+                    "0:v:0",
+                    "-vf",
+                    "setpts=PTS-STARTPTS",
+                    *enc_args,
+                    *aud_args,
+                    "-movflags",
+                    "+faststart",
+                    str(tmp_out),
+                ]
+                if fg_sem is not None:
+                    with fg_sem:
+                        res = subprocess.run(cmd, **enc_kw)
+                else:
                     res = subprocess.run(cmd, **enc_kw)
-            else:
-                res = subprocess.run(cmd, **enc_kw)
-            if res.returncode != 0 or not tmp_out.is_file() or tmp_out.stat().st_size == 0:
-                return {"ok": False, "error": res.stderr.strip() or "Failed to trim clip"}, 500
+                if res.returncode == 0 and tmp_out.is_file() and tmp_out.stat().st_size > 0:
+                    break
+                if not used_nvenc:
+                    break
+                self.log.warning("NVENC trim failed, retrying on CPU: %s", res.stderr.strip()[:160])
+                tmp_out.unlink(missing_ok=True)
+            if res is None or res.returncode != 0 or not tmp_out.is_file() or tmp_out.stat().st_size == 0:
+                return {"ok": False, "error": (res.stderr.strip() if res else "") or "Failed to trim clip"}, 500
             for _attempt in range(10):
                 try:
                     tmp_out.replace(target)
@@ -12714,7 +12784,10 @@ class ArmoryCamService:
         if not jobs:
             return {"ok": False, "error": "None of the selected clips exist on OptiPlex"}, 404
 
-        vf_720 = "scale='min(1280,iw)':'min(720,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2"
+        vf_portrait = (
+            f"scale={SHARE_PORTRAIT_W}:{SHARE_PORTRAIT_H}:force_original_aspect_ratio=decrease:flags=lanczos,"
+            f"pad={SHARE_PORTRAIT_W}:{SHARE_PORTRAIT_H}:(ow-iw)/2:(oh-ih)/2:color=#070b11,setsar=1"
+        )
         total_items = len(jobs)
         done_lock = threading.Lock()
         done_count = 0
@@ -12750,7 +12823,7 @@ class ArmoryCamService:
 
             src_st = src.stat()
             ckey = hashlib.sha1(
-                f"{src.resolve()}|{src_st.st_mtime_ns}|{src_st.st_size}|{int(include_audio)}|{trim_start:.2f}|{trim_end:.2f}|v2".encode("utf-8")
+                f"{src.resolve()}|{src_st.st_mtime_ns}|{src_st.st_size}|{int(include_audio)}|{trim_start:.2f}|{trim_end:.2f}|v3_900x1124_cq19".encode("utf-8")
             ).hexdigest()[:16]
             cache_mp4 = cache_dir / f"{ckey}.mp4"
             cache_jpg = cache_dir / f"{ckey}.jpg"
@@ -12763,40 +12836,43 @@ class ArmoryCamService:
                     (not has_trim)
                     and vinfo["codec"] == "h264"
                     and vinfo["pix_fmt"] == "yuv420p"
-                    and 0 < vinfo["width"] <= 1280
-                    and 0 < vinfo["height"] <= 720
-                    and 0 < vinfo["bit_rate"] <= 1_450_000
-                    and vinfo["size"] <= 6_500_000
+                    and vinfo["width"] == SHARE_PORTRAIT_W
+                    and vinfo["height"] == SHARE_PORTRAIT_H
+                    and 0 < vinfo["bit_rate"] <= 7_000_000
                 )
-                cmd = [self.ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
+                base_in = [self.ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
                 if has_trim and trim_start > 0.05:
-                    cmd += ["-ss", f"{trim_start:.3f}"]
-                cmd += ["-i", str(src)]
+                    base_in += ["-ss", f"{trim_start:.3f}"]
+                base_in += ["-i", str(src)]
                 if has_trim and trim_end > 0.0:
-                    cmd += ["-t", f"{max(0.25, trim_end - trim_start):.3f}"]
+                    base_in += ["-t", f"{max(0.25, trim_end - trim_start):.3f}"]
                 if can_copy:
-                    cmd += ["-map", "0:v:0"]
+                    cmd = [*base_in, "-map", "0:v:0"]
                     if include_audio and vinfo["has_audio"]:
                         cmd += ["-map", "0:a:0?", "-c:a", "copy"]
                     else:
                         cmd += ["-an"]
                     cmd += ["-c:v", "copy", "-movflags", "+faststart", str(out_clip)]
+                    enc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, **_subprocess_priority_kwargs("above_normal"))
                 else:
-                    cmd += ["-map", "0:v:0"]
-                    if include_audio:
-                        cmd += ["-map", "0:a:0?", "-c:a", "aac", "-b:a", "96k", "-ac", "1"]
-                    else:
-                        cmd += ["-an"]
-                    cmd += [
-                        "-vf", vf_720,
-                        "-c:v", "libx264", "-preset", "veryfast", "-threads", "2", "-crf", "24",
-                        "-maxrate", "1200k", "-bufsize", "2400k",
-                        "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-                        str(out_clip),
-                    ]
-                enc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-                if enc.returncode != 0 or not out_clip.is_file() or out_clip.stat().st_size == 0:
-                    raise RuntimeError(f"Video encode failed for {src.name}: {enc.stderr.strip()[:160]}")
+                    enc = None
+                    for force_cpu in (False, True):
+                        enc_args, used_nvenc = build_h264_video_enc_args(self.ffmpeg, quality="share", force_cpu=force_cpu)
+                        cmd = [*base_in, "-map", "0:v:0"]
+                        if include_audio:
+                            cmd += ["-map", "0:a:0?", "-c:a", "aac", "-b:a", "128k", "-ac", "1"]
+                        else:
+                            cmd += ["-an"]
+                        cmd += ["-vf", vf_portrait, *enc_args, "-movflags", "+faststart", str(out_clip)]
+                        enc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, **_subprocess_priority_kwargs("above_normal"))
+                        if enc.returncode == 0 and out_clip.is_file() and out_clip.stat().st_size > 0:
+                            break
+                        if not used_nvenc:
+                            break
+                        self.log.warning("NVENC share encode failed for %s, retrying on CPU: %s", src.name, enc.stderr.strip()[:160])
+                        out_clip.unlink(missing_ok=True)
+                if enc is None or enc.returncode != 0 or not out_clip.is_file() or out_clip.stat().st_size == 0:
+                    raise RuntimeError(f"Video encode failed for {src.name}: {(enc.stderr.strip() if enc else '')[:160]}")
                 try:
                     tmp_c = cache_dir / f".tmp_{ckey}_{uuid.uuid4().hex[:6]}.mp4"
                     shutil.copy2(out_clip, tmp_c)

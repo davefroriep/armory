@@ -4279,6 +4279,14 @@ class ArmoryCamTests(unittest.TestCase):
                 )
                 return len(json.loads(pr.stdout or "{}").get("streams", []))
 
+            def _video_dims(path: Path) -> tuple[int, int]:
+                pr = subprocess.run(
+                    [ffprobe_bin, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "json", str(path)],
+                    capture_output=True, text=True, timeout=15,
+                )
+                v = (json.loads(pr.stdout or "{}").get("streams") or [{}])[0]
+                return int(v.get("width") or 0), int(v.get("height") or 0)
+
             # 1) Default includeAudio=false strips audio & builds Option B web share without monster MP4
             r_off = client.post("/api/shares/create", json={
                 "sessionId": "sess-1",
@@ -4306,10 +4314,12 @@ class ArmoryCamTests(unittest.TestCase):
             out_clip_off = share_dir_off / d_off["items"][0]["srcRel"]
             self.assertTrue(out_clip_off.is_file())
             self.assertEqual(_audio_stream_count(out_clip_off), 0)
+            self.assertEqual(_video_dims(out_clip_off), (ac.SHARE_PORTRAIT_W, ac.SHARE_PORTRAIT_H))
 
             html_off = client.get("/shares/upper-1-audio-off/").data.decode("utf-8")
             self.assertIn("Audio Off", html_off)
             self.assertIn("muted", html_off)
+            self.assertIn("aspect-ratio:4/5", html_off)
             self.assertNotIn("Full Reel", html_off)
 
             # 2) includeAudio=true keeps audio track & renders unmuted player
@@ -13006,6 +13016,65 @@ class ArmoryCamTests(unittest.TestCase):
                 for _name, lp, mt in state["calls"]:
                     self.assertTrue(lp)
                     self.assertEqual(mt, 2)
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_nvenc_helper_and_best_in_yellow_cut_clip_contract(self) -> None:
+        ffmpeg = ac.resolve_tool_bin("ffmpeg", "ARMORY_CAM_FFMPEG")
+        with mock.patch.object(ac, "probe_ffmpeg_h264_nvenc", return_value=True):
+            args_best, used_nv = ac.build_h264_video_enc_args(ffmpeg, quality="best")
+            self.assertTrue(used_nv)
+            self.assertIn("h264_nvenc", args_best)
+            self.assertIn("18", args_best)
+            args_share, used_nv_sh = ac.build_h264_video_enc_args(ffmpeg, quality="share")
+            self.assertTrue(used_nv_sh)
+            self.assertIn("19", args_share)
+            args_cpu, used_nv_cpu = ac.build_h264_video_enc_args(ffmpeg, quality="best", force_cpu=True)
+            self.assertFalse(used_nv_cpu)
+            self.assertIn("libx264", args_cpu)
+
+        tmp = Path(tempfile.mkdtemp(prefix="ac_best_yellow_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(
+                root_dir=tmp,
+                drive_backup_dir="",
+                voice_autostart=False,
+                share_publish_enabled=False,
+            )
+            fake_seg = ac.SegmentInfo(path=tmp / "seg.ts", start_ms=1000, end_ms=11000, energy=1.0, camera="Rack Cam")
+            fake_seg.path.write_bytes(b"ts")
+            enc_calls: list[dict[str, object]] = []
+            bg_calls: list[dict[str, object]] = []
+            bg_done = threading.Event()
+
+            def fake_encode(segs, cam_cfg, s_ms, e_ms, out_path, **kw):
+                enc_calls.append(dict(kw))
+                Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+                Path(out_path).write_bytes(b"\x00" * 2048)
+                return True
+
+            def fake_bg(out_path, day_str, **kw):
+                bg_calls.append(dict(kw))
+                bg_done.set()
+
+            with (
+                mock.patch.object(svc, "find_segments", return_value=[fake_seg]),
+                mock.patch.object(svc, "_encode_segments_mp4", side_effect=fake_encode),
+                mock.patch.object(svc, "_postprocess_clip_bg", side_effect=fake_bg),
+                mock.patch.object(ac, "extract_video_thumb", return_value=""),
+                mock.patch.object(svc, "_probe_duration_sec", return_value=10),
+            ):
+                meta = svc.cut_clip("sess_1", "Bench Press", 2000, 9000, camera_override="Rack Cam", include_audio=False)
+            self.assertIsNotNone(meta)
+            self.assertEqual(len(enc_calls), 1)
+            self.assertFalse(enc_calls[0].get("fast_defish"))
+            self.assertTrue(enc_calls[0].get("deflicker"))
+            self.assertTrue(bg_done.wait(timeout=2.0))
+            self.assertEqual(len(bg_calls), 1)
+            self.assertTrue(bg_calls[0].get("skip_deflicker"))
         finally:
             if svc is not None:
                 svc.stop_background()
