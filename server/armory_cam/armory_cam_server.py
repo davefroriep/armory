@@ -2005,6 +2005,12 @@ def deflicker_rolling_led_mp4(
     When triggered, performs a single-pass streaming exact-period row-median Y-channel notch filter
     directly in YUV420p (preserving chroma and sharpness) and atomically replaces `mp4_path`.
     """
+    try:
+        orig_st = mp4_path.stat()
+    except OSError:
+        return {"filtered": False, "before": {}, "error": "missing_file"}
+    orig_size = orig_st.st_size
+    orig_mtime_ns = orig_st.st_mtime_ns
     metrics = measure_rolling_led_banding(mp4_path)
     amp5 = float(metrics.get("amp5Med", 0.0))
     p2p = float(metrics.get("ledP2p", 0.0))
@@ -2158,6 +2164,12 @@ def deflicker_rolling_led_mp4(
                 "error": err_bytes.decode("utf-8", "replace").strip() or f"ffmpeg_rc_{rc}",
             }
         for _attempt in range(12):
+            try:
+                cur_st = mp4_path.stat()
+            except FileNotFoundError:
+                return {"filtered": False, "before": metrics, "skipped": "modified_during_deflicker"}
+            if cur_st.st_size != orig_size or cur_st.st_mtime_ns != orig_mtime_ns:
+                return {"filtered": False, "before": metrics, "skipped": "modified_during_deflicker"}
             try:
                 tmp_out.replace(mp4_path)
                 break
@@ -10208,6 +10220,7 @@ class ArmoryCamService:
     def _postprocess_clip_bg(self, out_path: Path, day_str: str) -> None:
         """Serialize low-priority LED deflicker (yielding to live cuts), then mirror to Google Drive."""
         t0 = time.monotonic()
+        df_skipped = False
         try:
             with self._deflicker_sem:
                 deadline = time.monotonic() + 90.0
@@ -10224,16 +10237,20 @@ class ArmoryCamService:
                     low_priority=True,
                     max_threads=2,
                 )
-            if df_res.get("filtered"):
+            if df_res.get("skipped") == "modified_during_deflicker":
+                df_skipped = True
+                self.log.info("LED deflicker skipped (%s): modified or deleted while filtering", out_path.name)
+            elif df_res.get("filtered"):
                 self.log.info("LED deflicker applied (background) to %s in %.1fs", out_path.name, time.monotonic() - t0)
             elif df_res.get("error"):
                 self.log.warning("LED deflicker skipped (%s): %s", out_path.name, df_res["error"])
         except Exception as exc:
             self.log.warning("Background deflicker failed for %s: %s", out_path.name, exc)
-        try:
-            self.mirror_clip_to_drive(out_path, day_str)
-        except Exception as exc:
-            self.log.warning("Background Drive mirror failed for %s: %s", out_path.name, exc)
+        if not df_skipped and out_path.is_file():
+            try:
+                self.mirror_clip_to_drive(out_path, day_str)
+            except Exception as exc:
+                self.log.warning("Background Drive mirror failed for %s: %s", out_path.name, exc)
 
     def cut_clips_multi(
         self,
@@ -10504,6 +10521,12 @@ class ArmoryCamService:
                 return (s_ms, e_ms) if e_ms - s_ms >= 8000 else None
 
             if m == "pose_db":
+                blk = detect_lift_bounds_in_video(scan_tmp, sample_hz=2.5)
+                if blk:
+                    s_ms = win_s + int(round(float(blk["startSec"]) * 1000.0))
+                    e_ms = win_s + int(round(float(blk["endSec"]) * 1000.0))
+                    if e_ms - s_ms >= 8000 and e_ms <= set_at_ms + 5000:
+                        return (s_ms, e_ms)
                 station = "db_rack" if "wide" in cam_cfg.name.lower() else "db_floor"
             else:
                 station = self._map_smart_station(cam_cfg.name, equip=equip, ex_name=ex_name)
@@ -10517,14 +10540,15 @@ class ArmoryCamService:
 
             dl_lead = 2.0 if (station == "rack_barbell" and "deadlift" in (ex_name or "").lower()) else 0.25
             cands = detect_station_sets_for_video(scan_tmp, station, use_nvdec=True, pre_pad_sec=dl_lead)
-            # Merge same-set fragments (<= 15s pause, e.g. unilateral foot switches or breath pauses)
+            # Merge same-set fragments (<= 15s pause for unilateral lifts; tighter 8s merge for DB fallback)
+            merge_gap_s = 8.0 if m == "pose_db" else 15.0
             merged_items: list[tuple[float, float]] = []
             for item in sorted(cands or [], key=lambda it: float(it.get("startSec") or 0.0)):
                 s_sec = float(item.get("startSec") or 0.0)
                 e_sec = float(item.get("endSec") or 0.0)
                 if e_sec <= s_sec:
                     continue
-                if merged_items and (s_sec - merged_items[-1][1]) <= 15.0:
+                if merged_items and (s_sec - merged_items[-1][1]) <= merge_gap_s:
                     merged_items[-1] = (merged_items[-1][0], max(merged_items[-1][1], e_sec))
                 else:
                     merged_items.append((s_sec, e_sec))
@@ -10912,111 +10936,145 @@ class ArmoryCamService:
             return {"ok": True, "skipped": True, "reason": "cancelled"}
 
         try:
-            bounds, method_used, shared_scan = _scan_window(win_s, win_e)
-            if cancel_ev.is_set():
-                return _cancelled_result()
-
-            # Pass 2: Hard-floor progressive lookback (forgotten checkmark / away from phone, stops at last saved clip)
-            if bounds is None and cam_cfg is not None and hard_floor_ms < win_s - 8_000:
-                gap_samples = [
-                    sm for sm in self.session_samples(session_id)
-                    if str(sm.get("camera") or "") == cam_cfg.name
-                    and int(sm.get("endMs") or 0) >= hard_floor_ms
-                    and int(sm.get("startMs") or 0) <= win_s + 10_000
-                ]
-                if gap_samples:
-                    bursts = cluster_motion_bursts(
-                        gap_samples,
-                        threshold=cam_cfg.motion_threshold,
-                        min_dur_ms=5000,
-                        merge_gap_ms=10_000,
-                        pad_before_ms=0,
-                        pad_after_ms=0,
-                        camera=cam_cfg.name,
-                        resolve_overlap=False,
-                    )
-                    valid_b = [b for b in bursts if int(b.get("endMs") or 0) > hard_floor_ms + 4_000]
-                    if valid_b:
-                        # Prioritize bursts that are not tiny walk-by/flicker while walking newest-first
-                        def _burst_priority(b: dict[str, Any]) -> tuple[int, int]:
-                            dur_b = int(b.get("endMs") or 0) - int(b.get("startMs") or 0)
-                            peak_b = float(b.get("peakEnergy") or b.get("maxEnergy") or 0.0)
-                            substantial = 1 if (dur_b >= 12_000 or peak_b >= max(12.0, cam_cfg.motion_threshold * 4.0)) else 0
-                            return (substantial, int(b.get("endMs") or 0))
-
-                        ordered_b = sorted(valid_b, key=_burst_priority, reverse=True)
-                        cand_windows: list[tuple[int, int]] = []
-                        for b in ordered_b:
-                            ext_e = min(win_e, int(b["endMs"]) + 10_000)
-                            ext_s = max(hard_floor_ms, int(b["startMs"]) - 12_000)
-                            if ext_e - ext_s > 120_000:
-                                ext_s = max(hard_floor_ms, ext_e - 120_000)
-                            if ext_e - ext_s < 10_000:
-                                continue
-                            # Skip windows largely covered (>75%) by an already-queued candidate window
-                            dup = False
-                            for prev_s, prev_e in cand_windows:
-                                ov = max(0, min(ext_e, prev_e) - max(ext_s, prev_s))
-                                if ov >= 0.75 * max(1, ext_e - ext_s):
-                                    dup = True
-                                    break
-                            if not dup:
-                                cand_windows.append((ext_s, ext_e))
-                                if len(cand_windows) >= 3:
-                                    break
-                        for ext_s, ext_e in cand_windows:
-                            if cancel_ev.is_set():
-                                return _cancelled_result()
-                            if time.perf_counter() - t0 > 40.0:
-                                break
-                            cand_bounds, cand_method, cand_scan = _scan_window(ext_s, ext_e)
-                            if cancel_ev.is_set():
-                                if cand_scan is not None:
-                                    cand_scan.unlink(missing_ok=True)
-                                return _cancelled_result()
-                            if cand_bounds is not None:
-                                bounds, method_used, lookback_scan = cand_bounds, cand_method, cand_scan
-                                break
-                            if cand_scan is not None:
-                                cand_scan.unlink(missing_ok=True)
-
-            if cancel_ev.is_set():
-                return _cancelled_result()
-
-            if bounds is None and trash_key is not None and trash_ent is not None:
-                restored = self._restore_soft_trash(trash_key, int(set_at_ms), ex_name)
-                if restored is not None:
-                    self.log.info(
-                        "auto_clip_recent restored from trash after empty scan sid=%s setId=%s ex=%s",
-                        session_id,
-                        clean_set_id,
-                        ex_name,
-                    )
-                    return restored
-
-            if bounds is None:
+            try:
+                bounds, method_used, shared_scan = _scan_window(win_s, win_e)
                 if cancel_ev.is_set():
                     return _cancelled_result()
-                audit_saved = self._record_missed_autoclip(
-                    session_id=session_id,
-                    set_id=set_id,
-                    ex_name=ex_name,
-                    cameras=clean_cams or ([cam_cfg.name] if cam_cfg else []),
-                    win_s=win_s,
-                    win_e=win_e,
-                    set_at_ms=int(set_at_ms),
-                    prev_set_at_ms=prev_set_at_ms,
-                    methods=methods,
-                    reason="no_set_detected",
-                    elapsed_sec=time.perf_counter() - t0,
-                    scan_path=shared_scan,
-                    cam_name=cam_cfg.name if cam_cfg else None,
+
+                # Pass 2: Hard-floor progressive lookback (forgotten checkmark / away from phone, stops at last saved clip)
+                if bounds is None and cam_cfg is not None and hard_floor_ms < win_s - 8_000:
+                    gap_samples = [
+                        sm for sm in self.session_samples(session_id)
+                        if str(sm.get("camera") or "") == cam_cfg.name
+                        and int(sm.get("endMs") or 0) >= hard_floor_ms
+                        and int(sm.get("startMs") or 0) <= win_s + 10_000
+                    ]
+                    if gap_samples:
+                        bursts = cluster_motion_bursts(
+                            gap_samples,
+                            threshold=cam_cfg.motion_threshold,
+                            min_dur_ms=5000,
+                            merge_gap_ms=10_000,
+                            pad_before_ms=0,
+                            pad_after_ms=0,
+                            camera=cam_cfg.name,
+                            resolve_overlap=False,
+                        )
+                        valid_b = [b for b in bursts if int(b.get("endMs") or 0) > hard_floor_ms + 4_000]
+                        if valid_b:
+                            # Prioritize bursts that are not tiny walk-by/flicker while walking newest-first
+                            def _burst_priority(b: dict[str, Any]) -> tuple[int, int]:
+                                dur_b = int(b.get("endMs") or 0) - int(b.get("startMs") or 0)
+                                peak_b = float(b.get("peakEnergy") or b.get("maxEnergy") or 0.0)
+                                substantial = 1 if (dur_b >= 12_000 or peak_b >= max(12.0, cam_cfg.motion_threshold * 4.0)) else 0
+                                return (substantial, int(b.get("endMs") or 0))
+
+                            ordered_b = sorted(valid_b, key=_burst_priority, reverse=True)
+                            cand_windows: list[tuple[int, int]] = []
+                            for b in ordered_b:
+                                ext_e = min(win_e, int(b["endMs"]) + 10_000)
+                                ext_s = max(hard_floor_ms, int(b["startMs"]) - 12_000)
+                                if ext_e - ext_s > 120_000:
+                                    ext_s = max(hard_floor_ms, ext_e - 120_000)
+                                if ext_e - ext_s < 10_000:
+                                    continue
+                                # Skip windows largely covered (>75%) by an already-queued candidate window
+                                dup = False
+                                for prev_s, prev_e in cand_windows:
+                                    ov = max(0, min(ext_e, prev_e) - max(ext_s, prev_s))
+                                    if ov >= 0.75 * max(1, ext_e - ext_s):
+                                        dup = True
+                                        break
+                                if not dup:
+                                    cand_windows.append((ext_s, ext_e))
+                                    if len(cand_windows) >= 3:
+                                        break
+                            for ext_s, ext_e in cand_windows:
+                                if cancel_ev.is_set():
+                                    return _cancelled_result()
+                                if time.perf_counter() - t0 > 40.0:
+                                    break
+                                cand_bounds, cand_method, cand_scan = _scan_window(ext_s, ext_e)
+                                if cancel_ev.is_set():
+                                    if cand_scan is not None:
+                                        cand_scan.unlink(missing_ok=True)
+                                    return _cancelled_result()
+                                if cand_bounds is not None:
+                                    bounds, method_used, lookback_scan = cand_bounds, cand_method, cand_scan
+                                    break
+                                if cand_scan is not None:
+                                    cand_scan.unlink(missing_ok=True)
+
+                if cancel_ev.is_set():
+                    return _cancelled_result()
+
+                if bounds is None and trash_key is not None and trash_ent is not None:
+                    restored = self._restore_soft_trash(trash_key, int(set_at_ms), ex_name)
+                    if restored is not None:
+                        self.log.info(
+                            "auto_clip_recent restored from trash after empty scan sid=%s setId=%s ex=%s",
+                            session_id,
+                            clean_set_id,
+                            ex_name,
+                        )
+                        return restored
+
+                if bounds is None:
+                    if cancel_ev.is_set():
+                        return _cancelled_result()
+                    audit_saved = self._record_missed_autoclip(
+                        session_id=session_id,
+                        set_id=set_id,
+                        ex_name=ex_name,
+                        cameras=clean_cams or ([cam_cfg.name] if cam_cfg else []),
+                        win_s=win_s,
+                        win_e=win_e,
+                        set_at_ms=int(set_at_ms),
+                        prev_set_at_ms=prev_set_at_ms,
+                        methods=methods,
+                        reason="no_set_detected",
+                        elapsed_sec=time.perf_counter() - t0,
+                        scan_path=shared_scan,
+                        cam_name=cam_cfg.name if cam_cfg else None,
+                    )
+            finally:
+                if shared_scan is not None:
+                    shared_scan.unlink(missing_ok=True)
+                if lookback_scan is not None:
+                    lookback_scan.unlink(missing_ok=True)
+
+            if cancel_ev.is_set():
+                return _cancelled_result()
+
+            if bounds is None:
+                self.log.info(
+                    "auto_clip_recent skipped sid=%s ex=%s cams=%s methods=%s elapsed=%.2fs reason=no_set_detected audit=%s",
+                    session_id,
+                    ex_name,
+                    clean_cams or ([cam_cfg.name] if cam_cfg else []),
+                    methods,
+                    time.perf_counter() - t0,
+                    audit_saved,
                 )
+                return {"ok": True, "skipped": True, "reason": "no_set_detected", "auditSaved": audit_saved}
+
+            start_ms, end_ms = bounds
+            target_cams = clean_cams or ([cam_cfg.name] if cam_cfg else [])
+            dedup_key = f"auto_recent|{session_id}|{set_id or (int(set_at_ms) // 1000)}"
+            if cancel_ev.is_set():
+                return _cancelled_result()
+            clips = self.cut_clips_multi_dedup(
+                dedup_key=dedup_key,
+                session_id=session_id,
+                ex_name=ex_name,
+                start_ms=start_ms,
+                end_ms=end_ms,
+                cameras=target_cams,
+                include_audio=include_audio,
+            )
+            if cancel_ev.is_set():
+                return _cancelled_result()
         finally:
-            if shared_scan is not None:
-                shared_scan.unlink(missing_ok=True)
-            if lookback_scan is not None:
-                lookback_scan.unlink(missing_ok=True)
             if cancel_key is not None:
                 with self._clip_dedup_lock:
                     lst = self._inflight_auto_cancels.get(cancel_key)
@@ -11027,36 +11085,6 @@ class ArmoryCamService:
                             pass
                         if not lst:
                             self._inflight_auto_cancels.pop(cancel_key, None)
-
-        if cancel_ev.is_set():
-            return _cancelled_result()
-
-        if bounds is None:
-            self.log.info(
-                "auto_clip_recent skipped sid=%s ex=%s cams=%s methods=%s elapsed=%.2fs reason=no_set_detected audit=%s",
-                session_id,
-                ex_name,
-                clean_cams or ([cam_cfg.name] if cam_cfg else []),
-                methods,
-                time.perf_counter() - t0,
-                audit_saved,
-            )
-            return {"ok": True, "skipped": True, "reason": "no_set_detected", "auditSaved": audit_saved}
-
-        start_ms, end_ms = bounds
-        target_cams = clean_cams or ([cam_cfg.name] if cam_cfg else [])
-        dedup_key = f"auto_recent|{session_id}|{set_id or (int(set_at_ms) // 1000)}"
-        if cancel_ev.is_set():
-            return _cancelled_result()
-        clips = self.cut_clips_multi_dedup(
-            dedup_key=dedup_key,
-            session_id=session_id,
-            ex_name=ex_name,
-            start_ms=start_ms,
-            end_ms=end_ms,
-            cameras=target_cams,
-            include_audio=include_audio,
-        )
         if not clips:
             audit_saved = self._record_missed_autoclip(
                 session_id=session_id,
@@ -11865,7 +11893,7 @@ class ArmoryCamService:
                 "-c:v",
                 "libx264",
                 "-preset",
-                "veryfast",
+                "superfast",
                 "-crf",
                 "18",
                 "-pix_fmt",
@@ -11875,10 +11903,30 @@ class ArmoryCamService:
                 "+faststart",
                 str(tmp_out),
             ]
-            res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
+            fg_sem = getattr(self, "_fg_encode_sem", None)
+            enc_kw = {
+                "capture_output": True,
+                "text": True,
+                "encoding": "utf-8",
+                "errors": "replace",
+                "timeout": 90,
+                **_subprocess_priority_kwargs("above_normal"),
+            }
+            if fg_sem is not None:
+                with fg_sem:
+                    res = subprocess.run(cmd, **enc_kw)
+            else:
+                res = subprocess.run(cmd, **enc_kw)
             if res.returncode != 0 or not tmp_out.is_file() or tmp_out.stat().st_size == 0:
                 return {"ok": False, "error": res.stderr.strip() or "Failed to trim clip"}, 500
-            tmp_out.replace(target)
+            for _attempt in range(10):
+                try:
+                    tmp_out.replace(target)
+                    break
+                except PermissionError:
+                    if _attempt == 9:
+                        raise
+                    time.sleep(0.3)
         finally:
             tmp_out.unlink(missing_ok=True)
 
@@ -31888,6 +31936,7 @@ def create_app(service: ArmoryCamService) -> Flask:
         status = 200 if parsed is None else 206
         resp = Response(generate(), status=status, mimetype=mimetype, direct_passthrough=True)
         resp.headers["Accept-Ranges"] = "bytes"
+        resp.headers["Cache-Control"] = "no-store"
         resp.headers["Content-Length"] = str(length)
         if parsed is not None:
             resp.headers["Content-Range"] = f"bytes {start}-{end}/{size}"

@@ -61,7 +61,20 @@ class LiftStore {
     r.forEach((e) => this.routines.set(e.id, e));
     x.forEach((e) => this.rows.set(e.id, e));
     for (const e of v) {
-      if (!e.id.startsWith(BLOB_PREFIX)) this.videos.set(e.id, e as VideoMeta);
+      if (!e.id.startsWith(BLOB_PREFIX)) {
+        const meta = e as VideoMeta;
+        if (
+          meta.durationSec != null
+          && meta.durationSec > 0
+          && meta.trimStartSec != null
+          && meta.trimStartSec >= meta.durationSec - 0.5
+        ) {
+          delete meta.trimStartSec;
+          delete meta.trimEndSec;
+          void idbPut('lift_videos', meta);
+        }
+        this.videos.set(meta.id, meta);
+      }
     }
     // Reclaim any legacy cached Gym-Cam blobs from Pixel IndexedDB (OptiPlex/Drive hold all MP4s).
     for (const e of v) {

@@ -835,13 +835,25 @@ class GymCamController {
 
   private deleteReturnedClips(res: ClipApiResponse | null): void {
     const rawClips = res?.clips?.length ? res.clips : (res?.lanUrl ? [res] : []);
+    const liveFiles = new Set<string>();
+    const liveUrls = new Set<string>();
+    if (lifts.videos) {
+      for (const v of lifts.videos.values()) {
+        if (v.fileName) liveFiles.add(v.fileName);
+        if (v.lanUrl) liveUrls.add(this.resolveLanUrl(v.lanUrl));
+      }
+    }
     for (const item of rawClips) {
       const lanUrl = this.resolveLanUrl(item.lanUrl);
-      if (lanUrl || item.fileName) {
+      const fileName = item.fileName || '';
+      if ((fileName && liveFiles.has(fileName)) || (lanUrl && liveUrls.has(lanUrl))) {
+        continue;
+      }
+      if (lanUrl || fileName) {
         void this.deleteClip({
           source: 'gymcam',
           ...(lanUrl ? { lanUrl } : {}),
-          ...(item.fileName ? { fileName: item.fileName } : {}),
+          ...(fileName ? { fileName } : {}),
         });
       }
     }
@@ -1419,12 +1431,11 @@ class GymCamController {
     startSec: number,
     endSec: number,
   ): Promise<VideoMeta | null> {
-    const trimmedPrimary = await this.trimClip(primary, startSec, endSec);
-    if (!trimmedPrimary) return null;
-    for (const sib of siblings) {
-      if (sib.id === primary.id || sib.source !== 'gymcam') continue;
-      await this.trimClip(sib, startSec, endSec);
-    }
+    const others = siblings.filter((sib) => sib.id !== primary.id && sib.source === 'gymcam');
+    const [trimmedPrimary] = await Promise.all([
+      this.trimClip(primary, startSec, endSec),
+      ...others.map((sib) => this.trimClip(sib, startSec, endSec)),
+    ]);
     return trimmedPrimary;
   }
 

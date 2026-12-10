@@ -33,7 +33,7 @@ import { estimateShareMb, selectHighlightClips } from '../src/lifts/share';
 import { lifts } from '../src/lifts/store';
 import { updateSettings } from '../src/store/settings';
 import { condenseSets, intervalsDescription, setText, shortLine } from '../src/lifts/summary';
-import { MUSCLES, type ExRow, type Exercise, type LiftSession, type LiftSet, type Routine, type SessionEx } from '../src/lifts/types';
+import { MUSCLES, type ExRow, type Exercise, type LiftSession, type LiftSet, type Routine, type SessionEx, type VideoMeta } from '../src/lifts/types';
 
 const lb = (v: number): number => v * KG_PER_LB;
 const ex = (id: string, type: Exercise['type'] = 'weight', primary: Exercise['primary'] = ['ch'], secondary: Exercise['secondary'] = []): Exercise => ({ id, name: id, type, equip: 'bb', primary, secondary });
@@ -1984,5 +1984,107 @@ describe('Wave 2 lifting logic & PR parity', () => {
 
     resumeSessionClock(s, 1_050_000);
     expect(shouldEnter()).toBe(true);
+  });
+
+  it('createTrimState discards out-of-bounds stale trim markers and trimSetClips trims concurrently without deleteReturnedClips clobbering live files', async () => {
+    // 1. Rear Delt Fly Set 1 regression: 32s cut file with stale trimStartSec=65.932 must open full [0, 32]
+    const healed = createTrimState(32, 65.932, 98.045);
+    expect(healed).toEqual({
+      dur: 32,
+      start: 0,
+      end: 32,
+      playhead: 0,
+      focus: 'playhead',
+      savedStart: 0,
+      savedEnd: 32,
+    });
+
+    // 2. trimSetClips runs primary + sibling angles concurrently and clears trimStartSec/trimEndSec
+    const prevFetch = globalThis.fetch;
+    const prevOnline = gymCam.online;
+    const spySaveMeta = vi.spyOn(lifts, 'saveVideoMeta').mockImplementation(async (m) => {
+      lifts.videos.set(m.id, m);
+    });
+    gymCam.online = true;
+    const activeReq: string[] = [];
+    let maxConcurrent = 0;
+    const postCalls: { url: string; fileName?: string }[] = [];
+
+    const primary: VideoMeta = {
+      id: 'v-prim',
+      sessionId: 's-trim',
+      exId: 'rear-delt-fly',
+      setId: 'st1',
+      ms: 1000,
+      mime: 'video/mp4',
+      bytes: 10_000,
+      thumb: '',
+      linkOnly: true,
+      source: 'gymcam',
+      camera: 'Rack Cam',
+      lanUrl: '/clips/2026-12-09/Rear_A.mp4',
+      fileName: 'Rear_A.mp4',
+      durationSec: 65,
+      trimStartSec: 12,
+      trimEndSec: 44,
+    };
+    const sibling: VideoMeta = {
+      ...primary,
+      id: 'v-sib',
+      camera: 'Smith Wide',
+      lanUrl: '/clips/2026-12-09/Rear_B.mp4',
+      fileName: 'Rear_B.mp4',
+    };
+    lifts.videos.set(primary.id, primary);
+    lifts.videos.set(sibling.id, sibling);
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = init?.body ? JSON.parse(String(init.body)) as { fileName?: string } : {};
+      postCalls.push({ url, fileName: body.fileName });
+      if (url.endsWith('/api/clip/trim')) {
+        activeReq.push(body.fileName ?? '');
+        maxConcurrent = Math.max(maxConcurrent, activeReq.length);
+        await new Promise((r) => setTimeout(r, 15));
+        activeReq.pop();
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            lanUrl: `/clips/2026-12-09/${body.fileName}`,
+            fileName: body.fileName,
+            bytes: 5000,
+            durationSec: 32,
+          }),
+        } as unknown as Response;
+      }
+      return { ok: true, json: async () => ({ ok: true }) } as unknown as Response;
+    }) as unknown as typeof fetch;
+
+    try {
+      const res = await gymCam.trimSetClips(primary, [sibling], 12, 44);
+      expect(maxConcurrent).toBe(2);
+      expect(res?.durationSec).toBe(32);
+      expect(res?.trimStartSec).toBeUndefined();
+      expect(res?.trimEndSec).toBeUndefined();
+
+      // 3. deleteReturnedClips must NOT delete files currently referenced by live VideoMeta rows
+      const delCallsBefore = postCalls.filter((c) => c.url.endsWith('/api/clip/delete')).length;
+      (gymCam as unknown as { deleteReturnedClips: (r: unknown) => void }).deleteReturnedClips({
+        clips: [
+          { lanUrl: '/clips/2026-12-09/Rear_A.mp4', fileName: 'Rear_A.mp4' },
+          { lanUrl: '/clips/2026-12-09/Orphan_X.mp4', fileName: 'Orphan_X.mp4' },
+        ],
+      });
+      await new Promise((r) => setTimeout(r, 10));
+      const delPayloads = postCalls.filter((c) => c.url.endsWith('/api/clip/delete')).slice(delCallsBefore);
+      expect(delPayloads.map((d) => d.fileName)).toEqual(['Orphan_X.mp4']);
+    } finally {
+      lifts.videos.delete(primary.id);
+      lifts.videos.delete(sibling.id);
+      globalThis.fetch = prevFetch;
+      gymCam.online = prevOnline;
+      spySaveMeta.mockRestore();
+    }
   });
 });

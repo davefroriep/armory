@@ -15675,6 +15675,142 @@ class TestTonightFixesRegression(unittest.TestCase):
                 svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_auto_clip_recent_cancelled_during_dedup_never_returns_live_files(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="ac_cancel_dedup_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False, share_publish_enabled=False)
+            app = ac.create_app(svc)
+            client = app.test_client()
+            now_ms = int(time.time() * 1000)
+
+            svc._detect_window_for_method = lambda *a, **kw: (now_ms - 35_000, now_ms - 5_000)  # type: ignore[method-assign]
+            svc._encode_smart_scan_clip = lambda *a, **kw: True  # type: ignore[method-assign]
+
+            def cancel_mid_cut(**kw: Any) -> list[dict[str, Any]]:
+                resp = client.post("/api/clip/cancel", json={"sessionId": "sess_cd", "setId": "set_cd"})
+                self.assertEqual(resp.status_code, 200)
+                self.assertTrue(resp.get_json()["autoCancelled"])
+                return [{"ok": True, "fileName": "Dumbbell_Curl_live.mp4", "lanUrl": "/clips/2026-12-09/Dumbbell_Curl_live.mp4"}]
+
+            svc.cut_clips_multi_dedup = cancel_mid_cut  # type: ignore[method-assign]
+            res = svc.auto_clip_recent(
+                session_id="sess_cd",
+                ex_name="Dumbbell Curl",
+                set_at_ms=now_ms,
+                set_id="set_cd",
+                cameras=["Rack Cam"],
+                equip="db",
+                track_policy={"primary": "pose_db", "fallback": "none"},
+            )
+            self.assertEqual(res, {"ok": True, "skipped": True, "reason": "cancelled"})
+            self.assertEqual(svc._inflight_auto_cancels, {})
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_deflicker_skips_replace_if_clip_modified_or_deleted(self) -> None:
+        from unittest import mock
+
+        tmp = Path(tempfile.mkdtemp(prefix="ac_df_guard_"))
+        try:
+            mp4 = tmp / "sample.mp4"
+            mp4.write_bytes(b"original-content")
+            orig_st = mp4.stat()
+
+            fake_frm = __import__("numpy").zeros((32, 32, 3), dtype=__import__("numpy").uint8)
+
+            class FakeCap:
+                def __init__(self, _p: str) -> None:
+                    self._calls = 0
+
+                def isOpened(self) -> bool:
+                    return True
+
+                def read(self) -> tuple[bool, Any]:
+                    self._calls += 1
+                    return (True, fake_frm) if self._calls <= 4 else (False, None)
+
+                def release(self) -> None:
+                    pass
+
+            class FakeProc:
+                def __init__(self, out_path: Path) -> None:
+                    self.stdin = mock.Mock()
+                    self.stderr = mock.Mock()
+                    self.stderr.read.return_value = b""
+                    self._out = out_path
+
+                def poll(self) -> int:
+                    return 0
+
+                def wait(self, timeout: int | None = None) -> int:
+                    # Simulate trim_clip overwriting mp4_path while deflicker was encoding
+                    mp4.write_bytes(b"trimmed-by-user-shorter")
+                    self._out.write_bytes(b"deflickered-old-data" * 100)
+                    return 0
+
+            with (
+                mock.patch.object(ac, "measure_rolling_led_banding", return_value={"amp5Med": 1.2, "ledP2p": 5.0, "fps": 25.0, "fPeakHz": 5.0}),
+                mock.patch.object(ac.cv2, "VideoCapture", side_effect=FakeCap),
+                mock.patch.object(ac.subprocess, "Popen", side_effect=lambda cmd, **kw: FakeProc(Path(cmd[-1]))),
+            ):
+                res = ac.deflicker_rolling_led_mp4(mp4, "ffmpeg")
+
+            self.assertFalse(res.get("filtered"))
+            self.assertEqual(res.get("skipped"), "modified_during_deflicker")
+            self.assertEqual(mp4.read_bytes(), b"trimmed-by-user-shorter")
+            self.assertNotEqual(mp4.stat().st_size, orig_st.st_size)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_pose_db_prefers_pose_v2_and_clips_route_sets_no_store(self) -> None:
+        from unittest import mock
+
+        tmp = Path(tempfile.mkdtemp(prefix="ac_posedb_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False, share_publish_enabled=False)
+            app = ac.create_app(svc)
+            client = app.test_client()
+
+            rack_cfg = svc._find_camera("Rack Cam") or svc.cameras[0]
+            scan_dummy = tmp / "scan.mp4"
+            scan_dummy.write_bytes(b"mp4")
+            now_ms = int(time.time() * 1000)
+
+            with (
+                mock.patch.object(ac, "detect_lift_bounds_in_video", return_value={"startSec": 12.0, "endSec": 44.0}),
+                mock.patch.object(ac, "detect_station_sets_for_video") as mock_station,
+            ):
+                b = svc._detect_window_for_method(
+                    "pose_db",
+                    session_id="s_pdb",
+                    cam_cfg=rack_cfg,
+                    win_s=now_ms - 80_000,
+                    win_e=now_ms + 3_000,
+                    set_at_ms=now_ms,
+                    equip="db",
+                    ex_name="Rear Delt Fly",
+                    shared_scan_path=scan_dummy,
+                )
+            self.assertEqual(b, (now_ms - 80_000 + 12_000, now_ms - 80_000 + 44_000))
+            mock_station.assert_not_called()
+
+            # Verify /clips serves with Cache-Control: no-store
+            day_dir = svc.clips_root / "2026-12-09"
+            day_dir.mkdir(parents=True, exist_ok=True)
+            (day_dir / "test_clip.mp4").write_bytes(b"mp4data")
+            resp = client.get("/clips/2026-12-09/test_clip.mp4")
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+            resp.close()
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

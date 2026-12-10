@@ -2,8 +2,8 @@
 
 ## Active Reality
 - **OptiPlex Hub:** `ArmoryCamDVR` (`192.168.1.152:8766`, `server/armory_cam/armory_cam_server.py`) runs 24/7 NVR + Security (`/#security`, 30s motion timeline, 2-view default) + Gym DVR + Wallboard relay + Room Voice + Denon (`.15`) & Fire TV Cube (`.151`) control.
-- **Stations & Auto-Clip:** `Rack Cam` (`.13`), `Smith Cam` (`.14`), `Smith Wide`, `Fly Machine Cam`, `Leg Machine Cam`. `TrackPolicy` routes `primary → fallback → motion` (skipping `primary: 'none'` & `<15 s` batch check-offs); background LED deflicker is serialized and yields to foreground clips (`ccdb7f9`).
-- **Compare & Trim:** Biomechanics-first Compare PR (`v0.155`, starts paused, independent `Left`/`Right` 1-frame scrub + `Lock Here` + depth line + TV freeze); `Edit` trim (`Set Start`/`Set End`) & retro scrubber via `LocalMediaServer` proxy (`v0.167`–`v0.168`).
+- **Stations & Auto-Clip:** `Rack Cam` (`.13`), `Smith Cam` (`.14`), `Smith Wide`, `Fly Machine Cam`, `Leg Machine Cam`. `TrackPolicy` routes `primary → fallback → motion` (skipping `primary: 'none'` & `<15 s` batch check-offs, `pose_db` now runs `pose_v2` rep-cycle detection first before `db_floor`/`db_rack` fallback); background LED deflicker yields to foreground cuts and aborts replace if the clip was trimmed/deleted mid-pass.
+- **Compare & Trim:** Biomechanics-first Compare PR (`v0.155`, starts paused, independent `Left`/`Right` 1-frame scrub + `Lock Here` + depth line + TV freeze); `Edit` trim (`Set Start`/`Set End`) trims all angles concurrently via `superfast` `trimSetClips` with `#vpTrimSaving` lock, RAM blob eviction, `/clips/` `Cache-Control: no-store`, and corrupted `trimStartSec >= dur` self-healing; retro scrubber via `LocalMediaServer` proxy (`v0.167`–`v0.168`).
 - **Highlights & Share:** GitHub-hosted Strength highlights (per-clip `0.5x/1x/2x` pills), zone-colored Cardio share cards (`v0.171`), and full-bleed Esri/OSM map-backdrop Outdoor Ruck share cards (`Light`/`Dark`/`Sat`, `Labels` privacy toggle, `HR Color`, pause-gap GPS art strokes, offline vector fallback).
 
 ## Locked Preferences & Invariants

@@ -33,8 +33,25 @@ export function createTrimState(durRaw: number, trimStartSec?: number, trimEndSe
     return { dur: 0, start: 0, end: 0, playhead: 0, focus: 'playhead', savedStart: 0, savedEnd: 0 };
   }
   const minSpan = Math.min(dur, MIN_TRIM_SPAN_SEC);
-  const end = trimEndSec != null && trimEndSec > 0 ? clamp(roundMs(trimEndSec), minSpan, dur) : dur;
-  const start = trimStartSec != null && trimStartSec > 0 ? clamp(roundMs(trimStartSec), 0, Math.max(0, end - minSpan)) : 0;
+  const rawStart = trimStartSec != null && Number.isFinite(trimStartSec) && trimStartSec > 0 ? roundMs(trimStartSec) : 0;
+  const rawEnd = trimEndSec != null && Number.isFinite(trimEndSec) && trimEndSec > 0 ? roundMs(trimEndSec) : dur;
+  // Discard stale/out-of-bounds trim bounds that exceed the actual clip duration (e.g. pre-trim offsets on a trimmed file).
+  if (
+    (rawStart > 0 && rawStart >= dur - minSpan)
+    || (trimStartSec != null && trimEndSec != null && trimEndSec > 0 && rawEnd <= rawStart + 0.05)
+  ) {
+    return {
+      dur,
+      start: 0,
+      end: dur,
+      playhead: 0,
+      focus: 'playhead',
+      savedStart: 0,
+      savedEnd: dur,
+    };
+  }
+  const end = clamp(rawEnd, minSpan, dur);
+  const start = clamp(rawStart, 0, Math.max(0, end - minSpan));
   return {
     dur,
     start,

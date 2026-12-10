@@ -3272,6 +3272,7 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
        <div class="vp-trim-confirm" id="vpTrimConfirm" hidden>
          <button class="vp-tconfirm-btn" type="button" id="vpTrimConfirmBtn" data-vtrim-confirm="start">Set Start</button>
        </div>
+       <div class="vp-trim-saving" id="vpTrimSaving" hidden>Saving trimmed clip…</div>
        <div class="vp-step-row">
          <button class="vp-btn step" type="button" data-vstep="-5">−5f</button>
          <button class="vp-btn step" type="button" data-vstep="-1">−1f</button>
@@ -3811,13 +3812,26 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     const confirmBtn = q<HTMLButtonElement>('#vpTrimConfirmBtn');
     const barAct = resolveTrimBarAction({ editMode, pendingEdge, start: st.start, end: st.end });
     if (confirmBox && confirmBtn) {
-      confirmBox.hidden = !barAct;
+      confirmBox.hidden = !barAct || saveTrimBusy;
       if (barAct) {
         confirmBtn.dataset.vtrimConfirm = barAct.kind;
         confirmBtn.textContent = barAct.label;
         confirmBtn.disabled = saveTrimBusy;
       }
     }
+    const savingBox = q('#vpTrimSaving');
+    if (savingBox) {
+      savingBox.hidden = !saveTrimBusy;
+      if (saveTrimBusy) {
+        const angCount = 1 + getSavedSiblings().size;
+        savingBox.textContent = angCount > 1 ? `Saving trimmed clip (${angCount} angles)…` : 'Saving trimmed clip…';
+      }
+    }
+    const editBtn = q<HTMLButtonElement>('[data-vp="edit"]');
+    if (editBtn) editBtn.disabled = saveTrimBusy;
+    sh.body.querySelectorAll<HTMLButtonElement>('[data-vexp]').forEach((b) => {
+      b.disabled = saveTrimBusy;
+    });
 
     if (playBtn) playBtn.textContent = vid.paused ? '▶' : '⏸';
 
@@ -3835,12 +3849,12 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     const resetEl = q('#vpTrimReset');
     const saveEl = q<HTMLButtonElement>('#vpTrimSave');
     if (hintEl) hintEl.hidden = showActs || canAutoTighten;
-    if (autoEl) autoEl.hidden = !canAutoTighten;
-    if (resetEl) resetEl.hidden = !showActs;
+    if (autoEl) { autoEl.hidden = !canAutoTighten; autoEl.disabled = saveTrimBusy; }
+    if (resetEl) { resetEl.hidden = !showActs; (resetEl as HTMLButtonElement).disabled = saveTrimBusy; }
     if (saveEl) {
       saveEl.hidden = !showActs;
-      saveEl.disabled = showActs && !dirty;
-      saveEl.textContent = dirty ? 'Save Trim' : '✓ Saved';
+      saveEl.disabled = saveTrimBusy || (showActs && !dirty);
+      saveEl.textContent = saveTrimBusy ? 'Saving…' : dirty ? 'Save Trim' : '✓ Saved';
     }
 
     const tapeOk = tapeAvail();
@@ -4208,19 +4222,25 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     if (!isTrimDirty(st)) return;
 
     saveTrimBusy = true;
+    syncUi();
     try {
       if (meta!.source === 'gymcam' && gymCam.online && !viewIsPreview && meta!.lanUrl) {
         vid.pause();
         if (btn) { btn.disabled = true; btn.textContent = 'Cutting MP4…'; }
         toast('Cutting trimmed clip…');
+        const origDur = meta!.durationSec;
         const sibs = [...getSavedSiblings().values()];
+        sessionFiles.delete(meta!.id);
+        for (const sb of sibs) sessionFiles.delete(sb.id);
         const updated = await gymCam.trimSetClips(meta!, sibs, st.start, st.end);
+        // Evict stale RAM blobs even if user closed the sheet mid-trim so next open fetches fresh cut MP4.
+        sessionFiles.delete(meta!.id);
+        for (const sb of sibs) sessionFiles.delete(sb.id);
+        if (updated?.id) sessionFiles.delete(updated.id);
+        clearAngleCache();
         if (closed) return;
         if (updated?.lanUrl) {
           meta = updated;
-          sessionFiles.delete(updated.id);
-          for (const sb of sibs) sessionFiles.delete(sb.id);
-          clearAngleCache();
           viewIsPreview = false;
           viewSiblingMeta = null;
           viewCam = updated.camera || '';
@@ -4237,7 +4257,7 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
             vid.load();
           }
           toast(sibs.length ? 'Trimmed MP4 saved across all angles & Drive' : 'Trimmed MP4 saved & synced to Drive');
-        } else {
+        } else if (lifts.videos.get(meta!.id)?.durationSec === origDur) {
           await persistTrim();
           toast('Trim saved locally');
         }
@@ -4248,15 +4268,16 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     } finally {
       saveTrimBusy = false;
       if (btn) btn.disabled = false;
-      syncUi();
+      if (!closed) syncUi();
     }
   };
 
   const runExport = async (action: 'share' | 'save', btn?: HTMLButtonElement | null): Promise<void> => {
+    if (saveTrimBusy) { toast('Wait for trim to finish saving…'); return; }
     const orig = btn?.textContent ?? '';
     if (btn) { btn.disabled = true; btn.textContent = action === 'save' ? 'Saving…' : 'Preparing…'; }
     try {
-      if (!viewIsPreview && isTrimDirty(st)) await persistTrim();
+      if (!viewIsPreview && !saveTrimBusy && isTrimDirty(st)) await persistTrim();
       const startMs = isTrimmed(st) ? Math.round(st.start * 1000) : undefined;
       const endMs = isTrimmed(st) ? Math.round(st.end * 1000) : undefined;
       const title = `${clipTitle}${setTxt ? ` · ${setTxt}` : ''}`;
