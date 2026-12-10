@@ -4621,6 +4621,7 @@ class ArmoryCamService:
         self._soft_trash: dict[tuple[str, str], dict[str, Any]] = {}
         self._auto_clip_set_by_file: dict[str, tuple[str, str]] = {}
         self._last_auto_clip_info: dict[str, tuple[int, str, bool]] = {}
+        self._inflight_auto_cancels: dict[tuple[str, str], list[threading.Event]] = {}
         self._backup_lock = threading.Lock()
         self._last_camera_ui_mono: float = 0.0
         self._live_demand_until_mono: float = 0.0
@@ -10900,8 +10901,20 @@ class ArmoryCamService:
         shared_scan: Path | None = None
         lookback_scan: Path | None = None
         audit_saved = False
+        cancel_ev = threading.Event()
+        cancel_key = (session_id, clean_set_id) if (session_id and clean_set_id) else None
+        if cancel_key is not None:
+            with self._clip_dedup_lock:
+                self._inflight_auto_cancels.setdefault(cancel_key, []).append(cancel_ev)
+
+        def _cancelled_result() -> dict[str, Any]:
+            self.log.info("auto_clip_recent cancelled sid=%s setId=%s ex=%s", session_id, clean_set_id, ex_name)
+            return {"ok": True, "skipped": True, "reason": "cancelled"}
+
         try:
             bounds, method_used, shared_scan = _scan_window(win_s, win_e)
+            if cancel_ev.is_set():
+                return _cancelled_result()
 
             # Pass 2: Hard-floor progressive lookback (forgotten checkmark / away from phone, stops at last saved clip)
             if bounds is None and cam_cfg is not None and hard_floor_ms < win_s - 8_000:
@@ -10952,14 +10965,23 @@ class ArmoryCamService:
                                 if len(cand_windows) >= 3:
                                     break
                         for ext_s, ext_e in cand_windows:
+                            if cancel_ev.is_set():
+                                return _cancelled_result()
                             if time.perf_counter() - t0 > 40.0:
                                 break
                             cand_bounds, cand_method, cand_scan = _scan_window(ext_s, ext_e)
+                            if cancel_ev.is_set():
+                                if cand_scan is not None:
+                                    cand_scan.unlink(missing_ok=True)
+                                return _cancelled_result()
                             if cand_bounds is not None:
                                 bounds, method_used, lookback_scan = cand_bounds, cand_method, cand_scan
                                 break
                             if cand_scan is not None:
                                 cand_scan.unlink(missing_ok=True)
+
+            if cancel_ev.is_set():
+                return _cancelled_result()
 
             if bounds is None and trash_key is not None and trash_ent is not None:
                 restored = self._restore_soft_trash(trash_key, int(set_at_ms), ex_name)
@@ -10973,6 +10995,8 @@ class ArmoryCamService:
                     return restored
 
             if bounds is None:
+                if cancel_ev.is_set():
+                    return _cancelled_result()
                 audit_saved = self._record_missed_autoclip(
                     session_id=session_id,
                     set_id=set_id,
@@ -10993,6 +11017,19 @@ class ArmoryCamService:
                 shared_scan.unlink(missing_ok=True)
             if lookback_scan is not None:
                 lookback_scan.unlink(missing_ok=True)
+            if cancel_key is not None:
+                with self._clip_dedup_lock:
+                    lst = self._inflight_auto_cancels.get(cancel_key)
+                    if lst:
+                        try:
+                            lst.remove(cancel_ev)
+                        except ValueError:
+                            pass
+                        if not lst:
+                            self._inflight_auto_cancels.pop(cancel_key, None)
+
+        if cancel_ev.is_set():
+            return _cancelled_result()
 
         if bounds is None:
             self.log.info(
@@ -11009,6 +11046,8 @@ class ArmoryCamService:
         start_ms, end_ms = bounds
         target_cams = clean_cams or ([cam_cfg.name] if cam_cfg else [])
         dedup_key = f"auto_recent|{session_id}|{set_id or (int(set_at_ms) // 1000)}"
+        if cancel_ev.is_set():
+            return _cancelled_result()
         clips = self.cut_clips_multi_dedup(
             dedup_key=dedup_key,
             session_id=session_id,
@@ -13489,6 +13528,18 @@ class ArmoryCamService:
             cur = self.server_armed_clip
             self.server_armed_clip = None
             return dict(cur) if isinstance(cur, dict) else None
+
+    def cancel_auto_clip(self, session_id: str | None, set_id: str | None) -> bool:
+        """Signal any in-flight `auto_clip_recent` scan for `(session_id, set_id)` to abort cleanly."""
+        sid = str(session_id or "").strip()
+        clean_set = str(set_id or "").strip()
+        if not sid or not clean_set:
+            return False
+        with self._clip_dedup_lock:
+            evs = list(self._inflight_auto_cancels.get((sid, clean_set)) or [])
+            for ev in evs:
+                ev.set()
+            return bool(evs)
 
     def _schedule_armed_clip_fallback(
         self,
@@ -29850,11 +29901,18 @@ def create_app(service: ArmoryCamService) -> Flask:
     @app.get("/api/voice/events")
     def api_voice_events() -> Response:
         wake_arg = request.args.get("wake")
-        if wake_arg is not None and str(wake_arg).strip():
-            service.voice.set_context(wake_word=str(wake_arg).strip())
+        clean_wake = str(wake_arg).strip() if wake_arg is not None else ""
+        if clean_wake:
+            with service.voice.lock:
+                should_set_global = service.voice.sse_clients == 0
+            if should_set_global:
+                service.voice.set_context(wake_word=clean_wake)
         after_raw = request.args.get("afterId")
         after_id = int(after_raw) if after_raw and after_raw.isdigit() else None
-        resp = Response(service.voice.subscribe_sse(after_id=after_id), mimetype="text/event-stream")
+        resp = Response(
+            service.voice.subscribe_sse(after_id=after_id, client_wake=clean_wake or None),
+            mimetype="text/event-stream",
+        )
         resp.headers["Cache-Control"] = "no-cache"
         resp.headers["X-Accel-Buffering"] = "no"
         return resp
@@ -31735,8 +31793,15 @@ def create_app(service: ArmoryCamService) -> Flask:
 
     @app.post("/api/clip/cancel")
     def api_clip_cancel() -> Response:
-        cleared = service.clear_server_armed_clip()
-        return jsonify({"ok": True, "cleared": bool(cleared)})
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            body = {}
+        session_id = str(body.get("sessionId") or "").strip()
+        set_id = str(body.get("setId") or "").strip()
+        clear_armed = bool(body.get("clearArmed", not (session_id and set_id)))
+        cleared = service.clear_server_armed_clip() if clear_armed else None
+        auto_cancelled = service.cancel_auto_clip(session_id, set_id) if (session_id and set_id) else False
+        return jsonify({"ok": True, "cleared": bool(cleared), "autoCancelled": bool(auto_cancelled)})
 
     @app.post("/api/clip/audio")
     def api_clip_audio() -> Response:

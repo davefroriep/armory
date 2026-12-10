@@ -91,6 +91,7 @@ export interface NativeVoiceEvent {
   isFinal: boolean;
   source: 'mic' | 'lan' | 'room';
   state: string;
+  wakeWord?: string;
   error?: string;
 }
 

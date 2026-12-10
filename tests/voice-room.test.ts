@@ -980,4 +980,33 @@ describe('VoiceController room source relay', () => {
     expect(Math.round((logSess.exs[0].sets[2].w ?? 0) / KG_PER_LB)).toBe(130);
     expect(logSess.exs[0].sets[2].r).toBe(12);
   });
+
+  it('honors incoming SSE wakeWord when phone voiceWakeWord and roomWakeWord differ (e.g. hey pixel vs armory)', async () => {
+    const sess = makeBenchSession('sess_wake_mismatch');
+    mockState.activeSess = sess;
+    updateSettings({ voiceWakeWord: 'hey pixel', voiceRoomWakeWord: 'hey jarvis' });
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ ok: true, spoke: true }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      voice.receiveRoomSseFrame(JSON.stringify({
+        type: 'transcript',
+        id: 9101,
+        tsMs: Date.now(),
+        transcript: 'Armory, done',
+        candidates: ['Armory, done'],
+        wakeWord: 'armory',
+      }));
+      await new Promise((r) => setTimeout(r, 15));
+
+      expect(sess.exs[0].sets[0].done).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+      expect(url).toContain('/api/voice/ack');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

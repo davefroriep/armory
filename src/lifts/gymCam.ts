@@ -853,11 +853,23 @@ class GymCamController {
    */
   detachSetClipsForUndo(s: LiftSession, se: SessionEx, set: LiftSet): VideoMeta[] {
     this.bumpClipEpoch(set.id);
-    let hadChange = this.savingSets.delete(set.id);
-    if (this.armed?.setId === set.id) {
+    const wasSaving = this.savingSets.delete(set.id);
+    const wasArmed = this.armed?.setId === set.id;
+    let hadChange = wasSaving;
+    if (wasArmed) {
       this.armed = null;
-      void this.postJson('/api/clip/cancel', {}, 3000);
       hadChange = true;
+    }
+    if (wasArmed || wasSaving) {
+      void this.postJson(
+        '/api/clip/cancel',
+        {
+          sessionId: s.camSessionId ?? s.id,
+          setId: set.id,
+          ...(wasArmed ? { clearArmed: true } : {}),
+        },
+        3000,
+      );
     }
 
     const liveSession = lifts.sessions.get(s.id) ?? s;

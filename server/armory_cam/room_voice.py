@@ -428,6 +428,27 @@ def strip_wake_word(text: str, wake_word: str = "armory") -> str:
     return cur.strip()
 
 
+def _localize_sse_event(ev: dict[str, Any], target_wake: str | None) -> dict[str, Any]:
+    """Re-prefix a transcript SSE event for an individual subscriber's wake word."""
+    sub_wake = re.sub(r"\s+", " ", str(target_wake or "")).strip().lower()
+    if not sub_wake or ev.get("type") != "transcript":
+        return ev
+    src_wake = re.sub(r"\s+", " ", str(ev.get("wakeWord") or "")).strip().lower()
+    if src_wake == sub_wake:
+        return ev
+    raw_txt = str(ev.get("transcript") or "").strip()
+    if not raw_txt:
+        return ev
+    tail = strip_wake_word(raw_txt, src_wake or "armory") if src_wake else ""
+    disp = format_wake_display(sub_wake)
+    localized_txt = f"{disp}, {tail}" if tail else disp
+    out = dict(ev)
+    out["transcript"] = localized_txt
+    out["candidates"] = [localized_txt]
+    out["wakeWord"] = sub_wake
+    return out
+
+
 def matches_wake_word(text: str, wake_word: str = "armory") -> bool:
     """Return True if `text` contains the configured wake word (or common ASR variants)."""
     norm = normalize_wake_text(text)
@@ -5266,12 +5287,18 @@ class RoomVoiceService:
         )
         return {"ok": True, "spoke": spoke, "chime": bool(chime_played), "keptDuckForRetry": bool(keep_ducked_for_retry)}
 
-    def subscribe_sse(self, after_id: int | None = None, max_replay_age_ms: int = 12_000):
+    def subscribe_sse(
+        self,
+        after_id: int | None = None,
+        max_replay_age_ms: int = 12_000,
+        client_wake: str | None = None,
+    ):
         """Generator yielding SSE `data:` frames (`status` + `transcript`) and keepalive pings.
 
         Never replays buffered transcripts older than `max_replay_age_ms` (default 12s) on reconnect
         so unlocking a sleeping phone minutes later never fires a stale 'record this' or set log.
         """
+        sub_wake = re.sub(r"\s+", " ", str(client_wake or "")).strip().lower()
         with self.lock:
             self.sse_clients += 1
             self.last_client_seen_mono = time.monotonic()
@@ -5302,7 +5329,8 @@ class RoomVoiceService:
                         last_ev_id = ev_id
                         if ev.get("type") == "remote_cmd":
                             continue
-                        fresh_replay.append(json.dumps(ev, separators=(",", ":")))
+                        frame_ev = _localize_sse_event(ev, sub_wake) if sub_wake else ev
+                        fresh_replay.append(json.dumps(frame_ev, separators=(",", ":")))
             for frame in fresh_replay:
                 yield f"data: {frame}\n\n".encode("utf-8")
             prev_listening = self.listening
@@ -5324,7 +5352,8 @@ class RoomVoiceService:
                         for ev in list(self._events):
                             if int(ev["id"]) > last_ev_id:
                                 last_ev_id = int(ev["id"])
-                                to_send.append(json.dumps(ev, separators=(",", ":")))
+                                frame_ev = _localize_sse_event(ev, sub_wake) if sub_wake else ev
+                                to_send.append(json.dumps(frame_ev, separators=(",", ":")))
                         cur_listening = self.listening
                         cur_ready = self._asr_transcribe_fn is not None or self._model is not None
                         cur_commit_mode = self.cfg.set_commit_mode

@@ -943,6 +943,7 @@ class VoiceController {
           isFinal: true,
           source: 'room',
           state: 'room',
+          ...(typeof d.wakeWord === 'string' && d.wakeWord.trim() ? { wakeWord: d.wakeWord.trim() } : {}),
         });
       }
     } catch {
@@ -1196,14 +1197,16 @@ class VoiceController {
     const s = getSettings();
     const roomWake = (this.roomWakeWord || s.voiceRoomWakeWord || '').trim().toLowerCase();
     let wakeWord = s.voiceWakeWord;
-    if (
-      ev.source === 'room' &&
-      roomWake &&
-      roomWake !== wakeWord.trim().toLowerCase() &&
-      !pool.some((c) => hasWakeWord(c, wakeWord)) &&
-      pool.some((c) => hasWakeWord(c, roomWake))
-    ) {
-      wakeWord = roomWake;
+    if (ev.source === 'room') {
+      const cands = [s.voiceWakeWord, ev.wakeWord, roomWake, 'hey jarvis', 'armory']
+        .map((w) => (w ?? '').trim().toLowerCase())
+        .filter((w, idx, arr) => !!w && arr.indexOf(w) === idx);
+      const hitWake = cands.find((cand) => pool.some((c) => hasWakeWord(c, cand)));
+      if (hitWake) {
+        wakeWord = hitWake;
+      } else if (ev.wakeWord?.trim()) {
+        wakeWord = ev.wakeWord.trim();
+      }
     }
     if (!ev.isFinal && ev.source !== 'lan' && ev.source !== 'room') {
       this.lastHeard = pool[0];

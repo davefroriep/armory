@@ -15581,6 +15581,100 @@ class TestTonightFixesRegression(unittest.TestCase):
                 svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_sse_per_subscriber_wake_word_isolation(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="ac_sse_wake_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False)
+            svc.voice.update_config({"wakeWord": "hey jarvis", "wakeEngine": "openwakeword"})
+            svc.voice.set_context(active=True, wake_word="hey pixel", readback=False)
+
+            pixel_stream = svc.voice.subscribe_sse(client_wake="hey pixel")
+            _init_frame = json.loads(next(pixel_stream).decode("utf-8").split("data: ", 1)[1])
+            self.assertEqual(svc.voice.sse_clients, 1)
+
+            # A second client or context update setting wakeWord="armory" must NOT hijack the Pixel stream
+            svc.voice.set_context(active=True, wake_word="armory")
+            self.assertEqual(svc.voice._client_wake_word, "armory")
+
+            armory_stream = svc.voice.subscribe_sse(client_wake="armory")
+            _init_armory = next(armory_stream)
+            with svc.voice.lock:
+                self.assertEqual(svc.voice.sse_clients, 2)
+
+            # Emit while global _client_wake_word is "armory": Pixel stream still gets "Hey Pixel, done"!
+            svc.voice._emit_transcript("Hey Jarvis, done", latency_ms=40, from_oww=True, source="armoryclicker")
+
+            pixel_ev = json.loads(next(pixel_stream).decode("utf-8").split("data: ", 1)[1])
+            armory_ev = json.loads(next(armory_stream).decode("utf-8").split("data: ", 1)[1])
+            self.assertEqual(pixel_ev["type"], "transcript")
+            self.assertEqual(pixel_ev["transcript"], "Hey Pixel, done")
+            self.assertEqual(pixel_ev["wakeWord"], "hey pixel")
+            self.assertEqual(armory_ev["transcript"], "Armory, done")
+            self.assertEqual(armory_ev["wakeWord"], "armory")
+
+            pixel_stream.close()
+            armory_stream.close()
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_cancel_auto_clip_aborts_inflight_scan_without_missed_alert(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="ac_cancel_auto_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False)
+            app = ac.create_app(svc)
+            client = app.test_client()
+            now_ms = int(time.time() * 1000)
+            started_ev = threading.Event()
+            release_ev = threading.Event()
+
+            def slow_detect(*args: Any, **kwargs: Any) -> tuple[int, int] | None:
+                started_ev.set()
+                release_ev.wait(timeout=3.0)
+                return None
+
+            svc._detect_window_for_method = slow_detect  # type: ignore[method-assign]
+            svc._encode_smart_scan_clip = lambda *a, **kw: False  # type: ignore[method-assign]
+
+            res_holder: dict[str, Any] = {}
+
+            def run_auto() -> None:
+                res_holder["res"] = svc.auto_clip_recent(
+                    session_id="sess_cancel",
+                    ex_name="Chest Fly Machine",
+                    set_at_ms=now_ms,
+                    set_id="fly_set_1",
+                    cameras=["Fly Machine Cam"],
+                    equip="machine",
+                    track_policy={"primary": "marker_machine", "fallback": "pose_v2"},
+                )
+
+            t = threading.Thread(target=run_auto, daemon=True)
+            t.start()
+            self.assertTrue(started_ev.wait(timeout=2.0))
+
+            cancel_resp = client.post(
+                "/api/clip/cancel",
+                json={"sessionId": "sess_cancel", "setId": "fly_set_1"},
+            )
+            self.assertEqual(cancel_resp.status_code, 200)
+            cancel_data = cancel_resp.get_json()
+            self.assertTrue(cancel_data["ok"])
+            self.assertTrue(cancel_data["autoCancelled"])
+
+            release_ev.set()
+            t.join(timeout=3.0)
+            self.assertFalse(t.is_alive())
+            self.assertEqual(res_holder.get("res"), {"ok": True, "skipped": True, "reason": "cancelled"})
+            self.assertFalse((tmp / "audits" / "missed_autoclips.jsonl").exists())
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

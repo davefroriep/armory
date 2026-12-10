@@ -1210,4 +1210,62 @@ describe('tape linking & scrubbing helpers', () => {
     expect(res.candidates[0].note).toBe('Bar · ~10 reps');
     expect(res.bestIdx).toBe(0);
   });
+
+  it('cancels in-flight auto-clip scan on server when unchecking a saving set', async () => {
+    updateSettings({ gymCamEnabled: true, gymCamAutoClipUnarmed: true, gymCamUrl: 'http://192.168.1.152:8766' });
+    gymCam.online = true;
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    let resolveAuto!: (val: unknown) => void;
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      calls.push({ url, body });
+      if (url.endsWith('/api/clip/auto-recent')) {
+        return await new Promise((resolve) => {
+          resolveAuto = resolve;
+        });
+      }
+      return { ok: true, json: async () => ({ ok: true }) };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const se = {
+        uid: 'u_fly',
+        exId: 'chest-fly-machine',
+        sets: [{ id: 'set_fly_1', w: 45, r: 15, done: true, at: Date.now(), kind: 'n' as const }],
+      };
+      const sess = {
+        id: 'sess_undo_inflight',
+        camSessionId: 'cam_undo_1',
+        name: 'Upper 2',
+        routineId: null,
+        eventId: null,
+        startMs: Date.now() - 60_000,
+        endMs: null,
+        status: 'active' as const,
+        bwKg: 88.5,
+        rpe: null,
+        exs: [se],
+      };
+      const pending = gymCam.autoClipRecent(sess, se, se.sets[0], ['Fly Machine Cam']);
+      await new Promise((r) => setTimeout(r, 10));
+      expect(gymCam.isSaving('set_fly_1')).toBe(true);
+
+      gymCam.detachSetClipsForUndo(sess, se, se.sets[0]);
+      await new Promise((r) => setTimeout(r, 10));
+
+      const cancelCall = calls.find((c) => c.url.endsWith('/api/clip/cancel'));
+      expect(cancelCall).toBeTruthy();
+      expect(cancelCall?.body).toEqual({
+        sessionId: 'cam_undo_1',
+        setId: 'set_fly_1',
+      });
+      expect(gymCam.isSaving('set_fly_1')).toBe(false);
+
+      resolveAuto?.({ ok: true, json: async () => ({ ok: true, skipped: true, reason: 'cancelled' }) });
+      const res = await pending;
+      expect(res).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
