@@ -1009,12 +1009,16 @@ def parse_display_voice_command(
         if m_vol_set:
             val = _parse_spoken_number(m_vol_set.group("num"))
             if val is not None and 0.0 <= val <= 80.0:
-                clamped = min(float(val), 78.0)
+                clamped = min(float(val), 80.0)
                 vol_str = _fmt_vol_num(clamped)
                 return {"target": "avr", "targets": ["avr"], "action": f"vol_set:{vol_str}", "speech": f"Volume {vol_str}"}
 
-    if re.search(r"\b(?:(?:denon|avr|receiver)\s+)?(?:movie\s+mode|dolby\s+movie|dolby\s+5\.?1|dolby\s+digital|cinema\s+mode)\b", cmd):
+    if re.search(r"\b(?:(?:denon|avr|receiver)\s+)?(?:treadmill|running|ruck(?:ing)?)\s+mode\b", cmd):
+        return {"target": "avr", "targets": ["avr"], "action": "treadmill_mode", "speech": "Treadmill mode"}
+    if re.search(r"\b(?:(?:denon|avr|receiver)\s+)?(?:movie\s+mode|tv\s+mode|dolby\s+movie|dolby\s+5\.?1|dolby\s+digital|cinema\s+mode)\b", cmd):
         return {"target": "avr", "targets": ["avr"], "action": "movie_mode", "speech": "Movie mode"}
+    if re.search(r"\b(?:(?:denon|avr|receiver)\s+)?(?:music\s+(?:5\s*ch(?:annel)?\s+)?mode|5\s*ch(?:annel)?\s+(?:music|stereo)|5ch\s+(?:music|stereo))\b", cmd):
+        return {"target": "avr", "targets": ["avr"], "action": "music_mode", "speech": "Music mode"}
     if re.search(r"\b(?:(?:denon|avr|receiver)\s+)?dolby\s+music\b", cmd):
         return {"target": "avr", "targets": ["avr"], "action": "dolby_music", "speech": "Dolby music"}
     if re.search(r"\b(?:multi\s*channel(?:\s+stereo)?|multi\s*ch(?:\s+stereo)?|all\s*channel(?:\s+stereo)?|all\s*speakers(?:\s+stereo)?)\b", cmd):
@@ -2627,16 +2631,29 @@ class GymDisplayController:
                 else f"Denon AVR mch_stereo failed: {r1.get('error', 'unreachable')}"
             )
             return {**r1, "target": "avr", "action": "mch_stereo", "message": msg}
+        if action == "treadmill_mode":
+            r1 = self.denon.apply_audio_preset("treadmill")
+            return {
+                **r1,
+                "target": "avr",
+                "action": "treadmill_mode",
+                "message": r1.get("message") or ("Denon Treadmill mode" if r1.get("ok") else f"Denon treadmill_mode failed: {r1.get('error', 'unreachable')}"),
+            }
+        if action == "music_mode":
+            r1 = self.denon.apply_audio_preset("music_5ch")
+            return {
+                **r1,
+                "target": "avr",
+                "action": "music_mode",
+                "message": r1.get("message") or ("Denon Music 5ch" if r1.get("ok") else f"Denon music_mode failed: {r1.get('error', 'unreachable')}"),
+            }
         if action == "movie_mode":
-            r1 = self.denon.send_command("MSDOLBY DIGITAL")
-            if r1.get("ok"):
-                self._sleep(0.15)
-                self.denon.send_command("PSMODE:CINEMA")
+            r1 = self.denon.apply_audio_preset("tv_movie")
             return {
                 **r1,
                 "target": "avr",
                 "action": "movie_mode",
-                "message": "Denon Movie mode (Dolby Cinema)" if r1.get("ok") else f"Denon movie_mode failed: {r1.get('error', 'unreachable')}",
+                "message": r1.get("message") or ("Denon TV / Movie mode" if r1.get("ok") else f"Denon movie_mode failed: {r1.get('error', 'unreachable')}"),
             }
         if action == "dolby_music":
             r1 = self.denon.send_command("MSDOLBY DIGITAL")

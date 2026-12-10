@@ -9432,14 +9432,14 @@ class ArmoryCamTests(unittest.TestCase):
             pg = client.get("/denon")
             self.assertEqual(pg.status_code, 200)
             html = pg.get_data(as_text=True)
-            for needle in ("Movie (Dolby 5.1)", "Night Mode", "D.COMP", "Center", "Cinema EQ"):
+            for needle in ("Music 5ch", "TV / Movie", "Treadmill", "Night", "D.COMP", "Center", "Cinema EQ", 'id="pwrBtn"', 'id="volMaxLbl"', ">80<"):
                 self.assertIn(needle, html)
             self.assertIn('<span id="volAbs">--</span><span id="volDb" class="vol-sub">', html)
             self.assertNotIn('type="range"', html)
             self.assertNotIn("type=range", html)
             self.assertIn("touch-action:pan-y", html.replace(" ", ""))
 
-            # 2. GET /api/audio/denon/live parses Telnet + signal metadata accurately
+            # 2. GET /api/audio/denon/live parses Telnet + MVMAX + signal metadata accurately
             lv = client.get("/api/audio/denon/live")
             self.assertEqual(lv.status_code, 200)
             st = lv.get_json()
@@ -9447,6 +9447,9 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertEqual(st["power"], "ON")
             self.assertEqual(st["input"], "MPLAY")
             self.assertAlmostEqual(st["volumeDb"], -24.5, places=1)
+            self.assertAlmostEqual(st["volumeMaxAbs"], 80.0, places=1)
+            self.assertAlmostEqual(st["volumeMaxDb"], 0.0, places=1)
+            self.assertEqual(st["activePreset"], "night")
             self.assertEqual(st["psMode"], "CINEMA")
             self.assertEqual(st["dco"], "HIGH")
             self.assertEqual(st["cinemaEq"], "ON")
@@ -9471,6 +9474,170 @@ class ArmoryCamTests(unittest.TestCase):
             bad_cmd = client.post("/api/audio/denon/cmd", json={"commands": ["SYRESET", "MV9999"]})
             self.assertEqual(bad_cmd.status_code, 400)
             self.assertFalse(bad_cmd.get_json()["ok"])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_denon_presets_mvmax_blast_guard_and_room_api(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="armory_room_api_"))
+        try:
+            avr_state: dict[str, Any] = {
+                "power": "ON",
+                "input": "MPLAY",
+                "mv": "MV76",
+                "mvmax": "MVMAX 80",
+                "muted": False,
+                "surround": "MSDOLBY DIGITAL",
+                "psMode": "CINEMA",
+                "dco": "MID",
+                "drc": "MID",
+                "cinemaEq": "OFF",
+                "toneCtrl": "ON",
+                "bass": "PSBAS 48",
+                "treble": "PSTRE 54",
+                "cv": {"CVFL": "50", "CVFR": "50", "CVC": "54", "CVSL": "50", "CVSR": "50"},
+            }
+            sent_batches: list[list[str]] = []
+
+            def _fake_telnet(host: str, cmds: list[str], is_query: bool) -> dict[str, Any]:
+                if is_query:
+                    cv_str = " | ".join(f"{k} {v}" for k, v in avr_state["cv"].items())
+                    return {
+                        "ok": True,
+                        "host": host,
+                        "responses": {
+                            "PW?": f"PW{avr_state['power']}",
+                            "SI?": f"SI{avr_state['input']}",
+                            "MV?": f"{avr_state['mv']} | {avr_state['mvmax']}",
+                            "MU?": "MUON" if avr_state["muted"] else "MUOFF",
+                            "MS?": f"{avr_state['surround']} | PSDCO {avr_state['dco']} | PSDRC {avr_state['drc']} | {avr_state['bass']} | {avr_state['treble']} | PSTONE CTRL {avr_state['toneCtrl']}",
+                            "PSMODE: ?": f"PSMODE:{avr_state['psMode']}",
+                            "PSCINEMA EQ. ?": f"PSCINEMA EQ.{avr_state['cinemaEq']}",
+                            "CV?": cv_str,
+                        },
+                    }
+                sent_batches.append(list(cmds))
+                for c in cmds:
+                    if c.startswith("MV") and c[2:].isdigit():
+                        avr_state["mv"] = c
+                    elif c in ("PWON", "PWSTANDBY"):
+                        avr_state["power"] = "ON" if c == "PWON" else "STANDBY"
+                    elif c in ("MUON", "MUOFF"):
+                        avr_state["muted"] = (c == "MUON")
+                    elif c.startswith("MS"):
+                        avr_state["surround"] = c
+                    elif c.startswith("PSMODE:"):
+                        avr_state["psMode"] = c.split(":", 1)[1]
+                    elif c.startswith("PSDCO "):
+                        avr_state["dco"] = c.split(None, 1)[1]
+                    elif c.startswith("PSDRC "):
+                        avr_state["drc"] = c.split(None, 1)[1]
+                    elif c.startswith("PSBAS "):
+                        avr_state["bass"] = c
+                    elif c.startswith("PSTRE "):
+                        avr_state["treble"] = c
+                    elif c.startswith("CV") and " " in c:
+                        ch, val = c.split(None, 1)
+                        avr_state["cv"][ch] = val
+                return {"ok": True, "host": host, "responses": {}}
+
+            # Verify half-dB MVMAX parsing (`MVMAX 785` -> 78.5)
+            p_half = ha._parse_denon_live_remote_responses({"MV?": "MV62 | MVMAX 785"})
+            self.assertAlmostEqual(p_half["volumeMaxAbs"], 78.5, places=1)
+            self.assertAlmostEqual(p_half["volumeMaxDb"], -1.5, places=1)
+
+            mb_state: dict[str, Any] = {
+                "lightsOn": False,
+                "fanOn": False,
+                "fanLevel": "Low",
+                "triggerCalls": [],
+                "displayCalls": [],
+            }
+
+            svc = ac.ArmoryCamService(root_dir=tmp)
+            svc.house_audio.denon._telnet_exec = _fake_telnet
+            svc.house_audio.denon._http_get = lambda _u, _t=2.0: (200, b"<html>AUDIO Signal Dolby Digital + Format 3/2/.1 VIDEO</html>")
+            svc.house_audio_cfg = svc.house_audio.update_config({"denonEnabled": True, "denonHost": "192.168.1.15"})
+            svc.displays.last_denon_monitor_out = "2"
+
+            def _fake_mb_fetch(_url: str, _to: float) -> dict[str, Any]:
+                return {
+                    "directPeers": [{"id": "armory_lights", "onOff": mb_state["lightsOn"], "productName": "Smart Wi-Fi Switch"}],
+                    "devices": [
+                        {
+                            "id": "armory_floor_fan",
+                            "name": "Floor Fan",
+                            "group": "Armory",
+                            "levels": ["Off", "Low", "Med", "High"],
+                            "state": {"on": mb_state["fanOn"], "level": mb_state["fanLevel"]},
+                        }
+                    ],
+                }
+
+            def _fake_mb_trigger(url: str, payload: dict[str, Any]) -> bool:
+                mb_state["triggerCalls"].append((url, payload))
+                if "armory-lights" in url:
+                    mb_state["lightsOn"] = bool(payload.get("on"))
+                elif payload.get("id") == "armory_floor_fan" and "level" in payload:
+                    mb_state["fanLevel"] = str(payload["level"])
+                    mb_state["fanOn"] = mb_state["fanLevel"] != "Off"
+                return True
+
+            svc._matter_fetch_fn = _fake_mb_fetch
+            svc._matter_trigger_fn = _fake_mb_trigger
+            svc.displays.execute = lambda target, action: (mb_state["displayCalls"].append((target, action)), {"ok": True, "target": target, "action": action, "monitorOut": "AUTO" if action == "monitor_auto" else "1"})[1]
+
+            app = ac.create_app(svc)
+            client = app.test_client()
+
+            # 1. Initial Room state detects treadmill preset, lights, and dynamic fan
+            r0 = client.get("/api/room/state")
+            self.assertEqual(r0.status_code, 200)
+            st0 = r0.get_json()
+            self.assertTrue(st0["ok"])
+            self.assertEqual(st0["audio"]["activePreset"], "treadmill")
+            self.assertEqual(st0["audio"]["volumeMaxAbs"], 80.0)
+            self.assertFalse(st0["lights"][0]["on"])
+            self.assertEqual(st0["fans"][0]["id"], "armory_floor_fan")
+            self.assertEqual(st0["fans"][0]["levels"], ["Off", "Low", "Med", "High"])
+
+            # 2. Blast-guard: switching Treadmill (Vol 76) -> Music 5ch prepends MV65 BEFORE MSMCH STEREO
+            r_music = client.post("/api/audio/denon/preset", json={"preset": "music_5ch"})
+            self.assertEqual(r_music.status_code, 200)
+            j_music = r_music.get_json()
+            self.assertTrue(j_music["ok"])
+            self.assertTrue(j_music["blastGuarded"])
+            self.assertEqual(j_music["previousVolumeAbs"], 76.0)
+            self.assertEqual(j_music["guardedVolumeAbs"], 65.0)
+            self.assertEqual(j_music["state"]["activePreset"], "music_5ch")
+            last_batch = sent_batches[-1]
+            self.assertLess(last_batch.index("MV65"), last_batch.index("MSMCH STEREO"))
+
+            # 3. Switching back to Treadmill at Vol 60 -> Music 5ch does NOT trigger blast-guard
+            client.post("/api/room/action", json={"domain": "audio", "action": "volume_set", "value": 60})
+            client.post("/api/audio/denon/preset", json={"preset": "treadmill"})
+            r_no_bg = client.post("/api/audio/denon/preset", json={"preset": "music_5ch"})
+            self.assertFalse(r_no_bg.get_json()["blastGuarded"])
+
+            # 4. TV/Movie and Night presets via /api/room/action
+            r_tv = client.post("/api/room/action", json={"domain": "audio", "action": "preset", "preset": "tv_movie"})
+            self.assertEqual(r_tv.status_code, 200)
+            self.assertEqual(r_tv.get_json()["room"]["audio"]["activePreset"], "tv_movie")
+            r_night = client.post("/api/room/action", json={"domain": "audio", "action": "preset", "preset": "night"})
+            self.assertEqual(r_night.status_code, 200)
+            self.assertEqual(r_night.get_json()["room"]["audio"]["activePreset"], "night")
+
+            # 5. Lights, Displays, and dynamic Fan actions via /api/room/action
+            r_light = client.post("/api/room/action", json={"domain": "lights", "action": "on"})
+            self.assertEqual(r_light.status_code, 200)
+            self.assertTrue(r_light.get_json()["room"]["lights"][0]["on"])
+
+            r_disp = client.post("/api/room/action", json={"domain": "displays", "action": "monitor_auto"})
+            self.assertEqual(r_disp.status_code, 200)
+            self.assertEqual(mb_state["displayCalls"][-1], ("avr", "monitor_auto"))
+
+            r_fan = client.post("/api/room/action", json={"domain": "fans", "action": "level", "id": "armory_floor_fan", "level": "High"})
+            self.assertEqual(r_fan.status_code, 200)
+            self.assertEqual(r_fan.get_json()["room"]["fans"][0]["level"], "High")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -13286,10 +13453,15 @@ class ArmoryCamTests(unittest.TestCase):
         self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, set volume to 50", wake_word="hey jarvis")["action"], "vol_set:50")
         self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, set denon to fifty five", wake_word="hey jarvis")["action"], "vol_set:55")
         self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, put volume at 62.5", wake_word="hey jarvis")["action"], "vol_set:62.5")
-        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, set volume to 80", wake_word="hey jarvis")["action"], "vol_set:78")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, set volume to 80", wake_word="hey jarvis")["action"], "vol_set:80")
         self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, mute", wake_word="hey jarvis")["action"], "mute")
         self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, unmute denon", wake_word="hey jarvis")["action"], "unmute")
         self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, movie mode", wake_word="hey jarvis")["action"], "movie_mode")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, tv mode", wake_word="hey jarvis")["action"], "movie_mode")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, treadmill mode", wake_word="hey jarvis")["action"], "treadmill_mode")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, running mode", wake_word="hey jarvis")["action"], "treadmill_mode")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, music mode", wake_word="hey jarvis")["action"], "music_mode")
+        self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, 5 channel stereo", wake_word="hey jarvis")["action"], "music_mode")
         self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, dolby music", wake_word="hey jarvis")["action"], "dolby_music")
         self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, multi channel stereo", wake_word="hey jarvis")["action"], "mch_stereo")
         self.assertEqual(dc.parse_display_voice_command("Hey Jarvis, stereo mode", wake_word="hey jarvis")["action"], "stereo")
@@ -13378,8 +13550,8 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertIn("MV63", denon_state["cmds"])
 
             r_clamp = denon.set_volume_abs(90.0)
-            self.assertEqual(r_clamp["volumeAbs"], 78.0)
-            self.assertEqual(denon_state["mv_db"], -2.0)
+            self.assertEqual(r_clamp["volumeAbs"], 80.0)
+            self.assertEqual(denon_state["mv_db"], 0.0)
 
             # Wake-ducked adjust computes off pre-duck _saved_db (-20.0 -> abs 60) and restores to new target (abs 65)
             denon_state["mv_db"] = -20.0

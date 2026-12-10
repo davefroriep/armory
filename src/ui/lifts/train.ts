@@ -78,7 +78,7 @@ export function trainScreen(root: HTMLElement, query: URLSearchParams): () => vo
         : `<div class="empty">No templates yet — add one or finish a custom workout and save it as a day.</div>`;
 
       root.innerHTML = `<header class="bar"><a class="icon-btn" href="#/" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></a><h1>Strength</h1>
-          <div class="chips"><button class="chip" data-chip="hr"></button><a class="icon-btn" href="#/strength/settings" aria-label="Lift settings">${LI.gear}</a></div></header>
+          <div class="chips"><button class="chip chip-room" type="button" data-room-chip hidden aria-label="Room controls">Room</button><button class="chip" data-chip="hr"></button><a class="icon-btn" href="#/strength/settings" aria-label="Lift settings">${LI.gear}</a></div></header>
         <main class="page has-tabs">
           ${plannedHtml}
           <button class="custom-wk" type="button" data-act="custom">

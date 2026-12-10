@@ -14,6 +14,7 @@ import base64
 import bisect
 from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
+import copy
 import csv
 import ctypes
 from dataclasses import dataclass, field, replace
@@ -89,9 +90,9 @@ except ImportError:
     import pose_calibration as pc
 
 try:
-    from .house_audio import HouseAudioConfig, HouseAudioManager, encode_mono_pcm_to_wav, validate_sfx_filename
+    from .house_audio import HouseAudioConfig, HouseAudioManager, encode_mono_pcm_to_wav, validate_sfx_filename, vol_abs_to_denon_mv
 except ImportError:
-    from house_audio import HouseAudioConfig, HouseAudioManager, encode_mono_pcm_to_wav, validate_sfx_filename
+    from house_audio import HouseAudioConfig, HouseAudioManager, encode_mono_pcm_to_wav, validate_sfx_filename, vol_abs_to_denon_mv
 
 try:
     from .clip_audit_ui import CLIP_AUDIT_HTML
@@ -4461,6 +4462,11 @@ class ArmoryCamService:
         self._tailscale_status_fn = tailscale_status_fn or _fetch_tailscale_status_json
         self._ts_peer_cache: dict[str, tuple[float, bool, str]] = {}
         self._ts_cache_lock = threading.Lock()
+        self._matter_bridge_cache: dict[str, Any] | None = None
+        self._matter_bridge_mono: float = 0.0
+        self._matter_bridge_lock = threading.Lock()
+        self._matter_fetch_fn: Callable[[str, float], dict[str, Any]] | None = None
+        self._matter_trigger_fn: Callable[[str, dict[str, Any]], bool] | None = None
         self._voice_autostart = (root_dir is None) if voice_autostart is None else bool(voice_autostart)
         self.house_audio_cfg = HouseAudioConfig()
         self.house_audio = HouseAudioManager(
@@ -13785,6 +13791,299 @@ class ArmoryCamService:
         with self.lock:
             cfg = WallboardConfig.from_dict(self.wallboard_cfg.to_dict())
         return self.adb.schedule_sleep(cfg, delay_sec=0.0, reason="display_off")
+
+    def _fetch_matter_bridge_status(self, *, force: bool = False) -> dict[str, Any] | None:
+        """Fetch Matter Bridge (:8787/api/status) with a short 2s cache for live Armory Lights/Fan states."""
+        with self._matter_bridge_lock:
+            now_m = time.monotonic()
+            if not force and self._matter_bridge_cache is not None and (now_m - self._matter_bridge_mono) < 2.0:
+                return copy.deepcopy(self._matter_bridge_cache)
+        if self._matter_fetch_fn is None and not self._voice_autostart:
+            return None
+        url = "http://127.0.0.1:8787/api/status"
+        try:
+            if self._matter_fetch_fn is not None:
+                data = self._matter_fetch_fn(url, 0.6)
+            else:
+                req = urllib.request.Request(url, method="GET")
+                with urllib.request.urlopen(req, timeout=0.6) as resp:
+                    data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if isinstance(data, dict):
+                with self._matter_bridge_lock:
+                    self._matter_bridge_cache = copy.deepcopy(data)
+                    self._matter_bridge_mono = time.monotonic()
+                return data
+        except Exception:
+            pass
+        return None
+
+    def _enrich_denon_monitor_out(self, st: dict[str, Any]) -> dict[str, Any]:
+        if isinstance(st, dict) and st.get("ok") and not st.get("monitorOut"):
+            mon = str(getattr(self.displays, "last_denon_monitor_out", "") or "").strip().upper()
+            st["monitorOut"] = mon or (
+                "AUTO" if bool((self.displays.last_spin_info or {}).get("powerMode") == "PowerOn") else "1"
+            )
+        return st
+
+    def get_room_state(self, *, force: bool = False) -> dict[str, Any]:
+        """Return unified Armory Room state (Denon audio, Matter Bridge lights/fans, displays/wallboard)."""
+        audio = self._enrich_denon_monitor_out(self.house_audio.denon.get_live_remote_state(force=force))
+        mb = self._fetch_matter_bridge_status(force=force)
+
+        lights_on: bool | None = None
+        lights_available = bool(self.shows.fx_hooks.resolve_lights_urls(True, "all"))
+        fans: list[dict[str, Any]] = []
+        seen_fan_ids: set[str] = set()
+
+        if isinstance(mb, dict):
+            peers = mb.get("directPeers") if isinstance(mb.get("directPeers"), list) else []
+            devices = mb.get("devices") if isinstance(mb.get("devices"), list) else []
+            for peer in peers:
+                if not isinstance(peer, dict):
+                    continue
+                pid = str(peer.get("id") or peer.get("peerId") or "").strip()
+                pname = str(peer.get("productName") or pid).strip()
+                if pid == "armory_lights":
+                    lights_available = True
+                    if peer.get("onOff") is not None:
+                        lights_on = bool(peer.get("onOff"))
+                elif "fan" in pid.lower() or "fan" in pname.lower():
+                    if pid and pid not in seen_fan_ids:
+                        seen_fan_ids.add(pid)
+                        fans.append({
+                            "id": pid,
+                            "label": pname or pid,
+                            "type": "toggle",
+                            "on": bool(peer.get("onOff")) if peer.get("onOff") is not None else None,
+                            "available": True,
+                        })
+            for dev in devices:
+                if not isinstance(dev, dict):
+                    continue
+                did = str(dev.get("id") or "").strip()
+                dname = str(dev.get("name") or did).strip()
+                dgrp = str(dev.get("group") or "").strip().lower()
+                if (
+                    did
+                    and did not in seen_fan_ids
+                    and ("fan" in did.lower() or "fan" in dname.lower())
+                    and dgrp in ("armory", "gym", "basement", "")
+                ):
+                    seen_fan_ids.add(did)
+                    st_obj = dev.get("state") if isinstance(dev.get("state"), dict) else {}
+                    levels = dev.get("levels") if isinstance(dev.get("levels"), list) else None
+                    entry: dict[str, Any] = {
+                        "id": did,
+                        "label": dname,
+                        "type": "levels" if levels else "toggle",
+                        "on": bool(st_obj.get("on")) if st_obj.get("on") is not None else None,
+                        "available": True,
+                    }
+                    if levels:
+                        entry["levels"] = [str(x) for x in levels]
+                        entry["level"] = str(st_obj.get("level") or "")
+                    fans.append(entry)
+
+        d_cfg = self.displays.get_config()
+        hdmi_out = str(
+            audio.get("monitorOut")
+            or getattr(self.displays, "last_denon_monitor_out", "")
+            or "AUTO"
+        ).strip().upper()
+        with self.lock:
+            wb_cfg = WallboardConfig.from_dict(self.wallboard_cfg.to_dict())
+
+        return {
+            "ok": True,
+            "audio": audio,
+            "lights": [
+                {
+                    "id": "armory_lights",
+                    "label": "Gym Lights",
+                    "type": "toggle",
+                    "on": lights_on,
+                    "available": lights_available,
+                }
+            ],
+            "fans": fans,
+            "displays": {
+                "hdmiOut": hdmi_out,
+                "mainTv": {"label": "Main TV", "available": bool(d_cfg.primary.host)},
+                "spinTv": {
+                    "label": "Spin TV",
+                    "available": bool(d_cfg.spin.host),
+                    "power": str((self.displays.last_spin_info or {}).get("powerMode") or ""),
+                },
+                "wallboard": {
+                    "label": "Wallboard",
+                    "available": bool(wb_cfg.enabled and wb_cfg.fire_tv_host),
+                },
+            },
+            "fullRemotePath": "/denon",
+        }
+
+    def execute_room_action(self, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
+        """Dispatch a unified Room action (audio, lights, displays, or fans) and return updated room state."""
+        if not isinstance(body, dict):
+            return {"ok": False, "error": "Invalid payload"}, 400
+        domain = str(body.get("domain") or "").strip().lower()
+        action = str(body.get("action") or "").strip().lower()
+        if not domain or not action:
+            return {"ok": False, "error": "Provide domain and action"}, 400
+
+        res: dict[str, Any] = {"ok": False, "error": f"Unsupported action: {domain}:{action}"}
+        code = 400
+
+        if domain == "audio":
+            denon = self.house_audio.denon
+            if action == "preset":
+                res = denon.apply_audio_preset(
+                    str(body.get("preset") or ""),
+                    blast_guard=bool(body.get("blastGuard", True)),
+                )
+                self.house_audio.invalidate_probe_cache()
+                err = str(res.get("error") or "")
+                code = 200 if res.get("ok") else (400 if "Unknown" in err else 502)
+            elif action == "volume_set":
+                try:
+                    raw_val = float(body.get("value"))  # type: ignore[arg-type]
+                except (TypeError, ValueError):
+                    return {"ok": False, "error": "Invalid volume value"}, 400
+                max_abs = float(getattr(denon, "_mvmax_abs", 80.0) or 80.0)
+                clamped = round(max(20.0, min(max_abs, raw_val)) * 2.0) / 2.0
+                res = denon.send_remote_commands([vol_abs_to_denon_mv(clamped)])
+                self.house_audio.invalidate_probe_cache()
+                res["message"] = f"Vol {int(clamped) if clamped.is_integer() else clamped}" if res.get("ok") else res.get("error")
+                code = 200 if res.get("ok") else 502
+            elif action == "volume_step":
+                try:
+                    delta = float(body.get("delta"))  # type: ignore[arg-type]
+                except (TypeError, ValueError):
+                    return {"ok": False, "error": "Invalid volume delta"}, 400
+                base_raw = body.get("baseAbs")
+                if base_raw is not None:
+                    try:
+                        cur_abs = float(base_raw)
+                    except (TypeError, ValueError):
+                        cur_abs = None
+                else:
+                    cur_abs = None
+                if cur_abs is None:
+                    live_st = denon.get_live_remote_state()
+                    if not live_st.get("ok"):
+                        return {"ok": False, "error": str(live_st.get("error") or "Denon unreachable")}, 502
+                    raw_v = live_st.get("volumeAbs")
+                    cur_abs = float(raw_v) if raw_v is not None else None
+                if cur_abs is None:
+                    return {"ok": False, "error": "Denon volume unknown"}, 400
+                max_abs = float(getattr(denon, "_mvmax_abs", 80.0) or 80.0)
+                nxt = round(max(20.0, min(max_abs, cur_abs + delta)) * 2.0) / 2.0
+                res = denon.send_remote_commands([vol_abs_to_denon_mv(nxt)])
+                self.house_audio.invalidate_probe_cache()
+                res["message"] = f"Vol {int(nxt) if nxt.is_integer() else nxt}" if res.get("ok") else res.get("error")
+                code = 200 if res.get("ok") else 502
+            elif action == "mute":
+                muted = bool(body.get("muted", True))
+                res = denon.send_remote_commands(["MUON" if muted else "MUOFF"])
+                self.house_audio.invalidate_probe_cache()
+                res["message"] = "Muted" if muted else "Unmuted"
+                code = 200 if res.get("ok") else 502
+            elif action == "power":
+                want_on = bool(body.get("on", True))
+                res = denon.send_remote_commands(["PWON" if want_on else "PWSTANDBY"])
+                self.house_audio.invalidate_probe_cache()
+                res["message"] = "Denon Power ON" if want_on else "Denon Standby"
+                code = 200 if res.get("ok") else 502
+
+        elif domain == "lights":
+            if action in ("on", "off", "toggle"):
+                if action == "toggle":
+                    cur = self.get_room_state(force=True)["lights"][0].get("on")
+                    want_on = not bool(cur)
+                else:
+                    want_on = (action == "on")
+                res = self.shows._fire_lights_state(
+                    want_on,
+                    zone="all",
+                    tag=("lights_on" if want_on else "lights_off"),
+                    label=("(LIGHTS ON)" if want_on else "(LIGHTS OFF)"),
+                )
+                if res.get("skipped") and (self._matter_trigger_fn is not None or self._voice_autostart):
+                    fallback_url = f"http://127.0.0.1:8787/api/armory-lights?on={'1' if want_on else '0'}"
+                    try:
+                        if self._matter_trigger_fn is not None:
+                            ok_fb = bool(self._matter_trigger_fn(fallback_url, {"on": want_on}))
+                        else:
+                            req = urllib.request.Request(fallback_url, method="POST", data=b"")
+                            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                                ok_fb = resp.status < 400
+                        res = {"ok": ok_fb, "zone": "all", "on": want_on, "fallbackUrl": fallback_url}
+                    except Exception as exc:
+                        res = {"ok": False, "zone": "all", "on": want_on, "error": str(exc)}
+                with self._matter_bridge_lock:
+                    self._matter_bridge_mono = 0.0
+                res["message"] = "Gym Lights ON" if want_on else "Gym Lights OFF"
+                code = 200 if res.get("ok") else 502
+
+        elif domain == "displays":
+            if action in ("monitor1", "monitor2", "monitor_auto"):
+                res = self.displays.execute("avr", action)
+                self.house_audio.invalidate_probe_cache()
+                labels = {"monitor1": "HDMI: Main TV", "monitor2": "HDMI: Spin TV", "monitor_auto": "HDMI: Both"}
+                res["message"] = labels.get(action, action) if res.get("ok") else res.get("error")
+                code = 200 if res.get("ok") else 502
+            elif action in ("wallboard_on", "wallboard_off"):
+                sub = "on" if action == "wallboard_on" else "off"
+                res = self.displays.execute("wallboard", sub)
+                res["message"] = ("Wallboard waking" if sub == "on" else "Wallboard sleeping") if res.get("ok") else res.get("error")
+                code = 200 if res.get("ok") else 502
+            elif action in ("spin_on", "spin_off"):
+                sub = "on" if action == "spin_on" else "off"
+                res = self.displays.execute("spin", sub)
+                code = 200 if res.get("ok") else 502
+            elif action in ("tv_on", "tv_off"):
+                sub = "on" if action == "tv_on" else "off"
+                res = self.displays.execute("tv", sub)
+                code = 200 if res.get("ok") else 502
+
+        elif domain == "fans":
+            fan_id = str(body.get("id") or "").strip()
+            room_snap = self.get_room_state()
+            fan_match = next((f for f in room_snap.get("fans", []) if f.get("id") == fan_id), None)
+            if not fan_match:
+                return {"ok": False, "error": f"Fan not configured: {fan_id}", "room": room_snap}, 400
+            if self._matter_trigger_fn is not None or self._voice_autostart:
+                payload: dict[str, Any] = {"id": fan_id}
+                if action in ("on", "off"):
+                    payload["on"] = (action == "on")
+                elif action == "level":
+                    payload["level"] = str(body.get("level") or "")
+                try:
+                    if self._matter_trigger_fn is not None:
+                        ok_f = bool(self._matter_trigger_fn("http://127.0.0.1:8787/api/trigger", payload))
+                    else:
+                        req = urllib.request.Request(
+                            "http://127.0.0.1:8787/api/trigger",
+                            method="POST",
+                            data=json.dumps(payload).encode("utf-8"),
+                            headers={"Content-Type": "application/json"},
+                        )
+                        with urllib.request.urlopen(req, timeout=2.0) as resp:
+                            ok_f = resp.status < 400
+                    with self._matter_bridge_lock:
+                        self._matter_bridge_mono = 0.0
+                    res = {"ok": ok_f, "id": fan_id, "action": action, "message": f"{fan_match.get('label', fan_id)} updated"}
+                    code = 200 if ok_f else 502
+                except Exception as exc:
+                    res = {"ok": False, "error": str(exc)}
+                    code = 502
+
+        room_state = self.get_room_state(force=(domain in ("lights", "fans")))
+        out = {
+            **res,
+            "room": room_state,
+        }
+        return out, code
 
     def arm_server_clip(self, camera: str | None = None, guest: bool = False) -> dict[str, Any]:
         """Idempotently arm OptiPlex server-hosted clip recording, preserving the original start timestamp."""
@@ -31024,13 +31323,46 @@ def create_app(service: ArmoryCamService) -> Flask:
 
     @app.get("/api/audio/denon/live")
     def api_audio_denon_live() -> Response:
-        st = service.house_audio.denon.get_live_remote_state()
-        if st.get("ok") and not st.get("monitorOut"):
-            mon = str(getattr(service.displays, "last_denon_monitor_out", "") or "").strip().upper()
-            st["monitorOut"] = mon or ("AUTO" if bool((service.displays.last_spin_info or {}).get("powerMode") == "PowerOn") else "1")
+        st = service._enrich_denon_monitor_out(service.house_audio.denon.get_live_remote_state())
         resp = jsonify(st)
         resp.headers["Cache-Control"] = "no-store"
         return resp, (200 if st.get("ok") else 502)
+
+    @app.post("/api/audio/denon/preset")
+    def api_audio_denon_preset() -> Response:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "Invalid payload"}), 400
+        preset_raw = str(body.get("preset") or "").strip()
+        blast_guard = bool(body.get("blastGuard", True))
+        res = service.house_audio.denon.apply_audio_preset(preset_raw, blast_guard=blast_guard)
+        if res.get("ok"):
+            service.house_audio.invalidate_probe_cache()
+            st = res.get("state")
+            if isinstance(st, dict):
+                service._enrich_denon_monitor_out(st)
+            return jsonify(res), 200
+        err = str(res.get("error") or "")
+        code = 400 if "Unknown" in err else 502
+        return jsonify(res), code
+
+    @app.get("/api/room/state")
+    def api_room_state() -> Response:
+        force = (request.args.get("force") or "").strip().lower() in ("1", "true", "yes")
+        st = service.get_room_state(force=force)
+        resp = jsonify(st)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp, 200
+
+    @app.post("/api/room/action")
+    def api_room_action() -> Response:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "Invalid payload"}), 400
+        res, code = service.execute_room_action(body)
+        resp = jsonify(res)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp, code
 
     @app.post("/api/audio/denon/cmd")
     def api_audio_denon_cmd() -> Response:

@@ -1,0 +1,105 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  clampDenonVolAbs,
+  formatRoomVol,
+  inferRoomModality,
+  isRoomAvailable,
+  recommendedPresetForModality,
+  roomStore,
+} from '../src/room/api';
+import { gymCam } from '../src/lifts/gymCam';
+import { wallboard } from '../src/wallboard/sync';
+
+describe('Room API helpers and store', () => {
+  beforeEach(() => {
+    roomStore._resetForTest();
+    gymCam.online = false;
+    wallboard.relayOnline = false;
+    vi.restoreAllMocks();
+  });
+
+  it('infers modalities cleanly and excludes Outdoor Ruck from Room availability', () => {
+    expect(inferRoomModality('#/')).toBe('home');
+    expect(inferRoomModality('#/airbike/p/free')).toBe('airbike');
+    expect(inferRoomModality('#/spin/p/z2')).toBe('spin');
+    expect(inferRoomModality('#/treadmill/p/4x4')).toBe('treadmill');
+    expect(inferRoomModality('#/strength/session')).toBe('strength');
+    expect(inferRoomModality('#/strength/hr', 'indoor')).toBe('ruck');
+    expect(inferRoomModality('#/strength/hr', 'outdoor')).toBe('outdoor_ruck');
+
+    expect(isRoomAvailable('home')).toBe(false);
+    gymCam.online = true;
+    expect(isRoomAvailable('home')).toBe(true);
+    expect(isRoomAvailable('ruck')).toBe(true);
+    expect(isRoomAvailable('outdoor_ruck')).toBe(false);
+  });
+
+  it('maps recommended presets and clamps volume up to MVMAX 80 (and custom max)', () => {
+    expect(recommendedPresetForModality('airbike')).toBe('music_5ch');
+    expect(recommendedPresetForModality('strength')).toBe('music_5ch');
+    expect(recommendedPresetForModality('spin')).toBe('tv_movie');
+    expect(recommendedPresetForModality('treadmill')).toBe('treadmill');
+    expect(recommendedPresetForModality('ruck')).toBe('treadmill');
+    expect(recommendedPresetForModality('home')).toBeNull();
+
+    expect(clampDenonVolAbs(85, 80)).toBe(80);
+    expect(clampDenonVolAbs(79, 78.5)).toBe(78.5);
+    expect(clampDenonVolAbs(12, 80)).toBe(20);
+    expect(clampDenonVolAbs(64.4, 80)).toBe(64.5);
+
+    expect(formatRoomVol(80)).toEqual({ absText: '80', dbText: '0 dB' });
+    expect(formatRoomVol(64.5)).toEqual({ absText: '64.5', dbText: '-15.5 dB' });
+    expect(formatRoomVol(null)).toEqual({ absText: '--', dbText: '-- dB' });
+  });
+
+  it('prevents stale refresh from clobbering newer action state', async () => {
+    let resolveRefresh!: (v: Response) => void;
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = String(input);
+      if (url.includes('/api/room/state')) {
+        return new Promise<Response>((res) => {
+          resolveRefresh = res;
+        });
+      }
+      return Promise.resolve(new Response(JSON.stringify({
+        ok: true,
+        blastGuarded: true,
+        previousVolumeAbs: 76,
+        guardedVolumeAbs: 65,
+        message: 'Music 5ch · Blast-guard Vol 76 → 65',
+        room: {
+          ok: true,
+          audio: { ok: true, power: 'ON', volumeAbs: 65, volumeDb: -15, volumeMaxAbs: 80, activePreset: 'music_5ch' },
+          lights: [{ id: 'armory_lights', label: 'Gym Lights', type: 'toggle', on: true, available: true }],
+          fans: [],
+          displays: {
+            hdmiOut: '1',
+            mainTv: { label: 'Main TV', available: true },
+            spinTv: { label: 'Spin TV', available: false },
+            wallboard: { label: 'Wallboard', available: true },
+          },
+        },
+      }), { status: 200 }));
+    });
+
+    const pRefresh = roomStore.refresh();
+    const resAction = await roomStore.send({ domain: 'audio', action: 'preset', preset: 'music_5ch', blastGuard: true });
+    expect(resAction.ok).toBe(true);
+    expect(resAction.blastGuarded).toBe(true);
+    expect(roomStore.state?.audio.activePreset).toBe('music_5ch');
+
+    resolveRefresh(new Response(JSON.stringify({
+      ok: true,
+      audio: { ok: true, power: 'ON', volumeAbs: 76, volumeDb: -4, volumeMaxAbs: 80, activePreset: 'treadmill' },
+      lights: [],
+      fans: [],
+      displays: { hdmiOut: '1', mainTv: { label: 'Main TV', available: true }, spinTv: { label: 'Spin TV', available: false }, wallboard: { label: 'Wallboard', available: true } },
+    }), { status: 200 }));
+    await pRefresh;
+
+    // Stale refresh must NOT overwrite the newer action result
+    expect(roomStore.state?.audio.activePreset).toBe('music_5ch');
+    expect(roomStore.state?.audio.volumeAbs).toBe(65);
+    fetchMock.mockRestore();
+  });
+});

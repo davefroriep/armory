@@ -80,6 +80,114 @@ DEFAULT_NORMAL_MODE_RESTORE: dict[str, Any] = {
     },
 }
 
+DENON_AUDIO_PRESETS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "music_5ch",
+        "label": "Music 5ch",
+        "shortLabel": "Music",
+        "surround": "MSMCH STEREO",
+        "dco": "PSDCO OFF",
+        "drc": "PSDRC AUTO",
+        "toneCtrl": "PSTONE CTRL ON",
+        "bass": "PSBAS 50",
+        "treble": "PSTRE 54",
+        "cv": {"CVFL": "50", "CVFR": "50", "CVC": "50", "CVSL": "50", "CVSR": "50"},
+    },
+    {
+        "id": "tv_movie",
+        "label": "TV / Movie",
+        "shortLabel": "TV / Movie",
+        "surround": "MSDOLBY DIGITAL",
+        "mode": "PSMODE:CINEMA",
+        "dco": "PSDCO OFF",
+        "drc": "PSDRC AUTO",
+        "toneCtrl": "PSTONE CTRL ON",
+        "bass": "PSBAS 50",
+        "treble": "PSTRE 54",
+        "cv": {"CVFL": "50", "CVFR": "50", "CVC": "50", "CVSL": "50", "CVSR": "50"},
+    },
+    {
+        "id": "treadmill",
+        "label": "Treadmill",
+        "shortLabel": "Treadmill",
+        "surround": "MSDOLBY DIGITAL",
+        "mode": "PSMODE:CINEMA",
+        "dco": "PSDCO MID",
+        "drc": "PSDRC MID",
+        "toneCtrl": "PSTONE CTRL ON",
+        "bass": "PSBAS 48",
+        "treble": "PSTRE 54",
+        "cv": {"CVFL": "50", "CVFR": "50", "CVC": "54", "CVSL": "50", "CVSR": "50"},
+    },
+    {
+        "id": "night",
+        "label": "Night",
+        "shortLabel": "Night",
+        **copy.deepcopy(DEFAULT_NIGHT_MODE_PRESET),
+    },
+)
+
+DENON_AUDIO_PRESET_MAP: dict[str, dict[str, Any]] = {p["id"]: p for p in DENON_AUDIO_PRESETS}
+DENON_AUDIO_PRESET_META: list[dict[str, str]] = [
+    {"id": str(p["id"]), "label": str(p["label"]), "shortLabel": str(p["shortLabel"])}
+    for p in DENON_AUDIO_PRESETS
+]
+
+
+def normalize_denon_preset_id(raw: Any) -> str | None:
+    """Map preset aliases (`music`, `tv`, `movie`, `treadmill`, `night`, etc.) to a canonical preset ID."""
+    s = re.sub(r"[\s\-/]+", "_", str(raw or "").strip().lower()).strip("_")
+    if not s:
+        return None
+    if s in DENON_AUDIO_PRESET_MAP:
+        return s
+    aliases = {
+        "music": "music_5ch",
+        "music5ch": "music_5ch",
+        "normal": "music_5ch",
+        "mch": "music_5ch",
+        "mch_stereo": "music_5ch",
+        "multi_ch": "music_5ch",
+        "multi_ch_stereo": "music_5ch",
+        "tv": "tv_movie",
+        "movie": "tv_movie",
+        "tv_movie": "tv_movie",
+        "dolby_movie": "tv_movie",
+        "cinema": "tv_movie",
+        "tread": "treadmill",
+        "run": "treadmill",
+        "running": "treadmill",
+        "ruck": "treadmill",
+        "quiet": "night",
+        "night_mode": "night",
+    }
+    return aliases.get(s)
+
+
+def detect_denon_active_preset(state: dict[str, Any]) -> str:
+    """Infer the active canonical preset (`music_5ch`, `tv_movie`, `treadmill`, `night`, or `custom`)."""
+    nm = state.get("nightMode")
+    if isinstance(nm, dict) and nm.get("enabled"):
+        return "night"
+    sur = str(state.get("surround") or "").upper()
+    dco = str(state.get("dco") or "").upper()
+    cv_db = state.get("cvDb") if isinstance(state.get("cvDb"), dict) else {}
+    try:
+        cv_c = float(cv_db.get("CVC") or 0.0)
+        cv_sl = float(cv_db.get("CVSL") or 0.0)
+        cv_sr = float(cv_db.get("CVSR") or 0.0)
+    except (TypeError, ValueError):
+        cv_c, cv_sl, cv_sr = 0.0, 0.0, 0.0
+    if "DOLBY" in sur and dco == "HIGH" and cv_sl <= -6.0 and cv_sr <= -6.0:
+        return "night"
+    if "MCH" in sur:
+        return "music_5ch"
+    if "DOLBY" in sur and (dco == "MID" or cv_c >= 2.5):
+        return "treadmill"
+    if "DOLBY" in sur:
+        return "tv_movie"
+    return "custom"
+
 
 def _parse_denon_dsp_snapshot(responses: dict[str, str]) -> dict[str, Any]:
     """Parse Denon Telnet query responses (`MS?`, `PSDCO ?`, `PSBAS ?`, `CV?`, etc.) into a snapshot."""
@@ -209,14 +317,21 @@ def _denon_code_to_offset(code_str: str, zero_ref: float) -> float:
     return round(val - zero_ref, 1)
 
 
-def _parse_denon_live_remote_responses(responses: dict[str, str]) -> dict[str, Any]:
+def _parse_denon_live_remote_responses(
+    responses: dict[str, str],
+    *,
+    default_mvmax_abs: float = 80.0,
+) -> dict[str, Any]:
     """Parse Denon Telnet query responses into a clean UI state dict for `/denon`."""
     dsp = _parse_denon_dsp_snapshot(responses)
+    fallback_max = max(40.0, min(98.0, float(default_mvmax_abs)))
     out: dict[str, Any] = {
         "power": "",
         "input": "",
         "volumeDb": None,
         "volumeAbs": None,
+        "volumeMaxAbs": fallback_max,
+        "volumeMaxDb": round(fallback_max - 80.0, 1),
         "muted": False,
         "surround": dsp.get("surround", ""),
         "psMode": "",
@@ -236,6 +351,7 @@ def _parse_denon_live_remote_responses(responses: dict[str, str]) -> dict[str, A
             if t:
                 tokens.append(t)
 
+    seen_mvmax = False
     for tok in tokens:
         if tok in ("PWON", "PWSTANDBY") and not out["power"]:
             out["power"] = "ON" if tok == "PWON" else "STANDBY"
@@ -246,6 +362,13 @@ def _parse_denon_live_remote_responses(responses: dict[str, str]) -> dict[str, A
             v_db = _denon_code_to_offset(code, 80.0)
             out["volumeDb"] = v_db
             out["volumeAbs"] = round(80.0 + v_db, 1)
+        elif re.match(r"^MVMAX\s+\d{2,3}$", tok) and not seen_mvmax:
+            seen_mvmax = True
+            code = tok.split(None, 1)[1].strip()
+            max_raw = (float(int(code)) / 10.0) if len(code) == 3 else float(int(code))
+            max_clamped = round(max(40.0, min(98.0, max_raw)), 1)
+            out["volumeMaxAbs"] = max_clamped
+            out["volumeMaxDb"] = round(max_clamped - 80.0, 1)
         elif tok in ("MUON", "MUOFF"):
             out["muted"] = tok == "MUON"
         elif tok.startswith("PSMODE:") and not out["psMode"]:
@@ -442,6 +565,11 @@ class HouseAudioConfig:
         )
 
 
+def vol_abs_to_denon_mv(abs_val: float) -> str:
+    """Convert Denon absolute volume (0..98) to `MV<XX>` / `MV<XX5>` command string."""
+    return db_to_denon_mv(float(abs_val) - 80.0)
+
+
 def db_to_denon_mv(db: float) -> str:
     """Convert dB (-80.0 .. +18.0) to Denon AVR `MV<XX>` / `MV<XX5>` command string."""
     abs_half = max(0, min(196, int(round((float(db) + 80.0) * 2.0))))
@@ -547,6 +675,7 @@ class DenonAvrClient:
         self._audio_info_inflight: bool = False
         self._live_state_cache: dict[str, Any] | None = None
         self._live_state_mono: float = 0.0
+        self._mvmax_abs: float = 80.0
         self.last_status: dict[str, Any] = {"ok": False, "error": "Not polled yet"}
         self.last_duck_info: dict[str, Any] = {}
         self._night_mode_state: dict[str, Any] = self._load_night_mode_state()
@@ -857,6 +986,25 @@ class DenonAvrClient:
 
         return dict(self._last_audio_info)
 
+    def _enrich_live_remote_state(self, cfg: HouseAudioConfig, host: str, responses: dict[str, str]) -> dict[str, Any]:
+        parsed = _parse_denon_live_remote_responses(responses, default_mvmax_abs=self._mvmax_abs)
+        if parsed.get("volumeMaxAbs"):
+            self._mvmax_abs = float(parsed["volumeMaxAbs"])
+        sig_info = self._fetch_denon_audio_info(cfg)
+        out: dict[str, Any] = {
+            "ok": True,
+            "host": host,
+            **parsed,
+            "signal": sig_info.get("signal", ""),
+            "format": sig_info.get("format", ""),
+            "fs": sig_info.get("fs", ""),
+            "soundModeLabel": sig_info.get("soundModeLabel", ""),
+            "nightMode": copy.deepcopy(self._night_mode_state),
+            "presets": copy.deepcopy(DENON_AUDIO_PRESET_META),
+        }
+        out["activePreset"] = detect_denon_active_preset(out)
+        return out
+
     def get_live_remote_state(self, *, force: bool = False) -> dict[str, Any]:
         """Query live Denon Telnet + HTTP signal metadata for the `/denon` remote control UI."""
         with self._lock:
@@ -883,21 +1031,141 @@ class DenonAvrClient:
             q_res = self._telnet_session(cfg, q_cmds, is_query=True)
             if not q_res.get("ok"):
                 return {"ok": False, "error": str(q_res.get("error") or "Denon telnet query failed")}
-            parsed = _parse_denon_live_remote_responses(q_res.get("responses") or {})
-            sig_info = self._fetch_denon_audio_info(cfg)
-            out = {
-                "ok": True,
-                "host": host,
-                **parsed,
-                "signal": sig_info.get("signal", ""),
-                "format": sig_info.get("format", ""),
-                "fs": sig_info.get("fs", ""),
-                "soundModeLabel": sig_info.get("soundModeLabel", ""),
-                "nightMode": copy.deepcopy(self._night_mode_state),
-            }
+            out = self._enrich_live_remote_state(cfg, host, q_res.get("responses") or {})
             self._live_state_cache = copy.deepcopy(out)
             self._live_state_mono = time.monotonic()
             return out
+
+    def apply_audio_preset(
+        self,
+        preset_id: str,
+        *,
+        blast_guard: bool = True,
+        blast_drop: float = 8.0,
+        blast_cap_abs: float = 65.0,
+    ) -> dict[str, Any]:
+        """Apply a canonical sound-mode preset in one TCP session, with Music-5ch blast-guard."""
+        pid = normalize_denon_preset_id(preset_id)
+        if not pid:
+            return {"ok": False, "error": f"Unknown Denon preset: {preset_id}"}
+        spec = DENON_AUDIO_PRESET_MAP[pid]
+
+        with self._lock:
+            cfg = self._get_cfg()
+            if not cfg.denon_enabled:
+                return {"ok": False, "error": "Denon AVR is disabled"}
+            host = self._extract_host(cfg)
+            if not host:
+                return {"ok": False, "error": "Denon host empty"}
+
+            # Check live surround + volume for Music 5ch blast-guard before switching
+            cur_power = ""
+            cur_surround = ""
+            cur_vol_abs: float | None = None
+            if pid == "music_5ch" and blast_guard:
+                now_m = time.monotonic()
+                if (
+                    self._live_state_cache is not None
+                    and (now_m - self._live_state_mono) < 5.0
+                    and self._live_state_cache.get("ok")
+                ):
+                    cur_power = str(self._live_state_cache.get("power") or "").upper()
+                    cur_surround = str(self._live_state_cache.get("surround") or "").upper()
+                    raw_v = self._live_state_cache.get("volumeAbs")
+                    cur_vol_abs = float(raw_v) if raw_v is not None else None
+                else:
+                    pre_q = self._telnet_session(cfg, ["PW?", "MV?", "MS?"], is_query=True)
+                    if pre_q.get("ok"):
+                        pre_p = _parse_denon_live_remote_responses(
+                            pre_q.get("responses") or {},
+                            default_mvmax_abs=self._mvmax_abs,
+                        )
+                        if pre_p.get("volumeMaxAbs"):
+                            self._mvmax_abs = float(pre_p["volumeMaxAbs"])
+                        cur_power = str(pre_p.get("power") or "").upper()
+                        cur_surround = str(pre_p.get("surround") or "").upper()
+                        raw_v = pre_p.get("volumeAbs")
+                        cur_vol_abs = float(raw_v) if raw_v is not None else None
+
+            blast_guarded = False
+            guarded_abs: float | None = None
+            send_cmds = _build_denon_preset_commands(spec)
+            if (
+                pid == "music_5ch"
+                and blast_guard
+                and cur_power == "ON"
+                and "MCH" not in cur_surround
+                and cur_vol_abs is not None
+                and cur_vol_abs > float(blast_cap_abs)
+            ):
+                guarded_abs = round(min(float(blast_cap_abs), max(20.0, cur_vol_abs - float(blast_drop))) * 2.0) / 2.0
+                if guarded_abs < cur_vol_abs:
+                    blast_guarded = True
+                    # Drop Master Volume BEFORE engaging +6..10 dB louder 5-channel stereo
+                    send_cmds = [vol_abs_to_denon_mv(guarded_abs), *send_cmds]
+
+            self._live_state_mono = 0.0
+            self._last_status_mono = 0.0
+            self._last_audio_info_mono = 0.0
+            q_cmds = ["PW?", "SI?", "MV?", "MU?", "MS?", "PSMODE: ?", "PSCINEMA EQ. ?", "CV?"]
+            cv_targets = {
+                ch: str(val)
+                for ch, val in (spec.get("cv") or {}).items()
+                if ch in _NIGHT_MODE_CV_KEYS and str(val).strip()
+            }
+
+            if self._telnet_exec is None:
+                s_res = self._telnet_session(cfg, send_cmds, is_query=False, follow_up_queries=q_cmds)
+                if not s_res.get("ok"):
+                    return {"ok": False, "error": str(s_res.get("error") or "Denon telnet preset apply failed")}
+                if cv_targets:
+                    actual_cv = (_parse_denon_dsp_snapshot(s_res.get("responses") or {}).get("cv") or {})
+                    retry_cmds = [f"{ch} {val}" for ch, val in cv_targets.items() if actual_cv.get(ch) != val]
+                    if retry_cmds:
+                        s_res = self._telnet_session(
+                            cfg, retry_cmds, is_query=False, spacing_sec=0.14, follow_up_queries=q_cmds
+                        )
+                self._night_mode_state["enabled"] = (pid == "night")
+                self._night_mode_state["updatedAtMs"] = int(time.time() * 1000)
+                self._night_mode_state["lastApplied"] = list(send_cmds)
+                self._night_mode_state["lastError"] = ""
+                self._save_night_mode_state()
+                state = self._enrich_live_remote_state(cfg, host, s_res.get("responses") or {})
+                self._live_state_cache = copy.deepcopy(state)
+                self._live_state_mono = time.monotonic()
+            else:
+                s_res = self._telnet_session(cfg, send_cmds, is_query=False)
+                if not s_res.get("ok"):
+                    return {"ok": False, "error": str(s_res.get("error") or "Denon telnet preset apply failed")}
+                self._night_mode_state["enabled"] = (pid == "night")
+                self._night_mode_state["updatedAtMs"] = int(time.time() * 1000)
+                self._night_mode_state["lastApplied"] = list(send_cmds)
+                self._night_mode_state["lastError"] = ""
+                self._save_night_mode_state()
+                state = self.get_live_remote_state(force=True)
+
+            label = str(spec["label"])
+            if blast_guarded and cur_vol_abs is not None and guarded_abs is not None:
+                prev_s = str(int(cur_vol_abs)) if float(cur_vol_abs).is_integer() else f"{cur_vol_abs:.1f}"
+                next_s = str(int(guarded_abs)) if float(guarded_abs).is_integer() else f"{guarded_abs:.1f}"
+                msg = f"{label} · Blast-guard Vol {prev_s} → {next_s}"
+                speech = f"{label}, volume lowered to {next_s}"
+            else:
+                msg = f"Denon {label}"
+                speech = f"{label} mode" if pid != "night" else "Night mode on"
+
+            return {
+                "ok": True,
+                "preset": pid,
+                "label": label,
+                "blastGuarded": blast_guarded,
+                "previousVolumeAbs": cur_vol_abs if blast_guarded else None,
+                "guardedVolumeAbs": guarded_abs if blast_guarded else None,
+                "commands": send_cmds,
+                "state": state,
+                "message": msg,
+                "speech": speech,
+            }
 
     def send_remote_commands(self, commands: Sequence[str]) -> dict[str, Any]:
         """Validate and send safe Denon Telnet commands (e.g. from `/denon`), returning fresh state."""
@@ -941,18 +1209,7 @@ class DenonAvrClient:
                     retry_cmds = [f"{ch} {val}" for ch, val in cv_targets.items() if actual_cv.get(ch) != val]
                     if retry_cmds:
                         s_res = self._telnet_session(cfg, retry_cmds, is_query=False, spacing_sec=0.14, follow_up_queries=q_cmds)
-                parsed = _parse_denon_live_remote_responses(s_res.get("responses") or {})
-                sig_info = self._fetch_denon_audio_info(cfg)
-                state = {
-                    "ok": True,
-                    "host": host,
-                    **parsed,
-                    "signal": sig_info.get("signal", ""),
-                    "format": sig_info.get("format", ""),
-                    "fs": sig_info.get("fs", ""),
-                    "soundModeLabel": sig_info.get("soundModeLabel", ""),
-                    "nightMode": copy.deepcopy(self._night_mode_state),
-                }
+                state = self._enrich_live_remote_state(cfg, host, s_res.get("responses") or {})
                 self._live_state_cache = copy.deepcopy(state)
                 self._live_state_mono = time.monotonic()
                 return {"ok": True, "commands": clean_cmds, "state": state}
@@ -1401,12 +1658,13 @@ class DenonAvrClient:
             "message": f"Denon volume {vol_str} ({target_db:+.1f} dB)",
         }
 
-    def set_volume_abs(self, target_abs: float, *, max_abs: float = 78.0) -> dict[str, Any]:
-        """Set Denon absolute volume (0-98 scale, safety-clamped) without clobbering wake-duck."""
+    def set_volume_abs(self, target_abs: float, *, max_abs: float | None = None) -> dict[str, Any]:
+        """Set Denon absolute volume (0-98 scale, clamped to live MVMAX) without clobbering wake-duck."""
         with self._lock:
             cfg = self._get_cfg()
             if not (cfg.denon_enabled and self._base_url(cfg)):
                 return {"ok": False, "error": "Denon disabled or unconfigured"}
+            effective_max = float(self._mvmax_abs if max_abs is None else max_abs)
             ducked_now = bool(self._duck_depth > 0 and self._saved_db is not None)
             if not ducked_now:
                 st = self.get_status()
@@ -1417,16 +1675,17 @@ class DenonAvrClient:
             return self._apply_volume_abs_locked(
                 float(target_abs),
                 ducked_now=ducked_now,
-                max_abs=max_abs,
+                max_abs=effective_max,
                 unmute_if_needed=float(target_abs) > 0.0,
             )
 
-    def adjust_volume_abs(self, delta_abs: float, *, max_abs: float = 78.0) -> dict[str, Any]:
+    def adjust_volume_abs(self, delta_abs: float, *, max_abs: float | None = None) -> dict[str, Any]:
         """Adjust Denon volume relative to pre-duck base level (or live level when idle)."""
         with self._lock:
             cfg = self._get_cfg()
             if not (cfg.denon_enabled and self._base_url(cfg)):
                 return {"ok": False, "error": "Denon disabled or unconfigured"}
+            effective_max = float(self._mvmax_abs if max_abs is None else max_abs)
             ducked_now = bool(self._duck_depth > 0 and self._saved_db is not None)
             if ducked_now:
                 base_db = float(self._saved_db)  # type: ignore[arg-type]
@@ -1443,7 +1702,7 @@ class DenonAvrClient:
             return self._apply_volume_abs_locked(
                 cur_abs + float(delta_abs),
                 ducked_now=ducked_now,
-                max_abs=max_abs,
+                max_abs=effective_max,
                 unmute_if_needed=float(delta_abs) > 0.0,
             )
 

@@ -5,15 +5,19 @@ import { fmtWeekSpan, isRuckItem, modalityOf, nextEquipmentSlot, parseExtraKey, 
 import { programById } from '../domain/programs';
 import { addDays, calendar, localDate, type TodayItem } from '../intervals/calendar';
 import { active } from '../lifts/active';
+import { gymCam } from '../lifts/gymCam';
 import { isSessionPaused, isSessionStarted } from '../lifts/logic';
 import { matchRoutineByTitle } from '../lifts/seed';
 import { lifts } from '../lifts/store';
 import { REV, REV_STAMP } from '../rev';
+import { inferRoomModality, isRoomAvailable, roomStore } from '../room/api';
 import { activePlan, getSettings } from '../store/settings';
 import { EQUIPMENT_LABEL, type Equipment } from '../types';
+import { wallboard } from '../wallboard/sync';
 import type { TodayCompletedItem } from './dayZoom';
 import { openBikeSheet } from './bikeSheet';
 import { openHrSheet } from './hrSheet';
+import { openRoomSheet } from './roomSheet';
 import { openProgramTargetsSheet } from './targetSheet';
 import { actionSheet, toast } from './lifts/kit';
 
@@ -21,6 +25,7 @@ export interface BarOpts {
   title?: string;
   back?: string;
   bike?: boolean;
+  room?: boolean;
   cog?: boolean;
   more?: boolean;
   share?: boolean;
@@ -31,6 +36,7 @@ export function topbar(o: BarOpts): string {
     ${o.back ? `<a class="icon-btn" href="${o.back}" aria-label="Back">${ICON.back}</a>` : '<span class="brandmark">ARMORY<b>FIT</b></span>'}
     ${o.back && o.title ? `<h1>${esc(o.title)}</h1>` : '<span class="grow"></span>'}
     <div class="chips">
+      ${o.room === false ? '' : '<button class="chip chip-room" type="button" data-room-chip hidden aria-label="Room controls">Room</button>'}
       ${o.bike ? '<button class="chip" data-chip="bike"></button>' : ''}
       <button class="chip" data-chip="hr"></button>
       ${o.share ? `<button class="icon-btn" type="button" data-act="share" aria-label="Share workout card">${ICON.share}</button>` : ''}
@@ -107,9 +113,24 @@ export function wireChips(root: HTMLElement, opts?: { resume?: boolean }): () =>
       el.className = `chip ${v.cls}`;
       el.textContent = v.text;
     });
+    const mod = inferRoomModality();
+    const avail = isRoomAvailable(mod);
+    const a = roomStore.state?.audio;
+    const roomOn = Boolean(a?.ok && a.power === 'ON');
+    const volStr = roomOn && a?.volumeAbs != null ? String(Math.round(Number(a.volumeAbs))) : '';
+    root.querySelectorAll<HTMLElement>('[data-room-chip]').forEach((el) => {
+      el.hidden = !avail;
+      el.classList.toggle('on', roomOn);
+      el.textContent = volStr ? `Room · ${volStr}` : 'Room';
+    });
   };
   const click = (e: Event) => {
-    const el = (e.target as HTMLElement).closest<HTMLElement>('[data-chip]');
+    const target = e.target as HTMLElement;
+    if (target.closest('[data-room-chip]')) {
+      openRoomSheet({ modality: inferRoomModality() });
+      return;
+    }
+    const el = target.closest<HTMLElement>('[data-chip]');
     if (!el) return;
     const kind = el.dataset.chip as ChipKind;
     if (kind === 'hr') openHrSheet();
@@ -118,6 +139,9 @@ export function wireChips(root: HTMLElement, opts?: { resume?: boolean }): () =>
   root.addEventListener('click', click);
   const off = linkStatus.on(paint);
   const offHr = hrBeat.on(paint);
+  const offCam = gymCam.changed.on(paint);
+  const offWb = wallboard.changed.on(paint);
+  const offRoom = roomStore.changed.on(paint);
   const t = setInterval(paint, 1000);
   // Live RPM on the bike chip: repaint on bike frames, at most ~4x a second.
   let lastPaint = 0;
@@ -137,6 +161,9 @@ export function wireChips(root: HTMLElement, opts?: { resume?: boolean }): () =>
     root.removeEventListener('click', click);
     off();
     offHr();
+    offCam();
+    offWb();
+    offRoom();
     offBike();
     obs.disconnect();
     clearInterval(t);

@@ -24,6 +24,11 @@ DENON_REMOTE_HTML = """<!doctype html>
   .pill.live{background:rgba(46,160,255,.18);color:#7cc4ff}
   .pill.warn{background:rgba(245,158,11,.20);color:#fcd34d}
   .pill.err{background:rgba(239,68,68,.20);color:#fca5a5}
+  .pwr-btn{min-height:28px;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:800;letter-spacing:.04em}
+  .pwr-btn.standby{background:rgba(34,197,94,.16);border-color:rgba(34,197,94,.55);color:#bbf7d0}
+  .pwr-btn.on{background:rgba(34,197,94,.20);border-color:rgba(34,197,94,.6);color:#86efac}
+  .pwr-btn.err{background:rgba(239,68,68,.20);border-color:rgba(239,68,68,.45);color:#fca5a5}
+  .pwr-btn.armed{background:rgba(245,158,11,.28);border-color:var(--amber);color:#fde68a}
   .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:13px 14px;margin-top:12px;touch-action:pan-y}
   .card-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
   .eyebrow{font-size:11px;font-weight:900;letter-spacing:.08em;text-transform:uppercase;color:#7cc4ff}
@@ -68,7 +73,7 @@ DENON_REMOTE_HTML = """<!doctype html>
   <div class="title-wrap">
     <div class="title">
       <span>DENON AVR-3313CI</span>
-      <span id="pwrPill" class="pill">CONNECTING…</span>
+      <button id="pwrBtn" class="btn sm pwr-btn" type="button" disabled>CONNECTING…</button>
     </div>
     <div id="subInfo" class="sub">Querying 192.168.1.15…</div>
   </div>
@@ -85,10 +90,11 @@ DENON_REMOTE_HTML = """<!doctype html>
       <div class="eyebrow">Quick Modes</div>
       <span id="sigPill" class="pill live">Signal…</span>
     </div>
-    <div class="grid3">
-      <button id="qmMovie" class="btn" type="button">🎬 Movie (Dolby 5.1)</button>
-      <button id="qmNight" class="btn night" type="button">🌙 Night Mode</button>
-      <button id="qmNormal" class="btn" type="button">🔊 Normal (Multi-Ch)</button>
+    <div class="grid2" id="presetGrid">
+      <button class="btn" data-preset="music_5ch" type="button">🎵 Music 5ch</button>
+      <button class="btn" data-preset="tv_movie" type="button">🎬 TV / Movie</button>
+      <button class="btn" data-preset="treadmill" type="button">🏃 Treadmill</button>
+      <button class="btn night" data-preset="night" type="button">🌙 Night</button>
     </div>
     <div class="sig-bar">
       <span id="surrPill" class="pill">Mode: --</span>
@@ -113,7 +119,7 @@ DENON_REMOTE_HTML = """<!doctype html>
     <div class="meter-row" aria-hidden="true">
       <span style="font-size:11px;color:var(--mut)">20</span>
       <div class="meter"><div id="volMeter" class="meter-fill" style="width:0%"></div></div>
-      <span style="font-size:11px;color:var(--mut)">75</span>
+      <span id="volMaxLbl" style="font-size:11px;color:var(--mut)">80</span>
     </div>
   </section>
 
@@ -214,9 +220,15 @@ const cvDebounce = {};
 let editingUntil = 0;
 
 let curVolDb = -25;
+let curVolMaxAbs = 80;
 let curBassDb = 0;
 let curTrebleDb = 0;
 const curCvDb = { CVC: 0, CVFL: 0, CVFR: 0, CVSL: 0, CVSR: 0 };
+let pwrArmTimer = null;
+
+function volMaxDb() {
+  return Math.max(-40, curVolMaxAbs - 80);
+}
 
 const touchStart = { x: 0, y: 0 };
 let lastScrollMs = 0;
@@ -293,7 +305,7 @@ function fmtDb(v) {
 }
 
 function dbToMvCmd(db) {
-  const clamped = Math.max(-60, Math.min(-5, Math.round(Number(db) * 2) / 2));
+  const clamped = Math.max(-60, Math.min(volMaxDb(), Math.round(Number(db) * 2) / 2));
   const absVal = 80 + clamped;
   const whole = Math.floor(absVal + 1e-6);
   const half = (absVal - whole) >= 0.4;
@@ -315,11 +327,13 @@ function fmtVolAbs(v) {
 }
 
 function updateVolUI(v, explicitAbs) {
-  const clamped = Math.max(-60, Math.min(-5, Number(v)));
+  const maxDb = volMaxDb();
+  const clamped = Math.max(-60, Math.min(maxDb, Number(v)));
   const absVal = (explicitAbs != null && Number.isFinite(Number(explicitAbs))) ? Number(explicitAbs) : (80 + clamped);
   $('volAbs').textContent = fmtVolAbs(absVal);
   $('volDb').textContent = fmtDb(clamped);
-  const pct = Math.max(0, Math.min(100, ((clamped + 60) / 55) * 100));
+  const span = Math.max(1, curVolMaxAbs - 20);
+  const pct = Math.max(0, Math.min(100, ((absVal - 20) / span) * 100));
   $('volMeter').style.width = pct.toFixed(1) + '%';
 }
 
@@ -382,19 +396,53 @@ function buildTrimRows() {
   });
 }
 
+function clearPwrArm() {
+  clearTimeout(pwrArmTimer);
+  pwrArmTimer = null;
+  const pb = $('pwrBtn');
+  if (pb) delete pb.dataset.armed;
+}
+
+function renderPowerButton(st) {
+  const pb = $('pwrBtn');
+  if (!pb) return;
+  if (!st || !st.ok) {
+    clearPwrArm();
+    pb.disabled = true;
+    pb.textContent = 'OFFLINE';
+    pb.className = 'btn sm pwr-btn err';
+    return;
+  }
+  pb.disabled = false;
+  const pOn = st.power === 'ON';
+  if (pOn) {
+    if (pb.dataset.armed) {
+      pb.className = 'btn sm pwr-btn armed';
+      pb.textContent = 'Tap again: Standby';
+    } else {
+      pb.className = 'btn sm pwr-btn on';
+      pb.textContent = `⏻ ON · ${st.input || 'MPLAY'}`;
+    }
+  } else {
+    clearPwrArm();
+    pb.className = 'btn sm pwr-btn standby';
+    pb.textContent = '⏻ Power ON';
+  }
+}
+
 function renderState(st) {
   if (!st) return;
   live = st;
-  const pp = $('pwrPill');
+  renderPowerButton(st);
   if (!st.ok) {
-    pp.textContent = 'OFFLINE';
-    pp.className = 'pill err';
     $('subInfo').textContent = st.error || 'Denon unreachable';
     return;
   }
-  const pOn = st.power === 'ON';
-  pp.textContent = pOn ? `ON · ${st.input || 'MPLAY'}` : (st.power || 'STANDBY');
-  pp.className = 'pill ' + (pOn ? 'ok' : 'warn');
+
+  if (st.volumeMaxAbs != null && Number.isFinite(Number(st.volumeMaxAbs))) {
+    curVolMaxAbs = Math.max(40, Math.min(98, Number(st.volumeMaxAbs)));
+    $('volMaxLbl').textContent = fmtVolAbs(curVolMaxAbs);
+  }
 
   const sig = st.signal || 'Unknown';
   const fmt = st.format || '';
@@ -407,16 +455,20 @@ function renderState(st) {
   $('monPill').textContent = `HDMI: ${st.monitorOut || 'AUTO'}`;
   $('psModePill').textContent = st.psMode ? `Decoder: ${st.psMode}` : 'Decoder: Auto';
 
-  const nmOn = !!(st.nightMode && st.nightMode.enabled);
-  $('qmNight').classList.toggle('active', nmOn);
-  const isMch = (st.surround || '').includes('MCH');
-  const isDolby = (st.surround || '').includes('DOLBY');
-  $('qmNormal').classList.toggle('active', !nmOn && isMch);
-  $('qmMovie').classList.toggle('active', !nmOn && isDolby && (st.dco || 'OFF') === 'OFF');
+  const activePreset = String(st.activePreset || '').toLowerCase();
+  document.querySelectorAll('[data-preset]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.preset === activePreset);
+  });
 
-  if (Date.now() > editingUntil && st.volumeDb != null) {
-    curVolDb = Math.max(-60, Math.min(-5, Number(st.volumeDb)));
-    updateVolUI(curVolDb, st.volumeAbs);
+  if (Date.now() > editingUntil) {
+    if (st.volumeDb != null) {
+      curVolDb = Math.max(-60, Math.min(volMaxDb(), Number(st.volumeDb)));
+      updateVolUI(curVolDb, st.volumeAbs);
+    } else {
+      $('volAbs').textContent = '--';
+      $('volDb').textContent = st.power === 'STANDBY' ? 'Standby' : '-- dB';
+      $('volMeter').style.width = '0%';
+    }
   }
   $('muteBtn').classList.toggle('active', !!st.muted);
   $('muteBtn').textContent = st.muted ? '🔊 Unmute' : '🔇 Mute';
@@ -507,32 +559,33 @@ async function sendCmds(commands, label) {
   }
 }
 
-async function setNightMode(enabled, opts) {
-  toast(enabled ? 'Enabling Night Mode…' : 'Restoring Normal Mode…');
+async function applyPreset(presetId, label) {
+  resetPendingEdits();
+  document.querySelectorAll('[data-preset]').forEach(b => b.classList.toggle('active', b.dataset.preset === presetId));
+  toast(`Switching to ${label}…`);
   const myGen = ++cmdGen;
   cmdInFlight++;
-  $('qmNight').classList.toggle('active', !!enabled);
-  $('qmNormal').classList.toggle('active', !enabled);
   try {
-    const r = await fetch('/api/audio/night-mode', {
+    const r = await fetch('/api/audio/denon/preset', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled }),
+      body: JSON.stringify({ preset: presetId }),
     }).then(x => x.json());
-    if (r.ok) toast(r.message || (enabled ? 'Night Mode ON' : 'Normal Mode'));
-    else toast('Error: ' + (r.error || 'Failed'));
+    if (r.ok) {
+      if (r.state && myGen === cmdGen) renderState(r.state);
+      toast(r.message || label);
+    } else {
+      toast('Error: ' + (r.error || 'Failed'));
+    }
   } catch {
     toast('Request failed');
   } finally {
     cmdInFlight = Math.max(0, cmdInFlight - 1);
   }
-  if (!opts || !opts.skipPoll) {
-    if (myGen === cmdGen) await pollLive();
-  }
 }
 
 function stepVol(delta) {
-  curVolDb = Math.max(-60, Math.min(-5, Math.round((curVolDb + delta) * 2) / 2));
+  curVolDb = Math.max(-60, Math.min(volMaxDb(), Math.round((curVolDb + delta) * 2) / 2));
   editingUntil = Date.now() + 2500;
   updateVolUI(curVolDb);
   clearTimeout(volDebounce);
@@ -567,18 +620,36 @@ function resetPendingEdits() {
 }
 
 onTap($('refreshBtn'), () => { resetPendingEdits(); pollLive(); toast('Refreshed'); });
-onTap($('qmMovie'), async () => {
-  resetPendingEdits();
-  $('qmMovie').classList.add('active');
-  $('qmNight').classList.remove('active');
-  $('qmNormal').classList.remove('active');
-  if (live && live.nightMode && live.nightMode.enabled) {
-    await setNightMode(false, { skipPoll: true });
+onTap($('pwrBtn'), () => {
+  if (!live || !live.ok) return;
+  const pb = $('pwrBtn');
+  if (live.power !== 'ON') {
+    clearPwrArm();
+    live.power = 'ON';
+    renderPowerButton(live);
+    sendCmds(['PWON'], 'Powering ON Denon…');
+    return;
   }
-  await sendCmds(['MSDOLBY DIGITAL', 'PSMODE:CINEMA', 'PSDCO OFF', 'CVFL 50', 'CVFR 50', 'CVC 50', 'CVSL 50', 'CVSR 50'], 'Movie (Dolby 5.1)');
+  if (!pb.dataset.armed) {
+    pb.dataset.armed = '1';
+    pb.className = 'btn sm pwr-btn armed';
+    pb.textContent = 'Tap again: Standby';
+    toast('Tap again within 3s to confirm');
+    clearTimeout(pwrArmTimer);
+    pwrArmTimer = setTimeout(() => {
+      clearPwrArm();
+      renderPowerButton(live);
+    }, 3000);
+    return;
+  }
+  clearPwrArm();
+  live.power = 'STANDBY';
+  renderPowerButton(live);
+  sendCmds(['PWSTANDBY'], 'Standby');
 });
-onTap($('qmNight'), () => { resetPendingEdits(); setNightMode(true); });
-onTap($('qmNormal'), () => { resetPendingEdits(); setNightMode(false); });
+document.querySelectorAll('[data-preset]').forEach(btn => {
+  onTap(btn, () => applyPreset(btn.dataset.preset, btn.textContent.trim()));
+});
 
 onTap($('volDn3'), () => stepVol(-3));
 onTap($('volDn1'), () => stepVol(-1));

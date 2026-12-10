@@ -151,7 +151,7 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
     const titleText = indoor
       ? (tgt.packLb > 0 ? `START INDOOR · ${tgt.packLb} LB` : 'START INDOOR RUCK')
       : (tgt.packLb > 0 ? `START OUTDOOR · ${tgt.packLb} LB` : 'START OUTDOOR RUCK');
-    root.innerHTML = `${topbar({ back: '#/', title: indoor ? 'Indoor Ruck' : 'Outdoor Ruck', bike: indoor, cog: true })}
+    root.innerHTML = `${topbar({ back: '#/', title: indoor ? 'Indoor Ruck' : 'Outdoor Ruck', bike: indoor, room: indoor, cog: true })}
       <main class="page">
         <div class="seg" role="tablist" aria-label="Ruck environment">
           <button type="button" class="${indoor ? 'on' : ''}" data-mode="indoor">Indoor · SmartTread</button>
@@ -303,7 +303,7 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
       : '';
 
     root.innerHTML = `<div class="hud tread tread-plan ruck-hud">
-      ${topbar({ back: '#/', title: sessionTitle(), bike: indoor, cog: false })}
+      ${topbar({ back: '#/', title: sessionTitle(), bike: indoor, room: indoor, cog: false })}
       <div class="hud-top">
         <div class="overview"><span id="ovLeft"></span><span id="ovRight">0:00</span></div>
         <div class="tl plain" id="tl"><span class="tl-fill" id="tlFill"></span></div>

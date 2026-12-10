@@ -551,6 +551,9 @@ def build_whisper_prompt(wake_word: str, bias_phrases: Sequence[str] = ()) -> tu
         "mute",
         "unmute",
         "movie mode",
+        "TV mode",
+        "treadmill mode",
+        "music mode",
         "night mode",
         "normal mode",
         "I just hit a PR",
@@ -585,7 +588,7 @@ def build_whisper_prompt(wake_word: str, bias_phrases: Sequence[str] = ()) -> tu
         wake_cap, "record this", "done", "check", "start hold", "skip rest", "next exercise",
         "go to exercise", "add set", "undo", "uncheck", "clear", "cancel", "nevermind",
         "back", "rack", "smith", "replay", "cancel playback", "stop playback", "close video", "switch views", "play music",
-        "next song", "next track", "skip song", "volume up", "volume down", "set volume", "mute", "unmute", "Denon", "launch remote",
+        "next song", "next track", "skip song", "volume up", "volume down", "set volume", "mute", "unmute", "Denon", "treadmill mode", "launch remote",
         "lights", "PR", "open the gym", "close the gym", "shut down",
         *extras[:6],
     ])

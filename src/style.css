@@ -816,6 +816,54 @@ a.metro { text-decoration: none; }
 .hr-zones-card { background: var(--card2); border-radius: 16px; padding: 11px 13px; }
 .hr-acts { display: flex; flex-direction: column; gap: 8px; padding-top: 2px; }
 
+/* ---------- Room chip & sheet ---------- */
+.chip-room { cursor: pointer; max-width: 82px; color: #cbd5e1; box-shadow: inset 0 0 0 1px rgba(148, 163, 184, .32); }
+.chip-room.on { color: #bbf7d0; background: rgba(34, 197, 94, .18); box-shadow: inset 0 0 0 1px rgba(34, 197, 94, .55); }
+.room-sheet { text-align: left; max-height: 92dvh; overflow-y: auto; align-items: stretch; padding: 18px 16px calc(20px + var(--sab)); }
+#roomBody { display: flex; flex-direction: column; gap: 11px; }
+.rm-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.rm-title-wrap { min-width: 0; flex: 1; }
+.rm-eyebrow { font-size: .72rem; font-weight: 900; letter-spacing: .12em; color: var(--blue); }
+.rm-sub { font-size: .76rem; color: var(--mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.rm-head-acts { display: flex; align-items: center; gap: 6px; flex: none; }
+.rm-pwr { min-height: 30px; padding: 4px 10px; border-radius: 999px; font-size: .72rem; font-weight: 800; background: var(--card2); color: var(--mut); border: 1px solid var(--line); white-space: nowrap; }
+.rm-pwr.standby { color: #bbf7d0; background: rgba(34, 197, 94, .16); border-color: rgba(34, 197, 94, .5); }
+.rm-pwr.on { color: #86efac; background: rgba(34, 197, 94, .2); border-color: rgba(34, 197, 94, .6); }
+.rm-pwr.armed { color: #fde68a; background: rgba(245, 158, 11, .26); border-color: var(--amber); }
+.rm-pwr.err { color: #fca5a5; background: rgba(255, 77, 46, .16); border-color: rgba(255, 77, 46, .4); }
+.rm-full { min-height: 30px; padding: 4px 9px; border-radius: 999px; font-size: .72rem; font-weight: 800; background: var(--card2); color: #cbd5e1; border: 1px solid var(--line); display: inline-flex; align-items: center; white-space: nowrap; }
+.rm-x { width: 30px; height: 30px; border-radius: 50%; background: var(--card2); color: var(--mut); font-size: .85rem; font-weight: 900; display: grid; place-items: center; }
+.rm-err { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: rgba(255, 77, 46, .14); border: 1px solid rgba(255, 77, 46, .4); border-radius: 12px; padding: 8px 12px; font-size: .8rem; color: #fecaca; }
+.rm-sec { background: var(--card2); border-radius: 16px; padding: 11px 12px; display: flex; flex-direction: column; gap: 8px; }
+.rm-sec-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: .66rem; font-weight: 900; letter-spacing: .12em; color: var(--mut); }
+.rm-sec-h b { color: #cbd5e1; letter-spacing: .04em; font-size: .72rem; }
+.rm-presets { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.rm-pbtn { min-height: 46px; padding: 8px 10px; border-radius: 12px; background: #12161b; border: 1px solid var(--line); color: var(--txt); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; text-align: center; }
+.rm-pbtn b { font-size: .86rem; font-weight: 800; }
+.rm-pbtn em { font-style: normal; font-size: .56rem; font-weight: 900; letter-spacing: .08em; color: #7cc4ff; }
+.rm-pbtn.rec { border-color: rgba(30, 155, 255, .45); }
+.rm-pbtn.on { background: rgba(30, 155, 255, .2); border-color: var(--blue); color: #eaf4ff; }
+.rm-pbtn:active, .rm-vstep:active, .rm-dbtn:active, .rm-ebtn:active, .rm-mute:active { transform: scale(.97); }
+.rm-mute { padding: 4px 10px; border-radius: 999px; background: #12161b; border: 1px solid var(--line); color: #cbd5e1; font-size: .72rem; font-weight: 800; letter-spacing: 0; }
+.rm-mute.on { background: rgba(255, 77, 46, .2); border-color: rgba(255, 77, 46, .6); color: #fecaca; }
+.rm-vol-row { display: flex; align-items: center; gap: 7px; }
+.rm-vstep { min-width: 44px; height: 42px; border-radius: 11px; background: #12161b; border: 1px solid var(--line); font-weight: 900; font-size: .88rem; color: var(--txt); flex: none; }
+.rm-vread { flex: 1; min-width: 0; text-align: center; background: #0d1015; border: 1px solid var(--line); border-radius: 11px; padding: 5px 8px; }
+.rm-vread b { display: block; font-size: 1.15rem; font-weight: 900; font-variant-numeric: tabular-nums; line-height: 1.15; }
+.rm-vread small { display: block; font-size: .68rem; color: var(--mut); font-weight: 700; font-variant-numeric: tabular-nums; }
+.rm-vbar-row { display: flex; align-items: center; gap: 8px; font-size: .68rem; color: var(--mut); font-variant-numeric: tabular-nums; }
+.rm-vbar { flex: 1; height: 6px; border-radius: 999px; background: #0d1015; border: 1px solid var(--line); overflow: hidden; }
+.rm-vbar i { display: block; height: 100%; background: var(--blue); border-radius: 999px; transition: width .12s ease; }
+.rm-disp-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+.rm-wb-row { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+.rm-dbtn { min-height: 38px; padding: 6px 8px; border-radius: 10px; background: #12161b; border: 1px solid var(--line); font-size: .78rem; font-weight: 800; color: #e2e8f0; }
+.rm-dbtn.on { background: rgba(30, 155, 255, .2); border-color: var(--blue); color: #eaf4ff; }
+.rm-env-row { display: flex; gap: 8px; }
+.rm-ebtn { flex: 1; min-height: 42px; padding: 8px 12px; border-radius: 12px; background: #12161b; border: 1px solid var(--line); font-size: .84rem; font-weight: 800; color: #e2e8f0; text-align: center; }
+.rm-ebtn.on { background: rgba(245, 158, 11, .2); border-color: var(--amber); color: #fde68a; }
+.rm-fan-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 4px; font-size: .8rem; font-weight: 800; }
+.rm-fan-lvls { display: flex; gap: 5px; }
+
 /* ---------- voice commands settings card ---------- */
 .vx-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .vx-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; background: var(--card2); border: 1px solid rgba(30, 155, 255, .38); font-size: .76rem; color: #e2e8f0; text-align: left; }
