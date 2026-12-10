@@ -1109,6 +1109,7 @@ class GymCamController {
         setAtMs: atMs + this.clockOffsetMs,
         ...(prevLocalAt > 0 ? { prevSetAtMs: prevLocalAt + this.clockOffsetMs } : {}),
         ...(ex.type === 'time' && set.r ? { holdSec: set.r } : {}),
+        ...(ex.type !== 'time' && set.r && set.r > 0 ? { loggedReps: set.r } : {}),
         camera: effCams[0],
         cameras: effCams,
         includeAudio: true,

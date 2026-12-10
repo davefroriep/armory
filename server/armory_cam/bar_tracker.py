@@ -42,12 +42,35 @@ STATION_FALLBACK_ROIS: dict[str, tuple[float, float, float, float]] = {
     "cable_stack_wide": (0.18, 0.16, 0.33, 0.46),
 }
 
-DEFAULT_POSE_VETO_MODEL = Path(r"S:\ArmoryCam\models\pose\yolo11n-pose.pt")
+POSE_MODEL_DIR = Path(r"S:\ArmoryCam\models\pose")
+DEFAULT_POSE_VETO_MODEL = POSE_MODEL_DIR / "yolo11n-pose.pt"
 _REPO_POSE_MODEL = Path(__file__).resolve().parents[2] / "yolo11n-pose.pt"
-_POSE_VETO_CACHE: dict[str, Any] = {"loaded": False, "model": None, "device": "cpu"}
+_POSE_VETO_CACHE: dict[str, Any] = {"loaded": False, "model": None, "device": "cpu", "path": ""}
+_POSE_OVERRIDE_PATH: Path | None = None
+
+
+def set_pose_veto_model_override(model_path: str | Path | None) -> None:
+    """Set (or clear) the pose model override used by `bar_tracker` and reset cache."""
+    global _POSE_OVERRIDE_PATH
+    if model_path is None:
+        _POSE_OVERRIDE_PATH = None
+    else:
+        cand = Path(str(model_path).strip())
+        _POSE_OVERRIDE_PATH = (POSE_MODEL_DIR / cand.name) if (not cand.is_absolute() and cand.parent == Path(".")) else cand
+    _POSE_VETO_CACHE["loaded"] = False
+    _POSE_VETO_CACHE["model"] = None
+    _POSE_VETO_CACHE["path"] = ""
 
 
 def _resolve_pose_model_path() -> Path | None:
+    env_raw = (_POSE_OVERRIDE_PATH or os.environ.get("ARMORY_POSE_MODEL") or "").strip() if isinstance(_POSE_OVERRIDE_PATH, str) else (_POSE_OVERRIDE_PATH or os.environ.get("ARMORY_POSE_MODEL", "").strip())
+    if env_raw:
+        cand = Path(str(env_raw))
+        if not cand.is_absolute() and cand.parent == Path("."):
+            cand = POSE_MODEL_DIR / cand.name
+        if cand.is_file():
+            return cand
+        return cand
     for cand in (DEFAULT_POSE_VETO_MODEL, _REPO_POSE_MODEL):
         if cand.is_file():
             return cand
@@ -55,14 +78,26 @@ def _resolve_pose_model_path() -> Path | None:
 
 
 def _get_pose_veto_model() -> tuple[Any | None, str]:
-    """Lazy-load CUDA YOLO11n-Pose once for pull-up veto and dumbbell wrist rep tracking."""
-    if _POSE_VETO_CACHE["loaded"]:
+    """Lazy-load shared CUDA YOLO-Pose instance for pull-up veto and dumbbell wrist rep tracking."""
+    mpath = _resolve_pose_model_path()
+    mpath_str = str(mpath) if mpath is not None else ""
+    if _POSE_VETO_CACHE["loaded"] and _POSE_VETO_CACHE.get("path", "") == mpath_str:
         return _POSE_VETO_CACHE["model"], str(_POSE_VETO_CACHE["device"])
     _POSE_VETO_CACHE["loaded"] = True
+    _POSE_VETO_CACHE["path"] = mpath_str
     try:
-        mpath = _resolve_pose_model_path()
         if mpath is None:
             return None, "cpu"
+        # Share the single cached YOLO model instance & device resolver with lift_detector to save ~700 MB VRAM.
+        try:
+            import lift_detector as _ld  # type: ignore
+
+            _POSE_VETO_CACHE["model"] = _ld.get_pose_model(mpath)
+            _POSE_VETO_CACHE["device"] = _ld._resolve_pose_device()
+            return _POSE_VETO_CACHE["model"], str(_POSE_VETO_CACHE["device"])
+        except Exception:
+            pass
+
         import torch
         _orig_imread = cv2.imread
         try:
@@ -78,7 +113,15 @@ def _get_pose_veto_model() -> tuple[Any | None, str]:
                     dev = "cpu"
             except Exception:
                 pass
-        _POSE_VETO_CACHE["model"] = YOLO(str(mpath))
+        if not mpath.is_file():
+            mpath.parent.mkdir(parents=True, exist_ok=True)
+            tmp = YOLO(mpath.name)
+            ckpt = Path(getattr(tmp, "ckpt_path", mpath.name))
+            if ckpt.is_file() and ckpt.resolve() != mpath.resolve():
+                shutil.copy2(ckpt, mpath)
+            _POSE_VETO_CACHE["model"] = tmp
+        else:
+            _POSE_VETO_CACHE["model"] = YOLO(str(mpath))
         _POSE_VETO_CACHE["device"] = dev
     except Exception:
         _POSE_VETO_CACHE["model"] = None
@@ -169,7 +212,13 @@ def _inspect_smith_pose_and_tail(
         if not decoded_frames:
             return False, ext_list, None, None
 
-        results = model.predict(decoded_frames, device=dev, verbose=False)
+        try:
+            results = model.predict(decoded_frames, device=dev, half=False, verbose=False)
+        except Exception:
+            if dev != "cpu":
+                results = model.predict(decoded_frames, device="cpu", verbose=False)
+            else:
+                raise
         if not results:
             return False, ext_list, None, None
 
@@ -1239,6 +1288,8 @@ def detect_bar_lift_bounds(
     window_dur_sec: float | None = None,
     use_pose_veto: bool = True,
     axis: str | None = None,
+    expected_reps: float | None = None,
+    is_unilateral: bool = False,
 ) -> dict[str, Any] | None:
     """Detect `[first bar movement - 250ms .. last bar movement + 250ms]` for `>2` rep A-tier lifts."""
     trk = extract_equipment_track(
@@ -1336,7 +1387,25 @@ def detect_bar_lift_bounds(
             segs.append([ex])
         else:
             segs[-1].append(ex)
-    ext_list = max(segs, key=lambda s: (len(s), float(times[s[-1][0]] - times[s[0][0]])))
+    try:
+        import lift_detector as _ld  # type: ignore
+
+        targets = _ld._target_rep_candidates(expected_reps, is_unilateral=is_unilateral)
+    except Exception:
+        targets = []
+
+    def _seg_score(seg: list[tuple[int, float, str]]) -> tuple[float, int, float]:
+        dur_s = float(times[seg[-1][0]] - times[seg[0][0]])
+        reps_s = (len(seg) - 1) * 0.5
+        if targets and len(seg) >= 6 and reps_s >= min_reps:
+            best_t = min(targets, key=lambda t: abs(reps_s - t))
+            dist = abs(reps_s - best_t)
+            sigma = max(1.25, 0.22 * best_t)
+            prox = math.exp(-0.5 * (dist / sigma) ** 2)
+            return (round(prox * 10.0 + min(4.0, len(seg) * 0.15), 4), len(seg), dur_s)
+        return (0.0, len(seg), dur_s)
+
+    ext_list = max(segs, key=_seg_score)
     if len(ext_list) < 6 or (len(ext_list) - 1) * 0.5 < min_reps:
         return None
 
@@ -1352,6 +1421,16 @@ def detect_bar_lift_bounds(
         )
         if vetoed or len(ext_list) < 6:
             return None
+
+    if targets and len(ext_list) >= 6:
+        try:
+            import lift_detector as _ld  # type: ignore
+
+            pruned = _ld._prune_edge_extrema_to_target(ext_list, times, targets)
+            if len(pruned) >= 6 and (len(pruned) - 1) * 0.5 >= min_reps:
+                ext_list = pruned
+        except Exception:
+            pass
 
     first_rep_idx = int(ext_list[0][0])
     last_rep_idx = int(ext_list[-1][0])
@@ -1712,6 +1791,8 @@ def detect_bar_lifts_multi(
     window_start_sec: float = 0.0,
     window_dur_sec: float | None = None,
     axis: str | None = None,
+    expected_reps: float | None = None,
+    is_unilateral: bool = False,
 ) -> dict[str, Any]:
     """Two-stage streaming multi-set extractor for Landmark 2 (O(1)-RAM scan + local Landmark 1 trim)."""
     t_start = time.perf_counter()
@@ -1803,6 +1884,8 @@ def detect_bar_lifts_multi(
             window_start_sec=window_start_sec + w_start,
             window_dur_sec=w_dur,
             axis=axis,
+            expected_reps=expected_reps,
+            is_unilateral=is_unilateral,
         )
         if res is None:
             continue
@@ -2079,6 +2162,8 @@ def detect_pose_rep_sets(
     sample_fps: float = 5.0,
     min_reps: float = 2.5,
     imgsz: int = 320,
+    expected_reps: float | None = None,
+    is_unilateral: bool = False,
 ) -> list[dict[str, Any]]:
     """Split dumbbell/bodyweight blocks into individual sets using CUDA YOLO11n-Pose wrist cycles."""
     p = Path(video_path)
@@ -2187,6 +2272,14 @@ def detect_pose_rep_sets(
     times_arr = np.asarray(times, dtype=np.float64)
     min_valid = max(10, int(round(0.45 * n)))
     flat_frames = max(6, int(round(2.5 * eff_fps)))
+    try:
+        import lift_detector as _ld  # type: ignore
+
+        targets = _ld._target_rep_candidates(expected_reps, is_unilateral=is_unilateral)
+        _one_euro = _ld.one_euro_smooth_1d
+    except Exception:
+        targets = []
+        _one_euro = None
 
     def _extract_channel_cands(series: np.ndarray) -> list[tuple[float, float, float, float]]:
         valid_idx = np.where(np.isfinite(series))[0]
@@ -2195,7 +2288,7 @@ def detect_pose_rep_sets(
         interp_y = np.interp(np.arange(n, dtype=np.float64), valid_idx.astype(np.float64), series[valid_idx])
         person_h = max(80.0, float(np.median(scale_series[valid_idx])))
         norm_y = (interp_y - np.median(interp_y)) * (220.0 / person_h)
-        y_smooth = _boxcar_smooth(norm_y, win=3)
+        y_smooth = _one_euro(norm_y, times_arr, min_cutoff=0.9, beta=0.35, zero_phase=True) if _one_euro is not None else _boxcar_smooth(norm_y, win=3)
         y_detrend = y_smooth - _rolling_median(y_smooth, max(3, int(round(eff_fps * 3.5))))
         vel = np.abs(np.gradient(y_smooth, times_arr)) if n >= 3 else np.zeros(n, dtype=np.float64)
         vel_s = _boxcar_smooth(vel, win=max(3, int(round(0.6 * eff_fps)) | 1))
@@ -2249,13 +2342,19 @@ def detect_pose_rep_sets(
     for chan in (my_series, l_chan, r_chan):
         cands.extend(_extract_channel_cands(chan))
 
+    def _cand_rank(reps_val: float, amp_val: float) -> tuple[float, float]:
+        if targets:
+            dist = min(abs(reps_val - t) for t in targets)
+            return (-round(dist, 3), round(amp_val, 3))
+        return (round(reps_val, 3), round(amp_val, 3))
+
     merged: list[dict[str, Any]] = []
     for s_sec, e_sec, reps, med_amp in sorted(cands, key=lambda c: c[0]):
         if merged and s_sec <= float(merged[-1]["endSec"]) + 2.5:
             prev = merged[-1]
             u_s = min(s_sec, float(prev["startSec"]))
             u_e = max(e_sec, float(prev["endSec"]))
-            better = (reps, med_amp) > (float(prev["repCount"]), float(prev["strokePx"]))
+            better = _cand_rank(reps, med_amp) > _cand_rank(float(prev["repCount"]), float(prev["strokePx"]))
             merged[-1] = {
                 "startSec": round(u_s, 3),
                 "endSec": round(u_e, 3),
@@ -2287,6 +2386,8 @@ def detect_station_sets_for_video(
     use_nvdec: bool = True,
     pre_pad_sec: float = 0.25,
     post_pad_sec: float = 0.25,
+    expected_reps: float | None = None,
+    is_unilateral: bool = False,
 ) -> list[dict[str, Any]]:
     """Unified Smart Set Detector dispatching to bar/stack flow or YOLO-Pose primary + DB-stand marker/fallback."""
     p = Path(video_path)
@@ -2299,6 +2400,8 @@ def detect_station_sets_for_video(
             window_start_sec=window_start_sec,
             window_dur_sec=window_dur_sec,
             min_reps=min_reps,
+            expected_reps=expected_reps,
+            is_unilateral=is_unilateral,
         )
         results: list[dict[str, Any]] = []
         if pose_sets:
@@ -2347,6 +2450,8 @@ def detect_station_sets_for_video(
         use_nvdec=use_nvdec,
         window_start_sec=window_start_sec,
         window_dur_sec=window_dur_sec,
+        expected_reps=expected_reps,
+        is_unilateral=is_unilateral,
     )
     out: list[dict[str, Any]] = []
     for item in bar_res.get("lifts", []):

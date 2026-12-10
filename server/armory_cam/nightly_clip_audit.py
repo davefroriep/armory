@@ -41,6 +41,7 @@ if str(_THIS_DIR) not in sys.path:
 
 import bar_tracker as bt  # noqa: E402
 import lift_detector as ld  # noqa: E402
+import pose_calibration as pc  # noqa: E402
 
 DEFAULT_ROOT = Path(r"S:\ArmoryCam")
 DEFAULT_BACKUP_DIR = Path(r"J:\My Drive\Backups\ArmoryFit Backup")
@@ -459,6 +460,8 @@ def audit_single_clip(
     ex_name: str,
     logged_reps: float | int | None = None,
     is_unilateral: bool | None = None,
+    use_logged_reps_prior: bool = True,
+    cal_profile: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Run GPU YOLO-Pose + station bar/cable tracker on a saved clip and classify its quality."""
     dur_s = _probe_clip_dur(video_path)
@@ -475,6 +478,7 @@ def audit_single_clip(
 
     is_hold = ex_id in _TIME_HOLD_IDS
     unilat = _is_unilateral_ex(ex_id, ex_name) if is_unilateral is None else bool(is_unilateral)
+    exp_reps = float(logged_reps) if (use_logged_reps_prior and logged_reps is not None and float(logged_reps) >= 2.0) else None
     station = _station_for_clip(ex_id, camera)
     ex_hay = f"{ex_id} {ex_name}".lower()
     is_situp = (
@@ -486,21 +490,37 @@ def audit_single_clip(
     bar_res: dict[str, Any] | None = None
     if station and not is_hold and not is_situp:
         try:
-            bar_res = bt.detect_bar_lift_bounds(video_path, station, use_nvdec=True)
+            bar_res = bt.detect_bar_lift_bounds(
+                video_path,
+                station,
+                use_nvdec=True,
+                expected_reps=exp_reps,
+                is_unilateral=unilat,
+            )
         except Exception:
             bar_res = None
 
     situp_blk: dict[str, Any] | None = None
     if is_situp and not is_hold:
         try:
-            situp_blk = ld.detect_situp_pose_bounds(video_path)
+            situp_blk = ld.detect_situp_pose_bounds(
+                video_path,
+                expected_reps=exp_reps,
+                cal_profile=cal_profile,
+            )
         except Exception:
             situp_blk = None
 
     pose_blk: dict[str, Any] | None = None
     if bar_res is None and situp_blk is None:
         try:
-            pose_blk = ld.detect_lift_bounds_in_video(video_path, sample_hz=2.5)
+            pose_blk = ld.detect_lift_bounds_in_video(
+                video_path,
+                sample_hz=2.5,
+                expected_reps=exp_reps,
+                is_unilateral=unilat,
+                cal_profile=cal_profile,
+            )
         except Exception:
             pose_blk = None
 
@@ -508,7 +528,12 @@ def audit_single_clip(
     is_db_move = any(k in ex_hay for k in ("dumbbell", "db ", "lateral-raise", "curl", "rear-delt"))
     if bar_res is None and situp_blk is None and pose_blk is None and is_db_move:
         try:
-            db_sets = bt.detect_pose_rep_sets(video_path, min_reps=2.0)
+            db_sets = bt.detect_pose_rep_sets(
+                video_path,
+                min_reps=2.0,
+                expected_reps=exp_reps,
+                is_unilateral=unilat,
+            )
             if db_sets:
                 db_pose_blk = max(db_sets, key=lambda s: float(s.get("durationSec") or 0.0))
         except Exception:
@@ -764,6 +789,7 @@ def run_clip_audit(
         if isinstance(e, dict) and e.get("id") and e.get("name")
     }
     clip_idx = _load_clip_index(clips_root)
+    pose_profiles = pc.load_pose_profiles(root)
     missed_events = _load_missed_autoclips(audits_dir, target_date)
     offline_svc: Any | None = _create_offline_cam_service(root) if generate_missing else None
 
@@ -886,6 +912,12 @@ def run_clip_audit(
                     continue
 
                 idx_row = clip_idx.get(cp0.name, {})
+                cal_prof = pc.lookup_pose_profile(
+                    pose_profiles,
+                    ex_id=ex_id,
+                    ex_name=ex_name,
+                    camera=cam0,
+                )
                 res = audit_single_clip(
                     cp0,
                     ex_id=ex_id,
@@ -893,6 +925,8 @@ def run_clip_audit(
                     ex_name=ex_name,
                     logged_reps=logged_reps,
                     is_unilateral=is_unilateral,
+                    use_logged_reps_prior=True,
+                    cal_profile=cal_prof,
                 )
                 status = res["status"]
                 if status == "OK":

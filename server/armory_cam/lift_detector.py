@@ -9,6 +9,7 @@ without triggering on plate loading or post-set walking.
 from __future__ import annotations
 
 import math
+import os
 import threading
 import time
 from dataclasses import dataclass
@@ -19,7 +20,9 @@ from typing import Any, Callable, Sequence
 import cv2
 import numpy as np
 
-DEFAULT_POSE_MODEL_PATH = Path(r"S:\ArmoryCam\models\pose\yolo11n-pose.pt")
+POSE_MODEL_DIR = Path(r"S:\ArmoryCam\models\pose")
+DEFAULT_POSE_MODEL_PATH = POSE_MODEL_DIR / "yolo11n-pose.pt"
+_RUNTIME_POSE_MODEL_OVERRIDE: Path | None = None
 
 # COCO keypoint indices
 KP_NOSE = 0
@@ -62,8 +65,60 @@ _MODEL_LOCK = threading.Lock()
 _MODEL_CACHE: dict[str, Any] = {}
 
 
+def resolve_pose_model_path(model_path: str | Path | None = None) -> Path:
+    """Resolve explicit path, runtime override, `ARMORY_POSE_MODEL` env var, or default."""
+    raw = model_path if model_path is not None else (_RUNTIME_POSE_MODEL_OVERRIDE or os.environ.get("ARMORY_POSE_MODEL"))
+    if raw:
+        cand = Path(str(raw).strip())
+        if not cand.is_absolute() and cand.parent == Path("."):
+            return POSE_MODEL_DIR / cand.name
+        return cand
+    return DEFAULT_POSE_MODEL_PATH
+
+
+def set_default_pose_model(model_path: str | Path | None) -> Path:
+    """Set (or clear when None) a process-wide pose model override."""
+    global _RUNTIME_POSE_MODEL_OVERRIDE
+    with _MODEL_LOCK:
+        _RUNTIME_POSE_MODEL_OVERRIDE = resolve_pose_model_path(model_path) if model_path is not None else None
+        return _RUNTIME_POSE_MODEL_OVERRIDE or DEFAULT_POSE_MODEL_PATH
+
+
+def clear_pose_model_cache() -> None:
+    """Release cached Ultralytics pose models and reclaim CUDA VRAM."""
+    with _MODEL_LOCK:
+        _MODEL_CACHE.clear()
+    try:
+        import gc
+        import torch  # type: ignore
+
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
+def _resolve_pose_device() -> str:
+    """Select `cuda:0` when PyTorch CUDA has >=550 MB free VRAM, else `cpu`."""
+    try:
+        import torch  # type: ignore
+
+        if not torch.cuda.is_available():
+            return "cpu"
+        try:
+            free_b, _ = torch.cuda.mem_get_info(0)
+            if free_b < 550 * 1024 * 1024:
+                return "cpu"
+        except Exception:
+            pass
+        return "cuda:0"
+    except Exception:
+        return "cpu"
+
+
 def get_pose_model(model_path: str | Path | None = None) -> Any:
-    """Lazy-load and cache the YOLO11n-Pose model from `S:\\ArmoryCam\\models\\pose`."""
+    """Lazy-load and cache the active YOLO-Pose model from `S:\\ArmoryCam\\models\\pose`."""
     # Ultralytics patches cv2.imread globally on import, causing IMREAD_GRAYSCALE to return (H, W, 1).
     _orig_imread = cv2.imread
     try:
@@ -71,7 +126,7 @@ def get_pose_model(model_path: str | Path | None = None) -> Any:
     finally:
         cv2.imread = _orig_imread
 
-    target = Path(model_path) if model_path else DEFAULT_POSE_MODEL_PATH
+    target = resolve_pose_model_path(model_path)
     key = str(target.resolve()) if target.exists() else str(target)
     with _MODEL_LOCK:
         cached = _MODEL_CACHE.get(key)
@@ -79,8 +134,9 @@ def get_pose_model(model_path: str | Path | None = None) -> Any:
             return cached
         if not target.is_file():
             target.parent.mkdir(parents=True, exist_ok=True)
-            tmp = YOLO("yolo11n-pose.pt")
-            ckpt = Path(getattr(tmp, "ckpt_path", "yolo11n-pose.pt"))
+            model_name = target.name if target.name.endswith(".pt") else "yolo11n-pose.pt"
+            tmp = YOLO(model_name)
+            ckpt = Path(getattr(tmp, "ckpt_path", model_name))
             if ckpt.is_file() and ckpt.resolve() != target.resolve():
                 import shutil
 
@@ -141,6 +197,7 @@ def _pick_primary_person(
     prev_bh: float | None,
     *,
     prefer_seated: bool = False,
+    cal_profile: dict[str, Any] | None = None,
 ) -> int:
     """Select the foreground lifter while suppressing mirror ghosts and edge bystanders."""
     n = len(xyxy)
@@ -184,12 +241,138 @@ def _pick_primary_person(
                 score += 0.28 * (1.0 - dist / 0.18)
             elif dist >= 0.28 and prev_bh is not None and bh < prev_bh * 0.68:
                 score -= 0.40
+        if cal_profile and cal_profile.get("active") and cal_profile.get("stationCx") is not None:
+            cal_cx = float(cal_profile["stationCx"])
+            cal_tol = max(0.10, float(cal_profile.get("stationCxTol") or 0.14))
+            if abs(cx - cal_cx) <= cal_tol:
+                score += 0.18
         if score > best_score:
             best_score = score
             best_i = i
     if best_i < 0:
         best_i = int(np.argmax([(xyxy[i][3] - xyxy[i][1]) * confs[i] for i in range(n)]))
     return best_i
+
+
+def _one_euro_alpha(cutoff_hz: float, dt: float) -> float:
+    """Compute discrete 1-Euro low-pass smoothing factor alpha in (0, 1]."""
+    tau = 1.0 / (2.0 * math.pi * max(1e-3, float(cutoff_hz)))
+    return 1.0 / (1.0 + tau / max(1e-4, float(dt)))
+
+
+def _one_euro_forward(
+    vals: np.ndarray,
+    times: np.ndarray,
+    min_cutoff: float,
+    beta: float,
+    d_cutoff: float,
+) -> np.ndarray:
+    n = len(vals)
+    if n < 2:
+        return vals.astype(np.float64, copy=True)
+    out = np.empty(n, dtype=np.float64)
+    x_prev = float(vals[0])
+    dx_prev = 0.0
+    out[0] = x_prev
+    for i in range(1, n):
+        dt = max(1e-3, float(times[i] - times[i - 1]))
+        x_cur = float(vals[i])
+        dx = (x_cur - x_prev) / dt
+        a_d = _one_euro_alpha(d_cutoff, dt)
+        dx_hat = a_d * dx + (1.0 - a_d) * dx_prev
+        cutoff = max(1e-3, float(min_cutoff) + float(beta) * abs(dx_hat))
+        a = _one_euro_alpha(cutoff, dt)
+        x_hat = a * x_cur + (1.0 - a) * x_prev
+        out[i] = x_hat
+        x_prev = x_hat
+        dx_prev = dx_hat
+    return out
+
+
+def one_euro_smooth_1d(
+    vals: np.ndarray,
+    times: np.ndarray,
+    *,
+    min_cutoff: float = 0.85,
+    beta: float = 2.5,
+    d_cutoff: float = 1.0,
+    zero_phase: bool = True,
+) -> np.ndarray:
+    """Speed-adaptive 1-Euro filter (zero-phase forward-backward by default)."""
+    arr = np.asarray(vals, dtype=np.float64)
+    t_arr = np.asarray(times, dtype=np.float64)
+    if len(arr) < 3 or len(arr) != len(t_arr):
+        return arr.copy()
+    fwd = _one_euro_forward(arr, t_arr, min_cutoff, beta, d_cutoff)
+    if not zero_phase or len(arr) < 4:
+        return fwd
+    t_rev = float(t_arr[-1]) - t_arr[::-1]
+    bwd = _one_euro_forward(arr[::-1], t_rev, min_cutoff, beta, d_cutoff)[::-1]
+    return 0.5 * (fwd + bwd)
+
+
+_SMOOTH_POSE_ATTRS: tuple[str, ...] = (
+    "cx",
+    "cy",
+    "bw",
+    "bh",
+    "torso_ang",
+    "sh_y",
+    "hip_y",
+    "wrist_y",
+    "wrist_to_sh_y",
+    "elbow_ang",
+    "knee_ang",
+    "ankle_x",
+    "ankle_y",
+    "torso_len",
+    "hip_ankle_dy",
+)
+
+
+def smooth_pose_frames_one_euro(
+    frames: list[PoseFrame],
+    *,
+    min_cutoff: float = 0.85,
+    beta: float = 2.5,
+    d_cutoff: float = 1.0,
+) -> list[PoseFrame]:
+    """Apply zero-phase 1-Euro smoothing strictly within contiguous `present=True` spans."""
+    n = len(frames)
+    if n < 4:
+        return frames
+    out = list(frames)
+    i = 0
+    while i < n:
+        if not out[i].present:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and out[j + 1].present:
+            j += 1
+        span_len = j - i + 1
+        if span_len >= 4:
+            ts = np.array([out[k].t for k in range(i, j + 1)], dtype=np.float64)
+            smoothed_cols = {
+                attr: one_euro_smooth_1d(
+                    np.array([getattr(out[k], attr) for k in range(i, j + 1)], dtype=np.float64),
+                    ts,
+                    min_cutoff=min_cutoff,
+                    beta=beta,
+                    d_cutoff=d_cutoff,
+                    zero_phase=True,
+                )
+                for attr in _SMOOTH_POSE_ATTRS
+            }
+            for off, k in enumerate(range(i, j + 1)):
+                pf = out[k]
+                out[k] = PoseFrame(
+                    t=pf.t,
+                    present=True,
+                    **{attr: float(smoothed_cols[attr][off]) for attr in _SMOOTH_POSE_ATTRS},
+                )
+        i = j + 1
+    return out
 
 
 def extract_pose_frames(
@@ -199,16 +382,26 @@ def extract_pose_frames(
     batch_size: int = 16,
     model_path: str | Path | None = None,
     prefer_seated: bool = False,
+    use_one_euro: bool = True,
+    cal_profile: dict[str, Any] | None = None,
 ) -> list[PoseFrame]:
     """Run batched YOLO11n-Pose on `(t_sec, bgr_frame)` pairs and compute normalized kinematics."""
     if not frames_t:
         return []
     model = get_pose_model(model_path)
+    dev = _resolve_pose_device()
     imgs = [f for _, f in frames_t]
     all_res: list[Any] = []
     for i in range(0, len(imgs), max(1, batch_size)):
         chunk = imgs[i : i + batch_size]
-        res = model.predict(chunk, imgsz=imgsz, conf=0.14, verbose=False)
+        try:
+            # GTX 1650 (Turing) produces NaN/0 detections with half=True; always force FP32.
+            res = model.predict(chunk, imgsz=imgsz, conf=0.14, device=dev, half=False, verbose=False)
+        except Exception:
+            if dev != "cpu":
+                res = model.predict(chunk, imgsz=imgsz, conf=0.14, device="cpu", verbose=False)
+            else:
+                raise
         all_res.extend(res)
 
     out: list[PoseFrame] = []
@@ -231,7 +424,16 @@ def extract_pose_frames(
         xyxy = boxes.xyxy.cpu().numpy()
         confs = boxes.conf.cpu().numpy()
         kp_data = kps_obj.data.cpu().numpy()
-        idx = _pick_primary_person(xyxy, confs, fw, fh, prev_cx, prev_bh, prefer_seated=prefer_seated)
+        idx = _pick_primary_person(
+            xyxy,
+            confs,
+            fw,
+            fh,
+            prev_cx,
+            prev_bh,
+            prefer_seated=prefer_seated,
+            cal_profile=cal_profile,
+        )
         if idx < 0:
             miss_streak += 1
             out.append(PoseFrame(t=float(t_s), present=False))
@@ -375,6 +577,8 @@ def extract_pose_frames(
                     hip_ankle_dy=a.hip_ankle_dy + alpha * (b.hip_ankle_dy - a.hip_ankle_dy),
                 )
         i = j
+    if use_one_euro:
+        out = smooth_pose_frames_one_euro(out)
     return out
 
 
@@ -563,12 +767,108 @@ def _zigzag_extrema(
     return best_run
 
 
+def _target_rep_candidates(expected_reps: float | None, is_unilateral: bool = False) -> list[float]:
+    if expected_reps is None:
+        return []
+    try:
+        val = float(expected_reps)
+    except Exception:
+        return []
+    if not math.isfinite(val) or val < 2.0:
+        return []
+    return [val, val * 2.0] if is_unilateral else [val]
+
+
+def _prune_edge_extrema_to_target(
+    extrema: list[tuple[int, float, str]],
+    times: np.ndarray,
+    targets: Sequence[float],
+) -> list[tuple[int, float, str]]:
+    """Safely prune weak/anomalous edge half-cycles when rep count slightly exceeds `logged_reps`."""
+    if not targets or len(extrema) < 6:
+        return extrema
+    out = list(extrema)
+    rep_cnt = (len(out) - 1) * 0.5
+    best_t = min(targets, key=lambda t: abs(rep_cnt - t))
+    if not (0.5 <= (rep_cnt - best_t) <= 2.5):
+        return out
+
+    amps = [abs(out[k][1] - out[k - 1][1]) for k in range(1, len(out))]
+    dts = [float(times[out[k][0]] - times[out[k - 1][0]]) for k in range(1, len(out))]
+    med_amp = float(np.median(amps)) if amps else 0.0
+    med_dt = float(np.median(dts)) if dts else 0.0
+    if med_amp <= 1e-9 or med_dt <= 1e-6:
+        return out
+
+    while (len(out) - 1) * 0.5 > best_t and len(out) >= 6:
+        a0 = abs(out[1][1] - out[0][1])
+        dt0 = float(times[out[1][0]] - times[out[0][0]])
+        weak_lead = (a0 < 0.72 * med_amp) or (dt0 > 1.75 * med_dt) or (dt0 < 0.45 * med_dt)
+
+        a1 = abs(out[-1][1] - out[-2][1])
+        dt1 = float(times[out[-1][0]] - times[out[-2][0]])
+        weak_tail = (a1 < 0.72 * med_amp) or (dt1 > 1.75 * med_dt) or (dt1 < 0.45 * med_dt)
+
+        if not weak_lead and not weak_tail:
+            break
+        if weak_lead and weak_tail:
+            if (a0 / med_amp) <= (a1 / med_amp):
+                out = out[1:]
+            else:
+                out = out[:-1]
+        elif weak_lead:
+            out = out[1:]
+        else:
+            out = out[:-1]
+    return out
+
+
+def score_cycles_against_template(
+    vals: np.ndarray,
+    extrema: Sequence[tuple[int, float, str]],
+    template_wave: Sequence[float] | np.ndarray | None,
+) -> float:
+    """Compute median normalized cross-correlation of full cycles against a 32-pt template."""
+    if len(extrema) < 3 or template_wave is None or len(template_wave) == 0:
+        return 0.0
+    tpl = np.asarray(template_wave, dtype=np.float64)
+    t_norm = float(np.linalg.norm(tpl))
+    if t_norm < 1e-6:
+        return 0.0
+    tpl = tpl / t_norm
+    n_tpl = len(tpl)
+
+    scores: list[float] = []
+    for k in range(0, len(extrema) - 2, 2):
+        i0 = int(extrema[k][0])
+        i1 = int(extrema[k + 2][0])
+        if i1 - i0 < 4 or i1 >= len(vals):
+            continue
+        seg = np.asarray(vals[i0 : i1 + 1], dtype=np.float64)
+        x_old = np.linspace(0.0, 1.0, len(seg))
+        x_new = np.linspace(0.0, 1.0, n_tpl)
+        resamp = np.interp(x_new, x_old, seg)
+        std = float(np.std(resamp))
+        if std < 1e-6:
+            continue
+        z = (resamp - float(np.mean(resamp))) / std
+        zn = float(np.linalg.norm(z))
+        if zn < 1e-6:
+            continue
+        z = z / zn
+        scores.append(max(float(np.dot(z, tpl)), float(np.dot(-z, tpl))))
+    return float(np.median(scores)) if scores else 0.0
+
+
 def _detect_rep_cycles(
     frames: Sequence[PoseFrame],
     s: int,
     e: int,
     *,
     posture: str = "dynamic",
+    expected_reps: float | None = None,
+    is_unilateral: bool = False,
+    cal_profile: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Confirm stationary periodic rep oscillations inside `[s..e]` and isolate exact first/last rep indices."""
     seg = frames[s : e + 1]
@@ -586,15 +886,25 @@ def _detect_rep_cycles(
         interp = np.interp(times, p_times, raw) if len(pres_local) < m else raw
         chan_arrays[attr] = _binomial_smooth(interp)
 
+    cal_active = bool(cal_profile and cal_profile.get("active"))
+    cal_proms = (cal_profile.get("channelMinProm") or {}) if cal_active else {}
+    cal_dom = list(cal_profile.get("dominantChannels") or []) if cal_active else []
+    cal_tpl = cal_profile.get("templateWave") if cal_active else None
+    min_half = max(0.25, min(1.2, float(cal_profile.get("minHalfSec") or 0.35))) if cal_active else 0.35
+    max_half = max(2.5, min(6.0, float(cal_profile.get("maxHalfSec") or 4.5))) if cal_active else 4.5
+    targets = _target_rep_candidates(expected_reps, is_unilateral=is_unilateral)
+
     best: dict[str, Any] | None = None
     best_rank = -1.0
 
-    for attr, min_prom in _REP_CHANNELS:
+    for attr, def_prom in _REP_CHANNELS:
         # Ignore bw/sh_y noise on supine bench except wrist_y & elbow_ang
         if posture == "bench" and attr not in ("wrist_y", "elbow_ang"):
             continue
+        min_prom = float(cal_proms.get(attr, def_prom))
+        min_prom = max(0.55 * def_prom, min(1.35 * def_prom, min_prom))
         vals = chan_arrays[attr]
-        ext = _zigzag_extrema(vals, times, min_prom)
+        ext = _zigzag_extrema(vals, times, min_prom, min_half_sec=min_half, max_half_sec=max_half)
         if len(ext) < 3:
             continue
 
@@ -632,6 +942,9 @@ def _detect_rep_cycles(
 
         if len(trimmed) < 3:
             continue
+
+        if targets:
+            trimmed = _prune_edge_extrema_to_target(trimmed, times, targets)
 
         half_reps = len(trimmed) - 1
         rep_count = half_reps * 0.5
@@ -689,6 +1002,20 @@ def _detect_rep_cycles(
         # Prefer primary body/limb channels slightly over noisy bbox width
         if attr == "bw":
             rank *= 0.85
+        if targets:
+            best_t = min(targets, key=lambda t: abs(rep_count - t))
+            dist = abs(rep_count - best_t)
+            sigma = max(1.25, 0.22 * best_t)
+            prior_mult = 1.0 + 0.55 * math.exp(-0.5 * (dist / sigma) ** 2)
+            if rep_count > max(targets) * 1.45:
+                prior_mult *= 0.75
+            rank *= prior_mult
+        if cal_active:
+            if attr in cal_dom:
+                rank *= 1.22
+            if cal_tpl and cal_dom and attr == cal_dom[0]:
+                ncc = score_cycles_against_template(vals, trimmed, cal_tpl)
+                rank *= 1.0 + 0.25 * max(0.0, ncc)
 
         if rank > best_rank:
             best_rank = rank
@@ -826,10 +1153,18 @@ def detect_lift_blocks_from_pose(
     min_block_sec: float = 4.0,
     multi_block: bool = False,
     frames_gray: Sequence[np.ndarray] | None = None,
+    expected_reps: float | None = None,
+    is_unilateral: bool = False,
+    cal_profile: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Detect clean `[unrack -> reps -> rack] +/- 1.0s` block(s) from pose + optional grayscale frames."""
     if not frames:
         return []
+    if cal_profile and cal_profile.get("active"):
+        if abs(pre_pad_sec - 1.0) < 1e-6 and cal_profile.get("leadPadSec") is not None:
+            pre_pad_sec = round(max(0.4, min(2.2, 0.5 * pre_pad_sec + 0.5 * float(cal_profile["leadPadSec"]))), 2)
+        if abs(post_pad_sec - 1.0) < 1e-6 and cal_profile.get("tailPadSec") is not None:
+            post_pad_sec = round(max(0.4, min(2.2, 0.5 * post_pad_sec + 0.5 * float(cal_profile["tailPadSec"]))), 2)
     t_min = frames[0].t
     t_max = clip_dur_sec if clip_dur_sec is not None else frames[-1].t
     sigs = _compute_kinematic_signals(frames)
@@ -863,7 +1198,15 @@ def detect_lift_blocks_from_pose(
         med_bw = float(np.median([frames[k].bw for k in pres_k]))
         if lying_frac < 0.60 or med_sh_hip > 0.08 or med_bh > 0.39 or med_bw < 0.28:
             continue
-        cyc = _detect_rep_cycles(frames, s, e, posture="bench")
+        cyc = _detect_rep_cycles(
+            frames,
+            s,
+            e,
+            posture="bench",
+            expected_reps=expected_reps,
+            is_unilateral=is_unilateral,
+            cal_profile=cal_profile,
+        )
         if cyc is not None and cyc["repCount"] >= 2.0:
             valid_bench.append((s, e, cyc))
 
@@ -922,7 +1265,15 @@ def detect_lift_blocks_from_pose(
     # Split any wide span where station center jumps mid-window, then verify periodic rep cycles!
     validated_dyn: list[tuple[int, int, dict[str, Any]]] = []
     for s, e in merged_dyn:
-        cyc = _detect_rep_cycles(frames, s, e, posture="dynamic")
+        cyc = _detect_rep_cycles(
+            frames,
+            s,
+            e,
+            posture="dynamic",
+            expected_reps=expected_reps,
+            is_unilateral=is_unilateral,
+            cal_profile=cal_profile,
+        )
         if cyc is not None:
             validated_dyn.append((s, e, cyc))
 
@@ -1196,6 +1547,9 @@ def detect_lift_bounds_in_video(
     pre_pad_sec: float = 1.0,
     post_pad_sec: float = 1.0,
     model_path: str | Path | None = None,
+    expected_reps: float | None = None,
+    is_unilateral: bool = False,
+    cal_profile: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Detect `[unrack -> reps -> rack] +/- 1.0s` trim bounds inside an MP4 clip."""
     p = Path(video_path)
@@ -1227,7 +1581,7 @@ def detect_lift_bounds_in_video(
 
     if not frames_t:
         return None
-    pose_frames = extract_pose_frames(frames_t, imgsz=imgsz, model_path=model_path)
+    pose_frames = extract_pose_frames(frames_t, imgsz=imgsz, model_path=model_path, cal_profile=cal_profile)
     grays = _prep_gray_frames(frames_t)
     blocks = detect_lift_blocks_from_pose(
         pose_frames,
@@ -1236,6 +1590,9 @@ def detect_lift_bounds_in_video(
         post_pad_sec=post_pad_sec,
         multi_block=False,
         frames_gray=grays,
+        expected_reps=expected_reps,
+        is_unilateral=is_unilateral,
+        cal_profile=cal_profile,
     )
     if not blocks:
         return None
@@ -1250,6 +1607,8 @@ def detect_situp_pose_from_frames(
     clip_dur_sec: float | None = None,
     pre_pad_sec: float = 0.4,
     post_pad_sec: float = 0.4,
+    expected_reps: float | None = None,
+    cal_profile: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Detect sit-up / torso-flexion rep cycles using `sh_y` + `torso_ang` corroboration and stable `hip_y`."""
     pres = [pf for pf in frames if pf.present]
@@ -1331,6 +1690,10 @@ def detect_situp_pose_from_frames(
         if rec_cxs and last_pf.present and abs(last_pf.cx - float(np.median(rec_cxs))) > 0.12:
             ext = ext[:-1]
 
+    targets = _target_rep_candidates(expected_reps, is_unilateral=False)
+    if targets:
+        ext = _prune_edge_extrema_to_target(ext, times, targets)
+
     if len(ext) < 5:
         return None
     half_count = (len(ext) - 1) + (1 if started_mid else 0) + (1 if ended_mid else 0)
@@ -1375,6 +1738,8 @@ def detect_situp_pose_bounds(
     pre_pad_sec: float = 0.4,
     post_pad_sec: float = 0.4,
     model_path: str | Path | None = None,
+    expected_reps: float | None = None,
+    cal_profile: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Detect sit-up / leg-machine crunch rep cycles and trim bounds inside an MP4 clip."""
     p = Path(video_path)
@@ -1408,12 +1773,19 @@ def detect_situp_pose_bounds(
 
     if len(frames_t) < 8:
         return None
-    pose_frames = extract_pose_frames(frames_t, imgsz=imgsz, model_path=model_path, prefer_seated=True)
+    pose_frames = extract_pose_frames(
+        frames_t,
+        imgsz=imgsz,
+        model_path=model_path,
+        prefer_seated=True,
+    )
     return detect_situp_pose_from_frames(
         pose_frames,
         clip_dur_sec=dur,
         pre_pad_sec=pre_pad_sec,
         post_pad_sec=post_pad_sec,
+        expected_reps=expected_reps,
+        cal_profile=cal_profile,
     )
 
 

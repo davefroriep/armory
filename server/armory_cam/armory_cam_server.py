@@ -79,9 +79,14 @@ except ImportError:
     from bar_tracker import detect_station_sets_for_video
 
 try:
-    from .lift_detector import detect_lift_bounds_in_video, detect_situp_pose_bounds
+    from .lift_detector import detect_lift_bounds_in_video, detect_situp_pose_bounds, resolve_pose_model_path
 except ImportError:
-    from lift_detector import detect_lift_bounds_in_video, detect_situp_pose_bounds
+    from lift_detector import detect_lift_bounds_in_video, detect_situp_pose_bounds, resolve_pose_model_path
+
+try:
+    from . import pose_calibration as pc
+except ImportError:
+    import pose_calibration as pc
 
 try:
     from .house_audio import HouseAudioConfig, HouseAudioManager, encode_mono_pcm_to_wav, validate_sfx_filename
@@ -4420,6 +4425,10 @@ class ArmoryCamService:
         self.config_path = self.root / "config.json"
         self.clips_index_path = self.clips_root / "index.jsonl"
         self.cal_state_path = self.root / "calibration_state.json"
+        self._pose_cal_lock = threading.Lock()
+        self._pose_cal_cache: dict[str, Any] | None = None
+        self._pose_cal_mtime: float = -1.0
+        self._pose_cal_timer: threading.Timer | None = None
         self.preview_local_path = self.root / "preview_overview.jpg"
         for d in (
             self.root,
@@ -10386,6 +10395,122 @@ class ArmoryCamService:
             if pair is not None:
                 pair[0].set()
 
+    def _load_cached_pose_profiles(self) -> dict[str, Any]:
+        p = self.root / "calibration" / "pose_profiles.json"
+        with self._pose_cal_lock:
+            if not p.is_file():
+                self._pose_cal_cache = {"version": 1, "goldenClips": 0, "profiles": {}}
+                self._pose_cal_mtime = -1.0
+                return self._pose_cal_cache
+            try:
+                mt = float(p.stat().st_mtime)
+            except OSError:
+                mt = -1.0
+            if self._pose_cal_cache is not None and mt == self._pose_cal_mtime:
+                return self._pose_cal_cache
+            doc = pc.load_pose_profiles(self.root)
+            self._pose_cal_cache = doc
+            self._pose_cal_mtime = mt
+            return doc
+
+    def get_pose_profile(
+        self,
+        *,
+        ex_id: str = "",
+        ex_name: str = "",
+        camera: str = "",
+    ) -> dict[str, Any] | None:
+        doc = self._load_cached_pose_profiles()
+        return pc.lookup_pose_profile(doc, ex_id=ex_id, ex_name=ex_name, camera=camera)
+
+    def get_pose_profiles_summary(self) -> dict[str, Any]:
+        doc = self._load_cached_pose_profiles()
+        profs = doc.get("profiles") if isinstance(doc.get("profiles"), dict) else {}
+        active_ex: set[str] = set()
+        for k, v in profs.items():
+            if isinstance(v, dict) and v.get("active"):
+                active_ex.add(str(k).split("|", 1)[0])
+        return {
+            "ok": True,
+            "poseModel": str(doc.get("poseModel") or resolve_pose_model_path().name),
+            "goldenClips": int(doc.get("goldenClips") or 0),
+            "calibratedExercises": len(active_ex),
+            "updatedAt": str(doc.get("updatedAt") or ""),
+            "profiles": profs,
+        }
+
+    def _schedule_pose_calibration_rebuild(self, delay_sec: float = 10.0) -> None:
+        """Debounced low-priority background rebuild of Golden Clip pose profiles."""
+        with self._pose_cal_lock:
+            if self._pose_cal_timer is not None:
+                try:
+                    self._pose_cal_timer.cancel()
+                except Exception:
+                    pass
+
+            def _run() -> None:
+                try:
+                    doc = pc.build_pose_profiles(self.root, save=True)
+                    with self._pose_cal_lock:
+                        self._pose_cal_cache = doc
+                        p = self.root / "calibration" / "pose_profiles.json"
+                        self._pose_cal_mtime = float(p.stat().st_mtime) if p.is_file() else -1.0
+                except Exception as exc:
+                    self.log.debug("pose calibration rebuild failed: %s", exc)
+
+            t = threading.Timer(max(0.5, float(delay_sec)), _run)
+            t.daemon = True
+            self._pose_cal_timer = t
+            t.start()
+
+    def _lookup_wallboard_logged_reps(
+        self,
+        set_id: str | None = None,
+        ex_name: str | None = None,
+    ) -> float | None:
+        """Fallback lookup of logged reps from live wallboard state when client omits `loggedReps`."""
+        try:
+            raw = self.wallboard.current_state_json()
+            state = json.loads(raw) if raw else {}
+        except Exception:
+            return None
+        lift = state.get("lift") if isinstance(state, dict) else None
+        if not isinstance(lift, dict):
+            return None
+
+        clean_sid = (set_id or "").strip()
+        if clean_sid:
+            for ex in lift.get("allExercises") or []:
+                if not isinstance(ex, dict) or ex.get("exType") == "time":
+                    continue
+                for st in ex.get("sets") or []:
+                    if isinstance(st, dict) and str(st.get("id") or "").strip() == clean_sid:
+                        r_val = st.get("r")
+                        if isinstance(r_val, (int, float)) and 2.0 <= float(r_val) <= 100.0:
+                            return float(r_val)
+
+        ex_low = (ex_name or "").strip().lower()
+        if ex_low:
+            stage = lift.get("stage") if isinstance(lift.get("stage"), dict) else {}
+            for station in stage.get("stations") or []:
+                if not isinstance(station, dict) or station.get("exType") == "time":
+                    continue
+                if str(station.get("exName") or "").strip().lower() != ex_low:
+                    continue
+                done_reps: list[float] = []
+                for st in station.get("sets") or []:
+                    if not isinstance(st, dict) or st.get("state") != "done":
+                        continue
+                    rv = str(st.get("repsVal") or "")
+                    m = re.search(r"(\d+(?:\.\d+)?)", rv)
+                    if m:
+                        val = float(m.group(1))
+                        if 2.0 <= val <= 100.0:
+                            done_reps.append(val)
+                if done_reps:
+                    return done_reps[-1]
+        return None
+
     def _detect_window_for_method(
         self,
         method: str,
@@ -10398,6 +10523,8 @@ class ArmoryCamService:
         hold_sec: int | None = None,
         equip: str | None = None,
         ex_name: str | None = None,
+        ex_id: str | None = None,
+        logged_reps: float | None = None,
         shared_scan_path: Path | None = None,
     ) -> tuple[int, int] | None:
         m = (method or "").strip().lower()
@@ -10481,9 +10608,32 @@ class ArmoryCamService:
                             "leg machine" in cam_cfg.name.lower()
                             or any(w in (ex_name or "").lower() for w in ("sit up", "sit-up", "situp", "crunch"))
                         )
-                        blk = detect_situp_pose_bounds(probe_scan) if is_situp else None
+                        is_unilat = any(
+                            k in f"{ex_id or ''} {ex_name or ''}".lower()
+                            for k in ("bulgarian", "split-squat", "split squat", "single-arm", "single-leg", "one-arm", "lunge")
+                        )
+                        cal_prof = self.get_pose_profile(
+                            ex_id=ex_id or "",
+                            ex_name=ex_name or "",
+                            camera=cam_cfg.name,
+                        )
+                        blk = (
+                            detect_situp_pose_bounds(
+                                probe_scan,
+                                expected_reps=logged_reps,
+                                cal_profile=cal_prof,
+                            )
+                            if is_situp
+                            else None
+                        )
                         if not blk:
-                            blk = detect_lift_bounds_in_video(probe_scan, sample_hz=2.5)
+                            blk = detect_lift_bounds_in_video(
+                                probe_scan,
+                                sample_hz=2.5,
+                                expected_reps=logged_reps,
+                                is_unilateral=is_unilat,
+                                cal_profile=cal_prof,
+                            )
                         if not blk:
                             return None
                         base_ms = s_ms if own_motion_scan else win_s
@@ -10506,14 +10656,37 @@ class ArmoryCamService:
                 return None
             if not scan_tmp.is_file():
                 return None
+            is_unilat = any(
+                k in f"{ex_id or ''} {ex_name or ''}".lower()
+                for k in ("bulgarian", "split-squat", "split squat", "single-arm", "single-leg", "one-arm", "lunge")
+            )
+            cal_prof = self.get_pose_profile(
+                ex_id=ex_id or "",
+                ex_name=ex_name or "",
+                camera=cam_cfg.name,
+            )
             if m == "pose_v2":
                 is_situp = (
                     "leg machine" in cam_cfg.name.lower()
                     or any(w in (ex_name or "").lower() for w in ("sit up", "sit-up", "situp", "crunch"))
                 )
-                blk = detect_situp_pose_bounds(scan_tmp) if is_situp else None
+                blk = (
+                    detect_situp_pose_bounds(
+                        scan_tmp,
+                        expected_reps=logged_reps,
+                        cal_profile=cal_prof,
+                    )
+                    if is_situp
+                    else None
+                )
                 if not blk:
-                    blk = detect_lift_bounds_in_video(scan_tmp, sample_hz=2.5)
+                    blk = detect_lift_bounds_in_video(
+                        scan_tmp,
+                        sample_hz=2.5,
+                        expected_reps=logged_reps,
+                        is_unilateral=is_unilat,
+                        cal_profile=cal_prof,
+                    )
                 if not blk:
                     return None
                 s_ms = win_s + int(round(float(blk["startSec"]) * 1000.0))
@@ -10521,7 +10694,13 @@ class ArmoryCamService:
                 return (s_ms, e_ms) if e_ms - s_ms >= 8000 else None
 
             if m == "pose_db":
-                blk = detect_lift_bounds_in_video(scan_tmp, sample_hz=2.5)
+                blk = detect_lift_bounds_in_video(
+                    scan_tmp,
+                    sample_hz=2.5,
+                    expected_reps=logged_reps,
+                    is_unilateral=is_unilat,
+                    cal_profile=cal_prof,
+                )
                 if blk:
                     s_ms = win_s + int(round(float(blk["startSec"]) * 1000.0))
                     e_ms = win_s + int(round(float(blk["endSec"]) * 1000.0))
@@ -10539,7 +10718,14 @@ class ArmoryCamService:
                         station = "smith_bar" if "smith" in cam_cfg.name.lower() else "rack_barbell"
 
             dl_lead = 2.0 if (station == "rack_barbell" and "deadlift" in (ex_name or "").lower()) else 0.25
-            cands = detect_station_sets_for_video(scan_tmp, station, use_nvdec=True, pre_pad_sec=dl_lead)
+            cands = detect_station_sets_for_video(
+                scan_tmp,
+                station,
+                use_nvdec=True,
+                pre_pad_sec=dl_lead,
+                expected_reps=logged_reps,
+                is_unilateral=is_unilat,
+            )
             # Merge same-set fragments (<= 15s pause for unilateral lifts; tighter 8s merge for DB fallback)
             merge_gap_s = 8.0 if m == "pose_db" else 15.0
             merged_items: list[tuple[float, float]] = []
@@ -10803,6 +10989,8 @@ class ArmoryCamService:
         hold_sec: int | None = None,
         include_audio: bool = True,
         track_policy: dict[str, Any] | None = None,
+        ex_id: str | None = None,
+        logged_reps: float | None = None,
     ) -> dict[str, Any]:
         """Track 3 unarmed set auto-clipper with <=15s fragment merge, hard-floor lookback, and soft-trash restore."""
         t0 = time.perf_counter()
@@ -10879,6 +11067,11 @@ class ArmoryCamService:
 
         cv_methods = [m for m in methods if m not in ("none", "timer_window", "motion")]
         can_use_shared_scan = getattr(self._detect_window_for_method, "__func__", None) is ArmoryCamService._detect_window_for_method
+        eff_logged_reps = (
+            float(logged_reps)
+            if (logged_reps is not None and float(logged_reps) >= 2.0 and (ex_type or "") != "time")
+            else (self._lookup_wallboard_logged_reps(clean_set_id, ex_name) if (ex_type or "") != "time" else None)
+        )
 
         def _scan_window(w_s: int, w_e: int) -> tuple[tuple[int, int] | None, str, Path | None]:
             if w_e - w_s < 4000:
@@ -10900,18 +11093,21 @@ class ArmoryCamService:
                     continue
                 if meth in cv_methods and scan_file is None and can_use_shared_scan:
                     continue
-                cand_b = self._detect_window_for_method(
-                    meth,
-                    session_id=session_id,
-                    cam_cfg=cam_cfg,
-                    win_s=w_s,
-                    win_e=w_e,
-                    set_at_ms=int(set_at_ms),
-                    hold_sec=hold_sec,
-                    equip=equip,
-                    ex_name=ex_name,
-                    shared_scan_path=scan_file,
-                )
+                det_kw: dict[str, Any] = {
+                    "session_id": session_id,
+                    "cam_cfg": cam_cfg,
+                    "win_s": w_s,
+                    "win_e": w_e,
+                    "set_at_ms": int(set_at_ms),
+                    "hold_sec": hold_sec,
+                    "equip": equip,
+                    "ex_name": ex_name,
+                    "shared_scan_path": scan_file,
+                }
+                if can_use_shared_scan:
+                    det_kw["ex_id"] = ex_id
+                    det_kw["logged_reps"] = eff_logged_reps
+                cand_b = self._detect_window_for_method(meth, **det_kw)
                 if cand_b is not None:
                     if cand_b[1] <= hard_floor_ms + 4_000 or cand_b[0] < max(0, hard_floor_ms - 3_000):
                         continue
@@ -11831,6 +12027,19 @@ class ArmoryCamService:
             **({"driveUrl": drive_info["driveUrl"]} if drive_info.get("driveUrl") else {}),
         }
         self._update_clip_index_row(target.name, rel_url, updated)
+        try:
+            pc.record_manual_trim(
+                self.root,
+                file_name=target.name,
+                clip_path=target,
+                ex_id=str(idx_row.get("exId") or ""),
+                ex_name=str(idx_row.get("exName") or ""),
+                camera=str(idx_row.get("camera") or ""),
+                logged_reps=idx_row.get("loggedReps"),
+            )
+            self._schedule_pose_calibration_rebuild()
+        except Exception:
+            pass
         return updated, 200
 
     def trim_clip(
@@ -11953,6 +12162,19 @@ class ArmoryCamService:
             **({"driveUrl": drive_info["driveUrl"]} if drive_info.get("driveUrl") else {}),
         }
         self._update_clip_index_row(target.name, rel_url, updated)
+        try:
+            pc.record_manual_trim(
+                self.root,
+                file_name=target.name,
+                clip_path=target,
+                ex_id=str(idx_row.get("exId") or ""),
+                ex_name=str(idx_row.get("exName") or ""),
+                camera=str(idx_row.get("camera") or ""),
+                logged_reps=idx_row.get("loggedReps"),
+            )
+            self._schedule_pose_calibration_rebuild()
+        except Exception:
+            pass
         return updated, 200
 
     @staticmethod
@@ -12035,6 +12257,11 @@ class ArmoryCamService:
         idx_row = self._find_clip_index_row(target.name) or {}
         cam_name = (camera or str(idx_row.get("camera") or "")).strip()
         ex_label = (ex_name or str(idx_row.get("exName") or "")).strip()
+        cal_prof = self.get_pose_profile(
+            ex_id=str(idx_row.get("exId") or ""),
+            ex_name=ex_label,
+            camera=cam_name,
+        )
 
         raw_span: tuple[float, float] | None = None
         method = "none"
@@ -12048,7 +12275,7 @@ class ArmoryCamService:
         )
         if is_situp_trim:
             try:
-                sblk = detect_situp_pose_bounds(target)
+                sblk = detect_situp_pose_bounds(target, cal_profile=cal_prof)
                 if sblk and float(sblk.get("endSec", 0.0)) - float(sblk.get("startSec", 0.0)) >= 2.0:
                     raw_span = (float(sblk["startSec"]), float(sblk["endSec"]))
                     method = "pose_situp"
@@ -12072,7 +12299,7 @@ class ArmoryCamService:
 
         if raw_span is None:
             try:
-                blk = detect_lift_bounds_in_video(target, sample_hz=2.5)
+                blk = detect_lift_bounds_in_video(target, sample_hz=2.5, cal_profile=cal_prof)
                 if blk and float(blk.get("endSec", 0.0)) - float(blk.get("startSec", 0.0)) >= 2.0:
                     raw_span = (float(blk["startSec"]), float(blk["endSec"]))
                     method = "pose_v2"
@@ -13301,11 +13528,15 @@ class ArmoryCamService:
                 except Exception:
                     notified = []
         next_m = next((m for m in CALIBRATION_MILESTONES if clip_count < m), None)
+        cal_sum = self.get_pose_profiles_summary()
         return {
             "clipCount": clip_count,
             "milestones": list(CALIBRATION_MILESTONES),
             "notified": sorted(set(notified)),
             "nextMilestone": next_m,
+            "calibratedExercises": int(cal_sum.get("calibratedExercises") or 0),
+            "goldenClips": int(cal_sum.get("goldenClips") or 0),
+            "poseModel": str(cal_sum.get("poseModel") or resolve_pose_model_path().name),
         }
 
     def check_calibration_milestones(self) -> list[int]:
@@ -16166,6 +16397,7 @@ DASHBOARD_HTML = """<!doctype html>
             <h2 style="margin:0;display:flex;align-items:center;gap:8px">
               <span>Clip Vault</span>
               <span id="calBadge" class="pill">0 / 5 clips for pose calibration</span>
+              <button id="recalPoseBtn" class="btn sec sm" type="button" style="font-size:11px;padding:3px 9px" onclick="recalibratePoseProfiles()">Recalibrate</button>
             </h2>
             <div class="vault-filters">
               <select id="vaultExSel" aria-label="Filter clips by exercise"><option value="">All Exercises</option></select>
@@ -19574,10 +19806,15 @@ async function pollStatus() {
       const cal = st.calibration;
       const calEl = $('calBadge');
       if (calEl) {
-        calEl.textContent = cal.nextMilestone
-          ? `${cal.clipCount} / ${cal.nextMilestone} clips for pose calibration`
-          : `${cal.clipCount} clips · 50+ full calibration ready`;
-        calEl.className = 'pill ' + (cal.clipCount >= 5 ? 'ok' : '');
+        if ((cal.calibratedExercises || 0) > 0) {
+          calEl.textContent = `${cal.calibratedExercises} exercises calibrated · ${cal.goldenClips || 0} golden clips (${cal.poseModel || 'yolo'})`;
+          calEl.className = 'pill ok';
+        } else {
+          calEl.textContent = cal.nextMilestone
+            ? `${cal.clipCount} / ${cal.nextMilestone} clips for pose calibration`
+            : `${cal.clipCount} clips · 50+ full calibration ready`;
+          calEl.className = 'pill ' + (cal.clipCount >= 5 ? 'ok' : '');
+        }
       }
     }
     if (st.voice) {
@@ -19597,6 +19834,18 @@ async function pollStatus() {
     }
     syncOverview();
   } catch {}
+}
+
+async function recalibratePoseProfiles() {
+  const btn = $('recalPoseBtn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Calibrating...'; }
+  try {
+    const res = await fetch('/api/calibration/rebuild', { method: 'POST' }).then(r => r.json());
+    if (res && res.ok) {
+      await pollStatus();
+    }
+  } catch {}
+  if (btn) { btn.disabled = false; btn.textContent = 'Recalibrate'; }
 }
 
 function escHtml(str) {
@@ -29492,6 +29741,19 @@ def create_app(service: ArmoryCamService) -> Flask:
     def api_status() -> Response:
         return jsonify(service.status_snapshot())
 
+    @app.get("/api/calibration/profiles")
+    def api_calibration_profiles() -> Response:
+        return jsonify(service.get_pose_profiles_summary())
+
+    @app.post("/api/calibration/rebuild")
+    def api_calibration_rebuild() -> Response:
+        doc = pc.build_pose_profiles(service.root, save=True)
+        with service._pose_cal_lock:
+            service._pose_cal_cache = doc
+            p = service.root / "calibration" / "pose_profiles.json"
+            service._pose_cal_mtime = float(p.stat().st_mtime) if p.is_file() else -1.0
+        return jsonify(service.get_pose_profiles_summary())
+
     @app.get("/api/config")
     def api_get_config() -> Response:
         with service.lock:
@@ -30386,6 +30648,11 @@ def create_app(service: ArmoryCamService) -> Flask:
             os.replace(tmp_idx, idx_path)
 
             rev_count = sum(1 for v in sets_map.values() if isinstance(v, dict) and v.get("reviewed"))
+
+        try:
+            service._schedule_pose_calibration_rebuild()
+        except Exception:
+            pass
 
         resp = jsonify({
             "ok": True,
@@ -31788,6 +32055,11 @@ def create_app(service: ArmoryCamService) -> Flask:
             cams_list = [cam_override]
         hold_raw = body.get("holdSec")
         hold_sec = int(_parse_num(hold_raw, 45, 1, 600, as_int=True)) if hold_raw is not None else None
+        raw_lr = body.get("loggedReps") if body.get("loggedReps") is not None else body.get("reps")
+        logged_reps = float(_parse_num(raw_lr, 0.0, 1.0, 100.0, as_int=False)) if raw_lr is not None else None
+        if logged_reps is not None and logged_reps < 1.0:
+            logged_reps = None
+        ex_id = str(body.get("exId") or "").strip() or None
         res = service.auto_clip_recent(
             session_id=sid,
             ex_name=ex_name,
@@ -31800,6 +32072,8 @@ def create_app(service: ArmoryCamService) -> Flask:
             hold_sec=hold_sec,
             include_audio=bool(body.get("includeAudio", True)),
             track_policy=(body.get("trackPolicy") if isinstance(body.get("trackPolicy"), dict) else None),
+            ex_id=ex_id,
+            logged_reps=logged_reps,
         )
         return jsonify(res)
 

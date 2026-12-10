@@ -15811,6 +15811,198 @@ class TestTonightFixesRegression(unittest.TestCase):
                 svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_one_euro_smoothing_zero_phase_and_gap_isolation(self) -> None:
+        import math
+        from server.armory_cam import lift_detector as ld
+
+        rng = np.random.default_rng(42)
+        times = np.arange(0.0, 12.0, 0.2, dtype=np.float64)
+        clean = 0.50 + 0.12 * np.sin(2.0 * math.pi * times / 2.4)
+        noisy = clean + rng.normal(0.0, 0.025, size=len(times))
+        smoothed = ld.one_euro_smooth_1d(noisy, times)
+
+        # Jitter RMSE against underlying clean sine should drop noticeably without phase lag
+        err_noisy = float(np.sqrt(np.mean((noisy - clean) ** 2)))
+        err_smooth = float(np.sqrt(np.mean((smoothed - clean) ** 2)))
+        self.assertLess(err_smooth, err_noisy * 0.85)
+
+        peak_clean_t = float(times[int(np.argmax(clean[5:25])) + 5])
+        peak_sm_t = float(times[int(np.argmax(smoothed[5:25])) + 5])
+        self.assertLessEqual(abs(peak_sm_t - peak_clean_t), 0.25)
+
+        # Gap isolation: two separated present islands must not bleed across present=False gap
+        frames: list[ld.PoseFrame] = []
+        for idx_t, t in enumerate(times[:20]):
+            if 8 <= idx_t <= 11:
+                frames.append(ld.PoseFrame(t=float(t), present=False))
+            else:
+                base_sh = 0.25 if idx_t < 8 else 0.75
+                frames.append(ld.PoseFrame(
+                    t=float(t),
+                    present=True,
+                    cx=0.5,
+                    cy=0.5,
+                    bw=0.3,
+                    bh=0.5,
+                    sh_y=base_sh + (0.02 if idx_t % 2 == 0 else -0.02),
+                    hip_y=0.55,
+                ))
+        out = ld.smooth_pose_frames_one_euro(frames)
+        self.assertFalse(out[9].present)
+        self.assertLess(out[7].sh_y, 0.35)
+        self.assertGreater(out[12].sh_y, 0.65)
+
+    def test_logged_reps_prior_and_bogus_rejection(self) -> None:
+        import math
+        from server.armory_cam import lift_detector as ld
+
+        def _mk_frame(t: float, sh_y: float, cx: float = 0.52) -> ld.PoseFrame:
+            return ld.PoseFrame(
+                t=float(t),
+                present=True,
+                cx=cx,
+                cy=0.50,
+                bw=0.32,
+                bh=0.55,
+                torso_ang=14.0,
+                sh_y=sh_y,
+                hip_y=0.54,
+                wrist_y=sh_y + 0.04,
+                wrist_to_sh_y=0.20,
+                elbow_ang=150.0,
+                knee_ang=125.0,
+                ankle_x=cx,
+                ankle_y=0.82,
+                torso_len=0.22,
+                hip_ankle_dy=0.28,
+            )
+
+        # 6 clean squat reps (t=2..14s, period 2.0s) + weak trailing 0.5-rep bobble at t=15.0s
+        frames: list[ld.PoseFrame] = []
+        t = 0.0
+        while t <= 18.0:
+            if 2.0 <= t <= 14.0:
+                ph = 0.5 - 0.5 * math.cos(2.0 * math.pi * (t - 2.0) / 2.0)
+                frames.append(_mk_frame(t, 0.28 + 0.14 * ph))
+            elif 14.4 <= t <= 15.6:
+                # Weak partial trailing movement (amp ~ 0.055 < 0.72 * 0.14)
+                ph = math.sin(math.pi * (t - 14.4) / 1.2)
+                frames.append(_mk_frame(t, 0.28 + 0.055 * ph))
+            else:
+                frames.append(_mk_frame(t, 0.28))
+            t += 0.2
+
+        cyc_no_prior = ld._detect_rep_cycles(frames, 0, len(frames) - 1, posture="dynamic")
+        cyc_with_prior = ld._detect_rep_cycles(
+            frames, 0, len(frames) - 1, posture="dynamic", expected_reps=6, is_unilateral=False
+        )
+        self.assertIsNotNone(cyc_no_prior)
+        self.assertIsNotNone(cyc_with_prior)
+        self.assertGreater(cyc_no_prior["repCount"], 6.0)
+        self.assertEqual(cyc_with_prior["repCount"], 6.0)
+
+        # Unilateral target candidates support both per-leg (8) and combined (16)
+        self.assertEqual(ld._target_rep_candidates(8, is_unilateral=True), [8.0, 16.0])
+
+        # Bogus walking clip must STILL be rejected even when expected_reps=6 is provided
+        walk_frames = [_mk_frame(i * 0.25, 0.28 + 0.01 * math.sin(i), cx=0.20 + 0.02 * i) for i in range(40)]
+        self.assertIsNone(
+            ld._detect_rep_cycles(walk_frames, 0, len(walk_frames) - 1, posture="dynamic", expected_reps=6)
+        )
+
+    def test_pose_calibration_and_auto_recent_logged_reps(self) -> None:
+        import math
+        from unittest import mock
+        from server.armory_cam import lift_detector as ld
+        from server.armory_cam import pose_calibration as pc
+
+        tmp = Path(tempfile.mkdtemp(prefix="ac_posecal_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            # Template NCC scoring distinguishes matching cycle wave (-cos from min->max->min)
+            t = np.linspace(0.0, 1.0, 32)
+            tpl = -np.cos(2.0 * math.pi * t)
+            tpl = tpl / np.linalg.norm(tpl)
+            cyc_vals = -np.cos(2.0 * math.pi * np.linspace(0.0, 1.0, 21))
+            vals = np.concatenate([cyc_vals[:-1], cyc_vals])
+            ext = [(0, -1.0, "min"), (10, 1.0, "max"), (20, -1.0, "min"), (30, 1.0, "max"), (40, -1.0, "min")]
+            self.assertGreater(ld.score_cycles_against_template(vals, ext, tpl), 0.90)
+
+            samples = [
+                {
+                    "key": "d1|s1", "date": "2026-12-01", "exId": "deadlift", "exName": "Deadlift",
+                    "exSlug": "deadlift", "exNameSlug": "deadlift", "camera": "Rack Cam", "camSlug": "rack-cam",
+                    "channel": "hip_y", "medAmp": 0.14, "channelAmps": {"hip_y": 0.16, "sh_y": 0.15},
+                    "stationCx": 0.54, "medBh": 0.58, "repPeriodSec": 3.0, "leadOffsetSec": 1.1, "tailOffsetSec": 0.9,
+                    "templateWave": [round(float(v), 4) for v in tpl],
+                },
+                {
+                    "key": "d2|s2", "date": "2026-12-02", "exId": "deadlift", "exName": "Deadlift",
+                    "exSlug": "deadlift", "exNameSlug": "deadlift", "camera": "Rack Cam", "camSlug": "rack-cam",
+                    "channel": "hip_y", "medAmp": 0.15, "channelAmps": {"hip_y": 0.17, "sh_y": 0.15},
+                    "stationCx": 0.55, "medBh": 0.59, "repPeriodSec": 3.2, "leadOffsetSec": 0.9, "tailOffsetSec": 1.1,
+                    "templateWave": [round(float(v), 4) for v in tpl],
+                },
+            ]
+            doc = pc.aggregate_golden_samples(samples, model_name="yolo11n-pose.pt")
+            pc.save_pose_profiles(tmp, doc)
+            loaded = pc.load_pose_profiles(tmp)
+            prof = pc.lookup_pose_profile(loaded, ex_id="deadlift", camera="Rack Cam")
+            self.assertIsNotNone(prof)
+            self.assertTrue(prof["active"])
+            self.assertEqual(prof["dominantChannels"][0], "hip_y")
+
+            # LOO date exclusion filters out d2 cleanly
+            doc_loo = pc.aggregate_golden_samples(samples, exclude_dates={"2026-12-02"}, model_name="yolo11n-pose.pt")
+            self.assertIsNone(pc.lookup_pose_profile(doc_loo, ex_id="deadlift", camera="Rack Cam"))
+
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False, share_publish_enabled=False)
+            app = ac.create_app(svc)
+            client = app.test_client()
+
+            r_prof = client.get("/api/calibration/profiles")
+            self.assertEqual(r_prof.status_code, 200)
+            p_json = r_prof.get_json()
+            self.assertTrue(p_json["ok"])
+            self.assertEqual(p_json["calibratedExercises"], 1)
+            self.assertEqual(p_json["goldenClips"], 2)
+
+            st_json = svc.status_snapshot()
+            self.assertEqual(st_json["calibration"]["calibratedExercises"], 1)
+            self.assertIn("clipCount", st_json["calibration"])
+
+            # /api/clip/auto-recent passes loggedReps; wallboard lookup fills it when omitted
+            wb_payload = {
+                "mode": "lift",
+                "workoutActive": True,
+                "lift": {
+                    "allExercises": [{
+                        "exId": "deadlift",
+                        "name": "Deadlift",
+                        "exType": "weight",
+                        "sets": [{"id": "set_wb_1", "r": 7, "done": True}],
+                    }]
+                },
+            }
+            svc.wallboard.update_state(wb_payload, workout_active=True, source_url="http://127.0.0.1")
+            self.assertEqual(svc._lookup_wallboard_logged_reps("set_wb_1", "Deadlift"), 7.0)
+
+            with mock.patch.object(svc, "auto_clip_recent", return_value={"ok": True, "skipped": True}) as m_auto:
+                resp = client.post("/api/clip/auto-recent", json={
+                    "sessionId": "s1",
+                    "exId": "deadlift",
+                    "exName": "Deadlift",
+                    "setId": "set_wb_1",
+                    "loggedReps": 6,
+                })
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(m_auto.call_args.kwargs["logged_reps"], 6.0)
+                self.assertEqual(m_auto.call_args.kwargs["ex_id"], "deadlift")
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()
