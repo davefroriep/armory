@@ -1176,7 +1176,7 @@ def populate_thumbs_for_segments(
     return saved
 
 
-def enforce_raw_storage_cap(raw_backup_root: Path, max_gb: float = 90.0) -> int:
+def enforce_raw_storage_cap(raw_backup_root: Path, max_gb: float = 160.0) -> int:
     """Delete oldest raw `.mkv` and `raw_aud_*.m4a` files when raw buffer exceeds `max_gb`."""
     if not raw_backup_root.is_dir():
         return 0
