@@ -878,4 +878,106 @@ describe('VoiceController room source relay', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('delta-shifts remaining sets on voice amend_last_set and log_current for ramped prev weights & reps, and restores cleanly on undo', () => {
+    // (a) amend_last_set on checked Set 1 of ramped prev (100x15, 110x15, 120x15)
+    const amendSess: LiftSession = {
+      id: 'sess_voice_delta_amend',
+      name: 'Upper 2',
+      routineId: null,
+      eventId: null,
+      startMs: Date.now(),
+      endMs: null,
+      status: 'active',
+      bwKg: 88.5,
+      rpe: null,
+      exs: [
+        {
+          uid: 'u_fly',
+          exId: 'barbell-bench-press',
+          sets: [
+            { id: 'f1', w: 100 * KG_PER_LB, r: 15, done: true, at: Date.now() - 5000, kind: 'n', wAuto: false, rAuto: false },
+            { id: 'f2', w: 110 * KG_PER_LB, r: 15, done: false, kind: 'n', wAuto: true, rAuto: true, wSrc: 'prev', rSrc: 'prev' },
+            { id: 'f3', w: 120 * KG_PER_LB, r: 15, done: false, kind: 'n', wAuto: true, rAuto: true, wSrc: 'prev', rSrc: 'prev' },
+          ],
+        },
+      ],
+    };
+    mockState.activeSess = amendSess;
+    voice.cursor = { exUid: 'u_fly', setId: 'f2' };
+
+    voice.receiveExternalEvent({
+      transcript: 'Armory last set was 110 for 17',
+      isFinal: true,
+      source: 'mic',
+      state: 'listening',
+    });
+    expect(Math.round((amendSess.exs[0].sets[0].w ?? 0) / KG_PER_LB)).toBe(110);
+    expect(amendSess.exs[0].sets[0].r).toBe(17);
+    expect(Math.round((amendSess.exs[0].sets[1].w ?? 0) / KG_PER_LB)).toBe(120);
+    expect(amendSess.exs[0].sets[1].r).toBe(17);
+    expect(Math.round((amendSess.exs[0].sets[2].w ?? 0) / KG_PER_LB)).toBe(130);
+    expect(amendSess.exs[0].sets[2].r).toBe(17);
+
+    voice.receiveExternalEvent({
+      transcript: 'Armory undo',
+      isFinal: true,
+      source: 'mic',
+      state: 'listening',
+    });
+    expect(Math.round((amendSess.exs[0].sets[0].w ?? 0) / KG_PER_LB)).toBe(100);
+    expect(amendSess.exs[0].sets[0].r).toBe(15);
+    expect(Math.round((amendSess.exs[0].sets[1].w ?? 0) / KG_PER_LB)).toBe(110);
+    expect(Math.round((amendSess.exs[0].sets[2].w ?? 0) / KG_PER_LB)).toBe(120);
+
+    // (b) log_current on Set 2 of 120x12, 120x12, 130x12 delta-shifts Set 3 to 140x14 without toggleDone overwriting it
+    const logSess: LiftSession = {
+      id: 'sess_voice_delta_log',
+      name: 'Upper 2',
+      routineId: null,
+      eventId: null,
+      startMs: Date.now(),
+      endMs: null,
+      status: 'active',
+      bwKg: 88.5,
+      rpe: null,
+      exs: [
+        {
+          uid: 'u_row',
+          exId: 'barbell-bench-press',
+          sets: [
+            { id: 'r1', w: 120 * KG_PER_LB, r: 12, done: true, at: Date.now() - 5000, kind: 'n', wAuto: false, rAuto: false },
+            { id: 'r2', w: 120 * KG_PER_LB, r: 12, done: false, kind: 'n', wAuto: true, rAuto: true, wSrc: 'prev', rSrc: 'prev' },
+            { id: 'r3', w: 130 * KG_PER_LB, r: 12, done: false, kind: 'n', wAuto: true, rAuto: true, wSrc: 'prev', rSrc: 'prev' },
+          ],
+        },
+      ],
+    };
+    mockState.activeSess = logSess;
+    voice.cursor = { exUid: 'u_row', setId: 'r2' };
+
+    voice.receiveExternalEvent({
+      transcript: 'Armory 130 for 14',
+      isFinal: true,
+      source: 'mic',
+      state: 'listening',
+    });
+    expect(logSess.exs[0].sets[1].done).toBe(true);
+    expect(Math.round((logSess.exs[0].sets[1].w ?? 0) / KG_PER_LB)).toBe(130);
+    expect(logSess.exs[0].sets[1].r).toBe(14);
+    expect(Math.round((logSess.exs[0].sets[2].w ?? 0) / KG_PER_LB)).toBe(140);
+    expect(logSess.exs[0].sets[2].r).toBe(14);
+
+    voice.receiveExternalEvent({
+      transcript: 'Armory undo',
+      isFinal: true,
+      source: 'mic',
+      state: 'listening',
+    });
+    expect(logSess.exs[0].sets[1].done).toBe(false);
+    expect(Math.round((logSess.exs[0].sets[1].w ?? 0) / KG_PER_LB)).toBe(120);
+    expect(logSess.exs[0].sets[1].r).toBe(12);
+    expect(Math.round((logSess.exs[0].sets[2].w ?? 0) / KG_PER_LB)).toBe(130);
+    expect(logSess.exs[0].sets[2].r).toBe(12);
+  });
 });

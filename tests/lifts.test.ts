@@ -101,41 +101,73 @@ describe('auto-fill from last time + forward fill', () => {
     const blank = buildExercise('bench', 3, null);
     expect(blank.sets.every((s) => s.w == null && s.r == null)).toBe(true);
   });
-  it('typing a weight flows forward into matching/carry sets without clobbering ramped previous sets', () => {
-    const straightPrev = sx('bench', [set(lb(155), 8), set(lb(155), 8), set(lb(155), 8)]);
+  it('universal weight & rep delta-shifts straight and ramped sets while isolating warm-ups, anchors, logged, and user-typed sets', () => {
+    const straightPrev = sx('bench', [set(lb(155), 10), set(lb(155), 10), set(lb(155), 10)]);
     const straight = buildExercise('bench', 4, straightPrev);
     editWeight(straight, 1, lb(160));
+    editReps(straight, 1, 12);
     expect(toDisplay(straight.sets[0].w!, 'lb')).toBe(155); // before: untouched
+    expect(straight.sets[0].r).toBe(10);
     expect(toDisplay(straight.sets[2].w!, 'lb')).toBe(160);
+    expect(straight.sets[2].r).toBe(12);
     expect(toDisplay(straight.sets[3].w!, 'lb')).toBe(160);
-    editWeight(straight, 2, lb(165)); // a later edit overrides the forwarded value, and flows on
+    expect(straight.sets[3].r).toBe(12);
+    editWeight(straight, 2, lb(165)); // a later edit shifts onward by +5
     expect(toDisplay(straight.sets[3].w!, 'lb')).toBe(165);
     expect(toDisplay(straight.sets[1].w!, 'lb')).toBe(160);
 
-    // Ramped previous sets (185->225->245 bench and 100->190->190 row) stay intact when Set 1 is edited or logged
-    const benchPrev = sx('bench', [set(lb(185), 8), set(lb(225), 12), set(lb(245), 8)]);
-    const bench = buildExercise('bench', 3, benchPrev);
-    addSet(bench, benchPrev); // 4th set beyond 3-set history
-    expect([0, 1, 2, 3].map((i) => prevSetFor(benchPrev, bench, i)?.r ?? null)).toEqual([8, 12, 8, null]);
-    editWeight(bench, 0, lb(195));
-    editReps(bench, 0, 10);
-    expect(toggleDone(bench, 0, BENCH)).toBe(true);
-    expect([1, 2].map((i) => [Math.round(toDisplay(bench.sets[i].w!, 'lb')), bench.sets[i].r])).toEqual([
-      [225, 12],
-      [245, 8],
+    // Ascending weight & rep ramps (100/110/120 × 8/10/12) delta-shift uniformly and stay intact on toggleDone
+    const ascPrev = sx('fly', [set(lb(100), 8), set(lb(110), 10), set(lb(120), 12)]);
+    const asc = buildExercise('fly', 3, ascPrev);
+    editWeight(asc, 0, lb(110));
+    editReps(asc, 0, 10);
+    expect(toggleDone(asc, 0, BENCH)).toBe(true);
+    expect([1, 2].map((i) => [Math.round(toDisplay(asc.sets[i].w!, 'lb')), asc.sets[i].r])).toEqual([
+      [120, 12],
+      [130, 14],
     ]);
+    expect(asc.sets[1].wSrc).toBe('carry');
+    expect(asc.sets[1].rSrc).toBe('carry');
 
-    const rowPrev = sx('row', [set(lb(100), 15), set(lb(190), 8), set(lb(190), 8)]);
+    // Partial ramp (120/120/130): bumping Set 2 +10 shifts Set 3 to 140
+    const rowPrev = sx('row', [set(lb(120), 12), set(lb(120), 12), set(lb(130), 12)]);
     const row = buildExercise('row', 3, rowPrev);
-    editWeight(row, 0, lb(110));
-    expect(toggleDone(row, 0, BENCH)).toBe(true);
-    expect([1, 2].map((i) => [Math.round(toDisplay(row.sets[i].w!, 'lb')), row.sets[i].r])).toEqual([
-      [190, 8],
-      [190, 8],
-    ]);
-    // Matching pair on Set 2 -> Set 3 still carries forward cleanly when Set 2 changes
-    editWeight(row, 1, lb(200));
-    expect(Math.round(toDisplay(row.sets[2].w!, 'lb'))).toBe(200);
+    editWeight(row, 1, lb(130));
+    expect(toggleDone(row, 1, BENCH)).toBe(true);
+    expect(Math.round(toDisplay(row.sets[2].w!, 'lb'))).toBe(140);
+
+    // Descending rep ramp (21/17/13): +2 -> 23/19/15, then -4 -> 19/15/11
+    const curlPrev = sx('curl', [set(lb(20), 21), set(lb(20), 17), set(lb(20), 13)]);
+    const curl = buildExercise('curl', 3, curlPrev);
+    editReps(curl, 0, 23);
+    expect(curl.sets.map((s) => s.r)).toEqual([23, 19, 15]);
+    editReps(curl, 0, 19);
+    expect(curl.sets.map((s) => s.r)).toEqual([19, 15, 11]);
+
+    // Floor clamping: weights clamp >= 0, reps clamp >= 1
+    const clampEx = buildExercise('curl', 3, sx('curl', [set(lb(20), 8), set(lb(10), 4), set(lb(5), 2)]));
+    editWeight(clampEx, 0, lb(0));
+    editReps(clampEx, 0, 1);
+    expect(clampEx.sets.map((s) => Math.round(toDisplay(s.w!, 'lb')))).toEqual([0, 0, 0]);
+    expect(clampEx.sets.map((s) => s.r)).toEqual([1, 1, 1]);
+
+    // Prescribed rxR snaps back to 'rx' when shifted back to original target
+    const rxRepsEx = buildExercise('bench', 3, null, false, undefined, {
+      rx: {
+        setsRx: [
+          { loadLb: 135, reps: 8 },
+          { loadLb: 145, reps: 10 },
+          { loadLb: 155, reps: 12 },
+        ],
+      },
+      unit: 'lb',
+    });
+    editReps(rxRepsEx, 0, 10);
+    expect(rxRepsEx.sets.map((s) => s.r)).toEqual([10, 12, 14]);
+    expect(rxRepsEx.sets[1].rSrc).toBe('carry');
+    editReps(rxRepsEx, 1, 10);
+    expect(rxRepsEx.sets[2].r).toBe(12);
+    expect(rxRepsEx.sets[2].rSrc).toBe('rx');
   });
   it('never overwrites a value the user typed, nor a logged set', () => {
     const e = buildExercise('bench', 3, prev);

@@ -10,7 +10,7 @@ import { advanceCursorAfterLog, resolveTargetSet } from './cursor';
 import { gymCam } from './gymCam';
 import {
   addSet, buildExercise, camsForExercise, canLog, collectUnfinishedItems, deleteSet, editReps, editWeight,
-  forward, hasLogged, isSessionStarted, toggleDone,
+  hasLogged, isSessionStarted, toggleDone,
 } from './logic';
 import { matchRoutineByTitle } from './seed';
 import { fromDisplay, liftSettings } from './settings';
@@ -269,7 +269,6 @@ export async function executeRemoteCommand(cmd: RemoteCommandFrame): Promise<Rem
         if (!Number.isFinite(wNum) || wNum < 0) return { ok: false, error: 'Invalid weight' };
         editWeight(se, ptr.setIdx, fromDisplay(wNum, u));
       }
-      forward(se, ptr.setIdx, { w: true });
     }
     if ('reps' in payload) {
       const rRaw = payload.reps;
@@ -280,7 +279,6 @@ export async function executeRemoteCommand(cmd: RemoteCommandFrame): Promise<Rem
         if (!Number.isFinite(rNum) || rNum < 0) return { ok: false, error: 'Invalid reps' };
         editReps(se, ptr.setIdx, rNum);
       }
-      forward(se, ptr.setIdx, { r: true });
     }
     if ('rpe' in payload) {
       const rpeRaw = payload.rpe;

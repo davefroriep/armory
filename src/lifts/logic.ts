@@ -146,23 +146,39 @@ export function resetSetToRx(se: SessionEx, idx: number): boolean {
 /**
  * Boostcamp-style forward fill for non-prescribed sets: values entered (or accepted) in set `from`
  * flow into later untouched suggestion sets without clobbering anchored or Rx-prescribed slots.
+ * When `onlyEmpty` (or `preservePrev`) is true, only blank (`null`) slots are filled so existing
+ * `prev`, `rx`, or delta-shifted `carry` targets stay intact.
  */
 export function forward(
   se: SessionEx,
   from: number,
-  fields: { w?: boolean; r?: boolean; prevW?: number | null; prevR?: number | null; preservePrev?: boolean },
+  fields: { w?: boolean; r?: boolean; prevW?: number | null; prevR?: number | null; preservePrev?: boolean; onlyEmpty?: boolean },
 ): void {
   const src = se.sets[from];
   if (!src || src.kind === 'w') return;
+  const keepExisting = !!(fields.onlyEmpty || fields.preservePrev);
   const sameW = (a: number | null | undefined, b: number | null | undefined): boolean =>
     a != null && b != null && Math.abs(a - b) < 0.05;
   for (let j = from + 1; j < se.sets.length; j++) {
     const t = se.sets[j];
     if (t.done || t.kind === 'w' || t.anchor || t.rxLock) continue;
-    const wLockedByPrev = t.wSrc === 'prev' && (fields.preservePrev || !sameW(t.w, fields.prevW));
+    if (keepExisting) {
+      if (fields.w && t.w == null && t.rxW == null && src.w != null) {
+        t.w = src.w;
+        t.wAuto = true;
+        t.wSrc = 'carry';
+      }
+      if (fields.r && t.r == null && t.rxR == null && src.r != null) {
+        t.r = src.r;
+        t.rAuto = true;
+        t.rSrc = 'carry';
+      }
+      continue;
+    }
+    const wLockedByPrev = t.wSrc === 'prev' && !sameW(t.w, fields.prevW);
     const rLockedByPrev =
       t.rSrc === 'prev' &&
-      (fields.preservePrev || fields.prevR == null || t.r !== fields.prevR || (fields.prevW != null && !sameW(t.w, fields.prevW)));
+      (fields.prevR == null || t.r !== fields.prevR || (fields.prevW != null && !sameW(t.w, fields.prevW)));
     if (fields.w && !wLockedByPrev && t.rxW == null && (t.wAuto || t.w == null)) {
       t.w = src.w;
       t.wAuto = src.w != null;
@@ -178,6 +194,68 @@ export function forward(
   }
 }
 
+/** Shared universal delta-shift / empty-fill / clear propagation for weight (`'w'`) and reps (`'r'`). */
+function propagateSetDelta(
+  se: SessionEx,
+  idx: number,
+  field: 'w' | 'r',
+  prevVal: number | null,
+  val: number | null,
+): void {
+  const s = se.sets[idx];
+  if (!s || s.kind === 'w') return;
+  const isW = field === 'w';
+  const autoKey = isW ? 'wAuto' : 'rAuto';
+  const srcKey = isW ? 'wSrc' : 'rSrc';
+  const rxKey = isW ? 'rxW' : 'rxR';
+  const minVal = isW ? 0 : 1;
+
+  if (prevVal != null && val != null) {
+    const delta = val - prevVal;
+    const changed = isW ? Math.abs(delta) > 1e-4 : delta !== 0;
+    if (!changed) return;
+    for (let j = idx + 1; j < se.sets.length; j++) {
+      const t = se.sets[j];
+      if (t.done || t.kind === 'w' || t.anchor || t.rxLock) continue;
+      const curVal = t[field];
+      const rxTarget = t[rxKey];
+      if (t[autoKey] && curVal != null) {
+        const nextVal = Math.max(minVal, curVal + delta);
+        const matchesRx = rxTarget != null && (isW ? Math.abs(nextVal - rxTarget) < 0.05 : nextVal === rxTarget);
+        if (matchesRx) {
+          t[field] = rxTarget;
+          t[srcKey] = 'rx';
+        } else {
+          t[field] = nextVal;
+          t[autoKey] = true;
+          t[srcKey] = 'carry';
+        }
+      } else if (curVal == null && rxTarget == null) {
+        t[field] = val;
+        t[autoKey] = true;
+        t[srcKey] = 'carry';
+      }
+    }
+    return;
+  }
+
+  for (let j = idx + 1; j < se.sets.length; j++) {
+    const t = se.sets[j];
+    if (t.done || t.kind === 'w' || t.anchor || t.rxLock || t[rxKey] != null) continue;
+    if (val != null) {
+      if (t[field] == null || (t[autoKey] && t[srcKey] !== 'prev')) {
+        t[field] = val;
+        t[autoKey] = true;
+        t[srcKey] = 'carry';
+      }
+    } else if (t[autoKey] && t[srcKey] !== 'prev') {
+      t[field] = null;
+      t[autoKey] = false;
+      delete t[srcKey];
+    }
+  }
+}
+
 export function editWeight(se: SessionEx, idx: number, w: number | null): void {
   const s = se.sets[idx];
   const prevW = s.w;
@@ -185,43 +263,17 @@ export function editWeight(se: SessionEx, idx: number, w: number | null): void {
   s.wAuto = false;
   delete s.wSrc;
   delete s.rxLock;
-  const hasRxChain = s.rxW != null || se.sets.slice(idx + 1).some((t) => !t.done && t.kind !== 'w' && t.rxW != null);
-  if (s.kind !== 'w' && prevW != null && w != null && hasRxChain) {
-    const delta = w - prevW;
-    if (Math.abs(delta) > 1e-4) {
-      for (let j = idx + 1; j < se.sets.length; j++) {
-        const t = se.sets[j];
-        if (t.done || t.kind === 'w' || t.anchor || t.rxLock) continue;
-        if (t.wAuto && t.rxW != null && t.w != null) {
-          const nextW = Math.max(0, t.w + delta);
-          if (Math.abs(nextW - t.rxW) < 0.05) {
-            t.w = t.rxW;
-            t.wSrc = 'rx';
-          } else {
-            t.w = nextW;
-            t.wSrc = 'carry';
-          }
-        } else if (t.wAuto || t.w == null) {
-          t.w = w;
-          t.wAuto = true;
-          t.wSrc = 'carry';
-        }
-      }
-    }
-  } else {
-    forward(se, idx, { w: true, prevW });
-  }
+  propagateSetDelta(se, idx, 'w', prevW, w);
 }
 
 export function editReps(se: SessionEx, idx: number, r: number | null): void {
   const s = se.sets[idx];
   const prevR = s.r;
-  const prevW = s.w;
   s.r = r;
   s.rAuto = false;
   delete s.rSrc;
   delete s.rxLock;
-  forward(se, idx, { r: true, prevR, prevW });
+  propagateSetDelta(se, idx, 'r', prevR, r);
 }
 
 /** Can this set be logged as it stands? weight lifts need both numbers, bodyweight / time need reps. */
@@ -247,7 +299,7 @@ export function toggleDone(se: SessionEx, idx: number, ex: Exercise | undefined,
   s.rAuto = false;
   delete s.wSrc;
   delete s.rSrc;
-  forward(se, idx, { w: true, r: true, preservePrev: true });
+  forward(se, idx, { w: true, r: true, onlyEmpty: true });
   return true;
 }
 

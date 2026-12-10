@@ -20,7 +20,7 @@ import { gymCam } from '../../lifts/gymCam';
 import { resyncSession, updateFinishedDuration } from '../../lifts/intervals';
 import { fmtDuration, setText } from '../../lifts/summary';
 import { formatCamListSummary, orderedRecordedViews, shortCamLabel } from '../../lifts/tape';
-import type { Exercise, LiftSession, SessionEx, SetKind, VideoMeta } from '../../lifts/types';
+import type { Exercise, LiftSession, LiftSet, SessionEx, SetKind, VideoMeta } from '../../lifts/types';
 import { formatWakeDisplay, voice } from '../../lifts/voice';
 import { allowNextRoute } from '../../main';
 import { activePlan, getSettings, settingsChanged, updateSettings } from '../../store/settings';
@@ -527,6 +527,17 @@ function build(root: HTMLElement, id?: string): () => void {
     return [...nums].sort((a, b) => a - b).slice(0, 4);
   };
   let focused: HTMLInputElement | null = null;
+  type FocusSetSnap = {
+    id: string;
+    w: number | null;
+    r: number | null;
+    wAuto?: boolean;
+    rAuto?: boolean;
+    wSrc?: LiftSet['wSrc'];
+    rSrc?: LiftSet['rSrc'];
+    rxLock?: boolean;
+  };
+  let focusBase: { exUid: string; setId: string; field: 'w' | 'r'; snaps: FocusSetSnap[] } | null = null;
   let scrollT1: ReturnType<typeof setTimeout> | null = null;
   let scrollT2: ReturnType<typeof setTimeout> | null = null;
   let focusOutT: ReturnType<typeof setTimeout> | null = null;
@@ -585,6 +596,7 @@ function build(root: HTMLElement, id?: string): () => void {
     dock().classList.remove('reps', 'compact');
     document.body.classList.remove('dock-open');
     focused = null;
+    focusBase = null;
   };
   const rowOf = (el: Element): { card: HTMLElement; row: HTMLElement; se: SessionEx; i: number } => {
     const row = el.closest<HTMLElement>('.srow')!;
@@ -596,10 +608,29 @@ function build(root: HTMLElement, id?: string): () => void {
     const t = e.target as HTMLElement;
     if (!(t instanceof HTMLInputElement) || !t.closest('.srow')) return;
     if (focusOutT) { clearTimeout(focusOutT); focusOutT = null; }
-    if (!edit) {
-      const { se, i } = rowOf(t);
-      const stSet = se.sets[i];
-      if (stSet && !stSet.done) voice.setCursor({ exUid: se.uid, setId: stSet.id });
+    const { se, i } = rowOf(t);
+    const stSet = se.sets[i];
+    if (stSet) {
+      const field: 'w' | 'r' = t.classList.contains('sw') ? 'w' : 'r';
+      const snaps: FocusSetSnap[] = [];
+      for (let j = i; j < se.sets.length; j++) {
+        const x = se.sets[j];
+        if (j > i && x.done) continue;
+        snaps.push({
+          id: x.id,
+          w: x.w,
+          r: x.r,
+          ...(x.wAuto ? { wAuto: true } : {}),
+          ...(x.rAuto ? { rAuto: true } : {}),
+          ...(x.wSrc ? { wSrc: x.wSrc } : {}),
+          ...(x.rSrc ? { rSrc: x.rSrc } : {}),
+          ...(x.rxLock ? { rxLock: true } : {}),
+        });
+      }
+      focusBase = { exUid: se.uid, setId: stSet.id, field, snaps };
+    }
+    if (!edit && stSet && !stSet.done) {
+      voice.setCursor({ exUid: se.uid, setId: stSet.id });
     }
     showDock(t);
     if (scrollT1) clearTimeout(scrollT1);
@@ -608,6 +639,7 @@ function build(root: HTMLElement, id?: string): () => void {
     scrollT2 = setTimeout(() => { if (focused === t) ensureFieldVisible(t); }, 280);
   });
   root.addEventListener('focusout', () => {
+    focusBase = null;
     if (focusOutT) clearTimeout(focusOutT);
     focusOutT = setTimeout(() => {
       focusOutT = null;
@@ -618,9 +650,32 @@ function build(root: HTMLElement, id?: string): () => void {
     const t = e.target as HTMLInputElement;
     if (!t.closest?.('.srow')) return;
     const { card, se, i } = rowOf(t);
-    if (!edit && se.sets[i]) voice.recordEditedSet(s.id, se.uid, se.sets[i].id, se.sets);
+    const stSet = se.sets[i];
+    const field: 'w' | 'r' = t.classList.contains('sw') ? 'w' : 'r';
+    if (!edit && stSet) voice.recordEditedSet(s.id, se.uid, stSet.id, se.sets);
+    if (focusBase && stSet && focusBase.exUid === se.uid && focusBase.setId === stSet.id && focusBase.field === field) {
+      for (const snap of focusBase.snaps) {
+        const target = se.sets.find((x, idx) => x.id === snap.id && (idx === i || !x.done));
+        if (!target) continue;
+        if (field === 'w') {
+          target.w = snap.w;
+          if (snap.wAuto) target.wAuto = true;
+          else delete target.wAuto;
+          if (snap.wSrc) target.wSrc = snap.wSrc;
+          else delete target.wSrc;
+        } else {
+          target.r = snap.r;
+          if (snap.rAuto) target.rAuto = true;
+          else delete target.rAuto;
+          if (snap.rSrc) target.rSrc = snap.rSrc;
+          else delete target.rSrc;
+        }
+        if (snap.rxLock) target.rxLock = true;
+        else delete target.rxLock;
+      }
+    }
     const v = num(t.value);
-    if (t.classList.contains('sw')) editWeight(se, i, v == null ? null : fromDisplay(v));
+    if (field === 'w') editWeight(se, i, v == null ? null : fromDisplay(v));
     else editReps(se, i, v == null ? null : Math.round(v));
     t.classList.remove('auto');
     syncCard(card);
@@ -640,6 +695,7 @@ function build(root: HTMLElement, id?: string): () => void {
   root.addEventListener('pointerdown', (e) => { if ((e.target as HTMLElement).closest('.dock')) e.preventDefault(); });
 
   const logSet = (card: HTMLElement, row: HTMLElement, fromDock: boolean): void => {
+    focusBase = null;
     const { se, i } = rowOf(row);
     const idx = s.exs.indexOf(se);
     const ex = exOf(se.exId);

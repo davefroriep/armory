@@ -328,4 +328,39 @@ describe('workout remote command executor and snapshot state', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('edit_set delta-shifts weight and reps on remaining untouched sets for ramped exercises', async () => {
+    mockState.activeSess = {
+      id: 'sess_remote_delta',
+      name: 'Upper 2',
+      routineId: 'r-upper-1',
+      eventId: null,
+      startMs: Date.now(),
+      endMs: null,
+      status: 'active',
+      started: true,
+      bwKg: 88.5,
+      rpe: null,
+      exs: [
+        {
+          uid: 'u_ramp',
+          exId: 'barbell-bench-press',
+          sets: [
+            { id: 'rs1', w: 100 * KG_PER_LB, r: 8, done: false, kind: 'n', wAuto: true, rAuto: true, wSrc: 'prev', rSrc: 'prev' },
+            { id: 'rs2', w: 110 * KG_PER_LB, r: 10, done: false, kind: 'n', wAuto: true, rAuto: true, wSrc: 'prev', rSrc: 'prev' },
+            { id: 'rs3', w: 120 * KG_PER_LB, r: 12, done: false, kind: 'n', wAuto: true, rAuto: true, wSrc: 'prev', rSrc: 'prev' },
+          ],
+        },
+      ],
+    };
+
+    const res = await executeRemoteCommand({
+      cmdId: 'rc_delta_1',
+      action: 'edit_set',
+      payload: { exUid: 'u_ramp', setId: 'rs1', weight: 110, reps: 10 },
+    });
+    expect(res.ok).toBe(true);
+    expect(mockState.activeSess.exs[0].sets.map((s) => Math.round((s.w ?? 0) / KG_PER_LB))).toEqual([110, 120, 130]);
+    expect(mockState.activeSess.exs[0].sets.map((s) => s.r)).toEqual([10, 12, 14]);
+  });
 });

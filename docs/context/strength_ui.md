@@ -7,7 +7,7 @@
 
 ## Locked Preferences & Invariants
 - **Zero-clutter UI:** NEVER show `RIR`, exercise notes, or orthopedic/form cues in Phone UI or Wallboard (pure RPE `3–10`, `%`, or `lb × reps`).
-- **Boostcamp `PREV` & Ramped Sets (`v0.164`):** Strict 1:1 per-set `PREV` (extra sets blank, no single-set `Last` pill); preserve ramped `prev` weights; summarize all working sets in roadmaps.
+- **Boostcamp `PREV` & Universal Delta-Shift (`v0.164+`):** Strict 1:1 per-set `PREV` (extra sets blank, no single-set `Last` pill); editing weight or reps on any working set universally delta-shifts subsequent untouched working sets (`rx`, `prev`, or `carry`) across voice, phone, and remote while keeping warm-ups, anchors, logged, and user-typed sets isolated; summarize all working sets in roadmaps.
 - **Unfinished Sets (`v0.39+`):** Prompt on Finish (`Do later today` / `Do tomorrow` / `Delete unfinished sets`), never auto-emit `Skipped:` lines; checkboxes stay fixed far-right.
 - **Wake-word isolation:** S330 hears `Hey Jarvis` only (never `Hey Google`).
 
