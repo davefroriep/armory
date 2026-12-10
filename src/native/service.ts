@@ -206,6 +206,7 @@ interface WorkoutServicePlugin {
     title?: string;
     startMs?: number;
     endMs?: number;
+    stripAudio?: boolean;
     action: 'share' | 'save';
   }): Promise<{ ok: boolean; savedPath?: string; error?: string }>;
   playChime(o: { wavBase64?: string; volume: number }): Promise<void>;
@@ -393,6 +394,7 @@ export async function exportNativeVideo(o: {
   title?: string;
   startMs?: number;
   endMs?: number;
+  stripAudio?: boolean;
   action: 'share' | 'save';
 }): Promise<{ ok: boolean; savedPath?: string; error?: string }> {
   if (!plugin) return { ok: false, error: 'not native' };

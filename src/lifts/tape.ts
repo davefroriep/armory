@@ -615,6 +615,59 @@ export function resolveClipSoundState(input: ClipSoundStateInput): ClipSoundStat
   };
 }
 
+export interface ShareExportAudioInput {
+  hasBaked: boolean;
+  legacyMaybe: boolean;
+  viewIsPreview: boolean;
+  soundPreviewOn: boolean;
+  shareAudioOverride: boolean | null;
+  tapeAudioAvail?: boolean;
+}
+
+export interface ShareExportAudioState {
+  interactive: boolean;
+  includeAudio: boolean;
+  label: string;
+  statusText: string;
+}
+
+/** Resolves Export & Share audio toggle state and whether shared/saved MP4 keeps or strips audio. */
+export function resolveShareExportAudioState(input: ShareExportAudioInput): ShareExportAudioState {
+  if (input.viewIsPreview) {
+    return {
+      interactive: false,
+      includeAudio: false,
+      label: '',
+      statusText: '🔇 Temp angle preview — silent MP4',
+    };
+  }
+  if (input.hasBaked || input.legacyMaybe) {
+    const includeAudio = input.shareAudioOverride !== null ? input.shareAudioOverride : input.soundPreviewOn;
+    return {
+      interactive: true,
+      includeAudio,
+      label: 'Include sound',
+      statusText: includeAudio
+        ? (input.legacyMaybe ? '🔊 Original MP4 audio' : '🔊 Room audio')
+        : '🔇 Silent MP4 (stripped)',
+    };
+  }
+  if (input.soundPreviewOn && input.tapeAudioAvail) {
+    return {
+      interactive: false,
+      includeAudio: false,
+      label: '',
+      statusText: '🔇 Silent MP4 — tap + Bake Audio above to export sound',
+    };
+  }
+  return {
+    interactive: false,
+    includeAudio: false,
+    label: '',
+    statusText: '🔇 Silent MP4 — safe to share',
+  };
+}
+
 export interface WorkoutLinkedSpan {
   setId: string;
   exLabel: string;

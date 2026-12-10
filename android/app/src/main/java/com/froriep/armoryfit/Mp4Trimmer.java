@@ -38,8 +38,30 @@ import java.util.concurrent.atomic.AtomicReference;
 final class Mp4Trimmer {
     private Mp4Trimmer() {}
 
-    @OptIn(markerClass = UnstableApi.class)
+    static boolean hasAudioTrack(Context c, Uri srcUri, File srcFile) {
+        MediaExtractor ex = new MediaExtractor();
+        try {
+            if (srcFile != null) ex.setDataSource(srcFile.getAbsolutePath());
+            else if (srcUri != null) ex.setDataSource(c.getApplicationContext(), srcUri, null);
+            else return false;
+            for (int i = 0; i < ex.getTrackCount(); i++) {
+                MediaFormat fmt = ex.getTrackFormat(i);
+                String mime = fmt.getString(MediaFormat.KEY_MIME);
+                if (mime != null && mime.startsWith("audio/")) return true;
+            }
+        } catch (Exception ignored) {
+        } finally {
+            try { ex.release(); } catch (Exception ignored) {}
+        }
+        return false;
+    }
+
     static void trim(Context c, Uri srcUri, File srcFile, long startMs, long endMs, File dstFile) throws Exception {
+        trim(c, srcUri, srcFile, startMs, endMs, dstFile, false);
+    }
+
+    @OptIn(markerClass = UnstableApi.class)
+    static void trim(Context c, Uri srcUri, File srcFile, long startMs, long endMs, File dstFile, boolean stripAudio) throws Exception {
         Context appCtx = c.getApplicationContext();
         Uri inputUri = (srcFile != null) ? Uri.fromFile(srcFile) : srcUri;
         long safeStartMs = Math.max(0L, startMs);
@@ -56,7 +78,9 @@ final class Mp4Trimmer {
                 .setClippingConfiguration(clipCfg)
                 .build();
 
-        EditedMediaItem editedItem = new EditedMediaItem.Builder(mediaItem).build();
+        EditedMediaItem editedItem = new EditedMediaItem.Builder(mediaItem)
+                .setRemoveAudio(stripAudio)
+                .build();
         boolean needsToneMap = isHdrOrNonH264(appCtx, srcUri, srcFile);
 
         Exception firstErr = null;
@@ -76,7 +100,7 @@ final class Mp4Trimmer {
         } catch (Exception secondErr) {
             if (dstFile.exists()) dstFile.delete();
             try {
-                streamCopyTrim(appCtx, srcUri, srcFile, safeStartMs, safeEndMs, dstFile);
+                streamCopyTrim(appCtx, srcUri, srcFile, safeStartMs, safeEndMs, dstFile, stripAudio);
                 return;
             } catch (Exception ignored) {
                 if (firstErr != null) throw firstErr;
@@ -84,7 +108,26 @@ final class Mp4Trimmer {
             }
         }
 
-        streamCopyTrim(appCtx, srcUri, srcFile, safeStartMs, safeEndMs, dstFile);
+        streamCopyTrim(appCtx, srcUri, srcFile, safeStartMs, safeEndMs, dstFile, stripAudio);
+    }
+
+    @OptIn(markerClass = UnstableApi.class)
+    static void stripAudio(Context c, Uri srcUri, File srcFile, File dstFile) throws Exception {
+        Context appCtx = c.getApplicationContext();
+        Uri inputUri = (srcFile != null) ? Uri.fromFile(srcFile) : srcUri;
+        MediaItem mediaItem = new MediaItem.Builder()
+                .setUri(inputUri)
+                .build();
+        EditedMediaItem editedItem = new EditedMediaItem.Builder(mediaItem)
+                .setRemoveAudio(true)
+                .build();
+        try {
+            runMedia3Transform(appCtx, editedItem, dstFile, false);
+            if (dstFile.exists() && dstFile.length() > 0) return;
+        } catch (Exception ignored) {
+            if (dstFile.exists()) dstFile.delete();
+        }
+        streamCopyTrim(appCtx, srcUri, srcFile, -1L, -1L, dstFile, true);
     }
 
     @OptIn(markerClass = UnstableApi.class)
@@ -188,7 +231,8 @@ final class Mp4Trimmer {
         if (err != null) throw err;
     }
 
-    private static void streamCopyTrim(Context c, Uri srcUri, File srcFile, long startMs, long endMs, File dstFile) throws Exception {
+    private static void streamCopyTrim(Context c, Uri srcUri, File srcFile, long startMs, long endMs, File dstFile, boolean stripAudio) throws Exception {
+        boolean fullCopy = (startMs < 0L && endMs < 0L);
         int rotation = 0;
         MediaMetadataRetriever mmr = new MediaMetadataRetriever();
         try {
@@ -224,7 +268,7 @@ final class Mp4Trimmer {
                     if (fmt.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
                         maxInputSize = Math.max(maxInputSize, fmt.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE));
                     }
-                } else if (mime.startsWith("audio/") && audioSrcTrack < 0) {
+                } else if (!stripAudio && mime.startsWith("audio/") && audioSrcTrack < 0) {
                     audioSrcTrack = i;
                     if (fmt.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
                         maxInputSize = Math.max(maxInputSize, fmt.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE));
@@ -251,9 +295,11 @@ final class Mp4Trimmer {
             muxer.start();
             muxerStarted = true;
 
-            long startUs = Math.max(0L, startMs) * 1000L;
-            long endUs = endMs * 1000L;
-            extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+            long startUs = fullCopy ? 0L : Math.max(0L, startMs) * 1000L;
+            long endUs = fullCopy ? Long.MAX_VALUE : endMs * 1000L;
+            if (!fullCopy) {
+                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+            }
 
             ByteBuffer buf = ByteBuffer.allocate(maxInputSize);
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
@@ -277,7 +323,7 @@ final class Mp4Trimmer {
                 int track = extractor.getSampleTrackIndex();
                 long sampleTimeUs = extractor.getSampleTime();
 
-                if (track == videoSrcTrack && sampleTimeUs > endUs) {
+                if (!fullCopy && track == videoSrcTrack && sampleTimeUs > endUs) {
                     break;
                 }
                 if (track == audioSrcTrack) {
@@ -285,20 +331,20 @@ final class Mp4Trimmer {
                         extractor.advance();
                         continue;
                     }
-                    if (sampleTimeUs > endUs + 200_000L) {
+                    if (!fullCopy && sampleTimeUs > endUs + 200_000L) {
                         extractor.advance();
                         continue;
                     }
                 }
 
                 if (basePtsUs < 0) {
-                    basePtsUs = sampleTimeUs;
+                    basePtsUs = fullCopy ? 0L : sampleTimeUs;
                 }
 
                 int dstTrack = (track == videoSrcTrack) ? videoDstTrack : (track == audioSrcTrack ? audioDstTrack : -1);
                 if (dstTrack >= 0) {
                     info.size = sampleSize;
-                    info.presentationTimeUs = Math.max(0L, sampleTimeUs - basePtsUs);
+                    info.presentationTimeUs = fullCopy ? Math.max(0L, sampleTimeUs) : Math.max(0L, sampleTimeUs - basePtsUs);
                     int sampleFlags = extractor.getSampleFlags();
                     info.flags = ((sampleFlags & MediaExtractor.SAMPLE_FLAG_SYNC) != 0)
                             ? MediaCodec.BUFFER_FLAG_KEY_FRAME

@@ -53,6 +53,7 @@ import {
   pickCandidateForSet,
   pickNearestBurstIndex,
   resolveClipSoundState,
+  resolveShareExportAudioState,
   resolveStagePlaySource,
   shortCamLabel,
   shortExerciseName,
@@ -980,6 +981,134 @@ describe('tape linking & scrubbing helpers', () => {
       disabled: true,
       label: '🔇 No audio',
       unavailableReason: 'No room audio recorded for this clip',
+    });
+  });
+
+  it('resolves Export & Share audio state across Sound toggle, explicit override, legacy, preview, and silent clips', () => {
+    // 1. Baked clip with Sound unchecked defaults to silent export (stripAudio=true)
+    expect(
+      resolveShareExportAudioState({
+        hasBaked: true,
+        legacyMaybe: false,
+        viewIsPreview: false,
+        soundPreviewOn: false,
+        shareAudioOverride: null,
+      }),
+    ).toEqual({
+      interactive: true,
+      includeAudio: false,
+      label: 'Include sound',
+      statusText: '🔇 Silent MP4 (stripped)',
+    });
+
+    // 2. Baked clip with Sound checked defaults to exporting room audio
+    expect(
+      resolveShareExportAudioState({
+        hasBaked: true,
+        legacyMaybe: false,
+        viewIsPreview: false,
+        soundPreviewOn: true,
+        shareAudioOverride: null,
+      }),
+    ).toEqual({
+      interactive: true,
+      includeAudio: true,
+      label: 'Include sound',
+      statusText: '🔊 Room audio',
+    });
+
+    // 3. Explicit Export & Share override overrides Sound preview state either way
+    expect(
+      resolveShareExportAudioState({
+        hasBaked: true,
+        legacyMaybe: false,
+        viewIsPreview: false,
+        soundPreviewOn: false,
+        shareAudioOverride: true,
+      }),
+    ).toEqual({
+      interactive: true,
+      includeAudio: true,
+      label: 'Include sound',
+      statusText: '🔊 Room audio',
+    });
+    expect(
+      resolveShareExportAudioState({
+        hasBaked: true,
+        legacyMaybe: false,
+        viewIsPreview: false,
+        soundPreviewOn: true,
+        shareAudioOverride: false,
+      }),
+    ).toEqual({
+      interactive: true,
+      includeAudio: false,
+      label: 'Include sound',
+      statusText: '🔇 Silent MP4 (stripped)',
+    });
+
+    // 4. Legacy clip maybe having audio: interactive toggle with original MP4 audio label when checked
+    expect(
+      resolveShareExportAudioState({
+        hasBaked: false,
+        legacyMaybe: true,
+        viewIsPreview: false,
+        soundPreviewOn: true,
+        shareAudioOverride: null,
+      }),
+    ).toEqual({
+      interactive: true,
+      includeAudio: true,
+      label: 'Include sound',
+      statusText: '🔊 Original MP4 audio',
+    });
+
+    // 5. Silent clip: non-interactive; nudges + Bake Audio when previewing 14d tape audio
+    expect(
+      resolveShareExportAudioState({
+        hasBaked: false,
+        legacyMaybe: false,
+        viewIsPreview: false,
+        soundPreviewOn: true,
+        shareAudioOverride: null,
+        tapeAudioAvail: true,
+      }),
+    ).toEqual({
+      interactive: false,
+      includeAudio: false,
+      label: '',
+      statusText: '🔇 Silent MP4 — tap + Bake Audio above to export sound',
+    });
+    expect(
+      resolveShareExportAudioState({
+        hasBaked: false,
+        legacyMaybe: false,
+        viewIsPreview: false,
+        soundPreviewOn: false,
+        shareAudioOverride: null,
+        tapeAudioAvail: false,
+      }),
+    ).toEqual({
+      interactive: false,
+      includeAudio: false,
+      label: '',
+      statusText: '🔇 Silent MP4 — safe to share',
+    });
+
+    // 6. Temp angle preview is always silent regardless of override
+    expect(
+      resolveShareExportAudioState({
+        hasBaked: true,
+        legacyMaybe: false,
+        viewIsPreview: true,
+        soundPreviewOn: true,
+        shareAudioOverride: true,
+      }),
+    ).toEqual({
+      interactive: false,
+      includeAudio: false,
+      label: '',
+      statusText: '🔇 Temp angle preview — silent MP4',
     });
   });
 

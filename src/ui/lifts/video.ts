@@ -16,7 +16,7 @@ import {
   applyClipMarker, buildCoachAngleOptions, buildTimelineCandidates, computeClipZoomWindow,
   computeScrubWindow, computeSetBracketContext, dragScrubTrimHandle, findNearestFrameIndex,
   fmtRelativeToCheck, isTapeWithinRetention, nextRecordedView, orderedRecordedViews,
-  orderSheetCameras, resolveClipSoundState, resolveStagePlaySource, shortCamLabel,
+  orderSheetCameras, resolveClipSoundState, resolveShareExportAudioState, resolveStagePlaySource, shortCamLabel,
   shortExerciseName, tapeDaysRemaining,
   type SetBracketContext, type SmartSetCandidateLike, type TimelineCandidate,
 } from '../../lifts/tape';
@@ -3120,6 +3120,7 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
   let tapeAngles: string[] = [];
   let tapeAudioAvail = false;
   let soundPreviewOn = false;
+  let shareAudioOverride: boolean | null = null;
   let loadedAudUrl = '';
   let audLoading = false;
   let audFetchUrl = '';
@@ -3326,7 +3327,13 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
          <span>Export &amp; Share</span>
          <button type="button" data-vp="share" aria-label="Close share">✕</button>
        </div>
-       <div class="vp-share-aud" id="vpShareAudioBadge">🔇 Silent MP4 — safe to share</div>
+       <label class="vp-share-aud" id="vpShareAudioRow">
+         <span class="vp-share-aud-l">
+           <input type="checkbox" id="vpShareAudioChk" hidden>
+           <span id="vpShareAudioLbl">🔇 Silent MP4 — safe to share</span>
+         </span>
+         <span class="vp-share-aud-tag" id="vpShareAudioTag" hidden></span>
+       </label>
        <button class="btn primary big" type="button" data-vexp="share">Share Video…</button>
        <button class="btn big" type="button" data-vexp="save">Save MP4 to Gallery</button>
        ${driveUrl ? `<a class="btn big" href="${esc(driveUrl)}" target="_blank" rel="noopener" data-vdrive>${driveBtnLabel}</a>` : ''}
@@ -3977,15 +3984,34 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
       }
     }
 
-    const shareAudBadge = q<HTMLElement>('#vpShareAudioBadge');
-    if (shareAudBadge) {
-      shareAudBadge.textContent = viewIsPreview
-        ? '🔇 Temp angle preview — silent MP4'
-        : hasBaked
-          ? '🔊 MP4 includes room audio'
-          : legacyMaybe
-            ? '⚠ Legacy MP4 may include mic audio (tap Strip Sound first to silence)'
-            : '🔇 Silent MP4 — safe to share';
+    const shareAudRow = q<HTMLElement>('#vpShareAudioRow');
+    const shareAudChk = q<HTMLInputElement>('#vpShareAudioChk');
+    const shareAudLbl = q<HTMLElement>('#vpShareAudioLbl');
+    const shareAudTag = q<HTMLElement>('#vpShareAudioTag');
+    const shareAudState = resolveShareExportAudioState({
+      hasBaked,
+      legacyMaybe,
+      viewIsPreview,
+      soundPreviewOn,
+      shareAudioOverride,
+      tapeAudioAvail,
+    });
+    if (shareAudRow) {
+      shareAudRow.classList.toggle('interactive', shareAudState.interactive);
+      shareAudRow.classList.toggle('on', shareAudState.interactive && shareAudState.includeAudio);
+      shareAudRow.classList.toggle('silent', shareAudState.interactive && !shareAudState.includeAudio);
+    }
+    if (shareAudChk) {
+      shareAudChk.hidden = !shareAudState.interactive;
+      shareAudChk.disabled = !shareAudState.interactive;
+      shareAudChk.checked = shareAudState.interactive && shareAudState.includeAudio;
+    }
+    if (shareAudLbl) {
+      shareAudLbl.textContent = shareAudState.interactive ? shareAudState.label : shareAudState.statusText;
+    }
+    if (shareAudTag) {
+      shareAudTag.hidden = !shareAudState.interactive;
+      shareAudTag.textContent = shareAudState.statusText;
     }
   };
 
@@ -4284,9 +4310,18 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
       const expFileName = viewFileName || meta!.fileName || `${ex.id}-clip.mp4`;
       const expBlob = viewBlob;
       const expLanUrl = viewLanUrl || meta!.lanUrl;
+      const shareAud = resolveShareExportAudioState({
+        hasBaked: activeHasBakedAudio(),
+        legacyMaybe: activeLegacyMaybeAudio(),
+        viewIsPreview,
+        soundPreviewOn,
+        shareAudioOverride,
+        tapeAudioAvail,
+      });
+      const stripAudio = (activeHasBakedAudio() || activeLegacyMaybeAudio()) && !shareAud.includeAudio;
       if (isNative()) {
         const uri = !viewIsPreview && !viewSiblingMeta && meta!.uri?.startsWith('content://') ? meta!.uri : undefined;
-        const httpUrl = !uri && expLanUrl ? expLanUrl : undefined;
+        const httpUrl = !uri && expLanUrl ? gymCam.resolveLanUrl(expLanUrl) : undefined;
         const base64 = !uri && !httpUrl && expBlob ? await blobToBase64(expBlob) : undefined;
         if (!uri && !httpUrl && !base64) {
           toast('Clip not cached offline yet — connect to Gym Wi-Fi or Google Drive');
@@ -4300,10 +4335,15 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
           title,
           startMs,
           endMs,
+          stripAudio,
           action,
         });
         if (res.ok) {
-          toast(action === 'save' ? `Saved to ${res.savedPath || 'Movies/ArmoryFit'}` : 'Share sheet opened');
+          toast(
+            action === 'save'
+              ? `Saved${stripAudio ? ' silent MP4' : ''} to ${res.savedPath || 'Movies/ArmoryFit'}`
+              : `Share sheet opened${stripAudio ? ' (silent MP4)' : ''}`,
+          );
         } else {
           toast(res.error || 'Export failed');
         }
@@ -4331,12 +4371,18 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
 
   q<HTMLInputElement>('#vpSoundChk')?.addEventListener('change', (e) => {
     soundPreviewOn = (e.target as HTMLInputElement).checked;
+    shareAudioOverride = null;
     if (!soundPreviewOn) {
       audAbort?.abort();
       audAbort = null;
       audLoading = false;
     }
     syncSoundPlayback(true);
+    syncUi();
+  });
+
+  q<HTMLInputElement>('#vpShareAudioChk')?.addEventListener('change', (e) => {
+    shareAudioOverride = (e.target as HTMLInputElement).checked;
     syncUi();
   });
 
@@ -4352,6 +4398,7 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
       const updated = await gymCam.setClipAudio(targetMeta, nextInclude);
       if (closed) return;
       if (updated?.lanUrl) {
+        shareAudioOverride = null;
         if (targetMeta.id === meta!.id) meta = updated;
         else viewSiblingMeta = updated;
         sessionFiles.delete(updated.id);

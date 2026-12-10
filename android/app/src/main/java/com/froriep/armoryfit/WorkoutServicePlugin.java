@@ -51,6 +51,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
@@ -978,6 +979,7 @@ public class WorkoutServicePlugin extends Plugin {
         String title = call.getString("title", "Armory Fit Lift Clip");
         double startMsD = call.getDouble("startMs", -1.0);
         double endMsD = call.getDouble("endMs", -1.0);
+        boolean stripAudio = Boolean.TRUE.equals(call.getBoolean("stripAudio", false));
         String action = call.getString("action", "share");
         Context c = getContext().getApplicationContext();
 
@@ -1001,6 +1003,9 @@ public class WorkoutServicePlugin extends Plugin {
                         .replaceAll("^\\.+", "");
                 if (base.isEmpty()) base = "armory-clip.mp4";
                 if (!base.toLowerCase().endsWith(".mp4")) base = base + ".mp4";
+                if (stripAudio && !base.toLowerCase().endsWith("_silent.mp4")) {
+                    base = base.substring(0, base.length() - 4) + "_silent.mp4";
+                }
                 String safeName = base;
 
                 Uri srcUri = null;
@@ -1029,7 +1034,9 @@ public class WorkoutServicePlugin extends Plugin {
                 if (outFile.exists()) outFile.delete();
                 boolean hasTrim = startMsD >= 0 && endMsD > startMsD + 100.0;
                 if (hasTrim) {
-                    Mp4Trimmer.trim(c, srcUri, srcFile, Math.round(startMsD), Math.round(endMsD), outFile);
+                    Mp4Trimmer.trim(c, srcUri, srcFile, Math.round(startMsD), Math.round(endMsD), outFile, stripAudio);
+                } else if (stripAudio && Mp4Trimmer.hasAudioTrack(c, srcUri, srcFile)) {
+                    Mp4Trimmer.stripAudio(c, srcUri, srcFile, outFile);
                 } else if (srcFile != null) {
                     try (InputStream is = new FileInputStream(srcFile); OutputStream os = new FileOutputStream(outFile)) {
                         copyStreams(is, os);
@@ -1039,6 +1046,10 @@ public class WorkoutServicePlugin extends Plugin {
                         if (is == null) throw new IllegalStateException("Cannot read video URI");
                         copyStreams(is, os);
                     }
+                }
+                if (stripAudio && Mp4Trimmer.hasAudioTrack(c, null, outFile)) {
+                    outFile.delete();
+                    throw new IOException("Failed to strip audio from exported MP4");
                 }
 
                 if ("save".equals(action)) {
