@@ -147,17 +147,17 @@ def compute_quiet_10m(non_workout_pts: list[tuple[int, int]]) -> float | None:
     return best
 
 
-def load_health_sync_sleep_windows(
+def load_health_sync_sleep_details(
     start_date: date,
     end_date: date,
-) -> dict[str, tuple[datetime, datetime]]:
+) -> dict[str, dict]:
     """
-    Load Health Sync Sleep CSVs and map each wake date (YYYY-MM-DD)
-    to its primary (start_dt, end_dt) sleep window.
+    Parse Health Sync Sleep CSVs, deduplicate overlapping exports, and merge
+    genuine split-night segments per wake date (YYYY-MM-DD).
     """
     if not HEALTH_SYNC_SLEEP_DIR.exists():
         return {}
-    best_by_day: dict[str, tuple[datetime, datetime, float]] = {}
+    by_day_candidates: dict[str, list[dict]] = {}
     for fpath in sorted(glob.glob(str(HEALTH_SYNC_SLEEP_DIR / "Sleep *.csv"))):
         try:
             with open(fpath, "r", encoding="utf-8", errors="replace") as f:
@@ -165,38 +165,87 @@ def load_health_sync_sleep_windows(
                 next(reader, None)
                 start_dt: datetime | None = None
                 end_dt: datetime | None = None
+                totals = {"light": 0, "deep": 0, "rem": 0, "awake": 0}
                 for row in reader:
-                    if len(row) < 3:
+                    if len(row) < 4:
                         continue
                     dt = datetime.strptime(row[0].strip(), "%Y.%m.%d %H:%M:%S")
-                    dur_s = float(row[2])
+                    dur = int(round(float(row[2])))
+                    stage = row[3].strip().lower()
                     if start_dt is None or dt < start_dt:
                         start_dt = dt
-                    seg_end = dt + timedelta(seconds=dur_s)
+                    seg_end = dt + timedelta(seconds=dur)
                     if end_dt is None or seg_end > end_dt:
                         end_dt = seg_end
+                    if stage in totals:
+                        totals[stage] += dur
             if start_dt is None or end_dt is None:
                 continue
             wake_day = end_dt.date()
             if not (start_date <= wake_day <= end_date):
                 continue
-            span = (end_dt - start_dt).total_seconds()
-            key = wake_day.isoformat()
-            if key not in best_by_day or span > best_by_day[key][2]:
-                best_by_day[key] = (start_dt, end_dt, span)
+            span_s = int((end_dt - start_dt).total_seconds())
+            by_day_candidates.setdefault(wake_day.isoformat(), []).append({
+                "start_dt": start_dt,
+                "end_dt": end_dt,
+                "span_s": span_s,
+                "totals": totals,
+            })
         except Exception:
             continue
-    return {k: (v[0], v[1]) for k, v in best_by_day.items()}
+
+    merged: dict[str, dict] = {}
+    for key, cands in by_day_candidates.items():
+        cands.sort(key=lambda c: (-c["span_s"], c["start_dt"]))
+        accepted: list[dict] = []
+        for cand in cands:
+            if all(
+                cand["end_dt"] <= acc["start_dt"] or cand["start_dt"] >= acc["end_dt"]
+                for acc in accepted
+            ):
+                accepted.append(cand)
+        accepted.sort(key=lambda c: c["start_dt"])
+        light_s = sum(c["totals"]["light"] for c in accepted)
+        deep_s = sum(c["totals"]["deep"] for c in accepted)
+        rem_s = sum(c["totals"]["rem"] for c in accepted)
+        awake_s = sum(c["totals"]["awake"] for c in accepted)
+        merged[key] = {
+            "date": key,
+            "source": "csv",
+            "start_dt": accepted[0]["start_dt"],
+            "end_dt": accepted[-1]["end_dt"],
+            "windows": [(c["start_dt"], c["end_dt"]) for c in accepted],
+            "span_s": sum(c["span_s"] for c in accepted),
+            "actual_s": light_s + deep_s + rem_s,
+            "light_s": light_s,
+            "deep_s": deep_s,
+            "rem_s": rem_s,
+            "awake_s": awake_s,
+            "segments": len(accepted),
+        }
+    return merged
+
+
+def load_health_sync_sleep_windows(
+    start_date: date,
+    end_date: date,
+) -> dict[str, list[tuple[datetime, datetime]]]:
+    """
+    Load Health Sync Sleep CSVs and map each wake date (YYYY-MM-DD)
+    to its chronological list of non-overlapping (start_dt, end_dt) windows.
+    """
+    details = load_health_sync_sleep_details(start_date, end_date)
+    return {k: v["windows"] for k, v in details.items()}
 
 
 def compute_sleep_hr_metrics(
     d: date,
     hr_by_day: dict[str, dict[int, int]],
     windows_by_day: dict[str, list[tuple[int, int]]],
-    sleep_windows: dict[str, tuple[datetime, datetime]],
+    sleep_windows: dict[str, list[tuple[datetime, datetime]] | tuple[datetime, datetime]],
 ) -> tuple[float | None, int | None]:
     """
-    Compute (sleep_min10m, avg_sleeping_hr) across the cross-midnight sleep window
+    Compute (sleep_min10m, avg_sleeping_hr) across the cross-midnight sleep window(s)
     ending on date d. Falls back to 22:30-06:30 if watch was worn overnight
     (>=180 samples in 00:00-07:00) without a Sleep CSV.
     """
@@ -215,11 +264,25 @@ def compute_sleep_hr_metrics(
     combined.sort()
 
     if d_str in sleep_windows:
-        start_dt, end_dt = sleep_windows[d_str]
+        raw_wins = sleep_windows[d_str]
+        win_list = (
+            [raw_wins]
+            if isinstance(raw_wins, tuple) and len(raw_wins) == 2 and isinstance(raw_wins[0], datetime)
+            else list(raw_wins)
+        )
         midnight = datetime.combine(d, datetime.min.time())
-        start_off = int((start_dt - midnight).total_seconds() // 60)
-        end_off = int((end_dt - midnight).total_seconds() // 60)
-        pts = [(t, hr) for t, hr in combined if start_off <= t <= end_off]
+        offsets = [
+            (
+                int((s_dt - midnight).total_seconds() // 60),
+                int((e_dt - midnight).total_seconds() // 60),
+            )
+            for s_dt, e_dt in win_list
+        ]
+        pts = [
+            (t, hr)
+            for t, hr in combined
+            if any(s_off <= t <= e_off for s_off, e_off in offsets)
+        ]
         if len(pts) >= 120:
             return compute_quiet_10m(pts), int(round(statistics.mean(hr for _, hr in pts)))
 
@@ -238,7 +301,7 @@ def compute_day_metrics(
     hr_by_day: dict[str, dict[int, int]],
     windows_by_day: dict[str, list[tuple[int, int]]],
     wellness_by_day: dict[str, dict],
-    sleep_windows: dict[str, tuple[datetime, datetime]] | None = None,
+    sleep_windows: dict[str, list[tuple[datetime, datetime]] | tuple[datetime, datetime]] | None = None,
 ) -> dict[str, dict]:
     """Compute unified daily HR floor, sleep HR, workday load, steps, and weight metrics."""
     days: dict[str, dict] = {}
@@ -301,7 +364,8 @@ def cmd_sync_rhr(args: argparse.Namespace) -> int:
     start_date = today - timedelta(days=args.days)
 
     hr_by_day = load_health_sync_hr(start_date - timedelta(days=1), yesterday)
-    sleep_windows = load_health_sync_sleep_windows(start_date, yesterday)
+    sleep_details = load_health_sync_sleep_details(start_date, today)
+    sleep_windows = {k: v["windows"] for k, v in sleep_details.items()}
     acts = intervals_request(
         "GET",
         f"/athlete/{athlete_id}/activities?oldest={(start_date - timedelta(days=1)).isoformat()}&newest={today.isoformat()}",
@@ -323,20 +387,32 @@ def cmd_sync_rhr(args: argparse.Namespace) -> int:
     skipped_existing = 0
     skipped_sparse = 0
 
-    for d_str in sorted(day_metrics.keys()):
-        dm = day_metrics[d_str]
-        if dm["non_workout_samples"] < 180 or dm["rhr_int"] is None:
-            skipped_sparse += 1
-            continue
+    all_sync_days = sorted(set(day_metrics.keys()) | set(sleep_details.keys()))
+    for d_str in all_sync_days:
+        dm = day_metrics.get(d_str)
         payload: dict[str, int] = {}
-        if dm["restingHR_existing"] is None or args.force:
-            payload["restingHR"] = dm["rhr_int"]
-        if dm["avg_sleeping_hr"] is not None and (
-            dm["avgSleepingHR_existing"] is None or args.force
-        ):
-            payload["avgSleepingHR"] = dm["avg_sleeping_hr"]
+        if dm and dm["non_workout_samples"] >= 180 and dm["rhr_int"] is not None:
+            if dm["restingHR_existing"] is None or args.force:
+                payload["restingHR"] = dm["rhr_int"]
+            if dm["avg_sleeping_hr"] is not None and (
+                dm["avgSleepingHR_existing"] is None or args.force
+            ):
+                payload["avgSleepingHR"] = dm["avg_sleeping_hr"]
+        elif dm is not None:
+            skipped_sparse += 1
+
+        sd = sleep_details.get(d_str)
+        if sd:
+            existing_sleep = (wellness_by_day.get(d_str, {}).get("sleepSecs") or 0)
+            if sd["actual_s"] > existing_sleep + 300:
+                payload["sleepSecs"] = sd["actual_s"]
+                payload["LightSleep"] = sd["light_s"]
+                payload["DeepSleep"] = sd["deep_s"]
+                payload["REMSleep"] = sd["rem_s"]
+
         if not payload:
-            skipped_existing += 1
+            if dm and dm["non_workout_samples"] >= 180 and dm["rhr_int"] is not None:
+                skipped_existing += 1
             continue
         if not args.dry_run:
             intervals_request(
@@ -345,11 +421,12 @@ def cmd_sync_rhr(args: argparse.Namespace) -> int:
                 api_key,
                 payload=payload,
             )
-        synced.append((d_str, payload, dm))
+        synced.append((d_str, payload, dm or {"weight_lbs": None, "steps": None}))
 
     if synced:
         rhrs = [x[1]["restingHR"] for x in synced if "restingHR" in x[1]]
         sleep_avgs = [x[1]["avgSleepingHR"] for x in synced if "avgSleepingHR" in x[1]]
+        sleep_healed = [f"{x[0]}={x[1]['sleepSecs']}s" for x in synced if "sleepSecs" in x[1]]
         parts = []
         if rhrs:
             parts.append(
@@ -359,6 +436,8 @@ def cmd_sync_rhr(args: argparse.Namespace) -> int:
             parts.append(
                 f"avgSleepingHR={','.join(str(v) for v in sleep_avgs)} bpm"
             )
+        if sleep_healed:
+            parts.append(f"sleepMerged={','.join(sleep_healed)}")
         print(
             f"Synced {len(synced)} day(s) ({synced[0][0]} -> {synced[-1][0]}): "
             + "; ".join(parts)
