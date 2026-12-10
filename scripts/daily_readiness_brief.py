@@ -393,22 +393,16 @@ def collect_brief_context(ref_date: date) -> dict:
     }
 
 
-def render_html(ctx: dict) -> str:
-    ref_d = ctx["ref_date"]
-    date_label = ref_d.strftime("%a %b %d").replace(" 0", " ")
-
-    themes = {
-        "GREEN": ("#065f46", "#10b981", "READY"),
-        "YELLOW": ("#92400e", "#f59e0b", "TRAIN SMART"),
-        "RED": ("#991b1b", "#ef4444", "RECOVER"),
-    }
-    hdr_bg, badge_bg, verdict_short = themes[ctx["verdict"]]
-
-    # Row 1: Sleep
+def build_display_fields(ctx: dict) -> dict:
+    """Build unified human-readable summary fields for HTML email, ntfy, and plain text."""
     sl = ctx["latest_sleep"] if ctx["has_recent_sleep"] else None
     if ctx["sleep_is_today"] and sl:
         sleep_val = fmt_hm(sl["actual_s"])
-        sleep_note = f"3-night avg {ctx['avg3_sleep_h']:.1f}h" if (ctx["sleep_count"] >= 2 and ctx["avg3_sleep_h"] is not None) else "Last night"
+        sleep_note = (
+            f"3-night avg {ctx['avg3_sleep_h']:.1f}h"
+            if (ctx["sleep_count"] >= 2 and ctx["avg3_sleep_h"] is not None)
+            else "Last night"
+        )
         sleep_col = "#047857" if ctx["sleep_status"] == "green" else ("#b45309" if ctx["sleep_status"] == "yellow" else "#b91c1c")
     elif ctx["has_recent_sleep"] and sl and ctx["latest_sleep_date"]:
         sl_dlbl = datetime.strptime(ctx["latest_sleep_date"], "%Y-%m-%d").strftime("%b %d").replace(" 0", " ")
@@ -424,7 +418,6 @@ def render_html(ctx: dict) -> str:
         sleep_note = "Waiting on watch"
         sleep_col = "#64748b"
 
-    # Row 2: Resting HR
     if ctx["latest_rhr_val"] is not None:
         rhr_val = f"{ctx['latest_rhr_val']} bpm"
         if ctx["rhr_status"] == "building" or ctx["rhr_delta"] is None:
@@ -441,13 +434,9 @@ def render_html(ctx: dict) -> str:
         rhr_note = "Pending"
         rhr_col = "#64748b"
 
-    # Row 3: Yesterday
     yr = ctx["yest_rec"]
     y_steps = yr.get("steps")
-    if y_steps is not None:
-        yest_val = f"{y_steps / 1000.0:.1f}k steps"
-    else:
-        yest_val = "—"
+    yest_val = f"{y_steps / 1000.0:.1f}k steps" if y_steps is not None else "—"
 
     wo_names: list[str] = []
     for w in yr.get("workouts", []):
@@ -455,6 +444,33 @@ def render_html(ctx: dict) -> str:
         if lbl not in wo_names:
             wo_names.append(lbl)
     yest_note = " · ".join(wo_names[:2]) if wo_names else "Rest day"
+
+    return {
+        "sleep_val": sleep_val,
+        "sleep_note": sleep_note,
+        "sleep_col": sleep_col,
+        "rhr_val": rhr_val,
+        "rhr_note": rhr_note,
+        "rhr_col": rhr_col,
+        "yest_val": yest_val,
+        "yest_note": yest_note,
+    }
+
+
+def render_html(ctx: dict) -> str:
+    ref_d = ctx["ref_date"]
+    date_label = ref_d.strftime("%a %b %d").replace(" 0", " ")
+
+    themes = {
+        "GREEN": ("#065f46", "#10b981", "READY"),
+        "YELLOW": ("#92400e", "#f59e0b", "TRAIN SMART"),
+        "RED": ("#991b1b", "#ef4444", "RECOVER"),
+    }
+    hdr_bg, badge_bg, verdict_short = themes[ctx["verdict"]]
+    df = build_display_fields(ctx)
+    sleep_val, sleep_note, sleep_col = df["sleep_val"], df["sleep_note"], df["sleep_col"]
+    rhr_val, rhr_note, rhr_col = df["rhr_val"], df["rhr_note"], df["rhr_col"]
+    yest_val, yest_note = df["yest_val"], df["yest_note"]
 
     def metric_row(label: str, val: str, note: str, val_color: str, border_bottom: bool = True) -> str:
         bb = "border-bottom:1px solid #e2e8f0;" if border_bottom else ""
@@ -571,27 +587,38 @@ def send_gmail_brief(subject: str, plain_body: str, html_body: str) -> None:
 def send_ntfy_readiness(ctx: dict) -> None:
     emoji = {"GREEN": "🟢", "YELLOW": "🟡", "RED": "🔴"}[ctx["verdict"]]
     short_verdict = {"GREEN": "Ready", "YELLOW": "Train Smart", "RED": "Recover"}[ctx["verdict"]]
+    df = build_display_fields(ctx)
+
     sl = ctx["latest_sleep"] if ctx["has_recent_sleep"] else None
     if ctx["sleep_is_today"] and sl:
-        sl_txt = fmt_hm(sl["actual_s"])
+        sl_txt = df["sleep_val"]
     elif sl and ctx["latest_sleep_date"]:
         sl_dlbl = datetime.strptime(ctx["latest_sleep_date"], "%Y-%m-%d").strftime("%b %d").replace(" 0", " ")
-        sl_txt = f"{fmt_hm(sl['actual_s'])} ({sl_dlbl})"
-    elif ctx["watch_off_sleep"]:
-        sl_txt = "Watch off"
+        sl_txt = f"{df['sleep_val']} ({sl_dlbl})"
     else:
-        sl_txt = "Sleep syncing"
-    rhr_val = ctx["latest_rhr_val"]
-    rhr_txt = f"RHR {rhr_val}" if rhr_val is not None else "RHR —"
+        sl_txt = df["sleep_val"]
+
+    rhr_num = ctx["latest_rhr_val"]
+    rhr_txt = f"RHR {rhr_num}" if rhr_num is not None else "RHR —"
     title = f"{emoji} {sl_txt} · {rhr_txt} — {short_verdict}"
-    body = ctx["directive"]
+
+    last5 = " · ".join(
+        f"{sd['dow']} {sd['hours']:.1f}h" if sd["hours"] is not None else f"{sd['dow']} —"
+        for sd in ctx["strip_days"]
+    )
+    body = (
+        f"{ctx['directive']}\n\n"
+        f"Sleep: {df['sleep_val']} ({df['sleep_note']}) · RHR: {df['rhr_val']} ({df['rhr_note']})\n"
+        f"Yesterday: {df['yest_val']} · {df['yest_note']}\n"
+        f"Last 5: {last5}"
+    )
 
     url = f"https://ntfy.sh/{wsb.NTFY_TOPIC}"
     headers = {
         "Title": title.encode("utf-8"),
         "Priority": "high" if ctx["verdict"] == "RED" else "default",
         "Tags": "heart",
-        "Click": "https://intervals.icu",
+        "Actions": "view, Intervals.icu, https://intervals.icu",
     }
     req = urllib.request.Request(url, data=body.encode("utf-8"), headers=headers, method="POST")
     with urllib.request.urlopen(req, timeout=12) as resp:
