@@ -36,7 +36,7 @@ import { getSettings } from '../../store/settings';
 import { getWallboardReplay, setWallboardReplay } from '../../wallboard/state';
 import { wallboard } from '../../wallboard/sync';
 import { esc } from '../dom';
-import { confirmSheet, openSheet, promptSheet, toast } from './kit';
+import { confirmSheet, openSheet, promptSheet, toast, type Sheet } from './kit';
 
 export { driveUrlFor };
 
@@ -3102,7 +3102,7 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
   let startConfirmed = false;
   let saveTrimBusy = false;
   let setEditOpen = false;
-  let shareOpen = false;
+  let activeShareSheet: Sheet | null = null;
   let uiTicker: ReturnType<typeof setInterval> | null = null;
   let closed = false;
   const dlCtrl = new AbortController();
@@ -3322,22 +3322,6 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
          </div>
        </div>
      </div>` : ''}
-     <div class="vp-drawer" id="vpShareBox" hidden>
-       <div class="vp-dr-head">
-         <span>Export &amp; Share</span>
-         <button type="button" data-vp="share" aria-label="Close share">✕</button>
-       </div>
-       <label class="vp-share-aud" id="vpShareAudioRow">
-         <span class="vp-share-aud-l">
-           <input type="checkbox" id="vpShareAudioChk" hidden>
-           <span id="vpShareAudioLbl">🔇 Silent MP4 — safe to share</span>
-         </span>
-         <span class="vp-share-aud-tag" id="vpShareAudioTag" hidden></span>
-       </label>
-       <button class="btn primary big" type="button" data-vexp="share">Share Video…</button>
-       <button class="btn big" type="button" data-vexp="save">Save MP4 to Gallery</button>
-       ${driveUrl ? `<a class="btn big" href="${esc(driveUrl)}" target="_blank" rel="noopener" data-vdrive>${driveBtnLabel}</a>` : ''}
-     </div>
      ${meta.fileName ? `<div class="vfile"><small>LINKED FILE${meta.driveQuery ? ' · TIMESTAMP MATCHED' : ''}</small><b id="vpFileName">${esc(meta.fileName)}</b></div>` : ''}
      ${driveUrl ? `<a class="btn primary big" id="vpDriveFallback"${canHaveDeck ? ' hidden' : ''} href="${esc(driveUrl)}" target="_blank" rel="noopener" data-vdrive>${driveBtnLabel}</a>` : ''}
      ${hasLocalUri && !primaryPlayUrl ? '<button class="btn big" type="button" data-vlocal>▶ Play from phone DCIM</button>' : ''}
@@ -3349,11 +3333,6 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
      <button class="btn big" type="button" data-ok>Close</button>`,
     {
       onBack: () => {
-        if (shareOpen) {
-          shareOpen = false;
-          syncUi();
-          return true;
-        }
         if (setEditOpen) {
           setEditOpen = false;
           syncUi();
@@ -3373,6 +3352,8 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
       },
       onClose: () => {
         closed = true;
+        activeShareSheet?.close();
+        activeShareSheet = null;
         dlCtrl.abort();
         audAbort?.abort();
         audAbort = null;
@@ -3747,11 +3728,6 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     editPill?.classList.toggle('on', editMode);
     if (editDrawer) editDrawer.hidden = !editMode;
 
-    const sharePill = q('[data-vp="share"]');
-    const shareBox = q('#vpShareBox');
-    sharePill?.classList.toggle('on', shareOpen);
-    if (shareBox) shareBox.hidden = !shareOpen;
-
     const trimmed = isTrimmed(st);
     const dirty = isTrimDirty(st);
 
@@ -3836,9 +3812,8 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     }
     const editBtn = q<HTMLButtonElement>('[data-vp="edit"]');
     if (editBtn) editBtn.disabled = saveTrimBusy;
-    sh.body.querySelectorAll<HTMLButtonElement>('[data-vexp]').forEach((b) => {
-      b.disabled = saveTrimBusy;
-    });
+    const shareBtn = q<HTMLButtonElement>('[data-vp="share"]');
+    if (shareBtn) shareBtn.disabled = saveTrimBusy;
 
     if (playBtn) playBtn.textContent = vid.paused ? '▶' : '⏸';
 
@@ -3982,36 +3957,6 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
         audioBtn.classList.add('pri');
         audioBtn.textContent = '+ Add Room Audio';
       }
-    }
-
-    const shareAudRow = q<HTMLElement>('#vpShareAudioRow');
-    const shareAudChk = q<HTMLInputElement>('#vpShareAudioChk');
-    const shareAudLbl = q<HTMLElement>('#vpShareAudioLbl');
-    const shareAudTag = q<HTMLElement>('#vpShareAudioTag');
-    const shareAudState = resolveShareExportAudioState({
-      hasBaked,
-      legacyMaybe,
-      viewIsPreview,
-      soundPreviewOn,
-      shareAudioOverride,
-      tapeAudioAvail,
-    });
-    if (shareAudRow) {
-      shareAudRow.classList.toggle('interactive', shareAudState.interactive);
-      shareAudRow.classList.toggle('on', shareAudState.interactive && shareAudState.includeAudio);
-      shareAudRow.classList.toggle('silent', shareAudState.interactive && !shareAudState.includeAudio);
-    }
-    if (shareAudChk) {
-      shareAudChk.hidden = !shareAudState.interactive;
-      shareAudChk.disabled = !shareAudState.interactive;
-      shareAudChk.checked = shareAudState.interactive && shareAudState.includeAudio;
-    }
-    if (shareAudLbl) {
-      shareAudLbl.textContent = shareAudState.interactive ? shareAudState.label : shareAudState.statusText;
-    }
-    if (shareAudTag) {
-      shareAudTag.hidden = !shareAudState.interactive;
-      shareAudTag.textContent = shareAudState.statusText;
     }
   };
 
@@ -4298,8 +4243,9 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
     }
   };
 
-  const runExport = async (action: 'share' | 'save', btn?: HTMLButtonElement | null): Promise<void> => {
-    if (saveTrimBusy) { toast('Wait for trim to finish saving…'); return; }
+  const runExport = async (action: 'share' | 'save', btn?: HTMLButtonElement | null): Promise<boolean> => {
+    if (saveTrimBusy) { toast('Wait for trim to finish saving…'); return false; }
+    if (vid && !vid.paused) vid.pause();
     const orig = btn?.textContent ?? '';
     if (btn) { btn.disabled = true; btn.textContent = action === 'save' ? 'Saving…' : 'Preparing…'; }
     try {
@@ -4325,7 +4271,7 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
         const base64 = !uri && !httpUrl && expBlob ? await blobToBase64(expBlob) : undefined;
         if (!uri && !httpUrl && !base64) {
           toast('Clip not cached offline yet — connect to Gym Wi-Fi or Google Drive');
-          return;
+          return false;
         }
         const res = await exportNativeVideo({
           uri,
@@ -4344,18 +4290,114 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
               ? `Saved${stripAudio ? ' silent MP4' : ''} to ${res.savedPath || 'Movies/ArmoryFit'}`
               : `Share sheet opened${stripAudio ? ' (silent MP4)' : ''}`,
           );
-        } else {
-          toast(res.error || 'Export failed');
+          return true;
         }
+        toast(res.error || 'Export failed');
+        return false;
       } else if (expBlob) {
         await shareImage(expBlob, expFileName, title);
+        return true;
       } else {
         toast('Install APK on Pixel to trim or share this clip');
+        return false;
       }
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = orig; }
       syncUi();
     }
+  };
+
+  const openClipShareSheet = (): void => {
+    if (saveTrimBusy) { toast('Wait for trim to finish saving…'); return; }
+    if (activeShareSheet) return;
+    if (vid && !vid.paused) {
+      vid.pause();
+      syncUi();
+    }
+    const totalDur = st.dur > 0 ? st.dur : (vid && Number.isFinite(vid.duration) ? roundMs(vid.duration) : 0);
+    const durTxt = isTrimmed(st)
+      ? `Trimmed ${(st.end - st.start).toFixed(1)}s`
+      : (totalDur > 0 ? `${totalDur.toFixed(1)}s` : '');
+    const shareSub = [clipTitle, setTxt, viewCam ? shortCamLabel(viewCam) : '', durTxt].filter(Boolean).join(' · ');
+    const activeDriveUrl = driveUrlFor(activeClipMeta()) || driveUrl;
+    const activeDriveLabel = activeDriveUrl && /^https?:\/\/drive\.google\.com\/file\/d\//i.test(activeDriveUrl)
+      ? '▶ Play in Google Drive ↗'
+      : '▶ Open in Google Drive ↗';
+
+    const shareSh = openSheet(
+      `<div class="vp-share-head">
+         <div class="vp-share-title">
+           <h3 class="sh-title">Export &amp; Share</h3>
+           ${shareSub ? `<small class="vp-share-sub">${esc(shareSub)}</small>` : ''}
+         </div>
+         <button class="shl-pv-close" type="button" data-ok aria-label="Close share">✕</button>
+       </div>
+       <label class="vp-share-aud" id="vpShareAudioRow">
+         <span class="vp-share-aud-l">
+           <input type="checkbox" id="vpShareAudioChk" hidden>
+           <span id="vpShareAudioLbl">🔇 Silent MP4 — safe to share</span>
+         </span>
+         <span class="vp-share-aud-tag" id="vpShareAudioTag" hidden></span>
+       </label>
+       <button class="btn primary big" type="button" data-vexp="share">Share Video…</button>
+       <button class="btn big" type="button" data-vexp="save">Save MP4 to Gallery</button>
+       ${activeDriveUrl ? `<a class="btn big" href="${esc(activeDriveUrl)}" target="_blank" rel="noopener" data-vdrive>${activeDriveLabel}</a>` : ''}`,
+      {
+        onClose: () => {
+          if (activeShareSheet === shareSh) activeShareSheet = null;
+        },
+      },
+    );
+    activeShareSheet = shareSh;
+
+    const sq = <T extends HTMLElement>(sel: string): T | null => shareSh.body.querySelector<T>(sel);
+    const syncShareSheet = (): void => {
+      const shareAudRow = sq<HTMLElement>('#vpShareAudioRow');
+      const shareAudChk = sq<HTMLInputElement>('#vpShareAudioChk');
+      const shareAudLbl = sq<HTMLElement>('#vpShareAudioLbl');
+      const shareAudTag = sq<HTMLElement>('#vpShareAudioTag');
+      const shareAudState = resolveShareExportAudioState({
+        hasBaked: activeHasBakedAudio(),
+        legacyMaybe: activeLegacyMaybeAudio(),
+        viewIsPreview,
+        soundPreviewOn,
+        shareAudioOverride,
+        tapeAudioAvail,
+      });
+      if (shareAudRow) {
+        shareAudRow.classList.toggle('interactive', shareAudState.interactive);
+        shareAudRow.classList.toggle('on', shareAudState.interactive && shareAudState.includeAudio);
+        shareAudRow.classList.toggle('silent', shareAudState.interactive && !shareAudState.includeAudio);
+      }
+      if (shareAudChk) {
+        shareAudChk.hidden = !shareAudState.interactive;
+        shareAudChk.disabled = !shareAudState.interactive;
+        shareAudChk.checked = shareAudState.interactive && shareAudState.includeAudio;
+      }
+      if (shareAudLbl) {
+        shareAudLbl.textContent = shareAudState.interactive ? shareAudState.label : shareAudState.statusText;
+      }
+      if (shareAudTag) {
+        shareAudTag.hidden = !shareAudState.interactive;
+        shareAudTag.textContent = shareAudState.statusText;
+      }
+    };
+    syncShareSheet();
+
+    sq<HTMLInputElement>('#vpShareAudioChk')?.addEventListener('change', (e) => {
+      shareAudioOverride = (e.target as HTMLInputElement).checked;
+      syncShareSheet();
+    });
+
+    shareSh.body.addEventListener('click', async (e) => {
+      const stTarget = e.target as HTMLElement;
+      if (stTarget.closest('[data-ok]')) { shareSh.close(); return; }
+      const vexpBtn = stTarget.closest<HTMLButtonElement>('[data-vexp]');
+      if (vexpBtn) {
+        const ok = await runExport(vexpBtn.dataset.vexp as 'share' | 'save', vexpBtn);
+        if (ok && activeShareSheet === shareSh) shareSh.close();
+      }
+    });
   };
 
   syncUi();
@@ -4378,11 +4420,6 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
       audLoading = false;
     }
     syncSoundPlayback(true);
-    syncUi();
-  });
-
-  q<HTMLInputElement>('#vpShareAudioChk')?.addEventListener('change', (e) => {
-    shareAudioOverride = (e.target as HTMLInputElement).checked;
     syncUi();
   });
 
@@ -4578,8 +4615,7 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
       return;
     }
     if (vp === 'share') {
-      shareOpen = !shareOpen;
-      syncUi();
+      openClipShareSheet();
       return;
     }
 
@@ -4808,12 +4844,6 @@ export async function playVideo(id: string, ctx?: { target?: VideoTarget; setLab
         toast('Tape window unavailable on OptiPlex');
       }
       syncUi();
-      return;
-    }
-
-    const vexp = t.closest<HTMLElement>('[data-vexp]');
-    if (vexp) {
-      await runExport(vexp.dataset.vexp as 'share' | 'save', t.closest('button'));
       return;
     }
 

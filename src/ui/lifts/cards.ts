@@ -205,15 +205,18 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
        </div>
      </div>
      <div class="shl-list" data-list></div>
-     <label class="shl-sound">
-       <input type="checkbox" id="shareSoundChk">
-       <span>Include gym room sound</span>
-     </label>
-     <div class="shl-meta" data-meta></div>
-     <div data-res></div>
-     <button class="btn primary big" type="button" data-build>${gymCam.online ? 'Publish share link' : 'Checking OptiPlex connection…'}</button>`,
+     <div class="shl-foot">
+       <label class="shl-sound">
+         <input type="checkbox" id="shareSoundChk">
+         <span>Include gym room sound</span>
+       </label>
+       <div class="shl-meta" data-meta></div>
+       <div data-res></div>
+       <button class="btn primary big" type="button" data-build>${gymCam.online ? 'Publish share link' : 'Checking OptiPlex connection…'}</button>
+     </div>`,
     { full: true },
   );
+  sh.body.classList.add('shl-sheet');
 
   const previewEl = sh.body.querySelector<HTMLElement>('[data-preview]')!;
   const pTitleEl = previewEl.querySelector<HTMLElement>('[data-ptitle]')!;
@@ -791,6 +794,7 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
     }
     const picked = items.filter((x) => selected.has(x.key));
     if (!picked.length) return;
+    if (activePreviewKey) closeClipPreview();
     clearResult();
     building = true;
     buildBtn.disabled = true;
