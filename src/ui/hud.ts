@@ -468,7 +468,7 @@ class Hud {
       ${stripHtml}
       ${isTreadPlan ? trimRow : ''}
       <div class="ctrl">
-        <button class="metro" id="metro">${ICON.note}<span id="metroTxt">${isTread ? (getSettings().chime ? 'CHIME ON' : 'CHIME OFF') : 'METRONOME'}</span></button>
+        <button class="metro" id="metro" aria-label="${isTread ? 'Toggle transition chime' : 'Toggle metronome'}">${ICON.note}<span id="metroTxt">${isTread ? (getSettings().chime ? 'CHIME ON' : 'CHIME OFF') : (getSettings().metroEnabled ? (getSettings().metroMode === 'whole' ? 'ON' : 'ARMED') : 'OFF')}</span></button>
         <button class="skip" id="skip" hidden>SKIP</button>
         <button class="go" id="go">START</button>
       </div>
@@ -1404,9 +1404,9 @@ class Hud {
     } else {
       e.metro.classList.toggle('on', st.metroEnabled);
       e.metro.classList.toggle('playing', running && playing);
-      e.metroTxt.textContent = !st.metroEnabled ? 'METRONOME OFF'
+      e.metroTxt.textContent = !st.metroEnabled ? 'OFF'
         : running && playing && bpm ? `${Math.round(bpm)} BPM`
-        : st.metroMode === 'whole' ? 'METRONOME ON' : 'ARMED · TRANSITIONS';
+        : st.metroMode === 'whole' ? 'ON' : 'ARMED';
     }
 
     e.sigNote.textContent = isTread && src === 'manual'

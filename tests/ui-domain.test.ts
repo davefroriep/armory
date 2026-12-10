@@ -723,5 +723,10 @@ describe('treadmill cockpit model', () => {
     expect(css).not.toMatch(/\.tread-next\[data-stage='final'\]/);
     expect(css).toMatch(/\.tn-pills\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*height:\s*28px;/);
     expect(css).toMatch(/\.hud\.ruck-hud \.tn-mph\s*\{[^}]*clamp\(3\.4rem,\s*16vw,\s*5\.2rem\)/);
+
+    const hudTs = readFileSync(resolve(__dirname, '../src/ui/hud.ts'), 'utf8');
+    expect(hudTs).not.toContain("'METRONOME OFF'");
+    expect(hudTs).not.toContain("'METRONOME ON'");
+    expect(hudTs).not.toContain("'ARMED · TRANSITIONS'");
   });
 });
