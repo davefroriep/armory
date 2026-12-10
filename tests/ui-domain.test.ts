@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { WindowAvg } from '../src/domain/smooth';
 import { RPE_STEPS, rpeLabel } from '../src/domain/rpe';
@@ -687,5 +689,39 @@ describe('treadmill cockpit model', () => {
     });
     expect(hrGated.nextStage).toBe('idle');
     expect(hrGated.blockProgressPct).toBe(100);
+  });
+
+  it('locks phone cardio HUD cards/transitions across all modalities and scales the green target bar 3x taller (42px)', () => {
+    const css = readFileSync(resolve(__dirname, '../src/style.css'), 'utf8');
+
+    // Green target bar is 3x taller (42px vs old 14px) and keeps ramp labels dynamically below the bar
+    expect(css).toMatch(/\.gauge\s*\{[^}]*height:\s*42px;/);
+    expect(css).toMatch(/\.g-mark em\s*\{[^}]*top:\s*calc\(100% \+ 4px\);/);
+    expect(css).not.toMatch(/\.g-mark em\s*\{[^}]*top:\s*19px;/);
+    expect(css).toMatch(/\.gauge\.off\s*\{[^}]*opacity:\s*\.22;/);
+    expect(css).not.toMatch(/\.gauge\.off\s*\{[^}]*display:\s*none;/);
+
+    // Phase banner uses locked 2-row grid height (no flex-wrap bounce)
+    expect(css).toMatch(/\.banner\s*\{[^}]*height:\s*58px;[^}]*display:\s*grid;/);
+    expect(css).not.toMatch(/\.banner\s*\{[^}]*flex-wrap:\s*wrap;/);
+
+    // Cue, countdown sub-lines, trim bar, metric tiles, strip, and bottom buttons are all single-line/height-locked
+    expect(css).not.toMatch(/(?:^|\n)\.soon\s*\{/);
+    expect(css).toMatch(/\.next\.soon\s*\{[^}]*color:\s*#fff;/);
+    expect(css).toMatch(/\.cue\s*\{[^}]*height:\s*24px;[^}]*min-height:\s*24px;[^}]*white-space:\s*nowrap;/);
+    expect(css).toMatch(/\.next\s*\{[^}]*height:\s*20px;[^}]*min-height:\s*20px;[^}]*white-space:\s*nowrap;/);
+    expect(css).toMatch(/\.trim-mid\s*\{[^}]*height:\s*46px;[^}]*white-space:\s*nowrap;/);
+    expect(css).toMatch(/\.tiles3\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\);/);
+    expect(css).toMatch(/\.strip\s*\{[^}]*grid-template-columns:\s*repeat\(5,\s*minmax\(0,\s*1fr\)\);/);
+    expect(css).toMatch(/\.metro\s*\{[^}]*height:\s*62px;[^}]*min-height:\s*62px;[^}]*max-height:\s*62px;/);
+    expect(css).toMatch(/\.hud \.skip\s*\{[^}]*height:\s*62px;[^}]*min-height:\s*62px;[^}]*max-height:\s*62px;/);
+    expect(css).toMatch(/\.go\s*\{[^}]*height:\s*62px;[^}]*min-height:\s*62px;[^}]*max-height:\s*62px;/);
+
+    // Treadmill & Ruck transition card stays locked at 84px (70px compact) with no now-stage font bump or final padding jump
+    expect(css).toMatch(/\.tread-next\s*\{[^}]*height:\s*84px;[^}]*min-height:\s*84px;/);
+    expect(css).not.toMatch(/\.tread-next\[data-stage='now'\]\s*\.tx-mph\s*\{[^}]*font-size:/);
+    expect(css).not.toMatch(/\.tread-next\[data-stage='final'\]/);
+    expect(css).toMatch(/\.tn-pills\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*height:\s*28px;/);
+    expect(css).toMatch(/\.hud\.ruck-hud \.tn-mph\s*\{[^}]*clamp\(3\.4rem,\s*16vw,\s*5\.2rem\)/);
   });
 });

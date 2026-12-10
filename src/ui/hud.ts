@@ -1249,12 +1249,15 @@ class Hud {
           : 'LAST BLOCK';
     } else if (p.goal?.type === 'time') {
       e.cd.textContent = mmss(Math.ceil(Math.max(0, this.goal * 60 - elapsed)));
+      e.next.innerHTML = '&nbsp;';
       e.next.classList.remove('soon');
     } else if (p.goal?.type === 'cal') {
       e.cd.textContent = String(Math.ceil(Math.max(0, this.goal - (this.rec?.lastKcal ?? 0))));
+      e.next.innerHTML = '&nbsp;';
       e.next.classList.remove('soon');
     } else {
       e.cd.textContent = mmss(elapsed);
+      e.next.innerHTML = '&nbsp;';
       e.next.classList.remove('soon');
     }
 
@@ -1579,6 +1582,10 @@ class Hud {
     if (m.off) {
       e.gauge.classList.add('off');
       e.gauge.classList.remove('ramp');
+      e.gauge.dataset.level = 'idle';
+      e.gZone.style.width = '0%';
+      e.gHiZone.style.width = '0%';
+      e.gNeedle.style.left = '50%';
       return;
     }
     e.gauge.classList.remove('off');

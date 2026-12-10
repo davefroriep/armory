@@ -1918,4 +1918,15 @@ describe('Wave 2 Wallboard & Voice bounds hardening', () => {
     expect(scriptMatch).not.toBeNull();
     expect(() => new Function(scriptMatch![1])).not.toThrow();
   });
+
+  it('locks TV Cardio Wallboard HUD transitions and scales the green target bar taller without hiding on rest', () => {
+    expect(WALLBOARD_HTML).toMatch(/\.cw-gauge\s*\{[^}]*height:\s*clamp\(50px,6\.8vh,72px\);/);
+    expect(WALLBOARD_HTML).toMatch(/\.cw-gauge\.off\s*\{[^}]*opacity:\s*\.2;/);
+    expect(WALLBOARD_HTML).not.toMatch(/\.cw-gauge\.off\s*\{[^}]*display:\s*none;/);
+    expect(WALLBOARD_HTML).toMatch(/\.cw-cue\s*\{[^}]*height:\s*1\.3em;[^}]*white-space:\s*nowrap;/);
+    expect(WALLBOARD_HTML).toMatch(/\.cw-next\s*\{[^}]*white-space:\s*nowrap;[^}]*height:\s*1\.35em;/);
+    expect(WALLBOARD_HTML).toContain('c.pacer.hidden = isHrOnly;');
+    expect(WALLBOARD_HTML).toContain('c.cue.hidden = false;');
+    expect(WALLBOARD_HTML).toContain('c.next.hidden = false;');
+  });
 });
