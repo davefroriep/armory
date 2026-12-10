@@ -1,0 +1,93 @@
+{
+  "title": "The Armory — Draft Floor Plan & Camera Coverage Blueprint",
+  "units": "feet",
+  "notes": [
+    "Draft coordinate layout derived from Rack Cam, Smith Cam, Wallboard, and equipment docs. User-confirmed spans: 13.0' width, ~24.0' main gym to Main TV, ~28.5' total incl. ~4.5' furnace/W-D bay.",
+    "All equipment dimensions/coordinates marked [EST] are visually inferred for redlining & tweaking in this JSON file."
+  ],
+  "room": {
+    "totalLengthFt": 28.5,
+    "mainGymLengthFt": 24.0,
+    "widthFt": 13.0,
+    "utilityBayDepthFt": 4.5,
+    "origin": "Bottom-Left corner (X=0' Back Strength Wall, Y=0' Rogue Rack / Wallboard / Fly Wall)"
+  },
+  "features": [
+    { "id": "mirror_rack", "type": "mirror", "label": "Mirror", "x": 4.8, "y": 0.05, "w": 3.8, "h": 0.18, "est": true },
+    { "id": "mirror_smith", "type": "mirror", "label": "Full-Wall Mirror + ARMORY Sign [EST]", "x": 3.8, "y": 12.77, "w": 7.4, "h": 0.18, "est": true },
+    { "id": "flag_curl", "type": "flag", "label": "Don't Curl Flag [EST]", "x": 14.5, "y": 12.80, "w": 2.8, "h": 0.15, "est": true },
+    { "id": "door_entry", "type": "door", "label": "Doorway [EST]", "x": 19.3, "y": 0.0, "w": 2.7, "h": 0.25, "est": true },
+    { "id": "curtain_div", "type": "partition", "label": "Curtain / TV Line (24')", "x": 24.0, "y": 0.0, "w": 0.15, "h": 13.0, "est": false },
+    { "id": "lally_col", "type": "column", "label": "Lally Col [EST]", "x": 23.2, "y": 6.2, "r": 0.25, "est": true }
+  ],
+  "stations": [
+    { "num": 1,  "name": "Cable Tower / Stack [EST]",        "short": "Cable Stack",    "zone": "strength", "x": 0.2,  "y": 0.8,  "w": 2.0, "h": 2.6, "est": true },
+    { "num": 2,  "name": "Barbell / Mag-Grip Wall [EST]",    "short": "Bar Wall",       "zone": "strength", "x": 0.05, "y": 3.6,  "w": 1.1, "h": 3.8, "est": true },
+    { "num": 3,  "name": "Dumbbell Rack 5-100 lb [EST]",     "short": "DB Rack",        "zone": "strength", "x": 0.2,  "y": 7.8,  "w": 2.1, "h": 4.0, "est": true },
+    { "num": 4,  "name": "Rogue 4-Post Power Rack [EST]",    "short": "Power Rack",     "zone": "strength", "x": 4.6,  "y": 0.4,  "w": 4.4, "h": 4.4, "est": true },
+    { "num": 5,  "name": "REP Adjustable Bench (Rack) [EST]","short": "REP Bench",      "zone": "strength", "x": 5.9,  "y": 1.7,  "w": 1.8, "h": 4.3, "est": true },
+    { "num": 6,  "name": "Plate Storage Pegs [EST]",         "short": "Plates",         "zone": "strength", "x": 9.3,  "y": 0.15, "w": 2.2, "h": 0.9, "est": true },
+    { "num": 7,  "name": "32\" Fire TV Wallboard + Belts",   "short": "Wallboard",      "zone": "av",       "x": 11.7, "y": 0.1,  "w": 2.6, "h": 0.65,"est": true },
+    { "num": 8,  "name": "Chest Fly / Pec Deck [EST]",       "short": "Chest Fly",      "zone": "strength", "x": 14.8, "y": 0.4,  "w": 3.1, "h": 3.6, "est": true },
+    { "num": 9,  "name": "GHD / Hyper Bench [EST]",          "short": "GHD Bench",      "zone": "strength", "x": 14.6, "y": 4.4,  "w": 3.2, "h": 1.8, "est": true },
+    { "num": 10, "name": "Tower Speakers (4x) [EST]",        "short": "Speaker",        "zone": "av",       "x": 18.1, "y": 0.2,  "w": 1.0, "h": 1.0, "est": true },
+    { "num": 10, "name": "Tower Speaker NW [EST]",           "short": "Speaker",        "zone": "av",       "x": 0.3,  "y": 11.8, "w": 1.0, "h": 1.0, "est": true },
+    { "num": 11, "name": "Stand / Belt Squat Base [EST]",    "short": "Belt Squat",     "zone": "strength", "x": 2.4,  "y": 10.6, "w": 2.2, "h": 2.1, "est": true },
+    { "num": 12, "name": "Marcy Smith / Func Trainer [EST]", "short": "Marcy Smith",    "zone": "strength", "x": 5.0,  "y": 9.3,  "w": 6.4, "h": 3.3, "est": true },
+    { "num": 13, "name": "Adj Bench (Smith) [EST]",          "short": "Smith Bench",    "zone": "strength", "x": 7.3,  "y": 6.7,  "w": 1.8, "h": 4.0, "est": true },
+    { "num": 14, "name": "Denon + OptiPlex AV Niche [EST]",  "short": "Denon / PC",     "zone": "av",       "x": 12.1, "y": 11.9, "w": 2.2, "h": 1.0, "est": true },
+    { "num": 15, "name": "Leg Ext / Lying Curl [EST]",       "short": "Leg Machine",    "zone": "strength", "x": 13.6, "y": 8.4,  "w": 4.2, "h": 2.8, "est": true },
+    { "num": 16, "name": "Horizon T101 + Walk Desk [EST]",   "short": "Treadmill/Desk", "zone": "cardio",   "x": 18.4, "y": 9.6,  "w": 5.3, "h": 2.9, "est": true },
+    { "num": 17, "name": "Hisense 43\" Main TV + Center",    "short": "Main TV",        "zone": "av",       "x": 23.65,"y": 9.8,  "w": 0.4, "h": 3.0, "est": true },
+    { "num": 18, "name": "Bowflex C7 Spin Bike [EST]",       "short": "Bowflex C7",     "zone": "cardio",   "x": 20.0, "y": 5.7,  "w": 3.3, "h": 2.3, "est": true },
+    { "num": 19, "name": "TCL Roku TV (Spin) [EST]",         "short": "TCL TV",         "zone": "av",       "x": 23.5, "y": 6.0,  "w": 0.4, "h": 2.6, "est": true },
+    { "num": 20, "name": "Assault AirBike Elite [EST]",      "short": "AirBike",        "zone": "cardio",   "x": 20.1, "y": 1.7,  "w": 3.5, "h": 2.6, "est": true },
+    { "num": 21, "name": "Washer & Dryer [EST]",             "short": "Washer & Dryer", "zone": "utility",  "x": 24.4, "y": 7.3,  "w": 3.8, "h": 5.2, "est": true },
+    { "num": 22, "name": "Furnace / Mechanicals [EST]",      "short": "Furnace / Util", "zone": "utility",  "x": 24.4, "y": 0.6,  "w": 3.8, "h": 5.6, "est": true }
+  ],
+  "overheadDevices": [
+    { "name": "Anker PowerConf S330 (Ceiling) [EST]", "x": 10.6, "y": 7.0 }
+  ],
+  "cameras": [
+    {
+      "name": "Rack Cam (.13)",
+      "color": "#38bdf8",
+      "x": 14.3,
+      "y": 11.7,
+      "labelOffset": [-2.2, 0.4],
+      "aimDeg": -132,
+      "totalHfovDeg": 114,
+      "crops": [
+        { "label": "Rack View", "yawRel": -5.7, "hfov": 51.6, "color": "#38bdf8", "rangeFt": 14.0 },
+        { "label": "Smith Wide", "yawRel": -21.7, "hfov": 53.6, "color": "#818cf8", "rangeFt": 13.0 },
+        { "label": "Fly Edge (-45.3 deg, 423x588)", "yawRel": 45.3, "hfov": 23.1, "color": "#f97316", "rangeFt": 13.5 }
+      ]
+    },
+    {
+      "name": "Smith Cam (.14)",
+      "color": "#34d399",
+      "x": 1.8,
+      "y": 2.6,
+      "labelOffset": [1.8, 0.7],
+      "aimDeg": 34,
+      "totalHfovDeg": 114,
+      "crops": [
+        { "label": "Smith View", "yawRel": 0.0, "hfov": 51.0, "color": "#34d399", "rangeFt": 14.5 },
+        { "label": "Leg Machine", "yawRel": -29.9, "hfov": 29.4, "color": "#fbbf24", "rangeFt": 15.5 }
+      ]
+    },
+    {
+      "name": "Proposed 3rd Cam (Fly)",
+      "proposed": true,
+      "color": "#f43f5e",
+      "x": 16.5,
+      "y": 12.2,
+      "labelOffset": [0.0, -0.65],
+      "aimDeg": -90,
+      "totalHfovDeg": 60,
+      "crops": [
+        { "label": "Dedicated Fly 1080p (0 deg)", "yawRel": 0.0, "hfov": 50.0, "color": "#f43f5e", "rangeFt": 12.0 }
+      ]
+    }
+  ]
+}

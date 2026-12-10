@@ -8268,13 +8268,13 @@ class ArmoryCamTests(unittest.TestCase):
 
         tmp = Path(tempfile.mkdtemp(prefix="armory_sync_ref_test_"))
         try:
-            # 1. Default -570 ms audioSyncOffsetMs persists & can be reverted to 0 via config API
+            # 1. Default -920 ms audioSyncOffsetMs persists & can be reverted to 0 via config API
             svc = ac.ArmoryCamService(root_dir=tmp)
-            self.assertEqual(svc.audio_sync_offset_ms, -570)
-            self.assertEqual(svc.room_audio.sync_offset_ms, -570)
+            self.assertEqual(svc.audio_sync_offset_ms, -920)
+            self.assertEqual(svc.room_audio.sync_offset_ms, -920)
             app = ac.create_app(svc)
             client = app.test_client()
-            self.assertEqual(client.get("/api/config").get_json()["audioSyncOffsetMs"], -570)
+            self.assertEqual(client.get("/api/config").get_json()["audioSyncOffsetMs"], -920)
             res = client.post("/api/config", json={"audioSyncOffsetMs": 0})
             self.assertEqual(res.status_code, 200)
             self.assertEqual(client.get("/api/config").get_json()["audioSyncOffsetMs"], 0)
@@ -15998,6 +15998,69 @@ class TestTonightFixesRegression(unittest.TestCase):
                 self.assertEqual(resp.status_code, 200)
                 self.assertEqual(m_auto.call_args.kwargs["logged_reps"], 6.0)
                 self.assertEqual(m_auto.call_args.kwargs["ex_id"], "deadlift")
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_trim_clip_resets_av_start_time_and_first_pts(self) -> None:
+        """trim_clip must pass -avoid_negative_ts make_zero and aresample=async=1:first_pts=0 so both streams align at t=0."""
+        import subprocess
+        import tempfile
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_trim_sync_test_"))
+        svc = None
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False, share_publish_enabled=False)
+            day_dir = svc.clips_root / "2026-12-10"
+            day_dir.mkdir(parents=True, exist_ok=True)
+            src_clip = day_dir / "Squat_Test_120000_ab12cd.mp4"
+            res_gen = subprocess.run(
+                [
+                    svc.ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "color=c=black:s=64x64:r=25:d=4",
+                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-b:a", "96k",
+                    str(src_clip),
+                ],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(res_gen.returncode, 0, res_gen.stderr)
+
+            seen_cmds: list[list[str]] = []
+            orig_run = subprocess.run
+
+            def _spy_run(cmd, *args, **kwargs):
+                if isinstance(cmd, (list, tuple)) and "setpts=PTS-STARTPTS" in cmd:
+                    seen_cmds.append(list(cmd))
+                return orig_run(cmd, *args, **kwargs)
+
+            with mock.patch("armory_cam_server.subprocess.run", side_effect=_spy_run), \
+                 mock.patch.object(svc, "mirror_clip_to_drive", return_value={}):
+                out, code = svc.trim_clip(
+                    lan_url="/clips/2026-12-10/Squat_Test_120000_ab12cd.mp4",
+                    start_sec=0.83,
+                    end_sec=3.17,
+                )
+            self.assertEqual(code, 200, out)
+            self.assertTrue(seen_cmds, "Expected trim_clip FFmpeg command")
+            cmd = seen_cmds[0]
+            self.assertNotIn("-avoid_negative_ts", cmd)
+            self.assertIn("aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS", cmd)
+            self.assertIn("setpts=PTS-STARTPTS", cmd)
+            self.assertIn("-bf", cmd)
+            self.assertEqual(cmd[cmd.index("-bf") + 1], "0")
+
+            ffprobe = str(Path(svc.ffmpeg).with_name("ffprobe.exe"))
+            if Path(ffprobe).is_file():
+                pr = subprocess.check_output(
+                    [ffprobe, "-v", "error", "-show_entries", "stream=codec_type,start_time", "-of", "json", str(src_clip)],
+                    text=True, timeout=10,
+                )
+                streams = {s["codec_type"]: float(s["start_time"]) for s in json.loads(pr)["streams"]}
+                self.assertAlmostEqual(streams["video"], 0.0, places=3)
+                self.assertAlmostEqual(streams["audio"], 0.0, places=3)
         finally:
             if svc is not None:
                 svc.stop_background()

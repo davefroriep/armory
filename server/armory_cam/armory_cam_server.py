@@ -4499,7 +4499,7 @@ class ArmoryCamService:
         self._active_fg_cuts = 0
         self.port = DEFAULT_PORT
         self.retention_days = DEFAULT_RETENTION_DAYS
-        self.audio_sync_offset_ms = -570
+        self.audio_sync_offset_ms = -920
         self.room_audio = RoomAudioRecorder(
             self.root,
             ffmpeg_bin=self.ffmpeg,
@@ -12083,7 +12083,11 @@ class ArmoryCamService:
         tag = uuid.uuid4().hex[:8]
         tmp_out = target.with_name(f".{target.stem}.trim.{tag}.mp4")
         dur_req = max(0.5, e_sec - s_sec)
-        aud_args = ["-map", "0:a:0", "-c:a", "aac", "-b:a", "128k"] if has_aud else ["-an"]
+        aud_args = (
+            ["-map", "0:a:0", "-af", "aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS", "-c:a", "aac", "-b:a", "128k"]
+            if has_aud
+            else ["-an"]
+        )
         try:
             cmd = [
                 self.ffmpeg,
@@ -12099,10 +12103,14 @@ class ArmoryCamService:
                 f"{dur_req:.3f}",
                 "-map",
                 "0:v:0",
+                "-vf",
+                "setpts=PTS-STARTPTS",
                 "-c:v",
                 "libx264",
                 "-preset",
                 "superfast",
+                "-bf",
+                "0",
                 "-crf",
                 "18",
                 "-pix_fmt",
