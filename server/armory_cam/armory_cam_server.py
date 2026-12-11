@@ -4583,7 +4583,7 @@ def render_peek_reel_html(
         ".sub{font-size:11.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n"
         ".dl-btn{flex:none;display:inline-flex;align-items:center;gap:4px;padding:6px 11px;border-radius:999px;background:var(--card2);border:1px solid var(--line);color:var(--acc);text-decoration:none;font-size:12px;font-weight:700}\n"
         ".stage{position:relative;flex:1 1 auto;min-height:0;border-radius:16px;overflow:hidden;background:#000;border:1px solid var(--line);display:flex;align-items:center;justify-content:center}\n"
-        "#reel{width:100%;height:100%;object-fit:contain;display:block;background:#000;cursor:pointer}\n"
+        "#reel{width:100%;height:100%;object-fit:contain;object-position:50% 14%;display:block;background:#000;cursor:pointer}\n"
         ".story-bar{position:absolute;top:0;left:0;right:0;z-index:4;display:flex;gap:4px;padding:10px 10px 14px;background:linear-gradient(180deg,rgba(5,8,13,.72),rgba(5,8,13,0))}\n"
         ".sbar{appearance:none;border:0;padding:4px 0;background:transparent;cursor:pointer;-webkit-tap-highlight-color:transparent;display:flex;align-items:center}\n"
         ".sbar::before{content:'';display:none}\n"
