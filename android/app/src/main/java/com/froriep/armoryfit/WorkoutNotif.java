@@ -18,7 +18,9 @@ final class WorkoutNotif {
     static final String CHANNEL = "workout";
     static final String REST_CHANNEL = "rest_timer";
     static final String CARDIO_CHANNEL = "cardio_timer";
+    static final String SHARE_CHANNEL = "share_build";
     static final int ID = 4242;
+    static final int SHARE_ID = 4245;
 
     private WorkoutNotif() {}
 
@@ -42,6 +44,11 @@ final class WorkoutNotif {
             cardio.enableVibration(false);
             cardio.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
             nm.createNotificationChannel(cardio);
+
+            NotificationChannel share = new NotificationChannel(SHARE_CHANNEL, "Share exports", NotificationManager.IMPORTANCE_DEFAULT);
+            share.setDescription("Shows background highlight share build progress and ready alerts");
+            share.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+            nm.createNotificationChannel(share);
         }
     }
 
@@ -175,6 +182,28 @@ final class WorkoutNotif {
         if (!complete && !openGate && segEndEpochMs > System.currentTimeMillis() && remainingMs > 0L) {
             b.setWhen(segEndEpochMs).setShowWhen(true).setUsesChronometer(true);
             if (Build.VERSION.SDK_INT >= 24) b.setChronometerCountDown(true);
+        }
+        return b.build();
+    }
+
+    static Notification buildShare(Context c, String title, String text, int pct, boolean done) {
+        String cleanTitle = (title != null && !title.isEmpty()) ? title : (done ? "Share Ready" : "Building Share");
+        String cleanText = (text != null && !text.isEmpty()) ? text : (done ? "Tap to send share link" : "Encoding highlights…");
+        int clampedPct = Math.max(0, Math.min(100, pct));
+        NotificationCompat.Builder b = new NotificationCompat.Builder(c, SHARE_CHANNEL)
+                .setSmallIcon(R.drawable.ic_stat_armory)
+                .setContentTitle(cleanTitle)
+                .setContentText(cleanText)
+                .setOngoing(!done)
+                .setAutoCancel(done)
+                .setOnlyAlertOnce(!done)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setColor(done ? 0xFF16A34A : 0xFF1E9BFF)
+                .setContentIntent(openAppIntent(c));
+        if (!done) {
+            b.setSilent(true).setProgress(100, clampedPct, clampedPct <= 0);
+        } else {
+            b.setProgress(0, 0, false);
         }
         return b.build();
     }

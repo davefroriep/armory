@@ -4346,6 +4346,39 @@ class ArmoryCamTests(unittest.TestCase):
             r_list = client.get("/api/shares")
             self.assertEqual(r_list.status_code, 200)
             self.assertEqual(len(r_list.get_json()["shares"]), 2)
+
+            # 3) Async /api/shares/start -> /api/shares/job/<id> populates pct up to 100
+            r_start = client.post("/api/shares/start", json={
+                "sessionId": "sess-1",
+                "slug": "upper-1-async-pct",
+                "title": "Upper 1",
+                "includeAudio": False,
+                "items": [{
+                    "exName": "Bench Press",
+                    "subLabel": "Set 1 / 3",
+                    "loadLabel": "225 lb × 5",
+                    "lanUrl": f"/clips/2026-12-02/{clip_name}",
+                }],
+            })
+            self.assertEqual(r_start.status_code, 202, r_start.data)
+            d_start = r_start.get_json()
+            self.assertEqual(d_start.get("pct"), 5)
+            job_id = d_start["jobId"]
+            final_job = None
+            for _ in range(80):
+                rj = client.get(f"/api/shares/job/{job_id}")
+                self.assertEqual(rj.status_code, 200)
+                dj = rj.get_json()
+                self.assertIsInstance(dj.get("pct"), int)
+                if dj.get("status") == "done":
+                    final_job = dj
+                    break
+                if dj.get("status") == "error":
+                    self.fail(f"Async share job failed: {dj}")
+                time.sleep(0.1)
+            self.assertIsNotNone(final_job)
+            self.assertEqual(final_job.get("pct"), 100)
+            self.assertTrue(final_job["result"]["ok"])
         finally:
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
@@ -13031,9 +13064,23 @@ class ArmoryCamTests(unittest.TestCase):
             args_share, used_nv_sh = ac.build_h264_video_enc_args(ffmpeg, quality="share")
             self.assertTrue(used_nv_sh)
             self.assertIn("19", args_share)
+            args_live, used_nv_live = ac.build_h264_video_enc_args(ffmpeg, quality="live")
+            self.assertTrue(used_nv_live)
+            self.assertIn("h264_nvenc", args_live)
+            self.assertIn("ll", args_live)
+            args_scan, used_nv_scan = ac.build_h264_video_enc_args(ffmpeg, quality="scan")
+            self.assertTrue(used_nv_scan)
+            self.assertIn("h264_nvenc", args_scan)
+            self.assertIn("28", args_scan)
             args_cpu, used_nv_cpu = ac.build_h264_video_enc_args(ffmpeg, quality="best", force_cpu=True)
             self.assertFalse(used_nv_cpu)
             self.assertIn("libx264", args_cpu)
+            args_live_cpu, used_live_cpu = ac.build_h264_video_enc_args(ffmpeg, quality="live", force_cpu=True)
+            self.assertFalse(used_live_cpu)
+            self.assertIn("zerolatency", args_live_cpu)
+            args_scan_cpu, used_scan_cpu = ac.build_h264_video_enc_args(ffmpeg, quality="scan", force_cpu=True)
+            self.assertFalse(used_scan_cpu)
+            self.assertIn("libx264", args_scan_cpu)
 
         tmp = Path(tempfile.mkdtemp(prefix="ac_best_yellow_"))
         svc: ac.ArmoryCamService | None = None

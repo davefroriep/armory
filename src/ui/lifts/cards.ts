@@ -1,6 +1,7 @@
 import { bodyProfile, keytelKcalPerMin } from '../../domain/energy';
 import { sessionStats } from '../../lifts/calc';
-import { gymCam } from '../../lifts/gymCam';
+import { gymCam, type CreateSharePageRequest } from '../../lifts/gymCam';
+import { shareJobs } from '../../lifts/shareJobs';
 import { getPlayableNativeVideoUrl, isNative } from '../../native/service';
 import { getMeta } from '../../store/db';
 import { getSettings } from '../../store/settings';
@@ -11,7 +12,6 @@ import {
   estimateShareMb,
   selectHighlightClips,
   shareImage,
-  shareUrl,
   type LiftShareHr,
   type ShareHighlightAngle,
   type ShareHighlightClip,
@@ -211,8 +211,7 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
          <span>Include gym room sound</span>
        </label>
        <div class="shl-meta" data-meta></div>
-       <div data-res></div>
-       <button class="btn primary big" type="button" data-build>${gymCam.online ? 'Publish share link' : 'Checking OptiPlex connection…'}</button>
+       <button class="btn primary big" type="button" data-build>${gymCam.online ? 'Generate share link' : 'Checking OptiPlex connection…'}</button>
      </div>`,
     { full: true },
   );
@@ -230,12 +229,9 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
 
   const listEl = sh.body.querySelector<HTMLElement>('[data-list]')!;
   const metaEl = sh.body.querySelector<HTMLElement>('[data-meta]')!;
-  const resEl = sh.body.querySelector<HTMLElement>('[data-res]')!;
   const buildBtn = sh.body.querySelector<HTMLButtonElement>('[data-build]')!;
   const soundChk = sh.body.querySelector<HTMLInputElement>('#shareSoundChk')!;
 
-  let building = false;
-  let hasResult = false;
   let probing = !gymCam.online;
   let activePreviewKey: string | null = null;
   let previewRate = 1;
@@ -286,16 +282,12 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
   };
 
   const syncBuildBtn = (): void => {
-    if (building) {
-      buildBtn.hidden = false;
-      buildBtn.disabled = true;
-      return;
-    }
-    if (hasResult) {
-      buildBtn.hidden = true;
-      return;
-    }
     buildBtn.hidden = false;
+    if (shareJobs.state.phase === 'running') {
+      buildBtn.disabled = false;
+      buildBtn.textContent = 'Building share in top bar…';
+      return;
+    }
     if (probing && !gymCam.online) {
       buildBtn.disabled = true;
       buildBtn.textContent = 'Checking OptiPlex connection…';
@@ -304,30 +296,20 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
     if (gymCam.online) {
       const pickedCount = items.filter((x) => selected.has(x.key)).length;
       buildBtn.disabled = pickedCount === 0;
-      buildBtn.textContent = resEl.childElementCount > 0 ? 'Republish share link' : 'Publish share link';
+      buildBtn.textContent = 'Generate share link';
       return;
     }
     buildBtn.disabled = false;
     buildBtn.textContent = 'Connect to home Wi-Fi · Tap to retry';
   };
 
-  const blobUrls: string[] = [];
-  const revokeBlobs = (): void => {
-    while (blobUrls.length) URL.revokeObjectURL(blobUrls.pop()!);
-  };
   const revokeAllMediaBlobs = (): void => {
-    revokeBlobs();
     for (const u of thumbBlobs.values()) URL.revokeObjectURL(u);
     thumbBlobs.clear();
     for (const u of videoBlobs.values()) URL.revokeObjectURL(u);
     videoBlobs.clear();
   };
-  const clearResult = (): void => {
-    hasResult = false;
-    revokeBlobs();
-    resEl.innerHTML = '';
-    syncBuildBtn();
-  };
+  const clearResult = (): void => { syncBuildBtn(); };
 
   const syncPreviewIncludeBtn = (): void => {
     if (!activePreviewKey) return;
@@ -664,10 +646,12 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
     syncBuildBtn();
     if (gymCam.online) loadRowThumbs();
   });
+  const offShareJob = shareJobs.changed.on(() => syncBuildBtn());
 
   const obs = new MutationObserver(() => {
     if (!document.body.contains(sh.el)) {
       offCam();
+      offShareJob();
       clearPreviewTimer();
       thumbQueue.length = 0;
       thumbAbort.abort();
@@ -783,6 +767,10 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
   });
 
   buildBtn.addEventListener('click', async () => {
+    if (shareJobs.state.phase === 'running') {
+      toast('Share already building — check top bar');
+      return;
+    }
     if (!gymCam.online) {
       probing = true;
       syncBuildBtn();
@@ -795,102 +783,35 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
     const picked = items.filter((x) => selected.has(x.key));
     if (!picked.length) return;
     if (activePreviewKey) closeClipPreview();
-    clearResult();
-    building = true;
-    buildBtn.disabled = true;
-    buildBtn.textContent = `Preparing ${picked.length} clip${picked.length === 1 ? '' : 's'}…`;
-    const setBusy = (msg: string) => {
-      resEl.innerHTML = `<div class="status busy"><span class="spinner"></span> ${esc(msg)}</div>`;
-    };
-    setBusy(`Preparing ${picked.length} clip${picked.length === 1 ? '' : 's'}…`);
 
     const d = new Date(s.startMs);
     const dateIso = d.toISOString().slice(0, 10);
     const slugBase = `${s.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}-${dateIso}`;
-    const res = await gymCam.createSharePageWithProgress(
-      {
-        sessionId: s.id,
-        slug: slugBase,
-        title: s.name,
-        dateLabel: d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }),
-        summaryMeta: `${st.sets} sets · ${fmtVolume(st.volumeKg, unit)}`,
-        includeAudio,
-        items: picked.map((p) => {
-          const eff = getEffectiveClip(p);
-          return {
-            exName: p.exName,
-            subLabel: p.subLabel,
-            loadLabel: p.loadLabel,
-            ...(p.rpe ? { rpe: p.rpe } : {}),
-            ...(p.prLabel ? { prLabel: p.prLabel } : {}),
-            lanUrl: eff.lanUrl,
-            fileName: eff.fileName,
-            durationSec: eff.durationSec,
-            ...(eff.trimStartSec != null ? { trimStartSec: eff.trimStartSec } : {}),
-            ...(eff.trimEndSec != null ? { trimEndSec: eff.trimEndSec } : {}),
-          };
-        }),
-      },
-      (prog) => {
-        if (prog.stage) setBusy(prog.stage);
-      },
-    );
+    const req: CreateSharePageRequest = {
+      sessionId: s.id,
+      slug: slugBase,
+      title: s.name,
+      dateLabel: d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }),
+      summaryMeta: `${st.sets} sets · ${fmtVolume(st.volumeKg, unit)}`,
+      includeAudio,
+      items: picked.map((p) => {
+        const eff = getEffectiveClip(p);
+        return {
+          exName: p.exName,
+          subLabel: p.subLabel,
+          loadLabel: p.loadLabel,
+          ...(p.rpe ? { rpe: p.rpe } : {}),
+          ...(p.prLabel ? { prLabel: p.prLabel } : {}),
+          lanUrl: eff.lanUrl,
+          fileName: eff.fileName,
+          durationSec: eff.durationSec,
+          ...(eff.trimStartSec != null ? { trimStartSec: eff.trimStartSec } : {}),
+          ...(eff.trimEndSec != null ? { trimEndSec: eff.trimEndSec } : {}),
+        };
+      }),
+    };
 
-    building = false;
-    if (!res?.ok || (!res.publicUrl && !res.shareUrl)) {
-      hasResult = false;
-      syncBuildBtn();
-      resEl.innerHTML = `<div class="status warn">${esc(res?.error || 'Could not build highlight share page on OptiPlex')}</div>`;
-      return;
-    }
-
-    hasResult = true;
-    syncBuildBtn();
-    const primaryUrl = res.publicError && res.shareUrl ? res.shareUrl : (res.publicUrl || res.shareUrl);
-    const expLabel = res.expiresAtMs
-      ? new Date(res.expiresAtMs).toLocaleDateString([], { month: 'short', day: 'numeric' })
-      : '';
-    const pubStatus = res.publicError
-      ? `LAN link only (${res.publicError})`
-      : res.publicUrl
-        ? `Live public link${expLabel ? ` · expires ${expLabel}` : ''}`
-        : 'LAN preview ready';
-    const localPreviewLink = res.publicError && res.publicUrl && res.shareUrl && primaryUrl !== res.shareUrl
-      ? `<a class="link" style="font-size:.76rem;align-self:flex-start" href="${esc(res.shareUrl)}" target="_blank" rel="noopener">Local LAN preview ↗</a>`
-      : '';
-
-    resEl.innerHTML = `
-      <div class="shl-result">
-        <div class="shl-res-top">
-          <b>✓ ${res.clipCount} clip${res.clipCount === 1 ? '' : 's'} · ${res.totalMb.toFixed(1)} MB · ${res.includeAudio ? 'Audio On' : 'Audio Off'}</b>
-          <small>${esc(pubStatus)}</small>
-        </div>
-        <div class="shl-url-row">
-          <span class="shl-url" title="${esc(primaryUrl)}">${esc(primaryUrl)}</span>
-          <button class="chipbtn shl-copy" type="button" data-copyurl>Copy</button>
-        </div>
-        <div class="shl-res-acts">
-          <a class="btn" href="${esc(primaryUrl)}" target="_blank" rel="noopener">Preview ↗</a>
-          <button class="btn primary" type="button" data-sharelink>Share Link</button>
-        </div>
-        ${localPreviewLink}
-      </div>`;
-    resEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    resEl.querySelector<HTMLButtonElement>('[data-copyurl]')?.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(primaryUrl);
-        toast('Link copied');
-      } catch {
-        toast('Could not copy link');
-      }
-    });
-    resEl.querySelector<HTMLButtonElement>('[data-sharelink]')?.addEventListener('click', async () => {
-      try {
-        const how = await shareUrl(primaryUrl, `${s.name} · Armory Fit Highlights`);
-        if (how === 'copied') toast('Share link copied');
-      } catch (err) {
-        if ((err as Error).name !== 'AbortError') toast('Could not share link');
-      }
-    });
+    sh.close();
+    void shareJobs.start(req);
   });
 }

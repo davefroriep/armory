@@ -830,6 +830,16 @@ def build_h264_video_enc_args(
                 "-c:v", "h264_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "19",
                 "-b:v", "0", "-maxrate", "6500k", "-bufsize", "13000k", "-pix_fmt", "yuv420p",
             ], True
+        if mode == "live":
+            return [
+                "-c:v", "h264_nvenc", "-preset", "p3", "-tune", "ll", "-rc", "vbr", "-cq", "25",
+                "-b:v", "0", "-g", "15", "-bf", "0", "-pix_fmt", "yuv420p",
+            ], True
+        if mode == "scan":
+            return [
+                "-c:v", "h264_nvenc", "-preset", "p3", "-rc", "vbr", "-cq", "28",
+                "-b:v", "0", "-pix_fmt", "yuv420p",
+            ], True
         if mode == "fast":
             return [
                 "-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "23",
@@ -845,6 +855,15 @@ def build_h264_video_enc_args(
         return [
             "-c:v", "libx264", "-preset", "medium", "-threads", str(int(max_threads) if max_threads > 0 else 4),
             "-crf", "19", "-maxrate", "6500k", "-bufsize", "13000k", "-pix_fmt", "yuv420p",
+        ], False
+    if mode == "live":
+        return [
+            "-c:v", "libx264", *t_args, "-preset", "ultrafast", "-tune", "zerolatency", "-g", "15",
+            "-keyint_min", "15", "-sc_threshold", "0", "-bf", "0", "-crf", "25", "-pix_fmt", "yuv420p",
+        ], False
+    if mode == "scan":
+        return [
+            "-c:v", "libx264", *t_args, "-preset", "ultrafast", "-crf", "28", "-pix_fmt", "yuv420p",
         ], False
     crf = "25" if mode == "fast" else "18"
     return [
@@ -9162,43 +9181,46 @@ class ArmoryCamService:
                 for s in segs
             ]
             concat_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-            cmd = [
-                self.ffmpeg,
-                "-y",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-f",
-                "concat",
-                "-safe",
-                "0",
-                "-i",
-                str(concat_path),
-                "-ss",
-                f"{ss_sec:.3f}",
-                "-t",
-                f"{dur_sec:.3f}",
-                "-vf",
-                vf,
-                "-c:v",
-                "libx264",
-                "-preset",
-                "ultrafast",
-                "-crf",
-                "28",
-                "-pix_fmt",
-                "yuv420p",
-                "-an",
-                str(out_path),
-            ]
-            res = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=max(20, int(dur_sec * 0.5) + 15),
-                **_subprocess_priority_kwargs("above_normal"),
-            )
-            return res.returncode == 0 and out_path.is_file() and out_path.stat().st_size > 1000
+            cuda_ok = self._probe_ffmpeg_cuda_hwaccel()
+            for force_cpu in (False, True):
+                enc_args, used_nvenc = build_h264_video_enc_args(self.ffmpeg, quality="scan", force_cpu=force_cpu)
+                use_hw = (not force_cpu) and used_nvenc and cuda_ok
+                cmd = [
+                    self.ffmpeg,
+                    "-y",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    *(["-hwaccel", "cuda"] if use_hw else []),
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    str(concat_path),
+                    "-ss",
+                    f"{ss_sec:.3f}",
+                    "-t",
+                    f"{dur_sec:.3f}",
+                    "-vf",
+                    vf,
+                    *enc_args,
+                    "-an",
+                    str(out_path),
+                ]
+                res = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=max(20, int(dur_sec * 0.5) + 15),
+                    **_subprocess_priority_kwargs("above_normal"),
+                )
+                if res.returncode == 0 and out_path.is_file() and out_path.stat().st_size > 1000:
+                    return True
+                if not used_nvenc:
+                    return False
+                out_path.unlink(missing_ok=True)
+            return False
         except Exception:
             return False
         finally:
@@ -9948,6 +9970,7 @@ class ArmoryCamService:
         else:
             audio_args = ["-map", "0:v:0", "-an"]
 
+        live_enc_args, _live_nvenc = build_h264_video_enc_args(self.ffmpeg, quality="live")
         cmd = [
             self.ffmpeg,
             "-hide_banner",
@@ -9962,24 +9985,7 @@ class ArmoryCamService:
             *(["-i", str(ext_aud_path)] if use_ext_aud and ext_aud_path else []),
             *(["-ss", f"{ss_sec:.3f}"] if ss_sec >= 0.08 else []),
             *(["-vf", vf] if vf else []),
-            "-c:v",
-            "libx264",
-            "-preset",
-            "ultrafast",
-            "-tune",
-            "zerolatency",
-            "-g",
-            "15",
-            "-keyint_min",
-            "15",
-            "-sc_threshold",
-            "0",
-            "-bf",
-            "0",
-            "-crf",
-            "25",
-            "-pix_fmt",
-            "yuv420p",
+            *live_enc_args,
             *audio_args,
             "-f",
             "mp4",
@@ -12796,6 +12802,7 @@ class ArmoryCamService:
                 "stage": f"Preparing {total_items} clip{'s' if total_items != 1 else ''}…",
                 "clipDone": 0,
                 "clipTotal": total_items,
+                "pct": 8,
             })
 
         def _process_one(job: dict[str, Any]) -> dict[str, Any]:
@@ -12856,9 +12863,18 @@ class ArmoryCamService:
                     enc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, **_subprocess_priority_kwargs("above_normal"))
                 else:
                     enc = None
+                    cuda_ok = self._probe_ffmpeg_cuda_hwaccel()
                     for force_cpu in (False, True):
                         enc_args, used_nvenc = build_h264_video_enc_args(self.ffmpeg, quality="share", force_cpu=force_cpu)
-                        cmd = [*base_in, "-map", "0:v:0"]
+                        use_hw = (not force_cpu) and used_nvenc and cuda_ok
+                        hw_args = ["-hwaccel", "cuda"] if use_hw else []
+                        enc_in = [self.ffmpeg, "-y", "-hide_banner", "-loglevel", "error", *hw_args]
+                        if has_trim and trim_start > 0.05:
+                            enc_in += ["-ss", f"{trim_start:.3f}"]
+                        enc_in += ["-i", str(src)]
+                        if has_trim and trim_end > 0.0:
+                            enc_in += ["-t", f"{max(0.25, trim_end - trim_start):.3f}"]
+                        cmd = [*enc_in, "-map", "0:v:0"]
                         if include_audio:
                             cmd += ["-map", "0:a:0?", "-c:a", "aac", "-b:a", "128k", "-ac", "1"]
                         else:
@@ -12935,6 +12951,7 @@ class ArmoryCamService:
                     "stage": f"Prepared {cur_done} / {total_items} · {ex_name}",
                     "clipDone": cur_done,
                     "clipTotal": total_items,
+                    "pct": min(92, int(round(10 + 82 * (cur_done / max(1, total_items))))),
                 })
             return {
                 "num": f"{idx:02d}",
@@ -12964,6 +12981,14 @@ class ArmoryCamService:
 
             if not processed:
                 return {"ok": False, "error": "None of the selected clips exist on OptiPlex"}, 404
+
+            if progress_cb:
+                progress_cb({
+                    "stage": "Publishing share page…",
+                    "clipDone": done_count,
+                    "clipTotal": total_items,
+                    "pct": 95,
+                })
 
             total_bytes = sum(r["bytes"] for r in processed)
             total_mb = round(total_bytes / (1024 * 1024), 2)
@@ -13046,6 +13071,7 @@ class ArmoryCamService:
             "stage": "Starting share build…",
             "clipDone": 0,
             "clipTotal": len(raw_items),
+            "pct": 5,
             "createdAtMs": now_ms,
             "updatedAtMs": now_ms,
         }
@@ -13075,6 +13101,7 @@ class ArmoryCamService:
                     st["status"] = "done"
                     st["stage"] = "Ready"
                     st["clipDone"] = int(res.get("clipCount") or st.get("clipTotal") or 0)
+                    st["pct"] = 100
                     st["result"] = res
                 else:
                     st["status"] = "error"

@@ -1,5 +1,5 @@
 import './lifts.css';
-import { mountTopResume } from '../chrome';
+import { mountTopResume, mountTopSharePill } from '../chrome';
 import { syncModalInert } from '../dom';
 
 type Build = (host: HTMLElement, args: string[], query: URLSearchParams) => (() => void) | void;
@@ -34,9 +34,11 @@ export function liftsScreen(root: HTMLElement, args: string[], query: URLSearchP
     cleanup = build(host, rest, query);
   });
   const offResume = sub !== 'session' && sub !== 'summary' ? mountTopResume(host) : null;
+  const offShare = mountTopSharePill(host);
   return () => {
     dead = true;
     offResume?.();
+    offShare();
     cleanup?.();
     document.querySelectorAll('.lmodal').forEach((e) => e.dispatchEvent(new CustomEvent('armory:dismiss')));
     document.querySelectorAll('.lmodal, .camera, .ltoast').forEach((e) => e.remove());

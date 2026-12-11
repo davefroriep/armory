@@ -218,6 +218,8 @@ interface WorkoutServicePlugin {
   installAppUpdate(o: { path: string; tag?: string }): Promise<AppUpdateInstallResult>;
   openInstallPermissionSettings(): Promise<void>;
   getNetworkInfo(): Promise<NativeNetworkInfo>;
+  showShareNotification(o: { title: string; text: string; pct: number; done: boolean }): Promise<void>;
+  clearShareNotification(): Promise<void>;
   forceClose(): Promise<void>;
 }
 
@@ -585,4 +587,19 @@ export function onNativeAppUpdateState(cb: (ev: AppUpdateStateEvent) => void): (
     dead = true;
     if (handle) void handle.remove();
   };
+}
+
+export async function showNativeShareNotification(o: {
+  title: string;
+  text: string;
+  pct: number;
+  done: boolean;
+}): Promise<void> {
+  if (!plugin) return;
+  try { await plugin.showShareNotification(o); } catch { /* ignore */ }
+}
+
+export async function clearNativeShareNotification(): Promise<void> {
+  if (!plugin) return;
+  try { await plugin.clearShareNotification(); } catch { /* ignore */ }
 }

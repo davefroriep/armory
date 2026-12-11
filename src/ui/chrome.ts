@@ -6,6 +6,7 @@ import { programById } from '../domain/programs';
 import { addDays, calendar, localDate, type TodayItem } from '../intervals/calendar';
 import { active } from '../lifts/active';
 import { gymCam } from '../lifts/gymCam';
+import { shareJobs } from '../lifts/shareJobs';
 import { isSessionPaused, isSessionStarted } from '../lifts/logic';
 import { matchRoutineByTitle } from '../lifts/seed';
 import { lifts } from '../lifts/store';
@@ -47,6 +48,7 @@ export function topbar(o: BarOpts): string {
 }
 
 const mountedResumeHosts = new WeakSet<HTMLElement>();
+const mountedShareHosts = new WeakSet<HTMLElement>();
 
 /** Pins a sticky "Resume ›" strip directly below `.bar` across screens whenever a lift session has started. */
 export function mountTopResume(root: HTMLElement): () => void {
@@ -95,6 +97,9 @@ export function mountTopResume(root: HTMLElement): () => void {
   obs.observe(root, { childList: true });
   sync();
 
+  const wantShare = mountedShareHosts.has(root);
+  const offShare = wantShare ? null : mountTopSharePill(root);
+
   return () => {
     dead = true;
     mountedResumeHosts.delete(root);
@@ -102,6 +107,132 @@ export function mountTopResume(root: HTMLElement): () => void {
     offLifts();
     obs.disconnect();
     strip?.remove();
+    offShare?.();
+  };
+}
+
+/** Pins a sticky Share build / Share Ready pill below `.bar` / `.top-resume` across every screen. */
+export function mountTopSharePill(root: HTMLElement): () => void {
+  if (mountedShareHosts.has(root)) return () => {};
+  mountedShareHosts.add(root);
+
+  let dead = false;
+  let pill: HTMLDivElement | null = null;
+  let lastClickPhase = '';
+
+  const onPillClick = (e: Event): void => {
+    const t = e.target as HTMLElement;
+    if (t.closest('[data-share-dismiss]')) {
+      e.preventDefault();
+      e.stopPropagation();
+      shareJobs.dismiss();
+      return;
+    }
+    if (t.closest('[data-share-retry]')) {
+      e.preventDefault();
+      e.stopPropagation();
+      void shareJobs.retry();
+      return;
+    }
+    if (lastClickPhase === 'done') {
+      e.preventDefault();
+      shareJobs.openReadySheet();
+    } else if (lastClickPhase === 'error') {
+      e.preventDefault();
+      void shareJobs.retry();
+    }
+  };
+
+  const sync = (): void => {
+    if (dead) return;
+    const st = shareJobs.state;
+    if (st.phase === 'idle') {
+      pill?.remove();
+      lastClickPhase = '';
+      return;
+    }
+    if (!pill) {
+      pill = document.createElement('div');
+      pill.className = 'top-share';
+      pill.setAttribute('role', 'status');
+      pill.addEventListener('click', onPillClick);
+    }
+
+    lastClickPhase = st.phase;
+    const isReady = st.phase === 'done';
+    const isError = st.phase === 'error';
+    const isRunning = st.phase === 'running';
+    pill.className = [
+      'top-share',
+      isRunning ? 'running' : isReady ? 'ready' : 'error',
+      isReady && !st.autoOpened ? 'unseen' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    const pct = Math.max(0, Math.min(100, Math.round(st.pct || 0)));
+    if (isRunning) {
+      pill.innerHTML = `<span class="top-share-row">
+          <span class="spinner" aria-hidden="true"></span>
+          <span class="top-share-txt">
+            <b>Building Share · ${pct}%</b>
+            <small>${esc(st.stage || 'Encoding highlights…')}</small>
+          </span>
+          <button class="top-share-x" type="button" data-share-dismiss aria-label="Hide share progress">✕</button>
+        </span>
+        <span class="top-share-bar"><i style="width:${pct}%"></i></span>`;
+    } else if (isReady) {
+      pill.innerHTML = `<span class="top-share-row">
+          <span class="top-share-chk" aria-hidden="true">✓</span>
+          <span class="top-share-txt">
+            <b>Share Ready · ${esc(st.title || 'Highlights')}</b>
+            <small>${st.result ? `${st.result.clipCount} clip${st.result.clipCount === 1 ? '' : 's'} · ${st.result.totalMb.toFixed(1)} MB` : 'Tap to send'}</small>
+          </span>
+          <button class="top-share-act" type="button">Send ›</button>
+          <button class="top-share-x" type="button" data-share-dismiss aria-label="Dismiss share ready">✕</button>
+        </span>`;
+    } else if (isError) {
+      pill.innerHTML = `<span class="top-share-row">
+          <span class="top-share-warn" aria-hidden="true">!</span>
+          <span class="top-share-txt">
+            <b>Share failed</b>
+            <small>${esc(st.error || 'Could not build share link')}</small>
+          </span>
+          <button class="top-share-act retry" type="button" data-share-retry>Retry</button>
+          <button class="top-share-x" type="button" data-share-dismiss aria-label="Dismiss error">✕</button>
+        </span>`;
+    }
+
+    const bar = root.querySelector<HTMLElement>('header.bar');
+    const resume = root.querySelector<HTMLElement>('.top-resume');
+    const barH = bar ? Math.round(bar.getBoundingClientRect().height) : 0;
+    const resH = resume ? Math.round(resume.getBoundingClientRect().height) : 0;
+    const topPx = barH + resH;
+    pill.style.top = topPx > 0 ? `${topPx}px` : '0px';
+
+    if (resume) {
+      if (resume.nextElementSibling !== pill) resume.after(pill);
+    } else if (bar) {
+      if (bar.nextElementSibling !== pill) bar.after(pill);
+    } else if (pill.parentElement !== root) {
+      root.prepend(pill);
+    }
+  };
+
+  const offShare = shareJobs.changed.on(sync);
+  const offLifts = lifts.changed.on(sync);
+  const obs = new MutationObserver(sync);
+  obs.observe(root, { childList: true });
+  sync();
+
+  return () => {
+    dead = true;
+    mountedShareHosts.delete(root);
+    offShare();
+    offLifts();
+    obs.disconnect();
+    pill?.removeEventListener('click', onPillClick);
+    pill?.remove();
   };
 }
 
@@ -157,6 +288,7 @@ export function wireChips(root: HTMLElement, opts?: { resume?: boolean }): () =>
   paint();
   const wantResume = opts?.resume ?? !root.classList.contains('hud');
   const offResume = wantResume ? mountTopResume(root) : null;
+  const offShare = mountTopSharePill(root);
   return () => {
     root.removeEventListener('click', click);
     off();
@@ -168,6 +300,7 @@ export function wireChips(root: HTMLElement, opts?: { resume?: boolean }): () =>
     obs.disconnect();
     clearInterval(t);
     offResume?.();
+    offShare();
   };
 }
 

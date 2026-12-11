@@ -33,6 +33,7 @@ import android.util.Size;
 import android.view.WindowManager;
 
 import androidx.activity.result.ActivityResult;
+import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 
@@ -1485,6 +1486,39 @@ public class WorkoutServicePlugin extends Plugin {
         out.put("onVpn", onVpn);
         out.put("ipv4s", arr);
         call.resolve(out);
+    }
+
+    @SuppressLint("MissingPermission")
+    @PluginMethod
+    public void showShareNotification(PluginCall call) {
+        Context c = getContext();
+        if (Build.VERSION.SDK_INT >= 33
+                && ContextCompat.checkSelfPermission(c, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            call.resolve();
+            return;
+        }
+        WorkoutNotif.ensureChannel(c);
+        String title = call.getString("title", "Building Share");
+        String text = call.getString("text", "");
+        int pct = call.getInt("pct", 0);
+        boolean done = Boolean.TRUE.equals(call.getBoolean("done", false));
+        try {
+            NotificationManagerCompat.from(c).notify(
+                    WorkoutNotif.SHARE_ID,
+                    WorkoutNotif.buildShare(c, title, text, pct, done)
+            );
+        } catch (Exception ignored) {
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void clearShareNotification(PluginCall call) {
+        try {
+            NotificationManagerCompat.from(getContext()).cancel(WorkoutNotif.SHARE_ID);
+        } catch (Exception ignored) {
+        }
+        call.resolve();
     }
 
     /** Stops foreground workout service, voice recognizer, wallboard/media servers & metronome, and removes all Android Recents tasks cleanly. */

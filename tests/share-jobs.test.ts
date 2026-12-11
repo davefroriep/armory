@@ -1,0 +1,385 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { gymCam, type CreateSharePageRequest } from '../src/lifts/gymCam';
+
+const sheetState = vi.hoisted(() => ({
+  opened: [] as { html: string; closed: boolean; body: unknown; el: unknown }[],
+  toasts: [] as string[],
+}));
+
+vi.mock('../src/ui/lifts/kit', () => ({
+  openSheet: (html: string, o?: { onClose?: () => void }) => {
+    const classSet = new Set<string>(['lsheet']);
+    const elClassSet = new Set<string>(['modal', 'lmodal']);
+    const entry = {
+      html,
+      closed: false,
+      body: {
+        classList: { add: (...cs: string[]) => cs.forEach((c) => classSet.add(c)), has: (c: string) => classSet.has(c) },
+        querySelector: () => ({ addEventListener: () => {} }),
+      },
+      el: {
+        classList: { add: (...cs: string[]) => cs.forEach((c) => elClassSet.add(c)), has: (c: string) => elClassSet.has(c) },
+      },
+    };
+    sheetState.opened.push(entry);
+    return {
+      el: entry.el as unknown as HTMLElement,
+      body: entry.body as unknown as HTMLElement,
+      close: () => {
+        if (!entry.closed) {
+          entry.closed = true;
+          o?.onClose?.();
+        }
+      },
+    };
+  },
+  toast: (msg: string) => {
+    sheetState.toasts.push(msg);
+  },
+}));
+
+import { ShareJobController } from '../src/lifts/shareJobs';
+
+function makeReq(overrides: Partial<CreateSharePageRequest> = {}): CreateSharePageRequest {
+  return {
+    sessionId: 'sess-share-1',
+    slug: 'upper-1-2026-12-10',
+    title: 'Upper 1',
+    dateLabel: 'Thu, Dec 10, 2026',
+    summaryMeta: '12 sets · 14,500 lb',
+    includeAudio: false,
+    items: [
+      {
+        exName: 'Bench Press',
+        subLabel: 'Set 3 / 3 · Top Set',
+        loadLabel: '225 lb × 5',
+        lanUrl: '/clips/2026-12-10/bench.mp4',
+        fileName: 'bench.mp4',
+        durationSec: 18,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function makeFakeStorage() {
+  const map = new Map<string, string>();
+  return {
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => { map.set(k, v); },
+    removeItem: (k: string) => { map.delete(k); },
+    clear: () => { map.clear(); },
+  };
+}
+
+function makeFakeDoc(opts: { hidden?: boolean; hasModal?: boolean } = {}) {
+  return {
+    hidden: !!opts.hidden,
+    querySelector: (sel: string) => (opts.hasModal && sel.includes('modal') ? {} : null),
+  };
+}
+
+describe('ShareJobController non-blocking UX & guards', () => {
+  const prevOnline = gymCam.online;
+  const prevRecording = gymCam.recording;
+  const prevFetch = globalThis.fetch;
+  const prevLS = (globalThis as { localStorage?: unknown }).localStorage;
+  const prevDoc = (globalThis as { document?: unknown }).document;
+
+  beforeEach(() => {
+    sheetState.opened.length = 0;
+    sheetState.toasts.length = 0;
+    gymCam.online = true;
+    gymCam.recording = false;
+    (globalThis as { localStorage?: unknown }).localStorage = makeFakeStorage();
+    (globalThis as { document?: unknown }).document = makeFakeDoc();
+  });
+
+  afterEach(() => {
+    gymCam.online = prevOnline;
+    gymCam.recording = prevRecording;
+    globalThis.fetch = prevFetch;
+    (globalThis as { localStorage?: unknown }).localStorage = prevLS;
+    (globalThis as { document?: unknown }).document = prevDoc;
+  });
+
+  it('tracks pct progression, persists active job, and auto-opens Share Ready when safe', async () => {
+    const ctrl = new ShareJobController();
+    const seenPcts: number[] = [];
+    ctrl.changed.on((v) => {
+      if (v.phase === 'running' || v.phase === 'done') seenPcts.push(v.pct);
+    });
+
+    let pollIdx = 0;
+    globalThis.fetch = (async (input: string) => {
+      if (input.endsWith('/api/shares/start')) {
+        return {
+          ok: true,
+          status: 202,
+          json: async () => ({
+            ok: true,
+            jobId: 'job-ok-1',
+            status: 'running',
+            stage: 'Starting share build…',
+            clipDone: 0,
+            clipTotal: 1,
+            pct: 5,
+          }),
+        };
+      }
+      if (input.endsWith('/api/shares/job/job-ok-1')) {
+        pollIdx++;
+        if (pollIdx === 1) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              jobId: 'job-ok-1',
+              status: 'running',
+              stage: 'Prepared 1 / 1 · Bench Press',
+              clipDone: 1,
+              clipTotal: 1,
+              pct: 92,
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            jobId: 'job-ok-1',
+            status: 'done',
+            stage: 'Ready',
+            clipDone: 1,
+            clipTotal: 1,
+            pct: 100,
+            result: {
+              ok: true,
+              slug: 'upper-1-2026-12-10',
+              title: 'Upper 1',
+              includeAudio: false,
+              clipCount: 1,
+              totalBytes: 4_000_000,
+              totalMb: 3.81,
+              totalDurSec: 18,
+              shareUrl: '/shares/upper-1-2026-12-10/',
+              publicUrl: 'https://optiplex.tail985e99.ts.net:8443/shares/upper-1-2026-12-10/',
+              publicReady: true,
+            },
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({ ok: false }) };
+    }) as unknown as typeof fetch;
+
+    const ok = await ctrl.start(makeReq(), 1);
+    expect(ok).toBe(true);
+    expect(ctrl.state.phase).toBe('done');
+    expect(ctrl.state.pct).toBe(100);
+    expect(ctrl.state.autoOpened).toBe(true);
+    expect(seenPcts).toContain(5);
+    expect(seenPcts).toContain(92);
+    expect(seenPcts[seenPcts.length - 1]).toBe(100);
+    expect(sheetState.opened.length).toBe(1);
+    expect(sheetState.opened[0].html).toContain('Share Ready');
+    expect(sheetState.opened[0].html).toContain('Share Link');
+    expect(localStorage.getItem('armory.share.active_job.v1')).toBeNull();
+  });
+
+  it('suppresses auto-open during Red camera recording or open modal and opens on tap / foreground resume', async () => {
+    const ctrl = new ShareJobController();
+    gymCam.recording = true;
+
+    globalThis.fetch = (async (input: string) => {
+      if (input.endsWith('/api/shares/start')) {
+        return {
+          ok: true,
+          status: 202,
+          json: async () => ({ ok: true, jobId: 'job-guard', status: 'running', clipDone: 0, clipTotal: 1, pct: 5 }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          jobId: 'job-guard',
+          status: 'done',
+          pct: 100,
+          result: {
+            ok: true,
+            slug: 'upper-1-guard',
+            title: 'Upper 1',
+            includeAudio: false,
+            clipCount: 1,
+            totalBytes: 2_000_000,
+            totalMb: 1.9,
+            totalDurSec: 15,
+            shareUrl: '/shares/upper-1-guard/',
+            publicUrl: 'https://optiplex.tail985e99.ts.net:8443/shares/upper-1-guard/',
+          },
+        }),
+      };
+    }) as unknown as typeof fetch;
+
+    const ok = await ctrl.start(makeReq(), 1);
+    expect(ok).toBe(true);
+    expect(ctrl.state.phase).toBe('done');
+    expect(ctrl.state.autoOpened).toBe(false);
+    expect(sheetState.opened.length).toBe(0);
+
+    // Also suppressed if a modal is open even after recording stops
+    gymCam.recording = false;
+    (globalThis as { document?: unknown }).document = makeFakeDoc({ hasModal: true });
+    ctrl.onForegroundResume();
+    expect(sheetState.opened.length).toBe(0);
+
+    // Safe now -> onForegroundResume (or tapping pill) opens once
+    (globalThis as { document?: unknown }).document = makeFakeDoc({ hasModal: false });
+    ctrl.onForegroundResume();
+    expect(ctrl.state.autoOpened).toBe(true);
+    expect(sheetState.opened.length).toBe(1);
+  });
+
+  it('prevents concurrent duplicate starts while running', async () => {
+    const ctrl = new ShareJobController();
+    let releaseStart!: () => void;
+    let startCalls = 0;
+
+    globalThis.fetch = (async (input: string) => {
+      if (input.endsWith('/api/shares/start')) {
+        startCalls++;
+        await new Promise<void>((r) => { releaseStart = r; });
+        return {
+          ok: true,
+          status: 202,
+          json: async () => ({ ok: true, jobId: 'job-dup', status: 'running', clipDone: 0, clipTotal: 1, pct: 5 }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          jobId: 'job-dup',
+          status: 'done',
+          pct: 100,
+          result: {
+            ok: true,
+            slug: 's',
+            title: 'Upper 1',
+            includeAudio: false,
+            clipCount: 1,
+            totalBytes: 1000,
+            totalMb: 0.1,
+            totalDurSec: 5,
+            shareUrl: '/shares/s/',
+            publicUrl: 'https://example.com/s/',
+          },
+        }),
+      };
+    }) as unknown as typeof fetch;
+
+    const p1 = ctrl.start(makeReq(), 1);
+    const p2 = await ctrl.start(makeReq(), 1);
+    expect(p2).toBe(false);
+    expect(sheetState.toasts).toContain('Share already building — check top bar');
+    expect(startCalls).toBe(1);
+
+    releaseStart();
+    expect(await p1).toBe(true);
+  });
+
+  it('resumes persisted job after reload and supports error retry', async () => {
+    const req = makeReq();
+    localStorage.setItem(
+      'armory.share.active_job.v1',
+      JSON.stringify({ jobId: 'job-resume', title: 'Upper 1', clipTotal: 1, startedAtMs: Date.now(), req }),
+    );
+
+    let failOnce = true;
+    globalThis.fetch = (async (input: string) => {
+      if (input.endsWith('/api/shares/job/job-resume')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            jobId: 'job-resume',
+            status: 'done',
+            pct: 100,
+            result: {
+              ok: true,
+              slug: 'resumed',
+              title: 'Upper 1',
+              includeAudio: false,
+              clipCount: 1,
+              totalBytes: 1000,
+              totalMb: 1.0,
+              totalDurSec: 12,
+              shareUrl: '/shares/resumed/',
+              publicUrl: 'https://optiplex.tail985e99.ts.net:8443/shares/resumed/',
+            },
+          }),
+        };
+      }
+      if (input.endsWith('/api/shares/start')) {
+        if (failOnce) {
+          failOnce = false;
+          return { ok: false, status: 500, json: async () => ({ ok: false, error: 'NVENC busy' }) };
+        }
+        return {
+          ok: true,
+          status: 202,
+          json: async () => ({ ok: true, jobId: 'job-retry', status: 'running', pct: 5 }),
+        };
+      }
+      if (input.endsWith('/api/shares/job/job-retry')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            jobId: 'job-retry',
+            status: 'done',
+            pct: 100,
+            result: {
+              ok: true,
+              slug: 'retried',
+              title: 'Upper 1',
+              includeAudio: false,
+              clipCount: 1,
+              totalBytes: 1000,
+              totalMb: 1.0,
+              totalDurSec: 12,
+              shareUrl: '/shares/retried/',
+              publicUrl: 'https://optiplex.tail985e99.ts.net:8443/shares/retried/',
+            },
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({ ok: false }) };
+    }) as unknown as typeof fetch;
+
+    const ctrl = new ShareJobController();
+    ctrl.resumePending(1);
+    expect(ctrl.state.phase).toBe('running');
+    expect(ctrl.state.jobId).toBe('job-resume');
+
+    await vi.waitFor(() => expect(ctrl.state.phase).toBe('done'));
+    expect(sheetState.opened.length).toBe(1);
+
+    // Now test error + retry
+    ctrl.dismiss();
+    const okFail = await ctrl.start(makeReq(), 1);
+    expect(okFail).toBe(false);
+    expect(ctrl.state.phase).toBe('error');
+    expect(ctrl.state.error).toContain('NVENC busy');
+
+    const okRetry = await ctrl.retry();
+    expect(okRetry).toBe(true);
+    expect(ctrl.state.phase).toBe('done');
+  });
+});

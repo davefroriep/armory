@@ -191,6 +191,7 @@ export interface ShareJobStatus {
   stage?: string;
   clipDone?: number;
   clipTotal?: number;
+  pct?: number;
   result?: CreateSharePageResult;
   error?: string;
 }
@@ -1702,6 +1703,71 @@ class GymCamController {
     }
   }
 
+  async startShareJob(
+    req: CreateSharePageRequest,
+  ): Promise<{ ok: boolean; jobId?: string; status?: ShareJobStatus; fallbackResult?: CreateSharePageResult; error?: string }> {
+    if (!this.online || !req.items.length || typeof fetch === 'undefined' || typeof AbortController === 'undefined') {
+      return { ok: false, error: !this.online ? 'OptiPlex not reachable' : 'No clips selected' };
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 15_000);
+    try {
+      const startResp = await fetch(`${this.baseUrl()}/api/shares/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req),
+        signal: ctrl.signal,
+      });
+      const startJson = (await startResp.json().catch(() => null)) as ShareJobStatus | null;
+      if (startResp.status === 404) {
+        const fb = await this.createSharePage(req);
+        if (fb) return { ok: fb.ok, fallbackResult: fb, error: fb.error };
+        return { ok: false, error: 'Share endpoint unavailable on OptiPlex' };
+      }
+      if (!startResp.ok || !startJson?.jobId) {
+        return { ok: false, error: startJson?.error || `Share start failed (HTTP ${startResp.status})` };
+      }
+      return { ok: true, jobId: startJson.jobId, status: startJson };
+    } catch (err) {
+      return { ok: false, error: (err as Error).message || 'Could not reach OptiPlex' };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async pollShareJob(
+    jobId: string,
+  ): Promise<{ ok: boolean; status?: ShareJobStatus; lost?: boolean; httpStatus?: number; error?: string }> {
+    if (!jobId || typeof fetch === 'undefined' || typeof AbortController === 'undefined') {
+      return { ok: false, error: 'Unavailable' };
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8_000);
+    try {
+      const jr = await fetch(`${this.baseUrl()}/api/shares/job/${encodeURIComponent(jobId)}`, {
+        cache: 'no-store',
+        signal: ctrl.signal,
+      });
+      const jData = (await jr.json().catch(() => null)) as ShareJobStatus | null;
+      if (!jr.ok || !jData) {
+        if (jr.status === 404) {
+          return { ok: false, lost: true, httpStatus: 404, error: 'Share job lost (OptiPlex restarted mid-build)' };
+        }
+        return { ok: false, httpStatus: jr.status, error: jData?.error || `Poll failed (HTTP ${jr.status})` };
+      }
+      if (jData.status === 'done' && jData.result) {
+        const res = jData.result;
+        const resolvedUrl = res.shareUrl ? (this.resolveLanUrl(res.shareUrl) || res.shareUrl) : '';
+        return { ok: true, status: { ...jData, result: { ...res, shareUrl: resolvedUrl } } };
+      }
+      return { ok: true, status: jData };
+    } catch (err) {
+      return { ok: false, error: (err as Error).message || 'Network poll failure' };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async createSharePageWithProgress(
     req: CreateSharePageRequest,
     onProgress?: (st: ShareJobStatus) => void,
@@ -1720,67 +1786,35 @@ class GymCamController {
       shareUrl: '',
       error: msg,
     });
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 15_000);
-    let startResp: Response;
-    let startJson: ShareJobStatus | null = null;
-    try {
-      startResp = await fetch(`${this.baseUrl()}/api/shares/start`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(req),
-        signal: ctrl.signal,
-      });
-      startJson = (await startResp.json().catch(() => null)) as ShareJobStatus | null;
-    } catch (err) {
-      return emptyErr((err as Error).message || 'Could not reach OptiPlex');
-    } finally {
-      clearTimeout(timer);
+    const started = await this.startShareJob(req);
+    if (started.fallbackResult) return started.fallbackResult;
+    if (!started.ok || !started.jobId) {
+      return emptyErr(started.error || 'Share start failed');
     }
-
-    if (startResp.status === 404) {
-      return this.createSharePage(req);
-    }
-    if (!startResp.ok || !startJson?.jobId) {
-      return emptyErr(startJson?.error || `Share start failed (HTTP ${startResp.status})`);
-    }
-
-    onProgress?.(startJson);
-    const jobId = startJson.jobId;
+    if (started.status) onProgress?.(started.status);
+    const jobId = started.jobId;
     const deadline = Date.now() + 240_000;
     let pollMisses = 0;
 
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, Math.max(1, pollMs)));
-      const pCtrl = new AbortController();
-      const pTimer = setTimeout(() => pCtrl.abort(), 8_000);
-      try {
-        const jr = await fetch(`${this.baseUrl()}/api/shares/job/${encodeURIComponent(jobId)}`, {
-          cache: 'no-store',
-          signal: pCtrl.signal,
-        });
-        const jData = (await jr.json().catch(() => null)) as ShareJobStatus | null;
-        if (!jr.ok || !jData) {
-          if (jr.status === 404) return emptyErr('Share job lost (OptiPlex restarted mid-build)');
-          pollMisses++;
-          if (pollMisses >= 8) return emptyErr(jData?.error || `Poll failed (HTTP ${jr.status})`);
-          continue;
-        }
-        pollMisses = 0;
-        onProgress?.(jData);
-        if (jData.status === 'done' && jData.result) {
-          const res = jData.result;
-          const resolvedUrl = res.shareUrl ? (this.resolveLanUrl(res.shareUrl) || res.shareUrl) : '';
-          return { ...res, shareUrl: resolvedUrl };
-        }
-        if (jData.status === 'error') {
-          return emptyErr(jData.error || jData.stage || 'Share build failed on OptiPlex');
-        }
-      } catch {
+      const polled = await this.pollShareJob(jobId);
+      if (!polled.ok || !polled.status) {
+        if (polled.lost) return emptyErr(polled.error || 'Share job lost (OptiPlex restarted mid-build)');
         pollMisses++;
-        if (pollMisses >= 10) return emptyErr('Lost connection to OptiPlex while building share');
-      } finally {
-        clearTimeout(pTimer);
+        if (pollMisses >= (polled.httpStatus ? 8 : 10)) {
+          return emptyErr(polled.error || 'Lost connection to OptiPlex while building share');
+        }
+        continue;
+      }
+      pollMisses = 0;
+      const jData = polled.status;
+      onProgress?.(jData);
+      if (jData.status === 'done' && jData.result) {
+        return jData.result;
+      }
+      if (jData.status === 'error') {
+        return emptyErr(jData.error || jData.stage || 'Share build failed on OptiPlex');
       }
     }
     return emptyErr('Share build timed out on OptiPlex');
