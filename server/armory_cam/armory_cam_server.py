@@ -833,13 +833,13 @@ def build_h264_video_enc_args(
     if use_nvenc:
         if mode == "share":
             return [
-                "-c:v", "h264_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "22",
-                "-b:v", "0", "-maxrate", "3500k", "-bufsize", "7000k", "-pix_fmt", "yuv420p",
+                "-c:v", "h264_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "19",
+                "-b:v", "0", "-maxrate", "6500k", "-bufsize", "13000k", "-pix_fmt", "yuv420p",
             ], True
         if mode == "peek":
             return [
-                "-c:v", "h264_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "22",
-                "-b:v", "0", "-maxrate", "3500k", "-bufsize", "7000k", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
+                "-c:v", "h264_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "19",
+                "-b:v", "0", "-maxrate", "6500k", "-bufsize", "13000k", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
             ], True
         if mode == "live":
             return [
@@ -865,12 +865,12 @@ def build_h264_video_enc_args(
     if mode == "share":
         return [
             "-c:v", "libx264", "-preset", "medium", "-threads", str(int(max_threads) if max_threads > 0 else 4),
-            "-crf", "22", "-maxrate", "3500k", "-bufsize", "7000k", "-pix_fmt", "yuv420p",
+            "-crf", "19", "-maxrate", "6500k", "-bufsize", "13000k", "-pix_fmt", "yuv420p",
         ], False
     if mode == "peek":
         return [
             "-c:v", "libx264", "-preset", "medium", "-threads", str(int(max_threads) if max_threads > 0 else 4),
-            "-crf", "22", "-maxrate", "3500k", "-bufsize", "7000k", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
+            "-crf", "19", "-maxrate", "6500k", "-bufsize", "13000k", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
         ], False
     if mode == "live":
         return [
@@ -4658,6 +4658,9 @@ def render_peek_reel_html(
         ".ov-peek{font-size:11.5px;font-weight:700;color:var(--mut);flex:none;white-space:nowrap}\n"
         ".pause-ind{position:absolute;z-index:4;width:54px;height:54px;border-radius:999px;background:rgba(4,7,12,.72);border:1px solid rgba(255,255,255,.22);display:grid;place-items:center;font-size:20px;color:#fff;pointer-events:none;opacity:0;transform:scale(.88);transition:opacity .18s ease,transform .18s ease}\n"
         ".pause-ind.show{opacity:1;transform:scale(1)}\n"
+        ".buf-spin{position:absolute;z-index:4;width:44px;height:44px;border-radius:999px;background:rgba(4,7,12,.68);border:2.5px solid rgba(255,255,255,.16);border-top-color:var(--acc);pointer-events:none;opacity:0;transition:opacity .18s ease;animation:bufspin .75s linear infinite}\n"
+        ".buf-spin.show{opacity:1}\n"
+        "@keyframes bufspin{to{transform:rotate(360deg)}}\n"
         ".wo-card{flex:none;background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}\n"
         ".wo-head{display:flex;align-items:center;justify-content:space-between;padding:7px 11px 5px;border-bottom:1px solid rgba(255,255,255,.06);font-size:10.5px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:var(--mut)}\n"
         ".wo-prs{color:var(--gold);letter-spacing:.04em}\n"
@@ -4694,7 +4697,7 @@ def render_peek_reel_html(
         "</header>\n"
         '<section class="stage">\n'
         f'<div class="story-bar" id="storyBar">{"".join(seg_bars)}</div>\n'
-        f'<video id="reel" autoplay muted loop playsinline preload="auto"{poster_attr} src="{html.escape(reel_rel)}"></video>\n'
+        f'<video id="reel" muted loop playsinline preload="auto"{poster_attr} src="{html.escape(reel_rel)}"></video>\n'
         '<div class="ov show" id="ovCard">\n'
         '  <div class="ov-pill">\n'
         f'    <span class="ov-idx" id="ovIdx">01 / {n_segs:02d}</span>\n'
@@ -4703,6 +4706,7 @@ def render_peek_reel_html(
         '  </div>\n'
         "</div>\n"
         '<div class="pause-ind" id="pauseInd">▶</div>\n'
+        '<div class="buf-spin" id="bufSpin" aria-hidden="true"></div>\n'
         "</section>\n"
         '<section class="wo-card" aria-label="Workout breakdown">\n'
         f'  <div class="wo-head"><span>Workout</span>{pr_hdr_html}</div>\n'
@@ -4731,12 +4735,26 @@ def render_peek_reel_html(
         "  const woRows = [...document.querySelectorAll('.wo-row')];\n"
         "  const playBtn = document.getElementById('playBtn');\n"
         "  const pauseInd = document.getElementById('pauseInd');\n"
+        "  const bufSpin = document.getElementById('bufSpin');\n"
         "  const timeTxt = document.getElementById('timeTxt');\n"
         "  const muteBtn = document.getElementById('muteBtn');\n"
         "  let rate = 1;\n"
         "  let lastSeg = -1;\n"
         "  let lastSecStr = '';\n"
         "  let indTimer = null;\n"
+        "  let userInteracted = false;\n"
+        "  let gateDone = false;\n"
+        "  let spinDelayT = null;\n"
+        "  let maxWaitT = null;\n"
+        "  let bufIv = null;\n"
+        "  const cancelGate = () => {\n"
+        "    if (gateDone) return;\n"
+        "    gateDone = true;\n"
+        "    if (spinDelayT) { clearTimeout(spinDelayT); spinDelayT = null; }\n"
+        "    if (maxWaitT) { clearTimeout(maxWaitT); maxWaitT = null; }\n"
+        "    if (bufIv) { clearInterval(bufIv); bufIv = null; }\n"
+        "    if (bufSpin) bufSpin.classList.remove('show');\n"
+        "  };\n"
         "  const fmtT = (sec) => { const s = Math.max(0, Math.floor(sec || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };\n"
         "  const cleanPeek = (pk) => String(pk || '').replace(/\\s+of\\s+\\d+$/i, '').trim();\n"
         "  const paintSeg = (idx) => {\n"
@@ -4794,6 +4812,8 @@ def render_peek_reel_html(
         "  const jumpToSeg = (k) => {\n"
         "    const s = SEGS[k];\n"
         "    if (!s) return;\n"
+        "    userInteracted = true;\n"
+        "    cancelGate();\n"
         "    v.currentTime = s.startSec + (k === 0 ? 0.15 : 0.24);\n"
         "    if (v.paused) void v.play().catch(() => {});\n"
         "  };\n"
@@ -4802,13 +4822,15 @@ def render_peek_reel_html(
         "    if (r.dataset.seg != null) r.addEventListener('click', () => jumpToSeg(Number(r.dataset.seg)));\n"
         "  });\n"
         "  const togglePlay = () => {\n"
+        "    userInteracted = true;\n"
+        "    cancelGate();\n"
         "    if (v.paused) { void v.play().catch(() => {}); flashInd('▶'); }\n"
         "    else { v.pause(); flashInd('❚❚'); }\n"
         "  };\n"
         "  v.addEventListener('click', togglePlay);\n"
         "  playBtn.addEventListener('click', togglePlay);\n"
         "  v.addEventListener('play', () => { applyRate(); syncPlayBtn(); });\n"
-        "  v.addEventListener('pause', syncPlayBtn);\n"
+        "  v.addEventListener('pause', () => { if (gateDone && bufSpin) bufSpin.classList.remove('show'); syncPlayBtn(); });\n"
         "  v.addEventListener('loadedmetadata', applyRate);\n"
         "  if (muteBtn) {\n"
         "    muteBtn.addEventListener('click', () => {\n"
@@ -4817,7 +4839,40 @@ def render_peek_reel_html(
         "      muteBtn.textContent = v.muted ? '🔇 Sound' : '🔊 On';\n"
         "    });\n"
         "  }\n"
-        "  void v.play().catch(() => syncPlayBtn());\n"
+        "  const TARGET_BUF_SEC = Math.min(4.0, Math.max(1.5, TOT * 0.35));\n"
+        "  const bufferedAhead = () => {\n"
+        "    try {\n"
+        "      const t = v.currentTime || 0;\n"
+        "      const b = v.buffered;\n"
+        "      for (let i = 0; i < b.length; i++) {\n"
+        "        if (t >= b.start(i) - 0.15 && t <= b.end(i) + 0.1) return Math.max(0, b.end(i) - t);\n"
+        "      }\n"
+        "    } catch {}\n"
+        "    return 0;\n"
+        "  };\n"
+        "  const startPlayback = () => {\n"
+        "    if (gateDone) return;\n"
+        "    cancelGate();\n"
+        "    if (!userInteracted) void v.play().catch(() => syncPlayBtn());\n"
+        "  };\n"
+        "  const checkBuf = () => {\n"
+        "    if (gateDone || userInteracted) return;\n"
+        "    if (v.readyState >= 4 || bufferedAhead() >= TARGET_BUF_SEC) startPlayback();\n"
+        "  };\n"
+        "  spinDelayT = setTimeout(() => {\n"
+        "    if (!gateDone && !userInteracted && v.paused && bufSpin) bufSpin.classList.add('show');\n"
+        "  }, 280);\n"
+        "  maxWaitT = setTimeout(startPlayback, 2500);\n"
+        "  bufIv = setInterval(checkBuf, 150);\n"
+        "  ['progress', 'canplaythrough', 'loadeddata'].forEach((ev) => v.addEventListener(ev, checkBuf));\n"
+        "  v.addEventListener('waiting', () => { if (!v.paused && bufSpin) bufSpin.classList.add('show'); });\n"
+        "  v.addEventListener('playing', () => { if (bufSpin) bufSpin.classList.remove('show'); });\n"
+        "  v.addEventListener('canplay', () => {\n"
+        "    if (!gateDone) checkBuf();\n"
+        "    else if (!v.paused && bufSpin) bufSpin.classList.remove('show');\n"
+        "  });\n"
+        "  syncPlayBtn();\n"
+        "  checkBuf();\n"
         "  requestAnimationFrame(tick);\n"
         "})();\n"
         "</script>\n</body>\n</html>\n"
@@ -13743,7 +13798,7 @@ class ArmoryCamService:
 
             src_st = src.stat()
             ckey = hashlib.sha1(
-                f"{src.resolve()}|{src_st.st_mtime_ns}|{src_st.st_size}|{int(include_audio)}|{trim_start:.2f}|{trim_end:.2f}|{'peek900_' if is_peek else ''}v4_900x1124_cq22_3500k".encode("utf-8")
+                f"{src.resolve()}|{src_st.st_mtime_ns}|{src_st.st_size}|{int(include_audio)}|{trim_start:.2f}|{trim_end:.2f}|{'peek900_' if is_peek else ''}v5_900x1124_cq19_6500k".encode("utf-8")
             ).hexdigest()[:16]
             cache_mp4 = cache_dir / f"{ckey}.mp4"
             cache_jpg = cache_dir / f"{ckey}.jpg"
@@ -13759,7 +13814,7 @@ class ArmoryCamService:
                     and vinfo["pix_fmt"] == "yuv420p"
                     and vinfo["width"] == SHARE_PORTRAIT_W
                     and vinfo["height"] == SHARE_PORTRAIT_H
-                    and 0 < vinfo["bit_rate"] <= 3_800_000
+                    and 0 < vinfo["bit_rate"] <= 7_000_000
                 )
                 base_in = [self.ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
                 if has_trim and trim_start > 0.05:
