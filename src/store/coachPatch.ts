@@ -4,6 +4,8 @@ import { normalizeCamList } from '../lifts/logic';
 import { lifts } from '../lifts/store';
 import type { ExRow, LiftSet, Routine, VideoMeta } from '../lifts/types';
 import { toast } from '../ui/lifts/kit';
+import { smoothCardioSamples, type CardioRepairSpec } from '../workout/repair';
+import { getMeta, getSamples, putMeta, replaceSamples } from './db';
 import { DEFAULT_COACH_SYNC_URL, getSettings, updateSettings, type Settings } from './settings';
 
 export type CoachPatchableSettings = Partial<Pick<
@@ -29,6 +31,8 @@ export interface CoachAttachVideo {
   ms?: number;
 }
 
+export type CoachRepairCardio = CardioRepairSpec;
+
 export interface CoachPatch {
   /** Globally unique patch id (e.g. "2026-11-25-z5-targets-v1"). Applied at most once per device. */
   id: string;
@@ -50,6 +54,8 @@ export interface CoachPatch {
   planStepOverrides?: Record<number, PlanStepOverride>;
   /** Attach recovered or server-cut Gym Cam clips onto existing sets by `(sessionId, setId)`. */
   attachVideos?: CoachAttachVideo[];
+  /** Smooth dropped/zeroed speed & incline windows inside saved cardio workouts (`workouts_meta` + `workout_samples`). */
+  repairCardio?: CoachRepairCardio[];
 }
 
 export interface CoachPatchFeed {
@@ -65,6 +71,7 @@ export interface CoachPatchDeps {
   upsertRoutine: (r: Routine) => Promise<void>;
   updateExerciseCams: (exId: string, cams: string[]) => Promise<void>;
   attachVideo?: (v: CoachAttachVideo) => Promise<void>;
+  repairCardio?: (spec: CoachRepairCardio) => Promise<void>;
 }
 
 export interface CoachApplyResult {
@@ -141,6 +148,18 @@ const defaultDeps: CoachPatchDeps = {
       targetSet.vids = [...(targetSet.vids ?? []), meta.id];
       lifts.saveSession(s, true);
     }
+  },
+  repairCardio: async (spec) => {
+    const [meta, samples] = await Promise.all([getMeta(spec.workoutId), getSamples(spec.workoutId)]);
+    if (!meta || !samples.length || !spec.smoothRanges.length) return;
+    const wt = getSettings().weightKg ?? 88.5;
+    const repaired = smoothCardioSamples(samples, spec.smoothRanges, wt);
+    await replaceSamples(spec.workoutId, repaired);
+    const nextMeta = { ...meta };
+    if (nextMeta.distanceM != null || nextMeta.equipment === 'treadmill') {
+      nextMeta.distanceM = Math.round(repaired[repaired.length - 1].dist);
+    }
+    await putMeta(nextMeta, true);
   },
 };
 
@@ -260,6 +279,13 @@ export async function applyCoachPatches(
       for (const vid of p.attachVideos) {
         if (!vid?.id || !vid?.sessionId || !vid?.exId || !vid?.setId || !vid?.lanUrl) continue;
         await deps.attachVideo(vid);
+      }
+    }
+
+    if (Array.isArray(p.repairCardio) && deps.repairCardio) {
+      for (const item of p.repairCardio) {
+        if (!item?.workoutId || !Array.isArray(item.smoothRanges) || item.smoothRanges.length === 0) continue;
+        await deps.repairCardio(item);
       }
     }
 

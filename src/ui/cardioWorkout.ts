@@ -3,7 +3,7 @@ import { fmtPace, paceSecPerMile } from '../domain/gps';
 import { routeFromSamples, routeSvg } from '../domain/route';
 import { computeRuckMileSplits, computeRuckVertGainFt } from '../domain/ruckHud';
 import { RPE_STEPS, rpeLabel } from '../domain/rpe';
-import { getMeta, getSamples, putMeta } from '../store/db';
+import { getMeta, getSamples, metaSaved, putMeta } from '../store/db';
 import { getSettings } from '../store/settings';
 import { EQUIPMENT_LABEL } from '../types';
 import { buildCardioShareModel, type CardioShareModel } from '../workout/share';
@@ -32,6 +32,9 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
   };
 
   return mount(() => {
+    const offMeta = metaSaved.on((updated) => {
+      if (!dead && updated.id === id) void paint();
+    });
     const paint = async (): Promise<void> => {
       const [m, samples] = await Promise.all([getMeta(id), getSamples(id)]);
       if (dead) return;
@@ -226,6 +229,7 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
     });
     return () => {
       dead = true;
+      offMeta();
       if (paintSig) paintSig.cancelled = true;
     };
   });

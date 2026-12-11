@@ -39,6 +39,19 @@
       "settings": {
         "hrMax": 186
       }
+    },
+    {
+      "id": "2026-12-10-galloway-smooth-drops-v1",
+      "label": "Smoothed 2 treadmill breaker drops on Galloway 1:1 (20m)",
+      "repairCardio": [
+        {
+          "workoutId": "mxica7qw222p",
+          "smoothRanges": [
+            { "t0": 361, "t1": 409, "mph": 3.3, "inclinePct": 1.0 },
+            { "t0": 716, "t1": 745 }
+          ]
+        }
+      ]
     }
   ]
 }

@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { PHASE1_PLAN, applyPlanOverrides } from '../src/domain/plan';
-import { applyCoachPatches, type CoachAttachVideo, type CoachPatchDeps, type CoachPatchFeed } from '../src/store/coachPatch';
+import { applyCoachPatches, type CoachAttachVideo, type CoachPatchDeps, type CoachPatchFeed, type CoachRepairCardio } from '../src/store/coachPatch';
 import { DEFAULTS, type Settings } from '../src/store/settings';
 import type { Routine } from '../src/lifts/types';
+import type { Sample } from '../src/types';
+import { smoothCardioSamples } from '../src/workout/repair';
 
 function makeHarness(initial?: Partial<Settings>) {
   let state: Settings = {
@@ -16,6 +18,7 @@ function makeHarness(initial?: Partial<Settings>) {
   const routines = new Map<string, Routine>();
   const cams = new Map<string, string[]>();
   const attached: CoachAttachVideo[] = [];
+  const repaired: CoachRepairCardio[] = [];
   const deps: CoachPatchDeps = {
     getSettings: () => state,
     updateSettings: (patch) => {
@@ -27,8 +30,9 @@ function makeHarness(initial?: Partial<Settings>) {
     upsertRoutine: async (r) => { routines.set(r.id, r); },
     updateExerciseCams: async (exId, list) => { cams.set(exId, list); },
     attachVideo: async (v) => { attached.push(v); },
+    repairCardio: async (spec) => { repaired.push(spec); },
   };
-  return { deps, getState: () => state, routines, cams, attached };
+  return { deps, getState: () => state, routines, cams, attached, repaired };
 }
 
 describe('Remote Coach Patch Sync (zero-APK config & programming)', () => {
@@ -150,5 +154,77 @@ describe('Remote Coach Patch Sync (zero-APK config & programming)', () => {
     expect(res.applied.map((p) => p.id)).toEqual(['clamped-patch']);
     expect(h.getState().programTargets.n4x4).toBe(85);
     expect(h.getState().programTargets['spin-n4x4']).toBe(50);
+  });
+
+  it('smoothCardioSamples repairs zero-speed drops and repairCardio applies once via coach patches', async () => {
+    const raw: Sample[] = [];
+    let dist = 0;
+    let kcal = 0;
+    for (let t = 0; t < 200; t++) {
+      const inDrop1 = t >= 60 && t <= 89;
+      const inDrop2 = t >= 140 && t <= 159;
+      const spd = (inDrop1 || inDrop2) ? 0 : (t < 100 ? 5.31 : 8.85);
+      dist += spd / 3.6;
+      kcal += (spd > 0 ? 0.12 : 0);
+      raw.push({
+        t,
+        w: 0,
+        cad: 0,
+        hr: 120 + (t % 10),
+        dist,
+        kcal,
+        tr: 0,
+        spd,
+        inc: 1.0,
+      });
+    }
+
+    const smoothed = smoothCardioSamples(
+      raw,
+      [
+        { t0: 60, t1: 89, mph: 3.3, inclinePct: 1.0 },
+        { t0: 140, t1: 159 },
+      ],
+      88.5,
+    );
+
+    expect(smoothed).toHaveLength(raw.length);
+    // Original samples remain unmutated
+    expect(raw[70].spd).toBe(0);
+    // Drop 1 filled at 3.3 mph (~5.31 km/h), Drop 2 interpolated (~8.85 km/h)
+    expect(smoothed[70].spd).toBeCloseTo(3.3 * 1.609344, 1);
+    expect(smoothed[150].spd).toBeCloseTo(8.85, 1);
+    // Untouched seconds keep exact speed and HR
+    expect(smoothed[30].spd).toBe(raw[30].spd);
+    expect(smoothed[70].hr).toBe(raw[70].hr);
+    // Distance and kcal are strictly monotonic and reflect repaired running time
+    for (let i = 1; i < smoothed.length; i++) {
+      expect(smoothed[i].dist).toBeGreaterThanOrEqual(smoothed[i - 1].dist);
+      expect(smoothed[i].kcal).toBeGreaterThanOrEqual(smoothed[i - 1].kcal);
+    }
+    expect(smoothed[smoothed.length - 1].dist).toBeGreaterThan(raw[raw.length - 1].dist + 80);
+    expect(smoothed[smoothed.length - 1].kcal).toBeGreaterThan(raw[raw.length - 1].kcal + 4);
+
+    const h = makeHarness();
+    const feed: CoachPatchFeed = {
+      schema: 1,
+      patches: [
+        {
+          id: '2026-12-10-galloway-smooth-drops-v1',
+          label: 'Smoothed 2 treadmill drops',
+          repairCardio: [
+            { workoutId: 'mxica7qw222p', smoothRanges: [{ t0: 60, t1: 89, mph: 3.3 }] },
+          ],
+        },
+      ],
+    };
+    const r1 = await applyCoachPatches(feed, h.deps);
+    expect(r1.applied).toHaveLength(1);
+    expect(h.repaired).toHaveLength(1);
+    expect(h.repaired[0].workoutId).toBe('mxica7qw222p');
+
+    const r2 = await applyCoachPatches(feed, h.deps);
+    expect(r2.applied).toHaveLength(0);
+    expect(h.repaired).toHaveLength(1);
   });
 });
