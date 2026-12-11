@@ -4522,10 +4522,11 @@ def render_peek_reel_html(
         exp_label = "7d"
 
     n_segs = max(1, len(segments))
-    lift_word = "lift" if n_segs == 1 else "lifts"
-    sub_parts = [p for p in (date_label, f"{n_segs} {lift_word}", f"{int(round(total_dur_sec))}s loop") if p]
+    lift_word = "Lift" if n_segs == 1 else "Lifts"
+    short_date = re.sub(r",\s*\d{4}$", "", str(date_label or "").strip())
+    sub_parts = [p for p in (short_date, f"{n_segs} {lift_word}", f"{int(round(total_dur_sec))}s") if p]
     audio_badge = "Audio On" if include_audio else "Audio Off"
-    og_desc = " · ".join(p for p in (date_label, summary_meta, f"{n_segs} {lift_word}", "3-Rep Peek", audio_badge) if p)
+    og_desc = " · ".join(p for p in (date_label, summary_meta, f"{n_segs} {lift_word.lower()}", "3-Rep Peek", audio_badge) if p)
     page_title = f"{title} — 3-Rep Peek"
 
     og_img_tag = ""
@@ -4556,9 +4557,9 @@ def render_peek_reel_html(
     dur_int = max(1, int(round(total_dur_sec)))
     dur_fmt = f"{dur_int // 60}:{dur_int % 60:02d}"
     right_ctrl = (
-        '<button class="ctl" id="muteBtn" type="button">🔇 Sound</button>'
+        f'<button class="ctl" id="muteBtn" type="button" title="Auto-expires {html.escape(exp_label)}">🔇 Sound</button>'
         if include_audio
-        else f'<span class="loop-pill">∞ Loop · {total_mb:.1f} MB</span>'
+        else f'<span class="loop-pill" title="Auto-expires {html.escape(exp_label)}">∞ Loop · {total_mb:.1f} MB</span>'
     )
 
     return (
@@ -4572,54 +4573,54 @@ def render_peek_reel_html(
         f"{og_url_tag}{og_img_tag}"
         f"<title>{html.escape(page_title)}</title>\n"
         "<style>\n"
-        ":root{--bg:#05080d;--card:#0c131e;--card2:#131d2b;--line:rgba(255,255,255,.1);--fg:#f8fafc;--mut:#94a3b8;--acc:#38bdf8;--gold:#fbbf24;}\n"
+        ":root{--bg:#04070c;--card:#0c131e;--card2:#131d2b;--line:rgba(255,255,255,.11);--fg:#f8fafc;--mut:#94a3b8;--acc:#38bdf8;--gold:#fbbf24;}\n"
         "*{box-sizing:border-box}\n"
         "html,body{height:100dvh;overflow:hidden;margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;-webkit-font-smoothing:antialiased;user-select:none}\n"
-        ".shell{height:100dvh;max-width:520px;margin:0 auto;display:flex;flex-direction:column;padding:max(10px,env(safe-area-inset-top)) 12px max(10px,env(safe-area-inset-bottom));gap:8px}\n"
-        ".hd{flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px}\n"
+        "body{background:radial-gradient(ellipse 85% 38% at 50% 0%,rgba(30,155,255,.16),transparent 72%),var(--bg)}\n"
+        ".shell{height:100dvh;max-width:520px;margin:0 auto;display:flex;flex-direction:column;padding:max(10px,env(safe-area-inset-top)) 12px max(10px,env(safe-area-inset-bottom));gap:9px}\n"
+        ".hd{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 2px}\n"
         ".hd-l{min-width:0}\n"
-        ".eyebrow{font-size:10px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:var(--acc)}\n"
-        "h1{margin:1px 0 0;font-size:18px;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n"
-        ".sub{font-size:11.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n"
-        ".dl-btn{flex:none;display:inline-flex;align-items:center;gap:4px;padding:6px 11px;border-radius:999px;background:var(--card2);border:1px solid var(--line);color:var(--acc);text-decoration:none;font-size:12px;font-weight:700}\n"
-        ".stage{position:relative;flex:1 1 auto;min-height:0;border-radius:16px;overflow:hidden;background:#000;border:1px solid var(--line);display:flex;align-items:center;justify-content:center}\n"
+        ".eyebrow{font-size:11px;font-weight:900;letter-spacing:.14em;text-transform:uppercase;color:#fff}\n"
+        ".eyebrow b{color:var(--acc);font-weight:900}\n"
+        ".eyebrow span{color:var(--mut);font-weight:700}\n"
+        "h1{margin:2px 0 0;font-size:clamp(24px,6.8vw,30px);font-weight:900;letter-spacing:-.03em;line-height:1.06;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n"
+        ".sub{margin-top:2px;font-size:12.5px;font-weight:600;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n"
+        ".dl-btn{flex:none;display:inline-flex;align-items:center;gap:5px;padding:7px 13px;border-radius:999px;background:rgba(19,29,43,.9);border:1px solid rgba(56,189,248,.28);color:var(--acc);text-decoration:none;font-size:12.5px;font-weight:700;letter-spacing:.01em}\n"
+        ".stage{position:relative;flex:1 1 auto;min-height:0;border-radius:18px;overflow:hidden;background:#000;border:1px solid rgba(255,255,255,.1);box-shadow:0 16px 40px rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center}\n"
         "#reel{width:100%;height:100%;object-fit:contain;object-position:50% 14%;display:block;background:#000;cursor:pointer}\n"
-        ".story-bar{position:absolute;top:0;left:0;right:0;z-index:4;display:flex;gap:4px;padding:10px 10px 14px;background:linear-gradient(180deg,rgba(5,8,13,.72),rgba(5,8,13,0))}\n"
-        ".sbar{appearance:none;border:0;padding:4px 0;background:transparent;cursor:pointer;-webkit-tap-highlight-color:transparent;display:flex;align-items:center}\n"
-        ".sbar::before{content:'';display:none}\n"
-        ".sbar{position:relative;height:14px}\n"
-        ".sbar .sfill{position:relative;display:block;width:100%;height:3px;border-radius:999px;background:rgba(255,255,255,.26);overflow:hidden}\n"
-        ".sbar .sfill::after{content:'';position:absolute;inset:0;width:var(--p,0%);background:var(--acc);border-radius:999px;transition:none}\n"
-        ".ov-scrim{position:absolute;inset:auto 0 0 0;height:44%;pointer-events:none;z-index:2;background:linear-gradient(0deg,rgba(5,8,13,.88) 0%,rgba(5,8,13,.45) 55%,rgba(5,8,13,0) 100%)}\n"
-        ".ov{position:absolute;left:12px;right:12px;bottom:12px;z-index:3;pointer-events:none;padding:10px 12px;border-radius:12px;background:rgba(9,14,23,.68);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.11);opacity:0;transform:translateY(6px);transition:opacity .24s ease,transform .24s ease}\n"
+        ".story-bar{position:absolute;top:0;left:0;right:0;z-index:4;display:flex;gap:5px;padding:10px 12px 16px;background:linear-gradient(180deg,rgba(4,7,12,.72),rgba(4,7,12,0))}\n"
+        ".sbar{appearance:none;border:0;padding:4px 0;background:transparent;cursor:pointer;-webkit-tap-highlight-color:transparent;display:flex;align-items:center;position:relative;height:14px}\n"
+        ".sbar .sfill{position:relative;display:block;width:100%;height:3.5px;border-radius:999px;background:rgba(255,255,255,.26);overflow:hidden}\n"
+        ".sbar .sfill::after{content:'';position:absolute;inset:0;width:var(--p,0%);background:var(--acc);border-radius:999px;box-shadow:0 0 8px rgba(56,189,248,.55);transition:none}\n"
+        ".ov-scrim{position:absolute;inset:auto 0 0 0;height:48%;pointer-events:none;z-index:2;background:linear-gradient(0deg,rgba(4,7,12,.92) 0%,rgba(4,7,12,.62) 45%,rgba(4,7,12,0) 100%)}\n"
+        ".ov{position:absolute;left:14px;right:14px;bottom:16px;z-index:3;pointer-events:none;padding:2px 0 2px 12px;border-left:3px solid var(--acc);opacity:0;transform:translateY(8px);transition:opacity .26s ease,transform .26s cubic-bezier(.2,.8,.2,1)}\n"
         ".ov.show{opacity:1;transform:translateY(0)}\n"
-        ".ov-top{display:flex;align-items:baseline;justify-content:space-between;gap:8px}\n"
-        ".ov-idx{font-size:10.5px;font-weight:800;letter-spacing:.08em;color:var(--acc);text-transform:uppercase}\n"
-        ".ov-name{font-size:15.5px;font-weight:800;line-height:1.2;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n"
-        ".ov-tags{display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin-top:6px}\n"
-        ".pill{font-size:11px;font-weight:700;padding:2.5px 8px;border-radius:999px;border:1px solid var(--line);color:var(--mut);white-space:nowrap}\n"
-        ".pill.load{color:var(--acc);border-color:rgba(56,189,248,.38);background:rgba(56,189,248,.14)}\n"
-        ".pill.peek{color:#bae6fd;border-color:rgba(56,189,248,.24);background:rgba(56,189,248,.07)}\n"
-        ".pill.pr{color:var(--gold);border-color:rgba(251,191,36,.4);background:rgba(251,191,36,.12)}\n"
-        ".ov-sub{font-size:11px;color:var(--mut);margin-left:auto;white-space:nowrap}\n"
-        ".pause-ind{position:absolute;z-index:4;width:54px;height:54px;border-radius:999px;background:rgba(5,8,13,.66);border:1px solid rgba(255,255,255,.2);display:grid;place-items:center;font-size:20px;color:#fff;pointer-events:none;opacity:0;transform:scale(.88);transition:opacity .18s ease,transform .18s ease}\n"
+        ".ov-kicker{display:flex;align-items:center;gap:7px;font-size:11.5px;font-weight:800;letter-spacing:.11em;color:var(--acc);text-transform:uppercase;text-shadow:0 1px 8px rgba(0,0,0,.85)}\n"
+        ".ov-kicker span{color:rgba(226,232,240,.82);font-weight:700}\n"
+        ".ov-name{font-size:clamp(21px,5.8vw,26px);font-weight:900;letter-spacing:-.025em;line-height:1.1;margin-top:3px;color:#fff;text-shadow:0 2px 14px rgba(0,0,0,.85);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n"
+        ".ov-stats{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;margin-top:5px;text-shadow:0 2px 10px rgba(0,0,0,.85)}\n"
+        ".ov-load{font-size:clamp(17px,4.8vw,21px);font-weight:900;letter-spacing:-.02em;color:var(--acc);white-space:nowrap}\n"
+        ".ov-peek{font-size:13px;font-weight:700;color:rgba(241,245,249,.86);white-space:nowrap}\n"
+        ".ov-pr{font-size:11px;font-weight:800;letter-spacing:.04em;padding:2px 8px;border-radius:999px;color:var(--gold);border:1px solid rgba(251,191,36,.48);background:rgba(251,191,36,.15);align-self:center;white-space:nowrap}\n"
+        ".pause-ind{position:absolute;z-index:4;width:58px;height:58px;border-radius:999px;background:rgba(4,7,12,.72);border:1px solid rgba(255,255,255,.22);display:grid;place-items:center;font-size:21px;color:#fff;pointer-events:none;opacity:0;transform:scale(.88);transition:opacity .18s ease,transform .18s ease}\n"
         ".pause-ind.show{opacity:1;transform:scale(1)}\n"
-        ".bar{flex:none;display:flex;align-items:center;justify-content:space-between;gap:6px}\n"
-        ".bar-l{display:flex;align-items:center;gap:7px}\n"
-        ".ctl{appearance:none;border:1px solid var(--line);background:var(--card2);color:var(--fg);border-radius:999px;padding:6px 11px;font-size:12px;font-weight:700;cursor:pointer;-webkit-tap-highlight-color:transparent}\n"
-        ".ctl.on{border-color:rgba(56,189,248,.45);color:var(--acc);background:rgba(56,189,248,.14)}\n"
-        ".time{font-size:11.5px;color:var(--mut);font-variant-numeric:tabular-nums;white-space:nowrap}\n"
-        ".spds{display:inline-flex;align-items:center;gap:2px;background:var(--card2);border:1px solid var(--line);border-radius:999px;padding:2px}\n"
-        ".spd{appearance:none;border:0;background:transparent;border-radius:999px;padding:4px 8px;font-size:11.5px;font-weight:700;color:var(--mut);cursor:pointer;-webkit-tap-highlight-color:transparent}\n"
-        ".spd.on{background:rgba(56,189,248,.18);color:var(--acc)}\n"
-        ".loop-pill{font-size:11px;color:var(--mut);font-weight:600;white-space:nowrap}\n"
-        "@media (max-height:680px){.shell{padding:6px 10px 8px;gap:6px}.ov{padding:8px 10px;bottom:9px;left:9px;right:9px}.ov-name{font-size:14.5px}h1{font-size:16px}}\n"
+        ".bar{flex:none;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:0 2px}\n"
+        ".bar-l{display:flex;align-items:center;gap:8px}\n"
+        ".ctl{appearance:none;border:1px solid var(--line);background:var(--card2);color:var(--fg);border-radius:999px;padding:7px 12px;font-size:12.5px;font-weight:700;cursor:pointer;-webkit-tap-highlight-color:transparent}\n"
+        ".ctl#playBtn{width:34px;height:34px;padding:0;display:grid;place-items:center;font-size:12px}\n"
+        ".ctl.on{border-color:rgba(56,189,248,.48);color:var(--acc);background:rgba(56,189,248,.16)}\n"
+        ".time{font-size:12.5px;font-weight:600;color:var(--mut);font-variant-numeric:tabular-nums;white-space:nowrap}\n"
+        ".spds{display:inline-flex;align-items:center;gap:2px;background:var(--card2);border:1px solid var(--line);border-radius:999px;padding:3px}\n"
+        ".spd{appearance:none;border:0;background:transparent;border-radius:999px;padding:4px 9px;font-size:12px;font-weight:700;color:var(--mut);cursor:pointer;-webkit-tap-highlight-color:transparent}\n"
+        ".spd.on{background:rgba(56,189,248,.2);color:var(--acc)}\n"
+        ".loop-pill{font-size:11.5px;color:var(--mut);font-weight:700;white-space:nowrap}\n"
+        "@media (max-height:680px){.shell{padding:6px 10px 8px;gap:6px}h1{font-size:22px}.ov{bottom:12px;left:12px;right:12px}.ov-name{font-size:20px}.ov-load{font-size:17px}}\n"
         "</style>\n</head>\n<body>\n<main class=\"shell\">\n"
         '<header class="hd">'
         '<div class="hd-l">'
-        '<div class="eyebrow">Armory Fit · 3-Rep Peek</div>'
+        '<div class="eyebrow">ARMORY <b>FIT</b> <span>· 3-REP PEEK</span></div>'
         f'<h1>{html.escape(title)}</h1>'
-        f'<div class="sub">{html.escape(" · ".join(sub_parts))} · exp {html.escape(exp_label)}</div>'
+        f'<div class="sub">{html.escape(" · ".join(sub_parts))}</div>'
         "</div>"
         f'<a class="dl-btn" href="{html.escape(reel_rel)}" download>↓ MP4</a>'
         "</header>\n"
@@ -4628,14 +4629,14 @@ def render_peek_reel_html(
         f'<video id="reel" autoplay muted loop playsinline preload="auto"{poster_attr} src="{html.escape(reel_rel)}"></video>\n'
         '<div class="ov-scrim"></div>\n'
         '<div class="ov show" id="ovCard">\n'
-        f'  <div class="ov-idx" id="ovIdx">01 / {n_segs:02d}</div>\n'
+        f'  <div class="ov-kicker" id="ovIdx">01 / {n_segs:02d}</div>\n'
         f'  <div class="ov-name" id="ovName">{html.escape(str(first.get("exName") or "Lift"))}</div>\n'
-        '  <div class="ov-tags" id="ovTags"></div>\n'
+        '  <div class="ov-stats" id="ovTags"></div>\n'
         "</div>\n"
         '<div class="pause-ind" id="pauseInd">▶</div>\n'
         "</section>\n"
         '<footer class="bar">\n'
-        f'  <div class="bar-l"><button class="ctl" id="playBtn" type="button">❚❚</button><span class="time" id="timeTxt">0:00 / {dur_fmt}</span></div>\n'
+        f'  <div class="bar-l"><button class="ctl" id="playBtn" type="button" aria-label="Play or pause">❚❚</button><span class="time" id="timeTxt">0:00 / {dur_fmt}</span></div>\n'
         '  <div class="spds" role="group" aria-label="Playback speed">'
         '<button class="spd" type="button" data-rate="0.5">0.5×</button>'
         '<button class="spd on" type="button" data-rate="1">1×</button>'
@@ -4663,18 +4664,22 @@ def render_peek_reel_html(
         "  let indTimer = null;\n"
         "  const esc = (s) => String(s || '').replace(/[&<>\"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\n"
         "  const fmtT = (sec) => { const s = Math.max(0, Math.floor(sec || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };\n"
+        "  const cleanSet = (sub) => String(sub || '').replace(/\\s*·\\s*Top Set/i, ' · Top Set').trim();\n"
+        "  const cleanPeek = (pk) => String(pk || '').replace(/\\s+of\\s+\\d+$/i, '').trim();\n"
         "  const paintSeg = (idx) => {\n"
         "    if (idx === lastSeg || !SEGS[idx]) return;\n"
         "    lastSeg = idx;\n"
         "    const s = SEGS[idx];\n"
-        "    ovIdx.textContent = String(idx + 1).padStart(2, '0') + ' / ' + String(SEGS.length).padStart(2, '0');\n"
+        "    const numTxt = String(idx + 1).padStart(2, '0') + ' / ' + String(SEGS.length).padStart(2, '0');\n"
+        "    const setStr = cleanSet(s.subLabel);\n"
+        "    ovIdx.innerHTML = esc(numTxt) + (setStr ? ' <span>· ' + esc(setStr) + '</span>' : '');\n"
         "    ovName.textContent = s.exName || 'Lift';\n"
         "    const parts = [];\n"
-        "    if (s.loadLabel) parts.push('<span class=\"pill load\">' + esc(s.loadLabel) + '</span>');\n"
-        "    if (s.peekLabel) parts.push('<span class=\"pill peek\">' + esc(s.peekLabel) + '</span>');\n"
-        "    if (s.prLabel) parts.push('<span class=\"pill pr\">' + esc(s.prLabel) + '</span>');\n"
-        "    if (s.rpe) parts.push('<span class=\"pill\">RPE ' + esc(s.rpe) + '</span>');\n"
-        "    if (s.subLabel) parts.push('<span class=\"ov-sub\">' + esc(s.subLabel) + '</span>');\n"
+        "    if (s.loadLabel) parts.push('<span class=\"ov-load\">' + esc(s.loadLabel) + '</span>');\n"
+        "    const pk = cleanPeek(s.peekLabel);\n"
+        "    if (pk) parts.push('<span class=\"ov-peek\">· ' + esc(pk) + '</span>');\n"
+        "    if (s.rpe) parts.push('<span class=\"ov-peek\">· RPE ' + esc(s.rpe) + '</span>');\n"
+        "    if (s.prLabel) parts.push('<span class=\"ov-pr\">★ ' + esc(s.prLabel) + '</span>');\n"
         "    ovTags.innerHTML = parts.join('');\n"
         "  };\n"
         "  const flashInd = (sym) => {\n"

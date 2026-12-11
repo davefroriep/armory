@@ -4692,7 +4692,7 @@ class ArmoryCamTests(unittest.TestCase):
             share_clips_1 = list((svc.shares_root / "lower-1-shared" / "clips").glob("*.mp4"))
             self.assertEqual([p.name for p in share_clips_1], ["peek_reel.mp4"])
             html_1 = (svc.shares_root / "lower-1-shared" / "index.html").read_text(encoding="utf-8")
-            self.assertIn("Armory Fit · 3-Rep Peek", html_1)
+            self.assertIn("ARMORY <b>FIT</b> <span>· 3-REP PEEK</span>", html_1)
             self.assertIn("height:100dvh;overflow:hidden", html_1)
             self.assertIn("autoplay muted loop playsinline", html_1)
             self.assertIn("Low Bar Squat", html_1)
