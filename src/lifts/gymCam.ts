@@ -144,6 +144,12 @@ export interface SharePageItemInput {
   trimEndSec?: number;
 }
 
+export interface ShareWorkoutRow {
+  exName: string;
+  summary: string;
+  prLabel?: string;
+}
+
 export interface CreateSharePageRequest {
   sessionId: string;
   slug?: string;
@@ -153,6 +159,8 @@ export interface CreateSharePageRequest {
   includeAudio: boolean;
   shareMode?: 'highlights' | 'peek';
   uniqueSlug?: boolean;
+  workoutRows?: ShareWorkoutRow[];
+  prCount?: number;
   items: SharePageItemInput[];
 }
 

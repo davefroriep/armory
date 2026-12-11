@@ -4652,13 +4652,20 @@ class ArmoryCamTests(unittest.TestCase):
             app = ac.create_app(svc)
             client = app.test_client()
 
-            # 1) Unique non-overwriting share slugs + merged seamless fadeblack peek one-pager
+            # 1) Unique non-overwriting share slugs + merged 720x900 fast-stream peek one-pager + workoutRows
             r1 = client.post("/api/shares/create", json={
                 "sessionId": "s-uniq",
                 "slug": "lower-1-shared",
                 "title": "Lower 1",
+                "summaryMeta": "53m · 12 sets · 27,771 lb",
+                "prCount": 2,
                 "shareMode": "peek",
                 "includeAudio": True,
+                "workoutRows": [
+                    {"exName": "Low Bar Squat", "summary": "275×5 · 5 · 10 lb"},
+                    {"exName": "Triceps Isometric Hold", "summary": "2×45s @ 50 lb", "prLabel": "10RM"},
+                    {"exName": "Standing Calf Raise", "summary": "3×10 @ 230 lb"},
+                ],
                 "items": [
                     {
                         "exName": "Low Bar Squat",
@@ -4687,17 +4694,25 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertEqual(d1["reelRel"], "clips/peek_reel.mp4")
             self.assertEqual(d1["clipCount"], 2)
             self.assertEqual(len(d1["segments"]), 2)
+            self.assertEqual(len(d1["workoutRows"]), 3)
             self.assertLess(d1["segments"][0]["startSec"], d1["segments"][0]["endSec"])
             self.assertLess(d1["segments"][1]["startSec"], d1["segments"][1]["endSec"])
             share_clips_1 = list((svc.shares_root / "lower-1-shared" / "clips").glob("*.mp4"))
             self.assertEqual([p.name for p in share_clips_1], ["peek_reel.mp4"])
+            pr_v = subprocess.run(
+                [ac.resolve_tool_bin("ffprobe", "ARMORY_CAM_FFPROBE"), "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "json", str(share_clips_1[0])],
+                capture_output=True, text=True, check=True,
+            )
+            st_v = json.loads(pr_v.stdout)["streams"][0]
+            self.assertEqual((st_v["width"], st_v["height"]), (ac.SHARE_PEEK_W, ac.SHARE_PEEK_H))
             html_1 = (svc.shares_root / "lower-1-shared" / "index.html").read_text(encoding="utf-8")
             self.assertIn("ARMORY <b>FIT</b> <span>· 3-REP PEEK</span>", html_1)
             self.assertIn("height:100dvh;overflow:hidden", html_1)
             self.assertIn("autoplay muted loop playsinline", html_1)
-            self.assertIn("Low Bar Squat", html_1)
-            self.assertIn("Triceps Isometric Hold", html_1)
-            self.assertIn("Reps 4\\u20136 of 10", html_1.replace("–", "\\u2013"))
+            self.assertIn("53m · 12 sets · 27,771 lb", html_1)
+            self.assertIn("275×5 · 5 · 10 lb", html_1)
+            self.assertIn("Standing Calf Raise", html_1)
+            self.assertIn("wo-row unfilmed", html_1)
 
             r2 = client.post("/api/shares/create", json={
                 "sessionId": "s-uniq",

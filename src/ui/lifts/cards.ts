@@ -161,7 +161,6 @@ export async function openShareHighlightsSheet(
 ): Promise<void> {
   const mode: 'highlights' | 'peek' = opts?.mode === 'peek' ? 'peek' : 'highlights';
   const unit = liftSettings().unit;
-  const st = sessionStats(s, lifts.exOrStub);
   let preset: ShareHighlightPreset = 'top';
   let step: 'pick' | 'review' = 'pick';
   let analyzingPeeks = false;
@@ -1120,15 +1119,22 @@ export async function openShareHighlightsSheet(
     if (activePreviewKey) closeClipPreview();
 
     const d = new Date(s.startMs);
+    const shareModel = buildLiftShareModel(s, { unit });
     const req: CreateSharePageRequest = {
       sessionId: s.id,
       slug: buildUniqueShareSlug(s.name, s.startMs, mode),
       title: s.name,
       dateLabel: d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }),
-      summaryMeta: `${st.sets} sets · ${fmtVolume(st.volumeKg, unit)}`,
+      summaryMeta: `${shareModel.durationLabel} · ${shareModel.sets} sets · ${shareModel.volumeVal} ${shareModel.unit}`,
       includeAudio,
       shareMode: mode,
       uniqueSlug: true,
+      workoutRows: shareModel.rows.map((r) => ({
+        exName: r.name,
+        summary: r.summary,
+        ...(r.prLabel ? { prLabel: r.prLabel } : {}),
+      })),
+      ...(shareModel.prCount > 0 ? { prCount: shareModel.prCount } : {}),
       items: picked.map((p) => {
         const eff = getEffectiveClip(p);
         if (mode === 'peek') {

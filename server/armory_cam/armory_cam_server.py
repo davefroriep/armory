@@ -149,6 +149,8 @@ SHARE_RETENTION_DAYS = 7
 SHARE_MAX_ACTIVE = 24
 SHARE_PORTRAIT_W = 900
 SHARE_PORTRAIT_H = 1124
+SHARE_PEEK_W = 720
+SHARE_PEEK_H = 900
 SHARE_PUBLIC_BASE_URL = (
     os.environ.get("ARMORY_SHARE_PUBLIC_BASE_URL")
     or "https://optiplex.tail985e99.ts.net:8443/shares"
@@ -834,6 +836,11 @@ def build_h264_video_enc_args(
                 "-c:v", "h264_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "19",
                 "-b:v", "0", "-maxrate", "6500k", "-bufsize", "13000k", "-pix_fmt", "yuv420p",
             ], True
+        if mode == "peek":
+            return [
+                "-c:v", "h264_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "25",
+                "-b:v", "0", "-maxrate", "1800k", "-bufsize", "3600k", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
+            ], True
         if mode == "live":
             return [
                 "-c:v", "h264_nvenc", "-preset", "p3", "-tune", "ll", "-rc", "vbr", "-cq", "25",
@@ -859,6 +866,11 @@ def build_h264_video_enc_args(
         return [
             "-c:v", "libx264", "-preset", "medium", "-threads", str(int(max_threads) if max_threads > 0 else 4),
             "-crf", "19", "-maxrate", "6500k", "-bufsize", "13000k", "-pix_fmt", "yuv420p",
+        ], False
+    if mode == "peek":
+        return [
+            "-c:v", "libx264", "-preset", "medium", "-threads", str(int(max_threads) if max_threads > 0 else 4),
+            "-crf", "24", "-maxrate", "1800k", "-bufsize", "3600k", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
         ], False
     if mode == "live":
         return [
@@ -4511,10 +4523,12 @@ def render_peek_reel_html(
     total_dur_sec: float = 0.0,
     total_mb: float = 0.0,
     segments: list[dict[str, Any]],
+    workout_rows: list[dict[str, Any]] | None = None,
+    pr_count: int = 0,
     public_url: str = "",
     expires_at_ms: int = 0,
 ) -> str:
-    """Render a zero-scroll, seamless looping one-pager for 3-rep peek reels."""
+    """Render a zero-scroll, fast-streaming 3-rep peek reel + live-synced workout breakdown."""
     if expires_at_ms > 0:
         exp_dt = datetime.fromtimestamp(expires_at_ms / 1000.0)
         exp_label = f"{exp_dt.strftime('%b')} {exp_dt.day}"
@@ -4524,7 +4538,10 @@ def render_peek_reel_html(
     n_segs = max(1, len(segments))
     lift_word = "Lift" if n_segs == 1 else "Lifts"
     short_date = re.sub(r",\s*\d{4}$", "", str(date_label or "").strip())
-    sub_parts = [p for p in (short_date, f"{n_segs} {lift_word}", f"{int(round(total_dur_sec))}s") if p]
+    if summary_meta:
+        sub_parts = [p for p in (short_date, summary_meta) if p]
+    else:
+        sub_parts = [p for p in (short_date, f"{n_segs} {lift_word}", f"{int(round(total_dur_sec))}s") if p]
     audio_badge = "Audio On" if include_audio else "Audio Off"
     og_desc = " · ".join(p for p in (date_label, summary_meta, f"{n_segs} {lift_word.lower()}", "3-Rep Peek", audio_badge) if p)
     page_title = f"{title} — 3-Rep Peek"
@@ -4544,13 +4561,54 @@ def render_peek_reel_html(
     poster_attr = f' poster="{html.escape(poster_rel)}"' if poster_rel else ""
 
     seg_bars = []
+    seg_by_name: dict[str, int] = {}
     for k, seg in enumerate(segments):
         span = max(0.5, float(seg.get("endSec") or 0) - float(seg.get("startSec") or 0))
-        seg_title = html.escape(str(seg.get("exName") or f"Lift {k + 1}"))
+        ex_n = str(seg.get("exName") or f"Lift {k + 1}")
+        key_n = ex_n.strip().lower()
+        if key_n and key_n not in seg_by_name:
+            seg_by_name[key_n] = k
         seg_bars.append(
-            f'<button class="sbar" type="button" data-seg="{k}" style="flex:{span:.2f}" aria-label="{seg_title}">'
+            f'<button class="sbar" type="button" data-seg="{k}" style="flex:{span:.2f}" aria-label="{html.escape(ex_n)}">'
             '<span class="sfill"></span></button>'
         )
+
+    rows_src = list(workout_rows) if workout_rows else []
+    if not rows_src:
+        seen_ex: set[str] = set()
+        for seg in segments:
+            ex_n = str(seg.get("exName") or "Lift").strip()
+            k_n = ex_n.lower()
+            if k_n in seen_ex:
+                continue
+            seen_ex.add(k_n)
+            rows_src.append({
+                "exName": ex_n,
+                "summary": str(seg.get("loadLabel") or ""),
+                "prLabel": str(seg.get("prLabel") or ""),
+            })
+
+    wo_rows_html: list[str] = []
+    for ri, rw in enumerate(rows_src):
+        r_name = str(rw.get("exName") or "Lift").strip() or "Lift"
+        r_sum = str(rw.get("summary") or "").strip()
+        r_pr = str(rw.get("prLabel") or "").strip()
+        seg_idx = seg_by_name.get(r_name.lower(), -1)
+        seg_attr = f' data-seg="{seg_idx}"' if seg_idx >= 0 else ""
+        cls = "wo-row linked" if seg_idx >= 0 else "wo-row unfilmed"
+        if seg_idx == 0:
+            cls += " active"
+        pr_html = f'<span class="wo-pr">★ {html.escape(r_pr)}</span>' if r_pr else ""
+        wo_rows_html.append(
+            f'<div class="{cls}"{seg_attr}>'
+            f'<span class="wo-num">{ri + 1:02d}</span>'
+            f'<span class="wo-name">{html.escape(r_name)}{pr_html}</span>'
+            f'<span class="wo-sum">{html.escape(r_sum)}</span>'
+            '</div>'
+        )
+
+    eff_pr_cnt = int(pr_count) if pr_count > 0 else sum(1 for r in rows_src if r.get("prLabel"))
+    pr_hdr_html = f'<span class="wo-prs">★ {eff_pr_cnt} PR{"s" if eff_pr_cnt != 1 else ""}</span>' if eff_pr_cnt > 0 else ""
 
     first = segments[0] if segments else {}
     segs_json = json.dumps(segments, ensure_ascii=False).replace("</", "<\\/")
@@ -4573,48 +4631,58 @@ def render_peek_reel_html(
         f"{og_url_tag}{og_img_tag}"
         f"<title>{html.escape(page_title)}</title>\n"
         "<style>\n"
-        ":root{--bg:#04070c;--card:#0c131e;--card2:#131d2b;--line:rgba(255,255,255,.11);--fg:#f8fafc;--mut:#94a3b8;--acc:#38bdf8;--gold:#fbbf24;}\n"
+        ":root{--bg:#04070c;--card:#0b121c;--card2:#131d2b;--line:rgba(255,255,255,.09);--fg:#f8fafc;--mut:#94a3b8;--acc:#38bdf8;--gold:#fbbf24;}\n"
         "*{box-sizing:border-box}\n"
         "html,body{height:100dvh;overflow:hidden;margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;-webkit-font-smoothing:antialiased;user-select:none}\n"
-        "body{background:radial-gradient(ellipse 85% 38% at 50% 0%,rgba(30,155,255,.16),transparent 72%),var(--bg)}\n"
-        ".shell{height:100dvh;max-width:520px;margin:0 auto;display:flex;flex-direction:column;padding:max(10px,env(safe-area-inset-top)) 12px max(10px,env(safe-area-inset-bottom));gap:9px}\n"
-        ".hd{flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 2px}\n"
+        "body{background:radial-gradient(ellipse 85% 36% at 50% 0%,rgba(30,155,255,.16),transparent 70%),var(--bg)}\n"
+        ".shell{height:100dvh;max-width:520px;margin:0 auto;display:flex;flex-direction:column;padding:max(8px,env(safe-area-inset-top)) 12px max(8px,env(safe-area-inset-bottom));gap:7px}\n"
+        ".hd{flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 2px}\n"
         ".hd-l{min-width:0}\n"
-        ".eyebrow{font-size:11px;font-weight:900;letter-spacing:.14em;text-transform:uppercase;color:#fff}\n"
+        ".eyebrow{font-size:10.5px;font-weight:900;letter-spacing:.14em;text-transform:uppercase;color:#fff}\n"
         ".eyebrow b{color:var(--acc);font-weight:900}\n"
         ".eyebrow span{color:var(--mut);font-weight:700}\n"
-        "h1{margin:2px 0 0;font-size:clamp(24px,6.8vw,30px);font-weight:900;letter-spacing:-.03em;line-height:1.06;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n"
-        ".sub{margin-top:2px;font-size:12.5px;font-weight:600;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n"
-        ".dl-btn{flex:none;display:inline-flex;align-items:center;gap:5px;padding:7px 13px;border-radius:999px;background:rgba(19,29,43,.9);border:1px solid rgba(56,189,248,.28);color:var(--acc);text-decoration:none;font-size:12.5px;font-weight:700;letter-spacing:.01em}\n"
-        ".stage{position:relative;flex:1 1 auto;min-height:0;border-radius:18px;overflow:hidden;background:#000;border:1px solid rgba(255,255,255,.1);box-shadow:0 16px 40px rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center}\n"
-        "#reel{width:100%;height:100%;object-fit:contain;object-position:50% 14%;display:block;background:#000;cursor:pointer}\n"
-        ".story-bar{position:absolute;top:0;left:0;right:0;z-index:4;display:flex;gap:5px;padding:10px 12px 16px;background:linear-gradient(180deg,rgba(4,7,12,.72),rgba(4,7,12,0))}\n"
+        "h1{margin:1px 0 0;font-size:clamp(22px,6.2vw,28px);font-weight:900;letter-spacing:-.03em;line-height:1.06;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n"
+        ".sub{margin-top:2px;font-size:12px;font-weight:600;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n"
+        ".dl-btn{flex:none;display:inline-flex;align-items:center;gap:4px;padding:6px 12px;border-radius:999px;background:rgba(19,29,43,.92);border:1px solid rgba(56,189,248,.28);color:var(--acc);text-decoration:none;font-size:12px;font-weight:700}\n"
+        ".stage{position:relative;flex:1 1 auto;min-height:170px;border-radius:16px;overflow:hidden;background:#000;border:1px solid var(--line);box-shadow:0 12px 32px rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center}\n"
+        "#reel{width:100%;height:100%;object-fit:contain;object-position:center center;display:block;background:#000;cursor:pointer}\n"
+        ".story-bar{position:absolute;top:0;left:0;right:0;z-index:4;display:flex;gap:5px;padding:9px 11px 16px;background:linear-gradient(180deg,rgba(4,7,12,.78),rgba(4,7,12,0))}\n"
         ".sbar{appearance:none;border:0;padding:4px 0;background:transparent;cursor:pointer;-webkit-tap-highlight-color:transparent;display:flex;align-items:center;position:relative;height:14px}\n"
         ".sbar .sfill{position:relative;display:block;width:100%;height:3.5px;border-radius:999px;background:rgba(255,255,255,.26);overflow:hidden}\n"
         ".sbar .sfill::after{content:'';position:absolute;inset:0;width:var(--p,0%);background:var(--acc);border-radius:999px;box-shadow:0 0 8px rgba(56,189,248,.55);transition:none}\n"
-        ".ov-scrim{position:absolute;inset:auto 0 0 0;height:48%;pointer-events:none;z-index:2;background:linear-gradient(0deg,rgba(4,7,12,.92) 0%,rgba(4,7,12,.62) 45%,rgba(4,7,12,0) 100%)}\n"
-        ".ov{position:absolute;left:14px;right:14px;bottom:16px;z-index:3;pointer-events:none;padding:2px 0 2px 12px;border-left:3px solid var(--acc);opacity:0;transform:translateY(8px);transition:opacity .26s ease,transform .26s cubic-bezier(.2,.8,.2,1)}\n"
+        ".ov{position:absolute;top:24px;left:10px;right:10px;z-index:3;pointer-events:none;display:flex;align-items:center;justify-content:flex-start;opacity:0;transform:translateY(-4px);transition:opacity .24s ease,transform .24s cubic-bezier(.2,.8,.2,1)}\n"
         ".ov.show{opacity:1;transform:translateY(0)}\n"
-        ".ov-kicker{display:flex;align-items:center;gap:7px;font-size:11.5px;font-weight:800;letter-spacing:.11em;color:var(--acc);text-transform:uppercase;text-shadow:0 1px 8px rgba(0,0,0,.85)}\n"
-        ".ov-kicker span{color:rgba(226,232,240,.82);font-weight:700}\n"
-        ".ov-name{font-size:clamp(21px,5.8vw,26px);font-weight:900;letter-spacing:-.025em;line-height:1.1;margin-top:3px;color:#fff;text-shadow:0 2px 14px rgba(0,0,0,.85);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n"
-        ".ov-stats{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;margin-top:5px;text-shadow:0 2px 10px rgba(0,0,0,.85)}\n"
-        ".ov-load{font-size:clamp(17px,4.8vw,21px);font-weight:900;letter-spacing:-.02em;color:var(--acc);white-space:nowrap}\n"
-        ".ov-peek{font-size:13px;font-weight:700;color:rgba(241,245,249,.86);white-space:nowrap}\n"
-        ".ov-pr{font-size:11px;font-weight:800;letter-spacing:.04em;padding:2px 8px;border-radius:999px;color:var(--gold);border:1px solid rgba(251,191,36,.48);background:rgba(251,191,36,.15);align-self:center;white-space:nowrap}\n"
-        ".pause-ind{position:absolute;z-index:4;width:58px;height:58px;border-radius:999px;background:rgba(4,7,12,.72);border:1px solid rgba(255,255,255,.22);display:grid;place-items:center;font-size:21px;color:#fff;pointer-events:none;opacity:0;transform:scale(.88);transition:opacity .18s ease,transform .18s ease}\n"
+        ".ov-pill{display:inline-flex;align-items:center;gap:7px;max-width:100%;padding:5px 11px;border-radius:999px;background:rgba(6,10,17,.74);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid rgba(56,189,248,.28);box-shadow:0 4px 14px rgba(0,0,0,.4)}\n"
+        ".ov-idx{font-size:11px;font-weight:900;letter-spacing:.06em;color:var(--acc);flex:none}\n"
+        ".ov-name{font-size:13px;font-weight:800;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n"
+        ".ov-peek{font-size:11.5px;font-weight:700;color:var(--mut);flex:none;white-space:nowrap}\n"
+        ".pause-ind{position:absolute;z-index:4;width:54px;height:54px;border-radius:999px;background:rgba(4,7,12,.72);border:1px solid rgba(255,255,255,.22);display:grid;place-items:center;font-size:20px;color:#fff;pointer-events:none;opacity:0;transform:scale(.88);transition:opacity .18s ease,transform .18s ease}\n"
         ".pause-ind.show{opacity:1;transform:scale(1)}\n"
+        ".wo-card{flex:none;background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}\n"
+        ".wo-head{display:flex;align-items:center;justify-content:space-between;padding:7px 11px 5px;border-bottom:1px solid rgba(255,255,255,.06);font-size:10.5px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:var(--mut)}\n"
+        ".wo-prs{color:var(--gold);letter-spacing:.04em}\n"
+        ".wo-list{max-height:28dvh;overflow-y:auto}\n"
+        ".wo-row{display:flex;align-items:center;gap:8px;padding:7px 11px;border-top:1px solid rgba(255,255,255,.05);border-left:3px solid transparent;transition:background .2s ease,border-color .2s ease}\n"
+        ".wo-row:first-child{border-top:0}\n"
+        ".wo-row.linked{cursor:pointer;-webkit-tap-highlight-color:transparent}\n"
+        ".wo-row.unfilmed{opacity:.55}\n"
+        ".wo-row.active{background:rgba(56,189,248,.11);border-left-color:var(--acc)}\n"
+        ".wo-num{font-size:11px;font-weight:800;color:var(--mut);width:18px;flex:none;font-variant-numeric:tabular-nums}\n"
+        ".wo-row.active .wo-num{color:var(--acc)}\n"
+        ".wo-name{flex:1;min-width:0;font-size:13.5px;font-weight:800;color:var(--fg);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n"
+        ".wo-pr{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:800;color:var(--gold);background:rgba(251,191,36,.14);border:1px solid rgba(251,191,36,.35);vertical-align:1px}\n"
+        ".wo-sum{flex:none;font-size:13px;font-weight:800;color:var(--acc);letter-spacing:-.01em;white-space:nowrap;font-variant-numeric:tabular-nums}\n"
         ".bar{flex:none;display:flex;align-items:center;justify-content:space-between;gap:6px;padding:0 2px}\n"
         ".bar-l{display:flex;align-items:center;gap:8px}\n"
-        ".ctl{appearance:none;border:1px solid var(--line);background:var(--card2);color:var(--fg);border-radius:999px;padding:7px 12px;font-size:12.5px;font-weight:700;cursor:pointer;-webkit-tap-highlight-color:transparent}\n"
-        ".ctl#playBtn{width:34px;height:34px;padding:0;display:grid;place-items:center;font-size:12px}\n"
+        ".ctl{appearance:none;border:1px solid var(--line);background:var(--card2);color:var(--fg);border-radius:999px;padding:6px 11px;font-size:12px;font-weight:700;cursor:pointer;-webkit-tap-highlight-color:transparent}\n"
+        ".ctl#playBtn{width:32px;height:32px;padding:0;display:grid;place-items:center;font-size:11px}\n"
         ".ctl.on{border-color:rgba(56,189,248,.48);color:var(--acc);background:rgba(56,189,248,.16)}\n"
-        ".time{font-size:12.5px;font-weight:600;color:var(--mut);font-variant-numeric:tabular-nums;white-space:nowrap}\n"
-        ".spds{display:inline-flex;align-items:center;gap:2px;background:var(--card2);border:1px solid var(--line);border-radius:999px;padding:3px}\n"
-        ".spd{appearance:none;border:0;background:transparent;border-radius:999px;padding:4px 9px;font-size:12px;font-weight:700;color:var(--mut);cursor:pointer;-webkit-tap-highlight-color:transparent}\n"
+        ".time{font-size:12px;font-weight:600;color:var(--mut);font-variant-numeric:tabular-nums;white-space:nowrap}\n"
+        ".spds{display:inline-flex;align-items:center;gap:2px;background:var(--card2);border:1px solid var(--line);border-radius:999px;padding:2px}\n"
+        ".spd{appearance:none;border:0;background:transparent;border-radius:999px;padding:4px 8px;font-size:11.5px;font-weight:700;color:var(--mut);cursor:pointer;-webkit-tap-highlight-color:transparent}\n"
         ".spd.on{background:rgba(56,189,248,.2);color:var(--acc)}\n"
         ".loop-pill{font-size:11.5px;color:var(--mut);font-weight:700;white-space:nowrap}\n"
-        "@media (max-height:680px){.shell{padding:6px 10px 8px;gap:6px}h1{font-size:22px}.ov{bottom:12px;left:12px;right:12px}.ov-name{font-size:20px}.ov-load{font-size:17px}}\n"
+        "@media (max-height:680px){.shell{padding:6px 10px;gap:5px}h1{font-size:21px}.wo-row{padding:5.5px 10px}.wo-name{font-size:12.5px}.wo-sum{font-size:12px}.wo-list{max-height:26dvh}}\n"
         "</style>\n</head>\n<body>\n<main class=\"shell\">\n"
         '<header class="hd">'
         '<div class="hd-l">'
@@ -4627,14 +4695,19 @@ def render_peek_reel_html(
         '<section class="stage">\n'
         f'<div class="story-bar" id="storyBar">{"".join(seg_bars)}</div>\n'
         f'<video id="reel" autoplay muted loop playsinline preload="auto"{poster_attr} src="{html.escape(reel_rel)}"></video>\n'
-        '<div class="ov-scrim"></div>\n'
         '<div class="ov show" id="ovCard">\n'
-        f'  <div class="ov-kicker" id="ovIdx">01 / {n_segs:02d}</div>\n'
-        f'  <div class="ov-name" id="ovName">{html.escape(str(first.get("exName") or "Lift"))}</div>\n'
-        '  <div class="ov-stats" id="ovTags"></div>\n'
+        '  <div class="ov-pill">\n'
+        f'    <span class="ov-idx" id="ovIdx">01 / {n_segs:02d}</span>\n'
+        f'    <span class="ov-name" id="ovName">{html.escape(str(first.get("exName") or "Lift"))}</span>\n'
+        '    <span class="ov-peek" id="ovPeek"></span>\n'
+        '  </div>\n'
         "</div>\n"
         '<div class="pause-ind" id="pauseInd">▶</div>\n'
         "</section>\n"
+        '<section class="wo-card" aria-label="Workout breakdown">\n'
+        f'  <div class="wo-head"><span>Workout</span>{pr_hdr_html}</div>\n'
+        f'  <div class="wo-list" id="woList">{"".join(wo_rows_html)}</div>\n'
+        '</section>\n'
         '<footer class="bar">\n'
         f'  <div class="bar-l"><button class="ctl" id="playBtn" type="button" aria-label="Play or pause">❚❚</button><span class="time" id="timeTxt">0:00 / {dur_fmt}</span></div>\n'
         '  <div class="spds" role="group" aria-label="Playback speed">'
@@ -4652,35 +4725,33 @@ def render_peek_reel_html(
         "  const ov = document.getElementById('ovCard');\n"
         "  const ovIdx = document.getElementById('ovIdx');\n"
         "  const ovName = document.getElementById('ovName');\n"
-        "  const ovTags = document.getElementById('ovTags');\n"
+        "  const ovPeek = document.getElementById('ovPeek');\n"
         "  const bars = [...document.querySelectorAll('.sbar')];\n"
         "  const fills = bars.map((b) => b.querySelector('.sfill'));\n"
+        "  const woRows = [...document.querySelectorAll('.wo-row')];\n"
         "  const playBtn = document.getElementById('playBtn');\n"
         "  const pauseInd = document.getElementById('pauseInd');\n"
         "  const timeTxt = document.getElementById('timeTxt');\n"
         "  const muteBtn = document.getElementById('muteBtn');\n"
         "  let rate = 1;\n"
         "  let lastSeg = -1;\n"
+        "  let lastSecStr = '';\n"
         "  let indTimer = null;\n"
-        "  const esc = (s) => String(s || '').replace(/[&<>\"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[c]));\n"
         "  const fmtT = (sec) => { const s = Math.max(0, Math.floor(sec || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };\n"
-        "  const cleanSet = (sub) => String(sub || '').replace(/\\s*·\\s*Top Set/i, ' · Top Set').trim();\n"
         "  const cleanPeek = (pk) => String(pk || '').replace(/\\s+of\\s+\\d+$/i, '').trim();\n"
         "  const paintSeg = (idx) => {\n"
         "    if (idx === lastSeg || !SEGS[idx]) return;\n"
         "    lastSeg = idx;\n"
         "    const s = SEGS[idx];\n"
-        "    const numTxt = String(idx + 1).padStart(2, '0') + ' / ' + String(SEGS.length).padStart(2, '0');\n"
-        "    const setStr = cleanSet(s.subLabel);\n"
-        "    ovIdx.innerHTML = esc(numTxt) + (setStr ? ' <span>· ' + esc(setStr) + '</span>' : '');\n"
+        "    ovIdx.textContent = String(idx + 1).padStart(2, '0') + ' / ' + String(SEGS.length).padStart(2, '0');\n"
         "    ovName.textContent = s.exName || 'Lift';\n"
-        "    const parts = [];\n"
-        "    if (s.loadLabel) parts.push('<span class=\"ov-load\">' + esc(s.loadLabel) + '</span>');\n"
         "    const pk = cleanPeek(s.peekLabel);\n"
-        "    if (pk) parts.push('<span class=\"ov-peek\">· ' + esc(pk) + '</span>');\n"
-        "    if (s.rpe) parts.push('<span class=\"ov-peek\">· RPE ' + esc(s.rpe) + '</span>');\n"
-        "    if (s.prLabel) parts.push('<span class=\"ov-pr\">★ ' + esc(s.prLabel) + '</span>');\n"
-        "    ovTags.innerHTML = parts.join('');\n"
+        "    ovPeek.textContent = pk ? '· ' + pk : '';\n"
+        "    woRows.forEach((row) => {\n"
+        "      const hit = Number(row.dataset.seg) === idx;\n"
+        "      row.classList.toggle('active', hit);\n"
+        "      if (hit) row.scrollIntoView({ block: 'nearest' });\n"
+        "    });\n"
         "  };\n"
         "  const flashInd = (sym) => {\n"
         "    pauseInd.textContent = sym;\n"
@@ -4692,7 +4763,8 @@ def render_peek_reel_html(
         "  const tick = () => {\n"
         "    const dur = (Number.isFinite(v.duration) && v.duration > 0.2) ? v.duration : TOT;\n"
         "    const t = v.currentTime || 0;\n"
-        "    timeTxt.textContent = fmtT(t) + ' / ' + fmtT(dur);\n"
+        "    const nextStr = fmtT(t) + ' / ' + fmtT(dur);\n"
+        "    if (nextStr !== lastSecStr) { lastSecStr = nextStr; timeTxt.textContent = nextStr; }\n"
         "    let idx = SEGS.length - 1;\n"
         "    for (let i = 0; i < SEGS.length; i++) {\n"
         "      if (t < SEGS[i].endSec || i === SEGS.length - 1) { idx = i; break; }\n"
@@ -4719,13 +4791,15 @@ def render_peek_reel_html(
         "      applyRate();\n"
         "    });\n"
         "  });\n"
-        "  bars.forEach((b, k) => {\n"
-        "    b.addEventListener('click', () => {\n"
-        "      const s = SEGS[k];\n"
-        "      if (!s) return;\n"
-        "      v.currentTime = s.startSec + (k === 0 ? 0.15 : 0.24);\n"
-        "      if (v.paused) void v.play().catch(() => {});\n"
-        "    });\n"
+        "  const jumpToSeg = (k) => {\n"
+        "    const s = SEGS[k];\n"
+        "    if (!s) return;\n"
+        "    v.currentTime = s.startSec + (k === 0 ? 0.15 : 0.24);\n"
+        "    if (v.paused) void v.play().catch(() => {});\n"
+        "  };\n"
+        "  bars.forEach((b, k) => b.addEventListener('click', () => jumpToSeg(k)));\n"
+        "  woRows.forEach((r) => {\n"
+        "    if (r.dataset.seg != null) r.addEventListener('click', () => jumpToSeg(Number(r.dataset.seg)));\n"
         "  });\n"
         "  const togglePlay = () => {\n"
         "    if (v.paused) { void v.play().catch(() => {}); flashInd('▶'); }\n"
@@ -13446,7 +13520,7 @@ class ArmoryCamService:
 
         enc = None
         for force_cpu in (False, True):
-            enc_args, used_nvenc = build_h264_video_enc_args(self.ffmpeg, quality="share", force_cpu=force_cpu)
+            enc_args, used_nvenc = build_h264_video_enc_args(self.ffmpeg, quality="peek", force_cpu=force_cpu)
             cmd = [*in_args, "-filter_complex", filter_complex, "-map", "[vout]"]
             if use_audio:
                 cmd += ["-map", "[aout]", "-c:a", "aac", "-b:a", "128k", "-ac", "1"]
@@ -13537,6 +13611,21 @@ class ArmoryCamService:
         share_mode = "peek" if str(body.get("shareMode") or "").strip().lower() == "peek" else "highlights"
         overwrite = bool(body.get("overwrite", False))
         force_unique = bool(body.get("uniqueSlug", False))
+        raw_wo_rows = body.get("workoutRows")
+        workout_rows: list[dict[str, Any]] = []
+        if isinstance(raw_wo_rows, list):
+            for rw in raw_wo_rows:
+                if not isinstance(rw, dict):
+                    continue
+                rn = str(rw.get("exName") or "").strip()
+                rs = str(rw.get("summary") or "").strip()
+                rp = str(rw.get("prLabel") or "").strip()
+                if rn:
+                    workout_rows.append({"exName": rn, "summary": rs, **({"prLabel": rp} if rp else {})})
+        try:
+            pr_count = max(0, int(body.get("prCount") or 0))
+        except (TypeError, ValueError):
+            pr_count = 0
         retention_days = max(1, min(30, int(body.get("retentionDays") or SHARE_RETENTION_DAYS)))
         publish = bool(body.get("publish", self._share_publish_enabled))
         base_slug = self._sanitize_share_slug(str(body.get("slug") or title), session_id)
@@ -13609,8 +13698,8 @@ class ArmoryCamService:
         is_peek = (share_mode == "peek")
         if is_peek:
             vf_portrait = (
-                f"fps=24,scale={SHARE_PORTRAIT_W}:{SHARE_PORTRAIT_H}:force_original_aspect_ratio=increase:flags=lanczos,"
-                f"crop={SHARE_PORTRAIT_W}:{SHARE_PORTRAIT_H}:(iw-{SHARE_PORTRAIT_W})/2:(ih-{SHARE_PORTRAIT_H})/2,setsar=1"
+                f"fps=24,scale={SHARE_PEEK_W}:{SHARE_PEEK_H}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop={SHARE_PEEK_W}:{SHARE_PEEK_H}:(iw-{SHARE_PEEK_W})/2:(ih-{SHARE_PEEK_H})/2,setsar=1"
             )
         else:
             vf_portrait = (
@@ -13654,7 +13743,7 @@ class ArmoryCamService:
 
             src_st = src.stat()
             ckey = hashlib.sha1(
-                f"{src.resolve()}|{src_st.st_mtime_ns}|{src_st.st_size}|{int(include_audio)}|{trim_start:.2f}|{trim_end:.2f}|{'peek24fill_' if is_peek else ''}v3_900x1124_cq19".encode("utf-8")
+                f"{src.resolve()}|{src_st.st_mtime_ns}|{src_st.st_size}|{int(include_audio)}|{trim_start:.2f}|{trim_end:.2f}|{'peek720_' if is_peek else ''}v3_900x1124_cq19".encode("utf-8")
             ).hexdigest()[:16]
             cache_mp4 = cache_dir / f"{ckey}.mp4"
             cache_jpg = cache_dir / f"{ckey}.jpg"
@@ -13690,7 +13779,9 @@ class ArmoryCamService:
                     enc = None
                     cuda_ok = self._probe_ffmpeg_cuda_hwaccel()
                     for force_cpu in (False, True):
-                        enc_args, used_nvenc = build_h264_video_enc_args(self.ffmpeg, quality="share", force_cpu=force_cpu)
+                        enc_args, used_nvenc = build_h264_video_enc_args(
+                            self.ffmpeg, quality=("peek" if is_peek else "share"), force_cpu=force_cpu
+                        )
                         use_hw = (not force_cpu) and used_nvenc and cuda_ok
                         hw_args = ["-hwaccel", "cuda"] if use_hw else []
                         enc_in = [self.ffmpeg, "-y", "-hide_banner", "-loglevel", "error", *hw_args]
@@ -13877,6 +13968,8 @@ class ArmoryCamService:
                         total_dur_sec=actual_dur,
                         total_mb=total_mb,
                         segments=segments,
+                        workout_rows=workout_rows,
+                        pr_count=pr_count,
                         public_url=public_url,
                         expires_at_ms=expires_at_ms,
                     )
@@ -13893,6 +13986,8 @@ class ArmoryCamService:
                         "reelRel": reel_rel,
                         "posterRel": poster_rel,
                         "segments": segments,
+                        "workoutRows": workout_rows,
+                        "prCount": pr_count,
                         "clipCount": len(segments),
                         "skippedCount": skipped,
                         "totalBytes": total_bytes,
