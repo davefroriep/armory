@@ -4787,6 +4787,44 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertEqual(by_k["k-reps"]["suggested"]["startIdx"], 3)
             self.assertEqual(by_k["k-reps"]["suggested"]["endIdx"], 5)
             self.assertEqual(by_k["k-reps"]["suggested"]["cadenceScore"], 100)
+
+            # 3) repCount=1 produces singular "Rep X of 10" and peekRepCount=1 renders 1-REP PEEK eyebrow
+            with mock.patch.object(ac.bt, "extract_equipment_track", return_value={"extrema": fake_ext, "times": fake_times}):
+                r_sug1 = client.post("/api/clips/suggest_rep_windows", json={
+                    "repCount": 1,
+                    "items": [{
+                        "key": "k-r1",
+                        "exName": "Low Bar Squat",
+                        "exType": "barbell",
+                        "loggedReps": 10,
+                        "camera": "Rack Cam",
+                        "lanUrl": f"/clips/2026-12-10/{clip_rep}",
+                    }],
+                })
+            self.assertEqual(r_sug1.status_code, 200, r_sug1.data)
+            ds1 = r_sug1.get_json()["items"][0]
+            self.assertEqual(ds1["suggested"]["label"], "Rep 5 of 10")
+
+            r_pk1 = client.post("/api/shares/create", json={
+                "sessionId": "s-uniq1",
+                "slug": "lower-1-peek-one",
+                "title": "Lower 1",
+                "shareMode": "peek",
+                "peekRepCount": 1,
+                "includeAudio": False,
+                "items": [{
+                    "exName": "Low Bar Squat",
+                    "subLabel": "Set 3 / 3",
+                    "loadLabel": "275 lb × 10",
+                    "peekLabel": "Rep 5 of 10",
+                    "lanUrl": f"/clips/2026-12-10/{clip_rep}",
+                    "trimStartSec": 8.0,
+                    "trimEndSec": 11.0,
+                }],
+            })
+            self.assertEqual(r_pk1.status_code, 200, r_pk1.data)
+            html_pk1 = (svc.shares_root / "lower-1-peek-one" / "index.html").read_text(encoding="utf-8")
+            self.assertIn("ARMORY <b>FIT</b> <span>· 1-REP PEEK</span>", html_pk1)
         finally:
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)

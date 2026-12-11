@@ -154,7 +154,18 @@ export function sessionHasShareableClips(s: LiftSession): boolean {
   return selectHighlightClips(s, 'all').length > 0;
 }
 
-/** Build and share an Option-B web highlights or 3-rep peek page grouped by exercise, with opt-in room audio. */
+const PEEK_REPS_STORAGE_KEY = 'armory.peek.reps.v1';
+
+function loadSavedPeekRepCount(): 1 | 2 | 3 {
+  try {
+    const raw = Number(localStorage.getItem(PEEK_REPS_STORAGE_KEY) || 3);
+    return raw === 1 ? 1 : raw === 2 ? 2 : 3;
+  } catch {
+    return 3;
+  }
+}
+
+/** Build and share an Option-B web highlights or rep-peek page grouped by exercise, with opt-in room audio. */
 export async function openShareHighlightsSheet(
   s: LiftSession,
   opts?: { mode?: 'highlights' | 'peek' },
@@ -163,6 +174,8 @@ export async function openShareHighlightsSheet(
   const unit = liftSettings().unit;
   let preset: ShareHighlightPreset = 'top';
   let step: 'pick' | 'review' = 'pick';
+  let peekRepCount: 1 | 2 | 3 = loadSavedPeekRepCount();
+  let globalPeekPreset: 'first' | 'middle' | 'last' | 'full' | null = 'middle';
   let analyzingPeeks = false;
   let includeAudio = false;
   const items = selectHighlightClips(s, 'top', { unit });
@@ -181,21 +194,27 @@ export async function openShareHighlightsSheet(
     `<button class="chipbtn" type="button" data-preset="work">Work (${workCount})</button>`,
     allCount !== workCount ? `<button class="chipbtn" type="button" data-preset="all">All (${allCount})</button>` : '',
   ].join('');
+  const repCountHtml = [1, 2, 3]
+    .map((n) => `<button class="chipbtn${peekRepCount === n ? ' on' : ''}" type="button" data-peek-cnt="${n}">${n} ${n === 1 ? 'Rep' : 'Reps'}</button>`)
+    .join('');
   const reviewPresetHtml = [
-    '<button class="chipbtn" type="button" data-gpeek="first">First 3</button>',
-    '<button class="chipbtn on" type="button" data-gpeek="middle">Mid 3</button>',
-    '<button class="chipbtn" type="button" data-gpeek="last">Last 3</button>',
+    `<button class="chipbtn" type="button" data-gpeek="first">First ${peekRepCount}</button>`,
+    `<button class="chipbtn on" type="button" data-gpeek="middle">Mid ${peekRepCount}</button>`,
+    `<button class="chipbtn" type="button" data-gpeek="last">Last ${peekRepCount}</button>`,
     '<button class="chipbtn" type="button" data-gpeek="full">Full</button>',
   ].join('');
 
   const sh = openSheet(
     `<div class="shl-head">
        <button class="shl-back" type="button" data-back hidden aria-label="Back to clips">←</button>
-       <h3 class="sh-title" data-stitle>${mode === 'peek' ? '3-rep peek' : 'Share video highlights'}</h3>
+       <h3 class="sh-title" data-stitle>${mode === 'peek' ? 'Rep peek' : 'Share video highlights'}</h3>
        <button class="shl-pv-close" type="button" data-ok aria-label="Close">✕</button>
      </div>
      <div class="shl-presets" data-presets-pick>${presetHtml}</div>
-     <div class="shl-presets" data-presets-review hidden>${reviewPresetHtml}</div>
+     <div class="shl-peek-controls" data-presets-review hidden>
+       <div class="shl-peek-reps"><span class="shl-peek-reps-lbl">Reps</span>${repCountHtml}</div>
+       <div class="shl-presets">${reviewPresetHtml}</div>
+     </div>
      <div class="shl-preview" data-preview hidden>
        <div class="shl-pv-head">
          <div class="shl-pv-title">
@@ -231,7 +250,7 @@ export async function openShareHighlightsSheet(
          <span>Include gym room sound</span>
        </label>
        <div class="shl-meta" data-meta></div>
-       <button class="btn primary big" type="button" data-build>${gymCam.online ? (mode === 'peek' ? 'Review 3-rep peeks →' : 'Generate share link') : 'Checking OptiPlex connection…'}</button>
+       <button class="btn primary big" type="button" data-build>${gymCam.online ? (mode === 'peek' ? `Review ${peekRepCount}-rep peeks →` : 'Generate share link') : 'Checking OptiPlex connection…'}</button>
      </div>`,
     { full: true },
   );
@@ -331,7 +350,7 @@ export async function openShareHighlightsSheet(
     if (gymCam.online) {
       const pickedCount = items.filter((x) => selected.has(x.key)).length;
       buildBtn.disabled = pickedCount === 0;
-      buildBtn.textContent = mode === 'peek' && step === 'pick' ? 'Review 3-rep peeks →' : 'Generate share link';
+      buildBtn.textContent = mode === 'peek' && step === 'pick' ? `Review ${peekRepCount}-rep peeks →` : 'Generate share link';
       return;
     }
     buildBtn.disabled = false;
@@ -459,13 +478,22 @@ export async function openShareHighlightsSheet(
   const getNavList = (): ShareHighlightClip[] =>
     step === 'review' ? items.filter((x) => selected.has(x.key)) : items;
 
-  const ensurePeeksForClips = async (targets: ShareHighlightClip[]): Promise<void> => {
+  const clipNeedsPeekFetch = (c: ShareHighlightClip, repCount: number): boolean => {
+    const eff = getEffectiveClip(c);
+    const cached = peekCache.get(eff.mediaKey);
+    if (!cached) return true;
+    const hasReps = Array.isArray(cached.reps) && cached.reps.length > 0;
+    const logged = c.loggedReps ?? 99;
+    return !hasReps && cached.mode === 'full' && logged > repCount;
+  };
+
+  const ensurePeeksForClips = async (targets: ShareHighlightClip[], repCount = peekRepCount): Promise<void> => {
     if (!gymCam.online || !targets.length) return;
     const missing: ShareHighlightClip[] = [];
     const waitPromises: Promise<void>[] = [];
     for (const c of targets) {
       const eff = getEffectiveClip(c);
-      if (peekCache.has(eff.mediaKey)) continue;
+      if (!clipNeedsPeekFetch(c, repCount)) continue;
       const inflight = peekInFlight.get(eff.mediaKey);
       if (inflight) {
         waitPromises.push(inflight);
@@ -490,7 +518,7 @@ export async function openShareHighlightsSheet(
         };
       });
       const batchPromise = gymCam
-        .suggestRepWindows(reqItems, 3, peekAbort.signal)
+        .suggestRepWindows(reqItems, repCount, peekAbort.signal)
         .then((res) => {
           if (!res?.ok || !Array.isArray(res.items)) return;
           for (const item of res.items) {
@@ -519,6 +547,7 @@ export async function openShareHighlightsSheet(
       eff.trimStartSec,
       eff.trimEndSec,
       win,
+      peekRepCount,
     );
     peekStateByKey.set(c.key, created);
     return created;
@@ -802,14 +831,14 @@ export async function openShareHighlightsSheet(
   const renderPeekCardHtml = (r: ShareHighlightClip, pst: PeekEditState): string => {
     const thumbSrc = getThumbForClip(r);
     const durVal = Math.max(0.5, pst.endSec - pst.startSec);
-    const hasRepSlices = pst.mode === 'reps' && pst.reps.length > 3;
+    const hasRepSlices = pst.reps.length > peekRepCount;
     const isRepWindow = hasRepSlices && pst.preset !== 'full';
     const maxStartIdx = Math.max(0, pst.reps.length - Math.max(1, pst.repEndIdx - pst.repStartIdx + 1));
     const pillsHtml = hasRepSlices
       ? [
-          `<button class="chipbtn${pst.preset === 'first' ? ' on' : ''}" type="button" data-pset="${esc(r.key)}:first">First 3</button>`,
-          `<button class="chipbtn${pst.preset === 'middle' ? ' on' : ''}" type="button" data-pset="${esc(r.key)}:middle">Mid 3</button>`,
-          `<button class="chipbtn${pst.preset === 'last' ? ' on' : ''}" type="button" data-pset="${esc(r.key)}:last">Last 3</button>`,
+          `<button class="chipbtn${pst.preset === 'first' ? ' on' : ''}" type="button" data-pset="${esc(r.key)}:first">First ${peekRepCount}</button>`,
+          `<button class="chipbtn${pst.preset === 'middle' ? ' on' : ''}" type="button" data-pset="${esc(r.key)}:middle">Mid ${peekRepCount}</button>`,
+          `<button class="chipbtn${pst.preset === 'last' ? ' on' : ''}" type="button" data-pset="${esc(r.key)}:last">Last ${peekRepCount}</button>`,
           `<button class="chipbtn${pst.preset === 'full' ? ' on' : ''}" type="button" data-pset="${esc(r.key)}:full">Full</button>`,
         ].join('')
       : (pst.mode === 'hold' || pst.mode === 'estimate')
@@ -915,13 +944,32 @@ export async function openShareHighlightsSheet(
     syncPreviewIncludeBtn();
   };
 
+  const syncReviewPresetChrome = (): void => {
+    reviewPresetsEl.querySelectorAll<HTMLButtonElement>('[data-peek-cnt]').forEach((b) => {
+      b.classList.toggle('on', Number(b.dataset.peekCnt) === peekRepCount);
+    });
+    const lblMap: Record<string, string> = {
+      first: `First ${peekRepCount}`,
+      middle: `Mid ${peekRepCount}`,
+      last: `Last ${peekRepCount}`,
+      full: 'Full',
+    };
+    reviewPresetsEl.querySelectorAll<HTMLButtonElement>('[data-gpeek]').forEach((b) => {
+      const k = b.dataset.gpeek || '';
+      if (lblMap[k]) b.textContent = lblMap[k];
+      b.classList.toggle('on', k === globalPeekPreset);
+    });
+    if (step === 'review') sheetTitleEl.textContent = `Approve ${peekRepCount}-rep peeks`;
+  };
+
   const syncStepChrome = (): void => {
     const inReview = step === 'review';
     backBtn.hidden = !inReview;
-    sheetTitleEl.textContent = inReview ? 'Approve 3-rep peeks' : (mode === 'peek' ? '3-rep peek' : 'Share video highlights');
+    sheetTitleEl.textContent = inReview ? `Approve ${peekRepCount}-rep peeks` : (mode === 'peek' ? 'Rep peek' : 'Share video highlights');
     pickPresetsEl.hidden = inReview;
     reviewPresetsEl.hidden = !inReview;
     soundRowEl.hidden = inReview;
+    if (inReview) syncReviewPresetChrome();
   };
 
   const enterReviewStep = async (): Promise<void> => {
@@ -930,13 +978,13 @@ export async function openShareHighlightsSheet(
     if (activePreviewKey) closeClipPreview();
     step = 'review';
     syncStepChrome();
-    const needsFetch = picked.some((c) => !peekCache.has(getEffectiveClip(c).mediaKey));
+    const needsFetch = picked.some((c) => clipNeedsPeekFetch(c, peekRepCount));
     if (needsFetch && gymCam.online) {
       analyzingPeeks = true;
-      listEl.innerHTML = '<div class="shl-peek-loading"><span class="spinner"></span><span>Finding 3-rep windows…</span></div>';
+      listEl.innerHTML = `<div class="shl-peek-loading"><span class="spinner"></span><span>Finding ${peekRepCount}-rep windows…</span></div>`;
       metaEl.textContent = `Analyzing ${picked.length} clip${picked.length === 1 ? '' : 's'}…`;
       syncBuildBtn();
-      await ensurePeeksForClips(picked);
+      await ensurePeeksForClips(picked, peekRepCount);
       analyzingPeeks = false;
     }
     if (!document.body.contains(sh.el) || step !== 'review') return;
@@ -997,13 +1045,63 @@ export async function openShareHighlightsSheet(
     });
   });
 
+  reviewPresetsEl.querySelectorAll<HTMLButtonElement>('[data-peek-cnt]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const nextCnt = Number(btn.dataset.peekCnt) === 1 ? 1 : Number(btn.dataset.peekCnt) === 2 ? 2 : 3;
+      if (nextCnt === peekRepCount) return;
+      peekRepCount = nextCnt;
+      try { localStorage.setItem(PEEK_REPS_STORAGE_KEY, String(nextCnt)); } catch { /* ignore */ }
+      syncReviewPresetChrome();
+      const picked = items.filter((x) => selected.has(x.key));
+      for (const c of picked) {
+        const cur = getPeekState(c);
+        const targetPreset: 'first' | 'middle' | 'last' | 'full' =
+          cur.preset === 'first' || cur.preset === 'last' || cur.preset === 'middle'
+            ? cur.preset
+            : (cur.preset === 'full' && cur.reps.length > nextCnt)
+              ? (globalPeekPreset && globalPeekPreset !== 'full' ? globalPeekPreset : 'middle')
+              : (cur.preset === 'custom' ? 'middle' : cur.preset);
+        const next = applyPeekPreset(cur, targetPreset, peekRepCount);
+        peekStateByKey.set(c.key, next);
+        syncPreviewToPeek(c, next);
+      }
+      paintList();
+      paintMeta();
+      const needsReanalyze = picked.filter((c) => clipNeedsPeekFetch(c, peekRepCount));
+      if (needsReanalyze.length && gymCam.online) {
+        void ensurePeeksForClips(needsReanalyze, peekRepCount).then(() => {
+          if (!document.body.contains(sh.el) || step !== 'review') return;
+          for (const c of needsReanalyze) {
+            const eff = getEffectiveClip(c);
+            const win = peekCache.get(eff.mediaKey);
+            if (!win) continue;
+            const created = createPeekState(
+              c.key,
+              eff.mediaKey,
+              eff.durationSec,
+              eff.trimStartSec,
+              eff.trimEndSec,
+              win,
+              peekRepCount,
+            );
+            peekStateByKey.set(c.key, created);
+            syncPreviewToPeek(c, created);
+          }
+          paintList();
+          paintMeta();
+        });
+      }
+    });
+  });
+
   reviewPresetsEl.querySelectorAll<HTMLButtonElement>('[data-gpeek]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const gPreset = (btn.dataset.gpeek as 'first' | 'middle' | 'last' | 'full') || 'middle';
+      globalPeekPreset = gPreset;
       reviewPresetsEl.querySelectorAll('[data-gpeek]').forEach((b) => b.classList.toggle('on', b === btn));
       const picked = items.filter((x) => selected.has(x.key));
       for (const c of picked) {
-        const next = applyPeekPreset(getPeekState(c), gPreset, 3);
+        const next = applyPeekPreset(getPeekState(c), gPreset, peekRepCount);
         peekStateByKey.set(c.key, next);
         syncPreviewToPeek(c, next);
       }
@@ -1028,8 +1126,9 @@ export async function openShareHighlightsSheet(
       const kind = raw.slice(sep + 1) as 'first' | 'middle' | 'last' | 'full';
       const clip = items.find((x) => x.key === key);
       if (clip) {
-        const next = applyPeekPreset(getPeekState(clip), kind, 3);
+        const next = applyPeekPreset(getPeekState(clip), kind, peekRepCount);
         peekStateByKey.set(clip.key, next);
+        globalPeekPreset = null;
         reviewPresetsEl.querySelectorAll('[data-gpeek]').forEach((b) => b.classList.remove('on'));
         syncPreviewToPeek(clip, next);
         paintList();
@@ -1047,6 +1146,7 @@ export async function openShareHighlightsSheet(
       if (clip) {
         const next = shiftPeekRep(getPeekState(clip), delta);
         peekStateByKey.set(clip.key, next);
+        globalPeekPreset = null;
         reviewPresetsEl.querySelectorAll('[data-gpeek]').forEach((b) => b.classList.remove('on'));
         syncPreviewToPeek(clip, next);
         paintList();
@@ -1128,6 +1228,7 @@ export async function openShareHighlightsSheet(
       summaryMeta: `${shareModel.durationLabel} · ${shareModel.sets} sets · ${shareModel.volumeVal} ${shareModel.unit}`,
       includeAudio,
       shareMode: mode,
+      ...(mode === 'peek' ? { peekRepCount } : {}),
       uniqueSlug: true,
       workoutRows: shareModel.rows.map((r) => ({
         exName: r.name,

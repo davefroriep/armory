@@ -679,8 +679,11 @@ body.dock-open .restbar { bottom: calc(63px + var(--sab)); }
 .lsheet.shl-sheet { overflow: hidden; padding: 18px 16px calc(16px + var(--sab)); gap: 8px; }
 .shl-sheet .shl-head { margin-bottom: 0; }
 .shl-sheet .shl-presets { margin: 0; }
+.shl-sheet .shl-peek-controls { display: flex; flex-direction: column; gap: 6px; margin: 0; }
+.shl-peek-reps { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.shl-peek-reps-lbl { font-size: .74rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--mut); margin-right: 2px; }
 .shl-sheet .shl-preview { margin-bottom: 0; }
-.shl-sheet .shl-head, .shl-sheet .shl-presets, .shl-sheet .shl-preview, .shl-sheet .shl-foot { flex: none; }
+.shl-sheet .shl-head, .shl-sheet .shl-presets, .shl-sheet .shl-peek-controls, .shl-sheet .shl-preview, .shl-sheet .shl-foot { flex: none; }
 .shl-sheet .shl-list { flex: 1 1 auto; min-height: 60px; max-height: none; overflow-y: auto; }
 .shl-sheet .shl-list.has-preview { flex: 1 1 0; min-height: 0; max-height: none; overflow-y: auto; }
 .shl-foot { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; border-top: 1px solid #1f2630; }

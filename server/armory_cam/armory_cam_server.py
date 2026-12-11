@@ -4525,16 +4525,19 @@ def render_peek_reel_html(
     segments: list[dict[str, Any]],
     workout_rows: list[dict[str, Any]] | None = None,
     pr_count: int = 0,
+    peek_rep_count: int = 3,
     public_url: str = "",
     expires_at_ms: int = 0,
 ) -> str:
-    """Render a zero-scroll, fast-streaming 3-rep peek reel + live-synced workout breakdown."""
+    """Render a zero-scroll, fast-streaming rep-peek reel + live-synced workout breakdown."""
     if expires_at_ms > 0:
         exp_dt = datetime.fromtimestamp(expires_at_ms / 1000.0)
         exp_label = f"{exp_dt.strftime('%b')} {exp_dt.day}"
     else:
         exp_label = "7d"
 
+    rep_cnt = max(1, min(6, int(peek_rep_count or 3)))
+    peek_badge = f"{rep_cnt}-Rep Peek"
     n_segs = max(1, len(segments))
     lift_word = "Lift" if n_segs == 1 else "Lifts"
     short_date = re.sub(r",\s*\d{4}$", "", str(date_label or "").strip())
@@ -4543,8 +4546,8 @@ def render_peek_reel_html(
     else:
         sub_parts = [p for p in (short_date, f"{n_segs} {lift_word}", f"{int(round(total_dur_sec))}s") if p]
     audio_badge = "Audio On" if include_audio else "Audio Off"
-    og_desc = " · ".join(p for p in (date_label, summary_meta, f"{n_segs} {lift_word.lower()}", "3-Rep Peek", audio_badge) if p)
-    page_title = f"{title} — 3-Rep Peek"
+    og_desc = " · ".join(p for p in (date_label, summary_meta, f"{n_segs} {lift_word.lower()}", peek_badge, audio_badge) if p)
+    page_title = f"{title} — {peek_badge}"
 
     og_img_tag = ""
     if poster_rel and public_url:
@@ -4689,7 +4692,7 @@ def render_peek_reel_html(
         "</style>\n</head>\n<body>\n<main class=\"shell\">\n"
         '<header class="hd">'
         '<div class="hd-l">'
-        '<div class="eyebrow">ARMORY <b>FIT</b> <span>· 3-REP PEEK</span></div>'
+        f'<div class="eyebrow">ARMORY <b>FIT</b> <span>· {rep_cnt}-REP PEEK</span></div>'
         f'<h1>{html.escape(title)}</h1>'
         f'<div class="sub">{html.escape(" · ".join(sub_parts))}</div>'
         "</div>"
@@ -12896,7 +12899,7 @@ class ArmoryCamService:
             "durSec": round(e - s, 2),
             "avgRepSec": avg_rep,
             "cadenceScore": cadence_score,
-            "label": f"Reps {i0 + 1}\u2013{i1 + 1} of {n}",
+            "label": f"Rep {i0 + 1} of {n}" if i0 == i1 else f"Reps {i0 + 1}\u2013{i1 + 1} of {n}",
         }
 
     def _analyze_clip_rep_windows(self, item: dict[str, Any], rep_count: int) -> dict[str, Any]:
@@ -13664,6 +13667,10 @@ class ArmoryCamService:
         summary_meta = str(body.get("summaryMeta") or "").strip()
         include_audio = bool(body.get("includeAudio", False))
         share_mode = "peek" if str(body.get("shareMode") or "").strip().lower() == "peek" else "highlights"
+        try:
+            peek_rep_count = max(1, min(6, int(body.get("peekRepCount") or 3)))
+        except (TypeError, ValueError):
+            peek_rep_count = 3
         overwrite = bool(body.get("overwrite", False))
         force_unique = bool(body.get("uniqueSlug", False))
         raw_wo_rows = body.get("workoutRows")
@@ -14025,6 +14032,7 @@ class ArmoryCamService:
                         segments=segments,
                         workout_rows=workout_rows,
                         pr_count=pr_count,
+                        peek_rep_count=peek_rep_count,
                         public_url=public_url,
                         expires_at_ms=expires_at_ms,
                     )
@@ -14038,6 +14046,7 @@ class ArmoryCamService:
                         "summaryMeta": summary_meta,
                         "includeAudio": include_audio,
                         "shareMode": "peek",
+                        "peekRepCount": peek_rep_count,
                         "reelRel": reel_rel,
                         "posterRel": poster_rel,
                         "segments": segments,

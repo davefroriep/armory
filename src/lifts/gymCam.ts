@@ -158,6 +158,7 @@ export interface CreateSharePageRequest {
   summaryMeta?: string;
   includeAudio: boolean;
   shareMode?: 'highlights' | 'peek';
+  peekRepCount?: number;
   uniqueSlug?: boolean;
   workoutRows?: ShareWorkoutRow[];
   prCount?: number;

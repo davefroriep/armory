@@ -459,6 +459,42 @@ describe('Unique share slugs & 3-rep peek helpers', () => {
     expect(st.startSec).toBe(0);
     expect(st.endSec).toBe(30);
     expect(st.peekLabel).toBe('');
+
+    // Re-slice to 1 Rep, shift singular rep, re-slice to 2 Reps, and handle 3-rep short set toggling 3 -> 1 -> 3
+    let s1 = applyPeekPreset(st, 'middle', 1);
+    expect(s1.mode).toBe('reps');
+    expect(s1.repStartIdx).toBe(4);
+    expect(s1.repEndIdx).toBe(4);
+    expect(s1.peekLabel).toBe('Rep 5 of 10');
+    expect(formatPeekStatus(s1)).toBe('Rep 5 of 10 · 2.5s/rep');
+
+    s1 = shiftPeekRep(s1, 1);
+    expect(s1.repStartIdx).toBe(5);
+    expect(s1.repEndIdx).toBe(5);
+    expect(s1.peekLabel).toBe('Rep 6 of 10');
+
+    const s2 = applyPeekPreset(s1, 'middle', 2);
+    expect(s2.repStartIdx).toBe(4);
+    expect(s2.repEndIdx).toBe(5);
+    expect(s2.peekLabel).toBe('Reps 5–6 of 10');
+
+    const reps3 = reps.slice(0, 3);
+    let shortSet = createPeekState('k3', 'v3', 12, 0, 12, {
+      ok: true,
+      clipDurSec: 12,
+      baseStartSec: 0,
+      baseEndSec: 12,
+      mode: 'full',
+      totalReps: 3,
+      reps: reps3,
+    }, 3);
+    expect(shortSet.preset).toBe('full');
+    shortSet = applyPeekPreset(shortSet, 'middle', 1);
+    expect(shortSet.mode).toBe('reps');
+    expect(shortSet.peekLabel).toBe('Rep 2 of 3');
+    shortSet = applyPeekPreset(shortSet, 'middle', 3);
+    expect(shortSet.mode).toBe('full');
+    expect(shortSet.preset).toBe('full');
   });
 
   it('includes exId, exType, and loggedReps on selectHighlightClips', () => {

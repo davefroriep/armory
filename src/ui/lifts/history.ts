@@ -191,7 +191,7 @@ export function workoutScreen(root: HTMLElement, args: string[]): () => void {
         if (sessionHasShareableClips(s)) {
           const pick = await actionSheet('Share workout', [
             { key: 'highlights', label: 'Video highlights page', sub: 'Full clips · Top sets or selected clips' },
-            { key: 'peek', label: '3-rep peek', sub: '3-rep sample per exercise · Fast load' },
+            { key: 'peek', label: 'Rep peek', sub: '1–3 rep sample per exercise · Fast load' },
             { key: 'card', label: 'Lift card image', sub: 'PNG summary card' },
           ]);
           if (pick === 'highlights') return void (await openShareHighlightsSheet(s, { mode: 'highlights' }));
