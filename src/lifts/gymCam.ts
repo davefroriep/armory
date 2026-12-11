@@ -284,6 +284,15 @@ export interface GymCamTimeline {
   savedClips?: GymCamSavedClip[];
 }
 
+export type GymCamTimelineResult =
+  | { ok: true; timeline: GymCamTimeline }
+  | { ok: false; reason: 'offline' | 'timeout' | 'http' | 'network'; error: string };
+
+export interface GymCamClipSaveResult {
+  meta: VideoMeta | null;
+  error?: string;
+}
+
 export interface GymCamTapeFrame {
   tsMs: number;
   url: string;
@@ -333,6 +342,7 @@ interface ClipApiResponse {
   driveUrl?: string;
   skipped?: boolean;
   reason?: string;
+  error?: string;
   autoClip?: boolean;
   methodUsed?: string;
   auditSuggested?: boolean;
@@ -623,7 +633,11 @@ class GymCamController {
     }
   }
 
-  private async postJson<T>(path: string, body: unknown, timeoutMs = 6000): Promise<T | null> {
+  private async postJsonResult<T>(
+    path: string,
+    body: unknown,
+    timeoutMs = 6000,
+  ): Promise<{ ok: true; data: T } | { ok: false; status?: number; timedOut?: boolean; error: string }> {
     if (isNative()) {
       const res = await nativeHttpJson({
         url: `${this.baseUrl()}${path}`,
@@ -631,14 +645,32 @@ class GymCamController {
         bodyJson: JSON.stringify(body),
         timeoutMs,
       });
-      if (!res?.ok || !res.body) return null;
-      try {
-        return JSON.parse(res.body) as T;
-      } catch {
-        return null;
+      if (!res) return { ok: false, error: 'OptiPlex not reachable' };
+      let parsed: (T & { error?: string }) | null = null;
+      if (res.body) {
+        try {
+          parsed = JSON.parse(res.body) as T & { error?: string };
+        } catch {
+          parsed = null;
+        }
       }
+      if (!res.ok || !parsed) {
+        const timedOut = res.status === 504 || /timed out|timeout/i.test(res.error || '');
+        return {
+          ok: false,
+          status: res.status || undefined,
+          timedOut,
+          error:
+            (typeof parsed?.error === 'string' && parsed.error.trim()) ||
+            res.error ||
+            (res.status ? `Server error (HTTP ${res.status})` : 'OptiPlex not reachable'),
+        };
+      }
+      return { ok: true, data: parsed };
     }
-    if (typeof fetch === 'undefined' || typeof AbortController === 'undefined') return null;
+    if (typeof fetch === 'undefined' || typeof AbortController === 'undefined') {
+      return { ok: false, error: 'Network client unavailable' };
+    }
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
@@ -648,13 +680,36 @@ class GymCamController {
         body: JSON.stringify(body),
         signal: ctrl.signal,
       });
-      if (!res.ok) return null;
-      return (await res.json()) as T;
-    } catch {
-      return null;
+      let parsed: (T & { error?: string }) | null = null;
+      try {
+        parsed = (await res.json()) as T & { error?: string };
+      } catch {
+        parsed = null;
+      }
+      if (!res.ok || !parsed) {
+        return {
+          ok: false,
+          status: res.status,
+          timedOut: res.status === 504,
+          error: (typeof parsed?.error === 'string' && parsed.error.trim()) || `Server error (HTTP ${res.status})`,
+        };
+      }
+      return { ok: true, data: parsed };
+    } catch (err) {
+      const timedOut = (err as { name?: string } | null)?.name === 'AbortError';
+      return {
+        ok: false,
+        timedOut,
+        error: timedOut ? 'OptiPlex request timed out' : 'OptiPlex not reachable',
+      };
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  private async postJson<T>(path: string, body: unknown, timeoutMs = 6000): Promise<T | null> {
+    const res = await this.postJsonResult<T>(path, body, timeoutMs);
+    return res.ok ? res.data : null;
   }
 
   async sessionEnter(s: LiftSession): Promise<void> {
@@ -1301,20 +1356,42 @@ class GymCamController {
     await this.postJson('/api/tape/stream/stop', { streamId }, 2500);
   }
 
-  async getTapeTimeline(sessionId: string, camera: string): Promise<GymCamTimeline | null> {
-    if (!this.online || typeof fetch === 'undefined' || typeof AbortController === 'undefined') return null;
+  async getTapeTimelineResult(sessionId: string, camera: string): Promise<GymCamTimelineResult> {
+    if (!this.online) {
+      return { ok: false, reason: 'offline', error: 'OptiPlex offline — check home Wi-Fi or Tailscale' };
+    }
+    if (typeof fetch === 'undefined' || typeof AbortController === 'undefined') {
+      return { ok: false, reason: 'network', error: 'Could not connect to OptiPlex' };
+    }
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 12_000);
     try {
       const q = new URLSearchParams({ sessionId, camera });
       const res = await fetch(`${this.baseUrl()}/api/tape/timeline?${q.toString()}`, { signal: ctrl.signal, cache: 'no-store' });
-      if (!res.ok) return null;
-      return (await res.json()) as GymCamTimeline;
-    } catch {
-      return null;
+      if (!res.ok) {
+        let msg = '';
+        try {
+          const j = (await res.json()) as { error?: string };
+          if (typeof j?.error === 'string') msg = j.error.trim();
+        } catch {
+          // ignore non-json error body
+        }
+        return { ok: false, reason: 'http', error: msg || `Server error (HTTP ${res.status})` };
+      }
+      return { ok: true, timeline: (await res.json()) as GymCamTimeline };
+    } catch (err) {
+      if ((err as { name?: string } | null)?.name === 'AbortError') {
+        return { ok: false, reason: 'timeout', error: 'OptiPlex timed out loading timeline' };
+      }
+      return { ok: false, reason: 'network', error: 'Could not connect to OptiPlex' };
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  async getTapeTimeline(sessionId: string, camera: string): Promise<GymCamTimeline | null> {
+    const res = await this.getTapeTimelineResult(sessionId, camera);
+    return res.ok ? res.timeline : null;
   }
 
   async fetchTapePack(
@@ -1411,15 +1488,15 @@ class GymCamController {
     });
   }
 
-  async saveWindowClip(
+  async saveWindowClipResult(
     target: GymCamTarget,
     camera: string,
     startMs: number,
     endMs: number,
     opts?: { includeAudio?: boolean },
-  ): Promise<VideoMeta | null> {
-    if (!this.online) return null;
-    const res = await this.postJson<ClipApiResponse>('/api/clip', {
+  ): Promise<GymCamClipSaveResult> {
+    if (!this.online) return { meta: null, error: 'OptiPlex offline — check home Wi-Fi or Tailscale' };
+    const res = await this.postJsonResult<ClipApiResponse>('/api/clip', {
       sessionId: target.session.camSessionId ?? target.session.id,
       exId: target.se.exId,
       exName: lifts.exOrStub(target.se.exId).name,
@@ -1429,7 +1506,21 @@ class GymCamController {
       camera,
       includeAudio: opts?.includeAudio ?? true,
     }, 120_000);
-    return res?.lanUrl ? this.persistClipFromServer(target, res) : null;
+    if (!res.ok) return { meta: null, error: res.error };
+    if (!res.data?.lanUrl) return { meta: null, error: res.data?.error || 'Could not cut clip from Gym Cam' };
+    const meta = await this.persistClipFromServer(target, res.data);
+    return { meta, ...(meta ? {} : { error: 'Could not save clip locally' }) };
+  }
+
+  async saveWindowClip(
+    target: GymCamTarget,
+    camera: string,
+    startMs: number,
+    endMs: number,
+    opts?: { includeAudio?: boolean },
+  ): Promise<VideoMeta | null> {
+    const res = await this.saveWindowClipResult(target, camera, startMs, endMs, opts);
+    return res.meta;
   }
 
   async extendTapeClip(meta: VideoMeta, addBeforeSec: number, addAfterSec: number): Promise<VideoMeta | null> {

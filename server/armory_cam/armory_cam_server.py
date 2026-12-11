@@ -3482,9 +3482,19 @@ class WallboardRelay:
             rec["isRestDay"] = is_rest_day
         if isinstance(remote_data, dict):
             rec["remote"] = dict(remote_data)
-        tmp = self.standby_cache_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(rec, indent=2), encoding="utf-8")
-        tmp.replace(self.standby_cache_path)
+        tmp = self.standby_cache_path.with_name(f".{self.standby_cache_path.name}.{uuid.uuid4().hex[:8]}.tmp")
+        try:
+            tmp.write_text(json.dumps(rec, indent=2), encoding="utf-8")
+            for attempt in range(5):
+                try:
+                    tmp.replace(self.standby_cache_path)
+                    break
+                except PermissionError:
+                    if attempt >= 4:
+                        raise
+                    time.sleep(0.04)
+        finally:
+            tmp.unlink(missing_ok=True)
         return rec
 
     def _raw_html_source(self) -> str:
@@ -5157,12 +5167,25 @@ class ArmoryCamService:
         self._prewarm_inflight: set[tuple[str, str]] = set()
         self._drive_neg_cache: dict[str, float] = {}
         self._last_long_prune_mono: float = 0.0
+        self._cut_err_tls = threading.local()
         self._stop_event = threading.Event()
         self._started = False
 
         self.load_or_init_config()
         self._load_bump_state()
         self._rehydrate_ring_index()
+
+    def _set_cut_error(self, code: str, message: str, status: int = 500) -> None:
+        self._cut_err_tls.last = (str(code), str(message), int(status))
+
+    def _get_cut_error(self) -> tuple[str, str, int] | None:
+        err = getattr(self._cut_err_tls, "last", None)
+        return tuple(err) if isinstance(err, tuple) and len(err) == 3 else None
+
+    def _pop_cut_error(self) -> tuple[str, str, int] | None:
+        err = self._get_cut_error()
+        self._cut_err_tls.last = None
+        return err
 
     @staticmethod
     def _build_camera_configs(
@@ -7788,6 +7811,7 @@ class ArmoryCamService:
         )
         seg_cache_key: tuple[str, str, str] | None = None
         seg_cache_sig: tuple[Any, ...] | None = None
+        cached_ordered: list[SegmentInfo] | None = None
         if session_id and entries and not include_ring:
             sf_norm = self._normalize_source_filter(source_filter)
             sig_parts: list[Any] = [canon_name, media_slug, slug, sf_norm]
@@ -7811,62 +7835,65 @@ class ArmoryCamService:
                     cached = self._seg_list_cache.get(seg_cache_key)
                     if cached is not None and cached[0] == seg_cache_sig:
                         self._seg_list_cache.move_to_end(seg_cache_key)
-                        return list(cached[1])
+                        cached_ordered = list(cached[1])
 
-        for clean_id, kind in entries:
-            kind_ch = "m" if kind == "motion" else "w"
-            motion_map = self._motion_scores_for_session(clean_id, slug, canon_name, cam)
-            tape_dirs = [self.tapes_root / clean_id / media_slug]
-            if slug != media_slug:
-                tape_dirs.append(self.tapes_root / clean_id / slug)
-            for tape_cam_dir in tape_dirs:
-                if tape_cam_dir.exists():
-                    for p in sorted(tape_cam_dir.glob("seg_*.ts")):
-                        prev = by_key.get(p.name)
-                        if prev is not None and prev.kind == "w":
-                            continue
-                        m = motion_map.get(p.name)
-                        s_ms = m[0] if m else (parse_segment_start_ms(p.name) or 0)
-                        e_ms = m[1] if m else (s_ms + 3000)
-                        eng = m[2] if m else 0.0
-                        by_key[p.name] = SegmentInfo(
-                            path=p,
-                            start_ms=s_ms,
-                            end_ms=e_ms,
-                            energy=eng,
-                            camera=canon_name,
-                            kind=kind_ch,
-                            session_id=clean_id,
-                        )
-                        if not m:
-                            inferred_names.add(p.name)
-
-        include_ring = (
-            (not session_id)
-            or (active_slug in entry_ids)
-            or (not by_key and not str(session_id or "").startswith("__day__:") and not any_dir_exists)
-        )
-        if include_ring:
-            with self.lock:
-                for info in self.ring_segments.get(slug, []):
-                    if info.path.exists() and info.path.name not in by_key:
-                        by_key[info.path.name] = replace(info, kind="l", session_id="")
-                if media_slug != slug:
-                    for info in self.ring_segments.get(media_slug, []):
-                        if info.path.exists() and info.path.name not in by_key:
-                            by_key[info.path.name] = SegmentInfo(
-                                path=info.path,
-                                start_ms=info.start_ms,
-                                end_ms=info.end_ms,
-                                energy=0.0,
+        if cached_ordered is not None:
+            ordered = cached_ordered
+        else:
+            for clean_id, kind in entries:
+                kind_ch = "m" if kind == "motion" else "w"
+                motion_map = self._motion_scores_for_session(clean_id, slug, canon_name, cam)
+                tape_dirs = [self.tapes_root / clean_id / media_slug]
+                if slug != media_slug:
+                    tape_dirs.append(self.tapes_root / clean_id / slug)
+                for tape_cam_dir in tape_dirs:
+                    if tape_cam_dir.exists():
+                        for p in sorted(tape_cam_dir.glob("seg_*.ts")):
+                            prev = by_key.get(p.name)
+                            if prev is not None and prev.kind == "w":
+                                continue
+                            m = motion_map.get(p.name)
+                            s_ms = m[0] if m else (parse_segment_start_ms(p.name) or 0)
+                            e_ms = m[1] if m else (s_ms + 3000)
+                            eng = m[2] if m else 0.0
+                            by_key[p.name] = SegmentInfo(
+                                path=p,
+                                start_ms=s_ms,
+                                end_ms=e_ms,
+                                energy=eng,
                                 camera=canon_name,
-                                kind="l",
-                                session_id="",
+                                kind=kind_ch,
+                                session_id=clean_id,
                             )
+                            if not m:
+                                inferred_names.add(p.name)
 
-            inferred_names.update(self._scan_ring_disk_segments(media_slug, slug, canon_name, by_key))
+            include_ring = (
+                (not session_id)
+                or (active_slug in entry_ids)
+                or (not by_key and not str(session_id or "").startswith("__day__:") and not any_dir_exists)
+            )
+            if include_ring:
+                with self.lock:
+                    for info in self.ring_segments.get(slug, []):
+                        if info.path.exists() and info.path.name not in by_key:
+                            by_key[info.path.name] = replace(info, kind="l", session_id="")
+                    if media_slug != slug:
+                        for info in self.ring_segments.get(media_slug, []):
+                            if info.path.exists() and info.path.name not in by_key:
+                                by_key[info.path.name] = SegmentInfo(
+                                    path=info.path,
+                                    start_ms=info.start_ms,
+                                    end_ms=info.end_ms,
+                                    energy=0.0,
+                                    camera=canon_name,
+                                    kind="l",
+                                    session_id="",
+                                )
 
-        ordered = self._reconcile_inferred_segments(sorted(by_key.values(), key=lambda s: s.start_ms), inferred_names)
+                inferred_names.update(self._scan_ring_disk_segments(media_slug, slug, canon_name, by_key))
+
+            ordered = self._reconcile_inferred_segments(sorted(by_key.values(), key=lambda s: s.start_ms), inferred_names)
         matched = [s for s in ordered if s.end_ms >= start_ms - 2500 and s.start_ms <= end_ms + 2500]
         sf = self._normalize_source_filter(source_filter)
         is_day_query = str(session_id or "").startswith("__day__:")
@@ -7881,6 +7908,8 @@ class ArmoryCamService:
             )
         )
         if needs_gap_fill:
+            if cached_ordered is not None and not by_key:
+                by_key = {s.path.name: s for s in ordered}
             added_fallback = False
             if not include_ring:
                 with self.lock:
@@ -9300,6 +9329,7 @@ class ArmoryCamService:
         cam = self._cam_for_raw_view(self._find_camera(camera_name), raw_view)
         segs = self._list_camera_segments(camera_name, session_id, source_filter=source_filter)
         if not segs:
+            self._set_cut_error("no_segments", "No matching video segments found", 404)
             return None
 
         starts = [s.start_ms for s in segs]
@@ -9629,6 +9659,9 @@ class ArmoryCamService:
         segs = self.find_segments(cam_cfg.name, session_id, start_ms, end_ms)
         if not segs:
             return False
+        win_segs = [s for s in segs if s.end_ms >= start_ms - 4000 and s.start_ms <= end_ms + 4000]
+        if win_segs:
+            segs = win_segs
         src_size = self._probe_segment_dims(segs[0].path) if cam_cfg.defish else (WYZE_V3_REF_W, WYZE_V3_REF_H)
         vf_cam = build_ffmpeg_vf(
             cam_cfg.crop,
@@ -9866,6 +9899,7 @@ class ArmoryCamService:
                 scan_fps = 5.0 if is_db_st else 25.0
                 scan_t0 = time.monotonic()
                 detected_all: list[dict[str, Any]] = []
+                encode_failed = False
                 for idx_b, b in enumerate(picked):
                     if idx_b > 0 and (time.monotonic() - scan_t0) > 10.0:
                         break
@@ -9874,6 +9908,7 @@ class ArmoryCamService:
                     scan_tmp = self.previews_root / f".smart_scan_{clean_sid[:16]}_{uuid.uuid4().hex[:8]}.mp4"
                     try:
                         if not self._encode_smart_scan_clip(cam_cfg, session_id, b_s, b_e, scan_tmp, scan_fps=scan_fps):
+                            encode_failed = True
                             continue
                         sets_in_chunk = detect_station_sets_for_video(scan_tmp, station, use_nvdec=True)
                     finally:
@@ -9935,18 +9970,19 @@ class ArmoryCamService:
                     else:
                         deduped.append(item)
                 eq_results = deduped
-                try:
-                    cache_path.parent.mkdir(parents=True, exist_ok=True)
-                    cache_doc[ck] = eq_results
-                    if len(cache_doc) > 32:
-                        oldest = list(cache_doc.keys())[: len(cache_doc) - 32]
-                        for k_old in oldest:
-                            cache_doc.pop(k_old, None)
-                    tmp_cp = cache_path.with_suffix(".tmp")
-                    tmp_cp.write_text(json.dumps(cache_doc), encoding="utf-8")
-                    tmp_cp.replace(cache_path)
-                except OSError:
-                    pass
+                if eq_results or not encode_failed:
+                    try:
+                        cache_path.parent.mkdir(parents=True, exist_ok=True)
+                        cache_doc[ck] = eq_results
+                        if len(cache_doc) > 32:
+                            oldest = list(cache_doc.keys())[: len(cache_doc) - 32]
+                            for k_old in oldest:
+                                cache_doc.pop(k_old, None)
+                        tmp_cp = cache_path.with_suffix(".tmp")
+                        tmp_cp.write_text(json.dumps(cache_doc), encoding="utf-8")
+                        tmp_cp.replace(cache_path)
+                    except OSError:
+                        pass
 
         # Merge equipment/pose detections with any large uncovered motion clusters (>=18s)
         combined: list[dict[str, Any]] = list(eq_results)
@@ -10132,6 +10168,9 @@ class ArmoryCamService:
     ) -> bool:
         if not segs:
             return False
+        win_segs = [s for s in segs if s.end_ms >= start_ms - 4000 and s.start_ms <= end_ms + 4000]
+        if win_segs:
+            segs = win_segs
         out_path.parent.mkdir(parents=True, exist_ok=True)
         src_size = self._probe_segment_dims(segs[0].path) if (cam_cfg and cam_cfg.defish) else (WYZE_V3_REF_W, WYZE_V3_REF_H)
         vf = (
@@ -10243,6 +10282,7 @@ class ArmoryCamService:
                         res = subprocess.run(cmd, **enc_kw)
                 except subprocess.TimeoutExpired:
                     self.log.warning("FFmpeg clip encode timed out after %ss", enc_timeout)
+                    self._set_cut_error("encode_timeout", f"Clip encode timed out after {enc_timeout}s", 504)
                     tmp_vid.unlink(missing_ok=True)
                     return False
                 if res.returncode == 0 and tmp_vid.exists() and tmp_vid.stat().st_size > 0:
@@ -10253,6 +10293,7 @@ class ArmoryCamService:
                 tmp_vid.unlink(missing_ok=True)
             if res is None or res.returncode != 0 or not tmp_vid.exists() or tmp_vid.stat().st_size == 0:
                 self.log.warning("FFmpeg clip failed: %s", res.stderr.strip() if res else "unknown")
+                self._set_cut_error("encode_failed", "FFmpeg clip encode failed", 500)
                 tmp_vid.unlink(missing_ok=True)
                 return False
 
@@ -10299,10 +10340,12 @@ class ArmoryCamService:
                     mres = subprocess.run(mux_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=mux_timeout)
                 except subprocess.TimeoutExpired:
                     self.log.warning("FFmpeg audio mux timed out after %ss", mux_timeout)
+                    self._set_cut_error("mux_timeout", f"Audio mux timed out after {mux_timeout}s", 504)
                     tmp_mux.unlink(missing_ok=True)
                     return False
                 if mres.returncode != 0 or not tmp_mux.exists() or tmp_mux.stat().st_size == 0:
                     self.log.warning("FFmpeg audio mux failed: %s", mres.stderr.strip())
+                    self._set_cut_error("mux_failed", "Audio mux failed", 500)
                     tmp_mux.unlink(missing_ok=True)
                     return False
                 tmp_mux.replace(out_path)
@@ -10362,6 +10405,7 @@ class ArmoryCamService:
         canon = cam_cfg.name if cam_cfg else (camera_name or "Rack Cam")
         segs = self._list_camera_segments(canon, session_id, source_filter=source_filter)
         if not segs:
+            self._set_cut_error("no_segments", "No matching video segments found", 404)
             return None
 
         req_ms = int(start_ms)
@@ -10604,6 +10648,7 @@ class ArmoryCamService:
         allow_wide_fallback: bool = True,
     ) -> dict[str, Any] | None:
         t_cut_start = time.monotonic()
+        self._cut_err_tls.last = None
         if end_ms <= start_ms:
             end_ms = start_ms + 5000
 
@@ -10660,6 +10705,7 @@ class ArmoryCamService:
                         segs = alt_segs
                         break
         if not segs:
+            self._set_cut_error("no_segments", "No matching video segments found", 404)
             return None
 
         auto_wide_fallback = False
@@ -10849,31 +10895,37 @@ class ArmoryCamService:
             return [single] if single else []
 
         with ThreadPoolExecutor(max_workers=min(4, len(clean))) as pool:
-            futs = [
-                pool.submit(
-                    lambda c_nm: self.cut_clip(
-                        session_id,
-                        ex_name,
-                        start_ms,
-                        end_ms,
-                        c_nm,
-                        include_audio=include_audio,
-                        source_filter=source_filter,
-                        raw_view=raw_view,
-                        allow_wide_fallback=("smith wide" not in seen),
-                    ),
-                    cam_name,
+            def _worker(c_nm: str) -> tuple[dict[str, Any] | None, tuple[str, str, int] | None]:
+                self._cut_err_tls.last = None
+                clip = self.cut_clip(
+                    session_id,
+                    ex_name,
+                    start_ms,
+                    end_ms,
+                    c_nm,
+                    include_audio=include_audio,
+                    source_filter=source_filter,
+                    raw_view=raw_view,
+                    allow_wide_fallback=("smith wide" not in seen),
                 )
-                for cam_name in clean
-            ]
+                return clip, self._get_cut_error()
+
+            futs = [pool.submit(_worker, cam_name) for cam_name in clean]
             out: list[dict[str, Any]] = []
+            first_err: tuple[str, str, int] | None = None
             for fut in futs:
                 try:
-                    clip = fut.result()
+                    clip, w_err = fut.result()
                     if clip:
                         out.append(clip)
+                    elif first_err is None and w_err is not None:
+                        first_err = w_err
                 except Exception as exc:
                     self.log.warning("Multi-cam clip failed: %s", exc)
+                    if first_err is None:
+                        first_err = ("encode_failed", f"Multi-cam clip failed: {exc}", 500)
+            if not out and first_err is not None:
+                self._set_cut_error(*first_err)
             return out
 
     def cut_clips_multi_dedup(
@@ -10924,10 +10976,14 @@ class ArmoryCamService:
 
         if wait_ev is not None:
             wait_ev.wait(timeout=150.0)
-            return [dict(c) for c in (wait_holder.get("clips") or [])]
+            wait_clips = [dict(c) for c in (wait_holder.get("clips") or [])]
+            if not wait_clips and wait_holder.get("error"):
+                self._set_cut_error(*wait_holder["error"])
+            return wait_clips
 
         clips: list[dict[str, Any]] = []
         try:
+            self._cut_err_tls.last = None
             clips = self.cut_clips_multi(
                 session_id=session_id,
                 ex_name=ex_name,
@@ -10941,6 +10997,8 @@ class ArmoryCamService:
             if clips:
                 with self._clip_dedup_lock:
                     self._clip_recent[key] = (time.monotonic(), [dict(c) for c in clips])
+            elif wait_holder is not None:
+                wait_holder["error"] = self._get_cut_error()
             if wait_holder is not None:
                 wait_holder["clips"] = clips
             return clips
@@ -11167,6 +11225,15 @@ class ArmoryCamService:
                             k in f"{ex_id or ''} {ex_name or ''}".lower()
                             for k in ("bulgarian", "split-squat", "split squat", "single-arm", "single-leg", "one-arm", "lunge")
                         )
+                        eff_hold_sec = (
+                            float(hold_sec)
+                            if (
+                                hold_sec is not None
+                                and float(hold_sec) >= 10.0
+                                and any(w in f"{ex_id or ''} {ex_name or ''}".lower() for w in ("isometric", "hold", "plank", "hang"))
+                            )
+                            else None
+                        )
                         cal_prof = self.get_pose_profile(
                             ex_id=ex_id or "",
                             ex_name=ex_name or "",
@@ -11188,6 +11255,7 @@ class ArmoryCamService:
                                 expected_reps=logged_reps,
                                 is_unilateral=is_unilat,
                                 cal_profile=cal_prof,
+                                logged_hold_sec=eff_hold_sec,
                             )
                         if not blk:
                             return None
@@ -11215,6 +11283,15 @@ class ArmoryCamService:
                 k in f"{ex_id or ''} {ex_name or ''}".lower()
                 for k in ("bulgarian", "split-squat", "split squat", "single-arm", "single-leg", "one-arm", "lunge")
             )
+            eff_hold_sec = (
+                float(hold_sec)
+                if (
+                    hold_sec is not None
+                    and float(hold_sec) >= 10.0
+                    and any(w in f"{ex_id or ''} {ex_name or ''}".lower() for w in ("isometric", "hold", "plank", "hang"))
+                )
+                else None
+            )
             cal_prof = self.get_pose_profile(
                 ex_id=ex_id or "",
                 ex_name=ex_name or "",
@@ -11241,6 +11318,7 @@ class ArmoryCamService:
                         expected_reps=logged_reps,
                         is_unilateral=is_unilat,
                         cal_profile=cal_prof,
+                        logged_hold_sec=eff_hold_sec,
                     )
                 if not blk:
                     return None
@@ -11255,6 +11333,7 @@ class ArmoryCamService:
                     expected_reps=logged_reps,
                     is_unilateral=is_unilat,
                     cal_profile=cal_prof,
+                    logged_hold_sec=eff_hold_sec,
                 )
                 if blk:
                     s_ms = win_s + int(round(float(blk["startSec"]) * 1000.0))
@@ -11619,6 +11698,12 @@ class ArmoryCamService:
             methods.append(fb_raw)
         if primary != "timer_window" and "motion" not in methods:
             methods.append("motion")
+        if primary == "marker_machine" and (
+            (cam_cfg is not None and "fly machine" in cam_cfg.name.lower())
+            or "chest fly" in (ex_name or "").lower()
+            or (ex_id or "").strip().lower() == "c-mwvo01568g9"
+        ):
+            methods = ["pose_v2"] + [m for m in methods if m != "pose_v2"]
 
         cv_methods = [m for m in methods if m not in ("none", "timer_window", "motion")]
         can_use_shared_scan = getattr(self._detect_window_for_method, "__func__", None) is ArmoryCamService._detect_window_for_method
@@ -11740,10 +11825,11 @@ class ArmoryCamService:
                                     cand_windows.append((ext_s, ext_e))
                                     if len(cand_windows) >= 3:
                                         break
+                            t_pass2 = time.perf_counter()
                             for ext_s, ext_e in cand_windows:
                                 if cancel_ev.is_set():
                                     return _cancelled_result()
-                                if time.perf_counter() - t0 > 40.0:
+                                if (time.perf_counter() - t_pass2 > 35.0) or (time.perf_counter() - t0 > 95.0):
                                     break
                                 cand_bounds, cand_method, cand_scan = _scan_window(ext_s, ext_e)
                                 if cancel_ev.is_set():
@@ -33584,11 +33670,12 @@ def create_app(service: ArmoryCamService) -> Flask:
             raw_view=raw_view,
         )
         if not clips:
+            err = service._pop_cut_error() or ("no_segments", "No matching video segments found", 404)
             service.log.warning(
-                "POST /api/clip 404 (no segments): sid=%s ex=%s cams=%s window=%s..%s src=%s",
-                sid, ex_name, cams_list, start_ms, end_ms, src,
+                "POST /api/clip %d (%s): sid=%s ex=%s cams=%s window=%s..%s src=%s",
+                err[2], err[0], sid, ex_name, cams_list, start_ms, end_ms, src,
             )
-            return jsonify({"ok": False, "error": "No matching video segments found"}), 404
+            return jsonify({"ok": False, "error": err[1], "errorCode": err[0]}), err[2]
         service.log.info(
             "POST /api/clip saved %d clip(s): sid=%s ex=%s files=%s",
             len(clips), sid, ex_name, [c.get("fileName") for c in clips],

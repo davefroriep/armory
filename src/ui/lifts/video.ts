@@ -713,6 +713,8 @@ export async function openSetVideoSheet(
   let selectedCam: string | null = null;
   let loadingCam = false;
   let loadGen = 0;
+  let timelineErr: string | null = null;
+  let probingOffline = !camAvail && tapeAgeOk && getSettings().gymCamEnabled;
 
   let timeline: GymCamTimeline | null = null;
   let smartSetsList: SmartSetCandidateLike[] = [];
@@ -1315,8 +1317,15 @@ export async function openSetVideoSheet(
     const box = sh.body.querySelector<HTMLElement>('#vgymcam');
     if (!box) return;
     if (!camAvail) {
-      box.hidden = true;
-      box.innerHTML = '';
+      if (tapeAgeOk && getSettings().gymCamEnabled) {
+        box.hidden = false;
+        box.innerHTML = probingOffline
+          ? `<div class="fl">GYM CAM</div><div class="vburst-card"><div class="hint" style="padding:14px 4px;text-align:center">Connecting to OptiPlex…</div></div>`
+          : `<div class="fl">GYM CAM</div><div class="vburst-card"><div class="hint" style="padding:12px 4px;text-align:center">Can't connect to OptiPlex — check home Wi-Fi or Tailscale.</div><button class="btn primary big" type="button" data-retryprobe>Retry Connection</button></div>`;
+      } else {
+        box.hidden = true;
+        box.innerHTML = '';
+      }
       return;
     }
     box.hidden = false;
@@ -1354,6 +1363,11 @@ export async function openSetVideoSheet(
 
     if (loadingCam) {
       box.innerHTML = `${headHtml}<div class="vburst-card"><div class="hint" style="padding:18px 4px;text-align:center">Opening ${esc(shortCamLabel(selectedCam))} timeline…</div></div>`;
+      return;
+    }
+
+    if (timelineErr) {
+      box.innerHTML = `${headHtml}<div class="vburst-card"><div class="hint" style="padding:14px 4px;text-align:center">${esc(timelineErr)}</div><button class="btn primary big" type="button" data-retrycam>Retry Connection</button></div>`;
       return;
     }
 
@@ -1555,6 +1569,7 @@ export async function openSetVideoSheet(
     stopStagePlay(true);
     selectedCam = camName;
     loadingCam = true;
+    timelineErr = null;
     sheetStep = 'browse';
     smartSetsList = [];
     clearPack();
@@ -1565,8 +1580,18 @@ export async function openSetVideoSheet(
     sh.body.classList.add('full');
     renderGymCam();
 
-    const tl = await gymCam.getTapeTimeline(sid, camName);
+    const tlRes = await gymCam.getTapeTimelineResult(sid, camName);
     if (gen !== loadGen || !sh.el.isConnected) return;
+    if (!tlRes.ok) {
+      timeline = null;
+      minMs = 0;
+      maxMs = 0;
+      timelineErr = tlRes.error;
+      loadingCam = false;
+      renderGymCam();
+      return;
+    }
+    const tl = tlRes.timeline;
 
     timeline = tl;
     minMs = tl?.minMs ?? 0;
@@ -1642,8 +1667,13 @@ export async function openSetVideoSheet(
     renderGymCam();
   }
   if (!camAvail && tapeAgeOk && getSettings().gymCamEnabled) {
-    void gymCam.probe(500).then((r) => {
-      if (!sh.el.isConnected || !r.online) return;
+    void gymCam.probe(1500).then((r) => {
+      if (!sh.el.isConnected) return;
+      probingOffline = false;
+      if (!r.online) {
+        renderGymCam();
+        return;
+      }
       camAvail = true;
       sh.body.classList.add('full');
       redrawActions();
@@ -1772,7 +1802,67 @@ export async function openSetVideoSheet(
       if (oldMeta?.source === 'gymcam') void gymCam.deleteClip(oldMeta);
       await resetTimerIfIdle(t.session);
       redrawLinked();
+      if (timeline && oldMeta?.source === 'gymcam') {
+        const delUrl = oldMeta.lanUrl ? gymCam.resolveLanUrl(oldMeta.lanUrl) : '';
+        const delName = (oldMeta.fileName || '').toLowerCase();
+        if (Array.isArray(timeline.savedClips)) {
+          timeline.savedClips = timeline.savedClips.filter((sc) => {
+            const scUrl = sc.lanUrl ? gymCam.resolveLanUrl(sc.lanUrl) : '';
+            const scName = (sc.fileName || '').toLowerCase();
+            if (delUrl && scUrl && scUrl === delUrl) return false;
+            if (delName && scName && scName === delName) return false;
+            return true;
+          });
+        }
+        bracket = computeSetBracketContext(
+          t.session,
+          t.se,
+          setIdx,
+          (id) => lifts.exOrStub(id).name,
+          gymCam.clockOffsetMs,
+          lifts.videos,
+          minMs,
+          maxMs,
+        );
+        const nextBuilt = buildTimelineCandidates(timeline, selectedCam || '', bracket, sessionLinkedRefs(), smartSetsList);
+        candidates = nextBuilt.candidates;
+        selectedCandIdx = nextBuilt.bestIdx >= 0 ? nextBuilt.bestIdx : Math.min(selectedCandIdx, candidates.length - 1);
+        renderGymCam();
+      }
       toast(oldMeta?.source === 'gymcam' ? 'Clip deleted from set, OptiPlex & Drive' : 'Video unlinked');
+      return;
+    }
+
+    if (el.closest('[data-retryprobe]')) {
+      probingOffline = true;
+      renderGymCam();
+      const r = await gymCam.probe(2500, true);
+      if (!sh.el.isConnected) return;
+      probingOffline = false;
+      if (r.online) {
+        camAvail = true;
+        sh.body.classList.add('full');
+        redrawActions();
+        void selectCamera(defaultPrimaryCam());
+      } else {
+        renderGymCam();
+      }
+      return;
+    }
+
+    if (el.closest('[data-retrycam]')) {
+      loadingCam = true;
+      timelineErr = null;
+      renderGymCam();
+      const r = await gymCam.probe(2500, true);
+      if (!sh.el.isConnected) return;
+      if (!r.online) {
+        loadingCam = false;
+        timelineErr = 'OptiPlex offline — check home Wi-Fi or Tailscale';
+        renderGymCam();
+      } else {
+        void selectCamera(selectedCam || defaultPrimaryCam());
+      }
       return;
     }
 
@@ -1903,10 +1993,15 @@ export async function openSetVideoSheet(
       ssave.disabled = true;
       ssave.textContent = orphan ? 'Linking…' : 'Saving…';
       let meta: VideoMeta | null = null;
+      let errMsg = '';
       try {
-        meta = orphan
-          ? await gymCam.linkSavedClip(t, orphan)
-          : await gymCam.saveWindowClip(t, selectedCam, inMs, outMs, { includeAudio: saveWithSound });
+        if (orphan) {
+          meta = await gymCam.linkSavedClip(t, orphan);
+        } else {
+          const res = await gymCam.saveWindowClipResult(t, selectedCam, inMs, outMs, { includeAudio: saveWithSound });
+          meta = res.meta;
+          errMsg = res.error || '';
+        }
       } catch {
         meta = null;
       }
@@ -1916,7 +2011,7 @@ export async function openSetVideoSheet(
       } else {
         ssave.disabled = false;
         paintSelectionDomOnly();
-        toast('Could not save clip from Gym Cam');
+        toast(errMsg || 'Could not save clip from Gym Cam');
       }
       return;
     }
@@ -1929,8 +2024,11 @@ export async function openSetVideoSheet(
       srecut.disabled = true;
       srecut.textContent = 'Cutting…';
       let meta: VideoMeta | null = null;
+      let errMsg = '';
       try {
-        meta = await gymCam.saveWindowClip(t, selectedCam, inMs, outMs, { includeAudio: saveWithSound });
+        const res = await gymCam.saveWindowClipResult(t, selectedCam, inMs, outMs, { includeAudio: saveWithSound });
+        meta = res.meta;
+        errMsg = res.error || '';
       } catch {
         meta = null;
       }
@@ -1940,7 +2038,7 @@ export async function openSetVideoSheet(
       } else {
         srecut.disabled = false;
         paintSelectionDomOnly();
-        toast('Could not cut clip from Gym Cam');
+        toast(errMsg || 'Could not cut clip from Gym Cam');
       }
       return;
     }

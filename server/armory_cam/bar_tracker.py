@@ -563,14 +563,36 @@ def _prune_edge_and_phantom_extrema(
     if len(out) < 6 or len(y_smooth) == 0:
         return out
 
+    if len(out) >= 7 and len(times) > 0:
+        dts = [float(times[out[k][0]] - times[out[k - 1][0]]) for k in range(1, len(out))]
+        med_dt = float(np.median(dts)) if dts else 0.0
+        if med_dt > 0.0:
+            for k in range(1, min(4, len(out) - 5)):
+                dt_k = float(times[out[k][0]] - times[out[k - 1][0]])
+                if dt_k > max(2.6, 2.2 * med_dt) and len(out) - k >= 6:
+                    tail_dts = [
+                        float(times[out[j][0]] - times[out[j - 1][0]])
+                        for j in range(k + 1, len(out))
+                    ]
+                    tail_med = float(np.median(tail_dts)) if tail_dts else med_dt
+                    if tail_med <= 0.65 * dt_k:
+                        out = out[k:]
+                        break
+
     raw_amps = [abs(float(y_smooth[out[k][0]]) - float(y_smooth[out[k - 1][0]])) for k in range(1, len(out))]
     det_amps = [abs(float(out[k][1]) - float(out[k - 1][1])) for k in range(1, len(out))]
     med_raw = float(np.median(raw_amps)) if raw_amps else 0.0
     med_det = float(np.median(det_amps)) if det_amps else 0.0
+    dts_cur = [float(times[out[k][0]] - times[out[k - 1][0]]) for k in range(1, len(out))] if len(times) > 0 else []
+    med_dt_cur = float(np.median(dts_cur)) if dts_cur else 0.0
 
-    def _is_weak_edge(idx_a: int, v_a: float, idx_b: int, v_b: float) -> bool:
+    def _is_weak_edge(idx_a: int, v_a: float, idx_b: int, v_b: float, *, is_lead: bool = False) -> bool:
         d_raw = float(y_smooth[idx_b]) - float(y_smooth[idx_a])
         d_det = float(v_b) - float(v_a)
+        if is_lead and med_dt_cur > 0.0 and len(times) > max(idx_a, idx_b):
+            dt_edge = abs(float(times[idx_b]) - float(times[idx_a]))
+            if dt_edge > max(2.8, 2.3 * med_dt_cur) and (med_raw <= 0.0 or abs(d_raw) < 0.80 * med_raw):
+                return True
         if med_raw > 0.0:
             if abs(d_raw) < 0.35 * med_raw:
                 return True
@@ -580,9 +602,9 @@ def _prune_edge_and_phantom_extrema(
             return True
         return False
 
-    while len(out) >= 6 and _is_weak_edge(out[0][0], out[0][1], out[1][0], out[1][1]):
+    while len(out) >= 6 and _is_weak_edge(out[0][0], out[0][1], out[1][0], out[1][1], is_lead=True):
         out = out[1:]
-    while len(out) >= 6 and _is_weak_edge(out[-2][0], out[-2][1], out[-1][0], out[-1][1]):
+    while len(out) >= 6 and _is_weak_edge(out[-2][0], out[-2][1], out[-1][0], out[-1][1], is_lead=False):
         out = out[:-1]
     return out
 
@@ -1154,7 +1176,11 @@ def extract_equipment_track(
             y_smooth = _boxcar_smooth(y_cum, win=5)
             y_det = y_smooth - _rolling_median(y_smooth, int(round(fps * 3.0)))
             min_proms = (10.0, 7.0)
-            min_stroke_px = 18.0 if "cable" in station else (10.5 if station == "smith_bar" else 13.5)
+            min_stroke_px = (
+                18.0
+                if "cable" in station
+                else (10.5 if station == "smith_bar" else (6.5 if station == "chest_fly_cam" else 13.5))
+            )
 
         best_ext: list[tuple[int, float, str]] = []
         best_cov = -1.0
@@ -1346,13 +1372,13 @@ def detect_bar_lift_bounds(
 
     quiet_run = max(7, int(round(0.32 * fps)))
     if station == "rack_barbell":
-        max_lookback_sec = 7.5
+        max_lookback_sec = 5.5
         max_lookahead_sec = 6.0
     elif station == "smith_bar":
-        max_lookback_sec = 7.5
+        max_lookback_sec = 4.2
         max_lookahead_sec = 4.5
     else:
-        max_lookback_sec = 4.0
+        max_lookback_sec = 3.5
         max_lookahead_sec = 3.5
 
     def _is_at_rest(k: int) -> bool:
@@ -1472,6 +1498,8 @@ def detect_bar_lift_bounds(
     else:
         min_first_idx = 0
     streak = 0
+    rest_only_streak = 0
+    rest_only_req = max(10, int(round(0.45 * fps)))
     found_pre_rest = False
     for k in range(first_rep_idx, min_k - 1, -1):
         if _is_at_rest(k):
@@ -1482,6 +1510,14 @@ def detect_bar_lift_bounds(
                 break
         else:
             streak = 0
+        if has_rest_sig and rest_dist[k] <= r_thr * 0.85:
+            rest_only_streak += 1
+            if rest_only_streak >= rest_only_req:
+                first_move_idx = min(first_rep_idx, k + rest_only_streak)
+                found_pre_rest = True
+                break
+        else:
+            rest_only_streak = 0
 
     if not found_pre_rest:
         if station == "rack_barbell" and has_rest_sig and not marker_used:
@@ -1495,7 +1531,9 @@ def detect_bar_lift_bounds(
             else:
                 r_slice = rest_dist[min_k : first_rep_idx + 1]
                 if len(r_slice):
-                    first_move_idx = min_k + int(np.argmin(r_slice))
+                    q_thr = float(np.min(r_slice)) + 0.15 * max(1.0, float(np.ptp(r_slice)))
+                    quiet_offsets = [idx for idx, val in enumerate(r_slice) if float(val) <= q_thr]
+                    first_move_idx = min_k + (quiet_offsets[-1] if quiet_offsets else int(np.argmin(r_slice)))
         else:
             search_slice = motion_sig[min_k : first_rep_idx + 1]
             if len(search_slice):
@@ -1681,7 +1719,11 @@ def _scan_stage_a_candidates(
             y_smooth = _boxcar_smooth(y_cum, win=smooth_win)
             y_detrend = y_smooth - _rolling_median(y_smooth, max(5, int(round(fps * 3.0))))
             min_proms = (10.0, 7.0)
-            min_stroke_px = 18.0 if "cable" in station else (10.5 if station == "smith_bar" else 13.5)
+            min_stroke_px = (
+                18.0
+                if "cable" in station
+                else (10.5 if station == "smith_bar" else (6.5 if station == "chest_fly_cam" else 13.5))
+            )
 
         vel_raw = (np.abs(np.gradient(y_smooth)) if use_marker else (np.abs(np.asarray(vy_list, dtype=np.float64)) * scale_to_80)) * fps_norm
         vel_smooth = _boxcar_smooth(vel_raw, win=max(3, int(round(0.4 * fps)) | 1))

@@ -1397,4 +1397,70 @@ describe('tape linking & scrubbing helpers', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('distinguishes timeline connection/HTTP/timeout errors from genuinely empty sessions', async () => {
+    updateSettings({ gymCamEnabled: true, gymCamUrl: 'http://192.168.1.152:8766' });
+    gymCam.online = false;
+    const offRes = await gymCam.getTapeTimelineResult('sess_1', 'Smith Cam');
+    expect(offRes).toEqual({
+      ok: false,
+      reason: 'offline',
+      error: 'OptiPlex offline — check home Wi-Fi or Tailscale',
+    });
+
+    gymCam.online = true;
+    try {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'DVR busy' }), { status: 503 })));
+      const httpRes = await gymCam.getTapeTimelineResult('sess_1', 'Smith Cam');
+      expect(httpRes).toEqual({ ok: false, reason: 'http', error: 'DVR busy' });
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => {
+          const err = new Error('aborted');
+          err.name = 'AbortError';
+          throw err;
+        }),
+      );
+      const toRes = await gymCam.getTapeTimelineResult('sess_1', 'Smith Cam');
+      expect(toRes).toEqual({ ok: false, reason: 'timeout', error: 'OptiPlex timed out loading timeline' });
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(JSON.stringify({ ok: true, camera: 'Smith Cam', minMs: 0, maxMs: 0, segmentCount: 0, activity: [], bursts30: [] }), { status: 200 })),
+      );
+      const emptyRes = await gymCam.getTapeTimelineResult('sess_1', 'Smith Cam');
+      expect(emptyRes.ok).toBe(true);
+      if (emptyRes.ok) expect(emptyRes.timeline.segmentCount).toBe(0);
+    } finally {
+      gymCam.online = false;
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('preserves server error message when saveWindowClipResult fails on HTTP 504/404', async () => {
+    updateSettings({ gymCamEnabled: true, gymCamUrl: 'http://192.168.1.152:8766' });
+    gymCam.online = true;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(JSON.stringify({ ok: false, errorCode: 'encode_timeout', error: 'Clip encode timed out after 120s' }), {
+          status: 504,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      ),
+    );
+    try {
+      const target = {
+        session: { id: 'sess_clip_err', name: 'Upper 1', routineId: null, eventId: null, startMs: 1000, endMs: null, status: 'active' as const, exs: [], rpe: null, bwKg: null },
+        se: { uid: 'se_row', exId: 'smith-machine-row', sets: [{ id: 's3', w: 135, r: 10, done: true, kind: 'n' as const }] },
+        set: { id: 's3', w: 135, r: 10, done: true, kind: 'n' as const },
+      };
+      const res = await gymCam.saveWindowClipResult(target, 'Smith Cam', 10_000, 32_000);
+      expect(res).toEqual({ meta: null, error: 'Clip encode timed out after 120s' });
+    } finally {
+      gymCam.online = false;
+      vi.unstubAllGlobals();
+    }
+  });
 });

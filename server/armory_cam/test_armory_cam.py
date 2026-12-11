@@ -528,6 +528,127 @@ class ArmoryCamTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_find_segments_filters_cached_session_list_and_gap_fills(self) -> None:
+        from datetime import datetime as _dt, timedelta as _td
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_segcache_test_"))
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False, drive_backup_dir="")
+            sess_dir = tmp / "tapes" / "sess_cache" / "smith_cam"
+            sess_dir.mkdir(parents=True, exist_ok=True)
+            base_dt = _dt(2026, 12, 11, 16, 30, 0)
+            for i in range(20):
+                dt_i = base_dt + _td(seconds=i * 2)
+                (sess_dir / f"seg_{dt_i.strftime('%Y%m%d_%H%M%S')}.ts").write_bytes(b"seg")
+
+            with svc.lock:
+                svc.active_session_id = None
+
+            # Warm _seg_list_cache just like /api/tape/timeline does
+            all_segs = svc._list_camera_segments("Smith Cam", "sess_cache", source_filter="all")
+            self.assertEqual(len(all_segs), 20)
+
+            # Query a 6-second window near the end -> MUST return only the overlapping segments, never all 20
+            win_start = int((base_dt + _td(seconds=32)).timestamp() * 1000)
+            win_end = int((base_dt + _td(seconds=38)).timestamp() * 1000)
+            sub_segs = svc.find_segments("Smith Cam", "sess_cache", win_start, win_end, source_filter="all")
+            self.assertGreaterEqual(len(sub_segs), 3)
+            self.assertLess(len(sub_segs), 8)
+            self.assertGreaterEqual(sub_segs[0].start_ms, win_start - 4000)
+            self.assertLessEqual(sub_segs[-1].start_ms, win_end + 4000)
+
+            # Gap-fill from motion tape must still fire on cache hit when window falls outside workout segments
+            mot_dir = tmp / "tapes" / "motion_2026-12-11" / "smith_cam"
+            mot_dir.mkdir(parents=True, exist_ok=True)
+            for sec in (50, 52, 54):
+                dt_m = _dt(2026, 12, 11, 16, 31, sec)
+                (mot_dir / f"seg_{dt_m.strftime('%Y%m%d_%H%M%S')}.ts").write_bytes(b"mot")
+            gap_s = int(_dt(2026, 12, 11, 16, 31, 50).timestamp() * 1000)
+            gap_e = int(_dt(2026, 12, 11, 16, 31, 54).timestamp() * 1000)
+            gap_segs = svc.find_segments("Smith Cam", "sess_cache", gap_s, gap_e, source_filter="all")
+            gap_names = [s.path.name for s in gap_segs]
+            self.assertIn("seg_20261211_163150.ts", gap_names)
+            self.assertIn("seg_20261211_163154.ts", gap_names)
+        finally:
+            svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_api_clip_returns_504_on_encode_timeout_not_404(self) -> None:
+        from datetime import datetime as _dt
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_clip_timeout_"))
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False, drive_backup_dir="")
+            sess_dir = tmp / "tapes" / "sess_to" / "smith_cam"
+            sess_dir.mkdir(parents=True, exist_ok=True)
+            t0 = _dt(2026, 12, 11, 16, 31, 48)
+            for off in (0, 2, 4):
+                dt_s = _dt(2026, 12, 11, 16, 31, 48 + off)
+                (sess_dir / f"seg_{dt_s.strftime('%Y%m%d_%H%M%S')}.ts").write_bytes(b"ts")
+            s_ms = int(t0.timestamp() * 1000)
+            e_ms = s_ms + 6000
+
+            def fake_encode(*args, **kwargs):
+                svc._set_cut_error("encode_timeout", "Clip encode timed out after 120s", 504)
+                return False
+
+            svc._encode_segments_mp4 = fake_encode  # type: ignore[method-assign]
+            app = ac.create_app(svc)
+            client = app.test_client()
+            res = client.post(
+                "/api/clip",
+                json={
+                    "sessionId": "sess_to",
+                    "exName": "Smith Machine Row",
+                    "camera": "Smith Cam",
+                    "startMs": s_ms,
+                    "endMs": e_ms,
+                    "includeAudio": False,
+                },
+            )
+            self.assertEqual(res.status_code, 504)
+            body = res.get_json()
+            self.assertFalse(body["ok"])
+            self.assertEqual(body["errorCode"], "encode_timeout")
+            self.assertIn("timed out", body["error"].lower())
+        finally:
+            svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_detect_smart_sets_does_not_cache_empty_on_encode_failure(self) -> None:
+        from datetime import datetime as _dt
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_smart_nocache_"))
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False, drive_backup_dir="")
+            sess_dir = tmp / "tapes" / "sess_sc" / "smith_cam"
+            sess_dir.mkdir(parents=True, exist_ok=True)
+            base_dt = _dt(2026, 12, 11, 16, 31, 40)
+            samples = []
+            for i in range(6):
+                t_i = int(base_dt.timestamp() * 1000) + i * 2000
+                fn = f"seg_20261211_1631{40 + i * 2:02d}.ts"
+                (sess_dir / fn).write_bytes(b"ts")
+                samples.append({"camera": "Smith Cam", "startMs": t_i, "endMs": t_i + 2000, "energy": 20.0, "file": fn})
+            (tmp / "tapes" / "sess_sc" / "motion.jsonl").write_text(
+                "\n".join(json.dumps(s) for s in samples) + "\n", encoding="utf-8"
+            )
+            svc._encode_smart_scan_clip = lambda *a, **kw: False  # type: ignore[method-assign]
+            svc.detect_smart_sets(
+                "sess_sc",
+                camera="Smith Cam",
+                equip="smith",
+                ex_name="Smith Machine Row",
+                around_ms=samples[2]["startMs"],
+                window_start_ms=samples[0]["startMs"],
+                window_end_ms=samples[-1]["endMs"],
+            )
+            cache_path = tmp / "tapes" / "sess_sc" / "smart_sets_v5.json"
+            self.assertFalse(cache_path.exists())
+        finally:
+            svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_wallboard_armory_kiosk_client_and_wol_recovery(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="armory_wb_wol_test_"))
         cmds: list[list[str]] = []
