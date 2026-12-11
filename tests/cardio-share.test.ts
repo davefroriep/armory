@@ -407,4 +407,204 @@ describe('cardio shareable model', () => {
     expect(calls.some((c) => c.includes('Outdoor Run'))).toBe(true);
     expect(calls.some((c) => c.includes('Outdoor Ruck'))).toBe(false);
   });
+
+  it('builds dedicated Speed+HR run share cards for Galloway, breaker-trip gaps, Z5 4x4, and Incline Z2 / Free Run', () => {
+    const buildRunSamples = (
+      ranges: { sec: number; mph: number; hr: number; inc?: number }[],
+    ): Sample[] => {
+      const out: Sample[] = [];
+      let t = 0;
+      let dist = 0;
+      for (const r of ranges) {
+        const spdKmh = r.mph * 1.609344;
+        const mps = r.mph * 0.44704;
+        for (let i = 0; i < r.sec; i++) {
+          dist += mps;
+          out.push({
+            t,
+            w: 0,
+            cad: 0,
+            hr: r.hr,
+            dist,
+            kcal: t * 0.14,
+            tr: 0,
+            spd: Number(spdKmh.toFixed(2)),
+            inc: r.inc ?? 1.0,
+          });
+          t++;
+        }
+      }
+      return out;
+    };
+
+    const makeMockCtx = () => {
+      const calls: string[] = [];
+      const noopGrad = { addColorStop: () => {} };
+      const ctx = new Proxy(
+        {
+          createLinearGradient: () => noopGrad,
+          createRadialGradient: () => noopGrad,
+          measureText: (txt: string) => ({ width: txt.length * 14 }),
+          fillText: (txt: string) => { calls.push(txt); },
+        } as Record<string, unknown>,
+        {
+          get(target, prop) {
+            if (prop in target) return target[prop as string];
+            return () => {};
+          },
+          set(target, prop, value) {
+            target[prop as string] = value;
+            return true;
+          },
+        },
+      ) as unknown as CanvasRenderingContext2D;
+      return { ctx, calls };
+    };
+
+    // (1) Galloway 30s/90s (20m)
+    const galRanges: { sec: number; mph: number; hr: number; inc?: number }[] = [
+      { sec: 180, mph: 3.0, hr: 88, inc: 0.8 },
+    ];
+    for (let rep = 0; rep < 8; rep++) {
+      galRanges.push({ sec: 30, mph: 5.0, hr: 102 + rep * 2, inc: 0.8 });
+      galRanges.push({ sec: 90, mph: 3.2, hr: 95 + rep, inc: 0.8 });
+    }
+    galRanges.push({ sec: 60, mph: 2.5, hr: 92, inc: 0.0 });
+    const galSamples = buildRunSamples(galRanges);
+    const gal = buildCardioShareModel({
+      meta: makeMeta({
+        equipment: 'treadmill',
+        programId: 'tread-galloway-30-90',
+        name: 'Treadmill Galloway 30s/90s (20m)',
+        seconds: galSamples.length,
+        avgW: 0,
+        maxW: 0,
+        avgHr: 100,
+        maxHr: 118,
+        kj: 0,
+        rpe: 4,
+        distanceM: Math.round(galSamples[galSamples.length - 1].dist),
+      }),
+      samples: galSamples,
+      ftp: 182,
+      hrMax: 186,
+      kcal: 165,
+    });
+
+    expect(gal.mode).toBe('run');
+    expect(gal.isGalloway).toBe(true);
+    expect(gal.runZone).toBe('Z2');
+    expect(gal.runWorkReps).toBe(8);
+    expect(gal.runWorkAvgMph).toBe(5.0);
+    expect(gal.runRestAvgMph).toBe(3.2);
+    expect(gal.runBars.filter((b) => b[3] === 'work')).toHaveLength(8);
+    expect(gal.runBars.filter((b) => b[3] === 'rest')).toHaveLength(8);
+    expect(isOutdoorRuckCard(gal)).toBe(false);
+
+    const galDraw = makeMockCtx();
+    drawCardioShareCard(galDraw.ctx, gal);
+    expect(galDraw.calls).toContain('SPEED PROFILE + HEART RATE');
+    expect(galDraw.calls).toContain('RUN / WALK BREAKDOWN');
+    expect(galDraw.calls).toContain('JOG · 8 REPS');
+    expect(galDraw.calls).toContain('WALK RECOVERY');
+    expect(galDraw.calls.some((c) => c.startsWith('Z5 ≥'))).toBe(false);
+
+    // (2) Galloway with mid-run breaker-trip 0 mph gaps (45s twice)
+    const tripSamples = galSamples.map((s) => {
+      const tripped = (s.t >= 310 && s.t < 355) || (s.t >= 740 && s.t < 785);
+      return tripped ? { ...s, spd: 0 } : s;
+    });
+    const trip = buildCardioShareModel({
+      meta: makeMeta({
+        equipment: 'treadmill',
+        programId: 'tread-galloway-30-90',
+        name: 'Treadmill Galloway 30s/90s (20m)',
+        seconds: tripSamples.length,
+        avgW: 0,
+        maxW: 0,
+        avgHr: 101,
+        maxHr: 118,
+        kj: 0,
+      }),
+      samples: tripSamples,
+      ftp: 182,
+      hrMax: 186,
+    });
+    expect(trip.mode).toBe('run');
+    expect(trip.runWorkAvgMph).toBeGreaterThanOrEqual(4.8);
+    expect(Number.isNaN(trip.avgMph)).toBe(false);
+    expect(trip.runDecoupling == null || Number.isFinite(trip.runDecoupling)).toBe(true);
+
+    // (3) Treadmill Z5 Norwegian 4x4 Run
+    const z5Samples = buildRunSamples([
+      { sec: 300, mph: 3.2, hr: 112, inc: 1.0 },
+      { sec: 240, mph: 6.0, hr: 162, inc: 2.0 },
+      { sec: 180, mph: 3.0, hr: 132, inc: 1.0 },
+      { sec: 240, mph: 6.0, hr: 170, inc: 2.0 },
+      { sec: 180, mph: 3.0, hr: 136, inc: 1.0 },
+      { sec: 240, mph: 6.1, hr: 175, inc: 2.0 },
+      { sec: 180, mph: 3.0, hr: 140, inc: 1.0 },
+      { sec: 240, mph: 6.2, hr: 179, inc: 2.0 },
+      { sec: 180, mph: 3.0, hr: 142, inc: 1.0 },
+    ]);
+    const z5Run = buildCardioShareModel({
+      meta: makeMeta({
+        equipment: 'treadmill',
+        programId: 'tread-n4x4',
+        name: 'Treadmill Z5 — Norwegian 4×4',
+        seconds: z5Samples.length,
+        avgW: 0,
+        maxW: 0,
+        avgHr: 148,
+        maxHr: 179,
+        kj: 0,
+        rpe: 9,
+      }),
+      samples: z5Samples,
+      ftp: 182,
+      hrMax: 186,
+    });
+    expect(z5Run.mode).toBe('run');
+    expect(z5Run.runZone).toBe('Z5');
+    expect(z5Run.isGalloway).toBe(false);
+    expect(z5Run.runSplits).toHaveLength(4);
+
+    const z5Draw = makeMockCtx();
+    drawCardioShareCard(z5Draw.ctx, z5Run);
+    expect(z5Draw.calls).toContain('INTERVAL SPLITS');
+    expect(z5Draw.calls.some((c) => c.startsWith('Z5 ≥'))).toBe(true);
+
+    // (4) Incline Z2 Walk (45m, 2+ miles) & Free Run
+    const incSamples = buildRunSamples([
+      { sec: 300, mph: 3.0, hr: 105, inc: 2.0 },
+      { sec: 2100, mph: 3.2, hr: 124, inc: 6.0 },
+      { sec: 300, mph: 2.5, hr: 108, inc: 0.0 },
+    ]);
+    const incRun = buildCardioShareModel({
+      meta: makeMeta({
+        equipment: 'treadmill',
+        programId: 'tread-incline-z2',
+        name: 'Treadmill Z2 Incline Walk (45m)',
+        seconds: incSamples.length,
+        avgW: 0,
+        maxW: 0,
+        avgHr: 120,
+        maxHr: 129,
+        kj: 0,
+        rpe: 4,
+      }),
+      samples: incSamples,
+      ftp: 182,
+      hrMax: 186,
+    });
+    expect(incRun.mode).toBe('run');
+    expect(incRun.runZone).toBe('Z2');
+    expect(incRun.runMileSplits.length).toBeGreaterThanOrEqual(2);
+    expect(incRun.vertGainFt).toBeGreaterThan(500);
+
+    const incDraw = makeMockCtx();
+    drawCardioShareCard(incDraw.ctx, incRun);
+    expect(incDraw.calls).toContain('MILE SPLITS');
+    expect(incDraw.calls.some((c) => c.startsWith('Z2 HR '))).toBe(true);
+  });
 });

@@ -1,5 +1,5 @@
 import { fmtMiles, fmtPace, paceSecPerMile } from '../domain/gps';
-import { computeRuckVertGainFt } from '../domain/ruckHud';
+import { computeRuckMileSplits, computeRuckVertGainFt } from '../domain/ruckHud';
 import {
   projectLatLonToViewport,
   projectRoute,
@@ -12,8 +12,36 @@ import { EQUIPMENT_LABEL, type Sample, type WorkoutMeta } from '../types';
 import { DEFAULT_HR_MAX, hrZone, ZONE_COLOR } from '../ui/hr';
 import type { MapBackdrop, RuckRouteColorMode } from './mapTiles';
 
-export type CardioShareMode = 'z5' | 'z2' | 'hiit' | 'free' | 'hr';
+export type CardioShareMode = 'z5' | 'z2' | 'hiit' | 'free' | 'hr' | 'run';
 export type CardioBar = [t0: number, t1: number, watts: number, kind: PhaseKind];
+export type RunSpeedBar = [t0: number, t1: number, mph: number, kind: PhaseKind];
+
+export interface RunSplitItem {
+  n: number;
+  mph: number;
+  paceSec: number | null;
+  peakHr: number;
+  sec: number;
+  recSec: number | null;
+  recMph: number | null;
+  recPeakHr: number | null;
+  recEndHr: number | null;
+}
+
+export interface RunMileSplit {
+  mile: number;
+  paceSec: number;
+  paceText: string;
+  mph: number;
+  avgHr: number;
+  avgInc: number | null;
+}
+
+export interface RunHalfSplit {
+  mph: number;
+  paceSec: number | null;
+  hr: number;
+}
 
 export interface CardioSplitItem {
   n: number;
@@ -90,6 +118,23 @@ export interface CardioShareModel {
   isRun: boolean;
   vertGainFt: number;
   avgInclinePct: number | null;
+  runZone: 'Z2' | 'Z5' | null;
+  isGalloway: boolean;
+  avgMph: number;
+  maxMph: number;
+  avgPaceSec: number | null;
+  runBars: RunSpeedBar[];
+  runWorkAvgMph: number | null;
+  runRestAvgMph: number | null;
+  runWorkReps: number;
+  runWorkPeakHrAvg: number | null;
+  runRecDropAvg: number | null;
+  runTargetWorkMph: number | null;
+  runSplits: RunSplitItem[];
+  runMileSplits: RunMileSplit[];
+  runHalf1: RunHalfSplit | null;
+  runHalf2: RunHalfSplit | null;
+  runDecoupling: number | null;
 }
 
 export interface CardioShareDrawOpts {
@@ -212,6 +257,32 @@ interface SegmentWindow {
   endHr: number;
 }
 
+interface RunSegmentWindow {
+  kind: PhaseKind;
+  t0: number;
+  t1: number;
+  pairs: { s: Sample; mph: number }[];
+  avgMph: number;
+  activeMph: number;
+  peakHr: number;
+  endHr: number;
+}
+
+function sampleSpeedMph(samples: readonly Sample[]): number[] {
+  return samples.map((s, i) => {
+    if (s.spd !== undefined && Number.isFinite(s.spd) && s.spd >= 0) {
+      return s.spd / 1.609344;
+    }
+    if (i > 0) {
+      const prev = samples[i - 1];
+      const dt = Math.max(1, s.t - prev.t);
+      const dd = Math.max(0, s.dist - prev.dist);
+      return (dd / dt) * 2.236936;
+    }
+    return 0;
+  });
+}
+
 /** Builds a mode-aware, NaN-safe CardioShareModel from 1 Hz samples and workout metadata. */
 export function buildCardioShareModel(args: BuildCardioShareArgs): CardioShareModel {
   const { meta, samples } = args;
@@ -231,8 +302,17 @@ export function buildCardioShareModel(args: BuildCardioShareArgs): CardioShareMo
   const kj = Math.round(meta.kj || wattsArr.reduce((a, b) => a + b, 0) / 1000);
   const avgCad = samples.length ? Math.round(mean(samples.map((s) => s.cad))) : 0;
 
+  const isIndoorRuck = meta.programId === 'ruck' && meta.equipment === 'treadmill';
+  const isRun = meta.equipment === 'treadmill' && !isIndoorRuck;
+  const canHaveRoute = !isIndoorRuck && (meta.programId === 'ruck' || meta.equipment === 'treadmill' || meta.equipment === 'strength');
+  const route = canHaveRoute ? routeFromSamples(samples, 240) : [];
+  const routeStrokes = canHaveRoute ? routeStrokesFromSamples(samples, 300) : [];
+  const isOutdoorRun = isRun && route.length >= 2;
+
   let mode: CardioShareMode;
-  if (meta.programId === 'ruck' || meta.equipment === 'strength' || (avgW <= 0 && maxW <= 0)) {
+  if (isRun && !isOutdoorRun) {
+    mode = 'run';
+  } else if (meta.programId === 'ruck' || meta.equipment === 'strength' || (avgW <= 0 && maxW <= 0)) {
     mode = 'hr';
   } else if (prog?.zone === 'Z5') {
     mode = 'z5';
@@ -244,13 +324,8 @@ export function buildCardioShareModel(args: BuildCardioShareArgs): CardioShareMo
     mode = 'free';
   }
 
-  const isIndoorRuck = meta.programId === 'ruck' && meta.equipment === 'treadmill';
-  const isRun = meta.equipment === 'treadmill' && !isIndoorRuck;
   const packLb = mode === 'hr' ? parsePackLb(meta) : null;
-  const route = mode === 'hr' && !isIndoorRuck ? routeFromSamples(samples, 240) : [];
-  const routeStrokes = mode === 'hr' && !isIndoorRuck ? routeStrokesFromSamples(samples, 300) : [];
-  const isOutdoorRun = isRun && route.length >= 2;
-  const rawDist = mode === 'hr'
+  const rawDist = (mode === 'hr' || mode === 'run')
     ? (meta.distanceM ?? ((meta.equipment === 'treadmill' || route.length >= 2) && samples.length ? samples[samples.length - 1].dist : 0))
     : 0;
   const distanceM = rawDist > 0 ? rawDist : null;
@@ -307,7 +382,7 @@ export function buildCardioShareModel(args: BuildCardioShareArgs): CardioShareMo
   const bars: CardioBar[] = [];
   const isBillatProg = meta.programId === 'b6030' || meta.programId === 'spin-b6030';
 
-  if (mode !== 'hr' && samples.length > 0) {
+  if (mode !== 'hr' && mode !== 'run' && samples.length > 0) {
     if (segs.length > 0 && (mode === 'z5' || mode === 'hiit')) {
       let curT = 0;
       for (const g of segs) {
@@ -471,6 +546,188 @@ export function buildCardioShareModel(args: BuildCardioShareArgs): CardioShareMo
     }
   }
 
+  const runZone: 'Z2' | 'Z5' | null = prog?.zone === 'Z2' || prog?.zone === 'Z5' ? prog.zone : null;
+  const mphArr = mode === 'run' ? sampleSpeedMph(samples) : [];
+  const avgMph = mode === 'run'
+    ? (distanceM && durationSec > 0
+        ? Number(((distanceM / durationSec) * 2.236936).toFixed(1))
+        : Number(mean(mphArr).toFixed(1)))
+    : 0;
+  const maxMph = mode === 'run'
+    ? Number(mphArr.reduce((a, b) => Math.max(a, b), 0).toFixed(1))
+    : 0;
+  const avgPaceSec = mode === 'run'
+    ? (distanceM ? paceSecPerMile(durationSec, distanceM) : (avgMph >= 0.5 ? 3600 / avgMph : null))
+    : null;
+
+  const runWindows: RunSegmentWindow[] = [];
+  const runBars: RunSpeedBar[] = [];
+  let isGalloway = false;
+  let runWorkAvgMph: number | null = null;
+  let runRestAvgMph: number | null = null;
+  let runWorkReps = 0;
+  let runWorkPeakHrAvg: number | null = null;
+  let runRecDropAvg: number | null = null;
+  let runTargetWorkMph: number | null = null;
+  let runSplits: RunSplitItem[] = [];
+  let runMileSplits: RunMileSplit[] = [];
+  let runHalf1: RunHalfSplit | null = null;
+  let runHalf2: RunHalfSplit | null = null;
+  let runDecoupling: number | null = null;
+
+  if (mode === 'run' && samples.length > 0) {
+    if (segs.length > 0) {
+      let curT = 0;
+      for (const g of segs) {
+        const len = Math.max(0, Math.round(g.seconds));
+        if (len <= 0) continue;
+        const t0 = curT;
+        const t1 = Math.min(durationSec, curT + len);
+        curT += len;
+        if (t0 >= durationSec) break;
+        const winPairs: { s: Sample; mph: number }[] = [];
+        for (let i = 0; i < samples.length; i++) {
+          const s = samples[i];
+          if (s.t >= t0 && s.t < t1) winPairs.push({ s, mph: mphArr[i] });
+        }
+        if (!winPairs.length) continue;
+
+        const allMph = winPairs.map((x) => x.mph);
+        const movingMph = allMph.filter((v) => v >= 0.5);
+        const wHrs = winPairs.filter((x) => x.s.hr > 30).map((x) => x.s.hr);
+        const tailHrs = winPairs.slice(-4).filter((x) => x.s.hr > 30).map((x) => x.s.hr);
+        runWindows.push({
+          kind: g.kind,
+          t0,
+          t1,
+          pairs: winPairs,
+          avgMph: mean(allMph),
+          activeMph: mean(movingMph.length ? movingMph : allMph),
+          peakHr: wHrs.length ? Math.round(Math.max(...wHrs)) : 0,
+          endHr: tailHrs.length ? Math.round(mean(tailHrs)) : (wHrs.length ? Math.round(wHrs[wHrs.length - 1]) : 0),
+        });
+
+        const singleBar = (g.kind === 'work' || g.kind === 'rest') && len <= 90;
+        const chunk = singleBar ? Math.max(1, winPairs.length) : (durationSec >= 2100 ? 60 : 30);
+        let idx = 0;
+        while (idx < winPairs.length) {
+          const sl = winPairs.slice(idx, idx + chunk);
+          const barEnd = (sl[sl.length - 1]?.s.t ?? t0) + 1;
+          const barMph = Number(mean(sl.map((x) => x.mph)).toFixed(2));
+          if (
+            sl.length < 10 &&
+            chunk >= 20 &&
+            runBars.length &&
+            runBars[runBars.length - 1][3] === g.kind &&
+            runBars[runBars.length - 1][1] >= t0
+          ) {
+            const prev = runBars[runBars.length - 1];
+            const prevSpan = Math.max(1, prev[1] - prev[0]);
+            const addSpan = Math.max(1, barEnd - prev[1]);
+            prev[2] = Number((((prev[2] * prevSpan) + (barMph * addSpan)) / (prevSpan + addSpan)).toFixed(2));
+            prev[1] = barEnd;
+          } else {
+            runBars.push([sl[0].s.t, barEnd, barMph, g.kind]);
+          }
+          idx += chunk;
+        }
+      }
+    } else {
+      const bucket = durationSec >= 2100 ? 60 : durationSec >= 600 ? 30 : durationSec >= 180 ? 15 : 5;
+      for (let t0 = 0; t0 < durationSec; t0 += bucket) {
+        const t1 = Math.min(durationSec, t0 + bucket);
+        const sl: number[] = [];
+        for (let i = 0; i < samples.length; i++) {
+          if (samples[i].t >= t0 && samples[i].t < t1) sl.push(mphArr[i]);
+        }
+        if (!sl.length) continue;
+        runBars.push([t0, t1, Number(mean(sl).toFixed(2)), 'steady']);
+      }
+    }
+
+    const runWorkWindows = runWindows.filter((w) => w.kind === 'work');
+    const runRestWindows = runWindows.filter((w) => w.kind === 'rest');
+    isGalloway =
+      meta.programId.startsWith('tread-galloway') ||
+      meta.programId === 'tread-disney-10k' ||
+      (runZone === 'Z2' && runWorkWindows.length >= 2 && runRestWindows.length >= 2);
+
+    const workAllMph = runWorkWindows.flatMap((w) => w.pairs.map((x) => x.mph));
+    const workMovingMph = workAllMph.filter((v) => v >= 0.5);
+    runWorkAvgMph = workAllMph.length
+      ? Number(mean(workMovingMph.length ? workMovingMph : workAllMph).toFixed(1))
+      : null;
+
+    const restAllMph = runRestWindows.flatMap((w) => w.pairs.map((x) => x.mph));
+    const restMovingMph = restAllMph.filter((v) => v >= 0.5);
+    runRestAvgMph = restAllMph.length
+      ? Number(mean(restMovingMph.length ? restMovingMph : restAllMph).toFixed(1))
+      : null;
+
+    runWorkReps = runWorkWindows.length;
+    const workPeakHrs = runWorkWindows.map((w) => w.peakHr).filter((h) => h > 30);
+    runWorkPeakHrAvg = workPeakHrs.length ? Math.round(mean(workPeakHrs)) : null;
+
+    const restDrops = runRestWindows
+      .filter((w) => w.peakHr > 30 && w.endHr > 30)
+      .map((w) => Math.max(0, w.peakHr - w.endHr));
+    runRecDropAvg = restDrops.length ? Math.round(mean(restDrops)) : null;
+
+    runTargetWorkMph = segs.find((g) => (g.kind === 'work' || g.kind === 'steady') && g.mph != null)?.mph ?? null;
+
+    if (runZone === 'Z5' && runWorkWindows.length > 0 && runWorkWindows.length <= 6) {
+      const pureRunRests = runWindows.filter((w) => w.kind === 'rest');
+      runSplits = runWorkWindows.map((w, idx) => {
+        const rec = pureRunRests[idx] ?? null;
+        const mph = Number(w.activeMph.toFixed(1));
+        const recMph = rec ? Number(rec.activeMph.toFixed(1)) : null;
+        return {
+          n: idx + 1,
+          mph,
+          paceSec: mph >= 0.5 ? Math.round(3600 / mph) : null,
+          peakHr: w.peakHr,
+          sec: w.t1 - w.t0,
+          recSec: rec ? rec.t1 - rec.t0 : null,
+          recMph,
+          recPeakHr: rec ? rec.peakHr : null,
+          recEndHr: rec ? rec.endHr : null,
+        };
+      });
+    }
+
+    runMileSplits = computeRuckMileSplits(samples).map((sp) => ({
+      ...sp,
+      mph: Number((3600 / sp.paceSec).toFixed(1)),
+    }));
+
+    if (samples.length >= 300 && hasHr) {
+      const mid = Math.floor(samples.length / 2);
+      const h1Pairs: { mph: number; hr: number }[] = [];
+      const h2Pairs: { mph: number; hr: number }[] = [];
+      for (let i = 0; i < samples.length; i++) {
+        const hr = samples[i].hr;
+        const mph = mphArr[i];
+        if (hr > 30 && mph >= 0.5) {
+          (i < mid ? h1Pairs : h2Pairs).push({ mph, hr });
+        }
+      }
+      if (h1Pairs.length >= 30 && h2Pairs.length >= 30) {
+        const mph1 = mean(h1Pairs.map((p) => p.mph));
+        const mph2 = mean(h2Pairs.map((p) => p.mph));
+        const hr1 = mean(h1Pairs.map((p) => p.hr));
+        const hr2 = mean(h2Pairs.map((p) => p.hr));
+        const ef1 = mph1 / hr1;
+        const ef2 = mph2 / hr2;
+        if (ef1 > 0 && mph1 >= 0.5 && mph2 >= 0.5) {
+          const dec = Number((((ef1 - ef2) / ef1) * 100).toFixed(1));
+          runHalf1 = { mph: Number(mph1.toFixed(1)), paceSec: Math.round(3600 / mph1), hr: Math.round(hr1) };
+          runHalf2 = { mph: Number(mph2.toFixed(1)), paceSec: Math.round(3600 / mph2), hr: Math.round(hr2) };
+          runDecoupling = Math.abs(dec) > 40 ? null : dec;
+        }
+      }
+    }
+  }
+
   const rpe = args.rpeOverride !== undefined ? args.rpeOverride : meta.rpe;
   const lastSampleKcal = samples.length ? samples[samples.length - 1].kcal : 0;
   const kcal = args.kcal !== undefined
@@ -529,6 +786,23 @@ export function buildCardioShareModel(args: BuildCardioShareArgs): CardioShareMo
     isRun,
     vertGainFt,
     avgInclinePct,
+    runZone,
+    isGalloway,
+    avgMph,
+    maxMph,
+    avgPaceSec,
+    runBars,
+    runWorkAvgMph,
+    runRestAvgMph,
+    runWorkReps,
+    runWorkPeakHrAvg,
+    runRecDropAvg,
+    runTargetWorkMph,
+    runSplits,
+    runMileSplits,
+    runHalf1,
+    runHalf2,
+    runDecoupling,
   };
 }
 
@@ -1027,26 +1301,28 @@ export function drawCardioShareCard(
   const isHrOnly = m.mode === 'hr';
   const isFree = m.mode === 'free';
   const isHiit = m.mode === 'hiit';
+  const isRunCard = m.mode === 'run';
   if (opts?.mapBackdrop && isHrOnly && !m.isIndoorRuck && m.route.length >= 2) {
     drawOutdoorRuckMapCard(ctx, m, opts.mapBackdrop, opts.routeColorMode ?? 'amber');
     return;
   }
-  const accent = isZ2 ? '#22c55e' : isHrOnly ? '#f59e0b' : isFree ? '#1e9bff' : '#ff4d2e';
-  const badgeBg = isZ2
-    ? 'rgba(34,197,94,0.16)'
+  const tone = (isZ2 || (isRunCard && m.runZone === 'Z2'))
+    ? 'green'
     : isHrOnly
-      ? 'rgba(245,158,11,0.16)'
-      : isFree
-        ? 'rgba(30,155,255,0.16)'
-        : 'rgba(255,77,46,0.18)';
-  const badgeBorder = isZ2
-    ? 'rgba(34,197,94,0.5)'
-    : isHrOnly
-      ? 'rgba(245,158,11,0.5)'
-      : isFree
-        ? 'rgba(30,155,255,0.5)'
-        : 'rgba(255,77,46,0.55)';
-  const badgeText = isZ2 ? '#4ade80' : isHrOnly ? '#fbbf24' : isFree ? '#60a5fa' : '#ff7a61';
+      ? 'amber'
+      : (isFree || (isRunCard && m.runZone === null))
+        ? 'blue'
+        : 'coral';
+  const PALETTE = {
+    green: { accent: '#22c55e', badgeBg: 'rgba(34,197,94,0.16)', badgeBorder: 'rgba(34,197,94,0.5)', badgeText: '#4ade80', glow: 'rgba(34,197,94,0.12)' },
+    amber: { accent: '#f59e0b', badgeBg: 'rgba(245,158,11,0.16)', badgeBorder: 'rgba(245,158,11,0.5)', badgeText: '#fbbf24', glow: 'rgba(245,158,11,0.12)' },
+    blue: { accent: '#1e9bff', badgeBg: 'rgba(30,155,255,0.16)', badgeBorder: 'rgba(30,155,255,0.5)', badgeText: '#60a5fa', glow: 'rgba(30,155,255,0.12)' },
+    coral: { accent: '#ff4d2e', badgeBg: 'rgba(255,77,46,0.18)', badgeBorder: 'rgba(255,77,46,0.55)', badgeText: '#ff7a61', glow: 'rgba(255,77,46,0.13)' },
+  }[tone];
+  const accent = PALETTE.accent;
+  const badgeBg = PALETTE.badgeBg;
+  const badgeBorder = PALETTE.badgeBorder;
+  const badgeText = PALETTE.badgeText;
 
   // Background matching Strength card
   const bg = ctx.createLinearGradient(0, 0, 0, H);
@@ -1057,16 +1333,7 @@ export function drawCardioShareCard(
   ctx.fillRect(0, 0, W, H);
 
   const glow = ctx.createRadialGradient(220, 120, 10, 220, 120, 520);
-  glow.addColorStop(
-    0,
-    isZ2
-      ? 'rgba(34,197,94,0.12)'
-      : isHrOnly
-        ? 'rgba(245,158,11,0.12)'
-        : isFree
-          ? 'rgba(30,155,255,0.12)'
-          : 'rgba(255,77,46,0.13)',
-  );
+  glow.addColorStop(0, PALETTE.glow);
   glow.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = glow;
   ctx.fillRect(0, 0, W, 500);
@@ -1102,13 +1369,20 @@ export function drawCardioShareCard(
   ctx.fillStyle = badgeText;
   ctx.fillText(m.badge, PAD + 16, 148);
 
-  const metaBits = [
-    fmtMs(m.durationSec),
-    !isHrOnly && m.kj > 0 ? `${m.kj} kJ` : '',
-    !isHrOnly && m.avgCad > 0 ? `${m.avgCad} RPM` : '',
-    isHrOnly && m.kcal ? `~${m.kcal} kcal` : '',
-    m.rpe ? `RPE ${m.rpe}/10` : '',
-  ].filter(Boolean);
+  const metaBits = isRunCard
+    ? [
+        fmtMs(m.durationSec),
+        m.avgInclinePct != null && m.avgInclinePct > 0 ? `${m.avgInclinePct.toFixed(1)}% grade` : '',
+        m.kcal ? `~${m.kcal} kcal` : '',
+        m.rpe ? `RPE ${m.rpe}/10` : '',
+      ].filter(Boolean)
+    : [
+        fmtMs(m.durationSec),
+        !isHrOnly && m.kj > 0 ? `${m.kj} kJ` : '',
+        !isHrOnly && m.avgCad > 0 ? `${m.avgCad} RPM` : '',
+        isHrOnly && m.kcal ? `~${m.kcal} kcal` : '',
+        m.rpe ? `RPE ${m.rpe}/10` : '',
+      ].filter(Boolean);
   ctx.fillStyle = '#b3becd';
   ctx.font = font(600, 25);
   ctx.fillText(trunc(ctx, metaBits.join('  ·  '), W - PAD * 2 - bw - 18), PAD + bw + 18, 149);
@@ -1127,7 +1401,42 @@ export function drawCardioShareCard(
     [String(m.maxHr), zoneCol(m.maxHr)],
   ];
   let tiles: Tile[];
-  if (m.isIndoorRuck) {
+  if (isRunCard) {
+    const runSub = [
+      m.vertGainFt > 0 ? `+${m.vertGainFt} ft` : '',
+      m.avgInclinePct != null && m.avgInclinePct > 0 ? `${m.avgInclinePct.toFixed(1)}% grade` : '',
+    ].filter(Boolean).join(' · ') || 'Smart Tread';
+    const timeSub = m.isGalloway && m.runWorkReps > 0
+      ? `${m.runWorkReps} jog reps${m.kcal ? ` · ~${m.kcal} kcal` : ''}`
+      : m.runZone === 'Z5' && m.runSplits.length > 0
+        ? `${m.runSplits.length} reps${m.kcal ? ` · ~${m.kcal} kcal` : ''}`
+        : m.kcal
+          ? `~${m.kcal} kcal · Pk ${m.maxMph.toFixed(1)}`
+          : `Peak ${m.maxMph.toFixed(1)} mph`;
+    tiles = [
+      m.distanceM
+        ? { label: 'DISTANCE', val: `${fmtMiles(m.distanceM)} mi`, sub: runSub, color: badgeText }
+        : { label: 'TIME', val: fmtMs(m.durationSec), sub: runSub, color: badgeText },
+      {
+        label: 'AVG PACE',
+        val: m.avgPaceSec != null ? fmtPace(m.avgPaceSec) : '--:--',
+        sub: m.avgMph > 0 ? `/mi · ${m.avgMph.toFixed(1)} mph avg` : 'per mile',
+        color: '#ffffff',
+      },
+      { label: 'TIME', val: fmtMs(m.durationSec), sub: timeSub, color: '#cbd5e1' },
+      m.hasHr
+        ? {
+            label: 'AVG / MAX HR',
+            val: `${m.avgHr} / ${m.maxHr}`,
+            sub: `Z${hrZone(m.avgHr, m.hrMaxCfg).z} avg · ${Math.round((m.maxHr / m.hrMaxCfg) * 100)}% HRmax`,
+            color: zoneCol(m.maxHr),
+            parts: dualHrParts(),
+          }
+        : m.kcal
+          ? { label: 'EST KCAL', val: `${m.kcal}`, sub: `Peak ${m.maxMph.toFixed(1)} mph`, color: '#38bdf8' }
+          : { label: 'PEAK SPEED', val: `${m.maxMph.toFixed(1)}`, sub: 'mph top belt speed', color: '#38bdf8' },
+    ];
+  } else if (m.isIndoorRuck) {
     tiles = [
       m.distanceM
         ? { label: 'DISTANCE', val: `${fmtMiles(m.distanceM)} mi`, sub: `${fmtPace(paceSecPerMile(m.durationSec, m.distanceM))} /mi pace`, color: '#fbbf24' }
@@ -1235,6 +1544,7 @@ export function drawCardioShareCard(
 
   // Determine whether middle splits/physiology strip is shown
   const hasSplitsBlock =
+    isRunCard ||
     (isZ2 && (m.half1 != null || m.z2PowerPct != null)) ||
     (m.mode === 'z5' && (m.isBillat ? m.billatSets.length > 0 : m.splits.length > 0)) ||
     (isHiit && m.workAvgW != null);
@@ -1256,11 +1566,27 @@ export function drawCardioShareCard(
   // Panel Header & Legend
   ctx.fillStyle = MUT;
   ctx.font = font(800, 20);
-  const panelTitle = isHrOnly ? 'HEART RATE PROFILE' : m.hasHr ? 'POWER PROFILE + HEART RATE' : 'POWER PROFILE';
+  const panelTitle = isRunCard
+    ? (m.hasHr ? 'SPEED PROFILE + HEART RATE' : 'SPEED PROFILE')
+    : isHrOnly
+      ? 'HEART RATE PROFILE'
+      : m.hasHr
+        ? 'POWER PROFILE + HEART RATE'
+        : 'POWER PROFILE';
   ctx.fillText(panelTitle, panelX + 26, panelY + 38);
 
   const legendItems: { color: string; label: string; type: 'box' | 'line' | 'dash' }[] = [];
-  if (!isHrOnly) {
+  if (isRunCard) {
+    if (m.isGalloway) {
+      legendItems.push({ color: '#22c55e', label: 'Jog mph', type: 'box' });
+      legendItems.push({ color: '#64748b', label: 'Walk mph', type: 'box' });
+    } else if (m.runZone === 'Z5') {
+      legendItems.push({ color: '#ff4d2e', label: 'Work mph', type: 'box' });
+      legendItems.push({ color: '#64748b', label: 'Walk mph', type: 'box' });
+    } else {
+      legendItems.push({ color: m.runZone === 'Z2' ? '#22c55e' : '#38bdf8', label: 'Speed mph', type: 'box' });
+    }
+  } else if (!isHrOnly) {
     if (isZ2) legendItems.push({ color: '#22c55e', label: 'Zone 2 W', type: 'box' });
     else if (isFree) legendItems.push({ color: '#ff6b4a', label: 'Power W', type: 'box' });
     else {
@@ -1270,7 +1596,7 @@ export function drawCardioShareCard(
     }
   }
   if (m.hasHr) legendItems.push({ color: '#ff3b6b', label: 'HR bpm', type: 'line' });
-  if (!isHrOnly && m.ftp > 0) legendItems.push({ color: 'rgba(255,255,255,0.45)', label: `FTP ${m.ftp}W`, type: 'dash' });
+  if (!isHrOnly && !isRunCard && m.ftp > 0) legendItems.push({ color: 'rgba(255,255,255,0.45)', label: `FTP ${m.ftp}W`, type: 'dash' });
 
   let lx = panelX + panelW - 26;
   ctx.font = font(600, 18);
@@ -1315,17 +1641,25 @@ export function drawCardioShareCard(
     ? Math.max(200, Math.ceil((maxBarW + 25) / 50) * 50)
     : Math.max(250, Math.ceil((Math.max(maxBarW, m.workAvgW ?? 0, m.ftp) + 25) / 50) * 50);
 
+  const maxBarMph = m.runBars.length ? Math.max(...m.runBars.map((b) => b[2])) : m.maxMph;
+  const maxSpd = Math.max(6, Math.ceil((Math.max(maxBarMph, m.runTargetWorkMph ?? 0, m.maxMph) + 0.8) / 2) * 2);
+
+  const isZ2Zone = isZ2 || (isRunCard && m.runZone === 'Z2');
+  const isZ5Zone = !isHrOnly && !isZ2 && !isFree && (!isRunCard || m.runZone === 'Z5');
+
   const minHrInPts = m.hrPts.length ? Math.min(...m.hrPts.map((p) => p[1])) : 90;
-  const minHrScale = isZ2 ? Math.min(80, Math.floor((minHrInPts - 8) / 10) * 10) : Math.min(80, Math.floor((minHrInPts - 6) / 10) * 10);
-  const maxHrScale = isZ2 ? Math.max(150, m.maxHr + 10) : Math.max(m.hrMaxCfg + 4, m.maxHr + 10);
+  const minHrScale = isZ2Zone ? Math.min(80, Math.floor((minHrInPts - 8) / 10) * 10) : Math.min(80, Math.floor((minHrInPts - 6) / 10) * 10);
+  const maxHrScale = isZ2Zone ? Math.max(150, m.maxHr + 10) : Math.max(m.hrMaxCfg + 4, m.maxHr + 10);
 
   const xOfT = (t: number): number => px + Math.max(0, Math.min(1, t / m.durationSec)) * pw;
   const yOfW = (watts: number): number => py + ph - Math.max(0, Math.min(1, watts / maxP)) * ph;
+  const yOfSpd = (mph: number): number => py + ph - Math.max(0, Math.min(1, mph / maxSpd)) * ph;
   const yOfHr = (hr: number): number => py + ph - Math.max(0, Math.min(1, (hr - minHrScale) / Math.max(20, maxHrScale - minHrScale))) * ph;
 
   // Target HR band
+  let z2BandInfo: { low: number; high: number; yTop: number } | null = null;
   if (m.hasHr) {
-    if (isZ2) {
+    if (isZ2Zone) {
       const z2Low = Math.round(m.hrMaxCfg * 0.6);
       const z2High = Math.round(m.hrMaxCfg * 0.7);
       const yTop = yOfHr(z2High);
@@ -1333,13 +1667,9 @@ export function drawCardioShareCard(
       if (yBot > yTop) {
         ctx.fillStyle = 'rgba(56, 189, 248, 0.09)';
         ctx.fillRect(px, yTop, pw, yBot - yTop);
-        ctx.fillStyle = 'rgba(56, 189, 248, 0.58)';
-        ctx.font = font(700, 16);
-        ctx.textAlign = 'right';
-        ctx.fillText(`Z2 HR ${z2Low}–${z2High}`, px + pw - 8, yTop + 18);
-        ctx.textAlign = 'left';
+        z2BandInfo = { low: z2Low, high: z2High, yTop };
       }
-    } else if (!isFree) {
+    } else if (isZ5Zone) {
       const z5Thresh = Math.round(m.hrMaxCfg * 0.9);
       const yZ5 = yOfHr(z5Thresh);
       if (yZ5 > py) {
@@ -1372,6 +1702,33 @@ export function drawCardioShareCard(
       ctx.fillText(`${hv}`, px - 12, y + 6);
     }
     ctx.textAlign = 'left';
+  } else if (isRunCard) {
+    const stepSpd = maxSpd <= 5 ? 1 : 2;
+    ctx.font = font(600, 18);
+    for (let sv = 0; sv <= maxSpd; sv += stepSpd) {
+      const y = yOfSpd(sv);
+      ctx.strokeStyle = sv === 0 ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.06)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(px, y);
+      ctx.lineTo(px + pw, y);
+      ctx.stroke();
+      ctx.fillStyle = '#64748b';
+      ctx.textAlign = 'right';
+      ctx.fillText(`${sv}`, px - 12, y + 6);
+    }
+    ctx.textAlign = 'left';
+
+    if (m.hasHr) {
+      const hrStep = isZ2Zone ? 20 : 25;
+      const startTick = Math.ceil((minHrScale + 5) / hrStep) * hrStep;
+      ctx.font = font(600, 18);
+      for (let hv = startTick; hv <= maxHrScale - 4; hv += hrStep) {
+        const y = yOfHr(hv);
+        ctx.fillStyle = 'rgba(255, 92, 133, 0.72)';
+        ctx.fillText(`${hv}`, px + pw + 12, y + 6);
+      }
+    }
   } else {
     const stepW = maxP <= 250 ? 50 : 100;
     ctx.font = font(600, 18);
@@ -1401,8 +1758,105 @@ export function drawCardioShareCard(
     }
   }
 
-  // Phase-aligned Power Bars
-  if (!isHrOnly) {
+  // Phase-aligned Speed Bars (Run) or Power Bars (Bike)
+  if (isRunCard) {
+    const drawSpdPill = (yLine: number, txt: string, color: string): void => {
+      ctx.font = font(700, 15);
+      const pwPill = ctx.measureText(txt).width + 16;
+      const pillTop = Math.max(py + 4, Math.min(py + ph - 24, yLine - 24));
+      ctx.fillStyle = 'rgba(11, 18, 27, 0.88)';
+      drawRoundedRect(ctx, px + 8, pillTop, pwPill, 20, 6);
+      ctx.fill();
+      ctx.fillStyle = color;
+      ctx.fillText(txt, px + 16, pillTop + 15);
+    };
+
+    for (const [t0, t1, mph, kind] of m.runBars) {
+      if (mph <= 0.05) continue;
+      const bx0 = xOfT(t0);
+      const bx1 = xOfT(t1);
+      const bwRaw = bx1 - bx0;
+      const gap = bwRaw > 14 ? 2.5 : 1.4;
+      const bx = bx0 + gap / 2;
+      const bwBar = Math.max(2, bwRaw - gap);
+      const by = yOfSpd(mph);
+      const bh = Math.max(2, py + ph - by);
+      const [cTop, cBot] = kind === 'work'
+        ? (m.runZone === 'Z5' ? PHASE_GRAD.work : PHASE_GRAD.steady)
+        : kind === 'steady'
+          ? (m.runZone === 'Z2' ? PHASE_GRAD.steady : ['#38bdf8', '#0284c7'])
+          : (PHASE_GRAD[kind] ?? PHASE_GRAD.rest);
+      const barGrad = ctx.createLinearGradient(0, by, 0, py + ph);
+      barGrad.addColorStop(0, cTop);
+      barGrad.addColorStop(1, cBot);
+      ctx.fillStyle = barGrad;
+      const rad = Math.min(4, bwBar * 0.35, bh * 0.5);
+      drawRoundedRect(ctx, bx, by, bwBar, bh, [rad, rad, 0, 0]);
+      ctx.fill();
+    }
+
+    if (m.isGalloway && m.runWorkAvgMph != null) {
+      const yWork = yOfSpd(m.runWorkAvgMph);
+      ctx.save();
+      ctx.setLineDash([8, 5]);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = 'rgba(74, 222, 128, 0.85)';
+      ctx.beginPath();
+      ctx.moveTo(px, yWork);
+      ctx.lineTo(px + pw, yWork);
+      ctx.stroke();
+      const yRest = m.runRestAvgMph != null ? yOfSpd(m.runRestAvgMph) : null;
+      const showRest = yRest != null && Math.abs(yRest - yWork) >= 28;
+      if (showRest && yRest != null) {
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.78)';
+        ctx.beginPath();
+        ctx.moveTo(px, yRest);
+        ctx.lineTo(px + pw, yRest);
+        ctx.stroke();
+      }
+      ctx.restore();
+      drawSpdPill(yWork, `JOG AVG ${m.runWorkAvgMph.toFixed(1)} MPH`, '#4ade80');
+      if (showRest && yRest != null && m.runRestAvgMph != null) {
+        drawSpdPill(yRest, `WALK AVG ${m.runRestAvgMph.toFixed(1)} MPH`, '#cbd5e1');
+      }
+    } else if (m.runZone === 'Z5' && m.runWorkAvgMph != null) {
+      const yWork = yOfSpd(m.runWorkAvgMph);
+      ctx.save();
+      ctx.setLineDash([8, 5]);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = 'rgba(255, 138, 112, 0.85)';
+      ctx.beginPath();
+      ctx.moveTo(px, yWork);
+      ctx.lineTo(px + pw, yWork);
+      ctx.stroke();
+      const yRest = m.runRestAvgMph != null ? yOfSpd(m.runRestAvgMph) : null;
+      const showRest = yRest != null && Math.abs(yRest - yWork) >= 28;
+      if (showRest && yRest != null) {
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.78)';
+        ctx.beginPath();
+        ctx.moveTo(px, yRest);
+        ctx.lineTo(px + pw, yRest);
+        ctx.stroke();
+      }
+      ctx.restore();
+      drawSpdPill(yWork, `WORK AVG ${m.runWorkAvgMph.toFixed(1)} MPH`, '#ff9b85');
+      if (showRest && yRest != null && m.runRestAvgMph != null) {
+        drawSpdPill(yRest, `WALK AVG ${m.runRestAvgMph.toFixed(1)} MPH`, '#cbd5e1');
+      }
+    } else if (m.runTargetWorkMph != null) {
+      const yTgt = yOfSpd(m.runTargetWorkMph);
+      ctx.save();
+      ctx.setLineDash([8, 5]);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = 'rgba(74, 222, 128, 0.85)';
+      ctx.beginPath();
+      ctx.moveTo(px, yTgt);
+      ctx.lineTo(px + pw, yTgt);
+      ctx.stroke();
+      ctx.restore();
+      drawSpdPill(yTgt, `TARGET ${m.runTargetWorkMph.toFixed(1)} MPH`, '#4ade80');
+    }
+  } else if (!isHrOnly) {
     for (const [t0, t1, watts, kind] of m.bars) {
       const bx0 = xOfT(t0);
       const bx1 = xOfT(t1);
@@ -1490,6 +1944,24 @@ export function drawCardioShareCard(
         ctx.fillText(`REST AVG ${m.restAvgW}W`, px + 14, yRest - 9);
       }
     }
+  }
+
+  if (z2BandInfo) {
+    const pkX = m.maxHr > 0 ? xOfT(m.peakHrT) : 0;
+    const pkY = m.maxHr > 0 ? yOfHr(m.maxHr) : 0;
+    const pkPillY = pkY - 34 < py + 6 ? pkY + 14 : pkY - 32;
+    const peakNearRight = m.maxHr > 0 && pkX > px + pw - 240 && Math.abs((pkPillY + 12) - (z2BandInfo.yTop + 14)) < 52;
+    const z2Txt = `Z2 HR ${z2BandInfo.low}–${z2BandInfo.high}`;
+    ctx.font = font(700, 15);
+    const z2W = ctx.measureText(z2Txt).width + 14;
+    const z2X = peakNearRight ? px + 8 : px + pw - z2W - 8;
+    const z2Y = z2BandInfo.yTop + 4;
+    ctx.fillStyle = 'rgba(11, 18, 27, 0.86)';
+    drawRoundedRect(ctx, z2X, z2Y, z2W, 20, 6);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.85)';
+    ctx.textAlign = 'left';
+    ctx.fillText(z2Txt, z2X + 7, z2Y + 15);
   }
 
   // Smooth HR Curve Overlay
@@ -1595,16 +2067,251 @@ export function drawCardioShareCard(
   if (hasSplitsBlock) {
     ctx.fillStyle = MUT;
     ctx.font = font(800, 20);
-    const secLabel = isZ2
-      ? 'AEROBIC DRIFT & EFFICIENCY'
-      : isHiit
-        ? 'INTERVAL SUMMARY'
-        : m.isBillat
-          ? 'SET BREAKDOWN'
-          : 'INTERVAL SPLITS';
+    const secLabel = isRunCard
+      ? (m.isGalloway
+          ? 'RUN / WALK BREAKDOWN'
+          : m.runZone === 'Z5' && m.runSplits.length > 0
+            ? 'INTERVAL SPLITS'
+            : m.runMileSplits.length >= 2
+              ? 'MILE SPLITS'
+              : m.runHalf1 && m.runHalf2
+                ? 'PACING & AEROBIC DRIFT'
+                : 'RUN SUMMARY')
+      : isZ2
+        ? 'AEROBIC DRIFT & EFFICIENCY'
+        : isHiit
+          ? 'INTERVAL SUMMARY'
+          : m.isBillat
+            ? 'SET BREAKDOWN'
+            : 'INTERVAL SPLITS';
     ctx.fillText(secLabel, PAD, nextY + 18);
 
-    if (isZ2) {
+    const drawThreeCards = (cards: { title: string; big: string; sub: string; col: string; bigSize?: number }[]): void => {
+      const cw = (W - PAD * 2 - 2 * 18) / 3;
+      cards.forEach((c, idx) => {
+        const cx = PAD + idx * (cw + 18);
+        ctx.fillStyle = '#111a24';
+        ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+        ctx.lineWidth = 1.5;
+        drawRoundedRect(ctx, cx, nextY + 34, cw, 146, 18);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = MUT;
+        ctx.font = font(800, 19);
+        ctx.fillText(trunc(ctx, c.title, cw - 36), cx + 20, nextY + 68);
+        ctx.fillStyle = c.col;
+        ctx.font = font(800, c.bigSize ?? (c.big.length > 8 ? 36 : 44));
+        ctx.fillText(trunc(ctx, c.big, cw - 36), cx + 20, nextY + 124);
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = font(600, 17);
+        ctx.fillText(trunc(ctx, c.sub, cw - 36), cx + 20, nextY + 158);
+      });
+    };
+
+    if (isRunCard) {
+      if (m.isGalloway) {
+        const jogPace = m.runWorkAvgMph != null && m.runWorkAvgMph >= 0.5 ? `${fmtPace(3600 / m.runWorkAvgMph)} /mi` : '--';
+        const walkPace = m.runRestAvgMph != null && m.runRestAvgMph >= 0.5 ? `${fmtPace(3600 / m.runRestAvgMph)} /mi` : '--';
+        const thirdCard = m.runDecoupling != null
+          ? {
+              title: 'AEROBIC DRIFT',
+              big: `${m.runDecoupling > 0 ? '+' : ''}${m.runDecoupling.toFixed(1)}%`,
+              sub: [
+                m.vertGainFt > 0 ? `+${m.vertGainFt} ft` : '',
+                m.avgInclinePct != null && m.avgInclinePct > 0 ? `${m.avgInclinePct.toFixed(1)}%` : '',
+                m.runHalf1 && m.runHalf2 ? `${m.runHalf1.hr}→${m.runHalf2.hr} bpm` : '',
+              ].filter(Boolean).join(' · ') || 'Spd:Hr drift',
+              col: m.runDecoupling <= 5 ? '#4ade80' : m.runDecoupling <= 10 ? '#fbbf24' : '#ff6b4a',
+            }
+          : {
+              title: 'GRADE & CLIMB',
+              big: m.vertGainFt > 0
+                ? `+${m.vertGainFt} ft`
+                : m.avgInclinePct != null
+                  ? `${m.avgInclinePct.toFixed(1)}%`
+                  : `${m.maxMph.toFixed(1)} mph`,
+              sub: m.avgInclinePct != null
+                ? `Avg ${m.avgInclinePct.toFixed(1)}% grade · Pk ${m.maxMph.toFixed(1)} mph`
+                : `Peak ${m.maxMph.toFixed(1)} mph`,
+              col: '#38bdf8',
+            };
+        drawThreeCards([
+          {
+            title: m.runWorkReps > 0 ? `JOG · ${m.runWorkReps} REPS` : 'JOG AVG',
+            big: jogPace,
+            sub: [
+              m.runWorkAvgMph != null ? `${m.runWorkAvgMph.toFixed(1)} mph` : '--',
+              m.runWorkPeakHrAvg ? `Pk ${m.runWorkPeakHrAvg} bpm` : '',
+            ].filter(Boolean).join(' · '),
+            col: '#4ade80',
+            bigSize: 38,
+          },
+          {
+            title: 'WALK RECOVERY',
+            big: walkPace,
+            sub: [
+              m.runRestAvgMph != null ? `${m.runRestAvgMph.toFixed(1)} mph` : '',
+              m.runRecDropAvg != null && m.runRecDropAvg > 0 ? `HR −${m.runRecDropAvg} bpm` : '',
+            ].filter(Boolean).join(' · ') || 'Active walk',
+            col: '#cbd5e1',
+            bigSize: 38,
+          },
+          thirdCard,
+        ]);
+      } else if (m.runZone === 'Z5' && m.runSplits.length > 0) {
+        const n = m.runSplits.length;
+        const gap = 14;
+        const cw = (W - PAD * 2 - (n - 1) * gap) / n;
+        m.runSplits.forEach((sp, idx) => {
+          const cx = PAD + idx * (cw + gap);
+          ctx.fillStyle = '#111a24';
+          ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+          ctx.lineWidth = 1.5;
+          drawRoundedRect(ctx, cx, nextY + 34, cw, 108, 16);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = MUT;
+          ctx.font = font(800, 18);
+          ctx.fillText(`REP ${sp.n}`, cx + 16, nextY + 64);
+          ctx.fillStyle = '#fff';
+          ctx.font = font(800, n >= 5 ? 30 : 34);
+          ctx.fillText(`${sp.mph.toFixed(1)} mph`, cx + 16, nextY + 104);
+          ctx.fillStyle = sp.peakHr > 0 ? hrZoneColor(sp.peakHr, m.hrMaxCfg) : '#94a3b8';
+          ctx.font = font(700, 18);
+          ctx.fillText(
+            sp.peakHr > 0
+              ? `Pk ${sp.peakHr} bpm${sp.paceSec ? ` · ${fmtPace(sp.paceSec)}` : ''}`
+              : (sp.paceSec ? `${fmtPace(sp.paceSec)} /mi` : fmtMs(sp.sec)),
+            cx + 16,
+            nextY + 129,
+          );
+        });
+
+        const recs = m.runSplits
+          .filter((s) => s.recSec != null)
+          .map((s) => {
+            if (s.recEndHr && s.recPeakHr) {
+              return `${fmtMs(s.recSec!)} → ${s.recEndHr} (−${Math.max(0, s.recPeakHr - s.recEndHr)})`;
+            }
+            return `${fmtMs(s.recSec!)} @ ${(s.recMph ?? 0).toFixed(1)} mph`;
+          });
+        if (recs.length) {
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = font(600, 20);
+          ctx.fillText(trunc(ctx, `Recoveries:  ${recs.join('   ·   ')}`, W - PAD * 2), PAD, nextY + 178);
+        }
+      } else if (m.runMileSplits.length >= 2 && m.runMileSplits.length <= 4) {
+        const n = m.runMileSplits.length;
+        const gap = 16;
+        const cw = (W - PAD * 2 - (n - 1) * gap) / n;
+        m.runMileSplits.forEach((sp, idx) => {
+          const cx = PAD + idx * (cw + gap);
+          ctx.fillStyle = '#111a24';
+          ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+          ctx.lineWidth = 1.5;
+          drawRoundedRect(ctx, cx, nextY + 34, cw, 146, 18);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = MUT;
+          ctx.font = font(800, 19);
+          ctx.fillText(`MILE ${sp.mile}`, cx + 18, nextY + 68);
+          ctx.fillStyle = '#4ade80';
+          ctx.font = font(800, n >= 4 ? 32 : 38);
+          ctx.fillText(`${sp.paceText} /mi`, cx + 18, nextY + 122);
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = font(600, 17);
+          const sub = [
+            `${sp.mph.toFixed(1)} mph`,
+            sp.avgHr > 0 ? `${sp.avgHr} bpm` : '',
+            sp.avgInc != null && sp.avgInc > 0 ? `${sp.avgInc.toFixed(1)}%` : '',
+          ].filter(Boolean).join(' · ');
+          ctx.fillText(trunc(ctx, sub, cw - 32), cx + 18, nextY + 158);
+        });
+      } else if (m.runMileSplits.length >= 5) {
+        const boxW = W - PAD * 2;
+        ctx.fillStyle = '#111a24';
+        ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+        ctx.lineWidth = 1.5;
+        drawRoundedRect(ctx, PAD, nextY + 34, boxW, 146, 18);
+        ctx.fill();
+        ctx.stroke();
+
+        const shown = m.runMileSplits.slice(0, 6);
+        const colW = (boxW - 48) / 2;
+        shown.forEach((sp, idx) => {
+          const col = idx < 3 ? 0 : 1;
+          const row = idx % 3;
+          const rx = PAD + 24 + col * colW;
+          const ry = nextY + 70 + row * 38;
+          ctx.fillStyle = MUT;
+          ctx.font = font(800, 18);
+          ctx.fillText(`MI ${sp.mile}`, rx, ry);
+          ctx.fillStyle = '#fff';
+          ctx.font = font(800, 22);
+          ctx.fillText(`${sp.paceText} /mi`, rx + 62, ry);
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = font(600, 18);
+          const meta = [
+            `${sp.mph.toFixed(1)} mph`,
+            sp.avgHr > 0 ? `${sp.avgHr} bpm` : '',
+          ].filter(Boolean).join(' · ');
+          ctx.fillText(trunc(ctx, meta, colW - 186), rx + 178, ry);
+        });
+      } else if (m.runHalf1 && m.runHalf2) {
+        drawThreeCards([
+          {
+            title: '1ST HALF',
+            big: m.runHalf1.paceSec ? `${fmtPace(m.runHalf1.paceSec)} /mi` : `${m.runHalf1.mph.toFixed(1)} mph`,
+            sub: `${m.runHalf1.mph.toFixed(1)} mph · ${m.runHalf1.hr} bpm`,
+            col: '#cbd5e1',
+            bigSize: 38,
+          },
+          {
+            title: '2ND HALF',
+            big: m.runHalf2.paceSec ? `${fmtPace(m.runHalf2.paceSec)} /mi` : `${m.runHalf2.mph.toFixed(1)} mph`,
+            sub: `${m.runHalf2.mph.toFixed(1)} mph · ${m.runHalf2.hr} bpm`,
+            col: '#cbd5e1',
+            bigSize: 38,
+          },
+          m.runDecoupling != null
+            ? {
+                title: 'AEROBIC DRIFT',
+                big: `${m.runDecoupling > 0 ? '+' : ''}${m.runDecoupling.toFixed(1)}%`,
+                sub: `${m.vertGainFt > 0 ? `+${m.vertGainFt} ft · ` : ''}Spd:Hr ${m.runDecoupling <= 5 ? 'Solid' : 'Drift'}`,
+                col: m.runDecoupling <= 5 ? '#4ade80' : '#fbbf24',
+              }
+            : {
+                title: 'GRADE & CLIMB',
+                big: m.vertGainFt > 0 ? `+${m.vertGainFt} ft` : `${(m.avgInclinePct ?? 0).toFixed(1)}%`,
+                sub: `Avg ${(m.avgInclinePct ?? 0).toFixed(1)}% grade`,
+                col: '#38bdf8',
+              },
+        ]);
+      } else {
+        drawThreeCards([
+          {
+            title: 'AVG SPEED',
+            big: `${m.avgMph.toFixed(1)} mph`,
+            sub: m.avgPaceSec != null ? `${fmtPace(m.avgPaceSec)} /mi pace` : 'Belt speed',
+            col: '#4ade80',
+            bigSize: 38,
+          },
+          {
+            title: 'PEAK SPEED',
+            big: `${m.maxMph.toFixed(1)} mph`,
+            sub: m.maxMph >= 0.5 ? `${fmtPace(3600 / m.maxMph)} /mi peak` : 'Top speed',
+            col: '#ffffff',
+            bigSize: 38,
+          },
+          {
+            title: 'GRADE & CLIMB',
+            big: m.vertGainFt > 0 ? `+${m.vertGainFt} ft` : m.avgInclinePct != null ? `${m.avgInclinePct.toFixed(1)}%` : '--',
+            sub: m.avgInclinePct != null ? `Avg ${m.avgInclinePct.toFixed(1)}% grade` : 'Treadmill',
+            col: '#38bdf8',
+          },
+        ]);
+      }
+    } else if (isZ2) {
       const cards = [
         m.half1
           ? { title: '1ST HALF', big: `${m.half1.w} W`, sub: `${m.half1.hr} bpm · EF ${m.half1.ef.toFixed(2)}`, col: '#cbd5e1' }
@@ -1874,15 +2581,29 @@ export function drawCardioShareCard(
   }
 
   // Footer matching Strength card
-  const footBits = [
-    !isHrOnly ? `NP ${m.npW} W` : (m.packLb ? `${m.packLb} lb pack` : m.isOutdoorRun ? 'Outdoor Run' : m.isRun ? 'Run' : 'Ruck'),
-    !isHrOnly && m.kj > 0 ? `${m.kj} kJ` : '',
-    m.kcal ? `~${m.kcal} kcal` : '',
-    m.rpe ? `RPE ${m.rpe}/10` : '',
-  ].filter(Boolean);
+  const runClimbBit = m.vertGainFt > 0 && m.avgInclinePct != null && m.avgInclinePct > 0
+    ? `+${m.vertGainFt} ft (${m.avgInclinePct.toFixed(1)}%)`
+    : m.vertGainFt > 0
+      ? `+${m.vertGainFt} ft`
+      : m.avgInclinePct != null && m.avgInclinePct > 0
+        ? `${m.avgInclinePct.toFixed(1)}% grade`
+        : '';
+  const footBits = isRunCard
+    ? [
+        m.avgMph > 0 ? `Avg ${m.avgMph.toFixed(1)} mph` : '',
+        runClimbBit,
+        m.kcal ? `~${m.kcal} kcal` : '',
+        m.rpe ? `RPE ${m.rpe}/10` : '',
+      ].filter(Boolean)
+    : [
+        !isHrOnly ? `NP ${m.npW} W` : (m.packLb ? `${m.packLb} lb pack` : m.isOutdoorRun ? 'Outdoor Run' : m.isRun ? 'Run' : 'Ruck'),
+        !isHrOnly && m.kj > 0 ? `${m.kj} kJ` : '',
+        m.kcal ? `~${m.kcal} kcal` : '',
+        m.rpe ? `RPE ${m.rpe}/10` : '',
+      ].filter(Boolean);
   ctx.fillStyle = '#4b5563';
-  ctx.font = font(700, 24);
-  ctx.fillText(trunc(ctx, footBits.join('  ·  '), W - PAD * 2 - 320), PAD, 1296);
+  ctx.font = font(700, isRunCard ? 22 : 24);
+  ctx.fillText(trunc(ctx, footBits.join('  ·  '), W - PAD * 2 - 305), PAD, 1296);
 
   ctx.fillStyle = '#3b4452';
   ctx.font = font(700, 28);
