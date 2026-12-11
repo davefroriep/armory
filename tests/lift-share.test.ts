@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildLiftShareModel, computeLiftCardHeight, hrZoneColor } from '../src/lifts/share';
+import { buildLiftShareModel, computeLiftCardHeight, hrZoneColor, nativeShareCacheFilename } from '../src/lifts/share';
 import { KG_PER_LB } from '../src/lifts/settings';
 import type { PRHit } from '../src/lifts/calc';
 import type { Exercise, LiftSession, LiftSet, SessionEx } from '../src/lifts/types';
@@ -142,5 +142,21 @@ describe('lift share card model & layout', () => {
     expect(m.rows).toHaveLength(12);
     expect(m.extraCount).toBe(2);
     expect(computeLiftCardHeight(m)).toBeLessThanOrEqual(1650);
+  });
+
+  it('generates strictly unique cache-busted native share filenames preserving extensions', () => {
+    expect(nativeShareCacheFilename('cardio-2026-12-10-galloway.png', 1000)).toBe(
+      `cardio-2026-12-10-galloway-${(1000).toString(36)}.png`,
+    );
+    expect(nativeShareCacheFilename('armory-fit-2026-12-10.json', 2000)).toBe(
+      `armory-fit-2026-12-10-${(2000).toString(36)}.json`,
+    );
+    expect(nativeShareCacheFilename('sharefile', 36)).toBe('sharefile-10');
+
+    const a = nativeShareCacheFilename('cardio-2026-12-10-galloway.png');
+    const b = nativeShareCacheFilename('cardio-2026-12-10-galloway.png');
+    expect(a).not.toBe(b);
+    expect(a.endsWith('.png')).toBe(true);
+    expect(b.endsWith('.png')).toBe(true);
   });
 });

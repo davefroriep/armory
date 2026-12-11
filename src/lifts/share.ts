@@ -716,15 +716,29 @@ const toBase64 = (blob: Blob): Promise<string> =>
     r.readAsDataURL(blob);
   });
 
+let lastShareStamp = 0;
+
+/** Appends a unique base-36 stamp before the file extension so Android FileProvider URIs never serve stale share-sheet/Messages thumbnails. */
+export function nativeShareCacheFilename(filename: string, stamp?: number): string {
+  const raw = stamp !== undefined ? stamp : Math.max(Date.now(), lastShareStamp + 1);
+  if (stamp === undefined) lastShareStamp = raw;
+  const safe = filename.replace(/[/\\]+/g, '_') || 'armory-share.png';
+  const dot = safe.lastIndexOf('.');
+  const stem = dot > 0 ? safe.slice(0, dot) : safe;
+  const ext = dot > 0 ? safe.slice(dot) : '';
+  return `${stem}-${Math.max(0, Math.floor(raw)).toString(36)}${ext}`;
+}
+
 /** Native share sheet on Android (Capacitor), Web Share with files in the browser, else a download. */
 export async function shareImage(blob: Blob, filename: string, title: string): Promise<'shared' | 'saved'> {
   if (isNative()) {
     const [{ Filesystem, Directory }, { Share }] = await Promise.all([import('@capacitor/filesystem'), import('@capacitor/share')]);
-    const w = await Filesystem.writeFile({ path: filename, data: await toBase64(blob), directory: Directory.Cache });
+    const cachePath = nativeShareCacheFilename(filename);
+    const w = await Filesystem.writeFile({ path: cachePath, data: await toBase64(blob), directory: Directory.Cache });
     await Share.share({ title, files: [w.uri] });
     return 'shared';
   }
-  const file = new File([blob], filename, { type: 'image/png' });
+  const file = new File([blob], filename, { type: blob.type || 'image/png' });
   if (navigator.canShare?.({ files: [file] })) {
     await navigator.share({ files: [file], title });
     return 'shared';
