@@ -4650,7 +4650,7 @@ def render_peek_reel_html(
         ".sbar{appearance:none;border:0;padding:4px 0;background:transparent;cursor:pointer;-webkit-tap-highlight-color:transparent;display:flex;align-items:center;position:relative;height:14px}\n"
         ".sbar .sfill{position:relative;display:block;width:100%;height:3.5px;border-radius:999px;background:rgba(255,255,255,.26);overflow:hidden}\n"
         ".sbar .sfill::after{content:'';position:absolute;inset:0;width:var(--p,0%);background:var(--acc);border-radius:999px;box-shadow:0 0 8px rgba(56,189,248,.55);transition:none}\n"
-        ".ov{position:absolute;top:24px;left:10px;right:10px;z-index:3;pointer-events:none;display:flex;align-items:center;justify-content:flex-start;opacity:0;transform:translateY(-4px);transition:opacity .24s ease,transform .24s cubic-bezier(.2,.8,.2,1)}\n"
+        ".ov{position:absolute;top:24px;left:10px;right:10px;z-index:3;pointer-events:none;display:flex;align-items:center;justify-content:flex-start;opacity:0;transform:translateY(-4px);transition:opacity .38s ease,transform .38s cubic-bezier(.2,.8,.2,1)}\n"
         ".ov.show{opacity:1;transform:translateY(0)}\n"
         ".ov-pill{display:inline-flex;align-items:center;gap:7px;max-width:100%;padding:5px 11px;border-radius:999px;background:rgba(6,10,17,.74);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid rgba(56,189,248,.28);box-shadow:0 4px 14px rgba(0,0,0,.4)}\n"
         ".ov-idx{font-size:11px;font-weight:900;letter-spacing:.06em;color:var(--acc);flex:none}\n"
@@ -4789,8 +4789,8 @@ def render_peek_reel_html(
         "    }\n"
         "    paintSeg(idx);\n"
         "    const seg = SEGS[idx] || { startSec: 0, endSec: dur };\n"
-        "    const lo = seg.startSec + (idx === 0 ? 0.14 : 0.22);\n"
-        "    const hi = seg.endSec - (idx === SEGS.length - 1 ? 0.24 : 0.28);\n"
+        "    const lo = seg.startSec + (idx === 0 ? 0.26 : 0.38);\n"
+        "    const hi = seg.endSec - (idx === SEGS.length - 1 ? 0.40 : 0.42);\n"
         "    ov.classList.toggle('show', (hi <= lo) ? true : (t >= lo && t <= hi));\n"
         "    for (let i = 0; i < fills.length; i++) {\n"
         "      const s = SEGS[i];\n"
@@ -4814,7 +4814,7 @@ def render_peek_reel_html(
         "    if (!s) return;\n"
         "    userInteracted = true;\n"
         "    cancelGate();\n"
-        "    v.currentTime = s.startSec + (k === 0 ? 0.15 : 0.24);\n"
+        "    v.currentTime = s.startSec + (k === 0 ? 0.30 : 0.42);\n"
         "    if (v.paused) void v.play().catch(() => {});\n"
         "  };\n"
         "  bars.forEach((b, k) => b.addEventListener('click', () => jumpToSeg(k)));\n"
@@ -13518,14 +13518,14 @@ class ArmoryCamService:
         offsets: list[float] = []
         cur_len = durs[0]
         for k in range(1, n):
-            dk = round(min(0.45, 0.30 * min(durs[k - 1], durs[k])), 3)
+            dk = round(min(0.85, 0.30 * min(durs[k - 1], durs[k])), 3)
             trans_durs.append(dk)
             off_k = round(max(0.05, cur_len - dk), 3)
             offsets.append(off_k)
             cur_len = round(cur_len + durs[k] - dk, 3)
 
-        fade_in = round(min(0.30, 0.20 * cur_len), 3)
-        fade_out = round(min(0.30, 0.20 * cur_len), 3)
+        fade_in = round(min(0.42, 0.20 * cur_len), 3)
+        fade_out = round(min(0.42, 0.20 * cur_len), 3)
         fade_out_st = round(max(0.0, cur_len - fade_out), 3)
 
         use_audio = bool(
