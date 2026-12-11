@@ -161,6 +161,7 @@ static void blinkLed(int count, int onMs = 45, int offMs = 55) {
 static void setVoiceWifiBoost(bool on) {
   if (gWifiBoostActive != on) {
     gWifiBoostActive = on;
+    setCpuFrequencyMhz(on ? 160 : 80);
     WiFi.setSleep(on ? WIFI_PS_NONE : WIFI_PS_MIN_MODEM);
   }
 }
@@ -498,6 +499,7 @@ static void onButtonAction(const char* action, uint8_t btnId, const char* gestur
     setVoiceWifiBoost(true);
     gVoiceBoostUntilMs = millis() + 6500UL;
     mic.prewarm();
+    mic.startRingCapture(static_cast<float>(gMicGain));
   }
 
   // If waking from sleep or reconnecting, finish association (automatic DHCP fallback at 2.5s)
@@ -558,6 +560,7 @@ static void onButtonAction(const char* action, uint8_t btnId, const char* gestur
       }
     } else {
       if (isVoice) {
+        mic.stopRingCapture();
         setVoiceWifiBoost(false);
         gVoiceBoostUntilMs = 0;
       }
@@ -566,6 +569,7 @@ static void onButtonAction(const char* action, uint8_t btnId, const char* gestur
     }
   } else {
     if (isVoice) {
+      mic.stopRingCapture();
       setVoiceWifiBoost(false);
       gVoiceBoostUntilMs = 0;
     }
@@ -647,6 +651,7 @@ static void enterDeepSleep(const char* reason) {
 
   // Tear down servers + I2S mic + ESP-NOW/Wi-Fi PHY cleanly BEFORE turning off antenna switch or calling esp_deep_sleep_start()
   setVoiceWifiBoost(false);
+  mic.stopRingCapture();
   mic.end();
   if (gUseEspNow) {
     espnow.end();
@@ -957,7 +962,7 @@ static void setupHttp() {
     }
     setVoiceWifiBoost(false);
     gVoiceBoostUntilMs = 0;
-    diagLog(gDiag, "mic %s %.2fs (%ux)", stereo ? "stereo" : "mono", samplesSent / static_cast<float>(MIC_SAMPLE_RATE), static_cast<unsigned>(gain));
+    diagLog(gDiag, "mic %s %.2fs (%ux) drop=%u", stereo ? "stereo" : "mono", samplesSent / static_cast<float>(MIC_SAMPLE_RATE), static_cast<unsigned>(gain), static_cast<unsigned>(mic.lastRingOverruns()));
     gLastActivityMs = millis();
   });
 
@@ -1266,6 +1271,7 @@ void loop() {
       mic.prewarm();
     }
     if (gWifiBoostActive && now >= gVoiceBoostUntilMs) {
+      mic.stopRingCapture();
       setVoiceWifiBoost(false);
       gVoiceBoostUntilMs = 0;
     }

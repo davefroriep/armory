@@ -600,6 +600,7 @@ def build_remote_mic_prompt(wake_word: str, bias_phrases: Sequence[str] = ()) ->
     clean_extras: list[str] = []
     seen = {
         "225 for 10", "185 for 8", "135 for 12", "35s for 12", "for 10",
+        "last set was 160 for 10", "2b set 1 12 reps",
         "rpe 8.5", "add 30 seconds", "skip rest", "check", "done", "next exercise",
         "add set", "undo", "record this", "clip that", "replay slow",
     }
@@ -619,12 +620,14 @@ def build_remote_mic_prompt(wake_word: str, bias_phrases: Sequence[str] = ()) ->
 
     base_sentences = (
         "225 for 10. 185 for 8. 135 for 12. 35s for 12. For 10. "
+        "Last set was 160 for 10. 2B set 1 12 reps. "
         "RPE 8.5. Add 30 seconds. Skip rest. Check. Done. "
         "Next exercise. Add set. Undo. Record this. Clip that. Replay slow."
     )
     prompt = f"{base_sentences} {', '.join(clean_extras)}." if clean_extras else base_sentences
     hotwords = ", ".join([
-        "225", "225 for 10", "for 10", "for 8", "185", "135", "205", "315",
+        "225", "225 for 10", "for 10", "for 8", "185", "135", "160", "205", "275", "315",
+        "last set was", "set 1", "set 2", "set 3",
         "rpe", "add 30 seconds", "skip rest", "check", "done",
         "next exercise", "add set", "undo", "record this", "clip that", "replay slow",
         *clean_extras[:10],
@@ -3788,6 +3791,7 @@ class RoomVoiceService:
                         sr = int.from_bytes(hdr[24:28], "little") or SAMPLE_RATE_16K
 
                         def _iter_frames():
+                            carry = b""
                             while True:
                                 with self.lock:
                                     if self._remote_mic_gen != gen:
@@ -3795,9 +3799,11 @@ class RoomVoiceService:
                                 raw = resp.read(2048)
                                 if not raw:
                                     return
-                                n_even = (len(raw) // 2) * 2
+                                buf = carry + raw
+                                n_even = (len(buf) // 2) * 2
+                                carry = buf[n_even:]
                                 if n_even > 0:
-                                    yield np.frombuffer(raw[:n_even], dtype="<i2")
+                                    yield np.frombuffer(buf[:n_even], dtype="<i2")
 
                         audio16, stats = _vad_cut_remote_pcm(
                             _iter_frames(),

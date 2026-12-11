@@ -44,7 +44,15 @@ vi.mock('../src/lifts/store', async () => {
     lifts: {
       changed: new Emitter<void>(),
       get active() { return mockState.activeSess; },
-      exOrStub: () => mockState.exBench,
+      exOrStub: (exId?: string) => {
+        if (exId === 'smith-machine-row') {
+          return { id: 'smith-machine-row', name: 'Smith Machine Row', equip: 'sm', type: 'weight', primary: ['bk'], secondary: ['bi'] };
+        }
+        if (exId === 'triceps-isometric-hold') {
+          return { id: 'triceps-isometric-hold', name: 'Triceps Isometric Hold', equip: 'cb', type: 'time', primary: ['tr'], secondary: [] };
+        }
+        return mockState.exBench;
+      },
       previous: () => null,
       saveSession: () => { mockState.saveCalls += 1; },
     },
@@ -89,7 +97,7 @@ vi.mock('../src/lifts/gymCam', async () => {
 import { gymCam } from '../src/lifts/gymCam';
 import { getSettings, updateSettings } from '../src/store/settings';
 import { formatWakeDisplay, voice, type AbMicSample } from '../src/lifts/voice';
-import { SET_CONFIRM_TAGS } from '../src/lifts/voiceParser';
+import { SET_CONFIRM_TAGS, parseVoiceTranscript } from '../src/lifts/voiceParser';
 
 function makeBenchSession(id: string): LiftSession {
   return {
@@ -1008,5 +1016,93 @@ describe('VoiceController room source relay', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('parses and executes targeted amend_set without moving the active cursor or colliding with jump/replay', () => {
+    // Non-collision parser checks
+    expect(parseVoiceTranscript('Hey Jarvis, go to 2B set 1', { wakeWord: 'hey jarvis' }))
+      .toEqual({ kind: 'jump_ex', target: '2b', setNum: 1 });
+    expect(parseVoiceTranscript('Hey Jarvis, replay 2B set 1', { wakeWord: 'hey jarvis' }))
+      .toEqual({ kind: 'wb_replay', exQuery: '2b', setNum: 1 });
+    expect(parseVoiceTranscript('Hey Jarvis, 2B, set 1, 12 reps', { wakeWord: 'hey jarvis' }))
+      .toEqual({ kind: 'amend_set', target: '2b', setNum: 1, reps: 12 });
+    expect(parseVoiceTranscript('Hey Jarvis, Smith Machine Row set 1 was 160 for 12', { wakeWord: 'hey jarvis' }))
+      .toEqual({ kind: 'amend_set', target: 'smith machine row', setNum: 1, weight: 160, reps: 12 });
+    expect(parseVoiceTranscript('Hey Jarvis, set 1 was 12 reps', { wakeWord: 'hey jarvis' }))
+      .toEqual({ kind: 'amend_set', setNum: 1, reps: 12 });
+
+    const sess: LiftSession = {
+      id: 'sess_amend_set',
+      name: 'Upper 1',
+      routineId: null,
+      eventId: null,
+      startMs: Date.now(),
+      endMs: null,
+      status: 'active',
+      bwKg: 88.5,
+      rpe: null,
+      exs: [
+        {
+          uid: 'u_primer',
+          exId: 'triceps-isometric-hold',
+          sets: [
+            { id: 'p1', w: 50 * KG_PER_LB, r: 45, done: true, at: Date.now() - 120000, kind: 'n' },
+          ],
+        },
+        {
+          uid: 'u_bench',
+          exId: 'barbell-bench-press',
+          ss: true,
+          sets: [
+            { id: 'b1', w: 275 * KG_PER_LB, r: 5, done: true, at: Date.now() - 60000, kind: 'n' },
+            { id: 'b2', w: 275 * KG_PER_LB, r: 5, done: false, kind: 'n', wAuto: true, rAuto: true, wSrc: 'rx', rSrc: 'rx' },
+          ],
+        },
+        {
+          uid: 'u_row',
+          exId: 'smith-machine-row',
+          sets: [
+            { id: 'r1', w: 150 * KG_PER_LB, r: 10, done: true, at: Date.now() - 30000, kind: 'n' },
+            { id: 'r2', w: 150 * KG_PER_LB, r: 10, done: false, kind: 'n', wAuto: true, rAuto: true, wSrc: 'rx', rSrc: 'rx' },
+          ],
+        },
+      ],
+    };
+    mockState.activeSess = sess;
+    updateSettings({ voiceWakeWord: 'hey jarvis' });
+    voice.setCursor({ exUid: 'u_bench', setId: 'b2' });
+
+    // 1. Target superset 2B set 1 by label while cursor stays on 2A set 2
+    voice.receiveExternalEvent({
+      transcript: 'Hey Jarvis, 2B, set 1, 12 reps',
+      isFinal: true,
+      source: 'room',
+      state: 'listening',
+    });
+    expect(sess.exs[2].sets[0].r).toBe(12);
+    expect(sess.exs[2].sets[1].r).toBe(12); // delta-shifted to untouched set 2
+    expect(voice.cursor).toEqual({ exUid: 'u_bench', setId: 'b2' });
+
+    // 2. Target by exercise name with weight & reps
+    voice.receiveExternalEvent({
+      transcript: 'Hey Jarvis, Smith Machine Row set 1 was 160 for 12',
+      isFinal: true,
+      source: 'room',
+      state: 'listening',
+    });
+    expect(Math.round((sess.exs[2].sets[0].w ?? 0) / KG_PER_LB)).toBe(160);
+    expect(Math.round((sess.exs[2].sets[1].w ?? 0) / KG_PER_LB)).toBe(160);
+    expect(voice.cursor).toEqual({ exUid: 'u_bench', setId: 'b2' });
+
+    // 3. Current exercise set 1 without target ("set 1 was 280 for 6")
+    voice.receiveExternalEvent({
+      transcript: 'Hey Jarvis, set 1 was 280 for 6',
+      isFinal: true,
+      source: 'room',
+      state: 'listening',
+    });
+    expect(Math.round((sess.exs[1].sets[0].w ?? 0) / KG_PER_LB)).toBe(280);
+    expect(sess.exs[1].sets[0].r).toBe(6);
+    expect(voice.cursor).toEqual({ exUid: 'u_bench', setId: 'b2' });
   });
 });

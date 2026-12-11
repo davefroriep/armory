@@ -5119,9 +5119,11 @@ class ArmoryCamService:
         self._procs: dict[str, subprocess.Popen[bytes]] = {}
         self._proc_urls: dict[str, str] = {}
         self._proc_started_mono: dict[str, float] = {}
+        self._rtsp_gen: dict[str, int] = {}
         self._backup_procs: dict[str, subprocess.Popen[bytes]] = {}
         self._backup_proc_urls: dict[str, str] = {}
         self._backup_worker_by_slug: dict[str, threading.Thread] = {}
+        self._backup_gen: dict[str, int] = {}
         self._seg_audio_cache: OrderedDict[str, bool] = OrderedDict()
         self._compact_lock = threading.Lock()
         self._compact_running: bool = False
@@ -5966,7 +5968,10 @@ class ArmoryCamService:
         self.log.info("ArmoryCamService stopped in %.2fs", time.monotonic() - t0)
 
     def _stop_proc(self, slug: str) -> None:
+        self._rtsp_gen[slug] = self._rtsp_gen.get(slug, 0) + 1
         self._proc_urls.pop(slug, None)
+        self._worker_by_slug.pop(slug, None)
+        self._proc_started_mono.pop(slug, None)
         proc = self._procs.pop(slug, None)
         if not proc:
             return
@@ -5980,7 +5985,9 @@ class ArmoryCamService:
                 pass
 
     def _stop_backup_proc(self, slug: str) -> None:
+        self._backup_gen[slug] = self._backup_gen.get(slug, 0) + 1
         self._backup_proc_urls.pop(slug, None)
+        self._backup_worker_by_slug.pop(slug, None)
         proc = self._backup_procs.pop(slug, None)
         if not proc:
             return
@@ -6069,9 +6076,11 @@ class ArmoryCamService:
                     continue
                 self.cam_connected[cam.slug] = False
                 self._proc_urls[cam.slug] = cam.rtsp_url
+                gen = self._rtsp_gen.get(cam.slug, 0) + 1
+                self._rtsp_gen[cam.slug] = gen
                 t = threading.Thread(
                     target=self._rtsp_capture_loop,
-                    args=(cam,),
+                    args=(cam, gen),
                     name=f"rtsp-{cam.slug}",
                     daemon=True,
                 )
@@ -6084,9 +6093,11 @@ class ArmoryCamService:
                 if existing_bt and existing_bt.is_alive() and self._backup_proc_urls.get(cam.slug) == cam.rtsp_url:
                     continue
                 self._backup_proc_urls[cam.slug] = cam.rtsp_url
+                bgen = self._backup_gen.get(cam.slug, 0) + 1
+                self._backup_gen[cam.slug] = bgen
                 bt = threading.Thread(
                     target=self._backup_capture_loop,
-                    args=(cam,),
+                    args=(cam, bgen),
                     name=f"backup247-{cam.slug}",
                     daemon=True,
                 )
@@ -6096,7 +6107,7 @@ class ArmoryCamService:
             else:
                 self.cam_connected[cam.slug] = False
 
-    def _backup_capture_loop(self, cam: CameraConfig) -> None:
+    def _backup_capture_loop(self, cam: CameraConfig, gen: int = 0) -> None:
         """Pure -c:v copy 24/7 raw backup loop writing 5-min .ts chunks directly to S: HDD."""
         out_dir = self.backup247_root / cam.slug
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -6104,6 +6115,8 @@ class ArmoryCamService:
         backoff = 2.0
         while not self._stop_event.is_set():
             with self.lock:
+                if gen and self._backup_gen.get(cam.slug) != gen:
+                    return
                 cur = next((c for c in self.cameras if c.slug == cam.slug), None)
                 has_views = bool(cur and not self._is_virtual(cur) and self._views_for_source(cam.slug, enabled_only=True))
                 want_backup = (not self._cameras_needed_locked()) and bool(self.backup247_enabled)
@@ -6156,8 +6169,36 @@ class ArmoryCamService:
                     **_subprocess_priority_kwargs("above_normal"),
                 )
                 _assign_child_to_job(proc)
+                stale_proc = False
+                prev_proc = None
                 with self.lock:
-                    self._backup_procs[cam.slug] = proc
+                    want_backup_now = (not self._cameras_needed_locked()) and bool(self.backup247_enabled)
+                    if (gen and self._backup_gen.get(cam.slug) != gen) or not want_backup_now or not self._started:
+                        stale_proc = True
+                    else:
+                        prev = self._backup_procs.get(cam.slug)
+                        if prev is not None and prev is not proc and prev.poll() is None:
+                            prev_proc = prev
+                        self._backup_procs[cam.slug] = proc
+                if stale_proc:
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=2)
+                    except Exception:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                    return
+                if prev_proc is not None:
+                    try:
+                        prev_proc.terminate()
+                        prev_proc.wait(timeout=2)
+                    except Exception:
+                        try:
+                            prev_proc.kill()
+                        except Exception:
+                            pass
                 if proc.stderr is not None:
                     for line in proc.stderr:
                         if self._stop_event.is_set():
@@ -6191,11 +6232,14 @@ class ArmoryCamService:
                         except Exception:
                             pass
 
+            with self.lock:
+                if gen and self._backup_gen.get(cam.slug) != gen:
+                    return
             uptime = time.time() - t_start
             backoff = 2.0 if uptime > 20.0 else min(15.0, backoff * 1.5)
             self._stop_event.wait(backoff)
 
-    def _rtsp_capture_loop(self, cam: CameraConfig) -> None:
+    def _rtsp_capture_loop(self, cam: CameraConfig, gen: int = 0) -> None:
         out_dir = self.ring_root / cam.slug
         out_dir.mkdir(parents=True, exist_ok=True)
         pattern = str(out_dir / "seg_%Y%m%d_%H%M%S.ts")
@@ -6203,6 +6247,8 @@ class ArmoryCamService:
         use_cuda = self._probe_ffmpeg_cuda_hwaccel()
         while not self._stop_event.is_set():
             with self.lock:
+                if gen and self._rtsp_gen.get(cam.slug) != gen:
+                    return
                 cur = next((c for c in self.cameras if c.slug == cam.slug), None)
                 has_views = bool(cur and not self._is_virtual(cur) and self._views_for_source(cam.slug, enabled_only=True))
                 need_cams = self._cameras_needed_locked()
@@ -6263,11 +6309,38 @@ class ArmoryCamService:
                     **_subprocess_priority_kwargs("above_normal"),
                 )
                 _assign_child_to_job(proc)
+                stale_proc = False
+                prev_proc = None
                 with self.lock:
-                    self._procs[cam.slug] = proc
-                    self._proc_started_mono[cam.slug] = time.monotonic()
-                    self._last_frame_mono[cam.slug] = 0.0
-                    self._last_seg_mono[cam.slug] = 0.0
+                    if (gen and self._rtsp_gen.get(cam.slug) != gen) or not self._cameras_needed_locked() or not self._started:
+                        stale_proc = True
+                    else:
+                        prev = self._procs.get(cam.slug)
+                        if prev is not None and prev is not proc and prev.poll() is None:
+                            prev_proc = prev
+                        self._procs[cam.slug] = proc
+                        self._proc_started_mono[cam.slug] = time.monotonic()
+                        self._last_frame_mono[cam.slug] = 0.0
+                        self._last_seg_mono[cam.slug] = 0.0
+                if stale_proc:
+                    try:
+                        proc.terminate()
+                        proc.wait(timeout=2)
+                    except Exception:
+                        try:
+                            proc.kill()
+                        except Exception:
+                            pass
+                    return
+                if prev_proc is not None:
+                    try:
+                        prev_proc.terminate()
+                        prev_proc.wait(timeout=2)
+                    except Exception:
+                        try:
+                            prev_proc.kill()
+                        except Exception:
+                            pass
 
                 def drain_stderr(pipe=proc.stderr, sink=err_lines):
                     if not pipe:
@@ -6340,6 +6413,9 @@ class ArmoryCamService:
                         except Exception:
                             pass
 
+            with self.lock:
+                if gen and self._rtsp_gen.get(cam.slug) != gen:
+                    return
             uptime = time.time() - t_start
             backoff = 2.0 if uptime > 20.0 else min(15.0, backoff * 1.5)
             self._stop_event.wait(backoff)

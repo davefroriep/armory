@@ -2,6 +2,8 @@
 #include <Arduino.h>
 #include <WiFiClient.h>
 #include <driver/i2s_std.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <math.h>
 
 #include "pins_config.h"
@@ -37,7 +39,7 @@ class MicI2S {
     if (rxChan_) end();
 
     i2s_chan_config_t chanCfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
-    chanCfg.dma_desc_num = 6;
+    chanCfg.dma_desc_num = 8;
     chanCfg.dma_frame_num = 256;
     if (i2s_new_channel(&chanCfg, nullptr, &rxChan_) != ESP_OK) {
       rxChan_ = nullptr;
@@ -76,11 +78,13 @@ class MicI2S {
 
   bool reinitSlotMode(bool stereo) {
     if (rxChan_ && stereoMode_ == stereo) return true;
+    stopRingCapture();
     end();
     return begin(stereo);
   }
 
   void end() {
+    stopRingCapture();
     if (!rxChan_) return;
     disableNow();
     i2s_del_channel(rxChan_);
@@ -88,6 +92,7 @@ class MicI2S {
   }
 
   bool isReady() const { return rxChan_ != nullptr; }
+  uint32_t lastRingOverruns() const { return lastRingOverruns_; }
 
   // Non-blocking I2S pre-warm during button hold so INMP441 & DC blocker settle before trigger fires.
   bool prewarm() {
@@ -104,7 +109,7 @@ class MicI2S {
   }
 
   void pumpWarmup() {
-    if (!rxChan_ || !enabled_ || settled_) return;
+    if (!rxChan_ || !enabled_ || settled_ || ringRunning_) return;
     int32_t settleBuf[256];
     for (int iter = 0; iter < 4; ++iter) {
       size_t bytesRead = 0;
@@ -169,6 +174,7 @@ class MicI2S {
   }
 
   void disableNow() {
+    stopRingCapture();
     if (rxChan_ && enabled_) {
       i2s_channel_disable(rxChan_);
       enabled_ = false;
@@ -177,13 +183,67 @@ class MicI2S {
   }
 
   void tickIdle(uint32_t now) {
-    if (enabled_ && now >= lastUseMs_ && (now - lastUseMs_) >= 3000UL) {
+    if (enabled_ && !ringRunning_ && now >= lastUseMs_ && (now - lastUseMs_) >= 3000UL) {
       disableNow();
     }
   }
 
+  bool startRingCapture(float gain) {
+    if (!rxChan_) return false;
+    const float clampedGain = constrain(gain, 1.0f, 16.0f);
+    if (ringRunning_ && ringTask_ != nullptr) {
+      ringGain_ = clampedGain;
+      lastUseMs_ = millis();
+      return true;
+    }
+    if (!ensureEnabled()) return false;
+    portENTER_CRITICAL(&ringMux_);
+    ringHead_ = 0;
+    ringTail_ = 0;
+    ringOverruns_ = 0;
+    ringStreaming_ = false;
+    ringStopReq_ = false;
+    ringGain_ = clampedGain;
+    ringRunning_ = true;
+    portEXIT_CRITICAL(&ringMux_);
+    lastRingOverruns_ = 0;
+
+    BaseType_t ok = xTaskCreate(
+        ringCaptureTaskTrampoline,
+        "mic_ring",
+        3072,
+        this,
+        configMAX_PRIORITIES - 3,
+        &ringTask_);
+    if (ok != pdPASS) {
+      ringTask_ = nullptr;
+      portENTER_CRITICAL(&ringMux_);
+      ringRunning_ = false;
+      portEXIT_CRITICAL(&ringMux_);
+      return false;
+    }
+    lastUseMs_ = millis();
+    return true;
+  }
+
+  void stopRingCapture() {
+    if (!ringRunning_ && ringTask_ == nullptr) return;
+    ringStopReq_ = true;
+    const uint32_t t0 = millis();
+    while (ringTask_ != nullptr && (millis() - t0) < 350UL) {
+      delay(2);
+    }
+    portENTER_CRITICAL(&ringMux_);
+    lastRingOverruns_ = ringOverruns_;
+    ringRunning_ = false;
+    ringStreaming_ = false;
+    portEXIT_CRITICAL(&ringMux_);
+    lastUseMs_ = millis();
+  }
+
   bool sampleLevel(MicLevelReport& out, float gain = static_cast<float>(DEFAULT_MIC_GAIN), uint32_t windowMs = 40) {
     out = MicLevelReport{};
+    stopRingCapture();
     if (!ensureEnabled()) {
       out.status = "not_ready";
       return false;
@@ -244,9 +304,29 @@ class MicI2S {
 
   bool streamWav(WiFiClient& client, uint8_t seconds, float gain, uint32_t* outSamplesSent = nullptr) {
     if (outSamplesSent) *outSamplesSent = 0;
-    if (!ensureEnabled()) return false;
+    if (!rxChan_) return false;
     seconds = constrain(seconds, static_cast<uint8_t>(1), static_cast<uint8_t>(6));
     gain = constrain(gain, 1.0f, 16.0f);
+
+    const bool wasPreStarted = ringRunning_;
+    if (wasPreStarted) {
+      // Keep up to 350 ms of pre-roll captured during button hold / HTTP POST so first words never clip.
+      static constexpr uint32_t PRE_ROLL_KEEP = 5600UL;
+      portENTER_CRITICAL(&ringMux_);
+      const uint32_t avail = ringHead_ - ringTail_;
+      if (avail > PRE_ROLL_KEEP) {
+        ringTail_ = ringHead_ - PRE_ROLL_KEEP;
+      }
+      ringOverruns_ = 0;
+      ringGain_ = gain;
+      ringStreaming_ = true;
+      portEXIT_CRITICAL(&ringMux_);
+    } else {
+      if (!startRingCapture(gain)) return false;
+      portENTER_CRITICAL(&ringMux_);
+      ringStreaming_ = true;
+      portEXIT_CRITICAL(&ringMux_);
+    }
 
     const uint32_t totalSamples = static_cast<uint32_t>(seconds) * MIC_SAMPLE_RATE;
     const uint32_t dataBytes = totalSamples * sizeof(int16_t);
@@ -280,34 +360,43 @@ class MicI2S {
     memcpy(wav + 24, &MIC_SAMPLE_RATE, 4);
     memcpy(wav + 28, &byteRate, 4);
     memcpy(wav + 40, &dataBytes, 4);
-    if (client.write(wav, sizeof(wav)) != sizeof(wav)) {
+    if (!writeAll(client, wav, sizeof(wav), 1500UL)) {
+      stopRingCapture();
       lastUseMs_ = millis();
       return false;
     }
 
-    int32_t rawBuf[256];
-    int16_t pcmBuf[256];
+    int16_t pcmBuf[512];
     uint32_t sent = 0;
-    while (sent < totalSamples && client.connected()) {
-      const size_t wantSamples = min<size_t>(256, totalSamples - sent);
-      size_t bytesRead = 0;
-      esp_err_t err = i2s_channel_read(rxChan_, rawBuf, wantSamples * sizeof(int32_t), &bytesRead, 250);
-      if (err != ESP_OK || bytesRead == 0) {
-        yield();
+    const uint32_t streamDeadline = millis() + (static_cast<uint32_t>(seconds) * 1000UL) + 4000UL;
+    while (sent < totalSamples && millis() < streamDeadline) {
+      uint32_t popCount = 0;
+      portENTER_CRITICAL(&ringMux_);
+      const uint32_t avail = ringHead_ - ringTail_;
+      popCount = min<uint32_t>(512U, min<uint32_t>(avail, totalSamples - sent));
+      for (uint32_t i = 0; i < popCount; ++i) {
+        pcmBuf[i] = ringBuf_[(ringTail_ + i) & RING_MASK];
+      }
+      ringTail_ += popCount;
+      portEXIT_CRITICAL(&ringMux_);
+
+      if (popCount == 0) {
+        if (!client.connected()) break;
+        delay(2);
         continue;
       }
-      const size_t n = bytesRead / sizeof(int32_t);
-      for (size_t i = 0; i < n; ++i) {
-        pcmBuf[i] = convertSample(rawBuf[i], gain);
-      }
-      const size_t outBytes = n * sizeof(int16_t);
-      const size_t written = client.write(reinterpret_cast<const uint8_t*>(pcmBuf), outBytes);
-      if (written == 0) break;
-      sent += static_cast<uint32_t>(n);
+
+      const size_t outBytes = popCount * sizeof(int16_t);
+      size_t bytesWritten = 0;
+      const bool ok = writeAll(client, reinterpret_cast<const uint8_t*>(pcmBuf), outBytes, 1500UL, &bytesWritten);
+      sent += static_cast<uint32_t>(bytesWritten / sizeof(int16_t));
+      lastUseMs_ = millis();
+      if (!ok) break;
       yield();
     }
 
     client.flush();
+    stopRingCapture();
     lastUseMs_ = millis();
     if (outSamplesSent) *outSamplesSent = sent;
     return sent >= totalSamples;
@@ -318,6 +407,7 @@ class MicI2S {
       float gain = static_cast<float>(DEFAULT_MIC_GAIN),
       uint32_t windowMs = 60) {
     out = StereoMicLevelReport{};
+    stopRingCapture();
     if (!reinitSlotMode(true)) {
       out.status = "not_ready";
       (void)reinitSlotMode(false);
@@ -505,6 +595,63 @@ class MicI2S {
   }
 
  private:
+  static void ringCaptureTaskTrampoline(void* arg) {
+    static_cast<MicI2S*>(arg)->ringCaptureTaskLoop();
+  }
+
+  void ringCaptureTaskLoop() {
+    int32_t rawBuf[256];
+    while (!ringStopReq_ && rxChan_ != nullptr) {
+      size_t bytesRead = 0;
+      esp_err_t err = i2s_channel_read(rxChan_, rawBuf, sizeof(rawBuf), &bytesRead, 50);
+      if (err != ESP_OK || bytesRead == 0) {
+        continue;
+      }
+      const size_t n = bytesRead / sizeof(int32_t);
+      const float g = ringGain_;
+      portENTER_CRITICAL(&ringMux_);
+      for (size_t i = 0; i < n; ++i) {
+        const int16_t s = convertSample(rawBuf[i], g);
+        if ((ringHead_ - ringTail_) >= RING_CAP) {
+          ringTail_++;
+          if (ringStreaming_) {
+            ringOverruns_++;
+          }
+        }
+        ringBuf_[ringHead_ & RING_MASK] = s;
+        ringHead_++;
+      }
+      portEXIT_CRITICAL(&ringMux_);
+    }
+    ringTask_ = nullptr;
+    vTaskDelete(nullptr);
+  }
+
+  static bool writeAll(
+      WiFiClient& client,
+      const uint8_t* data,
+      size_t len,
+      uint32_t stallTimeoutMs,
+      size_t* outWritten = nullptr) {
+    size_t total = 0;
+    uint32_t lastProgMs = millis();
+    while (total < len) {
+      const size_t w = client.write(data + total, len - total);
+      if (w > 0) {
+        total += w;
+        lastProgMs = millis();
+      } else {
+        if (!client.connected() || (millis() - lastProgMs) >= stallTimeoutMs) {
+          if (outWritten) *outWritten = total;
+          return false;
+        }
+        delay(1);
+      }
+    }
+    if (outWritten) *outWritten = total;
+    return true;
+  }
+
   inline int16_t convertSampleCh(int32_t raw32, float gain, float& hpX, float& hpY) {
     // Preserve full 24-bit INMP441 precision ([31:8]) prior to DC-blocker HPF and digital gain.
     const float x = static_cast<float>(raw32 >> 8) * (1.0f / 256.0f);
@@ -525,6 +672,20 @@ class MicI2S {
   inline int16_t convertSample(int32_t raw32, float gain) {
     return convertSampleCh(raw32, gain, hpXL_, hpYL_);
   }
+
+  static constexpr uint32_t RING_CAP = 32768UL;  // 2.048s @ 16kHz (64KB SRAM)
+  static constexpr uint32_t RING_MASK = RING_CAP - 1UL;
+  int16_t ringBuf_[RING_CAP] = {};
+  portMUX_TYPE ringMux_ = portMUX_INITIALIZER_UNLOCKED;
+  volatile uint32_t ringHead_ = 0;
+  volatile uint32_t ringTail_ = 0;
+  volatile uint32_t ringOverruns_ = 0;
+  volatile uint32_t lastRingOverruns_ = 0;
+  volatile float ringGain_ = static_cast<float>(DEFAULT_MIC_GAIN);
+  volatile bool ringRunning_ = false;
+  volatile bool ringStreaming_ = false;
+  volatile bool ringStopReq_ = false;
+  TaskHandle_t ringTask_ = nullptr;
 
   i2s_chan_handle_t rxChan_ = nullptr;
   bool stereoMode_ = false;

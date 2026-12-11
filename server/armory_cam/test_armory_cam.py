@@ -11419,10 +11419,10 @@ class ArmoryCamTests(unittest.TestCase):
             # Check capture mode mutual exclusion: when workout starts, backup yields; when idle, backup runs
             started_modes: list[str] = []
 
-            def _fake_backup_loop(cam):
+            def _fake_backup_loop(cam, _gen=0):
                 started_modes.append(f"backup:{cam.slug}")
 
-            def _fake_rtsp_loop(cam):
+            def _fake_rtsp_loop(cam, _gen=0):
                 started_modes.append(f"full:{cam.slug}")
 
             svc._backup_capture_loop = _fake_backup_loop  # type: ignore[method-assign]
@@ -15793,7 +15793,7 @@ class TestTonightFixesRegression(unittest.TestCase):
             ota_calls: list[tuple[str, str]] = []
             svc._push_clicker_ota_fn = lambda ip, fw: ota_calls.append((ip, fw.name)) or True  # type: ignore[method-assign]
             target_rev = svc._target_clicker_rev()
-            self.assertEqual(target_rev, "Rev v3.4.6")
+            self.assertEqual(target_rev, "Rev v3.4.7")
 
             # Click event with old rev must NOT interrupt workout button press with OTA
             svc.record_clicker_seen({"source": "armoryclicker", "event": "click", "ip": "192.168.1.34", "rev": "Rev v3.4.3"})
@@ -16566,6 +16566,182 @@ class TestTonightFixesRegression(unittest.TestCase):
         finally:
             if svc is not None:
                 svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_rtsp_capture_generation_prevents_duplicate_ffmpeg_on_pause_resume(self) -> None:
+        import io
+        from unittest import mock
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_rtsp_gen_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False)
+            svc.cameras = [
+                ac.CameraConfig(name="Rack Cam", slug="rack_cam", rtsp_url="rtsp://127.0.0.1/rack", enabled=True),
+            ]
+            svc._started = True
+            svc.motion_record_247 = True
+
+            spawned: list[object] = []
+            spawn_lock = threading.Lock()
+            first_exited = threading.Event()
+
+            class _FakeProc:
+                def __init__(self, pid: int, fail_fast: bool) -> None:
+                    self.pid = pid
+                    self._fail_fast = fail_fast
+                    self._killed = threading.Event()
+                    self.returncode: int | None = 1 if fail_fast else None
+                    if fail_fast:
+                        self.stdout = io.BytesIO(b"")
+                    else:
+                        class _WaitStdout:
+                            def __init__(self, ev: threading.Event) -> None:
+                                self._ev = ev
+                            def read(self, _n: int = 8192) -> bytes:
+                                self._ev.wait(timeout=3.0)
+                                return b""
+                        self.stdout = _WaitStdout(self._killed)
+                    self.stderr = io.BytesIO(b"")
+
+                def poll(self) -> int | None:
+                    if self._fail_fast:
+                        return 1
+                    return 0 if self._killed.is_set() else None
+
+                def terminate(self) -> None:
+                    self._killed.set()
+                    self.returncode = 0
+
+                def kill(self) -> None:
+                    self._killed.set()
+                    self.returncode = -9
+
+                def wait(self, timeout: float | None = None) -> int:
+                    if not self._fail_fast:
+                        self._killed.wait(timeout=timeout)
+                    return self.returncode or 0
+
+            def _fake_popen(*_args: object, **_kwargs: object) -> _FakeProc:
+                with spawn_lock:
+                    idx = len(spawned) + 1
+                    # First proc exits immediately to put thread 1 into backoff; subsequent procs stay alive
+                    p = _FakeProc(1000 + idx, fail_fast=(idx == 1))
+                    spawned.append(p)
+                    if idx == 1:
+                        first_exited.set()
+                    return p
+
+            with mock.patch("armory_cam_server.subprocess.Popen", side_effect=_fake_popen), \
+                 mock.patch("armory_cam_server._assign_child_to_job"), \
+                 mock.patch.object(svc, "_probe_ffmpeg_cuda_hwaccel", return_value=False):
+                with svc.lock:
+                    svc._restart_capture_workers()
+                self.assertTrue(first_exited.wait(timeout=2.0))
+                time.sleep(0.15)  # thread 1 is now sleeping inside _stop_event.wait(backoff=2.0)
+
+                # Simulate pause -> rapid resume while thread 1 is in backoff
+                with svc.lock:
+                    svc.motion_record_247 = False
+                    svc._restart_capture_workers()
+                with svc.lock:
+                    svc.motion_record_247 = True
+                    svc._restart_capture_workers()
+
+                deadline = time.monotonic() + 3.0
+                while time.monotonic() < deadline:
+                    with svc.lock:
+                        if "rack_cam" in svc._procs:
+                            break
+                    time.sleep(0.02)
+                # Wait past thread 1's 2.0s backoff to prove it exits immediately instead of spawning a duplicate
+                time.sleep(2.2)
+
+                with svc.lock:
+                    live = [p for p in spawned if p.poll() is None]
+                    self.assertEqual(len(live), 1, f"Expected 1 live ffmpeg, got {len(live)} (total spawned={len(spawned)})")
+                    self.assertEqual(len(spawned), 2)
+        finally:
+            if svc is not None:
+                svc._stop_event.set()
+                with svc.lock:
+                    for p in list(svc._procs.values()):
+                        try:
+                            p.kill()
+                        except Exception:
+                            pass
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_remote_mic_wake_preserves_int16_alignment_across_odd_byte_tcp_chunks(self) -> None:
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        sr = 16_000
+        t_sp = np.linspace(0.0, 0.85, int(0.85 * sr), endpoint=False, dtype=np.float32)
+        tone = 0.25 * np.sin(2.0 * np.pi * 440.0 * t_sp)
+        sil = np.zeros(int(0.85 * sr), dtype=np.float32)
+        expected_f32 = np.concatenate([tone, sil])
+        wav_bytes = rv.encode_pcm16_wav_bytes(expected_f32, sr=sr)
+
+        class _OddChunkHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
+                self.send_header("Content-Length", str(len(wav_bytes)))
+                self.end_headers()
+                # Send 44-byte WAV header, then odd-sized chunks (513 bytes) so every read splits an int16 sample
+                self.wfile.write(wav_bytes[:44])
+                self.wfile.flush()
+                off = 44
+                while off < len(wav_bytes):
+                    end = min(len(wav_bytes), off + 513)
+                    self.wfile.write(wav_bytes[off:end])
+                    self.wfile.flush()
+                    off = end
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), _OddChunkHandler)
+        port = httpd.server_address[1]
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_odd_pcm_"))
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False)
+            captured_audio: list[np.ndarray] = []
+
+            def _asr(audio16: np.ndarray, prompt: str, hotwords: str) -> str:
+                captured_audio.append(audio16.copy())
+                self.assertIn("Last set was", prompt)
+                return "Last set was 160 for 10"
+
+            svc.voice._asr_transcribe_fn = _asr
+            svc.voice._remote_silero_vad.score_frame = (  # type: ignore[method-assign]
+                lambda frame, rms_gate=0.004: 0.92 if float(np.sqrt(np.mean(frame * frame))) >= 0.05 else 0.05
+            )
+            res = svc.voice.trigger_remote_mic_wake(
+                mic_url=f"http://127.0.0.1:{port}/api/mic/record?sec=3&gain=8",
+                source="armoryclicker",
+                max_sec=3.0,
+                silence_stop_sec=0.80,
+            )
+            self.assertTrue(res["ok"])
+
+            deadline = time.monotonic() + 4.0
+            while time.monotonic() < deadline and not captured_audio:
+                time.sleep(0.05)
+
+            self.assertEqual(len(captured_audio), 1)
+            got = captured_audio[0]
+            # Verify pure 440 Hz tone energy survived without byte-swap noise spikes
+            n_cmp = min(int(0.80 * sr), len(got))
+            expected_i16 = np.clip(np.round(expected_f32[:n_cmp] * 32767.0), -32768, 32767).astype(np.float32) / 32768.0
+            max_err = float(np.max(np.abs(got[:n_cmp] - expected_i16)))
+            self.assertLess(max_err, 1e-4, f"Int16 byte misalignment corrupted waveform (max_err={max_err})")
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
             shutil.rmtree(tmp, ignore_errors=True)
 
 
