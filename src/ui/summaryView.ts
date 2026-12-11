@@ -132,7 +132,7 @@ export function renderSummary(root: HTMLElement, o: SummaryOpts): void {
       openShare();
     }
   });
-  root.addEventListener('click', (ev) => {
+  root.querySelector('main.summary')?.addEventListener('click', (ev) => {
     if ((ev.target as HTMLElement).closest('[data-act="share-card"]')) openShare();
   });
 

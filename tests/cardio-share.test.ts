@@ -607,4 +607,18 @@ describe('cardio shareable model', () => {
     expect(incDraw.calls).toContain('MILE SPLITS');
     expect(incDraw.calls.some((c) => c.startsWith('Z2 HR '))).toBe(true);
   });
+
+  it('prevents cross-route share listener leaks across cardioWorkout, summaryView, and router hosts', () => {
+    const cardioSrc = readFileSync(resolve(process.cwd(), 'src/ui/cardioWorkout.ts'), 'utf8');
+    expect(cardioSrc).toContain("root.removeEventListener('keydown', onKeydown)");
+    expect(cardioSrc).toContain("root.removeEventListener('click', onClick)");
+    expect(cardioSrc).toContain('if (dead) return;');
+
+    const summarySrc = readFileSync(resolve(process.cwd(), 'src/ui/summaryView.ts'), 'utf8');
+    expect(summarySrc).not.toMatch(/root\.addEventListener\('click'/);
+    expect(summarySrc).toContain("root.querySelector('main.summary')?.addEventListener('click'");
+
+    const mainSrc = readFileSync(resolve(process.cwd(), 'src/main.ts'), 'utf8');
+    expect(mainSrc).toContain('root.replaceChildren(screenHost)');
+  });
 });

@@ -158,15 +158,18 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
     };
     void paint();
 
-    root.addEventListener('keydown', (e) => {
+    const onKeydown = (e: KeyboardEvent): void => {
+      if (dead) return;
       if ((e.key === 'Enter' || e.key === ' ') && (e.target as HTMLElement).closest('#sharePreview') && shareModel) {
         e.preventDefault();
         void openCardioShareCard(shareModel, shareStartMs, paintPreview);
       }
-    });
+    };
+    root.addEventListener('keydown', onKeydown);
 
     let busy = false;
-    root.addEventListener('click', async (e) => {
+    const onClick = async (e: MouseEvent): Promise<void> => {
+      if (dead) return;
       const t = e.target as HTMLElement;
       if ((t.closest('#sharePreview') || t.closest('[data-act="share"]')) && shareModel) {
         void openCardioShareCard(shareModel, shareStartMs, paintPreview);
@@ -226,10 +229,13 @@ export function cardioWorkoutScreen(root: HTMLElement, args: string[]): () => vo
           location.hash = backTo;
         }
       }
-    });
+    };
+    root.addEventListener('click', onClick);
     return () => {
       dead = true;
       offMeta();
+      root.removeEventListener('keydown', onKeydown);
+      root.removeEventListener('click', onClick);
       if (paintSig) paintSig.cancelled = true;
     };
   });

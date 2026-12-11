@@ -120,10 +120,12 @@ function route(): void {
   syncModalInert();
   // The machine link lives across every AirBike / Spin / Treadmill / Ruck screen; leaving all drops it.
   if (name !== 'airbike' && name !== 'spin' && name !== 'treadmill' && !(name === 'strength' && args[0] === 'hr')) releaseBike();
-  root.className = 'screen';
-  root.innerHTML = '';
+  root.className = '';
+  const screenHost = document.createElement('div');
+  screenHost.className = 'screen';
+  root.replaceChildren(screenHost);
   window.scrollTo(0, 0);
-  cleanup = (routes[name] ?? routes[''])(root, args, new URLSearchParams(qs));
+  cleanup = (routes[name] ?? routes[''])(screenHost, args, new URLSearchParams(qs));
 }
 
 function promptExit(): void {
