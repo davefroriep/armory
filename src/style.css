@@ -494,7 +494,8 @@ body.dock-open .ltoast { bottom: calc(134px + var(--sab)); }
 .sum-foot .btn { padding: 10px 12px; font-size: .88rem; border-radius: 12px; }
 .sum-foot .btn.big { padding: 12px 14px; font-size: .96rem; border-radius: 13px; }
 .sum-foot .btn.danger { padding: 9px 12px; font-size: .86rem; }
-.sum-sec-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 6px; }
+.sum-sec-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 6px; }
+.sum-sec-row .btn { white-space: nowrap; padding: 10px 8px; font-size: .82rem; }
 #saveBox { display: flex; flex-direction: column; gap: 6px; }
 .status { text-align: center; padding: 9px 12px; border-radius: 13px; background: var(--card); font-size: .88rem; font-weight: 700; line-height: 1.35; }
 .status.ok { color: var(--green); }

@@ -5,6 +5,7 @@ import { isWorking, sessionStats, setVolumeKg, type ExOf, type PRHit } from './c
 import { fmtDuration, fmtVolume, sessionPRs, setText, shortLine, topSet } from './summary';
 import { fmtNum, liftSettings, toDisplay, type Unit } from './settings';
 import { lifts } from './store';
+import type { RepCycleInfo, SuggestedRepWindow } from './gymCam';
 import type { Exercise, LiftSession, LiftSet, VideoMeta } from './types';
 
 export type ShareHighlightPreset = 'top' | 'work' | 'all';
@@ -25,6 +26,9 @@ export interface ShareHighlightAngle {
 export interface ShareHighlightClip {
   key: string;
   exUid: string;
+  exId: string;
+  exType?: Exercise['type'];
+  loggedReps?: number;
   setId: string;
   videoId: string;
   thumb: string;
@@ -93,6 +97,30 @@ export function estimateShareMb(clips: Pick<ShareHighlightClip, 'durationSec'>[]
   return clips.reduce((sum, c) => sum + Math.max(1, c.durationSec) * mbPerSec, 0);
 }
 
+/** Build a local-date unique share slug so concurrent or custom shares never overwrite older links. */
+export function buildUniqueShareSlug(
+  title: string,
+  startMs: number,
+  mode: 'highlights' | 'peek' = 'highlights',
+  randHex?: string,
+): string {
+  const d = new Date(startMs || Date.now());
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  const base = (title || 'workout')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 36) || 'workout';
+  const suffix = (randHex || Math.random().toString(36).slice(2, 6).padEnd(4, '0'))
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '0')
+    .slice(0, 6);
+  const modeSeg = mode === 'peek' ? '-peek' : '';
+  return `${base}-${y}-${m}-${day}${modeSeg}-${suffix}`;
+}
+
 /** Collect every shareable filmed set in session order with preset-driven default selection. */
 export function selectHighlightClips(
   s: LiftSession,
@@ -155,6 +183,9 @@ export function selectHighlightClips(
       out.push({
         key: `${se.uid}:${set.id}`,
         exUid: se.uid,
+        exId: se.exId,
+        ...(ex?.type ? { exType: ex.type } : {}),
+        ...(typeof set.r === 'number' && Number.isFinite(set.r) && set.r > 0 ? { loggedReps: set.r } : {}),
         setId: set.id,
         videoId: lead.videoId,
         thumb: lead.thumb,
@@ -766,4 +797,305 @@ export async function shareUrl(url: string, title: string, text?: string): Promi
     await navigator.clipboard.writeText(url);
   }
   return 'copied';
+}
+
+export type PeekPresetKind = 'first' | 'middle' | 'last' | 'full' | 'custom';
+
+export interface PeekEditState {
+  clipKey: string;
+  mediaKey: string;
+  baseStartSec: number;
+  baseEndSec: number;
+  reps: RepCycleInfo[];
+  mode: 'reps' | 'hold' | 'full' | 'estimate';
+  preset: PeekPresetKind;
+  repStartIdx: number;
+  repEndIdx: number;
+  startSec: number;
+  endSec: number;
+  avgRepSec?: number | null;
+  cadenceScore?: number | null;
+  peekLabel: string;
+}
+
+const r2 = (v: number): number => Math.round(v * 100) / 100;
+
+function computeCadenceMetrics(reps: RepCycleInfo[], i0: number, i1: number): { avgRepSec: number | null; cadenceScore: number | null } {
+  const slice = reps.slice(i0, i1 + 1).filter((r) => r.durSec > 0);
+  if (!slice.length) return { avgRepSec: null, cadenceScore: null };
+  const mean = slice.reduce((sum, r) => sum + r.durSec, 0) / slice.length;
+  const avgRepSec = Math.round(mean * 10) / 10;
+  if (slice.length < 2 || mean <= 0.05) return { avgRepSec, cadenceScore: null };
+  const variance = slice.reduce((sum, r) => sum + (r.durSec - mean) ** 2, 0) / slice.length;
+  const cv = Math.sqrt(variance) / mean;
+  const cadenceScore = Math.max(0, Math.min(100, Math.round(100 * (1 - cv))));
+  return { avgRepSec, cadenceScore };
+}
+
+function buildRepWindowFromIndices(
+  reps: RepCycleInfo[],
+  i0: number,
+  i1: number,
+  baseStartSec: number,
+  baseEndSec: number,
+): {
+  repStartIdx: number;
+  repEndIdx: number;
+  startSec: number;
+  endSec: number;
+  avgRepSec: number | null;
+  cadenceScore: number | null;
+  peekLabel: string;
+} {
+  const n = reps.length;
+  const sIdx = Math.max(0, Math.min(n - 1, i0));
+  const eIdx = Math.max(sIdx, Math.min(n - 1, i1));
+  const startSec = Math.max(baseStartSec, r2(reps[sIdx].startSec - 0.5));
+  let endSec = Math.min(baseEndSec, r2(reps[eIdx].endSec + 0.5));
+  if (endSec <= startSec + 0.25) endSec = Math.min(baseEndSec, r2(startSec + 1.0));
+  const { avgRepSec, cadenceScore } = computeCadenceMetrics(reps, sIdx, eIdx);
+  return {
+    repStartIdx: sIdx,
+    repEndIdx: eIdx,
+    startSec,
+    endSec,
+    avgRepSec,
+    cadenceScore,
+    peekLabel: `Reps ${sIdx + 1}\u2013${eIdx + 1} of ${n}`,
+  };
+}
+
+/** Initialize a clip's 3-rep peek edit state from OptiPlex analysis or safe fallback bounds. */
+export function createPeekState(
+  clipKey: string,
+  mediaKey: string,
+  fallbackDurSec: number,
+  fallbackTrimStart?: number,
+  fallbackTrimEnd?: number,
+  win?: SuggestedRepWindow | null,
+): PeekEditState {
+  const fStart = Math.max(0, fallbackTrimStart ?? 0);
+  const fEnd = (fallbackTrimEnd != null && fallbackTrimEnd > fStart + 0.5)
+    ? fallbackTrimEnd
+    : Math.max(fStart + 1, fallbackDurSec || 20);
+  if (!win || !win.ok) {
+    const span = fEnd - fStart;
+    if (span <= 9.0) {
+      return {
+        clipKey,
+        mediaKey,
+        baseStartSec: r2(fStart),
+        baseEndSec: r2(fEnd),
+        reps: [],
+        mode: 'full',
+        preset: 'full',
+        repStartIdx: 0,
+        repEndIdx: 0,
+        startSec: r2(fStart),
+        endSec: r2(fEnd),
+        peekLabel: '',
+      };
+    }
+    const wDur = Math.min(9, span);
+    const s = r2(Math.max(fStart, fStart + (span - wDur) * 0.5));
+    const e = r2(Math.min(fEnd, s + wDur));
+    return {
+      clipKey,
+      mediaKey,
+      baseStartSec: r2(fStart),
+      baseEndSec: r2(fEnd),
+      reps: [],
+      mode: 'estimate',
+      preset: 'custom',
+      repStartIdx: 0,
+      repEndIdx: 0,
+      startSec: s,
+      endSec: e,
+      peekLabel: `${Math.round(e - s)}s peek`,
+    };
+  }
+
+  const baseStartSec = r2(win.baseStartSec ?? fStart);
+  const baseEndSec = r2(win.baseEndSec ?? fEnd);
+  const reps = Array.isArray(win.reps) ? win.reps : [];
+  const mode = win.mode ?? (reps.length > 3 ? 'reps' : 'full');
+  const sug = win.suggested;
+
+  if (mode === 'reps' && reps.length > 3) {
+    const midStart = Math.max(0, Math.floor((reps.length - 3) / 2));
+    const i0 = sug?.startIdx ?? win.presets?.middle?.startIdx ?? midStart;
+    const i1 = sug?.endIdx ?? win.presets?.middle?.endIdx ?? Math.min(reps.length - 1, i0 + 2);
+    const built = buildRepWindowFromIndices(reps, i0, i1, baseStartSec, baseEndSec);
+    return {
+      clipKey,
+      mediaKey,
+      baseStartSec,
+      baseEndSec,
+      reps,
+      mode: 'reps',
+      preset: 'middle',
+      ...built,
+    };
+  }
+
+  if (mode === 'hold' && sug) {
+    return {
+      clipKey,
+      mediaKey,
+      baseStartSec,
+      baseEndSec,
+      reps: [],
+      mode: 'hold',
+      preset: 'custom',
+      repStartIdx: 0,
+      repEndIdx: 0,
+      startSec: r2(sug.startSec),
+      endSec: r2(sug.endSec),
+      peekLabel: sug.label || `${Math.round(sug.endSec - sug.startSec)}s hold peek`,
+    };
+  }
+
+  if (mode === 'estimate' && sug) {
+    return {
+      clipKey,
+      mediaKey,
+      baseStartSec,
+      baseEndSec,
+      reps: [],
+      mode: 'estimate',
+      preset: 'custom',
+      repStartIdx: 0,
+      repEndIdx: 0,
+      startSec: r2(sug.startSec),
+      endSec: r2(sug.endSec),
+      peekLabel: sug.label || `${Math.round(sug.endSec - sug.startSec)}s peek`,
+    };
+  }
+
+  return {
+    clipKey,
+    mediaKey,
+    baseStartSec,
+    baseEndSec,
+    reps,
+    mode: 'full',
+    preset: 'full',
+    repStartIdx: 0,
+    repEndIdx: Math.max(0, reps.length - 1),
+    startSec: baseStartSec,
+    endSec: baseEndSec,
+    peekLabel: '',
+  };
+}
+
+/** Switch a clip's peek window to First 3 / Mid 3 / Last 3 / Full. */
+export function applyPeekPreset(
+  st: PeekEditState,
+  preset: 'first' | 'middle' | 'last' | 'full',
+  targetReps = 3,
+): PeekEditState {
+  if (preset === 'full' || st.mode !== 'reps' || st.reps.length <= targetReps) {
+    if (preset === 'full') {
+      return {
+        ...st,
+        preset: 'full',
+        repStartIdx: 0,
+        repEndIdx: Math.max(0, st.reps.length - 1),
+        startSec: st.baseStartSec,
+        endSec: st.baseEndSec,
+        avgRepSec: null,
+        cadenceScore: null,
+        peekLabel: '',
+      };
+    }
+    if (st.mode === 'hold' || st.mode === 'estimate') {
+      const span = st.baseEndSec - st.baseStartSec;
+      const wDur = Math.min(st.mode === 'hold' ? 8 : 9, span);
+      const s = r2(Math.max(st.baseStartSec, st.baseStartSec + (span - wDur) * 0.5));
+      const e = r2(Math.min(st.baseEndSec, s + wDur));
+      return {
+        ...st,
+        preset: 'custom',
+        startSec: s,
+        endSec: e,
+        peekLabel: st.mode === 'hold' ? `${Math.round(e - s)}s hold peek` : `Auto estimate · ${Math.round(e - s)}s`,
+      };
+    }
+    return st;
+  }
+
+  const n = st.reps.length;
+  const k = Math.min(targetReps, n);
+  const i0 = preset === 'first' ? 0 : preset === 'last' ? n - k : Math.max(0, Math.floor((n - k) / 2));
+  const i1 = i0 + k - 1;
+  const built = buildRepWindowFromIndices(st.reps, i0, i1, st.baseStartSec, st.baseEndSec);
+  return {
+    ...st,
+    preset,
+    ...built,
+  };
+}
+
+/** Shift a rep-based 3-rep window forward or backward by 1 rep. */
+export function shiftPeekRep(st: PeekEditState, delta: -1 | 1): PeekEditState {
+  if (st.mode !== 'reps' || st.reps.length <= 3) return st;
+  const span = Math.max(0, st.repEndIdx - st.repStartIdx);
+  const k = span > 0 ? span + 1 : 3;
+  const maxStart = Math.max(0, st.reps.length - k);
+  const next0 = Math.max(0, Math.min(maxStart, st.repStartIdx + delta));
+  const next1 = next0 + k - 1;
+  const built = buildRepWindowFromIndices(st.reps, next0, next1, st.baseStartSec, st.baseEndSec);
+  const preset: PeekPresetKind =
+    next0 === 0 ? 'first'
+      : next1 === st.reps.length - 1 ? 'last'
+        : next0 === Math.max(0, Math.floor((st.reps.length - k) / 2)) ? 'middle'
+          : 'custom';
+  return {
+    ...st,
+    preset,
+    ...built,
+  };
+}
+
+/** Fine-nudge start or end bound by +/- seconds while keeping >= 0.5s window inside clip bounds. */
+export function nudgePeekBounds(st: PeekEditState, edge: 'start' | 'end', deltaSec: number): PeekEditState {
+  let s = st.startSec;
+  let e = st.endSec;
+  if (edge === 'start') {
+    s = r2(Math.max(st.baseStartSec, Math.min(e - 0.5, s + deltaSec)));
+  } else {
+    e = r2(Math.min(st.baseEndSec, Math.max(s + 0.5, e + deltaSec)));
+  }
+  const dur = Math.max(0.5, e - s);
+  const isFull = s <= st.baseStartSec + 0.05 && e >= st.baseEndSec - 0.05;
+  return {
+    ...st,
+    preset: isFull ? 'full' : 'custom',
+    startSec: s,
+    endSec: e,
+    peekLabel: isFull ? '' : (st.mode === 'hold' ? `${Math.round(dur)}s hold peek` : `${dur.toFixed(1)}s peek`),
+  };
+}
+
+/** Concise 1-line readout for Step 2 peek cards. */
+export function formatPeekStatus(st: PeekEditState): string {
+  if (st.preset === 'full') {
+    return st.reps.length > 0 ? `Full clip · ${st.reps.length} reps` : 'Full clip';
+  }
+  if (st.mode === 'hold') {
+    return `Hold peek · ${(st.endSec - st.startSec).toFixed(1)}s`;
+  }
+  if (st.mode === 'estimate') {
+    return `Auto estimate · ${(st.endSec - st.startSec).toFixed(1)}s`;
+  }
+  if (st.reps.length > 0) {
+    const base = st.preset === 'custom' && st.peekLabel.endsWith('s peek')
+      ? `Custom window · ${st.peekLabel}`
+      : `Reps ${st.repStartIdx + 1}\u2013${st.repEndIdx + 1} of ${st.reps.length}`;
+    const bits = [base];
+    if (st.avgRepSec != null && st.avgRepSec > 0) bits.push(`${st.avgRepSec.toFixed(1)}s/rep`);
+    if (st.cadenceScore != null) bits.push(`${st.cadenceScore}% groove`);
+    return bits.join(' · ');
+  }
+  return `${(st.endSec - st.startSec).toFixed(1)}s peek`;
 }

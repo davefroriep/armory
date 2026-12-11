@@ -4625,6 +4625,132 @@ class ArmoryCamTests(unittest.TestCase):
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_unique_share_slugs_peek_html_and_suggest_rep_windows(self) -> None:
+        ffmpeg = ac.resolve_tool_bin("ffmpeg", "ARMORY_CAM_FFMPEG")
+        if not shutil.which(ffmpeg) and not Path(ffmpeg).is_file():
+            self.skipTest("ffmpeg unavailable")
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_peek_"))
+        svc = ac.ArmoryCamService(root_dir=tmp / "srv", voice_autostart=False, drive_backup_dir="", share_publish_enabled=True)
+        try:
+            day_dir = svc.clips_root / "2026-12-10"
+            day_dir.mkdir(parents=True, exist_ok=True)
+            clip_hold = "Triceps_Isometric_Hold_195123_aaa111.mp4"
+            clip_rep = "Low_Bar_Squat_201046_bbb222.mp4"
+            for cname, dur in ((clip_hold, "14"), (clip_rep, "24")):
+                r_gen = subprocess.run(
+                    [
+                        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                        "-f", "lavfi", "-i", f"testsrc2=size=640x360:rate=24:duration={dur}",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                        str(day_dir / cname),
+                    ],
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(r_gen.returncode, 0, r_gen.stderr)
+
+            app = ac.create_app(svc)
+            client = app.test_client()
+
+            # 1) Unique non-overwriting share slugs
+            r1 = client.post("/api/shares/create", json={
+                "sessionId": "s-uniq",
+                "slug": "lower-1-shared",
+                "title": "Lower 1",
+                "shareMode": "peek",
+                "items": [{
+                    "exName": "Low Bar Squat",
+                    "subLabel": "Set 3 / 3 · Top Set",
+                    "loadLabel": "275 lb × 10",
+                    "peekLabel": "Reps 4–6 of 10",
+                    "lanUrl": f"/clips/2026-12-10/{clip_rep}",
+                    "trimStartSec": 8.0,
+                    "trimEndSec": 16.0,
+                }],
+            })
+            self.assertEqual(r1.status_code, 200, r1.data)
+            d1 = r1.get_json()
+            self.assertEqual(d1["slug"], "lower-1-shared")
+            self.assertEqual(d1["shareMode"], "peek")
+            html_1 = (svc.shares_root / "lower-1-shared" / "index.html").read_text(encoding="utf-8")
+            self.assertIn("Armory Fit · 3-Rep Peek", html_1)
+            self.assertIn("Reps 4–6 of 10", html_1)
+
+            r2 = client.post("/api/shares/create", json={
+                "sessionId": "s-uniq",
+                "slug": "lower-1-shared",
+                "title": "Lower 1",
+                "items": [{"exName": "Low Bar Squat", "subLabel": "Set 1 / 3", "loadLabel": "275 lb × 5", "lanUrl": f"/clips/2026-12-10/{clip_rep}"}],
+            })
+            self.assertEqual(r2.status_code, 200, r2.data)
+            d2 = r2.get_json()
+            self.assertNotEqual(d2["slug"], "lower-1-shared")
+            self.assertTrue(d2["slug"].startswith("lower-1-shared-"))
+            # Original share preserved untouched
+            orig_disk = json.loads((svc.shares_root / "lower-1-shared" / "share.json").read_text(encoding="utf-8"))
+            self.assertEqual(orig_disk["items"][0]["peekLabel"], "Reps 4–6 of 10")
+
+            # Explicit overwrite=True replaces in place
+            r3 = client.post("/api/shares/create", json={
+                "sessionId": "s-uniq",
+                "slug": "lower-1-shared",
+                "overwrite": True,
+                "title": "Lower 1 Restored",
+                "items": [{"exName": "Low Bar Squat", "subLabel": "Restored", "loadLabel": "275 lb × 10", "lanUrl": f"/clips/2026-12-10/{clip_rep}"}],
+            })
+            self.assertEqual(r3.status_code, 200, r3.data)
+            self.assertEqual(r3.get_json()["slug"], "lower-1-shared")
+            restored_disk = json.loads((svc.shares_root / "lower-1-shared" / "share.json").read_text(encoding="utf-8"))
+            self.assertEqual(restored_disk["title"], "Lower 1 Restored")
+
+            # 2) suggest_rep_windows handles timed holds, short sets, and rep-based clips (mocked bar_tracker)
+            fake_times = np.linspace(0.0, 24.0, 241)
+            fake_ext = [(10 + k * 10, float(k % 2), "min" if k % 2 == 0 else "max") for k in range(21)]
+            with mock.patch.object(ac.bt, "extract_equipment_track", return_value={"extrema": fake_ext, "times": fake_times}):
+                r_sug = client.post("/api/clips/suggest_rep_windows", json={
+                    "repCount": 3,
+                    "items": [
+                        {
+                            "key": "k-hold",
+                            "exName": "Triceps Isometric Hold",
+                            "exType": "time",
+                            "camera": "Rack Cam",
+                            "lanUrl": f"/clips/2026-12-10/{clip_hold}",
+                        },
+                        {
+                            "key": "k-short",
+                            "exName": "Low Bar Squat",
+                            "exType": "barbell",
+                            "loggedReps": 3,
+                            "camera": "Rack Cam",
+                            "lanUrl": f"/clips/2026-12-10/{clip_rep}",
+                        },
+                        {
+                            "key": "k-reps",
+                            "exName": "Low Bar Squat",
+                            "exType": "barbell",
+                            "loggedReps": 10,
+                            "camera": "Rack Cam",
+                            "lanUrl": f"/clips/2026-12-10/{clip_rep}",
+                        },
+                    ],
+                })
+            self.assertEqual(r_sug.status_code, 200, r_sug.data)
+            ds = r_sug.get_json()
+            self.assertTrue(ds["ok"])
+            by_k = {it["key"]: it for it in ds["items"]}
+            self.assertEqual(by_k["k-hold"]["mode"], "hold")
+            self.assertEqual(by_k["k-hold"]["suggested"]["durSec"], 8.0)
+            self.assertEqual(by_k["k-short"]["mode"], "full")
+            self.assertEqual(by_k["k-reps"]["mode"], "reps")
+            self.assertEqual(by_k["k-reps"]["totalReps"], 10)
+            self.assertEqual(by_k["k-reps"]["suggested"]["startIdx"], 3)
+            self.assertEqual(by_k["k-reps"]["suggested"]["endIdx"], 5)
+            self.assertEqual(by_k["k-reps"]["suggested"]["cadenceScore"], 100)
+        finally:
+            svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_api_clip_auto_trim_bounds_and_missing_clip(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="armory_autotrim_"))
         try:

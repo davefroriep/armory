@@ -1,18 +1,25 @@
 import { bodyProfile, keytelKcalPerMin } from '../../domain/energy';
 import { sessionStats } from '../../lifts/calc';
-import { gymCam, type CreateSharePageRequest } from '../../lifts/gymCam';
+import { gymCam, type CreateSharePageRequest, type SuggestedRepWindow } from '../../lifts/gymCam';
 import { shareJobs } from '../../lifts/shareJobs';
 import { getPlayableNativeVideoUrl, isNative } from '../../native/service';
 import { getMeta } from '../../store/db';
 import { getSettings } from '../../store/settings';
 import {
+  applyPeekPreset,
   buildLiftShareModel,
+  buildUniqueShareSlug,
   computeLiftCardHeight,
+  createPeekState,
   drawShareCard,
   estimateShareMb,
+  formatPeekStatus,
+  nudgePeekBounds,
   selectHighlightClips,
   shareImage,
+  shiftPeekRep,
   type LiftShareHr,
+  type PeekEditState,
   type ShareHighlightAngle,
   type ShareHighlightClip,
   type ShareHighlightPreset,
@@ -147,11 +154,17 @@ export function sessionHasShareableClips(s: LiftSession): boolean {
   return selectHighlightClips(s, 'all').length > 0;
 }
 
-/** Build and share an Option-B web highlights page grouped by exercise, with opt-in room audio. */
-export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
+/** Build and share an Option-B web highlights or 3-rep peek page grouped by exercise, with opt-in room audio. */
+export async function openShareHighlightsSheet(
+  s: LiftSession,
+  opts?: { mode?: 'highlights' | 'peek' },
+): Promise<void> {
+  const mode: 'highlights' | 'peek' = opts?.mode === 'peek' ? 'peek' : 'highlights';
   const unit = liftSettings().unit;
   const st = sessionStats(s, lifts.exOrStub);
   let preset: ShareHighlightPreset = 'top';
+  let step: 'pick' | 'review' = 'pick';
+  let analyzingPeeks = false;
   let includeAudio = false;
   const items = selectHighlightClips(s, 'top', { unit });
   if (!items.length) {
@@ -169,13 +182,21 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
     `<button class="chipbtn" type="button" data-preset="work">Work (${workCount})</button>`,
     allCount !== workCount ? `<button class="chipbtn" type="button" data-preset="all">All (${allCount})</button>` : '',
   ].join('');
+  const reviewPresetHtml = [
+    '<button class="chipbtn" type="button" data-gpeek="first">First 3</button>',
+    '<button class="chipbtn on" type="button" data-gpeek="middle">Mid 3</button>',
+    '<button class="chipbtn" type="button" data-gpeek="last">Last 3</button>',
+    '<button class="chipbtn" type="button" data-gpeek="full">Full</button>',
+  ].join('');
 
   const sh = openSheet(
     `<div class="shl-head">
-       <h3 class="sh-title">Share video highlights</h3>
+       <button class="shl-back" type="button" data-back hidden aria-label="Back to clips">←</button>
+       <h3 class="sh-title" data-stitle>${mode === 'peek' ? '3-rep peek' : 'Share video highlights'}</h3>
        <button class="shl-pv-close" type="button" data-ok aria-label="Close">✕</button>
      </div>
-     <div class="shl-presets">${presetHtml}</div>
+     <div class="shl-presets" data-presets-pick>${presetHtml}</div>
+     <div class="shl-presets" data-presets-review hidden>${reviewPresetHtml}</div>
      <div class="shl-preview" data-preview hidden>
        <div class="shl-pv-head">
          <div class="shl-pv-title">
@@ -206,16 +227,22 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
      </div>
      <div class="shl-list" data-list></div>
      <div class="shl-foot">
-       <label class="shl-sound">
+       <label class="shl-sound" data-sound-row>
          <input type="checkbox" id="shareSoundChk">
          <span>Include gym room sound</span>
        </label>
        <div class="shl-meta" data-meta></div>
-       <button class="btn primary big" type="button" data-build>${gymCam.online ? 'Generate share link' : 'Checking OptiPlex connection…'}</button>
+       <button class="btn primary big" type="button" data-build>${gymCam.online ? (mode === 'peek' ? 'Review 3-rep peeks →' : 'Generate share link') : 'Checking OptiPlex connection…'}</button>
      </div>`,
     { full: true },
   );
   sh.body.classList.add('shl-sheet');
+
+  const backBtn = sh.body.querySelector<HTMLButtonElement>('[data-back]')!;
+  const sheetTitleEl = sh.body.querySelector<HTMLElement>('[data-stitle]')!;
+  const pickPresetsEl = sh.body.querySelector<HTMLElement>('[data-presets-pick]')!;
+  const reviewPresetsEl = sh.body.querySelector<HTMLElement>('[data-presets-review]')!;
+  const soundRowEl = sh.body.querySelector<HTMLElement>('[data-sound-row]')!;
 
   const previewEl = sh.body.querySelector<HTMLElement>('[data-preview]')!;
   const pTitleEl = previewEl.querySelector<HTMLElement>('[data-ptitle]')!;
@@ -243,12 +270,16 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
   let previewTimer: ReturnType<typeof setTimeout> | null = null;
   let previewSettleCleanup: (() => void) | null = null;
   const thumbAbort = new AbortController();
+  const peekAbort = new AbortController();
   const thumbBlobs = new Map<string, string>();
   const thumbInFlight = new Set<string>();
   const thumbQueue: { clipKey: string; mediaKey: string; lanUrl: string; fileName: string }[] = [];
   let thumbActive = 0;
   const MAX_THUMB_CONCURRENCY = 2;
   const videoBlobs = new Map<string, string>();
+  const peekCache = new Map<string, SuggestedRepWindow>();
+  const peekStateByKey = new Map<string, PeekEditState>();
+  const peekInFlight = new Map<string, Promise<void>>();
 
   const getActiveAngle = (c: ShareHighlightClip): ShareHighlightAngle | null => {
     const idx = angleIdxByKey.get(c.key) ?? 0;
@@ -283,6 +314,11 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
 
   const syncBuildBtn = (): void => {
     buildBtn.hidden = false;
+    if (analyzingPeeks) {
+      buildBtn.disabled = true;
+      buildBtn.textContent = 'Analyzing reps…';
+      return;
+    }
     if (shareJobs.state.phase === 'running') {
       buildBtn.disabled = false;
       buildBtn.textContent = 'Building share in top bar…';
@@ -296,7 +332,7 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
     if (gymCam.online) {
       const pickedCount = items.filter((x) => selected.has(x.key)).length;
       buildBtn.disabled = pickedCount === 0;
-      buildBtn.textContent = 'Generate share link';
+      buildBtn.textContent = mode === 'peek' && step === 'pick' ? 'Review 3-rep peeks →' : 'Generate share link';
       return;
     }
     buildBtn.disabled = false;
@@ -421,6 +457,85 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
     pumpThumbQueue();
   };
 
+  const getNavList = (): ShareHighlightClip[] =>
+    step === 'review' ? items.filter((x) => selected.has(x.key)) : items;
+
+  const ensurePeeksForClips = async (targets: ShareHighlightClip[]): Promise<void> => {
+    if (!gymCam.online || !targets.length) return;
+    const missing: ShareHighlightClip[] = [];
+    const waitPromises: Promise<void>[] = [];
+    for (const c of targets) {
+      const eff = getEffectiveClip(c);
+      if (peekCache.has(eff.mediaKey)) continue;
+      const inflight = peekInFlight.get(eff.mediaKey);
+      if (inflight) {
+        waitPromises.push(inflight);
+      } else {
+        missing.push(c);
+      }
+    }
+    if (missing.length > 0) {
+      const reqItems = missing.map((c) => {
+        const eff = getEffectiveClip(c);
+        return {
+          key: eff.mediaKey,
+          lanUrl: eff.lanUrl,
+          fileName: eff.fileName,
+          exName: c.exName,
+          exId: c.exId,
+          camera: eff.camera,
+          ...(c.loggedReps != null ? { loggedReps: c.loggedReps } : {}),
+          ...(c.exType ? { exType: c.exType } : {}),
+          ...(eff.trimStartSec != null ? { trimStartSec: eff.trimStartSec } : {}),
+          ...(eff.trimEndSec != null ? { trimEndSec: eff.trimEndSec } : {}),
+        };
+      });
+      const batchPromise = gymCam
+        .suggestRepWindows(reqItems, 3, peekAbort.signal)
+        .then((res) => {
+          if (!res?.ok || !Array.isArray(res.items)) return;
+          for (const item of res.items) {
+            if (item?.key) peekCache.set(item.key, item);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          for (const ri of reqItems) peekInFlight.delete(ri.key);
+        });
+      for (const ri of reqItems) peekInFlight.set(ri.key, batchPromise);
+      waitPromises.push(batchPromise);
+    }
+    if (waitPromises.length) await Promise.all(waitPromises);
+  };
+
+  const getPeekState = (c: ShareHighlightClip): PeekEditState => {
+    const eff = getEffectiveClip(c);
+    const existing = peekStateByKey.get(c.key);
+    if (existing && existing.mediaKey === eff.mediaKey) return existing;
+    const win = peekCache.get(eff.mediaKey) ?? null;
+    const created = createPeekState(
+      c.key,
+      eff.mediaKey,
+      eff.durationSec,
+      eff.trimStartSec,
+      eff.trimEndSec,
+      win,
+    );
+    peekStateByKey.set(c.key, created);
+    return created;
+  };
+
+  const syncPreviewToPeek = (clip: ShareHighlightClip, pst: PeekEditState): void => {
+    if (step !== 'review' || activePreviewKey !== clip.key) return;
+    activeTrimStart = pst.startSec;
+    activeTrimEnd = pst.endSec;
+    const durStr = `${(pst.endSec - pst.startSec).toFixed(1)}s`;
+    pSubEl.textContent = `${clip.subLabel} · ${clip.loadLabel} · ${pst.peekLabel || 'Full clip'} (${durStr})`;
+    if (pVid.readyState >= 1 && (pVid.currentTime < activeTrimStart - 0.1 || pVid.currentTime > activeTrimEnd + 0.1)) {
+      try { pVid.currentTime = activeTrimStart; } catch { /* ignore */ }
+    }
+  };
+
   pVid.addEventListener('timeupdate', () => {
     if (activeTrimEnd != null && pVid.currentTime >= activeTrimEnd) {
       pVid.currentTime = activeTrimStart;
@@ -432,9 +547,10 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
       closeClipPreview();
       return;
     }
-    const idx = items.findIndex((x) => x.key === key);
+    const navList = getNavList();
+    const idx = navList.findIndex((x) => x.key === key);
     if (idx < 0) return;
-    const clip = items[idx];
+    const clip = navList[idx];
     const eff = getEffectiveClip(clip);
 
     clearPreviewTimer();
@@ -442,8 +558,14 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
     previewAbort = null;
     const seq = ++previewSeq;
     activePreviewKey = key;
-    activeTrimStart = eff.trimStartSec ?? 0;
-    activeTrimEnd = (eff.trimEndSec != null && eff.trimEndSec > activeTrimStart + 0.25) ? eff.trimEndSec : null;
+    if (step === 'review') {
+      const pst = getPeekState(clip);
+      activeTrimStart = pst.startSec;
+      activeTrimEnd = pst.endSec;
+    } else {
+      activeTrimStart = eff.trimStartSec ?? 0;
+      activeTrimEnd = (eff.trimEndSec != null && eff.trimEndSec > activeTrimStart + 0.25) ? eff.trimEndSec : null;
+    }
 
     listEl.classList.add('has-preview');
     listEl.querySelectorAll<HTMLElement>('[data-row]').forEach((row) => {
@@ -452,22 +574,31 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
       if (match) row.scrollIntoView({ block: 'nearest' });
     });
 
-    const trimTag = activeTrimEnd != null ? ` · ${eff.durationSec}s trim` : '';
     pTitleEl.textContent = clip.exName;
-    pSubEl.textContent = `${clip.subLabel} · ${clip.loadLabel}${trimTag}`;
-    pIdxEl.textContent = `${idx + 1} / ${items.length}`;
-    syncPreviewIncludeBtn();
-
-    if (clip.angles.length > 1) {
-      const curAngleIdx = angleIdxByKey.get(key) ?? 0;
-      pAnglesEl.hidden = false;
-      pAnglesEl.innerHTML = clip.angles
-        .map((a, ai) => `<button class="chipbtn${ai === curAngleIdx ? ' on' : ''}" type="button" data-pangle="${ai}">${esc(a.camera)}</button>`)
-        .join('');
-    } else {
+    if (step === 'review') {
+      const pst = getPeekState(clip);
+      const durStr = `${(pst.endSec - pst.startSec).toFixed(1)}s`;
+      pSubEl.textContent = `${clip.subLabel} · ${clip.loadLabel} · ${pst.peekLabel || 'Full clip'} (${durStr})`;
+      pIncBtn.hidden = true;
       pAnglesEl.hidden = true;
       pAnglesEl.innerHTML = '';
+    } else {
+      const trimTag = activeTrimEnd != null ? ` · ${eff.durationSec}s trim` : '';
+      pSubEl.textContent = `${clip.subLabel} · ${clip.loadLabel}${trimTag}`;
+      pIncBtn.hidden = false;
+      syncPreviewIncludeBtn();
+      if (clip.angles.length > 1) {
+        const curAngleIdx = angleIdxByKey.get(key) ?? 0;
+        pAnglesEl.hidden = false;
+        pAnglesEl.innerHTML = clip.angles
+          .map((a, ai) => `<button class="chipbtn${ai === curAngleIdx ? ' on' : ''}" type="button" data-pangle="${ai}">${esc(a.camera)}</button>`)
+          .join('');
+      } else {
+        pAnglesEl.hidden = true;
+        pAnglesEl.innerHTML = '';
+      }
     }
+    pIdxEl.textContent = `${idx + 1} / ${navList.length}`;
 
     const poster = getThumbForClip(clip);
     if (poster) pVid.poster = poster;
@@ -604,12 +735,13 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
   });
   previewEl.querySelectorAll<HTMLButtonElement>('[data-pnav]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      if (!activePreviewKey || items.length < 2) return;
-      const curIdx = items.findIndex((x) => x.key === activePreviewKey);
+      const navList = getNavList();
+      if (!activePreviewKey || navList.length < 2) return;
+      const curIdx = navList.findIndex((x) => x.key === activePreviewKey);
       if (curIdx < 0) return;
       const delta = Number(btn.dataset.pnav || 0);
-      const nextIdx = (curIdx + delta + items.length) % items.length;
-      void openClipPreview(items[nextIdx].key, { forceReload: true });
+      const nextIdx = (curIdx + delta + navList.length) % navList.length;
+      void openClipPreview(navList[nextIdx].key, { forceReload: true });
     });
   });
   pAnglesEl.addEventListener('click', (e) => {
@@ -644,7 +776,12 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
 
   const offCam = gymCam.changed.on(() => {
     syncBuildBtn();
-    if (gymCam.online) loadRowThumbs();
+    if (gymCam.online) {
+      loadRowThumbs();
+      if (mode === 'peek') {
+        void ensurePeeksForClips(items.filter((x) => selected.has(x.key)));
+      }
+    }
   });
   const offShareJob = shareJobs.changed.on(() => syncBuildBtn());
 
@@ -655,6 +792,7 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
       clearPreviewTimer();
       thumbQueue.length = 0;
       thumbAbort.abort();
+      peekAbort.abort();
       previewAbort?.abort();
       revokeAllMediaBlobs();
       obs.disconnect();
@@ -662,7 +800,69 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
   });
   obs.observe(document.body, { childList: true });
 
+  const renderPeekCardHtml = (r: ShareHighlightClip, pst: PeekEditState): string => {
+    const thumbSrc = getThumbForClip(r);
+    const durVal = Math.max(0.5, pst.endSec - pst.startSec);
+    const hasRepSlices = pst.mode === 'reps' && pst.reps.length > 3;
+    const isRepWindow = hasRepSlices && pst.preset !== 'full';
+    const maxStartIdx = Math.max(0, pst.reps.length - Math.max(1, pst.repEndIdx - pst.repStartIdx + 1));
+    const pillsHtml = hasRepSlices
+      ? [
+          `<button class="chipbtn${pst.preset === 'first' ? ' on' : ''}" type="button" data-pset="${esc(r.key)}:first">First 3</button>`,
+          `<button class="chipbtn${pst.preset === 'middle' ? ' on' : ''}" type="button" data-pset="${esc(r.key)}:middle">Mid 3</button>`,
+          `<button class="chipbtn${pst.preset === 'last' ? ' on' : ''}" type="button" data-pset="${esc(r.key)}:last">Last 3</button>`,
+          `<button class="chipbtn${pst.preset === 'full' ? ' on' : ''}" type="button" data-pset="${esc(r.key)}:full">Full</button>`,
+        ].join('')
+      : (pst.mode === 'hold' || pst.mode === 'estimate')
+        ? [
+            `<button class="chipbtn${pst.preset !== 'full' ? ' on' : ''}" type="button" data-pset="${esc(r.key)}:middle">Peek</button>`,
+            `<button class="chipbtn${pst.preset === 'full' ? ' on' : ''}" type="button" data-pset="${esc(r.key)}:full">Full</button>`,
+          ].join('')
+        : '<span class="shl-peek-pill-note">Short set · Full clip</span>';
+
+    const repShiftHtml = isRepWindow
+      ? `<div class="shl-peek-shift">
+           <button class="chipbtn" type="button" data-pshift="${esc(r.key)}:-1"${pst.repStartIdx <= 0 ? ' disabled' : ''}>‹ Rep</button>
+           <button class="chipbtn" type="button" data-pshift="${esc(r.key)}:1"${pst.repStartIdx >= maxStartIdx ? ' disabled' : ''}>Rep ›</button>
+         </div>`
+      : '';
+
+    return `<div class="shl-peek-card${activePreviewKey === r.key ? ' previewing' : ''}" data-row="${esc(r.key)}">
+      <div class="shl-peek-top">
+        <button class="shl-row-thumb" type="button" data-prev="${esc(r.key)}" aria-label="Preview ${esc(r.exName)} peek">
+          ${thumbSrc ? `<img src="${esc(thumbSrc)}" alt="" loading="eager">` : '<span class="shl-row-thumb-ph"></span>'}
+          <span class="shl-row-play">▶</span>
+        </button>
+        <div class="shl-peek-info">
+          <div class="shl-peek-title"><b>${esc(r.exName)}</b><small>${durVal.toFixed(1)}s</small></div>
+          <small class="shl-row-sub">${esc(r.subLabel)} · ${esc(r.loadLabel)}</small>
+          <div class="shl-peek-status">${esc(formatPeekStatus(pst))} · <span>${pst.startSec.toFixed(1)}s–${pst.endSec.toFixed(1)}s</span></div>
+        </div>
+      </div>
+      <div class="shl-peek-pills">${pillsHtml}</div>
+      <div class="shl-peek-nudge">
+        ${repShiftHtml}
+        <div class="shl-peek-fine">
+          <span>Start</span>
+          <button class="chipbtn" type="button" data-pnudge="${esc(r.key)}:start:-0.5">−.5</button>
+          <button class="chipbtn" type="button" data-pnudge="${esc(r.key)}:start:0.5">+.5</button>
+        </div>
+        <div class="shl-peek-fine">
+          <span>End</span>
+          <button class="chipbtn" type="button" data-pnudge="${esc(r.key)}:end:-0.5">−.5</button>
+          <button class="chipbtn" type="button" data-pnudge="${esc(r.key)}:end:0.5">+.5</button>
+        </div>
+      </div>
+    </div>`;
+  };
+
   const paintList = (): void => {
+    if (step === 'review') {
+      const picked = items.filter((x) => selected.has(x.key));
+      listEl.innerHTML = picked.map((r) => renderPeekCardHtml(r, getPeekState(r))).join('');
+      loadRowThumbs();
+      return;
+    }
     const groups = new Map<string, ShareHighlightClip[]>();
     for (const it of items) {
       const arr = groups.get(it.exName) ?? [];
@@ -697,23 +897,81 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
   };
 
   const paintMeta = (): void => {
-    const picked = items.filter((x) => selected.has(x.key)).map((x) => getEffectiveClip(x));
-    const estMb = estimateShareMb(picked, includeAudio);
+    const picked = items.filter((x) => selected.has(x.key));
+    if (step === 'review') {
+      const slices = picked.map((x) => {
+        const pst = getPeekState(x);
+        return { durationSec: Math.max(1, Math.round(pst.endSec - pst.startSec)) };
+      });
+      const totalSec = slices.reduce((sum, x) => sum + x.durationSec, 0);
+      const estMb = estimateShareMb(slices, includeAudio);
+      metaEl.textContent = `${picked.length} peek${picked.length === 1 ? '' : 's'} · ${totalSec}s · ~${estMb.toFixed(1)} MB · ${includeAudio ? 'Audio On' : 'Audio Off'} · Expires in 7d`;
+      syncBuildBtn();
+      return;
+    }
+    const effPicked = picked.map((x) => getEffectiveClip(x));
+    const estMb = estimateShareMb(effPicked, includeAudio);
     metaEl.textContent = `${picked.length} clip${picked.length === 1 ? '' : 's'} · ~${estMb.toFixed(1)} MB · ${includeAudio ? 'Audio On' : 'Audio Off'} · Expires in 7d`;
     syncBuildBtn();
     syncPreviewIncludeBtn();
   };
 
+  const syncStepChrome = (): void => {
+    const inReview = step === 'review';
+    backBtn.hidden = !inReview;
+    sheetTitleEl.textContent = inReview ? 'Approve 3-rep peeks' : (mode === 'peek' ? '3-rep peek' : 'Share video highlights');
+    pickPresetsEl.hidden = inReview;
+    reviewPresetsEl.hidden = !inReview;
+    soundRowEl.hidden = inReview;
+  };
+
+  const enterReviewStep = async (): Promise<void> => {
+    const picked = items.filter((x) => selected.has(x.key));
+    if (!picked.length) return;
+    if (activePreviewKey) closeClipPreview();
+    step = 'review';
+    syncStepChrome();
+    const needsFetch = picked.some((c) => !peekCache.has(getEffectiveClip(c).mediaKey));
+    if (needsFetch && gymCam.online) {
+      analyzingPeeks = true;
+      listEl.innerHTML = '<div class="shl-peek-loading"><span class="spinner"></span><span>Finding 3-rep windows…</span></div>';
+      metaEl.textContent = `Analyzing ${picked.length} clip${picked.length === 1 ? '' : 's'}…`;
+      syncBuildBtn();
+      await ensurePeeksForClips(picked);
+      analyzingPeeks = false;
+    }
+    if (!document.body.contains(sh.el) || step !== 'review') return;
+    for (const c of picked) getPeekState(c);
+    paintList();
+    paintMeta();
+  };
+
+  const exitReviewStep = (): void => {
+    if (activePreviewKey) closeClipPreview();
+    analyzingPeeks = false;
+    step = 'pick';
+    syncStepChrome();
+    paintList();
+    paintMeta();
+  };
+
   paintList();
   paintMeta();
+  if (mode === 'peek' && gymCam.online) {
+    void ensurePeeksForClips(items.filter((x) => selected.has(x.key)));
+  }
   if (!gymCam.online) {
     void gymCam.probe(2000, true).finally(() => {
       probing = false;
       syncBuildBtn();
+      if (mode === 'peek' && gymCam.online) {
+        void ensurePeeksForClips(items.filter((x) => selected.has(x.key)));
+      }
     });
   }
 
   sh.body.querySelector('[data-ok]')!.addEventListener('click', () => sh.close());
+  backBtn.addEventListener('click', () => exitReviewStep());
   soundChk.addEventListener('change', () => {
     includeAudio = soundChk.checked;
     clearResult();
@@ -734,6 +992,24 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
       });
       clearResult();
       paintMeta();
+      if (mode === 'peek' && gymCam.online) {
+        void ensurePeeksForClips(items.filter((x) => selected.has(x.key)));
+      }
+    });
+  });
+
+  reviewPresetsEl.querySelectorAll<HTMLButtonElement>('[data-gpeek]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const gPreset = (btn.dataset.gpeek as 'first' | 'middle' | 'last' | 'full') || 'middle';
+      reviewPresetsEl.querySelectorAll('[data-gpeek]').forEach((b) => b.classList.toggle('on', b === btn));
+      const picked = items.filter((x) => selected.has(x.key));
+      for (const c of picked) {
+        const next = applyPeekPreset(getPeekState(c), gPreset, 3);
+        peekStateByKey.set(c.key, next);
+        syncPreviewToPeek(c, next);
+      }
+      paintList();
+      paintMeta();
     });
   });
 
@@ -743,6 +1019,58 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
     if (prevBtn) {
       const key = prevBtn.dataset.prev || '';
       if (key) void openClipPreview(key);
+      return;
+    }
+    const psetBtn = t.closest<HTMLButtonElement>('[data-pset]');
+    if (psetBtn && step === 'review') {
+      const raw = psetBtn.dataset.pset || '';
+      const sep = raw.lastIndexOf(':');
+      const key = raw.slice(0, sep);
+      const kind = raw.slice(sep + 1) as 'first' | 'middle' | 'last' | 'full';
+      const clip = items.find((x) => x.key === key);
+      if (clip) {
+        const next = applyPeekPreset(getPeekState(clip), kind, 3);
+        peekStateByKey.set(clip.key, next);
+        reviewPresetsEl.querySelectorAll('[data-gpeek]').forEach((b) => b.classList.remove('on'));
+        syncPreviewToPeek(clip, next);
+        paintList();
+        paintMeta();
+      }
+      return;
+    }
+    const shiftBtn = t.closest<HTMLButtonElement>('[data-pshift]');
+    if (shiftBtn && step === 'review') {
+      const raw = shiftBtn.dataset.pshift || '';
+      const sep = raw.lastIndexOf(':');
+      const key = raw.slice(0, sep);
+      const delta = Number(raw.slice(sep + 1)) < 0 ? -1 : 1;
+      const clip = items.find((x) => x.key === key);
+      if (clip) {
+        const next = shiftPeekRep(getPeekState(clip), delta);
+        peekStateByKey.set(clip.key, next);
+        reviewPresetsEl.querySelectorAll('[data-gpeek]').forEach((b) => b.classList.remove('on'));
+        syncPreviewToPeek(clip, next);
+        paintList();
+        paintMeta();
+      }
+      return;
+    }
+    const nudgeBtn = t.closest<HTMLButtonElement>('[data-pnudge]');
+    if (nudgeBtn && step === 'review') {
+      const raw = nudgeBtn.dataset.pnudge || '';
+      const parts = raw.split(':');
+      const deltaSec = Number(parts.pop() || 0);
+      const edge = parts.pop() === 'start' ? 'start' : 'end';
+      const key = parts.join(':');
+      const clip = items.find((x) => x.key === key);
+      if (clip && Number.isFinite(deltaSec)) {
+        const next = nudgePeekBounds(getPeekState(clip), edge, deltaSec);
+        peekStateByKey.set(clip.key, next);
+        reviewPresetsEl.querySelectorAll('[data-gpeek]').forEach((b) => b.classList.remove('on'));
+        syncPreviewToPeek(clip, next);
+        paintList();
+        paintMeta();
+      }
       return;
     }
     const rowMain = t.closest<HTMLElement>('[data-toggle-clip]');
@@ -767,6 +1095,7 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
   });
 
   buildBtn.addEventListener('click', async () => {
+    if (analyzingPeeks) return;
     if (shareJobs.state.phase === 'running') {
       toast('Share already building — check top bar');
       return;
@@ -782,20 +1111,43 @@ export async function openShareHighlightsSheet(s: LiftSession): Promise<void> {
     }
     const picked = items.filter((x) => selected.has(x.key));
     if (!picked.length) return;
+
+    if (mode === 'peek' && step === 'pick') {
+      await enterReviewStep();
+      return;
+    }
+
     if (activePreviewKey) closeClipPreview();
 
     const d = new Date(s.startMs);
-    const dateIso = d.toISOString().slice(0, 10);
-    const slugBase = `${s.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}-${dateIso}`;
     const req: CreateSharePageRequest = {
       sessionId: s.id,
-      slug: slugBase,
+      slug: buildUniqueShareSlug(s.name, s.startMs, mode),
       title: s.name,
       dateLabel: d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }),
       summaryMeta: `${st.sets} sets · ${fmtVolume(st.volumeKg, unit)}`,
       includeAudio,
+      shareMode: mode,
+      uniqueSlug: true,
       items: picked.map((p) => {
         const eff = getEffectiveClip(p);
+        if (mode === 'peek') {
+          const pst = getPeekState(p);
+          const durSec = Math.max(1, Math.round(pst.endSec - pst.startSec));
+          const isFull = pst.preset === 'full' && pst.startSec <= pst.baseStartSec + 0.05 && pst.endSec >= pst.baseEndSec - 0.05;
+          return {
+            exName: p.exName,
+            subLabel: p.subLabel,
+            loadLabel: p.loadLabel,
+            ...(p.rpe ? { rpe: p.rpe } : {}),
+            ...(p.prLabel ? { prLabel: p.prLabel } : {}),
+            ...(pst.peekLabel ? { peekLabel: pst.peekLabel } : {}),
+            lanUrl: eff.lanUrl,
+            fileName: eff.fileName,
+            durationSec: durSec,
+            ...(!isFull ? { trimStartSec: pst.startSec, trimEndSec: pst.endSec } : {}),
+          };
+        }
         return {
           exName: p.exName,
           subLabel: p.subLabel,

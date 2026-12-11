@@ -136,6 +136,7 @@ export interface SharePageItemInput {
   loadLabel: string;
   rpe?: string;
   prLabel?: string;
+  peekLabel?: string;
   lanUrl: string;
   fileName?: string;
   durationSec?: number;
@@ -150,7 +151,70 @@ export interface CreateSharePageRequest {
   dateLabel?: string;
   summaryMeta?: string;
   includeAudio: boolean;
+  shareMode?: 'highlights' | 'peek';
+  uniqueSlug?: boolean;
   items: SharePageItemInput[];
+}
+
+export interface RepCycleInfo {
+  num: number;
+  startSec: number;
+  midSec: number;
+  endSec: number;
+  durSec: number;
+}
+
+export interface RepWindowPreset {
+  startIdx?: number;
+  endIdx?: number;
+  startSec: number;
+  endSec: number;
+  durSec: number;
+  avgRepSec?: number | null;
+  cadenceScore?: number | null;
+  label: string;
+}
+
+export interface SuggestedRepWindow {
+  ok: boolean;
+  key?: string;
+  clipDurSec?: number;
+  baseStartSec?: number;
+  baseEndSec?: number;
+  mode?: 'reps' | 'hold' | 'full' | 'estimate';
+  method?: string;
+  totalReps?: number;
+  reps?: RepCycleInfo[];
+  presets?: {
+    first?: RepWindowPreset;
+    middle?: RepWindowPreset;
+    last?: RepWindowPreset;
+    full?: RepWindowPreset;
+  };
+  suggested?: RepWindowPreset;
+  isEstimate?: boolean;
+  cached?: boolean;
+  error?: string;
+}
+
+export interface SuggestRepWindowsItemInput {
+  key: string;
+  lanUrl: string;
+  fileName?: string;
+  exName?: string;
+  exId?: string;
+  camera?: string;
+  loggedReps?: number;
+  exType?: string;
+  trimStartSec?: number;
+  trimEndSec?: number;
+}
+
+export interface SuggestRepWindowsResult {
+  ok: boolean;
+  repCount?: number;
+  items?: SuggestedRepWindow[];
+  error?: string;
 }
 
 export interface CreateSharePageResultItem {
@@ -1498,6 +1562,35 @@ class GymCamController {
       method: res.method,
       repCount: res.repCount ?? null,
     };
+  }
+
+  async suggestRepWindows(
+    items: SuggestRepWindowsItemInput[],
+    repCount = 3,
+    signal?: AbortSignal,
+  ): Promise<SuggestRepWindowsResult | null> {
+    if (!this.online || !items.length || typeof fetch === 'undefined' || typeof AbortController === 'undefined') return null;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 45_000);
+    const onAbort = () => ctrl.abort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      const resp = await fetch(`${this.baseUrl()}/api/clips/suggest_rep_windows`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repCount, items }),
+        signal: ctrl.signal,
+      });
+      const json = (await resp.json().catch(() => null)) as SuggestRepWindowsResult | null;
+      if (!resp.ok || !json?.ok) return json || { ok: false, error: `HTTP ${resp.status}` };
+      return json;
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') return null;
+      return { ok: false, error: (err as Error).message || 'Could not analyze clips' };
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    }
   }
 
   async deleteClip(meta: Pick<VideoMeta, 'lanUrl' | 'fileName' | 'source'>): Promise<boolean> {

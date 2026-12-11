@@ -75,13 +75,17 @@ except ImportError:
     from room_audio import RoomAudioRecorder
 
 try:
+    from . import bar_tracker as bt
     from .bar_tracker import detect_station_sets_for_video
 except ImportError:
+    import bar_tracker as bt
     from bar_tracker import detect_station_sets_for_video
 
 try:
+    from . import lift_detector as ld
     from .lift_detector import detect_lift_bounds_in_video, detect_situp_pose_bounds, resolve_pose_model_path
 except ImportError:
+    import lift_detector as ld
     from lift_detector import detect_lift_bounds_in_video, detect_situp_pose_bounds, resolve_pose_model_path
 
 try:
@@ -142,7 +146,7 @@ DEFAULT_BACKUP247_ROOT = Path(r"S:\ArmoryCam_Raw247")
 DEFAULT_BACKUP247_CHUNK_SEC = 300
 DEFAULT_BACKUP247_MAX_RAW_GB = 160.0
 SHARE_RETENTION_DAYS = 7
-SHARE_MAX_ACTIVE = 8
+SHARE_MAX_ACTIVE = 24
 SHARE_PORTRAIT_W = 900
 SHARE_PORTRAIT_H = 1124
 SHARE_PUBLIC_BASE_URL = (
@@ -4301,6 +4305,7 @@ def render_share_page_html(
     date_label: str = "",
     summary_meta: str = "",
     include_audio: bool = False,
+    share_mode: str = "highlights",
     items: list[dict[str, Any]],
     public_url: str = "",
     expires_at_ms: int = 0,
@@ -4333,10 +4338,12 @@ def render_share_page_html(
             poster_attr = f' poster="{html.escape(poster_rel)}"' if poster_rel else ""
             pr_lbl = str(it.get("prLabel") or "")
             rpe_lbl = str(it.get("rpe") or "")
+            peek_lbl = str(it.get("peekLabel") or "")
             load_lbl = str(it.get("loadLabel") or "")
             meta_badges = "".join([
                 f'<span class="tag pr">{html.escape(pr_lbl)}</span>' if pr_lbl else "",
                 f'<span class="tag rpe">RPE {html.escape(rpe_lbl)}</span>' if rpe_lbl else "",
+                f'<span class="tag peek">{html.escape(peek_lbl)}</span>' if peek_lbl else "",
                 f'<span class="pill load">{html.escape(load_lbl)}</span>' if load_lbl else "",
             ])
             dur_sec = int(it.get("durSec") or 0)
@@ -4397,7 +4404,10 @@ def render_share_page_html(
     subtitle_parts = [
         p for p in (date_label, summary_meta, f"{len(items)} Clips", f"{total_mb:.1f} MB", audio_badge) if p
     ]
-    page_title = f"{title} — Highlights"
+    is_peek = str(share_mode or "").strip().lower() == "peek"
+    page_title = f"{title} — 3-Rep Peek" if is_peek else f"{title} — Highlights"
+    eyebrow_txt = "Armory Fit · 3-Rep Peek" if is_peek else "Armory Fit · Workout Highlights"
+    foot_brand = "Armory Fit 3-Rep Peek" if is_peek else "Armory Fit Highlights"
     og_url_tag = f'<meta property="og:url" content="{html.escape(public_url)}">\n' if public_url else ""
 
     return (
@@ -4439,6 +4449,7 @@ def render_share_page_html(
         ".badges{display:flex;flex-wrap:wrap;align-items:center;gap:6px}\n"
         ".tag{font-size:11px;font-weight:700;padding:3px 8px;border-radius:999px;border:1px solid var(--line);color:var(--mut)}\n"
         ".tag.pr{color:#fbbf24;border-color:rgba(251,191,36,.35);background:rgba(251,191,36,.1)}\n"
+        ".tag.peek{color:#7dd3fc;border-color:rgba(56,189,248,.32);background:rgba(56,189,248,.1)}\n"
         ".vid-wrap{background:#070b11;border-radius:10px;overflow:hidden;border:1px solid rgba(255,255,255,.06);aspect-ratio:4/5;display:flex;align-items:center;justify-content:center;max-height:76dvh;width:100%}\n"
         "video{display:block;width:100%;height:100%;object-fit:contain;background:#070b11}\n"
         "@media (min-width:720px){.vid-wrap{max-height:540px}}\n"
@@ -4448,13 +4459,13 @@ def render_share_page_html(
         ".foot{margin-top:24px;text-align:center;color:var(--mut);font-size:12px}\n"
         "</style>\n</head>\n<body>\n<main class=\"wrap\">\n"
         '<header class="hero">'
-        '<div class="eyebrow">Armory Fit · Workout Highlights</div>'
+        f'<div class="eyebrow">{eyebrow_txt}</div>'
         f'<h1>{html.escape(title)}</h1>'
         f'<div class="sub">{html.escape(" · ".join(subtitle_parts))}</div>'
         '</header>\n'
         f'<nav class="nav-pills" aria-label="Jump to exercise">{nav_pills}</nav>\n'
         f'{"".join(sections_html)}\n'
-        f'<footer class="foot">Auto-expires {html.escape(exp_label)} · Armory Fit Highlights</footer>\n'
+        f'<footer class="foot">Auto-expires {html.escape(exp_label)} · {foot_brand}</footer>\n'
         "</main>\n<script>\n"
         "(() => {\n"
         "  let rate = 1;\n"
@@ -4513,6 +4524,8 @@ class ArmoryCamService:
         self._share_public_base_url = (share_public_base_url or SHARE_PUBLIC_BASE_URL).rstrip("/")
         self._share_jobs: dict[str, dict[str, Any]] = {}
         self._share_jobs_lock = threading.Lock()
+        self._rep_window_cache: dict[tuple[Any, ...], dict[str, Any]] = {}
+        self._rep_window_lock = threading.Lock()
         self.bump_refs_root = self.root / "bump_refs"
         self.bump_state_path = self.bump_refs_root / "bump_state.json"
         self.logs_root = self.root / "logs"
@@ -12436,6 +12449,373 @@ class ArmoryCamService:
             **({"repCount": rep_count} if rep_count is not None else {}),
         }, 200
 
+    @staticmethod
+    def _extrema_to_rep_dicts(
+        ext: Sequence[tuple[int, float, str]],
+        times: Any,
+        base_start: float,
+        base_end: float,
+    ) -> list[dict[str, Any]]:
+        if not ext or len(ext) < 3:
+            return []
+        reps: list[dict[str, Any]] = []
+        for k in range(0, len(ext) - 2, 2):
+            t0 = round(float(times[ext[k][0]]), 2)
+            tm = round(float(times[ext[k + 1][0]]), 2)
+            t1 = round(float(times[ext[k + 2][0]]), 2)
+            if t1 <= t0 + 0.15:
+                continue
+            if t1 < base_start - 0.5 or t0 > base_end + 0.5:
+                continue
+            reps.append({
+                "num": len(reps) + 1,
+                "startSec": max(base_start, t0),
+                "midSec": max(base_start, min(base_end, tm)),
+                "endSec": min(base_end, t1),
+                "durSec": round(min(base_end, t1) - max(base_start, t0), 2),
+            })
+        return reps
+
+    @staticmethod
+    def _build_rep_slice(
+        reps: list[dict[str, Any]],
+        i0: int,
+        i1: int,
+        base_start: float,
+        base_end: float,
+        *,
+        pre_pad: float = 0.5,
+        post_pad: float = 0.5,
+    ) -> dict[str, Any]:
+        n = len(reps)
+        i0 = max(0, min(n - 1, i0))
+        i1 = max(i0, min(n - 1, i1))
+        s = max(base_start, round(float(reps[i0]["startSec"]) - pre_pad, 2))
+        e = min(base_end, round(float(reps[i1]["endSec"]) + post_pad, 2))
+        if e <= s + 0.25:
+            e = min(base_end, round(s + 1.0, 2))
+        durs = [float(r["durSec"]) for r in reps[i0 : i1 + 1] if float(r.get("durSec") or 0) > 0]
+        avg_rep = round(sum(durs) / len(durs), 1) if durs else None
+        cadence_score: int | None = None
+        if len(durs) >= 2:
+            mean_d = sum(durs) / len(durs)
+            if mean_d > 0.05:
+                std_d = math.sqrt(sum((d - mean_d) ** 2 for d in durs) / len(durs))
+                cadence_score = max(0, min(100, int(round(100.0 * (1.0 - (std_d / mean_d))))))
+        return {
+            "startIdx": i0,
+            "endIdx": i1,
+            "startSec": s,
+            "endSec": e,
+            "durSec": round(e - s, 2),
+            "avgRepSec": avg_rep,
+            "cadenceScore": cadence_score,
+            "label": f"Reps {i0 + 1}\u2013{i1 + 1} of {n}",
+        }
+
+    def _analyze_clip_rep_windows(self, item: dict[str, Any], rep_count: int) -> dict[str, Any]:
+        key = str(item.get("key") or "").strip()
+        lan_url = str(item.get("lanUrl") or "").strip()
+        file_name = str(item.get("fileName") or "").strip()
+        ex_name = str(item.get("exName") or "").strip()
+        ex_id = str(item.get("exId") or "").strip()
+        camera = str(item.get("camera") or "").strip()
+        ex_type = str(item.get("exType") or "").strip().lower()
+
+        logged_reps: float | None = None
+        raw_lr = item.get("loggedReps")
+        if raw_lr is not None and raw_lr != "":
+            try:
+                lv = float(raw_lr)
+                if math.isfinite(lv) and lv > 0:
+                    logged_reps = lv
+            except (TypeError, ValueError):
+                pass
+
+        def _opt_f(v: Any) -> float | None:
+            if v is None or v == "":
+                return None
+            try:
+                fv = float(v)
+                return fv if math.isfinite(fv) and fv >= 0.0 else None
+            except (TypeError, ValueError):
+                return None
+
+        src, err_msg, _code = self._resolve_clip_file(lan_url, file_name)
+        if src is None or not src.is_file():
+            return {"ok": False, "key": key, "error": err_msg or "Clip not found"}
+
+        dur = float(self._probe_duration_sec(src) or 0.0)
+        if dur <= 0.1:
+            cap_p = cv2.VideoCapture(str(src))
+            if cap_p.isOpened():
+                try:
+                    fps_p = float(cap_p.get(cv2.CAP_PROP_FPS) or 24.0)
+                    nfr_p = int(cap_p.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+                    if fps_p > 0 and nfr_p > 0:
+                        dur = nfr_p / fps_p
+                finally:
+                    cap_p.release()
+        dur = max(1.0, round(dur, 2))
+
+        t_s_raw = _opt_f(item.get("trimStartSec")) or 0.0
+        t_e_raw = _opt_f(item.get("trimEndSec"))
+        base_start = max(0.0, min(dur - 0.5, round(t_s_raw, 2)))
+        base_end = (
+            min(dur, round(t_e_raw, 2))
+            if (t_e_raw is not None and t_e_raw > base_start + 0.5)
+            else dur
+        )
+        eff_dur = round(max(0.5, base_end - base_start), 2)
+
+        st = src.stat()
+        cache_key = (
+            str(src.resolve()),
+            st.st_mtime_ns,
+            st.st_size,
+            int(rep_count),
+            logged_reps,
+            ex_type,
+            round(base_start, 2),
+            round(base_end, 2),
+        )
+        with self._rep_window_lock:
+            cached = self._rep_window_cache.get(cache_key)
+        if cached is not None:
+            return {**cached, "key": key, "cached": True}
+
+        idx_row = self._find_clip_index_row(src.name) or {}
+        cam_name = (camera or str(idx_row.get("camera") or "")).strip()
+        ex_label = (ex_name or str(idx_row.get("exName") or "")).strip()
+        resolved_ex_id = (ex_id or str(idx_row.get("exId") or "")).strip()
+        cal_prof = self.get_pose_profile(ex_id=resolved_ex_id, ex_name=ex_label, camera=cam_name)
+
+        ex_low = ex_label.lower()
+        is_hold = ex_type == "time" or any(w in ex_low for w in ("isometric", "hold", "plank"))
+        full_preset = {
+            "startSec": base_start,
+            "endSec": base_end,
+            "durSec": eff_dur,
+            "label": "Full clip",
+        }
+
+        result: dict[str, Any]
+        if is_hold:
+            w_dur = round(min(8.0, eff_dur), 2)
+            mid = base_start + eff_dur * 0.5
+            s_w = max(base_start, round(mid - w_dur * 0.5, 2))
+            e_w = min(base_end, round(s_w + w_dur, 2))
+            hold_slice = {
+                "startSec": s_w,
+                "endSec": e_w,
+                "durSec": round(e_w - s_w, 2),
+                "label": f"{int(round(e_w - s_w))}s hold peek",
+            }
+            result = {
+                "ok": True,
+                "clipDurSec": dur,
+                "baseStartSec": base_start,
+                "baseEndSec": base_end,
+                "mode": "hold",
+                "method": "hold_center",
+                "totalReps": 0,
+                "reps": [],
+                "presets": {"full": full_preset},
+                "suggested": hold_slice,
+                "isEstimate": False,
+            }
+        elif (logged_reps is not None and 1.0 <= logged_reps <= float(rep_count)) or eff_dur <= 9.0:
+            result = {
+                "ok": True,
+                "clipDurSec": dur,
+                "baseStartSec": base_start,
+                "baseEndSec": base_end,
+                "mode": "full",
+                "method": "short_set",
+                "totalReps": int(round(logged_reps)) if logged_reps else 0,
+                "reps": [],
+                "presets": {"full": full_preset},
+                "suggested": full_preset,
+                "isEstimate": False,
+            }
+        else:
+            reps: list[dict[str, Any]] = []
+            method = "none"
+            station = self._map_smart_station(cam_name, ex_name=ex_label)
+            is_situp = (
+                station == "leg_machine"
+                or "leg machine" in cam_name.lower()
+                or any(w in ex_low for w in ("sit up", "sit-up", "situp", "crunch"))
+            )
+
+            def _read_pose_frames(sample_hz: float) -> tuple[list[Any], np.ndarray]:
+                cap = cv2.VideoCapture(str(src))
+                if not cap.isOpened():
+                    return [], np.array([], dtype=np.float64)
+                frames_t: list[tuple[float, np.ndarray]] = []
+                try:
+                    fps = float(cap.get(cv2.CAP_PROP_FPS) or 24.0)
+                    if fps <= 1.0 or fps > 120.0:
+                        fps = 24.0
+                    step = max(1, int(round(fps / max(1.0, sample_hz))))
+                    fi = 0
+                    while True:
+                        ok = cap.grab()
+                        if not ok:
+                            break
+                        if fi % step == 0:
+                            ok2, fr = cap.retrieve()
+                            if ok2 and fr is not None:
+                                frames_t.append((fi / fps, fr))
+                        fi += 1
+                finally:
+                    cap.release()
+                if not frames_t:
+                    return [], np.array([], dtype=np.float64)
+                pf = ld.extract_pose_frames(frames_t, imgsz=480, cal_profile=cal_prof)
+                times = np.array([f.t for f in pf], dtype=np.float64)
+                return pf, times
+
+            if is_situp:
+                try:
+                    pf, times = _read_pose_frames(5.0)
+                    pres = [f for f in pf if f.present]
+                    if len(pres) >= 8:
+                        p_times = np.array([f.t for f in pres], dtype=np.float64)
+                        sh_sm = ld._binomial_smooth(
+                            np.interp(times, p_times, [f.sh_y for f in pres]) if len(pres) < len(pf) else np.array([f.sh_y for f in pres], dtype=np.float64)
+                        )
+                        ext = ld._zigzag_extrema(sh_sm, times, 0.048, min_half_sec=0.35, max_half_sec=3.0)
+                        amps = [abs(ext[k][1] - ext[k - 1][1]) for k in range(1, len(ext))]
+                        if amps:
+                            ap = max(0.048, 0.42 * float(np.median(amps)))
+                            ext2 = ld._zigzag_extrema(sh_sm, times, ap, min_half_sec=0.35, max_half_sec=3.0)
+                            if len(ext2) >= 5:
+                                ext = ext2
+                        targets = ld._target_rep_candidates(logged_reps, is_unilateral=False)
+                        if targets:
+                            ext = ld._prune_edge_extrema_to_target(ext, times, targets)
+                        c_reps = self._extrema_to_rep_dicts(ext, times, base_start, base_end)
+                        if len(c_reps) >= 2:
+                            reps = c_reps
+                            method = "pose_situp"
+                except Exception as exc:
+                    self.log.debug("suggest_rep_windows situp failed: %s", exc)
+
+            if not reps and station in ("rack_barbell", "smith_bar"):
+                try:
+                    trk = bt.extract_equipment_track(src, station, use_nvdec=True)
+                    if trk and trk.get("extrema"):
+                        ext = list(trk["extrema"])
+                        times = trk["times"]
+                        targets = ld._target_rep_candidates(logged_reps, is_unilateral=False)
+                        if targets:
+                            ext = ld._prune_edge_extrema_to_target(ext, times, targets)
+                        c_reps = self._extrema_to_rep_dicts(ext, times, base_start, base_end)
+                        if len(c_reps) >= 2:
+                            reps = c_reps
+                            method = f"bar_tracker:{station}"
+                except Exception as exc:
+                    self.log.debug("suggest_rep_windows bar_tracker failed: %s", exc)
+
+            if not reps:
+                try:
+                    pf, times = _read_pose_frames(4.0)
+                    if pf:
+                        cyc = ld._detect_rep_cycles(
+                            pf,
+                            0,
+                            len(pf) - 1,
+                            expected_reps=logged_reps,
+                            cal_profile=cal_prof,
+                        )
+                        if cyc and cyc.get("extremaLocal"):
+                            c_reps = self._extrema_to_rep_dicts(cyc["extremaLocal"], times, base_start, base_end)
+                            if len(c_reps) >= 2:
+                                reps = c_reps
+                                method = f"pose_v2:{cyc.get('channel') or 'pose'}"
+                except Exception as exc:
+                    self.log.debug("suggest_rep_windows pose_v2 failed: %s", exc)
+
+            if len(reps) >= 2:
+                n = len(reps)
+                k = min(rep_count, n)
+                mid0 = max(0, (n - k) // 2)
+                first_s = self._build_rep_slice(reps, 0, k - 1, base_start, base_end)
+                middle_s = self._build_rep_slice(reps, mid0, mid0 + k - 1, base_start, base_end)
+                last_s = self._build_rep_slice(reps, n - k, n - 1, base_start, base_end)
+                presets = {
+                    "first": first_s,
+                    "middle": middle_s,
+                    "last": last_s,
+                    "full": full_preset,
+                }
+                result = {
+                    "ok": True,
+                    "clipDurSec": dur,
+                    "baseStartSec": base_start,
+                    "baseEndSec": base_end,
+                    "mode": "full" if n <= rep_count else "reps",
+                    "method": method,
+                    "totalReps": n,
+                    "reps": reps,
+                    "presets": presets,
+                    "suggested": full_preset if n <= rep_count else middle_s,
+                    "isEstimate": False,
+                }
+            else:
+                w_dur = round(min(9.0, eff_dur), 2)
+                mid = base_start + eff_dur * 0.5
+                s_w = max(base_start, round(mid - w_dur * 0.5, 2))
+                e_w = min(base_end, round(s_w + w_dur, 2))
+                est_slice = {
+                    "startSec": s_w,
+                    "endSec": e_w,
+                    "durSec": round(e_w - s_w, 2),
+                    "label": f"Auto estimate · {int(round(e_w - s_w))}s",
+                }
+                result = {
+                    "ok": True,
+                    "clipDurSec": dur,
+                    "baseStartSec": base_start,
+                    "baseEndSec": base_end,
+                    "mode": "estimate",
+                    "method": "center_fallback",
+                    "totalReps": 0,
+                    "reps": [],
+                    "presets": {"full": full_preset},
+                    "suggested": est_slice,
+                    "isEstimate": True,
+                }
+
+        with self._rep_window_lock:
+            if len(self._rep_window_cache) >= 128:
+                oldest_k = next(iter(self._rep_window_cache))
+                self._rep_window_cache.pop(oldest_k, None)
+            self._rep_window_cache[cache_key] = dict(result)
+        return {**result, "key": key, "cached": False}
+
+    def suggest_rep_windows(self, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
+        """Suggest lean 3-rep peek windows for selected share clips without mutating stored masters."""
+        raw_items = body.get("items")
+        if not isinstance(raw_items, list) or not raw_items:
+            return {"ok": False, "error": "Provide at least one clip"}, 400
+        try:
+            rep_count = max(1, min(6, int(body.get("repCount") or 3)))
+        except (TypeError, ValueError):
+            rep_count = 3
+        items = [it for it in raw_items if isinstance(it, dict)]
+        if not items:
+            return {"ok": False, "error": "Provide at least one clip"}, 400
+
+        workers = max(1, min(3, len(items)))
+        if workers == 1:
+            results = [self._analyze_clip_rep_windows(items[0], rep_count)]
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                results = list(pool.map(lambda it: self._analyze_clip_rep_windows(it, rep_count), items))
+        return {"ok": True, "repCount": rep_count, "items": results}, 200
+
     def delete_clip(self, lan_url: str = "", file_name: str = "") -> dict[str, Any]:
         """Delete a saved MP4 from local `clips_root`, Google Drive mirror, and `index.jsonl` (preserves raw tapes)."""
         base_resolved = self.clips_root.resolve()
@@ -12591,6 +12971,25 @@ class ArmoryCamService:
         fallback = re.sub(r"[^a-z0-9-]+", "-", str(session_id or "").strip().lower()).strip("-")[:24]
         return f"workout-{fallback}" if fallback else f"workout-{int(time.time())}"
 
+    @staticmethod
+    def _resolve_unique_share_slug(
+        shares_base: Path,
+        base_slug: str,
+        *,
+        overwrite: bool = False,
+        force_unique: bool = False,
+    ) -> str:
+        if overwrite:
+            return base_slug
+        if not force_unique and not (shares_base / base_slug).exists():
+            return base_slug
+        prefix = (base_slug[:59].rstrip("-") or "workout")
+        for _ in range(32):
+            cand = f"{prefix}-{uuid.uuid4().hex[:4]}"
+            if not (shares_base / cand).exists():
+                return cand
+        return f"{prefix[:52]}-{uuid.uuid4().hex[:8]}"
+
     def _shares_drive_dir(self) -> Path | None:
         with self.lock:
             backup_dir = self.drive_backup_dir.strip()
@@ -12732,12 +13131,26 @@ class ArmoryCamService:
         date_label = str(body.get("dateLabel") or "").strip()
         summary_meta = str(body.get("summaryMeta") or "").strip()
         include_audio = bool(body.get("includeAudio", False))
+        share_mode = "peek" if str(body.get("shareMode") or "").strip().lower() == "peek" else "highlights"
+        overwrite = bool(body.get("overwrite", False))
+        force_unique = bool(body.get("uniqueSlug", False))
         retention_days = max(1, min(30, int(body.get("retentionDays") or SHARE_RETENTION_DAYS)))
         publish = bool(body.get("publish", self._share_publish_enabled))
-        slug = self._sanitize_share_slug(str(body.get("slug") or title), session_id)
-        self.log.info("Share build requested: slug=%s items=%d includeAudio=%s publish=%s", slug, len(raw_items), include_audio, publish)
-
+        base_slug = self._sanitize_share_slug(str(body.get("slug") or title), session_id)
         shares_base = self.shares_root.resolve()
+        shares_base.mkdir(parents=True, exist_ok=True)
+        with self._share_publish_lock:
+            slug = self._resolve_unique_share_slug(
+                shares_base,
+                base_slug,
+                overwrite=overwrite,
+                force_unique=force_unique,
+            )
+        self.log.info(
+            "Share build requested: slug=%s mode=%s items=%d includeAudio=%s publish=%s",
+            slug, share_mode, len(raw_items), include_audio, publish,
+        )
+
         share_dir = (shares_base / slug).resolve()
         try:
             share_dir.relative_to(shares_base)
@@ -12821,6 +13234,7 @@ class ArmoryCamService:
             load_label = str(item.get("loadLabel") or "").strip()
             rpe_label = str(item.get("rpe") or "").strip()
             pr_label = str(item.get("prLabel") or "").strip()
+            peek_label = str(item.get("peekLabel") or "").strip()
 
             safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", src.stem).strip("_")[:48] or f"clip_{idx:02d}"
             out_name = f"{idx:02d}_{safe_stem}.mp4"
@@ -12960,6 +13374,7 @@ class ArmoryCamService:
                 "loadLabel": load_label,
                 "rpe": rpe_label,
                 "prLabel": pr_label,
+                **({"peekLabel": peek_label} if peek_label else {}),
                 "srcRel": f"clips/{out_name}",
                 "posterRel": f"posters/{poster_name}" if out_poster.is_file() else "",
                 "posterW": poster_w,
@@ -12995,48 +13410,51 @@ class ArmoryCamService:
             total_dur = sum(r["durSec"] for r in processed)
             created_at_ms = int(time.time() * 1000)
             expires_at_ms = created_at_ms + retention_days * 86_400_000
-            public_url = f"{self._share_public_base_url}/{slug}/"
-
-            html_doc = render_share_page_html(
-                title=title,
-                date_label=date_label,
-                summary_meta=summary_meta,
-                include_audio=include_audio,
-                items=processed,
-                public_url=public_url,
-                expires_at_ms=expires_at_ms,
-                total_mb=total_mb,
-            )
-            (stage_dir / "index.html").write_text(html_doc, encoding="utf-8")
-
             disk_items = [{k: v for k, v in it.items() if k not in ("thumbDataUrl", "posterW", "posterH")} for it in processed]
-            manifest_disk = {
-                "ok": True,
-                "slug": slug,
-                "sessionId": session_id,
-                "title": title,
-                "dateLabel": date_label,
-                "summaryMeta": summary_meta,
-                "includeAudio": include_audio,
-                "clipCount": len(processed),
-                "skippedCount": skipped,
-                "totalBytes": total_bytes,
-                "totalMb": total_mb,
-                "totalDurSec": total_dur,
-                "createdAtMs": created_at_ms,
-                "expiresAtMs": expires_at_ms,
-                "retentionDays": retention_days,
-                "shareUrl": f"/shares/{slug}/",
-                "publicUrl": public_url,
-                "items": disk_items,
-            }
-            (stage_dir / "share.json").write_text(json.dumps(manifest_disk, indent=2), encoding="utf-8")
-
-            if share_dir.exists():
-                shutil.rmtree(share_dir, ignore_errors=True)
-            stage_dir.replace(share_dir)
 
             with self._share_publish_lock:
+                if not overwrite and share_dir.exists():
+                    slug = self._resolve_unique_share_slug(shares_base, base_slug, overwrite=False, force_unique=True)
+                    share_dir = (shares_base / slug).resolve()
+                public_url = f"{self._share_public_base_url}/{slug}/"
+                html_doc = render_share_page_html(
+                    title=title,
+                    date_label=date_label,
+                    summary_meta=summary_meta,
+                    include_audio=include_audio,
+                    share_mode=share_mode,
+                    items=processed,
+                    public_url=public_url,
+                    expires_at_ms=expires_at_ms,
+                    total_mb=total_mb,
+                )
+                (stage_dir / "index.html").write_text(html_doc, encoding="utf-8")
+                manifest_disk = {
+                    "ok": True,
+                    "slug": slug,
+                    "sessionId": session_id,
+                    "title": title,
+                    "dateLabel": date_label,
+                    "summaryMeta": summary_meta,
+                    "includeAudio": include_audio,
+                    "shareMode": share_mode,
+                    "clipCount": len(processed),
+                    "skippedCount": skipped,
+                    "totalBytes": total_bytes,
+                    "totalMb": total_mb,
+                    "totalDurSec": total_dur,
+                    "createdAtMs": created_at_ms,
+                    "expiresAtMs": expires_at_ms,
+                    "retentionDays": retention_days,
+                    "shareUrl": f"/shares/{slug}/",
+                    "publicUrl": public_url,
+                    "items": disk_items,
+                }
+                (stage_dir / "share.json").write_text(json.dumps(manifest_disk, indent=2), encoding="utf-8")
+
+                if overwrite and share_dir.exists():
+                    shutil.rmtree(share_dir, ignore_errors=True)
+                stage_dir.replace(share_dir)
                 self._prune_expired_share_dirs_locked(now_ms=created_at_ms)
 
             manifest = {
@@ -32554,6 +32972,14 @@ def create_app(service: ArmoryCamService) -> Flask:
             equip=str(body.get("equip") or ""),
             ex_name=str(body.get("exName") or ""),
         )
+        return jsonify(payload), status_code
+
+    @app.post("/api/clips/suggest_rep_windows")
+    def api_clips_suggest_rep_windows() -> Response:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "Invalid suggest_rep_windows payload"}), 400
+        payload, status_code = service.suggest_rep_windows(body)
         return jsonify(payload), status_code
 
     @app.post("/api/clip/cancel")

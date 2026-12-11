@@ -39,6 +39,16 @@ vi.mock('../src/ui/lifts/kit', () => ({
 }));
 
 import { ShareJobController } from '../src/lifts/shareJobs';
+import {
+  applyPeekPreset,
+  buildUniqueShareSlug,
+  createPeekState,
+  formatPeekStatus,
+  nudgePeekBounds,
+  selectHighlightClips,
+  shiftPeekRep,
+} from '../src/lifts/share';
+import type { LiftSession, VideoMeta } from '../src/lifts/types';
 
 function makeReq(overrides: Partial<CreateSharePageRequest> = {}): CreateSharePageRequest {
   return {
@@ -381,5 +391,132 @@ describe('ShareJobController non-blocking UX & guards', () => {
     const okRetry = await ctrl.retry();
     expect(okRetry).toBe(true);
     expect(ctrl.state.phase).toBe('done');
+  });
+});
+
+describe('Unique share slugs & 3-rep peek helpers', () => {
+  it('builds local-date unique share slugs for highlights and peek modes', () => {
+    const dt = new Date(2026, 11, 10, 21, 15, 0).getTime();
+    const s1 = buildUniqueShareSlug('Lower 1', dt, 'highlights', 'a1b2');
+    const s2 = buildUniqueShareSlug('Lower 1', dt, 'peek', 'c3d4');
+    expect(s1).toBe('lower-1-2026-12-10-a1b2');
+    expect(s2).toBe('lower-1-2026-12-10-peek-c3d4');
+    expect(buildUniqueShareSlug('Lower 1', dt, 'highlights')).not.toBe(
+      buildUniqueShareSlug('Lower 1', dt, 'highlights'),
+    );
+  });
+
+  it('defaults to Middle 3 reps, shifts 1 rep at a time, nudges cleanly, and formats groove score', () => {
+    const reps = Array.from({ length: 10 }, (_, i) => ({
+      num: i + 1,
+      startSec: 2 + i * 2.5,
+      midSec: 3.1 + i * 2.5,
+      endSec: 4.5 + i * 2.5,
+      durSec: 2.5,
+    }));
+    let st = createPeekState('k1', 'v1', 30, 0, 30, {
+      ok: true,
+      clipDurSec: 30,
+      baseStartSec: 0,
+      baseEndSec: 30,
+      mode: 'reps',
+      totalReps: 10,
+      reps,
+      suggested: {
+        startIdx: 3,
+        endIdx: 5,
+        startSec: 9.0,
+        endSec: 17.5,
+        durSec: 8.5,
+        avgRepSec: 2.5,
+        cadenceScore: 100,
+        label: 'Reps 4–6 of 10',
+      },
+    });
+    expect(st.preset).toBe('middle');
+    expect(st.repStartIdx).toBe(3);
+    expect(st.repEndIdx).toBe(5);
+    expect(st.peekLabel).toBe('Reps 4–6 of 10');
+    expect(formatPeekStatus(st)).toBe('Reps 4–6 of 10 · 2.5s/rep · 100% groove');
+
+    st = shiftPeekRep(st, 1);
+    expect(st.repStartIdx).toBe(4);
+    expect(st.repEndIdx).toBe(6);
+    expect(st.peekLabel).toBe('Reps 5–7 of 10');
+
+    st = applyPeekPreset(st, 'last', 3);
+    expect(st.preset).toBe('last');
+    expect(st.repStartIdx).toBe(7);
+    expect(st.repEndIdx).toBe(9);
+
+    st = nudgePeekBounds(st, 'start', -0.5);
+    expect(st.preset).toBe('custom');
+    expect(st.startSec).toBe(18.5);
+    expect(st.peekLabel).toBe('9.0s peek');
+
+    st = applyPeekPreset(st, 'full', 3);
+    expect(st.preset).toBe('full');
+    expect(st.startSec).toBe(0);
+    expect(st.endSec).toBe(30);
+    expect(st.peekLabel).toBe('');
+  });
+
+  it('includes exId, exType, and loggedReps on selectHighlightClips', () => {
+    const sess: LiftSession = {
+      id: 's1',
+      name: 'Lower 1',
+      routineId: null,
+      eventId: null,
+      startMs: Date.now(),
+      endMs: Date.now(),
+      status: 'done',
+      rpe: null,
+      bwKg: null,
+      exs: [
+        {
+          uid: 'exu1',
+          exId: 'low-bar-squat',
+          sets: [{ id: 'set1', kind: 'n', w: 125, r: 10, done: true, vids: ['vid1'] }],
+        },
+      ],
+    };
+    const vids = new Map<string, VideoMeta>([
+      [
+        'vid1',
+        {
+          id: 'vid1',
+          sessionId: 's1',
+          exId: 'low-bar-squat',
+          setId: 'set1',
+          ms: Date.now(),
+          mime: 'video/mp4',
+          bytes: 1000,
+          thumb: '',
+          source: 'gymcam',
+          camera: 'Rack Cam',
+          lanUrl: '/clips/2026-12-10/squat.mp4',
+          fileName: 'squat.mp4',
+          durationSec: 30,
+        },
+      ],
+    ]);
+    const out = selectHighlightClips(sess, 'top', {
+      unit: 'lb',
+      exOf: () => ({
+        id: 'low-bar-squat',
+        name: 'Low Bar Squat',
+        type: 'weight',
+        equip: 'bb',
+        primary: ['qu'],
+        secondary: ['gl'],
+        custom: false,
+      }),
+      prs: new Map(),
+      videos: vids,
+    });
+    expect(out.length).toBe(1);
+    expect(out[0].exId).toBe('low-bar-squat');
+    expect(out[0].exType).toBe('weight');
+    expect(out[0].loggedReps).toBe(10);
   });
 });

@@ -46,8 +46,8 @@ export function summaryScreen(root: HTMLElement, args: string[]): () => void {
       <section class="rpe" id="rpe">${RPE_STEPS.map((r) => `<button data-rpe="${r.value}" class="rpe-${r.value}${s.rpe === r.value ? ' on' : ''}">${r.label}</button>`).join('')}</section>
       <div class="sum-foot">
         <div class="sum-sec-row">
-          ${sessionHasShareableClips(s) ? '<button class="btn" id="shareHighlights">Share highlights</button>' : ''}
-          <button class="btn" id="share">Share lift card</button>
+          ${sessionHasShareableClips(s) ? '<button class="btn" id="shareHighlights">Highlights</button><button class="btn" id="sharePeek">3-rep peek</button>' : ''}
+          <button class="btn" id="share">Lift card</button>
           ${s.routineId && lifts.routines.has(s.routineId) ? '' : '<button class="btn" id="asday">Save as a day</button>'}
         </div>
         <a class="btn primary big" href="#/strength">Done</a>
@@ -139,7 +139,14 @@ export function summaryScreen(root: HTMLElement, args: string[]): () => void {
       if (shBtn) {
         if (shBtn.disabled) return;
         shBtn.disabled = true;
-        try { await openShareHighlightsSheet(s); } finally { if (alive && shBtn.isConnected) shBtn.disabled = false; }
+        try { await openShareHighlightsSheet(s, { mode: 'highlights' }); } finally { if (alive && shBtn.isConnected) shBtn.disabled = false; }
+        return;
+      }
+      const spBtn = t.closest<HTMLButtonElement>('#sharePeek');
+      if (spBtn) {
+        if (spBtn.disabled) return;
+        spBtn.disabled = true;
+        try { await openShareHighlightsSheet(s, { mode: 'peek' }); } finally { if (alive && spBtn.isConnected) spBtn.disabled = false; }
         return;
       }
       const scBtn = t.closest<HTMLButtonElement>('#share');
