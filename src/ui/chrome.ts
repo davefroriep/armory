@@ -57,6 +57,8 @@ export function mountTopResume(root: HTMLElement): () => void {
 
   let dead = false;
   let strip: HTMLAnchorElement | null = null;
+  let observedBar: HTMLElement | null = null;
+  const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => sync()) : null;
 
   const sync = (): void => {
     if (dead) return;
@@ -82,9 +84,14 @@ export function mountTopResume(root: HTMLElement): () => void {
     if (clockEl.textContent !== elapsed) clockEl.textContent = elapsed;
 
     const bar = root.querySelector<HTMLElement>('header.bar');
+    if (ro && bar && bar !== observedBar) {
+      if (observedBar) ro.unobserve(observedBar);
+      ro.observe(bar);
+      observedBar = bar;
+    }
     if (bar) {
       const h = Math.round(bar.getBoundingClientRect().height);
-      if (h > 0) strip.style.top = `${h}px`;
+      if (h > 0 && strip.style.top !== `${h}px`) strip.style.top = `${h}px`;
       if (bar.nextElementSibling !== strip) bar.after(strip);
     } else if (strip.parentElement !== root) {
       root.prepend(strip);
@@ -106,6 +113,7 @@ export function mountTopResume(root: HTMLElement): () => void {
     offTick();
     offLifts();
     obs.disconnect();
+    ro?.disconnect();
     strip?.remove();
     offShare?.();
   };
@@ -119,6 +127,9 @@ export function mountTopSharePill(root: HTMLElement): () => void {
   let dead = false;
   let pill: HTMLDivElement | null = null;
   let lastClickPhase = '';
+  let observedBar: HTMLElement | null = null;
+  let observedResume: HTMLElement | null = null;
+  const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => sync()) : null;
 
   const onPillClick = (e: Event): void => {
     const t = e.target as HTMLElement;
@@ -205,10 +216,23 @@ export function mountTopSharePill(root: HTMLElement): () => void {
 
     const bar = root.querySelector<HTMLElement>('header.bar');
     const resume = root.querySelector<HTMLElement>('.top-resume');
+    if (ro) {
+      if (bar !== observedBar) {
+        if (observedBar) ro.unobserve(observedBar);
+        if (bar) ro.observe(bar);
+        observedBar = bar;
+      }
+      if (resume !== observedResume) {
+        if (observedResume) ro.unobserve(observedResume);
+        if (resume) ro.observe(resume);
+        observedResume = resume;
+      }
+    }
     const barH = bar ? Math.round(bar.getBoundingClientRect().height) : 0;
     const resH = resume ? Math.round(resume.getBoundingClientRect().height) : 0;
     const topPx = barH + resH;
-    pill.style.top = topPx > 0 ? `${topPx}px` : '0px';
+    const nextTop = topPx > 0 ? `${topPx}px` : '0px';
+    if (pill.style.top !== nextTop) pill.style.top = nextTop;
 
     if (resume) {
       if (resume.nextElementSibling !== pill) resume.after(pill);
@@ -231,6 +255,7 @@ export function mountTopSharePill(root: HTMLElement): () => void {
     offShare();
     offLifts();
     obs.disconnect();
+    ro?.disconnect();
     pill?.removeEventListener('click', onPillClick);
     pill?.remove();
   };

@@ -38,9 +38,16 @@ h1, h2, h3, p { margin: 0; }
 .icon-btn.bar-more { width: 34px; height: 34px; font-size: 1.2rem; line-height: 1; color: #d8e1ec; }
 .icon-btn.bar-more:active { background: #26303c; }
 .icon-btn svg { width: 20px; height: 20px; }
-.chips { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: 0 1 auto; min-width: 0; }
+.chips { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: none; min-width: 0; }
 .chip { font-size: .7rem; font-weight: 800; letter-spacing: .04em; padding: 6px 9px; border-radius: 999px; background: var(--card2); color: var(--mut); white-space: nowrap; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; max-width: 108px; }
 .chip[data-chip="bike"] { min-width: 4.8em; text-align: center; }
+@media (max-width: 440px) {
+  .bar { padding: calc(10px + var(--sat)) 12px 8px; gap: 6px; }
+  .bar .icon-btn { width: 36px; height: 36px; }
+  .bar .chips { gap: 4px; }
+  .bar .chip { font-size: .68rem; padding: 5px 7px; }
+  .bar .chip[data-chip="bike"] { min-width: 4.2em; }
+}
 .chip.on { color: #fff; background: rgba(34, 197, 94, .18); box-shadow: inset 0 0 0 1px rgba(34, 197, 94, .55); }
 .chip.busy { color: var(--amber); background: rgba(245, 158, 11, .12); }
 .chip.off { color: var(--blue); box-shadow: inset 0 0 0 1px rgba(30, 155, 255, .5); }
@@ -967,7 +974,7 @@ a.metro { text-decoration: none; }
 .hr-acts { display: flex; flex-direction: column; gap: 8px; padding-top: 2px; }
 
 /* ---------- Room chip & sheet ---------- */
-.chip-room { cursor: pointer; max-width: 82px; color: #cbd5e1; box-shadow: inset 0 0 0 1px rgba(148, 163, 184, .32); }
+.chip-room { cursor: pointer; max-width: 78px; color: #cbd5e1; box-shadow: inset 0 0 0 1px rgba(148, 163, 184, .32); }
 .chip-room.on { color: #bbf7d0; background: rgba(34, 197, 94, .18); box-shadow: inset 0 0 0 1px rgba(34, 197, 94, .55); }
 .room-sheet { text-align: left; max-height: 92dvh; overflow-y: auto; align-items: stretch; padding: 18px 16px calc(20px + var(--sab)); }
 #roomBody { display: flex; flex-direction: column; gap: 11px; }

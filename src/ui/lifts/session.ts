@@ -225,9 +225,15 @@ function build(root: HTMLElement, id?: string): () => void {
       ? `${new Date(s.startMs).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' })} <button class="sclock-btn" type="button" data-act="edittime" aria-label="Edit workout duration">${esc(fmtDuration(sessionStats(s, exOf).durationSec))}</button> · editing`
       : '<button class="sclock-btn" type="button" data-act="edittime" aria-label="Edit workout time" title="Tap to edit workout time"><span data-clock>0:00</span></button><span class="since-pill" id="ssince">Since last —</span><span id="scampill"></span>';
     return `<header class="bar sbar">
-      <a class="icon-btn" href="${back}" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></a>
-      <div class="stitle"><button class="stitle-btn" type="button" data-act="rename"><b>${esc(s.name)}</b></button><small>${sub}</small></div>
-      <div class="chips"><span id="sclkctl">${clockCtlHtml()}</span>${micBtn}<button class="chip chip-room" type="button" data-room-chip hidden aria-label="Room controls">Room</button><button class="chip" data-chip="hr"></button><button class="icon-btn" data-act="wkmenu" aria-label="Workout options">⋯</button></div>
+      <div class="sbar-row sbar-top">
+        <a class="icon-btn" href="${back}" aria-label="Back"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></a>
+        <div class="stitle"><button class="stitle-btn" type="button" data-act="rename"><b>${esc(s.name)}</b></button></div>
+        <div class="chips"><button class="chip chip-room" type="button" data-room-chip hidden aria-label="Room controls">Room</button><button class="chip" data-chip="hr"></button><button class="icon-btn" data-act="wkmenu" aria-label="Workout options">⋯</button></div>
+      </div>
+      <div class="sbar-row sbar-sub">
+        <div class="sbar-meta">${sub}</div>
+        ${edit ? '' : `<div class="sbar-acts"><span id="sclkctl">${clockCtlHtml()}</span>${micBtn}</div>`}
+      </div>
     </header>`;
   };
 
