@@ -13602,11 +13602,16 @@ class ArmoryCamService:
             return {"ok": False, "error": "None of the selected clips exist on OptiPlex"}, 404
 
         is_peek = (share_mode == "peek")
-        vf_portrait = (
-            f"{'fps=24,' if is_peek else ''}"
-            f"scale={SHARE_PORTRAIT_W}:{SHARE_PORTRAIT_H}:force_original_aspect_ratio=decrease:flags=lanczos,"
-            f"pad={SHARE_PORTRAIT_W}:{SHARE_PORTRAIT_H}:(ow-iw)/2:(oh-ih)/2:color=#070b11,setsar=1"
-        )
+        if is_peek:
+            vf_portrait = (
+                f"fps=24,scale={SHARE_PORTRAIT_W}:{SHARE_PORTRAIT_H}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop={SHARE_PORTRAIT_W}:{SHARE_PORTRAIT_H}:(iw-{SHARE_PORTRAIT_W})/2:(ih-{SHARE_PORTRAIT_H})/2,setsar=1"
+            )
+        else:
+            vf_portrait = (
+                f"scale={SHARE_PORTRAIT_W}:{SHARE_PORTRAIT_H}:force_original_aspect_ratio=decrease:flags=lanczos,"
+                f"pad={SHARE_PORTRAIT_W}:{SHARE_PORTRAIT_H}:(ow-iw)/2:(oh-ih)/2:color=#070b11,setsar=1"
+            )
         total_items = len(jobs)
         done_lock = threading.Lock()
         done_count = 0
@@ -13644,7 +13649,7 @@ class ArmoryCamService:
 
             src_st = src.stat()
             ckey = hashlib.sha1(
-                f"{src.resolve()}|{src_st.st_mtime_ns}|{src_st.st_size}|{int(include_audio)}|{trim_start:.2f}|{trim_end:.2f}|{'peek24_' if is_peek else ''}v3_900x1124_cq19".encode("utf-8")
+                f"{src.resolve()}|{src_st.st_mtime_ns}|{src_st.st_size}|{int(include_audio)}|{trim_start:.2f}|{trim_end:.2f}|{'peek24fill_' if is_peek else ''}v3_900x1124_cq19".encode("utf-8")
             ).hexdigest()[:16]
             cache_mp4 = cache_dir / f"{ckey}.mp4"
             cache_jpg = cache_dir / f"{ckey}.jpg"
