@@ -149,8 +149,8 @@ SHARE_RETENTION_DAYS = 7
 SHARE_MAX_ACTIVE = 24
 SHARE_PORTRAIT_W = 900
 SHARE_PORTRAIT_H = 1124
-SHARE_PEEK_W = 720
-SHARE_PEEK_H = 900
+SHARE_PEEK_W = 900
+SHARE_PEEK_H = 1124
 SHARE_PUBLIC_BASE_URL = (
     os.environ.get("ARMORY_SHARE_PUBLIC_BASE_URL")
     or "https://optiplex.tail985e99.ts.net:8443/shares"
@@ -833,13 +833,13 @@ def build_h264_video_enc_args(
     if use_nvenc:
         if mode == "share":
             return [
-                "-c:v", "h264_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "19",
-                "-b:v", "0", "-maxrate", "6500k", "-bufsize", "13000k", "-pix_fmt", "yuv420p",
+                "-c:v", "h264_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "22",
+                "-b:v", "0", "-maxrate", "3500k", "-bufsize", "7000k", "-pix_fmt", "yuv420p",
             ], True
         if mode == "peek":
             return [
-                "-c:v", "h264_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "25",
-                "-b:v", "0", "-maxrate", "1800k", "-bufsize", "3600k", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
+                "-c:v", "h264_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "22",
+                "-b:v", "0", "-maxrate", "3500k", "-bufsize", "7000k", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
             ], True
         if mode == "live":
             return [
@@ -865,12 +865,12 @@ def build_h264_video_enc_args(
     if mode == "share":
         return [
             "-c:v", "libx264", "-preset", "medium", "-threads", str(int(max_threads) if max_threads > 0 else 4),
-            "-crf", "19", "-maxrate", "6500k", "-bufsize", "13000k", "-pix_fmt", "yuv420p",
+            "-crf", "22", "-maxrate", "3500k", "-bufsize", "7000k", "-pix_fmt", "yuv420p",
         ], False
     if mode == "peek":
         return [
             "-c:v", "libx264", "-preset", "medium", "-threads", str(int(max_threads) if max_threads > 0 else 4),
-            "-crf", "24", "-maxrate", "1800k", "-bufsize", "3600k", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
+            "-crf", "22", "-maxrate", "3500k", "-bufsize", "7000k", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
         ], False
     if mode == "live":
         return [
@@ -13743,7 +13743,7 @@ class ArmoryCamService:
 
             src_st = src.stat()
             ckey = hashlib.sha1(
-                f"{src.resolve()}|{src_st.st_mtime_ns}|{src_st.st_size}|{int(include_audio)}|{trim_start:.2f}|{trim_end:.2f}|{'peek720_' if is_peek else ''}v3_900x1124_cq19".encode("utf-8")
+                f"{src.resolve()}|{src_st.st_mtime_ns}|{src_st.st_size}|{int(include_audio)}|{trim_start:.2f}|{trim_end:.2f}|{'peek900_' if is_peek else ''}v4_900x1124_cq22_3500k".encode("utf-8")
             ).hexdigest()[:16]
             cache_mp4 = cache_dir / f"{ckey}.mp4"
             cache_jpg = cache_dir / f"{ckey}.jpg"
@@ -13759,7 +13759,7 @@ class ArmoryCamService:
                     and vinfo["pix_fmt"] == "yuv420p"
                     and vinfo["width"] == SHARE_PORTRAIT_W
                     and vinfo["height"] == SHARE_PORTRAIT_H
-                    and 0 < vinfo["bit_rate"] <= 7_000_000
+                    and 0 < vinfo["bit_rate"] <= 3_800_000
                 )
                 base_in = [self.ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
                 if has_trim and trim_start > 0.05:
@@ -13780,7 +13780,7 @@ class ArmoryCamService:
                     cuda_ok = self._probe_ffmpeg_cuda_hwaccel()
                     for force_cpu in (False, True):
                         enc_args, used_nvenc = build_h264_video_enc_args(
-                            self.ffmpeg, quality=("peek" if is_peek else "share"), force_cpu=force_cpu
+                            self.ffmpeg, quality=("best" if is_peek else "share"), force_cpu=force_cpu
                         )
                         use_hw = (not force_cpu) and used_nvenc and cuda_ok
                         hw_args = ["-hwaccel", "cuda"] if use_hw else []
