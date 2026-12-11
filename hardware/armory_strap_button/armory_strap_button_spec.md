@@ -1,6 +1,6 @@
-# ArmoryClicker Polar Soap-Bar Pod — Master Engineering Spec (`Rev v3.13` — `-Y` USB-C Clamshell Spine, `D2` Dual-Mic & Single-Mic, FW `Rev v3.4.6`)
+# ArmoryClicker Polar Soap-Bar Pod — Master Engineering Spec (`Rev v3.13` — `-Y` USB-C Clamshell Spine, `D2` Dual-Mic & Single-Mic, FW `Rev v3.4.7`)
 
-> **Audio, Firmware (`Rev v3.4.6`), Server DSP & Benchmark Ledger:** See [ARMORY_CLICKER_MASTER_REFERENCE.md](../../docs/ARMORY_CLICKER_MASTER_REFERENCE.md) and [`dual_mic_dsp.py`](../../server/armory_cam/dual_mic_dsp.py) for the radio stack, NLMS adaptive noise cancellation DSP, and settled benchmarks.
+> **Audio, Firmware (`Rev v3.4.7`), Server DSP & Benchmark Ledger:** See [ARMORY_CLICKER_MASTER_REFERENCE.md](../../docs/ARMORY_CLICKER_MASTER_REFERENCE.md) and [`dual_mic_dsp.py`](../../server/armory_cam/dual_mic_dsp.py) for the radio stack, NLMS adaptive noise cancellation DSP, and settled benchmarks.
 
 ## Executive Summary
 
@@ -41,7 +41,7 @@
 
 | Ref | Component | Qty | Dimensions / Spec | Purpose / Sourcing |
 |---|---|---|---|---|
-| `U1` | **Seeed Studio XIAO ESP32-C6** | 1 | `20.96 × 17.78 × 4.50 mm` (`1.27 mm` PCB) | ESP-NOW / Wi-Fi MCU (`FW Rev v3.4.6`), USB-C charger, `D1` LP wake, `D5` switched mic rail |
+| `U1` | **Seeed Studio XIAO ESP32-C6** | 1 | `20.96 × 17.78 × 4.50 mm` (`1.27 mm` PCB) | ESP-NOW / Wi-Fi MCU (`FW Rev v3.4.7`), USB-C charger, `D1` LP wake, `D5` switched mic rail |
 | `BT1` | **3.7 V `LP502030` LiPo Pouch w/ PCM** | 1 | `250 mAh`, `4.76 × 19.92 × 30.75 mm` | Internal LiPo battery (`31.40 mm` Bay 1) |
 | `SW1` | **Tactile Push-Button Switch** | 1 | `6.05 × 6.05 × 5.11 mm` 4-pin | Paddle trigger (`1×`, `2×`, `3×`, `Hold` PTT) |
 | `MK1` | **INMP441 I2S MEMS Mic (Left / Mouth)** | 1 | `Ø14.0 × ~2.3 mm` (`L/R → GND`, Ch L) | `-Y` `45°` corner snorkel aiming up toward mouth (`3.43 mm²`), `360°` pocket |
@@ -81,10 +81,10 @@ All 3 `.step` files rest flat at `Z = 0.00 mm` with **zero overhangs** (Supports
 
 ---
 
-## 6. Gate 4, Gate 5 & Visual Inspector Deliverables (`Rev v3.13` / `v3.4.6`)
+## 6. Gate 4, Gate 5 & Visual Inspector Deliverables (`Rev v3.13` / `v3.4.7`)
 
 - **Gate 4 OpenCASCADE Verification (`verify_cad_kernel.py` — Passing w/ `D5 / GPIO23` Netlist):** Zero-overhang `DRC 29`, watertight STEP-roundtrip tessellation across all 3 `v3.13` parts, `0.132000 mm³` mated interference (`< 1.5 mm³`), chiral parity (`75.0%`, `DRC 34`), `Check 8g-snap`, `Check 8f` keep-outs, zero wire collisions, unbroken `360°` cup wall & zero `Ø14.30 mm` interior intrusion, and `DRC 22` spec check.
-- **Firmware `Rev v3.4.6` & OptiPlex Dual-Mic A/B Lab:** [`mic_i2s.h`](PlatformIO/include/mic_i2s.h) (`I2S_SLOT_MODE_STEREO` `16 kHz / 16-bit`, `/api/mic/stereo-level`, `/api/mic/record?sec=N&ch=2`), [`dual_mic_dsp.py`](../../server/armory_cam/dual_mic_dsp.py), [`analyze_dual_mic_ab.py`](../../scripts/analyze_dual_mic_ab.py), and live `#clicker` **Dual-Mic A/B Acoustic Lab** UI.
+- **Firmware `Rev v3.4.7` & OptiPlex Dual-Mic A/B Lab:** [`mic_i2s.h`](PlatformIO/include/mic_i2s.h) (`2.048 s` FreeRTOS ring buffer + `I2S_SLOT_MODE_STEREO` `16 kHz / 16-bit`, `/api/mic/stereo-level`, `/api/mic/record?sec=N&ch=2`), [`dual_mic_dsp.py`](../../server/armory_cam/dual_mic_dsp.py), [`analyze_dual_mic_ab.py`](../../scripts/analyze_dual_mic_ab.py), and live `#clicker` **Dual-Mic A/B Acoustic Lab** UI.
 - **Realistic Installed Component BRep Vector Views (SVG):**
   - **D2 Base — Fully Installed Components:** [`armoryclicker_v313_base_installed.svg`](armoryclicker_v313_base_installed.svg)
   - **D2 Lid — Fully Installed Components:** [`armoryclicker_v313_d2_lid_installed.svg`](armoryclicker_v313_d2_lid_installed.svg)
