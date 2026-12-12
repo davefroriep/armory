@@ -1,3 +1,6 @@
+import type { Segment } from './domain/programs';
+import type { FreestyleTreadState } from './domain/treadmillCockpit';
+
 export type Equipment = 'strength' | 'treadmill' | 'spin' | 'airbike';
 
 export type RunSourceMode = 'smart' | 'manual' | 'gps';
@@ -67,4 +70,8 @@ export interface WorkoutMeta {
   outdoor?: boolean;
   /** Run source mode used during a treadmill/run session for exact crash recovery. */
   runSource?: RunSourceMode;
+  /** Live-adjusted treadmill segment timeline for exact crash recovery. */
+  customSegments?: Segment[];
+  /** Active Freestyle treadmill Run/Rest state for exact crash recovery. */
+  freestyleState?: FreestyleTreadState;
 }

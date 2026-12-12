@@ -1,5 +1,8 @@
 import { Emitter } from '../emitter';
 import type { MetroMode } from '../domain/pacer';
+import {
+  DEFAULT_FREESTYLE_TREAD_PREFS, sanitizeFreestyleTreadPrefs, type FreestyleTreadPrefs,
+} from '../domain/treadmillCockpit';
 import type { RunSourceMode } from '../types';
 import type { RecoveryMode } from '../domain/gate';
 import {
@@ -107,6 +110,8 @@ export interface Settings {
   autoUpdateApk: boolean;
   /** Run telemetry source: Smart Treadmill (FTMS/T101), Manual Treadmill (prescribed pace), or Outdoor GPS. */
   runSource: RunSourceMode;
+  /** Remembered Freestyle treadmill Run/Rest speed, incline, and rest timer preferences. */
+  freestyleTread: FreestyleTreadPrefs;
 }
 
 const KEY = 'armory.settings.v1';
@@ -172,6 +177,7 @@ export const DEFAULTS: Settings = {
   planStepOverrides: {},
   autoUpdateApk: true,
   runSource: 'smart',
+  freestyleTread: { ...DEFAULT_FREESTYLE_TREAD_PREFS },
 };
 
 function sanitizeAliases(raw: unknown): CustomVoiceAliases {
@@ -310,6 +316,7 @@ function load(): Settings {
       planStepOverrides: sanitizePlanStepOverrides(parsed.planStepOverrides),
       autoUpdateApk: typeof parsed.autoUpdateApk === 'boolean' ? parsed.autoUpdateApk : DEFAULTS.autoUpdateApk,
       runSource: parsed.runSource === 'manual' || parsed.runSource === 'gps' ? parsed.runSource : 'smart',
+      freestyleTread: sanitizeFreestyleTreadPrefs(parsed.freestyleTread),
     };
     if (typeof localStorage === 'undefined') return base;
     const afterVoice = migrateRoomVoiceDefault(base, localStorage).settings;

@@ -223,8 +223,9 @@ function bikeEquipmentScreen(root: HTMLElement, eq: 'airbike' | 'spin' | 'treadm
             ${guest ? '' : `${editing ? '<button class="btn sm" type="button" id="resetProgOrder">Reset</button>' : ''}<button class="btn sm ${editing ? 'primary' : ''}" type="button" id="reorder">${editing ? 'Done' : 'Reorder'}</button>`}
           </div>
         </div>
+        ${!editing && eq === 'treadmill' ? `<a class="free free-top" href="#/${eq}/p/${freeId}${guest ? '?guest=1' : ''}"><span>${ICON[eq]}</span><b>Free Run / Walk</b><small>Freestyle speed, incline &amp; timed rest</small><i>›</i></a>` : ''}
         <div class="progs">${list}</div>
-        ${editing ? '' : `<a class="free" href="#/${eq}/p/${freeId}${guest ? '?guest=1' : ''}"><span>${ICON[eq]}</span><b>${eq === 'treadmill' ? 'Free Run / Walk' : 'Free Ride'}</b><small>${eq === 'treadmill' ? 'Just walk, jog or ruck &amp; record' : eq === 'spin' ? 'Manual resistance · ride &amp; record' : 'Just ride &amp; record'}</small><i>›</i></a>`}
+        ${editing || eq === 'treadmill' ? '' : `<a class="free" href="#/${eq}/p/${freeId}${guest ? '?guest=1' : ''}"><span>${ICON[eq]}</span><b>Free Ride</b><small>${eq === 'spin' ? 'Manual resistance · ride &amp; record' : 'Just ride &amp; record'}</small><i>›</i></a>`}
         ${recentHtml}
         ${hid}
         ${revFooter()}

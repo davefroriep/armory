@@ -46,3 +46,8 @@
   - Evidence: bench: p6/17/10M 98.8, p7/17/10M 98.8, p7/15/14M 99.3; old p6/19/6.5M 97.8
   - Files: server/armory_cam/armory_cam_server.py:build_h264_video_enc_args
   - Supersedes: D007
+
+## treadmill
+
+- ✅ **D012** (2026-12-12) **Unified Treadmill Cockpit & Freestyle Run/Rest** — Replaced global bottom work-bump bar on treadmill runs with in-card hold-to-repeat +-0.1 mph, +-0.5% grade, and +-15s time steppers in NOW card (planned speed/grade freeze past bars and carry to remaining same-kind blocks; time edits active block only). Upgraded Free Run / Walk to the same minimalist cockpit with independent Run/Rest memory, 1:00 countdown + +-15s + infinity toggle, and prominent top placement on #/treadmill.
+  - Evidence: 28 test files / 369 tests pass; 2-pass Playwright dogfood at 393x851 & 360x740 with 0px layout shift and crash-resume verified.

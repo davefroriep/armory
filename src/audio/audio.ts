@@ -343,6 +343,11 @@ class Audio {
     this.playAlert('chirp');
   }
 
+  /** Crisp 2-pip 5s transition heads-up. */
+  warn(): void {
+    this.playAlert('warn');
+  }
+
   end(): void {
     this.playAlert('end');
   }

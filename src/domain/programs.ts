@@ -458,12 +458,14 @@ export function effectiveProgramTarget(p: Program, storedTargets?: Record<string
   return def;
 }
 
-export function applyProgramTarget(p: Program, target: number | null | undefined): Program {
+export function applyProgramTarget(p: Program, target: number | null | undefined, fromIndex = 0): Program {
   if (target == null || !Number.isFinite(target) || target <= 0) return p;
   const val = clampProgramTarget(p, target);
+  const start = Math.max(0, fromIndex);
   return {
     ...p,
-    segments: p.segments.map((g) => {
+    segments: p.segments.map((g, i) => {
+      if (i < start) return g;
       if ((g.kind !== 'work' && g.kind !== 'steady') || g.allOut) return g;
       if (g.mph != null) return { ...g, mph: val };
       if (g.watts != null) return { ...g, watts: val };

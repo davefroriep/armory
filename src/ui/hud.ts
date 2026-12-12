@@ -18,6 +18,15 @@ import {
   PHASE_COLOR, applyProgramTarget, clampProgramTarget, effectiveProgramTarget, evaluateCardioProgression,
   fmtDur, fmtRpm, programById, targetWatts, totalSeconds, workSeconds, type Program, type Segment,
 } from '../domain/programs';
+import {
+  TREAD_INCLINE_STEP, TREAD_PLANNED_TIME_MIN, TREAD_REST_TIME_MIN, TREAD_SPEED_STEP, TREAD_TIME_STEP,
+  adjustFreestyleIncline, adjustFreestyleRestTime, adjustFreestyleSpeed,
+  adjustPlannedTreadDuration, adjustPlannedTreadIncline, adjustPlannedTreadSpeed,
+  checkFreestyleTick, createFreestyleState, freestyleActiveIncline, freestyleActiveMph,
+  freestyleCurrentSegment, freestyleOppositeSegment, freestylePrefsFromState, freestyleToSegments,
+  resolveFreestyleManualPace, toggleFreestyleMode, toggleFreestyleRestOpenEnded,
+  type FreestyleTreadState,
+} from '../domain/treadmillCockpit';
 import { FTP_LINE_H, profileBar } from '../domain/profile';
 import { WindowAvg } from '../domain/smooth';
 import { calendar } from '../intervals/calendar';
@@ -88,9 +97,13 @@ class Hud {
   private treadLan: TreadmillLanFailover | null = null;
   private gps: GpsTracker | null = null;
   private lastRunSource: RunSourceMode = 'smart';
-  private manualMph = 3.5;
-  private manualIncline = 1.0;
   private lastManualPushSec = -1;
+  private isFreeTread: boolean;
+  private freestyle: FreestyleTreadState;
+  private freeWarnedBlockStart = -1;
+  private freeTlSig = '';
+  private freeTlSec = -1;
+  private holdCleanups: (() => void)[] = [];
   private closeTargetsSheet: (() => void) | null = null;
   private lastBgDriveAt = 0;
   private lastIndex = -2;
@@ -135,6 +148,8 @@ class Hud {
     const st = getSettings();
     this.baseProgram = baseProgram;
     this.eq = baseProgram.equipment ?? 'airbike';
+    this.isFreeTread = this.eq === 'treadmill' && baseProgram.segments.length === 0;
+    this.freestyle = createFreestyleState(st.freestyleTread);
     this.guest = guest;
     this.storedTarget = effectiveProgramTarget(baseProgram, st.programTargets);
     const parsedParam = targetParam != null ? Number(targetParam) : NaN;
@@ -157,8 +172,12 @@ class Hud {
 
   private resolveManualPace(tSec: number): { spdKmh: number; inclinePct: number; weightKg: number } {
     const wt = getSettings().weightKg ?? 88.5;
+    if (this.isFreeTread) {
+      const fp = resolveFreestyleManualPace(this.freestyle, tSec);
+      return { spdKmh: fp.mph * 1.609344, inclinePct: fp.incline, weightKg: wt };
+    }
     if (!this.p.segments.length) {
-      return { spdKmh: this.manualMph * 1.609344, inclinePct: this.manualIncline, weightKg: wt };
+      return { spdKmh: 0, inclinePct: 0, weightKg: wt };
     }
     const segs = this.engine.segments(Math.max(tSec, this.engine.elapsed(Date.now())));
     let acc = 0;
@@ -301,6 +320,7 @@ class Hud {
       this.treadLan?.stop();
       void this.gps?.stop();
       setRunGpsStatus('idle');
+      this.clearHoldRepeaters();
       this.closeTargetsSheet?.();
       this.closeTargetsSheet = null;
       audio.setMetronome(false, null);
@@ -336,25 +356,32 @@ class Hud {
     const segs = p.segments;
     const total = totalSeconds(p);
     const isTread = this.eq === 'treadmill';
-    const isTreadPlan = isTread && segs.length > 0;
+    const isTreadCockpit = isTread;
+    const isTreadFree = this.isFreeTread;
+    const hasTlSegs = segs.length > 0 || isTreadFree;
+    const initFreeSegs = isTreadFree ? freestyleToSegments(this.freestyle, 0, true) : [];
     const tl = segs.length
       ? `<div class="tl clickable" id="tl" role="button" tabindex="0" aria-label="View targets and setpoints">${segs.map((g, i) =>
           this.profileSeg(g, i)).join('')}${isTread ? '' : `<span class="tl-ftp" style="bottom:${FTP_LINE_H * 100}%"></span>`}<span class="tl-head" id="tlHead"></span></div>`
-      : `<div class="tl plain" id="tl"><span class="tl-fill" id="tlFill"></span></div>`;
+      : isTreadFree
+        ? `<div class="tl" id="tl">${initFreeSegs.map((g, i) => this.profileSeg(g, i)).join('')}<span class="tl-head" id="tlHead"></span></div>`
+        : `<div class="tl plain" id="tl"><span class="tl-fill" id="tlFill"></span></div>`;
     const overview = segs.length
       ? `${fmtDur(total)} total${workSeconds(p) ? ` · ${fmtDur(workSeconds(p))} work` : ''}`
-      : p.goal ? '' : 'No program';
+      : isTreadFree
+        ? 'FREESTYLE · OPEN'
+        : p.goal ? '' : 'No program';
     const goalCtl = p.goal
       ? `<div class="goal" id="goalCtl"><button data-goal="-1" aria-label="Less">−</button><div><b id="goalVal">${this.goal}</b> <small>${p.goal.unit}</small></div><button data-goal="1" aria-label="More">+</button></div>`
       : '';
     this.tlIndex = -2;
     this.tlReady = true;
-    const hasTrim = this.sessionTarget != null && (this.baseProgram.zone === 'Z5' || this.baseProgram.zone === 'Z2');
+    this.freeTlSig = '';
+    this.freeTlSec = -1;
+    const hasTrim = !isTread && this.sessionTarget != null && (this.baseProgram.zone === 'Z5' || this.baseProgram.zone === 'Z2');
     const hasFreeLvl = this.eq === 'spin' && !segs.length;
-    const hasFreeTread = isTread && !segs.length;
-    const manualHiddenAttr = this.runSource() === 'manual' ? '' : ' hidden';
-    const trimStep = isTread ? 0.2 : this.eq === 'spin' ? 5 : 1;
-    const trimUnit = isTread ? 'MPH' : this.eq === 'spin' ? 'W' : 'RPM';
+    const trimStep = this.eq === 'spin' ? 5 : 1;
+    const trimUnit = this.eq === 'spin' ? 'W' : 'RPM';
     const trimRow = hasTrim
       ? `<div class="trim" id="trimCtl">
           <button type="button" data-trim="-${trimStep}" aria-label="Lower target ${trimStep} ${trimUnit}">−${trimStep} ${trimUnit}</button>
@@ -367,54 +394,79 @@ class Hud {
           <button type="button" class="trim-mid" id="lvlLbl">GEAR LVL ${this.manualLvl}</button>
           <button type="button" data-lvl="2" aria-label="Raise resistance level">+2 Lvl</button>
         </div>`
-      : hasFreeTread
-      ? `<div class="trim" id="trimCtl"${manualHiddenAttr}>
-          <button type="button" data-mmph="-0.2" aria-label="Lower manual speed 0.2 mph">−0.2 MPH</button>
-          <span class="trim-mid" id="manualLbl" style="display:grid;place-items:center">${this.manualMph.toFixed(1)} MPH · ${this.manualIncline.toFixed(1)}%</span>
-          <button type="button" data-mmph="0.2" aria-label="Raise manual speed 0.2 mph">+0.2 MPH</button>
-        </div>
-        <div class="trim" id="trimIncCtl"${manualHiddenAttr}>
-          <button type="button" data-minc="-0.5" aria-label="Lower manual grade 0.5%">−0.5%</button>
-          <span class="trim-mid" id="manualIncLbl" style="display:grid;place-items:center">GRADE ${this.manualIncline.toFixed(1)}%</span>
-          <button type="button" data-minc="0.5" aria-label="Raise manual grade 0.5%">+0.5%</button>
-        </div>`
       : '';
 
-    const treadCockpitHtml = isTreadPlan
-      ? `<div class="tread-now" id="banner" role="button" tabindex="0" aria-label="View targets and setpoints">
+    const initMph = segs.length ? segs[0].mph : freestyleActiveMph(this.freestyle);
+    const initIncline = segs.length ? (segs[0].incline ?? 0) : freestyleActiveIncline(this.freestyle);
+    const initPh = isTreadFree ? (this.freestyle.mode === 'run' ? 'RUN' : 'REST') : 'READY';
+    const initCd = segs.length
+      ? mmss(segs[0].seconds)
+      : isTreadFree && this.freestyle.mode === 'rest' && this.freestyle.restCountdownSec != null
+        ? mmss(this.freestyle.restCountdownSec)
+        : '0:00';
+    const initCdLbl = segs.length ? 'FIRST BLOCK' : isTreadFree && this.freestyle.mode === 'rest' ? 'REST TIMER' : 'OPEN RUN';
+
+    const treadCockpitHtml = isTreadCockpit
+      ? `<div class="tread-now" id="banner">
           <div class="tn-top">
             <div class="tn-phase">
-              <span class="ph" id="ph">READY</span>
+              <span class="ph" id="ph">${initPh}</span>
               <span class="tag" id="tag"></span>
             </div>
             <span class="tn-status" id="tnStatus">START SPEED</span>
           </div>
-          <div class="tn-speed">
-            <b class="tn-mph" id="tnMph">${segs[0].mph != null ? segs[0].mph.toFixed(1) : '--'}</b>
-            <span class="tn-unit">MPH</span>
+          <div class="tn-speed-ctl">
+            <button type="button" class="tn-step" data-tspd="-${TREAD_SPEED_STEP}" aria-label="Decrease speed 0.1 mph">−</button>
+            <div class="tn-speed">
+              <b class="tn-mph" id="tnMph">${initMph != null ? initMph.toFixed(1) : '--'}</b>
+              <span class="tn-unit">MPH</span>
+            </div>
+            <button type="button" class="tn-step" data-tspd="${TREAD_SPEED_STEP}" aria-label="Increase speed 0.1 mph">+</button>
           </div>
           <div class="tn-pills">
             <span class="tn-pill" id="tnPace"></span>
-            <span class="tn-pill" id="tnGrade"></span>
+            <span class="tn-pill tn-grade-ctl" id="tnGradeWrap">
+              <button type="button" class="tn-gbtn" data-tinc="-${TREAD_INCLINE_STEP}" aria-label="Decrease grade 0.5%">−</button>
+              <span id="tnGrade">${initIncline.toFixed(1)}%</span>
+              <button type="button" class="tn-gbtn" data-tinc="${TREAD_INCLINE_STEP}" aria-label="Increase grade 0.5%">+</button>
+            </span>
           </div>
-          <div class="tn-clock">
-            <b class="cd" id="cd">${mmss(segs[0].seconds)}</b>
-            <small id="cdLabel">FIRST BLOCK</small>
+          <div class="tn-clock-ctl${isTreadFree && this.freestyle.mode === 'run' ? ' open-clock' : ''}" id="tnClockCtl">
+            <button type="button" class="tn-tbtn" id="tnTimeDec" data-ttime="-${TREAD_TIME_STEP}" aria-label="Subtract 15 seconds">−15s</button>
+            <div class="tn-clock">
+              <b class="cd" id="cd">${initCd}</b>
+              <small id="cdLabel">${initCdLbl}</small>
+              ${isTreadFree ? '<button type="button" class="tn-inf" id="tnInf" aria-label="Toggle open-ended rest">∞</button>' : ''}
+            </div>
+            <button type="button" class="tn-tbtn" id="tnTimeInc" data-ttime="${TREAD_TIME_STEP}" aria-label="Add 15 seconds">+15s</button>
           </div>
           <div class="tn-prog"><i id="tnProgFill"></i></div>
         </div>
-        <div class="tread-next" id="treadNext" data-stage="idle">
-          <div class="tx-l">
-            <span class="tx-kicker" id="txKicker">THEN</span>
-            <b class="tx-phase" id="txPhase"></b>
-            <span class="tx-meta" id="txMeta"></span>
-          </div>
-          <div class="tx-r" id="txRight">
-            <span class="tx-arrow" id="txArrow"></span>
-            <b class="tx-mph" id="txMph"></b>
-            <span class="tx-unit">MPH</span>
-          </div>
-        </div>`
+        ${isTreadFree
+          ? `<button type="button" class="tread-next tread-toggle" id="treadNext" data-stage="idle">
+              <div class="tx-l">
+                <span class="tx-kicker" id="txKicker">TAP FOR REST</span>
+                <b class="tx-phase" id="txPhase"></b>
+                <span class="tx-meta" id="txMeta"></span>
+              </div>
+              <div class="tx-r" id="txRight">
+                <span class="tx-arrow" id="txArrow"></span>
+                <b class="tx-mph" id="txMph"></b>
+                <span class="tx-unit">MPH</span>
+              </div>
+            </button>`
+          : `<div class="tread-next" id="treadNext" data-stage="idle">
+              <div class="tx-l">
+                <span class="tx-kicker" id="txKicker">THEN</span>
+                <b class="tx-phase" id="txPhase"></b>
+                <span class="tx-meta" id="txMeta"></span>
+              </div>
+              <div class="tx-r" id="txRight">
+                <span class="tx-arrow" id="txArrow"></span>
+                <b class="tx-mph" id="txMph"></b>
+                <span class="tx-unit">MPH</span>
+              </div>
+            </div>`}`
       : `<div class="banner" id="banner">
           <span class="ph" id="ph">READY</span><span class="tag" id="tag"></span><span class="tgt" id="tgt"></span>
         </div>
@@ -446,13 +498,13 @@ class Hud {
 
     const src = this.runSource();
     const speedTileLbl = isTread
-      ? (src === 'manual' ? 'SET SPEED' : src === 'gps' ? 'GPS SPEED' : (isTreadPlan ? 'BELT SPEED' : 'SPEED'))
+      ? (src === 'manual' ? 'SET SPEED' : src === 'gps' ? 'GPS SPEED' : 'BELT SPEED')
       : 'POWER';
     const incTileLbl = isTread ? (src === 'gps' ? 'ELEV GAIN' : 'INCLINE') : 'CADENCE';
     const incTileInit = isTread ? (src === 'gps' ? '+0 ft' : '0.0%') : '0';
     const incSubInit = isTread ? (src === 'gps' ? 'GPS' : 'grade') : 'rpm';
 
-    this.root.innerHTML = `<div class="hud${this.guest ? ' guest' : ''}${isTread ? ' tread' : ''}${isTreadPlan ? ' tread-plan' : ''}">
+    this.root.innerHTML = `<div class="hud${this.guest ? ' guest' : ''}${isTread ? ' tread' : ''}${isTreadCockpit ? ' tread-plan' : ''}${isTreadFree ? ' tread-free' : ''}">
       ${topbar({ back: this.guest ? `#/${this.eq}` : '#/', title: this.guest ? `Guest · ${p.name}` : p.name, bike: true, more: segs.length > 0 })}
       ${this.guest ? '<div class="guest-strip">GUEST MODE · FIXED TIMERS · NO UPLOAD</div>' : ''}
       <div class="hud-top">
@@ -466,7 +518,7 @@ class Hud {
         <div class="metric" id="mCad"><small>${incTileLbl}</small><b id="cad">${incTileInit}</b><em id="cadSub">${incSubInit}</em></div>
       </div>
       ${stripHtml}
-      ${isTreadPlan ? trimRow : ''}
+      ${isTreadCockpit ? '' : ''}
       <div class="ctrl">
         <button class="metro" id="metro" aria-label="${isTread ? 'Toggle transition chime' : 'Toggle metronome'}">${ICON.note}<span id="metroTxt">${isTread ? (getSettings().chime ? 'CHIME ON' : 'CHIME OFF') : (getSettings().metroEnabled ? (getSettings().metroMode === 'whole' ? 'ON' : 'ARMED') : 'OFF')}</span></button>
         <button class="skip" id="skip" hidden>SKIP</button>
@@ -488,18 +540,19 @@ class Hud {
     this.el = {} as Record<string, HTMLElement>;
     const baseIds = ['banner', 'ph', 'tag', 'cdLabel', 'cd', 'mHr', 'mW', 'mCad',
       'hr', 'hrSub', 'w', 'wSub', 'cad', 'cadSub', 'sEl', 'sLeft', 'sAvg', 'sCal', 'sX', 'metro', 'metroTxt', 'go', 'pauseModal',
-      'pauseSub', 'doneModal', 'ovRight', 'tl', 'sigNote', 'skip'];
+      'pauseSub', 'doneModal', 'ovText', 'ovRight', 'tl', 'sigNote', 'skip'];
     for (const id of baseIds) this.el[id] = q(id);
-    if (isTreadPlan) {
-      for (const id of ['tnStatus', 'tnMph', 'tnPace', 'tnGrade', 'tnProgFill', 'treadNext', 'txKicker', 'txPhase', 'txMeta', 'txRight', 'txArrow', 'txMph']) {
+    if (isTreadCockpit) {
+      for (const id of ['tnStatus', 'tnMph', 'tnPace', 'tnGrade', 'tnGradeWrap', 'tnClockCtl', 'tnTimeDec', 'tnTimeInc', 'tnProgFill', 'treadNext', 'txKicker', 'txPhase', 'txMeta', 'txRight', 'txArrow', 'txMph']) {
         this.el[id] = q(id);
       }
+      if (isTreadFree) this.el.tnInf = q('tnInf');
     } else {
       for (const id of ['tgt', 'next', 'cue', 'gauge', 'gZone', 'gHiZone', 'gLo', 'gLoLbl', 'gHi', 'gHiLbl', 'gNeedle']) {
         this.el[id] = q(id);
       }
     }
-    if (segs.length) this.el.tlHead = q('tlHead');
+    if (hasTlSegs) this.el.tlHead = q('tlHead');
     else this.el.tlFill = q('tlFill');
     if (hasTrim) this.el.trimLbl = q('trimLbl');
     if (hasFreeLvl) this.el.lvlLbl = q('lvlLbl');
@@ -510,9 +563,107 @@ class Hud {
     this.bind();
   }
 
+  private clearHoldRepeaters(): void {
+    for (const off of this.holdCleanups) off();
+    this.holdCleanups = [];
+  }
+
+  private wireHoldRepeat(btn: HTMLElement, stepFn: () => void): void {
+    let delayId: ReturnType<typeof setTimeout> | null = null;
+    let repeatId: ReturnType<typeof setInterval> | null = null;
+    let lastPointerAt = 0;
+
+    const stop = (): void => {
+      if (delayId) { clearTimeout(delayId); delayId = null; }
+      if (repeatId) { clearInterval(repeatId); repeatId = null; }
+    };
+
+    const onPointerDown = (e: PointerEvent): void => {
+      if (e.button !== 0) return;
+      if ((btn as HTMLButtonElement).disabled) return;
+      e.preventDefault();
+      lastPointerAt = Date.now();
+      stop();
+      stepFn();
+      if (getSettings().haptics) buzz([15]);
+      delayId = setTimeout(() => {
+        repeatId = setInterval(() => {
+          if ((btn as HTMLButtonElement).disabled) { stop(); return; }
+          stepFn();
+        }, 110);
+      }, 380);
+    };
+
+    const onClick = (): void => {
+      if (Date.now() - lastPointerAt < 600) return;
+      if ((btn as HTMLButtonElement).disabled) return;
+      stepFn();
+    };
+
+    btn.addEventListener('pointerdown', onPointerDown);
+    btn.addEventListener('pointerup', stop);
+    btn.addEventListener('pointercancel', stop);
+    btn.addEventListener('pointerleave', stop);
+    btn.addEventListener('click', onClick);
+    window.addEventListener('blur', stop);
+    this.holdCleanups.push(() => {
+      stop();
+      btn.removeEventListener('pointerdown', onPointerDown);
+      btn.removeEventListener('pointerup', stop);
+      btn.removeEventListener('pointercancel', stop);
+      btn.removeEventListener('pointerleave', stop);
+      btn.removeEventListener('click', onClick);
+      window.removeEventListener('blur', stop);
+    });
+  }
+
+  private rebuildTimelineDom(): void {
+    const tl = this.el.tl;
+    const head = this.el.tlHead;
+    if (!tl || !head) return;
+    tl.querySelectorAll('.tl-seg').forEach((n) => n.remove());
+    head.insertAdjacentHTML('beforebegin', this.p.segments.map((g, i) => this.profileSeg(g, i)).join(''));
+    this.tlIndex = -2;
+    this.tlReady = true;
+    this.refreshProfileBars();
+  }
+
+  private refreshFreestyleTimeline(force = false, elapsed = 0): void {
+    if (!this.isFreeTread || !this.el.tl || !this.el.tlHead) return;
+    const ready = this.engine.state === 'ready';
+    const secInt = Math.floor(elapsed);
+    const sig = `${ready ? 'r' : 'a'}:${this.freestyle.mode}:${this.freestyle.runMph}:${this.freestyle.runIncline}:${this.freestyle.restMph}:${this.freestyle.restIncline}:${this.freestyle.restCountdownSec ?? 'inf'}:${this.freestyle.history.length}`;
+    if (!force && sig === this.freeTlSig && (ready || secInt === this.freeTlSec)) return;
+    this.freeTlSig = sig;
+    this.freeTlSec = secInt;
+    const segs = freestyleToSegments(this.freestyle, elapsed, ready);
+    const tl = this.el.tl;
+    const head = this.el.tlHead;
+    tl.querySelectorAll('.tl-seg').forEach((n) => n.remove());
+    head.insertAdjacentHTML('beforebegin', segs.map((g, i) => this.profileSeg(g, i)).join(''));
+    const curIdx = segs.length - 1;
+    tl.querySelectorAll<HTMLElement>('.tl-seg').forEach((el, i) => {
+      el.classList.toggle('past', !ready && i < curIdx);
+      el.classList.toggle('cur', !ready && i === curIdx);
+    });
+    const ftp = getSettings().ftp;
+    this.wbProfileSegs = segs.map((g) => {
+      const b = profileBar(g, ftp);
+      return { sec: g.seconds, h: Number(b.h.toFixed(3)), color: b.color };
+    });
+    if (this.el.ovText) {
+      this.el.ovText.textContent = ready
+        ? 'FREESTYLE · OPEN'
+        : `FREESTYLE · ${this.freestyle.runCount} ${this.freestyle.runCount === 1 ? 'RUN' : 'RUNS'}`;
+    }
+  }
+
   private rebuildWallboardProfileSegs(): void {
     const ftp = getSettings().ftp;
-    this.wbProfileSegs = this.p.segments.map((g) => {
+    const segs = this.isFreeTread
+      ? freestyleToSegments(this.freestyle, this.engine.elapsed(Date.now()), this.engine.state === 'ready')
+      : this.p.segments;
+    this.wbProfileSegs = segs.map((g) => {
       const b = profileBar(g, ftp);
       return { sec: g.seconds, h: Number(b.h.toFixed(3)), color: b.color };
     });
@@ -524,10 +675,158 @@ class Hud {
       const g = this.p.segments[i];
       if (!g) return;
       const b = profileBar(g, ftp);
+      el.style.flex = `${g.seconds} 1 0`;
       el.style.height = `${(b.h * 100).toFixed(1)}%`;
       el.style.background = b.color;
+      el.title = g.mph != null
+        ? `${g.label} · ${g.mph.toFixed(1)} mph${g.incline != null ? ` · ${g.incline.toFixed(1)}%` : ''}`
+        : g.rpm == null
+          ? `${g.label} · full rest`
+          : `${g.label} · ${rpmTxt(g)} RPM${g.allOut ? ' · all out' : ` · ${segWatts(g)} · ${Math.round(b.pct)}% FTP`}`;
     });
+    if (this.el.ovText && this.p.segments.length) {
+      const total = totalSeconds(this.p);
+      const work = workSeconds(this.p);
+      this.el.ovText.textContent = `${fmtDur(total)} total${work ? ` · ${fmtDur(work)} work` : ''}`;
+    }
     this.rebuildWallboardProfileSegs();
+  }
+
+  private adjustTreadSpeed(delta: number): void {
+    const now = Date.now();
+    if (this.isFreeTread) {
+      const res = adjustFreestyleSpeed(this.freestyle, delta);
+      if (!res.changed) return;
+      this.freestyle = res.state;
+      updateSettings({ freestyleTread: freestylePrefsFromState(this.freestyle) });
+      if (this.rec && !this.guest) {
+        this.rec.meta.freestyleState = this.freestyle;
+        void putMeta(this.rec.meta);
+      }
+      this.refreshFreestyleTimeline(true, this.active ? this.engine.elapsed(now) : 0);
+      if (this.engine.state === 'running' && this.freestyle.mode === 'rest' && this.freestyle.restCountdownSec != null) {
+        this.syncNativeCardio(false, now);
+      }
+      this.loop();
+      return;
+    }
+    const idx = this.engine.state === 'ready' ? 0 : Math.max(0, this.engine.locate(now).index);
+    const res = adjustPlannedTreadSpeed(this.p.segments, idx, delta);
+    if (!res.changed) return;
+    this.p = { ...this.p, segments: res.segments };
+    this.engine.setProgram(this.p);
+    if (res.kind === 'work' || res.kind === 'steady') this.sessionTarget = res.nextMph;
+    if (this.rec && !this.guest) {
+      this.rec.meta.customSegments = this.p.segments;
+      void putMeta(this.rec.meta);
+    }
+    this.refreshProfileBars();
+    if (this.engine.state === 'running') this.syncNativeCardio(false, now);
+    this.loop();
+  }
+
+  private adjustTreadIncline(delta: number): void {
+    const now = Date.now();
+    if (this.isFreeTread) {
+      const res = adjustFreestyleIncline(this.freestyle, delta);
+      if (!res.changed) return;
+      this.freestyle = res.state;
+      updateSettings({ freestyleTread: freestylePrefsFromState(this.freestyle) });
+      if (this.rec && !this.guest) {
+        this.rec.meta.freestyleState = this.freestyle;
+        void putMeta(this.rec.meta);
+      }
+      this.refreshFreestyleTimeline(true, this.active ? this.engine.elapsed(now) : 0);
+      this.loop();
+      return;
+    }
+    const idx = this.engine.state === 'ready' ? 0 : Math.max(0, this.engine.locate(now).index);
+    const res = adjustPlannedTreadIncline(this.p.segments, idx, delta);
+    if (!res.changed) return;
+    this.p = { ...this.p, segments: res.segments };
+    this.engine.setProgram(this.p);
+    if (this.rec && !this.guest) {
+      this.rec.meta.customSegments = this.p.segments;
+      void putMeta(this.rec.meta);
+    }
+    this.refreshProfileBars();
+    if (this.engine.state === 'running') this.syncNativeCardio(false, now);
+    this.loop();
+  }
+
+  private adjustTreadDuration(deltaSec: number): void {
+    const now = Date.now();
+    const ready = this.engine.state === 'ready';
+    if (this.isFreeTread) {
+      if (this.freestyle.mode !== 'rest') return;
+      const elapsed = this.active ? this.engine.elapsed(now) : 0;
+      const intoSec = this.active ? Math.max(0, elapsed - this.freestyle.blockStartSec) : 0;
+      const res = adjustFreestyleRestTime(this.freestyle, deltaSec, intoSec, this.active);
+      if (!res.changed) return;
+      this.freestyle = res.state;
+      this.freeWarnedBlockStart = -1;
+      updateSettings({ freestyleTread: freestylePrefsFromState(this.freestyle) });
+      if (this.rec && !this.guest) {
+        this.rec.meta.freestyleState = this.freestyle;
+        void putMeta(this.rec.meta);
+      }
+      this.refreshFreestyleTimeline(true, elapsed);
+      if (this.engine.state === 'running') this.syncNativeCardio(false, now);
+      this.loop();
+      return;
+    }
+    const loc = ready ? null : this.engine.locate(now);
+    const idx = ready ? 0 : Math.max(0, loc!.index);
+    const intoSec = ready ? 0 : loc!.into;
+    const res = adjustPlannedTreadDuration(this.p.segments, idx, deltaSec, intoSec, ready);
+    if (!res.changed) return;
+    this.p = { ...this.p, segments: res.segments };
+    this.engine.setProgram(this.p);
+    if (this.rec && !this.guest) {
+      this.rec.meta.customSegments = this.p.segments;
+      void putMeta(this.rec.meta);
+    }
+    this.refreshProfileBars();
+    if (this.engine.state === 'running') this.syncNativeCardio(false, now);
+    this.loop();
+  }
+
+  private toggleFreestyle(): void {
+    if (!this.isFreeTread) return;
+    const now = Date.now();
+    const active = this.active;
+    const elapsed = active ? this.engine.elapsed(now) : 0;
+    this.freestyle = toggleFreestyleMode(this.freestyle, elapsed, active);
+    this.freeWarnedBlockStart = -1;
+    this.nativeHandledIndex = -1;
+    this.lockSince = null;
+    if (this.rec && !this.guest) {
+      this.rec.meta.freestyleState = this.freestyle;
+      void putMeta(this.rec.meta);
+    }
+    if (active && getSettings().haptics) buzz([60]);
+    this.refreshFreestyleTimeline(true, elapsed);
+    if (this.engine.state === 'running') this.syncNativeCardio(false, now);
+    this.loop();
+  }
+
+  private toggleFreestyleOpenEnded(): void {
+    if (!this.isFreeTread || this.freestyle.mode !== 'rest') return;
+    const now = Date.now();
+    const active = this.active;
+    const elapsed = active ? this.engine.elapsed(now) : 0;
+    const intoSec = active ? Math.max(0, elapsed - this.freestyle.blockStartSec) : 0;
+    this.freestyle = toggleFreestyleRestOpenEnded(this.freestyle, intoSec, active);
+    this.freeWarnedBlockStart = -1;
+    this.nativeHandledIndex = -1;
+    updateSettings({ freestyleTread: freestylePrefsFromState(this.freestyle) });
+    if (this.rec && !this.guest) {
+      this.rec.meta.freestyleState = this.freestyle;
+      void putMeta(this.rec.meta);
+    }
+    this.refreshFreestyleTimeline(true, elapsed);
+    if (this.engine.state === 'running') this.syncNativeCardio(false, now);
+    this.loop();
   }
 
   private setSessionTarget(nextTarget: number): void {
@@ -535,8 +834,13 @@ class Hud {
     const clamped = clampProgramTarget(this.baseProgram, nextTarget);
     if (clamped === this.sessionTarget) return;
     this.sessionTarget = clamped;
-    this.p = applyProgramTarget(this.baseProgram, this.sessionTarget);
+    const fromIndex = this.engine.state === 'ready' ? 0 : Math.max(0, this.engine.locate(Date.now()).index);
+    this.p = applyProgramTarget(this.p, this.sessionTarget, fromIndex);
     this.engine.setProgram(this.p);
+    if (this.rec && !this.guest && this.eq === 'treadmill') {
+      this.rec.meta.customSegments = this.p.segments;
+      void putMeta(this.rec.meta);
+    }
     this.refreshProfileBars();
     if (this.engine.state === 'running') this.syncNativeCardio(false);
     this.loop();
@@ -561,6 +865,7 @@ class Hud {
   }
 
   private bind(): void {
+    this.clearHoldRepeaters();
     const on = (id: string, fn: () => void) => this.root.querySelector('#' + id)!.addEventListener('click', fn);
     on('skip', () => {
       if (this.engine.skip(Date.now())) {
@@ -606,14 +911,17 @@ class Hud {
           this.openTargetsSheet();
         }
       });
-      if (this.eq === 'treadmill') {
-        this.el.banner.addEventListener('click', () => this.openTargetsSheet());
-        this.el.banner.addEventListener('keydown', (e) => {
-          if ((e as KeyboardEvent).key === 'Enter' || (e as KeyboardEvent).key === ' ') {
-            e.preventDefault();
-            this.openTargetsSheet();
-          }
-        });
+    }
+    if (this.eq === 'treadmill') {
+      this.root.querySelectorAll<HTMLElement>('[data-tspd]').forEach((b) =>
+        this.wireHoldRepeat(b, () => this.adjustTreadSpeed(Number(b.dataset.tspd))));
+      this.root.querySelectorAll<HTMLElement>('[data-tinc]').forEach((b) =>
+        this.wireHoldRepeat(b, () => this.adjustTreadIncline(Number(b.dataset.tinc))));
+      this.root.querySelectorAll<HTMLElement>('[data-ttime]').forEach((b) =>
+        this.wireHoldRepeat(b, () => this.adjustTreadDuration(Number(b.dataset.ttime))));
+      if (this.isFreeTread) {
+        this.el.treadNext?.addEventListener('click', () => this.toggleFreestyle());
+        this.el.tnInf?.addEventListener('click', () => this.toggleFreestyleOpenEnded());
       }
     }
     this.root.querySelectorAll<HTMLElement>('[data-trim]').forEach((b) =>
@@ -623,22 +931,6 @@ class Hud {
     this.root.querySelector('#trimLbl')?.addEventListener('click', () => this.openTargetsSheet());
     this.root.querySelectorAll<HTMLElement>('[data-lvl]').forEach((b) =>
       b.addEventListener('click', () => this.adjustManualLevel(Number(b.dataset.lvl))));
-    this.root.querySelectorAll<HTMLElement>('[data-mmph]').forEach((b) =>
-      b.addEventListener('click', () => {
-        this.manualMph = Math.max(1.0, Math.min(12.0, Math.round((this.manualMph + Number(b.dataset.mmph)) * 10) / 10));
-        const lbl = this.root.querySelector('#manualLbl');
-        if (lbl) lbl.textContent = `${this.manualMph.toFixed(1)} MPH · ${this.manualIncline.toFixed(1)}%`;
-        this.loop();
-      }));
-    this.root.querySelectorAll<HTMLElement>('[data-minc]').forEach((b) =>
-      b.addEventListener('click', () => {
-        this.manualIncline = Math.max(0, Math.min(15.0, Math.round((this.manualIncline + Number(b.dataset.minc)) * 10) / 10));
-        const lbl = this.root.querySelector('#manualLbl');
-        if (lbl) lbl.textContent = `${this.manualMph.toFixed(1)} MPH · ${this.manualIncline.toFixed(1)}%`;
-        const iLbl = this.root.querySelector('#manualIncLbl');
-        if (iLbl) iLbl.textContent = `GRADE ${this.manualIncline.toFixed(1)}%`;
-        this.loop();
-      }));
     this.root.querySelectorAll<HTMLElement>('[data-goal]').forEach((b) =>
       b.addEventListener('click', () => {
         if (this.engine.state !== 'ready' || !this.p.goal) return;
@@ -665,6 +957,17 @@ class Hud {
       this.lastRunSource = targetSrc;
       updateSettings({ runSource: targetSrc });
       this.syncTreadmillSourceMode();
+    }
+    if (meta.customSegments?.length && this.eq === 'treadmill' && !this.isFreeTread) {
+      this.p = { ...this.p, segments: meta.customSegments };
+      this.engine.setProgram(this.p);
+      const refSeg = meta.customSegments.find((g) => (g.kind === 'work' || g.kind === 'steady') && !g.allOut);
+      if (refSeg?.mph != null) this.sessionTarget = refSeg.mph;
+      this.rebuildTimelineDom();
+    }
+    if (this.isFreeTread && meta.freestyleState) {
+      this.freestyle = meta.freestyleState;
+      this.refreshFreestyleTimeline(true, samples.length);
     }
     this.rec = new Recorder(meta.id, meta.equipment, meta.programId, meta.name, meta.eventId, s.hrMax, { meta, samples }, meta.planSlot ?? null);
     if (this.eq === 'treadmill') {
@@ -806,6 +1109,58 @@ class Hud {
     }
     const st = getSettings();
     const elapsedSec = this.engine.elapsed(now);
+    if (this.isFreeTread) {
+      if (this.freestyle.mode === 'rest' && this.freestyle.restCountdownSec != null) {
+        const restSeg: Segment = {
+          kind: 'rest',
+          label: 'REST',
+          tag: `REST ${Math.max(1, this.freestyle.restCount)}`,
+          seconds: this.freestyle.restCountdownSec,
+          rpm: null,
+          mph: this.freestyle.restMph,
+          incline: this.freestyle.restIncline,
+        };
+        const runSeg: Segment = {
+          kind: 'work',
+          label: 'RUN',
+          tag: `RUN ${this.freestyle.runCount + 1}`,
+          seconds: 3600,
+          rpm: null,
+          mph: this.freestyle.runMph,
+          incline: this.freestyle.runIncline,
+        };
+        const intoRest = Math.max(0, elapsedSec - this.freestyle.blockStartSec);
+        const schedule = buildNativeCardioSchedule({
+          title: this.guest ? `Guest · ${this.p.name}` : this.p.name,
+          program: this.p,
+          segments: [restSeg, runSeg],
+          elapsedSec: intoRest,
+          equipment: this.eq,
+          spinDeviceId: '',
+          sound: st.chime,
+          volume: st.metroVolume,
+          warnSec: 5,
+          openGateIndex: -1,
+        });
+        if (schedule) {
+          this.nativeScheduleActive = true;
+          void workoutService.setCardio({
+            scheduleJson: JSON.stringify(schedule),
+            ...(includeWavs
+              ? {
+                  wavBase64: audio.getWavBase64('chime'),
+                  endWavBase64: audio.getWavBase64('end'),
+                  warnWavBase64: audio.getWavBase64('warn'),
+                }
+              : {}),
+          });
+          return;
+        }
+      }
+      this.nativeScheduleActive = false;
+      void workoutService.clearCardio();
+      return;
+    }
     const segs = this.engine.segments(elapsedSec);
     const loc = this.engine.locate(now);
     const openGateIndex = this.engine.waitingOnGate(now) ? loc.index : -1;
@@ -854,6 +1209,19 @@ class Hud {
     this.lastManualPushSec = -1;
     if (this.eq === 'treadmill') {
       this.rec.meta.runSource = src;
+      if (this.isFreeTread) {
+        this.freestyle = {
+          ...this.freestyle,
+          blockStartSec: 0,
+          runCount: this.freestyle.mode === 'run' ? 1 : 0,
+          restCount: this.freestyle.mode === 'rest' ? 1 : 0,
+          history: [],
+        };
+        this.freeWarnedBlockStart = -1;
+        this.rec.meta.freestyleState = this.freestyle;
+      } else if (this.p.segments.length) {
+        this.rec.meta.customSegments = this.p.segments;
+      }
       if (src === 'gps') {
         this.rec.meta.outdoor = true;
         this.rec.gpsWeightKg = s.weightKg ?? 88.5;
@@ -990,9 +1358,47 @@ class Hud {
     }
     const elapsed = this.engine.elapsed(now);
     const loc = this.engine.locate(now);
-    const seg = loc.seg;
-    const waiting = !!seg?.gate && this.engine.waitingOnGate(now);
-    this.gateState = seg?.gate
+    let freeTick = this.isFreeTread ? checkFreestyleTick(this.freestyle, elapsed) : null;
+    if (this.isFreeTread && running && freeTick) {
+      if (freeTick.warning5s && this.freeWarnedBlockStart !== this.freestyle.blockStartSec) {
+        this.freeWarnedBlockStart = this.freestyle.blockStartSec;
+        if (!isNative() || !this.nativeScheduleActive || !(typeof document !== 'undefined' && document.hidden)) {
+          if (st.chime) audio.warn();
+          if (st.haptics) buzz([60, 40, 60]);
+        }
+      }
+      if (freeTick.expired) {
+        this.freestyle = toggleFreestyleMode(this.freestyle, elapsed, true);
+        this.freeWarnedBlockStart = -1;
+        this.lockSince = null;
+        if (this.rec && !this.guest) {
+          this.rec.meta.freestyleState = this.freestyle;
+          void putMeta(this.rec.meta);
+        }
+        const suppress = shouldSuppressLateJsChime({
+          isNative: isNative(),
+          hidden: typeof document !== 'undefined' && document.hidden,
+          nativeScheduleActive: this.nativeScheduleActive,
+          locIndex: 1,
+          locIntoSec: 0,
+          nativeHandledIndex: this.nativeHandledIndex,
+        });
+        this.nativeHandledIndex = -1;
+        this.syncNativeCardio(false, now);
+        if (!suppress) {
+          if (st.chime) audio.chime();
+          if (st.haptics) buzz([200, 80, 200]);
+        }
+        this.refreshFreestyleTimeline(true, elapsed);
+        freeTick = checkFreestyleTick(this.freestyle, elapsed);
+      }
+    }
+    const freeSeg = this.isFreeTread ? freestyleCurrentSegment(this.freestyle, elapsed, !this.active) : null;
+    const freeNext = this.isFreeTread ? freestyleOppositeSegment(this.freestyle) : null;
+    const seg = this.isFreeTread ? freeSeg : loc.seg;
+    const nextSeg = this.isFreeTread ? freeNext : loc.next;
+    const waiting = !this.isFreeTread && !!seg?.gate && this.engine.waitingOnGate(now);
+    this.gateState = !this.isFreeTread && seg?.gate
       ? { waiting, timerOnly: effectiveMode === 'timed' || hrNow == null, into: loc.into, minSec: seg.gate.minSec, nominal: this.p.segments[loc.index]?.seconds ?? seg.seconds, hrLimit }
       : null;
     const targetRpm = seg?.rpm ?? (this.p.segments.length === 0 ? this.p.paceRpm ?? 0 : 0);
@@ -1010,7 +1416,7 @@ class Hud {
     if (running) this.rec?.tick(elapsed, targetRpm);
 
     // transitions
-    if (running && loc.index !== this.lastIndex) {
+    if (!this.isFreeTread && running && loc.index !== this.lastIndex) {
       if (this.lastIndex >= 0 && this.p.segments.length) {
         const suppress = shouldSuppressLateJsChime({
           isNative: isNative(),
@@ -1076,13 +1482,15 @@ class Hud {
 
     // 5 s red ramp-up transition window (only when stepping UP into higher intensity, never when leaving work)
     const gs = this.gateState;
-    let shownLeft = loc.remaining;
+    let shownLeft = this.isFreeTread
+      ? (freeTick?.remainingSec ?? 9999)
+      : loc.remaining;
     if (gs?.waiting) {
       shownLeft = gs.timerOnly ? Math.max(0, gs.nominal - gs.into) : Math.max(0, gs.minSec - gs.into);
     }
     const waitingOnHr = !!gs?.waiting && !gs.timerOnly;
-    const inRampTransition = running && !waitingOnHr && loc.next !== null
-      && shownLeft <= RAMP_TRANSITION_SEC && isRampUpTransition(seg, loc.next);
+    const inRampTransition = running && !waitingOnHr && nextSeg !== null
+      && shownLeft <= RAMP_TRANSITION_SEC && isRampUpTransition(seg, nextSeg);
 
     // cue + overshoot chirp (smoothed, so a single hard pedal stroke doesn't nag)
     let cue: Cue = !running
@@ -1090,11 +1498,11 @@ class Hud {
       : (isTread && src === 'manual')
         ? { level: 'ok', text: 'PRESCRIBED PACE', chirp: false }
       : inRampTransition
-        ? (loc.next?.mph != null
-            ? rampSpeedCueFor(seg, loc.next, mphN)
-            : loc.next?.watts != null
-              ? rampWattsCueFor(seg, loc.next, wN, cadS)
-              : rampCueFor(seg, loc.next, cadN))
+        ? (nextSeg?.mph != null
+            ? rampSpeedCueFor(seg, nextSeg, mphN)
+            : nextSeg?.watts != null
+              ? rampWattsCueFor(seg, nextSeg, wN, cadS)
+              : rampCueFor(seg, nextSeg, cadN))
         : (isTreadSeg
             ? speedCueFor(seg, mphN)
             : isErgSeg
@@ -1147,7 +1555,8 @@ class Hud {
     }
 
     this.paint(
-      loc.seg, loc.next, loc.into, loc.remaining, loc.index, loc.complete, elapsed,
+      seg, nextSeg, this.isFreeTread ? (freeTick?.intoSec ?? 0) : loc.into, shownLeft,
+      this.isFreeTread ? Math.max(0, this.freestyle.history.length) : loc.index, loc.complete, elapsed,
       cue, inRampTransition, dec.bpm, dec.play, running, cadS, wS, cadN, wN, mphS, mphN,
     );
   }
@@ -1171,15 +1580,18 @@ class Hud {
     const bike = isTread
       ? (src === 'manual' ? true : src === 'gps' ? !!(gpsSample && gpsSample.fresh) : bikeFresh())
       : bikeFresh();
-    const isTreadPlan = isTread && p.segments.length > 0;
+    const isTreadCockpit = isTread;
+    const isTreadFree = this.isFreeTread;
 
     // banner
-    const shown = ready ? p.segments[0] ?? null : seg;
+    const shown = isTreadFree ? seg : (ready ? p.segments[0] ?? null : seg);
     const color = shown ? PHASE_COLOR[shown.kind] : '#1e9bff';
     e.banner.style.setProperty('--ph', color);
-    e.ph.textContent = ready
-      ? (isTreadPlan && shown ? `READY · ${shown.label}` : 'READY')
-      : this.engine.state === 'paused' ? 'PAUSED' : shown?.label ?? (p.goal ? 'GOAL' : isTread ? 'FREE RUN' : 'FREE RIDE');
+    e.ph.textContent = isTreadFree
+      ? (this.engine.state === 'paused' ? `PAUSED · ${shown?.label ?? 'RUN'}` : (shown?.label ?? 'RUN'))
+      : ready
+        ? (isTreadCockpit && shown ? `READY · ${shown.label}` : 'READY')
+        : this.engine.state === 'paused' ? 'PAUSED' : shown?.label ?? (p.goal ? 'GOAL' : isTread ? 'FREE RUN' : 'FREE RIDE');
     e.tag.textContent = shown?.tag ?? '';
     const targetText = shown ? segTarget(shown) : p.goal ? 'steady effort' : '';
     if (e.tgt) e.tgt.textContent = targetText;
@@ -1193,22 +1605,61 @@ class Hud {
     }
     const hrWait = !!gs?.waiting && !gs.timerOnly && gs.into >= gs.minSec;
     const waitingOnHr = !!gs?.waiting && !gs.timerOnly;
-    if (isTreadPlan) {
-      e.cdLabel.textContent = hrWait ? `HR ≤ ${gs!.hrLimit}` : waitingOnHr ? 'MIN REST' : ready ? 'FIRST BLOCK' : 'LEFT IN BLOCK';
-      e.cd.textContent = ready ? mmss(p.segments[0].seconds) : hrWait ? `+${mmss(Math.floor(gs!.into - gs!.minSec))}` : mmss(Math.ceil(shownLeft));
-      e.cd.classList.toggle('hot', !ready && shownLeft <= 5 && running && !hrWait && !waitingOnHr);
+    if (isTreadCockpit) {
+      const ft = isTreadFree ? checkFreestyleTick(this.freestyle, elapsed) : null;
+      const isFreeRestTimed = isTreadFree && this.freestyle.mode === 'rest' && this.freestyle.restCountdownSec != null;
+      const freeShownLeft = isFreeRestTimed
+        ? (ready ? this.freestyle.restCountdownSec! : ft!.remainingSec!)
+        : 9999;
+      const effShownLeft = isTreadFree ? freeShownLeft : shownLeft;
+      const segSeconds = isTreadFree
+        ? (isFreeRestTimed ? this.freestyle.restCountdownSec! : Math.max(1, into))
+        : (shown ? (this.p.segments[ready ? 0 : index]?.seconds ?? shown.seconds) : 1);
 
-      const segSeconds = shown ? (this.p.segments[ready ? 0 : index]?.seconds ?? shown.seconds) : 1;
+      if (isTreadFree) {
+        const isRestMode = this.freestyle.mode === 'rest';
+        e.tnClockCtl.classList.toggle('open-clock', !isRestMode);
+        if (!isRestMode) {
+          e.cdLabel.textContent = ready ? 'OPEN RUN' : 'IN RUN';
+          e.cd.textContent = ready ? '0:00' : mmss(Math.floor(into));
+          e.cd.classList.remove('hot');
+          (e.tnTimeDec as HTMLButtonElement).disabled = true;
+          (e.tnTimeInc as HTMLButtonElement).disabled = true;
+        } else if (isFreeRestTimed) {
+          e.cdLabel.textContent = ready ? 'REST TIMER' : 'REST LEFT';
+          e.cd.textContent = mmss(Math.ceil(freeShownLeft));
+          e.cd.classList.toggle('hot', !ready && running && freeShownLeft <= 5);
+          const minRest = ready ? TREAD_REST_TIME_MIN : Math.max(TREAD_REST_TIME_MIN, Math.ceil(into) + 5);
+          (e.tnTimeDec as HTMLButtonElement).disabled = this.freestyle.restCountdownSec! <= minRest;
+          (e.tnTimeInc as HTMLButtonElement).disabled = false;
+          e.tnInf?.classList.remove('on');
+        } else {
+          e.cdLabel.textContent = 'OPEN REST';
+          e.cd.textContent = ready ? '0:00' : mmss(Math.floor(into));
+          e.cd.classList.remove('hot');
+          (e.tnTimeDec as HTMLButtonElement).disabled = false;
+          (e.tnTimeInc as HTMLButtonElement).disabled = false;
+          e.tnInf?.classList.add('on');
+        }
+      } else {
+        e.cdLabel.textContent = hrWait ? `HR ≤ ${gs!.hrLimit}` : waitingOnHr ? 'MIN REST' : ready ? 'FIRST BLOCK' : 'LEFT IN BLOCK';
+        e.cd.textContent = ready ? mmss(p.segments[0].seconds) : hrWait ? `+${mmss(Math.floor(gs!.into - gs!.minSec))}` : mmss(Math.ceil(shownLeft));
+        e.cd.classList.toggle('hot', !ready && shownLeft <= 5 && running && !hrWait && !waitingOnHr);
+        const minDur = ready ? TREAD_PLANNED_TIME_MIN : Math.max(TREAD_PLANNED_TIME_MIN, Math.ceil(into) + 5);
+        (e.tnTimeDec as HTMLButtonElement).disabled = segSeconds <= minDur;
+        (e.tnTimeInc as HTMLButtonElement).disabled = false;
+      }
+
       const treadModel = computeTreadHudModel({
         shown,
-        next: ready ? (p.segments[1] ?? null) : next,
+        next: isTreadFree ? next : (ready ? (p.segments[1] ?? null) : next),
         ready,
         running,
         paused: this.engine.state === 'paused',
         waitingOnHr,
         hrWait,
         into: ready ? 0 : into,
-        shownLeft,
+        shownLeft: effShownLeft,
         segSeconds,
         mph: mphS,
         liveIncline: src === 'manual' ? manualPace!.inclinePct : (bike ? live.incline : 0),
@@ -1220,20 +1671,37 @@ class Hud {
       e.tnMph.textContent = treadModel.mphText;
       e.tnPace.textContent = treadModel.paceText;
       e.tnPace.hidden = !treadModel.paceText;
-      e.tnGrade.textContent = treadModel.gradeText;
-      e.tnGrade.hidden = !treadModel.gradeText;
-      e.tnGrade.classList.toggle('ok', treadModel.gradeState === 'ok');
-      e.tnGrade.classList.toggle('warn', treadModel.gradeState === 'warn');
-      e.tnProgFill.style.width = `${treadModel.blockProgressPct.toFixed(1)}%`;
+      e.tnGradeWrap.hidden = src === 'gps';
+      const gradeVal = shown?.incline ?? 0;
+      e.tnGrade.textContent = `${gradeVal.toFixed(1)}%`;
+      e.tnGradeWrap.classList.toggle('ok', treadModel.gradeState === 'ok');
+      e.tnGradeWrap.classList.toggle('warn', treadModel.gradeState === 'warn');
+      e.tnProgFill.style.width = isTreadFree && (!isFreeRestTimed || ready)
+        ? (ready ? '0.0%' : '100.0%')
+        : `${treadModel.blockProgressPct.toFixed(1)}%`;
 
       e.treadNext.style.setProperty('--nph', treadModel.nextColor);
       e.treadNext.dataset.stage = treadModel.nextStage;
       if (treadModel.nextDir) e.treadNext.dataset.dir = treadModel.nextDir;
       else delete e.treadNext.dataset.dir;
-      e.txKicker.textContent = treadModel.nextKicker;
-      e.txPhase.textContent = treadModel.nextLabel;
-      e.txMeta.textContent = treadModel.nextMetaText;
-      e.txMeta.classList.toggle('grade-chg', treadModel.nextGradeChanged);
+      if (isTreadFree) {
+        const oppIsRest = this.freestyle.mode === 'run';
+        e.txKicker.textContent = !oppIsRest && isFreeRestTimed && !ready && freeShownLeft <= 5
+          ? `RUN IN ${Math.ceil(freeShownLeft)}s`
+          : oppIsRest ? 'TAP FOR REST' : 'TAP TO RUN';
+        e.txPhase.textContent = oppIsRest
+          ? (this.freestyle.restOpenEnded ? 'REST · ∞' : `REST · ${fmtDur(this.freestyle.restTimerSec)}`)
+          : 'RESUME RUN';
+        const oppMph = oppIsRest ? this.freestyle.restMph : this.freestyle.runMph;
+        const oppInc = oppIsRest ? this.freestyle.restIncline : this.freestyle.runIncline;
+        e.txMeta.textContent = `${fmtPace(3600 / oppMph)} /mi${src !== 'gps' ? ` · ${oppInc.toFixed(1)}% GRADE` : ''}`;
+        e.txMeta.classList.remove('grade-chg');
+      } else {
+        e.txKicker.textContent = treadModel.nextKicker;
+        e.txPhase.textContent = treadModel.nextLabel;
+        e.txMeta.textContent = treadModel.nextMetaText;
+        e.txMeta.classList.toggle('grade-chg', treadModel.nextGradeChanged);
+      }
       e.txRight.hidden = !treadModel.nextMphText;
       e.txArrow.textContent = treadModel.nextDir === 'up' ? '↑' : treadModel.nextDir === 'down' ? '↓' : '';
       e.txMph.textContent = treadModel.nextMphText;
@@ -1274,6 +1742,10 @@ class Hud {
         });
       }
       e.ovRight.textContent = `${mmss(elapsed)} / ${mmss(total)}`;
+    } else if (isTreadFree) {
+      this.refreshFreestyleTimeline(false, elapsed);
+      (e.tlHead as HTMLElement).style.left = `${this.freestyleHeadPct(elapsed, ready)}%`;
+      e.ovRight.textContent = mmss(elapsed);
     } else if (p.goal?.type === 'time') {
       (e.tlFill as HTMLElement).style.width = `${Math.min(100, (elapsed / (this.goal * 60)) * 100)}%`;
       e.ovRight.textContent = `${mmss(elapsed)} / ${mmss(this.goal * 60)}`;
@@ -1286,7 +1758,7 @@ class Hud {
 
     // cue + center bar (the bar uses the Settings → cadence bar smoothing window, default 2 s)
     const gaugeModel = computeGaugeModel(shown, next, cadN, wN, inRampTransition, mphN);
-    if (!isTreadPlan && e.cue && e.gauge) {
+    if (!isTreadCockpit && e.cue && e.gauge) {
       e.cue.textContent = cue.text || '\u00a0';
       e.cue.className = `cue ${cue.level}`;
       this.paintGaugeModel(gaugeModel, cue);
@@ -1303,14 +1775,8 @@ class Hud {
     let wbPowerSub = 'watts';
     let wbCadSub = 'rpm';
     if (isTread) {
-      if (!p.segments.length) {
-        const trimCtl = this.root.querySelector<HTMLElement>('#trimCtl');
-        if (trimCtl) trimCtl.hidden = src !== 'manual';
-        const trimIncCtl = this.root.querySelector<HTMLElement>('#trimIncCtl');
-        if (trimIncCtl) trimIncCtl.hidden = src !== 'manual';
-      }
       const mWLbl = e.mW.querySelector('small');
-      if (mWLbl) mWLbl.textContent = src === 'manual' ? 'SET SPEED' : src === 'gps' ? 'GPS SPEED' : (isTreadPlan ? 'BELT SPEED' : 'SPEED');
+      if (mWLbl) mWLbl.textContent = src === 'manual' ? 'SET SPEED' : src === 'gps' ? 'GPS SPEED' : 'BELT SPEED';
       const mCadLbl = e.mCad.querySelector('small');
       if (mCadLbl) mCadLbl.textContent = src === 'gps' ? 'ELEV GAIN' : 'INCLINE';
 
@@ -1319,7 +1785,7 @@ class Hud {
         ? `target ${shown.mph.toFixed(1)} mph${livePace ? ` · ${livePace}` : ''}`
         : (livePace || 'mph');
       e.w.textContent = mphS.toFixed(1);
-      e.wSub.textContent = isTreadPlan ? (livePace || 'mph') : wbPowerSub;
+      e.wSub.textContent = isTreadCockpit ? (livePace || 'mph') : wbPowerSub;
       if (src === 'gps') {
         const vertFt = computeRuckVertGainFt(this.rec?.samples ?? []);
         e.cad.textContent = `+${vertFt} ft`;
@@ -1334,7 +1800,7 @@ class Hud {
         wbCadSub = shown?.incline != null && !ready
           ? `target ${shown.incline.toFixed(1)}%${cadTxt ? ` · ${cadTxt}` : ''}`
           : (cadTxt || 'grade');
-        e.cadSub.textContent = isTreadPlan
+        e.cadSub.textContent = isTreadCockpit
           ? (cadTxt || (shown?.incline != null ? `tgt ${shown.incline.toFixed(1)}%` : 'grade'))
           : wbCadSub;
         e.mW.dataset.level = cue.level;
@@ -1415,7 +1881,7 @@ class Hud {
         ? bikeStatusNote() || `Waiting for ${isTread ? 'Horizon T101 Pod' : this.eq === 'spin' ? 'SS2K Spin' : 'AirBike'} signal…`
         : '';
 
-    e.skip.hidden = !(running && seg && (seg.kind === 'rest' || seg.kind === 'warmup'));
+    e.skip.hidden = this.isFreeTread || !(running && seg && (seg.kind === 'rest' || seg.kind === 'warmup'));
     e.skip.textContent = seg?.kind === 'warmup' ? 'SKIP WARM-UP' : 'READY ▶';
     if (this.engine.state === 'paused') e.go.textContent = 'PAUSED';
     else if (running) e.go.textContent = 'PAUSE';
@@ -1431,8 +1897,10 @@ class Hud {
       const totalPlan = totalSeconds(p);
       const headPct = p.segments.length
         ? this.timelineHeadPct(index, seg, into, complete, ready, totalPlan)
-        : 0;
-      const plainFillPct = !p.segments.length
+        : isTreadFree
+          ? this.freestyleHeadPct(elapsed, ready)
+          : 0;
+      const plainFillPct = !p.segments.length && !isTreadFree
         ? p.goal?.type === 'time'
           ? Math.min(100, (elapsed / Math.max(1, this.goal * 60)) * 100)
           : p.goal?.type === 'cal'
@@ -1472,16 +1940,20 @@ class Hud {
       const mc = this.wbMetricsCache!;
       const gs = this.gateState;
       const hrGateLimit = gs?.waiting && !gs.timerOnly ? gs.hrLimit : null;
-      const nextPlain = !p.segments.length
-        ? ''
-        : ready
-          ? `FIRST UP: ${p.segments[0].label}`
-          : next
-            ? `NEXT: ${next.label}${next.mph != null ? ` · ${next.mph.toFixed(1)} mph${next.incline != null ? ` · ${next.incline.toFixed(1)}%` : ''}` : next.watts != null ? ` · ${Math.round(next.watts)} W` : next.rpm != null ? ` · ${rpmTxt(next)} RPM${next.allOut ? '' : ` · ${targetWatts(next)} W`}` : ' · full rest'}`
-            : 'LAST BLOCK';
+      const nextPlain = isTreadFree
+        ? `${e.txKicker.textContent}: ${e.txPhase.textContent} · ${this.freestyle.mode === 'run' ? this.freestyle.restMph.toFixed(1) : this.freestyle.runMph.toFixed(1)} mph`
+        : !p.segments.length
+          ? ''
+          : ready
+            ? `FIRST UP: ${p.segments[0].label}`
+            : next
+              ? `NEXT: ${next.label}${next.mph != null ? ` · ${next.mph.toFixed(1)} mph${next.incline != null ? ` · ${next.incline.toFixed(1)}%` : ''}` : next.watts != null ? ` · ${Math.round(next.watts)} W` : next.rpm != null ? ` · ${rpmTxt(next)} RPM${next.allOut ? '' : ` · ${targetWatts(next)} W`}` : ' · full rest'}`
+              : 'LAST BLOCK';
       const overviewLeft = p.segments.length
         ? `${fmtDur(totalPlan)} total${workSeconds(p) ? ` · ${fmtDur(workSeconds(p))} work` : ''}`
-        : p.goal ? `Goal: ${this.goal} ${p.goal.unit}` : isTread ? 'Free Run / Walk' : 'Free Ride';
+        : isTreadFree
+          ? (e.ovText?.textContent || 'FREESTYLE · OPEN')
+          : p.goal ? `Goal: ${this.goal} ${p.goal.unit}` : isTread ? 'Free Run / Walk' : 'Free Ride';
 
       setWallboardCardioState({
         title: this.guest ? `GUEST · ${p.name}` : p.name,
@@ -1517,7 +1989,7 @@ class Hud {
         gauge: gaugeModel,
         profile: {
           segs: this.wbProfileSegs,
-          curIndex: index,
+          curIndex: isTreadFree ? Math.max(0, this.wbProfileSegs.length - 1) : index,
           headPct: Number(headPct.toFixed(2)),
           ftpLinePct: Number((FTP_LINE_H * 100).toFixed(2)),
           ftpW: Math.round(st.ftp),
@@ -1576,6 +2048,25 @@ class Hud {
     return Math.min(100, ((before + frac * nominal) / total) * 100);
   }
 
+  private freestyleHeadPct(elapsed: number, ready: boolean): number {
+    if (ready) return 0;
+    const track = this.el.tl;
+    const segEls = track?.querySelectorAll<HTMLElement>('.tl-seg');
+    const segs = freestyleToSegments(this.freestyle, elapsed, false);
+    const curIdx = segs.length - 1;
+    const curSeg = segs[curIdx];
+    const into = Math.max(0, elapsed - this.freestyle.blockStartSec);
+    const frac = this.freestyle.mode === 'rest' && this.freestyle.restCountdownSec != null
+      ? Math.min(1, Math.max(0, into / Math.max(1, curSeg?.seconds ?? 1)))
+      : 1;
+    const curEl = segEls?.[curIdx];
+    if (track && curEl && track.clientWidth > 0 && curEl.offsetWidth > 0) {
+      const headPx = curEl.offsetLeft + frac * curEl.offsetWidth;
+      return Math.min(100, Math.max(0, (headPx / track.clientWidth) * 100));
+    }
+    return 100;
+  }
+
   /** Center-bar: target in the middle, or dual-target ramp bar during the 5 s ramp-up transition. */
   private paintGaugeModel(m: ReturnType<typeof computeGaugeModel>, cue: Cue): void {
     const e = this.el;
@@ -1618,7 +2109,9 @@ class Hud {
       if (meta && !this.guest) void discard(meta.id);
       return;
     }
-    const finalSegs = this.engine.segments(this.engine.elapsed(Date.now()));
+    const finalSegs = this.isFreeTread
+      ? freestyleToSegments(this.freestyle, this.engine.elapsed(Date.now()), false)
+      : this.engine.segments(this.engine.elapsed(Date.now()));
     const reps = repStats(finalSegs, rec.samples);
     const note = repNote(reps);
     if (note && !this.guest) { meta.notes = note; void putMeta(meta); }
