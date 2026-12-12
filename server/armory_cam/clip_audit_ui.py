@@ -1043,6 +1043,8 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
         html += `<div class="vid-wrap">`;
         if (s.lanUrl) {
           html += `<video controls playsinline preload="metadata" muted src="${esc(s.lanUrl)}"></video>`;
+        } else if (s.backfill && (s.backfill.state === 'rejected' || s.backfill.state === 'undone')) {
+          html += `<div class="vid-missing">${s.backfill.state === 'rejected' ? 'Backfill candidate rejected &amp; removed.' : 'Auto-backfill undone &amp; removed.'}</div>`;
         } else {
           html += `<div class="vid-missing">No MP4 clip available for this set. Run audit with <code>--generate-missing</code> to cut from DVR tape.</div>`;
         }

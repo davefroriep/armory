@@ -729,6 +729,9 @@ def reject_backfill_set(
         bf["rejectedAt"] = _now_iso()
         bf["rejectedReasons"] = _clean_reasons(reasons)
         bf["rejectedNote"] = str(notes or "").strip()
+        bf["candidateRelPath"] = ""
+        row["lanUrl"] = ""
+        row["fileName"] = ""
         _atomic_write_json(audit_json, report)
         return {"ok": True, "state": "rejected", "cleanHit": clean_hit, "trust": trust, "backfill": bf}
 
@@ -821,6 +824,8 @@ def criticize_backfill_set(
             unattach_rows = enqueue_phone_unattach(root, session_id=sess_id, set_id=set_id, video_items=applied)
             bf["state"] = "undone"
             bf["undoneAt"] = _now_iso()
+            row["lanUrl"] = ""
+            row["fileName"] = ""
         else:
             bf["criticized"] = True
             bf["criticizedAt"] = _now_iso()
