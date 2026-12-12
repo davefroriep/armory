@@ -17244,6 +17244,200 @@ class TestTonightFixesRegression(unittest.TestCase):
                     finally:
                         fake_clip.unlink(missing_ok=True)
 
+    def test_active_session_persists_restores_across_restart_and_auto_clip_resumes(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="armory_sess_persist_"))
+        try:
+            svc1 = ac.ArmoryCamService(root_dir=tmp)
+            svc1.start_session("sess_live", "Upper 1 (Finish)")
+            state_file = tmp / "active_session.json"
+            self.assertTrue(state_file.is_file())
+            saved = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved["sessionId"], "sess_live")
+            self.assertEqual(saved["name"], "Upper 1 (Finish)")
+            self.assertTrue(saved["recording"])
+            self.assertFalse(saved["paused"])
+
+            # Fresh service simulates process restart -> automatically restores recording session
+            svc2 = ac.ArmoryCamService(root_dir=tmp)
+            self.assertTrue(svc2.recording)
+            self.assertFalse(svc2.paused)
+            self.assertEqual(svc2.active_session_id, "sess_live")
+            self.assertEqual(svc2.active_session_name, "Upper 1 (Finish)")
+
+            # stop_session removes active_session.json cleanly
+            svc2.stop_session("sess_live")
+            self.assertFalse(state_file.exists())
+            svc3 = ac.ArmoryCamService(root_dir=tmp)
+            self.assertFalse(svc3.recording)
+            self.assertIsNone(svc3.active_session_id)
+
+            # Stale active_session.json (> ORPHAN_RECORDING_TIMEOUT_SEC) is ignored and unlinked
+            state_file.write_text(
+                json.dumps({
+                    "sessionId": "sess_old",
+                    "name": "Old Workout",
+                    "recording": True,
+                    "paused": False,
+                    "updatedAtMs": int((time.time() - 7200) * 1000),
+                }),
+                encoding="utf-8",
+            )
+            svc4 = ac.ArmoryCamService(root_dir=tmp)
+            self.assertFalse(svc4.recording)
+            self.assertFalse(state_file.exists())
+
+            # auto_clip_recent self-heals when session.json exists on disk but server booted in standby
+            sess_dir = tmp / "tapes" / "sess_live"
+            sess_dir.mkdir(parents=True, exist_ok=True)
+            (sess_dir / "session.json").write_text(
+                json.dumps({"sessionId": "sess_live", "name": "Upper 1 (Finish)", "kind": "workout"}),
+                encoding="utf-8",
+            )
+            self.assertFalse(svc4.recording)
+            res = svc4.auto_clip_recent(
+                session_id="sess_live",
+                ex_name="Pull-Up",
+                set_at_ms=int(time.time() * 1000),
+                cameras=["Smith Wide"],
+                track_policy={"primary": "pose_v2", "fallback": "motion"},
+            )
+            self.assertTrue(res.get("ok"))
+            self.assertTrue(svc4.recording)
+            self.assertEqual(svc4.active_session_id, "sess_live")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_open_gym_reports_timeout_name_and_primary_wol_retries_early(self) -> None:
+        # 1. TimeoutError has empty str(exc) -> open_gym surfaces "TimeoutError" instead of ""
+        def slow_tv(*_args: object) -> dict[str, object]:
+            raise TimeoutError()
+
+        ctrl = dc.GymDisplayController(
+            config=dc.GymDisplaysConfig(
+                primary=dc.PrimaryDisplayConfig(enabled=True, host="192.168.1.230", mac="bc:09:b9:e7:35:26"),
+                spin=dc.SpinDisplayConfig(enabled=False, host=""),
+                cube_host="",
+            ),
+            allow_network=False,
+            sleep_fn=lambda _s: None,
+        )
+        with mock.patch.object(ctrl, "ensure_primary_hdmi_ready", side_effect=slow_tv):
+            og = ctrl.execute("open_gym", "run")
+        self.assertFalse(og["results"]["tv"]["ok"])
+        self.assertEqual(og["results"]["tv"]["error"], "TimeoutError")
+        self.assertIn("tv", og.get("failedTargets", []))
+
+        # 2. Early WoL fires before adb connect when TCP :5555 is initially unreachable
+        adb_calls: list[list[str]] = []
+        wol_calls: list[str] = []
+
+        def fake_default_runner(cmd: list[str], _to: float) -> tuple[int, str, str]:
+            adb_calls.append(cmd)
+            joined = " ".join(cmd)
+            if "devices" in cmd:
+                return 0, "List of devices attached\n192.168.1.230:5555\tdevice\n", ""
+            if "dumpsys power" in joined:
+                return 0, "mWakefulness=Awake\nDisplay Power: state=ON\n", ""
+            if "dumpsys tv_input" in joined:
+                return 0, "com.mediatek.tis/.HdmiInputService/HW2\ncom.mediatek.tis/.HdmiInputService/HW3\n  inputId: com.mediatek.tis/.HdmiInputService/HW3\n", ""
+            return 0, "ok", ""
+
+        fake_adb = ac.FireTvAdbController(adb_bin="adb.exe", runner=fake_default_runner, settle_sec=0.0)
+        # Pretend runner IS _default_runner so real_net pre-WoL branch runs under mock
+        fake_adb._default_runner = fake_default_runner  # type: ignore[method-assign]
+        ctrl2 = dc.GymDisplayController(
+            config=dc.GymDisplaysConfig(
+                primary=dc.PrimaryDisplayConfig(enabled=True, host="192.168.1.230", mac="bc:09:b9:e7:35:26"),
+                spin=dc.SpinDisplayConfig(enabled=False, host=""),
+            ),
+            adb_controller=fake_adb,
+            wol_sender=lambda mac: (wol_calls.append(mac), [mac])[1],
+            sleep_fn=lambda _s: None,
+            allow_network=True,
+        )
+        with mock.patch.object(dc, "_tcp_port_reachable", side_effect=[False, False, True]):
+            r_tv = ctrl2.ensure_primary_hdmi_ready("hdmi2")
+        self.assertTrue(r_tv["ok"])
+        self.assertTrue(r_tv["alreadyReady"])
+        self.assertEqual(wol_calls, ["bc:09:b9:e7:35:26"])
+        # Because reset_offline=True was passed on wake, disconnect ran before connect
+        self.assertEqual(adb_calls[0][1:], ["disconnect", "192.168.1.230:5555"])
+
+    def test_parse_and_evict_stale_adb_youtube_tasks(self) -> None:
+        recents_sample = (
+            "  * Recent #0: TaskRecord{71c4b82 #871 A=10210:com.amazon.firetv.youtube U=0 StackId=20 sz=1}\n"
+            "    userId=0 effectiveUid=u0a210 mCallingUid=2000 mUserSetupComplete=true mCallingPackage=null\n"
+            "    intent={act=android.intent.action.VIEW (has data) flg=0x10000000 pkg=com.amazon.firetv.youtube cmp=com.amazon.firetv.youtube/dev.cobalt.app.MainActivity}\n"
+            "  * Recent #1: TaskRecord{76f2f06 #852 A=10150:com.amazon.tv.launcher.home U=0 StackId=0 sz=1}\n"
+            "    userId=0 effectiveUid=u0a150 mCallingUid=0\n"
+            "    intent={act=android.intent.action.MAIN cat=[android.intent.category.HOME] cmp=com.amazon.tv.launcher/.ui.HomeActivity_vNext}\n"
+            "  * Recent #2: TaskRecord{aaaa111 #900 A=10210:com.amazon.firetv.youtube U=0 StackId=25 sz=1}\n"
+            "    userId=0 effectiveUid=u0a210 mCallingUid=10150\n"
+            "    intent={act=android.intent.action.MAIN cat=[android.intent.category.LEANBACK_LAUNCHER] pkg=com.amazon.firetv.youtube cmp=com.amazon.firetv.youtube/dev.cobalt.app.MainActivity}\n"
+        )
+        parsed = dc.parse_stale_adb_youtube_tasks(recents_sample)
+        self.assertEqual(parsed, [{"taskId": 871, "stackId": 20}])
+
+        cube_state = {"playing": True, "has_stale": True}
+        adb_cmds: list[list[str]] = []
+
+        def cube_runner(cmd: list[str], _to: float) -> tuple[int, str, str]:
+            adb_cmds.append(cmd)
+            joined = " ".join(cmd)
+            if "devices" in cmd:
+                return 0, "List of devices attached\n192.168.1.151:5555\tdevice\n", ""
+            if "dumpsys media_session" in joined:
+                st_code = "3" if cube_state["playing"] else "2"
+                return 0, f"package=com.amazon.firetv.youtube\nactive=true\nPlaybackState {{state={st_code}, speed=1.0}}\n", ""
+            if "dumpsys activity recents" in joined:
+                return 0, (recents_sample if cube_state["has_stale"] else ""), ""
+            if "dumpsys" in cmd and "power" in cmd:
+                return 0, "mWakefulness=Awake\nDisplay Power: state=ON\n", ""
+            if "am stack remove 20" in joined:
+                cube_state["has_stale"] = False
+            return 0, "ok", ""
+
+        ctrl = dc.GymDisplayController(
+            config=dc.GymDisplaysConfig(
+                primary=dc.PrimaryDisplayConfig(enabled=False, host=""),
+                spin=dc.SpinDisplayConfig(enabled=False, host=""),
+                cube_host="192.168.1.151",
+            ),
+            adb_controller=ac.FireTvAdbController(adb_bin="adb.exe", runner=cube_runner, settle_sec=0.0),
+            sleep_fn=lambda _s: None,
+            allow_network=False,
+        )
+
+        # While media is actively playing, ensure_cube_awake & app:youtube MUST NOT interrupt YouTube
+        res_awake_play = ctrl.ensure_cube_awake()
+        self.assertTrue(res_awake_play["ok"])
+        self.assertTrue(res_awake_play["youtubeCleanup"].get("skipped"))
+        self.assertFalse(any("force-stop" in " ".join(c) for c in adb_cmds))
+
+        # When Cube is idle (paused/stopped), ensure_cube_awake evicts task #871 / StackId 20
+        adb_cmds.clear()
+        cube_state["playing"] = False
+        res_awake_idle = ctrl.ensure_cube_awake()
+        self.assertTrue(res_awake_idle["ok"])
+        self.assertTrue(res_awake_idle["youtubeCleanup"].get("cleared"))
+        self.assertEqual(res_awake_idle["youtubeCleanup"].get("stackIds"), [20])
+        self.assertTrue(any("am force-stop com.amazon.firetv.youtube" in " ".join(c) for c in adb_cmds))
+        self.assertTrue(any("am stack remove 20" in " ".join(c) for c in adb_cmds))
+
+        # On close_gym / cube off, stale task is evicted even if media had been playing before pause
+        adb_cmds.clear()
+        cube_state["playing"] = True
+        cube_state["has_stale"] = True
+        res_off = ctrl.execute("cube", "off")
+        self.assertTrue(res_off["ok"])
+        self.assertTrue(res_off["youtubeCleanup"].get("cleared"))
+        flat = [" ".join(c) for c in adb_cmds]
+        idx_pause = next(i for i, s in enumerate(flat) if "keyevent 127" in s)
+        idx_rm = next(i for i, s in enumerate(flat) if "am stack remove 20" in s)
+        idx_sleep = next(i for i, s in enumerate(flat) if "keyevent 223" in s)
+        self.assertLess(idx_pause, idx_rm)
+        self.assertLess(idx_rm, idx_sleep)
+
 
 if __name__ == "__main__":
     unittest.main()

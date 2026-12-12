@@ -5167,6 +5167,7 @@ class ArmoryCamService:
         self._prewarm_inflight: set[tuple[str, str]] = set()
         self._drive_neg_cache: dict[str, float] = {}
         self._last_long_prune_mono: float = 0.0
+        self._last_session_persist_mono: float = 0.0
         self._cut_err_tls = threading.local()
         self._stop_event = threading.Event()
         self._started = False
@@ -5174,6 +5175,7 @@ class ArmoryCamService:
         self.load_or_init_config()
         self._load_bump_state()
         self._rehydrate_ring_index()
+        self._restore_active_session_if_fresh()
 
     def _set_cut_error(self, code: str, message: str, status: int = 500) -> None:
         self._cut_err_tls.last = (str(code), str(message), int(status))
@@ -6993,11 +6995,110 @@ class ArmoryCamService:
             self._last_long_prune_mono = now_m
             self._prune_long_term(now_s)
 
+    def _active_session_state_path(self) -> Path:
+        return self.root / "active_session.json"
+
+    def _persist_active_session_locked(self) -> None:
+        state_path = self._active_session_state_path()
+        try:
+            if self.recording and self.active_session_id:
+                payload = {
+                    "sessionId": self.active_session_id,
+                    "name": self.active_session_name,
+                    "recording": True,
+                    "paused": bool(self.paused),
+                    "updatedAtMs": int(time.time() * 1000),
+                }
+                tmp = state_path.with_name(f".{state_path.name}.{uuid.uuid4().hex[:8]}.tmp")
+                tmp.write_text(json.dumps(payload), encoding="utf-8")
+                tmp.replace(state_path)
+                self._last_session_persist_mono = time.monotonic()
+            else:
+                state_path.unlink(missing_ok=True)
+                self._last_session_persist_mono = 0.0
+        except OSError as exc:
+            self.log.warning("Failed to persist active_session.json: %s", exc)
+
+    def _restore_active_session_if_fresh(self) -> None:
+        state_path = self._active_session_state_path()
+        if not state_path.is_file():
+            return
+        try:
+            raw = json.loads(state_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            self.log.warning("Ignoring unreadable active_session.json: %s", exc)
+            try:
+                state_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return
+        if not isinstance(raw, dict) or not bool(raw.get("recording")):
+            try:
+                state_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return
+        sid = str(raw.get("sessionId") or "").strip()
+        clean_id = safe_slug(sid, "") if sid else ""
+        if not clean_id:
+            try:
+                state_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return
+        paused = bool(raw.get("paused", False))
+        try:
+            updated_ms = int(raw.get("updatedAtMs") or 0)
+        except (TypeError, ValueError):
+            updated_ms = 0
+        now_ms = int(time.time() * 1000)
+        age_sec = (now_ms - updated_ms) / 1000.0 if updated_ms > 0 else float("inf")
+        max_age_sec = float(ORPHAN_PAUSED_TIMEOUT_SEC if paused else ORPHAN_RECORDING_TIMEOUT_SEC)
+        if age_sec < -300.0 or age_sec > max_age_sec:
+            self.log.info(
+                "Skipping stale active_session.json for '%s' (age=%.0fs, max=%.0fs)",
+                clean_id,
+                age_sec,
+                max_age_sec,
+            )
+            try:
+                state_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return
+        name = str(raw.get("name") or "").strip()
+        if not name:
+            meta_file = self.tapes_root / clean_id / "session.json"
+            if meta_file.is_file():
+                try:
+                    meta_obj = json.loads(meta_file.read_text(encoding="utf-8"))
+                    if isinstance(meta_obj, dict):
+                        name = str(meta_obj.get("name") or "").strip()
+                except Exception:
+                    pass
+        now_m = time.monotonic()
+        with self.lock:
+            self.active_session_id = clean_id
+            self.active_session_name = name
+            self.recording = True
+            self.paused = paused
+            self._session_last_activity_mono = now_m
+            self._last_session_persist_mono = now_m
+        self.log.info(
+            "Restored active workout recording session '%s' (%s) after restart (age=%.0fs, paused=%s)",
+            name or clean_id,
+            clean_id,
+            max(0.0, age_sec),
+            paused,
+        )
+
     def touch_active_session(self, now_mono: float | None = None) -> None:
         now_m = time.monotonic() if now_mono is None else float(now_mono)
         with self.lock:
             if self.recording:
                 self._session_last_activity_mono = now_m
+                if (now_m - self._last_session_persist_mono) >= 30.0:
+                    self._persist_active_session_locked()
 
     def check_orphaned_recording_watchdog(
         self,
@@ -7082,6 +7183,7 @@ class ArmoryCamService:
                         self._copy_segment_to_session(clean_id, cam, info)
             if self._started:
                 self._restart_capture_workers()
+            self._persist_active_session_locked()
 
     def pause_session(self, session_id: str | None = None) -> None:
         now_m = time.monotonic()
@@ -7091,17 +7193,30 @@ class ArmoryCamService:
             self.paused = True
             self._session_last_activity_mono = now_m
             self._camera_stop_grace_until_mono = max(self._camera_stop_grace_until_mono, now_m + 8.0)
+            self._persist_active_session_locked()
 
     def resume_session(self, session_id: str | None = None) -> None:
         now_m = time.monotonic()
         with self.lock:
-            if session_id and not self.active_session_id:
-                self.active_session_id = safe_slug(session_id)
+            if session_id:
+                clean_sid = safe_slug(session_id)
+                if (not self.active_session_id) or (not self.recording):
+                    self.active_session_id = clean_sid
+            if self.active_session_id and not self.active_session_name:
+                meta_file = self.tapes_root / self.active_session_id / "session.json"
+                if meta_file.is_file():
+                    try:
+                        meta_obj = json.loads(meta_file.read_text(encoding="utf-8"))
+                        if isinstance(meta_obj, dict):
+                            self.active_session_name = str(meta_obj.get("name") or "").strip()
+                    except Exception:
+                        pass
             self.recording = True
             self.paused = False
             self._session_last_activity_mono = now_m
             if self._started:
                 self._restart_capture_workers()
+            self._persist_active_session_locked()
 
     def stop_session(self, session_id: str | None = None, discard: bool = False) -> None:
         with self.lock:
@@ -7112,8 +7227,10 @@ class ArmoryCamService:
             self._camera_stop_grace_until_mono = max(self._camera_stop_grace_until_mono, time.monotonic() + 8.0)
             if target and target == self.active_session_id:
                 self.active_session_id = None
+            self.active_session_name = ""
             if discard and target:
                 shutil.rmtree(self.tapes_root / target, ignore_errors=True)
+            self._persist_active_session_locked()
 
     @staticmethod
     def _normalize_source_filter(raw: str | None) -> str:
@@ -11628,6 +11745,18 @@ class ArmoryCamService:
         if primary == "none":
             self.log.info("auto_clip_recent skipped sid=%s ex=%s reason=policy_none", session_id, ex_name)
             return {"ok": True, "skipped": True, "reason": "policy_none"}
+
+        clean_req_sid = safe_slug(session_id, "") if session_id else ""
+        if clean_req_sid:
+            with self.lock:
+                needs_resume = (not self.recording) or self.paused or (self.active_session_id != clean_req_sid)
+            if needs_resume:
+                with self.wallboard.cond:
+                    wb_active_now = bool(self.wallboard.workout_active)
+                has_session_dir = (self.tapes_root / clean_req_sid / "session.json").is_file()
+                if has_session_dir or wb_active_now:
+                    self.resume_session(session_id)
+                    self.log.warning("auto_clip_recent auto-resumed standby workout session sid=%s", session_id)
 
         clean_set_id = (set_id or "").strip()
         trash_key = (session_id, clean_set_id) if (session_id and clean_set_id) else None

@@ -354,6 +354,51 @@ def resolve_hdmi_keyevent(input_spec: str, fallback_keycode: str) -> str:
     return fallback_keycode
 
 
+def _tcp_port_reachable(host: str, port: int, timeout: float = 0.45) -> bool:
+    """Fast TCP probe to detect whether an ADB port is awake before burning seconds on `adb connect`."""
+    clean_host = str(host or "").strip()
+    if not clean_host or int(port or 0) <= 0:
+        return False
+    try:
+        with socket.create_connection((clean_host, int(port)), timeout=float(timeout)):
+            return True
+    except OSError:
+        return False
+
+
+def parse_stale_adb_youtube_tasks(recents_output: str) -> list[dict[str, int]]:
+    """Find persisted ADB-launched YouTube ACTION_VIEW tasks (`mCallingUid=2000`) in `dumpsys activity recents`."""
+    text = str(recents_output or "")
+    if not text or YOUTUBE_TV_PACKAGE not in text:
+        return []
+    blocks: list[str] = []
+    cur: list[str] = []
+    for line in text.splitlines():
+        if "TaskRecord{" in line:
+            if cur:
+                blocks.append("\n".join(cur))
+            cur = [line]
+        elif cur:
+            cur.append(line)
+    if cur:
+        blocks.append("\n".join(cur))
+
+    stale: list[dict[str, int]] = []
+    for blk in blocks:
+        if YOUTUBE_TV_PACKAGE not in blk:
+            continue
+        if "mCallingUid=2000" not in blk:
+            continue
+        if "act=android.intent.action.VIEW" not in blk:
+            continue
+        m_tid = re.search(r"TaskRecord\{[^\n]*?#(\d+)\b", blk)
+        m_sid = re.search(r"\b[Ss]tackId=(\d+)\b", blk)
+        task_id = int(m_tid.group(1)) if m_tid else 0
+        stack_id = int(m_sid.group(1)) if m_sid else 0
+        stale.append({"taskId": task_id, "stackId": stack_id})
+    return stale
+
+
 def _default_http_get(url: str, timeout: float = 1.5) -> tuple[int, bytes]:
     req = urllib.request.Request(url, method="GET")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -1894,6 +1939,50 @@ class GymDisplayController:
 
         return {"ok": False, "target": "tv", "action": action, "error": f"Unsupported action: {action}"}
 
+    def _connect_adb_status(self, ser: str, *, reset_offline: bool = False) -> tuple[str, str]:
+        if self.adb is None:
+            return "offline", "ADB controller unavailable"
+        if reset_offline:
+            try:
+                return self.adb._connect_and_status(ser, reset_offline=True)
+            except TypeError:
+                pass
+        return self.adb._connect_and_status(ser)
+
+    def _clear_stale_adb_youtube_task(self, ser: str, *, only_if_not_playing: bool = True) -> dict[str, Any]:
+        """Evict persisted ADB `ACTION_VIEW` YouTube tasks without touching user logins or active playback."""
+        if not ser or self.adb is None:
+            return {"ok": False, "skipped": True, "error": "Fire TV Cube ADB missing"}
+        if only_if_not_playing and self._cube_is_media_playing(ser):
+            return {"ok": True, "skipped": True, "reason": "media_playing"}
+        rc, out, err = self.adb._run(["-s", ser, "shell", "dumpsys", "activity", "recents"], timeout=4.5)
+        if rc != 0:
+            return {"ok": False, "error": (err or out).strip() or f"dumpsys activity recents rc={rc}"}
+        stale = parse_stale_adb_youtube_tasks(out)
+        if not stale:
+            return {"ok": True, "cleared": False, "tasks": []}
+        rc_fs, out_fs, err_fs = self.adb._run(
+            ["-s", ser, "shell", "am", "force-stop", YOUTUBE_TV_PACKAGE],
+            timeout=4.0,
+        )
+        stack_ids = sorted({int(t["stackId"]) for t in stale if int(t.get("stackId") or 0) > 0})
+        removed_stacks: list[int] = []
+        for sid in stack_ids:
+            rc_rm, _out_rm, _err_rm = self.adb._run(
+                ["-s", ser, "shell", "am", "stack", "remove", str(sid)],
+                timeout=4.0,
+            )
+            if rc_rm == 0:
+                removed_stacks.append(sid)
+        return {
+            "ok": rc_fs == 0,
+            "cleared": True,
+            "tasks": stale,
+            "stackIds": stack_ids,
+            "removedStackIds": removed_stacks,
+            **({"error": (err_fs or out_fs).strip() or f"force-stop rc={rc_fs}"} if rc_fs != 0 else {}),
+        }
+
     def ensure_primary_hdmi_ready(self, action: str = "hdmi2") -> dict[str, Any]:
         """Ensure Hisense primary TV is ON and on the requested HDMI port without Denon monitor flips."""
         cfg = self.get_config().primary
@@ -1909,11 +1998,24 @@ class GymDisplayController:
             return {"ok": False, "target": "tv", "action": action, "error": "HDMI input ID not configured"}
         keycode = resolve_hdmi_keyevent(input_id, "243" if is_hdmi1 else "244")
 
-        st, detail = self.adb._connect_and_status(ser)
+        real_net = bool(
+            self._allow_network
+            and getattr(self.adb, "_runner", None) == getattr(self.adb, "_default_runner", None)
+        )
+        wol_sent_early = False
+        if real_net and cfg.mac and self._wol_sender is not None and not _tcp_port_reachable(cfg.host, cfg.adb_port, 0.45):
+            self._wol_sender(cfg.mac)
+            wol_sent_early = True
+            for _ in range(3):
+                self._sleep(1.2)
+                if _tcp_port_reachable(cfg.host, cfg.adb_port, 0.45):
+                    break
+
+        st, detail = self._connect_adb_status(ser, reset_offline=wol_sent_early)
         if st != "device" and cfg.mac and self._wol_sender is not None:
             self._wol_sender(cfg.mac)
             self._sleep(0.8)
-            st, detail = self.adb._connect_and_status(ser)
+            st, detail = self._connect_adb_status(ser, reset_offline=True)
         if st != "device":
             return {"ok": False, "target": "tv", "action": action, "state": st, "error": f"ADB {st}: {detail}"}
 
@@ -1952,6 +2054,7 @@ class GymDisplayController:
                     "message": f"Main TV already ON on {target_hw}",
                 }
 
+            self._ensure_no_deep_sleep(ser)
             switched = False
             if display_power != "ON":
                 self.adb._run(["-s", ser, "shell", "input", "keyevent", "224"], timeout=4.0)
@@ -1965,7 +2068,8 @@ class GymDisplayController:
                     self._primary_last_cmd_ms = int(time.time() * 1000)
                     self._primary_idle_since_ms = None
                     self._primary_idle_polls = 0
-            return {
+            err_msg = (err or out).strip() or (f"adb keyevent {keycode} rc={rc}" if rc != 0 else "")
+            res_tv: dict[str, Any] = {
                 "ok": rc == 0,
                 "target": "tv",
                 "action": action,
@@ -1978,9 +2082,12 @@ class GymDisplayController:
                 "message": (
                     f"Pre-staged Main TV ({'HDMI 1' if is_hdmi1 else 'HDMI 2'})"
                     if rc == 0
-                    else (err or out).strip()
+                    else err_msg
                 ),
             }
+            if rc != 0:
+                res_tv["error"] = err_msg
+            return res_tv
         finally:
             if hasattr(self.adb, "disconnect_serial"):
                 try:
@@ -2218,6 +2325,7 @@ class GymDisplayController:
             return {"ok": False, "target": "cube", "action": "on", "state": st, "error": f"Cube ADB {st}: {detail}"}
 
         self._ensure_no_deep_sleep(ser)
+        yt_cleanup = self._clear_stale_adb_youtube_task(ser, only_if_not_playing=True)
         rc_p, pwr_out, _ = self.adb._run(["-s", ser, "shell", "dumpsys", "power"], timeout=4.0)
         wake_m = re.search(r"mWakefulness=(\w+)", pwr_out or "") if rc_p == 0 else None
         disp_m = re.search(r"Display Power:\s*state=(\w+)", pwr_out or "") if rc_p == 0 else None
@@ -2234,6 +2342,7 @@ class GymDisplayController:
                 "serial": ser,
                 "wakefulness": wakefulness,
                 "displayPower": display_power,
+                "youtubeCleanup": yt_cleanup,
                 "message": "Fire TV Cube already ON",
             }
 
@@ -2247,6 +2356,7 @@ class GymDisplayController:
             "serial": ser,
             "wakefulness": wakefulness,
             "displayPower": display_power,
+            "youtubeCleanup": yt_cleanup,
             "message": "Fire TV Cube woken (discrete KEYCODE_WAKEUP)" if rc == 0 else (err or out).strip(),
         }
 
@@ -2274,12 +2384,14 @@ class GymDisplayController:
             self._ensure_no_deep_sleep(ser)
             self.adb._run(["-s", ser, "shell", "input", "keyevent", "127"], timeout=4.0)
             self._sleep(0.15)
+            yt_cleanup = self._clear_stale_adb_youtube_task(ser, only_if_not_playing=False)
             rc, out, err = self.adb._run(["-s", ser, "shell", "input", "keyevent", "223"], timeout=4.0)
             return {
                 "ok": rc == 0,
                 "target": "cube",
                 "action": "off",
                 "serial": ser,
+                "youtubeCleanup": yt_cleanup,
                 "message": "Fire TV Cube put to sleep (discrete KEYCODE_SLEEP)" if rc == 0 else (err or out).strip(),
             }
 
@@ -2328,6 +2440,8 @@ class GymDisplayController:
             self._ensure_no_deep_sleep(ser)
             self.adb._run(["-s", ser, "shell", "input", "keyevent", "224"], timeout=4.0)
             self._sleep(0.15)
+            if app_key == "youtube":
+                self._clear_stale_adb_youtube_task(ser, only_if_not_playing=True)
             shell_cmd = f"monkey -p {shlex.quote(pkg)} -c android.intent.category.LAUNCHER 1"
             rc, out, err = self.adb._run(["-s", ser, "shell", shell_cmd], timeout=6.0)
             if rc == 0:
@@ -2858,12 +2972,13 @@ class GymDisplayController:
             pool = concurrent.futures.ThreadPoolExecutor(max_workers=len(open_tasks))
             try:
                 futs = {key: pool.submit(fn) for key, fn in open_tasks.items()}
+                deadline = time.monotonic() + 18.0
                 for key, fut in futs.items():
                     try:
-                        results.update(fut.result(timeout=10.0))
+                        results.update(fut.result(timeout=max(0.1, deadline - time.monotonic())))
                     except Exception as exc:
                         err_key = "avr" if key == "avr_chain" else key
-                        results[err_key] = {"ok": False, "target": err_key, "error": str(exc)}
+                        results[err_key] = {"ok": False, "target": err_key, "error": str(exc) or type(exc).__name__}
             finally:
                 pool.shutdown(wait=False, cancel_futures=True)
             failed_targets: list[str] = []
@@ -2909,11 +3024,12 @@ class GymDisplayController:
             pool = concurrent.futures.ThreadPoolExecutor(max_workers=len(close_tasks))
             try:
                 futs = {key: pool.submit(fn) for key, fn in close_tasks.items()}
+                deadline = time.monotonic() + 12.0
                 for key, fut in futs.items():
                     try:
-                        results[key] = fut.result(timeout=10.0)
+                        results[key] = fut.result(timeout=max(0.1, deadline - time.monotonic()))
                     except Exception as exc:
-                        results[key] = {"ok": False, "target": key, "error": str(exc)}
+                        results[key] = {"ok": False, "target": key, "error": str(exc) or type(exc).__name__}
             finally:
                 pool.shutdown(wait=False, cancel_futures=True)
             results["media_pause"] = results["cube"]
