@@ -218,6 +218,14 @@ def _pick_primary_person(
             for i in range(n)
         )
     )
+    has_prev_match = False
+    if prev_cx is not None and prev_bh is not None:
+        has_prev_match = any(
+            abs((((float(xyxy[j][0]) + float(xyxy[j][2])) * 0.5) / max(1, frame_w)) - prev_cx) <= 0.16
+            and abs(((float(xyxy[j][3]) - float(xyxy[j][1])) / max(1, frame_h)) - prev_bh) <= 0.18
+            and float(confs[j]) >= 0.20
+            for j in range(n)
+        )
     best_i = -1
     best_score = -1e9
     for i in range(n):
@@ -241,6 +249,8 @@ def _pick_primary_person(
                 score += 0.28 * (1.0 - dist / 0.18)
             elif dist >= 0.28 and prev_bh is not None and bh < prev_bh * 0.68:
                 score -= 0.40
+            if has_prev_match and prev_bh is not None and bh > prev_bh * 1.22 and bh >= 0.84 and dist >= 0.08:
+                score -= 0.65
         if cal_profile and cal_profile.get("active") and cal_profile.get("stationCx") is not None:
             cal_cx = float(cal_profile["stationCx"])
             cal_tol = max(0.10, float(cal_profile.get("stationCxTol") or 0.14))
@@ -943,6 +953,16 @@ def _detect_rep_cycles(
         if len(trimmed) < 3:
             continue
 
+        if len(trimmed) >= 7:
+            dts_t = [float(times[trimmed[k][0]] - times[trimmed[k - 1][0]]) for k in range(1, len(trimmed))]
+            if dts_t:
+                tail_med_dt = float(np.median(dts_t[min(2, len(dts_t) - 1) :]))
+                gap_thr = max(3.6, 2.8 * max(0.4, tail_med_dt))
+                for k in range(1, min(4, len(trimmed) - 5)):
+                    if dts_t[k - 1] > gap_thr and (len(trimmed) - k) >= 6:
+                        trimmed = trimmed[k:]
+                        break
+
         if targets:
             trimmed = _prune_edge_extrema_to_target(trimmed, times, targets)
 
@@ -1144,6 +1164,40 @@ def _compute_equipment_rest_curve(
     }
 
 
+def _span_has_real_motion(
+    frames_gray: Sequence[np.ndarray] | None,
+    frames: Sequence[PoseFrame],
+    s: int,
+    e: int,
+) -> bool:
+    """Reject empty-room / static-background YOLO ghosts whose cropped pixels do not actually move."""
+    if frames_gray is None or len(frames_gray) != len(frames) or not frames_gray:
+        return True
+    gh, gw = frames_gray[0].shape[:2]
+    if gh < 8 or gw < 8:
+        return True
+    lo = max(1, int(s))
+    hi = min(len(frames) - 1, int(e))
+    diffs: list[float] = []
+    for k in range(lo, hi + 1):
+        pf = frames[k]
+        prev = frames[k - 1]
+        if not (pf.present and prev.present):
+            continue
+        x0 = max(0, min(gw - 2, int(round((pf.cx - 0.65 * pf.bw) * gw))))
+        x1 = max(x0 + 2, min(gw, int(round((pf.cx + 0.65 * pf.bw) * gw))))
+        y0 = max(0, min(gh - 2, int(round((pf.cy - 0.65 * pf.bh) * gh))))
+        y1 = max(y0 + 2, min(gh, int(round((pf.cy + 0.65 * pf.bh) * gh))))
+        g0 = np.asarray(frames_gray[k - 1][y0:y1, x0:x1], dtype=np.float32)
+        g1 = np.asarray(frames_gray[k][y0:y1, x0:x1], dtype=np.float32)
+        if g0.size == 0:
+            continue
+        diffs.append(float(np.mean(np.abs(g1 - g0))))
+    if len(diffs) < 4:
+        return True
+    return bool(float(np.percentile(diffs, 90)) >= 2.2 or float(np.median(diffs)) >= 1.3)
+
+
 def detect_lift_blocks_from_pose(
     frames: Sequence[PoseFrame],
     *,
@@ -1156,6 +1210,7 @@ def detect_lift_blocks_from_pose(
     expected_reps: float | None = None,
     is_unilateral: bool = False,
     cal_profile: dict[str, Any] | None = None,
+    logged_hold_sec: float | None = None,
 ) -> list[dict[str, Any]]:
     """Detect clean `[unrack -> reps -> rack] +/- 1.0s` block(s) from pose + optional grayscale frames."""
     if not frames:
@@ -1196,7 +1251,7 @@ def detect_lift_blocks_from_pose(
         med_sh_hip = float(np.median([abs(frames[k].sh_y - frames[k].hip_y) for k in pres_k]))
         med_bh = float(np.median([frames[k].bh for k in pres_k]))
         med_bw = float(np.median([frames[k].bw for k in pres_k]))
-        if lying_frac < 0.60 or med_sh_hip > 0.08 or med_bh > 0.39 or med_bw < 0.28:
+        if lying_frac < 0.60 or med_sh_hip > 0.08 or med_bh < 0.21 or med_bh > 0.39 or med_bw < 0.28:
             continue
         cyc = _detect_rep_cycles(
             frames,
@@ -1207,7 +1262,9 @@ def detect_lift_blocks_from_pose(
             is_unilateral=is_unilateral,
             cal_profile=cal_profile,
         )
-        if cyc is not None and cyc["repCount"] >= 2.0:
+        if cyc is not None and cyc["repCount"] >= 2.0 and _span_has_real_motion(
+            frames_gray, frames, int(cyc["firstRepIdx"]), int(cyc["lastRepIdx"])
+        ):
             valid_bench.append((s, e, cyc))
 
     # Strict isometric hold gate: active chest/elbow brace, steady center, never edge bystander
@@ -1255,9 +1312,17 @@ def detect_lift_blocks_from_pose(
         gap_pts = [frames[k].cx for k in range(pe, s + 1) if frames[k].present]
         gap_cx_span = (max(gap_pts) - min(gap_pts)) if len(gap_pts) >= 2 else 0.0
         max_gap_loc = max((sigs[k]["locomotion"] for k in range(pe, s + 1)), default=0.0)
+        prev_dur = frames[pe].t - frames[ps].t
         same_station = abs(cx_a - cx_b) < 0.11 and gap_cx_span < 0.14
-        tight_pause = gap <= 12.0 and abs(cx_a - cx_b) <= 0.085 and gap_cx_span <= 0.11 and max_gap_loc <= 0.065
-        if (gap <= (5.5 if multi_block else 4.8) and same_station) or tight_pause:
+        tight_pause = (
+            prev_dur >= 5.5
+            and gap <= 12.0
+            and abs(cx_a - cx_b) <= 0.085
+            and gap_cx_span <= 0.11
+            and max_gap_loc <= 0.065
+        )
+        max_norm_gap = 1.2 if prev_dur < 4.0 else (5.5 if multi_block else 4.8)
+        if (gap <= max_norm_gap and same_station) or tight_pause:
             merged_dyn[-1] = (ps, max(pe, e))
         else:
             merged_dyn.append((s, e))
@@ -1275,6 +1340,11 @@ def detect_lift_blocks_from_pose(
             cal_profile=cal_profile,
         )
         if cyc is not None:
+            r0, r1 = int(cyc["firstRepIdx"]), int(cyc["lastRepIdx"])
+            dyn_pres = [frames[k].bh for k in range(r0, r1 + 1) if frames[k].present]
+            dyn_bh = float(np.median(dyn_pres)) if dyn_pres else 0.5
+            if dyn_bh < 0.26 and not _span_has_real_motion(frames_gray, frames, r0, r1):
+                continue
             validated_dyn.append((s, e, cyc))
 
     def _overlap_frac(a: tuple[int, int], b: tuple[int, int]) -> float:
@@ -1296,18 +1366,52 @@ def detect_lift_blocks_from_pose(
         for s, e in iso_spans:
             if not any(_overlap_frac((s, e), (cs, ce)) > 0.35 for cs, ce, _, _ in candidates):
                 candidates.append((s, e, "isometric", None))
-    elif valid_bench:
-        s, e, cyc = max(valid_bench, key=lambda item: (item[2]["rank"], frames[item[1]].t - frames[item[0]].t))
-        candidates.append((s, e, "bench", cyc))
     else:
-        best_dyn_dur = max((frames[cyc["lastRepIdx"]].t - frames[cyc["firstRepIdx"]].t for _, _, cyc in validated_dyn), default=0.0)
+        best_bench = (
+            max(valid_bench, key=lambda item: (item[2]["rank"], frames[item[1]].t - frames[item[0]].t))
+            if valid_bench
+            else None
+        )
+        best_dyn = (
+            max(validated_dyn, key=lambda item: (item[2]["rank"], frames[item[1]].t - frames[item[0]].t))
+            if validated_dyn
+            else None
+        )
+        best_dyn_dur = (
+            (frames[best_dyn[2]["lastRepIdx"]].t - frames[best_dyn[2]["firstRepIdx"]].t)
+            if best_dyn is not None
+            else 0.0
+        )
         best_iso_dur = max((frames[e].t - frames[s].t for s, e in iso_spans), default=0.0)
-        if iso_spans and (not validated_dyn or best_iso_dur >= max(16.0, best_dyn_dur * 1.4)):
+        choose_bench = False
+        if best_bench is not None:
+            if best_dyn is None:
+                choose_bench = True
+            else:
+                bench_eff = float(best_bench[2]["rank"])
+                dyn_eff = float(best_dyn[2]["rank"])
+                cal_active = bool(cal_profile and cal_profile.get("active"))
+                if cal_active:
+                    if cal_profile.get("medBh") is not None and float(cal_profile["medBh"]) >= 0.40:
+                        bench_eff *= 0.45
+                    if cal_profile.get("stationCx") is not None:
+                        bs_k = [k for k in range(best_bench[0], best_bench[1] + 1) if frames[k].present]
+                        bench_cx = float(np.median([frames[k].cx for k in bs_k])) if bs_k else 0.5
+                        cal_tol = max(0.10, float(cal_profile.get("stationCxTol") or 0.14))
+                        if abs(bench_cx - float(cal_profile["stationCx"])) > cal_tol + 0.08:
+                            bench_eff *= 0.45
+                else:
+                    bench_eff *= 1.15
+                choose_bench = bench_eff >= dyn_eff
+
+        if choose_bench and best_bench is not None:
+            s, e, cyc = best_bench
+            candidates.append((s, e, "bench", cyc))
+        elif iso_spans and (not validated_dyn or best_iso_dur >= max(16.0, best_dyn_dur * 1.4)):
             s, e = max(iso_spans, key=lambda sp: frames[sp[1]].t - frames[sp[0]].t)
             candidates.append((s, e, "isometric", None))
-        elif validated_dyn:
-            # Prefer highest rep-cycle rank on single clip
-            s, e, cyc = max(validated_dyn, key=lambda item: (item[2]["rank"], frames[item[1]].t - frames[item[0]].t))
+        elif best_dyn is not None:
+            s, e, cyc = best_dyn
             candidates.append((s, e, "dynamic", cyc))
 
     if not candidates:
@@ -1351,6 +1455,9 @@ def detect_lift_blocks_from_pose(
         med_tang = float(np.median([p.torso_ang for p in core_frames]))
         is_bent_iso_hinge = (posture == "dynamic") and (med_tang >= 38.0) and (hip_span <= 0.055)
         bar_high = (posture == "dynamic") and (not is_seated) and (not is_bent_iso_hinge) and (w2s_med <= 0.30)
+        is_arm_station_lift = (posture == "dynamic") and (not bar_high) and (
+            is_seated or (dom_ch in ("wrist_y", "elbow_ang") and hip_span <= 0.055)
+        )
 
         def _is_posture_exit(k_idx: int) -> bool:
             fk = frames[k_idx]
@@ -1439,7 +1546,7 @@ def detect_lift_blocks_from_pose(
         else:
             # Seated cable/machine, Deadlift, Smith RDL, DB Curl: tight <= 2.5s unrack/setup lookback
             k = cs - 1
-            max_back = 2.5 if not is_seated else 2.0
+            max_back = 0.6 if is_arm_station_lift else (2.5 if not is_seated else 2.0)
             while k >= 0 and (frames[cs].t - frames[k].t) <= max_back:
                 if _is_posture_exit(k):
                     break
@@ -1453,6 +1560,8 @@ def detect_lift_blocks_from_pose(
         # 5. Snap OUT boundary (walk forward from last_rep_idx to rack/release, HARD STOP before walk-away/stand-up)
         out_idx = ce
         posture_exit_t: float | None = None
+        hold_floor_t: float | None = None
+        confirmed_early_exit = False
         if posture == "bench":
             k = ce + 1
             while k < n and (frames[k].t - frames[ce].t) <= 3.0:
@@ -1467,13 +1576,47 @@ def detect_lift_blocks_from_pose(
                     break
                 k += 1
         elif posture == "isometric":
-            k = ce + 1
-            while k < n and (frames[k].t - frames[ce].t) <= 2.5:
-                if _is_posture_exit(k):
-                    posture_exit_t = frames[k].t
-                    break
-                out_idx = k
-                k += 1
+            if logged_hold_sec is not None and float(logged_hold_sec) >= 10.0:
+                hold_floor_t = min(t_max, frames[cs].t + float(logged_hold_sec))
+                scan_limit_t = hold_floor_t + 2.5
+                exit_run_start_t: float | None = None
+                k = ce + 1
+                while k < n and frames[k].t <= scan_limit_t:
+                    fk = frames[k]
+                    is_occluder = (not fk.present) or (fk.bh >= max(0.84, station_bh_p90 + 0.16))
+                    is_same_scale_exit = bool(
+                        fk.present
+                        and abs(fk.bh - station_bh_med) <= 0.14
+                        and (abs(fk.cx - station_cx) > 0.14 or sigs[k]["locomotion"] > 0.09)
+                        and (fk.wrist_to_sh_y > 0.76 or fk.elbow_ang > 148.0)
+                    )
+                    if fk.t < hold_floor_t:
+                        if is_same_scale_exit:
+                            if exit_run_start_t is None:
+                                exit_run_start_t = fk.t
+                            if (fk.t - exit_run_start_t) >= 2.0:
+                                posture_exit_t = exit_run_start_t
+                                confirmed_early_exit = True
+                                break
+                        else:
+                            exit_run_start_t = None
+                            if not is_occluder:
+                                out_idx = k
+                        k += 1
+                        continue
+                    if _is_posture_exit(k):
+                        posture_exit_t = fk.t
+                        break
+                    out_idx = k
+                    k += 1
+            else:
+                k = ce + 1
+                while k < n and (frames[k].t - frames[ce].t) <= 2.5:
+                    if _is_posture_exit(k):
+                        posture_exit_t = frames[k].t
+                        break
+                    out_idx = k
+                    k += 1
         elif is_seated:
             # Seated lifts end cleanly right as last rep returns (before rising off seat or dropping handles)
             k = ce + 1
@@ -1511,8 +1654,13 @@ def detect_lift_blocks_from_pose(
 
         t_unrack = frames[in_idx].t
         t_rack = frames[out_idx].t
-        start_s = max(t_min, round(t_unrack - pre_pad_sec, 2))
+        eff_pre_pad = min(pre_pad_sec, 0.45) if is_arm_station_lift else pre_pad_sec
+        start_s = max(t_min, round(t_unrack - eff_pre_pad, 2))
         end_s = min(t_max, round(t_rack + post_pad_sec, 2))
+        if hold_floor_t is not None and not confirmed_early_exit and frames[out_idx].t < hold_floor_t:
+            end_s = min(t_max, max(end_s, round(hold_floor_t + post_pad_sec, 2)))
+            if posture_exit_t is not None and posture_exit_t <= hold_floor_t + post_pad_sec:
+                posture_exit_t = None
         if posture_exit_t is not None:
             # Never show lifter already stood up / turned away / across the gym at OUT
             end_s = min(end_s, round(max(t_rack + 0.1, posture_exit_t - 0.15), 2))
@@ -1550,6 +1698,7 @@ def detect_lift_bounds_in_video(
     expected_reps: float | None = None,
     is_unilateral: bool = False,
     cal_profile: dict[str, Any] | None = None,
+    logged_hold_sec: float | None = None,
 ) -> dict[str, Any] | None:
     """Detect `[unrack -> reps -> rack] +/- 1.0s` trim bounds inside an MP4 clip."""
     p = Path(video_path)
@@ -1593,6 +1742,7 @@ def detect_lift_bounds_in_video(
         expected_reps=expected_reps,
         is_unilateral=is_unilateral,
         cal_profile=cal_profile,
+        logged_hold_sec=logged_hold_sec,
     )
     if not blocks:
         return None

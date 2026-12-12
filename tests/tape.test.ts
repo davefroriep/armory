@@ -1463,4 +1463,60 @@ describe('tape linking & scrubbing helpers', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('saves all assigned camera angles when saveWindowClipResult receives an array', async () => {
+    updateSettings({ gymCamEnabled: true, gymCamUrl: 'http://192.168.1.152:8766' });
+    gymCam.online = true;
+    const postedBodies: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        if (init?.body) postedBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            lanUrl: '/clips/2026-12-11/row_smith.mp4',
+            fileName: 'row_smith.mp4',
+            camera: 'Smith Cam',
+            durationSec: 23,
+            clips: [
+              { lanUrl: '/clips/2026-12-11/row_smith.mp4', fileName: 'row_smith.mp4', camera: 'Smith Cam', durationSec: 23, hasAudio: true },
+              { lanUrl: '/clips/2026-12-11/row_wide.mp4', fileName: 'row_wide.mp4', camera: 'Smith Wide', durationSec: 23, hasAudio: true },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }),
+    );
+    const prevSetVids: string[] = [];
+    try {
+      const setObj = { id: 's3_multi', w: 160, r: 10, done: true, kind: 'n' as const, vids: prevSetVids };
+      const seObj = { uid: 'se_row_m', exId: 'smith-machine-row', sets: [setObj] };
+      const sessObj = {
+        id: 'sess_clip_multi',
+        name: 'Upper 1',
+        routineId: null,
+        eventId: null,
+        startMs: 1000,
+        endMs: null,
+        status: 'active' as const,
+        exs: [seObj],
+        rpe: null,
+        bwKg: null,
+      };
+      const res = await gymCam.saveWindowClipResult(
+        { session: sessObj, se: seObj, set: setObj },
+        ['Smith Cam', 'Smith Wide'],
+        10_000,
+        33_000,
+      );
+      expect(postedBodies[0].cameras).toEqual(['Smith Cam', 'Smith Wide']);
+      expect(res.metas?.length).toBe(2);
+      expect(res.meta?.camera).toBe('Smith Cam');
+      expect(setObj.vids.length).toBe(2);
+    } finally {
+      gymCam.online = false;
+      vi.unstubAllGlobals();
+    }
+  });
 });

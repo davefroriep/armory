@@ -478,9 +478,11 @@ def audit_single_clip(
 
     is_hold = ex_id in _TIME_HOLD_IDS
     unilat = _is_unilateral_ex(ex_id, ex_name) if is_unilateral is None else bool(is_unilateral)
-    exp_reps = float(logged_reps) if (use_logged_reps_prior and logged_reps is not None and float(logged_reps) >= 2.0) else None
+    exp_reps = float(logged_reps) if (not is_hold and use_logged_reps_prior and logged_reps is not None and float(logged_reps) >= 2.0) else None
+    hold_sec_prior = float(logged_reps) if (is_hold and use_logged_reps_prior and logged_reps is not None and float(logged_reps) >= 10.0) else None
     station = _station_for_clip(ex_id, camera)
     ex_hay = f"{ex_id} {ex_name}".lower()
+    is_bench = "bench" in ex_hay
     is_situp = (
         station == "leg_machine"
         or "leg machine" in (camera or "").lower()
@@ -496,6 +498,7 @@ def audit_single_clip(
                 use_nvdec=True,
                 expected_reps=exp_reps,
                 is_unilateral=unilat,
+                is_bench=is_bench,
             )
         except Exception:
             bar_res = None
@@ -520,6 +523,7 @@ def audit_single_clip(
                 expected_reps=exp_reps,
                 is_unilateral=unilat,
                 cal_profile=cal_profile,
+                logged_hold_sec=hold_sec_prior,
             )
         except Exception:
             pose_blk = None

@@ -290,6 +290,7 @@ export type GymCamTimelineResult =
 
 export interface GymCamClipSaveResult {
   meta: VideoMeta | null;
+  metas?: VideoMeta[];
   error?: string;
 }
 
@@ -1490,12 +1491,13 @@ class GymCamController {
 
   async saveWindowClipResult(
     target: GymCamTarget,
-    camera: string,
+    camera: string | string[],
     startMs: number,
     endMs: number,
     opts?: { includeAudio?: boolean },
   ): Promise<GymCamClipSaveResult> {
     if (!this.online) return { meta: null, error: 'OptiPlex offline — check home Wi-Fi or Tailscale' };
+    const cams = (Array.isArray(camera) ? camera : [camera]).map((c) => c.trim()).filter(Boolean);
     const res = await this.postJsonResult<ClipApiResponse>('/api/clip', {
       sessionId: target.session.camSessionId ?? target.session.id,
       exId: target.se.exId,
@@ -1503,18 +1505,27 @@ class GymCamController {
       setId: target.set.id,
       startMs: Math.round(startMs),
       endMs: Math.round(endMs),
-      camera,
+      ...(cams.length > 1 ? { cameras: cams } : cams[0] ? { camera: cams[0] } : {}),
       includeAudio: opts?.includeAudio ?? true,
     }, 120_000);
     if (!res.ok) return { meta: null, error: res.error };
-    if (!res.data?.lanUrl) return { meta: null, error: res.data?.error || 'Could not cut clip from Gym Cam' };
-    const meta = await this.persistClipFromServer(target, res.data);
-    return { meta, ...(meta ? {} : { error: 'Could not save clip locally' }) };
+    const rawClips = res.data?.clips?.length ? res.data.clips : (res.data?.lanUrl ? [res.data] : []);
+    if (!rawClips.length) return { meta: null, error: res.data?.error || 'Could not cut clip from Gym Cam' };
+    const metas: VideoMeta[] = [];
+    for (const item of rawClips) {
+      const m = await this.persistClipFromServer(target, item);
+      if (m) metas.push(m);
+    }
+    return {
+      meta: metas[0] ?? null,
+      metas,
+      ...(metas.length ? {} : { error: 'Could not save clip locally' }),
+    };
   }
 
   async saveWindowClip(
     target: GymCamTarget,
-    camera: string,
+    camera: string | string[],
     startMs: number,
     endMs: number,
     opts?: { includeAudio?: boolean },

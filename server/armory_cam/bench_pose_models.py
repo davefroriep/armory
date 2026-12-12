@@ -137,8 +137,14 @@ def _resolve_gt_entries(root: Path) -> list[dict[str, Any]]:
             "loggedReps": item.get("loggedReps"),
             "groundTruthReps": item.get("groundTruthReps"),
             "verdicts": list(item.get("verdicts") or []),
+            "notes": str(item.get("notes") or ""),
         })
     return entries
+
+
+def _is_usable_gt(notes: str) -> bool:
+    low = (notes or "").strip().lower()
+    return not any(tok in low for tok in ("non lift", "shouldnt use", "shouldn't use"))
 
 
 def _iou_1d(a0: float, a1: float, b0: float, b1: float) -> float:
@@ -293,6 +299,7 @@ def evaluate_model(
                 "status": status,
                 "detector": res.get("detector"),
                 "detected": detected,
+                "usable": _is_usable_gt(str(ent.get("notes") or "")),
                 "elapsedSec": round(dt_s, 3),
                 "gtReps": gt_reps,
                 "predReps": pred_reps,
@@ -317,6 +324,9 @@ def evaluate_model(
 
     n_total = len(rows)
     n_det = sum(1 for r in rows if r["detected"])
+    usable_rows = [r for r in rows if r.get("usable", True)]
+    n_usable_total = len(usable_rows)
+    n_usable_det = sum(1 for r in usable_rows if r["detected"])
     rep_errs = [r["repErr"] for r in rows if r["repErr"] is not None]
     start_errs = [r["startErrSec"] for r in rows if r["startErrSec"] is not None]
     end_errs = [r["endErrSec"] for r in rows if r["endErrSec"] is not None]
@@ -349,6 +359,9 @@ def evaluate_model(
         "clipsTotal": n_total,
         "clipsDetected": n_det,
         "detectionRatePct": round(100.0 * n_det / max(1, n_total), 1),
+        "usableClipsTotal": n_usable_total,
+        "usableClipsDetected": n_usable_det,
+        "usableDetectionRatePct": round(100.0 * n_usable_det / max(1, n_usable_total), 1),
         "repEvaluated": len(rep_errs),
         "repMAE": round(float(np.mean(rep_errs)), 3) if rep_errs else None,
         "repExactPct": round(100.0 * sum(1 for e in rep_errs if e <= 0.25) / max(1, len(rep_errs)), 1) if rep_errs else None,
@@ -368,13 +381,14 @@ def evaluate_model(
 def _print_summary(summaries: list[dict[str, Any]]) -> None:
     hdr = (
         f"{'Model':<18} {'1E':>2} {'LR':>2} {'LOO':>3} | "
-        f"{'Det':>7} | {'RepMAE':>6} {'Exact':>6} {'<=1':>6} | "
+        f"{'Det':>7} {'Usable':>7} | {'RepMAE':>6} {'Exact':>6} {'<=1':>6} | "
         f"{'StartMAE':>8} {'EndMAE':>7} {'IoU':>6} | {'s/clip':>6} {'VRAM':>6}"
     )
     print(hdr)
     print("-" * len(hdr))
     for s in summaries:
         det_str = f"{s['clipsDetected']}/{s['clipsTotal']}"
+        u_str = f"{s.get('usableClipsDetected', s['clipsDetected'])}/{s.get('usableClipsTotal', s['clipsTotal'])}"
         rmae = f"{s['repMAE']:.3f}" if s["repMAE"] is not None else "n/a"
         ex_p = f"{s['repExactPct']:.1f}%" if s["repExactPct"] is not None else "n/a"
         w1_p = f"{s['repWithin1Pct']:.1f}%" if s["repWithin1Pct"] is not None else "n/a"
@@ -384,7 +398,7 @@ def _print_summary(summaries: list[dict[str, Any]]) -> None:
         print(
             f"{s['model']:<18} {'Y' if s['useOneEuro'] else 'N':>2} "
             f"{'Y' if s['useLoggedReps'] else 'N':>2} {'Y' if s['calibrateLOO'] else 'N':>3} | "
-            f"{det_str:>7} | {rmae:>6} {ex_p:>6} {w1_p:>6} | "
+            f"{det_str:>7} {u_str:>7} | {rmae:>6} {ex_p:>6} {w1_p:>6} | "
             f"{smae:>8} {emae:>7} {iou_s:>6} | {s['avgSecPerClip']:>6.2f} {s['peakVramMB']:>5.0f}M"
         )
     if summaries:

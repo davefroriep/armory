@@ -189,6 +189,9 @@ export function defaultTrackPolicyFor(ex: Pick<Exercise, 'id' | 'equip' | 'type'
   if (ex.id === 'triceps-isometric-hold' || ex.id === 'dead-hang' || ex.type === 'time') {
     return { primary: 'timer_window', fallback: 'none' };
   }
+  if (ex.id === 'chest-fly-machine' || ex.id === 'c-mwvo01568g9') {
+    return { primary: 'pose_v2', fallback: 'marker_machine', audit: true };
+  }
   if (POSE_PRIMARY_IDS.has(ex.id)) {
     return { primary: 'pose_v2', fallback: 'none', audit: true };
   }

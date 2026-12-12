@@ -535,7 +535,7 @@ body.dock-open .restbar { bottom: calc(63px + var(--sab)); }
 .vtl-nudge { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; }
 .vtl-nudge .btn { padding: 0; height: 34px; font-size: .72rem; font-weight: 800; font-variant-numeric: tabular-nums; }
 .vtl-nudge .btn.mk { color: var(--amber); border-color: rgba(245, 158, 11, .45); }
-.vtl-trim-btns { display: grid; grid-template-columns: 1.4fr .8fr .8fr 1.4fr; gap: 6px; }
+.vtl-trim-btns { display: grid; grid-template-columns: 1.35fr .7fr .7fr .7fr .7fr 1.35fr; gap: 4px; }
 .vtl-trim-btns .btn { height: auto; padding: 6px 4px; font-size: .74rem; font-weight: 800; font-variant-numeric: tabular-nums; }
 .vtl-trim-btns .btn.mk { display: flex; flex-direction: column; align-items: center; gap: 1px; border-color: rgba(245, 158, 11, .5); }
 .vtl-trim-btns .btn.mk b { font-size: .76rem; color: var(--amber); }

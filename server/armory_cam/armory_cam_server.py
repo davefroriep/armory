@@ -9653,7 +9653,7 @@ class ArmoryCamService:
         end_ms: int,
         out_path: Path,
         *,
-        scan_fps: float = 12.5,
+        scan_fps: float = 24.0,
     ) -> bool:
         """Encode a fast 480p silent temporary MP4 for Smart Set optical-flow/Pose scanning."""
         segs = self.find_segments(cam_cfg.name, session_id, start_ms, end_ms)
@@ -11148,6 +11148,15 @@ class ArmoryCamService:
             return (max(0, set_at_ms - (dur_s + 10) * 1000), set_at_ms + 2000)
         if cam_cfg is None:
             return None
+        eff_hold_sec = (
+            float(hold_sec)
+            if (
+                hold_sec is not None
+                and float(hold_sec) >= 10.0
+                and any(w in f"{ex_id or ''} {ex_name or ''}".lower() for w in ("isometric", "hold", "plank", "hang"))
+            )
+            else None
+        )
         if m == "motion":
             samples = self.session_samples(session_id)
             lo_ms = max(0, win_s - 15_000)
@@ -11225,15 +11234,6 @@ class ArmoryCamService:
                             k in f"{ex_id or ''} {ex_name or ''}".lower()
                             for k in ("bulgarian", "split-squat", "split squat", "single-arm", "single-leg", "one-arm", "lunge")
                         )
-                        eff_hold_sec = (
-                            float(hold_sec)
-                            if (
-                                hold_sec is not None
-                                and float(hold_sec) >= 10.0
-                                and any(w in f"{ex_id or ''} {ex_name or ''}".lower() for w in ("isometric", "hold", "plank", "hang"))
-                            )
-                            else None
-                        )
                         cal_prof = self.get_pose_profile(
                             ex_id=ex_id or "",
                             ex_name=ex_name or "",
@@ -11271,7 +11271,7 @@ class ArmoryCamService:
             return (s_ms, e_ms)
 
         clean_sid = safe_slug(session_id or "ring", "ring")
-        scan_fps = 5.0 if m in ("pose_v2", "pose_db") else 12.5
+        scan_fps = 5.0 if m in ("pose_v2", "pose_db") else 24.0
         own_scan = shared_scan_path is None
         scan_tmp = shared_scan_path or (self.previews_root / f".auto_recent_{clean_sid[:14]}_{uuid.uuid4().hex[:8]}.mp4")
         try:
@@ -11282,15 +11282,6 @@ class ArmoryCamService:
             is_unilat = any(
                 k in f"{ex_id or ''} {ex_name or ''}".lower()
                 for k in ("bulgarian", "split-squat", "split squat", "single-arm", "single-leg", "one-arm", "lunge")
-            )
-            eff_hold_sec = (
-                float(hold_sec)
-                if (
-                    hold_sec is not None
-                    and float(hold_sec) >= 10.0
-                    and any(w in f"{ex_id or ''} {ex_name or ''}".lower() for w in ("isometric", "hold", "plank", "hang"))
-                )
-                else None
             )
             cal_prof = self.get_pose_profile(
                 ex_id=ex_id or "",
@@ -11352,6 +11343,7 @@ class ArmoryCamService:
                         station = "smith_bar" if "smith" in cam_cfg.name.lower() else "rack_barbell"
 
             dl_lead = 2.0 if (station == "rack_barbell" and "deadlift" in (ex_name or "").lower()) else 0.25
+            is_bench = "bench" in f"{ex_id or ''} {ex_name or ''}".lower()
             cands = detect_station_sets_for_video(
                 scan_tmp,
                 station,
@@ -11359,6 +11351,7 @@ class ArmoryCamService:
                 pre_pad_sec=dl_lead,
                 expected_reps=logged_reps,
                 is_unilateral=is_unilat,
+                is_bench=is_bench,
             )
             # Merge same-set fragments (<= 15s pause for unilateral lifts; tighter 8s merge for DB fallback)
             merge_gap_s = 8.0 if m == "pose_db" else 15.0
@@ -11719,7 +11712,7 @@ class ArmoryCamService:
             scan_file: Path | None = None
             if cv_methods and cam_cfg is not None:
                 clean_sid = safe_slug(session_id or "ring", "ring")
-                scan_fps = 5.0 if all(m in ("pose_v2", "pose_db") for m in cv_methods) else 12.5
+                scan_fps = 5.0 if all(m in ("pose_v2", "pose_db") for m in cv_methods) else 24.0
                 cand_scan = self.previews_root / f".auto_recent_{clean_sid[:14]}_{uuid.uuid4().hex[:8]}.mp4"
                 if self._encode_smart_scan_clip(cam_cfg, session_id, w_s, w_e, cand_scan, scan_fps=scan_fps):
                     scan_file = cand_scan
@@ -11773,6 +11766,31 @@ class ArmoryCamService:
 
         try:
             try:
+                if cam_cfg is not None and cv_methods and win_e >= int(time.time() * 1000) - 2500:
+                    media_slug_w = self._source_slug_for(cam_cfg)
+                    with self.lock:
+                        proc_w = self._procs.get(media_slug_w)
+                        is_cap = bool(proc_w is not None and proc_w.poll() is None)
+                    if is_cap:
+                        deadline_w = time.monotonic() + 4.2
+                        while time.monotonic() < deadline_w and not cancel_ev.is_set():
+                            cur_segs = self.find_segments(cam_cfg.name, session_id, win_s, win_e)
+                            ready_w = False
+                            if cur_segs:
+                                last_s = cur_segs[-1]
+                                if last_s.start_ms >= win_e:
+                                    ready_w = True
+                                elif last_s.end_ms >= win_e:
+                                    try:
+                                        ready_w = (time.time() - last_s.path.stat().st_mtime) >= 0.5
+                                    except OSError:
+                                        ready_w = False
+                            if ready_w:
+                                break
+                            if self._stop_event.wait(0.35):
+                                break
+                        if cancel_ev.is_set():
+                            return _cancelled_result()
                 bounds, method_used, shared_scan = _scan_window(win_s, win_e)
                 if cancel_ev.is_set():
                     return _cancelled_result()

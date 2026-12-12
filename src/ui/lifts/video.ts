@@ -754,6 +754,7 @@ export async function openSetVideoSheet(
   let playSpeed = 1;
   let previewAudioOn = false;
   let saveWithSound = true;
+  let saveAllAngles = true;
   let scrubListenOn = false;
   let previewAudioEl: HTMLAudioElement | null = null;
   let previewAudioKey = '';
@@ -1259,6 +1260,14 @@ export async function openSetVideoSheet(
     });
   };
 
+  const targetSaveCameras = (): string[] => {
+    const assigned = assignedCams();
+    if (selectedCam && assigned.length > 1 && assigned.includes(selectedCam) && saveAllAngles) {
+      return [selectedCam, ...assigned.filter((c) => c !== selectedCam)];
+    }
+    return selectedCam ? [selectedCam] : [];
+  };
+
   const paintSelectionDomOnly = (): void => {
     const timePill = sh.body.querySelector<HTMLElement>('#vscrubTime');
     if (timePill) {
@@ -1294,6 +1303,8 @@ export async function openSetVideoSheet(
     if (setOutBtn) setOutBtn.textContent = fmtEpochClock(outMs);
     const orphan = activeOrphanClip();
     const selCand = !selectionEdited && selectedCandIdx >= 0 ? candidates[selectedCandIdx] : null;
+    const nAngles = targetSaveCameras().length;
+    const angleTag = nAngles > 1 ? ` · ${nAngles} Angles` : '';
     const saveBtn = sh.body.querySelector<HTMLButtonElement>('[data-ssave]');
     if (saveBtn && !saveBtn.disabled) {
       if (orphan) {
@@ -1301,15 +1312,15 @@ export async function openSetVideoSheet(
         saveBtn.textContent = `⚡ Link Saved Clip (${orphan.durationSec}s) to ${setLabel}`;
       } else if (sheetStep === 'browse' && selCand?.kind === 'smart_set' && !selCand.ownerTag) {
         saveBtn.className = 'btn primary big';
-        saveBtn.textContent = `Save Detected Set (${clipSec}s) to ${setLabel}`;
+        saveBtn.textContent = `Save Detected Set${angleTag} (${clipSec}s) to ${setLabel}`;
       } else {
         saveBtn.className = 'btn primary big';
-        saveBtn.textContent = `${saveWithSound ? `Save Clip w/ Sound (${clipSec}s)` : `Save Clip (${clipSec}s)`} to ${setLabel}`;
+        saveBtn.textContent = `${saveWithSound ? `Save Clip w/ Sound${angleTag} (${clipSec}s)` : `Save Clip${angleTag} (${clipSec}s)`} to ${setLabel}`;
       }
     }
     const recutBtn = sh.body.querySelector<HTMLButtonElement>('[data-srecut]');
     if (recutBtn && !recutBtn.disabled) {
-      recutBtn.textContent = `${saveWithSound ? `Save Clip w/ Sound (${clipSec}s)` : `Save Clip (${clipSec}s)`} to ${setLabel}`;
+      recutBtn.textContent = `${saveWithSound ? `Save Clip w/ Sound${angleTag} (${clipSec}s)` : `Save Clip${angleTag} (${clipSec}s)`} to ${setLabel}`;
     }
   };
 
@@ -1490,11 +1501,18 @@ export async function openSetVideoSheet(
          <i class="vtl-handle r" data-shandle="out" title="Drag OUT"><span>OUT</span></i>`
       : '';
 
+    const assignedList = assignedCams();
+    const showAllAnglesToggle = assignedList.length > 1 && assignedList.includes(selectedCam);
+    const nAngles = targetSaveCameras().length;
+    const angleTag = nAngles > 1 ? ` · ${nAngles} Angles` : '';
+
     const controlsHtml = sheetStep === 'trim'
       ? `<div class="vtl-trim-btns">
            <button class="btn sm mk" type="button" data-smark="in"><b>Set IN</b><small>${fmtEpochClock(inMs)}</small></button>
+           <button class="btn sm" type="button" data-sjmp="-5000">−5s</button>
            <button class="btn sm" type="button" data-sjmp="-1000">−1s</button>
            <button class="btn sm" type="button" data-sjmp="1000">+1s</button>
+           <button class="btn sm" type="button" data-sjmp="5000">+5s</button>
            <button class="btn sm mk" type="button" data-smark="out"><b>Set OUT</b><small>${fmtEpochClock(outMs)}</small></button>
          </div>
          <div class="vscrub-sum" id="vtlSum">Clip: <b>${clipSec}s</b> · <span>${fmtEpochClock(inMs)} → ${fmtEpochClock(outMs)}</span></div>
@@ -1502,8 +1520,9 @@ export async function openSetVideoSheet(
            <label class="vsnd-chk"><input type="checkbox" data-vsnd-prev${previewAudioOn ? ' checked' : ''}><span>🔊 Preview</span></label>
            <button class="btn sm" type="button" data-slisten${previewAudioOn ? '' : ' hidden'}>${scrubListenOn ? '⏸ Stop Audio' : '▶ Listen'}</button>
            <label class="vsnd-chk"><input type="checkbox" data-vsnd-save${saveWithSound ? ' checked' : ''}><span>🎙 Include room audio</span></label>
+           ${showAllAnglesToggle ? `<label class="vsnd-chk"><input type="checkbox" data-vallcams${saveAllAngles ? ' checked' : ''}><span>📷 All ${assignedList.length} angles (${esc(assignedList.map(shortCamLabel).join(' + '))})</span></label>` : ''}
          </div>
-         <button class="btn primary big" type="button" data-srecut>${saveWithSound ? `Save Clip w/ Sound (${clipSec}s)` : `Save Clip (${clipSec}s)`} to ${esc(setLabel)}</button>
+         <button class="btn primary big" type="button" data-srecut>${saveWithSound ? `Save Clip w/ Sound${angleTag} (${clipSec}s)` : `Save Clip${angleTag} (${clipSec}s)`} to ${esc(setLabel)}</button>
          <button class="btn big" type="button" data-sbackbrowse>← Back to Timeline</button>`
       : `<div class="vtl-nudge">
            <button class="btn sm" type="button" data-sjmp="-15000">−15s</button>
@@ -1513,11 +1532,12 @@ export async function openSetVideoSheet(
            <button class="btn sm" type="button" data-sjmp="5000">+5s</button>
            <button class="btn sm" type="button" data-sjmp="15000">+15s</button>
          </div>
+         ${showAllAnglesToggle ? `<div class="vsnd-opts"><label class="vsnd-chk"><input type="checkbox" data-vallcams${saveAllAngles ? ' checked' : ''}><span>📷 Save all ${assignedList.length} angles (${esc(assignedList.map(shortCamLabel).join(' + '))})</span></label></div>` : ''}
          ${orphan || (selCand?.kind === 'smart_set' && !selCand.ownerTag)
            ? `<button class="${orphan ? 'btn big vtl-cta-link' : 'btn primary big'}" type="button" data-ssave>${
                 orphan
                   ? `⚡ Link Saved Clip (${orphan.durationSec}s) to ${esc(setLabel)}`
-                  : `Save Detected Set (${clipSec}s) to ${esc(setLabel)}`
+                  : `Save Detected Set${angleTag} (${clipSec}s) to ${esc(setLabel)}`
               }</button>
               <button class="btn big" type="button" data-sgotrim>✂ Adjust IN / OUT (${clipSec}s)</button>`
            : `<button class="btn primary big" type="button" data-sgotrim>✂ Set Clip IN / OUT Here</button>`}`;
@@ -1993,20 +2013,23 @@ export async function openSetVideoSheet(
       ssave.disabled = true;
       ssave.textContent = orphan ? 'Linking…' : 'Saving…';
       let meta: VideoMeta | null = null;
+      let savedCount = 0;
       let errMsg = '';
       try {
         if (orphan) {
           meta = await gymCam.linkSavedClip(t, orphan);
+          savedCount = meta ? 1 : 0;
         } else {
-          const res = await gymCam.saveWindowClipResult(t, selectedCam, inMs, outMs, { includeAudio: saveWithSound });
+          const res = await gymCam.saveWindowClipResult(t, targetSaveCameras(), inMs, outMs, { includeAudio: saveWithSound });
           meta = res.meta;
+          savedCount = res.metas?.length ?? (meta ? 1 : 0);
           errMsg = res.error || '';
         }
       } catch {
         meta = null;
       }
       if (meta) {
-        toast(orphan ? 'Saved clip linked' : meta.hasAudio ? 'Clip + room audio saved & linked' : 'Clip saved & linked');
+        toast(orphan ? 'Saved clip linked' : savedCount > 1 ? `${savedCount} angles saved & linked` : meta.hasAudio ? 'Clip + room audio saved & linked' : 'Clip saved & linked');
         sh.close();
       } else {
         ssave.disabled = false;
@@ -2024,16 +2047,18 @@ export async function openSetVideoSheet(
       srecut.disabled = true;
       srecut.textContent = 'Cutting…';
       let meta: VideoMeta | null = null;
+      let savedCount = 0;
       let errMsg = '';
       try {
-        const res = await gymCam.saveWindowClipResult(t, selectedCam, inMs, outMs, { includeAudio: saveWithSound });
+        const res = await gymCam.saveWindowClipResult(t, targetSaveCameras(), inMs, outMs, { includeAudio: saveWithSound });
         meta = res.meta;
+        savedCount = res.metas?.length ?? (meta ? 1 : 0);
         errMsg = res.error || '';
       } catch {
         meta = null;
       }
       if (meta) {
-        toast(meta.hasAudio ? 'Trimmed clip + audio saved & linked' : 'Trimmed clip saved & linked');
+        toast(savedCount > 1 ? `Trimmed ${savedCount} angles saved & linked` : meta.hasAudio ? 'Trimmed clip + audio saved & linked' : 'Trimmed clip saved & linked');
         sh.close();
       } else {
         srecut.disabled = false;
@@ -2159,6 +2184,11 @@ export async function openSetVideoSheet(
     }
     if (inp.matches('[data-vsnd-save]')) {
       saveWithSound = inp.checked;
+      paintSelectionDomOnly();
+      return;
+    }
+    if (inp.matches('[data-vallcams]')) {
+      saveAllAngles = inp.checked;
       paintSelectionDomOnly();
     }
   });

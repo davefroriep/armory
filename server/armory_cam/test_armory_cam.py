@@ -10410,6 +10410,7 @@ class ArmoryCamTests(unittest.TestCase):
 
     def test_bar_tracker_25fps_bounds_negative_control_and_marker(self) -> None:
         import math
+        from unittest import mock
         from server.armory_cam import bar_tracker as bt
 
         tmp = Path(tempfile.mkdtemp(prefix="armory_bar_tracker_"))
@@ -10496,6 +10497,7 @@ class ArmoryCamTests(unittest.TestCase):
 
     def test_bar_tracker_multi_set_extraction_ignores_clutter(self) -> None:
         import math
+        from unittest import mock
         from server.armory_cam import bar_tracker as bt
 
         tmp = Path(tempfile.mkdtemp(prefix="bar_trk_l2_"))
@@ -12541,7 +12543,7 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertTrue(res.get("autoClip"), f"Expected autoClip, got {res}")
             self.assertEqual(res.get("methodUsed"), "motion")
             self.assertEqual(len(encode_calls), 1)
-            self.assertEqual(encode_calls[0], 12.5)
+            self.assertEqual(encode_calls[0], 24.0)
             self.assertEqual(methods_tried, ["marker_bar", "pose_v2", "motion"])
 
             # Verify empty motion returns skipped cleanly
@@ -16864,6 +16866,383 @@ class TestTonightFixesRegression(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_phase1_pass2_budget_and_chest_fly_pose_first(self) -> None:
+        from unittest import mock
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_p1_route_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False, share_publish_enabled=False)
+            rack_cfg = next(c for c in svc.cameras if c.name == "Rack Cam")
+            fly_cfg = ac.CameraConfig(
+                name="Fly Machine Cam",
+                slug="fly-machine-cam",
+                enabled=True,
+                rtsp_url=rack_cfg.rtsp_url,
+                motion_threshold=3.0,
+            )
+            svc.cameras.append(fly_cfg)
+
+            now_ms = 1_800_000_000_000
+            lift_s = now_ms - 220_000
+            svc.session_samples = lambda sid: [  # type: ignore[method-assign]
+                {
+                    "startMs": lift_s + k * 2000,
+                    "endMs": lift_s + k * 2000 + 2000,
+                    "camera": rack_cfg.name,
+                    "energy": 25.0,
+                }
+                for k in range(18)
+            ]
+
+            called_windows: list[tuple[str, int, int]] = []
+            clock_val = [0.0]
+
+            def fake_perf() -> float:
+                return clock_val[0]
+
+            def fake_encode(cam_cfg, sid, s_ms, e_ms, out_path, *, scan_fps=12.5):
+                out_path.write_bytes(b"scan")
+                return True
+
+            def fake_cut(**kw):
+                return [{
+                    "ok": True,
+                    "fileName": "Lat_Pulldown_test.mp4",
+                    "lanUrl": "/clips/2026-12-11/Lat_Pulldown_test.mp4",
+                    "camera": kw["cameras"][0],
+                    "startMs": kw["start_ms"],
+                    "endMs": kw["end_ms"],
+                    "durationSec": round((kw["end_ms"] - kw["start_ms"]) / 1000.0, 1),
+                }]
+
+            svc._encode_smart_scan_clip = fake_encode  # type: ignore[method-assign]
+            svc.cut_clips_multi = fake_cut  # type: ignore[method-assign]
+
+            def fake_detect(meth, **kw):
+                called_windows.append((meth, kw["win_s"], kw["win_e"]))
+                # Pass 1 burns 55s (> old 40s cliff) and finds nothing; Pass 2 scans [lift_s..lift_s+36s] and hits on motion
+                if kw["win_s"] > lift_s + 60_000:
+                    clock_val[0] += 18.5
+                    return None
+                if meth == "motion":
+                    return (lift_s, lift_s + 30_000)
+                return None
+
+            with mock.patch.object(ac.time, "perf_counter", side_effect=fake_perf):
+                with mock.patch.object(svc, "_detect_window_for_method", side_effect=fake_detect):
+                    res = svc.auto_clip_recent(
+                        session_id="sess_p1",
+                        ex_name="Lat Pulldown",
+                        set_at_ms=now_ms,
+                        set_id="lat_1",
+                        cameras=[rack_cfg.name],
+                        equip="cable",
+                        track_policy={"primary": "marker_cable", "fallback": "pose_v2"},
+                    )
+            self.assertTrue(res.get("autoClip"), f"Pass 2 should survive 55s Pass 1: {res}")
+            self.assertTrue(any(w_s <= lift_s + 5000 for _, w_s, _ in called_windows))
+
+            # Chest Fly Machine routes pose_v2 ahead of marker_machine
+            fly_methods: list[str] = []
+
+            def fake_fly_detect(meth, **kw):
+                fly_methods.append(meth)
+                if meth == "pose_v2":
+                    return (now_ms - 35_000, now_ms - 5_000)
+                return None
+
+            svc.last_set_at_ms = {}
+            with mock.patch.object(svc, "_detect_window_for_method", side_effect=fake_fly_detect):
+                res_fly = svc.auto_clip_recent(
+                    session_id="sess_p1_fly",
+                    ex_id="c-mwvo01568g9",
+                    ex_name="Chest Fly Machine",
+                    set_at_ms=now_ms,
+                    set_id="fly_1",
+                    cameras=[fly_cfg.name],
+                    equip="machine",
+                    track_policy={"primary": "marker_machine", "fallback": "pose_v2"},
+                )
+            self.assertTrue(res_fly.get("autoClip"))
+            self.assertEqual(fly_methods[0], "pose_v2")
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_phase1_bar_tracker_chest_fly_and_smith_row_head_trim(self) -> None:
+        from types import SimpleNamespace
+        from unittest import mock
+        from server.armory_cam import bar_tracker as bt
+
+        # 1. Bent-over Smith Row head trim drops pre-pull strap-wrapping extrema while preserving upright Smith RDL
+        fps_r = 25.0
+        n_r = int(32.0 * fps_r)
+        times_r = np.arange(n_r, dtype=np.float64) / fps_r
+        # Ext: setup at t=1..10.5s (6 extrema), then 10 working reps t=12..30s
+        ext_ts = [1.0, 2.5, 4.5, 6.5, 8.5, 10.5] + [12.0 + 0.9 * k for k in range(21)]
+        row_ext = [(int(round(ts * fps_r)), (-10.0 if i % 2 == 0 else 10.0), ("min" if i % 2 == 0 else "max")) for i, ts in enumerate(ext_ts)]
+
+        class _FakeTensor:
+            def __init__(self, arr):
+                self._arr = np.asarray(arr, dtype=np.float32)
+            def __len__(self):
+                return len(self._arr)
+            def cpu(self):
+                return self
+            def numpy(self):
+                return self._arr
+
+        class _FakeKP:
+            def __init__(self, xy_arr, cf_arr):
+                self.xy = _FakeTensor([xy_arr])
+                self.conf = _FakeTensor([cf_arr])
+
+        class _FakeBoxes:
+            def __init__(self, box):
+                self.xyxy = _FakeTensor([box])
+
+        def _make_pose_res(t_idx: int, *, mode: str):
+            t_s = float(t_idx) / fps_r
+            fw_t, fh_t = 320.0, 240.0
+            kp_xy = np.zeros((17, 2), dtype=np.float32)
+            kp_cf = np.zeros(17, dtype=np.float32)
+            for j in (5, 6, 9, 10, 11, 12):
+                kp_cf[j] = 0.95
+            if mode == "row":
+                # Bent-over wrapping until t=12.5s (bh=0.40, w2s=0.95), then pulls (bh=0.44, w2s=0.52)
+                bh_n = 0.40 if t_s < 12.5 else 0.44
+                w2s_n = 0.95 if t_s < 12.5 else 0.52
+                sh_y, hip_y = 0.46, 0.58
+            else:
+                # Upright Smith RDL (bh=0.60, straight arms w2s=0.88 throughout)
+                bh_n = 0.60
+                w2s_n = 0.88
+                sh_y, hip_y = 0.34, 0.56
+            wr_y = sh_y + w2s_n * (hip_y - sh_y)
+            kp_xy[5] = [0.54 * fw_t, sh_y * fh_t]
+            kp_xy[6] = [0.58 * fw_t, sh_y * fh_t]
+            kp_xy[11] = [0.54 * fw_t, hip_y * fh_t]
+            kp_xy[12] = [0.58 * fw_t, hip_y * fh_t]
+            kp_xy[9] = [0.54 * fw_t, wr_y * fh_t]
+            kp_xy[10] = [0.58 * fw_t, wr_y * fh_t]
+            y1 = 0.30 * fh_t
+            y2 = y1 + bh_n * fh_t
+            return SimpleNamespace(keypoints=_FakeKP(kp_xy, kp_cf), boxes=_FakeBoxes([0.42 * fw_t, y1, 0.68 * fw_t, y2]))
+
+        class _FakeCap:
+            def __init__(self):
+                self._fi = 0
+            def isOpened(self): return True
+            def get(self, prop):
+                if prop == cv2.CAP_PROP_FPS: return fps_r
+                if prop == cv2.CAP_PROP_FRAME_WIDTH: return 320.0
+                if prop == cv2.CAP_PROP_FRAME_HEIGHT: return 240.0
+                if prop == cv2.CAP_PROP_FRAME_COUNT: return float(n_r)
+                return 0.0
+            def grab(self):
+                if self._fi >= n_r:
+                    return False
+                self._fi += 1
+                return True
+            def retrieve(self):
+                cur = self._fi - 1
+                fr = np.full((240, 320, 3), int(cur % 256), dtype=np.uint8)
+                fr[0, 0, 0] = cur & 255
+                fr[0, 1, 0] = (cur >> 8) & 255
+                return True, fr
+            def release(self): return None
+
+        for mode in ("row", "rdl"):
+            fake_model = SimpleNamespace(
+                predict=lambda frames_in, **kw: [_make_pose_res(int(fr[0, 0, 0]) | (int(fr[0, 1, 0]) << 8), mode=mode) for fr in frames_in]
+            )
+            with mock.patch.object(bt, "_get_pose_veto_model", return_value=(fake_model, "cpu")):
+                with mock.patch.object(bt.cv2, "VideoCapture", return_value=_FakeCap()):
+                    veto, pruned_ext, head_s, _tail = bt._inspect_smith_pose_and_tail(Path("dummy_row.mp4"), row_ext, times_r)
+                    self.assertFalse(veto)
+                    if mode == "row":
+                        self.assertIsNotNone(head_s)
+                        self.assertGreaterEqual(head_s, 10.0)
+                        self.assertGreaterEqual(float(times_r[pruned_ext[0][0]]), 10.5)
+                    else:
+                        self.assertIsNone(head_s)
+                        self.assertEqual(len(pruned_ext), len(row_ext))
+
+        # 2. chest_fly_cam accepts 9.2px horizontal flow stroke while rejecting noise below 6.5px
+        n = 120
+        fps = 25.0
+        t_arr = np.arange(n, dtype=np.float64) / fps
+        # Sinusoidal vy producing ~11.5px peak-to-peak displacement at 0.5Hz (>=7px prom, <13.5px barbell floor)
+        vy = [0.0] + [0.78 * np.cos(2.0 * np.pi * 0.5 * t) for t in t_arr[1:]]
+        grays = [np.full((24, 32), 40, dtype=np.uint8) for _ in range(n)]
+        with mock.patch.object(bt, "_probe_video_meta", return_value=(fps, 428, 552, n / fps)):
+            with mock.patch.object(
+                bt,
+                "_stream_roi_pass",
+                return_value=("cpu", 32, 24, grays, list(t_arr), vy, [None] * n),
+            ):
+                fake_clip = Path(tempfile.gettempdir()) / "dummy_chest_fly_test.mp4"
+                fake_clip.write_bytes(b"0")
+                try:
+                    trk = bt.extract_equipment_track(fake_clip, station="chest_fly_cam", use_nvdec=False)
+                    self.assertIsNotNone(trk)
+                    self.assertGreaterEqual(trk["strokePx"], 6.5)
+                    self.assertLess(trk["strokePx"], 13.5)
+                finally:
+                    fake_clip.unlink(missing_ok=True)
+
+    def test_phase1_lift_detector_leading_stub_tight_pause_and_isometric_floor(self) -> None:
+        import math
+        from server.armory_cam import lift_detector as ld
+
+        def _mk(t: float, *, cx: float = 0.52, bh: float = 0.62, wy: float = 0.45, elb: float = 110.0, w2s: float = 0.35, sh_y: float = 0.25, hip_y: float = 0.56, present: bool = True) -> ld.PoseFrame:
+            return ld.PoseFrame(
+                t=float(t), present=present, cx=cx, cy=0.50, bw=0.30, bh=bh, torso_ang=10.0,
+                sh_y=sh_y, hip_y=hip_y, wrist_y=wy, wrist_to_sh_y=w2s, elbow_ang=elb,
+                knee_ang=120.0, ankle_x=cx, ankle_y=0.84, torso_len=0.24, hip_ankle_dy=0.28,
+            )
+
+        # 1. Seated DB press style leading kick-up stub at t=4..6s followed by 7s gap then 5 clean reps t=13..23s
+        press_frames: list[ld.PoseFrame] = []
+        t = 0.0
+        while t <= 26.0:
+            if 4.0 <= t <= 6.0:
+                ph = math.sin(math.pi * (t - 4.0) / 2.0)
+                press_frames.append(_mk(t, elb=105.0 + 55.0 * ph, wy=0.40 - 0.14 * ph, w2s=0.15 - 0.14 * ph))
+            elif 13.0 <= t <= 23.0:
+                ph = 0.5 - 0.5 * math.cos(2.0 * math.pi * (t - 13.0) / 2.0)
+                press_frames.append(_mk(t, elb=95.0 + 70.0 * ph, wy=0.35 - 0.20 * ph, w2s=0.10 - 0.20 * ph))
+            else:
+                press_frames.append(_mk(t, elb=95.0, wy=0.35, w2s=0.10))
+            t += 0.2
+        cyc = ld._detect_rep_cycles(press_frames, 0, len(press_frames) - 1, posture="dynamic")
+        self.assertIsNotNone(cyc)
+        self.assertGreaterEqual(press_frames[cyc["firstRepIdx"]].t, 12.5)
+        self.assertAlmostEqual(cyc["repCount"], 5.0, delta=0.5)
+
+        # 2. Isometric 45s hold with foreground passerby occlusion at t=40..55s must NOT cut at 39.5s when logged_hold_sec=45
+        iso_frames: list[ld.PoseFrame] = []
+        t = 0.0
+        while t <= 58.0:
+            if 10.0 <= t < 40.0:
+                iso_frames.append(_mk(t, cx=0.62, bh=0.66, wy=0.48, w2s=0.54, elb=98.0, sh_y=0.30, hip_y=0.58))
+            elif 40.0 <= t <= 55.6:
+                # Occluder steps in front (large bh=0.94, shifted cx=0.49, high elbow)
+                iso_frames.append(_mk(t, cx=0.49, bh=0.94, wy=0.61, w2s=0.87, elb=151.0, sh_y=0.22, hip_y=0.60))
+            else:
+                iso_frames.append(_mk(t, cx=0.62, bh=0.66, wy=0.58, w2s=0.88, elb=155.0, sh_y=0.30, hip_y=0.58))
+            t += 0.4
+        blk = ld.detect_lift_blocks_from_pose(
+            iso_frames, clip_dur_sec=58.0, multi_block=False, logged_hold_sec=45.0
+        )
+        self.assertEqual(len(blk), 1)
+        self.assertGreaterEqual(blk[0]["endSec"], 54.0, f"Iso hold cut early on occluder: {blk[0]}")
+
+        # 3. Same-scale lifter dropping arms and walking out early (t=30..34s) STILL exits early despite logged_hold_sec=45
+        early_frames: list[ld.PoseFrame] = []
+        t = 0.0
+        while t <= 58.0:
+            if 10.0 <= t <= 30.0:
+                early_frames.append(_mk(t, cx=0.62, bh=0.66, wy=0.48, w2s=0.54, elb=98.0, sh_y=0.30, hip_y=0.58))
+            else:
+                # Same scale (bh=0.66) but walks across room and drops arms for >= 2s
+                early_frames.append(_mk(t, cx=0.30, bh=0.66, wy=0.62, w2s=0.88, elb=162.0, sh_y=0.30, hip_y=0.58))
+            t += 0.4
+        blk_early = ld.detect_lift_blocks_from_pose(
+            early_frames, clip_dur_sec=58.0, multi_block=False, logged_hold_sec=45.0
+        )
+        self.assertEqual(len(blk_early), 1)
+        self.assertLess(blk_early[0]["endSec"], 32.0)
+
+        # 4. tight_pause (>4.8s gap) does NOT merge a brief 1.6s pre-set blip into a DB Lateral Raise working set
+        lat_frames: list[ld.PoseFrame] = []
+        t = 0.0
+        while t <= 36.0:
+            if 2.0 <= t <= 3.6:
+                ph = 0.5 - 0.5 * math.cos(2.0 * math.pi * (t - 2.0) / 1.6)
+                lat_frames.append(_mk(t, cx=0.80, bh=0.66, wy=0.50 - 0.16 * ph, elb=148.0 + 28.0 * ph, w2s=0.45 - 0.16 * ph, sh_y=0.25 - 0.05 * ph, hip_y=0.56))
+            elif 14.0 <= t <= 34.0:
+                ph = 0.5 - 0.5 * math.cos(2.0 * math.pi * (t - 14.0) / 2.0)
+                lat_frames.append(_mk(t, cx=0.80, bh=0.66, wy=0.50 - 0.22 * ph, elb=148.0 + 28.0 * ph, w2s=0.45 - 0.22 * ph, sh_y=0.25 - 0.05 * ph, hip_y=0.56))
+            else:
+                lat_frames.append(_mk(t, cx=0.80, bh=0.66, wy=0.50, elb=148.0, w2s=0.45, sh_y=0.25, hip_y=0.56))
+            t += 0.2
+        blk_lat = ld.detect_lift_blocks_from_pose(lat_frames, clip_dur_sec=36.0, multi_block=False)
+        self.assertEqual(len(blk_lat), 1)
+        self.assertGreaterEqual(blk_lat[0]["startSec"], 10.5, f"Pre-set blip merged into lateral raise: {blk_lat[0]}")
+        self.assertEqual(blk_lat[0]["repCount"], 10.0)
+
+    def test_pose_v2_rejects_tiny_static_bench_ghost_and_prefers_real_dynamic_set(self) -> None:
+        import math
+        from server.armory_cam import lift_detector as ld
+
+        def _mk(t: float, *, cx: float, cy: float, bw: float, bh: float, sh_y: float, hip_y: float, wy: float, elb: float, w2s: float, had: float = 0.25) -> ld.PoseFrame:
+            return ld.PoseFrame(
+                t=float(t), present=True, cx=cx, cy=cy, bw=bw, bh=bh, torso_ang=35.0,
+                sh_y=sh_y, hip_y=hip_y, wrist_y=wy, wrist_to_sh_y=w2s, elbow_ang=elb,
+                knee_ang=135.0, ankle_x=cx, ankle_y=min(0.95, hip_y + had), torso_len=0.22, hip_ankle_dy=had,
+            )
+
+        frames: list[ld.PoseFrame] = []
+        grays: list[np.ndarray] = []
+        t = 0.0
+        while t <= 34.0:
+            img = np.full((90, 80), 40, dtype=np.uint8)
+            if 2.0 <= t <= 12.0:
+                # Tiny static empty-room mirror/bench ghost (bh=0.16, static pixels, jittery elbow_ang)
+                ph = 0.5 - 0.5 * math.cos(2.0 * math.pi * (t - 2.0) / 3.0)
+                frames.append(_mk(t, cx=0.69, cy=0.55, bw=0.34, bh=0.16, sh_y=0.50, hip_y=0.54, wy=0.48, elb=90.0 + 55.0 * ph, w2s=0.1, had=0.10))
+            elif 16.0 <= t <= 32.0:
+                # Real dynamic bent-over row (bh=0.45, real moving pixels in lifter bbox, 8 reps wrist_y)
+                ph = 0.5 - 0.5 * math.cos(2.0 * math.pi * (t - 16.0) / 2.0)
+                frames.append(_mk(t, cx=0.57, cy=0.54, bw=0.31, bh=0.45, sh_y=0.44, hip_y=0.57, wy=0.62 - 0.14 * ph, elb=155.0 - 50.0 * ph, w2s=0.45 - 0.14 * ph, had=0.26))
+                y_bar = int(round(48 - 10 * ph))
+                cv2.rectangle(img, (26, y_bar), (60, y_bar + 12), 200, -1)
+            else:
+                frames.append(_mk(t, cx=0.57, cy=0.54, bw=0.31, bh=0.45, sh_y=0.44, hip_y=0.57, wy=0.62, elb=155.0, w2s=0.45, had=0.26))
+            grays.append(img)
+            t += 0.4
+
+        blocks = ld.detect_lift_blocks_from_pose(
+            frames,
+            clip_dur_sec=34.0,
+            multi_block=False,
+            frames_gray=grays,
+            expected_reps=8.0,
+        )
+        self.assertEqual(len(blocks), 1)
+        self.assertEqual(blocks[0]["posture"], "dynamic")
+        self.assertGreaterEqual(blocks[0]["startSec"], 13.0)
+        self.assertGreaterEqual(blocks[0]["repCount"], 7.0)
+
+    def test_bar_tracker_extract_equipment_track_scales_smoothing_with_fps(self) -> None:
+        from server.armory_cam import bar_tracker as bt
+
+        n = 125
+        fps = 12.5
+        t_arr = np.arange(n, dtype=np.float64) / fps
+        vy = [0.0] + [2.2 * np.cos(2.0 * np.pi * 0.625 * t) for t in t_arr[1:]]
+        grays = [np.full((24, 32), 40, dtype=np.uint8) for _ in range(n)]
+        with mock.patch.object(bt, "_probe_video_meta", return_value=(fps, 428, 552, n / fps)):
+            with mock.patch.object(
+                bt,
+                "_stream_roi_pass",
+                return_value=("cpu", 32, 24, grays, list(t_arr), vy, [None] * n),
+            ):
+                with mock.patch.object(bt, "_boxcar_smooth", wraps=bt._boxcar_smooth) as spy_smooth:
+                    fake_clip = Path(tempfile.gettempdir()) / "dummy_smith_fps_scale.mp4"
+                    fake_clip.write_bytes(b"0")
+                    try:
+                        trk = bt.extract_equipment_track(fake_clip, station="smith_bar", use_nvdec=False)
+                        self.assertIsNotNone(trk)
+                        self.assertGreaterEqual(trk["strokePx"], 10.5)
+                        self.assertGreaterEqual(trk["repCount"], 4.0)
+                        self.assertEqual(spy_smooth.call_args.kwargs.get("win"), 3)
+                    finally:
+                        fake_clip.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

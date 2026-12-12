@@ -175,6 +175,13 @@ def _inspect_smith_pose_and_tail(
                 n_h = min(14, max(4, int(round((h_hi - h_lo) / 0.4)) + 1))
                 head_ts = np.linspace(h_lo, h_hi, n_h).tolist()
 
+        row_head_ts: list[float] = []
+        if len(ext_list) >= 12 and (t_last - t_first) >= 12.0:
+            rh_hi = min(t_first + 14.0, t_last - 6.0)
+            if rh_hi > t_first + 2.5:
+                n_rh = min(28, max(8, int(round((rh_hi - t_first) / 0.5)) + 1))
+                row_head_ts = np.linspace(t_first, rh_hi, n_rh).tolist()
+
         if len(ext_list) >= 8:
             t_core_lo = max(t_first + 1.0, float(window_start_sec) + float(times[ext_list[2][0]]))
             t_core_hi = max(t_core_lo + 0.5, tail_anchor_t if tail_ts else (t_last - 1.0))
@@ -190,7 +197,7 @@ def _inspect_smith_pose_and_tail(
                 fi_val = min(fi_val, n_fr - 1)
             return fi_val
 
-        all_ts = head_ts + core_ts + tail_ts
+        all_ts = head_ts + row_head_ts + core_ts + tail_ts
         req_fis = sorted({_t_to_fi(t_s) for t_s in all_ts})
         if not req_fis:
             return False, ext_list, None, None
@@ -222,11 +229,11 @@ def _inspect_smith_pose_and_tail(
         if not results:
             return False, ext_list, None, None
 
-        pose_by_fi: dict[int, tuple[float | None, float | None, float | None]] = {}
+        pose_by_fi: dict[int, tuple[float | None, float | None, float | None, float | None]] = {}
         for idx_f, fr_idx in enumerate(decoded_fis):
             res = results[idx_f] if idx_f < len(results) else results[0]
             if res.keypoints is None or len(res.keypoints.xy) == 0:
-                pose_by_fi[fr_idx] = (None, None, None)
+                pose_by_fi[fr_idx] = (None, None, None, None)
                 continue
             kxy = res.keypoints.xy.cpu().numpy()
             kcf = res.keypoints.conf.cpu().numpy() if res.keypoints.conf is not None else np.ones(kxy.shape[:2])
@@ -250,8 +257,13 @@ def _inspect_smith_pose_and_tail(
                     best_i = idx
                     best_cx = cx
             if best_i < 0:
-                pose_by_fi[fr_idx] = (None, None, None)
+                pose_by_fi[fr_idx] = (None, None, None, None)
                 continue
+            bh_box = (
+                float(boxes[best_i][3] - boxes[best_i][1]) / fh
+                if (boxes is not None and fh > 0)
+                else None
+            )
             kp = kxy[best_i]
             cf = kcf[best_i]
             ys = [float(kp[j][1]) / fh for j in (9, 10) if float(cf[j]) > 0.25 and float(kp[j][1]) > 0.0]
@@ -268,28 +280,31 @@ def _inspect_smith_pose_and_tail(
                 if torso_len >= 0.06:
                     w2s = (float(np.mean(ys)) - sh_y) / torso_len
             cx_sh = float(np.mean(sh_xs)) if sh_xs else best_cx
-            pose_by_fi[fr_idx] = (wy_mean, w2s, cx_sh)
+            pose_by_fi[fr_idx] = (wy_mean, w2s, cx_sh, bh_box)
 
-        def _nearest_pose(t_s: float) -> tuple[float | None, float | None, float | None]:
+        def _nearest_pose(t_s: float) -> tuple[float | None, float | None, float | None, float | None]:
             want_fi = _t_to_fi(t_s)
             if want_fi in pose_by_fi:
                 return pose_by_fi[want_fi]
             if not decoded_fis:
-                return None, None, None
+                return None, None, None, None
             nearest = min(decoded_fis, key=lambda x: abs(x - want_fi))
-            return pose_by_fi.get(nearest, (None, None, None))
+            return pose_by_fi.get(nearest, (None, None, None, None))
 
         wy_vals: list[float] = []
         core_w2s: list[float] = []
         core_cxs: list[float] = []
+        core_bhs: list[float] = []
         for t_s in core_ts:
-            wy, w2s, cx_sh = _nearest_pose(t_s)
+            wy, w2s, cx_sh, bh_val = _nearest_pose(t_s)
             if wy is not None:
                 wy_vals.append(wy)
             if w2s is not None:
                 core_w2s.append(w2s)
             if cx_sh is not None:
                 core_cxs.append(cx_sh)
+            if bh_val is not None:
+                core_bhs.append(bh_val)
 
         if len(wy_vals) >= 4:
             overhead_frac = sum(1 for y in wy_vals if y < wrist_y_ceil) / float(len(wy_vals))
@@ -305,13 +320,49 @@ def _inspect_smith_pose_and_tail(
         med_w2s = float(np.median(core_w2s))
         med_cx = float(np.median(core_cxs))
         if med_w2s > 0.45:
+            work_ts = core_ts[len(core_ts) // 2 :] if len(core_ts) >= 4 else core_ts
+            work_bhs: list[float] = []
+            work_wys: list[float] = []
+            work_w2s: list[float] = []
+            for t_s in work_ts:
+                wy_val, w2s_val, _cx, bh_val = _nearest_pose(t_s)
+                if bh_val is not None:
+                    work_bhs.append(bh_val)
+                if wy_val is not None:
+                    work_wys.append(wy_val)
+                if w2s_val is not None:
+                    work_w2s.append(w2s_val)
+            if len(work_bhs) >= 3 and float(np.median(work_bhs)) <= 0.49 and row_head_ts:
+                med_work_bh = float(np.median(work_bhs))
+                p25_work_wy = float(np.percentile(work_wys, 25)) if work_wys else None
+                p25_work_w2s = float(np.percentile(work_w2s, 25)) if work_w2s else med_w2s
+                t_pull1: float | None = None
+                for t_s in row_head_ts:
+                    wy_val, w2s, cx_sh, bh_val = _nearest_pose(t_s)
+                    if (
+                        bh_val is not None
+                        and abs(bh_val - med_work_bh) <= 0.045
+                        and cx_sh is not None
+                        and abs(cx_sh - med_cx) <= 0.10
+                        and (
+                            (wy_val is not None and p25_work_wy is not None and wy_val <= p25_work_wy + 0.045)
+                            or (w2s is not None and w2s <= p25_work_w2s + 0.18)
+                        )
+                    ):
+                        t_pull1 = float(t_s)
+                        break
+                if t_pull1 is not None and (t_pull1 - t_first) >= 2.4:
+                    cand_settled = max(0.0, t_pull1 - 1.5 - float(window_start_sec))
+                    trimmed_ext = [ex for ex in out_ext if float(times[ex[0]]) >= cand_settled - 0.35]
+                    if len(trimmed_ext) >= 6:
+                        return False, trimmed_ext, cand_settled, None
             return False, out_ext, None, None
 
         # 1. Head walk-in / unrack setup trim
         if head_ts:
             head_samples: list[tuple[float, float | None, float]] = []
             for t_s in head_ts:
-                _wy, w2s, cx_sh = _nearest_pose(t_s)
+                _wy, w2s, cx_sh, _bh = _nearest_pose(t_s)
                 if cx_sh is not None:
                     head_samples.append((float(t_s), w2s, cx_sh))
 
@@ -349,7 +400,7 @@ def _inspect_smith_pose_and_tail(
         if tail_ts and len(out_ext) >= 8:
             tail_samples: list[tuple[float, float | None, float]] = []
             for t_s in tail_ts:
-                _wy, w2s, cx_sh = _nearest_pose(t_s)
+                _wy, w2s, cx_sh, _bh = _nearest_pose(t_s)
                 if cx_sh is not None:
                     tail_samples.append((float(t_s), w2s, cx_sh))
 
@@ -563,36 +614,14 @@ def _prune_edge_and_phantom_extrema(
     if len(out) < 6 or len(y_smooth) == 0:
         return out
 
-    if len(out) >= 7 and len(times) > 0:
-        dts = [float(times[out[k][0]] - times[out[k - 1][0]]) for k in range(1, len(out))]
-        med_dt = float(np.median(dts)) if dts else 0.0
-        if med_dt > 0.0:
-            for k in range(1, min(4, len(out) - 5)):
-                dt_k = float(times[out[k][0]] - times[out[k - 1][0]])
-                if dt_k > max(2.6, 2.2 * med_dt) and len(out) - k >= 6:
-                    tail_dts = [
-                        float(times[out[j][0]] - times[out[j - 1][0]])
-                        for j in range(k + 1, len(out))
-                    ]
-                    tail_med = float(np.median(tail_dts)) if tail_dts else med_dt
-                    if tail_med <= 0.65 * dt_k:
-                        out = out[k:]
-                        break
-
     raw_amps = [abs(float(y_smooth[out[k][0]]) - float(y_smooth[out[k - 1][0]])) for k in range(1, len(out))]
     det_amps = [abs(float(out[k][1]) - float(out[k - 1][1])) for k in range(1, len(out))]
     med_raw = float(np.median(raw_amps)) if raw_amps else 0.0
     med_det = float(np.median(det_amps)) if det_amps else 0.0
-    dts_cur = [float(times[out[k][0]] - times[out[k - 1][0]]) for k in range(1, len(out))] if len(times) > 0 else []
-    med_dt_cur = float(np.median(dts_cur)) if dts_cur else 0.0
 
-    def _is_weak_edge(idx_a: int, v_a: float, idx_b: int, v_b: float, *, is_lead: bool = False) -> bool:
+    def _is_weak_edge(idx_a: int, v_a: float, idx_b: int, v_b: float) -> bool:
         d_raw = float(y_smooth[idx_b]) - float(y_smooth[idx_a])
         d_det = float(v_b) - float(v_a)
-        if is_lead and med_dt_cur > 0.0 and len(times) > max(idx_a, idx_b):
-            dt_edge = abs(float(times[idx_b]) - float(times[idx_a]))
-            if dt_edge > max(2.8, 2.3 * med_dt_cur) and (med_raw <= 0.0 or abs(d_raw) < 0.80 * med_raw):
-                return True
         if med_raw > 0.0:
             if abs(d_raw) < 0.35 * med_raw:
                 return True
@@ -602,9 +631,9 @@ def _prune_edge_and_phantom_extrema(
             return True
         return False
 
-    while len(out) >= 6 and _is_weak_edge(out[0][0], out[0][1], out[1][0], out[1][1], is_lead=True):
+    while len(out) >= 6 and _is_weak_edge(out[0][0], out[0][1], out[1][0], out[1][1]):
         out = out[1:]
-    while len(out) >= 6 and _is_weak_edge(out[-2][0], out[-2][1], out[-1][0], out[-1][1], is_lead=False):
+    while len(out) >= 6 and _is_weak_edge(out[-2][0], out[-2][1], out[-1][0], out[-1][1]):
         out = out[:-1]
     return out
 
@@ -1158,6 +1187,8 @@ def extract_equipment_track(
         and max_gap_fr <= max(10, int(round(1.5 * fps)))
     )
 
+    smooth_win = max(3, int(round(0.2 * fps)) | 1)
+
     def _run_track_ext(use_marker: bool) -> tuple[list[tuple[int, float, str]], float, np.ndarray, np.ndarray, np.ndarray | None, np.ndarray | None]:
         if use_marker:
             pres_i = np.array([i for i, pt in enumerate(marker_pts) if pt is not None], dtype=np.float64)
@@ -1165,16 +1196,16 @@ def extract_equipment_track(
             my_arr = np.interp(np.arange(n, dtype=np.float64), pres_i, np.array([marker_pts[int(i)][1] for i in pres_i]))
             primary_c = mx_arr if eff_axis == "x" else my_arr
             y_raw = primary_c - np.median(primary_c)
-            y_smooth = _boxcar_smooth(y_raw, win=5)
-            y_det = y_smooth - _rolling_median(y_smooth, int(round(fps * 4.0)))
+            y_smooth = _boxcar_smooth(y_raw, win=smooth_win)
+            y_det = y_smooth - _rolling_median(y_smooth, max(5, int(round(fps * 4.0))))
             min_proms = (10.0, 7.0, 4.5)
             min_stroke_px = 6.5
         else:
             mx_arr = None
             my_arr = None
             y_cum = np.cumsum(np.asarray(vy_list, dtype=np.float64))
-            y_smooth = _boxcar_smooth(y_cum, win=5)
-            y_det = y_smooth - _rolling_median(y_smooth, int(round(fps * 3.0)))
+            y_smooth = _boxcar_smooth(y_cum, win=smooth_win)
+            y_det = y_smooth - _rolling_median(y_smooth, max(5, int(round(fps * 3.0))))
             min_proms = (10.0, 7.0)
             min_stroke_px = (
                 18.0
@@ -1316,6 +1347,7 @@ def detect_bar_lift_bounds(
     axis: str | None = None,
     expected_reps: float | None = None,
     is_unilateral: bool = False,
+    is_bench: bool = False,
 ) -> dict[str, Any] | None:
     """Detect `[first bar movement - 250ms .. last bar movement + 250ms]` for `>2` rep A-tier lifts."""
     trk = extract_equipment_track(
@@ -1372,10 +1404,10 @@ def detect_bar_lift_bounds(
 
     quiet_run = max(7, int(round(0.32 * fps)))
     if station == "rack_barbell":
-        max_lookback_sec = 5.5
+        max_lookback_sec = 5.5 if is_bench else 7.5
         max_lookahead_sec = 6.0
     elif station == "smith_bar":
-        max_lookback_sec = 4.2
+        max_lookback_sec = 7.5
         max_lookahead_sec = 4.5
     else:
         max_lookback_sec = 3.5
@@ -1498,8 +1530,6 @@ def detect_bar_lift_bounds(
     else:
         min_first_idx = 0
     streak = 0
-    rest_only_streak = 0
-    rest_only_req = max(10, int(round(0.45 * fps)))
     found_pre_rest = False
     for k in range(first_rep_idx, min_k - 1, -1):
         if _is_at_rest(k):
@@ -1510,14 +1540,6 @@ def detect_bar_lift_bounds(
                 break
         else:
             streak = 0
-        if has_rest_sig and rest_dist[k] <= r_thr * 0.85:
-            rest_only_streak += 1
-            if rest_only_streak >= rest_only_req:
-                first_move_idx = min(first_rep_idx, k + rest_only_streak)
-                found_pre_rest = True
-                break
-        else:
-            rest_only_streak = 0
 
     if not found_pre_rest:
         if station == "rack_barbell" and has_rest_sig and not marker_used:
@@ -1531,9 +1553,12 @@ def detect_bar_lift_bounds(
             else:
                 r_slice = rest_dist[min_k : first_rep_idx + 1]
                 if len(r_slice):
-                    q_thr = float(np.min(r_slice)) + 0.15 * max(1.0, float(np.ptp(r_slice)))
-                    quiet_offsets = [idx for idx, val in enumerate(r_slice) if float(val) <= q_thr]
-                    first_move_idx = min_k + (quiet_offsets[-1] if quiet_offsets else int(np.argmin(r_slice)))
+                    if is_bench:
+                        q_thr = float(np.min(r_slice)) + 0.15 * max(1.0, float(np.ptp(r_slice)))
+                        quiet_offsets = [idx for idx, val in enumerate(r_slice) if float(val) <= q_thr]
+                        first_move_idx = min_k + (quiet_offsets[-1] if quiet_offsets else int(np.argmin(r_slice)))
+                    else:
+                        first_move_idx = min_k + int(np.argmin(r_slice))
         else:
             search_slice = motion_sig[min_k : first_rep_idx + 1]
             if len(search_slice):
@@ -1835,6 +1860,7 @@ def detect_bar_lifts_multi(
     axis: str | None = None,
     expected_reps: float | None = None,
     is_unilateral: bool = False,
+    is_bench: bool = False,
 ) -> dict[str, Any]:
     """Two-stage streaming multi-set extractor for Landmark 2 (O(1)-RAM scan + local Landmark 1 trim)."""
     t_start = time.perf_counter()
@@ -1928,6 +1954,7 @@ def detect_bar_lifts_multi(
             axis=axis,
             expected_reps=expected_reps,
             is_unilateral=is_unilateral,
+            is_bench=is_bench,
         )
         if res is None:
             continue
@@ -2206,6 +2233,7 @@ def detect_pose_rep_sets(
     imgsz: int = 320,
     expected_reps: float | None = None,
     is_unilateral: bool = False,
+    is_bench: bool = False,
 ) -> list[dict[str, Any]]:
     """Split dumbbell/bodyweight blocks into individual sets using CUDA YOLO11n-Pose wrist cycles."""
     p = Path(video_path)
@@ -2430,6 +2458,7 @@ def detect_station_sets_for_video(
     post_pad_sec: float = 0.25,
     expected_reps: float | None = None,
     is_unilateral: bool = False,
+    is_bench: bool = False,
 ) -> list[dict[str, Any]]:
     """Unified Smart Set Detector dispatching to bar/stack flow or YOLO-Pose primary + DB-stand marker/fallback."""
     p = Path(video_path)
@@ -2494,6 +2523,7 @@ def detect_station_sets_for_video(
         window_dur_sec=window_dur_sec,
         expected_reps=expected_reps,
         is_unilateral=is_unilateral,
+        is_bench=is_bench,
     )
     out: list[dict[str, Any]] = []
     for item in bar_res.get("lifts", []):
