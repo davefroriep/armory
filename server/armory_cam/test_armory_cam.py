@@ -17721,6 +17721,192 @@ class TestTonightFixesRegression(unittest.TestCase):
                 svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_phase3_dual_mode_blind_auditor_unilateral_split_and_multidate_gt(self) -> None:
+        import math
+        from server.armory_cam import bench_pose_models as bm
+        ld = ac.ld
+        pc = ac.pc
+        bt = ac.bt if hasattr(ac, "bt") else None
+        if bt is None:
+            from server.armory_cam import bar_tracker as bt  # type: ignore[no-redef]
+
+        # 1. Multi-date clip resolution + _BAD_VERDICTS ("not_a_lift") filtering
+        tmp = Path(tempfile.mkdtemp(prefix="armory_phase3_gt_"))
+        try:
+            old_day = tmp / "clips" / "2026-12-03"
+            old_day.mkdir(parents=True, exist_ok=True)
+            (tmp / "audits").mkdir(parents=True, exist_ok=True)
+            (tmp / "calibration").mkdir(parents=True, exist_ok=True)
+
+            good_mp4 = old_day / "Lat_Pulldown_101500_aaa111.mp4"
+            bad_mp4 = old_day / "Lat_Pulldown_102000_bbb222.mp4"
+            for mp in (good_mp4, bad_mp4):
+                vw = cv2.VideoWriter(str(mp), cv2.VideoWriter_fourcc(*"mp4v"), 5.0, (64, 64))
+                for _ in range(10):
+                    vw.write(np.zeros((64, 64, 3), dtype=np.uint8))
+                vw.release()
+
+            gt_doc = {
+                "2026-12-11-upper-cal|upper_cal:good": {
+                    "slug": "2026-12-11-upper-cal",
+                    "date": "2026-12-11",
+                    "exId": "lat-pulldown",
+                    "exName": "Lat Pulldown",
+                    "camera": "Rack Cam",
+                    "fileName": good_mp4.name,
+                    "trimStartSec": 0.2,
+                    "trimEndSec": 1.8,
+                    "origDurSec": 2.0,
+                    "loggedReps": 10,
+                    "groundTruthReps": 10,
+                    "verdicts": ["clean"],
+                },
+                "2026-12-11-upper-cal|upper_cal:bad": {
+                    "slug": "2026-12-11-upper-cal",
+                    "date": "2026-12-11",
+                    "exId": "lat-pulldown",
+                    "exName": "Lat Pulldown",
+                    "camera": "Rack Cam",
+                    "fileName": bad_mp4.name,
+                    "trimStartSec": 0.0,
+                    "trimEndSec": 2.0,
+                    "origDurSec": 2.0,
+                    "groundTruthReps": None,
+                    "verdicts": ["not_a_lift"],
+                },
+            }
+            (tmp / "audits" / "ground_truth_index.json").write_text(json.dumps(gt_doc), encoding="utf-8")
+
+            resolved = bm._resolve_gt_entries(tmp)
+            self.assertEqual(len(resolved), 2)
+            by_fn = {r["fileName"]: r for r in resolved}
+            self.assertEqual(by_fn[good_mp4.name]["date"], "2026-12-03")
+            self.assertTrue(bm._is_usable_gt("", by_fn[good_mp4.name]["verdicts"]))
+            self.assertFalse(bm._is_usable_gt("", by_fn[bad_mp4.name]["verdicts"]))
+
+            seen_paths: list[str] = []
+
+            def _fake_extract(video_path: Path, **kwargs: object) -> dict[str, object]:
+                seen_paths.append(video_path.name)
+                return {
+                    "channel": "wrist_y",
+                    "medAmp": 0.20,
+                    "channelAmps": {"wrist_y": 0.20},
+                    "stationCx": 0.50,
+                    "medBh": 0.60,
+                    "medHipY": 0.55,
+                    "medTorsoAng": 10.0,
+                    "medW2s": 0.20,
+                    "repPeriodSec": 2.0,
+                    "leadOffsetSec": 0.5,
+                    "tailOffsetSec": 0.5,
+                    "templateWave": [round(1.0 / (32.0 ** 0.5), 4)] * 32,
+                }
+
+            with mock.patch.object(pc, "extract_golden_sample", side_effect=_fake_extract):
+                gs = pc.extract_all_golden_samples(tmp, model_path="yolo11n-pose.pt", use_cache=False)
+            self.assertEqual(seen_paths, [good_mp4.name])
+            self.assertEqual(len(gs), 1)
+            self.assertEqual(gs[0]["date"], "2026-12-03")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+        # 2. Pass B keeps high blindConfidence (>= 0.85) on a crisp 12-rep set even when logged expected_reps=10
+        def _mk_frame(t: float, *, wy: float, elb: float) -> ld.PoseFrame:
+            return ld.PoseFrame(
+                t=float(t),
+                present=True,
+                cx=0.52,
+                cy=0.50,
+                bw=0.30,
+                bh=0.62,
+                torso_ang=10.0,
+                sh_y=0.25,
+                hip_y=0.56,
+                wrist_y=wy,
+                wrist_to_sh_y=wy - 0.25,
+                elbow_ang=elb,
+                knee_ang=120.0,
+                ankle_x=0.52,
+                ankle_y=0.84,
+                torso_len=0.24,
+                hip_ankle_dy=0.28,
+            )
+
+        frames_12: list[ld.PoseFrame] = []
+        t = 0.0
+        while t <= 30.0:
+            if 3.0 <= t <= 27.0:
+                ph = 0.5 - 0.5 * math.cos(2.0 * math.pi * (t - 3.0) / 2.0)
+                frames_12.append(_mk_frame(t, wy=0.45 - 0.22 * ph, elb=95.0 + 70.0 * ph))
+            else:
+                frames_12.append(_mk_frame(t, wy=0.45, elb=95.0))
+            t += 0.2
+        blks_12 = ld.detect_lift_blocks_from_pose(frames_12, clip_dur_sec=30.0, multi_block=False, expected_reps=10)
+        self.assertEqual(len(blks_12), 1)
+        self.assertGreaterEqual(float(blks_12[0]["blindRepCount"]), 11.5)
+        self.assertGreaterEqual(float(blks_12[0]["blindConfidence"]), 0.85)
+
+        # 3. Unilateral L/R split detection in both lift_detector and bar_tracker
+        uni_frames: list[ld.PoseFrame] = []
+        t = 0.0
+        while t <= 38.0:
+            if 2.0 <= t <= 16.0:
+                ph = 0.5 - 0.5 * math.cos(2.0 * math.pi * (t - 2.0) / 2.0)
+                uni_frames.append(_mk_frame(t, wy=0.48 - 0.22 * ph, elb=95.0 + 65.0 * ph))
+            elif 21.0 <= t <= 31.0:
+                ph = 0.5 - 0.5 * math.cos(2.0 * math.pi * (t - 21.0) / 2.0)
+                uni_frames.append(_mk_frame(t, wy=0.48 - 0.22 * ph, elb=95.0 + 65.0 * ph))
+            else:
+                uni_frames.append(_mk_frame(t, wy=0.48, elb=95.0))
+            t += 0.2
+        blks_uni = ld.detect_lift_blocks_from_pose(
+            uni_frames,
+            clip_dur_sec=36.0,
+            multi_block=False,
+            expected_reps=6,
+            is_unilateral=True,
+        )
+        self.assertEqual(len(blks_uni), 1)
+        sp_pose = blks_uni[0].get("unilateralSplit")
+        self.assertIsInstance(sp_pose, dict)
+        self.assertTrue(sp_pose.get("detected"))
+        self.assertEqual(sp_pose.get("side1Reps"), 6)
+        self.assertEqual(sp_pose.get("side2Reps"), 5)
+        self.assertEqual(sp_pose.get("imbalanceReps"), 1)
+
+        # Bar-tracker unilateral split also exposes side1Reps/side2Reps/perSideReps/imbalanceReps
+        bt_times = np.arange(0.0, 28.0, 1.0, dtype=np.float64)
+        bt_ext = [
+            (0, 0.0, "min"), (1, 1.0, "max"), (2, 0.0, "min"), (3, 1.0, "max"),
+            (4, 0.0, "min"), (5, 1.0, "max"), (6, 0.0, "min"), (7, 1.0, "max"), (8, 0.0, "min"),
+            # 5s foot-switch pause from t=8..13
+            (13, 0.0, "min"), (14, 1.0, "max"), (15, 0.0, "min"), (16, 1.0, "max"),
+            (17, 0.0, "min"), (18, 1.0, "max"), (19, 0.0, "min"), (20, 1.0, "max"), (21, 0.0, "min"),
+        ]
+        sp_bt = bt.detect_unilateral_split(bt_ext, bt_times)
+        self.assertIsNotNone(sp_bt)
+        self.assertEqual(sp_bt["side1Reps"], 4)
+        self.assertEqual(sp_bt["side2Reps"], 4)
+        self.assertEqual(sp_bt["perSideReps"], 4)
+        self.assertEqual(sp_bt["imbalanceReps"], 0)
+
+        # 4. _populate_det_meta forwards blindConfidence
+        meta_out: dict[str, object] = {}
+        ac.ArmoryCamService._populate_det_meta(
+            meta_out,
+            {
+                "repCount": 10.0,
+                "blindRepCount": 12.0,
+                "repConfidence": 0.72,
+                "blindConfidence": 0.91,
+                "detectorMethod": "pose_v2:wrist_y",
+            },
+            "pose_v2",
+        )
+        self.assertEqual(meta_out["blindConfidence"], 0.91)
+        self.assertEqual(meta_out["repConfidence"], 0.72)
+
 
 if __name__ == "__main__":
     unittest.main()

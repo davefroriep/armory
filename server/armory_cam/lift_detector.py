@@ -789,6 +789,64 @@ def _target_rep_candidates(expected_reps: float | None, is_unilateral: bool = Fa
     return [val, val * 2.0] if is_unilateral else [val]
 
 
+def detect_unilateral_split_from_ext(
+    ext_list: Sequence[tuple[int, float, str]],
+    times: np.ndarray,
+) -> dict[str, Any] | None:
+    """Detect a mid-set unilateral L/R switch pause inside a combined rep extrema chain."""
+    if len(ext_list) < 13 or len(times) == 0:
+        return None
+    dts = [float(times[int(ext_list[k][0])] - times[int(ext_list[k - 1][0])]) for k in range(1, len(ext_list))]
+    if len(dts) < 6:
+        return None
+    med_dt = float(np.median(dts))
+    pause_thr = max(2.6, 2.2 * med_dt)
+
+    lo_k = max(4, int(math.floor(0.25 * len(ext_list))))
+    hi_k = min(len(ext_list) - 4, int(math.ceil(0.75 * len(ext_list))))
+    if hi_k < lo_k:
+        return None
+
+    best_k = -1
+    best_dt = 0.0
+    for k in range(lo_k, hi_k + 1):
+        dt_k = float(times[int(ext_list[k][0])] - times[int(ext_list[k - 1][0])])
+        if dt_k >= pause_thr and dt_k > best_dt:
+            best_dt = dt_k
+            best_k = k
+    if best_k < 0:
+        return None
+
+    if ext_list[best_k][2] == "min":
+        split_idx = best_k
+    elif ext_list[best_k - 1][2] == "min":
+        split_idx = best_k - 1
+    else:
+        split_idx = best_k
+
+    side1 = split_idx // 2
+    side2 = (len(ext_list) - 1 - split_idx) // 2
+    if side1 < 3 or side2 < 3:
+        return None
+    if abs(side1 - side2) > max(3, int(round(0.35 * max(side1, side2)))):
+        return None
+
+    per_side: int | float = side1 if side1 == side2 else round(0.5 * (side1 + side2), 1)
+    return {
+        "detected": True,
+        "splitSec": round(float(times[int(ext_list[split_idx][0])]), 2),
+        "pauseSec": round(best_dt, 2),
+        "side1Reps": int(side1),
+        "side2Reps": int(side2),
+        "leg1Reps": int(side1),
+        "leg2Reps": int(side2),
+        "perSideReps": per_side,
+        "perLegReps": per_side,
+        "totalReps": int(side1 + side2),
+        "imbalanceReps": int(abs(side1 - side2)),
+    }
+
+
 def compute_rep_confidence(
     *,
     rep_count: float,
@@ -1458,6 +1516,7 @@ def detect_lift_blocks_from_pose(
             ce = int(cyc["lastRepIdx"])
             dom_ch = str(cyc["channel"])
             rep_count = float(cyc["repCount"])
+            cal_active = bool(cal_profile and cal_profile.get("active"))
             if expected_reps is not None:
                 blind_cyc = _detect_rep_cycles(
                     frames,
@@ -1470,6 +1529,7 @@ def detect_lift_blocks_from_pose(
                 )
                 blind_reps = float(blind_cyc["repCount"]) if blind_cyc is not None else rep_count
             else:
+                blind_cyc = cyc
                 blind_reps = rep_count
             ext_local = cyc.get("extremaLocal") or []
             cyc_dts = [
@@ -1484,7 +1544,31 @@ def detect_lift_blocks_from_pose(
                 amps=cyc_amps,
                 snr=float(cyc.get("normAmp") or 1.5),
                 marker_used=False,
-                cal_active=bool(cal_profile and cal_profile.get("active")),
+                cal_active=cal_active,
+            )
+            b_ext_local = (blind_cyc.get("extremaLocal") if blind_cyc is not None else None) or ext_local
+            b_dts = [
+                float(frames[sp_s + int(b_ext_local[k][0])].t - frames[sp_s + int(b_ext_local[k - 1][0])].t)
+                for k in range(1, len(b_ext_local))
+            ]
+            b_amps = [abs(float(b_ext_local[k][1]) - float(b_ext_local[k - 1][1])) for k in range(1, len(b_ext_local))]
+            b_snr = float(blind_cyc.get("normAmp") if blind_cyc is not None else cyc.get("normAmp") or 1.5)
+            blind_conf: float | None = compute_rep_confidence(
+                rep_count=blind_reps,
+                blind_reps=None,
+                dts=b_dts,
+                amps=b_amps,
+                snr=b_snr,
+                marker_used=False,
+                cal_active=cal_active,
+            )
+            unilateral_split = (
+                detect_unilateral_split_from_ext(
+                    b_ext_local,
+                    np.asarray([f.t for f in frames[sp_s : sp_e + 1]], dtype=np.float64),
+                )
+                if is_unilateral
+                else None
             )
             det_method = f"pose_v2:{dom_ch}"
         else:
@@ -1493,6 +1577,8 @@ def detect_lift_blocks_from_pose(
             rep_count = 0.0
             blind_reps = None
             rep_conf = None
+            blind_conf = None
+            unilateral_split = None
             det_method = "pose_v2:isometric"
 
         core_frames = [frames[k] for k in range(cs, ce + 1) if frames[k].present]
@@ -1747,7 +1833,9 @@ def detect_lift_blocks_from_pose(
             "repCount": rep_count,
             "blindRepCount": (round(blind_reps, 1) if blind_reps is not None else None),
             "repConfidence": rep_conf,
+            "blindConfidence": blind_conf,
             "detectorMethod": det_method,
+            **({"unilateralSplit": unilateral_split} if unilateral_split is not None else {}),
             "eqSignal": has_eq,
             "peakScore": round(peak_score, 2),
             "stationCx": round(station_cx, 3),
@@ -1927,14 +2015,27 @@ def detect_situp_pose_from_frames(
         blind_reps = rep_count
     sit_dts = [float(times[ext[k][0]] - times[ext[k - 1][0]]) for k in range(1, len(ext))]
     sit_amps = [abs(float(ext[k][1]) - float(ext[k - 1][1])) for k in range(1, len(ext))]
+    sit_snr = (med_amp / 0.048) if med_amp > 0.0 else 1.5
+    sit_cal = bool(cal_profile and cal_profile.get("active"))
     sit_conf = compute_rep_confidence(
         rep_count=float(rep_count),
         blind_reps=float(blind_reps),
         dts=sit_dts,
         amps=sit_amps,
-        snr=(med_amp / 0.048) if med_amp > 0.0 else 1.5,
+        snr=sit_snr,
         marker_used=False,
-        cal_active=bool(cal_profile and cal_profile.get("active")),
+        cal_active=sit_cal,
+    )
+    b_sit_dts = [float(times[pre_target_ext[k][0]] - times[pre_target_ext[k - 1][0]]) for k in range(1, len(pre_target_ext))]
+    b_sit_amps = [abs(float(pre_target_ext[k][1]) - float(pre_target_ext[k - 1][1])) for k in range(1, len(pre_target_ext))]
+    sit_blind_conf = compute_rep_confidence(
+        rep_count=float(blind_reps),
+        blind_reps=None,
+        dts=b_sit_dts,
+        amps=b_sit_amps,
+        snr=sit_snr,
+        marker_used=False,
+        cal_active=sit_cal,
     )
 
     t_first = float(times[ext[0][0]])
@@ -1963,6 +2064,7 @@ def detect_situp_pose_from_frames(
         "repCount": rep_count,
         "blindRepCount": blind_reps,
         "repConfidence": sit_conf,
+        "blindConfidence": sit_blind_conf,
         "detectorMethod": "pose_situp:sh_y",
         "startedMidRep": started_mid,
         "endedMidRep": ended_mid,

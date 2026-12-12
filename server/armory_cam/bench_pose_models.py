@@ -9,6 +9,7 @@ import argparse
 from collections import defaultdict
 import json
 from pathlib import Path
+import re
 import sys
 import time
 from typing import Any
@@ -23,9 +24,11 @@ if str(_THIS_DIR) not in sys.path:
 import bar_tracker as bt  # noqa: E402
 import lift_detector as ld  # noqa: E402
 import nightly_clip_audit as nca  # noqa: E402
+import pose_calibration as pc  # noqa: E402
 
 DEFAULT_ROOT = Path(r"S:\ArmoryCam")
 DEFAULT_OUT = DEFAULT_ROOT / "audits" / "pose_model_benchmark.json"
+_DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _resolve_gt_entries(root: Path) -> list[dict[str, Any]]:
@@ -75,7 +78,8 @@ def _resolve_gt_entries(root: Path) -> list[dict[str, Any]]:
             if isinstance(ent, dict):
                 rev_by_key[f"{slug}|{sk}"] = ent
 
-    review_clip_files = {p.name: p for p in (audits_dir / "review_clips").rglob("*.mp4")}
+    review_clip_files = {p.name: p for p in (audits_dir / "review_clips").rglob("*.mp4")} if (audits_dir / "review_clips").is_dir() else {}
+    clips_by_fn = {p.name: p for p in clips_dir.rglob("*.mp4")} if clips_dir.is_dir() else {}
 
     entries: list[dict[str, Any]] = []
     for gt_key, item in gt_raw.items():
@@ -86,6 +90,8 @@ def _resolve_gt_entries(root: Path) -> list[dict[str, Any]]:
         vpath: Path | None = None
         if fn and dt and (clips_dir / dt / fn).is_file():
             vpath = clips_dir / dt / fn
+        elif fn and fn in clips_by_fn:
+            vpath = clips_by_fn[fn]
         elif fn and fn in review_clip_files:
             vpath = review_clip_files[fn]
         else:
@@ -95,10 +101,13 @@ def _resolve_gt_entries(root: Path) -> list[dict[str, Any]]:
                 vpath = review_clip_files[Path(rurl).name]
         if vpath is None or not vpath.is_file():
             continue
+        if _DATE_DIR_RE.fullmatch(vpath.parent.name):
+            dt = vpath.parent.name
 
         rev = rev_by_key.get(gt_key, {})
         cam = (
-            cam_by_fn.get(fn)
+            str(item.get("camera") or "").strip()
+            or cam_by_fn.get(fn)
             or cam_by_key.get(gt_key)
             or str(rev.get("camera") or "").strip()
         )
@@ -142,7 +151,11 @@ def _resolve_gt_entries(root: Path) -> list[dict[str, Any]]:
     return entries
 
 
-def _is_usable_gt(notes: str) -> bool:
+def _is_usable_gt(notes: str, verdicts: list[str] | None = None) -> bool:
+    if verdicts:
+        v_low = {str(v).strip().lower() for v in verdicts}
+        if v_low & pc._BAD_VERDICTS:
+            return False
     low = (notes or "").strip().lower()
     return not any(tok in low for tok in ("non lift", "shouldnt use", "shouldn't use"))
 
@@ -267,13 +280,29 @@ def evaluate_model(
 
             # For unilateral exercises, compare repsPerLeg (if present) vs groundTruthReps
             pred_reps: float | None = None
+            blind_pred_reps: float | None = None
             if detected and gt_reps is not None:
                 if res.get("repsPerLeg") is not None:
                     pred_reps = float(res["repsPerLeg"])
                 elif res.get("repsDetected") is not None:
                     pred_reps = float(res["repsDetected"])
+                if res.get("blindRepsPerSide") is not None:
+                    blind_pred_reps = float(res["blindRepsPerSide"])
+                elif res.get("blindReps") is not None:
+                    blind_pred_reps = float(res["blindReps"])
 
             rep_err = abs(pred_reps - float(gt_reps)) if (pred_reps is not None and gt_reps is not None) else None
+            blind_rep_err = (
+                abs(blind_pred_reps - float(gt_reps))
+                if (blind_pred_reps is not None and gt_reps is not None)
+                else None
+            )
+            blind_conf = (
+                float(res["blindConfidence"])
+                if res.get("blindConfidence") is not None
+                else (float(res["repConfidence"]) if res.get("repConfidence") is not None else None)
+            )
+            rep_conf = float(res["repConfidence"]) if res.get("repConfidence") is not None else None
 
             gt_s = ent.get("trimStartSec")
             gt_e = ent.get("trimEndSec")
@@ -290,20 +319,28 @@ def evaluate_model(
             start_err = abs(float(pred_s) - float(gt_s)) if bounds_valid else None
             end_err = abs(float(pred_e) - float(gt_e)) if bounds_valid else None
             iou = _iou_1d(float(pred_s), float(pred_e), float(gt_s), float(gt_e)) if bounds_valid else None
+            usable_flag = _is_usable_gt(str(ent.get("notes") or ""), ent.get("verdicts"))
 
             rows.append({
                 "gtKey": ent["gtKey"],
                 "exId": ex_id,
+                "exName": ex_name,
                 "camera": cam,
                 "fileName": ent["fileName"],
                 "status": status,
                 "detector": res.get("detector"),
+                "detectorMethod": res.get("detectorMethod"),
                 "detected": detected,
-                "usable": _is_usable_gt(str(ent.get("notes") or "")),
+                "usable": usable_flag,
                 "elapsedSec": round(dt_s, 3),
                 "gtReps": gt_reps,
                 "predReps": pred_reps,
                 "repErr": round(rep_err, 2) if rep_err is not None else None,
+                "blindPredReps": blind_pred_reps,
+                "blindRepErr": round(blind_rep_err, 2) if blind_rep_err is not None else None,
+                "repConfidence": round(rep_conf, 3) if rep_conf is not None else None,
+                "blindConfidence": round(blind_conf, 3) if blind_conf is not None else None,
+                "unilateralSplit": res.get("unilateralSplit"),
                 "gtBounds": [gt_s, gt_e],
                 "predBounds": [pred_s, pred_e],
                 "startErrSec": round(start_err, 2) if start_err is not None else None,
@@ -327,29 +364,80 @@ def evaluate_model(
     usable_rows = [r for r in rows if r.get("usable", True)]
     n_usable_total = len(usable_rows)
     n_usable_det = sum(1 for r in usable_rows if r["detected"])
-    rep_errs = [r["repErr"] for r in rows if r["repErr"] is not None]
-    start_errs = [r["startErrSec"] for r in rows if r["startErrSec"] is not None]
-    end_errs = [r["endErrSec"] for r in rows if r["endErrSec"] is not None]
-    ious = [r["iou"] for r in rows if r["iou"] is not None]
+    rep_errs = [r["repErr"] for r in usable_rows if r["repErr"] is not None]
+    blind_errs = [r["blindRepErr"] for r in usable_rows if r["blindRepErr"] is not None]
+    hiconf_blind_errs = [
+        r["blindRepErr"]
+        for r in usable_rows
+        if r["blindRepErr"] is not None and r.get("blindConfidence") is not None and float(r["blindConfidence"]) >= 0.85
+    ]
+    start_errs = [r["startErrSec"] for r in usable_rows if r["startErrSec"] is not None]
+    end_errs = [r["endErrSec"] for r in usable_rows if r["endErrSec"] is not None]
+    ious = [r["iou"] for r in usable_rows if r["iou"] is not None]
+
+    def _summarize_group(g_rows: list[dict[str, Any]]) -> dict[str, Any]:
+        u_rows = [x for x in g_rows if x.get("usable", True)]
+        re_list = [x["repErr"] for x in u_rows if x["repErr"] is not None]
+        be_list = [x["blindRepErr"] for x in u_rows if x["blindRepErr"] is not None]
+        se_list = [x["startErrSec"] for x in u_rows if x["startErrSec"] is not None]
+        ee_list = [x["endErrSec"] for x in u_rows if x["endErrSec"] is not None]
+        iou_list = [x["iou"] for x in u_rows if x["iou"] is not None]
+
+        n_u = len(u_rows)
+        u_det = sum(1 for x in u_rows if x["detected"])
+        b_eval = len(be_list)
+        b_exact = sum(1 for e in be_list if e <= 0.25)
+        b_exact_pct = round(100.0 * b_exact / b_eval, 1) if b_eval else None
+        b_off2 = sum(1 for e in be_list if e >= 1.75)
+        b_off2_pct = round(100.0 * b_off2 / b_eval, 1) if b_eval else None
+        s_mae = round(float(np.mean(se_list)), 2) if se_list else None
+        e_mae = round(float(np.mean(ee_list)), 2) if ee_list else None
+        m_iou = round(float(np.mean(iou_list)), 4) if iou_list else None
+
+        ready_preview = bool(
+            n_u >= 5
+            and u_det == n_u
+            and b_eval >= 5
+            and (b_exact_pct is not None and b_exact_pct >= 95.0)
+            and (b_off2 == 0)
+            and (s_mae is not None and s_mae <= 1.2)
+            and (e_mae is not None and e_mae <= 1.2)
+            and (m_iou is not None and m_iou >= 0.93)
+        )
+        first = g_rows[0] if g_rows else {}
+        return {
+            "exId": first.get("exId"),
+            "exName": first.get("exName") or first.get("exId"),
+            "camera": first.get("camera"),
+            "n": len(g_rows),
+            "nUsable": n_u,
+            "detected": sum(1 for x in g_rows if x["detected"]),
+            "usableDetected": u_det,
+            "repMAE": round(float(np.mean(re_list)), 2) if re_list else None,
+            "exactReps": sum(1 for e in re_list if e <= 0.25),
+            "blindEval": b_eval,
+            "blindRepMAE": round(float(np.mean(be_list)), 2) if be_list else None,
+            "blindExactReps": b_exact,
+            "blindExactPct": b_exact_pct,
+            "blindOffBy2Plus": b_off2,
+            "blindOffBy2PlusPct": b_off2_pct,
+            "startMAE": s_mae,
+            "endMAE": e_mae,
+            "meanIoU": m_iou,
+            "auditReadyPreview": ready_preview,
+        }
 
     by_ex: dict[str, dict[str, Any]] = {}
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    by_ex_cam: dict[str, dict[str, Any]] = {}
+    grouped_cam: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for r in rows:
         grouped[r["exId"]].append(r)
+        grouped_cam[f"{r['exId']}|{r['camera']}"].append(r)
     for ex_id, ex_rows in sorted(grouped.items()):
-        re_list = [x["repErr"] for x in ex_rows if x["repErr"] is not None]
-        se_list = [x["startErrSec"] for x in ex_rows if x["startErrSec"] is not None]
-        ee_list = [x["endErrSec"] for x in ex_rows if x["endErrSec"] is not None]
-        iou_list = [x["iou"] for x in ex_rows if x["iou"] is not None]
-        by_ex[ex_id] = {
-            "n": len(ex_rows),
-            "detected": sum(1 for x in ex_rows if x["detected"]),
-            "repMAE": round(float(np.mean(re_list)), 2) if re_list else None,
-            "exactReps": sum(1 for e in re_list if e <= 0.25),
-            "startMAE": round(float(np.mean(se_list)), 2) if se_list else None,
-            "endMAE": round(float(np.mean(ee_list)), 2) if ee_list else None,
-            "meanIoU": round(float(np.mean(iou_list)), 4) if iou_list else None,
-        }
+        by_ex[ex_id] = _summarize_group(ex_rows)
+    for k_ec, ec_rows in sorted(grouped_cam.items()):
+        by_ex_cam[k_ec] = _summarize_group(ec_rows)
 
     summary = {
         "model": model_path.name,
@@ -366,6 +454,14 @@ def evaluate_model(
         "repMAE": round(float(np.mean(rep_errs)), 3) if rep_errs else None,
         "repExactPct": round(100.0 * sum(1 for e in rep_errs if e <= 0.25) / max(1, len(rep_errs)), 1) if rep_errs else None,
         "repWithin1Pct": round(100.0 * sum(1 for e in rep_errs if e <= 1.05) / max(1, len(rep_errs)), 1) if rep_errs else None,
+        "blindRepEvaluated": len(blind_errs),
+        "blindRepMAE": round(float(np.mean(blind_errs)), 3) if blind_errs else None,
+        "blindExactPct": round(100.0 * sum(1 for e in blind_errs if e <= 0.25) / max(1, len(blind_errs)), 1) if blind_errs else None,
+        "blindWithin1Pct": round(100.0 * sum(1 for e in blind_errs if e <= 1.05) / max(1, len(blind_errs)), 1) if blind_errs else None,
+        "blindOffBy2PlusPct": round(100.0 * sum(1 for e in blind_errs if e >= 1.75) / max(1, len(blind_errs)), 1) if blind_errs else None,
+        "hiConfBlindEvaluated": len(hiconf_blind_errs),
+        "hiConfBlindExactPct": round(100.0 * sum(1 for e in hiconf_blind_errs if e <= 0.25) / max(1, len(hiconf_blind_errs)), 1) if hiconf_blind_errs else None,
+        "hiConfBlindOffBy2PlusPct": round(100.0 * sum(1 for e in hiconf_blind_errs if e >= 1.75) / max(1, len(hiconf_blind_errs)), 1) if hiconf_blind_errs else None,
         "startMAE": round(float(np.mean(start_errs)), 3) if start_errs else None,
         "endMAE": round(float(np.mean(end_errs)), 3) if end_errs else None,
         "meanIoU": round(float(np.mean(ious)), 4) if ious else None,
@@ -373,6 +469,7 @@ def evaluate_model(
         "totalSec": round(total_sec, 2),
         "peakVramMB": peak_vram_mb,
         "byExercise": by_ex,
+        "byExerciseCamera": by_ex_cam,
         "rows": rows,
     }
     return summary
@@ -380,35 +477,41 @@ def evaluate_model(
 
 def _print_summary(summaries: list[dict[str, Any]]) -> None:
     hdr = (
-        f"{'Model':<18} {'1E':>2} {'LR':>2} {'LOO':>3} | "
-        f"{'Det':>7} {'Usable':>7} | {'RepMAE':>6} {'Exact':>6} {'<=1':>6} | "
-        f"{'StartMAE':>8} {'EndMAE':>7} {'IoU':>6} | {'s/clip':>6} {'VRAM':>6}"
+        f"{'Model':<16} {'1E':>2} {'LR':>2} {'LOO':>3} | "
+        f"{'Usable':>7} | {'P-Ex':>6} {'<=1':>6} | "
+        f"{'B-MAE':>5} {'B-Ex':>6} {'B>=2':>5} | "
+        f"{'sMAE':>6} {'eMAE':>6} {'IoU':>6} | {'s/clip':>6}"
     )
     print(hdr)
     print("-" * len(hdr))
     for s in summaries:
-        det_str = f"{s['clipsDetected']}/{s['clipsTotal']}"
         u_str = f"{s.get('usableClipsDetected', s['clipsDetected'])}/{s.get('usableClipsTotal', s['clipsTotal'])}"
-        rmae = f"{s['repMAE']:.3f}" if s["repMAE"] is not None else "n/a"
         ex_p = f"{s['repExactPct']:.1f}%" if s["repExactPct"] is not None else "n/a"
         w1_p = f"{s['repWithin1Pct']:.1f}%" if s["repWithin1Pct"] is not None else "n/a"
+        bmae = f"{s['blindRepMAE']:.2f}" if s.get("blindRepMAE") is not None else "n/a"
+        bex = f"{s['blindExactPct']:.1f}%" if s.get("blindExactPct") is not None else "n/a"
+        bo2 = f"{s['blindOffBy2PlusPct']:.1f}%" if s.get("blindOffBy2PlusPct") is not None else "n/a"
         smae = f"{s['startMAE']:.2f}s" if s["startMAE"] is not None else "n/a"
         emae = f"{s['endMAE']:.2f}s" if s["endMAE"] is not None else "n/a"
         iou_s = f"{s['meanIoU']:.3f}" if s["meanIoU"] is not None else "n/a"
         print(
-            f"{s['model']:<18} {'Y' if s['useOneEuro'] else 'N':>2} "
+            f"{s['model']:<16} {'Y' if s['useOneEuro'] else 'N':>2} "
             f"{'Y' if s['useLoggedReps'] else 'N':>2} {'Y' if s['calibrateLOO'] else 'N':>3} | "
-            f"{det_str:>7} {u_str:>7} | {rmae:>6} {ex_p:>6} {w1_p:>6} | "
-            f"{smae:>8} {emae:>7} {iou_s:>6} | {s['avgSecPerClip']:>6.2f} {s['peakVramMB']:>5.0f}M"
+            f"{u_str:>7} | {ex_p:>6} {w1_p:>6} | "
+            f"{bmae:>5} {bex:>6} {bo2:>5} | "
+            f"{smae:>6} {emae:>6} {iou_s:>6} | {s['avgSecPerClip']:>6.2f}"
         )
     if summaries:
         last = summaries[-1]
-        print("\nPer-exercise breakdown (latest run):")
-        for ex_id, ex_s in last["byExercise"].items():
+        ec_map = last.get("byExerciseCamera") or last.get("byExercise") or {}
+        print("\nPer-(exercise, camera) breakdown (latest run):")
+        for key, ex_s in ec_map.items():
+            tag = " [READY]" if ex_s.get("auditReadyPreview") else ""
             print(
-                f"  {ex_id:<34} det={ex_s['detected']}/{ex_s['n']} "
-                f"repMAE={ex_s['repMAE']} exact={ex_s['exactReps']} "
-                f"sMAE={ex_s['startMAE']} eMAE={ex_s['endMAE']} IoU={ex_s['meanIoU']}"
+                f"  {key:<48} u={ex_s['usableDetected']}/{ex_s['nUsable']} "
+                f"bMAE={ex_s.get('blindRepMAE')} bEx={ex_s.get('blindExactPct')}% "
+                f"b>=2={ex_s.get('blindOffBy2Plus')} sMAE={ex_s['startMAE']} "
+                f"eMAE={ex_s['endMAE']} IoU={ex_s['meanIoU']}{tag}"
             )
 
 

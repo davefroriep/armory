@@ -11287,6 +11287,9 @@ class ArmoryCamService:
             blk.get("blindRepCount") if blk.get("blindRepCount") is not None else blk.get("repCount")
         )
         meta_out["repConfidence"] = blk.get("repConfidence")
+        meta_out["blindConfidence"] = (
+            blk.get("blindConfidence") if blk.get("blindConfidence") is not None else blk.get("repConfidence")
+        )
         if blk.get("unilateralSplit") is not None:
             meta_out["unilateralSplit"] = blk.get("unilateralSplit")
 
@@ -12141,6 +12144,7 @@ class ArmoryCamService:
                 "priorReps": det_meta.get("priorReps"),
                 "blindReps": det_meta.get("blindReps"),
                 "repConfidence": det_meta.get("repConfidence"),
+                "blindConfidence": det_meta.get("blindConfidence"),
             }
             if det_meta.get("unilateralSplit") is not None:
                 clip_extra_meta["unilateralSplit"] = det_meta.get("unilateralSplit")
@@ -32556,12 +32560,19 @@ def create_app(service: ArmoryCamService) -> Flask:
                     idx_map = {}
             for sk in updated_keys:
                 ent = sets_map[sk]
+                lan_parts = [p for p in str(ent.get("lanUrl") or "").split("/") if p]
+                clip_date = (
+                    lan_parts[1]
+                    if len(lan_parts) >= 3 and lan_parts[0] == "clips" and len(lan_parts[1]) == 10 and lan_parts[1][4] == "-"
+                    else audit_date
+                )
                 idx_map[f"{clean_slug}|{sk}"] = {
                     "slug": clean_slug,
-                    "date": audit_date,
+                    "date": clip_date,
                     "setKey": sk,
                     "exId": ent.get("exId"),
                     "exName": ent.get("exName"),
+                    "camera": ent.get("camera"),
                     "setLabel": ent.get("setLabel"),
                     "fileName": ent.get("fileName"),
                     "autoStatus": ent.get("autoStatus"),

@@ -677,10 +677,14 @@ def detect_unilateral_split(
         "detected": True,
         "splitSec": round(float(times[ext_list[split_idx][0]]), 2),
         "pauseSec": round(best_dt, 2),
+        "side1Reps": int(leg1),
+        "side2Reps": int(leg2),
         "leg1Reps": int(leg1),
         "leg2Reps": int(leg2),
+        "perSideReps": per_leg,
         "perLegReps": per_leg,
         "totalReps": int(leg1 + leg2),
+        "imbalanceReps": int(abs(leg1 - leg2)),
     }
 
 
@@ -1646,9 +1650,13 @@ def detect_bar_lift_bounds(
         blind_ext = _restore_edge_anchors(pre_prune_ext)
         blind_full_reps = int((len(blind_ext) - 1) // 2)
     else:
+        blind_ext = ext_list
         blind_full_reps = full_reps
     bar_dts = [float(times[ext_list[k][0]] - times[ext_list[k - 1][0]]) for k in range(1, len(ext_list))]
     bar_amps = [abs(float(ext_list[k][1]) - float(ext_list[k - 1][1])) for k in range(1, len(ext_list))]
+    b_bar_dts = [float(times[blind_ext[k][0]] - times[blind_ext[k - 1][0]]) for k in range(1, len(blind_ext))]
+    b_bar_amps = [abs(float(blind_ext[k][1]) - float(blind_ext[k - 1][1])) for k in range(1, len(blind_ext))]
+    bar_snr = float(trk["strokePx"]) / (6.5 if marker_used else 13.5)
     try:
         import lift_detector as _ld  # type: ignore
 
@@ -1657,14 +1665,24 @@ def detect_bar_lift_bounds(
             blind_reps=float(blind_full_reps),
             dts=bar_dts,
             amps=bar_amps,
-            snr=float(trk["strokePx"]) / (6.5 if marker_used else 13.5),
+            snr=bar_snr,
+            marker_used=marker_used,
+            cal_active=False,
+        )
+        blind_conf = _ld.compute_rep_confidence(
+            rep_count=float(blind_full_reps),
+            blind_reps=None,
+            dts=b_bar_dts,
+            amps=b_bar_amps,
+            snr=bar_snr,
             marker_used=marker_used,
             cal_active=False,
         )
     except Exception:
         bar_conf = 0.75
+        blind_conf = 0.75
     det_method = f"bar_marker:{station}" if marker_used else f"flow:{station}"
-    unilateral_split = detect_unilateral_split(ext_list, times)
+    unilateral_split = detect_unilateral_split(blind_ext, times)
 
     return {
         "startSec": start_s,
@@ -1678,6 +1696,7 @@ def detect_bar_lift_bounds(
         "repCount": full_reps,
         "blindRepCount": float(blind_full_reps),
         "repConfidence": bar_conf,
+        "blindConfidence": blind_conf,
         "detectorMethod": det_method,
         "unilateralSplit": unilateral_split,
         "strokePx": trk["strokePx"],
@@ -2508,6 +2527,7 @@ def detect_station_sets_for_video(
                     "repCount": ps["repCount"],
                     "blindRepCount": ps["repCount"],
                     "repConfidence": 0.65,
+                    "blindConfidence": 0.65,
                     "detectorMethod": "pose_db:wrist",
                     "source": "db_pose",
                     "station": st,
@@ -2561,6 +2581,7 @@ def detect_station_sets_for_video(
             "repCount": float(item["repCount"]),
             "blindRepCount": item.get("blindRepCount"),
             "repConfidence": item.get("repConfidence"),
+            "blindConfidence": item.get("blindConfidence"),
             "detectorMethod": item.get("detectorMethod"),
             "unilateralSplit": item.get("unilateralSplit"),
             "source": "equipment",

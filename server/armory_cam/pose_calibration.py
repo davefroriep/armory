@@ -27,7 +27,17 @@ if str(_THIS_DIR) not in sys.path:
 import lift_detector as ld  # noqa: E402
 
 DEFAULT_CHANNEL_PROM: dict[str, float] = {k: v for k, v in ld._REP_CHANNELS}
-_BAD_VERDICTS = {"bogus", "wrong_exercise", "non_lift"}
+_BAD_VERDICTS = {
+    "bogus",
+    "wrong_exercise",
+    "non_lift",
+    "not_a_lift",
+    "wrong_camera",
+    "bad_video",
+    "false_positive",
+    "occluded",
+}
+_DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _TEMPLATE_LEN = 32
 
 
@@ -202,7 +212,7 @@ def extract_golden_sample(
     }
 
 
-def _resolve_clip_lookup_maps(root: Path) -> tuple[dict[str, str], dict[str, str], dict[str, Path]]:
+def _resolve_clip_lookup_maps(root: Path) -> tuple[dict[str, str], dict[str, str], dict[str, Path], dict[str, Path]]:
     clips_dir = root / "clips"
     audits_dir = root / "audits"
     cam_by_fn: dict[str, str] = {}
@@ -234,7 +244,8 @@ def _resolve_clip_lookup_maps(root: Path) -> tuple[dict[str, str], dict[str, str
                 cam_by_key[f"{slug}|{sk}"] = cam
 
     rev_clips = {p.name: p for p in (audits_dir / "review_clips").rglob("*.mp4")} if (audits_dir / "review_clips").is_dir() else {}
-    return cam_by_fn, cam_by_key, rev_clips
+    clips_by_fn = {p.name: p for p in clips_dir.rglob("*.mp4")} if clips_dir.is_dir() else {}
+    return cam_by_fn, cam_by_key, rev_clips, clips_by_fn
 
 
 def _probe_video_duration_sec(vpath: Path) -> float | None:
@@ -428,7 +439,7 @@ def extract_all_golden_samples(
     audits_dir = root / "audits"
     clips_dir = root / "clips"
     cal_dir = root / "calibration"
-    cam_by_fn, cam_by_key, rev_clips = _resolve_clip_lookup_maps(root)
+    cam_by_fn, cam_by_key, rev_clips, clips_by_fn = _resolve_clip_lookup_maps(root)
     idx_by_fn = _load_index_row_by_file(root)
 
     sources: list[dict[str, Any]] = []
@@ -440,21 +451,35 @@ def extract_all_golden_samples(
             gt_raw = json.loads(gt_path.read_text(encoding="utf-8"))
         except Exception:
             gt_raw = {}
-        for gt_key, item in gt_raw.items():
-            if not isinstance(item, dict):
+        ordered_gt = sorted(
+            (
+                (gt_key, item)
+                for gt_key, item in gt_raw.items()
+                if isinstance(item, dict)
+            ),
+            key=lambda kv: (1 if str(kv[1].get("slug") or "").strip() == "manual_trim" else 0, kv[0]),
+        )
+        for gt_key, item in ordered_gt:
+            fn = str(item.get("fileName") or "").strip()
+            if fn and fn in seen_files:
                 continue
             verdicts = {str(v).strip().lower() for v in (item.get("verdicts") or [])}
             if verdicts & _BAD_VERDICTS:
+                if fn:
+                    seen_files.add(fn)
                 continue
-            fn = str(item.get("fileName") or "").strip()
             dt = str(item.get("date") or "").strip()
             vpath: Path | None = None
             if fn and dt and (clips_dir / dt / fn).is_file():
                 vpath = clips_dir / dt / fn
+            elif fn and fn in clips_by_fn:
+                vpath = clips_by_fn[fn]
             elif fn and fn in rev_clips:
                 vpath = rev_clips[fn]
             if vpath is None or not vpath.is_file():
                 continue
+            if _DATE_DIR_RE.fullmatch(vpath.parent.name):
+                dt = vpath.parent.name
 
             ex_id = str(item.get("exId") or "").strip()
             ex_name = str(item.get("exName") or "").strip()

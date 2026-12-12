@@ -603,12 +603,14 @@ def audit_single_clip(
     reps_per_leg: int | float | None = None
     leg_reps: list[int] | None = None
     foot_switch_sec: float | None = None
+    split_info = chosen.get("unilateralSplit")
+    if not (isinstance(split_info, dict) and split_info.get("detected")):
+        split_info = None
     if unilat and not is_hold:
-        split_info = chosen.get("unilateralSplit") if chosen is bar_res else None
-        if isinstance(split_info, dict) and split_info.get("detected"):
+        if split_info is not None:
             unilateral_mode = "both_legs"
-            leg_reps = [int(split_info["leg1Reps"]), int(split_info["leg2Reps"])]
-            reps_per_leg = split_info["perLegReps"]
+            leg_reps = [int(split_info.get("side1Reps") or split_info["leg1Reps"]), int(split_info.get("side2Reps") or split_info["leg2Reps"])]
+            reps_per_leg = split_info.get("perSideReps") if split_info.get("perSideReps") is not None else split_info["perLegReps"]
             foot_switch_sec = float(split_info["splitSec"])
         elif logged_reps is not None and float(logged_reps) > 0:
             lr = float(logged_reps)
@@ -627,6 +629,19 @@ def audit_single_clip(
             else:
                 unilateral_mode = "single_leg"
                 reps_per_leg = reps
+
+    blind_raw = chosen.get("blindRepCount") if chosen.get("blindRepCount") is not None else reps
+    blind_reps_per_side: int | float | None = None
+    if unilat and not is_hold and blind_raw is not None:
+        if split_info is not None:
+            per_s = split_info.get("perSideReps") if split_info.get("perSideReps") is not None else split_info.get("perLegReps")
+            blind_reps_per_side = per_s if per_s is not None else blind_raw
+        elif unilateral_mode == "both_legs":
+            half_b = float(blind_raw) * 0.5
+            blind_reps_per_side = int(round(half_b)) if abs(half_b - round(half_b)) < 1e-6 else round(half_b, 1)
+        else:
+            blind_reps_per_side = blind_raw
+    blind_conf = chosen.get("blindConfidence") if chosen.get("blindConfidence") is not None else chosen.get("repConfidence")
 
     base_status = "OK"
     reason = "Clean lift window"
@@ -667,12 +682,16 @@ def audit_single_clip(
         "leadDeadSec": lead_dead,
         "tailDeadSec": tail_dead,
         "repsDetected": reps,
-        "blindReps": chosen.get("blindRepCount") if chosen.get("blindRepCount") is not None else reps,
+        "blindReps": blind_raw,
+        "blindRepsPerSide": blind_reps_per_side,
         "repConfidence": chosen.get("repConfidence"),
+        "blindConfidence": blind_conf,
         "detectorMethod": str(chosen.get("detectorMethod") or detector),
         "unilateralMode": unilateral_mode,
         "repsPerLeg": reps_per_leg,
         "legReps": leg_reps,
+        "sideReps": leg_reps,
+        "unilateralSplit": split_info,
         "footSwitchSec": foot_switch_sec,
         "startedMidRep": started_mid_rep,
         "endedMidRep": ended_mid_rep,
