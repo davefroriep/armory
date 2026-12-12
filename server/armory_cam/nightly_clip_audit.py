@@ -42,6 +42,10 @@ if str(_THIS_DIR) not in sys.path:
 import bar_tracker as bt  # noqa: E402
 import lift_detector as ld  # noqa: E402
 import pose_calibration as pc  # noqa: E402
+try:
+    from . import backfill_manager as bm  # noqa: E402
+except ImportError:
+    import backfill_manager as bm  # noqa: E402
 
 DEFAULT_ROOT = Path(r"S:\ArmoryCam")
 DEFAULT_BACKUP_DIR = Path(r"J:\My Drive\Backups\ArmoryFit Backup")
@@ -462,6 +466,7 @@ def audit_single_clip(
     is_unilateral: bool | None = None,
     use_logged_reps_prior: bool = True,
     cal_profile: dict[str, Any] | None = None,
+    use_nvdec: bool = True,
 ) -> dict[str, Any]:
     """Run GPU YOLO-Pose + station bar/cable tracker on a saved clip and classify its quality."""
     dur_s = _probe_clip_dur(video_path)
@@ -495,7 +500,7 @@ def audit_single_clip(
             bar_res = bt.detect_bar_lift_bounds(
                 video_path,
                 station,
-                use_nvdec=True,
+                use_nvdec=use_nvdec,
                 expected_reps=exp_reps,
                 is_unilateral=unilat,
                 is_bench=is_bench,
@@ -662,6 +667,9 @@ def audit_single_clip(
         "leadDeadSec": lead_dead,
         "tailDeadSec": tail_dead,
         "repsDetected": reps,
+        "blindReps": chosen.get("blindRepCount") if chosen.get("blindRepCount") is not None else reps,
+        "repConfidence": chosen.get("repConfidence"),
+        "detectorMethod": str(chosen.get("detectorMethod") or detector),
         "unilateralMode": unilateral_mode,
         "repsPerLeg": reps_per_leg,
         "legReps": leg_reps,
@@ -699,6 +707,242 @@ def _create_offline_cam_service(root: Path) -> Any | None:
         )
     except Exception:
         return None
+
+
+def _default_cams_and_policy_for_ex(
+    ex_id: str,
+    ex_name: str,
+    backup_exercises: dict[str, dict[str, Any]] | None = None,
+) -> tuple[list[str], dict[str, Any]]:
+    ex_low = f"{ex_id} {ex_name}".lower()
+    cams: list[str] = []
+    if backup_exercises and ex_id in backup_exercises:
+        raw_cams = backup_exercises[ex_id].get("cams")
+        if isinstance(raw_cams, list):
+            cams = [str(c).strip() for c in raw_cams if str(c).strip()]
+    if not cams:
+        if "rear-delt" in ex_low or "rear delt" in ex_low or "reverse-pec" in ex_low:
+            cams = ["Rack Cam"]
+        elif "chest-fly" in ex_low or "pec-deck" in ex_low or "fly machine" in ex_low:
+            cams = ["Fly Machine Cam"]
+        elif "leg-extension" in ex_low or "leg-curl" in ex_low or "leg machine" in ex_low:
+            cams = ["Leg Machine Cam"]
+        elif any(k in ex_low for k in ("pull-up", "pull up", "chin-up", "chin up", "lateral-raise", "lateral raise")):
+            cams = ["Smith Wide", "Smith Cam"]
+        elif "smith" in ex_low or "calf" in ex_low or "bulgarian" in ex_low or "split-squat" in ex_low:
+            cams = ["Smith Cam", "Smith Wide"]
+        elif "dumbbell" in ex_low or "db " in ex_low:
+            cams = ["Rack Cam", "Smith Cam", "Smith Wide"]
+        else:
+            cams = ["Rack Cam"]
+
+    if any(k in ex_low for k in ("isometric", "hold", "dead-hang", "plank")):
+        policy = {"primary": "timer_window", "fallback": "motion", "audit": True}
+    elif any(k in ex_low for k in ("pull-up", "pull up", "chin-up", "chin up", "dip", "hanging-leg", "chest-fly", "pec-deck")):
+        policy = {"primary": "pose_v2", "fallback": "motion", "audit": True}
+    elif any(k in ex_low for k in ("cable", "pulldown", "pushdown", "face-pull", "crunch")):
+        policy = {"primary": "marker_cable", "fallback": "pose_v2", "audit": True}
+    elif any(k in ex_low for k in ("dumbbell", "lateral", "curl", "rear-delt", "rear delt")):
+        policy = {"primary": "pose_db", "fallback": "motion", "audit": True}
+    else:
+        policy = {"primary": "marker_bar", "fallback": "pose_v2", "audit": True}
+    return cams, policy
+
+
+def _stage_or_apply_backfill_for_set(
+    svc: Any,
+    *,
+    root: Path,
+    target_date: str,
+    session_id: str,
+    ex_id: str,
+    ex_name: str,
+    set_id: str,
+    set_tag: str,
+    set_at_ms: int,
+    prev_set_at_ms: int | None,
+    logged_reps: float | int | None,
+    is_unilateral: bool,
+    backup_exercises: dict[str, dict[str, Any]],
+    pose_profiles: dict[str, Any],
+    trust_state: dict[str, Any],
+) -> dict[str, Any] | None:
+    if svc is None or not session_id or not set_at_ms:
+        return None
+    cams, policy = _default_cams_and_policy_for_ex(ex_id, ex_name, backup_exercises)
+    cam_cfg = None
+    for cname in cams + ["Rack Cam", "Smith Cam"]:
+        cam_cfg = svc._find_camera_exact(cname) or svc._find_camera(cname)
+        if cam_cfg is not None:
+            break
+    if cam_cfg is None:
+        return None
+
+    hard_floor_ms = max(0, int(set_at_ms) - 180_000, (int(prev_set_at_ms) + 2_000) if prev_set_at_ms else 0)
+    win_e = int(set_at_ms) + 3_000
+    win_s = max(hard_floor_ms, int(set_at_ms) - 105_000)
+    if win_e - win_s < 4_000:
+        return None
+
+    methods = [str(policy.get("primary") or "pose_v2")]
+    fb = str(policy.get("fallback") or "motion")
+    if fb and fb != "none" and fb not in methods:
+        methods.append(fb)
+    if "motion" not in methods:
+        methods.append("motion")
+
+    cv_methods = [m for m in methods if m not in ("none", "timer_window", "motion")]
+    scan_path: Path | None = None
+    bounds: tuple[int, int] | None = None
+    method_used = ""
+    try:
+        if cv_methods:
+            scan_fps = 5.0 if all(m in ("pose_v2", "pose_db") for m in cv_methods) else 24.0
+            cand_scan = root / "previews" / f".bf_scan_{_safe_slug(set_id)[:14]}.mp4"
+            cand_scan.parent.mkdir(parents=True, exist_ok=True)
+            if svc._encode_smart_scan_clip(cam_cfg, session_id, win_s, win_e, cand_scan, scan_fps=scan_fps):
+                scan_path = cand_scan
+            else:
+                cand_scan.unlink(missing_ok=True)
+
+        for meth in methods:
+            if meth in cv_methods and scan_path is None:
+                continue
+            det_kw: dict[str, Any] = {
+                "session_id": session_id,
+                "cam_cfg": cam_cfg,
+                "win_s": win_s,
+                "win_e": win_e,
+                "set_at_ms": int(set_at_ms),
+                "equip": None,
+                "ex_name": ex_name,
+                "ex_id": ex_id,
+                "logged_reps": float(logged_reps) if (logged_reps is not None and float(logged_reps) >= 2.0) else None,
+                "shared_scan_path": scan_path,
+            }
+            cand_b = svc._detect_window_for_method(meth, **det_kw)
+            if cand_b is not None and cand_b[1] > hard_floor_ms + 4_000:
+                bounds = cand_b
+                method_used = meth
+                break
+    finally:
+        if scan_path is not None:
+            scan_path.unlink(missing_ok=True)
+
+    if bounds is None:
+        return None
+
+    b_s, b_e = int(bounds[0]), int(bounds[1])
+    segs = svc.find_segments(cam_cfg.name, session_id, b_s, b_e, source_filter="all")
+    if not segs:
+        return None
+
+    cand_dir = root / "audits" / "backfill_candidates" / target_date
+    cand_dir.mkdir(parents=True, exist_ok=True)
+    cand_name = f"{_safe_slug(ex_name)}_{_safe_slug(set_tag)}_{_safe_slug(set_id)}.mp4"
+    cand_path = cand_dir / cand_name
+    ok_enc = svc._encode_segments_mp4(
+        segs,
+        cam_cfg,
+        b_s,
+        b_e,
+        cand_path,
+        include_audio=True,
+        fast_defish=True,
+    )
+    if not ok_enc or not cand_path.is_file() or cand_path.stat().st_size <= 1000:
+        return None
+
+    cal_prof = pc.lookup_pose_profile(
+        pose_profiles,
+        ex_id=ex_id,
+        ex_name=ex_name,
+        camera=cam_cfg.name,
+    )
+    audit_res = audit_single_clip(
+        cand_path,
+        ex_id=ex_id,
+        camera=cam_cfg.name,
+        ex_name=ex_name,
+        logged_reps=logged_reps,
+        is_unilateral=is_unilateral,
+        use_logged_reps_prior=True,
+        cal_profile=cal_prof,
+    )
+
+    can_auto = (
+        trust_state.get("mode") == "auto"
+        and int(trust_state.get("cleanStreak") or 0) >= int(trust_state.get("autoThreshold") or 10)
+        and audit_res.get("status") == "OK"
+    )
+    if can_auto:
+        clips = svc.cut_clips_multi(
+            session_id=session_id,
+            ex_name=ex_name,
+            start_ms=b_s,
+            end_ms=b_e,
+            cameras=cams,
+            include_audio=True,
+            extra_meta={"autoClip": True, "autoBackfill": True, "setId": set_id, "exId": ex_id},
+        )
+        if clips:
+            bf_id = f"bf_{target_date}_{set_id}"
+            att_entries = bm.build_attach_entries(
+                clips,
+                clips_root=Path(svc.clips_root),
+                session_id=session_id,
+                ex_id=ex_id,
+                set_id=set_id,
+                source="auto_backfill",
+                backfill_id=bf_id,
+            )
+            bm.enqueue_phone_attachments(root, att_entries)
+            cand_path.unlink(missing_ok=True)
+            prim = clips[0]
+            rel_lan = str(prim.get("lanUrl") or f"/clips/{target_date}/{prim['fileName']}")
+            prim_path = Path(svc.clips_root) / target_date / prim["fileName"]
+            return {
+                "state": "auto_applied",
+                "clipPath": prim_path if prim_path.is_file() else cand_path,
+                "clipSource": "backfill_auto",
+                "camera": prim.get("camera") or cam_cfg.name,
+                "allCameras": [a["camera"] for a in att_entries],
+                "fileName": prim["fileName"],
+                "lanUrl": rel_lan,
+                "clipStartMs": b_s,
+                "clipEndMs": b_e,
+                "method": method_used,
+                "cameras": cams,
+                "auditRes": audit_res,
+                "appliedClips": [
+                    {
+                        "id": a["id"],
+                        "camera": a["camera"],
+                        "fileName": a["fileName"],
+                        "lanUrl": a["lanUrl"],
+                        "durationSec": a["durationSec"],
+                    }
+                    for a in att_entries
+                ],
+            }
+
+    rel_cand = f"{target_date}/{cand_name}"
+    return {
+        "state": "staged",
+        "clipPath": cand_path,
+        "clipSource": "backfill_staged",
+        "camera": cam_cfg.name,
+        "allCameras": cams,
+        "fileName": cand_name,
+        "lanUrl": f"/api/clips/audits/backfill-clip/{rel_cand}",
+        "candidateRelPath": rel_cand,
+        "clipStartMs": b_s,
+        "clipEndMs": b_e,
+        "method": method_used,
+        "cameras": cams,
+        "auditRes": audit_res,
+        "appliedClips": [],
+    }
 
 
 def _generate_tape_review_clip(
@@ -753,6 +997,7 @@ def run_clip_audit(
     root: Path = DEFAULT_ROOT,
     backup_dir: Path = DEFAULT_BACKUP_DIR,
     generate_missing: bool = False,
+    stage_backfills: bool = False,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     audits_dir = root / "audits"
@@ -787,15 +1032,22 @@ def run_clip_audit(
         }
 
     videos_by_id = {str(v["id"]): v for v in (backup.get("videos") or []) if isinstance(v, dict) and v.get("id")}
-    custom_ex_names = {
-        str(e["id"]): str(e["name"])
+    backup_exercises = {
+        str(e["id"]): e
         for e in (backup.get("exercises") or [])
-        if isinstance(e, dict) and e.get("id") and e.get("name")
+        if isinstance(e, dict) and e.get("id")
+    }
+    custom_ex_names = {
+        eid: str(e["name"])
+        for eid, e in backup_exercises.items()
+        if e.get("name")
     }
     clip_idx = _load_clip_index(clips_root)
     pose_profiles = pc.load_pose_profiles(root)
     missed_events = _load_missed_autoclips(audits_dir, target_date)
-    offline_svc: Any | None = _create_offline_cam_service(root) if generate_missing else None
+    offline_svc: Any | None = _create_offline_cam_service(root) if (generate_missing or stage_backfills) else None
+    resolved_bf_keys = bm.load_resolved_backfill_keys(root) if stage_backfills else set()
+    trust_state = bm.load_trust_state(root) if stage_backfills else bm._default_trust_state()
 
     audited_sets: list[dict[str, Any]] = []
     counts = {
@@ -806,6 +1058,8 @@ def run_clip_audit(
         "overlap": 0,
         "bogus": 0,
         "missing": 0,
+        "backfillStaged": 0,
+        "backfillAutoApplied": 0,
     }
     total_dead_saved = 0.0
 
@@ -813,9 +1067,16 @@ def run_clip_audit(
         sess_name = str(sess.get("name") or "Strength")
         sess_id = str(sess.get("id") or "")
         has_tape = bool(sess_id and (tapes_root / sess_id).is_dir())
+        done_times = sorted(
+            int(st_row["at"])
+            for ex_row in (sess.get("exs") or [])
+            for st_row in (ex_row.get("sets") or [])
+            if st_row.get("done") and isinstance(st_row.get("at"), (int, float))
+        )
         for ex_i, se in enumerate(sess.get("exs") or []):
             ex_id = str(se.get("exId") or "")
             work_n = 0
+            prev_same_ex_at_ms: int | None = None
             for st_idx, st in enumerate(se.get("sets") or []):
                 is_w = st.get("kind") == "w"
                 if not is_w:
@@ -835,6 +1096,17 @@ def run_clip_audit(
                 logged_w_kg = round(float(raw_w), 2) if isinstance(raw_w, (int, float)) else None
                 logged_w_lb = round(float(raw_w) * _KG_TO_LB, 1) if isinstance(raw_w, (int, float)) else None
                 set_at_ms = int(st["at"]) if isinstance(st.get("at"), (int, float)) else None
+                prev_any_at_ms: int | None = None
+                if set_at_ms is not None:
+                    earlier = [t for t in done_times if t < set_at_ms]
+                    prev_any_at_ms = earlier[-1] if earlier else None
+                is_batch_checkoff = bool(
+                    set_at_ms is not None
+                    and prev_same_ex_at_ms is not None
+                    and 0 <= (set_at_ms - prev_same_ex_at_ms) < 15_000
+                )
+                if set_at_ms is not None:
+                    prev_same_ex_at_ms = set_at_ms
 
                 counts["totalSets"] += 1
                 vids = [videos_by_id[str(vid)] for vid in (st.get("vids") or []) if str(vid) in videos_by_id]
@@ -856,18 +1128,69 @@ def run_clip_audit(
                 cp0: Path | None = None
                 lan_url = ""
                 cam0 = ""
+                all_cams: list[str] = []
                 clip_start_ms: int | None = None
                 clip_end_ms: int | None = None
+                backfill_meta: dict[str, Any] | None = None
+                precomputed_res: dict[str, Any] | None = None
 
                 if resolved_files:
                     vm0, cp0 = resolved_files[0]
                     cam0 = str(vm0.get("camera") or "")
+                    all_cams = [str(vm.get("camera") or "") for vm, _ in resolved_files]
                     lan_url = _normalize_clip_url(
                         str(vm0.get("lanUrl") or ""),
                         f"/clips/{target_date}/{cp0.name}",
                     )
                     clip_start_ms = int(vm0["clipStartMs"]) if isinstance(vm0.get("clipStartMs"), (int, float)) else None
                     clip_end_ms = int(vm0["clipEndMs"]) if isinstance(vm0.get("clipEndMs"), (int, float)) else None
+                elif (
+                    stage_backfills
+                    and has_tape
+                    and set_at_ms
+                    and offline_svc is not None
+                    and not is_batch_checkoff
+                    and (sess_id, set_id) not in resolved_bf_keys
+                ):
+                    bf_res = _stage_or_apply_backfill_for_set(
+                        offline_svc,
+                        root=root,
+                        target_date=target_date,
+                        session_id=sess_id,
+                        ex_id=ex_id,
+                        ex_name=ex_name,
+                        set_id=set_id,
+                        set_tag=set_tag,
+                        set_at_ms=set_at_ms,
+                        prev_set_at_ms=prev_any_at_ms,
+                        logged_reps=logged_reps,
+                        is_unilateral=is_unilateral,
+                        backup_exercises=backup_exercises,
+                        pose_profiles=pose_profiles,
+                        trust_state=trust_state,
+                    )
+                    if bf_res is not None:
+                        cp0 = bf_res["clipPath"]
+                        cam0 = str(bf_res["camera"])
+                        all_cams = list(bf_res["allCameras"])
+                        clip_source = str(bf_res["clipSource"])
+                        lan_url = str(bf_res["lanUrl"])
+                        clip_start_ms = int(bf_res["clipStartMs"])
+                        clip_end_ms = int(bf_res["clipEndMs"])
+                        precomputed_res = bf_res["auditRes"]
+                        backfill_meta = {
+                            "state": bf_res["state"],
+                            "method": bf_res["method"],
+                            "cameras": bf_res["cameras"],
+                            "autoStartMs": clip_start_ms,
+                            "autoEndMs": clip_end_ms,
+                            "candidateRelPath": bf_res.get("candidateRelPath", ""),
+                            "appliedClips": bf_res.get("appliedClips", []),
+                        }
+                        if bf_res["state"] == "auto_applied":
+                            counts["backfillAutoApplied"] += 1
+                        else:
+                            counts["backfillStaged"] += 1
                 elif generate_missing and has_tape and set_at_ms and offline_svc is not None:
                     gen = _generate_tape_review_clip(
                         offline_svc,
@@ -881,6 +1204,7 @@ def run_clip_audit(
                     )
                     if gen is not None:
                         cp0, cam0, clip_start_ms, clip_end_ms = gen
+                        all_cams = [cam0]
                         clip_source = "tape_generated"
                         lan_url = f"/api/clips/audits/review-clip/{target_date}/{cp0.name}"
 
@@ -922,7 +1246,7 @@ def run_clip_audit(
                     ex_name=ex_name,
                     camera=cam0,
                 )
-                res = audit_single_clip(
+                res = precomputed_res or audit_single_clip(
                     cp0,
                     ex_id=ex_id,
                     camera=cam0,
@@ -967,9 +1291,10 @@ def run_clip_audit(
                     "status": status,
                     "clipSource": clip_source,
                     "camera": cam0,
-                    "allCameras": [str(vm.get("camera") or "") for vm, _ in resolved_files] or ([cam0] if cam0 else []),
+                    "allCameras": all_cams or ([cam0] if cam0 else []),
                     "fileName": cp0.name,
                     "lanUrl": lan_url,
+                    **({"backfill": backfill_meta} if backfill_meta is not None else {}),
                     "autoClip": bool(idx_row.get("autoClip", clip_source == "saved")),
                     "loggedReps": logged_reps,
                     "loggedWeightKg": logged_w_kg,
@@ -992,7 +1317,13 @@ def run_clip_audit(
     tot = max(1, counts["totalSets"])
     clean_pct = round(100.0 * counts["ok"] / tot, 1)
     needs_review = (
-        counts["bogus"] + counts["missing"] + counts["trimLoose"] + counts["cutShort"] + counts["overlap"]
+        counts["bogus"]
+        + counts["missing"]
+        + counts["trimLoose"]
+        + counts["cutShort"]
+        + counts["overlap"]
+        + counts["backfillStaged"]
+        + counts["backfillAutoApplied"]
     ) > 0
     report = {
         "ok": True,
@@ -1082,13 +1413,22 @@ def queue_morning_notify(report: dict[str, Any], *, root: Path = DEFAULT_ROOT) -
     sc = report.get("scorecard") or {}
     d_str = str(report.get("date") or "")
     cut_ov = int(sc.get("cutShort") or 0) + int(sc.get("overlap") or 0)
+    bf_staged = int(sc.get("backfillStaged") or 0)
+    bf_auto = int(sc.get("backfillAutoApplied") or 0)
+    trust = bm.load_trust_state(root)
+    bf_note = ""
+    if bf_staged > 0:
+        bf_note = f" · {bf_staged} missed set(s) staged for review"
+    elif bf_auto > 0:
+        bf_note = f" · {bf_auto} missed set(s) auto-attached"
+    trust_note = f" · Trust {trust.get('cleanStreak', 0)}/{trust.get('autoThreshold', 10)} ({trust.get('mode', 'review')})"
     pending = {
         "date": d_str,
         "title": f"Armory Clip Audit ({d_str}): {sc.get('ok', 0)}/{sc.get('totalSets', 0)} clean",
         "message": (
             f"Clean {sc.get('cleanRatePct', 0)}% · Loose {sc.get('trimLoose', 0)} "
-            f"· Cut/Overlap {cut_ov} · Bogus {sc.get('bogus', 0)} · Missing {sc.get('missing', 0)} "
-            f"({sc.get('reclaimableDeadSec', 0)}s dead time) · Tap to watch & mark ground truth."
+            f"· Cut/Overlap {cut_ov} · Bogus {sc.get('bogus', 0)} · Missing {sc.get('missing', 0)}"
+            f"{bf_note}{trust_note} · Tap to watch & review."
         ),
         "url": f"{DEFAULT_LAN_BASE}/clip-audit/{d_str}",
         "tags": "movie_camera,clipboard" if not report.get("needsReview") else "warning,movie_camera",
@@ -1141,6 +1481,7 @@ def main() -> int:
     ap.add_argument("--last-n", type=int, default=0, help="Audit the N most recent strength workout dates")
     ap.add_argument("--include-today", action="store_true", help="Include today's date when using --last-n")
     ap.add_argument("--generate-missing", action="store_true", help="Cut missing sets from DVR tape when available")
+    ap.add_argument("--stage-backfills", action="store_true", help="Stage (or trust-gated auto-attach) missing set clips from DVR tape")
     ap.add_argument("--auto-queue", action="store_true", help="Queue morning ntfy summary if workout ran")
     ap.add_argument("--deliver-pending", action="store_true", help="Deliver queued morning ntfy summary")
     ap.add_argument("--root", default=str(DEFAULT_ROOT))
@@ -1160,7 +1501,13 @@ def main() -> int:
             print("No recent strength sessions found in backup.")
             return 0
         for d in dates:
-            rep = run_clip_audit(d, root=root, backup_dir=backup_dir, generate_missing=args.generate_missing)
+            rep = run_clip_audit(
+                d,
+                root=root,
+                backup_dir=backup_dir,
+                generate_missing=args.generate_missing,
+                stage_backfills=args.stage_backfills,
+            )
             if rep.get("skipped"):
                 print(f"[{d}] Skipped: {rep.get('reason')}")
                 continue
@@ -1174,7 +1521,13 @@ def main() -> int:
         return 0
 
     target_date = args.date or (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
-    report = run_clip_audit(target_date, root=root, backup_dir=backup_dir, generate_missing=args.generate_missing)
+    report = run_clip_audit(
+        target_date,
+        root=root,
+        backup_dir=backup_dir,
+        generate_missing=args.generate_missing,
+        stage_backfills=args.stage_backfills,
+    )
     if report.get("skipped"):
         print(f"[{target_date}] Skipped: {report.get('reason')}")
         return 0

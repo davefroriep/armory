@@ -50,6 +50,7 @@ select{
 .btn.acc{background:rgba(56,189,248,.16);border-color:rgba(56,189,248,.5);color:#7dd3fc}
 .btn.ok{background:rgba(34,197,94,.16);border-color:rgba(34,197,94,.5);color:#86efac}
 .btn.warn{background:rgba(245,158,11,.16);border-color:rgba(245,158,11,.5);color:#fcd34d}
+.btn.bad{background:rgba(239,68,68,.16);border-color:rgba(239,68,68,.55);color:#fca5a5}
 .prog-wrap{margin-top:6px}
 .prog-head{display:flex;align-items:center;justify-content:space-between;font-size:11.5px;color:var(--mut);margin-bottom:4px;font-weight:700;gap:8px;flex-wrap:wrap}
 .prog-bar{height:6px;background:#0a1019;border:1px solid var(--line);border-radius:999px;overflow:hidden}
@@ -217,6 +218,26 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
 .proof-img{width:100%;height:auto;border-radius:8px;border:1px solid var(--line);display:block;margin-top:6px}
 .empty{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:24px;text-align:center;color:var(--mut)}
 
+.trust-bar{
+  background:var(--card);border:1px solid var(--line);border-radius:12px;
+  padding:8px 12px;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;
+  gap:10px;flex-wrap:wrap;
+}
+.trust-left{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.trust-mid{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.streak-dots{display:inline-flex;align-items:center;gap:3px}
+.streak-dot{width:14px;height:7px;border-radius:3px;background:#1a2536;border:1px solid var(--line)}
+.streak-dot.on{background:var(--ok);border-color:rgba(34,197,94,.7)}
+.trust-stats{font-size:11.5px;color:var(--mut)}
+.trust-reset{font-size:11px;color:#fcd34d}
+.bf-panel{
+  background:rgba(19,29,43,.92);border:1px solid rgba(56,189,248,.35);border-radius:10px;
+  padding:8px;display:flex;flex-direction:column;gap:6px;
+}
+.bf-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:11.5px}
+.bf-meta{font-size:11px;color:var(--mut)}
+.bf-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+
 @media (max-width:819px){
   .sticky-bar{flex-wrap:wrap}
   .bar-controls{flex:1 1 100%;flex-wrap:wrap}
@@ -257,6 +278,8 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     </div>
   </header>
 
+  <section class="trust-bar" id="trustBar" aria-label="Backfill trust ladder" style="display:none"></section>
+
   <section class="kpis auto-only" id="kpiRow"></section>
 
   <div class="sticky-bar" id="stickyBar" style="display:none">
@@ -274,6 +297,7 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
       <div class="seg" role="group" aria-label="Filter sets" id="filterSeg">
         <button class="spd on" type="button" data-filter="all">All</button>
         <button class="spd" type="button" data-filter="unreviewed">Unreviewed</button>
+        <button class="spd" type="button" data-filter="backfills" id="backfillsFilterBtn" style="display:none">🩹 Backfills (<span id="backfillsFilterCnt">0</span>)</button>
         <button class="spd auto-only" type="button" data-filter="flagged">Flagged</button>
       </div>
     </div>
@@ -292,6 +316,9 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
   const progHintEl = document.getElementById('progHint');
   const progFillEl = document.getElementById('progFill');
   const kpiRowEl = document.getElementById('kpiRow');
+  const trustBarEl = document.getElementById('trustBar');
+  const backfillsFilterBtn = document.getElementById('backfillsFilterBtn');
+  const backfillsFilterCnt = document.getElementById('backfillsFilterCnt');
   const stickyBarEl = document.getElementById('stickyBar');
   const exJumpEl = document.getElementById('exJumpPills');
   const contentEl = document.getElementById('content');
@@ -307,6 +334,14 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     { id: 'not_a_lift', label: '🚫 Not a Lift / Bad Video', kind: 'bogus', autoOnly: false },
   ];
 
+  const BF_REASONS = [
+    { id: 'wrong_set', label: '🎯 Wrong Set' },
+    { id: 'cut_off', label: '✂️ Cut Off' },
+    { id: 'empty_room', label: '🚪 Empty Room' },
+    { id: 'bad_timing', label: '⏱ Bad Timing' },
+    { id: 'intentionally_skipped', label: '🙈 Int. Skipped' },
+  ];
+
   const state = {
     slug: '',
     report: null,
@@ -314,6 +349,8 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     reviewSets: {},
     cardState: {},
     auditsMeta: [],
+    trust: null,
+    pendingAttachCount: 0,
     globalRate: 1,
     filter: 'all',
     blindMode: new URLSearchParams(location.search).get('mode') !== 'auto',
@@ -345,6 +382,91 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     if (u === 'BOGUS_NON_LIFT') return '<span class="pill bad auto-only">NON-LIFT</span>';
     if (u === 'MISSING_CLIP') return '<span class="pill bad auto-only">MISSING</span>';
     return `<span class="pill bad auto-only">${esc(st)}</span>`;
+  }
+  function backfillBadgeHtml(bf) {
+    if (!bf || !bf.state) return '';
+    const st = String(bf.state);
+    if (st === 'staged') return '<span class="pill warn" data-bf-badge>🩹 STAGED BACKFILL</span>';
+    if (st === 'approved') return '<span class="pill ok" data-bf-badge>✅ BACKFILL QUEUED</span>';
+    if (st === 'auto_applied') return `<span class="pill acc" data-bf-badge>⚡ AUTO-ATTACHED${bf.confirmedClean ? ' ✓' : ''}</span>`;
+    if (st === 'rejected') return '<span class="pill bad" data-bf-badge>❌ REJECTED</span>';
+    if (st === 'undone') return '<span class="pill bad" data-bf-badge>↩️ UNDONE</span>';
+    return `<span class="pill" data-bf-badge>${esc(st)}</span>`;
+  }
+  function renderTrustBar() {
+    if (!trustBarEl) return;
+    const t = state.trust;
+    if (!t) {
+      trustBarEl.style.display = 'none';
+      return;
+    }
+    trustBarEl.style.display = 'flex';
+    const thr = Math.max(1, Number(t.autoThreshold || 10));
+    const streak = Math.max(0, Number(t.cleanStreak || 0));
+    const isAuto = t.mode === 'auto';
+    let dots = '';
+    for (let i = 0; i < thr; i++) {
+      dots += `<span class="streak-dot${i < Math.min(thr, streak) ? ' on' : ''}"></span>`;
+    }
+    const modePill = isAuto
+      ? '<span class="pill acc">⚡ Option B · Auto-Backfill Active</span>'
+      : '<span class="pill warn">🛡️ Option A · Manual Review</span>';
+    const pendNote = state.pendingAttachCount > 0 ? ` · ${state.pendingAttachCount} waiting for Pixel` : '';
+    const resetNote = t.lastResetReason ? `<span class="trust-reset">Last reset: ${esc(t.lastResetReason)}</span>` : '';
+    const ctrlBtn = isAuto
+      ? '<button class="btn sm warn" type="button" data-bf-mode="review">Pause Auto (Option A)</button>'
+      : (streak > 0 ? '<button class="btn sm" type="button" data-bf-reset>Reset Streak</button>' : '');
+    trustBarEl.innerHTML = `
+      <div class="trust-left">
+        ${modePill}
+        <span class="streak-dots" title="Consecutive 100% clean backfill hits">${dots}</span>
+        <strong>${streak}/${thr} clean hits</strong>
+        <span class="trust-stats">${t.totalCleanApproved || 0} clean · ${t.totalApproved || 0} approved · ${t.totalRejected || 0} rejected · ${t.totalCriticized || 0} criticized${esc(pendNote)}</span>
+      </div>
+      <div class="trust-mid">
+        ${resetNote}
+        ${ctrlBtn}
+      </div>
+    `;
+  }
+  async function loadTrust() {
+    try {
+      const r = await fetch('/api/clips/backfill/trust').then((x) => x.json());
+      if (r && r.ok && r.trust) {
+        state.trust = r.trust;
+        state.pendingAttachCount = Number(r.pendingAttachCount || 0);
+        renderTrustBar();
+      }
+    } catch {}
+  }
+  function renderBackfillPanelHtml(s, bfReasonsSelected) {
+    const bf = s.backfill;
+    if (!bf) return '';
+    const st = String(bf.state || 'staged');
+    const camsTxt = Array.isArray(bf.cameras) && bf.cameras.length ? bf.cameras.join(', ') : (s.camera || 'Rack Cam');
+    let html = `<div class="bf-panel" data-bf-panel>`;
+    html += `<div class="bf-head"><strong>Backfill Recovery (${esc(bf.method || 'auto')})</strong><span class="bf-meta">Angles: ${esc(camsTxt)}</span></div>`;
+    if (st === 'staged') {
+      html += `<div class="chips">${BF_REASONS.map((r) => `<button class="chip${(bfReasonsSelected || []).includes(r.id) ? ' on-bad' : ''}" type="button" data-bf-reason="${esc(r.id)}">${esc(r.label)}</button>`).join('')}</div>`;
+      html += `<div class="bf-actions">
+        <button class="btn ok sm" type="button" data-bf-approve>✅ Approve &amp; Attach to Phone</button>
+        <button class="btn bad sm" type="button" data-bf-reject>❌ Don't Apply</button>
+      </div>`;
+    } else if (st === 'approved') {
+      html += `<div class="bf-meta">Promoted &amp; queued for Pixel (${(bf.appliedClips || []).length} angle(s)) · ${bf.cleanHit ? 'Clean hit (+1 streak)' : 'Trim/feedback logged (streak reset)'}</div>`;
+    } else if (st === 'auto_applied') {
+      html += `<div class="chips">${BF_REASONS.map((r) => `<button class="chip${(bfReasonsSelected || []).includes(r.id) ? ' on-bad' : ''}" type="button" data-bf-reason="${esc(r.id)}">${esc(r.label)}</button>`).join('')}</div>`;
+      html += `<div class="bf-actions">
+        ${bf.confirmedClean ? '<span class="pill ok">👍 Confirmed Clean</span>' : '<button class="btn ok sm" type="button" data-bf-confirm>👍 Looks Good (Confirm)</button>'}
+        <button class="btn bad sm" type="button" data-bf-criticize>⚠️ Criticize &amp; Undo</button>
+      </div>`;
+    } else if (st === 'rejected') {
+      html += `<div class="bf-meta">Rejected — won't re-stage. ${bf.rejectedNote ? esc(bf.rejectedNote) : ''}</div>`;
+    } else if (st === 'undone') {
+      html += `<div class="bf-meta">Undone &amp; queued for removal on Pixel; returned to Option A Manual Review.</div>`;
+    }
+    html += `</div>`;
+    return html;
   }
   function initialSlug() {
     const parts = location.pathname.replace(/\/+$/, '').split('/');
@@ -552,9 +674,12 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
       const sk = card.dataset.setKey;
       const saved = state.reviewSets[sk];
       const autoSt = card.dataset.autoStatus || '';
+      const hasBf = card.dataset.hasBackfill === '1';
       let show = true;
       if (state.filter === 'unreviewed') {
         show = !(saved && saved.reviewed);
+      } else if (state.filter === 'backfills') {
+        show = hasBf;
       } else if (state.filter === 'flagged' && !state.blindMode) {
         const humanIssue = saved && Array.isArray(saved.verdicts) && saved.verdicts.some((v) => v !== 'clean');
         show = autoSt !== 'OK' || Boolean(humanIssue);
@@ -826,6 +951,10 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     }
 
     stickyBarEl.style.display = 'flex';
+    const bfTotal = state.sets.filter((x) => !!x.backfill).length;
+    if (backfillsFilterBtn) backfillsFilterBtn.style.display = bfTotal > 0 ? 'inline-flex' : 'none';
+    if (backfillsFilterCnt) backfillsFilterCnt.textContent = String(bfTotal);
+    if (state.filter === 'backfills' && bfTotal === 0) state.filter = 'all';
     const groups = [];
     const byKey = {};
     for (const s of state.sets) {
@@ -881,13 +1010,14 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
         const warnLines = Array.isArray(s.warnings) ? s.warnings : [];
         const isActive = s.setKey === state.activeSetKey;
 
-        html += `<article class="clip-card ${isReviewed ? 'reviewed' : ''} ${isActive ? 'active-card' : ''}" data-set-key="${esc(s.setKey)}" data-auto-status="${esc(s.status)}">`;
+        html += `<article class="clip-card ${isReviewed ? 'reviewed' : ''} ${isActive ? 'active-card' : ''}" data-set-key="${esc(s.setKey)}" data-auto-status="${esc(s.status)}" data-has-backfill="${s.backfill ? '1' : '0'}">`;
         html += `<div class="clip-top">
           <div class="clip-top-main">
             <span class="set-lbl">${esc(s.setLabel)}${timeTxt ? ` · <span style="color:var(--mut);font-weight:600;font-size:11.5px">${esc(timeTxt)}</span>` : ''}</span>
             <span class="set-sub">${esc(s.fileName || 'No saved MP4')} · ${Number(s.clipDurSec || 0).toFixed(1)}s${sessRepTxt ? ` · Logged: ${esc(sessRepTxt)}` : ''}</span>
           </div>
           <div class="badges">
+            ${backfillBadgeHtml(s.backfill)}
             ${statusPill(s.status)}
             ${s.camera ? `<span class="pill acc">${esc(s.camera)}</span>` : ''}
             ${s.detector ? `<span class="pill auto-only">${esc(s.detector)}</span>` : ''}
@@ -998,6 +1128,11 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
         html += `</div></div>`;
 
         html += `<textarea class="notes-in" rows="1" data-notes-input placeholder="Notes (e.g. cut off first rep, camera angle off, distraction)...">${esc(cs.notes)}</textarea>`;
+
+        if (s.backfill) {
+          cs.bfReasons = cs.bfReasons || [];
+          html += renderBackfillPanelHtml(s, cs.bfReasons);
+        }
 
         html += `<div class="card-foot">
           <div class="btn-row">
@@ -1231,6 +1366,142 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     if (e.target.closest('[data-next-btn]')) {
       return scrollToNextUnreviewed(sk);
     }
+
+    const bfReasonBtn = e.target.closest('[data-bf-reason]');
+    if (bfReasonBtn) {
+      const rid = bfReasonBtn.dataset.bfReason;
+      cs.bfReasons = cs.bfReasons || [];
+      if (cs.bfReasons.includes(rid)) cs.bfReasons = cs.bfReasons.filter((x) => x !== rid);
+      else cs.bfReasons.push(rid);
+      const panel = card.querySelector('[data-bf-panel]');
+      if (panel) panel.outerHTML = renderBackfillPanelHtml(s, cs.bfReasons);
+      return;
+    }
+
+    if (e.target.closest('[data-bf-approve]')) {
+      const btn = e.target.closest('[data-bf-approve]');
+      const stEl = card.querySelector('.save-status');
+      btn.disabled = true;
+      btn.textContent = '⏳ Cutting angles…';
+      fetch(`/api/clips/audits/${encodeURIComponent(state.slug)}/backfill/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          setKey: sk,
+          trimStartSec: cs.trimStartSec,
+          trimEndSec: cs.trimEndSec,
+          verdicts: [...(cs.verdicts || []), ...(cs.bfReasons || [])],
+          notes: cs.notes || '',
+          groundTruthReps: cs.groundTruthReps,
+        }),
+      }).then((r) => r.json()).then((res) => {
+        if (!res || !res.ok) throw new Error((res && res.error) || 'Approve failed');
+        s.backfill = res.backfill || { ...(s.backfill || {}), state: 'approved', cleanHit: res.cleanHit };
+        if (res.trust) state.trust = res.trust;
+        if (res.pendingCount != null) state.pendingAttachCount = Number(res.pendingCount);
+        renderTrustBar();
+        const badge = card.querySelector('[data-bf-badge]');
+        if (badge) badge.outerHTML = backfillBadgeHtml(s.backfill);
+        const panel = card.querySelector('[data-bf-panel]');
+        if (panel) panel.outerHTML = renderBackfillPanelHtml(s, cs.bfReasons);
+        if (vid && res.clips && res.clips[0] && res.clips[0].lanUrl) {
+          const u = res.clips[0].lanUrl.replace(/^https?:\/\/[^/]+/, '');
+          vid.src = u;
+          vid.load();
+        }
+        if (stEl) {
+          stEl.className = 'save-status saved';
+          stEl.textContent = res.cleanHit ? 'Approved ✓ (+1 clean streak)' : 'Approved (streak reset)';
+        }
+      }).catch((err) => {
+        btn.disabled = false;
+        btn.textContent = '✅ Approve & Attach to Phone';
+        if (stEl) { stEl.style.color = 'var(--bad)'; stEl.textContent = `Approve error: ${err && err.message ? err.message : err}`; }
+      });
+      return;
+    }
+
+    if (e.target.closest('[data-bf-reject]')) {
+      const btn = e.target.closest('[data-bf-reject]');
+      const stEl = card.querySelector('.save-status');
+      btn.disabled = true;
+      fetch(`/api/clips/audits/${encodeURIComponent(state.slug)}/backfill/reject`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          setKey: sk,
+          reasons: cs.bfReasons || [],
+          notes: cs.notes || '',
+        }),
+      }).then((r) => r.json()).then((res) => {
+        if (!res || !res.ok) throw new Error((res && res.error) || 'Reject failed');
+        s.backfill = res.backfill || { ...(s.backfill || {}), state: 'rejected' };
+        if (res.trust) state.trust = res.trust;
+        renderTrustBar();
+        const badge = card.querySelector('[data-bf-badge]');
+        if (badge) badge.outerHTML = backfillBadgeHtml(s.backfill);
+        const panel = card.querySelector('[data-bf-panel]');
+        if (panel) panel.outerHTML = renderBackfillPanelHtml(s, cs.bfReasons);
+        if (stEl) { stEl.style.color = 'var(--warn)'; stEl.textContent = 'Rejected (streak reset · learned)'; }
+      }).catch((err) => {
+        btn.disabled = false;
+        if (stEl) { stEl.style.color = 'var(--bad)'; stEl.textContent = `Reject error: ${err && err.message ? err.message : err}`; }
+      });
+      return;
+    }
+
+    if (e.target.closest('[data-bf-confirm]') || e.target.closest('[data-bf-criticize]')) {
+      const isConfirm = Boolean(e.target.closest('[data-bf-confirm]'));
+      const stEl = card.querySelector('.save-status');
+      fetch(`/api/clips/audits/${encodeURIComponent(state.slug)}/backfill/criticize`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          setKey: sk,
+          confirmClean: isConfirm,
+          undoAttach: !isConfirm,
+          reasons: isConfirm ? [] : (cs.bfReasons || []),
+          notes: isConfirm ? '' : (cs.notes || ''),
+        }),
+      }).then((r) => r.json()).then((res) => {
+        if (!res || !res.ok) throw new Error((res && res.error) || 'Update failed');
+        s.backfill = res.backfill || s.backfill;
+        if (res.trust) state.trust = res.trust;
+        renderTrustBar();
+        const badge = card.querySelector('[data-bf-badge]');
+        if (badge) badge.outerHTML = backfillBadgeHtml(s.backfill);
+        const panel = card.querySelector('[data-bf-panel]');
+        if (panel) panel.outerHTML = renderBackfillPanelHtml(s, cs.bfReasons);
+        if (stEl) { stEl.className = 'save-status saved'; stEl.textContent = isConfirm ? 'Confirmed clean ✓' : 'Undone & demoted to Manual'; }
+      }).catch((err) => {
+        if (stEl) { stEl.style.color = 'var(--bad)'; stEl.textContent = `Error: ${err && err.message ? err.message : err}`; }
+      });
+      return;
+    }
+  });
+
+  document.addEventListener('click', (e) => {
+    const bfMode = e.target.closest('[data-bf-mode]');
+    if (bfMode) {
+      fetch('/api/clips/backfill/mode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: bfMode.dataset.bfMode }),
+      }).then((r) => r.json()).then((res) => {
+        if (res && res.ok && res.trust) { state.trust = res.trust; renderTrustBar(); }
+      }).catch(() => {});
+      return;
+    }
+    const bfReset = e.target.closest('[data-bf-reset]');
+    if (bfReset) {
+      fetch('/api/clips/backfill/mode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ resetStreak: true }),
+      }).then((r) => r.json()).then((res) => {
+        if (res && res.ok && res.trust) { state.trust = res.trust; renderTrustBar(); }
+      }).catch(() => {});
+    }
   });
 
   document.addEventListener('keydown', (e) => {
@@ -1362,6 +1633,7 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
 
   (async () => {
     syncModeChrome();
+    void loadTrust();
     try {
       const listResp = await fetch('/api/clips/audits').then((x) => x.json());
       const audits = Array.isArray(listResp.audits) ? listResp.audits : [];

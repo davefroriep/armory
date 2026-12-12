@@ -368,6 +368,7 @@ class GymCamController {
   private probeMisses = 0;
   lastOkMs = 0;
   private driveSyncInFlight = false;
+  private pendingAttachInFlight = false;
   private lastSyncMs = 0;
 
   readonly changed = new Emitter<void>();
@@ -596,6 +597,7 @@ class GymCamController {
       if (Date.now() - this.lastSyncMs > 60_000) {
         this.lastSyncMs = Date.now();
         void this.syncDriveLinks();
+        void this.syncPendingAttachments();
       }
       return {
         online: true,
@@ -843,6 +845,141 @@ class GymCamController {
     } finally {
       if (timer) clearTimeout(timer);
       this.driveSyncInFlight = false;
+    }
+  }
+
+  /** Pull approved or trust-gated backfilled clips + unattach requests from OptiPlex LAN and ack delivery. */
+  async syncPendingAttachments(): Promise<number> {
+    if (!this.online || this.pendingAttachInFlight || typeof fetch === 'undefined') return 0;
+    this.pendingAttachInFlight = true;
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 5000) : null;
+    try {
+      const res = await fetch(`${this.baseUrl()}/api/clips/pending-attach`, {
+        ...(ctrl ? { signal: ctrl.signal } : {}),
+        cache: 'no-store',
+      });
+      if (!res.ok) return 0;
+      const body = (await res.json()) as {
+        attachments?: Array<{
+          id?: string;
+          sessionId?: string;
+          exId?: string;
+          setId?: string;
+          camera?: string;
+          fileName?: string;
+          lanUrl?: string;
+          durationSec?: number;
+          bytes?: number;
+          clipStartMs?: number;
+          clipEndMs?: number;
+          hasAudio?: boolean;
+          uri?: string;
+          thumb?: string;
+          ms?: number;
+        }>;
+        unattach?: Array<{ id?: string; sessionId?: string; setId?: string; videoId?: string }>;
+      };
+      const atts = Array.isArray(body.attachments) ? body.attachments : [];
+      const unatts = Array.isArray(body.unattach) ? body.unattach : [];
+      if (!atts.length && !unatts.length) return 0;
+
+      await lifts.ready;
+      const ackIds: string[] = [];
+      const ackUnIds: string[] = [];
+      let attachedCount = 0;
+      let changedAny = false;
+
+      for (const v of atts) {
+        const vid = String(v.id ?? '').trim();
+        const sid = String(v.sessionId ?? '').trim();
+        const setId = String(v.setId ?? '').trim();
+        const lanUrl = String(v.lanUrl ?? '').trim();
+        if (!vid || !sid || !setId || !lanUrl) continue;
+        const sess = lifts.sessions.get(sid);
+        if (!sess) continue;
+        let targetSet: LiftSet | undefined;
+        for (const se of sess.exs) {
+          const hit = se.sets.find((st) => st.id === setId);
+          if (hit) {
+            targetSet = hit;
+            break;
+          }
+        }
+        if (!targetSet) continue;
+        const meta: VideoMeta = {
+          id: vid,
+          sessionId: sid,
+          exId: String(v.exId ?? ''),
+          setId,
+          ms: typeof v.ms === 'number' ? v.ms : Date.now(),
+          mime: 'video/mp4',
+          bytes: typeof v.bytes === 'number' ? v.bytes : 0,
+          thumb: String(v.thumb ?? ''),
+          linkOnly: true,
+          source: 'gymcam',
+          camera: String(v.camera || 'Rack Cam'),
+          lanUrl,
+          ...(v.fileName ? { fileName: v.fileName } : {}),
+          ...(v.durationSec ? { durationSec: v.durationSec } : {}),
+          ...(v.clipStartMs != null ? { clipStartMs: v.clipStartMs } : {}),
+          ...(v.clipEndMs != null ? { clipEndMs: v.clipEndMs } : {}),
+          ...(v.hasAudio !== undefined ? { hasAudio: !!v.hasAudio } : {}),
+          ...(v.uri ? { uri: v.uri } : {}),
+        };
+        await lifts.addVideo(meta);
+        if (!(targetSet.vids ?? []).includes(meta.id)) {
+          targetSet.vids = [...(targetSet.vids ?? []), meta.id];
+          lifts.saveSession(sess, true);
+          attachedCount += 1;
+        }
+        changedAny = true;
+        ackIds.push(vid);
+      }
+
+      for (const u of unatts) {
+        const uidVal = String(u.id ?? '').trim();
+        const sid = String(u.sessionId ?? '').trim();
+        const setId = String(u.setId ?? '').trim();
+        const vid = String(u.videoId ?? '').trim();
+        if (!vid) continue;
+        const sess = sid ? lifts.sessions.get(sid) : undefined;
+        if (sess && setId) {
+          for (const se of sess.exs) {
+            const hit = se.sets.find((st) => st.id === setId);
+            if (hit && Array.isArray(hit.vids) && hit.vids.includes(vid)) {
+              hit.vids = hit.vids.filter((x) => x !== vid);
+              lifts.saveSession(sess, true);
+              changedAny = true;
+            }
+          }
+        }
+        if (typeof lifts.deleteVideo === 'function') {
+          await lifts.deleteVideo(vid, true);
+          changedAny = true;
+        }
+        if (uidVal) ackUnIds.push(uidVal);
+      }
+
+      if (ackIds.length || ackUnIds.length) {
+        await fetch(`${this.baseUrl()}/api/clips/pending-attach/ack`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ids: ackIds, unattachIds: ackUnIds }),
+        }).catch(() => {});
+      }
+      if (changedAny) this.changed.emit();
+      if (attachedCount > 0 && typeof document !== 'undefined') {
+        void import('../ui/lifts/kit')
+          .then(({ toast }) => toast(`Attached ${attachedCount} backfilled clip${attachedCount === 1 ? '' : 's'}`))
+          .catch(() => {});
+      }
+      return ackIds.length + ackUnIds.length;
+    } catch {
+      return 0;
+    } finally {
+      if (timer) clearTimeout(timer);
+      this.pendingAttachInFlight = false;
     }
   }
 

@@ -261,6 +261,170 @@ def load_workout_intervals_for_day(tapes_root: Path, day_str: str) -> list[tuple
     return _merge_intervals(raw_spans, gap_ms=15_000)
 
 
+def heal_workout_tape_gaps_from_raw(
+    tapes_root: Path,
+    raw_backup_root: Path,
+    day_str: str,
+    phys_cams: Sequence[Any],
+    *,
+    ffmpeg_bin: str = "ffmpeg",
+    ffprobe_bin: str = "ffprobe",
+    chunks_by_slug: dict[str, list[dict[str, Any]]] | None = None,
+) -> int:
+    """Splice missing >10s workout tape gaps from Raw247 before 1:00 AM cleanup."""
+    if not tapes_root.is_dir() or not raw_backup_root.is_dir():
+        return 0
+    ac = _server_helpers()
+    try:
+        day_dt = datetime.strptime(day_str, "%Y-%m-%d")
+    except ValueError:
+        return 0
+    day_start_ms = int(day_dt.timestamp() * 1000.0)
+    day_end_ms = day_start_ms + 86_400_000
+    max_sess_ms = 4 * 3600 * 1000
+
+    healed_total = 0
+    for sess_dir in sorted(tapes_root.iterdir()):
+        if not sess_dir.is_dir() or sess_dir.name.startswith("motion_"):
+            continue
+        meta_path = sess_dir / "session.json"
+        meta: dict[str, Any] = {}
+        if meta_path.is_file():
+            try:
+                loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    meta = loaded
+            except Exception:
+                meta = {}
+        if meta.get("kind") == "motion":
+            continue
+        started_ms = int(meta["startedMs"]) if isinstance(meta.get("startedMs"), (int, float)) else None
+        ended_ms = int(meta["endedMs"]) if isinstance(meta.get("endedMs"), (int, float)) else None
+
+        for pc in phys_cams:
+            cam_dir = sess_dir / pc.slug
+            existing_ms: list[int] = []
+            if cam_dir.is_dir():
+                for p in sorted(cam_dir.glob("seg_*.ts")):
+                    s_ms = ac.parse_segment_start_ms(p.name)
+                    if s_ms is not None:
+                        existing_ms.append(s_ms)
+            existing_ms.sort()
+
+            in_day = False
+            if started_ms is not None and day_start_ms <= started_ms < day_end_ms:
+                in_day = True
+            elif any(day_start_ms <= ts < day_end_ms for ts in existing_ms):
+                in_day = True
+            if not in_day:
+                continue
+
+            if existing_ms:
+                sess_s = min(started_ms, existing_ms[0]) if started_ms is not None else existing_ms[0]
+                sess_e = max(existing_ms[-1] + 2000, ended_ms or 0)
+            elif started_ms is not None and ended_ms is not None and ended_ms > started_ms + 10_000:
+                sess_s, sess_e = started_ms, ended_ms
+            else:
+                continue
+            sess_e = min(sess_e, sess_s + max_sess_ms)
+            if sess_e <= sess_s + 10_000:
+                continue
+
+            gaps: list[tuple[int, int]] = []
+            if not existing_ms:
+                gaps.append((sess_s, sess_e))
+            else:
+                if (existing_ms[0] - sess_s) > 10_000:
+                    gaps.append((sess_s, existing_ms[0]))
+                for i in range(1, len(existing_ms)):
+                    if (existing_ms[i] - existing_ms[i - 1]) > 10_000:
+                        gaps.append((existing_ms[i - 1], existing_ms[i]))
+                if (sess_e - existing_ms[-1]) > 10_000:
+                    gaps.append((existing_ms[-1], sess_e))
+            if not gaps:
+                continue
+
+            raw_chunks = (
+                chunks_by_slug.get(pc.slug, [])
+                if chunks_by_slug is not None
+                else list_raw_chunks_for_day(raw_backup_root, pc.slug, day_str, ffprobe_bin=ffprobe_bin)
+            )
+            if not raw_chunks:
+                continue
+
+            overlapping_chunks = [
+                ch for ch in raw_chunks
+                if any(int(ch["endMs"]) > gs and int(ch["startMs"]) < ge for gs, ge in gaps)
+            ]
+            if not overlapping_chunks:
+                continue
+
+            cam_dir.mkdir(parents=True, exist_ok=True)
+            tmp_dir = Path(tempfile.mkdtemp(prefix=f"armory_heal_{pc.slug}_"))
+            try:
+                for idx, ch in enumerate(overlapping_chunks):
+                    c_path = Path(ch["path"])
+                    c_start_ms = int(ch["startMs"])
+                    sub = tmp_dir / f"c_{idx}"
+                    sub.mkdir(parents=True, exist_ok=True)
+                    csv_path = sub / "segs.csv"
+                    out_pat = sub / "part_%05d.ts"
+                    cmd = [
+                        ffmpeg_bin,
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-y",
+                        "-i",
+                        str(c_path),
+                        "-c",
+                        "copy",
+                        "-f",
+                        "segment",
+                        "-segment_time",
+                        "2",
+                        "-reset_timestamps",
+                        "1",
+                        "-segment_list",
+                        str(csv_path),
+                        "-segment_list_type",
+                        "csv",
+                        str(out_pat),
+                    ]
+                    res = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+                    if res.returncode != 0 or not csv_path.is_file():
+                        continue
+                    with csv_path.open("r", encoding="utf-8") as cf:
+                        rows = list(csv.reader(cf))
+                    if not rows:
+                        continue
+                    base_pts = float(rows[0][1])
+                    for part_name, start_s, _end_s in rows:
+                        rel_sec = max(0.0, float(start_s) - base_pts)
+                        seg_ms = c_start_ms + int(round(rel_sec * 1000.0))
+                        if not any((gs - 2000) <= seg_ms <= (ge + 2000) for gs, ge in gaps):
+                            continue
+                        seg_dt = datetime.fromtimestamp(round(seg_ms / 1000.0))
+                        seg_name = f"seg_{seg_dt.strftime('%Y%m%d_%H%M%S')}.ts"
+                        dest_path = cam_dir / seg_name
+                        part_path = sub / part_name
+                        if not part_path.is_file() or dest_path.exists():
+                            continue
+                        shutil.move(str(part_path), str(dest_path))
+                        healed_total += 1
+            except Exception as exc:
+                logging.getLogger("armory.compactor").warning(
+                    "Gap heal failed for %s/%s (%s): %s",
+                    sess_dir.name,
+                    pc.slug,
+                    day_str,
+                    exc,
+                )
+            finally:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+    return healed_total
+
+
 def list_raw_chunks_for_day(
     raw_backup_root: Path,
     cam_slug: str,
@@ -1355,6 +1519,15 @@ def compact_day(
         _prog("No raw chunks for day", 100)
         return summary
 
+    healed_workout_segs = heal_workout_tape_gaps_from_raw(
+        tapes_root,
+        raw_root,
+        day_str,
+        phys_cams,
+        ffmpeg_bin=ffmpeg_bin,
+        ffprobe_bin=ffprobe_bin,
+        chunks_by_slug=chunks_by_slug,
+    )
     use_cuda = _probe_ffmpeg_cuda(ffmpeg_bin)
     workout_intervals = load_workout_intervals_for_day(tapes_root, day_str)
 
@@ -1617,6 +1790,7 @@ def compact_day(
         "segmentsCreated": segments_created,
         "thumbsSaved": thumbs_saved,
         "audioSources": sorted(audio_sources_seen),
+        "workoutGapSegmentsHealed": healed_workout_segs,
         "rawDeleted": raw_deleted,
         "usedCuda": use_cuda,
         "elapsedSec": round(time.perf_counter() - t0, 2),

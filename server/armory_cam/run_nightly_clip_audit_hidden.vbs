@@ -4,5 +4,5 @@ dir = fso.GetParentFolderName(WScript.ScriptFullName)
 py = "C:\Python314\python.exe"
 script = dir & "\nightly_clip_audit.py"
 logFile = "S:\ArmoryCam\logs\nightly_clip_audit.log"
-cmd = "cmd.exe /c """"" & py & """ """ & script & """ --auto-queue >> """ & logFile & """ 2>&1"""
+cmd = "cmd.exe /c """"" & py & """ """ & script & """ --auto-queue --stage-backfills >> """ & logFile & """ 2>&1"""
 sh.Run cmd, 0, False
