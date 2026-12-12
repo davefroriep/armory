@@ -237,10 +237,191 @@ def _resolve_clip_lookup_maps(root: Path) -> tuple[dict[str, str], dict[str, str
     return cam_by_fn, cam_by_key, rev_clips
 
 
+def _probe_video_duration_sec(vpath: Path) -> float | None:
+    if not vpath.is_file():
+        return None
+    cap = cv2.VideoCapture(str(vpath))
+    if not cap.isOpened():
+        return None
+    try:
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+        nf = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
+        if fps > 1.0 and nf > 0.0:
+            return round(nf / fps, 2)
+    finally:
+        cap.release()
+    return None
+
+
+def _atomic_write_json(path: Path, payload: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f".{path.name}.tmp")
+    tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    os.replace(tmp_path, path)
+
+
+def _load_index_row_by_file(root: Path) -> dict[str, dict[str, Any]]:
+    idx_path = Path(root) / "clips" / "index.jsonl"
+    out: dict[str, dict[str, Any]] = {}
+    if not idx_path.is_file():
+        return out
+    for line in idx_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except Exception:
+            continue
+        if isinstance(row, dict):
+            fn = str(row.get("fileName") or "").strip()
+            if fn:
+                out[fn] = row
+    return out
+
+
+def promote_manual_trim_to_ground_truth(
+    root: Path,
+    *,
+    file_name: str,
+    clip_path: Path | None = None,
+    date_str: str = "",
+    ex_id: str = "",
+    ex_name: str = "",
+    camera: str = "",
+    logged_reps: float | int | None = None,
+    trim_start_sec: float = 0.0,
+    trim_end_sec: float | None = None,
+    orig_dur_sec: float | None = None,
+    idx_by_fn: dict[str, dict[str, Any]] | None = None,
+) -> bool:
+    """Promote a confirmed manual trim into `audits/ground_truth_index.json` without overwriting Blind Audits."""
+    fn = str(file_name or "").strip()
+    if not fn:
+        return False
+    root = Path(root)
+    audits_dir = root / "audits"
+    idx_path = audits_dir / "ground_truth_index.json"
+    idx_map: dict[str, Any] = {}
+    if idx_path.is_file():
+        try:
+            loaded = json.loads(idx_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                idx_map = loaded
+        except Exception:
+            idx_map = {}
+
+    for _k, existing in idx_map.items():
+        if (
+            isinstance(existing, dict)
+            and str(existing.get("fileName") or "").strip() == fn
+            and str(existing.get("slug") or "").strip() != "manual_trim"
+        ):
+            return False
+
+    dt = str(date_str or (clip_path.parent.name if clip_path is not None else "") or "").strip()
+    vpath: Path | None = clip_path if (clip_path is not None and clip_path.is_file()) else None
+    if vpath is None and dt and (root / "clips" / dt / fn).is_file():
+        vpath = root / "clips" / dt / fn
+
+    idx_map_fn = idx_by_fn if idx_by_fn is not None else _load_index_row_by_file(root)
+    idx_row = idx_map_fn.get(fn, {})
+    eff_ex_name = str(ex_name or idx_row.get("exName") or "").strip()
+    eff_ex_id = str(ex_id or idx_row.get("exId") or "").strip() or (
+        normalize_slug(eff_ex_name) if eff_ex_name else ""
+    )
+    eff_cam = str(camera or idx_row.get("camera") or "").strip()
+    eff_logged = logged_reps if logged_reps is not None else idx_row.get("loggedReps")
+
+    probed_dur = _probe_video_duration_sec(vpath) if vpath is not None else None
+    eff_end = float(trim_end_sec) if trim_end_sec is not None else (
+        probed_dur if probed_dur is not None else float(idx_row.get("durationSec") or 0.0)
+    )
+    eff_orig = float(orig_dur_sec) if orig_dur_sec is not None else (
+        probed_dur if probed_dur is not None else eff_end
+    )
+    if eff_end <= 0.0:
+        return False
+
+    gt_key = f"manual_trim|{fn}"
+    prev = idx_map.get(gt_key) if isinstance(idx_map.get(gt_key), dict) else {}
+    entry = {
+        "slug": "manual_trim",
+        "date": dt or str(prev.get("date") or ""),
+        "setKey": f"manual_trim:{fn}",
+        "exId": eff_ex_id,
+        "exName": eff_ex_name,
+        "camera": eff_cam,
+        "fileName": fn,
+        "autoStatus": "MANUAL_TRIM",
+        "loggedReps": eff_logged,
+        "trimStartSec": round(float(trim_start_sec), 2),
+        "trimEndSec": round(float(eff_end), 2),
+        "origDurSec": round(float(eff_orig), 2),
+        "groundTruthReps": prev.get("groundTruthReps"),
+        "verdicts": ["manual_trim_confirmed"],
+        "source": "manual_trim",
+        "updatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    compare_fields = (
+        "date", "exId", "exName", "camera", "loggedReps",
+        "trimStartSec", "trimEndSec", "origDurSec",
+    )
+    if prev and all(prev.get(f) == entry.get(f) for f in compare_fields):
+        return False
+
+    idx_map[gt_key] = entry
+    _atomic_write_json(idx_path, idx_map)
+    return True
+
+
+def sync_manual_trims_to_ground_truth(root: Path) -> int:
+    """Backfill/sync all valid entries in `calibration/manual_trims.jsonl` into `ground_truth_index.json`."""
+    root = Path(root)
+    trims_path = root / "calibration" / "manual_trims.jsonl"
+    if not trims_path.is_file():
+        return 0
+    idx_by_fn = _load_index_row_by_file(root)
+    latest_by_fn: dict[str, dict[str, Any]] = {}
+    for line in trims_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except Exception:
+            continue
+        if isinstance(row, dict):
+            fn = str(row.get("fileName") or "").strip()
+            if fn:
+                latest_by_fn[fn] = row
+
+    promoted = 0
+    for fn, row in latest_by_fn.items():
+        dt = str(row.get("date") or "").strip()
+        raw_p = Path(str(row.get("path") or "")) if row.get("path") else None
+        vpath = raw_p if (raw_p is not None and raw_p.is_file()) else (root / "clips" / dt / fn if dt else None)
+        if promote_manual_trim_to_ground_truth(
+            root,
+            file_name=fn,
+            clip_path=vpath,
+            date_str=dt,
+            ex_id=str(row.get("exId") or ""),
+            ex_name=str(row.get("exName") or ""),
+            camera=str(row.get("camera") or ""),
+            logged_reps=row.get("loggedReps"),
+            trim_start_sec=float(row.get("trimStartSec") or 0.0),
+            trim_end_sec=(float(row["trimEndSec"]) if row.get("trimEndSec") is not None else None),
+            orig_dur_sec=(float(row["origDurSec"]) if row.get("origDurSec") is not None else None),
+            idx_by_fn=idx_by_fn,
+        ):
+            promoted += 1
+    return promoted
+
+
 def extract_all_golden_samples(
     root: Path,
     *,
     model_path: str | Path | None = None,
+    use_cache: bool = True,
 ) -> list[dict[str, Any]]:
     """Extract per-clip golden samples from `ground_truth_index.json` + `manual_trims.jsonl`."""
     root = Path(root)
@@ -248,6 +429,7 @@ def extract_all_golden_samples(
     clips_dir = root / "clips"
     cal_dir = root / "calibration"
     cam_by_fn, cam_by_key, rev_clips = _resolve_clip_lookup_maps(root)
+    idx_by_fn = _load_index_row_by_file(root)
 
     sources: list[dict[str, Any]] = []
     seen_files: set[str] = set()
@@ -276,7 +458,7 @@ def extract_all_golden_samples(
 
             ex_id = str(item.get("exId") or "").strip()
             ex_name = str(item.get("exName") or "").strip()
-            cam = cam_by_fn.get(fn) or cam_by_key.get(gt_key) or ""
+            cam = str(item.get("camera") or cam_by_fn.get(fn) or cam_by_key.get(gt_key) or "").strip()
             if not cam:
                 low_ex = f"{ex_id} {ex_name}".lower()
                 if any(k in low_ex for k in ("sit up", "sit-up", "situp", "crunch")):
@@ -318,30 +500,68 @@ def extract_all_golden_samples(
             if not vpath.is_file():
                 continue
             seen_files.add(fn)
+            row_idx = idx_by_fn.get(fn, {})
             sources.append({
                 "key": f"trim|{fn}",
                 "date": dt,
-                "exId": str(row.get("exId") or ""),
-                "exName": str(row.get("exName") or ""),
+                "exId": str(row.get("exId") or row_idx.get("exId") or ""),
+                "exName": str(row.get("exName") or row_idx.get("exName") or ""),
                 "camera": str(row.get("camera") or cam_by_fn.get(fn) or ""),
                 "videoPath": vpath,
                 "trimStartSec": None,  # already trimmed on disk
                 "trimEndSec": None,
-                "gtReps": row.get("loggedReps"),
+                "gtReps": row.get("loggedReps") if row.get("loggedReps") is not None else row_idx.get("loggedReps"),
             })
+
+    mname = ld.resolve_pose_model_path(model_path).name
+    cache_path = cal_dir / "golden_samples_cache.json"
+    cache_entries: dict[str, Any] = {}
+    if use_cache and cache_path.is_file():
+        try:
+            loaded_cache = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(loaded_cache, dict) and isinstance(loaded_cache.get("entries"), dict):
+                cache_entries = dict(loaded_cache["entries"])
+        except Exception:
+            cache_entries = {}
+    new_cache_entries: dict[str, Any] = {}
+    cache_dirty = False
 
     samples: list[dict[str, Any]] = []
     for src in sources:
         ex_hay = f"{src['exId']} {src['exName']} {src['camera']}".lower()
         pref_seated = any(k in ex_hay for k in ("seated", "leg machine", "sit up", "sit-up", "crunch"))
-        feat = extract_golden_sample(
-            src["videoPath"],
-            trim_start_sec=src["trimStartSec"],
-            trim_end_sec=src["trimEndSec"],
-            gt_reps=src["gtReps"],
-            model_path=model_path,
-            prefer_seated=pref_seated,
-        )
+        vpath: Path = src["videoPath"]
+        cache_key = ""
+        if use_cache and vpath.is_file():
+            try:
+                st = vpath.stat()
+                cache_key = (
+                    f"{vpath.name}|{st.st_mtime_ns}|{st.st_size}|{mname}|"
+                    f"{src['trimStartSec']}|{src['trimEndSec']}|{src['gtReps']}|{int(pref_seated)}"
+                )
+            except OSError:
+                cache_key = ""
+
+        feat: dict[str, Any] | None = None
+        if use_cache and cache_key and cache_key in cache_entries and isinstance(cache_entries[cache_key], dict):
+            cached_val = cache_entries[cache_key]
+            if cached_val.get("_skip"):
+                new_cache_entries[cache_key] = {"_skip": True}
+                continue
+            feat = dict(cached_val)
+            new_cache_entries[cache_key] = feat
+        else:
+            feat = extract_golden_sample(
+                vpath,
+                trim_start_sec=src["trimStartSec"],
+                trim_end_sec=src["trimEndSec"],
+                gt_reps=src["gtReps"],
+                model_path=model_path,
+                prefer_seated=pref_seated,
+            )
+            if use_cache and cache_key:
+                new_cache_entries[cache_key] = feat if feat is not None else {"_skip": True}
+                cache_dirty = True
         if feat is None:
             continue
         ex_slug = normalize_slug(src["exId"] or src["exName"])
@@ -358,6 +578,11 @@ def extract_all_golden_samples(
             "camSlug": cam_slug,
             **feat,
         })
+    if use_cache and (cache_dirty or set(new_cache_entries.keys()) != set(cache_entries.keys())) and new_cache_entries:
+        try:
+            _atomic_write_json(cache_path, {"version": 1, "model": mname, "entries": new_cache_entries})
+        except Exception:
+            pass
     return samples
 
 
@@ -551,21 +776,45 @@ def record_manual_trim(
     ex_name: str = "",
     camera: str = "",
     logged_reps: float | int | None = None,
+    trim_start_sec: float = 0.0,
+    trim_end_sec: float | None = None,
+    orig_dur_sec: float | None = None,
+    promote_gt: bool = True,
 ) -> None:
-    """Append a manual clip trim record to `calibration/manual_trims.jsonl`."""
+    """Append a manual clip trim record to `calibration/manual_trims.jsonl` and auto-promote to GT."""
     if not file_name:
         return
-    cal_dir = Path(root) / "calibration"
+    root = Path(root)
+    cal_dir = root / "calibration"
     cal_dir.mkdir(parents=True, exist_ok=True)
+    dt = clip_path.parent.name if clip_path is not None else ""
+    eff_ex_id = ex_id.strip() or (normalize_slug(ex_name) if ex_name.strip() else "")
     row = {
         "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "fileName": file_name,
-        "date": clip_path.parent.name if clip_path is not None else "",
+        "date": dt,
         "path": str(clip_path) if clip_path is not None else "",
-        "exId": ex_id,
+        "exId": eff_ex_id,
         "exName": ex_name,
         "camera": camera,
         "loggedReps": logged_reps,
+        **({"trimStartSec": round(float(trim_start_sec), 2)} if trim_end_sec is not None else {}),
+        **({"trimEndSec": round(float(trim_end_sec), 2)} if trim_end_sec is not None else {}),
+        **({"origDurSec": round(float(orig_dur_sec), 2)} if orig_dur_sec is not None else {}),
     }
     with (cal_dir / "manual_trims.jsonl").open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(row) + "\n")
+    if promote_gt:
+        promote_manual_trim_to_ground_truth(
+            root,
+            file_name=file_name,
+            clip_path=clip_path,
+            date_str=dt,
+            ex_id=eff_ex_id,
+            ex_name=ex_name,
+            camera=camera,
+            logged_reps=logged_reps,
+            trim_start_sec=trim_start_sec,
+            trim_end_sec=trim_end_sec,
+            orig_dur_sec=orig_dur_sec,
+        )

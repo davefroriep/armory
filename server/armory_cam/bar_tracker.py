@@ -322,40 +322,32 @@ def _inspect_smith_pose_and_tail(
         if med_w2s > 0.45:
             work_ts = core_ts[len(core_ts) // 2 :] if len(core_ts) >= 4 else core_ts
             work_bhs: list[float] = []
-            work_wys: list[float] = []
-            work_w2s: list[float] = []
             for t_s in work_ts:
-                wy_val, w2s_val, _cx, bh_val = _nearest_pose(t_s)
+                _wy, _w2s, _cx, bh_val = _nearest_pose(t_s)
                 if bh_val is not None:
                     work_bhs.append(bh_val)
-                if wy_val is not None:
-                    work_wys.append(wy_val)
-                if w2s_val is not None:
-                    work_w2s.append(w2s_val)
             if len(work_bhs) >= 3 and float(np.median(work_bhs)) <= 0.49 and row_head_ts:
                 med_work_bh = float(np.median(work_bhs))
-                p25_work_wy = float(np.percentile(work_wys, 25)) if work_wys else None
-                p25_work_w2s = float(np.percentile(work_w2s, 25)) if work_w2s else med_w2s
-                t_pull1: float | None = None
+                row_samples: list[tuple[float, float | None, float | None]] = []
                 for t_s in row_head_ts:
-                    wy_val, w2s, cx_sh, bh_val = _nearest_pose(t_s)
-                    if (
-                        bh_val is not None
-                        and abs(bh_val - med_work_bh) <= 0.045
-                        and cx_sh is not None
-                        and abs(cx_sh - med_cx) <= 0.10
-                        and (
-                            (wy_val is not None and p25_work_wy is not None and wy_val <= p25_work_wy + 0.045)
-                            or (w2s is not None and w2s <= p25_work_w2s + 0.18)
-                        )
-                    ):
-                        t_pull1 = float(t_s)
-                        break
-                if t_pull1 is not None and (t_pull1 - t_first) >= 2.4:
-                    cand_settled = max(0.0, t_pull1 - 1.5 - float(window_start_sec))
-                    trimmed_ext = [ex for ex in out_ext if float(times[ex[0]]) >= cand_settled - 0.35]
-                    if len(trimmed_ext) >= 6:
-                        return False, trimmed_ext, cand_settled, None
+                    _wy, _w2s, cx_sh, bh_val = _nearest_pose(t_s)
+                    if bh_val is not None or cx_sh is not None:
+                        row_samples.append((float(t_s), cx_sh, bh_val))
+                row_setup_flags = [
+                    bool(
+                        (bh_v is not None and (bh_v > med_work_bh + 0.055 or bh_v < med_work_bh - 0.032))
+                        or (cx_v is not None and abs(cx_v - med_cx) > 0.085)
+                    )
+                    for _t, cx_v, bh_v in row_samples
+                ]
+                if sum(1 for f in row_setup_flags if f) >= 2:
+                    last_setup_i = max(i for i, f in enumerate(row_setup_flags) if f)
+                    last_setup_t = row_samples[last_setup_i][0]
+                    if (last_setup_t - t_first) >= 1.8:
+                        cand_settled = max(0.0, last_setup_t - 0.8 - float(window_start_sec))
+                        trimmed_ext = [ex for ex in out_ext if float(times[ex[0]]) >= cand_settled - 0.35]
+                        if len(trimmed_ext) >= 6:
+                            return False, trimmed_ext, cand_settled, None
             return False, out_ext, None, None
 
         # 1. Head walk-in / unrack setup trim
@@ -1480,6 +1472,7 @@ def detect_bar_lift_bounds(
         if vetoed or len(ext_list) < 6:
             return None
 
+    pre_prune_ext = list(ext_list)
     if targets and len(ext_list) >= 6:
         try:
             import lift_detector as _ld  # type: ignore
@@ -1624,25 +1617,53 @@ def detect_bar_lift_bounds(
     # If a pre-rep setup pause split off the initial rest anchor (e.g. Deadlift pull from floor),
     # prepend `first_move_idx` when a real half-stroke happened between `first_move_idx` and `first_rep_idx`.
     y_det_arr = trk["yDetrend"]
-    if (
-        len(ext_list) % 2 == 0
-        and (first_rep_idx - first_move_idx) >= max(6, int(round(0.35 * fps)))
-        and abs(float(y_det_arr[first_rep_idx]) - float(y_det_arr[first_move_idx])) >= 0.45 * float(trk["strokePx"])
-    ):
-        first_kind = "max" if ext_list[0][2] == "min" else "min"
-        ext_list = [(first_move_idx, float(y_det_arr[first_move_idx]), first_kind)] + ext_list
 
-    # Symmetric trailing floor-return anchor restoration (e.g. Deadlift set ends on final lock-out max)
-    last_ext_idx = int(ext_list[-1][0])
-    if (
-        len(ext_list) % 2 == 0
-        and (last_move_idx - last_ext_idx) >= max(6, int(round(0.35 * fps)))
-        and abs(float(y_det_arr[last_move_idx]) - float(y_det_arr[last_ext_idx])) >= 0.45 * float(trk["strokePx"])
-    ):
-        last_kind = "max" if ext_list[-1][2] == "min" else "min"
-        ext_list = ext_list + [(last_move_idx, float(y_det_arr[last_move_idx]), last_kind)]
+    def _restore_edge_anchors(seq: list[tuple[int, float, str]]) -> list[tuple[int, float, str]]:
+        out_seq = list(seq)
+        if not out_seq:
+            return out_seq
+        f_idx = int(out_seq[0][0])
+        if (
+            len(out_seq) % 2 == 0
+            and (f_idx - first_move_idx) >= max(6, int(round(0.35 * fps)))
+            and abs(float(y_det_arr[f_idx]) - float(y_det_arr[first_move_idx])) >= 0.45 * float(trk["strokePx"])
+        ):
+            first_kind = "max" if out_seq[0][2] == "min" else "min"
+            out_seq = [(first_move_idx, float(y_det_arr[first_move_idx]), first_kind)] + out_seq
+        l_idx = int(out_seq[-1][0])
+        if (
+            len(out_seq) % 2 == 0
+            and (last_move_idx - l_idx) >= max(6, int(round(0.35 * fps)))
+            and abs(float(y_det_arr[last_move_idx]) - float(y_det_arr[l_idx])) >= 0.45 * float(trk["strokePx"])
+        ):
+            last_kind = "max" if out_seq[-1][2] == "min" else "min"
+            out_seq = out_seq + [(last_move_idx, float(y_det_arr[last_move_idx]), last_kind)]
+        return out_seq
 
+    ext_list = _restore_edge_anchors(ext_list)
     full_reps = int((len(ext_list) - 1) // 2)
+    if targets and pre_prune_ext != ext_list:
+        blind_ext = _restore_edge_anchors(pre_prune_ext)
+        blind_full_reps = int((len(blind_ext) - 1) // 2)
+    else:
+        blind_full_reps = full_reps
+    bar_dts = [float(times[ext_list[k][0]] - times[ext_list[k - 1][0]]) for k in range(1, len(ext_list))]
+    bar_amps = [abs(float(ext_list[k][1]) - float(ext_list[k - 1][1])) for k in range(1, len(ext_list))]
+    try:
+        import lift_detector as _ld  # type: ignore
+
+        bar_conf = _ld.compute_rep_confidence(
+            rep_count=float(full_reps),
+            blind_reps=float(blind_full_reps),
+            dts=bar_dts,
+            amps=bar_amps,
+            snr=float(trk["strokePx"]) / (6.5 if marker_used else 13.5),
+            marker_used=marker_used,
+            cal_active=False,
+        )
+    except Exception:
+        bar_conf = 0.75
+    det_method = f"bar_marker:{station}" if marker_used else f"flow:{station}"
     unilateral_split = detect_unilateral_split(ext_list, times)
 
     return {
@@ -1655,6 +1676,9 @@ def detect_bar_lift_bounds(
         "repStartSec": round(float(times[first_rep_idx]), 3),
         "repEndSec": round(float(times[last_rep_idx]), 3),
         "repCount": full_reps,
+        "blindRepCount": float(blind_full_reps),
+        "repConfidence": bar_conf,
+        "detectorMethod": det_method,
         "unilateralSplit": unilateral_split,
         "strokePx": trk["strokePx"],
         "hasRestSig": has_rest_sig,
@@ -2482,6 +2506,9 @@ def detect_station_sets_for_video(
                     "endSec": float(ps["endSec"]),
                     "durationSec": float(ps["durationSec"]),
                     "repCount": ps["repCount"],
+                    "blindRepCount": ps["repCount"],
+                    "repConfidence": 0.65,
+                    "detectorMethod": "pose_db:wrist",
                     "source": "db_pose",
                     "station": st,
                     "markerUsed": False,
@@ -2532,6 +2559,10 @@ def detect_station_sets_for_video(
             "endSec": float(item["endSec"]),
             "durationSec": float(item["durationSec"]),
             "repCount": float(item["repCount"]),
+            "blindRepCount": item.get("blindRepCount"),
+            "repConfidence": item.get("repConfidence"),
+            "detectorMethod": item.get("detectorMethod"),
+            "unilateralSplit": item.get("unilateralSplit"),
             "source": "equipment",
             "station": st,
             "markerUsed": bool(item.get("markerUsed")),

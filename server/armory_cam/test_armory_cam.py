@@ -17438,6 +17438,289 @@ class TestTonightFixesRegression(unittest.TestCase):
         self.assertLess(idx_pause, idx_rm)
         self.assertLess(idx_rm, idx_sleep)
 
+    def test_phase2_manual_trim_flywheel_and_incremental_cache(self) -> None:
+        pc = ac.pc
+        tmp = Path(tempfile.mkdtemp(prefix="armory_phase2_flywheel_"))
+        try:
+            (tmp / "clips" / "2026-12-11").mkdir(parents=True, exist_ok=True)
+            (tmp / "audits").mkdir(parents=True, exist_ok=True)
+            (tmp / "calibration").mkdir(parents=True, exist_ok=True)
+
+            clip_bench = tmp / "clips" / "2026-12-11" / "Barbell_Bench_Press_120000_aaaaaa.mp4"
+            clip_bench.write_bytes(b"fake_mp4_bench_clip")
+            clip_blind = tmp / "clips" / "2026-12-11" / "Pull_Up_120500_bbbbbb.mp4"
+            clip_blind.write_bytes(b"fake_mp4_blind_clip")
+
+            # Existing human Blind Audit must NOT be overwritten by a manual trim promotion
+            gt_path = tmp / "audits" / "ground_truth_index.json"
+            gt_path.write_text(
+                json.dumps(
+                    {
+                        "2026-12-11-upper-cal|Pull_Up_120500_bbbbbb.mp4": {
+                            "slug": "2026-12-11-upper-cal",
+                            "date": "2026-12-11",
+                            "setKey": "s-blind",
+                            "exId": "pull-up",
+                            "exName": "Pull-Up",
+                            "camera": "Smith Cam",
+                            "fileName": "Pull_Up_120500_bbbbbb.mp4",
+                            "autoStatus": "AUTO_OK",
+                            "loggedReps": 10,
+                            "trimStartSec": 1.5,
+                            "trimEndSec": 19.0,
+                            "origDurSec": 22.0,
+                            "groundTruthReps": 10,
+                            "verdicts": ["good_trim"],
+                        }
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+
+            blocked = pc.promote_manual_trim_to_ground_truth(
+                tmp,
+                file_name="Pull_Up_120500_bbbbbb.mp4",
+                clip_path=clip_blind,
+                date_str="2026-12-11",
+                ex_id="pull-up",
+                ex_name="Pull-Up",
+                camera="Smith Cam",
+                logged_reps=10,
+                trim_start_sec=0.5,
+                trim_end_sec=12.0,
+                orig_dur_sec=22.0,
+            )
+            self.assertFalse(blocked)
+
+            pc.record_manual_trim(
+                tmp,
+                file_name="Barbell_Bench_Press_120000_aaaaaa.mp4",
+                clip_path=clip_bench,
+                ex_id="barbell-bench-press",
+                ex_name="Barbell Bench Press",
+                camera="Rack Cam",
+                logged_reps=8,
+                trim_start_sec=2.0,
+                trim_end_sec=18.5,
+                orig_dur_sec=24.0,
+                promote_gt=True,
+            )
+            gt_map = json.loads(gt_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                gt_map["2026-12-11-upper-cal|Pull_Up_120500_bbbbbb.mp4"]["groundTruthReps"],
+                10,
+            )
+            man_entry = gt_map.get("manual_trim|Barbell_Bench_Press_120000_aaaaaa.mp4")
+            self.assertIsNotNone(man_entry)
+            self.assertEqual(man_entry["slug"], "manual_trim")
+            self.assertIsNone(man_entry["groundTruthReps"])
+            self.assertEqual(man_entry["trimStartSec"], 2.0)
+            self.assertEqual(man_entry["trimEndSec"], 18.5)
+            self.assertEqual(man_entry["exId"], "barbell-bench-press")
+
+            # Sync is idempotent when nothing changed
+            self.assertEqual(pc.sync_manual_trims_to_ground_truth(tmp), 0)
+
+            # Incremental golden-sample cache avoids re-extracting unchanged videos
+            calls = {"n": 0}
+
+            def _fake_extract(video_path: Path, **kwargs: object) -> dict[str, object]:
+                calls["n"] += 1
+                return {
+                    "channel": "wrist_y",
+                    "medAmp": 0.22,
+                    "channelAmps": {"wrist_y": 0.22},
+                    "stationCx": 0.50,
+                    "medBh": 0.58,
+                    "medHipY": 0.55,
+                    "medTorsoAng": 18.0,
+                    "medW2s": 0.20,
+                    "repPeriodSec": 2.2,
+                    "leadOffsetSec": 1.0,
+                    "tailOffsetSec": 1.0,
+                    "templateWave": [round(1.0 / (32.0 ** 0.5), 4)] * 32,
+                }
+
+            with mock.patch.object(pc, "extract_golden_sample", side_effect=_fake_extract):
+                s1 = pc.extract_all_golden_samples(tmp, model_path="yolo11n-pose.pt", use_cache=True)
+                self.assertEqual(len(s1), 2)
+                self.assertEqual(calls["n"], 2)
+                self.assertTrue((tmp / "calibration" / "golden_samples_cache.json").is_file())
+
+                s2 = pc.extract_all_golden_samples(tmp, model_path="yolo11n-pose.pt", use_cache=True)
+                self.assertEqual(len(s2), 2)
+                self.assertEqual(calls["n"], 2)
+
+                # Changing a GT entry invalidates just that entry's cache key
+                gt_map["manual_trim|Barbell_Bench_Press_120000_aaaaaa.mp4"]["trimEndSec"] = 19.0
+                gt_path.write_text(json.dumps(gt_map, indent=2), encoding="utf-8")
+                s3 = pc.extract_all_golden_samples(tmp, model_path="yolo11n-pose.pt", use_cache=True)
+                self.assertEqual(len(s3), 2)
+                self.assertEqual(calls["n"], 3)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_phase2_index_jsonl_persists_rep_telemetry(self) -> None:
+        import math
+        ld = ac.ld
+
+        conf_hi = ld.compute_rep_confidence(
+            rep_count=8.0,
+            blind_reps=8.0,
+            dts=[2.1, 2.2, 2.0, 2.1, 2.2, 2.0, 2.1],
+            amps=[0.22] * 7,
+            snr=4.0,
+            cal_active=True,
+        )
+        conf_lo = ld.compute_rep_confidence(
+            rep_count=10.0,
+            blind_reps=5.0,
+            dts=[1.0, 4.5, 1.2],
+            amps=[0.04, 0.25, 0.05],
+            snr=1.1,
+            cal_active=False,
+        )
+        self.assertGreaterEqual(conf_hi, 0.85)
+        self.assertLess(conf_lo, conf_hi)
+
+        frames: list[ld.PoseFrame] = []
+        t = 0.0
+        while t <= 22.0:
+            if 3.0 <= t <= 19.0:
+                ph = 0.5 - 0.5 * math.cos(2.0 * math.pi * (t - 3.0) / 2.0)
+                frames.append(
+                    ld.PoseFrame(
+                        t=float(t),
+                        present=True,
+                        cx=0.52,
+                        cy=0.50,
+                        bw=0.30,
+                        bh=0.62,
+                        torso_ang=10.0,
+                        sh_y=0.25,
+                        hip_y=0.56,
+                        wrist_y=0.45 - 0.20 * ph,
+                        wrist_to_sh_y=0.20 - 0.20 * ph,
+                        elbow_ang=95.0 + 70.0 * ph,
+                        knee_ang=120.0,
+                        ankle_x=0.52,
+                        ankle_y=0.84,
+                        torso_len=0.24,
+                        hip_ankle_dy=0.28,
+                    )
+                )
+            else:
+                frames.append(
+                    ld.PoseFrame(
+                        t=float(t),
+                        present=True,
+                        cx=0.52,
+                        cy=0.50,
+                        bw=0.30,
+                        bh=0.62,
+                        torso_ang=10.0,
+                        sh_y=0.25,
+                        hip_y=0.56,
+                        wrist_y=0.45,
+                        wrist_to_sh_y=0.20,
+                        elbow_ang=95.0,
+                        knee_ang=120.0,
+                        ankle_x=0.52,
+                        ankle_y=0.84,
+                        torso_len=0.24,
+                        hip_ankle_dy=0.28,
+                    )
+                )
+            t += 0.2
+        blks = ld.detect_lift_blocks_from_pose(frames, clip_dur_sec=22.0, multi_block=False, expected_reps=8)
+        self.assertEqual(len(blks), 1)
+        self.assertIn("blindRepCount", blks[0])
+        self.assertIn("repConfidence", blks[0])
+        self.assertIn("detectorMethod", blks[0])
+        self.assertAlmostEqual(float(blks[0]["blindRepCount"]), 8.0, delta=1.0)
+        self.assertTrue(str(blks[0]["detectorMethod"]).startswith("pose_v2:"))
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_phase2_idx_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False)
+            now_ms = int(time.time() * 1000)
+            seg_path = tmp / "fake_seg.ts"
+            seg_path.write_bytes(b"fake_ts_segment")
+            fake_seg = ac.SegmentInfo(
+                path=seg_path,
+                start_ms=now_ms - 120_000,
+                end_ms=now_ms + 5_000,
+                energy=15.0,
+                camera="Rack Cam",
+            )
+
+            def _fake_scan(_cam, _sid, _ws, _we, out_p: Path, scan_fps: float = 5.0) -> bool:
+                out_p.parent.mkdir(parents=True, exist_ok=True)
+                out_p.write_bytes(b"fake_scan_mp4_bytes")
+                return True
+
+            def _fake_encode(_segs, _cam, _sms, _ems, out_p: Path, **_kw) -> bool:
+                out_p.parent.mkdir(parents=True, exist_ok=True)
+                out_p.write_bytes(b"fake_final_clip_bytes")
+                return True
+
+            fake_blk = {
+                "startSec": 10.0,
+                "endSec": 34.0,
+                "repCount": 10.0,
+                "blindRepCount": 11.0,
+                "repConfidence": 0.87,
+                "detectorMethod": "pose_v2:wrist_y",
+                "unilateralSplit": {"leftReps": 5.0, "rightReps": 6.0},
+            }
+
+            with (
+                mock.patch.object(svc, "_encode_smart_scan_clip", side_effect=_fake_scan),
+                mock.patch.object(ac, "detect_lift_bounds_in_video", return_value=fake_blk),
+                mock.patch.object(svc, "find_segments", return_value=[fake_seg]),
+                mock.patch.object(svc, "_encode_segments_mp4", side_effect=_fake_encode),
+                mock.patch.object(svc, "_segment_has_audio", return_value=False),
+                mock.patch.object(svc, "_probe_duration_sec", return_value=24),
+                mock.patch.object(svc, "_postprocess_clip_bg", return_value=None),
+                mock.patch.object(ac, "extract_video_thumb", return_value=""),
+            ):
+                res = svc.auto_clip_recent(
+                    session_id="sess-phase2",
+                    set_id="set-phase2-01",
+                    ex_id="barbell-bench-press",
+                    ex_name="Barbell Bench Press",
+                    set_at_ms=now_ms,
+                    logged_reps=10,
+                    track_policy={"primary": "pose_v2", "fallback": "none"},
+                    cameras=["Rack Cam"],
+                    include_audio=False,
+                )
+
+            self.assertTrue(res.get("ok"))
+            self.assertFalse(res.get("skipped"))
+            rows = [
+                json.loads(line)
+                for line in svc.clips_index_path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            self.assertEqual(len(rows), 1)
+            row = rows[0]
+            self.assertEqual(row["exId"], "barbell-bench-press")
+            self.assertEqual(row["setId"], "set-phase2-01")
+            self.assertTrue(row["autoClip"])
+            self.assertEqual(row["loggedReps"], 10.0)
+            self.assertEqual(row["priorReps"], 10.0)
+            self.assertEqual(row["blindReps"], 11.0)
+            self.assertEqual(row["repConfidence"], 0.87)
+            self.assertEqual(row["detectorMethod"], "pose_v2:wrist_y")
+            self.assertEqual(row["unilateralSplit"], {"leftReps": 5.0, "rightReps": 6.0})
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

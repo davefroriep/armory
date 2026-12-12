@@ -104,6 +104,11 @@ except ImportError:
     from clip_audit_ui import CLIP_AUDIT_HTML
 
 try:
+    from .backfill_manager import register_backfill_routes
+except ImportError:
+    from backfill_manager import register_backfill_routes
+
+try:
     from .denon_remote_ui import DENON_REMOTE_HTML
 except ImportError:
     from denon_remote_ui import DENON_REMOTE_HTML
@@ -10763,6 +10768,7 @@ class ArmoryCamService:
         source_filter: str = "all",
         raw_view: bool = False,
         allow_wide_fallback: bool = True,
+        extra_meta: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         t_cut_start = time.monotonic()
         self._cut_err_tls.last = None
@@ -10917,7 +10923,17 @@ class ArmoryCamService:
             daemon=True,
         ).start()
         rel_url = f"/clips/{day_str}/{out_name}"
-        meta = {
+        meta: dict[str, Any] = {}
+        if isinstance(extra_meta, dict):
+            _core_keys = {
+                "ok", "lanUrl", "fileName", "camera", "thumb", "durationSec",
+                "startMs", "endMs", "bytes", "hasAudio", "audioSource",
+                "exName", "createdAtMs", "autoWideFallback", "driveFileId", "driveUrl",
+            }
+            for ek, ev in extra_meta.items():
+                if ek not in _core_keys and ev is not None:
+                    meta[ek] = ev
+        meta.update({
             "ok": True,
             "lanUrl": rel_url,
             "fileName": out_name,
@@ -10934,7 +10950,7 @@ class ArmoryCamService:
             **({"autoWideFallback": True} if auto_wide_fallback else {}),
             **({"driveFileId": drive_info["driveFileId"]} if drive_info.get("driveFileId") else {}),
             **({"driveUrl": drive_info["driveUrl"]} if drive_info.get("driveUrl") else {}),
-        }
+        })
         with self._clips_index_lock:
             with self.clips_index_path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps({k: v for k, v in meta.items() if k != "thumb"}) + "\n")
@@ -10990,6 +11006,7 @@ class ArmoryCamService:
         include_audio: bool = True,
         source_filter: str = "all",
         raw_view: bool = False,
+        extra_meta: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         clean: list[str] = []
         seen: set[str] = set()
@@ -10999,31 +11016,39 @@ class ArmoryCamService:
                 seen.add(name.lower())
                 clean.append(name)
         if len(clean) <= 1:
-            single = self.cut_clip(
-                session_id=session_id,
-                ex_name=ex_name,
-                start_ms=start_ms,
-                end_ms=end_ms,
-                camera_override=(clean[0] if clean else None),
-                include_audio=include_audio,
-                source_filter=source_filter,
-                raw_view=raw_view,
-            )
+            single_kw: dict[str, Any] = {
+                "session_id": session_id,
+                "ex_name": ex_name,
+                "start_ms": start_ms,
+                "end_ms": end_ms,
+                "camera_override": (clean[0] if clean else None),
+                "include_audio": include_audio,
+                "source_filter": source_filter,
+                "raw_view": raw_view,
+            }
+            if extra_meta is not None:
+                single_kw["extra_meta"] = extra_meta
+            single = self.cut_clip(**single_kw)
             return [single] if single else []
 
         with ThreadPoolExecutor(max_workers=min(4, len(clean))) as pool:
             def _worker(c_nm: str) -> tuple[dict[str, Any] | None, tuple[str, str, int] | None]:
                 self._cut_err_tls.last = None
+                cut_kw: dict[str, Any] = {
+                    "include_audio": include_audio,
+                    "source_filter": source_filter,
+                    "raw_view": raw_view,
+                    "allow_wide_fallback": ("smith wide" not in seen),
+                }
+                if extra_meta is not None:
+                    cut_kw["extra_meta"] = extra_meta
                 clip = self.cut_clip(
                     session_id,
                     ex_name,
                     start_ms,
                     end_ms,
                     c_nm,
-                    include_audio=include_audio,
-                    source_filter=source_filter,
-                    raw_view=raw_view,
-                    allow_wide_fallback=("smith wide" not in seen),
+                    **cut_kw,
                 )
                 return clip, self._get_cut_error()
 
@@ -11057,20 +11082,24 @@ class ArmoryCamService:
         include_audio: bool = True,
         source_filter: str = "all",
         raw_view: bool = False,
+        extra_meta: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         """Run `cut_clips_multi` idempotently so retries or concurrent duplicates reuse the same clip."""
         key = dedup_key.strip()
         if not key:
-            return self.cut_clips_multi(
-                session_id=session_id,
-                ex_name=ex_name,
-                start_ms=start_ms,
-                end_ms=end_ms,
-                cameras=cameras,
-                include_audio=include_audio,
-                source_filter=source_filter,
-                raw_view=raw_view,
-            )
+            mkw: dict[str, Any] = {
+                "session_id": session_id,
+                "ex_name": ex_name,
+                "start_ms": start_ms,
+                "end_ms": end_ms,
+                "cameras": cameras,
+                "include_audio": include_audio,
+                "source_filter": source_filter,
+                "raw_view": raw_view,
+            }
+            if extra_meta is not None:
+                mkw["extra_meta"] = extra_meta
+            return self.cut_clips_multi(**mkw)
         wait_ev: threading.Event | None = None
         wait_holder: dict[str, Any] | None = None
         with self._clip_dedup_lock:
@@ -11101,16 +11130,19 @@ class ArmoryCamService:
         clips: list[dict[str, Any]] = []
         try:
             self._cut_err_tls.last = None
-            clips = self.cut_clips_multi(
-                session_id=session_id,
-                ex_name=ex_name,
-                start_ms=start_ms,
-                end_ms=end_ms,
-                cameras=cameras,
-                include_audio=include_audio,
-                source_filter=source_filter,
-                raw_view=raw_view,
-            )
+            dkw_multi: dict[str, Any] = {
+                "session_id": session_id,
+                "ex_name": ex_name,
+                "start_ms": start_ms,
+                "end_ms": end_ms,
+                "cameras": cameras,
+                "include_audio": include_audio,
+                "source_filter": source_filter,
+                "raw_view": raw_view,
+            }
+            if extra_meta is not None:
+                dkw_multi["extra_meta"] = extra_meta
+            clips = self.cut_clips_multi(**dkw_multi)
             if clips:
                 with self._clip_dedup_lock:
                     self._clip_recent[key] = (time.monotonic(), [dict(c) for c in clips])
@@ -11241,6 +11273,23 @@ class ArmoryCamService:
                     return done_reps[-1]
         return None
 
+    @staticmethod
+    def _populate_det_meta(meta_out: dict[str, Any] | None, blk: dict[str, Any] | None, fallback_method: str) -> None:
+        if meta_out is None:
+            return
+        meta_out.clear()
+        if not isinstance(blk, dict):
+            meta_out["detectorMethod"] = fallback_method
+            return
+        meta_out["detectorMethod"] = str(blk.get("detectorMethod") or fallback_method)
+        meta_out["priorReps"] = blk.get("repCount")
+        meta_out["blindReps"] = (
+            blk.get("blindRepCount") if blk.get("blindRepCount") is not None else blk.get("repCount")
+        )
+        meta_out["repConfidence"] = blk.get("repConfidence")
+        if blk.get("unilateralSplit") is not None:
+            meta_out["unilateralSplit"] = blk.get("unilateralSplit")
+
     def _detect_window_for_method(
         self,
         method: str,
@@ -11256,12 +11305,14 @@ class ArmoryCamService:
         ex_id: str | None = None,
         logged_reps: float | None = None,
         shared_scan_path: Path | None = None,
+        meta_out: dict[str, Any] | None = None,
     ) -> tuple[int, int] | None:
         m = (method or "").strip().lower()
         if not m or m == "none":
             return None
         if m == "timer_window":
             dur_s = max(15, min(180, int(hold_sec or 45)))
+            self._populate_det_meta(meta_out, {"detectorMethod": "timer_window"}, "timer_window")
             return (max(0, set_at_ms - (dur_s + 10) * 1000), set_at_ms + 2000)
         if cam_cfg is None:
             return None
@@ -11380,11 +11431,13 @@ class ArmoryCamService:
                         t_s = base_ms + int(round(float(blk["startSec"]) * 1000.0))
                         t_e = base_ms + int(round(float(blk["endSec"]) * 1000.0))
                         if t_e - t_s >= 6000:
+                            self._populate_det_meta(meta_out, blk, "motion:pose")
                             return (max(win_s, t_s), min(hi_ms, t_e))
                         return None
             finally:
                 if own_motion_scan and probe_scan is not None:
                     probe_scan.unlink(missing_ok=True)
+            self._populate_det_meta(meta_out, {"detectorMethod": "motion"}, "motion")
             return (s_ms, e_ms)
 
         clean_sid = safe_slug(session_id or "ring", "ring")
@@ -11432,7 +11485,10 @@ class ArmoryCamService:
                     return None
                 s_ms = win_s + int(round(float(blk["startSec"]) * 1000.0))
                 e_ms = win_s + int(round(float(blk["endSec"]) * 1000.0))
-                return (s_ms, e_ms) if e_ms - s_ms >= 8000 else None
+                if e_ms - s_ms >= 8000:
+                    self._populate_det_meta(meta_out, blk, "pose_v2")
+                    return (s_ms, e_ms)
+                return None
 
             if m == "pose_db":
                 blk = detect_lift_bounds_in_video(
@@ -11447,6 +11503,7 @@ class ArmoryCamService:
                     s_ms = win_s + int(round(float(blk["startSec"]) * 1000.0))
                     e_ms = win_s + int(round(float(blk["endSec"]) * 1000.0))
                     if e_ms - s_ms >= 8000 and e_ms <= set_at_ms + 5000:
+                        self._populate_det_meta(meta_out, blk, "pose_db")
                         return (s_ms, e_ms)
                 station = "db_rack" if "wide" in cam_cfg.name.lower() else "db_floor"
             else:
@@ -11472,26 +11529,48 @@ class ArmoryCamService:
             )
             # Merge same-set fragments (<= 15s pause for unilateral lifts; tighter 8s merge for DB fallback)
             merge_gap_s = 8.0 if m == "pose_db" else 15.0
-            merged_items: list[tuple[float, float]] = []
+            merged_groups: list[tuple[float, float, list[dict[str, Any]]]] = []
             for item in sorted(cands or [], key=lambda it: float(it.get("startSec") or 0.0)):
                 s_sec = float(item.get("startSec") or 0.0)
                 e_sec = float(item.get("endSec") or 0.0)
                 if e_sec <= s_sec:
                     continue
-                if merged_items and (s_sec - merged_items[-1][1]) <= merge_gap_s:
-                    merged_items[-1] = (merged_items[-1][0], max(merged_items[-1][1], e_sec))
+                if merged_groups and (s_sec - merged_groups[-1][1]) <= merge_gap_s:
+                    ps, pe, pitems = merged_groups[-1]
+                    pitems.append(item)
+                    merged_groups[-1] = (ps, max(pe, e_sec), pitems)
                 else:
-                    merged_items.append((s_sec, e_sec))
+                    merged_groups.append((s_sec, e_sec, [item]))
             min_dur = 8.0 if m == "marker_cable_hold" else 10.0
-            valid: list[tuple[int, int]] = []
-            for s_sec, e_sec in merged_items:
+            valid: list[tuple[int, int, list[dict[str, Any]]]] = []
+            for s_sec, e_sec, grp in merged_groups:
                 if (e_sec - s_sec) < min_dur:
                     continue
                 s_ms = win_s + int(round(s_sec * 1000.0))
                 e_ms = win_s + int(round(e_sec * 1000.0))
                 if e_ms <= set_at_ms + 5000 and e_ms - s_ms >= 4000:
-                    valid.append((s_ms, e_ms))
-            return valid[-1] if valid else None
+                    valid.append((s_ms, e_ms, grp))
+            if not valid:
+                return None
+            win_s_out, win_e_out, win_grp = valid[-1]
+            if len(win_grp) == 1:
+                self._populate_det_meta(meta_out, win_grp[0], f"{m}:{station}")
+            else:
+                priors = [float(x["repCount"]) for x in win_grp if x.get("repCount") is not None]
+                blinds = [
+                    float(x.get("blindRepCount") if x.get("blindRepCount") is not None else x["repCount"])
+                    for x in win_grp
+                    if (x.get("blindRepCount") is not None or x.get("repCount") is not None)
+                ]
+                confs = [float(x["repConfidence"]) for x in win_grp if x.get("repConfidence") is not None]
+                comb_blk: dict[str, Any] = {
+                    "detectorMethod": str(win_grp[0].get("detectorMethod") or f"{m}:{station}"),
+                    "repCount": round(sum(priors), 1) if priors else None,
+                    "blindRepCount": round(sum(blinds), 1) if blinds else None,
+                    "repConfidence": round(sum(confs) / len(confs), 3) if confs else None,
+                }
+                self._populate_det_meta(meta_out, comb_blk, f"{m}:{station}")
+            return (win_s_out, win_e_out)
         finally:
             if own_scan:
                 scan_tmp.unlink(missing_ok=True)
@@ -11835,9 +11914,9 @@ class ArmoryCamService:
             else (self._lookup_wallboard_logged_reps(clean_set_id, ex_name) if (ex_type or "") != "time" else None)
         )
 
-        def _scan_window(w_s: int, w_e: int) -> tuple[tuple[int, int] | None, str, Path | None]:
+        def _scan_window(w_s: int, w_e: int) -> tuple[tuple[int, int] | None, str, Path | None, dict[str, Any]]:
             if w_e - w_s < 4000:
-                return None, "", None
+                return None, "", None, {}
             scan_file: Path | None = None
             if cv_methods and cam_cfg is not None:
                 clean_sid = safe_slug(session_id or "ring", "ring")
@@ -11850,6 +11929,7 @@ class ArmoryCamService:
 
             found_b: tuple[int, int] | None = None
             found_m = ""
+            found_meta: dict[str, Any] = {}
             for meth in methods:
                 if meth in cv_methods and cam_cfg is None:
                     continue
@@ -11866,20 +11946,24 @@ class ArmoryCamService:
                     "ex_name": ex_name,
                     "shared_scan_path": scan_file,
                 }
+                cand_meta: dict[str, Any] = {}
                 if can_use_shared_scan:
                     det_kw["ex_id"] = ex_id
                     det_kw["logged_reps"] = eff_logged_reps
+                    det_kw["meta_out"] = cand_meta
                 cand_b = self._detect_window_for_method(meth, **det_kw)
                 if cand_b is not None:
                     if cand_b[1] <= hard_floor_ms + 4_000 or cand_b[0] < max(0, hard_floor_ms - 3_000):
                         continue
                     found_b = cand_b
                     found_m = meth
+                    found_meta = cand_meta
                     break
-            return found_b, found_m, scan_file
+            return found_b, found_m, scan_file, found_meta
 
         bounds: tuple[int, int] | None = None
         method_used = ""
+        det_meta: dict[str, Any] = {}
         shared_scan: Path | None = None
         lookback_scan: Path | None = None
         audit_saved = False
@@ -11920,7 +12004,7 @@ class ArmoryCamService:
                                 break
                         if cancel_ev.is_set():
                             return _cancelled_result()
-                bounds, method_used, shared_scan = _scan_window(win_s, win_e)
+                bounds, method_used, shared_scan, det_meta = _scan_window(win_s, win_e)
                 if cancel_ev.is_set():
                     return _cancelled_result()
 
@@ -11978,13 +12062,13 @@ class ArmoryCamService:
                                     return _cancelled_result()
                                 if (time.perf_counter() - t_pass2 > 35.0) or (time.perf_counter() - t0 > 95.0):
                                     break
-                                cand_bounds, cand_method, cand_scan = _scan_window(ext_s, ext_e)
+                                cand_bounds, cand_method, cand_scan, cand_meta = _scan_window(ext_s, ext_e)
                                 if cancel_ev.is_set():
                                     if cand_scan is not None:
                                         cand_scan.unlink(missing_ok=True)
                                     return _cancelled_result()
                                 if cand_bounds is not None:
-                                    bounds, method_used, lookback_scan = cand_bounds, cand_method, cand_scan
+                                    bounds, method_used, lookback_scan, det_meta = cand_bounds, cand_method, cand_scan, cand_meta
                                     break
                                 if cand_scan is not None:
                                     cand_scan.unlink(missing_ok=True)
@@ -12047,6 +12131,19 @@ class ArmoryCamService:
             dedup_key = f"auto_recent|{session_id}|{set_id or (int(set_at_ms) // 1000)}"
             if cancel_ev.is_set():
                 return _cancelled_result()
+            eff_ex_id = (ex_id or "").strip() or pc.normalize_slug(ex_name)
+            clip_extra_meta: dict[str, Any] = {
+                "exId": eff_ex_id,
+                "setId": clean_set_id or None,
+                "autoClip": True,
+                "loggedReps": eff_logged_reps,
+                "detectorMethod": det_meta.get("detectorMethod") or method_used,
+                "priorReps": det_meta.get("priorReps"),
+                "blindReps": det_meta.get("blindReps"),
+                "repConfidence": det_meta.get("repConfidence"),
+            }
+            if det_meta.get("unilateralSplit") is not None:
+                clip_extra_meta["unilateralSplit"] = det_meta.get("unilateralSplit")
             clips = self.cut_clips_multi_dedup(
                 dedup_key=dedup_key,
                 session_id=session_id,
@@ -12055,6 +12152,7 @@ class ArmoryCamService:
                 end_ms=end_ms,
                 cameras=target_cams,
                 include_audio=include_audio,
+                extra_meta=clip_extra_meta,
             )
             if cancel_ev.is_set():
                 return _cancelled_result()
@@ -12820,20 +12918,45 @@ class ArmoryCamService:
             **({"driveUrl": drive_info["driveUrl"]} if drive_info.get("driveUrl") else {}),
         }
         self._update_clip_index_row(target.name, rel_url, updated)
+        aud_dur = self._probe_duration_sec(target)
+        self._record_manual_trim_and_rebuild(
+            target,
+            idx_row,
+            trim_end_sec=(float(aud_dur) if aud_dur is not None else None),
+            orig_dur_sec=(float(aud_dur) if aud_dur is not None else None),
+        )
+        return updated, 200
+
+    def _record_manual_trim_and_rebuild(
+        self,
+        target: Path,
+        idx_row: dict[str, Any],
+        *,
+        trim_start_sec: float = 0.0,
+        trim_end_sec: float | None = None,
+        orig_dur_sec: float | None = None,
+    ) -> None:
+        """Log verified manual trim, promote to GT, and trigger debounced calibration rebuild."""
         try:
+            ex_name_v = str(idx_row.get("exName") or "")
+            ex_id_v = str(idx_row.get("exId") or "").strip() or (
+                pc.normalize_slug(ex_name_v) if ex_name_v.strip() else ""
+            )
             pc.record_manual_trim(
                 self.root,
                 file_name=target.name,
                 clip_path=target,
-                ex_id=str(idx_row.get("exId") or ""),
-                ex_name=str(idx_row.get("exName") or ""),
+                ex_id=ex_id_v,
+                ex_name=ex_name_v,
                 camera=str(idx_row.get("camera") or ""),
                 logged_reps=idx_row.get("loggedReps"),
+                trim_start_sec=trim_start_sec,
+                trim_end_sec=trim_end_sec,
+                orig_dur_sec=orig_dur_sec,
             )
             self._schedule_pose_calibration_rebuild()
         except Exception:
             pass
-        return updated, 200
 
     def trim_clip(
         self,
@@ -12963,19 +13086,13 @@ class ArmoryCamService:
             **({"driveUrl": drive_info["driveUrl"]} if drive_info.get("driveUrl") else {}),
         }
         self._update_clip_index_row(target.name, rel_url, updated)
-        try:
-            pc.record_manual_trim(
-                self.root,
-                file_name=target.name,
-                clip_path=target,
-                ex_id=str(idx_row.get("exId") or ""),
-                ex_name=str(idx_row.get("exName") or ""),
-                camera=str(idx_row.get("camera") or ""),
-                logged_reps=idx_row.get("loggedReps"),
-            )
-            self._schedule_pose_calibration_rebuild()
-        except Exception:
-            pass
+        self._record_manual_trim_and_rebuild(
+            target,
+            idx_row,
+            trim_start_sec=0.0,
+            trim_end_sec=float(actual_dur),
+            orig_dur_sec=float(actual_dur),
+        )
         return updated, 200
 
     @staticmethod
@@ -34072,6 +34189,8 @@ def create_app(service: ArmoryCamService) -> Flask:
         if parsed is not None:
             resp.headers["Content-Range"] = f"bytes {start}-{end}/{size}"
         return resp
+
+    register_backfill_routes(app, service, _serve_mp4_from_root)
 
     @app.get("/clips/<path:relpath>")
     def serve_clip(relpath: str) -> Response:

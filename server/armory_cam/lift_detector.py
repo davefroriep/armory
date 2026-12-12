@@ -789,6 +789,40 @@ def _target_rep_candidates(expected_reps: float | None, is_unilateral: bool = Fa
     return [val, val * 2.0] if is_unilateral else [val]
 
 
+def compute_rep_confidence(
+    *,
+    rep_count: float,
+    blind_reps: float | None,
+    dts: Sequence[float],
+    amps: Sequence[float],
+    snr: float = 1.5,
+    marker_used: bool = False,
+    cal_active: bool = False,
+) -> float:
+    """Score rep-count reliability in [0.10, 0.99] from SNR, cadence/amplitude regularity & prior agreement."""
+    score = 0.68 if marker_used else 0.55
+    score += min(0.18, 0.08 * max(0.0, float(snr) - 0.8))
+    if len(dts) >= 2:
+        dt_arr = np.asarray([float(v) for v in dts if float(v) > 0.0], dtype=np.float64)
+        if len(dt_arr) >= 2 and float(np.median(dt_arr)) > 1e-6:
+            cv_dt = float(np.std(dt_arr) / max(1e-6, float(np.median(dt_arr))))
+            score += 0.12 * max(0.0, 1.0 - cv_dt)
+    if len(amps) >= 2:
+        amp_arr = np.asarray([abs(float(v)) for v in amps if abs(float(v)) > 0.0], dtype=np.float64)
+        if len(amp_arr) >= 2 and float(np.median(amp_arr)) > 1e-6:
+            cv_amp = float(np.std(amp_arr) / max(1e-6, float(np.median(amp_arr))))
+            score += 0.10 * max(0.0, 1.0 - cv_amp)
+    if cal_active:
+        score += 0.05
+    if blind_reps is not None:
+        diff = abs(float(rep_count) - float(blind_reps))
+        if diff >= 1.5:
+            score -= 0.18
+        elif diff >= 0.75:
+            score -= 0.08
+    return round(max(0.10, min(0.99, score)), 3)
+
+
 def _prune_edge_extrema_to_target(
     extrema: list[tuple[int, float, str]],
     times: np.ndarray,
@@ -1424,10 +1458,42 @@ def detect_lift_blocks_from_pose(
             ce = int(cyc["lastRepIdx"])
             dom_ch = str(cyc["channel"])
             rep_count = float(cyc["repCount"])
+            if expected_reps is not None:
+                blind_cyc = _detect_rep_cycles(
+                    frames,
+                    sp_s,
+                    sp_e,
+                    posture=posture,
+                    expected_reps=None,
+                    is_unilateral=is_unilateral,
+                    cal_profile=cal_profile,
+                )
+                blind_reps = float(blind_cyc["repCount"]) if blind_cyc is not None else rep_count
+            else:
+                blind_reps = rep_count
+            ext_local = cyc.get("extremaLocal") or []
+            cyc_dts = [
+                float(frames[sp_s + int(ext_local[k][0])].t - frames[sp_s + int(ext_local[k - 1][0])].t)
+                for k in range(1, len(ext_local))
+            ]
+            cyc_amps = [abs(float(ext_local[k][1]) - float(ext_local[k - 1][1])) for k in range(1, len(ext_local))]
+            rep_conf: float | None = compute_rep_confidence(
+                rep_count=rep_count,
+                blind_reps=blind_reps,
+                dts=cyc_dts,
+                amps=cyc_amps,
+                snr=float(cyc.get("normAmp") or 1.5),
+                marker_used=False,
+                cal_active=bool(cal_profile and cal_profile.get("active")),
+            )
+            det_method = f"pose_v2:{dom_ch}"
         else:
             cs, ce = sp_s, sp_e
             dom_ch = "isometric"
             rep_count = 0.0
+            blind_reps = None
+            rep_conf = None
+            det_method = "pose_v2:isometric"
 
         core_frames = [frames[k] for k in range(cs, ce + 1) if frames[k].present]
         if not core_frames:
@@ -1679,6 +1745,9 @@ def detect_lift_blocks_from_pose(
             "posture": posture,
             "channel": dom_ch,
             "repCount": rep_count,
+            "blindRepCount": (round(blind_reps, 1) if blind_reps is not None else None),
+            "repConfidence": rep_conf,
+            "detectorMethod": det_method,
             "eqSignal": has_eq,
             "peakScore": round(peak_score, 2),
             "stationCx": round(station_cx, 3),
@@ -1840,6 +1909,7 @@ def detect_situp_pose_from_frames(
         if rec_cxs and last_pf.present and abs(last_pf.cx - float(np.median(rec_cxs))) > 0.12:
             ext = ext[:-1]
 
+    pre_target_ext = list(ext)
     targets = _target_rep_candidates(expected_reps, is_unilateral=False)
     if targets:
         ext = _prune_edge_extrema_to_target(ext, times, targets)
@@ -1850,6 +1920,22 @@ def detect_situp_pose_from_frames(
     rep_count = int(half_count // 2)
     if rep_count < 2:
         return None
+    if targets:
+        blind_half = (len(pre_target_ext) - 1) + (1 if started_mid else 0) + (1 if ended_mid else 0)
+        blind_reps = int(blind_half // 2)
+    else:
+        blind_reps = rep_count
+    sit_dts = [float(times[ext[k][0]] - times[ext[k - 1][0]]) for k in range(1, len(ext))]
+    sit_amps = [abs(float(ext[k][1]) - float(ext[k - 1][1])) for k in range(1, len(ext))]
+    sit_conf = compute_rep_confidence(
+        rep_count=float(rep_count),
+        blind_reps=float(blind_reps),
+        dts=sit_dts,
+        amps=sit_amps,
+        snr=(med_amp / 0.048) if med_amp > 0.0 else 1.5,
+        marker_used=False,
+        cal_active=bool(cal_profile and cal_profile.get("active")),
+    )
 
     t_first = float(times[ext[0][0]])
     if not started_mid and ext[0][2] == "min" and len(ext) >= 2 and (times[ext[1][0]] - times[ext[0][0]]) > 1.8:
@@ -1875,6 +1961,9 @@ def detect_situp_pose_from_frames(
         "posture": "situp",
         "channel": "sh_y",
         "repCount": rep_count,
+        "blindRepCount": blind_reps,
+        "repConfidence": sit_conf,
+        "detectorMethod": "pose_situp:sh_y",
         "startedMidRep": started_mid,
         "endedMidRep": ended_mid,
     }
