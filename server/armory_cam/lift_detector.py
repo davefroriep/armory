@@ -1102,9 +1102,13 @@ def _detect_rep_cycles(
                 continue
             if med_bh >= 0.64 and med_kn >= 158.0 and med_w2s >= 0.15 and hip_span < 0.042 and elb_rng < 55.0:
                 continue
-        # Kill foreground camera walks while preserving stationary seated machine / standing curl
+        # Kill foreground camera walks while preserving stationary seated machine, standing curl, and overhead pull-up
         if med_bh > 0.78:
-            if not (cx_std <= 0.055 and hip_span <= 0.055 and attr in ("elbow_ang", "wrist_y", "bw") and rep_count >= 2.5):
+            is_stationary_arm = (
+                cx_std <= 0.055 and hip_span <= 0.055 and attr in ("elbow_ang", "wrist_y", "bw") and rep_count >= 2.5
+            )
+            is_overhead_hang = cx_std <= 0.055 and med_w2s <= -0.15 and rep_count >= 2.5
+            if not (is_stationary_arm or is_overhead_hang):
                 continue
 
         # Score favors true multi-rep periodic cycles & high SNR over min_prom
@@ -1930,7 +1934,7 @@ def detect_situp_pose_from_frames(
     sh_sm = _binomial_smooth(np.interp(times, p_times, sh_raw) if len(pres) < len(frames) else sh_raw)
     tang_sm = _binomial_smooth(np.interp(times, p_times, tang_raw) if len(pres) < len(frames) else tang_raw)
 
-    ext = _zigzag_extrema(sh_sm, times, 0.048, min_half_sec=0.35, max_half_sec=3.0)
+    ext = _zigzag_extrema(sh_sm, times, 0.048, min_half_sec=0.35, max_half_sec=4.5)
     if len(ext) < 5:
         return None
 
@@ -1938,7 +1942,7 @@ def detect_situp_pose_from_frames(
     med_amp = float(np.median(amps)) if amps else 0.0
     adapt_prom = max(0.048, 0.42 * med_amp)
     if adapt_prom > 0.052:
-        ext2 = _zigzag_extrema(sh_sm, times, adapt_prom, min_half_sec=0.35, max_half_sec=3.0)
+        ext2 = _zigzag_extrema(sh_sm, times, adapt_prom, min_half_sec=0.35, max_half_sec=4.5)
         if len(ext2) >= 5:
             ext = ext2
             amps = [abs(ext[k][1] - ext[k - 1][1]) for k in range(1, len(ext))]

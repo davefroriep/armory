@@ -17907,6 +17907,154 @@ class TestTonightFixesRegression(unittest.TestCase):
         self.assertEqual(meta_out["blindConfidence"], 0.91)
         self.assertEqual(meta_out["repConfidence"], 0.72)
 
+    def test_phase3b_pullup_smith_ohp_situp_and_chest_fly_fixes(self) -> None:
+        import math
+        from server.armory_cam import nightly_clip_audit as nca
+        ld = ac.ld
+
+        def _mk_pu(t: float, *, bh: float, hip_y: float, sh_y: float, wy: float, w2s: float, elb: float, cx: float = 0.77) -> ld.PoseFrame:
+            return ld.PoseFrame(
+                t=float(t),
+                present=True,
+                cx=cx,
+                cy=0.52,
+                bw=0.22,
+                bh=bh,
+                torso_ang=6.0,
+                sh_y=sh_y,
+                hip_y=hip_y,
+                wrist_y=wy,
+                wrist_to_sh_y=w2s,
+                elbow_ang=elb,
+                knee_ang=162.0,
+                ankle_x=cx,
+                ankle_y=0.92,
+                torso_len=max(0.15, hip_y - sh_y),
+                hip_ankle_dy=max(0.15, 0.92 - hip_y),
+            )
+
+        # 1. Overhead-hanging Pull-Up (bh=0.81, hip_span=0.20, med_w2s=-0.65) is detected,
+        # while a foreground walk (bh=0.84, med_w2s=+0.50, hip_span=0.15) is still rejected
+        pu_frames: list[ld.PoseFrame] = []
+        walk_frames: list[ld.PoseFrame] = []
+        t = 0.0
+        while t <= 22.0:
+            if 2.0 <= t <= 18.0:
+                ph = 0.5 - 0.5 * math.cos(2.0 * math.pi * (t - 2.0) / 2.0)
+                pu_frames.append(_mk_pu(
+                    t,
+                    bh=0.81,
+                    hip_y=0.67 - 0.20 * ph,
+                    sh_y=0.41 - 0.19 * ph,
+                    wy=0.14,
+                    w2s=-0.65 - 0.20 * (1.0 - ph),
+                    elb=168.0 - 130.0 * ph,
+                ))
+                walk_frames.append(_mk_pu(
+                    t,
+                    bh=0.84,
+                    hip_y=0.60 - 0.15 * ph,
+                    sh_y=0.35 - 0.10 * ph,
+                    wy=0.49,
+                    w2s=0.50,
+                    elb=160.0 - 15.0 * ph,
+                    cx=0.45 + 0.03 * ph,
+                ))
+            else:
+                pu_frames.append(_mk_pu(t, bh=0.81, hip_y=0.67, sh_y=0.41, wy=0.14, w2s=-0.85, elb=168.0))
+                walk_frames.append(_mk_pu(t, bh=0.84, hip_y=0.60, sh_y=0.35, wy=0.49, w2s=0.50, elb=160.0, cx=0.45))
+            t += 0.4
+        blks_pu = ld.detect_lift_blocks_from_pose(pu_frames, clip_dur_sec=22.0, multi_block=False)
+        self.assertEqual(len(blks_pu), 1)
+        self.assertGreaterEqual(float(blks_pu[0]["repCount"]), 7.5)
+        blks_walk = ld.detect_lift_blocks_from_pose(walk_frames, clip_dur_sec=22.0, multi_block=False)
+        self.assertEqual(blks_walk, [])
+
+        # 2. Leg Machine Sit-Up with a 3.6s mid-set pause keeps all reps in one set
+        su_frames: list[ld.PoseFrame] = []
+        t = 0.0
+        while t <= 31.0:
+            if 2.0 <= t <= 12.0:
+                ph = 0.5 - 0.5 * math.cos(2.0 * math.pi * (t - 2.0) / 2.0)
+                sh_y = 0.24 + 0.15 * ph
+                tang = 14.0 + 46.0 * ph
+            elif 12.0 < t < 15.6:
+                # 3.6s mid-set breather upright before continuing remaining reps
+                sh_y = 0.24
+                tang = 14.0
+            elif 15.6 <= t <= 27.6:
+                ph = 0.5 - 0.5 * math.cos(2.0 * math.pi * (t - 15.6) / 2.0)
+                sh_y = 0.24 + 0.15 * ph
+                tang = 14.0 + 46.0 * ph
+            else:
+                sh_y = 0.24
+                tang = 14.0
+            su_frames.append(
+                ld.PoseFrame(
+                    t=float(t),
+                    present=True,
+                    cx=0.46,
+                    cy=0.55,
+                    bw=0.34,
+                    bh=0.52,
+                    torso_ang=tang,
+                    sh_y=sh_y,
+                    hip_y=0.56,
+                    wrist_y=sh_y + 0.05,
+                    wrist_to_sh_y=0.22,
+                    elbow_ang=110.0,
+                    knee_ang=95.0,
+                    ankle_x=0.72,
+                    ankle_y=0.78,
+                    torso_len=0.25,
+                    hip_ankle_dy=0.22,
+                )
+            )
+            t += 0.2
+        su_res = ld.detect_situp_pose_from_frames(su_frames, clip_dur_sec=31.0)
+        self.assertIsNotNone(su_res)
+        self.assertGreaterEqual(int(su_res["repCount"]), 10)
+        self.assertLessEqual(float(su_res["startSec"]), 3.0)
+
+        # 3. Chest Fly prefers pose_v2 first and Seated Cable Row overrides weak (<18px) cable_stack flow
+        tmp = Path(tempfile.mkdtemp(prefix="armory_phase3b_"))
+        try:
+            mp = tmp / "dummy.mp4"
+            vw = cv2.VideoWriter(str(mp), cv2.VideoWriter_fourcc(*"mp4v"), 5.0, (64, 64))
+            for _ in range(10):
+                vw.write(np.zeros((64, 64, 3), dtype=np.uint8))
+            vw.release()
+
+            pose_good = {
+                "startSec": 2.0,
+                "endSec": 42.0,
+                "durationSec": 40.0,
+                "repCount": 15.0,
+                "blindRepCount": 15.0,
+                "repConfidence": 0.89,
+                "blindConfidence": 0.89,
+                "detectorMethod": "pose_v2:elbow_ang",
+                "posture": "dynamic",
+            }
+            with (
+                mock.patch.object(nca.bt, "detect_bar_lift_bounds", return_value={
+                    "startSec": 40.0, "endSec": 50.0, "durationSec": 10.0,
+                    "repCount": 4.0, "blindRepCount": 4.0, "strokePx": 11.9, "markerUsed": True,
+                }) as bar_mock,
+                mock.patch.object(nca.ld, "detect_lift_bounds_in_video", return_value=pose_good),
+            ):
+                fly_out = nca.audit_single_clip(mp, ex_id="chest-fly-machine", camera="Fly Machine Cam", ex_name="Chest Fly Machine", use_nvdec=False)
+                self.assertEqual(bar_mock.call_count, 0)
+                self.assertEqual(fly_out["detectorMethod"], "pose_v2:elbow_ang")
+                self.assertEqual(fly_out["repsDetected"], 15)
+
+                row_out = nca.audit_single_clip(mp, ex_id="seated-cable-row", camera="Rack Cam", ex_name="Seated Cable Row", use_nvdec=False)
+                self.assertEqual(bar_mock.call_count, 1)
+                self.assertEqual(row_out["detectorMethod"], "pose_v2:elbow_ang")
+                self.assertEqual(row_out["repsDetected"], 15)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

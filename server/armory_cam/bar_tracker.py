@@ -350,6 +350,9 @@ def _inspect_smith_pose_and_tail(
                             return False, trimmed_ext, cand_settled, None
             return False, out_ext, None, None
 
+        core_w2s_span = float(np.percentile(core_w2s, 90) - np.percentile(core_w2s, 10)) if len(core_w2s) >= 3 else 0.0
+        is_dynamic_press = (core_w2s_span >= 0.30) or (min(core_w2s) <= -0.35)
+
         # 1. Head walk-in / unrack setup trim
         if head_ts:
             head_samples: list[tuple[float, float | None, float]] = []
@@ -362,7 +365,7 @@ def _inspect_smith_pose_and_tail(
                 _t, w2s, cx_sh = smp
                 if abs(cx_sh - med_cx) > 0.075:
                     return True
-                if w2s is not None and ((w2s - med_w2s) <= -0.22 or (w2s - med_w2s) >= 0.35):
+                if not is_dynamic_press and w2s is not None and ((w2s - med_w2s) <= -0.22 or (w2s - med_w2s) >= 0.35):
                     return True
                 return False
 
@@ -388,8 +391,8 @@ def _inspect_smith_pose_and_tail(
                     if head_trimmed_pair or cand_settled >= 2.0:
                         head_settled_sec = cand_settled
 
-        # 2. Tail bar-duck / hands-off exit trim
-        if tail_ts and len(out_ext) >= 8:
+        # 2. Tail bar-duck / hands-off exit trim (skip w2s swing guard on overhead dynamic presses)
+        if tail_ts and len(out_ext) >= 8 and not is_dynamic_press:
             tail_samples: list[tuple[float, float | None, float]] = []
             for t_s in tail_ts:
                 _wy, w2s, cx_sh, _bh = _nearest_pose(t_s)
@@ -2584,6 +2587,7 @@ def detect_station_sets_for_video(
             "blindConfidence": item.get("blindConfidence"),
             "detectorMethod": item.get("detectorMethod"),
             "unilateralSplit": item.get("unilateralSplit"),
+            "strokePx": item.get("strokePx"),
             "source": "equipment",
             "station": st,
             "markerUsed": bool(item.get("markerUsed")),

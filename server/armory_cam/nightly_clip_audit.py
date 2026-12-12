@@ -494,8 +494,10 @@ def audit_single_clip(
         or any(k in ex_hay for k in ("sit-up", "sit up", "situp", "crunch"))
     )
 
+    prefer_pose_first = (station == "chest_fly_cam")
+
     bar_res: dict[str, Any] | None = None
-    if station and not is_hold and not is_situp:
+    if station and not is_hold and not is_situp and not prefer_pose_first:
         try:
             bar_res = bt.detect_bar_lift_bounds(
                 video_path,
@@ -519,8 +521,14 @@ def audit_single_clip(
         except Exception:
             situp_blk = None
 
+    weak_cable_track = (
+        station == "cable_stack"
+        and bar_res is not None
+        and float(bar_res.get("strokePx") or 0.0) < 18.0
+    )
+
     pose_blk: dict[str, Any] | None = None
-    if bar_res is None and situp_blk is None:
+    if (bar_res is None or weak_cable_track) and situp_blk is None:
         try:
             pose_blk = ld.detect_lift_bounds_in_video(
                 video_path,
@@ -532,6 +540,29 @@ def audit_single_clip(
             )
         except Exception:
             pose_blk = None
+
+    if bar_res is None and pose_blk is None and prefer_pose_first and station and not is_hold and not is_situp:
+        try:
+            bar_res = bt.detect_bar_lift_bounds(
+                video_path,
+                station,
+                use_nvdec=use_nvdec,
+                expected_reps=exp_reps,
+                is_unilateral=unilat,
+                is_bench=is_bench,
+            )
+        except Exception:
+            bar_res = None
+
+    if weak_cable_track and bar_res is not None and pose_blk is not None:
+        pose_reps = float(pose_blk.get("repCount") or 0.0)
+        bar_reps = float(bar_res.get("repCount") or 0.0)
+        pose_conf = float(pose_blk.get("blindConfidence") or pose_blk.get("repConfidence") or 0.0)
+        if pose_reps >= 4.0 and pose_conf >= 0.78 and (
+            pose_reps >= bar_reps + 2.0
+            or float(pose_blk.get("durationSec") or 0.0) >= 1.25 * float(bar_res.get("durationSec") or 0.0)
+        ):
+            bar_res = None
 
     db_pose_blk: dict[str, Any] | None = None
     is_db_move = any(k in ex_hay for k in ("dumbbell", "db ", "lateral-raise", "curl", "rear-delt"))

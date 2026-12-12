@@ -11556,6 +11556,11 @@ class ArmoryCamService:
             if not valid:
                 return None
             win_s_out, win_e_out, win_grp = valid[-1]
+            if station == "cable_stack" and win_grp:
+                top_spx = max((float(x["strokePx"]) for x in win_grp if x.get("strokePx") is not None), default=None)
+                any_mk = any(bool(x.get("markerUsed")) for x in win_grp)
+                if top_spx is not None and ((top_spx < 18.0 and not any_mk) or top_spx < 14.0):
+                    return None
             if len(win_grp) == 1:
                 self._populate_det_meta(meta_out, win_grp[0], f"{m}:{station}")
             else:
@@ -11566,11 +11571,17 @@ class ArmoryCamService:
                     if (x.get("blindRepCount") is not None or x.get("repCount") is not None)
                 ]
                 confs = [float(x["repConfidence"]) for x in win_grp if x.get("repConfidence") is not None]
+                bconfs = [
+                    float(x.get("blindConfidence") if x.get("blindConfidence") is not None else x["repConfidence"])
+                    for x in win_grp
+                    if (x.get("blindConfidence") is not None or x.get("repConfidence") is not None)
+                ]
                 comb_blk: dict[str, Any] = {
                     "detectorMethod": str(win_grp[0].get("detectorMethod") or f"{m}:{station}"),
                     "repCount": round(sum(priors), 1) if priors else None,
                     "blindRepCount": round(sum(blinds), 1) if blinds else None,
                     "repConfidence": round(sum(confs) / len(confs), 3) if confs else None,
+                    "blindConfidence": round(sum(bconfs) / len(bconfs), 3) if bconfs else None,
                 }
                 self._populate_det_meta(meta_out, comb_blk, f"{m}:{station}")
             return (win_s_out, win_e_out)
