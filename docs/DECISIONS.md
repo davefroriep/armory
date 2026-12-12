@@ -34,7 +34,7 @@
   - Evidence: ffprobe master Barbell_Bench_Press_162604: 904x980 24fps 11.2Mbps. 900x1124 already upscales ~1.15x.
 - ♻️ **D005** (2026-12-12) **Peek reel is double-encoded** — Peek = master -> per-rep segment encode -> merged reel re-encode (2 generations, both lossy). Known inefficiency; fix idea: single-pass or lossless-ish intermediate segment (CQ ~10) before final encode. Not yet done.
   - Evidence: _build_peek_reel_mp4 + segment encode in create_workout_share
-- ✅ **D007** (2026-12-12) **Share/peek encoder quality (max)** — Raised to p7 CQ15 maxrate 14M bufsize 28M (CPU fallback crf16 14M) per Dave: highest quality, encode time not a constraint
+- ♻️ **D007** (2026-12-12) **Share/peek encoder quality (max)** — Raised to p7 CQ15 maxrate 14M bufsize 28M (CPU fallback crf16 14M) per Dave: highest quality, encode time not a constraint
   - Evidence: VMAF 99.29 vs 99.10 at CQ16/12M vs 97.75 old (6s clip bench, no fades). Encode 1.7s/6s clip, timings p6~p7 within noise. Master source is 11Mbps so ~14M ceiling is plenty.
   - Files: server/armory_cam/armory_cam_server.py:build_h264_video_enc_args
   - Supersedes: D001
@@ -42,3 +42,7 @@
   - Evidence: Real bench clip end-to-end VMAF 97.2 (old p6 cq18->cq19 6.5M) -> 98.95 (new); pipeline time 2.4s vs 2.5s; intermediate ~12.5MB/6s (cache only)
   - Files: server/armory_cam/armory_cam_server.py
   - Supersedes: D005
+- ✅ **D011** (2026-12-12) **Share/peek encoder quality (final: sweet spot)** — Share+peek final encode set to p7 CQ17 maxrate 10M bufsize 20M (CPU crf18 10M). Dave chose sweet spot: ~98.8 VMAF at ~10 Mbps vs 99.3 at 14.7 Mbps (+0.5 VMAF for +40% size/buffer risk). peekseg (CQ10) and master 'best' (p7 CQ15) unchanged.
+  - Evidence: bench: p6/17/10M 98.8, p7/17/10M 98.8, p7/15/14M 99.3; old p6/19/6.5M 97.8
+  - Files: server/armory_cam/armory_cam_server.py:build_h264_video_enc_args
+  - Supersedes: D007

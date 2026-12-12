@@ -838,13 +838,13 @@ def build_h264_video_enc_args(
     if use_nvenc:
         if mode == "share":
             return [
-                "-c:v", "h264_nvenc", "-preset", "p7", "-rc", "vbr", "-cq", "15",
-                "-b:v", "0", "-maxrate", "14000k", "-bufsize", "28000k", "-pix_fmt", "yuv420p",
+                "-c:v", "h264_nvenc", "-preset", "p7", "-rc", "vbr", "-cq", "17",
+                "-b:v", "0", "-maxrate", "10000k", "-bufsize", "20000k", "-pix_fmt", "yuv420p",
             ], True
         if mode == "peek":
             return [
-                "-c:v", "h264_nvenc", "-preset", "p7", "-rc", "vbr", "-cq", "15",
-                "-b:v", "0", "-maxrate", "14000k", "-bufsize", "28000k", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
+                "-c:v", "h264_nvenc", "-preset", "p7", "-rc", "vbr", "-cq", "17",
+                "-b:v", "0", "-maxrate", "10000k", "-bufsize", "20000k", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
             ], True
         if mode == "live":
             return [
@@ -876,7 +876,7 @@ def build_h264_video_enc_args(
     if mode == "share":
         return [
             "-c:v", "libx264", "-preset", "medium", "-threads", str(int(max_threads) if max_threads > 0 else 4),
-            "-crf", "16", "-maxrate", "14000k", "-bufsize", "28000k", "-pix_fmt", "yuv420p",
+            "-crf", "18", "-maxrate", "10000k", "-bufsize", "20000k", "-pix_fmt", "yuv420p",
         ], False
     if mode == "peekseg":
         return [
@@ -886,7 +886,7 @@ def build_h264_video_enc_args(
     if mode == "peek":
         return [
             "-c:v", "libx264", "-preset", "medium", "-threads", str(int(max_threads) if max_threads > 0 else 4),
-            "-crf", "16", "-maxrate", "14000k", "-bufsize", "28000k", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
+            "-crf", "18", "-maxrate", "10000k", "-bufsize", "20000k", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
         ], False
     if mode == "live":
         return [
@@ -14257,7 +14257,7 @@ class ArmoryCamService:
 
             src_st = src.stat()
             ckey = hashlib.sha1(
-                f"{src.resolve()}|{src_st.st_mtime_ns}|{src_st.st_size}|{int(include_audio)}|{trim_start:.2f}|{trim_end:.2f}|{'peek900_' if is_peek else ''}v6_900x1124_peekseg_cq10_share_cq15_14M".encode("utf-8")
+                f"{src.resolve()}|{src_st.st_mtime_ns}|{src_st.st_size}|{int(include_audio)}|{trim_start:.2f}|{trim_end:.2f}|{'peek900_' if is_peek else ''}v6_900x1124_peekseg_cq10_share_cq17_10M".encode("utf-8")
             ).hexdigest()[:16]
             cache_mp4 = cache_dir / f"{ckey}.mp4"
             cache_jpg = cache_dir / f"{ckey}.jpg"
