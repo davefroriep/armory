@@ -13,3 +13,4 @@
 - **Cloud & Backup:** Intervals.icu (`i758105`) is post-workout logbook + MyWhoosh `fetchActivities` only (no planned-event staging; secrets out of git). Auto-backups write to phone `Documents/ArmoryFit Backup/` -> Drive `Backups/ArmoryFit Backup`.
 - **Cardio & Effort:** 5 Hz BLE NUS (`6E400001-...`, passive FTMS); AirBike `ratio=11.1100`; FTP `182 W`, HRmax `186 bpm`, Z2 `128–130 W`, 4×4 `218–225 W`; RPE `3–10`.
 - **Verify & Release:** `npx tsc --noEmit && npm test` -> `npm run build && npm test` -> `git commit` + `git push origin main` -> `.\scripts\android.ps1 -NoBump -Publish`.
+- **Decision Catalog (anti-rework):** Before tuning/changing anything (encoders, cams, UI behavior, hosting, thresholds) run `python scripts/catalog.py search <keywords>`; after any permanent tweak, experiment, or rejected idea run `python scripts/catalog.py add ...` (one log: `docs/catalog/decisions.jsonl` -> generated `docs/DECISIONS.md`). Never create separate per-topic notes docs.

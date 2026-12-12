@@ -838,13 +838,13 @@ def build_h264_video_enc_args(
     if use_nvenc:
         if mode == "share":
             return [
-                "-c:v", "h264_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "19",
-                "-b:v", "0", "-maxrate", "6500k", "-bufsize", "13000k", "-pix_fmt", "yuv420p",
+                "-c:v", "h264_nvenc", "-preset", "p7", "-rc", "vbr", "-cq", "15",
+                "-b:v", "0", "-maxrate", "14000k", "-bufsize", "28000k", "-pix_fmt", "yuv420p",
             ], True
         if mode == "peek":
             return [
-                "-c:v", "h264_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "19",
-                "-b:v", "0", "-maxrate", "6500k", "-bufsize", "13000k", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
+                "-c:v", "h264_nvenc", "-preset", "p7", "-rc", "vbr", "-cq", "15",
+                "-b:v", "0", "-maxrate", "14000k", "-bufsize", "28000k", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
             ], True
         if mode == "live":
             return [
@@ -861,8 +861,14 @@ def build_h264_video_enc_args(
                 "-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "23",
                 "-b:v", "0", "-g", "15", "-bf", "0", "-pix_fmt", "yuv420p",
             ], True
+        if mode == "peekseg":
+            # Near-lossless intermediate (temp/cache only) so the final peek-reel encode is the only visible generation.
+            return [
+                "-c:v", "h264_nvenc", "-preset", "p7", "-rc", "vbr", "-cq", "10",
+                "-b:v", "0", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
+            ], True
         return [
-            "-c:v", "h264_nvenc", "-preset", "p6", "-rc", "vbr", "-cq", "18",
+            "-c:v", "h264_nvenc", "-preset", "p7", "-rc", "vbr", "-cq", "15",
             "-b:v", "0", "-g", "15", "-bf", "0", "-pix_fmt", "yuv420p",
         ], True
 
@@ -870,12 +876,17 @@ def build_h264_video_enc_args(
     if mode == "share":
         return [
             "-c:v", "libx264", "-preset", "medium", "-threads", str(int(max_threads) if max_threads > 0 else 4),
-            "-crf", "19", "-maxrate", "6500k", "-bufsize", "13000k", "-pix_fmt", "yuv420p",
+            "-crf", "16", "-maxrate", "14000k", "-bufsize", "28000k", "-pix_fmt", "yuv420p",
+        ], False
+    if mode == "peekseg":
+        return [
+            "-c:v", "libx264", "-preset", "medium", "-threads", str(int(max_threads) if max_threads > 0 else 4),
+            "-crf", "12", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
         ], False
     if mode == "peek":
         return [
             "-c:v", "libx264", "-preset", "medium", "-threads", str(int(max_threads) if max_threads > 0 else 4),
-            "-crf", "19", "-maxrate", "6500k", "-bufsize", "13000k", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
+            "-crf", "16", "-maxrate", "14000k", "-bufsize", "28000k", "-g", "24", "-bf", "0", "-pix_fmt", "yuv420p",
         ], False
     if mode == "live":
         return [
@@ -14246,7 +14257,7 @@ class ArmoryCamService:
 
             src_st = src.stat()
             ckey = hashlib.sha1(
-                f"{src.resolve()}|{src_st.st_mtime_ns}|{src_st.st_size}|{int(include_audio)}|{trim_start:.2f}|{trim_end:.2f}|{'peek900_' if is_peek else ''}v5_900x1124_cq19_6500k".encode("utf-8")
+                f"{src.resolve()}|{src_st.st_mtime_ns}|{src_st.st_size}|{int(include_audio)}|{trim_start:.2f}|{trim_end:.2f}|{'peek900_' if is_peek else ''}v6_900x1124_peekseg_cq10_share_cq15_14M".encode("utf-8")
             ).hexdigest()[:16]
             cache_mp4 = cache_dir / f"{ckey}.mp4"
             cache_jpg = cache_dir / f"{ckey}.jpg"
@@ -14283,7 +14294,7 @@ class ArmoryCamService:
                     cuda_ok = self._probe_ffmpeg_cuda_hwaccel()
                     for force_cpu in (False, True):
                         enc_args, used_nvenc = build_h264_video_enc_args(
-                            self.ffmpeg, quality=("best" if is_peek else "share"), force_cpu=force_cpu
+                            self.ffmpeg, quality=("peekseg" if is_peek else "share"), force_cpu=force_cpu
                         )
                         use_hw = (not force_cpu) and used_nvenc and cuda_ok
                         hw_args = ["-hwaccel", "cuda"] if use_hw else []
