@@ -17,6 +17,8 @@
   - Evidence: Encode time unchanged in bench; storage grows modestly vs CQ18
   - Files: server/armory_cam/armory_cam_server.py:build_h264_video_enc_args
   - Supersedes: D003
+- ✅ **D010** (2026-12-12) **Raw re-cut A/B on Dec 11 Upper 1** — Re-cut bench+row masters from raw tapes with p7 CQ15; bench master bitrate barely changed (11.24->11.33 Mbps), row 13.2->16.2 Mbps => masters are camera-source-limited, raw re-cut gives small gain. Old-master/new-peek share removed; new-master peek upper-1-peek-newmaster-c04d vs old upper-1-2026-12-11-peek-js6r-9616.
+  - Evidence: POST /api/clip with sessionId+startMs/endMs from index.jsonl; temp duplicate masters deleted via /api/clip/delete
 
 ## infra
 
