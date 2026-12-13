@@ -43,6 +43,11 @@ try:
 except ImportError:
     from aec_linein import LineInAecProcessor  # type: ignore[no-redef]
 
+try:
+    from .dual_mic_dsp import nlms_cancel
+except ImportError:
+    from dual_mic_dsp import nlms_cancel  # type: ignore[no-redef]
+
 SAMPLE_RATE_16K = 16_000
 VAD_FRAME_SAMPLES = 512  # 32 ms @ 16 kHz (native Silero VAD window)
 VAD_CONTEXT_SAMPLES = 64
@@ -2850,6 +2855,30 @@ class _UtterancePriorityQueue:
         return self.qsize() == 0
 
 
+_ARMORY_CMD_WORDS = (
+    "check", "recheck", "done", "next", "undo", "cancel", "skip",
+    "record", "clip", "replay", "start", "stop", "pause", "resume",
+    "sleep", "volume", "louder", "quieter", "mute", "unmute", "lights",
+    "gym", "close", "open", "same", "repeat", "rest", "timer", "hype",
+    "ready", "finish", "log",
+)
+
+
+def _looks_like_valid_armory_command(text: str) -> bool:
+    """Return True if transcript looks like a real Armory command rather than a bare number/music fragment."""
+    clean = re.sub(r"^\s*(?:hey\s+(?:jarvis|armory|pixel)\s*[,:\-!\.]?\s*)", "", str(text or ""), flags=re.I)
+    clean = re.sub(r"[^\w\s.]", " ", clean.lower()).strip().rstrip(".")
+    if not clean:
+        return False
+    nums = re.findall(r"\b\d+(?:\.\d+)?\b", clean)
+    if len(nums) >= 2:
+        return True
+    if re.search(r"\b(?:for|rpe|set|add)\s+\d+(?:\.\d+)?", clean):
+        return True
+    tokens = {t.strip(".") for t in clean.split() if t.strip(".")}
+    return any(w in tokens for w in _ARMORY_CMD_WORDS)
+
+
 class RoomVoiceService:
     """Manages PowerConf S330 audio capture, Whisper ASR, SSE broadcast, and speaker feedback."""
 
@@ -3687,7 +3716,11 @@ class RoomVoiceService:
                 "stop_reason": meta.get("stop_reason"),
                 "transcript": str(meta.get("transcript") or ""),
                 "latency_ms": meta.get("latency_ms"),
+                "mk2_nlms_rescued": bool(meta.get("mk2_nlms_rescued")),
+                "mk1_raw_text": meta.get("mk1_raw_text"),
+                "nlms_noise_gain_db": meta.get("nlms_noise_gain_db"),
             }
+            payload = {k: v for k, v in payload.items() if v is not None and v is not False}
             json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
             wavs = sorted(clip_dir.glob("*.wav"), key=lambda p: p.name)
@@ -3883,7 +3916,46 @@ class RoomVoiceService:
                 if n_pair > 0:
                     stereo_audio16 = np.column_stack([audio16[:n_pair], r_all[:n_pair]])
 
+            mk2_rescued = False
+            mk1_raw_text: str | None = None
+            nlms_noise_gain_db: float | None = None
+
             if not stats.get("speech_detected"):
+                if stereo_audio16 is not None and float(stats.get("floor_db") or -90.0) >= -32.0:
+                    try:
+                        nlms_audio, nlms_stats = nlms_cancel(
+                            stereo_audio16[:, 0], stereo_audio16[:, 1], sr=SAMPLE_RATE_16K
+                        )
+                        t0_r = time.perf_counter()
+                        rescue_txt = self._transcribe_utterance(nlms_audio, from_rescue=False, remote_mic=True)
+                        dt_r_ms = int(round((time.perf_counter() - t0_r) * 1000.0))
+                        if rescue_txt and not is_hallucination(rescue_txt) and _looks_like_valid_armory_command(rescue_txt):
+                            with self.lock:
+                                wake = self._effective_wake_word_locked()
+                            full_text = rescue_txt if matches_wake_word(rescue_txt, wake) else f"{format_wake_display(wake)}, {rescue_txt}"
+                            self._save_remote_mic_debug_clip(
+                                audio16,
+                                {
+                                    "tsMs": int(time.time() * 1000),
+                                    "source": clean_src,
+                                    **stats,
+                                    "transcript": full_text,
+                                    "latency_ms": dt_r_ms,
+                                    "mk2_nlms_rescued": True,
+                                    "mk1_raw_text": "",
+                                    "nlms_noise_gain_db": nlms_stats.get("nlmsNoiseGainDb"),
+                                },
+                                stereo_audio16=stereo_audio16,
+                            )
+                            self.log.info("Remote mic MK2 NLMS rescue (no_speech_timeout): -> %r", full_text)
+                            self._emit_transcript(full_text, latency_ms=dt_r_ms, from_oww=True, source="armoryclicker_mic")
+                            time.sleep(0.25)
+                            with self.lock:
+                                if self._remote_mic_gen == gen:
+                                    self._remote_mic_mute_until_mono = 0.0
+                            return
+                    except Exception as exc:
+                        self.log.debug("MK2 NLMS timeout rescue error: %s", exc)
                 with self.lock:
                     if self._remote_mic_gen == gen:
                         self.armed_until_ms = 0
@@ -3907,6 +3979,23 @@ class RoomVoiceService:
                 text = ""
             dt_ms = int(round((time.perf_counter() - t0) * 1000.0))
 
+            if stereo_audio16 is not None and (not text or is_hallucination(text) or not _looks_like_valid_armory_command(text)):
+                try:
+                    nlms_audio, nlms_stats = nlms_cancel(
+                        stereo_audio16[:, 0], stereo_audio16[:, 1], sr=SAMPLE_RATE_16K
+                    )
+                    t0_r = time.perf_counter()
+                    rescue_txt = self._transcribe_utterance(nlms_audio, from_rescue=False, remote_mic=True)
+                    dt_ms += int(round((time.perf_counter() - t0_r) * 1000.0))
+                    if rescue_txt and not is_hallucination(rescue_txt) and _looks_like_valid_armory_command(rescue_txt):
+                        mk1_raw_text = text
+                        text = rescue_txt
+                        mk2_rescued = True
+                        nlms_noise_gain_db = nlms_stats.get("nlmsNoiseGainDb")
+                        self.log.info("Remote mic MK2 NLMS rescue: %r -> %r", mk1_raw_text, text)
+                except Exception as exc:
+                    self.log.debug("MK2 NLMS pass-2 rescue error: %s", exc)
+
             if not text or is_hallucination(text):
                 with self.lock:
                     if self._remote_mic_gen == gen:
@@ -3928,7 +4017,16 @@ class RoomVoiceService:
             full_text = text if matches_wake_word(text, wake) else f"{format_wake_display(wake)}, {text}"
             self._save_remote_mic_debug_clip(
                 audio16,
-                {"tsMs": int(time.time() * 1000), "source": clean_src, **stats, "transcript": full_text, "latency_ms": dt_ms},
+                {
+                    "tsMs": int(time.time() * 1000),
+                    "source": clean_src,
+                    **stats,
+                    "transcript": full_text,
+                    "latency_ms": dt_ms,
+                    "mk2_nlms_rescued": mk2_rescued,
+                    "mk1_raw_text": mk1_raw_text,
+                    "nlms_noise_gain_db": nlms_noise_gain_db,
+                },
                 stereo_audio16=stereo_audio16,
             )
             self.log.info(

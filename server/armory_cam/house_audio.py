@@ -1456,24 +1456,50 @@ class DenonAvrClient:
         """Instantly dip Denon volume (single-step MV) when wake-word triggers, with leak-proof auto-restore."""
         with self._lock:
             cfg = self._get_cfg()
-            if self._wake_duck_active:
+            if self._wake_duck_active or self._duck_depth > 0:
+                if not self._wake_duck_active:
+                    self._duck_depth += 1
+                    self._wake_duck_active = True
+                re_ducked = False
+                drop_actual = 0.0
+                if (
+                    cfg.denon_enabled
+                    and self._base_url(cfg)
+                    and cfg.denon_duck_enabled
+                    and self._saved_db is not None
+                    and self._ducked_db is not None
+                ):
+                    want_duck, target_db, _drop, eff_mode = self._resolve_stage_target(
+                        cfg, float(self._saved_db), stage="listen", drop_db=drop_db, force=False
+                    )
+                    if want_duck and (float(self._ducked_db) - target_db) >= 0.9:
+                        if self._ramp_volume(float(self._ducked_db), target_db, steps=1, step_ms=0):
+                            actual = self._last_ramp_db if self._last_ramp_db is not None else target_db
+                            self._ducked_db = actual
+                            re_ducked = True
+                            drop_actual = round(float(self._saved_db) - actual, 1)
+                            self.last_duck_info = {
+                                "ducked": True,
+                                "wakeDuck": True,
+                                "reDucked": True,
+                                "stage": "listen",
+                                "mode": eff_mode,
+                                "dropDb": drop_actual,
+                                "fromDb": self._saved_db,
+                                "toDb": actual,
+                                "at": _utc_iso_now(),
+                            }
                 self._arm_wake_timer_locked(max_hold_sec)
-                return {
+                res_active: dict[str, Any] = {
                     "ducked": True,
                     "alreadyActive": True,
                     "fromDb": self._saved_db,
                     "toDb": self._ducked_db,
                 }
-            if self._duck_depth > 0:
-                self._duck_depth += 1
-                self._wake_duck_active = True
-                self._arm_wake_timer_locked(max_hold_sec)
-                return {
-                    "ducked": True,
-                    "nested": True,
-                    "fromDb": self._saved_db,
-                    "toDb": self._ducked_db,
-                }
+                if re_ducked:
+                    res_active["reDucked"] = True
+                    res_active["dropDb"] = drop_actual
+                return res_active
             if not (cfg.denon_enabled and self._base_url(cfg) and cfg.denon_duck_enabled):
                 return {"ducked": False, "reason": "disabled"}
 

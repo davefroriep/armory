@@ -22,6 +22,9 @@
 - ✅ **D015** (2026-12-13) **Shadow-stereo PTT capture on D2 dual-mic pod (Rev v3.4.9)** — Dual-mic pod (.35) runs FreeRTOS ring buffer in stereo (350 ms pre-roll) and streams ch=2 on PTT; room_voice.py splits ch=0 (MK1 Left) straight to live Silero VAD + Whisper while saving sample-aligned 2-ch stereo WAVs to clicker_clips/ (40-clip ring)
   - Evidence: Compiled Rev v3.4.9, OTA-flashed both .34 and .35, verified live 2s ch=2 capture on .35 (128044B, 16kHz, drop=0), unit tests passed, and ArmoryCamDVR restarted healthy (ffmpeg=2)
   - Files: hardware/armory_strap_button/PlatformIO/include/pins_config.h, hardware/armory_strap_button/PlatformIO/include/mic_i2s.h, hardware/armory_strap_button/PlatformIO/src/main.cpp, server/armory_cam/room_voice.py, docs/context/clicker.md
+- ✅ **D016** (2026-12-13) **Fix INT_WDT critical-section stall, Denon retry re-duck, and add MK2 NLMS Pass-2 rescue** — Rev v3.4.10 moves MicI2S float DSP outside portENTER_CRITICAL (4096B stack); DenonAvrClient.begin_wake_duck() re-ducks when output_off raised volume while _wake_duck_active=True; RoomVoiceService.trigger_remote_mic_wake() runs MK2 NLMS Pass-2 rescue when MK1 solo yields empty/hallucination/invalid command
+  - Evidence: Compiled Rev v3.4.10 (0 errors, 0 -Wvolatile warnings), OTA-flashed .34, passed test_dual_mic_dsp + Denon re-duck + command validator tests, ArmoryCamDVR healthy (ffmpeg=2, CUDA ready)
+  - Files: hardware/armory_strap_button/PlatformIO/include/pins_config.h, hardware/armory_strap_button/PlatformIO/include/mic_i2s.h, server/armory_cam/house_audio.py, server/armory_cam/room_voice.py, docs/context/clicker.md
 
 ## clips
 

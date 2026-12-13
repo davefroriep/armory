@@ -239,7 +239,7 @@ class MicI2S {
     BaseType_t ok = xTaskCreate(
         ringCaptureTaskTrampoline,
         "mic_ring",
-        3072,
+        4096,
         this,
         configMAX_PRIORITIES - 3,
         &ringTask_);
@@ -407,7 +407,7 @@ class MicI2S {
       for (uint32_t i = 0; i < popCount; ++i) {
         pcmBuf[i] = ringBuf_[(ringTail_ + i) & RING_MASK];
       }
-      ringTail_ += popCount;
+      ringTail_ = ringTail_ + popCount;
       portEXIT_CRITICAL(&ringMux_);
 
       if (popCount == 0) {
@@ -668,6 +668,7 @@ class MicI2S {
 
   void ringCaptureTaskLoop() {
     int32_t rawBuf[256];
+    int16_t tmpBuf[256];
     while (!ringStopReq_ && rxChan_ != nullptr) {
       size_t bytesRead = 0;
       esp_err_t err = i2s_channel_read(rxChan_, rawBuf, sizeof(rawBuf), &bytesRead, 50);
@@ -676,33 +677,49 @@ class MicI2S {
       }
       const size_t n = bytesRead / sizeof(int32_t);
       const float g = ringGain_;
-      portENTER_CRITICAL(&ringMux_);
-      if (ringStereo_) {
+      const bool stereo = ringStereo_;
+      size_t outCount = 0;
+      // Run floating-point DC-blocker + soft-knee tanh OUTSIDE critical section so Wi-Fi ISRs never starve.
+      if (stereo) {
         const size_t nFrames = n / 2U;
         for (size_t i = 0; i < nFrames; ++i) {
-          const int16_t sl = convertSampleCh(rawBuf[2U * i], g, hpXL_, hpYL_);
-          const int16_t sr = convertSampleCh(rawBuf[2U * i + 1U], g, hpXR_, hpYR_);
+          tmpBuf[2U * i] = convertSampleCh(rawBuf[2U * i], g, hpXL_, hpYL_);
+          tmpBuf[2U * i + 1U] = convertSampleCh(rawBuf[2U * i + 1U], g, hpXR_, hpYR_);
+        }
+        outCount = nFrames * 2U;
+      } else {
+        for (size_t i = 0; i < n; ++i) {
+          tmpBuf[i] = convertSample(rawBuf[i], g);
+        }
+        outCount = n;
+      }
+      if (outCount == 0) {
+        continue;
+      }
+
+      portENTER_CRITICAL(&ringMux_);
+      if (stereo) {
+        for (size_t i = 0; i < outCount; i += 2U) {
           if ((ringHead_ - ringTail_) > (RING_CAP - 2U)) {
             ringTail_ = ringTail_ + 2U;
             if (ringStreaming_) {
               ringOverruns_ = ringOverruns_ + 1U;
             }
           }
-          ringBuf_[ringHead_ & RING_MASK] = sl;
+          ringBuf_[ringHead_ & RING_MASK] = tmpBuf[i];
           ringHead_ = ringHead_ + 1U;
-          ringBuf_[ringHead_ & RING_MASK] = sr;
+          ringBuf_[ringHead_ & RING_MASK] = tmpBuf[i + 1U];
           ringHead_ = ringHead_ + 1U;
         }
       } else {
-        for (size_t i = 0; i < n; ++i) {
-          const int16_t s = convertSample(rawBuf[i], g);
+        for (size_t i = 0; i < outCount; ++i) {
           if ((ringHead_ - ringTail_) >= RING_CAP) {
             ringTail_ = ringTail_ + 1U;
             if (ringStreaming_) {
               ringOverruns_ = ringOverruns_ + 1U;
             }
           }
-          ringBuf_[ringHead_ & RING_MASK] = s;
+          ringBuf_[ringHead_ & RING_MASK] = tmpBuf[i];
           ringHead_ = ringHead_ + 1U;
         }
       }
