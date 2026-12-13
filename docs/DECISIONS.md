@@ -14,6 +14,12 @@
   - Evidence: Redundant right-shifted Rack Cam crop (x=44-94%) with rack upright obstruction; deleted 70 local (2001.7 MB) + 71 Drive (2024.0 MB) clips; Smith Cam covers Pull-Up cleanly and Rack Cam (x=32-78%) already frames DB Lateral Raise (x=50-74%)
   - Files: src/lifts/seed.ts, src/lifts/logic.ts, src/lifts/store.ts, server/armory_cam/armory_cam_server.py
 
+## clicker
+
+- ✅ **D014** (2026-12-13) **MAC-based dual-pod static IP routing (.34 single-mic, .35 D2 dual-mic)** — Single unified FW Rev v3.4.8 reads 6-byte Wi-Fi STA MAC via esp_read_mac(mac, ESP_MAC_WIFI_STA) (58:E6:C5:19:A1:EC -> 192.168.1.35 / armoryclicker2.local; default -> 192.168.1.34 / armoryclicker.local) and includes ip in boot/heartbeat telemetry
+  - Evidence: Compiled and OTA-flashed Pod #2; verified /api/status on 192.168.1.35 (pod=d2_dual_mic, batt_source=adc_a0), /api/mic/stereo-level (both_ok), and S:\ArmoryCam\clicker_state.json ip=192.168.1.35
+  - Files: hardware/armory_strap_button/PlatformIO/include/pins_config.h, hardware/armory_strap_button/PlatformIO/include/ota_rescue.h, hardware/armory_strap_button/PlatformIO/src/main.cpp, docs/context/clicker.md
+
 ## clips
 
 - ♻️ **D003** (2026-12-12) **Auto-clip master encode left as-is** — Master (cut_clip, mode best) stays p6 CQ18 uncapped (~11 Mbps) - already above 6 Mbps camera source; raising yields nothing

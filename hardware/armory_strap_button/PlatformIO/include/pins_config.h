@@ -1,21 +1,43 @@
 #pragma once
 #include <Arduino.h>
+#include <IPAddress.h>
+#include <esp_mac.h>
 
 // =============================================================================
-// ArmoryClicker Chest Strap Wi-Fi Button Pod (Rev v3.0.1)
+// ArmoryClicker Chest Strap Wi-Fi Button Pod (Rev v3.4.8)
 // MCU: Seeed Studio XIAO ESP32-C6 (ceramic antenna, LP-GPIO deep-sleep wake)
 // =============================================================================
 
 // Host Identity
 constexpr const char* DEVICE_NAME   = "ArmoryClicker";
 constexpr const char* MDNS_HOSTNAME = "armoryclicker";
-constexpr const char* FW_REVISION   = "Rev v3.4.7";
+constexpr const char* MDNS_HOSTNAME_POD2 = "armoryclicker2";
+constexpr const char* FW_REVISION   = "Rev v3.4.8";
 
 // Static IPv4 matching Verizon CR1000A permanent lease (~250ms wake; auto-fallbacks to DHCP at 2.5s)
-constexpr uint8_t STATIC_IP_OCTETS[4]   = {192, 168, 1, 34};
-constexpr uint8_t STATIC_GW_OCTETS[4]   = {192, 168, 1, 1};
-constexpr uint8_t STATIC_MASK_OCTETS[4] = {255, 255, 255, 0};
-constexpr uint8_t STATIC_DNS_OCTETS[4]  = {192, 168, 1, 1};
+// Pod #2 (D2 Dual-Mic, base MAC 58:E6:C5:19:A1:EC) routes to .35 so both pods coexist on LAN.
+constexpr uint8_t POD2_BASE_MAC[6]       = {0x58, 0xE6, 0xC5, 0x19, 0xA1, 0xEC};
+constexpr uint8_t STATIC_IP_OCTETS[4]    = {192, 168, 1, 34};
+constexpr uint8_t STATIC_IP_POD2_OCTETS[4] = {192, 168, 1, 35};
+constexpr uint8_t STATIC_GW_OCTETS[4]    = {192, 168, 1, 1};
+constexpr uint8_t STATIC_MASK_OCTETS[4]  = {255, 255, 255, 0};
+constexpr uint8_t STATIC_DNS_OCTETS[4]   = {192, 168, 1, 1};
+
+inline bool isDualMicPod() {
+  uint8_t mac[6] = {0};
+  esp_read_mac(mac, ESP_MAC_WIFI_STA);
+  return memcmp(mac, POD2_BASE_MAC, 6) == 0;
+}
+
+inline IPAddress podStaticIp() {
+  return isDualMicPod()
+      ? IPAddress(STATIC_IP_POD2_OCTETS[0], STATIC_IP_POD2_OCTETS[1], STATIC_IP_POD2_OCTETS[2], STATIC_IP_POD2_OCTETS[3])
+      : IPAddress(STATIC_IP_OCTETS[0], STATIC_IP_OCTETS[1], STATIC_IP_OCTETS[2], STATIC_IP_OCTETS[3]);
+}
+
+inline const char* podMdnsHostname() {
+  return isDualMicPod() ? MDNS_HOSTNAME_POD2 : MDNS_HOSTNAME;
+}
 
 // OptiPlex Hub Endpoints
 constexpr const char* OPTIPLEX_TRIGGER_URL   = "http://192.168.1.152:8766/api/clicker/trigger";

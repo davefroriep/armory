@@ -181,7 +181,7 @@ static void onWifiAssociated(uint32_t now) {
   gRtcWifi.dns = static_cast<uint32_t>(WiFi.dnsIP());
   gRtcWifi.magic = RTC_WIFI_MAGIC;
   MDNS.end();
-  if (MDNS.begin(MDNS_HOSTNAME)) MDNS.addService("http", "tcp", 80);
+  if (MDNS.begin(podMdnsHostname())) MDNS.addService("http", "tcp", 80);
   ArduinoOTA.begin();
   diagLog(gDiag, "wifi=%s rssi=%d ch=%u", WiFi.localIP().toString().c_str(), WiFi.RSSI(), gRtcWifi.channel);
 }
@@ -206,6 +206,7 @@ static void populateTelemetryFields(JsonDocument& doc, int battPct, float battV,
   doc["sleep_in_sec"] = sleepInSec;
   doc["long_press_ms"] = buttons.longPressMs;
   doc["multi_tap_ms"] = buttons.multiTapMs;
+  doc["ip"] = WiFi.localIP().toString();
   doc["rev"] = FW_REVISION;
 }
 
@@ -736,7 +737,8 @@ static void setupHttp() {
     doc["rx_mac"] = rxMacStr;
     doc["wifi_ps"] = "min_modem";
     doc["ip"] = WiFi.localIP().toString();
-    doc["mdns"] = String(MDNS_HOSTNAME) + ".local";
+    doc["mdns"] = String(podMdnsHostname()) + ".local";
+    doc["pod"] = isDualMicPod() ? "d2_dual_mic" : "single_mic";
     doc["rssi"] = WiFi.RSSI();
     doc["wifi_drops"] = gWifiDrops;
     doc["triggers_sent"] = gTriggersSent;
@@ -1108,7 +1110,7 @@ void setup() {
     }
   }
 
-  gSafeRescueMode = initBatteryFastBoot(WIFI_SSID, WIFI_PASS, MDNS_HOSTNAME, &gRtcWifi, gDiag);
+  gSafeRescueMode = initBatteryFastBoot(WIFI_SSID, WIFI_PASS, podMdnsHostname(), &gRtcWifi, gDiag);
 
   setupHttp();
   gDiag.lastReadyMs = millis();

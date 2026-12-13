@@ -112,12 +112,14 @@ inline bool initBatteryFastBoot(const char* ssid, const char* password, const ch
   WiFi.setSleep(WIFI_PS_MIN_MODEM);  // ~22 mA active draw while keeping webpage/OTA live
 
   if (ssid && ssid[0] != '\0' && strcmp(ssid, "YOUR_WIFI_SSID") != 0) {
-    if (reason == ESP_RST_DEEPSLEEP && rtcCache && rtcCache->magic == RTC_WIFI_MAGIC && rtcCache->ip != 0) {
+    const IPAddress targetIp = podStaticIp();
+    if (reason == ESP_RST_DEEPSLEEP && rtcCache && rtcCache->magic == RTC_WIFI_MAGIC &&
+        rtcCache->ip == static_cast<uint32_t>(targetIp)) {
       WiFi.config(IPAddress(rtcCache->ip), IPAddress(rtcCache->gw),
                   IPAddress(rtcCache->mask), IPAddress(rtcCache->dns));
       WiFi.begin(ssid, password, rtcCache->channel, rtcCache->bssid);
     } else {
-      WiFi.config(IPAddress(STATIC_IP_OCTETS[0], STATIC_IP_OCTETS[1], STATIC_IP_OCTETS[2], STATIC_IP_OCTETS[3]),
+      WiFi.config(targetIp,
                   IPAddress(STATIC_GW_OCTETS[0], STATIC_GW_OCTETS[1], STATIC_GW_OCTETS[2], STATIC_GW_OCTETS[3]),
                   IPAddress(STATIC_MASK_OCTETS[0], STATIC_MASK_OCTETS[1], STATIC_MASK_OCTETS[2], STATIC_MASK_OCTETS[3]),
                   IPAddress(STATIC_DNS_OCTETS[0], STATIC_DNS_OCTETS[1], STATIC_DNS_OCTETS[2], STATIC_DNS_OCTETS[3]));
