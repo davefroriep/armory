@@ -165,7 +165,7 @@ class BackfillManagerTests(unittest.TestCase):
                         "setKey": "sess_u1:pull-up:st1",
                         "setLabel": "Set 1",
                         "status": "OK",
-                        "camera": "Smith Wide",
+                        "camera": "Smith Cam",
                         "fileName": cand1.name,
                         "loggedReps": 10,
                         "repsDetected": 10,
@@ -175,7 +175,7 @@ class BackfillManagerTests(unittest.TestCase):
                         "backfill": {
                             "state": "staged",
                             "method": "pose_v2",
-                            "cameras": ["Smith Wide", "Smith Cam"],
+                            "cameras": ["Smith Cam", "Rack Cam"],
                             "autoStartMs": 1_797_034_058_000,
                             "autoEndMs": 1_797_034_078_000,
                             "candidateRelPath": f"2026-12-11/{cand1.name}",
@@ -190,7 +190,7 @@ class BackfillManagerTests(unittest.TestCase):
                         "setKey": "sess_u1:pull-up:st2",
                         "setLabel": "Set 2",
                         "status": "BOGUS_NON_LIFT",
-                        "camera": "Smith Wide",
+                        "camera": "Smith Cam",
                         "fileName": cand2.name,
                         "loggedReps": 10,
                         "repsDetected": 0,
@@ -200,7 +200,7 @@ class BackfillManagerTests(unittest.TestCase):
                         "backfill": {
                             "state": "staged",
                             "method": "motion",
-                            "cameras": ["Smith Wide", "Smith Cam"],
+                            "cameras": ["Smith Cam", "Rack Cam"],
                             "autoStartMs": 1_797_034_200_000,
                             "autoEndMs": 1_797_034_212_000,
                             "candidateRelPath": f"2026-12-11/{cand2.name}",
@@ -220,7 +220,7 @@ class BackfillManagerTests(unittest.TestCase):
                 def cut_clips_multi(self, **kwargs):
                     return [
                         {
-                            "camera": "Smith Wide",
+                            "camera": "Smith Cam",
                             "fileName": mp4_a.name,
                             "lanUrl": f"/clips/2026-12-11/{mp4_a.name}",
                             "durationSec": 20,
@@ -230,7 +230,7 @@ class BackfillManagerTests(unittest.TestCase):
                             "hasAudio": True,
                         },
                         {
-                            "camera": "Smith Cam",
+                            "camera": "Rack Cam",
                             "fileName": mp4_b.name,
                             "lanUrl": f"/clips/2026-12-11/{mp4_b.name}",
                             "durationSec": 20,

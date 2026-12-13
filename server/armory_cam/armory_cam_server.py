@@ -9743,12 +9743,8 @@ class ArmoryCamService:
         if eq == "db" or "dumbbell" in ex:
             if "smith cam" in cam:
                 return "db_floor"
-            if "smith wide" in cam:
-                return "db_rack"
             return None
         if eq == "cable" or any(w in ex for w in ("pulldown", "pushdown", "cable", "face pull", "lat pull")):
-            if "smith wide" in cam:
-                return "cable_stack_wide"
             if "smith cam" in cam:
                 return "marcy_cable_stack"
             if "leg machine" in cam:
@@ -10778,7 +10774,7 @@ class ArmoryCamService:
         include_audio: bool = True,
         source_filter: str = "all",
         raw_view: bool = False,
-        allow_wide_fallback: bool = True,
+        allow_wide_fallback: bool = False,
         extra_meta: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         t_cut_start = time.monotonic()
@@ -10843,32 +10839,6 @@ class ArmoryCamService:
             return None
 
         auto_wide_fallback = False
-        if (
-            allow_wide_fallback
-            and not raw_view
-            and chosen_cam.lower() == "rack cam"
-            and is_roaming_db_exercise(ex_name)
-        ):
-            rack_cfg = self._find_camera("Rack Cam")
-            wide_cfg = self._find_camera("Smith Wide")
-            if (
-                rack_cfg is not None
-                and wide_cfg is not None
-                and self._source_slug_for(rack_cfg) == self._source_slug_for(wide_cfg)
-                and wide_cfg.crop[2] > rack_cfg.crop[2] + 0.05
-            ):
-                spill = measure_rack_right_border_spill([s.path for s in segs], rack_cfg.crop, wide_cfg.crop)
-                if spill.get("shouldFallback"):
-                    chosen_cam = wide_cfg.name
-                    auto_wide_fallback = True
-                    self.log.info(
-                        "DB border-slice fallback (%s): Rack Cam -> %s (conn=%.2f spill=%.3f medOut=%.1f)",
-                        ex_name,
-                        wide_cfg.name,
-                        spill.get("connectedFrac", 0.0),
-                        spill.get("spillRatio", 0.0),
-                        spill.get("medSpillOut", 0.0),
-                    )
 
         cam_cfg = self._cam_for_raw_view(self._find_camera(chosen_cam), raw_view)
         dur_sec = max(0.5, (end_ms - start_ms) / 1000.0)
@@ -11049,7 +11019,7 @@ class ArmoryCamService:
                     "include_audio": include_audio,
                     "source_filter": source_filter,
                     "raw_view": raw_view,
-                    "allow_wide_fallback": ("smith wide" not in seen),
+                    "allow_wide_fallback": False,
                 }
                 if extra_meta is not None:
                     cut_kw["extra_meta"] = extra_meta
@@ -18196,7 +18166,7 @@ DASHBOARD_HTML = """<!doctype html>
                   <div class="ts-pane" id="tsPaneB" hidden>
                     <img id="tsFrameImgB" alt="" hidden>
                     <video id="tsVideoB" muted playsinline hidden></video>
-                    <span class="sec-pane-lbl" id="tsLblB">SMITH WIDE</span>
+                    <span class="sec-pane-lbl" id="tsLblB">SMITH CAM</span>
                     <button class="btn sec sm sec-pane-focus" id="tsFocusBBtn" type="button" onclick="event.stopPropagation()">Focus B</button>
                   </div>
                 </div>
@@ -19738,7 +19708,7 @@ const tsState = {
   allCamsEvents: false,
   tagFilter: 'all',
   layoutMode: 'single',
-  cameraB: 'Smith Wide',
+  cameraB: 'Smith Cam',
   streamIdB: 'webB_' + Math.random().toString(36).slice(2, 10),
   activeTab: 'clips',
   userPickedTab: false,
@@ -34285,11 +34255,10 @@ def create_app(service: ArmoryCamService) -> Flask:
     return app
 
 
-_CAM_VOICE_TOK_RE = r"smith\s+wide|fly\s+machine|chest\s+fly|pec\s+deck|leg\s+machine|rack|smith|fly|leg"
+_CAM_VOICE_TOK_RE = r"fly\s+machine|chest\s+fly|pec\s+deck|leg\s+machine|rack|smith|fly|leg"
 _CAM_VOICE_MAP = {
     "rack": "Rack Cam",
     "smith": "Smith Cam",
-    "smith wide": "Smith Wide",
     "fly": "Fly Machine Cam",
     "fly machine": "Fly Machine Cam",
     "chest fly": "Fly Machine Cam",

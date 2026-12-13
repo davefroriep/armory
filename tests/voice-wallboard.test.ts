@@ -236,7 +236,7 @@ describe('voice transcript parser', () => {
     expect(parseVoiceTranscript('armory film me on rack')).toEqual({ kind: 'cam_arm', camera: 'Rack Cam' });
     expect(parseVoiceTranscript('armory record this lets go')).toEqual({ kind: 'cam_arm' });
     expect(parseVoiceTranscript('armory record this on smith lets go')).toEqual({ kind: 'cam_arm', camera: 'Smith Cam' });
-    expect(parseVoiceTranscript('Armory record smith wide')).toEqual({ kind: 'cam_arm', camera: 'Smith Wide' });
+    expect(parseVoiceTranscript('Armory record smith wide')).toEqual({ kind: 'cam_arm', camera: 'Smith Cam' });
     expect(parseVoiceTranscript('Armory record fly machine')).toEqual({ kind: 'cam_arm', camera: 'Fly Machine Cam' });
     expect(parseVoiceTranscript('armory rack camera')).toEqual({ kind: 'cam_arm', camera: 'Rack Cam' });
     expect(parseVoiceTranscript('Armory clip that')).toEqual({ kind: 'cam_clip_last' });

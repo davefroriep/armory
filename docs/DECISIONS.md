@@ -8,6 +8,12 @@
 - ✅ **D004** (2026-12-12) **Camera sensor/stream maxed at 1080p** — Wyze Cam v3 (Thingino) Rack .13 / Smith .14 live-probed: h264 High 1920x1080 24fps; sensor is 1080p-only. Only remaining lever is stream bitrate (currently 6 Mbps CBR qp_min 14), untested beyond that
   - Evidence: ffprobe rtsp ch0/ch1 on 2026-12-12
 
+## cameras
+
+- ✅ **D013** (2026-12-13) **smith-wide-retired** — Retired Smith Wide virtual camera everywhere
+  - Evidence: Redundant right-shifted Rack Cam crop (x=44-94%) with rack upright obstruction; deleted 70 local (2001.7 MB) + 71 Drive (2024.0 MB) clips; Smith Cam covers Pull-Up cleanly and Rack Cam (x=32-78%) already frames DB Lateral Raise (x=50-74%)
+  - Files: src/lifts/seed.ts, src/lifts/logic.ts, src/lifts/store.ts, server/armory_cam/armory_cam_server.py
+
 ## clips
 
 - ♻️ **D003** (2026-12-12) **Auto-clip master encode left as-is** — Master (cut_clip, mode best) stays p6 CQ18 uncapped (~11 Mbps) - already above 6 Mbps camera source; raising yields nothing

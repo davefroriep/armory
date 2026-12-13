@@ -494,14 +494,13 @@ function parseLeadingNoisyTail(tail: string, rpe?: number): VoiceIntent | null {
   if (/^clip\s+that\b/.test(tail)) return { kind: 'cam_clip_last' };
 
   const recCam = tail.match(
-    /^(?:record|film)\s+(?:(?:me|this(?:\s+set)?|my\s+set|set)\s+)?(?:on\s+)?(?:the\s+)?(rack|smith\s+wide|smith|fly\s+machine|fly|leg\s+machine|leg)\b/,
+    /^(?:record|film)\s+(?:(?:me|this(?:\s+set)?|my\s+set|set)\s+)?(?:on\s+)?(?:the\s+)?(rack|smith|fly\s+machine|fly|leg\s+machine|leg)\b/,
   );
   if (recCam) {
     const k = recCam[1].replace(/\s+/g, ' ');
     const camMap: Record<string, string> = {
       rack: 'Rack Cam',
       smith: 'Smith Cam',
-      'smith wide': 'Smith Wide',
       fly: 'Fly Machine Cam',
       'fly machine': 'Fly Machine Cam',
       leg: 'Leg Machine Cam',
@@ -640,11 +639,10 @@ function parseBodytail(tailRaw: string, customAliases?: CustomVoiceAliases, allo
     return { kind: 'buddy_mode' };
   }
 
-  const CAM_TOK_RE = 'smith\\s+wide|fly\\s+machine|chest\\s+fly|pec\\s+deck|leg\\s+machine|rack|smith|fly|leg';
+  const CAM_TOK_RE = 'fly\\s+machine|chest\\s+fly|pec\\s+deck|leg\\s+machine|rack|smith|fly|leg';
   const mapCamTok = (tok?: string): string | undefined => {
     const t = (tok || '').trim().replace(/\s+/g, ' ');
     if (t === 'rack') return 'Rack Cam';
-    if (t === 'smith wide') return 'Smith Wide';
     if (t === 'smith') return 'Smith Cam';
     if (t === 'fly machine' || t === 'chest fly' || t === 'pec deck' || t === 'fly') return 'Fly Machine Cam';
     if (t === 'leg machine' || t === 'leg') return 'Leg Machine Cam';

@@ -207,8 +207,6 @@ def _station_for_clip(ex_id: str, camera: str) -> str | None:
     if "leg machine" in cam:
         return "leg_machine"
     if any(k in ex for k in ("pulldown", "pushdown", "cable", "face-pull", "crunch")):
-        if "smith wide" in cam:
-            return "cable_stack_wide"
         if "smith cam" in cam:
             return "marcy_cable_stack"
         if "leg machine" in cam:
@@ -769,7 +767,7 @@ def _default_cams_and_policy_for_ex(
     if backup_exercises and ex_id in backup_exercises:
         raw_cams = backup_exercises[ex_id].get("cams")
         if isinstance(raw_cams, list):
-            cams = [str(c).strip() for c in raw_cams if str(c).strip()]
+            cams = [str(c).strip() for c in raw_cams if str(c).strip() and str(c).strip().lower() != "smith wide"]
     if not cams:
         if "rear-delt" in ex_low or "rear delt" in ex_low or "reverse-pec" in ex_low:
             cams = ["Rack Cam"]
@@ -777,12 +775,12 @@ def _default_cams_and_policy_for_ex(
             cams = ["Fly Machine Cam"]
         elif "leg-extension" in ex_low or "leg-curl" in ex_low or "leg machine" in ex_low:
             cams = ["Leg Machine Cam"]
-        elif any(k in ex_low for k in ("pull-up", "pull up", "chin-up", "chin up", "lateral-raise", "lateral raise")):
-            cams = ["Smith Wide", "Smith Cam"]
+        elif any(k in ex_low for k in ("pull-up", "pull up", "chin-up", "chin up")):
+            cams = ["Smith Cam"]
+        elif any(k in ex_low for k in ("lateral-raise", "lateral raise", "dumbbell", "db ")):
+            cams = ["Rack Cam"]
         elif "smith" in ex_low or "calf" in ex_low or "bulgarian" in ex_low or "split-squat" in ex_low:
-            cams = ["Smith Cam", "Smith Wide"]
-        elif "dumbbell" in ex_low or "db " in ex_low:
-            cams = ["Rack Cam", "Smith Cam", "Smith Wide"]
+            cams = ["Smith Cam"]
         else:
             cams = ["Rack Cam"]
 

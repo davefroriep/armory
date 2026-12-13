@@ -4658,8 +4658,8 @@ class ArmoryCamTests(unittest.TestCase):
             ):
                 m_db = svc.cut_clip("s1", "Rear Delt Fly", now_ms - 20_000, now_ms, "Rack Cam", include_audio=False)
                 self.assertIsNotNone(m_db)
-                self.assertEqual(m_db["camera"], "Smith Wide")
-                self.assertTrue(m_db.get("autoWideFallback"))
+                self.assertEqual(m_db["camera"], "Rack Cam")
+                self.assertFalse(m_db.get("autoWideFallback", False))
 
                 m_barbell = svc.cut_clip("s1", "Barbell Bench Press", now_ms - 20_000, now_ms, "Rack Cam", include_audio=False)
                 self.assertIsNotNone(m_barbell)
@@ -11900,7 +11900,7 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertTrue(any(drive_dir.rglob(clip_json["fileName"])))
 
             # 5. GET /api/sets/detect maps stations cleanly, uses 10s tightened motion fallback & caches
-            self.assertEqual(svc._map_smart_station("Smith Wide", equip="db", ex_name="Dumbbell Curl"), "db_rack")
+            self.assertIsNone(svc._map_smart_station("Smith Wide", equip="db", ex_name="Dumbbell Curl"))
             self.assertEqual(svc._map_smart_station("Smith Cam", equip="db", ex_name="Dumbbell Press"), "db_floor")
             self.assertEqual(svc._map_smart_station("Rack Cam", equip="cable", ex_name="Lat Pulldown"), "cable_stack")
             self.assertEqual(svc._map_smart_station("Fly Machine Cam", equip="machine", ex_name="Chest Fly"), "chest_fly_cam")
@@ -13387,16 +13387,16 @@ class ArmoryCamTests(unittest.TestCase):
             args_best, used_nv = ac.build_h264_video_enc_args(ffmpeg, quality="best")
             self.assertTrue(used_nv)
             self.assertIn("h264_nvenc", args_best)
-            self.assertIn("18", args_best)
+            self.assertIn("15", args_best)
             args_share, used_nv_sh = ac.build_h264_video_enc_args(ffmpeg, quality="share")
             self.assertTrue(used_nv_sh)
-            self.assertIn("19", args_share)
-            self.assertIn("6500k", args_share)
+            self.assertIn("17", args_share)
+            self.assertIn("10000k", args_share)
             args_peek, used_nv_pk = ac.build_h264_video_enc_args(ffmpeg, quality="peek")
             self.assertTrue(used_nv_pk)
             self.assertIn("h264_nvenc", args_peek)
-            self.assertIn("19", args_peek)
-            self.assertIn("6500k", args_peek)
+            self.assertIn("17", args_peek)
+            self.assertIn("10000k", args_peek)
             self.assertIn("-g", args_peek)
             self.assertIn("24", args_peek)
             self.assertIn("-bf", args_peek)
@@ -17298,7 +17298,7 @@ class TestTonightFixesRegression(unittest.TestCase):
                 session_id="sess_live",
                 ex_name="Pull-Up",
                 set_at_ms=int(time.time() * 1000),
-                cameras=["Smith Wide"],
+                cameras=["Smith Cam"],
                 track_policy={"primary": "pose_v2", "fallback": "motion"},
             )
             self.assertTrue(res.get("ok"))

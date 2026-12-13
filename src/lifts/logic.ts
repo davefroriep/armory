@@ -598,7 +598,6 @@ export const DEFAULT_FALLBACK_CAM = 'Rack Cam';
 export const DEFAULT_CAM_OPTIONS = [
   'Rack Cam',
   'Smith Cam',
-  'Smith Wide',
   'Fly Machine Cam',
   'Leg Machine Cam',
 ] as const;
@@ -610,10 +609,10 @@ export function normalizeCamList(raw?: readonly string[] | string | null): strin
   const seen = new Set<string>();
   for (const item of arr) {
     const clean = typeof item === 'string' ? item.trim() : '';
-    if (!clean || clean.toLowerCase() === 'auto') continue;
-    const key = clean.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const low = clean.toLowerCase();
+    if (!clean || low === 'auto' || low === 'smith wide') continue;
+    if (seen.has(low)) continue;
+    seen.add(low);
     out.push(clean);
   }
   return out;
@@ -639,13 +638,13 @@ export function defaultCamsForExercise(
   } else if (equip === 'machine' && /\bleg\s*(?:ext(?:ension)?|curl)\b/i.test(name)) {
     cams = ['Leg Machine Cam'];
   } else if (id === 'pull-up' || id === 'chin-up' || /\b(?:pull[\s-]*up|chin[\s-]*up|pullup|chinup)\b/i.test(name)) {
-    cams = ['Smith Wide', 'Smith Cam'];
+    cams = ['Smith Cam'];
   } else if (equip === 'smith' || /\bsmith\b/i.test(name)) {
-    cams = ['Smith Cam', 'Smith Wide'];
+    cams = ['Smith Cam'];
   } else if (id === 'rear-delt-fly' || id === 'reverse-pec-deck' || /\b(?:rear[\s-]*delt|reverse[\s-]*pec)\b/i.test(name)) {
     cams = [DEFAULT_FALLBACK_CAM];
   } else if (equip === 'db') {
-    cams = ['Rack Cam', 'Smith Cam', 'Smith Wide'];
+    cams = ['Rack Cam'];
   } else {
     cams = [DEFAULT_FALLBACK_CAM];
   }

@@ -222,6 +222,22 @@ class LiftStore {
       localStorage.setItem(MIG_SMITH_BSS_KEY, '1');
     }
 
+    const MIG_RETIRE_SMITH_WIDE_KEY = 'armory.lifts.mig_retire_smith_wide.v1';
+    if (typeof localStorage !== 'undefined' && !localStorage.getItem(MIG_RETIRE_SMITH_WIDE_KEY)) {
+      const migSw = applyRetireSmithWideMigration({
+        rows: this.rows,
+        sessions: this.sessions,
+        videos: this.videos,
+        activeSession: this.active,
+        resolveEx: (id) => this.exercise(id),
+      });
+      if (migSw.changedRows.length) await idbPutMany('lift_ex', migSw.changedRows);
+      if (migSw.changedSessions.length) await idbPutMany('lift_sessions', migSw.changedSessions);
+      if (migSw.activeChanged && this.active) await idbPut('lift_sessions', this.active);
+      for (const vidId of migSw.deletedVideoIds) await idbDelete('lift_videos', vidId);
+      localStorage.setItem(MIG_RETIRE_SMITH_WIDE_KEY, '1');
+    }
+
     // One-time recovery (2026-11-30): "Lower 2" Bulgarian set 3 clips were cut on the OptiPlex but the
     // workout was ended before the phone received them. Re-attach both angles to that set.
     const MIG_RECOVER_KEY = 'armory.lifts.mig_recover_clip_20261130.v1';
@@ -253,7 +269,6 @@ class LiftStore {
           });
           const recovered = [
             mk('rec-201753-smithcam', 'Smith Cam', 'Bulgarian_Split_Squat_201753_dc2309.mp4', 38828919, 1796088017529, '1bugb6iva9MaQLGY-MXS3g7oOoI3zrJvb'),
-            mk('rec-201753-smithwide', 'Smith Wide', 'Bulgarian_Split_Squat_201753_bd202d.mp4', 42900858, 1796088082683, '1i4gT4UP6pg4Zk9op1Sdph69sViUp_hwM'),
           ];
           for (const m of recovered) await this.addVideo(m);
           tgtSet.vids = recovered.map((m) => m.id);
@@ -676,7 +691,7 @@ export function applySmithBssMigration(args: {
   let activeChanged = false;
 
   const prevRow = args.rows.get(NEW_ID);
-  const desiredCams = [...(PHASE1_EXERCISE_CAMS[NEW_ID] ?? ['Smith Cam', 'Smith Wide'])];
+  const desiredCams = [...(PHASE1_EXERCISE_CAMS[NEW_ID] ?? ['Smith Cam'])];
   if (!prevRow || JSON.stringify(prevRow.cams ?? []) !== JSON.stringify(desiredCams)) {
     const nextRow: ExRow = { ...(prevRow ?? { id: NEW_ID }), cams: desiredCams };
     delete nextRow.camPref;
@@ -749,6 +764,94 @@ export function applySmithBssMigration(args: {
   }
 
   return { changedRoutines, changedRows, changedSessions, changedVideos, activeChanged };
+}
+
+/** One-time cleanup retiring `Smith Wide` from saved exercise rows, set configs, and video metadata. */
+export function applyRetireSmithWideMigration(args: {
+  rows: Map<string, ExRow>;
+  sessions?: Map<string, LiftSession>;
+  videos?: Map<string, VideoMeta>;
+  activeSession?: LiftSession | null;
+  resolveEx: (id: string) => Exercise | undefined;
+}): {
+  changedRows: ExRow[];
+  changedSessions: LiftSession[];
+  deletedVideoIds: string[];
+  activeChanged: boolean;
+} {
+  const changedRows: ExRow[] = [];
+  const changedSessions: LiftSession[] = [];
+  const deletedVideoIds: string[] = [];
+  const deletedIdSet = new Set<string>();
+  let activeChanged = false;
+
+  for (const row of args.rows.values()) {
+    const rawCams = [...(row.cams ?? []), ...(row.camPref ? [row.camPref] : [])];
+    const hadSmithWide = rawCams.some((c) => c.trim().toLowerCase() === 'smith wide');
+    const cleaned = normalizeCamList(rawCams);
+    if (!hadSmithWide && row.camPref === undefined && cleaned.length > 0) continue;
+
+    let nextCams = cleaned;
+    if (row.id === 'pull-up' && (hadSmithWide || nextCams.length === 0)) {
+      nextCams = ['Smith Cam'];
+    } else if (row.id === 'dumbbell-lateral-raise' && (hadSmithWide || nextCams.length === 0)) {
+      nextCams = ['Rack Cam'];
+    } else if (nextCams.length === 0) {
+      const p1 = PHASE1_EXERCISE_CAMS[row.id];
+      const ex = args.resolveEx(row.id);
+      nextCams = p1 ? [...p1] : (ex ? defaultCamsForExercise(ex) : [DEFAULT_FALLBACK_CAM]);
+    }
+    const nextRow: ExRow = { ...row, cams: nextCams };
+    delete nextRow.camPref;
+    args.rows.set(row.id, nextRow);
+    changedRows.push(nextRow);
+  }
+
+  if (args.videos) {
+    for (const vm of [...args.videos.values()]) {
+      if ((vm.camera ?? '').trim().toLowerCase() === 'smith wide') {
+        args.videos.delete(vm.id);
+        deletedVideoIds.push(vm.id);
+        deletedIdSet.add(vm.id);
+      }
+    }
+  }
+
+  const scrubSession = (sess: LiftSession): boolean => {
+    let dirty = false;
+    for (const se of sess.exs) {
+      if (se.cams?.some((c) => c.trim().toLowerCase() === 'smith wide') || se.camPref?.trim().toLowerCase() === 'smith wide') {
+        const cleaned = normalizeCamList([...(se.cams ?? []), ...(se.camPref ? [se.camPref] : [])]);
+        if (cleaned.length) {
+          se.cams = cleaned;
+        } else {
+          const ex = args.resolveEx(se.exId);
+          se.cams = ex ? defaultCamsForExercise(ex) : [DEFAULT_FALLBACK_CAM];
+        }
+        delete se.camPref;
+        dirty = true;
+      }
+      for (const st of se.sets) {
+        if (st.vids && st.vids.some((id) => deletedIdSet.has(id))) {
+          st.vids = st.vids.filter((id) => !deletedIdSet.has(id));
+          if (st.vids.length === 0) delete st.vids;
+          dirty = true;
+        }
+      }
+    }
+    return dirty;
+  };
+
+  if (args.sessions) {
+    for (const sess of args.sessions.values()) {
+      if (scrubSession(sess)) changedSessions.push(sess);
+    }
+  }
+  if (args.activeSession && scrubSession(args.activeSession)) {
+    activeChanged = true;
+  }
+
+  return { changedRows, changedSessions, deletedVideoIds, activeChanged };
 }
 
 function pickDef(r: ExRow): Partial<Exercise> {

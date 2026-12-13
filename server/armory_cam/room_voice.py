@@ -761,7 +761,7 @@ def is_record_arm_ack(text: str = "", speech: str = "") -> bool:
         clean = re.sub(r"\s+", " ", clean).strip()
         if not clean:
             continue
-        if re.fullmatch(r"(?:guest\s+)?recording(?:\s+(?:rack|smith|smith wide|fly|fly machine|leg|leg machine))?", clean):
+        if re.fullmatch(r"(?:guest\s+)?recording(?:\s+(?:rack|smith|fly|fly machine|leg|leg machine))?", clean):
             return True
     return False
 

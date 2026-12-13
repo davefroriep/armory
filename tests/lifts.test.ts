@@ -10,7 +10,7 @@ import {
 import { LIBRARY, LIBRARY_BY_ID, defaultTrackPolicyFor } from '../src/lifts/library';
 import { buildBoostcampSessions } from '../src/lifts/boostcampSeed';
 import {
-  addSet, buildExercise, canLog, collectUnfinishedItems, camsForExercise, defaultCamsForExercise, DEFAULT_FALLBACK_CAM,
+  addSet, buildExercise, canLog, collectUnfinishedItems, camsForExercise, defaultCamsForExercise, DEFAULT_CAM_OPTIONS, DEFAULT_FALLBACK_CAM,
   driveUrlFor, editReps, editWeight, effectiveRestAuto, elapsedSessionSec, estimateActiveSessionSec, hasSessionActivity, inferredCamForExercise,
   isSessionPaused, isSessionStarted, isSetDriftedFromRx, labels, midSuperset, newSet, normalizeCamList, pauseSessionClock,
   preferredCamForExercise, prevSetFor, pruneUnlogged, removeExerciseAt, removeLastSet, resetSessionClock, resetSetToRx, resolveTrackPolicy, resumeSessionClock, routineFromSession,
@@ -26,7 +26,7 @@ import {
 } from '../src/lifts/trimmer';
 import { EQUIPS, GROUPS } from '../src/lifts/muscles';
 import { PHASE1_EXERCISE_CAMS, PHASE1_ROUTINES, SEED_EX_ROWS, matchRoutineByTitle } from '../src/lifts/seed';
-import { applyCamsAndSmithRdlMigration, applySmithBssMigration } from '../src/lifts/store';
+import { applyCamsAndSmithRdlMigration, applyRetireSmithWideMigration, applySmithBssMigration } from '../src/lifts/store';
 import { KG_PER_LB, fmtNum, fromDisplay, stepsFor, toDisplay } from '../src/lifts/settings';
 import { classifyOptiPlexRoute, gymCam } from '../src/lifts/gymCam';
 import { estimateShareMb, selectHighlightClips } from '../src/lifts/share';
@@ -1002,15 +1002,15 @@ describe('Boostcamp history seed & SBD rep maxes', () => {
   });
 
   it('resolves mandatory multi-cam defaults, never maps rear-delt-fly to Fly Machine Cam, and falls back to Rack Cam', () => {
-    expect(defaultCamsForExercise({ id: 'smith-machine-row', name: 'Smith Machine Row', equip: 'smith' })).toEqual(['Smith Cam', 'Smith Wide']);
-    expect(defaultCamsForExercise({ id: 'smith-machine-romanian-deadlift', name: 'Smith Machine Romanian Deadlift', equip: 'smith' })).toEqual(['Smith Cam', 'Smith Wide']);
-    expect(defaultCamsForExercise({ id: 'pull-up', name: 'Pull-Up', equip: 'bw' })).toEqual(['Smith Wide', 'Smith Cam']);
+    expect(defaultCamsForExercise({ id: 'smith-machine-row', name: 'Smith Machine Row', equip: 'smith' })).toEqual(['Smith Cam']);
+    expect(defaultCamsForExercise({ id: 'smith-machine-romanian-deadlift', name: 'Smith Machine Romanian Deadlift', equip: 'smith' })).toEqual(['Smith Cam']);
+    expect(defaultCamsForExercise({ id: 'pull-up', name: 'Pull-Up', equip: 'bw' })).toEqual(['Smith Cam']);
     expect(defaultCamsForExercise({ id: 'low-bar-squat', name: 'Low Bar Squat', equip: 'bb' })).toEqual(['Rack Cam']);
     expect(defaultCamsForExercise({ id: 'barbell-bench-press', name: 'Barbell Bench Press', equip: 'bb' })).toEqual(['Rack Cam']);
     expect(defaultCamsForExercise({ id: 'deadlift', name: 'Deadlift', equip: 'bb' })).toEqual(['Rack Cam']);
     expect(defaultCamsForExercise({ id: 'lat-pulldown', name: 'Lat Pulldown', equip: 'cable' })).toEqual(['Rack Cam']);
     expect(defaultCamsForExercise({ id: 'cable-triceps-pushdown', name: 'Cable Triceps Pushdown', equip: 'cable' })).toEqual(['Rack Cam']);
-    expect(defaultCamsForExercise({ id: 'dumbbell-curl', name: 'Dumbbell Curl', equip: 'db' })).toEqual(['Rack Cam', 'Smith Cam', 'Smith Wide']);
+    expect(defaultCamsForExercise({ id: 'dumbbell-curl', name: 'Dumbbell Curl', equip: 'db' })).toEqual(['Rack Cam']);
     expect(defaultCamsForExercise({ id: 'chest-fly-machine', name: 'Chest Fly Machine', equip: 'machine' })).toEqual(['Fly Machine Cam']);
     expect(defaultCamsForExercise({ id: 'rear-delt-fly', name: 'Rear Delt Fly', equip: 'db' })).toEqual(['Rack Cam']);
     expect(defaultCamsForExercise({ id: 'reverse-pec-deck', name: 'Reverse Pec Deck', equip: 'machine' })).toEqual(['Rack Cam']);
@@ -1033,23 +1033,23 @@ describe('Boostcamp history seed & SBD rep maxes', () => {
     // Mandatory camsForExercise precedence + legacy 'auto' stripping -> never empty
     const curl = { id: 'dumbbell-curl', name: 'Dumbbell Curl', equip: 'db' as const };
     const bench = { id: 'barbell-bench-press', name: 'Barbell Bench Press', equip: 'bb' as const };
-    expect(normalizeCamList(['auto', 'Smith Cam', 'smith cam', ''])).toEqual(['Smith Cam']);
-    expect(camsForExercise(curl, null)).toEqual(['Rack Cam', 'Smith Cam', 'Smith Wide']);
+    expect(normalizeCamList(['auto', 'Smith Cam', 'smith cam', 'Smith Wide', ''])).toEqual(['Smith Cam']);
+    expect(camsForExercise(curl, null)).toEqual(['Rack Cam']);
     expect(camsForExercise(curl, { cams: ['Rack Cam'] })).toEqual(['Rack Cam']);
-    expect(camsForExercise(curl, { cams: ['Rack Cam'] }, { cams: ['Smith Cam', 'Smith Wide'] })).toEqual(['Smith Cam', 'Smith Wide']);
+    expect(camsForExercise(curl, { cams: ['Rack Cam'] }, { cams: ['Smith Cam', 'Fly Machine Cam'] })).toEqual(['Smith Cam', 'Fly Machine Cam']);
     expect(camsForExercise(bench, { camPref: 'auto' })).toEqual(['Rack Cam']);
     expect(preferredCamForExercise(bench, { camPref: 'auto' })).toBe('Rack Cam');
     expect(preferredCamForExercise(bench, { camPref: 'Low Knee Cam' })).toBe('Low Knee Cam');
 
     // Primary Cam helpers preserve primary ordering on toggle and promote cleanly via setPrimaryCam
     expect(toggleAssignedCam(['Rack Cam'], 'Rack Cam')).toBeNull();
-    expect(toggleAssignedCam(['Smith Wide'], 'Rack Cam')).toEqual(['Smith Wide', 'Rack Cam']);
-    expect(toggleAssignedCam(['Smith Wide', 'Smith Cam', 'Rack Cam'], 'Smith Cam')).toEqual(['Smith Wide', 'Rack Cam']);
-    expect(toggleAssignedCam(['Smith Wide', 'Smith Cam'], 'Smith Wide')).toEqual(['Smith Cam']);
-    expect(setPrimaryCam(['Rack Cam', 'Smith Cam', 'Smith Wide'], 'Smith Wide')).toEqual(['Smith Wide', 'Rack Cam', 'Smith Cam']);
-    expect(setPrimaryCam(['Smith Cam', 'Smith Wide'], 'Smith Cam')).toEqual(['Smith Cam', 'Smith Wide']);
-    expect(camsForExercise(curl, { cams: setPrimaryCam(['Rack Cam', 'Smith Cam', 'Smith Wide'], 'Smith Wide') })).toEqual([
-      'Smith Wide',
+    expect(toggleAssignedCam(['Fly Machine Cam'], 'Rack Cam')).toEqual(['Fly Machine Cam', 'Rack Cam']);
+    expect(toggleAssignedCam(['Fly Machine Cam', 'Smith Cam', 'Rack Cam'], 'Smith Cam')).toEqual(['Fly Machine Cam', 'Rack Cam']);
+    expect(toggleAssignedCam(['Fly Machine Cam', 'Smith Cam'], 'Fly Machine Cam')).toEqual(['Smith Cam']);
+    expect(setPrimaryCam(['Rack Cam', 'Smith Cam', 'Fly Machine Cam'], 'Fly Machine Cam')).toEqual(['Fly Machine Cam', 'Rack Cam', 'Smith Cam']);
+    expect(setPrimaryCam(['Smith Cam', 'Leg Machine Cam'], 'Smith Cam')).toEqual(['Smith Cam', 'Leg Machine Cam']);
+    expect(camsForExercise(curl, { cams: setPrimaryCam(['Rack Cam', 'Smith Cam', 'Leg Machine Cam'], 'Leg Machine Cam') })).toEqual([
+      'Leg Machine Cam',
       'Rack Cam',
       'Smith Cam',
     ]);
@@ -1089,7 +1089,7 @@ describe('Boostcamp history seed & SBD rep maxes', () => {
     ]);
     const rows = new Map<string, ExRow>([
       ['barbell-bench-press', { id: 'barbell-bench-press', camPref: 'auto' }],
-      ['custom-move', { id: 'custom-move', custom: true, name: 'Custom Move', type: 'weight', equip: 'other', primary: ['ch'], secondary: [], camPref: 'Smith Wide' }],
+      ['custom-move', { id: 'custom-move', custom: true, name: 'Custom Move', type: 'weight', equip: 'other', primary: ['ch'], secondary: [], camPref: 'Leg Machine Cam' }],
     ]);
     const mig = applyCamsAndSmithRdlMigration({
       routines,
@@ -1103,7 +1103,7 @@ describe('Boostcamp history seed & SBD rep maxes', () => {
     expect(routines.get('day-lower-1')!.items[1].exId).toBe('smith-machine-romanian-deadlift');
     expect(rows.get('barbell-bench-press')!.cams).toEqual(['Rack Cam']);
     expect(rows.get('barbell-bench-press')!.camPref).toBeUndefined();
-    expect(rows.get('custom-move')!.cams).toEqual(['Smith Wide']);
+    expect(rows.get('custom-move')!.cams).toEqual(['Leg Machine Cam']);
     expect(rows.get('rear-delt-fly')!.cams).toEqual(['Rack Cam']);
   });
 
@@ -1162,7 +1162,7 @@ describe('Boostcamp history seed & SBD rep maxes', () => {
     });
     expect(mig.changedRoutines).toHaveLength(1);
     expect(routines.get('day-lower-2')!.items[1].exId).toBe('smith-machine-bulgarian-split-squat');
-    expect(rows.get('smith-machine-bulgarian-split-squat')!.cams).toEqual(['Smith Cam', 'Smith Wide']);
+    expect(rows.get('smith-machine-bulgarian-split-squat')!.cams).toEqual(['Smith Cam']);
     expect(sessions.get('mxe0y2n54w38i')!.exs[0].exId).toBe('smith-machine-bulgarian-split-squat');
     expect(sessions.get('old-db-session')!.exs[0].exId).toBe('bulgarian-split-squat');
     expect(videos.get('v1')!.exId).toBe('smith-machine-bulgarian-split-squat');
@@ -2086,5 +2086,95 @@ describe('Wave 2 lifting logic & PR parity', () => {
       gymCam.online = prevOnline;
       spySaveMeta.mockRestore();
     }
+  });
+
+  it('retires Smith Wide across defaults, normalizer, and applyRetireSmithWideMigration', () => {
+    expect([...DEFAULT_CAM_OPTIONS]).toEqual([
+      'Rack Cam',
+      'Smith Cam',
+      'Fly Machine Cam',
+      'Leg Machine Cam',
+    ]);
+    expect(normalizeCamList(['Smith Wide', 'Rack Cam', 'smith wide'])).toEqual(['Rack Cam']);
+    for (const cams of Object.values(PHASE1_EXERCISE_CAMS)) {
+      expect(cams).not.toContain('Smith Wide');
+      expect(cams.length).toBeGreaterThanOrEqual(1);
+    }
+    expect(PHASE1_EXERCISE_CAMS['pull-up']).toEqual(['Smith Cam']);
+    expect(PHASE1_EXERCISE_CAMS['dumbbell-lateral-raise']).toEqual(['Rack Cam']);
+
+    const rows = new Map([
+      ['pull-up', { id: 'pull-up', cams: ['Smith Wide', 'Smith Cam'] }],
+      ['dumbbell-lateral-raise', { id: 'dumbbell-lateral-raise', cams: ['Smith Wide'] }],
+      ['dumbbell-curl', { id: 'dumbbell-curl', cams: ['Rack Cam', 'Smith Wide'] }],
+    ]);
+    const videos = new Map([
+      ['v_sw', {
+        id: 'v_sw',
+        sessionId: 's1',
+        exId: 'pull-up',
+        setId: 'st1',
+        ms: 1000,
+        mime: 'video/mp4',
+        bytes: 1000,
+        thumb: '',
+        camera: 'Smith Wide',
+      }],
+      ['v_sc', {
+        id: 'v_sc',
+        sessionId: 's1',
+        exId: 'pull-up',
+        setId: 'st1',
+        ms: 1001,
+        mime: 'video/mp4',
+        bytes: 1000,
+        thumb: '',
+        camera: 'Smith Cam',
+      }],
+    ]);
+    const sess = {
+      id: 's1',
+      routineId: 'r1',
+      eventId: null,
+      name: 'Upper 1',
+      startMs: 1000,
+      endMs: 2000,
+      rpe: null,
+      bwKg: null,
+      status: 'done' as const,
+      exs: [{
+        uid: 'ex1',
+        exId: 'pull-up',
+        cams: ['Smith Wide', 'Smith Cam'],
+        sets: [{
+          id: 'st1',
+          kind: 'w' as const,
+          w: 0,
+          r: 10,
+          done: true,
+          vids: ['v_sw', 'v_sc'],
+        }],
+      }],
+    };
+    const sessions = new Map([['s1', sess]]);
+    const res = applyRetireSmithWideMigration({
+      rows,
+      sessions,
+      videos,
+      resolveEx: (id) => LIBRARY_BY_ID.get(id),
+    });
+    expect(res.changedRows.map((r) => r.id).sort()).toEqual([
+      'dumbbell-curl',
+      'dumbbell-lateral-raise',
+      'pull-up',
+    ]);
+    expect(rows.get('pull-up')?.cams).toEqual(['Smith Cam']);
+    expect(rows.get('dumbbell-lateral-raise')?.cams).toEqual(['Rack Cam']);
+    expect(rows.get('dumbbell-curl')?.cams).toEqual(['Rack Cam']);
+    expect(res.deletedVideoIds).toEqual(['v_sw']);
+    expect(videos.has('v_sw')).toBe(false);
+    expect(videos.has('v_sc')).toBe(true);
+    expect(sess.exs[0].cams).toEqual(['Smith Cam']);
+    expect(sess.exs[0].sets[0].vids).toEqual(['v_sc']);
   });
 });
