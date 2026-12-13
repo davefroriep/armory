@@ -500,7 +500,7 @@ static void onButtonAction(const char* action, uint8_t btnId, const char* gestur
     setVoiceWifiBoost(true);
     gVoiceBoostUntilMs = millis() + 6500UL;
     mic.prewarm();
-    mic.startRingCapture(static_cast<float>(gMicGain));
+    mic.startRingCapture(static_cast<float>(gMicGain), isDualMicPod());
   }
 
   // If waking from sleep or reconnecting, finish association (automatic DHCP fallback at 2.5s)
@@ -544,7 +544,9 @@ static void onButtonAction(const char* action, uint8_t btnId, const char* gestur
     doc["mic_ready"] = mic.isReady();
     doc["mic_gain"] = gMicGain;
     doc["mic_ip"] = WiFi.localIP().toString();
-    doc["mic_url"] = String("http://") + WiFi.localIP().toString() + "/api/mic/record?sec=5&gain=" + String(gMicGain);
+    doc["mic_url"] = String("http://") + WiFi.localIP().toString()
+        + (isDualMicPod() ? "/api/mic/record?sec=5&ch=2&gain=" : "/api/mic/record?sec=5&gain=")
+        + String(gMicGain);
     String payload;
     serializeJson(doc, payload);
     int code = http.POST(payload);
@@ -1119,7 +1121,7 @@ void setup() {
     buttons.begin(onButtonAction);
     gLastBtnTouchSeenMs = buttons.lastTouchMs();
     setMicPower(true);
-    if (mic.begin()) {
+    if (mic.begin(isDualMicPod())) {
       diagLog(gDiag, "mic i2s ready (D2/D3/D4)");
     } else {
       diagLog(gDiag, "mic i2s init FAIL");

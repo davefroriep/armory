@@ -19,6 +19,9 @@
 - ✅ **D014** (2026-12-13) **MAC-based dual-pod static IP routing (.34 single-mic, .35 D2 dual-mic)** — Single unified FW Rev v3.4.8 reads 6-byte Wi-Fi STA MAC via esp_read_mac(mac, ESP_MAC_WIFI_STA) (58:E6:C5:19:A1:EC -> 192.168.1.35 / armoryclicker2.local; default -> 192.168.1.34 / armoryclicker.local) and includes ip in boot/heartbeat telemetry
   - Evidence: Compiled and OTA-flashed Pod #2; verified /api/status on 192.168.1.35 (pod=d2_dual_mic, batt_source=adc_a0), /api/mic/stereo-level (both_ok), and S:\ArmoryCam\clicker_state.json ip=192.168.1.35
   - Files: hardware/armory_strap_button/PlatformIO/include/pins_config.h, hardware/armory_strap_button/PlatformIO/include/ota_rescue.h, hardware/armory_strap_button/PlatformIO/src/main.cpp, docs/context/clicker.md
+- ✅ **D015** (2026-12-13) **Shadow-stereo PTT capture on D2 dual-mic pod (Rev v3.4.9)** — Dual-mic pod (.35) runs FreeRTOS ring buffer in stereo (350 ms pre-roll) and streams ch=2 on PTT; room_voice.py splits ch=0 (MK1 Left) straight to live Silero VAD + Whisper while saving sample-aligned 2-ch stereo WAVs to clicker_clips/ (40-clip ring)
+  - Evidence: Compiled Rev v3.4.9, OTA-flashed both .34 and .35, verified live 2s ch=2 capture on .35 (128044B, 16kHz, drop=0), unit tests passed, and ArmoryCamDVR restarted healthy (ffmpeg=2)
+  - Files: hardware/armory_strap_button/PlatformIO/include/pins_config.h, hardware/armory_strap_button/PlatformIO/include/mic_i2s.h, hardware/armory_strap_button/PlatformIO/src/main.cpp, server/armory_cam/room_voice.py, docs/context/clicker.md
 
 ## clips
 

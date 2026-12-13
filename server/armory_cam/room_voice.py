@@ -339,12 +339,18 @@ def wake_phrase_slug(phrase: str) -> str:
 
 
 def encode_pcm16_wav_bytes(pcm: np.ndarray, sr: int = SAMPLE_RATE_16K) -> bytes:
-    """Encode 1D float32 audio into 16 kHz mono 16-bit PCM WAV bytes."""
-    arr = np.asarray(pcm, dtype=np.float32).reshape(-1)
+    """Encode 1D mono or 2D `(N, 2)` stereo float32 audio into 16 kHz 16-bit PCM WAV bytes."""
+    raw = np.asarray(pcm, dtype=np.float32)
+    if raw.ndim == 2 and raw.shape[1] == 2:
+        n_ch = 2
+        arr = raw
+    else:
+        n_ch = 1
+        arr = raw.reshape(-1)
     pcm16 = np.clip(np.round(arr * 32767.0), -32768, 32767).astype("<i2")
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
-        wf.setnchannels(1)
+        wf.setnchannels(n_ch)
         wf.setsampwidth(2)
         wf.setframerate(int(sr))
         wf.writeframes(pcm16.tobytes())
@@ -3640,8 +3646,14 @@ class RoomVoiceService:
         )
         return {"ok": True, "armedUntilMs": armed_until, "ducked": bool(ducked), "source": source}
 
-    def _save_remote_mic_debug_clip(self, audio16: np.ndarray, meta: dict[str, Any]) -> None:
-        """Persist up to 20 recent raw ArmoryClicker WAV+JSON clips for offline quality inspection."""
+    def _save_remote_mic_debug_clip(
+        self,
+        audio16: np.ndarray,
+        meta: dict[str, Any],
+        *,
+        stereo_audio16: np.ndarray | None = None,
+    ) -> None:
+        """Persist up to 40 recent raw ArmoryClicker WAV+JSON clips (mono or shadow-stereo) for offline inspection."""
         if self._root_dir is None or audio16.size == 0:
             return
         try:
@@ -3652,10 +3664,22 @@ class RoomVoiceService:
             stem = f"{ts_ms}_{reason_slug}"
             wav_path = clip_dir / f"{stem}.wav"
             json_path = clip_dir / f"{stem}.json"
-            wav_path.write_bytes(encode_pcm16_wav_bytes(audio16, sr=SAMPLE_RATE_16K))
+            use_stereo = (
+                stereo_audio16 is not None
+                and isinstance(stereo_audio16, np.ndarray)
+                and stereo_audio16.ndim == 2
+                and stereo_audio16.shape[1] == 2
+                and stereo_audio16.shape[0] > 0
+            )
+            wav_bytes = encode_pcm16_wav_bytes(
+                stereo_audio16 if use_stereo else audio16,
+                sr=SAMPLE_RATE_16K,
+            )
+            wav_path.write_bytes(wav_bytes)
             payload = {
                 "tsMs": ts_ms,
                 "source": str(meta.get("source") or "armoryclicker"),
+                "channels": 2 if use_stereo else 1,
                 "duration_sec": meta.get("duration_sec"),
                 "speech_sec": meta.get("speech_sec"),
                 "floor_db": meta.get("floor_db"),
@@ -3667,7 +3691,7 @@ class RoomVoiceService:
             json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
             wavs = sorted(clip_dir.glob("*.wav"), key=lambda p: p.name)
-            while len(wavs) > 20:
+            while len(wavs) > 40:
                 old = wavs.pop(0)
                 old.unlink(missing_ok=True)
                 old.with_suffix(".json").unlink(missing_ok=True)
@@ -3772,6 +3796,8 @@ class RoomVoiceService:
                     return
 
             audio16 = np.zeros(0, dtype=np.float32)
+            shadow_right_chunks: list[np.ndarray] = []
+            n_ch_stream = 1
             stats: dict[str, Any] = {}
             http_ok = False
             last_exc: Exception | None = None
@@ -3779,6 +3805,8 @@ class RoomVoiceService:
                 with self.lock:
                     if self._remote_mic_gen != gen:
                         return
+                shadow_right_chunks.clear()
+                n_ch_stream = 1
                 resp = None
                 try:
                     resp = urllib.request.urlopen(mic_url, timeout=2.2)
@@ -3788,10 +3816,12 @@ class RoomVoiceService:
                         sock.settimeout(1.2)
                     hdr = resp.read(44)
                     if len(hdr) == 44 and hdr[:4] == b"RIFF" and hdr[8:12] == b"WAVE":
+                        n_ch_stream = int.from_bytes(hdr[22:24], "little") or 1
                         sr = int.from_bytes(hdr[24:28], "little") or SAMPLE_RATE_16K
 
                         def _iter_frames():
                             carry = b""
+                            frame_bytes = 4 if n_ch_stream == 2 else 2
                             while True:
                                 with self.lock:
                                     if self._remote_mic_gen != gen:
@@ -3800,10 +3830,15 @@ class RoomVoiceService:
                                 if not raw:
                                     return
                                 buf = carry + raw
-                                n_even = (len(buf) // 2) * 2
-                                carry = buf[n_even:]
-                                if n_even > 0:
-                                    yield np.frombuffer(buf[:n_even], dtype="<i2")
+                                n_aligned = (len(buf) // frame_bytes) * frame_bytes
+                                carry = buf[n_aligned:]
+                                if n_aligned > 0:
+                                    if n_ch_stream == 2:
+                                        pairs = np.frombuffer(buf[:n_aligned], dtype="<i2").reshape(-1, 2)
+                                        shadow_right_chunks.append(pairs[:, 1].copy())
+                                        yield pairs[:, 0].copy()
+                                    else:
+                                        yield np.frombuffer(buf[:n_aligned], dtype="<i2")
 
                         audio16, stats = _vad_cut_remote_pcm(
                             _iter_frames(),
@@ -3841,6 +3876,13 @@ class RoomVoiceService:
                 )
                 return
 
+            stereo_audio16: np.ndarray | None = None
+            if n_ch_stream == 2 and shadow_right_chunks and len(audio16) > 0:
+                r_all = (np.concatenate(shadow_right_chunks).astype(np.float32) / 32768.0).clip(-1.0, 1.0)
+                n_pair = min(len(audio16), len(r_all))
+                if n_pair > 0:
+                    stereo_audio16 = np.column_stack([audio16[:n_pair], r_all[:n_pair]])
+
             if not stats.get("speech_detected"):
                 with self.lock:
                     if self._remote_mic_gen == gen:
@@ -3851,6 +3893,7 @@ class RoomVoiceService:
                 self._save_remote_mic_debug_clip(
                     audio16,
                     {"tsMs": int(time.time() * 1000), "source": clean_src, **stats, "transcript": "", "latency_ms": 0},
+                    stereo_audio16=stereo_audio16,
                 )
                 self._log_voice_event("remote_mic_empty", {"source": clean_src, **stats})
                 self._release_wake_duck_async()
@@ -3874,6 +3917,7 @@ class RoomVoiceService:
                 self._save_remote_mic_debug_clip(
                     audio16,
                     {"tsMs": int(time.time() * 1000), "source": clean_src, **stats, "transcript": text, "latency_ms": dt_ms},
+                    stereo_audio16=stereo_audio16,
                 )
                 self._log_voice_event("remote_mic_no_text", {"source": clean_src, "text": text, "latencyMs": dt_ms, **stats})
                 self._release_wake_duck_async()
@@ -3885,6 +3929,7 @@ class RoomVoiceService:
             self._save_remote_mic_debug_clip(
                 audio16,
                 {"tsMs": int(time.time() * 1000), "source": clean_src, **stats, "transcript": full_text, "latency_ms": dt_ms},
+                stereo_audio16=stereo_audio16,
             )
             self.log.info(
                 "Remote mic (%s, %s, %.2fs, %dms) -> %r",
