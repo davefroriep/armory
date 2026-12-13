@@ -468,6 +468,170 @@
           ]
         }
       }
+    },
+    {
+      "id": "2026-12-12-disney-galloway-paces-v2",
+      "label": "Restored Disney 10K Galloway jog pace to 5.5 mph across 1:1–4:1 & Race Day (hotel-heat outlier)",
+      "programTargets": {
+        "tread-galloway-1-1-20": 5.5,
+        "tread-galloway-1-1-25": 5.5,
+        "tread-galloway-1-1-28": 5.5,
+        "tread-galloway-2-1-25": 5.5,
+        "tread-galloway-2-1-30": 5.5,
+        "tread-galloway-2-1-40": 5.5,
+        "tread-galloway-3-1-25": 5.5,
+        "tread-galloway-3-1-30": 5.5,
+        "tread-galloway-3-1-48": 5.5,
+        "tread-galloway-4-1-25": 5.5,
+        "tread-galloway-4-1-35": 5.5,
+        "tread-galloway-3-1-20": 5.5,
+        "tread-disney-10k": 5.5
+      },
+      "planStepOverrides": {
+        "24": {
+          "slots": [
+            {
+              "equipment": "strength",
+              "intervalsType": "WeightTraining",
+              "name": "Strength Train — Wk 5 · Day 1 Lower 1",
+              "description": "Low Bar Squat · Smith RDL · Calf Raise / Cable Crunch (crisp RPE 7-8).",
+              "seconds": 3300
+            },
+            {
+              "equipment": "treadmill",
+              "programId": "tread-galloway-2-1-25",
+              "intervalsType": "VirtualRun",
+              "name": "Galloway 2:1 (25m)",
+              "description": "2:1 intro · 7 × (2:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).",
+              "seconds": 1500
+            }
+          ]
+        },
+        "26": {
+          "slots": [
+            {
+              "equipment": "treadmill",
+              "programId": "tread-galloway-2-1-40",
+              "intervalsType": "VirtualRun",
+              "name": "Galloway 2:1 Long (40m)",
+              "description": "2:1 long run · 12 × (2:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).",
+              "seconds": 2400
+            }
+          ]
+        },
+        "28": {
+          "slots": [
+            {
+              "equipment": "strength",
+              "intervalsType": "WeightTraining",
+              "name": "Strength Train — Wk 5 · Day 5 Upper 2",
+              "description": "Triceps Iso Primer · Smith OHP / Lat Pulldown · Chest Fly / DB Row · Rear Delt / Curl.",
+              "seconds": 2700
+            },
+            {
+              "equipment": "treadmill",
+              "programId": "tread-galloway-2-1-30",
+              "intervalsType": "VirtualRun",
+              "name": "Galloway 2:1 (30m)",
+              "description": "2:1 consolidation · 9 × (2:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).",
+              "seconds": 1800
+            }
+          ]
+        },
+        "30": {
+          "slots": [
+            {
+              "equipment": "strength",
+              "intervalsType": "WeightTraining",
+              "name": "Strength Train — Wk 6 · Day 1 Lower 1",
+              "description": "Low Bar Squat · Smith RDL · Calf Raise / Cable Crunch (crisp RPE 7-8).",
+              "seconds": 3300
+            },
+            {
+              "equipment": "treadmill",
+              "programId": "tread-galloway-3-1-25",
+              "intervalsType": "VirtualRun",
+              "name": "Galloway 3:1 (25m)",
+              "description": "3:1 intro · 5 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).",
+              "seconds": 1500
+            }
+          ]
+        },
+        "32": {
+          "slots": [
+            {
+              "equipment": "treadmill",
+              "programId": "tread-galloway-3-1-48",
+              "intervalsType": "VirtualRun",
+              "name": "Galloway 3:1 Peak (48m)",
+              "description": "Peak long run · 11 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).",
+              "seconds": 2880
+            }
+          ]
+        },
+        "34": {
+          "slots": [
+            {
+              "equipment": "strength",
+              "intervalsType": "WeightTraining",
+              "name": "Strength Train — Wk 6 · Day 5 Upper 2",
+              "description": "Triceps Iso Primer · Smith OHP / Lat Pulldown · Chest Fly / DB Row · Rear Delt / Curl.",
+              "seconds": 2700
+            },
+            {
+              "equipment": "treadmill",
+              "programId": "tread-galloway-3-1-30",
+              "intervalsType": "VirtualRun",
+              "name": "Galloway 3:1 (30m)",
+              "description": "3:1 consolidation · 6 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).",
+              "seconds": 1800
+            }
+          ]
+        },
+        "36": {
+          "slots": [
+            {
+              "equipment": "strength",
+              "intervalsType": "WeightTraining",
+              "name": "Strength Train — Wk 7 · Day 1 Lower 1",
+              "description": "Taper · Low Bar Squat · Smith RDL · Calf Raise / Cable Crunch (2-3 crisp sets @ RPE 7).",
+              "seconds": 2700
+            },
+            {
+              "equipment": "treadmill",
+              "programId": "tread-galloway-4-1-25",
+              "intervalsType": "VirtualRun",
+              "name": "Galloway 4:1 Test (25m)",
+              "description": "4:1 test · 4 × (4:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).",
+              "seconds": 1500
+            }
+          ]
+        },
+        "38": {
+          "slots": [
+            {
+              "equipment": "treadmill",
+              "programId": "tread-galloway-4-1-35",
+              "intervalsType": "VirtualRun",
+              "name": "Galloway 4:1 Dress (35m)",
+              "description": "Dress rehearsal · 6 × (4:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).",
+              "seconds": 2100
+            }
+          ]
+        },
+        "41": {
+          "slots": [
+            {
+              "equipment": "treadmill",
+              "programId": "tread-galloway-3-1-20",
+              "intervalsType": "VirtualRun",
+              "name": "Galloway 3:1 Shakeout (20m)",
+              "description": "Race-week shakeout · 4 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph).",
+              "seconds": 1200
+            }
+          ]
+        }
+      }
     }
   ]
 }
