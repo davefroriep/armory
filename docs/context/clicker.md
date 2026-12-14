@@ -8,6 +8,7 @@
 - **Deep Refs:** `docs/ARMORY_CLICKER_MASTER_REFERENCE.md` and `hardware/armory_strap_button/armory_strap_button_spec.md`.
 
 ## Locked Preferences & Invariants
+- **Speech-recognition choices are SETTLED — search before proposing any swap:** `python scripts/catalog.py search whisper` (or `asr`, `dsp`, `kim`, `nlms`). Live first pass = Whisper `small.en` beam 1 (`D018`); `medium.en` tried & rejected live (2.4× slower, not better — `D019`); `distil-large-v3`, beam 2/3/5, other pre-ASR filters, clicker Line-In AEC, GTCRN/spectral denoisers all rejected (`D020`–`D025`). **Untested so far:** Moonshine, Parakeet, Vosk/sherpa command-grammar ASR.
 - Hold threshold is **`300 ms`** (`400–500 ms` feels sluggish).
 - Deep-sleep drain must be **`<0.3%/day`** (`~24 µA` via `D5/GPIO23` mic power gate; `0.80 mA` / `~7.9%/day` always-on mic leak is unacceptable).
 - Keep `ESP_PD_DOMAIN_VDDSDIO` on `AUTO` (`ON`) on ESP32-C6 to prevent deep-sleep `PANIC`.

@@ -28,6 +28,33 @@
 - ✅ **D017** (2026-12-13) **best-of-every-mic voice arbiter (MK1 -> NLMS+Kim -> PowerConf -> Kim both)** — Clicker PTT now runs a staged ladder: stage1 MK1 solo stops immediately if valid command AND Whisper avg_logprob >= -0.68 (zero extra hops, ~600 ms). Else stage2 NLMS(MK1,MK2)+Kim_Vocal_2(MK1), then PowerConf post-AEC slice as 3rd opinion, then stage3 Kim(MK1)+Kim(MK2)->NLMS. Independent agreement wins; NLMS alone is never trusted (wrong 3/5 loud clips); AI-cleaned sources get a reliability bonus. Bare/stuttered numbers ('320.', '320. 320.') and echo repetition ('Yeah. Yeah.') never count as commands. Hey Jarvis (S330): if Whisper empty/shaky(lp<-0.80)/bare number, Kim strips leftover music and re-decodes (adopt only if clearly better). Kim starts only when needed (speculative GPU prefetch cost +350 ms on every loud set - rejected); only cheap NLMS is prefetched.
   - Evidence: Real 25-clip gym replay through production _arbitrate_remote: 23/23 spoken clips correct, 0 wrong, 0 retry (MK1-only logic: 17/23). Stage stops 15/5/3 = 600/2160/3390 ms avg. S330 rescue on 5x '320.' clips: 4 adopted as '300 for 20.' in 1.7 s, clean clips untouched at 0.7 s. without_timestamps Whisper only -6% and changed 1 transcript (rejected).
   - Files: server/armory_cam/voice_arbiter.py, server/armory_cam/vocal_ai.py, server/armory_cam/room_voice.py, server/armory_cam/test_voice_arbiter.py
+- ✅ **D018** (2026-12-13) **ASR model for live clicker + Hey Jarvis: Whisper small.en, beam_size=1, cuda int8_float16** — LOCKED. Live first-pass ASR is faster-whisper small.en beam=1 (~600-640 ms/clip on GTX 1650). Do not swap without beating it on the 25 real clips + Hurricane set.
+  - Evidence: 2026-11-29/12-03 Hurricane lab + 36 clips: small.en beam1 = 22/24 real + 16/16 Hurricane. Source table: ARMORY_CLICKER_MASTER_REFERENCE.md section 6.
+  - Files: server/armory_cam/room_voice.py, docs/ARMORY_CLICKER_MASTER_REFERENCE.md
+- 🚫 **D019** (2026-12-13) **Whisper medium.en as live first-pass** — REJECTED for live use: slower, not better. medium.en kept ONLY for the offline nightly voice audit (nightly_voice_audit.py, beam 5) where latency does not matter.
+  - Evidence: Hurricane: medium.en 15/16 at 1565 ms (2.4x slower) vs small.en 16/16 at 640 ms.
+  - Files: server/armory_cam/nightly_voice_audit.py, docs/ARMORY_CLICKER_MASTER_REFERENCE.md
+- 🚫 **D020** (2026-12-13) **Whisper distil-large-v3 for live clicker** — REJECTED: worse command accuracy and heavy VRAM (weaker prompt adherence, 3.56 GB of the 4 GB GTX 1650).
+  - Evidence: Hurricane: distil-large-v3 5/16 vs small.en 16/16.
+  - Files: docs/ARMORY_CLICKER_MASTER_REFERENCE.md
+- 🚫 **D021** (2026-12-13) **Whisper beam sizes 2/3/5 on clicker** — REJECTED: beam 2/3 gave no accuracy gain and cost +45-60 ms; beam 5 caused prompt-loop hallucinations. Stay on beam=1.
+  - Evidence: beam2/3: same 33/36 at 683-701 ms; beam5: 9/16 Hurricane.
+  - Files: docs/ARMORY_CLICKER_MASTER_REFERENCE.md
+- ✅ **D022** (2026-12-13) **Pre-ASR conditioning for clicker audio: hpf130_rms** — LOCKED prepare_remote_mic_audio = 130 Hz 4th-order HPF + P85 RMS leveling + tanh. Rejected alternatives: 85 Hz + peak norm, 140-3800 bandpass, presence boost, hpf150, 2.6 kHz boost, soft-knee, noisereduce, RNNoise.
+  - Evidence: hpf130_rms 22/24 real, 16/16 Hurricane, 24/24 A2. prod_85hz_pk 9/16; bp140_3800 9/16 vs 13/16; presence boost 15/16; noisereduce 8/16; RNNoise 5/16 at 681 ms.
+  - Files: server/armory_cam/room_voice.py, docs/ARMORY_CLICKER_MASTER_REFERENCE.md
+- ✅ **D023** (2026-12-13) **Whisper prompt for clicker: build_remote_mic_prompt (no TV/guest names)** — LOCKED. Strip TV/guest/wallboard names (Matt, Ryder, Jared, Mark, SmartSpin) and seed lifting + set-correction grammar; leading with set numbers.
+  - Evidence: Hurricane 9/16 -> 16/16 from this change alone.
+  - Files: server/armory_cam/room_voice.py
+- 🚫 **D024** (2026-12-13) **Live Line-In AEC on the clicker mic itself** — LOCKED OFF for the clicker (chest proximity + clock drift = no usable correlation). Line-In AEC stays on PowerConf S330 only; MK2 NLMS + Kim do the clicker music removal.
+  - Evidence: GCC-PHAT subtraction over 16 music clips: 12/16 exact = same as hpf130_rms alone; mean abs corr 0.076.
+  - Files: docs/ARMORY_CLICKER_MASTER_REFERENCE.md
+- 🚫 **D025** (2026-12-13) **Audio lab 2026-12-13: heavy spectral / AI denoise on loud-music clicker clips** — REJECTED as first-line or sole cleaner: lr_ratio_spectral, noisereduce_mk1, atanh_batch_wiener, delay_cardioid (0-1/9 hard), GTCRN-simple (13/16 easy, 1/9 hard, voice -26 dB), Kim solo (11/16 easy - hurts clean sets), Kim both + NLMS (7/16 easy), blends (12/16 easy). Phase/consonant damage makes Whisper worse. Kim only as rescue; NLMS only as one vote.
+  - Evidence: 19 methods x 25 real gym clips (16 easy ducked, 9 hard un-ducked '300 for 20'). MK1 solo easy 16/16 hard 1/9; NLMS easy 13/16 hard 2/9; Kim(MK1) easy 11/16 hard 3/9; cascade MK1>NLMS>Kim hard 6/7 spoken. Scratch: brain/.../scratch/audio_lab (round1/2_3/4 results json).
+  - Files: server/armory_cam/voice_arbiter.py, server/armory_cam/vocal_ai.py
+- ✅ **D026** (2026-12-13) **Whisper avg_logprob as a trust signal** — Use as ONE vote, not a lie detector: threshold -0.68 for stopping at stage 1. Whisper is sometimes confidently wrong (MK1 '320.' lp -0.14; NLMS '300 for 12' lp -0.41) so wrong-but-valid answers need a second independent source.
+  - Evidence: Right answers lp -0.44 to -0.62; wrong NLMS answers -0.76/-0.78 on 2 of 3 but -0.41 on clip 25.
+  - Files: server/armory_cam/voice_arbiter.py
 
 ## clips
 
