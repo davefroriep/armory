@@ -2,14 +2,15 @@
 
 Pure logic (no audio / no models) so it can be unit-tested and replayed offline.
 
-Staged ladder (stop at the first stage that is *confident* -> zero extra delay on normal sets):
-  stage 1  MK1 solo (or PowerConf AEC text for Hey Jarvis)
-  stage 2  NLMS(MK1,MK2)  +  Kim vocal-stripper(MK1)  [+ PowerConf third opinion]
-  stage 3  Kim(MK1) & Kim(MK2) -> NLMS  (tie-breaker, loud music only)
+Staged Dual-Brain Ladder (stop at the first *confident* stage -> fast on normal sets):
+  Stage 1 (parallel): Whisper base.en (GPU ~216 ms) + NVIDIA Parakeet TDT v2 (CPU ~368 ms, 0 GPU RAM)
+  Stage 2 (only on miss/conflict): Whisper small.en (GPU) + NLMS(MK1,MK2) + Kim_Vocal_2(MK1) + PowerConf
+  Stage 3 (last resort loud conflict): Kim(MK1) + Kim(MK2) -> NLMS
 
-Every candidate carries Whisper's avg log-prob.  Candidates that "look like real commands" are grouped by
-their number sequence; independent agreement wins, otherwise trust is weighted by measured source reliability
-(real 25-clip gym test: NLMS alone was wrong on 3/5 loud-music clips, Kim-class sources 5/5).
+Every candidate carries Whisper's avg_logprob (or Parakeet's 0-hallucination reliability bonus). Candidates that
+"look like real commands" after spoken-number normalization are grouped by command signature (`nums` or `words`);
+independent cross-architecture agreement wins, silence hallucinations are gated out, and active-set weight
+breaks genuine conflicts.
 """
 
 from __future__ import annotations
@@ -18,44 +19,179 @@ import re
 from dataclasses import dataclass, field
 from typing import Iterable
 
-LP_OK = -0.68          # MK1/first-stage confidence needed to stop immediately
-LP_AI_SINGLE = -0.75   # a lone AI-cleaned candidate may stop the ladder at this confidence
-LP_REJECT = -1.00      # below this a lone candidate is not trusted at the final stage
-AGREE_BONUS = 0.15
+LP_OK = -0.68          # small/mk1/pc confidence threshold to stop without escalation
+LP_BASE_OK = -0.55     # base.en single-source threshold (stricter since smaller model)
+LP_SILENCE_GUARD = -0.50  # Whisper-only non-numeric single word when Parakeet heard nothing
+LP_AI_SINGLE = -0.75   # lone Kim-cleaned candidate threshold
+LP_REJECT = -0.85      # below this a lone uncertain candidate is not trusted at final stage
+AGREE_BONUS = 0.20
 MARGIN_CONFIDENT = 0.10
 
 # Reliability bonus added to avg_logprob when candidates disagree (higher = more trusted).
 SRC_BONUS = {
+    "base": -0.10,
+    "small": 0.05,
     "mk1": 0.0,
+    "parakeet": 0.12,
     "pc": -0.05,
     "nlms": 0.0,
     "kim": 0.15,
     "kimboth": 0.25,
 }
 AI_SOURCES = frozenset({"kim", "kimboth"})
+WHISPER_SOURCES = frozenset({"base", "small", "mk1", "pc", "nlms", "kim", "kimboth"})
 
 _CMD_WORDS = (
     "check", "recheck", "done", "next", "undo", "cancel", "skip",
     "record", "clip", "replay", "start", "stop", "pause", "resume",
     "sleep", "volume", "louder", "quieter", "mute", "unmute", "lights",
     "gym", "close", "open", "same", "repeat", "rest", "timer", "hype",
-    "ready", "finish", "log",
+    "finish", "log",
     # amend / set-edit vocabulary (voiceParser.ts accepts these with a bare number)
     "change", "make", "weight", "reps", "rep", "amend", "last", "bodyweight",
-    "hold", "seconds", "second", "exercise", "delete", "remove", "jump", "switch",
+    "hold", "seconds", "second", "delete", "remove", "jump", "switch",
 )
+
+_ONES = {
+    "zero": 0, "oh": 0, "o": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+    "thirteen": 13, "fourteen": 14, "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19,
+}
+_TENS = {
+    "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50,
+    "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90,
+}
+_PLURAL_TENS = {
+    "twenties": 20, "thirties": 30, "forties": 40, "fifties": 50,
+    "sixties": 60, "seventies": 70, "eighties": 80, "nineties": 90,
+}
+_CONNECTORS = {"for", "four", "by", "x", "times", "at", "to", "or", "lb", "lbs", "pound", "pounds", "kg", "kgs"}
+_PROTECTED_BEFORE_TO = {"go", "jump", "switch", "move", "set", "weight", "reps", "change", "modify", "adjust", "fix", "edit", "amend"}
+
+
+def normalize_spoken_numbers(text: str) -> str:
+    """Convert English number words ('three hundred for twenty', 'thirties') to digits like voiceParser.ts."""
+    s = re.sub(r"[—–\-/,?!:;]+", " ", str(text or "").lower())
+    s = re.sub(r"(?<!\d)\.|\.(?!\d)", " ", s)
+    s = re.sub(r"['’]", "", s).strip()
+    if not s:
+        return ""
+    toks = s.split()
+    out: list[str] = []
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        if re.fullmatch(r"\d+(?:\.\d+)?", t):
+            out.append(t)
+            i += 1
+            continue
+        m_s = re.fullmatch(r"(\d+(?:\.\d+)?)s", t)
+        if m_s and i + 1 < len(toks) and toks[i + 1] in _CONNECTORS:
+            out.append(m_s.group(1))
+            i += 1
+            continue
+        if t == "four" and out and re.fullmatch(r"\d+(?:\.\d+)?", out[-1]) and i + 1 < len(toks):
+            nxt = toks[i + 1]
+            if re.fullmatch(r"\d+", nxt) or nxt in _ONES or nxt in _TENS:
+                out.append("for")
+                i += 1
+                continue
+        if t in _ONES and 1 <= _ONES[t] <= 9 and i + 1 < len(toks):
+            t1 = toks[i + 1]
+            t2 = toks[i + 2] if i + 2 < len(toks) else ""
+            if t1 == "hundred":
+                val = _ONES[t] * 100
+                j = i + 2
+                if j < len(toks) and toks[j] == "and":
+                    j += 1
+                if j < len(toks) and toks[j] in _TENS:
+                    val += _TENS[toks[j]]
+                    j += 1
+                    if j < len(toks) and toks[j] in _ONES and _ONES[toks[j]] < 10:
+                        val += _ONES[toks[j]]
+                        j += 1
+                elif j < len(toks) and toks[j] in _ONES:
+                    val += _ONES[toks[j]]
+                    j += 1
+                out.append(str(val))
+                i = j
+                continue
+            if t1 in _TENS:
+                val = _ONES[t] * 100 + _TENS[t1]
+                j = i + 2
+                if t2 in _ONES and 1 <= _ONES[t2] <= 9:
+                    val += _ONES[t2]
+                    j = i + 3
+                out.append(str(val))
+                i = j
+                continue
+        if t in _TENS:
+            val = _TENS[t]
+            j = i + 1
+            if j < len(toks) and toks[j] in _ONES and 1 <= _ONES[toks[j]] <= 9:
+                val += _ONES[toks[j]]
+                j += 1
+            out.append(str(val))
+            i = j
+            continue
+        if t in _PLURAL_TENS:
+            out.append(str(_PLURAL_TENS[t]))
+            i += 1
+            continue
+        if t in _ONES and t not in ("oh", "o"):
+            out.append(str(_ONES[t]))
+            i += 1
+            continue
+        out.append(t)
+        i += 1
+    return " ".join(out)
+
+
+def normalize_for_app(text: str) -> str:
+    """Normalize ASR output cleanly for voiceParser.ts (e.g. Parakeet '300 to 20' / '225 or 12' -> 'for')."""
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    wake_m = re.match(r"^\s*(hey\s+(?:jarvis|armory|pixel)\s*[,:\-!\.]?\s*)(.*)$", raw, flags=re.I)
+    prefix = wake_m.group(1) if wake_m else ""
+    body = wake_m.group(2) if wake_m else raw
+    norm = normalize_spoken_numbers(body)
+    if not norm:
+        return raw
+    toks = norm.split()
+    changed = False
+    for idx in range(1, len(toks) - 1):
+        if toks[idx] in ("to", "or"):
+            prev_tok = toks[idx - 1]
+            next_tok = toks[idx + 1]
+            lead_tok = toks[idx - 2] if idx >= 2 else ""
+            if lead_tok in _PROTECTED_BEFORE_TO:
+                continue
+            try:
+                w = float(prev_tok)
+                r = float(next_tok)
+            except ValueError:
+                continue
+            if w >= 30.0 and r.is_integer() and 1.0 <= r <= 30.0:
+                toks[idx] = "for"
+                changed = True
+    if changed:
+        return f"{prefix}{' '.join(toks)}".strip()
+    return raw
 
 
 def looks_like_command(text: str) -> bool:
     """True when transcript looks like a real Armory command rather than a bare number / music fragment."""
     clean = re.sub(r"^\s*(?:hey\s+(?:jarvis|armory|pixel)\s*[,:\-!\.]?\s*)", "", str(text or ""), flags=re.I)
-    clean = re.sub(r"[^\w\s.]", " ", clean.lower()).strip().rstrip(".")
+    clean = normalize_spoken_numbers(clean)
     if not clean:
         return False
     nums = re.findall(r"\b\d+(?:\.\d+)?\b", clean)
     if len(set(nums)) >= 2:  # "320. 320." (stuttered music echo) is NOT two numbers
         return True
     if re.search(r"\b(?:for|rpe|set|add)\s+\d+(?:\.\d+)?", clean):
+        return True
+    if re.search(r"\b(?:next|previous|prev|go\s+to|jump\s+to|switch\s+to)\s+exercise\b", clean):
         return True
     tokens = {t.strip(".") for t in clean.split() if t.strip(".")}
     return any(w in tokens for w in _CMD_WORDS)
@@ -68,25 +204,37 @@ def is_repetition(text: str) -> bool:
 
 
 def number_key(text: str) -> tuple[str, ...]:
-    clean = re.sub(r"[^\w\s.]", " ", str(text or "").lower())
-    return tuple(re.findall(r"\d+(?:\.\d+)?", clean))
+    norm = normalize_spoken_numbers(text)
+    return tuple(re.findall(r"\b\d+(?:\.\d+)?\b", norm))
+
+
+def command_sig(text: str) -> tuple:
+    """Group key preventing empty () == () false-agreement across non-numeric commands."""
+    nums = number_key(text)
+    if nums:
+        return ("nums", nums)
+    clean = re.sub(r"^\s*(?:hey\s+(?:jarvis|armory|pixel)\s*[,:\-!\.]?\s*)", "", str(text or ""), flags=re.I)
+    norm = normalize_spoken_numbers(clean)
+    return ("words", tuple(norm.split()))
 
 
 @dataclass
 class Cand:
-    src: str                     # mk1 | pc | nlms | kim | kimboth
+    src: str                     # base | small | mk1 | parakeet | pc | nlms | kim | kimboth
     text: str
-    lp: float | None = None      # Whisper avg_logprob (closer to 0 = more confident)
+    lp: float | None = None      # Whisper avg_logprob (closer to 0 = more confident); None for Parakeet
     ms: int = 0
     valid: bool = field(default=False)
 
     def __post_init__(self) -> None:
         self.text = str(self.text or "").strip()
-        self.valid = bool(self.text) and looks_like_command(self.text)
+        self.valid = bool(self.text) and not is_repetition(self.text) and looks_like_command(self.text)
 
     @property
     def eff_lp(self) -> float:
-        return -0.60 if self.lp is None else float(self.lp)
+        if self.lp is not None:
+            return float(self.lp)
+        return -0.45 if self.src == "parakeet" else -0.60
 
     @property
     def score(self) -> float:
@@ -105,55 +253,124 @@ class Decision:
         return self.cand.text if self.cand else ""
 
 
+def _active_weight_bonus(
+    sig: tuple,
+    active_weight: float | None,
+    active_reps: int | None,
+) -> float:
+    """Gentle tie-breaker when >=2 valid candidates conflict on weight (never invents commands)."""
+    if active_weight is None or active_weight <= 0 or not sig or sig[0] != "nums":
+        return 0.0
+    nums = sig[1]
+    try:
+        w = float(nums[0])
+    except (IndexError, ValueError):
+        return 0.0
+    tol = max(15.0, 0.15 * float(active_weight))
+    bonus = 0.0
+    if abs(w - float(active_weight)) <= tol:
+        bonus += 0.12
+    if active_reps is not None and len(nums) >= 2:
+        try:
+            if abs(float(nums[1]) - float(active_reps)) <= 2:
+                bonus += 0.04
+        except ValueError:
+            pass
+    return bonus
+
+
+def _whisper_silence_guarded(
+    cand: Cand,
+    *,
+    parakeet_ran: bool,
+    parakeet_valid: bool,
+) -> bool:
+    """True when a Whisper output is near-certain garbage (lp < -1.05) or a lone silence hallucination."""
+    if cand.src in WHISPER_SOURCES and cand.lp is not None and float(cand.lp) < -1.05:
+        return True
+    if not parakeet_ran or parakeet_valid:
+        return False
+    if cand.src not in WHISPER_SOURCES:
+        return False
+    sig = command_sig(cand.text)
+    if sig[0] == "words" and len(sig[1]) <= 2 and cand.eff_lp < LP_SILENCE_GUARD:
+        return True
+    return False
+
+
 def decide(
     cands: Iterable[Cand],
     *,
     final: bool = False,
     is_halluc=None,
+    active_weight: float | None = None,
+    active_reps: int | None = None,
 ) -> Decision:
-    """Pick the best candidate so far.  ``confident=True`` means the caller may stop escalating."""
-    pool = [c for c in cands if c.text and not (is_halluc and is_halluc(c.text))]
+    """Pick the best candidate so far. ``confident=True`` means the caller may stop escalating."""
+    all_cands = list(cands)
+    parakeet_ran = any(c.src == "parakeet" for c in all_cands)
+    pool = [c for c in all_cands if c.text and not (is_halluc and is_halluc(c.text))]
     valid = [c for c in pool if c.valid]
     if not valid:
         return Decision(None, False, "no_valid_candidate")
 
-    groups: dict[tuple[str, ...], list[Cand]] = {}
-    for c in valid:
-        groups.setdefault(number_key(c.text), []).append(c)
+    parakeet_valid = any(c.src == "parakeet" for c in valid)
 
-    def gscore(members: list[Cand]) -> float:
+    filtered = [
+        c for c in valid
+        if not _whisper_silence_guarded(c, parakeet_ran=parakeet_ran, parakeet_valid=parakeet_valid)
+    ]
+    if not filtered:
+        return Decision(None, False, "silence_guarded")
+
+    groups: dict[tuple, list[Cand]] = {}
+    for c in filtered:
+        groups.setdefault(command_sig(c.text), []).append(c)
+
+    apply_ctx = len(groups) > 1
+
+    def gscore(sig: tuple, members: list[Cand]) -> float:
         srcs = {m.src for m in members}
-        return max(m.score for m in members) + AGREE_BONUS * (len(srcs) - 1)
+        base = max(m.score for m in members) + AGREE_BONUS * (len(srcs) - 1)
+        if apply_ctx:
+            base += _active_weight_bonus(sig, active_weight, active_reps)
+        return base
 
-    ranked = sorted(groups.values(), key=gscore, reverse=True)
-    top = ranked[0]
+    ranked_items = sorted(groups.items(), key=lambda kv: gscore(kv[0], kv[1]), reverse=True)
+    top_sig, top = ranked_items[0]
     top_srcs = {m.src for m in top}
     best = max(top, key=lambda m: m.score)
     n_agree = len(top_srcs)
 
-    if n_agree >= 2 and len(ranked) == 1:
+    if n_agree >= 2 and len(ranked_items) == 1:
         return Decision(best, True, "independent_agree", n_agree)
 
-    margin = gscore(top) - (gscore(ranked[1]) if len(ranked) > 1 else -9.0)
+    top_sc = gscore(top_sig, top)
+    second_sc = gscore(ranked_items[1][0], ranked_items[1][1]) if len(ranked_items) > 1 else -9.0
+    margin = top_sc - second_sc
 
-    if len(ranked) == 1:
-        # single opinion
-        if best.src == "mk1" or best.src == "pc":
+    if len(ranked_items) == 1:
+        if "parakeet" in top_srcs:
+            return Decision(best, True, "parakeet_single", n_agree)
+        if best.src == "base":
+            if best.eff_lp >= LP_BASE_OK:
+                return Decision(best, True, "base_confident", n_agree)
+        elif best.src in ("small", "mk1", "pc"):
             if best.eff_lp >= LP_OK:
-                return Decision(best, True, f"{best.src}_confident", 1)
+                return Decision(best, True, f"{best.src}_confident", n_agree)
         elif best.src in AI_SOURCES:
             if best.eff_lp >= LP_AI_SINGLE:
-                return Decision(best, True, f"{best.src}_single", 1)
-        # NLMS alone is never enough (3/5 wrong on loud-music clips); needs Kim corroboration
+                return Decision(best, True, f"{best.src}_single", n_agree)
         if final and best.eff_lp >= LP_REJECT:
-            return Decision(best, True, f"final_best_effort_{best.src}", 1)
-        return Decision(best, False, f"uncertain_{best.src}", 1)
+            return Decision(best, True, f"final_best_effort_{best.src}", n_agree)
+        return Decision(best, False, f"uncertain_{best.src}", n_agree)
 
-    # conflicting valid candidates
+    # Conflicting valid candidates
     if n_agree >= 2 and margin >= MARGIN_CONFIDENT:
         return Decision(best, True, "majority", n_agree)
-    if margin >= MARGIN_CONFIDENT and best.src in AI_SOURCES and best.eff_lp >= LP_AI_SINGLE:
-        return Decision(best, True, "ai_wins_conflict", 1)
+    if margin >= MARGIN_CONFIDENT and (best.src in AI_SOURCES or best.src == "parakeet"):
+        if best.src == "parakeet" or best.eff_lp >= LP_AI_SINGLE:
+            return Decision(best, True, f"{best.src}_wins_conflict", n_agree)
     if final and best.eff_lp >= LP_REJECT:
         return Decision(best, True, "final_conflict_best", n_agree)
     return Decision(best, False, "conflict", n_agree)

@@ -17188,7 +17188,7 @@ class ArmoryCamService:
                     mic_url=mic_url,
                     source=src,
                     max_sec=4.5,
-                    silence_stop_sec=0.80,
+                    silence_stop_sec=0.50,
                     lead_delay_ms=0,
                 )
             return self.voice.trigger_manual_wake(source=src, arm_window_ms=4_500)
@@ -32169,11 +32169,13 @@ def create_app(service: ArmoryCamService) -> Flask:
         wake_arg = str(body["wakeWord"]) if "wakeWord" in body else None
         bias_arg = body.get("biasPhrases") if isinstance(body.get("biasPhrases"), list) else None
         rb_arg = bool(body["readback"]) if "readback" in body else None
+        active_set_arg = body.get("activeSet") if isinstance(body.get("activeSet"), dict) else None
         st = service.voice.set_context(
             active=active_arg,
             wake_word=wake_arg,
             bias_phrases=bias_arg,
             readback=rb_arg,
+            active_set=active_set_arg,
         )
         return jsonify({"ok": True, "status": st})
 

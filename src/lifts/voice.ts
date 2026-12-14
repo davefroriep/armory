@@ -12,7 +12,7 @@ import {
 } from './cursor';
 import { gymCam } from './gymCam';
 import { camsForExercise, canLog, editReps, editWeight, forward, labels, toggleDone } from './logic';
-import { fmtKg, fromDisplay, liftSettings } from './settings';
+import { fmtKg, fromDisplay, liftSettings, toDisplay } from './settings';
 import { lifts } from './store';
 import type { LiftSet } from './types';
 import {
@@ -380,9 +380,15 @@ class VoiceController {
     this.changed.emit();
   }
 
-  /** Computes speech biasing phrases (wake word + active workout exercises + user custom aliases). */
+  /** Computes speech biasing phrases (active workout exercises + user custom aliases FIRST, then static commands). */
   biasPhrases(): string[] {
-    const out = new Set<string>(BASE_BIAS);
+    const out = new Set<string>();
+    const s = lifts.active;
+    if (s) {
+      for (const se of s.exs) {
+        out.add(lifts.exOrStub(se.exId).name);
+      }
+    }
     const st = getSettings();
     const wake = st.voiceWakeWord.trim().toLowerCase();
     if (wake) out.add(wake);
@@ -392,13 +398,8 @@ class VoiceController {
         if (clean) out.add(clean);
       }
     }
-    const s = lifts.active;
-    if (s) {
-      for (const se of s.exs) {
-        out.add(lifts.exOrStub(se.exId).name);
-      }
-    }
-    return [...out].slice(0, 60);
+    for (const b of BASE_BIAS) out.add(b);
+    return [...out].slice(0, 80);
   }
 
   refreshBiasPhrases(): void {
@@ -1048,13 +1049,29 @@ class VoiceController {
     }
   }
 
+  private activeSetContext(): { exercise: string; weight?: number; reps?: number } | null {
+    const sess = lifts.active;
+    if (!sess) return null;
+    const ptr = resolveTargetSet(sess.exs, this.cursor);
+    if (!ptr) return null;
+    const se = sess.exs[ptr.exIdx];
+    const target = se.sets[ptr.setIdx];
+    const exName = lifts.exOrStub(se.exId).name;
+    const u = liftSettings().unit;
+    const w = target?.w != null && target.w > 0 ? toDisplay(target.w, u) : undefined;
+    const r = target?.r != null && target.r > 0 ? target.r : undefined;
+    return { exercise: exName, ...(w != null ? { weight: w } : {}), ...(r != null ? { reps: r } : {}) };
+  }
+
   private async pushRoomContext(activeNow: boolean): Promise<void> {
     const s = getSettings();
+    const activeSet = activeNow ? this.activeSetContext() : null;
     await this.postRoomJson('/api/voice/context', {
       active: activeNow,
       wakeWord: (s.voiceWakeWord || 'armory').trim() || 'armory',
       biasPhrases: activeNow ? this.biasPhrases() : [],
       readback: s.voiceReadback,
+      ...(activeSet ? { activeSet } : {}),
     });
   }
 

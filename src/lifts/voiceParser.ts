@@ -746,6 +746,10 @@ function parseBodytail(tailRaw: string, customAliases?: CustomVoiceAliases, allo
   if (wrM) {
     return { kind: 'log_current', weight: Number(wrM[1]), reps: Number(wrM[2]), ...(rpe != null ? { rpe } : {}) };
   }
+  const wrFuzzyM = logTail.match(/^(\d+(?:\.\d+)?)\s+(?:to|or)\s+(\d+)(?:\s*reps?)?$/);
+  if (wrFuzzyM && Number(wrFuzzyM[1]) >= 30 && Number(wrFuzzyM[2]) >= 1 && Number(wrFuzzyM[2]) <= 30) {
+    return { kind: 'log_current', weight: Number(wrFuzzyM[1]), reps: Number(wrFuzzyM[2]), ...(rpe != null ? { rpe } : {}) };
+  }
 
   // Reps at weight ("8 reps at 225", "10 at 185 lbs")
   const rwM = logTail.match(/^(\d+)\s*(?:reps?)?\s*(?:at|with|@|of)\s*(\d+(?:\.\d+)?)(?:\s*(?:lb|lbs|pound|pounds|kg|kgs|kilo|kilos))?$/);

@@ -204,6 +204,9 @@ describe('voice transcript parser', () => {
     expect(parseVoiceTranscript('armory - two twenty five by eight')).toEqual({ kind: 'log_current', weight: 225, reps: 8 });
     expect(parseVoiceTranscript('Hey Armory, check')).toEqual({ kind: 'log_current' });
     expect(parseVoiceTranscript('armory 185 four 10 rpe 8.5')).toEqual({ kind: 'log_current', weight: 185, reps: 10, rpe: 8.5 });
+    expect(parseVoiceTranscript('armory 300 to 20')).toEqual({ kind: 'log_current', weight: 300, reps: 20 });
+    expect(parseVoiceTranscript('armory 225 or 12')).toEqual({ kind: 'log_current', weight: 225, reps: 12 });
+    expect(parseVoiceTranscript('armory go to 12')).toEqual({ kind: 'jump_ex', target: '12' });
     expect(parseVoiceTranscript('armory bodyweight for 12')).toEqual({ kind: 'log_current', bodyweight: true, weight: 0, reps: 12 });
     expect(parseVoiceTranscript('armory 45 seconds')).toEqual({ kind: 'log_current', seconds: 45 });
     expect(parseVoiceTranscript('armory next exercise')).toEqual({ kind: 'next_ex' });

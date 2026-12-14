@@ -49,11 +49,27 @@ except ImportError:
     from dual_mic_dsp import nlms_cancel  # type: ignore[no-redef]
 
 try:
-    from .voice_arbiter import Cand as _ArbCand, decide as _arb_decide, is_repetition as _arb_is_repetition, looks_like_command as _arb_looks_like_command, number_key as _arb_number_key
+    from .voice_arbiter import (
+        Cand as _ArbCand,
+        decide as _arb_decide,
+        is_repetition as _arb_is_repetition,
+        looks_like_command as _arb_looks_like_command,
+        normalize_for_app as _arb_normalize_for_app,
+        number_key as _arb_number_key,
+    )
     from .vocal_ai import get_stripper as _get_vocal_stripper
+    from .parakeet_asr import get_parakeet as _get_parakeet
 except ImportError:
-    from voice_arbiter import Cand as _ArbCand, decide as _arb_decide, is_repetition as _arb_is_repetition, looks_like_command as _arb_looks_like_command, number_key as _arb_number_key  # type: ignore[no-redef]
+    from voice_arbiter import (  # type: ignore[no-redef]
+        Cand as _ArbCand,
+        decide as _arb_decide,
+        is_repetition as _arb_is_repetition,
+        looks_like_command as _arb_looks_like_command,
+        normalize_for_app as _arb_normalize_for_app,
+        number_key as _arb_number_key,
+    )
     from vocal_ai import get_stripper as _get_vocal_stripper  # type: ignore[no-redef]
+    from parakeet_asr import get_parakeet as _get_parakeet  # type: ignore[no-redef]
 
 SAMPLE_RATE_16K = 16_000
 VAD_FRAME_SAMPLES = 512  # 32 ms @ 16 kHz (native Silero VAD window)
@@ -517,6 +533,45 @@ def is_bare_cancel_action(text: str, wake_word: str = "armory") -> bool:
     return bool(norm and _BARE_CANCEL_ACTION_RE.match(norm))
 
 
+_GENERIC_APP_BIAS = frozenset({
+    "armory", "check", "done", "log", "undo", "uncheck", "clear", "cancel", "nevermind",
+    "back", "go back", "next exercise", "previous exercise", "go to exercise",
+    "add set", "add set to last exercise", "delete empty sets",
+    "skip rest", "add 30 seconds", "start hold", "bodyweight", "reps",
+    "pause workout", "resume workout", "finish workout", "rpe",
+    "camera", "record set", "record rack", "record smith", "rack camera", "smith camera",
+    "clip that", "save clip", "clip rack", "clip smith",
+    "replay", "replay slow", "play set", "switch views", "close video",
+    "guest record", "guest rack", "guest smith",
+    "buddy mode", "buddy mode on", "buddy mode off", "solo mode",
+})
+
+
+def _prioritize_bias_phrases(
+    phrases: Sequence[str],
+    seen_lower: set[str],
+    limit: int,
+    *,
+    include_generic: bool = True,
+) -> list[str]:
+    """Place active workout exercises & custom terms BEFORE generic static commands so they are never truncated."""
+    specific: list[str] = []
+    generic: list[str] = []
+    seen = set(seen_lower)
+    for raw in phrases:
+        clean = re.sub(r"\s+", " ", str(raw or "")).strip()
+        low = clean.lower()
+        if not clean or low in seen:
+            continue
+        seen.add(low)
+        if low in _GENERIC_APP_BIAS:
+            if include_generic:
+                generic.append(clean)
+        else:
+            specific.append(clean)
+    return (specific + generic)[:limit]
+
+
 def build_whisper_prompt(wake_word: str, bias_phrases: Sequence[str] = ()) -> tuple[str, str]:
     """Build concise Whisper `initial_prompt` + `hotwords` led by wake-word gym commands and current exercises."""
     wake = (wake_word or "armory").strip() or "armory"
@@ -591,15 +646,7 @@ def build_whisper_prompt(wake_word: str, bias_phrases: Sequence[str] = ()) -> tu
     ]
     seen = {x.lower() for x in core}
     seen.add(wake.lower())
-    extras: list[str] = []
-    for raw in bias_phrases:
-        clean = re.sub(r"\s+", " ", str(raw or "")).strip()
-        if not clean or clean.lower() in seen:
-            continue
-        seen.add(clean.lower())
-        extras.append(clean)
-        if len(extras) >= 12:
-            break
+    extras = _prioritize_bias_phrases(bias_phrases, seen, 16)
     all_terms = core + extras
     prompt = lead_sentences + ", ".join(all_terms) + "."
     hotwords = ", ".join([
@@ -615,26 +662,17 @@ def build_whisper_prompt(wake_word: str, bias_phrases: Sequence[str] = ()) -> tu
 
 def build_remote_mic_prompt(wake_word: str, bias_phrases: Sequence[str] = ()) -> tuple[str, str]:
     """Focused lifting-command prompt for chest-strap Clicker triggers (zero TV/guest clutter)."""
-    clean_extras: list[str] = []
     seen = {
         "225 for 10", "185 for 8", "135 for 12", "35s for 12", "for 10",
         "last set was 160 for 10", "2b set 1 12 reps",
         "rpe 8.5", "add 30 seconds", "skip rest", "check", "done", "next exercise",
         "add set", "undo", "record this", "clip that", "replay slow",
     }
-    for raw in bias_phrases:
-        clean = re.sub(r"\s+", " ", str(raw or "")).strip()
-        if not clean:
-            continue
-        low = clean.lower()
-        if any(bad in low for bad in ("smartspin", "fire tv", "matt", "ryder", "jenna", "avenleigh", "jared", "mark", "welcome to")):
-            continue
-        if low in seen:
-            continue
-        seen.add(low)
-        clean_extras.append(clean)
-        if len(clean_extras) >= 16:
-            break
+    filtered_bias = [
+        p for p in bias_phrases
+        if not any(bad in str(p or "").lower() for bad in ("smartspin", "fire tv", "matt", "ryder", "jenna", "avenleigh", "jared", "mark", "welcome to"))
+    ]
+    clean_extras = _prioritize_bias_phrases(filtered_bias, seen, 20, include_generic=False)
 
     base_sentences = (
         "225 for 10. 185 for 8. 135 for 12. 35s for 12. For 10. "
@@ -1334,13 +1372,14 @@ def resample_from_to(pcm: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
 
 
 def prepare_asr_audio(audio16: np.ndarray) -> np.ndarray:
-    """High-pass (~85 Hz) and normalize quiet far-field speech before Whisper decoding."""
+    """Zero-phase 130 Hz 4th-order HPF + quiet far-field peak leveling for PowerConf S330."""
     arr = np.asarray(audio16, dtype=np.float32).reshape(-1)
     if arr.size == 0:
         return arr
-    b = np.array([1.0, -1.0], dtype=np.float32)
-    a = np.array([1.0, -0.967], dtype=np.float32)
-    hp = lfilter(b, a, arr).astype(np.float32)
+    if arr.size >= 32:
+        hp = sosfiltfilt(_REMOTE_HPF130_SOS, arr).astype(np.float32)
+    else:
+        hp = sosfilt(_REMOTE_HPF130_SOS, arr).astype(np.float32)
     peak = float(np.max(np.abs(hp)))
     if peak >= 0.008:
         gain = min(10.0, 0.75 / peak)
@@ -2671,7 +2710,7 @@ def _vad_cut_remote_pcm(
     *,
     sr: int = SAMPLE_RATE_16K,
     max_sec: float = 4.5,
-    silence_stop_sec: float = 0.80,
+    silence_stop_sec: float = 0.50,
     min_speech_sec: float = 0.32,
     no_speech_timeout_sec: float = 2.8,
     ignore_initial_sec: float = 0.25,
@@ -2946,6 +2985,8 @@ class RoomVoiceService:
         self._model_device: str = ""
         self._model_loading = False
         self._model_error: str | None = None
+        self._fast_model: Any = None
+        self._fast_model_loading = False
 
         models_dir = (root_dir / "models") if root_dir is not None else None
         self._models_dir = models_dir
@@ -2985,7 +3026,8 @@ class RoomVoiceService:
         self._pc_ring_samples = 0
         self._pc_ring_lock = threading.Lock()
         self._vocal = _get_vocal_stripper()
-        self._arb_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="armory-arb")
+        self._parakeet = _get_parakeet()
+        self._arb_pool = concurrent.futures.ThreadPoolExecutor(max_workers=3, thread_name_prefix="armory-arb")
         self._ingest_lock = threading.Lock()
         self._hot_mic_last_mono: float = 0.0
         self._hot_mic_prev_active: bool = False
@@ -3047,6 +3089,9 @@ class RoomVoiceService:
         self.context_wake_word = self.cfg.wake_word
         self._client_wake_word = "armory"
         self.bias_phrases: list[str] = []
+        self._active_set_weight: float | None = None
+        self._active_set_reps: int | None = None
+        self._active_set_exercise: str = ""
         self.test_listen_until_mono = 0.0
         self.last_client_seen_mono = 0.0
         self.armed_until_ms = 0
@@ -3123,7 +3168,11 @@ class RoomVoiceService:
             if self.cfg.enabled:
                 self._ensure_model_loading_locked()
             if self._allow_hardware_audio and self.cfg.enabled:
-                self._vocal.load_async()  # Kim_Vocal_2 loud-music rescue (background, ~3 s)
+                self._vocal.load_async()     # Kim_Vocal_2 loud-music rescue (background, ~3 s)
+                self._parakeet.load_async()  # NVIDIA Parakeet TDT v2 (CPU, +8 MiB VRAM)
+                if self._asr_transcribe_fn is None and self.cfg.model_size != "base.en" and not self._fast_model_loading and self._fast_model is None:
+                    self._fast_model_loading = True
+                    threading.Thread(target=self._load_fast_model_worker, name="armory-voice-load-fast", daemon=True).start()
             t_cap = threading.Thread(target=self._capture_supervisor_loop, name="armory-voice-cap", daemon=True)
             t_asr = threading.Thread(target=self._asr_worker_loop, name="armory-voice-asr", daemon=True)
             t_spk = threading.Thread(target=self._speaker_worker_loop, name="armory-voice-spk", daemon=True)
@@ -3506,6 +3555,19 @@ class RoomVoiceService:
                 self._bump_status_locked()
             self.log.warning("Failed loading faster-whisper %s: %s", model_size, exc)
 
+    def _load_fast_model_worker(self) -> None:
+        try:
+            t0 = time.perf_counter()
+            mdl, dev = _load_whisper_model("base.en")
+            with self.lock:
+                self._fast_model = mdl
+                self._fast_model_loading = False
+            self.log.info("Loaded fast Dual-Brain companion base.en (%s) in %.2fs", dev, time.perf_counter() - t0)
+        except Exception as exc:  # noqa: BLE001
+            with self.lock:
+                self._fast_model_loading = False
+            self.log.debug("Fast base.en unavailable (using %s solo): %s", self.cfg.model_size, exc)
+
     # ---------- context & control ----------
 
     def should_capture_now(self, now_mono: float | None = None) -> bool:
@@ -3532,6 +3594,7 @@ class RoomVoiceService:
         wake_word: str | None = None,
         bias_phrases: Sequence[str] | None = None,
         readback: bool | None = None,
+        active_set: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         with self.lock:
             if active is not None:
@@ -3544,7 +3607,26 @@ class RoomVoiceService:
                 if self.cfg.wake_engine != "openwakeword":
                     self.context_wake_word = clean_client_wake
             if bias_phrases is not None:
-                self.bias_phrases = [str(x).strip() for x in bias_phrases if str(x).strip()][:36]
+                self.bias_phrases = [str(x).strip() for x in bias_phrases if str(x).strip()][:80]
+            if isinstance(active_set, dict):
+                raw_w = active_set.get("weight")
+                raw_r = active_set.get("reps")
+                raw_ex = str(active_set.get("exercise") or "").strip()
+                try:
+                    self._active_set_weight = float(raw_w) if raw_w is not None and float(raw_w) > 0 else None
+                except (TypeError, ValueError):
+                    self._active_set_weight = None
+                try:
+                    self._active_set_reps = int(raw_r) if raw_r is not None and int(raw_r) > 0 else None
+                except (TypeError, ValueError):
+                    self._active_set_reps = None
+                self._active_set_exercise = raw_ex
+                if raw_ex and raw_ex.lower() not in {x.lower() for x in self.bias_phrases}:
+                    self.bias_phrases = [raw_ex, *self.bias_phrases][:80]
+            elif active is False:
+                self._active_set_weight = None
+                self._active_set_reps = None
+                self._active_set_exercise = ""
             if readback is not None:
                 self.context_readback = bool(readback)
             self._bump_status_locked()
@@ -3771,11 +3853,16 @@ class RoomVoiceService:
         *,
         pc_audio: np.ndarray | None = None,
     ) -> dict[str, Any]:
-        """Staged best-of-mics ladder.  Stage 1 (MK1 solo) stops immediately when confident -> no extra delay."""
+        """Dual-Brain staged ladder: Stage 1 runs base.en(GPU) + Parakeet(CPU) in parallel (~368 ms)."""
         t_all = time.perf_counter()
         floor_db = float(stats.get("floor_db") or -90.0)
         loud = floor_db >= -34.0
         vocal = self._vocal
+        parakeet = self._parakeet
+        with self.lock:
+            fast_mdl = self._fast_model if self._asr_transcribe_fn is None else None
+            active_w = self._active_set_weight
+            active_r = self._active_set_reps
         mk2 = stereo[:, 1].copy() if stereo is not None and stereo.ndim == 2 and stereo.shape[1] == 2 else None
         pool = self._arb_pool
         trace: list[dict[str, Any]] = []
@@ -3784,15 +3871,10 @@ class RoomVoiceService:
         def _nlms() -> np.ndarray:
             return nlms_cancel(mk1, mk2, sr=SAMPLE_RATE_16K)[0]
 
-        # Prefetch only the cheap CPU step (NLMS ~120 ms) while MK1 decodes.  Kim runs on the same GPU as Whisper,
-        # so starting it speculatively slowed every loud-room set by ~350 ms -- it only starts when truly needed.
-        f_nlms = pool.submit(_nlms) if (loud and mk2 is not None) else None
-        f_kim1 = None
-
-        def dec(src: str, audio: np.ndarray) -> Any:
+        def dec_whisper(src: str, audio: np.ndarray, *, model_override: Any | None = None) -> Any:
             t0 = time.perf_counter()
             try:
-                txt, lp = self._transcribe_conf(audio, from_rescue=False, remote_mic=True)
+                txt, lp = self._transcribe_conf(audio, from_rescue=False, remote_mic=True, model_override=model_override)
             except Exception as exc:  # noqa: BLE001
                 self.log.debug("arbiter decode %s failed: %s", src, exc)
                 txt, lp = "", None
@@ -3801,32 +3883,70 @@ class RoomVoiceService:
             trace.append({"src": src, "text": txt, "lp": None if lp is None else round(lp, 2), "ms": ms, "valid": c.valid})
             return c
 
-        cands = [dec("mk1", mk1)]
-        d = _arb_decide(cands, is_halluc=halluc)
+        def dec_parakeet(audio: np.ndarray, src: str = "parakeet") -> Any:
+            t0 = time.perf_counter()
+            try:
+                txt = parakeet.recognize(audio)
+            except Exception as exc:  # noqa: BLE001
+                self.log.debug("arbiter Parakeet failed: %s", exc)
+                txt = ""
+            ms = int(round((time.perf_counter() - t0) * 1000.0))
+            c = _ArbCand(src, txt, None, ms)
+            trace.append({"src": src, "text": txt, "lp": None, "ms": ms, "valid": c.valid})
+            return c
+
+        # Stage 1: run Parakeet (CPU) + Whisper (base.en GPU if loaded, else small.en GPU) IN PARALLEL!
+        f_nlms = pool.submit(_nlms) if (loud and mk2 is not None) else None
+        f_para = pool.submit(dec_parakeet, mk1) if parakeet.ready else None
+
+        use_fast = fast_mdl is not None
+        first_src = "base" if use_fast else "mk1"
+        c_first = dec_whisper(first_src, mk1, model_override=(fast_mdl if use_fast else None))
+        cands = [c_first]
+        small_ran = not use_fast
+
+        if f_para is not None:
+            try:
+                cands.append(f_para.result(timeout=3.5))
+            except Exception as exc:  # noqa: BLE001
+                self.log.debug("arbiter Stage-1 Parakeet wait failed: %s", exc)
+
+        d = _arb_decide(cands, is_halluc=halluc, active_weight=active_w, active_reps=active_r)
         stage = 1
         kim1_audio: np.ndarray | None = None
 
         if not d.confident:
             stage = 2
-            if vocal.ready:  # start Kim now so it overlaps with the NLMS decode below
-                f_kim1 = pool.submit(vocal.strip, mk1)
-            if mk2 is not None:
+            # If loud & Kim ready, start Kim(MK1) on GPU only if Stage-2 small.en still needs it or in parallel after small
+            if not small_ran and not loud:
+                cands.append(dec_whisper("small", mk1))
+                small_ran = True
+                d = _arb_decide(cands, is_halluc=halluc, active_weight=active_w, active_reps=active_r)
+
+        if not d.confident:
+            stage = 2
+            f_kim1 = pool.submit(vocal.strip, mk1) if vocal.ready else None
+            if not small_ran:
+                cands.append(dec_whisper("small", mk1))
+                small_ran = True
+                d = _arb_decide(cands, is_halluc=halluc, active_weight=active_w, active_reps=active_r)
+            if not d.confident and mk2 is not None:
                 try:
-                    cands.append(dec("nlms", f_nlms.result(timeout=3.0) if f_nlms is not None else _nlms()))
+                    cands.append(dec_whisper("nlms", f_nlms.result(timeout=3.0) if f_nlms is not None else _nlms()))
                 except Exception as exc:  # noqa: BLE001
                     self.log.debug("arbiter NLMS error: %s", exc)
-            if f_kim1 is not None:
+            if not d.confident and f_kim1 is not None:
                 try:
                     kim1_audio = f_kim1.result(timeout=5.0)
-                    cands.append(dec("kim", kim1_audio))
+                    cands.append(dec_whisper("kim", kim1_audio))
                 except Exception as exc:  # noqa: BLE001
                     self.log.debug("arbiter Kim(MK1) error: %s", exc)
-            d = _arb_decide(cands, is_halluc=halluc)
+            d = _arb_decide(cands, is_halluc=halluc, active_weight=active_w, active_reps=active_r)
 
         if not d.confident and pc_audio is not None and pc_audio.size >= int(0.5 * SAMPLE_RATE_16K):
             if float(np.sqrt(np.mean(pc_audio.astype(np.float64) ** 2) + 1e-12)) > 1e-3:
-                cands.append(dec("pc", pc_audio))
-                d = _arb_decide(cands, is_halluc=halluc)
+                cands.append(dec_whisper("pc", pc_audio))
+                d = _arb_decide(cands, is_halluc=halluc, active_weight=active_w, active_reps=active_r)
 
         if not d.confident:
             stage = 3
@@ -3836,13 +3956,14 @@ class RoomVoiceService:
                         kim1_audio = vocal.strip(mk1)
                     kim2_audio = vocal.strip(mk2)
                     both = nlms_cancel(kim1_audio, kim2_audio, sr=SAMPLE_RATE_16K)[0]
-                    cands.append(dec("kimboth", both))
+                    cands.append(dec_whisper("kimboth", both))
                 except Exception as exc:  # noqa: BLE001
                     self.log.debug("arbiter Kim both error: %s", exc)
-            d = _arb_decide(cands, final=True, is_halluc=halluc)
+            d = _arb_decide(cands, final=True, is_halluc=halluc, active_weight=active_w, active_reps=active_r)
 
+        final_text = _arb_normalize_for_app(d.text) if (d.confident and d.text) else ""
         return {
-            "text": d.text if d.confident else "",
+            "text": final_text,
             "src": d.cand.src if (d.cand and d.confident) else None,
             "confident": bool(d.confident),
             "reason": d.reason,
@@ -3858,7 +3979,7 @@ class RoomVoiceService:
         mic_url: str,
         source: str = "armoryclicker",
         max_sec: float = 4.5,
-        silence_stop_sec: float = 0.80,
+        silence_stop_sec: float = 0.50,
         lead_delay_ms: int = 0,
     ) -> dict[str, Any]:
         """Duck audio, wait briefly for hand clear, pull INMP441 WAV stream w/ VAD early-stop & transcribe."""
@@ -4145,7 +4266,7 @@ class RoomVoiceService:
         frame_iter: Any,
         source: str = "armoryclicker_espnow",
         max_sec: float = 4.5,
-        silence_stop_sec: float = 0.65,
+        silence_stop_sec: float = 0.50,
         sr: int = SAMPLE_RATE_16K,
         on_stop: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
@@ -6677,23 +6798,30 @@ class RoomVoiceService:
         return self._transcribe_conf(audio16, from_rescue=from_rescue, remote_mic=remote_mic)[0]
 
     def _transcribe_conf(
-        self, audio16: np.ndarray, *, from_rescue: bool = False, remote_mic: bool = False
+        self,
+        audio16: np.ndarray,
+        *,
+        from_rescue: bool = False,
+        remote_mic: bool = False,
+        model_override: Any | None = None,
+        as_remote_audio: bool | None = None,
     ) -> tuple[str, float | None]:
         """Whisper decode returning ``(text, mean avg_logprob)`` (lp closer to 0.0 = more certain; None if unknown)."""
         with self.lock:
             wake = self._effective_wake_word_locked()
             phrases = list(self.bias_phrases)
             fn = self._asr_transcribe_fn
-            model = self._model
+            model = model_override if model_override is not None else self._model
         prompt, hotwords = build_remote_mic_prompt(wake, phrases) if remote_mic else build_whisper_prompt(wake, phrases)
         eff_prompt = None if from_rescue else prompt
-        if fn is not None:
+        if fn is not None and model_override is None:
             raw = str(fn(audio16, eff_prompt or "", hotwords) or "").strip()
             lp_out: float | None = None
         elif model is None:
             return "", None
         else:
-            prepared = prepare_remote_mic_audio(audio16) if remote_mic else prepare_asr_audio(audio16)
+            use_remote_prep = remote_mic if as_remote_audio is None else bool(as_remote_audio)
+            prepared = prepare_remote_mic_audio(audio16) if use_remote_prep else prepare_asr_audio(audio16)
             eff_beam = max(1, min(5, int(self.cfg.beam_size or 1)))
             segs, _info = model.transcribe(
                 prepared,
@@ -6756,40 +6884,83 @@ class RoomVoiceService:
             oww_followup = bool(oww_meta.get("followup")) if oww_meta else False
             remote_mic = bool(oww_meta.get("remoteMic")) if oww_meta else False
             t0 = time.perf_counter()
-            try:
-                text, asr_lp = self._transcribe_conf(audio16, from_rescue=from_rescue, remote_mic=remote_mic)
-            except Exception as exc:
-                self.log.warning("ASR transcription error: %s", exc)
-                continue
-            # PowerConf "Hey Jarvis" rescue: Line-In AEC already ran; if Whisper missed / is shaky / heard a bare
-            # number, strip leftover music with the Kim vocal AI (~0.5 s GPU) and re-decode.  Only on failures.
-            if from_oww and not from_rescue and not remote_mic and audio16.size >= int(0.4 * SAMPLE_RATE_16K) and self._vocal.ready:
-                bare_num = bool(text) and len(_arb_number_key(text)) == 1 and not _arb_looks_like_command(text)
-                bad = (
-                    not text
-                    or is_hallucination(text)
-                    or _arb_is_repetition(text)
-                    or bare_num
-                    or (asr_lp is not None and asr_lp < -0.80)
-                )
-                if bad:
+            text = ""
+            asr_lp: float | None = None
+            with self.lock:
+                has_custom_fn = self._asr_transcribe_fn is not None
+                fast_mdl = self._fast_model if not has_custom_fn else None
+                active_w = self._active_set_weight
+                active_r = self._active_set_reps
+
+            # PowerConf "Hey Jarvis" Dual-Brain path: parallel base.en (GPU) + Parakeet (CPU) -> small.en -> Kim
+            use_dual = from_oww and not from_rescue and not remote_mic and not has_custom_fn and self._parakeet.ready and audio16.size >= int(0.4 * SAMPLE_RATE_16K)
+            if use_dual:
+                try:
+                    halluc_fn = lambda t: is_hallucination(t) or _arb_is_repetition(t)  # noqa: E731
+                    f_para = self._arb_pool.submit(self._parakeet.recognize, audio16)
+                    first_src = "base" if fast_mdl is not None else "small"
+                    w_txt, w_lp = self._transcribe_conf(audio16, from_rescue=False, remote_mic=False, model_override=fast_mdl)
+                    cands = [_ArbCand(first_src, w_txt, w_lp)]
+                    p_txt = ""
                     try:
-                        clean_pc = self._vocal.strip(audio16)
-                        txt2, lp2 = self._transcribe_conf(clean_pc, from_rescue=False, remote_mic=True)
-                        orig_bad = (not text) or is_hallucination(text) or _arb_is_repetition(text)
-                        clean_ok = bool(txt2) and not is_hallucination(txt2) and not _arb_is_repetition(txt2)
-                        cmd2 = clean_ok and _arb_looks_like_command(txt2)
-                        lp2v = -0.60 if lp2 is None else lp2
-                        better = clean_ok and (
-                            (bare_num and cmd2 and lp2v >= -1.0)                       # "320." -> "300 for 20."
-                            or (orig_bad and (cmd2 or lp2v >= -0.60) and lp2v >= -0.90)  # nothing heard -> something real
-                            or (asr_lp is not None and lp2v > asr_lp + 0.15 and lp2v >= -0.80)  # clearly more certain
-                        )
-                        self.log.info("S330 Kim rescue: %r (lp=%s) -> %r (lp=%s) %s", text, asr_lp, txt2, lp2, "ADOPT" if better else "keep")
-                        if better:
-                            text = txt2
+                        p_txt = f_para.result(timeout=3.5)
                     except Exception as exc:  # noqa: BLE001
-                        self.log.debug("S330 Kim rescue error: %s", exc)
+                        self.log.debug("S330 Parakeet error: %s", exc)
+                    cands.append(_ArbCand("parakeet", p_txt, None))
+                    d = _arb_decide(cands, is_halluc=halluc_fn, active_weight=active_w, active_reps=active_r)
+                    if not d.confident and fast_mdl is not None:
+                        s_txt, s_lp = self._transcribe_conf(audio16, from_rescue=False, remote_mic=False)
+                        cands.append(_ArbCand("small", s_txt, s_lp))
+                        d = _arb_decide(cands, is_halluc=halluc_fn, active_weight=active_w, active_reps=active_r)
+                    if not d.confident and self._vocal.ready:
+                        clean_pc = self._vocal.strip(audio16)
+                        k_txt, k_lp = self._transcribe_conf(clean_pc, from_rescue=False, remote_mic=False, as_remote_audio=True)
+                        cands.append(_ArbCand("kim", k_txt, k_lp))
+                        d = _arb_decide(cands, final=True, is_halluc=halluc_fn, active_weight=active_w, active_reps=active_r)
+                    else:
+                        d = _arb_decide(cands, final=True, is_halluc=halluc_fn, active_weight=active_w, active_reps=active_r)
+                    if d.confident and d.text:
+                        text = _arb_normalize_for_app(d.text)
+                        asr_lp = d.cand.lp if d.cand else w_lp
+                    else:
+                        text, asr_lp = (w_txt if not halluc_fn(w_txt) else ""), w_lp
+                except Exception as exc:
+                    self.log.warning("S330 Dual-Brain ASR error: %s", exc)
+                    text = ""
+            else:
+                try:
+                    text, asr_lp = self._transcribe_conf(audio16, from_rescue=from_rescue, remote_mic=remote_mic)
+                except Exception as exc:
+                    self.log.warning("ASR transcription error: %s", exc)
+                    continue
+                # PowerConf fallback when Parakeet isn't ready: strip leftover music with Kim vocal AI on failure
+                if from_oww and not from_rescue and not remote_mic and not has_custom_fn and audio16.size >= int(0.4 * SAMPLE_RATE_16K) and self._vocal.ready:
+                    bare_num = bool(text) and len(_arb_number_key(text)) == 1 and not _arb_looks_like_command(text)
+                    bad = (
+                        not text
+                        or is_hallucination(text)
+                        or _arb_is_repetition(text)
+                        or bare_num
+                        or (asr_lp is not None and asr_lp < -0.80)
+                    )
+                    if bad:
+                        try:
+                            clean_pc = self._vocal.strip(audio16)
+                            txt2, lp2 = self._transcribe_conf(clean_pc, from_rescue=False, remote_mic=True)
+                            orig_bad = (not text) or is_hallucination(text) or _arb_is_repetition(text)
+                            clean_ok = bool(txt2) and not is_hallucination(txt2) and not _arb_is_repetition(txt2)
+                            cmd2 = clean_ok and _arb_looks_like_command(txt2)
+                            lp2v = -0.60 if lp2 is None else lp2
+                            better = clean_ok and (
+                                (bare_num and cmd2 and lp2v >= -1.0)
+                                or (orig_bad and (cmd2 or lp2v >= -0.60) and lp2v >= -0.90)
+                                or (asr_lp is not None and lp2v > asr_lp + 0.15 and lp2v >= -0.80)
+                            )
+                            self.log.info("S330 Kim rescue: %r (lp=%s) -> %r (lp=%s) %s", text, asr_lp, txt2, lp2, "ADOPT" if better else "keep")
+                            if better:
+                                text = txt2
+                        except Exception as exc:  # noqa: BLE001
+                            self.log.debug("S330 Kim rescue error: %s", exc)
             dt_ms = int(round((time.perf_counter() - t0) * 1000.0))
             if not text or is_hallucination(text):
                 if from_oww:
