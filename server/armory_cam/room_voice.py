@@ -48,6 +48,13 @@ try:
 except ImportError:
     from dual_mic_dsp import nlms_cancel  # type: ignore[no-redef]
 
+try:
+    from .voice_arbiter import Cand as _ArbCand, decide as _arb_decide, is_repetition as _arb_is_repetition, looks_like_command as _arb_looks_like_command, number_key as _arb_number_key
+    from .vocal_ai import get_stripper as _get_vocal_stripper
+except ImportError:
+    from voice_arbiter import Cand as _ArbCand, decide as _arb_decide, is_repetition as _arb_is_repetition, looks_like_command as _arb_looks_like_command, number_key as _arb_number_key  # type: ignore[no-redef]
+    from vocal_ai import get_stripper as _get_vocal_stripper  # type: ignore[no-redef]
+
 SAMPLE_RATE_16K = 16_000
 VAD_FRAME_SAMPLES = 512  # 32 ms @ 16 kHz (native Silero VAD window)
 VAD_CONTEXT_SAMPLES = 64
@@ -2866,17 +2873,7 @@ _ARMORY_CMD_WORDS = (
 
 def _looks_like_valid_armory_command(text: str) -> bool:
     """Return True if transcript looks like a real Armory command rather than a bare number/music fragment."""
-    clean = re.sub(r"^\s*(?:hey\s+(?:jarvis|armory|pixel)\s*[,:\-!\.]?\s*)", "", str(text or ""), flags=re.I)
-    clean = re.sub(r"[^\w\s.]", " ", clean.lower()).strip().rstrip(".")
-    if not clean:
-        return False
-    nums = re.findall(r"\b\d+(?:\.\d+)?\b", clean)
-    if len(nums) >= 2:
-        return True
-    if re.search(r"\b(?:for|rpe|set|add)\s+\d+(?:\.\d+)?", clean):
-        return True
-    tokens = {t.strip(".") for t in clean.split() if t.strip(".")}
-    return any(w in tokens for w in _ARMORY_CMD_WORDS)
+    return _arb_looks_like_command(text)
 
 
 class RoomVoiceService:
@@ -2983,6 +2980,12 @@ class RoomVoiceService:
         self._didnt_catch_streak: int = 0
         self._remote_mic_gen: int = 0
         self._remote_silero_vad = SileroStreamingVad()
+        # PowerConf (S330) post-AEC rolling ring: 3rd-opinion mic for clicker PTT + shadow log
+        self._pc_ring: deque[tuple[float, np.ndarray]] = deque()
+        self._pc_ring_samples = 0
+        self._pc_ring_lock = threading.Lock()
+        self._vocal = _get_vocal_stripper()
+        self._arb_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="armory-arb")
         self._ingest_lock = threading.Lock()
         self._hot_mic_last_mono: float = 0.0
         self._hot_mic_prev_active: bool = False
@@ -3119,6 +3122,8 @@ class RoomVoiceService:
                 )
             if self.cfg.enabled:
                 self._ensure_model_loading_locked()
+            if self._allow_hardware_audio and self.cfg.enabled:
+                self._vocal.load_async()  # Kim_Vocal_2 loud-music rescue (background, ~3 s)
             t_cap = threading.Thread(target=self._capture_supervisor_loop, name="armory-voice-cap", daemon=True)
             t_asr = threading.Thread(target=self._asr_worker_loop, name="armory-voice-asr", daemon=True)
             t_spk = threading.Thread(target=self._speaker_worker_loop, name="armory-voice-spk", daemon=True)
@@ -3681,6 +3686,7 @@ class RoomVoiceService:
         meta: dict[str, Any],
         *,
         stereo_audio16: np.ndarray | None = None,
+        pc_audio: np.ndarray | None = None,
     ) -> None:
         """Persist up to 40 recent raw ArmoryClicker WAV+JSON clips (mono or shadow-stereo) for offline inspection."""
         if self._root_dir is None or audio16.size == 0:
@@ -3719,17 +3725,132 @@ class RoomVoiceService:
                 "mk2_nlms_rescued": bool(meta.get("mk2_nlms_rescued")),
                 "mk1_raw_text": meta.get("mk1_raw_text"),
                 "nlms_noise_gain_db": meta.get("nlms_noise_gain_db"),
+                "arb_stage": meta.get("arb_stage"),
+                "arb_reason": meta.get("arb_reason"),
+                "arb_trace": meta.get("arb_trace"),
             }
             payload = {k: v for k, v in payload.items() if v is not None and v is not False}
             json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            if pc_audio is not None and getattr(pc_audio, "size", 0) > 1600:
+                (clip_dir / f"{stem}_pc.wav").write_bytes(encode_pcm16_wav_bytes(pc_audio, sr=SAMPLE_RATE_16K))
 
-            wavs = sorted(clip_dir.glob("*.wav"), key=lambda p: p.name)
+            wavs = sorted((p for p in clip_dir.glob("*.wav") if not p.name.endswith("_pc.wav")), key=lambda p: p.name)
             while len(wavs) > 40:
                 old = wavs.pop(0)
                 old.unlink(missing_ok=True)
                 old.with_suffix(".json").unlink(missing_ok=True)
+                (old.parent / f"{old.stem}_pc.wav").unlink(missing_ok=True)
         except Exception as exc:
             self.log.debug("Failed saving clicker debug clip: %s", exc)
+
+    # ------------------------------------------------------------------
+    # Best-of-every-mic arbitration (ArmoryClicker MK1/MK2 + PowerConf + Kim vocal AI)
+    # ------------------------------------------------------------------
+    def _pc_ring_push(self, frame: np.ndarray, now_mono: float | None) -> None:
+        if frame is None or frame.size == 0:
+            return
+        t = time.monotonic() if now_mono is None else float(now_mono)
+        with self._pc_ring_lock:
+            self._pc_ring.append((t, np.asarray(frame, dtype=np.float32).copy()))
+            self._pc_ring_samples += int(frame.size)
+            max_samples = 10 * SAMPLE_RATE_16K
+            while self._pc_ring_samples > max_samples and self._pc_ring:
+                _, old = self._pc_ring.popleft()
+                self._pc_ring_samples -= int(old.size)
+
+    def _pc_ring_slice(self, t0: float, t1: float) -> np.ndarray:
+        with self._pc_ring_lock:
+            parts = [f for (t, f) in self._pc_ring if t0 <= t <= t1]
+        return np.concatenate(parts).astype(np.float32) if parts else np.zeros(0, dtype=np.float32)
+
+    def _arbitrate_remote(
+        self,
+        mk1: np.ndarray,
+        stereo: np.ndarray | None,
+        stats: dict[str, Any],
+        *,
+        pc_audio: np.ndarray | None = None,
+    ) -> dict[str, Any]:
+        """Staged best-of-mics ladder.  Stage 1 (MK1 solo) stops immediately when confident -> no extra delay."""
+        t_all = time.perf_counter()
+        floor_db = float(stats.get("floor_db") or -90.0)
+        loud = floor_db >= -34.0
+        vocal = self._vocal
+        mk2 = stereo[:, 1].copy() if stereo is not None and stereo.ndim == 2 and stereo.shape[1] == 2 else None
+        pool = self._arb_pool
+        trace: list[dict[str, Any]] = []
+        halluc = lambda t: is_hallucination(t) or _arb_is_repetition(t)  # noqa: E731
+
+        def _nlms() -> np.ndarray:
+            return nlms_cancel(mk1, mk2, sr=SAMPLE_RATE_16K)[0]
+
+        # Prefetch only the cheap CPU step (NLMS ~120 ms) while MK1 decodes.  Kim runs on the same GPU as Whisper,
+        # so starting it speculatively slowed every loud-room set by ~350 ms -- it only starts when truly needed.
+        f_nlms = pool.submit(_nlms) if (loud and mk2 is not None) else None
+        f_kim1 = None
+
+        def dec(src: str, audio: np.ndarray) -> Any:
+            t0 = time.perf_counter()
+            try:
+                txt, lp = self._transcribe_conf(audio, from_rescue=False, remote_mic=True)
+            except Exception as exc:  # noqa: BLE001
+                self.log.debug("arbiter decode %s failed: %s", src, exc)
+                txt, lp = "", None
+            ms = int(round((time.perf_counter() - t0) * 1000.0))
+            c = _ArbCand(src, txt, lp, ms)
+            trace.append({"src": src, "text": txt, "lp": None if lp is None else round(lp, 2), "ms": ms, "valid": c.valid})
+            return c
+
+        cands = [dec("mk1", mk1)]
+        d = _arb_decide(cands, is_halluc=halluc)
+        stage = 1
+        kim1_audio: np.ndarray | None = None
+
+        if not d.confident:
+            stage = 2
+            if vocal.ready:  # start Kim now so it overlaps with the NLMS decode below
+                f_kim1 = pool.submit(vocal.strip, mk1)
+            if mk2 is not None:
+                try:
+                    cands.append(dec("nlms", f_nlms.result(timeout=3.0) if f_nlms is not None else _nlms()))
+                except Exception as exc:  # noqa: BLE001
+                    self.log.debug("arbiter NLMS error: %s", exc)
+            if f_kim1 is not None:
+                try:
+                    kim1_audio = f_kim1.result(timeout=5.0)
+                    cands.append(dec("kim", kim1_audio))
+                except Exception as exc:  # noqa: BLE001
+                    self.log.debug("arbiter Kim(MK1) error: %s", exc)
+            d = _arb_decide(cands, is_halluc=halluc)
+
+        if not d.confident and pc_audio is not None and pc_audio.size >= int(0.5 * SAMPLE_RATE_16K):
+            if float(np.sqrt(np.mean(pc_audio.astype(np.float64) ** 2) + 1e-12)) > 1e-3:
+                cands.append(dec("pc", pc_audio))
+                d = _arb_decide(cands, is_halluc=halluc)
+
+        if not d.confident:
+            stage = 3
+            if vocal.ready and mk2 is not None:
+                try:
+                    if kim1_audio is None:
+                        kim1_audio = vocal.strip(mk1)
+                    kim2_audio = vocal.strip(mk2)
+                    both = nlms_cancel(kim1_audio, kim2_audio, sr=SAMPLE_RATE_16K)[0]
+                    cands.append(dec("kimboth", both))
+                except Exception as exc:  # noqa: BLE001
+                    self.log.debug("arbiter Kim both error: %s", exc)
+            d = _arb_decide(cands, final=True, is_halluc=halluc)
+
+        return {
+            "text": d.text if d.confident else "",
+            "src": d.cand.src if (d.cand and d.confident) else None,
+            "confident": bool(d.confident),
+            "reason": d.reason,
+            "stage": stage,
+            "mk1_text": cands[0].text,
+            "trace": trace,
+            "ms": int(round((time.perf_counter() - t_all) * 1000.0)),
+        }
 
     def trigger_remote_mic_wake(
         self,
@@ -3741,6 +3862,7 @@ class RoomVoiceService:
         lead_delay_ms: int = 0,
     ) -> dict[str, Any]:
         """Duck audio, wait briefly for hand clear, pull INMP441 WAV stream w/ VAD early-stop & transcribe."""
+        t_trig_mono = time.monotonic()
         now_ms = int(time.time() * 1000)
         win_ms = max(2_000, int(round(max_sec * 1000.0)))
         clean_src = str(source or "armoryclicker").strip() or "armoryclicker"
@@ -3916,46 +4038,16 @@ class RoomVoiceService:
                 if n_pair > 0:
                     stereo_audio16 = np.column_stack([audio16[:n_pair], r_all[:n_pair]])
 
+            t_pc1 = time.monotonic()
+            pc_audio = self._pc_ring_slice(t_trig_mono + 0.45, t_pc1 + 0.05)
+            floor_db_v = float(stats.get("floor_db") or -90.0)
+            loud_room = floor_db_v >= -34.0
+            arb: dict[str, Any] | None = None
             mk2_rescued = False
             mk1_raw_text: str | None = None
             nlms_noise_gain_db: float | None = None
 
-            if not stats.get("speech_detected"):
-                if stereo_audio16 is not None and float(stats.get("floor_db") or -90.0) >= -32.0:
-                    try:
-                        nlms_audio, nlms_stats = nlms_cancel(
-                            stereo_audio16[:, 0], stereo_audio16[:, 1], sr=SAMPLE_RATE_16K
-                        )
-                        t0_r = time.perf_counter()
-                        rescue_txt = self._transcribe_utterance(nlms_audio, from_rescue=False, remote_mic=True)
-                        dt_r_ms = int(round((time.perf_counter() - t0_r) * 1000.0))
-                        if rescue_txt and not is_hallucination(rescue_txt) and _looks_like_valid_armory_command(rescue_txt):
-                            with self.lock:
-                                wake = self._effective_wake_word_locked()
-                            full_text = rescue_txt if matches_wake_word(rescue_txt, wake) else f"{format_wake_display(wake)}, {rescue_txt}"
-                            self._save_remote_mic_debug_clip(
-                                audio16,
-                                {
-                                    "tsMs": int(time.time() * 1000),
-                                    "source": clean_src,
-                                    **stats,
-                                    "transcript": full_text,
-                                    "latency_ms": dt_r_ms,
-                                    "mk2_nlms_rescued": True,
-                                    "mk1_raw_text": "",
-                                    "nlms_noise_gain_db": nlms_stats.get("nlmsNoiseGainDb"),
-                                },
-                                stereo_audio16=stereo_audio16,
-                            )
-                            self.log.info("Remote mic MK2 NLMS rescue (no_speech_timeout): -> %r", full_text)
-                            self._emit_transcript(full_text, latency_ms=dt_r_ms, from_oww=True, source="armoryclicker_mic")
-                            time.sleep(0.25)
-                            with self.lock:
-                                if self._remote_mic_gen == gen:
-                                    self._remote_mic_mute_until_mono = 0.0
-                            return
-                    except Exception as exc:
-                        self.log.debug("MK2 NLMS timeout rescue error: %s", exc)
+            if not stats.get("speech_detected") and not (loud_room and (stereo_audio16 is not None or self._vocal.ready)):
                 with self.lock:
                     if self._remote_mic_gen == gen:
                         self.armed_until_ms = 0
@@ -3966,6 +4058,7 @@ class RoomVoiceService:
                     audio16,
                     {"tsMs": int(time.time() * 1000), "source": clean_src, **stats, "transcript": "", "latency_ms": 0},
                     stereo_audio16=stereo_audio16,
+                    pc_audio=pc_audio,
                 )
                 self._log_voice_event("remote_mic_empty", {"source": clean_src, **stats})
                 self._release_wake_duck_async()
@@ -3973,28 +4066,25 @@ class RoomVoiceService:
 
             t0 = time.perf_counter()
             try:
-                text = self._transcribe_utterance(audio16, from_rescue=False, remote_mic=True)
+                arb = self._arbitrate_remote(audio16, stereo_audio16, stats, pc_audio=pc_audio)
+                text = str(arb.get("text") or "")
             except Exception as exc:
-                self.log.warning("Remote mic ASR error: %s", exc)
+                self.log.warning("Remote mic arbitration error: %s", exc)
                 text = ""
             dt_ms = int(round((time.perf_counter() - t0) * 1000.0))
-
-            if stereo_audio16 is not None and (not text or is_hallucination(text) or not _looks_like_valid_armory_command(text)):
-                try:
-                    nlms_audio, nlms_stats = nlms_cancel(
-                        stereo_audio16[:, 0], stereo_audio16[:, 1], sr=SAMPLE_RATE_16K
+            if arb:
+                mk2_rescued = bool(text) and arb.get("src") not in (None, "mk1")
+                if mk2_rescued:
+                    mk1_raw_text = str(arb.get("mk1_text") or "")
+                    self.log.info(
+                        "Remote mic best-of-mics: %r -> %r via %s (stage %s, %s)",
+                        mk1_raw_text, text, arb.get("src"), arb.get("stage"), arb.get("reason"),
                     )
-                    t0_r = time.perf_counter()
-                    rescue_txt = self._transcribe_utterance(nlms_audio, from_rescue=False, remote_mic=True)
-                    dt_ms += int(round((time.perf_counter() - t0_r) * 1000.0))
-                    if rescue_txt and not is_hallucination(rescue_txt) and _looks_like_valid_armory_command(rescue_txt):
-                        mk1_raw_text = text
-                        text = rescue_txt
-                        mk2_rescued = True
-                        nlms_noise_gain_db = nlms_stats.get("nlmsNoiseGainDb")
-                        self.log.info("Remote mic MK2 NLMS rescue: %r -> %r", mk1_raw_text, text)
-                except Exception as exc:
-                    self.log.debug("MK2 NLMS pass-2 rescue error: %s", exc)
+            arb_meta = {
+                "arb_stage": (arb or {}).get("stage"),
+                "arb_reason": (arb or {}).get("reason"),
+                "arb_trace": (arb or {}).get("trace"),
+            }
 
             if not text or is_hallucination(text):
                 with self.lock:
@@ -4005,8 +4095,9 @@ class RoomVoiceService:
                         self._remote_mic_mute_until_mono = 0.0
                 self._save_remote_mic_debug_clip(
                     audio16,
-                    {"tsMs": int(time.time() * 1000), "source": clean_src, **stats, "transcript": text, "latency_ms": dt_ms},
+                    {"tsMs": int(time.time() * 1000), "source": clean_src, **stats, "transcript": text, "latency_ms": dt_ms, **arb_meta},
                     stereo_audio16=stereo_audio16,
+                    pc_audio=pc_audio,
                 )
                 self._log_voice_event("remote_mic_no_text", {"source": clean_src, "text": text, "latencyMs": dt_ms, **stats})
                 self._release_wake_duck_async()
@@ -4026,8 +4117,10 @@ class RoomVoiceService:
                     "mk2_nlms_rescued": mk2_rescued,
                     "mk1_raw_text": mk1_raw_text,
                     "nlms_noise_gain_db": nlms_noise_gain_db,
+                    **arb_meta,
                 },
                 stereo_audio16=stereo_audio16,
+                pc_audio=pc_audio,
             )
             self.log.info(
                 "Remote mic (%s, %s, %.2fs, %dms) -> %r",
@@ -4178,8 +4271,12 @@ class RoomVoiceService:
                 return
 
             t0 = time.perf_counter()
+            t_end_mono = time.monotonic()
+            dur_s = float(stats.get("duration_sec") or (len(audio16) / SAMPLE_RATE_16K))
+            pc_audio = self._pc_ring_slice(t_end_mono - dur_s - 0.2, t_end_mono + 0.05)
             try:
-                text = self._transcribe_utterance(audio16, from_rescue=False, remote_mic=True)
+                arb = self._arbitrate_remote(audio16, None, stats, pc_audio=pc_audio)  # MK1-only pod: Kim + PowerConf assist
+                text = str(arb.get("text") or "")
             except Exception as exc:
                 self.log.warning("ESP-NOW remote ASR error: %s", exc)
                 text = ""
@@ -5965,6 +6062,8 @@ class RoomVoiceService:
             lin_16k, vad_clean_16k, aec_active = self._aec.process_mic_frame(pcm16)
         else:
             lin_16k, vad_clean_16k, aec_active = pcm16, pcm16, False
+        if not remote_mic and not bypass_aec:
+            self._pc_ring_push(lin_16k, now_mono)
         vad_in = np.clip(vad_clean_16k * 3.0, -0.98, 0.98).astype(np.float32) if aec_active else None
         cur_mono = time.monotonic() if now_mono is None else float(now_mono)
         cur_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
@@ -6575,6 +6674,12 @@ class RoomVoiceService:
         self._close_stream()
 
     def _transcribe_utterance(self, audio16: np.ndarray, *, from_rescue: bool = False, remote_mic: bool = False) -> str:
+        return self._transcribe_conf(audio16, from_rescue=from_rescue, remote_mic=remote_mic)[0]
+
+    def _transcribe_conf(
+        self, audio16: np.ndarray, *, from_rescue: bool = False, remote_mic: bool = False
+    ) -> tuple[str, float | None]:
+        """Whisper decode returning ``(text, mean avg_logprob)`` (lp closer to 0.0 = more certain; None if unknown)."""
         with self.lock:
             wake = self._effective_wake_word_locked()
             phrases = list(self.bias_phrases)
@@ -6584,8 +6689,9 @@ class RoomVoiceService:
         eff_prompt = None if from_rescue else prompt
         if fn is not None:
             raw = str(fn(audio16, eff_prompt or "", hotwords) or "").strip()
+            lp_out: float | None = None
         elif model is None:
-            return ""
+            return "", None
         else:
             prepared = prepare_remote_mic_audio(audio16) if remote_mic else prepare_asr_audio(audio16)
             eff_beam = max(1, min(5, int(self.cfg.beam_size or 1)))
@@ -6606,6 +6712,7 @@ class RoomVoiceService:
                 hotwords=hotwords,
             )
             kept: list[str] = []
+            lps: list[float] = []
             for s in list(segs):
                 if from_rescue:
                     ns_prob = float(getattr(s, "no_speech_prob", 0.0) or 0.0)
@@ -6615,11 +6722,13 @@ class RoomVoiceService:
                 st = str(getattr(s, "text", "") or "").strip()
                 if st:
                     kept.append(st)
+                    lps.append(float(getattr(s, "avg_logprob", 0.0) or 0.0))
             raw = " ".join(kept).strip()
+            lp_out = (sum(lps) / len(lps)) if lps else None
         if raw and is_prompt_echo(raw, prompt):
             self.log.debug("Dropped Whisper prompt-echo hallucination: %s", raw)
-            return ""
-        return raw
+            return "", None
+        return raw, lp_out
 
     def _asr_worker_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -6648,10 +6757,39 @@ class RoomVoiceService:
             remote_mic = bool(oww_meta.get("remoteMic")) if oww_meta else False
             t0 = time.perf_counter()
             try:
-                text = self._transcribe_utterance(audio16, from_rescue=from_rescue, remote_mic=remote_mic)
+                text, asr_lp = self._transcribe_conf(audio16, from_rescue=from_rescue, remote_mic=remote_mic)
             except Exception as exc:
                 self.log.warning("ASR transcription error: %s", exc)
                 continue
+            # PowerConf "Hey Jarvis" rescue: Line-In AEC already ran; if Whisper missed / is shaky / heard a bare
+            # number, strip leftover music with the Kim vocal AI (~0.5 s GPU) and re-decode.  Only on failures.
+            if from_oww and not from_rescue and not remote_mic and audio16.size >= int(0.4 * SAMPLE_RATE_16K) and self._vocal.ready:
+                bare_num = bool(text) and len(_arb_number_key(text)) == 1 and not _arb_looks_like_command(text)
+                bad = (
+                    not text
+                    or is_hallucination(text)
+                    or _arb_is_repetition(text)
+                    or bare_num
+                    or (asr_lp is not None and asr_lp < -0.80)
+                )
+                if bad:
+                    try:
+                        clean_pc = self._vocal.strip(audio16)
+                        txt2, lp2 = self._transcribe_conf(clean_pc, from_rescue=False, remote_mic=True)
+                        orig_bad = (not text) or is_hallucination(text) or _arb_is_repetition(text)
+                        clean_ok = bool(txt2) and not is_hallucination(txt2) and not _arb_is_repetition(txt2)
+                        cmd2 = clean_ok and _arb_looks_like_command(txt2)
+                        lp2v = -0.60 if lp2 is None else lp2
+                        better = clean_ok and (
+                            (bare_num and cmd2 and lp2v >= -1.0)                       # "320." -> "300 for 20."
+                            or (orig_bad and (cmd2 or lp2v >= -0.60) and lp2v >= -0.90)  # nothing heard -> something real
+                            or (asr_lp is not None and lp2v > asr_lp + 0.15 and lp2v >= -0.80)  # clearly more certain
+                        )
+                        self.log.info("S330 Kim rescue: %r (lp=%s) -> %r (lp=%s) %s", text, asr_lp, txt2, lp2, "ADOPT" if better else "keep")
+                        if better:
+                            text = txt2
+                    except Exception as exc:  # noqa: BLE001
+                        self.log.debug("S330 Kim rescue error: %s", exc)
             dt_ms = int(round((time.perf_counter() - t0) * 1000.0))
             if not text or is_hallucination(text):
                 if from_oww:
