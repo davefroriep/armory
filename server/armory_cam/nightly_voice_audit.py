@@ -43,6 +43,7 @@ if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
 from aec_linein import LineInAecProcessor, SAMPLE_RATE_16K  # noqa: E402
+from nightly_asr_shadow import render_shadow_markdown, run_clicker_shadow_audit  # noqa: E402
 from room_voice import (  # noqa: E402
     OWW_FRAME_SAMPLES,
     OpenWakeWordSpotter,
@@ -2468,6 +2469,8 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
             f"`{r['tier2_hits']}` | `{r['false_ducks']}` | `{r['false_emits']}` | **{r['score']:.1f}** |"
         )
     lines.append("")
+    if summary.get("asrShadow"):
+        lines.extend(render_shadow_markdown(summary["asrShadow"]))
     return "\n".join(lines)
 
 
@@ -2517,6 +2520,15 @@ def build_morning_ntfy_payload(summary: dict[str, Any], md_path: Path) -> dict[s
         parts.append(f"Missed: {m_txt}")
     if proposed_mods:
         parts.append(f"Proposed fix: {proposed_mods[0]}")
+    shadow = summary.get("asrShadow") or {}
+    if int(shadow.get("spokenCount") or 0) >= 3:
+        bm = ((shadow.get("models") or {}).get("base") or {})
+        sv = shadow.get("saves") or {}
+        parts.append(
+            f"Dual-Brain ({shadow['spokenCount']} clips): base+Para {bm.get('firstTryStage1Pct', 0.0):.0f}% 1st-try "
+            f"({bm.get('medianMs', 0)}ms), {bm.get('wrongSetCount', 0)} wrong; "
+            f"saves: Para={sv.get('parakeet', 0)}, MK2={sv.get('mk2Nlms', 0)}, Kim={sv.get('kimAi', 0)}, PC={sv.get('powerconf', 0)}."
+        )
     if tuning.get("applied"):
         parts.append(f"Auto-tuned: {json.dumps(tuning.get('delta', {}))} (rollback saved).")
     elif tuning.get("proposed") and tuning.get("recommendedDelta"):
@@ -2853,6 +2865,22 @@ def run_audit(
             "score": baseline_cand.score,
         }
 
+    # 6b. Shadow model comparison on daily clicker clips (after main dissection & sweep; GPU freed safely)
+    asr_shadow: dict[str, Any] = {}
+    if pair_dir is None:
+        try:
+            asr_shadow = run_clicker_shadow_audit(
+                root_dir=root_dir,
+                target_date=target_date,
+                live_events=live_events,
+                heavy_whisper=heavy_whisper,
+                fast_whisper=fast_whisper,
+                dry_run=not queue_notify,
+            )
+        except Exception as exc:
+            log.warning("Clicker shadow audit failed (non-fatal): %s", exc)
+            asr_shadow = {}
+
     # 7. Safe bounded auto-apply (or propose-only for pre-07:30 AI review)
     winner, delta, reason = select_safe_auto_apply(
         baseline_cand,
@@ -2902,6 +2930,7 @@ def run_audit(
         "leaderboard": [asdict(r) for r in leaderboard[:20]],
         "commands": [asdict(c) for c in all_commands],
         "tuning": tuning_info,
+        **({"asrShadow": asr_shadow} if int(asr_shadow.get("clipCount") or 0) > 0 else {}),
     }
     anomaly_info = assess_audit_anomalies(summary, live_events)
     summary["anomalies"] = anomaly_info

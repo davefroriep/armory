@@ -3770,7 +3770,7 @@ class RoomVoiceService:
         stereo_audio16: np.ndarray | None = None,
         pc_audio: np.ndarray | None = None,
     ) -> None:
-        """Persist up to 40 recent raw ArmoryClicker WAV+JSON clips (mono or shadow-stereo) for offline inspection."""
+        """Persist up to 80 recent raw ArmoryClicker WAV+JSON clips (mono or shadow-stereo) for offline inspection."""
         if self._root_dir is None or audio16.size == 0:
             return
         try:
@@ -3817,7 +3817,7 @@ class RoomVoiceService:
                 (clip_dir / f"{stem}_pc.wav").write_bytes(encode_pcm16_wav_bytes(pc_audio, sr=SAMPLE_RATE_16K))
 
             wavs = sorted((p for p in clip_dir.glob("*.wav") if not p.name.endswith("_pc.wav")), key=lambda p: p.name)
-            while len(wavs) > 40:
+            while len(wavs) > 80:
                 old = wavs.pop(0)
                 old.unlink(missing_ok=True)
                 old.with_suffix(".json").unlink(missing_ok=True)

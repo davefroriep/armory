@@ -62,6 +62,9 @@
 - 🚫 **D028** (2026-12-13) **ASR bake-off 2026-12-13 rejects: Moonshine, Vosk, Parakeet v3/CTC, tiny.en+Para, Stereo Kim** — REJECTED after 40-clip real gym benchmark. Moonshine (all 5 variants 4-10/16 Easy, mangles numbers); Vosk grammar-locked (80 ms, SilFA 0/4, only 9/16 Easy); Parakeet TDT v3 (12/16) & CTC 0.6b (9/16); tiny.en+Parakeet (slower Easy avg 508 ms vs base.en+Parakeet 434 ms due to more small.en escalations); single-pass Stereo Kim_Vocal_2([MK1,MK2]) (444 ms vs 955 ms, drops loud accuracy to 2/7 L / 1/7 NLMS because L/R voice asymmetry triggers center-pan cancellation - keep mono [x,x]).
   - Evidence: 40-clip offline bake-off JSONs in scratch/asr_bakeoff/ (asr_results.json, pipeline_audit.json).
   - Files: server/armory_cam/voice_arbiter.py, server/armory_cam/vocal_ai.py
+- ✅ **D029** (2026-12-14) **Nightly 2 AM shadow comparison (tiny/base/small + Parakeet, 4-metric scoreboard, 80-clip ring)** — ACTIVE. clicker_clips/ ring bumped 40->80. nightly_voice_audit.py runs nightly_asr_shadow.py on workout days to replay real clicker clips (+ *_pc.wav) across tiny.en+Parakeet, base.en+Parakeet (live), and small.en+Parakeet using sequential GPU/CPU loading (<4 GB VRAM) + medium.en referee, tracking Wrong-Set Rate (+15s undo/retry detector), 1st-Try Stage-1 Catch %, Median/p95 Wait, and unique Saves (Parakeet, MK2 NLMS, Kim AI, PowerConf) with 30-day rolling rollup in audits/asr_shadow_history.jsonl.
+  - Evidence: Unit tests 24/24 OK; real 2026-12-13 dry-run (27 clips) passed cleanly alongside live ArmoryCamDVR with zero OOM (base+Para 0% wrong, 70.4% Stage-1, 350 ms median, saves: Para=3, MK2=1, Kim=1).
+  - Files: server/armory_cam/nightly_asr_shadow.py, server/armory_cam/nightly_voice_audit.py, server/armory_cam/room_voice.py, server/armory_cam/test_nightly_asr_shadow.py
 
 ## clips
 
