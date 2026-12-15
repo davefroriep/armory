@@ -74,6 +74,9 @@
 - ✅ **D032** (2026-12-14) **ArmoryClicker v4.2 Integrated 42-deg Flush Text Inlay** — Integrated 2-layer 42-deg mechanical-lock flush text inlay (armoryclicker_v4_front_text_inlay.step, ARMORY 3.9 mm / v4.2 4.6 mm, +0.18 mm Layer-2 flare + 0.20 mm outer auto-centering ring 3.00 mm outside P1) directly into build_armoryclicker_v4_cad.py with matching +0.26 mm pocket in P1 (straight roof-anchored inner pillars on A/R/4). Works identically for Blue PETG-in-Black PETG, White PLA-in-Black PETG, or single-color Black PETG.
   - Evidence: 0.000000 mm^3 inlay-vs-lid & mated interference, exact (24.4000, 0.0000) center match, P1 1 single watertight solid/shell & 0 overhangs, P1_TEXT 9 watertight shells, DRC 22 --spec-md PASS.
   - Files: hardware/armory_strap_button/scripts/build_armoryclicker_v4_cad.py, hardware/armory_strap_button/armory_strap_button_spec.md, docs/context/clicker.md
+- ✅ **D033** (2026-12-14) **ArmoryClicker v4.3 Tighten Center Hinge Slit to 0.34 mm** — Tightened P1 center living-hinge split from 2.40 mm down to 0.34 mm (v313.SLOT_GAP matching the rest of the paddle U-slot, inline at HINGE_X0=22.20 mm), confined 0.70 mm hinge relief strictly to the two 4.00 mm outer straps so the center paddle behind the slit retains full 1.75 mm roof thickness, and added BRepOffsetAPI_MakeOffset largest-contour handling for pinching outer glyph hooks ('3' in v4.3).
+  - Evidence: P1 single watertight solid/shell (bed=1417.9 mm^2, 0 overhangs), P1_TEXT 9 watertight shells, 0.000000 mm^3 inlay-vs-lid & mated interference, 28 Z=0 edges, 20/20 chiral split-line, DRC 22 --spec-md PASS.
+  - Files: hardware/armory_strap_button/scripts/build_armoryclicker_v4_cad.py, hardware/armory_strap_button/armory_strap_button_spec.md, docs/context/clicker.md
 
 ## clips
 
