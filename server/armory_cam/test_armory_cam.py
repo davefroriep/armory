@@ -18132,6 +18132,177 @@ class TestTonightFixesRegression(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_merge_hybrid_audit_result_blends_reps_and_guards_start_and_end(self) -> None:
+        from server.armory_cam import nightly_clip_audit as nca
+
+        # 1. Standard blend: averages reps (14.5 + 15.0 -> 15), pulls earlier/tighter start, keeps 11n end
+        n_res = {
+            "status": "TRIM_LOOSE",
+            "clipDurSec": 40.0,
+            "suggestStartSec": 6.0,
+            "suggestEndSec": 39.0,
+            "suggestDurSec": 33.0,
+            "leadDeadSec": 6.0,
+            "tailDeadSec": 1.0,
+            "repsDetected": 14.5,
+            "blindReps": 14.5,
+            "detector": "pose_v2:elbow_ang",
+            "warnings": [],
+            "boundaryFlags": [],
+            "reason": "Extra idle footage: 6.0s idle before lift",
+        }
+        m_res = {
+            "status": "OK",
+            "clipDurSec": 40.0,
+            "suggestStartSec": 2.4,
+            "suggestEndSec": 38.0,
+            "suggestDurSec": 35.6,
+            "leadDeadSec": 2.4,
+            "tailDeadSec": 2.0,
+            "repsDetected": 15,
+            "blindReps": 15,
+            "detector": "pose_v2:elbow_ang",
+            "warnings": [],
+            "boundaryFlags": [],
+            "reason": "Clean lift window",
+        }
+        merged = nca.merge_hybrid_audit_result(n_res, m_res, logged_reps=15)
+        self.assertEqual(merged["repsDetected"], 15)
+        self.assertEqual(merged["blindReps"], 15)
+        self.assertEqual(merged["suggestStartSec"], 2.4)
+        self.assertEqual(merged["suggestEndSec"], 39.0)  # keeps 11n end
+        self.assertEqual(merged["status"], "OK")
+        self.assertTrue(merged["hybrid"]["startApplied"])
+        self.assertTrue(merged["hybrid"]["repsChanged"])
+        self.assertFalse(merged["hybrid"]["guardBlocked"])
+
+        # 2. Chop guard: blocks >4.0s late start jump by 11m and warns on >4s early end drop
+        m_chop = {
+            **m_res,
+            "suggestStartSec": 18.5,
+            "suggestEndSec": 26.0,
+            "repsDetected": 8,
+            "blindReps": 8,
+        }
+        guarded = nca.merge_hybrid_audit_result(n_res, m_chop, logged_reps=15)
+        self.assertEqual(guarded["suggestStartSec"], 6.0)
+        self.assertEqual(guarded["suggestEndSec"], 39.0)
+        self.assertTrue(guarded["hybrid"]["guardBlocked"])
+        self.assertFalse(guarded["hybrid"]["startApplied"])
+        self.assertTrue(any("sanity guard blocked" in w for w in guarded["warnings"]))
+        self.assertTrue(any("end sanity note" in w for w in guarded["warnings"]))
+
+        # 3. Rescue: 11n missed (BOGUS_NON_LIFT / none) while 11m found valid lift
+        n_miss = {
+            "status": "BOGUS_NON_LIFT",
+            "clipDurSec": 24.0,
+            "repsDetected": 0.0,
+            "detector": "none",
+            "warnings": [],
+            "boundaryFlags": [],
+        }
+        rescued = nca.merge_hybrid_audit_result(n_miss, m_res, logged_reps=15)
+        self.assertEqual(rescued["status"], "OK")
+        self.assertEqual(rescued["repsDetected"], 15)
+        self.assertTrue(rescued["hybrid"]["rescuedByM"])
+
+    def test_run_clip_audit_hybrid_two_pass_and_restores_default_model(self) -> None:
+        from server.armory_cam import lift_detector as ld
+        from server.armory_cam import nightly_clip_audit as nca
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_hybrid_"))
+        try:
+            bdir = tmp / "backup"
+            bdir.mkdir(parents=True, exist_ok=True)
+            day_dir = tmp / "clips" / "2026-12-10"
+            day_dir.mkdir(parents=True, exist_ok=True)
+            clip_mp4 = day_dir / "Pull-Up_191957_test.mp4"
+            vw = cv2.VideoWriter(str(clip_mp4), cv2.VideoWriter_fourcc(*"mp4v"), 5.0, (64, 64))
+            for _ in range(30):
+                vw.write(np.zeros((64, 64, 3), dtype=np.uint8))
+            vw.release()
+
+            # Create dummy second-pass weights file so resolve_pose_model_path().is_file() is True
+            m_weights = tmp / "yolo11m-pose.pt"
+            m_weights.write_bytes(b"stub")
+
+            day_ms = int(datetime(2026, 12, 10, 18, 30, 0).timestamp() * 1000)
+            backup_doc = {
+                "sessions": [{
+                    "id": "s1",
+                    "name": "Pull",
+                    "startMs": day_ms,
+                    "exs": [{
+                        "exId": "pull-up",
+                        "sets": [{"id": "set1", "kind": "n", "done": True, "r": 8, "vids": ["v1"]}],
+                    }],
+                }],
+                "videos": [{
+                    "id": "v1",
+                    "fileName": clip_mp4.name,
+                    "camera": "Smith Cam",
+                    "lanUrl": f"/clips/2026-12-10/{clip_mp4.name}",
+                }],
+            }
+            (bdir / "armory-fit-latest.json").write_text(json.dumps(backup_doc), encoding="utf-8")
+
+            seen_models: list[str] = []
+
+            def _fake_audit(vpath, **kwargs):
+                cur = ld.resolve_pose_model_path().name
+                seen_models.append(cur)
+                if "yolo11m" in cur:
+                    return {
+                        "status": "OK",
+                        "clipDurSec": 6.0,
+                        "suggestStartSec": 1.0,
+                        "suggestEndSec": 5.5,
+                        "suggestDurSec": 4.5,
+                        "leadDeadSec": 1.0,
+                        "tailDeadSec": 0.5,
+                        "repsDetected": 8,
+                        "blindReps": 8,
+                        "detector": "pose_v2:elbow_ang",
+                        "warnings": [],
+                        "boundaryFlags": [],
+                        "reason": "Clean lift window",
+                    }
+                return {
+                    "status": "BOGUS_NON_LIFT",
+                    "clipDurSec": 6.0,
+                    "repsDetected": 0.0,
+                    "detector": "none",
+                    "warnings": [],
+                    "boundaryFlags": [],
+                    "reason": "No lifting reps detected",
+                }
+
+            orig_default = ld._RUNTIME_POSE_MODEL_OVERRIDE
+            try:
+                ld.set_default_pose_model(None)
+                with mock.patch.object(nca, "audit_single_clip", side_effect=_fake_audit):
+                    rep = nca.run_clip_audit(
+                        "2026-12-10",
+                        root=tmp,
+                        backup_dir=bdir,
+                        rebuild_profiles=False,
+                        hybrid_model=m_weights,
+                    )
+            finally:
+                ld._RUNTIME_POSE_MODEL_OVERRIDE = orig_default
+
+            self.assertEqual(seen_models, ["yolo11n-pose.pt", "yolo11m-pose.pt"])
+            self.assertEqual(ld.resolve_pose_model_path().name, "yolo11n-pose.pt")
+            self.assertTrue(rep["hybrid"]["enabled"])
+            self.assertEqual(rep["hybrid"]["rescuedByM"], 1)
+            self.assertEqual(rep["scorecard"]["ok"], 1)
+            self.assertEqual(rep["scorecard"]["bogus"], 0)
+            self.assertEqual(rep["sets"][0]["repsDetected"], 8)
+            md_txt = (tmp / "audits" / "2026-12-10_clip_audit.md").read_text(encoding="utf-8")
+            self.assertIn("Overnight Hybrid (yolo11m-pose.pt)", md_txt)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()
