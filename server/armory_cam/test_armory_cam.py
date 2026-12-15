@@ -14666,12 +14666,12 @@ class ArmoryCamTests(unittest.TestCase):
                 self.closed = True
 
         class _FakeProc:
-            def __init__(self, cmd: list[str]) -> None:
-                self._cuda = "-hwaccel" in cmd
+            def __init__(self, cmd: list[str], *, hang: bool = False) -> None:
+                self._hang = hang
                 self._killed = threading.Event()
                 self.killed_count = 0
                 self.returncode: int | None = None
-                self.stdout = _HangingCudaStdout(self._killed) if self._cuda else _FakeCpuStdout(fake_frame)
+                self.stdout = _HangingCudaStdout(self._killed) if self._hang else _FakeCpuStdout(fake_frame)
 
             def poll(self) -> int | None:
                 return self.returncode
@@ -14682,17 +14682,18 @@ class ArmoryCamTests(unittest.TestCase):
                 self._killed.set()
 
             def wait(self, timeout: float | None = None) -> int:
-                if self._cuda and not self._killed.is_set():
+                if self._hang and not self._killed.is_set():
                     raise subprocess.TimeoutExpired(cmd="ffmpeg", timeout=timeout or 1.0)
                 if self.returncode is None:
                     self.returncode = 0
                 return self.returncode
 
         created: list[_FakeProc] = []
+        hang_next = [False]
 
         def fake_popen(cmd: list[str], **kwargs: object) -> _FakeProc:
             calls.append({"cmd": list(cmd), "stderr": kwargs.get("stderr")})
-            proc = _FakeProc(cmd)
+            proc = _FakeProc(cmd, hang=hang_next[0])
             created.append(proc)
             return proc
 
@@ -14703,15 +14704,23 @@ class ArmoryCamTests(unittest.TestCase):
                 use_cuda=True,
                 timeout_sec=1.0,
             )
+            hang_next[0] = True
+            frames_hung = nmc._decode_chunk_keyframes(
+                Path("raw_20261201_095656.ts"),
+                "ffmpeg",
+                use_cuda=True,
+                timeout_sec=0.5,
+            )
 
         self.assertEqual(len(calls), 2)
         self.assertEqual(calls[0]["stderr"], subprocess.DEVNULL)
         self.assertEqual(calls[1]["stderr"], subprocess.DEVNULL)
-        self.assertIn("-hwaccel", calls[0]["cmd"])
+        self.assertNotIn("-hwaccel", calls[0]["cmd"])
         self.assertNotIn("-hwaccel", calls[1]["cmd"])
-        self.assertGreaterEqual(created[0].killed_count, 1)
         self.assertEqual(len(frames), 1)
         self.assertEqual(int(frames[0][0, 0, 0]), 0x2A)
+        self.assertGreaterEqual(created[1].killed_count, 1)
+        self.assertEqual(frames_hung, [])
 
 
 class TestOrphanedRecordingWatchdog(unittest.TestCase):
@@ -15572,9 +15581,11 @@ class TestAutoClipPrecisionAndAudit(unittest.TestCase):
         )
         self.assertEqual(st_11, "OK")
 
-        # Dumbbell lateral raises route to Smith Cam and Review UI defaults to Blind GT + compact layout
+        # Dumbbell lateral raises route to Rack Cam (D013), Fly Machine to Fly Machine Cam, and Review UI defaults cleanly
         from server.armory_cam import clip_audit_ui as cau
-        self.assertEqual(nca._default_camera_for_ex("dumbbell-lateral-raise", "Dumbbell Lateral Raise"), "Smith Cam")
+        self.assertEqual(nca._default_camera_for_ex("dumbbell-lateral-raise", "Dumbbell Lateral Raise"), "Rack Cam")
+        self.assertEqual(nca._default_camera_for_ex("chest-fly-machine", "Chest Fly Machine"), "Fly Machine Cam")
+        self.assertEqual(nca._default_camera_for_ex("rear-delt-fly", "Rear Delt Fly"), "Rack Cam")
         ui_html = cau.CLIP_AUDIT_HTML
         self.assertIn("hasExplicitIssue", ui_html)
         self.assertIn("autoDispReps", ui_html)

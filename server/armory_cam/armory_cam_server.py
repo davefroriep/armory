@@ -814,6 +814,8 @@ def probe_ffmpeg_h264_nvenc(ffmpeg_bin: str) -> bool:
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
             **_subprocess_no_window_kwargs(),
         )
@@ -3390,6 +3392,7 @@ class WallboardRelay:
         self.standby_cache_path = root_dir / "wallboard_standby.json"
         self.repo_page_ts_path = Path(__file__).resolve().parents[2] / "src" / "wallboard" / "page.ts"
         self.cond = threading.Condition()
+        self._file_lock = threading.Lock()
         self.seq = 0
         self.latest_json = ""
         self.mode = "standby"
@@ -3499,18 +3502,19 @@ class WallboardRelay:
         if isinstance(remote_data, dict):
             rec["remote"] = dict(remote_data)
         tmp = self.standby_cache_path.with_name(f".{self.standby_cache_path.name}.{uuid.uuid4().hex[:8]}.tmp")
-        try:
-            tmp.write_text(json.dumps(rec, indent=2), encoding="utf-8")
-            for attempt in range(5):
-                try:
-                    tmp.replace(self.standby_cache_path)
-                    break
-                except PermissionError:
-                    if attempt >= 4:
-                        raise
-                    time.sleep(0.04)
-        finally:
-            tmp.unlink(missing_ok=True)
+        with self._file_lock:
+            try:
+                tmp.write_text(json.dumps(rec, indent=2), encoding="utf-8")
+                for attempt in range(5):
+                    try:
+                        tmp.replace(self.standby_cache_path)
+                        break
+                    except PermissionError:
+                        if attempt >= 4:
+                            raise
+                        time.sleep(0.04)
+            finally:
+                tmp.unlink(missing_ok=True)
         return rec
 
     def _raw_html_source(self) -> str:
@@ -3548,9 +3552,20 @@ class WallboardRelay:
     def save_uploaded_html(self, html: str) -> bool:
         if not isinstance(html, str) or "<!doctype html" not in html[:200].lower():
             return False
-        tmp = self.cache_html_path.with_suffix(".html.tmp")
-        tmp.write_text(html, encoding="utf-8")
-        tmp.replace(self.cache_html_path)
+        tmp = self.cache_html_path.with_name(f".{self.cache_html_path.name}.{uuid.uuid4().hex[:8]}.tmp")
+        with self._file_lock:
+            try:
+                tmp.write_text(html, encoding="utf-8")
+                for attempt in range(5):
+                    try:
+                        tmp.replace(self.cache_html_path)
+                        break
+                    except PermissionError:
+                        if attempt >= 4:
+                            raise
+                        time.sleep(0.04)
+            finally:
+                tmp.unlink(missing_ok=True)
         return True
 
     def standby_state_dict(self, now_ms: int | None = None) -> dict[str, Any]:
@@ -9847,6 +9862,8 @@ class ArmoryCamService:
                     cmd,
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=max(20, int(dur_sec * 0.5) + 15),
                     **_subprocess_priority_kwargs("above_normal"),
                 )
@@ -10360,7 +10377,14 @@ class ArmoryCamService:
                     str(tmp_emb_aud),
                 ]
                 try:
-                    eres = subprocess.run(emb_cmd, capture_output=True, text=True, timeout=mux_timeout)
+                    eres = subprocess.run(
+                        emb_cmd,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=mux_timeout,
+                    )
                     if eres.returncode == 0 and tmp_emb_aud.is_file() and tmp_emb_aud.stat().st_size > 128:
                         audio_path = tmp_emb_aud
                 except Exception:
@@ -11290,6 +11314,7 @@ class ArmoryCamService:
         logged_reps: float | None = None,
         shared_scan_path: Path | None = None,
         meta_out: dict[str, Any] | None = None,
+        full_pose_checked: bool = False,
     ) -> tuple[int, int] | None:
         m = (method or "").strip().lower()
         if not m or m == "none":
@@ -11358,8 +11383,13 @@ class ArmoryCamService:
             e_ms = min(hi_ms, int(last_b["endMs"]) + 2000)
             if e_ms - s_ms < 6000:
                 return None
-            # Reject bogus non-lift room motion (walking, sitting idle, typing at OptiPlex) and tighten real lifts via YOLO-Pose
-            probe_scan = shared_scan_path
+            # Reject bogus non-lift room motion (walking, sitting idle, typing at OptiPlex) and tighten real lifts via YOLO-Pose.
+            # Skip redundant full-window YOLO if pose_v2/pose_db already checked the same span unless burst is <=70% of window.
+            need_tight_rescan = bool(
+                full_pose_checked
+                and (e_ms - s_ms) <= 0.70 * max(1, win_e - win_s)
+            )
+            probe_scan = None if need_tight_rescan else shared_scan_path
             own_motion_scan = False
             if probe_scan is None:
                 clean_sid = safe_slug(session_id or "ring", "ring")
@@ -11369,6 +11399,8 @@ class ArmoryCamService:
                     own_motion_scan = True
             try:
                 if probe_scan is not None and probe_scan.is_file() and probe_scan.stat().st_size > 1000:
+                    if full_pose_checked and not own_motion_scan:
+                        return None
                     meta_ok = False
                     try:
                         import cv2
@@ -11867,8 +11899,21 @@ class ArmoryCamService:
                     )
                     return restored
 
-        clean_cams = [str(c).strip() for c in cameras if isinstance(c, str) and str(c).strip()]
-        cam_cfg = self._find_camera(clean_cams[0]) if clean_cams else None
+        clean_cams = [
+            str(c).strip()
+            for c in cameras
+            if isinstance(c, str) and str(c).strip() and str(c).strip().lower() != "smith wide"
+        ]
+        resolved_cam_cfgs: list[CameraConfig] = []
+        seen_cam_names: set[str] = set()
+        for cname in clean_cams:
+            cand_cfg = self._find_camera(cname)
+            if cand_cfg is not None and cand_cfg.enabled:
+                ck = cand_cfg.name.lower()
+                if ck not in seen_cam_names:
+                    seen_cam_names.add(ck)
+                    resolved_cam_cfgs.append(cand_cfg)
+        cam_cfg = resolved_cam_cfgs[0] if resolved_cam_cfgs else None
         if cam_cfg is None:
             cam_cfg = next(
                 (c for c in self.cameras if c.enabled and c.name == "Rack Cam"),
@@ -11925,6 +11970,7 @@ class ArmoryCamService:
             found_b: tuple[int, int] | None = None
             found_m = ""
             found_meta: dict[str, Any] = {}
+            full_pose_checked = False
             for meth in methods:
                 if meth in cv_methods and cam_cfg is None:
                     continue
@@ -11946,7 +11992,11 @@ class ArmoryCamService:
                     det_kw["ex_id"] = ex_id
                     det_kw["logged_reps"] = eff_logged_reps
                     det_kw["meta_out"] = cand_meta
+                    if meth == "motion" and full_pose_checked:
+                        det_kw["full_pose_checked"] = True
                 cand_b = self._detect_window_for_method(meth, **det_kw)
+                if cand_b is None and meth in ("pose_v2", "pose_db") and scan_file is not None:
+                    full_pose_checked = True
                 if cand_b is not None:
                     if cand_b[1] <= hard_floor_ms + 4_000 or cand_b[0] < max(0, hard_floor_ms - 3_000):
                         continue
@@ -12122,7 +12172,7 @@ class ArmoryCamService:
                 return {"ok": True, "skipped": True, "reason": "no_set_detected", "auditSaved": audit_saved}
 
             start_ms, end_ms = bounds
-            target_cams = clean_cams or ([cam_cfg.name] if cam_cfg else [])
+            target_cams = [c.name for c in resolved_cam_cfgs] or ([cam_cfg.name] if cam_cfg else [])
             dedup_key = f"auto_recent|{session_id}|{set_id or (int(set_at_ms) // 1000)}"
             if cancel_ev.is_set():
                 return _cancelled_result()
@@ -14007,7 +14057,7 @@ class ArmoryCamService:
             else:
                 cmd += ["-an"]
             cmd += [*enc_args, "-movflags", "+faststart", str(reel_path)]
-            enc = subprocess.run(cmd, capture_output=True, text=True, timeout=240, **_subprocess_priority_kwargs("above_normal"))
+            enc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=240, **_subprocess_priority_kwargs("above_normal"))
             if enc.returncode == 0 and reel_path.is_file() and reel_path.stat().st_size > 0:
                 break
             if not used_nvenc:
@@ -14025,6 +14075,8 @@ class ArmoryCamService:
             [self.ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-ss", poster_seek, "-i", str(reel_path), "-frames:v", "1", "-q:v", "4", str(poster_path)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=30,
         )
         poster_w = 0
@@ -14258,7 +14310,7 @@ class ArmoryCamService:
                     else:
                         cmd += ["-an"]
                     cmd += ["-c:v", "copy", "-movflags", "+faststart", str(out_clip)]
-                    enc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, **_subprocess_priority_kwargs("above_normal"))
+                    enc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180, **_subprocess_priority_kwargs("above_normal"))
                 else:
                     enc = None
                     cuda_ok = self._probe_ffmpeg_cuda_hwaccel()
@@ -14284,7 +14336,7 @@ class ArmoryCamService:
                             else:
                                 cmd += ["-an"]
                         cmd += ["-vf", vf_portrait, *enc_args, "-movflags", "+faststart", str(out_clip)]
-                        enc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, **_subprocess_priority_kwargs("above_normal"))
+                        enc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180, **_subprocess_priority_kwargs("above_normal"))
                         if enc.returncode == 0 and out_clip.is_file() and out_clip.stat().st_size > 0:
                             break
                         if not used_nvenc:
@@ -14324,7 +14376,7 @@ class ArmoryCamService:
                         subprocess.run(
                             [self.ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
                              "-ss", seek_sec, "-i", str(out_clip), "-frames:v", "1", "-q:v", "4", str(out_poster)],
-                            capture_output=True, text=True, timeout=30,
+                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
                         )
                     if out_poster.is_file() and out_poster.stat().st_size > 0:
                         try:

@@ -2614,7 +2614,7 @@ def deliver_pending_notification(
         cmd.extend(["--url", click_url])
     if actions_hdr:
         cmd.extend(["--actions", actions_hdr])
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+    res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=25)
     if res.returncode != 0:
         raise RuntimeError(f"send_ntfy.py failed (rc={res.returncode}): {res.stderr or res.stdout}")
     pending_path.unlink(missing_ok=True)

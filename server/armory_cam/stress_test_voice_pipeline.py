@@ -825,6 +825,8 @@ def _nvidia_vram_used_mib() -> int:
         out = subprocess.check_output(
             ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
         )
         return int(out.strip().splitlines()[0])

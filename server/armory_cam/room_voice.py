@@ -6767,8 +6767,11 @@ class RoomVoiceService:
         except Exception:
             aec_active = False
         aec_stale = self._aec.is_ref_stale(now_m, opened_mono=self._aec_opened_mono)
+        age = self._aec.ref_age_sec(now_m)
 
-        if aec_active and not aec_stale:
+        # WDM-KS astream.active can transiently report False across threads even while
+        # callbacks are actively delivering samples (< 1.0 s old); treat fresh callbacks as healthy.
+        if not aec_stale and (aec_active or (age is not None and age < 1.0)):
             if self._aec_consec_stalls > 0 and self._aec_opened_mono > 0.0 and (now_m - self._aec_opened_mono) >= 30.0:
                 self._aec_consec_stalls = 0
             return False
@@ -6782,7 +6785,6 @@ class RoomVoiceService:
             self._aec_consec_stalls = 0
             self._aec_stall_window_mono = now_m
         self._aec_consec_stalls += 1
-        age = self._aec.ref_age_sec(now_m)
         self.log.warning(
             "Line-In AEC ref stalled/inactive (active=%s, age=%.2fs, streak=%d) -> reopening",
             aec_active,

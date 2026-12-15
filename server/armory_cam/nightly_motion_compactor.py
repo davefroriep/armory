@@ -391,7 +391,7 @@ def heal_workout_tape_gaps_from_raw(
                         "csv",
                         str(out_pat),
                     ]
-                    res = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+                    res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
                     if res.returncode != 0 or not csv_path.is_file():
                         continue
                     with csv_path.open("r", encoding="utf-8") as cf:
@@ -524,7 +524,9 @@ def _decode_chunk_keyframes(
     timeout_sec: float = 35.0,
 ) -> list[np.ndarray]:
     frame_bytes = SCAN_FRAME_W * SCAN_FRAME_H * 3
-    attempts = [True, False] if use_cuda else [False]
+    # NVDEC (-hwaccel cuda) combined with -skip_frame nokey corrupts H.264 reference surfaces
+    # and injects 20-100+ energy macroblock glitches across empty-room chunks; CPU software H.264 is clean.
+    attempts = [False]
     log = logging.getLogger("armory-compactor")
     for try_cuda in attempts:
         cmd = [
@@ -532,7 +534,7 @@ def _decode_chunk_keyframes(
             "-hide_banner",
             "-loglevel",
             "error",
-            *(["-hwaccel", "cuda"] if try_cuda else []),
+            *(["-hwaccel", "cuda"] if try_cuda else ["-threads", "2"]),
             "-skip_frame",
             "nokey",
             "-i",
@@ -709,8 +711,28 @@ def _score_chunk_frames(
                     "endMs": b_end_ms,
                     "energy": round(float(energy), 3),
                     "threshold": float(v.motion_threshold),
+                    "_bin_idx": bin_idx,
                 }
             )
+    if full_frame_only and len(bins) >= 4:
+        sorted_bins = sorted(bins.keys())
+        first_bin, last_bin = sorted_bins[0], sorted_bins[-1]
+        interior_first = sorted_bins[1]
+        interior_last = sorted_bins[-2]
+        by_slug: dict[str, dict[int, dict[str, Any]]] = {}
+        for row in samples:
+            by_slug.setdefault(str(row["slug"]), {})[int(row["_bin_idx"])] = row
+        for bmap in by_slug.values():
+            for edge_b, nb_b in ((first_bin, interior_first), (last_bin, interior_last)):
+                erow = bmap.get(edge_b)
+                nrow = bmap.get(nb_b)
+                if erow is not None and nrow is not None:
+                    ee = float(erow["energy"])
+                    ne = float(nrow["energy"])
+                    if 1.35 <= ee <= 2.4 and ne < 0.75:
+                        erow["energy"] = round(ne, 3)
+    for row in samples:
+        row.pop("_bin_idx", None)
     return samples
 
 

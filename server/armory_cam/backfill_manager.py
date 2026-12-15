@@ -664,6 +664,29 @@ def approve_backfill_set(
             row["allCameras"] = [a["camera"] for a in attach_entries]
 
         _atomic_write_json(audit_json, report)
+        if attach_entries:
+            try:
+                import pose_calibration as pc
+
+                c0 = attach_entries[0]
+                pc.promote_manual_trim_to_ground_truth(
+                    root,
+                    file_name=str(c0["fileName"]),
+                    date_str=str(report.get("date") or slug[:10]),
+                    ex_id=ex_id,
+                    ex_name=ex_name,
+                    camera=str(c0.get("camera") or ""),
+                    logged_reps=row.get("loggedReps"),
+                    trim_start_sec=0.0,
+                    trim_end_sec=float(c0.get("durationSec") or 0.0),
+                    ground_truth_reps=ground_truth_reps if ground_truth_reps is not None else row.get("loggedReps"),
+                    source="backfill_approved",
+                    verdicts=["backfill_approved", *(str(v) for v in verdicts if str(v).strip())],
+                )
+                if hasattr(service, "_schedule_pose_calibration_rebuild"):
+                    service._schedule_pose_calibration_rebuild()
+            except Exception:
+                pass
         pending = list_pending_phone_attachments(root, clips_root=Path(service.clips_root))
         return {
             "ok": True,
@@ -789,6 +812,27 @@ def criticize_backfill_set(
             bf["confirmedClean"] = True
             bf["confirmedAt"] = _now_iso()
             _atomic_write_json(audit_json, report)
+            fn_c = str(row.get("fileName") or "").strip()
+            if fn_c:
+                try:
+                    import pose_calibration as pc
+
+                    pc.promote_manual_trim_to_ground_truth(
+                        root,
+                        file_name=fn_c,
+                        date_str=str(report.get("date") or slug[:10]),
+                        ex_id=str(row.get("exId") or ""),
+                        ex_name=str(row.get("exName") or ""),
+                        camera=str(row.get("camera") or ""),
+                        logged_reps=row.get("loggedReps"),
+                        ground_truth_reps=row.get("loggedReps"),
+                        source="backfill_approved",
+                        verdicts=["backfill_approved", "confirmed_clean"],
+                    )
+                    if hasattr(service, "_schedule_pose_calibration_rebuild"):
+                        service._schedule_pose_calibration_rebuild()
+                except Exception:
+                    pass
             return {"ok": True, "state": bf.get("state"), "cleanHit": clean_hit, "trust": trust, "backfill": bf}
 
         clean_hit, trust = record_backfill_decision(
@@ -815,6 +859,24 @@ def criticize_backfill_set(
         )
 
         unattach_rows: list[dict[str, Any]] = []
+        removed_fns: set[str] = set()
+        if str(row.get("fileName") or "").strip():
+            removed_fns.add(str(row.get("fileName") or "").strip())
+        for ac in applied:
+            fn_a = str(ac.get("fileName") or "").strip()
+            if fn_a:
+                removed_fns.add(fn_a)
+        if removed_fns:
+            try:
+                import pose_calibration as pc
+
+                removed_gt = 0
+                for fn_drop in removed_fns:
+                    removed_gt += pc.remove_auto_ground_truth_for_file(root, fn_drop)
+                if removed_gt > 0 and hasattr(service, "_schedule_pose_calibration_rebuild"):
+                    service._schedule_pose_calibration_rebuild()
+            except Exception:
+                pass
         if undo_attach and applied:
             for ac in applied:
                 try:

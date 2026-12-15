@@ -50,6 +50,8 @@ def _read_arp_mac_map() -> dict[str, str]:
             ["arp", "-a"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=2.5,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )

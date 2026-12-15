@@ -1,6 +1,6 @@
 """Overnight Post-Workout Auto-Clipper & Exercise Link Audit for The Armory.
 
-Runs at 02:35 AM daily via Windows Scheduled Task (`ArmoryClipNightlyAudit`):
+Runs at 02:45 AM daily via Windows Scheduled Task (`ArmoryClipNightlyAudit`):
   1. Smart-skips rest / non-strength days (zero GPU work, zero morning alert).
   2. Reads Armory Fit backup (`armory-fit-YYYY-MM-DD.json` + `armory-fit-latest.json`
      taking latest as authoritative), `S:\\ArmoryCam\\clips\\index.jsonl`, and
@@ -93,12 +93,20 @@ def _is_unilateral_ex(ex_id: str, ex_name: str) -> bool:
 
 
 def _default_camera_for_ex(ex_id: str, ex_name: str) -> str:
-    hay = f"{ex_id} {ex_name}".lower()
-    if "fly machine" in hay or "chest-fly" in hay or "pec-deck" in hay:
-        return "Fly Machine"
-    if "leg-machine" in hay or "leg machine" in hay or "sit-up" in hay or "sit up" in hay:
-        return "Leg Machine"
-    if any(k in hay for k in ("smith", "calf", "bulgarian", "split-squat", "split squat", "lateral-raise", "lateral raise", "rear-delt", "rear delt", "dumbbell-curl", "bicep-curl", "hammer-curl")):
+    """Resolve canonical camera matching `src/lifts/logic.ts:defaultCamsForExercise`."""
+    ex_low = f"{ex_id} {ex_name}".lower()
+    if any(k in ex_low for k in ("rear-delt", "rear delt", "reverse-pec", "reverse pec")):
+        return "Rack Cam"
+    if "chest-fly" in ex_low or "fly machine" in ex_low or (
+        ("pec-deck" in ex_low or "pec deck" in ex_low or re.search(r"\bfly\b", ex_low))
+        and "cable" not in ex_low
+        and "dumbbell" not in ex_low
+        and "machine" in ex_low
+    ):
+        return "Fly Machine Cam"
+    if any(k in ex_low for k in ("c-mwvgpumaysu", "leg-machine", "leg machine", "leg-extension", "leg extension", "leg-curl", "leg curl")):
+        return "Leg Machine Cam"
+    if "pull-up" in ex_low or "pull up" in ex_low or "pullup" in ex_low or "chin-up" in ex_low or "chin up" in ex_low or "chinup" in ex_low or "standing-calf-raise" in ex_low or "standing calf" in ex_low or "smith" in ex_low:
         return "Smith Cam"
     return "Rack Cam"
 
@@ -770,20 +778,7 @@ def _default_cams_and_policy_for_ex(
         if isinstance(raw_cams, list):
             cams = [str(c).strip() for c in raw_cams if str(c).strip() and str(c).strip().lower() != "smith wide"]
     if not cams:
-        if "rear-delt" in ex_low or "rear delt" in ex_low or "reverse-pec" in ex_low:
-            cams = ["Rack Cam"]
-        elif "chest-fly" in ex_low or "pec-deck" in ex_low or "fly machine" in ex_low:
-            cams = ["Fly Machine Cam"]
-        elif "leg-extension" in ex_low or "leg-curl" in ex_low or "leg machine" in ex_low:
-            cams = ["Leg Machine Cam"]
-        elif any(k in ex_low for k in ("pull-up", "pull up", "chin-up", "chin up")):
-            cams = ["Smith Cam"]
-        elif any(k in ex_low for k in ("lateral-raise", "lateral raise", "dumbbell", "db ")):
-            cams = ["Rack Cam"]
-        elif "smith" in ex_low or "calf" in ex_low or "bulgarian" in ex_low or "split-squat" in ex_low:
-            cams = ["Smith Cam"]
-        else:
-            cams = ["Rack Cam"]
+        cams = [_default_camera_for_ex(ex_id, ex_name)]
 
     if any(k in ex_low for k in ("isometric", "hold", "dead-hang", "plank")):
         policy = {"primary": "timer_window", "fallback": "motion", "audit": True}
@@ -1047,6 +1042,7 @@ def run_clip_audit(
     backup_dir: Path = DEFAULT_BACKUP_DIR,
     generate_missing: bool = False,
     stage_backfills: bool = False,
+    rebuild_profiles: bool = True,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
     audits_dir = root / "audits"
@@ -1417,6 +1413,45 @@ def run_clip_audit(
         )
     md_text = "\n".join(md_lines) + "\n"
 
+    # Self-learning archive loop: sync manual trims + harvest verified clean exact-rep clips into Golden Clips
+    synced_trims = 0
+    harvested_clean = 0
+    cal_summary: dict[str, Any] = {}
+    try:
+        synced_trims = pc.sync_manual_trims_to_ground_truth(root)
+        harvested_clean = pc.harvest_verified_audit_clips(root, report)
+        prof_path = root / "calibration" / "pose_profiles.json"
+        gt_path = root / "audits" / "ground_truth_index.json"
+        trims_path = root / "calibration" / "manual_trims.jsonl"
+        prof_mtime = prof_path.stat().st_mtime if prof_path.is_file() else 0.0
+        gt_stale = gt_path.is_file() and gt_path.stat().st_mtime > prof_mtime
+        trims_stale = trims_path.is_file() and trims_path.stat().st_mtime > prof_mtime
+        if rebuild_profiles and (synced_trims > 0 or harvested_clean > 0 or not prof_path.is_file() or gt_stale or trims_stale):
+            cal_doc = pc.build_pose_profiles(root, save=True)
+            profs = cal_doc.get("profiles") if isinstance(cal_doc.get("profiles"), dict) else {}
+            active_ex = {str(k).split("|", 1)[0] for k, v in profs.items() if isinstance(v, dict) and v.get("active")}
+            cal_summary = {
+                "syncedManualTrims": synced_trims,
+                "harvestedCleanClips": harvested_clean,
+                "goldenClips": int(cal_doc.get("goldenClips") or 0),
+                "calibratedExercises": len(active_ex),
+                "rebuilt": True,
+            }
+        else:
+            cal_summary = {
+                "syncedManualTrims": synced_trims,
+                "harvestedCleanClips": harvested_clean,
+                "rebuilt": False,
+            }
+    except Exception as exc:
+        cal_summary = {"syncedManualTrims": synced_trims, "harvestedCleanClips": harvested_clean, "error": str(exc)}
+    report["calibration"] = cal_summary
+    if cal_summary.get("goldenClips") is not None:
+        md_text += (
+            f"\n- **Archive Calibration:** +{synced_trims} manual trim(s), +{harvested_clean} verified clean clip(s) "
+            f"-> {cal_summary.get('goldenClips', 0)} golden clips / {cal_summary.get('calibratedExercises', 0)} exercises\n"
+        )
+
     (audits_dir / f"{target_date}_clip_audit.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     (audits_dir / f"{target_date}_clip_audit.md").write_text(md_text, encoding="utf-8")
     return report
@@ -1519,7 +1554,7 @@ def deliver_pending_notify(
         "--message",
         str(data.get("message") or ""),
     ]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+    res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=25)
     if res.returncode != 0:
         print(f"send_ntfy.py failed (rc={res.returncode}): {res.stderr or res.stdout}")
         return False
@@ -1562,6 +1597,7 @@ def main() -> int:
         if not dates:
             print("No recent strength sessions found in backup.")
             return 0
+        ran_any = False
         for d in dates:
             rep = run_clip_audit(
                 d,
@@ -1569,10 +1605,12 @@ def main() -> int:
                 backup_dir=backup_dir,
                 generate_missing=args.generate_missing,
                 stage_backfills=args.stage_backfills,
+                rebuild_profiles=False,
             )
             if rep.get("skipped"):
                 print(f"[{d}] Skipped: {rep.get('reason')}")
                 continue
+            ran_any = True
             sc = rep["scorecard"]
             print(
                 f"[{d}] Audited {sc['totalSets']} sets: "
@@ -1580,6 +1618,11 @@ def main() -> int:
                 f"OVERLAP={sc['overlap']} BOGUS={sc['bogus']} MISSING={sc['missing']} "
                 f"({sc['cleanRatePct']}% clean, {sc['reclaimableDeadSec']}s reclaimable)"
             )
+        if ran_any:
+            cal_doc = pc.build_pose_profiles(root, save=True)
+            profs = cal_doc.get("profiles") if isinstance(cal_doc.get("profiles"), dict) else {}
+            active_ex = {str(k).split("|", 1)[0] for k, v in profs.items() if isinstance(v, dict) and v.get("active")}
+            print(f"[Calibration] Rebuilt pose_profiles.json -> {cal_doc.get('goldenClips', 0)} golden clips / {len(active_ex)} active exercises")
         return 0
 
     target_date = args.date or (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")

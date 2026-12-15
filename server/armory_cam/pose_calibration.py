@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import sys
 from typing import Any, Sequence
+import uuid
 
 import cv2
 import numpy as np
@@ -264,11 +265,25 @@ def _probe_video_duration_sec(vpath: Path) -> float | None:
     return None
 
 
+_HUMAN_GT_SOURCES = {"manual_trim", "human_audit", "backfill_approved", "ground_truth"}
+
+
 def _atomic_write_json(path: Path, payload: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_name(f".{path.name}.tmp")
-    tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    os.replace(tmp_path, path)
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
+    try:
+        tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        for attempt in range(5):
+            try:
+                os.replace(tmp_path, path)
+                break
+            except PermissionError:
+                if attempt >= 4:
+                    raise
+                import time
+                time.sleep(0.05)
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 def _load_index_row_by_file(root: Path) -> dict[str, dict[str, Any]]:
@@ -304,11 +319,15 @@ def promote_manual_trim_to_ground_truth(
     trim_end_sec: float | None = None,
     orig_dur_sec: float | None = None,
     idx_by_fn: dict[str, dict[str, Any]] | None = None,
+    ground_truth_reps: float | int | None = None,
+    source: str = "manual_trim",
+    verdicts: Sequence[str] | None = None,
 ) -> bool:
-    """Promote a confirmed manual trim into `audits/ground_truth_index.json` without overwriting Blind Audits."""
+    """Promote a confirmed manual trim or approved backfill into `audits/ground_truth_index.json`."""
     fn = str(file_name or "").strip()
     if not fn:
         return False
+    clean_source = str(source or "manual_trim").strip() or "manual_trim"
     root = Path(root)
     audits_dir = root / "audits"
     idx_path = audits_dir / "ground_truth_index.json"
@@ -322,11 +341,12 @@ def promote_manual_trim_to_ground_truth(
             idx_map = {}
 
     for _k, existing in idx_map.items():
-        if (
-            isinstance(existing, dict)
-            and str(existing.get("fileName") or "").strip() == fn
-            and str(existing.get("slug") or "").strip() != "manual_trim"
-        ):
+        if not isinstance(existing, dict):
+            continue
+        if str(existing.get("fileName") or "").strip() != fn:
+            continue
+        ex_src = str(existing.get("source") or existing.get("slug") or "").strip()
+        if ex_src not in ("auto_verified", clean_source):
             return False
 
     dt = str(date_str or (clip_path.parent.name if clip_path is not None else "") or "").strip()
@@ -353,36 +373,211 @@ def promote_manual_trim_to_ground_truth(
     if eff_end <= 0.0:
         return False
 
-    gt_key = f"manual_trim|{fn}"
+    gt_key = f"{clean_source}|{fn}"
     prev = idx_map.get(gt_key) if isinstance(idx_map.get(gt_key), dict) else {}
+    eff_gt_reps = ground_truth_reps if ground_truth_reps is not None else prev.get("groundTruthReps")
+    eff_verdicts = [str(v).strip() for v in verdicts if str(v).strip()] if verdicts else [
+        "backfill_approved" if clean_source == "backfill_approved" else "manual_trim_confirmed"
+    ]
     entry = {
-        "slug": "manual_trim",
+        "slug": clean_source,
         "date": dt or str(prev.get("date") or ""),
-        "setKey": f"manual_trim:{fn}",
+        "setKey": f"{clean_source}:{fn}",
         "exId": eff_ex_id,
         "exName": eff_ex_name,
         "camera": eff_cam,
         "fileName": fn,
-        "autoStatus": "MANUAL_TRIM",
+        "autoStatus": "BACKFILL_APPROVED" if clean_source == "backfill_approved" else "MANUAL_TRIM",
         "loggedReps": eff_logged,
         "trimStartSec": round(float(trim_start_sec), 2),
         "trimEndSec": round(float(eff_end), 2),
         "origDurSec": round(float(eff_orig), 2),
-        "groundTruthReps": prev.get("groundTruthReps"),
-        "verdicts": ["manual_trim_confirmed"],
-        "source": "manual_trim",
+        "groundTruthReps": eff_gt_reps,
+        "verdicts": eff_verdicts,
+        "source": clean_source,
         "updatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
     compare_fields = (
-        "date", "exId", "exName", "camera", "loggedReps",
-        "trimStartSec", "trimEndSec", "origDurSec",
+        "date", "exId", "exName", "camera", "loggedReps", "groundTruthReps",
+        "trimStartSec", "trimEndSec", "origDurSec", "source",
     )
     if prev and all(prev.get(f) == entry.get(f) for f in compare_fields):
         return False
 
+    # Drop any superseded auto_verified entry for the same clip
+    for k_old in [
+        k for k, v in idx_map.items()
+        if isinstance(v, dict) and str(v.get("fileName") or "").strip() == fn and str(v.get("source") or "") == "auto_verified"
+    ]:
+        idx_map.pop(k_old, None)
+
     idx_map[gt_key] = entry
     _atomic_write_json(idx_path, idx_map)
     return True
+
+
+def remove_auto_ground_truth_for_file(
+    root: Path,
+    file_name: str,
+    *,
+    sources: tuple[str, ...] = ("auto_verified", "backfill_approved"),
+) -> int:
+    """Remove non-manual ground-truth entries for `file_name` (used when criticized/undone)."""
+    fn = str(file_name or "").strip()
+    if not fn:
+        return 0
+    idx_path = Path(root) / "audits" / "ground_truth_index.json"
+    if not idx_path.is_file():
+        return 0
+    try:
+        idx_map = json.loads(idx_path.read_text(encoding="utf-8"))
+    except Exception:
+        return 0
+    if not isinstance(idx_map, dict):
+        return 0
+    drop_keys = [
+        k for k, v in idx_map.items()
+        if isinstance(v, dict)
+        and str(v.get("fileName") or "").strip() == fn
+        and str(v.get("source") or v.get("slug") or "").strip() in sources
+    ]
+    if not drop_keys:
+        return 0
+    for k in drop_keys:
+        idx_map.pop(k, None)
+    _atomic_write_json(idx_path, idx_map)
+    return len(drop_keys)
+
+
+def harvest_verified_audit_clips(
+    root: Path,
+    report: dict[str, Any],
+    *,
+    max_auto_per_bucket: int = 8,
+) -> int:
+    """Promote high-confidence clean audit clips (`OK` + exact logged rep match) into GT archives."""
+    if not isinstance(report, dict) or report.get("skipped"):
+        return 0
+    root = Path(root)
+    clips_dir = root / "clips"
+    idx_path = root / "audits" / "ground_truth_index.json"
+    idx_map: dict[str, Any] = {}
+    if idx_path.is_file():
+        try:
+            loaded = json.loads(idx_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                idx_map = loaded
+        except Exception:
+            idx_map = {}
+
+    _, _, rev_clips, clips_by_fn = _resolve_clip_lookup_maps(root)
+    date_str = str(report.get("date") or "").strip()
+
+    # Track files already holding sacred human ground-truth entries
+    protected_files: set[str] = set()
+    existing_auto_keys: dict[str, str] = {}
+    for k, item in idx_map.items():
+        if not isinstance(item, dict):
+            continue
+        fn_e = str(item.get("fileName") or "").strip()
+        if not fn_e:
+            continue
+        src_e = str(item.get("source") or item.get("slug") or "").strip()
+        if src_e in _HUMAN_GT_SOURCES or not src_e:
+            protected_files.add(fn_e)
+        elif src_e == "auto_verified":
+            existing_auto_keys[fn_e] = k
+
+    added = 0
+    dirty = False
+    for row in report.get("sets") or []:
+        if not isinstance(row, dict):
+            continue
+        if str(row.get("status") or "").strip() != "OK":
+            continue
+        fn = str(row.get("fileName") or "").strip()
+        if not fn or fn in protected_files or fn in existing_auto_keys:
+            continue
+        cam = str(row.get("camera") or "").strip()
+        if not cam or cam.lower() == "smith wide":
+            continue
+        ex_name = str(row.get("exName") or "").strip()
+        ex_id = str(row.get("exId") or "").strip() or (normalize_slug(ex_name) if ex_name else "")
+        if not ex_id:
+            continue
+        raw_lr = row.get("loggedReps")
+        raw_dr = row.get("repsDetected")
+        try:
+            lr = float(raw_lr) if raw_lr is not None else None
+            dr = float(raw_dr) if raw_dr is not None else None
+        except (TypeError, ValueError):
+            continue
+        if lr is None or dr is None or lr < 2.0 or abs(dr - lr) > 0.5:
+            continue
+        lead_d = float(row.get("leadDeadSec") or 0.0)
+        tail_d = float(row.get("tailDeadSec") or 0.0)
+        if lead_d > 2.5 or tail_d > 2.5:
+            continue
+
+        dt_row = date_str
+        vpath: Path | None = None
+        if dt_row and (clips_dir / dt_row / fn).is_file():
+            vpath = clips_dir / dt_row / fn
+        elif fn in clips_by_fn and clips_by_fn[fn].is_file():
+            vpath = clips_by_fn[fn]
+        elif fn in rev_clips and rev_clips[fn].is_file():
+            vpath = rev_clips[fn]
+        if vpath is None or not vpath.is_file():
+            continue
+        if not dt_row and _DATE_DIR_RE.fullmatch(vpath.parent.name):
+            dt_row = vpath.parent.name
+
+        clip_dur = float(row.get("clipDurSec") or (_probe_video_duration_sec(vpath) or 0.0))
+        if clip_dur <= 1.0:
+            continue
+
+        gt_key = f"auto_verified|{fn}"
+        idx_map[gt_key] = {
+            "slug": "auto_verified",
+            "date": dt_row,
+            "setKey": str(row.get("setKey") or f"auto_verified:{fn}"),
+            "exId": ex_id,
+            "exName": ex_name,
+            "camera": cam,
+            "fileName": fn,
+            "autoStatus": "OK",
+            "loggedReps": int(round(lr)) if abs(lr - round(lr)) < 1e-6 else lr,
+            "repsDetected": dr,
+            "clipDurSec": round(clip_dur, 2),
+            "groundTruthReps": int(round(lr)),
+            "verdicts": ["CLEAN"],
+            "source": "auto_verified",
+            "updatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        existing_auto_keys[fn] = gt_key
+        added += 1
+        dirty = True
+
+    if max_auto_per_bucket > 0:
+        buckets: dict[tuple[str, str], list[tuple[str, str, str]]] = defaultdict(list)
+        for k, item in idx_map.items():
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("source") or item.get("slug") or "") != "auto_verified":
+                continue
+            es = normalize_slug(str(item.get("exId") or item.get("exName") or ""))
+            cs = normalize_slug(str(item.get("camera") or ""))
+            buckets[(es, cs)].append((str(item.get("date") or ""), str(item.get("updatedAt") or ""), k))
+        for _bkey, items in buckets.items():
+            if len(items) > max_auto_per_bucket:
+                items.sort()
+                for _d, _u, old_k in items[: len(items) - max_auto_per_bucket]:
+                    idx_map.pop(old_k, None)
+                    dirty = True
+
+    if dirty:
+        _atomic_write_json(idx_path, idx_map)
+    return added
 
 
 def sync_manual_trims_to_ground_truth(root: Path) -> int:
@@ -788,6 +983,14 @@ def lookup_pose_profile(
     for es in ex_cands:
         hit = profs.get(f"{es}|*")
         if isinstance(hit, dict) and hit.get("active"):
+            if cam_slug:
+                # Never leak another camera's horizontal X position or framing height onto a new angle.
+                out = dict(hit)
+                out["stationCx"] = None
+                out["stationCxTol"] = None
+                out["medBh"] = None
+                out["wildcardCameraFallback"] = True
+                return out
             return hit
     return None
 
