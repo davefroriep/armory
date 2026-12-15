@@ -14,7 +14,7 @@ import {
 import { buildExercise, driveUrlFor, secondsSinceLastSet } from '../src/lifts/logic';
 import {
   AB_SHOOTOUT_PHRASES, SET_CONFIRM_TAGS, defaultReadbackForIntent, hasCommandTailAfterWake, hasWakeWord,
-  parseVoiceTranscript, pickSetConfirmTag, voiceIntentKey, voiceTokenMatchPct,
+  parseVoiceTranscript, pickSetConfirmTag, stripWakePrefix, voiceIntentKey, voiceTokenMatchPct,
 } from '../src/lifts/voiceParser';
 import { prescriptionFor, resolvePrescription } from '../src/lifts/prescriptions';
 import { TV_H, TV_W, WALLBOARD_HTML, computeTvPreviewFit } from '../src/wallboard/page';
@@ -349,6 +349,20 @@ describe('voice transcript parser', () => {
     expect(hasCommandTailAfterWake('Armory', 'armory', false)).toBe(false);
     expect(hasCommandTailAfterWake('Armory purple banana', 'armory', false)).toBe(true);
     expect(hasCommandTailAfterWake('purple banana', 'armory', true)).toBe(true);
+    expect(stripWakePrefix('Hey Jarvis, be 15 for 6', 'hey jarvis')).toBe('be 15 for 6');
+    expect(stripWakePrefix('Hey Pixel, be 15 for 6', 'hey pixel')).toBe('be 15 for 6');
+    expect(stripWakePrefix('Armory, purple banana', 'armory')).toBe('purple banana');
+    expect(stripWakePrefix('be 15 for 6', 'hey jarvis')).toBe('be 15 for 6');
+    expect(WALLBOARD_HTML).toContain('formatVoiceBannerText');
+    const scriptMatch = WALLBOARD_HTML.match(/<script>([\s\S]*)<\/script>/);
+    expect(scriptMatch).toBeTruthy();
+    const fnMatch = scriptMatch![1].match(/function formatVoiceBannerText[\s\S]*?\n\}/);
+    expect(fnMatch).toBeTruthy();
+    const formatBanner = new Function(`${fnMatch![0]}; return formatVoiceBannerText;`)() as (raw: string, wake?: string) => string;
+    expect(formatBanner('Didn’t catch “Hey Pixel, be 15 for 6”', 'hey jarvis')).toBe('Didn’t catch “be 15 for 6”');
+    expect(formatBanner('Didn’t catch “Hey Jarvis, be 15 for 6”', 'hey jarvis')).toBe('Didn’t catch “be 15 for 6”');
+    expect(formatBanner('Didn’t catch “Armory, purple banana”', 'armory')).toBe('Didn’t catch “purple banana”');
+    expect(formatBanner('✓ 1 Deadlift · 315 lb × 6', 'hey jarvis')).toBe('✓ 1 Deadlift · 315 lb × 6');
 
     expect(defaultReadbackForIntent({ kind: 'arm_wake' })).toBeNull();
     expect(defaultReadbackForIntent({ kind: 'log_current', reps: 10 })).toBe('For 10, got it');

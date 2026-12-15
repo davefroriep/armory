@@ -17,7 +17,7 @@ import { lifts } from './store';
 import type { LiftSet } from './types';
 import {
   defaultReadbackForIntent, describeVoiceIntent, hasCommandTailAfterWake, hasWakeWord,
-  parseVoiceTranscript, pickSetConfirmTag, voiceIntentKey, type VoiceIntent,
+  parseVoiceTranscript, pickSetConfirmTag, stripWakePrefix, voiceIntentKey, type VoiceIntent,
 } from './voiceParser';
 
 export interface VoiceActionNotice {
@@ -1387,14 +1387,11 @@ class VoiceController {
     if (!intent) {
       if (hasCommandTailAfterWake(pool[0], wakeWord, armed)) {
         this.armedUntilMs = 0;
-        const escapedWake = wakeWord.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const tailWords = pool[0]
-          .replace(new RegExp(`^.*?\\b${escapedWake}\\b[,.:;\\s-]*`, 'i'), '')
-          .trim()
-          .split(/\s+/)
-          .filter(Boolean);
+        const cleanTail = stripWakePrefix(pool[0], wakeWord);
+        const tailWords = cleanTail.split(/\s+/).filter(Boolean);
+        const displayHeard = cleanTail || pool[0];
         const chatterRoom = ev.source === 'room' && tailWords.length > 6;
-        const n = this.notice(`Didn’t catch “${pool[0]}”`, 'warn', true, chatterRoom ? null : "Didn't catch that");
+        const n = this.notice(`Didn’t catch “${displayHeard}”`, 'warn', true, chatterRoom ? null : "Didn't catch that");
         this.speakWithSource(chatterRoom ? null : "Didn't catch that", ev.source, n);
       } else {
         this.changed.emit();

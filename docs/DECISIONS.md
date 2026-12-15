@@ -110,6 +110,12 @@
 - ✅ **D006** (2026-12-12) **Share hosting = Tailscale Funnel not GitHub** — Shares served from OptiPlex via Tailscale Funnel https://optiplex.tail985e99.ts.net:8443/shares/ (GitHub Pages retired). Future: consider Cloudflare R2 (no egress fees) if hosting moves off-box
   - Evidence: DR doc line 150; funnel status verified; speedtest 78 down / 92 up Mbps
 
+## room-voice
+
+- ✅ **D039** (2026-12-15) **kill-client-wake-reprefix-and-strip-didnt-catch-prefix** — Removed client_wake SSE transcript re-prefixing on OptiPlex (killing Hey Pixel rewrites) and stripped wake-word prefixes from Didn't catch banners in app and wallboard
+  - Evidence: 193 Python tests ok, 371 Vitest tests ok, live /wallboard + /api/voice/status verified
+  - Files: server/armory_cam/room_voice.py, server/armory_cam/armory_cam_server.py, src/lifts/voiceParser.ts, src/lifts/voice.ts, src/wallboard/page.ts
+
 ## share
 
 - ♻️ **D001** (2026-12-12) **Share/peek encoder quality** — share+peek NVENC now p7 CQ16 maxrate 12M bufsize 24M (CPU fallback crf17 12M); was p6 CQ19 6.5M

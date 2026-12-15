@@ -464,27 +464,6 @@ def strip_wake_word(text: str, wake_word: str = "armory") -> str:
     return cur.strip()
 
 
-def _localize_sse_event(ev: dict[str, Any], target_wake: str | None) -> dict[str, Any]:
-    """Re-prefix a transcript SSE event for an individual subscriber's wake word."""
-    sub_wake = re.sub(r"\s+", " ", str(target_wake or "")).strip().lower()
-    if not sub_wake or ev.get("type") != "transcript":
-        return ev
-    src_wake = re.sub(r"\s+", " ", str(ev.get("wakeWord") or "")).strip().lower()
-    if src_wake == sub_wake:
-        return ev
-    raw_txt = str(ev.get("transcript") or "").strip()
-    if not raw_txt:
-        return ev
-    tail = strip_wake_word(raw_txt, src_wake or "armory") if src_wake else ""
-    disp = format_wake_display(sub_wake)
-    localized_txt = f"{disp}, {tail}" if tail else disp
-    out = dict(ev)
-    out["transcript"] = localized_txt
-    out["candidates"] = [localized_txt]
-    out["wakeWord"] = sub_wake
-    return out
-
-
 def matches_wake_word(text: str, wake_word: str = "armory") -> bool:
     """Return True if `text` contains the configured wake word (or common ASR variants)."""
     norm = normalize_wake_text(text)
@@ -3090,7 +3069,6 @@ class RoomVoiceService:
         self.wallboard_active = False
         self.context_readback = True
         self.context_wake_word = self.cfg.wake_word
-        self._client_wake_word = "armory"
         self.bias_phrases: list[str] = []
         self._active_set_weight: float | None = None
         self._active_set_reps: int | None = None
@@ -3344,8 +3322,7 @@ class RoomVoiceService:
         with self.lock:
             if self.sse_clients > 0:
                 wake = self._effective_wake_word_locked()
-                client_wake = (self._client_wake_word or wake).strip().lower() or wake
-                arm_text = format_wake_display(client_wake)
+                arm_text = format_wake_display(wake)
                 self.event_seq += 1
                 ev_id = self.event_seq
                 evt = {
@@ -3354,7 +3331,7 @@ class RoomVoiceService:
                     "tsMs": now_ms,
                     "transcript": arm_text,
                     "candidates": [arm_text],
-                    "wakeWord": client_wake,
+                    "wakeWord": wake,
                 }
                 self._events.append(evt)
                 self.seq += 1
@@ -3606,7 +3583,6 @@ class RoomVoiceService:
                     self.last_client_seen_mono = time.monotonic()
             if wake_word is not None and str(wake_word).strip():
                 clean_client_wake = str(wake_word).strip().lower()
-                self._client_wake_word = clean_client_wake
                 if self.cfg.wake_engine != "openwakeword":
                     self.context_wake_word = clean_client_wake
             if bias_phrases is not None:
@@ -3709,8 +3685,7 @@ class RoomVoiceService:
             armed_until = self.armed_until_ms
             if self.sse_clients > 0:
                 wake = self._effective_wake_word_locked()
-                client_wake = (self._client_wake_word or wake).strip().lower() or wake
-                arm_text = format_wake_display(client_wake)
+                arm_text = format_wake_display(wake)
                 self.event_seq += 1
                 self._events.append({
                     "type": "transcript",
@@ -3718,7 +3693,7 @@ class RoomVoiceService:
                     "tsMs": now_ms,
                     "transcript": arm_text,
                     "candidates": [arm_text],
-                    "wakeWord": client_wake,
+                    "wakeWord": wake,
                     "silentArm": True,
                 })
                 self.seq += 1
@@ -4016,8 +3991,7 @@ class RoomVoiceService:
             armed_until = self.armed_until_ms
             if self.sse_clients > 0:
                 wake = self._effective_wake_word_locked()
-                client_wake = (self._client_wake_word or wake).strip().lower() or wake
-                arm_text = format_wake_display(client_wake)
+                arm_text = format_wake_display(wake)
                 self.event_seq += 1
                 self._events.append({
                     "type": "transcript",
@@ -4025,7 +3999,7 @@ class RoomVoiceService:
                     "tsMs": now_ms,
                     "transcript": arm_text,
                     "candidates": [arm_text],
-                    "wakeWord": client_wake,
+                    "wakeWord": wake,
                     "silentArm": True,
                 })
                 self.seq += 1
@@ -4365,8 +4339,7 @@ class RoomVoiceService:
             armed_until = self.armed_until_ms
             if self.sse_clients > 0:
                 wake = self._effective_wake_word_locked()
-                client_wake = (self._client_wake_word or wake).strip().lower() or wake
-                arm_text = format_wake_display(client_wake)
+                arm_text = format_wake_display(wake)
                 self.event_seq += 1
                 self._events.append({
                     "type": "transcript",
@@ -4374,7 +4347,7 @@ class RoomVoiceService:
                     "tsMs": now_ms,
                     "transcript": arm_text,
                     "candidates": [arm_text],
-                    "wakeWord": client_wake,
+                    "wakeWord": wake,
                     "silentArm": True,
                 })
                 self.seq += 1
@@ -4897,7 +4870,6 @@ class RoomVoiceService:
         lone_wake_entry: dict[str, Any] | None = None
         with self.lock:
             wake = self._effective_wake_word_locked()
-            client_wake = (self._client_wake_word or wake).strip().lower() or wake
             was_armed = now_ms < self.armed_until_ms
             was_manual_wake = bool(self._armed_by_manual_wake and (was_armed or self._oww_awaiting_cmd))
             log_source = src_clean if src_clean != "mic" else ("manual_wake" if was_manual_wake else "mic")
@@ -4964,12 +4936,8 @@ class RoomVoiceService:
                     self._oww_followup_after_lone_wake = False
                     self._armed_by_manual_wake = False
                 display_clean = f"{format_wake_display(wake)}, {cmd_tail}"
-                if client_wake != wake and not matches_wake_word(display_clean, client_wake):
-                    sse_clean = f"{format_wake_display(client_wake)}, {cmd_tail}"
-                    sse_wake = client_wake
-                else:
-                    sse_clean = display_clean
-                    sse_wake = wake
+                sse_clean = display_clean
+                sse_wake = wake
                 has_wake = True
                 emitted = True
                 self.log.info(
@@ -5027,12 +4995,8 @@ class RoomVoiceService:
                         self._armed_by_manual_wake = False
                         self._oww_followup_after_lone_wake = False
                         display_clean = f"{format_wake_display(wake)}, {cmd_tail}"
-                        if client_wake != wake and not matches_wake_word(display_clean, client_wake):
-                            sse_clean = f"{format_wake_display(client_wake)}, {cmd_tail}"
-                            sse_wake = client_wake
-                        else:
-                            sse_clean = display_clean
-                            sse_wake = wake
+                        sse_clean = display_clean
+                        sse_wake = wake
                         has_wake = True
                         emitted = True
             else:
@@ -5782,7 +5746,7 @@ class RoomVoiceService:
         Never replays buffered transcripts older than `max_replay_age_ms` (default 12s) on reconnect
         so unlocking a sleeping phone minutes later never fires a stale 'record this' or set log.
         """
-        sub_wake = re.sub(r"\s+", " ", str(client_wake or "")).strip().lower()
+        _ = client_wake
         with self.lock:
             self.sse_clients += 1
             self.last_client_seen_mono = time.monotonic()
@@ -5813,8 +5777,7 @@ class RoomVoiceService:
                         last_ev_id = ev_id
                         if ev.get("type") == "remote_cmd":
                             continue
-                        frame_ev = _localize_sse_event(ev, sub_wake) if sub_wake else ev
-                        fresh_replay.append(json.dumps(frame_ev, separators=(",", ":")))
+                        fresh_replay.append(json.dumps(ev, separators=(",", ":")))
             for frame in fresh_replay:
                 yield f"data: {frame}\n\n".encode("utf-8")
             prev_listening = self.listening
@@ -5836,8 +5799,7 @@ class RoomVoiceService:
                         for ev in list(self._events):
                             if int(ev["id"]) > last_ev_id:
                                 last_ev_id = int(ev["id"])
-                                frame_ev = _localize_sse_event(ev, sub_wake) if sub_wake else ev
-                                to_send.append(json.dumps(frame_ev, separators=(",", ":")))
+                                to_send.append(json.dumps(ev, separators=(",", ":")))
                         cur_listening = self.listening
                         cur_ready = self._asr_transcribe_fn is not None or self._model is not None
                         cur_commit_mode = self.cfg.set_commit_mode

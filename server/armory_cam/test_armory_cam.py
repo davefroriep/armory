@@ -7592,7 +7592,6 @@ class ArmoryCamTests(unittest.TestCase):
         # Pixel APK pushes "armory" context -> must NOT overwrite server's "hey jarvis" wake word
         svc.set_context(active=True, wake_word="armory", readback=True)
         self.assertEqual(svc.status_dict()["wakeWord"], "hey jarvis")
-        self.assertEqual(svc._client_wake_word, "armory")
 
         # Idle audio with no wake -> 0 utterances queued
         idle_chunk = np.full(rv.VAD_FRAME_SAMPLES * 4, 0.05, dtype=np.float32)
@@ -7610,12 +7609,12 @@ class ArmoryCamTests(unittest.TestCase):
         self.assertTrue(svc._detector._in_speech)
         # Wait briefly for wake callback thread
         for _ in range(30):
-            if "begin" in duck_events and any(e.get("transcript") == "Armory" for e in svc._events):
+            if "begin" in duck_events and any(e.get("transcript") == "Hey Jarvis" for e in svc._events):
                 break
             time.sleep(0.02)
         self.assertIn("begin", duck_events)
         self.assertTrue(svc._wake_duck_held)
-        self.assertTrue(any(e.get("transcript") == "Armory" for e in svc._events))
+        self.assertTrue(any(e.get("transcript") == "Hey Jarvis" for e in svc._events))
 
         # Lone "Hey Jarvis" transcribed during capture -> stays armed + stays ducked!
         lone = svc._emit_transcript("Hey Jarvis.", latency_ms=120, from_oww=True)
@@ -7623,13 +7622,13 @@ class ArmoryCamTests(unittest.TestCase):
         self.assertTrue(lone.get("awaitingCommand"))
         self.assertTrue(svc._wake_duck_held)
 
-        # Actual command "225 for 8" -> dashboard shows "Hey Jarvis, 225 for 8", SSE emits "Armory, 225 for 8" for Pixel APK!
+        # Actual command "225 for 8" -> dashboard and SSE both emit "Hey Jarvis, 225 for 8" (never re-prefixed to client_wake)
         svc.sse_clients = 1
         em = svc._emit_transcript("225 for 8", latency_ms=280, from_oww=True)
         self.assertTrue(em["emitted"])
         self.assertEqual(em["transcript"], "Hey Jarvis, 225 for 8")
-        self.assertEqual(svc._events[-1]["transcript"], "Armory, 225 for 8")
-        self.assertEqual(svc._events[-1]["wakeWord"], "armory")
+        self.assertEqual(svc._events[-1]["transcript"], "Hey Jarvis, 225 for 8")
+        self.assertEqual(svc._events[-1]["wakeWord"], "hey jarvis")
 
         # Ack with TTS speech -> speaks confirmation & releases wake duck once finished
         svc.handle_ack(speech="225 for 8, locked in", text="✓ 225 lb × 8", kind="ok")
@@ -7645,7 +7644,7 @@ class ArmoryCamTests(unittest.TestCase):
         svc._emit_transcript("record this", latency_ms=150, from_oww=True)
         frame = next(stream).decode("utf-8")
         stream.close()
-        self.assertIn("Armory, record this", frame)
+        self.assertIn("Hey Jarvis, record this", frame)
 
     def test_dual_stage_listening_vs_speaking_ducking_and_dashboard_api(self) -> None:
         state = {"vol": -10.0, "cmds": []}
@@ -9326,11 +9325,12 @@ class ArmoryCamTests(unittest.TestCase):
         self.assertNotIn("end", duck_ops)
         self.assertIn("extend:10", duck_ops)
 
-        # Bare follow-up "done" while armed translates to SSE "Armory, done"
+        # Bare follow-up "done" while armed preserves real wake word ("Hey Jarvis, done") on SSE
         retry_em = svc_v._emit_transcript("done", latency_ms=140, from_oww=True)
         self.assertTrue(retry_em["emitted"])
         self.assertEqual(retry_em["transcript"], "Hey Jarvis, done")
-        self.assertEqual(svc_v._events[-1]["transcript"], "Armory, done")
+        self.assertEqual(svc_v._events[-1]["transcript"], "Hey Jarvis, done")
+        self.assertEqual(svc_v._events[-1]["wakeWord"], "hey jarvis")
 
         # Subsequent non-warn ack releases duck cleanly and resets streak
         svc_v.handle_ack(armed=False, kind="ok", text="✓ 50 lb × 8", speech="50 for 8, check")
@@ -16295,25 +16295,25 @@ class TestTonightFixesRegression(unittest.TestCase):
             _init_frame = json.loads(next(pixel_stream).decode("utf-8").split("data: ", 1)[1])
             self.assertEqual(svc.voice.sse_clients, 1)
 
-            # A second client or context update setting wakeWord="armory" must NOT hijack the Pixel stream
+            # A second client or context update setting wakeWord="armory" must NOT overwrite openWakeWord or re-prefix SSE transcripts
             svc.voice.set_context(active=True, wake_word="armory")
-            self.assertEqual(svc.voice._client_wake_word, "armory")
+            self.assertEqual(svc.voice.status_dict()["wakeWord"], "hey jarvis")
 
             armory_stream = svc.voice.subscribe_sse(client_wake="armory")
             _init_armory = next(armory_stream)
             with svc.voice.lock:
                 self.assertEqual(svc.voice.sse_clients, 2)
 
-            # Emit while global _client_wake_word is "armory": Pixel stream still gets "Hey Pixel, done"!
+            # Regardless of subscriber client_wake ("hey pixel" / "armory"), SSE emits the real wake word ("Hey Jarvis, done")
             svc.voice._emit_transcript("Hey Jarvis, done", latency_ms=40, from_oww=True, source="armoryclicker")
 
             pixel_ev = json.loads(next(pixel_stream).decode("utf-8").split("data: ", 1)[1])
             armory_ev = json.loads(next(armory_stream).decode("utf-8").split("data: ", 1)[1])
             self.assertEqual(pixel_ev["type"], "transcript")
-            self.assertEqual(pixel_ev["transcript"], "Hey Pixel, done")
-            self.assertEqual(pixel_ev["wakeWord"], "hey pixel")
-            self.assertEqual(armory_ev["transcript"], "Armory, done")
-            self.assertEqual(armory_ev["wakeWord"], "armory")
+            self.assertEqual(pixel_ev["transcript"], "Hey Jarvis, done")
+            self.assertEqual(pixel_ev["wakeWord"], "hey jarvis")
+            self.assertEqual(armory_ev["transcript"], "Hey Jarvis, done")
+            self.assertEqual(armory_ev["wakeWord"], "hey jarvis")
 
             pixel_stream.close()
             armory_stream.close()

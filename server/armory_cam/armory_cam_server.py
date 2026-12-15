@@ -32336,13 +32336,13 @@ def create_app(service: ArmoryCamService) -> Flask:
         clean_wake = str(wake_arg).strip() if wake_arg is not None else ""
         if clean_wake:
             with service.voice.lock:
-                should_set_global = service.voice.sse_clients == 0
+                should_set_global = service.voice.sse_clients == 0 and service.voice.cfg.wake_engine != "openwakeword"
             if should_set_global:
                 service.voice.set_context(wake_word=clean_wake)
         after_raw = request.args.get("afterId")
         after_id = int(after_raw) if after_raw and after_raw.isdigit() else None
         resp = Response(
-            service.voice.subscribe_sse(after_id=after_id, client_wake=clean_wake or None),
+            service.voice.subscribe_sse(after_id=after_id),
             mimetype="text/event-stream",
         )
         resp.headers["Cache-Control"] = "no-cache"

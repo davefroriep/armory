@@ -1105,4 +1105,46 @@ describe('VoiceController room source relay', () => {
     expect(sess.exs[1].sets[0].r).toBe(6);
     expect(voice.cursor).toEqual({ exUid: 'u_bench', setId: 'b2' });
   });
+
+  it('strips wake-word prefix from Didn’t catch notices and logs Hey Jarvis commands even when phone voiceWakeWord is hey pixel', async () => {
+    const sess = makeBenchSession('sess_strip_wake_didnt_catch');
+    mockState.activeSess = sess;
+    updateSettings({ voiceWakeWord: 'hey pixel', voiceRoomWakeWord: 'hey jarvis' });
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ ok: true, spoke: true }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      voice.receiveRoomSseFrame(JSON.stringify({
+        type: 'transcript',
+        id: 9201,
+        tsMs: Date.now(),
+        transcript: 'Hey Jarvis, be 15 for 6',
+        candidates: ['Hey Jarvis, be 15 for 6'],
+        wakeWord: 'hey jarvis',
+      }));
+      await new Promise((r) => setTimeout(r, 15));
+
+      expect(voice.lastAction?.text).toBe('Didn’t catch “be 15 for 6”');
+      expect(voice.lastAction?.text).not.toContain('Hey Pixel');
+      expect(voice.lastAction?.text).not.toContain('Hey Jarvis');
+
+      voice.receiveRoomSseFrame(JSON.stringify({
+        type: 'transcript',
+        id: 9202,
+        tsMs: Date.now(),
+        transcript: 'Hey Jarvis, 315 for 6',
+        candidates: ['Hey Jarvis, 315 for 6'],
+        wakeWord: 'hey jarvis',
+      }));
+      await new Promise((r) => setTimeout(r, 15));
+
+      expect(sess.exs[0].sets[0].done).toBe(true);
+      expect(Math.round((sess.exs[0].sets[0].w ?? 0) / KG_PER_LB)).toBe(315);
+      expect(sess.exs[0].sets[0].r).toBe(6);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

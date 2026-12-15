@@ -826,6 +826,31 @@ export function hasWakeWord(raw: string, wakeWord?: string): boolean {
   return buildWakeRegex(wakeWord).test(norm);
 }
 
+/** Strips any leading wake phrase + punctuation from `raw`, returning the command tail (or trimmed `raw` if no wake match). */
+export function stripWakePrefix(raw: string, wakeWord?: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const candidates = [wakeWord, 'hey jarvis', 'hey pixel', 'armory']
+    .map((w) => (w ?? '').trim())
+    .filter((w, i, arr) => !!w && arr.indexOf(w) === i);
+  let cur = trimmed;
+  for (let pass = 0; pass < 2; pass++) {
+    let matched = false;
+    for (const cand of candidates) {
+      const wakeRe = buildWakeRegex(cand);
+      const leadRe = new RegExp(`^(?:${wakeRe.source})[,.:;\\s\\u2014\\u2013-]*`, 'i');
+      const m = leadRe.exec(cur);
+      if (m && m[0].length > 0) {
+        cur = cur.slice(m[0].length).trim();
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) break;
+  }
+  return cur;
+}
+
 /** True when user spoke something after the wake word (or while already armed) — gates "Didn't catch that" away from ambient chatter. */
 export function hasCommandTailAfterWake(raw: string, wakeWord?: string, armed = false): boolean {
   const norm = normalizeVoiceText(raw);

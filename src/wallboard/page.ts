@@ -1352,6 +1352,33 @@ function patchCardioDom(st, nowStr, badgesHtml, hr, hrColor) {
   }
 }
 
+function formatVoiceBannerText(raw, wakeWord) {
+  const txt = String(raw || '');
+  const m = /^(Didn[’']t catch\\s+[“"])(.+?)([”"])$/i.exec(txt);
+  if (!m) return txt;
+  const inner = m[2].trim();
+  const wakes = [];
+  [wakeWord, 'hey jarvis', 'hey pixel', 'armory'].forEach((w) => {
+    const clean = String(w || '').trim().toLowerCase();
+    if (clean && wakes.indexOf(clean) === -1) wakes.push(clean);
+  });
+  let cur = inner;
+  for (let pass = 0; pass < 2; pass++) {
+    let stripped = false;
+    for (let i = 0; i < wakes.length; i++) {
+      const escW = wakes[i].replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&').replace(/\\s+/g, '\\\\s+');
+      const re = new RegExp('^(?:(?:hey|ok|okay)\\\\s+)?' + escW + '\\\\b[,.:;\\\\s\\\\u2014\\\\u2013-]*', 'i');
+      if (re.test(cur)) {
+        cur = cur.replace(re, '').trim();
+        stripped = true;
+        break;
+      }
+    }
+    if (!stripped) break;
+  }
+  return m[1] + (cur || inner) + m[3];
+}
+
 function render(st) {
   if (!st) return;
   if (st.htmlVersion && window.__WB_HTML_VER && st.htmlVersion !== window.__WB_HTML_VER) {
@@ -1393,7 +1420,7 @@ function render(st) {
   const clickerBadge = ckInfo
     ? '<div class="ck-pill' + (ckInfo.connected ? ' on' : '') + '" id="ckPill"><i class="dot"></i><span>' + esc(ckInfo.label) + '</span></div>'
     : '';
-  const banner = st.mode === 'lift' && v.banner ? '<div class="vtoast ' + esc(v.banner.kind) + '">' + esc(v.banner.text) + '</div>' : '';
+  const banner = st.mode === 'lift' && v.banner ? '<div class="vtoast ' + esc(v.banner.kind) + '">' + esc(formatVoiceBannerText(v.banner.text, v.wakeWord)) + '</div>' : '';
 
   const hr = st.hr || {};
   const hrColor = ZCOL[hr.zone || 0] || '#fff';
