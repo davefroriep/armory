@@ -1,6 +1,6 @@
 # ArmoryClicker Polar Soap-Bar Pod — Master Engineering Spec (`Rev v4.1` — 2-Part Front-Housing-First Haptic Pod, `D2` Dual-Mic, FW `Rev v3.4.10`)
 
-> **Audio, Firmware (`Rev v3.4.10`), Server DSP & Benchmark Ledger:** See [ARMORY_CLICKER_MASTER_REFERENCE.md](../../docs/ARMORY_CLICKER_MASTER_REFERENCE.md) and [`dual_mic_dsp.py`](../../server/armory_cam/dual_mic_dsp.py) for the radio stack, NLMS adaptive noise cancellation DSP, and settled benchmarks. *(Archived `vX` JLCPCB single-board concept lives in `hardware/armory_strap_button/sandbox_v4/`.)*
+> **Audio, Firmware (`Rev v3.4.10`), Server DSP & Benchmark Ledger:** See [ARMORY_CLICKER_MASTER_REFERENCE.md](../../docs/ARMORY_CLICKER_MASTER_REFERENCE.md) and [`dual_mic_dsp.py`](../../server/armory_cam/dual_mic_dsp.py) for the radio stack, NLMS adaptive noise cancellation DSP, and settled benchmarks. *(Archived `vX` JLCPCB single-board concept lives in `hardware/armory_strap_button/archive_vx/`.)*
 
 ## Executive Summary
 
