@@ -1,15 +1,18 @@
 """
 build_armoryclicker_v4_cad.py
-CANONICAL PRODUCTION CAD GENERATOR — ArmoryClicker Rev v4.1 (2-Part Front-Housing-First Haptic Pod).
+CANONICAL PRODUCTION CAD GENERATOR — ArmoryClicker Rev v4.2 (2-Part Front-Housing-First Haptic Pod).
 
-ArmoryClicker v4.1: 2-Part Front-Housing-First Architecture (48.80 x 38.60 x 11.10 mm, 66.90 mm Wings)
+ArmoryClicker v4.2: 2-Part Front-Housing-First Architecture (48.80 x 38.60 x 11.10 mm, 66.90 mm Wings)
   - Part 1 — P1 Front Housing (armoryclicker_v4_front_d2.step, prints face-down at Z_print=0):
       * Integral D2 Down & Out 40.0 mm dual-mic cups (proud-pad 0.85 mm cup rims for in-situ jumper soldering)
       * Components-UP (belly_down=False) XIAO ESP32-C6 on south-only ceiling piers w/ 0.40 mm front LED windows
         (CHG1 & D4 visible while worn!), 1-piece -Y USB-C cutout, and south DIV1 wire slot
       * Restored full-size 22.80 x 21.60 mm living-hinge flex-paddle (Y=-7.00..+15.80) over XIAO north half
         w/ 0.80 mm underside Y-stiffener rib (>= 0.71 mm clear above C6) & upside-down SW1 3-wall U-cradle
-      * Bigger, bolder front-face deboss ("ARMORY" 4.0 mm / "v4.1" 4.6 mm)
+      * Integrated 2-layer 42-deg mechanical-lock stepped text pocket ("ARMORY" 3.9 mm / "v4.2" 4.6 mm)
+  - Part 1B — P1_TEXT Flush Inlay (armoryclicker_v4_front_text_inlay.step, prints face-down at Z=0..0.40 mm):
+      * Matching +0.18 mm flared dovetail inlay + 0.20 mm outer auto-centering ring (3.00 mm outside P1)
+      * Works identically in Blue PETG-in-Black PETG or White PLA-in-Black PETG (auto-centers to 0.000 mm)
   - Part 2 — P2 Winged Chest Backplate (armoryclicker_v4_backplate.step, prints chest-down at Z=0):
       * Flush 66.90 mm v3.13 Polar strap wings + deep 7.20 x 2.80 mm (R=10.657 mm) full-width underside
         strap-entry ramps (|Y| <= 16.30 flush into side bars) + 0.60 mm internal sloped floor wedges
@@ -44,8 +47,11 @@ from build123d import (
     Box,
     BuildLine,
     BuildSketch,
+    Compound,
     Cylinder,
+    Face,
     FontStyle,
+    Kind,
     Line,
     Plane,
     Polyline,
@@ -53,6 +59,7 @@ from build123d import (
     SlotOverall,
     Text,
     ThreePointArc,
+    Wire,
     chamfer,
     export_step,
     extrude,
@@ -121,6 +128,112 @@ SW_CY_V4 = 10.90
 SW_HALF_C = v313.SW_HALF_C  # 3.165 mm -> pocket X=35.435..41.765, Y=7.735..14.065
 SW_BODY_Z0 = 5.85           # SW1 body glued flat against Z=9.35 (3.50 mm tall -> bottom Z=5.85)
 SW_STEM_TIP_Z = 4.24        # 9.35 - 5.11 = 4.24 mm -> fixed P2 plunger post stops at Z=4.16 mm (0.08 mm gap)
+
+
+def poly_wire(w, seg=0.14):
+    """Polygonize wire edges cleanly so 2D glyph offsets never choke on short spline segments."""
+    pts = []
+    for e in w.edges():
+        n = max(1, int(round(e.length / seg)))
+        for j in range(n):
+            p = e.position_at(j / n)
+            if not pts or ((p.X - pts[-1][0]) ** 2 + (p.Y - pts[-1][1]) ** 2) > 1e-6:
+                pts.append((p.X, p.Y, 0.0))
+    if len(pts) > 2 and ((pts[0][0] - pts[-1][0]) ** 2 + (pts[0][1] - pts[-1][1]) ** 2) <= 1e-6:
+        pts.pop()
+    return Wire.make_polygon(pts)
+
+
+def _hole_shrink(piw, amt):
+    a0 = Face(piw).area
+    for sign in (-1.0, +1.0):
+        try:
+            cand = piw.offset_2d(sign * amt, kind=Kind.ARC)
+            a1 = Face(cand).area
+            if 0.02 < a1 < a0:
+                return cand
+        except Exception:
+            pass
+    return None
+
+
+def _hole_expand(piw, amt):
+    a0 = Face(piw).area
+    for sign in (+1.0, -1.0):
+        try:
+            cand = piw.offset_2d(sign * amt, kind=Kind.ARC)
+            if Face(cand).area > a0:
+                return cand
+        except Exception:
+            pass
+    raise RuntimeError(f"Failed to expand inner glyph hole by {amt}")
+
+
+def offset_glyph_pair(face, inlay_amt=0.18, pocket_amt=0.26, clr=0.08):
+    """Build matched Layer-2 (inlay, pocket) faces keeping tiny inner PETG islands anchored to roof."""
+    ow = poly_wire(face.outer_wire())
+    ow_orig_area = Face(ow).area
+
+    def _expand_outer(amt):
+        cand = ow.offset_2d(amt, kind=Kind.ARC)
+        out = cand if Face(cand).area > ow_orig_area else ow.offset_2d(-amt, kind=Kind.ARC)
+        assert Face(out).area > ow_orig_area, "Outer glyph wire did not expand!"
+        return out
+
+    ow_inlay = _expand_outer(inlay_amt)
+    ow_pocket = _expand_outer(pocket_amt)
+
+    inners_inlay, inners_pocket = [], []
+    for iw in face.inner_wires():
+        piw = poly_wire(iw)
+        s_poc = _hole_shrink(piw, pocket_amt)
+        s_inl = _hole_shrink(piw, inlay_amt)
+        if s_poc is not None and s_inl is not None and Face(s_poc).area >= 0.15:
+            inners_inlay.append(s_inl)
+            inners_pocket.append(s_poc)
+        else:
+            inners_inlay.append(_hole_expand(piw, clr))
+            inners_pocket.append(piw)
+    return Face(ow_inlay, inners_inlay), Face(ow_pocket, inners_pocket)
+
+
+def _union_shapes(shapes):
+    res = shapes[0]
+    for s in shapes[1:]:
+        res = res + s
+    return res
+
+
+def _build_v42_dovetail_text_solids():
+    """Build 2-layer 42-deg support-free mechanical-lock inlay & pocket solids in mated coords."""
+    text_specs = [
+        ("ARMORY", 3.9, 12.4, -2.4),
+        ("v4.2", 4.6, 12.4, +2.5),
+    ]
+    orig_faces, inlay_l2_faces, pocket_l2_faces = [], [], []
+    for label, fs, tx, ty in text_specs:
+        sk = Plane.XY * Text(label, font_size=fs, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER))
+        for raw_f in sk.faces():
+            ft = raw_f.rotate(Axis.Z, 180.0).translate((tx, ty, 0.0))
+            ow = poly_wire(ft.outer_wire())
+            iws = [poly_wire(iw) for iw in ft.inner_wires()]
+            orig_faces.append(Face(ow, iws))
+            f_18, f_26 = offset_glyph_pair(ft, inlay_amt=0.18, pocket_amt=0.26, clr=0.08)
+            inlay_l2_faces.append(f_18)
+            pocket_l2_faces.append(f_26)
+
+    bb_p26 = Compound(children=pocket_l2_faces).bounding_box()
+    print(f"v4.2 Text L2 (+0.26 mm) Bounds: X=[{bb_p26.min.X:.2f}, {bb_p26.max.X:.2f}], Y=[{bb_p26.min.Y:.2f}, {bb_p26.max.Y:.2f}]")
+    assert 3.40 <= bb_p26.min.X and bb_p26.max.X <= 21.40, f"Text X exceeds flat [3.40, 21.40] roof: [{bb_p26.min.X:.2f}, {bb_p26.max.X:.2f}]"
+    assert -4.60 <= bb_p26.min.Y and bb_p26.max.Y <= 4.60, f"Text Y exceeds [-4.60, +4.60] safe zone: [{bb_p26.min.Y:.2f}, {bb_p26.max.Y:.2f}]"
+
+    inlay_l1 = [extrude(f, amount=0.21).translate((0.0, 0.0, H_TOTAL - 0.21)) for f in orig_faces]
+    inlay_l2 = [extrude(f, amount=0.20).translate((0.0, 0.0, H_TOTAL - 0.40)) for f in inlay_l2_faces]
+    inlay_mated = _union_shapes(inlay_l1 + inlay_l2)
+
+    pocket_l1 = _union_shapes([extrude(f, amount=0.41).translate((0.0, 0.0, H_TOTAL - 0.21)) for f in orig_faces])
+    pocket_l2 = _union_shapes([extrude(f, amount=0.20).translate((0.0, 0.0, H_TOTAL - 0.40)) for f in pocket_l2_faces])
+    return inlay_mated, pocket_l1, pocket_l2
 
 
 def _c6_front_keepout_xy(ref_name):
@@ -558,17 +671,11 @@ def build_v4_production():
     # XIAO roof pocket confined strictly south of paddle U-slot (Y <= -8.20 mm; full USB-C & LED clearance)
     c6_pocket = v313._rounded_rect_prism(25.20, 44.32, -16.60, -8.20, LID_CEIL_Z - 0.15, XIAO_CEIL_Z, 1.80)
 
-    # Bigger, bolder front-face deboss text ("ARMORY" 4.0 mm + "v4.1" 4.6 mm)
-    tx, y_armory, y_rev, s1, s2 = 12.4, -2.4, +2.5, 4.0, 4.6
-    d1 = extrude(Plane.XY.offset(H_TOTAL - 0.40) * Text("ARMORY", font_size=s1, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).rotate(Axis.Z, 180.0).translate((tx, y_armory, 0.0))
-    d2 = extrude(Plane.XY.offset(H_TOTAL - 0.40) * Text("v4.1", font_size=s2, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).rotate(Axis.Z, 180.0).translate((tx, y_rev, 0.0))
-    d1_bb, d2_bb = d1.bounding_box(), d2.bounding_box()
-    assert 3.40 <= d1_bb.min.X and d1_bb.max.X <= 21.40, f"ARMORY X out of flat roof: [{d1_bb.min.X:.2f}, {d1_bb.max.X:.2f}]"
-    assert -4.40 <= d1_bb.min.Y and d2_bb.max.Y <= 4.40, f"Text Y exceeds safe Bay 1 roof: [{d1_bb.min.Y:.2f}, {d2_bb.max.Y:.2f}]"
-
-    lm = _add_v4_paddle_and_upsidedown_sw1(lid_base - d1 - d2 - c6_pocket, LID_CEIL_Z, H_TOTAL)
-    assert lm.is_inside((tx, y_armory, H_TOTAL - 0.55)), "Roof backing missing under ARMORY!"
-    assert lm.is_inside((tx, y_rev, H_TOTAL - 0.55)), "Roof backing missing under v4.1!"
+    # 2-layer 42-deg mechanical-lock stepped pocket ("ARMORY" 3.9 mm + "v4.2" 4.6 mm) + matching flush inlay
+    inlay_mated, pocket_l1, pocket_l2 = _build_v42_dovetail_text_solids()
+    lm = _add_v4_paddle_and_upsidedown_sw1(lid_base - pocket_l1 - pocket_l2 - c6_pocket, LID_CEIL_Z, H_TOTAL)
+    assert lm.is_inside((12.4, -2.4, H_TOTAL - 0.55)), "Roof backing missing under ARMORY!"
+    assert lm.is_inside((12.4, +2.5, H_TOTAL - 0.55)), "Roof backing missing under v4.2!"
 
     lm = _add_v4_mic_cup_proud_pads(
         lm, LID_CEIL_Z, H_TOTAL, side_y=-1, mic_cy_abs=v313.MIC_CY_DUAL,
@@ -615,23 +722,48 @@ def build_v4_production():
     assert lm.is_inside((usb_x, Y_MIN + 1.0, 5.95)), "P1 -Y wall below USB-C above split shelf too thin!"
     print("[PASS] 1-Piece P1 -Y USB-C Stadium (11.00 x 4.00 @ Z=8.27) + Full-Size Paddle verified.")
 
+    # Print orientation & exact auto-centered sacrificial alignment frame for P1_TEXT inlay
+    inlay_letters_print = inlay_mated.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, H_TOTAL))
+    lbb = lid_print.bounding_box()
+    frame_gap, frame_w = 3.00, 0.80
+    align_frame = (
+        PosBox(lbb.min.X - frame_gap - frame_w, lbb.max.X + frame_gap + frame_w, lbb.min.Y - frame_gap - frame_w, lbb.max.Y + frame_gap + frame_w, 0.00, 0.20)
+        - PosBox(lbb.min.X - frame_gap, lbb.max.X + frame_gap, lbb.min.Y - frame_gap, lbb.max.Y + frame_gap, -0.05, 0.25)
+    )
+    inlay_print = Compound(children=[inlay_letters_print, align_frame])
+
+    ibb = inlay_print.bounding_box()
+    inlay_cx, inlay_cy = 0.5 * (ibb.min.X + ibb.max.X), 0.5 * (ibb.min.Y + ibb.max.Y)
+    lid_cx, lid_cy = 0.5 * (lbb.min.X + lbb.max.X), 0.5 * (lbb.min.Y + lbb.max.Y)
+    assert abs(inlay_cx - lid_cx) < 0.001 and abs(inlay_cy - lid_cy) < 0.001, (
+        f"Inlay vs Lid XY center mismatch: ({inlay_cx:.4f},{inlay_cy:.4f}) vs ({lid_cx:.4f},{lid_cy:.4f})"
+    )
+    assert abs(ibb.min.Z) < 0.001 and abs(ibb.max.Z - 0.40) < 0.001, f"Inlay Z bad: [{ibb.min.Z}, {ibb.max.Z}]"
+    assert abs(lbb.min.Z) < 0.001 and abs(lbb.max.Z - 6.06) < 0.001, f"Lid Z bad: [{lbb.min.Z}, {lbb.max.Z}]"
+    inter_inlay = inlay_print.intersect(lid_print)
+    vol_inlay = sum(s.volume for s in inter_inlay.solids()) if inter_inlay and hasattr(inter_inlay, "solids") and len(inter_inlay.solids()) > 0 else 0.0
+    print(f"v4.2 Text Inlay vs Lid Interference: {vol_inlay:.6f} mm^3 (Center: ({inlay_cx:.4f}, {inlay_cy:.4f}))")
+    assert vol_inlay < 1e-4, f"Inlay collides with Lid: {vol_inlay:.6f} mm^3"
+
     inter = base.intersect(lm)
     vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
-    print(f"ArmoryClicker v4.1 Mated Interference: {vol:.6f} mm^3")
+    print(f"ArmoryClicker v4.2 Mated Interference: {vol:.6f} mm^3")
     assert vol < 0.15, f"Mated collision: {vol:.4f} mm^3"
 
     # Export ONLY pre-oriented (Z=0) Production STEPs to models/
     os.makedirs(MODELS_DIR, exist_ok=True)
     b_path = os.path.join(MODELS_DIR, "armoryclicker_v4_backplate.step")
     l_path = os.path.join(MODELS_DIR, "armoryclicker_v4_front_d2.step")
+    t_path = os.path.join(MODELS_DIR, "armoryclicker_v4_front_text_inlay.step")
     d_path = os.path.join(MODELS_DIR, "armoryclicker_v4_haptic_coupling_dome.step")
     dome = Cylinder(radius=5.20, height=0.90, align=(Align.CENTER, Align.CENTER, Align.MIN))
     dome_top_edge = [e for e in dome.edges() if abs(e.bounding_box().min.Z - 0.90) < 0.03]
     dome = chamfer(dome_top_edge, length=0.50)
     export_step(base, b_path)
     export_step(lid_print, l_path)
+    export_step(inlay_print, t_path)
     export_step(dome, d_path)
-    print(f"Exported v4.1 production STEPs:\n  {b_path}\n  {l_path}\n  {d_path}")
+    print(f"Exported v4.2 production STEPs:\n  {b_path}\n  {l_path}\n  {t_path}\n  {d_path}")
 
     # Verify wire routes through P2 DIV1 notches & open +Y path against BOTH P2 (base) and P1 (lm)
     pins = XIAO_FR["pins"]
@@ -656,8 +788,8 @@ def build_v4_production():
 
     # Write Gate-4 Verification Spec JSON
     spec = {
-        "project": "ArmoryClicker v4.1 Production (48.8 x 38.6 x 11.1 mm — Full-Size Paddle + 7.2 mm Strap Ramps)",
-        "title": "ArmoryClicker v4.1 — 22.8x21.6 mm Paddle + 7.2x2.8 mm Strap Ramps / P2 XIAO Backstops",
+        "project": "ArmoryClicker v4.2 Production (48.8 x 38.6 x 11.1 mm — Full-Size Paddle + 7.2 mm Strap Ramps + Flush Inlay)",
+        "title": "ArmoryClicker v4.2 — 22.8x21.6 mm Paddle + 7.2x2.8 mm Ramps + 42-deg Flush Text Inlay",
         "architecture": "method2",
         "uses_wire_combs": False,
         "has_usb_port": False,  # Verified above directly on P1 (armoryclicker_v4_front_d2.step)
