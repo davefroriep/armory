@@ -82,7 +82,13 @@ class ButtonEngine {
   }
 
   // Called right after deep-sleep wake so single, double, triple, or hold wake presses all dispatch!
-  void dispatchWakePress(uint64_t wakeMask, uint32_t bootCompMs = 0, void (*onWaitTick)() = nullptr) {
+  void dispatchWakePress(
+      uint64_t wakeMask,
+      uint32_t bootCompMs = 0,
+      void (*onWaitTick)() = nullptr,
+      uint32_t preFirstRelMs = 0,
+      uint8_t preTapCount = 0,
+      uint32_t preLastRelMs = 0) {
     if (!cb_) return;
     const bool w1 = (wakeMask & (1ULL << PIN_BTN1)) != 0;
     const bool w2 = (PIN_BTN2 >= 0) && ((wakeMask & (1ULL << PIN_BTN2)) != 0);
@@ -90,21 +96,39 @@ class ButtonEngine {
 
     const int wakePin = w2 && !w1 ? PIN_BTN2 : PIN_BTN1;
     const uint8_t bid = (PIN_BTN2 >= 0 && wakePin == PIN_BTN2) ? 2 : 1;
-    const uint32_t effLongMs = (longPressMs > bootCompMs + 40UL) ? (longPressMs - bootCompMs) : longPressMs;
-    uint32_t t0 = millis();
     bool isLong = false;
-    while (digitalRead(wakePin) == LOW) {
-      if (onWaitTick) onWaitTick();
-      if (millis() - t0 >= effLongMs) {
+    uint8_t taps = (preTapCount > 0) ? min<uint8_t>(preTapCount, 3) : 1;
+    uint32_t lastRel = (preLastRelMs > 0) ? preLastRelMs : millis();
+
+    if (preFirstRelMs > 0) {
+      // Button already released at least once while setup() was running
+      if (preTapCount <= 1 && (preFirstRelMs + bootCompMs) >= longPressMs) {
         isLong = true;
-        break;
+      } else if ((mode == ButtonLayoutMode::ONE_BUTTON || bid == 2) &&
+                 digitalRead(wakePin) == LOW && taps < 3) {
+        // Subsequent tap already started and is still held as setup() completed
+        taps++;
+        uint32_t pStart = millis();
+        while (digitalRead(wakePin) == LOW && (millis() - pStart) < longPressMs) {
+          if (onWaitTick) onWaitTick();
+          delay(4);
+        }
+        lastRel = millis();
       }
-      delay(4);
+    } else {
+      // Still held LOW entering dispatchWakePress (or no ISR data)
+      while (digitalRead(wakePin) == LOW) {
+        if (onWaitTick) onWaitTick();
+        if ((millis() + bootCompMs) >= longPressMs) {
+          isLong = true;
+          break;
+        }
+        delay(4);
+      }
+      lastRel = millis();
     }
 
-    uint8_t taps = 1;
     if (!isLong && (mode == ButtonLayoutMode::ONE_BUTTON || bid == 2)) {
-      uint32_t lastRel = millis();
       while ((millis() - lastRel) < multiTapMs && taps < 3) {
         if (onWaitTick) onWaitTick();
         if (digitalRead(wakePin) == LOW) {
@@ -124,7 +148,17 @@ class ButtonEngine {
       }
     }
 
-    lastTouchMs_ = millis();
+    // Sync BtnChannel state BEFORE firing callback so holding wake_long into loop() never double-fires on release
+    BtnChannel& ch = (bid == 2) ? b2_ : b1_;
+    const bool stillLow = (digitalRead(wakePin) == LOW);
+    const uint32_t syncNow = millis();
+    ch.rawLast = stillLow;
+    ch.stablePressed = stillLow;
+    ch.lastBounceMs = syncNow;
+    ch.pressStartMs = syncNow;
+    ch.longFired = isLong && stillLow;
+    ch.tapCount = 0;
+    lastTouchMs_ = syncNow;
     if (isLong) {
       const char* act = (mode == ButtonLayoutMode::ONE_BUTTON) ? "voice" : (bid == 1 ? "undo" : "record");
       recordEvent("Long Hold", act, longPressMs, 0, longPressMs);

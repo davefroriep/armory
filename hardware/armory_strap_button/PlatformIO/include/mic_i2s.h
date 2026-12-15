@@ -443,12 +443,12 @@ class MicI2S {
     stopRingCapture();
     if (!reinitSlotMode(true)) {
       out.status = "not_ready";
-      (void)reinitSlotMode(false);
+      (void)reinitSlotMode(defaultStereo_);
       return false;
     }
     if (!ensureEnabled()) {
       out.status = "not_ready";
-      (void)reinitSlotMode(false);
+      (void)reinitSlotMode(defaultStereo_);
       return false;
     }
     gain = constrain(gain, 1.0f, 16.0f);

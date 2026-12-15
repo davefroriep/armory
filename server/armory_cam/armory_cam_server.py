@@ -16161,6 +16161,25 @@ class ArmoryCamService:
             return None
         return round(fv, digits)
 
+    @staticmethod
+    def _infer_clicker_pod_id(info: dict[str, Any]) -> str | None:
+        if not isinstance(info, dict):
+            return None
+        ip = str(info.get("ip") or info.get("mic_ip") or "").strip()
+        pod_raw = str(info.get("pod") or "").strip().lower()
+        mic_url = str(info.get("mic_url") or "").strip().lower()
+        if ip == "192.168.1.35" or "d2" in pod_raw or "pod2" in pod_raw or "ch=2" in mic_url:
+            return "pod2"
+        if ip == "192.168.1.34" or "single" in pod_raw or "pod1" in pod_raw:
+            return "pod1"
+        awk = info.get("awake_sec", info.get("awakeSec"))
+        try:
+            if awk is not None and int(awk) >= 0:
+                return "pod1" if int(awk) >= 100_000 else "pod2"
+        except (TypeError, ValueError):
+            pass
+        return None
+
     def record_clicker_battery_sample(self, event_type: str, info: dict[str, Any]) -> dict[str, Any] | None:
         """Append one normalized ArmoryClicker battery/power telemetry row to logs/clicker_battery.jsonl."""
         if not isinstance(info, dict):
@@ -16178,15 +16197,22 @@ class ArmoryCamService:
 
         usb_raw = info.get("usb_plugged", info.get("usbPlugged"))
         usb_plugged: bool | None = bool(usb_raw) if isinstance(usb_raw, bool) else None
+        ip = str(info.get("ip") or info.get("mic_ip") or "").strip() or None
+        pod_id = self._infer_clicker_pod_id(info)
 
         entry: dict[str, Any] = {
             "tsMs": ts_ms,
             "tsIso": ts_iso,
             "event": evt,
             "source": str(info.get("source") or "armoryclicker").strip() or "armoryclicker",
+            "ip": ip,
+            "pod": pod_id,
             "battPct": batt_pct,
             "battV": batt_v,
             "battSource": str(info.get("batt_source") or info.get("battSource") or "").strip() or None,
+            "wakeRestV": self._coerce_opt_float(info.get("wake_rest_v", info.get("wakeRestV")), gt_zero=True, digits=4),
+            "prevSleepRestV": self._coerce_opt_float(info.get("prev_sleep_rest_v", info.get("prevSleepRestV")), gt_zero=True, digits=4),
+            "prevSleepAwakeSec": self._coerce_opt_int(info.get("prev_sleep_awake_sec", info.get("prevSleepAwakeSec")), lo=0),
             "usbPlugged": usb_plugged,
             "awakeSec": self._coerce_opt_int(info.get("awake_sec", info.get("awakeSec")), lo=0),
             "uptimeSec": self._coerce_opt_int(info.get("uptime_sec", info.get("uptimeSec")), lo=0),
@@ -16670,24 +16696,51 @@ class ArmoryCamService:
         return "awake"
 
     @staticmethod
-    def _build_clicker_session(kind: str, pts: list[dict[str, Any]]) -> dict[str, Any]:
+    def _build_clicker_session(
+        kind: str,
+        pts: list[dict[str, Any]],
+        *,
+        pod_id: str | None = None,
+        wake_boot: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         s0, s1 = pts[0], pts[-1]
-        dur_ms = max(0, int(s1["tsMs"]) - int(s0["tsMs"]))
+        end_pt = wake_boot if (kind == "deep_sleep" and wake_boot is not None) else s1
+        dur_ms = max(0, int(end_pt["tsMs"]) - int(s0["tsMs"]))
         dur_min = round(dur_ms / 60_000.0, 1)
         dur_hr = dur_ms / 3_600_000.0
-        p0, p1 = s0.get("battPct"), s1.get("battPct")
-        v0, v1 = s0.get("battV"), s1.get("battV")
+        p0, p1 = s0.get("battPct"), end_pt.get("battPct")
+
+        if kind == "deep_sleep":
+            prev_sleep_awk = end_pt.get("prevSleepAwakeSec")
+            s0_awk = s0.get("awakeSec")
+            use_prev_rest = (
+                end_pt.get("prevSleepRestV") is not None
+                and (
+                    prev_sleep_awk is None
+                    or s0_awk is None
+                    or abs(int(prev_sleep_awk) - int(s0_awk)) <= 15
+                )
+            )
+            v0 = end_pt.get("prevSleepRestV") if use_prev_rest else s0.get("battV")
+            v1 = end_pt.get("wakeRestV") if end_pt.get("wakeRestV") is not None else end_pt.get("battV")
+        else:
+            v0, v1 = s0.get("battV"), end_pt.get("battV")
+
         drop_pct = (int(p0) - int(p1)) if (p0 is not None and p1 is not None) else None
         drop_mv = round((float(v0) - float(v1)) * 1000.0, 1) if (v0 is not None and v1 is not None) else None
-        a0, a1 = s0.get("awakeSec"), s1.get("awakeSec")
+        a0, a1 = s0.get("awakeSec"), end_pt.get("awakeSec")
         awk_delta = (int(a1) - int(a0)) if (a0 is not None and a1 is not None and int(a1) >= int(a0)) else None
+        end_uptime = int(end_pt.get("uptimeSec") or 0)
+        hidden_awake_sec = max(0, awk_delta - max(end_uptime, 5)) if (kind == "deep_sleep" and awk_delta is not None) else 0
+        contaminated = bool(kind == "deep_sleep" and hidden_awake_sec >= 30)
         clicks = sum(1 for p in pts if p.get("event") == "click")
         return {
+            "pod": pod_id or s0.get("pod") or end_pt.get("pod") or "pod1",
             "kind": kind,
             "startMs": int(s0["tsMs"]),
-            "endMs": int(s1["tsMs"]),
+            "endMs": int(end_pt["tsMs"]),
             "startIso": s0.get("tsIso") or "",
-            "endIso": s1.get("tsIso") or "",
+            "endIso": end_pt.get("tsIso") or "",
             "durationMin": dur_min,
             "sampleCount": len(pts),
             "clicks": clicks,
@@ -16700,13 +16753,140 @@ class ArmoryCamService:
             "drainPctPerHr": round(drop_pct / dur_hr, 2) if (drop_pct is not None and dur_hr >= (1.0 / 60.0)) else None,
             "drainMvPerHr": round(drop_mv / dur_hr, 1) if (drop_mv is not None and dur_hr >= (1.0 / 60.0)) else None,
             "awakeDeltaSec": awk_delta,
+            "hiddenAwakeSec": hidden_awake_sec,
+            "contaminatedByHiddenWake": contaminated,
             "endedInSleep": s1.get("event") == "sleep",
         }
 
-    def get_clicker_battery_log(self, *, hours: float = 168.0, limit: int = 1000) -> dict[str, Any]:
-        """Return historical battery telemetry entries, segmented sessions, and drain-rate analytics."""
+    @classmethod
+    def _build_pod_sessions(cls, pod_id: str, pod_entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        sessions: list[dict[str, Any]] = []
+        if len(pod_entries) < 2:
+            return sessions
+
+        def _find_wake_boot(end_idx: int) -> dict[str, Any] | None:
+            s1 = pod_entries[end_idx]
+            if s1.get("event") != "click":
+                return None
+            if end_idx + 1 >= len(pod_entries):
+                return None
+            nxt = pod_entries[end_idx + 1]
+            dt = int(nxt["tsMs"]) - int(s1["tsMs"])
+            if 0 <= dt <= 5000 and nxt.get("event") == "boot":
+                b1, b2 = s1.get("bootCount"), nxt.get("bootCount")
+                if b1 is None or b2 is None or b1 == b2:
+                    return nxt
+            return None
+
+        cur_kind: str | None = None
+        cur_pts: list[dict[str, Any]] = []
+        cur_end_idx = 0
+        for idx in range(1, len(pod_entries)):
+            prev_e, curr_e = pod_entries[idx - 1], pod_entries[idx]
+            iv_kind = cls._classify_clicker_interval(prev_e, curr_e)
+            if (
+                cur_kind == "deep_sleep"
+                and prev_e.get("event") == "click"
+                and curr_e.get("event") == "boot"
+                and 0 <= (int(curr_e["tsMs"]) - int(prev_e["tsMs"])) <= 5000
+                and (prev_e.get("bootCount") is None or curr_e.get("bootCount") is None or prev_e.get("bootCount") == curr_e.get("bootCount"))
+            ):
+                cur_pts.append(curr_e)
+                cur_end_idx = idx
+                continue
+            if cur_kind is None:
+                cur_kind = iv_kind
+                cur_pts = [prev_e, curr_e]
+                cur_end_idx = idx
+            elif iv_kind == cur_kind:
+                cur_pts.append(curr_e)
+                cur_end_idx = idx
+            else:
+                wb = _find_wake_boot(cur_end_idx) if cur_kind == "deep_sleep" else None
+                sessions.append(cls._build_clicker_session(cur_kind, cur_pts, pod_id=pod_id, wake_boot=wb))
+                cur_kind = iv_kind
+                cur_pts = [prev_e, curr_e]
+                cur_end_idx = idx
+        if cur_kind is not None and len(cur_pts) >= 2:
+            wb = _find_wake_boot(cur_end_idx) if cur_kind == "deep_sleep" else None
+            sessions.append(cls._build_clicker_session(cur_kind, cur_pts, pod_id=pod_id, wake_boot=wb))
+        return sessions
+
+    @staticmethod
+    def _summarize_clicker_sessions(sessions: list[dict[str, Any]]) -> dict[str, Any]:
+        def _weighted_drain(
+            kinds: tuple[str, ...],
+            min_dur_min: float,
+            *,
+            skip_contaminated: bool = False,
+        ) -> tuple[float | None, float | None, float]:
+            tot_hr = 0.0
+            tot_pct = 0.0
+            tot_mv = 0.0
+            has_mv = False
+            tot_min = 0.0
+            for s in sessions:
+                if s["kind"] not in kinds:
+                    continue
+                if skip_contaminated and s.get("contaminatedByHiddenWake"):
+                    continue
+                tot_min += float(s["durationMin"])
+                if s["durationMin"] < min_dur_min:
+                    continue
+                if s["startV"] is not None and s["endV"] is not None and (float(s["endV"]) - float(s["startV"])) >= 0.08:
+                    continue
+                if s["dropPct"] is None:
+                    continue
+                dur_hr = max(1e-6, (s["endMs"] - s["startMs"]) / 3_600_000.0)
+                tot_hr += dur_hr
+                tot_pct += float(s["dropPct"])
+                if s["dropMv"] is not None:
+                    tot_mv += float(s["dropMv"])
+                    has_mv = True
+            if tot_hr <= 0.0:
+                return None, None, round(tot_min, 1)
+            pct_hr = round(max(0.0, tot_pct / tot_hr), 2)
+            mv_hr = round(max(0.0, tot_mv / tot_hr), 1) if has_mv else None
+            return pct_hr, mv_hr, round(tot_min, 1)
+
+        active_pct_hr, active_mv_hr, awake_sample_min = _weighted_drain(("awake", "stuck_awake"), 5.0)
+        clean_sleep_pct_hr, clean_sleep_mv_hr, clean_sleep_min = _weighted_drain(("deep_sleep",), 15.0, skip_contaminated=True)
+        raw_sleep_pct_hr, raw_sleep_mv_hr, raw_sleep_min = _weighted_drain(("deep_sleep",), 15.0, skip_contaminated=False)
+        if clean_sleep_pct_hr is not None:
+            sleep_pct_hr, sleep_mv_hr, sleep_sample_min = clean_sleep_pct_hr, clean_sleep_mv_hr, clean_sleep_min
+        else:
+            sleep_pct_hr, sleep_mv_hr, sleep_sample_min = raw_sleep_pct_hr, raw_sleep_mv_hr, raw_sleep_min
+        stuck_min = round(sum(float(s["durationMin"]) for s in sessions if s["kind"] == "stuck_awake"), 1)
+        est_hours_awake = round(100.0 / active_pct_hr, 1) if (active_pct_hr is not None and active_pct_hr > 0.05) else None
+        return {
+            "activeDrainPctPerHr": active_pct_hr,
+            "activeDrainMvPerHr": active_mv_hr,
+            "sleepDrainPctPerHr": sleep_pct_hr,
+            "sleepDrainMvPerHr": sleep_mv_hr,
+            "cleanSleepDrainPctPerHr": clean_sleep_pct_hr,
+            "cleanSleepDrainMvPerHr": clean_sleep_mv_hr,
+            "rawSleepDrainPctPerHr": raw_sleep_pct_hr,
+            "rawSleepDrainMvPerHr": raw_sleep_mv_hr,
+            "estimatedHoursAwake": est_hours_awake,
+            "estimatedWorkoutsPerCharge": est_hours_awake,
+            "awakeSampleMin": awake_sample_min,
+            "sleepSampleMin": sleep_sample_min,
+            "cleanSleepSampleMin": clean_sleep_min,
+            "rawSleepSampleMin": raw_sleep_min,
+            "stuckAwakeMin": stuck_min,
+        }
+
+    def get_clicker_battery_log(
+        self,
+        *,
+        hours: float = 168.0,
+        limit: int = 1000,
+        pod: str | None = None,
+    ) -> dict[str, Any]:
+        """Return historical battery telemetry entries, per-pod segmented sessions, and drain-rate analytics."""
         now_ms = int(time.time() * 1000)
         cutoff_ms = (now_ms - int(hours * 3_600_000)) if hours > 0 else 0
+        pod_filter = str(pod or "").strip().lower() or None
         raw_entries: list[dict[str, Any]] = []
 
         with self._clicker_lock:
@@ -16731,6 +16911,9 @@ class ArmoryCamService:
                                 continue
                             if cutoff_ms > 0 and int(obj["tsMs"]) < cutoff_ms:
                                 continue
+                            obj["pod"] = obj.get("pod") or self._infer_clicker_pod_id(obj) or "pod1"
+                            if pod_filter and str(obj["pod"]).lower() != pod_filter:
+                                continue
                             raw_entries.append(obj)
                 except OSError:
                     continue
@@ -16739,57 +16922,24 @@ class ArmoryCamService:
         total_matching = len(raw_entries)
         entries = raw_entries[-max(1, int(limit)):] if raw_entries else []
 
+        pod_buckets: dict[str, list[dict[str, Any]]] = {}
+        for e in entries:
+            pid = str(e.get("pod") or "pod1")
+            pod_buckets.setdefault(pid, []).append(e)
+
         sessions: list[dict[str, Any]] = []
-        if len(entries) >= 2:
-            cur_kind: str | None = None
-            cur_pts: list[dict[str, Any]] = []
-            for idx in range(1, len(entries)):
-                prev_e, curr_e = entries[idx - 1], entries[idx]
-                iv_kind = self._classify_clicker_interval(prev_e, curr_e)
-                if cur_kind is None:
-                    cur_kind = iv_kind
-                    cur_pts = [prev_e, curr_e]
-                elif iv_kind == cur_kind:
-                    cur_pts.append(curr_e)
-                else:
-                    sessions.append(self._build_clicker_session(cur_kind, cur_pts))
-                    cur_kind = iv_kind
-                    cur_pts = [prev_e, curr_e]
-            if cur_kind is not None and len(cur_pts) >= 2:
-                sessions.append(self._build_clicker_session(cur_kind, cur_pts))
-
-        def _weighted_drain(kinds: tuple[str, ...], min_dur_min: float) -> tuple[float | None, float | None, float]:
-            tot_hr = 0.0
-            tot_pct = 0.0
-            tot_mv = 0.0
-            has_mv = False
-            tot_min = 0.0
-            for s in sessions:
-                if s["kind"] not in kinds:
-                    continue
-                tot_min += float(s["durationMin"])
-                if s["durationMin"] < min_dur_min:
-                    continue
-                if s["startV"] is not None and s["endV"] is not None and (float(s["endV"]) - float(s["startV"])) >= 0.08:
-                    continue
-                if s["dropPct"] is None:
-                    continue
-                dur_hr = max(1e-6, (s["endMs"] - s["startMs"]) / 3_600_000.0)
-                tot_hr += dur_hr
-                tot_pct += float(s["dropPct"])
-                if s["dropMv"] is not None:
-                    tot_mv += float(s["dropMv"])
-                    has_mv = True
-            if tot_hr <= 0.0:
-                return None, None, round(tot_min, 1)
-            pct_hr = round(max(0.0, tot_pct / tot_hr), 2)
-            mv_hr = round(max(0.0, tot_mv / tot_hr), 1) if has_mv else None
-            return pct_hr, mv_hr, round(tot_min, 1)
-
-        active_pct_hr, active_mv_hr, awake_sample_min = _weighted_drain(("awake", "stuck_awake"), 5.0)
-        sleep_pct_hr, sleep_mv_hr, sleep_sample_min = _weighted_drain(("deep_sleep",), 15.0)
-        stuck_min = round(sum(float(s["durationMin"]) for s in sessions if s["kind"] == "stuck_awake"), 1)
-        est_hours_awake = round(100.0 / active_pct_hr, 1) if (active_pct_hr is not None and active_pct_hr > 0.05) else None
+        by_pod: dict[str, Any] = {}
+        for pid, pod_ents in sorted(pod_buckets.items()):
+            pod_sess = self._build_pod_sessions(pid, pod_ents)
+            sessions.extend(pod_sess)
+            by_pod[pid] = {
+                "entryCount": len(pod_ents),
+                "sessionCount": len(pod_sess),
+                "latest": pod_ents[-1],
+                "summary": self._summarize_clicker_sessions(pod_sess),
+                "sessions": pod_sess,
+            }
+        sessions.sort(key=lambda s: int(s["startMs"]))
 
         return {
             "ok": True,
@@ -16800,26 +16950,17 @@ class ArmoryCamService:
             "clicker": self.get_clicker_wallboard_state(now_ms),
             "entries": entries,
             "sessions": sessions,
-            "summary": {
-                "activeDrainPctPerHr": active_pct_hr,
-                "activeDrainMvPerHr": active_mv_hr,
-                "sleepDrainPctPerHr": sleep_pct_hr,
-                "sleepDrainMvPerHr": sleep_mv_hr,
-                "estimatedHoursAwake": est_hours_awake,
-                "estimatedWorkoutsPerCharge": est_hours_awake,
-                "awakeSampleMin": awake_sample_min,
-                "sleepSampleMin": sleep_sample_min,
-                "stuckAwakeMin": stuck_min,
-            },
+            "summary": self._summarize_clicker_sessions(sessions),
+            "byPod": by_pod,
         }
 
-    def clicker_battery_log_csv(self, *, hours: float = 168.0, limit: int = 5000) -> str:
+    def clicker_battery_log_csv(self, *, hours: float = 168.0, limit: int = 5000, pod: str | None = None) -> str:
         """Render the ArmoryClicker battery log window as CSV."""
-        data = self.get_clicker_battery_log(hours=hours, limit=limit)
+        data = self.get_clicker_battery_log(hours=hours, limit=limit, pod=pod)
         cols = [
-            "tsMs", "tsIso", "event", "source", "action", "gesture",
-            "battPct", "battV", "battSource", "usbPlugged", "awakeSec",
-            "uptimeSec", "bootCount", "sleepCount", "panicCount",
+            "tsMs", "tsIso", "pod", "ip", "event", "source", "action", "gesture",
+            "battPct", "battV", "battSource", "wakeRestV", "prevSleepRestV", "prevSleepAwakeSec",
+            "usbPlugged", "awakeSec", "uptimeSec", "bootCount", "sleepCount", "panicCount",
             "resetReason", "rssi", "wifiMs", "sleepInSec", "sleepMin", "rev", "note",
         ]
         buf = io.StringIO()
@@ -32103,13 +32244,14 @@ def create_app(service: ArmoryCamService) -> Flask:
             limit = 1000
         limit = max(1, min(5000, limit))
         fmt = str(request.args.get("format") or "json").strip().lower()
+        pod_arg = str(request.args.get("pod") or "").strip().lower() or None
         if fmt == "csv":
-            csv_txt = service.clicker_battery_log_csv(hours=hours, limit=limit)
+            csv_txt = service.clicker_battery_log_csv(hours=hours, limit=limit, pod=pod_arg)
             resp = Response(csv_txt, mimetype="text/csv; charset=utf-8")
             resp.headers["Content-Disposition"] = 'attachment; filename="clicker_battery_log.csv"'
             resp.headers["Cache-Control"] = "no-store"
             return resp
-        resp = jsonify(service.get_clicker_battery_log(hours=hours, limit=limit))
+        resp = jsonify(service.get_clicker_battery_log(hours=hours, limit=limit, pod=pod_arg))
         resp.headers["Cache-Control"] = "no-store"
         return resp
 

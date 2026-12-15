@@ -64,6 +64,26 @@ static uint32_t gVoiceBoostUntilMs = 0;
 static bool gWifiBoostActive = false;
 static uint16_t gWakeBattMv = 0;
 static bool gWakeBattValid = false;
+static volatile uint32_t gWakeFirstReleaseMs = 0;
+static volatile uint32_t gWakeLastReleaseMs = 0;
+static volatile uint8_t  gWakePreTapCount = 0;
+static volatile uint32_t gWakeLastEdgeUs = 0;
+static volatile bool     gWakeIsrPinLow = true;
+
+static void IRAM_ATTR onWakeBtnIsr() {
+  const uint32_t nowUs = micros();
+  const bool isLow = (gpio_get_level(static_cast<gpio_num_t>(PIN_BTN1)) == 0);
+  if (isLow == gWakeIsrPinLow) return;
+  if ((nowUs - gWakeLastEdgeUs) < (DEBOUNCE_MS * 1000UL)) return;
+  gWakeLastEdgeUs = nowUs;
+  gWakeIsrPinLow = isLow;
+  const uint32_t nowMs = max<uint32_t>(1UL, nowUs / 1000UL);
+  if (!isLow) {
+    if (gWakeFirstReleaseMs == 0) gWakeFirstReleaseMs = nowMs;
+    gWakeLastReleaseMs = nowMs;
+    if (gWakePreTapCount < 3) gWakePreTapCount = gWakePreTapCount + 1;
+  }
+}
 
 static void enterDeepSleep(const char* reason = "idle_timeout");
 
@@ -72,6 +92,8 @@ RTC_DATA_ATTR static RtcBootDiag  gDiag = {};
 RTC_DATA_ATTR static bool         gForceWifiOtaNextBoot = false;
 RTC_DATA_ATTR static uint16_t     gEspNowSeq = 0;
 RTC_DATA_ATTR static uint16_t     gEspNowStreamId = 0;
+RTC_DATA_ATTR static uint16_t     gRtcLastSleepRestMv = 0;
+RTC_DATA_ATTR static uint32_t     gRtcLastSleepAwakeSec = 0;
 
 static void saveAwakeCounter() {
   const uint32_t total = gBaseAwakeSec + (millis() / 1000UL);
@@ -211,6 +233,14 @@ static void populateTelemetryFields(JsonDocument& doc, int battPct, float battV,
   doc["multi_tap_ms"] = buttons.multiTapMs;
   doc["ip"] = WiFi.localIP().toString();
   doc["rev"] = FW_REVISION;
+  doc["pod"] = isDualMicPod() ? "d2_dual_mic" : "single_mic";
+  if (gWakeBattValid && gWakeBattMv > 0) {
+    doc["wake_rest_v"] = gWakeBattMv / 1000.0f;
+  }
+  if (gRtcLastSleepRestMv > 0) {
+    doc["prev_sleep_rest_v"] = gRtcLastSleepRestMv / 1000.0f;
+    doc["prev_sleep_awake_sec"] = gRtcLastSleepAwakeSec;
+  }
 }
 
 static void sendClickerTelemetry(const char* eventName, const char* note = nullptr) {
@@ -697,38 +727,75 @@ static void enterDeepSleep(const char* reason) {
   WiFi.mode(WIFI_OFF);
   delay(35);
 
-  // Cleanly disable peripheral pads with zero internal pull-up leakage in sleep
+  // Cleanly power down LED, RF switch, and mics BEFORE sampling post-radio zero-load sleep voltage
   digitalWrite(PIN_LED, HIGH);
-  gpio_set_direction(static_cast<gpio_num_t>(PIN_LED), GPIO_MODE_DISABLE);
-  gpio_pullup_dis(static_cast<gpio_num_t>(PIN_LED));
-  gpio_pulldown_dis(static_cast<gpio_num_t>(PIN_LED));
   selectCeramicAntenna(false);
-  gpio_set_direction(static_cast<gpio_num_t>(PIN_RF_SW_CFG), GPIO_MODE_DISABLE);
-  gpio_pullup_dis(static_cast<gpio_num_t>(PIN_RF_SW_CFG));
-  gpio_pulldown_dis(static_cast<gpio_num_t>(PIN_RF_SW_CFG));
   setMicPower(false);
+  delay(45);
 
-  // Hold INMP441 SCK LOW in LP/RTC domain: 0V SCK prevents phantom power on D5-switched mics & holds 3V3-wired INMP441 in standby
-  rtc_gpio_init(static_cast<gpio_num_t>(PIN_MIC_SCK));
-  rtc_gpio_set_direction(static_cast<gpio_num_t>(PIN_MIC_SCK), RTC_GPIO_MODE_OUTPUT_ONLY);
-  rtc_gpio_set_level(static_cast<gpio_num_t>(PIN_MIC_SCK), 0);
-  rtc_gpio_hold_en(static_cast<gpio_num_t>(PIN_MIC_SCK));
+  {
+    int sPct = 100;
+    float sV = -1.0f;
+    const char* sSrc = "estimate";
+    readBatteryTelemetry(sPct, sV, sSrc);
+    if (strcmp(sSrc, "adc_a0") == 0 && sV > 0.1f) {
+      gRtcLastSleepRestMv = static_cast<uint16_t>(roundf(sV * 1000.0f));
+      gRtcLastSleepAwakeSec = gBaseAwakeSec + (millis() / 1000UL);
+    }
+  }
 
-  // Isolate A0 divider midpoint, active-low RF switch (external 10k pull-up keeps OFF), and unused LP GPIOs 4..7
-  rtc_gpio_isolate(static_cast<gpio_num_t>(PIN_BATT_ADC));
-  rtc_gpio_isolate(static_cast<gpio_num_t>(PIN_RF_SW_PWR));
-  rtc_gpio_isolate(GPIO_NUM_4);
-  rtc_gpio_isolate(GPIO_NUM_5);
-  rtc_gpio_isolate(GPIO_NUM_6);
-  rtc_gpio_isolate(GPIO_NUM_7);
+  // Configure HP digital pads explicitly for deep sleep (SLP_SEL=1)
+  auto sleepHpPad = [](int pin, gpio_pull_mode_t pullMode) {
+    const gpio_num_t g = static_cast<gpio_num_t>(pin);
+    gpio_set_direction(g, GPIO_MODE_DISABLE);
+    gpio_pullup_dis(g);
+    gpio_pulldown_dis(g);
+    gpio_sleep_set_direction(g, GPIO_MODE_DISABLE);
+    gpio_sleep_set_pull_mode(g, pullMode);
+    gpio_sleep_sel_en(g);
+  };
+  sleepHpPad(PIN_LED, GPIO_FLOATING);  // Active-LOW LED tied to +3V3
+  sleepHpPad(PIN_RF_SW_CFG, GPIO_PULLDOWN_ONLY);
+  sleepHpPad(PIN_MIC_WS, GPIO_PULLDOWN_ONLY);
+  sleepHpPad(PIN_MIC_SD, GPIO_PULLDOWN_ONLY);
+  sleepHpPad(PIN_MIC_PWR, GPIO_PULLDOWN_ONLY);
+
+  // Hand LP/RTC pads 0..7 explicitly to LP_IO (fixes rtcio_hal_isolate missing LP_AON.gpio_mux)
+  auto holdLpLevel = [](int pin, uint32_t level) {
+    const gpio_num_t g = static_cast<gpio_num_t>(pin);
+    gpio_sleep_sel_dis(g);
+    rtc_gpio_init(g);
+    rtc_gpio_set_direction(g, RTC_GPIO_MODE_OUTPUT_ONLY);
+    rtc_gpio_pullup_dis(g);
+    rtc_gpio_pulldown_dis(g);
+    rtc_gpio_set_level(g, level);
+    rtc_gpio_hold_en(g);
+  };
+  // Hold INMP441 SCK LOW and FM8625H RF switch power HIGH (OFF) in LP/RTC domain
+  holdLpLevel(PIN_MIC_SCK, 0);
+  holdLpLevel(PIN_RF_SW_PWR, 1);
+
+  // Isolate A0 divider midpoint and unused LP GPIOs 4..7 after LP_IO mux selection
+  for (gpio_num_t g : {
+           static_cast<gpio_num_t>(PIN_BATT_ADC),
+           GPIO_NUM_4,
+           GPIO_NUM_5,
+           GPIO_NUM_6,
+           GPIO_NUM_7}) {
+    gpio_sleep_sel_dis(g);
+    rtc_gpio_init(g);
+    rtc_gpio_isolate(g);
+  }
 
   // Pure LP/RTC EXT1 wake on PIN_BTN1 with internal LP pull-up
+  gpio_sleep_sel_dis(static_cast<gpio_num_t>(PIN_BTN1));
   rtc_gpio_init(static_cast<gpio_num_t>(PIN_BTN1));
   rtc_gpio_set_direction(static_cast<gpio_num_t>(PIN_BTN1), RTC_GPIO_MODE_INPUT_ONLY);
   rtc_gpio_pulldown_dis(static_cast<gpio_num_t>(PIN_BTN1));
   rtc_gpio_pullup_en(static_cast<gpio_num_t>(PIN_BTN1));
   uint64_t mask = (1ULL << PIN_BTN1);
   if constexpr (PIN_BTN2 >= 0) {
+    gpio_sleep_sel_dis(static_cast<gpio_num_t>(PIN_BTN2));
     rtc_gpio_init(static_cast<gpio_num_t>(PIN_BTN2));
     rtc_gpio_set_direction(static_cast<gpio_num_t>(PIN_BTN2), RTC_GPIO_MODE_INPUT_ONLY);
     rtc_gpio_pulldown_dis(static_cast<gpio_num_t>(PIN_BTN2));
@@ -787,6 +854,13 @@ static void setupHttp() {
     doc["batt_pct"] = battPct;
     doc["batt_v"] = battV;
     doc["batt_source"] = battSrc;
+    if (gWakeBattValid && gWakeBattMv > 0) {
+      doc["wake_rest_v"] = gWakeBattMv / 1000.0f;
+    }
+    if (gRtcLastSleepRestMv > 0) {
+      doc["prev_sleep_rest_v"] = gRtcLastSleepRestMv / 1000.0f;
+      doc["prev_sleep_awake_sec"] = gRtcLastSleepAwakeSec;
+    }
     doc["mic_ready"] = mic.isReady();
     doc["mic_gain"] = gMicGain;
     doc["usb_plugged"] = usb_serial_jtag_is_connected();
@@ -1037,21 +1111,42 @@ void setup() {
       gWakeMask = esp_sleep_get_gpio_wakeup_status();
     }
   }
-  rtc_gpio_hold_dis(static_cast<gpio_num_t>(PIN_MIC_SCK));
-  gpio_hold_dis(static_cast<gpio_num_t>(PIN_MIC_SCK));
-  rtc_gpio_deinit(static_cast<gpio_num_t>(PIN_MIC_SCK));
-  rtc_gpio_hold_dis(static_cast<gpio_num_t>(PIN_BTN1));
-  rtc_gpio_deinit(static_cast<gpio_num_t>(PIN_BTN1));
-  rtc_gpio_hold_dis(static_cast<gpio_num_t>(PIN_BATT_ADC));
-  gpio_hold_dis(static_cast<gpio_num_t>(PIN_BATT_ADC));
-  rtc_gpio_deinit(static_cast<gpio_num_t>(PIN_BATT_ADC));
-  rtc_gpio_hold_dis(static_cast<gpio_num_t>(PIN_RF_SW_PWR));
-  gpio_hold_dis(static_cast<gpio_num_t>(PIN_RF_SW_PWR));
-  rtc_gpio_deinit(static_cast<gpio_num_t>(PIN_RF_SW_PWR));
+  for (gpio_num_t g : {
+           static_cast<gpio_num_t>(PIN_MIC_SCK),
+           static_cast<gpio_num_t>(PIN_BTN1),
+           static_cast<gpio_num_t>(PIN_BATT_ADC),
+           static_cast<gpio_num_t>(PIN_RF_SW_PWR),
+           GPIO_NUM_4,
+           GPIO_NUM_5,
+           GPIO_NUM_6,
+           GPIO_NUM_7}) {
+    rtc_gpio_hold_dis(g);
+    gpio_hold_dis(g);
+    rtc_gpio_deinit(g);
+  }
+  for (int p : {PIN_LED, PIN_RF_SW_CFG, PIN_MIC_WS, PIN_MIC_SD, PIN_MIC_PWR}) {
+    const gpio_num_t g = static_cast<gpio_num_t>(p);
+    gpio_sleep_sel_dis(g);
+    gpio_sleep_set_pull_mode(g, GPIO_FLOATING);
+  }
 
   pinMode(PIN_LED, OUTPUT);
   digitalWrite(PIN_LED, HIGH);
   pinMode(PIN_BTN1, INPUT_PULLUP);
+  if (gWakeMask != 0) {
+    gWakeIsrPinLow = (digitalRead(PIN_BTN1) == LOW);
+    gWakeLastEdgeUs = 0;  // Wake press began at t=0 (>45ms ago), never mask 45..60ms releases
+    if (!gWakeIsrPinLow) {
+      gWakeFirstReleaseMs = max<uint32_t>(1UL, millis());
+      gWakeLastReleaseMs = gWakeFirstReleaseMs;
+      gWakePreTapCount = 1;
+    } else {
+      gWakeFirstReleaseMs = 0;
+      gWakeLastReleaseMs = 0;
+      gWakePreTapCount = 0;
+    }
+    attachInterrupt(digitalPinToInterrupt(PIN_BTN1), onWakeBtnIsr, CHANGE);
+  }
 
   // Sample A0 at rest BEFORE any Wi-Fi / ESP-NOW radio TX sag
   {
@@ -1116,8 +1211,6 @@ void setup() {
       gHotMicMode = false;
     } else {
       gDiag.lastReadyMs = millis();
-      buttons.begin(onButtonAction);
-      gLastBtnTouchSeenMs = buttons.lastTouchMs();
       setMicPower(true);
       if (mic.begin()) {
         if (digitalRead(PIN_BTN1) == LOW || gHotMicMode) {
@@ -1127,13 +1220,24 @@ void setup() {
       } else {
         diagLog(gDiag, "espnow ready + mic FAIL");
       }
+      if (gWakeMask != 0) {
+        detachInterrupt(digitalPinToInterrupt(PIN_BTN1));
+      }
+      buttons.begin(onButtonAction);
+      gLastBtnTouchSeenMs = buttons.lastTouchMs();
       gLastActivityMs = millis();
       gEspNowLastHeartbeatMs = gLastActivityMs;
       gEspNowLastPairPingMs = 0;
       gEspNowUnpairedSinceMs = espnow.hasRxMac() ? 0 : gLastActivityMs;
       gEspNowBootSent = false;
       if (gWakeMask != 0) {
-        buttons.dispatchWakePress(gWakeMask, WAKE_BOOT_COMP_MS, []() { mic.pumpWarmup(); });
+        buttons.dispatchWakePress(
+            gWakeMask,
+            WAKE_BOOT_COMP_MS,
+            []() { mic.pumpWarmup(); },
+            gWakeFirstReleaseMs,
+            gWakePreTapCount,
+            gWakeLastReleaseMs);
         gEspNowBootSent = true;
       } else if (gHotMicMode) {
         sendEspNowTelemetry(ACT_BOOT, false);
@@ -1149,15 +1253,21 @@ void setup() {
   gDiag.lastReadyMs = millis();
 
   if (!gSafeRescueMode) {
-    buttons.begin(onButtonAction);
-    gLastBtnTouchSeenMs = buttons.lastTouchMs();
     setMicPower(true);
     if (mic.begin(isDualMicPod())) {
       diagLog(gDiag, "mic i2s ready (D2/D3/D4)");
     } else {
       diagLog(gDiag, "mic i2s init FAIL");
     }
+    if (gWakeMask != 0) {
+      detachInterrupt(digitalPinToInterrupt(PIN_BTN1));
+    }
+    buttons.begin(onButtonAction);
+    gLastBtnTouchSeenMs = buttons.lastTouchMs();
   } else {
+    if (gWakeMask != 0) {
+      detachInterrupt(digitalPinToInterrupt(PIN_BTN1));
+    }
     diagLog(gDiag, "SAFE_RESCUE active (HTTP /update + OTA open)");
   }
 
@@ -1167,7 +1277,13 @@ void setup() {
   }
 
   if (!gSafeRescueMode && gWakeMask != 0) {
-    buttons.dispatchWakePress(gWakeMask, WAKE_BOOT_COMP_MS, []() { mic.pumpWarmup(); });
+    buttons.dispatchWakePress(
+        gWakeMask,
+        WAKE_BOOT_COMP_MS,
+        []() { mic.pumpWarmup(); },
+        gWakeFirstReleaseMs,
+        gWakePreTapCount,
+        gWakeLastReleaseMs);
   }
 }
 

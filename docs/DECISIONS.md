@@ -80,6 +80,9 @@
 - ✅ **D034** (2026-12-14) **ArmoryClicker v4.4 3-Line ARMORY CLICK V4.4 Flush Text Inlay** — Updated P1 and P1_TEXT flush 42-deg mechanical-lock front text inlay to 3 stacked bold lines ('ARMORY' / 'CLICK' / 'V4.4' @ 3.9 mm, Y=-3.7 / 0.0 / +3.7 mm, L2 +0.26 mm bounds X=[3.54, 21.26] Y=[-5.40, +5.36] >= 0.80 mm clear of mic ports), retaining all v4.3 geometry (0.34 mm hinge slit, 22.80x21.60 mm paddle, 7.20x2.80 mm strap ramps).
   - Evidence: P1 single watertight solid/shell (bed=1405.8 mm^2, 0 overhangs), P1_TEXT 13 watertight shells (Z=0.00-0.40 mm), 0.000000 mm^3 inlay-vs-lid & mated interference, 28 Z=0 edges, 20/20 chiral split-line, DRC 22 --spec-md PASS.
   - Files: hardware/armory_strap_button/scripts/build_armoryclicker_v4_cad.py, hardware/armory_strap_button/armory_strap_button_spec.md, docs/context/clicker.md
+- ✅ **D035** (2026-12-15) **ESP32-C6 LP_IO mux ownership, zero-sag rest ADC, wake-hold ISR & multi-pod battery isolation (Rev v3.4.12)** — Always call gpio_sleep_sel_dis + rtc_gpio_init before rtc_gpio_isolate on ESP32-C6 (rtcio_hal_isolate omits LP_AON.gpio_mux); actively hold GPIO3 (FM8625H RF switch) HIGH in LP_IO and clamp HP mic/I2S pins (GPIO14/21/22/23) with sleep pulldowns; capture post-WIFI_OFF rest voltage (prev_sleep_rest_v -> wake_rest_v); track early button edges via setup() ISR + sync BtnChannel; isolate Pod 1 (.34) and Pod 2 (.35) in clicker_battery.jsonl and flag hiddenAwakeSec >= 30s.
+  - Evidence: Verified via RISC-V ELF disassembly + 20k gesture trials (0 misclassifications/double-fires) + 10k Wi-Fi trials + 2,404-row production log replay (stress_test_clicker.py).
+  - Files: hardware/armory_strap_button/PlatformIO/src/main.cpp, hardware/armory_strap_button/PlatformIO/include/button_engine.h, hardware/armory_strap_button/scripts/stress_test_clicker.py, server/armory_cam/armory_cam_server.py
 
 ## clips
 

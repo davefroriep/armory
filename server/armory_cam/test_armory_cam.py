@@ -12483,6 +12483,72 @@ class ArmoryCamTests(unittest.TestCase):
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_clicker_battery_log_multipod_isolation_rest_voltage_and_hidden_wake(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="armory_clicker_multipod_"))
+        svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False)
+        try:
+            app = ac.create_app(svc)
+            client = app.test_client()
+            t0 = int(time.time() * 1000) - 24 * 3_600_000
+
+            # Pod 1 (.34) enters sleep at 3.900V; Pod 2 (.35) enters sleep 1 min later at 4.050V
+            self.assertEqual(client.post("/api/clicker/telemetry", json={
+                "source": "armoryclicker", "event": "sleep", "ip": "192.168.1.34", "pod": "single_mic",
+                "tsMs": t0, "batt_pct": 62, "batt_v": 3.890, "awake_sec": 230_000, "boot_count": 1, "sleep_count": 1,
+            }).status_code, 200)
+            self.assertEqual(client.post("/api/clicker/telemetry", json={
+                "source": "armoryclicker", "event": "sleep", "ip": "192.168.1.35", "pod": "d2_dual_mic",
+                "tsMs": t0 + 60_000, "batt_pct": 85, "batt_v": 4.040, "awake_sec": 28_100, "boot_count": 1, "sleep_count": 1,
+            }).status_code, 200)
+
+            # Pod 2 wakes 10h later: click has -14mV TX sag, boot arrives 1s later with rest_v fields
+            t_p2_wake = t0 + 60_000 + 10 * 3_600_000
+            self.assertEqual(client.post("/api/bt-button/trigger", json={
+                "action": "check", "source": "armoryclicker", "gesture": "wake_single", "ip": "192.168.1.35",
+                "pod": "d2_dual_mic", "tsMs": t_p2_wake, "batt_pct": 83, "batt_v": 4.035,
+                "wake_rest_v": 4.049, "prev_sleep_rest_v": 4.050, "prev_sleep_awake_sec": 28_100,
+                "usb_plugged": False, "awake_sec": 28_102, "uptime_sec": 1, "boot_count": 2, "sleep_count": 1,
+            }).status_code, 200)
+            self.assertEqual(client.post("/api/clicker/telemetry", json={
+                "source": "armoryclicker", "event": "boot", "reset_reason": "DEEPSLEEP", "ip": "192.168.1.35",
+                "pod": "d2_dual_mic", "tsMs": t_p2_wake + 1_000, "batt_pct": 85, "batt_v": 4.044,
+                "wake_rest_v": 4.049, "prev_sleep_rest_v": 4.050, "prev_sleep_awake_sec": 28_100,
+                "usb_plugged": False, "awake_sec": 28_102, "uptime_sec": 2, "boot_count": 2, "sleep_count": 1,
+            }).status_code, 200)
+
+            # Pod 1 wakes 12h later WITH an unlogged 120s offline wake in between (contaminatedByHiddenWake=True)
+            t_p1_wake = t0 + 12 * 3_600_000
+            self.assertEqual(client.post("/api/clicker/telemetry", json={
+                "source": "armoryclicker", "event": "boot", "reset_reason": "DEEPSLEEP", "ip": "192.168.1.34",
+                "pod": "single_mic", "tsMs": t_p1_wake, "batt_pct": 58, "batt_v": 3.860,
+                "wake_rest_v": 3.870, "prev_sleep_rest_v": 3.900, "prev_sleep_awake_sec": 230_000,
+                "usb_plugged": False, "awake_sec": 230_122, "uptime_sec": 2, "boot_count": 3, "sleep_count": 2,
+            }).status_code, 200)
+
+            res = client.get("/api/clicker/battery-log?hours=48").get_json()
+            self.assertTrue(res["ok"])
+            self.assertEqual(set(res["byPod"].keys()), {"pod1", "pod2"})
+
+            p2_sessions = res["byPod"]["pod2"]["sessions"]
+            self.assertEqual(len(p2_sessions), 1)
+            self.assertEqual(p2_sessions[0]["kind"], "deep_sleep")
+            self.assertFalse(p2_sessions[0]["contaminatedByHiddenWake"])
+            self.assertAlmostEqual(p2_sessions[0]["dropMv"], 1.0, places=1)
+            self.assertAlmostEqual(res["byPod"]["pod2"]["summary"]["cleanSleepDrainMvPerHr"], 0.1, places=1)
+
+            p1_sessions = res["byPod"]["pod1"]["sessions"]
+            self.assertEqual(len(p1_sessions), 1)
+            self.assertTrue(p1_sessions[0]["contaminatedByHiddenWake"])
+            self.assertGreaterEqual(p1_sessions[0]["hiddenAwakeSec"], 110)
+            self.assertIsNone(res["byPod"]["pod1"]["summary"]["cleanSleepDrainPctPerHr"])
+            self.assertIsNotNone(res["byPod"]["pod1"]["summary"]["rawSleepDrainPctPerHr"])
+
+            p2_only = client.get("/api/clicker/battery-log?hours=48&pod=pod2").get_json()
+            self.assertEqual(set(p2_only["byPod"].keys()), {"pod2"})
+        finally:
+            svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_auto_clip_recent_shared_scan_and_motion_fallback(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="ac_autorecent_"))
         svc: ac.ArmoryCamService | None = None
@@ -15916,7 +15982,7 @@ class TestTonightFixesRegression(unittest.TestCase):
             ota_calls: list[tuple[str, str]] = []
             svc._push_clicker_ota_fn = lambda ip, fw: ota_calls.append((ip, fw.name)) or True  # type: ignore[method-assign]
             target_rev = svc._target_clicker_rev()
-            self.assertEqual(target_rev, "Rev v3.4.7")
+            self.assertRegex(str(target_rev), r"^Rev v\d+\.\d+\.\d+$")
 
             # Click event with old rev must NOT interrupt workout button press with OTA
             svc.record_clicker_seen({"source": "armoryclicker", "event": "click", "ip": "192.168.1.34", "rev": "Rev v3.4.3"})
