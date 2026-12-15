@@ -5,4 +5,5 @@ py = "C:\Python314\python.exe"
 script = dir & "\nightly_clip_audit.py"
 logFile = "S:\ArmoryCam\logs\morning_clip_report.log"
 cmd = "cmd.exe /c """"" & py & """ """ & script & """ --deliver-pending >> """ & logFile & """ 2>&1"""
-sh.Run cmd, 0, False
+rc = sh.Run(cmd, 0, True)
+WScript.Quit rc

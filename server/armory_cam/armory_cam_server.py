@@ -17232,7 +17232,7 @@ class ArmoryCamService:
             frame_iter=frame_iter,
             source=src,
             max_sec=4.5,
-            silence_stop_sec=0.80,
+            silence_stop_sec=0.50,
             on_stop=on_stop,
         )
 

@@ -66,7 +66,7 @@ _PLURAL_TENS = {
     "sixties": 60, "seventies": 70, "eighties": 80, "nineties": 90,
 }
 _CONNECTORS = {"for", "four", "by", "x", "times", "at", "to", "or", "lb", "lbs", "pound", "pounds", "kg", "kgs"}
-_PROTECTED_BEFORE_TO = {"go", "jump", "switch", "move", "set", "weight", "reps", "change", "modify", "adjust", "fix", "edit", "amend"}
+_PROTECTED_BEFORE_TO = {"go", "jump", "switch", "move", "set", "weight", "reps", "rep", "exercise", "change", "modify", "adjust", "fix", "edit", "amend"}
 
 
 def normalize_spoken_numbers(text: str) -> str:
@@ -92,7 +92,7 @@ def normalize_spoken_numbers(text: str) -> str:
             continue
         if t == "four" and out and re.fullmatch(r"\d+(?:\.\d+)?", out[-1]) and i + 1 < len(toks):
             nxt = toks[i + 1]
-            if re.fullmatch(r"\d+", nxt) or nxt in _ONES or nxt in _TENS:
+            if re.fullmatch(r"\d+", nxt) or nxt in _ONES or nxt in _TENS or nxt in _PLURAL_TENS or nxt == "ate":
                 out.append("for")
                 i += 1
                 continue
@@ -111,8 +111,24 @@ def normalize_spoken_numbers(text: str) -> str:
                         val += _ONES[toks[j]]
                         j += 1
                 elif j < len(toks) and toks[j] in _ONES:
-                    val += _ONES[toks[j]]
-                    j += 1
+                    # "three hundred four 16" -> 300 for 16 (unless preceded by "and" or followed by non-number)
+                    nxt_after = toks[j + 1] if j + 1 < len(toks) else ""
+                    if (
+                        toks[j] == "four"
+                        and toks[j - 1] != "and"
+                        and nxt_after
+                        and (
+                            re.fullmatch(r"\d+", nxt_after)
+                            or nxt_after in _ONES
+                            or nxt_after in _TENS
+                            or nxt_after in _PLURAL_TENS
+                            or nxt_after == "ate"
+                        )
+                    ):
+                        pass
+                    else:
+                        val += _ONES[toks[j]]
+                        j += 1
                 out.append(str(val))
                 i = j
                 continue
@@ -125,10 +141,21 @@ def normalize_spoken_numbers(text: str) -> str:
                 out.append(str(val))
                 i = j
                 continue
+            if t1 in ("oh", "o") and t2 in _ONES and 1 <= _ONES[t2] <= 9:
+                out.append(str(_ONES[t] * 100 + _ONES[t2]))
+                i += 3
+                continue
+            if t1 in _ONES and 10 <= _ONES[t1] <= 19:
+                out.append(str(_ONES[t] * 100 + _ONES[t1]))
+                i += 2
+                continue
         if t in _TENS:
             val = _TENS[t]
             j = i + 1
-            if j < len(toks) and toks[j] in _ONES and 1 <= _ONES[toks[j]] <= 9:
+            if j < len(toks) and toks[j] == "fives":
+                val += 5
+                j += 1
+            elif j < len(toks) and toks[j] in _ONES and 1 <= _ONES[toks[j]] <= 9:
                 val += _ONES[toks[j]]
                 j += 1
             out.append(str(val))
@@ -136,6 +163,17 @@ def normalize_spoken_numbers(text: str) -> str:
             continue
         if t in _PLURAL_TENS:
             out.append(str(_PLURAL_TENS[t]))
+            i += 1
+            continue
+        if t in ("fives", "tens", "fifteens") and i + 1 < len(toks) and toks[i + 1] in _CONNECTORS:
+            out.append("5" if t == "fives" else ("10" if t == "tens" else "15"))
+            i += 1
+            continue
+        if t == "ate" and (
+            (out and out[-1] in ("for", "by", "x", "times", "did", "got", "hit"))
+            or (i + 1 < len(toks) and toks[i + 1] in ("rep", "reps"))
+        ):
+            out.append("8")
             i += 1
             continue
         if t in _ONES and t not in ("oh", "o"):
@@ -172,10 +210,15 @@ def normalize_for_app(text: str) -> str:
                 r = float(next_tok)
             except ValueError:
                 continue
-            if w >= 30.0 and r.is_integer() and 1.0 <= r <= 30.0:
+            if w >= 10.0 and r.is_integer() and 1.0 <= r <= 30.0:
                 toks[idx] = "for"
                 changed = True
-    if changed:
+    is_protected_nav = bool(
+        re.match(r"^(?:go|jump|switch|move)\s+to\b", norm)
+        or re.search(r"\bexercise\s+\d+\s*[a-z]?\b", norm)
+    )
+    converted_spoken = len(re.findall(r"\b\d+(?:\.\d+)?\b", norm)) > len(re.findall(r"\b\d+(?:\.\d+)?\b", body))
+    if changed or (converted_spoken and not is_protected_nav):
         return f"{prefix}{' '.join(toks)}".strip()
     return raw
 

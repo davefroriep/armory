@@ -23,9 +23,11 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
+import gc
 import json
 import logging
 import math
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -43,7 +45,7 @@ if str(_THIS_DIR) not in sys.path:
     sys.path.insert(0, str(_THIS_DIR))
 
 from aec_linein import LineInAecProcessor, SAMPLE_RATE_16K  # noqa: E402
-from nightly_asr_shadow import render_shadow_markdown, run_clicker_shadow_audit  # noqa: E402
+from nightly_asr_shadow import load_day_clicker_clips, render_shadow_markdown, run_clicker_shadow_audit  # noqa: E402
 from room_voice import (  # noqa: E402
     OWW_FRAME_SAMPLES,
     OpenWakeWordSpotter,
@@ -176,11 +178,20 @@ def _fmt_clock(ts_ms: int) -> str:
     return datetime.fromtimestamp(ts_ms / 1000.0).strftime("%H:%M:%S")
 
 
-def _default_target_date(now: datetime | None = None) -> str:
+def _default_target_date(now: datetime | None = None, *, propose_only: bool = False) -> str:
     dt = now or datetime.now()
-    if dt.hour < 6:
+    cutoff_hour = 12 if propose_only else 6
+    if dt.hour < cutoff_hour:
         dt = dt - timedelta(days=1)
     return dt.strftime("%Y-%m-%d")
+
+
+def _resolve_target_date_arg(raw_date: str, *, propose_only: bool = False, now: datetime | None = None) -> str:
+    clean = str(raw_date or "").strip()
+    if clean.lower() == "yesterday":
+        dt = (now or datetime.now()) - timedelta(days=1)
+        return dt.strftime("%Y-%m-%d")
+    return clean or _default_target_date(now=now, propose_only=propose_only)
 
 
 def _day_bounds_ms(date_str: str) -> tuple[int, int]:
@@ -2704,12 +2715,119 @@ def run_audit(
             if max_minutes > 0.0 and remaining_samples <= 0:
                 break
         if not all_mic:
-            log.info("Workout found on %s, but no audio_tapes segments exist; skipping.", target_date)
-            return {
-                "skipped": True,
-                "date": target_date,
-                "reason": "No audio tape segments available for detected workout window(s).",
+            day_clips = load_day_clicker_clips(root_dir, target_date) if pair_dir is None else []
+            if not day_clips:
+                log.info("Workout found on %s, but no audio_tapes segments exist; skipping.", target_date)
+                return {
+                    "skipped": True,
+                    "date": target_date,
+                    "reason": "No audio tape segments available for detected workout window(s).",
+                }
+            log.info(
+                "No audio_tapes segments for %s, running Dual-Brain clicker shadow audit on %d clip(s)...",
+                target_date,
+                len(day_clips),
+            )
+            day_start_ms, day_end_ms = _day_bounds_ms(target_date)
+            live_events = load_voice_events(root_dir, day_start_ms, day_end_ms)
+            asr_shadow = run_clicker_shadow_audit(
+                root_dir=root_dir,
+                target_date=target_date,
+                live_events=live_events,
+                heavy_whisper=None,
+                fast_whisper=None,
+                dry_run=not queue_notify,
+            )
+            audit_wake_words = (
+                normalize_audit_wake_words([wake_word_override])
+                if wake_word_override.strip()
+                else collect_day_wake_words(base_cfg, live_events)
+            )
+            bt_cnt = sum(
+                1
+                for ev in live_events
+                if ev.get("kind") == "utterance" and ev.get("emitted") and _is_synthetic_button_emit(ev)
+            )
+            mw_cnt = sum(
+                1
+                for ev in live_events
+                if ev.get("kind") == "utterance" and ev.get("emitted") and not _is_synthetic_button_emit(ev)
+                and _is_near_manual_wake(
+                    ev,
+                    _emit_ts_ms(ev),
+                    [e for e in live_events if e.get("kind") in ("manual_wake", "remote_mic_wake")],
+                )
+            )
+            base_w_model = resolve_oww_model_name(str(base_cfg.get("wakeWord") or "hey armory"))
+            baseline_cand = CandidateResult(
+                label=f"{base_w_model} thr={float(base_cfg.get('wakeThreshold') or 0.46):.2f}",
+                wake_word=str(base_cfg.get("wakeWord") or "hey armory"),
+                wake_model=base_w_model,
+                wake_threshold=float(base_cfg.get("wakeThreshold") or 0.46),
+                rescue_threshold=float(base_cfg.get("rescueThreshold") or 0.10),
+                aec_res_over_sub=base_over_sub,
+                aec_res_g_min=base_g_min,
+                aec_vad_threshold=float(base_cfg.get("aecVadThreshold") or 0.42),
+                total_commands=0,
+                landed=0,
+                tier1_hits=0,
+                tier2_hits=0,
+                missed=0,
+                false_ducks=0,
+                false_emits=0,
+                score=100.0,
+                is_baseline=True,
+                auto_apply_eligible=False,
+            )
+            scorecard = {
+                "source": "clicker_shadow_only (no audio_tapes for date)",
+                "totalCommands": 0,
+                "landed": 0,
+                "tier1Hits": 0,
+                "tier2Hits": 0,
+                "missed": 0,
+                "falseDucks": 0,
+                "falseEmits": 0,
+                "btButtonEmits": bt_cnt,
+                "manualWakeEmits": mw_cnt,
+                "hitRatePct": 100.0,
+                "tier1RatePct": 100.0,
+                "score": 100.0,
             }
+            summary: dict[str, Any] = {
+                "skipped": False,
+                "date": target_date,
+                "generatedAt": datetime.now().isoformat(timespec="seconds"),
+                "elapsedSec": round(time.monotonic() - t0, 1),
+                "whisperModel": whisper_model_name,
+                "whisperDevice": "sequential",
+                "configSource": cfg_src,
+                "wakeWords": audit_wake_words,
+                "audioMinutes": 0.0,
+                "refCoveragePct": 0.0,
+                "windows": [],
+                "scorecard": scorecard,
+                "baselineSweep": asdict(baseline_cand),
+                "leaderboard": [asdict(baseline_cand)],
+                "commands": [],
+                "tuning": {"applied": False, "proposed": False, "reason": "Clicker-shadow-only day (no room audio tapes).", "recommendedDelta": {}},
+                **({"asrShadow": asr_shadow} if int(asr_shadow.get("clipCount") or 0) > 0 else {}),
+            }
+            anomaly_info = assess_audit_anomalies(summary, live_events)
+            summary["anomalies"] = anomaly_info
+            summary["afterAction"] = diagnose_audit_after_action(summary, live_events)
+            md_path = audits_dir / f"{target_date}_voice_audit.md"
+            json_path = audits_dir / f"{target_date}_voice_audit.json"
+            md_path.write_text(render_markdown_report(summary), encoding="utf-8")
+            json_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+            summary["reportMd"] = str(md_path)
+            summary["reportJson"] = str(json_path)
+            if queue_notify:
+                pending_p = audits_dir / "pending_morning_notify.json"
+                ntfy_payload = build_morning_ntfy_payload(summary, md_path)
+                pending_p.write_text(json.dumps(ntfy_payload, indent=2), encoding="utf-8")
+                summary["pendingNotify"] = str(pending_p)
+            return summary
         report_slug = target_date
 
     # Concatenate windows cleanly with 3.0s silence separators for unified streaming sweep
@@ -2737,15 +2855,10 @@ def run_audit(
         else 0.0
     )
 
-    # 2. Load offline heavyweight Whisper (`medium.en`, CUDA) + fast live-equivalent Whisper (`small.en`)
+    # 2. Sequential GPU discipline: load offline heavy Whisper for ground-truth dissection ONLY,
+    #    then unload before loading fast small.en so GTX 1650 (4 GB VRAM) never OOMs alongside :8766.
     _register_cuda_dll_dirs()
-    log.info("Loading offline Whisper model %s...", whisper_model_name)
-    heavy_whisper, heavy_dev = _load_whisper_model(whisper_model_name)
-    if whisper_model_name == "small.en":
-        fast_whisper = heavy_whisper
-    else:
-        log.info("Loading fast live-equivalent Whisper small.en for Tier-2 verification...")
-        fast_whisper, _fast_dev = _load_whisper_model("small.en")
+    import torch
 
     # 3. Run baseline AEC once for ground-truth dissection (when paired ref exists)
     if overall_ref_cov >= 0.02:
@@ -2758,6 +2871,8 @@ def run_audit(
         act_cat = None
 
     # 4. Ground-truth spoken command dissection per window
+    log.info("Loading offline Whisper model %s...", whisper_model_name)
+    heavy_whisper, heavy_dev = _load_whisper_model(whisper_model_name)
     audit_wake_words = (
         normalize_audit_wake_words([wake_word_override])
         if wake_word_override.strip()
@@ -2794,6 +2909,16 @@ def run_audit(
         all_commands.extend(win_cmds)
 
     log.info("Dissected %d spoken wake-word command(s) across %.1f min of audio.", len(all_commands), mic_cat.size / (60.0 * SAMPLE_RATE_16K))
+
+    if whisper_model_name == "small.en":
+        fast_whisper = heavy_whisper
+    else:
+        del heavy_whisper
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        log.info("Loading fast live-equivalent Whisper small.en for Tier-2 verification...")
+        fast_whisper, _fast_dev = _load_whisper_model("small.en")
 
     # 5. Streaming parameter sweep
     baseline_cand, leaderboard, oww_curves = run_streaming_sweep(
@@ -2865,6 +2990,12 @@ def run_audit(
             "score": baseline_cand.score,
         }
 
+    # Free fast_whisper before clicker shadow audit loads models sequentially (4 GB VRAM ceiling)
+    del fast_whisper
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
     # 6b. Shadow model comparison on daily clicker clips (after main dissection & sweep; GPU freed safely)
     asr_shadow: dict[str, Any] = {}
     if pair_dir is None:
@@ -2873,8 +3004,8 @@ def run_audit(
                 root_dir=root_dir,
                 target_date=target_date,
                 live_events=live_events,
-                heavy_whisper=heavy_whisper,
-                fast_whisper=fast_whisper,
+                heavy_whisper=None,
+                fast_whisper=None,
                 dry_run=not queue_notify,
             )
         except Exception as exc:
@@ -3050,7 +3181,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(res, indent=2))
         return 0 if res.get("ok") else 1
 
-    target_date = args.date.strip() or _default_target_date()
+    target_date = _resolve_target_date_arg(args.date, propose_only=bool(args.propose_only))
     summary = run_audit(
         target_date=target_date,
         root_dir=root_dir,

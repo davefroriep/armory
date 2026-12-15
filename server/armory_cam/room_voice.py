@@ -55,6 +55,7 @@ try:
         is_repetition as _arb_is_repetition,
         looks_like_command as _arb_looks_like_command,
         normalize_for_app as _arb_normalize_for_app,
+        normalize_spoken_numbers as _arb_normalize_spoken_numbers,
         number_key as _arb_number_key,
     )
     from .vocal_ai import get_stripper as _get_vocal_stripper
@@ -66,6 +67,7 @@ except ImportError:
         is_repetition as _arb_is_repetition,
         looks_like_command as _arb_looks_like_command,
         normalize_for_app as _arb_normalize_for_app,
+        normalize_spoken_numbers as _arb_normalize_spoken_numbers,
         number_key as _arb_number_key,
     )
     from vocal_ai import get_stripper as _get_vocal_stripper  # type: ignore[no-redef]
@@ -2687,8 +2689,9 @@ def looks_like_workout_app_command(text: str, wake_word: str = "hey armory") -> 
     # Never alert "App not connected" on room/gym open/close/stop/chatter commands
     if re.search(r"\b(?:open|close|shut\s*down|power\s*(?:on|off|down)|guests?|welcome|lights?)\b", tail):
         return False
-    # Numbers/weights/reps (e.g. "225 for 8", "for 10", "50s for 12", "rpe 8.5", "+5")
-    if re.search(r"\b\d+(?:\.\d+)?\b", tail):
+    # Numbers/weights/reps (e.g. "225 for 8", "for 10", "50s for 12", "rpe 8.5", "+5", "two twenty five for ten")
+    norm_tail = _arb_normalize_spoken_numbers(tail)
+    if re.search(r"\b\d+(?:\.\d+)?\b", tail) or re.search(r"\b\d+(?:\.\d+)?\b", norm_tail):
         return True
     # Explicit workout/set/camera session keywords
     return bool(
@@ -3945,7 +3948,13 @@ class RoomVoiceService:
 
         if not d.confident and pc_audio is not None and pc_audio.size >= int(0.5 * SAMPLE_RATE_16K):
             if float(np.sqrt(np.mean(pc_audio.astype(np.float64) ** 2) + 1e-12)) > 1e-3:
+                f_pc_para = pool.submit(dec_parakeet, pc_audio, "parakeet") if parakeet.ready else None
                 cands.append(dec_whisper("pc", pc_audio))
+                if f_pc_para is not None:
+                    try:
+                        cands.append(f_pc_para.result(timeout=3.5))
+                    except Exception as exc:  # noqa: BLE001
+                        self.log.debug("arbiter PowerConf Parakeet wait failed: %s", exc)
                 d = _arb_decide(cands, is_halluc=halluc, active_weight=active_w, active_reps=active_r)
 
         if not d.confident:
@@ -4030,7 +4039,11 @@ class RoomVoiceService:
         def _arm_side_effects() -> None:
             ducked = False
             duck_info: dict[str, Any] = {}
+            stale_end_fn: Callable[[], Any] | None = None
             try:
+                with self.lock:
+                    if self._remote_mic_gen != gen or int(time.time() * 1000) >= self.armed_until_ms:
+                        return
                 self._cancel_wake_duck_release_timer()
                 begin_fn = self._wake_duck_cbs.get("begin")
                 if callable(begin_fn):
@@ -4042,11 +4055,21 @@ class RoomVoiceService:
                     except Exception as exc:
                         self.log.debug("Remote mic duck begin error: %s", exc)
                 with self.lock:
-                    if ducked and self._remote_mic_gen == gen:
+                    still_active = (self._remote_mic_gen == gen and int(time.time() * 1000) < self.armed_until_ms)
+                    if ducked and still_active:
                         self._wake_duck_held = True
                         self._release_wake_duck_on_play_done = False
+                    elif ducked and not still_active:
+                        stale_end_fn = self._wake_duck_cbs.get("end")
                     self._bump_status_locked()
-                self.play_ready_chime()
+                if callable(stale_end_fn):
+                    try:
+                        stale_end_fn()
+                    except Exception:
+                        pass
+                    ducked = False
+                else:
+                    self.play_ready_chime()
                 self._log_voice_event(
                     "remote_mic_wake",
                     {
@@ -4141,6 +4164,40 @@ class RoomVoiceService:
 
             side_done.wait(2.0)
             if not http_ok or len(audio16) < int(0.25 * SAMPLE_RATE_16K):
+                pc_fb = self._pc_ring_slice(t_trig_mono - 0.15, time.monotonic() + 0.05)
+                if pc_fb.size >= int(0.45 * SAMPLE_RATE_16K):
+                    pc_fb_rms = float(np.sqrt(np.mean(pc_fb.astype(np.float64) ** 2) + 1e-12))
+                    if pc_fb_rms >= 0.003:
+                        try:
+                            arb_fb = self._arbitrate_remote(
+                                pc_fb,
+                                None,
+                                {
+                                    "floor_db": -35.0,
+                                    "speech_detected": True,
+                                    "stop_reason": "http_fail_pc_rescue",
+                                    "duration_sec": round(float(pc_fb.size) / float(SAMPLE_RATE_16K), 3),
+                                },
+                            )
+                            fb_text = str(arb_fb.get("text") or "")
+                        except Exception as exc:
+                            self.log.warning("Remote mic HTTP-fail PC rescue error: %s", exc)
+                            fb_text = ""
+                        if fb_text and not is_hallucination(fb_text):
+                            with self.lock:
+                                wake = self._effective_wake_word_locked()
+                            full_fb = fb_text if matches_wake_word(fb_text, wake) else f"{format_wake_display(wake)}, {fb_text}"
+                            dt_fb_ms = int(round((time.monotonic() - t_trig_mono) * 1000.0))
+                            self._log_voice_event(
+                                "remote_mic_pc_fallback_rescue",
+                                {"source": clean_src, "transcript": full_fb, "latencyMs": dt_fb_ms},
+                            )
+                            self._emit_transcript(full_fb, latency_ms=dt_fb_ms, from_oww=True, source="armoryclicker_mic")
+                            time.sleep(0.25)
+                            with self.lock:
+                                if self._remote_mic_gen == gen:
+                                    self._remote_mic_mute_until_mono = 0.0
+                            return
                 with self.lock:
                     if self._remote_mic_gen != gen:
                         return
@@ -4148,7 +4205,7 @@ class RoomVoiceService:
                 self.trigger_manual_wake(
                     source=f"{clean_src}_fallback",
                     arm_window_ms=int(round(max_sec * 1000.0)),
-                    chime=False,
+                    chime=True,
                 )
                 return
 
@@ -4160,7 +4217,12 @@ class RoomVoiceService:
                     stereo_audio16 = np.column_stack([audio16[:n_pair], r_all[:n_pair]])
 
             t_pc1 = time.monotonic()
-            pc_audio = self._pc_ring_slice(t_trig_mono + 0.45, t_pc1 + 0.05)
+            pc_audio = self._pc_ring_slice(t_trig_mono - 0.15, max(t_trig_mono + 0.05, t_pc1 + 0.05))
+            pc_has_speech = (
+                pc_audio is not None
+                and pc_audio.size >= int(0.5 * SAMPLE_RATE_16K)
+                and float(np.sqrt(np.mean(pc_audio.astype(np.float64) ** 2) + 1e-12)) >= 0.004
+            )
             floor_db_v = float(stats.get("floor_db") or -90.0)
             loud_room = floor_db_v >= -34.0
             arb: dict[str, Any] | None = None
@@ -4168,7 +4230,7 @@ class RoomVoiceService:
             mk1_raw_text: str | None = None
             nlms_noise_gain_db: float | None = None
 
-            if not stats.get("speech_detected") and not (loud_room and (stereo_audio16 is not None or self._vocal.ready)):
+            if not stats.get("speech_detected") and not (loud_room and (stereo_audio16 is not None or self._vocal.ready)) and not pc_has_speech:
                 with self.lock:
                     if self._remote_mic_gen == gen:
                         self.armed_until_ms = 0
@@ -4187,7 +4249,14 @@ class RoomVoiceService:
 
             t0 = time.perf_counter()
             try:
-                arb = self._arbitrate_remote(audio16, stereo_audio16, stats, pc_audio=pc_audio)
+                if not stats.get("speech_detected") and pc_has_speech and not loud_room:
+                    arb = self._arbitrate_remote(
+                        pc_audio,
+                        None,
+                        {**stats, "speech_detected": True, "stop_reason": "mk1_empty_pc_rescue"},
+                    )
+                else:
+                    arb = self._arbitrate_remote(audio16, stereo_audio16, stats, pc_audio=pc_audio)
                 text = str(arb.get("text") or "")
             except Exception as exc:
                 self.log.warning("Remote mic arbitration error: %s", exc)
@@ -4221,6 +4290,8 @@ class RoomVoiceService:
                     pc_audio=pc_audio,
                 )
                 self._log_voice_event("remote_mic_no_text", {"source": clean_src, "text": text, "latencyMs": dt_ms, **stats})
+                if bool(stats.get("speech_detected")) and self.cfg.speaker_readback:
+                    self.play_error_chime()
                 self._release_wake_duck_async()
                 return
 
@@ -4314,7 +4385,11 @@ class RoomVoiceService:
         def _arm_side_effects() -> None:
             ducked = False
             duck_info: dict[str, Any] = {}
+            stale_end_fn: Callable[[], Any] | None = None
             try:
+                with self.lock:
+                    if self._remote_mic_gen != gen or int(time.time() * 1000) >= self.armed_until_ms:
+                        return
                 self._cancel_wake_duck_release_timer()
                 begin_fn = self._wake_duck_cbs.get("begin")
                 if callable(begin_fn):
@@ -4326,11 +4401,21 @@ class RoomVoiceService:
                     except Exception as exc:
                         self.log.debug("Remote stream duck begin error: %s", exc)
                 with self.lock:
-                    if ducked and self._remote_mic_gen == gen:
+                    still_active = (self._remote_mic_gen == gen and int(time.time() * 1000) < self.armed_until_ms)
+                    if ducked and still_active:
                         self._wake_duck_held = True
                         self._release_wake_duck_on_play_done = False
+                    elif ducked and not still_active:
+                        stale_end_fn = self._wake_duck_cbs.get("end")
                     self._bump_status_locked()
-                self.play_ready_chime()
+                if callable(stale_end_fn):
+                    try:
+                        stale_end_fn()
+                    except Exception:
+                        pass
+                    ducked = False
+                else:
+                    self.play_ready_chime()
                 self._log_voice_event(
                     "remote_mic_wake",
                     {
@@ -4375,7 +4460,21 @@ class RoomVoiceService:
                         pass
 
             side_done.wait(2.0)
-            if len(audio16) < int(0.25 * SAMPLE_RATE_16K) or not stats.get("speech_detected"):
+            t_end_mono = time.monotonic()
+            dur_s = float(stats.get("duration_sec") or (len(audio16) / SAMPLE_RATE_16K))
+            pc_audio = self._pc_ring_slice(t_end_mono - max(0.8, dur_s) - 0.2, t_end_mono + 0.05)
+            pc_has_speech = (
+                pc_audio is not None
+                and pc_audio.size >= int(0.5 * SAMPLE_RATE_16K)
+                and float(np.sqrt(np.mean(pc_audio.astype(np.float64) ** 2) + 1e-12)) >= 0.004
+            )
+            floor_db_v = float(stats.get("floor_db") or -90.0)
+            loud_room = floor_db_v >= -34.0
+            if len(audio16) < int(0.25 * SAMPLE_RATE_16K) or (
+                not stats.get("speech_detected")
+                and not (loud_room and self._vocal.ready)
+                and not pc_has_speech
+            ):
                 with self.lock:
                     if self._remote_mic_gen == gen:
                         self.armed_until_ms = 0
@@ -4386,22 +4485,33 @@ class RoomVoiceService:
                     self._save_remote_mic_debug_clip(
                         audio16,
                         {"tsMs": int(time.time() * 1000), "source": clean_src, **stats, "transcript": "", "latency_ms": 0},
+                        pc_audio=pc_audio,
                     )
                 self._log_voice_event("remote_mic_empty", {"source": clean_src, **stats})
                 self._release_wake_duck_async()
                 return
 
             t0 = time.perf_counter()
-            t_end_mono = time.monotonic()
-            dur_s = float(stats.get("duration_sec") or (len(audio16) / SAMPLE_RATE_16K))
-            pc_audio = self._pc_ring_slice(t_end_mono - dur_s - 0.2, t_end_mono + 0.05)
+            arb: dict[str, Any] | None = None
             try:
-                arb = self._arbitrate_remote(audio16, None, stats, pc_audio=pc_audio)  # MK1-only pod: Kim + PowerConf assist
+                if not stats.get("speech_detected") and pc_has_speech and not loud_room:
+                    arb = self._arbitrate_remote(
+                        pc_audio,
+                        None,
+                        {**stats, "speech_detected": True, "stop_reason": "espnow_mk1_empty_pc_rescue"},
+                    )
+                else:
+                    arb = self._arbitrate_remote(audio16, None, stats, pc_audio=pc_audio)  # MK1-only pod: Kim + PowerConf assist
                 text = str(arb.get("text") or "")
             except Exception as exc:
                 self.log.warning("ESP-NOW remote ASR error: %s", exc)
                 text = ""
             dt_ms = int(round((time.perf_counter() - t0) * 1000.0))
+            arb_meta = {
+                "arb_stage": (arb or {}).get("stage"),
+                "arb_reason": (arb or {}).get("reason"),
+                "arb_trace": (arb or {}).get("trace"),
+            }
 
             if not text or is_hallucination(text):
                 with self.lock:
@@ -4412,9 +4522,12 @@ class RoomVoiceService:
                         self._remote_mic_mute_until_mono = 0.0
                 self._save_remote_mic_debug_clip(
                     audio16,
-                    {"tsMs": int(time.time() * 1000), "source": clean_src, **stats, "transcript": text, "latency_ms": dt_ms},
+                    {"tsMs": int(time.time() * 1000), "source": clean_src, **stats, "transcript": text, "latency_ms": dt_ms, **arb_meta},
+                    pc_audio=pc_audio,
                 )
                 self._log_voice_event("remote_mic_no_text", {"source": clean_src, "text": text, "latencyMs": dt_ms, **stats})
+                if bool(stats.get("speech_detected")) and self.cfg.speaker_readback:
+                    self.play_error_chime()
                 self._release_wake_duck_async()
                 return
 
@@ -4423,7 +4536,8 @@ class RoomVoiceService:
             full_text = text if matches_wake_word(text, wake) else f"{format_wake_display(wake)}, {text}"
             self._save_remote_mic_debug_clip(
                 audio16,
-                {"tsMs": int(time.time() * 1000), "source": clean_src, **stats, "transcript": full_text, "latency_ms": dt_ms},
+                {"tsMs": int(time.time() * 1000), "source": clean_src, **stats, "transcript": full_text, "latency_ms": dt_ms, **arb_meta},
+                pc_audio=pc_audio,
             )
             self.log.info(
                 "ESP-NOW remote mic (%s, %s, %.2fs, %dms) -> %r",
@@ -6242,17 +6356,33 @@ class RoomVoiceService:
                 ).start()
             return
 
+        cur_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
         if not self._using_oww_spotter():
             utterances = self._detector.push_samples(lin_16k, muted=muted, vad_samples_16k=vad_in)
             for utt in utterances:
                 if remote_mic:
                     self._enqueue_utterance((utt, False, False, 0.0, {"remoteMic": True}))
+                elif cur_ms < self.armed_until_ms:
+                    self._enqueue_utterance(
+                        (
+                            utt,
+                            True,
+                            False,
+                            0.0,
+                            {
+                                "aecActive": bool(self._is_tv_audio_active(now_mono=cur_mono, aec_active=aec_active)),
+                                "remoteMic": False,
+                            },
+                        )
+                    )
+                    self.armed_until_ms = 0
+                    self._oww_in_flight_until_ms = cur_ms + 3_500
+                    break
                 else:
                     self._enqueue_utterance((utt, False))
             return
 
         self._detector.latest_rms = float(np.sqrt(np.mean(lin_16k * lin_16k)))
-        cur_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
         if aec_active:
             self._aec_last_active_mono = cur_mono
 
@@ -6900,6 +7030,8 @@ class RoomVoiceService:
                     f_para = self._arb_pool.submit(self._parakeet.recognize, audio16)
                     first_src = "base" if fast_mdl is not None else "small"
                     w_txt, w_lp = self._transcribe_conf(audio16, from_rescue=False, remote_mic=False, model_override=fast_mdl)
+                    s_txt: str = ""
+                    s_lp: float | None = None
                     cands = [_ArbCand(first_src, w_txt, w_lp)]
                     p_txt = ""
                     try:
@@ -6923,7 +7055,43 @@ class RoomVoiceService:
                         text = _arb_normalize_for_app(d.text)
                         asr_lp = d.cand.lp if d.cand else w_lp
                     else:
-                        text, asr_lp = (w_txt if not halluc_fn(w_txt) else ""), w_lp
+                        with self.lock:
+                            cur_wake = self._effective_wake_word_locked()
+                        fb_cands = [
+                            (txt_c, lp_c)
+                            for (txt_c, lp_c) in ((w_txt, w_lp), (s_txt, s_lp))
+                            if txt_c and not halluc_fn(txt_c)
+                        ]
+                        lone_wake_cands = [
+                            (txt_c, lp_c)
+                            for (txt_c, lp_c) in [*fb_cands, (p_txt, -0.45)]
+                            if txt_c
+                            and matches_wake_word(txt_c, cur_wake)
+                            and not strip_wake_word(txt_c, cur_wake)
+                            and (lp_c is None or lp_c >= -0.95)
+                        ]
+                        if lone_wake_cands:
+                            raw_fb, fb_lp = max(lone_wake_cands, key=lambda x: -99.0 if x[1] is None else float(x[1]))
+                            is_lone_wake = True
+                        elif fb_cands:
+                            raw_fb, fb_lp = max(fb_cands, key=lambda x: -99.0 if x[1] is None else float(x[1]))
+                            is_lone_wake = False
+                        else:
+                            raw_fb, fb_lp = "", w_lp
+                            is_lone_wake = False
+                        bare_fb = bool(raw_fb) and len(_arb_number_key(raw_fb)) == 1 and not _arb_looks_like_command(raw_fb)
+                        if (
+                            raw_fb
+                            and d.reason != "silence_guarded"
+                            and not bare_fb
+                            and (
+                                is_lone_wake
+                                or (len(raw_fb.split()) >= 2 and fb_lp is not None and fb_lp >= -0.75)
+                            )
+                        ):
+                            text, asr_lp = _arb_normalize_for_app(raw_fb), fb_lp
+                        else:
+                            text, asr_lp = "", fb_lp
                 except Exception as exc:
                     self.log.warning("S330 Dual-Brain ASR error: %s", exc)
                     text = ""
@@ -6965,10 +7133,13 @@ class RoomVoiceService:
             if not text or is_hallucination(text):
                 if from_oww:
                     with self.lock:
+                        was_manual_miss = bool(self._armed_by_manual_wake and self._oww_awaiting_cmd)
                         self._oww_in_flight_until_ms = 0
                         self._oww_awaiting_cmd = False
                         self._armed_by_manual_wake = False
                         self._oww_followup_after_lone_wake = False
+                    if was_manual_miss and self.cfg.speaker_readback:
+                        self.play_error_chime()
                     self._release_wake_duck_async()
                 continue
             if remote_mic:

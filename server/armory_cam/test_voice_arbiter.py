@@ -26,14 +26,27 @@ class NormalizationTests(unittest.TestCase):
         self.assertEqual(normalize_spoken_numbers("Thirties for thirteen."), "30 for 13")
         self.assertEqual(normalize_spoken_numbers("two twenty five for ten"), "225 for 10")
         self.assertEqual(normalize_spoken_numbers("225 four 8"), "225 for 8")
+        self.assertEqual(normalize_spoken_numbers("two oh five for eight."), "205 for 8")
+        self.assertEqual(normalize_spoken_numbers("one fifteen for ten."), "115 for 10")
+        self.assertEqual(normalize_spoken_numbers("thirty fives for twelve."), "35 for 12")
+        self.assertEqual(normalize_spoken_numbers("fifteens for fifteen."), "15 for 15")
+        self.assertEqual(normalize_spoken_numbers("225 for ate"), "225 for 8")
+        self.assertEqual(normalize_spoken_numbers("225 four thirties"), "225 for 30")
+        self.assertEqual(normalize_spoken_numbers("three hundred four sixteen"), "300 for 16")
 
     def test_normalize_for_app_connectors(self) -> None:
         self.assertEqual(normalize_for_app("300 to 20."), "300 for 20")
         self.assertEqual(normalize_for_app("225 or 12."), "225 for 12")
+        self.assertEqual(normalize_for_app("20 to 12."), "20 for 12")
+        self.assertEqual(normalize_for_app("25 or 13."), "25 for 13")
         self.assertEqual(normalize_for_app("Hey Jarvis, three hundred to twenty."), "Hey Jarvis, 300 for 20")
+        self.assertEqual(normalize_for_app("Hey Jarvis, two twenty five four twelve."), "Hey Jarvis, 225 for 12")
+        self.assertEqual(normalize_for_app("thirty fives for twelve."), "35 for 12")
         # Protected commands must NOT be rewritten
         self.assertEqual(normalize_for_app("go to set 2"), "go to set 2")
         self.assertEqual(normalize_for_app("change set 2 to 185"), "change set 2 to 185")
+        self.assertEqual(normalize_for_app("change set 2 to 15"), "change set 2 to 15")
+        self.assertEqual(normalize_for_app("go to exercise 1 to 10"), "go to exercise 1 to 10")
 
     def test_command_sig_separates_non_numeric(self) -> None:
         self.assertEqual(command_sig("300 for twenty."), ("nums", ("300", "20")))

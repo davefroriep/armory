@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timedelta
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -1486,7 +1487,12 @@ def queue_morning_notify(report: dict[str, Any], *, root: Path = DEFAULT_ROOT) -
     return out
 
 
-def deliver_pending_notify(*, root: Path = DEFAULT_ROOT) -> bool:
+def deliver_pending_notify(
+    *,
+    root: Path = DEFAULT_ROOT,
+    ntfy_script: Path = DEFAULT_NTFY_SCRIPT,
+    dry_run: bool = False,
+) -> bool:
     pending_path = root / "audits" / "pending_morning_clip_notify.json"
     if not pending_path.is_file():
         return False
@@ -1494,21 +1500,29 @@ def deliver_pending_notify(*, root: Path = DEFAULT_ROOT) -> bool:
         data = json.loads(pending_path.read_text(encoding="utf-8"))
     except Exception:
         return False
-    if DEFAULT_NTFY_SCRIPT.is_file():
-        cmd = [
-            sys.executable,
-            str(DEFAULT_NTFY_SCRIPT),
-            "--topic",
-            DEFAULT_NTFY_TOPIC,
-            "--title",
-            str(data.get("title") or "Armory Clip Audit"),
-            "--tags",
-            str(data.get("tags") or "movie_camera"),
-            "--click",
-            str(data.get("url") or f"{DEFAULT_LAN_BASE}/clip-audit"),
-            str(data.get("message") or ""),
-        ]
-        subprocess.run(cmd, check=False, timeout=20)
+    if dry_run:
+        return True
+    if not Path(ntfy_script).is_file():
+        print(f"send_ntfy.py not found: {ntfy_script}")
+        return False
+    cmd = [
+        sys.executable,
+        str(ntfy_script),
+        "--topic",
+        DEFAULT_NTFY_TOPIC,
+        "--title",
+        str(data.get("title") or "Armory Clip Audit"),
+        "--tags",
+        str(data.get("tags") or "movie_camera"),
+        "--url",
+        str(data.get("url") or f"{DEFAULT_LAN_BASE}/clip-audit"),
+        "--message",
+        str(data.get("message") or ""),
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+    if res.returncode != 0:
+        print(f"send_ntfy.py failed (rc={res.returncode}): {res.stderr or res.stdout}")
+        return False
     pending_path.unlink(missing_ok=True)
     return True
 
