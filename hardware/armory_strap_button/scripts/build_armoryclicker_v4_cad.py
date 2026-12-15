@@ -1,18 +1,22 @@
 """
 build_armoryclicker_v4_cad.py
-CANONICAL PRODUCTION CAD GENERATOR — ArmoryClicker Rev v4.0 (2-Part Front-Housing-First Haptic Pod).
+CANONICAL PRODUCTION CAD GENERATOR — ArmoryClicker Rev v4.1 (2-Part Front-Housing-First Haptic Pod).
 
-ArmoryClicker v4: 2-Part Front-Housing-First Architecture (48.80 x 38.60 x 11.10 mm, 66.90 mm Wings)
+ArmoryClicker v4.1: 2-Part Front-Housing-First Architecture (48.80 x 38.60 x 11.10 mm, 66.90 mm Wings)
   - Part 1 — P1 Front Housing (armoryclicker_v4_front_d2.step, prints face-down at Z_print=0):
       * Integral D2 Down & Out 40.0 mm dual-mic cups (proud-pad 0.85 mm cup rims for in-situ jumper soldering)
-      * Components-UP (toward P1 front roof, belly_down=False) XIAO ESP32-C6 cradle w/ 0.40 mm front LED windows
-        (CHG1 & D4 visible while worn!), 1-piece -Y USB-C cutout, 4 corner piers, and open-top under-C6 wire slots
-      * Crisp split-bridge 0.70 mm living-hinge flex-paddle (Y=+6.00..+15.80) w/ upside-down 3-wall SW1 U-cradle (-X open)
-  - Part 2 — P2 Winged Chest Backplate (armoryclicker_v4_base.step, prints chest-down at Z=0, 32 Z=0 edges):
-      * Flush 66.90 mm v3.13 Polar strap wings + perimeter snap tongue (dry-fit then CA-glued) + low DIV1 rib (Z<=4.80)
-      * Deterministic chest-floor Ø10.60 mm motor pocket (0.60 mm / 3-layer wall) w/ +Y wire notch (0.59-1.37 mm gap to XIAO)
-      * Molded PETG-walled Bay 2 driver pockets (330 ohm trough, keyed D-shape 2N2222A TO-92 socket, 1N4148 trough)
-      * Fixed Ø4.0 mm SW1 plunger post rising to Z=4.16 mm (0.08 mm zero-creep gap below upside-down SW1 stem @ 4.24 mm)
+      * Components-UP (belly_down=False) XIAO ESP32-C6 on south-only ceiling piers w/ 0.40 mm front LED windows
+        (CHG1 & D4 visible while worn!), 1-piece -Y USB-C cutout, and south DIV1 wire slot
+      * Restored full-size 22.80 x 21.60 mm living-hinge flex-paddle (Y=-7.00..+15.80) over XIAO north half
+        w/ 0.80 mm underside Y-stiffener rib (>= 0.71 mm clear above C6) & upside-down SW1 3-wall U-cradle
+      * Bigger, bolder front-face deboss ("ARMORY" 4.0 mm / "v4.1" 4.6 mm)
+  - Part 2 — P2 Winged Chest Backplate (armoryclicker_v4_backplate.step, prints chest-down at Z=0):
+      * Flush 66.90 mm v3.13 Polar strap wings + deep 7.20 x 2.80 mm (R=10.657 mm) full-width underside
+        strap-entry ramps (|Y| <= 16.30 flush into side bars) + 0.60 mm internal sloped floor wedges
+      * Stepped DIV1 guide wall w/ open-top wire notches + rear XIAO rest shelves & anti-pushout backstop posts
+      * Chest-floor Ø10.60 mm motor pocket (0.60 mm / 3-layer wall) w/ +Y wire notch (0.59-1.37 mm gap to XIAO)
+      * Molded PETG-walled Bay 2 driver pockets (R1/R2 220k, 330 ohm, keyed 2N2222A TO-92, 1N4148)
+      * Fixed Ø4.0 mm SW1 plunger post rising to Z=4.16 mm (0.08 mm zero-creep gap below upside-down SW1 stem)
 """
 
 import json
@@ -38,15 +42,21 @@ from build123d import (
     Align,
     Axis,
     Box,
+    BuildLine,
+    BuildSketch,
     Cylinder,
     FontStyle,
+    Line,
     Plane,
     Polyline,
+    Rectangle,
     SlotOverall,
     Text,
+    ThreePointArc,
     chamfer,
     export_step,
     extrude,
+    fillet,
     make_face,
 )
 
@@ -63,7 +73,7 @@ CAV_X0 = v313.CAV_X0      # 4.30 mm
 CAV_X1 = v313.CAV_X1      # 44.32 mm
 CAV_Y0 = v313.CAV_Y0      # -16.60 mm
 CAV_Y1 = v313.CAV_Y1      # +16.00 mm
-FLOOR_T = 1.00            # 1.00 mm chest floor under LiPo & Bay 2 driver pockets
+FLOOR_T = 1.00            # 1.00 mm chest floor under central LiPo & Bay 2 driver pockets
 TONGUE_H = v313.TONGUE_H  # 3.20 mm (Z=5.50..8.70 mm)
 TONGUE_T = v313.TONGUE_T  # 1.45 mm
 ROOF_T = v313.ROOF_T      # 1.75 mm
@@ -91,18 +101,22 @@ XIAO_PCB_BOT_Z = 5.04                                      # Exposed back face @
 HAPTIC_CX = XIAO_CX       # 35.21 mm
 HAPTIC_CY = -10.90        # Pocket Y=-16.20..-5.60; leaves open 0.59-1.37 mm gap below XIAO back
 HAPTIC_DIA = 10.00
-HAPTIC_H = 3.40           # Bare CA-bonded Z=0.60..4.00 (or w/ 0.45 tape Z=0.60..4.45)
+HAPTIC_H = 3.40           # Bare epoxy-bonded Z=0.60..4.00 (or w/ 0.45 tape Z=0.60..4.45)
 HAPTIC_POCKET_D = 10.60
 HAPTIC_RECESS = 0.40      # Leaves 0.60 mm solid PETG (3 layers @ 0.20 mm) chest floor
 
-# Flex-Paddle & Upside-Down SW1 U-Cradle (cleanly north of XIAO +Y wall @ Y<=5.60!)
-PADDLE_Y0_V4 = 6.00
+# Deep Full-Width Underside Strap-Entry Ramp Constants (P2)
+RAMP_X_DEPTH = 7.20
+RAMP_Z_RISE = 2.80
+
+# Restored Full-Size Living-Hinge Flex-Paddle (22.80 x 21.60 mm) & Upside-Down SW1 U-Cradle
+PADDLE_Y0_V4 = -7.00
 PADDLE_Y1_V4 = 15.80
 PADDLE_X1_V4 = 43.80
-PADDLE_CORNER_R_V4 = 2.20
-BTN_CX_V4 = 33.80
-BTN_CY_V4 = 10.90
-SW_CX_V4 = 38.60          # 14.80 mm lever arm from X=23.80 split hinge; 0.90 mm cradle wall stays inside R=2.20 paddle!
+PADDLE_CORNER_R_V4 = 3.20
+BTN_CX_V4 = 33.40
+BTN_CY_V4 = +4.40
+SW_CX_V4 = 38.60          # 14.80 mm lever arm from X=23.80 split hinge; 0.90 mm cradle wall stays inside R=3.20 paddle
 SW_CY_V4 = 10.90
 SW_HALF_C = v313.SW_HALF_C  # 3.165 mm -> pocket X=35.435..41.765, Y=7.735..14.065
 SW_BODY_Z0 = 5.85           # SW1 body glued flat against Z=9.35 (3.50 mm tall -> bottom Z=5.85)
@@ -122,6 +136,114 @@ def _c6_front_keepout_xy(ref_name):
             p0, p1 = xf(k["x0"], k["y0"]), xf(k["x1"], k["y1"])
             return (0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1]))
     raise KeyError(ref_name)
+
+
+def _build_v41_deep_ramp_base_outer(h_shelf, h_buttress=v313.WING_BUTT_H):
+    """Build flush winged Base exterior w/ full-width 7.20 x 2.80 mm (R=10.657 mm) underside strap-entry ramps."""
+    pod_raw = v313._rounded_rect_prism(0.0, ENC_L, Y_MIN, Y_MAX, 0.0, h_shelf, v313.CORNER_R)
+
+    lug_y0 = 0.5 * v313.SLOT_LEN_Y  # 16.30 mm
+    xe = v313.CORNER_R + 1.0        # 7.50 mm
+    bar_in_x = v313.BAR_OUTER_X + v313.BAR_W_X  # -6.05 mm
+
+    wing_w = xe + v313.WING_EXT
+    wing_h = Y_MAX + 1.00
+    f_outer = Plane.XY * Rectangle(wing_w, wing_h)
+    f_outer = fillet([v for v in f_outer.vertices() if v.X < 0.0 and v.Y > 0.0], v313.LUG_OUTER_TIP_R)
+    outer_prism = extrude(f_outer.translate((0.5 * (xe - v313.WING_EXT), 0.5 * (Y_MAX - 1.00), 0.0)), amount=h_buttress + 2.0)
+
+    slot_x0, slot_x1 = bar_in_x, xe + 1.00
+    slot_y0, slot_y1 = -2.00, lug_y0
+    f_slot = Plane.XY * Rectangle(slot_x1 - slot_x0, slot_y1 - slot_y0)
+    f_slot = fillet([v for v in f_slot.vertices() if v.X < 0.0 and v.Y > 0.0], v313.SLOT_CORNER_R)
+    slot_cut = extrude(f_slot.translate((0.5 * (slot_x0 + slot_x1), 0.5 * (slot_y0 + slot_y1), -0.50)), amount=h_buttress + 3.0)
+    wing_prism = outer_prism - slot_cut
+
+    slope = (h_buttress - v313.BAR_H) / (v313.CORNER_R - (-v313.WING_EXT))
+    z_far = v313.BAR_H - slope * 1.0
+    f_env = Plane.XZ * make_face(Polyline(
+        (-v313.WING_EXT - 1.0, -1.0),
+        (xe + 1.0, -1.0),
+        (xe + 1.0, h_buttress),
+        (v313.CORNER_R, h_buttress),
+        (-v313.WING_EXT - 1.0, z_far),
+        close=True,
+    ))
+    wing_solid = wing_prism & extrude(f_env, amount=30.0, both=True)
+
+    qbox = Box(0.5 * ENC_L + v313.WING_EXT + 1.0, Y_MAX + 1.0, h_shelf + 2.0, align=(Align.MIN, Align.MIN, Align.MIN)).translate(
+        (-v313.WING_EXT - 1.0, 0.0, -1.0)
+    )
+    q = (pod_raw + wing_solid) & qbox
+
+    # Stage A1: Vertical rail-to-pod inner root fillet (R = 1.40)
+    vert_j = [
+        e for e, _ in v313._sharp_edges(q, min_deg=20.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
+        if abs(e.bounding_box().min.X - e.bounding_box().max.X) < 0.05
+        and abs(e.bounding_box().min.Y - e.bounding_box().max.Y) < 0.05
+    ]
+    if vert_j:
+        q = fillet(vert_j, radius=v313.WING_ROOT_FILLET_R)
+
+    # Stage A2: Continuous top rail, outer corner & flush crossbar fillet
+    se_top = v313._sharp_edges(q, min_deg=8.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
+    if se_top:
+        q = fillet([e for e, _ in se_top], radius=v313.WING_TOP_FILLET_R)
+
+    # Stage B: Uniform 0.60 mm x 45-deg Z=0 chamfers
+    z0_all = [
+        e for e in q.edges()
+        if abs(e.bounding_box().min.Z) < 0.03 and abs(e.bounding_box().max.Z) < 0.03
+        and not (abs(e.bounding_box().min.X - 0.5 * ENC_L) < 0.03 and abs(e.bounding_box().max.X - 0.5 * ENC_L) < 0.03)
+        and not (abs(e.bounding_box().min.Y) < 0.03 and abs(e.bounding_box().max.Y) < 0.03)
+    ]
+    q = chamfer(z0_all, length=v313.BASE_Z0_CHAMFER)
+
+    # Stage C: Roll all Z=0 chamfer shoulder edges (R = 0.35)
+    sh_edges = [
+        e for e, _ in v313._sharp_edges(q, min_deg=15.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
+        if e.bounding_box().max.Z < 2.00
+    ]
+    if sh_edges:
+        q = fillet(sh_edges, radius=v313.BASE_SHOULDER_FILLET_R)
+
+    # Stage D (v4.1): Deep 7.20 x 2.80 mm tangent circular-arc strap-entry ramp (R = 10.6571 mm) across full |Y| <= 16.30
+    r_arc = (RAMP_X_DEPTH * RAMP_X_DEPTH + RAMP_Z_RISE * RAMP_Z_RISE) / (2.0 * RAMP_Z_RISE)  # 10.657143 mm
+    xm_arc = 0.5 * RAMP_X_DEPTH
+    zm_arc = r_arc - math.sqrt(r_arc * r_arc - (RAMP_X_DEPTH - xm_arc) ** 2)
+    r_roll = 0.80
+    sin_a = RAMP_X_DEPTH / r_arc
+    cos_a = (r_arc - RAMP_Z_RISE) / r_arc
+    cx_r = r_roll * sin_a
+    z_top = RAMP_Z_RISE + r_roll * cos_a
+    x_tan = cx_r - r_roll
+    a_rad = math.atan2(sin_a, cos_a)
+    ang_mid = 0.5 * (math.pi + (1.5 * math.pi - a_rad))
+    xm_r = cx_r + r_roll * math.cos(ang_mid)
+    zm_r = z_top + r_roll * math.sin(ang_mid)
+
+    with BuildSketch(Plane.XZ.offset(0.5)) as sk:
+        with BuildLine():
+            Line((RAMP_X_DEPTH, -1.0), (RAMP_X_DEPTH, 0.0))
+            ThreePointArc((RAMP_X_DEPTH, 0.0), (xm_arc, zm_arc), (0.0, RAMP_Z_RISE))
+            ThreePointArc((0.0, RAMP_Z_RISE), (xm_r, zm_r), (x_tan, z_top))
+            Line((x_tan, z_top), (-2.5, z_top))
+            Line((-2.5, z_top), (-2.5, -1.0))
+            Line((-2.5, -1.0), (RAMP_X_DEPTH, -1.0))
+        make_face()
+    ramp_cut = extrude(sk.sketch.faces()[0], amount=lug_y0 + 0.50, dir=(0, 1, 0))
+    q = q - ramp_cut
+
+    half_l = q + q.mirror(Plane.XZ)
+    full_base = half_l + half_l.mirror(Plane.YZ.offset(0.5 * ENC_L))
+
+    assert len(full_base.solids()) == 1, f"Deep-ramp Base fractured into {len(full_base.solids())} solids!"
+    assert not full_base.is_inside((3.60, 0.0, 0.40)), "-X 7.20 mm center strap-entry ramp missing!"
+    assert not full_base.is_inside((3.60, 15.80, 0.40)), "-X full-width strap-entry ramp stops short of side bar!"
+    assert not full_base.is_inside((ENC_L - 3.60, 15.80, 0.40)), "+X full-width strap-entry ramp stops short of side bar!"
+    assert full_base.is_inside((0.0, 17.80, 0.90)), "-X side rail damaged by strap ramp!"
+    assert full_base.is_inside((ENC_L, -17.80, 0.90)), "+X side rail damaged by strap ramp!"
+    return full_base
 
 
 def _add_v4_mic_cup_proud_pads(lid_mated, lid_ceil_z, h_total, side_y, mic_cy_abs, hull_clip, clr_outer, tunnel_mode):
@@ -222,7 +344,7 @@ def _add_v4_mic_cup_proud_pads(lid_mated, lid_ceil_z, h_total, side_y, mic_cy_ab
 
 
 def _add_v4_paddle_and_upsidedown_sw1(lid_mated, lid_ceil_z, h_total):
-    """Crisp split-bridge 0.70 mm hinge + upside-down SW1 3-wall U-cradle (-X side open for wire legs)."""
+    """Restored full-size 22.80 x 21.60 mm split-bridge paddle + 0.80 mm Y-stiffener rib + upside-down SW1 cradle."""
     pad_outer = v313._rounded_rect_prism(
         v313.HINGE_X0 - 4.0, PADDLE_X1_V4 + v313.SLOT_GAP, PADDLE_Y0_V4 - v313.SLOT_GAP, PADDLE_Y1_V4 + v313.SLOT_GAP,
         lid_ceil_z - 0.25, h_total + 0.35, PADDLE_CORNER_R_V4 + v313.SLOT_GAP,
@@ -238,41 +360,50 @@ def _add_v4_paddle_and_upsidedown_sw1(lid_mated, lid_ceil_z, h_total):
             lid_ceil_z - 0.30, h_total + 0.40,
         )
     )
-    # 0.70 mm thin living hinge strap + 4.40 mm center split leaving two crisp 2.70 mm outer bridges
+    # 0.70 mm thin living hinge strap + 14.80 mm center split leaving two crisp 4.00 mm outer bridges
     hinge_relief = PosBox(
         v313.HINGE_X0 - 0.20, v313.HINGE_X0 + 3.40,
         PADDLE_Y0_V4, PADDLE_Y1_V4,
         lid_ceil_z - 0.10, h_total - 0.70,
     )
     hinge_split = extrude(
-        Plane.XY.offset(lid_ceil_z - 0.25) * SlotOverall(4.40, 2.40).rotate(Axis.Z, 90.0),
+        Plane.XY.offset(lid_ceil_z - 0.25) * SlotOverall(14.80, 2.40).rotate(Axis.Z, 90.0),
         amount=(h_total - lid_ceil_z) + 0.65,
     ).translate((v313.HINGE_X0 + 1.60, BTN_CY_V4, 0.0))
 
-    # Rounded-square tactile moat + 2 horizontal grip grooves (centered at BTN_CX_V4, BTN_CY_V4)
-    moat_out = v313._rounded_rect_prism(BTN_CX_V4 - 8.20, BTN_CX_V4 + 8.20, BTN_CY_V4 - 4.20, BTN_CY_V4 + 4.20, h_total - 0.45, h_total + 0.25, 2.20)
-    moat_in = v313._rounded_rect_prism(BTN_CX_V4 - 7.00, BTN_CX_V4 + 7.00, BTN_CY_V4 - 3.00, BTN_CY_V4 + 3.00, h_total - 0.50, h_total + 0.35, 1.20)
+    # Expanded rounded-square tactile moat (16.40 x 15.60 mm) + 3 horizontal grip grooves
+    moat_out = v313._rounded_rect_prism(BTN_CX_V4 - 8.20, BTN_CX_V4 + 8.20, BTN_CY_V4 - 7.80, BTN_CY_V4 + 7.80, h_total - 0.45, h_total + 0.25, 2.40)
+    moat_in = v313._rounded_rect_prism(BTN_CX_V4 - 7.00, BTN_CX_V4 + 7.00, BTN_CY_V4 - 6.60, BTN_CY_V4 + 6.60, h_total - 0.50, h_total + 0.35, 1.40)
     tactile_moat = moat_out - moat_in
 
     grip_cuts = None
-    for dy in (-1.50, +1.50):
-        g = extrude(Plane.XY.offset(h_total - 0.45) * SlotOverall(9.20, 1.25), amount=0.70).translate((BTN_CX_V4, BTN_CY_V4 + dy, 0.0))
+    for dy in (-3.00, 0.00, +3.00):
+        g = extrude(Plane.XY.offset(h_total - 0.45) * SlotOverall(10.00, 1.35), amount=0.70).translate((BTN_CX_V4, BTN_CY_V4 + dy, 0.0))
         grip_cuts = g if grip_cuts is None else (grip_cuts + g)
 
     lid_mated = lid_mated - u_slot - hinge_relief - hinge_split - tactile_moat - grip_cuts
 
     # Upside-down SW1 3-wall U-cradle glued under paddle @ (SW_CX_V4=38.60, SW_CY_V4=10.90), -X open for wired legs!
     wall_t = 0.90
-    cradle_z0 = lid_ceil_z - 1.60  # 7.75 mm (1.60 mm wall depth; 0.85..9.35 captures SW1 shoulders cleanly)
+    cradle_z0 = lid_ceil_z - 1.60  # 7.75 mm (1.60 mm wall depth captures SW1 shoulders cleanly)
     top_bar = PosBox(SW_CX_V4 - SW_HALF_C, SW_CX_V4 + SW_HALF_C + wall_t, SW_CY_V4 + SW_HALF_C, SW_CY_V4 + SW_HALF_C + wall_t, cradle_z0, lid_ceil_z + 0.20)
     bot_bar = PosBox(SW_CX_V4 - SW_HALF_C, SW_CX_V4 + SW_HALF_C + wall_t, SW_CY_V4 - SW_HALF_C - wall_t, SW_CY_V4 - SW_HALF_C, cradle_z0, lid_ceil_z + 0.20)
     right_wall = PosBox(SW_CX_V4 + SW_HALF_C, SW_CX_V4 + SW_HALF_C + wall_t, SW_CY_V4 - SW_HALF_C - wall_t, SW_CY_V4 + SW_HALF_C + wall_t, cradle_z0, lid_ceil_z + 0.20)
-    out = lid_mated + top_bar + bot_bar + right_wall
 
-    assert out.is_inside((v313.HINGE_X0 + 1.60, PADDLE_Y0_V4 + 1.35, h_total - 0.35)), "Bottom 2.70 mm hinge strap missing!"
-    assert out.is_inside((v313.HINGE_X0 + 1.60, PADDLE_Y1_V4 - 1.35, h_total - 0.35)), "Top 2.70 mm hinge strap missing!"
+    # 0.80 mm deep x 1.60 mm wide underside Y-stiffener rib (Z=8.55..9.55, >= 0.71 mm clear above XIAO top parts)
+    y_rib = PosBox(
+        SW_CX_V4 - 0.80, SW_CX_V4 + 0.80,
+        -5.50, SW_CY_V4 - SW_HALF_C + 0.10,
+        lid_ceil_z - 0.80, lid_ceil_z + 0.20,
+    )
+    out = lid_mated + top_bar + bot_bar + right_wall + y_rib
+
+    assert out.is_inside((v313.HINGE_X0 + 1.60, PADDLE_Y0_V4 + 2.00, h_total - 0.35)), "Bottom 4.00 mm hinge strap missing!"
+    assert out.is_inside((v313.HINGE_X0 + 1.60, PADDLE_Y1_V4 - 2.00, h_total - 0.35)), "Top 4.00 mm hinge strap missing!"
     assert not out.is_inside((v313.HINGE_X0 + 1.60, BTN_CY_V4, h_total - 0.35)), "Center split-bridge hinge slot blocked!"
-    assert not out.is_inside((v313.HINGE_X0 + 1.60, PADDLE_Y0_V4 + 1.35, h_total - 0.90)), "0.70 mm hinge relief too thick!"
+    assert not out.is_inside((v313.HINGE_X0 + 1.60, PADDLE_Y0_V4 + 2.00, h_total - 0.90)), "0.70 mm hinge relief too thick!"
+    assert out.is_inside((SW_CX_V4, 0.0, 8.80)), "Underside Y-stiffener rib missing!"
+    assert not out.is_inside((SW_CX_V4, 0.0, 8.40)), "Y-stiffener rib extends too low toward XIAO!"
     assert out.is_inside((SW_CX_V4 + SW_HALF_C + 0.45, SW_CY_V4, 8.20)), "Upside-down SW1 +X cradle wall missing!"
     assert not out.is_inside((SW_CX_V4 - SW_HALF_C - 0.45, SW_CY_V4, 8.20)), "SW1 -X cradle leg exit must be open!"
     assert not out.is_inside((SW_CX_V4, SW_CY_V4, 8.20)), "Upside-down SW1 interior pocket blocked!"
@@ -304,10 +435,19 @@ def _build_smooth_slip_tongue_and_clr(h_shelf, radial_clr=0.12):
 
 def build_v4_production():
     # =========================================================================
-    # PART 2: WINGED CHEST BACKPLATE (armoryclicker_v4_base.step, chest-down Z=0)
+    # PART 2: WINGED CHEST BACKPLATE (armoryclicker_v4_backplate.step, chest-down Z=0)
     # =========================================================================
-    base_outer = v313._build_unified_smooth_base_outer(h_shelf=H_SHELF, h_buttress=v313.WING_BUTT_H)
+    base_outer = _build_v41_deep_ramp_base_outer(h_shelf=H_SHELF, h_buttress=v313.WING_BUTT_H)
     base_raw = base_outer - PosBox(CAV_X0, CAV_X1, CAV_Y0, CAV_Y1, FLOOR_T, H_SHELF + 1.0)
+
+    # Internal 0.60 mm sloped floor wedges preserving >= 1.20 mm solid floor above 7.20 x 2.80 mm ramp curve
+    wedge_l_face = Plane.XZ * make_face(Polyline((4.20, FLOOR_T - 0.10), (7.20, FLOOR_T - 0.10), (7.20, FLOOR_T), (4.20, FLOOR_T + 0.60), close=True))
+    wedge_l = extrude(wedge_l_face, amount=CAV_Y1 - CAV_Y0, dir=(0, 1, 0)).translate((0.0, CAV_Y0, 0.0))
+    wedge_r_face = Plane.XZ * make_face(Polyline((41.60, FLOOR_T - 0.10), (44.42, FLOOR_T - 0.10), (44.42, FLOOR_T + 0.60), (41.60, FLOOR_T), close=True))
+    wedge_r = extrude(wedge_r_face, amount=CAV_Y1 - CAV_Y0, dir=(0, 1, 0)).translate((0.0, CAV_Y0, 0.0))
+    base_raw = base_raw + wedge_l + wedge_r
+    assert base_raw.is_inside((4.50, 0.0, 0.95)), "-X internal sloped floor wedge failed to reinforce ramp!"
+    assert base_raw.is_inside((44.10, 0.0, 0.95)), "+X internal sloped floor wedge failed to reinforce ramp!"
 
     tongue, clr_outer = _build_smooth_slip_tongue_and_clr(H_SHELF, radial_clr=0.12)
     snaps_spec = []
@@ -324,9 +464,24 @@ def build_v4_production():
     d2_notch = PosBox(15.20, 22.40, CAV_Y1 - 0.10, CAV_Y1 + TONGUE_T + 0.30, LID_CEIL_Z - 1.35, H_SHELF + TONGUE_H + 0.40)
     base = base_raw + (tongue - d2_notch)
 
-    # Low DIV1 alignment rib (stops at Z=4.80 mm -> 0.24 mm clear below P1 XIAO -X wall @ Z>=5.04 mm)
-    div1_low = PosBox(v313.DIV1_X0, v313.DIV1_X1, CAV_Y0 - 0.1, +12.00, FLOOR_T - 0.10, 4.80)
-    base = base + div1_low
+    # Stepped DIV1 guide wall: low (4.80 mm) under south P1 div1_upper & north bay, tall (6.80 mm) beside XIAO w/ wire notches
+    div1_low_south = PosBox(v313.DIV1_X0, v313.DIV1_X1, CAV_Y0 - 0.1, -7.80, FLOOR_T - 0.10, 4.80)
+    div1_mid_tall = PosBox(v313.DIV1_X0, v313.DIV1_X1, -7.80, +5.60, FLOOR_T - 0.10, 6.80)
+    for wy0, wy1 in ((-5.8, -2.6), (-0.6, +2.6)):
+        div1_mid_tall = div1_mid_tall - PosBox(v313.DIV1_X0 - 0.10, v313.DIV1_X1 + 0.10, wy0, wy1, 4.40, 7.00)
+    div1_low_north = PosBox(v313.DIV1_X0, v313.DIV1_X1, +5.60, +12.00, FLOOR_T - 0.10, 4.80)
+    base = base + div1_low_south + div1_mid_tall + div1_low_north
+
+    # P2 Rear XIAO Support Shelves (Z=5.04 mm) & +Y Anti-Pushout Backstops (Z=7.20 mm, 0.20 mm behind XIAO +Y edge)
+    xiao_shelf_l = PosBox(26.10, 28.50, +4.00, +4.75, FLOOR_T - 0.10, XIAO_PCB_BOT_Z)
+    xiao_backstop_l = PosBox(26.10, 28.50, +4.78, +5.60, FLOOR_T - 0.10, 7.20)
+    xiao_shelf_r = PosBox(41.60, 44.32, +3.00, +4.75, FLOOR_T - 0.10, XIAO_PCB_BOT_Z)
+    xiao_backstop_r = PosBox(41.60, 44.32, +4.78, +5.60, FLOOR_T - 0.10, 7.20)
+    base = base + xiao_shelf_l + xiao_backstop_l + xiao_shelf_r + xiao_backstop_r
+    assert base.is_inside((27.30, +5.15, 7.10)), "P2 left-rear XIAO anti-pushout backstop missing!"
+    assert not base.is_inside((27.30, +5.15, 7.40)), "P2 left-rear XIAO backstop too tall!"
+    assert base.is_inside((42.90, +5.15, 7.10)), "P2 right-rear XIAO anti-pushout backstop missing!"
+    assert not base.is_inside((42.90, +5.15, 7.40)), "P2 right-rear XIAO backstop too tall!"
 
     # Chest-floor Ø10.60 mm 10x3.4 Motor Pocket (0.60 mm floor) + 1.60 mm collar ring w/ +Y wire notch
     haptic_pocket = Cylinder(
@@ -363,20 +518,19 @@ def build_v4_production():
     #   - Middle (north of motor collar): R1 & R2 (2x 220k battery voltage divider)
     #   - +Y bay (left of SW1): 330 ohm resistor, keyed D-shape 2N2222A TO-92, 1N4148 diode
     wt = 0.80
-    # 0A & 0B) R1 & R2 220k Voltage Divider Parallel Troughs (interior X=28.2..36.8 [8.6], Y=-2.8..-0.2 & +0.6..+3.2 [2.6], 0.80 septum)
     r12_outer = PosBox(28.2 - wt, 36.8 + wt, -2.8 - wt, +3.2 + wt, FLOOR_T - 0.10, 3.10)
     r1_inner = PosBox(28.2, 36.8, -2.8, -0.2, FLOOR_T, 3.30)
     r2_inner = PosBox(28.2, 36.8, +0.6, +3.2, FLOOR_T, 3.30)
     r1_slots = PosBox(27.2, 37.8, -2.1, -0.9, 1.40, 3.30)
     r2_slots = PosBox(27.2, 37.8, +1.3, +2.5, 1.40, 3.30)
-    # 1) 330 ohm Axial Trough (interior X=26.9..29.5 [2.6], Y=6.4..15.0 [8.6], Z=1.0..3.1, notched Y lead ends)
+
     r_outer = PosBox(26.9 - wt, 29.5 + wt, 6.4 - wt, 15.0 + wt, FLOOR_T - 0.10, 3.10)
     r_inner = PosBox(26.9, 29.5, 6.4, 15.0, FLOOR_T, 3.30)
     r_slots = PosBox(27.5, 28.9, 5.4, 16.0, 1.40, 3.30)
-    # 2) Keyed D-Shape 2N2222A TO-92 Socket (interior X=30.3..35.0 [4.7], Y=6.4..10.2 [3.8], Z=1.0..4.0)
+
     q_outer = PosBox(30.3 - wt, 35.0 + wt, 6.4 - wt, 10.2 + wt, FLOOR_T - 0.10, 4.00)
     q_inner = PosBox(30.3, 35.0, 6.4, 10.2, FLOOR_T, 4.20)
-    # 3) 1N4148 Glass Diode Trough (interior X=30.3..35.3 [5.0], Y=11.4..13.7 [2.3], Z=1.0..3.1, notched X lead ends)
+
     d_outer = PosBox(30.3 - wt, 35.3 + wt, 11.4 - wt, 13.7 + wt, FLOOR_T - 0.10, 3.10)
     d_inner = PosBox(30.3, 35.3, 11.4, 13.7, FLOOR_T, 3.30)
     d_slots = PosBox(29.3, 36.3, 11.95, 13.15, 1.40, 3.30)
@@ -385,7 +539,6 @@ def build_v4_production():
     assert not base.is_inside((32.5, -1.5, 2.0)), "R1 220k divider trough blocked!"
     assert not base.is_inside((32.5, +1.9, 2.0)), "R2 220k divider trough blocked!"
     assert base.is_inside((32.5, +0.2, 2.0)), "Center septum between R1 and R2 missing!"
-
     assert not base.is_inside((28.2, 10.7, 2.0)), "330 ohm resistor trough blocked!"
     assert not base.is_inside((32.65, 8.3, 2.5)), "2N2222A TO-92 socket blocked!"
     assert not base.is_inside((32.8, 12.55, 2.0)), "1N4148 diode trough blocked!"
@@ -402,15 +555,21 @@ def build_v4_production():
     clr_groove = clr_outer - PosBox(CAV_X0 + 0.05, CAV_X1 - 0.05, CAV_Y0 - 0.50, CAV_Y1 - 0.05, H_SHELF - 0.20, H_SHELF + TONGUE_H + 0.30)
     clr_groove_d2 = clr_groove - d2_notch
 
-    # XIAO roof pocket (Z=9.35..10.10 mm -> leaves 1.00 mm solid front roof; strictly south of PADDLE_Y0=6.00!)
-    c6_pocket = v313._rounded_rect_prism(25.20, 44.32, -16.60, +5.40, LID_CEIL_Z - 0.15, XIAO_CEIL_Z, 1.80)
+    # XIAO roof pocket confined strictly south of paddle U-slot (Y <= -8.20 mm; full USB-C & LED clearance)
+    c6_pocket = v313._rounded_rect_prism(25.20, 44.32, -16.60, -8.20, LID_CEIL_Z - 0.15, XIAO_CEIL_Z, 1.80)
 
-    # Top-face deboss text
-    tx, y_armory, y_rev, s1, s2 = 12.2, -2.1, +2.2, 3.6, 3.0
+    # Bigger, bolder front-face deboss text ("ARMORY" 4.0 mm + "v4.1" 4.6 mm)
+    tx, y_armory, y_rev, s1, s2 = 12.4, -2.4, +2.5, 4.0, 4.6
     d1 = extrude(Plane.XY.offset(H_TOTAL - 0.40) * Text("ARMORY", font_size=s1, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).rotate(Axis.Z, 180.0).translate((tx, y_armory, 0.0))
-    d2 = extrude(Plane.XY.offset(H_TOTAL - 0.40) * Text("v4D2", font_size=s2, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).rotate(Axis.Z, 180.0).translate((tx, y_rev, 0.0))
+    d2 = extrude(Plane.XY.offset(H_TOTAL - 0.40) * Text("v4.1", font_size=s2, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER)), amount=0.60).rotate(Axis.Z, 180.0).translate((tx, y_rev, 0.0))
+    d1_bb, d2_bb = d1.bounding_box(), d2.bounding_box()
+    assert 3.40 <= d1_bb.min.X and d1_bb.max.X <= 21.40, f"ARMORY X out of flat roof: [{d1_bb.min.X:.2f}, {d1_bb.max.X:.2f}]"
+    assert -4.40 <= d1_bb.min.Y and d2_bb.max.Y <= 4.40, f"Text Y exceeds safe Bay 1 roof: [{d1_bb.min.Y:.2f}, {d2_bb.max.Y:.2f}]"
 
     lm = _add_v4_paddle_and_upsidedown_sw1(lid_base - d1 - d2 - c6_pocket, LID_CEIL_Z, H_TOTAL)
+    assert lm.is_inside((tx, y_armory, H_TOTAL - 0.55)), "Roof backing missing under ARMORY!"
+    assert lm.is_inside((tx, y_rev, H_TOTAL - 0.55)), "Roof backing missing under v4.1!"
+
     lm = _add_v4_mic_cup_proud_pads(
         lm, LID_CEIL_Z, H_TOTAL, side_y=-1, mic_cy_abs=v313.MIC_CY_DUAL,
         hull_clip=hull_solid, clr_outer=clr_groove, tunnel_mode="corner",
@@ -420,21 +579,16 @@ def build_v4_production():
         hull_clip=hull_solid, clr_outer=clr_groove_d2, tunnel_mode="down_out",
     )
 
-    # XIAO Corner Piers (Z=6.64..10.10 mm hanging cleanly down from c6_pocket ceiling)
+    # XIAO Front-Only Ceiling Piers (Z=6.64..10.10 mm; rear piers & +Y wall moved to P2 so paddle flexes over C6!)
     for pr in XIAO_FR["piers"]:
-        px0, py0, px1, py1 = pr["rect"]
-        lm = lm + PosBox(px0, px1, py0, py1, XIAO_PCB_TOP_Z, XIAO_CEIL_Z + 0.15)
+        if "front" in pr["name"]:
+            px0, py0, px1, py1 = pr["rect"]
+            lm = lm + PosBox(px0, px1, py0, py1, XIAO_PCB_TOP_Z, XIAO_CEIL_Z + 0.15)
 
-    # XIAO -X (DIV1 side) & +Y retaining walls (hanging down to Z=5.04 mm, clipped cleanly south of paddle Y<=5.60!)
-    div1_upper = PosBox(v313.DIV1_X0, v313.DIV1_X1, CAV_Y0 + 0.05, XIAO_POCK_Y1 + 0.80, XIAO_PCB_BOT_Z, XIAO_CEIL_Z + 0.15)
-    xiao_pos_y_wall = PosBox(v313.DIV1_X0, CAV_X1, XIAO_POCK_Y1, XIAO_POCK_Y1 + 0.80, XIAO_PCB_BOT_Z, XIAO_CEIL_Z + 0.15)
-    lm = lm + div1_upper + xiao_pos_y_wall
-
-    # Open-top Under-C6 Wire-Pass Slots (open at Z=5.04 mm down to Z=7.60 -> 0 overhangs in lid_print + bench drop-in!)
-    for wy0, wy1 in ((-12.2, -9.2), (-6.8, -3.6), (-1.4, +1.8)):
-        lm = lm - PosBox(v313.DIV1_X0 - 0.10, v313.DIV1_X1 + 0.10, wy0, wy1, XIAO_PCB_BOT_Z - 0.20, 8.80)
-    for wx0, wx1 in ((27.0, 31.2), (37.4, 41.2)):
-        lm = lm - PosBox(wx0, wx1, XIAO_POCK_Y1 - 0.10, XIAO_POCK_Y1 + 0.90, XIAO_PCB_BOT_Z - 0.20, 8.80)
+    # Short south-only XIAO -X (DIV1 side) retaining wall (Y <= -8.20 mm, w/ -12.2..-9.2 open-top wire slot)
+    div1_upper = PosBox(v313.DIV1_X0, v313.DIV1_X1, CAV_Y0 + 0.05, -8.20, XIAO_PCB_BOT_Z, XIAO_CEIL_Z + 0.15)
+    div1_upper = div1_upper - PosBox(v313.DIV1_X0 - 0.10, v313.DIV1_X1 + 0.10, -12.2, -9.2, XIAO_PCB_BOT_Z - 0.20, 8.80)
+    lm = lm + div1_upper
 
     # Front-face 0.40 mm translucent LED windows over CHG1 (41.08, -11.98) & D4 (29.40, -11.98)
     chg_xy = _c6_front_keepout_xy("CHG1")
@@ -445,8 +599,7 @@ def build_v4_production():
         )
         assert lm.is_inside((lx, ly, H_TOTAL - 0.20)), f"Front LED window breached at ({lx:.2f}, {ly:.2f})!"
 
-    # 1-Piece Solid -Y USB-C Cutout inside P1: pure SlotOverall(11.00, 4.00) @ Z=8.27 (Z=6.27..10.27)
-    # Clears 8.94x3.26 mm XIAO USB-C corners by >=0.12 mm while keeping 0.77 mm solid P1 wall above H_SHELF=5.50!
+    # 1-Piece Solid -Y USB-C Cutout inside P1: pure SlotOverall(11.00, 4.00) @ Z=8.27
     usb_x = XIAO_FR["usb_xy"][0]
     usb_slot = extrude(Plane.XZ * SlotOverall(11.00, 4.00), amount=v313.WALL_USB + 2.40, dir=(0, -1, 0)).translate(
         (usb_x, CAV_Y0 + 0.80, 8.27)
@@ -456,15 +609,15 @@ def build_v4_production():
     lid_print = lm.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, H_TOTAL))
 
     import verify_cad_kernel as _vck
-    _vck.check_usb_port_contour(lid_print, None, "P1_Front_v4", has_usb_port=True)
+    _vck.check_usb_port_contour(lid_print, None, "P1_Front_v41", has_usb_port=True)
     for y_probe in (Y_MIN + 0.5, CAV_Y0 + 0.2):
         assert not lm.is_inside((usb_x, y_probe, 8.27)), f"P1 -Y USB-C aperture blocked at Y={y_probe:.2f}!"
     assert lm.is_inside((usb_x, Y_MIN + 1.0, 5.95)), "P1 -Y wall below USB-C above split shelf too thin!"
-    print("[PASS] 1-Piece P1 -Y USB-C Stadium (11.00 x 4.00 @ Z=8.27) + Tangent Floor verified.")
+    print("[PASS] 1-Piece P1 -Y USB-C Stadium (11.00 x 4.00 @ Z=8.27) + Full-Size Paddle verified.")
 
     inter = base.intersect(lm)
     vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
-    print(f"ArmoryClicker v4 Mated Interference: {vol:.6f} mm^3")
+    print(f"ArmoryClicker v4.1 Mated Interference: {vol:.6f} mm^3")
     assert vol < 0.15, f"Mated collision: {vol:.4f} mm^3"
 
     # Export ONLY pre-oriented (Z=0) Production STEPs to models/
@@ -478,17 +631,17 @@ def build_v4_production():
     export_step(base, b_path)
     export_step(lid_print, l_path)
     export_step(dome, d_path)
-    print(f"Exported v4 production STEPs:\n  {b_path}\n  {l_path}\n  {d_path}")
+    print(f"Exported v4.1 production STEPs:\n  {b_path}\n  {l_path}\n  {d_path}")
 
-    # Verify wire routes against BOTH P2 (base) and P1 (lm)
+    # Verify wire routes through P2 DIV1 notches & open +Y path against BOTH P2 (base) and P1 (lm)
     pins = XIAO_FR["pins"]
     routes = [
-        {"net": "BAT+", "color": "#dc2626", "points": [[21.9, +14.4, 5.0], [25.2, +14.4, 5.0], [29.0, +4.0, 5.0], [32.0, -2.5, 5.0]]},
-        {"net": "BAT-", "color": "#111827", "points": [[21.9, +13.0, 5.0], [25.2, +13.0, 5.0], [29.0, +3.0, 5.0], [36.5, -2.5, 5.0]]},
-        {"net": "BTN1_D1", "color": "#2563eb", "points": [[pins["D1"][0], pins["D1"][1], 5.1], [39.2, +5.2, 5.1], [39.2, +8.4, 7.6], [35.4, +8.4, 7.6]]},
+        {"net": "BAT+", "color": "#dc2626", "points": [[21.9, +14.4, 5.0], [23.8, +14.4, 5.0], [23.8, +1.0, 5.0], [27.5, +1.0, 4.9], [32.0, -2.5, 4.8]]},
+        {"net": "BAT-", "color": "#111827", "points": [[21.9, +13.0, 5.0], [24.2, +13.0, 5.0], [24.2, +0.4, 5.0], [28.0, +0.4, 4.9], [36.5, -2.5, 4.8]]},
+        {"net": "BTN1_D1", "color": "#2563eb", "points": [[pins["D1"][0], pins["D1"][1], 7.8], [39.2, +5.2, 7.8], [39.2, +8.4, 7.8], [35.4, +8.4, 7.8]]},
         {"net": "GND_SW", "color": "#475569", "points": [[pins["GND"][0], pins["GND"][1], 7.8], [29.1, +5.2, 7.8], [32.5, +12.5, 7.8], [35.4, +12.5, 7.8]]},
         {"net": "MIC_D2", "color": "#8b5cf6", "points": [[pins["D2"][0], pins["D2"][1], 8.2], [35.2, -10.5, 8.2], [24.0, -10.5, 8.2], [19.8, -8.8, 7.4]]},
-        {"net": "HAPTIC_D10", "color": "#ec4899", "points": [[pins["D10"][0], pins["D10"][1], 5.1], [25.2, -5.5, 5.1], [27.5, +5.2, 5.1], [28.2, +6.0, 3.6]]},
+        {"net": "HAPTIC_D10", "color": "#ec4899", "points": [[pins["D10"][0], pins["D10"][1], 4.9], [29.0, +4.0, 4.9], [29.0, +6.0, 4.9], [28.2, +6.0, 3.6]]},
     ]
     for route in routes:
         pts = route["points"]
@@ -503,8 +656,8 @@ def build_v4_production():
 
     # Write Gate-4 Verification Spec JSON
     spec = {
-        "project": "ArmoryClicker v4 Production (48.8 x 38.6 x 11.1 mm — 2-Part Front-Housing-First + Component Pockets)",
-        "title": "ArmoryClicker v4 — P1 Integral Mics + Front LEDs + Upside-Down SW1 / P2 10x3.4 Motor + Driver Pockets",
+        "project": "ArmoryClicker v4.1 Production (48.8 x 38.6 x 11.1 mm — Full-Size Paddle + 7.2 mm Strap Ramps)",
+        "title": "ArmoryClicker v4.1 — 22.8x21.6 mm Paddle + 7.2x2.8 mm Strap Ramps / P2 XIAO Backstops",
         "architecture": "method2",
         "uses_wire_combs": False,
         "has_usb_port": False,  # Verified above directly on P1 (armoryclicker_v4_front_d2.step)
@@ -524,10 +677,10 @@ def build_v4_production():
             {"label": "XIAO ESP32-C6 (Front-Facing)", "x": round(XIAO_BX0, 3), "y": round(XIAO_BY0, 3), "w": round(XIAO_BX1 - XIAO_BX0, 3), "h": round(XIAO_BY1 - XIAO_BY0, 3)},
             {"label": "SW1 6.05x6.05mm (Upside-Down)", "x": round(SW_CX_V4 - 3.025, 3), "y": round(SW_CY_V4 - 3.025, 3), "w": 6.05, "h": 6.05},
         ],
-        "pcb_supports": [],  # XIAO piers in P1 verified inside build_v4_sandbox
+        "pcb_supports": [],
         "lid_snaps": snaps_spec,
         "chip_pockets": [
-            {"name": "LP502030_LiPo_Bay", "min": [5.2, -16.0, 1.5], "max": [23.9, 14.3, 5.2]},
+            {"name": "LP502030_LiPo_Bay", "min": [5.2, -16.0, 1.8], "max": [23.9, 14.3, 5.2]},
             {"name": "Coin_Haptic_Chest_Pocket", "min": [31.2, -14.9, 0.65], "max": [39.2, -6.9, 3.8]},
             {"name": "R1_220k_Divider_Trough", "min": [28.4, -2.6, 1.2], "max": [36.6, -0.4, 3.0]},
             {"name": "R2_220k_Divider_Trough", "min": [28.4, +0.8, 1.2], "max": [36.6, +3.0, 3.0]},
@@ -541,7 +694,7 @@ def build_v4_production():
     spec_path = os.path.join(SCRATCH_DIR, "armoryclicker_v4_prod_spec.json")
     with open(spec_path, "w", encoding="utf-8") as fp:
         json.dump(spec, fp, indent=2)
-    print(f"Wrote v4 Gate-4 spec JSON: {spec_path}")
+    print(f"Wrote v4.1 Gate-4 spec JSON: {spec_path}")
     print(f"Front LED Windows: CHG1={chg_xy}, D4={usr_xy}")
 
 
