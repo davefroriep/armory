@@ -48,6 +48,7 @@ static uint32_t gLastRetryMs = 0;
 static uint32_t gLastKeepaliveMs = 0;
 static bool gWasConnected = false;
 static bool gRtcFallbackDone = false;
+static bool gDhcpFallbackDone = false;
 static uint32_t gTriggersSent = 0;
 static String gLastAction = "none";
 static uint32_t gBaseAwakeSec = 0;
@@ -168,6 +169,8 @@ static void setVoiceWifiBoost(bool on) {
 
 static void onWifiAssociated(uint32_t now) {
   gWasConnected = true;
+  gRtcFallbackDone = true;
+  gDhcpFallbackDone = true;
   gWifiLostSinceMs = 0;
   if (gDiag.lastWifiMs == 0) {
     gDiag.lastWifiMs = now;
@@ -485,6 +488,22 @@ static void onButtonActionEspNow(const char* action, uint8_t btnId, const char* 
   gLastActivityMs = millis();
 }
 
+static void startFreshWifiScan(bool useDhcp) {
+  gRtcWifi.magic = 0;
+  WiFi.disconnect(false);  // Keep STA enabled (wifioff=true wedges ESP32-C6 STA)
+  delay(25);
+  if (useDhcp) {
+    WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
+  } else {
+    WiFi.config(
+        podStaticIp(),
+        IPAddress(STATIC_GW_OCTETS[0], STATIC_GW_OCTETS[1], STATIC_GW_OCTETS[2], STATIC_GW_OCTETS[3]),
+        IPAddress(STATIC_MASK_OCTETS[0], STATIC_MASK_OCTETS[1], STATIC_MASK_OCTETS[2], STATIC_MASK_OCTETS[3]),
+        IPAddress(STATIC_DNS_OCTETS[0], STATIC_DNS_OCTETS[1], STATIC_DNS_OCTETS[2], STATIC_DNS_OCTETS[3]));
+  }
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+}
+
 static void onButtonAction(const char* action, uint8_t btnId, const char* gesture) {
   gLastActivityMs = millis();
   gLastAction = String(action) + ":" + String(gesture);
@@ -503,15 +522,19 @@ static void onButtonAction(const char* action, uint8_t btnId, const char* gestur
     mic.startRingCapture(static_cast<float>(gMicGain), isDualMicPod());
   }
 
-  // If waking from sleep or reconnecting, finish association (automatic DHCP fallback at 2.5s)
+  // If waking from sleep or reconnecting, finish association (fresh static scan at 2.5s, DHCP fallback at 5.5s)
   uint32_t waitStart = millis();
   while (WiFi.status() != WL_CONNECTED && (millis() - waitStart) < WIFI_CONNECT_TIMEOUT_MS) {
-    if (!gRtcFallbackDone && (millis() - waitStart) >= 2500UL) {
+    const uint32_t elapsed = millis() - waitStart;
+    if (!gRtcFallbackDone && elapsed >= 2500UL) {
       gRtcFallbackDone = true;
-      gRtcWifi.magic = 0;
-      WiFi.disconnect(true);
-      WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
-      WiFi.begin(WIFI_SSID, WIFI_PASS);
+      gLastRetryMs = millis();
+      startFreshWifiScan(false);
+      diagLog(gDiag, "wifi fresh static scan");
+    } else if (!gDhcpFallbackDone && elapsed >= 5500UL) {
+      gDhcpFallbackDone = true;
+      gLastRetryMs = millis();
+      startFreshWifiScan(true);
       diagLog(gDiag, "wifi dhcp fallback");
     }
     if (isVoice) {
@@ -605,28 +628,36 @@ static void maintainWifiHealth(uint32_t now) {
     gWifiDrops++;
     diagLog(gDiag, "wifi dropped #%lu", static_cast<unsigned long>(gWifiDrops));
     WiFi.disconnect(false);
+    delay(25);
     WiFi.begin(WIFI_SSID, WIFI_PASS);
     return;
   }
   if (!gWasConnected && !gRtcFallbackDone && now >= 2500UL) {
     gRtcFallbackDone = true;
-    gRtcWifi.magic = 0;
-    WiFi.disconnect(true);
-    WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
-    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    gLastRetryMs = now;
+    startFreshWifiScan(false);
+    diagLog(gDiag, "wifi fresh static scan");
+    return;
+  }
+  if (!gWasConnected && !gDhcpFallbackDone && now >= 6000UL) {
+    gDhcpFallbackDone = true;
+    gLastRetryMs = now;
+    startFreshWifiScan(true);
+    diagLog(gDiag, "wifi dhcp fallback");
     return;
   }
   if (gWifiLostSinceMs == 0) gWifiLostSinceMs = now;
-  if (now - gLastRetryMs >= 15000UL) {
+  if (now - gLastRetryMs >= 10000UL) {
     gLastRetryMs = now;
     WiFi.disconnect(false);
+    delay(25);
     WiFi.begin(WIFI_SSID, WIFI_PASS);
   }
-  if (now - gWifiLostSinceMs >= 90000UL) {
-    if (!usb_serial_jtag_is_connected()) {
-      diagLog(gDiag, "wifi 90s offline -> deep sleep");
-      enterDeepSleep("wifi_offline");
-    }
+  if (!usb_serial_jtag_is_connected() && (now - gWifiLostSinceMs >= 25000UL)) {
+    diagLog(gDiag, "wifi 25s offline -> deep sleep");
+    enterDeepSleep("wifi_offline");
+  }
+  if (usb_serial_jtag_is_connected() && (now - gWifiLostSinceMs >= 90000UL)) {
     diagLog(gDiag, "wifi 90s offline -> sw reboot");
     saveAwakeCounter();
     ESP.restart();
