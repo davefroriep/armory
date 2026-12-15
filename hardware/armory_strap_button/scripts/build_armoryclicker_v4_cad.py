@@ -1,15 +1,15 @@
 """
 build_armoryclicker_v4_cad.py
-CANONICAL PRODUCTION CAD GENERATOR — ArmoryClicker Rev v4.3 (2-Part Front-Housing-First Haptic Pod).
+CANONICAL PRODUCTION CAD GENERATOR — ArmoryClicker Rev v4.4 (2-Part Front-Housing-First Haptic Pod).
 
-ArmoryClicker v4.3: 2-Part Front-Housing-First Architecture (48.80 x 38.60 x 11.10 mm, 66.90 mm Wings)
+ArmoryClicker v4.4: 2-Part Front-Housing-First Architecture (48.80 x 38.60 x 11.10 mm, 66.90 mm Wings)
   - Part 1 — P1 Front Housing (armoryclicker_v4_front_d2.step, prints face-down at Z_print=0):
       * Integral D2 Down & Out 40.0 mm dual-mic cups (proud-pad 0.85 mm cup rims for in-situ jumper soldering)
       * Components-UP (belly_down=False) XIAO ESP32-C6 on south-only ceiling piers w/ 0.40 mm front LED windows
         (CHG1 & D4 visible while worn!), 1-piece -Y USB-C cutout, and south DIV1 wire slot
       * Restored full-size 22.80 x 21.60 mm living-hinge flex-paddle (Y=-7.00..+15.80) w/ tight 0.34 mm
         split-bridge slit (full 1.75 mm center paddle edge), 0.80 mm Y-stiffener rib, & upside-down SW1 cradle
-      * Integrated 2-layer 42-deg mechanical-lock stepped text pocket ("ARMORY" 3.9 mm / "v4.3" 4.6 mm)
+      * Integrated 2-layer 42-deg mechanical-lock 3-line text pocket ("ARMORY" / "CLICK" / "V4.4" @ 3.9 mm)
   - Part 1B — P1_TEXT Flush Inlay (armoryclicker_v4_front_text_inlay.step, prints face-down at Z=0..0.40 mm):
       * Matching +0.18 mm flared dovetail inlay + 0.20 mm outer auto-centering ring (3.00 mm outside P1)
       * Works identically in Blue PETG-in-Black PETG or White PLA-in-Black PETG (auto-centers to 0.000 mm)
@@ -220,8 +220,9 @@ def _union_shapes(shapes):
 def _build_v42_dovetail_text_solids():
     """Build 2-layer 42-deg support-free mechanical-lock inlay & pocket solids in mated coords."""
     text_specs = [
-        ("ARMORY", 3.9, 12.4, -2.4),
-        ("v4.3", 4.6, 12.4, +2.5),
+        ("ARMORY", 3.9, 12.4, -3.7),
+        ("CLICK", 3.9, 12.4, 0.0),
+        ("V4.4", 3.9, 12.4, +3.7),
     ]
     orig_faces, inlay_l2_faces, pocket_l2_faces = [], [], []
     for label, fs, tx, ty in text_specs:
@@ -236,9 +237,9 @@ def _build_v42_dovetail_text_solids():
             pocket_l2_faces.append(f_26)
 
     bb_p26 = Compound(children=pocket_l2_faces).bounding_box()
-    print(f"v4.3 Text L2 (+0.26 mm) Bounds: X=[{bb_p26.min.X:.2f}, {bb_p26.max.X:.2f}], Y=[{bb_p26.min.Y:.2f}, {bb_p26.max.Y:.2f}]")
+    print(f"v4.4 Text L2 (+0.26 mm) Bounds: X=[{bb_p26.min.X:.2f}, {bb_p26.max.X:.2f}], Y=[{bb_p26.min.Y:.2f}, {bb_p26.max.Y:.2f}]")
     assert 3.40 <= bb_p26.min.X and bb_p26.max.X <= 21.40, f"Text X exceeds flat [3.40, 21.40] roof: [{bb_p26.min.X:.2f}, {bb_p26.max.X:.2f}]"
-    assert -4.60 <= bb_p26.min.Y and bb_p26.max.Y <= 4.60, f"Text Y exceeds [-4.60, +4.60] safe zone: [{bb_p26.min.Y:.2f}, {bb_p26.max.Y:.2f}]"
+    assert -5.60 <= bb_p26.min.Y and bb_p26.max.Y <= 5.60, f"Text Y exceeds [-5.60, +5.60] safe zone: [{bb_p26.min.Y:.2f}, {bb_p26.max.Y:.2f}]"
 
     inlay_l1 = [extrude(f, amount=0.21).translate((0.0, 0.0, H_TOTAL - 0.21)) for f in orig_faces]
     inlay_l2 = [extrude(f, amount=0.20).translate((0.0, 0.0, H_TOTAL - 0.40)) for f in inlay_l2_faces]
@@ -691,11 +692,12 @@ def build_v4_production():
     # XIAO roof pocket confined strictly south of paddle U-slot (Y <= -8.20 mm; full USB-C & LED clearance)
     c6_pocket = v313._rounded_rect_prism(25.20, 44.32, -16.60, -8.20, LID_CEIL_Z - 0.15, XIAO_CEIL_Z, 1.80)
 
-    # 2-layer 42-deg mechanical-lock stepped pocket ("ARMORY" 3.9 mm + "v4.3" 4.6 mm) + matching flush inlay
+    # 2-layer 42-deg mechanical-lock 3-line stepped pocket ("ARMORY" / "CLICK" / "V4.4") + matching flush inlay
     inlay_mated, pocket_l1, pocket_l2 = _build_v42_dovetail_text_solids()
     lm = _add_v4_paddle_and_upsidedown_sw1(lid_base - pocket_l1 - pocket_l2 - c6_pocket, LID_CEIL_Z, H_TOTAL)
-    assert lm.is_inside((12.4, -2.4, H_TOTAL - 0.55)), "Roof backing missing under ARMORY!"
-    assert lm.is_inside((12.4, +2.5, H_TOTAL - 0.55)), "Roof backing missing under v4.3!"
+    assert lm.is_inside((12.4, -3.7, H_TOTAL - 0.55)), "Roof backing missing under ARMORY!"
+    assert lm.is_inside((12.4, 0.0, H_TOTAL - 0.55)), "Roof backing missing under CLICK!"
+    assert lm.is_inside((12.4, +3.7, H_TOTAL - 0.55)), "Roof backing missing under V4.4!"
 
     lm = _add_v4_mic_cup_proud_pads(
         lm, LID_CEIL_Z, H_TOTAL, side_y=-1, mic_cy_abs=v313.MIC_CY_DUAL,
@@ -736,7 +738,7 @@ def build_v4_production():
     lid_print = lm.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, H_TOTAL))
 
     import verify_cad_kernel as _vck
-    _vck.check_usb_port_contour(lid_print, None, "P1_Front_v43", has_usb_port=True)
+    _vck.check_usb_port_contour(lid_print, None, "P1_Front_v44", has_usb_port=True)
     for y_probe in (Y_MIN + 0.5, CAV_Y0 + 0.2):
         assert not lm.is_inside((usb_x, y_probe, 8.27)), f"P1 -Y USB-C aperture blocked at Y={y_probe:.2f}!"
     assert lm.is_inside((usb_x, Y_MIN + 1.0, 5.95)), "P1 -Y wall below USB-C above split shelf too thin!"
@@ -762,12 +764,12 @@ def build_v4_production():
     assert abs(lbb.min.Z) < 0.001 and abs(lbb.max.Z - 6.06) < 0.001, f"Lid Z bad: [{lbb.min.Z}, {lbb.max.Z}]"
     inter_inlay = inlay_print.intersect(lid_print)
     vol_inlay = sum(s.volume for s in inter_inlay.solids()) if inter_inlay and hasattr(inter_inlay, "solids") and len(inter_inlay.solids()) > 0 else 0.0
-    print(f"v4.3 Text Inlay vs Lid Interference: {vol_inlay:.6f} mm^3 (Center: ({inlay_cx:.4f}, {inlay_cy:.4f}))")
+    print(f"v4.4 Text Inlay vs Lid Interference: {vol_inlay:.6f} mm^3 (Center: ({inlay_cx:.4f}, {inlay_cy:.4f}))")
     assert vol_inlay < 1e-4, f"Inlay collides with Lid: {vol_inlay:.6f} mm^3"
 
     inter = base.intersect(lm)
     vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
-    print(f"ArmoryClicker v4.3 Mated Interference: {vol:.6f} mm^3")
+    print(f"ArmoryClicker v4.4 Mated Interference: {vol:.6f} mm^3")
     assert vol < 0.15, f"Mated collision: {vol:.4f} mm^3"
 
     # Export ONLY pre-oriented (Z=0) Production STEPs to models/
@@ -783,7 +785,7 @@ def build_v4_production():
     export_step(lid_print, l_path)
     export_step(inlay_print, t_path)
     export_step(dome, d_path)
-    print(f"Exported v4.3 production STEPs:\n  {b_path}\n  {l_path}\n  {t_path}\n  {d_path}")
+    print(f"Exported v4.4 production STEPs:\n  {b_path}\n  {l_path}\n  {t_path}\n  {d_path}")
 
     # Verify wire routes through P2 DIV1 notches & open +Y path against BOTH P2 (base) and P1 (lm)
     pins = XIAO_FR["pins"]
@@ -808,8 +810,8 @@ def build_v4_production():
 
     # Write Gate-4 Verification Spec JSON
     spec = {
-        "project": "ArmoryClicker v4.3 Production (48.8 x 38.6 x 11.1 mm — 0.34 mm Hinge Slit + Flush Inlay)",
-        "title": "ArmoryClicker v4.3 — 22.8x21.6 mm Paddle (0.34 mm Slit) + 7.2x2.8 mm Ramps + Flush Inlay",
+        "project": "ArmoryClicker v4.4 Production (48.8 x 38.6 x 11.1 mm — ARMORY CLICK V4.4 Inlay + 0.34 mm Slit)",
+        "title": "ArmoryClicker v4.4 — ARMORY CLICK V4.4 Flush Inlay + 22.8x21.6 mm Paddle + 7.2 mm Ramps",
         "architecture": "method2",
         "uses_wire_combs": False,
         "has_usb_port": False,  # Verified above directly on P1 (armoryclicker_v4_front_d2.step)
@@ -846,7 +848,7 @@ def build_v4_production():
     spec_path = os.path.join(SCRATCH_DIR, "armoryclicker_v4_prod_spec.json")
     with open(spec_path, "w", encoding="utf-8") as fp:
         json.dump(spec, fp, indent=2)
-    print(f"Wrote v4.3 Gate-4 spec JSON: {spec_path}")
+    print(f"Wrote v4.4 Gate-4 spec JSON: {spec_path}")
     print(f"Front LED Windows: CHG1={chg_xy}, D4={usr_xy}")
 
 
