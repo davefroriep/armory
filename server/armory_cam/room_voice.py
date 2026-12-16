@@ -684,6 +684,10 @@ class RoomVoiceConfig:
     wake_engine: str = "whisper"  # "whisper" | "openwakeword"
     wake_threshold: float = 0.38
     rescue_threshold: float = 0.10  # Two-Tier Silent Rescue Gate: 0.10..wake_threshold checks Whisper w/o ducking (0=off)
+    ref_veto_enabled: bool = True
+    ref_veto_threshold: float = 0.15
+    ref_veto_window_ms: int = 700
+    ref_veto_remote_threshold: float = 0.45
     aec_enabled: bool = True
     aec_device_match: str = "Line In"
     aec_res_over_sub: float = 1.00
@@ -711,6 +715,10 @@ class RoomVoiceConfig:
             "wakeEngine": self.wake_engine,
             "wakeThreshold": round(float(self.wake_threshold), 2),
             "rescueThreshold": round(float(self.rescue_threshold), 2),
+            "refVetoEnabled": bool(self.ref_veto_enabled),
+            "refVetoThreshold": round(float(self.ref_veto_threshold), 2),
+            "refVetoWindowMs": int(self.ref_veto_window_ms),
+            "refVetoRemoteThreshold": round(float(self.ref_veto_remote_threshold), 2),
             "aecEnabled": bool(self.aec_enabled),
             "aecDeviceMatch": self.aec_device_match,
             "aecResOverSub": round(float(self.aec_res_over_sub), 2),
@@ -761,6 +769,10 @@ class RoomVoiceConfig:
             wake_engine=wake_engine,
             wake_threshold=_clamp(float(raw.get("wakeThreshold", 0.38) if raw.get("wakeThreshold") is not None else 0.38), 0.15, 0.90),
             rescue_threshold=_clamp(float(raw.get("rescueThreshold", 0.10) if raw.get("rescueThreshold") is not None else 0.10), 0.0, 0.40),
+            ref_veto_enabled=bool(raw.get("refVetoEnabled", True)),
+            ref_veto_threshold=_clamp(float(raw.get("refVetoThreshold", 0.15) if raw.get("refVetoThreshold") is not None else 0.15), 0.05, 0.90),
+            ref_veto_window_ms=max(200, min(2000, int(raw.get("refVetoWindowMs", 700) if raw.get("refVetoWindowMs") is not None else 700))),
+            ref_veto_remote_threshold=_clamp(float(raw.get("refVetoRemoteThreshold", 0.45) if raw.get("refVetoRemoteThreshold") is not None else 0.45), 0.15, 0.95),
             aec_enabled=bool(raw.get("aecEnabled", True)),
             aec_device_match=str(raw.get("aecDeviceMatch", "Line In") or "").strip(),
             aec_res_over_sub=_clamp(float(raw.get("aecResOverSub", 1.00) if raw.get("aecResOverSub") is not None else 1.00), 0.60, 2.00),
@@ -2952,6 +2964,7 @@ class RoomVoiceService:
         on_aec_ref_chunk: Callable[[np.ndarray, int, float], None] | None = None,
         wake_duck_callbacks: dict[str, Callable[..., Any]] | None = None,
         wake_spotter: Any | None = None,
+        ref_wake_spotter: Any | None = None,
         show_active_fn: Callable[[], bool] | None = None,
         aec_processor: Any | None = None,
         night_mode_active_fn: Callable[[], bool] | None = None,
@@ -3011,6 +3024,7 @@ class RoomVoiceService:
         models_dir = (root_dir / "models") if root_dir is not None else None
         self._models_dir = models_dir
         self._custom_wake_spotter = wake_spotter is not None
+        self._custom_ref_wake_spotter = ref_wake_spotter is not None
         self._oww_spotter: Any = (
             wake_spotter
             if wake_spotter is not None
@@ -3020,11 +3034,38 @@ class RoomVoiceService:
                 threshold=self.cfg.wake_threshold,
             )
         )
+        self._ref_oww_spotter: Any = (
+            ref_wake_spotter
+            if ref_wake_spotter is not None
+            else (
+                OpenWakeWordSpotter(
+                    models_dir=models_dir,
+                    model_name=resolve_oww_model_name(self.cfg.wake_word),
+                    threshold=self.cfg.ref_veto_threshold,
+                    cooldown_sec=0.0,
+                )
+                if not self._custom_wake_spotter
+                else None
+            )
+        )
         self._oww_loading = False
         self._oww_preroll: deque[np.ndarray] = deque(maxlen=48)
         self._oww_awaiting_cmd = False
         self._oww_in_flight_until_ms: int = 0
         self._armed_by_manual_wake = False
+        self._ref_veto_lock = threading.Lock()
+        self._ref_oww_was_active: bool = False
+        self._ref_oww_last_score: float = 0.0
+        self._ref_oww_veto_until_mono: float = 0.0
+        self._ref_oww_veto_peak: float = 0.0
+        self._ref_oww_veto_strong_until_mono: float = 0.0
+        self._ref_oww_last_tier2_spike_mono: float = 0.0
+        self._ref_oww_last_tier2_peak: float = 0.0
+        self._ref_veto_buckets_thr: tuple[float, ...] = (0.10, 0.15, 0.20, 0.35, 0.50)
+        self._ref_veto_bucket_last_mono: dict[str, float] = {f"{t:.2f}": 0.0 for t in self._ref_veto_buckets_thr}
+        self._ref_veto_tot: dict[str, Any] = self._new_ref_veto_counts()
+        self._ref_veto_rollup: dict[str, Any] = self._new_ref_veto_counts()
+        self._ref_veto_rollup_last_flush_mono: float = 0.0
         self._rescue_active = False
         self._rescue_chunks: list[np.ndarray] = []
         self._rescue_post_samples = 0
@@ -3211,6 +3252,7 @@ class RoomVoiceService:
 
     def stop(self) -> None:
         self._stop_event.set()
+        self._flush_ref_veto_rollup(force=True)
         self._cancel_wake_duck_release_timer()
         self._release_wake_duck_sync()
         with self.lock:
@@ -3521,6 +3563,16 @@ class RoomVoiceService:
                 self._oww_loading = False
             elif self._oww_spotter is not None and hasattr(self._oww_spotter, "threshold"):
                 self._oww_spotter.threshold = next_cfg.wake_threshold
+            if wake_changed and not self._custom_ref_wake_spotter and not self._custom_wake_spotter:
+                self._ref_oww_spotter = OpenWakeWordSpotter(
+                    models_dir=self._models_dir,
+                    model_name=resolve_oww_model_name(next_cfg.wake_word),
+                    threshold=next_cfg.ref_veto_threshold,
+                    cooldown_sec=0.0,
+                )
+                self._oww_loading = False
+            elif self._ref_oww_spotter is not None and hasattr(self._ref_oww_spotter, "threshold"):
+                self._ref_oww_spotter.threshold = next_cfg.ref_veto_threshold
             if dev_changed:
                 self._wasapi_probe_misses = 0
                 self._host_api_diag_logged = False
@@ -3543,12 +3595,16 @@ class RoomVoiceService:
         return next_cfg
 
     def _ensure_model_loading_locked(self) -> None:
-        if (
-            self.cfg.wake_engine == "openwakeword"
-            and self._oww_spotter is not None
+        need_main_oww = (
+            self._oww_spotter is not None
             and not getattr(self._oww_spotter, "ready", False)
-            and not self._oww_loading
-        ):
+        )
+        need_ref_oww = (
+            self.cfg.ref_veto_enabled
+            and self._ref_oww_spotter is not None
+            and not getattr(self._ref_oww_spotter, "ready", False)
+        )
+        if self.cfg.wake_engine == "openwakeword" and (need_main_oww or need_ref_oww) and not self._oww_loading:
             self._oww_loading = True
             threading.Thread(target=self._load_oww_worker, name="armory-voice-load-oww", daemon=True).start()
         if self._asr_transcribe_fn is not None:
@@ -3568,16 +3624,24 @@ class RoomVoiceService:
     def _load_oww_worker(self) -> None:
         try:
             t0 = time.perf_counter()
-            ok = bool(self._oww_spotter.load())
+            ok = bool(self._oww_spotter.load()) if self._oww_spotter is not None else False
+            ref_ok = False
+            if self.cfg.ref_veto_enabled and self._ref_oww_spotter is not None:
+                try:
+                    ref_ok = bool(self._ref_oww_spotter.load())
+                except Exception as ref_exc:
+                    ref_ok = False
+                    self.log.warning("Line-In ref openWakeWord load error (failing open): %s", ref_exc)
             dt = (time.perf_counter() - t0) * 1000.0
             with self.lock:
                 self._oww_loading = False
                 self._bump_status_locked()
             if ok:
                 self.log.info(
-                    "Loaded openWakeWord ONNX (%s, thr=%.2f) in %.0fms",
+                    "Loaded openWakeWord ONNX (%s, thr=%.2f, refVeto=%s) in %.0fms",
                     getattr(self._oww_spotter, "model_name", "hey_jarvis"),
                     float(getattr(self._oww_spotter, "threshold", 0.38)),
+                    ("ready" if ref_ok else "off"),
                     dt,
                 )
             else:
@@ -3875,6 +3939,236 @@ class RoomVoiceService:
                 (old.parent / f"{old.stem}_pc.wav").unlink(missing_ok=True)
         except Exception as exc:
             self.log.debug("Failed saving clicker debug clip: %s", exc)
+
+    @staticmethod
+    def _new_ref_veto_counts() -> dict[str, Any]:
+        return {
+            "activeSec": 0.0,
+            "blockedSec": 0.0,
+            "episodes": 0,
+            "buckets": {"0.10": 0, "0.15": 0, "0.20": 0, "0.35": 0, "0.50": 0},
+            "vetoedWakes": 0,
+            "allowedWakes": 0,
+            "tier2RescuesDuringVeto": 0,
+            "tier2TvDrops": 0,
+        }
+
+    def _bump_ref_veto_stat(self, key: str, delta: int | float = 1) -> None:
+        with self._ref_veto_lock:
+            self._ref_veto_tot[key] = self._ref_veto_tot.get(key, 0) + delta
+            self._ref_veto_rollup[key] = self._ref_veto_rollup.get(key, 0) + delta
+
+    def _reset_ref_oww_spotter(self) -> None:
+        if self._ref_oww_spotter is not None and hasattr(self._ref_oww_spotter, "reset"):
+            try:
+                self._ref_oww_spotter.reset()
+            except Exception:
+                pass
+        with self._ref_veto_lock:
+            self._ref_oww_was_active = False
+            self._ref_oww_last_score = 0.0
+
+    def _flush_ref_veto_rollup(self, *, force: bool = False, now_mono: float | None = None) -> None:
+        cur_m = time.monotonic() if now_mono is None else float(now_mono)
+        with self._ref_veto_lock:
+            if not force and self._ref_veto_rollup_last_flush_mono > 0.0 and (cur_m - self._ref_veto_rollup_last_flush_mono) < 60.0:
+                return
+            snap = {
+                "activeSec": round(float(self._ref_veto_rollup["activeSec"]), 2),
+                "blockedSec": round(float(self._ref_veto_rollup["blockedSec"]), 2),
+                "episodes": int(self._ref_veto_rollup["episodes"]),
+                "buckets": dict(self._ref_veto_rollup["buckets"]),
+                "vetoedWakes": int(self._ref_veto_rollup["vetoedWakes"]),
+                "allowedWakes": int(self._ref_veto_rollup["allowedWakes"]),
+                "tier2RescuesDuringVeto": int(self._ref_veto_rollup["tier2RescuesDuringVeto"]),
+                "tier2TvDrops": int(self._ref_veto_rollup["tier2TvDrops"]),
+            }
+            has_data = (
+                snap["activeSec"] > 0.0
+                or snap["episodes"] > 0
+                or snap["vetoedWakes"] > 0
+                or snap["allowedWakes"] > 0
+                or snap["tier2RescuesDuringVeto"] > 0
+                or snap["tier2TvDrops"] > 0
+                or any(int(v) > 0 for v in snap["buckets"].values())
+            )
+            self._ref_veto_rollup_last_flush_mono = cur_m
+            if not has_data:
+                return
+            self._ref_veto_rollup = self._new_ref_veto_counts()
+        self._log_voice_event("ref_veto_rollup", snap)
+
+    def _save_veto_proof_clip(
+        self,
+        mic_16k: np.ndarray,
+        ref_16k: np.ndarray,
+        meta: dict[str, Any],
+    ) -> None:
+        """Persist up to 30 recent 2s stereo proof clips (L=mic, R=Line-In ref) on Line-In OWW vetoes."""
+        if self._root_dir is None:
+            return
+        try:
+            m = np.asarray(mic_16k, dtype=np.float32).reshape(-1)
+            r = np.asarray(ref_16k, dtype=np.float32).reshape(-1)
+            n = max(int(m.size), int(r.size))
+            if n <= 0:
+                return
+            if m.size < n:
+                m = np.concatenate([np.zeros(n - m.size, dtype=np.float32), m])
+            elif m.size > n:
+                m = m[-n:]
+            if r.size < n:
+                r = np.concatenate([np.zeros(n - r.size, dtype=np.float32), r])
+            elif r.size > n:
+                r = r[-n:]
+            stereo = np.column_stack([m, r]).astype(np.float32, copy=False)
+            clip_dir = Path(self._root_dir) / "veto_clips"
+            clip_dir.mkdir(parents=True, exist_ok=True)
+            ts_ms = int(meta.get("tsMs") or (time.time() * 1000))
+            stem = f"veto_{ts_ms}"
+            wav_path = clip_dir / f"{stem}.wav"
+            if wav_path.exists():
+                stem = f"veto_{ts_ms}_{int(time.perf_counter_ns() % 10000)}"
+                wav_path = clip_dir / f"{stem}.wav"
+            json_path = clip_dir / f"{stem}.json"
+            wav_path.write_bytes(encode_pcm16_wav_bytes(stereo, sr=SAMPLE_RATE_16K))
+            payload = {**meta, "tsMs": ts_ms, "channels": 2, "durationSec": round(n / float(SAMPLE_RATE_16K), 2)}
+            json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+            wavs = sorted(clip_dir.glob("veto_*.wav"), key=lambda p: p.name)
+            while len(wavs) > 30:
+                old = wavs.pop(0)
+                old.unlink(missing_ok=True)
+                old.with_suffix(".json").unlink(missing_ok=True)
+        except Exception as exc:
+            self.log.debug("Failed saving veto proof clip: %s", exc)
+
+    def _submit_veto_proof_clip(self, mic_16k: np.ndarray, ref_16k: np.ndarray, meta: dict[str, Any]) -> None:
+        pool = self._wake_duck_pool
+        if pool is not None and not self._stop_event.is_set():
+            try:
+                pool.submit(self._save_veto_proof_clip, mic_16k, ref_16k, meta)
+                return
+            except Exception:
+                pass
+        threading.Thread(
+            target=self._save_veto_proof_clip,
+            args=(mic_16k, ref_16k, meta),
+            name="armory-veto-clip",
+            daemon=True,
+        ).start()
+
+    def _ref_veto_status_dict(self, now_mono: float | None = None) -> dict[str, Any]:
+        cur_m = time.monotonic() if now_mono is None else float(now_mono)
+        with self._ref_veto_lock:
+            return {
+                "enabled": bool(self.cfg.ref_veto_enabled),
+                "ready": bool(self._ref_oww_spotter is not None and getattr(self._ref_oww_spotter, "ready", False)),
+                "threshold": round(float(self.cfg.ref_veto_threshold), 2),
+                "windowMs": int(self.cfg.ref_veto_window_ms),
+                "remoteThreshold": round(float(self.cfg.ref_veto_remote_threshold), 2),
+                "lastScore": round(float(self._ref_oww_last_score), 3),
+                "vetoActive": bool(self.cfg.ref_veto_enabled and cur_m <= self._ref_oww_veto_until_mono),
+                "vetoedWakes": int(self._ref_veto_tot.get("vetoedWakes", 0)),
+                "allowedWakes": int(self._ref_veto_tot.get("allowedWakes", 0)),
+                "tier2RescuesDuringVeto": int(self._ref_veto_tot.get("tier2RescuesDuringVeto", 0)),
+                "tier2TvDrops": int(self._ref_veto_tot.get("tier2TvDrops", 0)),
+            }
+
+    def _evaluate_ref_oww(
+        self,
+        *,
+        pcm_len: int,
+        aec_active: bool,
+        bypass_aec: bool,
+        remote_mic: bool,
+        cur_mono: float,
+    ) -> None:
+        if (
+            not self.cfg.ref_veto_enabled
+            or self.cfg.wake_engine != "openwakeword"
+            or self._ref_oww_spotter is None
+            or not getattr(self._ref_oww_spotter, "ready", False)
+            or self._aec is None
+        ):
+            return
+
+        ref_16k = np.zeros(0, dtype=np.float32)
+        ref_ok = False
+        if aec_active and not bypass_aec:
+            stale = bool(self._aec.is_ref_stale(now_mono=cur_mono)) if hasattr(self._aec, "is_ref_stale") else False
+            if not stale and hasattr(self._aec, "last_aligned_ref_16k"):
+                ref_16k = self._aec.last_aligned_ref_16k()
+                ref_ok = ref_16k.size > 0
+        elif remote_mic and getattr(self._aec, "enabled", False) and hasattr(self._aec, "read_recent_unshifted_ref_16k"):
+            ref_16k, ref_db_chk, ok_u = self._aec.read_recent_unshifted_ref_16k(pcm_len)
+            ref_ok = bool(ok_u and ref_db_chk > -60.0 and ref_16k.size > 0)
+
+        if not ref_ok or ref_16k.size == 0:
+            if self._ref_oww_was_active:
+                self._reset_ref_oww_spotter()
+            self._flush_ref_veto_rollup(now_mono=cur_mono)
+            return
+
+        rms = float(np.sqrt(np.mean(ref_16k * ref_16k)))
+        if (20.0 * math.log10(max(1e-9, rms))) <= -60.0:
+            if self._ref_oww_was_active:
+                self._reset_ref_oww_spotter()
+            self._flush_ref_veto_rollup(now_mono=cur_mono)
+            return
+
+        if isinstance(self._ref_oww_spotter, OpenWakeWordSpotter):
+            _, raw_score = self._ref_oww_spotter.push_samples(
+                ref_16k,
+                now_mono=cur_mono,
+                threshold_override=0.99,
+            )
+        else:
+            _, raw_score = self._ref_oww_spotter.push_samples(ref_16k, now_mono=cur_mono)
+
+        ref_sc = float(raw_score)
+        frame_sec = float(ref_16k.size) / float(SAMPLE_RATE_16K)
+        window_sec = max(0.20, float(self.cfg.ref_veto_window_ms) / 1000.0)
+        veto_thr = float(self.cfg.ref_veto_threshold)
+        remote_thr = float(self.cfg.ref_veto_remote_threshold)
+
+        with self._ref_veto_lock:
+            self._ref_oww_was_active = True
+            self._ref_oww_last_score = ref_sc
+            self._ref_veto_tot["activeSec"] += frame_sec
+            self._ref_veto_rollup["activeSec"] += frame_sec
+
+            for b_thr in self._ref_veto_buckets_thr:
+                if ref_sc >= b_thr:
+                    b_key = f"{b_thr:.2f}"
+                    last_b = self._ref_veto_bucket_last_mono.get(b_key, 0.0)
+                    if last_b <= 0.0 or (cur_mono - last_b) > window_sec:
+                        self._ref_veto_tot["buckets"][b_key] += 1
+                        self._ref_veto_rollup["buckets"][b_key] += 1
+                    self._ref_veto_bucket_last_mono[b_key] = cur_mono
+
+            if ref_sc >= veto_thr:
+                if self._ref_oww_veto_until_mono <= 0.0 or cur_mono > self._ref_oww_veto_until_mono:
+                    self._ref_oww_veto_peak = ref_sc
+                    self._ref_veto_tot["episodes"] += 1
+                    self._ref_veto_rollup["episodes"] += 1
+                else:
+                    self._ref_oww_veto_peak = max(self._ref_oww_veto_peak, ref_sc)
+                self._ref_oww_veto_until_mono = max(self._ref_oww_veto_until_mono, cur_mono + window_sec)
+                if self._ref_oww_last_tier2_spike_mono <= 0.0 or (cur_mono - self._ref_oww_last_tier2_spike_mono) > 3.5:
+                    self._ref_oww_last_tier2_peak = ref_sc
+                else:
+                    self._ref_oww_last_tier2_peak = max(self._ref_oww_last_tier2_peak, ref_sc)
+                self._ref_oww_last_tier2_spike_mono = cur_mono
+
+            if ref_sc >= remote_thr:
+                self._ref_oww_veto_strong_until_mono = max(self._ref_oww_veto_strong_until_mono, cur_mono + window_sec)
+
+            if self._ref_oww_veto_until_mono > 0.0 and cur_mono <= self._ref_oww_veto_until_mono:
+                self._ref_veto_tot["blockedSec"] += frame_sec
+                self._ref_veto_rollup["blockedSec"] += frame_sec
+
+        self._flush_ref_veto_rollup(now_mono=cur_mono)
 
     # ------------------------------------------------------------------
     # Best-of-every-mic arbitration (ArmoryClicker MK1/MK2 + PowerConf + Kim vocal AI)
@@ -4667,6 +4961,7 @@ class RoomVoiceService:
                     self._oww_spotter.reset()
                 except Exception:
                     pass
+            self._reset_ref_oww_spotter()
             if was_active and not self._enroll_last_event.startswith("Completed"):
                 self._enroll_last_event = f"Stopped ({self._enroll_session_count}/{self._enroll_target_reps} captured this session)"
             self._bump_status_locked()
@@ -4765,13 +5060,21 @@ class RoomVoiceService:
     def reload_oww_model(self, phrase: str | None = None) -> dict[str, Any]:
         with self.lock:
             target = re.sub(r"\s+", " ", str(phrase or self.cfg.wake_word).strip().lower()) or self.cfg.wake_word
-            if self._custom_wake_spotter:
+            if self._custom_wake_spotter and self._custom_ref_wake_spotter:
                 return self.status_dict()
-            self._oww_spotter = OpenWakeWordSpotter(
-                models_dir=self._models_dir,
-                model_name=resolve_oww_model_name(target),
-                threshold=self.cfg.wake_threshold,
-            )
+            if not self._custom_wake_spotter:
+                self._oww_spotter = OpenWakeWordSpotter(
+                    models_dir=self._models_dir,
+                    model_name=resolve_oww_model_name(target),
+                    threshold=self.cfg.wake_threshold,
+                )
+            if not self._custom_ref_wake_spotter and not self._custom_wake_spotter:
+                self._ref_oww_spotter = OpenWakeWordSpotter(
+                    models_dir=self._models_dir,
+                    model_name=resolve_oww_model_name(target),
+                    threshold=self.cfg.ref_veto_threshold,
+                    cooldown_sec=0.0,
+                )
             self._oww_loading = False
             if self._started and self.cfg.enabled and self.cfg.wake_engine == "openwakeword":
                 self._ensure_model_loading_locked()
@@ -4919,6 +5222,7 @@ class RoomVoiceService:
                 "rms": round(float(self._detector.latest_rms), 5),
                 "vad": round(float(self._detector.latest_vad), 3),
                 "aec": self._aec.status_dict(),
+                "refVeto": self._ref_veto_status_dict(now_mono),
                 "error": self._model_error or self.last_error,
                 "config": self.cfg.to_dict(),
                 "recent": list(self.recent_transcripts),
@@ -5169,6 +5473,7 @@ class RoomVoiceService:
                 self._aec_vad_detector.reset()
                 if self._oww_spotter is not None:
                     self._oww_spotter.reset()
+                self._reset_ref_oww_spotter()
                 self.event_seq += 1
                 ev_id = self.event_seq
                 entry = {
@@ -6364,6 +6669,13 @@ class RoomVoiceService:
         vad_in = np.clip(vad_clean_16k * 3.0, -0.98, 0.98).astype(np.float32) if aec_active else None
         cur_mono = time.monotonic() if now_mono is None else float(now_mono)
         cur_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+        self._evaluate_ref_oww(
+            pcm_len=int(pcm16.size),
+            aec_active=aec_active,
+            bypass_aec=bypass_aec,
+            remote_mic=remote_mic,
+            cur_mono=cur_mono,
+        )
 
         try:
             self._ingest_pcm16_inner(
@@ -6505,6 +6817,73 @@ class RoomVoiceService:
             if triggered and float(score) < eff_oww_thr:
                 triggered = False
         if triggered:
+            with self._ref_veto_lock:
+                veto_active = bool(self.cfg.ref_veto_enabled) and (
+                    (cur_mono <= self._ref_oww_veto_strong_until_mono)
+                    if remote_mic
+                    else (cur_mono <= self._ref_oww_veto_until_mono)
+                )
+                veto_peak = float(self._ref_oww_veto_peak or self._ref_oww_last_score)
+            if veto_active:
+                triggered = False
+                self._bump_ref_veto_stat("vetoedWakes", 1)
+                eff_ref_thr = float(
+                    self.cfg.ref_veto_remote_threshold if remote_mic else self.cfg.ref_veto_threshold
+                )
+                self.log.info(
+                    "Vetoed Tier-1 wake via Line-In OWW (%s mic=%.3f, ref=%.3f >= %.2f, remote=%s) -> keeping Tier-2 VAD open",
+                    self.cfg.wake_word,
+                    float(score),
+                    veto_peak,
+                    eff_ref_thr,
+                    bool(remote_mic),
+                )
+                self._log_voice_event(
+                    "wake_tier1",
+                    {
+                        "wakeWord": self.cfg.wake_word,
+                        "score": round(float(score), 3),
+                        "threshold": round(float(eff_oww_thr), 3),
+                        "ducked": False,
+                        "vetoed": True,
+                        "reason": "linein_ref_oww_veto",
+                        "refOwwScore": round(veto_peak, 3),
+                        "refVetoThreshold": round(eff_ref_thr, 3),
+                        "remoteMic": bool(remote_mic),
+                        "dropDb": 0.0,
+                        "fromDb": None,
+                        "toDb": None,
+                    },
+                )
+                pre_chunks = list(self._oww_preroll)
+                mic_2s = (
+                    np.concatenate(pre_chunks).astype(np.float32, copy=False)[-32_000:]
+                    if pre_chunks
+                    else lin_16k[-32_000:].copy()
+                )
+                ref_2s = np.zeros(0, dtype=np.float32)
+                if self._aec is not None and hasattr(self._aec, "read_recent_ref_16k"):
+                    try:
+                        ref_2s, _ = self._aec.read_recent_ref_16k(2.0)
+                    except Exception:
+                        ref_2s = np.zeros(0, dtype=np.float32)
+                self._submit_veto_proof_clip(
+                    mic_2s,
+                    ref_2s,
+                    {
+                        "tsMs": cur_ms,
+                        "wakeWord": self.cfg.wake_word,
+                        "micScore": round(float(score), 3),
+                        "micThreshold": round(float(eff_oww_thr), 3),
+                        "refOwwScore": round(veto_peak, 3),
+                        "refVetoThreshold": round(eff_ref_thr, 3),
+                        "remoteMic": bool(remote_mic),
+                        "reason": "linein_ref_oww_veto",
+                    },
+                )
+            elif aec_active:
+                self._bump_ref_veto_stat("allowedWakes", 1)
+        if triggered:
             self._rescue_active = False
             self._rescue_chunks.clear()
             self._rescue_post_samples = 0
@@ -6561,12 +6940,32 @@ class RoomVoiceService:
                 vad_samples_16k=(vad_in if aec_active else None),
             )
             vad_score = 0.99 if aec_active else 0.98
+            with self._ref_veto_lock:
+                recent_t2_spike = bool(self.cfg.ref_veto_enabled) and (
+                    self._ref_oww_last_tier2_spike_mono > 0.0
+                    and (cur_mono - self._ref_oww_last_tier2_spike_mono) <= 4.0
+                )
+                recent_t2_peak = float(self._ref_oww_last_tier2_peak)
             for utt in vad_utts:
                 self._rescue_active = False
                 self._rescue_chunks.clear()
                 self._rescue_post_samples = 0
+                meta_t2: dict[str, Any] = {}
                 if remote_mic:
-                    self._enqueue_utterance((utt, False, True, vad_score, {"remoteMic": True}))
+                    meta_t2["remoteMic"] = True
+                if recent_t2_spike:
+                    meta_t2["refVetoCheck"] = True
+                    meta_t2["refOwwScore"] = round(recent_t2_peak, 3)
+                    if self._aec is not None and hasattr(self._aec, "read_recent_ref_16k"):
+                        try:
+                            ref_dur = min(4.0, max(2.0, float(utt.size) / float(SAMPLE_RATE_16K) + 0.4))
+                            ref_sl, _ = self._aec.read_recent_ref_16k(ref_dur)
+                            if ref_sl.size > 0:
+                                meta_t2["refSlice"] = ref_sl
+                        except Exception:
+                            pass
+                if meta_t2:
+                    self._enqueue_utterance((utt, False, True, vad_score, meta_t2))
                 else:
                     self._enqueue_utterance((utt, False, True, vad_score))
 
@@ -6936,6 +7335,7 @@ class RoomVoiceService:
                 self._detector.reset()
                 if self._oww_spotter is not None:
                     self._oww_spotter.reset()
+                self._reset_ref_oww_spotter()
                 self._release_wake_duck_async()
                 with self.lock:
                     self._bump_status_locked()
@@ -7095,6 +7495,9 @@ class RoomVoiceService:
             aec_active_at_wake = oww_meta.get("aecActive") if oww_meta else None
             oww_followup = bool(oww_meta.get("followup")) if oww_meta else False
             remote_mic = bool(oww_meta.get("remoteMic")) if oww_meta else False
+            ref_veto_check = bool(oww_meta.get("refVetoCheck")) if oww_meta else False
+            ref_oww_score = float(oww_meta.get("refOwwScore") or 0.0) if oww_meta else 0.0
+            ref_slice = oww_meta.get("refSlice") if oww_meta else None
             t0 = time.perf_counter()
             text = ""
             asr_lp: float | None = None
@@ -7244,6 +7647,44 @@ class RoomVoiceService:
                         },
                     )
                 continue
+            if from_rescue and ref_veto_check:
+                with self.lock:
+                    cur_wake = self._effective_wake_word_locked()
+                if matches_wake_word(text, cur_wake):
+                    ref_matched = False
+                    ref_txt = ""
+                    if isinstance(ref_slice, np.ndarray) and ref_slice.size >= 4000:
+                        try:
+                            ref_txt, _ = self._transcribe_conf(ref_slice, from_rescue=True, remote_mic=False)
+                            ref_matched = bool(ref_txt and matches_wake_word(ref_txt, cur_wake))
+                        except Exception as exc:
+                            self.log.debug("Tier-2 Line-In ref check error: %s", exc)
+                    if ref_matched:
+                        self._bump_ref_veto_stat("tier2TvDrops", 1)
+                        self.log.info(
+                            "Dropped Tier-2 wake matching Denon Line-In (ref_oww=%.3f, mic=%r, ref=%r)",
+                            ref_oww_score,
+                            text,
+                            ref_txt,
+                        )
+                        self._log_voice_event(
+                            "utterance",
+                            {
+                                "tier": "tier2_rescue",
+                                "source": ("remote_mic" if remote_mic else "mic"),
+                                "utteranceTsMs": int(time.time() * 1000),
+                                "emitted": False,
+                                "refVetoDropped": True,
+                                "reason": "linein_tier2_wake_match",
+                                "transcript": text,
+                                "refTranscript": ref_txt,
+                                "refOwwScore": round(ref_oww_score, 3),
+                                "latencyMs": int(dt_ms),
+                                "rescueScore": round(float(rescue_score), 3),
+                            },
+                        )
+                        continue
+                    self._bump_ref_veto_stat("tier2RescuesDuringVeto", 1)
             if remote_mic:
                 self._save_remote_mic_debug_clip(
                     audio16,

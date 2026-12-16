@@ -1039,12 +1039,16 @@ def _is_near_manual_wake(
     return False
 
 
+def _is_vetoed_wake_event(ev: dict[str, Any]) -> bool:
+    return bool(ev.get("vetoed")) or str(ev.get("reason") or "") == "linein_ref_oww_veto"
+
+
 def match_live_events(
     commands: list[SpokenCommand],
     events: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Match ground-truth spoken commands 1-to-1 against `voice_events.jsonl`."""
-    ducks = [ev for ev in events if ev.get("kind") == "wake_tier1"]
+    ducks = [ev for ev in events if ev.get("kind") == "wake_tier1" and not _is_vetoed_wake_event(ev)]
     all_emits = [ev for ev in events if ev.get("kind") == "utterance" and ev.get("emitted")]
     bt_button_emits = [ev for ev in all_emits if _is_synthetic_button_emit(ev)]
     emits = [ev for ev in all_emits if not _is_synthetic_button_emit(ev)]
@@ -1957,10 +1961,102 @@ def assess_audit_anomalies(
         if len(aec_erles) >= 20 and med_ldb < -50.0 and p90_erle < 8.0:
             reasons.append(f"Weak Line-In/ERLE while AEC active (median {med_ldb:.1f} dB, p90 ERLE {p90_erle:.1f} dB)")
 
+    veto_sum = summary.get("lineInVeto") or {}
+    veto_active_min = float(veto_sum.get("activeMin") or 0.0)
+    veto_duty_pct = float(veto_sum.get("dutyCyclePct") or 0.0)
+    if veto_active_min >= 5.0 and veto_duty_pct > 1.0:
+        reasons.append(
+            f"High Line-In veto duty cycle ({veto_duty_pct:.2f}% over {veto_active_min:.1f}m active audio)"
+        )
+
     return {
         "needsReview": bool(reasons),
         "reasons": reasons,
         "aecStats": aec_stats,
+    }
+
+
+def summarize_linein_veto_events(
+    live_events: Sequence[dict[str, Any]],
+    *,
+    root_dir: Path | None = None,
+    target_date: str | None = None,
+) -> dict[str, Any]:
+    """Aggregate Line-In OWW veto telemetry (`ref_veto_rollup`, `wake_tier1`, `utterance`) and proof clips."""
+    bucket_keys = ("0.10", "0.15", "0.20", "0.35", "0.50")
+    buckets: dict[str, int] = {k: 0 for k in bucket_keys}
+    active_sec = 0.0
+    blocked_sec = 0.0
+    episodes = 0
+    rollup_vetoed = 0
+    rollup_allowed = 0
+    rollup_t2_rescues = 0
+    rollup_t2_drops = 0
+
+    ev_vetoed = 0
+    ev_allowed_denon = 0
+    ev_t2_drops = 0
+
+    for ev in live_events:
+        kind = str(ev.get("kind") or "")
+        if kind == "ref_veto_rollup":
+            active_sec += float(ev.get("activeSec") or 0.0)
+            blocked_sec += float(ev.get("blockedSec") or 0.0)
+            episodes += int(ev.get("episodes") or 0)
+            rollup_vetoed += int(ev.get("vetoedWakes") or 0)
+            rollup_allowed += int(ev.get("allowedWakes") or 0)
+            rollup_t2_rescues += int(ev.get("tier2RescuesDuringVeto") or 0)
+            rollup_t2_drops += int(ev.get("tier2TvDrops") or 0)
+            b_raw = ev.get("buckets") or {}
+            if isinstance(b_raw, dict):
+                for k in bucket_keys:
+                    buckets[k] += int(b_raw.get(k) or 0)
+        elif kind == "wake_tier1":
+            if _is_vetoed_wake_event(ev):
+                ev_vetoed += 1
+            elif ev.get("aecActive"):
+                ev_allowed_denon += 1
+        elif kind == "utterance" and ev.get("refVetoDropped"):
+            ev_t2_drops += 1
+
+    vetoed_wakes = max(ev_vetoed, rollup_vetoed)
+    allowed_wakes = max(ev_allowed_denon, rollup_allowed)
+    t2_tv_drops = max(ev_t2_drops, rollup_t2_drops)
+    active_min = round(active_sec / 60.0, 2)
+    blocked_round = round(blocked_sec, 1)
+    duty_pct = round(100.0 * blocked_sec / active_sec, 3) if active_sec > 0.0 else 0.0
+
+    proof_clips = 0
+    if root_dir is not None:
+        clip_dir = Path(root_dir) / "veto_clips"
+        if clip_dir.is_dir():
+            for wav_p in clip_dir.glob("veto_*.wav"):
+                if target_date:
+                    parts = wav_p.stem.split("_")
+                    try:
+                        ts_ms = int(parts[1]) if len(parts) >= 2 else 0
+                    except ValueError:
+                        ts_ms = 0
+                    if ts_ms > 0:
+                        clip_day = datetime.fromtimestamp(ts_ms / 1000.0).strftime("%Y-%m-%d")
+                    else:
+                        clip_day = datetime.fromtimestamp(wav_p.stat().st_mtime).strftime("%Y-%m-%d")
+                    if clip_day != target_date:
+                        continue
+                proof_clips += 1
+
+    return {
+        "activeMin": active_min,
+        "activeSec": round(active_sec, 1),
+        "blockedSec": blocked_round,
+        "dutyCyclePct": duty_pct,
+        "episodes": episodes,
+        "buckets": buckets,
+        "vetoedWakes": vetoed_wakes,
+        "allowedDenonWakes": allowed_wakes,
+        "tier2RescuesDuringVeto": rollup_t2_rescues,
+        "tier2TvDrops": t2_tv_drops,
+        "proofClipCount": proof_clips,
     }
 
 
@@ -1977,7 +2073,7 @@ def diagnose_audit_after_action(
     aec_stats = anomalies.get("aecStats") or {}
     tuning = summary.get("tuning") or {}
 
-    ducks = [ev for ev in events if ev.get("kind") == "wake_tier1"]
+    ducks = [ev for ev in events if ev.get("kind") == "wake_tier1" and not _is_vetoed_wake_event(ev)]
     utterances = [ev for ev in events if ev.get("kind") == "utterance"]
     manual_wakes = [ev for ev in events if ev.get("kind") in ("manual_wake", "remote_mic_wake")]
 
@@ -2511,6 +2607,31 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
             f"`{r['tier2_hits']}` | `{r['false_ducks']}` | `{r['false_emits']}` | **{r['score']:.1f}** |"
         )
     lines.append("")
+    veto_sum = summary.get("lineInVeto") or {}
+    if (
+        float(veto_sum.get("activeMin") or 0.0) > 0.0
+        or int(veto_sum.get("vetoedWakes") or 0) > 0
+        or int(veto_sum.get("tier2TvDrops") or 0) > 0
+        or int(veto_sum.get("episodes") or 0) > 0
+    ):
+        buckets = veto_sum.get("buckets") or {}
+        lines += [
+            "## Line-In Veto Audit",
+            "",
+            "| Metric | Value |",
+            "| :--- | :--- |",
+            f"| **Active Denon Audio** | `{float(veto_sum.get('activeMin') or 0.0):.1f} min` |",
+            f"| **Blocked Time / Duty Cycle** | `{float(veto_sum.get('blockedSec') or 0.0):.1f} s` (`{float(veto_sum.get('dutyCyclePct') or 0.0):.3f}%`) |",
+            f"| **Tier-1 Wakes Vetoed / Allowed** | `{int(veto_sum.get('vetoedWakes') or 0)}` vetoed / `{int(veto_sum.get('allowedDenonWakes') or 0)}` allowed |",
+            f"| **Tier-2 Rescues / TV Drops** | `{int(veto_sum.get('tier2RescuesDuringVeto') or 0)}` rescued / `{int(veto_sum.get('tier2TvDrops') or 0)}` TV-dropped |",
+            f"| **Stereo Proof Clips (`veto_clips/`)** | `{int(veto_sum.get('proofClipCount') or 0)}` |",
+            "",
+            "| `ref_oww` Threshold | Episodes |",
+            "| :--- | ---: |",
+        ]
+        for k in ("0.10", "0.15", "0.20", "0.35", "0.50"):
+            lines.append(f"| `>= {k}` | `{int(buckets.get(k) or 0)}` |")
+        lines.append("")
     if summary.get("asrShadow"):
         lines.extend(render_shadow_markdown(summary["asrShadow"]))
     return "\n".join(lines)
@@ -2842,6 +2963,7 @@ def run_audit(
                 "leaderboard": [asdict(baseline_cand)],
                 "commands": [],
                 "tuning": {"applied": False, "proposed": False, "reason": "Clicker-shadow-only day (no room audio tapes).", "recommendedDelta": {}},
+                "lineInVeto": summarize_linein_veto_events(live_events, root_dir=root_dir, target_date=target_date),
                 **({"asrShadow": asr_shadow} if int(asr_shadow.get("clipCount") or 0) > 0 else {}),
             }
             anomaly_info = assess_audit_anomalies(summary, live_events)
@@ -3092,6 +3214,7 @@ def run_audit(
         "leaderboard": [asdict(r) for r in leaderboard[:20]],
         "commands": [asdict(c) for c in all_commands],
         "tuning": tuning_info,
+        "lineInVeto": summarize_linein_veto_events(live_events, root_dir=root_dir, target_date=target_date),
         **({"asrShadow": asr_shadow} if int(asr_shadow.get("clipCount") or 0) > 0 else {}),
     }
     anomaly_info = assess_audit_anomalies(summary, live_events)

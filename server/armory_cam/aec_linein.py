@@ -142,6 +142,7 @@ class LineInAecProcessor:
             # Pending sample buffers (in case mic callback isn't an exact multiple of 256)
             self._mic_pending = np.zeros(0, dtype=np.float32)
             self._ref_pending = np.zeros(0, dtype=np.float32)
+            self._last_aligned_ref = np.zeros(0, dtype=np.float32)
 
             # Stage-1 PBFDAF state
             self._W = np.zeros((self._M, FREQ_BINS), dtype=np.complex64)
@@ -465,6 +466,7 @@ class LineInAecProcessor:
             ref_al, ref_recent, ref_rms, has_ref = self._fetch_aligned_ref_locked(n)
             if not has_ref:
                 self._active = False
+                self._last_aligned_ref = np.zeros(0, dtype=np.float32)
                 return mic, mic, False
 
             if ref_rms >= self._ref_rms_thr:
@@ -479,9 +481,11 @@ class LineInAecProcessor:
                     self._mic_pending = np.zeros(0, dtype=np.float32)
                     self._ref_pending = np.zeros(0, dtype=np.float32)
                     self._res_ola_tail.fill(0)
+                self._last_aligned_ref = np.zeros(0, dtype=np.float32)
                 return mic, mic, False
 
             self._active = True
+            self._last_aligned_ref = ref_al.copy()
             self._frames_processed += 1
             self._maybe_update_lag_locked(mic, ref_recent)
 
@@ -513,6 +517,42 @@ class LineInAecProcessor:
             self._mic_pending = m_buf[rem:].copy()
             self._ref_pending = r_buf[rem:].copy()
             return np.concatenate(lin_parts), np.concatenate(cln_parts), True
+
+    def last_aligned_ref_16k(self) -> np.ndarray:
+        """Return the PLL-aligned 16 kHz reference slice from the most recent active mic frame."""
+        with self._proc_lock:
+            if not self._active or self._last_aligned_ref.size == 0:
+                return np.zeros(0, dtype=np.float32)
+            return self._last_aligned_ref.copy()
+
+    def read_recent_ref_16k(self, duration_sec: float = 2.0) -> tuple[np.ndarray, float]:
+        """Read up to ``duration_sec`` of recent 16 kHz Line-In audio and latest RMS level (dBFS)."""
+        req = max(0, int(round(float(duration_sec) * SAMPLE_RATE_16K)))
+        if req <= 0:
+            return np.zeros(0, dtype=np.float32), -99.0
+        with self._ring_lock:
+            written = self._ref_written
+            last_ref_mono = self._last_ref_mono
+            if written <= 0 or (last_ref_mono > 0.0 and (time.monotonic() - last_ref_mono) >= self._ref_stale_sec):
+                return np.zeros(0, dtype=np.float32), -99.0
+            n = min(req, min(RING_SIZE - 256, int(written)))
+            if n <= 0:
+                return np.zeros(0, dtype=np.float32), -99.0
+            arr = self._read_ring_slice_locked(float(written - n), n)
+            return arr, _dbfs(self._latest_ref_rms)
+
+    def read_recent_unshifted_ref_16k(self, n: int) -> tuple[np.ndarray, float, bool]:
+        """Read the latest ``n`` unshifted 16 kHz reference samples without advancing ``_ref_cursor``."""
+        req = int(n)
+        if req <= 0:
+            return np.zeros(0, dtype=np.float32), -99.0, False
+        with self._ring_lock:
+            written = self._ref_written
+            last_ref_mono = self._last_ref_mono
+            if written < req or (last_ref_mono > 0.0 and (time.monotonic() - last_ref_mono) >= self._ref_stale_sec):
+                return np.zeros(0, dtype=np.float32), -99.0, False
+            arr = self._read_ring_slice_locked(float(written - req), req)
+            return arr, _dbfs(self._latest_ref_rms), True
 
     def status_dict(self) -> dict[str, Any]:
         with self._ring_lock:
