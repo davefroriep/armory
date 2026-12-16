@@ -10983,6 +10983,9 @@ class ArmoryCamService:
                     if not has_aud:
                         tmp_aud.unlink(missing_ok=True)
                         tmp_aud = None
+            # Short clips (<=45s) run inline LED deflicker so Yellow->Blue is already final;
+            # longer clips (>45s) return immediately after NVENC encode and deflicker in the background.
+            inline_deflicker = dur_sec <= 45.0
             if not self._encode_segments_mp4(
                 segs,
                 cam_cfg,
@@ -10992,9 +10995,8 @@ class ArmoryCamService:
                 include_audio=has_aud,
                 audio_path=tmp_aud,
                 use_embedded_audio=use_emb_aud,
-                # Best-in-Yellow: cubic v360 + NVENC CQ 18 + inline LED deflicker so Yellow->Blue is already final.
                 fast_defish=False,
-                deflicker=True,
+                deflicker=inline_deflicker,
             ):
                 return None
         finally:
@@ -11010,13 +11012,21 @@ class ArmoryCamService:
         actual_dur = self._probe_duration_sec(out_path) or int(round(dur_sec))
         drive_info: dict[str, str] = {}
         self.log.info(
-            "Clip ready (Best) %s (%.1fs of video) in %.1fs (segment wait + encode + deflicker + thumb); Drive mirror continues in background",
-            out_name, dur_sec, t_enc_done - t_cut_start,
+            "Clip ready (Best) %s (%.1fs of video) in %.1fs (%s); %s",
+            out_name,
+            dur_sec,
+            t_enc_done - t_cut_start,
+            "segment wait + encode + inline deflicker + thumb"
+            if inline_deflicker
+            else "segment wait + encode + thumb",
+            "Drive mirror continues in background"
+            if inline_deflicker
+            else "bg deflicker + Drive mirror continue in background",
         )
         threading.Thread(
             target=self._postprocess_clip_bg,
             args=(out_path, day_str),
-            kwargs={"skip_deflicker": True},
+            kwargs={"skip_deflicker": inline_deflicker},
             name="armory-clip-post",
             daemon=True,
         ).start()
@@ -12351,7 +12361,7 @@ class ArmoryCamService:
                 self._last_auto_clip_info[session_id] = (int(set_at_ms), ex_name.strip().lower(), False)
 
         elapsed_s = time.perf_counter() - t0
-        if elapsed_s >= 110.0 and session_id and clean_set_id and clips:
+        if elapsed_s >= 60.0 and session_id and clean_set_id and clips:
             try:
                 pending_entries = []
                 for c in clips:
@@ -12377,6 +12387,9 @@ class ArmoryCamService:
                     })
                 if pending_entries:
                     enqueue_phone_attachments(self.root, pending_entries)
+                    voice_svc = getattr(self, "voice", None)
+                    if voice_svc is not None and hasattr(voice_svc, "notify_pending_attach"):
+                        voice_svc.notify_pending_attach(len(pending_entries))
                     self.log.info(
                         "auto_clip_recent auto-enqueued %d slow clip(s) to pending-attach (elapsed=%.1fs, sid=%s, setId=%s)",
                         len(pending_entries),

@@ -18508,6 +18508,120 @@ class TestTonightFixesRegression(unittest.TestCase):
                 svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_long_clip_deflicker_runs_in_background_and_short_clip_runs_inline(self) -> None:
+        from unittest import mock
+
+        tmp = Path(tempfile.mkdtemp(prefix="ac_bg_df_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(
+                root_dir=tmp,
+                drive_backup_dir="",
+                voice_autostart=False,
+                share_publish_enabled=False,
+            )
+            fake_seg = ac.SegmentInfo(path=tmp / "seg.ts", start_ms=0, end_ms=120_000, energy=1.0, camera="Rack Cam")
+            fake_seg.path.write_bytes(b"ts")
+            enc_calls: list[dict[str, object]] = []
+            bg_calls: list[dict[str, object]] = []
+            bg_done = threading.Event()
+
+            def fake_encode(segs, cam_cfg, s_ms, e_ms, out_path, **kw):
+                enc_calls.append(dict(kw))
+                Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+                Path(out_path).write_bytes(b"\x00" * 2048)
+                return True
+
+            def fake_bg(out_path, day_str, **kw):
+                bg_calls.append(dict(kw))
+                bg_done.set()
+
+            with (
+                mock.patch.object(svc, "find_segments", return_value=[fake_seg]),
+                mock.patch.object(svc, "_encode_segments_mp4", side_effect=fake_encode),
+                mock.patch.object(svc, "_postprocess_clip_bg", side_effect=fake_bg),
+                mock.patch.object(ac, "extract_video_thumb", return_value=""),
+                mock.patch.object(svc, "_probe_duration_sec", return_value=20),
+            ):
+                # Short 20s clip -> inline deflicker
+                svc.cut_clip("sess_1", "Deadlift", 10_000, 30_000, camera_override="Rack Cam", include_audio=False)
+                self.assertTrue(bg_done.wait(timeout=2.0))
+                self.assertTrue(enc_calls[-1].get("deflicker"))
+                self.assertTrue(bg_calls[-1].get("skip_deflicker"))
+
+                # Long 65s clip -> background deflicker
+                bg_done.clear()
+                svc.cut_clip("sess_1", "Bulgarian", 10_000, 75_000, camera_override="Rack Cam", include_audio=False)
+                self.assertTrue(bg_done.wait(timeout=2.0))
+                self.assertFalse(enc_calls[-1].get("deflicker"))
+                self.assertFalse(bg_calls[-1].get("skip_deflicker"))
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_auto_clip_recent_60s_enqueues_pending_attach_and_emits_sse(self) -> None:
+        from server.armory_cam import backfill_manager as bm
+        from unittest import mock
+
+        tmp = Path(tempfile.mkdtemp(prefix="ac_60s_sse_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(
+                root_dir=tmp,
+                drive_backup_dir="",
+                voice_autostart=False,
+                share_publish_enabled=False,
+            )
+            now_ms = int(time.time() * 1000)
+            rack_cfg = svc._find_camera("Rack Cam") or svc.cameras[0]
+            svc._encode_smart_scan_clip = lambda cam_cfg, sid, s_ms, e_ms, out_path, *, scan_fps=12.5: (out_path.write_bytes(b"scan"), True)[1]  # type: ignore[method-assign]
+            svc._detect_window_for_method = lambda meth, **kw: (now_ms - 65_000, now_ms - 5_000) if meth == "marker_bar" else None  # type: ignore[method-assign]
+
+            t_val = [2000.0]
+
+            def _slow_cut(**kw):
+                t_val[0] += 65.0
+                return [{
+                    "ok": True,
+                    "fileName": "Bulgarian_65s_test.mp4",
+                    "lanUrl": "/clips/2026-12-15/Bulgarian_65s_test.mp4",
+                    "camera": rack_cfg.name,
+                    "startMs": kw["start_ms"],
+                    "endMs": kw["end_ms"],
+                    "durationSec": 60,
+                    "bytes": 12_345_678,
+                    "hasAudio": True,
+                    "thumb": "data:image/jpeg;base64,abc",
+                }]
+
+            svc.cut_clips_multi_dedup = _slow_cut  # type: ignore[method-assign]
+            seq_before = svc.voice.seq
+            with mock.patch.object(ac.time, "perf_counter", side_effect=lambda: t_val[0]):
+                res = svc.auto_clip_recent(
+                    session_id="sess_60s_1",
+                    ex_name="Smith Machine Bulgarian Split Squat",
+                    ex_id="smith-machine-bulgarian-split-squat",
+                    set_at_ms=now_ms,
+                    set_id="set_60s_1",
+                    cameras=[rack_cfg.name],
+                    logged_reps=15,
+                    track_policy={"primary": "marker_bar", "fallback": "pose_v2"},
+                )
+
+            self.assertTrue(res.get("ok"))
+            pend = bm.list_pending_phone_attachments(svc.root)
+            self.assertEqual(len(pend["attachments"]), 1)
+            self.assertEqual(pend["attachments"][0]["setId"], "set_60s_1")
+            self.assertGreater(svc.voice.seq, seq_before)
+            ev = svc.voice._events[-1]
+            self.assertEqual(ev.get("type"), "pending_attach")
+            self.assertEqual(ev.get("count"), 1)
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

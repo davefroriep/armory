@@ -5604,6 +5604,24 @@ class RoomVoiceService:
         """Inject a transcript directly into the SSE stream (for testing / dashboard probe)."""
         return self._emit_transcript(transcript, latency_ms=0, force_emit=True, source="inject")
 
+    def notify_pending_attach(self, count: int = 1) -> None:
+        """Push a lightweight SSE wakeup so connected phones immediately pull pending-attach clips."""
+        try:
+            clean_count = max(1, int(count))
+        except (TypeError, ValueError):
+            clean_count = 1
+        with self.lock:
+            self.event_seq += 1
+            ev_id = self.event_seq
+            self._events.append({
+                "type": "pending_attach",
+                "id": ev_id,
+                "tsMs": int(time.time() * 1000),
+                "count": clean_count,
+            })
+            self.seq += 1
+            self._cond.notify_all()
+
     def enqueue_remote_cmd(
         self,
         action: str,

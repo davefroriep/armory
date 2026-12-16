@@ -849,8 +849,8 @@ class GymCamController {
   }
 
   /** Pull approved or trust-gated backfilled clips + unattach requests from OptiPlex LAN and ack delivery. */
-  async syncPendingAttachments(): Promise<number> {
-    if (!this.online || this.pendingAttachInFlight || typeof fetch === 'undefined') return 0;
+  async syncPendingAttachments(force = false): Promise<number> {
+    if ((!this.online && !force) || this.pendingAttachInFlight || typeof fetch === 'undefined') return 0;
     this.pendingAttachInFlight = true;
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), 5000) : null;

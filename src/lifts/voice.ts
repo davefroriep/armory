@@ -261,6 +261,7 @@ class VoiceController {
         this.roomOnline = true;
         this.roomError = null;
         void this.pushRoomContext(this.isWorkoutContextActive());
+        void gymCam.syncPendingAttachments(true);
         this.changed.emit();
       });
     }
@@ -911,6 +912,10 @@ class VoiceController {
         this.changed.emit();
         return;
       }
+      if (d.type === 'pending_attach') {
+        void gymCam.syncPendingAttachments(true);
+        return;
+      }
       if (d.type === 'remote_cmd' && d.cmdId && d.action) {
         const cmdId = String(d.cmdId);
         const frame: RemoteCommandFrame = {
@@ -965,6 +970,7 @@ class VoiceController {
         this.roomOnline = true;
         this.roomError = null;
         void this.pushRoomContext(this.isWorkoutContextActive());
+        void gymCam.syncPendingAttachments(true);
         this.changed.emit();
       };
       es.onmessage = (msg) => {

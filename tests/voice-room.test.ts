@@ -90,6 +90,7 @@ vi.mock('../src/lifts/gymCam', async () => {
       stopAndSaveArmed: vi.fn(async () => []),
       autoClipRecent: vi.fn(async () => []),
       discardSetClips: vi.fn(async () => 0),
+      syncPendingAttachments: vi.fn(async () => 0),
     },
   };
 });
@@ -1146,5 +1147,18 @@ describe('VoiceController room source relay', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('triggers gymCam.syncPendingAttachments(true) when a pending_attach SSE frame arrives', async () => {
+    const syncMock = vi.mocked(gymCam.syncPendingAttachments);
+    syncMock.mockClear();
+    voice.receiveRoomSseFrame(JSON.stringify({
+      type: 'pending_attach',
+      id: 9301,
+      tsMs: Date.now(),
+      count: 1,
+    }));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(syncMock).toHaveBeenCalledWith(true);
   });
 });

@@ -605,6 +605,9 @@ def approve_backfill_set(
             backfill_id=bf_id,
         )
         enqueue_phone_attachments(root, attach_entries)
+        voice_svc = getattr(service, "voice", None)
+        if attach_entries and voice_svc is not None and hasattr(voice_svc, "notify_pending_attach"):
+            voice_svc.notify_pending_attach(len(attach_entries))
 
         clean_hit, trust = record_backfill_decision(
             root,

@@ -31,6 +31,9 @@
 - ✅ **D038** (2026-12-15) **8-model pose benchmark and guarded yolo11n+yolo11m overnight hybrid** — Keep live ArmoryCamDVR on yolo11n-pose.pt (9.57s/clip, 1.33 GB VRAM) for real-time speed; run sequential Pass-1 (yolo11n) + Pass-2 (yolo11m-pose.pt) guarded overnight hybrid in 2:45 AM ArmoryClipNightlyAudit (0.5-rounded mean reps, 11m rescue of missed sets/backfills, guarded 11m start <=+4s + 11n end, CUDA cache flush between passes). Reject live 11m/rtmpose-m/vitpose-b swap and reject 3-way voting.
   - Evidence: 104-clip offline GT sweep (1-Euro + LOO cal + prior) across 8 models (yolo11n/26n/11s/26s/11m, rtmpose-m, vitpose-b, rtmpose-x): guarded 11n+11m won #1 overall (100/100 det, 80.9% exact w/ prior, 77.5% blind exact, 0.264 MAE, 3.4% off>=2, 0.9529 IoU vs 11n 71.6%/68.2%/0.307/0.9457; 11n+rtmpose-x runner-up at 79.8%/0.247 MAE/0.9451 IoU); 193/193 test_armory_cam.py pass + 2-clip live-GPU smoke test rescued Pull-Up_191957_094d40.mp4.
   - Files: server/armory_cam/nightly_clip_audit.py, server/armory_cam/run_nightly_clip_audit_hidden.vbs, server/armory_cam/test_armory_cam.py, docs/context/cameras_sharing.md
+- ✅ **D043** (2026-12-15) **Background LED deflicker >45s and SSE pending-attach sync** — Run LED deflicker in background for clips >45s, lower slow auto_clip_recent auto-enqueue to >=60s, push pending_attach over Room Voice SSE (also on SSE open), and poll syncPendingAttachments every 60s during active workouts.
+  - Evidence: Set 2 Bulgarian Split Squat (72.7s) took 122.7s inline (61.4s encode+deflicker) and SSE push + 60s poll delivers pending-attach without leaving workout screen. Verified 372/372 Vitest and 31/31 Python tests.
+  - Files: server/armory_cam/armory_cam_server.py, server/armory_cam/room_voice.py, server/armory_cam/backfill_manager.py, src/lifts/gymCam.ts, src/lifts/voice.ts, src/ui/lifts/session.ts
 
 ## clicker
 

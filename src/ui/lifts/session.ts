@@ -1849,10 +1849,14 @@ function build(root: HTMLElement, id?: string): () => void {
       voice.ensureRoomConnected();
     }
   };
+  let pendingAttachTimer: ReturnType<typeof setInterval> | null = null;
   if (!edit) {
     ensureSensors({ bike: false });
     workoutKeepAlive.acquireScreen('strength-ui');
     document.addEventListener('visibilitychange', onVisKeepAwake);
+    pendingAttachTimer = setInterval(() => {
+      if (!document.hidden && !dead && gymCam.online) void gymCam.syncPendingAttachments();
+    }, 60_000);
     voice.finishTrigger = () => { void finish(); };
     voice.buddyHandler = (on) => {
       const next = on ?? !s.buddyMode;
@@ -2023,6 +2027,10 @@ function build(root: HTMLElement, id?: string): () => void {
   return () => {
     dead = true;
     stopHold();
+    if (pendingAttachTimer !== null) {
+      clearInterval(pendingAttachTimer);
+      pendingAttachTimer = null;
+    }
     document.removeEventListener('visibilitychange', onVisKeepAwake);
     window.visualViewport?.removeEventListener('resize', onVvResize);
     offTick(); offRelayTick(); offRest(); offChips(); offCfg(); offStore(); offVoice(); offCam(); offClipSaved(); offClipDiscarded(); offAppSet();
