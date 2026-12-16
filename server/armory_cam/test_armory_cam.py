@@ -18812,7 +18812,10 @@ class TestTonightFixesRegression(unittest.TestCase):
             cur += dur
 
         i1 = ac.ArmoryCamService._pick_grooved_rep_start(uni_reps, 1, is_unilateral=True)
+        i2 = ac.ArmoryCamService._pick_grooved_rep_start(uni_reps, 2, is_unilateral=True)
         i3 = ac.ArmoryCamService._pick_grooved_rep_start(uni_reps, 3, is_unilateral=True)
+        self.assertEqual(i2, i3)
+        self.assertEqual(i1, i3 + 1)
         self.assertNotEqual(i1, 14)
         self.assertTrue(all(j != 14 for j in range(i3, i3 + 3)))
         self.assertLess(i3 + 2, 14)
@@ -18833,7 +18836,10 @@ class TestTonightFixesRegression(unittest.TestCase):
             })
             cur += dur
         bi_i1 = ac.ArmoryCamService._pick_grooved_rep_start(bi_reps, 1, is_unilateral=False)
+        bi_i2 = ac.ArmoryCamService._pick_grooved_rep_start(bi_reps, 2, is_unilateral=False)
         bi_i3 = ac.ArmoryCamService._pick_grooved_rep_start(bi_reps, 3, is_unilateral=False)
+        self.assertEqual(bi_i2, bi_i3)
+        self.assertEqual(bi_i1, bi_i3 + 1)
         self.assertNotIn(bi_i1, (4, 5))
         self.assertTrue(all(j not in (4, 5) for j in range(bi_i3, bi_i3 + 3)))
 

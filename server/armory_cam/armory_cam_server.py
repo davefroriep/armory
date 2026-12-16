@@ -13552,58 +13552,69 @@ class ArmoryCamService:
             if switch_idx is None:
                 switch_idx = n // 2
 
-        target_mid = (
-            max(0, (switch_idx - k) // 2)
-            if (is_unilateral and switch_idx is not None and switch_idx >= k)
-            else max(0, (n - k) // 2)
-        )
+        def _score_window(win_k: int) -> tuple[int, float, bool]:
+            target_mid = (
+                max(0, (switch_idx - win_k) // 2)
+                if (is_unilateral and switch_idx is not None and switch_idx >= win_k)
+                else max(0, (n - win_k) // 2)
+            )
+            best_i = target_mid
+            best_cost = float("inf")
+            best_clean = False
+            for i in range(0, n - win_k + 1):
+                win = reps[i : i + win_k]
+                out_cnt = sum(1 for j in range(i, i + win_k) if outliers[j])
+                cost = 10.0 * float(out_cnt)
+                sw_hit = False
+                if is_unilateral and switch_idx is not None:
+                    crosses_gap = any(
+                        (float(reps[j]["startSec"]) - float(reps[j - 1]["endSec"])) > 1.0
+                        for j in range(i + 1, i + win_k)
+                    )
+                    if (i <= switch_idx <= i + win_k - 1) or crosses_gap:
+                        cost += 8.0
+                        sw_hit = True
 
-        best_i = target_mid
-        best_cost = float("inf")
-        for i in range(0, n - k + 1):
-            win = reps[i : i + k]
-            out_cnt = sum(1 for j in range(i, i + k) if outliers[j])
-            cost = 10.0 * float(out_cnt)
-            if is_unilateral and switch_idx is not None:
-                crosses_gap = any(
-                    (float(reps[j]["startSec"]) - float(reps[j - 1]["endSec"])) > 1.0
-                    for j in range(i + 1, i + k)
-                )
-                if (i <= switch_idx <= i + k - 1) or crosses_gap:
-                    cost += 8.0
-
-            w_durs = [max(0.1, float(r.get("durSec") or 0.0)) for r in win]
-            w_amps = [float(r.get("amp") or 0.0) for r in win]
-            w_rats = [float(r.get("halfRatio") if r.get("halfRatio") is not None else 0.5) for r in win]
-            cost += sum(abs(d - med_dur) / max(0.35, med_dur) for d in w_durs) / k
-            if med_amp > 1e-6 and all(a > 0.0 for a in w_amps):
-                cost += 0.6 * (sum(abs(a - med_amp) / med_amp for a in w_amps) / k)
-            cost += 0.8 * (sum(abs(rt - med_ratio) for rt in w_rats) / k)
-
-            if k >= 2:
-                mean_wd = sum(w_durs) / k
-                std_wd = math.sqrt(sum((d - mean_wd) ** 2 for d in w_durs) / k)
-                cost += 1.2 * (std_wd / max(0.35, mean_wd))
+                w_durs = [max(0.1, float(r.get("durSec") or 0.0)) for r in win]
+                w_amps = [float(r.get("amp") or 0.0) for r in win]
+                w_rats = [float(r.get("halfRatio") if r.get("halfRatio") is not None else 0.5) for r in win]
+                cost += sum(abs(d - med_dur) / max(0.35, med_dur) for d in w_durs) / win_k
                 if med_amp > 1e-6 and all(a > 0.0 for a in w_amps):
-                    mean_wa = sum(w_amps) / k
-                    std_wa = math.sqrt(sum((a - mean_wa) ** 2 for a in w_amps) / k)
-                    cost += 0.6 * (std_wa / max(1e-3, mean_wa))
-                cost += 2.5 * sum(
-                    max(0.0, float(reps[j]["startSec"]) - float(reps[j - 1]["endSec"]) - 0.6)
-                    for j in range(i + 1, i + k)
-                )
-            elif n >= 4:
-                if i == 0 or i == n - 1:
-                    cost += 0.15
-                nbrs = [j for j in (i - 1, i + 1) if 0 <= j < n]
-                nbr_err = sum(abs(float(reps[j].get("durSec") or 0.0) - med_dur) / max(0.35, med_dur) for j in nbrs) / len(nbrs)
-                cost += 0.25 * nbr_err
+                    cost += 0.6 * (sum(abs(a - med_amp) / med_amp for a in w_amps) / win_k)
+                cost += 0.8 * (sum(abs(rt - med_ratio) for rt in w_rats) / win_k)
 
-            cost += 0.02 * (abs(i - target_mid) / max(1, n))
-            if cost < best_cost - 1e-9:
-                best_cost = cost
-                best_i = i
-        return best_i
+                if win_k >= 2:
+                    mean_wd = sum(w_durs) / win_k
+                    std_wd = math.sqrt(sum((d - mean_wd) ** 2 for d in w_durs) / win_k)
+                    cost += 1.2 * (std_wd / max(0.35, mean_wd))
+                    if med_amp > 1e-6 and all(a > 0.0 for a in w_amps):
+                        mean_wa = sum(w_amps) / win_k
+                        std_wa = math.sqrt(sum((a - mean_wa) ** 2 for a in w_amps) / win_k)
+                        cost += 0.6 * (std_wa / max(1e-3, mean_wa))
+                    cost += 2.5 * sum(
+                        max(0.0, float(reps[j]["startSec"]) - float(reps[j - 1]["endSec"]) - 0.6)
+                        for j in range(i + 1, i + win_k)
+                    )
+                elif n >= 4:
+                    if i == 0 or i == n - 1:
+                        cost += 0.15
+                    nbrs = [j for j in (i - 1, i + 1) if 0 <= j < n]
+                    nbr_err = sum(abs(float(reps[j].get("durSec") or 0.0) - med_dur) / max(0.35, med_dur) for j in nbrs) / len(nbrs)
+                    cost += 0.25 * nbr_err
+
+                cost += 0.02 * (abs(i - target_mid) / max(1, n))
+                if cost < best_cost - 1e-9:
+                    best_cost = cost
+                    best_i = i
+                    best_clean = (out_cnt == 0) and (not sw_hit)
+            return best_i, best_cost, best_clean
+
+        if k in (1, 2) and n >= 3:
+            s3, _c3, clean3 = _score_window(3)
+            if clean3:
+                return s3 if k == 2 else s3 + 1
+
+        return _score_window(k)[0]
 
     @staticmethod
     def _build_rep_slice(
