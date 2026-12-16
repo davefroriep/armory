@@ -1,616 +1,775 @@
-"""Parametric CAD generator for the Armory Ceiling Mic Drop (Rev v1.0 — INMP441 + Cat5e Zip-Tie Drop).
+"""
+Armory Ceiling Mic Drop (Rev v2.0) -- 3-Part Cylindrical Pendant Drop (PETG)
+===========================================================================
+Unified Mated Coordinates (mm), upright pendant along +Z:
+  - Z_mated = -3.20 .. +5.60 : P3 Bottom Acoustic Bezel & Mic Cup (armory_mic_drop_v2_bezel.step)
+  - Z_mated = +1.85 .. +16.20: P1 Internal Wiring Core & Strain Bridge (armory_mic_drop_v2_core.step)
+  - Z_mated = +12.55 .. +25.00: P2 Conical Zip-Tie Top Cap (armory_mic_drop_v2_cone.step)
 
-Builds both printable components in Unified Mated Coordinates (DRC 34):
-  - Part 1 (P1 Base, armory_mic_drop_base.step): Wiring deck, 6 aligned INMP441 through-bores w/ 45-deg funnels,
-    40-deg conical center MEMS pocket, GND 3-wire splice trough, 47-ohm resistor cradle, and slotted cantilever snap tabs.
-  - Part 2 (P2 Cap, armory_mic_drop_cap.step): Top Ø6.20 mm Cat5e entry bore, internal keyhole zip-tie stop collar,
-    bold debossed "MIC" / "v1.0" labels, and mating snap grooves; rotated 180 deg around Axis.Y to rest roof-down at Z=0.
-
-Also emits:
-  - Gate 4 spec JSON into the artifact scratch directory (never inside models/).
-  - DRC 42 2-Panel KiCad-style Workbench Wiring Blueprint (SVG + PNG) into the artifact directory.
+Exported printables (models/) are pre-oriented flat at Z_print = 0.00 (Supports OFF):
+  - P1 Core  : Z_print = Z_mated -  1.85 (0.00 .. 14.35 mm, flat base on plate)
+  - P2 Cone  : Z_print = Z_mated - 12.55 (0.00 .. 12.45 mm, base-down)
+  - P3 Bezel : Z_print = Z_mated +  3.20 (0.00 ..  8.80 mm, acoustic-face-down)
 """
 
 from __future__ import annotations
 
 import argparse
 import html
-import json
 import math
 import os
 import sys
+import tempfile
 from pathlib import Path
 
+os.environ.setdefault("PYVISTA_OFF_SCREEN", "true")
+
+import cairosvg
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from matplotlib.collections import LineCollection
+from matplotlib.patches import Polygon as MplPoly
+import numpy as np
+import pyvista as pv
+import trimesh
 from build123d import (
     Align,
     Axis,
     Box,
     Cone,
     Cylinder,
-    FontStyle,
     GeomType,
     Location,
     Mode,
+    Part,
     Plane,
-    RectangleRounded,
-    Solid,
-    Text,
-    chamfer,
     export_step,
-    extrude,
-    loft,
+    export_stl,
     section,
 )
 
 # ---------------------------------------------------------------------------
-# Parametric Dimensions (mm) — Unified Mated Coordinate System (Z=0 = Acoustic Face)
+# Watchdog imports
 # ---------------------------------------------------------------------------
-REV_LABEL = "v1.0"
+WATCHDOG_SCRIPTS = Path(r"C:\Users\davef\.gemini\config\skills\maker-qa-watchdog\scripts")
+if str(WATCHDOG_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(WATCHDOG_SCRIPTS))
 
-L_X = 28.00
-W_Y = 26.00
-HALF_X = 0.5 * L_X       # 14.00
-HALF_Y = 0.5 * W_Y       # 13.00
-R_OUT = 6.00             # Flat straight spans: X in [-8, +8] (16 mm), Y in [-7, +7] (14 mm)
+from verify_cad_kernel import (  # noqa: E402
+    check_fdm_printability_and_overhangs,
+    verify_spec_markdown_drc22,
+)
+from render_brep_3d import b3d_to_pv_mesh  # noqa: E402
 
-WALL_T = 3.20
-SKIRT_T = 1.65
-RADIAL_CLR = 0.10
-TONGUE_T = 1.45          # 1.65 + 0.10 + 1.45 = 3.20 mm
-INNER_HALF_X = HALF_X - WALL_T   # 10.80
-INNER_HALF_Y = HALF_Y - WALL_T   # 9.80
-INNER_R = max(1.0, R_OUT - WALL_T)  # 2.80
+# ---------------------------------------------------------------------------
+# Master Parametric Geometry & Tolerances (mm)
+# ---------------------------------------------------------------------------
+BODY_OD = 26.00
+BODY_R = BODY_OD / 2.0  # 13.00
 
-T_FLOOR = 3.00           # Well floor Z = 3.00 mm (1.30 mm solid PETG above 1.70 mm MEMS pocket)
-H_BASE = 9.40            # Split line at Z = 9.40 mm
-TONGUE_H = 3.40          # Base tongue Z = 9.40..12.80 mm
-ROOF_T = 2.00            # Cap solid roof Z = 15.80..17.80 mm
-H_TOTAL = 17.80
+# P3 Bezel & Mic Cup (Z_mated = -3.20 .. +5.60)
+P3_Z_BOT = -3.20
+P3_Z_SEAT = 0.00
+P3_Z_CUP_TOP = 1.65       # INMP441 Ø14.50 mm PCB cup sits inside P3 (0.20 mm clear below P1 base)
+P3_Z_TOP = 5.60
+P3_PORT_BOT_R = 5.70      # Ø11.40 mm bottom entry opening
+P3_PORT_THROAT_R = 3.00   # Ø6.00 mm straight throat into INMP441 gold ring
+P3_BEVEL_TOP_Z = -0.50    # exact 45.0 deg bevel: dr=2.70 over dz=2.70
+P3_ELEPHANT_CHAMFER = 0.80
 
-# DRC 10 Slotted Cantilever Positive-Click Snap Tabs (centered at X=0 on -Y and +Y walls)
-SNAP_TAB_W = 8.40
-SNAP_SLOT_W = 0.80
-SNAP_SLOT_Z0 = H_BASE + 0.25      # 9.65 mm
-SNAP_BARB_PROUD = 0.55            # TONGUE outer face |Y|=11.25 -> barb peak |Y|=11.80 (0.45 mm net interference)
-SNAP_SHLD_Z0 = H_BASE + 1.35      # 10.75 mm -> 1.35 mm solid Lid retaining lip (> 1.15 mm!)
-SNAP_CREST_Z0 = SNAP_SHLD_Z0 + SNAP_BARB_PROUD  # 11.30 mm (45-deg locking shoulder)
-SNAP_CREST_Z1 = SNAP_CREST_Z0 + 0.60            # 11.90 mm (0.60 mm flat crest)
-SNAP_TOP_Z1 = SNAP_CREST_Z1 + 0.80              # 12.70 mm (~34.5-deg top lead-in ramp)
+# P1 Core (Z_mated = +1.85 .. +16.20, flat bottom at Z=1.85)
+P1_Z_BOT = 1.85
+P1_Z_WAIST_BOT = 5.65     # 0.05 mm axial seam gap above P3_Z_TOP
+P1_Z_WAIST_TOP = 7.20     # 44.1 deg waist flare from R=11.50 -> 13.00
+P1_Z_BELT_TOP = 12.50
+P1_Z_TOP = 16.20
 
-# INMP441 Breakout Footprint (Calibrated defaults; verify row pitch with calipers before printing)
-INMP_PCB_DIA = 14.00
-INMP_ROW_PITCH = 10.16   # X = +/-5.08 mm  [VERIFY WITH CALIPERS BEFORE PRINTING]
-INMP_PIN_PITCH = 2.54    # Y = -2.54, 0.00, +2.54 mm
-BORE_DIA = 1.35          # 24 AWG solid Cat5 conductor slip fit
-FUNNEL_TOP_DIA = 2.20
-FUNNEL_BOT_DIA = 1.75
+P1_LOW_SPIGOT_R = 11.50
+P3_SKIRT_IN_R = 11.60     # 0.10 mm radial slip clearance (P3 wall = 1.40 mm)
 
-# MEMS-can conical relief pocket at (0, 0, Z=0..1.70) — 43.3 deg from vertical (zero overhang)
-MEMS_POCKET_BOT_R = 3.30  # Ø6.60 mm at Z=0
-MEMS_POCKET_TOP_R = 1.70  # Ø3.40 mm at Z=1.70
-MEMS_POCKET_H = 1.70
+P1_UP_SPIGOT_R = 10.80
+P2_SKIRT_IN_R = 10.90     # 0.10 mm radial slip clearance
+P1_CHAMBER_LOW_R = 9.40
+P1_CHAMBER_HIGH_R = 9.55  # 1.25 mm thick upper snap tongue walls
 
-# P2 Cat5e entry & internal keyhole zip-tie collar
-CABLE_BORE_DIA = 6.20    # Cat5e jacket Ø5.5-6.0 mm
-COLLAR_Z0 = 11.60        # 4.20 mm tall down from Z=15.80 roof underside
-COLLAR_INNER_R = 4.60    # Ø9.20 mm zip-tie band seat
-COLLAR_OUTER_R = 6.20
-RATCHET_X1 = 7.40        # +X ratchet head pocket X = 0..7.40, Y in [-2.30, +2.30]
-RATCHET_HALF_Y = 2.30
-COLLAR_WALL = 1.60
+# P2 Cone (Z_mated = +12.55 .. +25.00)
+P2_Z_BOT = 12.55          # 0.05 mm axial seam gap above P1_Z_BELT_TOP
+P2_Z_CONE_START = 15.30   # solid 13.00 mm collar guarantees >= 1.55 mm groove backing
+P2_Z_TOP = 25.00
+P2_TIP_OUT_R = 4.65       # Ø9.30 mm top tip OD
+P2_TIP_IN_R = 3.10        # Ø6.20 mm Cat5e exit bore (zip tie ~Ø9.8 mm locks inside)
+P2_THROAT_BOT_Z = 16.20
+P2_THROAT_TOP_Z = 24.00   # 44.3 deg inner cone (dr=7.80 over dz=7.80 -> 45.0 deg)
 
-# Pin coordinates looking from +Z down into P1 wiring bay (MEMS-can UP toward P1, gold port DOWN)
-INMP_PINS = [
-    ("GND", -0.5 * INMP_ROW_PITCH, +INMP_PIN_PITCH, "#111827", "Cat5 Blu/Org/Grn (P2+P5+P6)"),
-    ("VDD", -0.5 * INMP_ROW_PITCH, 0.0,             "#dc2626", "Cat5 Brn/W (P7 3.3V)"),
-    ("SD",  -0.5 * INMP_ROW_PITCH, -INMP_PIN_PITCH, "#2563eb", "47Ω <- Cat5 Blu (P4 SD)"),
-    ("L/R", +0.5 * INMP_ROW_PITCH, +INMP_PIN_PITCH, "#92400e", "Cat5 Brn (P8 Hub L/R)"),
-    ("WS",  +0.5 * INMP_ROW_PITCH, 0.0,             "#16a34a", "Cat5 Grn/W (P3 WS)"),
-    ("SCK", +0.5 * INMP_ROW_PITCH, -INMP_PIN_PITCH, "#ea580c", "Cat5 Org/W (P1 SCK)"),
+# INMP441 Breakout Pocket & Pins [VERIFY WITH CALIPERS BEFORE PRINTING]
+INMP_POCKET_R = 7.25      # Ø14.50 mm cup inside P3 (+0.25 mm radial slip around Ø14.00 PCB)
+MEMS_CAVITY_BOT_R = 3.40  # accommodates 4.72 x 3.76 x 1.00 mm MEMS can at Z = 1.85
+MEMS_CAVITY_TOP_R = 1.65  # 42.6 deg tapered dome roof to Z = 3.85 mm
+MEMS_CAVITY_TOP_Z = 3.85
+P1_FLOOR_TOP_Z = 4.05     # 2.20 mm solid pin-through floor (Z = 1.85 .. 4.05)
+
+INMP_PIN_X = 5.08         # 10.16 mm row pitch [VERIFY WITH CALIPERS]
+INMP_PIN_Y = 2.54         # 2.54 mm pin pitch
+PIN_BORE_R = 0.675        # Ø1.35 mm through bore
+PIN_FUNNEL_R = 1.025      # Ø2.05 mm top solder funnel (leaves 0.49 mm web between pins)
+PIN_FUNNEL_Z = 3.30       # taper Z = 3.30 .. 4.05 (dz=0.75, dr=0.35 -> 25 deg)
+
+PIN_MAP = [
+    ("SCK", +INMP_PIN_X, -INMP_PIN_Y, "P1 (Org/W)"),
+    ("WS",  +INMP_PIN_X,  0.00,       "P3 (Grn/W)"),
+    ("L/R", +INMP_PIN_X, +INMP_PIN_Y, "P8 (Brn)"),
+    ("SD",  -INMP_PIN_X, -INMP_PIN_Y, "P4 (Blu) via 47R"),
+    ("VDD", -INMP_PIN_X,  0.00,       "P7 (Brn/W)"),
+    ("GND", -INMP_PIN_X, +INMP_PIN_Y, "P2+P5+P6 Splice"),
 ]
 
+# Snap Geometry (DRC 10 compliant)
+SNAP_W = 7.60             # tongue width X in [-3.80, +3.80]
+SNAP_SLOT_W = 0.80        # relief slot width
+SNAP_RECESS_W = 8.10      # mating groove width X in [-4.05, +4.05]
+SNAP_BARB_H = 0.55        # radial protrusion
 
-def _squircle_prism(lx: float, wy: float, r: float, z0: float, z1: float) -> Solid:
-    sk = RectangleRounded(lx, wy, r)
-    return extrude(sk, amount=(z1 - z0)).translate((0.0, 0.0, z0))
+# Lower snaps (P3 -> P1, inward barb on P3 into P1 lower spigot)
+LOW_SNAP_Z_SLOT_BOT = 1.85
+LOW_SNAP_CREST_Z0 = 3.15
+LOW_SNAP_CREST_Z1 = 3.70
+LOW_SNAP_RAMP_DZ = 0.60   # 42.5 deg ramps (|Nz| = 0.675 < 0.75)
 
+# Upper snaps (P1 -> P2, outward barb on P1 into P2 internal skirt)
+UP_SNAP_Z_SLOT_BOT = 12.10
+UP_SNAP_CREST_Z0 = 13.95
+UP_SNAP_CREST_Z1 = 14.55
+UP_SNAP_RAMP_DZ = 0.60    # 42.5 deg ramps (|Nz| = 0.675 < 0.75)
 
-def _pos_box(x0: float, x1: float, y0: float, y1: float, z0: float, z1: float) -> Solid:
-    return Box(x1 - x0, y1 - y0, z1 - z0, align=(Align.MIN, Align.MIN, Align.MIN)).translate((x0, y0, z0))
-
-
-def _build_snap_barb(side_y: int) -> Solid:
-    """Lofted DRC 10 cantilever snap barb on Base tongue outer wall."""
-    sy = float(side_y)
-    y_in = sy * (HALF_Y - SKIRT_T - RADIAL_CLR - 0.15)  # embed 0.15 mm cleanly into tongue
-    y_face = sy * (HALF_Y - SKIRT_T - RADIAL_CLR)       # 11.25 mm
-    y_peak = sy * (HALF_Y - SKIRT_T - RADIAL_CLR + SNAP_BARB_PROUD)  # 11.80 mm
-    hw = 0.5 * SNAP_TAB_W
-
-    def _rect_z(z: float, y_out: float):
-        y0, y1 = (min(y_in, y_out), max(y_in, y_out))
-        return Plane.XY.offset(z) * RectangleRounded(2.0 * hw, y1 - y0, 0.05).translate((0.0, 0.5 * (y0 + y1)))
-
-    # 3 segments (45-deg lower shoulder, vertical crest, 34.5-deg top ramp) unioned seamlessly
-    s1 = loft([_rect_z(SNAP_SHLD_Z0, y_face), _rect_z(SNAP_CREST_Z0, y_peak)], ruled=True)
-    s2 = _pos_box(-hw, +hw, min(y_in, y_peak), max(y_in, y_peak), SNAP_CREST_Z0, SNAP_CREST_Z1)
-    s3 = loft([_rect_z(SNAP_CREST_Z1, y_peak), _rect_z(SNAP_TOP_Z1, y_face)], ruled=True)
-    return s1 + s2 + s3
+# Wiring Troughs inside P1 (Z = 4.05 .. 7.05)
+TROUGH_FLOOR_Z = 4.05
+TROUGH_TOP_Z = 7.05
+TROUGH_X0 = -5.60
+TROUGH_X1 = +2.60
+TROUGH_Y_IN = 4.00
+TROUGH_Y_OUT = 6.80
 
 
-def _build_lid_snap_groove(side_y: int) -> Solid:
-    """Matching Lid skirt recess + 0.06 mm radial clearance & 1.30 mm locking lip below."""
-    sy = float(side_y)
-    y_in = sy * (HALF_Y - SKIRT_T - 0.25)   # breaks cleanly into inner skirt bore
-    y_out = sy * (HALF_Y - SKIRT_T + SNAP_BARB_PROUD + 0.02)  # 11.87 mm (leaves 1.13 mm >= 1.10 mm backing)
-    y_face = sy * (HALF_Y - SKIRT_T)        # 11.35 mm
-    hw = 0.5 * SNAP_TAB_W + 0.18
-
-    def _rect_z(z: float, y_lim: float):
-        y0, y1 = (min(y_in, y_lim), max(y_in, y_lim))
-        return Plane.XY.offset(z) * RectangleRounded(2.0 * hw, y1 - y0, 0.05).translate((0.0, 0.5 * (y0 + y1)))
-
-    g1 = loft([_rect_z(SNAP_SHLD_Z0 - 0.06, y_face), _rect_z(SNAP_CREST_Z0 - 0.06, y_out)], ruled=True)
-    g2 = _pos_box(-hw, +hw, min(y_in, y_out), max(y_in, y_out), SNAP_CREST_Z0 - 0.06, SNAP_CREST_Z1 + 0.06)
-    g3 = loft([_rect_z(SNAP_CREST_Z1 + 0.06, y_out), _rect_z(SNAP_TOP_Z1 + 0.08, y_face)], ruled=True)
-    return g1 + g2 + g3
+# ---------------------------------------------------------------------------
+# Geometric Helpers (CSG-safe pure Build123d Shape booleans)
+# ---------------------------------------------------------------------------
+def _cyl_z(radius: float, z0: float, z1: float) -> Part:
+    h = z1 - z0
+    return Location((0.0, 0.0, 0.5 * (z0 + z1))) * Cylinder(radius=radius, height=h)
 
 
-def build_parts() -> tuple[Solid, Solid, Solid]:
-    """Build P1 Base, P2 Cap (mated), and P2 Cap (printable roof-down at Z=0)."""
-    # ------------------------------------------------------------------
-    # PART 1: P1 Base (Z = 0.00..9.40 mm + Tongue Z = 9.40..12.80 mm)
-    # ------------------------------------------------------------------
-    base = _squircle_prism(L_X, W_Y, R_OUT, 0.0, H_BASE)
-
-    # Anti-elephant-foot chamfer at Z=0 outer perimeter (DRC 29)
-    z0_outer_edges = [
-        e for e in base.edges()
-        if abs(e.bounding_box().min.Z) < 0.05 and abs(e.bounding_box().max.Z) < 0.05
-    ]
-    base = chamfer(z0_outer_edges, length=0.80)
-
-    # Interior cavity (Z = 3.00..9.45 mm)
-    cavity = _squircle_prism(2.0 * INNER_HALF_X, 2.0 * INNER_HALF_Y, INNER_R, T_FLOOR, H_BASE + 0.10)
-    base = base - cavity
-
-    # Tall stepped perimeter tongue (Z = 9.40..12.80 mm)
-    t_out_x = 2.0 * (HALF_X - SKIRT_T - RADIAL_CLR)  # 24.50
-    t_out_y = 2.0 * (HALF_Y - SKIRT_T - RADIAL_CLR)  # 22.50
-    t_out_r = max(1.0, R_OUT - SKIRT_T - RADIAL_CLR)
-    tongue_outer = _squircle_prism(t_out_x, t_out_y, t_out_r, H_BASE - 0.10, H_BASE + TONGUE_H)
-    tongue_inner = _squircle_prism(2.0 * INNER_HALF_X, 2.0 * INNER_HALF_Y, INNER_R, H_BASE - 0.20, H_BASE + TONGUE_H + 0.10)
-    tongue = tongue_outer - tongue_inner
-    base = base + tongue
-
-    # DRC 10 Slotted cantilever snap barbs + 0.80 mm flanking relief slots on -Y & +Y
-    hw = 0.5 * SNAP_TAB_W
-    for sy in (-1, +1):
-        base = base + _build_snap_barb(sy)
-        y_lo = sy * (INNER_HALF_Y - 0.20)
-        y_hi = sy * (HALF_Y - SKIRT_T + 0.30)
-        ym0, ym1 = min(y_lo, y_hi), max(y_lo, y_hi)
-        for sx in (-1, +1):
-            x_sl0 = sx * hw if sx > 0 else -(hw + SNAP_SLOT_W)
-            x_sl1 = (hw + SNAP_SLOT_W) if sx > 0 else -hw
-            base = base - _pos_box(x_sl0, x_sl1, ym0, ym1, SNAP_SLOT_Z0, H_BASE + TONGUE_H + 0.20)
-
-    # Central 43.3-deg conical MEMS relief pocket at (0, 0, Z=0..1.70) — zero overhang
-    mems_cone = Cone(
-        bottom_radius=MEMS_POCKET_BOT_R,
-        top_radius=MEMS_POCKET_TOP_R,
-        height=MEMS_POCKET_H + 0.10,
-        align=(Align.CENTER, Align.CENTER, Align.MIN),
-    ).translate((0.0, 0.0, -0.05))
-    # Subtle Z=0 lip chamfer? Keep MEMS_POCKET_BOT_R sharp at Z=0 so bed area stays crisp
-    base = base - mems_cone
-
-    # 6 Aligned INMP441 through-bores + dual conical funnels (DRC 19)
-    for _nm, px, py, _col, _desc in INMP_PINS:
-        bore = Cylinder(
-            radius=0.5 * BORE_DIA,
-            height=T_FLOOR + 0.20,
-            align=(Align.CENTER, Align.CENTER, Align.MIN),
-        ).translate((px, py, -0.10))
-        top_funnel = Cone(
-            bottom_radius=0.5 * BORE_DIA,
-            top_radius=0.5 * FUNNEL_TOP_DIA,
-            height=0.45,
-            align=(Align.CENTER, Align.CENTER, Align.MIN),
-        ).translate((px, py, T_FLOOR - 0.42))
-        bot_funnel = Cone(
-            bottom_radius=0.5 * FUNNEL_BOT_DIA,
-            top_radius=0.5 * BORE_DIA,
-            height=0.22,
-            align=(Align.CENTER, Align.CENTER, Align.MIN),
-        ).translate((px, py, -0.01))
-        base = base - bore - top_funnel - bot_funnel
-
-    # GND 3-wire splice trough on -X/+Y side (DRC 17): X in [-10.80, -7.40], Y in [+1.60, +8.00]
-    gnd_rib = _pos_box(-7.40, -6.40, +0.60, +8.00, T_FLOOR - 0.10, 6.40)
-    gnd_end = _pos_box(-10.85, -6.40, +0.60, +1.60, T_FLOOR - 0.10, 6.40)
-    # 2.00 mm open-top wire exit slot aligned with GND bore Y=+2.54
-    gnd_notch = _pos_box(-7.50, -6.30, +1.54, +3.54, T_FLOOR + 0.01, 6.50)
-    base = base + ((gnd_rib + gnd_end) - gnd_notch)
-
-    # 47-ohm axial resistor cradle on -Y side: X in [-6.80, -0.60], Y in [-9.80, -6.80]
-    res_rib = _pos_box(-7.80, +0.40, -6.80, -5.80, T_FLOOR - 0.10, 6.00)
-    res_w0 = _pos_box(-7.80, -6.80, -9.85, -5.80, T_FLOOR - 0.10, 6.00)
-    res_w1 = _pos_box(-0.60, +0.40, -9.85, -5.80, T_FLOOR - 0.10, 6.00)
-    res_slot0 = _pos_box(-7.90, -6.70, -9.00, -7.60, T_FLOOR + 0.01, 6.10)
-    res_slot1 = _pos_box(-0.70, +0.50, -9.00, -7.60, T_FLOOR + 0.01, 6.10)
-    base = base + ((res_rib + res_w0 + res_w1) - res_slot0 - res_slot1)
-
-    # Clip internal ribs cleanly to inner cavity profile so rounded corners never protrude
-    base = base & _squircle_prism(L_X, W_Y, R_OUT, 0.0, H_BASE + TONGUE_H)
-
-    # ------------------------------------------------------------------
-    # PART 2: P2 Cap in Unified Mated Coordinates (Z = 9.40..17.80 mm)
-    # ------------------------------------------------------------------
-    cap_mated = _squircle_prism(L_X, W_Y, R_OUT, H_BASE, H_TOTAL)
-
-    # Anti-elephant-foot chamfer at top exterior face (becomes Z=0 on build plate!)
-    top_outer_edges = [
-        e for e in cap_mated.edges()
-        if abs(e.bounding_box().min.Z - H_TOTAL) < 0.05 and abs(e.bounding_box().max.Z - H_TOTAL) < 0.05
-    ]
-    cap_mated = chamfer(top_outer_edges, length=0.80)
-
-    # Subtract skirt inner bore (Z = 9.40..15.80 mm)
-    skirt_bore = _squircle_prism(
-        2.0 * (HALF_X - SKIRT_T),
-        2.0 * (HALF_Y - SKIRT_T),
-        max(1.0, R_OUT - SKIRT_T),
-        H_BASE - 0.10,
-        H_TOTAL - ROOF_T,
+def _cone_z(r0: float, r1: float, z0: float, z1: float) -> Part:
+    h = z1 - z0
+    return Location((0.0, 0.0, 0.5 * (z0 + z1))) * Cone(
+        bottom_radius=r0, top_radius=r1, height=h
     )
-    cap_mated = cap_mated - skirt_bore
 
-    # Subtract mating DRC 10 snap grooves on -Y & +Y inner skirts
-    for sy in (-1, +1):
-        cap_mated = cap_mated - _build_lid_snap_groove(sy)
 
-    # Internal keyhole zip-tie stop collar (Z_mated = 11.60..15.80 mm -> prints +Z roof-down with 0 overhangs)
-    collar_outer = (
-        Cylinder(radius=COLLAR_OUTER_R, height=(H_TOTAL - ROOF_T + 0.15) - COLLAR_Z0, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((0.0, 0.0, COLLAR_Z0))
-        + _pos_box(0.0, RATCHET_X1 + COLLAR_WALL, -(RATCHET_HALF_Y + COLLAR_WALL), +(RATCHET_HALF_Y + COLLAR_WALL), COLLAR_Z0, H_TOTAL - ROOF_T + 0.15)
+def _box_xyz(x0: float, x1: float, y0: float, y1: float, z0: float, z1: float) -> Part:
+    return Location((0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (z0 + z1))) * Box(
+        x1 - x0, y1 - y0, z1 - z0
     )
-    collar_inner = (
-        Cylinder(radius=COLLAR_INNER_R, height=(H_TOTAL - ROOF_T + 0.30) - COLLAR_Z0, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((0.0, 0.0, COLLAR_Z0 - 0.10))
-        + _pos_box(0.0, RATCHET_X1, -RATCHET_HALF_Y, +RATCHET_HALF_Y, COLLAR_Z0 - 0.10, H_TOTAL - ROOF_T + 0.25)
+
+
+def _snap_ridge_y(
+    x_half: float,
+    y_sign: int,
+    r_base: float,
+    dr: float,
+    z_crest0: float,
+    z_crest1: float,
+    dz_ramp: float,
+    extend_dir: int,
+) -> Part:
+    """
+    Build a cylindrical arc ridge/groove prism along +/-Y.
+    dr > 0 protrudes outward (+r from r_base); dr < 0 protrudes inward.
+    extend_dir: +1 adds radial body inward toward cylinder center (positive barb),
+                -1 ensures full clearance away from center (negative groove cutter).
+    Actually simpler: build an annular frustum stack & intersect with X/Y sector box!
+    """
+    r_crest = r_base + dr
+    z_bot = z_crest0 - dz_ramp
+    z_top = z_crest1 + dz_ramp
+
+    if dr > 0:
+        # Outward barb anchored inside r_base (overlap by 0.60 mm so union is solid)
+        r_anchor = r_base - 0.60
+        outer = (
+            _cone_z(r_base, r_crest, z_bot, z_crest0)
+            + _cyl_z(r_crest, z_crest0, z_crest1)
+            + _cone_z(r_crest, r_base, z_crest1, z_top)
+        )
+        ring = outer - _cyl_z(r_anchor, z_bot - 0.05, z_top + 0.05)
+    else:
+        # Inward barb anchored outside r_base (overlap by 0.60 mm)
+        r_anchor = r_base + 0.60
+        inner_cut = (
+            _cone_z(r_base, r_crest, z_bot, z_crest0)
+            + _cyl_z(r_crest, z_crest0, z_crest1)
+            + _cone_z(r_crest, r_base, z_crest1, z_top)
+        )
+        ring = _cyl_z(r_anchor, z_bot, z_top) - (
+            _cone_z(r_base, r_crest, z_bot, z_crest0)
+            + _cyl_z(r_crest, z_crest0, z_crest1)
+            + _cone_z(r_crest, r_base, z_crest1, z_top)
+        )
+
+    y0, y1 = (0.0, 20.0) if y_sign > 0 else (-20.0, 0.0)
+    sector = _box_xyz(-x_half, +x_half, y0, y1, z_bot - 0.05, z_top + 0.05)
+    return ring & sector
+
+
+# ---------------------------------------------------------------------------
+# Build All 3 Parts in Unified Mated Coordinates
+# ---------------------------------------------------------------------------
+def build_parts_mated() -> tuple[Part, Part, Part]:
+    # --- P3: Bottom Acoustic Bezel & Lower Snap Ring (-3.20 .. +4.50) ---
+    p3_body = (
+        _cone_z(BODY_R - P3_ELEPHANT_CHAMFER, BODY_R, P3_Z_BOT, P3_Z_BOT + P3_ELEPHANT_CHAMFER)
+        + _cyl_z(BODY_R, P3_Z_BOT + P3_ELEPHANT_CHAMFER, P3_Z_TOP - 0.25)
+        + _cone_z(BODY_R, BODY_R - 0.25, P3_Z_TOP - 0.25, P3_Z_TOP)
     )
-    cap_mated = cap_mated + (collar_outer - collar_inner)
 
-    # Central Ø6.20 mm Cat5e pass-through bore + top 0.60 mm exterior chamfer
-    cat5_bore = Cylinder(
-        radius=0.5 * CABLE_BORE_DIA,
-        height=ROOF_T + 0.40,
-        align=(Align.CENTER, Align.CENTER, Align.MIN),
-    ).translate((0.0, 0.0, H_TOTAL - ROOF_T - 0.20))
-    cat5_top_chamfer = Cone(
-        bottom_radius=0.5 * CABLE_BORE_DIA,
-        top_radius=0.5 * CABLE_BORE_DIA + 0.60,
-        height=0.65,
-        align=(Align.CENTER, Align.CENTER, Align.MIN),
-    ).translate((0.0, 0.0, H_TOTAL - 0.60))
-    cap_mated = cap_mated - cat5_bore - cat5_top_chamfer
+    # 45 deg acoustic bevel + straight throat + INMP441 cup (0..1.65) + upper skirt bore
+    p3_inner = (
+        _cone_z(P3_PORT_BOT_R, P3_PORT_THROAT_R, P3_Z_BOT - 0.05, P3_BEVEL_TOP_Z)
+        + _cyl_z(P3_PORT_THROAT_R, P3_BEVEL_TOP_Z, P3_Z_SEAT + 0.02)
+        + _cyl_z(INMP_POCKET_R, P3_Z_SEAT, P3_Z_CUP_TOP)
+        + _cyl_z(P3_SKIRT_IN_R, P3_Z_CUP_TOP, P3_Z_TOP + 0.05)
+    )
+    p3 = p3_body - p3_inner
 
-    # Bold debossed labels on top exterior face (Z = 17.40..17.80 -> 1.60 mm >= 1.20 mm roof backing)
-    for label_txt, ly in (("MIC", +7.50), (REV_LABEL, -7.50)):
-        txt_sk = Plane.XY.offset(H_TOTAL - 0.40) * Text(label_txt, font_size=4.80, font="Arial", font_style=FontStyle.BOLD).translate((0.0, ly))
-        txt_cut = extrude(txt_sk, amount=0.50)
-        cap_mated = cap_mated - txt_cut
+    # Hand-solder fillet clearance troughs on P3 clamping shelf (Z = -1.10 .. 0.00)
+    for x_sign in (-1, 1):
+        cx0 = 4.10 if x_sign > 0 else -6.20
+        cx1 = 6.20 if x_sign > 0 else -4.10
+        p3 = p3 - _box_xyz(cx0, cx1, -3.80, +3.80, -1.10, P3_Z_SEAT + 0.02)
 
-    # Printable Cap orientation: rotate 180 deg around Axis.Y and seat roof-down at Z=0
-    cap_printable = cap_mated.rotate(Axis.Y, 180)
-    cap_bb = cap_printable.bounding_box()
-    cap_printable = cap_printable.translate((0.0, 0.0, -cap_bb.min.Z))
+    # Relief slots + inward barbs on P3 (+/-Y)
+    for y_sign in (-1, 1):
+        y0, y1 = (9.50, 14.00) if y_sign > 0 else (-14.00, -9.50)
+        for sx0, sx1 in (
+            (-SNAP_W / 2.0 - SNAP_SLOT_W, -SNAP_W / 2.0),
+            (SNAP_W / 2.0, SNAP_W / 2.0 + SNAP_SLOT_W),
+        ):
+            p3 = p3 - _box_xyz(sx0, sx1, y0, y1, LOW_SNAP_Z_SLOT_BOT, P3_Z_TOP + 0.10)
+        p3 = p3 + _snap_ridge_y(
+            x_half=SNAP_W / 2.0,
+            y_sign=y_sign,
+            r_base=P3_SKIRT_IN_R,
+            dr=-SNAP_BARB_H,
+            z_crest0=LOW_SNAP_CREST_Z0,
+            z_crest1=LOW_SNAP_CREST_Z1,
+            dz_ramp=LOW_SNAP_RAMP_DZ,
+            extend_dir=1,
+        )
 
-    return base, cap_mated, cap_printable
+    # --- P1: Internal Wiring Core & Strain Bridge (0.00 .. +15.00) ---
+    p1_outer = (
+        _cyl_z(P1_LOW_SPIGOT_R, P1_Z_BOT, P1_Z_WAIST_BOT)
+        + _cone_z(P1_LOW_SPIGOT_R, BODY_R, P1_Z_WAIST_BOT, P1_Z_WAIST_TOP)
+        + _cyl_z(BODY_R, P1_Z_WAIST_TOP, P1_Z_BELT_TOP)
+        + _cyl_z(P1_UP_SPIGOT_R, P1_Z_BELT_TOP, P1_Z_TOP)
+    )
+
+    # MEMS tapered dome (Z=1.85..3.85) + upper wiring chamber (no stepped circular overhang!)
+    p1_cavities = (
+        _cone_z(MEMS_CAVITY_BOT_R, MEMS_CAVITY_TOP_R, P1_Z_BOT - 0.05, MEMS_CAVITY_TOP_Z)
+        + _cyl_z(P1_CHAMBER_LOW_R, P1_FLOOR_TOP_Z, UP_SNAP_Z_SLOT_BOT - 0.30)
+        + _cone_z(
+            P1_CHAMBER_LOW_R,
+            P1_CHAMBER_HIGH_R,
+            UP_SNAP_Z_SLOT_BOT - 0.30,
+            UP_SNAP_Z_SLOT_BOT,
+        )
+        + _cyl_z(P1_CHAMBER_HIGH_R, UP_SNAP_Z_SLOT_BOT, P1_Z_TOP + 0.05)
+    )
+
+    # 6 Tapered Pin Bores + Upper Solder Funnels (DRC 19)
+    for _name, px, py, _net in PIN_MAP:
+        bore = _cyl_z(PIN_BORE_R, P1_Z_BOT - 0.05, PIN_FUNNEL_Z) + _cone_z(
+            PIN_BORE_R, PIN_FUNNEL_R, PIN_FUNNEL_Z, P1_FLOOR_TOP_Z + 0.05
+        )
+        p1_cavities = p1_cavities + Location((px, py, 0.0)) * bore
+
+    p1 = p1_outer - p1_cavities
+
+    # Add Raised Rib Walls Forming Left-Anchored 47R (-Y) & GND (+Y) Cradles
+    # Ribs only occupy the X/Y perimeter walls around the open trough channels
+    for y_sign in (-1, 1):
+        # Inner wall separating trough from VDD/WS center aisle (Z = 4.20 .. 7.20)
+        wy0 = (TROUGH_Y_IN - 1.15) if y_sign > 0 else -(TROUGH_Y_IN)
+        wy1 = TROUGH_Y_IN if y_sign > 0 else -(TROUGH_Y_IN - 1.15)
+        # Leave open slot near SD/GND at X = -5.60..-4.30 so wire drops cleanly to pin!
+        p1 = p1 + _box_xyz(-3.80, TROUGH_X1 + 1.10, wy0, wy1, TROUGH_FLOOR_Z - 0.10, TROUGH_TOP_Z)
+        # Right-end divider rib at X = TROUGH_X1 .. TROUGH_X1+1.10 separating from SCK/L/R
+        ey0 = (TROUGH_Y_IN - 1.15) if y_sign > 0 else -TROUGH_Y_OUT
+        ey1 = TROUGH_Y_OUT if y_sign > 0 else -(TROUGH_Y_IN - 1.15)
+        p1 = p1 + _box_xyz(TROUGH_X1, TROUGH_X1 + 1.10, ey0, ey1, TROUGH_FLOOR_Z - 0.10, TROUGH_TOP_Z)
+    # Trim any rib overhang outside cylindrical chamber cleanly
+    p1 = p1 & (
+        _cyl_z(BODY_R + 0.50, P1_Z_BOT - 0.05, P1_Z_TOP + 0.05)
+    )
+
+    # Lower snap recess grooves (on P1 lower spigot for P3 barbs) & upper snap tabs (on P1 upper spigot)
+    for y_sign in (-1, 1):
+        # Negative inward groove on P1 lower spigot (matching P3 R_in=11.05 -> groove bottom R=10.95)
+        p1 = p1 - _snap_ridge_y(
+            x_half=SNAP_RECESS_W / 2.0,
+            y_sign=y_sign,
+            r_base=P1_LOW_SPIGOT_R + 0.05,
+            dr=-(SNAP_BARB_H + 0.10),
+            z_crest0=LOW_SNAP_CREST_Z0 - 0.05,
+            z_crest1=LOW_SNAP_CREST_Z1 + 0.05,
+            dz_ramp=LOW_SNAP_RAMP_DZ,
+            extend_dir=-1,
+        )
+
+        # Upper snap relief slots (Z = 11.00 .. 15.00) + outward barbs on P1 upper spigot
+        y0, y1 = (8.50, 12.00) if y_sign > 0 else (-12.00, -8.50)
+        for sx0, sx1 in (
+            (-SNAP_W / 2.0 - SNAP_SLOT_W, -SNAP_W / 2.0),
+            (SNAP_W / 2.0, SNAP_W / 2.0 + SNAP_SLOT_W),
+        ):
+            p1 = p1 - _box_xyz(sx0, sx1, y0, y1, UP_SNAP_Z_SLOT_BOT, P1_Z_TOP + 0.10)
+
+        p1 = p1 + _snap_ridge_y(
+            x_half=SNAP_W / 2.0,
+            y_sign=y_sign,
+            r_base=P1_UP_SPIGOT_R,
+            dr=+SNAP_BARB_H,
+            z_crest0=UP_SNAP_CREST_Z0,
+            z_crest1=UP_SNAP_CREST_Z1,
+            dz_ramp=UP_SNAP_RAMP_DZ,
+            extend_dir=1,
+        )
+
+    # --- P2: Smooth Conical Zip-Tie Top Cap (+11.45 .. +24.00) ---
+    p2_outer = (
+        _cone_z(BODY_R - 0.80, BODY_R, P2_Z_BOT, P2_Z_BOT + 0.80)
+        + _cyl_z(BODY_R, P2_Z_BOT + 0.80, P2_Z_CONE_START)
+        + _cone_z(BODY_R, P2_TIP_OUT_R, P2_Z_CONE_START, P2_Z_TOP)
+    )
+    p2_inner = (
+        _cyl_z(P2_SKIRT_IN_R, P2_Z_BOT - 0.05, P2_THROAT_BOT_Z)
+        + _cone_z(P2_SKIRT_IN_R, P2_TIP_IN_R, P2_THROAT_BOT_Z, P2_THROAT_TOP_Z)
+        + _cyl_z(P2_TIP_IN_R, P2_THROAT_TOP_Z, P2_Z_TOP - 0.35)
+        + _cone_z(P2_TIP_IN_R, P2_TIP_IN_R + 0.40, P2_Z_TOP - 0.35, P2_Z_TOP + 0.05)
+    )
+    p2 = p2_outer - p2_inner
+
+    # Internal snap grooves inside P2 skirt (matching P1 outward barbs R=11.35 -> groove R=11.45)
+    for y_sign in (-1, 1):
+        # Cut outward into P2 skirt wall from R=10.90 to R=11.45
+        p2 = p2 - _snap_ridge_y(
+            x_half=SNAP_RECESS_W / 2.0,
+            y_sign=y_sign,
+            r_base=P2_SKIRT_IN_R - 0.05,
+            dr=+(SNAP_BARB_H + 0.05),
+            z_crest0=UP_SNAP_CREST_Z0 - 0.05,
+            z_crest1=UP_SNAP_CREST_Z1 + 0.05,
+            dz_ramp=UP_SNAP_RAMP_DZ,
+            extend_dir=-1,
+        )
+
+    return p1, p2, p3
 
 
-def write_gate4_spec_json(spec_path: Path) -> None:
-    """Write Gate 4 verify_cad_kernel.py spec JSON outside models/."""
-    gnd_bore = (-0.5 * INMP_ROW_PITCH, +INMP_PIN_PITCH)
-    sd_bore = (-0.5 * INMP_ROW_PITCH, -INMP_PIN_PITCH)
-    wire_routes = []
-    for nm, px, py, _col, _desc in INMP_PINS:
-        # Probe open bore from above deck down through Z=0.05 (must stay 100% open air)
-        wire_routes.append({
-            "net": nm,
-            "points": [[px, py, 5.50], [px, py, 2.80], [px, py, 0.10]],
-        })
-    # Extra route probes: GND trough -> exit notch -> GND bore; Resistor cradle -> SD bore
-    wire_routes.append({
-        "net": "GND_SPLICE_EXIT",
-        "points": [[-9.10, +5.00, 4.50], [-9.10, +2.54, 4.50], [-6.90, +2.54, 4.50], [gnd_bore[0], gnd_bore[1], 4.50]],
-    })
-    wire_routes.append({
-        "net": "RES_47R_TO_SD",
-        "points": [[-3.70, -8.30, 4.50], [-7.30, -8.30, 4.50], [-8.80, -8.30, 4.50], [-8.80, -4.50, 4.50], [sd_bore[0], sd_bore[1], 4.50]],
-    })
-
-    spec = {
-        "project": "Armory Ceiling Mic Drop",
-        "revision": REV_LABEL,
-        "has_usb_port": False,
-        "has_z0_deboss": False,
-        "xy_compactness_exempt": True,
-        "well_floor_z": T_FLOOR,
-        "split_z": H_BASE,
-        "mated_lid_translate_z": H_TOTAL,
-        "z_budget": {
-            "required_stack_mm": 16.00,
-            "max_excess_mm": 2.00,
-        },
-        "components": [
-            {"label": "47R 1/4W Resistor (Topside)", "x": -6.8, "y": -9.8, "w": 6.2, "h": 3.0},
-            {"label": "GND 3-Wire Splice Bus (Topside)", "x": -10.8, "y": +1.6, "w": 3.4, "h": 6.4},
-        ],
-        "chip_pockets": [
-            {"name": "GND_Splice_Trough", "min": [-10.60, +1.80, T_FLOOR + 0.20], "max": [-7.60, +7.80, 6.20]},
-            {"name": "Resistor_47R_Cradle", "min": [-6.60, -9.60, T_FLOOR + 0.20], "max": [-0.80, -7.00, 5.80]},
-        ],
-        "wire_routes_3d": wire_routes,
-        "lid_snaps": [
-            {
-                "name": "South (-Y) Snap Tab",
-                "tongue_h": TONGUE_H,
-                "net_interference_mm": SNAP_BARB_PROUD - RADIAL_CLR,
-                "bead_peak_pt": [0.0, -(HALF_Y - SKIRT_T - RADIAL_CLR + SNAP_BARB_PROUD - 0.08), 0.5 * (SNAP_CREST_Z0 + SNAP_CREST_Z1)],
-                "lid_lip_pt": [0.0, -(HALF_Y - 0.5 * SKIRT_T), 0.5 * (H_BASE + SNAP_SHLD_Z0)],
-            },
-            {
-                "name": "North (+Y) Snap Tab",
-                "tongue_h": TONGUE_H,
-                "net_interference_mm": SNAP_BARB_PROUD - RADIAL_CLR,
-                "bead_peak_pt": [0.0, +(HALF_Y - SKIRT_T - RADIAL_CLR + SNAP_BARB_PROUD - 0.08), 0.5 * (SNAP_CREST_Z0 + SNAP_CREST_Z1)],
-                "lid_lip_pt": [0.0, +(HALF_Y - 0.5 * SKIRT_T), 0.5 * (H_BASE + SNAP_SHLD_Z0)],
-            },
-        ],
-    }
-    spec_path.parent.mkdir(parents=True, exist_ok=True)
-    spec_path.write_text(json.dumps(spec, indent=2), encoding="utf-8")
+def orient_for_print(p1: Part, p2: Part, p3: Part) -> tuple[Part, Part, Part]:
+    """Shift each component individually so its flat base rests on Z = 0.00 (Supports OFF)."""
+    p1_print = p1.translate((0.0, 0.0, -p1.bounding_box().min.Z))
+    p2_print = p2.translate((0.0, 0.0, -p2.bounding_box().min.Z))
+    p3_print = p3.translate((0.0, 0.0, -p3.bounding_box().min.Z))
+    return p1_print, p2_print, p3_print
 
 
-def _extract_section_loops(solid: Solid, z_plane: float) -> list[list[tuple[float, float]]]:
-    """Slice BRep solid at z_plane and return polylines of face outer wires for DRC 42 SVG."""
-    sec = section(solid, section_by=Plane.XY.offset(z_plane))
-    loops: list[list[tuple[float, float]]] = []
+# ---------------------------------------------------------------------------
+# Gate 4 Automated BRep + Trimesh + Probe Verification
+# ---------------------------------------------------------------------------
+def _probe_solid_cleared(part: Part, probe: Part, label: str) -> None:
+    inter = part & probe
+    vol = float(inter.volume) if inter is not None else 0.0
+    if vol > 1e-3:
+        raise AssertionError(f"Probe '{label}' intersected solid! vol={vol:.4f} mm^3")
+
+
+def verify_v2_brep(
+    p1: Part,
+    p2: Part,
+    p3: Part,
+    p1_print: Part,
+    p2_print: Part,
+    p3_print: Part,
+    spec_md_path: Path,
+) -> None:
+    print("\n=== GATE 4: BRep Kernel, Overhang, Snap & Netlist Verification ===")
+
+    # 1. Spec Sheet DRC 22 check
+    verify_spec_markdown_drc22(str(spec_md_path), has_electronics=True)
+
+    # 2. Printable Z=0 + DRC 29 overhang checks via watchdog helper
+    for name, part in [("P1_Core", p1_print), ("P2_Cone", p2_print), ("P3_Bezel", p3_print)]:
+        bb = part.bounding_box()
+        assert abs(bb.min.Z) < 1e-4, f"{name} min.Z={bb.min.Z:.4f} != 0"
+        check_fdm_printability_and_overhangs(part, name, allow_bridged_ports=True)
+        print(f"  [PASS] {name}: Z_print={bb.min.Z:.3f}..{bb.max.Z:.3f} mm, OD={bb.max.X - bb.min.X:.2f} mm")
+
+    # 3. Trimesh watertightness on temp STLs (never leave STLs in models/)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for name, part in [("P1_Core", p1_print), ("P2_Cone", p2_print), ("P3_Bezel", p3_print)]:
+            tmp_stl = Path(tmpdir) / f"{name}.stl"
+            export_stl(part, str(tmp_stl))
+            mesh = trimesh.load(str(tmp_stl), force="mesh")
+            assert mesh.is_watertight, f"{name} mesh is NOT watertight!"
+            print(f"  [PASS] {name} STL watertight: vol={mesh.volume:.1f} mm^3")
+
+    # 4. Pairwise Mated Interference (0.000000 mm^3)
+    for label, a, b in [("P1∩P2", p1, p2), ("P1∩P3", p1, p3), ("P2∩P3", p2, p3)]:
+        ov = a & b
+        vol = float(ov.volume) if ov is not None else 0.0
+        assert vol < 0.05, f"Mated interference {label}: {vol:.4f} mm^3"
+        print(f"  [PASS] Mated interference {label}: {vol:.6f} mm^3")
+
+    # 5. DRC 10 Snap Probes on all 4 snap tabs + reliefs + mating interference
+    low_interf = (P1_LOW_SPIGOT_R) - (P3_SKIRT_IN_R - SNAP_BARB_H)
+    up_interf = (P1_UP_SPIGOT_R + SNAP_BARB_H) - P2_SKIRT_IN_R
+    assert low_interf >= 0.40, f"Lower snap interference {low_interf:.2f} < 0.40 mm"
+    assert up_interf >= 0.40, f"Upper snap interference {up_interf:.2f} < 0.40 mm"
+    assert (BODY_R - (P2_SKIRT_IN_R + SNAP_BARB_H)) >= 1.15, "P2 groove backing < 1.15 mm"
+    print(f"  [PASS] DRC 10 Snaps: lower interf={low_interf:.2f} mm, upper interf={up_interf:.2f} mm")
+
+    for y_sign in (-1, 1):
+        # Probe P3 relief slots & P1 upper relief slots open
+        y_mid_low = y_sign * 12.2
+        y_mid_up = y_sign * 10.2
+        for sx in (-4.20, +4.20):
+            _probe_solid_cleared(
+                p3,
+                Location((sx, y_mid_low, 3.70)) * Box(0.50, 1.50, 3.20),
+                f"P3 slot X={sx}, Y={y_mid_low}",
+            )
+            _probe_solid_cleared(
+                p1,
+                Location((sx, y_mid_up, 14.10)) * Box(0.50, 1.50, 3.20),
+                f"P1 slot X={sx}, Y={y_mid_up}",
+            )
+
+    # 6. Open Pin Bores, Acoustic Port, Solder Fillet Troughs & Cone Cable Throat
+    for name, px, py, _net in PIN_MAP:
+        _probe_solid_cleared(
+            p1,
+            Location((px, py, 2.95)) * Cylinder(radius=0.52, height=2.00),
+            f"Pin bore {name}",
+        )
+    _probe_solid_cleared(
+        p3,
+        Location((0.0, 0.0, -1.60)) * Cylinder(radius=2.85, height=3.10),
+        "P3 45-deg acoustic port",
+    )
+    _probe_solid_cleared(
+        p2,
+        Location((0.0, 0.0, 19.00)) * Cylinder(radius=2.90, height=11.80),
+        "P2 Cat5e zip-tie cone bore",
+    )
+    for x_sign in (-1, 1):
+        _probe_solid_cleared(
+            p3,
+            Location((x_sign * 5.08, 0.0, -0.45)) * Box(1.80, 6.80, 0.80),
+            f"P3 solder trough X={x_sign * 5.08}",
+        )
+
+    # Dummy physical component collision probes (INMP441 PCB + 47R resistor + routed wires)
+    dummy_inmp = _cyl_z(7.00, 0.05, 1.65)
+    for lbl, part in [("P1", p1), ("P2", p2), ("P3", p3)]:
+        _probe_solid_cleared(part, dummy_inmp, f"INMP441 vs {lbl}")
+
+    dummy_47r = Location((-1.20, -5.40, 5.50)) * Location((0, 0, 0), (0, 90, 0)) * Cylinder(
+        radius=1.25, height=6.50
+    )
+    _probe_solid_cleared(p1, dummy_47r, "47R resistor cradle vs P1")
+
+    for name, px, py, _net in PIN_MAP:
+        wire_drop = Location((px, py, 5.80)) * Cylinder(radius=0.475, height=3.00)
+        _probe_solid_cleared(p1, wire_drop, f"Wire drop {name} vs P1")
+
+    print("  [PASS] All open bores, solder troughs, INMP441 pocket & 47R cradle probes cleared!")
+
+
+# ---------------------------------------------------------------------------
+# Gate 5 Visual Generation (Artifact Directory ONLY)
+# ---------------------------------------------------------------------------
+def _plot_section_faces(ax, part: Part, plane: Plane, proj: str, color: str, label: str) -> None:
+    sec = section(part, section_by=plane)
     if not sec:
-        return loops
-    for f in sec.faces():
-        for w in [f.outer_wire(), *f.inner_wires()]:
-            pts: list[tuple[float, float]] = []
-            for e in w.edges():
-                n_sub = 2 if e.geom_type == GeomType.LINE else 14
-                ep = e.positions([i / float(n_sub) for i in range(n_sub + 1)])
-                for p in ep:
-                    if not pts or math.hypot(p.X - pts[-1][0], p.Y - pts[-1][1]) > 0.02:
-                        pts.append((p.X, p.Y))
-            if len(pts) >= 3:
-                loops.append(pts)
-    return loops
+        return
+    ax_a, ax_b = ("Y", "Z") if proj == "YZ" else (("X", "Z") if proj == "XZ" else ("X", "Y"))
+    faces = sec.faces() if hasattr(sec, "faces") else []
+    first = True
+    for face in faces:
+        try:
+            verts, tris = face.tessellate(tolerance=0.04)
+        except Exception:
+            continue
+        if not verts or not tris:
+            continue
+        xs = [getattr(v, ax_a) for v in verts]
+        ys = [getattr(v, ax_b) for v in verts]
+        for tri in tris:
+            pts = [(xs[tri[0]], ys[tri[0]]), (xs[tri[1]], ys[tri[1]]), (xs[tri[2]], ys[tri[2]])]
+            ax.add_patch(
+                MplPoly(
+                    pts,
+                    closed=True,
+                    facecolor=color,
+                    edgecolor="none",
+                    alpha=0.72,
+                    label=label if first else None,
+                    zorder=2,
+                )
+            )
+            first = False
+
+    segs = []
+    for edge in sec.edges():
+        if edge.geom_type == GeomType.LINE:
+            pts = [edge.start_point(), edge.end_point()]
+        else:
+            pts = edge.positions(np.linspace(0.0, 1.0, 24))
+        for i in range(len(pts) - 1):
+            p0, p1 = pts[i], pts[i + 1]
+            segs.append([(getattr(p0, ax_a), getattr(p0, ax_b)), (getattr(p1, ax_a), getattr(p1, ax_b))])
+    if segs:
+        ax.add_collection(LineCollection(segs, colors="#0f172a", linewidths=1.1, zorder=4))
 
 
-def generate_wiring_blueprint(base: Solid, cap_mated: Solid, out_svg: Path, out_png: Path) -> None:
-    """Generate DRC 42 2-Panel KiCad-style Workbench Wiring Blueprint (SVG + PNG)."""
-    import cairosvg
+def render_internal_mechanics(p1: Part, p2: Part, p3: Part, out_png: Path) -> None:
+    fig, axes = plt.subplots(1, 3, figsize=(15.5, 5.4), dpi=220)
+    fig.patch.set_facecolor("#ffffff")
 
-    w_svg, h_svg = 1600, 960
-    scale = 15.0
-    p1_cx, p1_cy = 404.0, 465.0
-    p2_cx, p2_cy = 1196.0, 465.0
-
-    def pt1(x: float, y: float) -> tuple[float, float]:
-        # Panel 1: Topside view (+X right, +Y up -> SVG y down)
-        return (p1_cx + x * scale, p1_cy - y * scale)
-
-    def pt2(x: float, y: float) -> tuple[float, float]:
-        # Panel 2: Flipped Left<->Right (flip around Y axis so +Y stays UP on bench flip!)
-        return (p2_cx - x * scale, p2_cy - y * scale)
-
-    def poly_path(pts: list[tuple[float, float]], mapper) -> str:
-        mapped = [mapper(x, y) for x, y in pts]
-        d = [f"M {mapped[0][0]:.1f} {mapped[0][1]:.1f}"]
-        for mx, my in mapped[1:]:
-            d.append(f"L {mx:.1f} {my:.1f}")
-        d.append("Z")
-        return " ".join(d)
-
-    # Real BRep section loops for Panel 1 (Z=4.20 ribs) and Panel 2 (Z=0.10 underside)
-    base_loops_top = _extract_section_loops(base, 4.20)
-    base_loops_bot = _extract_section_loops(base, 0.10)
-    cap_loops_collar = _extract_section_loops(cap_mated, 13.50)
-
-    elems: list[str] = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{w_svg}" height="{h_svg}" viewBox="0 0 {w_svg} {h_svg}">',
-        '<rect width="100%" height="100%" fill="#f8fafc" />',
-        # Header banner
-        '<rect x="24" y="20" width="1552" height="72" rx="12" fill="#0f172a" />',
-        f'<text x="50" y="53" font-family="Segoe UI, Arial, sans-serif" font-size="24" font-weight="800" fill="#ffffff">'
-        f'Armory Ceiling Mic Drop ({REV_LABEL}) — Workbench Wiring &amp; Drop-On-Pins Blueprint (DRC 42)</text>',
-        '<text x="50" y="77" font-family="Segoe UI, Arial, sans-serif" font-size="14" fill="#cbd5e1">'
-        '28.0 × 26.0 × 17.8 mm PETG · T568B Cat5e Pigtail Entry · 3-Wire GND Bus Trough + 47Ω SD Filter · Direct Drop-On-Pins INMP441</text>',
-        # Panel frames
-        '<rect x="24" y="108" width="760" height="670" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="2" />',
-        '<rect x="816" y="108" width="760" height="670" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="2" />',
-        '<text x="404" y="140" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#0f172a">'
-        'PANEL 1 — Topside Wiring Bay (Open P1 Cavity, Z = 4.2 mm Slice)</text>',
-        '<text x="404" y="162" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#475569">'
-        'Feed pre-stripped Cat5e strands down funneled bores; twist 3× GND in trough; seat 47Ω in cradle</text>',
-        '<text x="1196" y="140" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="18" font-weight="700" fill="#0f172a">'
-        'PANEL 2 — Flipped Underside (Z = 0.0 mm Acoustic Face, Left↔Right Flip)</text>',
-        '<text x="1196" y="162" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="13" fill="#475569">'
-        'Flip P1 left-to-right on bench: 6 copper tails stick UP like header pins — drop INMP441 (gold port UP) &amp; solder</text>',
+    configs = [
+        (axes[0], Plane.YZ, "YZ", "Sagittal Cut X = 0.0 mm (Snaps, 45° Bevel & Cone)", "Y (mm)", "Z (mm)", (-15, 15), (-5, 25.5)),
+        (axes[1], Plane.XZ, "XZ", "Coronal Cut Y = 0.0 mm (Pin Bores & Solder Troughs)", "X (mm)", "Z (mm)", (-15, 15), (-5, 25.5)),
+        (axes[2], Plane(origin=(0, 0, 5.40), z_dir=(0, 0, 1)), "XY", "Horizontal Cut Z = 5.40 mm (47Ω & GND Troughs)", "X (mm)", "Y (mm)", (-15, 15), (-15, 15)),
     ]
 
-    # Orientation markers on both panels (kept cleanly above/below pin callout band)
-    for cx_m, cy_m, is_p1 in ((p1_cx, p1_cy, True), (p2_cx, p2_cy, False)):
-        top_lbl = "▲ +Y (NORTH SNAP TAB)"
-        bot_lbl = "▼ -Y (SOUTH SNAP TAB / 47Ω SIDE)"
-        left_lbl = "◄ -X (GND TROUGH)" if is_p1 else "◄ +X (SCK/WS/L-R)"
-        right_lbl = "+X (SCK/WS/L-R) ►" if is_p1 else "-X (GND TROUGH) ►"
-        elems.append(f'<text x="{cx_m}" y="{cy_m - 252}" text-anchor="middle" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#0369a1">{top_lbl}</text>')
-        elems.append(f'<text x="{cx_m}" y="{cy_m + 245}" text-anchor="middle" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#0369a1">{bot_lbl}</text>')
-        elems.append(f'<text x="{cx_m - 350}" y="{cy_m - 222}" text-anchor="start" font-family="Consolas, monospace" font-size="11.5" font-weight="700" fill="#64748b">{left_lbl}</text>')
-        elems.append(f'<text x="{cx_m + 350}" y="{cy_m - 222}" text-anchor="end" font-family="Consolas, monospace" font-size="11.5" font-weight="700" fill="#64748b">{right_lbl}</text>')
+    for ax, pl, proj, title, xl, yl, xlim, ylim in configs:
+        ax.set_facecolor("#f8fafc")
+        ax.grid(True, color="#e2e8f0", linewidth=0.6)
+        ax.set_aspect("equal")
+        _plot_section_faces(ax, p3, pl, proj, "#fb923c", "P3 Bezel")
+        _plot_section_faces(ax, p1, pl, proj, "#38bdf8", "P1 Core")
+        _plot_section_faces(ax, p2, pl, proj, "#34d399", "P2 Cone")
+        if proj in ("YZ", "XZ"):
+            # Overlay INMP441 outline (Ø14.0 x 1.60 mm at Z=0.05..1.65)
+            ax.add_patch(
+                MplPoly(
+                    [(-7.0, 0.05), (7.0, 0.05), (7.0, 1.65), (-7.0, 1.65)],
+                    closed=True,
+                    facecolor="#1e293b",
+                    edgecolor="#fbbf24",
+                    linewidth=1.1,
+                    alpha=0.85,
+                    label="INMP441 PCB",
+                )
+            )
+        ax.set_xlim(xlim[0] - 1.0, xlim[1] + 2.5 if proj in ("YZ", "XZ") else xlim[1] + 1.5)
+        ax.set_ylim(*ylim)
+        ax.set_title(title, fontsize=10, fontweight="bold", color="#0f172a")
+        ax.set_xlabel(xl, fontsize=9)
+        ax.set_ylabel(yl, fontsize=9)
+        ax.legend(loc="upper right", fontsize=7.5, framealpha=0.95)
 
-    # Panel 1: Draw BRep outer wall + ribs
-    for lp in base_loops_top:
-        elems.append(f'<path d="{poly_path(lp, pt1)}" fill="#e2e8f0" fill-opacity="0.35" stroke="#334155" stroke-width="2" />')
+    fig.suptitle(
+        "Armory Ceiling Mic Drop v2.0 — True OpenCASCADE BRep Internal Cross-Sections",
+        fontsize=12.5,
+        fontweight="bold",
+        color="#0f172a",
+    )
+    plt.tight_layout()
+    fig.savefig(out_png, dpi=220)
+    plt.close(fig)
 
-    # Overlay P2 keyhole zip-tie collar footprint (dashed teal) centered in Panel 1
-    for lp in cap_loops_collar:
-        elems.append(f'<path d="{poly_path(lp, pt1)}" fill="none" stroke="#0d9488" stroke-width="1.8" stroke-dasharray="6 4" />')
 
-    # Cat5e entry target circle at (0, 0) in Panel 1
-    cx0, cy0 = pt1(0.0, 0.0)
-    elems.append(f'<circle cx="{cx0:.1f}" cy="{cy0:.1f}" r="{0.5 * CABLE_BORE_DIA * scale:.1f}" fill="#f0fdfa" stroke="#0d9488" stroke-width="2" stroke-dasharray="4 3" />')
-    elems.append(f'<text x="{cx0:.1f}" y="{cy0 - 5:.1f}" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700" fill="#0f766e">Cat5e Ø6.2</text>')
-    elems.append(f'<text x="{cx0:.1f}" y="{cy0 + 10:.1f}" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="10" fill="#0f766e">+ Zip-Tie Collar</text>')
+def render_verification_3d(p1: Part, p2: Part, p3: Part, out_png: Path) -> None:
+    p1_expl = p1.translate((0.0, 0.0, 0.0))
+    p2_expl = p2.translate((0.0, 0.0, 15.0))
+    p3_expl = p3.translate((0.0, 0.0, -14.0))
 
-    # GND Trough highlight & 3 incoming wires
-    gx0, gy0 = pt1(-10.80, +8.00)
-    gw, gh = 3.40 * scale, 6.40 * scale
-    elems.append(f'<rect x="{gx0:.1f}" y="{gy0:.1f}" width="{gw:.1f}" height="{gh:.1f}" rx="4" fill="#cbd5e1" fill-opacity="0.45" stroke="#0f172a" stroke-width="1.6" />')
-    elems.append(f'<text x="{gx0 + gw/2:.1f}" y="{gy0 + 22:.1f}" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="800" fill="#0f172a">GND</text>')
-    elems.append(f'<text x="{gx0 + gw/2:.1f}" y="{gy0 + 36:.1f}" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700" fill="#334155">3-Wire</text>')
-    elems.append(f'<text x="{gx0 + gw/2:.1f}" y="{gy0 + 49:.1f}" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="9.5" font-weight="700" fill="#334155">Trough</text>')
+    pl = pv.Plotter(shape=(2, 2), off_screen=True, window_size=(1600, 1200))
+    pl.set_background("#f8fafc")
 
-    # Resistor 47R artwork in cradle X=[-6.80..-0.60], Y=[-9.80..-6.80]
-    rx0, ry0 = pt1(-6.80, -6.80)
-    rx1, ry1 = pt1(-0.60, -9.80)
-    rmx, rmy = 0.5 * (rx0 + rx1), 0.5 * (ry0 + ry1)
-    elems.append(f'<line x1="{rx0 - 20:.1f}" y1="{rmy:.1f}" x2="{rx1 + 20:.1f}" y2="{rmy:.1f}" stroke="#475569" stroke-width="3.5" stroke-linecap="round" />')
-    elems.append(f'<rect x="{rmx - 36:.1f}" y="{rmy - 12:.1f}" width="72" height="24" rx="8" fill="#fef3c7" stroke="#b45309" stroke-width="2" />')
-    # 47-ohm color bands: Yellow-Violet-Black-Gold
-    for bx, bcol in ((-22, "#eab308"), (-10, "#7c3aed"), (2, "#111827"), (18, "#ca8a04")):
-        elems.append(f'<rect x="{rmx + bx:.1f}" y="{rmy - 11:.1f}" width="5" height="22" fill="{bcol}" />')
-    elems.append(f'<text x="{rmx:.1f}" y="{rmy - 18:.1f}" text-anchor="middle" font-family="Consolas, monospace" font-size="11.5" font-weight="800" fill="#92400e">R1 47Ω (SD)</text>')
+    def _add(part: Part, color: str, opacity: float = 1.0):
+        mesh, edges = b3d_to_pv_mesh(part, tol=0.02)
+        pl.add_mesh(mesh, color=color, opacity=opacity, smooth_shading=False, specular=0.18)
+        pl.add_mesh(edges, color="#0f172a", line_width=1.2)
 
-    # Route lines inside Panel 1
-    # 3x GND wires -> trough -> GND bore
-    gnd_px, gnd_py = pt1(-0.5 * INMP_ROW_PITCH, +INMP_PIN_PITCH)
-    for dy_off, col_g in ((-16, "#16a34a"), (0, "#2563eb"), (+16, "#ea580c")):
-        elems.append(f'<path d="M {cx0 - 14:.1f} {cy0 - 18:.1f} L {gx0 + 26:.1f} {gy0 + 24 + dy_off:.1f}" fill="none" stroke="{col_g}" stroke-width="2.4" stroke-dasharray="5 3" />')
-    elems.append(f'<path d="M {gx0 + gw - 6:.1f} {gnd_py:.1f} L {gnd_px:.1f} {gnd_py:.1f}" fill="none" stroke="#111827" stroke-width="4.0" stroke-linecap="round" />')
+    # Panel 1: Assembled Pendant Iso
+    pl.subplot(0, 0)
+    _add(p1, "#38bdf8")
+    _add(p2, "#34d399")
+    _add(p3, "#fb923c")
+    pl.add_text("1. Assembled Ø26.0x28.2 mm Pendant", font_size=11, color="#0f172a")
+    pl.view_isometric()
 
-    # P4 Blu -> R1 right lead -> R1 left lead -> SD bore
-    sd_px, sd_py = pt1(-0.5 * INMP_ROW_PITCH, -INMP_PIN_PITCH)
-    elems.append(f'<path d="M {cx0:.1f} {cy0 + 18:.1f} L {rx1 + 18:.1f} {rmy:.1f}" fill="none" stroke="#2563eb" stroke-width="3.0" />')
-    elems.append(f'<path d="M {rx0 - 18:.1f} {rmy:.1f} L {sd_px - 42:.1f} {rmy:.1f} L {sd_px - 42:.1f} {sd_py:.1f} L {sd_px:.1f} {sd_py:.1f}" fill="none" stroke="#2563eb" stroke-width="3.2" stroke-linejoin="round" />')
+    # Panel 2: Bottom Acoustic 45-deg Bezel View
+    pl.subplot(0, 1)
+    _add(p1, "#38bdf8")
+    _add(p3, "#fb923c")
+    pl.add_text("2. Bottom 45° Acoustic Bezel (Looking Up)", font_size=11, color="#0f172a")
+    pl.camera_position = [(26, -24, -36), (0, 0, 2), (0, 0, -1)]
 
-    # Direct wires from Cat5 center to VDD, L/R, WS, SCK
-    for nm, px, py, col, _desc in INMP_PINS:
-        tx, ty = pt1(px, py)
-        if nm not in ("GND", "SD"):
-            elems.append(f'<path d="M {cx0:.1f} {cy0:.1f} L {tx:.1f} {ty:.1f}" fill="none" stroke="{col}" stroke-width="2.8" opacity="0.85" />')
-        # Funnel + bore circle
-        elems.append(f'<circle cx="{tx:.1f}" cy="{ty:.1f}" r="{0.5 * FUNNEL_TOP_DIA * scale:.1f}" fill="#fef9c3" stroke="#ca8a04" stroke-width="1.6" />')
-        elems.append(f'<circle cx="{tx:.1f}" cy="{ty:.1f}" r="{0.5 * BORE_DIA * scale:.1f}" fill="#ffffff" stroke="{col}" stroke-width="2.4" />')
+    # Panel 3: Exploded 3-Part Assembly
+    pl.subplot(1, 0)
+    _add(p2_expl, "#34d399")
+    _add(p1_expl, "#38bdf8")
+    _add(p3_expl, "#fb923c")
+    pl.add_text("3. Exploded: P2 Cone / P1 Core / P3 Bezel", font_size=11, color="#0f172a")
+    pl.view_isometric()
 
-    # Margin callouts in Panel 1 (clear of ±14.0 wall & strictly inside Panel 1 frame)
-    p1_callouts = [
-        ("GND", -15.2, +5.2, "end"),
-        ("VDD", -15.2, 0.0, "end"),
-        ("SD",  -15.2, -5.2, "end"),
-        ("L/R", +15.2, +5.2, "start"),
-        ("WS",  +15.2, 0.0, "start"),
-        ("SCK", +15.2, -5.2, "start"),
+    # Panel 4: Top-Down P1 Internal Floor & Troughs
+    pl.subplot(1, 1)
+    _add(p1, "#38bdf8")
+    pl.add_text("4. P1 Wiring Floor: 47Ω & GND Cradles", font_size=11, color="#0f172a")
+    pl.camera_position = [(0.1, -6.0, 34.0), (0, 0, 5.0), (0, 1, 0)]
+
+    pl.screenshot(str(out_png))
+    pl.close()
+
+
+def render_wiring_blueprint(out_svg: Path, out_png: Path) -> None:
+    esc = html.escape
+    # Two-panel SVG: Left = Top-Down P1 Core Wiring Plan, Right = X=0 Axial Cutaway
+    svg_lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 780" width="1400" height="780" style="background:#0b1120;font-family:Segoe UI,Arial,sans-serif;">',
+        '<rect x="16" y="16" width="1368" height="748" rx="14" fill="#0f172a" stroke="#334155" stroke-width="2"/>',
+        '<text x="42" y="54" fill="#f8fafc" font-size="22" font-weight="700">ARMORY CEILING MIC DROP v2.0 — T568B CAT5e &amp; 3-PART PENDANT BLUEPRINT</text>',
+        '<text x="42" y="78" fill="#94a3b8" font-size="13">3-Part PETG Cylindrical Pendant (Ø26.0 × 28.2 mm) | Bottom INMP441 Cup + 45° Bezel Ring + Conical Zip-Tie Top</text>',
+        # Left Panel Frame
+        '<rect x="36" y="98" width="650" height="638" rx="10" fill="#111827" stroke="#1e293b" stroke-width="1.5"/>',
+        '<text x="58" y="126" fill="#38bdf8" font-size="15" font-weight="700">PANEL A: TOP-DOWN P1 CORE WIRING PLAN (Looking at Z = +4.05 mm)</text>',
+        # Center of Left Panel = (360, 410), Scale = 20 px/mm
     ]
-    pin_lookup = {nm: (px, py, col, desc) for nm, px, py, col, desc in INMP_PINS}
-    for nm, lx, ly, anchor in p1_callouts:
-        px, py, col, desc = pin_lookup[nm]
-        sx, sy = pt1(px, py)
-        ex, ey = pt1(lx, ly)
-        elems.append(f'<line x1="{sx:.1f}" y1="{sy:.1f}" x2="{ex:.1f}" y2="{ey:.1f}" stroke="{col}" stroke-width="1.4" stroke-dasharray="3 2" />')
-        dx_txt = -6 if anchor == "end" else 6
-        elems.append(f'<text x="{ex + dx_txt:.1f}" y="{ey - 2:.1f}" text-anchor="{anchor}" font-family="Consolas, monospace" font-size="12.5" font-weight="800" fill="{col}">{html.escape(nm)}</text>')
-        elems.append(f'<text x="{ex + dx_txt:.1f}" y="{ey + 12:.1f}" text-anchor="{anchor}" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" fill="#475569">{html.escape(desc)}</text>')
 
-    # Panel 2: Flipped Underside (Z = 0.0 mm face) + INMP441 gold-port PCB artwork
-    for lp in base_loops_bot:
-        elems.append(f'<path d="{poly_path(lp, pt2)}" fill="#e2e8f0" fill-opacity="0.45" stroke="#334155" stroke-width="2" />')
-
-    # Draw INMP441 Ø14 mm PCB sitting over Z=0 face (gold acoustic port facing viewer UP!)
-    u2x, u2y = pt2(0.0, 0.0)
-    elems.append(f'<circle cx="{u2x:.1f}" cy="{u2y:.1f}" r="{0.5 * INMP_PCB_DIA * scale:.1f}" fill="#4c1d95" fill-opacity="0.88" stroke="#eab308" stroke-width="2.6" />')
-    # Gold acoustic port ring at center
-    elems.append(f'<circle cx="{u2x:.1f}" cy="{u2y:.1f}" r="{1.5 * scale:.1f}" fill="#fde047" stroke="#a16207" stroke-width="2" />')
-    elems.append(f'<circle cx="{u2x:.1f}" cy="{u2y:.1f}" r="{0.5 * scale:.1f}" fill="#0f172a" />')
-    elems.append(f'<text x="{u2x:.1f}" y="{u2y + 42:.1f}" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="10.5" font-weight="700" fill="#fef08a">GOLD PORT UP</text>')
-
-    for nm, px, py, col, _desc in INMP_PINS:
-        tx, ty = pt2(px, py)
-        elems.append(f'<circle cx="{tx:.1f}" cy="{ty:.1f}" r="11" fill="#eab308" stroke="#713f12" stroke-width="1.8" />')
-        elems.append(f'<circle cx="{tx:.1f}" cy="{ty:.1f}" r="4.5" fill="#d97706" stroke="#111827" stroke-width="1.2" />')
-
-    # Panel 2 pin callouts (note Left<->Right flip: -X is on the right, +X is on the left!)
-    p2_callouts = [
-        ("L/R", +15.2, +5.2, "end"),
-        ("WS",  +15.2, 0.0, "end"),
-        ("SCK", +15.2, -5.2, "end"),
-        ("GND", -15.2, +5.2, "start"),
-        ("VDD", -15.2, 0.0, "start"),
-        ("SD",  -15.2, -5.2, "start"),
+    lx, ly, ls = 360.0, 410.0, 20.0
+    # Outer cylinder + chamber circles
+    svg_lines += [
+        f'<circle cx="{lx}" cy="{ly}" r="{13.0 * ls}" fill="#1e293b" stroke="#64748b" stroke-width="2"/>',
+        f'<circle cx="{lx}" cy="{ly}" r="{10.8 * ls}" fill="none" stroke="#475569" stroke-dasharray="5,4" stroke-width="1.5"/>',
+        f'<circle cx="{lx}" cy="{ly}" r="{9.4 * ls}" fill="#0f172a" stroke="#38bdf8" stroke-width="2"/>',
+        f'<circle cx="{lx}" cy="{ly}" r="{7.0 * ls}" fill="none" stroke="#fbbf24" stroke-dasharray="6,4" stroke-width="1.5"/>',
+        f'<text x="{lx}" y="{ly - 7.0*ls - 6}" text-anchor="middle" fill="#fbbf24" font-size="11">INMP441 Ø14.0 mm Underneath</text>',
+        # 47R Cradle (-Y in CAD -> bottom of circle in SVG)
+        f'<rect x="{lx + (-5.6*ls)}" y="{ly - (-4.0*ls)}" width="{8.2*ls}" height="{2.8*ls}" rx="6" fill="#1e1b4b" stroke="#818cf8" stroke-width="2"/>',
+        # Resistor body graphic inside cradle
+        f'<rect x="{lx - 3.9*ls}" y="{ly + 4.45*ls}" width="{4.8*ls}" height="{0.95*ls}" rx="4" fill="#d97706" stroke="#fde68a" stroke-width="1.5"/>',
+        f'<text x="{lx - 1.5*ls}" y="{ly + 5.10*ls}" text-anchor="middle" fill="#0f172a" font-size="10" font-weight="700">47Ω</text>',
+        f'<text x="{lx - 1.5*ls}" y="{ly + 6.45*ls}" text-anchor="middle" fill="#c7d2fe" font-size="11.5" font-weight="700">47Ω Axial Resistor Cradle (-Y)</text>',
+        # GND Splice Trough (+Y in CAD -> UP in SVG)
+        f'<rect x="{lx + (-5.6*ls)}" y="{ly - (6.8*ls)}" width="{8.2*ls}" height="{2.8*ls}" rx="6" fill="#064e3b" stroke="#34d399" stroke-width="2"/>',
+        f'<text x="{lx - 1.5*ls}" y="{ly - 5.2*ls}" text-anchor="middle" fill="#a7f3d0" font-size="12" font-weight="700">3-Wire GND Splice Trough (+Y)</text>',
+        f'<text x="{lx - 1.5*ls}" y="{ly - 4.35*ls}" text-anchor="middle" fill="#6ee7b7" font-size="10.5">P2 (Org) + P5 (Blu/W) + P6 (Grn)</text>',
     ]
-    for nm, lx, ly, anchor in p2_callouts:
-        px, py, col, _desc = pin_lookup[nm]
-        sx, sy = pt2(px, py)
-        ex, ey = pt2(lx, ly)
-        elems.append(f'<line x1="{sx:.1f}" y1="{sy:.1f}" x2="{ex:.1f}" y2="{ey:.1f}" stroke="{col}" stroke-width="1.6" />')
-        dx_txt = -6 if anchor == "end" else 6
-        elems.append(f'<text x="{ex + dx_txt:.1f}" y="{ey + 4:.1f}" text-anchor="{anchor}" font-family="Consolas, monospace" font-size="13" font-weight="800" fill="{col}">{html.escape(nm)} (solder &amp; snip)</text>')
 
-    # Bottom Reference Banner (zero-overlap zone)
-    elems.extend([
-        '<rect x="24" y="794" width="1552" height="146" rx="12" fill="#0f172a" />',
-        '<text x="48" y="824" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="800" fill="#38bdf8">'
-        'T568B Cat5e Pigtail &amp; Pre-Strip Guide (32 mm Jacket Strip, +5 mm Snip Margin)</text>',
-        '<text x="48" y="852" font-family="Consolas, monospace" font-size="13.5" fill="#f8fafc">'
-        'P1 Org/W → SCK (+5.08, -2.54)   |   P3 Grn/W → WS (+5.08, 0.00)    |   P4 Blu → 47Ω Resistor → SD (-5.08, -2.54)</text>',
-        '<text x="48" y="878" font-family="Consolas, monospace" font-size="13.5" fill="#f8fafc">'
-        'P7 Brn/W → VDD (-5.08, 0.00)    |   P8 Brn → L/R (+5.08, +2.54)    |   P2 Org + P5 Blu/W + P6 Grn → GND Trough → GND (-5.08, +2.54)</text>',
-        '<text x="48" y="914" font-family="Segoe UI, Arial, sans-serif" font-size="13" font-weight="700" fill="#fbbf24">'
-        'PRINT / CALIPER CHECK: Verify INMP441 pad row spacing = 10.16 mm (±5.08 mm) before printing. '
-        'P1 prints Z=0 flat (MEMS pocket down); P2 prints roof-down Z=0; Supports OFF (PETG - Anti-Stringing + PETG - Strength 0.20mm).</text>',
+    wire_colors = {
+        "SCK": "#fb923c",
+        "WS": "#4ade80",
+        "L/R": "#a16207",
+        "SD": "#3b82f6",
+        "VDD": "#d6d3d1",
+        "GND": "#22c55e",
+    }
+    for name, px, py, net in PIN_MAP:
+        cx = lx + px * ls
+        cy = ly - py * ls
+        col = wire_colors[name]
+        svg_lines.append(
+            f'<circle cx="{cx}" cy="{cy}" r="{1.025*ls}" fill="#1e293b" stroke="{col}" stroke-width="2.5"/>'
+        )
+        svg_lines.append(f'<circle cx="{cx}" cy="{cy}" r="{0.45*ls}" fill="{col}"/>')
+        tx = cx + (30 if px > 0 else -30)
+        anc = "start" if px > 0 else "end"
+        svg_lines.append(
+            f'<text x="{tx}" y="{cy - 3}" text-anchor="{anc}" fill="#f8fafc" font-size="12" font-weight="700">{esc(name)}</text>'
+        )
+        svg_lines.append(
+            f'<text x="{tx}" y="{cy + 12}" text-anchor="{anc}" fill="{col}" font-size="10.5">{esc(net)}</text>'
+        )
+
+    # Right Panel: Axial Cross Section Diagram (X = 0)
+    rx, ry, rs = 975.0, 585.0, 15.8
+    svg_lines += [
+        '<rect x="706" y="98" width="658" height="638" rx="10" fill="#111827" stroke="#1e293b" stroke-width="1.5"/>',
+        '<text x="728" y="126" fill="#34d399" font-size="15" font-weight="700">PANEL B: AXIAL STACKUP &amp; BEVEL SECTION (Y vs Z)</text>',
+        # Centerline
+        f'<line x1="{rx}" y1="{ry - 27.2*rs}" x2="{rx}" y2="{ry + 5.0*rs}" stroke="#475569" stroke-dasharray="8,5" stroke-width="1.5"/>',
+        # P3 Bezel + Mic Cup Left & Right outline
+        f'<polygon points="{rx-12.2*rs},{ry-(-3.2)*rs} {rx-5.7*rs},{ry-(-3.2)*rs} {rx-3.0*rs},{ry-(-0.5)*rs} {rx-3.0*rs},{ry} {rx-7.25*rs},{ry} {rx-7.25*rs},{ry-1.65*rs} {rx-11.6*rs},{ry-1.65*rs} {rx-11.6*rs},{ry-5.6*rs} {rx-13.0*rs},{ry-5.6*rs} {rx-13.0*rs},{ry-(-2.4)*rs}" fill="#fb923c" fill-opacity="0.35" stroke="#fb923c" stroke-width="2"/>',
+        f'<polygon points="{rx+12.2*rs},{ry-(-3.2)*rs} {rx+5.7*rs},{ry-(-3.2)*rs} {rx+3.0*rs},{ry-(-0.5)*rs} {rx+3.0*rs},{ry} {rx+7.25*rs},{ry} {rx+7.25*rs},{ry-1.65*rs} {rx+11.6*rs},{ry-1.65*rs} {rx+11.6*rs},{ry-5.6*rs} {rx+13.0*rs},{ry-5.6*rs} {rx+13.0*rs},{ry-(-2.4)*rs}" fill="#fb923c" fill-opacity="0.35" stroke="#fb923c" stroke-width="2"/>',
+        # P1 Core silhouette
+        f'<polygon points="{rx-11.5*rs},{ry-1.85*rs} {rx-3.4*rs},{ry-1.85*rs} {rx-1.65*rs},{ry-3.85*rs} {rx-9.4*rs},{ry-4.05*rs} {rx-9.55*rs},{ry-16.2*rs} {rx-10.8*rs},{ry-16.2*rs} {rx-10.8*rs},{ry-12.5*rs} {rx-13.0*rs},{ry-12.5*rs} {rx-13.0*rs},{ry-7.2*rs} {rx-11.5*rs},{ry-5.65*rs}" fill="#38bdf8" fill-opacity="0.32" stroke="#38bdf8" stroke-width="2"/>',
+        f'<polygon points="{rx+11.5*rs},{ry-1.85*rs} {rx+3.4*rs},{ry-1.85*rs} {rx+1.65*rs},{ry-3.85*rs} {rx+9.4*rs},{ry-4.05*rs} {rx+9.55*rs},{ry-16.2*rs} {rx+10.8*rs},{ry-16.2*rs} {rx+10.8*rs},{ry-12.5*rs} {rx+13.0*rs},{ry-12.5*rs} {rx+13.0*rs},{ry-7.2*rs} {rx+11.5*rs},{ry-5.65*rs}" fill="#38bdf8" fill-opacity="0.32" stroke="#38bdf8" stroke-width="2"/>',
+        # P2 Cone silhouette
+        f'<polygon points="{rx-13.0*rs},{ry-13.35*rs} {rx-12.2*rs},{ry-12.55*rs} {rx-10.9*rs},{ry-12.55*rs} {rx-10.9*rs},{ry-16.2*rs} {rx-3.1*rs},{ry-24.0*rs} {rx-3.1*rs},{ry-25.0*rs} {rx-4.65*rs},{ry-25.0*rs} {rx-13.0*rs},{ry-15.3*rs}" fill="#34d399" fill-opacity="0.32" stroke="#34d399" stroke-width="2"/>',
+        f'<polygon points="{rx+13.0*rs},{ry-13.35*rs} {rx+12.2*rs},{ry-12.55*rs} {rx+10.9*rs},{ry-12.55*rs} {rx+10.9*rs},{ry-16.2*rs} {rx+3.1*rs},{ry-24.0*rs} {rx+3.1*rs},{ry-25.0*rs} {rx+4.65*rs},{ry-25.0*rs} {rx+13.0*rs},{ry-15.3*rs}" fill="#34d399" fill-opacity="0.32" stroke="#34d399" stroke-width="2"/>',
+        # INMP441 PCB + Cat5e Cable + Zip tie stop callouts (kept cleanly below Panel B title)
+        f'<rect x="{rx-7.0*rs}" y="{ry-1.65*rs}" width="{14.0*rs}" height="{1.6*rs}" fill="#1e293b" stroke="#fbbf24" stroke-width="2"/>',
+        f'<rect x="{rx-2.6*rs}" y="{ry-27.2*rs}" width="{5.2*rs}" height="{8.7*rs}" fill="#64748b" fill-opacity="0.7" stroke="#e2e8f0" stroke-width="1.5"/>',
+        f'<rect x="{rx-4.6*rs}" y="{ry-21.0*rs}" width="{9.2*rs}" height="{2.4*rs}" rx="3" fill="#facc15" stroke="#ca8a04" stroke-width="1.5"/>',
+        # Callout labels neatly inside frame
+        f'<text x="{rx}" y="{ry-19.4*rs}" text-anchor="middle" fill="#0f172a" font-size="10.5" font-weight="700">Zip-Tie Stop</text>',
+        f'<text x="{rx + 5.4*rs + 10}" y="{ry - 23.8*rs}" fill="#34d399" font-size="12" font-weight="700">P2 Cone (Ø6.20 Bore)</text>',
+        f'<text x="{rx + 13.0*rs + 10}" y="{ry - 9.5*rs}" fill="#38bdf8" font-size="12" font-weight="700">P1 Core</text>',
+        f'<text x="{rx + 13.0*rs + 10}" y="{ry - 8.2*rs}" fill="#94a3b8" font-size="10.5">(Wiring + Snaps)</text>',
+        f'<text x="{rx + 13.0*rs + 10}" y="{ry - 1.8*rs}" fill="#fb923c" font-size="12" font-weight="700">P3 Bezel</text>',
+        f'<text x="{rx + 13.0*rs + 10}" y="{ry - 0.5*rs}" fill="#94a3b8" font-size="10.5">(Snap Ring)</text>',
+        f'<text x="{rx}" y="{ry + 3.2*rs + 22}" text-anchor="middle" fill="#fb923c" font-size="12" font-weight="700">45° Acoustic Bevel (Ø11.40 → Ø6.00 mm)</text>',
         '</svg>',
-    ])
+    ]
 
-    svg_text = "\n".join(elems)
-    out_svg.parent.mkdir(parents=True, exist_ok=True)
+    svg_text = "\n".join(svg_lines)
     out_svg.write_text(svg_text, encoding="utf-8")
     cairosvg.svg2png(bytestring=svg_text.encode("utf-8"), write_to=str(out_png), scale=1.5)
 
 
+# ---------------------------------------------------------------------------
+# Main Entrypoint
+# ---------------------------------------------------------------------------
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Build Armory Ceiling Mic Drop v1.0 CAD + Gate 4 spec + DRC 42 blueprint.")
-    parser.add_argument("--artifact-dir", default="", help="Conversation artifact directory for spec.json & DRC 42 blueprint.")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--artifact-dir", type=str, default=None)
     args = parser.parse_args()
 
-    proj_dir = Path(__file__).resolve().parent.parent
-    models_dir = proj_dir / "models"
+    project_root = Path(__file__).resolve().parent.parent
+    models_dir = project_root / "models"
     models_dir.mkdir(parents=True, exist_ok=True)
+    spec_md_path = project_root / "armory_ceiling_mic_drop_spec.md"
 
-    base, cap_mated, cap_print = build_parts()
-    base_step = models_dir / "armory_mic_drop_base.step"
-    cap_step = models_dir / "armory_mic_drop_cap.step"
-    export_step(base, str(base_step))
-    export_step(cap_print, str(cap_step))
-    print(f"Exported Base STEP: {base_step} (vol={base.volume:.2f} mm^3)")
-    print(f"Exported Cap  STEP: {cap_step} (vol={cap_print.volume:.2f} mm^3)")
+    p1, p2, p3 = build_parts_mated()
+    p1_print, p2_print, p3_print = orient_for_print(p1, p2, p3)
+
+    verify_v2_brep(p1, p2, p3, p1_print, p2_print, p3_print, spec_md_path)
+
+    # Export ONLY the 3 printable v2.0 STEPs flat at Z=0 into models/
+    export_step(p1_print, str(models_dir / "armory_mic_drop_v2_core.step"))
+    export_step(p2_print, str(models_dir / "armory_mic_drop_v2_cone.step"))
+    export_step(p3_print, str(models_dir / "armory_mic_drop_v2_bezel.step"))
+    print(f"\nExported 3 v2.0 Z=0 STEP files to: {models_dir}")
 
     if args.artifact_dir:
-        art_dir = Path(args.artifact_dir)
-        spec_json = art_dir / "scratch" / "armory_mic_drop_spec.json"
-        write_gate4_spec_json(spec_json)
-        print(f"Wrote Gate 4 spec: {spec_json}")
+        art = Path(args.artifact_dir)
+        art.mkdir(parents=True, exist_ok=True)
+        svg_path = art / "armory_mic_drop_v2_wiring_blueprint.svg"
+        bp_png = art / "armory_mic_drop_v2_wiring_blueprint.png"
+        ver_png = art / "armory_mic_drop_v2_verification.png"
+        mech_png = art / "armory_mic_drop_v2_internal_mechanics.png"
 
-        bp_svg = art_dir / "armory_mic_drop_v1_wiring_blueprint.svg"
-        bp_png = art_dir / "armory_mic_drop_v1_wiring_blueprint.png"
-        generate_wiring_blueprint(base, cap_mated, bp_svg, bp_png)
-        print(f"Wrote DRC 42 blueprint: {bp_svg} & {bp_png}")
+        render_wiring_blueprint(svg_path, bp_png)
+        render_verification_3d(p1, p2, p3, ver_png)
+        render_internal_mechanics(p1, p2, p3, mech_png)
+        print(f"Rendered Gate 5 visuals into: {art}")
 
 
 if __name__ == "__main__":
