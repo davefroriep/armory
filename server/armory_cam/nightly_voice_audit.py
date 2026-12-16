@@ -1040,7 +1040,10 @@ def _is_near_manual_wake(
 
 
 def _is_vetoed_wake_event(ev: dict[str, Any]) -> bool:
-    return bool(ev.get("vetoed")) or str(ev.get("reason") or "") == "linein_ref_oww_veto"
+    return bool(ev.get("vetoed")) or str(ev.get("reason") or "") in (
+        "linein_ref_oww_veto",
+        "linein_song_bank_veto",
+    )
 
 
 def match_live_events(
@@ -1992,8 +1995,12 @@ def summarize_linein_veto_events(
     rollup_allowed = 0
     rollup_t2_rescues = 0
     rollup_t2_drops = 0
+    rollup_sb_vetoed = 0
+    rollup_sb_learned = 0
+    rollup_sb_pending = 0
 
     ev_vetoed = 0
+    ev_sb_vetoed = 0
     ev_allowed_denon = 0
     ev_t2_drops = 0
 
@@ -2007,6 +2014,9 @@ def summarize_linein_veto_events(
             rollup_allowed += int(ev.get("allowedWakes") or 0)
             rollup_t2_rescues += int(ev.get("tier2RescuesDuringVeto") or 0)
             rollup_t2_drops += int(ev.get("tier2TvDrops") or 0)
+            rollup_sb_vetoed += int(ev.get("songBankVetoed") or 0)
+            rollup_sb_learned += int(ev.get("songBankLearned") or 0)
+            rollup_sb_pending += int(ev.get("songBankPendingAdded") or 0)
             b_raw = ev.get("buckets") or {}
             if isinstance(b_raw, dict):
                 for k in bucket_keys:
@@ -2014,20 +2024,33 @@ def summarize_linein_veto_events(
         elif kind == "wake_tier1":
             if _is_vetoed_wake_event(ev):
                 ev_vetoed += 1
+                if str(ev.get("reason") or "") == "linein_song_bank_veto" or ev.get("songBankId"):
+                    ev_sb_vetoed += 1
             elif ev.get("aecActive"):
                 ev_allowed_denon += 1
         elif kind == "utterance" and ev.get("refVetoDropped"):
             ev_t2_drops += 1
 
     vetoed_wakes = max(ev_vetoed, rollup_vetoed)
+    sb_vetoed = max(ev_sb_vetoed, rollup_sb_vetoed)
     allowed_wakes = max(ev_allowed_denon, rollup_allowed)
     t2_tv_drops = max(ev_t2_drops, rollup_t2_drops)
     active_min = round(active_sec / 60.0, 2)
     blocked_round = round(blocked_sec, 1)
     duty_pct = round(100.0 * blocked_sec / active_sec, 3) if active_sec > 0.0 else 0.0
 
+    sb_active_total = 0
+    sb_pending_total = 0
     proof_clips = 0
     if root_dir is not None:
+        meta_p = Path(root_dir) / "ref_song_bank_meta.json"
+        if meta_p.is_file():
+            try:
+                m_obj = json.loads(meta_p.read_text(encoding="utf-8"))
+                sb_active_total = len(list(m_obj.get("active") or []))
+                sb_pending_total = len(list(m_obj.get("pending") or []))
+            except Exception:
+                pass
         clip_dir = Path(root_dir) / "veto_clips"
         if clip_dir.is_dir():
             for wav_p in clip_dir.glob("veto_*.wav"):
@@ -2056,6 +2079,11 @@ def summarize_linein_veto_events(
         "allowedDenonWakes": allowed_wakes,
         "tier2RescuesDuringVeto": rollup_t2_rescues,
         "tier2TvDrops": t2_tv_drops,
+        "songBankVetoed": sb_vetoed,
+        "songBankLearned": rollup_sb_learned,
+        "songBankPendingAdded": rollup_sb_pending,
+        "songBankActiveTotal": sb_active_total,
+        "songBankPendingTotal": sb_pending_total,
         "proofClipCount": proof_clips,
     }
 
@@ -2613,6 +2641,8 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
         or int(veto_sum.get("vetoedWakes") or 0) > 0
         or int(veto_sum.get("tier2TvDrops") or 0) > 0
         or int(veto_sum.get("episodes") or 0) > 0
+        or int(veto_sum.get("songBankLearned") or 0) > 0
+        or int(veto_sum.get("songBankActiveTotal") or 0) > 0
     ):
         buckets = veto_sum.get("buckets") or {}
         lines += [
@@ -2624,6 +2654,8 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
             f"| **Blocked Time / Duty Cycle** | `{float(veto_sum.get('blockedSec') or 0.0):.1f} s` (`{float(veto_sum.get('dutyCyclePct') or 0.0):.3f}%`) |",
             f"| **Tier-1 Wakes Vetoed / Allowed** | `{int(veto_sum.get('vetoedWakes') or 0)}` vetoed / `{int(veto_sum.get('allowedDenonWakes') or 0)}` allowed |",
             f"| **Tier-2 Rescues / TV Drops** | `{int(veto_sum.get('tier2RescuesDuringVeto') or 0)}` rescued / `{int(veto_sum.get('tier2TvDrops') or 0)}` TV-dropped |",
+            f"| **Song Bank Vetoed / Learned** | `{int(veto_sum.get('songBankVetoed') or 0)}` vetoed / `+{int(veto_sum.get('songBankLearned') or 0)}` learned (`{int(veto_sum.get('songBankPendingAdded') or 0)}` staged) |",
+            f"| **Song Bank Inventory** | `{int(veto_sum.get('songBankActiveTotal') or 0)}` active / `{int(veto_sum.get('songBankPendingTotal') or 0)}` pending |",
             f"| **Stereo Proof Clips (`veto_clips/`)** | `{int(veto_sum.get('proofClipCount') or 0)}` |",
             "",
             "| `ref_oww` Threshold | Episodes |",

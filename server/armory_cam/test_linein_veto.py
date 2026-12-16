@@ -22,7 +22,7 @@ from server.armory_cam.nightly_voice_audit import (
     render_markdown_report,
     summarize_linein_veto_events,
 )
-from server.armory_cam.room_voice import RoomVoiceConfig, RoomVoiceService
+from server.armory_cam.room_voice import RoomVoiceConfig, RoomVoiceService, _vad_cut_remote_pcm
 
 
 class _FakeSpotter:
@@ -32,6 +32,7 @@ class _FakeSpotter:
         self.latest_score = 0.0
         self.reset_calls = 0
         self.push_calls = 0
+        self.next_emb: np.ndarray | None = None
         self._seq: deque[tuple[bool, float]] = deque()
 
     def queue_result(self, triggered: bool, score: float) -> None:
@@ -54,6 +55,9 @@ class _FakeSpotter:
         self.latest_score = sc
         return trig, sc
 
+    def latest_embedding_1536(self) -> np.ndarray | None:
+        return self.next_emb
+
 
 class _FakeAec:
     def __init__(self) -> None:
@@ -67,6 +71,9 @@ class _FakeAec:
 
     def is_ref_stale(self, now_mono: float | None = None, *, opened_mono: float = 0.0) -> bool:
         return self.stale
+
+    def reset(self) -> None:
+        pass
 
     def process_mic_frame(self, mic_16k: np.ndarray) -> tuple[np.ndarray, np.ndarray, bool]:
         return mic_16k, mic_16k, bool(self.active)
@@ -420,9 +427,19 @@ class NightlyLineInVetoAuditTests(unittest.TestCase):
                     "emitted": False,
                     "refVetoDropped": True,
                 },
+                {
+                    "kind": "wake_tier1",
+                    "tsMs": ts_ms + 900,
+                    "score": 0.48,
+                    "ducked": False,
+                    "vetoed": True,
+                    "reason": "linein_song_bank_veto",
+                    "songBankId": "sb_123",
+                    "aecActive": True,
+                },
             ]
 
-            # match_live_events MUST NOT count vetoed wake_tier1 as a false duck!
+            # match_live_events MUST NOT count either ref_oww or song_bank vetoed wake_tier1 as a false duck!
             sc = match_live_events([], events)
             self.assertEqual(sc["falseDucks"], 0)
 
@@ -476,6 +493,196 @@ class NightlyLineInVetoAuditTests(unittest.TestCase):
             self.assertIn("`>= 0.15` | `12`", md)
             self.assertIn("`2` vetoed / `4` allowed", md)
             self.assertIn("`1` rescued / `1` TV-dropped", md)
+
+
+def _unit_vec(seed: int) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    v = rng.standard_normal(1536).astype(np.float32)
+    return (v / float(np.linalg.norm(v))).astype(np.float32)
+
+
+class LineInSongBankAndPurePttTests(unittest.TestCase):
+    def test_9_song_bank_1strike_autolearn_veto_and_persistence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ducks: list[str] = []
+            svc, ms, rs, ap = _make_service(root, duck_calls=ducks)
+            frame = np.full(1280, 0.04, dtype=np.float32)
+            song_emb = _unit_vec(101)
+
+            # 1) Ref OWW is low (0.02), mic triggers (0.52 < 0.60) over loud -30dB Line-In -> ducks & arms
+            rs.next_emb = song_emb
+            rs.queue_result(False, 0.02)
+            ms.queue_result(True, 0.52)
+            now_m = time.monotonic()
+            svc._ingest_pcm16_frame(frame, now_ms=1_797_380_100_000, now_mono=now_m)
+            time.sleep(0.08)
+            self.assertEqual(len(ducks), 1)
+            self.assertEqual(svc.status_dict()["refVeto"]["songBankActive"], 0)
+
+            # 2) Simulate ASR returning empty_asr drop -> 1-strike auto-learns song_emb (0.52 < 0.60)!
+            with svc._ref_veto_lock:
+                snap = svc._pending_wake_ref_snap
+                svc._pending_wake_ref_snap = None
+            res_learn = svc._maybe_learn_false_duck_song(snap, transcript="Wait wait wait for me sister", reason="empty_asr")
+            self.assertEqual(res_learn, "active_1strike")
+            st = svc.status_dict()["refVeto"]
+            self.assertEqual(st["songBankActive"], 1)
+            self.assertEqual(st["songBankLearned"], 1)
+
+            # 3) Later playback of slightly perturbed repeat song (sim >= 0.93) vetoes even when ref_oww=0.01!
+            svc.armed_until_ms = 0
+            svc._oww_awaiting_cmd = False
+            repeat_emb = song_emb * 0.98 + _unit_vec(102) * 0.15
+            repeat_emb = (repeat_emb / float(np.linalg.norm(repeat_emb))).astype(np.float32)
+            rs.next_emb = repeat_emb
+            rs.queue_result(False, 0.01)
+            ms.queue_result(True, 0.51)
+            svc._ingest_pcm16_frame(frame, now_ms=1_797_380_200_000, now_mono=time.monotonic())
+            time.sleep(0.08)
+            self.assertEqual(len(ducks), 1)  # Vetoed!
+            self.assertEqual(svc.status_dict()["refVeto"]["songBankVetoed"], 1)
+
+            evs = _read_jsonl(root / "logs" / "voice_events.jsonl")
+            sb_veto = [e for e in evs if e.get("kind") == "wake_tier1" and e.get("reason") == "linein_song_bank_veto"]
+            self.assertEqual(len(sb_veto), 1)
+
+            # 4) Reloading RoomVoiceService from disk restores the active fingerprint
+            svc2, _, _, _ = _make_service(root)
+            self.assertEqual(svc2.status_dict()["refVeto"]["songBankActive"], 1)
+
+    def test_10_song_bank_2strike_and_exclusions(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            svc, ms, rs, ap = _make_service(root)
+            svc._last_manual_wake_mono = 0.0
+            emb_a = _unit_vec(201)
+
+            # A) Exclusions: lone "Hey Jarvis" or "jarvis" token or quiet Line-In or recent manual wake NEVER learns
+            self.assertEqual(
+                svc._maybe_learn_false_duck_song(
+                    {"tsMs": 1000, "emb": emb_a, "micScore": 0.48, "lineInDb": -30.0},
+                    transcript="Hey Jarvis.",
+                    reason="test",
+                ),
+                "human_wake_detected",
+            )
+            self.assertEqual(
+                svc._maybe_learn_false_duck_song(
+                    {"tsMs": 1000, "emb": emb_a, "micScore": 0.48, "lineInDb": -30.0},
+                    transcript="jarvis hold on",
+                    reason="test",
+                ),
+                "human_wake_detected",
+            )
+            self.assertEqual(
+                svc._maybe_learn_false_duck_song(
+                    {"tsMs": 1000, "emb": emb_a, "micScore": 0.48, "lineInDb": -30.0},
+                    transcript="jarviss hold on",
+                    reason="test",
+                ),
+                "human_wake_token",
+            )
+            self.assertEqual(
+                svc._maybe_learn_false_duck_song(
+                    {"tsMs": 1000, "emb": emb_a, "micScore": 0.48, "lineInDb": -65.0},
+                    transcript="",
+                    reason="test",
+                ),
+                "quiet_linein",
+            )
+            svc._last_manual_wake_mono = time.monotonic()
+            self.assertEqual(
+                svc._maybe_learn_false_duck_song(
+                    {"tsMs": 1000, "emb": emb_a, "micScore": 0.48, "lineInDb": -30.0},
+                    transcript="",
+                    reason="test",
+                ),
+                "near_manual_wake",
+            )
+            svc._last_manual_wake_mono = 0.0
+
+            # B) 2-strike promotion for strong micScore >= 0.60
+            s1 = svc._maybe_learn_false_duck_song(
+                {"tsMs": 2000, "emb": emb_a, "micScore": 0.85, "lineInDb": -32.0},
+                transcript="",
+                reason="empty_asr",
+            )
+            self.assertEqual(s1, "pending_1strike")
+            self.assertEqual(svc.status_dict()["refVeto"]["songBankActive"], 0)
+            self.assertEqual(svc.status_dict()["refVeto"]["songBankPending"], 1)
+
+            s2 = svc._maybe_learn_false_duck_song(
+                {"tsMs": 3000, "emb": emb_a, "micScore": 0.82, "lineInDb": -31.0},
+                transcript="",
+                reason="empty_asr",
+            )
+            self.assertEqual(s2, "promoted_2strike")
+            self.assertEqual(svc.status_dict()["refVeto"]["songBankActive"], 1)
+            self.assertEqual(svc.status_dict()["refVeto"]["songBankPending"], 0)
+
+    def test_11_mic_profile_isolation_and_purge(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            svc, _, _, _ = _make_service(root)
+            svc._last_manual_wake_mono = 0.0
+            emb_s330 = _unit_vec(301)
+            emb_441 = _unit_vec(302)
+
+            svc.update_config({"deviceMatch": "PowerConf S330"})
+            self.assertEqual(
+                svc._maybe_learn_false_duck_song(
+                    {"tsMs": 1000, "emb": emb_s330, "micScore": 0.49, "lineInDb": -32.0},
+                    transcript="",
+                    reason="test",
+                ),
+                "active_1strike",
+            )
+            self.assertEqual(svc.status_dict()["refVeto"]["songBankActive"], 1)
+            self.assertEqual(svc.status_dict()["refVeto"]["micProfile"], "PowerConf S330")
+
+            # Switch to INMP441_Array -> S330 fingerprint must NOT apply
+            svc.update_config({"deviceMatch": "INMP441_Array"})
+            self.assertEqual(svc.status_dict()["refVeto"]["songBankActive"], 0)
+            self.assertEqual(
+                svc._maybe_learn_false_duck_song(
+                    {"tsMs": 2000, "emb": emb_441, "micScore": 0.50, "lineInDb": -32.0},
+                    transcript="",
+                    reason="test",
+                ),
+                "active_1strike",
+            )
+            self.assertEqual(svc.status_dict()["refVeto"]["songBankActive"], 1)
+
+            # Purge INMP441_Array only -> S330 stays intact!
+            res = svc.purge_ref_song_bank(all_profiles=False)
+            self.assertEqual(res["removedActive"], 1)
+            self.assertEqual(res["remainingActive"], 1)
+            svc.update_config({"deviceMatch": "PowerConf S330"})
+            self.assertEqual(svc.status_dict()["refVeto"]["songBankActive"], 1)
+
+            # Purge all profiles -> empty
+            res_all = svc.purge_ref_song_bank(all_profiles=True)
+            self.assertEqual(res_all["remainingActive"], 0)
+
+    def test_12_pure_true_ptt_no_early_vad_cut_and_jam_cap(self) -> None:
+        # Build synthetic stream: 0.4s speech -> 1.2s silence -> 0.4s speech -> EOF (total 2.0s)
+        t_seg = np.arange(int(0.4 * SAMPLE_RATE_16K), dtype=np.float32) / float(SAMPLE_RATE_16K)
+        sp = (0.35 * np.sin(2.0 * np.pi * 320.0 * t_seg)).astype(np.float32)
+        sil = np.zeros(int(1.2 * SAMPLE_RATE_16K), dtype=np.float32)
+        full = np.concatenate([sp, sil, sp])
+        frames = [full[i : i + 512] for i in range(0, len(full), 512)]
+
+        # In Pure True PTT mode, must NOT cut during the 1.2s silence; ends with ptt_release at EOF (~2.0s)
+        audio_ptt, stats_ptt = _vad_cut_remote_pcm(iter(frames), max_sec=6.0, ptt_mode=True, vad=None)
+        self.assertEqual(stats_ptt["stop_reason"], "ptt_release")
+        self.assertGreaterEqual(len(audio_ptt), int(1.9 * SAMPLE_RATE_16K))
+
+        # Jam safety cap still stops at max_sec=1.5s
+        long_frames = [np.full(512, 0.25, dtype=np.float32) for _ in range(100)]
+        audio_cap, stats_cap = _vad_cut_remote_pcm(iter(long_frames), max_sec=1.5, ptt_mode=True, vad=None)
+        self.assertEqual(stats_cap["stop_reason"], "max_sec")
+        self.assertLessEqual(len(audio_cap), int(1.65 * SAMPLE_RATE_16K))
 
 
 if __name__ == "__main__":

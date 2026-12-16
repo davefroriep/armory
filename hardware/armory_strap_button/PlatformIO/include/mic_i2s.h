@@ -332,11 +332,18 @@ class MicI2S {
     return true;
   }
 
-  bool streamWav(WiFiClient& client, uint8_t seconds, float gain, uint32_t* outSamplesSent = nullptr) {
+  bool streamWav(
+      WiFiClient& client,
+      uint8_t seconds,
+      float gain,
+      uint32_t* outSamplesSent = nullptr,
+      int pttBtnPin = -1,
+      uint16_t pttTailMs = 0) {
     if (outSamplesSent) *outSamplesSent = 0;
     if (!rxChan_) return false;
     seconds = constrain(seconds, static_cast<uint8_t>(1), static_cast<uint8_t>(6));
     gain = constrain(gain, 1.0f, 16.0f);
+    const bool truePtt = (pttBtnPin >= 0 && pttTailMs > 0);
 
     const bool wasPreStarted = ringRunning_ && !ringStereo_;
     if (wasPreStarted) {
@@ -365,15 +372,25 @@ class MicI2S {
     client.setNoDelay(true);
 
     char hdrHttp[240];
-    snprintf(
-        hdrHttp, sizeof(hdrHttp),
-        "HTTP/1.1 200 OK\r\n"
-        "Content-Type: audio/wav\r\n"
-        "Content-Length: %lu\r\n"
-        "Content-Disposition: inline; filename=\"armory_mic.wav\"\r\n"
-        "Cache-Control: no-store\r\n"
-        "Connection: close\r\n\r\n",
-        static_cast<unsigned long>(totalBytes));
+    if (truePtt) {
+      snprintf(
+          hdrHttp, sizeof(hdrHttp),
+          "HTTP/1.1 200 OK\r\n"
+          "Content-Type: audio/wav\r\n"
+          "Content-Disposition: inline; filename=\"armory_mic.wav\"\r\n"
+          "Cache-Control: no-store\r\n"
+          "Connection: close\r\n\r\n");
+    } else {
+      snprintf(
+          hdrHttp, sizeof(hdrHttp),
+          "HTTP/1.1 200 OK\r\n"
+          "Content-Type: audio/wav\r\n"
+          "Content-Length: %lu\r\n"
+          "Content-Disposition: inline; filename=\"armory_mic.wav\"\r\n"
+          "Cache-Control: no-store\r\n"
+          "Connection: close\r\n\r\n",
+          static_cast<unsigned long>(totalBytes));
+    }
     client.print(hdrHttp);
 
     uint8_t wav[44] = {
@@ -398,8 +415,21 @@ class MicI2S {
 
     int16_t pcmBuf[512];
     uint32_t sent = 0;
+    uint32_t highSinceMs = 0UL;
+    uint32_t releaseAtMs = (truePtt && digitalRead(pttBtnPin) == HIGH) ? millis() : 0UL;
     const uint32_t streamDeadline = millis() + (static_cast<uint32_t>(seconds) * 1000UL) + 4000UL;
     while (sent < totalSamples && millis() < streamDeadline) {
+      if (truePtt && releaseAtMs == 0UL) {
+        if (digitalRead(pttBtnPin) == HIGH) {
+          const uint32_t nowPtt = millis();
+          if (highSinceMs == 0UL) highSinceMs = nowPtt;
+          else if ((nowPtt - highSinceMs) >= 15UL) releaseAtMs = nowPtt;
+        } else {
+          highSinceMs = 0UL;
+        }
+      }
+      const bool tailExpired = truePtt && releaseAtMs > 0UL && (millis() - releaseAtMs) >= pttTailMs;
+
       uint32_t popCount = 0;
       portENTER_CRITICAL(&ringMux_);
       const uint32_t avail = ringHead_ - ringTail_;
@@ -411,6 +441,7 @@ class MicI2S {
       portEXIT_CRITICAL(&ringMux_);
 
       if (popCount == 0) {
+        if (tailExpired) break;
         if (!client.connected()) break;
         delay(2);
         continue;
@@ -422,6 +453,7 @@ class MicI2S {
       sent += static_cast<uint32_t>(bytesWritten / sizeof(int16_t));
       lastUseMs_ = millis();
       if (!ok) break;
+      if (tailExpired && (millis() - releaseAtMs) >= (pttTailMs + 30UL)) break;
       yield();
     }
 
@@ -432,7 +464,7 @@ class MicI2S {
     }
     lastUseMs_ = millis();
     if (outSamplesSent) *outSamplesSent = sent;
-    return sent >= totalSamples;
+    return truePtt ? (sent > 0) : (sent >= totalSamples);
   }
 
   bool sampleStereoLevel(
@@ -510,11 +542,18 @@ class MicI2S {
     return true;
   }
 
-  bool streamStereoWav(WiFiClient& client, uint8_t seconds, float gain, uint32_t* outFramesSent = nullptr) {
+  bool streamStereoWav(
+      WiFiClient& client,
+      uint8_t seconds,
+      float gain,
+      uint32_t* outFramesSent = nullptr,
+      int pttBtnPin = -1,
+      uint16_t pttTailMs = 0) {
     if (outFramesSent) *outFramesSent = 0;
     if (!rxChan_) return false;
     seconds = constrain(seconds, static_cast<uint8_t>(1), static_cast<uint8_t>(15));
     gain = constrain(gain, 1.0f, 16.0f);
+    const bool truePtt = (pttBtnPin >= 0 && pttTailMs > 0);
 
     const bool wasPreStarted = ringRunning_ && ringStereo_;
     if (wasPreStarted) {
@@ -549,15 +588,25 @@ class MicI2S {
     client.setNoDelay(true);
 
     char hdrHttp[240];
-    snprintf(
-        hdrHttp, sizeof(hdrHttp),
-        "HTTP/1.1 200 OK\r\n"
-        "Content-Type: audio/wav\r\n"
-        "Content-Length: %lu\r\n"
-        "Content-Disposition: inline; filename=\"armory_stereo.wav\"\r\n"
-        "Cache-Control: no-store\r\n"
-        "Connection: close\r\n\r\n",
-        static_cast<unsigned long>(totalBytes));
+    if (truePtt) {
+      snprintf(
+          hdrHttp, sizeof(hdrHttp),
+          "HTTP/1.1 200 OK\r\n"
+          "Content-Type: audio/wav\r\n"
+          "Content-Disposition: inline; filename=\"armory_stereo.wav\"\r\n"
+          "Cache-Control: no-store\r\n"
+          "Connection: close\r\n\r\n");
+    } else {
+      snprintf(
+          hdrHttp, sizeof(hdrHttp),
+          "HTTP/1.1 200 OK\r\n"
+          "Content-Type: audio/wav\r\n"
+          "Content-Length: %lu\r\n"
+          "Content-Disposition: inline; filename=\"armory_stereo.wav\"\r\n"
+          "Cache-Control: no-store\r\n"
+          "Connection: close\r\n\r\n",
+          static_cast<unsigned long>(totalBytes));
+    }
     client.print(hdrHttp);
 
     uint8_t wav[44] = {
@@ -583,8 +632,21 @@ class MicI2S {
 
     int16_t pcmBuf[512];
     uint32_t sentSamples = 0;
+    uint32_t highSinceMs = 0UL;
+    uint32_t releaseAtMs = (truePtt && digitalRead(pttBtnPin) == HIGH) ? millis() : 0UL;
     const uint32_t streamDeadline = millis() + (static_cast<uint32_t>(seconds) * 1000UL) + 4000UL;
     while (sentSamples < totalSamples && millis() < streamDeadline) {
+      if (truePtt && releaseAtMs == 0UL) {
+        if (digitalRead(pttBtnPin) == HIGH) {
+          const uint32_t nowPtt = millis();
+          if (highSinceMs == 0UL) highSinceMs = nowPtt;
+          else if ((nowPtt - highSinceMs) >= 15UL) releaseAtMs = nowPtt;
+        } else {
+          highSinceMs = 0UL;
+        }
+      }
+      const bool tailExpired = truePtt && releaseAtMs > 0UL && (millis() - releaseAtMs) >= pttTailMs;
+
       uint32_t popCount = 0;
       portENTER_CRITICAL(&ringMux_);
       const uint32_t availEven = (ringHead_ - ringTail_) & ~1UL;
@@ -596,6 +658,7 @@ class MicI2S {
       portEXIT_CRITICAL(&ringMux_);
 
       if (popCount == 0) {
+        if (tailExpired) break;
         if (!client.connected()) break;
         delay(2);
         continue;
@@ -607,6 +670,7 @@ class MicI2S {
       sentSamples += static_cast<uint32_t>(bytesWritten / sizeof(int16_t));
       lastUseMs_ = millis();
       if (!ok) break;
+      if (tailExpired && (millis() - releaseAtMs) >= (pttTailMs + 30UL)) break;
       yield();
     }
 
@@ -618,7 +682,7 @@ class MicI2S {
     lastUseMs_ = millis();
     const uint32_t sentFrames = sentSamples / 2U;
     if (outFramesSent) *outFramesSent = sentFrames;
-    return sentFrames >= totalFrames;
+    return truePtt ? (sentFrames > 0) : (sentFrames >= totalFrames);
   }
 
   size_t readPcmBlock(int16_t* outPcm, size_t count, float gain, uint32_t timeoutMs = 100) {

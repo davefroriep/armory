@@ -4,7 +4,7 @@
 #include <esp_mac.h>
 
 // =============================================================================
-// ArmoryClicker Chest Strap Wi-Fi Button Pod (Rev v3.4.12)
+// ArmoryClicker Chest Strap Wi-Fi Button Pod (Rev v3.5.0)
 // MCU: Seeed Studio XIAO ESP32-C6 (ceramic antenna, LP-GPIO deep-sleep wake)
 // =============================================================================
 
@@ -12,7 +12,7 @@
 constexpr const char* DEVICE_NAME   = "ArmoryClicker";
 constexpr const char* MDNS_HOSTNAME = "armoryclicker";
 constexpr const char* MDNS_HOSTNAME_POD2 = "armoryclicker2";
-constexpr const char* FW_REVISION   = "Rev v3.4.12";
+constexpr const char* FW_REVISION   = "Rev v3.5.0";
 
 // Static IPv4 matching Verizon CR1000A permanent lease (~250ms wake; auto-fallbacks to DHCP at 2.5s)
 // Pod #2 (D2 Dual-Mic, base MAC 58:E6:C5:19:A1:EC) routes to .35 so both pods coexist on LAN.
@@ -71,6 +71,8 @@ constexpr float BATT_ACTIVE_MA    = 22.0f;
 constexpr uint32_t DEBOUNCE_MS          = 15;   // Crisp tactile debounce; zero minimum-hold rejection
 constexpr uint32_t MULTI_TAP_WINDOW_MS  = 280;  // Max gap between rapid taps for 2x/3x detection
 constexpr uint32_t LONG_PRESS_MS        = 300;
+constexpr uint16_t DEFAULT_PTT_TAIL_MS  = 150;  // Post-release tail in Pure True PTT mode (ms)
+constexpr uint8_t  DEFAULT_PTT_MAX_SEC  = 6;    // Hard safety cap if button jams in Pure True PTT
 constexpr uint16_t DEFAULT_SLEEP_MIN    = 30;   // Default 30 min idle timeout before deep sleep
 constexpr uint32_t WORKOUT_AWAKE_MS     = static_cast<uint32_t>(DEFAULT_SLEEP_MIN) * 60UL * 1000UL;
 constexpr uint32_t ESPNOW_IDLE_SLEEP_MS = 5000UL;  // Pure ESP-NOW sleeps 5s after last press/stream

@@ -688,6 +688,8 @@ class RoomVoiceConfig:
     ref_veto_threshold: float = 0.15
     ref_veto_window_ms: int = 700
     ref_veto_remote_threshold: float = 0.45
+    ref_song_bank_enabled: bool = True
+    ref_song_bank_threshold: float = 0.93
     aec_enabled: bool = True
     aec_device_match: str = "Line In"
     aec_res_over_sub: float = 1.00
@@ -719,6 +721,8 @@ class RoomVoiceConfig:
             "refVetoThreshold": round(float(self.ref_veto_threshold), 2),
             "refVetoWindowMs": int(self.ref_veto_window_ms),
             "refVetoRemoteThreshold": round(float(self.ref_veto_remote_threshold), 2),
+            "refSongBankEnabled": bool(self.ref_song_bank_enabled),
+            "refSongBankThreshold": round(float(self.ref_song_bank_threshold), 2),
             "aecEnabled": bool(self.aec_enabled),
             "aecDeviceMatch": self.aec_device_match,
             "aecResOverSub": round(float(self.aec_res_over_sub), 2),
@@ -773,6 +777,8 @@ class RoomVoiceConfig:
             ref_veto_threshold=_clamp(float(raw.get("refVetoThreshold", 0.15) if raw.get("refVetoThreshold") is not None else 0.15), 0.05, 0.90),
             ref_veto_window_ms=max(200, min(2000, int(raw.get("refVetoWindowMs", 700) if raw.get("refVetoWindowMs") is not None else 700))),
             ref_veto_remote_threshold=_clamp(float(raw.get("refVetoRemoteThreshold", 0.45) if raw.get("refVetoRemoteThreshold") is not None else 0.45), 0.15, 0.95),
+            ref_song_bank_enabled=bool(raw.get("refSongBankEnabled", True)),
+            ref_song_bank_threshold=_clamp(float(raw.get("refSongBankThreshold", 0.93) if raw.get("refSongBankThreshold") is not None else 0.93), 0.80, 0.99),
             aec_enabled=bool(raw.get("aecEnabled", True)),
             aec_device_match=str(raw.get("aecDeviceMatch", "Line In") or "").strip(),
             aec_res_over_sub=_clamp(float(raw.get("aecResOverSub", 1.00) if raw.get("aecResOverSub") is not None else 1.00), 0.60, 2.00),
@@ -2706,6 +2712,24 @@ class OpenWakeWordSpotter:
                 break
         return triggered, peak
 
+    def latest_embedding_1536(self) -> np.ndarray | None:
+        """Return the latest normalized 16x96 (1536-dim) OWW feature embedding, or None if unavailable."""
+        if self._model is None:
+            return None
+        pp = getattr(self._model, "preprocessor", None)
+        if pp is None or not hasattr(pp, "get_features"):
+            return None
+        try:
+            feat = np.asarray(pp.get_features(16), dtype=np.float32).reshape(-1)
+            if feat.size != 1536:
+                return None
+            norm = float(np.linalg.norm(feat))
+            if norm < 1e-6 or not math.isfinite(norm):
+                return None
+            return (feat / norm).astype(np.float32, copy=False)
+        except Exception:
+            return None
+
 
 def looks_like_workout_app_command(text: str, wake_word: str = "hey armory") -> bool:
     """Return True only for workout-logging / phone-session commands that actually require the Armory Fit app."""
@@ -2746,6 +2770,7 @@ def _vad_cut_remote_pcm(
     min_speech_sec: float = 0.32,
     no_speech_timeout_sec: float = 2.8,
     ignore_initial_sec: float = 0.25,
+    ptt_mode: bool = False,
     vad: SileroStreamingVad | None = None,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """Consume streaming 16 kHz PCM via causal 130 Hz HPF + Silero (or P20 RMS fallback) and crop trailing noise."""
@@ -2794,7 +2819,7 @@ def _vad_cut_remote_pcm(
             else:
                 consec_speech = 0
 
-            if not speech_detected and elapsed_sec >= no_speech_timeout_sec:
+            if not ptt_mode and not speech_detected and elapsed_sec >= no_speech_timeout_sec:
                 stop_reason = "no_speech_timeout"
                 return True
         else:
@@ -2804,7 +2829,7 @@ def _vad_cut_remote_pcm(
                 last_speech_sample = blk_end_sample
             else:
                 sil_sec += dur
-                if speech_sec >= min_speech_sec and sil_sec >= silence_stop_sec:
+                if not ptt_mode and speech_sec >= min_speech_sec and sil_sec >= silence_stop_sec:
                     stop_reason = "vad_silence"
                     return True
 
@@ -2860,6 +2885,8 @@ def _vad_cut_remote_pcm(
             break
 
     audio = np.concatenate(chunks) if chunks else np.zeros(0, dtype=np.float32)
+    if ptt_mode and stop_reason == "eof":
+        stop_reason = "ptt_release"
     if speech_detected and last_speech_sample > 0 and stop_reason in ("vad_silence", "max_sec"):
         tail_keep = max(int(round(min_speech_sec * sr)), last_speech_sample + int(round(0.22 * sr)))
         if tail_keep < len(audio):
@@ -3066,6 +3093,19 @@ class RoomVoiceService:
         self._ref_veto_tot: dict[str, Any] = self._new_ref_veto_counts()
         self._ref_veto_rollup: dict[str, Any] = self._new_ref_veto_counts()
         self._ref_veto_rollup_last_flush_mono: float = 0.0
+        self._song_bank_active_meta: list[dict[str, Any]] = []
+        self._song_bank_active_embs: list[np.ndarray] = []
+        self._song_bank_pending_meta: list[dict[str, Any]] = []
+        self._song_bank_pending_embs: list[np.ndarray] = []
+        self._song_bank_mat: np.ndarray = np.zeros((0, 1536), dtype=np.float32)
+        self._song_bank_ids: list[str] = []
+        self._song_bank_active_idx_map: list[int] = []
+        self._ref_emb_ring: deque[tuple[float, np.ndarray, float, float]] = deque(maxlen=45)
+        self._ref_song_bank_veto_until_mono: float = 0.0
+        self._ref_song_bank_last_sim: float = 0.0
+        self._ref_song_bank_last_id: str = ""
+        self._pending_wake_ref_snap: dict[str, Any] | None = None
+        self._load_ref_song_bank()
         self._rescue_active = False
         self._rescue_chunks: list[np.ndarray] = []
         self._rescue_post_samples = 0
@@ -3576,6 +3616,8 @@ class RoomVoiceService:
             if dev_changed:
                 self._wasapi_probe_misses = 0
                 self._host_api_diag_logged = False
+                with self._ref_veto_lock:
+                    self._rebuild_song_bank_matrix_locked()
             if model_changed:
                 self._model = None
                 self._model_size_loaded = ""
@@ -3816,6 +3858,7 @@ class RoomVoiceService:
             self._oww_awaiting_cmd = True
             self._armed_by_manual_wake = True
             self._last_manual_wake_mono = time.monotonic()
+            self._pending_wake_ref_snap = None
             if self._started:
                 self._ensure_model_loading_locked()
             self._bump_status_locked()
@@ -3951,7 +3994,272 @@ class RoomVoiceService:
             "allowedWakes": 0,
             "tier2RescuesDuringVeto": 0,
             "tier2TvDrops": 0,
+            "songBankVetoed": 0,
+            "songBankLearned": 0,
+            "songBankPendingAdded": 0,
         }
+
+    def _active_mic_profile(self) -> str:
+        return re.sub(r"\s+", " ", str(self.cfg.device_match or "default").strip()) or "default"
+
+    def _rebuild_song_bank_matrix_locked(self) -> None:
+        prof_l = self._active_mic_profile().lower()
+        rows: list[np.ndarray] = []
+        ids: list[str] = []
+        idx_map: list[int] = []
+        for idx, (meta, emb) in enumerate(zip(self._song_bank_active_meta, self._song_bank_active_embs)):
+            m_prof = re.sub(r"\s+", " ", str(meta.get("micProfile") or "default").strip()).lower()
+            if m_prof != prof_l:
+                continue
+            arr = np.asarray(emb, dtype=np.float32).reshape(-1)
+            if arr.size != 1536:
+                continue
+            rows.append(arr)
+            ids.append(str(meta.get("id") or f"sb_{idx}"))
+            idx_map.append(idx)
+        self._song_bank_mat = np.stack(rows, axis=0).astype(np.float32) if rows else np.zeros((0, 1536), dtype=np.float32)
+        self._song_bank_ids = ids
+        self._song_bank_active_idx_map = idx_map
+
+    def _load_ref_song_bank(self) -> None:
+        if self._root_dir is None:
+            return
+        meta_p = Path(self._root_dir) / "ref_song_bank_meta.json"
+        npz_p = Path(self._root_dir) / "ref_song_bank.npz"
+        if not (meta_p.is_file() and npz_p.is_file()):
+            return
+        try:
+            meta_obj = json.loads(meta_p.read_text(encoding="utf-8"))
+            act_meta = list(meta_obj.get("active") or [])
+            pend_meta = list(meta_obj.get("pending") or [])
+            with np.load(npz_p, allow_pickle=False) as data:
+                act_arr = np.asarray(data["active_embs"], dtype=np.float32) if "active_embs" in data else np.zeros((0, 1536), dtype=np.float32)
+                pend_arr = np.asarray(data["pending_embs"], dtype=np.float32) if "pending_embs" in data else np.zeros((0, 1536), dtype=np.float32)
+            with self._ref_veto_lock:
+                self._song_bank_active_meta = act_meta[: len(act_arr)]
+                self._song_bank_active_embs = [act_arr[i].copy() for i in range(len(self._song_bank_active_meta))]
+                self._song_bank_pending_meta = pend_meta[: len(pend_arr)]
+                self._song_bank_pending_embs = [pend_arr[i].copy() for i in range(len(self._song_bank_pending_meta))]
+                self._rebuild_song_bank_matrix_locked()
+        except Exception as exc:
+            self.log.warning("Failed loading Line-In song bank (%s): %s", meta_p, exc)
+
+    def _save_ref_song_bank_locked(self) -> None:
+        if self._root_dir is None:
+            return
+        root = Path(self._root_dir)
+        root.mkdir(parents=True, exist_ok=True)
+        meta_p = root / "ref_song_bank_meta.json"
+        npz_p = root / "ref_song_bank.npz"
+        tmp_meta = root / "ref_song_bank_meta.json.tmp"
+        tmp_npz = root / "ref_song_bank.npz.tmp"
+        act_mat = (
+            np.stack(self._song_bank_active_embs, axis=0).astype(np.float32)
+            if self._song_bank_active_embs
+            else np.zeros((0, 1536), dtype=np.float32)
+        )
+        pend_mat = (
+            np.stack(self._song_bank_pending_embs, axis=0).astype(np.float32)
+            if self._song_bank_pending_embs
+            else np.zeros((0, 1536), dtype=np.float32)
+        )
+        meta_payload = {"active": self._song_bank_active_meta, "pending": self._song_bank_pending_meta}
+        try:
+            with open(tmp_npz, "wb") as fh:
+                np.savez(fh, active_embs=act_mat, pending_embs=pend_mat)
+            os.replace(tmp_npz, npz_p)
+            tmp_meta.write_text(json.dumps(meta_payload, indent=2), encoding="utf-8")
+            os.replace(tmp_meta, meta_p)
+        except Exception as exc:
+            self.log.debug("Failed saving Line-In song bank: %s", exc)
+
+    def purge_ref_song_bank(self, *, all_profiles: bool = False) -> dict[str, Any]:
+        """Clear saved Line-In repeat-song fingerprints for current micProfile (or all profiles)."""
+        prof = self._active_mic_profile()
+        prof_l = prof.lower()
+        with self._ref_veto_lock:
+            before_act = len(self._song_bank_active_meta)
+            before_pend = len(self._song_bank_pending_meta)
+            if all_profiles:
+                self._song_bank_active_meta.clear()
+                self._song_bank_active_embs.clear()
+                self._song_bank_pending_meta.clear()
+                self._song_bank_pending_embs.clear()
+            else:
+                keep_act = [
+                    (m, e)
+                    for m, e in zip(self._song_bank_active_meta, self._song_bank_active_embs)
+                    if re.sub(r"\s+", " ", str(m.get("micProfile") or "default").strip()).lower() != prof_l
+                ]
+                keep_pend = [
+                    (m, e)
+                    for m, e in zip(self._song_bank_pending_meta, self._song_bank_pending_embs)
+                    if re.sub(r"\s+", " ", str(m.get("micProfile") or "default").strip()).lower() != prof_l
+                ]
+                self._song_bank_active_meta = [m for m, _ in keep_act]
+                self._song_bank_active_embs = [e for _, e in keep_act]
+                self._song_bank_pending_meta = [m for m, _ in keep_pend]
+                self._song_bank_pending_embs = [e for _, e in keep_pend]
+            self._rebuild_song_bank_matrix_locked()
+            self._save_ref_song_bank_locked()
+            after_act = len(self._song_bank_active_meta)
+            after_pend = len(self._song_bank_pending_meta)
+        return {
+            "ok": True,
+            "allProfiles": bool(all_profiles),
+            "micProfile": prof,
+            "removedActive": before_act - after_act,
+            "removedPending": before_pend - after_pend,
+            "remainingActive": after_act,
+            "remainingPending": after_pend,
+        }
+
+    def _maybe_learn_false_duck_song(
+        self,
+        snap: dict[str, Any] | None,
+        *,
+        transcript: str = "",
+        reason: str = "",
+    ) -> str:
+        """Smart Hybrid (Option B) auto-learn on verified music false ducks using clean Line-In audio only."""
+        if not self.cfg.ref_song_bank_enabled or not isinstance(snap, dict):
+            return "disabled_or_none"
+        emb_raw = snap.get("emb")
+        if emb_raw is None:
+            return "no_emb"
+        emb = np.asarray(emb_raw, dtype=np.float32).reshape(-1)
+        if emb.size != 1536:
+            return "bad_emb"
+        norm = float(np.linalg.norm(emb))
+        if norm < 1e-6 or not math.isfinite(norm):
+            return "zero_emb"
+        emb = (emb / norm).astype(np.float32, copy=False)
+
+        line_in_db = float(snap.get("lineInDb") if snap.get("lineInDb") is not None else -99.0)
+        if line_in_db <= -48.0:
+            return "quiet_linein"
+        with self.lock:
+            if (time.monotonic() - float(self._last_manual_wake_mono or 0.0)) < 5.0:
+                return "near_manual_wake"
+            wake = self._effective_wake_word_locked()
+
+        tr_clean = str(transcript or "").strip()
+        if tr_clean:
+            if matches_wake_word(tr_clean, wake):
+                return "human_wake_detected"
+            tr_l = tr_clean.lower()
+            core_tokens = [tok for tok in re.findall(r"[a-z]+", wake.lower()) if tok != "hey"]
+            if "jarvis" in tr_l or any(tok in tr_l for tok in core_tokens):
+                return "human_wake_token"
+
+        mic_score = float(snap.get("micScore") or 0.0)
+        ref_oww_score = float(snap.get("refOwwScore") or 0.0)
+        mic_prof = re.sub(r"\s+", " ", str(snap.get("micProfile") or self._active_mic_profile()).strip()) or "default"
+        prof_l = mic_prof.lower()
+        now_ms = int(snap.get("tsMs") or (time.time() * 1000))
+        sim_thr = float(self.cfg.ref_song_bank_threshold)
+
+        with self._ref_veto_lock:
+            # 1) Already represented in active bank for this micProfile?
+            best_act_i = -1
+            best_act_sim = -1.0
+            for idx, (m, e) in enumerate(zip(self._song_bank_active_meta, self._song_bank_active_embs)):
+                if re.sub(r"\s+", " ", str(m.get("micProfile") or "default").strip()).lower() != prof_l:
+                    continue
+                s = float(np.dot(e, emb))
+                if s > best_act_sim:
+                    best_act_sim = s
+                    best_act_i = idx
+            if best_act_i >= 0 and best_act_sim >= sim_thr:
+                m = self._song_bank_active_meta[best_act_i]
+                m["strikes"] = int(m.get("strikes") or 1) + 1
+                m["lastHitMs"] = now_ms
+                self._save_ref_song_bank_locked()
+                entry_id = str(m.get("id") or "")
+                status = "dedup_active"
+            elif mic_score < 0.60 and line_in_db > -45.0:
+                # 2) Clear borderline loud-music false duck -> 1-strike immediate add
+                entry_id = f"sb_{now_ms}"
+                meta = {
+                    "id": entry_id,
+                    "tsMs": now_ms,
+                    "micProfile": mic_prof,
+                    "micScore": round(mic_score, 3),
+                    "refOwwScore": round(ref_oww_score, 3),
+                    "lineInDb": round(line_in_db, 1),
+                    "strikes": 1,
+                    "hits": 0,
+                    "lastHitMs": 0,
+                    "reason": str(reason or "borderline_music_false_duck"),
+                }
+                self._song_bank_active_meta.append(meta)
+                self._song_bank_active_embs.append(emb.copy())
+                self._rebuild_song_bank_matrix_locked()
+                self._save_ref_song_bank_locked()
+                self._ref_veto_tot["songBankLearned"] += 1
+                self._ref_veto_rollup["songBankLearned"] += 1
+                status = "active_1strike"
+            else:
+                # 3) Stronger score (>=0.60) or moderate Ref level -> require 2 strikes via pending
+                best_pend_i = -1
+                best_pend_sim = -1.0
+                for idx, (m, e) in enumerate(zip(self._song_bank_pending_meta, self._song_bank_pending_embs)):
+                    if re.sub(r"\s+", " ", str(m.get("micProfile") or "default").strip()).lower() != prof_l:
+                        continue
+                    s = float(np.dot(e, emb))
+                    if s > best_pend_sim:
+                        best_pend_sim = s
+                        best_pend_i = idx
+                if best_pend_i >= 0 and best_pend_sim >= 0.92:
+                    pm = self._song_bank_pending_meta.pop(best_pend_i)
+                    self._song_bank_pending_embs.pop(best_pend_i)
+                    entry_id = str(pm.get("id") or f"sb_{now_ms}")
+                    pm["strikes"] = int(pm.get("strikes") or 1) + 1
+                    pm["promotedAtMs"] = now_ms
+                    pm["micScore"] = round(mic_score, 3)
+                    pm["lineInDb"] = round(line_in_db, 1)
+                    pm["reason"] = f"2strike:{reason or 'false_duck'}"
+                    self._song_bank_active_meta.append(pm)
+                    self._song_bank_active_embs.append(emb.copy())
+                    self._rebuild_song_bank_matrix_locked()
+                    self._save_ref_song_bank_locked()
+                    self._ref_veto_tot["songBankLearned"] += 1
+                    self._ref_veto_rollup["songBankLearned"] += 1
+                    status = "promoted_2strike"
+                else:
+                    entry_id = f"sb_{now_ms}"
+                    pm = {
+                        "id": entry_id,
+                        "tsMs": now_ms,
+                        "micProfile": mic_prof,
+                        "micScore": round(mic_score, 3),
+                        "refOwwScore": round(ref_oww_score, 3),
+                        "lineInDb": round(line_in_db, 1),
+                        "strikes": 1,
+                        "hits": 0,
+                        "lastHitMs": 0,
+                        "reason": str(reason or "pending_2strike"),
+                    }
+                    self._song_bank_pending_meta.append(pm)
+                    self._song_bank_pending_embs.append(emb.copy())
+                    self._save_ref_song_bank_locked()
+                    self._ref_veto_tot["songBankPendingAdded"] += 1
+                    self._ref_veto_rollup["songBankPendingAdded"] += 1
+                    status = "pending_1strike"
+
+        self._log_voice_event(
+            "ref_song_bank_learn",
+            {
+                "status": status,
+                "id": entry_id,
+                "micProfile": mic_prof,
+                "micScore": round(mic_score, 3),
+                "refOwwScore": round(ref_oww_score, 3),
+                "lineInDb": round(line_in_db, 1),
+                "learnReason": str(reason or ""),
+            },
+        )
+        return status
 
     def _bump_ref_veto_stat(self, key: str, delta: int | float = 1) -> None:
         with self._ref_veto_lock:
@@ -3982,6 +4290,9 @@ class RoomVoiceService:
                 "allowedWakes": int(self._ref_veto_rollup["allowedWakes"]),
                 "tier2RescuesDuringVeto": int(self._ref_veto_rollup["tier2RescuesDuringVeto"]),
                 "tier2TvDrops": int(self._ref_veto_rollup["tier2TvDrops"]),
+                "songBankVetoed": int(self._ref_veto_rollup.get("songBankVetoed", 0)),
+                "songBankLearned": int(self._ref_veto_rollup.get("songBankLearned", 0)),
+                "songBankPendingAdded": int(self._ref_veto_rollup.get("songBankPendingAdded", 0)),
             }
             has_data = (
                 snap["activeSec"] > 0.0
@@ -3990,6 +4301,9 @@ class RoomVoiceService:
                 or snap["allowedWakes"] > 0
                 or snap["tier2RescuesDuringVeto"] > 0
                 or snap["tier2TvDrops"] > 0
+                or snap["songBankVetoed"] > 0
+                or snap["songBankLearned"] > 0
+                or snap["songBankPendingAdded"] > 0
                 or any(int(v) > 0 for v in snap["buckets"].values())
             )
             self._ref_veto_rollup_last_flush_mono = cur_m
@@ -4060,7 +4374,14 @@ class RoomVoiceService:
 
     def _ref_veto_status_dict(self, now_mono: float | None = None) -> dict[str, Any]:
         cur_m = time.monotonic() if now_mono is None else float(now_mono)
+        prof = self._active_mic_profile()
+        prof_l = prof.lower()
         with self._ref_veto_lock:
+            pend_cnt = sum(
+                1
+                for m in self._song_bank_pending_meta
+                if re.sub(r"\s+", " ", str(m.get("micProfile") or "default").strip()).lower() == prof_l
+            )
             return {
                 "enabled": bool(self.cfg.ref_veto_enabled),
                 "ready": bool(self._ref_oww_spotter is not None and getattr(self._ref_oww_spotter, "ready", False)),
@@ -4073,6 +4394,13 @@ class RoomVoiceService:
                 "allowedWakes": int(self._ref_veto_tot.get("allowedWakes", 0)),
                 "tier2RescuesDuringVeto": int(self._ref_veto_tot.get("tier2RescuesDuringVeto", 0)),
                 "tier2TvDrops": int(self._ref_veto_tot.get("tier2TvDrops", 0)),
+                "micProfile": prof,
+                "songBankEnabled": bool(self.cfg.ref_song_bank_enabled),
+                "songBankThreshold": round(float(self.cfg.ref_song_bank_threshold), 2),
+                "songBankActive": int(self._song_bank_mat.shape[0]),
+                "songBankPending": pend_cnt,
+                "songBankVetoed": int(self._ref_veto_tot.get("songBankVetoed", 0)),
+                "songBankLearned": int(self._ref_veto_tot.get("songBankLearned", 0)),
             }
 
     def _evaluate_ref_oww(
@@ -4111,7 +4439,8 @@ class RoomVoiceService:
             return
 
         rms = float(np.sqrt(np.mean(ref_16k * ref_16k)))
-        if (20.0 * math.log10(max(1e-9, rms))) <= -60.0:
+        ref_db = 20.0 * math.log10(max(1e-9, rms))
+        if ref_db <= -60.0:
             if self._ref_oww_was_active:
                 self._reset_ref_oww_spotter()
             self._flush_ref_veto_rollup(now_mono=cur_mono)
@@ -4126,17 +4455,27 @@ class RoomVoiceService:
         else:
             _, raw_score = self._ref_oww_spotter.push_samples(ref_16k, now_mono=cur_mono)
 
+        emb: np.ndarray | None = None
+        if hasattr(self._ref_oww_spotter, "latest_embedding_1536"):
+            try:
+                emb = self._ref_oww_spotter.latest_embedding_1536()
+            except Exception:
+                emb = None
+
         ref_sc = float(raw_score)
         frame_sec = float(ref_16k.size) / float(SAMPLE_RATE_16K)
         window_sec = max(0.20, float(self.cfg.ref_veto_window_ms) / 1000.0)
         veto_thr = float(self.cfg.ref_veto_threshold)
         remote_thr = float(self.cfg.ref_veto_remote_threshold)
+        sb_thr = float(self.cfg.ref_song_bank_threshold)
 
         with self._ref_veto_lock:
             self._ref_oww_was_active = True
             self._ref_oww_last_score = ref_sc
             self._ref_veto_tot["activeSec"] += frame_sec
             self._ref_veto_rollup["activeSec"] += frame_sec
+            if emb is not None:
+                self._ref_emb_ring.append((cur_mono, emb, ref_sc, float(ref_db)))
 
             for b_thr in self._ref_veto_buckets_thr:
                 if ref_sc >= b_thr:
@@ -4160,6 +4499,23 @@ class RoomVoiceService:
                 else:
                     self._ref_oww_last_tier2_peak = max(self._ref_oww_last_tier2_peak, ref_sc)
                 self._ref_oww_last_tier2_spike_mono = cur_mono
+
+            if self.cfg.ref_song_bank_enabled and emb is not None and self._song_bank_mat.shape[0] > 0:
+                sims = self._song_bank_mat @ emb
+                best_i = int(np.argmax(sims))
+                best_sim = float(sims[best_i])
+                if best_sim >= sb_thr:
+                    if self._ref_oww_veto_until_mono <= 0.0 or cur_mono > self._ref_oww_veto_until_mono:
+                        self._ref_veto_tot["episodes"] += 1
+                        self._ref_veto_rollup["episodes"] += 1
+                        self._ref_oww_veto_peak = max(self._ref_oww_veto_peak, ref_sc)
+                    self._ref_oww_veto_until_mono = max(self._ref_oww_veto_until_mono, cur_mono + window_sec)
+                    self._ref_song_bank_veto_until_mono = max(
+                        self._ref_song_bank_veto_until_mono, cur_mono + window_sec
+                    )
+                    self._ref_song_bank_last_sim = best_sim
+                    self._ref_song_bank_last_id = self._song_bank_ids[best_i]
+                    self._ref_oww_last_tier2_spike_mono = cur_mono
 
             if ref_sc >= remote_thr:
                 self._ref_oww_veto_strong_until_mono = max(self._ref_oww_veto_strong_until_mono, cur_mono + window_sec)
@@ -4341,6 +4697,7 @@ class RoomVoiceService:
         max_sec: float = 4.5,
         silence_stop_sec: float = 0.50,
         lead_delay_ms: int = 0,
+        ptt_mode: bool = False,
     ) -> dict[str, Any]:
         """Duck audio, wait briefly for hand clear, pull INMP441 WAV stream w/ VAD early-stop & transcribe."""
         t_trig_mono = time.monotonic()
@@ -4361,6 +4718,7 @@ class RoomVoiceService:
             self._oww_awaiting_cmd = True
             self._armed_by_manual_wake = True
             self._last_manual_wake_mono = time.monotonic()
+            self._pending_wake_ref_snap = None
             if self._started:
                 self._ensure_model_loading_locked()
             self._bump_status_locked()
@@ -4428,6 +4786,7 @@ class RoomVoiceService:
                         "maxSec": max_sec,
                         "silenceStopSec": silence_stop_sec,
                         "leadDelayMs": lead_delay_ms,
+                        "pttMode": bool(ptt_mode),
                         "ducked": bool(ducked),
                         "dropDb": round(float(duck_info.get("dropDb") or 0.0), 1),
                     },
@@ -4494,6 +4853,7 @@ class RoomVoiceService:
                             sr=sr,
                             max_sec=max_sec,
                             silence_stop_sec=silence_stop_sec,
+                            ptt_mode=ptt_mode,
                             vad=self._remote_silero_vad,
                         )
                         http_ok = True
@@ -4689,6 +5049,7 @@ class RoomVoiceService:
         max_sec: float = 4.5,
         silence_stop_sec: float = 0.50,
         sr: int = SAMPLE_RATE_16K,
+        ptt_mode: bool = False,
         on_stop: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """Async duck + ready chime + streaming Silero VAD + Whisper ASR over an incoming PCM frame iterator."""
@@ -4709,6 +5070,7 @@ class RoomVoiceService:
             self._oww_awaiting_cmd = True
             self._armed_by_manual_wake = True
             self._last_manual_wake_mono = time.monotonic()
+            self._pending_wake_ref_snap = None
             if self._started:
                 self._ensure_model_loading_locked()
             self._bump_status_locked()
@@ -4772,6 +5134,7 @@ class RoomVoiceService:
                         "transport": "espnow",
                         "maxSec": max_sec,
                         "silenceStopSec": silence_stop_sec,
+                        "pttMode": bool(ptt_mode),
                         "ducked": bool(ducked),
                         "dropDb": round(float(duck_info.get("dropDb") or 0.0), 1),
                     },
@@ -4797,6 +5160,7 @@ class RoomVoiceService:
                     sr=sr,
                     max_sec=max_sec,
                     silence_stop_sec=silence_stop_sec,
+                    ptt_mode=ptt_mode,
                     vad=self._remote_silero_vad,
                 )
             except Exception as exc:
@@ -5426,11 +5790,22 @@ class RoomVoiceService:
                     self._last_emitted_mono = now_mono_dedup
             local_handler = self._local_command_handler if (emitted and lone_wake_entry is None) else None
 
+        if emitted:
+            with self._ref_veto_lock:
+                self._pending_wake_ref_snap = None
+
         if lone_wake_entry is not None:
+            with self._ref_veto_lock:
+                self._pending_wake_ref_snap = None
             self._extend_wake_duck(ARM_WINDOW_MS / 1000.0 + 1.0)
             return lone_wake_entry
 
         if borderline_dropped:
+            with self._ref_veto_lock:
+                learn_snap = self._pending_wake_ref_snap
+                self._pending_wake_ref_snap = None
+            if not was_manual_wake and src_clean == "mic":
+                self._maybe_learn_false_duck_song(learn_snap, transcript=clean, reason="borderline_no_wake")
             self._release_wake_duck_async()
             self._log_voice_event(
                 "utterance",
@@ -6824,18 +7199,39 @@ class RoomVoiceService:
                     else (cur_mono <= self._ref_oww_veto_until_mono)
                 )
                 veto_peak = float(self._ref_oww_veto_peak or self._ref_oww_last_score)
-            if veto_active:
-                triggered = False
-                self._bump_ref_veto_stat("vetoedWakes", 1)
+                sb_active = (
+                    bool(self.cfg.ref_song_bank_enabled)
+                    and not remote_mic
+                    and cur_mono <= self._ref_song_bank_veto_until_mono
+                )
+                sb_sim = float(self._ref_song_bank_last_sim)
+                sb_id = str(self._ref_song_bank_last_id)
                 eff_ref_thr = float(
                     self.cfg.ref_veto_remote_threshold if remote_mic else self.cfg.ref_veto_threshold
                 )
+                sb_only = bool(sb_active and veto_peak < eff_ref_thr)
+            if veto_active:
+                triggered = False
+                self._bump_ref_veto_stat("vetoedWakes", 1)
+                if sb_active:
+                    self._bump_ref_veto_stat("songBankVetoed", 1)
+                    with self._ref_veto_lock:
+                        for idx, m_id in enumerate(self._song_bank_ids):
+                            if m_id == sb_id:
+                                real_idx = self._song_bank_active_idx_map[idx]
+                                m_obj = self._song_bank_active_meta[real_idx]
+                                m_obj["hits"] = int(m_obj.get("hits") or 0) + 1
+                                m_obj["lastHitMs"] = cur_ms
+                                self._save_ref_song_bank_locked()
+                                break
+                veto_reason = "linein_song_bank_veto" if sb_only else "linein_ref_oww_veto"
                 self.log.info(
-                    "Vetoed Tier-1 wake via Line-In OWW (%s mic=%.3f, ref=%.3f >= %.2f, remote=%s) -> keeping Tier-2 VAD open",
+                    "Vetoed Tier-1 wake via %s (%s mic=%.3f, ref=%.3f, sb=%.2f, remote=%s) -> keeping Tier-2 VAD open",
+                    veto_reason,
                     self.cfg.wake_word,
                     float(score),
                     veto_peak,
-                    eff_ref_thr,
+                    sb_sim if sb_active else 0.0,
                     bool(remote_mic),
                 )
                 self._log_voice_event(
@@ -6846,9 +7242,10 @@ class RoomVoiceService:
                         "threshold": round(float(eff_oww_thr), 3),
                         "ducked": False,
                         "vetoed": True,
-                        "reason": "linein_ref_oww_veto",
+                        "reason": veto_reason,
                         "refOwwScore": round(veto_peak, 3),
                         "refVetoThreshold": round(eff_ref_thr, 3),
+                        **({"songBankSim": round(sb_sim, 3), "songBankId": sb_id} if sb_active else {}),
                         "remoteMic": bool(remote_mic),
                         "dropDb": 0.0,
                         "fromDb": None,
@@ -6877,13 +7274,28 @@ class RoomVoiceService:
                         "micThreshold": round(float(eff_oww_thr), 3),
                         "refOwwScore": round(veto_peak, 3),
                         "refVetoThreshold": round(eff_ref_thr, 3),
+                        **({"songBankSim": round(sb_sim, 3), "songBankId": sb_id} if sb_active else {}),
                         "remoteMic": bool(remote_mic),
-                        "reason": "linein_ref_oww_veto",
+                        "reason": veto_reason,
                     },
                 )
             elif aec_active:
                 self._bump_ref_veto_stat("allowedWakes", 1)
         if triggered:
+            with self._ref_veto_lock:
+                self._pending_wake_ref_snap = None
+                if aec_active and not remote_mic and not self._armed_by_manual_wake and self._ref_emb_ring:
+                    t_e, e_vec, r_sc, r_db = self._ref_emb_ring[-1]
+                    if (cur_mono - t_e) <= 3.0:
+                        self._pending_wake_ref_snap = {
+                            "tsMs": cur_ms,
+                            "mono": cur_mono,
+                            "emb": e_vec.copy(),
+                            "micScore": float(score),
+                            "refOwwScore": float(r_sc),
+                            "lineInDb": float(r_db),
+                            "micProfile": self._active_mic_profile(),
+                        }
             self._rescue_active = False
             self._rescue_chunks.clear()
             self._rescue_post_samples = 0
@@ -7327,6 +7739,7 @@ class RoomVoiceService:
                 and now_ms >= self._oww_in_flight_until_ms
                 and not self._detector.is_user_speaking()
             ):
+                was_manual_timeout = bool(self._armed_by_manual_wake)
                 self._oww_awaiting_cmd = False
                 self._oww_in_flight_until_ms = 0
                 self._armed_by_manual_wake = False
@@ -7336,6 +7749,11 @@ class RoomVoiceService:
                 if self._oww_spotter is not None:
                     self._oww_spotter.reset()
                 self._reset_ref_oww_spotter()
+                with self._ref_veto_lock:
+                    timeout_snap = self._pending_wake_ref_snap
+                    self._pending_wake_ref_snap = None
+                if not was_manual_timeout and timeout_snap is not None:
+                    self._maybe_learn_false_duck_song(timeout_snap, transcript="", reason="oww_armed_timeout_no_utt")
                 self._release_wake_duck_async()
                 with self.lock:
                     self._bump_status_locked()
@@ -7628,6 +8046,15 @@ class RoomVoiceService:
                         self._oww_awaiting_cmd = False
                         self._armed_by_manual_wake = False
                         self._oww_followup_after_lone_wake = False
+                    with self._ref_veto_lock:
+                        miss_snap = self._pending_wake_ref_snap
+                        self._pending_wake_ref_snap = None
+                    if not was_manual_miss and miss_snap is not None:
+                        self._maybe_learn_false_duck_song(
+                            miss_snap,
+                            transcript=raw_debug_text or text,
+                            reason=drop_reason or ("hallucination" if text else "empty_asr"),
+                        )
                     if was_manual_miss and self.cfg.speaker_readback:
                         self.play_error_chime()
                     self._release_wake_duck_async()

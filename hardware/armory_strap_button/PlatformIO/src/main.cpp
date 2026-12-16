@@ -56,6 +56,8 @@ static uint32_t gLastSavedAwakeSec = 0;
 static uint16_t gSleepMin = DEFAULT_SLEEP_MIN;
 static uint32_t gSleepTimeoutMs = WORKOUT_AWAKE_MS;
 static uint8_t gMicGain = DEFAULT_MIC_GAIN;
+static bool gPttTrueMode = true;
+static uint16_t gPttTailMs = DEFAULT_PTT_TAIL_MS;
 static bool gBootTelemetrySent = false;
 static uint32_t gLastTelemetryMs = 0;
 static bool gLastUsbPlugged = false;
@@ -231,6 +233,8 @@ static void populateTelemetryFields(JsonDocument& doc, int battPct, float battV,
   doc["sleep_in_sec"] = sleepInSec;
   doc["long_press_ms"] = buttons.longPressMs;
   doc["multi_tap_ms"] = buttons.multiTapMs;
+  doc["ptt_mode"] = gPttTrueMode ? "true_ptt" : "vad_latch";
+  doc["ptt_tail_ms"] = gPttTailMs;
   doc["ip"] = WiFi.localIP().toString();
   doc["rev"] = FW_REVISION;
   doc["pod"] = isDualMicPod() ? "d2_dual_mic" : "single_mic";
@@ -418,7 +422,8 @@ static void onButtonActionEspNow(const char* action, uint8_t btnId, const char* 
   pkt.flags = (strncmp(gesture, "wake_", 5) == 0 ? 0x01 : 0x00)
             | (battValid ? 0x02 : 0x00)
             | (mic.isReady() ? 0x04 : 0x00)
-            | (gHotMicMode ? 0x08 : 0x00);
+            | (gHotMicMode ? 0x08 : 0x00)
+            | (gPttTrueMode ? 0x10 : 0x00);
   pkt.mode_code = currentModeCode();
   pkt.batt_mv = battMv;
   pkt.awake_sec = gBaseAwakeSec + (millis() / 1000UL);
@@ -469,9 +474,26 @@ static void onButtonActionEspNow(const char* action, uint8_t btnId, const char* 
   ImaAdpcmState adpcmSt = {};
   int16_t pcmBlk[ESPNOW_AUDIO_SAMPLES];
   uint16_t chunkSeq = 0;
-  uint8_t endReason = 0;  // 0 = max_sec
+  uint8_t endReason = 0;  // 0 = max_sec, 1 = server_stop, 2 = mic_err, 3 = ptt_release
+  uint32_t highSinceMs = 0UL;
+  uint32_t releaseAtMs = (gPttTrueMode && digitalRead(PIN_BTN1) == HIGH) ? millis() : 0UL;
 
-  while (chunkSeq < 170) {
+  while (chunkSeq < 240) {
+    if (gPttTrueMode) {
+      if (releaseAtMs == 0UL) {
+        if (digitalRead(PIN_BTN1) == HIGH) {
+          const uint32_t nowPtt = millis();
+          if (highSinceMs == 0UL) highSinceMs = nowPtt;
+          else if ((nowPtt - highSinceMs) >= 15UL) releaseAtMs = nowPtt;
+        } else {
+          highSinceMs = 0UL;
+        }
+      }
+      if (releaseAtMs > 0UL && (millis() - releaseAtMs) >= gPttTailMs) {
+        endReason = 3;
+        break;
+      }
+    }
     if (espnow.stopRequestedFor(streamId)) {
       endReason = 1;
       break;
@@ -596,10 +618,16 @@ static void onButtonAction(const char* action, uint8_t btnId, const char* gestur
     populateTelemetryFields(doc, battPct, battV, battSrc);
     doc["mic_ready"] = mic.isReady();
     doc["mic_gain"] = gMicGain;
+    doc["ptt_mode"] = gPttTrueMode ? "true_ptt" : "vad_latch";
+    doc["ptt_tail_ms"] = gPttTailMs;
     doc["mic_ip"] = WiFi.localIP().toString();
     doc["mic_url"] = String("http://") + WiFi.localIP().toString()
-        + (isDualMicPod() ? "/api/mic/record?sec=5&ch=2&gain=" : "/api/mic/record?sec=5&gain=")
-        + String(gMicGain);
+        + (isDualMicPod() ? "/api/mic/record?sec=" : "/api/mic/record?sec=")
+        + String(DEFAULT_PTT_MAX_SEC)
+        + (isDualMicPod() ? "&ch=2&gain=" : "&gain=")
+        + String(gMicGain)
+        + "&ptt=" + (gPttTrueMode ? "1" : "0")
+        + "&tail_ms=" + String(gPttTailMs);
     String payload;
     serializeJson(doc, payload);
     int code = http.POST(payload);
@@ -863,6 +891,8 @@ static void setupHttp() {
     }
     doc["mic_ready"] = mic.isReady();
     doc["mic_gain"] = gMicGain;
+    doc["ptt_mode"] = gPttTrueMode ? "true_ptt" : "vad_latch";
+    doc["ptt_tail_ms"] = gPttTailMs;
     doc["usb_plugged"] = usb_serial_jtag_is_connected();
 
     // Boot & Wake diagnostics telemetry
@@ -941,6 +971,15 @@ static void setupHttp() {
       if (body["mic_gain"].is<uint8_t>()) {
         gMicGain = constrain(body["mic_gain"].as<uint8_t>(), static_cast<uint8_t>(2), static_cast<uint8_t>(12));
         prefs.putUChar("mic_gain", gMicGain);
+      }
+      if (body["ptt_mode"].is<const char*>()) {
+        const char* pm = body["ptt_mode"];
+        gPttTrueMode = (strcmp(pm, "vad_latch") != 0 && strcmp(pm, "0") != 0 && strcmp(pm, "false") != 0);
+        prefs.putBool("ptt_true", gPttTrueMode);
+      }
+      if (body["ptt_tail_ms"].is<uint16_t>()) {
+        gPttTailMs = constrain(body["ptt_tail_ms"].as<uint16_t>(), static_cast<uint16_t>(50), static_cast<uint16_t>(400));
+        prefs.putUShort("ptt_tail", gPttTailMs);
       }
       if (body["transport"].is<const char*>()) {
         gTransportMode = normalizeTransportMode(body["transport"].as<const char*>());
@@ -1061,13 +1100,15 @@ static void setupHttp() {
     long maxSec = stereo ? 15L : 6L;
     uint8_t sec = server.hasArg("sec") ? static_cast<uint8_t>(constrain(server.arg("sec").toInt(), 1L, maxSec)) : (stereo ? 5 : 3);
     float gain = server.hasArg("gain") ? constrain(server.arg("gain").toFloat(), 1.0f, 16.0f) : static_cast<float>(gMicGain);
+    bool ptt = server.hasArg("ptt") && (server.arg("ptt").toInt() == 1);
+    uint16_t tailMs = server.hasArg("tail_ms") ? static_cast<uint16_t>(constrain(server.arg("tail_ms").toInt(), 50L, 400L)) : gPttTailMs;
     setVoiceWifiBoost(true);
     WiFiClient client = server.client();
     uint32_t samplesSent = 0;
     if (stereo) {
-      mic.streamStereoWav(client, sec, gain, &samplesSent);
+      mic.streamStereoWav(client, sec, gain, &samplesSent, ptt ? PIN_BTN1 : -1, ptt ? tailMs : 0);
     } else {
-      mic.streamWav(client, sec, gain, &samplesSent);
+      mic.streamWav(client, sec, gain, &samplesSent, ptt ? PIN_BTN1 : -1, ptt ? tailMs : 0);
     }
     setVoiceWifiBoost(false);
     gVoiceBoostUntilMs = 0;
@@ -1172,6 +1213,8 @@ void setup() {
   uint8_t savedMode = prefs.getUChar("mode", static_cast<uint8_t>(DEFAULT_LAYOUT_MODE));
   buttons.mode = (PIN_BTN2 < 0 || savedMode == 1) ? ButtonLayoutMode::ONE_BUTTON : ButtonLayoutMode::TWO_BUTTON;
   gMicGain = constrain(prefs.getUChar("mic_gain", DEFAULT_MIC_GAIN), static_cast<uint8_t>(2), static_cast<uint8_t>(12));
+  gPttTrueMode = prefs.getBool("ptt_true", true);
+  gPttTailMs = constrain(prefs.getUShort("ptt_tail", DEFAULT_PTT_TAIL_MS), static_cast<uint16_t>(50), static_cast<uint16_t>(400));
   gTransportMode = normalizeTransportMode(prefs.getString("transport", "wifi").c_str());
   espnow.loadSavedRxMac(prefs);
 

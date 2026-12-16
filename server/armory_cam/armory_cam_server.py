@@ -2636,17 +2636,23 @@ class ClickerConfig:
     long_press_ms: int = 300
     multi_tap_ms: int = 280
     sleep_min: int = 30
+    ptt_mode: str = "true_ptt"  # "true_ptt" | "vad_latch"
+    ptt_tail_ms: int = 150
     single_action: str = "check"
     double_action: str = "record"
     triple_action: str = "undo"
     long_action: str = "voice"
 
     def normalized(self) -> "ClickerConfig":
+        pm_raw = str(self.ptt_mode or "true_ptt").strip().lower()
+        pm = "vad_latch" if pm_raw in ("vad_latch", "latch", "0", "false") else "true_ptt"
         return ClickerConfig(
             enabled=bool(self.enabled),
             long_press_ms=_clamp_clicker_int(self.long_press_ms, 250, 1500, 300),
             multi_tap_ms=_clamp_clicker_int(self.multi_tap_ms, 100, 650, 280),
             sleep_min=_clamp_clicker_int(self.sleep_min, 2, 60, 30),
+            ptt_mode=pm,
+            ptt_tail_ms=_clamp_clicker_int(self.ptt_tail_ms, 50, 400, 150),
             single_action=_clean_clicker_action(self.single_action, "check"),
             double_action=_clean_clicker_action(self.double_action, "record"),
             triple_action=_clean_clicker_action(self.triple_action, "undo"),
@@ -2660,6 +2666,8 @@ class ClickerConfig:
             "longPressMs": c.long_press_ms,
             "multiTapMs": c.multi_tap_ms,
             "sleepMin": c.sleep_min,
+            "pttMode": c.ptt_mode,
+            "pttTailMs": c.ptt_tail_ms,
             "singleAction": c.single_action,
             "doubleAction": c.double_action,
             "tripleAction": c.triple_action,
@@ -2673,11 +2681,15 @@ class ClickerConfig:
         lp = raw.get("longPressMs", raw.get("long_press_ms", raw.get("holdMs", raw.get("hold_ms", 300))))
         mt = raw.get("multiTapMs", raw.get("multi_tap_ms", raw.get("doubleTapMs", raw.get("double_tap_ms", 280))))
         sm = raw.get("sleepMin", raw.get("sleep_min", 30))
+        pm = raw.get("pttMode", raw.get("ptt_mode", "true_ptt"))
+        pt = raw.get("pttTailMs", raw.get("ptt_tail_ms", 150))
         return cls(
             enabled=bool(raw.get("enabled", True)),
             long_press_ms=_clamp_clicker_int(lp, 250, 1500, 300),
             multi_tap_ms=_clamp_clicker_int(mt, 100, 650, 280),
             sleep_min=_clamp_clicker_int(sm, 2, 60, 30),
+            ptt_mode=str(pm or "true_ptt"),
+            ptt_tail_ms=_clamp_clicker_int(pt, 50, 400, 150),
             single_action=_clean_clicker_action(raw.get("singleAction", raw.get("single_action", "check")), "check"),
             double_action=_clean_clicker_action(raw.get("doubleAction", raw.get("double_action", "record")), "record"),
             triple_action=_clean_clicker_action(raw.get("tripleAction", raw.get("triple_action", "undo")), "undo"),
@@ -16479,6 +16491,10 @@ class ArmoryCamService:
                 nxt["podMultiTapMs"] = int(payload["multi_tap_ms"])
             if "sleep_min" in payload:
                 nxt["timeoutSec"] = int(payload["sleep_min"]) * 60
+            if "ptt_mode" in payload:
+                nxt["podPttMode"] = str(payload["ptt_mode"])
+            if "ptt_tail_ms" in payload:
+                nxt["podPttTailMs"] = int(payload["ptt_tail_ms"])
             nxt["cfgSyncPending"] = False
             nxt["lastCfgSyncMs"] = now_ms
             self._clicker_state = nxt
@@ -16516,6 +16532,8 @@ class ArmoryCamService:
             "longPressMs", "long_press_ms", "holdMs", "hold_ms",
             "multiTapMs", "multi_tap_ms", "doubleTapMs", "double_tap_ms",
             "sleepMin", "sleep_min",
+            "pttMode", "ptt_mode",
+            "pttTailMs", "ptt_tail_ms",
         )
         with self.lock:
             prev_cfg = self.clicker_cfg.to_dict()
@@ -16531,10 +16549,19 @@ class ArmoryCamService:
                 nxt.get("podLongPressMs") != cfg.long_press_ms
                 or nxt.get("podMultiTapMs") != cfg.multi_tap_ms
                 or int(nxt.get("timeoutSec") or 1800) != cfg.sleep_min * 60
+                or (nxt.get("podPttMode") is not None and nxt.get("podPttMode") != cfg.ptt_mode)
+                or (nxt.get("podPttTailMs") is not None and nxt.get("podPttTailMs") != cfg.ptt_tail_ms)
+            )
+            ptt_touched = any(k in clean_patch for k in ("pttMode", "ptt_mode", "pttTailMs", "ptt_tail_ms"))
+            ptt_differs = (
+                (nxt.get("podPttMode") is not None and nxt.get("podPttMode") != cfg.ptt_mode)
+                or (nxt.get("podPttTailMs") is not None and nxt.get("podPttTailMs") != cfg.ptt_tail_ms)
             )
             nxt["desiredLongPressMs"] = cfg.long_press_ms
             nxt["desiredMultiTapMs"] = cfg.multi_tap_ms
             nxt["desiredSleepMin"] = cfg.sleep_min
+            nxt["desiredPttMode"] = cfg.ptt_mode
+            nxt["desiredPttTailMs"] = cfg.ptt_tail_ms
             if timings_touched or pod_differs:
                 nxt["cfgSyncPending"] = True
             clean_ip = str(nxt.get("ip") or "192.168.1.34").strip() or "192.168.1.34"
@@ -16543,11 +16570,14 @@ class ArmoryCamService:
 
         synced_now = False
         if sync_pod:
-            payload = {
+            payload: dict[str, Any] = {
                 "long_press_ms": cfg.long_press_ms,
                 "multi_tap_ms": cfg.multi_tap_ms,
                 "sleep_min": cfg.sleep_min,
             }
+            if ptt_touched or ptt_differs:
+                payload["ptt_mode"] = cfg.ptt_mode
+                payload["ptt_tail_ms"] = cfg.ptt_tail_ms
             synced_now = self._push_clicker_config_to_pod(clean_ip, payload)
         status = self.clicker_config_status()
         return {
@@ -16761,6 +16791,12 @@ class ArmoryCamService:
             raw_mt = self._coerce_opt_int(info.get("multi_tap_ms", info.get("multiTapMs")), lo=100, hi=650)
             if raw_mt is not None:
                 nxt["podMultiTapMs"] = raw_mt
+            raw_pm = info.get("ptt_mode", info.get("pttMode"))
+            if raw_pm is not None:
+                nxt["podPttMode"] = "vad_latch" if str(raw_pm).strip().lower() in ("vad_latch", "latch", "0", "false") else "true_ptt"
+            raw_pt = self._coerce_opt_int(info.get("ptt_tail_ms", info.get("pttTailMs")), lo=50, hi=400)
+            if raw_pt is not None:
+                nxt["podPttTailMs"] = raw_pt
             usb_raw = info.get("usb_plugged", info.get("usbPlugged"))
             if isinstance(usb_raw, bool):
                 nxt["usbPlugged"] = usb_raw
@@ -16791,16 +16827,22 @@ class ArmoryCamService:
             drift_sm = raw_sm is not None and raw_sm != cfg.sleep_min
             drift_lp = raw_lp is not None and raw_lp != cfg.long_press_ms
             drift_mt = raw_mt is not None and raw_mt != cfg.multi_tap_ms
+            drift_pm = raw_pm is not None and nxt.get("podPttMode") != cfg.ptt_mode
+            drift_pt = raw_pt is not None and raw_pt != cfg.ptt_tail_ms
             pending = bool(nxt.get("cfgSyncPending"))
-            if evt_name != "sleep" and (pending or drift_sm or drift_lp or drift_mt):
+            if evt_name != "sleep" and (pending or drift_sm or drift_lp or drift_mt or drift_pm or drift_pt):
                 sync_ip = str(nxt.get("ip") or "192.168.1.34")
                 sync_payload = {
                     "long_press_ms": cfg.long_press_ms,
                     "multi_tap_ms": cfg.multi_tap_ms,
                     "sleep_min": cfg.sleep_min,
                 }
+                if drift_pm or drift_pt or nxt.get("podPttMode") is not None:
+                    if drift_pm or drift_pt or (pending and nxt.get("podPttMode") != cfg.ptt_mode):
+                        sync_payload["ptt_mode"] = cfg.ptt_mode
+                        sync_payload["ptt_tail_ms"] = cfg.ptt_tail_ms
                 sync_urgent = pending
-            elif pending and not (drift_sm or drift_lp or drift_mt):
+            elif pending and not (drift_sm or drift_lp or drift_mt or drift_pm or drift_pt):
                 if raw_sm is not None and raw_lp is not None and raw_mt is not None:
                     nxt["cfgSyncPending"] = False
             self._clicker_state = nxt
@@ -17423,11 +17465,13 @@ class ArmoryCamService:
         self.record_clicker_seen(info)
         self._maybe_warn_clicker_low_battery(info)
         src = str(info.get("source") or "armoryclicker_espnow").strip() or "armoryclicker_espnow"
+        is_true_ptt = str(info.get("ptt_mode") or "").strip().lower() == "true_ptt"
         return self.voice.trigger_remote_mic_stream(
             frame_iter=frame_iter,
             source=src,
-            max_sec=4.5,
+            max_sec=(6.0 if is_true_ptt else 4.5),
             silence_stop_sec=0.50,
+            ptt_mode=is_true_ptt,
             on_stop=on_stop,
         )
 
@@ -17520,12 +17564,14 @@ class ArmoryCamService:
             mic_ready = bool(info.get("mic_ready"))
             mic_url = str(info.get("mic_url") or "").strip()
             if mic_ready and (mic_url.startswith("http://192.168.") or mic_url.startswith("http://127.0.0.1")):
+                is_true_ptt = (str(info.get("ptt_mode") or "").strip().lower() == "true_ptt") or ("ptt=1" in mic_url)
                 return self.voice.trigger_remote_mic_wake(
                     mic_url=mic_url,
                     source=src,
-                    max_sec=4.5,
+                    max_sec=(6.0 if is_true_ptt else 4.5),
                     silence_stop_sec=0.50,
                     lead_delay_ms=0,
+                    ptt_mode=is_true_ptt,
                 )
             return self.voice.trigger_manual_wake(source=src, arm_window_ms=4_500)
         if clean == "check":
@@ -32541,6 +32587,12 @@ def create_app(service: ArmoryCamService) -> Flask:
             service.save_config()
             cfg_dict = service.voice_cfg.to_dict()
         return jsonify({"ok": True, "config": cfg_dict, "status": service.voice.status_dict()})
+
+    @app.post("/api/voice/ref-veto/purge")
+    def api_voice_ref_veto_purge() -> Response:
+        body = request.get_json(silent=True) or {}
+        res = service.voice.purge_ref_song_bank(all_profiles=bool(body.get("allProfiles")))
+        return jsonify({**res, "status": service.voice.status_dict()})
 
     @app.post("/api/voice/test-listen")
     def api_voice_test_listen() -> Response:

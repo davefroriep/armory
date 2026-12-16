@@ -492,12 +492,14 @@ class EspNowBridge:
             adc_valid = bool(flags & 0x02)
             mic_ready = bool(flags & 0x04)
             hot_mic_flag = bool(flags & 0x08)
+            true_ptt_flag = bool(flags & 0x10)
             batt_v, batt_pct = mv_to_batt_pct(batt_mv if adc_valid else 0)
             meta: dict[str, Any] = {
                 "source": "armoryclicker_espnow",
                 "transport": clicker_mode or "espnow_ptt",
                 "clicker_mode": clicker_mode,
                 "hot_mic_active": hot_mic_flag,
+                "ptt_mode": "true_ptt" if true_ptt_flag else "vad_latch",
                 "mac": mac_str,
                 "rssi": int(rssi),
                 "seq": int(seq),
