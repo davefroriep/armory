@@ -207,6 +207,70 @@ class DecideTests(unittest.TestCase):
         self.assertTrue(pc_wu.confident)
         self.assertEqual(number_key(pc_wu.text), ("45", "10"))
 
+    def test_room_av_commands_pass_and_lyrics_stay_rejected(self) -> None:
+        for cmd in (
+            "Hey Jarvis, turn off the TV.",
+            "turn on the TV",
+            "shut down",
+            "movie mode",
+            "switch to HDMI 1",
+        ):
+            self.assertTrue(looks_like_command(cmd), f"Expected room/AV cmd valid: {cmd!r}")
+
+        # Stage-1 confident base.en + non-command Parakeet must decide immediately without escalating
+        d_tv = decide(
+            [Cand("base", "Hey Jarvis, turn off the TV.", -0.067), Cand("parakeet", "Major habits.")],
+            is_halluc=_h,
+        )
+        self.assertTrue(d_tv.confident)
+        self.assertEqual(d_tv.reason, "base_confident")
+        self.assertEqual(d_tv.text, "Hey Jarvis, turn off the TV.")
+
+        # Last night's actual 20:00:16 conflict (Parakeet misheard wake as "Major habits turn off the T V.") resolves cleanly by Stage 2 majority
+        d_tv2 = decide(
+            [
+                Cand("base", "Hey Jarvis, turn off the TV.", -0.067),
+                Cand("parakeet", "Major habits turn off the T V."),
+                Cand("small", "Hey Jarvis, turn off the TV.", -0.306),
+            ],
+            is_halluc=_h,
+        )
+        self.assertTrue(d_tv2.confident)
+        self.assertEqual(d_tv2.reason, "majority")
+        self.assertEqual(d_tv2.text, "Hey Jarvis, turn off the TV.")
+
+        for lyric in ("Come on.", "Let me down.", "Turn around.", "Take it off."):
+            self.assertFalse(looks_like_command(lyric), f"Lyric snippet falsely matched: {lyric!r}")
+
+    def test_silence_guarded_allows_dual_wake_when_parakeet_heard_speech(self) -> None:
+        # Both small + kim heard wake-prefixed "Hey Jarvis, close your." while Parakeet heard speech (not silence)
+        d = decide(
+            [
+                Cand("base", "Hey Jarvis, pull you.", -0.325),
+                Cand("parakeet", "Hey Johnny, how are you?"),
+                Cand("small", "Hey Jarvis, close your.", -0.621),
+                Cand("kim", "Hey Jarvis, close your.", -0.595),
+            ],
+            final=True,
+            is_halluc=_h,
+        )
+        self.assertTrue(d.confident)
+        self.assertNotEqual(d.reason, "silence_guarded")
+        self.assertEqual(d.text, "Hey Jarvis, close your.")
+
+        # Single-source Whisper guess when Parakeet heard non-command speech must stay guarded
+        d_single = decide(
+            [
+                Cand("base", "Hey Jarvis, pull you.", -0.325),
+                Cand("parakeet", "Hey Johnny, how are you?"),
+                Cand("small", "Hey Jarvis, close your.", -0.621),
+            ],
+            final=True,
+            is_halluc=_h,
+        )
+        self.assertFalse(d_single.confident)
+        self.assertEqual(d_single.reason, "silence_guarded")
+
     def test_exhaustive_real_command_zero_miss_matrix(self) -> None:
         real_commands = [
             # Log current (weight + reps, reps at weight, bodyweight, holds, reps-only, RPE)

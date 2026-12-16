@@ -55,6 +55,8 @@ _CMD_WORDS = (
     "uncheck", "clear", "previous", "prev", "film", "complete",
     "buddy", "solo", "guest", "remote", "wallboard", "treadmill",
     "bw", "rpe", "pr", "checked", "logged", "music",
+    "tv", "cube", "smartspin", "spin", "hdmi", "denon",
+    "movie", "night", "mode", "shutdown", "power", "unpause",
 )
 
 # Closed vocabulary of legitimate non-number tokens around numeric commands (kills OOV prefixes like "Be 15 for 6").
@@ -80,7 +82,7 @@ _NUMERIC_ALLOWED_WORDS = frozenset({
     "treadmill", "music", "movie", "night", "mode", "tv", "cube", "wallboard",
     "remote", "launch", "buddy", "solo", "guest", "pr", "here", "just", "back",
     "half", "point", "dot", "please", "uh", "um", "alright", "ahead",
-})
+}) | frozenset(_CMD_WORDS)
 
 _STRUCTURAL_CMD_RE = re.compile(
     r"\b(?:set\s+\d+|exercise|replay|go\s+to|jump\s+to|switch\s+to|move\s+to|play|volume|pr|here)\b",
@@ -299,7 +301,11 @@ def looks_like_command(text: str, extra_vocab: Iterable[str] = ()) -> bool:
         r"\b(?:(?:next|previous|prev|go\s+to|jump\s+to|switch\s+to)\s+exercise"
         r"|(?:go|jump|switch|move)\s+to\s+(?:[1-9]\s*[a-d]|set\s+\d+)"
         r"|(?:add(?:\s+(?:a|1|one|another))?|(?:1|one)\s+more)\s+set"
-        r"|go\s+back|(?:night|treadmill|movie|music)\s+mode|is\s+here)\b",
+        r"|go\s+back|(?:night|treadmill|movie|music)\s+mode|is\s+here"
+        r"|(?:turn|switch|power|shut)\s+(?:on|off|down)"
+        r"|(?:open|close)\s+up"
+        r"|volume\s+(?:up|down)"
+        r"|(?:next|previous|prev|skip)\s+(?:song|track|camera))\b",
         clean,
     ):
         return True
@@ -392,11 +398,16 @@ def _active_weight_bonus(
     return bonus
 
 
+_WAKE_PREFIX_RE = re.compile(r"^\s*hey\s+(?:jarvis|armory|pixel)\b", re.I)
+
+
 def _whisper_silence_guarded(
     cand: Cand,
     *,
     parakeet_ran: bool,
     parakeet_valid: bool,
+    parakeet_empty: bool = True,
+    sig_agree_count: int = 1,
 ) -> bool:
     """True when a Whisper output is near-certain garbage (lp < -1.05) or a lone silence hallucination."""
     if cand.src in WHISPER_SOURCES and cand.lp is not None and float(cand.lp) < -1.05:
@@ -407,6 +418,13 @@ def _whisper_silence_guarded(
         return False
     sig = command_sig(cand.text)
     if sig[0] == "words" and len(sig[1]) <= 2 and cand.eff_lp < LP_SILENCE_GUARD:
+        if (
+            not parakeet_empty
+            and sig_agree_count >= 2
+            and cand.eff_lp >= -0.75
+            and _WAKE_PREFIX_RE.match(cand.text)
+        ):
+            return False
         return True
     return False
 
@@ -423,6 +441,7 @@ def decide(
     """Pick the best candidate so far. ``confident=True`` means the caller may stop escalating."""
     all_cands = list(cands)
     parakeet_ran = any(c.src in PARAKEET_SOURCES for c in all_cands)
+    parakeet_empty = parakeet_ran and all(not c.text for c in all_cands if c.src in PARAKEET_SOURCES)
     pc_checked = any(c.src in ("pc", "pc_parakeet") for c in all_cands) if has_pc_candidate is None else bool(has_pc_candidate)
     pool = [c for c in all_cands if c.text and not (is_halluc and is_halluc(c.text))]
     valid = [c for c in pool if c.valid]
@@ -430,10 +449,20 @@ def decide(
         return Decision(None, False, "no_valid_candidate")
 
     parakeet_valid = any(c.src in PARAKEET_SOURCES for c in valid)
+    sig_non_garbage_srcs: dict[tuple, set[str]] = {}
+    for c in valid:
+        if c.eff_lp >= -0.75:
+            sig_non_garbage_srcs.setdefault(command_sig(c.text), set()).add(c.src)
 
     filtered = [
         c for c in valid
-        if not _whisper_silence_guarded(c, parakeet_ran=parakeet_ran, parakeet_valid=parakeet_valid)
+        if not _whisper_silence_guarded(
+            c,
+            parakeet_ran=parakeet_ran,
+            parakeet_valid=parakeet_valid,
+            parakeet_empty=parakeet_empty,
+            sig_agree_count=len(sig_non_garbage_srcs.get(command_sig(c.text), ())),
+        )
     ]
     if not filtered:
         return Decision(None, False, "silence_guarded")

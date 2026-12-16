@@ -160,3 +160,9 @@
 
 - ✅ **D012** (2026-12-12) **Unified Treadmill Cockpit & Freestyle Run/Rest** — Replaced global bottom work-bump bar on treadmill runs with in-card hold-to-repeat +-0.1 mph, +-0.5% grade, and +-15s time steppers in NOW card (planned speed/grade freeze past bars and carry to remaining same-kind blocks; time edits active block only). Upgraded Free Run / Walk to the same minimalist cockpit with independent Run/Rest memory, 1:00 countdown + +-15s + infinity toggle, and prominent top placement on #/treadmill.
   - Evidence: 28 test files / 369 tests pass; 2-pass Playwright dogfood at 393x851 & 360x740 with 0px layout shift and crash-resume verified.
+
+## voice
+
+- ✅ **D044** (2026-12-16) **Decouple wake duck pool, expand AV arbiter terms, fix silence_guarded & audit OWW label** — Separate _wake_duck_pool from single-worker _local_cmd_pool so follow-up wakes duck immediately behind slow ADB/Denon macros; add unambiguous AV words/phrases to voice_arbiter and union _CMD_WORDS into _NUMERIC_ALLOWED_WORDS; allow 2-stage wake-prefixed agreement when Parakeet heard non-empty speech; log Tier-1 asrDropped utterances and fix nightly_voice_audit OWW threshold classification.
+  - Evidence: Replayed 2026-12-15 20:00:16-20:00:52 tapes: TV-off blocked _local_cmd_pool 6.75s and escalated 3.6s through Kim; 20:00:25 close-gym woke at 0.498, queued 4s, and was silently dropped by silence_guarded. All unit + 4-suite stress tests pass.
+  - Files: server/armory_cam/room_voice.py, server/armory_cam/voice_arbiter.py, server/armory_cam/nightly_voice_audit.py

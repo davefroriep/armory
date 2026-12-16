@@ -18622,6 +18622,143 @@ class TestTonightFixesRegression(unittest.TestCase):
                 svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_wake_duck_not_blocked_by_slow_local_command(self) -> None:
+        gate = threading.Event()
+        cmd_entered = threading.Event()
+        duck_begun = threading.Event()
+        svc_v = rv.RoomVoiceService(
+            config=rv.RoomVoiceConfig(
+                enabled=False,
+                wake_word="hey jarvis",
+                wake_engine="openwakeword",
+                wake_threshold=0.46,
+                speaker_readback=False,
+            ),
+            speak_fn=lambda _txt: True,
+            on_fallback_transcript=lambda _txt: False,
+            wake_duck_callbacks={
+                "begin": lambda: duck_begun.set() or {"ducked": True, "dropDb": 6.5, "fromDb": -14.5, "toDb": -21.0},
+                "end": lambda: True,
+            },
+            allow_hardware_audio=False,
+        )
+
+        class _FakeOww:
+            ready = True
+            def push_samples(self, _pcm, *, now_mono=0.0, threshold_override=None):
+                return True, 0.85
+            def reset(self):
+                return None
+
+        svc_v._oww_spotter = _FakeOww()  # type: ignore[assignment]
+        svc_v.start()
+        try:
+            assert svc_v._local_cmd_pool is not None
+            svc_v._local_cmd_pool.submit(lambda: (cmd_entered.set(), gate.wait(timeout=3.0)))
+            self.assertTrue(cmd_entered.wait(timeout=1.5))
+
+            pcm = np.full(1280, 0.1, dtype=np.float32)
+            svc_v._ingest_pcm16_inner(
+                pcm,
+                vad_in=None,
+                aec_active=False,
+                muted=False,
+                now_ms=int(time.time() * 1000),
+                cur_mono=time.monotonic(),
+            )
+            self.assertTrue(duck_begun.wait(timeout=1.0), "Wake duck should not wait behind slow local command")
+        finally:
+            gate.set()
+            svc_v.stop()
+
+    def test_tier1_oww_dropped_asr_logs_event(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="ac_asr_drop_log_"))
+        log_path = tmp / "logs" / "voice_events.jsonl"
+        svc_v = rv.RoomVoiceService(
+            config=rv.RoomVoiceConfig(
+                enabled=False,
+                wake_word="hey jarvis",
+                wake_engine="openwakeword",
+                wake_threshold=0.46,
+                speaker_readback=False,
+            ),
+            speak_fn=lambda _txt: True,
+            on_fallback_transcript=lambda _txt: False,
+            root_dir=tmp,
+            allow_hardware_audio=False,
+        )
+        import types
+
+        svc_v._parakeet = types.SimpleNamespace(ready=True, recognize=lambda _a: "Hey Johnny, how are you?")  # type: ignore[assignment]
+        svc_v._fast_model = object()
+        svc_v._model = object()
+        svc_v._vocal = types.SimpleNamespace(ready=False)  # type: ignore[assignment]
+        svc_v._transcribe_conf = lambda _a, **kw: ("Hey Jarvis, pull you.", -0.35) if kw.get("model_override") is not None else ("Hey Jarvis, close your.", -0.621)  # type: ignore[method-assign]
+
+        svc_v.start()
+        try:
+            pcm = np.full(16000, 0.05, dtype=np.float32)
+            svc_v._enqueue_utterance((pcm, True, False, 0.0, {"owwScore": 0.498, "aecActive": True}))
+            deadline = time.monotonic() + 3.0
+            rows = []
+            while time.monotonic() < deadline:
+                if log_path.is_file():
+                    rows = [json.loads(ln) for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                    if any(r.get("asrDropped") for r in rows):
+                        break
+                time.sleep(0.05)
+            dropped = [r for r in rows if r.get("asrDropped")]
+            self.assertEqual(len(dropped), 1)
+            self.assertEqual(dropped[0]["tier"], "tier1_oww")
+            self.assertFalse(dropped[0]["emitted"])
+            self.assertAlmostEqual(dropped[0]["owwScore"], 0.498, places=3)
+            self.assertEqual(dropped[0]["reason"], "silence_guarded")
+        finally:
+            svc_v.stop()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_audit_never_labels_above_threshold_as_oww_below_threshold(self) -> None:
+        import nightly_voice_audit as nva
+
+        ts = 1797382825000
+        summary_triggered = {
+            "scorecard": {"totalCommands": 1, "landed": 0, "falseEmits": 0},
+            "baselineSweep": {"wake_threshold": 0.46},
+            "commands": [
+                {
+                    "ts_ms": ts,
+                    "clock": "20:00:25",
+                    "transcript": "Hey Jarvis, close the gym.",
+                    "status": "MISSED",
+                    "mic_db": -28.1,
+                    "snr_db": 4.4,
+                    "oww_peak": 0.992,
+                }
+            ],
+            "anomalies": {},
+            "tuning": {},
+        }
+        aa1 = nva.diagnose_audit_after_action(summary=summary_triggered, live_events=[])
+        self.assertEqual(aa1["missAnalyses"][0]["category"], "oww_triggered_not_emitted")
+        self.assertNotIn("below live wake threshold", aa1["missAnalyses"][0]["rootCause"])
+
+        events_asr_drop = [
+            {
+                "kind": "utterance",
+                "tier": "tier1_oww",
+                "tsMs": ts + 1500,
+                "utteranceTsMs": ts + 1500,
+                "emitted": False,
+                "asrDropped": True,
+                "reason": "silence_guarded",
+                "transcript": "Hey Jarvis, close your.",
+                "owwScore": 0.70,
+            }
+        ]
+        aa2 = nva.diagnose_audit_after_action(summary=summary_triggered, live_events=events_asr_drop)
+        self.assertEqual(aa2["missAnalyses"][0]["category"], "oww_woke_asr_dropped")
+        self.assertIn("silence_guarded", aa2["missAnalyses"][0]["rootCause"])
+
 
 if __name__ == "__main__":
     unittest.main()

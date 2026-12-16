@@ -3076,6 +3076,7 @@ class RoomVoiceService:
         self._aec_consec_stalls: int = 0
         self._aec_stall_window_mono: float = 0.0
         self._local_cmd_pool: concurrent.futures.ThreadPoolExecutor | None = None
+        self._wake_duck_pool: concurrent.futures.ThreadPoolExecutor | None = None
         self._detector = UtteranceDetector(
             vad_threshold=self.cfg.vad_threshold,
             min_speech_ms=self.cfg.min_speech_ms,
@@ -3184,6 +3185,11 @@ class RoomVoiceService:
                     max_workers=1,
                     thread_name_prefix="armory-voice-cmd",
                 )
+            if self._wake_duck_pool is None:
+                self._wake_duck_pool = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=1,
+                    thread_name_prefix="armory-voice-wake",
+                )
             if self.cfg.enabled:
                 self._ensure_model_loading_locked()
             if self._allow_hardware_audio and self.cfg.enabled:
@@ -3231,6 +3237,10 @@ class RoomVoiceService:
         self._local_cmd_pool = None
         if pool is not None:
             pool.shutdown(wait=False, cancel_futures=True)
+        wake_pool = self._wake_duck_pool
+        self._wake_duck_pool = None
+        if wake_pool is not None:
+            wake_pool.shutdown(wait=False, cancel_futures=True)
 
     def stop_s330_playback(self) -> None:
         """Cancel any active PowerConf S330 speaker playback cleanly."""
@@ -6523,7 +6533,7 @@ class RoomVoiceService:
                 end_silence_ms=520,
                 initial_silence_ms=1350,
             )
-            pool = self._local_cmd_pool
+            pool = self._wake_duck_pool
             if pool is not None and not self._stop_event.is_set():
                 try:
                     pool.submit(self._on_oww_wake_detected, score, eff_oww_thr)
@@ -7088,6 +7098,8 @@ class RoomVoiceService:
             t0 = time.perf_counter()
             text = ""
             asr_lp: float | None = None
+            drop_reason = ""
+            raw_debug_text = ""
             with self.lock:
                 has_custom_fn = self._asr_transcribe_fn is not None
                 fast_mdl = self._fast_model if not has_custom_fn else None
@@ -7164,9 +7176,12 @@ class RoomVoiceService:
                             text, asr_lp = _arb_normalize_for_app(raw_fb), fb_lp
                         else:
                             text, asr_lp = "", fb_lp
+                            drop_reason = str(d.reason or "dual_brain_rejected")
+                            raw_debug_text = str(d.text or raw_fb or next((c.text for c in reversed(cands) if c.text), "")).strip()
                 except Exception as exc:
                     self.log.warning("S330 Dual-Brain ASR error: %s", exc)
                     text = ""
+                    drop_reason = "dual_brain_error"
             else:
                 try:
                     text, asr_lp = self._transcribe_conf(audio16, from_rescue=from_rescue, remote_mic=remote_mic)
@@ -7213,6 +7228,21 @@ class RoomVoiceService:
                     if was_manual_miss and self.cfg.speaker_readback:
                         self.play_error_chime()
                     self._release_wake_duck_async()
+                    self._log_voice_event(
+                        "utterance",
+                        {
+                            "tier": "tier1_oww",
+                            "source": ("manual_wake" if was_manual_miss else "mic"),
+                            "utteranceTsMs": int(time.time() * 1000),
+                            "emitted": False,
+                            "asrDropped": True,
+                            "reason": drop_reason or ("hallucination" if text else "empty_asr"),
+                            "transcript": raw_debug_text or text,
+                            "owwScore": round(float(oww_score), 3) if oww_score is not None else 0.0,
+                            "latencyMs": int(dt_ms),
+                            "rescueScore": 0.0,
+                        },
+                    )
                 continue
             if remote_mic:
                 self._save_remote_mic_debug_clip(

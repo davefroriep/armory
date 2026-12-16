@@ -2031,9 +2031,15 @@ def diagnose_audit_after_action(
             for ev in utterances
             if ev.get("rescueDropped") and -500 <= (_emit_ts_ms(ev) - ts_ms) <= 6500
         ]
+        near_asr_drops = [
+            ev
+            for ev in utterances
+            if ev.get("asrDropped") and -1500 <= (_emit_ts_ms(ev) - ts_ms) <= 7500
+        ]
 
         ev_oww = float((near_duck or {}).get("score") or 0.0)
         eff_oww = max(oww_peak, ev_oww)
+        live_thr = float((near_duck or {}).get("threshold") or (summary.get("baselineSweep") or {}).get("wake_threshold") or 0.46)
 
         if near_idle:
             drop_ev = near_idle[0]
@@ -2089,10 +2095,35 @@ def diagnose_audit_after_action(
             _add_mod(
                 "Tightened audit unbiased verification window (-0.8s to +2.5s) to prevent adjacent real commands from validating background speech."
             )
+        elif near_asr_drops:
+            asr_ev = near_asr_drops[0]
+            asr_reason = str(asr_ev.get("reason") or "asr_dropped")
+            asr_txt = str(asr_ev.get("transcript") or "").strip()
+            category = "oww_woke_asr_dropped"
+            root_cause = (
+                f"OWW woke ({eff_oww:.3f}), but Dual-Brain ASR dropped {asr_txt!r} ({asr_reason})."
+            )
+            proposed_fix = (
+                "Review Dual-Brain ASR/arbiter rejection reason and expand command grammar or silence-guard rules if a real command was rejected."
+            )
+            _add_mod(
+                f"Inspect Tier-1 ASR drops ({asr_reason}) so genuine wake-triggered commands aren't silently discarded."
+            )
+        elif eff_oww >= live_thr or near_duck is not None:
+            category = "oww_triggered_not_emitted"
+            root_cause = (
+                f"OWW peaked at {eff_oww:.3f} (above live wake threshold {live_thr:.2f}) but ASR/pipeline did not emit (check ASR drop, queue delay, or borderline silent verify)."
+            )
+            proposed_fix = (
+                "Check voice_events.jsonl for asrDropped / queue delay or borderline_music_silent_verify around this timestamp."
+            )
+            _add_mod(
+                "Check Tier-1 ASR drop / wake-duck queue latency when OWW triggers above threshold without emitting."
+            )
         elif eff_oww >= 0.15:
             category = "oww_below_threshold"
             root_cause = (
-                f"OWW peaked at {eff_oww:.3f} (below live wake threshold) and Tier-2 rescue did not emit."
+                f"OWW peaked at {eff_oww:.3f} (below live wake threshold {live_thr:.2f}) and Tier-2 rescue did not emit."
             )
             proposed_fix = (
                 "Enroll 5-10 training reps of the missed phrasing in Wake Studio or nudge wakeThreshold down slightly if false ducks stay 0."
