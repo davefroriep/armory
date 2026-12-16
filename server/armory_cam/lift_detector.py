@@ -1383,10 +1383,11 @@ def detect_lift_blocks_from_pose(
         if (
             0.32 <= med_cx <= 0.78
             and cx_std <= 0.025
-            and med_bh <= 0.72
+            and 0.28 <= med_bh <= 0.72
             and wr_span <= 0.072
             and -0.25 <= med_w2s <= 0.72
             and med_elb <= 145.0
+            and (med_bh >= 0.38 or _span_has_real_motion(frames_gray, frames, s, e))
         ):
             iso_spans.append((s, e))
 
@@ -1504,7 +1505,14 @@ def detect_lift_blocks_from_pose(
             s, e, cyc = best_bench
             candidates.append((s, e, "bench", cyc))
         elif iso_spans and (not validated_dyn or best_iso_dur >= max(16.0, best_dyn_dur * 1.4)):
-            s, e = max(iso_spans, key=lambda sp: frames[sp[1]].t - frames[sp[0]].t)
+            def _iso_rank(sp: tuple[int, int]) -> tuple[int, float, float]:
+                sp_s, sp_e = sp
+                sp_pres = [frames[k].bh for k in range(sp_s, sp_e + 1) if frames[k].present]
+                sp_bh = float(np.median(sp_pres)) if sp_pres else 0.0
+                dur_sp = frames[sp_e].t - frames[sp_s].t
+                return (1 if sp_bh >= 0.40 else 0, min(60.0, dur_sp), frames[sp_e].t)
+
+            s, e = max(iso_spans, key=_iso_rank)
             candidates.append((s, e, "isometric", None))
         elif best_dyn is not None:
             s, e, cyc = best_dyn

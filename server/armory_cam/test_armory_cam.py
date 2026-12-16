@@ -18759,6 +18759,212 @@ class TestTonightFixesRegression(unittest.TestCase):
         self.assertEqual(aa2["missAnalyses"][0]["category"], "oww_woke_asr_dropped")
         self.assertIn("silence_guarded", aa2["missAnalyses"][0]["rootCause"])
 
+    def test_lift_detector_rejects_mirror_ghost_isometric_span(self) -> None:
+        from server.armory_cam import lift_detector as ld
+
+        def _mk(t: float, *, cx: float, bh: float, elb: float = 110.0, w2s: float = 0.20) -> ld.PoseFrame:
+            return ld.PoseFrame(
+                t=float(t), present=True, cx=cx, cy=0.50, bw=bh * 0.45, bh=bh, torso_ang=8.0,
+                sh_y=0.28, hip_y=0.55, wrist_y=0.40, wrist_to_sh_y=w2s, elbow_ang=elb,
+                knee_ang=170.0, ankle_x=cx, ankle_y=0.85, torso_len=0.27, hip_ankle_dy=0.30,
+            )
+
+        frames: list[ld.PoseFrame] = []
+        t = 0.0
+        while t <= 92.0:
+            if t <= 53.0:
+                # Tiny distant/mirror reflection (bh=0.10) standing still for 53s
+                frames.append(_mk(t, cx=0.61, bh=0.10))
+            elif t < 62.0:
+                # Walking over to station
+                frames.append(_mk(t, cx=0.45 + 0.02 * (t - 53.0), bh=0.45, w2s=0.60, elb=160.0))
+            elif t <= 87.0:
+                # Actual foreground standing calf raise / isometric stance (bh=0.63) for 25s
+                frames.append(_mk(t, cx=0.54, bh=0.63))
+            else:
+                frames.append(_mk(t, cx=0.35, bh=0.45, w2s=0.60, elb=160.0))
+            t += 0.4
+
+        blk = ld.detect_lift_blocks_from_pose(frames, clip_dur_sec=92.0, multi_block=False)
+        self.assertEqual(len(blk), 1)
+        self.assertGreaterEqual(blk[0]["startSec"], 60.0, f"Picked mirror ghost instead of foreground lift: {blk[0]}")
+        self.assertLessEqual(blk[0]["endSec"], 89.0)
+
+    def test_pick_grooved_rep_start_and_suggest_rep_windows_grooved(self) -> None:
+        import cv2
+        import numpy as np
+
+        # 1) Direct unilateral 30-rep test with a 5.1s foot-switch outlier at Rep 15 (index 14)
+        uni_reps: list[dict[str, object]] = []
+        cur = 2.0
+        for idx in range(30):
+            dur = 5.1 if idx == 14 else 1.8
+            amp = 8.0 if idx == 14 else 22.0
+            uni_reps.append({
+                "num": idx + 1,
+                "startSec": round(cur, 2),
+                "midSec": round(cur + dur * 0.5, 2),
+                "endSec": round(cur + dur, 2),
+                "durSec": dur,
+                "amp": amp,
+                "halfRatio": 0.5,
+            })
+            cur += dur
+
+        i1 = ac.ArmoryCamService._pick_grooved_rep_start(uni_reps, 1, is_unilateral=True)
+        i3 = ac.ArmoryCamService._pick_grooved_rep_start(uni_reps, 3, is_unilateral=True)
+        self.assertNotEqual(i1, 14)
+        self.assertTrue(all(j != 14 for j in range(i3, i3 + 3)))
+        self.assertLess(i3 + 2, 14)
+
+        # 2) Bilateral 10-rep set with slow irregular reps at indices 4 and 5
+        bi_reps: list[dict[str, object]] = []
+        cur = 1.0
+        for idx in range(10):
+            dur = 4.2 if idx in (4, 5) else 1.8
+            bi_reps.append({
+                "num": idx + 1,
+                "startSec": round(cur, 2),
+                "midSec": round(cur + dur * 0.5, 2),
+                "endSec": round(cur + dur, 2),
+                "durSec": dur,
+                "amp": 20.0,
+                "halfRatio": 0.5,
+            })
+            cur += dur
+        bi_i1 = ac.ArmoryCamService._pick_grooved_rep_start(bi_reps, 1, is_unilateral=False)
+        bi_i3 = ac.ArmoryCamService._pick_grooved_rep_start(bi_reps, 3, is_unilateral=False)
+        self.assertNotIn(bi_i1, (4, 5))
+        self.assertTrue(all(j not in (4, 5) for j in range(bi_i3, bi_i3 + 3)))
+
+        # 3) HTTP suggest_rep_windows: BSS skips foot switch & center_fallback scales to repCount=1 (3.5s)
+        tmp = Path(tempfile.mkdtemp(prefix="armory_grooved_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(
+                root_dir=tmp,
+                drive_backup_dir="",
+                voice_autostart=False,
+                share_publish_enabled=False,
+            )
+            cdir = svc.clips_root / "2026-12-15"
+            cdir.mkdir(parents=True, exist_ok=True)
+            clip_bss = cdir / "Smith_Machine_Bulgarian_Split_Squat_191847_02731d.mp4"
+            clip_est = cdir / "Mystery_Lift_194306_9be740.mp4"
+            for clip_p in (clip_bss, clip_est):
+                vw = cv2.VideoWriter(str(clip_p), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (160, 200))
+                frame = np.zeros((200, 160, 3), dtype=np.uint8)
+                for _ in range(600):
+                    vw.write(frame)
+                vw.release()
+
+            # Build 61 extrema (30 reps) on 60s timeline where Rep 15 (idx 28..30) spans 26.0..31.1s
+            times = np.linspace(0.0, 60.0, 601)
+            ext: list[tuple[int, float, str]] = []
+            t_cur = 2.0
+            for r in range(30):
+                d = 5.1 if r == 14 else 1.7
+                ext.append((int(round(t_cur * 10)), -10.0, "min"))
+                ext.append((int(round((t_cur + d * 0.5) * 10)), 10.0 if r != 14 else 2.0, "max"))
+                t_cur += d
+            ext.append((int(round(t_cur * 10)), -10.0, "min"))
+
+            app = ac.create_app(svc)
+            client = app.test_client()
+            with mock.patch.object(ac.bt, "extract_equipment_track", return_value={"extrema": ext, "times": times}):
+                r_bss = client.post("/api/clips/suggest_rep_windows", json={
+                    "repCount": 1,
+                    "items": [{
+                        "key": "k-bss",
+                        "exId": "smith-machine-bulgarian-split-squat",
+                        "exName": "Smith Machine Bulgarian Split Squat",
+                        "loggedReps": 15,
+                        "camera": "Smith Cam",
+                        "lanUrl": "/clips/2026-12-15/Smith_Machine_Bulgarian_Split_Squat_191847_02731d.mp4",
+                    }],
+                })
+            self.assertEqual(r_bss.status_code, 200, r_bss.data)
+            sug_bss = r_bss.get_json()["items"][0]["suggested"]
+            self.assertNotEqual(sug_bss["startIdx"], 14)
+
+            with mock.patch.object(ac.bt, "extract_equipment_track", return_value=None), \
+                 mock.patch.object(ac.ld, "_detect_rep_cycles", return_value=None):
+                r_est = client.post("/api/clips/suggest_rep_windows", json={
+                    "repCount": 1,
+                    "items": [{
+                        "key": "k-est",
+                        "exName": "Mystery Lift",
+                        "camera": "Fly Machine Cam",
+                        "lanUrl": "/clips/2026-12-15/Mystery_Lift_194306_9be740.mp4",
+                    }],
+                })
+            self.assertEqual(r_est.status_code, 200, r_est.data)
+            sug_est = r_est.get_json()["items"][0]["suggested"]
+            self.assertEqual(sug_est["durSec"], 3.5)
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_auto_clip_recent_routes_standing_calf_raise_to_marker_bar_first(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="ac_calf_route_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(
+                root_dir=tmp,
+                drive_backup_dir="",
+                voice_autostart=False,
+                share_publish_enabled=False,
+            )
+            now_ms = int(time.time() * 1000)
+            smith_cam = next((c for c in svc.cameras if "smith" in c.name.lower()), None)
+            if smith_cam is None:
+                svc.cameras[0].name = "Smith Cam"
+                smith_cam = svc.cameras[0]
+
+            methods_tried: list[str] = []
+            encode_fps: list[float] = []
+
+            def fake_encode(cam_cfg, sid, s_ms, e_ms, out_path, *, scan_fps=12.5):
+                encode_fps.append(float(scan_fps))
+                out_path.write_bytes(b"fake_mp4")
+                return True
+
+            def fake_detect(method, **kw):
+                methods_tried.append(method)
+                if method == "marker_bar":
+                    return (now_ms - 35_000, now_ms - 5_000)
+                return None
+
+            svc._encode_smart_scan_clip = fake_encode  # type: ignore[method-assign]
+            svc._detect_window_for_method = fake_detect  # type: ignore[method-assign]
+            svc.cut_clips_multi_dedup = lambda **kw: [{  # type: ignore[method-assign]
+                "fileName": "Standing_Calf_Raise_test.mp4",
+                "camera": smith_cam.name,
+                "lanUrl": "/clips/2026-12-16/Standing_Calf_Raise_test.mp4",
+                "startMs": kw["start_ms"],
+                "endMs": kw["end_ms"],
+                "durationSec": (kw["end_ms"] - kw["start_ms"]) / 1000.0,
+            }]
+
+            res = svc.auto_clip_recent(
+                session_id="sess_calf",
+                ex_id="standing-calf-raise",
+                ex_name="Standing Calf Raise",
+                set_at_ms=now_ms,
+                set_id="calf1",
+                cameras=[smith_cam.name],
+                equip="smith",
+                track_policy={"primary": "pose_v2", "fallback": "none", "audit": True},
+            )
+            self.assertTrue(res.get("autoClip"), res)
+            self.assertEqual(methods_tried, ["marker_bar"])
+            self.assertEqual(encode_fps, [24.0])
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

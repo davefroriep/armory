@@ -12060,6 +12060,12 @@ class ArmoryCamService:
             or (ex_id or "").strip().lower() == "c-mwvo01568g9"
         ):
             methods = ["pose_v2"] + [m for m in methods if m != "pose_v2"]
+        elif (
+            ((ex_id or "").strip().lower() == "standing-calf-raise" or "calf raise" in (ex_name or "").lower())
+            and cam_cfg is not None
+            and "smith" in cam_cfg.name.lower()
+        ):
+            methods = ["marker_bar"] + [m for m in methods if m != "marker_bar"]
 
         cv_methods = [m for m in methods if m not in ("none", "timer_window", "motion")]
         can_use_shared_scan = getattr(self._detect_window_for_method, "__func__", None) is ArmoryCamService._detect_window_for_method
@@ -13483,14 +13489,121 @@ class ArmoryCamService:
                 continue
             if t1 < base_start - 0.5 or t0 > base_end + 0.5:
                 continue
+            v0 = float(ext[k][1])
+            vm = float(ext[k + 1][1])
+            v1 = float(ext[k + 2][1])
+            amp1 = abs(vm - v0)
+            amp2 = abs(v1 - vm)
+            amp = round(0.5 * (amp1 + amp2), 3)
+            amp_sym = round(min(amp1, amp2) / max(amp1, amp2, 1e-6), 3)
+            half_ratio = round((tm - t0) / max(0.05, t1 - t0), 3)
             reps.append({
                 "num": len(reps) + 1,
                 "startSec": max(base_start, t0),
                 "midSec": max(base_start, min(base_end, tm)),
                 "endSec": min(base_end, t1),
                 "durSec": round(min(base_end, t1) - max(base_start, t0), 2),
+                "amp": amp,
+                "ampSym": amp_sym,
+                "halfRatio": half_ratio,
             })
         return reps
+
+    @staticmethod
+    def _pick_grooved_rep_start(
+        reps: Sequence[dict[str, Any]],
+        k: int,
+        *,
+        is_unilateral: bool = False,
+    ) -> int:
+        """Choose the most consistent, grooved k-rep starting index (skipping pauses, outliers, and foot switches)."""
+        n = len(reps)
+        if n <= k or k <= 0:
+            return 0
+        core = list(reps[1:-1]) if n >= 4 else list(reps)
+        durs = [max(0.1, float(r.get("durSec") or 0.0)) for r in core]
+        med_dur = float(np.median(durs)) if durs else 1.5
+        amps = [float(r.get("amp") or 0.0) for r in core]
+        has_amp = any(a > 1e-6 for a in amps)
+        med_amp = float(np.median([a for a in amps if a > 1e-6])) if has_amp else 0.0
+        ratios = [float(r.get("halfRatio") if r.get("halfRatio") is not None else 0.5) for r in core]
+        med_ratio = float(np.median(ratios)) if ratios else 0.5
+
+        outliers: list[bool] = []
+        for r in reps:
+            dur = float(r.get("durSec") or 0.0)
+            amp = float(r.get("amp") or 0.0)
+            bad_dur = (dur > max(med_dur * 1.55, med_dur + 1.2)) or (dur < med_dur * 0.45)
+            bad_amp = bool(med_amp > 1e-6 and amp > 0.0 and amp < med_amp * 0.55)
+            outliers.append(bad_dur or bad_amp)
+
+        switch_idx: int | None = None
+        if is_unilateral and n >= 6:
+            lo = max(1, n // 3)
+            hi = min(n - 2, (2 * n) // 3)
+            best_sw_score = 0.0
+            for j in range(lo, hi + 1):
+                gap_prev = max(0.0, float(reps[j]["startSec"]) - float(reps[j - 1]["endSec"]))
+                dur_j = float(reps[j].get("durSec") or 0.0)
+                sw_score = (dur_j / max(0.25, med_dur)) + (gap_prev / max(0.25, med_dur))
+                if (outliers[j] or gap_prev > 1.2) and sw_score > best_sw_score:
+                    best_sw_score = sw_score
+                    switch_idx = j
+            if switch_idx is None:
+                switch_idx = n // 2
+
+        target_mid = (
+            max(0, (switch_idx - k) // 2)
+            if (is_unilateral and switch_idx is not None and switch_idx >= k)
+            else max(0, (n - k) // 2)
+        )
+
+        best_i = target_mid
+        best_cost = float("inf")
+        for i in range(0, n - k + 1):
+            win = reps[i : i + k]
+            out_cnt = sum(1 for j in range(i, i + k) if outliers[j])
+            cost = 10.0 * float(out_cnt)
+            if is_unilateral and switch_idx is not None:
+                crosses_gap = any(
+                    (float(reps[j]["startSec"]) - float(reps[j - 1]["endSec"])) > 1.0
+                    for j in range(i + 1, i + k)
+                )
+                if (i <= switch_idx <= i + k - 1) or crosses_gap:
+                    cost += 8.0
+
+            w_durs = [max(0.1, float(r.get("durSec") or 0.0)) for r in win]
+            w_amps = [float(r.get("amp") or 0.0) for r in win]
+            w_rats = [float(r.get("halfRatio") if r.get("halfRatio") is not None else 0.5) for r in win]
+            cost += sum(abs(d - med_dur) / max(0.35, med_dur) for d in w_durs) / k
+            if med_amp > 1e-6 and all(a > 0.0 for a in w_amps):
+                cost += 0.6 * (sum(abs(a - med_amp) / med_amp for a in w_amps) / k)
+            cost += 0.8 * (sum(abs(rt - med_ratio) for rt in w_rats) / k)
+
+            if k >= 2:
+                mean_wd = sum(w_durs) / k
+                std_wd = math.sqrt(sum((d - mean_wd) ** 2 for d in w_durs) / k)
+                cost += 1.2 * (std_wd / max(0.35, mean_wd))
+                if med_amp > 1e-6 and all(a > 0.0 for a in w_amps):
+                    mean_wa = sum(w_amps) / k
+                    std_wa = math.sqrt(sum((a - mean_wa) ** 2 for a in w_amps) / k)
+                    cost += 0.6 * (std_wa / max(1e-3, mean_wa))
+                cost += 2.5 * sum(
+                    max(0.0, float(reps[j]["startSec"]) - float(reps[j - 1]["endSec"]) - 0.6)
+                    for j in range(i + 1, i + k)
+                )
+            elif n >= 4:
+                if i == 0 or i == n - 1:
+                    cost += 0.15
+                nbrs = [j for j in (i - 1, i + 1) if 0 <= j < n]
+                nbr_err = sum(abs(float(reps[j].get("durSec") or 0.0) - med_dur) / max(0.35, med_dur) for j in nbrs) / len(nbrs)
+                cost += 0.25 * nbr_err
+
+            cost += 0.02 * (abs(i - target_mid) / max(1, n))
+            if cost < best_cost - 1e-9:
+                best_cost = cost
+                best_i = i
+        return best_i
 
     @staticmethod
     def _build_rep_slice(
@@ -13501,12 +13614,17 @@ class ArmoryCamService:
         base_end: float,
         *,
         pre_pad: float = 0.5,
-        post_pad: float = 0.5,
+        post_pad: float = 0.60,
     ) -> dict[str, Any]:
         n = len(reps)
         i0 = max(0, min(n - 1, i0))
         i1 = max(i0, min(n - 1, i1))
-        s = max(base_start, round(float(reps[i0]["startSec"]) - pre_pad, 2))
+        eff_pre_pad = (
+            min(pre_pad, 0.25)
+            if (i0 > 0 and (float(reps[i0]["startSec"]) - float(reps[i0 - 1]["endSec"])) < 0.15)
+            else pre_pad
+        )
+        s = max(base_start, round(float(reps[i0]["startSec"]) - eff_pre_pad, 2))
         e = min(base_end, round(float(reps[i1]["endSec"]) + post_pad, 2))
         if e <= s + 0.25:
             e = min(base_end, round(s + 1.0, 2))
@@ -13718,13 +13836,17 @@ class ArmoryCamService:
                 except Exception as exc:
                     self.log.debug("suggest_rep_windows situp failed: %s", exc)
 
+            is_unilat = any(
+                k in f"{resolved_ex_id} {ex_label}".lower()
+                for k in ("bulgarian", "split-squat", "split squat", "single-arm", "single-leg", "one-arm", "lunge")
+            )
             if not reps and station in ("rack_barbell", "smith_bar"):
                 try:
                     trk = bt.extract_equipment_track(src, station, use_nvdec=True)
                     if trk and trk.get("extrema"):
                         ext = list(trk["extrema"])
                         times = trk["times"]
-                        targets = ld._target_rep_candidates(logged_reps, is_unilateral=False)
+                        targets = ld._target_rep_candidates(logged_reps, is_unilateral=is_unilat)
                         if targets:
                             ext = ld._prune_edge_extrema_to_target(ext, times, targets)
                         c_reps = self._extrema_to_rep_dicts(ext, times, base_start, base_end)
@@ -13743,6 +13865,7 @@ class ArmoryCamService:
                             0,
                             len(pf) - 1,
                             expected_reps=logged_reps,
+                            is_unilateral=is_unilat,
                             cal_profile=cal_prof,
                         )
                         if cyc and cyc.get("extremaLocal"):
@@ -13756,7 +13879,7 @@ class ArmoryCamService:
             if len(reps) >= 2:
                 n = len(reps)
                 k = min(rep_count, n)
-                mid0 = max(0, (n - k) // 2)
+                mid0 = self._pick_grooved_rep_start(reps, k, is_unilateral=is_unilat)
                 first_s = self._build_rep_slice(reps, 0, k - 1, base_start, base_end)
                 middle_s = self._build_rep_slice(reps, mid0, mid0 + k - 1, base_start, base_end)
                 last_s = self._build_rep_slice(reps, n - k, n - 1, base_start, base_end)
@@ -13780,7 +13903,8 @@ class ArmoryCamService:
                     "isEstimate": False,
                 }
             else:
-                w_dur = round(min(9.0, eff_dur), 2)
+                target_est = {1: 3.5, 2: 6.0, 3: 8.5}.get(rep_count, min(12.0, round(rep_count * 2.8, 1)))
+                w_dur = round(min(target_est, eff_dur), 2)
                 mid = base_start + eff_dur * 0.5
                 s_w = max(base_start, round(mid - w_dur * 0.5, 2))
                 e_w = min(base_end, round(s_w + w_dur, 2))
@@ -14148,14 +14272,14 @@ class ArmoryCamService:
         offsets: list[float] = []
         cur_len = durs[0]
         for k in range(1, n):
-            dk = round(min(0.85, 0.30 * min(durs[k - 1], durs[k])), 3)
+            dk = round(min(0.35, 0.14 * min(durs[k - 1], durs[k])), 3)
             trans_durs.append(dk)
             off_k = round(max(0.05, cur_len - dk), 3)
             offsets.append(off_k)
             cur_len = round(cur_len + durs[k] - dk, 3)
 
-        fade_in = round(min(0.42, 0.20 * cur_len), 3)
-        fade_out = round(min(0.42, 0.20 * cur_len), 3)
+        fade_in = round(min(0.25, 0.15 * cur_len), 3)
+        fade_out = round(min(0.25, 0.15 * cur_len), 3)
         fade_out_st = round(max(0.0, cur_len - fade_out), 3)
 
         use_audio = bool(

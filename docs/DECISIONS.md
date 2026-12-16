@@ -34,6 +34,8 @@
 - ✅ **D043** (2026-12-15) **Background LED deflicker >45s and SSE pending-attach sync** — Run LED deflicker in background for clips >45s, lower slow auto_clip_recent auto-enqueue to >=60s, push pending_attach over Room Voice SSE (also on SSE open), and poll syncPendingAttachments every 60s during active workouts.
   - Evidence: Set 2 Bulgarian Split Squat (72.7s) took 122.7s inline (61.4s encode+deflicker) and SSE push + 60s poll delivers pending-attach without leaving workout screen. Verified 372/372 Vitest and 31/31 Python tests.
   - Files: server/armory_cam/armory_cam_server.py, server/armory_cam/room_voice.py, server/armory_cam/backfill_manager.py, src/lifts/gymCam.ts, src/lifts/voice.ts, src/ui/lifts/session.ts
+- ✅ **D048** (2026-12-16) **Kill isometric mirror-ghosts, route calf raises to bar flow, and pick grooved Rep Peek windows** — Added med_bh >= 0.28 + real-motion guard + foreground-first ranking to iso_spans in lift_detector.py; routed standing-calf-raise on Smith Cam to marker_bar before pose_v2; upgraded suggest_rep_windows with _pick_grooved_rep_start (amplitude/duration/half-ratio scoring, outlier & unilateral foot-switch avoidance), scaled center_fallback to repCount (3.5s/6.0s/8.5s), post_pad=0.60, continuous pre_pad<=0.25, and tightened peek fadeblack to 0.35s.
+  - Evidence: 6/6 unit tests OK; Dec 15 Set 1 recovered (35s/9 reps); live 1-rep Peek reel 13.33s cleanly shows Rep 3/6 DL, Rep 8/30 BSS (no foot switch), Rep 3/9 Calf, Rep 6/12 Sit-up
 
 ## clicker
 
