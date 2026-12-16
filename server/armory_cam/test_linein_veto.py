@@ -502,7 +502,7 @@ def _unit_vec(seed: int) -> np.ndarray:
 
 
 class LineInSongBankAndPurePttTests(unittest.TestCase):
-    def test_9_song_bank_1strike_autolearn_veto_and_persistence(self) -> None:
+    def test_9_song_bank_2strike_autolearn_veto_and_persistence(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             ducks: list[str] = []
@@ -510,7 +510,7 @@ class LineInSongBankAndPurePttTests(unittest.TestCase):
             frame = np.full(1280, 0.04, dtype=np.float32)
             song_emb = _unit_vec(101)
 
-            # 1) Ref OWW is low (0.02), mic triggers (0.52 < 0.60) over loud -30dB Line-In -> ducks & arms
+            # 1) Ref OWW is low (0.02), mic triggers (0.52) over loud -30dB Line-In -> ducks & arms
             rs.next_emb = song_emb
             rs.queue_result(False, 0.02)
             ms.queue_result(True, 0.52)
@@ -520,14 +520,22 @@ class LineInSongBankAndPurePttTests(unittest.TestCase):
             self.assertEqual(len(ducks), 1)
             self.assertEqual(svc.status_dict()["refVeto"]["songBankActive"], 0)
 
-            # 2) Simulate ASR returning empty_asr drop -> 1-strike auto-learns song_emb (0.52 < 0.60)!
+            # 2) Strike 1 (empty_asr drop) goes to pending even for mic=0.52 (<0.60)
             with svc._ref_veto_lock:
                 snap = svc._pending_wake_ref_snap
                 svc._pending_wake_ref_snap = None
-            res_learn = svc._maybe_learn_false_duck_song(snap, transcript="Wait wait wait for me sister", reason="empty_asr")
-            self.assertEqual(res_learn, "active_1strike")
+            res_learn1 = svc._maybe_learn_false_duck_song(snap, transcript="Wait wait wait for me sister", reason="empty_asr")
+            self.assertEqual(res_learn1, "pending_1strike")
+            st1 = svc.status_dict()["refVeto"]
+            self.assertEqual(st1["songBankActive"], 0)
+            self.assertEqual(st1["songBankPending"], 1)
+
+            # 3) Strike 2 on the same song snapshot promotes to active!
+            res_learn2 = svc._maybe_learn_false_duck_song(snap, transcript="Wait wait wait for me sister", reason="empty_asr")
+            self.assertEqual(res_learn2, "promoted_2strike")
             st = svc.status_dict()["refVeto"]
             self.assertEqual(st["songBankActive"], 1)
+            self.assertEqual(st["songBankPending"], 0)
             self.assertEqual(st["songBankLearned"], 1)
 
             # 3) Later playback of slightly perturbed repeat song (sim >= 0.93) vetoes even when ref_oww=0.01!
@@ -636,7 +644,15 @@ class LineInSongBankAndPurePttTests(unittest.TestCase):
                     transcript="",
                     reason="test",
                 ),
-                "active_1strike",
+                "pending_1strike",
+            )
+            self.assertEqual(
+                svc._maybe_learn_false_duck_song(
+                    {"tsMs": 1100, "emb": emb_s330, "micScore": 0.49, "lineInDb": -32.0},
+                    transcript="",
+                    reason="test",
+                ),
+                "promoted_2strike",
             )
             self.assertEqual(svc.status_dict()["refVeto"]["songBankActive"], 1)
             self.assertEqual(svc.status_dict()["refVeto"]["micProfile"], "PowerConf S330")
@@ -650,7 +666,15 @@ class LineInSongBankAndPurePttTests(unittest.TestCase):
                     transcript="",
                     reason="test",
                 ),
-                "active_1strike",
+                "pending_1strike",
+            )
+            self.assertEqual(
+                svc._maybe_learn_false_duck_song(
+                    {"tsMs": 2100, "emb": emb_441, "micScore": 0.50, "lineInDb": -32.0},
+                    transcript="",
+                    reason="test",
+                ),
+                "promoted_2strike",
             )
             self.assertEqual(svc.status_dict()["refVeto"]["songBankActive"], 1)
 

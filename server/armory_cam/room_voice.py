@@ -4121,7 +4121,7 @@ class RoomVoiceService:
         transcript: str = "",
         reason: str = "",
     ) -> str:
-        """Smart Hybrid (Option B) auto-learn on verified music false ducks using clean Line-In audio only."""
+        """Strict 2-strike auto-learn on verified music false ducks using clean Line-In audio only."""
         if not self.cfg.ref_song_bank_enabled or not isinstance(snap, dict):
             return "disabled_or_none"
         emb_raw = snap.get("emb")
@@ -4177,30 +4177,8 @@ class RoomVoiceService:
                 self._save_ref_song_bank_locked()
                 entry_id = str(m.get("id") or "")
                 status = "dedup_active"
-            elif mic_score < 0.60 and line_in_db > -45.0:
-                # 2) Clear borderline loud-music false duck -> 1-strike immediate add
-                entry_id = f"sb_{now_ms}"
-                meta = {
-                    "id": entry_id,
-                    "tsMs": now_ms,
-                    "micProfile": mic_prof,
-                    "micScore": round(mic_score, 3),
-                    "refOwwScore": round(ref_oww_score, 3),
-                    "lineInDb": round(line_in_db, 1),
-                    "strikes": 1,
-                    "hits": 0,
-                    "lastHitMs": 0,
-                    "reason": str(reason or "borderline_music_false_duck"),
-                }
-                self._song_bank_active_meta.append(meta)
-                self._song_bank_active_embs.append(emb.copy())
-                self._rebuild_song_bank_matrix_locked()
-                self._save_ref_song_bank_locked()
-                self._ref_veto_tot["songBankLearned"] += 1
-                self._ref_veto_rollup["songBankLearned"] += 1
-                status = "active_1strike"
             else:
-                # 3) Stronger score (>=0.60) or moderate Ref level -> require 2 strikes via pending
+                # 2) Strict 2-strike: every false duck enters pending on strike 1 -> promotes to active on strike 2
                 best_pend_i = -1
                 best_pend_sim = -1.0
                 for idx, (m, e) in enumerate(zip(self._song_bank_pending_meta, self._song_bank_pending_embs)):
