@@ -1043,6 +1043,7 @@ def _is_vetoed_wake_event(ev: dict[str, Any]) -> bool:
     return bool(ev.get("vetoed")) or str(ev.get("reason") or "") in (
         "linein_ref_oww_veto",
         "linein_song_bank_veto",
+        "preduck_asr_reject",
     )
 
 
@@ -2152,9 +2153,11 @@ def summarize_linein_veto_events(
     rollup_sb_vetoed = 0
     rollup_sb_learned = 0
     rollup_sb_pending = 0
+    rollup_preduck_rejected = 0
 
     ev_vetoed = 0
     ev_sb_vetoed = 0
+    ev_preduck_rejected = 0
     ev_allowed_denon = 0
     ev_t2_drops = 0
 
@@ -2171,6 +2174,7 @@ def summarize_linein_veto_events(
             rollup_sb_vetoed += int(ev.get("songBankVetoed") or 0)
             rollup_sb_learned += int(ev.get("songBankLearned") or 0)
             rollup_sb_pending += int(ev.get("songBankPendingAdded") or 0)
+            rollup_preduck_rejected += int(ev.get("preduckRejected") or 0)
             b_raw = ev.get("buckets") or {}
             if isinstance(b_raw, dict):
                 for k in bucket_keys:
@@ -2180,6 +2184,8 @@ def summarize_linein_veto_events(
                 ev_vetoed += 1
                 if str(ev.get("reason") or "") == "linein_song_bank_veto" or ev.get("songBankId"):
                     ev_sb_vetoed += 1
+                elif str(ev.get("reason") or "") == "preduck_asr_reject":
+                    ev_preduck_rejected += 1
             elif ev.get("aecActive"):
                 ev_allowed_denon += 1
         elif kind == "utterance" and ev.get("refVetoDropped"):
@@ -2187,6 +2193,7 @@ def summarize_linein_veto_events(
 
     vetoed_wakes = max(ev_vetoed, rollup_vetoed)
     sb_vetoed = max(ev_sb_vetoed, rollup_sb_vetoed)
+    preduck_rejected = max(ev_preduck_rejected, rollup_preduck_rejected)
     allowed_wakes = max(ev_allowed_denon, rollup_allowed)
     t2_tv_drops = max(ev_t2_drops, rollup_t2_drops)
     active_min = round(active_sec / 60.0, 2)
@@ -2247,6 +2254,7 @@ def summarize_linein_veto_events(
         "songBankPendingAdded": rollup_sb_pending,
         "songBankActiveTotal": sb_active_total,
         "songBankPendingTotal": sb_pending_total,
+        "preduckRejected": preduck_rejected,
         "proofClipCount": proof_clips,
         **({"songBankTrial": song_bank_trial} if song_bank_trial else {}),
     }
@@ -2808,6 +2816,7 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
         or int(veto_sum.get("episodes") or 0) > 0
         or int(veto_sum.get("songBankLearned") or 0) > 0
         or int(veto_sum.get("songBankActiveTotal") or 0) > 0
+        or int(veto_sum.get("preduckRejected") or 0) > 0
         or bool(sb_trial.get("reviewDue"))
     ):
         buckets = veto_sum.get("buckets") or {}
@@ -2823,6 +2832,10 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
             f"| **Song Bank Vetoed / Learned** | `{int(veto_sum.get('songBankVetoed') or 0)}` vetoed / `+{int(veto_sum.get('songBankLearned') or 0)}` learned (`{int(veto_sum.get('songBankPendingAdded') or 0)}` staged) |",
             f"| **Song Bank Inventory** | `{int(veto_sum.get('songBankActiveTotal') or 0)}` active / `{int(veto_sum.get('songBankPendingTotal') or 0)}` pending |",
         ]
+        if int(veto_sum.get("preduckRejected") or 0) > 0:
+            lines.append(
+                f"| **Pre-Duck ASR Gate** | `{int(veto_sum.get('preduckRejected') or 0)}` borderline music wakes rejected |"
+            )
         if sb_trial:
             due_tag = " — **REVIEW DUE**" if sb_trial.get("reviewDue") else ""
             lines.append(

@@ -806,6 +806,55 @@ class LineInSongBankAndPurePttTests(unittest.TestCase):
             self.assertEqual(t_new["dueDate"], "2027-01-28")
             self.assertFalse(t_new["reviewDue"])
 
+    def test_14_borderline_preduck_asr_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ducks: list[str] = []
+            svc, _, _, aec = _make_service(root, duck_calls=ducks)
+            aec.line_in_db = -31.0
+            pre_calls: list[str] = []
+            next_txt = {"v": ""}
+
+            def fake_preduck(audio16: np.ndarray, prompt: str) -> str:
+                pre_calls.append(f"{audio16.size}:{prompt}")
+                return next_txt["v"]
+
+            svc._preduck_asr_fn = fake_preduck
+            frame = np.full(1280, 0.04, dtype=np.float32)
+            for _ in range(10):  # 0.8s into _pc_ring (>= 0.5s guard)
+                svc._pc_ring_push(frame, None)
+
+            # 1) Borderline music (0.51 < 0.62) + non-wake lyrics -> REJECTED before ducking!
+            next_txt["v"] = "You show them?"
+            svc._on_oww_wake_detected(0.51)
+            self.assertEqual(len(pre_calls), 1)
+            self.assertEqual(len(ducks), 0)
+            self.assertEqual(svc.status_dict()["refVeto"]["preduckRejected"], 1)
+            evs = _read_jsonl(root / "logs" / "voice_events.jsonl")
+            rej = [e for e in evs if e.get("reason") == "preduck_asr_reject"]
+            self.assertEqual(len(rej), 1)
+            self.assertFalse(rej[0]["ducked"])
+            self.assertTrue(rej[0]["vetoed"])
+            self.assertEqual(match_live_events([], evs)["falseDucks"], 0)
+
+            # 2) Borderline music (0.49 < 0.62) + confirmed "Hey Jarvis." -> ALLOWED to duck!
+            next_txt["v"] = "Hey Jarvis."
+            svc._on_oww_wake_detected(0.49)
+            self.assertEqual(len(pre_calls), 2)
+            self.assertEqual(len(ducks), 1)
+            self.assertEqual(svc.status_dict()["refVeto"]["preduckAllowed"], 1)
+
+            # 3) Confident wake (0.72 >= 0.62) over music -> BYPASSES pre-duck ASR (0ms extra delay)!
+            svc._on_oww_wake_detected(0.72)
+            self.assertEqual(len(pre_calls), 2)
+            self.assertEqual(len(ducks), 2)
+
+            # 4) Quiet room (-70 dB <= -48 dB) -> BYPASSES pre-duck ASR even for 0.51!
+            aec.line_in_db = -70.0
+            svc._on_oww_wake_detected(0.51)
+            self.assertEqual(len(pre_calls), 2)
+            self.assertEqual(len(ducks), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -690,6 +690,9 @@ class RoomVoiceConfig:
     ref_veto_remote_threshold: float = 0.45
     ref_song_bank_enabled: bool = True
     ref_song_bank_threshold: float = 0.93
+    preduck_asr_enabled: bool = True
+    preduck_asr_ceiling: float = 0.62
+    preduck_asr_min_ref_db: float = -48.0
     aec_enabled: bool = True
     aec_device_match: str = "Line In"
     aec_res_over_sub: float = 1.00
@@ -723,6 +726,9 @@ class RoomVoiceConfig:
             "refVetoRemoteThreshold": round(float(self.ref_veto_remote_threshold), 2),
             "refSongBankEnabled": bool(self.ref_song_bank_enabled),
             "refSongBankThreshold": round(float(self.ref_song_bank_threshold), 2),
+            "preduckAsrEnabled": bool(self.preduck_asr_enabled),
+            "preduckAsrCeiling": round(float(self.preduck_asr_ceiling), 2),
+            "preduckAsrMinRefDb": round(float(self.preduck_asr_min_ref_db), 1),
             "aecEnabled": bool(self.aec_enabled),
             "aecDeviceMatch": self.aec_device_match,
             "aecResOverSub": round(float(self.aec_res_over_sub), 2),
@@ -779,6 +785,9 @@ class RoomVoiceConfig:
             ref_veto_remote_threshold=_clamp(float(raw.get("refVetoRemoteThreshold", 0.45) if raw.get("refVetoRemoteThreshold") is not None else 0.45), 0.15, 0.95),
             ref_song_bank_enabled=bool(raw.get("refSongBankEnabled", True)),
             ref_song_bank_threshold=_clamp(float(raw.get("refSongBankThreshold", 0.93) if raw.get("refSongBankThreshold") is not None else 0.93), 0.80, 0.99),
+            preduck_asr_enabled=bool(raw.get("preduckAsrEnabled", True)),
+            preduck_asr_ceiling=_clamp(float(raw.get("preduckAsrCeiling", 0.62) if raw.get("preduckAsrCeiling") is not None else 0.62), 0.45, 0.90),
+            preduck_asr_min_ref_db=_clamp(float(raw.get("preduckAsrMinRefDb", -48.0) if raw.get("preduckAsrMinRefDb") is not None else -48.0), -65.0, -20.0),
             aec_enabled=bool(raw.get("aecEnabled", True)),
             aec_device_match=str(raw.get("aecDeviceMatch", "Line In") or "").strip(),
             aec_res_over_sub=_clamp(float(raw.get("aecResOverSub", 1.00) if raw.get("aecResOverSub") is not None else 1.00), 0.60, 2.00),
@@ -3126,6 +3135,8 @@ class RoomVoiceService:
         self._pc_ring: deque[tuple[float, np.ndarray]] = deque()
         self._pc_ring_samples = 0
         self._pc_ring_lock = threading.Lock()
+        self._preduck_lock = threading.Lock()
+        self._preduck_asr_fn: Callable[[np.ndarray, str], str] | None = None
         self._vocal = _get_vocal_stripper()
         self._parakeet = _get_parakeet()
         self._arb_pool = concurrent.futures.ThreadPoolExecutor(max_workers=3, thread_name_prefix="armory-arb")
@@ -3450,7 +3461,73 @@ class RoomVoiceService:
 
         aec_st = self._aec.status_dict() if self._aec is not None else {}
         line_in_db = float(aec_st.get("lineInDb", -99.0) or -99.0)
-        if line_in_db > -45.0 and float(score) < 0.50:
+        with self.lock:
+            wake = self._effective_wake_word_locked()
+
+        if (
+            self.cfg.preduck_asr_enabled
+            and line_in_db > float(self.cfg.preduck_asr_min_ref_db)
+            and float(score) < float(self.cfg.preduck_asr_ceiling)
+        ):
+            passed, pre_txt, pre_ms = self._verify_preduck_wake_asr(wake)
+            if passed is False:
+                self._bump_ref_veto_stat("preduckRejected", 1)
+                self.log.info(
+                    "Wake word borderline over music rejected by pre-duck ASR (%s score=%.3f, lineIn=%.1f dB, %.0f ms, heard=%r) -> skipping duck",
+                    wake,
+                    score,
+                    line_in_db,
+                    pre_ms,
+                    pre_txt,
+                )
+                self._log_voice_event(
+                    "wake_tier1",
+                    {
+                        "wakeWord": self.cfg.wake_word,
+                        "score": round(float(score), 3),
+                        "threshold": round(float(threshold if threshold is not None else self.cfg.wake_threshold), 3),
+                        "ducked": False,
+                        "vetoed": True,
+                        "reason": "preduck_asr_reject",
+                        "preduckText": str(pre_txt or ""),
+                        "preduckMs": round(float(pre_ms), 1),
+                        "dropDb": 0.0,
+                        "fromDb": None,
+                        "toDb": None,
+                    },
+                )
+                return
+            if passed is True:
+                self._bump_ref_veto_stat("preduckAllowed", 1)
+                self.log.info(
+                    "Wake word borderline over music confirmed by pre-duck ASR (%s score=%.3f, %.0f ms, heard=%r) -> ducking",
+                    wake,
+                    score,
+                    pre_ms,
+                    pre_txt,
+                )
+            elif line_in_db > -45.0 and float(score) < 0.50:
+                self.log.info(
+                    "Wake word borderline over loud music (%s score=%.3f, lineIn=%.1f dB) -> verifying silently without duck",
+                    self.cfg.wake_word,
+                    score,
+                    line_in_db,
+                )
+                self._log_voice_event(
+                    "wake_tier1",
+                    {
+                        "wakeWord": self.cfg.wake_word,
+                        "score": round(float(score), 3),
+                        "threshold": round(float(threshold if threshold is not None else self.cfg.wake_threshold), 3),
+                        "ducked": False,
+                        "dropDb": 0.0,
+                        "fromDb": None,
+                        "toDb": None,
+                        "reason": "borderline_music_silent_verify",
+                    },
+                )
+                return
+        elif line_in_db > -45.0 and float(score) < 0.50:
             self.log.info(
                 "Wake word borderline over loud music (%s score=%.3f, lineIn=%.1f dB) -> verifying silently without duck",
                 self.cfg.wake_word,
@@ -3997,6 +4074,8 @@ class RoomVoiceService:
             "songBankVetoed": 0,
             "songBankLearned": 0,
             "songBankPendingAdded": 0,
+            "preduckRejected": 0,
+            "preduckAllowed": 0,
         }
 
     def _active_mic_profile(self) -> str:
@@ -4271,6 +4350,8 @@ class RoomVoiceService:
                 "songBankVetoed": int(self._ref_veto_rollup.get("songBankVetoed", 0)),
                 "songBankLearned": int(self._ref_veto_rollup.get("songBankLearned", 0)),
                 "songBankPendingAdded": int(self._ref_veto_rollup.get("songBankPendingAdded", 0)),
+                "preduckRejected": int(self._ref_veto_rollup.get("preduckRejected", 0)),
+                "preduckAllowed": int(self._ref_veto_rollup.get("preduckAllowed", 0)),
             }
             has_data = (
                 snap["activeSec"] > 0.0
@@ -4282,6 +4363,8 @@ class RoomVoiceService:
                 or snap["songBankVetoed"] > 0
                 or snap["songBankLearned"] > 0
                 or snap["songBankPendingAdded"] > 0
+                or snap["preduckRejected"] > 0
+                or snap["preduckAllowed"] > 0
                 or any(int(v) > 0 for v in snap["buckets"].values())
             )
             self._ref_veto_rollup_last_flush_mono = cur_m
@@ -4379,6 +4462,8 @@ class RoomVoiceService:
                 "songBankPending": pend_cnt,
                 "songBankVetoed": int(self._ref_veto_tot.get("songBankVetoed", 0)),
                 "songBankLearned": int(self._ref_veto_tot.get("songBankLearned", 0)),
+                "preduckRejected": int(self._ref_veto_tot.get("preduckRejected", 0)),
+                "preduckAllowed": int(self._ref_veto_tot.get("preduckAllowed", 0)),
             }
 
     def _evaluate_ref_oww(
@@ -4523,6 +4608,66 @@ class RoomVoiceService:
         with self._pc_ring_lock:
             parts = [f for (t, f) in self._pc_ring if t0 <= t <= t1]
         return np.concatenate(parts).astype(np.float32) if parts else np.zeros(0, dtype=np.float32)
+
+    def _pc_ring_recent(self, sec: float = 2.2) -> np.ndarray:
+        """Return the most recent `sec` seconds of post-AEC room audio regardless of clock domain."""
+        want = max(1, int(round(float(sec) * SAMPLE_RATE_16K)))
+        with self._pc_ring_lock:
+            chunks = [f for (_, f) in self._pc_ring]
+        if not chunks:
+            return np.zeros(0, dtype=np.float32)
+        out: list[np.ndarray] = []
+        got = 0
+        for ch in reversed(chunks):
+            out.append(ch)
+            got += int(ch.size)
+            if got >= want:
+                break
+        cat = np.concatenate(list(reversed(out))).astype(np.float32, copy=False)
+        return cat[-want:].copy() if cat.size > want else cat
+
+    def _verify_preduck_wake_asr(self, wake: str) -> tuple[bool | None, str, float]:
+        """Confirm a borderline OWW wake over active music using GPU base.en before ducking Denon."""
+        with self.lock:
+            fn = self._preduck_asr_fn
+            mdl = self._fast_model if self._asr_transcribe_fn is None else None
+        if fn is None and mdl is None:
+            return None, "", 0.0
+        wav = self._pc_ring_recent(2.2)
+        if wav.size < int(0.5 * SAMPLE_RATE_16K):
+            return None, "", 0.0
+        prompt = f"{format_wake_display(wake)}."
+        t0 = time.perf_counter()
+        try:
+            with self._preduck_lock:
+                if fn is not None:
+                    txt = str(fn(wav, prompt) or "").strip()
+                else:
+                    segs, _ = mdl.transcribe(
+                        wav,
+                        language="en",
+                        beam_size=1,
+                        initial_prompt=prompt,
+                        vad_filter=False,
+                        condition_on_previous_text=False,
+                    )
+                    txt = " ".join(s.text.strip() for s in segs).strip()
+        except Exception as exc:
+            self.log.debug("Pre-duck ASR error: %s", exc)
+            return None, "", (time.perf_counter() - t0) * 1000.0
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        norm = re.sub(r"[^a-z\s]", " ", txt.lower()).strip()
+        if not norm:
+            return False, txt, elapsed_ms
+        if matches_wake_word(norm, wake):
+            return True, txt, elapsed_ms
+        core_tokens = [tok for tok in re.findall(r"[a-z]+", wake.lower()) if tok != "hey" and len(tok) >= 4]
+        if "jarvis" in wake.lower():
+            if re.search(r"\b(jarv\w*|garv\w*|charv\w*|hey\s+jar\w*)\b", norm):
+                return True, txt, elapsed_ms
+        elif any(re.search(rf"\b{re.escape(tok[:4])}\w*\b", norm) for tok in core_tokens):
+            return True, txt, elapsed_ms
+        return False, txt, elapsed_ms
 
     def _arbitrate_remote(
         self,
