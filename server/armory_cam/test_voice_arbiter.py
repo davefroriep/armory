@@ -8,6 +8,7 @@ from server.armory_cam.voice_arbiter import (
     Cand,
     command_sig,
     decide,
+    has_oov_numeric_prefix,
     is_repetition,
     looks_like_command,
     normalize_for_app,
@@ -154,6 +155,98 @@ class DecideTests(unittest.TestCase):
         )
         self.assertFalse(d.confident)
         self.assertEqual(d.text, "")
+
+    def test_tonight_183322_be_15_for_6_escalates_to_powerconf_315_for_6(self) -> None:
+        # Stage 1: Parakeet "Be fifteen for six." is OOV-rejected; base "15 for 6." (-0.64) is uncertain + implausible -> escalate
+        s1 = [Cand("base", "15 for 6.", -0.64), Cand("parakeet", "Be fifteen for six.")]
+        self.assertFalse(s1[1].valid)
+        d1 = decide(s1, is_halluc=_h, active_weight=315.0, active_reps=6)
+        self.assertFalse(d1.confident)
+
+        # Stage 2: small + nlms ("115 for 6." @ -0.56 / -0.77) still < 50% of active_weight 315 and not ultra-confident -> escalate to PowerConf
+        s2 = [*s1, Cand("small", "115 for 6.", -0.56), Cand("nlms", "115 for 6.", -0.77)]
+        d2 = decide(s2, is_halluc=_h, active_weight=315.0, active_reps=6)
+        self.assertFalse(d2.confident)
+        self.assertEqual(d2.reason, "implausible_weight_escalate")
+
+        # PowerConf S330 ("315 for 6." + pc_parakeet "315 for six.") wins cleanly
+        s3 = [*s2, Cand("pc", "315 for 6.", -0.50), Cand("pc_parakeet", "315 for six.")]
+        d3 = decide(s3, is_halluc=_h, active_weight=315.0, active_reps=6)
+        self.assertTrue(d3.confident)
+        self.assertEqual(number_key(d3.text), ("315", "6"))
+
+    def test_oov_prefix_rejections_and_genuine_warmup_weight_preservation(self) -> None:
+        for bad in (
+            "Be fifteen for six.",
+            "We 25 for 10",
+            "See 15 for 6",
+            "Free 15 for 6",
+            "He 45 for 8",
+            "She 35 for 12",
+            "Be for 15.",
+        ):
+            self.assertTrue(has_oov_numeric_prefix(bad), bad)
+            self.assertFalse(looks_like_command(bad), bad)
+
+        # Genuine warm-up weight (45 for 10 when active_weight=315) escalates when shaky, passes when ultra-confident, and ALWAYS passes on PowerConf / final=True
+        shaky_wu = decide([Cand("base", "45 for 10.", -0.45), Cand("parakeet", "45 for ten.")], is_halluc=_h, active_weight=315.0, active_reps=10)
+        self.assertFalse(shaky_wu.confident)
+        self.assertEqual(shaky_wu.reason, "implausible_weight_escalate")
+
+        ultra_wu = decide([Cand("base", "45 for 10.", -0.12), Cand("parakeet", "45 for ten.")], is_halluc=_h, active_weight=315.0, active_reps=10)
+        self.assertTrue(ultra_wu.confident)
+        self.assertEqual(number_key(ultra_wu.text), ("45", "10"))
+
+        pc_wu = decide(
+            [Cand("base", "45 for 10.", -0.45), Cand("parakeet", "45 for ten."), Cand("pc", "45 for 10.", -0.42), Cand("pc_parakeet", "45 for ten.")],
+            final=True,
+            is_halluc=_h,
+            active_weight=315.0,
+            active_reps=10,
+        )
+        self.assertTrue(pc_wu.confident)
+        self.assertEqual(number_key(pc_wu.text), ("45", "10"))
+
+    def test_exhaustive_real_command_zero_miss_matrix(self) -> None:
+        real_commands = [
+            # Log current (weight + reps, reps at weight, bodyweight, holds, reps-only, RPE)
+            "225 for 10", "315 for 6", "185 by 8", "135 x 12", "45 lbs for 15 reps",
+            "35s for 12", "25 to 10", "300 or 20", "two twenty five for ten",
+            "three hundred fifteen for six", "thirties for twelve", "thirty fives for ten",
+            "log 225 for 8", "225 for 8 rpe 8.5", "225 for 8 at rpe 9",
+            "8 reps at 225", "10 at 185 lbs", "bodyweight for 12", "bw 10", "log bw 15",
+            "45 seconds", "hold 60 sec done", "log 45 seconds", "start hold", "start hold 30 seconds",
+            "for 10", "log for 12", "by 8", "did 5", "got 10", "hit 8", "12 reps", "10 reps rpe 8",
+            "check", "checked", "recheck", "recheck 45 for 13", "done", "same", "repeat",
+            # Amend last set & targeted amend_set
+            "make last set 12", "change last set to 225", "last set was 160 for 10",
+            "previous set was 185 for 8", "fix that set to 12 reps", "amend last set 225 for 8",
+            "set 1 was 12 reps", "set 1 was 280 for 6", "change set 2 to 185",
+            "2B set 1 12 reps", "Smith Machine Row set 1 was 160 for 12",
+            "set weight to 225", "weight 225", "set reps to 12", "reps 12",
+            # Cursor / set / rest / workout flow
+            "next exercise", "previous exercise", "prev exercise", "go to 2B", "go to 2B set 1",
+            "jump to exercise 3", "switch to set 2", "2B",
+            "add set", "add a set", "one more set", "add set to previous exercise",
+            "delete empty sets", "clear set", "uncheck", "undo", "go back", "cancel",
+            "skip rest", "clear rest", "add 30 seconds", "more rest", "subtract 15 seconds",
+            "pause workout", "resume workout", "finish workout",
+            # Camera, buddy mode & wallboard
+            "record this", "record smith", "film rack", "clip that", "stop recording",
+            "guest clip", "buddy mode on", "buddy mode off",
+            "replay", "replay last set", "replay 2B set 1", "replay slow",
+            "switch view", "next camera", "close video", "close replay", "cancel playback",
+            # Room / Denon / Lights / TV / Shows
+            "open the gym", "close the gym", "turn on lights", "lights off",
+            "volume up", "volume down", "set volume 45", "mute", "unmute",
+            "play music", "play 90s hip hop music", "treadmill mode", "night mode",
+            "launch remote", "sleep", "Matt just hit a PR", "Avenleigh is here",
+        ]
+        self.assertGreaterEqual(len(real_commands), 80)
+        for cmd in real_commands:
+            self.assertTrue(looks_like_command(cmd), f"False reject on real cmd: {cmd!r}")
+            dec = decide([Cand("base", cmd, -0.35), Cand("parakeet", cmd)], is_halluc=_h)
+            self.assertTrue(dec.confident, f"Did not decide on real cmd {cmd!r}: {dec}")
 
 
 if __name__ == "__main__":

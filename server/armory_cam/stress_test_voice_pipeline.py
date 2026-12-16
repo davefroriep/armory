@@ -286,7 +286,7 @@ def run_suite_2_monte_carlo_arbiter() -> dict[str, Any]:
     for src_p, exp_p in protected_cases:
         assert va.normalize_for_app(src_p) == exp_p, (src_p, va.normalize_for_app(src_p))
 
-    # 5,000 adversarial hallucination / silence / bare-number checks
+    # 5,000 adversarial hallucination / silence / bare-number checks + 5,000 OOV-prefix & clipped-digit escalation checks
     adv_trials = 5_000
     bare_frags = ["320.", "12", "45.", "100", "225", "300 percent."]
     stutters = ["320. 320.", "Yeah. Yeah. Yeah.", "Red. Red. Red. Red.", "You. You. You."]
@@ -319,7 +319,48 @@ def run_suite_2_monte_carlo_arbiter() -> dict[str, Any]:
             )
             assert not d.confident and d.text == "", f"Silence hallucination leaked: {sw} lp={lp} -> {d}"
 
-    return {"parityTrials": parity_trials, "adversarialTrials": adv_trials}
+    oov_trials = 5_000
+    oov_prefixes = ("be", "we", "he", "she", "see", "free", "tea", "key", "me", "tree")
+    full_grammar_cmds = [
+        "check", "uncheck", "clear set", "undo", "next exercise", "previous exercise",
+        "skip rest", "add 30 seconds", "add set", "start hold", "bodyweight for 12",
+        "45 seconds", "record this", "clip that", "replay slow", "close video",
+        "last set was 160 for 10", "set 1 was 280 for 6", "2B set 1 12 reps",
+        "open the gym", "close the gym", "treadmill mode", "night mode", "lights off",
+    ]
+    for k in range(oov_trials):
+        oov = rng.choice(oov_prefixes)
+        target_w = rng.choice([225, 275, 315, 405])
+        clipped_w = target_w % 100
+        reps = rng.randint(3, 12)
+        bad_para = f"{oov} {clipped_w} for {reps}"
+        assert va.has_oov_numeric_prefix(bad_para), f"Failed OOV prefix check: {bad_para}"
+        assert not va.looks_like_command(bad_para), f"OOV prefix looked like cmd: {bad_para}"
+        # Stage 1 shaky clipped base + OOV Parakeet MUST escalate and let PowerConf recover target_w
+        d_s1 = va.decide(
+            [va.Cand("base", f"{clipped_w} for {reps}.", -0.60), va.Cand("parakeet", bad_para)],
+            active_weight=float(target_w),
+            active_reps=reps,
+            is_halluc=rv.is_hallucination,
+        )
+        assert not d_s1.confident, f"Stage 1 stopped prematurely on {bad_para}: {d_s1}"
+        d_pc = va.decide(
+            [
+                va.Cand("base", f"{clipped_w} for {reps}.", -0.60),
+                va.Cand("parakeet", bad_para),
+                va.Cand("pc", f"{target_w} for {reps}.", -0.48),
+                va.Cand("pc_parakeet", f"{target_w} for {_to_spoken_gym_number(reps, rng)}."),
+            ],
+            active_weight=float(target_w),
+            active_reps=reps,
+            is_halluc=rv.is_hallucination,
+        )
+        assert d_pc.confident and va.number_key(d_pc.text) == (str(target_w), str(reps)), (target_w, d_pc)
+
+        gcmd = full_grammar_cmds[k % len(full_grammar_cmds)]
+        assert va.looks_like_command(gcmd), f"Grammar cmd rejected: {gcmd}"
+
+    return {"parityTrials": parity_trials, "adversarialTrials": adv_trials, "oovAndGrammarTrials": oov_trials}
 
 
 # ---------------------------------------------------------------------------
@@ -892,8 +933,17 @@ def run_suite_4_real_clip_replay() -> dict[str, Any]:
                     "speech_detected": meta.get("stop_reason") != "no_speech_timeout",
                     "stop_reason": meta.get("stop_reason") or "vad_silence",
                 }
+                is_tonight_be15 = wp.name == "1797377602702_vad_silence.wav"
+                if is_tonight_be15:
+                    svc._active_set_weight = 315.0
+                    svc._active_set_reps = 6
+                else:
+                    svc._active_set_weight = None
+                    svc._active_set_reps = None
                 arb = svc._arbitrate_remote(mk1, stereo, stats, pc_audio=pc_audio)
                 txt = str(arb.get("text") or "")
+                if is_tonight_be15:
+                    assert va.number_key(txt) == ("315", "6"), f"1797377602702_vad_silence.wav failed to recover 315 for 6: {arb}"
                 peak_vram = max(peak_vram, _nvidia_vram_used_mib())
 
                 is_true_sil = meta.get("stop_reason") == "no_speech_timeout"

@@ -33,12 +33,14 @@ SRC_BONUS = {
     "small": 0.05,
     "mk1": 0.0,
     "parakeet": 0.12,
+    "pc_parakeet": 0.12,
     "pc": -0.05,
     "nlms": 0.0,
     "kim": 0.15,
     "kimboth": 0.25,
 }
 AI_SOURCES = frozenset({"kim", "kimboth"})
+PARAKEET_SOURCES = frozenset({"parakeet", "pc_parakeet"})
 WHISPER_SOURCES = frozenset({"base", "small", "mk1", "pc", "nlms", "kim", "kimboth"})
 
 _CMD_WORDS = (
@@ -47,9 +49,42 @@ _CMD_WORDS = (
     "sleep", "volume", "louder", "quieter", "mute", "unmute", "lights",
     "gym", "close", "open", "same", "repeat", "rest", "timer", "hype",
     "finish", "log",
-    # amend / set-edit vocabulary (voiceParser.ts accepts these with a bare number)
+    # amend / set-edit / navigation / media commands in voiceParser.ts & room_voice.py
     "change", "make", "weight", "reps", "rep", "amend", "last", "bodyweight",
     "hold", "seconds", "second", "delete", "remove", "jump", "switch",
+    "uncheck", "clear", "previous", "prev", "film", "complete",
+    "buddy", "solo", "guest", "remote", "wallboard", "treadmill",
+    "bw", "rpe", "pr", "checked", "logged", "music",
+)
+
+# Closed vocabulary of legitimate non-number tokens around numeric commands (kills OOV prefixes like "Be 15 for 6").
+_NUMERIC_ALLOWED_WORDS = frozenset({
+    "hey", "ok", "okay", "jarvis", "armory", "pixel", "atlas",
+    "for", "four", "by", "x", "times", "at", "to", "or", "of", "on", "in",
+    "a", "an", "the", "my", "that", "it", "is", "was", "were", "with", "and", "equals",
+    "lb", "lbs", "pound", "pounds", "kg", "kgs", "kilo", "kilos", "plate", "plates",
+    "rep", "reps", "set", "sets", "s", "sec", "secs", "second", "seconds",
+    "min", "mins", "minute", "minutes", "rpe", "bw", "bodyweight", "body", "weight",
+    "each", "per", "side", "arm", "leg", "hand", "dumbbell", "dumbbells", "db", "dbs",
+    "barbell", "bar", "kettlebell", "cable", "machine", "smith", "rack", "percent",
+    "log", "logged", "check", "checked", "recheck", "done", "did", "got", "hit",
+    "make", "change", "changed", "modify", "adjust", "fix", "edit", "amend", "update",
+    "correct", "replace", "actually", "meant", "last", "previous", "prev", "prior",
+    "current", "next", "add", "plus", "more", "extra", "another", "one", "minus",
+    "subtract", "remove", "less", "rest", "timer", "hold", "start", "stop", "pause",
+    "resume", "finish", "complete", "go", "jump", "switch", "move", "replay", "show",
+    "watch", "play", "slow", "motion", "slomo", "record", "film", "clip", "save",
+    "exercise", "station", "superset", "volume", "denon", "up", "down", "same",
+    "repeat", "undo", "uncheck", "clear", "delete", "cancel", "hype", "sleep",
+    "lights", "gym", "open", "close", "louder", "quieter", "mute", "unmute",
+    "treadmill", "music", "movie", "night", "mode", "tv", "cube", "wallboard",
+    "remote", "launch", "buddy", "solo", "guest", "pr", "here", "just", "back",
+    "half", "point", "dot", "please", "uh", "um", "alright", "ahead",
+})
+
+_STRUCTURAL_CMD_RE = re.compile(
+    r"\b(?:set\s+\d+|exercise|replay|go\s+to|jump\s+to|switch\s+to|move\s+to|play|volume|pr|here)\b",
+    re.IGNORECASE,
 )
 
 _ONES = {
@@ -223,18 +258,52 @@ def normalize_for_app(text: str) -> str:
     return raw
 
 
-def looks_like_command(text: str) -> bool:
-    """True when transcript looks like a real Armory command rather than a bare number / music fragment."""
+def has_oov_numeric_prefix(text: str, extra_vocab: Iterable[str] = ()) -> bool:
+    """Return True when a bare numeric command has an out-of-vocabulary word before the first number (e.g. 'be 15 for 6')."""
+    clean = re.sub(r"^\s*(?:hey\s+(?:jarvis|armory|pixel)\s*[,:\-!\.]?\s*)", "", str(text or ""), flags=re.I)
+    clean = normalize_spoken_numbers(clean)
+    if not clean or _STRUCTURAL_CMD_RE.search(clean):
+        return False
+    m = re.search(r"(?:^|\s)(\d+(?:\.\d+)?)(?:\s|$)", clean)
+    if not m or m.start() <= 0:
+        return False
+    prefix = clean[:m.start()].strip()
+    if not prefix:
+        return False
+    prefix_toks = re.findall(r"[a-z0-9]+", prefix.lower())
+    if not (1 <= len(prefix_toks) <= 4):
+        return False
+    extra_set = {w.lower() for w in extra_vocab if w}
+    allowed = _NUMERIC_ALLOWED_WORDS | extra_set
+    for tok in prefix_toks:
+        if tok in allowed or tok.isdigit() or re.fullmatch(r"[1-9][a-d]", tok):
+            continue
+        return True
+    return False
+
+
+def looks_like_command(text: str, extra_vocab: Iterable[str] = ()) -> bool:
+    """True when transcript looks like a real Armory command rather than a bare number / OOV prefix / music fragment."""
     clean = re.sub(r"^\s*(?:hey\s+(?:jarvis|armory|pixel)\s*[,:\-!\.]?\s*)", "", str(text or ""), flags=re.I)
     clean = normalize_spoken_numbers(clean)
     if not clean:
         return False
+    if has_oov_numeric_prefix(clean, extra_vocab=extra_vocab):
+        return False
     nums = re.findall(r"\b\d+(?:\.\d+)?\b", clean)
     if len(set(nums)) >= 2:  # "320. 320." (stuttered music echo) is NOT two numbers
         return True
-    if re.search(r"\b(?:for|rpe|set|add)\s+\d+(?:\.\d+)?", clean):
+    if re.search(r"\b(?:for|by|x|times|did|got|hit|rpe|set|add)\s+\d+(?:\.\d+)?", clean):
         return True
-    if re.search(r"\b(?:next|previous|prev|go\s+to|jump\s+to|switch\s+to)\s+exercise\b", clean):
+    if re.search(
+        r"\b(?:(?:next|previous|prev|go\s+to|jump\s+to|switch\s+to)\s+exercise"
+        r"|(?:go|jump|switch|move)\s+to\s+(?:[1-9]\s*[a-d]|set\s+\d+)"
+        r"|(?:add(?:\s+(?:a|1|one|another))?|(?:1|one)\s+more)\s+set"
+        r"|go\s+back|(?:night|treadmill|movie|music)\s+mode|is\s+here)\b",
+        clean,
+    ):
+        return True
+    if re.fullmatch(r"[1-9]\s*[a-d]", clean):
         return True
     tokens = {t.strip(".") for t in clean.split() if t.strip(".")}
     return any(w in tokens for w in _CMD_WORDS)
@@ -263,21 +332,22 @@ def command_sig(text: str) -> tuple:
 
 @dataclass
 class Cand:
-    src: str                     # base | small | mk1 | parakeet | pc | nlms | kim | kimboth
+    src: str                     # base | small | mk1 | parakeet | pc_parakeet | pc | nlms | kim | kimboth
     text: str
     lp: float | None = None      # Whisper avg_logprob (closer to 0 = more confident); None for Parakeet
     ms: int = 0
+    extra_vocab: frozenset[str] = field(default_factory=frozenset, repr=False)
     valid: bool = field(default=False)
 
     def __post_init__(self) -> None:
         self.text = str(self.text or "").strip()
-        self.valid = bool(self.text) and not is_repetition(self.text) and looks_like_command(self.text)
+        self.valid = bool(self.text) and not is_repetition(self.text) and looks_like_command(self.text, extra_vocab=self.extra_vocab)
 
     @property
     def eff_lp(self) -> float:
         if self.lp is not None:
             return float(self.lp)
-        return -0.45 if self.src == "parakeet" else -0.60
+        return -0.45 if self.src in PARAKEET_SOURCES else -0.60
 
     @property
     def score(self) -> float:
@@ -348,16 +418,18 @@ def decide(
     is_halluc=None,
     active_weight: float | None = None,
     active_reps: int | None = None,
+    has_pc_candidate: bool | None = None,
 ) -> Decision:
     """Pick the best candidate so far. ``confident=True`` means the caller may stop escalating."""
     all_cands = list(cands)
-    parakeet_ran = any(c.src == "parakeet" for c in all_cands)
+    parakeet_ran = any(c.src in PARAKEET_SOURCES for c in all_cands)
+    pc_checked = any(c.src in ("pc", "pc_parakeet") for c in all_cands) if has_pc_candidate is None else bool(has_pc_candidate)
     pool = [c for c in all_cands if c.text and not (is_halluc and is_halluc(c.text))]
     valid = [c for c in pool if c.valid]
     if not valid:
         return Decision(None, False, "no_valid_candidate")
 
-    parakeet_valid = any(c.src == "parakeet" for c in valid)
+    parakeet_valid = any(c.src in PARAKEET_SOURCES for c in valid)
 
     filtered = [
         c for c in valid
@@ -385,15 +457,29 @@ def decide(
     best = max(top, key=lambda m: m.score)
     n_agree = len(top_srcs)
 
-    if n_agree >= 2 and len(ranked_items) == 1:
-        return Decision(best, True, "independent_agree", n_agree)
-
     top_sc = gscore(top_sig, top)
     second_sc = gscore(ranked_items[1][0], ranked_items[1][1]) if len(ranked_items) > 1 else -9.0
     margin = top_sc - second_sc
 
+    # Clipped leading-digit guard ('315' -> '15'/'115'): escalate to Stage 2 / PowerConf before locking an implausible weight.
+    if not final and not pc_checked and active_weight is not None and active_weight >= 80.0 and top_sig[0] == "nums":
+        try:
+            top_w = float(top_sig[1][0])
+        except (IndexError, ValueError):
+            top_w = None
+        if top_w is not None and (top_w < 0.50 * float(active_weight) or top_w > 2.20 * float(active_weight)):
+            ultra_conf = any(
+                c.src in WHISPER_SOURCES and c.lp is not None and float(c.lp) >= -0.20
+                for c in top
+            )
+            if not ultra_conf:
+                return Decision(best, False, "implausible_weight_escalate", n_agree)
+
+    if n_agree >= 2 and len(ranked_items) == 1:
+        return Decision(best, True, "independent_agree", n_agree)
+
     if len(ranked_items) == 1:
-        if "parakeet" in top_srcs:
+        if top_srcs & PARAKEET_SOURCES:
             return Decision(best, True, "parakeet_single", n_agree)
         if best.src == "base":
             if best.eff_lp >= LP_BASE_OK:
@@ -411,8 +497,8 @@ def decide(
     # Conflicting valid candidates
     if n_agree >= 2 and margin >= MARGIN_CONFIDENT:
         return Decision(best, True, "majority", n_agree)
-    if margin >= MARGIN_CONFIDENT and (best.src in AI_SOURCES or best.src == "parakeet"):
-        if best.src == "parakeet" or best.eff_lp >= LP_AI_SINGLE:
+    if margin >= MARGIN_CONFIDENT and (best.src in AI_SOURCES or best.src in PARAKEET_SOURCES):
+        if best.src in PARAKEET_SOURCES or best.eff_lp >= LP_AI_SINGLE:
             return Decision(best, True, f"{best.src}_wins_conflict", n_agree)
     if final and best.eff_lp >= LP_REJECT:
         return Decision(best, True, "final_conflict_best", n_agree)

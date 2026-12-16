@@ -1329,18 +1329,53 @@ def resolve_audio_device(
     return _pick_for_query("powerconf") or _pick_for_query("")
 
 
+def _kaiser_lowpass_fir(cutoff_norm: float, num_taps: int = 31, beta: float = 5.0) -> np.ndarray:
+    """Build a pure-NumPy normalized Kaiser-windowed sinc lowpass FIR (zero SciPy / torch import risk)."""
+    n = np.arange(num_taps, dtype=np.float64) - (num_taps - 1) / 2.0
+    h = np.sinc(float(cutoff_norm) * n) * np.kaiser(num_taps, beta)
+    s = float(h.sum())
+    if s != 0.0:
+        h /= s
+    return h.astype(np.float32)
+
+
+_FIR_DECIM_CACHE: dict[tuple[float, int], np.ndarray] = {}
+_FIR_DECIM_3 = _kaiser_lowpass_fir(0.30, num_taps=31, beta=5.0)
+
+
 def resample_to_mono_16k(pcm: np.ndarray, src_sr: int) -> np.ndarray:
-    """Downmix multichannel float32 audio and resample cleanly to 16 kHz mono."""
+    """Downmix multichannel float32 audio and resample cleanly to 16 kHz mono (pure NumPy, CFFI-safe)."""
     arr = np.asarray(pcm, dtype=np.float32)
     if arr.ndim > 1:
         arr = arr.mean(axis=1)
     arr = np.ascontiguousarray(arr, dtype=np.float32)
-    if arr.size == 0 or src_sr == SAMPLE_RATE_16K:
+    sr_i = int(src_sr)
+    if arr.size == 0 or sr_i <= 0 or sr_i == SAMPLE_RATE_16K:
         return arr
-    g = math.gcd(SAMPLE_RATE_16K, int(src_sr))
-    up = SAMPLE_RATE_16K // g
-    down = int(src_sr) // g
-    return resample_poly(arr, up, down).astype(np.float32)
+    if sr_i == 48_000:
+        return np.convolve(arr, _FIR_DECIM_3, mode="same")[::3].astype(np.float32, copy=False)
+    if sr_i > SAMPLE_RATE_16K and sr_i % SAMPLE_RATE_16K == 0:
+        factor = sr_i // SAMPLE_RATE_16K
+        taps = max(31, factor * 10 + 1)
+        cutoff = min(0.45, 0.90 / float(factor))
+        ker = _FIR_DECIM_CACHE.get((cutoff, taps))
+        if ker is None:
+            ker = _kaiser_lowpass_fir(cutoff, num_taps=taps, beta=5.0)
+            _FIR_DECIM_CACHE[(cutoff, taps)] = ker
+        return np.convolve(arr, ker, mode="same")[::factor].astype(np.float32, copy=False)
+    if sr_i > SAMPLE_RATE_16K:
+        cutoff = min(0.45, 14_400.0 / float(sr_i))
+        ker = _FIR_DECIM_CACHE.get((cutoff, 31))
+        if ker is None:
+            ker = _kaiser_lowpass_fir(cutoff, num_taps=31, beta=5.0)
+            _FIR_DECIM_CACHE[(cutoff, 31)] = ker
+        filt = np.convolve(arr, ker, mode="same")
+    else:
+        filt = arr
+    n_out = max(1, int(round(arr.size * float(SAMPLE_RATE_16K) / float(sr_i))))
+    xp = np.arange(arr.size, dtype=np.float64)
+    x = np.arange(n_out, dtype=np.float64) * (float(sr_i) / float(SAMPLE_RATE_16K))
+    return np.interp(x, xp, filt.astype(np.float64, copy=False)).astype(np.float32)
 
 
 def resample_from_to(pcm: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
@@ -3841,6 +3876,15 @@ class RoomVoiceService:
             fast_mdl = self._fast_model if self._asr_transcribe_fn is None else None
             active_w = self._active_set_weight
             active_r = self._active_set_reps
+            raw_bias = list(self.bias_phrases)
+            if self._active_set_exercise:
+                raw_bias.append(self._active_set_exercise)
+        extra_vocab = frozenset(
+            tok
+            for phrase in raw_bias
+            for tok in re.findall(r"[a-z0-9]+", str(phrase or "").lower())
+            if tok
+        )
         mk2 = stereo[:, 1].copy() if stereo is not None and stereo.ndim == 2 and stereo.shape[1] == 2 else None
         pool = self._arb_pool
         trace: list[dict[str, Any]] = []
@@ -3857,7 +3901,7 @@ class RoomVoiceService:
                 self.log.debug("arbiter decode %s failed: %s", src, exc)
                 txt, lp = "", None
             ms = int(round((time.perf_counter() - t0) * 1000.0))
-            c = _ArbCand(src, txt, lp, ms)
+            c = _ArbCand(src, txt, lp, ms, extra_vocab=extra_vocab)
             trace.append({"src": src, "text": txt, "lp": None if lp is None else round(lp, 2), "ms": ms, "valid": c.valid})
             return c
 
@@ -3869,7 +3913,7 @@ class RoomVoiceService:
                 self.log.debug("arbiter Parakeet failed: %s", exc)
                 txt = ""
             ms = int(round((time.perf_counter() - t0) * 1000.0))
-            c = _ArbCand(src, txt, None, ms)
+            c = _ArbCand(src, txt, None, ms, extra_vocab=extra_vocab)
             trace.append({"src": src, "text": txt, "lp": None, "ms": ms, "valid": c.valid})
             return c
 
@@ -3923,7 +3967,7 @@ class RoomVoiceService:
 
         if not d.confident and pc_audio is not None and pc_audio.size >= int(0.5 * SAMPLE_RATE_16K):
             if float(np.sqrt(np.mean(pc_audio.astype(np.float64) ** 2) + 1e-12)) > 1e-3:
-                f_pc_para = pool.submit(dec_parakeet, pc_audio, "parakeet") if parakeet.ready else None
+                f_pc_para = pool.submit(dec_parakeet, pc_audio, "pc_parakeet") if parakeet.ready else None
                 cands.append(dec_whisper("pc", pc_audio))
                 if f_pc_para is not None:
                     try:
@@ -6554,30 +6598,39 @@ class RoomVoiceService:
                 if ch not in seen_ch:
                     seen_ch.append(ch)
 
+            audio_cb_err_mono = 0.0
+
             def _audio_cb(indata: np.ndarray, _frames: int, _time_info: Any, _status: Any) -> None:
-                if self._stop_event.is_set():
-                    return
-                mono = indata.mean(axis=1) if indata.ndim > 1 and indata.shape[1] > 1 else indata.reshape(-1)
-                if self._on_pcm_chunk is not None:
-                    try:
-                        self._on_pcm_chunk(mono.copy(), sr, time.time())
-                    except Exception:
-                        pass
-                cur_mono = time.monotonic()
-                with self._ingest_lock:
-                    if self._hot_mic_last_mono > 0.0 and (cur_mono - self._hot_mic_last_mono) < 0.75:
+                nonlocal audio_cb_err_mono
+                try:
+                    if self._stop_event.is_set():
                         return
-                    if self._hot_mic_prev_active:
-                        self._hot_mic_prev_active = False
-                        self._detector.reset()
-                        self._aec_vad_detector.reset()
-                        self._oww_preroll.clear()
-                        self._rescue_active = False
-                        self._rescue_chunks.clear()
-                        self._rescue_post_samples = 0
-                    pcm16 = resample_to_mono_16k(mono, sr)
-                    muted = cur_mono < max(self._mute_until_mono, self._remote_mic_mute_until_mono)
-                    self._ingest_pcm16_frame(pcm16, muted=muted, now_mono=cur_mono)
+                    mono = indata.mean(axis=1) if indata.ndim > 1 and indata.shape[1] > 1 else indata.reshape(-1)
+                    if self._on_pcm_chunk is not None:
+                        try:
+                            self._on_pcm_chunk(mono.copy(), sr, time.time())
+                        except Exception:
+                            pass
+                    cur_mono = time.monotonic()
+                    with self._ingest_lock:
+                        if self._hot_mic_last_mono > 0.0 and (cur_mono - self._hot_mic_last_mono) < 0.75:
+                            return
+                        if self._hot_mic_prev_active:
+                            self._hot_mic_prev_active = False
+                            self._detector.reset()
+                            self._aec_vad_detector.reset()
+                            self._oww_preroll.clear()
+                            self._rescue_active = False
+                            self._rescue_chunks.clear()
+                            self._rescue_post_samples = 0
+                        pcm16 = resample_to_mono_16k(mono, sr)
+                        muted = cur_mono < max(self._mute_until_mono, self._remote_mic_mute_until_mono)
+                        self._ingest_pcm16_frame(pcm16, muted=muted, now_mono=cur_mono)
+                except Exception as exc:  # noqa: BLE001
+                    now_m = time.monotonic()
+                    if (now_m - audio_cb_err_mono) >= 10.0:
+                        audio_cb_err_mono = now_m
+                        self.log.warning("Room mic callback error suppressed: %s", exc)
 
             last_err = ""
             for ch in seen_ch:
@@ -6640,17 +6693,26 @@ class RoomVoiceService:
         aec_max_ch = max(1, int(aec_dev["channels"] or 1))
         aec_ch_order = [min(2, aec_max_ch), 1] if aec_max_ch >= 2 else [1]
 
+        aec_cb_err_mono = 0.0
+
         def _aec_cb(indata: np.ndarray, _frames: int, _time_info: Any, _status: Any) -> None:
-            if self._stop_event.is_set():
-                return
-            mono = indata.mean(axis=1) if indata.ndim > 1 and indata.shape[1] > 1 else indata.reshape(-1)
-            if self._on_aec_ref_chunk is not None:
-                try:
-                    self._on_aec_ref_chunk(mono.copy(), aec_sr, time.time())
-                except Exception:
-                    pass
-            ref16 = resample_to_mono_16k(mono, aec_sr)
-            self._aec.push_ref_samples(ref16)
+            nonlocal aec_cb_err_mono
+            try:
+                if self._stop_event.is_set():
+                    return
+                mono = indata.mean(axis=1) if indata.ndim > 1 and indata.shape[1] > 1 else indata.reshape(-1)
+                if self._on_aec_ref_chunk is not None:
+                    try:
+                        self._on_aec_ref_chunk(mono.copy(), aec_sr, time.time())
+                    except Exception:
+                        pass
+                ref16 = resample_to_mono_16k(mono, aec_sr)
+                self._aec.push_ref_samples(ref16)
+            except Exception as exc:  # noqa: BLE001
+                now_m = time.monotonic()
+                if (now_m - aec_cb_err_mono) >= 10.0:
+                    aec_cb_err_mono = now_m
+                    self.log.warning("Line-In AEC callback error suppressed: %s", exc)
 
         last_err = ""
         for ch in aec_ch_order:

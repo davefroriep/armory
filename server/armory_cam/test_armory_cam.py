@@ -18375,6 +18375,43 @@ class TestTonightFixesRegression(unittest.TestCase):
                 svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_resample_to_mono_16k_no_scipy_torch_race_and_cffi_callback_shield(self) -> None:
+        import sys
+        import types
+
+        # Simulate partially initialized `torch` module (no .Tensor attribute) during startup
+        fake_torch = types.ModuleType("torch")
+        orig_torch = sys.modules.get("torch")
+        sys.modules["torch"] = fake_torch
+        try:
+            t48 = np.arange(48_000, dtype=np.float64) / 48_000.0
+            sig48 = (0.5 * np.sin(2.0 * np.pi * 1000.0 * t48)).astype(np.float32)
+            out48 = rv.resample_to_mono_16k(np.column_stack([sig48, sig48]), 48_000)
+            self.assertEqual(out48.dtype, np.float32)
+            self.assertEqual(out48.shape, (16_000,))
+
+            t44 = np.arange(44_100, dtype=np.float64) / 44_100.0
+            sig44 = (0.5 * np.sin(2.0 * np.pi * 1000.0 * t44)).astype(np.float32)
+            out44 = rv.resample_to_mono_16k(sig44, 44_100)
+            self.assertEqual(out44.dtype, np.float32)
+            self.assertEqual(out44.shape, (16_000,))
+
+            # Verify 1 kHz tone fidelity (>35 dB SNR on interior samples)
+            t16 = np.arange(16_000, dtype=np.float64) / 16_000.0
+            ref16 = 0.5 * np.sin(2.0 * np.pi * 1000.0 * t16)
+            for name, out in (("48k", out48), ("44.1k", out44)):
+                seg_out = out[200:-200].astype(np.float64)
+                seg_ref = ref16[200:-200]
+                sig_pow = float(np.mean(seg_ref ** 2))
+                err_pow = float(np.mean((seg_out - seg_ref) ** 2))
+                snr_db = 10.0 * np.log10(sig_pow / max(err_pow, 1e-12))
+                self.assertGreater(snr_db, 35.0, f"{name} SNR too low: {snr_db:.1f} dB")
+        finally:
+            if orig_torch is None:
+                sys.modules.pop("torch", None)
+            else:
+                sys.modules["torch"] = orig_torch
+
 
 if __name__ == "__main__":
     unittest.main()
