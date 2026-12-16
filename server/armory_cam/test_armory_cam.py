@@ -18303,6 +18303,78 @@ class TestTonightFixesRegression(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_find_segments_fills_first_set_gap_from_backup247_raw_and_skips_when_covered(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="ac_raw247_gap_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp, voice_autostart=False)
+            svc.active_session_id = "sess_first_set"
+            sess_dir = svc.tapes_root / "sess_first_set" / "rack_cam"
+            sess_dir.mkdir(parents=True, exist_ok=True)
+            (svc.tapes_root / "sess_first_set" / "session.json").write_text(
+                json.dumps({"sessionId": "sess_first_set", "name": "Lower 2"}),
+                encoding="utf-8",
+            )
+
+            # Set 1 logged at 18:33:30; session tape only starts at 18:33:32 (2s after set logged!)
+            base_dt = datetime(2026, 12, 15, 18, 31, 30)
+            raw_start_ms = int(base_dt.timestamp() * 1000)
+            set_at_ms = raw_start_ms + 120_000  # 18:33:30
+            win_s = set_at_ms - 105_000         # 18:31:45
+            win_e = set_at_ms + 3_000           # 18:33:33
+
+            late_seg = sess_dir / "seg_20261215_183332.ts"
+            late_seg.write_bytes(b"\x47" * 2048)
+
+            raw_dir = svc.backup247_root / "rack_cam"
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            raw_chunk = raw_dir / "raw_20261215_183130.ts"
+            raw_chunk.write_bytes(b"\x47" * 4096)
+            os.utime(raw_chunk, (base_dt.timestamp() + 120.0, base_dt.timestamp() + 120.0))
+
+            with mock.patch.object(svc, "_probe_duration_sec_float", return_value=120.0):
+                segs = svc.find_segments("Rack Cam", "sess_first_set", win_s, win_e)
+
+            kinds = {s.path.name: s.kind for s in segs}
+            self.assertIn("raw_20261215_183130.ts", kinds)
+            self.assertEqual(kinds["raw_20261215_183130.ts"], "r")
+            self.assertEqual(segs[0].start_ms, raw_start_ms)
+            self.assertEqual(segs[0].end_ms, raw_start_ms + 120_000)
+
+            # When session tapes ALREADY cover the full window, raw_20261215_183130.ts must NOT be included
+            covered_dir = svc.tapes_root / "sess_covered" / "rack_cam"
+            covered_dir.mkdir(parents=True, exist_ok=True)
+            (svc.tapes_root / "sess_covered" / "session.json").write_text(
+                json.dumps({"sessionId": "sess_covered", "name": "Lower 2"}),
+                encoding="utf-8",
+            )
+            motion_rows = []
+            for sec_off in range(0, 120, 3):
+                dt_seg = datetime.fromtimestamp((win_s - 3000) / 1000.0 + sec_off)
+                fn = f"seg_{dt_seg.strftime('%Y%m%d_%H%M%S')}.ts"
+                (covered_dir / fn).write_bytes(b"\x47" * 2048)
+                s_seg = int(dt_seg.timestamp() * 1000)
+                motion_rows.append(json.dumps({
+                    "camera": "Rack Cam",
+                    "slug": "rack_cam",
+                    "file": fn,
+                    "startMs": s_seg,
+                    "endMs": s_seg + 3000,
+                    "energy": 10.0,
+                }))
+            (svc.tapes_root / "sess_covered" / "motion.jsonl").write_text("\n".join(motion_rows) + "\n", encoding="utf-8")
+
+            with mock.patch.object(svc, "_probe_duration_sec_float", return_value=120.0) as m_probe:
+                cov_segs = svc.find_segments("Rack Cam", "sess_covered", win_s, win_e)
+
+            self.assertGreater(len(cov_segs), 10)
+            self.assertNotIn("raw_20261215_183130.ts", [s.path.name for s in cov_segs])
+            m_probe.assert_not_called()
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

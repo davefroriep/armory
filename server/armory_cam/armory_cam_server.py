@@ -202,6 +202,7 @@ WYZE_V3_F_EQ = 965.0
 PREVIEW_DRIVE_FILENAME = "Armory_Cam_Preview.jpg"
 PREVIEW_DRIVE_INTERVAL_SEC = 1800.0
 SEG_NAME_RE = re.compile(r"^seg_(\d{8})_(\d{6})\.ts$")
+RAW_SEG_NAME_RE = re.compile(r"^raw_(\d{8})_(\d{6})\.ts$")
 
 FALLBACK_WALLBOARD_HTML = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1126,6 +1127,18 @@ def _assign_child_to_job(proc: subprocess.Popen[Any]) -> None:
 def parse_segment_start_ms(file_name: str) -> int | None:
     """Parse local wall-clock epoch ms from FFmpeg `-strftime 1` name `seg_YYYYMMDD_HHMMSS.ts`."""
     m = SEG_NAME_RE.match(file_name)
+    if not m:
+        return None
+    try:
+        dt = datetime.strptime(f"{m.group(1)}_{m.group(2)}", "%Y%m%d_%H%M%S")
+        return int(dt.timestamp() * 1000)
+    except ValueError:
+        return None
+
+
+def parse_raw_segment_start_ms(file_name: str) -> int | None:
+    """Parse local wall-clock epoch ms from 24/7 raw standby name `raw_YYYYMMDD_HHMMSS.ts`."""
+    m = RAW_SEG_NAME_RE.match(file_name)
     if not m:
         return None
     try:
@@ -7889,6 +7902,86 @@ class ArmoryCamService:
             out.append(seg)
         return out
 
+    def _scan_backup247_raw_segments(
+        self,
+        media_slug: str,
+        slug: str,
+        canon_name: str,
+        start_ms: int,
+        end_ms: int,
+        by_key: dict[str, SegmentInfo],
+    ) -> bool:
+        """Fill missing segment gaps from 24/7 Raw Standby chunks (`S:\\ArmoryCam_Raw247`)."""
+        if end_ms <= 0 or not self.backup247_root.is_dir():
+            return False
+        existing = [
+            s for s in sorted(by_key.values(), key=lambda x: x.start_ms)
+            if s.end_ms >= start_ms - 2500 and s.start_ms <= end_ms + 2500
+        ]
+        if existing and existing[0].start_ms <= start_ms + 4000 and existing[-1].end_ms >= end_ms - 4000:
+            return False
+
+        day_compacts: list[str] = []
+        for ts_ms in (start_ms - 3_600_000, start_ms, end_ms):
+            if ts_ms > 0:
+                try:
+                    dc = datetime.fromtimestamp(ts_ms / 1000.0).strftime("%Y%m%d")
+                except (OSError, OverflowError, ValueError):
+                    continue
+                if dc not in day_compacts:
+                    day_compacts.append(dc)
+        if not day_compacts:
+            return False
+
+        raw_dirs = [self.backup247_root / media_slug]
+        if slug != media_slug:
+            raw_dirs.append(self.backup247_root / slug)
+
+        chunk_cap_ms = (max(60, int(self.backup247_chunk_sec)) + 60) * 1000
+        now_sec = time.time()
+        added = False
+        for raw_dir in raw_dirs:
+            if not raw_dir.is_dir():
+                continue
+            for day_c in day_compacts:
+                for p in sorted(raw_dir.glob(f"raw_{day_c}_*.ts")):
+                    if p.name in by_key:
+                        continue
+                    s_ms = parse_raw_segment_start_ms(p.name)
+                    if s_ms is None:
+                        continue
+                    try:
+                        st = p.stat()
+                    except OSError:
+                        continue
+                    if st.st_size < 1024:
+                        continue
+                    approx_end_ms = max(s_ms + 4000, min(s_ms + chunk_cap_ms, int(st.st_mtime * 1000)))
+                    if approx_end_ms < start_ms - 5000 or s_ms > end_ms + 5000:
+                        continue
+                    e_ms = approx_end_ms
+                    if (now_sec - st.st_mtime) >= 1.5:
+                        dur_f = self._probe_duration_sec_float(p)
+                        if dur_f > 0.5:
+                            e_ms = s_ms + int(round(dur_f * 1000.0))
+                    if e_ms < start_ms - 5000 or s_ms > end_ms + 5000:
+                        continue
+                    cov_s = max(s_ms, start_ms)
+                    cov_e = min(e_ms, end_ms)
+                    if cov_e > cov_s and any(ex.start_ms <= cov_s + 4000 and ex.end_ms >= cov_e - 4000 for ex in existing):
+                        continue
+                    by_key[p.name] = SegmentInfo(
+                        path=p,
+                        start_ms=s_ms,
+                        end_ms=e_ms,
+                        energy=0.0,
+                        camera=canon_name,
+                        kind="r",
+                        session_id="",
+                    )
+                    added = True
+        return added
+
     def _motion_scores_for_session(
         self,
         clean_id: str,
@@ -8045,158 +8138,157 @@ class ArmoryCamService:
         matched = [s for s in ordered if s.end_ms >= start_ms - 2500 and s.start_ms <= end_ms + 2500]
         sf = self._normalize_source_filter(source_filter)
         is_day_query = str(session_id or "").startswith("__day__:")
-        needs_gap_fill = (
-            bool(session_id)
-            and not is_day_query
-            and sf == "all"
-            and (
-                not matched
-                or matched[0].start_ms > start_ms + 4000
-                or matched[-1].end_ms < end_ms - 4000
-            )
+        has_window_gap = (
+            not matched
+            or matched[0].start_ms > start_ms + 4000
+            or matched[-1].end_ms < end_ms - 4000
         )
-        if needs_gap_fill:
+        if not is_day_query and sf == "all" and has_window_gap:
             if cached_ordered is not None and not by_key:
                 by_key = {s.path.name: s for s in ordered}
             added_fallback = False
-            if not include_ring:
-                with self.lock:
-                    for info in self.ring_segments.get(slug, []):
-                        if info.path.exists() and info.path.name not in by_key:
-                            by_key[info.path.name] = replace(info, kind="l", session_id="")
-                            added_fallback = True
-                    if media_slug != slug:
-                        for info in self.ring_segments.get(media_slug, []):
+            if session_id:
+                if not include_ring:
+                    with self.lock:
+                        for info in self.ring_segments.get(slug, []):
                             if info.path.exists() and info.path.name not in by_key:
-                                by_key[info.path.name] = SegmentInfo(
-                                    path=info.path,
-                                    start_ms=info.start_ms,
-                                    end_ms=info.end_ms,
-                                    energy=0.0,
-                                    camera=canon_name,
-                                    kind="l",
-                                    session_id="",
-                                )
+                                by_key[info.path.name] = replace(info, kind="l", session_id="")
                                 added_fallback = True
-                ring_inf = self._scan_ring_disk_segments(media_slug, slug, canon_name, by_key)
-                if ring_inf:
-                    inferred_names.update(ring_inf)
-                    added_fallback = True
-
-            if active_slug and active_slug not in entry_ids and (self.tapes_root / active_slug).is_dir():
-                act_dir = self.tapes_root / active_slug
-                act_motion_map = self._motion_scores_for_session(active_slug, slug, canon_name, cam)
-                act_tape_dirs = [act_dir / media_slug]
-                if slug != media_slug:
-                    act_tape_dirs.append(act_dir / slug)
-                for tape_cam_dir in act_tape_dirs:
-                    if not tape_cam_dir.exists():
-                        continue
-                    for p in sorted(tape_cam_dir.glob("seg_*.ts")):
-                        if p.name in by_key:
-                            continue
-                        m = act_motion_map.get(p.name)
-                        s_ms = m[0] if m else (parse_segment_start_ms(p.name) or 0)
-                        e_ms = m[1] if m else (s_ms + 3000)
-                        if e_ms < start_ms - 5000 or s_ms > end_ms + 5000:
-                            continue
-                        eng = m[2] if m else 0.0
-                        by_key[p.name] = SegmentInfo(
-                            path=p,
-                            start_ms=s_ms,
-                            end_ms=e_ms,
-                            energy=eng,
-                            camera=canon_name,
-                            kind="w",
-                            session_id=active_slug,
-                        )
-                        if not m:
-                            inferred_names.add(p.name)
+                        if media_slug != slug:
+                            for info in self.ring_segments.get(media_slug, []):
+                                if info.path.exists() and info.path.name not in by_key:
+                                    by_key[info.path.name] = SegmentInfo(
+                                        path=info.path,
+                                        start_ms=info.start_ms,
+                                        end_ms=info.end_ms,
+                                        energy=0.0,
+                                        camera=canon_name,
+                                        kind="l",
+                                        session_id="",
+                                    )
+                                    added_fallback = True
+                    ring_inf = self._scan_ring_disk_segments(media_slug, slug, canon_name, by_key)
+                    if ring_inf:
+                        inferred_names.update(ring_inf)
                         added_fallback = True
 
-            day_ids: list[str] = []
-            day_compacts: set[str] = set()
-            for ts_ms in (start_ms, end_ms):
-                if ts_ms > 0:
-                    try:
-                        dt_s = datetime.fromtimestamp(ts_ms / 1000.0).strftime("%Y-%m-%d")
-                        m_id = f"motion_{dt_s}"
-                    except (OSError, OverflowError, ValueError):
-                        continue
-                    day_compacts.add(dt_s.replace("-", ""))
-                    if m_id not in day_ids and m_id not in entry_ids:
-                        day_ids.append(m_id)
-            for m_id in day_ids:
-                m_dir = self.tapes_root / m_id
-                if not m_dir.is_dir():
-                    continue
-                m_motion_map = self._motion_scores_for_session(m_id, slug, canon_name, cam)
-                m_tape_dirs = [m_dir / media_slug]
-                if slug != media_slug:
-                    m_tape_dirs.append(m_dir / slug)
-                for tape_cam_dir in m_tape_dirs:
-                    if not tape_cam_dir.exists():
-                        continue
-                    for p in sorted(tape_cam_dir.glob("seg_*.ts")):
-                        if p.name in by_key:
-                            continue
-                        m = m_motion_map.get(p.name)
-                        s_ms = m[0] if m else (parse_segment_start_ms(p.name) or 0)
-                        e_ms = m[1] if m else (s_ms + 3000)
-                        if e_ms < start_ms - 5000 or s_ms > end_ms + 5000:
-                            continue
-                        eng = m[2] if m else 0.0
-                        by_key[p.name] = SegmentInfo(
-                            path=p,
-                            start_ms=s_ms,
-                            end_ms=e_ms,
-                            energy=eng,
-                            camera=canon_name,
-                            kind="m",
-                            session_id=m_id,
-                        )
-                        if not m:
-                            inferred_names.add(p.name)
-                        added_fallback = True
-
-            if any_dir_exists and self.tapes_root.is_dir() and day_compacts:
-                skip_ids = set(entry_ids) | set(day_ids) | ({active_slug} if active_slug else set())
-                try:
-                    other_dirs = [d for d in self.tapes_root.iterdir() if d.is_dir() and d.name not in skip_ids]
-                except OSError:
-                    other_dirs = []
-                for o_dir in other_dirs:
-                    o_tape_dirs = [o_dir / media_slug]
+                if active_slug and active_slug not in entry_ids and (self.tapes_root / active_slug).is_dir():
+                    act_dir = self.tapes_root / active_slug
+                    act_motion_map = self._motion_scores_for_session(active_slug, slug, canon_name, cam)
+                    act_tape_dirs = [act_dir / media_slug]
                     if slug != media_slug:
-                        o_tape_dirs.append(o_dir / slug)
-                    o_motion_map: dict[str, tuple[int, int, float]] | None = None
-                    for tape_cam_dir in o_tape_dirs:
+                        act_tape_dirs.append(act_dir / slug)
+                    for tape_cam_dir in act_tape_dirs:
                         if not tape_cam_dir.exists():
                             continue
-                        for day_c in day_compacts:
-                            for p in sorted(tape_cam_dir.glob(f"seg_{day_c}_*.ts")):
-                                if p.name in by_key:
-                                    continue
-                                if o_motion_map is None:
-                                    o_motion_map = self._motion_scores_for_session(o_dir.name, slug, canon_name, cam)
-                                m = o_motion_map.get(p.name)
-                                s_ms = m[0] if m else (parse_segment_start_ms(p.name) or 0)
-                                e_ms = m[1] if m else (s_ms + 3000)
-                                if e_ms < start_ms - 5000 or s_ms > end_ms + 5000:
-                                    continue
-                                eng = m[2] if m else 0.0
-                                by_key[p.name] = SegmentInfo(
-                                    path=p,
-                                    start_ms=s_ms,
-                                    end_ms=e_ms,
-                                    energy=eng,
-                                    camera=canon_name,
-                                    kind="w",
-                                    session_id=o_dir.name,
-                                )
-                                if not m:
-                                    inferred_names.add(p.name)
-                                added_fallback = True
+                        for p in sorted(tape_cam_dir.glob("seg_*.ts")):
+                            if p.name in by_key:
+                                continue
+                            m = act_motion_map.get(p.name)
+                            s_ms = m[0] if m else (parse_segment_start_ms(p.name) or 0)
+                            e_ms = m[1] if m else (s_ms + 3000)
+                            if e_ms < start_ms - 5000 or s_ms > end_ms + 5000:
+                                continue
+                            eng = m[2] if m else 0.0
+                            by_key[p.name] = SegmentInfo(
+                                path=p,
+                                start_ms=s_ms,
+                                end_ms=e_ms,
+                                energy=eng,
+                                camera=canon_name,
+                                kind="w",
+                                session_id=active_slug,
+                            )
+                            if not m:
+                                inferred_names.add(p.name)
+                            added_fallback = True
+
+                day_ids: list[str] = []
+                day_compacts: set[str] = set()
+                for ts_ms in (start_ms, end_ms):
+                    if ts_ms > 0:
+                        try:
+                            dt_s = datetime.fromtimestamp(ts_ms / 1000.0).strftime("%Y-%m-%d")
+                            m_id = f"motion_{dt_s}"
+                        except (OSError, OverflowError, ValueError):
+                            continue
+                        day_compacts.add(dt_s.replace("-", ""))
+                        if m_id not in day_ids and m_id not in entry_ids:
+                            day_ids.append(m_id)
+                for m_id in day_ids:
+                    m_dir = self.tapes_root / m_id
+                    if not m_dir.is_dir():
+                        continue
+                    m_motion_map = self._motion_scores_for_session(m_id, slug, canon_name, cam)
+                    m_tape_dirs = [m_dir / media_slug]
+                    if slug != media_slug:
+                        m_tape_dirs.append(m_dir / slug)
+                    for tape_cam_dir in m_tape_dirs:
+                        if not tape_cam_dir.exists():
+                            continue
+                        for p in sorted(tape_cam_dir.glob("seg_*.ts")):
+                            if p.name in by_key:
+                                continue
+                            m = m_motion_map.get(p.name)
+                            s_ms = m[0] if m else (parse_segment_start_ms(p.name) or 0)
+                            e_ms = m[1] if m else (s_ms + 3000)
+                            if e_ms < start_ms - 5000 or s_ms > end_ms + 5000:
+                                continue
+                            eng = m[2] if m else 0.0
+                            by_key[p.name] = SegmentInfo(
+                                path=p,
+                                start_ms=s_ms,
+                                end_ms=e_ms,
+                                energy=eng,
+                                camera=canon_name,
+                                kind="m",
+                                session_id=m_id,
+                            )
+                            if not m:
+                                inferred_names.add(p.name)
+                            added_fallback = True
+
+                if any_dir_exists and self.tapes_root.is_dir() and day_compacts:
+                    skip_ids = set(entry_ids) | set(day_ids) | ({active_slug} if active_slug else set())
+                    try:
+                        other_dirs = [d for d in self.tapes_root.iterdir() if d.is_dir() and d.name not in skip_ids]
+                    except OSError:
+                        other_dirs = []
+                    for o_dir in other_dirs:
+                        o_tape_dirs = [o_dir / media_slug]
+                        if slug != media_slug:
+                            o_tape_dirs.append(o_dir / slug)
+                        o_motion_map: dict[str, tuple[int, int, float]] | None = None
+                        for tape_cam_dir in o_tape_dirs:
+                            if not tape_cam_dir.exists():
+                                continue
+                            for day_c in day_compacts:
+                                for p in sorted(tape_cam_dir.glob(f"seg_{day_c}_*.ts")):
+                                    if p.name in by_key:
+                                        continue
+                                    if o_motion_map is None:
+                                        o_motion_map = self._motion_scores_for_session(o_dir.name, slug, canon_name, cam)
+                                    m = o_motion_map.get(p.name)
+                                    s_ms = m[0] if m else (parse_segment_start_ms(p.name) or 0)
+                                    e_ms = m[1] if m else (s_ms + 3000)
+                                    if e_ms < start_ms - 5000 or s_ms > end_ms + 5000:
+                                        continue
+                                    eng = m[2] if m else 0.0
+                                    by_key[p.name] = SegmentInfo(
+                                        path=p,
+                                        start_ms=s_ms,
+                                        end_ms=e_ms,
+                                        energy=eng,
+                                        camera=canon_name,
+                                        kind="w",
+                                        session_id=o_dir.name,
+                                    )
+                                    if not m:
+                                        inferred_names.add(p.name)
+                                    added_fallback = True
+
+            if self._scan_backup247_raw_segments(media_slug, slug, canon_name, start_ms, end_ms, by_key):
+                added_fallback = True
 
             if added_fallback:
                 ordered = self._reconcile_inferred_segments(sorted(by_key.values(), key=lambda s: s.start_ms), inferred_names)
@@ -9789,6 +9881,30 @@ class ArmoryCamService:
             return f"DB Pose{reps}"
         return "Motion"
 
+    @staticmethod
+    def _ffmpeg_segs_input_args(
+        segs: list[SegmentInfo],
+        concat_path: Path,
+        ss_sec: float,
+        dur_sec: float,
+    ) -> list[str]:
+        if len(segs) == 1 and segs[0].kind == "r" and ss_sec > 6.0:
+            pre_ss = max(0.0, ss_sec - 4.0)
+            post_ss = max(0.0, ss_sec - pre_ss)
+            return [
+                "-ss", f"{pre_ss:.3f}",
+                "-i", str(segs[0].path.resolve()),
+                "-ss", f"{post_ss:.3f}",
+                "-t", f"{dur_sec:.3f}",
+            ]
+        return [
+            "-f", "concat",
+            "-safe", "0",
+            "-i", str(concat_path),
+            "-ss", f"{ss_sec:.3f}",
+            "-t", f"{dur_sec:.3f}",
+        ]
+
     def _encode_smart_scan_clip(
         self,
         cam_cfg: CameraConfig,
@@ -9826,11 +9942,13 @@ class ArmoryCamService:
         dur_sec = max(1.0, (end_ms - start_ms) / 1000.0)
         concat_path = out_path.with_name(f".scan_concat_{uuid.uuid4().hex[:8]}.txt")
         try:
-            lines = [
-                f"file '{s.path.resolve().as_posix().replace(chr(39), r"'\''")}'"
-                for s in segs
-            ]
-            concat_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            in_args = self._ffmpeg_segs_input_args(segs, concat_path, ss_sec, dur_sec)
+            if not (len(segs) == 1 and segs[0].kind == "r" and ss_sec > 6.0):
+                lines = [
+                    f"file '{s.path.resolve().as_posix().replace(chr(39), r"'\''")}'"
+                    for s in segs
+                ]
+                concat_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
             cuda_ok = self._probe_ffmpeg_cuda_hwaccel()
             for force_cpu in (False, True):
                 enc_args, used_nvenc = build_h264_video_enc_args(self.ffmpeg, quality="scan", force_cpu=force_cpu)
@@ -9842,16 +9960,7 @@ class ArmoryCamService:
                     "-loglevel",
                     "error",
                     *(["-hwaccel", "cuda"] if use_hw else []),
-                    "-f",
-                    "concat",
-                    "-safe",
-                    "0",
-                    "-i",
-                    str(concat_path),
-                    "-ss",
-                    f"{ss_sec:.3f}",
-                    "-t",
-                    f"{dur_sec:.3f}",
+                    *in_args,
                     "-vf",
                     vf,
                     *enc_args,
@@ -10342,11 +10451,13 @@ class ArmoryCamService:
         tmp_mux = out_path.with_name(f".{out_path.stem}.{tag}.mux.mp4")
         tmp_emb_aud = out_path.with_name(f".{out_path.stem}.{tag}.emb.m4a")
         try:
-            lines = []
-            for s in segs:
-                posix_p = s.path.resolve().as_posix().replace("'", r"'\''")
-                lines.append(f"file '{posix_p}'")
-            concat_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            in_args = self._ffmpeg_segs_input_args(segs, concat_path, ss_sec, dur_sec)
+            if not (len(segs) == 1 and segs[0].kind == "r" and ss_sec > 6.0):
+                lines = []
+                for s in segs:
+                    posix_p = s.path.resolve().as_posix().replace("'", r"'\''")
+                    lines.append(f"file '{posix_p}'")
+                concat_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
             if include_audio and audio_path is None and use_embedded_audio:
                 emb_cmd = [
@@ -10355,16 +10466,7 @@ class ArmoryCamService:
                     "-hide_banner",
                     "-loglevel",
                     "error",
-                    "-f",
-                    "concat",
-                    "-safe",
-                    "0",
-                    "-i",
-                    str(concat_path),
-                    "-ss",
-                    f"{ss_sec:.3f}",
-                    "-t",
-                    f"{dur_sec:.3f}",
+                    *in_args,
                     "-vn",
                     "-c:a",
                     "aac",
@@ -10410,16 +10512,7 @@ class ArmoryCamService:
                     "-hide_banner",
                     "-loglevel",
                     "error",
-                    "-f",
-                    "concat",
-                    "-safe",
-                    "0",
-                    "-i",
-                    str(concat_path),
-                    "-ss",
-                    f"{ss_sec:.3f}",
-                    "-t",
-                    f"{dur_sec:.3f}",
+                    *in_args,
                     *(["-vf", vf] if vf else []),
                     *enc_args,
                     "-an",
