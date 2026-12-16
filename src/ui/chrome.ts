@@ -157,7 +157,7 @@ export function mountTopSharePill(root: HTMLElement): () => void {
   const sync = (): void => {
     if (dead) return;
     const st = shareJobs.state;
-    if (st.phase === 'idle') {
+    if (st.phase === 'idle' || (st.phase === 'done' && st.autoOpened)) {
       pill?.remove();
       lastClickPhase = '';
       return;

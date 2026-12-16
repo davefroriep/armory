@@ -130,8 +130,9 @@ export class ShareJobController {
     this.lastNotifPct = -1;
     this.lastNotifStage = '';
     if (this.readySheet) {
-      this.readySheet.close();
+      const prevSh = this.readySheet;
       this.readySheet = null;
+      prevSh.close();
     }
 
     this.state = {
@@ -291,7 +292,10 @@ export class ShareJobController {
        <button class="btn shl-ready-done" type="button" data-dismiss>Done</button>`,
       {
         onClose: () => {
-          if (this.readySheet === sh) this.readySheet = null;
+          if (this.readySheet === sh) {
+            this.readySheet = null;
+            if (this.state.phase === 'done') this.dismiss();
+          }
         },
       },
     );

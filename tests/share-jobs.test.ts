@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { gymCam, type CreateSharePageRequest } from '../src/lifts/gymCam';
 
 const sheetState = vi.hoisted(() => ({
-  opened: [] as { html: string; closed: boolean; body: unknown; el: unknown }[],
+  opened: [] as { html: string; closed: boolean; body: unknown; el: unknown; close: () => void }[],
   toasts: [] as string[],
 }));
 
@@ -20,17 +20,20 @@ vi.mock('../src/ui/lifts/kit', () => ({
       el: {
         classList: { add: (...cs: string[]) => cs.forEach((c) => elClassSet.add(c)), has: (c: string) => elClassSet.has(c) },
       },
+      close: () => {},
     };
+    const close = () => {
+      if (!entry.closed) {
+        entry.closed = true;
+        o?.onClose?.();
+      }
+    };
+    entry.close = close;
     sheetState.opened.push(entry);
     return {
       el: entry.el as unknown as HTMLElement,
       body: entry.body as unknown as HTMLElement,
-      close: () => {
-        if (!entry.closed) {
-          entry.closed = true;
-          o?.onClose?.();
-        }
-      },
+      close,
     };
   },
   toast: (msg: string) => {
@@ -391,6 +394,58 @@ describe('ShareJobController non-blocking UX & guards', () => {
     const okRetry = await ctrl.retry();
     expect(okRetry).toBe(true);
     expect(ctrl.state.phase).toBe('done');
+  });
+
+  it('clears share state when Share Ready closes via X/backdrop/Back and survives fresh start while open', async () => {
+    const ctrl = new ShareJobController();
+    globalThis.fetch = (async (input: string) => {
+      if (input.endsWith('/api/shares/start')) {
+        return {
+          ok: true,
+          status: 202,
+          json: async () => ({ ok: true, jobId: 'job-close-1', status: 'running', clipDone: 0, clipTotal: 1, pct: 5 }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          jobId: 'job-close-1',
+          status: 'done',
+          pct: 100,
+          result: {
+            ok: true,
+            slug: 'upper-1-close',
+            title: 'Upper 1',
+            includeAudio: false,
+            clipCount: 1,
+            totalBytes: 2_000_000,
+            totalMb: 1.9,
+            totalDurSec: 12,
+            shareUrl: '/shares/upper-1-close/',
+            publicUrl: 'https://optiplex.tail985e99.ts.net:8443/shares/upper-1-close/',
+          },
+        }),
+      };
+    }) as unknown as typeof fetch;
+
+    expect(await ctrl.start(makeReq(), 1)).toBe(true);
+    expect(ctrl.state.phase).toBe('done');
+    expect(ctrl.state.autoOpened).toBe(true);
+    expect(sheetState.opened.length).toBe(1);
+
+    // Simulating X, backdrop tap, or Android Back closing Share Ready clears phase back to idle
+    sheetState.opened[0].close();
+    expect(ctrl.state.phase).toBe('idle');
+
+    // Starting a new share while an older Share Ready sheet is open must not abort the fresh run
+    expect(await ctrl.start(makeReq(), 1)).toBe(true);
+    expect(sheetState.opened.length).toBe(2);
+    expect(await ctrl.start(makeReq({ slug: 'upper-1-second' }), 1)).toBe(true);
+    expect(ctrl.state.phase).toBe('done');
+    expect(sheetState.opened[1].closed).toBe(true);
+    expect(sheetState.opened.length).toBe(3);
   });
 });
 
