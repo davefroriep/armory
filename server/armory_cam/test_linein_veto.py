@@ -18,6 +18,8 @@ import numpy as np
 from server.armory_cam.aec_linein import LineInAecProcessor, SAMPLE_RATE_16K
 from server.armory_cam.nightly_voice_audit import (
     assess_audit_anomalies,
+    build_morning_ntfy_payload,
+    evaluate_song_bank_trial,
     match_live_events,
     render_markdown_report,
     summarize_linein_veto_events,
@@ -707,6 +709,102 @@ class LineInSongBankAndPurePttTests(unittest.TestCase):
         audio_cap, stats_cap = _vad_cut_remote_pcm(iter(long_frames), max_sec=1.5, ptt_mode=True, vad=None)
         self.assertEqual(stats_cap["stop_reason"], "max_sec")
         self.assertLessEqual(len(audio_cap), int(1.65 * SAMPLE_RATE_16K))
+
+    def test_13_song_bank_21day_trial_reminder_and_mic_profile_reset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # Day 0 (2026-12-16, PowerConf S330) -> starts 21-day window ending 2027-01-06
+            t0 = evaluate_song_bank_trial(root, target_date="2026-12-16", mic_profile="PowerConf S330", persist=True)
+            self.assertEqual(t0["daysElapsed"], 0)
+            self.assertFalse(t0["reviewDue"])
+            self.assertEqual(t0["dueDate"], "2027-01-06")
+            self.assertEqual(t0["verdict"], "in_progress")
+
+            # Day 21 (2027-01-06, 0 active / 0 hits) -> reviewDue, anomaly, Markdown, and ntfy reminder!
+            veto_sum = summarize_linein_veto_events(
+                [],
+                root_dir=root,
+                target_date="2027-01-06",
+                mic_profile="PowerConf S330",
+            )
+            trial = veto_sum["songBankTrial"]
+            self.assertEqual(trial["daysElapsed"], 21)
+            self.assertTrue(trial["reviewDue"])
+            self.assertTrue(trial["firstReminderDue"])
+            self.assertEqual(trial["verdict"], "recommend_remove")
+
+            summary = {
+                "date": "2027-01-06",
+                "generatedAt": "2027-01-06T02:00:00",
+                "elapsedSec": 5.0,
+                "whisperModel": "medium.en",
+                "whisperDevice": "cuda",
+                "configSource": "live",
+                "wakeWords": ["hey jarvis"],
+                "audioMinutes": 60.0,
+                "refCoveragePct": 100.0,
+                "windows": [],
+                "scorecard": match_live_events([], []),
+                "baselineSweep": {
+                    "label": "hey_jarvis_v0.1 thr=0.46",
+                    "landed": 0,
+                    "total_commands": 0,
+                    "tier1_hits": 0,
+                    "tier2_hits": 0,
+                    "false_ducks": 0,
+                    "false_emits": 0,
+                    "score": 100.0,
+                    "is_baseline": True,
+                    "auto_apply_eligible": False,
+                },
+                "leaderboard": [],
+                "commands": [],
+                "tuning": {"applied": False, "proposed": False, "reason": "ok"},
+                "lineInVeto": veto_sum,
+            }
+            anom = assess_audit_anomalies(summary, [])
+            self.assertTrue(anom["needsReview"])
+            self.assertTrue(any("21-day Song Bank audit due" in r for r in anom["reasons"]))
+
+            md = render_markdown_report(summary)
+            self.assertIn("Song Bank 21-Day Trial", md)
+            self.assertIn("REVIEW DUE", md)
+
+            ntfy = build_morning_ntfy_payload(summary, root / "audits" / "2027-01-06_voice_audit.md")
+            self.assertIn("21-day Song Bank audit due", ntfy["message"])
+
+            # Mark reminded on 2027-01-06 -> returns firstReminderDue=True on the trigger call,
+            # records remindedAt, and stays False on subsequent days (no daily nag).
+            t_after = evaluate_song_bank_trial(
+                root,
+                target_date="2027-01-06",
+                mic_profile="PowerConf S330",
+                persist=True,
+                mark_reminded=True,
+            )
+            self.assertEqual(t_after["remindedAt"], "2027-01-06")
+            self.assertTrue(t_after["firstReminderDue"])
+            t_next_day = evaluate_song_bank_trial(
+                root,
+                target_date="2027-01-07",
+                mic_profile="PowerConf S330",
+                persist=True,
+            )
+            self.assertFalse(t_next_day["firstReminderDue"])
+
+            # Switching mic_profile to INMP441_Array automatically starts a fresh 21-day trial!
+            t_new = evaluate_song_bank_trial(
+                root,
+                target_date="2027-01-07",
+                mic_profile="INMP441_Array",
+                persist=True,
+            )
+            self.assertTrue(t_new["profileReset"])
+            self.assertEqual(t_new["previousProfile"], "PowerConf S330")
+            self.assertEqual(t_new["startedAt"], "2027-01-07")
+            self.assertEqual(t_new["dueDate"], "2027-01-28")
+            self.assertFalse(t_new["reviewDue"])
 
 
 if __name__ == "__main__":

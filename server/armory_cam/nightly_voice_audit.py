@@ -1971,6 +1971,15 @@ def assess_audit_anomalies(
         reasons.append(
             f"High Line-In veto duty cycle ({veto_duty_pct:.2f}% over {veto_active_min:.1f}m active audio)"
         )
+    sb_trial = veto_sum.get("songBankTrial") or {}
+    if sb_trial.get("reviewDue"):
+        reasons.append(
+            f"21-day Song Bank audit due for '{sb_trial.get('micProfile', 'default')}' "
+            f"(Day {int(sb_trial.get('daysElapsed') or 0)}/{int(sb_trial.get('trialDays') or 21)}): "
+            f"{int(sb_trial.get('profileActive') or 0)} active, "
+            f"{int(sb_trial.get('profilePending') or 0)} pending, "
+            f"{int(sb_trial.get('profileTotalHits') or 0)} vetoes prevented — {sb_trial.get('verdict', 'review')}"
+        )
 
     return {
         "needsReview": bool(reasons),
@@ -1979,11 +1988,156 @@ def assess_audit_anomalies(
     }
 
 
+def _norm_mic_profile(mic_profile: str) -> str:
+    clean = re.sub(r"\s+", " ", str(mic_profile or "PowerConf S330").strip())
+    return clean or "default"
+
+
+def evaluate_song_bank_trial(
+    root_dir: Path,
+    *,
+    target_date: str,
+    mic_profile: str = "",
+    trial_days: int = 21,
+    persist: bool = True,
+    mark_reminded: bool = False,
+) -> dict[str, Any]:
+    """Track per-`micProfile` 21-day Song Bank trial state, auto-resetting on mic swaps."""
+    root = Path(root_dir)
+    state_p = root / "song_bank_trial_state.json"
+    meta_p = root / "ref_song_bank_meta.json"
+    days_target = max(1, int(trial_days))
+
+    try:
+        target_dt = datetime.strptime(str(target_date), "%Y-%m-%d").date()
+    except ValueError:
+        target_dt = datetime.now().date()
+        target_date = target_dt.strftime("%Y-%m-%d")
+
+    state: dict[str, Any] = {"currentProfile": "", "profiles": {}}
+    if state_p.is_file():
+        try:
+            loaded = json.loads(state_p.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                state["currentProfile"] = str(loaded.get("currentProfile") or "")
+                if isinstance(loaded.get("profiles"), dict):
+                    state["profiles"] = dict(loaded["profiles"])
+        except Exception:
+            pass
+
+    prof_display = _norm_mic_profile(mic_profile or state.get("currentProfile") or "PowerConf S330")
+    prof_key = prof_display.lower()
+    prev_prof = str(state.get("currentProfile") or "")
+    profiles = dict(state.get("profiles") or {})
+
+    entry = dict(profiles.get(prof_key) or {})
+    profile_reset = False
+    dirty = False
+    if not entry or not entry.get("startedAt"):
+        started_str = target_date
+        due_str = (target_dt + timedelta(days=days_target)).strftime("%Y-%m-%d")
+        entry = {
+            "micProfile": prof_display,
+            "startedAt": started_str,
+            "dueDate": due_str,
+            "trialDays": days_target,
+            "remindedAt": None,
+        }
+        if prev_prof and prev_prof.lower() != prof_key:
+            profile_reset = True
+        dirty = True
+    else:
+        started_str = str(entry.get("startedAt") or target_date)
+        try:
+            started_dt = datetime.strptime(started_str, "%Y-%m-%d").date()
+        except ValueError:
+            started_dt = target_dt
+            started_str = target_date
+            entry["startedAt"] = started_str
+            dirty = True
+        due_str = (started_dt + timedelta(days=days_target)).strftime("%Y-%m-%d")
+        if entry.get("dueDate") != due_str or int(entry.get("trialDays") or 0) != days_target:
+            entry["dueDate"] = due_str
+            entry["trialDays"] = days_target
+            dirty = True
+        if prev_prof and prev_prof.lower() != prof_key:
+            profile_reset = True
+
+    if state.get("currentProfile") != prof_display:
+        state["currentProfile"] = prof_display
+        dirty = True
+
+    started_dt = datetime.strptime(started_str, "%Y-%m-%d").date()
+    days_elapsed = max(0, (target_dt - started_dt).days)
+    days_remaining = max(0, days_target - days_elapsed)
+    review_due = days_elapsed >= days_target
+    reminded_at = entry.get("remindedAt")
+    first_reminder_due = bool(review_due and not reminded_at)
+
+    if mark_reminded and first_reminder_due:
+        entry["remindedAt"] = target_date
+        reminded_at = target_date
+        dirty = True
+
+    profiles[prof_key] = entry
+    state["profiles"] = profiles
+
+    if persist and dirty:
+        root.mkdir(parents=True, exist_ok=True)
+        tmp_p = root / "song_bank_trial_state.json.tmp"
+        tmp_p.write_text(json.dumps(state, indent=2), encoding="utf-8")
+        os.replace(tmp_p, state_p)
+
+    prof_active = 0
+    prof_pending = 0
+    prof_hits = 0
+    if meta_p.is_file():
+        try:
+            m_obj = json.loads(meta_p.read_text(encoding="utf-8"))
+            for m in list(m_obj.get("active") or []):
+                if _norm_mic_profile(str(m.get("micProfile") or "default")).lower() == prof_key:
+                    prof_active += 1
+                    prof_hits += int(m.get("hits") or 0)
+            for m in list(m_obj.get("pending") or []):
+                if _norm_mic_profile(str(m.get("micProfile") or "default")).lower() == prof_key:
+                    prof_pending += 1
+        except Exception:
+            pass
+
+    if not review_due:
+        verdict = "in_progress"
+    elif prof_hits == 0 and prof_active == 0:
+        verdict = "recommend_remove"
+    elif prof_hits == 0 and prof_active > 0:
+        verdict = "borderline_review"
+    else:
+        verdict = "keep_working"
+
+    return {
+        "micProfile": prof_display,
+        "startedAt": started_str,
+        "dueDate": due_str,
+        "trialDays": days_target,
+        "daysElapsed": days_elapsed,
+        "daysRemaining": days_remaining,
+        "reviewDue": review_due,
+        "firstReminderDue": first_reminder_due,
+        "remindedAt": reminded_at,
+        "profileReset": profile_reset,
+        "previousProfile": prev_prof if profile_reset else "",
+        "profileActive": prof_active,
+        "profilePending": prof_pending,
+        "profileTotalHits": prof_hits,
+        "verdict": verdict,
+    }
+
+
 def summarize_linein_veto_events(
     live_events: Sequence[dict[str, Any]],
     *,
     root_dir: Path | None = None,
     target_date: str | None = None,
+    mic_profile: str = "",
 ) -> dict[str, Any]:
     """Aggregate Line-In OWW veto telemetry (`ref_veto_rollup`, `wake_tier1`, `utterance`) and proof clips."""
     bucket_keys = ("0.10", "0.15", "0.20", "0.35", "0.50")
@@ -2068,6 +2222,15 @@ def summarize_linein_veto_events(
                         continue
                 proof_clips += 1
 
+    song_bank_trial: dict[str, Any] = {}
+    if root_dir is not None and target_date:
+        song_bank_trial = evaluate_song_bank_trial(
+            Path(root_dir),
+            target_date=target_date,
+            mic_profile=mic_profile,
+            persist=bool(mic_profile),
+        )
+
     return {
         "activeMin": active_min,
         "activeSec": round(active_sec, 1),
@@ -2085,6 +2248,7 @@ def summarize_linein_veto_events(
         "songBankActiveTotal": sb_active_total,
         "songBankPendingTotal": sb_pending_total,
         "proofClipCount": proof_clips,
+        **({"songBankTrial": song_bank_trial} if song_bank_trial else {}),
     }
 
 
@@ -2636,6 +2800,7 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
         )
     lines.append("")
     veto_sum = summary.get("lineInVeto") or {}
+    sb_trial = veto_sum.get("songBankTrial") or {}
     if (
         float(veto_sum.get("activeMin") or 0.0) > 0.0
         or int(veto_sum.get("vetoedWakes") or 0) > 0
@@ -2643,6 +2808,7 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
         or int(veto_sum.get("episodes") or 0) > 0
         or int(veto_sum.get("songBankLearned") or 0) > 0
         or int(veto_sum.get("songBankActiveTotal") or 0) > 0
+        or bool(sb_trial.get("reviewDue"))
     ):
         buckets = veto_sum.get("buckets") or {}
         lines += [
@@ -2656,6 +2822,18 @@ def render_markdown_report(summary: dict[str, Any]) -> str:
             f"| **Tier-2 Rescues / TV Drops** | `{int(veto_sum.get('tier2RescuesDuringVeto') or 0)}` rescued / `{int(veto_sum.get('tier2TvDrops') or 0)}` TV-dropped |",
             f"| **Song Bank Vetoed / Learned** | `{int(veto_sum.get('songBankVetoed') or 0)}` vetoed / `+{int(veto_sum.get('songBankLearned') or 0)}` learned (`{int(veto_sum.get('songBankPendingAdded') or 0)}` staged) |",
             f"| **Song Bank Inventory** | `{int(veto_sum.get('songBankActiveTotal') or 0)}` active / `{int(veto_sum.get('songBankPendingTotal') or 0)}` pending |",
+        ]
+        if sb_trial:
+            due_tag = " — **REVIEW DUE**" if sb_trial.get("reviewDue") else ""
+            lines.append(
+                f"| **Song Bank 21-Day Trial** | `{sb_trial.get('micProfile', 'default')}`: "
+                f"Day `{int(sb_trial.get('daysElapsed') or 0)}/{int(sb_trial.get('trialDays') or 21)}` "
+                f"(due `{sb_trial.get('dueDate', '')}`) — "
+                f"`{int(sb_trial.get('profileActive') or 0)}` active / "
+                f"`{int(sb_trial.get('profilePending') or 0)}` pending / "
+                f"`{int(sb_trial.get('profileTotalHits') or 0)}` vetoes prevented ({sb_trial.get('verdict', 'in_progress')}){due_tag} |"
+            )
+        lines += [
             f"| **Stereo Proof Clips (`veto_clips/`)** | `{int(veto_sum.get('proofClipCount') or 0)}` |",
             "",
             "| `ref_oww` Threshold | Episodes |",
@@ -2742,6 +2920,14 @@ def build_morning_ntfy_payload(summary: dict[str, Any], md_path: Path) -> dict[s
             parts.append(f"Tip: {alt_best['wake_model']} scored {alt_best['score']:.1f} vs {summary['baselineSweep']['score']:.1f}.")
         elif not proposed_mods:
             parts.append("Settings unchanged (already optimal).")
+    sb_trial = ((summary.get("lineInVeto") or {}).get("songBankTrial") or {})
+    if sb_trial.get("reviewDue"):
+        parts.append(
+            f"21-day Song Bank audit due ({sb_trial.get('micProfile', 'default')}): "
+            f"{int(sb_trial.get('profileActive') or 0)} active, "
+            f"{int(sb_trial.get('profilePending') or 0)} pending, "
+            f"{int(sb_trial.get('profileTotalHits') or 0)} vetoes prevented — {sb_trial.get('verdict', 'review')}."
+        )
     parts.append("Tap notification or buttons below to open full After-Action Report.")
 
     tags = "white_check_mark,microphone" if sc["missed"] == 0 and sc["falseEmits"] == 0 else "microphone,bar_chart"
@@ -2835,6 +3021,7 @@ def run_audit(
     base_cfg, cfg_src = fetch_live_voice_config(server_url, root_dir)
     base_over_sub = float(base_cfg.get("aecResOverSub", 1.00) or 1.00)
     base_g_min = float(base_cfg.get("aecResGMin", 0.20) or 0.20)
+    live_mic_profile = _norm_mic_profile(str(base_cfg.get("deviceMatch") or "PowerConf S330"))
 
     # 1. Load audio (either direct --pair-dir or detected workout windows for target_date)
     windows_meta: list[dict[str, Any]] = []
@@ -2862,11 +3049,50 @@ def run_audit(
     else:
         wins = detect_workout_windows(target_date, root_dir=root_dir, backup_path=backup_path)
         if not wins:
+            sb_trial = evaluate_song_bank_trial(
+                root_dir,
+                target_date=target_date,
+                mic_profile=live_mic_profile,
+                persist=True,
+                mark_reminded=bool(queue_notify),
+            )
+            if queue_notify and sb_trial.get("firstReminderDue"):
+                report_slug = f"{target_date}_song_bank"
+                md_path = audits_dir / f"{report_slug}_voice_audit.md"
+                md_lines = [
+                    f"# Armory 21-Day Song Bank Audit Due ({target_date})",
+                    "",
+                    f"- **Mic Profile:** `{sb_trial['micProfile']}`",
+                    f"- **Trial Window:** `{sb_trial['startedAt']}` to `{sb_trial['dueDate']}` (Day `{sb_trial['daysElapsed']}/{sb_trial['trialDays']}`)",
+                    f"- **Inventory:** `{sb_trial['profileActive']}` active / `{sb_trial['profilePending']}` pending / `{sb_trial['profileTotalHits']}` vetoes prevented",
+                    f"- **Verdict:** `{sb_trial['verdict']}`",
+                    "",
+                ]
+                md_path.write_text("\n".join(md_lines), encoding="utf-8")
+                tailnet_url, lan_url = build_audit_report_urls(report_slug)
+                pending_p = audits_dir / "pending_morning_notify.json"
+                ntfy_payload = {
+                    "date": target_date,
+                    "queuedAt": datetime.now().isoformat(timespec="seconds"),
+                    "title": f"Armory 21-Day Song Bank Audit Due ({sb_trial['micProfile']})",
+                    "message": (
+                        f"Day {sb_trial['daysElapsed']}/{sb_trial['trialDays']} ({sb_trial['startedAt']}..{sb_trial['dueDate']}): "
+                        f"{sb_trial['profileActive']} active, {sb_trial['profilePending']} pending, "
+                        f"{sb_trial['profileTotalHits']} vetoes prevented ({sb_trial['verdict']})."
+                    ),
+                    "tags": "microphone,bar_chart",
+                    "priority": "default",
+                    "clickUrl": tailnet_url,
+                    "actions": _ntfy_actions_for_report(tailnet_url, lan_url),
+                    "reportPath": str(md_path),
+                }
+                pending_p.write_text(json.dumps(ntfy_payload, indent=2), encoding="utf-8")
             log.info("Rest day — no strength workout detected for %s; skipping.", target_date)
             return {
                 "skipped": True,
                 "date": target_date,
                 "reason": "Rest day — no strength workout detected.",
+                "songBankTrial": sb_trial,
             }
         all_mic = []
         live_events = []
@@ -3246,7 +3472,12 @@ def run_audit(
         "leaderboard": [asdict(r) for r in leaderboard[:20]],
         "commands": [asdict(c) for c in all_commands],
         "tuning": tuning_info,
-        "lineInVeto": summarize_linein_veto_events(live_events, root_dir=root_dir, target_date=target_date),
+        "lineInVeto": summarize_linein_veto_events(
+            live_events,
+            root_dir=root_dir,
+            target_date=target_date,
+            mic_profile=live_mic_profile,
+        ),
         **({"asrShadow": asr_shadow} if int(asr_shadow.get("clipCount") or 0) > 0 else {}),
     }
     anomaly_info = assess_audit_anomalies(summary, live_events)
@@ -3261,6 +3492,15 @@ def run_audit(
     summary["reportJson"] = str(json_path)
 
     if queue_notify:
+        sb_trial = ((summary.get("lineInVeto") or {}).get("songBankTrial") or {})
+        if sb_trial.get("firstReminderDue"):
+            evaluate_song_bank_trial(
+                root_dir,
+                target_date=target_date,
+                mic_profile=live_mic_profile,
+                persist=True,
+                mark_reminded=True,
+            )
         pending_p = audits_dir / "pending_morning_notify.json"
         ntfy_payload = build_morning_ntfy_payload(summary, md_path)
         pending_p.write_text(json.dumps(ntfy_payload, indent=2), encoding="utf-8")
