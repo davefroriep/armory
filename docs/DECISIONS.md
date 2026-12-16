@@ -9,6 +9,12 @@
   - Evidence: 3 targeted Python tests ok + live Set 1 Deadlift recovered (Deadlift_183244_bdd631.mp4, 35s, PowerConf audio) and queued for phone attach
   - Files: server/armory_cam/armory_cam_server.py, server/armory_cam/test_armory_cam.py
 
+## armory-cam+ui
+
+- ✅ **D042** (2026-12-15) **slow-autoclip-auto-enqueue-vitest-offline-tts110-borderline-music** — Auto-enqueued slow (>=110s) auto_clip_recent clips into pending-attach with client URL/fileName dedup and 240s client timeout; blocked unmocked fetch in Vitest via tests/setup.ts; raised ElevenLabs speed cap to 1.10 (v5| cache key); skipped Denon duck on borderline loud-music OWW hits (<0.50 when lineInDb > -45 dB)
+  - Evidence: 24/24 arbiter+backfill tests, 6/6 armory_cam tests, 371/371 Vitest tests (0 live ack leaks), live restart ready in 8s with 0 CFFI popups
+  - Files: server/armory_cam/armory_cam_server.py, server/armory_cam/room_voice.py, src/lifts/gymCam.ts, tests/setup.ts, vite.config.ts
+
 ## camera
 
 - ✅ **D004** (2026-12-12) **Camera sensor/stream maxed at 1080p** — Wyze Cam v3 (Thingino) Rack .13 / Smith .14 live-probed: h264 High 1920x1080 24fps; sensor is 1080p-only. Only remaining lever is stream bitrate (currently 6 Mbps CBR qp_min 14), untested beyond that

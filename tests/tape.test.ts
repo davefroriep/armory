@@ -1622,6 +1622,56 @@ describe('tape linking & scrubbing helpers', () => {
       // Calling a second time with same payload must NOT duplicate vids
       await gymCam.syncPendingAttachments();
       expect(set1.vids).toEqual(['vid_st_pu_1_smith_wide', 'vid_st_pu_1_smith_cam']);
+
+      // When a different pending attachment ID points to an already-attached fileName / lanUrl, dedup and still ack
+      const origVideosGet = lifts.videos.get;
+      (lifts.videos as unknown as { get: (id: string) => unknown }).get = (id: string) => {
+        if (id === 'vid_st_pu_1_smith_wide') {
+          return {
+            id,
+            sessionId: 'sess_bf_1',
+            exId: 'pull-up',
+            setId: 'st_pu_1',
+            fileName: 'Pull-Up_190738_5c7576.mp4',
+            lanUrl: 'http://192.168.1.152:8766/clips/2026-12-11/Pull-Up_190738_5c7576.mp4',
+          };
+        }
+        return origVideosGet.call(lifts.videos, id);
+      };
+      ackCalls.length = 0;
+      addSpy.mockClear();
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/api/clips/pending-attach')) {
+          return new Response(JSON.stringify({
+            ok: true,
+            attachments: [{
+              id: 'auto_st_pu_1_dup',
+              sessionId: 'sess_bf_1',
+              exId: 'pull-up',
+              setId: 'st_pu_1',
+              camera: 'Smith Wide',
+              fileName: 'Pull-Up_190738_5c7576.mp4',
+              lanUrl: '/clips/2026-12-11/Pull-Up_190738_5c7576.mp4',
+              durationSec: 22,
+              bytes: 36_000_000,
+              hasAudio: true,
+            }],
+            unattach: [],
+          }), { status: 200 });
+        }
+        if (url.endsWith('/api/clips/pending-attach/ack')) {
+          ackCalls.push(JSON.parse(String(init?.body || '{}')));
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        return new Response('{}', { status: 404 });
+      }) as unknown as typeof fetch;
+
+      await gymCam.syncPendingAttachments();
+      expect(set1.vids).toEqual(['vid_st_pu_1_smith_wide', 'vid_st_pu_1_smith_cam']);
+      expect(addSpy).not.toHaveBeenCalled();
+      expect(ackCalls[0]).toEqual({ ids: ['auto_st_pu_1_dup'], unattachIds: [] });
+      (lifts.videos as unknown as { get: (id: string) => unknown }).get = origVideosGet;
     } finally {
       sessions.clear();
       addSpy.mockClear();

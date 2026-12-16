@@ -12237,8 +12237,10 @@ class ArmoryCamTests(unittest.TestCase):
         self.assertTrue(rv._is_high_pitched_take(high_wave, sr))
 
         el_voice = "elevenlabs:nPczCjzI2devNBz1zQrb"
-        expected_v4 = _hl.sha1(f"v4|{el_voice}|@1.10|20 for 12, got it".encode("utf-8")).hexdigest()
-        self.assertEqual(rv._NeuralTtsSynthesizer._cache_key("20 for 12, got it", el_voice, 1.10), expected_v4)
+        expected_v4_normal = _hl.sha1(f"v4|{el_voice}|20 for 12, got it".encode("utf-8")).hexdigest()
+        self.assertEqual(rv._NeuralTtsSynthesizer._cache_key("20 for 12, got it", el_voice, 1.0), expected_v4_normal)
+        expected_v5 = _hl.sha1(f"v5|{el_voice}|@1.10|20 for 12, got it".encode("utf-8")).hexdigest()
+        self.assertEqual(rv._NeuralTtsSynthesizer._cache_key("20 for 12, got it", el_voice, 1.10), expected_v5)
 
         tmp = Path(tempfile.mkdtemp(prefix="armory_tts_pitch_"))
         try:
@@ -12293,18 +12295,18 @@ class ArmoryCamTests(unittest.TestCase):
 
             self.assertEqual(out_sr, 24_000)
             self.assertEqual(len(sent_payloads), 2)
-            # First request: calm baritone conditioning, capped speed <= 1.04, trailing period
+            # First request: calm baritone conditioning, capped speed <= 1.10, trailing period
             p1 = sent_payloads[0]
             self.assertEqual(p1["text"], "20 for 12, got it.")
             self.assertGreaterEqual(p1["voice_settings"]["stability"], 0.85)
             self.assertEqual(p1["voice_settings"]["style"], 0.0)
-            self.assertLessEqual(p1["voice_settings"]["speed"], 1.04)
+            self.assertAlmostEqual(p1["voice_settings"]["speed"], 1.10, places=2)
             # Second request: higher stability retry triggered by 205 Hz high-pitch take
             p2 = sent_payloads[1]
             self.assertGreaterEqual(p2["voice_settings"]["stability"], 0.94)
             # Final cached WAV must be the calm 95 Hz take, NOT the 205 Hz eager take
             self.assertFalse(rv._is_high_pitched_take(out_pcm, out_sr))
-            self.assertTrue((tmp / "tts_cache" / f"{expected_v4}.wav").is_file())
+            self.assertTrue((tmp / "tts_cache" / f"{expected_v5}.wav").is_file())
 
             # Escalation check: if both Flash tries roll high-pitched, try 3 escalates to eleven_multilingual_v2
             sent_payloads.clear()
@@ -18411,6 +18413,100 @@ class TestTonightFixesRegression(unittest.TestCase):
                 sys.modules.pop("torch", None)
             else:
                 sys.modules["torch"] = orig_torch
+
+    def test_borderline_loud_music_oww_skips_duck_while_quiet_and_strong_wakes_proceed(self) -> None:
+        duck_calls: list[str] = []
+        chimes: list[str] = []
+        vcfg = rv.RoomVoiceConfig(wake_word="hey jarvis", wake_engine="openwakeword", wake_threshold=0.46)
+        svc = rv.RoomVoiceService(
+            config=vcfg,
+            allow_hardware_audio=False,
+            wake_duck_callbacks={
+                "begin": lambda: (duck_calls.append("begin"), {"ducked": True, "dropDb": 6.5, "fromDb": -14.5, "toDb": -21.0})[1],
+                "end": lambda: (duck_calls.append("end"), {"restored": True})[1],
+                "extend": lambda _s=6.0: duck_calls.append("extend"),
+            },
+        )
+        svc._chime_fn = lambda kind: (chimes.append(kind), True)[1]
+        svc.context_readback = True
+
+        # 1. Borderline score (0.49) during loud music (lineInDb=-33.0) -> skips Denon duck & chime
+        with mock.patch.object(svc._aec, "status_dict", return_value={"active": True, "erleDb": 15.0, "lineInDb": -33.0}):
+            svc._on_oww_wake_detected(0.49, 0.46)
+        self.assertEqual(duck_calls, [])
+        self.assertEqual(chimes, [])
+        self.assertFalse(svc._wake_duck_held)
+
+        # 2. Same borderline score (0.463) in quiet room (lineInDb=-76.0) -> still wakes & ducks normally!
+        with mock.patch.object(svc._aec, "status_dict", return_value={"active": False, "erleDb": 0.0, "lineInDb": -76.0}):
+            svc._on_oww_wake_detected(0.463, 0.46)
+        self.assertEqual(duck_calls, ["begin"])
+        self.assertTrue(svc._wake_duck_held)
+
+        # 3. Strong wake (0.66) even over loud music (lineInDb=-33.0) -> wakes & ducks normally!
+        duck_calls.clear()
+        with mock.patch.object(svc._aec, "status_dict", return_value={"active": True, "erleDb": 15.0, "lineInDb": -33.0}):
+            svc._on_oww_wake_detected(0.66, 0.46)
+        self.assertEqual(duck_calls, ["begin"])
+
+    def test_auto_clip_recent_enqueues_pending_attach_when_slow(self) -> None:
+        from server.armory_cam import backfill_manager as bm
+
+        tmp = Path(tempfile.mkdtemp(prefix="ac_slow_enqueue_"))
+        svc: ac.ArmoryCamService | None = None
+        try:
+            svc = ac.ArmoryCamService(
+                root_dir=tmp,
+                drive_backup_dir="",
+                voice_autostart=False,
+                share_publish_enabled=False,
+            )
+            now_ms = int(time.time() * 1000)
+            rack_cfg = svc._find_camera("Rack Cam") or svc.cameras[0]
+            svc._encode_smart_scan_clip = lambda cam_cfg, sid, s_ms, e_ms, out_path, *, scan_fps=12.5: (out_path.write_bytes(b"scan"), True)[1]  # type: ignore[method-assign]
+            svc._detect_window_for_method = lambda meth, **kw: (now_ms - 30_000, now_ms - 5_000) if meth == "marker_bar" else None  # type: ignore[method-assign]
+
+            t_val = [1000.0]
+
+            def _slow_cut(**kw):
+                t_val[0] += 115.0
+                return [{
+                    "ok": True,
+                    "fileName": "Deadlift_slow_test.mp4",
+                    "lanUrl": "/clips/2026-12-15/Deadlift_slow_test.mp4",
+                    "camera": rack_cfg.name,
+                    "startMs": kw["start_ms"],
+                    "endMs": kw["end_ms"],
+                    "durationSec": 25,
+                    "bytes": 12_345_678,
+                    "hasAudio": True,
+                    "thumb": "data:image/jpeg;base64,abc",
+                }]
+
+            svc.cut_clips_multi_dedup = _slow_cut  # type: ignore[method-assign]
+            with mock.patch.object(ac.time, "perf_counter", side_effect=lambda: t_val[0]):
+                res = svc.auto_clip_recent(
+                    session_id="sess_slow_1",
+                    ex_name="Deadlift",
+                    ex_id="deadlift",
+                    set_at_ms=now_ms,
+                    set_id="set_slow_1",
+                    cameras=[rack_cfg.name],
+                    logged_reps=6,
+                    track_policy={"primary": "marker_bar", "fallback": "pose_v2"},
+                )
+
+            self.assertTrue(res.get("ok"))
+            pend = bm.list_pending_phone_attachments(svc.root)
+            self.assertEqual(len(pend["attachments"]), 1)
+            att = pend["attachments"][0]
+            self.assertEqual(att["sessionId"], "sess_slow_1")
+            self.assertEqual(att["setId"], "set_slow_1")
+            self.assertEqual(att["fileName"], "Deadlift_slow_test.mp4")
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

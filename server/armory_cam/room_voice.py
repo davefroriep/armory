@@ -2002,7 +2002,10 @@ class _NeuralTtsSynthesizer:
     def _cache_key(cls, text: str, voice: str, speed: float = 1.0) -> str:
         clean = re.sub(r"\s+", " ", text or "").strip().lower()
         sp = round(float(speed or 1.0), 2)
-        ver = "v4|" if cls.is_elevenlabs_voice(voice) else ""
+        if cls.is_elevenlabs_voice(voice):
+            ver = "v5|" if abs(sp - 1.0) >= 0.01 else "v4|"
+        else:
+            ver = ""
         if abs(sp - 1.0) >= 0.01:
             return hashlib.sha1(f"{ver}{voice}|@{sp:.2f}|{clean}".encode("utf-8")).hexdigest()
         return hashlib.sha1(f"{ver}{voice}|{clean}".encode("utf-8")).hexdigest()
@@ -2101,7 +2104,7 @@ class _NeuralTtsSynthesizer:
             f"https://api.elevenlabs.io/v1/text-to-speech/{urllib.parse.quote(el_vid, safe='')}"
             "?output_format=mp3_44100_128"
         )
-        eff_speed = max(0.75, min(1.04, float(speed or 1.0)))
+        eff_speed = max(0.75, min(1.10, float(speed or 1.0)))
 
         def _request_pcm(
             req_text: str,
@@ -3352,6 +3355,31 @@ class RoomVoiceService:
         if self._is_show_active():
             self.log.debug("Wake word suppressed during active show (score=%.3f)", score)
             return
+
+        aec_st = self._aec.status_dict() if self._aec is not None else {}
+        line_in_db = float(aec_st.get("lineInDb", -99.0) or -99.0)
+        if line_in_db > -45.0 and float(score) < 0.50:
+            self.log.info(
+                "Wake word borderline over loud music (%s score=%.3f, lineIn=%.1f dB) -> verifying silently without duck",
+                self.cfg.wake_word,
+                score,
+                line_in_db,
+            )
+            self._log_voice_event(
+                "wake_tier1",
+                {
+                    "wakeWord": self.cfg.wake_word,
+                    "score": round(float(score), 3),
+                    "threshold": round(float(threshold if threshold is not None else self.cfg.wake_threshold), 3),
+                    "ducked": False,
+                    "dropDb": 0.0,
+                    "fromDb": None,
+                    "toDb": None,
+                    "reason": "borderline_music_silent_verify",
+                },
+            )
+            return
+
         # Immediately flash the Pixel & Wallboard pill TEAL (armed) via SSE before Denon HTTP completes!
         now_ms = int(time.time() * 1000)
         with self.lock:

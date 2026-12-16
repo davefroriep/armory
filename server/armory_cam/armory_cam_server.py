@@ -104,9 +104,9 @@ except ImportError:
     from clip_audit_ui import CLIP_AUDIT_HTML
 
 try:
-    from .backfill_manager import register_backfill_routes
+    from .backfill_manager import enqueue_phone_attachments, register_backfill_routes
 except ImportError:
-    from backfill_manager import register_backfill_routes
+    from backfill_manager import enqueue_phone_attachments, register_backfill_routes
 
 try:
     from .denon_remote_ui import DENON_REMOTE_HTML
@@ -12350,6 +12350,43 @@ class ArmoryCamService:
             if session_id:
                 self._last_auto_clip_info[session_id] = (int(set_at_ms), ex_name.strip().lower(), False)
 
+        elapsed_s = time.perf_counter() - t0
+        if elapsed_s >= 110.0 and session_id and clean_set_id and clips:
+            try:
+                pending_entries = []
+                for c in clips:
+                    fn = str(c.get("fileName") or "").strip()
+                    lu = str(c.get("lanUrl") or "").strip()
+                    if not lu:
+                        continue
+                    pending_entries.append({
+                        "id": f"auto_{clean_set_id}_{safe_slug(fn or 'clip', 'clip')}",
+                        "sessionId": session_id,
+                        "exId": eff_ex_id,
+                        "setId": clean_set_id,
+                        "camera": str(c.get("camera") or "Rack Cam"),
+                        "fileName": fn,
+                        "lanUrl": lu,
+                        "durationSec": c.get("durationSec"),
+                        "bytes": c.get("bytes"),
+                        "clipStartMs": c.get("startMs"),
+                        "clipEndMs": c.get("endMs"),
+                        "hasAudio": bool(c.get("hasAudio")),
+                        "thumb": str(c.get("thumb") or ""),
+                        "ms": int(set_at_ms),
+                    })
+                if pending_entries:
+                    enqueue_phone_attachments(self.root, pending_entries)
+                    self.log.info(
+                        "auto_clip_recent auto-enqueued %d slow clip(s) to pending-attach (elapsed=%.1fs, sid=%s, setId=%s)",
+                        len(pending_entries),
+                        elapsed_s,
+                        session_id,
+                        clean_set_id,
+                    )
+            except Exception as exc:  # noqa: BLE001
+                self.log.warning("auto_clip_recent pending-attach enqueue failed: %s", exc)
+
         self.log.info(
             "auto_clip_recent saved %d clip(s) sid=%s ex=%s cams=%s method=%s elapsed=%.2fs files=%s",
             len(clips),
@@ -12357,7 +12394,7 @@ class ArmoryCamService:
             ex_name,
             target_cams,
             method_used,
-            time.perf_counter() - t0,
+            elapsed_s,
             [c.get("fileName") for c in clips],
         )
         return {

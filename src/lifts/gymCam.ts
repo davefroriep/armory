@@ -907,6 +907,21 @@ class GymCamController {
           }
         }
         if (!targetSet) continue;
+        const resolvedUrl = this.resolveLanUrl(lanUrl) ?? lanUrl;
+        const cleanFileName = String(v.fileName ?? '').trim();
+        const alreadyAttached = (targetSet.vids ?? []).some((existingId) => {
+          if (existingId === vid) return true;
+          const existing = lifts.videos.get(existingId);
+          if (!existing) return false;
+          const exUrl = existing.lanUrl ? (this.resolveLanUrl(existing.lanUrl) ?? existing.lanUrl) : '';
+          if (exUrl && exUrl === resolvedUrl) return true;
+          if (cleanFileName && existing.fileName && existing.fileName === cleanFileName) return true;
+          return false;
+        });
+        if (alreadyAttached) {
+          ackIds.push(vid);
+          continue;
+        }
         const meta: VideoMeta = {
           id: vid,
           sessionId: sid,
@@ -919,7 +934,7 @@ class GymCamController {
           linkOnly: true,
           source: 'gymcam',
           camera: String(v.camera || 'Rack Cam'),
-          lanUrl,
+          lanUrl: resolvedUrl,
           ...(v.fileName ? { fileName: v.fileName } : {}),
           ...(v.durationSec ? { durationSec: v.durationSec } : {}),
           ...(v.clipStartMs != null ? { clipStartMs: v.clipStartMs } : {}),
@@ -1381,13 +1396,14 @@ class GymCamController {
         cameras: effCams,
         includeAudio: true,
         trackPolicy: policy,
-      }, 120_000);
+      }, 240_000);
       if (this.clipEpochFor(set.id) !== gen || !this.isLiveSetDone(s, se, set)) {
         this.deleteReturnedClips(res);
         return [];
       }
       if (!res) {
         this.lastAutoClipReason = 'timeout';
+        setTimeout(() => { void this.syncPendingAttachments(); }, 15_000);
         return [];
       }
       if (res.skipped) {
