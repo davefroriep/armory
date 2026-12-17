@@ -73,7 +73,7 @@ class MicI2S {
     stereoMode_ = stereo;
     enabled_ = false;
     settled_ = false;
-    hpXL_ = hpYL_ = hpXR_ = hpYR_ = 0.0f;
+    hpXL_ = hpYL_ = hpXR_ = hpYR_ = 0;
     return true;
   }
 
@@ -102,7 +102,7 @@ class MicI2S {
       if (i2s_channel_enable(rxChan_) != ESP_OK) return false;
       enabled_ = true;
       settled_ = false;
-      hpXL_ = hpYL_ = hpXR_ = hpYR_ = 0.0f;
+      hpXL_ = hpYL_ = hpXR_ = hpYR_ = 0;
       enabledAtMs_ = millis();
     }
     lastUseMs_ = millis();
@@ -121,12 +121,12 @@ class MicI2S {
       if (stereoMode_) {
         const size_t nFrames = n / 2U;
         for (size_t i = 0; i < nFrames; ++i) {
-          (void)convertSampleCh(settleBuf[2U * i], 1.0f, hpXL_, hpYL_);
-          (void)convertSampleCh(settleBuf[2U * i + 1U], 1.0f, hpXR_, hpYR_);
+          (void)convertSampleCh(settleBuf[2U * i], 256, hpXL_, hpYL_);
+          (void)convertSampleCh(settleBuf[2U * i + 1U], 256, hpXR_, hpYR_);
         }
       } else {
         for (size_t i = 0; i < n; ++i) {
-          (void)convertSample(settleBuf[i], 1.0f);
+          (void)convertSampleCh(settleBuf[i], 256, hpXL_, hpYL_);
         }
       }
     }
@@ -150,12 +150,12 @@ class MicI2S {
         if (stereoMode_) {
           const size_t nFrames = n / 2U;
           for (size_t i = 0; i < nFrames; ++i) {
-            (void)convertSampleCh(settleBuf[2U * i], 1.0f, hpXL_, hpYL_);
-            (void)convertSampleCh(settleBuf[2U * i + 1U], 1.0f, hpXR_, hpYR_);
+            (void)convertSampleCh(settleBuf[2U * i], 256, hpXL_, hpYL_);
+            (void)convertSampleCh(settleBuf[2U * i + 1U], 256, hpXR_, hpYR_);
           }
         } else {
           for (size_t i = 0; i < n; ++i) {
-            (void)convertSample(settleBuf[i], 1.0f);
+            (void)convertSampleCh(settleBuf[i], 256, hpXL_, hpYL_);
           }
         }
       }
@@ -167,7 +167,7 @@ class MicI2S {
       if (i2s_channel_enable(rxChan_) != ESP_OK) return false;
       enabled_ = true;
       settled_ = false;
-      hpXL_ = hpYL_ = hpXR_ = hpYR_ = 0.0f;
+      hpXL_ = hpYL_ = hpXR_ = hpYR_ = 0;
       enabledAtMs_ = millis();
     }
 
@@ -183,13 +183,13 @@ class MicI2S {
       if (stereoMode_) {
         const size_t nFrames = n / 2U;
         for (size_t i = 0; i < nFrames; ++i) {
-          (void)convertSampleCh(settleBuf[2U * i], 1.0f, hpXL_, hpYL_);
-          (void)convertSampleCh(settleBuf[2U * i + 1U], 1.0f, hpXR_, hpYR_);
+          (void)convertSampleCh(settleBuf[2U * i], 256, hpXL_, hpYL_);
+          (void)convertSampleCh(settleBuf[2U * i + 1U], 256, hpXR_, hpYR_);
         }
         discarded += nFrames;
       } else {
         for (size_t i = 0; i < n; ++i) {
-          (void)convertSample(settleBuf[i], 1.0f);
+          (void)convertSampleCh(settleBuf[i], 256, hpXL_, hpYL_);
         }
         discarded += n;
       }
@@ -241,7 +241,7 @@ class MicI2S {
         "mic_ring",
         4096,
         this,
-        configMAX_PRIORITIES - 3,
+        4,
         &ringTask_);
     if (ok != pdPASS) {
       ringTask_ = nullptr;
@@ -277,6 +277,7 @@ class MicI2S {
       return false;
     }
     gain = constrain(gain, 1.0f, 16.0f);
+    const int32_t gainQ8 = gainToQ8(gain);
 
     const uint32_t targetSamples = max(256UL, (windowMs * MIC_SAMPLE_RATE) / 1000UL);
     int32_t rawBuf[256];
@@ -301,7 +302,7 @@ class MicI2S {
         lastRaw = r;
         if (r != 0) ++nonzeroCount;
         if (r == -1 || r == INT32_MAX || r == INT32_MIN) ++railCount;
-        const int16_t s = convertSample(r, gain);
+        const int16_t s = convertSampleCh(r, gainQ8, hpXL_, hpYL_);
         const int32_t a = s < 0 ? -static_cast<int32_t>(s) : static_cast<int32_t>(s);
         if (a > peakAbs) peakAbs = a;
         sumSq += static_cast<double>(s) * static_cast<double>(s);
@@ -413,10 +414,12 @@ class MicI2S {
       return false;
     }
 
-    int16_t pcmBuf[512];
+    int16_t pcmBuf[718];
     uint32_t sent = 0;
     uint32_t highSinceMs = 0UL;
     uint32_t releaseAtMs = (truePtt && digitalRead(pttBtnPin) == HIGH) ? millis() : 0UL;
+    bool tailFreezeDone = false;
+    uint32_t drainDeadlineMs = 0UL;
     const uint32_t streamDeadline = millis() + (static_cast<uint32_t>(seconds) * 1000UL) + 4000UL;
     while (sent < totalSamples && millis() < streamDeadline) {
       if (truePtt && releaseAtMs == 0UL) {
@@ -429,11 +432,16 @@ class MicI2S {
         }
       }
       const bool tailExpired = truePtt && releaseAtMs > 0UL && (millis() - releaseAtMs) >= pttTailMs;
+      if (tailExpired && !tailFreezeDone) {
+        tailFreezeDone = true;
+        ringStopReq_ = true;  // freeze capture at release + pttTailMs, then drain remaining buffered speech
+        drainDeadlineMs = millis() + 600UL;
+      }
 
       uint32_t popCount = 0;
       portENTER_CRITICAL(&ringMux_);
       const uint32_t avail = ringHead_ - ringTail_;
-      popCount = min<uint32_t>(512U, min<uint32_t>(avail, totalSamples - sent));
+      popCount = min<uint32_t>(718U, min<uint32_t>(avail, totalSamples - sent));
       for (uint32_t i = 0; i < popCount; ++i) {
         pcmBuf[i] = ringBuf_[(ringTail_ + i) & RING_MASK];
       }
@@ -441,7 +449,7 @@ class MicI2S {
       portEXIT_CRITICAL(&ringMux_);
 
       if (popCount == 0) {
-        if (tailExpired) break;
+        if (tailExpired || tailFreezeDone) break;
         if (!client.connected()) break;
         delay(2);
         continue;
@@ -453,7 +461,7 @@ class MicI2S {
       sent += static_cast<uint32_t>(bytesWritten / sizeof(int16_t));
       lastUseMs_ = millis();
       if (!ok) break;
-      if (tailExpired && (millis() - releaseAtMs) >= (pttTailMs + 30UL)) break;
+      if (tailFreezeDone && millis() >= drainDeadlineMs) break;
       yield();
     }
 
@@ -484,6 +492,7 @@ class MicI2S {
       return false;
     }
     gain = constrain(gain, 1.0f, 16.0f);
+    const int32_t gainQ8 = gainToQ8(gain);
 
     const uint32_t targetFrames = max(256UL, (windowMs * MIC_SAMPLE_RATE) / 1000UL);
     int32_t rawBuf[256];  // 128 stereo L/R pairs
@@ -504,8 +513,8 @@ class MicI2S {
         const int32_t rr = rawBuf[2U * i + 1U];
         if (rl != 0) ++lNonzero;
         if (rr != 0) ++rNonzero;
-        const int16_t sl = convertSampleCh(rl, gain, hpXL_, hpYL_);
-        const int16_t sr = convertSampleCh(rr, gain, hpXR_, hpYR_);
+        const int16_t sl = convertSampleCh(rl, gainQ8, hpXL_, hpYL_);
+        const int16_t sr = convertSampleCh(rr, gainQ8, hpXR_, hpYR_);
         const int32_t al = sl < 0 ? -static_cast<int32_t>(sl) : static_cast<int32_t>(sl);
         const int32_t ar = sr < 0 ? -static_cast<int32_t>(sr) : static_cast<int32_t>(sr);
         if (al > lPeakAbs) lPeakAbs = al;
@@ -630,10 +639,12 @@ class MicI2S {
       return false;
     }
 
-    int16_t pcmBuf[512];
+    int16_t pcmBuf[718];
     uint32_t sentSamples = 0;
     uint32_t highSinceMs = 0UL;
     uint32_t releaseAtMs = (truePtt && digitalRead(pttBtnPin) == HIGH) ? millis() : 0UL;
+    bool tailFreezeDone = false;
+    uint32_t drainDeadlineMs = 0UL;
     const uint32_t streamDeadline = millis() + (static_cast<uint32_t>(seconds) * 1000UL) + 4000UL;
     while (sentSamples < totalSamples && millis() < streamDeadline) {
       if (truePtt && releaseAtMs == 0UL) {
@@ -646,11 +657,16 @@ class MicI2S {
         }
       }
       const bool tailExpired = truePtt && releaseAtMs > 0UL && (millis() - releaseAtMs) >= pttTailMs;
+      if (tailExpired && !tailFreezeDone) {
+        tailFreezeDone = true;
+        ringStopReq_ = true;  // freeze capture at release + pttTailMs, then drain remaining buffered speech
+        drainDeadlineMs = millis() + 600UL;
+      }
 
       uint32_t popCount = 0;
       portENTER_CRITICAL(&ringMux_);
       const uint32_t availEven = (ringHead_ - ringTail_) & ~1UL;
-      popCount = min<uint32_t>(512U, min<uint32_t>(availEven, totalSamples - sentSamples));
+      popCount = min<uint32_t>(718U, min<uint32_t>(availEven, totalSamples - sentSamples));
       for (uint32_t i = 0; i < popCount; ++i) {
         pcmBuf[i] = ringBuf_[(ringTail_ + i) & RING_MASK];
       }
@@ -658,7 +674,7 @@ class MicI2S {
       portEXIT_CRITICAL(&ringMux_);
 
       if (popCount == 0) {
-        if (tailExpired) break;
+        if (tailExpired || tailFreezeDone) break;
         if (!client.connected()) break;
         delay(2);
         continue;
@@ -670,7 +686,7 @@ class MicI2S {
       sentSamples += static_cast<uint32_t>(bytesWritten / sizeof(int16_t));
       lastUseMs_ = millis();
       if (!ok) break;
-      if (tailExpired && (millis() - releaseAtMs) >= (pttTailMs + 30UL)) break;
+      if (tailFreezeDone && millis() >= drainDeadlineMs) break;
       yield();
     }
 
@@ -689,6 +705,7 @@ class MicI2S {
     if (!outPcm || count == 0 || !rxChan_) return 0;
     if (!enabled_ && !ensureEnabled()) return 0;
     gain = constrain(gain, 1.0f, 16.0f);
+    const int32_t gainQ8 = gainToQ8(gain);
     int32_t rawBuf[256];
     size_t got = 0;
     while (got < count) {
@@ -698,7 +715,7 @@ class MicI2S {
       if (err != ESP_OK || bytesRead == 0) break;
       const size_t n = stereoMode_ ? ((bytesRead / sizeof(int32_t)) / 2U) : (bytesRead / sizeof(int32_t));
       for (size_t i = 0; i < n; ++i) {
-        outPcm[got + i] = convertSample(stereoMode_ ? rawBuf[2U * i] : rawBuf[i], gain);
+        outPcm[got + i] = convertSampleCh(stereoMode_ ? rawBuf[2U * i] : rawBuf[i], gainQ8, hpXL_, hpYL_);
       }
       got += n;
     }
@@ -711,6 +728,7 @@ class MicI2S {
     if (!outPcm || maxCount == 0 || !rxChan_) return 0;
     if (!enabled_ && !ensureEnabled()) return 0;
     gain = constrain(gain, 1.0f, 16.0f);
+    const int32_t gainQ8 = gainToQ8(gain);
     int32_t rawBuf[128];
     const size_t want = stereoMode_ ? (min<size_t>(64, maxCount) * 2U) : min<size_t>(128, maxCount);
     size_t bytesRead = 0;
@@ -719,7 +737,7 @@ class MicI2S {
     }
     const size_t n = stereoMode_ ? ((bytesRead / sizeof(int32_t)) / 2U) : (bytesRead / sizeof(int32_t));
     for (size_t i = 0; i < n; ++i) {
-      outPcm[i] = convertSample(stereoMode_ ? rawBuf[2U * i] : rawBuf[i], gain);
+      outPcm[i] = convertSampleCh(stereoMode_ ? rawBuf[2U * i] : rawBuf[i], gainQ8, hpXL_, hpYL_);
     }
     lastUseMs_ = millis();
     return n;
@@ -740,20 +758,20 @@ class MicI2S {
         continue;
       }
       const size_t n = bytesRead / sizeof(int32_t);
-      const float g = ringGain_;
+      const int32_t gainQ8 = gainToQ8(ringGain_);
       const bool stereo = ringStereo_;
       size_t outCount = 0;
-      // Run floating-point DC-blocker + soft-knee tanh OUTSIDE critical section so Wi-Fi ISRs never starve.
+      // Zero-float fixed-point DC-blocker + soft-knee limiter outside critical section so Wi-Fi/lwIP never starve.
       if (stereo) {
         const size_t nFrames = n / 2U;
         for (size_t i = 0; i < nFrames; ++i) {
-          tmpBuf[2U * i] = convertSampleCh(rawBuf[2U * i], g, hpXL_, hpYL_);
-          tmpBuf[2U * i + 1U] = convertSampleCh(rawBuf[2U * i + 1U], g, hpXR_, hpYR_);
+          tmpBuf[2U * i] = convertSampleCh(rawBuf[2U * i], gainQ8, hpXL_, hpYL_);
+          tmpBuf[2U * i + 1U] = convertSampleCh(rawBuf[2U * i + 1U], gainQ8, hpXR_, hpYR_);
         }
         outCount = nFrames * 2U;
       } else {
         for (size_t i = 0; i < n; ++i) {
-          tmpBuf[i] = convertSample(rawBuf[i], g);
+          tmpBuf[i] = convertSampleCh(rawBuf[i], gainQ8, hpXL_, hpYL_);
         }
         outCount = n;
       }
@@ -818,25 +836,33 @@ class MicI2S {
     return true;
   }
 
-  inline int16_t convertSampleCh(int32_t raw32, float gain, float& hpX, float& hpY) {
-    // Preserve full 24-bit INMP441 precision ([31:8]) prior to DC-blocker HPF and digital gain.
-    const float x = static_cast<float>(raw32 >> 8) * (1.0f / 256.0f);
-    const float y = x - hpX + 0.992f * hpY;
+  static inline int32_t gainToQ8(float gain) {
+    return static_cast<int32_t>(gain * 256.0f + 0.5f);
+  }
+
+  inline int16_t convertSampleCh(int32_t raw32, int32_t gainQ8, int32_t& hpX, int32_t& hpY) {
+    // Preserve full 24-bit INMP441 precision ([31:8], already Q8 relative to int16) with zero soft-float.
+    const int32_t x = raw32 >> 8;
+    int32_t y = x - hpX + static_cast<int32_t>((static_cast<int64_t>(hpY) * 254LL) >> 8);
+    if (y > 8388607) y = 8388607;
+    else if (y < -8388608) y = -8388608;
     hpX = x;
     hpY = y;
-    float scaled = y * gain;
-    if (scaled > 26000.0f) {
-      scaled = 26000.0f + 6767.0f * tanhf((scaled - 26000.0f) / 6767.0f);
-    } else if (scaled < -26000.0f) {
-      scaled = -26000.0f + 6767.0f * tanhf((scaled + 26000.0f) / 6767.0f);
+    int32_t scaled = static_cast<int32_t>((static_cast<int64_t>(y) * gainQ8) >> 16);
+    if (scaled > 26000) {
+      const int32_t d = scaled - 26000;
+      scaled = 26000 + static_cast<int32_t>((static_cast<int64_t>(d) * 6767LL) / (d + 6767LL));
+    } else if (scaled < -26000) {
+      const int32_t d = -26000 - scaled;
+      scaled = -26000 - static_cast<int32_t>((static_cast<int64_t>(d) * 6767LL) / (d + 6767LL));
     }
-    if (scaled >= 32767.0f) return 32767;
-    if (scaled <= -32768.0f) return -32768;
-    return static_cast<int16_t>(lrintf(scaled));
+    if (scaled > 32767) return 32767;
+    if (scaled < -32768) return -32768;
+    return static_cast<int16_t>(scaled);
   }
 
   inline int16_t convertSample(int32_t raw32, float gain) {
-    return convertSampleCh(raw32, gain, hpXL_, hpYL_);
+    return convertSampleCh(raw32, gainToQ8(gain), hpXL_, hpYL_);
   }
 
   static constexpr uint32_t RING_CAP = 32768UL;  // 2.048s @ 16kHz (64KB SRAM)
@@ -861,8 +887,8 @@ class MicI2S {
   bool settled_ = false;
   uint32_t enabledAtMs_ = 0;
   uint32_t lastUseMs_ = 0;
-  float hpXL_ = 0.0f;
-  float hpYL_ = 0.0f;
-  float hpXR_ = 0.0f;
-  float hpYR_ = 0.0f;
+  int32_t hpXL_ = 0;
+  int32_t hpYL_ = 0;
+  int32_t hpXR_ = 0;
+  int32_t hpYR_ = 0;
 };
