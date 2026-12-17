@@ -830,7 +830,7 @@ export function hasWakeWord(raw: string, wakeWord?: string): boolean {
 export function stripWakePrefix(raw: string, wakeWord?: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  const candidates = [wakeWord, 'hey jarvis', 'hey pixel', 'armory']
+  const candidates = [wakeWord, 'hey jarvis', 'hey apollo', 'hey pixel', 'armory']
     .map((w) => (w ?? '').trim())
     .filter((w, i, arr) => !!w && arr.indexOf(w) === i);
   let cur = trimmed;

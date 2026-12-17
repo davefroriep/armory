@@ -24,7 +24,15 @@ from server.armory_cam.nightly_voice_audit import (
     render_markdown_report,
     summarize_linein_veto_events,
 )
-from server.armory_cam.room_voice import RoomVoiceConfig, RoomVoiceService, _vad_cut_remote_pcm
+from server.armory_cam.room_voice import (
+    OpenWakeWordSpotter,
+    RoomVoiceConfig,
+    RoomVoiceService,
+    _vad_cut_remote_pcm,
+    matches_wake_word,
+    resolve_oww_model_name,
+    strip_wake_word,
+)
 
 
 class _FakeSpotter:
@@ -854,6 +862,69 @@ class LineInSongBankAndPurePttTests(unittest.TestCase):
             svc._on_oww_wake_detected(0.51)
             self.assertEqual(len(pre_calls), 2)
             self.assertEqual(len(ducks), 3)
+
+    def test_15_dual_wake_hey_jarvis_plus_hey_apollo(self) -> None:
+        self.assertEqual(resolve_oww_model_name("hey apollo"), "hey_apollo_v0.1")
+        self.assertTrue(matches_wake_word("Hey Apollo, 225 for 8", "hey apollo"))
+        self.assertEqual(strip_wake_word("Hey Apollo, open the gym", "hey apollo"), "open the gym")
+
+        # Test OpenWakeWordSpotter multi-model loading + winning wake tracking (using disk models if present)
+        oww_dir = Path(r"S:\ArmoryCam\models\openwakeword")
+        if (oww_dir / "hey_jarvis_v0.1.onnx").is_file() and (oww_dir / "hey_apollo_v0.1.onnx").is_file():
+            spotter = OpenWakeWordSpotter(
+                models_dir=oww_dir,
+                model_name="hey_jarvis_v0.1",
+                extra_model_names=("hey_apollo_v0.1",),
+                threshold=0.46,
+            )
+            self.assertTrue(spotter.load(), spotter.load_error)
+            self.assertEqual(len(spotter._model_keys), 2)
+
+        # Fake dual-model predict test for last_triggered_wake()
+        class _FakeMultiOww:
+            models = {"hey_jarvis_v0.1": object(), "hey_apollo_v0.1": object()}
+            def reset(self) -> None: pass
+            def predict(self, _pcm: np.ndarray) -> dict[str, float]:
+                return {"hey_jarvis_v0.1": 0.12, "hey_apollo_v0.1": 0.88}
+
+        fake_sp = OpenWakeWordSpotter(
+            model_name="hey_jarvis_v0.1",
+            extra_model_names=("hey_apollo_v0.1",),
+            threshold=0.46,
+            oww_model=_FakeMultiOww(),
+        )
+        fake_sp._model_keys = ["hey_jarvis_v0.1", "hey_apollo_v0.1"]
+        trig, pk = fake_sp.push_samples(np.zeros(1280, dtype=np.float32), now_mono=10.0)
+        self.assertTrue(trig)
+        self.assertAlmostEqual(pk, 0.88, places=2)
+        self.assertEqual(fake_sp.last_triggered_wake(), "hey apollo")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ducks: list[str] = []
+            svc, _, _, aec = _make_service(root, duck_calls=ducks)
+            svc.update_config({"wakeWord": "hey jarvis", "extraWakeWords": ["hey apollo"]})
+            aec.line_in_db = -31.0
+            pre_prompts: list[str] = []
+
+            def fake_preduck(audio16: np.ndarray, prompt: str) -> str:
+                pre_prompts.append(prompt)
+                return "Hey Apollo."
+
+            svc._preduck_asr_fn = fake_preduck
+            frame = np.full(1280, 0.04, dtype=np.float32)
+            for _ in range(10):
+                svc._pc_ring_push(frame, None)
+
+            svc._on_oww_wake_detected(0.51, triggered_wake="hey apollo")
+            self.assertEqual(pre_prompts[-1], "Hey Apollo.")
+            self.assertEqual(len(ducks), 1)
+
+            svc._last_oww_wake_word = "hey apollo"
+            entry = svc._emit_transcript("Hey Apollo, 225 for 8", 120, from_oww=True, oww_score=0.88)
+            self.assertTrue(entry["emitted"])
+            self.assertTrue(entry["wakeMatched"])
+            self.assertEqual(entry["transcript"], "Hey Jarvis, 225 for 8")
 
 
 if __name__ == "__main__":

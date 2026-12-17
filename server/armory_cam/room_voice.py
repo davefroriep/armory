@@ -388,11 +388,29 @@ def encode_pcm16_wav_bytes(pcm: np.ndarray, sr: int = SAMPLE_RATE_16K) -> bytes:
 
 
 def resolve_oww_model_name(wake_word: str) -> str:
-    """Map configured wake phrase ('hey armory' or 'hey jarvis') to its ONNX model stem."""
+    """Map configured wake phrase ('hey armory', 'hey apollo', 'apollo', or 'hey jarvis') to its ONNX model stem."""
     w = re.sub(r"\s+", " ", (wake_word or "hey jarvis").strip().lower())
     if "armory" in w or "armoury" in w:
         return "hey_armory_v0.1"
+    if "hey apollo" in w:
+        return "hey_apollo_v0.1"
+    if "apollo" in w:
+        return "apollo_v0.1"
     return "hey_jarvis_v0.1"
+
+
+def oww_model_key_to_wake_word(key: str, fallback: str = "hey jarvis") -> str:
+    """Map an openWakeWord model key back to its canonical spoken wake phrase."""
+    k = str(key or "").strip().lower()
+    if "hey_apollo" in k:
+        return "hey apollo"
+    if "apollo" in k:
+        return "apollo"
+    if "armory" in k or "armoury" in k:
+        return "hey armory"
+    if "jarvis" in k:
+        return "hey jarvis"
+    return fallback
 
 
 def _wake_regex(wake_word: str) -> re.Pattern[str]:
@@ -420,6 +438,14 @@ def _wake_regex(wake_word: str) -> re.Pattern[str]:
             "armorie",
             "armor",
             "armored",
+        ]
+    elif "apollo" in wake_raw:
+        alts = [
+            "hey apollo",
+            "ok apollo",
+            "okay apollo",
+            "apollo",
+            "apolo",
         ]
     elif "jarvis" in wake_raw:
         alts = [
@@ -470,6 +496,30 @@ def matches_wake_word(text: str, wake_word: str = "armory") -> bool:
     if not norm:
         return False
     return bool(_wake_regex(wake_word).search(norm))
+
+
+def matches_any_wake_word(text: str, wake_words: Iterable[str]) -> bool:
+    """Return True if `text` matches any configured wake word."""
+    return any(matches_wake_word(text, w) for w in wake_words if str(w or "").strip())
+
+
+def strip_any_wake_word(text: str, wake_words: Iterable[str]) -> str:
+    """Strip any leading wake word in `wake_words` (iteratively up to 2 passes)."""
+    cur = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not cur:
+        return ""
+    wakes = [str(w).strip() for w in wake_words if str(w or "").strip()]
+    for _ in range(2):
+        matched = False
+        for w in wakes:
+            nxt = strip_wake_word(cur, w)
+            if nxt != cur:
+                cur = nxt
+                matched = True
+                break
+        if not matched:
+            break
+    return cur
 
 
 def has_command_tail(text: str, wake_word: str = "armory") -> bool:
@@ -681,6 +731,7 @@ class RoomVoiceConfig:
     model_size: str = "small.en"  # empirically 18/18 (100%) over gym music on GTX 1650 CUDA
     beam_size: int = 1
     wake_word: str = "armory"
+    extra_wake_words: tuple[str, ...] = ()
     wake_engine: str = "whisper"  # "whisper" | "openwakeword"
     wake_threshold: float = 0.38
     rescue_threshold: float = 0.10  # Two-Tier Silent Rescue Gate: 0.10..wake_threshold checks Whisper w/o ducking (0=off)
@@ -717,6 +768,7 @@ class RoomVoiceConfig:
             "modelSize": self.model_size,
             "beamSize": int(self.beam_size),
             "wakeWord": self.wake_word,
+            "extraWakeWords": list(self.extra_wake_words),
             "wakeEngine": self.wake_engine,
             "wakeThreshold": round(float(self.wake_threshold), 2),
             "rescueThreshold": round(float(self.rescue_threshold), 2),
@@ -758,6 +810,14 @@ class RoomVoiceConfig:
         except (TypeError, ValueError):
             beam_size = 1
         wake = str(raw.get("wakeWord") or "armory").strip().lower() or "armory"
+        raw_extra = raw.get("extraWakeWords", ())
+        extra_list: list[str] = []
+        if isinstance(raw_extra, (list, tuple)):
+            for item in raw_extra:
+                ew = re.sub(r"\s+", " ", str(item or "").strip().lower())
+                if ew and ew != wake and ew not in extra_list:
+                    extra_list.append(ew)
+        extra_wakes = tuple(extra_list)
         eng_raw = str(raw.get("wakeEngine", "whisper") or "whisper").strip().lower()
         wake_engine = "openwakeword" if eng_raw in ("openwakeword", "oww") else "whisper"
         tts_raw = str(raw.get("ttsVoice") or DEFAULT_TTS_VOICE).strip()
@@ -776,6 +836,7 @@ class RoomVoiceConfig:
             model_size=model_size,
             beam_size=beam_size,
             wake_word=wake,
+            extra_wake_words=extra_wakes,
             wake_engine=wake_engine,
             wake_threshold=_clamp(float(raw.get("wakeThreshold", 0.38) if raw.get("wakeThreshold") is not None else 0.38), 0.15, 0.90),
             rescue_threshold=_clamp(float(raw.get("rescueThreshold", 0.10) if raw.get("rescueThreshold") is not None else 0.10), 0.0, 0.40),
@@ -2619,16 +2680,23 @@ class OpenWakeWordSpotter:
         models_dir: Path | None = None,
         *,
         model_name: str = "hey_jarvis_v0.1",
+        extra_model_names: Iterable[str] = (),
         threshold: float = 0.38,
         cooldown_sec: float = 1.4,
         oww_model: Any | None = None,
     ) -> None:
         self.models_dir = Path(models_dir) if models_dir is not None else None
         self.model_name = model_name
+        self.extra_model_names = tuple(
+            str(m).strip() for m in (extra_model_names or ()) if str(m).strip() and str(m).strip() != model_name
+        )
         self.threshold = float(threshold)
         self.cooldown_sec = float(cooldown_sec)
         self._model = oww_model
         self._model_key = model_name
+        self._model_keys: list[str] = [model_name]
+        self.latest_scores: dict[str, float] = {}
+        self.last_triggered_key: str = ""
         self._buf16 = np.zeros(0, dtype=np.float32)
         self._last_trigger_mono = 0.0
         self.latest_score = 0.0
@@ -2656,17 +2724,23 @@ class OpenWakeWordSpotter:
         if not (melspec_p.is_file() and embed_p.is_file() and wake_p.is_file()):
             self.load_error = f"openWakeWord ONNX assets incomplete in {oww_dir}"
             return False
+        wake_paths: list[str] = [str(wake_p)]
+        for extra in self.extra_model_names:
+            ep = oww_dir / f"{extra}.onnx"
+            if ep.is_file() and str(ep) not in wake_paths:
+                wake_paths.append(str(ep))
         try:
             from openwakeword.model import Model as OwwModel
 
             mdl = OwwModel(
-                wakeword_models=[str(wake_p)],
+                wakeword_models=wake_paths,
                 inference_framework="onnx",
                 melspec_model_path=str(melspec_p),
                 embedding_model_path=str(embed_p),
             )
             keys = list(getattr(mdl, "models", {}).keys())
-            self._model_key = keys[0] if keys else self.model_name
+            self._model_keys = keys if keys else [self.model_name]
+            self._model_key = self._model_keys[0]
             self._model = mdl
             self.load_error = None
             return True
@@ -2677,11 +2751,15 @@ class OpenWakeWordSpotter:
     def reset(self) -> None:
         self._buf16 = np.zeros(0, dtype=np.float32)
         self.latest_score = 0.0
+        self.latest_scores = {}
         if self._model is not None:
             try:
                 self._model.reset()
             except Exception:
                 pass
+
+    def last_triggered_wake(self, default: str = "hey jarvis") -> str:
+        return oww_model_key_to_wake_word(self.last_triggered_key or self._model_key, fallback=default)
 
     def push_samples(
         self,
@@ -2698,6 +2776,7 @@ class OpenWakeWordSpotter:
         self._buf16 = np.concatenate([self._buf16, samples_16k.astype(np.float32, copy=False)])
         triggered = False
         peak = 0.0
+        keys = self._model_keys or [self._model_key]
         while self._buf16.size >= OWW_FRAME_SAMPLES:
             chunk = self._buf16[:OWW_FRAME_SAMPLES]
             self._buf16 = self._buf16[OWW_FRAME_SAMPLES:]
@@ -2706,12 +2785,25 @@ class OpenWakeWordSpotter:
                 preds = self._model.predict(pcm_i16)
             except Exception:
                 continue
-            score = float(preds.get(self._model_key, 0.0)) if isinstance(preds, dict) else 0.0
+            best_k = keys[0]
+            score = 0.0
+            if isinstance(preds, dict) and preds:
+                for k in keys:
+                    if k in preds:
+                        s_val = float(preds.get(k, 0.0))
+                        self.latest_scores[k] = s_val
+                        if s_val > score:
+                            score = s_val
+                            best_k = k
+                if not self.latest_scores:
+                    best_k, s_val = max(preds.items(), key=lambda kv: float(kv[1]))
+                    score = float(s_val)
             self.latest_score = score
             if score > peak:
                 peak = score
             if not triggered and score >= eff_thr and (now_m - self._last_trigger_mono) >= self.cooldown_sec:
                 triggered = True
+                self.last_triggered_key = best_k
                 self._last_trigger_mono = now_m
                 try:
                     self._model.reset()
@@ -3061,12 +3153,14 @@ class RoomVoiceService:
         self._models_dir = models_dir
         self._custom_wake_spotter = wake_spotter is not None
         self._custom_ref_wake_spotter = ref_wake_spotter is not None
+        extra_models = tuple(resolve_oww_model_name(w) for w in self.cfg.extra_wake_words)
         self._oww_spotter: Any = (
             wake_spotter
             if wake_spotter is not None
             else OpenWakeWordSpotter(
                 models_dir=models_dir,
                 model_name=resolve_oww_model_name(self.cfg.wake_word),
+                extra_model_names=extra_models,
                 threshold=self.cfg.wake_threshold,
             )
         )
@@ -3077,6 +3171,7 @@ class RoomVoiceService:
                 OpenWakeWordSpotter(
                     models_dir=models_dir,
                     model_name=resolve_oww_model_name(self.cfg.wake_word),
+                    extra_model_names=extra_models,
                     threshold=self.cfg.ref_veto_threshold,
                     cooldown_sec=0.0,
                 )
@@ -3084,6 +3179,7 @@ class RoomVoiceService:
                 else None
             )
         )
+        self._last_oww_wake_word: str = self.cfg.wake_word
         self._oww_loading = False
         self._oww_preroll: deque[np.ndarray] = deque(maxlen=48)
         self._oww_awaiting_cmd = False
@@ -3457,7 +3553,7 @@ class RoomVoiceService:
                 return False
         return False
 
-    def _on_oww_wake_detected(self, score: float, threshold: float | None = None) -> None:
+    def _on_oww_wake_detected(self, score: float, threshold: float | None = None, triggered_wake: str | None = None) -> None:
         """Triggered off audio-callback thread the instant openWakeWord spots wake phrase."""
         # Never duck Denon, chime, or arm the phone pill while a live Show Director show is playing
         # (prevents shows saying "Welcome to The Armory" from self-triggering and ducking their own music!).
@@ -3468,7 +3564,7 @@ class RoomVoiceService:
         aec_st = self._aec.status_dict() if self._aec is not None else {}
         line_in_db = float(aec_st.get("lineInDb", -99.0) or -99.0)
         with self.lock:
-            wake = self._effective_wake_word_locked()
+            wake = re.sub(r"\s+", " ", str(triggered_wake or "").strip().lower()) or self._effective_wake_word_locked()
 
         if (
             self.cfg.preduck_asr_enabled
@@ -3489,7 +3585,7 @@ class RoomVoiceService:
                 self._log_voice_event(
                     "wake_tier1",
                     {
-                        "wakeWord": self.cfg.wake_word,
+                        "wakeWord": wake,
                         "score": round(float(score), 3),
                         "threshold": round(float(threshold if threshold is not None else self.cfg.wake_threshold), 3),
                         "ducked": False,
@@ -3515,14 +3611,14 @@ class RoomVoiceService:
             elif line_in_db > -45.0 and float(score) < 0.50:
                 self.log.info(
                     "Wake word borderline over loud music (%s score=%.3f, lineIn=%.1f dB) -> verifying silently without duck",
-                    self.cfg.wake_word,
+                    wake,
                     score,
                     line_in_db,
                 )
                 self._log_voice_event(
                     "wake_tier1",
                     {
-                        "wakeWord": self.cfg.wake_word,
+                        "wakeWord": wake,
                         "score": round(float(score), 3),
                         "threshold": round(float(threshold if threshold is not None else self.cfg.wake_threshold), 3),
                         "ducked": False,
@@ -3536,14 +3632,14 @@ class RoomVoiceService:
         elif line_in_db > -45.0 and float(score) < 0.50:
             self.log.info(
                 "Wake word borderline over loud music (%s score=%.3f, lineIn=%.1f dB) -> verifying silently without duck",
-                self.cfg.wake_word,
+                wake,
                 score,
                 line_in_db,
             )
             self._log_voice_event(
                 "wake_tier1",
                 {
-                    "wakeWord": self.cfg.wake_word,
+                    "wakeWord": wake,
                     "score": round(float(score), 3),
                     "threshold": round(float(threshold if threshold is not None else self.cfg.wake_threshold), 3),
                     "ducked": False,
@@ -3559,7 +3655,6 @@ class RoomVoiceService:
         now_ms = int(time.time() * 1000)
         with self.lock:
             if self.sse_clients > 0:
-                wake = self._effective_wake_word_locked()
                 arm_text = format_wake_display(wake)
                 self.event_seq += 1
                 ev_id = self.event_seq
@@ -3594,7 +3689,7 @@ class RoomVoiceService:
         if ducked:
             self.log.info(
                 "Wake word detected (%s score=%.3f) -> Denon duck %.1f dB (%.1f -> %.1f dB)",
-                self.cfg.wake_word,
+                wake,
                 score,
                 float(duck_info.get("dropDb") or 0.0),
                 float(duck_info.get("fromDb") or 0.0),
@@ -3603,7 +3698,7 @@ class RoomVoiceService:
         else:
             self.log.info(
                 "Wake word detected (%s score=%.3f) -> Denon not ducked (%s); ready chime",
-                self.cfg.wake_word,
+                wake,
                 score,
                 duck_info.get("reason", "off"),
             )
@@ -3612,7 +3707,7 @@ class RoomVoiceService:
         self._log_voice_event(
             "wake_tier1",
             {
-                "wakeWord": self.cfg.wake_word,
+                "wakeWord": wake,
                 "score": round(float(score), 3),
                 "threshold": round(float(threshold if threshold is not None else self.cfg.wake_threshold), 3),
                 "ducked": bool(ducked),
@@ -3666,6 +3761,7 @@ class RoomVoiceService:
             tts_changed = next_cfg.tts_voice != self.cfg.tts_voice
             wake_changed = (
                 next_cfg.wake_word != self.cfg.wake_word
+                or next_cfg.extra_wake_words != self.cfg.extra_wake_words
                 or next_cfg.wake_engine != self.cfg.wake_engine
             )
             self.cfg = next_cfg
@@ -3677,10 +3773,12 @@ class RoomVoiceService:
             self._aec_vad_detector.vad_threshold = float(next_cfg.aec_vad_threshold)
             self.context_wake_word = next_cfg.wake_word
             self._detector.configure(next_cfg)
+            extra_models = tuple(resolve_oww_model_name(w) for w in next_cfg.extra_wake_words)
             if wake_changed and not self._custom_wake_spotter:
                 self._oww_spotter = OpenWakeWordSpotter(
                     models_dir=self._models_dir,
                     model_name=resolve_oww_model_name(next_cfg.wake_word),
+                    extra_model_names=extra_models,
                     threshold=next_cfg.wake_threshold,
                 )
                 self._oww_loading = False
@@ -3690,6 +3788,7 @@ class RoomVoiceService:
                 self._ref_oww_spotter = OpenWakeWordSpotter(
                     models_dir=self._models_dir,
                     model_name=resolve_oww_model_name(next_cfg.wake_word),
+                    extra_model_names=extra_models,
                     threshold=next_cfg.ref_veto_threshold,
                     cooldown_sec=0.0,
                 )
@@ -4227,13 +4326,14 @@ class RoomVoiceService:
             if (time.monotonic() - float(self._last_manual_wake_mono or 0.0)) < 5.0:
                 return "near_manual_wake"
             wake = self._effective_wake_word_locked()
+            all_wakes = (wake, *self.cfg.extra_wake_words)
 
         tr_clean = str(transcript or "").strip()
         if tr_clean:
-            if matches_wake_word(tr_clean, wake):
+            if matches_any_wake_word(tr_clean, all_wakes):
                 return "human_wake_detected"
             tr_l = tr_clean.lower()
-            core_tokens = [tok for tok in re.findall(r"[a-z]+", wake.lower()) if tok != "hey"]
+            core_tokens = [tok for w in all_wakes for tok in re.findall(r"[a-z]+", w.lower()) if tok != "hey"]
             if "jarvis" in tr_l or any(tok in tr_l for tok in core_tokens):
                 return "human_wake_token"
 
@@ -5549,16 +5649,19 @@ class RoomVoiceService:
             target = re.sub(r"\s+", " ", str(phrase or self.cfg.wake_word).strip().lower()) or self.cfg.wake_word
             if self._custom_wake_spotter and self._custom_ref_wake_spotter:
                 return self.status_dict()
+            extra_models = tuple(resolve_oww_model_name(w) for w in self.cfg.extra_wake_words)
             if not self._custom_wake_spotter:
                 self._oww_spotter = OpenWakeWordSpotter(
                     models_dir=self._models_dir,
                     model_name=resolve_oww_model_name(target),
+                    extra_model_names=extra_models,
                     threshold=self.cfg.wake_threshold,
                 )
             if not self._custom_ref_wake_spotter and not self._custom_wake_spotter:
                 self._ref_oww_spotter = OpenWakeWordSpotter(
                     models_dir=self._models_dir,
                     model_name=resolve_oww_model_name(target),
+                    extra_model_names=extra_models,
                     threshold=self.cfg.ref_veto_threshold,
                     cooldown_sec=0.0,
                 )
@@ -5686,8 +5789,10 @@ class RoomVoiceService:
                 "modelSize": self.cfg.model_size,
                 "asrDevice": self._model_device,
                 "wakeWord": self._effective_wake_word_locked(),
+                "extraWakeWords": list(self.cfg.extra_wake_words),
                 "wakeEngine": self.cfg.wake_engine,
                 "owwReady": bool(self._oww_spotter is not None and getattr(self._oww_spotter, "ready", False)),
+                "owwModels": list(getattr(self._oww_spotter, "_model_keys", [])),
                 "wakeScore": round(float(getattr(self._oww_spotter, "latest_score", 0.0) or 0.0), 3),
                 "effectiveWakeThreshold": round(self._effective_oww_threshold(), 2),
                 "idleTvGuardActive": bool(not (self.context_active or self.wallboard_active) and self._is_tv_audio_active()),
@@ -5743,10 +5848,12 @@ class RoomVoiceService:
         lone_wake_entry: dict[str, Any] | None = None
         with self.lock:
             wake = self._effective_wake_word_locked()
+            all_wakes = (wake, *self.cfg.extra_wake_words)
+            triggered_wake = self._last_oww_wake_word if from_oww else ""
             was_armed = now_ms < self.armed_until_ms
             was_manual_wake = bool(self._armed_by_manual_wake and (was_armed or self._oww_awaiting_cmd))
             log_source = src_clean if src_clean != "mic" else ("manual_wake" if was_manual_wake else "mic")
-            has_wake = matches_wake_word(clean, wake)
+            has_wake = matches_any_wake_word(clean, all_wakes)
             promoted_followup = False
             promoted_idle_local = False
             if from_rescue:
@@ -5754,7 +5861,7 @@ class RoomVoiceService:
                 # AND contain a concise, non-hallucinated gym command tail (or be an armed lone-wake follow-up,
                 # or a local room command inside the 3s silent continuation window after high-confidence idle OWW).
                 # Otherwise drop 100% silently!
-                cmd_tail = strip_wake_word(clean, wake) if has_wake else ""
+                cmd_tail = strip_any_wake_word(clean, all_wakes) if has_wake else ""
                 tail_words = re.findall(r"[a-z0-9]+", cmd_tail.lower())
                 if not has_wake and self._oww_followup_after_lone_wake and was_armed:
                     cand_words = re.findall(r"[a-z0-9]+", clean.lower())
@@ -5840,7 +5947,7 @@ class RoomVoiceService:
                     sse_clean = clean
                     sse_wake = wake
                 else:
-                    cmd_tail = strip_wake_word(clean, wake)
+                    cmd_tail = strip_any_wake_word(clean, all_wakes)
                     if not cmd_tail:
                         self._oww_followup_after_lone_wake = True
                         self.armed_until_ms = now_ms + ARM_WINDOW_MS
@@ -5873,12 +5980,16 @@ class RoomVoiceService:
                         has_wake = True
                         emitted = True
             else:
-                display_clean = clean
-                sse_clean = clean
+                if has_wake:
+                    tail_norm = strip_any_wake_word(clean, all_wakes)
+                    display_clean = f"{format_wake_display(wake)}, {tail_norm}" if tail_norm else clean
+                else:
+                    display_clean = clean
+                sse_clean = display_clean
                 sse_wake = wake
                 emitted = bool(clean) and (force_emit or has_wake or was_armed)
             if emitted and not force_emit and (from_oww or from_rescue):
-                norm_cmd = re.sub(r"[^a-z0-9]+", " ", strip_wake_word(display_clean, wake).lower()).strip()
+                norm_cmd = re.sub(r"[^a-z0-9]+", " ", strip_any_wake_word(display_clean, all_wakes).lower()).strip()
                 now_mono_dedup = time.monotonic()
                 if (
                     norm_cmd
@@ -6150,6 +6261,7 @@ class RoomVoiceService:
                     "utteranceTsMs": now_ms,
                     "emitted": True,
                     "localHandled": True,
+                    **({"triggeredWake": triggered_wake} if triggered_wake else {}),
                     **({"idleLocalGrace": True} if promoted_idle_local else {}),
                     "transcript": display_clean,
                     "ackText": ack_txt,
@@ -6228,7 +6340,7 @@ class RoomVoiceService:
                     self._idle_local_grace_until_ms = now_ms + 3000
             else:
                 if emitted and not from_oww:
-                    if has_wake and not has_command_tail(clean, wake):
+                    if has_wake and not any(has_command_tail(clean, w) for w in all_wakes):
                         self.armed_until_ms = now_ms + ARM_WINDOW_MS
                     elif has_wake or was_armed:
                         self.armed_until_ms = 0
@@ -6248,7 +6360,7 @@ class RoomVoiceService:
                 self.recent_transcripts.appendleft(entry)
 
                 if emitted:
-                    if has_command_tail(clean, wake) or was_armed or src_clean in ("armoryclicker", "armoryclicker_mic", "armoryclicker_espnow", "clicker", "bt_button"):
+                    if any(has_command_tail(clean, w) for w in all_wakes) or was_armed or src_clean in ("armoryclicker", "armoryclicker_mic", "armoryclicker_espnow", "clicker", "bt_button"):
                         self._last_emitted_cmd_mono = time.monotonic()
                     evt = {
                         "type": "transcript",
@@ -6360,6 +6472,7 @@ class RoomVoiceService:
                 "emitted": bool(emitted),
                 "localHandled": False,
                 "wakeMatched": bool(has_wake),
+                **({"triggeredWake": triggered_wake} if triggered_wake else {}),
                 "transcript": display_clean,
                 "ackText": str(entry.get("ackText") or ""),
                 "latencyMs": int(latency_ms),
@@ -7299,6 +7412,7 @@ class RoomVoiceService:
             triggered, score = self._oww_spotter.push_samples(
                 lin_16k, now_mono=cur_mono, threshold_override=eff_oww_thr
             )
+            matched_wake = self._oww_spotter.last_triggered_wake(self.cfg.wake_word) if triggered else self.cfg.wake_word
             if triggered:
                 recent_chunks = list(self._oww_preroll)[-30:]
                 recent = (
@@ -7319,6 +7433,7 @@ class RoomVoiceService:
                         )
         else:
             triggered, score = self._oww_spotter.push_samples(lin_16k, now_mono=cur_mono)
+            matched_wake = self.cfg.wake_word
             if triggered and float(score) < eff_oww_thr:
                 triggered = False
         if triggered:
@@ -7358,7 +7473,7 @@ class RoomVoiceService:
                 self.log.info(
                     "Vetoed Tier-1 wake via %s (%s mic=%.3f, ref=%.3f, sb=%.2f, remote=%s) -> keeping Tier-2 VAD open",
                     veto_reason,
-                    self.cfg.wake_word,
+                    matched_wake,
                     float(score),
                     veto_peak,
                     sb_sim if sb_active else 0.0,
@@ -7367,7 +7482,7 @@ class RoomVoiceService:
                 self._log_voice_event(
                     "wake_tier1",
                     {
-                        "wakeWord": self.cfg.wake_word,
+                        "wakeWord": matched_wake,
                         "score": round(float(score), 3),
                         "threshold": round(float(eff_oww_thr), 3),
                         "ducked": False,
@@ -7399,7 +7514,7 @@ class RoomVoiceService:
                     ref_2s,
                     {
                         "tsMs": cur_ms,
-                        "wakeWord": self.cfg.wake_word,
+                        "wakeWord": matched_wake,
                         "micScore": round(float(score), 3),
                         "micThreshold": round(float(eff_oww_thr), 3),
                         "refOwwScore": round(veto_peak, 3),
@@ -7412,6 +7527,8 @@ class RoomVoiceService:
             elif aec_active:
                 self._bump_ref_veto_stat("allowedWakes", 1)
         if triggered:
+            with self.lock:
+                self._last_oww_wake_word = matched_wake
             with self._ref_veto_lock:
                 self._pending_wake_ref_snap = None
                 if aec_active and not remote_mic and not self._armed_by_manual_wake and self._ref_emb_ring:
@@ -7457,13 +7574,13 @@ class RoomVoiceService:
             pool = self._wake_duck_pool
             if pool is not None and not self._stop_event.is_set():
                 try:
-                    pool.submit(self._on_oww_wake_detected, score, eff_oww_thr)
+                    pool.submit(self._on_oww_wake_detected, score, eff_oww_thr, matched_wake)
                     return
                 except Exception:
                     pass
             threading.Thread(
                 target=self._on_oww_wake_detected,
-                args=(score, eff_oww_thr),
+                args=(score, eff_oww_thr, matched_wake),
                 name="armory-oww-wake",
                 daemon=True,
             ).start()
@@ -8091,7 +8208,7 @@ class RoomVoiceService:
                         asr_lp = d.cand.lp if d.cand else w_lp
                     else:
                         with self.lock:
-                            cur_wake = self._effective_wake_word_locked()
+                            cur_wakes = (self._effective_wake_word_locked(), *self.cfg.extra_wake_words)
                         fb_cands = [
                             (txt_c, lp_c)
                             for (txt_c, lp_c) in ((w_txt, w_lp), (s_txt, s_lp))
@@ -8101,8 +8218,8 @@ class RoomVoiceService:
                             (txt_c, lp_c)
                             for (txt_c, lp_c) in [*fb_cands, (p_txt, -0.45)]
                             if txt_c
-                            and matches_wake_word(txt_c, cur_wake)
-                            and not strip_wake_word(txt_c, cur_wake)
+                            and matches_any_wake_word(txt_c, cur_wakes)
+                            and not strip_any_wake_word(txt_c, cur_wakes)
                             and (lp_c is None or lp_c >= -0.95)
                         ]
                         if lone_wake_cands:
@@ -8206,14 +8323,14 @@ class RoomVoiceService:
                 continue
             if from_rescue and ref_veto_check:
                 with self.lock:
-                    cur_wake = self._effective_wake_word_locked()
-                if matches_wake_word(text, cur_wake):
+                    cur_wakes = (self._effective_wake_word_locked(), *self.cfg.extra_wake_words)
+                if matches_any_wake_word(text, cur_wakes):
                     ref_matched = False
                     ref_txt = ""
                     if isinstance(ref_slice, np.ndarray) and ref_slice.size >= 4000:
                         try:
                             ref_txt, _ = self._transcribe_conf(ref_slice, from_rescue=True, remote_mic=False)
-                            ref_matched = bool(ref_txt and matches_wake_word(ref_txt, cur_wake))
+                            ref_matched = bool(ref_txt and matches_any_wake_word(ref_txt, cur_wakes))
                         except Exception as exc:
                             self.log.debug("Tier-2 Line-In ref check error: %s", exc)
                     if ref_matched:
