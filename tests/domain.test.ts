@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { bpmForRpm, rpmForWatts, wattsForRpm } from '../src/domain/airbikeCurve';
 import {
-  PROGRAMS, SPIN_PROGRAMS, TREADMILL_PROGRAMS, applyProgramTarget, defaultProgramTarget, effectiveProgramTarget,
-  evaluateCardioProgression, formatHudTrimLabel, formatProgramTarget, fmtRpm, programById, resolveProgram,
-  scaleSpinTargetsForFtp, summarizeProgramPhases, targetWatts, totalSeconds, workSeconds,
+  PROGRAMS, SPIN_PROGRAMS, TREADMILL_PROGRAMS, adjustProgramReps, applyProgramTarget, canAdjustProgramReps,
+  countWorkReps, defaultProgramTarget, effectiveProgramTarget, evaluateCardioProgression, formatHudRepLabel,
+  formatHudTrimLabel, formatProgramTarget, fmtRpm, programById, repBounds, resolveProgram, scaleSpinTargetsForFtp,
+  summarizeProgramPhases, targetWatts, totalSeconds, workSeconds,
 } from '../src/domain/programs';
 import { locate } from '../src/domain/timeline';
 import { Emitter } from '../src/emitter';
@@ -172,6 +173,93 @@ describe('programs', () => {
     expect(spinBumped.segments[1].watts).toBe(220);
     expect(spinBumped.segments[3].watts).toBe(225);
     expect(formatHudTrimLabel(spinBumped, 225, 220)).toBe('WORK 225 W · ERG (+5 W) ▾');
+  });
+
+  it('canAdjustProgramReps & formatHudRepLabel cover interval vs steady/free programs', () => {
+    for (const id of ['n4x4', 'v5x3', 'b6030', 'sprint1020', 'spin-n4x4', 'tread-galloway-1-1-20', 'tread-n4x4']) {
+      expect(canAdjustProgramReps(programById(id)!)).toBe(true);
+    }
+    for (const id of ['z2', 'spin-z2', 'free', 'tread-free', 'tread-incline-z2']) {
+      expect(canAdjustProgramReps(programById(id)!)).toBe(false);
+    }
+    expect(formatHudRepLabel(5, 5)).toEqual({ main: '5 REPS', delta: '', text: '5 REPS' });
+    expect(formatHudRepLabel(6, 5)).toEqual({ main: '6 REPS', delta: '+1 REP', text: '6 REPS · +1 REP' });
+    expect(formatHudRepLabel(4, 5)).toEqual({ main: '4 REPS', delta: '−1 REP', text: '4 REPS · −1 REP' });
+  });
+
+  it('adjustProgramReps handles Z5 repeats, Galloway, Billat 60/30, and rounds cleanly', () => {
+    // 1) AirBike Classic VO2 5x3 (repeats shape)
+    const v5x3 = programById('v5x3')!;
+    const add1 = adjustProgramReps(v5x3, 1, { activeIndex: -1, intoSec: 0, ready: true, defaultReps: 5 });
+    expect(add1.changed).toBe(true);
+    expect(add1.reps).toBe(6);
+    expect(add1.program.segments).toHaveLength(13);
+    expect(add1.program.segments[12].kind).toBe('cooldown');
+    expect(add1.program.segments[11].tag).toBe('REP 6/6');
+
+    const backTo5 = adjustProgramReps(add1.program, -1, { activeIndex: -1, intoSec: 0, ready: true, defaultReps: 5 });
+    expect(backTo5.changed).toBe(true);
+    expect(backTo5.reps).toBe(5);
+    expect(backTo5.program.segments).toHaveLength(11);
+
+    // Mid-workout Rest 2 (index 4: WU, W1, R1, W2, R2) -> floor is 2, cannot drop below 2
+    let trimmed = v5x3;
+    for (let i = 0; i < 5; i++) {
+      trimmed = adjustProgramReps(trimmed, -1, { activeIndex: 4, intoSec: 30, ready: false, defaultReps: 5 }).program;
+    }
+    expect(countWorkReps(trimmed)).toBe(2);
+    expect(repBounds(trimmed, 5, 4, false).minReps).toBe(2);
+    expect(adjustProgramReps(trimmed, -1, { activeIndex: 4, intoSec: 30, ready: false, defaultReps: 5 }).changed).toBe(false);
+
+    // Inside Cool-down (index 10) -> +1 converts Cool-down into EASY SPIN (>= intoSec + 5) + Rep 6 + Cool-down
+    const fromCd = adjustProgramReps(v5x3, 1, { activeIndex: 10, intoSec: 42, ready: false, defaultReps: 5 });
+    expect(fromCd.changed).toBe(true);
+    expect(fromCd.reps).toBe(6);
+    expect(fromCd.program.segments[10].kind).toBe('rest');
+    expect(fromCd.program.segments[10].seconds).toBe(120);
+    expect(fromCd.program.segments[11]).toMatchObject({ kind: 'work', tag: 'REP 6/6' });
+    expect(fromCd.program.segments[12].kind).toBe('cooldown');
+
+    // 2) Treadmill Galloway 1:1 (20m) (work + rest before cooldown)
+    const gal = programById('tread-galloway-1-1-20')!;
+    const bumpedGal = {
+      ...gal,
+      segments: gal.segments.map((g, i) => (i >= 1 && g.kind === 'work' ? { ...g, mph: 5.8, incline: 1.5 } : g)),
+    };
+    const galPlus = adjustProgramReps(bumpedGal, 1, { activeIndex: 2, intoSec: 15, ready: false, defaultReps: 8 });
+    expect(galPlus.changed).toBe(true);
+    expect(galPlus.reps).toBe(9);
+    const lenG = galPlus.program.segments.length;
+    expect(galPlus.program.segments[lenG - 1].kind).toBe('cooldown');
+    expect(galPlus.program.segments[lenG - 2]).toMatchObject({ kind: 'rest', tag: 'REP 9/9' });
+    expect(galPlus.program.segments[lenG - 3]).toMatchObject({ kind: 'work', mph: 5.8, incline: 1.5, tag: 'REP 9/9' });
+    const galMinus = adjustProgramReps(galPlus.program, -1, { activeIndex: 2, intoSec: 15, ready: false, defaultReps: 8 });
+    expect(galMinus.reps).toBe(8);
+    expect(galMinus.program.segments[galMinus.program.segments.length - 1].kind).toBe('cooldown');
+
+    const galCd = adjustProgramReps(gal, 1, { activeIndex: gal.segments.length - 1, intoSec: 20, ready: false, defaultReps: 8 });
+    expect(galCd.reps).toBe(9);
+    expect(galCd.program.segments[gal.segments.length - 1].kind).toBe('rest');
+    expect(galCd.program.segments[galCd.program.segments.length - 1].kind).toBe('cooldown');
+
+    // 3) Billat 60/30 -> adds/removes Set 2 float+work before cooldown
+    const b60 = programById('b6030')!;
+    const b60Plus = adjustProgramReps(b60, 1, { activeIndex: -1, intoSec: 0, ready: true, defaultReps: 16 });
+    expect(b60Plus.reps).toBe(17);
+    expect(b60Plus.program.segments[b60Plus.program.segments.length - 1].kind).toBe('cooldown');
+    expect(b60Plus.program.segments[b60Plus.program.segments.length - 2].tag).toBe('SET 2/2 - REP 9/9');
+    expect(b60Plus.program.segments[b60Plus.program.segments.length - 3].kind).toBe('float');
+    const b60Minus = adjustProgramReps(b60Plus.program, -1, { activeIndex: -1, intoSec: 0, ready: true, defaultReps: 16 });
+    expect(b60Minus.reps).toBe(16);
+
+    // 4) Sprint 10/20 (no trailing cooldown)
+    const sp = programById('sprint1020')!;
+    const spPlus = adjustProgramReps(sp, 1, { activeIndex: -1, intoSec: 0, ready: true, defaultReps: 8 });
+    expect(spPlus.reps).toBe(9);
+    expect(spPlus.program.segments[spPlus.program.segments.length - 2]).toMatchObject({ kind: 'work', allOut: true, tag: 'ROUND 9/9' });
+    expect(spPlus.program.segments[spPlus.program.segments.length - 1]).toMatchObject({ kind: 'rest', tag: 'ROUND 9/9' });
+    const spMinus = adjustProgramReps(spPlus.program, -1, { activeIndex: -1, intoSec: 0, ready: true, defaultReps: 8 });
+    expect(spMinus.reps).toBe(8);
   });
 });
 

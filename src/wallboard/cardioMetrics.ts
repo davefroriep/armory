@@ -151,7 +151,7 @@ export function buildCardioRepSplits(args: {
     return out;
   }
 
-  return workWins.slice(0, 6).map((w, idx) => {
+  return workWins.slice(0, 8).map((w, idx) => {
     const state: WallboardCardioRepSplit['state'] = w.segIdx < curIndex
       ? 'done'
       : w.segIdx === curIndex

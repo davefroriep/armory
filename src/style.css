@@ -172,6 +172,14 @@ a.cal-empty { color: var(--blue); }
 .trim-mid { flex: 1; min-width: 0; height: 46px; min-height: 46px; max-height: 46px; display: flex; align-items: center; justify-content: center; text-align: center; color: #dbe5f2; background: var(--card); border-radius: 12px; box-shadow: inset 0 0 0 1px var(--line); font-size: .74rem; font-weight: 800; letter-spacing: .04em; font-variant-numeric: tabular-nums; padding: 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .trim-mid:active { background: var(--card2); box-shadow: inset 0 0 0 1px rgba(30, 155, 255, .45); }
 
+.rep-trim { margin-top: 6px; }
+.rep-trim button[data-rep] { height: 38px; min-height: 38px; max-height: 38px; min-width: 74px; padding: 0 12px; border-radius: 12px; background: var(--card2); color: var(--blue); font-weight: 800; font-size: .8rem; font-variant-numeric: tabular-nums; box-shadow: inset 0 0 0 1px rgba(30, 155, 255, .25); white-space: nowrap; }
+.rep-trim button[data-rep]:active:not(:disabled) { background: rgba(30, 155, 255, .22); }
+.rep-trim button[data-rep]:disabled { opacity: .32; }
+.rep-trim .rep-mid { flex: 1; min-width: 0; height: 38px; min-height: 38px; max-height: 38px; display: flex; align-items: center; justify-content: center; gap: 6px; text-align: center; color: #dbe5f2; background: var(--card); border-radius: 12px; box-shadow: inset 0 0 0 1px var(--line); font-size: .76rem; font-weight: 800; letter-spacing: .04em; font-variant-numeric: tabular-nums; padding: 0 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rep-trim .rep-delta { color: #60a5fa; }
+.hud.tread-plan .rep-trim { margin: 8px 16px 0; }
+
 .big { text-align: center; padding: 8px 16px 0; }
 .big small { display: block; height: 16px; line-height: 16px; color: var(--mut); font-size: .7rem; font-weight: 800; letter-spacing: .16em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cd { font-size: min(24vw, 7.2rem); font-weight: 800; line-height: 1; letter-spacing: -.03em; font-variant-numeric: tabular-nums; margin: 2px 0; white-space: nowrap; }
@@ -497,6 +505,8 @@ a.cal-empty { color: var(--blue); }
   .hud:not(.tread-plan) .trim button[data-trim],
   .hud:not(.tread-plan) .trim button[data-lvl],
   .hud:not(.tread-plan) .trim-mid { height: 40px; min-height: 40px; max-height: 40px; }
+  .rep-trim button[data-rep],
+  .rep-trim .rep-mid { height: 36px; min-height: 36px; max-height: 36px; }
   .hud:not(.tread-plan) .big { padding-top: 4px; }
   .hud:not(.tread-plan) .cd { font-size: min(21vw, 5.4rem); }
   .hud:not(.tread-plan) .cue { margin: 4px 16px 2px; height: 22px; min-height: 22px; line-height: 22px; }
@@ -533,6 +543,7 @@ a.cal-empty { color: var(--blue); }
   .hud.tread-plan .metric b { font-size: 2.05rem; }
   .hud.tread-plan .strip { padding-top: 6px; }
   .hud.tread-plan .trim { margin-top: 6px; }
+  .hud.tread-plan .rep-trim { margin: 6px 16px 0; }
   .hud.tread-plan .trim button[data-trim], .hud.tread-plan .trim-mid { height: 38px; min-height: 38px; max-height: 38px; }
   .hud.tread-plan .ctrl { padding-top: 6px; }
   .hud.tread-plan .metro, .hud.tread-plan .skip, .hud.tread-plan .go { height: 52px; min-height: 52px; max-height: 52px; }

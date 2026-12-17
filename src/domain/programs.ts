@@ -746,3 +746,190 @@ function formatPhaseTarget(g: Segment): string {
   if (g.allOut) return `${fmtRpm(g.rpm)}+ RPM · all out`;
   return `${fmtRpm(g.rpm)} RPM · ${targetWatts(g) ?? 0} W`;
 }
+
+export function countWorkReps(p: Program): number {
+  let n = 0;
+  for (const g of p.segments) if (g.kind === 'work') n++;
+  return n;
+}
+
+export function canAdjustProgramReps(p: Program): boolean {
+  return countWorkReps(p) >= 2;
+}
+
+export function repBounds(
+  p: Program,
+  defaultReps: number,
+  activeIndex: number,
+  ready: boolean,
+): { curReps: number; minReps: number; maxReps: number } {
+  const curReps = countWorkReps(p);
+  const doneOrActive = ready
+    ? 0
+    : p.segments.slice(0, Math.max(0, activeIndex) + 1).filter((g) => g.kind === 'work').length;
+  const minReps = Math.max(1, doneOrActive);
+  const maxReps = Math.max(curReps, defaultReps + (defaultReps >= 8 ? 8 : 4));
+  return { curReps, minReps, maxReps };
+}
+
+export function formatHudRepLabel(
+  reps: number,
+  defaultReps: number,
+): { main: string; delta: string; text: string } {
+  const main = `${reps} ${reps === 1 ? 'REP' : 'REPS'}`;
+  const d = reps - defaultReps;
+  const delta = d > 0 ? `+${d} REP` : d < 0 ? `−${Math.abs(d)} REP` : '';
+  return { main, delta, text: delta ? `${main} · ${delta}` : main };
+}
+
+const cloneSeg = (g: Segment): Segment => ({
+  ...g,
+  ...(g.gate ? { gate: { ...g.gate } } : {}),
+});
+
+function renumberRepTags(segs: Segment[]): Segment[] {
+  const totalWork = segs.filter((g) => g.kind === 'work').length;
+  const isBillat = segs.some((g) => g.tag && /^SET \d+\/\d+ - REP \d+\/\d+/.test(g.tag));
+  if (isBillat) {
+    const restIdx = segs.findIndex((g) => g.kind === 'rest');
+    if (restIdx >= 0) {
+      const set2Count = segs.slice(restIdx + 1).filter((g) => g.kind === 'work').length;
+      let r = 0;
+      return segs.map((g, i) => {
+        if (i <= restIdx || g.kind !== 'work') return g;
+        r++;
+        return { ...g, tag: `SET 2/2 - REP ${r}/${set2Count}` };
+      });
+    }
+    let r = 0;
+    return segs.map((g) => {
+      if (g.kind !== 'work') return g;
+      r++;
+      return { ...g, tag: `SET 1/1 - REP ${r}/${totalWork}` };
+    });
+  }
+
+  const isRounds = segs.some((g) => g.tag && /^ROUND \d+\/\d+/.test(g.tag));
+  const prefix = isRounds ? 'ROUND' : 'REP';
+  let curRep = 0;
+  return segs.map((g) => {
+    if (g.kind === 'work') {
+      curRep++;
+      return g.tag && /^(?:REP|ROUND) \d+\/\d+/.test(g.tag)
+        ? { ...g, tag: `${prefix} ${curRep}/${totalWork}` }
+        : g;
+    }
+    if (g.kind === 'rest' && g.tag && /^(?:REP|ROUND) \d+\/\d+/.test(g.tag)) {
+      return { ...g, tag: `${prefix} ${Math.max(1, curRep)}/${totalWork}` };
+    }
+    return g;
+  });
+}
+
+export function adjustProgramReps(
+  p: Program,
+  delta: 1 | -1,
+  opts: { activeIndex: number; intoSec: number; ready: boolean; defaultReps: number },
+): { program: Program; reps: number; changed: boolean } {
+  const bounds = repBounds(p, opts.defaultReps, opts.activeIndex, opts.ready);
+  if (!canAdjustProgramReps(p) && !(bounds.curReps === 1 && delta === 1)) {
+    return { program: p, reps: bounds.curReps, changed: false };
+  }
+  if (delta === 1 && bounds.curReps >= bounds.maxReps) {
+    return { program: p, reps: bounds.curReps, changed: false };
+  }
+  if (delta === -1 && bounds.curReps <= bounds.minReps) {
+    return { program: p, reps: bounds.curReps, changed: false };
+  }
+
+  const segs = p.segments.map(cloneSeg);
+  let lastWorkIdx = -1;
+  for (let i = segs.length - 1; i >= 0; i--) {
+    if (segs[i].kind === 'work') { lastWorkIdx = i; break; }
+  }
+  if (lastWorkIdx < 0) return { program: p, reps: bounds.curReps, changed: false };
+
+  const last = segs[segs.length - 1];
+  const hasCooldown = last?.kind === 'cooldown';
+  const isRepeatBeforeCd = hasCooldown && lastWorkIdx === segs.length - 2;
+  const isGallowayBeforeCd = hasCooldown && segs.length >= 3 && segs[segs.length - 2].kind === 'rest' && lastWorkIdx === segs.length - 3;
+
+  if (delta === 1) {
+    const workTpl = cloneSeg(segs[lastWorkIdx]);
+    if (isRepeatBeforeCd) {
+      let recSrc: Segment | undefined;
+      for (let i = lastWorkIdx - 1; i >= 0; i--) {
+        if (segs[i].kind === 'float' || segs[i].kind === 'rest') { recSrc = segs[i]; break; }
+      }
+      if (!recSrc) {
+        const base = programById(p.id);
+        recSrc = base?.segments.find((g) => g.kind === 'float' || g.kind === 'rest');
+      }
+      const recTpl: Segment = recSrc
+        ? cloneSeg(recSrc)
+        : {
+            kind: 'rest',
+            label: 'EASY SPIN',
+            seconds: last.seconds,
+            rpm: last.rpm,
+            ...(last.watts != null ? { watts: last.watts } : {}),
+            ...(last.mph != null ? { mph: last.mph } : {}),
+            ...(last.incline != null ? { incline: last.incline } : {}),
+          };
+      if (!opts.ready && opts.activeIndex === segs.length - 1) {
+        const minSec = Math.max(recTpl.seconds, Math.ceil(opts.intoSec) + 5);
+        segs[opts.activeIndex] = {
+          ...recTpl,
+          seconds: minSec,
+          ...(recTpl.gate ? { gate: { minSec, maxSec: Math.max(recTpl.gate.maxSec, minSec) } } : {}),
+        };
+        segs.push(workTpl, cloneSeg(last));
+      } else {
+        segs.splice(segs.length - 1, 0, recTpl, workTpl);
+      }
+    } else if (isGallowayBeforeCd) {
+      const restTpl = cloneSeg(segs[lastWorkIdx + 1]);
+      if (!opts.ready && opts.activeIndex === segs.length - 1) {
+        const minSec = Math.max(segs[opts.activeIndex].seconds, Math.ceil(opts.intoSec) + 5);
+        segs[opts.activeIndex] = {
+          ...restTpl,
+          seconds: minSec,
+          ...(restTpl.gate ? { gate: { minSec, maxSec: Math.max(restTpl.gate.maxSec, minSec) } } : {}),
+        };
+        segs.push(workTpl, restTpl, cloneSeg(last));
+      } else {
+        segs.splice(segs.length - 1, 0, workTpl, restTpl);
+      }
+    } else {
+      const restSrc = segs[lastWorkIdx + 1]?.kind === 'rest'
+        ? segs[lastWorkIdx + 1]
+        : segs.find((g) => g.kind === 'rest');
+      if (restSrc) segs.push(workTpl, cloneSeg(restSrc));
+      else segs.push(workTpl);
+    }
+  } else {
+    if (!opts.ready && lastWorkIdx <= opts.activeIndex) {
+      return { program: p, reps: bounds.curReps, changed: false };
+    }
+    if (isRepeatBeforeCd) {
+      if (!opts.ready && opts.activeIndex === lastWorkIdx - 1) {
+        // Active rest just before the final unstarted rep -> turn active block into Cool-down cleanly.
+        const minSec = Math.max(last.seconds, Math.ceil(opts.intoSec) + 5);
+        segs[opts.activeIndex] = { ...cloneSeg(last), seconds: minSec };
+        segs.splice(lastWorkIdx, 2);
+      } else if (lastWorkIdx >= 1 && (segs[lastWorkIdx - 1].kind === 'rest' || segs[lastWorkIdx - 1].kind === 'float')) {
+        segs.splice(lastWorkIdx - 1, 2);
+      } else {
+        segs.splice(lastWorkIdx, 1);
+      }
+    } else if (isGallowayBeforeCd) {
+      segs.splice(lastWorkIdx, 2);
+    } else {
+      const removeCount = segs[lastWorkIdx + 1]?.kind === 'rest' ? 2 : 1;
+      segs.splice(lastWorkIdx, removeCount);
+    }
+  }
+
+  const nextProgram: Program = { ...p, segments: renumberRepTags(segs) };
+  return { program: nextProgram, reps: countWorkReps(nextProgram), changed: true };
+}

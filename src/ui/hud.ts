@@ -15,8 +15,9 @@ import { computeRuckVertGainFt } from '../domain/ruckHud';
 import { recoveryLimitBpm, type RecoveryMode } from '../domain/gate';
 import { repNote, repStats, type RepStat } from '../domain/reps';
 import {
-  PHASE_COLOR, applyProgramTarget, clampProgramTarget, effectiveProgramTarget, evaluateCardioProgression,
-  fmtDur, fmtRpm, formatHudTrimLabel, programById, targetWatts, totalSeconds, workSeconds, type Program, type Segment,
+  PHASE_COLOR, adjustProgramReps, applyProgramTarget, canAdjustProgramReps, clampProgramTarget, countWorkReps,
+  effectiveProgramTarget, evaluateCardioProgression, fmtDur, fmtRpm, formatHudRepLabel, formatHudTrimLabel,
+  programById, repBounds, targetWatts, totalSeconds, workSeconds, type Program, type Segment,
 } from '../domain/programs';
 import {
   TREAD_INCLINE_STEP, TREAD_PLANNED_TIME_MIN, TREAD_REST_TIME_MIN, TREAD_SPEED_STEP, TREAD_TIME_STEP,
@@ -77,6 +78,7 @@ class Hud {
   private storedTarget: number | null;
   private initialTarget: number | null;
   private sessionTarget: number | null;
+  private readonly defaultReps: number;
   private manualLvl = 10;
   private lastErgMode: number | null = null;
   private lastErgWatts: number | null = null;
@@ -159,6 +161,7 @@ class Hud {
     this.initialTarget = this.guest && overrideTarget != null ? overrideTarget : this.storedTarget;
     this.sessionTarget = overrideTarget ?? this.initialTarget;
     this.p = applyProgramTarget(baseProgram, this.sessionTarget);
+    this.defaultReps = countWorkReps(baseProgram);
     this.engine = new WorkoutEngine(this.p);
     this.engine.setRecoveryMode(this.guest ? 'timed' : st.recoveryMode);
     this.goal = this.p.goal?.def ?? 0;
@@ -380,6 +383,7 @@ class Hud {
     this.freeTlSec = -1;
     const hasTrim = !isTread && this.sessionTarget != null && (this.baseProgram.zone === 'Z5' || this.baseProgram.zone === 'Z2');
     const hasFreeLvl = this.eq === 'spin' && !segs.length;
+    const hasRepBar = canAdjustProgramReps(this.baseProgram);
     const trimStep = this.eq === 'spin' ? 5 : 1;
     const trimUnit = this.eq === 'spin' ? 'W' : 'RPM';
     const trimRow = hasTrim
@@ -393,6 +397,13 @@ class Hud {
           <button type="button" data-lvl="-2" aria-label="Lower resistance level">−2 Lvl</button>
           <button type="button" class="trim-mid" id="lvlLbl">GEAR LVL ${this.manualLvl}</button>
           <button type="button" data-lvl="2" aria-label="Raise resistance level">+2 Lvl</button>
+        </div>`
+      : '';
+    const repRow = hasRepBar
+      ? `<div class="trim rep-trim" id="repCtl">
+          <button type="button" id="repDec" data-rep="-1" aria-label="Remove 1 rep">−1 REP</button>
+          <div class="rep-mid" id="repLbl"></div>
+          <button type="button" id="repInc" data-rep="1" aria-label="Add 1 rep">+1 REP</button>
         </div>`
       : '';
 
@@ -471,6 +482,7 @@ class Hud {
           <span class="ph" id="ph">READY</span><span class="tag" id="tag"></span><span class="tgt" id="tgt"></span>
         </div>
         ${trimRow}
+        ${repRow}
         <div class="big">
           <small id="cdLabel">${segs.length ? 'NEXT TRANSITION' : p.goal ? (p.goal.type === 'time' ? 'TIME LEFT' : 'CAL TO GO') : 'ELAPSED'}</small>
           <div class="cd" id="cd">${segs.length ? mmss(segs[0].seconds) : p.goal?.type === 'time' ? mmss(this.goal * 60) : p.goal ? String(this.goal) : '0:00'}</div>
@@ -511,6 +523,7 @@ class Hud {
         <div class="overview"><span id="ovText">${overview}</span><span id="ovRight"></span></div>
         ${tl}
       </div>
+      ${isTreadCockpit ? repRow : ''}
       ${treadCockpitHtml}
       <div class="tiles3">
         <div class="metric" id="mHr"><small>HEART RATE</small><b id="hr">--</b><em id="hrSub">bpm</em></div>
@@ -556,6 +569,11 @@ class Hud {
     else this.el.tlFill = q('tlFill');
     if (hasTrim) this.el.trimLbl = q('trimLbl');
     if (hasFreeLvl) this.el.lvlLbl = q('lvlLbl');
+    if (hasRepBar) {
+      this.el.repLbl = q('repLbl');
+      this.el.repDec = q('repDec');
+      this.el.repInc = q('repInc');
+    }
 
     this.offChips?.();
     this.offChips = wireChips(this.root);
@@ -829,6 +847,27 @@ class Hud {
     this.loop();
   }
 
+  private adjustSessionReps(delta: 1 | -1): void {
+    const ready = this.engine.state === 'ready';
+    const loc = ready ? { index: -1, into: 0 } : this.engine.locate(Date.now());
+    const res = adjustProgramReps(this.p, delta, {
+      activeIndex: loc.index,
+      intoSec: loc.into,
+      ready,
+      defaultReps: this.defaultReps,
+    });
+    if (!res.changed) return;
+    this.p = res.program;
+    this.engine.setProgram(this.p);
+    if (this.rec && !this.guest) {
+      this.rec.meta.customSegments = this.p.segments;
+      void putMeta(this.rec.meta);
+    }
+    this.rebuildTimelineDom();
+    if (this.engine.state === 'running') this.syncNativeCardio(false);
+    this.loop();
+  }
+
   private setSessionTarget(nextTarget: number): void {
     if (this.sessionTarget == null) return;
     const clamped = clampProgramTarget(this.baseProgram, nextTarget);
@@ -929,6 +968,8 @@ class Hud {
         if (this.sessionTarget != null) this.setSessionTarget(this.sessionTarget + Number(b.dataset.trim));
       }));
     this.root.querySelector('#trimLbl')?.addEventListener('click', () => this.openTargetsSheet());
+    this.root.querySelectorAll<HTMLElement>('[data-rep]').forEach((b) =>
+      b.addEventListener('click', () => this.adjustSessionReps(Number(b.dataset.rep) as 1 | -1)));
     this.root.querySelectorAll<HTMLElement>('[data-lvl]').forEach((b) =>
       b.addEventListener('click', () => this.adjustManualLevel(Number(b.dataset.lvl))));
     this.root.querySelectorAll<HTMLElement>('[data-goal]').forEach((b) =>
@@ -958,11 +999,14 @@ class Hud {
       updateSettings({ runSource: targetSrc });
       this.syncTreadmillSourceMode();
     }
-    if (meta.customSegments?.length && this.eq === 'treadmill' && !this.isFreeTread) {
+    if (meta.customSegments?.length && !this.isFreeTread) {
       this.p = { ...this.p, segments: meta.customSegments };
       this.engine.setProgram(this.p);
-      const refSeg = meta.customSegments.find((g) => (g.kind === 'work' || g.kind === 'steady') && !g.allOut);
+      const workSegs = meta.customSegments.filter((g) => (g.kind === 'work' || g.kind === 'steady') && !g.allOut);
+      const refSeg = workSegs[workSegs.length - 1];
       if (refSeg?.mph != null) this.sessionTarget = refSeg.mph;
+      else if (refSeg?.watts != null) this.sessionTarget = refSeg.watts;
+      else if (refSeg?.rpm != null) this.sessionTarget = refSeg.rpm;
       this.rebuildTimelineDom();
     }
     if (this.isFreeTread && meta.freestyleState) {
@@ -1828,6 +1872,15 @@ class Hud {
       const lbl = formatHudTrimLabel(p, this.sessionTarget, this.initialTarget);
       if (lbl) e.trimLbl.textContent = lbl;
     }
+    if (e.repLbl) {
+      const bounds = repBounds(p, this.defaultReps, ready ? -1 : index, ready);
+      const fmt = formatHudRepLabel(bounds.curReps, this.defaultReps);
+      e.repLbl.innerHTML = fmt.delta
+        ? `${esc(fmt.main)} · <span class="rep-delta">${esc(fmt.delta)}</span>`
+        : esc(fmt.main);
+      if (e.repDec) (e.repDec as HTMLButtonElement).disabled = bounds.curReps <= bounds.minReps;
+      if (e.repInc) (e.repInc as HTMLButtonElement).disabled = bounds.curReps >= bounds.maxReps;
+    }
     if (e.lvlLbl && live.lvl > 0) {
       const shownLvl = live.tlvl > 0 ? live.tlvl : Math.round(live.lvl);
       e.lvlLbl.textContent = `GEAR LVL ${shownLvl}`;
@@ -1893,7 +1946,7 @@ class Hud {
             : undefined
         : undefined;
       const samps = this.rec?.samples ?? [];
-      const mKey = `${samps.length}:${index}:${p.id}:${this.sessionTarget ?? ''}:${Math.round(st.ftp)}:${Math.round(st.hrMax)}`;
+      const mKey = `${samps.length}:${index}:${p.id}:${p.segments.length}:${this.sessionTarget ?? ''}:${Math.round(st.ftp)}:${Math.round(st.hrMax)}`;
       if (mKey !== this.wbMetricsKey) {
         this.wbMetricsKey = mKey;
         const traceDenom = Math.max(totalPlan, elapsed, samps.length, 1);
