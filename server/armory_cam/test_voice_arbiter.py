@@ -312,6 +312,41 @@ class DecideTests(unittest.TestCase):
             dec = decide([Cand("base", cmd, -0.35), Cand("parakeet", cmd)], is_halluc=_h)
             self.assertTrue(dec.confident, f"Did not decide on real cmd {cmd!r}: {dec}")
 
+    def test_reps_only_skips_implausible_weight_escalation(self) -> None:
+        # "For 12." / "For twelve." on active_weight=140.0 lb must stop confidently at Stage 1
+        d = decide(
+            [Cand("base", "For 12.", -0.22), Cand("parakeet", "For twelve.")],
+            is_halluc=_h,
+            active_weight=140.0,
+            active_reps=12,
+        )
+        self.assertTrue(d.confident)
+        self.assertEqual(d.reason, "independent_agree")
+        self.assertEqual(number_key(d.text), ("12",))
+
+    def test_bare_short_seconds_rejected_while_hold_and_rest_stay_valid(self) -> None:
+        for bad in ("1 second", "One second.", "2 seconds", "4 seconds"):
+            self.assertFalse(looks_like_command(bad), bad)
+        for good in ("45 seconds", "5 seconds", "add 30 seconds", "hold 60 sec done"):
+            self.assertTrue(looks_like_command(good), good)
+
+        # Replay 2026-12-16 20:04:10 clip: clipped clicker ("1 second") must NOT beat PowerConf ("130 for 15")
+        d = decide(
+            [
+                Cand("base", "1, 2.", -0.71),
+                Cand("parakeet", "One second."),
+                Cand("small", "1 second.", -0.70),
+                Cand("kim", "One second.", -0.87),
+                Cand("pc_parakeet", "One thirty for fifteen."),
+                Cand("pc", "For 30 for 15.", -0.68),
+            ],
+            is_halluc=_h,
+            active_weight=130.0,
+            active_reps=15,
+        )
+        self.assertTrue(d.confident)
+        self.assertEqual(number_key(d.text), ("130", "15"))
+
 
 if __name__ == "__main__":
     unittest.main()

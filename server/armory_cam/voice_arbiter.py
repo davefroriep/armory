@@ -51,12 +51,17 @@ _CMD_WORDS = (
     "finish", "log",
     # amend / set-edit / navigation / media commands in voiceParser.ts & room_voice.py
     "change", "make", "weight", "reps", "rep", "amend", "last", "bodyweight",
-    "hold", "seconds", "second", "delete", "remove", "jump", "switch",
+    "hold", "delete", "remove", "jump", "switch",
     "uncheck", "clear", "previous", "prev", "film", "complete",
     "buddy", "solo", "guest", "remote", "wallboard", "treadmill",
     "bw", "rpe", "pr", "checked", "logged", "music",
     "tv", "cube", "smartspin", "spin", "hdmi", "denon",
     "movie", "night", "mode", "shutdown", "power", "unpause",
+)
+
+_REPS_ONLY_RE = re.compile(
+    r"^\s*(?:hey\s+(?:jarvis|armory|pixel|apollo)\s*[,:\-!\.]?\s*)?(?:for|did|got|hit|rpe)\s+\d+(?:\.\d+)?\b",
+    re.I,
 )
 
 # Closed vocabulary of legitimate non-number tokens around numeric commands (kills OOV prefixes like "Be 15 for 6").
@@ -295,7 +300,7 @@ def looks_like_command(text: str, extra_vocab: Iterable[str] = ()) -> bool:
     nums = re.findall(r"\b\d+(?:\.\d+)?\b", clean)
     if len(set(nums)) >= 2:  # "320. 320." (stuttered music echo) is NOT two numbers
         return True
-    if re.search(r"\b(?:for|by|x|times|did|got|hit|rpe|set|add)\s+\d+(?:\.\d+)?", clean):
+    if re.search(r"\b(?:for|by|x|times|did|got|hit|rpe|set|add|subtract)\s+\d+(?:\.\d+)?", clean):
         return True
     if re.search(
         r"\b(?:(?:next|previous|prev|go\s+to|jump\s+to|switch\s+to)\s+exercise"
@@ -311,6 +316,9 @@ def looks_like_command(text: str, extra_vocab: Iterable[str] = ()) -> bool:
         return True
     if re.fullmatch(r"[1-9]\s*[a-d]", clean):
         return True
+    m_sec = re.fullmatch(r"(\d+(?:\.\d+)?)\s+(?:sec|secs|seconds?)", clean)
+    if m_sec:
+        return float(m_sec.group(1)) >= 5.0
     tokens = {t.strip(".") for t in clean.split() if t.strip(".")}
     return any(w in tokens for w in _CMD_WORDS)
 
@@ -491,7 +499,13 @@ def decide(
     margin = top_sc - second_sc
 
     # Clipped leading-digit guard ('315' -> '15'/'115'): escalate to Stage 2 / PowerConf before locking an implausible weight.
-    if not final and not pc_checked and active_weight is not None and active_weight >= 80.0 and top_sig[0] == "nums":
+    # Skip for explicit single-number reps-only commands ("For 12.", "Got 15.") which intentionally omit weight.
+    is_reps_only = (
+        top_sig[0] == "nums"
+        and len(top_sig[1]) == 1
+        and any(_REPS_ONLY_RE.match(c.text) for c in top)
+    )
+    if not final and not pc_checked and not is_reps_only and active_weight is not None and active_weight >= 80.0 and top_sig[0] == "nums":
         try:
             top_w = float(top_sig[1][0])
         except (IndexError, ValueError):

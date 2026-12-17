@@ -195,6 +195,43 @@ def adversarial_phrases_for(phrase: str) -> list[str]:
         # Treat bare "armory" / "the armory" / "amory" as negatives when training multi-word "hey armory"
         armory_adv.extend(["hey amory", "amory", "armory", "the armory"])
         base.extend(armory_adv)
+    elif "apollo" in clean:
+        apollo_adv = [
+            "hey follow",
+            "follow",
+            "hey hollow",
+            "hollow",
+            "swallow",
+            "tomorrow",
+            "hey borrow",
+            "borrow",
+            "hey paul",
+            "paul",
+            "hey paula",
+            "paula",
+            "polo",
+            "hey polo",
+            "a polo",
+            "apology",
+            "apologize",
+            "all alone",
+            "alone",
+            "hello",
+            "hey hello",
+            "hey carlo",
+            "carlo",
+            "hey pablo",
+            "pablo",
+            "pillow",
+            "below",
+            "yellow",
+            "mellow",
+            "pull up",
+            "pull over",
+        ]
+        if clean == "hey apollo":
+            apollo_adv.extend(["apollo", "the apollo", "an apollo"])
+        base.extend(apollo_adv)
     elif "jarvis" in clean:
         base.extend([
             "hey harvest",
@@ -423,10 +460,8 @@ def augment_clip(
 def mine_gym_backgrounds(max_segments: int = 180) -> tuple[list[np.ndarray], list[np.ndarray]]:
     """Mine real gym audio (loud music + room noise) from non-held-out windows.
 
-    Strictly holds out all three primary benchmark workouts so zero test audio leaks into negatives:
-      - 2026-11-23 (entire day — Vol 51 Armory workout)
-      - 2026-11-24 19:50-21:35 (Vol 69 90-min Armory workout)
-      - 2026-11-25 18:20-19:55 (Vol 69 Lower 1 Hey Jarvis / Hey Armory workout)
+    Dynamically discovers available YYYY-MM-DD folders under `audio_tapes`, always holding out
+    the latest day (used for blind testing) and legacy held-out windows so zero test audio leaks.
     """
     tapes_root = ROOT_DIR / "audio_tapes"
     loud_beds: list[np.ndarray] = []
@@ -448,14 +483,18 @@ def mine_gym_backgrounds(max_segments: int = 180) -> tuple[list[np.ndarray], lis
             return True
         return False
 
+    day_dirs = sorted(
+        (d for d in tapes_root.iterdir() if d.is_dir() and re.fullmatch(r"\d{4}-\d{2}-\d{2}", d.name)),
+        key=lambda d: d.name,
+    ) if tapes_root.is_dir() else []
+    train_days = [d for d in day_dirs[:-1] if d.name != "2026-11-23"][-5:]
+
     candidate_files: list[Path] = []
-    for day in ("2026-11-21", "2026-11-22", "2026-11-24", "2026-11-25"):
-        d = tapes_root / day
-        if not d.is_dir():
-            continue
+    for d in train_days:
+        day = d.name
         files = [p for p in sorted(d.glob("aud_*.m4a")) if not _is_held_out(day, p)]
-        if len(files) > 220:
-            step = max(1, len(files) // 220)
+        if len(files) > 120:
+            step = max(1, len(files) // 120)
             files = files[::step]
         candidate_files.extend(files)
 
@@ -474,6 +513,23 @@ def mine_gym_backgrounds(max_segments: int = 180) -> tuple[list[np.ndarray], lis
             loud_beds.append(arr)
         elif 0.0008 <= rms < 0.008 and len(ambient_beds) < 40:
             ambient_beds.append(arr)
+
+    if not loud_beds:
+        cache_p = NEG_DIR / "user_bg_beds_16k.npz"
+        if cache_p.is_file():
+            try:
+                with np.load(cache_p) as z:
+                    for k in z.files:
+                        arr = np.asarray(z[k], dtype=np.float32)
+                        if arr.size < SR * 4:
+                            continue
+                        rms = float(np.sqrt(np.mean(arr * arr)))
+                        if rms >= 0.008:
+                            loud_beds.append(arr)
+                        elif 0.0008 <= rms < 0.008:
+                            ambient_beds.append(arr)
+            except Exception:
+                pass
     return loud_beds, ambient_beds
 
 
@@ -552,13 +608,42 @@ class WakeWordMlp(nn.Module):
         return self.net(x)
 
 
-def generate_datasets(phrase: str, work_dir: Path) -> None:
-    """Synthesize diverse positives, held-out unseen-speaker val positives, and hard adversarial negatives."""
+def _load_kokoro_safe() -> tuple[Any, str]:
+    """Load Kokoro on CPU when free GTX 1650 VRAM < 600 MiB so training never collides with ArmoryCamDVR."""
+    free_mib = 9999
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+            text=True,
+            timeout=3,
+        ).strip()
+        if out:
+            free_mib = int(float(out.splitlines()[0].strip()))
+    except Exception:
+        pass
+    if free_mib < 600:
+        import onnxruntime as ort
+        from kokoro_onnx import Kokoro
+
+        kokoro_dir = ROOT_DIR / "models" / "kokoro"
+        so = ort.SessionOptions()
+        so.log_severity_level = 3
+        sess = ort.InferenceSession(
+            str((kokoro_dir / "kokoro-v1.0.onnx").resolve()),
+            sess_options=so,
+            providers=["CPUExecutionProvider"],
+        )
+        return Kokoro.from_session(sess, str((kokoro_dir / "voices-v1.0.bin").resolve())), f"cpu_low_vram({free_mib}MiB)"
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from room_voice import get_shared_kokoro
 
+    return get_shared_kokoro(ROOT_DIR / "models")
+
+
+def generate_datasets(phrase: str, work_dir: Path) -> None:
+    """Synthesize diverse positives, held-out unseen-speaker val positives, and hard adversarial negatives."""
     rng = random.Random(20261125)
-    kokoro, dev = get_shared_kokoro(ROOT_DIR / "models")
+    kokoro, dev = _load_kokoro_safe()
     voices_npz = np.load(ROOT_DIR / "models" / "kokoro" / "voices-v1.0.bin")
     all_kokoro = sorted(k for k in voices_npz.files if k.startswith(("am_", "af_", "bm_", "bf_")))
     train_kokoro = [v for v in all_kokoro if v not in HELD_OUT_KOKORO_VOICES]
@@ -1092,16 +1177,56 @@ def blind_gym_stress_test(phrase: str, onnx_path: Path) -> None:
     )
     key = list(mdl.models.keys())[0]
 
-    # 1. Blind 2026-11-23 17.6-minute loud gym rock tape (100% unseen!)
-    tape_dir = ROOT_DIR / "audio_tapes" / "2026-11-23"
-    segs = []
-    for p in sorted(tape_dir.glob("aud_*.m4a")):
-        parts = p.stem.split("_")
-        if len(parts) == 3:
-            dt = datetime.fromtimestamp(int(parts[1]) / 1000.0)
-            if dt.hour == 21 and 12 <= dt.minute <= 28:
-                segs.append(p)
-    rock_pcm = np.concatenate([load_audio_16k(p) for p in segs])
+    # 1. Blind held-out gym rock tape (prefer legacy 2026-11-23 if present, else latest available day)
+    tapes_root = ROOT_DIR / "audio_tapes"
+    legacy_dir = tapes_root / "2026-11-23"
+    segs: list[Path] = []
+    if legacy_dir.is_dir():
+        blind_date = "2026-11-23"
+        for p in sorted(legacy_dir.glob("aud_*.m4a")):
+            parts = p.stem.split("_")
+            if len(parts) == 3:
+                dt = datetime.fromtimestamp(int(parts[1]) / 1000.0)
+                if dt.hour == 21 and 12 <= dt.minute <= 28:
+                    segs.append(p)
+    else:
+        day_dirs = sorted(
+            (d for d in tapes_root.iterdir() if d.is_dir() and re.fullmatch(r"\d{4}-\d{2}-\d{2}", d.name)),
+            key=lambda d: d.name,
+        ) if tapes_root.is_dir() else []
+        tape_dir = day_dirs[-1]
+        blind_date = tape_dir.name
+        evening = []
+        for p in sorted(tape_dir.glob("aud_*.m4a")):
+            parts = p.stem.split("_")
+            if len(parts) == 3:
+                try:
+                    dt = datetime.fromtimestamp(int(parts[1]) / 1000.0)
+                except Exception:
+                    continue
+                hhmm = dt.hour * 100 + dt.minute
+                if 1930 <= hhmm <= 2042:
+                    evening.append(p)
+        pool = evening if evening else sorted(tape_dir.glob("aud_*.m4a"), key=lambda p: p.stat().st_size, reverse=True)
+        if len(pool) > 20:
+            step = max(1, len(pool) // 20)
+            pool = pool[::step]
+        segs = pool[:20]
+
+    pcm_parts: list[np.ndarray] = []
+    tot_samples = 0
+    max_samples = 20 * 60 * SR
+    for p in segs:
+        try:
+            arr = load_audio_16k(p)
+        except Exception:
+            continue
+        if arr.size > 0:
+            pcm_parts.append(arr)
+            tot_samples += arr.size
+            if tot_samples >= max_samples:
+                break
+    rock_pcm = np.concatenate(pcm_parts)[:max_samples]
     rock_i16 = np.round(np.clip(rock_pcm, -1.0, 1.0) * 32767.0).astype(np.int16)
 
     mdl.reset()
@@ -1123,11 +1248,12 @@ def blind_gym_stress_test(phrase: str, onnx_path: Path) -> None:
             fp_38 += 1
             cd38 = 18
     print(f"\n=== BLIND GYM STRESS TEST ({onnx_path.name}) ===")
-    print(f"  Untouched 2026-11-23 rock tape ({len(rock_pcm)/SR/60:.1f} min): max={max_rock:.3f} | FP@0.50={fp_50} | FP@0.38={fp_38}")
+    print(f"  Untouched {blind_date} rock tape ({len(rock_pcm)/SR/60:.1f} min): max={max_rock:.3f} | FP@0.50={fp_50} | FP@0.38={fp_38}")
 
     # 2. Strictly held-out unseen speakers (am_onyx, am_echo, bm_george, af_bella) clean + mixed into 0 dB real rock!
-    kokoro, _ = get_shared_kokoro(ROOT_DIR / "models")
-    bed = rock_pcm[SR * 610 : SR * 625]  # middle of loud Set 3 rock song
+    kokoro, _ = _load_kokoro_safe()
+    bed_start = min(rock_pcm.size // 2, max(0, rock_pcm.size - SR * 15))
+    bed = rock_pcm[bed_start : bed_start + SR * 15]
     b_rms = float(np.sqrt(np.mean(bed * bed))) or 1e-4
 
     def score_phrase(txt: str, voice: str, mix_0db: bool = False) -> float:
@@ -1158,6 +1284,18 @@ def blind_gym_stress_test(phrase: str, onnx_path: Path) -> None:
             ("ADV: Hey Nervous", "Hey Nervous", False),
             ("ADV: Bare Jarvis", "Jarvis", False),
         )
+    elif "apollo" in low_p:
+        adv_list = [
+            ("ADV: Hey Follow", "Hey Follow", False),
+            ("ADV: Follow", "Follow", False),
+            ("ADV: Hey Hollow", "Hey Hollow", False),
+            ("ADV: Apologize", "Apologize", False),
+            ("ADV: Hey Polo", "Hey Polo", False),
+            ("ADV: Tomorrow", "Tomorrow", False),
+        ]
+        if low_p == "hey apollo":
+            adv_list.append(("ADV: Bare Apollo", "Apollo", False))
+        adv_tests = tuple(adv_list)
     else:
         adv_tests = (
             ("ADV: Hey Army", "Hey Army", False),
