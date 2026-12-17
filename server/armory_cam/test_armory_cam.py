@@ -6,6 +6,7 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -19083,6 +19084,181 @@ class TestTonightFixesRegression(unittest.TestCase):
             self.assertTrue(res.get("autoClip"), res)
             self.assertEqual(methods_tried, ["marker_bar"])
             self.assertEqual(encode_fps, [24.0])
+        finally:
+            if svc is not None:
+                svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_wallboard_stage_js_broad_pr_repeated_wake_cancel_and_show_preemption(self) -> None:
+        # 1. WALLBOARD_STAGE_OVERLAY_SNIPPET JS must run cleanly in Node (no undefined q) and connect SSE + handle events
+        node_bin = shutil.which("node")
+        self.assertTrue(node_bin, "Node.js is required to runtime-verify WALLBOARD_STAGE_OVERLAY_SNIPPET")
+        m_script = re.search(r"<script>([\s\S]*?)</script>", ac.WALLBOARD_STAGE_OVERLAY_SNIPPET)
+        self.assertIsNotNone(m_script)
+        stage_js = m_script.group(1)
+        harness = r"""
+const vm = require('vm');
+const stageJs = process.argv[1];
+const eventsOpened = [];
+const fetches = [];
+const boxEl = { style: { display: 'none' } };
+const vidEl = {
+  muted: true, volume: 0, playbackRate: 1.0, currentTime: 0, paused: true, ended: false,
+  _attrs: {},
+  set src(v) { this._attrs.src = v; },
+  getAttribute(k) { return this._attrs[k] || null; },
+  removeAttribute(k) { delete this._attrs[k]; },
+  pause() { this.paused = true; },
+  play() { this.paused = false; return Promise.resolve(); },
+  load() {},
+};
+const flashEl = { style: { opacity: '0', display: 'none' } };
+let esInstance = null;
+const ctx = {
+  window: {},
+  location: { search: '' },
+  URLSearchParams,
+  document: {
+    getElementById(id) {
+      if (id === 'armoryShowStage') return boxEl;
+      if (id === 'armoryStageVid') return vidEl;
+      if (id === 'armoryStageFlash') return flashEl;
+      return null;
+    }
+  },
+  EventSource: function(url) {
+    eventsOpened.push(url);
+    esInstance = this;
+  },
+  fetch: function(url) {
+    fetches.push(url);
+    return Promise.resolve({ json: () => Promise.resolve({ nowMs: Date.now() }) });
+  },
+  setTimeout: function(fn, ms) { return 1; },
+  clearTimeout: function() {},
+  setInterval: function() { return 1; },
+  clearInterval: function() {},
+  requestAnimationFrame: function() { return 1; },
+  cancelAnimationFrame: function() {},
+  Number, String, Array, Date, Math, JSON, encodeURIComponent,
+};
+ctx.window = ctx;
+vm.runInNewContext(stageJs, ctx);
+if (!esInstance || eventsOpened.length !== 1 || eventsOpened[0] !== '/api/shows/events?role=wallboard') {
+  throw new Error('Expected wallboard SSE connection, got: ' + JSON.stringify(eventsOpened));
+}
+esInstance.onmessage({ data: JSON.stringify({ type: 'stage_prepare', runId: 42, videoUrl: '/api/shows/ryder_walkin/show.mp4', flashEvents: [{ atSec: 1.0, durSec: 0.2, offSec: 0.2, count: 1 }] }) });
+if (boxEl.style.display !== 'block' || vidEl.getAttribute('src') !== '/api/shows/ryder_walkin/show.mp4') {
+  throw new Error('stage_prepare did not display box or set src');
+}
+esInstance.onmessage({ data: JSON.stringify({ type: 'stage_play', runId: 42, videoUrl: '/api/shows/ryder_walkin/show.mp4', startAtMs: Date.now(), totalDurationSec: 30 }) });
+if (vidEl.paused) {
+  throw new Error('stage_play did not call play()');
+}
+esInstance.onmessage({ data: JSON.stringify({ type: 'stage_stop', runId: 42 }) });
+if (boxEl.style.display !== 'none') {
+  throw new Error('stage_stop did not hide box');
+}
+console.log('OK');
+"""
+        proc = subprocess.run(
+            [node_bin, "-e", harness, stage_js],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"Node stderr: {proc.stderr}\nstdout: {proc.stdout}")
+        self.assertIn("OK", proc.stdout)
+
+        # 2. Broad PR triggers (negations excluded), repeated-wake cancel, and show preemption
+        tmp = Path(tempfile.mkdtemp(prefix="armory_preempt_"))
+        svc = None
+        try:
+            sd_dir = sd.ShowDirector(root_dir=tmp, allow_network=False)
+            for phrase in (
+                "Hey Jarvis, I just did a PR. Hey Jarvis, Non-Time.",
+                "Hey Jarvis, PR",
+                "Hey Jarvis, PR time",
+                "Hey Jarvis, that's a PR",
+                "Hey Jarvis, made a PR",
+                "Hey Jarvis, personal record baby",
+            ):
+                m = sd_dir.match_voice_command(phrase, wake_word="hey jarvis", workout_active=False)
+                self.assertEqual(m, {"action": "fire", "showId": "pr", "showName": "PR"}, msg=phrase)
+
+            for neg in (
+                "Hey Jarvis, not a PR",
+                "Hey Jarvis, didn't PR",
+                "Hey Jarvis, almost a PR",
+                "Hey Jarvis, no PR",
+            ):
+                self.assertIsNone(sd_dir.match_voice_command(neg, wake_word="hey jarvis", workout_active=False), msg=neg)
+
+            # Repeated wake/filler around cancel/stop
+            self.assertEqual(
+                sd_dir.match_voice_command("Hey Jarvis, go Jarvis, cancel", wake_word="hey jarvis", workout_active=False),
+                {"action": "stop"},
+            )
+            sd_dir._active_state["active"] = True
+            self.assertEqual(
+                sd_dir.match_voice_command("Hey Jarvis, go Jarvis, cancel", wake_word="hey jarvis", workout_active=True),
+                {"action": "stop"},
+            )
+            self.assertEqual(
+                sd_dir.match_voice_command("Hey Jarvis, Hey Jarvis, stop", wake_word="hey jarvis", workout_active=True),
+                {"action": "stop"},
+            )
+            sd_dir._active_state["active"] = False
+            self.assertIsNone(
+                sd_dir.match_voice_command("Armory, cancel", wake_word="armory", workout_active=True)
+            )
+
+            # Preempting a 3-screen video show with an audio-only show broadcasts stage_stop
+            stage_evts: list[tuple[str, dict[str, Any]]] = []
+            sd_dir._broadcast_stage_event = lambda evt_type, **kw: stage_evts.append((evt_type, kw))  # type: ignore[method-assign]
+            sd_dir._active_state["active"] = True
+            sd_dir._active_run_id = 77
+            with mock.patch.object(sd_dir, "_run_show_sequence", return_value={"ok": True}):
+                res_p = sd_dir.fire_show("matt_walkin", async_run=False, source="voice", caller="test")
+            self.assertTrue(res_p.get("ok"))
+            self.assertTrue(any(et == "stage_stop" and kw.get("runId") == 77 for et, kw in stage_evts), stage_evts)
+
+            # End-to-end ArmoryCamService local voice preemption vs suppression during active show
+            svc = ac.ArmoryCamService(root_dir=tmp / "svc")
+            svc.voice._allow_hardware_audio = False
+            svc.voice.cfg.wake_word = "hey jarvis"
+            svc.voice.cfg.wake_engine = "openwakeword"
+            svc.voice.cfg.listen_mode = "always"
+            svc.voice._speak_fn = lambda txt: True
+            svc.voice._stop_event.clear()
+            svc.shows._active_state["active"] = True
+            with mock.patch.object(svc.shows, "fire_show", return_value={"ok": True, "showId": "matt_walkin", "showName": "Matt Walk-In"}) as m_fire, \
+                 mock.patch.object(svc.displays, "execute", return_value={"ok": True}) as m_disp, \
+                 mock.patch.object(svc.shows, "_fire_lights_state", return_value={"ok": True}) as m_lt:
+                ev_show = svc.voice._emit_transcript("Hey Jarvis, Matt's here", latency_ms=100, from_oww=True)
+                self.assertTrue(ev_show.get("emitted"))
+                self.assertTrue(ev_show.get("localHandled"))
+                m_fire.assert_called_once_with("matt_walkin", async_run=True, source="voice", caller="Hey Jarvis, Matt's here")
+
+                # Non-show commands remain suppressed with zero side effects while show is active
+                ev_gym = svc.voice._emit_transcript("Hey Jarvis, open the gym", latency_ms=100, from_oww=True)
+                self.assertFalse(ev_gym.get("emitted"))
+                self.assertTrue(ev_gym.get("suppressedDuringShow"))
+                ev_lt = svc.voice._emit_transcript("Hey Jarvis, turn off lights", latency_ms=100, from_oww=True)
+                self.assertFalse(ev_lt.get("emitted"))
+                self.assertTrue(ev_lt.get("suppressedDuringShow"))
+                ev_set = svc.voice._emit_transcript("Hey Jarvis, 185 for 8", latency_ms=100, from_oww=True)
+                self.assertFalse(ev_set.get("emitted"))
+                self.assertTrue(ev_set.get("suppressedDuringShow"))
+                m_disp.assert_not_called()
+                m_lt.assert_not_called()
+
+                # Repeated-wake cancel stops active show
+                with mock.patch.object(svc.shows, "stop_active_show", return_value={"ok": True, "stopped": True}) as m_stop:
+                    ev_stop = svc.voice._emit_transcript("Hey Jarvis, go Jarvis, cancel", latency_ms=100, from_rescue=True, rescue_score=0.99)
+                    self.assertTrue(ev_stop.get("emitted"))
+                    self.assertTrue(ev_stop.get("localHandled"))
+                    m_stop.assert_called_once_with(restore_wallboard=True)
         finally:
             if svc is not None:
                 svc.stop_background()

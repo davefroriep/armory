@@ -692,7 +692,7 @@ class RoomVoiceConfig:
     ref_song_bank_threshold: float = 0.93
     preduck_asr_enabled: bool = True
     preduck_asr_ceiling: float = 0.62
-    preduck_asr_min_ref_db: float = -48.0
+    preduck_asr_min_ref_db: float = -55.0
     aec_enabled: bool = True
     aec_device_match: str = "Line In"
     aec_res_over_sub: float = 1.00
@@ -787,7 +787,7 @@ class RoomVoiceConfig:
             ref_song_bank_threshold=_clamp(float(raw.get("refSongBankThreshold", 0.93) if raw.get("refSongBankThreshold") is not None else 0.93), 0.80, 0.99),
             preduck_asr_enabled=bool(raw.get("preduckAsrEnabled", True)),
             preduck_asr_ceiling=_clamp(float(raw.get("preduckAsrCeiling", 0.62) if raw.get("preduckAsrCeiling") is not None else 0.62), 0.45, 0.90),
-            preduck_asr_min_ref_db=_clamp(float(raw.get("preduckAsrMinRefDb", -48.0) if raw.get("preduckAsrMinRefDb") is not None else -48.0), -65.0, -20.0),
+            preduck_asr_min_ref_db=_clamp(float(raw.get("preduckAsrMinRefDb", -55.0) if raw.get("preduckAsrMinRefDb") is not None else -55.0), -65.0, -20.0),
             aec_enabled=bool(raw.get("aecEnabled", True)),
             aec_device_match=str(raw.get("aecDeviceMatch", "Line In") or "").strip(),
             aec_res_over_sub=_clamp(float(raw.get("aecResOverSub", 1.00) if raw.get("aecResOverSub") is not None else 1.00), 0.60, 2.00),
@@ -2775,7 +2775,7 @@ def _vad_cut_remote_pcm(
     *,
     sr: int = SAMPLE_RATE_16K,
     max_sec: float = 4.5,
-    silence_stop_sec: float = 0.50,
+    silence_stop_sec: float = 0.40,
     min_speech_sec: float = 0.32,
     no_speech_timeout_sec: float = 2.8,
     ignore_initial_sec: float = 0.25,
@@ -4735,7 +4735,6 @@ class RoomVoiceService:
             return c
 
         # Stage 1: run Parakeet (CPU) + Whisper (base.en GPU if loaded, else small.en GPU) IN PARALLEL!
-        f_nlms = pool.submit(_nlms) if (loud and mk2 is not None) else None
         f_para = pool.submit(dec_parakeet, mk1) if parakeet.ready else None
 
         use_fast = fast_mdl is not None
@@ -4769,11 +4768,6 @@ class RoomVoiceService:
                 cands.append(dec_whisper("small", mk1))
                 small_ran = True
                 d = _arb_decide(cands, is_halluc=halluc, active_weight=active_w, active_reps=active_r)
-            if not d.confident and mk2 is not None:
-                try:
-                    cands.append(dec_whisper("nlms", f_nlms.result(timeout=3.0) if f_nlms is not None else _nlms()))
-                except Exception as exc:  # noqa: BLE001
-                    self.log.debug("arbiter NLMS error: %s", exc)
             if not d.confident and f_kim1 is not None:
                 try:
                     kim1_audio = f_kim1.result(timeout=5.0)
@@ -4824,7 +4818,7 @@ class RoomVoiceService:
         mic_url: str,
         source: str = "armoryclicker",
         max_sec: float = 4.5,
-        silence_stop_sec: float = 0.50,
+        silence_stop_sec: float = 0.40,
         lead_delay_ms: int = 0,
         ptt_mode: bool = False,
     ) -> dict[str, Any]:
@@ -5176,7 +5170,7 @@ class RoomVoiceService:
         frame_iter: Any,
         source: str = "armoryclicker_espnow",
         max_sec: float = 4.5,
-        silence_stop_sec: float = 0.50,
+        silence_stop_sec: float = 0.40,
         sr: int = SAMPLE_RATE_16K,
         ptt_mode: bool = False,
         on_stop: Callable[[], None] | None = None,
@@ -6024,9 +6018,12 @@ class RoomVoiceService:
         if local_handler is not None:
             try:
                 if show_running:
-                    # While a show is active, only allow an explicit stop command; ignore show self-speech!
-                    cand = local_handler(display_clean) if re.search(r"\b(?:stop|kill|cancel|abort|end|enough)\b", display_clean.lower()) else None
-                    if isinstance(cand, dict) and cand.get("handled") and cand.get("action") == "stop":
+                    # While a show is active, allow explicit stop commands or preempting with another show.
+                    cand = local_handler(display_clean)
+                    if isinstance(cand, dict) and cand.get("handled") and (
+                        cand.get("action") == "stop"
+                        or (cand.get("target") == "show" and cand.get("action") == "fire")
+                    ):
                         local_res = cand
                 else:
                     local_res = local_handler(display_clean)

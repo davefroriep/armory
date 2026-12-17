@@ -438,13 +438,18 @@ WALLBOARD_STAGE_OVERLAY_SNIPPET = """
   }
 
   try {
-    var initRunId = Number(q.get('runId') || 0);
-  var initVideoUrl = String(q.get('videoUrl') || '').trim();
-  if (initRunId && initVideoUrl) {
-    prepareStage({ runId: initRunId, videoUrl: initVideoUrl });
-  }
+    if (typeof URLSearchParams === 'function') {
+      var q = new URLSearchParams(location.search || '');
+      var initRunId = Number(q.get('runId') || 0);
+      var initVideoUrl = String(q.get('videoUrl') || '').trim();
+      if (initRunId && initVideoUrl) {
+        prepareStage({ runId: initRunId, videoUrl: initVideoUrl });
+      }
+    }
+  } catch(e){}
 
-  var es = new EventSource('/api/shows/events?role=' + encodeURIComponent(role));
+  try {
+    var es = new EventSource('/api/shows/events?role=' + encodeURIComponent(role));
     es.onmessage = function(msg){
       try {
         var d = JSON.parse(msg.data);
@@ -2636,7 +2641,7 @@ class ClickerConfig:
     long_press_ms: int = 300
     multi_tap_ms: int = 280
     sleep_min: int = 30
-    ptt_mode: str = "true_ptt"  # "true_ptt" | "vad_latch"
+    ptt_mode: str = "vad_latch"  # "true_ptt" | "vad_latch"
     ptt_tail_ms: int = 150
     single_action: str = "check"
     double_action: str = "record"
@@ -2644,8 +2649,8 @@ class ClickerConfig:
     long_action: str = "voice"
 
     def normalized(self) -> "ClickerConfig":
-        pm_raw = str(self.ptt_mode or "true_ptt").strip().lower()
-        pm = "vad_latch" if pm_raw in ("vad_latch", "latch", "0", "false") else "true_ptt"
+        pm_raw = str(self.ptt_mode or "vad_latch").strip().lower()
+        pm = "true_ptt" if pm_raw in ("true_ptt", "ptt", "1", "true") else "vad_latch"
         return ClickerConfig(
             enabled=bool(self.enabled),
             long_press_ms=_clamp_clicker_int(self.long_press_ms, 250, 1500, 300),
@@ -2681,14 +2686,14 @@ class ClickerConfig:
         lp = raw.get("longPressMs", raw.get("long_press_ms", raw.get("holdMs", raw.get("hold_ms", 300))))
         mt = raw.get("multiTapMs", raw.get("multi_tap_ms", raw.get("doubleTapMs", raw.get("double_tap_ms", 280))))
         sm = raw.get("sleepMin", raw.get("sleep_min", 30))
-        pm = raw.get("pttMode", raw.get("ptt_mode", "true_ptt"))
+        pm = raw.get("pttMode", raw.get("ptt_mode", "vad_latch"))
         pt = raw.get("pttTailMs", raw.get("ptt_tail_ms", 150))
         return cls(
             enabled=bool(raw.get("enabled", True)),
             long_press_ms=_clamp_clicker_int(lp, 250, 1500, 300),
             multi_tap_ms=_clamp_clicker_int(mt, 100, 650, 280),
             sleep_min=_clamp_clicker_int(sm, 2, 60, 30),
-            ptt_mode=str(pm or "true_ptt"),
+            ptt_mode=str(pm or "vad_latch"),
             ptt_tail_ms=_clamp_clicker_int(pt, 50, 400, 150),
             single_action=_clean_clicker_action(raw.get("singleAction", raw.get("single_action", "check")), "check"),
             double_action=_clean_clicker_action(raw.get("doubleAction", raw.get("double_action", "record")), "record"),
@@ -3561,13 +3566,12 @@ class WallboardRelay:
         return FALLBACK_WALLBOARD_HTML
 
     def get_html_version(self) -> str:
-        raw = self._raw_html_source()
-        return hashlib.sha1(raw.encode("utf-8", errors="ignore")).hexdigest()[:12]
+        out = inject_wallboard_stage_overlay(self._raw_html_source())
+        return hashlib.sha1(out.encode("utf-8", errors="ignore")).hexdigest()[:12]
 
     def get_html(self) -> str:
-        raw = self._raw_html_source()
-        ver = hashlib.sha1(raw.encode("utf-8", errors="ignore")).hexdigest()[:12]
-        out = inject_wallboard_stage_overlay(raw)
+        out = inject_wallboard_stage_overlay(self._raw_html_source())
+        ver = hashlib.sha1(out.encode("utf-8", errors="ignore")).hexdigest()[:12]
         ver_tag = f'<script>window.__WB_HTML_VER={json.dumps(ver)};</script>'
         idx = out.lower().rfind("</body>")
         if idx >= 0:
@@ -16173,6 +16177,7 @@ class ArmoryCamService:
 
     def _handle_local_voice_command(self, transcript: str) -> dict[str, Any] | None:
         self.room_audio.mark_activity(hold_sec=60.0)
+        show_running = bool(self.shows.is_active())
         show_match = self.shows.match_voice_command(
             transcript,
             wake_word=self.voice.cfg.wake_word,
@@ -16190,6 +16195,8 @@ class ArmoryCamService:
                     "ackText": "⏹ Show stopped",
                 }
             if show_match.get("action") == "lights":
+                if show_running:
+                    return None
                 zone = str(show_match.get("zone") or "all")
                 want_on = bool(show_match.get("on", True))
                 res = self.shows._fire_lights_state(
@@ -16235,6 +16242,9 @@ class ArmoryCamService:
                 "ackText": f"🔥 {show_match.get('showName', 'Show')}" if ok else f"✗ {res.get('error', 'Show failed')}",
                 "result": res,
             }
+
+        if show_running:
+            return None
 
         ck_tail = " ".join(
             re.sub(r"[^a-z0-9\s]+", " ", strip_wake_word(transcript, self.voice.cfg.wake_word).lower()).split()
@@ -17605,7 +17615,7 @@ class ArmoryCamService:
             frame_iter=frame_iter,
             source=src,
             max_sec=(6.0 if is_true_ptt else 4.5),
-            silence_stop_sec=0.50,
+            silence_stop_sec=0.40,
             ptt_mode=is_true_ptt,
             on_stop=on_stop,
         )
@@ -17704,7 +17714,7 @@ class ArmoryCamService:
                     mic_url=mic_url,
                     source=src,
                     max_sec=(6.0 if is_true_ptt else 4.5),
-                    silence_stop_sec=0.50,
+                    silence_stop_sec=0.40,
                     lead_delay_ms=0,
                     ptt_mode=is_true_ptt,
                 )

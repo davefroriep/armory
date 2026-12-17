@@ -302,9 +302,31 @@ def _norm_trigger_text(text: str) -> str:
 
 
 def _strip_optional_wake(text: str, wake_word: str = "armory") -> str:
-    norm = _norm_trigger_text(text)
-    norm = re.sub(r"^(?:hey|ok|okay)\s+", "", norm).strip()
-    return _strip_wake_prefix(norm, wake_word=wake_word)
+    cur = _norm_trigger_text(text)
+    for _ in range(3):
+        prev = cur
+        lead_trimmed = re.sub(r"^(?:hey|ok|okay)\s+", "", cur).strip()
+        stripped = _strip_wake_prefix(lead_trimmed, wake_word=wake_word)
+        if stripped != lead_trimmed:
+            cur = stripped
+            continue
+        m_fill = re.match(r"^(?:go|yo|hi)\s+(.+)$", cur)
+        if m_fill:
+            tail = m_fill.group(1).strip()
+            tail_stripped = _strip_wake_prefix(tail, wake_word=wake_word)
+            if tail_stripped != tail:
+                cur = tail_stripped
+                continue
+        cur = stripped
+        if cur == prev:
+            break
+    return cur
+
+
+_PR_NEG_RE = re.compile(
+    r"\b(?:not|no|never|almost|missed|wasnt|wasn\s+t|didnt|didn\s+t|dont|don\s+t)\s+"
+    r"(?:a\s+|my\s+|his\s+|her\s+|their\s+|the\s+)?(?:new\s+)?(?:pr|prd|personal\s+record)\b"
+)
 
 
 VALID_FX_ZONES = ("all", "rack", "smith", "alternate")
@@ -4864,6 +4886,9 @@ class ShowDirector:
         if not cmd:
             return None
 
+        with self._lock:
+            show_active = bool(self._active_state.get("active"))
+
         if re.search(
             r"\b(?:stop|kill|cancel|abort|end|enough)\s+(?:the\s+)?(?:show|walk\s*in|drop\s*in|entrance|sim|simulation|intro)\b",
             cmd,
@@ -4874,10 +4899,20 @@ class ShowDirector:
             return {"action": "stop"}
 
         if re.match(r"^cancel(?:\s+(?:it|that|now|please))?$", cmd):
-            with self._lock:
-                show_active = bool(self._active_state.get("active"))
             if show_active or not workout_active:
                 return {"action": "stop"}
+
+        if show_active and (
+            re.match(
+                r"^(?:please\s+)?(?:cancel|stop|end|abort|kill|enough)(?:\s+(?:it|that|now|please|everything|all|show|the\s+show))?$",
+                cmd,
+            )
+            or re.search(
+                r"\b(?:jarvis|armory)\s+(?:please\s+)?(?:cancel|stop|end|abort|kill|enough)(?:\s+(?:it|that|now|please|show|the\s+show))?$",
+                cmd,
+            )
+        ):
+            return {"action": "stop"}
 
         m_lt = re.match(
             r"^(?:turn\s+|switch\s+|shut\s+|power\s+)?(on|off)\s+(?:the\s+)?(?:(rack|smith|all|house|gym)\s+)?lights?$|"
@@ -4904,13 +4939,7 @@ class ShowDirector:
                     if best is None or len(nt) > best[0]:
                         best = (len(nt), spec)
         if best is None:
-            if (
-                re.search(
-                    r"\b(?:prd|(?:hit|got|set|broke|smashed|crushed)\s+(?:a\s+|my\s+|his\s+|her\s+|their\s+)?pr|new\s+pr|personal\s+record)\b",
-                    cmd,
-                )
-                or re.match(r"^(?:play\s+)?(?:the\s+)?pr(?:\s+(?:drop|song|music|track|show))?$", cmd)
-            ):
+            if re.search(r"\b(?:pr|prd|personal\s+record)\b", cmd) and not _PR_NEG_RE.search(cmd):
                 pr_spec = next((s for s in specs if s.kind == "pr_drop"), None)
                 if pr_spec is not None:
                     return {"action": "fire", "showId": pr_spec.id, "showName": pr_spec.name}
@@ -6633,7 +6662,7 @@ class ShowDirector:
         src_clean = str(source or "direct").strip() or "direct"
         caller_clean = str(caller or "").strip()[:160]
         self.log.info("ShowDirector fire_show(%s) source=%s caller=%s", spec.id, src_clean, caller_clean or "-")
-        self.stop_active_show(broadcast_stop=False)
+        self.stop_active_show(broadcast_stop=not bool(spec.three_screen_video))
         now_iso = _utc_iso_now()
         with self._lock:
             self._active_run_id += 1
