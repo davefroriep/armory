@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { bpmForRpm, rpmForWatts, wattsForRpm } from '../src/domain/airbikeCurve';
 import {
   PROGRAMS, SPIN_PROGRAMS, TREADMILL_PROGRAMS, applyProgramTarget, defaultProgramTarget, effectiveProgramTarget,
-  evaluateCardioProgression, formatProgramTarget, fmtRpm, programById, resolveProgram, scaleSpinTargetsForFtp,
-  summarizeProgramPhases, targetWatts, totalSeconds, workSeconds,
+  evaluateCardioProgression, formatHudTrimLabel, formatProgramTarget, fmtRpm, programById, resolveProgram,
+  scaleSpinTargetsForFtp, summarizeProgramPhases, targetWatts, totalSeconds, workSeconds,
 } from '../src/domain/programs';
 import { locate } from '../src/domain/timeline';
 import { Emitter } from '../src/emitter';
@@ -145,6 +145,33 @@ describe('programs', () => {
       program: v5x3, storedTarget: 55, sessionTarget: 55, elapsedSec: 500, totalPlannedSec: 1800,
       z5Seconds: 0, maxHr: 140, hrMax: 180, rpe: 5,
     })).toBeNull();
+  });
+
+  it('formatHudTrimLabel reflects mid-workout AirBike & Spin ERG bumps even when Rep 1 is frozen', () => {
+    const n4x4 = programById('n4x4')!;
+    expect(formatHudTrimLabel(n4x4, 54, 54)).toBe('WORK 54 RPM · 218 W ▾');
+
+    // Mid-workout Rest 1 (index 2): Rep 1 stays 54 RPM while Rep 2+ become 55 RPM (228 W).
+    const bumped = applyProgramTarget(n4x4, 55, 2);
+    expect(bumped.segments[1].rpm).toBe(54);
+    expect(bumped.segments[3].rpm).toBe(55);
+    expect(targetWatts(bumped.segments[3])).toBe(228);
+    expect(formatHudTrimLabel(bumped, 55, 54)).toBe('WORK 55 RPM · 228 W (+1 RPM) ▾');
+
+    // Multi-step up & down, plus cooldown (fromIndex at last segment).
+    const bumped2 = applyProgramTarget(bumped, 56, 2);
+    expect(formatHudTrimLabel(bumped2, 56, 54)).toBe('WORK 56 RPM · 240 W (+2 RPM) ▾');
+    const trimmedDown = applyProgramTarget(n4x4, 53, 2);
+    expect(formatHudTrimLabel(trimmedDown, 53, 54)).toBe('WORK 53 RPM · 207 W (−1 RPM) ▾');
+    const atCooldown = applyProgramTarget(n4x4, 55, n4x4.segments.length - 1);
+    expect(formatHudTrimLabel(atCooldown, 55, 54)).toBe('WORK 55 RPM · 228 W (+1 RPM) ▾');
+
+    // Spin ERG mid-workout rest bump keeps Rep 1 frozen at 220 W while trim label shows 225 W.
+    const spin = programById('spin-n4x4')!;
+    const spinBumped = applyProgramTarget(spin, 225, 2);
+    expect(spinBumped.segments[1].watts).toBe(220);
+    expect(spinBumped.segments[3].watts).toBe(225);
+    expect(formatHudTrimLabel(spinBumped, 225, 220)).toBe('WORK 225 W · ERG (+5 W) ▾');
   });
 });
 

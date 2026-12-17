@@ -486,6 +486,37 @@ export function formatProgramTarget(p: Program, target: number): string {
   return isSpin ? `${rounded} W` : `${rounded} RPM (${Math.round(wattsForRpm(rounded))} W)`;
 }
 
+/** Formats the live HUD trim-bar summary from `sessionTarget` (not frozen Rep 1). */
+export function formatHudTrimLabel(
+  p: Program,
+  sessionTarget: number | null,
+  initialTarget: number | null,
+): string {
+  if (sessionTarget == null || !Number.isFinite(sessionTarget)) return '';
+  const ref = p.segments.find((g) => (g.kind === 'work' || g.kind === 'steady') && !g.allOut);
+  if (!ref) return '';
+  if (ref.mph != null) {
+    const mph = Math.round(sessionTarget * 10) / 10;
+    const delta = initialTarget != null ? Math.round((mph - initialTarget) * 10) / 10 : 0;
+    const deltaTxt = delta ? ` (${delta > 0 ? '+' : '−'}${Math.abs(delta).toFixed(1)})` : '';
+    return `${mph.toFixed(1)} mph · ${fmtPace(3600 / mph)}${deltaTxt} ▾`;
+  }
+  if (ref.watts != null) {
+    const w = Math.round(sessionTarget);
+    const delta = initialTarget != null ? w - Math.round(initialTarget) : 0;
+    const deltaTxt = delta ? ` (${delta > 0 ? '+' : '−'}${Math.abs(delta)} W)` : '';
+    return `WORK ${w} W · ERG${deltaTxt} ▾`;
+  }
+  if (ref.rpm != null) {
+    const rpm = Math.round(sessionTarget);
+    const watts = Math.round(wattsForRpm(rpm));
+    const delta = initialTarget != null ? rpm - Math.round(initialTarget) : 0;
+    const deltaTxt = delta ? ` (${delta > 0 ? '+' : '−'}${Math.abs(delta)} RPM)` : '';
+    return `WORK ${fmtRpm(rpm)} RPM · ${watts} W${deltaTxt} ▾`;
+  }
+  return '';
+}
+
 export function scaleSpinTargetsForFtp(ftp: number): Record<string, number> {
   const out: Record<string, number> = {};
   if (!Number.isFinite(ftp) || ftp <= 0) return out;

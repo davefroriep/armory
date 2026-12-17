@@ -16,7 +16,7 @@ import { recoveryLimitBpm, type RecoveryMode } from '../domain/gate';
 import { repNote, repStats, type RepStat } from '../domain/reps';
 import {
   PHASE_COLOR, applyProgramTarget, clampProgramTarget, effectiveProgramTarget, evaluateCardioProgression,
-  fmtDur, fmtRpm, programById, targetWatts, totalSeconds, workSeconds, type Program, type Segment,
+  fmtDur, fmtRpm, formatHudTrimLabel, programById, targetWatts, totalSeconds, workSeconds, type Program, type Segment,
 } from '../domain/programs';
 import {
   TREAD_INCLINE_STEP, TREAD_PLANNED_TIME_MIN, TREAD_REST_TIME_MIN, TREAD_SPEED_STEP, TREAD_TIME_STEP,
@@ -1825,23 +1825,8 @@ class Hud {
       wbCadSub = e.cadSub.textContent || 'rpm';
     }
     if (e.trimLbl) {
-      const ref = p.segments.find((g) => (g.kind === 'work' || g.kind === 'steady') && !g.allOut);
-      if (ref && this.sessionTarget != null) {
-        if (ref.mph != null) {
-          const delta = this.initialTarget != null ? Math.round((this.sessionTarget - this.initialTarget) * 10) / 10 : 0;
-          const deltaTxt = delta ? ` (${delta > 0 ? '+' : '−'}${Math.abs(delta).toFixed(1)})` : '';
-          e.trimLbl.textContent = `${ref.mph.toFixed(1)} mph · ${fmtPace(3600 / ref.mph)}${deltaTxt} ▾`;
-        } else {
-          const delta = this.initialTarget != null ? this.sessionTarget - this.initialTarget : 0;
-          const unit = this.eq === 'spin' ? 'W' : 'RPM';
-          const deltaTxt = delta ? ` (${delta > 0 ? '+' : '−'}${Math.abs(delta)} ${unit})` : '';
-          e.trimLbl.textContent = ref.watts != null
-            ? `WORK ${targetWatts(ref)} W · ERG${deltaTxt} ▾`
-            : ref.rpm != null
-            ? `WORK ${fmtRpm(ref.rpm)} RPM · ${targetWatts(ref)} W${deltaTxt} ▾`
-            : '';
-        }
-      }
+      const lbl = formatHudTrimLabel(p, this.sessionTarget, this.initialTarget);
+      if (lbl) e.trimLbl.textContent = lbl;
     }
     if (e.lvlLbl && live.lvl > 0) {
       const shownLvl = live.tlvl > 0 ? live.tlvl : Math.round(live.lvl);
@@ -1908,7 +1893,7 @@ class Hud {
             : undefined
         : undefined;
       const samps = this.rec?.samples ?? [];
-      const mKey = `${samps.length}:${index}:${p.id}:${Math.round(st.ftp)}:${Math.round(st.hrMax)}`;
+      const mKey = `${samps.length}:${index}:${p.id}:${this.sessionTarget ?? ''}:${Math.round(st.ftp)}:${Math.round(st.hrMax)}`;
       if (mKey !== this.wbMetricsKey) {
         this.wbMetricsKey = mKey;
         const traceDenom = Math.max(totalPlan, elapsed, samps.length, 1);
