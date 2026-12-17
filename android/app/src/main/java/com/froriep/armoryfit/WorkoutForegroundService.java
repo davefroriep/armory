@@ -61,6 +61,9 @@ public class WorkoutForegroundService extends Service {
         long startMs;
         long endMs;
         int watts;
+        double rpm;
+        double mph;
+        boolean allOut;
         boolean openGate;
         int color;
     }
@@ -349,7 +352,7 @@ public class WorkoutForegroundService extends Service {
             long elapsedMs = Math.max(0L, now - cardioBaseElapsedRealtimeMs);
             CardioSeg last = cardioSegs.get(cardioSegs.size() - 1);
             if (cardioCompleteFired || elapsedMs >= last.endMs - EARLY_FIRE_TOLERANCE_MS) {
-                cardioOverlay.showOrUpdate(last.label, last.color, 0L, last.targetText, "", "", false, false, false, true);
+                cardioOverlay.showOrUpdate(last.label, last.color, 0L, last.targetText, "", "", false, false, false, true, null, 0);
                 return 1000L;
             }
             int curPos = findCardioSegPosition(elapsedMs);
@@ -362,6 +365,25 @@ public class WorkoutForegroundService extends Service {
                     && segDurMs >= (cardioWarnSec + 3L) * 1000L
                     && remMs <= cardioWarnSec * 1000L;
             boolean justChanged = !preWarn && now < cardioTransitionFlashUntilMs;
+            NativeTelemetryTap.LiveSnapshot snap = NativeTelemetryTap.getLiveSnapshot(System.currentTimeMillis());
+            double liveMph = snap.spdKmhAvg / 1.609344;
+            CardioOverlay.GaugeState gauge = CardioOverlay.computeGauge(
+                    cur.rpm,
+                    cur.watts,
+                    cur.mph,
+                    cur.allOut,
+                    next != null,
+                    next != null ? next.rpm : -1.0,
+                    next != null ? next.watts : -1,
+                    next != null ? next.mph : -1.0,
+                    next != null && next.allOut,
+                    preWarn,
+                    false,
+                    snap.bikeFresh,
+                    snap.cadAvg,
+                    snap.wAvg,
+                    liveMph
+            );
             cardioOverlay.showOrUpdate(
                     cur.label,
                     cur.color,
@@ -372,9 +394,11 @@ public class WorkoutForegroundService extends Service {
                     preWarn,
                     justChanged,
                     cur.openGate,
-                    false
+                    false,
+                    gauge,
+                    snap.hrFresh ? snap.hr : 0
             );
-            return (preWarn || justChanged) ? 500L : 1000L;
+            return 250L;
         }
         if (overlay != null) overlay.hide();
         if (cardioOverlay != null) cardioOverlay.hide();
@@ -406,6 +430,9 @@ public class WorkoutForegroundService extends Service {
                 seg.startMs = o.optLong("startMs", 0L);
                 seg.endMs = o.optLong("endMs", seg.startMs + 1000L);
                 seg.watts = o.optInt("watts", -1);
+                seg.rpm = o.optDouble("rpm", -1.0);
+                seg.mph = o.optDouble("mph", -1.0);
+                seg.allOut = o.optBoolean("allOut", false);
                 seg.openGate = o.optBoolean("openGate", false);
                 seg.color = (int) o.optLong("color", 0xFF1E9BFFL);
                 parsed.add(seg);

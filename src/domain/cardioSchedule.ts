@@ -9,6 +9,9 @@ export interface NativeCardioSegment {
   startMs: number;
   endMs: number;
   watts: number;
+  rpm: number;
+  mph: number;
+  allOut: boolean;
   openGate: boolean;
   color: number;
 }
@@ -84,6 +87,9 @@ export function buildNativeCardioSchedule(args: {
         startMs,
         endMs,
         watts: g.watts != null ? Math.round(g.watts) : -1,
+        rpm: g.rpm != null ? g.rpm : -1,
+        mph: g.mph != null ? g.mph : -1,
+        allOut: !!g.allOut,
         openGate: i === openGateIndex,
         color: hexColorToArgb(PHASE_COLOR[g.kind]),
       });
@@ -99,6 +105,9 @@ export function buildNativeCardioSchedule(args: {
       startMs: 0,
       endMs: durMs,
       watts: -1,
+      rpm: -1,
+      mph: -1,
+      allOut: false,
       openGate: false,
       color: hexColorToArgb(PHASE_COLOR.steady),
     });

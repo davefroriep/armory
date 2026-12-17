@@ -42,6 +42,9 @@ describe('native cardio schedule builder', () => {
       startMs: 300_000,
       endMs: 2_400_000,
       watts: 129,
+      rpm: 85,
+      mph: -1,
+      allOut: false,
       targetText: '129 W',
     });
     expect(sched!.segments[2]).toMatchObject({
@@ -94,7 +97,37 @@ describe('native cardio schedule builder', () => {
       volume: 0.8,
     });
     expect(abSched!.segments[1].watts).toBe(-1);
+    expect(abSched!.segments[1].rpm).toBe(54);
+    expect(abSched!.segments[1].mph).toBe(-1);
+    expect(abSched!.segments[1].allOut).toBe(false);
     expect(abSched!.segments[1].targetText).toContain('54 RPM');
+
+    const sp = programById('sprint1020')!;
+    const spSched = buildNativeCardioSchedule({
+      title: sp.name,
+      program: sp,
+      segments: sp.segments,
+      elapsedSec: 0,
+      equipment: 'airbike',
+      spinDeviceId: null,
+      sound: true,
+      volume: 0.8,
+    });
+    expect(spSched!.segments[0]).toMatchObject({ rpm: 65, watts: -1, mph: -1, allOut: true });
+
+    const b60 = programById('b6030')!;
+    const b60Sched = buildNativeCardioSchedule({
+      title: b60.name,
+      program: b60,
+      segments: b60.segments,
+      elapsedSec: 0,
+      equipment: 'airbike',
+      spinDeviceId: null,
+      sound: true,
+      volume: 0.8,
+    });
+    const setRest = b60Sched!.segments.find((x) => x.label === 'SET REST')!;
+    expect(setRest).toMatchObject({ rpm: -1, watts: -1, mph: -1, allOut: false });
 
     const tr = programById('tread-galloway-30-90')!;
     const trSched = buildNativeCardioSchedule({
@@ -108,6 +141,9 @@ describe('native cardio schedule builder', () => {
       volume: 0.8,
     });
     expect(trSched!.segments[1].watts).toBe(-1);
+    expect(trSched!.segments[1].rpm).toBe(-1);
+    expect(trSched!.segments[1].mph).toBe(5.0);
+    expect(trSched!.segments[1].allOut).toBe(false);
     expect(trSched!.segments[1].targetText).toBe('5.0 mph');
   });
 
