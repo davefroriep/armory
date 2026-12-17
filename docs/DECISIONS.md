@@ -148,6 +148,12 @@
   - Evidence: 20/20 voice_arbiter tests, CFFI torch-race test, and all 4 stress_test_voice_pipeline.py suites passed (20,000 Monte Carlo/OOV trials, 42/42 real clips 38/38 landed 0/4 silence FA, 1797377602702 recovered 315 for 6)
   - Files: server/armory_cam/room_voice.py, server/armory_cam/voice_arbiter.py, server/armory_cam/test_voice_arbiter.py, server/armory_cam/test_armory_cam.py, server/armory_cam/stress_test_voice_pipeline.py
 
+## server
+
+- ✅ **D054** (2026-12-17) **ntfy link policy (192.168.1.152 canonical)** — Always link private OptiPlex web UIs (:8766/:8787/:8788) in ntfy notifications using http://192.168.1.152:<port><path> (never optiplex.tail985e99.ts.net or .local); Tailscale subnet route (192.168.1.0/24) routes 192.168.1.152 away from home, and send_ntfy.py auto-normalizes private URLs while preserving :8443/shares and /jas-clips.
+  - Evidence: Verified normalize_optiplex_url + 3 ArmoryCamTests voice audit unit tests passing
+  - Files: server/armory_cam/nightly_voice_audit.py, server/armory_cam/test_armory_cam.py
+
 ## share
 
 - ♻️ **D001** (2026-12-12) **Share/peek encoder quality** — share+peek NVENC now p7 CQ16 maxrate 12M bufsize 24M (CPU fallback crf17 12M); was p6 CQ19 6.5M

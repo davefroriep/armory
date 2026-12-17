@@ -1908,8 +1908,8 @@ def build_audit_report_urls(
 
 
 def _ntfy_actions_for_report(tailnet_url: str, lan_url: str) -> str:
-    """Build ntfy Actions header providing one-tap Tailnet and LAN report buttons."""
-    return f"view, Open Report, {tailnet_url}; view, Open (LAN), {lan_url}"
+    """Build ntfy Actions header providing a single canonical LAN Open Report button."""
+    return f"view, Open Report, {lan_url}"
 
 
 def assess_audit_anomalies(
@@ -2602,6 +2602,10 @@ def set_review_verdict(
             payload = {}
 
     clean_body = re.sub(r"\n?Report:\s*\S+\.md\s*$", "", verdict_body.strip(), flags=re.IGNORECASE).strip()
+    raw_click = str(payload.get("clickUrl") or "").strip()
+    click_url = lan_url if (not raw_click or "optiplex.tail985e99.ts.net" in raw_click) else raw_click
+    raw_actions = str(payload.get("actions") or "").strip()
+    actions_hdr = _ntfy_actions_for_report(tailnet_url, lan_url) if (not raw_actions or "optiplex.tail985e99.ts.net" in raw_actions) else raw_actions
     payload.update(
         {
             "date": payload.get("date") or date_str,
@@ -2611,8 +2615,8 @@ def set_review_verdict(
             "message": clean_body,
             "tags": (verdict_tags or "microphone,white_check_mark").strip(),
             "priority": payload.get("priority") or "default",
-            "clickUrl": payload.get("clickUrl") or tailnet_url,
-            "actions": payload.get("actions") or _ntfy_actions_for_report(tailnet_url, lan_url),
+            "clickUrl": click_url,
+            "actions": actions_hdr,
             "reportPath": payload.get("reportPath") or report_path,
         }
     )
@@ -2941,7 +2945,7 @@ def build_morning_ntfy_payload(summary: dict[str, Any], md_path: Path) -> dict[s
             f"{int(sb_trial.get('profilePending') or 0)} pending, "
             f"{int(sb_trial.get('profileTotalHits') or 0)} vetoes prevented — {sb_trial.get('verdict', 'review')}."
         )
-    parts.append("Tap notification or buttons below to open full After-Action Report.")
+    parts.append("Tap notification to open full After-Action Report.")
 
     tags = "white_check_mark,microphone" if sc["missed"] == 0 and sc["falseEmits"] == 0 else "microphone,bar_chart"
     priority = "default"
@@ -2952,7 +2956,7 @@ def build_morning_ntfy_payload(summary: dict[str, Any], md_path: Path) -> dict[s
         "message": "\n".join(parts),
         "tags": tags,
         "priority": priority,
-        "clickUrl": tailnet_url,
+        "clickUrl": lan_url,
         "actions": actions_hdr,
         "reportPath": str(md_path),
     }
@@ -2978,8 +2982,10 @@ def deliver_pending_notification(
 
     report_slug = _report_slug_from_path(payload.get("reportPath"), str(payload.get("date") or ""))
     tailnet_url, lan_url = build_audit_report_urls(report_slug)
-    click_url = str(payload.get("clickUrl") or tailnet_url).strip()
-    actions_hdr = str(payload.get("actions") or _ntfy_actions_for_report(tailnet_url, lan_url)).strip()
+    raw_click = str(payload.get("clickUrl") or "").strip()
+    click_url = lan_url if (not raw_click or "optiplex.tail985e99.ts.net" in raw_click) else raw_click
+    raw_actions = str(payload.get("actions") or "").strip()
+    actions_hdr = _ntfy_actions_for_report(tailnet_url, lan_url) if (not raw_actions or "optiplex.tail985e99.ts.net" in raw_actions) else raw_actions
 
     cmd = [
         sys.executable,

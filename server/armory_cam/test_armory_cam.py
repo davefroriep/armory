@@ -14508,8 +14508,8 @@ class ArmoryCamTests(unittest.TestCase):
             ntfy_payload = nva.build_morning_ntfy_payload(summary, md_p)
             self.assertNotIn(".md", ntfy_payload["message"])
             self.assertNotIn(".md", ntfy_payload["title"])
-            self.assertEqual(ntfy_payload["clickUrl"], "http://optiplex.tail985e99.ts.net:8766/voice-audit/2026-12-04")
-            self.assertIn("http://192.168.1.152:8766/voice-audit/2026-12-04", ntfy_payload["actions"])
+            self.assertEqual(ntfy_payload["clickUrl"], "http://192.168.1.152:8766/voice-audit/2026-12-04")
+            self.assertEqual(ntfy_payload["actions"], "view, Open Report, http://192.168.1.152:8766/voice-audit/2026-12-04")
 
             (audits_dir / "pending_morning_notify.json").write_text(json.dumps(ntfy_payload), encoding="utf-8")
             fake_ntfy = tmp / "send_ntfy.py"
