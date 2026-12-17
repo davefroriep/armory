@@ -7815,6 +7815,123 @@ class ArmoryCamTests(unittest.TestCase):
             svc.stop_background()
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_async_output_restore_failure_partial_race_and_retry_hold(self) -> None:
+        state: dict[str, Any] = {"vol": -10.0, "cmds": [], "fail_mv": False, "fail_after_mv": None, "mv_calls": 0}
+
+        def fake_denon(url: str, _timeout: float) -> tuple[int, bytes]:
+            if "formMainZone_MainZoneXmlStatus.xml" in url:
+                xml = (
+                    f"<item><Power><value>ON</value></Power><InputFuncSelect><value>MPLAY</value></InputFuncSelect>"
+                    f"<MasterVolume><value>{float(state['vol']):.1f}</value></MasterVolume>"
+                    f"<Mute><value>off</value></Mute><SurrMode><value>MULTI CH STEREO</value></SurrMode></item>"
+                )
+                return 200, xml.encode("utf-8")
+            if "formiPhoneAppDirect.xml?" in url:
+                cmd = url.split("?", 1)[1]
+                state["cmds"].append(cmd)
+                if cmd.startswith("MV"):
+                    state["mv_calls"] = int(state["mv_calls"]) + 1
+                    fail_after = state["fail_after_mv"]
+                    if state["fail_mv"] or (fail_after is not None and int(state["mv_calls"]) > int(fail_after)):
+                        return 500, b""
+                    raw = cmd[2:]
+                    val = float(raw[:2]) + (0.5 if len(raw) == 3 and raw[2] == "5" else 0.0)
+                    state["vol"] = val - 80.0
+                return 200, b""
+            return 404, b""
+
+        def join_restore_threads() -> None:
+            for th in list(threading.enumerate()):
+                if th.name == "denon-output-restore" and th.is_alive():
+                    th.join(timeout=2.0)
+
+        ha_cfg = ha.HouseAudioConfig(
+            denon_enabled=True,
+            denon_host="192.168.1.15",
+            denon_duck_enabled=True,
+            denon_duck_mode="proportional",
+            denon_duck_threshold_db=-35.0,
+            denon_duck_max_drop_db=24.0,
+            denon_duck_span_db=30.0,
+            denon_duck_exponent=1.55,
+            denon_duck_floor_db=-35.0,
+            denon_output_duck_mode="off",
+            denon_ramp_steps=2,
+            denon_ramp_step_ms=0,
+        )
+        denon = ha.DenonAvrClient(
+            lambda: ha_cfg,
+            http_get=fake_denon,
+            sleep_fn=lambda _s: None,
+            async_output_restore=True,
+        )
+
+        # 1. Total HTTP failure in async _bg_restore: _ducked_db stays at -28.0 so end_wake_duck restores cleanly
+        r1 = denon.begin_wake_duck(max_hold_sec=30.0, use_cache_sec=0.0)
+        self.assertTrue(r1["ducked"])
+        self.assertAlmostEqual(float(state["vol"]), -28.0)
+        state["fail_mv"] = True
+        with denon.duck_context(stage="output"):
+            pass
+        join_restore_threads()
+        self.assertAlmostEqual(float(state["vol"]), -28.0)
+        state["fail_mv"] = False
+        end1 = denon.end_wake_duck()
+        self.assertTrue(end1["restored"], end1)
+        self.assertIsNone(end1.get("restoreSkipped"))
+        self.assertAlmostEqual(float(state["vol"]), -10.0)
+
+        # 2. Partial ramp in async _bg_restore (step 1 of 2 succeeds, step 2 fails on all retry attempts)
+        state["cmds"].clear()
+        state["mv_calls"] = 0
+        state["fail_after_mv"] = None
+        r2 = denon.begin_wake_duck(max_hold_sec=30.0, use_cache_sec=0.0)
+        self.assertTrue(r2["ducked"])
+        self.assertAlmostEqual(float(state["vol"]), -28.0)
+        state["mv_calls"] = 0
+        state["fail_after_mv"] = 1
+        with denon.duck_context(stage="output"):
+            pass
+        join_restore_threads()
+        self.assertAlmostEqual(float(state["vol"]), -19.0)
+        state["fail_after_mv"] = None
+        end2 = denon.end_wake_duck()
+        self.assertTrue(end2["restored"], end2)
+        self.assertIsNone(end2.get("restoreSkipped"))
+        self.assertAlmostEqual(float(state["vol"]), -10.0)
+
+        # 3. Late _bg_restore thread race: generation check aborts stale restore after end_wake_duck already finished
+        state["cmds"].clear()
+        r3 = denon.begin_wake_duck(max_hold_sec=30.0, use_cache_sec=0.0)
+        self.assertTrue(r3["ducked"])
+        denon._lock.acquire()
+        try:
+            with denon.duck_context(stage="output"):
+                pass
+            end3 = denon.end_wake_duck()
+            self.assertTrue(end3["restored"], end3)
+            self.assertAlmostEqual(float(state["vol"]), -10.0)
+            cmds_at_end = list(state["cmds"])
+        finally:
+            denon._lock.release()
+        join_restore_threads()
+        self.assertEqual(state["cmds"], cmds_at_end)
+        self.assertAlmostEqual(float(state["vol"]), -10.0)
+
+        # 4. Retry hold (hold_listen_level=True): output duck=off must not ramp Denon up during retry prompt
+        state["cmds"].clear()
+        r4 = denon.begin_wake_duck(max_hold_sec=30.0, use_cache_sec=0.0)
+        self.assertTrue(r4["ducked"])
+        self.assertAlmostEqual(float(state["vol"]), -28.0)
+        denon.extend_wake_duck(10.0, hold_listen_level=True)
+        with denon.duck_context(stage="output"):
+            pass
+        join_restore_threads()
+        self.assertAlmostEqual(float(state["vol"]), -28.0)
+        end4 = denon.end_wake_duck()
+        self.assertTrue(end4["restored"], end4)
+        self.assertAlmostEqual(float(state["vol"]), -10.0)
+
     def test_no_app_session_spoken_alerts_and_atlas_voice_auditions(self) -> None:
         spoken: list[str] = []
         chimes: list[str] = []

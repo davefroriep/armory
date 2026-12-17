@@ -15,6 +15,12 @@
   - Evidence: 24/24 arbiter+backfill tests, 6/6 armory_cam tests, 371/371 Vitest tests (0 live ack leaks), live restart ready in 8s with 0 CFFI popups
   - Files: server/armory_cam/armory_cam_server.py, server/armory_cam/room_voice.py, src/lifts/gymCam.ts, tests/setup.ts, vite.config.ts
 
+## audio
+
+- ✅ **D051** (2026-12-16) **Denon async output-restore ducking race and retry hold** — Do not advance _ducked_db before _bg_restore HTTP MV commands succeed; guard _bg_restore with _duck_gen and retries; track last_ok_db across _ramp_volume_retry attempts; pass hold_listen_level=True during keep_ducked_for_retry and lone wake windows
+  - Evidence: Async _bg_restore previously overwrote _ducked_db before HTTP requests ran, causing failed restores to be misclassified as manual_volume_change and leaving Denon stuck ducked; 7 Denon/voice unittest cases pass
+  - Files: server/armory_cam/house_audio.py, server/armory_cam/room_voice.py, server/armory_cam/test_armory_cam.py
+
 ## camera
 
 - ✅ **D004** (2026-12-12) **Camera sensor/stream maxed at 1080p** — Wyze Cam v3 (Thingino) Rack .13 / Smith .14 live-probed: h264 High 1920x1080 24fps; sensor is 1080p-only. Only remaining lever is stream bitrate (currently 6 Mbps CBR qp_min 14), untested beyond that

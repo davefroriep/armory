@@ -654,16 +654,20 @@ class DenonAvrClient:
         sleep_fn: Callable[[float], None] | None = None,
         allow_network: bool = True,
         state_dir: Path | None = None,
+        async_output_restore: bool | None = None,
     ) -> None:
         self._get_cfg = get_cfg
         self._http_get = http_get
         self._telnet_exec = telnet_exec
         self._sleep = sleep_fn or time.sleep
         self._allow_network = bool(allow_network)
+        self._async_output_restore_override: bool | None = async_output_restore
         self._guard_path = (Path(state_dir) / "denon_vol_guard.json") if state_dir is not None else None
         self._night_mode_path = (Path(state_dir) / "denon_night_mode.json") if state_dir is not None else None
         self._lock = threading.RLock()
         self._duck_depth = 0
+        self._duck_gen: int = 0
+        self._hold_listen_duck: bool = False
         self._wake_duck_active = False
         self._wake_duck_timer: threading.Timer | None = None
         self._saved_db: float | None = None
@@ -679,6 +683,11 @@ class DenonAvrClient:
         self.last_status: dict[str, Any] = {"ok": False, "error": "Not polled yet"}
         self.last_duck_info: dict[str, Any] = {}
         self._night_mode_state: dict[str, Any] = self._load_night_mode_state()
+
+    def _use_async_output_restore(self) -> bool:
+        if self._async_output_restore_override is not None:
+            return bool(self._async_output_restore_override)
+        return bool(self._allow_network and self._http_get is None)
 
     def _default_night_mode_state(self) -> dict[str, Any]:
         return {
@@ -1401,6 +1410,8 @@ class DenonAvrClient:
         ducked = self._ducked_db
         self._saved_db = None
         self._ducked_db = None
+        self._duck_gen += 1
+        self._hold_listen_duck = False
         res_info: dict[str, Any] = {"restored": False}
         try:
             if saved is not None and ducked is not None:
@@ -1476,6 +1487,7 @@ class DenonAvrClient:
                         if self._ramp_volume(float(self._ducked_db), target_db, steps=1, step_ms=0):
                             actual = self._last_ramp_db if self._last_ramp_db is not None else target_db
                             self._ducked_db = actual
+                            self._duck_gen += 1
                             re_ducked = True
                             drop_actual = round(float(self._saved_db) - actual, 1)
                             self.last_duck_info = {
@@ -1531,6 +1543,8 @@ class DenonAvrClient:
                 self._saved_db = current_db
                 self._ducked_db = actual_ducked
                 self._duck_depth = 1
+                self._duck_gen += 1
+                self._hold_listen_duck = False
                 self._wake_duck_active = True
                 self.save_volume_guard(current_db)
                 self._arm_wake_timer_locked(max_hold_sec)
@@ -1547,10 +1561,12 @@ class DenonAvrClient:
                 return info
             return {"ducked": False, "reason": "command_failed"}
 
-    def extend_wake_duck(self, hold_sec: float = 6.0) -> None:
+    def extend_wake_duck(self, hold_sec: float = 6.0, *, hold_listen_level: bool | None = None) -> None:
         """Push out the wake-duck safety deadline (e.g. while Jarvis is speaking readback)."""
         with self._lock:
             if self._wake_duck_active:
+                if hold_listen_level is not None:
+                    self._hold_listen_duck = bool(hold_listen_level)
                 self._arm_wake_timer_locked(hold_sec)
 
     def end_wake_duck(self) -> dict[str, Any]:
@@ -1654,6 +1670,7 @@ class DenonAvrClient:
                     self.last_status["volumeAbs"] = clamped_abs
                     self._last_status_mono = time.monotonic()
             self._saved_db = target_db
+            self._duck_gen += 1
             self.save_volume_guard(target_db)
             return {
                 "ok": True,
@@ -1745,6 +1762,8 @@ class DenonAvrClient:
             if muted and self._duck_depth > 0:
                 self._saved_db = None
                 self._ducked_db = None
+                self._duck_gen += 1
+                self._hold_listen_duck = False
                 self.clear_volume_guard()
             self.last_status["muted"] = bool(muted)
             return {
@@ -1785,13 +1804,19 @@ class DenonAvrClient:
 
     def _ramp_volume_retry(self, start_db: float, end_db: float, steps: int, step_ms: int, attempts: int = 3) -> bool:
         cur = float(start_db)
+        last_ok_db: float | None = None
         for attempt in range(max(1, attempts)):
             if self._ramp_volume(cur, end_db, steps, step_ms):
+                if self._last_ramp_db is not None:
+                    last_ok_db = self._last_ramp_db
                 if self._last_ramp_db is None or abs(self._last_ramp_db - end_db) <= 0.6:
                     return True
                 cur = self._last_ramp_db
+            elif self._last_ramp_db is not None:
+                last_ok_db = self._last_ramp_db
             if attempt + 1 < attempts:
                 self._sleep(0.3)
+        self._last_ramp_db = last_ok_db
         return False
 
     @contextmanager
@@ -1828,30 +1853,43 @@ class DenonAvrClient:
                         cfg, saved, stage="output", drop_db=drop_db, force=force
                     )
                     desired_db = out_tgt if want_out else saved
-                    if abs(desired_db - cur_ducked) >= 0.9:
+                    if not (self._hold_listen_duck and desired_db > cur_ducked) and abs(desired_db - cur_ducked) >= 0.9:
                         steps_n = max(1, min(2, cfg.denon_ramp_steps))
                         step_d = min(50, cfg.denon_ramp_step_ms)
                         is_restore_up = (not want_out) and (desired_db > cur_ducked)
-                        if is_restore_up and self._allow_network and self._http_get is None:
+                        if is_restore_up and self._use_async_output_restore():
                             # Output duck is Off (e.g. Cube MAY_DUCK owns voice): ramp Denon back up
-                            # asynchronously so voice playback starts ~200-250ms faster!
+                            # asynchronously so voice playback starts ~200-250ms faster, without
+                            # advancing _ducked_db until Denon actually confirms the ramp.
                             start_from = float(cur_ducked)
                             target_to = float(desired_db)
-                            self._ducked_db = target_to
-                            cur_ducked = target_to
-                            self.last_duck_info = {
-                                "ducked": True,
-                                "stage": "output",
-                                "mode": out_mode,
-                                "fromDb": saved,
-                                "toDb": target_to,
-                                "dropDb": round(saved - target_to, 1),
-                                "asyncRestore": True,
-                                "at": _utc_iso_now(),
-                            }
+                            gen = self._duck_gen
+                            saved_ref = float(saved)
                             def _bg_restore() -> None:
                                 with self._lock:
-                                    self._ramp_volume(start_from, target_to, steps_n, step_d)
+                                    if (
+                                        self._duck_gen != gen
+                                        or self._duck_depth <= 0
+                                        or self._saved_db is None
+                                        or self._ducked_db is None
+                                        or self._hold_listen_duck
+                                    ):
+                                        return
+                                    ok = self._ramp_volume_retry(start_from, target_to, steps_n, step_d, attempts=2)
+                                    actual = self._last_ramp_db
+                                    if actual is not None:
+                                        self._ducked_db = actual
+                                        self.last_duck_info = {
+                                            "ducked": True,
+                                            "stage": "output",
+                                            "mode": out_mode,
+                                            "fromDb": saved_ref,
+                                            "toDb": actual,
+                                            "dropDb": round(saved_ref - actual, 1),
+                                            "asyncRestore": True,
+                                            "restoreOk": bool(ok and abs(actual - target_to) <= 0.6),
+                                            "at": _utc_iso_now(),
+                                        }
                             threading.Thread(target=_bg_restore, name="denon-output-restore", daemon=True).start()
                         elif self._ramp_volume(cur_ducked, desired_db, steps_n, step_d):
                             actual = self._last_ramp_db if self._last_ramp_db is not None else desired_db

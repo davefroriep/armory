@@ -3422,13 +3422,19 @@ class RoomVoiceService:
                 pass
         threading.Thread(target=self._release_wake_duck_sync, name="armory-wake-unduck", daemon=True).start()
 
-    def _extend_wake_duck(self, hold_sec: float = 6.0) -> None:
+    def _extend_wake_duck(self, hold_sec: float = 6.0, *, hold_listen_level: bool | None = None) -> None:
         with self.lock:
             if not self._wake_duck_held:
                 return
             ext_fn = self._wake_duck_cbs.get("extend")
         if callable(ext_fn):
             try:
+                if hold_listen_level is not None:
+                    try:
+                        ext_fn(hold_sec, hold_listen_level=hold_listen_level)
+                        return
+                    except TypeError:
+                        pass
                 ext_fn(hold_sec)
             except Exception:
                 pass
@@ -5920,7 +5926,7 @@ class RoomVoiceService:
         if lone_wake_entry is not None:
             with self._ref_veto_lock:
                 self._pending_wake_ref_snap = None
-            self._extend_wake_duck(ARM_WINDOW_MS / 1000.0 + 1.0)
+            self._extend_wake_duck(ARM_WINDOW_MS / 1000.0 + 1.0, hold_listen_level=True)
             return lone_wake_entry
 
         if borderline_dropped:
@@ -6127,14 +6133,14 @@ class RoomVoiceService:
                 with self.lock:
                     if self._wake_duck_held:
                         self._release_wake_duck_on_play_done = True
-                self._extend_wake_duck(5.0)
+                self._extend_wake_duck(5.0, hold_listen_level=False)
                 if not self.play_record_chime():
                     self._release_wake_duck_async()
             elif do_readback and speech_txt:
                 with self.lock:
                     if self._wake_duck_held:
                         self._release_wake_duck_on_play_done = True
-                self._extend_wake_duck(6.0)
+                self._extend_wake_duck(6.0, hold_listen_level=False)
                 if not self.speak_confirmation(speech_txt):
                     self._release_wake_duck_async()
             else:
@@ -6577,10 +6583,11 @@ class RoomVoiceService:
                                 self._wake_duck_held = True
                                 self._release_wake_duck_on_play_done = False
                                 self._bump_status_locked()
+                            self._extend_wake_duck(10.0, hold_listen_level=True)
                     except Exception as exc:
                         self.log.debug("Retry wake duck begin error: %s", exc)
             else:
-                self._extend_wake_duck(10.0)
+                self._extend_wake_duck(10.0, hold_listen_level=True)
 
         spoke = False
         chime_played = False
@@ -6600,7 +6607,10 @@ class RoomVoiceService:
                     self._release_wake_duck_on_play_done = False
                 elif self._wake_duck_held:
                     self._release_wake_duck_on_play_done = True
-            self._extend_wake_duck(10.0 if keep_ducked_for_retry else 6.0)
+            self._extend_wake_duck(
+                10.0 if keep_ducked_for_retry else 6.0,
+                hold_listen_level=bool(keep_ducked_for_retry),
+            )
 
         if do_readback:
             if rec_arm_cue:
