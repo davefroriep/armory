@@ -14,8 +14,12 @@ KG_PER_LB = 0.45359237
 WEEK_THEMES: dict[int, str] = {
     1: "~60% Ramp · Base & Joint Tolerance (No Impact)",
     2: "~65% Ramp · Aerobic Volume (Final No-Impact Week)",
-    3: "~70% Ramp · First Galloway 30s/90s Treadmill Intro",
-    4: "~75% Ramp · Galloway 30s/60s + Phase 1 Peak",
+    3: "~70% Ramp · First Galloway 30s/90s Intro",
+    4: "~75% Ramp · 1:1 Galloway (1m/1m) · 1× Z5",
+    5: "Disney Bridge Wk 1 · 2:1 Galloway (2m/1m) · 40m Long",
+    6: "Disney Bridge Wk 2 (Peak) · 3:1 Galloway (3m/1m) · 48m Peak",
+    7: "Taper & Dress Rehearsal · 4:1 Test · Drop Z5",
+    8: "Disney 10K Race Day (Fri Jan 8)",
 }
 
 EQUIPMENT_LABEL: dict[str, str] = {
@@ -107,9 +111,10 @@ _PHASE1_WEEKS: list[dict[str, Any]] = [
         "mid": [
             {
                 "equipment": "treadmill",
+                "programId": "tread-galloway-30-90",
                 "intervalsType": "VirtualRun",
                 "name": "Treadmill Galloway 30s/90s (20m)",
-                "description": "FIRST GALLOWAY: 30s easy jog / 90s walk x 10 @ 0.5-1% incline, 170-180 spm.",
+                "description": "FIRST GALLOWAY: 30s easy jog / 90s walk x 8 @ 1.0% incline, 170-180 spm.",
                 "seconds": 20 * 60,
             },
             {
@@ -130,52 +135,6 @@ _PHASE1_WEEKS: list[dict[str, Any]] = [
                 "description": "2x8x(60s @ 56 RPM / 30s float @ 40 RPM).",
                 "seconds": 33 * 60,
             }
-        ],
-    },
-    {
-        "w": 4,
-        "pct": "~75%",
-        "z5a": {
-            "equipment": "airbike",
-            "programId": "n4x4",
-            "intervalsType": "VirtualRide",
-            "name": "AirBike Z5 — Norwegian 4×4",
-            "description": "5m WU + 4x4m @ 54 RPM (218 W) / 3m easy. Chase HR ≥ 90%.",
-            "seconds": 33 * 60,
-        },
-        "mid": [
-            {
-                "equipment": "treadmill",
-                "intervalsType": "VirtualRun",
-                "name": "Treadmill Galloway 30s/60s (28m)",
-                "description": "Galloway 30s jog / 60s walk for 28m, 170-180 spm.",
-                "seconds": 28 * 60,
-            },
-            {
-                "equipment": "spin",
-                "programId": "spin-z2-20",
-                "intervalsType": "VirtualRide",
-                "name": "Spin Bike Z2 (20m)",
-                "description": "Zone 2 Spin Top-Off: 20m @ 128-130 W (82-88 RPM, HR 122-132 bpm).",
-                "seconds": 20 * 60,
-            },
-        ],
-        "z5b": [
-            {
-                "equipment": "airbike",
-                "programId": "v5x3",
-                "intervalsType": "VirtualRide",
-                "name": "AirBike Z5 — Classic VO2 5×3",
-                "description": "5m WU + 5x3m @ 55 RPM (228 W) / 2m easy.",
-                "seconds": 30 * 60,
-            },
-            {
-                "equipment": "treadmill",
-                "intervalsType": "VirtualRun",
-                "name": "Treadmill Galloway Shakeout (15m)",
-                "description": "Easy Galloway 30s jog / 60s walk (15m) shakeout.",
-                "seconds": 15 * 60,
-            },
         ],
     },
 ]
@@ -202,59 +161,169 @@ def _strength_slot(week: int, day: int, label: str, desc: str, mins: int = 50) -
     }
 
 
+def _z5_slot(program_id: str, label: str, desc: str, mins: int) -> dict[str, Any]:
+    return {
+        "equipment": "airbike",
+        "programId": program_id,
+        "intervalsType": "VirtualRide",
+        "name": label,
+        "description": desc,
+        "seconds": mins * 60,
+    }
+
+
+def _run_slot(program_id: str, name: str, mins: int, desc: str) -> dict[str, Any]:
+    return {
+        "equipment": "treadmill",
+        "programId": program_id,
+        "intervalsType": "VirtualRun",
+        "name": name,
+        "description": desc,
+        "seconds": mins * 60,
+    }
+
+
 def build_phase1_plan() -> dict[str, Any]:
     steps: list[dict[str, Any]] = []
+
+    def _push(week: int, day: int, title: str, slots: list[dict[str, Any]]) -> None:
+        steps.append({
+            "index": len(steps),
+            "week": week,
+            "day": day,
+            "title": title,
+            "slots": slots,
+        })
+
     for cfg in _PHASE1_WEEKS:
         w = int(cfg["w"])
         pct = str(cfg["pct"])
-        steps.append({
-            "index": len(steps),
-            "week": w,
-            "day": 1,
-            "title": f"Wk {w} · Day 1 — Lower 1 (Squat + Smith RDL)",
-            "slots": [_strength_slot(w, 1, "Lower 1", f"Low Bar Squat · Smith RDL · Calf Raise / Cable Crunch ({pct} ramp).", 55)],
-        })
-        steps.append({
-            "index": len(steps),
-            "week": w,
-            "day": 2,
-            "title": f"Wk {w} · Day 2 — Upper 1 + Z5 #1",
-            "slots": [
+        _push(
+            w, 1, f"Wk {w} · Day 1 — Lower 1 (Squat + Smith RDL)",
+            [_strength_slot(w, 1, "Lower 1", f"Low Bar Squat · Smith RDL · Calf Raise / Cable Crunch ({pct} ramp).", 55)],
+        )
+        _push(
+            w, 2, f"Wk {w} · Day 2 — Upper 1 + Z5 #1",
+            [
                 _strength_slot(w, 2, "Upper 1", f"Triceps Iso Primer · Bench / Smith Row · DB OHP / Pull-Up · Lat Raise / Pushdown ({pct}).", 45),
                 dict(cfg["z5a"]),
             ],
-        })
-        steps.append({
-            "index": len(steps),
-            "week": w,
-            "day": 3,
-            "title": f"Wk {w} · Day 3 — {'Zone 2 Base' if w < 3 else 'Galloway + Zone 2'}",
-            "slots": [dict(s) for s in cfg["mid"]],
-        })
-        steps.append({
-            "index": len(steps),
-            "week": w,
-            "day": 4,
-            "title": f"Wk {w} · Day 4 — Lower 2 (Deadlift + Split Squat)",
-            "slots": [_strength_slot(w, 4, "Lower 2", f"Deadlift · DB Bulgarian Split Squat · Calf Raise / Cable Crunch ({pct}).", 55)],
-        })
-        steps.append({
-            "index": len(steps),
-            "week": w,
-            "day": 5,
-            "title": f"Wk {w} · Day 5 — Upper 2",
-            "slots": [_strength_slot(w, 5, "Upper 2", f"Triceps Iso Primer · Smith OHP / Lat Pulldown · Chest Fly / DB Row · Rear Delt / Curl ({pct}).", 45)],
-        })
-        steps.append({
-            "index": len(steps),
-            "week": w,
-            "day": 6,
-            "title": f"Wk {w} · Day 6 — Z5 #2{' + Shakeout' if w == 4 else ''} + Ruck",
-            "slots": [dict(s) for s in cfg["z5b"]] + [_ruck_slot()],
-        })
+        )
+        _push(
+            w, 3, f"Wk {w} · Day 3 — {'Zone 2 Base' if w < 3 else 'Galloway + Zone 2'}",
+            [dict(s) for s in cfg["mid"]],
+        )
+        _push(
+            w, 4, f"Wk {w} · Day 4 — Lower 2 (Deadlift + Split Squat)",
+            [_strength_slot(w, 4, "Lower 2", f"Deadlift · DB Bulgarian Split Squat · Calf Raise / Cable Crunch ({pct}).", 55)],
+        )
+        _push(
+            w, 5, f"Wk {w} · Day 5 — Upper 2",
+            [_strength_slot(w, 5, "Upper 2", f"Triceps Iso Primer · Smith OHP / Lat Pulldown · Chest Fly / DB Row · Rear Delt / Curl ({pct}).", 45)],
+        )
+        _push(
+            w, 6, f"Wk {w} · Day 6 — Z5 #2 + Ruck" if w < 3 else f"Wk {w} · Day 6 — Z5 #2",
+            [dict(s) for s in cfg["z5b"]] + ([_ruck_slot()] if w < 3 else []),
+        )
+
+    # Week 4 (Steps 18–23): 1:1 Galloway (1m/1m), Spin Z2 & Rucks dropped, Z5 1×/wk
+    _push(4, 1, "Wk 4 · Day 1 — Lower 1 + Galloway 1:1 (20m)", [
+        _strength_slot(4, 1, "Lower 1", "Low Bar Squat · Smith RDL · Calf Raise / Cable Crunch (~75% ramp · crisp RPE 7-8).", 55),
+        _run_slot("tread-galloway-1-1-20", "Galloway 1:1 (20m)", 20, "1:1 intro · 8 × (1:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph)."),
+    ])
+    _push(4, 2, "Wk 4 · Day 2 — Upper 1", [
+        _strength_slot(4, 2, "Upper 1", "Triceps Iso Primer · Bench / Smith Row · DB OHP / Pull-Up · Lat Raise / Pushdown (~75%).", 45),
+    ])
+    _push(4, 3, "Wk 4 · Day 3 — Galloway 1:1 Long (28m)", [
+        _run_slot("tread-galloway-1-1-28", "Galloway 1:1 (28m)", 28, "1:1 long · 12 × (1:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph)."),
+    ])
+    _push(4, 4, "Wk 4 · Day 4 — Lower 2 (Deadlift + Split Squat)", [
+        _strength_slot(4, 4, "Lower 2", "Deadlift · DB Bulgarian Split Squat · Calf Raise / Cable Crunch (~75% · crisp RPE 7-8).", 55),
+    ])
+    _push(4, 5, "Wk 4 · Day 5 — Upper 2 + Galloway 1:1 (25m)", [
+        _strength_slot(4, 5, "Upper 2", "Triceps Iso Primer · Smith OHP / Lat Pulldown · Chest Fly / DB Row · Rear Delt / Curl (~75%).", 45),
+        _run_slot("tread-galloway-1-1-25", "Galloway 1:1 (25m)", 25, "1:1 consolidation · 10 × (1:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph)."),
+    ])
+    _push(4, 6, "Wk 4 · Day 6 — Z5 (Classic VO2 5×3)", [
+        _z5_slot("v5x3", "AirBike Z5 — Classic VO2 5×3", "5m WU + 5x3m @ 58 RPM / 2m easy. Weekly VO2 stimulus.", 30),
+    ])
+
+    # Week 5 (Steps 24–29): Disney Bridge Wk 1 — 2:1 Galloway (2m/1m), 40m Long
+    _push(5, 1, "Wk 5 · Day 1 — Lower 1 + Galloway 2:1 (25m)", [
+        _strength_slot(5, 1, "Lower 1", "Low Bar Squat · Smith RDL · Calf Raise / Cable Crunch (crisp RPE 7-8).", 55),
+        _run_slot("tread-galloway-2-1-25", "Galloway 2:1 (25m)", 25, "2:1 intro · 7 × (2:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph)."),
+    ])
+    _push(5, 2, "Wk 5 · Day 2 — Upper 1", [
+        _strength_slot(5, 2, "Upper 1", "Triceps Iso Primer · Bench / Smith Row · DB OHP / Pull-Up · Lat Raise / Pushdown.", 45),
+    ])
+    _push(5, 3, "Wk 5 · Day 3 — Galloway 2:1 Long (40m)", [
+        _run_slot("tread-galloway-2-1-40", "Galloway 2:1 Long (40m)", 40, "2:1 long run · 12 × (2:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph)."),
+    ])
+    _push(5, 4, "Wk 5 · Day 4 — Lower 2 (Deadlift + Split Squat)", [
+        _strength_slot(5, 4, "Lower 2", "Deadlift · DB Bulgarian Split Squat · Calf Raise / Cable Crunch (crisp RPE 7-8).", 55),
+    ])
+    _push(5, 5, "Wk 5 · Day 5 — Upper 2 + Galloway 2:1 (30m)", [
+        _strength_slot(5, 5, "Upper 2", "Triceps Iso Primer · Smith OHP / Lat Pulldown · Chest Fly / DB Row · Rear Delt / Curl.", 45),
+        _run_slot("tread-galloway-2-1-30", "Galloway 2:1 (30m)", 30, "2:1 consolidation · 9 × (2:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph)."),
+    ])
+    _push(5, 6, "Wk 5 · Day 6 — Z5 (Norwegian 4×4)", [
+        _z5_slot("n4x4", "AirBike Z5 — Norwegian 4×4", "5m WU + 4x4m @ 58 RPM / 3m easy. Weekly VO2 stimulus.", 33),
+    ])
+
+    # Week 6 (Steps 30–35): Disney Bridge Wk 2 (Peak) — 3:1 Galloway (3m/1m), 48m Peak
+    _push(6, 1, "Wk 6 · Day 1 — Lower 1 + Galloway 3:1 (25m)", [
+        _strength_slot(6, 1, "Lower 1", "Low Bar Squat · Smith RDL · Calf Raise / Cable Crunch (crisp RPE 7-8).", 55),
+        _run_slot("tread-galloway-3-1-25", "Galloway 3:1 (25m)", 25, "3:1 intro · 5 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph)."),
+    ])
+    _push(6, 2, "Wk 6 · Day 2 — Upper 1", [
+        _strength_slot(6, 2, "Upper 1", "Triceps Iso Primer · Bench / Smith Row · DB OHP / Pull-Up · Lat Raise / Pushdown.", 45),
+    ])
+    _push(6, 3, "Wk 6 · Day 3 — Galloway 3:1 Peak (48m)", [
+        _run_slot("tread-galloway-3-1-48", "Galloway 3:1 Peak (48m)", 48, "Peak long run · 11 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph)."),
+    ])
+    _push(6, 4, "Wk 6 · Day 4 — Lower 2 (Deadlift + Split Squat)", [
+        _strength_slot(6, 4, "Lower 2", "Deadlift · DB Bulgarian Split Squat · Calf Raise / Cable Crunch (crisp RPE 7-8).", 55),
+    ])
+    _push(6, 5, "Wk 6 · Day 5 — Upper 2 + Galloway 3:1 (30m)", [
+        _strength_slot(6, 5, "Upper 2", "Triceps Iso Primer · Smith OHP / Lat Pulldown · Chest Fly / DB Row · Rear Delt / Curl.", 45),
+        _run_slot("tread-galloway-3-1-30", "Galloway 3:1 (30m)", 30, "3:1 consolidation · 6 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph)."),
+    ])
+    _push(6, 6, "Wk 6 · Day 6 — Z5 (Classic VO2 5×3)", [
+        _z5_slot("v5x3", "AirBike Z5 — Classic VO2 5×3", "5m WU + 5x3m @ 58 RPM / 2m easy. Final pre-race VO2 stimulus.", 30),
+    ])
+
+    # Week 7 (Steps 36–41): Taper & Dress Rehearsal — 4:1 Test, Drop Z5, Crisp Lower
+    _push(7, 1, "Wk 7 · Day 1 — Lower 1 (Taper) + Galloway 4:1 Test (25m)", [
+        _strength_slot(7, 1, "Lower 1", "Taper · Low Bar Squat · Smith RDL · Calf Raise / Cable Crunch (2-3 crisp sets @ RPE 7).", 45),
+        _run_slot("tread-galloway-4-1-25", "Galloway 4:1 Test (25m)", 25, "4:1 test · 4 × (4:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph)."),
+    ])
+    _push(7, 2, "Wk 7 · Day 2 — Upper 1", [
+        _strength_slot(7, 2, "Upper 1", "Triceps Iso Primer · Bench / Smith Row · DB OHP / Pull-Up · Lat Raise / Pushdown.", 45),
+    ])
+    _push(7, 3, "Wk 7 · Day 3 — Galloway 4:1 Dress Rehearsal (35m)", [
+        _run_slot("tread-galloway-4-1-35", "Galloway 4:1 Dress (35m)", 35, "Dress rehearsal · 6 × (4:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph)."),
+    ])
+    _push(7, 4, "Wk 7 · Day 4 — Lower 2 (Taper)", [
+        _strength_slot(7, 4, "Lower 2", "Taper · Deadlift · DB Bulgarian Split Squat · Calf Raise / Cable Crunch (2 crisp sets @ RPE 7).", 40),
+    ])
+    _push(7, 5, "Wk 7 · Day 5 — Upper 2", [
+        _strength_slot(7, 5, "Upper 2", "Triceps Iso Primer · Smith OHP / Lat Pulldown · Chest Fly / DB Row · Rear Delt / Curl.", 45),
+    ])
+    _push(7, 6, "Wk 7 · Day 6 — Galloway 3:1 Shakeout (20m)", [
+        _run_slot("tread-galloway-3-1-20", "Galloway 3:1 Shakeout (20m)", 20, "Race-week shakeout · 4 × (3:00 jog @ 5.5 mph / 1:00 walk @ 3.3 mph)."),
+    ])
+
+    # Week 8 (Steps 42–43): Race Eve & Disney 10K
+    _push(8, 1, "Wk 8 · Day 1 — Pre-Race Walk / Shakeout (15m)", [
+        _run_slot("tread-free", "Free Run / Walk (15m)", 15, "Easy 15m leg flush / walk before Disney 10K."),
+    ])
+    _push(8, 2, "Wk 8 · Day 2 — Disney 10K Race Day (6.2 mi)", [
+        _run_slot("tread-disney-10k", "Disney 10K Race (4:1)", 74, "Race day 6.2 mi · Switch Source Pill to Outdoor GPS (3:1 or 4:1 per feel)."),
+    ])
+
     return {
         "id": "phase1",
-        "title": "Armory Hybrid: Phase 1 (10K Base)",
+        "title": "Armory Hybrid: Phase 1 → Disney 10K",
         "steps": steps,
     }
 
@@ -369,6 +438,32 @@ def apply_plan_overrides(plan: dict[str, Any], overrides: dict[Any, Any] | None)
     return {**plan, "steps": new_steps}
 
 
+def _infer_slot_done_date(
+    queue: dict[str, Any],
+    step_index: int,
+    slot_index: int,
+    fallback: str,
+) -> str:
+    completed_slot_dates = queue.get("completedSlotDates") or {}
+    if isinstance(completed_slot_dates, dict):
+        direct = completed_slot_dates.get(str(slot_index)) or completed_slot_dates.get(slot_index)
+        if direct:
+            return str(direct)
+    k = slot_key(step_index, slot_index)
+    done_early = queue.get("doneEarly") or {}
+    if isinstance(done_early, dict) and done_early.get(k):
+        return str(done_early[k])
+    for ev in reversed(queue.get("scheduleLog") or []):
+        if (
+            isinstance(ev, dict)
+            and ev.get("planSlot") == k
+            and ev.get("action") in ("completed", "done_early")
+            and ev.get("ymd")
+        ):
+            return str(ev["ymd"])
+    return fallback
+
+
 def project_plan(
     plan: dict[str, Any],
     queue: dict[str, Any],
@@ -454,7 +549,7 @@ def project_plan(
                 elif k in done_early:
                     s_dates.append(done_early[k])
                 elif s_states[si] == "done":
-                    s_dates.append(today)
+                    s_dates.append(_infer_slot_done_date(queue, i, si, today))
                 else:
                     ov = slot_dates_ov.get(str(si))
                     s_dates.append(ov if ov and ov > base_date else base_date)

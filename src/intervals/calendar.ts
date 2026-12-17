@@ -516,7 +516,16 @@ class Calendar {
     const doneEarly = { ...(s.queue.doneEarly ?? {}) };
     delete doneEarly[planSlot];
     const carryOver = (s.queue.carryOver ?? []).filter((c) => c.planSlot !== planSlot);
-    this.syncLocalState(this.appendLog({ ...s.queue, skippedSlots, removedSlots, doneEarly, carryOver }, [ev]));
+    const parsed = parseSlotKey(planSlot);
+    let completedSlots = s.queue.completedSlots;
+    const completedSlotDates = { ...(s.queue.completedSlotDates ?? {}) };
+    const slotDates = { ...(s.queue.slotDates ?? {}) };
+    if (parsed?.stepIndex === s.queue.stepIndex) {
+      completedSlots = completedSlots.filter((idx) => idx !== parsed.slotIndex);
+      delete completedSlotDates[parsed.slotIndex];
+      delete slotDates[parsed.slotIndex];
+    }
+    this.syncLocalState(this.appendLog({ ...s.queue, completedSlots, completedSlotDates, slotDates, skippedSlots, removedSlots, doneEarly, carryOver }, [ev]));
     this.changed.emit();
   }
 
@@ -540,8 +549,14 @@ class Calendar {
     const carryOver = (s.queue.carryOver ?? []).filter((c) => c.planSlot !== planSlot);
     const parsed = parseSlotKey(planSlot);
     const slotDates = { ...(s.queue.slotDates ?? {}) };
-    if (parsed?.stepIndex === s.queue.stepIndex) delete slotDates[parsed.slotIndex];
-    this.syncLocalState(this.appendLog({ ...s.queue, removedSlots, skippedSlots, doneEarly, carryOver, slotDates }, [ev]));
+    let completedSlots = s.queue.completedSlots;
+    const completedSlotDates = { ...(s.queue.completedSlotDates ?? {}) };
+    if (parsed?.stepIndex === s.queue.stepIndex) {
+      completedSlots = completedSlots.filter((idx) => idx !== parsed.slotIndex);
+      delete completedSlotDates[parsed.slotIndex];
+      delete slotDates[parsed.slotIndex];
+    }
+    this.syncLocalState(this.appendLog({ ...s.queue, completedSlots, completedSlotDates, removedSlots, skippedSlots, doneEarly, carryOver, slotDates }, [ev]));
     this.changed.emit();
   }
 
@@ -676,6 +691,7 @@ class Calendar {
       ...s.queue,
       stepIndex: clamped,
       completedSlots: [],
+      completedSlotDates: {},
       stagedDate: clamped < plan.steps.length ? today : null,
       slotDates: {},
       doneEarly,
@@ -727,9 +743,10 @@ class Calendar {
 
     if (parsed.stepIndex === s.queue.stepIndex) {
       const completedSlots = Array.from(new Set([...s.queue.completedSlots, parsed.slotIndex])).sort((a, b) => a - b);
+      const completedSlotDates = { ...(s.queue.completedSlotDates ?? {}), [parsed.slotIndex]: date };
       const slotDates = { ...(s.queue.slotDates ?? {}) };
       delete slotDates[parsed.slotIndex];
-      this.syncLocalState(this.appendLog({ ...s.queue, completedSlots, slotDates, skippedSlots, removedSlots, carryOver, consumedIds }, [ev]));
+      this.syncLocalState(this.appendLog({ ...s.queue, completedSlots, completedSlotDates, slotDates, skippedSlots, removedSlots, carryOver, consumedIds }, [ev]));
     } else {
       const doneEarly = { ...(s.queue.doneEarly ?? {}), [planSlot]: date };
       this.syncLocalState(this.appendLog({ ...s.queue, doneEarly, skippedSlots, removedSlots, carryOver, consumedIds }, [ev]));

@@ -86,6 +86,8 @@ export interface QueueState {
   stepIndex: number;
   /** Slot indices already completed within `stepIndex`. */
   completedSlots: number[];
+  /** Actual completion dates (YYYY-MM-DD) by slot index within the active `stepIndex`. */
+  completedSlotDates?: Record<number, string>;
   /** YYYY-MM-DD the active `stepIndex` is currently staged for (can be tomorrow if today finished). */
   stagedDate: string | null;
   /** Optional per-slot YYYY-MM-DD override when individual slots are pushed to tomorrow. */
@@ -286,11 +288,34 @@ export const defaultQueueState = (): QueueState => ({
   planId: PHASE1_PLAN.id,
   stepIndex: 1,
   completedSlots: [],
+  completedSlotDates: {},
   stagedDate: null,
   slotDates: {},
   consumedIds: [],
   scheduleLog: [],
 });
+
+/** Resolves the completion date of a slot on `stepIndex`, falling back through `doneEarly` and `scheduleLog`. */
+export function inferSlotDoneDate(
+  state: Pick<QueueState, 'completedSlotDates' | 'doneEarly' | 'scheduleLog'>,
+  stepIndex: number,
+  slotIndex: number,
+  fallback: string,
+): string {
+  const direct = state.completedSlotDates?.[slotIndex];
+  if (direct) return direct;
+  const k = slotKey(stepIndex, slotIndex);
+  const early = state.doneEarly?.[k];
+  if (early) return early;
+  const log = state.scheduleLog ?? [];
+  for (let i = log.length - 1; i >= 0; i--) {
+    const ev = log[i];
+    if (ev.planSlot === k && (ev.action === 'completed' || ev.action === 'done_early')) {
+      return ev.ymd;
+    }
+  }
+  return fallback;
+}
 
 const scheduleEventDedupKey = (e: ScheduleEvent): string =>
   `${e.action}|${e.planSlot}|${e.fromYmd ?? ''}|${e.toYmd ?? ''}|${e.ymd}`;
@@ -569,13 +594,18 @@ export function reconcileQueue(args: {
   let stepIndex = Math.max(0, Math.min(state.stepIndex, plan.steps.length));
   const consumed = new Set(state.consumedIds);
   let completedSlots = new Set(state.completedSlots);
+  let completedSlotDates: Record<number, string> = {};
+  const priorStagedDate = state.stagedDate;
+  const defaultDoneDate = priorStagedDate && priorStagedDate <= today ? priorStagedDate : today;
+  for (const si of completedSlots) {
+    completedSlotDates[si] = inferSlotDoneDate(state, stepIndex, si, defaultDoneDate);
+  }
   let slotDates: Record<number, string> = { ...(state.slotDates ?? {}) };
   const doneEarly: Record<string, string> = { ...(state.doneEarly ?? {}) };
   const stepDates: Record<number, string> = { ...(state.stepDates ?? {}) };
   const skippedSlots: Record<string, string> = { ...(state.skippedSlots ?? {}) };
   const removedSlots: Record<string, string> = { ...(state.removedSlots ?? {}) };
   const carryOver: { planSlot: string; date: string }[] = (state.carryOver ?? []).map((c) => ({ ...c }));
-  const priorStagedDate = state.stagedDate;
   const priorSlotDates: Record<number, string> = { ...(state.slotDates ?? {}) };
   const priorCarryDates = new Map((state.carryOver ?? []).map((c) => [c.planSlot, c.date]));
   const priorExtraDates = new Map((state.extras ?? []).map((x) => [x.id, x.date]));
@@ -613,6 +643,7 @@ export function reconcileQueue(args: {
       const d = doneEarly[k];
       if (d) {
         completedSlots.add(si);
+        completedSlotDates[si] = d;
         delete doneEarly[k];
         delete skippedSlots[k];
         delete removedSlots[k];
@@ -632,7 +663,7 @@ export function reconcileQueue(args: {
     const curStep = plan.steps[stepIndex];
     if (curStep) {
       for (const si of completedSlots) {
-        if ((slotDates[si] ?? today) === actDate && slotMatchesAct(curStep.slots[si], act)) return true;
+        if ((completedSlotDates[si] ?? slotDates[si] ?? today) === actDate && slotMatchesAct(curStep.slots[si], act)) return true;
       }
     }
     for (let pIdx = 0; pIdx < stepIndex; pIdx++) {
@@ -657,8 +688,34 @@ export function reconcileQueue(args: {
     return false;
   };
 
+  const latestResolvedDateOnStep = (
+    idx: number,
+    doneDates: Record<number, string>,
+    fallback: string,
+  ): string => {
+    let latest = '';
+    const step = plan.steps[idx];
+    if (!step) return fallback;
+    for (const si of completedSlots) {
+      const d = doneDates[si];
+      if (d && d > latest) latest = d;
+    }
+    if (latest) return latest;
+    if (completedSlots.size === 0) {
+      for (let si = 0; si < step.slots.length; si++) {
+        const k = slotKey(idx, si);
+        const d = skippedSlots[k] ?? removedSlots[k];
+        if (d && d > latest) latest = d;
+      }
+    }
+    return latest || fallback;
+  };
+
   let curLatest = absorbEarlyForCurrent();
-  if ((state.completedSlots ?? []).length > 0 && today > curLatest) curLatest = today;
+  for (const si of completedSlots) {
+    const d = completedSlotDates[si];
+    if (d && d > curLatest) curLatest = d;
+  }
 
   // Match recent external activities (non-Armory) against carried-over, current, or future audible slots
   const prevStepDate = stepIndex > 0 ? stepDates[stepIndex - 1] : undefined;
@@ -683,6 +740,7 @@ export function reconcileQueue(args: {
       const futSlot = plan.steps[p.stepIndex]?.slots[p.slotIndex];
       if (p.stepIndex === stepIndex) {
         completedSlots.add(p.slotIndex);
+        completedSlotDates[p.slotIndex] = actDate;
         delete slotDates[p.slotIndex];
         if (actDate > curLatest) curLatest = actDate;
       } else {
@@ -717,6 +775,7 @@ export function reconcileQueue(args: {
       if (idx >= 0) {
         const matchedSlot = step.slots[idx];
         completedSlots.add(idx);
+        completedSlotDates[idx] = actDate;
         consumed.add(String(act.id));
         delete slotDates[idx];
         if (actDate > curLatest) curLatest = actDate;
@@ -771,24 +830,76 @@ export function reconcileQueue(args: {
     }
   }
 
+  // Overnight rollover on a partially-resolved step: carry overdue unfinished slots to today and advance the step
+  if (stepIndex < plan.steps.length && !allSlotsResolved()) {
+    const step = plan.steps[stepIndex];
+    const hasResolved = step.slots.some((_, si) => isSlotResolvedOnStep(si));
+    if (hasResolved) {
+      for (let si = 0; si < step.slots.length; si++) {
+        if (isSlotResolvedOnStep(si)) continue;
+        const ovDate = priorSlotDates[si];
+        if (ovDate && ovDate >= today) continue;
+        const k = slotKey(stepIndex, si);
+        let prevDate: string | null = null;
+        if (ovDate && ovDate < today) {
+          prevDate = ovDate;
+        } else if (priorStagedDate && priorStagedDate < today) {
+          prevDate = priorStagedDate;
+        } else {
+          const priorRoll = [...(state.scheduleLog ?? [])]
+            .reverse()
+            .find((ev) => ev.action === 'missed_rollover' && ev.planSlot === k && ev.ymd === today && !!ev.fromYmd && ev.fromYmd < today);
+          if (priorRoll?.fromYmd) prevDate = priorRoll.fromYmd;
+        }
+        if (prevDate) {
+          carryOver.push({ planSlot: k, date: today });
+          delete slotDates[si];
+          const slot = step.slots[si];
+          incomingEvents.push(makeEv({
+            ymd: today,
+            action: 'missed_rollover',
+            planSlot: k,
+            stepIndex,
+            slotIndex: si,
+            slotName: slot.name,
+            equipment: modalityOf(slot),
+            programId: slot.programId ?? null,
+            fromYmd: prevDate,
+            toYmd: today,
+          }));
+        }
+      }
+    }
+  }
+
   // Advance when every slot of the active step is resolved (completed, skipped, or carried over)
   if (stepIndex < plan.steps.length && allSlotsResolved()) {
     let maxResolvedDate = '';
-    const d0 = curLatest || today;
+    const d0 = latestResolvedDateOnStep(stepIndex, completedSlotDates, curLatest || today);
     stepDates[stepIndex] = d0;
+    for (const si of completedSlots) {
+      const d = completedSlotDates[si];
+      if (d && d !== d0) doneEarly[slotKey(stepIndex, si)] = d;
+    }
     if (d0 > maxResolvedDate) maxResolvedDate = d0;
     stepIndex = Math.min(stepIndex + 1, plan.steps.length);
     completedSlots = new Set();
+    completedSlotDates = {};
     slotDates = {};
     justAdvanced = true;
     while (stepIndex < plan.steps.length) {
       curLatest = absorbEarlyForCurrent();
       if (allSlotsResolved()) {
-        const dN = curLatest || today;
+        const dN = latestResolvedDateOnStep(stepIndex, completedSlotDates, curLatest || today);
         stepDates[stepIndex] = dN;
+        for (const si of completedSlots) {
+          const d = completedSlotDates[si];
+          if (d && d !== dN) doneEarly[slotKey(stepIndex, si)] = d;
+        }
         if (dN > maxResolvedDate) maxResolvedDate = dN;
         stepIndex = Math.min(stepIndex + 1, plan.steps.length);
         completedSlots = new Set();
+        completedSlotDates = {};
         slotDates = {};
       } else {
         break;
@@ -822,7 +933,7 @@ export function reconcileQueue(args: {
   }
 
   for (const [k, d] of Object.entries(slotDates)) {
-    if (d <= today) delete slotDates[Number(k)];
+    if (d < today) delete slotDates[Number(k)];
   }
 
   // Decide targetDate for the resulting active step
@@ -879,6 +990,7 @@ export function reconcileQueue(args: {
       planId: plan.id,
       stepIndex,
       completedSlots: Array.from(completedSlots).sort((a, b) => a - b),
+      completedSlotDates,
       stagedDate,
       slotDates,
       doneEarly,
@@ -1023,7 +1135,7 @@ export function projectPlan(plan: RollingPlan, state: QueueState, today: string,
         if (state.skippedSlots?.[k]) return state.skippedSlots[k];
         const early = state.doneEarly?.[k];
         if (early) return early;
-        if (slotStates[si] === 'done') return today;
+        if (slotStates[si] === 'done') return inferSlotDoneDate(state, i, si, today);
         const ov = state.slotDates?.[si];
         return ov && ov > baseDate ? ov : baseDate;
       });

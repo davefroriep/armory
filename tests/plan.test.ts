@@ -5,7 +5,7 @@ import {
   type ExtraWorkout, type StripModality, type WeekDayCell,
 } from '../src/domain/plan';
 import { EQUIPMENT_LABEL, type Equipment, type WorkoutMeta } from '../src/types';
-import { groupDayLogs, renderCompletedCardioSlot, renderDayZoomCard, resolveDayZoom } from '../src/ui/dayZoom';
+import { groupDayLogs, renderCompletedCardioSlot, renderDayZoomCard, resolveDayZoom, todayCompletedItems } from '../src/ui/dayZoom';
 import { weekStripCard } from '../src/ui/chrome';
 
 describe('local rolling schedule & queue reconciliation', () => {
@@ -640,5 +640,232 @@ describe('local rolling schedule & queue reconciliation', () => {
       stepIndices: [],
     }], today, today);
     expect(cardioOnlyHtml).toContain('<span class="wk-lane wk-l1 empty"></span><span class="wk-lane wk-l2"><i class="wk-ico treadmill">');
+  });
+
+  it('carries unfinished Galloway over on partial-day rollover, advances to Z5, and never ghosts completed Upper 2 onto today', () => {
+    const dec16Upper2Done = {
+      ...defaultQueueState(),
+      stepIndex: 22,
+      completedSlots: [0],
+      completedSlotDates: { 0: '2026-12-16' },
+      stagedDate: '2026-12-16',
+      stepDates: { 21: '2026-12-15' },
+    };
+
+    // Reconcile on Dec 17 morning
+    const dec17 = reconcileQueue({
+      plan: PHASE1_PLAN,
+      state: dec16Upper2Done,
+      activities: [],
+      today: '2026-12-17',
+      tomorrow: '2026-12-18',
+      restDay: 0,
+    });
+    expect(dec17.nextState.stepIndex).toBe(23);
+    expect(dec17.nextState.stepDates?.[22]).toBe('2026-12-16');
+    expect(dec17.nextState.stagedDate).toBe('2026-12-17');
+    expect(dec17.nextState.carryOver).toEqual([{ planSlot: '22:1', date: '2026-12-17' }]);
+
+    const todayItems = todayItemsFromQueue(PHASE1_PLAN, dec17.nextState, '2026-12-17');
+    expect(todayItems.map((i) => i.planSlot)).toEqual(['22:1', '23:0']);
+    expect(todayItems[0].carried).toBe(true);
+
+    const proj = projectPlan(PHASE1_PLAN, dec17.nextState, '2026-12-17', 0);
+    expect(proj[22].slotStates).toEqual(['done', 'pending']);
+    expect(proj[22].slotDates).toEqual(['2026-12-16', '2026-12-17']);
+    expect(proj[23].slotDates).toEqual(['2026-12-17']);
+
+    const lookup = { exOf: () => undefined, rowOf: () => undefined, prevOf: () => null, routines: [], prs: new Map(), unit: 'lb' as const };
+    const completedToday = todayCompletedItems(undefined, lookup, { today: '2026-12-17', proj, extras: dec17.nextState.extras });
+    expect(completedToday).toEqual([]);
+
+    const zoomToday = resolveDayZoom({ ymd: '2026-12-17', today: '2026-12-17', proj, restDay: 0 });
+    expect(zoomToday.externalDoneSlots).toEqual([]);
+    expect(zoomToday.pendingSlots.map((x) => slotKey(x.p.step.index, x.slotIndex))).toEqual(['22:1', '23:0']);
+
+    const zoomDec16 = resolveDayZoom({ ymd: '2026-12-16', today: '2026-12-17', proj, restDay: 0 });
+    expect(zoomDec16.externalDoneSlots.map((x) => slotKey(x.p.step.index, x.slotIndex))).toEqual(['22:0']);
+
+    const week = buildWeekGlimpse({ today: '2026-12-17', proj, loggedByDate: new Map() });
+    expect(week.find((c) => c.ymd === '2026-12-16')?.equipments).toEqual(['strength']);
+    expect(week.find((c) => c.ymd === '2026-12-17')?.equipments).toEqual(['treadmill', 'airbike']);
+
+    // Finishing carried-over Galloway (22:1) on Dec 17 stamps 22:1 on Dec 17 while keeping 22:0 on Dec 16
+    const afterGalloway = reconcileQueue({
+      plan: PHASE1_PLAN,
+      state: {
+        ...dec17.nextState,
+        doneEarly: { ...(dec17.nextState.doneEarly ?? {}), '22:1': '2026-12-17' },
+        carryOver: [],
+      },
+      activities: [],
+      today: '2026-12-17',
+      tomorrow: '2026-12-18',
+      restDay: 0,
+    });
+    const projAfter = projectPlan(PHASE1_PLAN, afterGalloway.nextState, '2026-12-17', 0);
+    expect(projAfter[22].slotDates).toEqual(['2026-12-16', '2026-12-17']);
+  });
+
+  it('self-heals an already-rolled-over partial step using scheduleLog completion and rollover dates idempotently', () => {
+    const staleDec17State = {
+      ...defaultQueueState(),
+      stepIndex: 22,
+      completedSlots: [0],
+      stagedDate: '2026-12-17',
+      slotDates: {},
+      carryOver: [],
+      stepDates: { 21: '2026-12-15' },
+      scheduleLog: [
+        {
+          id: 'ev-1',
+          ts: 1797471685598,
+          ymd: '2026-12-16',
+          action: 'completed' as const,
+          planSlot: '22:0',
+          stepIndex: 22,
+          slotIndex: 0,
+          slotName: 'Strength Train — Wk 4 · Day 5 Upper 2',
+          equipment: 'strength' as const,
+          fromYmd: '2026-12-16',
+          toYmd: '2026-12-16',
+        },
+        {
+          id: 'ev-2',
+          ts: 1797510464229,
+          ymd: '2026-12-17',
+          action: 'missed_rollover' as const,
+          planSlot: '22:1',
+          stepIndex: 22,
+          slotIndex: 1,
+          slotName: 'Galloway 1:1 (25m)',
+          equipment: 'treadmill' as const,
+          fromYmd: '2026-12-16',
+          toYmd: '2026-12-17',
+        },
+      ],
+    };
+
+    const healed = reconcileQueue({
+      plan: PHASE1_PLAN,
+      state: staleDec17State,
+      activities: [],
+      today: '2026-12-17',
+      tomorrow: '2026-12-18',
+      restDay: 0,
+    });
+    expect(healed.nextState.stepIndex).toBe(23);
+    expect(healed.nextState.carryOver).toEqual([{ planSlot: '22:1', date: '2026-12-17' }]);
+    expect(healed.nextState.stepDates?.[22]).toBe('2026-12-16');
+    expect(healed.nextState.stagedDate).toBe('2026-12-17');
+
+    // Second pass is 100% idempotent
+    const second = reconcileQueue({
+      plan: PHASE1_PLAN,
+      state: healed.nextState,
+      activities: [],
+      today: '2026-12-17',
+      tomorrow: '2026-12-18',
+      restDay: 0,
+    });
+    expect(second.nextState).toEqual(healed.nextState);
+  });
+
+  it('honors explicit Push to tomorrow idempotently without auto-carrying over or ghosting yesterday done slot', () => {
+    const pushedState = {
+      ...defaultQueueState(),
+      stepIndex: 22,
+      completedSlots: [0],
+      completedSlotDates: { 0: '2026-12-16' },
+      stagedDate: '2026-12-16',
+      slotDates: { 1: '2026-12-17' },
+    };
+
+    const pass1 = reconcileQueue({
+      plan: PHASE1_PLAN,
+      state: pushedState,
+      activities: [],
+      today: '2026-12-17',
+      tomorrow: '2026-12-18',
+      restDay: 0,
+    });
+    expect(pass1.nextState.stepIndex).toBe(22);
+    expect(pass1.nextState.carryOver).toEqual([]);
+    expect(pass1.nextState.slotDates).toEqual({ 1: '2026-12-17' });
+
+    const pass2 = reconcileQueue({
+      plan: PHASE1_PLAN,
+      state: pass1.nextState,
+      activities: [],
+      today: '2026-12-17',
+      tomorrow: '2026-12-18',
+      restDay: 0,
+    });
+    expect(pass2.nextState.stepIndex).toBe(22);
+    expect(pass2.nextState.slotDates).toEqual({ 1: '2026-12-17' });
+
+    const proj = projectPlan(PHASE1_PLAN, pass2.nextState, '2026-12-17', 0);
+    expect(proj[22].slotDates).toEqual(['2026-12-16', '2026-12-17']);
+    expect(proj[23].date).toBe('2026-12-18');
+  });
+
+  it('keeps full-day miss (0 of 2 slots done) sliding without piling steps together', () => {
+    const fullMiss = reconcileQueue({
+      plan: PHASE1_PLAN,
+      state: { ...defaultQueueState(), stepIndex: 22, completedSlots: [], stagedDate: '2026-12-16' },
+      activities: [],
+      today: '2026-12-17',
+      tomorrow: '2026-12-18',
+      restDay: 0,
+    });
+    expect(fullMiss.nextState.stepIndex).toBe(22);
+    expect(fullMiss.nextState.stagedDate).toBe('2026-12-17');
+    expect(fullMiss.nextState.carryOver).toEqual([]);
+    expect(todayItemsFromQueue(PHASE1_PLAN, fullMiss.nextState, '2026-12-17').map((i) => i.planSlot)).toEqual(['22:0', '22:1']);
+  });
+
+  it('carries partial Saturday unfinished slot onto Sunday restDay while staging next step on Monday', () => {
+    const partialSat = reconcileQueue({
+      plan: PHASE1_PLAN,
+      state: {
+        ...defaultQueueState(),
+        stepIndex: 24, // Lower 1 + Galloway 2:1 (25m)
+        completedSlots: [0],
+        completedSlotDates: { 0: '2026-12-19' },
+        stagedDate: '2026-12-19',
+      },
+      activities: [],
+      today: '2026-12-20', // Sunday restDay
+      tomorrow: '2026-12-21',
+      restDay: 0,
+    });
+    expect(partialSat.nextState.carryOver).toEqual([{ planSlot: '24:1', date: '2026-12-20' }]);
+    expect(partialSat.nextState.stepIndex).toBe(25);
+    expect(partialSat.nextState.stagedDate).toBe('2026-12-21');
+    expect(todayItemsFromQueue(PHASE1_PLAN, partialSat.nextState, '2026-12-20').map((i) => i.planSlot)).toEqual(['24:1']);
+  });
+
+  it('preserves early completion date when a partial doneEarly step reaches its scheduled day', () => {
+    const arrived = reconcileQueue({
+      plan: PHASE1_PLAN,
+      state: {
+        ...defaultQueueState(),
+        stepIndex: 7,
+        completedSlots: [0],
+        completedSlotDates: { 0: '2026-11-20' },
+        stagedDate: '2026-11-23',
+      },
+      activities: [],
+      today: '2026-11-23',
+      tomorrow: '2026-11-24',
+      restDay: 0,
+    });
+    expect(arrived.nextState.stepIndex).toBe(7);
+    expect(arrived.nextState.carryOver).toEqual([]);
+    expect(todayItemsFromQueue(PHASE1_PLAN, arrived.nextState, '2026-11-23').map((i) => i.planSlot)).toEqual(['7:1']);
+
+    const proj = projectPlan(PHASE1_PLAN, arrived.nextState, '2026-11-23', 0);
+    expect(proj[7].slotStates).toEqual(['done', 'pending']);
+    expect(proj[7].slotDates).toEqual(['2026-11-20', '2026-11-23']);
   });
 });

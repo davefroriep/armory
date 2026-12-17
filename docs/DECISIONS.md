@@ -148,6 +148,11 @@
   - Evidence: 20/20 voice_arbiter tests, CFFI torch-race test, and all 4 stress_test_voice_pipeline.py suites passed (20,000 Monte Carlo/OOV trials, 42/42 real clips 38/38 landed 0/4 silence FA, 1797377602702 recovered 315 for 6)
   - Files: server/armory_cam/room_voice.py, server/armory_cam/voice_arbiter.py, server/armory_cam/test_voice_arbiter.py, server/armory_cam/test_armory_cam.py, server/armory_cam/stress_test_voice_pipeline.py
 
+## schedule
+
+- ✅ **D055** (2026-12-17) **Per-slot completion dates & partial-day carry-over rollover** — Track per-slot completion dates on the active step (completedSlotDates + scheduleLog fallback) instead of falling back to today on rollover, and automatically move overdue unfinished slots from a partially-resolved step into carryOver for today while advancing stepIndex to today's next step (respecting restDay, full-day misses, and explicit Push to tomorrow).
+  - Evidence: 379/379 vitest tests pass; 2-pass Playwright dogfood on live Dec 17 backup self-heals step 22->23 with 22:1 carryOver and zero Upper 2 ghosting
+
 ## server
 
 - ✅ **D054** (2026-12-17) **ntfy link policy (192.168.1.152 canonical)** — Always link private OptiPlex web UIs (:8766/:8787/:8788) in ntfy notifications using http://192.168.1.152:<port><path> (never optiplex.tail985e99.ts.net or .local); Tailscale subnet route (192.168.1.0/24) routes 192.168.1.152 away from home, and send_ntfy.py auto-normalizes private URLs while preserving :8443/shares and /jas-clips.
