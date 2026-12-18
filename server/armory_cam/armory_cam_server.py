@@ -18360,6 +18360,7 @@ DASHBOARD_HTML = """<!doctype html>
   .fx-tag.flash{background:#fef08a;color:#1e1b4b;border-color:#fff;box-shadow:0 0 22px rgba(255,255,255,.9)}
   .fx-tag.dark{background:#020617;color:#94a3b8;border-color:#334155}
   .fx-tag.lit{background:rgba(250,204,21,.22);color:#fde047;border-color:#facc15}
+  .fx-tag.flash{background:rgba(254,240,138,.32);color:#fff;border-color:#fef08a;box-shadow:0 0 10px rgba(254,240,138,.65)}
   .room-sim-card{background:#090d14;border:1px solid #2b405c;border-radius:16px;padding:14px;margin-bottom:16px;box-shadow:0 16px 40px rgba(0,0,0,.45)}
   .rs-top{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:10px}
   .rs-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:15px;font-weight:900;color:#f8fafc}
@@ -18369,7 +18370,7 @@ DASHBOARD_HTML = """<!doctype html>
   .rs-chamber{--led-rgb:28,4,48;--ws-rgb:255,190,65;--fog-rgb:215,165,255;--fog-alpha:0;--led-alpha:0;position:relative;border-radius:14px;border:2px solid #223044;background:#0a0e16;padding:24px 14px 16px;overflow:hidden;transition:background-color .22s ease,border-color .18s ease,box-shadow .18s ease}
   .rs-chamber.lights-off{background:#020307;border-color:#1c2738;box-shadow:inset 0 0 80px rgba(0,0,0,.92)}
   .rs-chamber.lights-on{background:linear-gradient(180deg,#2a2417 0%,#14151c 100%);border-color:#facc15;box-shadow:inset 0 0 90px rgba(250,204,21,.22)}
-  .rs-chamber.flashing{box-shadow:0 0 55px rgba(255,255,255,.85),inset 0 0 120px rgba(255,255,255,.55)!important;border-color:#fff!important}
+  .rs-chamber.flashing{background:radial-gradient(ellipse at 50% 0%,rgba(255,252,225,.92) 0%,rgba(254,240,138,.52) 48%,rgba(120,104,60,.45) 100%)!important;box-shadow:0 0 70px rgba(254,240,138,.95),inset 0 0 140px rgba(255,255,255,.82)!important;border-color:#fef08a!important;transition:background .04s linear,box-shadow .04s linear,border-color .04s linear!important}
   .rs-chamber.fs{position:fixed;inset:10px;z-index:10070;margin:0;border-radius:12px;display:flex;flex-direction:column;justify-content:center;padding:34px 20px 24px}
   .rs-led-bar{position:absolute;top:0;left:0;right:0;height:12px;z-index:6;border-radius:0 0 6px 6px;background:rgba(var(--led-rgb),calc(0.18 + var(--led-alpha) * 0.82));box-shadow:0 0 26px rgba(var(--led-rgb),calc(var(--led-alpha) * 0.95)),0 4px 18px rgba(var(--led-rgb),calc(var(--led-alpha) * 0.85)),inset 0 -2px 5px rgba(255,255,255,calc(var(--led-alpha) * 0.55));transition:background-color .18s ease,box-shadow .18s ease}
   .rs-led-wash{position:absolute;top:0;left:0;right:0;height:78%;pointer-events:none;z-index:1;background:linear-gradient(180deg,rgba(var(--led-rgb),calc(var(--led-alpha) * 0.42)) 0%,rgba(var(--led-rgb),calc(var(--led-alpha) * 0.14)) 46%,rgba(0,0,0,0) 100%);transition:background .18s ease}
@@ -18429,6 +18430,7 @@ DASHBOARD_HTML = """<!doctype html>
   .rs-mk.fog{background:#22d3ee}
   .rs-mk.rgb{background:#d946ef}
   .rs-mk.ws{background:#fb923c}
+  .rs-mk.lt{width:3px;height:8px;top:-1px;background:#fef08a;box-shadow:0 0 6px #fef08a}
   .dev-yt-wrap{position:relative;width:100%;max-width:560px;aspect-ratio:16/9;background:#000;border-radius:8px;overflow:hidden;border:1px solid #233040;margin:0 auto;z-index:2}
   .dev-yt-wrap iframe{width:100%;height:100%;border:0}
   .dev-caption{text-align:center;font-weight:900;font-size:15px;color:#f8fafc;background:rgba(0,0,0,.62);border:1px solid rgba(255,255,255,.15);padding:8px 12px;border-radius:8px;z-index:2}
@@ -19322,7 +19324,7 @@ DASHBOARD_HTML = """<!doctype html>
             <div id="rsLedWash" class="rs-led-wash"></div>
             <div id="rsScreensGrid" class="rs-screens">
               <div class="rs-screen-wrap">
-                <div class="rs-screen-lbl"><span>Wallboard · .204</span><span class="role">Companion</span></div>
+                <div class="rs-screen-lbl"><span>Wallboard · .204</span><span class="role">Companion · Left</span></div>
                 <div class="rs-frame">
                   <div id="rsCompCanvas" class="rs-comp-canvas">
                     <video id="rsCompVid" playsinline muted loop preload="auto"></video>
@@ -19337,7 +19339,7 @@ DASHBOARD_HTML = """<!doctype html>
                 </div>
               </div>
               <div class="rs-screen-wrap">
-                <div class="rs-screen-lbl"><span>Hisense 43" · .230</span><span class="role">Main + Audio</span></div>
+                <div class="rs-screen-lbl"><span>Spin Bike TV · .220</span><span class="role">Main · Cube → Denon</span></div>
                 <div class="rs-frame">
                   <video id="rsMainVid" playsinline preload="metadata"></video>
                   <div id="rsAudioPlateMain" class="rs-audio-plate"></div>
@@ -19345,11 +19347,19 @@ DASHBOARD_HTML = """<!doctype html>
                 </div>
               </div>
               <div class="rs-screen-wrap">
-                <div class="rs-screen-lbl"><span>Spin Bike TV · .220</span><span class="role">Denon Dual HDMI</span></div>
+                <div class="rs-screen-lbl"><span>Hisense 43" · .230</span><span class="role">Companion · Right</span></div>
                 <div class="rs-frame">
-                  <video id="rsSpinVid" playsinline muted preload="metadata"></video>
-                  <div id="rsAudioPlateSpin" class="rs-audio-plate"></div>
-                  <div id="rsFlashSpin" class="rs-flash"></div>
+                  <div id="rsCompCanvasRight" class="rs-comp-canvas">
+                    <video id="rsHisenseVid" playsinline muted loop preload="auto"></video>
+                    <div class="rs-comp-ring"></div>
+                    <div class="rs-comp-txt">
+                      <div id="rsCompEyeRight" class="rs-comp-eye"></div>
+                      <div id="rsCompHeadRight" class="rs-comp-head"></div>
+                      <div id="rsCompFootRight" class="rs-comp-foot"></div>
+                    </div>
+                  </div>
+                  <div id="rsAudioPlateRight" class="rs-audio-plate"></div>
+                  <div id="rsFlashRight" class="rs-flash"></div>
                 </div>
               </div>
             </div>
@@ -26791,6 +26801,7 @@ function _rsRenderMarkers(tl) {
   tl.fogBursts.forEach(f => marks.push(`<span class="rs-mk fog" style="left:${pct(f.start)}" title="Fog ${fmtTimeSec(f.start)}"></span>`));
   tl.rgbEvents.slice(0, 12).forEach(r => marks.push(`<span class="rs-mk rgb" style="left:${pct(r.t)}" title="LED ${fmtTimeSec(r.t)}"></span>`));
   tl.wsEvents.slice(0, 10).forEach(w => marks.push(`<span class="rs-mk ws" style="left:${pct(w.t)}" title="WS ${fmtTimeSec(w.t)}"></span>`));
+  tl.flashWins.filter(fw => fw.light).forEach(fw => marks.push(`<span class="rs-mk lt" style="left:${pct(fw.t0)}" title="House Lights Flash ${fmtTimeSec(fw.t0)}"></span>`));
   box.innerHTML = marks.join('');
 }
 
@@ -26866,26 +26877,17 @@ function evaluateRoomSimAt(tSec) {
   const wsBar = $('rsWsBar');
   if (wsBar) wsBar.className = `rs-ws-bar ws-m${wsActive ? Math.max(0, Math.min(5, ws.mode)) : 0}`;
 
-  ['rsFlashMain', 'rsFlashSpin', 'rsFlashComp'].forEach(fid => {
+  ['rsFlashComp', 'rsFlashMain', 'rsFlashRight'].forEach(fid => {
     const el = $(fid);
     if (el) el.style.opacity = scrFlash ? '0.68' : '0';
   });
 
-  // Companion Wallboard monument reveal vs Act 1 build
-  const compCanvas = $('rsCompCanvas');
-  if (compCanvas) {
-    const isDrop = tl.dropSec > 0 ? (t >= tl.dropSec) : true;
-    compCanvas.classList.toggle('dropped', isDrop);
-  }
-
-  // Keep Spin Bike TV frame-locked to Hisense main video
-  const mv = $('rsMainVid');
-  const sv = $('rsSpinVid');
-  if (_rsState.isVideo && mv && sv && sv.getAttribute('src')) {
-    if (Math.abs((sv.currentTime || 0) - (mv.currentTime || 0)) > 0.08) {
-      try { sv.currentTime = mv.currentTime || 0; } catch {}
-    }
-  }
+  // Both flanking Companion displays (Wallboard .204 & Hisense .230) monument reveal vs Act 1 build
+  const isDrop = tl.dropSec > 0 ? (t >= tl.dropSec) : true;
+  ['rsCompCanvas', 'rsCompCanvasRight'].forEach(cid => {
+    const el = $(cid);
+    if (el) el.classList.toggle('dropped', isDrop);
+  });
 
   // HUD pills
   if ($('rsHudLights')) {
@@ -26934,7 +26936,7 @@ function _rsTick() {
 function stopRoomSim() {
   if (_rsState.raf) { cancelAnimationFrame(_rsState.raf); _rsState.raf = null; }
   _rsState.playing = false;
-  ['rsMainVid', 'rsSpinVid', 'rsCompVid', 'rsAudioOnly'].forEach(mid => {
+  ['rsMainVid', 'rsCompVid', 'rsHisenseVid', 'rsAudioOnly'].forEach(mid => {
     const el = $(mid);
     if (el) { try { el.pause(); } catch {} }
   });
@@ -26949,11 +26951,9 @@ function seekRoomSim(tSec) {
   if (!tl) return;
   const clamped = Math.max(0, Math.min(tl.dur, Number(tSec || 0)));
   const mv = $('rsMainVid');
-  const sv = $('rsSpinVid');
   const ao = $('rsAudioOnly');
   if (_rsState.isVideo) {
     if (mv) try { mv.currentTime = clamped; } catch {}
-    if (sv) try { sv.currentTime = clamped; } catch {}
   } else if (ao) {
     try { ao.currentTime = clamped; } catch {}
   }
@@ -26965,12 +26965,10 @@ function playRoomSim() {
   const m = _rsActiveMedia();
   if (!m) return;
   _rsState.playing = true;
-  if (_rsState.isVideo) {
-    const sv = $('rsSpinVid');
-    const cv = $('rsCompVid');
-    if (sv && sv.getAttribute('src')) { try { sv.currentTime = m.currentTime || 0; sv.play().catch(() => {}); } catch {} }
+  ['rsCompVid', 'rsHisenseVid'].forEach(cid => {
+    const cv = $(cid);
     if (cv && cv.getAttribute('src')) { try { cv.play().catch(() => {}); } catch {} }
-  }
+  });
   m.play().then(() => {
     if (!_rsState.raf) _rsState.raf = requestAnimationFrame(_rsTick);
   }).catch(() => {
@@ -27006,33 +27004,41 @@ function loadRoomSim(showId, autoPlay) {
   if ($('rsShowSelect')) $('rsShowSelect').value = spec.id;
 
   const mv = $('rsMainVid');
-  const sv = $('rsSpinVid');
   const cv = $('rsCompVid');
+  const hv = $('rsHisenseVid');
   const ao = $('rsAudioOnly');
   const pMain = $('rsAudioPlateMain');
-  const pSpin = $('rsAudioPlateSpin');
+  const pRight = $('rsAudioPlateRight');
 
-  // Companion typography
-  if ($('rsCompEye')) $('rsCompEye').textContent = spec.companionEyebrow || 'LIVE AT THE ARMORY';
-  if ($('rsCompHead')) $('rsCompHead').textContent = spec.companionHeadline || String(spec.name || spec.id).split('·')[0].replace(/Walk-In/i, '').trim().toUpperCase();
-  if ($('rsCompFoot')) $('rsCompFoot').textContent = spec.companionFooter || 'THE ARMORY';
+  // Companion typography on both flanking outer screens (Wallboard .204 & Hisense .230)
+  const eyeTxt = spec.companionEyebrow || 'LIVE AT THE ARMORY';
+  const headTxt = spec.companionHeadline || String(spec.name || spec.id).split('·')[0].replace(/Walk-In/i, '').trim().toUpperCase();
+  const footTxt = spec.companionFooter || 'THE ARMORY';
+  if ($('rsCompEye')) $('rsCompEye').textContent = eyeTxt;
+  if ($('rsCompHead')) $('rsCompHead').textContent = headTxt;
+  if ($('rsCompFoot')) $('rsCompFoot').textContent = footTxt;
+  if ($('rsCompEyeRight')) $('rsCompEyeRight').textContent = eyeTxt;
+  if ($('rsCompHeadRight')) $('rsCompHeadRight').textContent = headTxt;
+  if ($('rsCompFootRight')) $('rsCompFootRight').textContent = footTxt;
 
   const ver = Date.now();
-  if (cv) {
-    if (spec.companionReady && spec.companionUrl) {
-      cv.src = `${spec.companionUrl}?t=${ver}`;
-      cv.load();
-      cv.style.display = 'block';
+  const compSrc = (spec.companionReady && spec.companionUrl) ? `${spec.companionUrl}?t=${ver}` : '';
+  [cv, hv].forEach(el => {
+    if (!el) return;
+    if (compSrc) {
+      el.src = compSrc;
+      el.load();
+      el.style.display = 'block';
     } else {
-      try { cv.removeAttribute('src'); cv.load(); } catch {}
-      cv.style.display = 'none';
+      try { el.removeAttribute('src'); el.load(); } catch {}
+      el.style.display = 'none';
     }
-  }
+  });
+  if (pRight) pRight.style.display = 'none';
 
   if (_rsState.isVideo) {
     const vUrl = `/api/shows/${encodeURIComponent(spec.id)}/show.mp4?t=${ver}`;
     if (pMain) pMain.style.display = 'none';
-    if (pSpin) pSpin.style.display = 'none';
     if (mv) {
       mv.style.display = 'block';
       mv.onloadedmetadata = () => {
@@ -27046,30 +27052,22 @@ function loadRoomSim(showId, autoPlay) {
       };
       mv.onended = () => { stopRoomSim(); evaluateRoomSimAt(_rsState.dur); };
       mv.onplay = () => {
-        if (sv && sv.getAttribute('src')) sv.play().catch(() => {});
-        if (cv && cv.getAttribute('src')) cv.play().catch(() => {});
+        [cv, hv].forEach(el => { if (el && el.getAttribute('src')) el.play().catch(() => {}); });
         if (!_rsState.raf) _rsState.raf = requestAnimationFrame(_rsTick);
       };
       mv.onpause = () => {
-        if (sv) try { sv.pause(); } catch {}
-        if (cv) try { cv.pause(); } catch {}
+        [cv, hv].forEach(el => { if (el) try { el.pause(); } catch {} });
       };
       mv.src = vUrl;
       mv.load();
-    }
-    if (sv) {
-      sv.style.display = 'block';
-      sv.src = vUrl;
-      sv.load();
     }
     if (ao) try { ao.removeAttribute('src'); ao.load(); } catch {}
   } else {
     const aUrl = `/api/shows/${encodeURIComponent(spec.id)}/preview.wav?t=${ver}`;
     const shortName = escHtml(String(spec.name || spec.id).split('·')[0].trim());
     if (mv) { mv.style.display = 'none'; try { mv.removeAttribute('src'); mv.load(); } catch {} }
-    if (sv) { sv.style.display = 'none'; try { sv.removeAttribute('src'); sv.load(); } catch {} }
     if (pMain) { pMain.style.display = 'flex'; pMain.innerHTML = `<div>${shortName}<div style="font-size:10px;color:#94a3b8;margin-top:4px">Audio-only cue (lights + fog active)</div></div>`; }
-    if (pSpin) { pSpin.style.display = 'flex'; pSpin.innerHTML = `<div>${shortName}<div style="font-size:10px;color:#94a3b8;margin-top:4px">Denon Dual HDMI Audio</div></div>`; }
+    if (pRight && !compSrc) { pRight.style.display = 'flex'; pRight.innerHTML = `<div>${shortName}<div style="font-size:10px;color:#94a3b8;margin-top:4px">Companion Standby</div></div>`; }
     if (ao) {
       ao.onloadedmetadata = () => {
         if (Number.isFinite(ao.duration) && ao.duration > 1) {
@@ -27082,8 +27080,11 @@ function loadRoomSim(showId, autoPlay) {
       };
       ao.onended = () => { stopRoomSim(); evaluateRoomSimAt(_rsState.dur); };
       ao.onplay = () => {
-        if (cv && cv.getAttribute('src')) cv.play().catch(() => {});
+        [cv, hv].forEach(el => { if (el && el.getAttribute('src')) el.play().catch(() => {}); });
         if (!_rsState.raf) _rsState.raf = requestAnimationFrame(_rsTick);
+      };
+      ao.onpause = () => {
+        [cv, hv].forEach(el => { if (el) try { el.pause(); } catch {} });
       };
       ao.src = aUrl;
       ao.load();

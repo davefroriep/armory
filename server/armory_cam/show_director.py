@@ -1196,15 +1196,20 @@ def default_shows() -> list[ShowSpec]:
                 {"id": "jn_fl4", "target": "intro", "atSec": 12.8, "type": "flash", "count": 1, "durationSec": 0.14, "offSec": 0.22, "endOn": False, "lightFlash": False, "screenFlash": True, "zone": "all"},
                 {"id": "jn_rgb_vac", "target": "intro", "atSec": 13.32, "type": "rgb", "r": 0, "g": 0, "b": 0},
                 {"id": "jn_ws_vac", "target": "intro", "atSec": 13.32, "type": "ws", "wsMode": 0, "r": 0, "g": 0, "b": 0},
-                {"id": "jn_drop_fl", "target": "video", "atSec": 0.0, "type": "flash", "count": 1, "durationSec": 0.24, "offSec": 0.22, "endOn": False, "lightFlash": False, "screenFlash": True, "zone": "all"},
+                {"id": "jn_drop_fl", "target": "video", "atSec": 0.0, "type": "flash", "count": 1, "durationSec": 0.28, "offSec": 0.14, "endOn": False, "lightFlash": True, "screenFlash": True, "zone": "all"},
                 {"id": "jn_drop_fog", "target": "video", "atSec": 0.0, "type": "fog", "durationSec": 2.0, "count": 1, "zone": "all"},
                 {"id": "jn_drop_rgb", "target": "video", "atSec": 0.0, "type": "rgb", "r": 255, "g": 200, "b": 78},
                 {"id": "jn_drop_ws", "target": "video", "atSec": 0.0, "type": "ws", "wsMode": 5, "r": 255, "g": 210, "b": 90},
                 {"id": "jn_rgb_c1", "target": "video", "atSec": 0.45, "type": "rgb", "r": 210, "g": 35, "b": 185},
                 {"id": "jn_ws_c1", "target": "video", "atSec": 0.45, "type": "ws", "wsMode": 1, "r": 255, "g": 185, "b": 65},
+                {"id": "jn_beat_fl2", "target": "video", "atSec": 3.84, "type": "flash", "count": 1, "durationSec": 0.24, "offSec": 0.14, "endOn": False, "lightFlash": True, "screenFlash": True, "zone": "all"},
+                {"id": "jn_beat_fl4", "target": "video", "atSec": 7.68, "type": "flash", "count": 1, "durationSec": 0.26, "offSec": 0.14, "endOn": False, "lightFlash": True, "screenFlash": True, "zone": "all"},
                 {"id": "jn_rgb_c2", "target": "video", "atSec": 7.68, "type": "rgb", "r": 255, "g": 198, "b": 75},
+                {"id": "jn_beat_fl6", "target": "video", "atSec": 11.52, "type": "flash", "count": 1, "durationSec": 0.24, "offSec": 0.14, "endOn": False, "lightFlash": True, "screenFlash": True, "zone": "all"},
+                {"id": "jn_beat_fl8", "target": "video", "atSec": 15.36, "type": "flash", "count": 1, "durationSec": 0.28, "offSec": 0.14, "endOn": False, "lightFlash": True, "screenFlash": True, "zone": "all"},
                 {"id": "jn_rgb_c3", "target": "video", "atSec": 15.36, "type": "rgb", "r": 255, "g": 45, "b": 165},
                 {"id": "jn_ws_c3", "target": "video", "atSec": 15.36, "type": "ws", "wsMode": 3, "r": 255, "g": 195, "b": 75},
+                {"id": "jn_beat_fl10", "target": "video", "atSec": 19.20, "type": "flash", "count": 1, "durationSec": 0.26, "offSec": 0.14, "endOn": False, "lightFlash": True, "screenFlash": True, "zone": "all"},
                 {"id": "jn_rgb_fin", "target": "video", "atSec": 21.0, "type": "rgb", "r": 120, "g": 75, "b": 25},
             ],
         ),
@@ -6146,7 +6151,7 @@ class ShowDirector:
                 wait_on = on_sec if self._has_custom_sleep else max(0.0, deadline - time.monotonic())
                 if self._wait_cancelable(cancel_ev, wait_on):
                     return
-                if off_sec > 0.0 and not (end_on and idx == count):
+                if off_sec > 0.0 and idx < count:
                     self._fire_http_hooks_parallel(all_off)
                     deadline = time.monotonic() + off_sec if self._has_custom_sleep else (deadline + off_sec)
                     wait_off = off_sec if self._has_custom_sleep else max(0.0, deadline - time.monotonic())
@@ -6161,8 +6166,8 @@ class ShowDirector:
                 wait_on = on_sec if self._has_custom_sleep else max(0.0, deadline - time.monotonic())
                 if self._wait_cancelable(cancel_ev, wait_on):
                     return
-                # Skip final OFF if we're finishing ON for the last flash
-                if off_sec > 0.0 and not (end_on and idx == count):
+                # Skip final OFF if we're finishing ON for the last flash; never sleep after the final OFF on a 1-shot flash
+                if off_sec > 0.0 and idx < count:
                     if off_urls:
                         self._fire_http_hooks_parallel(off_urls)
                     deadline = time.monotonic() + off_sec if self._has_custom_sleep else (deadline + off_sec)
@@ -6680,6 +6685,8 @@ class ShowDirector:
                 def _prep_hisense() -> dict[str, Any]:
                     if exclude_main_tv:
                         return {"ok": True, "skipped": True, "excluded": True, "switched": False}
+                    if self.has_stage_client("hisense"):
+                        return {"ok": True, "alreadyActive": True, "companion": True}
                     if self.displays is None:
                         return {"ok": False, "skipped": True}
                     if hasattr(self.displays, "ensure_primary_hdmi_ready"):
@@ -7025,8 +7032,10 @@ class ShowDirector:
                 base_t = float(fc.get("atSec") or 0.0)
                 show_t = base_t if fc.get("target") == "intro" else (intro_dur + base_t)
                 if show_t < total_dur:
-                    eff_t = max(0.0, show_t - lead_l) if fc.get("type") in ("lights_on", "lights_off") else show_t
-                    timeline.append((eff_t, 35, "fx_cue", dict(fc)))
+                    fx_type = str(fc.get("type") or "flash").lower()
+                    eff_t = max(0.0, show_t - lead_l) if fx_type in ("lights_on", "lights_off") else show_t
+                    fx_prio = 36 if fx_type == "flash" else 32
+                    timeline.append((eff_t, fx_prio, "fx_cue", dict(fc)))
 
             timeline.sort(key=lambda item: (item[0], item[1]))
 
@@ -7138,7 +7147,7 @@ class ShowDirector:
                                 else:
                                     lights_turned_off = True
                                     lights_restored = False
-                            sim_clock += cnt_fx * max(0.1, min(2.0, dur_fx)) + (cnt_fx if not end_on_fx else max(0, cnt_fx - 1)) * off_fx
+                            sim_clock += cnt_fx * max(0.1, min(2.0, dur_fx)) + max(0, cnt_fx - 1) * off_fx
                         else:
                             self._emit_cue(
                                 "flash",
@@ -7918,6 +7927,8 @@ class ShowDirector:
         def _arm_hisense() -> dict[str, Any]:
             if eff_exclude_main or self.displays is None:
                 return {"ok": True, "skipped": True}
+            if self.has_stage_client("hisense"):
+                return {"ok": True, "alreadyActive": True, "companion": True}
             if hasattr(self.displays, "ensure_primary_hdmi_ready"):
                 return self.displays.ensure_primary_hdmi_ready("hdmi2")
             return self.displays._control_primary("hdmi2")
@@ -8014,7 +8025,7 @@ class ShowDirector:
         expected_roles: list[str] = []
         if cube_launched or connected.get("cube", 0) > 0:
             expected_roles.append("cube")
-        for r_name in ("wallboard", "projector"):
+        for r_name in ("wallboard", "hisense", "projector"):
             if connected.get(r_name, 0) > 0 or (r_name == "wallboard" and prestage.get("wallboard", {}).get("ok")):
                 expected_roles.append(r_name)
 

@@ -19388,6 +19388,17 @@ console.log('OK');
                 lights_on_cues = [e for e in events if e.get("type") == "cue" and e.get("tag") == "lights_on"]
                 self.assertEqual(len(lights_on_cues), 1)
                 self.assertIn("SAFETY", str(lights_on_cues[0].get("label") or ""))
+                # Beat-locked house-light flashes on drop + 2-bar hooks (all endOn=False, lightFlash=True)
+                beat_fl_ids = ("jn_drop_fl", "jn_beat_fl2", "jn_beat_fl4", "jn_beat_fl6", "jn_beat_fl8", "jn_beat_fl10")
+                by_id = {c["id"]: c for c in jenna.fx_cues}
+                for fid in beat_fl_ids:
+                    self.assertIn(fid, by_id)
+                    self.assertTrue(by_id[fid]["lightFlash"])
+                    self.assertFalse(by_id[fid]["endOn"])
+                on_hits = sum(1 for u in hits if u.endswith("/on"))
+                off_hits = sum(1 for u in hits if u.endswith("/off"))
+                self.assertGreaterEqual(on_hits, len(beat_fl_ids) + 1)
+                self.assertGreaterEqual(off_hits, len(beat_fl_ids) + 1)
             finally:
                 d.unsubscribe_events(sub_q, role="wallboard")
 
@@ -19674,8 +19685,10 @@ console.log('OK');
             # 6. Verify Show Lab UI HTML contains 1-click AI Sphere Clips button, 3-screen Room Simulator & Flask routes
             self.assertIn("Generate AI Sphere Clips", ac.DASHBOARD_HTML)
             self.assertIn("/inbox/generate", ac.DASHBOARD_HTML)
-            for rs_id in ("roomSimCard", "rsLedBar", "rsFogLayer", "rsMainVid", "rsSpinVid", "rsCompVid", "rsWsBar"):
+            for rs_id in ("roomSimCard", "rsLedBar", "rsFogLayer", "rsCompVid", "rsMainVid", "rsHisenseVid", "rsCompCanvasRight", "rsWsBar"):
                 self.assertIn(f'id="{rs_id}"', ac.DASHBOARD_HTML)
+            self.assertLess(ac.DASHBOARD_HTML.index("Wallboard · .204"), ac.DASHBOARD_HTML.index("Spin Bike TV · .220"))
+            self.assertLess(ac.DASHBOARD_HTML.index("Spin Bike TV · .220"), ac.DASHBOARD_HTML.index('Hisense 43" · .230'))
             self.assertNotIn("0.40/s", ac.DASHBOARD_HTML)
             self.assertNotIn("per second", ac.DASHBOARD_HTML.lower())
         finally:
@@ -19777,7 +19790,7 @@ console.log('OK');
                 svc.voice._allow_hardware_audio = False
                 tc = ac.create_app(svc).test_client()
                 self.assertEqual(tc.post("/api/shows/jenna_walkin/inbox/generate", json={"engine": "bogus_eng"}).status_code, 400)
-                with mock.patch.object(gsc, "load_vertex_sa_info", return_value=(None, "")):
+                with mock.patch.object(svc.shows._import_clip_generator(), "load_vertex_sa_info", return_value=(None, "")):
                     r_nosa = tc.post("/api/shows/jenna_walkin/inbox/generate", json={"engine": "veo31"})
                     self.assertEqual(r_nosa.status_code, 400)
                     self.assertIn("service account", str(r_nosa.get_json().get("error") or "").lower())

@@ -58,6 +58,12 @@
   - Evidence: S:\ArmoryCam\audits\horiz_fix_v2_after.json; S:\ArmoryCam\calibration\pose_profiles.json (42 profiles); 14/14 + 40/40 tests OK; ArmoryCamDVR PID 16204 HTTP 200
   - Files: server/armory_cam/lift_detector.py, server/armory_cam/pose_calibration.py, server/armory_cam/test_temporal_pipeline.py
 
+## cameras_sharing
+
+- ✅ **D065** (2026-12-18) **Jenna walk-in beat-locked house-light flashes & Spin-center 3-screen order** — Measured jenna_walkin_show.mp4 exact tempo at 125.00 BPM (0.480s beat, 1.920s 4-beat bar, 3.840s 2-bar hook) with drop at 13.67s. Enabled Matter house-light flashes (endOn=False, lightFlash=True) on drop (video +0.00s, 0.28s) and every 2 bars (+3.84, +7.68, +11.52, +15.36, +19.20s) while keeping Act 2 flashes screen-only. Fixed _flash_lights final-OFF dead sleep and fx_cue priority (32 non-blocking vs 36 flash). Reordered Room Simulator left-to-right to match physical gym layout: Wallboard (.204, Companion Left) | Spin Bike TV (.220, Main Cube->Denon) | Hisense 43in (.230, Companion Right), added hisense companion stage awareness in show_director.py, and added .rs-mk.lt scrubber markers + overhead white-gold .rs-chamber.flashing glow.
+  - Evidence: 10/10 show/sphere/veo31/dual_zone unit tests passed; live :8766 restarted in 3.2s; Playwright dogfood verified left-to-right order, media mapping, 6 flash markers, drop/bar flashes, backward scrub, 360px mobile overflow=0, 0 console/page/HTTP errors.
+  - Files: server/armory_cam/show_director.py, server/armory_cam/armory_cam_server.py, server/armory_cam/test_armory_cam.py
+
 ## clicker
 
 - ✅ **D014** (2026-12-13) **MAC-based dual-pod static IP routing (.34 single-mic, .35 D2 dual-mic)** — Single unified FW Rev v3.4.8 reads 6-byte Wi-Fi STA MAC via esp_read_mac(mac, ESP_MAC_WIFI_STA) (58:E6:C5:19:A1:EC -> 192.168.1.35 / armoryclicker2.local; default -> 192.168.1.34 / armoryclicker.local) and includes ip in boot/heartbeat telemetry
