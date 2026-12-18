@@ -29,7 +29,7 @@ import cv2
 import numpy as np
 
 DEFAULT_ROOT = Path(r"S:\ArmoryCam")
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-3.5-flash"
 SAMPLE_FRACS = (0.05, 0.25, 0.50, 0.75, 0.94)
 TILE_HEIGHT = 240
 DIVIDER_PX = 2
