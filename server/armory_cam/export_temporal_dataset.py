@@ -254,6 +254,62 @@ def _probe_video_duration(video_path: Path) -> float:
         cap.release()
 
 
+UNILATERAL_KEYWORDS: tuple[str, ...] = (
+    "bulgarian",
+    "split-squat",
+    "split squat",
+    "single-arm",
+    "single arm",
+    "single-leg",
+    "single leg",
+    "one-arm",
+    "one arm",
+    "unilateral",
+    "lunge",
+)
+
+
+def is_unilateral_exercise(ex_id: str, ex_name: str) -> bool:
+    """Return True if the exercise logs per-side reps (requiring 2x physical cycles)."""
+    blob = f"{ex_id} {ex_name}".lower()
+    return any(kw in blob for kw in UNILATERAL_KEYWORDS)
+
+
+def _gt_row_priority(row: dict[str, Any]) -> tuple[int, str]:
+    """Priority rank for duplicate filename entries in ``ground_truth_index.json``.
+
+    Strict order: human review (3) > manual_trim (2) > auto_verified (1).
+    Tie-break by ``updatedAt`` string descending.
+    """
+    source = str(row.get("source") or "").lower()
+    auto_status = str(row.get("autoStatus") or "").upper()
+    if source == "auto_verified":
+        rank = 1
+    elif source == "manual_trim" or auto_status == "MANUAL_TRIM":
+        rank = 2
+    else:
+        rank = 3
+    return (rank, str(row.get("updatedAt") or ""))
+
+
+def load_ground_truth_by_file(root: Path) -> dict[str, dict[str, Any]]:
+    """Load ``ground_truth_index.json`` without letting ``auto_verified`` overwrite human reviews."""
+    gt_path = root / "audits" / "ground_truth_index.json"
+    if not gt_path.exists():
+        return {}
+    raw = json.loads(gt_path.read_text(encoding="utf-8"))
+    out: dict[str, dict[str, Any]] = {}
+    if isinstance(raw, dict):
+        for val in raw.values():
+            if not isinstance(val, dict) or not val.get("fileName"):
+                continue
+            fn = str(val["fileName"])
+            prev = out.get(fn)
+            if prev is None or _gt_row_priority(val) > _gt_row_priority(prev):
+                out[fn] = val
+    return out
+
+
 def _parse_gt_reps(row: dict[str, Any]) -> float:
     for k in ("groundTruthReps", "loggedReps"):
         val = row.get(k)
@@ -301,8 +357,18 @@ def classify_labeled_clip(
     if auto_status == "BOGUS_NON_LIFT":
         return None, 0.0, 0.0, 0.0, "ambiguous_bogus_non_lift"
 
+    # Guard against stale GT bounds saved before a clip was re-trimmed on disk
     ts = (gt_row or {}).get("trimStartSec")
     te = (gt_row or {}).get("trimEndSec")
+    orig_dur = (gt_row or {}).get("origDurSec")
+    if ts is not None and te is not None and orig_dur is not None:
+        try:
+            orig_f = float(orig_dur)
+            if math.isfinite(orig_f) and abs(orig_f - dur) > 1.0:
+                return None, 0.0, 0.0, 0.0, "stale_orig_dur_mismatch"
+        except (TypeError, ValueError):
+            pass
+
     has_valid_bounds = False
     ts_f = 0.0
     te_f = dur
@@ -371,14 +437,8 @@ def main() -> int:
             if fn:
                 meta_by_file[fn] = row
 
-    # Load ground truth index
-    gt_by_file: dict[str, dict[str, Any]] = {}
-    gt_path = args.root / "audits" / "ground_truth_index.json"
-    if gt_path.exists():
-        raw_gt = json.loads(gt_path.read_text(encoding="utf-8"))
-        for val in raw_gt.values():
-            if isinstance(val, dict) and val.get("fileName"):
-                gt_by_file[str(val["fileName"])] = val
+    # Load ground truth index with priority merge (human review > manual_trim > auto_verified)
+    gt_by_file = load_ground_truth_by_file(args.root)
 
     # Load manual trims
     mt_by_file: dict[str, dict[str, Any]] = {}
@@ -414,6 +474,8 @@ def main() -> int:
         ex_name = str((gt_row or {}).get("exName") or (mt_row or {}).get("exName") or meta.get("exName") or fn)
         camera = str(meta.get("camera") or (mt_row or {}).get("camera") or "unknown")
         gt_reps = _parse_gt_reps(gt_row or meta)
+        is_unilat = is_unilateral_exercise(ex_id, ex_name)
+        phys_reps = (2.0 * gt_reps) if (is_unilat and gt_reps > 0.0) else gt_reps
         included.append(
             {
                 "file_name": fn,
@@ -428,6 +490,8 @@ def main() -> int:
                 "duration_est": float(dur),
                 "weight": float(weight),
                 "gt_reps": float(gt_reps),
+                "is_unilateral": bool(is_unilat),
+                "physical_reps": float(phys_reps),
                 "reason": reason,
             }
         )
@@ -458,6 +522,8 @@ def main() -> int:
     durations: list[float] = []
     weights: list[float] = []
     gt_reps_list: list[float] = []
+    is_unilateral_list: list[bool] = []
+    physical_reps_list: list[float] = []
     has_margin_list: list[bool] = []
     present_fracs: list[float] = []
 
@@ -502,6 +568,8 @@ def main() -> int:
         durations.append(float(dur))
         weights.append(float(item["weight"]))
         gt_reps_list.append(float(item["gt_reps"]))
+        is_unilateral_list.append(bool(item["is_unilateral"]))
+        physical_reps_list.append(float(item["physical_reps"]))
         has_margin_list.append(has_margin)
         present_fracs.append(float(np.mean(feats[:, 0])))
 
@@ -540,6 +608,8 @@ def main() -> int:
         duration=np.asarray(durations, dtype=np.float32),
         weights=np.asarray(weights, dtype=np.float32),
         gt_reps=np.asarray(gt_reps_list, dtype=np.float32),
+        is_unilateral=np.asarray(is_unilateral_list, dtype=bool),
+        physical_reps=np.asarray(physical_reps_list, dtype=np.float32),
         has_margin=np.asarray(has_margin_list, dtype=bool),
     )
 
@@ -561,6 +631,7 @@ def main() -> int:
         "num_negative_frames": int(np.sum(packed_labels <= 0.5)),
         "num_clips_with_margin": int(sum(has_margin_list)),
         "num_clips_with_gt_reps": int(sum(1 for r in gt_reps_list if r > 0)),
+        "num_unilateral_clips": int(sum(is_unilateral_list)),
         "unique_dates": sorted(set(group_keys)),
         "mean_present_frac": round(float(np.mean(present_fracs)), 4),
         "tier_counts": tier_counts,

@@ -113,6 +113,19 @@ def resolve_gemini_api_key(root: Path = DEFAULT_ROOT) -> str:
     raise RuntimeError(f"Gemini API key not found in env or {sec_path}")
 
 
+def _gt_row_priority(row: dict[str, Any]) -> tuple[int, str]:
+    """Priority rank for duplicate filename entries: human review (3) > manual_trim (2) > auto_verified (1)."""
+    source = str(row.get("source") or "").lower()
+    auto_status = str(row.get("autoStatus") or "").upper()
+    if source == "auto_verified":
+        rank = 1
+    elif source == "manual_trim" or auto_status == "MANUAL_TRIM":
+        rank = 2
+    else:
+        rank = 3
+    return (rank, str(row.get("updatedAt") or ""))
+
+
 def _load_ground_truth_by_file(root: Path) -> dict[str, dict[str, Any]]:
     gt_path = root / "audits" / "ground_truth_index.json"
     if not gt_path.exists():
@@ -121,8 +134,12 @@ def _load_ground_truth_by_file(root: Path) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     if isinstance(raw, dict):
         for val in raw.values():
-            if isinstance(val, dict) and val.get("fileName"):
-                out[str(val["fileName"])] = val
+            if not isinstance(val, dict) or not val.get("fileName"):
+                continue
+            fn = str(val["fileName"])
+            prev = out.get(fn)
+            if prev is None or _gt_row_priority(val) > _gt_row_priority(prev):
+                out[fn] = val
     return out
 
 
@@ -600,23 +617,64 @@ def main() -> int:
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--pilot", action="store_true", help="Run 12-clip stratified GT pilot")
     group.add_argument("--all", action="store_true", help="Run full resumable triage")
+    group.add_argument("--rescore-only", action="store_true", help="Refresh GT fields & reports from existing JSONL with zero API calls")
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--workers", type=int, default=MAX_WORKERS)
     parser.add_argument("--force", action="store_true", help="Ignore existing checkpoint records")
     args = parser.parse_args()
 
+    gt_by_file = _load_ground_truth_by_file(args.root)
+    audits_dir = args.root / "audits"
+    audits_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.rescore_only:
+        ckpt_path = audits_dir / "gemini_vision_triage.jsonl"
+        summary_path = audits_dir / "gemini_vision_triage_summary.json"
+        report_path = audits_dir / "gemini_vision_triage_report.md"
+        done_map = load_checkpoint(ckpt_path)
+        if not done_map:
+            print(f"[triage] ERROR: no existing records in {ckpt_path}")
+            return 1
+        updated_records: list[dict[str, Any]] = []
+        changed = 0
+        for rec in done_map.values():
+            fn = str(rec.get("file_name") or "")
+            gt_row = gt_by_file.get(fn)
+            new_exp = _gt_expected_label(gt_row) if gt_row else None
+            new_status = gt_row.get("autoStatus") if gt_row else None
+            new_verdicts = gt_row.get("verdicts") if gt_row else None
+            if (
+                rec.get("gt_expected") != new_exp
+                or rec.get("gt_auto_status") != new_status
+                or rec.get("gt_verdicts") != new_verdicts
+            ):
+                changed += 1
+            rec["gt_expected"] = new_exp
+            rec["gt_auto_status"] = new_status
+            rec["gt_verdicts"] = new_verdicts
+            updated_records.append(rec)
+        updated_records.sort(key=lambda r: (r.get("date", ""), r.get("file_name", "")))
+        ckpt_path.write_text("\n".join(json.dumps(r) for r in updated_records) + "\n", encoding="utf-8")
+        summary = build_summary_and_report(
+            updated_records,
+            mode="all",
+            model_name=str(updated_records[0].get("model") or args.model),
+            out_summary_json=summary_path,
+            out_report_md=report_path,
+        )
+        print(f"[triage] RESCORE ONLY: refreshed {len(updated_records)} records ({changed} GT labels updated, 0 API calls)")
+        print("[triage] SUMMARY:", json.dumps({k: v for k, v in summary.items() if k != "review_queue"}, indent=2))
+        return 0
+
     from google import genai  # type: ignore
 
     api_key = resolve_gemini_api_key(args.root)
     client = genai.Client(api_key=api_key)
 
-    gt_by_file = _load_ground_truth_by_file(args.root)
     all_targets = build_clip_targets(args.root)
     targets = select_pilot_targets(all_targets, gt_by_file) if args.pilot else all_targets
 
-    audits_dir = args.root / "audits"
-    audits_dir.mkdir(parents=True, exist_ok=True)
     ckpt_path = audits_dir / ("gemini_vision_triage_pilot.jsonl" if args.pilot else "gemini_vision_triage.jsonl")
     summary_path = audits_dir / ("gemini_vision_triage_pilot_summary.json" if args.pilot else "gemini_vision_triage_summary.json")
     report_path = audits_dir / ("gemini_vision_triage_pilot_report.md" if args.pilot else "gemini_vision_triage_report.md")

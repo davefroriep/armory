@@ -221,6 +221,90 @@ class TemporalPipelineTests(unittest.TestCase):
         self.assertAlmostEqual(span[0], 2.0, delta=0.4)
         self.assertAlmostEqual(span[1], 6.8, delta=0.4)
 
+    def test_ground_truth_priority_merge_preserves_human_reviews(self) -> None:
+        human_row = {
+            "fileName": "Lat_Pulldown_test.mp4",
+            "autoStatus": "OK",
+            "verdicts": ["end_cut_off"],
+            "trimStartSec": 1.5,
+            "trimEndSec": 28.0,
+            "updatedAt": "2026-12-08T10:00:00",
+        }
+        auto_row = {
+            "fileName": "Lat_Pulldown_test.mp4",
+            "source": "auto_verified",
+            "autoStatus": "OK",
+            "verdicts": ["CLEAN"],
+            "updatedAt": "2026-12-09T10:00:00",
+        }
+        manual_row = {
+            "fileName": "Manual_test.mp4",
+            "source": "manual_trim",
+            "autoStatus": "MANUAL_TRIM",
+            "verdicts": ["manual_trim_confirmed"],
+            "updatedAt": "2026-12-08T10:00:00",
+        }
+        auto_manual = {
+            "fileName": "Manual_test.mp4",
+            "source": "auto_verified",
+            "autoStatus": "OK",
+            "verdicts": ["CLEAN"],
+            "updatedAt": "2026-12-10T10:00:00",
+        }
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            audits = root / "audits"
+            audits.mkdir(parents=True)
+            # Put auto_verified AFTER human/manual so naive dict overwrite fails
+            payload = {
+                "human|Lat_Pulldown_test.mp4": human_row,
+                "auto_verified|Lat_Pulldown_test.mp4": auto_row,
+                "manual|Manual_test.mp4": manual_row,
+                "auto_verified|Manual_test.mp4": auto_manual,
+            }
+            (audits / "ground_truth_index.json").write_text(json.dumps(payload), encoding="utf-8")
+
+            etd_map = etd.load_ground_truth_by_file(root)
+            gvt_map = gvt._load_ground_truth_by_file(root)
+            for m in (etd_map, gvt_map):
+                self.assertEqual(m["Lat_Pulldown_test.mp4"]["verdicts"], ["end_cut_off"])
+                self.assertEqual(m["Lat_Pulldown_test.mp4"]["trimStartSec"], 1.5)
+                self.assertEqual(m["Manual_test.mp4"]["autoStatus"], "MANUAL_TRIM")
+
+    def test_stale_orig_dur_mismatch_rejected(self) -> None:
+        stale_row = {
+            "autoStatus": "TRIM_LOOSE",
+            "verdicts": ["rep_count_off"],
+            "trimStartSec": 9.2,
+            "trimEndSec": 30.9,
+            "origDurSec": 30.9,
+        }
+        # Disk clip was already re-trimmed down to 25.6s
+        tier, *_ , rsn = etd.classify_labeled_clip("Deadlift_204552_84954a.mp4", stale_row, None, 25.6)
+        self.assertIsNone(tier)
+        self.assertEqual(rsn, "stale_orig_dur_mismatch")
+
+    def test_is_unilateral_exercise_helper(self) -> None:
+        self.assertTrue(etd.is_unilateral_exercise("bulgarian-split-squat", "Bulgarian Split Squat"))
+        self.assertTrue(etd.is_unilateral_exercise("", "Single-Arm Dumbbell Row"))
+        self.assertFalse(etd.is_unilateral_exercise("barbell-bench-press", "Barbell Bench Press"))
+        self.assertFalse(etd.is_unilateral_exercise("deadlift", "Deadlift"))
+
+    def test_augment_features_never_mirrors_fixed_camera(self) -> None:
+        import random
+
+        feats = np.zeros((20, 28), dtype=np.float32)
+        feats[:, 0] = 1.0   # present
+        feats[:, 1] = 0.25  # cx (left side of fixed camera frame)
+        feats[:, 12] = 0.22 # ankle_x
+        rng = random.Random(123)
+        for _ in range(40):
+            aug = tlt._augment_features(feats, rng)
+            present = aug[:, 0] > 0.5
+            # Should stay near 0.25, never flip to ~0.75
+            self.assertTrue(np.all(aug[present, 1] < 0.40))
+            self.assertTrue(np.all(aug[present, 12] < 0.40))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

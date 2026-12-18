@@ -132,6 +132,10 @@ def load_dataset(npz_path: Path) -> list[dict[str, Any]]:
     weights = data["weights"].astype(np.float32)
     gt_reps = data["gt_reps"].astype(np.float32)
     has_margin = data["has_margin"].astype(bool)
+    ex_ids = data["ex_ids"] if "ex_ids" in data.files else np.array([""] * len(clip_ids))
+    ex_names = data["ex_names"] if "ex_names" in data.files else np.array([""] * len(clip_ids))
+    cameras = data["cameras"] if "cameras" in data.files else np.array([""] * len(clip_ids))
+    is_unilateral = data["is_unilateral"].astype(bool) if "is_unilateral" in data.files else np.zeros(len(clip_ids), dtype=bool)
 
     samples: list[dict[str, Any]] = []
     for i in range(len(clip_ids)):
@@ -144,6 +148,10 @@ def load_dataset(npz_path: Path) -> list[dict[str, Any]]:
                 "clip_id": str(clip_ids[i]),
                 "group": str(group_keys[i]),
                 "tier": str(tiers[i]),
+                "ex_id": str(ex_ids[i]),
+                "ex_name": str(ex_names[i]),
+                "camera": str(cameras[i]),
+                "is_unilateral": bool(is_unilateral[i]),
                 "features": feats[s:e].copy(),
                 "times": times[s:e].copy(),
                 "labels": labels[s:e].copy(),
@@ -208,13 +216,9 @@ def _sample_idle_chunk(snippets: list[np.ndarray], target_len: int, rng: random.
 
 
 def _augment_features(feats: np.ndarray, rng: random.Random) -> np.ndarray:
+    """Light coordinate jitter & short dropout bursts (no horizontal flip on fixed wall cameras)."""
     out = feats.copy()
     present = out[:, 0] > 0.5
-    # Horizontal mirror (p=0.5)
-    if rng.random() < 0.5:
-        out[present, 1] = 1.0 - out[present, 1]  # cx
-        out[present, 12] = 1.0 - out[present, 12]  # ankle_x
-        out[present, 16] = -out[present, 16]  # d_cx
     # Light coordinate jitter on present frames
     if rng.random() < 0.8:
         noise = np.random.normal(0.0, 0.005, size=out.shape).astype(np.float32)
@@ -430,10 +434,10 @@ def train_one_model(
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-2)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, epochs))
 
-    best_score = -1.0
-    best_state: dict[str, torch.Tensor] | None = None
-
-    for ep in range(1, epochs + 1):
+    # Fixed-epoch schedule with no validation-fold checkpoint peeking (keeps CV folds honest
+    # and matches final full-data training). `val_samples` is retained for signature compatibility.
+    _ = val_samples
+    for _ep in range(1, epochs + 1):
         model.train()
         for _ in range(steps_per_epoch):
             x, y, m, w, reps = build_augmented_batch(
@@ -451,15 +455,6 @@ def train_one_model(
             opt.step()
         sched.step()
 
-        if val_samples is not None and (ep % 10 == 0 or ep == epochs):
-            metrics = evaluate_samples(model, val_samples, device)
-            score = metrics["frame_f1"] if metrics["frame_f1"] is not None else 0.0
-            if score >= best_score:
-                best_score = score
-                best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
-
-    if best_state is not None:
-        model.load_state_dict({k: v.to(device) for k, v in best_state.items()})
     model.eval()
     return model
 
@@ -536,20 +531,44 @@ def evaluate_samples(
     }
 
 
-def evaluate_baseline_detector(samples: list[dict[str, Any]]) -> dict[str, Any]:
-    """Apples-to-apples baseline evaluation using ``lift_detector.detect_lift_blocks_from_pose``."""
+def evaluate_baseline_detector(
+    samples: list[dict[str, Any]],
+    root: Path = Path(r"S:\ArmoryCam"),
+) -> dict[str, Any]:
+    """Apples-to-apples calibrated baseline using ``lift_detector.detect_lift_blocks_from_pose``.
+
+    Matches live production settings: loads ``pose_profiles.json``, passes ``expected_reps``
+    when available, and sets ``is_unilateral`` for per-side lifts.
+    """
+    import pose_calibration as pc  # noqa: E402
+
+    profiles_doc = pc.load_pose_profiles(root)
     start_errs: list[float] = []
     end_errs: list[float] = []
     neg_total = 0
     neg_rejected = 0
     missed_pos = 0
+    matched_profiles = 0
 
     for s in samples:
         pfs = etd.features_to_pose_frames(s["features"], s["times"])
+        cal_profile = pc.lookup_pose_profile(
+            profiles_doc,
+            ex_id=s.get("ex_id", ""),
+            ex_name=s.get("ex_name", ""),
+            camera=s.get("camera", ""),
+        )
+        if cal_profile is not None:
+            matched_profiles += 1
+        exp_reps = float(s["gt_reps"]) if float(s.get("gt_reps", -1.0)) > 0.0 else None
+        is_unilat = bool(s.get("is_unilateral", False))
         blocks = lift_detector.detect_lift_blocks_from_pose(
             pfs,
             clip_dur_sec=s["duration"],
             multi_block=False,
+            expected_reps=exp_reps,
+            is_unilateral=is_unilat,
+            cal_profile=cal_profile,
         )
         if s["is_negative"]:
             neg_total += 1
@@ -569,6 +588,7 @@ def evaluate_baseline_detector(samples: list[dict[str, Any]]) -> dict[str, Any]:
             end_errs.append(dur_set * 0.5)
 
     return {
+        "calibrated_profiles_matched": matched_profiles,
         "start_mae_sec": round(float(np.mean(start_errs)), 3) if start_errs else None,
         "end_mae_sec": round(float(np.mean(end_errs)), 3) if end_errs else None,
         "margin_clips": len(start_errs),
