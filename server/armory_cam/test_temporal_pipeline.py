@@ -1,0 +1,226 @@
+"""Verification tests for Armory Vision temporal & Gemini triage pipelines.
+
+Runs cleanly with either ``python -m unittest server/armory_cam/test_temporal_pipeline.py``
+or ``pytest server/armory_cam/test_temporal_pipeline.py``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import cv2
+import numpy as np
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+import export_temporal_dataset as etd  # noqa: E402
+import gemini_vision_triage as gvt  # noqa: E402
+import lift_detector  # noqa: E402
+import train_lift_temporal as tlt  # noqa: E402
+
+ONNX_PATH = Path(r"S:\ArmoryCam\models\lift_temporal.onnx")
+META_PATH = Path(r"S:\ArmoryCam\models\lift_temporal_meta.json")
+DATASET_PATH = Path(r"S:\ArmoryCam\training\lift_temporal_dataset.npz")
+NOTEBOOK_PATH = _HERE / "notebooks" / "train_lift_temporal_colab.ipynb"
+
+
+def _make_synthetic_pose_frames(n: int = 30) -> list[lift_detector.PoseFrame]:
+    frames: list[lift_detector.PoseFrame] = []
+    for i in range(n):
+        t = round(i * 0.2, 3)
+        if 8 <= i <= 9:
+            frames.append(lift_detector.PoseFrame(t=t, present=False))
+            continue
+        osc = float(np.sin(i * 0.5))
+        frames.append(
+            lift_detector.PoseFrame(
+                t=t,
+                present=True,
+                cx=0.50 + 0.01 * osc,
+                cy=0.55 + 0.05 * osc,
+                bw=0.22,
+                bh=0.60 - 0.06 * osc,
+                torso_ang=15.0 + 10.0 * osc,
+                sh_y=0.35 + 0.06 * osc,
+                hip_y=0.55 + 0.06 * osc,
+                wrist_y=0.45 + 0.10 * osc,
+                wrist_to_sh_y=0.10,
+                elbow_ang=120.0 + 40.0 * osc,
+                knee_ang=140.0 - 30.0 * osc,
+                ankle_x=0.50,
+                ankle_y=0.88,
+                torso_len=0.22,
+                hip_ankle_dy=0.33,
+            )
+        )
+    return frames
+
+
+class TemporalPipelineTests(unittest.TestCase):
+    def test_feature_matrix_determinism_and_roundtrip(self) -> None:
+        pfs = _make_synthetic_pose_frames(30)
+        f1, t1 = etd.build_feature_matrix(pfs)
+        f2, t2 = etd.build_feature_matrix(pfs)
+
+        self.assertEqual(f1.shape, (30, 28))
+        self.assertEqual(f1.dtype, np.float32)
+        self.assertTrue(np.array_equal(f1, f2))
+        self.assertTrue(np.array_equal(t1, t2))
+        self.assertTrue(np.isfinite(f1).all())
+        # Missing frames (idx 8, 9) and first frame after gap (idx 10) must have zero velocities
+        self.assertTrue(np.all(f1[8, :22] == 0.0))
+        self.assertTrue(np.all(f1[9, 16:22] == 0.0))
+        self.assertTrue(np.all(f1[10, 16:22] == 0.0))
+
+        rec = etd.features_to_pose_frames(f1, t1)
+        self.assertEqual(len(rec), len(pfs))
+        self.assertFalse(rec[8].present)
+        self.assertAlmostEqual(rec[5].elbow_ang, pfs[5].elbow_ang, places=4)
+        self.assertAlmostEqual(rec[5].torso_ang, pfs[5].torso_ang, places=4)
+
+    def test_classify_labeled_clip_filters_bad_data(self) -> None:
+        # Unverified TRIM_LOOSE without bounds is excluded
+        tier, *_ = etd.classify_labeled_clip("a.mp4", {"autoStatus": "TRIM_LOOSE", "verdicts": ["clean"]}, None, 30.0)
+        self.assertIsNone(tier)
+        # Ambiguous BOGUS_NON_LIFT Pull-Up is excluded
+        tier, *_ = etd.classify_labeled_clip("b.mp4", {"autoStatus": "BOGUS_NON_LIFT", "verdicts": ["clean"], "notes": ""}, None, 25.0)
+        self.assertIsNone(tier)
+        # Confirmed non-lift becomes negative
+        tier, _, _, w, _ = etd.classify_labeled_clip("c.mp4", {"autoStatus": "BOGUS_NON_LIFT", "verdicts": ["not_a_lift"]}, None, 20.0)
+        self.assertEqual(tier, "confirmed_negative")
+        self.assertEqual(w, 2.0)
+        # Manual trim gets highest weight
+        tier, ts, te, w, _ = etd.classify_labeled_clip("d.mp4", {"autoStatus": "MANUAL_TRIM", "trimStartSec": 2.0, "trimEndSec": 18.0}, None, 22.0)
+        self.assertEqual(tier, "manual_trim")
+        self.assertEqual((ts, te, w), (2.0, 18.0, 2.5))
+        # Human reviewed with end_cut_off is excluded
+        tier, *_ = etd.classify_labeled_clip("e.mp4", {"autoStatus": "OK", "trimStartSec": 1.0, "trimEndSec": 18.0, "verdicts": ["end_cut_off"]}, None, 20.0)
+        self.assertIsNone(tier)
+
+    def test_triage_schema_validation_and_strip_crop(self) -> None:
+        clean = gvt.validate_triage_payload(
+            {
+                "verdict": "invalid_value",
+                "confidence": 1.7,
+                "start_issue": "BOGUS",
+                "end_issue": "too_late_walkout",
+                "person_lifting_in_middle": True,
+                "reason": "x" * 200,
+            }
+        )
+        self.assertEqual(clean["verdict"], "NEEDS_HUMAN_REVIEW")
+        self.assertEqual(clean["confidence"], 1.0)
+        self.assertEqual(clean["start_issue"], "unclear")
+        self.assertEqual(clean["end_issue"], "too_late_walkout")
+        self.assertEqual(len(clean["reason"]), 140)
+
+        with tempfile.TemporaryDirectory() as td:
+            img = np.full((274, 800, 3), 120, dtype=np.uint8)
+            img[:34, :, :] = (0, 0, 255)  # old status banner
+            img[:, :4, :] = (0, 255, 0)   # old colored border
+            img[:, -4:, :] = (0, 255, 0)
+            p = Path(td) / "strip.jpg"
+            self.assertTrue(cv2.imwrite(str(p), img))
+            cropped_bytes = gvt.crop_existing_strip_jpeg(p)
+            decoded = cv2.imdecode(np.frombuffer(cropped_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+            self.assertIsNotNone(decoded)
+            self.assertLess(decoded.shape[0], 240)
+            self.assertEqual(decoded.shape[1], 792)
+            b, g, r = [int(v) for v in decoded[0, 100]]
+            self.assertLess(abs(r - b), 20)
+            self.assertLess(abs(g - 120), 20)
+
+    def test_resolve_gemini_api_key_precedence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sec = root / "tts_secrets.json"
+            sec.write_text(
+                json.dumps({"geminiKey": "LEGACY_DUMMY", "exerciseAnalyzerGeminiKey": "PAID_DUMMY"}),
+                encoding="utf-8",
+            )
+            env_clean = {k: v for k, v in os.environ.items() if k not in ("GEMINI_API_KEY", "GOOGLE_API_KEY")}
+            with mock.patch.dict(os.environ, env_clean, clear=True):
+                self.assertEqual(gvt.resolve_gemini_api_key(root), "PAID_DUMMY")
+                sec.write_text(json.dumps({"geminiKey": "LEGACY_DUMMY"}), encoding="utf-8")
+                self.assertEqual(gvt.resolve_gemini_api_key(root), "LEGACY_DUMMY")
+            with mock.patch.dict(os.environ, {**env_clean, "GEMINI_API_KEY": "ENV_DUMMY"}, clear=True):
+                self.assertEqual(gvt.resolve_gemini_api_key(root), "ENV_DUMMY")
+
+    def test_colab_notebook_is_valid_json(self) -> None:
+        self.assertTrue(NOTEBOOK_PATH.exists())
+        nb = json.loads(NOTEBOOK_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(nb["nbformat"], 4)
+        self.assertGreaterEqual(len(nb["cells"]), 5)
+        joined = "\n".join("".join(c.get("source", [])) for c in nb["cells"])
+        self.assertIn("LiftTemporalNet", joined)
+        self.assertIn("lift_temporal.onnx", joined)
+        self.assertIn("GroupKFold", joined)
+
+    def test_dataset_bundle_integrity(self) -> None:
+        if not DATASET_PATH.exists():
+            self.skipTest("Dataset not exported yet")
+        d = np.load(DATASET_PATH, allow_pickle=False)
+        feats = d["features"]
+        self.assertEqual(feats.ndim, 2)
+        self.assertEqual(feats.shape[1], 28)
+        self.assertTrue(np.isfinite(feats).all())
+        self.assertLess(DATASET_PATH.stat().st_size, 10 * 1024 * 1024)
+
+    def test_onnx_dynamic_shapes_size_and_latency(self) -> None:
+        if not ONNX_PATH.exists():
+            self.skipTest("ONNX model not trained yet")
+        import onnxruntime as ort  # type: ignore
+
+        size_mb = ONNX_PATH.stat().st_size / (1024.0 * 1024.0)
+        self.assertLess(size_mb, 2.0, f"ONNX too large: {size_mb:.3f} MB")
+
+        sess = ort.InferenceSession(str(ONNX_PATH), providers=["CPUExecutionProvider"])
+        for t_len in (50, 300, 600):
+            arr = np.random.randn(1, t_len, 28).astype(np.float32)
+            logits, rep_d = sess.run(None, {"features": arr})
+            self.assertEqual(logits.shape, (1, t_len))
+            self.assertEqual(rep_d.shape, (1, t_len))
+            self.assertTrue(np.isfinite(logits).all())
+            self.assertTrue(np.isfinite(rep_d).all())
+            self.assertTrue((rep_d >= 0.0).all())
+
+        bench = np.random.randn(1, 300, 28).astype(np.float32)
+        for _ in range(10):
+            sess.run(None, {"features": bench})
+        lat_ms = []
+        for _ in range(100):
+            t0 = time.perf_counter()
+            sess.run(None, {"features": bench})
+            lat_ms.append((time.perf_counter() - t0) * 1000.0)
+        p50 = float(np.percentile(lat_ms, 50))
+        p95 = float(np.percentile(lat_ms, 95))
+        print(f"[test] CPU ORT latency T=300: p50={p50:.3f} ms, p95={p95:.3f} ms, size={size_mb:.3f} MB")
+        self.assertLess(p50, 5.0, f"CPU latency too high: p50={p50:.3f} ms p95={p95:.3f} ms")
+
+        if META_PATH.exists():
+            meta = json.loads(META_PATH.read_text(encoding="utf-8"))
+            self.assertLess(meta["onnx"]["max_abs_diff"], 1e-4)
+
+    def test_decode_active_span_hysteresis(self) -> None:
+        times = np.arange(50, dtype=np.float32) * 0.2
+        probs = np.zeros(50, dtype=np.float32)
+        probs[10:35] = 0.9
+        probs[20] = 0.2  # single-frame dip should be bridged
+        span = tlt.decode_active_span(probs, times)
+        self.assertIsNotNone(span)
+        assert span is not None
+        self.assertAlmostEqual(span[0], 2.0, delta=0.4)
+        self.assertAlmostEqual(span[1], 6.8, delta=0.4)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
