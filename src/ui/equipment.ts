@@ -15,6 +15,7 @@ import { getSettings, settingsChanged, updateSettings } from '../store/settings'
 import { EQUIPMENT_LABEL, type WorkoutMeta } from '../types';
 import { ICON, esc, syncModalInert, wireModalBackdrop } from './dom';
 import { equipmentProgramCard, revFooter, topbar, wireCalendar, wireChips } from './chrome';
+import { cardioTabBar } from './cardioAnalytics';
 import { toast } from './lifts/kit';
 import { openStepSheet } from './program';
 
@@ -202,19 +203,11 @@ function bikeEquipmentScreen(root: HTMLElement, eq: 'airbike' | 'spin' | 'treadm
     const hid = arranged.hidden.length
       ? `<details class="hid" ${editing ? 'open' : ''}><summary>HIDDEN · ${arranged.hidden.length}</summary>${arranged.hidden.map(hiddenRow).join('')}</details>`
       : '';
-    const recentHtml = !editing && !guest && rides.length
-      ? `<h2 class="sec">${eq === 'treadmill' ? 'RECENT RUNS' : 'RECENT RIDES'}</h2><section class="card cal">${rides.slice(0, 6).map((m) => {
-          const dStr = new Date(m.startEpochMs).toLocaleDateString([], { month: 'short', day: 'numeric' });
-          const distMi = eq === 'treadmill' && m.distanceM ? `${(m.distanceM / 1609.344).toFixed(2)} mi` : '';
-          const sub = [dStr, `${Math.max(1, Math.round(m.seconds / 60))} min`, distMi, m.avgW > 0 ? `${Math.round(m.avgW)} W` : '', m.avgHr > 0 ? `${Math.round(m.avgHr)} bpm` : ''].filter(Boolean).join(' · ');
-          return `<div class="cal-item"><a class="cal-link" href="#/${eq}/w/${m.id}"><span class="cal-ico ${eq}">${ICON[eq]}</span><span class="cal-txt"><b>${esc(m.name)}</b><small>${esc(sub)}</small></span><span class="chev">›</span></a></div>`;
-        }).join('')}</section>`
-      : '';
     const guestBanner = guest
       ? `<section class="card guest-banner"><span><b>GUEST MODE · NO UPLOAD</b><small>Pick any workout to confirm a starting target. Uses fixed timers and skips Dave's log.</small></span><button class="btn sm" type="button" id="guestExit">Exit Guest</button></section>`
       : '';
     root.innerHTML = `${topbar({ back: '#/', title: EQUIPMENT_LABEL[eq], bike: true, cog: true })}
-      <main class="page">
+      <main class="page${guest ? '' : ' has-tabs'}">
         ${guest ? guestBanner : equipmentProgramCard(eq, todays)}
         <div class="sec-row">
           <h2 class="sec">PROGRAMS</h2>
@@ -226,16 +219,16 @@ function bikeEquipmentScreen(root: HTMLElement, eq: 'airbike' | 'spin' | 'treadm
         ${!editing && eq === 'treadmill' ? `<a class="free free-top" href="#/${eq}/p/${freeId}${guest ? '?guest=1' : ''}"><span>${ICON[eq]}</span><b>Free Run / Walk</b><small>Freestyle speed, incline &amp; timed rest</small><i>›</i></a>` : ''}
         <div class="progs">${list}</div>
         ${editing || eq === 'treadmill' ? '' : `<a class="free" href="#/${eq}/p/${freeId}${guest ? '?guest=1' : ''}"><span>${ICON[eq]}</span><b>Free Ride</b><small>${eq === 'spin' ? 'Manual resistance · ride &amp; record' : 'Just ride &amp; record'}</small><i>›</i></a>`}
-        ${recentHtml}
         ${hid}
         ${revFooter()}
-      </main>`;
+      </main>
+      ${guest ? '' : cardioTabBar(eq, 'train')}`;
   };
   paint();
   let dead = false;
   void allMeta().then((ms) => {
     if (dead) return;
-    rides = ms.filter((m) => m.status === 'saved' && m.equipment === eq).sort((a, b) => b.startEpochMs - a.startEpochMs);
+    rides = ms.filter((m) => m.status === 'saved' && m.equipment === eq && m.programId !== 'ruck').sort((a, b) => b.startEpochMs - a.startEpochMs);
     paint();
   });
 

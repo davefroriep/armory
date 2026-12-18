@@ -23,6 +23,7 @@ import { workoutKeepAlive } from '../workout/keepAlive';
 import { Recorder } from '../workout/recorder';
 import { discard } from '../workout/sync';
 import { revFooter, topbar, wireChips } from './chrome';
+import { cardioTabBar } from './cardioAnalytics';
 import { $, ICON, esc, hms, mmss } from './dom';
 import { ZONE_COLOR, hrZone } from './hr';
 import { confirmSheet, toast } from './lifts/kit';
@@ -152,7 +153,7 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
       ? (tgt.packLb > 0 ? `START INDOOR · ${tgt.packLb} LB` : 'START INDOOR RUCK')
       : (tgt.packLb > 0 ? `START OUTDOOR · ${tgt.packLb} LB` : 'START OUTDOOR RUCK');
     root.innerHTML = `${topbar({ back: '#/', title: indoor ? 'Indoor Ruck' : 'Outdoor Ruck', bike: indoor, room: indoor, cog: true })}
-      <main class="page">
+      <main class="page has-tabs">
         <div class="seg" role="tablist" aria-label="Ruck environment">
           <button type="button" class="${indoor ? 'on' : ''}" data-mode="indoor">Indoor · SmartTread</button>
           <button type="button" class="${!indoor ? 'on' : ''}" data-mode="outdoor">Outdoor · GPS</button>
@@ -179,7 +180,8 @@ export function strengthHrScreen(root: HTMLElement, query?: URLSearchParams): ()
         </div>
         <p class="hint c">Syncs to Intervals.icu as a Walk activity + streams live Ruck Coach view to TV Wallboard.</p>
         ${revFooter()}
-      </main>`;
+      </main>
+      ${cardioTabBar('ruck', 'train')}`;
 
     offChips?.();
     offChips = wireChips(root);

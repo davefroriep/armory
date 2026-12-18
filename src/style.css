@@ -1374,6 +1374,46 @@ a.metro { text-decoration: none; }
 .hud.ruck-hud .tread-next { --nph: var(--amber); }
 .hud.ruck-hud .tx-r { flex-direction: column; align-items: flex-end; gap: 0; }
 .hud.ruck-hud .tx-mph { font-size: clamp(2.1rem, 10vw, 2.8rem); }
+
+/* ---------- Unified Cardio & Ruck History / Progress ---------- */
+.page.has-tabs { padding-bottom: calc(96px + var(--sab)); }
+.ctabs { position: fixed; bottom: 0; left: 50%; transform: translateX(-50%); width: 100%; max-width: 560px; z-index: 30; display: grid; grid-template-columns: repeat(3, 1fr); background: rgba(12, 15, 19, .96); backdrop-filter: blur(10px); border-top: 1px solid var(--line); padding: 6px 6px calc(6px + var(--sab)); }
+.ctabs a { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 6px 0; color: var(--mut); font-size: .66rem; font-weight: 800; letter-spacing: .05em; border-radius: 12px; }
+.ctabs a svg { width: 24px; height: 24px; }
+.ctabs a.on { color: var(--blue); }
+
+.empty { color: var(--mut); text-align: center; padding: 18px 8px; font-size: .9rem; line-height: 1.45; }
+.empty.big { padding: 42px 12px; font-size: 1rem; }
+.stp { width: 42px; height: 42px; border-radius: 12px; background: var(--card2); font-size: 1.4rem; font-weight: 700; display: grid; place-items: center; color: #fff; }
+.stp:disabled { opacity: .3; }
+.stp:active:not(:disabled) { background: #26303c; }
+.cm-h { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.cm-h b { font-size: .98rem; }
+.stats.three { grid-template-columns: repeat(3, 1fr); }
+.stats.flat div { background: var(--card2); }
+.chart { width: 100%; height: auto; display: block; }
+.lrow { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid #1f2630; width: 100%; text-align: left; }
+.lrow:first-of-type { border-top: 0; }
+.lr-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.lr-main b { font-size: .92rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lr-main small { color: var(--mut); font-size: .76rem; font-variant-numeric: tabular-nums; }
+.lr-e1 { flex: none; text-align: right; }
+
+.cp-filters { display: flex; gap: 7px; overflow-x: auto; padding: 2px 0; scrollbar-width: none; }
+.cp-filters::-webkit-scrollbar { display: none; }
+.cp-pill { flex: none; padding: 7px 12px; border-radius: 999px; background: var(--card); border: 1px solid var(--line); color: var(--mut); font-size: .78rem; font-weight: 800; white-space: nowrap; }
+.cp-pill.on { background: rgba(30, 155, 255, .16); border-color: rgba(30, 155, 255, .55); color: #7cc4ff; }
+.cp-sess-btn { width: 100%; text-align: left; }
+.cp-badge { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px; font-size: .62rem; font-weight: 800; letter-spacing: .04em; background: rgba(148, 163, 184, .16); color: #cbd5e1; vertical-align: middle; }
+.cp-prs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.cp-pr { background: var(--card2); border-radius: 14px; padding: 10px 11px; text-align: left; display: flex; flex-direction: column; gap: 2px; border: 1px solid rgba(255, 255, 255, .05); min-width: 0; }
+.cp-pr:active:not(:disabled) { background: #202833; }
+.cp-pr:disabled { opacity: .6; }
+.cp-pr small { color: var(--mut); font-size: .6rem; font-weight: 800; letter-spacing: .1em; }
+.cp-pr b { font-size: 1.24rem; font-weight: 900; color: #fff; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cp-pr em { font-style: normal; font-size: .7rem; color: var(--mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cp-delta { display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: .72rem; font-weight: 800; font-variant-numeric: tabular-nums; background: rgba(30, 155, 255, .14); color: #7cc4ff; }
+.cp-drill-list { max-height: 36dvh; overflow-y: auto; }
 .hud.ruck-hud .tx-unit { font-size: .74rem; letter-spacing: .12em; }
 .go.rk-go { font-size: clamp(1rem, 4.3vw, 1.25rem); padding: 0 12px; white-space: nowrap; }
 .ruck-trim { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 16px 0; }

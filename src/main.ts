@@ -43,9 +43,13 @@ const lazyCardio = (eq: 'airbike' | 'spin' | 'treadmill'): Screen => (r, a, q) =
       ? () => import('./ui/hud').then((m): Screen => (rt, ar, qu) => m.hudScreen(rt, ar.slice(1), qu))
       : a[0] === 'w'
         ? () => import('./ui/cardioWorkout').then((m): Screen => (rt, ar) => m.cardioWorkoutScreen(rt, ar.slice(1)))
-        : () => import('./ui/equipment').then((m): Screen => (rt) => (
-            eq === 'airbike' ? m.airbikeScreen(rt) : eq === 'spin' ? m.spinScreen(rt) : m.treadmillScreen(rt)
-          )),
+        : a[0] === 'history'
+          ? () => import('./ui/cardioAnalytics').then((m): Screen => (rt) => m.cardioHistoryScreen(rt, eq))
+          : a[0] === 'progress'
+            ? () => import('./ui/cardioAnalytics').then((m): Screen => (rt) => m.cardioProgressScreen(rt, eq))
+            : () => import('./ui/equipment').then((m): Screen => (rt) => (
+                eq === 'airbike' ? m.airbikeScreen(rt) : eq === 'spin' ? m.spinScreen(rt) : m.treadmillScreen(rt)
+              )),
   )(r, a, q);
 
 const routes: Record<string, Screen> = {

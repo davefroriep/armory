@@ -16,6 +16,8 @@ const SUB: Record<string, () => Promise<Build>> = {
   exercise: () => import('./exercise').then((m) => (h, a) => m.exerciseScreen(h, a)),
   settings: () => import('./settings').then((m) => (h) => m.liftSettingsScreen(h)),
   hr: () => import('../strength').then((m) => (h, _a, q) => m.strengthHrScreen(h, q)),
+  'hr/history': () => import('../cardioAnalytics').then((c) => (h) => c.cardioHistoryScreen(h, 'ruck')),
+  'hr/progress': () => import('../cardioAnalytics').then((c) => (h) => c.cardioProgressScreen(h, 'ruck')),
 };
 
 /**
@@ -29,7 +31,8 @@ export function liftsScreen(root: HTMLElement, args: string[], query: URLSearchP
   root.appendChild(host);
   let dead = false;
   let cleanup: (() => void) | void;
-  void (SUB[sub] ?? SUB[''])().then((build) => {
+  const key = sub === 'hr' && (rest[0] === 'history' || rest[0] === 'progress') ? `hr/${rest[0]}` : sub;
+  void (SUB[key] ?? SUB[''])().then((build) => {
     if (dead) return;
     cleanup = build(host, rest, query);
   });

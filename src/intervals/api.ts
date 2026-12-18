@@ -204,7 +204,35 @@ export async function fetchEvents(oldest: string, newest: string): Promise<Inter
   return res.json();
 }
 
+export interface IntervalsActivityFull extends IntervalsActivityLite {
+  moving_time?: number | null;
+  elapsed_time?: number | null;
+  distance?: number | null;
+  total_elevation_gain?: number | null;
+  icu_average_watts?: number | null;
+  average_watts?: number | null;
+  icu_weighted_avg_watts?: number | null;
+  max_watts?: number | null;
+  average_cadence?: number | null;
+  max_cadence?: number | null;
+  average_heartrate?: number | null;
+  max_heartrate?: number | null;
+  calories?: number | null;
+  icu_joules?: number | null;
+  icu_rpe?: number | null;
+  icu_training_load?: number | null;
+  icu_hr_zones?: number[] | null;
+  icu_hr_zone_times?: number[] | null;
+  description?: string | null;
+  source?: string | null;
+}
+
 export async function fetchActivities(oldest: string, newest: string): Promise<IntervalsActivityLite[]> {
+  const res = await call(`/athlete/${aid()}/activities?oldest=${encodeURIComponent(oldest)}&newest=${encodeURIComponent(newest)}`);
+  return res.json();
+}
+
+export async function fetchFullActivities(oldest: string, newest: string): Promise<IntervalsActivityFull[]> {
   const res = await call(`/athlete/${aid()}/activities?oldest=${encodeURIComponent(oldest)}&newest=${encodeURIComponent(newest)}`);
   return res.json();
 }
