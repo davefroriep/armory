@@ -350,6 +350,33 @@ class TemporalPipelineTests(unittest.TestCase):
         if cyc_low is not None:
             self.assertNotIn(cyc_low["channel"], ("wrist_spread", "wrist_to_sh_x"))
 
+    def test_torso_cx_prevents_arm_swing_false_walking(self) -> None:
+        # Stationary seated fly where wide arms swing bbox `cx` (0.40..0.52) while torso stays put
+        frames: list[lift_detector.PoseFrame] = []
+        for i in range(40):
+            t = round(i * 0.4, 3)
+            swing = float(np.sin(i * 0.9))
+            frames.append(
+                lift_detector.PoseFrame(
+                    t=t,
+                    present=True,
+                    cx=0.46 + 0.06 * swing,
+                    cy=0.55,
+                    bw=0.75 + 0.15 * swing,
+                    bh=0.86,
+                    sh_y=0.35,
+                    hip_y=0.60,
+                    ankle_x=0.46,  # ankles fallback to torso_cx when off-screen
+                    ankle_y=0.95,
+                    torso_cx=0.46,
+                    wrist_spread=0.40 + 0.35 * swing,
+                    wrist_conf=0.90,
+                )
+            )
+        sigs = lift_detector._compute_kinematic_signals(frames)
+        max_loc = max(s["locomotion"] for s in sigs)
+        self.assertLess(max_loc, 0.05, f"Arm swing falsely triggered walking locomotion={max_loc:.4f}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

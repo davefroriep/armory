@@ -62,6 +62,7 @@ class PoseFrame:
     wrist_to_sh_x: float = 0.0
     wrist_spread: float = 0.0
     wrist_conf: float = 0.0
+    torso_cx: float = 0.0
 
 
 _MODEL_LOCK = threading.Lock()
@@ -343,6 +344,7 @@ _SMOOTH_POSE_ATTRS: tuple[str, ...] = (
     "wrist_to_sh_x",
     "wrist_spread",
     "wrist_conf",
+    "torso_cx",
 )
 
 
@@ -500,6 +502,14 @@ def extract_pose_frames(
             wrist_spread = abs(lw_pt[0] - rw_pt[0]) / max(1, fw)
         else:
             wrist_spread = 0.0
+        if sh is not None and hp is not None:
+            torso_cx = ((sh[0] + hp[0]) * 0.5) / max(1, fw)
+        elif sh is not None:
+            torso_cx = sh[0] / max(1, fw)
+        elif hp is not None:
+            torso_cx = hp[0] / max(1, fw)
+        else:
+            torso_cx = cx
         ankle_x = (ak[0] / max(1, fw)) if ak is not None else cx
         ankle_y = (ak[1] / max(1, fh)) if ak is not None else (y1 / max(1, fh))
         hip_ankle_dy = max(0.0, ankle_y - hip_y)
@@ -553,6 +563,7 @@ def extract_pose_frames(
                 wrist_to_sh_x=wrist_to_sh_x,
                 wrist_spread=wrist_spread,
                 wrist_conf=wrist_conf,
+                torso_cx=torso_cx,
             )
         )
 
@@ -609,6 +620,7 @@ def extract_pose_frames(
                     wrist_to_sh_x=a.wrist_to_sh_x + alpha * (b.wrist_to_sh_x - a.wrist_to_sh_x),
                     wrist_spread=a.wrist_spread + alpha * (b.wrist_spread - a.wrist_spread),
                     wrist_conf=a.wrist_conf + alpha * (b.wrist_conf - a.wrist_conf),
+                    torso_cx=a.torso_cx + alpha * (b.torso_cx - a.torso_cx),
                 )
         i = j
     if use_one_euro:
@@ -638,14 +650,22 @@ def _compute_kinematic_signals(frames: Sequence[PoseFrame]) -> list[dict[str, fl
         win = [frames[j] for j in range(max(0, i - 8), min(n, i + 9)) if frames[j].present and abs(frames[j].t - pf.t) <= 1.65]
         swin = [frames[j] for j in range(max(0, i - 5), min(n, i + 6)) if frames[j].present and abs(frames[j].t - pf.t) <= 0.90]
 
-        cx_span = _window_range([p.cx for p in swin])
+        cx_span = _window_range([p.torso_cx if p.torso_cx > 0.0 else p.cx for p in swin])
         ak_span = _window_range([p.ankle_x for p in swin])
         dt_s = max(0.4, (swin[-1].t - swin[0].t)) if len(swin) >= 2 else 1.0
-        locomotion = max(cx_span, ak_span * 0.85) / dt_s
+        # On wide close-up shots with strong torso_cx stability, avoid arm-swing bbox noise
+        raw_cx_span = _window_range([p.cx for p in swin])
+        locomotion = max(min(cx_span, raw_cx_span), ak_span * 0.85) / dt_s
 
         lwin = [frames[j] for j in range(max(0, i - 8), min(n, i + 9)) if frames[j].present and abs(frames[j].t - pf.t) <= 1.5]
         # Horizontal translation across frame measures true walking; avoid using `bh` delta since squats & hinges compress `bh` vertically.
-        horiz_drift = (abs(lwin[-1].cx - lwin[0].cx) / max(0.5, lwin[-1].t - lwin[0].t)) if len(lwin) >= 2 else 0.0
+        horiz_drift = (
+            min(
+                abs(lwin[-1].cx - lwin[0].cx),
+                abs((lwin[-1].torso_cx if lwin[-1].torso_cx > 0.0 else lwin[-1].cx) - (lwin[0].torso_cx if lwin[0].torso_cx > 0.0 else lwin[0].cx)),
+            )
+            / max(0.5, lwin[-1].t - lwin[0].t)
+        ) if len(lwin) >= 2 else 0.0
         depth_drift = (abs(lwin[-1].bh - lwin[0].bh) / max(0.5, lwin[-1].t - lwin[0].t)) if len(lwin) >= 2 else 0.0
         walk_vel = max(locomotion, horiz_drift * 1.1)
 
@@ -1152,11 +1172,17 @@ def _detect_rep_cycles(
                 continue
         # Kill foreground camera walks while preserving stationary seated machine, standing curl, and overhead pull-up
         if med_bh > 0.78:
-            is_stationary_arm = (
-                cx_std <= 0.055
-                and hip_span <= 0.055
-                and attr in ("elbow_ang", "wrist_y", "wrist_to_sh_x", "wrist_spread", "bw")
-                and rep_count >= 2.5
+            is_stationary_arm = cx_std <= 0.055 and (
+                (
+                    hip_span <= 0.055
+                    and attr in ("elbow_ang", "wrist_y", "wrist_to_sh_x", "wrist_spread", "bw")
+                    and rep_count >= 2.5
+                )
+                or (
+                    hip_span <= 0.090
+                    and attr in ("wrist_spread", "wrist_to_sh_x")
+                    and rep_count >= 3.5
+                )
             )
             is_overhead_hang = cx_std <= 0.055 and med_w2s <= -0.15 and rep_count >= 2.5
             if not (is_stationary_arm or is_overhead_hang):

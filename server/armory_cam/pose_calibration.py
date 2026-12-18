@@ -139,12 +139,21 @@ def extract_golden_sample(
     p_times = np.array([pf.t for pf in pres], dtype=np.float64)
     channel_amps: dict[str, float] = {}
     chan_arrays: dict[str, np.ndarray] = {}
+    pres_wrist_ok = sum(1 for pf in pres if pf.wrist_conf >= 0.25) / max(1, len(pres))
+    pres_spread_ok = sum(
+        1 for pf in pres if pf.wrist_conf >= 0.25 and pf.wrist_spread > 0.01
+    ) / max(1, len(pres))
     for attr, _ in ld._REP_CHANNELS:
         raw = np.array([getattr(pf, attr) for pf in pres], dtype=np.float64)
         interp = np.interp(times, p_times, raw) if len(pres) < len(pose_frames) else raw
         sm = ld._binomial_smooth(interp)
         chan_arrays[attr] = sm
-        channel_amps[attr] = round(float(np.percentile(sm, 90) - np.percentile(sm, 10)), 4)
+        if attr == "wrist_to_sh_x" and pres_wrist_ok < 0.60:
+            channel_amps[attr] = 0.0
+        elif attr == "wrist_spread" and pres_spread_ok < 0.60:
+            channel_amps[attr] = 0.0
+        else:
+            channel_amps[attr] = round(float(np.percentile(sm, 90) - np.percentile(sm, 10)), 4)
 
     # Identify strongest periodic channel inside the verified working window
     cyc = ld._detect_rep_cycles(
@@ -757,7 +766,7 @@ def extract_all_golden_samples(
                 st = vpath.stat()
                 cache_key = (
                     f"{vpath.name}|{st.st_mtime_ns}|{st.st_size}|{mname}|"
-                    f"{src['trimStartSec']}|{src['trimEndSec']}|{src['gtReps']}|{int(pref_seated)}"
+                    f"{src['trimStartSec']}|{src['trimEndSec']}|{src['gtReps']}|{int(pref_seated)}|ch{len(ld._REP_CHANNELS)}"
                 )
             except OSError:
                 cache_key = ""
