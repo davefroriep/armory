@@ -3839,6 +3839,11 @@ class ShowDirector:
                 stage_roles = dict(self._stage_roles)
                 stage_state = dict(self._stage_state)
             v_info = self.list_voices()
+            try:
+                gsc = self._import_clip_generator()
+                v_sa_p, v_proj = gsc.load_vertex_sa_info()
+            except Exception:
+                v_sa_p, v_proj = None, ""
             return {
                 "shows": items,
                 "fxHooks": self.fx_hooks.to_dict(),
@@ -3849,6 +3854,9 @@ class ShowDirector:
                 "kokoroReady": v_info["kokoroReady"],
                 "voices": v_info["voices"],
                 "ttsProviders": v_info["ttsProviders"],
+                "vertexVeoReady": bool(v_sa_p),
+                "vertexProject": v_proj,
+                "vertexSaPath": str(v_sa_p) if v_sa_p else "",
                 "recentCues": cues,
                 "stageClients": stage_roles,
                 "stageState": stage_state,
@@ -4925,6 +4933,7 @@ class ShowDirector:
         *,
         preset: str = "",
         resolution: str = "4k",
+        engine: str = "auto",
         only_roles: set[str] | None = None,
         custom_prompts: dict[str, str] | None = None,
         overwrite: bool = True,
@@ -4932,30 +4941,39 @@ class ShowDirector:
         client: Any = None,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
-        """Synchronously generate AI Sphere clips into the show's inbox via Gemini Interactions API."""
+        """Synchronously generate AI Sphere clips into the show's inbox via Vertex Veo 3.1 or Gemini Omni."""
         sid = _safe_show_id(show_id)
         spec = self.get_show(sid)
         if spec is None:
             return {"ok": False, "error": f"Unknown show: {show_id}"}
         gsc = self._import_clip_generator()
         eff_preset_raw = str(preset or spec.companion_palette or "sphere_gold").strip() or "sphere_gold"
-        val_err, clean_preset, clean_res, clean_roles = gsc.validate_clip_request(
+        val_err, clean_preset, clean_res, clean_roles, clean_eng = gsc.validate_clip_request(
             preset=eff_preset_raw,
             resolution=str(resolution or "4k").strip() or "4k",
             only_roles=only_roles,
+            engine=str(engine or "auto").strip() or "auto",
         )
         if val_err:
             return {"ok": False, "error": val_err}
         eff_preset = clean_preset or "sphere_gold"
         sec = self.load_tts_secrets()
         api_key = str(sec.get("geminiKey") or "").strip()
-        if client is None and not api_key:
-            return {"ok": False, "error": "Gemini API key not configured in tts_secrets.json"}
+        v_sa_p, _ = gsc.load_vertex_sa_info()
+        if client is None:
+            if clean_eng in ("veo31", "veo31_fast") and v_sa_p is None:
+                return {"ok": False, "error": r"Vertex AI Service Account JSON not found at S:\ArmoryCam\gcp_vertex_sa.json"}
+            if clean_eng == "omni" and not api_key:
+                return {"ok": False, "error": "Gemini API key not configured in tts_secrets.json"}
+            if clean_eng == "auto" and v_sa_p is None and not api_key:
+                return {"ok": False, "error": "Neither Vertex AI Service Account JSON nor Gemini API key is configured"}
         idir = self.inbox_dir_for(sid)
         res = gsc.generate_show_clips(
             sid,
             idir,
             api_key=api_key,
+            engine=clean_eng,
+            vertex_sa_path=v_sa_p,
             preset=eff_preset,
             resolution=clean_res,
             only_roles=clean_roles,
@@ -4978,6 +4996,7 @@ class ShowDirector:
         *,
         preset: str = "",
         resolution: str = "4k",
+        engine: str = "auto",
         only_roles: set[str] | None = None,
         custom_prompts: dict[str, str] | None = None,
         overwrite: bool = True,
@@ -4992,16 +5011,24 @@ class ShowDirector:
             return {"ok": False, "error": f"Unknown show: {show_id}"}
         gsc = self._import_clip_generator()
         eff_preset_raw = str(preset or spec.companion_palette or "sphere_gold").strip() or "sphere_gold"
-        val_err, clean_preset, clean_res, clean_roles = gsc.validate_clip_request(
+        val_err, clean_preset, clean_res, clean_roles, clean_eng = gsc.validate_clip_request(
             preset=eff_preset_raw,
             resolution=str(resolution or "4k").strip() or "4k",
             only_roles=only_roles,
+            engine=str(engine or "auto").strip() or "auto",
         )
         if val_err:
             return {"ok": False, "error": val_err}
         eff_preset = clean_preset or "sphere_gold"
-        if client is None and not str(self.load_tts_secrets().get("geminiKey") or "").strip():
-            return {"ok": False, "error": "Gemini API key not configured in tts_secrets.json"}
+        if client is None:
+            v_sa_p, _ = gsc.load_vertex_sa_info()
+            api_key = str(self.load_tts_secrets().get("geminiKey") or "").strip()
+            if clean_eng in ("veo31", "veo31_fast") and v_sa_p is None:
+                return {"ok": False, "error": r"Vertex AI Service Account JSON not found at S:\ArmoryCam\gcp_vertex_sa.json"}
+            if clean_eng == "omni" and not api_key:
+                return {"ok": False, "error": "Gemini API key not configured in tts_secrets.json"}
+            if clean_eng == "auto" and v_sa_p is None and not api_key:
+                return {"ok": False, "error": "Neither Vertex AI Service Account JSON nor Gemini API key is configured"}
 
         with self._clip_gen_lock:
             existing = self._clip_gen_jobs.get(sid)
@@ -5012,6 +5039,7 @@ class ShowDirector:
                 "ok": True,
                 "jobId": job_id,
                 "showId": sid,
+                "engine": clean_eng,
                 "preset": eff_preset,
                 "resolution": clean_res,
                 "autoBake": bool(auto_bake),
@@ -5045,6 +5073,7 @@ class ShowDirector:
                     sid,
                     preset=eff_preset,
                     resolution=clean_res,
+                    engine=clean_eng,
                     only_roles=clean_roles,
                     custom_prompts=custom_prompts,
                     overwrite=overwrite,

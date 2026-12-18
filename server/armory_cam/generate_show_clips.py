@@ -33,6 +33,19 @@ from pathlib import Path
 from typing import Any, Callable
 
 DEFAULT_MODEL = "gemini-omni-1.2-flash"
+VERTEX_VEO_MODEL = "veo-3.1-generate-001"
+VERTEX_VEO_FAST_MODEL = "veo-3.1-fast-generate-001"
+DEFAULT_VERTEX_PROJECT = "gen-lang-client-0475496610"
+DEFAULT_VERTEX_LOCATION = "us-central1"
+DEFAULT_VERTEX_SA_CANDIDATES = (
+    Path(r"S:\ArmoryCam\gcp_vertex_sa.json"),
+    Path(r"N:\ArmoryCam\gcp_vertex_sa.json"),
+)
+VALID_ENGINES = frozenset({"auto", "veo31", "veo31_fast", "omni"})
+DEFAULT_VEO_NEGATIVE_PROMPT = (
+    "text, words, letters, captions, watermark, logo, people, faces, hands, "
+    "bright cluttered center, cartoon, anime, low quality, blurry, flickering"
+)
 DEFAULT_RESOLUTION = "4k"
 FALLBACK_RESOLUTION = "1080p"
 VALID_ROLES = frozenset({"act1", "act2", "act3", "companion"})
@@ -140,11 +153,22 @@ def validate_clip_request(
     preset: str = "",
     resolution: str = DEFAULT_RESOLUTION,
     only_roles: set[str] | None = None,
-) -> tuple[str | None, str, str, set[str] | None]:
+    engine: str = "auto",
+) -> tuple[str | None, str, str, set[str] | None, str]:
     """Validate and normalize clip generation options.
 
-    Returns `(error_message_or_none, clean_preset, clean_resolution, clean_roles)`.
+    Returns `(error_message_or_none, clean_preset, clean_resolution, clean_roles, clean_engine)`.
     """
+    clean_eng = str(engine or "auto").strip().lower() or "auto"
+    if clean_eng not in VALID_ENGINES:
+        return (
+            f"Unsupported engine '{engine}' (expected one of: {', '.join(sorted(VALID_ENGINES))})",
+            "",
+            str(resolution or DEFAULT_RESOLUTION).strip().lower() or DEFAULT_RESOLUTION,
+            None,
+            clean_eng,
+        )
+
     clean_res = str(resolution or DEFAULT_RESOLUTION).strip().lower() or DEFAULT_RESOLUTION
     if clean_res not in VALID_RESOLUTIONS:
         return (
@@ -152,6 +176,7 @@ def validate_clip_request(
             "",
             clean_res,
             None,
+            clean_eng,
         )
 
     clean_preset = str(preset or "").strip().lower()
@@ -161,6 +186,7 @@ def validate_clip_request(
             clean_preset,
             clean_res,
             None,
+            clean_eng,
         )
 
     clean_roles: set[str] | None = None
@@ -172,6 +198,7 @@ def validate_clip_request(
                 clean_preset,
                 clean_res,
                 None,
+                clean_eng,
             )
         unknown = sorted(clean_roles - VALID_ROLES)
         if unknown:
@@ -180,9 +207,10 @@ def validate_clip_request(
                 clean_preset,
                 clean_res,
                 None,
+                clean_eng,
             )
 
-    return None, clean_preset, clean_res, clean_roles
+    return None, clean_preset, clean_res, clean_roles, clean_eng
 
 
 def build_clip_plan(
@@ -306,6 +334,39 @@ def load_gemini_api_key(secrets_path: Path | str | None = None) -> str:
         except Exception:
             continue
     return str(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip()
+
+
+def resolve_vertex_sa_path(sa_path: Path | str | None = None) -> Path | None:
+    """Locate GCP Service Account JSON for Vertex AI Veo 3.1 (never logs secret contents)."""
+    candidates: list[Path] = []
+    if sa_path:
+        candidates.append(Path(sa_path))
+    env_sa = str(os.environ.get("GOOGLE_APPLICATION_CREDENTIALS") or "").strip()
+    if env_sa:
+        candidates.append(Path(env_sa))
+    candidates.extend(DEFAULT_VERTEX_SA_CANDIDATES)
+    for cand in candidates:
+        try:
+            if cand.is_file() and cand.stat().st_size > 100:
+                raw = json.loads(cand.read_text(encoding="utf-8"))
+                if isinstance(raw, dict) and raw.get("type") == "service_account" and raw.get("client_email"):
+                    return cand
+        except Exception:
+            continue
+    return None
+
+
+def load_vertex_sa_info(sa_path: Path | str | None = None) -> tuple[Path | None, str]:
+    """Return `(resolved_sa_path, project_id)` safely without reading/returning `private_key`."""
+    p = resolve_vertex_sa_path(sa_path)
+    if p is None:
+        return None, ""
+    try:
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        proj = str(raw.get("project_id") or DEFAULT_VERTEX_PROJECT).strip()
+        return p, proj
+    except Exception:
+        return p, DEFAULT_VERTEX_PROJECT
 
 
 def resolve_ffmpeg_bins(ffmpeg_bin: str = "") -> tuple[str, str]:
@@ -706,6 +767,321 @@ class GeminiVideoClient:
         raise RuntimeError(str(last_err or "Video generation failed"))
 
 
+class VertexVeoVideoClient:
+    """Direct REST client for Vertex AI `veo-3.1-generate-001` / `veo-3.1-fast-generate-001` using google-auth SA credentials."""
+
+    engine_kind = "vertex_veo"
+
+    def __init__(
+        self,
+        sa_path: Path | str,
+        *,
+        project: str = "",
+        location: str = DEFAULT_VERTEX_LOCATION,
+        model: str = VERTEX_VEO_MODEL,
+        http_request: Callable[[str, str, dict[str, Any] | None, dict[str, str], float], tuple[int, bytes, dict[str, str]]] | None = None,
+        token_fn: Callable[[], str] | None = None,
+        sleep_fn: Callable[[float], None] | None = None,
+    ) -> None:
+        self.sa_path = Path(sa_path)
+        self.location = str(location or DEFAULT_VERTEX_LOCATION).strip() or DEFAULT_VERTEX_LOCATION
+        self.model = str(model or VERTEX_VEO_MODEL).strip() or VERTEX_VEO_MODEL
+        self._creds: Any = None
+        self._token_fn = token_fn
+        self._http_request = http_request or self._default_http_request
+        self._sleep = sleep_fn or time.sleep
+        proj_clean = str(project or "").strip()
+        if not proj_clean and self.sa_path.is_file():
+            try:
+                raw = json.loads(self.sa_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    proj_clean = str(raw.get("project_id") or "").strip()
+            except Exception:
+                pass
+        self.project = proj_clean or DEFAULT_VERTEX_PROJECT
+
+    def _get_credentials(self) -> Any:
+        if self._creds is None:
+            from google.oauth2 import service_account  # type: ignore[import-untyped]
+            self._creds = service_account.Credentials.from_service_account_file(
+                str(self.sa_path),
+                scopes=["https://www.googleapis.com/auth/cloud-platform"],
+            )
+        return self._creds
+
+    def _get_access_token(self) -> str:
+        if self._token_fn is not None:
+            return str(self._token_fn()).strip()
+        from google.auth.transport.requests import Request as GoogleAuthRequest  # type: ignore[import-untyped]
+        creds = self._get_credentials()
+        if not creds.valid or not creds.token:
+            creds.refresh(GoogleAuthRequest())
+        return str(creds.token)
+
+    def _default_http_request(
+        self,
+        method: str,
+        url: str,
+        json_body: dict[str, Any] | None,
+        headers: dict[str, str],
+        timeout: float,
+    ) -> tuple[int, bytes, dict[str, str]]:
+        hdrs = dict(headers)
+        hdrs.setdefault("Accept", "application/json")
+        data_bytes: bytes | None = None
+        if json_body is not None:
+            data_bytes = json.dumps(json_body).encode("utf-8")
+            hdrs["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data_bytes, headers=hdrs, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                rh = {k.lower(): v for k, v in resp.headers.items()}
+                return int(resp.status), resp.read(), rh
+        except urllib.error.HTTPError as he:
+            try:
+                body = he.read() if he.fp else b""
+                rh = {k.lower(): v for k, v in (he.headers.items() if he.headers else [])}
+                return int(he.code), body, rh
+            finally:
+                try:
+                    he.close()
+                except Exception:
+                    pass
+
+    @staticmethod
+    def _clamp_veo_duration(duration_sec: int) -> int:
+        d = int(duration_sec or 8)
+        if d <= 4:
+            return 4
+        if d <= 6:
+            return 6
+        return 8
+
+    def _endpoint_base(self) -> str:
+        host = f"{self.location}-aiplatform.googleapis.com" if self.location != "global" else "aiplatform.googleapis.com"
+        return (
+            f"https://{host}/v1/projects/{urllib.parse.quote(self.project, safe='')}"
+            f"/locations/{urllib.parse.quote(self.location, safe='')}"
+            f"/publishers/google/models/{urllib.parse.quote(self.model, safe='')}"
+        )
+
+    def _download_gcs_uri(self, gcs_uri: str) -> bytes:
+        m = re.match(r"^gs://([^/]+)/(.+)$", gcs_uri.strip())
+        if not m:
+            raise RuntimeError(f"Invalid GCS URI: {gcs_uri}")
+        bucket_name, blob_name = m.group(1), m.group(2)
+        from google.cloud import storage  # type: ignore[import-untyped]
+        client = storage.Client(project=self.project, credentials=self._get_credentials())
+        return client.bucket(bucket_name).blob(blob_name).download_as_bytes()
+
+    def _extract_veo_bytes(self, resp: dict[str, Any]) -> bytes:
+        r_body = resp.get("response") if isinstance(resp.get("response"), dict) else resp
+        candidates: list[dict[str, Any]] = []
+        for k in ("videos", "predictions", "generatedVideos"):
+            arr = r_body.get(k)
+            if isinstance(arr, list):
+                for item in arr:
+                    if isinstance(item, dict):
+                        candidates.append(item)
+        for item in candidates:
+            b64 = item.get("bytesBase64Encoded") or item.get("videoBytes")
+            if isinstance(b64, str) and len(b64) > 256:
+                blob = base64.b64decode(b64)
+                if is_valid_mp4_bytes(blob):
+                    return blob
+            gcs_u = str(item.get("gcsUri") or item.get("uri") or "").strip()
+            if gcs_u.startswith("gs://"):
+                blob = self._download_gcs_uri(gcs_u)
+                if is_valid_mp4_bytes(blob):
+                    return blob
+        # Fallback to recursive extractor
+        asset = _extract_video_asset(resp)
+        if asset and asset.get("kind") == "base64":
+            blob = base64.b64decode(asset["data"])
+            if is_valid_mp4_bytes(blob):
+                return blob
+        if asset and asset.get("kind") == "uri" and asset["uri"].startswith("gs://"):
+            blob = self._download_gcs_uri(asset["uri"])
+            if is_valid_mp4_bytes(blob):
+                return blob
+        raise RuntimeError(f"Vertex Veo completed with no video payload (keys: {list(r_body.keys())[:10]})")
+
+    def generate_and_wait(
+        self,
+        *,
+        prompt: str,
+        duration_sec: int = 8,
+        aspect_ratio: str = "16:9",
+        resolution: str = "1080p",
+        task: str = "text_to_video",
+        previous_interaction_id: str = "",
+        start_image_bytes: bytes | None = None,
+        negative_prompt: str = DEFAULT_VEO_NEGATIVE_PROMPT,
+        generate_audio: bool = False,
+        timeout_sec: float = 600.0,
+        poll_interval_sec: float = 5.0,
+        progress_cb: Callable[[str], None] | None = None,
+    ) -> tuple[bytes, str, str]:
+        veo_dur = self._clamp_veo_duration(duration_sec)
+        res_attempts = [str(resolution or "1080p").lower()]
+        if res_attempts[0] == "4k":
+            res_attempts.append(FALLBACK_RESOLUTION)
+
+        last_err: Exception | None = None
+        for idx, res_try in enumerate(res_attempts):
+            try:
+                token = self._get_access_token()
+                auth_hdrs = {"Authorization": f"Bearer {token}"}
+                inst: dict[str, Any] = {"prompt": prompt}
+                if start_image_bytes:
+                    inst["image"] = {
+                        "bytesBase64Encoded": base64.b64encode(start_image_bytes).decode("ascii"),
+                        "mimeType": "image/jpeg",
+                    }
+                params: dict[str, Any] = {
+                    "aspectRatio": aspect_ratio,
+                    "resolution": res_try,
+                    "durationSeconds": veo_dur,
+                    "generateAudio": bool(generate_audio),
+                    "sampleCount": 1,
+                }
+                if negative_prompt:
+                    params["negativePrompt"] = negative_prompt
+
+                url = f"{self._endpoint_base()}:predictLongRunning"
+                if progress_cb:
+                    progress_cb(f"submitting Vertex {self.model} ({veo_dur}s @ {res_try}, audio={generate_audio})")
+                status, body, _ = self._http_request("POST", url, {"instances": [inst], "parameters": params}, auth_hdrs, 60.0)
+                parsed = _safe_json_loads(body)
+                if status >= 400:
+                    err = _extract_error_message(parsed) or sanitize_secret_text(body.decode("utf-8", errors="ignore")[:400])
+                    raise RuntimeError(f"HTTP {status}: {err}")
+
+                op_name = str(parsed.get("name") or "").strip()
+                if not op_name:
+                    if parsed.get("done") is True:
+                        return self._extract_veo_bytes(parsed), "", res_try
+                    raise RuntimeError(f"Vertex predictLongRunning missing operation name (keys: {list(parsed.keys())})")
+
+                poll_url = f"{self._endpoint_base()}:fetchPredictOperation"
+                t0 = time.monotonic()
+                poll_step = float(poll_interval_sec)
+                cur = parsed
+                while not cur.get("done"):
+                    elapsed = time.monotonic() - t0
+                    if elapsed > timeout_sec:
+                        raise TimeoutError(f"Timed out after {int(elapsed)}s waiting for Vertex op {op_name}")
+                    if progress_cb:
+                        progress_cb(f"running ({int(elapsed)}s, {res_try})")
+                    self._sleep(poll_step)
+                    poll_step = min(10.0, poll_step + 1.0)
+                    p_status, p_body, _ = self._http_request(
+                        "POST", poll_url, {"operationName": op_name}, auth_hdrs, 60.0
+                    )
+                    cur = _safe_json_loads(p_body)
+                    if p_status >= 400:
+                        err = _extract_error_message(cur) or sanitize_secret_text(p_body.decode("utf-8", errors="ignore")[:400])
+                        raise RuntimeError(f"HTTP {p_status}: {err}")
+
+                if cur.get("error"):
+                    raise RuntimeError(f"Vertex generation failed ({res_try}): {_extract_error_message(cur)}")
+                if progress_cb:
+                    progress_cb(f"downloading ({res_try})")
+                blob = self._extract_veo_bytes(cur)
+                return blob, op_name, res_try
+            except Exception as exc:
+                last_err = exc
+                if idx == 0 and len(res_attempts) > 1 and _should_fallback_from_4k(str(exc)):
+                    if progress_cb:
+                        progress_cb(f"4k rejected, falling back to {FALLBACK_RESOLUTION}")
+                    continue
+                raise
+        raise RuntimeError(str(last_err or "Vertex Veo generation failed"))
+
+
+def _extract_last_frame_jpeg(mp4_path: Path, out_jpg: Path, *, ffmpeg_bin: str) -> bytes:
+    """Extract the final clean frame as JPEG for last-frame Veo 3.1 chaining."""
+    proc = subprocess.run(
+        [
+            ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+            "-sseof", "-0.12", "-i", str(mp4_path),
+            "-vframes", "1", "-q:v", "2", str(out_jpg),
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        timeout=30,
+        **_no_window_kwargs(),
+    )
+    if proc.returncode != 0 or not out_jpg.is_file() or out_jpg.stat().st_size < 1000:
+        err = (proc.stderr or b"").decode("utf-8", errors="ignore")[-240:]
+        raise RuntimeError(f"Failed extracting last frame: {err}")
+    return out_jpg.read_bytes()
+
+
+def _stretch_video_duration(
+    in_mp4: Path,
+    out_mp4: Path,
+    target_sec: float,
+    *,
+    ffmpeg_bin: str,
+    ffprobe_bin: str,
+) -> None:
+    """Gently slow-stretch a clip (zero loop seam) to cover `target_sec` at 1080p 30fps."""
+    info = probe_video_info(in_mp4, ffprobe_bin)
+    cur_dur = max(0.5, float(info.get("durationSec") or 8.0))
+    factor = max(1.0, float(target_sec) / cur_dur)
+    if _has_nvenc(ffmpeg_bin):
+        enc = ["-c:v", "h264_nvenc", "-preset", "p5", "-profile:v", "high", "-pix_fmt", "yuv420p", "-b:v", "12M", "-maxrate", "16M", "-bufsize", "24M"]
+    else:
+        enc = ["-c:v", "libx264", "-preset", "fast", "-crf", "16", "-pix_fmt", "yuv420p"]
+    tmp_out = out_mp4.with_name(f".{out_mp4.stem}.stretch.{os.getpid()}.{threading.get_ident()}.tmp.mp4")
+    vf = (
+        f"setpts={factor:.5f}*PTS,"
+        "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,"
+        "setsar=1,fps=30,format=yuv420p"
+    )
+    cmd = [
+        ffmpeg_bin, "-y", "-i", str(in_mp4), "-an", "-vf", vf,
+        *enc, "-t", f"{target_sec:.2f}", "-movflags", "+faststart", str(tmp_out),
+    ]
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=180, **_no_window_kwargs())
+        if proc.returncode != 0 or not tmp_out.is_file() or tmp_out.stat().st_size < 1024:
+            err = (proc.stderr or b"").decode("utf-8", errors="ignore")[-300:]
+            raise RuntimeError(f"FFmpeg stretch failed: {err}")
+        tmp_out.replace(out_mp4)
+    finally:
+        tmp_out.unlink(missing_ok=True)
+
+
+def _stitch_clips_list(
+    parts: list[Path],
+    out_mp4: Path,
+    *,
+    ffmpeg_bin: str,
+    ffprobe_bin: str,
+    xfade_sec: float = 0.25,
+) -> None:
+    """Stitch 2+ clips seamlessly with normalized 1080p 30fps timebase."""
+    if not parts:
+        raise ValueError("No parts to stitch")
+    if len(parts) == 1:
+        shutil.copy2(parts[0], out_mp4)
+        return
+    if len(parts) == 2:
+        _stitch_two_clips_smoothly(parts[0], parts[1], out_mp4, ffmpeg_bin=ffmpeg_bin, ffprobe_bin=ffprobe_bin, xfade_sec=xfade_sec)
+        return
+    tmp_dir = Path(tempfile.mkdtemp(prefix="armory_stitch_"))
+    try:
+        cur = parts[0]
+        for idx in range(1, len(parts)):
+            target = out_mp4 if idx == len(parts) - 1 else (tmp_dir / f"step_{idx}.mp4")
+            _stitch_two_clips_smoothly(cur, parts[idx], target, ffmpeg_bin=ffmpeg_bin, ffprobe_bin=ffprobe_bin, xfade_sec=xfade_sec)
+            cur = target
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 def _safe_json_loads(raw: bytes) -> dict[str, Any]:
     try:
         val = json.loads((raw or b"{}").decode("utf-8", errors="ignore"))
@@ -811,8 +1187,130 @@ def _write_atomic(dest: Path, blob: bytes) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def _generate_single_clip_vertex_veo(
+    client: VertexVeoVideoClient,
+    plan: ClipPlan,
+    dest: Path,
+    *,
+    resolution: str,
+    ffmpeg_bin: str,
+    ffprobe_bin: str,
+    timeout_sec: float,
+    poll_interval_sec: float,
+    emit: Callable[[str, str], None],
+) -> dict[str, Any]:
+    """Generate zero-loop Vegas Sphere clips via Vertex AI Veo 3.1 (8s base, last-frame Act 3 chaining)."""
+    tmp_dir = Path(tempfile.mkdtemp(prefix=f"armory_veo_{plan.role}_"))
+    try:
+        if plan.role in ("act1", "companion"):
+            blob, op_id, actual_res = client.generate_and_wait(
+                prompt=plan.prompt,
+                duration_sec=8,
+                resolution=resolution,
+                generate_audio=False,
+                timeout_sec=timeout_sec,
+                poll_interval_sec=poll_interval_sec,
+                progress_cb=lambda msg: emit("generating", msg),
+            )
+            raw_p = tmp_dir / "raw.mp4"
+            raw_p.write_bytes(blob)
+            target_s = 9.0 if plan.role == "act1" else 15.0
+            if ffmpeg_bin:
+                emit("stretching", f"slow-stretching 8s -> {target_s:.1f}s (zero loop seam)")
+                _stretch_video_duration(raw_p, dest, target_s, ffmpeg_bin=ffmpeg_bin, ffprobe_bin=ffprobe_bin)
+            else:
+                _write_atomic(dest, blob)
+            info = probe_video_info(dest, ffprobe_bin)
+            emit("done", f"{info['durationSec']}s · {info['width']}x{info['height']} · {info['sizeMb']} MB (veo31)")
+            return {
+                "ok": True, "role": plan.role, "filename": plan.filename, "path": str(dest),
+                "engine": client.model, "operationName": op_id, "resolution": actual_res,
+                "extended": False, **info,
+            }
+
+        if plan.role == "act2":
+            blob, op_id, actual_res = client.generate_and_wait(
+                prompt=plan.prompt,
+                duration_sec=8,
+                resolution=resolution,
+                generate_audio=False,
+                timeout_sec=timeout_sec,
+                poll_interval_sec=poll_interval_sec,
+                progress_cb=lambda msg: emit("generating", msg),
+            )
+            _write_atomic(dest, blob)
+            info = probe_video_info(dest, ffprobe_bin)
+            emit("done", f"{info['durationSec']}s · {info['width']}x{info['height']} · {info['sizeMb']} MB (veo31)")
+            return {
+                "ok": True, "role": plan.role, "filename": plan.filename, "path": str(dest),
+                "engine": client.model, "operationName": op_id, "resolution": actual_res,
+                "extended": False, **info,
+            }
+
+        # act3: 3-part 8s chain conditioned on previous part's final frame -> ~23.5s continuous Sphere drop!
+        parts: list[Path] = []
+        op_ids: list[str] = []
+        actual_res = resolution
+        prev_last_jpg: bytes | None = None
+        part_prompts = [
+            plan.prompt,
+            plan.extend_prompt or plan.prompt,
+            plan.extend_prompt or plan.prompt,
+        ]
+        for idx, p_txt in enumerate(part_prompts, 1):
+            emit("generating" if idx == 1 else "extending", f"Veo 3.1 part {idx}/3 (8s @ {actual_res})")
+            try:
+                blob_p, op_p, actual_res = client.generate_and_wait(
+                    prompt=p_txt,
+                    duration_sec=8,
+                    resolution=actual_res,
+                    start_image_bytes=prev_last_jpg,
+                    generate_audio=False,
+                    timeout_sec=timeout_sec,
+                    poll_interval_sec=poll_interval_sec,
+                    progress_cb=lambda msg, i=idx: emit("generating" if i == 1 else "extending", f"part {i}/3: {msg}"),
+                )
+            except Exception:
+                if prev_last_jpg is None:
+                    raise
+                emit("extending", f"part {idx}/3 image conditioning rejected; retrying text-only")
+                blob_p, op_p, actual_res = client.generate_and_wait(
+                    prompt=p_txt,
+                    duration_sec=8,
+                    resolution=actual_res,
+                    start_image_bytes=None,
+                    generate_audio=False,
+                    timeout_sec=timeout_sec,
+                    poll_interval_sec=poll_interval_sec,
+                    progress_cb=lambda msg, i=idx: emit("extending", f"part {i}/3 text: {msg}"),
+                )
+            pp = tmp_dir / f"part{idx}.mp4"
+            pp.write_bytes(blob_p)
+            parts.append(pp)
+            op_ids.append(op_p)
+            if idx < len(part_prompts) and ffmpeg_bin:
+                try:
+                    prev_last_jpg = _extract_last_frame_jpeg(pp, tmp_dir / f"last{idx}.jpg", ffmpeg_bin=ffmpeg_bin)
+                except Exception:
+                    prev_last_jpg = None
+
+        if not ffmpeg_bin:
+            raise RuntimeError("FFmpeg required to stitch 3-part Veo 3.1 Act 3 drop")
+        emit("stitching", "stitching 3x8s Veo 3.1 Act 3 parts seamlessly")
+        _stitch_clips_list(parts, dest, ffmpeg_bin=ffmpeg_bin, ffprobe_bin=ffprobe_bin, xfade_sec=0.25)
+        final_info = probe_video_info(dest, ffprobe_bin)
+        emit("done", f"{final_info['durationSec']}s · {final_info['width']}x{final_info['height']} · {final_info['sizeMb']} MB (veo31_3part)")
+        return {
+            "ok": True, "role": plan.role, "filename": plan.filename, "path": str(dest),
+            "engine": client.model, "operationNames": op_ids, "resolution": actual_res,
+            "extended": True, "extendMode": "veo31_last_frame_chain", **final_info,
+        }
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 def generate_single_clip(
-    client: GeminiVideoClient,
+    client: Any,
     plan: ClipPlan,
     inbox_dir: Path,
     *,
@@ -853,6 +1351,19 @@ def generate_single_clip(
                 "skipped": True,
                 **info,
             }
+
+    if isinstance(client, VertexVeoVideoClient) or getattr(client, "engine_kind", "") == "vertex_veo":
+        return _generate_single_clip_vertex_veo(
+            client,
+            plan,
+            dest,
+            resolution=resolution,
+            ffmpeg_bin=ff,
+            ffprobe_bin=fp,
+            timeout_sec=timeout_sec,
+            poll_interval_sec=poll_interval_sec,
+            emit=_emit,
+        )
 
     blob1, iid1, actual_res = client.generate_and_wait(
         prompt=plan.prompt,
@@ -969,8 +1480,12 @@ def generate_show_clips(
     *,
     api_key: str = "",
     secrets_path: Path | str | None = None,
+    engine: str = "auto",
+    vertex_sa_path: Path | str | None = None,
+    vertex_project: str = "",
+    vertex_location: str = DEFAULT_VERTEX_LOCATION,
     preset: str = "sphere_gold",
-    model: str = DEFAULT_MODEL,
+    model: str = "",
     resolution: str = DEFAULT_RESOLUTION,
     only_roles: set[str] | None = None,
     custom_prompts: dict[str, str] | None = None,
@@ -980,7 +1495,7 @@ def generate_show_clips(
     ffprobe_bin: str = "",
     timeout_sec: float = 600.0,
     poll_interval_sec: float = 5.0,
-    client: GeminiVideoClient | None = None,
+    client: Any = None,
     progress_cb: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Generate all requested AI Sphere clips for `show_id` into `inbox_dir` concurrently."""
@@ -988,10 +1503,11 @@ def generate_show_clips(
     if not sid:
         return {"ok": False, "error": "Invalid show_id"}
 
-    val_err, clean_preset, clean_res, clean_roles = validate_clip_request(
+    val_err, clean_preset, clean_res, clean_roles, clean_eng = validate_clip_request(
         preset=preset,
         resolution=resolution,
         only_roles=only_roles,
+        engine=engine,
     )
     if val_err:
         return {"ok": False, "error": val_err}
@@ -1000,11 +1516,31 @@ def generate_show_clips(
     idir = Path(inbox_dir)
     idir.mkdir(parents=True, exist_ok=True)
 
+    resolved_eng = clean_eng
     if client is None:
-        key = str(api_key or "").strip() or load_gemini_api_key(secrets_path)
-        if not key:
-            return {"ok": False, "error": "Missing geminiKey in tts_secrets.json (or GEMINI_API_KEY env var)"}
-        client = GeminiVideoClient(key, model=model)
+        if resolved_eng == "auto":
+            resolved_eng = "veo31" if resolve_vertex_sa_path(vertex_sa_path) is not None else "omni"
+        if resolved_eng in ("veo31", "veo31_fast"):
+            sa_p = resolve_vertex_sa_path(vertex_sa_path)
+            if sa_p is None:
+                return {"ok": False, "error": f"Vertex AI Service Account JSON not found (expected {DEFAULT_VERTEX_SA_CANDIDATES[0]})"}
+            v_model = str(model or (VERTEX_VEO_FAST_MODEL if resolved_eng == "veo31_fast" else VERTEX_VEO_MODEL)).strip()
+            client = VertexVeoVideoClient(
+                sa_p,
+                project=vertex_project,
+                location=vertex_location,
+                model=v_model,
+            )
+            if clean_res == "4k" and resolved_eng == "veo31_fast":
+                clean_res = "1080p"
+        else:
+            key = str(api_key or "").strip() or load_gemini_api_key(secrets_path)
+            if not key:
+                return {"ok": False, "error": "Missing geminiKey in tts_secrets.json (or GEMINI_API_KEY env var)"}
+            client = GeminiVideoClient(key, model=str(model or DEFAULT_MODEL).strip())
+    else:
+        if resolved_eng == "auto":
+            resolved_eng = "veo31" if getattr(client, "engine_kind", "") == "vertex_veo" else "omni"
 
     plans = build_clip_plan(sid, preset=eff_preset, custom_prompts=custom_prompts)
     if clean_roles is not None:
@@ -1065,6 +1601,7 @@ def generate_show_clips(
         "ok": ok,
         "showId": sid,
         "inboxPath": str(idir),
+        "engine": resolved_eng,
         "model": client.model,
         "preset": preset,
         "elapsedSec": round(time.monotonic() - t0, 1),
@@ -1078,7 +1615,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate photorealistic AI Vegas Sphere clips into ArmoryCam show inbox.")
     parser.add_argument("--show", default="jenna_walkin", help="Show ID (default: jenna_walkin)")
     parser.add_argument("--preset", default="sphere_gold", choices=sorted(VALID_PRESETS), help="Visual palette preset")
-    parser.add_argument("--model", default=DEFAULT_MODEL, help=f"Gemini video model (default: {DEFAULT_MODEL})")
+    parser.add_argument("--engine", default="auto", choices=sorted(VALID_ENGINES), help="Video engine: auto (veo31 if SA JSON present), veo31, veo31_fast, or omni")
+    parser.add_argument("--model", default="", help="Override model ID (defaults per engine)")
+    parser.add_argument("--vertex-sa", default="", help="Path to GCP Vertex AI Service Account JSON key")
+    parser.add_argument("--vertex-project", default="", help="Override GCP project ID for Vertex AI")
+    parser.add_argument("--vertex-location", default=DEFAULT_VERTEX_LOCATION, help="Vertex AI region (default: us-central1)")
     parser.add_argument("--resolution", default=DEFAULT_RESOLUTION, choices=sorted(VALID_RESOLUTIONS), help="Target resolution (falls back to 1080p if needed)")
     parser.add_argument("--root", default="", help=f"Override ArmoryCam root directory (default: {DEFAULT_ARMORY_ROOT})")
     parser.add_argument("--inbox", default="", help="Override output inbox directory (default: <root>\\shows\\inbox\\<show>)")
@@ -1098,16 +1639,25 @@ def main(argv: list[str] | None = None) -> int:
     inbox_dir = Path(args.inbox) if args.inbox else (armory_root / "shows" / "inbox" / sid)
     only_roles = {x.strip().lower() for x in args.only.split(",") if x.strip()} if args.only else None
 
-    val_err, _, _, clean_roles = validate_clip_request(
+    val_err, _, _, clean_roles, clean_eng = validate_clip_request(
         preset=args.preset,
         resolution=args.resolution,
         only_roles=only_roles,
+        engine=args.engine,
     )
     if val_err:
         print(json.dumps({"ok": False, "error": val_err}, indent=2), flush=True)
         return 2
 
     if args.dry_run:
+        eff_eng = clean_eng
+        if eff_eng == "auto":
+            eff_eng = "veo31" if resolve_vertex_sa_path(args.vertex_sa or None) is not None else "omni"
+        eff_model = args.model or (
+            VERTEX_VEO_MODEL if eff_eng == "veo31"
+            else VERTEX_VEO_FAST_MODEL if eff_eng == "veo31_fast"
+            else DEFAULT_MODEL
+        )
         plans = build_clip_plan(sid, preset=args.preset)
         if clean_roles is not None:
             plans = [p for p in plans if p.role in clean_roles]
@@ -1115,7 +1665,8 @@ def main(argv: list[str] | None = None) -> int:
             "showId": sid,
             "rootDir": str(armory_root),
             "inboxPath": str(inbox_dir),
-            "model": args.model,
+            "engine": eff_eng,
+            "model": eff_model,
             "resolution": args.resolution,
             "bake": bool(args.bake),
             "plans": [
@@ -1145,6 +1696,10 @@ def main(argv: list[str] | None = None) -> int:
         sid,
         inbox_dir,
         secrets_path=args.secrets or None,
+        engine=clean_eng,
+        vertex_sa_path=args.vertex_sa or None,
+        vertex_project=args.vertex_project,
+        vertex_location=args.vertex_location,
         preset=args.preset,
         model=args.model,
         resolution=args.resolution,

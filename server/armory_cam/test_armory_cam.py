@@ -19622,8 +19622,8 @@ console.log('OK');
                 self.assertEqual(r_idle.get_json().get("status"), "idle")
                 self.assertEqual(tc.get("/api/shows/no_such_show/inbox/generate").status_code, 404)
 
-                # Missing geminiKey -> 400
-                r_nokey = tc.post("/api/shows/jenna_walkin/inbox/generate", json={"preset": "sphere_gold"})
+                # Missing geminiKey on omni -> 400
+                r_nokey = tc.post("/api/shows/jenna_walkin/inbox/generate", json={"preset": "sphere_gold", "engine": "omni"})
                 self.assertEqual(r_nokey.status_code, 400)
                 self.assertIn("gemini api key", str(r_nokey.get_json().get("error") or "").lower())
 
@@ -19671,11 +19671,119 @@ console.log('OK');
             finally:
                 svc.stop_background()
 
-            # 6. Verify Show Lab UI HTML contains 1-click AI Sphere Clips button & Flask routes exist
+            # 6. Verify Show Lab UI HTML contains 1-click AI Sphere Clips button, 3-screen Room Simulator & Flask routes
             self.assertIn("Generate AI Sphere Clips", ac.DASHBOARD_HTML)
             self.assertIn("/inbox/generate", ac.DASHBOARD_HTML)
+            for rs_id in ("roomSimCard", "rsLedBar", "rsFogLayer", "rsMainVid", "rsSpinVid", "rsCompVid", "rsWsBar"):
+                self.assertIn(f'id="{rs_id}"', ac.DASHBOARD_HTML)
             self.assertNotIn("0.40/s", ac.DASHBOARD_HTML)
             self.assertNotIn("per second", ac.DASHBOARD_HTML.lower())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_vertex_veo31_client_chaining_stretch_and_routes(self) -> None:
+        import base64
+        from server.armory_cam import generate_show_clips as gsc
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_veo31_"))
+        ffmpeg_bin = r"C:\Users\davef\Tools\ffmpeg\bin\ffmpeg.exe"
+        ffprobe_bin = r"C:\Users\davef\Tools\ffmpeg\bin\ffprobe.exe"
+        try:
+            # Make a real tiny 1.0s H.264 clip so frame extraction, stretch, and 3-part stitch actually execute
+            tiny_mp4 = tmp / "tiny.mp4"
+            subprocess.run([
+                ffmpeg_bin, "-y", "-f", "lavfi", "-i", "color=c=0x1e0e28:s=640x360:d=1.0:r=24",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(tiny_mp4),
+            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            tiny_b64 = base64.b64encode(tiny_mp4.read_bytes()).decode("ascii")
+
+            fake_sa = tmp / "fake_sa.json"
+            fake_sa.write_text(json.dumps({
+                "type": "service_account",
+                "project_id": "gen-lang-client-0475496610",
+                "client_email": "test@gen-lang-client-0475496610.iam.gserviceaccount.com",
+            }), encoding="utf-8")
+
+            lock = threading.Lock()
+            calls: list[dict] = []
+
+            def fake_vertex_http(method: str, url: str, body: dict | None, headers: dict, timeout: float):
+                with lock:
+                    calls.append({"method": method, "url": url, "body": body, "auth": headers.get("Authorization", "")})
+                    n = len(calls)
+                if url.endswith(":predictLongRunning"):
+                    assert body is not None
+                    params = body["parameters"]
+                    assert params["generateAudio"] is False
+                    assert "negativePrompt" in params
+                    assert headers.get("Authorization") == "Bearer TEST_TOK"
+                    if params["resolution"] == "4k":
+                        return 400, json.dumps({"error": {"message": "4k resolution unsupported in test"}}).encode("utf-8"), {}
+                    return 200, json.dumps({"name": f"projects/p/locations/us-central1/operations/op_{n}"}).encode("utf-8"), {}
+                if url.endswith(":fetchPredictOperation"):
+                    return 200, json.dumps({
+                        "done": True,
+                        "response": {"videos": [{"bytesBase64Encoded": tiny_b64, "mimeType": "video/mp4"}]},
+                    }).encode("utf-8"), {}
+                return 404, b"not found", {}
+
+            vc = gsc.VertexVeoVideoClient(
+                fake_sa,
+                http_request=fake_vertex_http,
+                token_fn=lambda: "TEST_TOK",
+                sleep_fn=lambda _s: None,
+            )
+            inbox = tmp / "inbox"
+            res = gsc.generate_show_clips(
+                "jenna_walkin",
+                inbox,
+                engine="veo31",
+                resolution="4k",
+                only_roles={"act1", "act3"},
+                client=vc,
+                ffmpeg_bin=ffmpeg_bin,
+                ffprobe_bin=ffprobe_bin,
+                max_workers=1,
+            )
+            self.assertTrue(res.get("ok"), res)
+            self.assertEqual(res.get("engine"), "veo31")
+            self.assertTrue((inbox / "act1_tunnel.mp4").is_file())
+            self.assertTrue((inbox / "act3_drop.mp4").is_file())
+            # act1 stretched smoothly to ~9.0s (no loop!)
+            act1_info = gsc.probe_video_info(inbox / "act1_tunnel.mp4", ffprobe_bin)
+            self.assertGreaterEqual(act1_info["durationSec"], 8.5)
+            # act3 parts 2 and 3 MUST send last-frame image conditioning!
+            pred_calls = [c for c in calls if c["url"].endswith(":predictLongRunning") and c["body"]["parameters"]["resolution"] == "1080p"]
+            self.assertEqual(len(pred_calls), 4)  # 1 act1 + 3 act3
+            img_conditioned = sum(1 for c in pred_calls if "image" in c["body"]["instances"][0])
+            self.assertEqual(img_conditioned, 2)
+
+            # Auth error must NOT trigger 4k -> 1080p retry
+            auth_calls = {"n": 0}
+            def auth_fail_http(method: str, url: str, body: dict | None, headers: dict, timeout: float):
+                auth_calls["n"] += 1
+                return 403, json.dumps({"error": {"message": "PERMISSION_DENIED: missing roles/aiplatform.user"}}).encode("utf-8"), {}
+            vc_auth = gsc.VertexVeoVideoClient(fake_sa, http_request=auth_fail_http, token_fn=lambda: "BAD", sleep_fn=lambda _s: None)
+            with self.assertRaises(RuntimeError):
+                vc_auth.generate_and_wait(prompt="test", duration_sec=8, resolution="4k")
+            self.assertEqual(auth_calls["n"], 1)
+
+            # CLI --engine veo31 --dry-run
+            self.assertEqual(gsc.main(["--show", "jenna_walkin", "--engine", "veo31", "--dry-run"]), 0)
+
+            # Flask route rejects invalid engine & missing SA JSON cleanly (HTTP 400, status stays idle)
+            svc = ac.ArmoryCamService(root_dir=tmp / "flask_veo")
+            try:
+                svc.voice._allow_hardware_audio = False
+                tc = ac.create_app(svc).test_client()
+                self.assertEqual(tc.post("/api/shows/jenna_walkin/inbox/generate", json={"engine": "bogus_eng"}).status_code, 400)
+                with mock.patch.object(gsc, "load_vertex_sa_info", return_value=(None, "")):
+                    r_nosa = tc.post("/api/shows/jenna_walkin/inbox/generate", json={"engine": "veo31"})
+                    self.assertEqual(r_nosa.status_code, 400)
+                    self.assertIn("service account", str(r_nosa.get_json().get("error") or "").lower())
+                self.assertEqual(tc.get("/api/shows/jenna_walkin/inbox/generate").get_json().get("status"), "idle")
+            finally:
+                svc.stop_background()
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

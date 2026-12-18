@@ -18360,6 +18360,75 @@ DASHBOARD_HTML = """<!doctype html>
   .fx-tag.flash{background:#fef08a;color:#1e1b4b;border-color:#fff;box-shadow:0 0 22px rgba(255,255,255,.9)}
   .fx-tag.dark{background:#020617;color:#94a3b8;border-color:#334155}
   .fx-tag.lit{background:rgba(250,204,21,.22);color:#fde047;border-color:#facc15}
+  .room-sim-card{background:#090d14;border:1px solid #2b405c;border-radius:16px;padding:14px;margin-bottom:16px;box-shadow:0 16px 40px rgba(0,0,0,.45)}
+  .rs-top{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:10px}
+  .rs-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:15px;font-weight:900;color:#f8fafc}
+  .rs-controls{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+  .rs-hud{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:10px}
+  .rs-swatch{display:inline-block;width:10px;height:10px;border-radius:50%;border:1px solid rgba(255,255,255,.45);vertical-align:middle;margin-right:4px;background:#1e293b}
+  .rs-chamber{--led-rgb:28,4,48;--ws-rgb:255,190,65;--fog-rgb:215,165,255;--fog-alpha:0;--led-alpha:0;position:relative;border-radius:14px;border:2px solid #223044;background:#0a0e16;padding:24px 14px 16px;overflow:hidden;transition:background-color .22s ease,border-color .18s ease,box-shadow .18s ease}
+  .rs-chamber.lights-off{background:#020307;border-color:#1c2738;box-shadow:inset 0 0 80px rgba(0,0,0,.92)}
+  .rs-chamber.lights-on{background:linear-gradient(180deg,#2a2417 0%,#14151c 100%);border-color:#facc15;box-shadow:inset 0 0 90px rgba(250,204,21,.22)}
+  .rs-chamber.flashing{box-shadow:0 0 55px rgba(255,255,255,.85),inset 0 0 120px rgba(255,255,255,.55)!important;border-color:#fff!important}
+  .rs-chamber.fs{position:fixed;inset:10px;z-index:10070;margin:0;border-radius:12px;display:flex;flex-direction:column;justify-content:center;padding:34px 20px 24px}
+  .rs-led-bar{position:absolute;top:0;left:0;right:0;height:12px;z-index:6;border-radius:0 0 6px 6px;background:rgba(var(--led-rgb),calc(0.18 + var(--led-alpha) * 0.82));box-shadow:0 0 26px rgba(var(--led-rgb),calc(var(--led-alpha) * 0.95)),0 4px 18px rgba(var(--led-rgb),calc(var(--led-alpha) * 0.85)),inset 0 -2px 5px rgba(255,255,255,calc(var(--led-alpha) * 0.55));transition:background-color .18s ease,box-shadow .18s ease}
+  .rs-led-wash{position:absolute;top:0;left:0;right:0;height:78%;pointer-events:none;z-index:1;background:linear-gradient(180deg,rgba(var(--led-rgb),calc(var(--led-alpha) * 0.42)) 0%,rgba(var(--led-rgb),calc(var(--led-alpha) * 0.14)) 46%,rgba(0,0,0,0) 100%);transition:background .18s ease}
+  .rs-screens{position:relative;z-index:3;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:stretch}
+  @media(max-width:740px){.rs-screens{grid-template-columns:1fr;gap:10px}.rs-chamber{padding:20px 10px 14px}}
+  .rs-screen-wrap{display:flex;flex-direction:column;gap:5px;min-width:0}
+  .rs-screen-lbl{display:flex;justify-content:space-between;align-items:center;font-size:10px;font-weight:800;letter-spacing:.06em;color:#cbd5e1;text-transform:uppercase;padding:0 2px;text-shadow:0 1px 4px rgba(0,0,0,.95)}
+  .rs-screen-lbl span.role{color:#f2c668;font-size:9px}
+  .rs-frame{position:relative;width:100%;aspect-ratio:16/9;background:#000;border-radius:8px;overflow:hidden;border:2px solid #29384d;box-shadow:0 10px 26px rgba(0,0,0,.78);transition:box-shadow .18s ease,border-color .18s ease}
+  .rs-chamber.lights-off .rs-frame{border-color:rgba(var(--led-rgb),calc(0.28 + var(--led-alpha) * 0.48));box-shadow:0 0 22px rgba(var(--led-rgb),calc(var(--led-alpha) * 0.34)),0 10px 30px rgba(0,0,0,.9)}
+  .rs-frame video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;display:block}
+  .rs-flash{position:absolute;inset:0;pointer-events:none;background:radial-gradient(circle,#fff9e6 0%,rgba(242,198,104,.85) 55%,rgba(195,58,215,.7) 100%);opacity:0;z-index:8;transition:opacity .05s linear}
+  .rs-comp-canvas{position:absolute;inset:0;background:radial-gradient(ellipse at 50% 42%,rgba(74,26,88,.62) 0%,rgba(16,8,20,.92) 56%,#040206 100%);overflow:hidden;display:flex;align-items:center;justify-content:center}
+  .rs-comp-canvas video{opacity:.48;object-fit:cover}
+  .rs-comp-ring{position:absolute;left:50%;top:50%;width:78%;height:62%;transform:translate(-50%,-50%);border-radius:50%;border:1.5px solid rgba(242,198,104,.35);box-shadow:0 0 26px rgba(242,198,104,.16),inset 0 0 18px rgba(195,58,215,.16);transition:all .45s ease;pointer-events:none;z-index:2}
+  .rs-comp-canvas.dropped .rs-comp-ring{border-color:rgba(242,198,104,.92);box-shadow:0 0 40px rgba(242,198,104,.46),inset 0 0 24px rgba(195,58,215,.36);transform:translate(-50%,-50%) scale(1.06)}
+  .rs-comp-txt{position:relative;z-index:3;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:8px}
+  .rs-comp-eye{font-size:clamp(7px,.72vw,10px);letter-spacing:.12em;white-space:pre-wrap;font-weight:700;color:#f6ead0;text-transform:uppercase;opacity:.88;margin-bottom:3px}
+  .rs-comp-head{font-family:Georgia,'Times New Roman',serif;font-size:clamp(18px,2.4vw,38px);font-weight:800;letter-spacing:.06em;line-height:.98;color:#fff8e4;text-shadow:0 0 16px rgba(242,198,104,.9),0 0 34px rgba(195,58,215,.6);opacity:0;transform:scale(.82);transition:opacity .25s ease,transform .45s cubic-bezier(.16,1,.3,1)}
+  .rs-comp-canvas.dropped .rs-comp-head{opacity:1;transform:scale(1)}
+  .rs-comp-foot{font-size:clamp(6px,.68vw,9px);letter-spacing:.12em;white-space:pre-wrap;font-weight:700;color:#f2c668;text-transform:uppercase;margin-top:4px;opacity:0;transition:opacity .35s ease .12s}
+  .rs-comp-canvas.dropped .rs-comp-foot{opacity:.94}
+  .rs-audio-plate{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 45%,rgba(var(--led-rgb),.32),#05070c 72%);color:#e2e8f0;font-size:12px;font-weight:800;text-align:center;padding:12px;z-index:4}
+  .rs-fog-layer{position:absolute;inset:-14%;pointer-events:none;z-index:4;opacity:var(--fog-alpha);transition:opacity .35s ease;mix-blend-mode:screen;overflow:hidden}
+  .rs-fog-p{position:absolute;border-radius:50%;filter:blur(26px);background:radial-gradient(circle,rgba(var(--fog-rgb),.62) 0%,rgba(226,232,240,.34) 40%,rgba(var(--fog-rgb),0) 72%)}
+  .rs-fog-1{width:54%;height:68%;left:-10%;bottom:-14%;animation:rsDrift1 11s ease-in-out infinite alternate}
+  .rs-fog-2{width:60%;height:64%;left:22%;bottom:-22%;animation:rsDrift2 13s ease-in-out infinite alternate}
+  .rs-fog-3{width:56%;height:70%;right:-10%;bottom:-12%;animation:rsDrift1 12s ease-in-out infinite alternate-reverse}
+  .rs-fog-4{width:52%;height:46%;left:-8%;top:8%;opacity:.48;animation:rsDrift2 15s ease-in-out infinite alternate}
+  .rs-fog-5{width:52%;height:46%;right:-8%;top:6%;opacity:.48;animation:rsDrift1 14s ease-in-out infinite alternate-reverse}
+  @keyframes rsDrift1{0%{transform:translate(-6%,4%) scale(.96)}100%{transform:translate(8%,-6%) scale(1.1)}}
+  @keyframes rsDrift2{0%{transform:translate(6%,-2%) scale(1.04)}100%{transform:translate(-7%,6%) scale(.94)}}
+  .rs-ws-wrap{position:relative;z-index:5;margin-top:12px;display:flex;align-items:center;gap:8px}
+  .rs-ws-lbl{font-size:9px;font-weight:900;letter-spacing:.08em;color:#94a3b8;text-transform:uppercase;white-space:nowrap}
+  .rs-ws-bar{flex:1;height:8px;border-radius:999px;background:#0f172a;border:1px solid rgba(255,255,255,.08);display:grid;grid-template-columns:repeat(24,1fr);gap:2px;padding:1px;overflow:hidden}
+  .rs-ws-dot{border-radius:999px;background:rgba(var(--ws-rgb),.1);transition:background-color .15s ease,box-shadow .15s ease,opacity .15s ease}
+  .rs-ws-bar.ws-m1 .rs-ws-dot,.rs-ws-bar.ws-m2 .rs-ws-dot,.rs-ws-bar.ws-m3 .rs-ws-dot,.rs-ws-bar.ws-m4 .rs-ws-dot,.rs-ws-bar.ws-m5 .rs-ws-dot{background:rgb(var(--ws-rgb));box-shadow:0 0 8px rgba(var(--ws-rgb),.85)}
+  .rs-ws-bar.ws-m2{animation:rsWsBreathe 2.2s ease-in-out infinite}
+  .rs-ws-bar.ws-m3 .rs-ws-dot:nth-child(odd){animation:rsWsShim 1.1s ease-in-out infinite alternate}
+  .rs-ws-bar.ws-m3 .rs-ws-dot:nth-child(even){animation:rsWsShim 1.4s ease-in-out .3s infinite alternate}
+  .rs-ws-bar.ws-m4 .rs-ws-dot{animation:rsWsChase .9s linear infinite}
+  .rs-ws-bar.ws-m4 .rs-ws-dot:nth-child(4n+1){animation-delay:0s}
+  .rs-ws-bar.ws-m4 .rs-ws-dot:nth-child(4n+2){animation-delay:.22s}
+  .rs-ws-bar.ws-m4 .rs-ws-dot:nth-child(4n+3){animation-delay:.44s}
+  .rs-ws-bar.ws-m4 .rs-ws-dot:nth-child(4n){animation-delay:.66s}
+  .rs-ws-bar.ws-m5{animation:rsWsStrobe .18s steps(2) infinite}
+  @keyframes rsWsBreathe{0%,100%{opacity:.35}50%{opacity:1}}
+  @keyframes rsWsShim{0%{opacity:.28}100%{opacity:1}}
+  @keyframes rsWsChase{0%,100%{opacity:.18}35%{opacity:1}}
+  @keyframes rsWsStrobe{0%{opacity:.2}100%{opacity:1}}
+  .rs-scrub-row{display:flex;align-items:center;gap:6px;margin-top:10px;flex-wrap:wrap}
+  .rs-scrub-wrap{position:relative;flex:1;min-width:160px;height:26px;display:flex;align-items:center}
+  .rs-scrub-wrap input[type=range]{position:relative;z-index:2;width:100%;margin:0;accent-color:#f2c668;background:transparent;cursor:pointer}
+  .rs-markers{position:absolute;left:6px;right:6px;bottom:2px;height:6px;pointer-events:none;z-index:1}
+  .rs-mk{position:absolute;top:0;width:3px;height:6px;border-radius:2px;transform:translateX(-50%)}
+  .rs-mk.drop{width:4px;height:9px;top:-2px;background:#facc15;box-shadow:0 0 6px #facc15}
+  .rs-mk.fog{background:#22d3ee}
+  .rs-mk.rgb{background:#d946ef}
+  .rs-mk.ws{background:#fb923c}
   .dev-yt-wrap{position:relative;width:100%;max-width:560px;aspect-ratio:16/9;background:#000;border-radius:8px;overflow:hidden;border:1px solid #233040;margin:0 auto;z-index:2}
   .dev-yt-wrap iframe{width:100%;height:100%;border:0}
   .dev-caption{text-align:center;font-weight:900;font-size:15px;color:#f8fafc;background:rgba(0,0,0,.62);border:1px solid rgba(255,255,255,.15);padding:8px 12px;border-radius:8px;z-index:2}
@@ -19224,6 +19293,89 @@ DASHBOARD_HTML = """<!doctype html>
             <span id="shArmedPill" class="pill warn" hidden>ARMED</span>
             <span id="shBadge" class="pill">IDLE</span>
           </div>
+        </div>
+
+        <div id="roomSimCard" class="room-sim-card">
+          <div class="rs-top">
+            <div class="rs-title">
+              <span>🎛 3-Screen Room Simulator</span>
+              <select id="rsShowSelect" style="width:auto;max-width:280px;font-size:12px;font-weight:700"></select>
+            </div>
+            <div class="rs-controls">
+              <button class="btn sm ok" id="rsPlayBtn" type="button">▶ Play</button>
+              <button class="btn sm sec" id="rsPauseBtn" type="button">⏸ Pause</button>
+              <button class="btn sm sec" id="rsStopBtn" type="button">⏹ Reset</button>
+              <button class="btn sm" id="rsJumpDropBtn" type="button">⚡ Jump to Drop</button>
+              <button class="btn sm sec" id="rsFsBtn" type="button">⤢ Fullscreen</button>
+            </div>
+          </div>
+          <div class="rs-hud">
+            <span id="rsHudLights" class="fx-tag dark">LIGHTS: STANDBY</span>
+            <span id="rsHudRgb" class="fx-tag"><i id="rsRgbDot" class="rs-swatch"></i>LED BAR: OFF</span>
+            <span id="rsHudWs" class="fx-tag"><i id="rsWsDot" class="rs-swatch"></i>FOG LED: OFF</span>
+            <span id="rsHudFog" class="fx-tag">FOG: 0%</span>
+            <span id="rsHudDenon" class="fx-tag">DENON: --</span>
+            <span id="rsHudClock" class="fx-tag" style="font-family:ui-monospace,Consolas,monospace">0:00.0 / 0:00.0</span>
+          </div>
+          <div id="rsChamber" class="rs-chamber lights-off">
+            <div id="rsLedBar" class="rs-led-bar" title="24V Room Perimeter RGB LED Bar"></div>
+            <div id="rsLedWash" class="rs-led-wash"></div>
+            <div id="rsScreensGrid" class="rs-screens">
+              <div class="rs-screen-wrap">
+                <div class="rs-screen-lbl"><span>Wallboard · .204</span><span class="role">Companion</span></div>
+                <div class="rs-frame">
+                  <div id="rsCompCanvas" class="rs-comp-canvas">
+                    <video id="rsCompVid" playsinline muted loop preload="auto"></video>
+                    <div class="rs-comp-ring"></div>
+                    <div class="rs-comp-txt">
+                      <div id="rsCompEye" class="rs-comp-eye"></div>
+                      <div id="rsCompHead" class="rs-comp-head"></div>
+                      <div id="rsCompFoot" class="rs-comp-foot"></div>
+                    </div>
+                  </div>
+                  <div id="rsFlashComp" class="rs-flash"></div>
+                </div>
+              </div>
+              <div class="rs-screen-wrap">
+                <div class="rs-screen-lbl"><span>Hisense 43" · .230</span><span class="role">Main + Audio</span></div>
+                <div class="rs-frame">
+                  <video id="rsMainVid" playsinline preload="metadata"></video>
+                  <div id="rsAudioPlateMain" class="rs-audio-plate"></div>
+                  <div id="rsFlashMain" class="rs-flash"></div>
+                </div>
+              </div>
+              <div class="rs-screen-wrap">
+                <div class="rs-screen-lbl"><span>Spin Bike TV · .220</span><span class="role">Denon Dual HDMI</span></div>
+                <div class="rs-frame">
+                  <video id="rsSpinVid" playsinline muted preload="metadata"></video>
+                  <div id="rsAudioPlateSpin" class="rs-audio-plate"></div>
+                  <div id="rsFlashSpin" class="rs-flash"></div>
+                </div>
+              </div>
+            </div>
+            <div id="rsFogLayer" class="rs-fog-layer" aria-hidden="true">
+              <div class="rs-fog-p rs-fog-1"></div>
+              <div class="rs-fog-p rs-fog-2"></div>
+              <div class="rs-fog-p rs-fog-3"></div>
+              <div class="rs-fog-p rs-fog-4"></div>
+              <div class="rs-fog-p rs-fog-5"></div>
+            </div>
+            <div class="rs-ws-wrap">
+              <span class="rs-ws-lbl">Fogger WS2812E</span>
+              <div id="rsWsBar" class="rs-ws-bar"></div>
+            </div>
+          </div>
+          <div class="rs-scrub-row">
+            <button class="btn sm sec" type="button" data-rs-nudge="-5">-5s</button>
+            <button class="btn sm sec" type="button" data-rs-nudge="-1">-1s</button>
+            <div class="rs-scrub-wrap">
+              <input id="rsScrub" type="range" min="0" max="1000" value="0" aria-label="Room simulator timeline scrubber">
+              <div id="rsMarkers" class="rs-markers"></div>
+            </div>
+            <button class="btn sm sec" type="button" data-rs-nudge="1">+1s</button>
+            <button class="btn sm sec" type="button" data-rs-nudge="5">+5s</button>
+          </div>
+          <audio id="rsAudioOnly" preload="none" hidden></audio>
         </div>
 
         <details id="devRyderBox" class="dev-drop-box show-acc">
@@ -25845,6 +25997,7 @@ function stopLocalRyderSim() {
 }
 
 async function startLocalRyderSim(jumpToSec) {
+  stopRoomSim();
   stopLocalRyderSim();
   initRyderScrubber();
   rySimState.running = true;
@@ -26348,6 +26501,7 @@ function renderShows(data) {
   populateFxHookInputs(data.fxHooks || {});
   const allShows = Array.isArray(data.shows) ? data.shows : [];
   latestShowsList = allShows;
+  populateRoomSimSelect(allShows);
   const armedInfo = data.armed || {};
   const ryder = allShows.find(s => s.id === 'ryder_walkin');
   populateRyderDevPanel(ryder, data.voices || [], Boolean(data.kokoroReady), data.stageClients || {}, data.ttsProviders || null);
@@ -26399,6 +26553,12 @@ function renderShows(data) {
             <div id="shInboxList_${id}" style="font-size:11px;color:var(--fg);display:flex;flex-wrap:wrap;gap:5px">Tap Scan Inbox to inspect files.</div>
             <div class="ctrl-row" style="margin-top:0;flex-wrap:wrap;gap:6px">
               <button class="btn sm sec" type="button" onclick="scanShowInbox('${id}')">↻ Scan Inbox</button>
+              <select id="shVidEng_${id}" style="width:auto;min-width:170px">
+                <option value="veo31" ${data.vertexVeoReady ? 'selected' : ''}>Veo 3.1 Flagship (Vertex AI)</option>
+                <option value="veo31_fast">Veo 3.1 Fast (Vertex AI)</option>
+                <option value="omni" ${data.vertexVeoReady ? '' : 'selected'}>Gemini Omni 1.2 Flash</option>
+              </select>
+              ${data.vertexVeoReady ? '<span class="pill ok">VEO 3.1 READY</span>' : ''}
               <button class="btn sm" type="button" id="shGenClipsBtn_${id}" onclick="genShowClips('${id}', this)">✨ Generate AI Sphere Clips</button>
               <select id="shTakeEng_${id}" style="width:auto;min-width:145px">
                 <option value="gemini">Gemini 2.5 Flash HD (3 voices)</option>
@@ -26517,13 +26677,453 @@ async function loadShows() {
   }
 }
 
+const _rsState = {
+  showId: '',
+  spec: null,
+  tl: null,
+  raf: null,
+  playing: false,
+  isVideo: false,
+  dur: 0,
+  dropSec: 0,
+  wsInit: false,
+};
+
+const _RS_SCENE_RGB = {
+  jenna: [195, 58, 215],
+  avenleigh: [255, 70, 175],
+  vip_gold: [255, 195, 75],
+  vip_prism: [120, 220, 255],
+  thunder: [90, 145, 255],
+  fireworks: [255, 180, 60],
+  bench_hype: [235, 45, 45],
+  walkin: [220, 35, 55],
+  pr: [255, 200, 65],
+};
+
+function _rsInitWsDots() {
+  if (_rsState.wsInit) return;
+  const bar = $('rsWsBar');
+  if (!bar) return;
+  bar.innerHTML = Array.from({ length: 24 }, () => '<span class="rs-ws-dot"></span>').join('');
+  _rsState.wsInit = true;
+}
+
+function _rsActiveMedia() {
+  return _rsState.isVideo ? $('rsMainVid') : $('rsAudioOnly');
+}
+
+function _rsBuildTimeline(spec) {
+  const introSec = Number(spec.introDurationSec || spec.djDropSec || 0);
+  const dur = Math.max(5, Number(spec.showVideoDurationSec || spec.videoHoldSec || spec.previewDurationSec || 36.8));
+  const fxList = Array.isArray(spec.fxCues) ? spec.fxCues : [];
+  const baseRgb = _RS_SCENE_RGB[String(spec.theaterScene || '').toLowerCase()] || [140, 175, 255];
+
+  const rgbEvents = [];
+  const wsEvents = [];
+  const fogBursts = [];
+  const lightEvents = [];
+  const flashWins = [];
+
+  if (spec.triggerFog) {
+    fogBursts.push({ start: 0, dur: Math.max(1, Number(spec.fogBurstSec || 3.5)) });
+  }
+  if (spec.lightsOut) {
+    lightEvents.push({ t: 0, on: false });
+    if (!spec.keepLightsOff && introSec > 0.2) {
+      lightEvents.push({ t: introSec, on: true });
+    }
+  }
+  if (Number(spec.lightsPulseDurationSec || 0) > 0) {
+    const pDur = Number(spec.lightsPulseDurationSec);
+    const pIv = Math.max(0.5, Number(spec.lightsPulseIntervalSec || 2.0));
+    const pOn = Math.max(0.1, Number(spec.lightsPulseOnSec || 0.25));
+    const n = Math.max(1, Math.round(pDur / pIv));
+    for (let i = 0; i < n; i++) {
+      const t0 = introSec + i * pIv;
+      flashWins.push({ t0, t1: t0 + pOn, screen: false, light: true });
+    }
+    lightEvents.push({ t: introSec + n * pIv, on: true });
+  }
+
+  fxList.forEach(fc => {
+    const baseT = Number(fc.atSec || 0);
+    const t = fc.target === 'intro' ? baseT : (introSec + baseT);
+    const ftype = String(fc.type || 'flash');
+    if (ftype === 'rgb') {
+      rgbEvents.push({ t, r: Number(fc.r || 0), g: Number(fc.g || 0), b: Number(fc.b || 0) });
+    } else if (ftype === 'ws') {
+      wsEvents.push({ t, mode: Number(fc.wsMode != null ? fc.wsMode : 1), r: Number(fc.r || 0), g: Number(fc.g || 0), b: Number(fc.b || 0) });
+    } else if (ftype === 'fog') {
+      fogBursts.push({ start: t, dur: Math.max(0.5, Number(fc.durationSec || 2.0)) });
+    } else if (ftype === 'lights_off') {
+      lightEvents.push({ t, on: false });
+    } else if (ftype === 'lights_on') {
+      lightEvents.push({ t, on: true });
+    } else if (ftype === 'flash') {
+      const cnt = Math.max(1, Math.min(6, Number(fc.count || 1)));
+      const d = Math.max(0.08, Number(fc.durationSec || 0.2));
+      const gap = Math.max(0.08, Number(fc.offSec || 0.22));
+      for (let k = 0; k < cnt; k++) {
+        const t0 = t + k * (d + gap);
+        flashWins.push({ t0, t1: t0 + d, screen: fc.screenFlash !== false, light: fc.lightFlash !== false });
+      }
+    }
+  });
+
+  if (!rgbEvents.length && spec.theaterScene) {
+    rgbEvents.push({ t: 0, r: baseRgb[0], g: baseRgb[1], b: baseRgb[2] });
+  }
+  rgbEvents.sort((a, b) => a.t - b.t);
+  wsEvents.sort((a, b) => a.t - b.t);
+  lightEvents.sort((a, b) => a.t - b.t);
+  return { dur, dropSec: introSec, rgbEvents, wsEvents, fogBursts, lightEvents, flashWins, baseRgb };
+}
+
+function _rsRenderMarkers(tl) {
+  const box = $('rsMarkers');
+  if (!box || !tl || tl.dur <= 0) return;
+  const pct = (t) => `${Math.max(0, Math.min(100, (t / tl.dur) * 100)).toFixed(2)}%`;
+  const marks = [];
+  if (tl.dropSec > 0.2 && tl.dropSec < tl.dur) {
+    marks.push(`<span class="rs-mk drop" style="left:${pct(tl.dropSec)}" title="Drop ${fmtTimeSec(tl.dropSec)}"></span>`);
+  }
+  tl.fogBursts.forEach(f => marks.push(`<span class="rs-mk fog" style="left:${pct(f.start)}" title="Fog ${fmtTimeSec(f.start)}"></span>`));
+  tl.rgbEvents.slice(0, 12).forEach(r => marks.push(`<span class="rs-mk rgb" style="left:${pct(r.t)}" title="LED ${fmtTimeSec(r.t)}"></span>`));
+  tl.wsEvents.slice(0, 10).forEach(w => marks.push(`<span class="rs-mk ws" style="left:${pct(w.t)}" title="WS ${fmtTimeSec(w.t)}"></span>`));
+  box.innerHTML = marks.join('');
+}
+
+function evaluateRoomSimAt(tSec) {
+  const tl = _rsState.tl;
+  const spec = _rsState.spec;
+  const ch = $('rsChamber');
+  if (!tl || !spec || !ch) return;
+  const t = Math.max(0, Math.min(tl.dur, Number(tSec || 0)));
+
+  // 1. Overhead Matter house lights
+  let lightsOn = !spec.lightsOut;
+  for (const le of tl.lightEvents) {
+    if (le.t <= t) lightsOn = le.on;
+  }
+  if (spec.lightsOut && t >= Math.max(tl.dropSec + 1, tl.dur - 1.0)) {
+    lightsOn = true;
+  }
+
+  // 2. Perimeter 24V RGB bar
+  let rgb = [0, 0, 0];
+  let rgbAlpha = 0;
+  for (const re of tl.rgbEvents) {
+    if (re.t <= t) rgb = [re.r, re.g, re.b];
+  }
+  const rgbPeak = Math.max(rgb[0], rgb[1], rgb[2]);
+  if (rgbPeak > 0) {
+    const fadeTail = (tl.dur - t) < 1.2 ? Math.max(0, (tl.dur - t) / 1.2) : 1.0;
+    rgbAlpha = Math.min(1, (rgbPeak / 255) * 0.95) * fadeTail;
+  }
+
+  // 3. Fogger WS2812E strip
+  let ws = { mode: 0, r: 0, g: 0, b: 0 };
+  for (const we of tl.wsEvents) {
+    if (we.t <= t) ws = we;
+  }
+  const wsActive = ws.mode > 0 && Math.max(ws.r, ws.g, ws.b) > 0;
+
+  // 4. Rolling volumetric fog envelope (1.4s rise, full during burst, 7.5s hang/decay)
+  let fogEnv = 0;
+  for (const fb of tl.fogBursts) {
+    if (t >= fb.start && t <= fb.start + fb.dur + 7.5) {
+      let e = 0;
+      if (t < fb.start + 1.4) e = (t - fb.start) / 1.4;
+      else if (t <= fb.start + fb.dur) e = 1.0;
+      else e = Math.max(0, 1.0 - (t - (fb.start + fb.dur)) / 7.5);
+      fogEnv = Math.max(fogEnv, e);
+    }
+  }
+  fogEnv = Math.max(0, Math.min(1, fogEnv));
+  const fogTint = wsActive ? [ws.r, ws.g, ws.b] : (rgbPeak > 20 ? rgb : tl.baseRgb);
+
+  // 5. Screen / Room flashes
+  let scrFlash = false;
+  let ltFlash = false;
+  for (const fw of tl.flashWins) {
+    if (t >= fw.t0 && t < fw.t1) {
+      if (fw.screen) scrFlash = true;
+      if (fw.light) ltFlash = true;
+    }
+  }
+
+  // Apply chamber CSS vars & classes
+  ch.style.setProperty('--led-rgb', `${rgb[0]},${rgb[1]},${rgb[2]}`);
+  ch.style.setProperty('--led-alpha', rgbAlpha.toFixed(3));
+  ch.style.setProperty('--ws-rgb', `${ws.r},${ws.g},${ws.b}`);
+  ch.style.setProperty('--fog-rgb', `${fogTint[0]},${fogTint[1]},${fogTint[2]}`);
+  ch.style.setProperty('--fog-alpha', (fogEnv * 0.92).toFixed(3));
+  ch.classList.toggle('lights-off', !lightsOn);
+  ch.classList.toggle('lights-on', lightsOn);
+  ch.classList.toggle('flashing', ltFlash);
+
+  const wsBar = $('rsWsBar');
+  if (wsBar) wsBar.className = `rs-ws-bar ws-m${wsActive ? Math.max(0, Math.min(5, ws.mode)) : 0}`;
+
+  ['rsFlashMain', 'rsFlashSpin', 'rsFlashComp'].forEach(fid => {
+    const el = $(fid);
+    if (el) el.style.opacity = scrFlash ? '0.68' : '0';
+  });
+
+  // Companion Wallboard monument reveal vs Act 1 build
+  const compCanvas = $('rsCompCanvas');
+  if (compCanvas) {
+    const isDrop = tl.dropSec > 0 ? (t >= tl.dropSec) : true;
+    compCanvas.classList.toggle('dropped', isDrop);
+  }
+
+  // Keep Spin Bike TV frame-locked to Hisense main video
+  const mv = $('rsMainVid');
+  const sv = $('rsSpinVid');
+  if (_rsState.isVideo && mv && sv && sv.getAttribute('src')) {
+    if (Math.abs((sv.currentTime || 0) - (mv.currentTime || 0)) > 0.08) {
+      try { sv.currentTime = mv.currentTime || 0; } catch {}
+    }
+  }
+
+  // HUD pills
+  if ($('rsHudLights')) {
+    $('rsHudLights').textContent = ltFlash ? 'LIGHTS: FLASH' : (lightsOn ? 'LIGHTS: ON' : 'LIGHTS: OFF');
+    $('rsHudLights').className = 'fx-tag ' + (ltFlash ? 'flash' : (lightsOn ? 'lit' : 'dark'));
+  }
+  if ($('rsRgbDot')) $('rsRgbDot').style.background = rgbPeak > 0 ? `rgb(${rgb[0]},${rgb[1]},${rgb[2]})` : '#1e293b';
+  if ($('rsHudRgb')) {
+    const lbl = rgbPeak > 0 ? `LED BAR: ${rgb[0]},${rgb[1]},${rgb[2]}` : 'LED BAR: OFF';
+    const dot = $('rsRgbDot');
+    $('rsHudRgb').innerHTML = '';
+    if (dot) $('rsHudRgb').appendChild(dot);
+    $('rsHudRgb').appendChild(document.createTextNode(lbl));
+  }
+  if ($('rsWsDot')) $('rsWsDot').style.background = wsActive ? `rgb(${ws.r},${ws.g},${ws.b})` : '#1e293b';
+  if ($('rsHudWs')) {
+    const dot = $('rsWsDot');
+    $('rsHudWs').innerHTML = '';
+    if (dot) $('rsHudWs').appendChild(dot);
+    $('rsHudWs').appendChild(document.createTextNode(wsActive ? `FOG LED: M${ws.mode}` : 'FOG LED: OFF'));
+  }
+  if ($('rsHudFog')) {
+    $('rsHudFog').textContent = `FOG: ${Math.round(fogEnv * 100)}%`;
+    $('rsHudFog').className = 'fx-tag ' + (fogEnv > 0.08 ? 'fog' : '');
+  }
+  if ($('rsHudDenon')) $('rsHudDenon').textContent = `DENON: ${spec.denonVol || 70}`;
+  if ($('rsHudClock')) $('rsHudClock').textContent = `${fmtTimeSec(t)} / ${fmtTimeSec(tl.dur)}`;
+  const sc = $('rsScrub');
+  if (sc && tl.dur > 0 && document.activeElement !== sc) {
+    sc.value = String(Math.round((t / tl.dur) * 1000));
+  }
+}
+
+function _rsTick() {
+  const m = _rsActiveMedia();
+  if (!m) { _rsState.raf = null; return; }
+  evaluateRoomSimAt(m.currentTime || 0);
+  if (!m.paused && !m.ended) {
+    _rsState.raf = requestAnimationFrame(_rsTick);
+  } else {
+    _rsState.raf = null;
+    _rsState.playing = false;
+  }
+}
+
+function stopRoomSim() {
+  if (_rsState.raf) { cancelAnimationFrame(_rsState.raf); _rsState.raf = null; }
+  _rsState.playing = false;
+  ['rsMainVid', 'rsSpinVid', 'rsCompVid', 'rsAudioOnly'].forEach(mid => {
+    const el = $(mid);
+    if (el) { try { el.pause(); } catch {} }
+  });
+}
+
+function pauseRoomSim() {
+  stopRoomSim();
+}
+
+function seekRoomSim(tSec) {
+  const tl = _rsState.tl;
+  if (!tl) return;
+  const clamped = Math.max(0, Math.min(tl.dur, Number(tSec || 0)));
+  const mv = $('rsMainVid');
+  const sv = $('rsSpinVid');
+  const ao = $('rsAudioOnly');
+  if (_rsState.isVideo) {
+    if (mv) try { mv.currentTime = clamped; } catch {}
+    if (sv) try { sv.currentTime = clamped; } catch {}
+  } else if (ao) {
+    try { ao.currentTime = clamped; } catch {}
+  }
+  evaluateRoomSimAt(clamped);
+}
+
+function playRoomSim() {
+  stopLocalRyderSim();
+  const m = _rsActiveMedia();
+  if (!m) return;
+  _rsState.playing = true;
+  if (_rsState.isVideo) {
+    const sv = $('rsSpinVid');
+    const cv = $('rsCompVid');
+    if (sv && sv.getAttribute('src')) { try { sv.currentTime = m.currentTime || 0; sv.play().catch(() => {}); } catch {} }
+    if (cv && cv.getAttribute('src')) { try { cv.play().catch(() => {}); } catch {} }
+  }
+  m.play().then(() => {
+    if (!_rsState.raf) _rsState.raf = requestAnimationFrame(_rsTick);
+  }).catch(() => {
+    evaluateRoomSimAt(m.currentTime || 0);
+  });
+}
+
+function populateRoomSimSelect(allShows) {
+  const sel = $('rsShowSelect');
+  if (!sel || !Array.isArray(allShows) || !allShows.length) return;
+  const prev = sel.value || _rsState.showId;
+  sel.innerHTML = allShows.map(s => `<option value="${escHtml(s.id)}">${escHtml(s.name)}</option>`).join('');
+  const pick = (prev && allShows.some(s => s.id === prev))
+    ? prev
+    : (allShows.some(s => s.id === 'jenna_walkin') ? 'jenna_walkin' : allShows[0].id);
+  sel.value = pick;
+  if (!_rsState.showId || _rsState.showId !== pick) {
+    loadRoomSim(pick, false);
+  }
+}
+
+function loadRoomSim(showId, autoPlay) {
+  _rsInitWsDots();
+  const spec = (latestShowsList || []).find(s => s.id === showId);
+  if (!spec) return;
+  stopRoomSim();
+  _rsState.showId = spec.id;
+  _rsState.spec = spec;
+  _rsState.isVideo = Boolean(spec.threeScreenVideo && spec.showVideoReady && spec.hasSourceVideo);
+  _rsState.tl = _rsBuildTimeline(spec);
+  _rsState.dur = _rsState.tl.dur;
+  _rsState.dropSec = _rsState.tl.dropSec;
+  if ($('rsShowSelect')) $('rsShowSelect').value = spec.id;
+
+  const mv = $('rsMainVid');
+  const sv = $('rsSpinVid');
+  const cv = $('rsCompVid');
+  const ao = $('rsAudioOnly');
+  const pMain = $('rsAudioPlateMain');
+  const pSpin = $('rsAudioPlateSpin');
+
+  // Companion typography
+  if ($('rsCompEye')) $('rsCompEye').textContent = spec.companionEyebrow || 'LIVE AT THE ARMORY';
+  if ($('rsCompHead')) $('rsCompHead').textContent = spec.companionHeadline || String(spec.name || spec.id).split('·')[0].replace(/Walk-In/i, '').trim().toUpperCase();
+  if ($('rsCompFoot')) $('rsCompFoot').textContent = spec.companionFooter || 'THE ARMORY';
+
+  const ver = Date.now();
+  if (cv) {
+    if (spec.companionReady && spec.companionUrl) {
+      cv.src = `${spec.companionUrl}?t=${ver}`;
+      cv.load();
+      cv.style.display = 'block';
+    } else {
+      try { cv.removeAttribute('src'); cv.load(); } catch {}
+      cv.style.display = 'none';
+    }
+  }
+
+  if (_rsState.isVideo) {
+    const vUrl = `/api/shows/${encodeURIComponent(spec.id)}/show.mp4?t=${ver}`;
+    if (pMain) pMain.style.display = 'none';
+    if (pSpin) pSpin.style.display = 'none';
+    if (mv) {
+      mv.style.display = 'block';
+      mv.onloadedmetadata = () => {
+        if (Number.isFinite(mv.duration) && mv.duration > 1) {
+          _rsState.tl.dur = mv.duration;
+          _rsState.dur = mv.duration;
+          _rsRenderMarkers(_rsState.tl);
+        }
+        evaluateRoomSimAt(0);
+        if (autoPlay) playRoomSim();
+      };
+      mv.onended = () => { stopRoomSim(); evaluateRoomSimAt(_rsState.dur); };
+      mv.onplay = () => {
+        if (sv && sv.getAttribute('src')) sv.play().catch(() => {});
+        if (cv && cv.getAttribute('src')) cv.play().catch(() => {});
+        if (!_rsState.raf) _rsState.raf = requestAnimationFrame(_rsTick);
+      };
+      mv.onpause = () => {
+        if (sv) try { sv.pause(); } catch {}
+        if (cv) try { cv.pause(); } catch {}
+      };
+      mv.src = vUrl;
+      mv.load();
+    }
+    if (sv) {
+      sv.style.display = 'block';
+      sv.src = vUrl;
+      sv.load();
+    }
+    if (ao) try { ao.removeAttribute('src'); ao.load(); } catch {}
+  } else {
+    const aUrl = `/api/shows/${encodeURIComponent(spec.id)}/preview.wav?t=${ver}`;
+    const shortName = escHtml(String(spec.name || spec.id).split('·')[0].trim());
+    if (mv) { mv.style.display = 'none'; try { mv.removeAttribute('src'); mv.load(); } catch {} }
+    if (sv) { sv.style.display = 'none'; try { sv.removeAttribute('src'); sv.load(); } catch {} }
+    if (pMain) { pMain.style.display = 'flex'; pMain.innerHTML = `<div>${shortName}<div style="font-size:10px;color:#94a3b8;margin-top:4px">Audio-only cue (lights + fog active)</div></div>`; }
+    if (pSpin) { pSpin.style.display = 'flex'; pSpin.innerHTML = `<div>${shortName}<div style="font-size:10px;color:#94a3b8;margin-top:4px">Denon Dual HDMI Audio</div></div>`; }
+    if (ao) {
+      ao.onloadedmetadata = () => {
+        if (Number.isFinite(ao.duration) && ao.duration > 1) {
+          _rsState.tl.dur = ao.duration;
+          _rsState.dur = ao.duration;
+          _rsRenderMarkers(_rsState.tl);
+        }
+        evaluateRoomSimAt(0);
+        if (autoPlay) playRoomSim();
+      };
+      ao.onended = () => { stopRoomSim(); evaluateRoomSimAt(_rsState.dur); };
+      ao.onplay = () => {
+        if (cv && cv.getAttribute('src')) cv.play().catch(() => {});
+        if (!_rsState.raf) _rsState.raf = requestAnimationFrame(_rsTick);
+      };
+      ao.src = aUrl;
+      ao.load();
+    }
+  }
+  _rsRenderMarkers(_rsState.tl);
+  evaluateRoomSimAt(0);
+}
+
+if ($('rsShowSelect')) $('rsShowSelect').onchange = () => loadRoomSim($('rsShowSelect').value, false);
+if ($('rsPlayBtn')) $('rsPlayBtn').onclick = () => playRoomSim();
+if ($('rsPauseBtn')) $('rsPauseBtn').onclick = () => pauseRoomSim();
+if ($('rsStopBtn')) $('rsStopBtn').onclick = () => { stopRoomSim(); seekRoomSim(0); };
+if ($('rsJumpDropBtn')) $('rsJumpDropBtn').onclick = () => {
+  const dropT = Math.max(0, Number(_rsState.dropSec || 0) - 0.8);
+  seekRoomSim(dropT);
+  playRoomSim();
+};
+if ($('rsFsBtn')) $('rsFsBtn').onclick = () => { if ($('rsChamber')) $('rsChamber').classList.toggle('fs'); };
+if ($('rsScrub')) {
+  $('rsScrub').addEventListener('input', () => {
+    const frac = Number($('rsScrub').value || 0) / 1000;
+    seekRoomSim(frac * (_rsState.dur || 0));
+  });
+}
+document.querySelectorAll('[data-rs-nudge]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const m = _rsActiveMedia();
+    const cur = (m && Number.isFinite(m.currentTime)) ? m.currentTime : 0;
+    seekRoomSim(cur + Number(btn.getAttribute('data-rs-nudge') || 0));
+  });
+});
+
 function previewShow(id) {
-  const el = $('shAudio_' + id);
-  if (!el) return;
-  el.src = `/api/shows/${encodeURIComponent(id)}/preview.wav?t=${Date.now()}`;
-  el.load();
-  el.play().catch(() => {});
-  if ($('shOut_' + id)) $('shOut_' + id).textContent = 'Playing locally in browser';
+  loadRoomSim(id, true);
+  const card = $('roomSimCard');
+  if (card && typeof card.scrollIntoView === 'function') {
+    card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  if ($('shOut_' + id)) $('shOut_' + id).textContent = 'Playing in 3-Screen Room Simulator ↑';
 }
 
 async function armShow(id) {
@@ -26639,14 +27239,16 @@ async function pollShowClipsJob(id, btn, failCount = 0) {
 
 async function genShowClips(id, btn) {
   const preset = ($('shBakePreset_' + id) && $('shBakePreset_' + id).value) || 'sphere_gold';
+  const engine = ($('shVidEng_' + id) && $('shVidEng_' + id).value) || 'auto';
+  const engLabel = engine === 'veo31' ? 'Vertex Veo 3.1 Flagship' : (engine === 'veo31_fast' ? 'Vertex Veo 3.1 Fast' : 'Gemini Omni 1.2 Flash');
   const outEl0 = $('shBakeOut_' + id);
   if (btn) btn.disabled = true;
-  if (outEl0) outEl0.textContent = '✨ Submitting 4 Vegas Sphere AI clips (Act 1, Act 2, Act 3 + extend, Companion)…';
+  if (outEl0) outEl0.textContent = `✨ Submitting 4 Vegas Sphere AI clips via ${engLabel}…`;
   try {
     const r = await fetch(`/api/shows/${encodeURIComponent(id)}/inbox/generate`, {
       method: 'POST',
       headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ preset, resolution: '4k' }),
+      body: JSON.stringify({ preset, engine, resolution: engine === 'veo31_fast' ? '1080p' : '4k' }),
     }).then(x => x.json());
     const outEl = $('shBakeOut_' + id) || outEl0;
     const b = $('shGenClipsBtn_' + id) || btn;
@@ -34419,6 +35021,7 @@ def create_app(service: ArmoryCamService) -> Flask:
             show_id,
             preset=str(body.get("preset") or ""),
             resolution=str(body.get("resolution") or "4k"),
+            engine=str(body.get("engine") or "auto"),
             only_roles=only_roles,
             custom_prompts=custom_prompts,
             overwrite=bool(body.get("overwrite", True)),
