@@ -69,21 +69,22 @@ THEMES: list[ThemeSpec] = [
         raw_audio_name="jenna_raw.wav",
         youtube_url="https://www.youtube.com/watch?v=aOt4xRE05wQ",
         start_sec=0.15,
-        end_sec=27.00,
-        fade_out_sec=2.0,
+        end_sec=29.15,
+        fade_out_sec=2.2,
         eyebrow="H E A D L I N I N G   T O N I G H T",
         headline="JENNA",
         footer="L I V E   A T   T H E   A R M O R Y",
-        bg_deep_bgr=(28, 6, 20),
-        bg_mid_bgr=(92, 18, 64),
-        primary_bgr=(255, 65, 195),
-        secondary_bgr=(45, 195, 255),
-        accent_bgr=(240, 235, 255),
-        headline_rgb=(255, 250, 255),
-        glow_rgb=(215, 70, 255),
-        style="rockstar",
+        bg_deep_bgr=(10, 6, 12),          # obsidian black
+        bg_mid_bgr=(44, 16, 52),          # deep ultraviolet plum
+        primary_bgr=(92, 198, 246),       # liquid champagne gold (BGR)
+        secondary_bgr=(195, 58, 215),     # ultraviolet / hot magenta (BGR)
+        accent_bgr=(215, 244, 255),       # warm champagne glint
+        headline_rgb=(255, 248, 228),     # champagne pearl
+        glow_rgb=(242, 198, 104),         # liquid champagne gold (RGB)
+        style="sphere_concert",
         bpm=125.0,
-        drop_sec=5.67,
+        use_serif=True,
+        drop_sec=13.67,
     ),
     ThemeSpec(
         id="avenleigh",
@@ -397,11 +398,67 @@ def prepare_trimmed_wav(theme: ThemeSpec) -> tuple[Path, np.ndarray, float]:
 
     fi_8ms = min(pcm.shape[0] // 8, max(2, int(round(0.008 * SR))))
     if theme.id == "jenna":
-        # 3-bar "Music make you lose control" buildup -> exact "LET'S GO!" beat drop at 5.67s -> clean exit at 27.00s
+        # Act 1 (0.00..8.00s): Cinematic Vegas Sphere sub-bass opener (real low-passed thunder rumble + warm sub swell)
+        # Act 2 (8.00..13.67s): Unobstructed 3-bar "Music make you lose control" buildup
+        # Act 3 (13.67..37.00s): Frame-exact "LET'S GO!" Sphere drop -> clean bar-aligned fade-out
+        from scipy.signal import butter, sosfiltfilt
+
+        opener_sec = 8.00
+        opener_n = int(round(opener_sec * SR))
+        opener = np.zeros((opener_n, 2), dtype=np.float32)
+
+        # Layer real CC0 thunder rumble low-passed below 110 Hz (never harsh, pure cinema hall sub)
+        rumble_p = SOURCES_DIR.parent / "fx" / "thunder_rumble.wav"
+        if rumble_p.is_file():
+            rmb = _load_wav_stereo_48k(rumble_p)
+            if rmb.shape[0] < opener_n:
+                reps = int(math.ceil(opener_n / max(1, rmb.shape[0])))
+                rmb = np.tile(rmb, (reps, 1))
+            rmb = rmb[:opener_n].copy()
+            sos_lp = butter(4, 115.0 / (SR * 0.5), btype="low", output="sos")
+            rmb = sosfiltfilt(sos_lp, rmb, axis=0).astype(np.float32)
+            r_rms = float(np.sqrt(np.mean(rmb ** 2))) if rmb.size else 0.0
+            if r_rms > 1e-5:
+                rmb = rmb * min(0.11 / r_rms, 2.0)
+            opener += rmb
+
+        # Subtle rising sub-bass theater swell (48 Hz + gentle 5th harmonic warmth, slow cosine envelope)
+        t_op = np.arange(opener_n, dtype=np.float32) / float(SR)
+        swell_env = (np.sin(np.clip(t_op / opener_sec, 0.0, 1.0) * math.pi * 0.5) ** 1.35)
+        swell_env *= np.clip((opener_sec - t_op) / 0.55, 0.0, 1.0)
+        sub_l = 0.095 * np.sin(2.0 * math.pi * (46.0 + 3.0 * (t_op / opener_sec)) * t_op)
+        sub_r = 0.095 * np.sin(2.0 * math.pi * (46.35 + 3.0 * (t_op / opener_sec)) * t_op + 0.18)
+        sub_h = 0.025 * np.sin(2.0 * math.pi * 92.5 * t_op) * (0.4 + 0.6 * (t_op / opener_sec))
+        opener[:, 0] += (sub_l + sub_h) * swell_env
+        opener[:, 1] += (sub_r + sub_h) * swell_env
+        fi_op = min(opener_n // 4, int(round(0.35 * SR)))
+        if fi_op > 4:
+            opener[:fi_op] *= np.linspace(0.0, 1.0, fi_op, dtype=np.float32)[:, None]
+
+        # Build Missy Elliott segment (5.67s buildup -> exact drop at 5.67s -> 29.00s total song run)
         lp = pcm[int(0.15 * SR):int(2.05 * SR)].copy()
         lp[:fi_8ms] *= np.linspace(0.0, 1.0, fi_8ms, dtype=np.float32)[:, None]
-        main = pcm[int(0.15 * SR):int(27.00 * SR)].copy()
-        clip = _xfade_stereo(lp, main, 0.030)
+        main = pcm[int(0.15 * SR):int(27.30 * SR)].copy()
+        song_seg = _xfade_stereo(lp, main, 0.030)
+
+        # Level Missy smoothly to match cinema opener without clipping
+        s_rms = float(np.sqrt(np.mean(song_seg ** 2))) if song_seg.size else 0.0
+        if s_rms > 1e-4:
+            song_seg = song_seg * min(0.20 / s_rms, 2.2)
+
+        # Tiny 0.25s breath dip right at 5.32..5.57s before "LET'S GO!" drop at 5.67s
+        d_idx0 = int(round(5.30 * SR))
+        d_idx1 = int(round(5.58 * SR))
+        if d_idx1 < song_seg.shape[0]:
+            dip_len = d_idx1 - d_idx0
+            u_d = np.linspace(0.0, math.pi, dip_len, dtype=np.float32)[:, None]
+            dip_env = 1.0 - 0.62 * np.sin(u_d) ** 2
+            song_seg[d_idx0:d_idx1] *= dip_env
+
+        clip = _xfade_stereo(opener, song_seg, 0.22)
+        target_total_n = int(round(37.00 * SR))
+        if clip.shape[0] > target_total_n:
+            clip = clip[:target_total_n]
     elif theme.id == "avenleigh":
         # Clean 7.34s synth riser buildup -> "LA LA LA" laser chorus drop repeated cleanly twice
         b1 = pcm[int(26.00 * SR):int(27.85 * SR)].copy()
@@ -428,11 +485,20 @@ def prepare_trimmed_wav(theme: ThemeSpec) -> tuple[Path, np.ndarray, float]:
 
     rms = float(np.sqrt(np.mean(clip ** 2))) if clip.size else 0.0
     if rms > 1e-4:
-        clip = clip * min(0.22 / rms, 2.5)
-    pk = float(np.max(np.abs(clip))) if clip.size else 0.0
-    if pk > 0.92:
-        clip = clip * (0.92 / pk)
-    clip = clip.astype(np.float32)
+        target_rms = 0.20 if theme.id == "jenna" else 0.22
+        clip = clip * min(target_rms / rms, 2.5)
+    if theme.id == "jenna":
+        # Clean soft-knee limiter capped at 0.82 (-1.7 dBFS) so AAC inter-sample true peak stays <= -1.0 dBFS
+        knee, ceil = 0.68, 0.82
+        head = ceil - knee
+        mag = np.abs(clip)
+        over = np.maximum(0.0, mag - knee)
+        clip = np.where(mag > knee, np.sign(clip) * (knee + head * np.tanh(over / head)), clip).astype(np.float32)
+    else:
+        pk = float(np.max(np.abs(clip))) if clip.size else 0.0
+        if pk > 0.92:
+            clip = clip * (0.92 / pk)
+        clip = clip.astype(np.float32)
 
     fo_n = min(clip.shape[0] // 2, int(round(theme.fade_out_sec * SR)))
     if fo_n > 8:
@@ -650,7 +716,56 @@ class ParticleField:
         self.y = (self.y + self.vy * speed_mul) % HEIGHT
 
         st = self.theme.style
-        if st == "rockstar":
+        if st == "sphere_concert":
+            for i in range(self.n):
+                ix, iy = int(self.x[i]), int(self.y[i])
+                tw = 0.45 + 0.55 * math.sin(t * 3.1 + float(self.phase[i]))
+                col = self.theme.primary_bgr if (i % 3 != 0) else self.theme.secondary_bgr
+                if i % 7 == 0:
+                    col = self.theme.accent_bgr
+                c = tuple(int(v * tw * (0.65 + 0.35 * kick)) for v in col)
+                r = max(2, int(self.size[i] * (0.9 + 0.45 * chorus)))
+                cv2.circle(layer, (ix, iy), r, c, -1, cv2.LINE_AA)
+            if snare > 0.50:
+                for g_i in range(5):
+                    gx = int(self.x[(f * 7 + g_i * 17) % self.n])
+                    gy = int(self.y[(f * 13 + g_i * 19) % self.n])
+                    arm = int(14 + 24 * snare)
+                    gc = (210, 240, 255)
+                    cv2.line(layer, (gx - arm, gy), (gx + arm, gy), gc, 2, cv2.LINE_AA)
+                    cv2.line(layer, (gx, gy - arm), (gx, gy + arm), gc, 2, cv2.LINE_AA)
+            if (chorus > 0.46 or kick > 0.76) and (f - self.last_fw_frame >= 22) and len(self.fw_shells) < 3:
+                self.last_fw_frame = f
+                fx = float(self.rng.uniform(220, WIDTH - 220))
+                fy = float(self.rng.uniform(120, 420))
+                ang = np.linspace(0, 2.0 * math.pi, 22, endpoint=False) + self.rng.uniform(0, 0.3)
+                spd = self.rng.uniform(4.2, 8.8, 22)
+                pal = [(110, 205, 255), (215, 110, 245), (215, 245, 255)]
+                self.fw_shells.append({
+                    "x": fx, "y": fy, "ang": ang, "spd": spd,
+                    "age": 0, "max_age": 26, "col": pal[int(self.rng.integers(0, len(pal)))],
+                })
+            alive_s: list[dict] = []
+            for sh in self.fw_shells:
+                age = sh["age"]
+                if age < sh["max_age"]:
+                    prog = float(age) / float(sh["max_age"])
+                    alpha = max(0.0, 1.0 - prog ** 1.35)
+                    dist = (1.0 - (1.0 - prog) ** 2.2) * 175.0
+                    c_sp = tuple(int(v * alpha) for v in sh["col"])
+                    for k_i in range(len(sh["ang"])):
+                        a = float(sh["ang"][k_i])
+                        r_d = dist * (float(sh["spd"][k_i]) / 7.5)
+                        px = int(sh["x"] + math.cos(a) * r_d)
+                        py = int(sh["y"] + math.sin(a) * r_d + prog * prog * 40.0)
+                        px0 = int(sh["x"] + math.cos(a) * max(0.0, r_d - 20.0))
+                        py0 = int(sh["y"] + math.sin(a) * max(0.0, r_d - 20.0) + max(0.0, prog - 0.1) ** 2 * 40.0)
+                        cv2.line(layer, (px0, py0), (px, py), c_sp, 2, cv2.LINE_AA)
+                        cv2.circle(layer, (px, py), 3, c_sp, -1, cv2.LINE_AA)
+                    sh["age"] += 1
+                    alive_s.append(sh)
+            self.fw_shells = alive_s
+        elif st == "rockstar":
             for i in range(self.n):
                 ix, iy = int(self.x[i]), int(self.y[i])
                 tw = 0.55 + 0.45 * math.sin(t * 4.5 + float(self.phase[i]))
@@ -860,6 +975,8 @@ def render_theme_video(theme: ThemeSpec) -> Path:
         "20",
         "-preset",
         "veryfast",
+        "-af",
+        "alimiter=limit=0.84:level=false:attack=5:release=50",
         "-c:a",
         "aac",
         "-b:a",
@@ -1005,6 +1122,111 @@ def render_theme_video(theme: ThemeSpec) -> Path:
 
                 if t < 0.25:
                     frame = (frame.astype(np.float32) * (t / 0.25)).astype(np.uint8)
+                proc.stdin.write(frame.tobytes())
+                if (f + 1) % 300 == 0 or (f + 1) == n_frames:
+                    print(f"  {theme.id}: {f + 1}/{n_frames}", flush=True)
+                continue
+
+            if theme.style == "sphere_concert":
+                # Luxury Las Vegas Sphere Concert: Obsidian dome, volumetric gold/ultraviolet sweeps,
+                # architectural curved light-rings, crisp 0.35s blackout vacuum, zero Winamp EQ bars!
+                c_fog = np.sin(nx * 1.9 + t * 0.38) * np.cos(ny * 2.1 - t * 0.24)
+                c_fog2 = np.sin(nx * 4.2 - t * 0.55 + ny * 3.1) * 0.45
+                mist = np.clip(0.45 + 0.30 * c_fog + 0.22 * c_fog2, 0.0, 1.0)
+                floor_band = np.clip((ny - 0.22) / 0.78, 0.0, 1.0) ** 1.35
+
+                act_energy = (
+                    0.18 + 0.22 * (t / 8.0) if t < 8.0
+                    else (0.40 + 0.48 * ((t - 8.0) / max(0.5, theme.drop_sec - 8.0)) if not is_dropped else 0.72 + 0.28 * chorus)
+                )
+                # 0.35s blackout vacuum directly before the 13.67s "LET'S GO!" drop
+                vacuum_k = 1.0
+                if (theme.drop_sec - 0.35) <= t < theme.drop_sec:
+                    vacuum_k = max(0.06, 1.0 - (t - (theme.drop_sec - 0.35)) / 0.24)
+
+                bg_half = base_bg * (0.48 + 0.55 * act_energy)
+                # Rolling velvet/gold low haze
+                bg_half[:, :, 0] += (18.0 + 34.0 * mist) * floor_band * act_energy
+                bg_half[:, :, 1] += (26.0 + 42.0 * mist) * floor_band * act_energy
+                bg_half[:, :, 2] += (42.0 + 62.0 * mist) * floor_band * act_energy
+                bg_half += p_col[None, None, :] * (rad_glow_mask[:, :, None] * (0.14 + 0.32 * kick + 0.22 * chorus) * act_energy)
+
+                beam_half = np.zeros((HALF_H, HALF_W, 3), dtype=np.float32)
+                n_beams = 6 if is_dropped else 4
+                for k_r in range(n_beams):
+                    anchor_x = int(HALF_W * (0.08 + 0.84 * (k_r / max(1, n_beams - 1))))
+                    sweep = math.sin(t * (0.95 if is_dropped else 0.52) + k_r * 1.15)
+                    bot_x = int(HALF_W * 0.5 + sweep * HALF_W * (0.58 if is_dropped else 0.38))
+                    w_bot = 34 if is_dropped else 24
+                    pts = np.array(
+                        [[anchor_x - 8, -10], [anchor_x + 8, -10], [bot_x + w_bot, HALF_H + 10], [bot_x - w_bot, HALF_H + 10]],
+                        dtype=np.int32,
+                    )
+                    col_b = p_col if (k_r % 2 == 0) else s_col
+                    amp = (0.28 + 0.34 * kick + 0.16 * snare) if is_dropped else (0.18 + 0.22 * act_energy)
+                    cv2.fillConvexPoly(beam_half, pts, tuple(float(v) * amp for v in col_b))
+                beam_half = cv2.GaussianBlur(beam_half, (0, 0), sigmaX=11.0, sigmaY=11.0)
+                comb_half = np.clip((bg_half + beam_half) * vacuum_k, 0, 255).astype(np.uint8)
+                frame = cv2.resize(comb_half, (WIDTH, HEIGHT), interpolation=cv2.INTER_LINEAR)
+
+                fx_layer = np.zeros((HEIGHT, WIDTH, 3), dtype=np.uint8)
+                # Curved Sphere dome architectural horizon arcs
+                cx_s, cy_s = WIDTH // 2, 505
+                arc_k = (0.42 + 0.58 * act_energy) * vacuum_k
+                if is_dropped:
+                    # Drop shockwave ring expanding out from JENNA
+                    dt_d = t - theme.drop_sec
+                    if 0.0 <= dt_d < 1.15:
+                        p_sw = dt_d / 1.15
+                        rx_sw = int(320 + p_sw * 920)
+                        ry_sw = int(190 + p_sw * 540)
+                        a_sw = max(0.0, (1.0 - p_sw) ** 1.5)
+                        sw_col = tuple(int(v * a_sw) for v in theme.accent_bgr)
+                        cv2.ellipse(fx_layer, (cx_s, cy_s), (rx_sw, ry_sw), 0, 0, 360, sw_col, max(2, int(8 * a_sw)), cv2.LINE_AA)
+
+                    for ring_i, (rx0, ry0, thick) in enumerate(((560, 255, 3), (680, 315, 2), (820, 380, 2))):
+                        pulse_r = int(22 * kick + 12 * chorus) * (ring_i + 1) // 2
+                        rc_base = theme.primary_bgr if ring_i % 2 == 0 else theme.secondary_bgr
+                        rc = tuple(min(255, int(v * (0.45 + 0.45 * kick))) for v in rc_base)
+                        cv2.ellipse(fx_layer, (cx_s, cy_s), (rx0 + pulse_r, ry0 + pulse_r // 2), 0, 0, 360, rc, thick, cv2.LINE_AA)
+
+                    # Wide curved Sphere floor reflection arc along bottom stage edge
+                    floor_col = tuple(min(255, int(v * (0.40 + 0.45 * chorus))) for v in theme.primary_bgr)
+                    cv2.ellipse(fx_layer, (cx_s, 1185), (1080, 240 + int(24 * kick)), 0, 180, 360, floor_col, 4, cv2.LINE_AA)
+                    particles.step_and_draw(fx_layer, f, t, kick, snare, chorus)
+                else:
+                    # Act 1 & 2 breathing Sphere monolith halo converging smoothly toward the drop
+                    shrink = 1.0 - 0.16 * pre_prog
+                    rx_p = int(600 * shrink + 18 * drum_pulse)
+                    ry_p = int(260 * shrink + 10 * drum_pulse)
+                    rc1 = tuple(min(255, int(v * arc_k)) for v in theme.primary_bgr)
+                    rc2 = tuple(min(255, int(v * arc_k * 0.72)) for v in theme.secondary_bgr)
+                    cv2.ellipse(fx_layer, (cx_s, cy_s), (rx_p, ry_p), 0, 0, 360, rc1, 3, cv2.LINE_AA)
+                    cv2.ellipse(fx_layer, (cx_s, cy_s), (int(rx_p * 1.18), int(ry_p * 1.18)), 0, 0, 360, rc2, 2, cv2.LINE_AA)
+                    particles.step_and_draw(fx_layer, f, t, kick * 0.3, snare * 0.2, 0.15)
+
+                soft_glow = cv2.GaussianBlur(fx_layer, (0, 0), sigmaX=9.0, sigmaY=9.0)
+                frame = cv2.add(frame, cv2.addWeighted(fx_layer, 0.92, soft_glow, 0.62, 0))
+
+                bg_u16 = frame.astype(np.uint16)
+                if is_dropped:
+                    frame = np.clip((bg_u16 * inv_alpha) // 255 + fg_prem, 0, 255).astype(np.uint8)
+                    dt_drop = t - theme.drop_sec
+                    if 0.0 <= dt_drop < 0.24:
+                        fk = ((1.0 - dt_drop / 0.24) ** 2) * 0.56
+                        fc_gold = np.array([150.0, 218.0, 255.0], dtype=np.float32)
+                        frame = np.clip(frame.astype(np.float32) + fc_gold[None, None, :] * fk, 0, 255).astype(np.uint8)
+                else:
+                    vis_k = max(0.25, vacuum_k)
+                    sil_fg = (fg_pre.astype(np.float32) * vis_k).astype(np.uint16)
+                    sil_inv = (255.0 - (255.0 - inv_pre.astype(np.float32)) * vis_k).astype(np.uint16)
+                    frame = np.clip((bg_u16 * sil_inv) // 255 + sil_fg, 0, 255).astype(np.uint8)
+
+                if t < 0.35:
+                    frame = (frame.astype(np.float32) * (t / 0.35)).astype(np.uint8)
+                elif (dur_sec - t) < 1.3:
+                    frame = (frame.astype(np.float32) * max(0.0, (dur_sec - t) / 1.3)).astype(np.uint8)
+
                 proc.stdin.write(frame.tobytes())
                 if (f + 1) % 300 == 0 or (f + 1) == n_frames:
                     print(f"  {theme.id}: {f + 1}/{n_frames}", flush=True)

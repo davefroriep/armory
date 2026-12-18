@@ -22,6 +22,7 @@ from pathlib import Path
 import queue
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -491,8 +492,29 @@ class SmartFxConfig:
             return ""
         return f"http://{host}/api/stop"
 
+    def resolve_theater_rgb_url(self, r: int, g: int, b: int) -> str:
+        host = _clean_host(self.theater_host)
+        if not host:
+            return ""
+        rv = max(0, min(255, int(round(float(r)))))
+        gv = max(0, min(255, int(round(float(g)))))
+        bv = max(0, min(255, int(round(float(b)))))
+        return f"http://{host}/api/rgb?r={rv}&g={gv}&b={bv}"
 
-VALID_FX_CUE_TYPES = ("flash", "lights_off", "lights_on", "fog")
+    def resolve_theater_ws_url(self, mode: int, r: int = 0, g: int = 0, b: int = 0) -> str:
+        host = _clean_host(self.theater_host)
+        if not host:
+            return ""
+        mv = max(0, min(8, int(round(float(mode)))))
+        if mv == 0:
+            return f"http://{host}/api/ws?mode=0"
+        rv = max(0, min(255, int(round(float(r)))))
+        gv = max(0, min(255, int(round(float(g)))))
+        bv = max(0, min(255, int(round(float(b)))))
+        return f"http://{host}/api/ws?mode={mv}&r={rv}&g={gv}&b={bv}"
+
+
+VALID_FX_CUE_TYPES = ("flash", "lights_off", "lights_on", "fog", "rgb", "ws", "scene")
 _CUBE_MEDIA_IGNORE_PKGS = frozenset({
     "com.froriep.armorywallboard",
     "com.froriep.armoryaudio",
@@ -550,7 +572,7 @@ def _normalize_speech_cues(raw_list: Any) -> list[dict[str, Any]]:
 
 
 def _normalize_fx_cues(raw_list: Any) -> list[dict[str, Any]]:
-    """Normalize ordered timed lighting/fog FX cues (`flash`, `lights_off`, `lights_on`, `fog`)."""
+    """Normalize ordered timed lighting/fog/LED FX cues (`flash`, `lights_off`, `lights_on`, `fog`, `rgb`, `ws`, `scene`)."""
     if not isinstance(raw_list, list):
         return []
     out: list[dict[str, Any]] = []
@@ -591,7 +613,7 @@ def _normalize_fx_cues(raw_list: Any) -> list[dict[str, Any]]:
             off_sec = round(_clamp(float(0.22 if off_raw is None or off_raw == "" else off_raw), 0.1, 5.0), 2)
         except (TypeError, ValueError):
             off_sec = 0.22
-        out.append({
+        entry: dict[str, Any] = {
             "id": cid,
             "target": target,
             "atSec": at_sec,
@@ -603,7 +625,30 @@ def _normalize_fx_cues(raw_list: Any) -> list[dict[str, Any]]:
             "lightFlash": bool(item.get("lightFlash", True)),
             "screenFlash": bool(item.get("screenFlash", True)),
             "zone": zone,
-        })
+        }
+        if fx_type in ("rgb", "ws") or any(k in item for k in ("r", "g", "b")):
+            def _chan(k: str) -> int:
+                try:
+                    return max(0, min(255, int(round(float(item.get(k, 0) or 0)))))
+                except (TypeError, ValueError):
+                    return 0
+            entry["r"] = _chan("r")
+            entry["g"] = _chan("g")
+            entry["b"] = _chan("b")
+        if fx_type == "ws" or "wsMode" in item:
+            try:
+                entry["wsMode"] = max(0, min(8, int(round(float(item.get("wsMode", 1 if fx_type == "ws" else 0))))))
+            except (TypeError, ValueError):
+                entry["wsMode"] = 1
+        if fx_type == "scene" or item.get("scene"):
+            sc_raw = str(item.get("scene") or "").strip().lower()
+            entry["scene"] = sc_raw if sc_raw in VALID_THEATER_SCENES else ""
+        if fx_type == "scene" and "fogSec" in item:
+            try:
+                entry["fogSec"] = round(_clamp(float(item.get("fogSec") or 0.0), 0.0, 60.0), 2)
+            except (TypeError, ValueError):
+                entry["fogSec"] = 0.0
+        out.append(entry)
     return out
 
 
@@ -734,6 +779,12 @@ class ShowSpec:
     theater_scene: str = ""
     dj_seamless_intro: bool = False
     dj_drop_sec: float = 0.0
+    keep_lights_off: bool = False
+    companion_eyebrow: str = ""
+    companion_headline: str = ""
+    companion_footer: str = ""
+    companion_palette: str = "sphere_gold"
+    companion_video_file: str = ""
     speech_cues: list[dict[str, Any]] = field(default_factory=list)
     fx_cues: list[dict[str, Any]] = field(default_factory=list)
 
@@ -801,6 +852,12 @@ class ShowSpec:
             "theaterScene": self.theater_scene,
             "djSeamlessIntro": bool(self.dj_seamless_intro),
             "djDropSec": round(float(self.dj_drop_sec), 2),
+            "keepLightsOff": bool(self.keep_lights_off),
+            "companionEyebrow": self.companion_eyebrow,
+            "companionHeadline": self.companion_headline,
+            "companionFooter": self.companion_footer,
+            "companionPalette": self.companion_palette or "sphere_gold",
+            "companionVideoFile": self.companion_video_file,
             "speechCues": list(self.speech_cues),
             "fxCues": list(self.fx_cues),
         }
@@ -935,7 +992,13 @@ class ShowSpec:
             exclude_main_tv=bool(raw.get("excludeMainTv", False)),
             theater_scene=t_scene,
             dj_seamless_intro=bool(raw.get("djSeamlessIntro", False)),
-            dj_drop_sec=_clamp(_f("djDropSec", 0.0), 0.0, 20.0),
+            dj_drop_sec=_clamp(_f("djDropSec", 0.0), 0.0, 25.0),
+            keep_lights_off=bool(raw.get("keepLightsOff", False)),
+            companion_eyebrow=str(raw.get("companionEyebrow", "") or "").strip(),
+            companion_headline=str(raw.get("companionHeadline", "") or "").strip(),
+            companion_footer=str(raw.get("companionFooter", "") or "").strip(),
+            companion_palette=re.sub(r"[^a-z0-9_]+", "_", str(raw.get("companionPalette") or "sphere_gold").lower()).strip("_") or "sphere_gold",
+            companion_video_file=validate_video_filename(str(raw.get("companionVideoFile", "") or "")) or "",
             speech_cues=speech_cues,
             fx_cues=fx_cues,
         )
@@ -1063,7 +1126,7 @@ def default_shows() -> list[ShowSpec]:
         ),
         ShowSpec(
             id="jenna_walkin",
-            name="Jenna Walk-In · Rockstar Headliner (Missy Elliott — Lose Control)",
+            name="Jenna Walk-In · Vegas Sphere Headliner (Missy Elliott — Lose Control)",
             kind="debut_video",
             enabled=True,
             triggers=[
@@ -1072,43 +1135,78 @@ def default_shows() -> list[ShowSpec]:
                 "jenna walk in",
                 "jenna entrance",
                 "rockstar walk in",
+                "jenna is in the gym",
             ],
             denon_vol=70,
             cube_mode="takeover",
             overlay_gain=1.0,
             announcer_text=(
-                "[excited] Clear the floor! Headlining tonight at The Armory! [shouting] JENNA!!"
+                "[dramatic] Lights down... [pause:250ms] "
+                "[excited] headlining tonight at The Armory! [pause:200ms] "
+                "[shouting] The one and only... JENNA!!"
             ),
-            announcer_voice=DEFAULT_ANNOUNCER_VOICE,
-            announcer_rate="-4%",
+            announcer_voice="gemini:Fenrir",
+            announcer_rate="-2%",
             announcer_pitch="",
             demo_style="hype",
             song_start_sec=0.0,
             song_duration_sec=0.0,
-            fade_out_sec=2.0,
+            fade_out_sec=2.2,
             trim_leading_silence=True,
             add_cheer=True,
             cheer_delay_sec=0.0,
             add_thunder=False,
             lights_out=True,
-            lights_flash_count=1,
+            lights_flash_count=0,
             trigger_fog=True,
             fog_burst_sec=3.5,
             lightning_flash_sec=0.0,
-            intro_start_sec=0.15,
+            intro_start_sec=1.4,
             youtube_url="https://www.youtube.com/watch?v=aOt4xRE05wQ",
             video_source_file="jenna_walkin_video.mp4",
             three_screen_video=True,
-            video_hold_sec=28.72,
+            video_hold_sec=37.0,
             voice_reverb_wet=0.10,
             voice_boost_db=2.0,
             voice_style=(
-                "Charismatic MTV VMA and Super Bowl Halftime live concert host. "
-                "Electric, stylish, rockstar energy, exploding with excitement on JENNA."
+                "World-class Las Vegas Sphere headline concert announcer. "
+                "Magnetic, cinematic, warm baritone prestige building into electric "
+                "championship hype on JENNA."
             ),
             theater_scene="jenna",
             dj_seamless_intro=True,
-            dj_drop_sec=5.67,
+            dj_drop_sec=13.67,
+            keep_lights_off=True,
+            companion_eyebrow="H E A D L I N I N G   T O N I G H T",
+            companion_headline="JENNA",
+            companion_footer="L I V E   A T   T H E   A R M O R Y",
+            companion_palette="sphere_gold",
+            fx_cues=[
+                {"id": "jn_rgb_open", "target": "intro", "atSec": 0.0, "type": "rgb", "r": 28, "g": 4, "b": 48},
+                {"id": "jn_ws_open", "target": "intro", "atSec": 0.0, "type": "ws", "wsMode": 3, "r": 255, "g": 190, "b": 65},
+                {"id": "jn_ws_vox", "target": "intro", "atSec": 1.4, "type": "ws", "wsMode": 2, "r": 255, "g": 198, "b": 82},
+                {"id": "jn_rgb_build", "target": "intro", "atSec": 8.0, "type": "rgb", "r": 135, "g": 12, "b": 195},
+                {"id": "jn_ws_build", "target": "intro", "atSec": 8.0, "type": "ws", "wsMode": 4, "r": 235, "g": 55, "b": 185},
+                {"id": "jn_fl1", "target": "intro", "atSec": 9.92, "type": "flash", "count": 1, "durationSec": 0.14, "offSec": 0.22, "endOn": False, "lightFlash": False, "screenFlash": True, "zone": "all"},
+                {"id": "jn_rgb_b1", "target": "intro", "atSec": 9.92, "type": "rgb", "r": 255, "g": 55, "b": 175},
+                {"id": "jn_fl2", "target": "intro", "atSec": 10.88, "type": "flash", "count": 1, "durationSec": 0.14, "offSec": 0.22, "endOn": False, "lightFlash": False, "screenFlash": True, "zone": "all"},
+                {"id": "jn_rgb_b2", "target": "intro", "atSec": 10.88, "type": "rgb", "r": 255, "g": 195, "b": 70},
+                {"id": "jn_fl3", "target": "intro", "atSec": 11.84, "type": "flash", "count": 1, "durationSec": 0.14, "offSec": 0.22, "endOn": False, "lightFlash": False, "screenFlash": True, "zone": "all"},
+                {"id": "jn_rgb_b3", "target": "intro", "atSec": 11.84, "type": "rgb", "r": 255, "g": 45, "b": 185},
+                {"id": "jn_fl4", "target": "intro", "atSec": 12.8, "type": "flash", "count": 1, "durationSec": 0.14, "offSec": 0.22, "endOn": False, "lightFlash": False, "screenFlash": True, "zone": "all"},
+                {"id": "jn_rgb_vac", "target": "intro", "atSec": 13.32, "type": "rgb", "r": 0, "g": 0, "b": 0},
+                {"id": "jn_ws_vac", "target": "intro", "atSec": 13.32, "type": "ws", "wsMode": 0, "r": 0, "g": 0, "b": 0},
+                {"id": "jn_drop_fl", "target": "video", "atSec": 0.0, "type": "flash", "count": 1, "durationSec": 0.24, "offSec": 0.22, "endOn": False, "lightFlash": False, "screenFlash": True, "zone": "all"},
+                {"id": "jn_drop_fog", "target": "video", "atSec": 0.0, "type": "fog", "durationSec": 2.0, "count": 1, "zone": "all"},
+                {"id": "jn_drop_rgb", "target": "video", "atSec": 0.0, "type": "rgb", "r": 255, "g": 200, "b": 78},
+                {"id": "jn_drop_ws", "target": "video", "atSec": 0.0, "type": "ws", "wsMode": 5, "r": 255, "g": 210, "b": 90},
+                {"id": "jn_rgb_c1", "target": "video", "atSec": 0.45, "type": "rgb", "r": 210, "g": 35, "b": 185},
+                {"id": "jn_ws_c1", "target": "video", "atSec": 0.45, "type": "ws", "wsMode": 1, "r": 255, "g": 185, "b": 65},
+                {"id": "jn_rgb_c2", "target": "video", "atSec": 7.68, "type": "rgb", "r": 255, "g": 198, "b": 75},
+                {"id": "jn_rgb_c3", "target": "video", "atSec": 15.36, "type": "rgb", "r": 255, "g": 45, "b": 165},
+                {"id": "jn_ws_c3", "target": "video", "atSec": 15.36, "type": "ws", "wsMode": 3, "r": 255, "g": 195, "b": 75},
+                {"id": "jn_rgb_fin", "target": "video", "atSec": 21.0, "type": "rgb", "r": 120, "g": 75, "b": 25},
+            ],
         ),
         ShowSpec(
             id="avenleigh_walkin",
@@ -3075,12 +3173,14 @@ class ShowDirector:
         self.shows_dir = self.root_dir / "shows"
         self.sources_dir = self.shows_dir / "sources"
         self.rendered_dir = self.shows_dir / "rendered"
+        self.inbox_dir = self.shows_dir / "inbox"
         self.fx_dir = self.shows_dir / "fx"
         self.models_dir = self.root_dir / "models" / "kokoro"
         self.config_path = self.root_dir / "shows.json"
         self.tts_secrets_path = self.root_dir / "tts_secrets.json"
-        for d in (self.shows_dir, self.sources_dir, self.rendered_dir, self.fx_dir):
+        for d in (self.shows_dir, self.sources_dir, self.rendered_dir, self.inbox_dir, self.fx_dir):
             d.mkdir(parents=True, exist_ok=True)
+        self._nvenc_ok: bool | None = None
 
         self.house_audio = house_audio
         self.displays = displays
@@ -3125,6 +3225,7 @@ class ShowDirector:
             "startedAt": "",
             "lastError": "",
         }
+        self._armed_state: dict[str, Any] = self._empty_armed_state()
         self._last_trigger: dict[str, Any] = {}
         self._last_result: dict[str, Any] = {}
 
@@ -3206,15 +3307,101 @@ class ShowDirector:
         with self._lock:
             return bool(self._active_state.get("active"))
 
+    @staticmethod
+    def _empty_armed_state() -> dict[str, Any]:
+        return {
+            "armed": False,
+            "showId": "",
+            "showName": "",
+            "runId": 0,
+            "videoUrl": "",
+            "companionUrl": "",
+            "armedAt": "",
+            "excludeMainTv": False,
+            "prevDb": None,
+            "hasBaseline": False,
+            "prevMedia": {},
+            "cubeLaunched": False,
+            "cubeSer": "",
+            "screens": {},
+            "ready": False,
+        }
+
+    def armed_status_dict(self) -> dict[str, Any]:
+        with self._lock:
+            a = dict(self._armed_state)
+            screens = dict(a.get("screens") or {})
+        return {
+            "armed": bool(a.get("armed")),
+            "showId": str(a.get("showId") or ""),
+            "showName": str(a.get("showName") or ""),
+            "runId": int(a.get("runId") or 0),
+            "videoUrl": str(a.get("videoUrl") or ""),
+            "companionUrl": str(a.get("companionUrl") or ""),
+            "armedAt": str(a.get("armedAt") or ""),
+            "excludeMainTv": bool(a.get("excludeMainTv")),
+            "screens": screens,
+            "ready": bool(a.get("ready")),
+        }
+
+    def _companion_payload_for_spec(self, spec: ShowSpec, *, intro_dur: float) -> dict[str, Any]:
+        comp_path = self.companion_mp4_path(spec.id)
+        comp_ready = comp_path.is_file() and comp_path.stat().st_size > 1000
+        comp_url = ""
+        if comp_ready:
+            try:
+                ver = int(comp_path.stat().st_mtime)
+            except Exception:
+                ver = int(time.time())
+            comp_url = f"/api/shows/{spec.id}/companion.mp4?v={ver}"
+        elif spec.companion_video_file:
+            src_c = self.sources_dir / spec.companion_video_file
+            if src_c.is_file() and src_c.stat().st_size > 1000:
+                comp_url = f"/api/shows/{spec.id}/companion.mp4"
+        eyebrow = spec.companion_eyebrow or ("H E A D L I N I N G   T O N I G H T" if spec.id == "jenna_walkin" else "L I V E   A T   T H E   A R M O R Y")
+        headline = spec.companion_headline or spec.name.split("·")[0].replace("Walk-In", "").strip().upper()
+        footer = spec.companion_footer or "T H E   A R M O R Y"
+        return {
+            "eyebrow": eyebrow,
+            "headline": headline,
+            "footer": footer,
+            "palette": spec.companion_palette or "sphere_gold",
+            "dropAtSec": round(float(intro_dur), 2),
+            "companionUrl": comp_url,
+            "scene": spec.theater_scene or "",
+        }
+
     def record_stage_ack(self, *, role: str, run_id: int, state: str) -> dict[str, Any]:
         clean_role = re.sub(r"[^a-z0-9_-]+", "", str(role or "").strip().lower())
         clean_state = re.sub(r"[^a-z0-9_-]+", "", str(state or "").strip().lower())
         if not clean_role:
             return {"ok": False, "error": "Missing role"}
+        rid = int(run_id)
         with self._stage_ack_cond:
-            self._stage_acks[(int(run_id), clean_role)] = clean_state
+            self._stage_acks[(rid, clean_role)] = clean_state
             self._stage_ack_cond.notify_all()
-        return {"ok": True, "role": clean_role, "runId": int(run_id), "state": clean_state}
+        arm_evt: dict[str, Any] | None = None
+        with self._lock:
+            if self._armed_state.get("armed") and int(self._armed_state.get("runId") or 0) == rid:
+                screens = dict(self._armed_state.get("screens") or {})
+                screens[clean_role] = clean_state
+                self._armed_state["screens"] = screens
+                ready_vals = ("ready", "armed_ready", "playing")
+                cube_ok = (screens.get("cube") in ready_vals) if self._armed_state.get("cubeLaunched") else True
+                other_roles = [r for r in screens.keys() if r != "cube"]
+                others_ok = all(screens.get(r) in ready_vals for r in other_roles)
+                self._armed_state["ready"] = bool(cube_ok and others_ok and bool(screens))
+                arm_evt = {
+                    "runId": rid,
+                    "showId": str(self._armed_state.get("showId") or ""),
+                    "screens": dict(screens),
+                    "ready": bool(self._armed_state["ready"]),
+                }
+        if arm_evt is not None:
+            with self._event_lock:
+                subs = list(self._event_subs)
+            self._fanout_event_locked({"type": "stage_arm_status", "tsMs": int(time.time() * 1000), **arm_evt}, subs)
+        return {"ok": True, "role": clean_role, "runId": rid, "state": clean_state}
 
     def _wait_for_stage_acks(
         self,
@@ -3555,6 +3742,16 @@ class ShowDirector:
         sid = _safe_show_id(show_id)
         return self.rendered_dir / f"{sid}_show.mp4"
 
+    def companion_mp4_path(self, show_id: str) -> Path:
+        sid = _safe_show_id(show_id)
+        return self.rendered_dir / f"{sid}_companion.mp4"
+
+    def inbox_dir_for(self, show_id: str) -> Path:
+        sid = _safe_show_id(show_id)
+        p = self.inbox_dir / sid
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
     def show_meta_path(self, show_id: str) -> Path:
         sid = _safe_show_id(show_id)
         return self.rendered_dir / f"{sid}_show.meta.json"
@@ -3596,6 +3793,18 @@ class ShowDirector:
                 o_dur = wav_duration_sec(o_wav) if o_ready else 0.0
                 s_mp4 = self.show_mp4_path(sid)
                 s_ready = s_mp4.is_file() and s_mp4.stat().st_size > 1000
+                s_bytes = int(s_mp4.stat().st_size) if s_ready else 0
+                c_mp4 = self.companion_mp4_path(sid)
+                c_ready = c_mp4.is_file() and c_mp4.stat().st_size > 1000
+                if not c_ready and spec.companion_video_file:
+                    c_src = self.sources_dir / spec.companion_video_file
+                    c_ready = c_src.is_file() and c_src.stat().st_size > 1000
+                inb_dir = self.inbox_dir / sid
+                inb_cnt = 0
+                if inb_dir.is_dir():
+                    for f in inb_dir.iterdir():
+                        if f.is_file() and f.suffix.lower() in VALID_VIDEO_EXTS + VALID_SHOW_EXTS:
+                            inb_cnt += 1
                 meta = self._read_show_meta(sid) if s_ready else {}
                 items.append({
                     **spec.to_dict(),
@@ -3608,10 +3817,17 @@ class ShowDirector:
                     "sourceUploaded": bool(spec.source_file and (self.sources_dir / spec.source_file).is_file()),
                     "showVideoReady": s_ready,
                     "showVideoUrl": f"/api/shows/{sid}/show.mp4" if s_ready else "",
+                    "showVideoBytes": s_bytes,
+                    "showVideoMb": round(s_bytes / (1024.0 * 1024.0), 2) if s_bytes else 0.0,
                     "showVideoDurationSec": float(meta.get("totalDurationSec") or 0.0),
                     "introDurationSec": float(meta.get("introDurationSec") or dur),
+                    "truePeakDbfs": meta.get("truePeakDbfs"),
                     "hasSourceVideo": bool(meta.get("hasSourceVideo", False)),
                     "speechCueTimings": list(meta.get("speechCueTimings") or []),
+                    "companionReady": c_ready,
+                    "companionUrl": f"/api/shows/{sid}/companion.mp4" if c_ready else "",
+                    "inboxCount": inb_cnt,
+                    "inboxPath": str(inb_dir),
                     "videoUploaded": bool(
                         spec.video_source_file and (self.sources_dir / spec.video_source_file).is_file()
                     ),
@@ -3625,6 +3841,7 @@ class ShowDirector:
                 "shows": items,
                 "fxHooks": self.fx_hooks.to_dict(),
                 "active": dict(self._active_state),
+                "armed": self.armed_status_dict(),
                 "lastResult": dict(self._last_result),
                 "lastTrigger": dict(self._last_trigger),
                 "kokoroReady": v_info["kokoroReady"],
@@ -3833,17 +4050,50 @@ class ShowDirector:
         if ann_pcm.shape[0] > 0:
             ann_pcm = trim_edge_silence_stereo(ann_pcm, sr=sr, thresh=0.003, pad_lead_ms=10.0, pad_tail_ms=85.0)
         ann_off = 0
+        is_multi_act = drop_s >= 10.0
         if ann_pcm.shape[0] > 0:
-            lead_before_drop = 0.42 if spec.add_thunder else 0.06
-            target_end = max(int(round(0.25 * sr)), drop_n - int(round(lead_before_drop * sr)))
-            ann_off = max(int(round(0.08 * sr)), target_end - ann_pcm.shape[0])
+            if is_multi_act:
+                # Sphere 3-act opener: place announcer in clean Act 1 pocket (0..7.75 s),
+                # leaving Missy's 8.00..drop_s buildup completely unobstructed!
+                pref_off = max(0.25, float(spec.intro_start_sec or 1.4))
+                max_end = max(0.5, min(7.75, drop_s - 0.50))
+                max_start = max(0.15, max_end - (float(ann_pcm.shape[0]) / float(sr)))
+                ann_off = int(round(min(pref_off, max_start) * sr))
+            else:
+                lead_before_drop = 0.42 if spec.add_thunder else 0.06
+                target_end = max(int(round(0.25 * sr)), drop_n - int(round(lead_before_drop * sr)))
+                ann_off = max(int(round(0.08 * sr)), target_end - ann_pcm.shape[0])
 
-        # DJ fader curve: for storm/thunder intros keep full storm loudness until Atlas speaks,
-        # ducking -14 dB (0.20) only beneath speech, then opening smoothly into the pre-drop snare pickup
+        # DJ fader curve
         fader = np.ones(total_n, dtype=np.float32)
         slam_n = min(drop_n // 2, max(16, int(round((0.46 if spec.add_thunder else 0.14) * sr))))
         hold_end = max(0, drop_n - slam_n)
-        if spec.add_thunder and ann_pcm.shape[0] > 0:
+        if is_multi_act and not spec.add_thunder:
+            act2_start_n = min(hold_end, int(round(7.85 * sr)))
+            fader[:act2_start_n] = 0.85
+            if ann_pcm.shape[0] > 0:
+                a0 = max(0, ann_off)
+                a1 = min(act2_start_n, ann_off + ann_pcm.shape[0])
+                ramp_dn = min(int(round(0.22 * sr)), a0)
+                if a0 > ramp_dn:
+                    u_dn = np.linspace(0.0, 1.0, a0 - ramp_dn, dtype=np.float32)
+                    fader[ramp_dn:a0] = 0.85 - 0.30 * 0.5 * (1.0 - np.cos(math.pi * u_dn))
+                if a1 > a0:
+                    fader[a0:a1] = 0.55
+                ramp_up = min(int(round(0.28 * sr)), max(0, act2_start_n - a1))
+                if ramp_up > 1:
+                    u_up = np.linspace(0.0, 1.0, ramp_up, dtype=np.float32)
+                    fader[a1 : a1 + ramp_up] = 0.55 + 0.35 * 0.5 * (1.0 - np.cos(math.pi * u_up))
+            if hold_end > act2_start_n:
+                u_b = np.linspace(0.0, 1.0, hold_end - act2_start_n, dtype=np.float32)
+                fader[act2_start_n:hold_end] = 0.90 + 0.08 * u_b
+            if drop_n > hold_end:
+                u = np.linspace(0.0, 1.0, drop_n - hold_end, dtype=np.float32)
+                fader[hold_end:drop_n] = 0.98 + 0.02 * u
+            click_n = min(act2_start_n, int(round(0.025 * sr)))
+            if click_n > 2:
+                fader[:click_n] *= np.linspace(0.0, 1.0, click_n, dtype=np.float32)
+        elif spec.add_thunder and ann_pcm.shape[0] > 0:
             duck_gain = 0.20
             ramp_n = min(int(round(0.22 * sr)), max(16, ann_off))
             duck_start = max(0, ann_off - ramp_n)
@@ -3891,13 +4141,21 @@ class ShowDirector:
                         u_sw = np.linspace(0.0, 1.0, sw_e - sw_s, dtype=np.float32)
                         c_env[sw_s:sw_e] = 0.42 * 0.5 * (1.0 - np.cos(math.pi * u_sw))
                 else:
-                    if fi_n > 1:
-                        c_env[:fi_n] = np.linspace(0.0, 0.15, fi_n, dtype=np.float32)
-                    if sw_s > fi_n:
-                        c_env[fi_n:sw_s] = 0.15
-                    if sw_e > sw_s:
-                        u_sw = np.linspace(0.0, 1.0, sw_e - sw_s, dtype=np.float32)
-                        c_env[sw_s:sw_e] = 0.15 + 0.27 * 0.5 * (1.0 - np.cos(math.pi * u_sw))
+                    if is_multi_act:
+                        # Subtle stadium floor ambience in Act 1 -> erupts at drop!
+                        if sw_s > fi_n:
+                            c_env[fi_n:sw_s] = 0.08
+                        if sw_e > sw_s:
+                            u_sw = np.linspace(0.0, 1.0, sw_e - sw_s, dtype=np.float32)
+                            c_env[sw_s:sw_e] = 0.08 + 0.34 * 0.5 * (1.0 - np.cos(math.pi * u_sw))
+                    else:
+                        if fi_n > 1:
+                            c_env[:fi_n] = np.linspace(0.0, 0.15, fi_n, dtype=np.float32)
+                        if sw_s > fi_n:
+                            c_env[fi_n:sw_s] = 0.15
+                        if sw_e > sw_s:
+                            u_sw = np.linspace(0.0, 1.0, sw_e - sw_s, dtype=np.float32)
+                            c_env[sw_s:sw_e] = 0.15 + 0.27 * 0.5 * (1.0 - np.cos(math.pi * u_sw))
                 if c_n > sw_e:
                     u_dc = np.linspace(0.0, 1.0, c_n - sw_e, dtype=np.float32)
                     c_env[sw_e:] = 0.42 * (np.cos(0.5 * math.pi * u_dc) ** 2)
@@ -3913,11 +4171,11 @@ class ShowDirector:
                     ann_gain = max(0.55, min(1.0, (song_rms * 1.15) / ann_rms))
             mix_into(mixed, ann_pcm, ann_off, gain=ann_gain)
 
-        # Transparent true-peak soft-knee limiter (<= -1.1 dBFS ceiling so AAC never clips or pulls down song loudness)
+        # Transparent true-peak soft-knee limiter (strictly <= -1.0 dBFS after AAC encoding)
         pk = float(np.max(np.abs(mixed))) if mixed.size else 0.0
-        if pk > 0.78:
-            knee = 0.76
-            ceil = 0.88
+        if pk > 0.70:
+            knee = 0.70
+            ceil = 0.82
             head = ceil - knee
             mag = np.abs(mixed)
             over = np.maximum(0.0, mag - knee)
@@ -4037,7 +4295,7 @@ class ShowDirector:
             has_src_vid = bool(src_vid and src_vid.is_file() and src_vid.stat().st_size > 1000)
 
             sig_parts = [
-                "v3",
+                "v4",
                 f"p={p_wav.stat().st_size}:{int(p_wav.stat().st_mtime_ns)}" if p_wav.is_file() else "p=0",
                 f"o={o_wav.stat().st_size}:{int(o_wav.stat().st_mtime_ns)}" if o_wav.is_file() else "o=0",
                 f"vid={src_vid.name}:{src_vid.stat().st_size}:{int(src_vid.stat().st_mtime_ns)}" if has_src_vid else "vid=none",
@@ -4188,6 +4446,8 @@ class ShowDirector:
                                 "1:a",
                                 "-c:v",
                                 "copy",
+                                "-af",
+                                "alimiter=limit=0.84:level=false:attack=5:release=50",
                                 "-c:a",
                                 "aac",
                                 "-b:a",
@@ -4222,6 +4482,8 @@ class ShowDirector:
                                 "1:a",
                                 "-c:v",
                                 "copy",
+                                "-af",
+                                "alimiter=limit=0.84:level=false:attack=5:release=50",
                                 "-c:a",
                                 "aac",
                                 "-b:a",
@@ -4374,6 +4636,8 @@ class ShowDirector:
                         "1:a",
                         "-c:v",
                         "copy",
+                        "-af",
+                        "alimiter=limit=0.84:level=false:attack=5:release=50",
                         "-c:a",
                         "aac",
                         "-b:a",
@@ -4402,11 +4666,16 @@ class ShowDirector:
                 probed_total = _probe_media_duration_sec(out_mp4, self.ffmpeg_bin)
                 fallback_total = src_dur if use_seamless else (intro_video_dur + src_dur)
                 total_dur = round(probed_total if probed_total > 0.5 else fallback_total, 2)
+                size_bytes = int(out_mp4.stat().st_size)
+                true_peak = self._measure_true_peak_dbfs(out_mp4)
                 meta = {
                     "ok": True,
                     "showId": sid,
                     "sig": sig,
                     "path": str(out_mp4),
+                    "sizeBytes": size_bytes,
+                    "sizeMb": round(size_bytes / (1024.0 * 1024.0), 2),
+                    "truePeakDbfs": true_peak,
                     "introDurationSec": round(intro_video_dur, 2),
                     "sourceDurationSec": round(src_dur, 2),
                     "totalDurationSec": total_dur,
@@ -4421,6 +4690,548 @@ class ShowDirector:
                 return meta
             finally:
                 for p in (intro_mp4, src_audio_wav, master_wav, concat_txt, tmp_mp4):
+                    try:
+                        p.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+
+    # ---------- Google Flow Inbox -> 1-Click Sphere Show Baker ----------
+
+    def _has_nvenc(self) -> bool:
+        if self._nvenc_ok is not None:
+            return self._nvenc_ok
+        if not self.ffmpeg_bin:
+            self._nvenc_ok = False
+            return False
+        try:
+            proc = subprocess.run(
+                [
+                    self.ffmpeg_bin,
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=black:s=256x256:d=0.1:r=30",
+                    "-c:v",
+                    "h264_nvenc",
+                    "-preset",
+                    "p4",
+                    "-f",
+                    "null",
+                    "-",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=8,
+                **_no_window_kwargs(),
+            )
+            self._nvenc_ok = proc.returncode == 0
+        except Exception:
+            self._nvenc_ok = False
+        return self._nvenc_ok
+
+    def _measure_true_peak_dbfs(self, media_path: Path) -> float | None:
+        if not self.ffmpeg_bin or not media_path.is_file():
+            return None
+        try:
+            proc = subprocess.run(
+                [self.ffmpeg_bin, "-hide_banner", "-i", str(media_path), "-af", "ebur128=peak=true", "-f", "null", "-"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                timeout=30,
+                **_no_window_kwargs(),
+            )
+            stderr_txt = (proc.stderr or b"").decode("utf-8", errors="ignore")
+            m = re.findall(r"Peak:\s*(-?\d+(?:\.\d+)?)\s*dBFS", stderr_txt)
+            if m:
+                return round(float(m[-1]), 2)
+        except Exception:
+            pass
+        return None
+
+    def scan_show_inbox(self, show_id: str) -> dict[str, Any]:
+        sid = _safe_show_id(show_id)
+        spec = self.get_show(sid)
+        if spec is None:
+            return {"ok": False, "error": f"Unknown show: {show_id}"}
+        idir = self.inbox_dir_for(sid)
+        takes_dir = idir / "takes"
+        clips: list[dict[str, Any]] = []
+        music: list[dict[str, Any]] = []
+        companion: dict[str, Any] | None = None
+        takes: list[dict[str, Any]] = []
+
+        for f in sorted(idir.iterdir(), key=lambda p: p.name.lower()):
+            if not f.is_file():
+                continue
+            ext = f.suffix.lower()
+            sz_mb = round(f.stat().st_size / (1024.0 * 1024.0), 2)
+            if ext in VALID_VIDEO_EXTS:
+                dur = round(_probe_media_duration_sec(f, self.ffmpeg_bin), 2) if self.ffmpeg_bin else 0.0
+                nl = f.name.lower()
+                role = "clip"
+                if nl.startswith("companion") or "companion" in nl:
+                    role = "companion"
+                elif nl.startswith("act1") or nl.startswith("01_"):
+                    role = "act1"
+                elif nl.startswith("act2") or nl.startswith("02_"):
+                    role = "act2"
+                elif nl.startswith("act3") or nl.startswith("03_"):
+                    role = "act3"
+                item = {"name": f.name, "role": role, "sizeMb": sz_mb, "durationSec": dur}
+                if role == "companion" and companion is None:
+                    companion = item
+                else:
+                    clips.append(item)
+            elif ext in VALID_SHOW_EXTS:
+                dur = round(_probe_media_duration_sec(f, self.ffmpeg_bin), 2) if self.ffmpeg_bin else 0.0
+                music.append({"name": f.name, "sizeMb": sz_mb, "durationSec": dur})
+
+        if takes_dir.is_dir():
+            for tf in sorted(takes_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+                if tf.is_file() and tf.suffix.lower() == ".wav":
+                    dur = wav_duration_sec(tf)
+                    takes.append({
+                        "filename": tf.name,
+                        "label": tf.stem,
+                        "durationSec": dur,
+                        "sizeKb": round(tf.stat().st_size / 1024.0, 1),
+                        "url": f"/api/shows/{sid}/inbox/takes/{urllib.parse.quote(tf.name)}",
+                    })
+
+        return {
+            "ok": True,
+            "showId": sid,
+            "inboxPath": str(idir),
+            "clips": clips,
+            "companion": companion,
+            "music": music,
+            "takes": takes,
+            "lockedIntroVoice": spec.custom_intro_voice_file,
+        }
+
+    def generate_voice_takes(
+        self,
+        show_id: str,
+        *,
+        text: str = "",
+        voice_style: str = "",
+        engine: str = "gemini",
+        voice_id: str = "",
+    ) -> dict[str, Any]:
+        sid = _safe_show_id(show_id)
+        spec = self.get_show(sid)
+        if spec is None:
+            return {"ok": False, "error": f"Unknown show: {show_id}"}
+        script_txt = str(text or spec.announcer_text or "").strip()
+        if not script_txt:
+            return {"ok": False, "error": "Announcer script is empty"}
+        style_txt = str(voice_style or spec.voice_style or "").strip()
+        eng = str(engine or "gemini").strip().lower()
+        takes_dir = self.inbox_dir_for(sid) / "takes"
+        takes_dir.mkdir(parents=True, exist_ok=True)
+
+        if eng == "elevenlabs":
+            if voice_id and voice_id.startswith("elevenlabs:"):
+                candidates = [
+                    (voice_id, "Take 1"),
+                    (voice_id, "Take 2"),
+                    (voice_id, "Take 3"),
+                ]
+            else:
+                candidates = [
+                    ("elevenlabs:nPczCjzI2devNBz1zQrb", "Brian Broadcast"),
+                    ("elevenlabs:pqHfZKP75CvOlQylNhV4", "Bill Baritone"),
+                    ("elevenlabs:JBFqnCBsd6RMkjVDRZzb", "George Warm Deep"),
+                ]
+        elif eng == "kokoro":
+            candidates = [
+                ("kokoro:onyx_fenrir_epic", "Onyx + Fenrir"),
+                ("kokoro:am_onyx", "Onyx Deep"),
+                ("kokoro:onyx_george_hbo", "Onyx + George"),
+            ]
+        else:
+            candidates = [
+                ("gemini:Fenrir", "Gemini Fenrir"),
+                ("gemini:Charon", "Gemini Charon"),
+                ("gemini:Alnilam", "Gemini Alnilam"),
+            ]
+
+        stamp = int(time.time())
+        created: list[dict[str, Any]] = []
+        errors: list[str] = []
+        for idx, (vid, lbl) in enumerate(candidates, 1):
+            slug = re.sub(r"[^a-z0-9]+", "_", lbl.lower()).strip("_") or f"take{idx}"
+            fname = f"take{idx}_{slug}_{stamp}.wav"
+            out_p = takes_dir / fname
+            try:
+                wav_bytes, dur_sec = self.audition_voice(
+                    text=script_txt,
+                    voice=vid,
+                    voice_style=style_txt,
+                    reverb_wet=min(0.14, float(spec.voice_reverb_wet or 0.10)),
+                    boost_db=float(spec.voice_boost_db or 2.0),
+                    with_fx=False,
+                    slot="intro",
+                )
+                out_p.write_bytes(wav_bytes)
+                created.append({
+                    "filename": fname,
+                    "label": lbl,
+                    "voice": vid,
+                    "durationSec": dur_sec,
+                    "url": f"/api/shows/{sid}/inbox/takes/{urllib.parse.quote(fname)}",
+                })
+            except Exception as exc:
+                errors.append(f"{lbl}: {exc}")
+
+        if not created:
+            return {"ok": False, "error": "; ".join(errors) or "Failed generating takes"}
+        return {
+            "ok": True,
+            "showId": sid,
+            "engine": eng,
+            "takes": created,
+            "errors": errors,
+        }
+
+    def lock_voice_take(self, show_id: str, filename: str) -> dict[str, Any]:
+        sid = _safe_show_id(show_id)
+        spec = self.get_show(sid)
+        if spec is None:
+            return {"ok": False, "error": f"Unknown show: {show_id}"}
+        raw = str(filename or "").strip()
+        if not raw or "/" in raw or "\\" in raw or ".." in raw or not raw.lower().endswith(".wav"):
+            return {"ok": False, "error": "Invalid take filename"}
+        src = self.inbox_dir_for(sid) / "takes" / raw
+        if not src.is_file() or src.stat().st_size < 100:
+            return {"ok": False, "error": f"Take not found: {raw}"}
+        dest_name = f"{sid}_locked_intro.wav"
+        dest = self.sources_dir / dest_name
+        shutil.copy2(src, dest)
+        res = self.update_show(sid, {"customIntroVoiceFile": dest_name}, rebuild=False)
+        return {**res, "lockedFile": dest_name, "sourceTake": raw}
+
+    def _build_sphere_title_overlay_png(self, spec: ShowSpec, out_png: Path, *, include_headline: bool) -> bool:
+        try:
+            from PIL import Image, ImageDraw, ImageFilter, ImageFont
+        except Exception:
+            return False
+        w, h = 1920, 1080
+        img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        pal = (spec.companion_palette or "sphere_gold").lower()
+        if "pink" in pal:
+            glow = (255, 75, 195)
+            head_col = (255, 246, 252, 255)
+        elif "prism" in pal:
+            glow = (170, 225, 255)
+            head_col = (250, 252, 255, 255)
+        else:
+            glow = (242, 198, 104)
+            head_col = (255, 248, 228, 255)
+
+        eyebrow = spec.companion_eyebrow or "H E A D L I N I N G   T O N I G H T"
+        headline = spec.companion_headline or spec.name.split("·")[0].replace("Walk-In", "").strip().upper()
+        footer = spec.companion_footer or "L I V E   A T   T H E   A R M O R Y"
+
+        def _load_font(candidates: tuple[str, ...], size: int) -> ImageFont.FreeTypeFont:
+            for c in candidates:
+                if Path(c).is_file():
+                    return ImageFont.truetype(c, size)
+            return ImageFont.load_default()
+
+        f_eye = _load_font((r"C:\Windows\Fonts\seguisb.ttf", r"C:\Windows\Fonts\arialbd.ttf"), 30)
+        f_foot = _load_font((r"C:\Windows\Fonts\seguisb.ttf", r"C:\Windows\Fonts\arialbd.ttf"), 32)
+        dummy = ImageDraw.Draw(Image.new("RGBA", (32, 32)))
+        h_size = 186
+        f_head = _load_font((r"C:\Windows\Fonts\georgiab.ttf", r"C:\Windows\Fonts\bahnschrift.ttf"), h_size)
+        while h_size >= 60:
+            f_head = _load_font((r"C:\Windows\Fonts\georgiab.ttf", r"C:\Windows\Fonts\bahnschrift.ttf"), h_size)
+            box = dummy.textbbox((0, 0), headline, font=f_head)
+            if (box[2] - box[0]) <= 1500:
+                break
+            h_size -= 8
+
+        cx = w // 2
+        if include_headline:
+            gl = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            dg = ImageDraw.Draw(gl)
+            dg.text((cx, 505), headline, font=f_head, fill=(*glow, 200), anchor="mm")
+            img.alpha_composite(gl.filter(ImageFilter.GaussianBlur(radius=28)))
+            img.alpha_composite(gl.filter(ImageFilter.GaussianBlur(radius=8)))
+
+        fg = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        df = ImageDraw.Draw(fg)
+        eb = df.textbbox((cx, 355), eyebrow, font=f_eye, anchor="mm")
+        rule_c = (*glow, 210)
+        df.line([(eb[0] - 135, 355), (eb[0] - 28, 355)], fill=rule_c, width=3)
+        df.line([(eb[2] + 28, 355), (eb[2] + 135, 355)], fill=rule_c, width=3)
+        df.text((cx, 357), eyebrow, font=f_eye, fill=(0, 0, 0, 200), anchor="mm")
+        df.text((cx, 355), eyebrow, font=f_eye, fill=(246, 240, 224, 240), anchor="mm")
+        if include_headline:
+            df.text((cx, 513), headline, font=f_head, fill=(0, 0, 0, 225), anchor="mm")
+            df.text((cx, 505), headline, font=f_head, fill=head_col, anchor="mm")
+        df.text((cx, 650), footer, font=f_foot, fill=(0, 0, 0, 200), anchor="mm")
+        df.text((cx, 648), footer, font=f_foot, fill=(*glow, 240), anchor="mm")
+        img.alpha_composite(fg)
+        img.save(str(out_png), "PNG")
+        return out_png.is_file()
+
+    def _encode_video_args(self, *, bitrate_k: int = 5200, maxrate_k: int = 7200) -> list[str]:
+        if self._has_nvenc():
+            return [
+                "-c:v", "h264_nvenc",
+                "-preset", "p5",
+                "-profile:v", "main",
+                "-level:v", "4.0",
+                "-pix_fmt", "yuv420p",
+                "-r", "30",
+                "-g", "60",
+                "-bf", "0",
+                "-b:v", f"{bitrate_k}k",
+                "-maxrate", f"{maxrate_k}k",
+                "-bufsize", f"{maxrate_k * 2}k",
+                "-video_track_timescale", "90000",
+            ]
+        return [
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-profile:v", "main",
+            "-level:v", "4.0",
+            "-pix_fmt", "yuv420p",
+            "-r", "30",
+            "-g", "60",
+            "-bf", "0",
+            "-crf", "22",
+            "-maxrate", f"{maxrate_k}k",
+            "-bufsize", f"{maxrate_k * 2}k",
+            "-video_track_timescale", "90000",
+        ]
+
+    def bake_show_from_inbox(
+        self,
+        show_id: str,
+        *,
+        preset: str = "sphere_gold",
+        drop_sec: float | None = None,
+        total_sec: float | None = None,
+        overlay_title: bool = True,
+        include_music: bool = True,
+    ) -> dict[str, Any]:
+        """Compile Google Flow clips + music + locked announcer take into one ~20-30 MB +faststart MP4."""
+        sid = _safe_show_id(show_id)
+        spec = self.get_show(sid)
+        if spec is None:
+            return {"ok": False, "error": f"Unknown show: {show_id}"}
+        if not self.ffmpeg_bin:
+            return {"ok": False, "error": "FFmpeg binary not configured"}
+
+        scan = self.scan_show_inbox(sid)
+        idir = self.inbox_dir_for(sid)
+        clip_items = list(scan.get("clips") or [])
+        if not clip_items:
+            return {"ok": False, "error": f"No video clips found in {idir}"}
+
+        def _pick_role(role_name: str) -> Path | None:
+            for c in clip_items:
+                if c.get("role") == role_name:
+                    return idir / c["name"]
+            return None
+
+        ordered = [idir / c["name"] for c in clip_items]
+        act1_p = _pick_role("act1") or ordered[0]
+        act2_p = _pick_role("act2") or (ordered[1] if len(ordered) >= 2 else ordered[0])
+        act3_p = _pick_role("act3") or (ordered[2] if len(ordered) >= 3 else ordered[-1])
+
+        eff_drop = float(drop_sec if drop_sec is not None else (spec.dj_drop_sec or 13.67))
+        eff_drop = _clamp(eff_drop, 1.5, 25.0)
+        eff_total = float(total_sec if total_sec is not None else (spec.video_hold_sec or 37.0))
+        eff_total = max(eff_drop + 3.0, _clamp(eff_total, 6.0, 120.0))
+        act1_dur = min(8.0, eff_drop * 0.58)
+        act2_dur = max(1.0, eff_drop - act1_dur)
+        act3_dur = max(2.0, eff_total - eff_drop)
+        xf = 0.40
+
+        stamp = f"{threading.get_ident()}_{int(time.time() * 1000)}"
+        tmp_vid_only = self.rendered_dir / f".bake_vid_{sid}_{stamp}.mp4"
+        tmp_wav = self.rendered_dir / f".bake_aud_{sid}_{stamp}.wav"
+        tmp_pre_png = self.rendered_dir / f".bake_pre_{sid}_{stamp}.png"
+        tmp_hero_png = self.rendered_dir / f".bake_hero_{sid}_{stamp}.png"
+        tmp_out = self.rendered_dir / f".bake_out_{sid}_{stamp}.mp4"
+        tmp_comp = self.rendered_dir / f".bake_comp_{sid}_{stamp}.mp4"
+        out_mp4 = self.show_mp4_path(sid)
+        meta_path = self.show_meta_path(sid)
+        comp_out = self.companion_mp4_path(sid)
+
+        with self._multimedia_build_lock:
+            try:
+                # 1. Build 3-act visual track (1080p 30fps, looped/trimmed with 0.4s crossfades)
+                def _seg_filter(idx: int, dur_s: float, label: str, bright: float = -0.04) -> str:
+                    return (
+                        f"[{idx}:v]trim=0:{dur_s:.3f},setpts=PTS-STARTPTS,"
+                        f"scale=1920:1080:force_original_aspect_ratio=increase,"
+                        f"crop=1920:1080,setsar=1,fps=30,"
+                        f"eq=brightness={bright:.2f}:contrast=1.06:saturation=1.08,format=yuv420p[{label}]"
+                    )
+
+                inputs: list[str] = [
+                    "-stream_loop", "-1", "-i", str(act1_p),
+                    "-stream_loop", "-1", "-i", str(act2_p),
+                    "-stream_loop", "-1", "-i", str(act3_p),
+                ]
+                f_parts = [
+                    _seg_filter(0, act1_dur + xf, "a1", -0.06),
+                    _seg_filter(1, act2_dur + xf, "a2", -0.04),
+                    _seg_filter(2, act3_dur, "a3", -0.03),
+                    f"[a1][a2]xfade=transition=fade:duration={xf:.2f}:offset={act1_dur:.3f}[a12]",
+                    f"[a12][a3]xfade=transition=fadeblack:duration={xf:.2f}:offset={eff_drop:.3f}[basev]",
+                ]
+                v_cur = "basev"
+                next_idx = 3
+                if overlay_title:
+                    ok_pre = self._build_sphere_title_overlay_png(spec, tmp_pre_png, include_headline=False)
+                    ok_hero = self._build_sphere_title_overlay_png(spec, tmp_hero_png, include_headline=True)
+                    if ok_pre and ok_hero:
+                        inputs += ["-loop", "1", "-t", f"{eff_total:.2f}", "-i", str(tmp_pre_png)]
+                        inputs += ["-loop", "1", "-t", f"{eff_total:.2f}", "-i", str(tmp_hero_png)]
+                        f_parts.append(
+                            f"[{v_cur}][{next_idx}:v]overlay=0:0:enable='between(t,0.35,{eff_drop:.2f})'[vp1]"
+                        )
+                        f_parts.append(
+                            f"[vp1][{next_idx + 1}:v]overlay=0:0:enable='gte(t,{eff_drop:.2f})'[vp2]"
+                        )
+                        v_cur = "vp2"
+                f_parts.append(
+                    f"[{v_cur}]fade=t=in:st=0:d=0.30,fade=t=out:st={max(0.5, eff_total - 1.4):.2f}:d=1.40,format=yuv420p[vout]"
+                )
+                fc_str = ";".join(f_parts)
+
+                v_cmd = [
+                    self.ffmpeg_bin, "-y",
+                    *inputs,
+                    "-filter_complex", fc_str,
+                    "-map", "[vout]",
+                    "-t", f"{eff_total:.2f}",
+                    "-an",
+                    *self._encode_video_args(bitrate_k=5200, maxrate_k=7200),
+                    str(tmp_vid_only),
+                ]
+                vp = subprocess.run(v_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=300, **_no_window_kwargs())
+                if vp.returncode != 0 or not tmp_vid_only.is_file() or tmp_vid_only.stat().st_size < 1000:
+                    err = (vp.stderr or b"").decode("utf-8", errors="ignore")[-360:]
+                    return {"ok": False, "error": f"Flow video stitch failed: {err}"}
+
+                # 2. Build audio bed (inbox music.* > existing source video audio) + locked announcer
+                music_items = list(scan.get("music") or [])
+                src_audio_path: Path | None = None
+                if include_music and music_items:
+                    src_audio_path = idir / music_items[0]["name"]
+                elif spec.video_source_file and (self.sources_dir / spec.video_source_file).is_file():
+                    src_audio_path = self.sources_dir / spec.video_source_file
+                elif spec.source_file and (self.sources_dir / spec.source_file).is_file():
+                    src_audio_path = self.sources_dir / spec.source_file
+
+                if src_audio_path is not None:
+                    ent_pcm, _ = self._extract_source_video_audio(src_audio_path, tmp_wav, target_sr=STAGE_VIDEO_SR, max_sec=eff_total)
+                else:
+                    ent_pcm = np.zeros((int(round(eff_total * STAGE_VIDEO_SR)), 2), dtype=np.float32)
+
+                target_n = int(round(eff_total * STAGE_VIDEO_SR))
+                if ent_pcm.shape[0] < target_n:
+                    ent_pcm = np.concatenate([ent_pcm, np.zeros((target_n - ent_pcm.shape[0], 2), dtype=np.float32)], axis=0)
+                else:
+                    ent_pcm = ent_pcm[:target_n]
+
+                spec_for_mix = ShowSpec.from_dict({
+                    **spec.to_dict(),
+                    "djDropSec": eff_drop,
+                    "djSeamlessIntro": True,
+                })
+                mixed_pcm, _ = self._mix_dj_seamless_audio(spec_for_mix, ent_pcm, sr=STAGE_VIDEO_SR)
+                tmp_wav.write_bytes(encode_stereo_pcm16_wav(mixed_pcm, sr=STAGE_VIDEO_SR))
+
+                # 3. Mux final +faststart MP4 with strict <= -1.0 dBFS true-peak ceiling
+                m_cmd = [
+                    self.ffmpeg_bin, "-y",
+                    "-i", str(tmp_vid_only),
+                    "-i", str(tmp_wav),
+                    "-map", "0:v", "-map", "1:a",
+                    "-c:v", "copy",
+                    "-af", "alimiter=limit=0.84:level=false:attack=5:release=50",
+                    "-c:a", "aac", "-b:a", "192k", "-ar", str(STAGE_VIDEO_SR), "-ac", "2",
+                    "-movflags", "+faststart",
+                    "-shortest",
+                    str(tmp_out),
+                ]
+                mp = subprocess.run(m_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120, **_no_window_kwargs())
+                if mp.returncode != 0 or not tmp_out.is_file() or tmp_out.stat().st_size < 1000:
+                    err = (mp.stderr or b"").decode("utf-8", errors="ignore")[-320:]
+                    return {"ok": False, "error": f"Show MP4 mux failed: {err}"}
+                tmp_out.replace(out_mp4)
+
+                # 4. Optional tight looping companion MP4
+                comp_item = scan.get("companion")
+                comp_ready = False
+                if comp_item:
+                    c_src = idir / comp_item["name"]
+                    c_cmd = [
+                        self.ffmpeg_bin, "-y",
+                        "-i", str(c_src),
+                        "-t", "16",
+                        "-an",
+                        "-vf", "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,setsar=1,fps=30,eq=brightness=-0.08,format=yuv420p",
+                        *self._encode_video_args(bitrate_k=2600, maxrate_k=3600),
+                        "-movflags", "+faststart",
+                        str(tmp_comp),
+                    ]
+                    cp = subprocess.run(c_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120, **_no_window_kwargs())
+                    if cp.returncode == 0 and tmp_comp.is_file() and tmp_comp.stat().st_size > 1000:
+                        tmp_comp.replace(comp_out)
+                        comp_ready = True
+
+                size_bytes = int(out_mp4.stat().st_size)
+                true_peak = self._measure_true_peak_dbfs(out_mp4)
+                probed_dur = round(_probe_media_duration_sec(out_mp4, self.ffmpeg_bin) or eff_total, 2)
+                sig = hashlib.sha1(f"inbox|{preset}|{eff_drop:.2f}|{probed_dur:.2f}|{size_bytes}".encode("utf-8")).hexdigest()[:16]
+                meta = {
+                    "ok": True,
+                    "showId": sid,
+                    "sig": sig,
+                    "path": str(out_mp4),
+                    "sizeBytes": size_bytes,
+                    "sizeMb": round(size_bytes / (1024.0 * 1024.0), 2),
+                    "truePeakDbfs": true_peak,
+                    "introDurationSec": round(eff_drop, 2),
+                    "sourceDurationSec": probed_dur,
+                    "totalDurationSec": probed_dur,
+                    "overlayDurationSec": 0.0,
+                    "hasSourceVideo": True,
+                    "companionReady": comp_ready,
+                    "bakedFromInbox": True,
+                    "preset": preset,
+                    "speechCueTimings": [],
+                    "builtAt": _utc_iso_now(),
+                }
+                tmp_meta = meta_path.with_name(f"{meta_path.stem}.tmp{meta_path.suffix}")
+                tmp_meta.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+                tmp_meta.replace(meta_path)
+
+                self.update_show(
+                    sid,
+                    {
+                        "djDropSec": round(eff_drop, 2),
+                        "djSeamlessIntro": True,
+                        "videoHoldSec": probed_dur,
+                        "companionPalette": preset,
+                        "companionVideoFile": comp_out.name if comp_ready else spec.companion_video_file,
+                    },
+                    rebuild=False,
+                )
+                return {**meta, "status": self.status_dict()}
+            finally:
+                for p in (tmp_vid_only, tmp_wav, tmp_pre_png, tmp_hero_png, tmp_out, tmp_comp):
                     try:
                         p.unlink(missing_ok=True)
                     except Exception:
@@ -5462,12 +6273,17 @@ class ShowDirector:
         theater_started: bool,
         lights_turned_off: bool,
         lights_restored: bool,
+        led_fx_used: bool = False,
     ) -> None:
-        """Stop Smart Fogger scene and restore house lights if a show exits early or kept them off."""
-        if theater_started:
+        """Stop Smart Fogger scene/strips and restore house lights if a show exits early or kept them off."""
+        if theater_started or led_fx_used:
             stop_u = fx.resolve_theater_stop_url()
             if stop_u:
                 self._fire_http_hook_async(stop_u)
+            elif led_fx_used:
+                for u in (fx.resolve_theater_rgb_url(0, 0, 0), fx.resolve_theater_ws_url(0)):
+                    if u:
+                        self._fire_http_hook_async(u)
         if lights_turned_off and not lights_restored:
             self._fire_lights_state(
                 True,
@@ -5488,8 +6304,9 @@ class ShowDirector:
         fx: SmartFxConfig,
         *,
         exclude_main_tv: bool = False,
+        armed_ctx: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Run unified local 1080p MP4 show across Cube + Hisense + SmartSpin + Wallboard with T=0 pre-staging."""
+        """Run unified local 1080p MP4 show across Cube + Hisense + SmartSpin + Companion displays."""
         prev_db: float | None = None
         has_baseline = False
         target_db = _clamp(float(spec.denon_vol) - 80.0, -50.0, -5.0)
@@ -5497,12 +6314,13 @@ class ShowDirector:
         denon_raised = False
         denon_restored = False
         theater_started = False
+        led_fx_used = False
         lights_turned_off = False
         lights_restored = False
         cube_ser = ""
         cube_stage_launched = False
         prev_media: dict[str, Any] = {}
-        out_res: dict[str, Any] = {"ok": True, "showId": spec.id, "multimedia": True}
+        out_res: dict[str, Any] = {"ok": True, "showId": spec.id, "multimedia": True, "armedHandoff": bool(armed_ctx)}
 
         intro_dur = float(meta.get("introDurationSec") or 0.0)
         if intro_dur <= 0.1:
@@ -5527,286 +6345,338 @@ class ShowDirector:
                     "offSec": float(fc.get("offSec") or 0.22),
                     "count": int(fc.get("count") or 1),
                 })
+        companion_payload = self._companion_payload_for_spec(spec, intro_dur=intro_dur)
+        mm_scene_dur_ms = int(max(15_000, min(300_000, round((total_dur + 4.0) * 1000))))
+        base_url = self._resolve_stage_base_url()
+        try:
+            ver_tag = int(mp4_path.stat().st_mtime)
+        except Exception:
+            ver_tag = int(time.time())
+        video_url = f"/api/shows/{spec.id}/show.mp4?v={ver_tag}"
 
         t_seq0 = time.monotonic()
         try:
-            # 1. Snapshot Denon AVR baseline BEFORE raising volume or changing inputs
-            if self.house_audio is not None:
-                st = self.house_audio.denon.get_status()
-                if st.get("ok") and st.get("volumeDb") is not None:
-                    prev_db = float(st["volumeDb"])
-                    has_baseline = True
-            current_db = prev_db if prev_db is not None else target_db
+            prestage_ms = 0
+            stage_ready_ms = 0
+            pre_cover_done = False
 
-            with self._lock:
-                self._active_state["phase"] = "prestage_displays"
-            self._emit_cue(
-                "prestage",
-                "(PRE-STAGING SCREENS + DENON + FOG)" if exclude_main_tv else "(PRE-STAGING ALL 3 TVS + DENON + FOG)",
-                show_id=spec.id,
-                duration_ms=3000,
-            )
-
-            # 2. Broadcast stage_prepare immediately so already-open Wallboard blanks to #000 & buffers MP4
-            mm_scene_dur_ms = int(max(15_000, min(300_000, round((total_dur + 4.0) * 1000))))
-            base_url = self._resolve_stage_base_url()
-            try:
-                ver_tag = int(mp4_path.stat().st_mtime)
-            except Exception:
-                ver_tag = int(time.time())
-            video_url = f"/api/shows/{spec.id}/show.mp4?v={ver_tag}"
-            self._broadcast_stage_event(
-                "stage_prepare",
-                runId=run_id,
-                showId=spec.id,
-                videoUrl=video_url,
-                introDurationSec=round(intro_dur, 2),
-                totalDurationSec=round(total_dur, 2),
-                flashEvents=flash_events,
-            )
-
-            # 4. Pre-stage hardware targets IN PARALLEL (Denon + Hisense [unless excluded] + SmartSpin + Cube + Wallboard)
-            wb_cfg = self._wallboard_cfg_fn() if self._wallboard_cfg_fn is not None else None
-            wb_host = str(getattr(wb_cfg, "fire_tv_host", "") or "").strip() if wb_cfg else ""
-            wb_port = int(getattr(wb_cfg, "adb_port", 5555) or 5555) if wb_cfg else 5555
-            wb_ser = f"{wb_host}:{wb_port}" if (wb_host and ":" not in wb_host) else wb_host
-
-            cube_host = ""
-            cube_port = 5555
-            if self.displays is not None:
-                dcfg = self.displays.get_config()
-                cube_host = dcfg.cube_host
-                cube_port = dcfg.cube_adb_port
-            elif self.house_audio is not None:
-                hcfg = self.house_audio.get_config()
-                cube_host = hcfg.cube_host
-                cube_port = hcfg.cube_adb_port
-            cube_ser = f"{cube_host}:{cube_port}" if (cube_host and ":" not in cube_host) else cube_host
-
-            def _prep_denon() -> dict[str, Any]:
-                res_d: dict[str, Any] = {}
+            if armed_ctx:
+                prev_db = armed_ctx.get("prevDb")
+                has_baseline = bool(armed_ctx.get("hasBaseline"))
+                current_db = prev_db if prev_db is not None else target_db
+                cube_stage_launched = bool(armed_ctx.get("cubeLaunched"))
+                cube_ser = str(armed_ctx.get("cubeSer") or "")
+                prev_media = dict(armed_ctx.get("prevMedia") or {})
+                video_url = str(armed_ctx.get("videoUrl") or video_url)
+                out_res["prestage"] = {"armedReuse": True, "screens": dict(armed_ctx.get("screens") or {})}
+                out_res["stageReady"] = {"armed": True}
+            else:
+                # 1. Snapshot Denon AVR baseline BEFORE raising volume or changing inputs
                 if self.house_audio is not None:
-                    d_st = self.house_audio.denon.get_status()
-                    cur_inp = str(d_st.get("input") or "").strip().upper()
-                    if d_st.get("ok") and d_st.get("power") != "ON":
-                        self.house_audio.denon.send_command("PWON")
-                        self._wait_cancelable(cancel_ev, 0.35)
-                        self.house_audio.denon.send_command("SIMPLAY")
-                    elif not d_st.get("ok") or cur_inp != "MPLAY":
-                        self.house_audio.denon.send_command("SIMPLAY")
+                    st = self.house_audio.denon.get_status()
+                    if st.get("ok") and st.get("volumeDb") is not None:
+                        prev_db = float(st["volumeDb"])
+                        has_baseline = True
+                current_db = prev_db if prev_db is not None else target_db
+
+                # 1.5 Cold-fire instant cover: black out room + fog immediately while TVs/Denon wake
+                if not self._has_custom_sleep and (spec.lights_out or spec.trigger_fog):
+                    lights_turned_off, theater_started = self._trigger_pre_show_fx(
+                        spec, fx, scene_dur_ms=mm_scene_dur_ms + 5000, out_res=out_res
+                    )
+                    pre_cover_done = True
+                    out_res["coldFireCover"] = True
+                    rumble_p = self.fx_dir / "thunder_rumble.wav"
+                    if (
+                        self.house_audio is not None
+                        and not self.has_stage_client("cube")
+                        and rumble_p.is_file()
+                    ):
+                        try:
+                            cfg_ha = self.house_audio.get_config()
+                            if cfg_ha.cube_host:
+                                r_pcm = load_studio_fx_stereo(
+                                    self.fx_dir, "thunder_rumble.wav", 4.0,
+                                    allow_default_fallback=False, swell_sec=0.15, fade_out_sec=1.2, sr=SHOW_SR
+                                )
+                                if r_pcm is not None:
+                                    self.house_audio.cube.play_wav_bytes(
+                                        cfg_ha.cube_host,
+                                        cfg_ha.cube_port,
+                                        encode_stereo_pcm16_wav(r_pcm * 0.45, sr=SHOW_SR),
+                                        mode="overlay",
+                                        usage=cfg_ha.cube_usage,
+                                        gain=0.8,
+                                        max_sec=5,
+                                        sync=False,
+                                    )
+                        except Exception:
+                            pass
+
+                with self._lock:
+                    self._active_state["phase"] = "prestage_displays"
+                self._emit_cue(
+                    "prestage",
+                    "(PRE-STAGING SCREENS + DENON + FOG)" if exclude_main_tv else "(PRE-STAGING ALL 3 TVS + DENON + FOG)",
+                    show_id=spec.id,
+                    duration_ms=3000,
+                )
+
+                # 2. Broadcast stage_prepare immediately so already-open Wallboard/companions switch to standby
+                self._broadcast_stage_event(
+                    "stage_prepare",
+                    runId=run_id,
+                    showId=spec.id,
+                    videoUrl=video_url,
+                    introDurationSec=round(intro_dur, 2),
+                    totalDurationSec=round(total_dur, 2),
+                    flashEvents=flash_events,
+                    companion=companion_payload,
+                )
+
+                # 4. Pre-stage hardware targets IN PARALLEL (Denon + Hisense [unless excluded] + SmartSpin + Cube + Wallboard)
+                wb_cfg = self._wallboard_cfg_fn() if self._wallboard_cfg_fn is not None else None
+                wb_host = str(getattr(wb_cfg, "fire_tv_host", "") or "").strip() if wb_cfg else ""
+                wb_port = int(getattr(wb_cfg, "adb_port", 5555) or 5555) if wb_cfg else 5555
+                wb_ser = f"{wb_host}:{wb_port}" if (wb_host and ":" not in wb_host) else wb_host
+
+                cube_host = ""
+                cube_port = 5555
                 if self.displays is not None:
-                    res_d["avrMode"] = self.displays._control_avr("mch_stereo")
-                    res_d["avrMonitor"] = self.displays.set_denon_monitor_out("AUTO")
-                return res_d
+                    dcfg = self.displays.get_config()
+                    cube_host = dcfg.cube_host
+                    cube_port = dcfg.cube_adb_port
+                elif self.house_audio is not None:
+                    hcfg = self.house_audio.get_config()
+                    cube_host = hcfg.cube_host
+                    cube_port = hcfg.cube_adb_port
+                cube_ser = f"{cube_host}:{cube_port}" if (cube_host and ":" not in cube_host) else cube_host
 
-            def _prep_hisense() -> dict[str, Any]:
-                if exclude_main_tv:
-                    return {"ok": True, "skipped": True, "excluded": True, "switched": False}
-                if self.displays is None:
-                    return {"ok": False, "skipped": True}
-                if hasattr(self.displays, "ensure_primary_hdmi_ready"):
-                    return self.displays.ensure_primary_hdmi_ready("hdmi2")
-                return self.displays._control_primary("hdmi2")
+                def _prep_denon() -> dict[str, Any]:
+                    res_d: dict[str, Any] = {}
+                    if self.house_audio is not None:
+                        d_st = self.house_audio.denon.get_status()
+                        cur_inp = str(d_st.get("input") or "").strip().upper()
+                        if d_st.get("ok") and d_st.get("power") != "ON":
+                            self.house_audio.denon.send_command("PWON")
+                            self._wait_cancelable(cancel_ev, 0.35)
+                            self.house_audio.denon.send_command("SIMPLAY")
+                        elif not d_st.get("ok") or cur_inp != "MPLAY":
+                            self.house_audio.denon.send_command("SIMPLAY")
+                    if self.displays is not None:
+                        res_d["avrMode"] = self.displays._control_avr("mch_stereo")
+                        res_d["avrMonitor"] = self.displays.set_denon_monitor_out("AUTO")
+                    return res_d
 
-            def _prep_spin() -> dict[str, Any]:
-                if self.displays is None:
-                    return {"ok": False, "skipped": True}
-                if hasattr(self.displays, "ensure_spin_hdmi_ready"):
-                    return self.displays.ensure_spin_hdmi_ready()
-                if self.displays.get_config().spin.host:
-                    return self.displays._control_spin("on")
-                return {"ok": True, "skipped": True, "switched": False}
+                def _prep_hisense() -> dict[str, Any]:
+                    if exclude_main_tv:
+                        return {"ok": True, "skipped": True, "excluded": True, "switched": False}
+                    if self.displays is None:
+                        return {"ok": False, "skipped": True}
+                    if hasattr(self.displays, "ensure_primary_hdmi_ready"):
+                        return self.displays.ensure_primary_hdmi_ready("hdmi2")
+                    return self.displays._control_primary("hdmi2")
 
-            def _prep_cube() -> dict[str, Any]:
-                if not cube_ser or self.adb is None:
-                    return {"ok": False, "skipped": True}
-                if not self._has_custom_sleep and self.has_stage_client("cube"):
-                    return {"ok": True, "alreadyActive": True, "prevMedia": {}}
-                st, detail = self.adb._connect_and_status(cube_ser)
-                if st != "device":
-                    return {"ok": False, "state": st, "error": detail}
-                try:
-                    stage_url = (
-                        f"{base_url}/stage?role=cube&audio=1"
-                        f"&runId={run_id}&videoUrl={urllib.parse.quote(video_url, safe='')}"
-                    )
-                    am_cmd = (
-                        f"am start -a android.intent.action.VIEW -d {shlex.quote(stage_url)} "
-                        "-n com.froriep.armorywallboard/.WallboardActivity"
-                    )
-                    if not self._has_custom_sleep:
-                        combined_cmd = (
-                            "dumpsys media_session; "
-                            "echo ---ARMORY_WIN---; "
-                            "dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'; "
-                            "echo ---ARMORY_LAUNCH---; "
-                            "input keyevent 224; input keyevent 127; "
-                            f"{am_cmd}"
+                def _prep_spin() -> dict[str, Any]:
+                    if self.displays is None:
+                        return {"ok": False, "skipped": True}
+                    if hasattr(self.displays, "ensure_spin_hdmi_ready"):
+                        return self.displays.ensure_spin_hdmi_ready()
+                    if self.displays.get_config().spin.host:
+                        return self.displays._control_spin("on")
+                    return {"ok": True, "skipped": True, "switched": False}
+
+                def _prep_cube() -> dict[str, Any]:
+                    if not cube_ser or self.adb is None:
+                        return {"ok": False, "skipped": True}
+                    if not self._has_custom_sleep and self.has_stage_client("cube"):
+                        return {"ok": True, "alreadyActive": True, "prevMedia": {}}
+                    st, detail = self.adb._connect_and_status(cube_ser)
+                    if st != "device":
+                        return {"ok": False, "state": st, "error": detail}
+                    try:
+                        stage_url = (
+                            f"{base_url}/stage?role=cube&audio=1"
+                            f"&runId={run_id}&videoUrl={urllib.parse.quote(video_url, safe='')}"
                         )
-                        rc, out, err = self.adb._run(["-s", cube_ser, "shell", combined_cmd], timeout=4.0)
-                        raw_out = out or ""
-                        snap_part, _, launch_part = raw_out.partition("---ARMORY_LAUNCH---")
-                        snap_info = parse_cube_media_snapshot(snap_part) if snap_part.strip() else {
+                        am_cmd = (
+                            f"am start -a android.intent.action.VIEW -d {shlex.quote(stage_url)} "
+                            "-n com.froriep.armorywallboard/.WallboardActivity"
+                        )
+                        if not self._has_custom_sleep:
+                            combined_cmd = (
+                                "dumpsys media_session; "
+                                "echo ---ARMORY_WIN---; "
+                                "dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'; "
+                                "echo ---ARMORY_LAUNCH---; "
+                                "input keyevent 224; input keyevent 127; "
+                                f"{am_cmd}"
+                            )
+                            rc, out, err = self.adb._run(["-s", cube_ser, "shell", combined_cmd], timeout=4.0)
+                            raw_out = out or ""
+                            snap_part, _, launch_part = raw_out.partition("---ARMORY_LAUNCH---")
+                            snap_info = parse_cube_media_snapshot(snap_part) if snap_part.strip() else {
+                                "wasPlaying": False,
+                                "mediaPackage": "",
+                                "mediaState": 0,
+                                "focusedComponent": "",
+                                "focusedPackage": "",
+                            }
+                            return {
+                                "ok": rc == 0,
+                                "url": stage_url,
+                                "out": (launch_part or err or raw_out).strip(),
+                                "prevMedia": snap_info,
+                            }
+
+                        snap_info = {
                             "wasPlaying": False,
                             "mediaPackage": "",
                             "mediaState": 0,
                             "focusedComponent": "",
                             "focusedPackage": "",
                         }
-                        return {
-                            "ok": rc == 0,
-                            "url": stage_url,
-                            "out": (launch_part or err or raw_out).strip(),
-                            "prevMedia": snap_info,
-                        }
-
-                    snap_info = {
-                        "wasPlaying": False,
-                        "mediaPackage": "",
-                        "mediaState": 0,
-                        "focusedComponent": "",
-                        "focusedPackage": "",
-                    }
-                    try:
-                        rc_snap, snap_out, _ = self.adb._run(
-                            [
-                                "-s",
-                                cube_ser,
-                                "shell",
-                                "dumpsys media_session; echo ---ARMORY_WIN---; dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'",
-                            ],
-                            timeout=4.5,
-                        )
-                        if rc_snap == 0 and snap_out:
-                            snap_info = parse_cube_media_snapshot(snap_out)
-                    except Exception:
-                        pass
-                    self.adb._run(["-s", cube_ser, "shell", "input", "keyevent", "224"], timeout=4.0)
-                    self.adb._run(["-s", cube_ser, "shell", "input", "keyevent", "127"], timeout=4.0)
-                    rc, out, err = self.adb._run(["-s", cube_ser, "shell", am_cmd], timeout=6.0)
-                    return {"ok": rc == 0, "url": stage_url, "out": (out or err).strip(), "prevMedia": snap_info}
-                finally:
-                    if hasattr(self.adb, "disconnect_serial"):
                         try:
-                            self.adb.disconnect_serial(cube_ser)
+                            rc_snap, snap_out, _ = self.adb._run(
+                                [
+                                    "-s",
+                                    cube_ser,
+                                    "shell",
+                                    "dumpsys media_session; echo ---ARMORY_WIN---; dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'",
+                                ],
+                                timeout=4.5,
+                            )
+                            if rc_snap == 0 and snap_out:
+                                snap_info = parse_cube_media_snapshot(snap_out)
                         except Exception:
                             pass
-
-            def _prep_wallboard() -> dict[str, Any]:
-                if not wb_ser or self.adb is None:
-                    return {"ok": False, "skipped": True}
-                if not self._tcp_port_open(wb_host, wb_port, timeout=0.65):
-                    wk = self.displays.execute("wallboard", "on") if self.displays is not None else None
-                    woke = False
-                    if self.allow_network:
-                        deadline_wb = time.monotonic() + 2.0
-                        while time.monotonic() < deadline_wb and not cancel_ev.is_set():
-                            if self._tcp_port_open(wb_host, wb_port, timeout=0.45):
-                                woke = True
-                                break
-                            time.sleep(0.25)
-                    if not woke:
-                        return {"ok": False, "state": "offline", "wake": wk, "error": f"{wb_ser} unreachable"}
-                st, detail = self.adb._connect_and_status(wb_ser)
-                if st != "device" and self.displays is not None:
-                    wk = self.displays.execute("wallboard", "on")
-                    st, detail = self.adb._connect_and_status(wb_ser)
-                    if st != "device":
-                        return {"ok": False, "state": st, "wake": wk, "error": detail}
-                if st != "device":
-                    return {"ok": False, "state": st, "error": detail}
-                try:
-                    self.adb._run(["-s", wb_ser, "shell", "input", "keyevent", "224"], timeout=4.0)
-                    self.adb._run(["-s", wb_ser, "shell", "media", "volume", "--stream", "3", "--set", "0"], timeout=4.0)
-                    rc_act, out_act, _ = self.adb._run(
-                        ["-s", wb_ser, "shell", "dumpsys", "activity", "activities"], timeout=4.5
-                    )
-                    on_top = (
-                        rc_act == 0
-                        and "com.froriep.armorywallboard" in (out_act or "")
-                        and self.has_stage_client("wallboard")
-                    )
-                    if on_top:
-                        return {"ok": True, "alreadyActive": True}
-                    wb_url = f"{base_url}/wallboard"
-                    cmd = (
-                        f"am start -a android.intent.action.VIEW -d {shlex.quote(wb_url)} "
-                        "-n com.froriep.armorywallboard/.WallboardActivity"
-                    )
-                    rc, out, err = self.adb._run(["-s", wb_ser, "shell", cmd], timeout=6.0)
-                    return {"ok": rc == 0, "url": wb_url, "launched": True, "out": (out or err).strip()}
-                finally:
-                    if hasattr(self.adb, "disconnect_serial"):
-                        try:
-                            self.adb.disconnect_serial(wb_ser)
-                        except Exception:
-                            pass
-
-            t_pre0 = time.monotonic()
-            prestage: dict[str, Any] = {}
-            ex = concurrent.futures.ThreadPoolExecutor(max_workers=5)
-            try:
-                futs = {
-                    "denon": ex.submit(_prep_denon),
-                    "tv": ex.submit(_prep_hisense),
-                    "spin": ex.submit(_prep_spin),
-                    "cube": ex.submit(_prep_cube),
-                    "wallboard": ex.submit(_prep_wallboard),
-                }
-                if self._has_custom_sleep:
-                    for key, fut in futs.items():
-                        try:
-                            prestage[key] = fut.result(timeout=12.0)
-                        except Exception as exc:
-                            prestage[key] = {"ok": False, "error": str(exc)}
-                else:
-                    # Live mode: block only on Cube (3.5s) and Denon (1.2s); let secondary TVs wake asynchronously
-                    for key, limit in (("cube", 3.5), ("denon", 1.2)):
-                        rem_t = max(0.15, limit - (time.monotonic() - t_pre0))
-                        try:
-                            prestage[key] = futs[key].result(timeout=rem_t)
-                        except Exception as exc:
-                            prestage[key] = {"ok": False, "timeout": True, "error": str(exc)}
-                    for key in ("tv", "spin", "wallboard"):
-                        fut = futs[key]
-                        if fut.done():
+                        self.adb._run(["-s", cube_ser, "shell", "input", "keyevent", "224"], timeout=4.0)
+                        self.adb._run(["-s", cube_ser, "shell", "input", "keyevent", "127"], timeout=4.0)
+                        rc, out, err = self.adb._run(["-s", cube_ser, "shell", am_cmd], timeout=6.0)
+                        return {"ok": rc == 0, "url": stage_url, "out": (out or err).strip(), "prevMedia": snap_info}
+                    finally:
+                        if hasattr(self.adb, "disconnect_serial"):
                             try:
-                                prestage[key] = fut.result(timeout=0.05)
+                                self.adb.disconnect_serial(cube_ser)
+                            except Exception:
+                                pass
+
+                def _prep_wallboard() -> dict[str, Any]:
+                    if not wb_ser or self.adb is None:
+                        return {"ok": False, "skipped": True}
+                    if not self._tcp_port_open(wb_host, wb_port, timeout=0.65):
+                        wk = self.displays.execute("wallboard", "on") if self.displays is not None else None
+                        woke = False
+                        if self.allow_network:
+                            deadline_wb = time.monotonic() + 2.0
+                            while time.monotonic() < deadline_wb and not cancel_ev.is_set():
+                                if self._tcp_port_open(wb_host, wb_port, timeout=0.45):
+                                    woke = True
+                                    break
+                                time.sleep(0.25)
+                        if not woke:
+                            return {"ok": False, "state": "offline", "wake": wk, "error": f"{wb_ser} unreachable"}
+                    st, detail = self.adb._connect_and_status(wb_ser)
+                    if st != "device" and self.displays is not None:
+                        wk = self.displays.execute("wallboard", "on")
+                        st, detail = self.adb._connect_and_status(wb_ser)
+                        if st != "device":
+                            return {"ok": False, "state": st, "wake": wk, "error": detail}
+                    if st != "device":
+                        return {"ok": False, "state": st, "error": detail}
+                    try:
+                        self.adb._run(["-s", wb_ser, "shell", "input", "keyevent", "224"], timeout=4.0)
+                        self.adb._run(["-s", wb_ser, "shell", "media", "volume", "--stream", "3", "--set", "0"], timeout=4.0)
+                        rc_act, out_act, _ = self.adb._run(
+                            ["-s", wb_ser, "shell", "dumpsys", "activity", "activities"], timeout=4.5
+                        )
+                        on_top = (
+                            rc_act == 0
+                            and "com.froriep.armorywallboard" in (out_act or "")
+                            and self.has_stage_client("wallboard")
+                        )
+                        if on_top:
+                            return {"ok": True, "alreadyActive": True}
+                        wb_url = f"{base_url}/wallboard"
+                        cmd = (
+                            f"am start -a android.intent.action.VIEW -d {shlex.quote(wb_url)} "
+                            "-n com.froriep.armorywallboard/.WallboardActivity"
+                        )
+                        rc, out, err = self.adb._run(["-s", wb_ser, "shell", cmd], timeout=6.0)
+                        return {"ok": rc == 0, "url": wb_url, "launched": True, "out": (out or err).strip()}
+                    finally:
+                        if hasattr(self.adb, "disconnect_serial"):
+                            try:
+                                self.adb.disconnect_serial(wb_ser)
+                            except Exception:
+                                pass
+
+                t_pre0 = time.monotonic()
+                prestage: dict[str, Any] = {}
+                ex = concurrent.futures.ThreadPoolExecutor(max_workers=5)
+                try:
+                    futs = {
+                        "denon": ex.submit(_prep_denon),
+                        "tv": ex.submit(_prep_hisense),
+                        "spin": ex.submit(_prep_spin),
+                        "cube": ex.submit(_prep_cube),
+                        "wallboard": ex.submit(_prep_wallboard),
+                    }
+                    if self._has_custom_sleep:
+                        for key, fut in futs.items():
+                            try:
+                                prestage[key] = fut.result(timeout=12.0)
                             except Exception as exc:
                                 prestage[key] = {"ok": False, "error": str(exc)}
-                        else:
-                            prestage[key] = {"ok": True, "asyncPending": True, "switched": False}
-            finally:
-                ex.shutdown(wait=False, cancel_futures=True)
+                    else:
+                        # Live mode: block only on Cube (3.5s) and Denon (1.2s); let secondary TVs wake asynchronously
+                        for key, limit in (("cube", 3.5), ("denon", 1.2)):
+                            rem_t = max(0.15, limit - (time.monotonic() - t_pre0))
+                            try:
+                                prestage[key] = futs[key].result(timeout=rem_t)
+                            except Exception as exc:
+                                prestage[key] = {"ok": False, "timeout": True, "error": str(exc)}
+                        for key in ("tv", "spin", "wallboard"):
+                            fut = futs[key]
+                            if fut.done():
+                                try:
+                                    prestage[key] = fut.result(timeout=0.05)
+                                except Exception as exc:
+                                    prestage[key] = {"ok": False, "error": str(exc)}
+                            else:
+                                prestage[key] = {"ok": True, "asyncPending": True, "switched": False}
+                finally:
+                    ex.shutdown(wait=False, cancel_futures=True)
 
-            prestage_ms = int(round((time.monotonic() - t_pre0) * 1000))
-            out_res["prestage"] = prestage
-            cube_stage_launched = bool(prestage.get("cube", {}).get("ok"))
-            prev_media = dict(prestage.get("cube", {}).get("prevMedia") or {})
+                prestage_ms = int(round((time.monotonic() - t_pre0) * 1000))
+                out_res["prestage"] = prestage
+                cube_stage_launched = bool(prestage.get("cube", {}).get("ok"))
+                prev_media = dict(prestage.get("cube", {}).get("prevMedia") or {})
 
-            if cancel_ev.is_set():
-                return {"ok": False, "canceled": True}
+                if cancel_ev.is_set():
+                    return {"ok": False, "canceled": True}
 
-            # 5. Wait ONLY for Cube stage to stream first frame (never hold the room for sleeping Wallboard)
-            t_ready0 = time.monotonic()
-            roles_to_wait: list[str] = []
-            if cube_stage_launched:
-                roles_to_wait.append("cube")
-            if self._has_custom_sleep and (prestage.get("wallboard", {}).get("ok") or self.has_stage_client("wallboard")):
-                roles_to_wait.append("wallboard")
-            ack_timeout = 0.05 if self._has_custom_sleep else 2.2
-            out_res["stageReady"] = self._wait_for_stage_acks(
-                run_id, roles_to_wait, target_states=("ready",), cancel_ev=cancel_ev, timeout_sec=ack_timeout
-            )
-            stage_ready_ms = int(round((time.monotonic() - t_ready0) * 1000))
-            if cancel_ev.is_set():
-                return {"ok": False, "canceled": True}
+                # 5. Wait ONLY for Cube stage to stream first frame (never hold the room for sleeping Wallboard)
+                t_ready0 = time.monotonic()
+                roles_to_wait: list[str] = []
+                if cube_stage_launched:
+                    roles_to_wait.append("cube")
+                if self._has_custom_sleep and (prestage.get("wallboard", {}).get("ok") or self.has_stage_client("wallboard")):
+                    roles_to_wait.append("wallboard")
+                ack_timeout = 0.05 if self._has_custom_sleep else 2.2
+                out_res["stageReady"] = self._wait_for_stage_acks(
+                    run_id, roles_to_wait, target_states=("ready", "armed_ready"), cancel_ev=cancel_ev, timeout_sec=ack_timeout
+                )
+                stage_ready_ms = int(round((time.monotonic() - t_ready0) * 1000))
+                if cancel_ev.is_set():
+                    return {"ok": False, "canceled": True}
 
             # 5.5 Fire Lights Out + Theater FX + Fog Blast non-blocking with zero dead sleeps
             t_fx0 = time.monotonic()
-            lights_turned_off, theater_started = self._trigger_pre_show_fx(
-                spec, fx, scene_dur_ms=mm_scene_dur_ms, out_res=out_res
-            )
+            if not pre_cover_done:
+                lights_turned_off, theater_started = self._trigger_pre_show_fx(
+                    spec, fx, scene_dur_ms=mm_scene_dur_ms, out_res=out_res
+                )
             fx_ms = int(round((time.monotonic() - t_fx0) * 1000))
 
             # 6. Ramp Denon to show target, then fire clock-synced `stage_play` across stage screens immediately!
@@ -5818,7 +6688,7 @@ class ShowDirector:
                 current_db = target_db
                 denon_raised = True
 
-            lead_sec = 0.0 if self._has_custom_sleep else 0.12
+            lead_sec = 0.0 if self._has_custom_sleep else (0.09 if armed_ctx else 0.12)
             start_at_ms = int(time.time() * 1000) + int(round(lead_sec * 1000))
             with self._lock:
                 self._active_state["phase"] = "playing"
@@ -5831,6 +6701,7 @@ class ShowDirector:
                 introDurationSec=round(intro_dur, 2),
                 totalDurationSec=round(total_dur, 2),
                 flashEvents=flash_events,
+                companion=companion_payload,
             )
             self._emit_cue(
                 "intro",
@@ -5910,7 +6781,7 @@ class ShowDirector:
                     timeline.append((t_p, 25, "pulse_on", {"index": idx_p, "total": n_pulses, "on_sec": p_on}))
                     timeline.append((t_p + p_on, 26, "pulse_off", {}))
                 timeline.append((max(0.0, intro_dur + n_pulses * p_interval - lead_l), 30, "lights_full_on", {}))
-            elif spec.lights_out and not has_explicit_lights_on:
+            elif spec.lights_out and not has_explicit_lights_on and not spec.keep_lights_off:
                 timeline.append((max(0.0, intro_dur - lead_l), 30, "lights_full_on", {}))
 
             raw_vid_timings = meta.get("speechCueTimings")
@@ -6092,6 +6963,51 @@ class ShowDirector:
                         fog_u = fx.resolve_fog_url(burst_sec=dur_fx)
                         if fog_u:
                             self._fire_http_hook_async(fog_u)
+                    elif fx_type == "rgb":
+                        rv = int(payload.get("r") or 0)
+                        gv = int(payload.get("g") or 0)
+                        bv = int(payload.get("b") or 0)
+                        rgb_u = fx.resolve_theater_rgb_url(rv, gv, bv)
+                        self._emit_cue(
+                            "rgb",
+                            f"(PERIMETER RGB · {rv},{gv},{bv})",
+                            show_id=spec.id,
+                            duration_ms=400,
+                            r=rv, g=gv, b=bv,
+                        )
+                        if rgb_u:
+                            led_fx_used = True
+                            self._fire_http_hook_async(rgb_u)
+                    elif fx_type == "ws":
+                        wm = int(payload.get("wsMode", 1))
+                        rv = int(payload.get("r") or 0)
+                        gv = int(payload.get("g") or 0)
+                        bv = int(payload.get("b") or 0)
+                        ws_u = fx.resolve_theater_ws_url(wm, rv, gv, bv)
+                        self._emit_cue(
+                            "ws",
+                            f"(FOGGER LED · mode {wm} · {rv},{gv},{bv})",
+                            show_id=spec.id,
+                            duration_ms=400,
+                            wsMode=wm, r=rv, g=gv, b=bv,
+                        )
+                        if ws_u:
+                            led_fx_used = True
+                            self._fire_http_hook_async(ws_u)
+                    elif fx_type == "scene":
+                        sc_name = str(payload.get("scene") or "").strip().lower()
+                        sc_fog = int(round(float(payload.get("fogSec") or 0.0) * 1000))
+                        sc_u = fx.resolve_theater_scene_url(sc_name, duration_ms=int(max(1000, dur_fx * 1000)), fog_ms=sc_fog)
+                        if sc_u:
+                            theater_started = True
+                            self._emit_cue(
+                                "theater_fx",
+                                f"(THEATER FX · {sc_name.upper()})",
+                                show_id=spec.id,
+                                duration_ms=int(max(1000, dur_fx * 1000)),
+                                scene=sc_name,
+                            )
+                            self._fire_http_hook_async(sc_u)
 
             # 8. Hold until video ends (either Cube ACK `ended` or full MP4 duration)
             with self._lock:
@@ -6133,6 +7049,7 @@ class ShowDirector:
                     theater_started=theater_started,
                     lights_turned_off=lights_turned_off,
                     lights_restored=lights_restored,
+                    led_fx_used=led_fx_used,
                 )
                 if denon_raised and not denon_restored and has_baseline and prev_db is not None and self.house_audio is not None:
                     self._restore_denon_down(current_db, prev_db, fast=True)
@@ -6224,6 +7141,7 @@ class ShowDirector:
         cancel_ev: threading.Event,
         *,
         exclude_main_tv: bool | None = None,
+        armed_ctx: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             fx = SmartFxConfig.from_dict(self.fx_hooks.to_dict())
@@ -6242,6 +7160,7 @@ class ShowDirector:
                     meta,
                     fx,
                     exclude_main_tv=eff_exclude_main,
+                    armed_ctx=armed_ctx,
                 )
 
         prev_db: float | None = None
@@ -6251,6 +7170,7 @@ class ShowDirector:
         denon_raised = False
         denon_restored = False
         theater_started = False
+        led_fx_used = False
         lights_turned_off = False
         lights_restored = False
         cube_started = False
@@ -6459,6 +7379,51 @@ class ShowDirector:
                         fog_u = fx.resolve_fog_url(burst_sec=dur_fx)
                         if fog_u:
                             self._fire_http_hook_async(fog_u)
+                    elif fx_type == "rgb":
+                        rv = int(payload.get("r") or 0)
+                        gv = int(payload.get("g") or 0)
+                        bv = int(payload.get("b") or 0)
+                        rgb_u = fx.resolve_theater_rgb_url(rv, gv, bv)
+                        self._emit_cue(
+                            "rgb",
+                            f"(PERIMETER RGB · {rv},{gv},{bv})",
+                            show_id=spec.id,
+                            duration_ms=400,
+                            r=rv, g=gv, b=bv,
+                        )
+                        if rgb_u:
+                            led_fx_used = True
+                            self._fire_http_hook_async(rgb_u)
+                    elif fx_type == "ws":
+                        wm = int(payload.get("wsMode", 1))
+                        rv = int(payload.get("r") or 0)
+                        gv = int(payload.get("g") or 0)
+                        bv = int(payload.get("b") or 0)
+                        ws_u = fx.resolve_theater_ws_url(wm, rv, gv, bv)
+                        self._emit_cue(
+                            "ws",
+                            f"(FOGGER LED · mode {wm} · {rv},{gv},{bv})",
+                            show_id=spec.id,
+                            duration_ms=400,
+                            wsMode=wm, r=rv, g=gv, b=bv,
+                        )
+                        if ws_u:
+                            led_fx_used = True
+                            self._fire_http_hook_async(ws_u)
+                    elif fx_type == "scene":
+                        sc_name = str(payload.get("scene") or "").strip().lower()
+                        sc_fog = int(round(float(payload.get("fogSec") or 0.0) * 1000))
+                        sc_u = fx.resolve_theater_scene_url(sc_name, duration_ms=int(max(1000, dur_fx * 1000)), fog_ms=sc_fog)
+                        if sc_u:
+                            theater_started = True
+                            self._emit_cue(
+                                "theater_fx",
+                                f"(THEATER FX · {sc_name.upper()})",
+                                show_id=spec.id,
+                                duration_ms=int(max(1000, dur_fx * 1000)),
+                                scene=sc_name,
+                            )
+                            self._fire_http_hook_async(sc_u)
                 tail_wait = max(0.0, end_t - cur_t)
                 if tail_wait > 0.0 and self._wait_cancelable(cancel_ev, tail_wait):
                     return {"ok": False, "canceled": True}
@@ -6616,6 +7581,7 @@ class ShowDirector:
                     theater_started=theater_started,
                     lights_turned_off=lights_turned_off,
                     lights_restored=lights_restored,
+                    led_fx_used=led_fx_used,
                 )
                 # Emergency safety guarantee: ALWAYS ramp Denon back down FIRST before stopping Cube!
                 if denon_raised and not denon_restored and has_baseline and prev_db is not None and self.house_audio is not None:
@@ -6644,6 +7610,269 @@ class ShowDirector:
                     }
                     self._last_result = {**out_res, "finishedAt": _utc_iso_now()}
 
+    def arm_show(self, show_id: str, *, exclude_main_tv: bool | None = None) -> dict[str, Any]:
+        """Silently wake Denon/TVs onto pure-black crest standby and pre-buffer show MP4 into RAM."""
+        spec = self.get_show(show_id)
+        if spec is None:
+            return {"ok": False, "error": f"Unknown show: {show_id}"}
+        if not spec.three_screen_video:
+            return {"ok": False, "error": "ARM is only supported for 3-screen video shows"}
+        mp4_path = self.show_mp4_path(spec.id)
+        meta = self._read_show_meta(spec.id)
+        if not mp4_path.is_file() or mp4_path.stat().st_size < 1000:
+            if not self.ffmpeg_bin:
+                return {"ok": False, "error": "Show MP4 missing and FFmpeg not configured"}
+            b_res = self.build_show_multimedia(spec.id, force=True)
+            if not b_res.get("ok") or not mp4_path.is_file():
+                return {"ok": False, "error": b_res.get("error") or "Show MP4 build failed"}
+            meta = self._read_show_meta(spec.id)
+
+        eff_exclude_main = spec.exclude_main_tv if exclude_main_tv is None else bool(exclude_main_tv)
+        self.stop_active_show(broadcast_stop=False)
+        intro_dur = float(meta.get("introDurationSec") or 0.0)
+        total_dur = float(meta.get("totalDurationSec") or spec.video_hold_sec or 37.0)
+        try:
+            ver_tag = int(mp4_path.stat().st_mtime)
+        except Exception:
+            ver_tag = int(time.time())
+        video_url = f"/api/shows/{spec.id}/show.mp4?v={ver_tag}"
+        companion_payload = self._companion_payload_for_spec(spec, intro_dur=intro_dur)
+        flash_events: list[dict[str, Any]] = []
+        for fc in spec.fx_cues:
+            if fc.get("type") == "flash" and fc.get("screenFlash", True):
+                base_t = float(fc.get("atSec") or 0.0)
+                show_t = base_t if fc.get("target") == "intro" else (intro_dur + base_t)
+                flash_events.append({
+                    "atSec": round(show_t, 2),
+                    "durSec": float(fc.get("durationSec") or 0.2),
+                    "offSec": float(fc.get("offSec") or 0.22),
+                    "count": int(fc.get("count") or 1),
+                })
+
+        with self._lock:
+            self._active_run_id += 1
+            run_id = self._active_run_id
+            prev_db: float | None = None
+            has_baseline = False
+        if self.house_audio is not None:
+            try:
+                st = self.house_audio.denon.get_status()
+                if st.get("ok") and st.get("volumeDb") is not None:
+                    prev_db = float(st["volumeDb"])
+                    has_baseline = True
+            except Exception:
+                pass
+
+        # Broadcast stage_arm immediately so any connected screen blanks to crest standby & buffers
+        self._broadcast_stage_event(
+            "stage_arm",
+            runId=run_id,
+            showId=spec.id,
+            videoUrl=video_url,
+            introDurationSec=round(intro_dur, 2),
+            totalDurationSec=round(total_dur, 2),
+            flashEvents=flash_events,
+            companion=companion_payload,
+        )
+
+        # Wake Denon/TVs/Cube/Wallboard silently (ZERO lights, fog, or volume ramp!)
+        base_url = self._resolve_stage_base_url()
+        wb_cfg = self._wallboard_cfg_fn() if self._wallboard_cfg_fn is not None else None
+        wb_host = str(getattr(wb_cfg, "fire_tv_host", "") or "").strip() if wb_cfg else ""
+        wb_port = int(getattr(wb_cfg, "adb_port", 5555) or 5555) if wb_cfg else 5555
+        wb_ser = f"{wb_host}:{wb_port}" if (wb_host and ":" not in wb_host) else wb_host
+        cube_host = ""
+        cube_port = 5555
+        if self.displays is not None:
+            dcfg = self.displays.get_config()
+            cube_host = dcfg.cube_host
+            cube_port = dcfg.cube_adb_port
+        elif self.house_audio is not None:
+            hcfg = self.house_audio.get_config()
+            cube_host = hcfg.cube_host
+            cube_port = hcfg.cube_adb_port
+        cube_ser = f"{cube_host}:{cube_port}" if (cube_host and ":" not in cube_host) else cube_host
+
+        def _arm_denon() -> dict[str, Any]:
+            if self.house_audio is not None:
+                d_st = self.house_audio.denon.get_status()
+                if d_st.get("ok") and d_st.get("power") != "ON":
+                    self.house_audio.denon.send_command("PWON")
+                    self._sleep(0.35)
+                if str(d_st.get("input") or "").strip().upper() != "MPLAY":
+                    self.house_audio.denon.send_command("SIMPLAY")
+            if self.displays is not None:
+                self.displays._control_avr("mch_stereo")
+                self.displays.set_denon_monitor_out("AUTO")
+            return {"ok": True}
+
+        def _arm_hisense() -> dict[str, Any]:
+            if eff_exclude_main or self.displays is None:
+                return {"ok": True, "skipped": True}
+            if hasattr(self.displays, "ensure_primary_hdmi_ready"):
+                return self.displays.ensure_primary_hdmi_ready("hdmi2")
+            return self.displays._control_primary("hdmi2")
+
+        def _arm_spin() -> dict[str, Any]:
+            if self.displays is None:
+                return {"ok": True, "skipped": True}
+            if hasattr(self.displays, "ensure_spin_hdmi_ready"):
+                return self.displays.ensure_spin_hdmi_ready()
+            if self.displays.get_config().spin.host:
+                return self.displays._control_spin("on")
+            return {"ok": True, "skipped": True}
+
+        def _arm_cube() -> dict[str, Any]:
+            if not cube_ser or self.adb is None:
+                return {"ok": False, "skipped": True}
+            if not self._has_custom_sleep and self.has_stage_client("cube"):
+                return {"ok": True, "alreadyActive": True, "prevMedia": {}}
+            st, detail = self.adb._connect_and_status(cube_ser)
+            if st != "device":
+                return {"ok": False, "state": st, "error": detail}
+            try:
+                stage_url = (
+                    f"{base_url}/stage?role=cube&audio=1&armed=1"
+                    f"&runId={run_id}&videoUrl={urllib.parse.quote(video_url, safe='')}"
+                )
+                am_cmd = (
+                    f"am start -a android.intent.action.VIEW -d {shlex.quote(stage_url)} "
+                    "-n com.froriep.armorywallboard/.WallboardActivity"
+                )
+                rc, out, err = self.adb._run(
+                    [
+                        "-s", cube_ser, "shell",
+                        "dumpsys media_session; echo ---ARMORY_WIN---; "
+                        "dumpsys window windows | grep -E 'mCurrentFocus|mFocusedApp'; "
+                        f"echo ---ARMORY_LAUNCH---; input keyevent 224; input keyevent 127; {am_cmd}",
+                    ],
+                    timeout=5.0,
+                )
+                snap_part, _, _ = (out or "").partition("---ARMORY_LAUNCH---")
+                snap_info = parse_cube_media_snapshot(snap_part) if snap_part.strip() else {}
+                return {"ok": rc == 0, "url": stage_url, "prevMedia": snap_info}
+            finally:
+                if hasattr(self.adb, "disconnect_serial"):
+                    try:
+                        self.adb.disconnect_serial(cube_ser)
+                    except Exception:
+                        pass
+
+        def _arm_wallboard() -> dict[str, Any]:
+            if not wb_ser or self.adb is None:
+                return {"ok": False, "skipped": True}
+            if not self._tcp_port_open(wb_host, wb_port, timeout=0.65):
+                return {"ok": False, "state": "offline"}
+            st, detail = self.adb._connect_and_status(wb_ser)
+            if st != "device":
+                return {"ok": False, "state": st, "error": detail}
+            try:
+                self.adb._run(["-s", wb_ser, "shell", "input", "keyevent", "224"], timeout=4.0)
+                if self.has_stage_client("wallboard"):
+                    return {"ok": True, "alreadyActive": True}
+                wb_url = f"{base_url}/wallboard"
+                cmd = (
+                    f"am start -a android.intent.action.VIEW -d {shlex.quote(wb_url)} "
+                    "-n com.froriep.armorywallboard/.WallboardActivity"
+                )
+                rc, _, _ = self.adb._run(["-s", wb_ser, "shell", cmd], timeout=5.0)
+                return {"ok": rc == 0, "url": wb_url}
+            finally:
+                if hasattr(self.adb, "disconnect_serial"):
+                    try:
+                        self.adb.disconnect_serial(wb_ser)
+                    except Exception:
+                        pass
+
+        prestage: dict[str, Any] = {}
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
+            futs = {
+                "denon": ex.submit(_arm_denon),
+                "tv": ex.submit(_arm_hisense),
+                "spin": ex.submit(_arm_spin),
+                "cube": ex.submit(_arm_cube),
+                "wallboard": ex.submit(_arm_wallboard),
+            }
+            for k, fut in futs.items():
+                try:
+                    prestage[k] = fut.result(timeout=6.0 if not self._has_custom_sleep else 4.0)
+                except Exception as exc:
+                    prestage[k] = {"ok": False, "error": str(exc)}
+
+        cube_launched = bool(prestage.get("cube", {}).get("ok"))
+        prev_media = dict(prestage.get("cube", {}).get("prevMedia") or {})
+        connected = self.connected_stage_roles()
+        expected_roles: list[str] = []
+        if cube_launched or connected.get("cube", 0) > 0:
+            expected_roles.append("cube")
+        for r_name in ("wallboard", "projector"):
+            if connected.get(r_name, 0) > 0 or (r_name == "wallboard" and prestage.get("wallboard", {}).get("ok")):
+                expected_roles.append(r_name)
+
+        initial_screens = {r: "buffering" for r in expected_roles}
+        with self._lock:
+            self._armed_state = {
+                "armed": True,
+                "showId": spec.id,
+                "showName": spec.name,
+                "runId": run_id,
+                "videoUrl": video_url,
+                "companionUrl": str(companion_payload.get("companionUrl") or ""),
+                "armedAt": _utc_iso_now(),
+                "excludeMainTv": eff_exclude_main,
+                "prevDb": prev_db,
+                "hasBaseline": has_baseline,
+                "prevMedia": prev_media,
+                "cubeLaunched": cube_launched,
+                "cubeSer": cube_ser,
+                "screens": dict(initial_screens),
+                "ready": False,
+            }
+
+        ack_timeout = 0.05 if self._has_custom_sleep else 6.0
+        ack_res = self._wait_for_stage_acks(
+            run_id, expected_roles, target_states=("armed_ready", "ready"), timeout_sec=ack_timeout
+        )
+        with self._lock:
+            if self._armed_state.get("runId") == run_id:
+                screens = dict(self._armed_state.get("screens") or {})
+                for r, ok_flag in ack_res.items():
+                    if ok_flag:
+                        screens[r] = "armed_ready"
+                self._armed_state["screens"] = screens
+                self._armed_state["ready"] = bool(all(ack_res.values())) if ack_res else cube_launched
+        self._emit_cue(
+            "armed",
+            f"(ARMED · {spec.name.split('·')[0].strip().upper()})",
+            show_id=spec.id,
+            duration_ms=2000,
+        )
+        return {"ok": True, **self.armed_status_dict(), "prestage": prestage}
+
+    def disarm_show(self, *, restore_wallboard: bool = True) -> dict[str, Any]:
+        with self._lock:
+            was_armed = bool(self._armed_state.get("armed"))
+            rid = int(self._armed_state.get("runId") or 0)
+            cube_launched = bool(self._armed_state.get("cubeLaunched"))
+            cube_ser = str(self._armed_state.get("cubeSer") or "")
+            self._armed_state = self._empty_armed_state()
+        if was_armed:
+            self._broadcast_stage_event("stage_stop", runId=rid, showId="")
+            if restore_wallboard:
+                try:
+                    self._restore_wallboard_tv(force_stop_youtube=False)
+                except Exception:
+                    pass
+            if cube_launched and cube_ser and self.adb is not None:
+                try:
+                    st, _ = self.adb._connect_and_status(cube_ser)
+                    if st == "device":
+                        self.adb._run(["-s", cube_ser, "shell", "input", "keyevent", "4"], timeout=4.0)
+                        self.adb._run(["-s", cube_ser, "shell", "am", "force-stop", "com.froriep.armorywallboard"], timeout=4.0)
+                except Exception:
+                    pass
+        return {"ok": True, "disarmed": was_armed, "armed": self.armed_status_dict()}
+
     def fire_show(
         self,
         show_id: str,
@@ -6661,12 +7890,28 @@ class ShowDirector:
 
         src_clean = str(source or "direct").strip() or "direct"
         caller_clean = str(caller or "").strip()[:160]
-        self.log.info("ShowDirector fire_show(%s) source=%s caller=%s", spec.id, src_clean, caller_clean or "-")
-        self.stop_active_show(broadcast_stop=not bool(spec.three_screen_video))
+        armed_ctx: dict[str, Any] | None = None
+        with self._lock:
+            if self._armed_state.get("armed") and self._armed_state.get("showId") == spec.id:
+                armed_ctx = dict(self._armed_state)
+                self._armed_state = self._empty_armed_state()
+            elif self._armed_state.get("armed"):
+                # Armed for a different show: clear it before firing the new one
+                self._armed_state = self._empty_armed_state()
+
+        self.log.info(
+            "ShowDirector fire_show(%s) armed=%s source=%s caller=%s",
+            spec.id, bool(armed_ctx), src_clean, caller_clean or "-",
+        )
+        if armed_ctx is None:
+            self.stop_active_show(broadcast_stop=not bool(spec.three_screen_video))
         now_iso = _utc_iso_now()
         with self._lock:
-            self._active_run_id += 1
-            run_id = self._active_run_id
+            if armed_ctx is not None and int(armed_ctx.get("runId") or 0) > 0:
+                run_id = int(armed_ctx["runId"])
+            else:
+                self._active_run_id += 1
+                run_id = self._active_run_id
             cancel_ev = threading.Event()
             self._active_cancel = cancel_ev
             self._last_trigger = {
@@ -6674,31 +7919,34 @@ class ShowDirector:
                 "showName": spec.name,
                 "source": src_clean,
                 "caller": caller_clean,
+                "armedHandoff": bool(armed_ctx),
                 "at": now_iso,
             }
             self._active_state = {
                 "active": True,
                 "showId": spec.id,
                 "showName": spec.name,
-                "phase": "starting",
+                "phase": "firing_armed" if armed_ctx else "starting",
                 "startedAt": now_iso,
                 "lastError": "",
             }
 
         if not async_run:
-            return self._run_show_sequence(spec, run_id, cancel_ev, exclude_main_tv=exclude_main_tv)
+            return self._run_show_sequence(
+                spec, run_id, cancel_ev, exclude_main_tv=exclude_main_tv, armed_ctx=armed_ctx
+            )
 
         t = threading.Thread(
             target=self._run_show_sequence,
             args=(spec, run_id, cancel_ev),
-            kwargs={"exclude_main_tv": exclude_main_tv},
+            kwargs={"exclude_main_tv": exclude_main_tv, "armed_ctx": armed_ctx},
             name=f"ArmoryShow-{spec.id}",
             daemon=True,
         )
         with self._lock:
             self._active_thread = t
         t.start()
-        return {"ok": True, "started": True, "showId": spec.id, "showName": spec.name}
+        return {"ok": True, "started": True, "armedHandoff": bool(armed_ctx), "showId": spec.id, "showName": spec.name}
 
     def stop_active_show(
         self,

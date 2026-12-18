@@ -19102,8 +19102,15 @@ const stageJs = process.argv[1];
 const eventsOpened = [];
 const fetches = [];
 const boxEl = { style: { display: 'none' } };
+const compEl = { style: { display: 'none' } };
+const crestEl = { style: { display: 'none' } };
+const eyeEl = { textContent: '' };
+const headEl = { textContent: '', style: { opacity: '0', transform: '' } };
+const footEl = { textContent: '', style: { opacity: '0' } };
+const ringEl = { style: { borderColor: '', boxShadow: '', transform: '' } };
 const vidEl = {
   muted: true, volume: 0, playbackRate: 1.0, currentTime: 0, paused: true, ended: false,
+  style: { display: 'none' },
   _attrs: {},
   set src(v) { this._attrs.src = v; },
   getAttribute(k) { return this._attrs[k] || null; },
@@ -19122,6 +19129,12 @@ const ctx = {
     getElementById(id) {
       if (id === 'armoryShowStage') return boxEl;
       if (id === 'armoryStageVid') return vidEl;
+      if (id === 'armoryCompCanvas') return compEl;
+      if (id === 'armoryStandbyCrest') return crestEl;
+      if (id === 'armoryCompEye') return eyeEl;
+      if (id === 'armoryCompHead') return headEl;
+      if (id === 'armoryCompFoot') return footEl;
+      if (id === 'armoryCompRing') return ringEl;
       if (id === 'armoryStageFlash') return flashEl;
       return null;
     }
@@ -19147,17 +19160,25 @@ vm.runInNewContext(stageJs, ctx);
 if (!esInstance || eventsOpened.length !== 1 || eventsOpened[0] !== '/api/shows/events?role=wallboard') {
   throw new Error('Expected wallboard SSE connection, got: ' + JSON.stringify(eventsOpened));
 }
-esInstance.onmessage({ data: JSON.stringify({ type: 'stage_prepare', runId: 42, videoUrl: '/api/shows/ryder_walkin/show.mp4', flashEvents: [{ atSec: 1.0, durSec: 0.2, offSec: 0.2, count: 1 }] }) });
-if (boxEl.style.display !== 'block' || vidEl.getAttribute('src') !== '/api/shows/ryder_walkin/show.mp4') {
-  throw new Error('stage_prepare did not display box or set src');
+esInstance.onmessage({ data: JSON.stringify({
+  type: 'stage_arm', runId: 42, showId: 'jenna_walkin',
+  videoUrl: '/api/shows/jenna_walkin/show.mp4',
+  companion: { eyebrow: 'HEADLINING', headline: 'JENNA', footer: 'THE ARMORY', dropAtSec: 13.67, companionUrl: '/api/shows/jenna_walkin/companion.mp4' },
+  flashEvents: [{ atSec: 1.0, durSec: 0.2, offSec: 0.2, count: 1 }]
+}) });
+if (boxEl.style.display !== 'block' || crestEl.style.display !== 'flex' || vidEl.getAttribute('src') !== '/api/shows/jenna_walkin/companion.mp4') {
+  throw new Error('stage_arm did not show crest standby or buffer companion loop (must NOT chase main show.mp4)');
 }
-esInstance.onmessage({ data: JSON.stringify({ type: 'stage_play', runId: 42, videoUrl: '/api/shows/ryder_walkin/show.mp4', startAtMs: Date.now(), totalDurationSec: 30 }) });
-if (vidEl.paused) {
-  throw new Error('stage_play did not call play()');
+if (headEl.textContent !== 'JENNA' || eyeEl.textContent !== 'HEADLINING') {
+  throw new Error('stage_arm did not apply companion typography');
+}
+esInstance.onmessage({ data: JSON.stringify({ type: 'stage_play', runId: 42, startAtMs: Date.now(), totalDurationSec: 37 }) });
+if (crestEl.style.display !== 'none' || compEl.style.display !== 'block' || vidEl.paused) {
+  throw new Error('stage_play did not reveal companion canvas and start ambient loop');
 }
 esInstance.onmessage({ data: JSON.stringify({ type: 'stage_stop', runId: 42 }) });
-if (boxEl.style.display !== 'none') {
-  throw new Error('stage_stop did not hide box');
+if (boxEl.style.display !== 'none' || compEl.style.display !== 'none') {
+  throw new Error('stage_stop did not hide box/companion');
 }
 console.log('OK');
 """
@@ -19262,6 +19283,146 @@ console.log('OK');
         finally:
             if svc is not None:
                 svc.stop_background()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_sphere_arm_fire_led_cues_companion_and_flow_inbox_baker(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="armory_sphere_"))
+        ffmpeg_bin = r"C:\Users\davef\Tools\ffmpeg\bin\ffmpeg.exe"
+        has_ff = Path(ffmpeg_bin).is_file()
+        try:
+            # 1. SmartFxConfig RGB/WS URLs + extended cue normalization
+            fx = sd.SmartFxConfig(theater_host="fx.local", lights_off_url="http://127.0.0.1:8787/off", lights_on_url="http://127.0.0.1:8787/on")
+            self.assertEqual(fx.resolve_theater_rgb_url(255, 198, 75), "http://fx.local/api/rgb?r=255&g=198&b=75")
+            self.assertEqual(fx.resolve_theater_rgb_url(300, -5, 42), "http://fx.local/api/rgb?r=255&g=0&b=42")
+            self.assertEqual(fx.resolve_theater_ws_url(3, 255, 190, 65), "http://fx.local/api/ws?mode=3&r=255&g=190&b=65")
+            self.assertEqual(fx.resolve_theater_ws_url(0, 100, 100, 100), "http://fx.local/api/ws?mode=0")
+
+            norm = sd._normalize_fx_cues([
+                {"id": "c1", "target": "intro", "atSec": 1.0, "type": "rgb", "r": 255, "g": 200, "b": 70},
+                {"id": "c2", "target": "video", "atSec": 0.0, "type": "ws", "wsMode": 5, "r": 210, "g": 40, "b": 190},
+                {"id": "c3", "target": "video", "atSec": 2.0, "type": "scene", "scene": "jenna", "durationSec": 12.0, "fogSec": 2.5},
+            ])
+            self.assertEqual([c["type"] for c in norm], ["rgb", "ws", "scene"])
+            self.assertEqual((norm[0]["r"], norm[0]["g"], norm[0]["b"]), (255, 200, 70))
+            self.assertEqual(norm[1]["wsMode"], 5)
+            self.assertEqual(norm[2]["scene"], "jenna")
+            self.assertEqual(norm[2]["fogSec"], 2.5)
+
+            # 2. Verify default Jenna Sphere show spec & ARM -> ACK -> FIRE handoff + keepLightsOff
+            hits: list[str] = []
+
+            def fake_get(url: str, timeout: float) -> tuple[int, bytes]:
+                hits.append(url)
+                return 200, b"ok"
+
+            d = sd.ShowDirector(
+                root_dir=tmp / "director",
+                ffmpeg_bin=ffmpeg_bin if has_ff else "",
+                allow_network=False,
+                http_get=fake_get,
+                sleep_fn=lambda _s: None,
+            )
+            jenna = d.get_show("jenna_walkin")
+            self.assertIsNotNone(jenna)
+            assert jenna is not None
+            self.assertTrue(jenna.keep_lights_off)
+            self.assertAlmostEqual(jenna.dj_drop_sec, 13.67, places=2)
+            self.assertEqual(jenna.companion_headline, "JENNA")
+            self.assertTrue(any(c["type"] == "rgb" for c in jenna.fx_cues))
+            self.assertTrue(any(c["type"] == "ws" for c in jenna.fx_cues))
+
+            # Seed fake show.mp4 + meta for ARM/FIRE test
+            fake_mp4 = d.show_mp4_path("jenna_walkin")
+            fake_mp4.write_bytes(b"\x00" * 4096)
+            d.show_meta_path("jenna_walkin").write_text(json.dumps({
+                "ok": True,
+                "showId": "jenna_walkin",
+                "introDurationSec": 13.67,
+                "totalDurationSec": 37.0,
+                "hasSourceVideo": True,
+            }), encoding="utf-8")
+            d.update_fx_hooks({
+                "theaterHost": "fx.local",
+                "lightsOffUrl": "http://127.0.0.1:8787/off",
+                "lightsOnUrl": "http://127.0.0.1:8787/on",
+            })
+
+            events: list[dict] = []
+            sub_q = d.subscribe_events(role="wallboard")
+            try:
+                arm_res = d.arm_show("jenna_walkin")
+                self.assertTrue(arm_res.get("ok"))
+                self.assertTrue(arm_res.get("armed"))
+                rid = int(arm_res["runId"])
+                d.record_stage_ack(role="wallboard", run_id=rid, state="armed_ready")
+                self.assertTrue(d.armed_status_dict()["ready"])
+
+                # Disarm clears cleanly
+                dis_res = d.disarm_show(restore_wallboard=False)
+                self.assertTrue(dis_res.get("disarmed"))
+                self.assertFalse(d.armed_status_dict()["armed"])
+
+                # Re-arm and FIRE with armed handoff (must NOT emit stage_stop before stage_play!)
+                while not sub_q.empty():
+                    sub_q.get_nowait()
+                arm2 = d.arm_show("jenna_walkin")
+                rid2 = int(arm2["runId"])
+                d.record_stage_ack(role="wallboard", run_id=rid2, state="armed_ready")
+                hits.clear()
+                fire_res = d.fire_show("jenna_walkin", async_run=False)
+                self.assertTrue(fire_res.get("ok"))
+                self.assertTrue(fire_res.get("armedHandoff"))
+                while not sub_q.empty():
+                    events.append(sub_q.get_nowait())
+                types = [e.get("type") for e in events]
+                self.assertIn("stage_arm", types)
+                self.assertIn("stage_play", types)
+                self.assertLess(types.index("stage_play"), types.index("stage_stop"))
+                play_ev = next(e for e in events if e.get("type") == "stage_play")
+                self.assertEqual(play_ev["companion"]["headline"], "JENNA")
+                # Must fire lights_off, RGB, WS, and final cleanup stop/lights_on
+                self.assertTrue(any("api/rgb" in u for u in hits))
+                self.assertTrue(any("api/ws" in u for u in hits))
+                self.assertTrue(any("api/stop" in u for u in hits))
+                # keepLightsOff: lights_on MUST only happen once at final safety cleanup (NOT before mid-show)
+                lights_on_cues = [e for e in events if e.get("type") == "cue" and e.get("tag") == "lights_on"]
+                self.assertEqual(len(lights_on_cues), 1)
+                self.assertIn("SAFETY", str(lights_on_cues[0].get("label") or ""))
+            finally:
+                d.unsubscribe_events(sub_q, role="wallboard")
+
+            # 3. Flow Inbox scanner, take lock, and 1-click FFmpeg Sphere bake (when ffmpeg available)
+            if has_ff:
+                idir = d.inbox_dir_for("jenna_walkin")
+                for nm, col in (("act1_tunnel.mp4", "0x180a22"), ("act2_build.mp4", "0x3c1248"), ("act3_drop.mp4", "0x664410"), ("companion.mp4", "0x12081c")):
+                    subprocess.run([
+                        ffmpeg_bin, "-y", "-f", "lavfi", "-i", f"color=c={col}:s=640x360:d=1.2:r=30",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(idir / nm),
+                    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.run([
+                    ffmpeg_bin, "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=6.5",
+                    "-ar", "48000", "-ac", "2", str(idir / "music.wav"),
+                ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                t_dir = idir / "takes"
+                t_dir.mkdir(exist_ok=True)
+                shutil.copy2(idir / "music.wav", t_dir / "take1_test.wav")
+                lock_r = d.lock_voice_take("jenna_walkin", "take1_test.wav")
+                self.assertTrue(lock_r.get("ok"))
+                self.assertEqual(lock_r.get("lockedFile"), "jenna_walkin_locked_intro.wav")
+
+                scan = d.scan_show_inbox("jenna_walkin")
+                self.assertTrue(scan.get("ok"))
+                self.assertEqual(len(scan["clips"]), 3)
+                self.assertIsNotNone(scan["companion"])
+                self.assertEqual(len(scan["music"]), 1)
+
+                bake = d.bake_show_from_inbox("jenna_walkin", preset="sphere_gold", drop_sec=2.5, total_sec=6.0)
+                self.assertTrue(bake.get("ok"), bake)
+                self.assertTrue(bake.get("companionReady"))
+                self.assertTrue(d.companion_mp4_path("jenna_walkin").is_file())
+                if bake.get("truePeakDbfs") is not None:
+                    self.assertLessEqual(float(bake["truePeakDbfs"]), -0.9)
+        finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
 

@@ -184,6 +184,12 @@
   - Files: server/armory_cam/armory_cam_server.py:build_h264_video_enc_args
   - Supersedes: D007
 
+## shows
+
+- ✅ **D057** (2026-12-18) **Sphere ARM-to-FIRE, Companion Screens, Future LED Cues & Flow Inbox Baker** — Upgraded Armory Show Lab with two-stage ARM->FIRE (silent TV/Denon wake + black Armory crest standby + RAM pre-buffer + cold-fire lights-out/fog/thunder fallback), role-separated Companion Screens (Wallboard/Projector display ambient loop + drop-locked monument card instead of chasing main MP4 over Wi-Fi), keepLightsOff drop choreography + non-blocking fx.local /api/rgb + /api/ws LED timeline cues, and S:\ArmoryCam\shows\inbox\<id>\ -> 3-take studio voice -> lock -> 1-click Sphere MP4 baker (alimiter <= -1.0 dBFS true peak). Upgraded jenna_walkin to 3-act Luxury Vegas Sphere Concert (8s sub-bass opener + unobstructed Lose Control buildup + 13.67s drop, 21.31 MB, -1.1 dBFS peak).
+  - Evidence: 6/6 ShowDirector/Sphere/Companion unit tests passed; jenna_walkin_show.mp4 21.31 MB 1920x1080 30fps Main L40 bf=0 +faststart -11.3 LUFS -1.1 dBFS; 2-pass Playwright dogfood 0 errors, 360px scrollWidth=360, 206 byte-range OK
+  - Files: server/armory_cam/show_director.py, server/armory_cam/armory_cam_server.py, server/armory_cam/render_walkin_videos.py, server/armory_cam/test_armory_cam.py
+
 ## treadmill
 
 - ✅ **D012** (2026-12-12) **Unified Treadmill Cockpit & Freestyle Run/Rest** — Replaced global bottom work-bump bar on treadmill runs with in-card hold-to-repeat +-0.1 mph, +-0.5% grade, and +-15s time steppers in NOW card (planned speed/grade freeze past bars and carry to remaining same-kind blocks; time edits active block only). Upgraded Free Run / Walk to the same minimalist cockpit with independent Run/Rest memory, 1:00 countdown + +-15s + infinity toggle, and prominent top placement on #/treadmill.

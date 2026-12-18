@@ -232,29 +232,54 @@ try { const es = new EventSource('/wallboard/events'); es.onmessage = (e) => { t
 </script></body></html>"""
 
 WALLBOARD_STAGE_OVERLAY_SNIPPET = """
-<div id="armoryShowStage" style="display:none;position:fixed;inset:0;z-index:999999;background:#000;overflow:hidden">
-  <video id="armoryStageVid" playsinline muted preload="auto" style="width:100%;height:100%;object-fit:contain;background:#000"></video>
-  <div id="armoryStageFlash" style="pointer-events:none;position:fixed;inset:0;background:#fff;opacity:0;display:none;z-index:10"></div>
+<div id="armoryShowStage" style="display:none;position:fixed;inset:0;z-index:999999;background:#050308;overflow:hidden;font-family:'Segoe UI',system-ui,sans-serif">
+  <video id="armoryStageVid" playsinline muted loop preload="auto" style="width:100%;height:100%;object-fit:cover;background:#050308;opacity:0.42;display:none"></video>
+  <div id="armoryCompCanvas" style="position:fixed;inset:0;display:none;background:radial-gradient(ellipse at 50% 42%,rgba(74,26,88,0.58) 0%,rgba(16,8,20,0.92) 52%,#040206 100%);overflow:hidden">
+    <div id="armoryCompBeamL" style="position:absolute;top:-20%;left:-10%;width:55%;height:140%;background:conic-gradient(from 145deg at 18% 0%,rgba(242,198,104,0.22),transparent 26%,rgba(195,58,215,0.22) 52%,transparent 72%);filter:blur(28px);animation:armBeamL 9s ease-in-out infinite alternate"></div>
+    <div id="armoryCompBeamR" style="position:absolute;top:-20%;right:-10%;width:55%;height:140%;background:conic-gradient(from 215deg at 82% 0%,rgba(195,58,215,0.22),transparent 26%,rgba(242,198,104,0.22) 52%,transparent 72%);filter:blur(28px);animation:armBeamR 9s ease-in-out infinite alternate"></div>
+    <div id="armoryCompRing" style="position:absolute;left:50%;top:50%;width:72vw;height:36vw;max-width:1280px;max-height:600px;transform:translate(-50%,-50%);border-radius:50%;border:2px solid rgba(242,198,104,0.28);box-shadow:0 0 90px rgba(242,198,104,0.12),inset 0 0 60px rgba(195,58,215,0.12);transition:all 0.6s ease"></div>
+    <div id="armoryCompText" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:5vw">
+      <div id="armoryCompEye" style="color:#f6ead0;font-size:clamp(14px,1.9vw,28px);letter-spacing:0.14em;white-space:pre-wrap;font-weight:700;opacity:0.85;text-transform:uppercase;margin-bottom:1.6vh"></div>
+      <div id="armoryCompHead" style="color:#fff8e4;font-family:Georgia,'Times New Roman',serif;font-size:clamp(54px,12vw,190px);font-weight:800;letter-spacing:0.06em;line-height:0.95;opacity:0;transform:scale(0.84);text-shadow:0 0 42px rgba(242,198,104,0.85),0 0 95px rgba(195,58,215,0.55);transition:opacity 0.25s ease,transform 0.55s cubic-bezier(.16,1,.3,1)"></div>
+      <div id="armoryCompFoot" style="color:#f2c668;font-size:clamp(14px,1.8vw,26px);letter-spacing:0.14em;white-space:pre-wrap;font-weight:700;opacity:0;margin-top:2vh;text-transform:uppercase;transition:opacity 0.4s ease 0.15s"></div>
+    </div>
+  </div>
+  <div id="armoryStandbyCrest" style="position:fixed;inset:0;display:none;align-items:center;justify-content:center;flex-direction:column;background:#000;z-index:6">
+    <div style="width:88px;height:88px;border-radius:50%;border:1.5px solid rgba(242,198,104,0.34);box-shadow:0 0 40px rgba(242,198,104,0.12);animation:armPulse 3.2s ease-in-out infinite"></div>
+    <div style="margin-top:16px;color:rgba(242,198,104,0.42);font-size:12px;letter-spacing:0.42em;font-weight:700">THE ARMORY</div>
+  </div>
+  <div id="armoryStageFlash" style="pointer-events:none;position:fixed;inset:0;background:radial-gradient(circle,#fff9e6 0%,#f2c668 48%,rgba(195,58,215,0.8) 100%);opacity:0;display:none;z-index:10"></div>
 </div>
+<style>
+@keyframes armPulse{0%,100%{opacity:0.35;transform:scale(0.95)}50%{opacity:0.95;transform:scale(1.06)}}
+@keyframes armBeamL{0%{transform:rotate(-8deg) translateX(-4%)}100%{transform:rotate(12deg) translateX(6%)}}
+@keyframes armBeamR{0%{transform:rotate(8deg) translateX(4%)}100%{transform:rotate(-12deg) translateX(-6%)}}
+</style>
 <script>
 (function(){
   if (window._armoryStageInit) return;
   window._armoryStageInit = true;
   var box = document.getElementById('armoryShowStage');
   var vid = document.getElementById('armoryStageVid');
+  var comp = document.getElementById('armoryCompCanvas');
+  var crest = document.getElementById('armoryStandbyCrest');
+  var eyeEl = document.getElementById('armoryCompEye');
+  var headEl = document.getElementById('armoryCompHead');
+  var footEl = document.getElementById('armoryCompFoot');
+  var ringEl = document.getElementById('armoryCompRing');
   var flashEl = document.getElementById('armoryStageFlash');
   if (!box || !vid) return;
   var role = 'wallboard';
   var clockOffsetMs = 0;
   var curRunId = 0;
   var readyAcked = false;
-  var playingAcked = false;
   var startTimer = null;
+  var dropTimer = null;
   var safetyTimer = null;
-  var syncIv = null;
-  var flashRaf = null;
+  var flashTimers = [];
   var flashWindows = [];
   var activeStartMs = 0;
+  var compMeta = null;
 
   function buildFlashWindows(list){
     var out = [];
@@ -274,25 +299,19 @@ WALLBOARD_STAGE_OVERLAY_SNIPPET = """
   }
 
   function clearFlash(){
-    if (flashRaf){ cancelAnimationFrame(flashRaf); flashRaf = null; }
+    flashTimers.forEach(function(t){ clearTimeout(t); });
+    flashTimers = [];
     if (flashEl){ flashEl.style.opacity = '0'; flashEl.style.display = 'none'; }
   }
 
-  function tickFlash(){
-    if (!curRunId || vid.paused || vid.ended){
-      clearFlash();
-      return;
-    }
-    var t = vid.currentTime || 0;
-    var lit = false;
-    for (var i = 0; i < flashWindows.length; i++){
-      if (t >= flashWindows[i].t0 && t < flashWindows[i].t1){ lit = true; break; }
-    }
-    if (flashEl){
-      flashEl.style.display = lit ? 'block' : 'none';
-      flashEl.style.opacity = lit ? '0.45' : '0';
-    }
-    flashRaf = requestAnimationFrame(tickFlash);
+  function pulseFlash(ms, alpha){
+    if (!flashEl) return;
+    flashEl.style.display = 'block';
+    flashEl.style.opacity = String(alpha || 0.65);
+    flashTimers.push(setTimeout(function(){
+      flashEl.style.opacity = '0';
+      flashEl.style.display = 'none';
+    }, Math.max(80, ms || 180)));
   }
 
   function syncClock(){
@@ -314,19 +333,20 @@ WALLBOARD_STAGE_OVERLAY_SNIPPET = """
   syncClock();
   setInterval(syncClock, 60000);
 
-  function postAck(state){
-    if (!curRunId) return;
+  function postAck(state, rid){
+    var targetId = Number(rid || curRunId || 0);
+    if (!targetId) return;
     fetch('/api/shows/stage/ack', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ role: role, runId: curRunId, state: state })
+      body: JSON.stringify({ role: role, runId: targetId, state: state })
     }).catch(function(){});
   }
 
   function clearPlayTimers(){
     if (startTimer){ clearTimeout(startTimer); startTimer = null; }
+    if (dropTimer){ clearTimeout(dropTimer); dropTimer = null; }
     if (safetyTimer){ clearTimeout(safetyTimer); safetyTimer = null; }
-    if (syncIv){ clearInterval(syncIv); syncIv = null; }
     clearFlash();
   }
 
@@ -336,101 +356,117 @@ WALLBOARD_STAGE_OVERLAY_SNIPPET = """
     curRunId = 0;
     readyAcked = false;
     activeStartMs = 0;
-    vid.oncanplay = null;
-    vid.onloadeddata = null;
-    vid.onended = null;
-    vid.onerror = null;
-    try { vid.pause(); vid.playbackRate = 1.0; vid.removeAttribute('src'); vid.load(); } catch(e){}
+    compMeta = null;
+    try { vid.pause(); vid.removeAttribute('src'); vid.load(); } catch(e){}
+    vid.style.display = 'none';
+    if (comp) comp.style.display = 'none';
+    if (crest) crest.style.display = 'none';
+    if (headEl){ headEl.style.opacity = '0'; headEl.style.transform = 'scale(0.84)'; }
+    if (footEl){ footEl.style.opacity = '0'; }
     box.style.display = 'none';
   }
 
-  function prepareStage(ev){
+  function applyCompanionMeta(ev){
+    compMeta = (ev && ev.companion) || compMeta || {
+      eyebrow: 'LIVE AT THE ARMORY',
+      headline: String((ev && ev.showId) || 'THE ARMORY').replace(/_walkin/gi, '').toUpperCase(),
+      footer: 'THE ARMORY',
+      dropAtSec: Number((ev && ev.introDurationSec) || 8),
+      companionUrl: ''
+    };
+    if (eyeEl) eyeEl.textContent = compMeta.eyebrow || '';
+    if (headEl) headEl.textContent = compMeta.headline || '';
+    if (footEl) footEl.textContent = compMeta.footer || '';
+  }
+
+  function prepareStage(ev, isArm){
     clearPlayTimers();
     curRunId = Number(ev.runId || 0);
     readyAcked = false;
     activeStartMs = 0;
     flashWindows = buildFlashWindows(ev.flashEvents);
+    applyCompanionMeta(ev);
     box.style.display = 'block';
-    vid.muted = true;
-    vid.volume = 0;
-    vid.playbackRate = 1.0;
-    var url = String(ev.videoUrl || '');
-    if (!url) return;
+    if (crest) crest.style.display = 'flex';
+    if (comp) comp.style.display = 'none';
+    if (headEl){ headEl.style.opacity = '0'; headEl.style.transform = 'scale(0.84)'; }
+    if (footEl){ footEl.style.opacity = '0'; }
+    var compUrl = String((compMeta && compMeta.companionUrl) || '');
     var sendReady = function(){
       if (readyAcked || !curRunId) return;
       readyAcked = true;
-      postAck('ready');
+      postAck(isArm ? 'armed_ready' : 'ready', curRunId);
     };
-    var fallbackT = setTimeout(sendReady, 1500);
-    vid.oncanplay = function(){ clearTimeout(fallbackT); sendReady(); };
-    vid.onloadeddata = function(){ try { vid.currentTime = 0; } catch(e){} clearTimeout(fallbackT); sendReady(); };
-    vid.onerror = function(){ stopStage(); };
-    safetyTimer = setTimeout(stopStage, 30000);
-    vid.onended = function(){
-      var rid = curRunId;
-      stopStage();
-      if (rid) {
-        fetch('/api/shows/stage/ack', {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({ role: role, runId: rid, state: 'ended' })
-        }).catch(function(){});
-      }
-    };
-    try { vid.pause(); } catch(e){}
-    vid.src = url;
-    vid.load();
+    if (compUrl){
+      vid.style.display = 'none';
+      vid.muted = true;
+      vid.oncanplay = function(){ sendReady(); };
+      vid.onloadeddata = function(){ sendReady(); };
+      vid.onerror = function(){ sendReady(); };
+      vid.src = compUrl;
+      vid.load();
+      setTimeout(sendReady, 1600);
+    } else {
+      try { vid.pause(); vid.removeAttribute('src'); vid.load(); } catch(e){}
+      vid.style.display = 'none';
+      setTimeout(sendReady, 120);
+    }
+    if (!isArm){
+      safetyTimer = setTimeout(stopStage, 90000);
+    }
+  }
+
+  function revealDrop(){
+    if (!curRunId) return;
+    pulseFlash(260, 0.72);
+    if (ringEl){
+      ringEl.style.borderColor = 'rgba(242,198,104,0.85)';
+      ringEl.style.boxShadow = '0 0 140px rgba(242,198,104,0.42),inset 0 0 80px rgba(195,58,215,0.34)';
+      ringEl.style.transform = 'translate(-50%,-50%) scale(1.06)';
+    }
+    if (headEl){ headEl.style.opacity = '1'; headEl.style.transform = 'scale(1)'; }
+    if (footEl){ footEl.style.opacity = '0.92'; }
   }
 
   function beginPlayback(){
     if (!curRunId) return;
     box.style.display = 'block';
-    vid.muted = true;
-    vid.volume = 0;
-    var expected = activeStartMs ? Math.max(0, (Date.now() + clockOffsetMs - activeStartMs) / 1000.0) : 0;
-    try {
-      if (Math.abs((vid.currentTime || 0) - expected) > 0.18) vid.currentTime = expected;
-    } catch(e){}
-    vid.playbackRate = 1.0;
-    var p = vid.play();
-    if (p && typeof p.catch === 'function') p.catch(function(){});
-    if (flashWindows.length){
-      clearFlash();
-      flashRaf = requestAnimationFrame(tickFlash);
+    if (crest) crest.style.display = 'none';
+    if (comp) comp.style.display = 'block';
+    if (vid.getAttribute('src')){
+      vid.style.display = 'block';
+      vid.play().catch(function(){});
     }
-    if (syncIv) clearInterval(syncIv);
-    syncIv = setInterval(function(){
-      if (!activeStartMs || vid.paused || vid.ended) return;
-      var exp = Math.max(0, (Date.now() + clockOffsetMs - activeStartMs) / 1000.0);
-      var drift = exp - (vid.currentTime || 0);
-      if (Math.abs(drift) >= 0.90) {
-        try { vid.currentTime = exp; } catch(e){}
-        vid.playbackRate = 1.0;
-      } else if (drift > 0.16) {
-        vid.playbackRate = 1.04;
-      } else if (drift < -0.16) {
-        vid.playbackRate = 0.96;
-      } else {
-        vid.playbackRate = 1.0;
+    var elapsed = activeStartMs ? Math.max(0, (Date.now() + clockOffsetMs - activeStartMs) / 1000.0) : 0;
+    var dropAt = Number((compMeta && compMeta.dropAtSec) || 8.0);
+    if (elapsed >= dropAt){
+      revealDrop();
+    } else {
+      dropTimer = setTimeout(revealDrop, Math.max(0, Math.round((dropAt - elapsed) * 1000)));
+    }
+    flashWindows.forEach(function(w){
+      var delayMs = Math.round((w.t0 - elapsed) * 1000);
+      if (delayMs >= 0){
+        flashTimers.push(setTimeout(function(){ pulseFlash(Math.round((w.t1 - w.t0) * 1000), 0.35); }, delayMs));
       }
-    }, 400);
+    });
+    postAck('playing', curRunId);
   }
 
   function playStage(ev){
-    var url = String(ev.videoUrl || '');
-    if (Number(ev.runId || 0) !== curRunId || !vid.getAttribute('src')) {
-      prepareStage(ev);
+    applyCompanionMeta(ev);
+    if (Number(ev.runId || 0) !== curRunId){
+      prepareStage(ev, false);
     } else if (Array.isArray(ev.flashEvents)) {
       flashWindows = buildFlashWindows(ev.flashEvents);
     }
     clearPlayTimers();
     curRunId = Number(ev.runId || 0);
     activeStartMs = Number(ev.startAtMs || (Date.now() + clockOffsetMs));
-    var totalSec = Math.max(5, Number(ev.totalDurationSec || 60));
+    var totalSec = Math.max(5, Number(ev.totalDurationSec || 45));
     var waitMs = (activeStartMs - clockOffsetMs) - Date.now();
-    var safetyMs = Math.max(8000, Math.round(waitMs + (totalSec + 5) * 1000));
-    safetyTimer = setTimeout(stopStage, safetyMs);
-    if (waitMs > 18 && waitMs < 10000) {
+    safetyTimer = setTimeout(stopStage, Math.max(8000, Math.round(waitMs + (totalSec + 4) * 1000)));
+    if (waitMs > 18 && waitMs < 10000){
       startTimer = setTimeout(beginPlayback, waitMs);
     } else {
       beginPlayback();
@@ -438,23 +474,13 @@ WALLBOARD_STAGE_OVERLAY_SNIPPET = """
   }
 
   try {
-    if (typeof URLSearchParams === 'function') {
-      var q = new URLSearchParams(location.search || '');
-      var initRunId = Number(q.get('runId') || 0);
-      var initVideoUrl = String(q.get('videoUrl') || '').trim();
-      if (initRunId && initVideoUrl) {
-        prepareStage({ runId: initRunId, videoUrl: initVideoUrl });
-      }
-    }
-  } catch(e){}
-
-  try {
     var es = new EventSource('/api/shows/events?role=' + encodeURIComponent(role));
     es.onmessage = function(msg){
       try {
         var d = JSON.parse(msg.data);
         if (!d || !d.type) return;
-        if (d.type === 'stage_prepare') prepareStage(d);
+        if (d.type === 'stage_arm') prepareStage(d, true);
+        else if (d.type === 'stage_prepare') prepareStage(d, false);
         else if (d.type === 'stage_play') playStage(d);
         else if (d.type === 'stage_stop') stopStage();
       } catch(e){}
@@ -468,32 +494,78 @@ STAGE_PAGE_HTML = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Armory Fit · Live Show Stage</title>
 <style>
-html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden}
+html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;font-family:'Segoe UI',system-ui,sans-serif}
 #stVid{width:100%;height:100%;object-fit:contain;background:#000;display:block}
+#stComp{position:fixed;inset:0;display:none;background:radial-gradient(ellipse at 50% 42%,rgba(74,26,88,0.62) 0%,rgba(16,8,20,0.92) 52%,#040206 100%);overflow:hidden}
+#stCompVid{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0.42;display:none}
+#stBeamL{position:absolute;top:-20%;left:-10%;width:55%;height:140%;background:conic-gradient(from 145deg at 18% 0%,rgba(242,198,104,0.24),transparent 26%,rgba(195,58,215,0.24) 52%,transparent 72%);filter:blur(28px);animation:stBL 9s ease-in-out infinite alternate}
+#stBeamR{position:absolute;top:-20%;right:-10%;width:55%;height:140%;background:conic-gradient(from 215deg at 82% 0%,rgba(195,58,215,0.24),transparent 26%,rgba(242,198,104,0.24) 52%,transparent 72%);filter:blur(28px);animation:stBR 9s ease-in-out infinite alternate}
+#stRing{position:absolute;left:50%;top:50%;width:72vw;height:36vw;max-width:1280px;max-height:600px;transform:translate(-50%,-50%);border-radius:50%;border:2px solid rgba(242,198,104,0.32);box-shadow:0 0 90px rgba(242,198,104,0.14),inset 0 0 60px rgba(195,58,215,0.14);transition:all 0.6s ease}
+#stText{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:5vw;z-index:2}
+#stEye{color:#f6ead0;font-size:clamp(14px,2vw,30px);letter-spacing:0.14em;white-space:pre-wrap;font-weight:700;opacity:0.88;text-transform:uppercase;margin-bottom:2vh}
+#stHead{color:#fff8e4;font-family:Georgia,'Times New Roman',serif;font-size:clamp(54px,13vw,210px);font-weight:800;letter-spacing:0.06em;line-height:0.95;opacity:0;transform:scale(0.84);text-shadow:0 0 42px rgba(242,198,104,0.88),0 0 110px rgba(195,58,215,0.58);transition:opacity 0.25s ease,transform 0.55s cubic-bezier(.16,1,.3,1)}
+#stFoot{color:#f2c668;font-size:clamp(14px,1.9vw,28px);letter-spacing:0.14em;white-space:pre-wrap;font-weight:700;opacity:0;margin-top:2.2vh;text-transform:uppercase;transition:opacity 0.4s ease 0.15s}
+#stCrest{position:fixed;inset:0;display:none;align-items:center;justify-content:center;flex-direction:column;background:#000;z-index:8}
+#stCrestRing{width:96px;height:96px;border-radius:50%;border:1.5px solid rgba(242,198,104,0.36);box-shadow:0 0 48px rgba(242,198,104,0.14);animation:stPulse 3.2s ease-in-out infinite}
+#stDemoBadge{position:fixed;bottom:14px;right:16px;font-size:11px;color:rgba(242,198,104,0.75);background:rgba(0,0,0,0.55);border:1px solid rgba(242,198,104,0.3);padding:4px 10px;border-radius:999px;z-index:12;display:none}
+#armoryStageFlash{pointer-events:none;position:fixed;inset:0;background:radial-gradient(circle,#fff9e6 0%,#f2c668 48%,rgba(195,58,215,0.8) 100%);opacity:0;display:none;z-index:10}
+@keyframes stPulse{0%,100%{opacity:0.35;transform:scale(0.95)}50%{opacity:0.95;transform:scale(1.06)}}
+@keyframes stBL{0%{transform:rotate(-8deg) translateX(-4%)}100%{transform:rotate(12deg) translateX(6%)}}
+@keyframes stBR{0%{transform:rotate(8deg) translateX(4%)}100%{transform:rotate(-12deg) translateX(-6%)}}
 </style></head>
 <body>
 <video id="stVid" playsinline preload="auto"></video>
-<div id="armoryStageFlash" style="pointer-events:none;position:fixed;inset:0;background:#fff;opacity:0;display:none;z-index:10"></div>
+<div id="stComp">
+  <video id="stCompVid" playsinline muted loop preload="auto"></video>
+  <div id="stBeamL"></div>
+  <div id="stBeamR"></div>
+  <div id="stRing"></div>
+  <div id="stText">
+    <div id="stEye"></div>
+    <div id="stHead"></div>
+    <div id="stFoot"></div>
+  </div>
+</div>
+<div id="stCrest">
+  <div id="stCrestRing"></div>
+  <div style="margin-top:18px;color:rgba(242,198,104,0.46);font-size:12px;letter-spacing:0.44em;font-weight:700">THE ARMORY</div>
+</div>
+<div id="armoryStageFlash"></div>
+<div id="stDemoBadge"></div>
 <script>
 (function(){
   var q = new URLSearchParams(location.search);
   var role = (q.get('role') || 'cube').toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'cube';
-  var useAudio = (q.get('audio') === '1' || (q.get('muted') !== '1' && role === 'cube'));
+  var isComp = (q.get('mode') === 'companion' || role === 'projector' || role === 'wallboard');
+  var isArmedInit = (q.get('armed') === '1');
+  var useAudio = (!isComp) && (q.get('audio') === '1' || (q.get('muted') !== '1' && role === 'cube'));
   var vid = document.getElementById('stVid');
+  var compBox = document.getElementById('stComp');
+  var compVid = document.getElementById('stCompVid');
+  var crest = document.getElementById('stCrest');
+  var eyeEl = document.getElementById('stEye');
+  var headEl = document.getElementById('stHead');
+  var footEl = document.getElementById('stFoot');
+  var ringEl = document.getElementById('stRing');
+  var demoBadge = document.getElementById('stDemoBadge');
   var flashEl = document.getElementById('armoryStageFlash');
   vid.muted = !useAudio;
   vid.volume = useAudio ? 1.0 : 0.0;
+  if (isComp) vid.style.display = 'none';
 
   var clockOffsetMs = 0;
   var curRunId = 0;
   var readyAcked = false;
   var playingAcked = false;
+  var isArmedMode = false;
   var startTimer = null;
+  var dropTimer = null;
   var safetyTimer = null;
-  var syncIv = null;
   var flashRaf = null;
+  var flashTimers = [];
   var flashWindows = [];
   var activeStartMs = 0;
+  var compMeta = null;
 
   function buildFlashWindows(list){
     var out = [];
@@ -514,7 +586,19 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
 
   function clearFlash(){
     if (flashRaf){ cancelAnimationFrame(flashRaf); flashRaf = null; }
+    flashTimers.forEach(function(t){ clearTimeout(t); });
+    flashTimers = [];
     if (flashEl){ flashEl.style.opacity = '0'; flashEl.style.display = 'none'; }
+  }
+
+  function pulseFlash(ms, alpha){
+    if (!flashEl) return;
+    flashEl.style.display = 'block';
+    flashEl.style.opacity = String(alpha || 0.65);
+    flashTimers.push(setTimeout(function(){
+      flashEl.style.opacity = '0';
+      flashEl.style.display = 'none';
+    }, Math.max(80, ms || 180)));
   }
 
   function tickFlash(){
@@ -555,7 +639,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
 
   function postAck(state, rid){
     var targetId = Number(rid || curRunId || 0);
-    if (!targetId) return;
+    if (!targetId || q.get('demo') === '1') return;
     fetch('/api/shows/stage/ack', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
@@ -565,8 +649,8 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
 
   function clearPlayTimers(){
     if (startTimer){ clearTimeout(startTimer); startTimer = null; }
+    if (dropTimer){ clearTimeout(dropTimer); dropTimer = null; }
     if (safetyTimer){ clearTimeout(safetyTimer); safetyTimer = null; }
-    if (syncIv){ clearInterval(syncIv); syncIv = null; }
     clearFlash();
   }
 
@@ -576,6 +660,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
     curRunId = 0;
     readyAcked = false;
     playingAcked = false;
+    isArmedMode = false;
     activeStartMs = 0;
     vid.oncanplay = null;
     vid.onloadeddata = null;
@@ -583,27 +668,85 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
     vid.onended = null;
     vid.onerror = null;
     try { vid.pause(); vid.playbackRate = 1.0; vid.removeAttribute('src'); vid.load(); } catch(e){}
+    try { compVid.pause(); compVid.removeAttribute('src'); compVid.load(); } catch(e){}
+    compVid.style.display = 'none';
+    compBox.style.display = 'none';
+    crest.style.display = 'none';
+    headEl.style.opacity = '0';
+    headEl.style.transform = 'scale(0.84)';
+    footEl.style.opacity = '0';
   }
 
-  function prepareStage(ev){
+  function applyCompMeta(ev){
+    compMeta = (ev && ev.companion) || compMeta || {
+      eyebrow: 'HEADLINING TONIGHT',
+      headline: String((ev && ev.showId) || 'THE ARMORY').replace(/_walkin/gi, '').toUpperCase(),
+      footer: 'LIVE AT THE ARMORY',
+      dropAtSec: Number((ev && ev.introDurationSec) || 8.0),
+      companionUrl: ''
+    };
+    eyeEl.textContent = compMeta.eyebrow || '';
+    headEl.textContent = compMeta.headline || '';
+    footEl.textContent = compMeta.footer || '';
+  }
+
+  function revealCompDrop(){
+    pulseFlash(260, 0.72);
+    ringEl.style.borderColor = 'rgba(242,198,104,0.88)';
+    ringEl.style.boxShadow = '0 0 140px rgba(242,198,104,0.44),inset 0 0 80px rgba(195,58,215,0.36)';
+    ringEl.style.transform = 'translate(-50%,-50%) scale(1.06)';
+    headEl.style.opacity = '1';
+    headEl.style.transform = 'scale(1)';
+    footEl.style.opacity = '0.94';
+  }
+
+  function prepareStage(ev, isArm){
     clearPlayTimers();
     curRunId = Number(ev.runId || 0);
     readyAcked = false;
     playingAcked = false;
+    isArmedMode = Boolean(isArm);
     activeStartMs = 0;
     flashWindows = buildFlashWindows(ev.flashEvents);
+    applyCompMeta(ev);
+
+    var sendReady = function(){
+      if (readyAcked || !curRunId) return;
+      readyAcked = true;
+      postAck(isArmedMode ? 'armed_ready' : 'ready', curRunId);
+    };
+
+    if (isComp){
+      vid.style.display = 'none';
+      compBox.style.display = 'none';
+      crest.style.display = 'flex';
+      headEl.style.opacity = '0';
+      headEl.style.transform = 'scale(0.84)';
+      footEl.style.opacity = '0';
+      var cu = String((compMeta && compMeta.companionUrl) || '');
+      if (cu){
+        compVid.style.display = 'none';
+        compVid.oncanplay = sendReady;
+        compVid.onloadeddata = sendReady;
+        compVid.onerror = sendReady;
+        compVid.src = cu;
+        compVid.load();
+        setTimeout(sendReady, 1800);
+      } else {
+        setTimeout(sendReady, 120);
+      }
+      return;
+    }
+
+    crest.style.display = isArmedMode ? 'flex' : 'none';
     vid.muted = !useAudio;
     vid.volume = useAudio ? 1.0 : 0.0;
     vid.playbackRate = 1.0;
     var url = String(ev.videoUrl || '');
     if (!url) return;
-    var sendReady = function(){
-      if (readyAcked || !curRunId) return;
-      readyAcked = true;
-      postAck('ready', curRunId);
-    };
-    var fallbackT = setTimeout(sendReady, 1500);
+    var fallbackT = setTimeout(sendReady, 2200);
     vid.oncanplay = function(){ clearTimeout(fallbackT); sendReady(); };
+    vid.oncanplaythrough = function(){ clearTimeout(fallbackT); sendReady(); };
     vid.onloadeddata = function(){ try { vid.currentTime = 0; } catch(e){} clearTimeout(fallbackT); sendReady(); };
     vid.onplaying = function(){
       if (!playingAcked && curRunId) {
@@ -623,6 +766,28 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
 
   function beginPlayback(){
     if (!curRunId) return;
+    crest.style.display = 'none';
+    if (isComp){
+      compBox.style.display = 'block';
+      if (compVid.getAttribute('src')){
+        compVid.style.display = 'block';
+        compVid.play().catch(function(){});
+      }
+      var elapsed = activeStartMs ? Math.max(0, (Date.now() + clockOffsetMs - activeStartMs) / 1000.0) : 0;
+      var dropAt = Number((compMeta && compMeta.dropAtSec) || 8.0);
+      if (elapsed >= dropAt){
+        revealCompDrop();
+      } else {
+        dropTimer = setTimeout(revealCompDrop, Math.max(0, Math.round((dropAt - elapsed) * 1000)));
+      }
+      flashWindows.forEach(function(w){
+        var dm = Math.round((w.t0 - elapsed) * 1000);
+        if (dm >= 0) flashTimers.push(setTimeout(function(){ pulseFlash(Math.round((w.t1 - w.t0) * 1000), 0.35); }, dm));
+      });
+      postAck('playing', curRunId);
+      return;
+    }
+
     vid.muted = !useAudio;
     vid.volume = useAudio ? 1.0 : 0.0;
     var expected = activeStartMs ? Math.max(0, (Date.now() + clockOffsetMs - activeStartMs) / 1000.0) : 0;
@@ -640,40 +805,21 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
       clearFlash();
       flashRaf = requestAnimationFrame(tickFlash);
     }
-    if (!useAudio) {
-      if (syncIv) clearInterval(syncIv);
-      syncIv = setInterval(function(){
-        if (!activeStartMs || vid.paused || vid.ended) return;
-        var exp = Math.max(0, (Date.now() + clockOffsetMs - activeStartMs) / 1000.0);
-        var drift = exp - (vid.currentTime || 0);
-        if (Math.abs(drift) >= 0.90) {
-          try { vid.currentTime = exp; } catch(e){}
-          vid.playbackRate = 1.0;
-        } else if (drift > 0.16) {
-          vid.playbackRate = 1.04;
-        } else if (drift < -0.16) {
-          vid.playbackRate = 0.96;
-        } else {
-          vid.playbackRate = 1.0;
-        }
-      }, 400);
-    }
   }
 
   function playStage(ev){
-    var url = String(ev.videoUrl || '');
-    if (Number(ev.runId || 0) !== curRunId || !vid.getAttribute('src')) {
-      prepareStage(ev);
+    applyCompMeta(ev);
+    if (Number(ev.runId || 0) !== curRunId || (!isComp && !vid.getAttribute('src'))){
+      prepareStage(ev, false);
     } else if (Array.isArray(ev.flashEvents)) {
       flashWindows = buildFlashWindows(ev.flashEvents);
     }
     clearPlayTimers();
     curRunId = Number(ev.runId || 0);
     activeStartMs = Number(ev.startAtMs || (Date.now() + clockOffsetMs));
-    var totalSec = Math.max(5, Number(ev.totalDurationSec || 60));
+    var totalSec = Math.max(5, Number(ev.totalDurationSec || 45));
     var waitMs = (activeStartMs - clockOffsetMs) - Date.now();
-    var safetyMs = Math.max(8000, Math.round(waitMs + (totalSec + 5) * 1000));
-    safetyTimer = setTimeout(stopStage, safetyMs);
+    safetyTimer = setTimeout(stopStage, Math.max(8000, Math.round(waitMs + (totalSec + 5) * 1000)));
     if (waitMs > 18 && waitMs < 10000) {
       startTimer = setTimeout(beginPlayback, waitMs);
     } else {
@@ -681,10 +827,53 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
     }
   }
 
+  // Standalone browser preview mode: /stage?role=preview&mode=companion&previewShow=jenna_walkin&demo=1
+  var previewShow = (q.get('previewShow') || '').trim();
+  if (isComp && previewShow && q.get('demo') === '1'){
+    fetch('/api/shows').then(function(r){ return r.json(); }).then(function(d){
+      var s = (d.shows || []).find(function(x){ return x.id === previewShow; });
+      if (!s) return;
+      var dropT = Number(s.introDurationSec || s.djDropSec || 13.67);
+      var stateParam = q.get('act') === '3' ? 'drop' : 'build';
+      compMeta = {
+        eyebrow: s.companionEyebrow || 'HEADLINING TONIGHT',
+        headline: s.companionHeadline || s.name.split('·')[0].replace(/Walk-In/i,'').trim().toUpperCase(),
+        footer: s.companionFooter || 'LIVE AT THE ARMORY',
+        dropAtSec: stateParam === 'drop' ? 0 : 2.5,
+        companionUrl: s.companionReady ? s.companionUrl : ''
+      };
+      curRunId = 999999;
+      eyeEl.textContent = compMeta.eyebrow;
+      headEl.textContent = compMeta.headline;
+      footEl.textContent = compMeta.footer;
+      crest.style.display = 'none';
+      compBox.style.display = 'block';
+      demoBadge.style.display = 'block';
+      if (stateParam === 'drop'){
+        demoBadge.textContent = 'COMPANION PREVIEW · ACT 3 MONUMENT (Click to toggle Act 1)';
+        revealCompDrop();
+      } else {
+        demoBadge.textContent = 'COMPANION PREVIEW · ACT 1 BUILD (Auto-reveals in 2.5s · Click to replay)';
+        dropTimer = setTimeout(revealCompDrop, 2500);
+      }
+      document.body.onclick = function(){
+        if (headEl.style.opacity === '1'){
+          headEl.style.opacity = '0'; headEl.style.transform = 'scale(0.84)'; footEl.style.opacity = '0';
+          ringEl.style.borderColor = 'rgba(242,198,104,0.32)'; ringEl.style.transform = 'translate(-50%,-50%) scale(1)';
+          demoBadge.textContent = 'COMPANION PREVIEW · ACT 1 BUILD';
+        } else {
+          revealCompDrop();
+          demoBadge.textContent = 'COMPANION PREVIEW · ACT 3 MONUMENT';
+        }
+      };
+    }).catch(function(){});
+    return;
+  }
+
   var initRunId = Number(q.get('runId') || 0);
   var initVideoUrl = String(q.get('videoUrl') || '').trim();
   if (initRunId && initVideoUrl) {
-    prepareStage({ runId: initRunId, videoUrl: initVideoUrl });
+    prepareStage({ runId: initRunId, videoUrl: initVideoUrl }, isArmedInit);
   }
 
   var es = new EventSource('/api/shows/events?role=' + encodeURIComponent(role));
@@ -692,7 +881,8 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
     try {
       var d = JSON.parse(msg.data);
       if (!d || !d.type) return;
-      if (d.type === 'stage_prepare') prepareStage(d);
+      if (d.type === 'stage_arm') prepareStage(d, true);
+      else if (d.type === 'stage_prepare') prepareStage(d, false);
       else if (d.type === 'stage_play') playStage(d);
       else if (d.type === 'stage_stop') stopStage();
     } catch(e){}
@@ -19020,10 +19210,12 @@ DASHBOARD_HTML = """<!doctype html>
               All shows start collapsed — tap any show to edit scripts, hype/speed tags, voice &amp; timing, or fire right from its header. Studio voices auto-cache so speed/pause tweaks use zero cloud quota.
             </div>
           </div>
-          <div class="ctrl-row" style="margin-top:0">
+          <div class="ctrl-row" style="margin-top:0;flex-wrap:wrap;gap:6px">
             <button class="btn sec sm" id="shExpandAllBtn" type="button">Expand All</button>
             <button class="btn sec sm" id="shCollapseAllBtn" type="button">Collapse All</button>
+            <button class="btn sec sm" id="shDisarmBtn" type="button" hidden>✕ Disarm</button>
             <button class="btn red sm" id="shStopAllBtn" type="button">⏹ Stop Active Show</button>
+            <span id="shArmedPill" class="pill warn" hidden>ARMED</span>
             <span id="shBadge" class="pill">IDLE</span>
           </div>
         </div>
@@ -25477,8 +25669,17 @@ function ensureShowSse() {
         const d = JSON.parse(msg.data);
         if (!d) return;
         if (d.type === 'cue') fxApplyCue(d);
+        else if (d.type === 'stage_arm' || d.type === 'stage_arm_status') {
+          syncShowArmedBadge({
+            armed: true,
+            showId: d.showId || '',
+            screens: d.screens || {},
+            ready: Boolean(d.ready),
+          });
+        }
         else if (d.type === 'stage_stop') {
           stopLocalRyderSim();
+          syncShowArmedBadge({ armed: false });
           if ($('shMsg')) $('shMsg').textContent = '⏹ Show stopped safely.';
         }
       } catch {}
@@ -25711,6 +25912,22 @@ async function startLocalRyderSim(jumpToSec) {
   vid.onloadedmetadata = startPlay;
   vid.src = wantUrl;
   vid.load();
+}
+
+function syncShowArmedBadge(armed) {
+  const isArmed = Boolean(armed && armed.armed);
+  const pill = $('shArmedPill');
+  const dBtn = $('shDisarmBtn');
+  if (pill) {
+    pill.hidden = !isArmed;
+    if (isArmed) {
+      const scr = armed.screens || {};
+      const parts = Object.entries(scr).map(([k, v]) => `${k.toUpperCase()}:${(v === 'armed_ready' || v === 'ready') ? 'READY' : v.toUpperCase()}`);
+      pill.textContent = `ARMED · ${String(armed.showId || '').toUpperCase()}${parts.length ? ' · ' + parts.join(' · ') : ''}`;
+      pill.className = 'pill ' + (armed.ready ? 'ok' : 'warn');
+    }
+  }
+  if (dBtn) dBtn.hidden = !isArmed;
 }
 
 function syncShowActiveBadge(active) {
@@ -26121,9 +26338,11 @@ function renderShows(data) {
   const grid = $('shGrid');
   if (!grid || !data) return;
   syncShowActiveBadge(data.active || {});
+  syncShowArmedBadge(data.armed || {});
   populateFxHookInputs(data.fxHooks || {});
   const allShows = Array.isArray(data.shows) ? data.shows : [];
   latestShowsList = allShows;
+  const armedInfo = data.armed || {};
   const ryder = allShows.find(s => s.id === 'ryder_walkin');
   populateRyderDevPanel(ryder, data.voices || [], Boolean(data.kokoroReady), data.stageClients || {}, data.ttsProviders || null);
   const others = allShows.filter(s => s.id !== 'ryder_walkin');
@@ -26142,7 +26361,10 @@ function renderShows(data) {
       ? `<code>"Armory, ${escHtml(trigsList[0])}"</code>${trigsList.length > 1 ? ` <span class="show-acc-sub">+${trigsList.length - 1} more</span>` : ''}`
       : '';
     const srcTag = s.sourceUploaded ? `<span class="pill ok">CUSTOM: ${escHtml(s.sourceFile)}</span>` : '<span class="pill">DEMO TRACK</span>';
-    const vidPill = (s.showVideoReady && s.hasSourceVideo) ? '<span class="pill ok">3-SCREEN MP4 READY</span>' : '';
+    const vidPill = (s.showVideoReady && s.hasSourceVideo) ? `<span class="pill ok">MP4 ${s.showVideoMb ? s.showVideoMb + 'MB' : 'READY'}</span>` : '';
+    const peakPill = (s.truePeakDbfs != null) ? `<span class="pill ${s.truePeakDbfs <= -1.0 ? 'ok' : 'warn'}">${s.truePeakDbfs} dBFS</span>` : '';
+    const isThisArmed = Boolean(armedInfo.armed && armedInfo.showId === s.id);
+    const armedPill = isThisArmed ? `<span class="pill ${armedInfo.ready ? 'ok' : 'warn'}">🎯 ${armedInfo.ready ? 'READY' : 'ARMING'}</span>` : '';
     const durTag = s.previewReady ? `${s.previewDurationSec}s ready` : 'Not built';
     const theaterOpts = [
       ['', 'None'],
@@ -26159,13 +26381,45 @@ function renderShows(data) {
     const voiceOpts = buildGroupedVoiceOptionsHtml(voicesList, s.announcerVoice || 'kokoro:onyx_fenrir_epic');
     const vidSubKey = `${s.id}:video`;
     const cfgSubKey = `${s.id}:cfg`;
+    const inbSubKey = `${s.id}:inbox`;
     const vidSubOpen = openShowSubIds.has(vidSubKey);
     const cfgSubOpen = openShowSubIds.has(cfgSubKey) || (s.kind === 'pr_drop' && !closedShowSubIds.has(cfgSubKey));
+    const inbSubOpen = openShowSubIds.has(inbSubKey);
+    const inboxSection = s.threeScreenVideo
+      ? `<details class="sh-sub" ${inbSubOpen ? 'open' : ''} ontoggle="onShowSubToggle('${inbSubKey}', this.open); if(this.open) scanShowInbox('${id}');">
+          <summary>🎬 Google Flow Inbox &amp; 1-Click Sphere Baker (${Number(s.inboxCount || 0)} files)</summary>
+          <div class="sh-sub-body">
+            <div style="font-size:11px;color:var(--mut);word-break:break-all">Drop Flow clips (<code>act1_*.mp4</code>, <code>act2_*.mp4</code>, <code>act3_*.mp4</code>, optional <code>companion.mp4</code> &amp; <code>music.wav</code>) into <code>${escHtml(s.inboxPath || '')}</code></div>
+            <div id="shInboxList_${id}" style="font-size:11px;color:var(--fg)">Tap Scan Inbox to inspect dropped files.</div>
+            <div class="ctrl-row" style="margin-top:0;flex-wrap:wrap;gap:6px">
+              <button class="btn sm sec" type="button" onclick="scanShowInbox('${id}')">↻ Scan Inbox</button>
+              <select id="shTakeEng_${id}" style="width:auto;min-width:145px">
+                <option value="gemini">Gemini 2.5 Flash HD (3 voices)</option>
+                <option value="elevenlabs">ElevenLabs v3 (3 takes)</option>
+                <option value="kokoro">Kokoro Local (3 mixes)</option>
+              </select>
+              <button class="btn sm ok" type="button" onclick="genShowTakes('${id}', this)">🎙 Generate 3 Takes</button>
+            </div>
+            <div id="shTakesList_${id}" style="display:flex;flex-direction:column;gap:6px"></div>
+            <div class="ctrl-row" style="margin-top:0;flex-wrap:wrap;gap:6px">
+              <select id="shBakePreset_${id}" style="width:auto;min-width:150px">
+                <option value="sphere_gold" ${(s.companionPalette||'sphere_gold')==='sphere_gold'?'selected':''}>Sphere Gold / UV</option>
+                <option value="pink_vip" ${(s.companionPalette||'')==='pink_vip'?'selected':''}>Pink VIP Stage</option>
+                <option value="prism" ${(s.companionPalette||'')==='prism'?'selected':''}>Modern Prism</option>
+              </select>
+              <button class="btn sm" type="button" onclick="bakeShowInbox('${id}', this)">⚡ 1-Click Bake Sphere MP4</button>
+              <a class="btn sm sec" href="/stage?role=preview&amp;mode=companion&amp;previewShow=${id}&amp;demo=1" target="_blank" rel="noopener">🖥 Preview Companion</a>
+            </div>
+            <div id="shBakeOut_${id}" style="font-size:11px;color:var(--mut)"></div>
+          </div>
+        </details>`
+      : '';
     const videoSection = (s.showVideoReady && s.hasSourceVideo)
       ? `<details class="sh-sub" ${vidSubOpen ? 'open' : ''} ontoggle="onShowSubToggle('${vidSubKey}', this.open)">
-          <summary>🎬 3-Screen Entrance Video</summary>
+          <summary>🎬 3-Screen Entrance Video (${s.showVideoMb ? s.showVideoMb + ' MB · ' : ''}${s.showVideoDurationSec ? s.showVideoDurationSec + 's' : ''})</summary>
           <div class="sh-sub-body">
-            <video controls preload="none" src="/api/shows/${id}/show.mp4" style="width:100%;max-height:220px;border-radius:8px;background:#000"></video>
+            <video controls preload="none" src="/api/shows/${id}/show.mp4" style="width:100%;max-height:240px;border-radius:8px;background:#000"></video>
+            <div style="margin-top:6px"><a class="btn sm sec" href="/stage?role=preview&amp;mode=companion&amp;previewShow=${id}&amp;demo=1" target="_blank" rel="noopener">🖥 Preview Companion Screen (Wallboard / Projector)</a></div>
           </div>
         </details>`
       : '';
@@ -26187,9 +26441,10 @@ function renderShows(data) {
             <span class="show-chev">▸</span>
             <span class="show-acc-title">${escHtml(s.name)}</span>
             ${trigHint}
-            ${vidPill}${srcTag}<span class="pill live">${durTag}</span>
+            ${vidPill}${peakPill}${armedPill}${srcTag}<span class="pill live">${durTag}</span>
           </span>
           <span class="show-acc-acts">
+            ${s.threeScreenVideo ? `<button class="btn sm sec" type="button" title="Silently wake TVs onto black standby &amp; buffer MP4" onclick="event.preventDefault(); event.stopPropagation(); armShow('${id}')">🎯 Arm</button>` : ''}
             <button class="btn sm ok" type="button" title="Preview locally" onclick="event.preventDefault(); event.stopPropagation(); previewShow('${id}')">▶</button>
             <button class="btn sm" type="button" title="Fire live (Denon ${s.denonVol})" onclick="event.preventDefault(); event.stopPropagation(); fireShow('${id}')">🔥 Fire</button>
           </span>
@@ -26209,6 +26464,7 @@ function renderShows(data) {
             <span id="shOut_${id}" style="color:var(--mut);font-size:11px"></span>
           </div>
           ${videoSection}
+          ${inboxSection}
           <details class="sh-sub" ${cfgSubOpen ? 'open' : ''} ontoggle="onShowSubToggle('${cfgSubKey}', this.open)">
             <summary>⚙ Audio, Timing, LED Scene &amp; Song Upload</summary>
             <div class="sh-sub-body">
@@ -26225,9 +26481,12 @@ function renderShows(data) {
                 <div><label>Fade (s)</label><input id="shFade_${id}" type="number" min="0.3" max="10" step="0.2" value="${s.fadeOutSec}"></div>
                 <div><label>Flashes (0–6)</label><input id="shFlash_${id}" type="number" min="0" max="6" step="1" value="${s.lightsFlashCount || 0}"></div>
               </div>
-              <div class="ctrl-row" style="margin-top:0">
+              <div class="ctrl-row" style="margin-top:0;flex-wrap:wrap;gap:10px">
                 <label style="margin:0;font-size:11px;display:inline-flex;align-items:center;gap:4px;cursor:pointer">
                   <input id="shCheer_${id}" type="checkbox" ${s.addCheer ? 'checked' : ''} style="width:auto;margin:0"> Add Crowd Cheer
+                </label>
+                <label style="margin:0;font-size:11px;display:inline-flex;align-items:center;gap:4px;cursor:pointer">
+                  <input id="shKeepDark_${id}" type="checkbox" ${s.keepLightsOff ? 'checked' : ''} style="width:auto;margin:0"> Keep Overhead Lights OFF During Drop
                 </label>
               </div>
               <div class="ctrl-row" style="margin-top:0">
@@ -26258,6 +26517,109 @@ function previewShow(id) {
   el.load();
   el.play().catch(() => {});
   if ($('shOut_' + id)) $('shOut_' + id).textContent = 'Playing locally in browser';
+}
+
+async function armShow(id) {
+  if ($('shOut_' + id)) $('shOut_' + id).textContent = '🎯 Arming TVs & pre-buffering MP4…';
+  try {
+    const r = await fetch(`/api/shows/${encodeURIComponent(id)}/arm`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' }).then(x => x.json());
+    syncShowArmedBadge(r);
+    const msg = r.ok ? `🎯 Armed ${id} (${r.ready ? 'READY' : 'Standby'})` : `✗ ${r.error || 'Arm failed'}`;
+    if ($('shOut_' + id)) $('shOut_' + id).textContent = msg;
+    showToast(msg, r.ok ? 'ok' : 'err');
+  } catch {
+    if ($('shOut_' + id)) $('shOut_' + id).textContent = '✗ Arm failed';
+  }
+}
+
+async function disarmShow() {
+  try {
+    const r = await fetch('/api/shows/disarm', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' }).then(x => x.json());
+    syncShowArmedBadge(r.armed || { armed: false });
+    showToast('Disarmed standby screens', 'ok');
+  } catch {}
+}
+
+async function scanShowInbox(id) {
+  const listEl = $('shInboxList_' + id);
+  const takesEl = $('shTakesList_' + id);
+  if (listEl) listEl.textContent = 'Scanning inbox…';
+  try {
+    const r = await fetch(`/api/shows/${encodeURIComponent(id)}/inbox`).then(x => x.json());
+    if (!r.ok) { if (listEl) listEl.textContent = `✗ ${r.error || 'Scan failed'}`; return; }
+    const pills = [];
+    (r.clips || []).forEach(c => pills.push(`<span class="pill ok">${escHtml(c.role.toUpperCase())}: ${escHtml(c.name)} (${c.durationSec}s · ${c.sizeMb}MB)</span>`));
+    if (r.companion) pills.push(`<span class="pill live">COMPANION: ${escHtml(r.companion.name)}</span>`);
+    (r.music || []).forEach(m => pills.push(`<span class="pill">MUSIC: ${escHtml(m.name)} (${m.durationSec}s)</span>`));
+    if (r.lockedIntroVoice) pills.push(`<span class="pill warn">LOCKED VOICE: ${escHtml(r.lockedIntroVoice)}</span>`);
+    if (listEl) listEl.innerHTML = pills.length ? pills.join(' ') : '<span style="color:var(--mut)">No clips dropped yet.</span>';
+    if (takesEl) {
+      takesEl.innerHTML = (r.takes || []).map(tk => `
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;background:rgba(255,255,255,.04);padding:6px;border-radius:8px">
+          <span style="font-size:11px;font-weight:700;min-width:110px">${escHtml(tk.label)} (${tk.durationSec}s)</span>
+          <audio controls preload="none" src="${escHtml(tk.url)}" style="height:28px;flex:1;min-width:160px"></audio>
+          <button class="btn sm" type="button" onclick="lockShowTake('${escHtml(id)}','${escHtml(tk.filename)}')">🔒 Lock</button>
+        </div>`).join('');
+    }
+  } catch {
+    if (listEl) listEl.textContent = '✗ Inbox scan failed';
+  }
+}
+
+async function genShowTakes(id, btn) {
+  const eng = ($('shTakeEng_' + id) && $('shTakeEng_' + id).value) || 'gemini';
+  const txt = ($('shAnn_' + id) && $('shAnn_' + id).value.trim()) || '';
+  const style = ($('shStyle_' + id) && $('shStyle_' + id).value.trim()) || '';
+  const outEl = $('shBakeOut_' + id);
+  if (btn) btn.disabled = true;
+  if (outEl) outEl.textContent = `Generating 3 ${eng} studio takes…`;
+  try {
+    const r = await fetch(`/api/shows/${encodeURIComponent(id)}/inbox/takes`, {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ engine: eng, text: txt, voiceStyle: style }),
+    }).then(x => x.json());
+    if (outEl) outEl.textContent = r.ok ? `✓ Generated ${(r.takes||[]).length} takes — audition & Lock your favorite` : `✗ ${r.error || 'Failed'}`;
+    await scanShowInbox(id);
+  } catch {
+    if (outEl) outEl.textContent = '✗ Take generation failed';
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function lockShowTake(id, filename) {
+  const outEl = $('shBakeOut_' + id);
+  if (outEl) outEl.textContent = `Locking ${filename}…`;
+  try {
+    const r = await fetch(`/api/shows/${encodeURIComponent(id)}/inbox/lock-take`, {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ filename }),
+    }).then(x => x.json());
+    if (outEl) outEl.textContent = r.ok ? `🔒 Locked ${r.lockedFile} — ready to Bake!` : `✗ ${r.error || 'Lock failed'}`;
+    await scanShowInbox(id);
+  } catch {
+    if (outEl) outEl.textContent = '✗ Lock failed';
+  }
+}
+
+async function bakeShowInbox(id, btn) {
+  const preset = ($('shBakePreset_' + id) && $('shBakePreset_' + id).value) || 'sphere_gold';
+  const outEl = $('shBakeOut_' + id);
+  if (btn) btn.disabled = true;
+  if (outEl) outEl.textContent = 'Baking 1080p 30fps +faststart MP4…';
+  try {
+    const r = await fetch(`/api/shows/${encodeURIComponent(id)}/inbox/bake`, {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ preset }),
+    }).then(x => x.json());
+    if (r.status) renderShows(r.status);
+    if (outEl) outEl.textContent = r.ok ? `✓ Baked ${r.sizeMb} MB · ${r.totalDurationSec}s · ${r.truePeakDbfs} dBFS` : `✗ ${r.error || 'Bake failed'}`;
+    showToast(r.ok ? `✓ Baked ${id} (${r.sizeMb} MB)` : `✗ ${r.error || 'Bake failed'}`, r.ok ? 'ok' : 'err');
+  } catch {
+    if (outEl) outEl.textContent = '✗ Bake failed';
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function fireShow(id) {
@@ -26363,6 +26725,7 @@ async function saveShowConfig(id, btn) {
   if ($('shFlash_' + id)) body.lightsFlashCount = Math.max(0, Math.min(6, Math.round(Number($('shFlash_' + id).value || 0))));
   if ($('shTheater_' + id)) body.theaterScene = $('shTheater_' + id).value || '';
   if ($('shCheer_' + id)) body.addCheer = Boolean($('shCheer_' + id).checked);
+  if ($('shKeepDark_' + id)) body.keepLightsOff = Boolean($('shKeepDark_' + id).checked);
   if ($('shAnn_' + id)) body.announcerText = $('shAnn_' + id).value.trim();
   if ($('shVoice_' + id) && $('shVoice_' + id).value) body.announcerVoice = $('shVoice_' + id).value;
   if ($('shStyle_' + id)) body.voiceStyle = $('shStyle_' + id).value.trim();
@@ -26433,6 +26796,7 @@ async function saveFxHooks(extraBody) {
 }
 
 if ($('shStopAllBtn')) $('shStopAllBtn').onclick = () => { stopLocalRyderSim(); stopShow(); };
+if ($('shDisarmBtn')) $('shDisarmBtn').onclick = () => disarmShow();
 if ($('devSimFullBtn')) $('devSimFullBtn').onclick = () => startLocalRyderSim(null);
 if ($('devSimJumpBtn')) $('devSimJumpBtn').onclick = () => startLocalRyderSim(76);
 if ($('devSimStopBtn')) $('devSimStopBtn').onclick = () => { stopLocalRyderSim(); stopShow(); };
@@ -33812,7 +34176,7 @@ def create_app(service: ArmoryCamService) -> Flask:
                 init_ev = json.dumps({"type": "hello", **service.shows.list_voices()})
                 yield f"data: {init_ev}\n\n"
                 cur_stage = service.shows.current_stage_state()
-                if cur_stage.get("type") in ("stage_prepare", "stage_play") and cur_stage.get("videoUrl"):
+                if cur_stage.get("type") in ("stage_arm", "stage_prepare", "stage_play") and cur_stage.get("videoUrl"):
                     yield f"data: {json.dumps(cur_stage)}\n\n"
                 elif cur_stage.get("type") == "stage_stop":
                     yield f"data: {json.dumps(cur_stage)}\n\n"
@@ -33871,6 +34235,98 @@ def create_app(service: ArmoryCamService) -> Flask:
         resp = _serve_mp4_from_root(service.shows.rendered_dir, f"{spec.id}_show.mp4")
         resp.headers["Cache-Control"] = "no-store"
         return resp
+
+    @app.get("/api/shows/<show_id>/companion.mp4")
+    def api_show_companion_mp4(show_id: str) -> Response:
+        spec = service.shows.get_show(show_id)
+        if spec is None:
+            return jsonify({"ok": False, "error": f"Unknown show: {show_id}"}), 404
+        c_mp4 = service.shows.companion_mp4_path(spec.id)
+        if c_mp4.is_file() and c_mp4.stat().st_size > 1000:
+            resp = _serve_mp4_from_root(service.shows.rendered_dir, c_mp4.name)
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
+        if spec.companion_video_file:
+            s_mp4 = service.shows.sources_dir / spec.companion_video_file
+            if s_mp4.is_file() and s_mp4.stat().st_size > 1000:
+                resp = _serve_mp4_from_root(service.shows.sources_dir, s_mp4.name)
+                resp.headers["Cache-Control"] = "no-store"
+                return resp
+        return jsonify({"ok": False, "error": "No companion video for show"}), 404
+
+    @app.post("/api/shows/<show_id>/arm")
+    def api_show_arm(show_id: str) -> Response:
+        body = request.get_json(silent=True) or {}
+        excl = bool(body["excludeMainTv"]) if isinstance(body, dict) and "excludeMainTv" in body else None
+        res = service.shows.arm_show(show_id, exclude_main_tv=excl)
+        return jsonify(res), (200 if res.get("ok") else 400)
+
+    @app.post("/api/shows/disarm")
+    def api_shows_disarm() -> Response:
+        res = service.shows.disarm_show(restore_wallboard=True)
+        return jsonify(res)
+
+    @app.get("/api/shows/<show_id>/inbox")
+    def api_show_inbox(show_id: str) -> Response:
+        res = service.shows.scan_show_inbox(show_id)
+        return jsonify(res), (200 if res.get("ok") else 404)
+
+    @app.get("/api/shows/<show_id>/inbox/takes/<path:filename>")
+    def api_show_inbox_take_wav(show_id: str, filename: str) -> Response:
+        spec = service.shows.get_show(show_id)
+        if spec is None:
+            return jsonify({"ok": False, "error": f"Unknown show: {show_id}"}), 404
+        raw = str(filename or "").strip()
+        if not raw or "/" in raw or "\\" in raw or ".." in raw or not raw.lower().endswith(".wav"):
+            return jsonify({"ok": False, "error": "Invalid take filename"}), 400
+        p = service.shows.inbox_dir_for(spec.id) / "takes" / raw
+        if not p.is_file():
+            return jsonify({"ok": False, "error": "Take not found"}), 404
+        resp = Response(p.read_bytes(), mimetype="audio/wav")
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.post("/api/shows/<show_id>/inbox/takes")
+    def api_show_inbox_gen_takes(show_id: str) -> Response:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "Invalid payload"}), 400
+        res = service.shows.generate_voice_takes(
+            show_id,
+            text=str(body.get("text") or ""),
+            voice_style=str(body.get("voiceStyle") or ""),
+            engine=str(body.get("engine") or "gemini"),
+            voice_id=str(body.get("voice") or ""),
+        )
+        return jsonify(res), (200 if res.get("ok") else 400)
+
+    @app.post("/api/shows/<show_id>/inbox/lock-take")
+    def api_show_inbox_lock_take(show_id: str) -> Response:
+        body = request.get_json(silent=True) or {}
+        fname = str(body.get("filename") or "") if isinstance(body, dict) else ""
+        res = service.shows.lock_voice_take(show_id, fname)
+        if res.get("ok"):
+            service.trigger_optiplex_config_backup_async()
+        return jsonify(res), (200 if res.get("ok") else 400)
+
+    @app.post("/api/shows/<show_id>/inbox/bake")
+    def api_show_inbox_bake(show_id: str) -> Response:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            body = {}
+        drop_raw = body.get("dropSec")
+        tot_raw = body.get("totalSec")
+        res = service.shows.bake_show_from_inbox(
+            show_id,
+            preset=str(body.get("preset") or "sphere_gold"),
+            drop_sec=float(drop_raw) if drop_raw not in (None, "") else None,
+            total_sec=float(tot_raw) if tot_raw not in (None, "") else None,
+            overlay_title=bool(body.get("overlayTitle", True)),
+            include_music=bool(body.get("includeMusic", True)),
+        )
+        if res.get("ok"):
+            service.trigger_optiplex_config_backup_async()
+        return jsonify(res), (200 if res.get("ok") else 400)
 
     @app.post("/api/shows/<show_id>/rebuild")
     def api_show_rebuild(show_id: str) -> Response:
