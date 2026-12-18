@@ -147,6 +147,9 @@
 - ✅ **D041** (2026-12-15) **pure-numpy-cffi-shield-and-oov-weight-arbiter** — Replaced scipy.signal.resample_poly in resample_to_mono_16k with pure-NumPy Kaiser FIR and wrapped PortAudio CFFI callbacks in try/except to eliminate startup torch-race popups; added closed-vocab OOV numeric prefix gate, pc_parakeet source, and active-weight plausibility escalation in voice_arbiter.py
   - Evidence: 20/20 voice_arbiter tests, CFFI torch-race test, and all 4 stress_test_voice_pipeline.py suites passed (20,000 Monte Carlo/OOV trials, 42/42 real clips 38/38 landed 0/4 silence FA, 1797377602702 recovered 315 for 6)
   - Files: server/armory_cam/room_voice.py, server/armory_cam/voice_arbiter.py, server/armory_cam/test_voice_arbiter.py, server/armory_cam/test_armory_cam.py, server/armory_cam/stress_test_voice_pipeline.py
+- ✅ **D056** (2026-12-17) **Park Hey Apollo until wired ceiling INMP441 primary is live** — Removed hey apollo from live extraWakeWords (reverting to hey_jarvis_v0.1 only). REVISIT custom wake words (Hey Apollo / Hey Armory) once a wired ceiling INMP441 array is live as primary room mic.
+  - Evidence: 2026-12-17 evening S330 live run (~1 hr): hey_apollo_v0.1 triggered 6 false wakes / 4 false ducks (scores 0.721-0.965 above 0.62 preduck ceiling); hey_jarvis_v0.1 had 0 false wakes.
+  - Files: S:\ArmoryCam\config.json, server/armory_cam/room_voice.py
 
 ## schedule
 
