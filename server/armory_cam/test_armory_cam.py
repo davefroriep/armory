@@ -19425,6 +19425,260 @@ console.log('OK');
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_ai_sphere_clip_generator_and_mismatched_timebase_bake(self) -> None:
+        import base64
+        import generate_show_clips as gsc
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_clipgen_"))
+        ffmpeg_bin = r"C:\Users\davef\Tools\ffmpeg\bin\ffmpeg.exe"
+        has_ff = Path(ffmpeg_bin).is_file()
+        try:
+            # 1. Plan generation & secret sanitization
+            jenna_plan = gsc.build_clip_plan("jenna_walkin", preset="sphere_gold")
+            self.assertEqual([p.role for p in jenna_plan], ["act1", "act2", "act3", "companion"])
+            self.assertEqual([p.duration_sec for p in jenna_plan], [9, 7, 15, 15])
+            self.assertEqual(jenna_plan[2].extend_sec, 9)
+            self.assertIn("champagne gold", jenna_plan[0].prompt)
+
+            pink_plan = gsc.build_clip_plan("avenleigh_walkin", preset="pink_vip")
+            self.assertIn("rose gold", pink_plan[0].prompt)
+            self.assertEqual(
+                gsc.sanitize_secret_text("https://example.com/v1?key=SECRET123&foo=bar"),
+                "https://example.com/v1?key=***&foo=bar",
+            )
+            self.assertEqual(
+                gsc._extract_error_message({"raw": [{"error": {"code": 400, "message": "API key not valid."}}]}),
+                "API key not valid.",
+            )
+            self.assertFalse(gsc._should_fallback_from_4k("HTTP 400: API key not valid (API_KEY_INVALID, INVALID_ARGUMENT)"))
+            self.assertFalse(gsc._should_fallback_from_4k("HTTP 403: PERMISSION_DENIED"))
+            self.assertTrue(gsc._should_fallback_from_4k("HTTP 400: 4k resolution not supported"))
+
+            # Build real tiny MP4 fixtures (different fps/timebases!) when ffmpeg is available, else valid ftyp stub
+            def _make_mp4(name: str, dur: float, fps: int, col: str) -> bytes:
+                if has_ff:
+                    out_p = tmp / name
+                    subprocess.run([
+                        ffmpeg_bin, "-y", "-f", "lavfi", "-i", f"color=c={col}:s=320x180:d={dur}:r={fps}",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                        "-video_track_timescale", str(fps * 1000),
+                        str(out_p),
+                    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    return out_p.read_bytes()
+                return b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2" + (b"\x00" * 1024)
+
+            mp4_24 = _make_mp4("fix24.mp4", 1.5, 24, "0x180a22")
+            mp4_30 = _make_mp4("fix30.mp4", 1.5, 30, "0x3c1248")
+            mp4_60 = _make_mp4("fix60.mp4", 2.0, 60, "0x664410")
+            mp4_ext = _make_mp4("fixext.mp4", 5.0, 24, "0x885511")
+
+            # 2. Fake HTTP client testing:
+            #    - 4k -> 1080p automatic fallback on act1
+            #    - inline base64 delivery on act1, act2, act3
+            #    - deterministic URI download delivery on companion (verified via counter!)
+            #    - Act 3 extend returning continuation chunk -> FFmpeg seamless stitch
+            state_lock = threading.Lock()
+            calls: list[dict] = []
+            seq = {"n": 0}
+            poll_counts: dict[str, int] = {}
+            iid_roles: dict[str, str] = {}
+            stats = {"uri_downloads": 0, "extend_calls": 0}
+
+            def fake_http(method: str, url: str, body: dict | None, timeout: float) -> tuple[int, bytes, dict[str, str]]:
+                with state_lock:
+                    calls.append({"method": method, "url": url, "body": body})
+                if method == "POST" and "/interactions" in url:
+                    assert body is not None
+                    rf = body.get("response_format") or {}
+                    gc = (body.get("generation_config") or {}).get("video_config") or {}
+                    prompt_low = str(body.get("input") or "").lower()
+                    # Force 4k rejection on 9s act1 so we test automatic fallback to 1080p
+                    if rf.get("duration") == "9s" and rf.get("resolution") == "4k" and not body.get("previous_interaction_id"):
+                        return 400, json.dumps({"error": {"message": "4k resolution not supported for this request"}}).encode(), {}
+                    if body.get("previous_interaction_id"):
+                        # Ensure we never send video_config.task alongside previous_interaction_id
+                        self.assertNotIn("generation_config", body)
+                        task_tag = "extend"
+                        role_tag = "act3_ext"
+                        with state_lock:
+                            stats["extend_calls"] += 1
+                    else:
+                        task_tag = gc.get("task", "t2v")
+                        if "ambient loop" in prompt_low:
+                            role_tag = "companion"
+                        elif rf.get("duration") == "15s":
+                            role_tag = "act3"
+                        elif rf.get("duration") == "7s":
+                            role_tag = "act2"
+                        else:
+                            role_tag = "act1"
+                    with state_lock:
+                        seq["n"] += 1
+                        iid = f"inter_{seq['n']}_{task_tag}_{rf.get('duration', '')}"
+                        iid_roles[iid] = role_tag
+                    return 200, json.dumps({"id": iid, "status": "in_progress"}).encode(), {}
+                if method == "GET" and "/interactions/" in url:
+                    iid = url.split("/interactions/", 1)[1].split("?", 1)[0]
+                    with state_lock:
+                        poll_counts[iid] = poll_counts.get(iid, 0) + 1
+                        pc = poll_counts[iid]
+                        role_tag = iid_roles.get(iid, "act1")
+                    if pc == 1:
+                        return 200, json.dumps({"id": iid, "status": "in_progress"}).encode(), {}
+                    if role_tag == "act3_ext":
+                        b64 = base64.b64encode(mp4_ext).decode("ascii")
+                        return 200, json.dumps({"id": iid, "status": "completed", "outputs": [{"type": "video", "mime_type": "video/mp4", "data": b64}]}).encode(), {}
+                    if role_tag == "companion":
+                        return 200, json.dumps({
+                            "id": iid,
+                            "status": "completed",
+                            "steps": [{"content": [{"type": "video", "mime_type": "video/mp4", "uri": "https://generativelanguage.googleapis.com/v1beta/files/vid_comp"}]}],
+                        }).encode(), {}
+                    if role_tag == "act3":
+                        b64 = base64.b64encode(mp4_60).decode("ascii")
+                        return 200, json.dumps({"id": iid, "status": "completed", "outputs": [{"type": "video", "mime_type": "video/mp4", "data": b64}]}).encode(), {}
+                    blob = mp4_24 if role_tag == "act1" else mp4_30
+                    b64 = base64.b64encode(blob).decode("ascii")
+                    return 200, json.dumps({"id": iid, "status": "completed", "outputs": [{"type": "video", "mime_type": "video/mp4", "data": b64}]}).encode(), {}
+                if method == "GET" and "/files/vid_comp" in url:
+                    self.assertIn("alt=media", url)
+                    self.assertIn("key=TEST_KEY", url)
+                    with state_lock:
+                        stats["uri_downloads"] += 1
+                    return 200, mp4_30, {"content-type": "video/mp4"}
+                return 404, b"not found", {}
+
+            client = gsc.GeminiVideoClient("TEST_KEY", http_request=fake_http, sleep_fn=lambda _s: None)
+            d = sd.ShowDirector(
+                root_dir=tmp / "director",
+                ffmpeg_bin=ffmpeg_bin if has_ff else "",
+                allow_network=False,
+                sleep_fn=lambda _s: None,
+            )
+
+            # 3. Run ShowDirector.start_inbox_clips_job synchronously with injected fake client
+            job = d.start_inbox_clips_job("jenna_walkin", preset="sphere_gold", resolution="4k", sync=True, client=client)
+            self.assertTrue(job.get("ok"), job)
+            self.assertEqual(job.get("status"), "completed")
+            self.assertEqual(stats["uri_downloads"], 1, "Companion URI download branch must execute deterministically")
+            self.assertEqual(stats["extend_calls"], 1, "Act 3 native extend call must execute")
+            res = job.get("result") or {}
+            self.assertEqual(len(res.get("clips") or []), 4)
+            act1_res = next(c for c in res["clips"] if c["role"] == "act1")
+            self.assertEqual(act1_res["resolution"], "1080p")  # fell back cleanly from 4k
+
+            idir = d.inbox_dir_for("jenna_walkin")
+            for fn in ("act1_tunnel.mp4", "act2_build.mp4", "act3_drop.mp4", "companion.mp4"):
+                self.assertTrue((idir / fn).is_file(), f"Missing {fn}")
+
+            # 4. Bake from mismatched-timebase clips (24fps + 30fps + 60fps stitched) — must succeed via settb=1/30!
+            if has_ff:
+                subprocess.run([
+                    ffmpeg_bin, "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=6.5",
+                    "-ar", "48000", "-ac", "2", str(idir / "music.wav"),
+                ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                t_dir = idir / "takes"
+                t_dir.mkdir(exist_ok=True)
+                shutil.copy2(idir / "music.wav", t_dir / "take1_offline.wav")
+                self.assertTrue(d.lock_voice_take("jenna_walkin", "take1_offline.wav").get("ok"))
+                bake = d.bake_show_from_inbox("jenna_walkin", preset="sphere_gold", drop_sec=2.5, total_sec=6.0)
+                self.assertTrue(bake.get("ok"), bake)
+                self.assertTrue(bake.get("companionReady"))
+                self.assertTrue(d.show_mp4_path("jenna_walkin").is_file())
+                self.assertTrue(d.companion_mp4_path("jenna_walkin").is_file())
+
+                # 4b. Verify CLI --dry-run + --bake and live --skip-existing --bake end-to-end
+                import contextlib
+                import io
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(
+                        gsc.main(["--show", "avenleigh_walkin", "--preset", "pink_vip", "--bake", "--dry-run"]),
+                        0,
+                    )
+                    (tmp / "fake_secrets.json").write_text(json.dumps({"geminiKey": "TEST_KEY"}), encoding="utf-8")
+                    rc_bake = gsc.main([
+                        "--show", "jenna_walkin",
+                        "--preset", "sphere_gold",
+                        "--root", str(tmp / "director"),
+                        "--secrets", str(tmp / "fake_secrets.json"),
+                        "--skip-existing",
+                        "--bake",
+                        "--drop-sec", "2.5",
+                        "--total-sec", "6.0",
+                    ])
+                    self.assertEqual(rc_bake, 0)
+                    self.assertEqual(gsc.main(["--show", "jenna_walkin", "--only", "bogus", "--dry-run"]), 2)
+
+            # 5. Verify Flask /api/shows/<id>/inbox/generate validation, missing key, and duplicate-click guard
+            svc = ac.ArmoryCamService(root_dir=tmp / "flask_svc")
+            try:
+                svc.voice._allow_hardware_audio = False
+                app = ac.create_app(svc)
+                tc = app.test_client()
+
+                # Idle status + unknown show 404
+                r_idle = tc.get("/api/shows/jenna_walkin/inbox/generate")
+                self.assertEqual(r_idle.status_code, 200)
+                self.assertEqual(r_idle.get_json().get("status"), "idle")
+                self.assertEqual(tc.get("/api/shows/no_such_show/inbox/generate").status_code, 404)
+
+                # Missing geminiKey -> 400
+                r_nokey = tc.post("/api/shows/jenna_walkin/inbox/generate", json={"preset": "sphere_gold"})
+                self.assertEqual(r_nokey.status_code, 400)
+                self.assertIn("gemini api key", str(r_nokey.get_json().get("error") or "").lower())
+
+                # Configure fake key and test upfront validation rejections (all must return 400 & stay idle!)
+                svc.shows.tts_secrets_path.write_text(json.dumps({"geminiKey": "FAKE_KEY"}), encoding="utf-8")
+                for bad_payload in (
+                    {"only": ["bogus_role"]},
+                    {"only": []},
+                    {"only": 123},
+                    {"resolution": "8k"},
+                    {"preset": "not_a_preset"},
+                ):
+                    rb = tc.post("/api/shows/jenna_walkin/inbox/generate", json=bad_payload)
+                    self.assertEqual(rb.status_code, 400, f"Expected 400 for {bad_payload}, got {rb.status_code}: {rb.get_json()}")
+                    self.assertFalse(rb.get_json().get("ok"))
+                self.assertEqual(tc.get("/api/shows/jenna_walkin/inbox/generate").get_json().get("status"), "idle")
+
+                # Duplicate click while running returns same jobId without spawning a second generator
+                gate = threading.Event()
+                gen_calls = {"n": 0}
+
+                def slow_gen(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+                    gen_calls["n"] += 1
+                    gate.wait(timeout=5.0)
+                    return {"ok": True, "clips": [{"role": "act1"}], "elapsedSec": 0.1}
+
+                with mock.patch.object(svc.shows, "generate_inbox_clips", side_effect=slow_gen):
+                    r_first = tc.post("/api/shows/jenna_walkin/inbox/generate", json={"preset": "sphere_gold", "only": ["act1"]})
+                    self.assertEqual(r_first.status_code, 200)
+                    j1 = r_first.get_json()
+                    self.assertTrue(j1.get("running"))
+                    r_dup = tc.post("/api/shows/jenna_walkin/inbox/generate", json={"preset": "sphere_gold", "only": ["act1"]})
+                    self.assertEqual(r_dup.status_code, 200)
+                    j2 = r_dup.get_json()
+                    self.assertTrue(j2.get("running"))
+                    self.assertEqual(j1.get("jobId"), j2.get("jobId"))
+                    gate.set()
+                    for _ in range(50):
+                        st = tc.get("/api/shows/jenna_walkin/inbox/generate").get_json()
+                        if not st.get("running"):
+                            break
+                        time.sleep(0.05)
+                    self.assertEqual(gen_calls["n"], 1)
+                    self.assertEqual(st.get("status"), "completed")
+            finally:
+                svc.stop_background()
+
+            # 6. Verify Show Lab UI HTML contains 1-click AI Sphere Clips button & Flask routes exist
+            self.assertIn("Generate AI Sphere Clips", ac.DASHBOARD_HTML)
+            self.assertIn("/inbox/generate", ac.DASHBOARD_HTML)
+            self.assertNotIn("0.40/s", ac.DASHBOARD_HTML)
+            self.assertNotIn("per second", ac.DASHBOARD_HTML.lower())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

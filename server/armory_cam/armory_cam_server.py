@@ -497,7 +497,7 @@ STAGE_PAGE_HTML = """<!doctype html>
 html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;font-family:'Segoe UI',system-ui,sans-serif}
 #stVid{width:100%;height:100%;object-fit:contain;background:#000;display:block}
 #stComp{position:fixed;inset:0;display:none;background:radial-gradient(ellipse at 50% 42%,rgba(74,26,88,0.62) 0%,rgba(16,8,20,0.92) 52%,#040206 100%);overflow:hidden}
-#stCompVid{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0.42;display:none}
+#stCompVid{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0.62;display:none}
 #stBeamL{position:absolute;top:-20%;left:-10%;width:55%;height:140%;background:conic-gradient(from 145deg at 18% 0%,rgba(242,198,104,0.24),transparent 26%,rgba(195,58,215,0.24) 52%,transparent 72%);filter:blur(28px);animation:stBL 9s ease-in-out infinite alternate}
 #stBeamR{position:absolute;top:-20%;right:-10%;width:55%;height:140%;background:conic-gradient(from 215deg at 82% 0%,rgba(195,58,215,0.24),transparent 26%,rgba(242,198,104,0.24) 52%,transparent 72%);filter:blur(28px);animation:stBR 9s ease-in-out infinite alternate}
 #stRing{position:absolute;left:50%;top:50%;width:72vw;height:36vw;max-width:1280px;max-height:600px;transform:translate(-50%,-50%);border-radius:50%;border:2px solid rgba(242,198,104,0.32);box-shadow:0 0 90px rgba(242,198,104,0.14),inset 0 0 60px rgba(195,58,215,0.14);transition:all 0.6s ease}
@@ -848,6 +848,12 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
       footEl.textContent = compMeta.footer;
       crest.style.display = 'none';
       compBox.style.display = 'block';
+      if (compMeta.companionUrl){
+        compVid.src = compMeta.companionUrl;
+        compVid.style.display = 'block';
+        compVid.load();
+        compVid.play().catch(function(){});
+      }
       demoBadge.style.display = 'block';
       if (stateParam === 'drop'){
         demoBadge.textContent = 'COMPANION PREVIEW · ACT 3 MONUMENT (Click to toggle Act 1)';
@@ -26387,12 +26393,13 @@ function renderShows(data) {
     const inbSubOpen = openShowSubIds.has(inbSubKey);
     const inboxSection = s.threeScreenVideo
       ? `<details class="sh-sub" ${inbSubOpen ? 'open' : ''} ontoggle="onShowSubToggle('${inbSubKey}', this.open); if(this.open) scanShowInbox('${id}');">
-          <summary>🎬 Google Flow Inbox &amp; 1-Click Sphere Baker (${Number(s.inboxCount || 0)} files)</summary>
+          <summary>🎬 AI Sphere Clips &amp; 1-Click Baker (${Number(s.inboxCount || 0)} files)</summary>
           <div class="sh-sub-body">
-            <div style="font-size:11px;color:var(--mut);word-break:break-all">Drop Flow clips (<code>act1_*.mp4</code>, <code>act2_*.mp4</code>, <code>act3_*.mp4</code>, optional <code>companion.mp4</code> &amp; <code>music.wav</code>) into <code>${escHtml(s.inboxPath || '')}</code></div>
-            <div id="shInboxList_${id}" style="font-size:11px;color:var(--fg)">Tap Scan Inbox to inspect dropped files.</div>
+            <div style="font-size:11px;color:var(--mut);overflow-wrap:anywhere">Generate all 4 Vegas Sphere clips automatically via Gemini AI (or drop custom <code>act1_*.mp4</code>, <code>act2_*.mp4</code>, <code>act3_*.mp4</code>, <code>companion.mp4</code> &amp; <code>music.wav</code> into <code>${escHtml(s.inboxPath || '')}</code>)</div>
+            <div id="shInboxList_${id}" style="font-size:11px;color:var(--fg);display:flex;flex-wrap:wrap;gap:5px">Tap Scan Inbox to inspect files.</div>
             <div class="ctrl-row" style="margin-top:0;flex-wrap:wrap;gap:6px">
               <button class="btn sm sec" type="button" onclick="scanShowInbox('${id}')">↻ Scan Inbox</button>
+              <button class="btn sm" type="button" id="shGenClipsBtn_${id}" onclick="genShowClips('${id}', this)">✨ Generate AI Sphere Clips</button>
               <select id="shTakeEng_${id}" style="width:auto;min-width:145px">
                 <option value="gemini">Gemini 2.5 Flash HD (3 voices)</option>
                 <option value="elevenlabs">ElevenLabs v3 (3 takes)</option>
@@ -26561,8 +26568,108 @@ async function scanShowInbox(id) {
           <button class="btn sm" type="button" onclick="lockShowTake('${escHtml(id)}','${escHtml(tk.filename)}')">🔒 Lock</button>
         </div>`).join('');
     }
+    if (r.clipGenJob && r.clipGenJob.running && !_clipGenPollTimers[id]) {
+      pollShowClipsJob(id, $('shGenClipsBtn_' + id));
+    }
   } catch {
     if (listEl) listEl.textContent = '✗ Inbox scan failed';
+  }
+}
+
+const _clipGenPollTimers = {};
+
+function _formatClipGenProgress(job) {
+  const clips = (job && job.clips) || {};
+  const order = ['act1', 'act2', 'act3', 'companion'];
+  const parts = order
+    .filter(k => clips[k])
+    .map(k => `${k.toUpperCase()}: ${clips[k].stage}${clips[k].detail ? ' (' + clips[k].detail + ')' : ''}`);
+  if (parts.length) return `✨ Generating Sphere clips… ${parts.join(' · ')}`;
+  return '✨ Generating 4 Vegas Sphere AI clips via Gemini…';
+}
+
+async function pollShowClipsJob(id, btn, failCount = 0) {
+  if (_clipGenPollTimers[id]) {
+    clearTimeout(_clipGenPollTimers[id]);
+    delete _clipGenPollTimers[id];
+  }
+  try {
+    const resp = await fetch(`/api/shows/${encodeURIComponent(id)}/inbox/generate`);
+    const job = await resp.json();
+    const outEl = $('shBakeOut_' + id);
+    const b = $('shGenClipsBtn_' + id) || btn;
+    if (job && job.running) {
+      if (b) b.disabled = true;
+      if (outEl) outEl.textContent = _formatClipGenProgress(job);
+      _clipGenPollTimers[id] = setTimeout(() => pollShowClipsJob(id, b, 0), 3500);
+      return;
+    }
+    if (b) b.disabled = false;
+    if (job && job.status === 'completed') {
+      const nClips = ((job.result && job.result.clips) || []).length || 4;
+      const bakeErr = job.result && job.result.bakeError;
+      if (job.autoBake && bakeErr) {
+        if (outEl) outEl.textContent = `⚠ Generated ${nClips} clips (${job.elapsedSec || 0}s), but auto-bake failed: ${bakeErr}`;
+        showToast(`⚠ Clips ready, but auto-bake failed: ${bakeErr}`, 'err');
+      } else {
+        if (outEl) outEl.textContent = `✓ Generated ${nClips} AI Sphere clips (${job.elapsedSec || 0}s) — ready to Bake!`;
+        showToast(`✓ Generated ${nClips} AI Sphere clips for ${id}`, 'ok');
+      }
+      await scanShowInbox(id);
+      if (job.autoBake && job.result && job.result.bake && job.result.bake.status) {
+        renderShows(job.result.bake.status);
+      }
+    } else if (job && job.status === 'failed') {
+      if (outEl) outEl.textContent = `✗ ${job.error || 'AI clip generation failed'}`;
+      showToast(`✗ ${job.error || 'AI clip generation failed'}`, 'err');
+      await scanShowInbox(id);
+    }
+  } catch {
+    const outEl = $('shBakeOut_' + id);
+    const b = $('shGenClipsBtn_' + id) || btn;
+    if (failCount < 4) {
+      if (outEl) outEl.textContent = `✨ Reconnecting to clip generation job (${failCount + 1}/4)…`;
+      _clipGenPollTimers[id] = setTimeout(() => pollShowClipsJob(id, b, failCount + 1), 4000);
+      return;
+    }
+    if (b) b.disabled = false;
+    if (outEl) outEl.textContent = '✗ Lost connection while polling clip job — tap Scan Inbox to check status';
+  }
+}
+
+async function genShowClips(id, btn) {
+  const preset = ($('shBakePreset_' + id) && $('shBakePreset_' + id).value) || 'sphere_gold';
+  const outEl0 = $('shBakeOut_' + id);
+  if (btn) btn.disabled = true;
+  if (outEl0) outEl0.textContent = '✨ Submitting 4 Vegas Sphere AI clips (Act 1, Act 2, Act 3 + extend, Companion)…';
+  try {
+    const r = await fetch(`/api/shows/${encodeURIComponent(id)}/inbox/generate`, {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ preset, resolution: '4k' }),
+    }).then(x => x.json());
+    const outEl = $('shBakeOut_' + id) || outEl0;
+    const b = $('shGenClipsBtn_' + id) || btn;
+    if (!r.ok && !r.running) {
+      if (outEl) outEl.textContent = `✗ ${r.error || 'AI clip generation failed'}`;
+      showToast(`✗ ${r.error || 'AI clip generation failed'}`, 'err');
+      if (b) b.disabled = false;
+      return;
+    }
+    if (r.running) {
+      if (outEl) outEl.textContent = _formatClipGenProgress(r);
+      if (_clipGenPollTimers[id]) clearTimeout(_clipGenPollTimers[id]);
+      _clipGenPollTimers[id] = setTimeout(() => pollShowClipsJob(id, b, 0), 3000);
+      return;
+    }
+    if (outEl) outEl.textContent = `✓ Generated AI Sphere clips — ready to Bake!`;
+    if (b) b.disabled = false;
+    await scanShowInbox(id);
+  } catch {
+    const outEl = $('shBakeOut_' + id) || outEl0;
+    const b = $('shGenClipsBtn_' + id) || btn;
+    if (outEl) outEl.textContent = '✗ AI clip generation failed';
+    if (b) b.disabled = false;
   }
 }
 
@@ -34285,6 +34392,41 @@ def create_app(service: ArmoryCamService) -> Flask:
         resp = Response(p.read_bytes(), mimetype="audio/wav")
         resp.headers["Cache-Control"] = "no-store"
         return resp
+
+    @app.get("/api/shows/<show_id>/inbox/generate")
+    def api_show_inbox_gen_clips_status(show_id: str) -> Response:
+        res = service.shows.get_inbox_clips_job(show_id)
+        return jsonify(res), (200 if res.get("ok") else 404)
+
+    @app.post("/api/shows/<show_id>/inbox/generate")
+    def api_show_inbox_gen_clips(show_id: str) -> Response:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            body = {}
+        only_raw = body.get("only")
+        only_roles: set[str] | None = None
+        if only_raw is not None:
+            if isinstance(only_raw, list):
+                only_roles = {str(x).strip().lower() for x in only_raw if str(x).strip()}
+            elif isinstance(only_raw, str):
+                only_roles = {x.strip().lower() for x in only_raw.split(",") if x.strip()}
+            else:
+                return jsonify({"ok": False, "error": "Invalid 'only' field (expected list or comma-separated string)"}), 400
+            if not only_roles:
+                only_roles = set()
+        custom_prompts = body.get("prompts") if isinstance(body.get("prompts"), dict) else None
+        res = service.shows.start_inbox_clips_job(
+            show_id,
+            preset=str(body.get("preset") or ""),
+            resolution=str(body.get("resolution") or "4k"),
+            only_roles=only_roles,
+            custom_prompts=custom_prompts,
+            overwrite=bool(body.get("overwrite", True)),
+            auto_bake=bool(body.get("autoBake", False)),
+            sync=bool(body.get("sync", False)),
+        )
+        code = 200 if (res.get("ok") or res.get("running")) else 400
+        return jsonify(res), code
 
     @app.post("/api/shows/<show_id>/inbox/takes")
     def api_show_inbox_gen_takes(show_id: str) -> Response:

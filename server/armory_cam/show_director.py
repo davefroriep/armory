@@ -3228,6 +3228,8 @@ class ShowDirector:
         self._armed_state: dict[str, Any] = self._empty_armed_state()
         self._last_trigger: dict[str, Any] = {}
         self._last_result: dict[str, Any] = {}
+        self._clip_gen_lock = threading.Lock()
+        self._clip_gen_jobs: dict[str, dict[str, Any]] = {}
 
         self._load_or_init()
         if self.allow_network and self._http_get is None and not self._has_custom_sleep:
@@ -4810,6 +4812,7 @@ class ShowDirector:
             "music": music,
             "takes": takes,
             "lockedIntroVoice": spec.custom_intro_voice_file,
+            "clipGenJob": self.get_inbox_clips_job(sid),
         }
 
     def generate_voice_takes(
@@ -4896,6 +4899,183 @@ class ShowDirector:
             "takes": created,
             "errors": errors,
         }
+
+    def _import_clip_generator(self) -> Any:
+        try:
+            import generate_show_clips as gsc  # type: ignore[import-not-found]
+            return gsc
+        except Exception:
+            from server.armory_cam import generate_show_clips as gsc
+            return gsc
+
+    def get_inbox_clips_job(self, show_id: str) -> dict[str, Any]:
+        sid = _safe_show_id(show_id)
+        spec = self.get_show(sid)
+        if spec is None:
+            return {"ok": False, "error": f"Unknown show: {show_id}"}
+        with self._clip_gen_lock:
+            job = self._clip_gen_jobs.get(sid)
+            if not job:
+                return {"ok": True, "showId": sid, "running": False, "status": "idle", "clips": {}}
+            return json.loads(json.dumps(job))
+
+    def generate_inbox_clips(
+        self,
+        show_id: str,
+        *,
+        preset: str = "",
+        resolution: str = "4k",
+        only_roles: set[str] | None = None,
+        custom_prompts: dict[str, str] | None = None,
+        overwrite: bool = True,
+        auto_bake: bool = False,
+        client: Any = None,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
+        """Synchronously generate AI Sphere clips into the show's inbox via Gemini Interactions API."""
+        sid = _safe_show_id(show_id)
+        spec = self.get_show(sid)
+        if spec is None:
+            return {"ok": False, "error": f"Unknown show: {show_id}"}
+        gsc = self._import_clip_generator()
+        eff_preset_raw = str(preset or spec.companion_palette or "sphere_gold").strip() or "sphere_gold"
+        val_err, clean_preset, clean_res, clean_roles = gsc.validate_clip_request(
+            preset=eff_preset_raw,
+            resolution=str(resolution or "4k").strip() or "4k",
+            only_roles=only_roles,
+        )
+        if val_err:
+            return {"ok": False, "error": val_err}
+        eff_preset = clean_preset or "sphere_gold"
+        sec = self.load_tts_secrets()
+        api_key = str(sec.get("geminiKey") or "").strip()
+        if client is None and not api_key:
+            return {"ok": False, "error": "Gemini API key not configured in tts_secrets.json"}
+        idir = self.inbox_dir_for(sid)
+        res = gsc.generate_show_clips(
+            sid,
+            idir,
+            api_key=api_key,
+            preset=eff_preset,
+            resolution=clean_res,
+            only_roles=clean_roles,
+            custom_prompts=custom_prompts,
+            overwrite=overwrite,
+            ffmpeg_bin=self.ffmpeg_bin,
+            client=client,
+            progress_cb=progress_cb,
+        )
+        if res.get("ok") and auto_bake:
+            bake_res = self.bake_show_from_inbox(sid, preset=eff_preset)
+            res["bake"] = bake_res
+            if not bake_res.get("ok"):
+                res["bakeError"] = bake_res.get("error", "Bake failed")
+        return res
+
+    def start_inbox_clips_job(
+        self,
+        show_id: str,
+        *,
+        preset: str = "",
+        resolution: str = "4k",
+        only_roles: set[str] | None = None,
+        custom_prompts: dict[str, str] | None = None,
+        overwrite: bool = True,
+        auto_bake: bool = False,
+        sync: bool = False,
+        client: Any = None,
+    ) -> dict[str, Any]:
+        """Start (or run synchronously) an AI Sphere clip generation job for `show_id`."""
+        sid = _safe_show_id(show_id)
+        spec = self.get_show(sid)
+        if spec is None:
+            return {"ok": False, "error": f"Unknown show: {show_id}"}
+        gsc = self._import_clip_generator()
+        eff_preset_raw = str(preset or spec.companion_palette or "sphere_gold").strip() or "sphere_gold"
+        val_err, clean_preset, clean_res, clean_roles = gsc.validate_clip_request(
+            preset=eff_preset_raw,
+            resolution=str(resolution or "4k").strip() or "4k",
+            only_roles=only_roles,
+        )
+        if val_err:
+            return {"ok": False, "error": val_err}
+        eff_preset = clean_preset or "sphere_gold"
+        if client is None and not str(self.load_tts_secrets().get("geminiKey") or "").strip():
+            return {"ok": False, "error": "Gemini API key not configured in tts_secrets.json"}
+
+        with self._clip_gen_lock:
+            existing = self._clip_gen_jobs.get(sid)
+            if existing and existing.get("running"):
+                return json.loads(json.dumps(existing))
+            job_id = f"clipgen_{sid}_{int(time.time())}"
+            job_state: dict[str, Any] = {
+                "ok": True,
+                "jobId": job_id,
+                "showId": sid,
+                "preset": eff_preset,
+                "resolution": clean_res,
+                "autoBake": bool(auto_bake),
+                "running": True,
+                "status": "running",
+                "startedAt": _utc_iso_now(),
+                "finishedAt": "",
+                "clips": {},
+                "error": "",
+            }
+            self._clip_gen_jobs[sid] = job_state
+
+        def _on_prog(ev: dict[str, Any]) -> None:
+            role = str(ev.get("role") or "")
+            if not role:
+                return
+            with self._clip_gen_lock:
+                cur = self._clip_gen_jobs.get(sid)
+                if cur and cur.get("jobId") == job_id:
+                    cur["clips"][role] = {
+                        "role": role,
+                        "filename": ev.get("filename", ""),
+                        "stage": ev.get("stage", ""),
+                        "detail": ev.get("detail", ""),
+                        "elapsedSec": ev.get("elapsedSec", 0.0),
+                    }
+
+        def _worker() -> dict[str, Any]:
+            try:
+                res = self.generate_inbox_clips(
+                    sid,
+                    preset=eff_preset,
+                    resolution=clean_res,
+                    only_roles=clean_roles,
+                    custom_prompts=custom_prompts,
+                    overwrite=overwrite,
+                    auto_bake=auto_bake,
+                    client=client,
+                    progress_cb=_on_prog,
+                )
+            except Exception as exc:
+                res = {"ok": False, "showId": sid, "error": str(exc)}
+            with self._clip_gen_lock:
+                cur = self._clip_gen_jobs.get(sid)
+                if cur and cur.get("jobId") == job_id:
+                    cur["running"] = False
+                    cur["ok"] = bool(res.get("ok"))
+                    cur["status"] = "completed" if res.get("ok") else "failed"
+                    cur["finishedAt"] = _utc_iso_now()
+                    cur["elapsedSec"] = res.get("elapsedSec", 0.0)
+                    cur["result"] = res
+                    cur["error"] = str(res.get("error") or "")
+                    snap = json.loads(json.dumps(cur))
+                else:
+                    snap = res
+            return snap
+
+        if sync:
+            return _worker()
+
+        t = threading.Thread(target=_worker, name=f"ArmoryClipGen-{sid}", daemon=True)
+        t.start()
+        with self._clip_gen_lock:
+            return json.loads(json.dumps(self._clip_gen_jobs[sid]))
 
     def lock_voice_take(self, show_id: str, filename: str) -> dict[str, Any]:
         sid = _safe_show_id(show_id)
@@ -5072,7 +5252,7 @@ class ShowDirector:
                     return (
                         f"[{idx}:v]trim=0:{dur_s:.3f},setpts=PTS-STARTPTS,"
                         f"scale=1920:1080:force_original_aspect_ratio=increase,"
-                        f"crop=1920:1080,setsar=1,fps=30,"
+                        f"crop=1920:1080,setsar=1,fps=30,settb=1/30,setpts=PTS-STARTPTS,"
                         f"eq=brightness={bright:.2f}:contrast=1.06:saturation=1.08,format=yuv420p[{label}]"
                     )
 
