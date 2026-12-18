@@ -305,6 +305,51 @@ class TemporalPipelineTests(unittest.TestCase):
             self.assertTrue(np.all(aug[present, 1] < 0.40))
             self.assertTrue(np.all(aug[present, 12] < 0.40))
 
+    def test_horizontal_wrist_channels_detect_fly_cycles(self) -> None:
+        # Stationary chest fly: vertical wrist_y is flat, but wrist_spread oscillates strongly
+        frames: list[lift_detector.PoseFrame] = []
+        for i in range(60):
+            t = round(i * 0.4, 3)
+            wave = 0.5 * (1.0 - np.cos(i * 0.9))  # 0..1 periodic spread
+            frames.append(
+                lift_detector.PoseFrame(
+                    t=t,
+                    present=True,
+                    cx=0.50,
+                    cy=0.55,
+                    bw=0.28,
+                    bh=0.60,
+                    torso_ang=5.0,
+                    sh_y=0.35,
+                    hip_y=0.55,
+                    wrist_y=0.38,  # flat vertical!
+                    wrist_to_sh_y=0.14,
+                    elbow_ang=150.0,  # constant elbow angle!
+                    knee_ang=110.0,
+                    ankle_x=0.50,
+                    ankle_y=0.85,
+                    torso_len=0.20,
+                    hip_ankle_dy=0.30,
+                    wrist_to_sh_x=0.0,
+                    wrist_spread=float(0.08 + 0.32 * wave),
+                    wrist_conf=0.85,
+                )
+            )
+        cyc = lift_detector._detect_rep_cycles(frames, 0, len(frames) - 1, expected_reps=8.0)
+        self.assertIsNotNone(cyc)
+        assert cyc is not None
+        self.assertEqual(cyc["channel"], "wrist_spread")
+        self.assertGreaterEqual(cyc["repCount"], 6.0)
+
+        # Low wrist_conf must gate out horizontal channels cleanly
+        low_conf_frames = [
+            lift_detector.PoseFrame(**{**pf.__dict__, "wrist_conf": 0.10})
+            for pf in frames
+        ]
+        cyc_low = lift_detector._detect_rep_cycles(low_conf_frames, 0, len(low_conf_frames) - 1)
+        if cyc_low is not None:
+            self.assertNotIn(cyc_low["channel"], ("wrist_spread", "wrist_to_sh_x"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

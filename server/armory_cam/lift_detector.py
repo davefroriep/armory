@@ -59,6 +59,9 @@ class PoseFrame:
     ankle_y: float = 0.0
     torso_len: float = 0.2
     hip_ankle_dy: float = 0.25
+    wrist_to_sh_x: float = 0.0
+    wrist_spread: float = 0.0
+    wrist_conf: float = 0.0
 
 
 _MODEL_LOCK = threading.Lock()
@@ -337,6 +340,9 @@ _SMOOTH_POSE_ATTRS: tuple[str, ...] = (
     "ankle_y",
     "torso_len",
     "hip_ankle_dy",
+    "wrist_to_sh_x",
+    "wrist_spread",
+    "wrist_conf",
 )
 
 
@@ -482,6 +488,18 @@ def extract_pose_frames(
         prev_bh = bh
         wrist_y = (wr[1] / max(1, fh)) if wr is not None else sh_y
         wrist_to_sh_y = (wrist_y - sh_y) / max(0.08, torso_len)
+        lw_pt = _kp_pt(kp, KP_L_WRIST)
+        rw_pt = _kp_pt(kp, KP_R_WRIST)
+        vis_w_confs = [float(kp[idx][2]) for idx in (KP_L_WRIST, KP_R_WRIST) if kp[idx][2] >= 0.20]
+        wrist_conf = float(sum(vis_w_confs) / len(vis_w_confs)) if vis_w_confs else 0.0
+        if wr is not None and sh is not None:
+            wrist_to_sh_x = ((wr[0] - sh[0]) / max(1, fw)) / max(0.08, torso_len)
+        else:
+            wrist_to_sh_x = 0.0
+        if lw_pt is not None and rw_pt is not None:
+            wrist_spread = abs(lw_pt[0] - rw_pt[0]) / max(1, fw)
+        else:
+            wrist_spread = 0.0
         ankle_x = (ak[0] / max(1, fw)) if ak is not None else cx
         ankle_y = (ak[1] / max(1, fh)) if ak is not None else (y1 / max(1, fh))
         hip_ankle_dy = max(0.0, ankle_y - hip_y)
@@ -532,6 +550,9 @@ def extract_pose_frames(
                 ankle_y=ankle_y,
                 torso_len=torso_len,
                 hip_ankle_dy=hip_ankle_dy,
+                wrist_to_sh_x=wrist_to_sh_x,
+                wrist_spread=wrist_spread,
+                wrist_conf=wrist_conf,
             )
         )
 
@@ -585,6 +606,9 @@ def extract_pose_frames(
                     ankle_y=a.ankle_y + alpha * (b.ankle_y - a.ankle_y),
                     torso_len=a.torso_len + alpha * (b.torso_len - a.torso_len),
                     hip_ankle_dy=a.hip_ankle_dy + alpha * (b.hip_ankle_dy - a.hip_ankle_dy),
+                    wrist_to_sh_x=a.wrist_to_sh_x + alpha * (b.wrist_to_sh_x - a.wrist_to_sh_x),
+                    wrist_spread=a.wrist_spread + alpha * (b.wrist_spread - a.wrist_spread),
+                    wrist_conf=a.wrist_conf + alpha * (b.wrist_conf - a.wrist_conf),
                 )
         i = j
     if use_one_euro:
@@ -632,10 +656,22 @@ def _compute_kinematic_signals(frames: Sequence[PoseFrame]) -> list[dict[str, fl
         exc_elb_n = _window_range([p.elbow_ang for p in win]) / 44.0
         exc_knee_n = _window_range([p.knee_ang for p in win]) / 40.0
         exc_bw_n = _window_range([p.bw for p in win]) / 0.16
+        wrx_vals = [p.wrist_to_sh_x for p in win if p.wrist_conf >= 0.25]
+        exc_wrx_n = (_window_range(wrx_vals) / 0.34) if len(wrx_vals) >= 3 else 0.0
+        wsp_vals = [p.wrist_spread for p in win if p.wrist_conf >= 0.25 and p.wrist_spread > 0.01]
+        exc_wsp_n = (_window_range(wsp_vals) / 0.14) if len(wsp_vals) >= 3 else 0.0
 
         walk_penalty = 1.0 if walk_vel < 0.075 else max(0.10, 1.0 - (walk_vel - 0.075) * 7.5)
         work_exc = walk_penalty * max(
-            exc_ang_n, exc_sh_n, exc_hip_n, 0.92 * exc_wr_n, 0.90 * exc_elb_n, 0.82 * exc_knee_n, 0.85 * exc_bw_n
+            exc_ang_n,
+            exc_sh_n,
+            exc_hip_n,
+            0.92 * exc_wr_n,
+            0.90 * exc_elb_n,
+            0.82 * exc_knee_n,
+            0.85 * exc_bw_n,
+            0.90 * exc_wrx_n,
+            0.92 * exc_wsp_n,
         )
 
         sh_hip_dy = abs(pf.sh_y - pf.hip_y)
@@ -695,6 +731,8 @@ _REP_CHANNELS: tuple[tuple[str, float], ...] = (
     ("elbow_ang", 30.0),
     ("knee_ang", 24.0),
     ("bw", 0.080),
+    ("wrist_to_sh_x", 0.22),
+    ("wrist_spread", 0.085),
 )
 
 
@@ -999,9 +1037,19 @@ def _detect_rep_cycles(
     best: dict[str, Any] | None = None
     best_rank = -1.0
 
+    pres_wrist_ok = sum(1 for i in pres_local if seg[i].wrist_conf >= 0.25) / max(1, len(pres_local))
+    pres_spread_ok = sum(
+        1 for i in pres_local if seg[i].wrist_conf >= 0.25 and seg[i].wrist_spread > 0.01
+    ) / max(1, len(pres_local))
+
     for attr, def_prom in _REP_CHANNELS:
         # Ignore bw/sh_y noise on supine bench except wrist_y & elbow_ang
         if posture == "bench" and attr not in ("wrist_y", "elbow_ang"):
+            continue
+        # Gate horizontal wrist channels on >=60% confident wrist visibility
+        if attr == "wrist_to_sh_x" and pres_wrist_ok < 0.60:
+            continue
+        if attr == "wrist_spread" and pres_spread_ok < 0.60:
             continue
         min_prom = float(cal_proms.get(attr, def_prom))
         min_prom = max(0.55 * def_prom, min(1.35 * def_prom, min_prom))
@@ -1105,7 +1153,10 @@ def _detect_rep_cycles(
         # Kill foreground camera walks while preserving stationary seated machine, standing curl, and overhead pull-up
         if med_bh > 0.78:
             is_stationary_arm = (
-                cx_std <= 0.055 and hip_span <= 0.055 and attr in ("elbow_ang", "wrist_y", "bw") and rep_count >= 2.5
+                cx_std <= 0.055
+                and hip_span <= 0.055
+                and attr in ("elbow_ang", "wrist_y", "wrist_to_sh_x", "wrist_spread", "bw")
+                and rep_count >= 2.5
             )
             is_overhead_hang = cx_std <= 0.055 and med_w2s <= -0.15 and rep_count >= 2.5
             if not (is_stationary_arm or is_overhead_hang):
