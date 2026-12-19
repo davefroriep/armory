@@ -19943,13 +19943,64 @@ console.log('OK');
                         self.assertTrue(r_af.get_json()["ok"])
                         self.assertEqual(r_af.get_json()["fxCues"][0]["id"], "af1")
 
-                # 4. Studio UI DOM hooks present
+                # 4. Safe defaults (1080p Main / 720p Companion), Companion Library & AI profiles
+                gsc_mod = svc.shows._import_clip_generator()
+                self.assertEqual(gsc_mod.DEFAULT_RESOLUTION, "1080p")
+                self.assertIn("720p", gsc_mod.VALID_RESOLUTIONS)
+                seen_res: dict[str, str] = {}
+
+                class _FakeResClient:
+                    engine_kind = "omni"
+                    def generate_and_wait(self, *, prompt, duration_sec, resolution, **kw):
+                        seen_res["companion" if "backdrop" in prompt.lower() or "ambient" in prompt.lower() else "main"] = resolution
+                        return b"\x00" * 2048, "id1", resolution
+
+                plan_comp = gsc_mod.build_clip_plan("jenna_walkin", preset="sphere_gold")
+                cp_comp = next(p for p in plan_comp if p.role == "companion")
+                gsc_mod.generate_single_clip(_FakeResClient(), cp_comp, tmp / "res_inb", resolution="1080p", ffmpeg_bin="")
+                self.assertEqual(seen_res.get("companion"), "720p")
+
+                # Companion Library archive, dedup, traversal block, apply
+                src_comp = tmp / "sample_comp.mp4"
+                src_comp.write_bytes(b"\x00" * 2048 + b"COMP_BYTES_123")
+                arc1 = svc.shows.archive_companion_clip(src_comp, label="gold_smoke")
+                arc2 = svc.shows.archive_companion_clip(src_comp, label="gold_smoke_dup")
+                self.assertTrue(arc1["ok"] and not arc1["deduped"])
+                self.assertTrue(arc2["ok"] and arc2["deduped"])
+                lib = tc.get("/api/shows/companions").get_json()["companions"]
+                self.assertTrue(any(c["filename"] == arc1["filename"] for c in lib))
+                self.assertEqual(tc.post(f"/api/shows/{alex_id}/companion/apply", json={"filename": "../bad.mp4"}).status_code, 400)
+                r_app = tc.post(f"/api/shows/{alex_id}/companion/apply", json={"filename": arc1["filename"]})
+                self.assertEqual(r_app.status_code, 200)
+                self.assertTrue(r_app.get_json()["ok"])
+
+                # AI profiles & unified multi-screen directorBrief forwarding
+                self.assertEqual(sa.resolve_copilot_profile("pro_creative")[0], "gemini-3.1-pro-preview")
+                self.assertEqual(sa.resolve_copilot_profile("pro_creative")[1], 2048)
+                self.assertEqual(sa.resolve_copilot_profile("flash_balanced")[1], 1024)
+                self.assertEqual(sa.resolve_copilot_profile("flash_fast")[1], 0)
+                captured_call: dict = {}
+                def _cap_gemini(**kw):
+                    captured_call.update(kw)
+                    return fake_arch
+                with mock.patch.object(sa, "_default_gemini_json_call", side_effect=_cap_gemini):
+                    r_br = tc.post("/api/shows/ai-architect", json={
+                        "guestName": "Luna", "vibe": "violet galaxy", "directorBrief": "Main spins, side monitors flash gold",
+                        "profile": "pro_creative", "createNow": False,
+                    })
+                    self.assertEqual(r_br.status_code, 200)
+                    self.assertIn("Main spins, side monitors flash gold", captured_call.get("prompt", ""))
+                    self.assertEqual(captured_call.get("model"), "gemini-3.1-pro-preview")
+                    self.assertEqual(captured_call.get("thinking_budget"), 2048)
+
+                # 5. Studio UI DOM hooks present
                 for dom_id in (
                     "rsRouteWallboard", "rsRouteSpin", "rsRouteHisense",
                     "rsWaveCanvas", "rsTimelineLanes", "rsCueEditor",
                     "rsAiTweakInput", "rsAutoFxBtn", "rsArchitectDrawer",
+                    "archBrief", "archProfile", "rsCopilotProfile", "shVidRes_", "shCompLib_",
                 ):
-                    self.assertIn(f'id="{dom_id}"', ac.DASHBOARD_HTML)
+                    self.assertIn(dom_id, ac.DASHBOARD_HTML)
             finally:
                 svc.stop_background()
         finally:

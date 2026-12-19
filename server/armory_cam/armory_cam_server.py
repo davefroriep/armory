@@ -26605,6 +26605,10 @@ function renderShows(data) {
         </div>
         <textarea id="shVeoP_${id}_${role}" placeholder="Optional custom Veo 3.1 / Flow prompt for ${role}…">${escHtml(vpMap[role] || '')}</textarea>
       </div>`).join('');
+    const compLib = Array.isArray(data.companionLibrary) ? data.companionLibrary : [];
+    const compLibOpts = compLib.length
+      ? compLib.map(c => `<option value="${escHtml(c.filename)}">${escHtml(c.filename)} (${c.durationSec ? c.durationSec + 's · ' : ''}${c.sizeMb} MB)</option>`).join('')
+      : '<option value="">No archived companions yet</option>';
     const inboxSection = s.threeScreenVideo
       ? `<details class="sh-sub" ${inbSubOpen ? 'open' : ''} ontoggle="onShowSubToggle('${inbSubKey}', this.open); if(this.open) scanShowInbox('${id}');">
           <summary>🎬 AI Sphere Clips, Flow Upload &amp; 1-Click Baker (${Number(s.inboxCount || 0)} files)</summary>
@@ -26624,6 +26628,11 @@ function renderShows(data) {
                 <label class="btn sm sec" style="margin:0;cursor:pointer">Choose File<input type="file" hidden accept=".mp4,.mov,.mkv,.webm,.wav,.mp3,.m4a,.flac" onchange="if(this.files&&this.files[0]) uploadShowInboxFile('${id}', this.files[0], 'shUpRole_${id}'); this.value='';"></label>
               </span>
             </div>
+            <div class="ctrl-row" style="margin-top:0;flex-wrap:wrap;gap:6px">
+              <span style="font-size:11px;font-weight:700;color:var(--mut)">📚 Companion Library:</span>
+              <select id="shCompLib_${id}" style="width:auto;min-width:190px;max-width:300px;font-size:11px">${compLibOpts}</select>
+              <button class="btn sm sec" type="button" onclick="applyCompanionFromLib('${id}')">Apply Reusable Companion</button>
+            </div>
             <div id="shInboxList_${id}" style="font-size:11px;color:var(--fg);display:flex;flex-wrap:wrap;gap:5px">Tap Scan Inbox to inspect files.</div>
             <div class="ctrl-row" style="margin-top:0;flex-wrap:wrap;gap:6px">
               <button class="btn sm sec" type="button" onclick="scanShowInbox('${id}')">↻ Scan Inbox</button>
@@ -26631,6 +26640,11 @@ function renderShows(data) {
                 <option value="veo31" ${data.vertexVeoReady ? 'selected' : ''}>Veo 3.1 Flagship (Vertex AI)</option>
                 <option value="veo31_fast">Veo 3.1 Fast (Vertex AI)</option>
                 <option value="omni" ${data.vertexVeoReady ? '' : 'selected'}>Gemini Omni 1.2 Flash</option>
+              </select>
+              <select id="shVidRes_${id}" style="width:auto;min-width:130px" title="Main clip resolution (Companion auto-uses 720p unless 4K Wide Split is chosen)">
+                <option value="1080p" selected>1080p (Recommended)</option>
+                <option value="720p">720p (Draft)</option>
+                <option value="4k">4K (Wide Split)</option>
               </select>
               ${data.vertexVeoReady ? '<span class="pill ok">VEO 3.1 READY</span>' : ''}
               <button class="btn sm" type="button" id="shGenClipsBtn_${id}" onclick="genShowClips('${id}', this)">✨ Generate AI Sphere Clips</button>
@@ -27329,15 +27343,16 @@ async function pollShowClipsJob(id, btn, failCount = 0) {
 async function genShowClips(id, btn) {
   const preset = ($('shBakePreset_' + id) && $('shBakePreset_' + id).value) || 'sphere_gold';
   const engine = ($('shVidEng_' + id) && $('shVidEng_' + id).value) || 'auto';
+  const resolution = ($('shVidRes_' + id) && $('shVidRes_' + id).value) || '1080p';
   const engLabel = engine === 'veo31' ? 'Vertex Veo 3.1 Flagship' : (engine === 'veo31_fast' ? 'Vertex Veo 3.1 Fast' : 'Gemini Omni 1.2 Flash');
   const outEl0 = $('shBakeOut_' + id);
   if (btn) btn.disabled = true;
-  if (outEl0) outEl0.textContent = `✨ Submitting 4 Vegas Sphere AI clips via ${engLabel}…`;
+  if (outEl0) outEl0.textContent = `✨ Submitting 4 Vegas Sphere AI clips via ${engLabel} (${resolution})…`;
   try {
     const r = await fetch(`/api/shows/${encodeURIComponent(id)}/inbox/generate`, {
       method: 'POST',
       headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ preset, engine, resolution: engine === 'veo31_fast' ? '1080p' : '4k' }),
+      body: JSON.stringify({ preset, engine, resolution }),
     }).then(x => x.json());
     const outEl = $('shBakeOut_' + id) || outEl0;
     const b = $('shGenClipsBtn_' + id) || btn;
@@ -35110,7 +35125,7 @@ def create_app(service: ArmoryCamService) -> Flask:
         res = service.shows.start_inbox_clips_job(
             show_id,
             preset=str(body.get("preset") or ""),
-            resolution=str(body.get("resolution") or "4k"),
+            resolution=str(body.get("resolution") or "1080p"),
             engine=str(body.get("engine") or "auto"),
             only_roles=only_roles,
             custom_prompts=custom_prompts,
@@ -35189,6 +35204,31 @@ def create_app(service: ArmoryCamService) -> Flask:
         res = _show_architect.get_or_build_show_waveform(service.shows, show_id, force=force)
         return jsonify(res), (200 if res.get("ok") else 404)
 
+    @app.get("/api/shows/companions")
+    def api_show_companions_list() -> Response:
+        return jsonify({"ok": True, "companions": service.shows.list_companion_library()})
+
+    @app.get("/api/shows/companions/<path:filename>")
+    def api_show_companion_file(filename: str) -> Response:
+        raw = str(filename or "").strip()
+        if not raw or ".." in raw or "/" in raw or "\\" in raw:
+            return jsonify({"ok": False, "error": "Invalid companion filename"}), 400
+        p = service.shows.companions_dir / raw
+        if not p.is_file():
+            return jsonify({"ok": False, "error": "Companion clip not found"}), 404
+        resp = _serve_mp4_from_root(service.shows.companions_dir, raw)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.post("/api/shows/<show_id>/companion/apply")
+    def api_show_companion_apply(show_id: str) -> Response:
+        body = request.get_json(silent=True) or {}
+        fname = str(body.get("filename") or "") if isinstance(body, dict) else ""
+        res = service.shows.apply_companion_from_library(show_id, fname)
+        if res.get("ok"):
+            service.trigger_optiplex_config_backup_async()
+        return jsonify(res), (200 if res.get("ok") else 400)
+
     @app.get("/api/shows/<show_id>/companion_audio.mp4")
     def api_show_companion_audio_mp4(show_id: str) -> Response:
         spec = service.shows.get_show(show_id)
@@ -35220,6 +35260,8 @@ def create_app(service: ArmoryCamService) -> Flask:
             guest_name=str(body.get("guestName") or ""),
             vibe=str(body.get("vibe") or ""),
             song_hint=str(body.get("songHint") or ""),
+            director_brief=str(body.get("directorBrief") or ""),
+            profile=str(body.get("profile") or "pro_creative"),
             duration_sec=float(body.get("durationSec") or 37.0),
             drop_sec=float(body.get("dropSec") or 13.67),
         )
@@ -35257,6 +35299,7 @@ def create_app(service: ArmoryCamService) -> Flask:
             instruction=str(body.get("instruction") or ""),
             spec_dict=spec.to_dict(),
             audio_analysis=wf if wf.get("ok") else None,
+            profile=str(body.get("profile") or "flash_fast"),
         )
         if not res.get("ok"):
             return jsonify(res), 400
@@ -35289,6 +35332,7 @@ def create_app(service: ArmoryCamService) -> Flask:
             audio_analysis=wf if wf.get("ok") else None,
             spec_dict=spec.to_dict(),
             ffmpeg_bin=str(service.shows.ffmpeg_bin or ""),
+            profile=str(body.get("profile") or "flash_balanced"),
         )
         if not res.get("ok"):
             return jsonify(res), 400

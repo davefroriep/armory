@@ -98,6 +98,17 @@ SHOW_STUDIO_TOP_HTML = """
                 <input id="archDur" type="number" min="8" max="90" step="1" value="37" aria-label="Total duration seconds">
               </div>
             </div>
+            <div><label>AI Brain</label>
+              <select id="archProfile" aria-label="AI Show Architect model profile">
+                <option value="pro_creative" selected>Pro Creative (3.1 Pro + Thinking)</option>
+                <option value="flash_balanced">Flash Balanced (3.5 Flash + Thinking)</option>
+                <option value="flash_fast">Flash Fast (3.5 Flash Instant)</option>
+              </select>
+            </div>
+          </div>
+          <div style="margin-bottom:8px">
+            <label>Unified Multi-Screen Director Brief (optional — coordinates Main + Side/Companion monitors &amp; flashes)</label>
+            <textarea id="archBrief" rows="2" placeholder="e.g. Main: spinning dark emerald tunnel -> smash-cut golden fireworks on drop -> ember fade. Side screens: matched dark emerald/gold glow with synced flashes."></textarea>
           </div>
           <div class="ctrl-row" style="margin-top:0;flex-wrap:wrap;gap:6px">
             <button class="btn sm ok" id="archGenBtn" type="button">✨ Generate &amp; Create Show</button>
@@ -266,6 +277,11 @@ SHOW_STUDIO_TIMELINE_HTML = """
             <button class="btn sm sec" id="rsStampBtn" type="button">＋ Stamp</button>
             <button class="btn sm ok" id="rsSaveCuesBtn" type="button">💾 Save Cues</button>
             <input id="rsAiTweakInput" type="text" placeholder="AI Tweak: e.g. 'flash every 4 bars, shift Act 2 LEDs to cyan'">
+            <select id="rsCopilotProfile" style="width:auto;min-width:132px;font-size:11px" aria-label="AI Copilot model profile">
+              <option value="flash_fast" selected>Flash Fast</option>
+              <option value="flash_balanced">Flash + Think</option>
+              <option value="pro_creative">Pro Creative</option>
+            </select>
             <button class="btn sm" id="rsAiTweakBtn" type="button">✨ AI Tweak</button>
             <button class="btn sm sec" id="rsAutoFxBtn" type="button">🪄 Auto-FX in Post</button>
           </div>
@@ -740,12 +756,13 @@ function _rsWireStudioControlsOnce() {
     const inst = ($('rsAiTweakInput') ? $('rsAiTweakInput').value : '').trim();
     if (!spec) return;
     if (!inst) { _rsSetStudioStatus('Type a 1-line tweak instruction first.', 'warn'); return; }
+    const prof = ($('rsCopilotProfile') && $('rsCopilotProfile').value) || 'flash_fast';
     $('rsAiTweakBtn').disabled = true;
-    _rsSetStudioStatus('Asking gemini-3.5-flash to update cues…', '');
+    _rsSetStudioStatus(`Asking ${prof} to update cues…`, '');
     try {
       const r = await fetch(`/api/shows/${encodeURIComponent(spec.id)}/ai-tweak`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ instruction: inst, apply: true }),
+        body: JSON.stringify({ instruction: inst, profile: prof, apply: true }),
       }).then(x => x.json());
       if (r && r.ok && r.show) {
         _rsPendingCues = null; _rsCuesDirty = false;
@@ -770,12 +787,13 @@ function _rsWireStudioControlsOnce() {
   if ($('rsAutoFxBtn')) $('rsAutoFxBtn').onclick = async () => {
     const spec = _rsState.spec;
     if (!spec) return;
+    const prof = ($('rsCopilotProfile') && $('rsCopilotProfile').value) || 'flash_balanced';
     $('rsAutoFxBtn').disabled = true;
-    _rsSetStudioStatus('Compressing video to 360p @ 2 fps and sending to gemini-3.5-flash… (~10–25s)', '');
+    _rsSetStudioStatus(`Compressing video to 360p @ 2 fps → ${prof}… (~10–25s)`, '');
     try {
       const r = await fetch(`/api/shows/${encodeURIComponent(spec.id)}/auto-fx`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ apply: true }),
+        body: JSON.stringify({ profile: prof, apply: true }),
       }).then(x => x.json());
       if (r && r.ok && r.show) {
         _rsPendingCues = null; _rsCuesDirty = false;
@@ -830,8 +848,9 @@ function _rsWireStudioControlsOnce() {
   if ($('archGenBtn')) $('archGenBtn').onclick = async () => {
     const guest = ($('archGuest').value || '').trim();
     if (!guest) { $('archStatus').textContent = 'Enter a guest name first.'; return; }
+    const archProf = ($('archProfile') && $('archProfile').value) || 'pro_creative';
     $('archGenBtn').disabled = true;
-    $('archStatus').textContent = 'Designing show via gemini-3.5-flash…';
+    $('archStatus').textContent = `Designing coordinated multi-screen show via ${archProf}…`;
     try {
       const r = await fetch('/api/shows/ai-architect', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -839,6 +858,8 @@ function _rsWireStudioControlsOnce() {
           guestName: guest,
           vibe: ($('archVibe').value || '').trim(),
           songHint: ($('archSong').value || '').trim(),
+          directorBrief: ($('archBrief') ? $('archBrief').value : '').trim(),
+          profile: archProf,
           dropSec: Number($('archDrop').value || 13.67),
           durationSec: Number($('archDur').value || 37),
           createNow: true,
@@ -905,22 +926,46 @@ async function saveVeoPrompts(showId) {
 
 async function regenSingleVeoAct(showId, role, btn) {
   const eng = ($('shVidEng_' + showId) && $('shVidEng_' + showId).value) || 'auto';
+  const resVal = ($('shVidRes_' + showId) && $('shVidRes_' + showId).value) || (role === 'companion' ? '720p' : '1080p');
   const prompts = {};
   const el = $(`shVeoP_${showId}_${role}`);
   if (el && el.value.trim()) prompts[role] = el.value.trim();
   const out = $('shBakeOut_' + showId);
   if (btn) btn.disabled = true;
-  if (out) out.textContent = `Regenerating ${role} via ${eng}…`;
+  if (out) out.textContent = `Regenerating ${role} via ${eng} (${resVal})…`;
   try {
     const r = await fetch(`/api/shows/${encodeURIComponent(showId)}/inbox/generate`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ engine: eng, only: [role], prompts, overwrite: true, autoBake: false }),
+      body: JSON.stringify({ engine: eng, resolution: resVal, only: [role], prompts, overwrite: true, autoBake: false }),
     }).then(x => x.json());
-    if (out) out.textContent = (r && r.ok) ? `✓ Started ${role} regen job (${eng}).` : `✗ ${(r && r.error) || 'Regen failed'}`;
+    if (out) out.textContent = (r && r.ok) ? `✓ Started ${role} regen job (${eng} @ ${resVal}).` : `✗ ${(r && r.error) || 'Regen failed'}`;
   } catch (e) {
     if (out) out.textContent = `✗ ${e}`;
   } finally {
     if (btn) btn.disabled = false;
+  }
+}
+
+async function applyCompanionFromLib(showId) {
+  const sel = $('shCompLib_' + showId);
+  const fname = sel ? sel.value : '';
+  const out = $('shBakeOut_' + showId);
+  if (!fname) { if (out) out.textContent = 'Select a companion clip from the library first.'; return; }
+  if (out) out.textContent = `Applying ${fname}…`;
+  try {
+    const r = await fetch(`/api/shows/${encodeURIComponent(showId)}/companion/apply`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: fname }),
+    }).then(x => x.json());
+    if (r && r.ok) {
+      if (out) out.textContent = `✓ Applied reusable companion: ${fname}`;
+      await loadShows();
+      if (_rsState.showId === showId) loadRoomSim(showId, false);
+    } else if (out) {
+      out.textContent = `✗ ${(r && r.error) || 'Apply failed'}`;
+    }
+  } catch (e) {
+    if (out) out.textContent = `✗ ${e}`;
   }
 }
 

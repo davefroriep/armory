@@ -47,6 +47,32 @@ except ImportError:
     )
 
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash"
+AI_COPILOT_PROFILES: dict[str, dict[str, Any]] = {
+    "pro_creative": {
+        "model": "gemini-3.1-pro-preview",
+        "thinking_budget": 2048,
+        "label": "Pro Creative (3.1 Pro + Thinking)",
+    },
+    "flash_balanced": {
+        "model": "gemini-3.5-flash",
+        "thinking_budget": 1024,
+        "label": "Flash Balanced (3.5 Flash + Thinking)",
+    },
+    "flash_fast": {
+        "model": "gemini-3.5-flash",
+        "thinking_budget": 0,
+        "label": "Flash Fast (3.5 Flash Instant)",
+    },
+}
+
+
+def resolve_copilot_profile(profile: str = "", *, default: str = "flash_fast") -> tuple[str, int, str]:
+    """Return `(model_name, thinking_budget, canonical_profile_key)` for a copilot profile."""
+    key = str(profile or "").strip().lower()
+    if key not in AI_COPILOT_PROFILES:
+        key = default if default in AI_COPILOT_PROFILES else "flash_fast"
+    info = AI_COPILOT_PROFILES[key]
+    return str(info["model"]), int(info["thinking_budget"]), key
 MATTER_MIN_FLASH_GAP_SEC = 1.50
 WAVEFORM_PEAK_BINS = 240
 SECRETS_PATH_DEFAULT = Path(r"S:\ArmoryCam\tts_secrets.json")
@@ -492,6 +518,7 @@ def _default_gemini_json_call(
     system_instruction: str,
     response_schema: dict[str, Any],
     model: str = DEFAULT_GEMINI_MODEL,
+    thinking_budget: int = 0,
     video_bytes: bytes | None = None,
     video_fps: float = 2.0,
     temperature: float = 0.25,
@@ -524,9 +551,8 @@ def _default_gemini_json_call(
         "response_mime_type": "application/json",
         "response_schema": response_schema,
     }
-    # Disable hidden reasoning tokens so interactive Show Studio copilot calls finish in ~3-10s instead of >90s
     if hasattr(types, "ThinkingConfig"):
-        cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+        cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=max(0, int(thinking_budget)))
     cfg = types.GenerateContentConfig(**cfg_kwargs)
     resp = client.models.generate_content(model=model, contents=contents, config=cfg)
     raw = (resp.text or "").strip()
@@ -556,39 +582,52 @@ def ai_architect_show(
     guest_name: str,
     vibe: str,
     song_hint: str = "",
+    director_brief: str = "",
     duration_sec: float = 37.0,
     drop_sec: float = 13.67,
     audio_analysis: dict[str, Any] | None = None,
     call_fn: Callable[..., dict[str, Any]] | None = None,
-    model: str = DEFAULT_GEMINI_MODEL,
+    profile: str = "pro_creative",
+    model: str = "",
 ) -> dict[str, Any]:
-    """Generate a complete hardware-validated Armory ShowSpec + 4 Veo prompts + FX cues."""
+    """Generate a complete hardware-validated Armory ShowSpec + 4 coordinated Veo prompts + FX cues."""
     guest = str(guest_name or "").strip()
     vibe_s = str(vibe or "").strip()
+    brief_s = str(director_brief or "").strip()
     if not guest:
         return {"ok": False, "error": "Guest name is required"}
     if not vibe_s:
         vibe_s = "High-energy Las Vegas Sphere arena walk-in"
 
+    prof_model, think_budget, prof_key = resolve_copilot_profile(profile, default="pro_creative")
+    eff_model = str(model or prof_model).strip() or prof_model
+
     eff_drop = float((audio_analysis or {}).get("dropSec") or drop_sec or 13.67)
     eff_dur = float((audio_analysis or {}).get("durationSec") or duration_sec or 37.0)
     audio_ctx = _format_audio_context(audio_analysis, drop_sec=eff_drop, total_sec=eff_dur)
+    brief_block = (
+        f"\nUNIFIED MULTI-SCREEN DIRECTOR BRIEF (honor BOTH main and side/companion roles cohesively):\n{brief_s}\n"
+        if brief_s
+        else ""
+    )
 
     prompt = (
         f"Design a custom Armory gym walk-in show.\n"
         f"Guest Name: {guest}\n"
         f"Theme / Vibe: {vibe_s}\n"
         f"Song / Artist Hint: {song_hint or 'User will attach music'}\n"
+        f"{brief_block}"
         f"{audio_ctx}\n"
         "Deliver:\n"
         "- A punchy show `name` (e.g. '<Guest> Walk-In · <Theme>')\n"
         "- 3-5 natural voice `triggers` (lowercase, e.g. 'alex walk in')\n"
         "- Energetic studio `announcerText` with inline cues like [dramatic], [excited], [shouting], [pause:250ms] that fits before the drop\n"
         "- `companionEyebrow`, `companionHeadline` (ALL CAPS short name), `companionFooter`, `companionPalette`\n"
-        "- `screenRouting` (recommend default `main`/`companion` split)\n"
-        "- 4 distinct 16:9 `veoPrompts` (`act1`, `act2`, `act3`, `companion`) tailored to this vibe — dark center, no text/people/seats/stage wedges\n"
-        "- Complete beat-locked `fxCues` across intro + post-drop video respecting all hardware rules\n"
-        "- Short 1-2 sentence `summary` explaining the visual & lighting arc."
+        "- `screenRouting` (recommend default `main`/`companion` split matching the director brief)\n"
+        "- 4 distinct, COORDINATED 16:9 `veoPrompts` (`act1`, `act2`, `act3` for Main show + `companion` for side/supporting monitors) "
+        "with matching color palette, bold camera motion, dark center negative space, and NO text/people/seats/stage wedges\n"
+        "- Complete beat-locked `fxCues` across intro + post-drop video with `screenFlash: true` on drop/bar hits so ALL 3 screens flash in sync\n"
+        "- Short 1-2 sentence `summary` explaining the visual, multi-screen & lighting arc."
     )
     fn = call_fn or _default_gemini_json_call
     try:
@@ -596,7 +635,8 @@ def ai_architect_show(
             prompt=prompt,
             system_instruction=HARDWARE_CONTRACT + "\nReturn strictly JSON matching the requested schema.",
             response_schema=_ARCHITECT_SCHEMA,
-            model=model,
+            model=eff_model,
+            thinking_budget=think_budget,
             temperature=0.35,
         )
     except Exception as exc:
@@ -641,7 +681,9 @@ def ai_architect_show(
     }
     return {
         "ok": True,
-        "model": model,
+        "model": eff_model,
+        "profile": prof_key,
+        "thinkingBudget": think_budget,
         "summary": str(data.get("summary") or f"Created {plan['name']} with {len(cues)} FX cues."),
         "warnings": warnings,
         "plan": plan,
@@ -655,11 +697,14 @@ def auto_fx_from_video(
     spec_dict: dict[str, Any] | None = None,
     ffmpeg_bin: str = "",
     call_fn: Callable[..., dict[str, Any]] | None = None,
-    model: str = DEFAULT_GEMINI_MODEL,
+    profile: str = "flash_balanced",
+    model: str = "",
 ) -> dict[str, Any]:
     """Watch a show/Flow MP4 (compressed to 360p @ 2 fps) and generate beat-locked hardware FX."""
     if not mp4_path.is_file():
         return {"ok": False, "error": f"Video file not found: {mp4_path}"}
+    prof_model, think_budget, prof_key = resolve_copilot_profile(profile, default="flash_balanced")
+    eff_model = str(model or prof_model).strip() or prof_model
     spec = spec_dict or {}
     drop_sec = float((audio_analysis or {}).get("dropSec") or spec.get("djDropSec") or spec.get("introDurationSec") or 13.67)
     total_sec = float((audio_analysis or {}).get("durationSec") or spec.get("videoHoldSec") or 37.0)
@@ -688,7 +733,8 @@ def auto_fx_from_video(
             prompt=prompt,
             system_instruction=HARDWARE_CONTRACT + "\nReturn strictly JSON matching the requested schema.",
             response_schema=_AUTO_FX_SCHEMA,
-            model=model,
+            model=eff_model,
+            thinking_budget=think_budget,
             video_bytes=mp4_bytes,
             video_fps=used_fps,
             temperature=0.2,
@@ -705,7 +751,9 @@ def auto_fx_from_video(
     )
     return {
         "ok": True,
-        "model": model,
+        "model": eff_model,
+        "profile": prof_key,
+        "thinkingBudget": think_budget,
         "videoKb": round(len(mp4_bytes) / 1024.0, 1),
         "sampledFps": used_fps,
         "summary": str(data.get("summary") or f"Generated {len(cues)} video-synced FX cues."),
@@ -720,12 +768,15 @@ def ai_tweak_show_cues(
     spec_dict: dict[str, Any],
     audio_analysis: dict[str, Any] | None = None,
     call_fn: Callable[..., dict[str, Any]] | None = None,
-    model: str = DEFAULT_GEMINI_MODEL,
+    profile: str = "flash_fast",
+    model: str = "",
 ) -> dict[str, Any]:
     """Apply a 1-line plain-English creative tweak to a show's FX cues & settings."""
     inst = str(instruction or "").strip()
     if not inst:
         return {"ok": False, "error": "Enter a tweak instruction first (e.g., 'move flashes to every 4 bars')"}
+    prof_model, think_budget, prof_key = resolve_copilot_profile(profile, default="flash_fast")
+    eff_model = str(model or prof_model).strip() or prof_model
 
     drop_sec = float((audio_analysis or {}).get("dropSec") or spec_dict.get("djDropSec") or spec_dict.get("introDurationSec") or 13.67)
     total_sec = float((audio_analysis or {}).get("durationSec") or spec_dict.get("videoHoldSec") or 37.0)
@@ -754,7 +805,8 @@ def ai_tweak_show_cues(
             prompt=prompt,
             system_instruction=HARDWARE_CONTRACT + "\nReturn strictly JSON matching the requested schema.",
             response_schema=_TWEAK_SCHEMA,
-            model=model,
+            model=eff_model,
+            thinking_budget=think_budget,
             temperature=0.15,
         )
     except Exception as exc:
@@ -778,7 +830,9 @@ def ai_tweak_show_cues(
         )
     return {
         "ok": True,
-        "model": model,
+        "model": eff_model,
+        "profile": prof_key,
+        "thinkingBudget": think_budget,
         "summary": str(data.get("summary") or "Applied tweak to show FX cues."),
         "warnings": warnings,
         "patch": patch,

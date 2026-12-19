@@ -3225,11 +3225,12 @@ class ShowDirector:
         self.sources_dir = self.shows_dir / "sources"
         self.rendered_dir = self.shows_dir / "rendered"
         self.inbox_dir = self.shows_dir / "inbox"
+        self.companions_dir = self.shows_dir / "companions"
         self.fx_dir = self.shows_dir / "fx"
         self.models_dir = self.root_dir / "models" / "kokoro"
         self.config_path = self.root_dir / "shows.json"
         self.tts_secrets_path = self.root_dir / "tts_secrets.json"
-        for d in (self.shows_dir, self.sources_dir, self.rendered_dir, self.inbox_dir, self.fx_dir):
+        for d in (self.shows_dir, self.sources_dir, self.rendered_dir, self.inbox_dir, self.companions_dir, self.fx_dir):
             d.mkdir(parents=True, exist_ok=True)
         self._nvenc_ok: bool | None = None
 
@@ -3908,6 +3909,7 @@ class ShowDirector:
                 "vertexVeoReady": bool(v_sa_p),
                 "vertexProject": v_proj,
                 "vertexSaPath": str(v_sa_p) if v_sa_p else "",
+                "companionLibrary": self.list_companion_library(),
                 "recentCues": cues,
                 "stageClients": stage_roles,
                 "stageState": stage_state,
@@ -5049,8 +5051,76 @@ class ShowDirector:
         tmp = dest.with_name(f".{dest.name}.tmp")
         tmp.write_bytes(data)
         tmp.replace(dest)
+        if role_norm == "companion":
+            self.archive_companion_clip(dest, label=f"{sid}_companion")
         scan = self.scan_show_inbox(sid)
         return {"ok": True, "savedFile": fname, "inbox": scan}
+
+    def archive_companion_clip(self, src_path: Path, *, label: str = "") -> dict[str, Any]:
+        """Copy a companion clip into the shared deduplicated Companion Library (`shows/companions/`)."""
+        if not src_path.is_file() or src_path.stat().st_size < 1000:
+            return {"ok": False, "error": "Companion file missing or too small"}
+        self.companions_dir.mkdir(parents=True, exist_ok=True)
+        h = hashlib.sha256(src_path.read_bytes()).hexdigest()[:12]
+        for existing in sorted(self.companions_dir.iterdir()):
+            if existing.is_file() and h in existing.name:
+                return {"ok": True, "filename": existing.name, "deduped": True, "sizeMb": round(existing.stat().st_size / (1024.0 * 1024.0), 2)}
+        ext = src_path.suffix.lower() if src_path.suffix.lower() in VALID_VIDEO_EXTS else ".mp4"
+        slug = re.sub(r"[^a-z0-9]+", "_", str(label or src_path.stem).lower()).strip("_")[:40] or "companion"
+        fname = f"{slug}_{h}{ext}"
+        dest = self.companions_dir / fname
+        tmp = dest.with_name(f".{dest.name}.tmp")
+        shutil.copy2(src_path, tmp)
+        tmp.replace(dest)
+        return {"ok": True, "filename": fname, "deduped": False, "sizeMb": round(dest.stat().st_size / (1024.0 * 1024.0), 2)}
+
+    def list_companion_library(self) -> list[dict[str, Any]]:
+        """List archived reusable companion clips (auto-seeding existing rendered/inbox companions once)."""
+        self.companions_dir.mkdir(parents=True, exist_ok=True)
+        existing_files = [p for p in self.companions_dir.iterdir() if p.is_file() and p.suffix.lower() in VALID_VIDEO_EXTS]
+        if not existing_files:
+            # One-time auto-seed from existing shows
+            for rp in sorted(self.rendered_dir.glob("*_companion.mp4")):
+                if rp.stat().st_size > 1000:
+                    self.archive_companion_clip(rp, label=rp.stem)
+            for ip in sorted(self.inbox_dir.glob("*/companion.*")):
+                if ip.is_file() and ip.suffix.lower() in VALID_VIDEO_EXTS and ip.stat().st_size > 1000:
+                    self.archive_companion_clip(ip, label=f"{ip.parent.name}_companion")
+            existing_files = [p for p in self.companions_dir.iterdir() if p.is_file() and p.suffix.lower() in VALID_VIDEO_EXTS]
+        out: list[dict[str, Any]] = []
+        for f in sorted(existing_files, key=lambda p: p.name.lower()):
+            sz_mb = round(f.stat().st_size / (1024.0 * 1024.0), 2)
+            dur = round(_probe_media_duration_sec(f, self.ffmpeg_bin), 2) if self.ffmpeg_bin else 0.0
+            out.append({
+                "filename": f.name,
+                "sizeMb": sz_mb,
+                "durationSec": dur,
+                "url": f"/api/shows/companions/{urllib.parse.quote(f.name)}",
+            })
+        return out
+
+    def apply_companion_from_library(self, show_id: str, raw_filename: str) -> dict[str, Any]:
+        """Apply an archived reusable companion clip to a show without regenerating video."""
+        sid = _safe_show_id(show_id)
+        spec = self.get_show(sid)
+        if spec is None:
+            return {"ok": False, "error": f"Unknown show: {show_id}"}
+        fname = str(raw_filename or "").strip()
+        if not fname or ".." in fname or "/" in fname or "\\" in fname:
+            return {"ok": False, "error": "Invalid companion filename"}
+        src = (self.companions_dir / fname).resolve()
+        if self.companions_dir.resolve() not in src.parents or not src.is_file():
+            return {"ok": False, "error": f"Companion clip not found: {fname}"}
+        idir = self.inbox_dir_for(sid)
+        idir.mkdir(parents=True, exist_ok=True)
+        inb_dst = idir / f"companion{src.suffix.lower()}"
+        ren_dst = self.companion_mp4_path(sid)
+        shutil.copy2(src, inb_dst)
+        shutil.copy2(src, ren_dst)
+        if spec.screen_routing.get("spin") == "companion":
+            self.ensure_companion_audio_mp4(sid, force=True)
+        upd = self.update_show(sid, {"companionVideoFile": ren_dst.name}, rebuild=False)
+        return {"ok": True, "appliedFile": fname, "show": upd.get("show"), "status": upd.get("status")}
 
     def generate_voice_takes(
         self,
@@ -5161,7 +5231,7 @@ class ShowDirector:
         show_id: str,
         *,
         preset: str = "",
-        resolution: str = "4k",
+        resolution: str = "1080p",
         engine: str = "auto",
         only_roles: set[str] | None = None,
         custom_prompts: dict[str, str] | None = None,
@@ -5179,7 +5249,7 @@ class ShowDirector:
         eff_preset_raw = str(preset or spec.companion_palette or "sphere_gold").strip() or "sphere_gold"
         val_err, clean_preset, clean_res, clean_roles, clean_eng = gsc.validate_clip_request(
             preset=eff_preset_raw,
-            resolution=str(resolution or "4k").strip() or "4k",
+            resolution=str(resolution or "1080p").strip() or "1080p",
             only_roles=only_roles,
             engine=str(engine or "auto").strip() or "auto",
         )
@@ -5212,6 +5282,11 @@ class ShowDirector:
             client=client,
             progress_cb=progress_cb,
         )
+        if res.get("ok"):
+            comp_info = (res.get("results") or {}).get("companion") or {}
+            comp_p_str = str(comp_info.get("path") or "").strip()
+            if comp_p_str and Path(comp_p_str).is_file():
+                self.archive_companion_clip(Path(comp_p_str), label=f"{sid}_companion")
         if res.get("ok") and auto_bake:
             bake_res = self.bake_show_from_inbox(sid, preset=eff_preset)
             res["bake"] = bake_res
@@ -5224,7 +5299,7 @@ class ShowDirector:
         show_id: str,
         *,
         preset: str = "",
-        resolution: str = "4k",
+        resolution: str = "1080p",
         engine: str = "auto",
         only_roles: set[str] | None = None,
         custom_prompts: dict[str, str] | None = None,
@@ -5242,7 +5317,7 @@ class ShowDirector:
         eff_preset_raw = str(preset or spec.companion_palette or "sphere_gold").strip() or "sphere_gold"
         val_err, clean_preset, clean_res, clean_roles, clean_eng = gsc.validate_clip_request(
             preset=eff_preset_raw,
-            resolution=str(resolution or "4k").strip() or "4k",
+            resolution=str(resolution or "1080p").strip() or "1080p",
             only_roles=only_roles,
             engine=str(engine or "auto").strip() or "auto",
         )
@@ -5647,6 +5722,7 @@ class ShowDirector:
                     if cp.returncode == 0 and tmp_comp.is_file() and tmp_comp.stat().st_size > 1000:
                         tmp_comp.replace(comp_out)
                         comp_ready = True
+                        self.archive_companion_clip(comp_out, label=f"{sid}_companion")
 
                 size_bytes = int(out_mp4.stat().st_size)
                 true_peak = self._measure_true_peak_dbfs(out_mp4)

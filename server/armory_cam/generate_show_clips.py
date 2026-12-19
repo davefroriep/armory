@@ -46,10 +46,10 @@ DEFAULT_VEO_NEGATIVE_PROMPT = (
     "text, words, letters, captions, watermark, logo, people, faces, hands, "
     "bright cluttered center, cartoon, anime, low quality, blurry, flickering"
 )
-DEFAULT_RESOLUTION = "4k"
+DEFAULT_RESOLUTION = "1080p"
 FALLBACK_RESOLUTION = "1080p"
 VALID_ROLES = frozenset({"act1", "act2", "act3", "companion"})
-VALID_RESOLUTIONS = frozenset({"4k", "1080p"})
+VALID_RESOLUTIONS = frozenset({"720p", "1080p", "4k"})
 INTERACTIONS_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 DEFAULT_FFMPEG = r"C:\Users\davef\Tools\ffmpeg\bin\ffmpeg.exe"
 DEFAULT_FFPROBE = r"C:\Users\davef\Tools\ffmpeg\bin\ffprobe.exe"
@@ -1353,11 +1353,12 @@ def generate_single_clip(
             }
 
     if isinstance(client, VertexVeoVideoClient) or getattr(client, "engine_kind", "") == "vertex_veo":
+        eff_res = "720p" if (plan.role == "companion" and str(resolution).lower() == "1080p") else resolution
         return _generate_single_clip_vertex_veo(
             client,
             plan,
             dest,
-            resolution=resolution,
+            resolution=eff_res,
             ffmpeg_bin=ff,
             ffprobe_bin=fp,
             timeout_sec=timeout_sec,
@@ -1365,10 +1366,11 @@ def generate_single_clip(
             emit=_emit,
         )
 
+    eff_res = "720p" if (plan.role == "companion" and str(resolution).lower() == "1080p") else resolution
     blob1, iid1, actual_res = client.generate_and_wait(
         prompt=plan.prompt,
         duration_sec=plan.duration_sec,
-        resolution=resolution,
+        resolution=eff_res,
         task="text_to_video",
         timeout_sec=timeout_sec,
         poll_interval_sec=poll_interval_sec,
