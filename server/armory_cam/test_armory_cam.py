@@ -20332,5 +20332,100 @@ console.log('OK');
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+    def test_title_overlay_controls_and_timed_audio_drops_in_clip_bake(self) -> None:
+        import io, math, struct, wave
+        tmp = Path(tempfile.mkdtemp(prefix="armory_ov_drops_"))
+        try:
+            ff = ac.resolve_tool_bin("ffmpeg", "ARMORY_CAM_FFMPEG")
+            self.assertTrue(ff, "FFmpeg required for clip bake drop test")
+            svc = ac.ArmoryCamService(root_dir=tmp)
+            svc.shows.allow_network = False
+            svc.shows.ffmpeg_bin = ff
+            app = ac.create_app(svc)
+            tc = app.test_client()
+            d = svc.shows
+
+            # 1. Default overlay fields preserve inputSig (zero false stale on existing shows)
+            sid = "jenna_walkin"
+            spec = d.get_show(sid)
+            p_def = d._inbox_bake_input_parts(spec, preset="sphere_gold", drop_sec=2.5, total_sec=6.0, overlay_title=True, include_music=True)
+            spec_same = sd.ShowSpec.from_dict({**spec.to_dict(), "overlayFooterSize": 32, "overlayBackdrop": False})
+            p_same = d._inbox_bake_input_parts(spec_same, preset="sphere_gold", drop_sec=2.5, total_sec=6.0, overlay_title=True, include_music=True)
+            self.assertEqual(p_def["sig"], p_same["sig"])
+
+            spec_big = sd.ShowSpec.from_dict({**spec.to_dict(), "overlayFooterSize": 54, "overlayBackdrop": True})
+            p_big = d._inbox_bake_input_parts(spec_big, preset="sphere_gold", drop_sec=2.5, total_sec=6.0, overlay_title=True, include_music=True)
+            self.assertNotEqual(p_def["sig"], p_big["sig"])
+
+            # 2. Overlay PNG renders cleanly with larger footer + dark backdrop
+            png_def = tmp / "ov_def.png"
+            png_big = tmp / "ov_big.png"
+            self.assertTrue(d._build_sphere_title_overlay_png(spec, png_def, include_headline=True))
+            self.assertTrue(d._build_sphere_title_overlay_png(spec_big, png_big, include_headline=True))
+            from PIL import Image
+            a_def = np.array(Image.open(png_def).convert("RGBA"))[620:700, :, 3].astype(np.int64).sum()
+            a_big = np.array(Image.open(png_big).convert("RGBA"))[620:700, :, 3].astype(np.int64).sum()
+            self.assertGreater(a_big, a_def * 2, f"Expected larger/backed footer alpha: {a_big} vs {a_def}")
+
+            # 3. Upload audio drop via role="drop" (rejects .mp4, accepts .wav)
+            bad = tc.post(f"/api/shows/{sid}/inbox/upload", data={"role": "drop", "file": (io.BytesIO(b"nope"), "bad.mp4")}, content_type="multipart/form-data")
+            self.assertEqual(bad.status_code, 400)
+
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as wf:
+                wf.setnchannels(2); wf.setsampwidth(2); wf.setframerate(44100)
+                n_s = int(0.6 * 44100)
+                frames = bytearray()
+                for i in range(n_s):
+                    val = int(20000 * math.sin(2.0 * math.pi * 880.0 * i / 44100.0))
+                    frames.extend(struct.pack("<hh", val, val))
+                wf.writeframes(bytes(frames))
+            wav_bytes = buf.getvalue()
+            up = tc.post(f"/api/shows/{sid}/inbox/upload", data={"role": "drop", "file": (io.BytesIO(wav_bytes), "boom_sfx.wav")}, content_type="multipart/form-data")
+            self.assertEqual(up.status_code, 200, up.get_data(as_text=True))
+            up_j = up.get_json()
+            self.assertEqual(up_j["role"], "drop")
+            self.assertEqual(up_j["savedFile"], "boom_sfx.wav")
+            self.assertEqual(tc.get(f"/api/shows/{sid}/inbox/drops/boom_sfx.wav").status_code, 200)
+            inb = tc.get(f"/api/shows/{sid}/inbox").get_json()
+            self.assertTrue(any(x["filename"] == "boom_sfx.wav" for x in inb.get("drops", [])))
+
+            # 4. Bake clip show with timed file drop -> audible energy at t=2.0s & speechCueTimings populated
+            idir = d.inbox_dir_for(sid)
+            subprocess.run([ff, "-y", "-f", "lavfi", "-i", "color=c=black:s=640x360:r=30:d=5", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(idir / "full_show.mp4")], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            d.update_show(sid, {
+                "announcerText": "",
+                "customIntroVoiceFile": "",
+                "addCheer": False,
+                "overlayFooterSize": 52,
+                "overlayBackdrop": True,
+                "speechCues": [{"id": "sfx1", "kind": "file", "target": "intro", "atSec": 2.0, "audioFile": "boom_sfx.wav", "gainDb": 0, "duckMusic": True}],
+            }, rebuild=False)
+            bres = d.bake_show_from_inbox(sid, preset="sphere_gold", drop_sec=1.5, total_sec=5.0, force=True)
+            self.assertTrue(bres.get("ok"), bres)
+            meta = d._read_show_meta(sid)
+            timings = meta.get("speechCueTimings") or []
+            self.assertEqual(len(timings), 1)
+            self.assertEqual(timings[0]["id"], "sfx1")
+            self.assertEqual(timings[0]["showAtSec"], 2.0)
+            self.assertEqual(timings[0]["kind"], "file")
+            # Decode baked MP4 audio & verify strong RMS inside 2.0..2.6s vs silence at 0.5..1.0s
+            wav_chk = tmp / "chk.wav"
+            subprocess.run([ff, "-y", "-i", str(d.show_mp4_path(sid)), "-vn", "-ac", "1", "-ar", "44100", str(wav_chk)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            pcm = sd.read_wav_stereo_float(wav_chk, target_sr=44100)
+            rms_quiet = float(np.sqrt(np.mean(pcm[int(0.5*44100):int(1.0*44100)] ** 2)))
+            rms_drop = float(np.sqrt(np.mean(pcm[int(2.1*44100):int(2.5*44100)] ** 2)))
+            self.assertGreater(rms_drop, 0.08, f"Expected audible drop energy, got {rms_drop} (quiet={rms_quiet})")
+            self.assertGreater(rms_drop, rms_quiet * 5.0)
+
+            # 5. UI hooks present
+            html = ac.DASHBOARD_HTML
+            for tok in ("shFootSize_", "shOvBg_", "stDropsList_", "stAddDropAtPlayhead", "stSaveDrops", "stUploadDropFile", 'value="drop"'):
+                self.assertIn(tok, html, msg=f"Missing UI token: {tok}")
+            svc.stop_background()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

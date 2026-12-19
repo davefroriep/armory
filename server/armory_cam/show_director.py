@@ -606,7 +606,17 @@ def _normalize_speech_cues(raw_list: Any) -> list[dict[str, Any]]:
         if cid in seen_ids:
             cid = f"{cid}_{idx + 1}"
         seen_ids.add(cid)
-        out.append({
+        kind_raw = str(item.get("kind") or "tts").strip().lower()
+        kind = "file" if kind_raw == "file" else "tts"
+        af_raw = str(item.get("audioFile") or "").strip()
+        audio_file = af_raw if (af_raw and ".." not in af_raw and "/" not in af_raw and "\\" not in af_raw) else ""
+        try:
+            gdb_raw = item.get("gainDb", 0.0)
+            gain_db = round(_clamp(float(0.0 if gdb_raw is None or gdb_raw == "" else gdb_raw), -12.0, 6.0), 1)
+        except (TypeError, ValueError):
+            gain_db = 0.0
+        duck_music = bool(item.get("duckMusic", True))
+        entry: dict[str, Any] = {
             "id": cid,
             "target": target,
             "atSec": at_sec,
@@ -614,7 +624,16 @@ def _normalize_speech_cues(raw_list: Any) -> list[dict[str, Any]]:
             "voice": voice,
             "postDenonVol": pv,
             "duckGain": dg,
-        })
+        }
+        if kind != "tts":
+            entry["kind"] = kind
+        if audio_file:
+            entry["audioFile"] = audio_file
+        if abs(gain_db) >= 0.05:
+            entry["gainDb"] = gain_db
+        if duck_music is False:
+            entry["duckMusic"] = False
+        out.append(entry)
     return out
 
 
@@ -834,6 +853,8 @@ class ShowSpec:
     companion_footer: str = ""
     companion_palette: str = "sphere_gold"
     companion_video_file: str = ""
+    overlay_footer_size: int = 32
+    overlay_backdrop: bool = False
     screen_routing: dict[str, str] = field(default_factory=dict)
     veo_prompts: dict[str, str] = field(default_factory=dict)
     speech_cues: list[dict[str, Any]] = field(default_factory=list)
@@ -912,6 +933,8 @@ class ShowSpec:
             "companionFooter": self.companion_footer,
             "companionPalette": self.companion_palette or "sphere_gold",
             "companionVideoFile": self.companion_video_file,
+            "overlayFooterSize": max(24, min(64, int(self.overlay_footer_size or 32))),
+            "overlayBackdrop": bool(self.overlay_backdrop),
             "screenRouting": normalize_screen_routing(self.screen_routing, show_id=self.id),
             "veoPrompts": normalize_veo_prompts(self.veo_prompts),
             "speechCues": list(self.speech_cues),
@@ -1056,6 +1079,8 @@ class ShowSpec:
             companion_footer=str(raw.get("companionFooter", "") or "").strip(),
             companion_palette=re.sub(r"[^a-z0-9_]+", "_", str(raw.get("companionPalette") or "sphere_gold").lower()).strip("_") or "sphere_gold",
             companion_video_file=validate_video_filename(str(raw.get("companionVideoFile", "") or "")) or "",
+            overlay_footer_size=max(24, min(64, int(round(_clamp(_f("overlayFooterSize", 32.0), 24.0, 64.0))))),
+            overlay_backdrop=bool(raw.get("overlayBackdrop", False)),
             screen_routing=normalize_screen_routing(raw.get("screenRouting"), show_id=sid),
             veo_prompts=normalize_veo_prompts(raw.get("veoPrompts")),
             speech_cues=speech_cues,
@@ -3519,6 +3544,8 @@ class ShowDirector:
             "headline": headline,
             "footer": footer,
             "palette": spec.companion_palette or "sphere_gold",
+            "overlayFooterSize": max(24, min(64, int(spec.overlay_footer_size or 32))),
+            "overlayBackdrop": bool(spec.overlay_backdrop),
             "dropAtSec": round(float(intro_dur), 2),
             "companionUrl": comp_url,
             "scene": spec.theater_scene or "",
@@ -3960,11 +3987,21 @@ class ShowDirector:
             for f in sorted(idir.iterdir(), key=lambda p: p.name.lower()):
                 if f.is_file() and not f.name.startswith(".") and f.suffix.lower() in VALID_VIDEO_EXTS + VALID_SHOW_EXTS:
                     files.append(_file_fingerprint(f))
+            drops_dir = idir / "drops"
+            if drops_dir.is_dir():
+                for df in sorted(drops_dir.iterdir(), key=lambda p: p.name.lower()):
+                    if df.is_file() and not df.name.startswith(".") and df.suffix.lower() in VALID_SHOW_EXTS:
+                        files.append(f"drops/{_file_fingerprint(df)}")
         extra: list[str] = []
         for fname in (spec.custom_intro_voice_file, spec.video_source_file, spec.source_file):
             if fname:
                 extra.append(_file_fingerprint(self.sources_dir / fname))
         media_spec = {k: v for k, v in spec.to_dict().items() if k not in NON_MEDIA_SPEC_KEYS}
+        # Omit default overlay styling so existing baked shows keep identical inputSig.
+        if int(media_spec.get("overlayFooterSize") or 32) == 32:
+            media_spec.pop("overlayFooterSize", None)
+        if not media_spec.get("overlayBackdrop"):
+            media_spec.pop("overlayBackdrop", None)
         head = [
             "inbox-v2",
             f"preset={preset}",
@@ -4378,7 +4415,7 @@ class ShowDirector:
             self.show_meta_path(sid),
             self.rendered_dir / f"{sid}_waveform.json",
         ]
-        for pat in (f"{sid}_announcer_*.wav", f"{sid}_overlay_*.wav"):
+        for pat in (f"{sid}_announcer_*.wav", f"{sid}_overlay_*.wav", f"{sid}_drop_*.wav"):
             artifact_paths.extend(self.rendered_dir.glob(pat))
         leftovers: list[str] = []
         for ap in artifact_paths:
@@ -4551,6 +4588,98 @@ class ShowDirector:
             return {"ok": False, "error": "Downloaded MP4 file missing or empty"}
         res = self.update_show(sid, {"videoSourceFile": target_name}, rebuild=True)
         return {**res, "videoSourceFile": target_name}
+
+    def _mix_timed_drops_into_pcm(
+        self,
+        spec: ShowSpec,
+        mixed_pcm: np.ndarray,
+        *,
+        sr: int = STAGE_VIDEO_SR,
+        drop_sec: float = 0.0,
+    ) -> tuple[np.ndarray, list[dict[str, Any]]]:
+        """Mix timed TTS voice lines and uploaded .mp3/.wav audio drops into a show soundtrack."""
+        if mixed_pcm.shape[0] == 0 or not spec.speech_cues:
+            return mixed_pcm, []
+        out = mixed_pcm.astype(np.float32, copy=True)
+        total_sec = float(out.shape[0]) / float(sr)
+        drops_dir = self.inbox_dir_for(spec.id) / "drops"
+        timings: list[dict[str, Any]] = []
+        mixed_any = False
+        ordered = sorted(
+            enumerate(spec.speech_cues),
+            key=lambda pair: (
+                float(pair[1].get("atSec") or 0.0)
+                if pair[1].get("target") == "intro"
+                else (float(drop_sec) + float(pair[1].get("atSec") or 0.0))
+            ),
+        )
+        for idx_c, cue in ordered:
+            tgt = "intro" if cue.get("target") == "intro" else "video"
+            at_sec = float(cue.get("atSec") or 0.0)
+            abs_t = at_sec if tgt == "intro" else (float(drop_sec) + at_sec)
+            if abs_t < 0.0 or abs_t >= (total_sec - 0.15):
+                continue
+            kind = "file" if str(cue.get("kind") or "tts").lower() == "file" else "tts"
+            audio_file = str(cue.get("audioFile") or "").strip()
+            cue_text = str(cue.get("text") or "").strip()
+            cid = re.sub(r"[^a-zA-Z0-9_-]+", "", str(cue.get("id") or f"d{idx_c + 1}"))[:24] or f"d{idx_c + 1}"
+            pcm_44k: np.ndarray | None = None
+            if kind == "file":
+                if not audio_file or ".." in audio_file or "/" in audio_file or "\\" in audio_file:
+                    continue
+                dp = drops_dir / audio_file
+                if not dp.is_file() or dp.stat().st_size < 100:
+                    continue
+                pcm_44k = decode_and_trim_song_file(
+                    dp,
+                    start_sec=0.0,
+                    duration_sec=60.0,
+                    fade_out_sec=0.04,
+                    trim_leading_silence=False,
+                    ffmpeg_bin=self.ffmpeg_bin,
+                )
+            elif cue_text:
+                pcm_44k = self._get_announcer_stem(
+                    spec,
+                    suffix=f"drop_{cid}",
+                    text_override=cue_text,
+                    reverb_override=min(spec.voice_reverb_wet, 0.04),
+                    voice_override=str(cue.get("voice") or ""),
+                )
+            if pcm_44k is None or pcm_44k.shape[0] == 0:
+                continue
+            cue_pcm = resample_stereo_pcm(pcm_44k, SHOW_SR, sr)
+            cue_dur = round(float(cue_pcm.shape[0]) / float(sr), 2)
+            gain_db = _clamp(float(cue.get("gainDb") or 0.0), -12.0, 6.0)
+            gain_lin = float(10.0 ** (gain_db / 20.0))
+            if bool(cue.get("duckMusic", True)):
+                out = apply_timed_duck_stereo(
+                    out,
+                    sr=sr,
+                    duck_start_sec=abs_t,
+                    duck_hold_sec=max(0.3, cue_dur),
+                    duck_gain=float(cue.get("duckGain") or 0.22),
+                    attack_sec=0.14,
+                    release_sec=0.25,
+                )
+            mix_into(out, cue_pcm, int(round(abs_t * sr)), gain=gain_lin)
+            mixed_any = True
+            timings.append({
+                "id": str(cue.get("id") or cid),
+                "target": tgt,
+                "atSec": round(at_sec, 2),
+                "showAtSec": round(abs_t, 2),
+                "durSec": cue_dur,
+                "text": cue_text or audio_file or "Audio Drop",
+                "kind": kind,
+                "audioFile": audio_file,
+                "postDenonVol": int(cue.get("postDenonVol") or 0),
+            })
+        if mixed_any:
+            pk = float(np.max(np.abs(out)))
+            if pk > 0.94:
+                out = out * (0.92 / pk)
+        return out, timings
 
     def _mix_dj_seamless_audio(
         self,
@@ -4909,12 +5038,28 @@ class ShowDirector:
 
                     # Bake all timed video speech cues (duck soundtrack + mix voice cleanly at exact timestamps)
                     vid_cues = sorted(
-                        (c for c in spec.speech_cues if c.get("target") == "video" and c.get("text")),
+                        (
+                            c for c in spec.speech_cues
+                            if c.get("target") == "video" and (
+                                (c.get("kind") == "file" and c.get("audioFile")) or c.get("text")
+                            )
+                        ),
                         key=lambda c: float(c.get("atSec") or 0.0),
                     )
                     mixed_any_vid_cue = False
+                    drops_dir_mm = self.inbox_dir_for(spec.id) / "drops"
                     for v_idx, cue in enumerate(vid_cues):
-                        if v_idx == 0 and spec.custom_overlay_voice_file:
+                        c_kind = "file" if str(cue.get("kind") or "tts").lower() == "file" else "tts"
+                        c_af = str(cue.get("audioFile") or "").strip()
+                        if c_kind == "file" and c_af:
+                            dp = drops_dir_mm / c_af
+                            if not dp.is_file() or dp.stat().st_size < 100:
+                                continue
+                            v_pcm_44k = decode_and_trim_song_file(
+                                dp, start_sec=0.0, duration_sec=60.0, fade_out_sec=0.04,
+                                trim_leading_silence=False, ffmpeg_bin=self.ffmpeg_bin,
+                            )
+                        elif v_idx == 0 and spec.custom_overlay_voice_file:
                             v_pcm_44k = self._get_announcer_stem(
                                 spec,
                                 suffix="overlay",
@@ -4937,18 +5082,20 @@ class ShowDirector:
                         if v_idx == 0:
                             overlay_dur = cue_dur
                         cue_at = float(cue.get("atSec") or 0.0)
+                        c_gain_lin = float(10.0 ** (_clamp(float(cue.get("gainDb") or 0.0), -12.0, 6.0) / 20.0))
                         if src_dur > (cue_at + 0.25):
-                            ent_pcm = apply_timed_duck_stereo(
-                                ent_pcm,
-                                sr=STAGE_VIDEO_SR,
-                                duck_start_sec=cue_at,
-                                duck_hold_sec=max(0.4, cue_dur),
-                                duck_gain=float(cue.get("duckGain") or 0.22),
-                                attack_sec=0.25,
-                                release_sec=0.45,
-                            )
+                            if bool(cue.get("duckMusic", True)):
+                                ent_pcm = apply_timed_duck_stereo(
+                                    ent_pcm,
+                                    sr=STAGE_VIDEO_SR,
+                                    duck_start_sec=cue_at,
+                                    duck_hold_sec=max(0.4, cue_dur),
+                                    duck_gain=float(cue.get("duckGain") or 0.22),
+                                    attack_sec=0.25,
+                                    release_sec=0.45,
+                                )
                             ov_off = int(round(cue_at * STAGE_VIDEO_SR))
-                            mix_into(ent_pcm, ov_48k, ov_off, gain=1.0)
+                            mix_into(ent_pcm, ov_48k, ov_off, gain=c_gain_lin)
                             mixed_any_vid_cue = True
                             speech_cue_timings.append({
                                 "id": str(cue.get("id") or f"sc_{v_idx + 1}"),
@@ -4956,7 +5103,9 @@ class ShowDirector:
                                 "atSec": round(cue_at, 2),
                                 "showAtSec": round(cue_show_offset + cue_at, 2),
                                 "durSec": cue_dur,
-                                "text": str(cue["text"]),
+                                "text": str(cue.get("text") or c_af or "Audio Drop"),
+                                "kind": c_kind,
+                                "audioFile": c_af,
                                 "postDenonVol": int(cue.get("postDenonVol") or 0),
                             })
                     if mixed_any_vid_cue:
@@ -5349,6 +5498,18 @@ class ShowDirector:
                         "url": f"/api/shows/{sid}/inbox/takes/{urllib.parse.quote(tf.name)}",
                     })
 
+        drops: list[dict[str, Any]] = []
+        drops_dir = idir / "drops"
+        if drops_dir.is_dir():
+            for df in sorted(drops_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+                if df.is_file() and not df.name.startswith(".") and df.suffix.lower() in VALID_SHOW_EXTS:
+                    ddur = round(_probe_media_duration_sec(df, self.ffmpeg_bin), 2) if self.ffmpeg_bin else 0.0
+                    drops.append({
+                        "filename": df.name,
+                        "durationSec": ddur,
+                        "sizeKb": round(df.stat().st_size / 1024.0, 1),
+                        "url": f"/api/shows/{sid}/inbox/drops/{urllib.parse.quote(df.name)}",
+                    })
         return {
             "ok": True,
             "showId": sid,
@@ -5357,6 +5518,7 @@ class ShowDirector:
             "companion": companion,
             "music": music,
             "takes": takes,
+            "drops": drops,
             "singleVideoMode": single_video_mode,
             "lockedIntroVoice": spec.custom_intro_voice_file,
             "clipGenJob": self.get_inbox_clips_job(sid),
@@ -5387,6 +5549,34 @@ class ShowDirector:
         if ext not in VALID_VIDEO_EXTS and ext not in VALID_SHOW_EXTS:
             return {"ok": False, "error": f"Unsupported file type: {ext or '(none)'}"}
         role_norm = str(role or "auto").strip().lower()
+        if role_norm == "drop":
+            if ext not in VALID_SHOW_EXTS:
+                return {"ok": False, "error": f"Timed audio drops need an audio file (.wav/.mp3/.m4a/.ogg), not {ext}"}
+            stem = re.sub(r"[^a-zA-Z0-9_-]+", "_", Path(base).stem).strip("_")[:64] or "drop"
+            fname = f"{stem}{ext}"
+            drops_dir = self.inbox_dir_for(sid) / "drops"
+            drops_dir.mkdir(parents=True, exist_ok=True)
+            dest = (drops_dir / fname).resolve()
+            if drops_dir.resolve() not in dest.parents:
+                return {"ok": False, "error": "Invalid drop upload path"}
+            tmp = dest.with_name(f".{dest.name}.{os.getpid()}_{threading.get_ident()}.tmp")
+            try:
+                tmp.write_bytes(data)
+                replace_file_robust(tmp, dest)
+            except Exception as exc:
+                return {"ok": False, "error": f"Could not save drop {fname}: {exc}"}
+            finally:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except Exception:
+                    pass
+            return {
+                "ok": True,
+                "savedFile": fname,
+                "role": "drop",
+                "url": f"/api/shows/{sid}/inbox/drops/{urllib.parse.quote(fname)}",
+                "inbox": self.scan_show_inbox(sid),
+            }
         if role_norm == "music" and ext not in VALID_SHOW_EXTS:
             return {"ok": False, "error": f"The Music slot needs an audio file (.wav/.mp3/.m4a/.ogg), not {ext}"}
         if role_norm in ("full", "act1", "act2", "act3", "companion") and ext not in VALID_VIDEO_EXTS:
@@ -5979,8 +6169,17 @@ class ShowDirector:
             return ImageFont.load_default()
 
         f_eye = _load_font((r"C:\Windows\Fonts\seguisb.ttf", r"C:\Windows\Fonts\arialbd.ttf"), 30)
-        f_foot = _load_font((r"C:\Windows\Fonts\seguisb.ttf", r"C:\Windows\Fonts\arialbd.ttf"), 32)
         dummy = ImageDraw.Draw(Image.new("RGBA", (32, 32)))
+        foot_sz = max(24, min(64, int(spec.overlay_footer_size or 32)))
+        f_foot = _load_font((r"C:\Windows\Fonts\seguisb.ttf", r"C:\Windows\Fonts\arialbd.ttf"), foot_sz)
+        while foot_sz > 22:
+            f_foot = _load_font((r"C:\Windows\Fonts\seguisb.ttf", r"C:\Windows\Fonts\arialbd.ttf"), foot_sz)
+            fbox = dummy.textbbox((0, 0), footer, font=f_foot)
+            if (fbox[2] - fbox[0]) <= 1720:
+                break
+            foot_sz -= 2
+        foot_y = 658 if foot_sz >= 44 else 648
+        use_bg = bool(spec.overlay_backdrop)
         h_size = 186
         f_head = _load_font((r"C:\Windows\Fonts\georgiab.ttf", r"C:\Windows\Fonts\bahnschrift.ttf"), h_size)
         while h_size >= 60:
@@ -5998,19 +6197,32 @@ class ShowDirector:
             img.alpha_composite(gl.filter(ImageFilter.GaussianBlur(radius=28)))
             img.alpha_composite(gl.filter(ImageFilter.GaussianBlur(radius=8)))
 
+        if use_bg:
+            bg = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+            db = ImageDraw.Draw(bg)
+            eb0 = db.textbbox((cx, 355), eyebrow, font=f_eye, anchor="mm")
+            db.rounded_rectangle([eb0[0] - 24, eb0[1] - 12, eb0[2] + 24, eb0[3] + 12], radius=18, fill=(0, 0, 0, 155))
+            if include_headline:
+                hb0 = db.textbbox((cx, 505), headline, font=f_head, anchor="mm")
+                db.rounded_rectangle([hb0[0] - 36, hb0[1] - 16, hb0[2] + 36, hb0[3] + 16], radius=24, fill=(0, 0, 0, 155))
+            fb0 = db.textbbox((cx, foot_y), footer, font=f_foot, anchor="mm")
+            db.rounded_rectangle([fb0[0] - 28, fb0[1] - 14, fb0[2] + 28, fb0[3] + 14], radius=20, fill=(0, 0, 0, 155))
+            img.alpha_composite(bg.filter(ImageFilter.GaussianBlur(radius=14)))
         fg = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         df = ImageDraw.Draw(fg)
         eb = df.textbbox((cx, 355), eyebrow, font=f_eye, anchor="mm")
         rule_c = (*glow, 210)
         df.line([(eb[0] - 135, 355), (eb[0] - 28, 355)], fill=rule_c, width=3)
         df.line([(eb[2] + 28, 355), (eb[2] + 135, 355)], fill=rule_c, width=3)
-        df.text((cx, 357), eyebrow, font=f_eye, fill=(0, 0, 0, 200), anchor="mm")
-        df.text((cx, 355), eyebrow, font=f_eye, fill=(246, 240, 224, 240), anchor="mm")
+        eye_sw = 3 if use_bg else 0
+        df.text((cx, 357), eyebrow, font=f_eye, fill=(0, 0, 0, 200), anchor="mm", stroke_width=eye_sw, stroke_fill=(0, 0, 0, 225))
+        df.text((cx, 355), eyebrow, font=f_eye, fill=(246, 240, 224, 240), anchor="mm", stroke_width=eye_sw, stroke_fill=(0, 0, 0, 225))
         if include_headline:
             df.text((cx, 513), headline, font=f_head, fill=(0, 0, 0, 225), anchor="mm")
             df.text((cx, 505), headline, font=f_head, fill=head_col, anchor="mm")
-        df.text((cx, 650), footer, font=f_foot, fill=(0, 0, 0, 200), anchor="mm")
-        df.text((cx, 648), footer, font=f_foot, fill=(*glow, 240), anchor="mm")
+        ft_sw = 3 if use_bg else (2 if foot_sz >= 42 else 0)
+        df.text((cx, foot_y + 2), footer, font=f_foot, fill=(0, 0, 0, 215), anchor="mm", stroke_width=ft_sw, stroke_fill=(0, 0, 0, 225))
+        df.text((cx, foot_y), footer, font=f_foot, fill=(*glow, 245), anchor="mm", stroke_width=ft_sw, stroke_fill=(0, 0, 0, 225))
         img.alpha_composite(fg)
         img.save(str(out_png), "PNG")
         return out_png.is_file()
@@ -6238,6 +6450,9 @@ class ShowDirector:
                     "djSeamlessIntro": True,
                 })
                 mixed_pcm, _ = self._mix_dj_seamless_audio(spec_for_mix, ent_pcm, sr=STAGE_VIDEO_SR)
+                mixed_pcm, drop_timings = self._mix_timed_drops_into_pcm(
+                    spec_for_mix, mixed_pcm, sr=STAGE_VIDEO_SR, drop_sec=eff_drop,
+                )
                 tmp_wav.write_bytes(encode_stereo_pcm16_wav(mixed_pcm, sr=STAGE_VIDEO_SR))
 
                 # 3. Mux final +faststart MP4 with strict <= -1.0 dBFS true-peak ceiling
@@ -6301,7 +6516,7 @@ class ShowDirector:
                     "bakedFromInbox": True,
                     "singleVideoMode": single_mode,
                     "preset": preset,
-                    "speechCueTimings": [],
+                    "speechCueTimings": drop_timings,
                     "builtAt": _utc_iso_now(),
                 }
 

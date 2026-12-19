@@ -249,6 +249,9 @@
 - ✅ **D078** (2026-12-19) **Show Lab API credit labels** — Labeled every Show Lab control that spends external API credits with amber/red pill badges (Gemini API, Video API, dynamic ElevenLabs/Gemini/OpenAI TTS vs Local Free) plus a top-bar legend and Local Free markers on Save Cues, Bake show video, and Save settings.
   - Evidence: 15/15 unit tests, live Playwright 1366px+360px 0 errors, 0 non-GET requests
   - Files: server/armory_cam/show_studio_ui.py, server/armory_cam/armory_cam_server.py, server/armory_cam/test_armory_cam.py
+- ✅ **D079** (2026-12-19) **Title overlay controls & timed audio drops** — Added overlayFooterSize (24-64px) and overlayBackdrop controls in Settings (omitted at defaults from inputSig so existing shows never go stale) plus clickable Speech lane & Timed Audio/Voice Drops editor (TTS or uploaded .mp3/.wav mixed via _mix_timed_drops_into_pcm into both clip-baked and song-video shows).
+  - Evidence: 17/17 unit tests, live clone E2E with real act1 + 880Hz WAV drop + 52px dark-backed footer (8.4s bake), Playwright 1366px+360px 0 errors 0 non-GET
+  - Files: server/armory_cam/show_director.py, server/armory_cam/armory_cam_server.py, server/armory_cam/show_studio_ui.py, server/armory_cam/test_armory_cam.py
 
 ## treadmill
 

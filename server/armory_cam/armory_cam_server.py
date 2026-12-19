@@ -35139,6 +35139,23 @@ def create_app(service: ArmoryCamService) -> Flask:
         resp.headers["Cache-Control"] = "no-store"
         return resp
 
+    @app.get("/api/shows/<show_id>/inbox/drops/<path:filename>")
+    def api_show_inbox_drop_audio(show_id: str, filename: str) -> Response:
+        spec = service.shows.get_show(show_id)
+        if spec is None:
+            return jsonify({"ok": False, "error": f"Unknown show: {show_id}"}), 404
+        raw = str(filename or "").strip()
+        mime_map = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".ogg": "audio/ogg"}
+        ext = Path(raw).suffix.lower()
+        if not raw or "/" in raw or "\\" in raw or ".." in raw or ext not in mime_map:
+            return jsonify({"ok": False, "error": "Invalid drop audio filename"}), 400
+        p = service.shows.inbox_dir_for(spec.id) / "drops" / raw
+        if not p.is_file():
+            return jsonify({"ok": False, "error": "Drop audio not found"}), 404
+        resp = Response(p.read_bytes(), mimetype=mime_map.get(ext, "application/octet-stream"))
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
     @app.get("/api/shows/<show_id>/inbox/generate")
     def api_show_inbox_gen_clips_status(show_id: str) -> Response:
         res = service.shows.get_inbox_clips_job(show_id)

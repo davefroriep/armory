@@ -139,6 +139,13 @@ SHOW_STUDIO_CSS = """
   .api-free{display:inline-flex;align-items:center;gap:3px;font-size:10px;font-weight:800;padding:1px 6px;border-radius:999px;background:rgba(16,185,129,.14);color:#6ee7b7;border:1px solid rgba(16,185,129,.4);white-space:nowrap;vertical-align:middle;line-height:1.35}
   .btn .api-cost{margin-left:4px;font-size:9px;padding:1px 5px}
   .studio-cost-note{font-size:11px;color:#94a3b8;font-weight:600}
+  .st-drops{display:flex;flex-direction:column;gap:8px}
+  .st-drop-row{background:#080d16;border:1px solid #223247;border-radius:10px;padding:8px;display:flex;flex-direction:column;gap:6px;min-width:0}
+  .st-drop-top,.st-drop-body,.st-drop-bot{display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-width:0}
+  .st-drop-top select,.st-drop-body select,.st-drop-bot input[type=number]{width:auto;min-width:0;max-width:100%;font-size:11px;padding:4px 6px}
+  .st-drop-body input[type=text]{flex:1 1 180px;min-width:0;font-size:12px;padding:5px 8px}
+  .st-drop-audio{height:28px;flex:1 1 140px;min-width:0;max-width:260px}
+  .rs-comp-txt.ov-bg .rs-comp-eye,.rs-comp-txt.ov-bg .rs-comp-head,.rs-comp-txt.ov-bg .rs-comp-foot{background:rgba(0,0,0,.62);padding:2px 10px;border-radius:10px;box-shadow:0 0 12px rgba(0,0,0,.55)}
   @media(max-width:520px){.st-slots{grid-template-columns:repeat(2,minmax(0,1fr))}.st-slot-acts .btn{padding:5px 8px}.st-lib-acts .btn{padding:5px 8px;font-size:11px}.st-editor{padding:10px}.st-sec{padding:8px}}
 """
 
@@ -341,6 +348,7 @@ SHOW_STUDIO_TIMELINE_HTML = """
                 <option value="rgb">RGB Bar</option>
                 <option value="ws">WS Strip</option>
                 <option value="fog">Fog Burst</option>
+                <option value="drop">🎙 Audio / Voice Drop</option>
               </select>
               <button class="btn sm sec" id="rsStampBtn" type="button">＋ Stamp</button>
               <button class="btn sm ok" id="rsSaveCuesBtn" type="button" title="Saves light, LED, and fog timings locally — 0 API credits">💾 Save Cues</button>
@@ -451,7 +459,14 @@ function _rsApplyScreenRoutingMedia(spec) {
   const footTxt = spec.companionFooter || 'THE ARMORY';
   document.querySelectorAll('#rsScreensGrid .rs-comp-eye').forEach(el => { el.textContent = eyeTxt; });
   document.querySelectorAll('#rsScreensGrid .rs-comp-head').forEach(el => { el.textContent = headTxt; });
-  document.querySelectorAll('#rsScreensGrid .rs-comp-foot').forEach(el => { el.textContent = footTxt; });
+  const footPx = Math.max(24, Math.min(64, Number(spec.overlayFooterSize || 32)));
+  const footScale = footPx / 32;
+  const hasOvBg = Boolean(spec.overlayBackdrop);
+  document.querySelectorAll('#rsScreensGrid .rs-comp-foot').forEach(el => {
+    el.textContent = footTxt;
+    el.style.fontSize = footPx > 32 ? `${Math.min(18, 9 * footScale).toFixed(1)}px` : '';
+  });
+  document.querySelectorAll('#rsScreensGrid .rs-comp-txt').forEach(el => { el.classList.toggle('ov-bg', hasOvBg); });
 
   // Pick single primary audio-bearing media element for master clock
   const masterId = _rsState.isVideo
@@ -669,11 +684,21 @@ function _rsRenderCueLanes() {
   const sp = Array.isArray(spec.speechCueTimings) && spec.speechCueTimings.length ? spec.speechCueTimings : (Array.isArray(spec.speechCues) ? spec.speechCues : []);
   sp.forEach(sc => {
     const tAbs = sc.showAtSec != null ? Number(sc.showAtSec) : (sc.target === 'intro' ? Number(sc.atSec || 0) : (drop + Number(sc.atSec || 0)));
-    const chip = document.createElement('span');
+    const isFile = sc.kind === 'file' || Boolean(sc.audioFile && !sc.text);
+    const label = isFile ? `🔊 ${sc.audioFile || sc.text || 'SFX'}` : String(sc.text || 'VOX');
+    const chip = document.createElement('button');
+    chip.type = 'button';
     chip.className = 'rs-chip sp';
     chip.style.left = pct(tAbs);
-    chip.textContent = String(sc.text || 'VOX').slice(0, 10);
-    chip.title = `${sc.text || ''} @ ${tAbs.toFixed(2)}s`;
+    chip.textContent = label.slice(0, 12);
+    chip.title = `${label} @ ${tAbs.toFixed(2)}s (click to edit in Voice tab)`;
+    chip.onclick = (e) => {
+      e.stopPropagation();
+      seekRoomSim(tAbs);
+      _stShowTab('voice');
+      const wrap = $('stDropsWrap_' + spec.id);
+      if (wrap && typeof wrap.scrollIntoView === 'function') wrap.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    };
     lS.appendChild(chip);
   });
 }
@@ -744,6 +769,10 @@ function _rsStampCueAtCurrent(typeOverride) {
   const tAbs = m ? (m.currentTime || 0) : 0;
   const drop = Number(tl.dropSec || 0);
   const ftype = typeOverride || ($('rsStampType') ? $('rsStampType').value : 'flash');
+  if (ftype === 'drop') {
+    if (typeof stAddDropAtPlayhead === 'function') stAddDropAtPlayhead(spec.id);
+    return;
+  }
   const target = (drop > 0.2 && tAbs < drop) ? 'intro' : 'video';
   const atSec = Math.max(0, Number((target === 'intro' ? tAbs : (tAbs - drop)).toFixed(2)));
   const entry = {
@@ -790,7 +819,13 @@ function _rsWireStudioControlsOnce() {
   document.querySelectorAll('#rsTimelineLanes .rs-lane-track').forEach(tr => {
     tr.addEventListener('dblclick', (e) => {
       const lane = tr.getAttribute('data-lane');
-      if (lane === 'speech') return;
+      if (lane === 'speech') {
+        const rect = tr.getBoundingClientRect();
+        const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+        seekRoomSim(frac * (_rsState.dur || 37));
+        if (_rsState.spec && typeof stAddDropAtPlayhead === 'function') stAddDropAtPlayhead(_rsState.spec.id);
+        return;
+      }
       const rect = tr.getBoundingClientRect();
       const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
       seekRoomSim(frac * (_rsState.dur || 37));
@@ -1071,7 +1106,7 @@ function _stEditKey(spec) {
     'denonVol', 'cubeMode', 'theaterScene', 'lightsOut', 'keepLightsOff', 'triggerFog', 'fogBurstSec', 'addCheer',
     'songStartSec', 'songDurationSec', 'fadeOutSec', 'lightsFlashCount', 'djDropSec', 'videoHoldSec', 'videoMode',
     'youtubeUrl', 'videoSourceFile', 'companionEyebrow', 'companionHeadline', 'companionFooter', 'companionPalette',
-    'veoPrompts', 'sourceFile', 'threeScreenVideo'];
+    'overlayFooterSize', 'overlayBackdrop', 'speechCues', 'veoPrompts', 'sourceFile', 'threeScreenVideo'];
   return JSON.stringify(pick.map(k => spec[k]));
 }
 
@@ -1143,6 +1178,7 @@ function stSelectShow(id, opts = {}) {
   }
   if (changing) {
     _st.dirty = { voice: false, settings: false };
+    _st.dropsFor = ''; _st.dropsDraft = null;
     loadRoomSim(id, Boolean(opts.play));
   } else if (opts.play) {
     playRoomSim();
@@ -1242,6 +1278,11 @@ function _stRenderEditorBody(spec) {
   });
   _stShowTab(_st.tab);
   _stRefreshDynamic(spec);
+  if (_st.dropsFor !== spec.id) {
+    _st.dropsFor = spec.id;
+    _st.dropsDraft = JSON.parse(JSON.stringify(Array.isArray(spec.speechCues) ? spec.speechCues : []));
+  }
+  _stRenderDrops(spec);
   if (_st.inboxFor !== spec.id) {
     _st.inbox = null;
     if (_st.inboxLoading !== spec.id) stLoadInbox(spec.id);
@@ -1441,6 +1482,15 @@ function _stVoicePaneHtml(spec) {
         <span id="shOut_${id}" class="st-sub"></span>
       </div>
     </div>
+    <div class="st-sec" id="stDropsWrap_${id}">
+      <div class="st-sec-h">🔊 Timed audio &amp; voice drops <span class="st-sub">— add a second spoken line or .mp3/.wav sound effect at any timestamp (baked into the show video)</span></div>
+      <div id="stDropsList_${id}" class="st-drops"></div>
+      <div class="ctrl-row" style="margin-top:0;flex-wrap:wrap;gap:6px">
+        <button class="btn sm sec" type="button" onclick="stAddDropAtPlayhead('${id}')">＋ Add drop at playhead</button>
+        <button class="btn sm ok" type="button" id="stSaveDropsBtn_${id}" onclick="stSaveDrops('${id}', this)">💾 Save drops &amp; update show</button>
+        <span class="st-sub">Audio files are <span class="api-free">Local · Free</span> · spoken lines use the selected voice.</span>
+      </div>
+    </div>
     <div class="st-sec">
       <div class="st-sec-h">Studio takes <span class="st-sub">— generate 3 versions of the script, listen, then lock your favorite</span></div>
       <div class="ctrl-row" style="margin-top:0">
@@ -1509,6 +1559,11 @@ function _stSettingsPaneHtml(spec) {
         <div><label for="shCompHead_${id}">Headline</label><input id="shCompHead_${id}" type="text" value="${escHtml(spec.companionHeadline || '')}" data-st-dirty="settings"></div>
         <div><label for="shCompFoot_${id}">Small line below</label><input id="shCompFoot_${id}" type="text" value="${escHtml(spec.companionFooter || '')}" data-st-dirty="settings"></div>
       </div>
+      <div class="st-grid2" style="align-items:center">
+        <div><label for="shFootSize_${id}">Footer size (px, 24–64)</label><input id="shFootSize_${id}" type="number" min="24" max="64" step="2" value="${escHtml(num(spec.overlayFooterSize, 32))}" data-st-dirty="settings"></div>
+        <div style="padding-top:16px"><label class="st-check"><input id="shOvBg_${id}" type="checkbox" ${spec.overlayBackdrop ? 'checked' : ''} data-st-dirty="settings"> Dark backdrop behind text (boosts readability over bright pyro/lights)</label></div>
+      </div>
+      <div class="st-sub">Overlay text changes bake locally on the OptiPlex (<span class="api-free">Local · Free</span>).</div>
     </div>` : ''}
     <div class="ctrl-row" style="margin-top:0">
       <button class="btn" type="button" id="stSaveSetBtn_${id}" onclick="stSaveSettings('${id}', this)">💾 Save settings</button>
@@ -1596,6 +1651,178 @@ function _stRenderTakes(spec) {
 // The editor holds ONE show's inbox. Responses for a show that is no longer selected
 // (e.g. a bake/upload that finished after Dave switched shows) must never replace it,
 // otherwise the selected show's clip slots stay stuck on "Loading clips…".
+function _stEnsureDropsDraft(id) {
+  if (_st.dropsFor !== id || !Array.isArray(_st.dropsDraft)) {
+    const spec = _stSpec(id);
+    _st.dropsFor = id;
+    _st.dropsDraft = JSON.parse(JSON.stringify((spec && Array.isArray(spec.speechCues)) ? spec.speechCues : []));
+  }
+  return _st.dropsDraft;
+}
+function _stPlayheadTargetAndSec() {
+  const m = typeof _rsActiveMedia === "function" ? _rsActiveMedia() : null;
+  const tAbs = m ? Number(m.currentTime || 0) : 0;
+  const drop = Number((_rsState && _rsState.tl && _rsState.tl.dropSec) || 0);
+  const target = (drop > 0.2 && tAbs < drop) ? "intro" : "video";
+  const atSec = Math.max(0, Number((target === "intro" ? tAbs : (tAbs - drop)).toFixed(2)));
+  return { target, atSec, tAbs };
+}
+function _stRenderDrops(spec) {
+  if (!spec) return;
+  const box = $("stDropsList_" + spec.id);
+  if (!box) return;
+  const id = escHtml(spec.id);
+  const drops = _stEnsureDropsDraft(spec.id);
+  if (!drops.length) {
+    box.innerHTML = '<div class="st-sub">No extra drops yet — scrub the preview to the spot you want and click <b>＋ Add drop at playhead</b>.</div>';
+    return;
+  }
+  const st = window._stLastStatus || {};
+  const voices = (Array.isArray(st.voices) && st.voices.length) ? st.voices : devRyVoicesCache;
+  const files = (_st.inboxFor === spec.id && _st.inbox && Array.isArray(_st.inbox.drops)) ? _st.inbox.drops : [];
+  box.innerHTML = drops.map((d, i) => {
+    const isFile = d.kind === "file";
+    const tgt = d.target === "intro" ? "intro" : "video";
+    const atVal = Number(d.atSec || 0).toFixed(2);
+    const gDb = Number(d.gainDb || 0);
+    const duck = d.duckMusic !== false;
+    const effVoice = d.voice || spec.announcerVoice || "";
+    const vm = isFile ? { paid: false, text: "Local · Free", title: "Uploaded audio file — 0 API credits" } : stVoiceCreditMeta(effVoice);
+    const voiceOpts = `<option value="">Show voice (${escHtml(String(spec.announcerVoice || "default").split(":").pop())})</option>` + buildGroupedVoiceOptionsHtml(voices, d.voice || "");
+    const fileOpts = files.length
+      ? `<option value="">— pick audio file —</option>` + files.map(f => `<option value="${escHtml(f.filename)}" ${d.audioFile === f.filename ? "selected" : ""}>${escHtml(f.filename)} (${f.durationSec}s)</option>`).join("")
+      : `<option value="">No uploaded drops yet — upload one →</option>`;
+    const selFileObj = files.find(f => f.filename === d.audioFile);
+    const bodyHtml = isFile
+      ? `<select aria-label="Drop audio file" onchange="stUpdateDropField('${id}', ${i}, 'audioFile', this.value)">${fileOpts}</select>
+         <label class="btn sm sec" style="margin:0;cursor:pointer">Upload .mp3/.wav…<input type="file" hidden accept=".mp3,.wav,.m4a,.ogg" onchange="stUploadDropFile('${id}', ${i}, this)"></label>
+         ${selFileObj ? `<audio class="st-drop-audio" controls preload="none" src="${escHtml(selFileObj.url)}"></audio>` : ""}`
+      : `<input type="text" placeholder="Type spoken line (e.g. And now... the main event!)" value="${escHtml(d.text || "")}" oninput="stUpdateDropField('${id}', ${i}, 'text', this.value)">
+         <select aria-label="Drop voice" onchange="stUpdateDropField('${id}', ${i}, 'voice', this.value)">${voiceOpts}</select>`;
+    return `
+      <div class="st-drop-row" data-drop-idx="${i}">
+        <div class="st-drop-top">
+          <select aria-label="Drop type" onchange="stUpdateDropField('${id}', ${i}, 'kind', this.value)">
+            <option value="tts" ${!isFile ? "selected" : ""}>🎙 Spoken line (TTS)</option>
+            <option value="file" ${isFile ? "selected" : ""}>🔊 Audio / SFX file</option>
+          </select>
+          <select aria-label="Drop anchor" onchange="stUpdateDropField('${id}', ${i}, 'target', this.value)">
+            <option value="video" ${tgt === "video" ? "selected" : ""}>After drop (drop+)</option>
+            <option value="intro" ${tgt === "intro" ? "selected" : ""}>From start (0s)</option>
+          </select>
+          <label class="st-check" style="gap:4px">At <input type="number" min="0" max="300" step="0.1" value="${atVal}" style="width:68px" onchange="stUpdateDropField('${id}', ${i}, 'atSec', Number(this.value || 0))">s</label>
+          <button class="btn sm sec" type="button" onclick="stStampDropTime('${id}', ${i})">📍 Use playhead</button>
+          <span class="${vm.paid ? "api-cost" : "api-free"}" title="${escHtml(vm.title)}">${escHtml(vm.text)}</span>
+          <button class="btn sm red" type="button" style="margin-left:auto" title="Remove drop" onclick="stRemoveDrop('${id}', ${i})">✕</button>
+        </div>
+        <div class="st-drop-body">${bodyHtml}</div>
+        <div class="st-drop-bot">
+          <label class="st-check"><input type="checkbox" ${duck ? "checked" : ""} onchange="stUpdateDropField('${id}', ${i}, 'duckMusic', this.checked)"> Duck music</label>
+          <label class="st-check" style="gap:4px">Gain <input type="number" min="-12" max="6" step="1" value="${gDb}" style="width:58px" onchange="stUpdateDropField('${id}', ${i}, 'gainDb', Number(this.value || 0))"> dB</label>
+        </div>
+      </div>`;
+  }).join("");
+}
+function stUpdateDropField(id, idx, field, val) {
+  const drops = _stEnsureDropsDraft(id);
+  if (!drops[idx]) return;
+  drops[idx][field] = val;
+  _stMarkDirty("voice");
+  if (field === "kind" || field === "voice" || field === "audioFile") {
+    const spec = _stSpec(id);
+    if (spec) _stRenderDrops(spec);
+  }
+}
+function stAddDropAtPlayhead(id) {
+  const sid = id || _rsState.showId;
+  const spec = _stSpec(sid);
+  if (!spec) return;
+  _stShowTab("voice");
+  const pos = _stPlayheadTargetAndSec();
+  const drops = _stEnsureDropsDraft(sid);
+  drops.push({
+    id: `drop_${Date.now().toString(36).slice(-5)}`,
+    kind: "file",
+    target: pos.target,
+    atSec: pos.atSec,
+    text: "",
+    audioFile: "",
+    voice: "",
+    gainDb: 0,
+    duckMusic: true,
+    duckGain: 0.22,
+  });
+  _stMarkDirty("voice");
+  _stRenderDrops(spec);
+  const wrap = $("stDropsWrap_" + sid);
+  if (wrap && typeof wrap.scrollIntoView === "function") wrap.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+function stStampDropTime(id, idx) {
+  const drops = _stEnsureDropsDraft(id);
+  if (!drops[idx]) return;
+  const pos = _stPlayheadTargetAndSec();
+  drops[idx].target = pos.target;
+  drops[idx].atSec = pos.atSec;
+  _stMarkDirty("voice");
+  const spec = _stSpec(id);
+  if (spec) _stRenderDrops(spec);
+}
+function stRemoveDrop(id, idx) {
+  const drops = _stEnsureDropsDraft(id);
+  drops.splice(idx, 1);
+  _stMarkDirty("voice");
+  const spec = _stSpec(id);
+  if (spec) _stRenderDrops(spec);
+}
+async function stUploadDropFile(id, idx, inputEl) {
+  const f = inputEl && inputEl.files && inputEl.files[0];
+  if (inputEl) inputEl.value = "";
+  if (!f || _st.busy) return;
+  _stBusy("upload");
+  _stSetOut(`Uploading audio drop ${f.name}…`, "");
+  let r;
+  try {
+    const fd = new FormData();
+    fd.append("file", f);
+    fd.append("role", "drop");
+    r = await _stJson(await fetch(`/api/shows/${encodeURIComponent(id)}/inbox/upload`, { method: "POST", body: fd }));
+  } catch (e) {
+    r = { ok: false, error: String(e && e.message || e) };
+  } finally {
+    _stBusy("");
+  }
+  if (r && r.ok) {
+    _stAdoptInbox(id, r.inbox);
+    const drops = _stEnsureDropsDraft(id);
+    if (drops[idx]) {
+      drops[idx].kind = "file";
+      drops[idx].audioFile = r.savedFile;
+      if (!drops[idx].text) drops[idx].text = "";
+    }
+    _stMarkDirty("voice");
+    const spec = _stSpec(id);
+    if (spec) _stRenderDrops(spec);
+    _stSetOut(`✓ Uploaded ${r.savedFile} — click “💾 Save drops & update show” to bake it in.`, "ok");
+  } else {
+    _stSetOut(`✗ ${(r && r.error) || "Drop upload failed"}`, "err");
+  }
+}
+async function stSaveDrops(id, btn) {
+  const drops = _stEnsureDropsDraft(id);
+  const cleaned = drops.filter(d => (d.kind === "file" ? Boolean(d.audioFile) : Boolean(String(d.text || "").trim())));
+  if (cleaned.length !== drops.length) {
+    _stSetOut("⚠ Empty drop row(s) skipped — enter text or pick an audio file first.", "warn");
+  }
+  const res = await _stSaveConfig(id, { speechCues: cleaned }, "voice", "timed drops");
+  if (res && res.ok) {
+    _st.dropsFor = id;
+    _st.dropsDraft = JSON.parse(JSON.stringify((res.show && res.show.speechCues) || cleaned));
+    const spec = _stSpec(id);
+    if (spec) { _stRenderDrops(spec); if (_rsState.spec && _rsState.spec.id === id) { _rsState.spec.speechCues = spec.speechCues; _rsRenderCueLanes(); } }
+  }
+  return res;
+}
+
 function _stAdoptInbox(sid, inbox) {
   if (!inbox || sid !== _rsState.showId) return false;
   _st.inbox = inbox;
@@ -1623,6 +1850,7 @@ async function stLoadInbox(id) {
       if (spec) {
         _stRenderSlots(spec);
         _stRenderTakes(spec);
+        _stRenderDrops(spec);
       }
     }
     if (r.clipGenJob && r.clipGenJob.running && !_clipGenPollTimers[sid]) pollShowClipsJob(sid, $('shGenClipsBtn_' + sid));
@@ -1861,6 +2089,8 @@ async function stSaveSettings(id, btn) {
   if (g('shCompEye_')) body.companionEyebrow = g('shCompEye_').value.trim();
   if (g('shCompHead_')) body.companionHeadline = g('shCompHead_').value.trim();
   if (g('shCompFoot_')) body.companionFooter = g('shCompFoot_').value.trim();
+  if (g('shFootSize_')) body.overlayFooterSize = Math.max(24, Math.min(64, Math.round(n('shFootSize_', 32))));
+  if (g('shOvBg_')) body.overlayBackdrop = g('shOvBg_').checked;
   if (body.denonVol != null && (body.denonVol < 30 || body.denonVol > 75)) {
     _stSetOut('✗ Denon volume must be between 30 and 75.', 'err');
     return null;
