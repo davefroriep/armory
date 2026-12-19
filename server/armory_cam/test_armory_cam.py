@@ -20171,6 +20171,102 @@ console.log('OK');
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_show_video_stale_detection_uses_bake_inputs_and_palette_follows_bake(self) -> None:
+        """Regression: the "video out of date" strip must notice removed clips, a newly locked
+        voice take and baked-in setting changes (not just newer clip mtimes); the title art must
+        use the palette chosen for the bake; regenerated clips own their slot; the editor must not
+        adopt another show's inbox after a show switch."""
+        tmp = Path(tempfile.mkdtemp(prefix="armory_show_stale_"))
+        ffmpeg_bin = r"C:\Users\davef\Tools\ffmpeg\bin\ffmpeg.exe"
+        try:
+            if not Path(ffmpeg_bin).is_file():
+                self.skipTest("ffmpeg not available")
+            d = sd.ShowDirector(root_dir=tmp / "director", ffmpeg_bin=ffmpeg_bin, allow_network=False, sleep_fn=lambda _s: None)
+            sid = "jenna_walkin"
+            idir = d.inbox_dir_for(sid)
+            for nm, col in (("act1_tunnel.mp4", "red"), ("act2_build.mp4", "green"), ("act3_drop.mp4", "blue")):
+                subprocess.run([
+                    ffmpeg_bin, "-y", "-f", "lavfi", "-i", f"color=c={col}:s=320x180:d=1.2:r=30",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(idir / nm),
+                ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            t_dir = idir / "takes"
+            t_dir.mkdir(exist_ok=True)
+            for i, hz in ((1, 330), (2, 440)):
+                subprocess.run([
+                    ffmpeg_bin, "-y", "-f", "lavfi", "-i", f"sine=frequency={hz}:duration=1.5",
+                    "-ar", "48000", "-ac", "2", str(t_dir / f"take{i}.wav"),
+                ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.assertTrue(d.lock_voice_take(sid, "take1.wav").get("ok"))
+
+            def status() -> dict:
+                return d.show_video_status(d.get_show(sid))
+
+            # The title overlay must be drawn with the bake's palette, not the show's previous one
+            seen_palettes: list[str] = []
+            real_overlay = d._build_sphere_title_overlay_png
+
+            def spy(spec_arg, out_png, *, include_headline):
+                seen_palettes.append(spec_arg.companion_palette)
+                return real_overlay(spec_arg, out_png, include_headline=include_headline)
+
+            with mock.patch.object(d, "_build_sphere_title_overlay_png", side_effect=spy):
+                bake = d.bake_show_from_inbox(sid, preset="pink_vip", drop_sec=2.5, total_sec=6.0)
+            self.assertTrue(bake.get("ok"), bake)
+            self.assertEqual(set(seen_palettes), {"pink_vip"})
+            self.assertEqual(d.get_show(sid).companion_palette, "pink_vip")
+            meta = d._read_show_meta(sid)
+            for k in ("inputSig", "inputFiles", "inputExtraSig", "inputSettingsSig"):
+                self.assertIn(k, meta)
+            self.assertFalse(status()["videoStale"], status())
+            self.assertTrue(d.build_show_multimedia(sid, force=False).get("cached"))
+
+            # 1. Removing a clip (no newer mtime anywhere) must mark the video stale
+            self.assertTrue(d.remove_inbox_file(sid, "act2_build.mp4")["ok"])
+            st = status()
+            self.assertTrue(st["videoStale"], st)
+            self.assertIn("act2_build.mp4 was removed", st["videoStaleReason"])
+            self.assertTrue(d.bake_show_from_inbox(sid, preset="pink_vip").get("ok"))
+            self.assertFalse(status()["videoStale"])
+
+            # 2. Locking a different voice take marks it stale
+            self.assertTrue(d.lock_voice_take(sid, "take2.wav").get("ok"))
+            st = status()
+            self.assertTrue(st["videoStale"], st)
+            self.assertIn("voice take", st["videoStaleReason"])
+            self.assertTrue(d.bake_show_from_inbox(sid, preset="pink_vip").get("ok"))
+
+            # 3. A baked-in setting changed without a rebuild (e.g. AI Tweak applies rebuild=False)
+            d.update_show(sid, {"djDropSec": 3.0}, rebuild=False)
+            st = status()
+            self.assertTrue(st["videoStale"], st)
+            self.assertIn("settings", st["videoStaleReason"])
+            d.update_show(sid, {"djDropSec": 2.5, "denonVol": 50, "triggersText": "jenna stale test"}, rebuild=False)
+            self.assertFalse(status()["videoStale"], status())  # back to baked value; non-media edits never stale
+
+            # 4. A freshly generated clip owns its slot (older same-role uploads set aside, not deleted)
+            shutil.copy2(idir / "act3_drop.mp4", idir / "act1_upload.mp4")
+            moved = d._archive_role_leftovers(sid, [{"ok": True, "role": "act1", "filename": "act1_tunnel.mp4"}])
+            self.assertEqual(moved, ["act1_upload.mp4"])
+            self.assertTrue((idir / "act1_tunnel.mp4").is_file())
+            self.assertTrue(any(p.name.endswith("act1_upload.mp4") for p in (idir / "_replaced").iterdir()))
+            self.assertEqual(d._archive_role_leftovers(sid, [{"ok": False, "role": "act3", "filename": "act3_drop.mp4"}]), [])
+
+            # 5. Metas from before input fingerprints fall back to the mtime check (no false alarm)
+            meta = d._read_show_meta(sid)
+            self.assertTrue(d.bake_show_from_inbox(sid, preset="pink_vip").get("ok"))
+            meta = d._read_show_meta(sid)
+            for k in ("inputSig", "inputFiles", "inputExtraSig", "inputSettingsSig"):
+                meta.pop(k, None)
+            d.show_meta_path(sid).write_text(json.dumps(meta), encoding="utf-8")
+            self.assertIsNone(d._inbox_bake_stale_reason(d.get_show(sid), meta))
+            self.assertFalse(status()["videoStale"], status())
+
+            html = ac.DASHBOARD_HTML
+            for tok in ("function _stAdoptInbox(", "_st.inboxLoading", "staleClips", "_stOutFor("):
+                self.assertIn(tok, html, msg=tok)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

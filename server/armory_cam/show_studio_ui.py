@@ -990,6 +990,7 @@ const _st = {
   dirty: { voice: false, settings: false },
   inbox: null,
   inboxFor: '',
+  inboxLoading: '',
   busy: '',
   autoBake: true,
   openDet: new Set(),
@@ -1227,7 +1228,7 @@ function _stRenderEditorBody(spec) {
   _stRefreshDynamic(spec);
   if (_st.inboxFor !== spec.id) {
     _st.inbox = null;
-    stLoadInbox(spec.id);
+    if (_st.inboxLoading !== spec.id) stLoadInbox(spec.id);
   } else {
     _stRenderSlots(spec);
     _stRenderTakes(spec);
@@ -1478,7 +1479,11 @@ function _stRenderSlots(spec) {
   if (!spec) return;
   const box = $('stSlots_' + spec.id);
   if (!box) return;
-  if (_st.inboxFor !== spec.id || !_st.inbox) { box.innerHTML = '<div class="st-sub">Loading clips…</div>'; return; }
+  if (_st.inboxFor !== spec.id || !_st.inbox) {
+    box.innerHTML = '<div class="st-sub">Loading clips…</div>';
+    if (spec.id === _rsState.showId && _st.inboxLoading !== spec.id) stLoadInbox(spec.id);
+    return;
+  }
   const id = escHtml(spec.id);
   const { byRole, extras } = _stSlotItems();
   const drop = Number(spec.djDropSec || 13.67);
@@ -1530,27 +1535,45 @@ function _stRenderTakes(spec) {
     : '<div class="st-sub">No takes yet — generate 3 above.</div>';
 }
 
+// The editor holds ONE show's inbox. Responses for a show that is no longer selected
+// (e.g. a bake/upload that finished after Dave switched shows) must never replace it,
+// otherwise the selected show's clip slots stay stuck on "Loading clips…".
+function _stAdoptInbox(sid, inbox) {
+  if (!inbox || sid !== _rsState.showId) return false;
+  _st.inbox = inbox;
+  _st.inboxFor = sid;
+  return true;
+}
+// Status lines for a show that is no longer on screen go to a toast instead of the editor.
+function _stOutFor(id, msg, cls) {
+  if (id === _rsState.showId) _stSetOut(msg, cls);
+  else if (msg) showToast(msg, cls === 'err' ? 'err' : 'ok');
+}
+
 async function stLoadInbox(id) {
   const sid = id || _rsState.showId;
   if (!sid) return null;
+  _st.inboxLoading = sid;
   try {
     const r = await _stJson(await fetch(`/api/shows/${encodeURIComponent(sid)}/inbox`));
     if (!r || !r.ok) {
       if (_rsState.showId === sid) _stSetOut(`✗ Could not read this show's clips: ${(r && r.error) || 'error'}`, 'err');
       return null;
     }
-    _st.inbox = r;
-    _st.inboxFor = sid;
-    const spec = _stSpec(sid);
-    if (spec && _rsState.showId === sid) {
-      _stRenderSlots(spec);
-      _stRenderTakes(spec);
+    if (_stAdoptInbox(sid, r)) {
+      const spec = _stSpec(sid);
+      if (spec) {
+        _stRenderSlots(spec);
+        _stRenderTakes(spec);
+      }
     }
     if (r.clipGenJob && r.clipGenJob.running && !_clipGenPollTimers[sid]) pollShowClipsJob(sid, $('shGenClipsBtn_' + sid));
     return r;
   } catch (e) {
     if (_rsState.showId === sid) _stSetOut(`✗ Inbox scan failed: ${e}`, 'err');
     return null;
+  } finally {
+    if (_st.inboxLoading === sid) _st.inboxLoading = '';
   }
 }
 function scanShowInbox(id) { return stLoadInbox(id); }
@@ -1583,9 +1606,18 @@ async function stRemoveSlot(id, role) {
   stClosePreview(id);
   const r = await _stPost(`/api/shows/${encodeURIComponent(id)}/inbox/remove`, { filename: c.name });
   if (r && r.ok) {
-    if (r.inbox) { _st.inbox = r.inbox; _st.inboxFor = id; }
+    _stAdoptInbox(id, r.inbox);
     await loadShows();
-    _stSetOut(`✓ Removed ${c.name}. Click “⚡ Bake show video” when you're done changing clips.`, 'ok');
+    const spec = _stSpec(id);
+    const auto = $('stAutoBake_' + id) ? $('stAutoBake_' + id).checked : _st.autoBake;
+    const hasClips = Boolean(r.inbox && Array.isArray(r.inbox.clips) && r.inbox.clips.length);
+    if (auto && hasClips && spec && spec.videoModeResolved === 'clips' && spec.videoStale && id === _rsState.showId) {
+      await stBake(id, null, { prefix: `✓ Removed ${c.name} · ` });
+    } else if (!hasClips && spec && spec.threeScreenVideo) {
+      _stSetOut(`✓ Removed ${c.name}. This show has no clips left — add some, or switch the main video to “Song music video”.`, 'warn');
+    } else {
+      _stSetOut(`✓ Removed ${c.name}.${spec && spec.videoStale ? ' Click “⚡ Bake show video” when you’re done changing clips.' : ''}`, spec && spec.videoStale ? 'warn' : 'ok');
+    }
   } else {
     _stSetOut(`✗ ${(r && r.error) || 'Remove failed'}`, 'err');
   }
@@ -1627,11 +1659,7 @@ async function stUploadFiles(id, fileList, role) {
         if (r.unchanged) note += ' (identical, already there)';
         if (Array.isArray(r.replaced) && r.replaced.length) note += ` (old ${r.replaced.join(', ')} set aside)`;
         notes.push(note);
-        if (r.inbox) {
-          _st.inbox = r.inbox;
-          _st.inboxFor = id;
-          _stRenderSlots(_stSpec(id));
-        }
+        if (_stAdoptInbox(id, r.inbox)) _stRenderSlots(_stSpec(id));
       } else {
         failed++;
         notes.push(`✗ ${f.name}: ${(r && r.error) || 'upload failed'}`);
@@ -1643,16 +1671,19 @@ async function stUploadFiles(id, fileList, role) {
   await loadShows();
   const summary = notes.join(' · ');
   const auto = $('stAutoBake_' + id) ? $('stAutoBake_' + id).checked : _st.autoBake;
-  if (changed > 0 && !failed && auto) {
+  const spec = _stSpec(id);
+  // Re-selecting the same clips must still fix an out-of-date show video (that was the
+  // original "I picked the MP4s again and the preview never changed" trap).
+  const staleClips = Boolean(spec && spec.videoStale && spec.videoModeResolved === 'clips');
+  if ((changed > 0 || staleClips) && !failed && auto && id === _rsState.showId) {
     await stBake(id, null, { prefix: `${summary} · ` });
     return;
   }
-  const spec = _stSpec(id);
   let tail = '';
   if (changed > 0) tail = ' — click “⚡ Bake show video” to update the preview.';
   else if (!failed && spec && spec.videoStale) tail = ' — nothing new, but the show video is out of date: click “⚡ Bake show video”.';
-  else if (!failed) tail = ' — nothing changed.';
-  _stSetOut(summary + tail, failed ? 'err' : (changed ? 'warn' : 'ok'));
+  else if (!failed) tail = ' — nothing changed; the show video already uses these clips.';
+  _stOutFor(id, summary + tail, failed ? 'err' : (changed ? 'warn' : 'ok'));
 }
 
 async function stBake(id, btn, opts = {}) {
@@ -1668,12 +1699,13 @@ async function stBake(id, btn, opts = {}) {
     _stBusy('');
   }
   if (r && r.status) renderShows(r.status); else await loadShows();
-  await stLoadInbox(id);
+  if (id === _rsState.showId) await stLoadInbox(id);
   if (r && r.ok) {
-    _stSetOut(`${opts.prefix || ''}✓ Baked ${r.sizeMb} MB · ${r.totalDurationSec} s — the Room Preview now plays the new video.`, 'ok');
-    showToast(`✓ Baked ${id} (${r.sizeMb} MB)`, 'ok');
+    const where = id === _rsState.showId ? 'the Room Preview now plays the new video' : 'select it to preview';
+    if (id === _rsState.showId) _stSetOut(`${opts.prefix || ''}✓ Baked ${r.sizeMb} MB · ${r.totalDurationSec} s — ${where}.`, 'ok');
+    showToast(`✓ Baked ${(_stSpec(id) && _stSpec(id).name) || id} (${r.sizeMb} MB)`, 'ok');
   } else {
-    _stSetOut(`${opts.prefix || ''}✗ Bake failed: ${(r && r.error) || 'error'}`, 'err');
+    if (id === _rsState.showId) _stSetOut(`${opts.prefix || ''}✗ Bake failed: ${(r && r.error) || 'error'}`, 'err');
     showToast(`✗ ${(r && r.error) || 'Bake failed'}`, 'err');
   }
   return r;

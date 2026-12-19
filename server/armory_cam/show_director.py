@@ -3941,7 +3941,7 @@ class ShowDirector:
             return mode
         return "clips" if self.inbox_video_clip_paths(spec.id) else "source"
 
-    def _inbox_bake_input_sig(
+    def _inbox_bake_input_parts(
         self,
         spec: ShowSpec,
         *,
@@ -3950,8 +3950,8 @@ class ShowDirector:
         total_sec: float,
         overlay_title: bool,
         include_music: bool,
-    ) -> str:
-        """Fingerprint every input of an inbox bake so unchanged shows are never re-encoded."""
+    ) -> dict[str, Any]:
+        """Every input of an inbox bake, grouped so a stale video can say *what* changed."""
         idir = self.inbox_dir / spec.id
         files: list[str] = []
         if idir.is_dir():
@@ -3963,18 +3963,76 @@ class ShowDirector:
             if fname:
                 extra.append(_file_fingerprint(self.sources_dir / fname))
         media_spec = {k: v for k, v in spec.to_dict().items() if k not in NON_MEDIA_SPEC_KEYS}
-        parts = [
+        head = [
             "inbox-v2",
             f"preset={preset}",
             f"drop={drop_sec:.2f}",
             f"total={total_sec:.2f}",
             f"title={int(bool(overlay_title))}",
             f"music={int(bool(include_music))}",
-            "files=" + "|".join(files),
-            "extra=" + "|".join(extra),
-            "spec=" + json.dumps(media_spec, sort_keys=True),
         ]
-        return hashlib.sha1("\n".join(parts).encode("utf-8")).hexdigest()[:16]
+        spec_json = json.dumps(media_spec, sort_keys=True)
+        joined = "\n".join([*head, "files=" + "|".join(files), "extra=" + "|".join(extra), "spec=" + spec_json])
+        return {
+            "sig": hashlib.sha1(joined.encode("utf-8")).hexdigest()[:16],
+            "files": files,
+            "extraSig": hashlib.sha1("|".join(extra).encode("utf-8")).hexdigest()[:12],
+            "settingsSig": hashlib.sha1("\n".join([*head, spec_json]).encode("utf-8")).hexdigest()[:12],
+        }
+
+    def _inbox_bake_input_sig(
+        self,
+        spec: ShowSpec,
+        *,
+        preset: str,
+        drop_sec: float,
+        total_sec: float,
+        overlay_title: bool,
+        include_music: bool,
+    ) -> str:
+        """Fingerprint every input of an inbox bake so unchanged shows are never re-encoded."""
+        return str(self._inbox_bake_input_parts(
+            spec, preset=preset, drop_sec=drop_sec, total_sec=total_sec,
+            overlay_title=overlay_title, include_music=include_music,
+        )["sig"])
+
+    def _inbox_bake_stale_reason(self, spec: ShowSpec, meta: dict[str, Any]) -> str | None:
+        """Compare the last inbox bake's recorded inputs with the show as it is now.
+
+        Returns None when the bake predates input fingerprints (caller falls back to mtimes),
+        "" when the video is current (an automatic rebuild would be a cache hit), otherwise a
+        plain-English reason (clip added/removed/replaced, voice take or song changed, settings).
+        """
+        old_sig = str(meta.get("inputSig") or "")
+        if not old_sig:
+            return None
+        drop, total = self._bake_effective_timing(spec, None, None)
+        now = self._inbox_bake_input_parts(
+            spec,
+            preset=spec.companion_palette or "sphere_gold",
+            drop_sec=drop,
+            total_sec=total,
+            overlay_title=bool(meta.get("overlayTitle", True)),
+            include_music=bool(meta.get("includeMusic", True)),
+        )
+        if now["sig"] == old_sig:
+            return ""
+        old_files = meta.get("inputFiles")
+        if isinstance(old_files, list):
+            def _by_name(fps: list[Any]) -> dict[str, str]:
+                return {str(fp).split(":", 1)[0]: str(fp) for fp in fps}
+            o, n = _by_name(old_files), _by_name(now["files"])
+            notes = [f"{nm} was removed" for nm in sorted(set(o) - set(n))]
+            notes += [f"{nm} was added" for nm in sorted(set(n) - set(o))]
+            notes += [f"{nm} was replaced" for nm in sorted(set(o) & set(n)) if o[nm] != n[nm]]
+            if notes:
+                more = f" (+{len(notes) - 3} more)" if len(notes) > 3 else ""
+                return f"Clips changed since the last bake: {', '.join(notes[:3])}{more}."
+            if meta.get("inputExtraSig") and meta.get("inputExtraSig") != now["extraSig"]:
+                return "The locked voice take or the song changed since the last bake."
+            if meta.get("inputSettingsSig") and meta.get("inputSettingsSig") != now["settingsSig"]:
+                return "Show settings that are baked into the video (timing, script, title text or palette) changed since the last bake."
+        return "The clips, voice or show settings changed since the last bake."
 
     def show_video_status(self, spec: ShowSpec) -> dict[str, Any]:
         """Explain where the current show MP4 came from and whether it is out of date."""
@@ -3995,6 +4053,8 @@ class ShowDirector:
                     if mode_resolved == "clips"
                     else "The show video was baked from inbox clips, but this show is set to use the song video."
                 )
+            elif mode_resolved == "clips" and (sig_reason := self._inbox_bake_stale_reason(spec, meta)) is not None:
+                stale_reason = sig_reason
             elif mode_resolved == "clips":
                 newer = [p.name for p in self.inbox_video_clip_paths(sid) if p.stat().st_mtime > mp4_mtime + 1.0]
                 comp = [
@@ -5358,6 +5418,26 @@ class ShowDirector:
                 out.append(f)
         return out
 
+    def _archive_role_leftovers(self, show_id: str, clips: list[Any]) -> list[str]:
+        """For each successfully written clip, move other inbox clips with the same role to `_replaced/`."""
+        sid = _safe_show_id(show_id)
+        idir = self.inbox_dir / sid
+        moved: list[str] = []
+        for c in clips:
+            if not isinstance(c, dict) or not c.get("ok"):
+                continue
+            fname = str(c.get("filename") or "").strip()
+            if not fname or "/" in fname or "\\" in fname:
+                continue
+            keep = idir / fname
+            role = classify_inbox_clip_role(fname)
+            if role == "clip" or not keep.is_file():
+                continue
+            for other in self._inbox_files_for_role(sid, role):
+                if other.name != keep.name and self._archive_inbox_file(sid, other) is not None:
+                    moved.append(other.name)
+        return moved
+
     def _archive_inbox_file(self, show_id: str, path: Path) -> Path | None:
         """Move an inbox file into `inbox/<id>/_replaced/` (recoverable, never deleted)."""
         arch = self.inbox_dir / _safe_show_id(show_id) / "_replaced"
@@ -5463,12 +5543,41 @@ class ShowDirector:
         idir.mkdir(parents=True, exist_ok=True)
         inb_dst = idir / f"companion{src.suffix.lower()}"
         ren_dst = self.companion_mp4_path(sid)
+        meta_before = self._read_show_meta(sid)
+        was_current = bool(meta_before.get("bakedFromInbox")) and self._inbox_bake_stale_reason(spec, meta_before) == ""
         shutil.copy2(src, inb_dst)
         shutil.copy2(src, ren_dst)
         if spec.screen_routing.get("spin") == "companion":
             self.ensure_companion_audio_mp4(sid, force=True)
         upd = self.update_show(sid, {"companionVideoFile": ren_dst.name}, rebuild=False)
+        if was_current:
+            # The library clip was copied straight into the rendered companion, so the main
+            # show video is still current: record the new inbox state instead of flagging it stale.
+            self._refresh_inbox_bake_inputs(sid)
+            upd["status"] = self.status_dict()
         return {"ok": True, "appliedFile": fname, "show": upd.get("show"), "status": upd.get("status")}
+
+    def _refresh_inbox_bake_inputs(self, show_id: str) -> None:
+        sid = _safe_show_id(show_id)
+        spec = self.get_show(sid)
+        meta = self._read_show_meta(sid)
+        if spec is None or not meta.get("bakedFromInbox"):
+            return
+        drop, total = self._bake_effective_timing(spec, None, None)
+        parts = self._inbox_bake_input_parts(
+            spec, preset=spec.companion_palette or "sphere_gold", drop_sec=drop, total_sec=total,
+            overlay_title=bool(meta.get("overlayTitle", True)), include_music=bool(meta.get("includeMusic", True)),
+        )
+        meta.update({
+            "inputSig": parts["sig"],
+            "inputFiles": parts["files"],
+            "inputExtraSig": parts["extraSig"],
+            "inputSettingsSig": parts["settingsSig"],
+        })
+        meta_path = self.show_meta_path(sid)
+        tmp_meta = meta_path.with_name(f"{meta_path.stem}.tmp{meta_path.suffix}")
+        tmp_meta.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        replace_file_robust(tmp_meta, meta_path)
 
     def generate_voice_takes(
         self,
@@ -5631,10 +5740,17 @@ class ShowDirector:
             progress_cb=progress_cb,
         )
         if res.get("ok"):
-            comp_info = (res.get("results") or {}).get("companion") or {}
+            comp_info = (res.get("results") or {}).get("companion") or next(
+                (c for c in (res.get("clips") or []) if isinstance(c, dict) and c.get("ok") and c.get("role") == "companion"),
+                {},
+            )
             comp_p_str = str(comp_info.get("path") or "").strip()
             if comp_p_str and Path(comp_p_str).is_file():
                 self.archive_companion_clip(Path(comp_p_str), label=f"{sid}_companion")
+        if overwrite:
+            # A freshly generated clip owns its slot: set aside any other clip of the same role
+            # (e.g. an earlier hand-uploaded act1_upload.mp4) so the bake can't pick the old one.
+            res["replaced"] = self._archive_role_leftovers(sid, res.get("clips") or [])
         if res.get("ok") and auto_bake:
             bake_res = self.bake_show_from_inbox(sid, preset=eff_preset)
             res["bake"] = bake_res
@@ -5996,8 +6112,14 @@ class ShowDirector:
                     v_cur = "basev"
                     next_idx = 3
                 if overlay_title:
-                    ok_pre = self._build_sphere_title_overlay_png(spec, tmp_pre_png, include_headline=False)
-                    ok_hero = self._build_sphere_title_overlay_png(spec, tmp_hero_png, include_headline=True)
+                    # Title art must use the palette chosen for THIS bake (it is persisted below),
+                    # not the show's previous palette.
+                    look_spec = (
+                        spec if (spec.companion_palette or "sphere_gold") == preset
+                        else ShowSpec.from_dict({**spec.to_dict(), "companionPalette": preset})
+                    )
+                    ok_pre = self._build_sphere_title_overlay_png(look_spec, tmp_pre_png, include_headline=False)
+                    ok_hero = self._build_sphere_title_overlay_png(look_spec, tmp_hero_png, include_headline=True)
                     if ok_pre and ok_hero:
                         inputs += ["-loop", "1", "-t", f"{eff_total:.2f}", "-i", str(tmp_pre_png)]
                         inputs += ["-loop", "1", "-t", f"{eff_total:.2f}", "-i", str(tmp_hero_png)]
@@ -6138,10 +6260,16 @@ class ShowDirector:
                 # Fingerprint inputs as future automatic rebuilds will see them (post-patch spec).
                 post_spec = self.get_show(sid) or spec
                 post_drop, post_total = self._bake_effective_timing(post_spec, None, None)
-                meta["inputSig"] = self._inbox_bake_input_sig(
+                post_parts = self._inbox_bake_input_parts(
                     post_spec, preset=preset, drop_sec=post_drop, total_sec=post_total,
                     overlay_title=overlay_title, include_music=include_music,
                 )
+                meta["inputSig"] = post_parts["sig"]
+                meta["inputFiles"] = post_parts["files"]
+                meta["inputExtraSig"] = post_parts["extraSig"]
+                meta["inputSettingsSig"] = post_parts["settingsSig"]
+                meta["overlayTitle"] = bool(overlay_title)
+                meta["includeMusic"] = bool(include_music)
                 tmp_meta = meta_path.with_name(f"{meta_path.stem}.tmp{meta_path.suffix}")
                 tmp_meta.write_text(json.dumps(meta, indent=2), encoding="utf-8")
                 replace_file_robust(tmp_meta, meta_path)
