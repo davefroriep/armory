@@ -581,6 +581,25 @@ CANONICAL EXERCISES:
 """
 
 
+def _extract_usage(resp: Any) -> dict[str, int]:
+    """Safely extract Gemini ``usage_metadata`` token counts (defaults missing/None to 0)."""
+    um = getattr(resp, "usage_metadata", None)
+    if um is None:
+        return {"prompt": 0, "output": 0, "thoughts": 0, "total": 0}
+    prompt = int(getattr(um, "prompt_token_count", 0) or 0)
+    output = int(getattr(um, "candidates_token_count", 0) or 0)
+    thoughts = int(getattr(um, "thoughts_token_count", 0) or 0)
+    total = int(getattr(um, "total_token_count", 0) or (prompt + output + thoughts))
+    return {"prompt": prompt, "output": output, "thoughts": thoughts, "total": total}
+
+
+def _add_usage(acc: dict[str, int], u: dict[str, int] | None) -> None:
+    if not isinstance(u, dict):
+        return
+    for key in ("prompt", "output", "thoughts", "total"):
+        acc[key] = int(acc.get(key) or 0) + int(u.get(key) or 0)
+
+
 def is_spend_cap_error(exc_or_msg: Any) -> bool:
     s = str(exc_or_msg or "").lower()
     return ("monthly spending cap" in s) or ("spend cap" in s)
@@ -769,6 +788,7 @@ def run_stage1b_for_clip(client: Any, clip: dict[str, Any], root: Path = DEFAULT
                 config=types.GenerateContentConfig(**cfg_kwargs),
             )
             data = json.loads((resp.text or "").strip())
+            usage = _extract_usage(resp)
             cand = bool(data.get("candidate_lift"))
             reason = str(data.get("reason") or "").replace("\n", " ").strip()[:100]
             if not cand:
@@ -790,12 +810,14 @@ def run_stage1b_for_clip(client: Any, clip: dict[str, Any], root: Path = DEFAULT
                     "estimated_reps": None,
                     "strip_rel": f"crops/{strip_p.name}",
                     "reason": f"[1b] {reason}",
+                    "usage_stage1b": usage,
                 }
             return {
                 "stage1b_status": "done",
                 "stage1b_candidate": True,
                 "strip_rel": f"crops/{strip_p.name}",
                 "stage1b_reason": reason,
+                "usage_stage1b": usage,
             }
         except Exception as exc:
             if is_spend_cap_error(exc):
@@ -890,6 +912,7 @@ def run_stage2_for_clip(
                 config=types.GenerateContentConfig(**cfg_kwargs),
             )
             data = json.loads((resp.text or "").strip())
+            usage = _extract_usage(resp)
             is_lift = bool(data.get("is_lift"))
             ex_id = str(data.get("ex_id") or "other").strip()
             if ex_id not in ex_id_set:
@@ -943,6 +966,7 @@ def run_stage2_for_clip(
                 "thumb_rel": f"crops/{thumb_path.name}" if thumb_path.exists() else None,
                 "video_kb": round(len(mp4_bytes) / 1024.0, 1),
                 "sampled_fps": used_fps,
+                "usage_stage2": usage,
             }
         except Exception as exc:
             if is_spend_cap_error(exc):
@@ -1077,6 +1101,7 @@ def run_stage3_for_clip(
                 config=types.GenerateContentConfig(**cfg_kwargs),
             )
             data = json.loads((resp.text or "").strip())
+            usage = _extract_usage(resp)
             vcheck = str(data.get("venue_check") or venue).lower().strip()
             if vcheck not in VALID_VENUES:
                 vcheck = venue
@@ -1113,6 +1138,7 @@ def run_stage3_for_clip(
                 "solver_notes": str(solver.get("notes") or ""),
                 "solver_suggestions_lb": solver.get("suggestions_lb") or [],
                 "needs_verify": bool(solver.get("needs_verify") or vis != "clear" or float(data.get("confidence") or 0.0) < 0.78),
+                "usage_stage3": usage,
             }
         except Exception as exc:
             if is_spend_cap_error(exc):
@@ -1268,6 +1294,7 @@ def run_batch(
         "trimmed": 0,
         "lifts_found": 0,
         "non_lifts": 0,
+        "tokens": {"prompt": 0, "thoughts": 0, "output": 0, "total": 0},
     }
 
     # --- Stage 1b: Recall-first 5-frame contact-strip triage ---
@@ -1291,6 +1318,7 @@ def run_batch(
                     return summary
                 doc["clips"][k].update(patch)
                 ltp.save_manifest_atomic(doc, root)
+                _add_usage(summary["tokens"], patch.get("usage_stage1b"))
                 completed += 1
                 if patch.get("stage1b_status") == "done":
                     consec_err = 0
@@ -1337,6 +1365,7 @@ def run_batch(
                     with _MANIFEST_EDIT_LOCK:
                         doc["clips"][k].update(patch)
                         ltp.save_manifest_atomic(doc, root)
+                    _add_usage(summary["tokens"], patch.get("usage_stage2"))
                     completed += 1
                     if patch.get("stage2_status") == "done":
                         consec_err = 0
@@ -1380,6 +1409,28 @@ def run_batch(
                         summary["status"] = "SPEND_CAP_HIT"
                         summary["error"] = patch.get("spend_cap_error")
                         return summary
+                    with _MANIFEST_EDIT_LOCK:
+                        doc["clips"][k].update(patch)
+                        ltp.save_manifest_atomic(doc, root)
+                    _add_usage(summary["tokens"], patch.get("usage_stage3"))
+                    completed += 1
+                    if patch.get("stage3_status") == "done":
+                        consec_err = 0
+                        summary["stage3_done"] += 1
+                    else:
+                        consec_err += 1
+                        summary["stage3_err"] += 1
+                    elapsed = time.time() - t0
+                    eta = (elapsed / completed) * (len(todo_s3) - completed) if completed else 0
+                    if progress_cb:
+                        c = doc["clips"][k]
+                        progress_cb(
+                            f"[Stage3 {completed}/{len(todo_s3)} {completed * 100 // len(todo_s3)}%] "
+                            f"{c.get('original_name')} -> {c.get('estimated_total_lb')} lb "
+                            f"({c.get('plate_visibility')}, valid={c.get('solver_valid')}) | ETA {eta:.0f}s"
+                        )
+                    if consec_err >= 4:
+                        raise RuntimeError("Aborting Stage 3: 4 consecutive Gemini errors")
 
     # --- Optional Trim ---
     if do_trim:

@@ -17,6 +17,7 @@ if str(_HERE) not in sys.path:
 import legacy_audit_ui as lau  # noqa: E402
 import legacy_pipeline as lp  # noqa: E402
 import legacy_takeout_pull as ltp  # noqa: E402
+import legacy_takeout_watchdog as ltw  # noqa: E402
 
 
 class TestLegacyPipeline(unittest.TestCase):
@@ -228,6 +229,51 @@ class TestLegacyPipeline(unittest.TestCase):
             self.assertEqual(j["summary"]["unprocessed"], 1)
             self.assertEqual(j["summary"]["non_lifts"], 1)
             self.assertEqual(j["summary"]["lifts"], 1)
+
+    def test_watchdog_stability_lock_and_usage_extraction(self) -> None:
+        # 1. Stability state machine
+        st0 = {"status": "waiting", "stable_ticks": 0, "seen_signature": []}
+        act, st1 = ltw.evaluate_takeout_stability([], st0)
+        self.assertEqual((act, st1["stable_ticks"]), ("waiting", 0))
+
+        z1 = [{"id": "a", "name": "takeout-001.zip", "size": 1000, "modifiedTime": "2026-12-19T17:00:00Z"}]
+        act, st2 = ltw.evaluate_takeout_stability(z1, st1)
+        self.assertEqual((act, st2["stable_ticks"]), ("settling", 1))
+
+        # Size changed -> resets to tick 1
+        z1_grow = [{"id": "a", "name": "takeout-001.zip", "size": 2000, "modifiedTime": "2026-12-19T17:05:00Z"}]
+        act, st3 = ltw.evaluate_takeout_stability(z1_grow, st2)
+        self.assertEqual((act, st3["stable_ticks"]), ("settling", 1))
+
+        # Unchanged on tick 2 -> ready!
+        act, st4 = ltw.evaluate_takeout_stability(z1_grow, st3)
+        self.assertEqual((act, st4["stable_ticks"]), ("ready", 2))
+
+        # 2. Lock file acquire/release + stale PID recovery
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self.assertTrue(ltw.acquire_lock(root))
+            # Write stale dead PID
+            (root / ".watchdog.lock").write_text(json.dumps({"pid": 99999999}), encoding="utf-8")
+            self.assertTrue(ltw.acquire_lock(root))
+            ltw.release_lock(root)
+            self.assertFalse((root / ".watchdog.lock").exists())
+
+        # 3. _extract_usage on mock with and without usage_metadata
+        class _UM:
+            prompt_token_count = 120
+            candidates_token_count = 30
+            thoughts_token_count = 50
+            total_token_count = 200
+
+        class _Resp:
+            usage_metadata = _UM()
+
+        class _NoUM:
+            pass
+
+        self.assertEqual(lp._extract_usage(_Resp()), {"prompt": 120, "output": 30, "thoughts": 50, "total": 200})
+        self.assertEqual(lp._extract_usage(_NoUM()), {"prompt": 0, "output": 0, "thoughts": 0, "total": 0})
 
 
 if __name__ == "__main__":
