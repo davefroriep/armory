@@ -604,6 +604,36 @@ class TemporalPipelineTests(unittest.TestCase):
             finally:
                 svc.stop_background()
 
+    def test_motion_energy_suppresses_awb_led_flicker_but_keeps_real_motion(self) -> None:
+        import armory_cam_server as ac
+
+        rng = np.random.default_rng(7)
+        # Textured blue-lit room baseline
+        y_grid, x_grid = np.mgrid[0:135, 0:240]
+        tex = (30 + 25 * np.sin(x_grid * 0.15) + 20 * np.cos(y_grid * 0.2)).astype(np.float32)
+        f1 = np.zeros((135, 240, 3), dtype=np.float32)
+        f1[:, :, 0] = np.clip(tex * 1.9 + 40, 0, 255)  # Blue dominant
+        f1[:, :, 1] = np.clip(tex * 0.8 + 15, 0, 255)
+        f1[:, :, 2] = np.clip(tex * 0.5 + 10, 0, 255)  # Red low
+
+        # Reproduce Dec 18 00:30 AWB red-channel jump (+26 R, -5 B, -2 G) + mild +/-2 sensor noise
+        noise = rng.integers(-2, 3, size=f1.shape).astype(np.float32)
+        f2_awb = np.clip(f1 + np.array([-5.0, -2.0, 26.0], dtype=np.float32) + noise, 0, 255)
+        sc_awb = ac.compute_motion_energy_from_frames([f1.astype(np.uint8), f2_awb.astype(np.uint8)])
+        self.assertLess(sc_awb, 1.0, f"AWB LED jump should stay < 1.0, got {sc_awb}")
+
+        # Real localized person-sized motion on top of that exact same AWB jump must still trigger strongly
+        f2_person = f2_awb.copy()
+        f2_person[40:100, 100:130, :] = np.clip(f2_person[40:100, 100:130, :] + 110.0, 0, 255)
+        sc_person = ac.compute_motion_energy_from_frames([f1.astype(np.uint8), f2_person.astype(np.uint8)])
+        self.assertGreater(sc_person, 4.0, f"Person motion under AWB jump should score > 4.0, got {sc_person}")
+
+        # Extreme light switch / flash (dark luma=8 -> bright luma=150) must still trigger strongly
+        dark = np.clip(np.full((135, 240, 3), 8, dtype=np.int16) + rng.integers(-1, 2, size=(135, 240, 3)), 0, 255).astype(np.uint8)
+        bright = np.clip(np.full((135, 240, 3), 150, dtype=np.int16) + rng.integers(-1, 2, size=(135, 240, 3)), 0, 255).astype(np.uint8)
+        sc_flash = ac.compute_motion_energy_from_frames([dark, bright])
+        self.assertGreater(sc_flash, 10.0, f"Light switch dark->bright should score > 10.0, got {sc_flash}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

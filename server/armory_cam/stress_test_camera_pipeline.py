@@ -37,7 +37,7 @@ import nightly_clip_audit as nca  # noqa: E402
 import nightly_motion_compactor as nmc  # noqa: E402
 import pose_calibration as pc  # noqa: E402
 
-CAM_ROOT = Path(r"N:\ArmoryCam")
+CAM_ROOT = Path(r"S:\ArmoryCam")
 RAW247_ROOT = Path(r"S:\ArmoryCam_Raw247")
 VRAM_CEIL_MIB = 3950
 

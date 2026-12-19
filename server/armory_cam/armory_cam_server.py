@@ -2157,7 +2157,8 @@ def compute_motion_energy_from_frames(
     x0, y0, x1, y1 = normalize_crop(roi)
     excl_list = normalize_exclusions(list(exclusions)) if exclusions else []
 
-    prep: list[np.ndarray] = []
+    prep_bgr: list[np.ndarray] = []
+    prep_gray: list[np.ndarray] = []
     include_mask: np.ndarray | None = None
     for frm in all_frames:
         if frm is None or frm.size == 0:
@@ -2183,28 +2184,56 @@ def compute_motion_energy_from_frames(
                 )
                 cv2.fillPoly(mask_u8, [pts], 0, shift=shift)
             include_mask = mask_u8.astype(bool)
-        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-        prep.append(cv2.GaussianBlur(gray, (3, 3), 0))
+        blurred = cv2.GaussianBlur(crop, (3, 3), 0).astype(np.float32)
+        gray = 0.114 * blurred[:, :, 0] + 0.587 * blurred[:, :, 1] + 0.299 * blurred[:, :, 2]
+        prep_bgr.append(blurred)
+        prep_gray.append(gray)
 
-    if len(prep) < 2:
+    if len(prep_gray) < 2:
         return 0.0
     if include_mask is not None and not np.any(include_mask):
         return 0.0
 
-    pairs: list[tuple[int, int]] = [(i, i + 1) for i in range(len(prep) - 1)]
+    def _score_diff(diff_arr: np.ndarray) -> float:
+        vals = diff_arr[include_mask] if include_mask is not None else diff_arr
+        mean_excess = float(np.mean(np.maximum(0.0, vals - 1.5)))
+        active10 = float(np.mean(vals > 10.0)) * 100.0
+        p98 = float(np.percentile(vals, 98))
+        p98_bonus = max(0.0, p98 - 6.0) * 0.12
+        return round(0.65 * mean_excess + 0.35 * active10 + p98_bonus, 3)
+
+    pairs: list[tuple[int, int]] = [(i, i + 1) for i in range(len(prep_gray) - 1)]
     seg_start = 1 if prev_frame is not None else 0
-    if len(prep) - seg_start >= 3:
-        pairs.append((seg_start, len(prep) - 1))
+    if len(prep_gray) - seg_start >= 3:
+        pairs.append((seg_start, len(prep_gray) - 1))
 
     best = 0.0
     for idx_a, idx_b in pairs:
-        diff = cv2.absdiff(prep[idx_a], prep[idx_b])
-        vals = diff[include_mask] if include_mask is not None else diff
-        mean_diff = float(np.mean(vals))
-        active10 = float(np.mean(vals > 10)) * 100.0
-        p98 = float(np.percentile(vals, 98))
-        p98_bonus = max(0.0, p98 - 6.0) * 0.12
-        score = round(0.65 * mean_diff + 0.35 * active10 + p98_bonus, 3)
+        raw_score = _score_diff(np.abs(prep_gray[idx_b] - prep_gray[idx_a]))
+        if raw_score <= 0.0:
+            score = 0.0
+        else:
+            # Per-channel BGR robust affine alignment cancels whole-room RGB LED / AWB channel hunting
+            # while slope clamping [0.4, 2.5] preserves genuine light switches and localized motion.
+            a_bgr = prep_bgr[idx_a]
+            b_bgr = prep_bgr[idx_b]
+            aligned = np.empty_like(a_bgr)
+            for ch in range(3):
+                xa = a_bgr[:, :, ch][include_mask] if include_mask is not None else a_bgr[:, :, ch].ravel()
+                xb = b_bgr[:, :, ch][include_mask] if include_mask is not None else b_bgr[:, :, ch].ravel()
+                ma = float(np.median(xa))
+                mb = float(np.median(xb))
+                da = xa - ma
+                db = xb - mb
+                denom = float(np.dot(da, da))
+                slope = max(0.4, min(2.5, float(np.dot(da, db)) / denom if denom > 1e-3 else 1.0))
+                # Bound intercept so mild LED/AWB jumps (up to ~+/-30 per channel) cancel out
+                # while real room light switches or flashes still trigger strongly.
+                intercept = max(-32.0, min(32.0, mb - slope * ma))
+                aligned[:, :, ch] = np.clip(slope * a_bgr[:, :, ch] + intercept, 0.0, 255.0)
+            ga_al = 0.114 * aligned[:, :, 0] + 0.587 * aligned[:, :, 1] + 0.299 * aligned[:, :, 2]
+            aff_score = _score_diff(np.abs(prep_gray[idx_b] - ga_al))
+            score = min(raw_score, aff_score)
         if score > best:
             best = score
     return min(100.0, best)

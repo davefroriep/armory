@@ -876,10 +876,10 @@ def _nvidia_vram_used_mib() -> int:
 
 
 def run_suite_4_real_clip_replay() -> dict[str, Any]:
-    clips_dir = Path(r"N:\ArmoryCam\clicker_clips")
+    clips_dir = Path(r"S:\ArmoryCam\clicker_clips")
     wav_paths = sorted(p for p in clips_dir.glob("*.wav") if not p.name.endswith("_pc.wav"))
     if not wav_paths:
-        return {"skipped": True, "reason": "No clips in N:\\ArmoryCam\\clicker_clips"}
+        return {"skipped": True, "reason": "No clips in S:\\ArmoryCam\\clicker_clips"}
 
     rv._register_cuda_dll_dirs()
     import torch
