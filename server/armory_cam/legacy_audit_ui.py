@@ -1,0 +1,853 @@
+"""Stage 3/4 Review UI (`/legacy-audit`) + Flask route registration for Legacy Lift Archive.
+
+Mounts cleanly on `ArmoryCamDVR` (`http://192.168.1.152:8766/legacy-audit`) with zero
+impact on live `S:\\ArmoryCam\\clips\\`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+from flask import Flask, Response, jsonify, request, send_file
+
+try:
+    from . import legacy_pipeline as lp
+    from . import legacy_takeout_pull as ltp
+except ImportError:
+    import legacy_pipeline as lp
+    import legacy_takeout_pull as ltp
+
+_PULL_LOCK = threading.Lock()
+_PULL_STATE: dict[str, Any] = {
+    "running": False,
+    "status": "idle",
+    "message": "",
+    "last_check": None,
+    "zips": [],
+    "last_result": None,
+    "error": None,
+}
+
+LEGACY_AUDIT_HTML = r"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<title>Armory Fit · Legacy Lift Review</title>
+<style>
+:root{
+  --bg:#070b11;--card:#0e1520;--card2:#131d2b;--line:#1e293b;
+  --fg:#f1f5f9;--mut:#94a3b8;--acc:#38bdf8;--ok:#22c55e;--warn:#f59e0b;--bad:#ef4444;--star:#eab308;
+}
+*{box-sizing:border-box}
+body{
+  margin:0;background:var(--bg);color:var(--fg);
+  font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+  line-height:1.35;-webkit-font-smoothing:antialiased;overflow-x:hidden;
+}
+.wrap{max-width:1380px;margin:0 auto;padding:8px 12px 60px}
+button,input,select{font:inherit;color:inherit}
+.hero{
+  background:linear-gradient(135deg,#0f172a,#090e17);
+  border:1px solid var(--line);border-radius:14px;padding:12px 14px;margin-bottom:10px;
+}
+.hero-top{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.eyebrow{font-size:10.5px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:var(--acc)}
+h1{margin:2px 0;font-size:clamp(18px,2.4vw,22px);line-height:1.15}
+.sub{color:var(--mut);font-size:12px}
+.takeout-box{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:10px}
+@media (min-width:720px){.kpis{grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:7px 9px;min-width:0}
+.kpi .lbl{font-size:9.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut);font-weight:700}
+.kpi .val{font-size:18px;font-weight:800;margin-top:1px}
+.btn{
+  appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:4px;
+  background:var(--card2);color:var(--fg);border:1px solid var(--line);
+  border-radius:8px;padding:6px 10px;font-size:12px;font-weight:700;cursor:pointer;
+  white-space:nowrap;-webkit-tap-highlight-color:transparent;
+}
+.btn:hover{border-color:var(--acc);color:var(--acc)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.sm{padding:4px 8px;font-size:11.5px;border-radius:7px}
+.btn.xs{padding:3px 6px;font-size:11px;border-radius:6px}
+.btn.acc{background:rgba(56,189,248,.16);border-color:rgba(56,189,248,.5);color:#7dd3fc}
+.btn.ok{background:rgba(34,197,94,.18);border-color:rgba(34,197,94,.55);color:#86efac}
+.btn.star{background:rgba(234,179,8,.16);border-color:rgba(234,179,8,.5);color:#fde047}
+.btn.warn{background:rgba(245,158,11,.16);border-color:rgba(245,158,11,.5);color:#fcd34d}
+.btn.bad{background:rgba(239,68,68,.16);border-color:rgba(239,68,68,.5);color:#fca5a5}
+.pill{
+  display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:999px;
+  font-size:10.5px;font-weight:800;border:1px solid var(--line);background:#172338;color:#cbd5e1;white-space:nowrap;
+}
+.pill.ok{background:rgba(34,197,94,.16);border-color:rgba(34,197,94,.5);color:#86efac}
+.pill.warn{background:rgba(245,158,11,.16);border-color:rgba(245,158,11,.5);color:#fcd34d}
+.pill.bad{background:rgba(239,68,68,.16);border-color:rgba(239,68,68,.5);color:#fca5a5}
+.pill.acc{background:rgba(56,189,248,.15);border-color:rgba(56,189,248,.45);color:#7dd3fc}
+.pill.star{background:rgba(234,179,8,.16);border-color:rgba(234,179,8,.5);color:#fde047}
+.toolbar{
+  position:sticky;top:0;z-index:20;background:rgba(7,11,17,.94);backdrop-filter:blur(10px);
+  border-bottom:1px solid var(--line);padding:8px 0;margin-bottom:10px;
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+}
+.tabs{display:flex;gap:4px;overflow-x:auto;scrollbar-width:none;max-width:100%}
+.tabs::-webkit-scrollbar{display:none}
+.tab{
+  appearance:none;border:1px solid var(--line);background:var(--card);color:var(--mut);
+  border-radius:999px;padding:5px 10px;font-size:11.5px;font-weight:700;cursor:pointer;white-space:nowrap;
+}
+.tab.on{background:rgba(56,189,248,.18);border-color:rgba(56,189,248,.55);color:#7dd3fc}
+.search{
+  flex:1;min-width:140px;max-width:260px;background:var(--card2);border:1px solid var(--line);
+  border-radius:8px;padding:5px 9px;font-size:12px;color:var(--fg);
+}
+.list{display:flex;flex-direction:column;gap:12px}
+.card{
+  background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 12px;
+  display:flex;flex-direction:column;gap:9px;min-width:0;
+}
+.card.approved{border-color:rgba(34,197,94,.45)}
+.card.active-card{box-shadow:0 0 0 1px rgba(56,189,248,.45)}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.title{font-size:14.5px;font-weight:800;display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.meta{font-size:11.5px;color:var(--mut)}
+.badges{display:flex;gap:4px;flex-wrap:wrap}
+.body-grid{display:grid;grid-template-columns:1fr;gap:10px;min-width:0}
+@media (min-width:860px){
+  .body-grid{grid-template-columns:minmax(280px,360px) minmax(260px,1fr) minmax(260px,340px);align-items:start}
+}
+.vid-box{background:#05080d;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+video{display:block;width:100%;max-height:380px;background:#000;object-fit:contain}
+.vid-ctrls{display:flex;align-items:center;justify-content:space-between;gap:5px;padding:6px 8px;flex-wrap:wrap;background:var(--card2)}
+.spd-grp{display:inline-flex;gap:2px;background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:2px}
+.spd{appearance:none;border:0;background:transparent;border-radius:999px;padding:3px 7px;font-size:10.5px;font-weight:800;color:var(--mut);cursor:pointer}
+.spd.on{background:rgba(56,189,248,.2);color:var(--acc)}
+.crop-box{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:6px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.crop-box img{width:100%;height:auto;border-radius:6px;cursor:zoom-in;display:block;background:#05080d}
+.math-line{font-size:11.5px;color:#cbd5e1;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:5px 8px;word-break:break-word}
+.reason{font-size:11px;color:var(--mut);word-break:break-word}
+.edit-box{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:9px;display:flex;flex-direction:column;gap:8px;min-width:0}
+.fld{display:flex;flex-direction:column;gap:3px}
+.fld label{font-size:10px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut);font-weight:700}
+.fld select,.fld input{
+  width:100%;background:var(--bg);border:1px solid var(--line);border-radius:8px;
+  padding:6px 8px;font-size:13px;font-weight:700;color:var(--fg);min-width:0;
+}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.nudge{display:flex;gap:4px;flex-wrap:wrap;margin-top:2px}
+.chips{display:flex;gap:4px;flex-wrap:wrap}
+.actions{display:flex;gap:6px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--line)}
+.actions .btn{flex:1 1 auto}
+.empty{text-align:center;color:var(--mut);padding:36px 12px;border:1px dashed var(--line);border-radius:12px}
+.lightbox{
+  position:fixed;inset:0;z-index:99;background:rgba(3,6,11,.94);display:none;
+  align-items:center;justify-content:center;padding:12px;cursor:zoom-out;
+}
+.lightbox.open{display:flex}
+.lightbox img{max-width:100%;max-height:94vh;border-radius:8px;border:1px solid var(--line)}
+.toast{
+  position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:90;
+  background:#172338;border:1px solid var(--acc);color:#fff;border-radius:999px;
+  padding:7px 14px;font-size:12px;font-weight:700;opacity:0;pointer-events:none;transition:opacity .2s;
+}
+.toast.show{opacity:1}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <section class="hero">
+    <div class="hero-top">
+      <div>
+        <div class="eyebrow">Armory Fit · Legacy Video Archive</div>
+        <h1>4-Second Lift &amp; Plate Review</h1>
+        <div class="sub">Shortcuts: <b>Space</b> play/pause · <b>A</b> approve · <b>N</b> next · Click plate sheet to zoom</div>
+      </div>
+      <div class="takeout-box">
+        <span class="pill" id="takeoutPill">Takeout: checking…</span>
+        <button class="btn sm acc" id="btnCheckTakeout">Check Drive</button>
+        <button class="btn sm ok" id="btnPullTakeout" style="display:none">Pull Takeout ZIPs</button>
+      </div>
+    </div>
+    <div class="kpis">
+      <div class="kpi"><div class="lbl">Total Videos</div><div class="val" id="kTotal">0</div></div>
+      <div class="kpi"><div class="lbl">Detected Lifts</div><div class="val" id="kLifts">0</div></div>
+      <div class="kpi"><div class="lbl">Approved</div><div class="val" id="kApproved" style="color:var(--ok)">0</div></div>
+      <div class="kpi"><div class="lbl">Pending</div><div class="val" id="kPending" style="color:var(--warn)">0</div></div>
+      <div class="kpi"><div class="lbl">Non-Lifts</div><div class="val" id="kNonLifts">0</div></div>
+      <div class="kpi"><div class="lbl">Plate Refs</div><div class="val" id="kRefs" style="color:var(--star)">0</div></div>
+    </div>
+  </section>
+
+  <div class="toolbar">
+    <div class="tabs" id="tabs">
+      <button class="tab on" data-tab="pending">Pending Lifts</button>
+      <button class="tab" data-tab="unprocessed">Unprocessed</button>
+      <button class="tab" data-tab="approved">Approved</button>
+      <button class="tab" data-tab="all_lifts">All Lifts</button>
+      <button class="tab" data-tab="non_lifts">Non-Lifts</button>
+      <button class="tab" data-tab="commercial">Commercial</button>
+    </div>
+    <input class="search" id="searchBox" type="search" placeholder="Filter exercise, file, date…">
+  </div>
+
+  <div class="list" id="clipList"><div class="empty">Loading legacy clips…</div></div>
+</div>
+
+<div class="lightbox" id="lightbox"><img id="lbImg" src="" alt="Plate crop zoom"></div>
+<div class="toast" id="toast"></div>
+
+<script>
+const PRESET_LBS = [135, 185, 225, 275, 315, 365, 405];
+let STATE = { clips: [], exercises: [], refsCount: 0, summary: {} };
+let ACTIVE_TAB = 'pending';
+let ACTIVE_ID = null;
+
+const $ = (s, r=document) => r.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function toast(msg, ms=2200){
+  const el = $('#toast'); el.textContent = msg; el.classList.add('show');
+  clearTimeout(window._tt); window._tt = setTimeout(() => el.classList.remove('show'), ms);
+}
+function fmtSec(v){ return (v == null || isNaN(v)) ? '–' : Number(v).toFixed(1) + 's'; }
+
+function effExId(c){ return c.final_ex_id || c.ex_id || 'other'; }
+function effWeight(c){ return c.final_weight_lb !== undefined && c.final_weight_lb !== null ? c.final_weight_lb : (c.estimated_total_lb ?? ''); }
+function effReps(c){ return c.final_reps !== undefined && c.final_reps !== null ? c.final_reps : (c.estimated_reps ?? ''); }
+function effStart(c){ return c.final_start_sec != null ? Number(c.final_start_sec) : (c.start_sec != null ? Number(c.start_sec) : 0); }
+function effEnd(c){ return c.final_end_sec != null ? Number(c.final_end_sec) : (c.end_sec != null ? Number(c.end_sec) : Number(c.duration_sec || 0)); }
+
+function exName(id){
+  const hit = STATE.exercises.find(e => e.id === id);
+  return hit ? hit.name : (id || 'Other');
+}
+
+function buildExOptionsHtml(selected){
+  const groups = {};
+  for (const e of STATE.exercises){
+    const g = e.group || 'Other';
+    (groups[g] = groups[g] || []).push(e);
+  }
+  let html = `<option value="other"${selected==='other'?' selected':''}>Other / Unmapped</option>`;
+  for (const [g, arr] of Object.entries(groups)){
+    html += `<optgroup label="${esc(g)}">`;
+    for (const e of arr){
+      html += `<option value="${esc(e.id)}"${selected===e.id?' selected':''}>${esc(e.name)}</option>`;
+    }
+    html += `</optgroup>`;
+  }
+  return html;
+}
+
+function filterClips(){
+  const q = ($('#searchBox').value || '').trim().toLowerCase();
+  return STATE.clips.filter(c => {
+    const isUnprocessed = c.stage2_status !== 'done' && c.review_status === 'pending';
+    const isLift = c.is_lift === true && c.review_status !== 'non_lift';
+    const isNonLift = c.is_lift === false || c.review_status === 'non_lift';
+    const isApproved = c.review_status === 'approved';
+    const isCommercial = c.venue === 'commercial';
+    if (ACTIVE_TAB === 'pending' && !(isLift && !isApproved)) return false;
+    if (ACTIVE_TAB === 'unprocessed' && !isUnprocessed) return false;
+    if (ACTIVE_TAB === 'approved' && !isApproved) return false;
+    if (ACTIVE_TAB === 'all_lifts' && !isLift) return false;
+    if (ACTIVE_TAB === 'non_lifts' && !isNonLift) return false;
+    if (ACTIVE_TAB === 'commercial' && !(isLift && isCommercial)) return false;
+    if (q){
+      const hay = `${c.original_name} ${c.date} ${effExId(c)} ${exName(effExId(c))} ${c.ex_name_guess || ''} ${c.venue || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  }).sort((a,b) => (b.captured_ms || 0) - (a.captured_ms || 0));
+}
+
+function updateKpis(){
+  const clips = STATE.clips;
+  const lifts = clips.filter(c => c.is_lift === true && c.review_status !== 'non_lift');
+  const approved = lifts.filter(c => c.review_status === 'approved');
+  const pending = lifts.filter(c => c.review_status !== 'approved');
+  const nonLifts = clips.filter(c => c.is_lift === false || c.review_status === 'non_lift');
+  const unprocessed = clips.filter(c => c.stage2_status !== 'done' && c.review_status === 'pending');
+  $('#kTotal').textContent = clips.length;
+  $('#kLifts').textContent = lifts.length;
+  $('#kApproved').textContent = approved.length;
+  $('#kPending').textContent = pending.length;
+  $('#kNonLifts').textContent = nonLifts.length;
+  $('#kRefs').textContent = STATE.refsCount;
+  const unpBtn = $('.tab[data-tab="unprocessed"]');
+  if (unpBtn) unpBtn.textContent = unprocessed.length ? `Unprocessed (${unprocessed.length})` : 'Unprocessed';
+}
+
+function mediaUrlFor(c, preferTrimmed){
+  if (preferTrimmed && c.trimmed_rel) return `/api/legacy/media/${c.trimmed_rel}`;
+  if (c.raw_rel) return `/api/legacy/media/${c.raw_rel}`;
+  return '';
+}
+
+function renderCard(c){
+  const id = c.clip_id;
+  const isLift = !!c.is_lift && c.review_status !== 'non_lift';
+  const approved = c.review_status === 'approved';
+  const s = effStart(c);
+  const e = effEnd(c);
+  const useTrimmed = !!c.trimmed_rel;
+  const vUrl = mediaUrlFor(c, false);
+  const posterUrl = c.thumb_rel ? `/api/legacy/media/${c.thumb_rel}` : '';
+  const stripUrl = c.strip_rel ? `/api/legacy/media/${c.strip_rel}` : '';
+  const cropUrl = c.plate_crop_rel ? `/api/legacy/media/${c.plate_crop_rel}` : stripUrl;
+  const isUnprocessed = c.stage2_status !== 'done' && c.review_status === 'pending';
+  const solverPill = !isLift ? '' : (c.venue === 'commercial' ? '<span class="pill warn">Commercial</span>' : (c.solver_valid ? '<span class="pill ok">Home Plate OK</span>' : '<span class="pill bad">Check Plates</span>'));
+  const visPill = !isLift ? '' : `<span class="pill ${c.plate_visibility==='clear'?'ok':c.plate_visibility==='partial'?'warn':'bad'}">${esc(c.plate_visibility || 'no plate read')}</span>`;
+  const refPill = c.is_plate_ref ? '<span class="pill star">★ Plate Ref</span>' : '';
+  const stPill = approved ? '<span class="pill ok">Approved</span>' : (isLift ? `<span class="pill acc">${esc(c.verdict || 'PENDING')}</span>` : (isUnprocessed ? '<span class="pill warn">Unprocessed</span>' : '<span class="pill">Non-Lift</span>'));
+  const trimPill = useTrimmed ? `<span class="pill ok">Trimmed ${fmtSec(c.trimmed_duration_sec)}</span>` : '';
+  const activeCls = id === ACTIVE_ID ? ' active-card' : '';
+
+  return `<article class="card${approved ? ' approved' : ''}${activeCls}" data-id="${esc(id)}">
+    <div class="card-head">
+      <div>
+        <div class="title">${esc(isLift ? exName(effExId(c)) : (isUnprocessed ? 'Unprocessed Video' : (c.ex_name_guess || 'Non-Lift Video')))} ${isLift ? `· ${esc(effWeight(c) || '?')} lb × ${esc(effReps(c) || '?')}` : ''}</div>
+        <div class="meta">${esc(c.date)} · ${esc(c.original_name)} · ${fmtSec(c.duration_sec)} · Trim ${fmtSec(s)}–${fmtSec(e)}</div>
+      </div>
+      <div class="badges">${stPill}${solverPill}${visPill}${refPill}${trimPill}</div>
+    </div>
+    <div class="body-grid">
+      <div class="vid-box">
+        <video controls playsinline preload="metadata" data-role="vid" data-src-raw="${esc(vUrl)}" data-src-trim="${esc(c.trimmed_rel ? '/api/legacy/media/' + c.trimmed_rel : '')}" data-s="${s}" data-e="${e}" ${posterUrl ? `poster="${esc(posterUrl)}"` : ''} src="${esc(vUrl)}"></video>
+        <div class="vid-ctrls">
+          <div class="spd-grp">
+            <button class="spd" data-spd="0.5">0.5×</button>
+            <button class="spd on" data-spd="1">1×</button>
+            <button class="spd" data-spd="2">2×</button>
+          </div>
+          <div style="display:flex;gap:4px;flex-wrap:wrap">
+            <button class="btn xs" data-act="set-start">Start</button>
+            <button class="btn xs" data-act="set-end">End</button>
+            <button class="btn xs acc" data-act="render-trim">Trim</button>
+            ${c.trimmed_rel ? '<button class="btn xs" data-act="toggle-src">Raw/Trim</button>' : ''}
+          </div>
+        </div>
+      </div>
+
+      <div class="crop-box">
+        ${cropUrl ? `<img src="${esc(cropUrl)}" alt="Plate crops for ${esc(c.original_name)}" loading="lazy" data-zoom="${esc(cropUrl)}">` : (posterUrl ? `<img src="${esc(posterUrl)}" alt="Thumb" loading="lazy" data-zoom="${esc(posterUrl)}">` : '<div class="meta">No crop sheet yet.</div>')}
+        ${c.plate_math_str ? `<div class="math-line"><b>Plate Math:</b> ${esc(c.plate_math_str)}${c.solver_notes ? `<br><span style="color:var(--warn)">${esc(c.solver_notes)}</span>` : ''}</div>` : ''}
+        ${c.plate_reason ? `<div class="reason"><b>Plate AI:</b> ${esc(c.plate_reason)}</div>` : ''}
+        ${c.reason ? `<div class="reason"><b>Stage 2:</b> ${esc(c.reason)}</div>` : ''}
+      </div>
+
+      <div class="edit-box">
+        <div class="fld">
+          <label>Exercise</label>
+          <select data-fld="ex_id">${buildExOptionsHtml(effExId(c))}</select>
+        </div>
+        <div class="row2">
+          <div class="fld">
+            <label>Weight (lb)</label>
+            <input type="number" step="0.5" min="0" data-fld="weight_lb" value="${esc(effWeight(c))}">
+            <div class="nudge">
+              <button class="btn xs" data-nudge="-10">-10</button>
+              <button class="btn xs" data-nudge="-5">-5</button>
+              <button class="btn xs" data-nudge="5">+5</button>
+              <button class="btn xs" data-nudge="10">+10</button>
+            </div>
+          </div>
+          <div class="fld">
+            <label>Reps</label>
+            <input type="number" step="1" min="0" data-fld="reps" value="${esc(effReps(c))}">
+            <div class="nudge">
+              <button class="btn xs" data-rnudge="-1">-1</button>
+              <button class="btn xs" data-rnudge="1">+1</button>
+            </div>
+          </div>
+        </div>
+        <div class="chips">
+          ${PRESET_LBS.map(w => `<button class="btn xs" data-preset="${w}">${w}</button>`).join('')}
+        </div>
+        <div class="row2">
+          <div class="fld">
+            <label>Trim Start (s)</label>
+            <input type="number" step="0.1" min="0" data-fld="start_sec" value="${s.toFixed(2)}">
+          </div>
+          <div class="fld">
+            <label>Trim End (s)</label>
+            <input type="number" step="0.1" min="0" data-fld="end_sec" value="${e.toFixed(2)}">
+          </div>
+        </div>
+        <div class="fld">
+          <label>Venue</label>
+          <select data-fld="venue">
+            <option value="home"${c.venue==='home'?' selected':''}>Home Gym</option>
+            <option value="commercial"${c.venue==='commercial'?' selected':''}>Commercial Gym</option>
+            <option value="unknown"${(!c.venue||c.venue==='unknown')?' selected':''}>Unknown</option>
+          </select>
+        </div>
+        <div class="actions">
+          ${isLift ? `
+            <button class="btn sm ok" data-act="approve">✓ Approve</button>
+            <button class="btn sm star" data-act="approve-ref">★ Approve + Ref</button>
+            <button class="btn sm acc" data-act="reread">↻ Re-Read</button>
+            <button class="btn sm bad" data-act="not-lift">✗ Not Lift</button>
+          ` : `
+            <button class="btn sm ok" data-act="restore">↩ Restore as Lift</button>
+          `}
+        </div>
+      </div>
+    </div>
+  </article>`;
+}
+
+function render(){
+  updateKpis();
+  const list = filterClips();
+  const root = $('#clipList');
+  if (!list.length){
+    root.innerHTML = `<div class="empty">No clips match this view.</div>`;
+    return;
+  }
+  if (!ACTIVE_ID || !list.some(c => c.clip_id === ACTIVE_ID)) ACTIVE_ID = list[0].clip_id;
+  root.innerHTML = list.map(renderCard).join('');
+}
+
+async function loadManifest(){
+  const res = await fetch('/api/legacy/manifest', { cache: 'no-store' });
+  const data = await res.json();
+  if (!data.ok) throw new Error(data.error || 'Failed to load manifest');
+  STATE = {
+    clips: data.clips || [],
+    exercises: data.exercises || [],
+    refsCount: data.plate_refs_count || 0,
+    summary: data.summary || {},
+  };
+  render();
+}
+
+function readCardPayload(card){
+  const wVal = $('[data-fld="weight_lb"]', card).value;
+  const rVal = $('[data-fld="reps"]', card).value;
+  const sVal = $('[data-fld="start_sec"]', card).value;
+  const eVal = $('[data-fld="end_sec"]', card).value;
+  return {
+    final_ex_id: $('[data-fld="ex_id"]', card).value,
+    final_weight_lb: wVal === '' ? null : Number(wVal),
+    final_reps: rVal === '' ? null : Number(rVal),
+    final_start_sec: sVal === '' ? null : Number(sVal),
+    final_end_sec: eVal === '' ? null : Number(eVal),
+    venue: $('[data-fld="venue"]', card).value,
+  };
+}
+
+async function submitReview(card, extra){
+  const id = card.dataset.id;
+  const payload = Object.assign(readCardPayload(card), extra);
+  const res = await fetch(`/api/legacy/review/${encodeURIComponent(id)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!data.ok){ toast('Save failed: ' + (data.error || 'error')); return; }
+  const idx = STATE.clips.findIndex(c => c.clip_id === id);
+  if (idx >= 0) STATE.clips[idx] = data.clip;
+  if (typeof data.plate_refs_count === 'number') STATE.refsCount = data.plate_refs_count;
+  toast(extra.review_status === 'approved' ? (extra.is_plate_ref ? 'Approved + saved Plate Ref' : 'Approved') : 'Updated');
+  render();
+}
+
+async function checkTakeout(){
+  try{
+    const res = await fetch('/api/legacy/takeout-status', { cache: 'no-store' });
+    const data = await res.json();
+    const pill = $('#takeoutPill');
+    const pullBtn = $('#btnPullTakeout');
+    if (data.running){
+      pill.className = 'pill acc';
+      pill.textContent = 'Takeout pulling… ' + (data.message || '');
+      pullBtn.style.display = 'none';
+      setTimeout(checkTakeout, 4000);
+    } else if (data.zips && data.zips.length){
+      const gb = (data.zips.reduce((a,z) => a + Number(z.size||0), 0) / 1e9).toFixed(1);
+      pill.className = 'pill ok';
+      pill.textContent = `Takeout ready: ${data.zips.length} ZIP (${gb} GB)`;
+      pullBtn.style.display = 'inline-flex';
+    } else if (data.error){
+      pill.className = 'pill bad';
+      pill.textContent = 'Takeout err: ' + data.error.slice(0,40);
+      pullBtn.style.display = 'none';
+    } else {
+      pill.className = 'pill warn';
+      pill.textContent = 'Takeout: still preparing';
+      pullBtn.style.display = 'none';
+    }
+  }catch(e){
+    $('#takeoutPill').textContent = 'Takeout: offline';
+  }
+}
+
+$('#btnCheckTakeout').addEventListener('click', checkTakeout);
+$('#btnPullTakeout').addEventListener('click', async () => {
+  $('#btnPullTakeout').disabled = true;
+  await fetch('/api/legacy/takeout-pull', { method: 'POST' });
+  toast('Started Drive Range video-only pull');
+  setTimeout(checkTakeout, 1500);
+});
+
+$('#tabs').addEventListener('click', (ev) => {
+  const btn = ev.target.closest('.tab');
+  if (!btn) return;
+  document.querySelectorAll('.tab').forEach(b => b.classList.remove('on'));
+  btn.classList.add('on');
+  ACTIVE_TAB = btn.dataset.tab;
+  ACTIVE_ID = null;
+  render();
+});
+
+$('#searchBox').addEventListener('input', render);
+
+$('#lightbox').addEventListener('click', () => $('#lightbox').classList.remove('open'));
+
+$('#clipList').addEventListener('click', async (ev) => {
+  const img = ev.target.closest('[data-zoom]');
+  if (img){
+    $('#lbImg').src = img.dataset.zoom;
+    $('#lightbox').classList.add('open');
+    return;
+  }
+  const card = ev.target.closest('.card');
+  if (!card) return;
+  ACTIVE_ID = card.dataset.id;
+  document.querySelectorAll('.card').forEach(el => el.classList.toggle('active-card', el === card));
+  const vid = $('[data-role="vid"]', card);
+
+  const spd = ev.target.closest('[data-spd]');
+  if (spd && vid){
+    vid.playbackRate = Number(spd.dataset.spd);
+    card.querySelectorAll('[data-spd]').forEach(b => b.classList.toggle('on', b === spd));
+    return;
+  }
+  const nudge = ev.target.closest('[data-nudge]');
+  if (nudge){
+    const inp = $('[data-fld="weight_lb"]', card);
+    const cur = inp.value === '' ? 0 : Number(inp.value);
+    inp.value = Math.max(0, cur + Number(nudge.dataset.nudge));
+    return;
+  }
+  const rnudge = ev.target.closest('[data-rnudge]');
+  if (rnudge){
+    const inp = $('[data-fld="reps"]', card);
+    const cur = inp.value === '' ? 0 : Number(inp.value);
+    inp.value = Math.max(0, cur + Number(rnudge.dataset.rnudge));
+    return;
+  }
+  const preset = ev.target.closest('[data-preset]');
+  if (preset){
+    $('[data-fld="weight_lb"]', card).value = preset.dataset.preset;
+    return;
+  }
+
+  const actBtn = ev.target.closest('[data-act]');
+  if (!actBtn) return;
+  const act = actBtn.dataset.act;
+  if (act === 'set-start' && vid){
+    $('[data-fld="start_sec"]', card).value = vid.currentTime.toFixed(2);
+    vid.dataset.s = vid.currentTime.toFixed(2);
+    toast('Start set to ' + vid.currentTime.toFixed(2) + 's');
+  } else if (act === 'set-end' && vid){
+    $('[data-fld="end_sec"]', card).value = vid.currentTime.toFixed(2);
+    vid.dataset.e = vid.currentTime.toFixed(2);
+    toast('End set to ' + vid.currentTime.toFixed(2) + 's');
+  } else if (act === 'toggle-src' && vid){
+    const raw = vid.dataset.srcRaw;
+    const trm = vid.dataset.srcTrim;
+    if (trm){
+      const next = vid.getAttribute('src') === trm ? raw : trm;
+      vid.setAttribute('src', next);
+      vid.load();
+      toast(next === trm ? 'Showing Trimmed MP4' : 'Showing Raw MP4');
+    }
+  } else if (act === 'render-trim'){
+    actBtn.disabled = true;
+    const p = readCardPayload(card);
+    const res = await fetch(`/api/legacy/trim/${encodeURIComponent(card.dataset.id)}`, {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ start_sec: p.final_start_sec, end_sec: p.final_end_sec }),
+    });
+    const d = await res.json();
+    actBtn.disabled = false;
+    if (!d.ok) return toast('Trim failed: ' + (d.error || 'err'));
+    const idx = STATE.clips.findIndex(c => c.clip_id === card.dataset.id);
+    if (idx >= 0) STATE.clips[idx] = d.clip;
+    toast(`Trimmed (${d.mode}, ${fmtSec(d.trimmed_duration_sec)})`);
+    render();
+  } else if (act === 'approve'){
+    await submitReview(card, { review_status: 'approved', is_lift: true });
+  } else if (act === 'approve-ref'){
+    await submitReview(card, { review_status: 'approved', is_lift: true, is_plate_ref: true });
+  } else if (act === 'not-lift'){
+    await submitReview(card, { review_status: 'non_lift', is_lift: false });
+  } else if (act === 'restore'){
+    await submitReview(card, { review_status: 'pending', is_lift: true });
+  } else if (act === 'reread'){
+    actBtn.disabled = true;
+    toast('Re-reading plates with Gemini Pro…', 3500);
+    const res = await fetch(`/api/legacy/reread-plates/${encodeURIComponent(card.dataset.id)}`, { method: 'POST' });
+    const d = await res.json();
+    actBtn.disabled = false;
+    if (!d.ok) return toast('Re-read failed: ' + (d.error || 'err'));
+    const idx = STATE.clips.findIndex(c => c.clip_id === card.dataset.id);
+    if (idx >= 0) STATE.clips[idx] = d.clip;
+    toast(`Re-read: ${d.clip.estimated_total_lb ?? '?'} lb (${d.clip.refs_used || 0} refs)`);
+    render();
+  }
+});
+
+// Keyboard shortcuts on desktop (skip when typing inside inputs/selects)
+document.addEventListener('keydown', (ev) => {
+  const tag = (ev.target.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'select' || tag === 'textarea') return;
+  const cards = [...document.querySelectorAll('.card')];
+  if (!cards.length) return;
+  let idx = cards.findIndex(el => el.dataset.id === ACTIVE_ID);
+  if (idx < 0) idx = 0;
+  const cur = cards[idx];
+  if (ev.code === 'Space'){
+    ev.preventDefault();
+    const vid = $('[data-role="vid"]', cur);
+    if (vid){ if (vid.paused) vid.play(); else vid.pause(); }
+  } else if (ev.key === 'a' || ev.key === 'A'){
+    const btn = $('[data-act="approve"]', cur);
+    if (btn) btn.click();
+  } else if (ev.key === 'n' || ev.key === 'N'){
+    const nxt = cards[(idx + 1) % cards.length];
+    if (nxt){
+      ACTIVE_ID = nxt.dataset.id;
+      cards.forEach(el => el.classList.toggle('active-card', el === nxt));
+      nxt.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }
+});
+
+loadManifest().catch(e => { $('#clipList').innerHTML = `<div class="empty">Error: ${esc(e.message)}</div>`; });
+checkTakeout();
+</script>
+</body>
+</html>
+"""
+
+
+def _safe_media_path(root: Path, relpath: str) -> Path | None:
+    clean = str(relpath or "").replace("\\", "/").lstrip("/")
+    if not clean or ".." in clean.split("/"):
+        return None
+    allowed_roots = ("raw/", "trimmed/", "crops/", "plate_refs/")
+    if not any(clean.startswith(p) for p in allowed_roots):
+        return None
+    base = root.resolve()
+    target = (base / clean).resolve()
+    try:
+        target.relative_to(base)
+    except ValueError:
+        return None
+    return target if target.is_file() else None
+
+
+def _compute_summary(clips: list[dict[str, Any]], refs_count: int) -> dict[str, Any]:
+    lifts = [c for c in clips if c.get("is_lift") is True and c.get("review_status") != "non_lift"]
+    approved = [c for c in lifts if c.get("review_status") == "approved"]
+    non_lifts = [c for c in clips if c.get("is_lift") is False or c.get("review_status") == "non_lift"]
+    unprocessed = [c for c in clips if c.get("stage2_status") != "done" and c.get("review_status") == "pending"]
+    commercial = [c for c in lifts if c.get("venue") == "commercial"]
+    return {
+        "total": len(clips),
+        "lifts": len(lifts),
+        "approved": len(approved),
+        "pending": len(lifts) - len(approved),
+        "unprocessed": len(unprocessed),
+        "non_lifts": len(non_lifts),
+        "commercial": len(commercial),
+        "plate_refs": refs_count,
+    }
+
+
+def register_legacy_routes(app: Flask, legacy_root: Path = ltp.DEFAULT_LEGACY_ROOT) -> None:
+    """Register `/legacy-audit` and `/api/legacy/*` routes on ArmoryCamDVR Flask app."""
+    root = Path(legacy_root)
+    exercises_cache = lp.load_armory_library()
+
+    @app.get("/legacy-audit")
+    def legacy_audit_page() -> Response:
+        resp = Response(LEGACY_AUDIT_HTML, mimetype="text/html; charset=utf-8")
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.get("/api/legacy/manifest")
+    def api_legacy_manifest() -> Response:
+        doc = ltp.load_manifest(root)
+        clips = list(doc.get("clips", {}).values())
+        refs = lp.load_plate_refs(root)
+        resp = jsonify({
+            "ok": True,
+            "updated_at": doc.get("updated_at"),
+            "clips": clips,
+            "exercises": exercises_cache,
+            "plate_refs_count": len(refs),
+            "summary": _compute_summary(clips, len(refs)),
+        })
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.get("/api/legacy/media/<path:relpath>")
+    def api_legacy_media(relpath: str) -> Response:
+        target = _safe_media_path(root, relpath)
+        if target is None:
+            return Response("Not found", status=404, mimetype="text/plain")
+        resp = send_file(str(target), conditional=True)
+        if target.suffix.lower() in (".mp4", ".mov", ".m4v", ".webm"):
+            resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.post("/api/legacy/review/<clip_id>")
+    def api_legacy_review(clip_id: str) -> Response:
+        body = request.get_json(silent=True) or {}
+        doc = ltp.load_manifest(root)
+        clip = doc.get("clips", {}).get(clip_id)
+        if not clip:
+            return jsonify({"ok": False, "error": "Clip not found"}), 404
+
+        for fld in ("final_ex_id", "venue", "review_status"):
+            if fld in body and body[fld] is not None:
+                clip[fld] = str(body[fld])
+        for nf in ("final_weight_lb", "final_reps", "final_start_sec", "final_end_sec"):
+            if nf in body:
+                val = body[nf]
+                if val is None or val == "":
+                    clip[nf] = None
+                else:
+                    try:
+                        clip[nf] = float(val)
+                    except (TypeError, ValueError):
+                        pass
+        if "is_lift" in body:
+            clip["is_lift"] = bool(body["is_lift"])
+        if body.get("review_status") == "non_lift":
+            clip["is_lift"] = False
+        if body.get("review_status") == "approved":
+            clip["reviewed_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+        refs = lp.load_plate_refs(root)
+        if body.get("is_plate_ref"):
+            crop_rel = clip.get("plate_crop_rel")
+            crop_src = (root / crop_rel) if crop_rel else None
+            if crop_src and crop_src.exists():
+                ref_dir = root / "plate_refs"
+                ref_dir.mkdir(parents=True, exist_ok=True)
+                ref_dst = ref_dir / f"{clip_id}_ref.jpg"
+                shutil.copy2(crop_src, ref_dst)
+                ex_map = {e["id"]: e["name"] for e in exercises_cache}
+                ex_id = clip.get("final_ex_id") or clip.get("ex_id") or "other"
+                entry = {
+                    "clip_id": clip_id,
+                    "ex_id": ex_id,
+                    "ex_name": ex_map.get(ex_id, ex_id),
+                    "equip": clip.get("equip") or "bb",
+                    "weight_lb": clip.get("final_weight_lb") if clip.get("final_weight_lb") is not None else clip.get("estimated_total_lb"),
+                    "plates_per_side_lb": clip.get("plates_per_side_lb") or [],
+                    "image_path": str(ref_dst),
+                    "image_rel": f"plate_refs/{ref_dst.name}",
+                }
+                refs = [r for r in refs if r.get("clip_id") != clip_id]
+                refs.append(entry)
+                lp.save_plate_refs(refs, root)
+                clip["is_plate_ref"] = True
+
+        ltp.save_manifest_atomic(doc, root)
+        return jsonify({"ok": True, "clip": clip, "plate_refs_count": len(refs)})
+
+    @app.post("/api/legacy/trim/<clip_id>")
+    def api_legacy_trim(clip_id: str) -> Response:
+        body = request.get_json(silent=True) or {}
+        doc = ltp.load_manifest(root)
+        clip = doc.get("clips", {}).get(clip_id)
+        if not clip:
+            return jsonify({"ok": False, "error": "Clip not found"}), 404
+        s_sec = body.get("start_sec", clip.get("final_start_sec", clip.get("start_sec")))
+        e_sec = body.get("end_sec", clip.get("final_end_sec", clip.get("end_sec")))
+        tres = lp.render_trimmed_clip(clip, s_sec, e_sec, root)
+        if not tres.get("ok"):
+            return jsonify(tres), 500
+        clip.update(tres)
+        clip["final_start_sec"] = tres["trim_start_sec"]
+        clip["final_end_sec"] = tres["trim_end_sec"]
+        ltp.save_manifest_atomic(doc, root)
+        return jsonify({"ok": True, "mode": tres["mode"], "trimmed_duration_sec": tres["trimmed_duration_sec"], "clip": clip})
+
+    @app.post("/api/legacy/reread-plates/<clip_id>")
+    def api_legacy_reread_plates(clip_id: str) -> Response:
+        doc = ltp.load_manifest(root)
+        clip = doc.get("clips", {}).get(clip_id)
+        if not clip:
+            return jsonify({"ok": False, "error": "Clip not found"}), 404
+        try:
+            client = lp._make_genai_client()
+            patch = lp.run_stage3_for_clip(client, clip, root, force_sheet=True)
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)[:200]}), 500
+        if patch.get("stage3_status") != "done":
+            return jsonify({"ok": False, "error": patch.get("stage3_error") or "stage3_failed"}), 500
+        clip.update(patch)
+        ltp.save_manifest_atomic(doc, root)
+        return jsonify({"ok": True, "clip": clip})
+
+    @app.get("/api/legacy/takeout-status")
+    def api_legacy_takeout_status() -> Response:
+        with _PULL_LOCK:
+            st = dict(_PULL_STATE)
+        if not st["running"]:
+            try:
+                drive = ltp.DriveAuthClient()
+                zips = drive.list_takeout_zips()
+                with _PULL_LOCK:
+                    _PULL_STATE["zips"] = zips
+                    _PULL_STATE["last_check"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                    _PULL_STATE["error"] = None
+                    st = dict(_PULL_STATE)
+            except Exception as exc:
+                st["error"] = str(exc)[:180]
+        return jsonify({"ok": True, **st})
+
+    @app.post("/api/legacy/takeout-pull")
+    def api_legacy_takeout_pull() -> Response:
+        with _PULL_LOCK:
+            if _PULL_STATE["running"]:
+                return jsonify({"ok": True, "status": "already_running"})
+            _PULL_STATE["running"] = True
+            _PULL_STATE["status"] = "running"
+            _PULL_STATE["message"] = "Scanning Drive Takeout ZIPs…"
+            _PULL_STATE["error"] = None
+
+        def _worker() -> None:
+            try:
+                def _prog(msg: str) -> None:
+                    with _PULL_LOCK:
+                        _PULL_STATE["message"] = msg
+                res = ltp.pull_takeout_zips(root=root, progress_cb=_prog)
+                with _PULL_LOCK:
+                    _PULL_STATE["last_result"] = res
+                    _PULL_STATE["status"] = "done"
+                    _PULL_STATE["message"] = f"Pulled {res.get('added', 0)} new video(s)"
+            except Exception as exc:
+                with _PULL_LOCK:
+                    _PULL_STATE["status"] = "error"
+                    _PULL_STATE["error"] = str(exc)[:240]
+            finally:
+                with _PULL_LOCK:
+                    _PULL_STATE["running"] = False
+
+        threading.Thread(target=_worker, daemon=True, name="LegacyTakeoutPull").start()
+        return jsonify({"ok": True, "status": "started"})

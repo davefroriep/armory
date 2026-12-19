@@ -1,0 +1,234 @@
+"""Unit tests for Stage 1–3 Legacy Lift Archive pipeline & `/legacy-audit` API."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from flask import Flask
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+import legacy_audit_ui as lau  # noqa: E402
+import legacy_pipeline as lp  # noqa: E402
+import legacy_takeout_pull as ltp  # noqa: E402
+
+
+class TestLegacyPipeline(unittest.TestCase):
+    def test_load_armory_library_matches_canonical_slugs(self) -> None:
+        exs = lp.load_armory_library()
+        ids = {e["id"] for e in exs}
+        self.assertGreater(len(exs), 80)
+        self.assertIn("low-bar-squat", ids)
+        self.assertIn("barbell-bench-press", ids)
+        self.assertIn("deadlift", ids)
+        self.assertIn("smith-machine-romanian-deadlift", ids)
+        self.assertIn("dumbbell-lateral-raise", ids)
+
+    def test_home_gym_plate_solver_inventory_rules(self) -> None:
+        # Valid stepped iron + bright green 2.5 + white 1.25
+        ok = lp.solve_home_gym_plates([45, 25, 10, 5, 2.5, 1.25], 45, "bb", "home")
+        self.assertTrue(ok["solver_valid"])
+        self.assertEqual(ok["computed_total_lb"], 45 + 2 * 88.75)
+        self.assertFalse(ok["needs_verify"])
+
+        # Rejects 35 lb plate at home (Dave owns NO 35 lb plates)
+        bad35 = lp.solve_home_gym_plates([45, 35], 45, "bb", "home")
+        self.assertFalse(bad35["solver_valid"])
+        self.assertTrue(bad35["needs_verify"])
+        self.assertIn(35.0, bad35["invalid_plates_lb"])
+        self.assertTrue(len(bad35["suggestions_lb"]) >= 1)
+
+        # Commercial gym bypasses home constraint and flags needs_verify
+        comm = lp.solve_home_gym_plates([45, 35], 45, "bb", "commercial")
+        self.assertFalse(comm["solver_applied"])
+        self.assertTrue(comm["needs_verify"])
+        self.assertEqual(comm["computed_total_lb"], 205.0)
+
+        # Dumbbells pass without barbell plate validation
+        db = lp.solve_home_gym_plates([], 0, "db", "home")
+        self.assertTrue(db["solver_valid"])
+        self.assertFalse(db["solver_applied"])
+
+    def test_takeout_cross_zip_sidecar_matching(self) -> None:
+        jsons = {
+            "Takeout/Google Photos/Photos from 2024": [
+                "Takeout/Google Photos/Photos from 2024/PXL_20240101_120000123.mp4.supplemental-metadata.json",
+                "Takeout/Google Photos/Photos from 2024/legacy_clip.mp4.json",
+                "Takeout/Google Photos/Photos from 2024/VERY_LONG_VIDEO_FILENAME_EXAMPLE_1234567890.mp4.suppl.json",
+                "Takeout/Google Photos/Photos from 2024/dup.mp4.supplemental-metadata(1).json",
+            ]
+        }
+        self.assertTrue(
+            ltp.match_sidecar_entry("Takeout/Google Photos/Photos from 2024/PXL_20240101_120000123.mp4", jsons).endswith(
+                "supplemental-metadata.json"
+            )
+        )
+        self.assertTrue(
+            ltp.match_sidecar_entry("Takeout/Google Photos/Photos from 2024/legacy_clip.mp4", jsons).endswith(
+                "legacy_clip.mp4.json"
+            )
+        )
+        self.assertIsNotNone(
+            ltp.match_sidecar_entry(
+                "Takeout/Google Photos/Photos from 2024/VERY_LONG_VIDEO_FILENAME_EXAMPLE_1234567890.mp4",
+                jsons,
+            )
+        )
+        self.assertTrue(
+            ltp.match_sidecar_entry("Takeout/Google Photos/Photos from 2024/dup(1).mp4", jsons).endswith("(1).json")
+        )
+
+    def test_motion_photo_and_vb_cover_filtering(self) -> None:
+        entries = [
+            {"name": "PXL_20260701_100000.mp4", "rel_path": "PXL_20260701_100000.mp4", "size": 1_500_000},
+            {"name": "PXL_20260702_100000.MP.mp4", "rel_path": "PXL_20260702_100000.MP.mp4", "size": 1_200_000},
+            {"name": "PXL_20260703_180422421.VB-01.COVER.mp4", "rel_path": "a.mp4", "size": 20_000_000},
+            {"name": "PXL_20260703_180422421.VB-02.MAIN.mp4", "rel_path": "b.mp4", "size": 90_000_000},
+            {"name": "PXL_20260727_004616229.VB-01.COVER.mp4", "rel_path": "c.mp4", "size": 25_000_000},
+        ]
+        mp_stems = {"pxl_20260701_100000.mp"}
+        kept, skipped = ltp.filter_video_candidates(entries, mp_stems)
+        kept_names = {e["name"] for e in kept}
+        skipped_map = {e["name"]: e["skip_reason"] for e in skipped}
+
+        self.assertEqual(skipped_map.get("PXL_20260701_100000.mp4"), "motion_photo_companion")
+        self.assertEqual(skipped_map.get("PXL_20260702_100000.MP.mp4"), "motion_photo_mp_ext")
+        self.assertEqual(skipped_map.get("PXL_20260703_180422421.VB-01.COVER.mp4"), "vb_cover_duplicate")
+        self.assertIn("PXL_20260703_180422421.VB-02.MAIN.mp4", kept_names)
+        # Lone VB-01.COVER without sibling MUST be kept so nothing is ever lost!
+        self.assertIn("PXL_20260727_004616229.VB-01.COVER.mp4", kept_names)
+
+    def test_timestamp_fallback_order(self) -> None:
+        ts1, _, src1 = ltp.resolve_capture_timestamp(
+            "PXL_20240101_120000.mp4",
+            {"photoTakenTime": {"timestamp": "1700000000"}},
+            "2025-01-01T00:00:00Z",
+            1750000000.0,
+        )
+        self.assertEqual((ts1, src1), (1700000000000, "sidecar"))
+
+        _, _, src2 = ltp.resolve_capture_timestamp(
+            "PXL_20240101_120000.mp4",
+            None,
+            "2025-01-01T00:00:00Z",
+            1750000000.0,
+        )
+        self.assertEqual(src2, "ffprobe")
+
+        _, _, src3 = ltp.resolve_capture_timestamp("PXL_20240101_120000.mp4", None, None, 1750000000.0)
+        self.assertEqual(src3, "filename")
+
+        _, _, src4 = ltp.resolve_capture_timestamp("random.mp4", None, None, 1750000000.0)
+        self.assertEqual(src4, "mtime")
+
+    def test_manifest_atomic_and_flask_routes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ltp.ensure_legacy_dirs(root)
+            crop = root / "crops" / "c1_plates.jpg"
+            crop.write_bytes(b"\xff\xd8\xff\xd9")
+
+            doc = ltp.load_manifest(root)
+            doc["clips"]["c1"] = {
+                "clip_id": "c1",
+                "source": "dcim",
+                "original_name": "test.mp4",
+                "date": "2026-11-01",
+                "captured_ms": 1793500000000,
+                "duration_sec": 20.0,
+                "is_lift": True,
+                "ex_id": "low-bar-squat",
+                "equip": "bb",
+                "venue": "home",
+                "estimated_total_lb": 225,
+                "plates_per_side_lb": [45, 45],
+                "estimated_reps": 5,
+                "plate_crop_rel": "crops/c1_plates.jpg",
+                "review_status": "pending",
+            }
+            ltp.save_manifest_atomic(doc, root)
+
+            app = Flask(__name__)
+            lau.register_legacy_routes(app, legacy_root=root)
+            cli = app.test_client()
+
+            r_page = cli.get("/legacy-audit")
+            self.assertEqual(r_page.status_code, 200)
+            self.assertIn(b"4-Second Lift", r_page.data)
+
+            r_man = cli.get("/api/legacy/manifest")
+            self.assertEqual(r_man.status_code, 200)
+            j = r_man.get_json()
+            self.assertEqual(j["summary"]["total"], 1)
+            self.assertEqual(j["summary"]["pending"], 1)
+
+            # Path traversal MUST be rejected
+            r_bad = cli.get("/api/legacy/media/../../secret.txt")
+            self.assertEqual(r_bad.status_code, 404)
+            r_bad.close()
+            r_crop = cli.get("/api/legacy/media/crops/c1_plates.jpg")
+            self.assertEqual(r_crop.status_code, 200)
+            r_crop.close()
+
+            # Approve + Plate Ref
+            r_rev = cli.post(
+                "/api/legacy/review/c1",
+                data=json.dumps({
+                    "final_ex_id": "low-bar-squat",
+                    "final_weight_lb": 225,
+                    "final_reps": 5,
+                    "review_status": "approved",
+                    "is_plate_ref": True,
+                }),
+                content_type="application/json",
+            )
+            self.assertEqual(r_rev.status_code, 200)
+            rj = r_rev.get_json()
+            self.assertTrue(rj["ok"])
+            self.assertEqual(rj["plate_refs_count"], 1)
+            self.assertEqual(rj["clip"]["review_status"], "approved")
+
+    def test_zero_byte_guard_spend_cap_and_unprocessed_bucket(self) -> None:
+        self.assertTrue(lp.is_spend_cap_error(RuntimeError("429 RESOURCE_EXHAUSTED monthly spending cap")))
+        self.assertTrue(lp.is_spend_cap_error("Please raise your project spend cap"))
+        self.assertFalse(lp.is_spend_cap_error("503 Service Unavailable"))
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ltp.ensure_legacy_dirs(root)
+            empty = root / "raw" / "dcim" / "empty.mp4"
+            empty.write_bytes(b"")
+
+            # Must short-circuit without calling client
+            res1b = lp.run_stage1b_for_clip(None, {"clip_id": "e1", "raw_path": str(empty), "bytes": 0, "duration_sec": 0.0}, root)
+            self.assertEqual(res1b["triage_status"], "corrupt")
+            self.assertEqual(res1b["stage2_status"], "done")
+            self.assertFalse(res1b["is_lift"])
+
+            res2 = lp.run_stage2_for_clip(None, {"clip_id": "e1", "raw_path": str(empty), "bytes": 0, "duration_sec": 0.0}, [], set(), root)
+            self.assertEqual(res2["triage_status"], "corrupt")
+            self.assertFalse(res2["is_lift"])
+
+            doc = ltp.load_manifest(root)
+            doc["clips"]["u1"] = {"clip_id": "u1", "is_lift": None, "stage2_status": "pending", "review_status": "pending"}
+            doc["clips"]["n1"] = {"clip_id": "n1", "is_lift": False, "stage2_status": "done", "review_status": "pending"}
+            doc["clips"]["l1"] = {"clip_id": "l1", "is_lift": True, "stage2_status": "done", "review_status": "pending"}
+            ltp.save_manifest_atomic(doc, root)
+
+            app = Flask(__name__)
+            lau.register_legacy_routes(app, legacy_root=root)
+            cli = app.test_client()
+            j = cli.get("/api/legacy/manifest").get_json()
+            self.assertEqual(j["summary"]["unprocessed"], 1)
+            self.assertEqual(j["summary"]["non_lifts"], 1)
+            self.assertEqual(j["summary"]["lifts"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -109,6 +109,11 @@ except ImportError:
     from backfill_manager import enqueue_phone_attachments, register_backfill_routes
 
 try:
+    from .legacy_audit_ui import register_legacy_routes
+except ImportError:
+    from legacy_audit_ui import register_legacy_routes
+
+try:
     from .denon_remote_ui import DENON_REMOTE_HTML
 except ImportError:
     from denon_remote_ui import DENON_REMOTE_HTML
@@ -36292,6 +36297,7 @@ def create_app(service: ArmoryCamService) -> Flask:
         return resp
 
     register_backfill_routes(app, service, _serve_mp4_from_root)
+    register_legacy_routes(app)
 
     @app.get("/clips/<path:relpath>")
     def serve_clip(relpath: str) -> Response:

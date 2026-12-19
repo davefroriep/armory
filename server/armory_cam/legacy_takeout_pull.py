@@ -1,0 +1,969 @@
+"""Stage 1: Zero-photo-download Google Takeout Drive Range extractor & DCIM importer.
+
+Creates an isolated legacy archive root at ``S:\\ArmoryCam\\legacy\\`` (never touching
+live ``S:\\ArmoryCam\\clips\\``):
+  - ``raw/dcim/``     Immutable copies of videos from ``J:\\My Drive\\Backups\\DCIM Backup``
+  - ``raw/takeout/``  Video + sidecar JSON streams extracted from Drive Takeout ZIPs
+  - ``trimmed/<YYYY-MM-DD>/``
+  - ``crops/``
+  - ``plate_refs/``
+  - ``manifest.json`` Atomic checkpointed manifest
+
+Features:
+  - Reuses Antigravity's ``gdrive`` OAuth2 token with automatic silent refresh.
+  - ``DriveRangeFile(io.RawIOBase)`` supports ZIP64 (> 4 GB) via 8 MB read-ahead HTTP
+    ``206 Range`` requests so Python's ``zipfile.ZipFile`` reads only Central Directories
+    across ALL Takeout ZIP parts (0 photo bytes downloaded, 0 ``C:\\`` DriveFS cache used).
+  - Cross-ZIP sidecar matching handling Google Takeout's ``.supplemental-metadata.json``,
+    46-char truncated ``.suppl*.json``, ``.json``, and duplicate ``foo(1).mp4`` names.
+  - Filters out Motion Photo micro-clips (matching ``.MP.jpg`` stem or < 3s / < 3 MB)
+    and skips ``.VB-01.COVER.mp4`` ONLY when a non-cover boosted MP4 exists.
+
+Usage:
+    python server/armory_cam/legacy_takeout_pull.py --check-takeout
+    python server/armory_cam/legacy_takeout_pull.py --import-dcim
+    python server/armory_cam/legacy_takeout_pull.py --pull-takeout
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from pathlib import Path
+from typing import Any, Callable
+
+DEFAULT_LEGACY_ROOT = Path(r"S:\ArmoryCam\legacy")
+DEFAULT_DCIM_DIR = Path(r"J:\My Drive\Backups\DCIM Backup")
+DEFAULT_TOKEN_PATH = Path(r"C:\Users\davef\.gemini\antigravity\plugin_data\gdrive\token.json")
+FFPROBE_CANDIDATES = (
+    Path(r"C:\Users\davef\Tools\ffmpeg\bin\ffprobe.exe"),
+    Path(r"C:\ffmpeg\bin\ffprobe.exe"),
+)
+
+VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".3gp", ".mkv", ".webm"}
+RANGE_CHUNK_BYTES = 8 * 1024 * 1024  # 8 MB read-ahead buffer
+DRIVE_API_BASE = "https://www.googleapis.com/drive/v3"
+OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token"
+
+_PXL_RE = re.compile(r"(?:PXL|VID|IMG)_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})", re.IGNORECASE)
+_DUP_SUFFIX_RE = re.compile(r"^(.+?)(\(\d+\))(\.[^.]+)$")
+_VB_COVER_RE = re.compile(r"^(.+?)\.VB-\d+\.COVER(\.[^.]+)$", re.IGNORECASE)
+
+_MANIFEST_LOCK = threading.Lock()
+
+
+def ensure_legacy_dirs(root: Path = DEFAULT_LEGACY_ROOT) -> dict[str, Path]:
+    dirs = {
+        "root": root,
+        "raw_dcim": root / "raw" / "dcim",
+        "raw_takeout": root / "raw" / "takeout",
+        "trimmed": root / "trimmed",
+        "crops": root / "crops",
+        "plate_refs": root / "plate_refs",
+    }
+    for p in dirs.values():
+        p.mkdir(parents=True, exist_ok=True)
+    return dirs
+
+
+def manifest_path(root: Path = DEFAULT_LEGACY_ROOT) -> Path:
+    return root / "manifest.json"
+
+
+def load_manifest(root: Path = DEFAULT_LEGACY_ROOT) -> dict[str, Any]:
+    mp = manifest_path(root)
+    if mp.exists():
+        try:
+            data = json.loads(mp.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("clips"), dict):
+                return data
+        except Exception:
+            bak = mp.with_suffix(".corrupt.json")
+            try:
+                shutil.copy2(mp, bak)
+            except Exception:
+                pass
+    return {
+        "version": 1,
+        "updated_at": _utc_now_iso(),
+        "clips": {},
+        "skipped_takeout": [],
+        "takeout_runs": [],
+    }
+
+
+def save_manifest_atomic(doc: dict[str, Any], root: Path = DEFAULT_LEGACY_ROOT) -> None:
+    """Atomically write ``manifest.json`` using temp file + ``os.replace``."""
+    with _MANIFEST_LOCK:
+        root.mkdir(parents=True, exist_ok=True)
+        doc["updated_at"] = _utc_now_iso()
+        mp = manifest_path(root)
+        tmp = mp.with_name(f".manifest.{os.getpid()}.{threading.get_ident()}.tmp")
+        payload = json.dumps(doc, indent=2, sort_keys=False, ensure_ascii=False)
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, mp)
+
+
+def _utc_now_iso() -> str:
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def resolve_ffprobe() -> str | None:
+    hit = shutil.which("ffprobe")
+    if hit:
+        return hit
+    for cand in FFPROBE_CANDIDATES:
+        if cand.exists():
+            return str(cand)
+    return None
+
+
+def sha256_file(path: Path, chunk_size: int = 4 * 1024 * 1024) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            buf = f.read(chunk_size)
+            if not buf:
+                break
+            h.update(buf)
+    return h.hexdigest()
+
+
+def probe_video_metadata(path: Path) -> dict[str, Any]:
+    """Read duration, dimensions (rotation-adjusted), fps, and creation_time via ffprobe."""
+    out: dict[str, Any] = {
+        "duration_sec": 0.0,
+        "width": 0,
+        "height": 0,
+        "fps": 0.0,
+        "rotation": 0,
+        "creation_time": None,
+        "has_audio": False,
+    }
+    ffprobe = resolve_ffprobe()
+    if not ffprobe or not path.exists():
+        return out
+    cmd = [
+        ffprobe,
+        "-v", "error",
+        "-print_format", "json",
+        "-show_format",
+        "-show_streams",
+        str(path),
+    ]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=False)
+        if res.returncode != 0 or not res.stdout.strip():
+            return out
+        info = json.loads(res.stdout)
+    except Exception:
+        return out
+
+    fmt = info.get("format") or {}
+    try:
+        out["duration_sec"] = round(float(fmt.get("duration") or 0.0), 3)
+    except (TypeError, ValueError):
+        pass
+    fmt_tags = {str(k).lower(): v for k, v in (fmt.get("tags") or {}).items()}
+    if fmt_tags.get("creation_time"):
+        out["creation_time"] = str(fmt_tags["creation_time"])
+
+    for st in info.get("streams") or []:
+        ctype = st.get("codec_type")
+        if ctype == "audio":
+            out["has_audio"] = True
+        elif ctype == "video" and out["width"] == 0:
+            w = int(st.get("width") or 0)
+            h = int(st.get("height") or 0)
+            rot = 0
+            tags = {str(k).lower(): v for k, v in (st.get("tags") or {}).items()}
+            if tags.get("rotate"):
+                try:
+                    rot = int(tags["rotate"])
+                except (TypeError, ValueError):
+                    rot = 0
+            for sd in st.get("side_data_list") or []:
+                if sd.get("rotation") is not None:
+                    try:
+                        rot = int(sd["rotation"])
+                    except (TypeError, ValueError):
+                        pass
+            if not out["creation_time"] and tags.get("creation_time"):
+                out["creation_time"] = str(tags["creation_time"])
+            if abs(rot) % 180 == 90:
+                w, h = h, w
+            out["width"] = w
+            out["height"] = h
+            out["rotation"] = rot
+            rfr = str(st.get("r_frame_rate") or st.get("avg_frame_rate") or "0/1")
+            if "/" in rfr:
+                num, den = rfr.split("/", 1)
+                try:
+                    if float(den) > 0:
+                        out["fps"] = round(float(num) / float(den), 3)
+                except (TypeError, ValueError):
+                    pass
+    return out
+
+
+def _parse_iso_to_epoch_ms(val: str | None) -> int | None:
+    if not val:
+        return None
+    s = str(val).strip()
+    if not s:
+        return None
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        parsed = dt.datetime.fromisoformat(s)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        return int(parsed.timestamp() * 1000)
+    except Exception:
+        return None
+
+
+def _parse_filename_epoch_ms(file_name: str) -> int | None:
+    m = _PXL_RE.search(file_name)
+    if not m:
+        return None
+    y, mo, d, hh, mm, ss = (int(g) for g in m.groups())
+    try:
+        # Pixel filenames use UTC for PXL_ and local time historically for VID_; treat as UTC if PXL_
+        if file_name.upper().startswith("PXL_"):
+            parsed = dt.datetime(y, mo, d, hh, mm, ss, tzinfo=dt.timezone.utc)
+        else:
+            parsed = dt.datetime(y, mo, d, hh, mm, ss).astimezone()
+        return int(parsed.timestamp() * 1000)
+    except ValueError:
+        return None
+
+
+def resolve_capture_timestamp(
+    file_name: str,
+    sidecar_json: dict[str, Any] | None,
+    probe_creation_time: str | None,
+    file_mtime_sec: float | None = None,
+) -> tuple[int, str, str]:
+    """Return ``(epoch_ms, local_date_yyyy_mm_dd, source_label)``.
+
+    Priority:
+      1. Google Takeout sidecar ``photoTakenTime.timestamp``
+      2. ffprobe container/stream ``creation_time``
+      3. ``PXL_YYYYMMDD_HHMMSS`` / ``VID_YYYYMMDD_HHMMSS`` filename regex
+      4. File modification time
+    """
+    if isinstance(sidecar_json, dict):
+        pt = sidecar_json.get("photoTakenTime") or sidecar_json.get("creationTime")
+        if isinstance(pt, dict) and pt.get("timestamp") is not None:
+            try:
+                ts_ms = int(float(pt["timestamp"]) * 1000)
+                if ts_ms > 0:
+                    local_date = dt.datetime.fromtimestamp(ts_ms / 1000.0).astimezone().strftime("%Y-%m-%d")
+                    return ts_ms, local_date, "sidecar"
+            except (TypeError, ValueError):
+                pass
+
+    ts_ms = _parse_iso_to_epoch_ms(probe_creation_time)
+    if ts_ms and ts_ms > 0:
+        local_date = dt.datetime.fromtimestamp(ts_ms / 1000.0).astimezone().strftime("%Y-%m-%d")
+        return ts_ms, local_date, "ffprobe"
+
+    ts_ms = _parse_filename_epoch_ms(file_name)
+    if ts_ms and ts_ms > 0:
+        local_date = dt.datetime.fromtimestamp(ts_ms / 1000.0).astimezone().strftime("%Y-%m-%d")
+        return ts_ms, local_date, "filename"
+
+    mt = float(file_mtime_sec) if file_mtime_sec is not None else time.time()
+    ts_ms = int(mt * 1000)
+    local_date = dt.datetime.fromtimestamp(mt).astimezone().strftime("%Y-%m-%d")
+    return ts_ms, local_date, "mtime"
+
+
+# ---------------------------------------------------------------------------
+# Google Takeout cross-ZIP sidecar matching & Motion Photo / VB Cover filtering
+# ---------------------------------------------------------------------------
+
+def _norm_zip_rel(name: str) -> str:
+    return name.replace("\\", "/").lstrip("/")
+
+
+def is_video_entry(entry_name: str) -> bool:
+    p = Path(entry_name)
+    return p.suffix.lower() in VIDEO_EXTS and not p.name.startswith(".")
+
+
+def is_json_entry(entry_name: str) -> bool:
+    return entry_name.lower().endswith(".json") and not Path(entry_name).name.startswith(".")
+
+
+def match_sidecar_entry(video_rel: str, json_entries_by_dir: dict[str, list[str]]) -> str | None:
+    """Match a Google Takeout video path to its JSON sidecar across all ZIP parts.
+
+    Handles:
+      - ``foo.mp4.supplemental-metadata.json`` (2024+ Google Takeout)
+      - ``foo.mp4.json`` (legacy Takeout)
+      - 46-51 char truncated ``foo.mp4.supplemental-metad.json`` / ``foo.mp4.suppl.json``
+      - Duplicate numbered files: ``foo(1).mp4`` -> ``foo.mp4.supplemental-metadata(1).json``
+        or ``foo.mp4(1).json``
+    """
+    norm = _norm_zip_rel(video_rel)
+    if "/" in norm:
+        parent, fname = norm.rsplit("/", 1)
+    else:
+        parent, fname = "", norm
+    candidates = json_entries_by_dir.get(parent, [])
+    if not candidates:
+        return None
+
+    low_map = {Path(c).name.lower(): c for c in candidates}
+    fn_low = fname.lower()
+
+    # 1. Exact standard names
+    for exact in (
+        f"{fn_low}.supplemental-metadata.json",
+        f"{fn_low}.json",
+    ):
+        if exact in low_map:
+            return low_map[exact]
+
+    # 2. Duplicate numbered pattern: foo(1).mp4 -> foo.mp4.*(1).json
+    dup_m = _DUP_SUFFIX_RE.match(fn_low)
+    if dup_m:
+        base, dup_tok, ext = dup_m.group(1), dup_m.group(2), dup_m.group(3)
+        orig_name = f"{base}{ext}"
+        for exact_dup in (
+            f"{orig_name}.supplemental-metadata{dup_tok}.json",
+            f"{orig_name}{dup_tok}.json",
+            f"{orig_name}.supp{dup_tok}.json",
+        ):
+            if exact_dup in low_map:
+                return low_map[exact_dup]
+        for c_low, c_full in low_map.items():
+            if c_low.startswith(f"{orig_name}.") and dup_tok in c_low and c_low.endswith(".json"):
+                return c_full
+            if c_low.startswith(f"{orig_name}{dup_tok}") and c_low.endswith(".json"):
+                return c_full
+
+    # 3. 46-char truncated supplemental-metadata sidecars
+    for c_low, c_full in low_map.items():
+        if not c_low.endswith(".json"):
+            continue
+        if c_low.startswith(f"{fn_low}.sup"):
+            return c_full
+        # Truncated video filename itself + .supplemental-metadata.json (Takeout ~46-51 char cap)
+        stem_no_json = c_low[:-5]
+        if ".supplemental" in stem_no_json:
+            prefix = stem_no_json.split(".supplemental", 1)[0]
+        elif ".supp" in stem_no_json:
+            prefix = stem_no_json.split(".supp", 1)[0]
+        elif ".sup" in stem_no_json:
+            prefix = stem_no_json.split(".sup", 1)[0]
+        else:
+            prefix = ""
+        if prefix and len(prefix) >= 20 and fn_low.startswith(prefix):
+            return c_full
+
+    return None
+
+
+def filter_video_candidates(entries: list[dict[str, Any]], all_non_video_stems: set[str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Filter Motion Photo micro-clips & redundant ``.VB-01.COVER.mp4`` files.
+
+    Each item in ``entries`` has ``name`` (basename), ``rel_path``, ``size``.
+    Returns ``(kept, skipped)``. Never drops a ``.VB-01.COVER.mp4`` unless a matching
+    non-cover boosted video exists in the same batch.
+    """
+    non_cover_bases: set[str] = set()
+    for e in entries:
+        nm = str(e["name"])
+        if not _VB_COVER_RE.match(nm):
+            p = Path(nm)
+            stem_low = p.stem.lower()
+            # Match either exact stem or VB-02/VB-01 boosted sibling stem (e.g. PXL_...VB-01.MAIN.mp4)
+            non_cover_bases.add(stem_low)
+            vb_split = re.split(r"\.vb-\d+", stem_low, maxsplit=1)[0]
+            if vb_split:
+                non_cover_bases.add(vb_split)
+
+    kept: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    for e in entries:
+        nm = str(e["name"])
+        stem_low = Path(nm).stem.lower()
+        size = int(e.get("size") or 0)
+
+        # Motion Photo companion micro-clip: matches a .MP.jpg / .MP.HEIC photo stem in Takeout
+        mp_photo_key = f"{stem_low}.mp"
+        if mp_photo_key in all_non_video_stems and size < 8 * 1024 * 1024:
+            skipped.append({**e, "skip_reason": "motion_photo_companion"})
+            continue
+
+        # Explicit .MP.mp4 tiny motion photo clip (< 3 MB)
+        if stem_low.endswith(".mp") and size < 3 * 1024 * 1024:
+            skipped.append({**e, "skip_reason": "motion_photo_mp_ext"})
+            continue
+
+        # Video Boost cover duplicate ONLY when boosted non-cover sibling exists
+        vb_m = _VB_COVER_RE.match(nm)
+        if vb_m:
+            base_low = vb_m.group(1).lower()
+            if base_low in non_cover_bases:
+                skipped.append({**e, "skip_reason": "vb_cover_duplicate"})
+                continue
+            e = {**e, "is_video_boost_cover": True}
+
+        kept.append(e)
+    return kept, skipped
+
+
+# ---------------------------------------------------------------------------
+# Drive OAuth2 Token Auto-Refresh & ZIP64 HTTP 206 Range Reader
+# ---------------------------------------------------------------------------
+
+class DriveAuthClient:
+    """Thread-safe Google Drive v3 client reusing gdrive plugin OAuth2 token.json."""
+
+    def __init__(self, token_path: Path = DEFAULT_TOKEN_PATH):
+        self.token_path = Path(token_path)
+        self._lock = threading.Lock()
+        self._data: dict[str, Any] = {}
+        self._load()
+
+    def _load(self) -> None:
+        if not self.token_path.exists():
+            raise FileNotFoundError(f"Drive OAuth token not found at {self.token_path}")
+        self._data = json.loads(self.token_path.read_text(encoding="utf-8"))
+
+    def _is_expiring(self) -> bool:
+        tok = self._data.get("token") or {}
+        if not tok.get("access_token"):
+            return True
+        exp = tok.get("expiry")
+        if not exp:
+            return False
+        exp_ms = _parse_iso_to_epoch_ms(str(exp))
+        if not exp_ms:
+            return False
+        return (exp_ms / 1000.0) <= (time.time() + 120.0)
+
+    def refresh_token(self, force: bool = False) -> str:
+        with self._lock:
+            self._load()
+            if not force and not self._is_expiring():
+                return str(self._data["token"]["access_token"])
+            tok = self._data.get("token") or {}
+            refresh = tok.get("refresh_token")
+            cid = self._data.get("client_id")
+            csec = self._data.get("client_secret")
+            if not (refresh and cid and csec):
+                raise RuntimeError("Drive token.json is missing refresh_token/client_id/client_secret")
+            body = urllib.parse.urlencode({
+                "client_id": cid,
+                "client_secret": csec,
+                "refresh_token": refresh,
+                "grant_type": "refresh_token",
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                OAUTH_TOKEN_URL,
+                data=body,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                new_tok = json.loads(resp.read().decode("utf-8"))
+            access = str(new_tok["access_token"])
+            expires_in = int(new_tok.get("expires_in") or 3600)
+            expiry_iso = dt.datetime.fromtimestamp(time.time() + expires_in, tz=dt.timezone.utc).isoformat().replace("+00:00", "Z")
+            tok["access_token"] = access
+            tok["expires_in"] = expires_in
+            tok["expiry"] = expiry_iso
+            self._data["token"] = tok
+            self._data["updated_at"] = _utc_now_iso()
+            tmp = self.token_path.with_name(f".token.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps(self._data, indent=2), encoding="utf-8")
+            os.replace(tmp, self.token_path)
+            return access
+
+    def request(self, url: str, headers: dict[str, str] | None = None, timeout: int = 60) -> urllib.response.addinfourl:
+        tok = self.refresh_token(force=False)
+        hdrs = dict(headers or {})
+        hdrs["Authorization"] = f"Bearer {tok}"
+        req = urllib.request.Request(url, headers=hdrs)
+        try:
+            return urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            if e.code == 401:
+                tok = self.refresh_token(force=True)
+                hdrs["Authorization"] = f"Bearer {tok}"
+                req2 = urllib.request.Request(url, headers=hdrs)
+                return urllib.request.urlopen(req2, timeout=timeout)
+            raise
+
+    def list_takeout_zips(self) -> list[dict[str, Any]]:
+        """List non-trashed Takeout ZIP files in My Drive/Takeout/ or matching takeout-*.zip."""
+        q = urllib.parse.quote("mimeType = 'application/zip' and trashed = false and name contains 'takeout'")
+        url = (
+            f"{DRIVE_API_BASE}/files?q={q}"
+            "&fields=files(id,name,size,modifiedTime,parents,md5Checksum)"
+            "&orderBy=name&pageSize=100"
+        )
+        with self.request(url, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        files = data.get("files") or []
+        # Also catch ZIPs sitting inside a folder named Takeout regardless of filename
+        fq = urllib.parse.quote("mimeType = 'application/vnd.google-apps.folder' and name = 'Takeout' and trashed = false")
+        furl = f"{DRIVE_API_BASE}/files?q={fq}&fields=files(id,name)&pageSize=20"
+        seen_ids = {str(f["id"]) for f in files}
+        try:
+            with self.request(furl, timeout=20) as resp:
+                folders = json.loads(resp.read().decode("utf-8")).get("files") or []
+            for fld in folders:
+                fid = str(fld["id"])
+                cq = urllib.parse.quote(f"'{fid}' in parents and mimeType = 'application/zip' and trashed = false")
+                curl = f"{DRIVE_API_BASE}/files?q={cq}&fields=files(id,name,size,modifiedTime,parents,md5Checksum)&pageSize=100"
+                with self.request(curl, timeout=20) as cresp:
+                    for f in json.loads(cresp.read().decode("utf-8")).get("files") or []:
+                        if str(f["id"]) not in seen_ids:
+                            files.append(f)
+                            seen_ids.add(str(f["id"]))
+        except Exception:
+            pass
+        files.sort(key=lambda x: str(x.get("name") or ""))
+        return files
+
+
+class DriveRangeFile(io.RawIOBase):
+    """Seekable read-only file over Google Drive HTTP 206 Range requests (ZIP64 safe).
+
+    Uses an 8 MB read-ahead buffer so sequential video extraction runs fast while
+    central-directory seeks fetch only the exact tail bytes required.
+    """
+
+    def __init__(self, drive: DriveAuthClient, file_id: str, total_size: int, chunk_size: int = RANGE_CHUNK_BYTES):
+        super().__init__()
+        self.drive = drive
+        self.file_id = file_id
+        self.total_size = int(total_size)
+        self.chunk_size = max(64 * 1024, int(chunk_size))
+        self._pos = 0
+        self._buf_start = -1
+        self._buf = b""
+        self.range_requests = 0
+        self.bytes_fetched = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self._pos
+
+    def seek(self, offset: int, whence: int = io.SEEK_SET) -> int:
+        if whence == io.SEEK_SET:
+            target = offset
+        elif whence == io.SEEK_CUR:
+            target = self._pos + offset
+        elif whence == io.SEEK_END:
+            target = self.total_size + offset
+        else:
+            raise ValueError(f"Invalid whence: {whence}")
+        if target < 0:
+            raise ValueError(f"Negative seek offset: {target}")
+        self._pos = min(target, self.total_size)
+        return self._pos
+
+    def _fetch_range(self, start: int, end_inclusive: int) -> bytes:
+        url = f"{DRIVE_API_BASE}/files/{urllib.parse.quote(self.file_id)}?alt=media"
+        last_exc: Exception | None = None
+        for attempt in range(4):
+            try:
+                with self.drive.request(url, headers={"Range": f"bytes={start}-{end_inclusive}"}, timeout=120) as resp:
+                    data = resp.read()
+                self.range_requests += 1
+                self.bytes_fetched += len(data)
+                return data
+            except Exception as exc:
+                last_exc = exc
+                time.sleep(min(8.0, 1.5 * (attempt + 1)))
+        raise RuntimeError(f"Drive Range fetch failed for bytes {start}-{end_inclusive}: {last_exc}") from last_exc
+
+    def read(self, size: int = -1) -> bytes:
+        if self._pos >= self.total_size:
+            return b""
+        if size is None or size < 0:
+            size = self.total_size - self._pos
+        end_pos = min(self.total_size, self._pos + int(size))
+        out = bytearray()
+        while self._pos < end_pos:
+            buf_end = self._buf_start + len(self._buf)
+            if self._buf_start >= 0 and self._buf_start <= self._pos < buf_end:
+                off = self._pos - self._buf_start
+                take = min(end_pos - self._pos, len(self._buf) - off)
+                out.extend(self._buf[off:off + take])
+                self._pos += take
+            else:
+                req_len = max(self.chunk_size, min(end_pos - self._pos, self.chunk_size))
+                # For tiny metadata seeks (<= 256 KB near EOF), fetch exact modest window to keep header scans tiny
+                if end_pos - self._pos <= 256 * 1024 and self._pos >= max(0, self.total_size - 2 * 1024 * 1024):
+                    req_len = max(64 * 1024, end_pos - self._pos)
+                fetch_end = min(self.total_size - 1, self._pos + req_len - 1)
+                self._buf_start = self._pos
+                self._buf = self._fetch_range(self._pos, fetch_end)
+                if not self._buf:
+                    break
+        return bytes(out)
+
+    def readinto(self, b: Any) -> int:
+        data = self.read(len(b))
+        n = len(data)
+        b[:n] = data
+        return n
+
+
+# ---------------------------------------------------------------------------
+# Import / Pull Routines
+# ---------------------------------------------------------------------------
+
+def _make_clip_id(source: str, file_name: str, sha256_hex: str) -> str:
+    safe_stem = re.sub(r"[^a-zA-Z0-9_-]+", "_", Path(file_name).stem).strip("_")[:36] or "clip"
+    return f"{source}_{safe_stem}_{sha256_hex[:8]}"
+
+
+def _register_video_in_manifest(
+    doc: dict[str, Any],
+    *,
+    source: str,
+    raw_path: Path,
+    original_name: str,
+    sidecar_json: dict[str, Any] | None,
+    sha: str,
+    existing_hashes: dict[str, str],
+    extra: dict[str, Any] | None = None,
+) -> tuple[str | None, bool]:
+    """Add video to manifest if SHA-256 is not already present. Returns ``(clip_id, added)``."""
+    if sha in existing_hashes:
+        return existing_hashes[sha], False
+    stat = raw_path.stat()
+    probe = probe_video_metadata(raw_path)
+    ts_ms, local_date, ts_source = resolve_capture_timestamp(
+        original_name,
+        sidecar_json,
+        probe.get("creation_time"),
+        stat.st_mtime,
+    )
+    clip_id = _make_clip_id(source, original_name, sha)
+    rec: dict[str, Any] = {
+        "clip_id": clip_id,
+        "source": source,
+        "original_name": original_name,
+        "raw_path": str(raw_path),
+        "raw_rel": raw_path.relative_to(DEFAULT_LEGACY_ROOT).as_posix() if str(raw_path).startswith(str(DEFAULT_LEGACY_ROOT)) else str(raw_path),
+        "sha256": sha,
+        "bytes": stat.st_size,
+        "captured_ms": ts_ms,
+        "date": local_date,
+        "timestamp_source": ts_source,
+        "duration_sec": probe["duration_sec"],
+        "width": probe["width"],
+        "height": probe["height"],
+        "fps": probe["fps"],
+        "rotation": probe["rotation"],
+        "has_audio": probe["has_audio"],
+        "stage2_status": "pending",
+        "stage3_status": "pending",
+        "review_status": "pending",
+        "is_lift": None,
+        "venue": "unknown",
+    }
+    if sidecar_json:
+        rec["sidecar_title"] = sidecar_json.get("title")
+        if isinstance(sidecar_json.get("geoData"), dict):
+            gd = sidecar_json["geoData"]
+            if gd.get("latitude") or gd.get("longitude"):
+                rec["geo"] = {"lat": gd.get("latitude"), "lon": gd.get("longitude")}
+    if extra:
+        rec.update(extra)
+    doc["clips"][clip_id] = rec
+    existing_hashes[sha] = clip_id
+    return clip_id, True
+
+
+def import_dcim_backup(
+    dcim_dir: Path = DEFAULT_DCIM_DIR,
+    root: Path = DEFAULT_LEGACY_ROOT,
+    progress_cb: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    dirs = ensure_legacy_dirs(root)
+    doc = load_manifest(root)
+    existing_hashes = {str(v.get("sha256")): k for k, v in doc["clips"].items() if v.get("sha256")}
+
+    if not dcim_dir.exists():
+        raise FileNotFoundError(f"DCIM Backup folder not found: {dcim_dir}")
+
+    all_files = sorted([p for p in dcim_dir.iterdir() if p.is_file()])
+    mp_stems = {p.stem.lower() for p in all_files if p.suffix.lower() in {".jpg", ".jpeg", ".heic", ".png"}}
+    video_files = [p for p in all_files if p.suffix.lower() in VIDEO_EXTS]
+
+    entries = [{"name": p.name, "rel_path": p.name, "size": p.stat().st_size, "src_path": p} for p in video_files]
+    kept, skipped = filter_video_candidates(entries, mp_stems)
+
+    added = 0
+    deduped = 0
+    for idx, item in enumerate(kept, 1):
+        src: Path = item["src_path"]
+        dst = dirs["raw_dcim"] / src.name
+        if not dst.exists() or dst.stat().st_size != src.stat().st_size:
+            shutil.copy2(src, dst)
+        sha = sha256_file(dst)
+        extra = {}
+        if item.get("is_video_boost_cover"):
+            extra["is_video_boost_cover"] = True
+        clip_id, is_new = _register_video_in_manifest(
+            doc,
+            source="dcim",
+            raw_path=dst,
+            original_name=src.name,
+            sidecar_json=None,
+            sha=sha,
+            existing_hashes=existing_hashes,
+            extra=extra,
+        )
+        if is_new:
+            added += 1
+            save_manifest_atomic(doc, root)
+        else:
+            deduped += 1
+        if progress_cb and (idx == 1 or idx % 10 == 0 or idx == len(kept)):
+            progress_cb(f"[DCIM {idx}/{len(kept)}] added={added} deduped={deduped} last={src.name}")
+
+    summary = {
+        "source": str(dcim_dir),
+        "found_videos": len(video_files),
+        "kept": len(kept),
+        "skipped": len(skipped),
+        "skipped_items": [{"name": s["name"], "reason": s["skip_reason"]} for s in skipped],
+        "added": added,
+        "deduped": deduped,
+        "total_manifest_clips": len(doc["clips"]),
+    }
+    if skipped:
+        doc.setdefault("skipped_dcim", summary["skipped_items"])
+        save_manifest_atomic(doc, root)
+    return summary
+
+
+def pull_takeout_zips(
+    root: Path = DEFAULT_LEGACY_ROOT,
+    token_path: Path = DEFAULT_TOKEN_PATH,
+    trash_zips: bool = False,
+    progress_cb: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    dirs = ensure_legacy_dirs(root)
+    doc = load_manifest(root)
+    existing_hashes = {str(v.get("sha256")): k for k, v in doc["clips"].items() if v.get("sha256")}
+
+    drive = DriveAuthClient(token_path)
+    zips = drive.list_takeout_zips()
+    if not zips:
+        return {"status": "waiting_for_takeout", "zips": [], "added": 0, "deduped": 0}
+
+    # Open all ZIP parts via HTTP 206 Range and build unified cross-ZIP index
+    open_zips: list[tuple[dict[str, Any], DriveRangeFile, zipfile.ZipFile]] = []
+    video_entries: list[dict[str, Any]] = []
+    json_entries_by_dir: dict[str, list[str]] = {}
+    json_location: dict[str, int] = {}
+    non_video_stems: set[str] = set()
+    total_dir_bytes = 0
+
+    try:
+        for zidx, zmeta in enumerate(zips):
+            rf = DriveRangeFile(drive, str(zmeta["id"]), int(zmeta.get("size") or 0))
+            zf = zipfile.ZipFile(rf, mode="r")
+            open_zips.append((zmeta, rf, zf))
+            for zi in zf.infolist():
+                if zi.is_dir():
+                    continue
+                rel = _norm_zip_rel(zi.filename)
+                if is_json_entry(rel):
+                    parent = rel.rsplit("/", 1)[0] if "/" in rel else ""
+                    json_entries_by_dir.setdefault(parent, []).append(rel)
+                    json_location[rel] = zidx
+                elif is_video_entry(rel):
+                    video_entries.append({
+                        "zidx": zidx,
+                        "zip_name": zmeta["name"],
+                        "zip_entry": zi.filename,
+                        "rel_path": rel,
+                        "name": Path(rel).name,
+                        "size": zi.file_size,
+                    })
+                else:
+                    non_video_stems.add(Path(rel).stem.lower())
+            total_dir_bytes += rf.bytes_fetched
+
+        if progress_cb:
+            progress_cb(
+                f"Indexed {len(zips)} Takeout ZIP(s) using {total_dir_bytes / 1024:.1f} KB "
+                f"(found {len(video_entries)} video candidates, 0 photo bytes fetched)"
+            )
+
+        kept, skipped = filter_video_candidates(video_entries, non_video_stems)
+        added = 0
+        deduped = 0
+        extracted_bytes = 0
+
+        for idx, item in enumerate(kept, 1):
+            zidx = int(item["zidx"])
+            _, _, zf = open_zips[zidx]
+            orig_name = str(item["name"])
+            rel_path = str(item["rel_path"])
+
+            # Cross-ZIP sidecar lookup
+            sc_rel = match_sidecar_entry(rel_path, json_entries_by_dir)
+            sc_json: dict[str, Any] | None = None
+            sc_bytes: bytes | None = None
+            if sc_rel and sc_rel in json_location:
+                _, _, sc_zf = open_zips[json_location[sc_rel]]
+                try:
+                    sc_bytes = sc_zf.read(sc_rel)
+                    sc_json = json.loads(sc_bytes.decode("utf-8", errors="replace"))
+                except Exception:
+                    sc_json = None
+
+            # Preserve uniqueness if two different Takeout folders have the same filename
+            safe_sub = hashlib.sha1(rel_path.encode("utf-8")).hexdigest()[:6]
+            dst = dirs["raw_takeout"] / orig_name
+            if dst.exists() and dst.stat().st_size != int(item["size"]):
+                dst = dirs["raw_takeout"] / f"{dst.stem}_{safe_sub}{dst.suffix}"
+
+            h = hashlib.sha256()
+            tmp_dst = dst.with_suffix(dst.suffix + ".part")
+            with zf.open(item["zip_entry"], "r") as src_f, tmp_dst.open("wb") as out_f:
+                while True:
+                    chunk = src_f.read(2 * 1024 * 1024)
+                    if not chunk:
+                        break
+                    out_f.write(chunk)
+                    h.update(chunk)
+                    extracted_bytes += len(chunk)
+            sha = h.hexdigest()
+
+            if sha in existing_hashes:
+                tmp_dst.unlink(missing_ok=True)
+                deduped += 1
+            else:
+                os.replace(tmp_dst, dst)
+                if sc_bytes:
+                    sc_out = dst.with_name(f"{dst.name}.json")
+                    sc_out.write_bytes(sc_bytes)
+                extra: dict[str, Any] = {
+                    "takeout_zip": item["zip_name"],
+                    "takeout_rel": rel_path,
+                }
+                if item.get("is_video_boost_cover"):
+                    extra["is_video_boost_cover"] = True
+                _, is_new = _register_video_in_manifest(
+                    doc,
+                    source="takeout",
+                    raw_path=dst,
+                    original_name=orig_name,
+                    sidecar_json=sc_json,
+                    sha=sha,
+                    existing_hashes=existing_hashes,
+                    extra=extra,
+                )
+                if is_new:
+                    added += 1
+                save_manifest_atomic(doc, root)
+
+            if progress_cb and (idx == 1 or idx % 10 == 0 or idx == len(kept)):
+                progress_cb(
+                    f"[Takeout {idx}/{len(kept)}] added={added} deduped={deduped} "
+                    f"streamed={extracted_bytes / 1e9:.2f} GB"
+                )
+
+        run_rec = {
+            "at": _utc_now_iso(),
+            "zips": [{"id": z["id"], "name": z["name"], "size": int(z.get("size") or 0)} for z in zips],
+            "video_candidates": len(video_entries),
+            "kept": len(kept),
+            "skipped": len(skipped),
+            "added": added,
+            "deduped": deduped,
+            "index_bytes": total_dir_bytes,
+            "streamed_bytes": extracted_bytes,
+        }
+        doc.setdefault("takeout_runs", []).append(run_rec)
+        doc["skipped_takeout"] = [{"name": s["name"], "rel": s["rel_path"], "reason": s["skip_reason"]} for s in skipped]
+        save_manifest_atomic(doc, root)
+
+        if trash_zips:
+            for zmeta in zips:
+                url = f"{DRIVE_API_BASE}/files/{urllib.parse.quote(str(zmeta['id']))}"
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps({"trashed": True}).encode("utf-8"),
+                    headers={
+                        "Authorization": f"Bearer {drive.refresh_token()}",
+                        "Content-Type": "application/json",
+                    },
+                    method="PATCH",
+                )
+                urllib.request.urlopen(req, timeout=20).close()
+
+        return {"status": "complete", **run_rec, "total_manifest_clips": len(doc["clips"])}
+    finally:
+        for _, rf, zf in open_zips:
+            try:
+                zf.close()
+            except Exception:
+                pass
+            try:
+                rf.close()
+            except Exception:
+                pass
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Stage 1 Legacy Video Archive Importer & Drive Range Takeout Puller")
+    ap.add_argument("--root", type=Path, default=DEFAULT_LEGACY_ROOT)
+    ap.add_argument("--token-path", type=Path, default=DEFAULT_TOKEN_PATH)
+    ap.add_argument("--check-takeout", action="store_true", help="List available Takeout ZIPs in Google Drive")
+    ap.add_argument("--pull-takeout", action="store_true", help="Stream only videos+sidecars from Drive Takeout ZIPs")
+    ap.add_argument("--trash-zips", action="store_true", help="Move Drive Takeout ZIPs to Trash after pull (default OFF)")
+    ap.add_argument("--import-dcim", nargs="?", const=str(DEFAULT_DCIM_DIR), default=None, help="Import videos from DCIM Backup")
+    args = ap.parse_args()
+
+    ensure_legacy_dirs(args.root)
+    if args.check_takeout:
+        drive = DriveAuthClient(args.token_path)
+        zips = drive.list_takeout_zips()
+        print(json.dumps({"status": "ready" if zips else "waiting", "count": len(zips), "zips": zips}, indent=2))
+    if args.import_dcim is not None:
+        res = import_dcim_backup(Path(args.import_dcim), args.root, progress_cb=lambda m: print(m, flush=True))
+        print(json.dumps(res, indent=2))
+    if args.pull_takeout:
+        res = pull_takeout_zips(args.root, args.token_path, trash_zips=args.trash_zips, progress_cb=lambda m: print(m, flush=True))
+        print(json.dumps(res, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
