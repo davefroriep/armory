@@ -11921,13 +11921,18 @@ class ArmoryCamService:
                     else:
                         station = "smith_bar" if "smith" in cam_cfg.name.lower() else "rack_barbell"
 
-            dl_lead = 2.0 if (station == "rack_barbell" and "deadlift" in (ex_name or "").lower()) else 0.25
+            # Dave's trim standard is ~0.5 s before the weight first moves and ~0.5 s after it settles.
+            # Bar/stack motion detection fires a little after the true unrack, so pad generously
+            # (cutting a tight trim later is easy; a clip that already lost the unrack cannot be extended).
+            dl_lead = 2.0 if (station == "rack_barbell" and "deadlift" in (ex_name or "").lower()) else 1.0
+            station_tail_pad = 0.75
             is_bench = "bench" in f"{ex_id or ''} {ex_name or ''}".lower()
             cands = detect_station_sets_for_video(
                 scan_tmp,
                 station,
                 use_nvdec=True,
                 pre_pad_sec=dl_lead,
+                post_pad_sec=station_tail_pad,
                 expected_reps=logged_reps,
                 is_unilateral=is_unilat,
                 is_bench=is_bench,

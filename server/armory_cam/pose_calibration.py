@@ -201,10 +201,15 @@ def extract_golden_sample(
         if nrm > 1e-6:
             tpl_wave = [round(float(v), 4) for v in (mean_w / nrm)]
 
+    # A negative trim start (or an end past the clip) means Dave extended the trim using the
+    # +/-15 s raw-tape context because the saved clip had already lost the unrack / finish.
+    # Keep the raw values so that shortfall teaches a larger lead/tail pad.
+    raw_start = float(trim_start_sec) if trim_start_sec is not None else None
+    raw_end = float(trim_end_sec) if trim_end_sec is not None else None
     t_first = float(times[int(ext[0][0])])
     t_last = float(times[int(ext[-1][0])])
-    lead_off = max(0.0, t_first - s_sec) if trim_start_sec is not None else 1.0
-    tail_off = max(0.0, e_sec - t_last) if trim_end_sec is not None else 1.0
+    lead_off = max(0.0, t_first - raw_start) if raw_start is not None else 1.0
+    tail_off = max(0.0, raw_end - t_last) if raw_end is not None else 1.0
 
     return {
         "channel": dom_ch,
