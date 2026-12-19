@@ -86,6 +86,8 @@ def extract_golden_sample(
     model_path: str | Path | None = None,
     sample_hz: float = 3.0,
     prefer_seated: bool = False,
+    orig_start_extend_sec: float | None = None,
+    orig_end_extend_sec: float | None = None,
 ) -> dict[str, Any] | None:
     """Extract normalized pose/tempo/waveform signature from one verified clip."""
     p = Path(video_path)
@@ -210,8 +212,14 @@ def extract_golden_sample(
     t_last = float(times[int(ext[-1][0])])
     lead_off = max(0.0, t_first - raw_start) if raw_start is not None else 1.0
     tail_off = max(0.0, raw_end - t_last) if raw_end is not None else 1.0
-    start_ext = max(0.0, -raw_start) if raw_start is not None else 0.0
-    end_ext = max(0.0, raw_end - dur) if (raw_end is not None and dur > 0.0) else 0.0
+    start_ext = max(
+        max(0.0, -raw_start) if raw_start is not None else 0.0,
+        max(0.0, float(orig_start_extend_sec or 0.0)),
+    )
+    end_ext = max(
+        max(0.0, raw_end - dur) if (raw_end is not None and dur > 0.0) else 0.0,
+        max(0.0, float(orig_end_extend_sec or 0.0)),
+    )
 
     return {
         "channel": dom_ch,
@@ -716,6 +724,8 @@ def extract_all_golden_samples(
                 "videoPath": vpath,
                 "trimStartSec": item.get("trimStartSec"),
                 "trimEndSec": item.get("trimEndSec"),
+                "origStartExtendSec": item.get("origStartExtendSec"),
+                "origEndExtendSec": item.get("origEndExtendSec"),
                 "gtReps": item.get("groundTruthReps") or item.get("loggedReps"),
             })
 
@@ -815,6 +825,20 @@ def extract_all_golden_samples(
                 feat["startExtendSec"] = round(min(15.0, start_ext), 3)
                 feat["endExtendSec"] = round(min(15.0, end_ext), 3)
                 cache_dirty = True
+            try:
+                orig_se = float(src.get("origStartExtendSec") or 0.0)
+            except (TypeError, ValueError):
+                orig_se = 0.0
+            try:
+                orig_ee = float(src.get("origEndExtendSec") or 0.0)
+            except (TypeError, ValueError):
+                orig_ee = 0.0
+            if orig_se > float(feat.get("startExtendSec") or 0.0):
+                feat["startExtendSec"] = round(min(15.0, orig_se), 3)
+                cache_dirty = True
+            if orig_ee > float(feat.get("endExtendSec") or 0.0):
+                feat["endExtendSec"] = round(min(15.0, orig_ee), 3)
+                cache_dirty = True
             new_cache_entries[cache_key] = feat
         else:
             feat = extract_golden_sample(
@@ -824,6 +848,8 @@ def extract_all_golden_samples(
                 gt_reps=src["gtReps"],
                 model_path=model_path,
                 prefer_seated=pref_seated,
+                orig_start_extend_sec=src.get("origStartExtendSec"),
+                orig_end_extend_sec=src.get("origEndExtendSec"),
             )
             if use_cache and cache_key:
                 new_cache_entries[cache_key] = feat if feat is not None else {"_skip": True}

@@ -634,6 +634,275 @@ class TemporalPipelineTests(unittest.TestCase):
         sc_flash = ac.compute_motion_energy_from_frames([dark, bright])
         self.assertGreater(sc_flash, 10.0, f"Light switch dark->bright should score > 10.0, got {sc_flash}")
 
+    def test_extended_review_recuts_mp4_and_preserves_shortfall(self) -> None:
+        import armory_cam_server as ac
+        import pose_calibration as pc
+
+        def _write_mp4(path: Path, dur_sec: float, fps: float = 10.0) -> None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            vw = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (64, 64))
+            for _ in range(int(round(dur_sec * fps))):
+                vw.write(np.zeros((64, 64, 3), dtype=np.uint8))
+            vw.release()
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            clip_path = tmp / "clips" / "2026-12-18" / "test.mp4"
+            _write_mp4(clip_path, 10.0)
+            (tmp / "clips" / "index.jsonl").write_text(
+                json.dumps({
+                    "fileName": "test.mp4",
+                    "lanUrl": "/clips/2026-12-18/test.mp4",
+                    "camera": "Rack Cam",
+                    "startMs": 100_000,
+                    "endMs": 110_000,
+                    "durationSec": 10,
+                    "hasAudio": False,
+                }) + "\n",
+                encoding="utf-8",
+            )
+            audits_dir = tmp / "audits"
+            audits_dir.mkdir(parents=True, exist_ok=True)
+            sk = "sess1:low-bar-squat:s1"
+            (audits_dir / "2026-12-18_clip_audit.json").write_text(
+                json.dumps({
+                    "date": "2026-12-18",
+                    "scorecard": {"totalSets": 1},
+                    "sets": [{
+                        "setKey": sk,
+                        "sessionId": "sess1",
+                        "camera": "Rack Cam",
+                        "fileName": "test.mp4",
+                        "lanUrl": "/clips/2026-12-18/test.mp4",
+                        "clipStartMs": 100_000,
+                        "clipEndMs": 110_000,
+                        "clipDurSec": 10.0,
+                        "exId": "low-bar-squat",
+                        "exName": "Low Bar Squat",
+                    }],
+                }),
+                encoding="utf-8",
+            )
+
+            svc = ac.ArmoryCamService(
+                root_dir=tmp,
+                drive_backup_dir="",
+                voice_autostart=False,
+                share_publish_enabled=False,
+            )
+            try:
+                fake_segs = [
+                    ac.SegmentInfo(
+                        path=tmp / "seg0.ts",
+                        start_ms=95_000,
+                        end_ms=115_000,
+                        camera="Rack Cam",
+                        energy=0.0,
+                    )
+                ]
+
+                def _fake_encode(_segs, _cam, _s_ms, _e_ms, out_path: Path, **_kw) -> bool:
+                    _write_mp4(Path(out_path), 12.5)
+                    return True
+
+                with (
+                    mock.patch.object(svc, "find_segments", return_value=fake_segs),
+                    mock.patch.object(svc, "_encode_segments_mp4", side_effect=_fake_encode),
+                    mock.patch.object(svc, "_postprocess_clip_bg", return_value=None),
+                ):
+                    app = ac.create_app(svc)
+                    cli = app.test_client()
+                    resp = cli.post(
+                        "/api/clips/audits/2026-12-18/review",
+                        json={
+                            "setKey": sk,
+                            "entry": {
+                                "reviewed": True,
+                                "exId": "low-bar-squat",
+                                "exName": "Low Bar Squat",
+                                "camera": "Rack Cam",
+                                "lanUrl": "/clips/2026-12-18/test.mp4",
+                                "sessionId": "sess1",
+                                "clipStartMs": 100_000,
+                                "clipEndMs": 110_000,
+                                "fileName": "test.mp4",
+                                "trimStartSec": -2.5,
+                                "trimEndSec": 10.0,
+                                "origDurSec": 10.0,
+                                "verdicts": ["start_cut_off"],
+                            },
+                        },
+                    )
+                    self.assertEqual(resp.status_code, 200)
+                    body = resp.get_json()
+                    self.assertTrue(body["ok"])
+                    jid = body.get("recutJobId")
+                    self.assertTrue(jid, "Expected recutJobId for extended trim")
+
+                    job = None
+                    for _ in range(50):
+                        jr = cli.get(f"/api/clips/audits/recut/{jid}")
+                        self.assertEqual(jr.status_code, 200)
+                        job = jr.get_json()
+                        if job["status"] != "running":
+                            break
+                        time.sleep(0.1)
+                    assert job is not None
+                    self.assertEqual(job["status"], "done", f"Unexpected job status: {job}")
+                    self.assertAlmostEqual(job["newDurSec"], 12.5, places=1)
+
+                # Verify disk MP4 was atomically replaced (~12.5s)
+                cap = cv2.VideoCapture(str(clip_path))
+                fps = float(cap.get(cv2.CAP_PROP_FPS) or 10.0)
+                nf = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
+                cap.release()
+                self.assertAlmostEqual(nf / fps, 12.5, places=1)
+
+                # Verify index.jsonl updated
+                idx_row = json.loads((tmp / "clips" / "index.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+                self.assertEqual(idx_row["startMs"], 97_500)
+                self.assertEqual(idx_row["endMs"], 110_000)
+
+                # Verify audit JSON updated
+                adoc = json.loads((audits_dir / "2026-12-18_clip_audit.json").read_text(encoding="utf-8"))
+                self.assertEqual(adoc["sets"][0]["clipStartMs"], 97_500)
+                self.assertEqual(adoc["sets"][0]["clipEndMs"], 110_000)
+                self.assertAlmostEqual(adoc["sets"][0]["clipDurSec"], 12.5, places=1)
+
+                # Verify review JSON & GT index reset trim bounds, clear start_cut_off, and keep origStartExtendSec=2.5
+                rev = json.loads((audits_dir / "reviews" / "2026-12-18_clip_review.json").read_text(encoding="utf-8"))
+                ent = rev["sets"][sk]
+                self.assertEqual(ent["trimStartSec"], 0.0)
+                self.assertAlmostEqual(ent["trimEndSec"], 12.5, places=1)
+                self.assertAlmostEqual(ent["origDurSec"], 12.5, places=1)
+                self.assertAlmostEqual(ent["origStartExtendSec"], 2.5, places=2)
+                self.assertEqual(ent["verdicts"], ["clean"])
+                self.assertIsInstance(ent.get("recutFromTape"), dict)
+
+                gt = json.loads((audits_dir / "ground_truth_index.json").read_text(encoding="utf-8"))
+                gt_row = gt[f"2026-12-18|{sk}"]
+                self.assertEqual(gt_row["trimStartSec"], 0.0)
+                self.assertAlmostEqual(gt_row["origStartExtendSec"], 2.5, places=2)
+                self.assertEqual(gt_row["verdicts"], ["clean"])
+
+                # Verify calibration still preserves shortfall from orig_start_extend_sec=2.5
+                pfs = _make_synthetic_pose_frames(30)
+                cyc = {"channel": "sh_y", "extremaLocal": [(2, 0.2, "min"), (6, 0.5, "max"), (10, 0.2, "min")]}
+                with (
+                    mock.patch.object(lift_detector, "extract_pose_frames", return_value=pfs),
+                    mock.patch.object(lift_detector, "_detect_rep_cycles", return_value=cyc),
+                ):
+                    feat = pc.extract_golden_sample(
+                        clip_path,
+                        trim_start_sec=0.0,
+                        trim_end_sec=12.5,
+                        orig_start_extend_sec=2.5,
+                        orig_end_extend_sec=0.0,
+                    )
+                self.assertIsNotNone(feat)
+                assert feat is not None
+                self.assertAlmostEqual(feat["startExtendSec"], 2.5, places=2)
+            finally:
+                svc.stop_background()
+
+    def test_extended_review_skips_gracefully_when_tape_expired_and_ignores_inbounds(self) -> None:
+        import armory_cam_server as ac
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            clip_path = tmp / "clips" / "2026-12-18" / "test2.mp4"
+            clip_path.parent.mkdir(parents=True, exist_ok=True)
+            vw = cv2.VideoWriter(str(clip_path), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (64, 64))
+            for _ in range(100):
+                vw.write(np.zeros((64, 64, 3), dtype=np.uint8))
+            vw.release()
+            (tmp / "clips" / "index.jsonl").write_text(
+                json.dumps({
+                    "fileName": "test2.mp4",
+                    "lanUrl": "/clips/2026-12-18/test2.mp4",
+                    "camera": "Rack Cam",
+                    "startMs": 100_000,
+                    "endMs": 110_000,
+                    "durationSec": 10,
+                    "hasAudio": False,
+                }) + "\n",
+                encoding="utf-8",
+            )
+            audits_dir = tmp / "audits"
+            audits_dir.mkdir(parents=True, exist_ok=True)
+            (audits_dir / "2026-12-18_clip_audit.json").write_text(
+                json.dumps({"date": "2026-12-18", "scorecard": {"totalSets": 1}, "sets": []}),
+                encoding="utf-8",
+            )
+            svc = ac.ArmoryCamService(
+                root_dir=tmp,
+                drive_backup_dir="",
+                voice_autostart=False,
+                share_publish_enabled=False,
+            )
+            try:
+                app = ac.create_app(svc)
+                cli = app.test_client()
+                sk = "sess2:squat:s1"
+
+                # In-bounds save must NOT trigger recutJobId
+                r_in = cli.post(
+                    "/api/clips/audits/2026-12-18/review",
+                    json={
+                        "setKey": sk,
+                        "entry": {
+                            "reviewed": True,
+                            "camera": "Rack Cam",
+                            "lanUrl": "/clips/2026-12-18/test2.mp4",
+                            "clipStartMs": 100_000,
+                            "clipEndMs": 110_000,
+                            "fileName": "test2.mp4",
+                            "trimStartSec": 1.5,
+                            "trimEndSec": 9.0,
+                            "origDurSec": 10.0,
+                            "verdicts": ["clean"],
+                        },
+                    },
+                ).get_json()
+                self.assertTrue(r_in["ok"])
+                self.assertNotIn("recutJobId", r_in)
+
+                # Extended save with no raw tape segments -> skipped gracefully, review retains -2.5
+                with mock.patch.object(svc, "find_segments", return_value=[]):
+                    r_ext = cli.post(
+                        "/api/clips/audits/2026-12-18/review",
+                        json={
+                            "setKey": sk,
+                            "entry": {
+                                "reviewed": True,
+                                "camera": "Rack Cam",
+                                "lanUrl": "/clips/2026-12-18/test2.mp4",
+                                "clipStartMs": 100_000,
+                                "clipEndMs": 110_000,
+                                "fileName": "test2.mp4",
+                                "trimStartSec": -2.5,
+                                "trimEndSec": 10.0,
+                                "origDurSec": 10.0,
+                                "verdicts": ["start_cut_off"],
+                            },
+                        },
+                    ).get_json()
+                    self.assertTrue(r_ext["ok"])
+                    jid = r_ext["recutJobId"]
+                    job = None
+                    for _ in range(30):
+                        job = cli.get(f"/api/clips/audits/recut/{jid}").get_json()
+                        if job["status"] != "running":
+                            break
+                        time.sleep(0.1)
+                    assert job is not None
+                    self.assertEqual(job["status"], "skipped")
+
+                rev = json.loads((audits_dir / "reviews" / "2026-12-18_clip_review.json").read_text(encoding="utf-8"))
+                self.assertEqual(rev["sets"][sk]["trimStartSec"], -2.5)
+            finally:
+                svc.stop_background()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

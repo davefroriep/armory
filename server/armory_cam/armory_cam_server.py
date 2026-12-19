@@ -5479,6 +5479,10 @@ class ArmoryCamService:
         self._last_thumb_saved: dict[str, tuple[int, np.ndarray]] = {}
         self._preview_locks_guard = threading.Lock()
         self._preview_locks: dict[str, threading.Lock] = {}
+        self._recut_locks_guard = threading.Lock()
+        self._recut_locks: dict[str, threading.Lock] = {}
+        self._recut_jobs_lock = threading.Lock()
+        self._recut_jobs: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._preview_refresh_lock = threading.Lock()
         self._preview_last_refresh_s: float = 0.0
         self._preview_started_at_s: float = 0.0
@@ -13620,6 +13624,168 @@ class ArmoryCamService:
         )
         return updated, 200
 
+    def recut_clip_from_tape(
+        self,
+        *,
+        lan_url: str = "",
+        file_name: str = "",
+        session_id: str = "",
+        camera_name: str = "",
+        new_start_ms: int,
+        new_end_ms: int,
+    ) -> tuple[dict[str, Any], int]:
+        """Re-cut an existing saved MP4 in place from raw DVR tape to restore cut-off start/end."""
+        target, err_msg, err_code = self._resolve_clip_file(lan_url, file_name)
+        if target is None:
+            return {"ok": False, "error": err_msg}, err_code
+
+        s_ms = int(new_start_ms)
+        e_ms = int(new_end_ms)
+        requested_dur = (e_ms - s_ms) / 1000.0
+        if s_ms <= 0 or e_ms <= s_ms or requested_dur < 2.0 or requested_dur > 180.0:
+            return {"ok": False, "error": f"Invalid recut window ({requested_dur:.2f}s)"}, 400
+
+        with self._recut_locks_guard:
+            r_lock = self._recut_locks.get(target.name)
+            if r_lock is None:
+                r_lock = threading.Lock()
+                self._recut_locks[target.name] = r_lock
+
+        with r_lock:
+            idx_row = self._find_clip_index_row(target.name) or {}
+            cam_name = str(camera_name or "").strip() or str(idx_row.get("camera") or "Rack Cam")
+            cam_cfg = self._find_camera(cam_name)
+            if cam_cfg is None:
+                return {"ok": False, "error": f"Camera not found: {cam_name}"}, 404
+
+            def _covers(s_list: list[Any]) -> bool:
+                return (
+                    bool(s_list)
+                    and int(s_list[0].start_ms) <= s_ms + 3000
+                    and int(s_list[-1].end_ms) >= e_ms - 3000
+                )
+
+            segs = self.find_segments(cam_cfg.name, session_id, s_ms, e_ms, source_filter="all")
+            if not _covers(segs):
+                day_sid = f"__day__:{datetime.fromtimestamp(s_ms / 1000.0).strftime('%Y-%m-%d')}"
+                segs2 = self.find_segments(cam_cfg.name, day_sid, s_ms, e_ms, source_filter="all")
+                if _covers(segs2):
+                    segs = segs2
+            if not _covers(segs):
+                return {
+                    "ok": False,
+                    "skipped": True,
+                    "error": "Raw DVR tape unavailable or incomplete for extended window",
+                }, 404
+
+            day_str = target.parent.name
+            rel_url = f"/clips/{day_str}/{target.name}"
+            tag = uuid.uuid4().hex[:8]
+            tmp_out = target.with_name(f".{target.stem}.recut.{tag}.mp4")
+            tmp_aud: Path | None = None
+            include_audio = bool(idx_row.get("hasAudio", True))
+            has_aud = False
+            use_emb_aud = False
+            inline_deflicker = requested_dur <= 45.0
+
+            with self._fg_cuts_cond:
+                self._active_fg_cuts += 1
+            try:
+                if include_audio:
+                    if self._segment_has_audio(segs[0].path):
+                        use_emb_aud = True
+                        has_aud = True
+                    else:
+                        tmp_aud = target.with_name(f".aud_{target.stem}.recut.{tag}.m4a")
+                        has_aud = self.room_audio.extract_window_m4a(s_ms, e_ms, tmp_aud)
+                        if not has_aud:
+                            tmp_aud.unlink(missing_ok=True)
+                            tmp_aud = None
+                if not self._encode_segments_mp4(
+                    segs,
+                    cam_cfg,
+                    s_ms,
+                    e_ms,
+                    tmp_out,
+                    include_audio=has_aud,
+                    audio_path=tmp_aud,
+                    use_embedded_audio=use_emb_aud,
+                    fast_defish=False,
+                    deflicker=inline_deflicker,
+                ):
+                    return {"ok": False, "error": "Failed to re-cut clip from raw DVR tape"}, 500
+                if not tmp_out.is_file() or tmp_out.stat().st_size == 0:
+                    return {"ok": False, "error": "Re-cut output file was empty"}, 500
+
+                # Probe exact duration before touching original clip
+                actual_dur_f = 0.0
+                cap = cv2.VideoCapture(str(tmp_out))
+                if cap.isOpened():
+                    try:
+                        fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+                        nf = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
+                        if fps > 1.0 and nf > 0.0:
+                            actual_dur_f = nf / fps
+                    finally:
+                        cap.release()
+                if actual_dur_f <= 0.0:
+                    actual_dur_f = float(self._probe_duration_sec(tmp_out) or 0.0)
+                if actual_dur_f < max(1.5, requested_dur * 0.75):
+                    return {
+                        "ok": False,
+                        "error": f"Re-cut duration too short ({actual_dur_f:.2f}s vs {requested_dur:.2f}s)",
+                    }, 500
+
+                for _attempt in range(10):
+                    try:
+                        tmp_out.replace(target)
+                        break
+                    except PermissionError:
+                        if _attempt == 9:
+                            raise
+                        time.sleep(0.3)
+            finally:
+                with self._fg_cuts_cond:
+                    self._active_fg_cuts = max(0, self._active_fg_cuts - 1)
+                    self._fg_cuts_cond.notify_all()
+                tmp_out.unlink(missing_ok=True)
+                if tmp_aud is not None:
+                    tmp_aud.unlink(missing_ok=True)
+
+            self._seg_audio_cache.pop(str(target), None)
+            bytes_len = target.stat().st_size
+            thumb = extract_video_thumb(target)
+            updated: dict[str, Any] = {
+                **idx_row,
+                "ok": True,
+                "lanUrl": rel_url,
+                "fileName": target.name,
+                "bytes": bytes_len,
+                "durationSec": max(1, int(round(actual_dur_f))),
+                "thumb": thumb,
+                "hasAudio": bool(has_aud),
+                "audioSource": "powerconf" if has_aud else "none",
+                "startMs": s_ms,
+                "endMs": e_ms,
+            }
+            self._update_clip_index_row(target.name, rel_url, updated)
+            threading.Thread(
+                target=self._postprocess_clip_bg,
+                args=(target, day_str),
+                kwargs={"skip_deflicker": inline_deflicker},
+                name="armory-clip-recut-post",
+                daemon=True,
+            ).start()
+            return {
+                "ok": True,
+                "lanUrl": rel_url,
+                "fileName": target.name,
+                "newStartMs": s_ms,
+                "newEndMs": e_ms,
+                "newDurSec": round(float(actual_dur_f), 2),
+                "bytes": bytes_len,
+            }, 200
+
     @staticmethod
     def _detect_motion_bounds_fallback(video_path: Path, dur: float) -> tuple[float, float] | None:
         """Lightweight frame-diff activity span detector used if pose/bar trackers find no reps."""
@@ -19534,6 +19700,7 @@ __SHOW_STUDIO_CSS__
                 <audio class="show-audio" id="shAudio_ryder_walkin" controls preload="none" src="/api/shows/ryder_walkin/preview.wav"></audio>
                 <div class="ctrl-row" style="margin-top:4px">
                   <button class="btn sm ok" id="devRyTestIntroBtn" type="button">▶ Test Intro Voice</button>
+                  <span id="devRyVoiceCost" class="api-free"></span>
                   <label style="margin:0;font-size:11px;display:inline-flex;align-items:center;gap:4px;cursor:pointer">
                     <input id="devRyTestFxChk" type="checkbox" style="width:auto;margin:0"> + Thunder &amp; Crowd
                   </label>
@@ -19594,7 +19761,8 @@ __SHOW_STUDIO_CSS__
             </div>
             <div class="ctrl-row" style="margin-top:0">
               <button class="btn sm" id="devRySaveBtn" type="button">Save &amp; Bake Into Show MP4</button>
-              <button class="btn sm ok" id="devRySaveQuickBtn" type="button">Save Timings / FX Only (No MP4 Rebuild)</button>
+              <span id="devRySaveCost" class="api-free"></span>
+              <button class="btn sm ok" id="devRySaveQuickBtn" type="button" title="Local only — 0 API credits">Save Timings / FX Only (No MP4 Rebuild)</button>
               <button class="btn sm sec" id="devRyFetchVidBtn" type="button">↻ Fetch YouTube Source &amp; Rebuild MP4</button>
               <label style="margin:0;font-size:12px">Swap Entrance Video (.mp4): <input id="devRyVidFile" type="file" accept=".mp4,.mkv,.mov,.webm"></label>
               <span id="shOut_ryder_walkin" style="color:var(--mut);font-size:12px"></span>
@@ -26366,6 +26534,21 @@ function onShowSubToggle(key, isOpen) {
   }
 }
 
+function updateRyderVoiceCostBadge() {
+  const vSel = $('devRyVoice');
+  const vid = (vSel && vSel.value) || (devRyderSpec && devRyderSpec.announcerVoice) || '';
+  const m = (typeof stVoiceCreditMeta === 'function')
+    ? stVoiceCreditMeta(vid)
+    : { paid: false, text: 'Local · Free', title: 'Local voice' };
+  for (const bid of ['devRyVoiceCost', 'devRySaveCost']) {
+    const el = $(bid);
+    if (!el) continue;
+    el.className = m.paid ? 'api-cost' : 'api-free';
+    el.textContent = m.text;
+    el.title = m.title;
+  }
+}
+
 function populateRyderDevPanel(ry, voices, kokoroReady, stageClients, ttsProviders) {
   populateTtsProviders(ttsProviders);
   const kp = $('devKokoroPill');
@@ -26397,7 +26580,11 @@ function populateRyderDevPanel(ry, voices, kokoroReady, stageClients, ttsProvide
   }
   if (!ry) return;
   devRyderSpec = ry;
-  if (vSel) vSel.value = ry.announcerVoice || 'kokoro:onyx_fenrir_epic';
+  if (vSel) {
+    vSel.value = ry.announcerVoice || 'kokoro:onyx_fenrir_epic';
+    vSel.onchange = updateRyderVoiceCostBadge;
+  }
+  updateRyderVoiceCostBadge();
   if ($('devRyExcludeMainTv')) $('devRyExcludeMainTv').checked = Boolean(ry.excludeMainTv);
   if ($('devRyIntroStart')) $('devRyIntroStart').value = String(ry.introStartSec != null ? ry.introStartSec : 2.3);
   if ($('devRyRev')) $('devRyRev').value = String(ry.voiceReverbWet != null ? ry.voiceReverbWet : 0.06);
@@ -33872,6 +34059,21 @@ def create_app(service: ArmoryCamService) -> Flask:
                     "trimStartSec": ent.get("trimStartSec"),
                     "trimEndSec": ent.get("trimEndSec"),
                     "origDurSec": ent.get("origDurSec"),
+                    **(
+                        {"origStartExtendSec": ent.get("origStartExtendSec")}
+                        if ent.get("origStartExtendSec") is not None
+                        else {}
+                    ),
+                    **(
+                        {"origEndExtendSec": ent.get("origEndExtendSec")}
+                        if ent.get("origEndExtendSec") is not None
+                        else {}
+                    ),
+                    **(
+                        {"recutFromTape": ent.get("recutFromTape")}
+                        if isinstance(ent.get("recutFromTape"), dict)
+                        else {}
+                    ),
                     "groundTruthReps": ent.get("groundTruthReps"),
                     "verdicts": ent.get("verdicts"),
                     "notes": ent.get("notes"),
@@ -33883,16 +34085,268 @@ def create_app(service: ArmoryCamService) -> Flask:
 
             rev_count = sum(1 for v in sets_map.values() if isinstance(v, dict) and v.get("reviewed"))
 
+        recut_job_id: str | None = None
+        if body.get("setKey") and isinstance(body.get("entry"), dict):
+            sk_single = str(body["setKey"]).strip()
+            ent_single = body["entry"]
+            try:
+                ts_f = float(ent_single.get("trimStartSec"))
+                te_f = float(ent_single.get("trimEndSec"))
+                od_f = float(ent_single.get("origDurSec") or 0.0)
+            except (TypeError, ValueError):
+                ts_f, te_f, od_f = 0.0, 0.0, 0.0
+            verdicts_low = {str(v).strip().lower() for v in (ent_single.get("verdicts") or [])}
+            is_bogus_v = bool(
+                verdicts_low & {"not_a_lift", "bogus", "non_lift", "wrong_exercise", "wrong_camera", "bad_video"}
+            )
+            is_extended = (od_f > 0.0) and ((ts_f < -0.15) or (te_f > od_f + 0.15)) and (not is_bogus_v)
+            if is_extended:
+                audit_set_meta: dict[str, Any] = {}
+                if audit_json.is_file():
+                    try:
+                        adoc = json.loads(audit_json.read_text(encoding="utf-8"))
+                        for item in (adoc.get("sets") or []):
+                            if isinstance(item, dict) and str(item.get("setKey") or "") == sk_single:
+                                audit_set_meta = item
+                                break
+                    except Exception:
+                        audit_set_meta = {}
+                r_sid = str(ent_single.get("sessionId") or audit_set_meta.get("sessionId") or "").strip()
+                r_cam = str(ent_single.get("camera") or audit_set_meta.get("camera") or "").strip()
+                r_lan = str(ent_single.get("lanUrl") or audit_set_meta.get("lanUrl") or "").strip()
+                r_fn = str(ent_single.get("fileName") or audit_set_meta.get("fileName") or "").strip()
+                try:
+                    c_start_ms = int(ent_single.get("clipStartMs") or audit_set_meta.get("clipStartMs") or 0)
+                    c_end_ms = int(ent_single.get("clipEndMs") or audit_set_meta.get("clipEndMs") or 0)
+                except (TypeError, ValueError):
+                    c_start_ms, c_end_ms = 0, 0
+                if c_start_ms > 0 and (r_lan or r_fn):
+                    new_s_ms = int(round(c_start_ms + ts_f * 1000.0))
+                    new_e_ms = int(round(c_start_ms + te_f * 1000.0))
+                    start_ext = max(0.0, -ts_f)
+                    end_ext = max(0.0, te_f - od_f)
+                    prev_ent = sets_map.get(sk_single) if isinstance(sets_map.get(sk_single), dict) else {}
+                    try:
+                        prev_se = float(prev_ent.get("origStartExtendSec") or 0.0)
+                    except (TypeError, ValueError):
+                        prev_se = 0.0
+                    try:
+                        prev_ee = float(prev_ent.get("origEndExtendSec") or 0.0)
+                    except (TypeError, ValueError):
+                        prev_ee = 0.0
+                    acc_se = round(min(15.0, prev_se + start_ext), 3)
+                    acc_ee = round(min(15.0, prev_ee + end_ext), 3)
+                    job_id = uuid.uuid4().hex[:12]
+                    recut_job_id = job_id
+                    with service._recut_jobs_lock:
+                        service._recut_jobs[job_id] = {
+                            "ok": True,
+                            "jobId": job_id,
+                            "status": "running",
+                            "slug": clean_slug,
+                            "setKey": sk_single,
+                            "fileName": r_fn,
+                            "lanUrl": r_lan,
+                            "startedAt": now_iso,
+                        }
+                        while len(service._recut_jobs) > 64:
+                            service._recut_jobs.popitem(last=False)
+
+                    def _run_audit_recut_job(
+                        _jid: str = job_id,
+                        _slug: str = clean_slug,
+                        _sk: str = sk_single,
+                        _sid: str = r_sid,
+                        _cam: str = r_cam,
+                        _lan: str = r_lan,
+                        _fn: str = r_fn,
+                        _cs: int = c_start_ms,
+                        _ce: int = c_end_ms,
+                        _ns: int = new_s_ms,
+                        _ne: int = new_e_ms,
+                        _se: float = start_ext,
+                        _ee: float = end_ext,
+                        _ase: float = acc_se,
+                        _aee: float = acc_ee,
+                    ) -> None:
+                        try:
+                            res, code = service.recut_clip_from_tape(
+                                lan_url=_lan,
+                                file_name=_fn,
+                                session_id=_sid,
+                                camera_name=_cam,
+                                new_start_ms=_ns,
+                                new_end_ms=_ne,
+                            )
+                            if code == 200 and res.get("ok"):
+                                done_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                                new_dur = float(res["newDurSec"])
+                                recut_meta = {
+                                    "appliedAt": done_iso,
+                                    "origStartMs": _cs,
+                                    "origEndMs": _ce,
+                                    "newStartMs": int(res["newStartMs"]),
+                                    "newEndMs": int(res["newEndMs"]),
+                                    "newDurSec": new_dur,
+                                }
+                                with service.lock:
+                                    # Update audit report timestamps/duration
+                                    aj_p = audits_dir / f"{_slug}_clip_audit.json"
+                                    if aj_p.is_file():
+                                        try:
+                                            adoc_u = json.loads(aj_p.read_text(encoding="utf-8"))
+                                            changed = False
+                                            for it in (adoc_u.get("sets") or []):
+                                                if isinstance(it, dict) and str(it.get("setKey") or "") == _sk:
+                                                    it["clipStartMs"] = int(res["newStartMs"])
+                                                    it["clipEndMs"] = int(res["newEndMs"])
+                                                    it["clipDurSec"] = new_dur
+                                                    changed = True
+                                                    break
+                                            if changed:
+                                                tmp_aj = audits_dir / f".{_slug}_clip_audit.tmp"
+                                                tmp_aj.write_text(json.dumps(adoc_u, indent=2), encoding="utf-8")
+                                                os.replace(tmp_aj, aj_p)
+                                        except Exception:
+                                            pass
+                                    # Update review JSON + ground truth index while keeping shortfall
+                                    rv_u = _load_clip_review_doc(_slug)
+                                    rv_sets = rv_u.setdefault("sets", {})
+                                    ent_u = rv_sets.get(_sk)
+                                    if isinstance(ent_u, dict):
+                                        ent_u["trimStartSec"] = 0.0
+                                        ent_u["trimEndSec"] = new_dur
+                                        ent_u["origDurSec"] = new_dur
+                                        ent_u["origStartExtendSec"] = _ase
+                                        ent_u["origEndExtendSec"] = _aee
+                                        ent_u["expandedTape"] = False
+                                        ent_u["tapeOffsetSec"] = 0
+                                        ent_u["clipStartMs"] = int(res["newStartMs"])
+                                        ent_u["clipEndMs"] = int(res["newEndMs"])
+                                        ent_u["recutFromTape"] = recut_meta
+                                        cur_vs = [str(v) for v in (ent_u.get("verdicts") or [])]
+                                        if _se > 0.15:
+                                            cur_vs = [v for v in cur_vs if v.lower() != "start_cut_off"]
+                                        if _ee > 0.15:
+                                            cur_vs = [v for v in cur_vs if v.lower() != "end_cut_off"]
+                                        if not cur_vs:
+                                            cur_vs = ["clean"]
+                                        ent_u["verdicts"] = cur_vs
+                                        ent_u["fullClipCutoff"] = {
+                                            "start": "start_cut_off" in {v.lower() for v in cur_vs},
+                                            "end": "end_cut_off" in {v.lower() for v in cur_vs},
+                                        }
+                                        rv_u["updatedAt"] = done_iso
+                                        rv_p = reviews_dir / f"{_slug}_clip_review.json"
+                                        tmp_rv = reviews_dir / f".{_slug}_clip_review.tmp"
+                                        tmp_rv.write_text(json.dumps(rv_u, indent=2), encoding="utf-8")
+                                        os.replace(tmp_rv, rv_p)
+
+                                        gt_p = audits_dir / "ground_truth_index.json"
+                                        gt_u: dict[str, Any] = {}
+                                        if gt_p.is_file():
+                                            try:
+                                                ld_gt = json.loads(gt_p.read_text(encoding="utf-8"))
+                                                if isinstance(ld_gt, dict):
+                                                    gt_u = ld_gt
+                                            except Exception:
+                                                gt_u = {}
+                                        gt_k = f"{_slug}|{_sk}"
+                                        gt_row = gt_u.get(gt_k) if isinstance(gt_u.get(gt_k), dict) else {}
+                                        gt_row.update({
+                                            "trimStartSec": 0.0,
+                                            "trimEndSec": new_dur,
+                                            "origDurSec": new_dur,
+                                            "origStartExtendSec": _ase,
+                                            "origEndExtendSec": _aee,
+                                            "verdicts": cur_vs,
+                                            "recutFromTape": recut_meta,
+                                            "updatedAt": done_iso,
+                                        })
+                                        gt_u[gt_k] = gt_row
+                                        tmp_gt = audits_dir / ".ground_truth_index.tmp"
+                                        tmp_gt.write_text(json.dumps(gt_u, indent=2), encoding="utf-8")
+                                        os.replace(tmp_gt, gt_p)
+                                try:
+                                    service._schedule_pose_calibration_rebuild()
+                                except Exception:
+                                    pass
+                                with service._recut_jobs_lock:
+                                    service._recut_jobs[_jid] = {
+                                        "ok": True,
+                                        "jobId": _jid,
+                                        "status": "done",
+                                        "slug": _slug,
+                                        "setKey": _sk,
+                                        "lanUrl": res.get("lanUrl"),
+                                        "fileName": res.get("fileName"),
+                                        "newStartMs": int(res["newStartMs"]),
+                                        "newEndMs": int(res["newEndMs"]),
+                                        "newDurSec": new_dur,
+                                        "recutFromTape": recut_meta,
+                                        "finishedAt": done_iso,
+                                    }
+                            elif res.get("skipped"):
+                                with service._recut_jobs_lock:
+                                    service._recut_jobs[_jid] = {
+                                        "ok": False,
+                                        "jobId": _jid,
+                                        "status": "skipped",
+                                        "slug": _slug,
+                                        "setKey": _sk,
+                                        "error": str(res.get("error") or "Raw DVR tape unavailable"),
+                                    }
+                            else:
+                                with service._recut_jobs_lock:
+                                    service._recut_jobs[_jid] = {
+                                        "ok": False,
+                                        "jobId": _jid,
+                                        "status": "error",
+                                        "slug": _slug,
+                                        "setKey": _sk,
+                                        "error": str(res.get("error") or "Re-cut failed"),
+                                    }
+                        except Exception as exc:
+                            with service._recut_jobs_lock:
+                                service._recut_jobs[_jid] = {
+                                    "ok": False,
+                                    "jobId": _jid,
+                                    "status": "error",
+                                    "slug": _slug,
+                                    "setKey": _sk,
+                                    "error": str(exc),
+                                }
+
+                    threading.Thread(
+                        target=_run_audit_recut_job,
+                        name=f"armory-audit-recut-{job_id}",
+                        daemon=True,
+                    ).start()
+
         try:
             service._schedule_pose_calibration_rebuild()
         except Exception:
             pass
 
-        resp = jsonify({
+        payload_out: dict[str, Any] = {
             "ok": True,
             "reviewedCount": rev_count,
             "review": rev_doc,
-        })
+        }
+        if recut_job_id:
+            payload_out["recutJobId"] = recut_job_id
+        resp = jsonify(payload_out)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.get("/api/clips/audits/recut/<job_id>")
+    def api_clips_audit_recut_status(job_id: str) -> Response:
+        jid = str(job_id or "").strip()
+        with service._recut_jobs_lock:
+            job = dict(service._recut_jobs[jid]) if jid in service._recut_jobs else None
+        if job is None:
+            return jsonify({"ok": False, "error": "Recut job not found"}), 404
+        resp = jsonify(job)
         resp.headers["Cache-Control"] = "no-store"
         return resp
 

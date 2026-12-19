@@ -845,6 +845,9 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
       exName: s.exName,
       camera: s.camera || '',
       lanUrl: s.lanUrl || '',
+      sessionId: s.sessionId || '',
+      clipStartMs: s.clipStartMs || null,
+      clipEndMs: s.clipEndMs || null,
       setLabel: s.setLabel,
       fileName: s.fileName,
       autoStatus: s.status,
@@ -881,15 +884,96 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
       if (revBadge) revBadge.style.display = 'inline-flex';
       if (statusEl) {
         statusEl.className = 'save-status saved';
-        statusEl.textContent = `Saved ✓ ${entry.reviewedAt}`;
+        statusEl.textContent = data.recutJobId
+          ? `Saved ✓ · Updating MP4…`
+          : `Saved ✓ ${entry.reviewedAt}`;
       }
       updateHeaderStats();
+      if (data.recutJobId) {
+        void pollAuditRecutJob(setKey, data.recutJobId);
+      }
       if (opts.scrollNext) scrollToNextUnreviewed(setKey);
     } catch (err) {
       if (statusEl) {
         statusEl.className = 'save-status';
         statusEl.style.color = 'var(--bad)';
         statusEl.textContent = `Save failed: ${err && err.message ? err.message : err}`;
+      }
+    }
+  }
+
+  async function pollAuditRecutJob(setKey, jobId) {
+    const card = cardElFor(setKey);
+    const cs = state.cardState[setKey];
+    const s = state.sets.find((x) => x.setKey === setKey);
+    const statusEl = card ? card.querySelector('.save-status') : null;
+    for (let i = 0; i < 50; i++) {
+      await new Promise((r) => setTimeout(r, 1200));
+      try {
+        const resp = await fetch(`/api/clips/audits/recut/${encodeURIComponent(jobId)}`, { cache: 'no-store' });
+        if (!resp.ok) continue;
+        const res = await resp.json();
+        if (res.status === 'running') continue;
+        if (res.status === 'done') {
+          const newDur = round2(res.newDurSec);
+          if (s) {
+            s.clipStartMs = res.newStartMs;
+            s.clipEndMs = res.newEndMs;
+            s.clipDurSec = newDur;
+          }
+          if (cs) {
+            cs.expanded = false;
+            cs.tapeOffsetSec = 0;
+            cs.origDur = newDur;
+            cs.playerDur = newDur;
+            cs.trimStartSec = 0;
+            cs.trimEndSec = newDur;
+            cs.dirty = false;
+          }
+          if (state.reviewSets[setKey]) {
+            state.reviewSets[setKey].trimStartSec = 0;
+            state.reviewSets[setKey].trimEndSec = newDur;
+            state.reviewSets[setKey].origDurSec = newDur;
+            state.reviewSets[setKey].recutFromTape = res.recutFromTape || { appliedAt: res.finishedAt || String(Date.now()) };
+          }
+          if (card) {
+            const subEl = card.querySelector('.set-sub');
+            if (subEl) subEl.textContent = subEl.textContent.replace(/· \d+(\.\d+)?s/, `· ${Number(newDur).toFixed(1)}s`);
+            const expBtn = card.querySelector('[data-expand-btn]');
+            if (expBtn) {
+              expBtn.disabled = false;
+              expBtn.textContent = '⏪ ±15s';
+            }
+            const vid = card.querySelector('video');
+            if (vid && s && s.lanUrl) {
+              vid.src = `${s.lanUrl}?v=${Date.now()}`;
+              vid.load();
+            }
+            updateCardTrimVisuals(setKey);
+          }
+          if (statusEl) {
+            statusEl.className = 'save-status saved';
+            statusEl.style.color = '';
+            statusEl.textContent = 'Saved ✓ · MP4 updated ✓';
+          }
+          return;
+        }
+        if (res.status === 'skipped') {
+          if (statusEl) {
+            statusEl.className = 'save-status saved';
+            statusEl.style.color = '';
+            statusEl.textContent = 'Saved ✓ (tape expired — calibration only)';
+          }
+          return;
+        }
+        if (statusEl) {
+          statusEl.className = 'save-status';
+          statusEl.style.color = 'var(--warn)';
+          statusEl.textContent = `Saved ✓ (MP4 update failed: ${res.error || 'error'})`;
+        }
+        return;
+      } catch {
+        // transient network hiccup; keep polling briefly
       }
     }
   }
@@ -1068,7 +1152,10 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
         html += `<div class="card-media">`;
         html += `<div class="vid-wrap">`;
         if (s.lanUrl) {
-          html += `<video controls playsinline preload="metadata" muted src="${esc(s.lanUrl)}"></video>`;
+          const vBust = (saved && saved.recutFromTape && saved.recutFromTape.appliedAt)
+            ? `?v=${encodeURIComponent(saved.recutFromTape.appliedAt)}`
+            : '';
+          html += `<video controls playsinline preload="metadata" muted src="${esc(s.lanUrl + vBust)}"></video>`;
         } else if (s.backfill && (s.backfill.state === 'rejected' || s.backfill.state === 'undone')) {
           html += `<div class="vid-missing">${s.backfill.state === 'rejected' ? 'Backfill candidate rejected &amp; removed.' : 'Auto-backfill undone &amp; removed.'}</div>`;
         } else {
