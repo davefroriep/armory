@@ -19685,7 +19685,7 @@ console.log('OK');
             # 6. Verify Show Lab UI HTML contains 1-click AI Sphere Clips button, 3-screen Room Simulator & Flask routes
             self.assertIn("Generate AI Sphere Clips", ac.DASHBOARD_HTML)
             self.assertIn("/inbox/generate", ac.DASHBOARD_HTML)
-            for rs_id in ("roomSimCard", "rsLedBar", "rsFogLayer", "rsCompVid", "rsMainVid", "rsHisenseVid", "rsCompCanvasRight", "rsWsBar"):
+            for rs_id in ("roomSimCard", "rsLedBar", "rsFogLayer", "rsCompCanvas", "rsCompVid", "rsMainVid", "rsHisenseVid", "rsWsBar"):
                 self.assertIn(f'id="{rs_id}"', ac.DASHBOARD_HTML)
             self.assertLess(ac.DASHBOARD_HTML.index("Wallboard · .204"), ac.DASHBOARD_HTML.index("Spin Bike TV · .220"))
             self.assertLess(ac.DASHBOARD_HTML.index("Spin Bike TV · .220"), ac.DASHBOARD_HTML.index('Hisense 43" · .230'))
