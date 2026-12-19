@@ -246,6 +246,9 @@
 - ✅ **D076** (2026-12-19) **Show Lab CRUD persistence & UI polish** — Fixed create_show/clone_show _show_order persistence bug, added safe DELETE /api/shows/<id> (built-in protected), removed obsolete Expand/Collapse All header buttons, moved Ryder custom editor below All shows, included Ryder in All shows, fixed audio-only icon, and grouped copilot/mobile 360px controls.
   - Evidence: 15/15 unit tests, live clone E2E with Jenna real clips (39.6s bake), Playwright 1366px+360px 0 errors
   - Files: server/armory_cam/show_director.py, server/armory_cam/armory_cam_server.py, server/armory_cam/show_studio_ui.py, server/armory_cam/test_armory_cam.py
+- ✅ **D078** (2026-12-19) **Show Lab API credit labels** — Labeled every Show Lab control that spends external API credits with amber/red pill badges (Gemini API, Video API, dynamic ElevenLabs/Gemini/OpenAI TTS vs Local Free) plus a top-bar legend and Local Free markers on Save Cues, Bake show video, and Save settings.
+  - Evidence: 15/15 unit tests, live Playwright 1366px+360px 0 errors, 0 non-GET requests
+  - Files: server/armory_cam/show_studio_ui.py, server/armory_cam/armory_cam_server.py, server/armory_cam/test_armory_cam.py
 
 ## treadmill
 

@@ -20282,6 +20282,16 @@ console.log('OK');
             self.assertIn("stDeleteShow", dash)
             self.assertIn("rs-copilot-ai", dash)
             self.assertIn("CUSTOM EDITOR", dash)
+            for cost_tok in (
+                "💳 Gemini API",
+                "💳 Video API",
+                "stVoiceCost_",
+                "stTakeCost_",
+                "stVoiceCreditMeta",
+                "devRyVoiceCost",
+                "Local · Free",
+            ):
+                self.assertIn(cost_tok, dash, msg=f"Missing API credit label token: {cost_tok}")
 
             r_new = tc.post("/api/shows", json={"id": "alex_walkin", "name": "Alex Walk-In"})
             self.assertEqual(r_new.status_code, 201, r_new.get_data(as_text=True))

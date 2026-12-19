@@ -134,6 +134,11 @@ SHOW_STUDIO_CSS = """
   .st-lib-pills{display:flex;flex-wrap:wrap;gap:4px}
   .st-lib-acts{display:inline-flex;gap:6px;flex-wrap:wrap}
   .st-tl-head{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;justify-content:space-between;margin-top:12px;font-size:12px;font-weight:900;color:#e2e8f0}
+  .api-cost{display:inline-flex;align-items:center;gap:3px;font-size:10px;font-weight:800;padding:1px 6px;border-radius:999px;background:rgba(245,158,11,.18);color:#fcd34d;border:1px solid rgba(245,158,11,.48);white-space:nowrap;vertical-align:middle;line-height:1.35}
+  .api-cost.hi{background:rgba(239,68,68,.2);color:#fca5a5;border-color:rgba(239,68,68,.55)}
+  .api-free{display:inline-flex;align-items:center;gap:3px;font-size:10px;font-weight:800;padding:1px 6px;border-radius:999px;background:rgba(16,185,129,.14);color:#6ee7b7;border:1px solid rgba(16,185,129,.4);white-space:nowrap;vertical-align:middle;line-height:1.35}
+  .btn .api-cost{margin-left:4px;font-size:9px;padding:1px 5px}
+  .studio-cost-note{font-size:11px;color:#94a3b8;font-weight:600}
   @media(max-width:520px){.st-slots{grid-template-columns:repeat(2,minmax(0,1fr))}.st-slot-acts .btn{padding:5px 8px}.st-lib-acts .btn{padding:5px 8px;font-size:11px}.st-editor{padding:10px}.st-sec{padding:8px}}
 """
 
@@ -142,6 +147,7 @@ SHOW_STUDIO_TOP_HTML = """
           <div class="studio-bar-title">
             <span>🎬 Armory Show Studio</span>
             <span class="pill ok">Pro Latest + Veo 3.1</span>
+            <span class="studio-cost-note"><span class="api-cost">💳 API</span> = uses API credits · all other edits &amp; bakes are local</span>
           </div>
           <div class="studio-bar-acts">
             <button class="btn sm ok" id="stOpenArchBtn" type="button">✨ + AI Show Architect</button>
@@ -150,7 +156,7 @@ SHOW_STUDIO_TOP_HTML = """
           </div>
         </div>
         <div id="rsArchitectDrawer" class="arch-drawer">
-          <div style="font-size:13px;font-weight:900;color:#f8fafc;margin-bottom:8px">✨ AI Show Architect (0 Antigravity tokens — uses your Gemini API key)</div>
+          <div style="font-size:13px;font-weight:900;color:#f8fafc;margin-bottom:8px">✨ AI Show Architect (uses Gemini API credits only when you click Generate)</div>
           <div class="arch-grid">
             <div><label>Guest Name</label><input id="archGuest" type="text" placeholder="e.g. Marcus"></div>
             <div><label>Theme / Vibe</label><input id="archVibe" type="text" placeholder="e.g. dark cyber emerald lightning"></div>
@@ -170,7 +176,7 @@ SHOW_STUDIO_TOP_HTML = """
             <textarea id="archBrief" rows="2" placeholder="e.g. Main: spinning dark emerald tunnel -> smash-cut golden fireworks on drop -> ember fade. Side screens: matched dark emerald/gold glow with synced flashes."></textarea>
           </div>
           <div class="ctrl-row" style="margin-top:0;flex-wrap:wrap;gap:6px">
-            <button class="btn sm ok" id="archGenBtn" type="button">✨ Generate &amp; Create Show</button>
+            <button class="btn sm ok" id="archGenBtn" type="button" title="Calls Gemini API (uses API credits)">✨ Generate &amp; Create Show <span class="api-cost">💳 Gemini API</span></button>
             <button class="btn sm sec" id="archCloseBtn" type="button">Close</button>
             <span id="archStatus" style="font-size:11px;color:var(--mut)"></span>
           </div>
@@ -337,13 +343,13 @@ SHOW_STUDIO_TIMELINE_HTML = """
                 <option value="fog">Fog Burst</option>
               </select>
               <button class="btn sm sec" id="rsStampBtn" type="button">＋ Stamp</button>
-              <button class="btn sm ok" id="rsSaveCuesBtn" type="button">💾 Save Cues</button>
+              <button class="btn sm ok" id="rsSaveCuesBtn" type="button" title="Saves light, LED, and fog timings locally — 0 API credits">💾 Save Cues</button>
             </div>
             <div class="rs-copilot-ai">
               <input id="rsAiTweakInput" type="text" placeholder="AI Tweak: e.g. 'flash every 4 bars, shift Act 2 LEDs to cyan'">
               <label class="rs-fast" title="OFF = gemini-pro-latest (High Thinking). ON = gemini-flash-latest (instant)."><input id="rsFastToggle" type="checkbox" aria-label="Fast mode"> ⚡ Fast</label>
-              <button class="btn sm" id="rsAiTweakBtn" type="button">✨ AI Tweak</button>
-              <button class="btn sm sec" id="rsAutoFxBtn" type="button">🪄 Auto-FX in Post</button>
+              <button class="btn sm" id="rsAiTweakBtn" type="button" title="Sends your instruction to Gemini API (uses API credits)">✨ AI Tweak <span class="api-cost">💳 Gemini API</span></button>
+              <button class="btn sm sec" id="rsAutoFxBtn" type="button" title="Sends a compressed 360p video to Gemini API to generate cues (uses API credits)">🪄 Auto-FX in Post <span class="api-cost">💳 Gemini API</span></button>
             </div>
           </div>
           <div id="rsStudioStatus" class="rs-studio-status"></div>
@@ -1246,6 +1252,42 @@ function _stRenderEditorBody(spec) {
   if (_st.busy) _stBusy(_st.busy);
 }
 
+function stVoiceCreditMeta(voiceId) {
+  const v = String(voiceId || '').toLowerCase();
+  if (v.startsWith('elevenlabs:')) return { paid: true, text: '💳 ElevenLabs API', title: 'Uses ElevenLabs API credits when synthesizing uncached text' };
+  if (v.startsWith('gemini:')) return { paid: true, text: '💳 Gemini TTS API', title: 'Uses Gemini TTS API credits when synthesizing uncached text' };
+  if (v.startsWith('openai:')) return { paid: true, text: '💳 OpenAI TTS API', title: 'Uses OpenAI TTS API credits when synthesizing uncached text' };
+  return { paid: false, text: 'Local · Free', title: 'Offline Kokoro / free voice — 0 API credits' };
+}
+function stTakeEngineCreditMeta(eng) {
+  const e = String(eng || '').toLowerCase();
+  if (e === 'gemini') return { paid: true, text: '💳 Gemini TTS (3 takes)', title: 'Calls Gemini TTS API 3 times (uses API credits)' };
+  if (e === 'elevenlabs') return { paid: true, text: '💳 ElevenLabs (3 takes)', title: 'Calls ElevenLabs API 3 times (uses API credits)' };
+  return { paid: false, text: 'Local · Free', title: 'Offline Kokoro local voice — 0 API credits' };
+}
+function stUpdateVoiceCreditBadges(id) {
+  const spec = _stSpec(id);
+  const vSel = $('shVoice_' + id);
+  const vBadge = $('stVoiceCost_' + id);
+  if (vBadge) {
+    const vid = vSel ? vSel.value : (spec && spec.announcerVoice) || '';
+    const m = stVoiceCreditMeta(vid);
+    vBadge.className = m.paid ? 'api-cost' : 'api-free';
+    vBadge.textContent = m.text;
+    const locked = Boolean(spec && spec.customIntroVoiceFile);
+    vBadge.title = locked ? `${m.title}. Note: Save keeps your locked take; Test voice previews the selected voice.` : m.title;
+  }
+  const tSel = $('shTakeEng_' + id);
+  const tBadge = $('stTakeCost_' + id);
+  if (tBadge) {
+    const eng = tSel ? tSel.value : 'gemini';
+    const tm = stTakeEngineCreditMeta(eng);
+    tBadge.className = tm.paid ? 'api-cost' : 'api-free';
+    tBadge.textContent = tm.text;
+    tBadge.title = tm.title;
+  }
+}
+
 function _stRefreshDynamic(spec) {
   if (!spec) return;
   const id = spec.id;
@@ -1266,6 +1308,7 @@ function _stRefreshDynamic(spec) {
   }
   const lockNote = $('stLockNote_' + id);
   if (lockNote) lockNote.hidden = !spec.customIntroVoiceFile;
+  stUpdateVoiceCreditBadges(id);
   _stRenderSlots(spec);
 }
 
@@ -1293,7 +1336,7 @@ function _stVideoPaneHtml(spec) {
           <span>${role}</span>
           <span style="display:inline-flex;gap:4px">
             <button class="btn sm sec" type="button" title="Copy prompt" onclick="copyVeoPrompt('${id}','${role}')">📋</button>
-            <button class="btn sm" type="button" title="Regenerate only this clip" onclick="regenSingleVeoAct('${id}','${role}',this)">↻ Regen</button>
+            <button class="btn sm" type="button" title="Calls Vertex Veo 3.1 / Omni for this 1 clip — uses Video API credits" onclick="regenSingleVeoAct('${id}','${role}',this)">↻ Regen <span class="api-cost hi">💳 Video API</span></button>
           </span>
         </div>
         <textarea id="shVeoP_${id}_${role}" placeholder="Optional custom Veo 3.1 / Flow prompt for ${role}…">${escHtml(vp[role] || '')}</textarea>
@@ -1319,10 +1362,11 @@ function _stVideoPaneHtml(spec) {
       <div class="ctrl-row" style="margin-top:0">
         <select id="shBakePreset_${id}" style="width:auto;min-width:150px" aria-label="Title overlay palette">${palOpts}</select>
         <button class="btn ok" type="button" id="stBakeBtn_${id}" onclick="stBake('${id}', this)">⚡ Bake show video</button>
+        <span class="api-free" title="Runs FFmpeg locally on the OptiPlex — zero Video/Gemini API credits">Local · Free</span>
         <a class="btn sm sec" href="/stage?role=preview&amp;mode=companion&amp;previewShow=${id}&amp;demo=1" target="_blank" rel="noopener">🖥 Open companion screen</a>
       </div>
       <details class="sh-sub" data-st-det="veo">
-        <summary>✨ Generate new clips with AI (Veo 3.1)</summary>
+        <summary>✨ Generate new clips with AI (Veo 3.1) <span class="api-cost hi">💳 Video API</span></summary>
         <div class="sh-sub-body">
           <div class="st-sub">Writes new Act 1–3 + companion clips into this show (the old ones are replaced). Takes several minutes; you can keep editing meanwhile.</div>
           <div class="ctrl-row" style="margin-top:0;flex-wrap:wrap;gap:6px">
@@ -1337,7 +1381,7 @@ function _stVideoPaneHtml(spec) {
               <option value="4k">4K (Wide Split)</option>
             </select>
             ${st.vertexVeoReady ? '<span class="pill ok">VEO 3.1 READY</span>' : ''}
-            <button class="btn sm" type="button" id="shGenClipsBtn_${id}" onclick="genShowClips('${id}', this)">✨ Generate AI Sphere Clips</button>
+            <button class="btn sm" type="button" id="shGenClipsBtn_${id}" title="Calls Vertex Veo 3.1 / Omni to generate 4 clips — uses Video API credits" onclick="genShowClips('${id}', this)">✨ Generate AI Sphere Clips <span class="api-cost hi">💳 Video API</span></button>
           </div>
           <div class="veo-prompt-grid">${veoCards}</div>
           <div class="ctrl-row" style="margin-top:4px"><button class="btn sm ok" type="button" onclick="saveVeoPrompts('${id}')">💾 Save prompts</button></div>
@@ -1386,25 +1430,27 @@ function _stVoicePaneHtml(spec) {
         ${buildInlineTagBarHtml('shAnn_' + spec.id)}
       </div>
       <div class="st-grid2">
-        <div><label for="shVoice_${id}">Voice</label><select id="shVoice_${id}" data-st-dirty="voice">${voiceOpts}</select></div>
+        <div><label for="shVoice_${id}">Voice</label><select id="shVoice_${id}" data-st-dirty="voice" onchange="stUpdateVoiceCreditBadges('${id}')">${voiceOpts}</select></div>
         <div><label for="shStyle_${id}">Acting style / direction</label><input id="shStyle_${id}" type="text" value="${escHtml(spec.voiceStyle || '')}" placeholder="Electric hype announcer…" data-st-dirty="voice"></div>
       </div>
       <audio class="show-audio" id="shAudio_${id}" controls preload="none" src="/api/shows/${id}/preview.wav"></audio>
       <div class="ctrl-row" style="margin-top:0">
         <button class="btn sm ok" type="button" onclick="auditionShowVoice('${id}', this)">🎙 Test voice (doesn't change the show)</button>
         <button class="btn sm" type="button" id="stSaveVoiceBtn_${id}" onclick="stSaveVoice('${id}', this)">💾 Save voice &amp; update show</button>
+        <span id="stVoiceCost_${id}" class="api-free"></span>
         <span id="shOut_${id}" class="st-sub"></span>
       </div>
     </div>
     <div class="st-sec">
       <div class="st-sec-h">Studio takes <span class="st-sub">— generate 3 versions of the script, listen, then lock your favorite</span></div>
       <div class="ctrl-row" style="margin-top:0">
-        <select id="shTakeEng_${id}" style="width:auto;min-width:145px" aria-label="Take engine">
+        <select id="shTakeEng_${id}" style="width:auto;min-width:145px" aria-label="Take engine" onchange="stUpdateVoiceCreditBadges('${id}')">
           <option value="gemini">Gemini HD (3 voices)</option>
           <option value="elevenlabs">ElevenLabs v3 (3 takes)</option>
           <option value="kokoro">Kokoro Local (3 mixes)</option>
         </select>
         <button class="btn sm ok" type="button" onclick="genShowTakes('${id}', this)">🎙 Generate 3 takes</button>
+        <span id="stTakeCost_${id}" class="api-cost"></span>
       </div>
       <div id="shTakesList_${id}" class="st-takes"></div>
     </div>`;
@@ -1466,6 +1512,7 @@ function _stSettingsPaneHtml(spec) {
     </div>` : ''}
     <div class="ctrl-row" style="margin-top:0">
       <button class="btn" type="button" id="stSaveSetBtn_${id}" onclick="stSaveSettings('${id}', this)">💾 Save settings</button>
+      <span class="api-free" title="Saving timings, volume, triggers, and room toggles uses 0 API credits">Local · Free</span>
       ${spec.isBuiltIn === false ? `<button class="btn sm red" type="button" id="stDelShowBtn_${id}" onclick="stDeleteShow('${id}', this)">🗑 Delete show</button>` : ''}
       <span class="st-sub">The video only re-bakes if you changed something that is part of it (timing, song, title text…).</span>
     </div>`;
