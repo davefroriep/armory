@@ -35261,7 +35261,8 @@ def create_app(service: ArmoryCamService) -> Flask:
             vibe=str(body.get("vibe") or ""),
             song_hint=str(body.get("songHint") or ""),
             director_brief=str(body.get("directorBrief") or ""),
-            profile=str(body.get("profile") or "pro_creative"),
+            profile=str(body.get("profile") or ""),
+                fast=(bool(body.get("fast")) if body.get("fast") is not None else None),
             duration_sec=float(body.get("durationSec") or 37.0),
             drop_sec=float(body.get("dropSec") or 13.67),
         )
@@ -35299,7 +35300,8 @@ def create_app(service: ArmoryCamService) -> Flask:
             instruction=str(body.get("instruction") or ""),
             spec_dict=spec.to_dict(),
             audio_analysis=wf if wf.get("ok") else None,
-            profile=str(body.get("profile") or "flash_fast"),
+            profile=str(body.get("profile") or ""),
+                fast=(bool(body.get("fast")) if body.get("fast") is not None else None),
         )
         if not res.get("ok"):
             return jsonify(res), 400
@@ -35332,7 +35334,8 @@ def create_app(service: ArmoryCamService) -> Flask:
             audio_analysis=wf if wf.get("ok") else None,
             spec_dict=spec.to_dict(),
             ffmpeg_bin=str(service.shows.ffmpeg_bin or ""),
-            profile=str(body.get("profile") or "flash_balanced"),
+            profile=str(body.get("profile") or ""),
+                fast=(bool(body.get("fast")) if body.get("fast") is not None else None),
         )
         if not res.get("ok"):
             return jsonify(res), 400

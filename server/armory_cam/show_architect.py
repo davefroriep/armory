@@ -1,7 +1,7 @@
 """Armory Show Studio — Audio Beat/Waveform Analyzer & Gemini 3.5 Flash Show Architect.
 
 Provides three deterministic-guarded AI helpers powered directly by the paid
-`GEMINI_API_KEY` (`gemini-3.5-flash` — never deprecated `gemini-2.5-flash`):
+`GEMINI_API_KEY` (`gemini-pro-latest` / `gemini-flash-latest` — never deprecated `gemini-2.5-flash`):
   1. `ai_architect_show()`  — Prompt -> validated ShowSpec + 4 Veo prompts + beat-locked FX.
   2. `auto_fx_from_video()` — Compresses any Flow/Veo/YouTube MP4 to 360p @ 2 fps, pairs with
                               local scipy BPM/drop analysis, and writes hardware-safe fxCues.
@@ -46,33 +46,47 @@ except ImportError:
         normalize_veo_prompts,
     )
 
-DEFAULT_GEMINI_MODEL = "gemini-3.5-flash"
+DEFAULT_PRO_MODEL = "gemini-pro-latest"
+DEFAULT_FLASH_MODEL = "gemini-flash-latest"
+DEFAULT_GEMINI_MODEL = DEFAULT_PRO_MODEL
 AI_COPILOT_PROFILES: dict[str, dict[str, Any]] = {
-    "pro_creative": {
-        "model": "gemini-3.1-pro-preview",
-        "thinking_budget": 2048,
-        "label": "Pro Creative (3.1 Pro + Thinking)",
-    },
-    "flash_balanced": {
-        "model": "gemini-3.5-flash",
-        "thinking_budget": 1024,
-        "label": "Flash Balanced (3.5 Flash + Thinking)",
+    "pro_high": {
+        "model": DEFAULT_PRO_MODEL,
+        "thinking_budget": 4096,
+        "label": "Pro Latest (High Thinking)",
     },
     "flash_fast": {
-        "model": "gemini-3.5-flash",
+        "model": DEFAULT_FLASH_MODEL,
         "thinking_budget": 0,
-        "label": "Flash Fast (3.5 Flash Instant)",
+        "label": "Flash Latest (Fast)",
     },
+}
+# Backward-compatible aliases for older clients.
+AI_COPILOT_PROFILES["pro_creative"] = AI_COPILOT_PROFILES["pro_high"]
+AI_COPILOT_PROFILES["flash_balanced"] = {
+    "model": DEFAULT_FLASH_MODEL,
+    "thinking_budget": 1024,
+    "label": "Flash Latest (Balanced)",
 }
 
 
-def resolve_copilot_profile(profile: str = "", *, default: str = "flash_fast") -> tuple[str, int, str]:
-    """Return `(model_name, thinking_budget, canonical_profile_key)` for a copilot profile."""
+def resolve_copilot_profile(
+    profile: str = "", *, default: str = "pro_high", fast: bool | None = None
+) -> tuple[str, int, str]:
+    """Return `(model_name, thinking_budget, canonical_profile_key)`.
+
+    `fast=True` -> Flash Latest (no thinking); `fast=False`/None with no explicit
+    profile -> Pro Latest with High Thinking (default).
+    """
     key = str(profile or "").strip().lower()
-    if key not in AI_COPILOT_PROFILES:
-        key = default if default in AI_COPILOT_PROFILES else "flash_fast"
+    if fast is True:
+        key = "flash_fast"
+    elif key not in AI_COPILOT_PROFILES:
+        key = "pro_high"
     info = AI_COPILOT_PROFILES[key]
     return str(info["model"]), int(info["thinking_budget"]), key
+
+
 MATTER_MIN_FLASH_GAP_SEC = 1.50
 WAVEFORM_PEAK_BINS = 240
 SECRETS_PATH_DEFAULT = Path(r"S:\ArmoryCam\tts_secrets.json")
@@ -587,7 +601,8 @@ def ai_architect_show(
     drop_sec: float = 13.67,
     audio_analysis: dict[str, Any] | None = None,
     call_fn: Callable[..., dict[str, Any]] | None = None,
-    profile: str = "pro_creative",
+    profile: str = "",
+    fast: bool | None = None,
     model: str = "",
 ) -> dict[str, Any]:
     """Generate a complete hardware-validated Armory ShowSpec + 4 coordinated Veo prompts + FX cues."""
@@ -599,7 +614,7 @@ def ai_architect_show(
     if not vibe_s:
         vibe_s = "High-energy Las Vegas Sphere arena walk-in"
 
-    prof_model, think_budget, prof_key = resolve_copilot_profile(profile, default="pro_creative")
+    prof_model, think_budget, prof_key = resolve_copilot_profile(profile, fast=fast)
     eff_model = str(model or prof_model).strip() or prof_model
 
     eff_drop = float((audio_analysis or {}).get("dropSec") or drop_sec or 13.67)
@@ -697,13 +712,14 @@ def auto_fx_from_video(
     spec_dict: dict[str, Any] | None = None,
     ffmpeg_bin: str = "",
     call_fn: Callable[..., dict[str, Any]] | None = None,
-    profile: str = "flash_balanced",
+    profile: str = "",
+    fast: bool | None = None,
     model: str = "",
 ) -> dict[str, Any]:
     """Watch a show/Flow MP4 (compressed to 360p @ 2 fps) and generate beat-locked hardware FX."""
     if not mp4_path.is_file():
         return {"ok": False, "error": f"Video file not found: {mp4_path}"}
-    prof_model, think_budget, prof_key = resolve_copilot_profile(profile, default="flash_balanced")
+    prof_model, think_budget, prof_key = resolve_copilot_profile(profile, fast=fast)
     eff_model = str(model or prof_model).strip() or prof_model
     spec = spec_dict or {}
     drop_sec = float((audio_analysis or {}).get("dropSec") or spec.get("djDropSec") or spec.get("introDurationSec") or 13.67)
@@ -768,14 +784,15 @@ def ai_tweak_show_cues(
     spec_dict: dict[str, Any],
     audio_analysis: dict[str, Any] | None = None,
     call_fn: Callable[..., dict[str, Any]] | None = None,
-    profile: str = "flash_fast",
+    profile: str = "",
+    fast: bool | None = None,
     model: str = "",
 ) -> dict[str, Any]:
     """Apply a 1-line plain-English creative tweak to a show's FX cues & settings."""
     inst = str(instruction or "").strip()
     if not inst:
         return {"ok": False, "error": "Enter a tweak instruction first (e.g., 'move flashes to every 4 bars')"}
-    prof_model, think_budget, prof_key = resolve_copilot_profile(profile, default="flash_fast")
+    prof_model, think_budget, prof_key = resolve_copilot_profile(profile, fast=fast)
     eff_model = str(model or prof_model).strip() or prof_model
 
     drop_sec = float((audio_analysis or {}).get("dropSec") or spec_dict.get("djDropSec") or spec_dict.get("introDurationSec") or 13.67)

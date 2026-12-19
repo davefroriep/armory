@@ -225,6 +225,9 @@
 - ✅ **D063** (2026-12-18) **Vertex AI Veo 3.1 Engine & Universal 3-Screen Room Simulator** — Added VertexVeoVideoClient (veo-3.1-generate-001 flagship + veo-3.1-fast-generate-001, generateAudio=false, negativePrompt, 3-part Act 3 last-frame image chaining, zero-loop act1/companion stretch) using google-auth SA credentials (S:\ArmoryCam\gcp_vertex_sa.json) in generate_show_clips.py/show_director.py/Show Lab UI. Enabled aiplatform.googleapis.com and created armory-veo-generator SA (roles/aiplatform.user) on gen-lang-client-0475496610. Added universal 3-Screen Room Simulator (#roomSimCard) at top of Show Lab showing Wallboard (.204 Companion), Hisense (.230 Main+Audio), and Spin Bike TV (.220 frame-locked), full-width 24V perimeter RGB LED bar + wall wash, 24-LED bottom WS2812E fogger strip, volumetric tinted fog wrapping around all 3 screens, cue markers, deterministic scrub/back-scrub, and routed all show card Preview buttons to it.
   - Evidence: 9/9 show/sphere/veo31/Flask tests OK; py_compile + node --check OK; 2-pass Playwright dogfood on live :8766 (Act 1 93% fog, Act 3 JENNA monument, back-scrub revert, audio-only pr switch, 360px scrollWidth=360, 0 errors); Act 1/3/mobile screenshots visually verified
   - Files: server/armory_cam/generate_show_clips.py, server/armory_cam/show_director.py, server/armory_cam/armory_cam_server.py, server/armory_cam/test_armory_cam.py
+- ✅ **D069** (2026-12-19) **Show Studio AI model default** — All Show Studio AI endpoints default to gemini-pro-latest with thinking_budget=4096; Fast toggle (off by default) switches to gemini-flash-latest thinking_budget=0. Never pin model version numbers.
+  - Evidence: Live smoke: architect 28.3s, auto-fx 19.5s (pro), tweak 20.9s (flash)
+  - Files: server/armory_cam/show_architect.py, server/armory_cam/show_studio_ui.py
 
 ## treadmill
 

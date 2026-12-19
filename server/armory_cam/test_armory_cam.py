@@ -19975,10 +19975,10 @@ console.log('OK');
                 self.assertTrue(r_app.get_json()["ok"])
 
                 # AI profiles & unified multi-screen directorBrief forwarding
-                self.assertEqual(sa.resolve_copilot_profile("pro_creative")[0], "gemini-3.1-pro-preview")
-                self.assertEqual(sa.resolve_copilot_profile("pro_creative")[1], 2048)
-                self.assertEqual(sa.resolve_copilot_profile("flash_balanced")[1], 1024)
-                self.assertEqual(sa.resolve_copilot_profile("flash_fast")[1], 0)
+                self.assertEqual(sa.resolve_copilot_profile("")[:2], ("gemini-pro-latest", 4096))
+                self.assertEqual(sa.resolve_copilot_profile("", fast=False)[:2], ("gemini-pro-latest", 4096))
+                self.assertEqual(sa.resolve_copilot_profile("", fast=True)[:2], ("gemini-flash-latest", 0))
+                self.assertEqual(sa.resolve_copilot_profile("pro_creative")[0], "gemini-pro-latest")
                 captured_call: dict = {}
                 def _cap_gemini(**kw):
                     captured_call.update(kw)
@@ -19986,19 +19986,26 @@ console.log('OK');
                 with mock.patch.object(sa, "_default_gemini_json_call", side_effect=_cap_gemini):
                     r_br = tc.post("/api/shows/ai-architect", json={
                         "guestName": "Luna", "vibe": "violet galaxy", "directorBrief": "Main spins, side monitors flash gold",
-                        "profile": "pro_creative", "createNow": False,
+                        "createNow": False,
                     })
                     self.assertEqual(r_br.status_code, 200)
                     self.assertIn("Main spins, side monitors flash gold", captured_call.get("prompt", ""))
-                    self.assertEqual(captured_call.get("model"), "gemini-3.1-pro-preview")
-                    self.assertEqual(captured_call.get("thinking_budget"), 2048)
+                    self.assertEqual(captured_call.get("model"), "gemini-pro-latest")
+                    self.assertEqual(captured_call.get("thinking_budget"), 4096)
+                    captured_call.clear()
+                    r_fast = tc.post("/api/shows/ai-architect", json={
+                        "guestName": "Luna", "vibe": "violet galaxy", "fast": True, "createNow": False,
+                    })
+                    self.assertEqual(r_fast.status_code, 200)
+                    self.assertEqual(captured_call.get("model"), "gemini-flash-latest")
+                    self.assertEqual(captured_call.get("thinking_budget"), 0)
 
                 # 5. Studio UI DOM hooks present
                 for dom_id in (
                     "rsRouteWallboard", "rsRouteSpin", "rsRouteHisense",
                     "rsWaveCanvas", "rsTimelineLanes", "rsCueEditor",
                     "rsAiTweakInput", "rsAutoFxBtn", "rsArchitectDrawer",
-                    "archBrief", "archProfile", "rsCopilotProfile", "shVidRes_", "shCompLib_",
+                    "archBrief", "archFastToggle", "rsFastToggle", "shVidRes_", "shCompLib_",
                 ):
                     self.assertIn(dom_id, ac.DASHBOARD_HTML)
             finally:

@@ -78,7 +78,7 @@ SHOW_STUDIO_TOP_HTML = """
         <div class="studio-bar">
           <div class="studio-bar-title">
             <span>🎬 Armory Show Studio</span>
-            <span class="pill ok">gemini-3.5-flash + Veo 3.1</span>
+            <span class="pill ok">Pro Latest + Veo 3.1</span>
           </div>
           <div class="studio-bar-acts">
             <button class="btn sm ok" id="stOpenArchBtn" type="button">✨ + AI Show Architect</button>
@@ -99,11 +99,7 @@ SHOW_STUDIO_TOP_HTML = """
               </div>
             </div>
             <div><label>AI Brain</label>
-              <select id="archProfile" aria-label="AI Show Architect model profile">
-                <option value="pro_creative" selected>Pro Creative (3.1 Pro + Thinking)</option>
-                <option value="flash_balanced">Flash Balanced (3.5 Flash + Thinking)</option>
-                <option value="flash_fast">Flash Fast (3.5 Flash Instant)</option>
-              </select>
+              <label class="rs-fast" title="OFF = gemini-pro-latest (High Thinking, best quality). ON = gemini-flash-latest (instant, lower quality)." style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer"><input id="archFastToggle" type="checkbox" aria-label="Fast mode"> ⚡ Fast <span style="opacity:.65">(off = Pro High Thinking)</span></label>
             </div>
           </div>
           <div style="margin-bottom:8px">
@@ -277,11 +273,7 @@ SHOW_STUDIO_TIMELINE_HTML = """
             <button class="btn sm sec" id="rsStampBtn" type="button">＋ Stamp</button>
             <button class="btn sm ok" id="rsSaveCuesBtn" type="button">💾 Save Cues</button>
             <input id="rsAiTweakInput" type="text" placeholder="AI Tweak: e.g. 'flash every 4 bars, shift Act 2 LEDs to cyan'">
-            <select id="rsCopilotProfile" style="width:auto;min-width:132px;font-size:11px" aria-label="AI Copilot model profile">
-              <option value="flash_fast" selected>Flash Fast</option>
-              <option value="flash_balanced">Flash + Think</option>
-              <option value="pro_creative">Pro Creative</option>
-            </select>
+            <label class="rs-fast" title="OFF = gemini-pro-latest (High Thinking). ON = gemini-flash-latest (instant)." style="display:flex;align-items:center;gap:4px;font-size:11px;white-space:nowrap;cursor:pointer"><input id="rsFastToggle" type="checkbox" aria-label="Fast mode"> ⚡ Fast</label>
             <button class="btn sm" id="rsAiTweakBtn" type="button">✨ AI Tweak</button>
             <button class="btn sm sec" id="rsAutoFxBtn" type="button">🪄 Auto-FX in Post</button>
           </div>
@@ -751,18 +743,27 @@ function _rsWireStudioControlsOnce() {
     _rsSetStudioStatus('Cue deleted locally — click Save Cues to persist.', 'warn');
   };
 
+  function _rsModelLabel(fast) { return fast ? 'Flash Latest (Fast)' : 'Pro Latest (High Thinking)'; }
+  function _rsStartTimer(setter, label) {
+    const t0 = Date.now();
+    const tick = () => setter(`${label}… ${Math.round((Date.now() - t0) / 1000)}s`);
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }
+
   if ($('rsAiTweakBtn')) $('rsAiTweakBtn').onclick = async () => {
     const spec = _rsState.spec;
     const inst = ($('rsAiTweakInput') ? $('rsAiTweakInput').value : '').trim();
     if (!spec) return;
     if (!inst) { _rsSetStudioStatus('Type a 1-line tweak instruction first.', 'warn'); return; }
-    const prof = ($('rsCopilotProfile') && $('rsCopilotProfile').value) || 'flash_fast';
+    const fast = !!($('rsFastToggle') && $('rsFastToggle').checked);
     $('rsAiTweakBtn').disabled = true;
-    _rsSetStudioStatus(`Asking ${prof} to update cues…`, '');
+    const stopT = _rsStartTimer(m => _rsSetStudioStatus(m, ''), `Updating cues via ${_rsModelLabel(fast)}`);
     try {
       const r = await fetch(`/api/shows/${encodeURIComponent(spec.id)}/ai-tweak`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ instruction: inst, profile: prof, apply: true }),
+        body: JSON.stringify({ instruction: inst, fast, apply: true }),
       }).then(x => x.json());
       if (r && r.ok && r.show) {
         _rsPendingCues = null; _rsCuesDirty = false;
@@ -780,6 +781,7 @@ function _rsWireStudioControlsOnce() {
     } catch (e) {
       _rsSetStudioStatus(`✗ AI Tweak error: ${e}`, 'err');
     } finally {
+      stopT();
       $('rsAiTweakBtn').disabled = false;
     }
   };
@@ -787,13 +789,13 @@ function _rsWireStudioControlsOnce() {
   if ($('rsAutoFxBtn')) $('rsAutoFxBtn').onclick = async () => {
     const spec = _rsState.spec;
     if (!spec) return;
-    const prof = ($('rsCopilotProfile') && $('rsCopilotProfile').value) || 'flash_balanced';
+    const fast = !!($('rsFastToggle') && $('rsFastToggle').checked);
     $('rsAutoFxBtn').disabled = true;
-    _rsSetStudioStatus(`Compressing video to 360p @ 2 fps → ${prof}… (~10–25s)`, '');
+    const stopT = _rsStartTimer(m => _rsSetStudioStatus(m, ''), `Watching show video via ${_rsModelLabel(fast)}`);
     try {
       const r = await fetch(`/api/shows/${encodeURIComponent(spec.id)}/auto-fx`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ profile: prof, apply: true }),
+        body: JSON.stringify({ fast, apply: true }),
       }).then(x => x.json());
       if (r && r.ok && r.show) {
         _rsPendingCues = null; _rsCuesDirty = false;
@@ -809,6 +811,7 @@ function _rsWireStudioControlsOnce() {
     } catch (e) {
       _rsSetStudioStatus(`✗ Auto-FX error: ${e}`, 'err');
     } finally {
+      stopT();
       $('rsAutoFxBtn').disabled = false;
     }
   };
@@ -848,9 +851,9 @@ function _rsWireStudioControlsOnce() {
   if ($('archGenBtn')) $('archGenBtn').onclick = async () => {
     const guest = ($('archGuest').value || '').trim();
     if (!guest) { $('archStatus').textContent = 'Enter a guest name first.'; return; }
-    const archProf = ($('archProfile') && $('archProfile').value) || 'pro_creative';
+    const archFast = !!($('archFastToggle') && $('archFastToggle').checked);
     $('archGenBtn').disabled = true;
-    $('archStatus').textContent = `Designing coordinated multi-screen show via ${archProf}…`;
+    const stopT = _rsStartTimer(m => { $('archStatus').textContent = m; }, `Designing multi-screen show via ${_rsModelLabel(archFast)}`);
     try {
       const r = await fetch('/api/shows/ai-architect', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -859,7 +862,7 @@ function _rsWireStudioControlsOnce() {
           vibe: ($('archVibe').value || '').trim(),
           songHint: ($('archSong').value || '').trim(),
           directorBrief: ($('archBrief') ? $('archBrief').value : '').trim(),
-          profile: archProf,
+          fast: archFast,
           dropSec: Number($('archDrop').value || 13.67),
           durationSec: Number($('archDur').value || 37),
           createNow: true,
@@ -877,6 +880,7 @@ function _rsWireStudioControlsOnce() {
     } catch (e) {
       $('archStatus').textContent = `✗ ${e}`;
     } finally {
+      stopT();
       $('archGenBtn').disabled = false;
     }
   };
