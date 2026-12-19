@@ -19304,7 +19304,7 @@ console.log('OK');
             ])
             self.assertEqual([c["type"] for c in norm], ["rgb", "ws", "scene"])
             self.assertEqual((norm[0]["r"], norm[0]["g"], norm[0]["b"]), (255, 200, 70))
-            self.assertEqual(norm[1]["wsMode"], 5)
+            self.assertEqual(norm[1]["wsMode"], 3)  # fx.local ESP32-C6 clamps /api/ws?mode= to 0..3
             self.assertEqual(norm[2]["scene"], "jenna")
             self.assertEqual(norm[2]["fogSec"], 2.5)
 
@@ -19687,8 +19687,9 @@ console.log('OK');
             self.assertIn("/inbox/generate", ac.DASHBOARD_HTML)
             for rs_id in ("roomSimCard", "rsLedBar", "rsFogLayer", "rsCompCanvas", "rsCompVid", "rsMainVid", "rsHisenseVid", "rsWsBar"):
                 self.assertIn(f'id="{rs_id}"', ac.DASHBOARD_HTML)
-            self.assertLess(ac.DASHBOARD_HTML.index("Wallboard · .204"), ac.DASHBOARD_HTML.index("Spin Bike TV · .220"))
-            self.assertLess(ac.DASHBOARD_HTML.index("Spin Bike TV · .220"), ac.DASHBOARD_HTML.index('Hisense 43" · .230'))
+            grid_html = ac.DASHBOARD_HTML[ac.DASHBOARD_HTML.index('id="rsScreensGrid"'):]
+            self.assertLess(grid_html.index("Wallboard · .204"), grid_html.index("Spin Bike TV · .220"))
+            self.assertLess(grid_html.index("Spin Bike TV · .220"), grid_html.index('Hisense 43" · .230'))
             self.assertNotIn("0.40/s", ac.DASHBOARD_HTML)
             self.assertNotIn("per second", ac.DASHBOARD_HTML.lower())
         finally:
@@ -19795,6 +19796,160 @@ console.log('OK');
                     self.assertEqual(r_nosa.status_code, 400)
                     self.assertIn("service account", str(r_nosa.get_json().get("error") or "").lower())
                 self.assertEqual(tc.get("/api/shows/jenna_walkin/inbox/generate").get_json().get("status"), "idle")
+            finally:
+                svc.stop_background()
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_show_studio_phases_1_2_3_routing_waveform_guardrails_and_ai_routes(self) -> None:
+        sa = ac._show_architect
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_studio_"))
+        ffmpeg_bin = r"C:\Users\davef\Tools\ffmpeg\bin\ffmpeg.exe"
+        has_ff = Path(ffmpeg_bin).is_file()
+        try:
+            # 1. Hardware guardrail sanitizer (wsMode 0..3, fog 0.2..15, Matter >=1.5s gap)
+            cues_raw = [
+                {"id": "ws_hi", "target": "video", "atSec": 0.0, "type": "ws", "wsMode": 5, "r": 255, "g": 200, "b": 80},
+                {"id": "fog_hi", "target": "video", "atSec": 0.0, "type": "fog", "durationSec": 30.0},
+                {"id": "fl_ok1", "target": "video", "atSec": 0.0, "type": "flash", "durationSec": 0.25, "lightFlash": True, "screenFlash": True},
+                {"id": "fl_too_close", "target": "video", "atSec": 0.50, "type": "flash", "durationSec": 0.25, "lightFlash": True, "screenFlash": True},
+                {"id": "fl_ok2", "target": "video", "atSec": 2.00, "type": "flash", "durationSec": 0.25, "lightFlash": True, "screenFlash": True},
+                {"id": "late", "target": "video", "atSec": 60.0, "type": "rgb", "r": 10, "g": 20, "b": 30},
+            ]
+            sanitized, warns = sa.sanitize_fx_cues_for_hardware(cues_raw, drop_sec=10.0, total_sec=25.0)
+            by_id = {c["id"]: c for c in sanitized}
+            self.assertEqual(by_id["ws_hi"]["wsMode"], 3)
+            self.assertEqual(by_id["fog_hi"]["durationSec"], 15.0)
+            self.assertTrue(by_id["fl_ok1"]["lightFlash"])
+            self.assertFalse(by_id["fl_too_close"]["lightFlash"])
+            self.assertTrue(by_id["fl_too_close"]["screenFlash"])
+            self.assertTrue(by_id["fl_ok2"]["lightFlash"])
+            self.assertNotIn("late", by_id)
+            self.assertGreaterEqual(len(warns), 4)
+
+            # 2. ShowDirector routing, create/clone, single-video inbox upload & bake
+            d = sd.ShowDirector(
+                root_dir=tmp / "director",
+                ffmpeg_bin=ffmpeg_bin if has_ff else "",
+                allow_network=False,
+                sleep_fn=lambda _s: None,
+            )
+            jenna = d.get_show("jenna_walkin")
+            assert jenna is not None
+            self.assertEqual(jenna.screen_routing, {"wallboard": "main", "spin": "companion", "hisense": "main"})
+
+            created = d.create_show({"name": "Marcus Walk-In · Cyber Emerald", "screenRouting": {"wallboard": "companion", "spin": "main", "hisense": "off"}})
+            self.assertTrue(created["ok"])
+            mid = created["show"]["id"]
+            self.assertEqual(created["show"]["screenRouting"], {"wallboard": "companion", "spin": "main", "hisense": "off"})
+
+            cloned = d.clone_show(mid, new_name="Marcus VIP Copy")
+            self.assertTrue(cloned["ok"])
+            self.assertNotEqual(cloned["show"]["id"], mid)
+
+            # Path traversal upload rejected
+            bad_up = d.save_inbox_upload(mid, "../evil.mp4", b"1234", role="auto")
+            self.assertFalse(bad_up["ok"])
+            bad_ext = d.save_inbox_upload(mid, "hack.exe", b"1234", role="auto")
+            self.assertFalse(bad_ext["ok"])
+
+            if has_ff:
+                full_src = tmp / "full_src.mp4"
+                subprocess.run([
+                    ffmpeg_bin, "-y",
+                    "-f", "lavfi", "-i", "color=c=0x102233:s=640x360:d=6.5:r=30",
+                    "-f", "lavfi", "-i", "sine=frequency=220:duration=6.5",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-shortest", str(full_src),
+                ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                up_ok = d.save_inbox_upload(mid, "flow_clip.mp4", full_src.read_bytes(), role="full")
+                self.assertTrue(up_ok["ok"])
+                self.assertTrue(up_ok["inbox"]["singleVideoMode"])
+                bake = d.bake_show_from_inbox(mid, drop_sec=2.5, total_sec=6.0, overlay_title=False)
+                self.assertTrue(bake["ok"], bake)
+                self.assertTrue(bake.get("singleVideoMode"))
+
+                # companion_audio.mp4 duration match for Spin=Companion
+                ca = d.ensure_companion_audio_mp4(mid, force=True)
+                self.assertIsNotNone(ca)
+                assert ca is not None
+                self.assertTrue(ca.is_file() and ca.stat().st_size > 1000)
+
+                # Waveform analyzer returns 240 peaks & caches
+                wf1 = sa.get_or_build_show_waveform(d, mid)
+                self.assertTrue(wf1["ok"])
+                self.assertEqual(len(wf1["peaks"]), 240)
+                self.assertFalse(wf1["cached"])
+                wf2 = sa.get_or_build_show_waveform(d, mid)
+                self.assertTrue(wf2["cached"])
+
+            # 3. Flask routes + mocked Gemini 3.5 Flash copilot endpoints
+            svc = ac.ArmoryCamService(root_dir=tmp / "flask_studio")
+            try:
+                svc.voice._allow_hardware_audio = False
+                tc = ac.create_app(svc).test_client()
+                r_cr = tc.post("/api/shows", json={"name": "Alex Walk-In · Gold"})
+                self.assertEqual(r_cr.status_code, 201)
+                alex_id = r_cr.get_json()["show"]["id"]
+                self.assertEqual(tc.post(f"/api/shows/{alex_id}/clone", json={}).status_code, 201)
+
+                fake_arch = {
+                    "name": "Nova Walk-In · Prism",
+                    "summary": "Prism buildup into gold drop.",
+                    "triggers": ["nova walk in"],
+                    "announcerText": "[excited] Here comes NOVA!",
+                    "companionHeadline": "NOVA",
+                    "veoPrompts": {"act1": "a1", "act2": "a2", "act3": "a3", "companion": "c"},
+                    "fxCues": [{"id": "n1", "target": "video", "atSec": 0.0, "type": "ws", "wsMode": 7, "r": 255, "g": 200, "b": 80}],
+                }
+                with mock.patch.object(sa, "_default_gemini_json_call", return_value=fake_arch):
+                    r_arch = tc.post("/api/shows/ai-architect", json={"guestName": "Nova", "vibe": "prism", "createNow": True})
+                    self.assertEqual(r_arch.status_code, 200)
+                    rj = r_arch.get_json()
+                    self.assertTrue(rj["ok"])
+                    self.assertEqual(rj["show"]["fxCues"][0]["wsMode"], 3)
+
+                fake_tweak = {
+                    "summary": "Shifted LEDs to cyan and added fog.",
+                    "fxCues": [
+                        {"id": "t1", "target": "video", "atSec": 0.0, "type": "flash", "lightFlash": True},
+                        {"id": "t2", "target": "video", "atSec": 0.4, "type": "flash", "lightFlash": True},
+                        {"id": "t3", "target": "video", "atSec": 0.0, "type": "rgb", "r": 0, "g": 220, "b": 255},
+                    ],
+                }
+                with mock.patch.object(sa, "_default_gemini_json_call", return_value=fake_tweak):
+                    r_tw = tc.post(f"/api/shows/{alex_id}/ai-tweak", json={"instruction": "cyan leds", "apply": True})
+                    self.assertEqual(r_tw.status_code, 200)
+                    twj = r_tw.get_json()
+                    self.assertTrue(twj["ok"])
+                    tmap = {c["id"]: c for c in twj["show"]["fxCues"]}
+                    self.assertTrue(tmap["t1"]["lightFlash"])
+                    self.assertFalse(tmap["t2"]["lightFlash"])  # guardrail downgraded <1.5s flash
+
+                if has_ff:
+                    # Seed small MP4 for auto-fx mock test
+                    mp4_p = svc.shows.show_mp4_path(alex_id)
+                    subprocess.run([
+                        ffmpeg_bin, "-y",
+                        "-f", "lavfi", "-i", "color=c=0x112233:s=320x180:d=3.0:r=15",
+                        "-f", "lavfi", "-i", "sine=frequency=440:duration=3.0",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                        "-c:a", "aac", "-shortest", str(mp4_p),
+                    ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    with mock.patch.object(sa, "_default_gemini_json_call", return_value={"summary": "Video synced.", "fxCues": [{"id": "af1", "target": "video", "atSec": 0.0, "type": "rgb", "r": 255, "g": 120, "b": 40}]}):
+                        r_af = tc.post(f"/api/shows/{alex_id}/auto-fx", json={"apply": False})
+                        self.assertEqual(r_af.status_code, 200)
+                        self.assertTrue(r_af.get_json()["ok"])
+                        self.assertEqual(r_af.get_json()["fxCues"][0]["id"], "af1")
+
+                # 4. Studio UI DOM hooks present
+                for dom_id in (
+                    "rsRouteWallboard", "rsRouteSpin", "rsRouteHisense",
+                    "rsWaveCanvas", "rsTimelineLanes", "rsCueEditor",
+                    "rsAiTweakInput", "rsAutoFxBtn", "rsArchitectDrawer",
+                ):
+                    self.assertIn(f'id="{dom_id}"', ac.DASHBOARD_HTML)
             finally:
                 svc.stop_background()
         finally:

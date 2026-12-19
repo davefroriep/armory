@@ -124,6 +124,30 @@ except ImportError:
     from armory_calendar import ARMORY_CALENDAR_HTML, ArmoryCalendarStore
 
 try:
+    from . import show_architect as _show_architect
+except ImportError:
+    import show_architect as _show_architect  # type: ignore[no-redef]
+
+try:
+    from .show_studio_ui import (
+        SHOW_STUDIO_CSS,
+        SHOW_STUDIO_JS,
+        SHOW_STUDIO_ROUTING_HTML,
+        SHOW_STUDIO_SCREENS_HTML,
+        SHOW_STUDIO_TIMELINE_HTML,
+        SHOW_STUDIO_TOP_HTML,
+    )
+except ImportError:
+    from show_studio_ui import (  # type: ignore[no-redef]
+        SHOW_STUDIO_CSS,
+        SHOW_STUDIO_JS,
+        SHOW_STUDIO_ROUTING_HTML,
+        SHOW_STUDIO_SCREENS_HTML,
+        SHOW_STUDIO_TIMELINE_HTML,
+        SHOW_STUDIO_TOP_HTML,
+    )
+
+try:
     from .display_control import GymDisplayController, GymDisplaysConfig, parse_display_voice_command
 except ImportError:
     from display_control import GymDisplayController, GymDisplaysConfig, parse_display_voice_command
@@ -381,31 +405,39 @@ WALLBOARD_STAGE_OVERLAY_SNIPPET = """
 
   function prepareStage(ev, isArm){
     clearPlayTimers();
+    var wbRole = String((ev && ev.screenRouting && ev.screenRouting.wallboard) || 'companion').toLowerCase();
+    if (wbRole === 'off'){
+      stopStage();
+      return;
+    }
     curRunId = Number(ev.runId || 0);
     readyAcked = false;
     activeStartMs = 0;
     flashWindows = buildFlashWindows(ev.flashEvents);
     applyCompanionMeta(ev);
+    compMeta._wbRole = wbRole;
+    compMeta._videoUrl = String((ev && ev.videoUrl) || '');
     box.style.display = 'block';
     if (crest) crest.style.display = 'flex';
     if (comp) comp.style.display = 'none';
     if (headEl){ headEl.style.opacity = '0'; headEl.style.transform = 'scale(0.84)'; }
     if (footEl){ footEl.style.opacity = '0'; }
-    var compUrl = String((compMeta && compMeta.companionUrl) || '');
+    var targetUrl = (wbRole === 'main') ? compMeta._videoUrl : String((compMeta && compMeta.companionUrl) || '');
     var sendReady = function(){
       if (readyAcked || !curRunId) return;
       readyAcked = true;
       postAck(isArm ? 'armed_ready' : 'ready', curRunId);
     };
-    if (compUrl){
+    if (targetUrl){
       vid.style.display = 'none';
       vid.muted = true;
+      vid.loop = (wbRole !== 'main');
       vid.oncanplay = function(){ sendReady(); };
-      vid.onloadeddata = function(){ sendReady(); };
+      vid.onloadeddata = function(){ try { vid.currentTime = 0; } catch(e){} sendReady(); };
       vid.onerror = function(){ sendReady(); };
-      vid.src = compUrl;
+      vid.src = targetUrl;
       vid.load();
-      setTimeout(sendReady, 1600);
+      setTimeout(sendReady, wbRole === 'main' ? 2400 : 1600);
     } else {
       try { vid.pause(); vid.removeAttribute('src'); vid.load(); } catch(e){}
       vid.style.display = 'none';
@@ -430,14 +462,33 @@ WALLBOARD_STAGE_OVERLAY_SNIPPET = """
 
   function beginPlayback(){
     if (!curRunId) return;
+    var wbRole = String((compMeta && compMeta._wbRole) || 'companion').toLowerCase();
     box.style.display = 'block';
     if (crest) crest.style.display = 'none';
+    var elapsed = activeStartMs ? Math.max(0, (Date.now() + clockOffsetMs - activeStartMs) / 1000.0) : 0;
+    if (wbRole === 'main'){
+      if (comp) comp.style.display = 'none';
+      if (vid.getAttribute('src')){
+        vid.style.display = 'block';
+        try {
+          if (Math.abs((vid.currentTime || 0) - elapsed) > 0.18) vid.currentTime = elapsed;
+        } catch(e){}
+        vid.play().catch(function(){});
+      }
+      flashWindows.forEach(function(w){
+        var delayMs = Math.round((w.t0 - elapsed) * 1000);
+        if (delayMs >= 0){
+          flashTimers.push(setTimeout(function(){ pulseFlash(Math.round((w.t1 - w.t0) * 1000), 0.38); }, delayMs));
+        }
+      });
+      postAck('playing', curRunId);
+      return;
+    }
     if (comp) comp.style.display = 'block';
     if (vid.getAttribute('src')){
       vid.style.display = 'block';
       vid.play().catch(function(){});
     }
-    var elapsed = activeStartMs ? Math.max(0, (Date.now() + clockOffsetMs - activeStartMs) / 1000.0) : 0;
     var dropAt = Number((compMeta && compMeta.dropAtSec) || 8.0);
     if (elapsed >= dropAt){
       revealDrop();
@@ -710,25 +761,42 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
     flashWindows = buildFlashWindows(ev.flashEvents);
     applyCompMeta(ev);
 
+    var sr = (ev && ev.screenRouting) || {};
+    var effComp = isComp;
+    var cubeCompAudio = false;
+    if (role === 'hisense' && sr.hisense){
+      if (sr.hisense === 'off'){ stopStage(); return; }
+      effComp = (sr.hisense === 'companion');
+    } else if (role === 'cube' && sr.spin === 'companion' && ev.companionAudioUrl){
+      effComp = true;
+      cubeCompAudio = true;
+    }
+    compMeta._effComp = effComp;
+    compMeta._cubeCompAudio = cubeCompAudio;
+
     var sendReady = function(){
       if (readyAcked || !curRunId) return;
       readyAcked = true;
       postAck(isArmedMode ? 'armed_ready' : 'ready', curRunId);
     };
 
-    if (isComp){
+    if (effComp){
       vid.style.display = 'none';
       compBox.style.display = 'none';
       crest.style.display = 'flex';
       headEl.style.opacity = '0';
       headEl.style.transform = 'scale(0.84)';
       footEl.style.opacity = '0';
-      var cu = String((compMeta && compMeta.companionUrl) || '');
+      var cu = cubeCompAudio ? String(ev.companionAudioUrl || '') : String((compMeta && compMeta.companionUrl) || '');
       if (cu){
         compVid.style.display = 'none';
+        compVid.muted = !cubeCompAudio;
+        compVid.volume = cubeCompAudio ? 1.0 : 0.0;
+        compVid.loop = !cubeCompAudio;
         compVid.oncanplay = sendReady;
         compVid.onloadeddata = sendReady;
         compVid.onerror = sendReady;
+        compVid.onended = cubeCompAudio ? function(){ var rid = curRunId; stopStage(); postAck('ended', rid); } : null;
         compVid.src = cu;
         compVid.load();
         setTimeout(sendReady, 1800);
@@ -767,13 +835,19 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
   function beginPlayback(){
     if (!curRunId) return;
     crest.style.display = 'none';
-    if (isComp){
+    var effComp = (compMeta && compMeta._effComp !== undefined) ? Boolean(compMeta._effComp) : isComp;
+    if (effComp){
       compBox.style.display = 'block';
+      var elapsed = activeStartMs ? Math.max(0, (Date.now() + clockOffsetMs - activeStartMs) / 1000.0) : 0;
       if (compVid.getAttribute('src')){
         compVid.style.display = 'block';
-        compVid.play().catch(function(){});
+        if (compMeta && compMeta._cubeCompAudio){
+          try { if (Math.abs((compVid.currentTime || 0) - elapsed) > 0.18) compVid.currentTime = elapsed; } catch(e){}
+        }
+        compVid.play().catch(function(){
+          if (!compVid.muted){ compVid.muted = true; compVid.play().catch(function(){}); }
+        });
       }
-      var elapsed = activeStartMs ? Math.max(0, (Date.now() + clockOffsetMs - activeStartMs) / 1000.0) : 0;
       var dropAt = Number((compMeta && compMeta.dropAtSec) || 8.0);
       if (elapsed >= dropAt){
         revealCompDrop();
@@ -18607,6 +18681,7 @@ DASHBOARD_HTML = """<!doctype html>
   #toast.ok{background:#15803d;border-color:#4ade80;color:#f0fdf4}
   #toast.err{background:#b91c1c;border-color:#f87171;color:#fef2f2}
   table{width:100%;border-collapse:collapse;font-size:13px}
+__SHOW_STUDIO_CSS__
   th,td{text-align:left;padding:7px 6px;border-top:1px solid var(--line)}
   a{color:#7cc4ff;text-decoration:none}
   code{background:#0d1218;padding:2px 6px;border-radius:6px;font-size:12px}
@@ -19297,6 +19372,7 @@ DASHBOARD_HTML = """<!doctype html>
           </div>
         </div>
 
+        __SHOW_STUDIO_TOP_HTML__
         <div id="roomSimCard" class="room-sim-card">
           <div class="rs-top">
             <div class="rs-title">
@@ -19311,6 +19387,7 @@ DASHBOARD_HTML = """<!doctype html>
               <button class="btn sm sec" id="rsFsBtn" type="button">⤢ Fullscreen</button>
             </div>
           </div>
+          __SHOW_STUDIO_ROUTING_HTML__
           <div class="rs-hud">
             <span id="rsHudLights" class="fx-tag dark">LIGHTS: STANDBY</span>
             <span id="rsHudRgb" class="fx-tag"><i id="rsRgbDot" class="rs-swatch"></i>LED BAR: OFF</span>
@@ -19322,39 +19399,7 @@ DASHBOARD_HTML = """<!doctype html>
           <div id="rsChamber" class="rs-chamber lights-off">
             <div id="rsLedBar" class="rs-led-bar" title="24V Room Perimeter RGB LED Bar"></div>
             <div id="rsLedWash" class="rs-led-wash"></div>
-            <div id="rsScreensGrid" class="rs-screens">
-              <div class="rs-screen-wrap">
-                <div class="rs-screen-lbl"><span>Wallboard · .204</span><span class="role">Main · Left</span></div>
-                <div class="rs-frame">
-                  <video id="rsMainVid" playsinline preload="metadata"></video>
-                  <div id="rsAudioPlateMain" class="rs-audio-plate"></div>
-                  <div id="rsFlashMain" class="rs-flash"></div>
-                </div>
-              </div>
-              <div class="rs-screen-wrap">
-                <div class="rs-screen-lbl"><span>Spin Bike TV · .220</span><span class="role">Companion · Center</span></div>
-                <div class="rs-frame">
-                  <div id="rsCompCanvas" class="rs-comp-canvas">
-                    <video id="rsCompVid" playsinline muted loop preload="auto"></video>
-                    <div class="rs-comp-ring"></div>
-                    <div class="rs-comp-txt">
-                      <div id="rsCompEye" class="rs-comp-eye"></div>
-                      <div id="rsCompHead" class="rs-comp-head"></div>
-                      <div id="rsCompFoot" class="rs-comp-foot"></div>
-                    </div>
-                  </div>
-                  <div id="rsFlashComp" class="rs-flash"></div>
-                </div>
-              </div>
-              <div class="rs-screen-wrap">
-                <div class="rs-screen-lbl"><span>Hisense 43" · .230</span><span class="role">Main · Right</span></div>
-                <div class="rs-frame">
-                  <video id="rsHisenseVid" playsinline muted preload="metadata"></video>
-                  <div id="rsAudioPlateRight" class="rs-audio-plate"></div>
-                  <div id="rsFlashRight" class="rs-flash"></div>
-                </div>
-              </div>
-            </div>
+            __SHOW_STUDIO_SCREENS_HTML__
             <div id="rsFogLayer" class="rs-fog-layer" aria-hidden="true">
               <div class="rs-fog-p rs-fog-1"></div>
               <div class="rs-fog-p rs-fog-2"></div>
@@ -19377,6 +19422,7 @@ DASHBOARD_HTML = """<!doctype html>
             <button class="btn sm sec" type="button" data-rs-nudge="1">+1s</button>
             <button class="btn sm sec" type="button" data-rs-nudge="5">+5s</button>
           </div>
+          __SHOW_STUDIO_TIMELINE_HTML__
           <audio id="rsAudioOnly" preload="none" hidden></audio>
         </div>
 
@@ -26547,11 +26593,37 @@ function renderShows(data) {
     const vidSubOpen = openShowSubIds.has(vidSubKey);
     const cfgSubOpen = openShowSubIds.has(cfgSubKey) || (s.kind === 'pr_drop' && !closedShowSubIds.has(cfgSubKey));
     const inbSubOpen = openShowSubIds.has(inbSubKey);
+    const vpMap = s.veoPrompts || {};
+    const veoCardsHtml = ['act1', 'act2', 'act3', 'companion'].map(role => `
+      <div class="veo-prompt-card">
+        <div class="veo-prompt-head">
+          <span>${role}</span>
+          <span style="display:inline-flex;gap:4px">
+            <button class="btn sm sec" type="button" onclick="copyVeoPrompt('${id}','${role}')">📋</button>
+            <button class="btn sm" type="button" onclick="regenSingleVeoAct('${id}','${role}',this)">↻ Regen</button>
+          </span>
+        </div>
+        <textarea id="shVeoP_${id}_${role}" placeholder="Optional custom Veo 3.1 / Flow prompt for ${role}…">${escHtml(vpMap[role] || '')}</textarea>
+      </div>`).join('');
     const inboxSection = s.threeScreenVideo
       ? `<details class="sh-sub" ${inbSubOpen ? 'open' : ''} ontoggle="onShowSubToggle('${inbSubKey}', this.open); if(this.open) scanShowInbox('${id}');">
-          <summary>🎬 AI Sphere Clips &amp; 1-Click Baker (${Number(s.inboxCount || 0)} files)</summary>
+          <summary>🎬 AI Sphere Clips, Flow Upload &amp; 1-Click Baker (${Number(s.inboxCount || 0)} files)</summary>
           <div class="sh-sub-body">
-            <div style="font-size:11px;color:var(--mut);overflow-wrap:anywhere">Generate all 4 Vegas Sphere clips automatically via Gemini AI (or drop custom <code>act1_*.mp4</code>, <code>act2_*.mp4</code>, <code>act3_*.mp4</code>, <code>companion.mp4</code> &amp; <code>music.wav</code> into <code>${escHtml(s.inboxPath || '')}</code>)</div>
+            <div class="inb-dropzone" ondragover="event.preventDefault(); this.classList.add('drag');" ondragleave="this.classList.remove('drag');" ondrop="handleInboxDrop(event,'${id}','shUpRole_${id}')">
+              <span>📂 Drag &amp; drop Google Flow / music file here (supports <strong>1 continuous Full Show</strong> or 3 Acts)</span>
+              <span style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap">
+                <select id="shUpRole_${id}" style="width:auto;min-width:125px;font-size:11px">
+                  <option value="auto">Auto Role</option>
+                  <option value="full">Full Show (1 clip)</option>
+                  <option value="act1">Act 1</option>
+                  <option value="act2">Act 2</option>
+                  <option value="act3">Act 3</option>
+                  <option value="companion">Companion</option>
+                  <option value="music">Music</option>
+                </select>
+                <label class="btn sm sec" style="margin:0;cursor:pointer">Choose File<input type="file" hidden accept=".mp4,.mov,.mkv,.webm,.wav,.mp3,.m4a,.flac" onchange="if(this.files&&this.files[0]) uploadShowInboxFile('${id}', this.files[0], 'shUpRole_${id}'); this.value='';"></label>
+              </span>
+            </div>
             <div id="shInboxList_${id}" style="font-size:11px;color:var(--fg);display:flex;flex-wrap:wrap;gap:5px">Tap Scan Inbox to inspect files.</div>
             <div class="ctrl-row" style="margin-top:0;flex-wrap:wrap;gap:6px">
               <button class="btn sm sec" type="button" onclick="scanShowInbox('${id}')">↻ Scan Inbox</button>
@@ -26569,6 +26641,13 @@ function renderShows(data) {
               </select>
               <button class="btn sm ok" type="button" onclick="genShowTakes('${id}', this)">🎙 Generate 3 Takes</button>
             </div>
+            <details class="sh-sub" style="margin-top:4px">
+              <summary>✏️ Veo / Flow Prompts &amp; Single-Act Regen</summary>
+              <div class="sh-sub-body">
+                <div class="veo-prompt-grid">${veoCardsHtml}</div>
+                <div class="ctrl-row" style="margin-top:4px"><button class="btn sm ok" type="button" onclick="saveVeoPrompts('${id}')">💾 Save Prompts</button></div>
+              </div>
+            </details>
             <div id="shTakesList_${id}" style="display:flex;flex-direction:column;gap:6px"></div>
             <div class="ctrl-row" style="margin-top:0;flex-wrap:wrap;gap:6px">
               <select id="shBakePreset_${id}" style="width:auto;min-width:150px">
@@ -26623,6 +26702,7 @@ function renderShows(data) {
           <div class="show-trigs">${trigs}</div>
           <div class="ctrl-row" style="margin-top:0">
             <button class="btn sm ok" type="button" onclick="previewShow('${id}')">▶ Preview Mix</button>
+            <button class="btn sm sec" type="button" onclick="previewShow('${id}')">🎛 Timeline / Cues ↑</button>
             <button class="btn sm" type="button" onclick="fireShow('${id}')">🔥 Fire Live (Denon ${s.denonVol})</button>
             <button class="btn sm sec" type="button" onclick="rebuildShow('${id}')">↻ Rebuild</button>
             ${s.kind !== 'pr_drop' ? `<button class="btn sm ok" type="button" onclick="auditionShowVoice('${id}', this)">🎙 Test Voice</button>` : ''}
@@ -26712,7 +26792,8 @@ function _rsInitWsDots() {
 }
 
 function _rsActiveMedia() {
-  return _rsState.isVideo ? $('rsMainVid') : $('rsAudioOnly');
+  if (!_rsState.isVideo) return $('rsAudioOnly');
+  return $(_rsState.masterId || 'rsMainVid') || $('rsMainVid');
 }
 
 function _rsBuildTimeline(spec) {
@@ -26867,26 +26948,34 @@ function evaluateRoomSimAt(tSec) {
   ch.classList.toggle('flashing', ltFlash);
 
   const wsBar = $('rsWsBar');
-  if (wsBar) wsBar.className = `rs-ws-bar ws-m${wsActive ? Math.max(0, Math.min(5, ws.mode)) : 0}`;
+  const wsClamped = wsActive ? Math.max(0, Math.min(3, ws.mode)) : 0;
+  if (wsBar) wsBar.className = `rs-ws-bar ws-m${wsClamped}`;
 
-  ['rsFlashMain', 'rsFlashComp', 'rsFlashRight'].forEach(fid => {
+  ['rsFlashWallboard', 'rsFlashComp', 'rsFlashHisense'].forEach(fid => {
     const el = $(fid);
     if (el) el.style.opacity = scrFlash ? '0.68' : '0';
   });
 
-  // Center Companion display (Spin Bike TV .220) monument reveal vs Act 1 build
+  // Companion monument reveal vs Act 1 build on ALL screens currently routed as Companion
   const isDrop = tl.dropSec > 0 ? (t >= tl.dropSec) : true;
-  const compCanvas = $('rsCompCanvas');
-  if (compCanvas) compCanvas.classList.toggle('dropped', isDrop);
+  document.querySelectorAll('#rsScreensGrid .rs-comp-canvas').forEach(el => {
+    el.classList.toggle('dropped', isDrop);
+  });
 
-  // Keep Hisense main video (right) frame-locked to Wallboard main video (left)
-  const mv = $('rsMainVid');
-  const hv = $('rsHisenseVid');
-  if (_rsState.isVideo && mv && hv && hv.getAttribute('src')) {
-    if (Math.abs((hv.currentTime || 0) - (mv.currentTime || 0)) > 0.08) {
-      try { hv.currentTime = mv.currentTime || 0; } catch {}
-    }
+  // Frame-lock secondary Main video screens to the active master video
+  if (_rsState.isVideo) {
+    const mEl = _rsActiveMedia();
+    const mTime = mEl ? (mEl.currentTime || 0) : 0;
+    ['rsMainVid', 'rsSpinMainVid', 'rsHisenseVid'].forEach(vidId => {
+      const el = $(vidId);
+      if (el && el !== mEl && el.style.display !== 'none' && el.getAttribute('src')) {
+        if (Math.abs((el.currentTime || 0) - mTime) > 0.08) {
+          try { el.currentTime = mTime; } catch {}
+        }
+      }
+    });
   }
+  if (typeof _rsDrawWaveform === 'function') _rsDrawWaveform(t);
 
   // HUD pills
   if ($('rsHudLights')) {
@@ -26906,7 +26995,8 @@ function evaluateRoomSimAt(tSec) {
     const dot = $('rsWsDot');
     $('rsHudWs').innerHTML = '';
     if (dot) $('rsHudWs').appendChild(dot);
-    $('rsHudWs').appendChild(document.createTextNode(wsActive ? `FOG LED: M${ws.mode}` : 'FOG LED: OFF'));
+    const wLbl = wsActive ? `FOG LED: ${_RS_WS_LABELS[wsClamped] || ('M' + wsClamped)}` : 'FOG LED: OFF';
+    $('rsHudWs').appendChild(document.createTextNode(wLbl));
   }
   if ($('rsHudFog')) {
     $('rsHudFog').textContent = `FOG: ${Math.round(fogEnv * 100)}%`;
@@ -26935,7 +27025,7 @@ function _rsTick() {
 function stopRoomSim() {
   if (_rsState.raf) { cancelAnimationFrame(_rsState.raf); _rsState.raf = null; }
   _rsState.playing = false;
-  ['rsMainVid', 'rsCompVid', 'rsHisenseVid', 'rsAudioOnly'].forEach(mid => {
+  ['rsMainVid', 'rsSpinMainVid', 'rsHisenseVid', 'rsCompVid', 'rsCompVidWallboard', 'rsCompVidHisense', 'rsAudioOnly'].forEach(mid => {
     const el = $(mid);
     if (el) { try { el.pause(); } catch {} }
   });
@@ -26949,14 +27039,14 @@ function seekRoomSim(tSec) {
   const tl = _rsState.tl;
   if (!tl) return;
   const clamped = Math.max(0, Math.min(tl.dur, Number(tSec || 0)));
-  const mv = $('rsMainVid');
-  const hv = $('rsHisenseVid');
-  const ao = $('rsAudioOnly');
   if (_rsState.isVideo) {
-    if (mv) try { mv.currentTime = clamped; } catch {}
-    if (hv) try { hv.currentTime = clamped; } catch {}
-  } else if (ao) {
-    try { ao.currentTime = clamped; } catch {}
+    ['rsMainVid', 'rsSpinMainVid', 'rsHisenseVid'].forEach(id => {
+      const el = $(id);
+      if (el && el.style.display !== 'none' && el.getAttribute('src')) { try { el.currentTime = clamped; } catch {} }
+    });
+  } else {
+    const ao = $('rsAudioOnly');
+    if (ao) try { ao.currentTime = clamped; } catch {}
   }
   evaluateRoomSimAt(clamped);
 }
@@ -26967,11 +27057,17 @@ function playRoomSim() {
   if (!m) return;
   _rsState.playing = true;
   if (_rsState.isVideo) {
-    const hv = $('rsHisenseVid');
-    if (hv && hv.getAttribute('src')) { try { hv.currentTime = m.currentTime || 0; hv.play().catch(() => {}); } catch {} }
+    ['rsMainVid', 'rsSpinMainVid', 'rsHisenseVid'].forEach(id => {
+      const el = $(id);
+      if (el && el !== m && el.style.display !== 'none' && el.getAttribute('src')) {
+        try { el.currentTime = m.currentTime || 0; el.play().catch(() => {}); } catch {}
+      }
+    });
   }
-  const cv = $('rsCompVid');
-  if (cv && cv.getAttribute('src')) { try { cv.play().catch(() => {}); } catch {} }
+  ['rsCompVid', 'rsCompVidWallboard', 'rsCompVidHisense'].forEach(id => {
+    const cv = $(id);
+    if (cv && cv.style.display !== 'none' && cv.getAttribute('src')) { try { cv.play().catch(() => {}); } catch {} }
+  });
   m.play().then(() => {
     if (!_rsState.raf) _rsState.raf = requestAnimationFrame(_rsTick);
   }).catch(() => {
@@ -26995,108 +27091,94 @@ function populateRoomSimSelect(allShows) {
 
 function loadRoomSim(showId, autoPlay) {
   _rsInitWsDots();
+  _rsWireStudioControlsOnce();
   const spec = (latestShowsList || []).find(s => s.id === showId);
   if (!spec) return;
   stopRoomSim();
+  _rsSelCueIdx = -1;
+  _rsPendingCues = null;
+  _rsCuesDirty = false;
+  if ($('rsCueEditor')) $('rsCueEditor').classList.remove('open');
   _rsState.showId = spec.id;
   _rsState.spec = spec;
+  _rsState.ver = Date.now();
   _rsState.isVideo = Boolean(spec.threeScreenVideo && spec.showVideoReady && spec.hasSourceVideo);
   _rsState.tl = _rsBuildTimeline(spec);
   _rsState.dur = _rsState.tl.dur;
   _rsState.dropSec = _rsState.tl.dropSec;
   if ($('rsShowSelect')) $('rsShowSelect').value = spec.id;
 
-  const mv = $('rsMainVid');
-  const cv = $('rsCompVid');
-  const hv = $('rsHisenseVid');
+  _rsApplyScreenRoutingMedia(spec);
   const ao = $('rsAudioOnly');
-  const pMain = $('rsAudioPlateMain');
-  const pRight = $('rsAudioPlateRight');
-
-  // Companion typography on center screen (Spin Bike TV .220)
-  const eyeTxt = spec.companionEyebrow || 'LIVE AT THE ARMORY';
-  const headTxt = spec.companionHeadline || String(spec.name || spec.id).split('·')[0].replace(/Walk-In/i, '').trim().toUpperCase();
-  const footTxt = spec.companionFooter || 'THE ARMORY';
-  if ($('rsCompEye')) $('rsCompEye').textContent = eyeTxt;
-  if ($('rsCompHead')) $('rsCompHead').textContent = headTxt;
-  if ($('rsCompFoot')) $('rsCompFoot').textContent = footTxt;
-
-  const ver = Date.now();
-  const compSrc = (spec.companionReady && spec.companionUrl) ? `${spec.companionUrl}?t=${ver}` : '';
-  if (cv) {
-    if (compSrc) {
-      cv.src = compSrc;
-      cv.load();
-      cv.style.display = 'block';
-    } else {
-      try { cv.removeAttribute('src'); cv.load(); } catch {}
-      cv.style.display = 'none';
-    }
-  }
-
   if (_rsState.isVideo) {
-    const vUrl = `/api/shows/${encodeURIComponent(spec.id)}/show.mp4?t=${ver}`;
-    if (pMain) pMain.style.display = 'none';
-    if (pRight) pRight.style.display = 'none';
-    if (mv) {
-      mv.style.display = 'block';
-      mv.onloadedmetadata = () => {
-        if (Number.isFinite(mv.duration) && mv.duration > 1) {
-          _rsState.tl.dur = mv.duration;
-          _rsState.dur = mv.duration;
+    const masterEl = _rsActiveMedia();
+    if (masterEl) {
+      masterEl.onloadedmetadata = () => {
+        if (Number.isFinite(masterEl.duration) && masterEl.duration > 1) {
+          _rsState.tl.dur = masterEl.duration;
+          _rsState.dur = masterEl.duration;
           _rsRenderMarkers(_rsState.tl);
+          _rsRenderCueLanes();
         }
         evaluateRoomSimAt(0);
         if (autoPlay) playRoomSim();
       };
-      mv.onended = () => { stopRoomSim(); evaluateRoomSimAt(_rsState.dur); };
-      mv.onplay = () => {
-        if (hv && hv.getAttribute('src')) { try { hv.currentTime = mv.currentTime || 0; } catch {} hv.play().catch(() => {}); }
-        if (cv && cv.getAttribute('src')) cv.play().catch(() => {});
+      masterEl.onended = () => { stopRoomSim(); evaluateRoomSimAt(_rsState.dur); };
+      masterEl.onplay = () => {
+        ['rsMainVid', 'rsSpinMainVid', 'rsHisenseVid'].forEach(id => {
+          const el = $(id);
+          if (el && el !== masterEl && el.style.display !== 'none' && el.getAttribute('src')) {
+            try { el.currentTime = masterEl.currentTime || 0; el.play().catch(() => {}); } catch {}
+          }
+        });
+        ['rsCompVid', 'rsCompVidWallboard', 'rsCompVidHisense'].forEach(id => {
+          const cv = $(id);
+          if (cv && cv.style.display !== 'none' && cv.getAttribute('src')) cv.play().catch(() => {});
+        });
         if (!_rsState.raf) _rsState.raf = requestAnimationFrame(_rsTick);
       };
-      mv.onpause = () => {
-        [hv, cv].forEach(el => { if (el) try { el.pause(); } catch {} });
+      masterEl.onpause = () => {
+        ['rsMainVid', 'rsSpinMainVid', 'rsHisenseVid', 'rsCompVid', 'rsCompVidWallboard', 'rsCompVidHisense'].forEach(id => {
+          const el = $(id);
+          if (el && el !== masterEl) try { el.pause(); } catch {}
+        });
       };
-      mv.src = vUrl;
-      mv.load();
-    }
-    if (hv) {
-      hv.style.display = 'block';
-      hv.src = vUrl;
-      hv.load();
     }
     if (ao) try { ao.removeAttribute('src'); ao.load(); } catch {}
   } else {
-    const aUrl = `/api/shows/${encodeURIComponent(spec.id)}/preview.wav?t=${ver}`;
-    const shortName = escHtml(String(spec.name || spec.id).split('·')[0].trim());
-    if (mv) { mv.style.display = 'none'; try { mv.removeAttribute('src'); mv.load(); } catch {} }
-    if (hv) { hv.style.display = 'none'; try { hv.removeAttribute('src'); hv.load(); } catch {} }
-    if (pMain) { pMain.style.display = 'flex'; pMain.innerHTML = `<div>${shortName}<div style="font-size:10px;color:#94a3b8;margin-top:4px">Audio-only cue (lights + fog active)</div></div>`; }
-    if (pRight) { pRight.style.display = 'flex'; pRight.innerHTML = `<div>${shortName}<div style="font-size:10px;color:#94a3b8;margin-top:4px">Audio-only cue (lights + fog active)</div></div>`; }
+    const aUrl = `/api/shows/${encodeURIComponent(spec.id)}/preview.wav?t=${_rsState.ver}`;
     if (ao) {
       ao.onloadedmetadata = () => {
         if (Number.isFinite(ao.duration) && ao.duration > 1) {
           _rsState.tl.dur = ao.duration;
           _rsState.dur = ao.duration;
           _rsRenderMarkers(_rsState.tl);
+          _rsRenderCueLanes();
         }
         evaluateRoomSimAt(0);
         if (autoPlay) playRoomSim();
       };
       ao.onended = () => { stopRoomSim(); evaluateRoomSimAt(_rsState.dur); };
       ao.onplay = () => {
-        if (cv && cv.getAttribute('src')) cv.play().catch(() => {});
+        ['rsCompVid', 'rsCompVidWallboard', 'rsCompVidHisense'].forEach(id => {
+          const cv = $(id);
+          if (cv && cv.style.display !== 'none' && cv.getAttribute('src')) cv.play().catch(() => {});
+        });
         if (!_rsState.raf) _rsState.raf = requestAnimationFrame(_rsTick);
       };
       ao.onpause = () => {
-        if (cv) try { cv.pause(); } catch {}
+        ['rsCompVid', 'rsCompVidWallboard', 'rsCompVidHisense'].forEach(id => {
+          const cv = $(id);
+          if (cv) try { cv.pause(); } catch {}
+        });
       };
       ao.src = aUrl;
       ao.load();
     }
   }
   _rsRenderMarkers(_rsState.tl);
+  _rsRenderCueLanes();
+  _rsLoadWaveform(spec.id);
   evaluateRoomSimAt(0);
 }
 
@@ -32554,10 +32636,11 @@ function wireSecurityNvr() {
 }
 
 init();
+__SHOW_STUDIO_JS__
 </script>
 </body>
 </html>
-"""
+""".replace("__SHOW_STUDIO_CSS__", SHOW_STUDIO_CSS).replace("__SHOW_STUDIO_TOP_HTML__", SHOW_STUDIO_TOP_HTML).replace("__SHOW_STUDIO_ROUTING_HTML__", SHOW_STUDIO_ROUTING_HTML).replace("__SHOW_STUDIO_SCREENS_HTML__", SHOW_STUDIO_SCREENS_HTML).replace("__SHOW_STUDIO_TIMELINE_HTML__", SHOW_STUDIO_TIMELINE_HTML).replace("__SHOW_STUDIO_JS__", SHOW_STUDIO_JS)
 
 
 def parse_http_range(range_header: str | None, file_size: int) -> tuple[int, int] | None | str:
@@ -35079,6 +35162,142 @@ def create_app(service: ArmoryCamService) -> Flask:
         if res.get("ok"):
             service.trigger_optiplex_config_backup_async()
         return jsonify(res), (200 if res.get("ok") else 400)
+
+    @app.post("/api/shows")
+    def api_show_create() -> Response:
+        body = request.get_json(silent=True) or {}
+        res = service.shows.create_show(body)
+        if res.get("ok"):
+            service.trigger_optiplex_config_backup_async()
+        return jsonify(res), (201 if res.get("ok") else 400)
+
+    @app.post("/api/shows/<show_id>/clone")
+    def api_show_clone(show_id: str) -> Response:
+        body = request.get_json(silent=True) or {}
+        res = service.shows.clone_show(
+            show_id,
+            new_id=str(body.get("id") or "") if isinstance(body, dict) else "",
+            new_name=str(body.get("name") or "") if isinstance(body, dict) else "",
+        )
+        if res.get("ok"):
+            service.trigger_optiplex_config_backup_async()
+        return jsonify(res), (201 if res.get("ok") else 400)
+
+    @app.get("/api/shows/<show_id>/waveform")
+    def api_show_waveform(show_id: str) -> Response:
+        force = str(request.args.get("force") or "").lower() in ("1", "true", "yes")
+        res = _show_architect.get_or_build_show_waveform(service.shows, show_id, force=force)
+        return jsonify(res), (200 if res.get("ok") else 404)
+
+    @app.get("/api/shows/<show_id>/companion_audio.mp4")
+    def api_show_companion_audio_mp4(show_id: str) -> Response:
+        spec = service.shows.get_show(show_id)
+        if spec is None:
+            return jsonify({"ok": False, "error": f"Unknown show: {show_id}"}), 404
+        ca = service.shows.ensure_companion_audio_mp4(spec.id)
+        if ca is None or not ca.is_file():
+            return jsonify({"ok": False, "error": "Could not build companion audio MP4"}), 404
+        resp = _serve_mp4_from_root(service.shows.rendered_dir, ca.name)
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.post("/api/shows/<show_id>/inbox/upload")
+    def api_show_inbox_upload(show_id: str) -> Response:
+        f = request.files.get("file")
+        if f is None or not f.filename:
+            return jsonify({"ok": False, "error": "No file uploaded"}), 400
+        role = str(request.form.get("role") or "auto")
+        data = f.read()
+        res = service.shows.save_inbox_upload(show_id, f.filename, data, role=role)
+        return jsonify(res), (200 if res.get("ok") else 400)
+
+    @app.post("/api/shows/ai-architect")
+    def api_show_ai_architect() -> Response:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "Invalid JSON body"}), 400
+        res = _show_architect.ai_architect_show(
+            guest_name=str(body.get("guestName") or ""),
+            vibe=str(body.get("vibe") or ""),
+            song_hint=str(body.get("songHint") or ""),
+            duration_sec=float(body.get("durationSec") or 37.0),
+            drop_sec=float(body.get("dropSec") or 13.67),
+        )
+        if not res.get("ok"):
+            return jsonify(res), 400
+        out = dict(res)
+        if body.get("createNow", True):
+            plan = dict(res["plan"])
+            # Ensure unique id if guest show already exists
+            base_id = str(plan.get("id") or "custom_show")
+            cand = base_id
+            n = 2
+            while service.shows.get_show(cand) is not None:
+                cand = f"{base_id}_{n}"
+                n += 1
+            plan["id"] = cand
+            cr = service.shows.create_show(plan)
+            if cr.get("ok"):
+                out["show"] = cr["show"]
+                service.trigger_optiplex_config_backup_async()
+            else:
+                return jsonify(cr), 400
+        return jsonify(out), 200
+
+    @app.post("/api/shows/<show_id>/ai-tweak")
+    def api_show_ai_tweak(show_id: str) -> Response:
+        spec = service.shows.get_show(show_id)
+        if spec is None:
+            return jsonify({"ok": False, "error": f"Unknown show: {show_id}"}), 404
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "Invalid JSON body"}), 400
+        wf = _show_architect.get_or_build_show_waveform(service.shows, spec.id)
+        res = _show_architect.ai_tweak_show_cues(
+            instruction=str(body.get("instruction") or ""),
+            spec_dict=spec.to_dict(),
+            audio_analysis=wf if wf.get("ok") else None,
+        )
+        if not res.get("ok"):
+            return jsonify(res), 400
+        out = dict(res)
+        if body.get("apply", True):
+            upd = service.shows.update_show(spec.id, res["patch"], rebuild=False)
+            out["show"] = upd.get("show")
+            service.trigger_optiplex_config_backup_async()
+        return jsonify(out), 200
+
+    @app.post("/api/shows/<show_id>/auto-fx")
+    def api_show_auto_fx(show_id: str) -> Response:
+        spec = service.shows.get_show(show_id)
+        if spec is None:
+            return jsonify({"ok": False, "error": f"Unknown show: {show_id}"}), 404
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            body = {}
+        mp4 = service.shows.show_mp4_path(spec.id)
+        if not mp4.is_file():
+            scan = service.shows.scan_show_inbox(spec.id)
+            full_c = next((c for c in (scan.get("clips") or []) if c.get("role") == "full"), None)
+            if full_c:
+                mp4 = service.shows.inbox_dir_for(spec.id) / full_c["name"]
+        if not mp4.is_file():
+            return jsonify({"ok": False, "error": "No show.mp4 or full_show.* video available to analyze"}), 404
+        wf = _show_architect.get_or_build_show_waveform(service.shows, spec.id)
+        res = _show_architect.auto_fx_from_video(
+            mp4,
+            audio_analysis=wf if wf.get("ok") else None,
+            spec_dict=spec.to_dict(),
+            ffmpeg_bin=str(service.shows.ffmpeg_bin or ""),
+        )
+        if not res.get("ok"):
+            return jsonify(res), 400
+        out = dict(res)
+        if body.get("apply", True):
+            upd = service.shows.update_show(spec.id, {"fxCues": res["fxCues"]}, rebuild=False)
+            out["show"] = upd.get("show")
+            service.trigger_optiplex_config_backup_async()
+        return jsonify(out), 200
 
     @app.post("/api/shows/<show_id>/rebuild")
     def api_show_rebuild(show_id: str) -> Response:

@@ -515,6 +515,41 @@ class SmartFxConfig:
 
 
 VALID_FX_CUE_TYPES = ("flash", "lights_off", "lights_on", "fog", "rgb", "ws", "scene")
+VALID_SCREEN_ROLES = ("main", "companion", "off")
+VALID_VEO_ROLES = ("act1", "act2", "act3", "companion")
+FX_LOCAL_MAX_WS_MODE = 3  # Smart Fogger main.cpp clamps /api/ws?mode= to 0..3 (off, solid, comet, strobe)
+FX_LOCAL_MIN_FOG_SEC = 0.2
+FX_LOCAL_MAX_FOG_SEC = 15.0  # Smart Fogger pins_config.h MAX_FOG_MS
+
+
+def normalize_screen_routing(raw: Any, *, show_id: str = "") -> dict[str, str]:
+    """Normalize per-screen display routing (`wallboard`, `spin`, `hisense` -> `main`|`companion`|`off`)."""
+    defaults = (
+        {"wallboard": "main", "spin": "companion", "hisense": "main"}
+        if str(show_id or "").strip().lower() == "jenna_walkin"
+        else {"wallboard": "companion", "spin": "main", "hisense": "main"}
+    )
+    if not isinstance(raw, dict):
+        return dict(defaults)
+    out: dict[str, str] = {}
+    for k in ("wallboard", "spin", "hisense"):
+        val = str(raw.get(k, defaults[k]) or defaults[k]).strip().lower()
+        out[k] = val if val in VALID_SCREEN_ROLES else defaults[k]
+    return out
+
+
+def normalize_veo_prompts(raw: Any) -> dict[str, str]:
+    """Normalize per-act editable Veo/Flow prompts (`act1`, `act2`, `act3`, `companion`)."""
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for k in VALID_VEO_ROLES:
+        v = raw.get(k)
+        if v is not None:
+            s = str(v).strip()
+            if s:
+                out[k] = s[:1200]
+    return out
 _CUBE_MEDIA_IGNORE_PKGS = frozenset({
     "com.froriep.armorywallboard",
     "com.froriep.armoryaudio",
@@ -598,7 +633,9 @@ def _normalize_fx_cues(raw_list: Any) -> list[dict[str, Any]]:
         default_dur = 4.0 if fx_type == "fog" else 0.2
         try:
             dur_raw = item.get("durationSec", default_dur)
-            dur = round(_clamp(float(default_dur if dur_raw is None or dur_raw == "" else dur_raw), 0.1, 60.0), 2)
+            max_dur = FX_LOCAL_MAX_FOG_SEC if fx_type == "fog" else 60.0
+            min_dur = FX_LOCAL_MIN_FOG_SEC if fx_type == "fog" else 0.1
+            dur = round(_clamp(float(default_dur if dur_raw is None or dur_raw == "" else dur_raw), min_dur, max_dur), 2)
         except (TypeError, ValueError):
             dur = default_dur
         raw_id = re.sub(r"[^a-zA-Z0-9_-]+", "", str(item.get("id") or ""))
@@ -637,7 +674,7 @@ def _normalize_fx_cues(raw_list: Any) -> list[dict[str, Any]]:
             entry["b"] = _chan("b")
         if fx_type == "ws" or "wsMode" in item:
             try:
-                entry["wsMode"] = max(0, min(8, int(round(float(item.get("wsMode", 1 if fx_type == "ws" else 0))))))
+                entry["wsMode"] = max(0, min(FX_LOCAL_MAX_WS_MODE, int(round(float(item.get("wsMode", 1 if fx_type == "ws" else 0))))))
             except (TypeError, ValueError):
                 entry["wsMode"] = 1
         if fx_type == "scene" or item.get("scene"):
@@ -645,7 +682,7 @@ def _normalize_fx_cues(raw_list: Any) -> list[dict[str, Any]]:
             entry["scene"] = sc_raw if sc_raw in VALID_THEATER_SCENES else ""
         if fx_type == "scene" and "fogSec" in item:
             try:
-                entry["fogSec"] = round(_clamp(float(item.get("fogSec") or 0.0), 0.0, 60.0), 2)
+                entry["fogSec"] = round(_clamp(float(item.get("fogSec") or 0.0), 0.0, FX_LOCAL_MAX_FOG_SEC), 2)
             except (TypeError, ValueError):
                 entry["fogSec"] = 0.0
         out.append(entry)
@@ -785,10 +822,14 @@ class ShowSpec:
     companion_footer: str = ""
     companion_palette: str = "sphere_gold"
     companion_video_file: str = ""
+    screen_routing: dict[str, str] = field(default_factory=dict)
+    veo_prompts: dict[str, str] = field(default_factory=dict)
     speech_cues: list[dict[str, Any]] = field(default_factory=list)
     fx_cues: list[dict[str, Any]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
+        self.screen_routing = normalize_screen_routing(self.screen_routing, show_id=self.id)
+        self.veo_prompts = normalize_veo_prompts(self.veo_prompts)
         if not self.speech_cues and self.overlay_text and float(self.overlay_at_sec or 0.0) > 0.0:
             self.speech_cues = [
                 {
@@ -858,6 +899,8 @@ class ShowSpec:
             "companionFooter": self.companion_footer,
             "companionPalette": self.companion_palette or "sphere_gold",
             "companionVideoFile": self.companion_video_file,
+            "screenRouting": normalize_screen_routing(self.screen_routing, show_id=self.id),
+            "veoPrompts": normalize_veo_prompts(self.veo_prompts),
             "speechCues": list(self.speech_cues),
             "fxCues": list(self.fx_cues),
         }
@@ -975,7 +1018,7 @@ class ShowSpec:
             three_screen_video=bool(raw.get("threeScreenVideo", False)),
             video_hold_sec=_clamp(_f("videoHoldSec", 45.0), 5.0, 300.0),
             is_dev_drop=bool(raw.get("isDevDrop", sid == "ryder_walkin")),
-            fog_burst_sec=_clamp(_f("fogBurstSec", 0.0), 0.0, 60.0),
+            fog_burst_sec=_clamp(_f("fogBurstSec", 0.0), 0.0, FX_LOCAL_MAX_FOG_SEC),
             lightning_flash_sec=_clamp(_f("lightningFlashSec", 0.0), 0.0, 15.0),
             lights_pulse_duration_sec=_clamp(_f("lightsPulseDurationSec", 0.0), 0.0, 120.0),
             lights_pulse_interval_sec=_clamp(_f("lightsPulseIntervalSec", 2.0), 0.5, 15.0),
@@ -999,6 +1042,8 @@ class ShowSpec:
             companion_footer=str(raw.get("companionFooter", "") or "").strip(),
             companion_palette=re.sub(r"[^a-z0-9_]+", "_", str(raw.get("companionPalette") or "sphere_gold").lower()).strip("_") or "sphere_gold",
             companion_video_file=validate_video_filename(str(raw.get("companionVideoFile", "") or "")) or "",
+            screen_routing=normalize_screen_routing(raw.get("screenRouting"), show_id=sid),
+            veo_prompts=normalize_veo_prompts(raw.get("veoPrompts")),
             speech_cues=speech_cues,
             fx_cues=fx_cues,
         )
@@ -1181,12 +1226,13 @@ def default_shows() -> list[ShowSpec]:
             companion_headline="JENNA",
             companion_footer="L I V E   A T   T H E   A R M O R Y",
             companion_palette="sphere_gold",
+            screen_routing={"wallboard": "main", "spin": "companion", "hisense": "main"},
             fx_cues=[
                 {"id": "jn_rgb_open", "target": "intro", "atSec": 0.0, "type": "rgb", "r": 28, "g": 4, "b": 48},
-                {"id": "jn_ws_open", "target": "intro", "atSec": 0.0, "type": "ws", "wsMode": 3, "r": 255, "g": 190, "b": 65},
-                {"id": "jn_ws_vox", "target": "intro", "atSec": 1.4, "type": "ws", "wsMode": 2, "r": 255, "g": 198, "b": 82},
+                {"id": "jn_ws_open", "target": "intro", "atSec": 0.0, "type": "ws", "wsMode": 2, "r": 255, "g": 190, "b": 65},
+                {"id": "jn_ws_vox", "target": "intro", "atSec": 1.4, "type": "ws", "wsMode": 1, "r": 255, "g": 198, "b": 82},
                 {"id": "jn_rgb_build", "target": "intro", "atSec": 8.0, "type": "rgb", "r": 135, "g": 12, "b": 195},
-                {"id": "jn_ws_build", "target": "intro", "atSec": 8.0, "type": "ws", "wsMode": 4, "r": 235, "g": 55, "b": 185},
+                {"id": "jn_ws_build", "target": "intro", "atSec": 8.0, "type": "ws", "wsMode": 2, "r": 235, "g": 55, "b": 185},
                 {"id": "jn_fl1", "target": "intro", "atSec": 9.92, "type": "flash", "count": 1, "durationSec": 0.14, "offSec": 0.22, "endOn": False, "lightFlash": False, "screenFlash": True, "zone": "all"},
                 {"id": "jn_rgb_b1", "target": "intro", "atSec": 9.92, "type": "rgb", "r": 255, "g": 55, "b": 175},
                 {"id": "jn_fl2", "target": "intro", "atSec": 10.88, "type": "flash", "count": 1, "durationSec": 0.14, "offSec": 0.22, "endOn": False, "lightFlash": False, "screenFlash": True, "zone": "all"},
@@ -1199,7 +1245,7 @@ def default_shows() -> list[ShowSpec]:
                 {"id": "jn_drop_fl", "target": "video", "atSec": 0.0, "type": "flash", "count": 1, "durationSec": 0.28, "offSec": 0.14, "endOn": False, "lightFlash": True, "screenFlash": True, "zone": "all"},
                 {"id": "jn_drop_fog", "target": "video", "atSec": 0.0, "type": "fog", "durationSec": 2.0, "count": 1, "zone": "all"},
                 {"id": "jn_drop_rgb", "target": "video", "atSec": 0.0, "type": "rgb", "r": 255, "g": 200, "b": 78},
-                {"id": "jn_drop_ws", "target": "video", "atSec": 0.0, "type": "ws", "wsMode": 5, "r": 255, "g": 210, "b": 90},
+                {"id": "jn_drop_ws", "target": "video", "atSec": 0.0, "type": "ws", "wsMode": 3, "r": 255, "g": 210, "b": 90},
                 {"id": "jn_rgb_c1", "target": "video", "atSec": 0.45, "type": "rgb", "r": 210, "g": 35, "b": 185},
                 {"id": "jn_ws_c1", "target": "video", "atSec": 0.45, "type": "ws", "wsMode": 1, "r": 255, "g": 185, "b": 65},
                 {"id": "jn_beat_fl2", "target": "video", "atSec": 3.84, "type": "flash", "count": 1, "durationSec": 0.24, "offSec": 0.14, "endOn": False, "lightFlash": True, "screenFlash": True, "zone": "all"},
@@ -1208,7 +1254,7 @@ def default_shows() -> list[ShowSpec]:
                 {"id": "jn_beat_fl6", "target": "video", "atSec": 11.52, "type": "flash", "count": 1, "durationSec": 0.24, "offSec": 0.14, "endOn": False, "lightFlash": True, "screenFlash": True, "zone": "all"},
                 {"id": "jn_beat_fl8", "target": "video", "atSec": 15.36, "type": "flash", "count": 1, "durationSec": 0.28, "offSec": 0.14, "endOn": False, "lightFlash": True, "screenFlash": True, "zone": "all"},
                 {"id": "jn_rgb_c3", "target": "video", "atSec": 15.36, "type": "rgb", "r": 255, "g": 45, "b": 165},
-                {"id": "jn_ws_c3", "target": "video", "atSec": 15.36, "type": "ws", "wsMode": 3, "r": 255, "g": 195, "b": 75},
+                {"id": "jn_ws_c3", "target": "video", "atSec": 15.36, "type": "ws", "wsMode": 2, "r": 255, "g": 195, "b": 75},
                 {"id": "jn_beat_fl10", "target": "video", "atSec": 19.20, "type": "flash", "count": 1, "durationSec": 0.26, "offSec": 0.14, "endOn": False, "lightFlash": True, "screenFlash": True, "zone": "all"},
                 {"id": "jn_rgb_fin", "target": "video", "atSec": 21.0, "type": "rgb", "r": 120, "g": 75, "b": 25},
             ],
@@ -3937,6 +3983,126 @@ class ShowDirector:
                 build_res["multimedia"] = {"ok": False, "error": str(exc)}
         return {"ok": True, "show": self.get_show(sid).to_dict(), "build": build_res, "status": self.status_dict()}
 
+    def create_show(self, raw_spec: dict[str, Any]) -> dict[str, Any]:
+        """Create and persist a new custom show inside shows.json."""
+        if not isinstance(raw_spec, dict):
+            return {"ok": False, "error": "Invalid show payload"}
+        raw_name = str(raw_spec.get("name") or "").strip()
+        raw_id = str(raw_spec.get("id") or "").strip()
+        if not raw_id:
+            base = raw_name.split("·")[0].strip() or "custom_show"
+            raw_id = re.sub(r"[^a-z0-9]+", "_", base.lower()).strip("_")[:36] or "custom_show"
+        sid = _safe_show_id(raw_id)
+        if not sid:
+            return {"ok": False, "error": "Invalid show id"}
+        with self._lock:
+            if sid in self.shows:
+                return {"ok": False, "error": f"Show id already exists: {sid}"}
+            payload = dict(raw_spec)
+            payload["id"] = sid
+            payload["name"] = raw_name or sid.replace("_", " ").title()
+            payload.setdefault("kind", "debut_video")
+            payload.setdefault("threeScreenVideo", True)
+            payload.setdefault("enabled", True)
+            payload.setdefault("denonVol", 70)
+            payload.setdefault("cubeMode", "takeover")
+            payload.setdefault("lightsOut", True)
+            payload.setdefault("triggerFog", True)
+            payload.setdefault("fogBurstSec", 3.0)
+            payload.setdefault("djSeamlessIntro", True)
+            payload.setdefault("djDropSec", 13.67)
+            payload.setdefault("videoHoldSec", 37.0)
+            payload.setdefault("keepLightsOff", True)
+            payload.setdefault("triggers", [sid.replace("_", " ")])
+            payload["screenRouting"] = normalize_screen_routing(payload.get("screenRouting"), show_id=sid)
+            payload["veoPrompts"] = normalize_veo_prompts(payload.get("veoPrompts"))
+            spec = ShowSpec.from_dict(payload)
+            self.shows[sid] = spec
+            self._save_locked()
+        self.inbox_dir_for(sid).mkdir(parents=True, exist_ok=True)
+        return {"ok": True, "show": spec.to_dict(), "status": self.status_dict()}
+
+    def clone_show(self, source_id: str, *, new_id: str = "", new_name: str = "") -> dict[str, Any]:
+        """Clone an existing show (preserving FX, speech cues, routing, prompts, and voice style)."""
+        src_sid = _safe_show_id(source_id)
+        src = self.get_show(src_sid)
+        if src is None:
+            return {"ok": False, "error": f"Unknown show: {source_id}"}
+        with self._lock:
+            base_slug = _safe_show_id(new_id or f"{src_sid}_copy") or f"{src_sid}_copy"
+            cand = base_slug
+            n = 2
+            while cand in self.shows:
+                cand = f"{base_slug}_{n}"
+                n += 1
+            cloned = json.loads(json.dumps(src.to_dict()))
+            cloned["id"] = cand
+            cloned["name"] = str(new_name or f"{src.name} (Copy)").strip()
+            cloned["sourceFile"] = ""
+            cloned["videoSourceFile"] = ""
+            cloned["customIntroVoiceFile"] = ""
+            cloned["customOverlayVoiceFile"] = ""
+            cloned["companionVideoFile"] = ""
+            cloned["triggers"] = [f"{cand.replace('_', ' ')}"]
+            spec = ShowSpec.from_dict(cloned)
+            self.shows[cand] = spec
+            self._save_locked()
+        self.inbox_dir_for(cand).mkdir(parents=True, exist_ok=True)
+        return {"ok": True, "show": spec.to_dict(), "status": self.status_dict()}
+
+    def companion_audio_mp4_path(self, show_id: str) -> Path:
+        return self.rendered_dir / f"{_safe_show_id(show_id)}_companion_audio.mp4"
+
+    def ensure_companion_audio_mp4(self, show_id: str, *, force: bool = False) -> Path | None:
+        """Mux show.mp4 audio onto looped companion.mp4 matching exact show.mp4 duration (for Spin=Companion)."""
+        sid = _safe_show_id(show_id)
+        show_mp4 = self.show_mp4_path(sid)
+        if not self.ffmpeg_bin or not show_mp4.is_file() or show_mp4.stat().st_size < 1000:
+            return None
+        out_p = self.companion_audio_mp4_path(sid)
+        comp_p = self.companion_mp4_path(sid)
+        src_comp = comp_p if (comp_p.is_file() and comp_p.stat().st_size > 1000) else None
+        if not force and out_p.is_file() and out_p.stat().st_size > 1000:
+            latest_src = max(show_mp4.stat().st_mtime, src_comp.stat().st_mtime if src_comp else 0.0)
+            if out_p.stat().st_mtime >= latest_src - 0.5:
+                return out_p
+        dur = float(self._read_show_meta(sid).get("totalDurationSec") or 0.0)
+        if dur <= 1.0:
+            dur = _probe_media_duration_sec(show_mp4, self.ffmpeg_bin)
+        if dur <= 1.0:
+            return None
+        tmp_p = out_p.with_name(f".comp_aud_{sid}_{int(time.time() * 1000)}.mp4")
+        try:
+            if src_comp is not None:
+                v_in = ["-stream_loop", "-1", "-i", str(src_comp)]
+            else:
+                v_in = ["-f", "lavfi", "-i", f"color=c=0x07050c:s=1280x720:r=30:d={dur:.2f}"]
+            cmd = [
+                self.ffmpeg_bin, "-y",
+                *v_in,
+                "-i", str(show_mp4),
+                "-map", "0:v:0", "-map", "1:a:0",
+                "-t", f"{dur:.3f}",
+                "-vf", "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,setsar=1,fps=30,format=yuv420p",
+                *self._encode_video_args(bitrate_k=2200, maxrate_k=3200),
+                "-c:a", "copy",
+                "-movflags", "+faststart",
+                "-shortest",
+                str(tmp_p),
+            ]
+            proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120, **_no_window_kwargs())
+            if proc.returncode == 0 and tmp_p.is_file() and tmp_p.stat().st_size > 1000:
+                tmp_p.replace(out_p)
+                return out_p
+        except Exception:
+            pass
+        finally:
+            try:
+                tmp_p.unlink(missing_ok=True)
+            except Exception:
+                pass
+        return None
+
     def save_uploaded_song(
         self,
         show_id: str,
@@ -4789,6 +4955,8 @@ class ShowDirector:
                 role = "clip"
                 if nl.startswith("companion") or "companion" in nl:
                     role = "companion"
+                elif nl.startswith("full_show") or nl.startswith("full_") or nl.startswith("full.") or nl.startswith("main_"):
+                    role = "full"
                 elif nl.startswith("act1") or nl.startswith("01_"):
                     role = "act1"
                 elif nl.startswith("act2") or nl.startswith("02_"):
@@ -4803,6 +4971,13 @@ class ShowDirector:
             elif ext in VALID_SHOW_EXTS:
                 dur = round(_probe_media_duration_sec(f, self.ffmpeg_bin), 2) if self.ffmpeg_bin else 0.0
                 music.append({"name": f.name, "sizeMb": sz_mb, "durationSec": dur})
+
+        has_explicit_full = any(c.get("role") == "full" for c in clips)
+        has_act_named = any(c.get("role") in ("act1", "act2", "act3") for c in clips)
+        single_video_mode = bool(
+            has_explicit_full
+            or (len(clips) == 1 and (not has_act_named or float(clips[0].get("durationSec") or 0.0) >= 10.0))
+        )
 
         if takes_dir.is_dir():
             for tf in sorted(takes_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
@@ -4824,9 +4999,58 @@ class ShowDirector:
             "companion": companion,
             "music": music,
             "takes": takes,
+            "singleVideoMode": single_video_mode,
             "lockedIntroVoice": spec.custom_intro_voice_file,
             "clipGenJob": self.get_inbox_clips_job(sid),
         }
+
+    def save_inbox_upload(
+        self,
+        show_id: str,
+        raw_filename: str,
+        data: bytes,
+        *,
+        role: str = "auto",
+    ) -> dict[str, Any]:
+        """Save an uploaded video/audio clip cleanly into the show's Flow Inbox."""
+        sid = _safe_show_id(show_id)
+        if self.get_show(sid) is None:
+            return {"ok": False, "error": f"Unknown show: {show_id}"}
+        if not data:
+            return {"ok": False, "error": "Uploaded file is empty"}
+        if len(data) > 300 * 1024 * 1024:
+            return {"ok": False, "error": "Uploaded file exceeds 300 MB limit"}
+        raw_str = str(raw_filename or "").strip()
+        if not raw_str or ".." in raw_str or "/" in raw_str or "\\" in raw_str:
+            return {"ok": False, "error": "Invalid filename"}
+        base = raw_str
+        ext = Path(base).suffix.lower()
+        if ext not in VALID_VIDEO_EXTS and ext not in VALID_SHOW_EXTS:
+            return {"ok": False, "error": f"Unsupported file type: {ext or '(none)'}"}
+        role_norm = str(role or "auto").strip().lower()
+        role_map = {
+            "full": f"full_show{ext}",
+            "act1": f"act1_upload{ext}",
+            "act2": f"act2_upload{ext}",
+            "act3": f"act3_upload{ext}",
+            "companion": f"companion{ext}",
+            "music": f"music{ext}",
+        }
+        if role_norm in role_map:
+            fname = role_map[role_norm]
+        else:
+            stem = re.sub(r"[^a-zA-Z0-9_-]+", "_", Path(base).stem).strip("_")[:64] or "clip"
+            fname = f"{stem}{ext}"
+        idir = self.inbox_dir_for(sid)
+        idir.mkdir(parents=True, exist_ok=True)
+        dest = (idir / fname).resolve()
+        if idir.resolve() not in dest.parents:
+            return {"ok": False, "error": "Invalid upload path"}
+        tmp = dest.with_name(f".{dest.name}.tmp")
+        tmp.write_bytes(data)
+        tmp.replace(dest)
+        scan = self.scan_show_inbox(sid)
+        return {"ok": True, "savedFile": fname, "inbox": scan}
 
     def generate_voice_takes(
         self,
@@ -5254,7 +5478,9 @@ class ShowDirector:
                     return idir / c["name"]
             return None
 
+        single_mode = bool(scan.get("singleVideoMode", False))
         ordered = [idir / c["name"] for c in clip_items]
+        full_p = _pick_role("full") or (ordered[0] if single_mode else None)
         act1_p = _pick_role("act1") or ordered[0]
         act2_p = _pick_role("act2") or (ordered[1] if len(ordered) >= 2 else ordered[0])
         act3_p = _pick_role("act3") or (ordered[2] if len(ordered) >= 3 else ordered[-1])
@@ -5281,29 +5507,44 @@ class ShowDirector:
 
         with self._multimedia_build_lock:
             try:
-                # 1. Build 3-act visual track (1080p 30fps, looped/trimmed with 0.4s crossfades)
-                def _seg_filter(idx: int, dur_s: float, label: str, bright: float = -0.04) -> str:
-                    return (
-                        f"[{idx}:v]trim=0:{dur_s:.3f},setpts=PTS-STARTPTS,"
-                        f"scale=1920:1080:force_original_aspect_ratio=increase,"
-                        f"crop=1920:1080,setsar=1,fps=30,settb=1/30,setpts=PTS-STARTPTS,"
-                        f"eq=brightness={bright:.2f}:contrast=1.06:saturation=1.08,format=yuv420p[{label}]"
-                    )
+                # 1. Build visual track (continuous single-video Flow mode OR 3-act crossfade stitch)
+                if single_mode and full_p is not None:
+                    full_dur = _probe_media_duration_sec(full_p, self.ffmpeg_bin)
+                    loop_args = ["-stream_loop", "-1"] if (0.1 < full_dur < eff_total - 0.1) else []
+                    inputs = [*loop_args, "-i", str(full_p)]
+                    f_parts = [
+                        (
+                            f"[0:v]trim=0:{eff_total:.3f},setpts=PTS-STARTPTS,"
+                            "scale=1920:1080:force_original_aspect_ratio=increase,"
+                            "crop=1920:1080,setsar=1,fps=30,settb=1/30,setpts=PTS-STARTPTS,"
+                            "eq=brightness=-0.04:contrast=1.05:saturation=1.06,format=yuv420p[basev]"
+                        )
+                    ]
+                    v_cur = "basev"
+                    next_idx = 1
+                else:
+                    def _seg_filter(idx: int, dur_s: float, label: str, bright: float = -0.04) -> str:
+                        return (
+                            f"[{idx}:v]trim=0:{dur_s:.3f},setpts=PTS-STARTPTS,"
+                            f"scale=1920:1080:force_original_aspect_ratio=increase,"
+                            f"crop=1920:1080,setsar=1,fps=30,settb=1/30,setpts=PTS-STARTPTS,"
+                            f"eq=brightness={bright:.2f}:contrast=1.06:saturation=1.08,format=yuv420p[{label}]"
+                        )
 
-                inputs: list[str] = [
-                    "-stream_loop", "-1", "-i", str(act1_p),
-                    "-stream_loop", "-1", "-i", str(act2_p),
-                    "-stream_loop", "-1", "-i", str(act3_p),
-                ]
-                f_parts = [
-                    _seg_filter(0, act1_dur + xf, "a1", -0.06),
-                    _seg_filter(1, act2_dur + xf, "a2", -0.04),
-                    _seg_filter(2, act3_dur, "a3", -0.03),
-                    f"[a1][a2]xfade=transition=fade:duration={xf:.2f}:offset={act1_dur:.3f}[a12]",
-                    f"[a12][a3]xfade=transition=fadeblack:duration={xf:.2f}:offset={eff_drop:.3f}[basev]",
-                ]
-                v_cur = "basev"
-                next_idx = 3
+                    inputs = [
+                        "-stream_loop", "-1", "-i", str(act1_p),
+                        "-stream_loop", "-1", "-i", str(act2_p),
+                        "-stream_loop", "-1", "-i", str(act3_p),
+                    ]
+                    f_parts = [
+                        _seg_filter(0, act1_dur + xf, "a1", -0.06),
+                        _seg_filter(1, act2_dur + xf, "a2", -0.04),
+                        _seg_filter(2, act3_dur, "a3", -0.03),
+                        f"[a1][a2]xfade=transition=fade:duration={xf:.2f}:offset={act1_dur:.3f}[a12]",
+                        f"[a12][a3]xfade=transition=fadeblack:duration={xf:.2f}:offset={eff_drop:.3f}[basev]",
+                    ]
+                    v_cur = "basev"
+                    next_idx = 3
                 if overlay_title:
                     ok_pre = self._build_sphere_title_overlay_png(spec, tmp_pre_png, include_headline=False)
                     ok_hero = self._build_sphere_title_overlay_png(spec, tmp_hero_png, include_headline=True)
@@ -5342,6 +5583,8 @@ class ShowDirector:
                 src_audio_path: Path | None = None
                 if include_music and music_items:
                     src_audio_path = idir / music_items[0]["name"]
+                elif single_mode and full_p is not None:
+                    src_audio_path = full_p
                 elif spec.video_source_file and (self.sources_dir / spec.video_source_file).is_file():
                     src_audio_path = self.sources_dir / spec.video_source_file
                 elif spec.source_file and (self.sources_dir / spec.source_file).is_file():
@@ -5424,6 +5667,7 @@ class ShowDirector:
                     "hasSourceVideo": True,
                     "companionReady": comp_ready,
                     "bakedFromInbox": True,
+                    "singleVideoMode": single_mode,
                     "preset": preset,
                     "speechCueTimings": [],
                     "builtAt": _utc_iso_now(),
@@ -5443,6 +5687,8 @@ class ShowDirector:
                     },
                     rebuild=False,
                 )
+                if spec.screen_routing.get("spin") == "companion":
+                    self.ensure_companion_audio_mp4(sid, force=True)
                 return {**meta, "status": self.status_dict()}
             finally:
                 for p in (tmp_vid_only, tmp_wav, tmp_pre_png, tmp_hero_png, tmp_out, tmp_comp):
@@ -6428,8 +6674,12 @@ class ShowDirector:
             lights_turned_off = True
 
         burst_val = spec.fog_burst_sec if spec.fog_burst_sec > 0.0 else fx.fog_burst_sec
-        fog_ms = int(round(burst_val * 1000)) if spec.trigger_fog else 0
-        has_theater = bool(spec.theater_scene and fx.theater_host.strip())
+        fog_ms = int(round(min(FX_LOCAL_MAX_FOG_SEC, burst_val) * 1000)) if spec.trigger_fog else 0
+        has_manual_led_cues = any(
+            str(fc.get("type") or "").lower() in ("rgb", "ws") for fc in (spec.fx_cues or [])
+        )
+        # On fx.local ESP32-C6, any /api/rgb or /api/ws call immediately cancels /api/scene -> MANUAL
+        has_theater = bool(spec.theater_scene and fx.theater_host.strip() and not has_manual_led_cues)
         separate_fog_relay = bool(
             fx.fog_trigger_url
             or (fx.fog_host and fx.fog_host.strip().lower() != fx.theater_host.strip().lower())
@@ -6567,6 +6817,12 @@ class ShowDirector:
         except Exception:
             ver_tag = int(time.time())
         video_url = f"/api/shows/{spec.id}/show.mp4?v={ver_tag}"
+        routing = normalize_screen_routing(spec.screen_routing, show_id=spec.id)
+        comp_audio_url = ""
+        if routing.get("spin") == "companion":
+            ca_p = self.ensure_companion_audio_mp4(spec.id)
+            if ca_p is not None and ca_p.is_file():
+                comp_audio_url = f"/api/shows/{spec.id}/companion_audio.mp4?v={int(ca_p.stat().st_mtime)}"
 
         t_seq0 = time.monotonic()
         try:
@@ -6642,6 +6898,8 @@ class ShowDirector:
                     runId=run_id,
                     showId=spec.id,
                     videoUrl=video_url,
+                    companionAudioUrl=comp_audio_url,
+                    screenRouting=routing,
                     introDurationSec=round(intro_dur, 2),
                     totalDurationSec=round(total_dur, 2),
                     flashEvents=flash_events,
@@ -6683,10 +6941,36 @@ class ShowDirector:
                     return res_d
 
                 def _prep_hisense() -> dict[str, Any]:
-                    if exclude_main_tv:
+                    h_role = routing.get("hisense", "main")
+                    if exclude_main_tv or h_role == "off":
                         return {"ok": True, "skipped": True, "excluded": True, "switched": False}
                     if self.has_stage_client("hisense"):
-                        return {"ok": True, "alreadyActive": True, "companion": True}
+                        return {"ok": True, "alreadyActive": True, "companion": (h_role == "companion")}
+                    need_native_hisense = (h_role == "companion") or (h_role == "main" and routing.get("spin") == "companion")
+                    if need_native_hisense and self.displays is not None and self.adb is not None:
+                        h_host = str(self.displays.get_config().primary.host or "").strip()
+                        h_port = int(self.displays.get_config().primary.adb_port or 5555)
+                        h_ser = f"{h_host}:{h_port}" if (h_host and ":" not in h_host) else h_host
+                        if h_ser and self._tcp_port_open(h_host, h_port, timeout=0.65):
+                            st_h, _ = self.adb._connect_and_status(h_ser)
+                            if st_h == "device":
+                                try:
+                                    h_url = f"{base_url}/stage?role=hisense&muted=1&mode={h_role}&runId={run_id}"
+                                    cmd_h = (
+                                        f"am start -a android.intent.action.VIEW -d {shlex.quote(h_url)} "
+                                        "-n com.froriep.armorywallboard/.WallboardActivity"
+                                    )
+                                    rc_h, _, _ = self.adb._run(["-s", h_ser, "shell", cmd_h], timeout=5.0)
+                                    if rc_h == 0:
+                                        return {"ok": True, "url": h_url, "nativeStage": True, "role": h_role}
+                                except Exception:
+                                    pass
+                                finally:
+                                    if hasattr(self.adb, "disconnect_serial"):
+                                        try:
+                                            self.adb.disconnect_serial(h_ser)
+                                        except Exception:
+                                            pass
                     if self.displays is None:
                         return {"ok": False, "skipped": True}
                     if hasattr(self.displays, "ensure_primary_hdmi_ready"):
@@ -6694,6 +6978,8 @@ class ShowDirector:
                     return self.displays._control_primary("hdmi2")
 
                 def _prep_spin() -> dict[str, Any]:
+                    if routing.get("spin") == "off":
+                        return {"ok": True, "skipped": True, "switched": False}
                     if self.displays is None:
                         return {"ok": False, "skipped": True}
                     if hasattr(self.displays, "ensure_spin_hdmi_ready"):
@@ -6778,6 +7064,8 @@ class ShowDirector:
                                 pass
 
                 def _prep_wallboard() -> dict[str, Any]:
+                    if routing.get("wallboard") == "off":
+                        return {"ok": True, "skipped": True}
                     if not wb_ser or self.adb is None:
                         return {"ok": False, "skipped": True}
                     if not self._tcp_port_open(wb_host, wb_port, timeout=0.65):
@@ -6913,6 +7201,8 @@ class ShowDirector:
                 runId=run_id,
                 showId=spec.id,
                 videoUrl=video_url,
+                companionAudioUrl=comp_audio_url,
+                screenRouting=routing,
                 startAtMs=start_at_ms,
                 introDurationSec=round(intro_dur, 2),
                 totalDurationSec=round(total_dur, 2),
@@ -7854,6 +8144,12 @@ class ShowDirector:
         except Exception:
             ver_tag = int(time.time())
         video_url = f"/api/shows/{spec.id}/show.mp4?v={ver_tag}"
+        routing = normalize_screen_routing(spec.screen_routing, show_id=spec.id)
+        comp_audio_url = ""
+        if routing.get("spin") == "companion":
+            ca_p = self.ensure_companion_audio_mp4(spec.id)
+            if ca_p is not None and ca_p.is_file():
+                comp_audio_url = f"/api/shows/{spec.id}/companion_audio.mp4?v={int(ca_p.stat().st_mtime)}"
         companion_payload = self._companion_payload_for_spec(spec, intro_dur=intro_dur)
         flash_events: list[dict[str, Any]] = []
         for fc in spec.fx_cues:
@@ -7887,6 +8183,8 @@ class ShowDirector:
             runId=run_id,
             showId=spec.id,
             videoUrl=video_url,
+            companionAudioUrl=comp_audio_url,
+            screenRouting=routing,
             introDurationSec=round(intro_dur, 2),
             totalDurationSec=round(total_dur, 2),
             flashEvents=flash_events,
@@ -7925,16 +8223,42 @@ class ShowDirector:
             return {"ok": True}
 
         def _arm_hisense() -> dict[str, Any]:
-            if eff_exclude_main or self.displays is None:
+            h_role = routing.get("hisense", "main")
+            if eff_exclude_main or h_role == "off" or self.displays is None:
                 return {"ok": True, "skipped": True}
             if self.has_stage_client("hisense"):
-                return {"ok": True, "alreadyActive": True, "companion": True}
+                return {"ok": True, "alreadyActive": True, "companion": (h_role == "companion")}
+            need_native_hisense = (h_role == "companion") or (h_role == "main" and routing.get("spin") == "companion")
+            if need_native_hisense and self.adb is not None:
+                h_host = str(self.displays.get_config().primary.host or "").strip()
+                h_port = int(self.displays.get_config().primary.adb_port or 5555)
+                h_ser = f"{h_host}:{h_port}" if (h_host and ":" not in h_host) else h_host
+                if h_ser and self._tcp_port_open(h_host, h_port, timeout=0.65):
+                    st_h, _ = self.adb._connect_and_status(h_ser)
+                    if st_h == "device":
+                        try:
+                            h_url = f"{base_url}/stage?role=hisense&muted=1&armed=1&mode={h_role}&runId={run_id}"
+                            cmd_h = (
+                                f"am start -a android.intent.action.VIEW -d {shlex.quote(h_url)} "
+                                "-n com.froriep.armorywallboard/.WallboardActivity"
+                            )
+                            rc_h, _, _ = self.adb._run(["-s", h_ser, "shell", cmd_h], timeout=5.0)
+                            if rc_h == 0:
+                                return {"ok": True, "url": h_url, "nativeStage": True, "role": h_role}
+                        except Exception:
+                            pass
+                        finally:
+                            if hasattr(self.adb, "disconnect_serial"):
+                                try:
+                                    self.adb.disconnect_serial(h_ser)
+                                except Exception:
+                                    pass
             if hasattr(self.displays, "ensure_primary_hdmi_ready"):
                 return self.displays.ensure_primary_hdmi_ready("hdmi2")
             return self.displays._control_primary("hdmi2")
 
         def _arm_spin() -> dict[str, Any]:
-            if self.displays is None:
+            if routing.get("spin") == "off" or self.displays is None:
                 return {"ok": True, "skipped": True}
             if hasattr(self.displays, "ensure_spin_hdmi_ready"):
                 return self.displays.ensure_spin_hdmi_ready()
@@ -7979,6 +8303,8 @@ class ShowDirector:
                         pass
 
         def _arm_wallboard() -> dict[str, Any]:
+            if routing.get("wallboard") == "off":
+                return {"ok": True, "skipped": True}
             if not wb_ser or self.adb is None:
                 return {"ok": False, "skipped": True}
             if not self._tcp_port_open(wb_host, wb_port, timeout=0.65):
