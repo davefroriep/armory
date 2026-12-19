@@ -7018,9 +7018,10 @@ class ArmoryCamTests(unittest.TestCase):
                 self.assertNotIn(" open", dash[idx:close_gt].lower())
 
             # 2. Expand/Collapse controls + shared inline hype/speed/voice helpers present
+            self.assertNotIn("shExpandAllBtn", dash)
+            self.assertNotIn("shCollapseAllBtn", dash)
             for tok in (
-                "shExpandAllBtn",
-                "shCollapseAllBtn",
+                "stEditorCard",
                 "buildInlineTagBarHtml",
                 "applyInlineTagToTextarea",
                 "auditionShowVoice",
@@ -20264,6 +20265,59 @@ console.log('OK');
             html = ac.DASHBOARD_HTML
             for tok in ("function _stAdoptInbox(", "_st.inboxLoading", "staleClips", "_stOutFor("):
                 self.assertIn(tok, html, msg=tok)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+    def test_show_create_clone_delete_persistence_and_ryder_placement(self) -> None:
+        tmp = Path(tempfile.mkdtemp(prefix="armory_show_crud_"))
+        try:
+            svc = ac.ArmoryCamService(root_dir=tmp)
+            svc.shows.allow_network = False
+            app = ac.create_app(svc)
+            tc = app.test_client()
+
+            dash = tc.get("/").get_data(as_text=True)
+            self.assertLess(dash.index('id="shGrid"'), dash.index('id="devRyderBox"'))
+            self.assertIn("stDeleteShow", dash)
+            self.assertIn("rs-copilot-ai", dash)
+            self.assertIn("CUSTOM EDITOR", dash)
+
+            r_new = tc.post("/api/shows", json={"id": "alex_walkin", "name": "Alex Walk-In"})
+            self.assertEqual(r_new.status_code, 201, r_new.get_data(as_text=True))
+            r_clone = tc.post("/api/shows/jenna_walkin/clone", json={"id": "jenna_clone_test", "name": "Jenna Clone Test"})
+            self.assertEqual(r_clone.status_code, 201, r_clone.get_data(as_text=True))
+
+            listed_ids = [item["id"] for item in tc.get("/api/shows").get_json()["shows"]]
+            self.assertIn("alex_walkin", listed_ids)
+            self.assertIn("jenna_clone_test", listed_ids)
+            self.assertIn("ryder_walkin", listed_ids)
+
+            # Verify persistence across a fresh ShowDirector loading the same root dir
+            d2 = sd.ShowDirector(root_dir=tmp, allow_network=False)
+            d2_ids = [item["id"] for item in d2.status_dict()["shows"]]
+            self.assertIn("alex_walkin", d2_ids)
+            self.assertIn("jenna_clone_test", d2_ids)
+            d2_map = {item["id"]: item for item in d2.status_dict()["shows"]}
+            self.assertTrue(d2_map["jenna_walkin"]["isBuiltIn"])
+            self.assertFalse(d2_map["jenna_clone_test"]["isBuiltIn"])
+
+            # Built-in shows cannot be deleted
+            r_prot = tc.delete("/api/shows/jenna_walkin")
+            self.assertEqual(r_prot.status_code, 400)
+            self.assertFalse(r_prot.get_json()["ok"])
+
+            # Custom clone deletes cleanly along with its inbox dir
+            inb_dir = svc.shows.inbox_dir / "jenna_clone_test"
+            self.assertTrue(inb_dir.is_dir())
+            r_del = tc.delete("/api/shows/jenna_clone_test")
+            self.assertEqual(r_del.status_code, 200, r_del.get_data(as_text=True))
+            self.assertFalse(inb_dir.exists())
+            after_ids = [item["id"] for item in tc.get("/api/shows").get_json()["shows"]]
+            self.assertNotIn("jenna_clone_test", after_ids)
+            r_404 = tc.delete("/api/shows/jenna_clone_test")
+            self.assertEqual(r_404.status_code, 404)
+            svc.stop_background()
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

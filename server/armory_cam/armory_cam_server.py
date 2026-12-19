@@ -18466,7 +18466,7 @@ DASHBOARD_HTML = """<!doctype html>
   .show-head{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap}
   .show-trigs{font-size:11px;color:var(--mut);line-height:1.5}
   .show-audio{width:100%;height:34px;border-radius:8px;background:#131a22}
-  .dev-drop-box{background:#0b1018;border:1px solid #284160;border-radius:14px;padding:14px;margin-bottom:14px}
+  .dev-drop-box{background:#0b1018;border:1px solid #284160;border-radius:14px;padding:14px;margin-top:14px;margin-bottom:14px}
   .dev-stage{position:relative;border-radius:12px;border:2px solid #233040;background:#0a0e14;min-height:240px;padding:12px;display:flex;flex-direction:column;justify-content:space-between;gap:10px;overflow:hidden;transition:background-color .12s ease,box-shadow .12s ease,border-color .12s ease}
   .dev-stage.lights-off{background:#020305;border-color:#1e293b}
   .dev-stage.lights-on{background:#231f16;border-color:#facc15;box-shadow:inset 0 0 60px rgba(250,204,21,.22)}
@@ -19407,8 +19407,6 @@ __SHOW_STUDIO_CSS__
             </div>
           </div>
           <div class="ctrl-row" style="margin-top:0;flex-wrap:wrap;gap:6px">
-            <button class="btn sec sm" id="shExpandAllBtn" type="button">Expand All</button>
-            <button class="btn sec sm" id="shCollapseAllBtn" type="button">Collapse All</button>
             <button class="btn sec sm" id="shDisarmBtn" type="button" hidden>✕ Disarm</button>
             <button class="btn red sm" id="shStopAllBtn" type="button">⏹ Stop Active Show</button>
             <span id="shArmedPill" class="pill warn" hidden>ARMED</span>
@@ -19471,11 +19469,18 @@ __SHOW_STUDIO_CSS__
         </div>
         __SHOW_STUDIO_EDITOR_HTML__
 
+        <div class="card">
+          <h2><span>All shows <span style="font-size:11px;font-weight:600;color:var(--mut)">· tap one to edit it above · 🎯 Arm pre-buffers 3-screen video shows</span></span><span id="shCountPill" class="pill">Loading…</span></h2>
+          <div id="shGrid" class="show-grid">
+            <div style="color:var(--mut);font-size:12px">Loading shows…</div>
+          </div>
+        </div>
+
         <details id="devRyderBox" class="dev-drop-box show-acc">
           <summary class="show-acc-sum">
             <span class="show-acc-left">
               <span class="show-chev">▸</span>
-              <span class="pill live">WALK-IN</span>
+              <span class="pill">CUSTOM EDITOR</span>
               <span class="show-acc-title">Ryder Curry Armory Debut</span>
               <span id="devKokoroPill" class="pill ok">Checking Voices…</span>
               <span id="devStagePill" class="pill">Checking MP4 &amp; Screens…</span>
@@ -19611,13 +19616,6 @@ __SHOW_STUDIO_CSS__
             </details>
           </div>
         </details>
-
-        <div class="card">
-          <h2><span>All shows <span style="font-size:11px;font-weight:600;color:var(--mut)">· tap one to edit it above</span></span><span id="shCountPill" class="pill">Loading…</span></h2>
-          <div id="shGrid" class="show-grid">
-            <div style="color:var(--mut);font-size:12px">Loading shows…</div>
-          </div>
-        </div>
 
         <details id="ttsKeysCard" class="card show-acc" style="margin-top:14px">
           <summary class="show-acc-sum">
@@ -27300,25 +27298,6 @@ if ($('shGrid')) {
     applyInlineTagToTextarea(ta, btn);
   });
 }
-if ($('shExpandAllBtn')) $('shExpandAllBtn').onclick = () => {
-  if ($('devRyderBox')) $('devRyderBox').open = true;
-  if ($('ttsKeysCard')) $('ttsKeysCard').open = true;
-  if ($('fxHooksCard')) $('fxHooksCard').open = true;
-  document.querySelectorAll('#shGrid details.show-acc').forEach(el => {
-    el.open = true;
-    const sid = el.getAttribute('data-showid');
-    if (sid) openShowIds.add(sid);
-  });
-};
-if ($('shCollapseAllBtn')) $('shCollapseAllBtn').onclick = () => {
-  if ($('devRyderBox')) $('devRyderBox').open = false;
-  if ($('ttsKeysCard')) $('ttsKeysCard').open = false;
-  if ($('fxHooksCard')) $('fxHooksCard').open = false;
-  openShowIds.clear();
-  document.querySelectorAll('#shGrid details.show-acc').forEach(el => {
-    el.open = false;
-  });
-};
 if ($('devRyAddSpeechBtn')) $('devRyAddSpeechBtn').onclick = () => addRySpeechRow(null);
 if ($('devRyAddFxBtn')) $('devRyAddFxBtn').onclick = () => addRyFxRow(null);
 
@@ -34804,6 +34783,14 @@ def create_app(service: ArmoryCamService) -> Flask:
         if res.get("ok"):
             service.trigger_optiplex_config_backup_async()
         return jsonify(res), (201 if res.get("ok") else 400)
+
+    @app.delete("/api/shows/<show_id>")
+    def api_show_delete(show_id: str) -> Response:
+        res = service.shows.delete_show(show_id)
+        if res.get("ok"):
+            service.trigger_optiplex_config_backup_async()
+        code = 200 if res.get("ok") else (404 if "Unknown show" in str(res.get("error") or "") else 400)
+        return jsonify(res), code
 
     @app.get("/api/shows/<show_id>/waveform")
     def api_show_waveform(show_id: str) -> Response:

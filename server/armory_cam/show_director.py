@@ -3350,6 +3350,7 @@ class ShowDirector:
         self.fx_hooks = SmartFxConfig()
         self.shows: dict[str, ShowSpec] = {}
         self._show_order: list[str] = []
+        self._builtin_ids: frozenset[str] = frozenset()
 
         self._event_lock = threading.Lock()
         self._event_subs: list[tuple[str, queue.Queue[dict[str, Any]]]] = []
@@ -3751,6 +3752,7 @@ class ShowDirector:
     def _load_or_init(self) -> None:
         defaults = default_shows()
         default_map = {s.id: s for s in defaults}
+        self._builtin_ids = frozenset(s.id for s in defaults)
         with self._lock:
             self.shows = {s.id: s for s in defaults}
             self._show_order = [s.id for s in defaults]
@@ -4123,6 +4125,7 @@ class ShowDirector:
                 items.append({
                     **spec.to_dict(),
                     **self.show_video_status(spec),
+                    "isBuiltIn": sid in self._builtin_ids,
                     "companionVer": c_ver,
                     "previewReady": ready,
                     "previewDurationSec": dur,
@@ -4301,6 +4304,8 @@ class ShowDirector:
             payload["veoPrompts"] = normalize_veo_prompts(payload.get("veoPrompts"))
             spec = ShowSpec.from_dict(payload)
             self.shows[sid] = spec
+            if sid not in self._show_order:
+                self._show_order.append(sid)
             self._save_locked()
         self.inbox_dir_for(sid).mkdir(parents=True, exist_ok=True)
         return {"ok": True, "show": spec.to_dict(), "status": self.status_dict()}
@@ -4329,9 +4334,63 @@ class ShowDirector:
             cloned["triggers"] = [f"{cand.replace('_', ' ')}"]
             spec = ShowSpec.from_dict(cloned)
             self.shows[cand] = spec
+            if cand not in self._show_order:
+                self._show_order.append(cand)
             self._save_locked()
         self.inbox_dir_for(cand).mkdir(parents=True, exist_ok=True)
         return {"ok": True, "show": spec.to_dict(), "status": self.status_dict()}
+
+    def delete_show(self, show_id: str) -> dict[str, Any]:
+        """Delete a custom (non-built-in) show and remove its per-show artifacts on disk."""
+        sid = _safe_show_id(show_id)
+        if not sid:
+            return {"ok": False, "error": f"Unknown show: {show_id}"}
+        with self._lock:
+            if sid not in self.shows:
+                return {"ok": False, "error": f"Unknown show: {show_id}"}
+            if sid in self._builtin_ids:
+                return {"ok": False, "error": "Built-in shows cannot be deleted"}
+            if self._active_state.get("showId") == sid:
+                self._active_state = {
+                    "active": False,
+                    "showId": "",
+                    "showName": "",
+                    "phase": "idle",
+                    "startedAt": "",
+                    "lastError": "",
+                }
+            if self._armed_state.get("showId") == sid:
+                self._armed_state = self._empty_armed_state()
+            self.shows.pop(sid, None)
+            if sid in self._show_order:
+                self._show_order = [x for x in self._show_order if x != sid]
+            self._save_locked()
+        # Best-effort artifact cleanup outside the lock (never touches shared companion library)
+        inb = self.inbox_dir / sid
+        if inb.exists():
+            shutil.rmtree(inb, ignore_errors=True)
+        artifact_paths = [
+            self.preview_wav_path(sid),
+            self.overlay_wav_path(sid),
+            self.show_mp4_path(sid),
+            self.companion_mp4_path(sid),
+            self.companion_audio_mp4_path(sid),
+            self.show_meta_path(sid),
+            self.rendered_dir / f"{sid}_waveform.json",
+        ]
+        for pat in (f"{sid}_announcer_*.wav", f"{sid}_overlay_*.wav"):
+            artifact_paths.extend(self.rendered_dir.glob(pat))
+        leftovers: list[str] = []
+        for ap in artifact_paths:
+            try:
+                if ap.is_file():
+                    ap.unlink()
+            except Exception:
+                leftovers.append(ap.name)
+        out: dict[str, Any] = {"ok": True, "deletedId": sid, "status": self.status_dict()}
+        if leftovers:
+            out["leftovers"] = leftovers
+        return out
 
     def companion_audio_mp4_path(self, show_id: str) -> Path:
         return self.rendered_dir / f"{_safe_show_id(show_id)}_companion_audio.mp4"

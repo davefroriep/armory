@@ -242,6 +242,9 @@
 - ✅ **D069** (2026-12-19) **Show Studio AI model default** — All Show Studio AI endpoints default to gemini-pro-latest with thinking_budget=4096; Fast toggle (off by default) switches to gemini-flash-latest thinking_budget=0. Never pin model version numbers.
   - Evidence: Live smoke: architect 28.3s, auto-fx 19.5s (pro), tweak 20.9s (flash)
   - Files: server/armory_cam/show_architect.py, server/armory_cam/show_studio_ui.py
+- ✅ **D076** (2026-12-19) **Show Lab CRUD persistence & UI polish** — Fixed create_show/clone_show _show_order persistence bug, added safe DELETE /api/shows/<id> (built-in protected), removed obsolete Expand/Collapse All header buttons, moved Ryder custom editor below All shows, included Ryder in All shows, fixed audio-only icon, and grouped copilot/mobile 360px controls.
+  - Evidence: 15/15 unit tests, live clone E2E with Jenna real clips (39.6s bake), Playwright 1366px+360px 0 errors
+  - Files: server/armory_cam/show_director.py, server/armory_cam/armory_cam_server.py, server/armory_cam/show_studio_ui.py, server/armory_cam/test_armory_cam.py
 
 ## treadmill
 

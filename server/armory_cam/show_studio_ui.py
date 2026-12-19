@@ -53,8 +53,13 @@ SHOW_STUDIO_CSS = """
   .rs-cue-editor.open{display:flex}
   .rs-cue-editor input[type=number],.rs-cue-editor select{width:auto;min-width:64px;padding:3px 6px;font-size:11px}
   .rs-cue-editor input[type=color]{width:34px;height:26px;padding:1px;border-radius:6px;border:1px solid #334155;background:#000;cursor:pointer}
-  .rs-copilot{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid #1e293b}
-  .rs-copilot input[type=text]{flex:1;min-width:170px;padding:6px 10px;font-size:12px;border-radius:8px;background:#060a11;border:1px solid #334155;color:#f8fafc}
+  .rs-copilot{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid #1e293b}
+  .rs-copilot-cues,.rs-copilot-ai{display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-width:0}
+  .rs-copilot-ai{flex:1 1 280px}
+  .rs-copilot input[type=text]{flex:1 1 200px;min-width:0;padding:6px 10px;font-size:12px;border-radius:8px;background:#060a11;border:1px solid #334155;color:#f8fafc}
+  .rs-fast{background:#0f172a;border:1px solid #26374e;border-radius:8px;padding:4px 8px;font-size:11px;font-weight:700;color:#e2e8f0;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer;margin:0}
+  .rs-fast input{width:auto;margin:0}
+  @media(max-width:520px){.rs-copilot-cues,.rs-copilot-ai{width:100%}.rs-copilot input[type=text]{flex:1 1 100%}.rs-title{width:100%;min-width:0;max-width:100%;flex-wrap:wrap}#rsShowSelect{width:100%!important;min-width:0!important;max-width:100%!important}}
   .rs-studio-status{font-size:11px;color:#94a3b8;margin-top:6px;min-height:15px;overflow-wrap:anywhere}
   .rs-studio-status.ok{color:#6ee7b7}
   .rs-studio-status.warn{color:#fcd34d}
@@ -129,7 +134,7 @@ SHOW_STUDIO_CSS = """
   .st-lib-pills{display:flex;flex-wrap:wrap;gap:4px}
   .st-lib-acts{display:inline-flex;gap:6px;flex-wrap:wrap}
   .st-tl-head{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;justify-content:space-between;margin-top:12px;font-size:12px;font-weight:900;color:#e2e8f0}
-  @media(max-width:520px){.st-slots{grid-template-columns:repeat(2,minmax(0,1fr))}.st-slot-acts .btn{padding:5px 8px}.st-lib-acts .st-lib-edit{display:none}.st-lib-acts .btn{padding:6px 10px}.st-editor{padding:10px}.st-sec{padding:8px}}
+  @media(max-width:520px){.st-slots{grid-template-columns:repeat(2,minmax(0,1fr))}.st-slot-acts .btn{padding:5px 8px}.st-lib-acts .btn{padding:5px 8px;font-size:11px}.st-editor{padding:10px}.st-sec{padding:8px}}
 """
 
 SHOW_STUDIO_TOP_HTML = """
@@ -157,7 +162,7 @@ SHOW_STUDIO_TOP_HTML = """
               </div>
             </div>
             <div><label>AI Brain</label>
-              <label class="rs-fast" title="OFF = gemini-pro-latest (High Thinking, best quality). ON = gemini-flash-latest (instant, lower quality)." style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer"><input id="archFastToggle" type="checkbox" aria-label="Fast mode"> ⚡ Fast <span style="opacity:.65">(off = Pro High Thinking)</span></label>
+              <label class="rs-fast" title="OFF = gemini-pro-latest (High Thinking, best quality). ON = gemini-flash-latest (instant, lower quality)."><input id="archFastToggle" type="checkbox" aria-label="Fast mode"> ⚡ Fast <span style="opacity:.65">(off = Pro High)</span></label>
             </div>
           </div>
           <div style="margin-bottom:8px">
@@ -324,18 +329,22 @@ SHOW_STUDIO_TIMELINE_HTML = """
             <button class="btn sm sec" type="button" id="rsCueCloseBtn">✕</button>
           </div>
           <div class="rs-copilot">
-            <select id="rsStampType" style="width:auto;min-width:104px;font-size:11px" aria-label="New cue type">
-              <option value="flash">Light Flash</option>
-              <option value="rgb">RGB Bar</option>
-              <option value="ws">WS Strip</option>
-              <option value="fog">Fog Burst</option>
-            </select>
-            <button class="btn sm sec" id="rsStampBtn" type="button">＋ Stamp</button>
-            <button class="btn sm ok" id="rsSaveCuesBtn" type="button">💾 Save Cues</button>
-            <input id="rsAiTweakInput" type="text" placeholder="AI Tweak: e.g. 'flash every 4 bars, shift Act 2 LEDs to cyan'">
-            <label class="rs-fast" title="OFF = gemini-pro-latest (High Thinking). ON = gemini-flash-latest (instant)." style="display:flex;align-items:center;gap:4px;font-size:11px;white-space:nowrap;cursor:pointer"><input id="rsFastToggle" type="checkbox" aria-label="Fast mode"> ⚡ Fast</label>
-            <button class="btn sm" id="rsAiTweakBtn" type="button">✨ AI Tweak</button>
-            <button class="btn sm sec" id="rsAutoFxBtn" type="button">🪄 Auto-FX in Post</button>
+            <div class="rs-copilot-cues">
+              <select id="rsStampType" style="width:auto;min-width:104px;font-size:11px" aria-label="New cue type">
+                <option value="flash">Light Flash</option>
+                <option value="rgb">RGB Bar</option>
+                <option value="ws">WS Strip</option>
+                <option value="fog">Fog Burst</option>
+              </select>
+              <button class="btn sm sec" id="rsStampBtn" type="button">＋ Stamp</button>
+              <button class="btn sm ok" id="rsSaveCuesBtn" type="button">💾 Save Cues</button>
+            </div>
+            <div class="rs-copilot-ai">
+              <input id="rsAiTweakInput" type="text" placeholder="AI Tweak: e.g. 'flash every 4 bars, shift Act 2 LEDs to cyan'">
+              <label class="rs-fast" title="OFF = gemini-pro-latest (High Thinking). ON = gemini-flash-latest (instant)."><input id="rsFastToggle" type="checkbox" aria-label="Fast mode"> ⚡ Fast</label>
+              <button class="btn sm" id="rsAiTweakBtn" type="button">✨ AI Tweak</button>
+              <button class="btn sm sec" id="rsAutoFxBtn" type="button">🪄 Auto-FX in Post</button>
+            </div>
           </div>
           <div id="rsStudioStatus" class="rs-studio-status"></div>
 """
@@ -1062,10 +1071,10 @@ function _stEditKey(spec) {
 
 /* ---------- Compact show library (list under the editor) ---------- */
 function _stVideoLabel(s) {
-  if (!s.threeScreenVideo) return { txt: 'Audio + lights only', cls: '' };
-  if (!s.showVideoReady) return { txt: 'No video yet', cls: 'warn' };
+  if (!s.threeScreenVideo) return { icon: '🔊', txt: 'Audio + lights only', cls: '' };
+  if (!s.showVideoReady) return { icon: '🎬', txt: 'No video yet', cls: 'warn' };
   const src = s.showVideoBuiltFrom === 'clips' ? 'AI/Flow clips' : 'Song video';
-  return { txt: `${src} · ${s.showVideoMb} MB`, cls: s.videoStale ? 'warn' : 'ok' };
+  return { icon: '🎬', txt: `${src} · ${s.showVideoMb} MB`, cls: s.videoStale ? 'warn' : 'ok' };
 }
 function _stLibRowHtml(s, armedInfo) {
   const id = escHtml(s.id);
@@ -1076,13 +1085,14 @@ function _stLibRowHtml(s, armedInfo) {
   const isArmed = Boolean(armedInfo && armedInfo.armed && armedInfo.showId === s.id);
   const armed = isArmed ? `<span class="pill ${armedInfo.ready ? 'ok' : 'warn'}">🎯 ${armedInfo.ready ? 'READY' : 'ARMING'}</span>` : '';
   const stale = (s.threeScreenVideo && s.videoStale) ? `<span class="pill warn" title="${escHtml(s.videoStaleReason || '')}">⚠ Video out of date</span>` : '';
+  const customEd = s.id === 'ryder_walkin' ? '<span class="pill">Custom editor</span>' : '';
   const off = s.enabled === false ? '<span class="pill">Disabled</span>' : '';
   return `
     <div class="st-lib-row${sel}" data-showid="${id}">
       <button type="button" class="st-lib-main" onclick="stSelectShow('${id}', { scrollTo: 'editor' })" title="Edit this show">
         <span class="st-lib-name">${escHtml(s.name)}</span>
         <span class="st-lib-sub">${trig}</span>
-        <span class="st-lib-pills"><span class="pill ${v.cls}">🎬 ${escHtml(v.txt)}</span>${stale}${armed}${off}</span>
+        <span class="st-lib-pills"><span class="pill ${v.cls}">${v.icon} ${escHtml(v.txt)}</span>${customEd}${stale}${armed}${off}</span>
       </button>
       <span class="st-lib-acts">
         <button class="btn sm sec st-lib-edit" type="button" onclick="stSelectShow('${id}', { scrollTo: 'editor' })">✏️ Edit</button>
@@ -1106,11 +1116,11 @@ function renderShows(data) {
   const armedInfo = data.armed || {};
   const ryder = allShows.find(s => s.id === 'ryder_walkin');
   populateRyderDevPanel(ryder, data.voices || [], Boolean(data.kokoroReady), data.stageClients || {}, data.ttsProviders || null);
-  const others = allShows.filter(s => s.id !== 'ryder_walkin');
-  if ($('shCountPill')) $('shCountPill').textContent = `${others.length} show${others.length === 1 ? '' : 's'}`;
-  grid.innerHTML = others.length
-    ? others.map(s => _stLibRowHtml(s, armedInfo)).join('')
-    : '<div style="color:var(--mut);font-size:12px">No other shows configured.</div>';
+  const list = allShows;
+  if ($('shCountPill')) $('shCountPill').textContent = `${list.length} show${list.length === 1 ? '' : 's'}`;
+  grid.innerHTML = list.length
+    ? list.map(s => _stLibRowHtml(s, armedInfo)).join('')
+    : '<div style="color:var(--mut);font-size:12px">No shows configured.</div>';
   stSyncEditor(false);
 }
 
@@ -1456,6 +1466,7 @@ function _stSettingsPaneHtml(spec) {
     </div>` : ''}
     <div class="ctrl-row" style="margin-top:0">
       <button class="btn" type="button" id="stSaveSetBtn_${id}" onclick="stSaveSettings('${id}', this)">💾 Save settings</button>
+      ${spec.isBuiltIn === false ? `<button class="btn sm red" type="button" id="stDelShowBtn_${id}" onclick="stDeleteShow('${id}', this)">🗑 Delete show</button>` : ''}
       <span class="st-sub">The video only re-bakes if you changed something that is part of it (timing, song, title text…).</span>
     </div>`;
 }
@@ -1808,6 +1819,32 @@ async function stSaveSettings(id, btn) {
     return null;
   }
   return _stSaveConfig(id, body, 'settings', 'settings');
+}
+
+async function stDeleteShow(id, btn) {
+  if (_st.busy) return;
+  const spec = _stSpec(id);
+  const nm = (spec && spec.name) || id;
+  if (!confirm(`Delete custom show “${nm}” and its inbox clips/rendered files?\nThis cannot be undone.`)) return;
+  _stBusy('save');
+  let r;
+  try {
+    r = await _stJson(await fetch(`/api/shows/${encodeURIComponent(id)}`, { method: 'DELETE' }));
+  } catch (e) {
+    r = { ok: false, error: String(e && e.message || e) };
+  } finally {
+    _stBusy('');
+  }
+  if (r && r.ok) {
+    _st.dirty = { voice: false, settings: false };
+    _rsCuesDirty = false;
+    if (r.status) renderShows(r.status); else await loadShows();
+    const next = (latestShowsList.find(s => s.id === 'jenna_walkin') || latestShowsList[0]);
+    if (next) stSelectShow(next.id, { force: true });
+    showToast(`🗑 Deleted ${nm}`, 'ok');
+  } else {
+    _stSetOut(`✗ ${(r && r.error) || 'Delete failed'}`, 'err');
+  }
 }
 
 async function stSetVideoMode(id, mode) {
