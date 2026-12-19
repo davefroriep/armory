@@ -7820,8 +7820,9 @@ class ShowDirector:
                                         f"am start -a android.intent.action.VIEW -d {shlex.quote(h_url)} "
                                         "-n com.froriep.armorywallboard/.WallboardActivity"
                                     )
-                                    rc_h, _, _ = self.adb._run(["-s", h_ser, "shell", cmd_h], timeout=5.0)
-                                    if rc_h == 0:
+                                    rc_h, out_h, err_h = self.adb._run(["-s", h_ser, "shell", cmd_h], timeout=5.0)
+                                    h_txt = f"{out_h} {err_h}".lower()
+                                    if rc_h == 0 and "error:" not in h_txt and "exception" not in h_txt:
                                         return {"ok": True, "url": h_url, "nativeStage": True, "role": h_role}
                                 except Exception:
                                     pass
@@ -7857,9 +7858,12 @@ class ShowDirector:
                     if st != "device":
                         return {"ok": False, "state": st, "error": detail}
                     try:
+                        cube_is_comp = (routing.get("spin") == "companion" and bool(comp_audio_url))
+                        cube_init_url = comp_audio_url if cube_is_comp else video_url
+                        cube_mode_q = "&mode=companion" if cube_is_comp else ""
                         stage_url = (
-                            f"{base_url}/stage?role=cube&audio=1"
-                            f"&runId={run_id}&videoUrl={urllib.parse.quote(video_url, safe='')}"
+                            f"{base_url}/stage?role=cube&audio=1{cube_mode_q}"
+                            f"&runId={run_id}&videoUrl={urllib.parse.quote(cube_init_url, safe='')}"
                         )
                         am_cmd = (
                             f"am start -a android.intent.action.VIEW -d {shlex.quote(stage_url)} "
@@ -9102,8 +9106,9 @@ class ShowDirector:
                                 f"am start -a android.intent.action.VIEW -d {shlex.quote(h_url)} "
                                 "-n com.froriep.armorywallboard/.WallboardActivity"
                             )
-                            rc_h, _, _ = self.adb._run(["-s", h_ser, "shell", cmd_h], timeout=5.0)
-                            if rc_h == 0:
+                            rc_h, out_h, err_h = self.adb._run(["-s", h_ser, "shell", cmd_h], timeout=5.0)
+                            h_txt = f"{out_h} {err_h}".lower()
+                            if rc_h == 0 and "error:" not in h_txt and "exception" not in h_txt:
                                 return {"ok": True, "url": h_url, "nativeStage": True, "role": h_role}
                         except Exception:
                             pass
@@ -9135,9 +9140,12 @@ class ShowDirector:
             if st != "device":
                 return {"ok": False, "state": st, "error": detail}
             try:
+                cube_is_comp = (routing.get("spin") == "companion" and bool(comp_audio_url))
+                cube_init_url = comp_audio_url if cube_is_comp else video_url
+                cube_mode_q = "&mode=companion" if cube_is_comp else ""
                 stage_url = (
-                    f"{base_url}/stage?role=cube&audio=1&armed=1"
-                    f"&runId={run_id}&videoUrl={urllib.parse.quote(video_url, safe='')}"
+                    f"{base_url}/stage?role=cube&audio=1&armed=1{cube_mode_q}"
+                    f"&runId={run_id}&videoUrl={urllib.parse.quote(cube_init_url, safe='')}"
                 )
                 am_cmd = (
                     f"am start -a android.intent.action.VIEW -d {shlex.quote(stage_url)} "
@@ -9212,7 +9220,11 @@ class ShowDirector:
         if cube_launched or connected.get("cube", 0) > 0:
             expected_roles.append("cube")
         for r_name in ("wallboard", "hisense", "projector"):
-            if connected.get(r_name, 0) > 0 or (r_name == "wallboard" and prestage.get("wallboard", {}).get("ok")):
+            if (
+                connected.get(r_name, 0) > 0
+                or (r_name == "wallboard" and prestage.get("wallboard", {}).get("ok"))
+                or (r_name == "hisense" and prestage.get("tv", {}).get("nativeStage"))
+            ):
                 expected_roles.append(r_name)
 
         initial_screens = {r: "buffering" for r in expected_roles}

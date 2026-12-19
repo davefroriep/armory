@@ -262,6 +262,8 @@ fetch('/wallboard/state?t=' + Date.now()).then(r => r.json()).then(paint).catch(
 try { const es = new EventSource('/wallboard/events'); es.onmessage = (e) => { try { paint(JSON.parse(e.data)); } catch {} }; } catch {}
 </script></body></html>"""
 
+STAGE_CLIENT_VER = "2026-12-19-routing-v2"
+
 WALLBOARD_STAGE_OVERLAY_SNIPPET = """
 <div id="armoryShowStage" style="display:none;position:fixed;inset:0;z-index:999999;background:#050308;overflow:hidden;font-family:'Segoe UI',system-ui,sans-serif">
   <video id="armoryStageVid" playsinline muted loop preload="auto" style="width:100%;height:100%;object-fit:cover;background:#050308;opacity:0.42;display:none"></video>
@@ -311,6 +313,9 @@ WALLBOARD_STAGE_OVERLAY_SNIPPET = """
   var flashWindows = [];
   var activeStartMs = 0;
   var compMeta = null;
+  var curWbRole = 'companion';
+  var curVideoUrl = '';
+  var STAGE_CLIENT_VER = '2026-12-19-routing-v2';
 
   function buildFlashWindows(list){
     var out = [];
@@ -388,7 +393,10 @@ WALLBOARD_STAGE_OVERLAY_SNIPPET = """
     readyAcked = false;
     activeStartMs = 0;
     compMeta = null;
+    curWbRole = 'companion';
+    curVideoUrl = '';
     try { vid.pause(); vid.removeAttribute('src'); vid.load(); } catch(e){}
+    vid.style.opacity = '0.42';
     vid.style.display = 'none';
     if (comp) comp.style.display = 'none';
     if (crest) crest.style.display = 'none';
@@ -398,6 +406,10 @@ WALLBOARD_STAGE_OVERLAY_SNIPPET = """
   }
 
   function applyCompanionMeta(ev){
+    if (ev && ev.screenRouting && ev.screenRouting.wallboard){
+      curWbRole = String(ev.screenRouting.wallboard).toLowerCase();
+    }
+    if (ev && ev.videoUrl) curVideoUrl = String(ev.videoUrl);
     compMeta = (ev && ev.companion) || compMeta || {
       eyebrow: 'LIVE AT THE ARMORY',
       headline: String((ev && ev.showId) || 'THE ARMORY').replace(/_walkin/gi, '').toUpperCase(),
@@ -421,30 +433,31 @@ WALLBOARD_STAGE_OVERLAY_SNIPPET = """
     readyAcked = false;
     activeStartMs = 0;
     flashWindows = buildFlashWindows(ev.flashEvents);
+    curWbRole = wbRole;
+    curVideoUrl = String((ev && ev.videoUrl) || '');
     applyCompanionMeta(ev);
-    compMeta._wbRole = wbRole;
-    compMeta._videoUrl = String((ev && ev.videoUrl) || '');
     box.style.display = 'block';
     if (crest) crest.style.display = 'flex';
     if (comp) comp.style.display = 'none';
     if (headEl){ headEl.style.opacity = '0'; headEl.style.transform = 'scale(0.84)'; }
     if (footEl){ footEl.style.opacity = '0'; }
-    var targetUrl = (wbRole === 'main') ? compMeta._videoUrl : String((compMeta && compMeta.companionUrl) || '');
+    var targetUrl = (wbRole === 'main') ? curVideoUrl : String((compMeta && compMeta.companionUrl) || '');
     var sendReady = function(){
       if (readyAcked || !curRunId) return;
       readyAcked = true;
       postAck(isArm ? 'armed_ready' : 'ready', curRunId);
     };
     if (targetUrl){
+      var fallbackT = setTimeout(sendReady, wbRole === 'main' ? 2400 : 1600);
       vid.style.display = 'none';
+      vid.style.opacity = (wbRole === 'main') ? '1' : '0.42';
       vid.muted = true;
       vid.loop = (wbRole !== 'main');
-      vid.oncanplay = function(){ sendReady(); };
-      vid.onloadeddata = function(){ try { vid.currentTime = 0; } catch(e){} sendReady(); };
-      vid.onerror = function(){ sendReady(); };
+      vid.oncanplay = function(){ clearTimeout(fallbackT); sendReady(); };
+      vid.onloadeddata = function(){ try { vid.currentTime = 0; } catch(e){} clearTimeout(fallbackT); sendReady(); };
+      vid.onerror = function(){ clearTimeout(fallbackT); sendReady(); };
       vid.src = targetUrl;
       vid.load();
-      setTimeout(sendReady, wbRole === 'main' ? 2400 : 1600);
     } else {
       try { vid.pause(); vid.removeAttribute('src'); vid.load(); } catch(e){}
       vid.style.display = 'none';
@@ -469,12 +482,13 @@ WALLBOARD_STAGE_OVERLAY_SNIPPET = """
 
   function beginPlayback(){
     if (!curRunId) return;
-    var wbRole = String((compMeta && compMeta._wbRole) || 'companion').toLowerCase();
+    var wbRole = String(curWbRole || 'companion').toLowerCase();
     box.style.display = 'block';
     if (crest) crest.style.display = 'none';
     var elapsed = activeStartMs ? Math.max(0, (Date.now() + clockOffsetMs - activeStartMs) / 1000.0) : 0;
     if (wbRole === 'main'){
       if (comp) comp.style.display = 'none';
+      vid.style.opacity = '1';
       if (vid.getAttribute('src')){
         vid.style.display = 'block';
         try {
@@ -491,6 +505,7 @@ WALLBOARD_STAGE_OVERLAY_SNIPPET = """
       postAck('playing', curRunId);
       return;
     }
+    vid.style.opacity = '0.42';
     if (comp) comp.style.display = 'block';
     if (vid.getAttribute('src')){
       vid.style.display = 'block';
@@ -512,11 +527,15 @@ WALLBOARD_STAGE_OVERLAY_SNIPPET = """
   }
 
   function playStage(ev){
-    applyCompanionMeta(ev);
-    if (Number(ev.runId || 0) !== curRunId){
+    var nextRole = (ev && ev.screenRouting && ev.screenRouting.wallboard)
+      ? String(ev.screenRouting.wallboard).toLowerCase() : curWbRole;
+    if (nextRole === 'off'){ stopStage(); return; }
+    var needPrep = (Number(ev.runId || 0) !== curRunId) || (nextRole !== curWbRole);
+    if (needPrep){
       prepareStage(ev, false);
-    } else if (Array.isArray(ev.flashEvents)) {
-      flashWindows = buildFlashWindows(ev.flashEvents);
+    } else {
+      applyCompanionMeta(ev);
+      if (Array.isArray(ev.flashEvents)) flashWindows = buildFlashWindows(ev.flashEvents);
     }
     clearPlayTimers();
     curRunId = Number(ev.runId || 0);
@@ -537,7 +556,10 @@ WALLBOARD_STAGE_OVERLAY_SNIPPET = """
       try {
         var d = JSON.parse(msg.data);
         if (!d || !d.type) return;
-        if (d.type === 'stage_arm') prepareStage(d, true);
+        if (d.type === 'hello' && d.stageClientVer && d.stageClientVer !== STAGE_CLIENT_VER && !curRunId){
+          try { location.reload(); } catch(e){}
+        }
+        else if (d.type === 'stage_arm') prepareStage(d, true);
         else if (d.type === 'stage_prepare') prepareStage(d, false);
         else if (d.type === 'stage_play') playStage(d);
         else if (d.type === 'stage_stop') stopStage();
@@ -624,6 +646,9 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
   var flashWindows = [];
   var activeStartMs = 0;
   var compMeta = null;
+  var curEffComp = isComp;
+  var curCubeCompAudio = (role === 'cube' && isComp);
+  var STAGE_CLIENT_VER = '2026-12-19-routing-v2';
 
   function buildFlashWindows(list){
     var out = [];
@@ -729,10 +754,13 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
     try { compVid.pause(); compVid.removeAttribute('src'); compVid.load(); } catch(e){}
     compVid.style.display = 'none';
     compBox.style.display = 'none';
+    vid.style.display = 'none';
     crest.style.display = 'none';
     headEl.style.opacity = '0';
     headEl.style.transform = 'scale(0.84)';
     footEl.style.opacity = '0';
+    curEffComp = isComp;
+    curCubeCompAudio = (role === 'cube' && isComp);
   }
 
   function applyCompMeta(ev){
@@ -758,28 +786,39 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
     footEl.style.opacity = '0.94';
   }
 
+  function resolveRoleMode(ev){
+    var sr = (ev && ev.screenRouting) || {};
+    var effComp = isComp;
+    var cubeCompAudio = (role === 'cube' && isComp && Boolean(ev && ev.companionAudioUrl));
+    if (role === 'hisense' && sr.hisense){
+      if (sr.hisense === 'off') return { off: true, effComp: false, cubeCompAudio: false };
+      effComp = (sr.hisense === 'companion');
+    } else if (role === 'cube' && sr.spin){
+      if (sr.spin === 'off') return { off: true, effComp: false, cubeCompAudio: false };
+      if (sr.spin === 'companion' && ev && ev.companionAudioUrl){
+        effComp = true;
+        cubeCompAudio = true;
+      } else {
+        effComp = false;
+        cubeCompAudio = false;
+      }
+    }
+    return { off: false, effComp: effComp, cubeCompAudio: cubeCompAudio };
+  }
+
   function prepareStage(ev, isArm){
     clearPlayTimers();
+    var m = resolveRoleMode(ev);
+    if (m.off){ stopStage(); return; }
     curRunId = Number(ev.runId || 0);
     readyAcked = false;
     playingAcked = false;
     isArmedMode = Boolean(isArm);
     activeStartMs = 0;
+    curEffComp = m.effComp;
+    curCubeCompAudio = m.cubeCompAudio;
     flashWindows = buildFlashWindows(ev.flashEvents);
     applyCompMeta(ev);
-
-    var sr = (ev && ev.screenRouting) || {};
-    var effComp = isComp;
-    var cubeCompAudio = false;
-    if (role === 'hisense' && sr.hisense){
-      if (sr.hisense === 'off'){ stopStage(); return; }
-      effComp = (sr.hisense === 'companion');
-    } else if (role === 'cube' && sr.spin === 'companion' && ev.companionAudioUrl){
-      effComp = true;
-      cubeCompAudio = true;
-    }
-    compMeta._effComp = effComp;
-    compMeta._cubeCompAudio = cubeCompAudio;
 
     var sendReady = function(){
       if (readyAcked || !curRunId) return;
@@ -787,23 +826,24 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
       postAck(isArmedMode ? 'armed_ready' : 'ready', curRunId);
     };
 
-    if (effComp){
+    if (curEffComp){
+      try { vid.pause(); vid.removeAttribute('src'); vid.load(); } catch(e){}
       vid.style.display = 'none';
       compBox.style.display = 'none';
       crest.style.display = 'flex';
       headEl.style.opacity = '0';
       headEl.style.transform = 'scale(0.84)';
       footEl.style.opacity = '0';
-      var cu = cubeCompAudio ? String(ev.companionAudioUrl || '') : String((compMeta && compMeta.companionUrl) || '');
+      var cu = curCubeCompAudio ? String(ev.companionAudioUrl || '') : String((compMeta && compMeta.companionUrl) || '');
       if (cu){
         compVid.style.display = 'none';
-        compVid.muted = !cubeCompAudio;
-        compVid.volume = cubeCompAudio ? 1.0 : 0.0;
-        compVid.loop = !cubeCompAudio;
+        compVid.muted = !curCubeCompAudio;
+        compVid.volume = curCubeCompAudio ? 1.0 : 0.0;
+        compVid.loop = !curCubeCompAudio;
         compVid.oncanplay = sendReady;
         compVid.onloadeddata = sendReady;
         compVid.onerror = sendReady;
-        compVid.onended = cubeCompAudio ? function(){ var rid = curRunId; stopStage(); postAck('ended', rid); } : null;
+        compVid.onended = curCubeCompAudio ? function(){ var rid = curRunId; stopStage(); postAck('ended', rid); } : null;
         compVid.src = cu;
         compVid.load();
         setTimeout(sendReady, 1800);
@@ -813,7 +853,11 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
       return;
     }
 
+    try { compVid.pause(); compVid.removeAttribute('src'); compVid.load(); } catch(e){}
+    compVid.style.display = 'none';
+    compBox.style.display = 'none';
     crest.style.display = isArmedMode ? 'flex' : 'none';
+    vid.style.display = isArmedMode ? 'none' : 'block';
     vid.muted = !useAudio;
     vid.volume = useAudio ? 1.0 : 0.0;
     vid.playbackRate = 1.0;
@@ -842,13 +886,13 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
   function beginPlayback(){
     if (!curRunId) return;
     crest.style.display = 'none';
-    var effComp = (compMeta && compMeta._effComp !== undefined) ? Boolean(compMeta._effComp) : isComp;
-    if (effComp){
+    if (curEffComp){
+      vid.style.display = 'none';
       compBox.style.display = 'block';
       var elapsed = activeStartMs ? Math.max(0, (Date.now() + clockOffsetMs - activeStartMs) / 1000.0) : 0;
       if (compVid.getAttribute('src')){
         compVid.style.display = 'block';
-        if (compMeta && compMeta._cubeCompAudio){
+        if (curCubeCompAudio){
           try { if (Math.abs((compVid.currentTime || 0) - elapsed) > 0.18) compVid.currentTime = elapsed; } catch(e){}
         }
         compVid.play().catch(function(){
@@ -869,6 +913,9 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
       return;
     }
 
+    compBox.style.display = 'none';
+    compVid.style.display = 'none';
+    vid.style.display = 'block';
     vid.muted = !useAudio;
     vid.volume = useAudio ? 1.0 : 0.0;
     var expected = activeStartMs ? Math.max(0, (Date.now() + clockOffsetMs - activeStartMs) / 1000.0) : 0;
@@ -889,11 +936,18 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
   }
 
   function playStage(ev){
-    applyCompMeta(ev);
-    if (Number(ev.runId || 0) !== curRunId || (!isComp && !vid.getAttribute('src'))){
+    var hasSr = Boolean(ev && ev.screenRouting);
+    var m = hasSr ? resolveRoleMode(ev) : { off: false, effComp: curEffComp, cubeCompAudio: curCubeCompAudio };
+    if (m.off){ stopStage(); return; }
+    var needPrep = (Number(ev.runId || 0) !== curRunId)
+      || (hasSr && m.effComp !== curEffComp)
+      || (!curEffComp && !vid.getAttribute('src'))
+      || (curEffComp && curCubeCompAudio && !compVid.getAttribute('src'));
+    if (needPrep){
       prepareStage(ev, false);
-    } else if (Array.isArray(ev.flashEvents)) {
-      flashWindows = buildFlashWindows(ev.flashEvents);
+    } else {
+      applyCompMeta(ev);
+      if (Array.isArray(ev.flashEvents)) flashWindows = buildFlashWindows(ev.flashEvents);
     }
     clearPlayTimers();
     curRunId = Number(ev.runId || 0);
@@ -960,7 +1014,12 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
   var initRunId = Number(q.get('runId') || 0);
   var initVideoUrl = String(q.get('videoUrl') || '').trim();
   if (initRunId && initVideoUrl) {
-    prepareStage({ runId: initRunId, videoUrl: initVideoUrl }, isArmedInit);
+    var initEv = { runId: initRunId, videoUrl: initVideoUrl };
+    if (isComp && role === 'cube'){
+      initEv.companionAudioUrl = initVideoUrl;
+      initEv.screenRouting = { spin: 'companion' };
+    }
+    prepareStage(initEv, isArmedInit);
   }
 
   var es = new EventSource('/api/shows/events?role=' + encodeURIComponent(role));
@@ -968,7 +1027,10 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hid
     try {
       var d = JSON.parse(msg.data);
       if (!d || !d.type) return;
-      if (d.type === 'stage_arm') prepareStage(d, true);
+      if (d.type === 'hello' && d.stageClientVer && d.stageClientVer !== STAGE_CLIENT_VER && !curRunId){
+        try { location.reload(); } catch(e){}
+      }
+      else if (d.type === 'stage_arm') prepareStage(d, true);
       else if (d.type === 'stage_prepare') prepareStage(d, false);
       else if (d.type === 'stage_play') playStage(d);
       else if (d.type === 'stage_stop') stopStage();
@@ -35031,7 +35093,7 @@ def create_app(service: ArmoryCamService) -> Flask:
 
         def generate():
             try:
-                init_ev = json.dumps({"type": "hello", **service.shows.list_voices()})
+                init_ev = json.dumps({"type": "hello", "stageClientVer": STAGE_CLIENT_VER, **service.shows.list_voices()})
                 yield f"data: {init_ev}\n\n"
                 cur_stage = service.shows.current_stage_state()
                 if cur_stage.get("type") in ("stage_arm", "stage_prepare", "stage_play") and cur_stage.get("videoUrl"):

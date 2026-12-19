@@ -254,6 +254,9 @@
 - ✅ **D079** (2026-12-19) **Title overlay controls & timed audio drops** — Added overlayFooterSize (24-64px) and overlayBackdrop controls in Settings (omitted at defaults from inputSig so existing shows never go stale) plus clickable Speech lane & Timed Audio/Voice Drops editor (TTS or uploaded .mp3/.wav mixed via _mix_timed_drops_into_pcm into both clip-baked and song-video shows).
   - Evidence: 17/17 unit tests, live clone E2E with real act1 + 880Hz WAV drop + 52px dark-backed footer (8.4s bake), Playwright 1366px+360px 0 errors 0 non-GET
   - Files: server/armory_cam/show_director.py, server/armory_cam/armory_cam_server.py, server/armory_cam/show_studio_ui.py, server/armory_cam/test_armory_cam.py
+- ✅ **D081** (2026-12-19) **Fix live ARM->FIRE screenRouting handoff** — Stopped stage_play from overwriting armed screen roles (moved curWbRole/curEffComp/curCubeCompAudio out of compMeta), set Wallboard main opacity=1, launched Cube with mode=companion and companion_audio.mp4 when spin=companion, checked am start errors for Hisense native stage + added it to arm expected_roles, and added stageClientVer auto-reload on SSE hello.
+  - Evidence: 17/17 stage/routing tests incl. Node VM WB Main + Cube Companion->Main handoff, live SSE hello check, Playwright 0 errors
+  - Files: server/armory_cam/armory_cam_server.py, server/armory_cam/show_director.py, server/armory_cam/test_armory_cam.py
 
 ## treadmill
 

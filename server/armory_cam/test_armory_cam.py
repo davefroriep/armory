@@ -20427,5 +20427,150 @@ console.log('OK');
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+    def test_stage_arm_play_preserves_screen_routing_for_wallboard_main_and_cube_companion(self) -> None:
+        node_bin = shutil.which("node")
+        self.assertTrue(node_bin, "Node.js is required for stage routing VM tests")
+
+        # 1. Wallboard: routing wallboard='main' must stay main (show.mp4, opacity 1, comp hidden)
+        #    even when stage_play re-sends ev.companion!
+        wb_js = re.search(r"<script>([\s\S]*?)</script>", ac.WALLBOARD_STAGE_OVERLAY_SNIPPET).group(1)
+        wb_harness = r"""
+const vm = require('vm');
+function mkEl(id) {
+  return {
+    id, style: { display: 'none', opacity: '0' }, textContent: '', attrs: {}, src: '', muted: false, loop: false, paused: true, currentTime: 0,
+    getAttribute(k) { return k === 'src' ? this.src : (this.attrs[k] || null); },
+    setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'src') this.src = String(v); },
+    removeAttribute(k) { delete this.attrs[k]; if (k === 'src') this.src = ''; },
+    load() {}, pause() { this.paused = true; },
+    play() { this.paused = false; return Promise.resolve(); },
+    addEventListener() {},
+  };
+}
+const els = {
+  armoryShowStage: mkEl('armoryShowStage'),
+  armoryStageVid: mkEl('armoryStageVid'),
+  armoryCompCanvas: mkEl('armoryCompCanvas'),
+  armoryStandbyCrest: mkEl('armoryStandbyCrest'),
+  armoryCompEye: mkEl('armoryCompEye'),
+  armoryCompHead: mkEl('armoryCompHead'),
+  armoryCompFoot: mkEl('armoryCompFoot'),
+  armoryCompRing: mkEl('armoryCompRing'),
+  armoryStageFlash: mkEl('armoryStageFlash'),
+};
+let es = null;
+const ctx = {
+  document: { getElementById: (id) => els[id] || null },
+  location: { search: '', reload() { ctx._reloaded = true; } },
+  EventSource: function(url) { es = this; this.url = url; },
+  fetch: () => Promise.resolve({ json: () => Promise.resolve({ nowMs: Date.now() }) }),
+  setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+  requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+  Number, String, Array, Date, Math, JSON, encodeURIComponent,
+};
+ctx.window = ctx;
+vm.runInNewContext(process.argv[1], ctx);
+const sr = { wallboard: 'main', spin: 'companion', hisense: 'main' };
+const comp = { eyebrow: 'HEADLINING', headline: 'JENNA', footer: 'THE ARMORY', dropAtSec: 13.67, companionUrl: '/api/shows/jenna_walkin/companion.mp4' };
+es.onmessage({ data: JSON.stringify({ type: 'stage_arm', runId: 77, showId: 'jenna_walkin', videoUrl: '/api/shows/jenna_walkin/show.mp4', screenRouting: sr, companion: comp }) });
+es.onmessage({ data: JSON.stringify({ type: 'stage_play', runId: 77, showId: 'jenna_walkin', videoUrl: '/api/shows/jenna_walkin/show.mp4', screenRouting: sr, companion: comp, startAtMs: Date.now(), totalDurationSec: 36.8 }) });
+const v = els.armoryStageVid, c = els.armoryCompCanvas;
+if (v.src !== '/api/shows/jenna_walkin/show.mp4') throw new Error('WB src=' + v.src);
+if (v.style.display !== 'block' || v.style.opacity !== '1') throw new Error('WB vid style=' + JSON.stringify(v.style));
+if (c.style.display !== 'none') throw new Error('WB comp leaked=' + c.style.display);
+if (v.paused) throw new Error('WB vid paused');
+console.log('WB_OK');
+"""
+        r_wb = subprocess.run([node_bin, "-e", wb_harness, wb_js], capture_output=True, text=True, timeout=10)
+        self.assertEqual(r_wb.returncode, 0, msg=f"WB VM fail: {r_wb.stderr} {r_wb.stdout}")
+        self.assertIn("WB_OK", r_wb.stdout)
+
+        # 2. Cube: armed with mode=companion + companion_audio.mp4 must stay on compVid unmuted
+        #    through stage_play, AND cleanly switch to main vid on a subsequent runId=78!
+        st_js = re.search(r"<script>([\s\S]*?)</script>", ac.STAGE_PAGE_HTML).group(1)
+        st_harness = r"""
+const vm = require('vm');
+function mkEl(id) {
+  return {
+    id, style: { display: 'none', opacity: '0', transform: '' }, textContent: '', attrs: {}, src: '', muted: false, volume: 1, loop: false, paused: true, currentTime: 0,
+    getAttribute(k) { return k === 'src' ? this.src : (this.attrs[k] || null); },
+    setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'src') this.src = String(v); },
+    removeAttribute(k) { delete this.attrs[k]; if (k === 'src') this.src = ''; },
+    load() {}, pause() { this.paused = true; },
+    play() { this.paused = false; return Promise.resolve(); },
+    addEventListener() {},
+  };
+}
+const els = {
+  stVid: mkEl('stVid'), stComp: mkEl('stComp'), stCompVid: mkEl('stCompVid'), stCrest: mkEl('stCrest'),
+  stEye: mkEl('stEye'), stHead: mkEl('stHead'), stFoot: mkEl('stFoot'), stRing: mkEl('stRing'),
+  armoryStageFlash: mkEl('armoryStageFlash'), stDemoBadge: mkEl('stDemoBadge'),
+};
+let es = null;
+const ctx = {
+  document: { getElementById: (id) => els[id] || null, body: { onclick: null } },
+  location: { search: '?role=cube&audio=1&armed=1&mode=companion&runId=77&videoUrl=%2Fapi%2Fshows%2Fjenna_walkin%2Fcompanion_audio.mp4', reload() {} },
+  EventSource: function(url) { es = this; this.url = url; },
+  fetch: () => Promise.resolve({ json: () => Promise.resolve({ nowMs: Date.now() }) }),
+  setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+  requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+  URLSearchParams, Number, String, Array, Date, Math, JSON, encodeURIComponent,
+};
+ctx.window = ctx;
+vm.runInNewContext(process.argv[1], ctx);
+const sr = { wallboard: 'main', spin: 'companion', hisense: 'main' };
+const comp = { eyebrow: 'HEADLINING', headline: 'JENNA', footer: 'THE ARMORY', dropAtSec: 13.67, companionUrl: '/api/shows/jenna_walkin/companion.mp4' };
+es.onmessage({ data: JSON.stringify({ type: 'stage_arm', runId: 77, showId: 'jenna_walkin', videoUrl: '/api/shows/jenna_walkin/show.mp4', companionAudioUrl: '/api/shows/jenna_walkin/companion_audio.mp4', screenRouting: sr, companion: comp }) });
+es.onmessage({ data: JSON.stringify({ type: 'stage_play', runId: 77, showId: 'jenna_walkin', videoUrl: '/api/shows/jenna_walkin/show.mp4', companionAudioUrl: '/api/shows/jenna_walkin/companion_audio.mp4', screenRouting: sr, companion: comp, startAtMs: Date.now(), totalDurationSec: 36.8 }) });
+if (els.stCompVid.src !== '/api/shows/jenna_walkin/companion_audio.mp4') throw new Error('CUBE compVid src=' + els.stCompVid.src);
+if (els.stComp.style.display !== 'block' || els.stCompVid.style.display !== 'block') throw new Error('CUBE comp hidden');
+if (els.stVid.style.display !== 'none') throw new Error('CUBE main vid leaked=' + els.stVid.style.display);
+if (els.stCompVid.paused || els.stCompVid.muted !== false) throw new Error('CUBE compVid paused/muted');
+
+// Switch same Cube WebView to a normal main-routed show (runId=78)
+const sr2 = { wallboard: 'companion', spin: 'main', hisense: 'main' };
+es.onmessage({ data: JSON.stringify({ type: 'stage_play', runId: 78, showId: 'ryder_nightmare', videoUrl: '/api/shows/ryder_nightmare/show.mp4', companionAudioUrl: '', screenRouting: sr2, companion: comp, startAtMs: Date.now(), totalDurationSec: 47.0 }) });
+if (els.stVid.src !== '/api/shows/ryder_nightmare/show.mp4' || els.stVid.style.display !== 'block' || els.stVid.paused) throw new Error('CUBE main switch failed');
+if (els.stComp.style.display !== 'none' || els.stCompVid.style.display !== 'none') throw new Error('CUBE comp leaked on main');
+console.log('CUBE_OK');
+"""
+        r_st = subprocess.run([node_bin, "-e", st_harness, st_js], capture_output=True, text=True, timeout=10)
+        self.assertEqual(r_st.returncode, 0, msg=f"STAGE VM fail: {r_st.stderr} {r_st.stdout}")
+        self.assertIn("CUBE_OK", r_st.stdout)
+
+        # 3. Verify arm_show passes mode=companion & companion_audio.mp4 to Cube when routing.spin == 'companion'
+        tmp = Path(tempfile.mkdtemp(prefix="armory_arm_route_"))
+        try:
+            cmds: list[str] = []
+            class _FakeAdb:
+                def _connect_and_status(self, ser): return ("device", "")
+                def _run(self, args, timeout=5.0):
+                    cmds.append(" ".join(args))
+                    return (0, "", "")
+                def disconnect_serial(self, ser): pass
+            class _FakeHa:
+                class denon:
+                    @staticmethod
+                    def get_status(): return {"ok": True, "power": "ON", "input": "MPLAY", "volumeDb": -30.0}
+                    @staticmethod
+                    def send_command(c): pass
+                @staticmethod
+                def get_config():
+                    return type("C", (), {"cube_host": "192.168.1.151", "cube_adb_port": 5555})()
+            d = sd.ShowDirector(root_dir=tmp, house_audio=_FakeHa(), adb_controller=_FakeAdb(), allow_network=False)
+            d.show_mp4_path("jenna_walkin").write_bytes(b"x" * 2048)
+            d.companion_audio_mp4_path("jenna_walkin").write_bytes(b"y" * 2048)
+            d.update_show("jenna_walkin", {"screenRouting": {"wallboard": "main", "spin": "companion", "hisense": "main"}}, rebuild=False)
+            with mock.patch.object(d, "ensure_companion_audio_mp4", return_value=d.companion_audio_mp4_path("jenna_walkin")), \
+                 mock.patch.object(d, "_wait_for_stage_acks", return_value={}):
+                res = d.arm_show("jenna_walkin")
+            self.assertTrue(res.get("ok"), res)
+            cube_url = str((res.get("prestage") or {}).get("cube", {}).get("url") or "")
+            self.assertIn("mode=companion", cube_url, msg=cube_url)
+            self.assertIn("companion_audio.mp4", cube_url, msg=cube_url)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()
