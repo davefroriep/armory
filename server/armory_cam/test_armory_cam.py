@@ -20013,6 +20013,164 @@ console.log('OK');
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_show_editor_clip_bake_never_reverts_to_song_video_and_robust_inbox_uploads(self) -> None:
+        """Regression: saving/rebuilding a clip-baked show must re-bake from its inbox clips
+        (never silently re-render the old song video), uploads must survive Windows file locks,
+        replace same-role clips, skip identical re-uploads, and the UI must reload the preview."""
+        from io import BytesIO
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_show_editor_"))
+        ffmpeg_bin = r"C:\Users\davef\Tools\ffmpeg\bin\ffmpeg.exe"
+        has_ff = Path(ffmpeg_bin).is_file()
+        try:
+            # 1. Robust replace falls back to an in-place copy when os.replace keeps hitting a lock
+            src_p, dst_p = tmp / "a.bin", tmp / "b.bin"
+            src_p.write_bytes(b"new-bytes")
+            dst_p.write_bytes(b"old")
+            with mock.patch.object(sd.os, "replace", side_effect=PermissionError(5, "Access is denied")):
+                sd.replace_file_robust(src_p, dst_p, attempts=2, delay_sec=0.01)
+            self.assertEqual(dst_p.read_bytes(), b"new-bytes")
+            self.assertFalse(src_p.exists())
+
+            # 2. videoMode round-trips and validates
+            spec = sd.ShowSpec.from_dict({"id": "x_show", "name": "X", "videoMode": "CLIPS"})
+            self.assertEqual(spec.video_mode, "clips")
+            self.assertEqual(sd.ShowSpec.from_dict({"id": "y", "name": "Y", "videoMode": "bogus"}).to_dict()["videoMode"], "auto")
+
+            if not has_ff:
+                self.skipTest("ffmpeg not available")
+            d = sd.ShowDirector(root_dir=tmp / "director", ffmpeg_bin=ffmpeg_bin, allow_network=False, sleep_fn=lambda _s: None)
+            self.assertEqual(d.resolve_video_mode(d.get_show("jenna_walkin")), "source")  # empty inbox
+            idir = d.inbox_dir_for("jenna_walkin")
+            for nm, col in (("act1_tunnel.mp4", "0x180a22"), ("act2_build.mp4", "0x3c1248"), ("act3_drop.mp4", "0x664410"), ("companion.mp4", "0x12081c")):
+                subprocess.run([
+                    ffmpeg_bin, "-y", "-f", "lavfi", "-i", f"color=c={col}:s=640x360:d=1.2:r=30",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(idir / nm),
+                ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            jenna = d.get_show("jenna_walkin")
+            assert jenna is not None
+            self.assertEqual(d.resolve_video_mode(jenna), "clips")
+            self.assertEqual(d.resolve_video_mode(d.get_show("pr")), "source")
+            st0 = d.show_video_status(jenna)
+            self.assertTrue(st0["videoStale"])  # nothing built yet
+            t_dir = idir / "takes"
+            t_dir.mkdir(exist_ok=True)
+            subprocess.run([
+                ffmpeg_bin, "-y", "-f", "lavfi", "-i", "sine=frequency=330:duration=1.5",
+                "-ar", "48000", "-ac", "2", str(t_dir / "take1_test.wav"),
+            ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.assertTrue(d.lock_voice_take("jenna_walkin", "take1_test.wav").get("ok"))  # offline: no TTS
+
+            bake = d.bake_show_from_inbox("jenna_walkin", drop_sec=2.5, total_sec=6.0)
+            self.assertTrue(bake.get("ok"), bake)
+            meta = d._read_show_meta("jenna_walkin")
+            self.assertTrue(meta.get("bakedFromInbox"))
+            self.assertTrue(meta.get("inputSig"))
+            mp4 = d.show_mp4_path("jenna_walkin")
+            mtime0 = mp4.stat().st_mtime_ns
+            st1 = d.show_video_status(d.get_show("jenna_walkin"))
+            self.assertEqual(st1["showVideoBuiltFrom"], "clips")
+            self.assertFalse(st1["videoStale"], st1)
+
+            # 3. Unchanged inputs -> automatic rebuild is a cache hit (no re-encode)
+            cached = d.build_show_multimedia("jenna_walkin", force=False)
+            self.assertTrue(cached.get("cached"), cached)
+            self.assertEqual(mp4.stat().st_mtime_ns, mtime0)
+
+            # 4. rebuild="auto" with only non-media fields -> skipped entirely
+            res_auto = d.update_show("jenna_walkin", {"denonVol": 61, "triggersText": "jenna test"}, rebuild="auto")
+            self.assertTrue(res_auto["build"].get("skipped"), res_auto["build"])
+            self.assertEqual(mp4.stat().st_mtime_ns, mtime0)
+
+            # 5. THE BUG: a full "Save & Rebuild" of a clip show must re-bake from clips, not the song video
+            res_full = d.update_show("jenna_walkin", {"companionHeadline": "JENNA!"}, rebuild=True)
+            mm = res_full["build"].get("multimedia") or {}
+            self.assertTrue(mm.get("ok"), mm)
+            self.assertTrue(mm.get("bakedFromInbox"), mm)
+            self.assertTrue(d._read_show_meta("jenna_walkin").get("bakedFromInbox"))
+            self.assertEqual(d.show_video_status(d.get_show("jenna_walkin"))["showVideoBuiltFrom"], "clips")
+
+            # 6. Explicit song-video mode is honoured (and reported stale until rebuilt)
+            d.update_show("jenna_walkin", {"videoMode": "source"}, rebuild=False)
+            st_src = d.show_video_status(d.get_show("jenna_walkin"))
+            self.assertEqual(st_src["videoModeResolved"], "source")
+            self.assertTrue(st_src["videoStale"])
+            d.update_show("jenna_walkin", {"videoMode": "auto"}, rebuild=False)
+
+            # 7. Identical re-upload is a no-op; same-role upload replaces (old clip set aside, not deleted)
+            act1_bytes = (idir / "act1_tunnel.mp4").read_bytes()
+            same = d.save_inbox_upload("jenna_walkin", "act1_tunnel.mp4", act1_bytes, role="auto")
+            self.assertTrue(same["ok"] and same["unchanged"], same)
+            same_slot = d.save_inbox_upload("jenna_walkin", "Downloads copy.mp4", act1_bytes, role="act1")
+            self.assertTrue(same_slot["ok"] and same_slot["unchanged"], same_slot)
+            self.assertEqual(same_slot["savedFile"], "act1_tunnel.mp4")
+            self.assertFalse((idir / "act1_upload.mp4").exists())
+            new_bytes = (idir / "act3_drop.mp4").read_bytes()
+            time.sleep(1.1)
+            up = d.save_inbox_upload("jenna_walkin", "My New Opener.mp4", new_bytes, role="act1")
+            self.assertTrue(up["ok"], up)
+            self.assertEqual(up["savedFile"], "act1_upload.mp4")
+            self.assertEqual(up["role"], "act1")
+            self.assertIn("act1_tunnel.mp4", up["replaced"])
+            self.assertFalse((idir / "act1_tunnel.mp4").exists())
+            self.assertTrue(any(p.name.endswith("act1_tunnel.mp4") for p in (idir / "_replaced").iterdir()))
+            act1_items = [c for c in up["inbox"]["clips"] if c["role"] == "act1"]
+            self.assertEqual([c["name"] for c in act1_items], ["act1_upload.mp4"])
+            self.assertTrue(act1_items[0]["url"].endswith("/inbox/file/act1_upload.mp4"))
+            st2 = d.show_video_status(d.get_show("jenna_walkin"))
+            self.assertTrue(st2["videoStale"], st2)
+            self.assertIn("act1_upload.mp4", st2["videoStaleReason"])
+            bad_role = d.save_inbox_upload("jenna_walkin", "song.mp4", new_bytes, role="music")
+            self.assertFalse(bad_role["ok"])
+
+            # 8. Stale upload temp files are swept; traversal is rejected
+            stale_tmp = idir / ".act2_build.mp4.tmp"
+            stale_tmp.write_bytes(b"x")
+            old_t = time.time() - 3600
+            os.utime(stale_tmp, (old_t, old_t))
+            d.scan_show_inbox("jenna_walkin")
+            self.assertFalse(stale_tmp.exists())
+            self.assertIsNone(d.inbox_file_path("jenna_walkin", "../shows.json"))
+            self.assertIsNone(d.inbox_file_path("jenna_walkin", ".hidden.mp4"))
+            self.assertFalse(d.remove_inbox_file("jenna_walkin", "..\\x.mp4")["ok"])
+            rm = d.remove_inbox_file("jenna_walkin", "act2_build.mp4")
+            self.assertTrue(rm["ok"], rm)
+            self.assertFalse((idir / "act2_build.mp4").exists())
+
+            # 9. Flask routes + dashboard wiring
+            svc = ac.ArmoryCamService(root_dir=tmp / "flask_editor")
+            try:
+                svc.shows.allow_network = False
+                svc.shows.ffmpeg_bin = ffmpeg_bin
+                fidir = svc.shows.inbox_dir_for("jenna_walkin")
+                shutil.copy2(idir / "act3_drop.mp4", fidir / "act3_drop.mp4")
+                tc = ac.create_app(svc).test_client()
+                r_file = tc.get("/api/shows/jenna_walkin/inbox/file/act3_drop.mp4", headers={"Range": "bytes=0-99"})
+                self.assertEqual(r_file.status_code, 206)
+                self.assertEqual(len(r_file.get_data()), 100)
+                self.assertEqual(tc.get("/api/shows/jenna_walkin/inbox/file/..%5Cshows.json").status_code, 404)
+                self.assertEqual(tc.post("/api/shows/jenna_walkin/inbox/remove", json={"filename": "nope.mp4"}).status_code, 400)
+                r_cfg = tc.post("/api/shows/jenna_walkin/config", json={"denonVol": 62, "rebuild": "auto"})
+                self.assertEqual(r_cfg.status_code, 200)
+                self.assertTrue(r_cfg.get_json()["build"].get("skipped"))
+                listed = {s["id"]: s for s in tc.get("/api/shows").get_json()["shows"]}
+                for k in ("videoMode", "videoModeResolved", "showVideoBuiltFrom", "showVideoVer", "videoStale", "companionVer"):
+                    self.assertIn(k, listed["jenna_walkin"])
+                with mock.patch.object(svc.shows, "save_inbox_upload", side_effect=PermissionError(5, "Access is denied")):
+                    r_up = tc.post("/api/shows/jenna_walkin/inbox/upload", data={"file": (BytesIO(b"abc"), "act1.mp4"), "role": "auto"}, content_type="multipart/form-data")
+                self.assertEqual(r_up.status_code, 500)
+                self.assertIn("Access is denied", r_up.get_json()["error"])
+            finally:
+                svc.stop_background()
+            html = ac.DASHBOARD_HTML
+            for tok in ('id="stEditorCard"', 'id="stVidStatus"', "function stSelectShow(", "function _rsMediaKey(",
+                        "function renderShows(", "showVideoVer", "keepTime: true", "/inbox/remove", "rebuild: 'auto'"):
+                self.assertIn(tok, html, msg=tok)
+            self.assertNotIn("$('rsShowSelect').onchange = () => loadRoomSim(", html)
+            self.assertNotIn("__SHOW_STUDIO_", html)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

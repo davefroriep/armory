@@ -55,6 +55,18 @@ MAX_VIDEO_UPLOAD_BYTES = 250 * 1024 * 1024
 VALID_SHOW_EXTS = (".mp3", ".wav", ".m4a", ".ogg")
 VALID_VIDEO_EXTS = (".mp4", ".mkv", ".mov", ".webm")
 VALID_SHOW_KINDS = ("pr_drop", "walkin", "debut_video")
+# Where a 3-screen show's main MP4 comes from:
+#   auto   -> AI/Flow inbox clips when the show's inbox has any, otherwise the song video
+#   clips  -> always bake from inbox clips (act1/act2/act3 or one full_show clip)
+#   source -> classic pipeline (intro pulses/voice + videoSourceFile / YouTube download)
+VALID_VIDEO_MODES = ("auto", "clips", "source")
+# Spec keys that never change the rendered audio/video (saving them must not re-bake the MP4).
+NON_MEDIA_SPEC_KEYS = frozenset({
+    "name", "enabled", "triggers", "denonVol", "cubeMode", "fxCues", "screenRouting",
+    "veoPrompts", "excludeMainTv", "keepLightsOff", "lightsOut", "triggerFog", "fogBurstSec",
+    "lightsPulseDurationSec", "lightsPulseIntervalSec", "lightsPulseOnSec", "postOverlayDenonVol",
+    "youtubeUrl", "isDevDrop", "companionVideoFile", "videoMode",
+})
 VALID_CUBE_MODES = ("duck", "takeover", "overlay")
 VALID_DEMO_STYLES = ("anthem", "boombap", "thunder_only", "hype")
 RYDER_ENTRANCE_URL = "https://www.youtube.com/watch?v=05vwKMySzKw"
@@ -826,6 +838,7 @@ class ShowSpec:
     veo_prompts: dict[str, str] = field(default_factory=dict)
     speech_cues: list[dict[str, Any]] = field(default_factory=list)
     fx_cues: list[dict[str, Any]] = field(default_factory=list)
+    video_mode: str = "auto"
 
     def __post_init__(self) -> None:
         self.screen_routing = normalize_screen_routing(self.screen_routing, show_id=self.id)
@@ -903,6 +916,7 @@ class ShowSpec:
             "veoPrompts": normalize_veo_prompts(self.veo_prompts),
             "speechCues": list(self.speech_cues),
             "fxCues": list(self.fx_cues),
+            "videoMode": self.video_mode if self.video_mode in VALID_VIDEO_MODES else "auto",
         }
 
     @classmethod
@@ -1046,6 +1060,11 @@ class ShowSpec:
             veo_prompts=normalize_veo_prompts(raw.get("veoPrompts")),
             speech_cues=speech_cues,
             fx_cues=fx_cues,
+            video_mode=(
+                str(raw.get("videoMode") or "auto").strip().lower()
+                if str(raw.get("videoMode") or "auto").strip().lower() in VALID_VIDEO_MODES
+                else "auto"
+            ),
         )
 
 
@@ -2978,7 +2997,86 @@ def _resolve_ffprobe_bin(ffmpeg_bin: str) -> str:
     return "ffprobe"
 
 
+_PROBE_CACHE: dict[tuple[str, int, int], float] = {}
+_PROBE_CACHE_LOCK = threading.Lock()
+
+
 def _probe_media_duration_sec(media_path: Path, ffmpeg_bin: str) -> float:
+    """Return exact container/video duration in seconds (cached per path+size+mtime)."""
+    try:
+        st = Path(media_path).stat()
+        key = (str(media_path), int(st.st_size), int(st.st_mtime_ns))
+    except OSError:
+        return 0.0
+    with _PROBE_CACHE_LOCK:
+        hit = _PROBE_CACHE.get(key)
+    if hit is not None:
+        return hit
+    val = _probe_media_duration_sec_uncached(media_path, ffmpeg_bin)
+    if val > 0.0:
+        with _PROBE_CACHE_LOCK:
+            if len(_PROBE_CACHE) > 512:
+                _PROBE_CACHE.clear()
+            _PROBE_CACHE[key] = val
+    return val
+
+
+def replace_file_robust(src: Path, dest: Path, *, attempts: int = 10, delay_sec: float = 0.15) -> None:
+    """Atomically move `src` over `dest`, surviving transient Windows file locks.
+
+    On Windows `os.replace` fails with WinError 5/32 while another handle on either file
+    lacks FILE_SHARE_DELETE (antivirus/indexer scanning the fresh temp file, or the
+    dashboard still streaming the old MP4). Retry with backoff, then fall back to an
+    in-place copy (readers opened by Python/browsers allow shared writes) so a save
+    never silently leaves the old file in place.
+    """
+    src = Path(src)
+    dest = Path(dest)
+    last_exc: Exception | None = None
+    wait = max(0.01, float(delay_sec))
+    for _ in range(max(1, int(attempts))):
+        try:
+            os.replace(src, dest)
+            return
+        except PermissionError as exc:
+            last_exc = exc
+            time.sleep(wait)
+            wait = min(1.0, wait * 1.6)
+    try:
+        shutil.copyfile(src, dest)
+    except Exception as exc:  # pragma: no cover - only when dest is exclusively locked
+        raise PermissionError(f"Could not replace {dest.name} (file is locked by another program): {last_exc or exc}") from exc
+    try:
+        src.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+def _file_fingerprint(p: Path) -> str:
+    try:
+        st = p.stat()
+        return f"{p.name}:{int(st.st_size)}:{int(st.st_mtime_ns)}"
+    except OSError:
+        return f"{p.name}:missing"
+
+
+def classify_inbox_clip_role(filename: str) -> str:
+    """Map an inbox video filename to its show role (companion|full|act1|act2|act3|clip)."""
+    nl = str(filename or "").lower()
+    if nl.startswith("companion") or "companion" in nl:
+        return "companion"
+    if nl.startswith("full_show") or nl.startswith("full_") or nl.startswith("full.") or nl.startswith("main_"):
+        return "full"
+    if nl.startswith("act1") or nl.startswith("01_"):
+        return "act1"
+    if nl.startswith("act2") or nl.startswith("02_"):
+        return "act2"
+    if nl.startswith("act3") or nl.startswith("03_"):
+        return "act3"
+    return "clip"
+
+
+def _probe_media_duration_sec_uncached(media_path: Path, ffmpeg_bin: str) -> float:
     """Return exact container/video duration in seconds via ffprobe (falling back to ffmpeg stderr)."""
     ffprobe = _resolve_ffprobe_bin(ffmpeg_bin)
     try:
@@ -3820,6 +3918,102 @@ class ShowDirector:
         except Exception:
             return {}
 
+    def inbox_video_clip_paths(self, show_id: str) -> list[Path]:
+        """Main-video clips (act1/act2/act3/full/generic) in the show's inbox, excluding companion loops."""
+        idir = self.inbox_dir / _safe_show_id(show_id)
+        if not idir.is_dir():
+            return []
+        out: list[Path] = []
+        for f in sorted(idir.iterdir(), key=lambda p: p.name.lower()):
+            if (
+                f.is_file()
+                and not f.name.startswith(".")
+                and f.suffix.lower() in VALID_VIDEO_EXTS
+                and classify_inbox_clip_role(f.name) != "companion"
+            ):
+                out.append(f)
+        return out
+
+    def resolve_video_mode(self, spec: ShowSpec) -> str:
+        """Resolve `auto` to the pipeline that actually produces this show's main MP4 (`clips`|`source`)."""
+        mode = spec.video_mode if spec.video_mode in VALID_VIDEO_MODES else "auto"
+        if mode in ("clips", "source"):
+            return mode
+        return "clips" if self.inbox_video_clip_paths(spec.id) else "source"
+
+    def _inbox_bake_input_sig(
+        self,
+        spec: ShowSpec,
+        *,
+        preset: str,
+        drop_sec: float,
+        total_sec: float,
+        overlay_title: bool,
+        include_music: bool,
+    ) -> str:
+        """Fingerprint every input of an inbox bake so unchanged shows are never re-encoded."""
+        idir = self.inbox_dir / spec.id
+        files: list[str] = []
+        if idir.is_dir():
+            for f in sorted(idir.iterdir(), key=lambda p: p.name.lower()):
+                if f.is_file() and not f.name.startswith(".") and f.suffix.lower() in VALID_VIDEO_EXTS + VALID_SHOW_EXTS:
+                    files.append(_file_fingerprint(f))
+        extra: list[str] = []
+        for fname in (spec.custom_intro_voice_file, spec.video_source_file, spec.source_file):
+            if fname:
+                extra.append(_file_fingerprint(self.sources_dir / fname))
+        media_spec = {k: v for k, v in spec.to_dict().items() if k not in NON_MEDIA_SPEC_KEYS}
+        parts = [
+            "inbox-v2",
+            f"preset={preset}",
+            f"drop={drop_sec:.2f}",
+            f"total={total_sec:.2f}",
+            f"title={int(bool(overlay_title))}",
+            f"music={int(bool(include_music))}",
+            "files=" + "|".join(files),
+            "extra=" + "|".join(extra),
+            "spec=" + json.dumps(media_spec, sort_keys=True),
+        ]
+        return hashlib.sha1("\n".join(parts).encode("utf-8")).hexdigest()[:16]
+
+    def show_video_status(self, spec: ShowSpec) -> dict[str, Any]:
+        """Explain where the current show MP4 came from and whether it is out of date."""
+        sid = spec.id
+        mode_resolved = self.resolve_video_mode(spec)
+        mp4 = self.show_mp4_path(sid)
+        ready = mp4.is_file() and mp4.stat().st_size > 1000
+        meta = self._read_show_meta(sid) if ready else {}
+        built_from = ("clips" if meta.get("bakedFromInbox") else "source") if ready else ""
+        mp4_mtime = mp4.stat().st_mtime if ready else 0.0
+        stale_reason = ""
+        if spec.three_screen_video:
+            if not ready:
+                stale_reason = "No show video has been built yet."
+            elif built_from != mode_resolved:
+                stale_reason = (
+                    "The show video was built from the song video, not your AI/Flow clips."
+                    if mode_resolved == "clips"
+                    else "The show video was baked from inbox clips, but this show is set to use the song video."
+                )
+            elif mode_resolved == "clips":
+                newer = [p.name for p in self.inbox_video_clip_paths(sid) if p.stat().st_mtime > mp4_mtime + 1.0]
+                comp = [
+                    p for p in (self.inbox_dir / sid).glob("companion.*")
+                    if p.is_file() and p.suffix.lower() in VALID_VIDEO_EXTS and p.stat().st_mtime > mp4_mtime + 1.0
+                ] if (self.inbox_dir / sid).is_dir() else []
+                if newer:
+                    stale_reason = f"{', '.join(newer[:3])} changed after the last bake."
+                elif comp:
+                    stale_reason = "The companion clip changed after the last bake."
+        return {
+            "videoModeResolved": mode_resolved,
+            "showVideoBuiltFrom": built_from,
+            "showVideoBuiltAt": str(meta.get("builtAt") or ""),
+            "showVideoVer": int(mp4_mtime) if ready else 0,
+            "videoStale": bool(stale_reason),
+            "videoStaleReason": stale_reason,
+        }
+
     def _resolve_stage_base_url(self) -> str:
         if self._stage_base_url_fn is not None:
             try:
@@ -3860,8 +4054,16 @@ class ShowDirector:
                         if f.is_file() and f.suffix.lower() in VALID_VIDEO_EXTS + VALID_SHOW_EXTS:
                             inb_cnt += 1
                 meta = self._read_show_meta(sid) if s_ready else {}
+                c_ver = 0
+                if c_ready:
+                    for c_p in (c_mp4, (self.sources_dir / spec.companion_video_file) if spec.companion_video_file else None):
+                        if c_p is not None and c_p.is_file():
+                            c_ver = int(c_p.stat().st_mtime)
+                            break
                 items.append({
                     **spec.to_dict(),
+                    **self.show_video_status(spec),
+                    "companionVer": c_ver,
                     "previewReady": ready,
                     "previewDurationSec": dur,
                     "previewUrl": f"/api/shows/{sid}/preview.wav",
@@ -3915,7 +4117,12 @@ class ShowDirector:
                 "stageState": stage_state,
             }
 
-    def update_show(self, show_id: str, patch: dict[str, Any], *, rebuild: bool = True) -> dict[str, Any]:
+    def update_show(self, show_id: str, patch: dict[str, Any], *, rebuild: bool | str = True) -> dict[str, Any]:
+        """Merge `patch` into a show and persist it.
+
+        `rebuild`: True = always rebuild preview audio + show video, False = never,
+        "auto" = only when a field that is baked into the audio/video actually changed.
+        """
         sid = _safe_show_id(show_id)
         with self._lock:
             cur = self.shows.get(sid)
@@ -3977,10 +4184,24 @@ class ShowDirector:
             self.shows[sid] = updated
             self._save_locked()
 
-        build_res = self.build_show_preview(sid, force=True) if rebuild else {"ok": True}
+        skipped_rebuild = False
+        if isinstance(rebuild, str):
+            if rebuild.strip().lower() == "auto":
+                old_d, new_d = cur.to_dict(), updated.to_dict()
+                media_changed = any(
+                    old_d.get(k) != new_d.get(k) for k in set(old_d) | set(new_d) if k not in NON_MEDIA_SPEC_KEYS
+                ) or any(bool(patch and patch.get(f)) for f in ("clearSource", "clearVideoSource", "clearCustomIntroVoice", "clearCustomOverlayVoice"))
+                rebuild = bool(media_changed)
+                skipped_rebuild = not media_changed
+            else:
+                rebuild = rebuild.strip().lower() not in ("0", "false", "no", "")
+        build_res = self.build_show_preview(sid, force=True) if rebuild else {"ok": True, **({"skipped": True} if skipped_rebuild else {})}
         if rebuild and updated.three_screen_video and self.ffmpeg_bin:
             try:
-                build_res["multimedia"] = self.build_show_multimedia(sid, force=True)
+                # Clip-baked shows re-bake from their inbox (cached when no media input changed);
+                # song-video shows re-render through the classic pipeline. Never cross pipelines.
+                clips_mode = self.resolve_video_mode(updated) == "clips"
+                build_res["multimedia"] = self.build_show_multimedia(sid, force=not clips_mode)
             except Exception as exc:
                 build_res["multimedia"] = {"ok": False, "error": str(exc)}
         return {"ok": True, "show": self.get_show(sid).to_dict(), "build": build_res, "status": self.status_dict()}
@@ -4094,7 +4315,7 @@ class ShowDirector:
             ]
             proc = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120, **_no_window_kwargs())
             if proc.returncode == 0 and tmp_p.is_file() and tmp_p.stat().st_size > 1000:
-                tmp_p.replace(out_p)
+                replace_file_robust(tmp_p, out_p)
                 return out_p
         except Exception:
             pass
@@ -4124,7 +4345,7 @@ class ShowDirector:
         dest = self.sources_dir / safe_name
         tmp = dest.with_suffix(dest.suffix + ".tmp")
         tmp.write_bytes(file_bytes)
-        tmp.replace(dest)
+        replace_file_robust(tmp, dest)
 
         patch: dict[str, Any] = {"sourceFile": safe_name}
         if song_start_sec is not None:
@@ -4145,7 +4366,7 @@ class ShowDirector:
         dest = self.sources_dir / safe_name
         tmp = dest.with_suffix(dest.suffix + ".tmp")
         tmp.write_bytes(file_bytes)
-        tmp.replace(dest)
+        replace_file_robust(tmp, dest)
         return self.update_show(sid, {"videoSourceFile": safe_name}, rebuild=True)
 
     def save_uploaded_voice_clip(
@@ -4168,7 +4389,7 @@ class ShowDirector:
         dest = self.sources_dir / safe_name
         tmp = dest.with_suffix(dest.suffix + ".tmp")
         tmp.write_bytes(file_bytes)
-        tmp.replace(dest)
+        replace_file_robust(tmp, dest)
         field = "customIntroVoiceFile" if clean_slot == "intro" else "customOverlayVoiceFile"
         return self.update_show(sid, {field: safe_name}, rebuild=True)
 
@@ -4455,6 +4676,22 @@ class ShowDirector:
         return ent_pcm.astype(np.float32), dur
 
     def build_show_multimedia(self, show_id: str, *, force: bool = False) -> dict[str, Any]:
+        """Build the show's 1080p H.264+AAC MP4 from whichever source the show uses.
+
+        Shows whose main video comes from AI/Flow inbox clips are re-baked from the inbox;
+        everything else uses the classic intro pulses/voice (or seamless DJ buildup) + entrance video.
+        """
+        sid = _safe_show_id(show_id)
+        spec = self.get_show(sid)
+        if spec is None:
+            return {"ok": False, "error": f"Unknown show: {show_id}"}
+        if not self.ffmpeg_bin:
+            return {"ok": False, "error": "FFmpeg binary not configured"}
+        if self.resolve_video_mode(spec) == "clips":
+            return self.bake_show_from_inbox(sid, preset=spec.companion_palette or "sphere_gold", force=force)
+        return self._build_source_show_multimedia(sid, force=force)
+
+    def _build_source_show_multimedia(self, show_id: str, *, force: bool = False) -> dict[str, Any]:
         """Assemble self-contained 1080p H.264+AAC MP4 combining intro pulses/voice (or seamless DJ buildup) + entrance video."""
         sid = _safe_show_id(show_id)
         spec = self.get_show(sid)
@@ -4845,7 +5082,7 @@ class ShowDirector:
                         err = (mux_proc.stderr or b"").decode("utf-8", errors="ignore")[-320:]
                         raise RuntimeError(f"FFmpeg show MP4 build failed: {err}")
 
-                tmp_mp4.replace(out_mp4)
+                replace_file_robust(tmp_mp4, out_mp4)
                 probed_total = _probe_media_duration_sec(out_mp4, self.ffmpeg_bin)
                 fallback_total = src_dur if use_seamless else (intro_video_dur + src_dur)
                 total_dur = round(probed_total if probed_total > 0.5 else fallback_total, 2)
@@ -4949,30 +5186,30 @@ class ShowDirector:
         for f in sorted(idir.iterdir(), key=lambda p: p.name.lower()):
             if not f.is_file():
                 continue
+            if f.name.startswith("."):
+                # Abandoned upload temp files (e.g. a failed rename) — sweep after 15 min.
+                try:
+                    if f.suffix.lower() == ".tmp" and time.time() - f.stat().st_mtime > 900:
+                        f.unlink(missing_ok=True)
+                except Exception:
+                    pass
+                continue
             ext = f.suffix.lower()
-            sz_mb = round(f.stat().st_size / (1024.0 * 1024.0), 2)
+            f_st = f.stat()
+            sz_mb = round(f_st.st_size / (1024.0 * 1024.0), 2)
+            file_url = f"/api/shows/{sid}/inbox/file/{urllib.parse.quote(f.name)}"
+            mod_at = datetime.fromtimestamp(f_st.st_mtime, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             if ext in VALID_VIDEO_EXTS:
                 dur = round(_probe_media_duration_sec(f, self.ffmpeg_bin), 2) if self.ffmpeg_bin else 0.0
-                nl = f.name.lower()
-                role = "clip"
-                if nl.startswith("companion") or "companion" in nl:
-                    role = "companion"
-                elif nl.startswith("full_show") or nl.startswith("full_") or nl.startswith("full.") or nl.startswith("main_"):
-                    role = "full"
-                elif nl.startswith("act1") or nl.startswith("01_"):
-                    role = "act1"
-                elif nl.startswith("act2") or nl.startswith("02_"):
-                    role = "act2"
-                elif nl.startswith("act3") or nl.startswith("03_"):
-                    role = "act3"
-                item = {"name": f.name, "role": role, "sizeMb": sz_mb, "durationSec": dur}
+                role = classify_inbox_clip_role(f.name)
+                item = {"name": f.name, "role": role, "sizeMb": sz_mb, "durationSec": dur, "url": file_url, "modifiedAt": mod_at}
                 if role == "companion" and companion is None:
                     companion = item
                 else:
                     clips.append(item)
             elif ext in VALID_SHOW_EXTS:
                 dur = round(_probe_media_duration_sec(f, self.ffmpeg_bin), 2) if self.ffmpeg_bin else 0.0
-                music.append({"name": f.name, "sizeMb": sz_mb, "durationSec": dur})
+                music.append({"name": f.name, "sizeMb": sz_mb, "durationSec": dur, "url": file_url, "modifiedAt": mod_at})
 
         has_explicit_full = any(c.get("role") == "full" for c in clips)
         has_act_named = any(c.get("role") in ("act1", "act2", "act3") for c in clips)
@@ -5004,6 +5241,7 @@ class ShowDirector:
             "singleVideoMode": single_video_mode,
             "lockedIntroVoice": spec.custom_intro_voice_file,
             "clipGenJob": self.get_inbox_clips_job(sid),
+            "videoStatus": self.show_video_status(spec),
         }
 
     def save_inbox_upload(
@@ -5030,6 +5268,10 @@ class ShowDirector:
         if ext not in VALID_VIDEO_EXTS and ext not in VALID_SHOW_EXTS:
             return {"ok": False, "error": f"Unsupported file type: {ext or '(none)'}"}
         role_norm = str(role or "auto").strip().lower()
+        if role_norm == "music" and ext not in VALID_SHOW_EXTS:
+            return {"ok": False, "error": f"The Music slot needs an audio file (.wav/.mp3/.m4a/.ogg), not {ext}"}
+        if role_norm in ("full", "act1", "act2", "act3", "companion") and ext not in VALID_VIDEO_EXTS:
+            return {"ok": False, "error": f"The {role_norm} slot needs a video file (.mp4/.mov/.mkv/.webm), not {ext}"}
         role_map = {
             "full": f"full_show{ext}",
             "act1": f"act1_upload{ext}",
@@ -5043,18 +5285,124 @@ class ShowDirector:
         else:
             stem = re.sub(r"[^a-zA-Z0-9_-]+", "_", Path(base).stem).strip("_")[:64] or "clip"
             fname = f"{stem}{ext}"
+        eff_role = (
+            role_norm if role_norm in role_map
+            else ("music" if ext in VALID_SHOW_EXTS else classify_inbox_clip_role(fname))
+        )
         idir = self.inbox_dir_for(sid)
         idir.mkdir(parents=True, exist_ok=True)
         dest = (idir / fname).resolve()
         if idir.resolve() not in dest.parents:
             return {"ok": False, "error": "Invalid upload path"}
-        tmp = dest.with_name(f".{dest.name}.tmp")
-        tmp.write_bytes(data)
-        tmp.replace(dest)
-        if role_norm == "companion":
+
+        # Re-uploading the exact same file is a no-op (never rewrite a 40 MB clip that may be in use).
+        data_digest = hashlib.sha256(data).digest()
+        unchanged = bool(
+            dest.is_file()
+            and dest.stat().st_size == len(data)
+            and hashlib.sha256(dest.read_bytes()).digest() == data_digest
+        )
+        if not unchanged and eff_role in role_map:
+            # Same clip already sitting in this slot under another name (e.g. act1_tunnel.mp4 vs act1_upload.mp4)
+            for other in self._inbox_files_for_role(sid, eff_role):
+                if other.stat().st_size == len(data) and hashlib.sha256(other.read_bytes()).digest() == data_digest:
+                    unchanged = True
+                    fname = other.name
+                    dest = other.resolve()
+                    break
+        replaced: list[str] = []
+        if not unchanged:
+            # A role can only have one clip, otherwise the older file silently keeps winning the bake.
+            if eff_role in role_map:
+                for other in self._inbox_files_for_role(sid, eff_role):
+                    if other.resolve() != dest:
+                        moved = self._archive_inbox_file(sid, other)
+                        if moved:
+                            replaced.append(other.name)
+            tmp = dest.with_name(f".{dest.name}.{os.getpid()}_{threading.get_ident()}.tmp")
+            try:
+                tmp.write_bytes(data)
+                replace_file_robust(tmp, dest)
+            except Exception as exc:
+                return {"ok": False, "error": f"Could not save {fname}: {exc}"}
+            finally:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except Exception:
+                    pass
+        if eff_role == "companion":
             self.archive_companion_clip(dest, label=f"{sid}_companion")
         scan = self.scan_show_inbox(sid)
-        return {"ok": True, "savedFile": fname, "inbox": scan}
+        return {
+            "ok": True,
+            "savedFile": fname,
+            "role": eff_role,
+            "unchanged": unchanged,
+            "replaced": replaced,
+            "inbox": scan,
+        }
+
+    def _inbox_files_for_role(self, show_id: str, role: str) -> list[Path]:
+        idir = self.inbox_dir / _safe_show_id(show_id)
+        if not idir.is_dir():
+            return []
+        out: list[Path] = []
+        for f in sorted(idir.iterdir(), key=lambda p: p.name.lower()):
+            if not f.is_file() or f.name.startswith("."):
+                continue
+            ext = f.suffix.lower()
+            if role == "music":
+                if ext in VALID_SHOW_EXTS:
+                    out.append(f)
+            elif ext in VALID_VIDEO_EXTS and classify_inbox_clip_role(f.name) == role:
+                out.append(f)
+        return out
+
+    def _archive_inbox_file(self, show_id: str, path: Path) -> Path | None:
+        """Move an inbox file into `inbox/<id>/_replaced/` (recoverable, never deleted)."""
+        arch = self.inbox_dir / _safe_show_id(show_id) / "_replaced"
+        arch.mkdir(parents=True, exist_ok=True)
+        target = arch / f"{time.strftime('%Y%m%d_%H%M%S')}_{path.name}"
+        n = 2
+        while target.exists():
+            target = arch / f"{time.strftime('%Y%m%d_%H%M%S')}_{n}_{path.name}"
+            n += 1
+        try:
+            replace_file_robust(path, target)
+            return target
+        except Exception:
+            return None
+
+    def remove_inbox_file(self, show_id: str, raw_filename: str) -> dict[str, Any]:
+        """Take a clip out of the show's inbox (moved to `_replaced/`, so it can be restored by hand)."""
+        sid = _safe_show_id(show_id)
+        if self.get_show(sid) is None:
+            return {"ok": False, "error": f"Unknown show: {show_id}"}
+        fname = str(raw_filename or "").strip()
+        if not fname or fname.startswith(".") or "/" in fname or "\\" in fname or ".." in fname:
+            return {"ok": False, "error": "Invalid filename"}
+        idir = self.inbox_dir_for(sid)
+        src = (idir / fname).resolve()
+        if idir.resolve() != src.parent or not src.is_file():
+            return {"ok": False, "error": f"Inbox file not found: {fname}"}
+        moved = self._archive_inbox_file(sid, src)
+        if moved is None:
+            return {"ok": False, "error": f"Could not move {fname} (file is in use) — try again in a moment"}
+        return {"ok": True, "removed": fname, "archivedAs": str(moved), "inbox": self.scan_show_inbox(sid)}
+
+    def inbox_file_path(self, show_id: str, raw_filename: str) -> Path | None:
+        """Resolve a top-level inbox media file for preview streaming (traversal-safe)."""
+        sid = _safe_show_id(show_id)
+        fname = str(raw_filename or "").strip()
+        if not sid or not fname or fname.startswith(".") or "/" in fname or "\\" in fname or ".." in fname:
+            return None
+        if Path(fname).suffix.lower() not in VALID_VIDEO_EXTS + VALID_SHOW_EXTS:
+            return None
+        idir = (self.inbox_dir / sid).resolve()
+        p = (idir / fname).resolve()
+        if p.parent != idir or not p.is_file():
+            return None
+        return p
 
     def archive_companion_clip(self, src_path: Path, *, label: str = "") -> dict[str, Any]:
         """Copy a companion clip into the shared deduplicated Companion Library (`shows/companions/`)."""
@@ -5071,7 +5419,7 @@ class ShowDirector:
         dest = self.companions_dir / fname
         tmp = dest.with_name(f".{dest.name}.tmp")
         shutil.copy2(src_path, tmp)
-        tmp.replace(dest)
+        replace_file_robust(tmp, dest)
         return {"ok": True, "filename": fname, "deduped": False, "sizeMb": round(dest.stat().st_size / (1024.0 * 1024.0), 2)}
 
     def list_companion_library(self) -> list[dict[str, Any]]:
@@ -5523,6 +5871,15 @@ class ShowDirector:
             "-video_track_timescale", "90000",
         ]
 
+    @staticmethod
+    def _bake_effective_timing(spec: ShowSpec, drop_sec: float | None, total_sec: float | None) -> tuple[float, float]:
+        """Drop/total seconds an inbox bake will use (rounded to the precision shows.json persists)."""
+        eff_drop = float(drop_sec if drop_sec is not None else (round(float(spec.dj_drop_sec or 0.0), 2) or 13.67))
+        eff_drop = _clamp(eff_drop, 1.5, 25.0)
+        eff_total = float(total_sec if total_sec is not None else (round(float(spec.video_hold_sec or 0.0), 1) or 37.0))
+        eff_total = max(eff_drop + 3.0, _clamp(eff_total, 6.0, 120.0))
+        return eff_drop, eff_total
+
     def bake_show_from_inbox(
         self,
         show_id: str,
@@ -5532,14 +5889,35 @@ class ShowDirector:
         total_sec: float | None = None,
         overlay_title: bool = True,
         include_music: bool = True,
+        force: bool = True,
     ) -> dict[str, Any]:
-        """Compile Google Flow clips + music + locked announcer take into one ~20-30 MB +faststart MP4."""
+        """Compile Google Flow clips + music + locked announcer take into one ~20-30 MB +faststart MP4.
+
+        With `force=False` the bake is skipped when no input (clips, voice, music, media spec
+        fields, timing, preset) changed since the last inbox bake.
+        """
         sid = _safe_show_id(show_id)
         spec = self.get_show(sid)
         if spec is None:
             return {"ok": False, "error": f"Unknown show: {show_id}"}
         if not self.ffmpeg_bin:
             return {"ok": False, "error": "FFmpeg binary not configured"}
+
+        pre_drop, pre_total = self._bake_effective_timing(spec, drop_sec, total_sec)
+        pre_sig = self._inbox_bake_input_sig(
+            spec, preset=preset, drop_sec=pre_drop, total_sec=pre_total,
+            overlay_title=overlay_title, include_music=include_music,
+        )
+        if not force:
+            cur_meta = self._read_show_meta(sid)
+            cur_mp4 = self.show_mp4_path(sid)
+            if (
+                cur_meta.get("bakedFromInbox")
+                and cur_meta.get("inputSig") == pre_sig
+                and cur_mp4.is_file()
+                and cur_mp4.stat().st_size > 1000
+            ):
+                return {**cur_meta, "ok": True, "cached": True, "status": self.status_dict()}
 
         scan = self.scan_show_inbox(sid)
         idir = self.inbox_dir_for(sid)
@@ -5560,10 +5938,7 @@ class ShowDirector:
         act2_p = _pick_role("act2") or (ordered[1] if len(ordered) >= 2 else ordered[0])
         act3_p = _pick_role("act3") or (ordered[2] if len(ordered) >= 3 else ordered[-1])
 
-        eff_drop = float(drop_sec if drop_sec is not None else (spec.dj_drop_sec or 13.67))
-        eff_drop = _clamp(eff_drop, 1.5, 25.0)
-        eff_total = float(total_sec if total_sec is not None else (spec.video_hold_sec or 37.0))
-        eff_total = max(eff_drop + 3.0, _clamp(eff_total, 6.0, 120.0))
+        eff_drop, eff_total = pre_drop, pre_total
         act1_dur = min(8.0, eff_drop * 0.58)
         act2_dur = max(1.0, eff_drop - act1_dur)
         act3_dur = max(2.0, eff_total - eff_drop)
@@ -5701,7 +6076,7 @@ class ShowDirector:
                 if mp.returncode != 0 or not tmp_out.is_file() or tmp_out.stat().st_size < 1000:
                     err = (mp.stderr or b"").decode("utf-8", errors="ignore")[-320:]
                     return {"ok": False, "error": f"Show MP4 mux failed: {err}"}
-                tmp_out.replace(out_mp4)
+                replace_file_robust(tmp_out, out_mp4)
 
                 # 4. Optional tight looping companion MP4
                 comp_item = scan.get("companion")
@@ -5720,7 +6095,7 @@ class ShowDirector:
                     ]
                     cp = subprocess.run(c_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=120, **_no_window_kwargs())
                     if cp.returncode == 0 and tmp_comp.is_file() and tmp_comp.stat().st_size > 1000:
-                        tmp_comp.replace(comp_out)
+                        replace_file_robust(tmp_comp, comp_out)
                         comp_ready = True
                         self.archive_companion_clip(comp_out, label=f"{sid}_companion")
 
@@ -5748,9 +6123,6 @@ class ShowDirector:
                     "speechCueTimings": [],
                     "builtAt": _utc_iso_now(),
                 }
-                tmp_meta = meta_path.with_name(f"{meta_path.stem}.tmp{meta_path.suffix}")
-                tmp_meta.write_text(json.dumps(meta, indent=2), encoding="utf-8")
-                tmp_meta.replace(meta_path)
 
                 self.update_show(
                     sid,
@@ -5763,6 +6135,16 @@ class ShowDirector:
                     },
                     rebuild=False,
                 )
+                # Fingerprint inputs as future automatic rebuilds will see them (post-patch spec).
+                post_spec = self.get_show(sid) or spec
+                post_drop, post_total = self._bake_effective_timing(post_spec, None, None)
+                meta["inputSig"] = self._inbox_bake_input_sig(
+                    post_spec, preset=preset, drop_sec=post_drop, total_sec=post_total,
+                    overlay_title=overlay_title, include_music=include_music,
+                )
+                tmp_meta = meta_path.with_name(f"{meta_path.stem}.tmp{meta_path.suffix}")
+                tmp_meta.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+                replace_file_robust(tmp_meta, meta_path)
                 if spec.screen_routing.get("spin") == "companion":
                     self.ensure_companion_audio_mp4(sid, force=True)
                 return {**meta, "status": self.status_dict()}

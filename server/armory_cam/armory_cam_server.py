@@ -131,6 +131,7 @@ except ImportError:
 try:
     from .show_studio_ui import (
         SHOW_STUDIO_CSS,
+        SHOW_STUDIO_EDITOR_HTML,
         SHOW_STUDIO_JS,
         SHOW_STUDIO_ROUTING_HTML,
         SHOW_STUDIO_SCREENS_HTML,
@@ -140,6 +141,7 @@ try:
 except ImportError:
     from show_studio_ui import (  # type: ignore[no-redef]
         SHOW_STUDIO_CSS,
+        SHOW_STUDIO_EDITOR_HTML,
         SHOW_STUDIO_JS,
         SHOW_STUDIO_ROUTING_HTML,
         SHOW_STUDIO_SCREENS_HTML,
@@ -19372,7 +19374,7 @@ __SHOW_STUDIO_CSS__
           <div>
             <h1>Walk-Ins &amp; PR Drop-Ins (Show Lab)</h1>
             <div id="shMsg" class="page-sub">
-              All shows start collapsed — tap any show to edit scripts, hype/speed tags, voice &amp; timing, or fire right from its header. Studio voices auto-cache so speed/pause tweaks use zero cloud quota.
+              Pick a show (Room Preview menu or the list at the bottom) &rarr; watch it in the 3-screen preview &rarr; edit its clips, voice and settings in the editor right under the preview. Every save updates the preview automatically. Only 🎯 Arm and 🔥 Fire touch the gym hardware.
             </div>
           </div>
           <div class="ctrl-row" style="margin-top:0;flex-wrap:wrap;gap:6px">
@@ -19438,6 +19440,7 @@ __SHOW_STUDIO_CSS__
           __SHOW_STUDIO_TIMELINE_HTML__
           <audio id="rsAudioOnly" preload="none" hidden></audio>
         </div>
+        __SHOW_STUDIO_EDITOR_HTML__
 
         <details id="devRyderBox" class="dev-drop-box show-acc">
           <summary class="show-acc-sum">
@@ -19581,7 +19584,7 @@ __SHOW_STUDIO_CSS__
         </details>
 
         <div class="card">
-          <h2><span>PR &amp; Walk-In Shows</span><span id="shCountPill" class="pill">Loading…</span></h2>
+          <h2><span>All shows <span style="font-size:11px;font-weight:600;color:var(--mut)">· tap one to edit it above</span></span><span id="shCountPill" class="pill">Loading…</span></h2>
           <div id="shGrid" class="show-grid">
             <div style="color:var(--mut);font-size:12px">Loading shows…</div>
           </div>
@@ -26554,228 +26557,6 @@ function collectRyFxCues() {
   return rows;
 }
 
-function renderShows(data) {
-  const grid = $('shGrid');
-  if (!grid || !data) return;
-  syncShowActiveBadge(data.active || {});
-  syncShowArmedBadge(data.armed || {});
-  populateFxHookInputs(data.fxHooks || {});
-  const allShows = Array.isArray(data.shows) ? data.shows : [];
-  latestShowsList = allShows;
-  populateRoomSimSelect(allShows);
-  const armedInfo = data.armed || {};
-  const ryder = allShows.find(s => s.id === 'ryder_walkin');
-  populateRyderDevPanel(ryder, data.voices || [], Boolean(data.kokoroReady), data.stageClients || {}, data.ttsProviders || null);
-  const others = allShows.filter(s => s.id !== 'ryder_walkin');
-  if ($('shCountPill')) $('shCountPill').textContent = `${others.length} show${others.length === 1 ? '' : 's'}`;
-  if (!others.length) {
-    grid.innerHTML = '<div style="color:var(--mut);font-size:12px">No other shows configured.</div>';
-    return;
-  }
-  const voicesList = (Array.isArray(data.voices) && data.voices.length) ? data.voices : devRyVoicesCache;
-  grid.innerHTML = others.map(s => {
-    const id = escHtml(s.id);
-    const isOpen = openShowIds.has(s.id);
-    const trigsList = Array.isArray(s.triggers) ? s.triggers : [];
-    const trigs = trigsList.map(t => `<code>"Armory, ${escHtml(t)}"</code>`).join(' ');
-    const trigHint = trigsList.length
-      ? `<code>"Armory, ${escHtml(trigsList[0])}"</code>${trigsList.length > 1 ? ` <span class="show-acc-sub">+${trigsList.length - 1} more</span>` : ''}`
-      : '';
-    const srcTag = s.sourceUploaded ? `<span class="pill ok">CUSTOM: ${escHtml(s.sourceFile)}</span>` : '<span class="pill">DEMO TRACK</span>';
-    const vidPill = (s.showVideoReady && s.hasSourceVideo) ? `<span class="pill ok">MP4 ${s.showVideoMb ? s.showVideoMb + 'MB' : 'READY'}</span>` : '';
-    const peakPill = (s.truePeakDbfs != null) ? `<span class="pill ${s.truePeakDbfs <= -1.0 ? 'ok' : 'warn'}">${s.truePeakDbfs} dBFS</span>` : '';
-    const isThisArmed = Boolean(armedInfo.armed && armedInfo.showId === s.id);
-    const armedPill = isThisArmed ? `<span class="pill ${armedInfo.ready ? 'ok' : 'warn'}">🎯 ${armedInfo.ready ? 'READY' : 'ARMING'}</span>` : '';
-    const durTag = s.previewReady ? `${s.previewDurationSec}s ready` : 'Not built';
-    const theaterOpts = [
-      ['', 'None'],
-      ['jenna', 'jenna (Missy UV/Gold)'],
-      ['avenleigh', 'avenleigh (Pink VIP)'],
-      ['vip_prism', 'vip_prism (Modern Prism)'],
-      ['vip_gold', 'vip_gold (Velvet Gold)'],
-      ['walkin', 'walkin (Crimson Comet)'],
-      ['pr', 'pr (PR Gold Burst)'],
-      ['thunder', 'thunder (Storm Indigo)'],
-      ['fireworks', 'fireworks (Pyro Sky)'],
-      ['bench_hype', 'bench_hype (Forge Red)'],
-    ].map(([val, lbl]) => `<option value="${val}" ${(s.theaterScene || '') === val ? 'selected' : ''}>${lbl}</option>`).join('');
-    const voiceOpts = buildGroupedVoiceOptionsHtml(voicesList, s.announcerVoice || 'kokoro:onyx_fenrir_epic');
-    const vidSubKey = `${s.id}:video`;
-    const cfgSubKey = `${s.id}:cfg`;
-    const inbSubKey = `${s.id}:inbox`;
-    const vidSubOpen = openShowSubIds.has(vidSubKey);
-    const cfgSubOpen = openShowSubIds.has(cfgSubKey) || (s.kind === 'pr_drop' && !closedShowSubIds.has(cfgSubKey));
-    const inbSubOpen = openShowSubIds.has(inbSubKey);
-    const vpMap = s.veoPrompts || {};
-    const veoCardsHtml = ['act1', 'act2', 'act3', 'companion'].map(role => `
-      <div class="veo-prompt-card">
-        <div class="veo-prompt-head">
-          <span>${role}</span>
-          <span style="display:inline-flex;gap:4px">
-            <button class="btn sm sec" type="button" onclick="copyVeoPrompt('${id}','${role}')">📋</button>
-            <button class="btn sm" type="button" onclick="regenSingleVeoAct('${id}','${role}',this)">↻ Regen</button>
-          </span>
-        </div>
-        <textarea id="shVeoP_${id}_${role}" placeholder="Optional custom Veo 3.1 / Flow prompt for ${role}…">${escHtml(vpMap[role] || '')}</textarea>
-      </div>`).join('');
-    const compLib = Array.isArray(data.companionLibrary) ? data.companionLibrary : [];
-    const compLibOpts = compLib.length
-      ? compLib.map(c => `<option value="${escHtml(c.filename)}">${escHtml(c.filename)} (${c.durationSec ? c.durationSec + 's · ' : ''}${c.sizeMb} MB)</option>`).join('')
-      : '<option value="">No archived companions yet</option>';
-    const inboxSection = s.threeScreenVideo
-      ? `<details class="sh-sub" ${inbSubOpen ? 'open' : ''} ontoggle="onShowSubToggle('${inbSubKey}', this.open); if(this.open) scanShowInbox('${id}');">
-          <summary>🎬 AI Sphere Clips, Flow Upload &amp; 1-Click Baker (${Number(s.inboxCount || 0)} files)</summary>
-          <div class="sh-sub-body">
-            <div class="inb-dropzone" ondragover="event.preventDefault(); this.classList.add('drag');" ondragleave="this.classList.remove('drag');" ondrop="handleInboxDrop(event,'${id}','shUpRole_${id}')">
-              <span>📂 Drag &amp; drop Google Flow / music file here (supports <strong>1 continuous Full Show</strong> or 3 Acts)</span>
-              <span style="display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap">
-                <select id="shUpRole_${id}" style="width:auto;min-width:125px;font-size:11px">
-                  <option value="auto">Auto Role</option>
-                  <option value="full">Full Show (1 clip)</option>
-                  <option value="act1">Act 1</option>
-                  <option value="act2">Act 2</option>
-                  <option value="act3">Act 3</option>
-                  <option value="companion">Companion</option>
-                  <option value="music">Music</option>
-                </select>
-                <label class="btn sm sec" style="margin:0;cursor:pointer">Choose File<input type="file" hidden accept=".mp4,.mov,.mkv,.webm,.wav,.mp3,.m4a,.flac" onchange="if(this.files&&this.files[0]) uploadShowInboxFile('${id}', this.files[0], 'shUpRole_${id}'); this.value='';"></label>
-              </span>
-            </div>
-            <div class="ctrl-row" style="margin-top:0;flex-wrap:wrap;gap:6px">
-              <span style="font-size:11px;font-weight:700;color:var(--mut)">📚 Companion Library:</span>
-              <select id="shCompLib_${id}" style="width:auto;min-width:190px;max-width:300px;font-size:11px">${compLibOpts}</select>
-              <button class="btn sm sec" type="button" onclick="applyCompanionFromLib('${id}')">Apply Reusable Companion</button>
-            </div>
-            <div id="shInboxList_${id}" style="font-size:11px;color:var(--fg);display:flex;flex-wrap:wrap;gap:5px">Tap Scan Inbox to inspect files.</div>
-            <div class="ctrl-row" style="margin-top:0;flex-wrap:wrap;gap:6px">
-              <button class="btn sm sec" type="button" onclick="scanShowInbox('${id}')">↻ Scan Inbox</button>
-              <select id="shVidEng_${id}" style="width:auto;min-width:170px">
-                <option value="veo31" ${data.vertexVeoReady ? 'selected' : ''}>Veo 3.1 Flagship (Vertex AI)</option>
-                <option value="veo31_fast">Veo 3.1 Fast (Vertex AI)</option>
-                <option value="omni" ${data.vertexVeoReady ? '' : 'selected'}>Gemini Omni 1.2 Flash</option>
-              </select>
-              <select id="shVidRes_${id}" style="width:auto;min-width:130px" title="Main clip resolution (Companion auto-uses 720p unless 4K Wide Split is chosen)">
-                <option value="1080p" selected>1080p (Recommended)</option>
-                <option value="720p">720p (Draft)</option>
-                <option value="4k">4K (Wide Split)</option>
-              </select>
-              ${data.vertexVeoReady ? '<span class="pill ok">VEO 3.1 READY</span>' : ''}
-              <button class="btn sm" type="button" id="shGenClipsBtn_${id}" onclick="genShowClips('${id}', this)">✨ Generate AI Sphere Clips</button>
-              <select id="shTakeEng_${id}" style="width:auto;min-width:145px">
-                <option value="gemini">Gemini 2.5 Flash HD (3 voices)</option>
-                <option value="elevenlabs">ElevenLabs v3 (3 takes)</option>
-                <option value="kokoro">Kokoro Local (3 mixes)</option>
-              </select>
-              <button class="btn sm ok" type="button" onclick="genShowTakes('${id}', this)">🎙 Generate 3 Takes</button>
-            </div>
-            <details class="sh-sub" style="margin-top:4px">
-              <summary>✏️ Veo / Flow Prompts &amp; Single-Act Regen</summary>
-              <div class="sh-sub-body">
-                <div class="veo-prompt-grid">${veoCardsHtml}</div>
-                <div class="ctrl-row" style="margin-top:4px"><button class="btn sm ok" type="button" onclick="saveVeoPrompts('${id}')">💾 Save Prompts</button></div>
-              </div>
-            </details>
-            <div id="shTakesList_${id}" style="display:flex;flex-direction:column;gap:6px"></div>
-            <div class="ctrl-row" style="margin-top:0;flex-wrap:wrap;gap:6px">
-              <select id="shBakePreset_${id}" style="width:auto;min-width:150px">
-                <option value="sphere_gold" ${(s.companionPalette||'sphere_gold')==='sphere_gold'?'selected':''}>Sphere Gold / UV</option>
-                <option value="pink_vip" ${(s.companionPalette||'')==='pink_vip'?'selected':''}>Pink VIP Stage</option>
-                <option value="prism" ${(s.companionPalette||'')==='prism'?'selected':''}>Modern Prism</option>
-              </select>
-              <button class="btn sm" type="button" onclick="bakeShowInbox('${id}', this)">⚡ 1-Click Bake Sphere MP4</button>
-              <a class="btn sm sec" href="/stage?role=preview&amp;mode=companion&amp;previewShow=${id}&amp;demo=1" target="_blank" rel="noopener">🖥 Preview Companion</a>
-            </div>
-            <div id="shBakeOut_${id}" style="font-size:11px;color:var(--mut)"></div>
-          </div>
-        </details>`
-      : '';
-    const videoSection = (s.showVideoReady && s.hasSourceVideo)
-      ? `<details class="sh-sub" ${vidSubOpen ? 'open' : ''} ontoggle="onShowSubToggle('${vidSubKey}', this.open)">
-          <summary>🎬 3-Screen Entrance Video (${s.showVideoMb ? s.showVideoMb + ' MB · ' : ''}${s.showVideoDurationSec ? s.showVideoDurationSec + 's' : ''})</summary>
-          <div class="sh-sub-body">
-            <video controls preload="none" src="/api/shows/${id}/show.mp4" style="width:100%;max-height:240px;border-radius:8px;background:#000"></video>
-            <div style="margin-top:6px"><a class="btn sm sec" href="/stage?role=preview&amp;mode=companion&amp;previewShow=${id}&amp;demo=1" target="_blank" rel="noopener">🖥 Preview Companion Screen (Wallboard / Projector)</a></div>
-          </div>
-        </details>`
-      : '';
-    const scriptSection = s.kind !== 'pr_drop'
-      ? `<div>
-          <label>Announcer Script (supports <code>[excited]</code>, <code>[shouting]</code>, <code>[speed:+10%]</code>, <code>[vol:+3dB]</code>, <code>[pause:350ms]</code>)</label>
-          <textarea id="shAnn_${id}" rows="3">${escHtml(s.announcerText || '')}</textarea>
-          ${buildInlineTagBarHtml('shAnn_' + id)}
-        </div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px">
-          <div><label>Studio Voice Engine</label><select id="shVoice_${id}">${voiceOpts}</select></div>
-          <div><label>Voice Acting Style / Direction</label><input id="shStyle_${id}" type="text" value="${escHtml(s.voiceStyle || '')}" placeholder="Electric hype announcer..."></div>
-        </div>`
-      : '';
-    return `
-      <details class="show-item show-acc" data-showid="${id}" ${isOpen ? 'open' : ''} ontoggle="onShowAccToggle('${id}', this.open)">
-        <summary class="show-acc-sum">
-          <span class="show-acc-left">
-            <span class="show-chev">▸</span>
-            <span class="show-acc-title">${escHtml(s.name)}</span>
-            ${trigHint}
-            ${vidPill}${peakPill}${armedPill}${srcTag}<span class="pill live">${durTag}</span>
-          </span>
-          <span class="show-acc-acts">
-            ${s.threeScreenVideo ? `<button class="btn sm sec" type="button" title="Silently wake TVs onto black standby &amp; buffer MP4" onclick="event.preventDefault(); event.stopPropagation(); armShow('${id}')">🎯 Arm</button>` : ''}
-            <button class="btn sm ok" type="button" title="Preview locally" onclick="event.preventDefault(); event.stopPropagation(); previewShow('${id}')">▶</button>
-            <button class="btn sm" type="button" title="Fire live (Denon ${s.denonVol})" onclick="event.preventDefault(); event.stopPropagation(); fireShow('${id}')">🔥 Fire</button>
-          </span>
-        </summary>
-        <div class="show-acc-body">
-          <audio class="show-audio" id="shAudio_${id}" controls preload="none" src="/api/shows/${id}/preview.wav"></audio>
-          <div class="show-trigs">${trigs}</div>
-          <div class="ctrl-row" style="margin-top:0">
-            <button class="btn sm ok" type="button" onclick="previewShow('${id}')">▶ Preview Mix</button>
-            <button class="btn sm sec" type="button" onclick="previewShow('${id}')">🎛 Timeline / Cues ↑</button>
-            <button class="btn sm" type="button" onclick="fireShow('${id}')">🔥 Fire Live (Denon ${s.denonVol})</button>
-            <button class="btn sm sec" type="button" onclick="rebuildShow('${id}')">↻ Rebuild</button>
-            ${s.kind !== 'pr_drop' ? `<button class="btn sm ok" type="button" onclick="auditionShowVoice('${id}', this)">🎙 Test Voice</button>` : ''}
-          </div>
-          ${scriptSection}
-          <div class="ctrl-row" style="margin-top:0">
-            <button class="btn sm" type="button" onclick="saveShowConfig('${id}', this)">Save &amp; Rebuild Mix</button>
-            <span id="shOut_${id}" style="color:var(--mut);font-size:11px"></span>
-          </div>
-          ${videoSection}
-          ${inboxSection}
-          <details class="sh-sub" ${cfgSubOpen ? 'open' : ''} ontoggle="onShowSubToggle('${cfgSubKey}', this.open)">
-            <summary>⚙ Audio, Timing, LED Scene &amp; Song Upload</summary>
-            <div class="sh-sub-body">
-              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:6px">
-                <div><label>Denon Vol</label><input id="shVol_${id}" type="number" min="30" max="75" value="${s.denonVol}"></div>
-                <div><label>Cube Mode</label><select id="shMode_${id}">
-                  <option value="duck" ${s.cubeMode==='duck'?'selected':''}>duck</option>
-                  <option value="takeover" ${s.cubeMode==='takeover'?'selected':''}>takeover</option>
-                  <option value="overlay" ${s.cubeMode==='overlay'?'selected':''}>overlay</option>
-                </select></div>
-                <div><label>Theater LED Scene</label><select id="shTheater_${id}">${theaterOpts}</select></div>
-                <div><label>Start (s)</label><input id="shStart_${id}" type="number" min="0" step="0.25" value="${s.songStartSec}"></div>
-                <div><label>Dur (s)</label><input id="shDur_${id}" type="number" min="0" max="65" step="0.5" value="${s.songDurationSec}"></div>
-                <div><label>Fade (s)</label><input id="shFade_${id}" type="number" min="0.3" max="10" step="0.2" value="${s.fadeOutSec}"></div>
-                <div><label>Flashes (0–6)</label><input id="shFlash_${id}" type="number" min="0" max="6" step="1" value="${s.lightsFlashCount || 0}"></div>
-              </div>
-              <div class="ctrl-row" style="margin-top:0;flex-wrap:wrap;gap:10px">
-                <label style="margin:0;font-size:11px;display:inline-flex;align-items:center;gap:4px;cursor:pointer">
-                  <input id="shCheer_${id}" type="checkbox" ${s.addCheer ? 'checked' : ''} style="width:auto;margin:0"> Add Crowd Cheer
-                </label>
-                <label style="margin:0;font-size:11px;display:inline-flex;align-items:center;gap:4px;cursor:pointer">
-                  <input id="shKeepDark_${id}" type="checkbox" ${s.keepLightsOff ? 'checked' : ''} style="width:auto;margin:0"> Keep Overhead Lights OFF During Drop
-                </label>
-              </div>
-              <div class="ctrl-row" style="margin-top:0">
-                <label style="margin:0;flex:1;min-width:170px">Swap Song (.mp3/.wav): <input id="shFile_${id}" type="file" accept=".mp3,.wav,.m4a,.ogg" onchange="uploadShowSong('${id}', this)"></label>
-                ${s.sourceUploaded ? `<button class="btn sm sec" type="button" onclick="clearShowSong('${id}')">Revert Demo</button>` : ''}
-              </div>
-            </div>
-          </details>
-        </div>
-      </details>`;
-  }).join('');
-}
-
 async function loadShows() {
   ensureShowSse();
   try {
@@ -27102,10 +26883,15 @@ function playRoomSim() {
   });
 }
 
+function _rsMediaKey(s) {
+  if (!s) return '';
+  return [s.id, s.threeScreenVideo ? 1 : 0, s.showVideoReady ? 1 : 0, s.hasSourceVideo ? 1 : 0, s.showVideoVer || 0, s.showVideoBytes || 0, s.companionReady ? 1 : 0, s.companionVer || 0, s.previewDurationSec || 0].join('|');
+}
+
 function populateRoomSimSelect(allShows) {
   const sel = $('rsShowSelect');
   if (!sel || !Array.isArray(allShows) || !allShows.length) return;
-  const prev = sel.value || _rsState.showId;
+  const prev = _rsState.showId || sel.value;
   sel.innerHTML = allShows.map(s => `<option value="${escHtml(s.id)}">${escHtml(s.name)}</option>`).join('');
   const pick = (prev && allShows.some(s => s.id === prev))
     ? prev
@@ -27113,21 +26899,55 @@ function populateRoomSimSelect(allShows) {
   sel.value = pick;
   if (!_rsState.showId || _rsState.showId !== pick) {
     loadRoomSim(pick, false);
+    return;
+  }
+  // Same show re-listed after a save/bake/upload: reload the preview media only when the
+  // rendered files changed on disk; otherwise adopt the fresh spec without interrupting playback.
+  const fresh = allShows.find(s => s.id === pick);
+  if (!fresh) return;
+  if (_rsMediaKey(fresh) !== _rsState.mediaKey) {
+    loadRoomSim(pick, false, { keepCues: true, keepTime: true });
+  } else {
+    _rsAdoptFreshSpec(fresh);
   }
 }
 
-function loadRoomSim(showId, autoPlay) {
+function _rsAdoptFreshSpec(fresh) {
+  if (_rsCuesDirty && _rsPendingCues) fresh.fxCues = _rsPendingCues;
+  _rsState.spec = fresh;
+  const keepDur = _rsState.dur;
+  _rsState.tl = _rsBuildTimeline(fresh);
+  if (keepDur > 1) _rsState.tl.dur = keepDur;
+  _rsState.dropSec = _rsState.tl.dropSec;
+  if (typeof _rsSyncRoutingUi === 'function') _rsSyncRoutingUi(fresh);
+  _rsRenderMarkers(_rsState.tl);
+  _rsRenderCueLanes();
+  const m = _rsActiveMedia();
+  evaluateRoomSimAt(m ? (m.currentTime || 0) : 0);
+}
+
+function loadRoomSim(showId, autoPlay, opts) {
+  opts = opts || {};
   _rsInitWsDots();
   _rsWireStudioControlsOnce();
   const spec = (latestShowsList || []).find(s => s.id === showId);
   if (!spec) return;
+  const sameShow = _rsState.showId === spec.id;
+  const keepCues = Boolean(opts.keepCues && sameShow && _rsCuesDirty && _rsPendingCues);
+  const prevMedia = sameShow ? _rsActiveMedia() : null;
+  const resumeAt = (opts.keepTime && prevMedia) ? (prevMedia.currentTime || 0) : 0;
   stopRoomSim();
-  _rsSelCueIdx = -1;
-  _rsPendingCues = null;
-  _rsCuesDirty = false;
-  if ($('rsCueEditor')) $('rsCueEditor').classList.remove('open');
+  if (keepCues) {
+    spec.fxCues = _rsPendingCues;
+  } else {
+    _rsSelCueIdx = -1;
+    _rsPendingCues = null;
+    _rsCuesDirty = false;
+    if ($('rsCueEditor')) $('rsCueEditor').classList.remove('open');
+  }
   _rsState.showId = spec.id;
   _rsState.spec = spec;
+  _rsState.mediaKey = _rsMediaKey(spec);
   _rsState.ver = Date.now();
   _rsState.isVideo = Boolean(spec.threeScreenVideo && spec.showVideoReady && spec.hasSourceVideo);
   _rsState.tl = _rsBuildTimeline(spec);
@@ -27147,7 +26967,8 @@ function loadRoomSim(showId, autoPlay) {
           _rsRenderMarkers(_rsState.tl);
           _rsRenderCueLanes();
         }
-        evaluateRoomSimAt(0);
+        if (resumeAt > 0) seekRoomSim(Math.min(resumeAt, _rsState.dur || resumeAt));
+        else evaluateRoomSimAt(0);
         if (autoPlay) playRoomSim();
       };
       masterEl.onended = () => { stopRoomSim(); evaluateRoomSimAt(_rsState.dur); };
@@ -27209,7 +27030,7 @@ function loadRoomSim(showId, autoPlay) {
   evaluateRoomSimAt(0);
 }
 
-if ($('rsShowSelect')) $('rsShowSelect').onchange = () => loadRoomSim($('rsShowSelect').value, false);
+if ($('rsShowSelect')) $('rsShowSelect').onchange = () => stSelectShow($('rsShowSelect').value);
 if ($('rsPlayBtn')) $('rsPlayBtn').onclick = () => playRoomSim();
 if ($('rsPauseBtn')) $('rsPauseBtn').onclick = () => pauseRoomSim();
 if ($('rsStopBtn')) $('rsStopBtn').onclick = () => { stopRoomSim(); seekRoomSim(0); };
@@ -27234,12 +27055,8 @@ document.querySelectorAll('[data-rs-nudge]').forEach(btn => {
 });
 
 function previewShow(id) {
-  loadRoomSim(id, true);
-  const card = $('roomSimCard');
-  if (card && typeof card.scrollIntoView === 'function') {
-    card.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }
-  if ($('shOut_' + id)) $('shOut_' + id).textContent = 'Playing in 3-Screen Room Simulator ↑';
+  if (!stSelectShow(id, { play: true, scrollTo: 'sim' })) return;
+  if ($('shOut_' + id)) $('shOut_' + id).textContent = 'Playing in the Room Preview ↑';
 }
 
 async function armShow(id) {
@@ -27261,191 +27078,6 @@ async function disarmShow() {
     syncShowArmedBadge(r.armed || { armed: false });
     showToast('Disarmed standby screens', 'ok');
   } catch {}
-}
-
-async function scanShowInbox(id) {
-  const listEl = $('shInboxList_' + id);
-  const takesEl = $('shTakesList_' + id);
-  if (listEl) listEl.textContent = 'Scanning inbox…';
-  try {
-    const r = await fetch(`/api/shows/${encodeURIComponent(id)}/inbox`).then(x => x.json());
-    if (!r.ok) { if (listEl) listEl.textContent = `✗ ${r.error || 'Scan failed'}`; return; }
-    const pills = [];
-    (r.clips || []).forEach(c => pills.push(`<span class="pill ok">${escHtml(c.role.toUpperCase())}: ${escHtml(c.name)} (${c.durationSec}s · ${c.sizeMb}MB)</span>`));
-    if (r.companion) pills.push(`<span class="pill live">COMPANION: ${escHtml(r.companion.name)}</span>`);
-    (r.music || []).forEach(m => pills.push(`<span class="pill">MUSIC: ${escHtml(m.name)} (${m.durationSec}s)</span>`));
-    if (r.lockedIntroVoice) pills.push(`<span class="pill warn">LOCKED VOICE: ${escHtml(r.lockedIntroVoice)}</span>`);
-    if (listEl) listEl.innerHTML = pills.length ? pills.join(' ') : '<span style="color:var(--mut)">No clips dropped yet.</span>';
-    if (takesEl) {
-      takesEl.innerHTML = (r.takes || []).map(tk => `
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;background:rgba(255,255,255,.04);padding:6px;border-radius:8px">
-          <span style="font-size:11px;font-weight:700;min-width:110px">${escHtml(tk.label)} (${tk.durationSec}s)</span>
-          <audio controls preload="none" src="${escHtml(tk.url)}" style="height:28px;flex:1;min-width:160px"></audio>
-          <button class="btn sm" type="button" onclick="lockShowTake('${escHtml(id)}','${escHtml(tk.filename)}')">🔒 Lock</button>
-        </div>`).join('');
-    }
-    if (r.clipGenJob && r.clipGenJob.running && !_clipGenPollTimers[id]) {
-      pollShowClipsJob(id, $('shGenClipsBtn_' + id));
-    }
-  } catch {
-    if (listEl) listEl.textContent = '✗ Inbox scan failed';
-  }
-}
-
-const _clipGenPollTimers = {};
-
-function _formatClipGenProgress(job) {
-  const clips = (job && job.clips) || {};
-  const order = ['act1', 'act2', 'act3', 'companion'];
-  const parts = order
-    .filter(k => clips[k])
-    .map(k => `${k.toUpperCase()}: ${clips[k].stage}${clips[k].detail ? ' (' + clips[k].detail + ')' : ''}`);
-  if (parts.length) return `✨ Generating Sphere clips… ${parts.join(' · ')}`;
-  return '✨ Generating 4 Vegas Sphere AI clips via Gemini…';
-}
-
-async function pollShowClipsJob(id, btn, failCount = 0) {
-  if (_clipGenPollTimers[id]) {
-    clearTimeout(_clipGenPollTimers[id]);
-    delete _clipGenPollTimers[id];
-  }
-  try {
-    const resp = await fetch(`/api/shows/${encodeURIComponent(id)}/inbox/generate`);
-    const job = await resp.json();
-    const outEl = $('shBakeOut_' + id);
-    const b = $('shGenClipsBtn_' + id) || btn;
-    if (job && job.running) {
-      if (b) b.disabled = true;
-      if (outEl) outEl.textContent = _formatClipGenProgress(job);
-      _clipGenPollTimers[id] = setTimeout(() => pollShowClipsJob(id, b, 0), 3500);
-      return;
-    }
-    if (b) b.disabled = false;
-    if (job && job.status === 'completed') {
-      const nClips = ((job.result && job.result.clips) || []).length || 4;
-      const bakeErr = job.result && job.result.bakeError;
-      if (job.autoBake && bakeErr) {
-        if (outEl) outEl.textContent = `⚠ Generated ${nClips} clips (${job.elapsedSec || 0}s), but auto-bake failed: ${bakeErr}`;
-        showToast(`⚠ Clips ready, but auto-bake failed: ${bakeErr}`, 'err');
-      } else {
-        if (outEl) outEl.textContent = `✓ Generated ${nClips} AI Sphere clips (${job.elapsedSec || 0}s) — ready to Bake!`;
-        showToast(`✓ Generated ${nClips} AI Sphere clips for ${id}`, 'ok');
-      }
-      await scanShowInbox(id);
-      if (job.autoBake && job.result && job.result.bake && job.result.bake.status) {
-        renderShows(job.result.bake.status);
-      }
-    } else if (job && job.status === 'failed') {
-      if (outEl) outEl.textContent = `✗ ${job.error || 'AI clip generation failed'}`;
-      showToast(`✗ ${job.error || 'AI clip generation failed'}`, 'err');
-      await scanShowInbox(id);
-    }
-  } catch {
-    const outEl = $('shBakeOut_' + id);
-    const b = $('shGenClipsBtn_' + id) || btn;
-    if (failCount < 4) {
-      if (outEl) outEl.textContent = `✨ Reconnecting to clip generation job (${failCount + 1}/4)…`;
-      _clipGenPollTimers[id] = setTimeout(() => pollShowClipsJob(id, b, failCount + 1), 4000);
-      return;
-    }
-    if (b) b.disabled = false;
-    if (outEl) outEl.textContent = '✗ Lost connection while polling clip job — tap Scan Inbox to check status';
-  }
-}
-
-async function genShowClips(id, btn) {
-  const preset = ($('shBakePreset_' + id) && $('shBakePreset_' + id).value) || 'sphere_gold';
-  const engine = ($('shVidEng_' + id) && $('shVidEng_' + id).value) || 'auto';
-  const resolution = ($('shVidRes_' + id) && $('shVidRes_' + id).value) || '1080p';
-  const engLabel = engine === 'veo31' ? 'Vertex Veo 3.1 Flagship' : (engine === 'veo31_fast' ? 'Vertex Veo 3.1 Fast' : 'Gemini Omni 1.2 Flash');
-  const outEl0 = $('shBakeOut_' + id);
-  if (btn) btn.disabled = true;
-  if (outEl0) outEl0.textContent = `✨ Submitting 4 Vegas Sphere AI clips via ${engLabel} (${resolution})…`;
-  try {
-    const r = await fetch(`/api/shows/${encodeURIComponent(id)}/inbox/generate`, {
-      method: 'POST',
-      headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ preset, engine, resolution }),
-    }).then(x => x.json());
-    const outEl = $('shBakeOut_' + id) || outEl0;
-    const b = $('shGenClipsBtn_' + id) || btn;
-    if (!r.ok && !r.running) {
-      if (outEl) outEl.textContent = `✗ ${r.error || 'AI clip generation failed'}`;
-      showToast(`✗ ${r.error || 'AI clip generation failed'}`, 'err');
-      if (b) b.disabled = false;
-      return;
-    }
-    if (r.running) {
-      if (outEl) outEl.textContent = _formatClipGenProgress(r);
-      if (_clipGenPollTimers[id]) clearTimeout(_clipGenPollTimers[id]);
-      _clipGenPollTimers[id] = setTimeout(() => pollShowClipsJob(id, b, 0), 3000);
-      return;
-    }
-    if (outEl) outEl.textContent = `✓ Generated AI Sphere clips — ready to Bake!`;
-    if (b) b.disabled = false;
-    await scanShowInbox(id);
-  } catch {
-    const outEl = $('shBakeOut_' + id) || outEl0;
-    const b = $('shGenClipsBtn_' + id) || btn;
-    if (outEl) outEl.textContent = '✗ AI clip generation failed';
-    if (b) b.disabled = false;
-  }
-}
-
-async function genShowTakes(id, btn) {
-  const eng = ($('shTakeEng_' + id) && $('shTakeEng_' + id).value) || 'gemini';
-  const txt = ($('shAnn_' + id) && $('shAnn_' + id).value.trim()) || '';
-  const style = ($('shStyle_' + id) && $('shStyle_' + id).value.trim()) || '';
-  const outEl = $('shBakeOut_' + id);
-  if (btn) btn.disabled = true;
-  if (outEl) outEl.textContent = `Generating 3 ${eng} studio takes…`;
-  try {
-    const r = await fetch(`/api/shows/${encodeURIComponent(id)}/inbox/takes`, {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ engine: eng, text: txt, voiceStyle: style }),
-    }).then(x => x.json());
-    if (outEl) outEl.textContent = r.ok ? `✓ Generated ${(r.takes||[]).length} takes — audition & Lock your favorite` : `✗ ${r.error || 'Failed'}`;
-    await scanShowInbox(id);
-  } catch {
-    if (outEl) outEl.textContent = '✗ Take generation failed';
-  } finally {
-    if (btn) btn.disabled = false;
-  }
-}
-
-async function lockShowTake(id, filename) {
-  const outEl = $('shBakeOut_' + id);
-  if (outEl) outEl.textContent = `Locking ${filename}…`;
-  try {
-    const r = await fetch(`/api/shows/${encodeURIComponent(id)}/inbox/lock-take`, {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ filename }),
-    }).then(x => x.json());
-    if (outEl) outEl.textContent = r.ok ? `🔒 Locked ${r.lockedFile} — ready to Bake!` : `✗ ${r.error || 'Lock failed'}`;
-    await scanShowInbox(id);
-  } catch {
-    if (outEl) outEl.textContent = '✗ Lock failed';
-  }
-}
-
-async function bakeShowInbox(id, btn) {
-  const preset = ($('shBakePreset_' + id) && $('shBakePreset_' + id).value) || 'sphere_gold';
-  const outEl = $('shBakeOut_' + id);
-  if (btn) btn.disabled = true;
-  if (outEl) outEl.textContent = 'Baking 1080p 30fps +faststart MP4…';
-  try {
-    const r = await fetch(`/api/shows/${encodeURIComponent(id)}/inbox/bake`, {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ preset }),
-    }).then(x => x.json());
-    if (r.status) renderShows(r.status);
-    if (outEl) outEl.textContent = r.ok ? `✓ Baked ${r.sizeMb} MB · ${r.totalDurationSec}s · ${r.truePeakDbfs} dBFS` : `✗ ${r.error || 'Bake failed'}`;
-    showToast(r.ok ? `✓ Baked ${id} (${r.sizeMb} MB)` : `✗ ${r.error || 'Bake failed'}`, r.ok ? 'ok' : 'err');
-  } catch {
-    if (outEl) outEl.textContent = '✗ Bake failed';
-  } finally {
-    if (btn) btn.disabled = false;
-  }
 }
 
 async function fireShow(id) {
@@ -27470,17 +27102,6 @@ async function stopShow() {
     showToast('⏹ Show stopped safely', 'ok');
     await pollStatus();
   } catch {}
-}
-
-async function rebuildShow(id) {
-  if ($('shOut_' + id)) $('shOut_' + id).textContent = 'Building mix…';
-  try {
-    const r = await fetch(`/api/shows/${encodeURIComponent(id)}/rebuild`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' }).then(x => x.json());
-    if (r.status) renderShows(r.status);
-    if ($('shOut_' + id)) $('shOut_' + id).textContent = r.ok ? `✓ Rebuilt (${r.durationSec}s)` : `✗ ${r.error || 'Failed'}`;
-  } catch {
-    if ($('shOut_' + id)) $('shOut_' + id).textContent = '✗ Rebuild failed';
-  }
 }
 
 async function auditionShowVoice(id, btn) {
@@ -27538,63 +27159,6 @@ async function auditionShowVoice(id, btn) {
   } finally {
     if (btn) btn.disabled = false;
   }
-}
-
-async function saveShowConfig(id, btn) {
-  const body = {
-    denonVol: Number($('shVol_' + id).value || 70),
-    cubeMode: $('shMode_' + id).value || 'duck',
-    songStartSec: Number($('shStart_' + id).value || 0),
-    songDurationSec: Number($('shDur_' + id).value || 15),
-    fadeOutSec: Number($('shFade_' + id).value || 2.5),
-  };
-  if ($('shFlash_' + id)) body.lightsFlashCount = Math.max(0, Math.min(6, Math.round(Number($('shFlash_' + id).value || 0))));
-  if ($('shTheater_' + id)) body.theaterScene = $('shTheater_' + id).value || '';
-  if ($('shCheer_' + id)) body.addCheer = Boolean($('shCheer_' + id).checked);
-  if ($('shKeepDark_' + id)) body.keepLightsOff = Boolean($('shKeepDark_' + id).checked);
-  if ($('shAnn_' + id)) body.announcerText = $('shAnn_' + id).value.trim();
-  if ($('shVoice_' + id) && $('shVoice_' + id).value) body.announcerVoice = $('shVoice_' + id).value;
-  if ($('shStyle_' + id)) body.voiceStyle = $('shStyle_' + id).value.trim();
-  if ($('shYt_' + id)) body.youtubeUrl = $('shYt_' + id).value.trim();
-  if ($('shOut_' + id)) $('shOut_' + id).textContent = 'Saving & rendering…';
-  try {
-    const r = await fetch(`/api/shows/${encodeURIComponent(id)}/config`, {
-      method: 'POST',
-      headers: {'Content-Type':'application/json'},
-      body: JSON.stringify(body),
-    }).then(x => x.json());
-    if (r.status) renderShows(r.status);
-    if ($('shOut_' + id)) $('shOut_' + id).textContent = r.ok ? '✓ Saved & rebuilt' : `✗ ${r.error || 'Failed'}`;
-    if (btn) setBtnFeedback(btn, 'saved', '✓ Saved', 1800);
-  } catch {
-    if ($('shOut_' + id)) $('shOut_' + id).textContent = '✗ Save failed';
-  }
-}
-
-async function uploadShowSong(id, inputEl) {
-  const file = inputEl && inputEl.files && inputEl.files[0];
-  if (!file) return;
-  if ($('shOut_' + id)) $('shOut_' + id).textContent = `Uploading & trimming ${file.name}…`;
-  try {
-    const fd = new FormData();
-    fd.append('file', file);
-    if ($('shStart_' + id)) fd.append('songStartSec', $('shStart_' + id).value || '0');
-    if ($('shDur_' + id)) fd.append('songDurationSec', $('shDur_' + id).value || '15');
-    const r = await fetch(`/api/shows/${encodeURIComponent(id)}/upload`, { method: 'POST', body: fd }).then(x => x.json());
-    if (r.status) renderShows(r.status);
-    if ($('shOut_' + id)) $('shOut_' + id).textContent = r.ok ? `✓ Swapped to ${file.name}` : `✗ ${r.error || 'Upload failed'}`;
-  } catch {
-    if ($('shOut_' + id)) $('shOut_' + id).textContent = '✗ Upload failed';
-  }
-}
-
-async function clearShowSong(id) {
-  const r = await fetch(`/api/shows/${encodeURIComponent(id)}/config`, {
-    method: 'POST',
-    headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({ clearSource: true }),
-  }).then(x => x.json());
-  if (r.status) renderShows(r.status);
 }
 
 async function saveFxHooks(extraBody) {
@@ -32668,7 +32232,7 @@ __SHOW_STUDIO_JS__
 </script>
 </body>
 </html>
-""".replace("__SHOW_STUDIO_CSS__", SHOW_STUDIO_CSS).replace("__SHOW_STUDIO_TOP_HTML__", SHOW_STUDIO_TOP_HTML).replace("__SHOW_STUDIO_ROUTING_HTML__", SHOW_STUDIO_ROUTING_HTML).replace("__SHOW_STUDIO_SCREENS_HTML__", SHOW_STUDIO_SCREENS_HTML).replace("__SHOW_STUDIO_TIMELINE_HTML__", SHOW_STUDIO_TIMELINE_HTML).replace("__SHOW_STUDIO_JS__", SHOW_STUDIO_JS)
+""".replace("__SHOW_STUDIO_CSS__", SHOW_STUDIO_CSS).replace("__SHOW_STUDIO_TOP_HTML__", SHOW_STUDIO_TOP_HTML).replace("__SHOW_STUDIO_ROUTING_HTML__", SHOW_STUDIO_ROUTING_HTML).replace("__SHOW_STUDIO_SCREENS_HTML__", SHOW_STUDIO_SCREENS_HTML).replace("__SHOW_STUDIO_TIMELINE_HTML__", SHOW_STUDIO_TIMELINE_HTML).replace("__SHOW_STUDIO_EDITOR_HTML__", SHOW_STUDIO_EDITOR_HTML).replace("__SHOW_STUDIO_JS__", SHOW_STUDIO_JS)
 
 
 def parse_http_range(range_header: str | None, file_size: int) -> tuple[int, int] | None | str:
@@ -35186,6 +34750,7 @@ def create_app(service: ArmoryCamService) -> Flask:
             total_sec=float(tot_raw) if tot_raw not in (None, "") else None,
             overlay_title=bool(body.get("overlayTitle", True)),
             include_music=bool(body.get("includeMusic", True)),
+            force=bool(body.get("force", True)),
         )
         if res.get("ok"):
             service.trigger_optiplex_config_backup_async()
@@ -35261,7 +34826,29 @@ def create_app(service: ArmoryCamService) -> Flask:
             return jsonify({"ok": False, "error": "No file uploaded"}), 400
         role = str(request.form.get("role") or "auto")
         data = f.read()
-        res = service.shows.save_inbox_upload(show_id, f.filename, data, role=role)
+        try:
+            res = service.shows.save_inbox_upload(show_id, f.filename, data, role=role)
+        except Exception as exc:
+            service.log.exception("Show inbox upload failed for %s", show_id)
+            return jsonify({"ok": False, "error": f"Upload could not be saved: {exc}"}), 500
+        return jsonify(res), (200 if res.get("ok") else 400)
+
+    @app.get("/api/shows/<show_id>/inbox/file/<path:filename>")
+    def api_show_inbox_file(show_id: str, filename: str) -> Response:
+        p = service.shows.inbox_file_path(show_id, filename)
+        if p is None:
+            return jsonify({"ok": False, "error": "Inbox file not found"}), 404
+        mime = {
+            ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm", ".mkv": "video/x-matroska",
+            ".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".ogg": "audio/ogg",
+        }.get(p.suffix.lower(), "application/octet-stream")
+        return _serve_mp4_from_root(p.parent, p.name, mimetype=mime)
+
+    @app.post("/api/shows/<show_id>/inbox/remove")
+    def api_show_inbox_remove(show_id: str) -> Response:
+        body = request.get_json(silent=True) or {}
+        fname = str(body.get("filename") or "") if isinstance(body, dict) else ""
+        res = service.shows.remove_inbox_file(show_id, fname)
         return jsonify(res), (200 if res.get("ok") else 400)
 
     @app.post("/api/shows/ai-architect")
@@ -35399,7 +34986,8 @@ def create_app(service: ArmoryCamService) -> Flask:
         body = request.get_json(silent=True) or {}
         if not isinstance(body, dict):
             return jsonify({"ok": False, "error": "Invalid show payload"}), 400
-        rebuild = bool(body.get("rebuild", True))
+        rebuild_raw = body.get("rebuild", True)
+        rebuild: bool | str = "auto" if str(rebuild_raw).strip().lower() == "auto" else bool(rebuild_raw)
         try:
             res = service.shows.update_show(show_id, body, rebuild=rebuild)
             service.trigger_optiplex_config_backup_async()

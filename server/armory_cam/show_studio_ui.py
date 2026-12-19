@@ -1,15 +1,17 @@
-"""Armory Show Studio UI sidecar module (Phases 1–3).
+"""Armory Show Studio UI sidecar module.
 
 Provides modular CSS, HTML fragments, and JS injected cleanly into Show Lab
 (`armory_cam_server.py`) without bloating the main server file:
   - AI Show Architect toolbar (+ New Show / Clone / Blank)
   - Dynamic 3-screen "Plays On" routing bar (Wallboard | Spin | Hisense)
     with honest `HDMI 0ms` vs `Wi-Fi Sync` vs `Off` badges
+  - "Main video" status strip (what the preview MP4 was built from + stale warning)
   - Audio waveform `<canvas>` with BPM, beat/bar ticks, drop line & click-to-seek
   - 4-lane clickable cue timeline (Lights, RGB Bar, Fog/WS M0..M3, Speech)
     + inline Cue Inspector (edit, nudge, color picker, wsMode 0..3, save)
   - 1-line AI Tweak + Auto-FX in Post copilot strip
-  - Flow Inbox drag-and-drop uploader & editable 4-act Veo prompt / single-act regen
+  - Single Show Editor (Video / Voice / Settings tabs) bound to the show selected in
+    the Room Preview, plus the compact show library list (`renderShows`)
 """
 
 from __future__ import annotations
@@ -72,6 +74,62 @@ SHOW_STUDIO_CSS = """
   .rs-ws-bar.ws-m2 .rs-ws-dot:nth-child(4n){animation-delay:.66s}
   .rs-ws-bar.ws-m3 .rs-ws-dot{background:rgb(var(--ws-rgb));box-shadow:0 0 10px rgba(var(--ws-rgb),.95)}
   .rs-ws-bar.ws-m3{animation:rsWsStrobe .18s steps(2) infinite}
+  /* Main-video status strip + single Show Editor + compact show library */
+  .st-vstatus{font-size:12px;color:#cbd5e1;background:#0b1220;border:1px solid #22344d;border-radius:10px;padding:7px 10px;margin-bottom:10px;line-height:1.45;overflow-wrap:anywhere}
+  .st-vstatus.stale{border-color:rgba(245,158,11,.6);background:rgba(245,158,11,.08)}
+  .st-vstatus:empty{display:none}
+  .st-vstale{margin-top:6px;color:#fcd34d;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+  .st-editor{background:#090d14;border:1px solid #2b405c;border-radius:16px;padding:12px 14px;margin-bottom:16px;box-shadow:0 12px 30px rgba(0,0,0,.35)}
+  .st-ed-head{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:8px}
+  .st-ed-title{font-size:15px;font-weight:900;color:#f8fafc;overflow-wrap:anywhere;min-width:0}
+  .st-tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;border-bottom:1px solid #1e293b;padding-bottom:8px}
+  .st-tab{background:#0f172a;border:1px solid #26374e;color:#cbd5e1;border-radius:999px;padding:6px 14px;font-size:12px;font-weight:800;cursor:pointer}
+  .st-tab.on{background:#1d4ed8;border-color:#3b82f6;color:#fff}
+  .st-tabs[hidden]{display:none}
+  .st-pane{display:flex;flex-direction:column;gap:10px}
+  .st-pane[hidden]{display:none}
+  .st-sec{background:#0b111b;border:1px solid #1c2a3d;border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:8px;min-width:0}
+  .st-sec-h{font-size:12px;font-weight:900;color:#e2e8f0}
+  .st-sub{font-size:11px;color:#94a3b8;font-weight:500;line-height:1.4;overflow-wrap:anywhere}
+  .st-hint{font-size:11px;color:#93c5fd;line-height:1.4}
+  .st-seg{display:flex;flex-wrap:wrap;gap:6px}
+  .st-seg-opt{display:inline-flex!important;align-items:center;gap:6px;margin:0!important;padding:6px 10px;border:1px solid #26374e;border-radius:9px;background:#0f172a;color:#e2e8f0!important;font-size:12px!important;font-weight:700;cursor:pointer}
+  .st-seg-opt input{width:auto;margin:0}
+  .st-seg-opt:has(input:checked){border-color:#3b82f6;background:rgba(59,130,246,.18)}
+  .st-slots{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+  .st-slot{background:#080d16;border:1px solid #223247;border-radius:10px;padding:8px;display:flex;flex-direction:column;gap:4px;min-width:0}
+  .st-slot.has{border-color:rgba(16,185,129,.45)}
+  .st-slot.unused{opacity:.55}
+  .st-slot-h{display:flex;justify-content:space-between;gap:4px;align-items:center;font-size:11px;font-weight:900;color:#f1f5f9}
+  .st-slot-hint{font-size:10px;color:#94a3b8;line-height:1.35}
+  .st-slot-file{font-size:11px;color:#e2e8f0;overflow-wrap:anywhere;min-height:30px}
+  .st-slot-file span{color:#94a3b8;font-size:10px}
+  .st-slot-acts{display:flex;gap:4px;flex-wrap:wrap;margin-top:auto}
+  .st-clip-player{position:relative;background:#000;border-radius:10px;overflow:hidden}
+  .st-clip-player[hidden]{display:none}
+  .st-clip-player video{width:100%;max-height:260px;display:block;background:#000}
+  .st-clip-player .st-clip-x{position:absolute;top:6px;right:6px;z-index:2}
+  .st-clip-player .st-clip-cap{position:absolute;left:8px;top:8px;font-size:11px;font-weight:800;color:#fff;background:rgba(0,0,0,.6);padding:2px 7px;border-radius:999px}
+  .st-grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px}
+  .st-grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px}
+  .st-checks{display:flex;flex-wrap:wrap;gap:8px 16px}
+  .st-check{display:inline-flex!important;align-items:center;gap:6px;margin:0!important;font-size:12px!important;color:#e2e8f0!important;cursor:pointer}
+  .st-check input{width:auto;margin:0}
+  .st-banner{font-size:12px;border-radius:10px;padding:8px 10px;background:rgba(59,130,246,.1);border:1px solid rgba(59,130,246,.4);color:#bfdbfe;display:flex;flex-wrap:wrap;gap:6px;align-items:center;overflow-wrap:anywhere}
+  .st-banner[hidden]{display:none}
+  .st-takes{display:flex;flex-direction:column;gap:6px}
+  .st-take{display:flex;align-items:center;gap:6px;flex-wrap:wrap;background:rgba(255,255,255,.04);padding:6px;border-radius:8px;font-size:11px}
+  .st-take audio{height:30px;flex:1;min-width:150px}
+  .st-lib-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;background:#0c1118;border:1px solid var(--line);border-radius:12px;padding:8px 10px}
+  .st-lib-row.sel{border-color:#3b82f6;box-shadow:0 0 0 1px rgba(59,130,246,.35)}
+  .st-lib-main{all:unset;box-sizing:border-box;cursor:pointer;display:flex;flex-direction:column;gap:3px;min-width:0;flex:1 1 220px}
+  .st-lib-main:focus-visible{outline:2px solid #3b82f6;border-radius:6px}
+  .st-lib-name{font-weight:900;font-size:13px;color:#f8fafc;overflow-wrap:anywhere}
+  .st-lib-sub{font-size:11px;color:#94a3b8;overflow-wrap:anywhere}
+  .st-lib-pills{display:flex;flex-wrap:wrap;gap:4px}
+  .st-lib-acts{display:inline-flex;gap:6px;flex-wrap:wrap}
+  .st-tl-head{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;justify-content:space-between;margin-top:12px;font-size:12px;font-weight:900;color:#e2e8f0}
+  @media(max-width:520px){.st-slots{grid-template-columns:repeat(2,minmax(0,1fr))}.st-slot-acts .btn{padding:5px 8px}.st-lib-acts .st-lib-edit{display:none}.st-lib-acts .btn{padding:6px 10px}.st-editor{padding:10px}.st-sec{padding:8px}}
 """
 
 SHOW_STUDIO_TOP_HTML = """
@@ -115,6 +173,7 @@ SHOW_STUDIO_TOP_HTML = """
 """
 
 SHOW_STUDIO_ROUTING_HTML = """
+          <div id="stVidStatus" class="st-vstatus" aria-live="polite"></div>
           <div class="rs-routing-bar" id="rsRoutingBar">
             <div class="rs-route-box">
               <span class="lbl">Wallboard · .204</span>
@@ -212,6 +271,7 @@ SHOW_STUDIO_SCREENS_HTML = """
 """
 
 SHOW_STUDIO_TIMELINE_HTML = """
+          <div class="st-tl-head"><span>💡 Lights &amp; FX timeline</span><span class="st-sub">Tap a chip to edit it · double-click a lane (or ＋ Stamp) to add a cue at the playhead · cue edits never re-bake the video</span></div>
           <div class="rs-wave-wrap">
             <canvas id="rsWaveCanvas" width="960" height="58" aria-label="Show audio waveform"></canvas>
             <span id="rsWaveBadge" class="rs-wave-badge">BPM: --</span>
@@ -278,6 +338,22 @@ SHOW_STUDIO_TIMELINE_HTML = """
             <button class="btn sm sec" id="rsAutoFxBtn" type="button">🪄 Auto-FX in Post</button>
           </div>
           <div id="rsStudioStatus" class="rs-studio-status"></div>
+"""
+
+SHOW_STUDIO_EDITOR_HTML = """
+        <div id="stEditorCard" class="st-editor">
+          <div class="st-ed-head">
+            <div class="st-ed-title">✏️ Edit show: <span id="stEdName">—</span></div>
+            <span id="stEdDirty" class="pill warn" hidden>Unsaved changes</span>
+          </div>
+          <div class="st-tabs" id="stEdTabs" role="tablist">
+            <button class="st-tab on" type="button" role="tab" data-st-tab="video">🎬 Video &amp; Clips</button>
+            <button class="st-tab" type="button" role="tab" data-st-tab="voice">🎙 Voice</button>
+            <button class="st-tab" type="button" role="tab" data-st-tab="settings">⚙ Settings</button>
+          </div>
+          <div id="stEdBody"><div class="st-sub">Pick a show in the Room Preview or the list below.</div></div>
+          <div id="stEdOut" class="rs-studio-status" aria-live="polite"></div>
+        </div>
 """
 
 SHOW_STUDIO_JS = r"""
@@ -350,8 +426,9 @@ function _rsApplyScreenRoutingMedia(spec) {
   if (!spec) return;
   const rt = _rsGetRouting(spec);
   _rsSyncRoutingUi(spec);
-  const compSrc = (spec.companionReady && spec.companionUrl) ? `${spec.companionUrl}?t=${_rsState.ver || 1}` : '';
-  const mainSrc = _rsState.isVideo ? `/api/shows/${encodeURIComponent(spec.id)}/show.mp4?t=${_rsState.ver || 1}` : '';
+  // Versioned URLs: the <video> only reloads when the rendered file actually changed on disk.
+  const compSrc = (spec.companionReady && spec.companionUrl) ? `${spec.companionUrl}?v=${spec.companionVer || 0}` : '';
+  const mainSrc = _rsState.isVideo ? `/api/shows/${encodeURIComponent(spec.id)}/show.mp4?v=${spec.showVideoVer || 0}_${spec.showVideoBytes || 0}` : '';
   const shortName = escHtml(String(spec.name || spec.id).split('·')[0].trim());
 
   const eyeTxt = spec.companionEyebrow || 'LIVE AT THE ARMORY';
@@ -828,7 +905,7 @@ function _rsWireStudioControlsOnce() {
     }).then(x => x.json());
     if (r && r.ok && r.show) {
       await loadShows();
-      loadRoomSim(r.show.id, false);
+      stSelectShow(r.show.id, { scrollTo: 'editor', force: true });
       _rsSetStudioStatus(`Created blank show: ${r.show.id}`, 'ok');
     } else {
       _rsSetStudioStatus(`✗ ${(r && r.error) || 'Create failed'}`, 'err');
@@ -842,7 +919,7 @@ function _rsWireStudioControlsOnce() {
     }).then(x => x.json());
     if (r && r.ok && r.show) {
       await loadShows();
-      loadRoomSim(r.show.id, false);
+      stSelectShow(r.show.id, { scrollTo: 'editor', force: true });
       _rsSetStudioStatus(`Cloned ${cur} → ${r.show.id}`, 'ok');
     } else {
       _rsSetStudioStatus(`✗ ${(r && r.error) || 'Clone failed'}`, 'err');
@@ -872,8 +949,8 @@ function _rsWireStudioControlsOnce() {
         $('archStatus').textContent = `✓ Created ${r.show.id}! ${r.summary || ''}`;
         $('rsArchitectDrawer').classList.remove('open');
         await loadShows();
-        loadRoomSim(r.show.id, false);
-        _rsSetStudioStatus(`✨ Created ${r.show.name} — ready for Veo/Flow clips!`, 'ok');
+        stSelectShow(r.show.id, { scrollTo: 'editor', force: true });
+        _rsSetStudioStatus(`✨ Created ${r.show.name} — add clips in the Video & Clips tab below.`, 'ok');
       } else {
         $('archStatus').textContent = `✗ ${(r && r.error) || 'Architect failed'}`;
       }
@@ -886,32 +963,1018 @@ function _rsWireStudioControlsOnce() {
   };
 }
 
-async function uploadShowInboxFile(showId, file, roleSelId) {
-  if (!file) return;
-  const role = ($(roleSelId) && $(roleSelId).value) || 'auto';
-  const out = $('shBakeOut_' + showId);
-  if (out) out.textContent = `Uploading ${file.name} (${role})…`;
-  const fd = new FormData();
-  fd.append('file', file);
-  fd.append('role', role);
+/* =====================================================================
+   Show Editor — ONE place to edit the show selected in the Room Preview.
+   The list below the preview only picks / previews / arms / fires shows.
+   Every save refreshes the preview automatically (versioned media URLs).
+   ===================================================================== */
+const _ST_ROLE_INFO = {
+  act1: { label: 'Act 1 · Opener', hint: (d) => `0 – ${d.a1}s (before the build)` },
+  act2: { label: 'Act 2 · Build-up', hint: (d) => `${d.a1}s – ${d.drop}s (drop)` },
+  act3: { label: 'Act 3 · Drop', hint: (d) => `${d.drop}s – end (${d.total}s)` },
+  full: { label: 'Full show (1 clip)', hint: () => 'One continuous clip — replaces Acts 1–3 when present' },
+  companion: { label: 'Companion loop', hint: () => 'Muted loop for screens set to “Companion”' },
+  music: { label: 'Music bed (optional)', hint: () => 'Replaces the song audio under the clips' },
+};
+const _ST_ROLE_ORDER = ['act1', 'act2', 'act3', 'full', 'companion', 'music'];
+const _ST_THEATER_OPTS = [
+  ['', 'None'], ['jenna', 'jenna (Missy UV/Gold)'], ['avenleigh', 'avenleigh (Pink VIP)'],
+  ['vip_prism', 'vip_prism (Modern Prism)'], ['vip_gold', 'vip_gold (Velvet Gold)'],
+  ['walkin', 'walkin (Crimson Comet)'], ['pr', 'pr (PR Gold Burst)'], ['thunder', 'thunder (Storm Indigo)'],
+  ['fireworks', 'fireworks (Pyro Sky)'], ['bench_hype', 'bench_hype (Forge Red)'],
+];
+const _st = {
+  renderedFor: '',
+  renderedKey: '',
+  tab: 'video',
+  dirty: { voice: false, settings: false },
+  inbox: null,
+  inboxFor: '',
+  busy: '',
+  autoBake: true,
+  openDet: new Set(),
+};
+const _clipGenPollTimers = {};
+
+function _stSpec(id) {
+  const sid = id || _rsState.showId;
+  return (latestShowsList || []).find(s => s.id === sid) || null;
+}
+function _stIsDirty() { return Boolean(_st.dirty.voice || _st.dirty.settings); }
+function _stSetOut(msg, cls) {
+  const el = $('stEdOut');
+  if (!el) return;
+  el.textContent = msg || '';
+  el.className = 'rs-studio-status' + (cls ? ' ' + cls : '');
+}
+function _stFmtClock(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  const t = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return d.toDateString() === new Date().toDateString() ? t : `${d.toLocaleDateString([], { month: 'short', day: 'numeric' })} ${t}`;
+}
+function _stTicker(label) {
+  const t0 = Date.now();
+  const tick = () => _stSetOut(`${label}… ${Math.round((Date.now() - t0) / 1000)}s`, '');
+  tick();
+  const iv = setInterval(tick, 1000);
+  return () => clearInterval(iv);
+}
+function _stRenderDirtyPill() {
+  const p = $('stEdDirty');
+  if (p) p.hidden = !_stIsDirty();
+}
+function _stMarkDirty(pane) {
+  if (!pane || !(pane in _st.dirty)) return;
+  _st.dirty[pane] = true;
+  _stRenderDirtyPill();
+}
+function _stBusy(kind) {
+  _st.busy = kind || '';
+  document.querySelectorAll('#stEdBody button, #stEdBody input[type=file], #stVidStatus button').forEach(b => {
+    if (b.closest('.tag-bar')) return;
+    b.disabled = Boolean(kind);
+  });
+  document.querySelectorAll('#stEdBody label.btn').forEach(l => { l.style.pointerEvents = kind ? 'none' : ''; l.style.opacity = kind ? '0.55' : ''; });
+}
+async function _stJson(resp) {
+  try { return await resp.json(); } catch { return { ok: false, error: `HTTP ${resp.status}` }; }
+}
+async function _stPost(url, body) {
   try {
-    const r = await fetch(`/api/shows/${encodeURIComponent(showId)}/inbox/upload`, { method: 'POST', body: fd }).then(x => x.json());
-    if (r && r.ok) {
-      if (out) out.textContent = `✓ Uploaded ${r.savedFile}` + (r.inbox && r.inbox.singleVideoMode ? ' (Single-Video Continuous Mode)' : '');
-      scanShowInbox(showId);
-    } else if (out) {
-      out.textContent = `✗ ${(r && r.error) || 'Upload failed'}`;
-    }
+    const resp = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+    return await _stJson(resp);
   } catch (e) {
-    if (out) out.textContent = `✗ Upload error: ${e}`;
+    return { ok: false, error: String(e && e.message || e) };
+  }
+}
+function _stEditKey(spec) {
+  if (!spec) return '';
+  const pick = ['name', 'enabled', 'triggers', 'announcerText', 'announcerVoice', 'voiceStyle', 'customIntroVoiceFile',
+    'denonVol', 'cubeMode', 'theaterScene', 'lightsOut', 'keepLightsOff', 'triggerFog', 'fogBurstSec', 'addCheer',
+    'songStartSec', 'songDurationSec', 'fadeOutSec', 'lightsFlashCount', 'djDropSec', 'videoHoldSec', 'videoMode',
+    'youtubeUrl', 'videoSourceFile', 'companionEyebrow', 'companionHeadline', 'companionFooter', 'companionPalette',
+    'veoPrompts', 'sourceFile', 'threeScreenVideo'];
+  return JSON.stringify(pick.map(k => spec[k]));
+}
+
+/* ---------- Compact show library (list under the editor) ---------- */
+function _stVideoLabel(s) {
+  if (!s.threeScreenVideo) return { txt: 'Audio + lights only', cls: '' };
+  if (!s.showVideoReady) return { txt: 'No video yet', cls: 'warn' };
+  const src = s.showVideoBuiltFrom === 'clips' ? 'AI/Flow clips' : 'Song video';
+  return { txt: `${src} · ${s.showVideoMb} MB`, cls: s.videoStale ? 'warn' : 'ok' };
+}
+function _stLibRowHtml(s, armedInfo) {
+  const id = escHtml(s.id);
+  const sel = s.id === _rsState.showId ? ' sel' : '';
+  const trigs = Array.isArray(s.triggers) ? s.triggers : [];
+  const trig = trigs.length ? `“Armory, ${escHtml(trigs[0])}”${trigs.length > 1 ? ` +${trigs.length - 1} more` : ''}` : 'No voice trigger';
+  const v = _stVideoLabel(s);
+  const isArmed = Boolean(armedInfo && armedInfo.armed && armedInfo.showId === s.id);
+  const armed = isArmed ? `<span class="pill ${armedInfo.ready ? 'ok' : 'warn'}">🎯 ${armedInfo.ready ? 'READY' : 'ARMING'}</span>` : '';
+  const stale = (s.threeScreenVideo && s.videoStale) ? `<span class="pill warn" title="${escHtml(s.videoStaleReason || '')}">⚠ Video out of date</span>` : '';
+  const off = s.enabled === false ? '<span class="pill">Disabled</span>' : '';
+  return `
+    <div class="st-lib-row${sel}" data-showid="${id}">
+      <button type="button" class="st-lib-main" onclick="stSelectShow('${id}', { scrollTo: 'editor' })" title="Edit this show">
+        <span class="st-lib-name">${escHtml(s.name)}</span>
+        <span class="st-lib-sub">${trig}</span>
+        <span class="st-lib-pills"><span class="pill ${v.cls}">🎬 ${escHtml(v.txt)}</span>${stale}${armed}${off}</span>
+      </button>
+      <span class="st-lib-acts">
+        <button class="btn sm sec st-lib-edit" type="button" onclick="stSelectShow('${id}', { scrollTo: 'editor' })">✏️ Edit</button>
+        <button class="btn sm ok" type="button" title="Play it in the Room Preview (no hardware)" onclick="previewShow('${id}')">▶ Preview</button>
+        ${s.threeScreenVideo ? `<button class="btn sm sec" type="button" title="Silently wake TVs onto black standby &amp; buffer the MP4" onclick="armShow('${id}')">🎯 Arm</button>` : ''}
+        <button class="btn sm" type="button" title="Fire live in the gym (Denon ${escHtml(s.denonVol)})" onclick="fireShow('${id}')">🔥 Fire</button>
+      </span>
+    </div>`;
+}
+
+function renderShows(data) {
+  const grid = $('shGrid');
+  if (!grid || !data) return;
+  syncShowActiveBadge(data.active || {});
+  syncShowArmedBadge(data.armed || {});
+  populateFxHookInputs(data.fxHooks || {});
+  const allShows = Array.isArray(data.shows) ? data.shows : [];
+  latestShowsList = allShows;
+  window._stLastStatus = data;
+  populateRoomSimSelect(allShows);
+  const armedInfo = data.armed || {};
+  const ryder = allShows.find(s => s.id === 'ryder_walkin');
+  populateRyderDevPanel(ryder, data.voices || [], Boolean(data.kokoroReady), data.stageClients || {}, data.ttsProviders || null);
+  const others = allShows.filter(s => s.id !== 'ryder_walkin');
+  if ($('shCountPill')) $('shCountPill').textContent = `${others.length} show${others.length === 1 ? '' : 's'}`;
+  grid.innerHTML = others.length
+    ? others.map(s => _stLibRowHtml(s, armedInfo)).join('')
+    : '<div style="color:var(--mut);font-size:12px">No other shows configured.</div>';
+  stSyncEditor(false);
+}
+
+/* ---------- Selection: the Room Preview, the editor and the list always agree ---------- */
+function stSelectShow(id, opts = {}) {
+  if (!id) return false;
+  const changing = id !== _rsState.showId;
+  if (changing && (_stIsDirty() || _rsCuesDirty)) {
+    const cur = _stSpec(_rsState.showId);
+    if (!confirm(`Discard unsaved changes to “${(cur && cur.name) || _rsState.showId}”?`)) {
+      if ($('rsShowSelect')) $('rsShowSelect').value = _rsState.showId;
+      return false;
+    }
+  }
+  if (changing) {
+    _st.dirty = { voice: false, settings: false };
+    loadRoomSim(id, Boolean(opts.play));
+  } else if (opts.play) {
+    playRoomSim();
+  }
+  stSyncEditor(changing || Boolean(opts.force));
+  document.querySelectorAll('#shGrid .st-lib-row').forEach(r => r.classList.toggle('sel', r.getAttribute('data-showid') === id));
+  if (opts.scrollTo) {
+    const el = $(opts.scrollTo === 'editor' ? 'stEditorCard' : 'roomSimCard');
+    if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  return true;
+}
+
+function _stRenderVideoStatus(spec) {
+  const el = $('stVidStatus');
+  if (!el) return;
+  if (!spec) { el.innerHTML = ''; el.className = 'st-vstatus'; return; }
+  const sid = escHtml(spec.id);
+  if (!spec.threeScreenVideo) {
+    el.className = 'st-vstatus';
+    el.innerHTML = `🔊 <b>Audio + lights show</b> (no screens) · ${spec.previewReady ? `${Number(spec.previewDurationSec || 0).toFixed(1)} s mix ready` : 'mix not built yet'}`;
+    return;
+  }
+  let line;
+  if (spec.showVideoReady) {
+    const src = spec.showVideoBuiltFrom === 'clips' ? 'baked from your AI / Flow clips' : 'built from the song music video';
+    const when = spec.showVideoBuiltAt ? ` · built ${_stFmtClock(spec.showVideoBuiltAt)}` : '';
+    line = `🎬 <b>Main video</b> ${src} · ${spec.showVideoMb} MB · ${Number(spec.showVideoDurationSec || 0).toFixed(1)} s${when}`;
+  } else {
+    line = '🎬 <b>No show video has been built yet.</b>';
+  }
+  let stale = '';
+  if (spec.videoStale) {
+    const lbl = spec.videoModeResolved === 'clips' ? '⚡ Re-bake from clips' : '↻ Rebuild video';
+    stale = `<div class="st-vstale">⚠ ${escHtml(spec.videoStaleReason || 'The show video is out of date.')} The preview is playing the old video. <button class="btn sm ok" type="button" onclick="stRebuildVideo('${sid}', this)">${lbl}</button></div>`;
+  }
+  el.className = 'st-vstatus' + (spec.videoStale ? ' stale' : '');
+  el.innerHTML = line + stale;
+}
+
+function stSyncEditor(force) {
+  const spec = _stSpec(_rsState.showId);
+  _stRenderVideoStatus(spec);
+  if (!spec) return;
+  if ($('stEdName')) $('stEdName').textContent = spec.name || spec.id;
+  const key = _stEditKey(spec);
+  const sameShow = _st.renderedFor === spec.id;
+  if (force || !sameShow || (!_stIsDirty() && key !== _st.renderedKey)) {
+    _stRenderEditorBody(spec);
+  } else {
+    _stRefreshDynamic(spec);
   }
 }
 
-function handleInboxDrop(ev, showId, roleSelId) {
+function _stShowTab(tab) {
+  _st.tab = tab || 'video';
+  document.querySelectorAll('#stEditorCard .st-tab').forEach(b => {
+    const on = b.getAttribute('data-st-tab') === _st.tab;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+  });
+  document.querySelectorAll('#stEdBody .st-pane').forEach(p => { p.hidden = p.getAttribute('data-st-pane') !== _st.tab; });
+}
+
+function _stRenderEditorBody(spec) {
+  const body = $('stEdBody');
+  if (!body || !spec) return;
+  if (_st.renderedFor !== spec.id) _stSetOut('', '');
+  _st.renderedFor = spec.id;
+  _st.renderedKey = _stEditKey(spec);
+  _st.dirty = { voice: false, settings: false };
+  _stRenderDirtyPill();
+  const tabs = $('stEdTabs');
+  if (spec.id === 'ryder_walkin') {
+    if (tabs) tabs.hidden = true;
+    body.innerHTML = `<div class="st-banner">Ryder's debut has its own detailed editor (speech boxes, timed FX, custom voice uploads).
+      <button class="btn sm" type="button" onclick="if ($('devRyderBox')) { $('devRyderBox').open = true; $('devRyderBox').scrollIntoView({ behavior: 'smooth', block: 'start' }); }">Open the Ryder editor ↓</button></div>`;
+    return;
+  }
+  if (tabs) tabs.hidden = false;
+  body.innerHTML = `
+    <div class="st-pane" data-st-pane="video">${_stVideoPaneHtml(spec)}</div>
+    <div class="st-pane" data-st-pane="voice">${_stVoicePaneHtml(spec)}</div>
+    <div class="st-pane" data-st-pane="settings">${_stSettingsPaneHtml(spec)}</div>`;
+  body.querySelectorAll('[data-st-dirty]').forEach(el => {
+    const pane = el.getAttribute('data-st-dirty');
+    el.addEventListener('input', () => _stMarkDirty(pane));
+    el.addEventListener('change', () => _stMarkDirty(pane));
+  });
+  body.querySelectorAll('.st-pane[data-st-pane="voice"] .tag-bar').forEach(tb => tb.addEventListener('click', (e) => {
+    if (e.target && e.target.closest && e.target.closest('.tag-chip')) _stMarkDirty('voice');
+  }));
+  body.querySelectorAll('details[data-st-det]').forEach(d => {
+    const k = d.getAttribute('data-st-det');
+    if (_st.openDet.has(k)) d.open = true;
+    d.addEventListener('toggle', () => { if (d.open) _st.openDet.add(k); else _st.openDet.delete(k); });
+  });
+  _stShowTab(_st.tab);
+  _stRefreshDynamic(spec);
+  if (_st.inboxFor !== spec.id) {
+    _st.inbox = null;
+    stLoadInbox(spec.id);
+  } else {
+    _stRenderSlots(spec);
+    _stRenderTakes(spec);
+  }
+  if (_st.busy) _stBusy(_st.busy);
+}
+
+function _stRefreshDynamic(spec) {
+  if (!spec) return;
+  const id = spec.id;
+  const hint = $('stModeHint_' + id);
+  if (hint) {
+    const mode = spec.videoMode || 'auto';
+    const res = spec.videoModeResolved || 'source';
+    const using = res === 'clips' ? 'your AI / Flow clips' : 'the song music video';
+    hint.textContent = mode === 'auto'
+      ? `Auto → using ${using}${res === 'clips' ? ' (this show has clips).' : ' (no clips yet — add one below and Auto switches to clips).'}`
+      : `Using ${using}.`;
+  }
+  const srcInfo = $('stSrcInfo_' + id);
+  if (srcInfo) {
+    srcInfo.textContent = spec.videoUploaded
+      ? `Current song video: ${spec.videoSourceFile}`
+      : 'No song video downloaded yet.';
+  }
+  const lockNote = $('stLockNote_' + id);
+  if (lockNote) lockNote.hidden = !spec.customIntroVoiceFile;
+  _stRenderSlots(spec);
+}
+
+/* ---------- Pane markup ---------- */
+function _stVideoPaneHtml(spec) {
+  const id = escHtml(spec.id);
+  if (!spec.threeScreenVideo) {
+    return `<div class="st-banner">This is an audio + lights show (it doesn't use the TVs). Edit it in the Voice and Settings tabs.</div>`;
+  }
+  const st = window._stLastStatus || {};
+  const mode = spec.videoMode || 'auto';
+  const seg = [
+    ['auto', 'Auto', 'Clips when the show has any, otherwise the song video'],
+    ['clips', 'AI / Flow clips', 'Bake the main video from the clip slots below'],
+    ['source', 'Song music video', 'Classic: intro + the downloaded / uploaded song video'],
+  ].map(([v, l, t]) => `<label class="st-seg-opt" title="${t}"><input type="radio" name="stVidMode_${id}" value="${v}" ${mode === v ? 'checked' : ''} onchange="stSetVideoMode('${id}', this.value)"> ${l}</label>`).join('');
+  const compLib = Array.isArray(st.companionLibrary) ? st.companionLibrary : [];
+  const compOpts = compLib.length
+    ? compLib.map(c => `<option value="${escHtml(c.filename)}">${escHtml(c.filename)} (${c.durationSec ? c.durationSec + 's · ' : ''}${c.sizeMb} MB)</option>`).join('')
+    : '<option value="">No saved companion clips yet</option>';
+  const vp = spec.veoPrompts || {};
+  const veoCards = ['act1', 'act2', 'act3', 'companion'].map(role => `
+      <div class="veo-prompt-card">
+        <div class="veo-prompt-head">
+          <span>${role}</span>
+          <span style="display:inline-flex;gap:4px">
+            <button class="btn sm sec" type="button" title="Copy prompt" onclick="copyVeoPrompt('${id}','${role}')">📋</button>
+            <button class="btn sm" type="button" title="Regenerate only this clip" onclick="regenSingleVeoAct('${id}','${role}',this)">↻ Regen</button>
+          </span>
+        </div>
+        <textarea id="shVeoP_${id}_${role}" placeholder="Optional custom Veo 3.1 / Flow prompt for ${role}…">${escHtml(vp[role] || '')}</textarea>
+      </div>`).join('');
+  const pal = spec.companionPalette || 'sphere_gold';
+  const palOpts = [['sphere_gold', 'Sphere Gold / UV'], ['pink_vip', 'Pink VIP Stage'], ['prism', 'Modern Prism']]
+    .map(([v, l]) => `<option value="${v}" ${pal === v ? 'selected' : ''}>${l}</option>`).join('');
+  return `
+    <div class="st-sec">
+      <div class="st-sec-h">Where the main video comes from</div>
+      <div class="st-seg" role="radiogroup" aria-label="Main video source">${seg}</div>
+      <div class="st-hint" id="stModeHint_${id}"></div>
+    </div>
+    <div class="st-sec">
+      <div class="st-sec-h">AI / Flow clips <span class="st-sub">— tap Add / Replace on a slot, or drop files named act1…, act2…, act3…, full_show…, companion…, music…</span></div>
+      <div class="st-slots" id="stSlots_${id}"><div class="st-sub">Loading clips…</div></div>
+      <div id="stClipPlayer_${id}" class="st-clip-player" hidden></div>
+      <div class="inb-dropzone" ondragover="event.preventDefault(); this.classList.add('drag');" ondragleave="this.classList.remove('drag');" ondrop="stHandleDrop(event,'${id}')">
+        <span>📂 Drop one or more clips here — each goes to the slot its file name matches</span>
+        <label class="btn sm sec" style="margin:0;cursor:pointer">Choose files…<input type="file" hidden multiple accept=".mp4,.mov,.mkv,.webm,.wav,.mp3,.m4a,.ogg" onchange="stUploadFiles('${id}', this.files, 'auto'); this.value='';"></label>
+      </div>
+      <label class="st-check"><input type="checkbox" id="stAutoBake_${id}" ${_st.autoBake ? 'checked' : ''} onchange="_st.autoBake = this.checked"> Re-bake the show video automatically after I add or replace clips</label>
+      <div class="ctrl-row" style="margin-top:0">
+        <select id="shBakePreset_${id}" style="width:auto;min-width:150px" aria-label="Title overlay palette">${palOpts}</select>
+        <button class="btn ok" type="button" id="stBakeBtn_${id}" onclick="stBake('${id}', this)">⚡ Bake show video</button>
+        <a class="btn sm sec" href="/stage?role=preview&amp;mode=companion&amp;previewShow=${id}&amp;demo=1" target="_blank" rel="noopener">🖥 Open companion screen</a>
+      </div>
+      <details class="sh-sub" data-st-det="veo">
+        <summary>✨ Generate new clips with AI (Veo 3.1)</summary>
+        <div class="sh-sub-body">
+          <div class="st-sub">Writes new Act 1–3 + companion clips into this show (the old ones are replaced). Takes several minutes; you can keep editing meanwhile.</div>
+          <div class="ctrl-row" style="margin-top:0;flex-wrap:wrap;gap:6px">
+            <select id="shVidEng_${id}" style="width:auto;min-width:170px" aria-label="Video engine">
+              <option value="veo31" ${st.vertexVeoReady ? 'selected' : ''}>Veo 3.1 Flagship (Vertex AI)</option>
+              <option value="veo31_fast">Veo 3.1 Fast (Vertex AI)</option>
+              <option value="omni" ${st.vertexVeoReady ? '' : 'selected'}>Gemini Omni 1.2 Flash</option>
+            </select>
+            <select id="shVidRes_${id}" style="width:auto;min-width:130px" aria-label="Resolution" title="Main clip resolution (Companion auto-uses 720p unless 4K Wide Split is chosen)">
+              <option value="1080p" selected>1080p (Recommended)</option>
+              <option value="720p">720p (Draft)</option>
+              <option value="4k">4K (Wide Split)</option>
+            </select>
+            ${st.vertexVeoReady ? '<span class="pill ok">VEO 3.1 READY</span>' : ''}
+            <button class="btn sm" type="button" id="shGenClipsBtn_${id}" onclick="genShowClips('${id}', this)">✨ Generate AI Sphere Clips</button>
+          </div>
+          <div class="veo-prompt-grid">${veoCards}</div>
+          <div class="ctrl-row" style="margin-top:4px"><button class="btn sm ok" type="button" onclick="saveVeoPrompts('${id}')">💾 Save prompts</button></div>
+        </div>
+      </details>
+      <details class="sh-sub" data-st-det="complib">
+        <summary>📚 Reuse a saved companion clip</summary>
+        <div class="sh-sub-body">
+          <div class="ctrl-row" style="margin-top:0;flex-wrap:wrap;gap:6px">
+            <select id="shCompLib_${id}" style="width:auto;min-width:0;max-width:100%;font-size:11px" aria-label="Companion library">${compOpts}</select>
+            <button class="btn sm sec" type="button" onclick="applyCompanionFromLib('${id}')">Use this companion</button>
+          </div>
+        </div>
+      </details>
+    </div>
+    <details class="sh-sub" id="stSrcDet_${id}" ${spec.videoModeResolved === 'source' ? 'open' : ''}>
+      <summary>🎵 Song music video <span class="st-sub" style="margin-left:4px">(also the audio under your clips unless a Music file is added)</span></summary>
+      <div class="sh-sub-body">
+        <div class="st-sub" id="stSrcInfo_${id}"></div>
+        <div><label for="shYt_${id}">YouTube link</label><input id="shYt_${id}" type="text" value="${escHtml(spec.youtubeUrl || '')}" placeholder="https://www.youtube.com/watch?v=…"></div>
+        <div class="ctrl-row" style="margin-top:0">
+          <button class="btn sm" type="button" onclick="stFetchYoutube('${id}', this)">⬇ Download from YouTube &amp; rebuild</button>
+          <label class="btn sm sec" style="margin:0;cursor:pointer">Upload a video file…<input type="file" hidden accept=".mp4,.mkv,.mov,.webm" onchange="stUploadSourceVideo('${id}', this)"></label>
+          <button class="btn sm sec" type="button" onclick="stRebuildVideo('${id}', this)">↻ Rebuild video</button>
+        </div>
+      </div>
+    </details>`;
+}
+
+function _stVoicePaneHtml(spec) {
+  const id = escHtml(spec.id);
+  const st = window._stLastStatus || {};
+  const voices = (Array.isArray(st.voices) && st.voices.length) ? st.voices : devRyVoicesCache;
+  const voiceOpts = buildGroupedVoiceOptionsHtml(voices, spec.announcerVoice || 'kokoro:onyx_fenrir_epic');
+  const isPr = spec.kind === 'pr_drop';
+  return `
+    <div class="st-sec">
+      <div id="stLockNote_${id}" class="st-banner" ${spec.customIntroVoiceFile ? '' : 'hidden'}>
+        🔒 A recorded take is locked in — the show plays that take, so script/voice edits below won't be heard until you stop using it.
+        <button class="btn sm sec" type="button" onclick="stUnlockTake('${id}', this)">Stop using the locked take</button>
+      </div>
+      ${isPr ? '<div class="st-sub">PR drops play the song + crowd; the announcer script is optional.</div>' : ''}
+      <div>
+        <label for="shAnn_${id}">Announcer script (supports <code>[excited]</code>, <code>[shouting]</code>, <code>[speed:+10%]</code>, <code>[vol:+3dB]</code>, <code>[pause:350ms]</code>)</label>
+        <textarea id="shAnn_${id}" rows="3" data-st-dirty="voice">${escHtml(spec.announcerText || '')}</textarea>
+        ${buildInlineTagBarHtml('shAnn_' + spec.id)}
+      </div>
+      <div class="st-grid2">
+        <div><label for="shVoice_${id}">Voice</label><select id="shVoice_${id}" data-st-dirty="voice">${voiceOpts}</select></div>
+        <div><label for="shStyle_${id}">Acting style / direction</label><input id="shStyle_${id}" type="text" value="${escHtml(spec.voiceStyle || '')}" placeholder="Electric hype announcer…" data-st-dirty="voice"></div>
+      </div>
+      <audio class="show-audio" id="shAudio_${id}" controls preload="none" src="/api/shows/${id}/preview.wav"></audio>
+      <div class="ctrl-row" style="margin-top:0">
+        <button class="btn sm ok" type="button" onclick="auditionShowVoice('${id}', this)">🎙 Test voice (doesn't change the show)</button>
+        <button class="btn sm" type="button" id="stSaveVoiceBtn_${id}" onclick="stSaveVoice('${id}', this)">💾 Save voice &amp; update show</button>
+        <span id="shOut_${id}" class="st-sub"></span>
+      </div>
+    </div>
+    <div class="st-sec">
+      <div class="st-sec-h">Studio takes <span class="st-sub">— generate 3 versions of the script, listen, then lock your favorite</span></div>
+      <div class="ctrl-row" style="margin-top:0">
+        <select id="shTakeEng_${id}" style="width:auto;min-width:145px" aria-label="Take engine">
+          <option value="gemini">Gemini HD (3 voices)</option>
+          <option value="elevenlabs">ElevenLabs v3 (3 takes)</option>
+          <option value="kokoro">Kokoro Local (3 mixes)</option>
+        </select>
+        <button class="btn sm ok" type="button" onclick="genShowTakes('${id}', this)">🎙 Generate 3 takes</button>
+      </div>
+      <div id="shTakesList_${id}" class="st-takes"></div>
+    </div>`;
+}
+
+function _stSettingsPaneHtml(spec) {
+  const id = escHtml(spec.id);
+  const num = (v, d) => (v == null || v === '' ? d : v);
+  const theaterOpts = _ST_THEATER_OPTS.map(([v, l]) => `<option value="${v}" ${(spec.theaterScene || '') === v ? 'selected' : ''}>${l}</option>`).join('');
+  const cubeOpts = ['duck', 'takeover', 'overlay'].map(m => `<option value="${m}" ${spec.cubeMode === m ? 'selected' : ''}>${m}</option>`).join('');
+  const vid = Boolean(spec.threeScreenVideo);
+  return `
+    <div class="st-sec">
+      <div class="st-grid2">
+        <div><label for="shName_${id}">Show name</label><input id="shName_${id}" type="text" value="${escHtml(spec.name || '')}" data-st-dirty="settings"></div>
+        <div style="display:flex;align-items:flex-end"><label class="st-check"><input id="shEnabled_${id}" type="checkbox" ${spec.enabled !== false ? 'checked' : ''} data-st-dirty="settings"> Enabled (voice triggers work)</label></div>
+      </div>
+      <div><label for="shTrig_${id}">Voice triggers — one per line (you say “Armory, …”)</label>
+        <textarea id="shTrig_${id}" rows="2" data-st-dirty="settings">${escHtml((spec.triggers || []).join('\n'))}</textarea></div>
+    </div>
+    <div class="st-sec">
+      <div class="st-sec-h">Room</div>
+      <div class="st-grid3">
+        <div><label for="shVol_${id}">Denon volume (30–75)</label><input id="shVol_${id}" type="number" min="30" max="75" value="${escHtml(num(spec.denonVol, 70))}" data-st-dirty="settings"></div>
+        <div><label for="shMode_${id}">Fire TV Cube audio</label><select id="shMode_${id}" data-st-dirty="settings">${cubeOpts}</select></div>
+        <div><label for="shTheater_${id}">Fogger LED scene</label><select id="shTheater_${id}" data-st-dirty="settings">${theaterOpts}</select></div>
+        <div><label for="shFogSec_${id}">Fog burst at start (s)</label><input id="shFogSec_${id}" type="number" min="0" max="15" step="0.5" value="${escHtml(num(spec.fogBurstSec, 0))}" data-st-dirty="settings"></div>
+      </div>
+      <div class="st-checks">
+        <label class="st-check"><input id="shLightsOut_${id}" type="checkbox" ${spec.lightsOut ? 'checked' : ''} data-st-dirty="settings"> House lights off at start</label>
+        <label class="st-check"><input id="shKeepDark_${id}" type="checkbox" ${spec.keepLightsOff ? 'checked' : ''} data-st-dirty="settings"> Keep house lights off during the drop</label>
+        <label class="st-check"><input id="shFog_${id}" type="checkbox" ${spec.triggerFog ? 'checked' : ''} data-st-dirty="settings"> Fog at start</label>
+        <label class="st-check"><input id="shCheer_${id}" type="checkbox" ${spec.addCheer ? 'checked' : ''} data-st-dirty="settings"> Crowd cheer</label>
+      </div>
+    </div>
+    <div class="st-sec">
+      <div class="st-sec-h">Timing</div>
+      <div class="st-grid3">
+        ${vid ? `<div><label for="shDrop_${id}">Drop at (s)</label><input id="shDrop_${id}" type="number" min="0" max="25" step="0.01" value="${escHtml(num(spec.djDropSec, 0))}" data-st-dirty="settings"></div>
+        <div><label for="shHold_${id}">Show length (s)</label><input id="shHold_${id}" type="number" min="5" max="300" step="0.1" value="${escHtml(num(spec.videoHoldSec, 37))}" data-st-dirty="settings"></div>` : ''}
+        <div><label for="shStart_${id}">Song start (s)</label><input id="shStart_${id}" type="number" min="0" step="0.25" value="${escHtml(num(spec.songStartSec, 0))}" data-st-dirty="settings"></div>
+        <div><label for="shDur_${id}">Song length (s, 0 = auto)</label><input id="shDur_${id}" type="number" min="0" max="65" step="0.5" value="${escHtml(num(spec.songDurationSec, 15))}" data-st-dirty="settings"></div>
+        <div><label for="shFade_${id}">Fade out (s)</label><input id="shFade_${id}" type="number" min="0.3" max="10" step="0.2" value="${escHtml(num(spec.fadeOutSec, 2.5))}" data-st-dirty="settings"></div>
+        <div><label for="shFlash_${id}">Intro light flashes (0–6)</label><input id="shFlash_${id}" type="number" min="0" max="6" step="1" value="${escHtml(num(spec.lightsFlashCount, 0))}" data-st-dirty="settings"></div>
+      </div>
+      <div class="ctrl-row" style="margin-top:0">
+        <label class="btn sm sec" style="margin:0;cursor:pointer">Swap song (.mp3/.wav)…<input id="shFile_${id}" type="file" hidden accept=".mp3,.wav,.m4a,.ogg" onchange="uploadShowSong('${id}', this)"></label>
+        ${spec.sourceUploaded ? `<button class="btn sm sec" type="button" onclick="clearShowSong('${id}')">Revert to demo track</button>` : ''}
+        <span class="st-sub">${spec.sourceUploaded ? `Song: ${escHtml(spec.sourceFile)}` : (vid && spec.videoUploaded ? `Show audio comes from the song video (${escHtml(spec.videoSourceFile)}) — change it under Video &amp; Clips → Song music video` : 'Song: built-in demo track')}</span>
+      </div>
+    </div>
+    ${vid ? `<div class="st-sec">
+      <div class="st-sec-h">Title text <span class="st-sub">— shown on the companion screens and over the main video</span></div>
+      <div class="st-grid3">
+        <div><label for="shCompEye_${id}">Small line above</label><input id="shCompEye_${id}" type="text" value="${escHtml(spec.companionEyebrow || '')}" data-st-dirty="settings"></div>
+        <div><label for="shCompHead_${id}">Headline</label><input id="shCompHead_${id}" type="text" value="${escHtml(spec.companionHeadline || '')}" data-st-dirty="settings"></div>
+        <div><label for="shCompFoot_${id}">Small line below</label><input id="shCompFoot_${id}" type="text" value="${escHtml(spec.companionFooter || '')}" data-st-dirty="settings"></div>
+      </div>
+    </div>` : ''}
+    <div class="ctrl-row" style="margin-top:0">
+      <button class="btn" type="button" id="stSaveSetBtn_${id}" onclick="stSaveSettings('${id}', this)">💾 Save settings</button>
+      <span class="st-sub">The video only re-bakes if you changed something that is part of it (timing, song, title text…).</span>
+    </div>`;
+}
+
+/* ---------- Clip slots ---------- */
+function _stSlotItems() {
+  const inb = _st.inbox;
+  const byRole = {};
+  const extras = [];
+  if (!inb) return { byRole, extras };
+  (inb.clips || []).forEach(c => {
+    if (['act1', 'act2', 'act3', 'full'].includes(c.role) && !byRole[c.role]) byRole[c.role] = c;
+    else extras.push(c);
+  });
+  if (inb.companion) byRole.companion = inb.companion;
+  if (Array.isArray(inb.music) && inb.music.length) byRole.music = inb.music[0];
+  return { byRole, extras };
+}
+
+function _stRenderSlots(spec) {
+  if (!spec) return;
+  const box = $('stSlots_' + spec.id);
+  if (!box) return;
+  if (_st.inboxFor !== spec.id || !_st.inbox) { box.innerHTML = '<div class="st-sub">Loading clips…</div>'; return; }
+  const id = escHtml(spec.id);
+  const { byRole, extras } = _stSlotItems();
+  const drop = Number(spec.djDropSec || 13.67);
+  const total = Number(spec.videoHoldSec || 37);
+  const d = { drop: drop.toFixed(2), total: total.toFixed(1), a1: Math.min(8, drop * 0.58).toFixed(2) };
+  const single = Boolean(_st.inbox.singleVideoMode);
+  const html = _ST_ROLE_ORDER.map(role => {
+    const c = byRole[role];
+    const info = _ST_ROLE_INFO[role];
+    const unused = single && ['act1', 'act2', 'act3'].includes(role) && c;
+    const fileHtml = c
+      ? `${escHtml(c.name)}<br><span>${c.durationSec ? `${c.durationSec} s · ` : ''}${c.sizeMb} MB${c.modifiedAt ? ` · ${_stFmtClock(c.modifiedAt)}` : ''}</span>`
+      : '<span>Empty</span>';
+    const accept = role === 'music' ? '.wav,.mp3,.m4a,.ogg' : '.mp4,.mov,.mkv,.webm';
+    return `
+      <div class="st-slot ${c ? 'has' : 'empty'}${unused ? ' unused' : ''}" data-role="${role}">
+        <div class="st-slot-h"><span>${info.label}</span>${unused ? '<span class="pill">not used</span>' : ''}</div>
+        <div class="st-slot-hint">${unused ? 'The Full show clip takes over' : info.hint(d)}</div>
+        <div class="st-slot-file">${fileHtml}</div>
+        <div class="st-slot-acts">
+          ${c && c.url ? `<button class="btn sm sec" type="button" title="Watch / listen" onclick="stPreviewSlot('${id}','${role}')">▶</button>` : ''}
+          <label class="btn sm ${c ? 'sec' : 'ok'}" style="margin:0;cursor:pointer">${c ? 'Replace…' : 'Add…'}<input type="file" hidden accept="${accept}" onchange="stUploadFiles('${id}', this.files, '${role}'); this.value='';"></label>
+          ${c ? `<button class="btn sm red" type="button" title="Take this clip out of the show (kept in _replaced)" onclick="stRemoveSlot('${id}','${role}')">✕</button>` : ''}
+        </div>
+      </div>`;
+  }).join('');
+  const extraHtml = extras.length
+    ? `<div class="st-slot" style="grid-column:1/-1"><div class="st-slot-h"><span>Other clips in this show's inbox</span></div>
+        <div class="st-slot-hint">${byRole.act1 || byRole.act2 || byRole.act3 || byRole.full ? 'Not used — rename to act1… / act2… / act3… or remove.' : 'Used in name order as Act 1 → 2 → 3.'}</div>
+        <div class="st-slot-file">${extras.map(c => `${escHtml(c.name)} <span>(${c.durationSec}s · ${c.sizeMb} MB)</span>`).join('<br>')}</div></div>`
+    : '';
+  box.innerHTML = html + extraHtml;
+  if (_st.busy) _stBusy(_st.busy);
+}
+
+function _stRenderTakes(spec) {
+  if (!spec) return;
+  const el = $('shTakesList_' + spec.id);
+  if (!el || _st.inboxFor !== spec.id || !_st.inbox) return;
+  const id = escHtml(spec.id);
+  const takes = Array.isArray(_st.inbox.takes) ? _st.inbox.takes : [];
+  el.innerHTML = takes.length
+    ? takes.map((tk, i) => `
+        <div class="st-take">
+          <span style="font-weight:700;min-width:110px">${escHtml(tk.label)} (${tk.durationSec}s)</span>
+          <audio controls preload="none" src="${escHtml(tk.url)}"></audio>
+          <button class="btn sm" type="button" onclick="stLockTakeIdx('${id}', ${i}, this)">🔒 Use this take</button>
+        </div>`).join('')
+    : '<div class="st-sub">No takes yet — generate 3 above.</div>';
+}
+
+async function stLoadInbox(id) {
+  const sid = id || _rsState.showId;
+  if (!sid) return null;
+  try {
+    const r = await _stJson(await fetch(`/api/shows/${encodeURIComponent(sid)}/inbox`));
+    if (!r || !r.ok) {
+      if (_rsState.showId === sid) _stSetOut(`✗ Could not read this show's clips: ${(r && r.error) || 'error'}`, 'err');
+      return null;
+    }
+    _st.inbox = r;
+    _st.inboxFor = sid;
+    const spec = _stSpec(sid);
+    if (spec && _rsState.showId === sid) {
+      _stRenderSlots(spec);
+      _stRenderTakes(spec);
+    }
+    if (r.clipGenJob && r.clipGenJob.running && !_clipGenPollTimers[sid]) pollShowClipsJob(sid, $('shGenClipsBtn_' + sid));
+    return r;
+  } catch (e) {
+    if (_rsState.showId === sid) _stSetOut(`✗ Inbox scan failed: ${e}`, 'err');
+    return null;
+  }
+}
+function scanShowInbox(id) { return stLoadInbox(id); }
+
+function stPreviewSlot(id, role) {
+  const { byRole } = _stSlotItems();
+  const c = byRole[role];
+  const box = $('stClipPlayer_' + id);
+  if (!c || !c.url || !box) return;
+  const isAudio = role === 'music';
+  box.hidden = false;
+  box.innerHTML = `${isAudio ? `<audio controls autoplay src="${escHtml(c.url)}" style="width:100%;margin-top:30px"></audio>` : `<video controls autoplay playsinline src="${escHtml(c.url)}"></video>`}
+    <span class="st-clip-cap">${escHtml(_ST_ROLE_INFO[role].label)} · ${escHtml(c.name)}</span>
+    <button class="btn sm sec st-clip-x" type="button" onclick="stClosePreview('${escHtml(id)}')">✕ Close</button>`;
+}
+function stClosePreview(id) {
+  const box = $('stClipPlayer_' + id);
+  if (!box) return;
+  box.querySelectorAll('video,audio').forEach(m => { try { m.pause(); m.removeAttribute('src'); m.load(); } catch {} });
+  box.innerHTML = '';
+  box.hidden = true;
+}
+
+async function stRemoveSlot(id, role) {
+  if (_st.busy) return;
+  const { byRole } = _stSlotItems();
+  const c = byRole[role];
+  if (!c) return;
+  if (!confirm(`Take “${c.name}” out of the ${_ST_ROLE_INFO[role].label} slot?\n(It is moved to the inbox's _replaced folder, not deleted.)`)) return;
+  stClosePreview(id);
+  const r = await _stPost(`/api/shows/${encodeURIComponent(id)}/inbox/remove`, { filename: c.name });
+  if (r && r.ok) {
+    if (r.inbox) { _st.inbox = r.inbox; _st.inboxFor = id; }
+    await loadShows();
+    _stSetOut(`✓ Removed ${c.name}. Click “⚡ Bake show video” when you're done changing clips.`, 'ok');
+  } else {
+    _stSetOut(`✗ ${(r && r.error) || 'Remove failed'}`, 'err');
+  }
+}
+
+function stHandleDrop(ev, id) {
   ev.preventDefault();
-  ev.currentTarget.classList.remove('drag');
-  const f = ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files[0];
-  if (f) uploadShowInboxFile(showId, f, roleSelId);
+  if (ev.currentTarget) ev.currentTarget.classList.remove('drag');
+  const files = ev.dataTransfer && ev.dataTransfer.files;
+  if (files && files.length) stUploadFiles(id, files, 'auto');
+}
+function handleInboxDrop(ev, showId) { return stHandleDrop(ev, showId); }
+
+async function stUploadFiles(id, fileList, role) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  if (_st.busy) { _stSetOut('Please wait for the current job to finish…', 'warn'); return; }
+  stClosePreview(id);
+  _stBusy('upload');
+  let changed = 0, unchanged = 0, failed = 0;
+  const notes = [];
+  try {
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      _stSetOut(`Uploading ${i + 1}/${files.length}: ${f.name} (${(f.size / 1048576).toFixed(1)} MB)…`, '');
+      const fd = new FormData();
+      fd.append('file', f);
+      fd.append('role', role || 'auto');
+      let r;
+      try {
+        r = await _stJson(await fetch(`/api/shows/${encodeURIComponent(id)}/inbox/upload`, { method: 'POST', body: fd }));
+      } catch (e) {
+        r = { ok: false, error: String(e && e.message || e) };
+      }
+      if (r && r.ok) {
+        if (r.unchanged) unchanged++; else changed++;
+        const lbl = (_ST_ROLE_INFO[r.role] && _ST_ROLE_INFO[r.role].label) || r.savedFile;
+        let note = `${f.name} → ${lbl}`;
+        if (r.unchanged) note += ' (identical, already there)';
+        if (Array.isArray(r.replaced) && r.replaced.length) note += ` (old ${r.replaced.join(', ')} set aside)`;
+        notes.push(note);
+        if (r.inbox) {
+          _st.inbox = r.inbox;
+          _st.inboxFor = id;
+          _stRenderSlots(_stSpec(id));
+        }
+      } else {
+        failed++;
+        notes.push(`✗ ${f.name}: ${(r && r.error) || 'upload failed'}`);
+      }
+    }
+  } finally {
+    _stBusy('');
+  }
+  await loadShows();
+  const summary = notes.join(' · ');
+  const auto = $('stAutoBake_' + id) ? $('stAutoBake_' + id).checked : _st.autoBake;
+  if (changed > 0 && !failed && auto) {
+    await stBake(id, null, { prefix: `${summary} · ` });
+    return;
+  }
+  const spec = _stSpec(id);
+  let tail = '';
+  if (changed > 0) tail = ' — click “⚡ Bake show video” to update the preview.';
+  else if (!failed && spec && spec.videoStale) tail = ' — nothing new, but the show video is out of date: click “⚡ Bake show video”.';
+  else if (!failed) tail = ' — nothing changed.';
+  _stSetOut(summary + tail, failed ? 'err' : (changed ? 'warn' : 'ok'));
+}
+
+async function stBake(id, btn, opts = {}) {
+  if (_st.busy) return;
+  const preset = ($('shBakePreset_' + id) && $('shBakePreset_' + id).value) || 'sphere_gold';
+  _stBusy('bake');
+  const stop = _stTicker(`${opts.prefix || ''}Baking the show video from your clips (about a minute)`);
+  let r;
+  try {
+    r = await _stPost(`/api/shows/${encodeURIComponent(id)}/inbox/bake`, { preset, force: true });
+  } finally {
+    stop();
+    _stBusy('');
+  }
+  if (r && r.status) renderShows(r.status); else await loadShows();
+  await stLoadInbox(id);
+  if (r && r.ok) {
+    _stSetOut(`${opts.prefix || ''}✓ Baked ${r.sizeMb} MB · ${r.totalDurationSec} s — the Room Preview now plays the new video.`, 'ok');
+    showToast(`✓ Baked ${id} (${r.sizeMb} MB)`, 'ok');
+  } else {
+    _stSetOut(`${opts.prefix || ''}✗ Bake failed: ${(r && r.error) || 'error'}`, 'err');
+    showToast(`✗ ${(r && r.error) || 'Bake failed'}`, 'err');
+  }
+  return r;
+}
+function bakeShowInbox(id, btn) { return stBake(id, btn); }
+
+async function stRebuildVideo(id, btn) {
+  if (_st.busy) return;
+  const spec = _stSpec(id);
+  const clips = spec && spec.videoModeResolved === 'clips';
+  _stBusy('bake');
+  const stop = _stTicker(clips ? 'Re-baking the show video from your clips' : 'Rebuilding the show (voice mix + video)');
+  let r;
+  try {
+    r = await _stPost(`/api/shows/${encodeURIComponent(id)}/rebuild`, {});
+  } finally {
+    stop();
+    _stBusy('');
+  }
+  if (r && r.status) renderShows(r.status); else await loadShows();
+  const mm = r && r.multimedia;
+  if (r && r.ok && (!mm || mm.ok !== false)) {
+    const extra = mm && mm.ok ? ` (${mm.sizeMb} MB · ${mm.totalDurationSec} s)` : '';
+    _stSetOut(`✓ Rebuilt${extra} — the Room Preview is up to date.`, 'ok');
+  } else {
+    _stSetOut(`✗ Rebuild failed: ${(mm && mm.error) || (r && r.error) || 'error'}`, 'err');
+  }
+  return r;
+}
+async function rebuildShow(id) { return stRebuildVideo(id, null); }
+
+function _stBuildMsg(r) {
+  const b = (r && r.build) || {};
+  if (b.skipped) return ' Nothing that affects the audio/video changed, so it was not rebuilt.';
+  const mm = b.multimedia;
+  if (!mm) return '';
+  if (mm.cached) return ' The video was already up to date.';
+  if (mm.ok === false) return ` ⚠ Video rebuild failed: ${mm.error || 'error'}`;
+  return ` Video rebuilt (${mm.sizeMb || '?'} MB · ${mm.totalDurationSec || '?'} s).`;
+}
+
+async function _stSaveConfig(id, body, pane, label) {
+  if (_st.busy) return null;
+  _stBusy('save');
+  const stop = _stTicker(`Saving ${label} (re-voicing / re-baking only if needed)`);
+  let r;
+  try {
+    r = await _stPost(`/api/shows/${encodeURIComponent(id)}/config`, { ...body, rebuild: 'auto' });
+  } finally {
+    stop();
+    _stBusy('');
+  }
+  if (r && r.ok) {
+    if (pane) _st.dirty[pane] = false;
+    _stRenderDirtyPill();
+    if (r.status) renderShows(r.status); else await loadShows();
+    stSyncEditor(true);
+    _stSetOut(`✓ Saved ${label}.${_stBuildMsg(r)}`, (r.build && r.build.multimedia && r.build.multimedia.ok === false) ? 'warn' : 'ok');
+  } else {
+    _stSetOut(`✗ Save failed: ${(r && r.error) || 'error'}`, 'err');
+  }
+  return r;
+}
+
+async function stSaveVoice(id, btn) {
+  const body = {};
+  if ($('shAnn_' + id)) body.announcerText = $('shAnn_' + id).value.trim();
+  if ($('shVoice_' + id) && $('shVoice_' + id).value) body.announcerVoice = $('shVoice_' + id).value;
+  if ($('shStyle_' + id)) body.voiceStyle = $('shStyle_' + id).value.trim();
+  return _stSaveConfig(id, body, 'voice', 'voice');
+}
+async function saveShowConfig(id, btn) { return stSaveSettings(id, btn); }
+
+async function stSaveSettings(id, btn) {
+  const g = (p) => $(p + id);
+  const n = (p, d) => { const el = g(p); if (!el) return undefined; const v = String(el.value).trim(); return v === '' ? d : Number(v); };
+  const body = {};
+  if (g('shName_') && g('shName_').value.trim()) body.name = g('shName_').value.trim();
+  if (g('shEnabled_')) body.enabled = g('shEnabled_').checked;
+  if (g('shTrig_')) body.triggersText = g('shTrig_').value;
+  if (g('shVol_')) body.denonVol = n('shVol_', 70);
+  if (g('shMode_')) body.cubeMode = g('shMode_').value;
+  if (g('shTheater_')) body.theaterScene = g('shTheater_').value || '';
+  if (g('shFogSec_')) body.fogBurstSec = n('shFogSec_', 0);
+  if (g('shLightsOut_')) body.lightsOut = g('shLightsOut_').checked;
+  if (g('shKeepDark_')) body.keepLightsOff = g('shKeepDark_').checked;
+  if (g('shFog_')) body.triggerFog = g('shFog_').checked;
+  if (g('shCheer_')) body.addCheer = g('shCheer_').checked;
+  if (g('shDrop_')) body.djDropSec = n('shDrop_', 0);
+  if (g('shHold_')) body.videoHoldSec = n('shHold_', 37);
+  if (g('shStart_')) body.songStartSec = n('shStart_', 0);
+  if (g('shDur_')) body.songDurationSec = n('shDur_', 0);
+  if (g('shFade_')) body.fadeOutSec = n('shFade_', 2.5);
+  if (g('shFlash_')) body.lightsFlashCount = Math.max(0, Math.min(6, Math.round(n('shFlash_', 0))));
+  if (g('shCompEye_')) body.companionEyebrow = g('shCompEye_').value.trim();
+  if (g('shCompHead_')) body.companionHeadline = g('shCompHead_').value.trim();
+  if (g('shCompFoot_')) body.companionFooter = g('shCompFoot_').value.trim();
+  if (body.denonVol != null && (body.denonVol < 30 || body.denonVol > 75)) {
+    _stSetOut('✗ Denon volume must be between 30 and 75.', 'err');
+    return null;
+  }
+  return _stSaveConfig(id, body, 'settings', 'settings');
+}
+
+async function stSetVideoMode(id, mode) {
+  if (_st.busy) { stSyncEditor(true); return; }
+  const r = await _stPost(`/api/shows/${encodeURIComponent(id)}/config`, { videoMode: mode, rebuild: false });
+  if (r && r.ok) {
+    if (r.status) renderShows(r.status); else await loadShows();
+    const spec = _stSpec(id);
+    const lbl = { auto: 'Auto', clips: 'AI / Flow clips', source: 'Song music video' }[mode] || mode;
+    _stSetOut(`✓ Main video source: ${lbl}.${spec && spec.videoStale ? ' Click the button in the yellow bar above to rebuild the video with it.' : ''}`, spec && spec.videoStale ? 'warn' : 'ok');
+  } else {
+    _stSetOut(`✗ ${(r && r.error) || 'Could not change the video source'}`, 'err');
+    stSyncEditor(true);
+  }
+}
+
+async function stFetchYoutube(id, btn) {
+  if (_st.busy) return;
+  const url = ($('shYt_' + id) && $('shYt_' + id).value.trim()) || '';
+  _stBusy('save');
+  const stop = _stTicker('Downloading the YouTube video & rebuilding');
+  let r;
+  try {
+    const s = await _stPost(`/api/shows/${encodeURIComponent(id)}/config`, { youtubeUrl: url, rebuild: false });
+    r = (s && s.ok) ? await _stPost(`/api/shows/${encodeURIComponent(id)}/fetch-video`, {}) : s;
+  } finally {
+    stop();
+    _stBusy('');
+  }
+  await loadShows();
+  _stSetOut(r && r.ok ? '✓ Downloaded the song video and rebuilt the show.' : `✗ ${(r && r.error) || 'Download failed'}`, r && r.ok ? 'ok' : 'err');
+}
+
+async function stUploadSourceVideo(id, inputEl) {
+  const f = inputEl && inputEl.files && inputEl.files[0];
+  if (inputEl) inputEl.value = '';
+  if (!f || _st.busy) return;
+  _stBusy('upload');
+  const stop = _stTicker(`Uploading ${f.name} & rebuilding the show`);
+  let r;
+  try {
+    const fd = new FormData();
+    fd.append('file', f);
+    r = await _stJson(await fetch(`/api/shows/${encodeURIComponent(id)}/upload-video`, { method: 'POST', body: fd }));
+  } catch (e) {
+    r = { ok: false, error: String(e) };
+  } finally {
+    stop();
+    _stBusy('');
+  }
+  if (r && r.status) renderShows(r.status); else await loadShows();
+  _stSetOut(r && r.ok ? `✓ Song video set to ${f.name}.${_stBuildMsg(r)}` : `✗ ${(r && r.error) || 'Upload failed'}`, r && r.ok ? 'ok' : 'err');
+}
+
+async function uploadShowSong(id, inputEl) {
+  const file = inputEl && inputEl.files && inputEl.files[0];
+  if (inputEl) inputEl.value = '';
+  if (!file || _st.busy) return;
+  _stBusy('upload');
+  const stop = _stTicker(`Uploading & trimming ${file.name}`);
+  let r;
+  try {
+    const fd = new FormData();
+    fd.append('file', file);
+    if ($('shStart_' + id)) fd.append('songStartSec', $('shStart_' + id).value || '0');
+    if ($('shDur_' + id)) fd.append('songDurationSec', $('shDur_' + id).value || '15');
+    r = await _stJson(await fetch(`/api/shows/${encodeURIComponent(id)}/upload`, { method: 'POST', body: fd }));
+  } catch (e) {
+    r = { ok: false, error: String(e) };
+  } finally {
+    stop();
+    _stBusy('');
+  }
+  if (r && r.status) renderShows(r.status); else await loadShows();
+  stSyncEditor(true);
+  _stSetOut(r && r.ok ? `✓ Song swapped to ${file.name}.${_stBuildMsg(r)}` : `✗ ${(r && r.error) || 'Upload failed'}`, r && r.ok ? 'ok' : 'err');
+}
+
+async function clearShowSong(id) {
+  if (_st.busy) return;
+  if (!confirm('Go back to the built-in demo track for this show?')) return;
+  const r = await _stSaveConfig(id, { clearSource: true }, null, 'song');
+  return r;
+}
+
+/* ---------- Voice takes ---------- */
+async function genShowTakes(id, btn) {
+  if (_st.busy) return;
+  const eng = ($('shTakeEng_' + id) && $('shTakeEng_' + id).value) || 'gemini';
+  const txt = ($('shAnn_' + id) && $('shAnn_' + id).value.trim()) || '';
+  const style = ($('shStyle_' + id) && $('shStyle_' + id).value.trim()) || '';
+  _stBusy('gen');
+  const stop = _stTicker(`Generating 3 ${eng} takes`);
+  let r;
+  try {
+    r = await _stPost(`/api/shows/${encodeURIComponent(id)}/inbox/takes`, { engine: eng, text: txt, voiceStyle: style });
+  } finally {
+    stop();
+    _stBusy('');
+  }
+  await stLoadInbox(id);
+  _stSetOut(r && r.ok ? `✓ Generated ${(r.takes || []).length} takes — listen below, then “Use this take”.` : `✗ ${(r && r.error) || 'Take generation failed'}`, r && r.ok ? 'ok' : 'err');
+}
+
+async function stLockTakeIdx(id, idx, btn) {
+  const tk = _st.inbox && Array.isArray(_st.inbox.takes) ? _st.inbox.takes[idx] : null;
+  if (!tk) return;
+  return lockShowTake(id, tk.filename, btn);
+}
+
+async function lockShowTake(id, filename, btn) {
+  if (_st.busy) return;
+  _stBusy('save');
+  const r = await _stPost(`/api/shows/${encodeURIComponent(id)}/inbox/lock-take`, { filename });
+  _stBusy('');
+  if (!r || !r.ok) { _stSetOut(`✗ ${(r && r.error) || 'Lock failed'}`, 'err'); return; }
+  await loadShows();
+  await stLoadInbox(id);
+  _stSetOut(`🔒 Locked ${filename}. Updating the show with it…`, 'ok');
+  await stRebuildVideo(id, null);
+}
+
+async function stUnlockTake(id, btn) {
+  if (_st.busy) return;
+  if (!confirm('Stop using the locked take? The show goes back to speaking the script with the selected voice. (The take stays in the list so you can lock it again.)')) return;
+  return _stSaveConfig(id, { clearCustomIntroVoice: true }, null, 'voice (locked take removed)');
+}
+
+/* ---------- AI clip generation (Veo 3.1 / Omni) ---------- */
+function _formatClipGenProgress(job) {
+  const clips = (job && job.clips) || {};
+  const parts = ['act1', 'act2', 'act3', 'companion']
+    .filter(k => clips[k])
+    .map(k => `${k.toUpperCase()}: ${clips[k].stage}${clips[k].detail ? ' (' + clips[k].detail + ')' : ''}`);
+  return parts.length ? `✨ Generating clips… ${parts.join(' · ')}` : '✨ Generating AI clips…';
+}
+
+async function pollShowClipsJob(id, btn, failCount = 0) {
+  if (_clipGenPollTimers[id]) { clearTimeout(_clipGenPollTimers[id]); delete _clipGenPollTimers[id]; }
+  const show = (msg, cls) => { if (_rsState.showId === id) _stSetOut(msg, cls); };
+  try {
+    const job = await _stJson(await fetch(`/api/shows/${encodeURIComponent(id)}/inbox/generate`));
+    const b = $('shGenClipsBtn_' + id) || btn;
+    if (job && job.running) {
+      if (b) b.disabled = true;
+      show(_formatClipGenProgress(job), '');
+      _clipGenPollTimers[id] = setTimeout(() => pollShowClipsJob(id, b, 0), 3500);
+      return;
+    }
+    if (b) b.disabled = false;
+    if (job && job.status === 'completed') {
+      const nClips = ((job.result && job.result.clips) || []).length || 4;
+      await stLoadInbox(id);
+      await loadShows();
+      showToast(`✓ Generated ${nClips} AI clips for ${id}`, 'ok');
+      const auto = $('stAutoBake_' + id) ? $('stAutoBake_' + id).checked : _st.autoBake;
+      if (auto && _rsState.showId === id && !_st.busy) {
+        await stBake(id, null, { prefix: `✓ Generated ${nClips} clips (${job.elapsedSec || 0}s) · ` });
+      } else {
+        show(`✓ Generated ${nClips} AI clips (${job.elapsedSec || 0}s) — click “⚡ Bake show video”.`, 'ok');
+      }
+    } else if (job && job.status === 'failed') {
+      show(`✗ ${job.error || 'AI clip generation failed'}`, 'err');
+      showToast(`✗ ${job.error || 'AI clip generation failed'}`, 'err');
+      await stLoadInbox(id);
+    }
+  } catch {
+    const b = $('shGenClipsBtn_' + id) || btn;
+    if (failCount < 4) {
+      show(`✨ Reconnecting to the clip job (${failCount + 1}/4)…`, 'warn');
+      _clipGenPollTimers[id] = setTimeout(() => pollShowClipsJob(id, b, failCount + 1), 4000);
+      return;
+    }
+    if (b) b.disabled = false;
+    show('✗ Lost connection while checking the clip job — reopen the show to check again.', 'err');
+  }
+}
+
+async function genShowClips(id, btn) {
+  const preset = ($('shBakePreset_' + id) && $('shBakePreset_' + id).value) || 'sphere_gold';
+  const engine = ($('shVidEng_' + id) && $('shVidEng_' + id).value) || 'auto';
+  const resolution = ($('shVidRes_' + id) && $('shVidRes_' + id).value) || '1080p';
+  const engLabel = engine === 'veo31' ? 'Vertex Veo 3.1 Flagship' : (engine === 'veo31_fast' ? 'Vertex Veo 3.1 Fast' : 'Gemini Omni 1.2 Flash');
+  if (!confirm(`Generate 4 new clips with ${engLabel} (${resolution})? This replaces this show's current Act 1–3 and companion clips.`)) return;
+  if (btn) btn.disabled = true;
+  _stSetOut(`✨ Submitting clips via ${engLabel} (${resolution})…`, '');
+  const r = await _stPost(`/api/shows/${encodeURIComponent(id)}/inbox/generate`, { preset, engine, resolution });
+  if (!r.ok && !r.running) {
+    _stSetOut(`✗ ${r.error || 'AI clip generation failed'}`, 'err');
+    if (btn) btn.disabled = false;
+    return;
+  }
+  if (r.running) {
+    _stSetOut(_formatClipGenProgress(r), '');
+    _clipGenPollTimers[id] = setTimeout(() => pollShowClipsJob(id, btn, 0), 3000);
+    return;
+  }
+  if (btn) btn.disabled = false;
+  await stLoadInbox(id);
 }
 
 async function saveVeoPrompts(showId) {
@@ -920,12 +1983,13 @@ async function saveVeoPrompts(showId) {
     const el = $(`shVeoP_${showId}_${r}`);
     if (el && el.value.trim()) prompts[r] = el.value.trim();
   });
-  const out = $('shBakeOut_' + showId);
-  const res = await fetch(`/api/shows/${encodeURIComponent(showId)}/config`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ veoPrompts: prompts, rebuild: false }),
-  }).then(x => x.json());
-  if (out) out.textContent = (res && res.ok) ? '✓ Saved Veo/Flow prompts.' : `✗ ${(res && res.error) || 'Save failed'}`;
+  const res = await _stPost(`/api/shows/${encodeURIComponent(showId)}/config`, { veoPrompts: prompts, rebuild: false });
+  if (res && res.ok) {
+    const spec = _stSpec(showId);
+    if (spec) spec.veoPrompts = (res.show && res.show.veoPrompts) || prompts;
+    _st.renderedKey = _stEditKey(spec);
+  }
+  _stSetOut((res && res.ok) ? '✓ Saved Veo/Flow prompts.' : `✗ ${(res && res.error) || 'Save failed'}`, (res && res.ok) ? 'ok' : 'err');
 }
 
 async function regenSingleVeoAct(showId, role, btn) {
@@ -934,50 +1998,47 @@ async function regenSingleVeoAct(showId, role, btn) {
   const prompts = {};
   const el = $(`shVeoP_${showId}_${role}`);
   if (el && el.value.trim()) prompts[role] = el.value.trim();
-  const out = $('shBakeOut_' + showId);
+  if (!confirm(`Regenerate only the ${role} clip with ${eng} (${resVal})? It replaces the current ${role} clip.`)) return;
   if (btn) btn.disabled = true;
-  if (out) out.textContent = `Regenerating ${role} via ${eng} (${resVal})…`;
-  try {
-    const r = await fetch(`/api/shows/${encodeURIComponent(showId)}/inbox/generate`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ engine: eng, resolution: resVal, only: [role], prompts, overwrite: true, autoBake: false }),
-    }).then(x => x.json());
-    if (out) out.textContent = (r && r.ok) ? `✓ Started ${role} regen job (${eng} @ ${resVal}).` : `✗ ${(r && r.error) || 'Regen failed'}`;
-  } catch (e) {
-    if (out) out.textContent = `✗ ${e}`;
-  } finally {
-    if (btn) btn.disabled = false;
+  _stSetOut(`Regenerating ${role} via ${eng} (${resVal})…`, '');
+  const r = await _stPost(`/api/shows/${encodeURIComponent(showId)}/inbox/generate`, { engine: eng, resolution: resVal, only: [role], prompts, overwrite: true, autoBake: false });
+  if (btn) btn.disabled = false;
+  if (r && (r.ok || r.running)) {
+    _stSetOut(`✓ Started the ${role} regen job (${eng} @ ${resVal}).`, 'ok');
+    _clipGenPollTimers[showId] = setTimeout(() => pollShowClipsJob(showId, $('shGenClipsBtn_' + showId), 0), 3000);
+  } else {
+    _stSetOut(`✗ ${(r && r.error) || 'Regen failed'}`, 'err');
   }
 }
 
 async function applyCompanionFromLib(showId) {
+  if (_st.busy) return;
   const sel = $('shCompLib_' + showId);
   const fname = sel ? sel.value : '';
-  const out = $('shBakeOut_' + showId);
-  if (!fname) { if (out) out.textContent = 'Select a companion clip from the library first.'; return; }
-  if (out) out.textContent = `Applying ${fname}…`;
-  try {
-    const r = await fetch(`/api/shows/${encodeURIComponent(showId)}/companion/apply`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ filename: fname }),
-    }).then(x => x.json());
-    if (r && r.ok) {
-      if (out) out.textContent = `✓ Applied reusable companion: ${fname}`;
-      await loadShows();
-      if (_rsState.showId === showId) loadRoomSim(showId, false);
-    } else if (out) {
-      out.textContent = `✗ ${(r && r.error) || 'Apply failed'}`;
-    }
-  } catch (e) {
-    if (out) out.textContent = `✗ ${e}`;
+  if (!fname) { _stSetOut('Pick a companion clip from the list first.', 'warn'); return; }
+  _stSetOut(`Applying ${fname}…`, '');
+  const r = await _stPost(`/api/shows/${encodeURIComponent(showId)}/companion/apply`, { filename: fname });
+  if (r && r.ok) {
+    await loadShows();
+    await stLoadInbox(showId);
+    _stSetOut(`✓ Companion set to ${fname} — the companion screens in the preview now show it.`, 'ok');
+  } else {
+    _stSetOut(`✗ ${(r && r.error) || 'Apply failed'}`, 'err');
   }
 }
 
 function copyVeoPrompt(showId, role) {
   const el = $(`shVeoP_${showId}_${role}`);
   if (!el) return;
-  navigator.clipboard && navigator.clipboard.writeText(el.value || '');
-  const out = $('shBakeOut_' + showId);
-  if (out) out.textContent = `Copied ${role} prompt for Google Flow.`;
+  if (navigator.clipboard) navigator.clipboard.writeText(el.value || '').catch(() => {});
+  _stSetOut(`Copied the ${role} prompt.`, 'ok');
 }
+
+/* ---------- One-time wiring ---------- */
+document.querySelectorAll('#stEditorCard .st-tab').forEach(b => {
+  b.addEventListener('click', () => _stShowTab(b.getAttribute('data-st-tab')));
+});
+window.addEventListener('beforeunload', (e) => {
+  if (_stIsDirty() || _rsCuesDirty) { e.preventDefault(); e.returnValue = ''; }
+});
 """
