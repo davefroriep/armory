@@ -642,6 +642,12 @@ def _default_http_post(
         return int(resp.status), resp.read()
 
 
+CUBE_DENON_INPUTS = frozenset({"MPLAY", "MEDIA PLAYER"})
+S330_FALLBACK_DUCK_DROP_DB = 12.0
+S330_FALLBACK_DUCK_THRESHOLD_DB = -42.0
+S330_FALLBACK_DUCK_FLOOR_DB = -46.0
+
+
 class DenonAvrClient:
     """Thread-safe Denon AVR-3313CI HTTP status reader and loud-only smooth volume ducker."""
 
@@ -668,6 +674,7 @@ class DenonAvrClient:
         self._duck_depth = 0
         self._duck_gen: int = 0
         self._hold_listen_duck: bool = False
+        self._wake_duck_s330_fallback: bool = False
         self._wake_duck_active = False
         self._wake_duck_timer: threading.Timer | None = None
         self._saved_db: float | None = None
@@ -1324,6 +1331,13 @@ class DenonAvrClient:
             return dict(self.last_status)
         return self.get_status()
 
+    @staticmethod
+    def _is_external_input(den_st: dict[str, Any] | None) -> bool:
+        if not isinstance(den_st, dict):
+            return False
+        inp = str(den_st.get("input") or "").strip().upper()
+        return bool(inp) and inp not in CUBE_DENON_INPUTS
+
     def _resolve_stage_target(
         self,
         cfg: HouseAudioConfig,
@@ -1332,8 +1346,36 @@ class DenonAvrClient:
         stage: str = "output",
         drop_db: float | None = None,
         force: bool = False,
+        s330_fallback: bool = False,
     ) -> tuple[bool, float, float, str]:
         """Resolve `(should_duck, target_db, drop_db, reason)` for stage `'listen'` or `'output'`."""
+        if s330_fallback:
+            if not force and not cfg.denon_duck_enabled:
+                return False, base_db, 0.0, "disabled"
+            eff_thr = min(float(cfg.denon_duck_threshold_db), S330_FALLBACK_DUCK_THRESHOLD_DB)
+            eff_floor = min(float(cfg.denon_duck_floor_db), S330_FALLBACK_DUCK_FLOOR_DB)
+            if not force and float(base_db) < eff_thr:
+                return False, base_db, 0.0, "below_threshold"
+            if cfg.denon_duck_mode == "proportional":
+                listen_drop = compute_proportional_duck_db(
+                    base_db,
+                    threshold_db=cfg.denon_duck_threshold_db,
+                    max_drop_db=cfg.denon_duck_max_drop_db,
+                    span_db=cfg.denon_duck_span_db,
+                    exponent=cfg.denon_duck_exponent,
+                )
+            else:
+                listen_drop = max(0.5, float(cfg.denon_duck_drop_db))
+            drop = (
+                max(0.5, float(drop_db))
+                if drop_db is not None
+                else max(S330_FALLBACK_DUCK_DROP_DB, float(listen_drop))
+            )
+            target_db = round(max(eff_floor, float(base_db) - drop) * 2.0) / 2.0
+            if target_db >= float(base_db) - 0.4:
+                return False, base_db, 0.0, "at_floor"
+            return True, target_db, round(float(base_db) - target_db, 1), "s330_fallback"
+
         st_kind = "listen" if str(stage or "").strip().lower() == "listen" else "output"
         if st_kind == "output" and cfg.denon_output_duck_mode != "match":
             mode = cfg.denon_output_duck_mode
@@ -1412,6 +1454,7 @@ class DenonAvrClient:
         self._ducked_db = None
         self._duck_gen += 1
         self._hold_listen_duck = False
+        self._wake_duck_s330_fallback = False
         res_info: dict[str, Any] = {"restored": False}
         try:
             if saved is not None and ducked is not None:
@@ -1481,7 +1524,12 @@ class DenonAvrClient:
                     and self._ducked_db is not None
                 ):
                     want_duck, target_db, _drop, eff_mode = self._resolve_stage_target(
-                        cfg, float(self._saved_db), stage="listen", drop_db=drop_db, force=False
+                        cfg,
+                        float(self._saved_db),
+                        stage="listen",
+                        drop_db=drop_db,
+                        force=False,
+                        s330_fallback=self._wake_duck_s330_fallback,
                     )
                     if want_duck and (float(self._ducked_db) - target_db) >= 0.9:
                         if self._ramp_volume(float(self._ducked_db), target_db, steps=1, step_ms=0):
@@ -1526,15 +1574,20 @@ class DenonAvrClient:
             if cur is None:
                 return {"ducked": False, "reason": "volume_unknown"}
             current_db = float(cur)
+            ext_input = self._is_external_input(st)
             want_duck, target_db, drop, eff_mode = self._resolve_stage_target(
-                cfg, current_db, stage="listen", drop_db=drop_db, force=False
+                cfg, current_db, stage="listen", drop_db=drop_db, force=False, s330_fallback=ext_input
             )
             if not want_duck:
                 return {
                     "ducked": False,
                     "reason": eff_mode,
                     "volumeDb": current_db,
-                    "thresholdDb": cfg.denon_duck_threshold_db,
+                    "thresholdDb": (
+                        min(float(cfg.denon_duck_threshold_db), S330_FALLBACK_DUCK_THRESHOLD_DB)
+                        if ext_input
+                        else cfg.denon_duck_threshold_db
+                    ),
                 }
 
             # Single-step fast drop (~60-100ms on wired LAN) so music dips immediately on "Hey Jarvis"
@@ -1545,6 +1598,7 @@ class DenonAvrClient:
                 self._duck_depth = 1
                 self._duck_gen += 1
                 self._hold_listen_duck = False
+                self._wake_duck_s330_fallback = ext_input
                 self._wake_duck_active = True
                 self.save_volume_guard(current_db)
                 self._arm_wake_timer_locked(max_hold_sec)
@@ -1826,6 +1880,7 @@ class DenonAvrClient:
         drop_db: float | None = None,
         force: bool = False,
         stage: str = "output",
+        s330_fallback: bool = False,
     ) -> Iterator[dict[str, Any]]:
         """Threshold-gated smooth Denon volume dip during voice/alert playback, restoring on exit.
 
@@ -1847,10 +1902,10 @@ class DenonAvrClient:
                     saved is not None
                     and cur_ducked is not None
                     and str(stage or "output").lower() == "output"
-                    and cfg.denon_output_duck_mode != "match"
+                    and (s330_fallback or cfg.denon_output_duck_mode != "match")
                 ):
                     want_out, out_tgt, out_drop, out_mode = self._resolve_stage_target(
-                        cfg, saved, stage="output", drop_db=drop_db, force=force
+                        cfg, saved, stage="output", drop_db=drop_db, force=force, s330_fallback=s330_fallback
                     )
                     desired_db = out_tgt if want_out else saved
                     if not (self._hold_listen_duck and desired_db > cur_ducked) and abs(desired_db - cur_ducked) >= 0.9:
@@ -1909,12 +1964,16 @@ class DenonAvrClient:
                 # Check stage enablement before even hitting the network
                 st_kind = "listen" if str(stage or "").strip().lower() == "listen" else "output"
                 stage_enabled = (
-                    (cfg.denon_output_duck_mode != "off")
-                    if (st_kind == "output" and cfg.denon_output_duck_mode != "match")
-                    else bool(cfg.denon_duck_enabled)
+                    bool(cfg.denon_duck_enabled)
+                    if s330_fallback
+                    else (
+                        (cfg.denon_output_duck_mode != "off")
+                        if (st_kind == "output" and cfg.denon_output_duck_mode != "match")
+                        else bool(cfg.denon_duck_enabled)
+                    )
                 )
                 if not force and not stage_enabled:
-                    info = {"ducked": False, "reason": "disabled" if st_kind == "listen" or cfg.denon_output_duck_mode == "match" else "output_off"}
+                    info = {"ducked": False, "reason": "disabled" if s330_fallback or st_kind == "listen" or cfg.denon_output_duck_mode == "match" else "output_off"}
                 else:
                     st = self.get_status()
                     cur = st.get("volumeDb")
@@ -1929,14 +1988,22 @@ class DenonAvrClient:
                     else:
                         current_db = float(cur)
                         want_duck, target_db, eff_drop, eff_mode = self._resolve_stage_target(
-                            cfg, current_db, stage=stage, drop_db=drop_db, force=force
+                            cfg, current_db, stage=stage, drop_db=drop_db, force=force, s330_fallback=s330_fallback
                         )
                         if not want_duck:
                             info = {
                                 "ducked": False,
                                 "reason": eff_mode,
                                 "volumeDb": current_db,
-                                "thresholdDb": cfg.denon_output_duck_threshold_db if (st_kind == "output" and cfg.denon_output_duck_mode != "match") else cfg.denon_duck_threshold_db,
+                                "thresholdDb": (
+                                    min(float(cfg.denon_duck_threshold_db), S330_FALLBACK_DUCK_THRESHOLD_DB)
+                                    if s330_fallback
+                                    else (
+                                        cfg.denon_output_duck_threshold_db
+                                        if (st_kind == "output" and cfg.denon_output_duck_mode != "match")
+                                        else cfg.denon_duck_threshold_db
+                                    )
+                                ),
                             }
                         elif self._ramp_volume(current_db, target_db, cfg.denon_ramp_steps, cfg.denon_ramp_step_ms):
                             actual_ducked = self._last_ramp_db if self._last_ramp_db is not None else target_db
@@ -2658,7 +2725,7 @@ class HouseAudioManager:
             if not den_st.get("ok") or den_st.get("power") != "ON":
                 return "s330"
             inp = str(den_st.get("input") or "").upper()
-            if inp not in ("MPLAY", "MEDIA PLAYER"):
+            if inp not in CUBE_DENON_INPUTS:
                 return "s330"
         use_cube_cache = bool(self.allow_network and self.cube._http_get is None)
         health = (
@@ -2671,6 +2738,9 @@ class HouseAudioManager:
             self._maybe_auto_revive_cube(cfg)
         return res_target
 
+    def _s330_duck_context(self) -> Any:
+        return self.denon.duck_context(stage="output", s330_fallback=True)
+
     def try_route_voice_pcm(self, mono_pcm: np.ndarray, sr: int, *, kind: str = "tts") -> dict[str, Any]:
         """Route RoomVoice chimes/TTS to Fire TV Cube when active, falling back cleanly to PowerConf S330."""
         cfg = self.get_config()
@@ -2678,7 +2748,7 @@ class HouseAudioManager:
         if target != "cube":
             if kind == "ready_chime":
                 return {"handled": False, "route": "s330"}
-            return {"handled": False, "route": "s330", "duckContext": self.denon.duck_context}
+            return {"handled": False, "route": "s330", "duckContext": self._s330_duck_context}
 
         if kind == "rec_chime":
             mode = "duck"
@@ -2735,7 +2805,7 @@ class HouseAudioManager:
             "route": "s330",
             "fallback": True,
             "error": res.get("error", ""),
-            "duckContext": self.denon.duck_context,
+            "duckContext": self._s330_duck_context,
         }
 
     def test_play(

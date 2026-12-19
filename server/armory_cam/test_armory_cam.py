@@ -14843,6 +14843,141 @@ class ArmoryCamTests(unittest.TestCase):
         self.assertGreaterEqual(created[1].killed_count, 1)
         self.assertEqual(frames_hung, [])
 
+    def test_denon_airplay_and_s330_fallback_ducking(self) -> None:
+        state = {"power": "ON", "input": "NET", "vol": -27.5, "cmds": []}
+        cube_healthy = {"ok": True}
+
+        def fake_denon_get(url: str, _timeout: float) -> tuple[int, bytes]:
+            if "formMainZone_MainZoneXmlStatus.xml" in url:
+                xml = (
+                    f"<item><Power><value>{state['power']}</value></Power>"
+                    f"<InputFuncSelect><value>{state['input']}</value></InputFuncSelect>"
+                    f"<MasterVolume><value>{state['vol']:.1f}</value></MasterVolume>"
+                    f"<Mute><value>off</value></Mute><SurrMode><value>MULTI CH STEREO</value></SurrMode></item>"
+                )
+                return 200, xml.encode("utf-8")
+            if "formiPhoneAppDirect.xml?" in url:
+                cmd = url.split("?", 1)[1]
+                state["cmds"].append(cmd)
+                if cmd.startswith("MV") and cmd[2:].isdigit():
+                    raw = cmd[2:]
+                    val = float(raw[:2]) + (0.5 if len(raw) == 3 and raw[2] == "5" else 0.0)
+                    state["vol"] = round(val - 80.0, 1)
+                return 200, b""
+            return 404, b""
+
+        def fake_cube_get(url: str, _timeout: float) -> tuple[int, bytes]:
+            if url.endswith("/health"):
+                if cube_healthy["ok"]:
+                    return 200, b'{"ok":true,"pkg":"com.froriep.armoryaudio","port":8767,"playing":false}'
+                raise OSError("Cube down")
+            return 404, b""
+
+        def fake_cube_post(_url: str, _body: bytes, _hdrs: dict[str, str] | None, _to: float) -> tuple[int, bytes]:
+            raise OSError("Cube POST failed")
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_ha_airplay_"))
+        try:
+            ha_cfg = ha.HouseAudioConfig(
+                denon_enabled=True,
+                denon_host="192.168.1.15",
+                denon_duck_enabled=True,
+                denon_duck_mode="proportional",
+                denon_duck_threshold_db=-34.0,
+                denon_duck_max_drop_db=10.0,
+                denon_duck_span_db=28.0,
+                denon_duck_exponent=1.25,
+                denon_duck_floor_db=-35.0,
+                denon_output_duck_mode="off",
+                denon_ramp_steps=3,
+                denon_ramp_step_ms=0,
+                cube_enabled=True,
+                cube_host="192.168.1.151",
+                output_route="auto",
+            )
+            mgr = ha.HouseAudioManager(
+                root_dir=tmp,
+                config=ha_cfg,
+                allow_network=True,
+                denon_http_get=fake_denon_get,
+                cube_http_get=fake_cube_get,
+                cube_http_post=fake_cube_post,
+                sleep_fn=lambda _s: None,
+            )
+            pcm = 0.25 * np.sin(2.0 * np.pi * 440.0 * np.linspace(0, 0.2, 9_600, endpoint=False, dtype=np.float32))
+
+            # 1a. Standalone S330 TTS/chime on NET (AirPlay) at -27.5 dB ducks -12.0 dB -> -39.5 dB and restores to -27.5 dB
+            r_tts = mgr.try_route_voice_pcm(pcm, 48_000, kind="tts")
+            self.assertFalse(r_tts["handled"])
+            self.assertEqual(r_tts["route"], "s330")
+            self.assertTrue(callable(r_tts.get("duckContext")))
+            with r_tts["duckContext"]() as d_tts:
+                self.assertTrue(d_tts["ducked"])
+                self.assertEqual(d_tts["mode"], "s330_fallback")
+                self.assertAlmostEqual(d_tts["dropDb"], 12.0)
+                self.assertAlmostEqual(state["vol"], -39.5)
+            self.assertAlmostEqual(state["vol"], -27.5)
+
+            # 1b. Wake + nested S330 output on NET (AirPlay): wake drops -12.0 dB immediately, nested output holds -39.5 dB, end_wake_duck restores
+            state["cmds"].clear()
+            r_wake = mgr.denon.begin_wake_duck(max_hold_sec=30.0, use_cache_sec=0.0)
+            self.assertTrue(r_wake["ducked"])
+            self.assertEqual(r_wake["mode"], "s330_fallback")
+            self.assertAlmostEqual(r_wake["dropDb"], 12.0)
+            self.assertAlmostEqual(state["vol"], -39.5)
+            with r_tts["duckContext"]() as d_nested:
+                self.assertTrue(d_nested["ducked"])
+                self.assertTrue(d_nested["nested"])
+                self.assertAlmostEqual(state["vol"], -39.5)
+            self.assertAlmostEqual(state["vol"], -39.5)
+            r_end = mgr.denon.end_wake_duck()
+            self.assertTrue(r_end["restored"])
+            self.assertAlmostEqual(state["vol"], -27.5)
+
+            # 2. Cube failure fallback on MPLAY at -27.5 dB: wake ducks -1.5 dB (-29.0), Cube POST fails -> S330 duckContext deepens to -39.5, end restores
+            state["input"] = "MPLAY"
+            state["vol"] = -27.5
+            state["cmds"].clear()
+            r_wake_mp = mgr.denon.begin_wake_duck(max_hold_sec=30.0, use_cache_sec=0.0)
+            self.assertTrue(r_wake_mp["ducked"])
+            self.assertEqual(r_wake_mp["mode"], "proportional")
+            self.assertAlmostEqual(r_wake_mp["dropDb"], 1.5)
+            self.assertAlmostEqual(state["vol"], -29.0)
+            r_fb = mgr.try_route_voice_pcm(pcm, 48_000, kind="tts")
+            self.assertFalse(r_fb["handled"])
+            self.assertTrue(r_fb.get("fallback"))
+            self.assertEqual(r_fb["route"], "s330")
+            with r_fb["duckContext"]() as d_fb:
+                self.assertTrue(d_fb["ducked"])
+                self.assertTrue(d_fb["nested"])
+                self.assertAlmostEqual(state["vol"], -39.5)
+            self.assertAlmostEqual(state["vol"], -39.5)
+            r_end_mp = mgr.denon.end_wake_duck()
+            self.assertTrue(r_end_mp["restored"])
+            self.assertAlmostEqual(state["vol"], -27.5)
+
+            # 3. Quiet NET volume (-44.0 dB < -42.0 dB) sends zero MV commands
+            state["input"] = "NET"
+            state["vol"] = -44.0
+            state["cmds"].clear()
+            r_quiet = mgr.try_route_voice_pcm(pcm, 48_000, kind="tts")
+            with r_quiet["duckContext"]() as d_q:
+                self.assertFalse(d_q["ducked"])
+                self.assertEqual(d_q["reason"], "below_threshold")
+            self.assertEqual(state["cmds"], [])
+
+            # 4. denon_duck_enabled=False sends zero MV commands
+            ha_cfg.denon_duck_enabled = False
+            state["vol"] = -27.5
+            state["cmds"].clear()
+            r_off = mgr.try_route_voice_pcm(pcm, 48_000, kind="tts")
+            with r_off["duckContext"]() as d_off:
+                self.assertFalse(d_off["ducked"])
+                self.assertEqual(d_off["reason"], "disabled")
+            self.assertEqual(state["cmds"], [])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 class TestOrphanedRecordingWatchdog(unittest.TestCase):
     def test_orphaned_recording_watchdog_respects_live_clients_and_stops_abandoned_sessions(self) -> None:

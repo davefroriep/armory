@@ -20,6 +20,9 @@
 - ✅ **D051** (2026-12-16) **Denon async output-restore ducking race and retry hold** — Do not advance _ducked_db before _bg_restore HTTP MV commands succeed; guard _bg_restore with _duck_gen and retries; track last_ok_db across _ramp_volume_retry attempts; pass hold_listen_level=True during keep_ducked_for_retry and lone wake windows
   - Evidence: Async _bg_restore previously overwrote _ducked_db before HTTP requests ran, causing failed restores to be misclassified as manual_volume_change and leaving Denon stuck ducked; 7 Denon/voice unittest cases pass
   - Files: server/armory_cam/house_audio.py, server/armory_cam/room_voice.py, server/armory_cam/test_armory_cam.py
+- ✅ **D083** (2026-12-19) **Auto-duck Denon on AirPlay and S330 fallback** — Automatically duck Denon by at least 12 dB (threshold -42 dB, floor -46 dB, respecting denon_duck_enabled) during both begin_wake_duck on non-MPLAY inputs (e.g. NET/AirPlay) and S330 output fallback in try_route_voice_pcm, bypassing denon_output_duck_mode=off without changing MPLAY/Cube behavior.
+  - Evidence: 13/13 Denon/duck/voice unit tests pass including new test_denon_airplay_and_s330_fallback_ducking; live :8766 restarted cleanly restoring active workout Upper 1 with voice ready and activeRoute=s330 on NET -27.5 dB.
+  - Files: server/armory_cam/house_audio.py, server/armory_cam/test_armory_cam.py
 
 ## camera
 
