@@ -117,10 +117,12 @@ describe('superset cursor & alternation', () => {
     expect(pPull.label).toBe('3B');
     expect(pPull.setNumber).toBe(1);
 
-    // Logging 3B Set 1 moves sequentially to the next round (3A Set 2), and wraps back to 2A later
+    // Logging 3B Set 1 moves to 3A Set 1 (never skipping undone Set 1), and wraps back to 2A later
     exs[4].sets[0].done = true;
     const afterPull = advanceCursorAfterLog(exs, { exIdx: 4, setIdx: 0 });
-    expect(resolveTargetSet(exs, afterPull)!.label).toBe('3A');
+    const afterPullPtr = resolveTargetSet(exs, afterPull)!;
+    expect(afterPullPtr.label).toBe('3A');
+    expect(afterPullPtr.setNumber).toBe(1);
   });
 
   it('handles add set, add set to last exercise (focused), and delete empty sets with advance', () => {
@@ -186,6 +188,118 @@ describe('superset cursor & alternation', () => {
     expect(bssPtr.exUid).toBe('u_bss');
     expect(bssPtr.label).toBe('2');
     expect(bssPtr.setNumber).toBe(1);
+  });
+
+  it('never advances to or targets Set N while an earlier set of that exercise is undone', () => {
+    // 1. Dave's exact bug: 1A Set 1 then 1A Set 2 (skipped swap to 1B) -> must land on 1B Set 1, not 1B Set 2
+    const ss: SessionEx[] = [
+      { uid: 'a', exId: 'barbell-bench-press', ss: true, sets: [mkSet(225, 8), mkSet(225, 8), mkSet(225, 8)] },
+      { uid: 'b', exId: 'smith-machine-row', sets: [mkSet(100, 12), mkSet(100, 12), mkSet(100, 12)] },
+    ];
+    ss[0].sets[0].done = true;
+    ss[0].sets[1].done = true;
+    const after1aS2 = advanceCursorAfterLog(ss, { exIdx: 0, setIdx: 1 });
+    const p1b1 = resolveTargetSet(ss, after1aS2)!;
+    expect(p1b1.label).toBe('1B');
+    expect(p1b1.setNumber).toBe(1);
+
+    // peekNextTargetSet on 1B Set 1 previews 1B Set 2
+    const peekAfter1b1 = peekNextTargetSet(ss, p1b1)!;
+    expect(peekAfter1b1.label).toBe('1B');
+    expect(peekAfter1b1.setNumber).toBe(2);
+
+    // Logging 1B Set 1 -> 1B Set 2 -> 1A Set 3 -> 1B Set 3 completes cleanly
+    ss[1].sets[0].done = true;
+    const after1b1 = advanceCursorAfterLog(ss, { exIdx: 1, setIdx: 0 });
+    expect(resolveTargetSet(ss, after1b1)).toMatchObject({ label: '1B', setNumber: 2 });
+    ss[1].sets[1].done = true;
+    const after1b2 = advanceCursorAfterLog(ss, { exIdx: 1, setIdx: 1 });
+    expect(resolveTargetSet(ss, after1b2)).toMatchObject({ label: '1A', setNumber: 3 });
+    ss[0].sets[2].done = true;
+    const after1a3 = advanceCursorAfterLog(ss, { exIdx: 0, setIdx: 2 });
+    expect(resolveTargetSet(ss, after1a3)).toMatchObject({ label: '1B', setNumber: 3 });
+    ss[1].sets[2].done = true;
+    expect(advanceCursorAfterLog(ss, { exIdx: 1, setIdx: 2 })).toBeNull();
+
+    // 2. All sets of 1A done before touching 1B -> lands on 1B Set 1 (not 1B Set 3)
+    const allA: SessionEx[] = [
+      { uid: 'a', exId: 'barbell-bench-press', ss: true, sets: [mkSet(225, 8, { done: true }), mkSet(225, 8, { done: true }), mkSet(225, 8, { done: true })] },
+      { uid: 'b', exId: 'smith-machine-row', sets: [mkSet(100, 12), mkSet(100, 12), mkSet(100, 12)] },
+    ];
+    expect(resolveTargetSet(allA, advanceCursorAfterLog(allA, { exIdx: 0, setIdx: 2 }))).toMatchObject({ label: '1B', setNumber: 1 });
+
+    // 3. Skipped Set 2 on 1A: 1A [done, open, justLogged] + 1B [done, open, open] -> lands on 1B Set 2 (not 1B Set 3)
+    const skipMid: SessionEx[] = [
+      { uid: 'a', exId: 'barbell-bench-press', ss: true, sets: [mkSet(225, 8, { done: true }), mkSet(225, 8), mkSet(225, 8, { done: true })] },
+      { uid: 'b', exId: 'smith-machine-row', sets: [mkSet(100, 12, { done: true }), mkSet(100, 12), mkSet(100, 12)] },
+    ];
+    expect(resolveTargetSet(skipMid, advanceCursorAfterLog(skipMid, { exIdx: 0, setIdx: 2 }))).toMatchObject({ label: '1B', setNumber: 2 });
+
+    // 4. Straight-set out-of-order: [open, justLogged, open] -> lands on Set 1, then Set 3
+    const straight: SessionEx[] = [
+      { uid: 's', exId: 'deadlift', sets: [mkSet(225, 5), mkSet(225, 5, { done: true }), mkSet(225, 5)] },
+    ];
+    expect(resolveTargetSet(straight, advanceCursorAfterLog(straight, { exIdx: 0, setIdx: 1 }))).toMatchObject({ label: '1', setNumber: 1 });
+    straight[0].sets[0].done = true;
+    expect(resolveTargetSet(straight, advanceCursorAfterLog(straight, { exIdx: 0, setIdx: 0 }))).toMatchObject({ label: '1', setNumber: 3 });
+
+    // 5a. Straight-set with skipped warm-up: [W(open), S1(justLogged), S2(open)] -> advances to Set 2
+    const straightWarm: SessionEx[] = [
+      { uid: 'sw', exId: 'deadlift', sets: [mkSet(135, 5, { kind: 'w' }), mkSet(225, 5, { done: true }), mkSet(225, 5)] },
+    ];
+    expect(resolveTargetSet(straightWarm, advanceCursorAfterLog(straightWarm, { exIdx: 0, setIdx: 1 }))).toMatchObject({
+      label: '1',
+      setNumber: 2,
+      isWarmup: false,
+    });
+
+    // 5b. Superset where 1A finished W/S1/S2 and 1B is untouched with warm-up -> advances to 1B warm-up first
+    const ssWarm: SessionEx[] = [
+      { uid: 'aw', exId: 'barbell-bench-press', ss: true, sets: [mkSet(135, 8, { kind: 'w', done: true }), mkSet(225, 8, { done: true }), mkSet(225, 8, { done: true })] },
+      { uid: 'bw', exId: 'smith-machine-row', sets: [mkSet(70, 10, { kind: 'w' }), mkSet(100, 12), mkSet(100, 12)] },
+    ];
+    expect(resolveTargetSet(ssWarm, advanceCursorAfterLog(ssWarm, { exIdx: 0, setIdx: 2 }))).toMatchObject({
+      label: '1B',
+      setId: ssWarm[1].sets[0].id,
+      isWarmup: true,
+    });
+
+    // 6. peekNextTargetSet with explicit cursor on 1A Set 2 (1A Set 1 done, 1B untouched) -> previews 1B Set 1
+    const peekSs: SessionEx[] = [
+      { uid: 'pa', exId: 'barbell-bench-press', ss: true, sets: [mkSet(225, 8, { done: true }), mkSet(225, 8), mkSet(225, 8)] },
+      { uid: 'pb', exId: 'smith-machine-row', sets: [mkSet(100, 12), mkSet(100, 12), mkSet(100, 12)] },
+    ];
+    const exp1a2 = resolveTargetSet(peekSs, { exUid: 'pa', setId: peekSs[0].sets[1].id, explicit: true })!;
+    expect(peekNextTargetSet(peekSs, exp1a2)).toMatchObject({ label: '1B', setNumber: 1 });
+
+    // Straight-set on Set 1 ([open, open, open]) previews Set 2 (not Set 1)
+    const peekStraight: SessionEx[] = [
+      { uid: 'ps', exId: 'deadlift', sets: [mkSet(225, 5), mkSet(225, 5), mkSet(225, 5)] },
+    ];
+    const ps1 = resolveTargetSet(peekStraight, null)!;
+    expect(peekNextTargetSet(peekStraight, ps1)).toMatchObject({ label: '1', setNumber: 2 });
+
+    // 7. resolveTargetSet: non-explicit clamps to Set 1; explicit preserves Set 2; working Set 1 skips open warm-up
+    const resSs: SessionEx[] = [
+      { uid: 'ra', exId: 'barbell-bench-press', ss: true, sets: [mkSet(135, 8, { kind: 'w' }), mkSet(225, 8), mkSet(225, 8)] },
+      { uid: 'rb', exId: 'smith-machine-row', sets: [mkSet(100, 12), mkSet(100, 12), mkSet(100, 12)] },
+    ];
+    expect(resolveTargetSet(resSs, { exUid: 'rb', setId: resSs[1].sets[1].id })).toMatchObject({
+      label: '1B',
+      setId: resSs[1].sets[0].id,
+      setNumber: 1,
+    });
+    expect(resolveTargetSet(resSs, { exUid: 'rb', setId: resSs[1].sets[1].id, explicit: true })).toMatchObject({
+      label: '1B',
+      setId: resSs[1].sets[1].id,
+      setNumber: 2,
+    });
+    expect(resolveTargetSet(resSs, { exUid: 'ra', setId: resSs[0].sets[1].id })).toMatchObject({
+      label: '1A',
+      setId: resSs[0].sets[1].id,
+      setNumber: 1,
+      isWarmup: false,
+    });
   });
 });
 

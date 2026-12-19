@@ -83,6 +83,41 @@ function makePointer(exs: SessionEx[], labs: string[], exIdx: number, setIdx: nu
 }
 
 /**
+ * Never target a later set of an exercise while an earlier set of that exercise is still unlogged:
+ * - Warm-up target: returns the earliest unlogged warm-up at or before `targetSetIdx`.
+ * - Working-set target: if `includeWarmupIfUnstarted` is true and no working set on this exercise is done
+ *   (including `excludeSetIdx`), returns the earliest unlogged warm-up if any; otherwise returns the earliest
+ *   unlogged working set at or before `targetSetIdx`.
+ */
+function earliestOpenSetForTarget(
+  se: SessionEx,
+  targetSetIdx: number,
+  excludeSetIdx = -1,
+  includeWarmupIfUnstarted = false,
+): number {
+  const target = se.sets[targetSetIdx];
+  if (!target) return targetSetIdx;
+  const isDone = (i: number): boolean => i === excludeSetIdx || !!se.sets[i]?.done;
+
+  if (target.kind === 'w') {
+    for (let i = 0; i < targetSetIdx; i++) {
+      if (se.sets[i].kind === 'w' && !isDone(i)) return i;
+    }
+    return targetSetIdx;
+  }
+
+  if (includeWarmupIfUnstarted && !se.sets.some((s, i) => s.kind !== 'w' && isDone(i))) {
+    for (let i = 0; i < se.sets.length; i++) {
+      if (se.sets[i].kind === 'w' && !isDone(i)) return i;
+    }
+  }
+  for (let i = 0; i < targetSetIdx; i++) {
+    if (se.sets[i].kind !== 'w' && !isDone(i)) return i;
+  }
+  return targetSetIdx;
+}
+
+/**
  * Resolves the exact target set row to highlight and log next.
  * Respects `cursor` if it points to an unlogged exercise/set, otherwise falls back to the first unlogged
  * slot in `plannedSetSequence(exs)`.
@@ -96,7 +131,10 @@ export function resolveTargetSet(exs: SessionEx[], cursor?: CursorRef | null): S
       const se = exs[exIdx];
       if (cursor.setId) {
         const si = se.sets.findIndex((s) => s.id === cursor.setId);
-        if (si >= 0 && (!se.sets[si].done || cursor.explicit)) return makePointer(exs, labs, exIdx, si);
+        if (si >= 0 && (!se.sets[si].done || cursor.explicit)) {
+          const effSi = cursor.explicit ? si : earliestOpenSetForTarget(se, si, -1, false);
+          return makePointer(exs, labs, exIdx, effSi);
+        }
       }
       const firstOpen = se.sets.findIndex((s) => !s.done);
       if (firstOpen >= 0) return makePointer(exs, labs, exIdx, firstOpen);
@@ -135,7 +173,9 @@ export function advanceCursorAfterLog(exs: SessionEx[], justLogged: { exIdx: num
     const se = exs[step.exIdx];
     const set = se?.sets[step.setIdx];
     if (se && set && !set.done && !(step.exIdx === justLogged.exIdx && step.setIdx === justLogged.setIdx)) {
-      return { exUid: se.uid, setId: set.id };
+      const excludeIdx = step.exIdx === justLogged.exIdx ? justLogged.setIdx : -1;
+      const targetIdx = earliestOpenSetForTarget(se, step.setIdx, excludeIdx, true);
+      return { exUid: se.uid, setId: se.sets[targetIdx].id };
     }
   }
 

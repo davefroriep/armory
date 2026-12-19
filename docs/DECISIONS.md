@@ -258,6 +258,12 @@
   - Evidence: 17/17 stage/routing tests incl. Node VM WB Main + Cube Companion->Main handoff, live SSE hello check, Playwright 0 errors
   - Files: server/armory_cam/armory_cam_server.py, server/armory_cam/show_director.py, server/armory_cam/test_armory_cam.py
 
+## strength_ui
+
+- ✅ **D082** (2026-12-19) **Never advance or target Set N while an earlier set is undone** — Added earliestOpenSetForTarget in src/lifts/cursor.ts so advanceCursorAfterLog (and peekNextTargetSet) and non-explicit resolveTargetSet never land on a later set of an exercise while an earlier set is still unlogged (e.g. doing 1A Set 1 then 1A Set 2 now advances to 1B Set 1 instead of 1B Set 2; straight sets never jump past undone Set 1; skipped warm-ups on an already-started exercise are not re-forced, while untouched exercises still start on warm-up; explicit voice set jumps remain honored).
+  - Evidence: npx tsc --noEmit + npm run build (v0.239) + vitest: 29 files, 387/387 passed
+  - Files: src/lifts/cursor.ts, tests/voice-wallboard.test.ts
+
 ## treadmill
 
 - ✅ **D012** (2026-12-12) **Unified Treadmill Cockpit & Freestyle Run/Rest** — Replaced global bottom work-bump bar on treadmill runs with in-card hold-to-repeat +-0.1 mph, +-0.5% grade, and +-15s time steppers in NOW card (planned speed/grade freeze past bars and carry to remaining same-kind blocks; time edits active block only). Upgraded Free Run / Walk to the same minimalist cockpit with independent Run/Rest memory, 1:00 countdown + +-15s + infinity toggle, and prominent top placement on #/treadmill.
