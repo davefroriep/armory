@@ -30,7 +30,7 @@ import gemini_vision_triage as gvt  # noqa: E402
 
 DEFAULT_ROOT = Path(r"S:\ArmoryCam")
 DEFAULT_BACKUP = Path(r"J:\My Drive\Backups\ArmoryFit Backup\armory-fit-latest.json")
-DEFAULT_MODEL = "gemini-3.5-flash"
+DEFAULT_MODEL = "gemini-flash-latest"
 
 # Padded sleeve/plate crops calibrated from bar_tracker.STATION_ROIS
 RACK_SLEEVE_ROI = (0.04, 0.15, 0.46, 0.92)

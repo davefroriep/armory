@@ -377,6 +377,18 @@ class TemporalPipelineTests(unittest.TestCase):
         max_loc = max(s["locomotion"] for s in sigs)
         self.assertLess(max_loc, 0.05, f"Arm swing falsely triggered walking locomotion={max_loc:.4f}")
 
+    def test_video_referee_clamp_and_default_model(self) -> None:
+        import gemini_video_referee as gvr
+
+        self.assertEqual(gvr.DEFAULT_MODEL, "gemini-flash-latest")
+        self.assertEqual(gvt.DEFAULT_MODEL, "gemini-flash-latest")
+        s, e, clamped = gvr.clamp_trim_bounds(-1.5, 111.0, 74.0)
+        self.assertEqual((s, e, clamped), (0.0, 74.0, True))
+        s2, e2, clamped2 = gvr.clamp_trim_bounds(30.0, 10.0, 60.0)
+        self.assertEqual((s2, e2, clamped2), (10.0, 30.0, True))
+        s3, e3, clamped3 = gvr.clamp_trim_bounds(3.5, 24.4, 30.0)
+        self.assertEqual((s3, e3, clamped3), (3.5, 24.4, False))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

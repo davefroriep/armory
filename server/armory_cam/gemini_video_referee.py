@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -36,7 +37,7 @@ import export_temporal_dataset as etd  # noqa: E402
 import gemini_vision_triage as gvt  # noqa: E402
 
 DEFAULT_ROOT = Path(r"S:\ArmoryCam")
-DEFAULT_MODEL = "gemini-3.5-flash"
+DEFAULT_MODEL = "gemini-flash-latest"
 INLINE_MAX_BYTES = 13 * 1024 * 1024
 
 VALID_VERDICTS = (
@@ -71,16 +72,18 @@ RESPONSE_SCHEMA: dict[str, Any] = {
 }
 
 SYSTEM_INSTRUCTIONS = """You are reviewing a gym workout video clip from 0.0s to the end.
-Use these exact trim boundary rules depending on the equipment:
+Use this uniform ~0.5s trim boundary standard depending on the equipment:
 1. Barbell, Smith Machine, and Cable/Weight-Stack Machines:
-   - Exact start (`start_sec`): the moment right before the plates/bar/weight stack first break stillness (unrack or first stack lift).
-   - Exact end (`end_sec`): the moment right after the plates/bar/weight stack come completely to rest and stay still (~2 frames) on the rack or stack.
+   - Exact start (`start_sec`): ~0.5 seconds before the plates/bar/weight stack first move (unrack or first stack lift).
+   - Exact end (`end_sec`): ~0.5 seconds after the plates/bar/weight stack come to rest on the rack or stack.
 2. Dumbbells, Pull-Ups, and Sit-Ups (free-moving body/weights):
-   - Exact start (`start_sec`): the moment right before the first rep movement begins (ignore walking in or idle setup).
-   - Exact end (`end_sec`): the moment right after the final rep finishes.
+   - Exact start (`start_sec`): ~0.5 seconds before the first rep movement begins (ignore walking in or idle setup).
+   - Exact end (`end_sec`): ~0.5 seconds after the final rep finishes.
+
+Keep `start_sec` and `end_sec` strictly within `[0.0, video_duration_sec]`.
 
 Classify what is in the video:
-- CLEAN: One complete exercise set. A tight clip starting within ~0.5-1.0s of `start_sec` and ending within ~0.5-1.0s of `end_sec` IS CLEAN — do NOT call it CUT_SHORT just because there is no long idle lead-in or walk-away.
+- CLEAN: One complete exercise set. A tight clip within ±0.5s of the target start/end IS CLEAN — do NOT call it CUT_SHORT just because there is no long idle lead-in or walk-away.
 - TRIM_LOOSE: One complete set, PLUS substantial extra idle time (4+ seconds of empty room, walking in/out, resting, or unloading) before `start_sec` or after `end_sec`.
 - CUT_SHORT: The first rep/unrack is clearly already missed at 0.0s, OR the video cuts off while the lifter is still doing active reps or before the plates/stack settle.
 - MULTI_SET: More than one separate full exercise set separated by a rest break is recorded inside this single video.
@@ -88,6 +91,32 @@ Classify what is in the video:
 - NEEDS_HUMAN_REVIEW: Truly unclear even with full video motion.
 
 Provide `set_count` (0 for NOT_A_LIFT, 1 for normal set, 2+ for MULTI_SET), `start_sec` and `end_sec` of the main active set (null if NOT_A_LIFT), and `estimated_reps` if countable (null if unclear/NOT_A_LIFT). Keep `reason` <= 160 chars."""
+
+
+def clamp_trim_bounds(
+    start_sec: Any,
+    end_sec: Any,
+    duration_sec: float,
+) -> tuple[float | None, float | None, bool]:
+    """Clamp predicted `(start_sec, end_sec)` strictly to `[0.0, duration_sec]`."""
+    dur = max(0.0, float(duration_sec))
+    clamped = False
+    s_out: float | None = None
+    e_out: float | None = None
+    if start_sec is not None:
+        raw_s = float(start_sec)
+        s_out = round(max(0.0, min(dur, raw_s)), 2)
+        if abs(s_out - raw_s) > 0.01:
+            clamped = True
+    if end_sec is not None:
+        raw_e = float(end_sec)
+        e_out = round(max(0.0, min(dur, raw_e)), 2)
+        if abs(e_out - raw_e) > 0.01:
+            clamped = True
+    if s_out is not None and e_out is not None and s_out > e_out:
+        s_out, e_out = e_out, s_out
+        clamped = True
+    return s_out, e_out, clamped
 
 
 def probe_duration(path: Path) -> float:
@@ -285,7 +314,7 @@ def call_video_referee(
     temp_dir: Path,
     *,
     quality: str = "720p4",
-    no_thinking: bool = True,
+    thinking: str = "high",
 ) -> dict[str, Any]:
     from google.genai import types  # type: ignore
 
@@ -314,7 +343,7 @@ def call_video_referee(
         "Watch the entire clip from 0.0s to the end and classify it."
     )
 
-    def _make_cfg(include_thinking: bool) -> Any:
+    def _make_cfg(thinking_mode: str) -> Any:
         kwargs: dict[str, Any] = {
             "system_instruction": SYSTEM_INSTRUCTIONS,
             "temperature": 0.0,
@@ -323,34 +352,48 @@ def call_video_referee(
         }
         if quality == "720p4" and hasattr(types, "MediaResolution"):
             kwargs["media_resolution"] = types.MediaResolution.MEDIA_RESOLUTION_HIGH
-        if include_thinking and hasattr(types, "ThinkingConfig"):
-            kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+        if thinking_mode != "none" and hasattr(types, "ThinkingConfig"):
+            if thinking_mode == "off":
+                kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+            elif hasattr(types, "ThinkingLevel"):
+                lvl = getattr(types.ThinkingLevel, thinking_mode.upper(), None)
+                if lvl is not None:
+                    kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=lvl)
         return types.GenerateContentConfig(**kwargs)
 
-    use_thinking_zero = no_thinking
+    cur_thinking = thinking
     last_exc: Exception | None = None
     for attempt in range(3):
         try:
             resp = client.models.generate_content(
                 model=model_name,
                 contents=[part, prompt],
-                config=_make_cfg(use_thinking_zero),
+                config=_make_cfg(cur_thinking),
             )
             data = json.loads((resp.text or "").strip())
             verdict = str(data.get("verdict") or "NEEDS_HUMAN_REVIEW").upper().strip()
             if verdict not in VALID_VERDICTS:
                 verdict = "NEEDS_HUMAN_REVIEW"
             est_reps = data.get("estimated_reps")
+            s_clamped, e_clamped, was_clamped = clamp_trim_bounds(
+                data.get("start_sec"),
+                data.get("end_sec"),
+                float(clip["duration_sec"]),
+            )
             out: dict[str, Any] = {
                 **clip,
+                "model": model_name,
+                "model_version": getattr(resp, "model_version", None),
+                "thinking": cur_thinking,
                 "quality": quality,
                 "video_kb": round(len(mp4_bytes) / 1024.0, 1),
                 "sampled_fps": used_fps,
                 "video_height": used_h,
                 "video_verdict": verdict,
                 "set_count": int(data.get("set_count") or 0),
-                "start_sec": data.get("start_sec"),
-                "end_sec": data.get("end_sec"),
+                "start_sec": s_clamped,
+                "end_sec": e_clamped,
+                "raw_end_clamped": bool(was_clamped),
                 "estimated_reps": est_reps,
                 "confidence": round(max(0.0, min(1.0, float(data.get("confidence") or 0.0))), 3),
                 "reason": str(data.get("reason") or "").replace("\n", " ").strip()[:160],
@@ -380,8 +423,8 @@ def call_video_referee(
             msg = str(exc).upper()
             if "402" in msg or "RESOURCE_EXHAUSTED" in msg or "429" in msg:
                 raise
-            if use_thinking_zero and "THINKING" in msg:
-                use_thinking_zero = False
+            if cur_thinking != "none" and "THINKING" in msg:
+                cur_thinking = "none"
                 continue
             if attempt < 2:
                 time.sleep(1.5 * (2**attempt))
@@ -450,7 +493,7 @@ def main() -> int:
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--workers", type=int, default=4)
-    parser.add_argument("--allow-thinking", action="store_true", help="Allow default Gemini thinking tokens")
+    parser.add_argument("--thinking", choices=("high", "medium", "low", "minimal", "off"), default="high")
     args = parser.parse_args()
 
     from google import genai  # type: ignore
@@ -460,7 +503,11 @@ def main() -> int:
     if not clips:
         print("[video-ref] ERROR: no eligible clips found")
         return 1
-    print(f"[video-ref] quality={args.quality} clips={len(clips)} buckets={dict(Counter(c['gt_bucket'] for c in clips))}")
+    model_slug = re.sub(r"[^a-z0-9._-]+", "-", args.model.lower()).strip("-")
+    print(
+        f"[video-ref] model={args.model} thinking={args.thinking} quality={args.quality} "
+        f"clips={len(clips)} buckets={dict(Counter(c['gt_bucket'] for c in clips))}"
+    )
 
     t0 = time.time()
     results: list[dict[str, Any]] = []
@@ -475,7 +522,7 @@ def main() -> int:
                     c,
                     temp_dir,
                     quality=args.quality,
-                    no_thinking=not args.allow_thinking,
+                    thinking=args.thinking,
                 )
                 for c in clips
             ]
@@ -485,17 +532,20 @@ def main() -> int:
                 print(
                     f"[video-ref] {i}/{len(clips)} {r['file_name']} ({r['gt_bucket']}) -> "
                     f"{r['video_verdict']} (sets={r['set_count']}, {r['start_sec']}..{r['end_sec']}s, "
-                    f"reps={r['estimated_reps']}/{r['logged_reps']}, {r['video_kb']} KB)"
+                    f"reps={r['estimated_reps']}/{r['logged_reps']}, mv={r.get('model_version')}, {r['video_kb']} KB)"
                 )
 
     results.sort(key=lambda r: (r["gt_bucket"], r["date"], r["file_name"]))
     summary = _summarize(results, model=args.model, quality=args.quality, elapsed=time.time() - t0)
+    summary["thinking"] = args.thinking
+    summary["model_versions"] = sorted({str(r.get("model_version") or "") for r in results if r.get("model_version")})
+    summary["clamped_count"] = sum(1 for r in results if r.get("raw_end_clamped"))
 
     audits_dir = args.root / "audits"
     if args.pilot:
-        base_name = "gemini_video_referee_720p4_pilot" if args.quality == "720p4" else "gemini_video_referee_pilot"
+        base_name = f"gemini_video_referee_{args.quality}_{model_slug}_pilot"
     else:
-        base_name = f"gemini_video_referee_{args.date}"
+        base_name = f"gemini_video_referee_{args.quality}_{model_slug}_{args.date}"
     out_json = audits_dir / f"{base_name}.json"
     out_md = audits_dir / f"{base_name}_report.md"
     out_json.write_text(json.dumps({"summary": summary, "results": results}, indent=2), encoding="utf-8")

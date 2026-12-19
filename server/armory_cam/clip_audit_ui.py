@@ -362,8 +362,12 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
     }[m]));
   }
+  const FRAME_FPS = 24;
   function round1(x) {
     return Math.round(Number(x || 0) * 10) / 10;
+  }
+  function round2(x) {
+    return Math.round(Number(x || 0) * 100) / 100;
   }
   function fmtTimeMs(ms) {
     if (!ms) return '';
@@ -560,23 +564,23 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
 
   function defaultCardState(s, saved) {
     const dur = Number(s.clipDurSec || 0);
-    const sugIn = s.suggestStartSec != null ? round1(s.suggestStartSec) : 0;
-    const sugOut = s.suggestEndSec != null ? round1(s.suggestEndSec) : round1(dur);
+    const sugIn = s.suggestStartSec != null ? round2(s.suggestStartSec) : 0;
+    const sugOut = s.suggestEndSec != null ? round2(s.suggestEndSec) : round2(dur);
     const isReviewed = Boolean(saved && saved.reviewed);
 
     let defaultIn = 0;
-    let defaultOut = round1(dur);
+    let defaultOut = round2(dur);
     let defReps = '';
 
     if (isReviewed) {
-      defaultIn = typeof saved.trimStartSec === 'number' ? round1(saved.trimStartSec) : 0;
-      defaultOut = typeof saved.trimEndSec === 'number' ? round1(saved.trimEndSec) : round1(dur);
+      defaultIn = typeof saved.trimStartSec === 'number' ? round2(saved.trimStartSec) : 0;
+      defaultOut = typeof saved.trimEndSec === 'number' ? round2(saved.trimEndSec) : round2(dur);
       if (saved.groundTruthReps != null && saved.groundTruthReps !== '') {
         defReps = saved.groundTruthReps;
       }
     } else if (!state.blindMode) {
       defaultIn = sugIn;
-      defaultOut = sugOut > 0 ? sugOut : round1(dur);
+      defaultOut = sugOut > 0 ? sugOut : round2(dur);
       if (s.isUnilateral && s.repsPerLeg != null && Number(s.repsPerLeg) > 0) {
         defReps = Number(s.repsPerLeg);
       } else if (s.repsDetected != null && Number(s.repsDetected) > 0) {
@@ -720,21 +724,21 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     const inInput = card.querySelector('[data-in-input]');
     const outInput = card.querySelector('[data-out-input]');
     if (inInput) {
-      inInput.min = round1(minCoord);
-      inInput.max = round1(maxCoord);
-      if (document.activeElement !== inInput) inInput.value = round1(cs.trimStartSec);
+      inInput.min = round2(minCoord);
+      inInput.max = round2(maxCoord);
+      if (document.activeElement !== inInput) inInput.value = round2(cs.trimStartSec);
     }
     if (outInput) {
-      outInput.min = round1(minCoord);
-      outInput.max = round1(maxCoord);
-      if (document.activeElement !== outInput) outInput.value = round1(cs.trimEndSec);
+      outInput.min = round2(minCoord);
+      outInput.max = round2(maxCoord);
+      if (document.activeElement !== outInput) outInput.value = round2(cs.trimEndSec);
     }
 
     const deltaEl = card.querySelector('[data-trim-delta]');
     if (deltaEl) {
-      const kept = Math.max(0, round1(cs.trimEndSec - cs.trimStartSec));
-      const dStart = round1(cs.trimStartSec);
-      const dEnd = round1(cs.trimEndSec - cs.origDur);
+      const kept = Math.max(0, round2(cs.trimEndSec - cs.trimStartSec));
+      const dStart = round2(cs.trimStartSec);
+      const dEnd = round2(cs.trimEndSec - cs.origDur);
       const sTag = dStart >= 0 ? `+${dStart}s` : `${dStart}s`;
       const eTag = dEnd >= 0 ? `+${dEnd}s` : `${dEnd}s`;
       deltaEl.textContent = `Start ${sTag} · End ${eTag} · ${kept}s kept${cs.expanded ? ' (±15s)' : ''}`;
@@ -783,8 +787,8 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     const outVal = card.querySelector('[data-out-input]');
     const repVal = card.querySelector('[data-rep-input]');
     const noteVal = card.querySelector('[data-notes-input]');
-    if (inVal) cs.trimStartSec = round1(parseFloat(inVal.value) || 0);
-    if (outVal) cs.trimEndSec = round1(parseFloat(outVal.value) || 0);
+    if (inVal) cs.trimStartSec = round2(parseFloat(inVal.value) || 0);
+    if (outVal) cs.trimEndSec = round2(parseFloat(outVal.value) || 0);
     if (repVal) cs.groundTruthReps = repVal.value === '' ? null : Number(repVal.value);
     if (noteVal) cs.notes = noteVal.value;
 
@@ -1066,8 +1070,10 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
             </div>
             <div class="btn-row">
               <button class="btn sm" type="button" data-mute-btn>🔇 Muted</button>
-              <button class="btn sm" type="button" data-step="-1">−1s</button>
-              <button class="btn sm" type="button" data-step="1">+1s</button>
+              <button class="btn sm" type="button" data-fstep="-5">−5f</button>
+              <button class="btn sm" type="button" data-fstep="-1">−1f</button>
+              <button class="btn sm" type="button" data-fstep="1">+1f</button>
+              <button class="btn sm" type="button" data-fstep="5">+5f</button>
               <button class="btn sm" type="button" data-loop-btn>🔁 Loop</button>
               <button class="btn sm acc" type="button" data-expand-btn ${tapeReady ? '' : 'disabled'}>⏪ ±15s</button>
             </div>
@@ -1087,7 +1093,7 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
               <span class="trim-lbl">IN</span>
               <button class="btn sm acc" type="button" data-set-in>⏮ Set IN</button>
               <button class="btn sm" type="button" data-nudge-in="-0.5">−.5</button>
-              <input class="num-in" type="number" step="0.1" data-in-input aria-label="Trim start seconds">
+              <input class="num-in" type="number" step="0.05" data-in-input aria-label="Trim start seconds">
               <button class="btn sm" type="button" data-nudge-in="0.5">+.5</button>
               <button class="btn sm" type="button" data-play-in title="Play from IN">▶</button>
             </div>
@@ -1095,14 +1101,14 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
               <span class="trim-lbl">OUT</span>
               <button class="btn sm acc" type="button" data-set-out>⏭ Set OUT</button>
               <button class="btn sm" type="button" data-nudge-out="-0.5">−.5</button>
-              <input class="num-in" type="number" step="0.1" data-out-input aria-label="Trim end seconds">
+              <input class="num-in" type="number" step="0.05" data-out-input aria-label="Trim end seconds">
               <button class="btn sm" type="button" data-nudge-out="0.5">+.5</button>
               <button class="btn sm" type="button" data-play-out title="Preview last 2s before OUT">▶</button>
             </div>
             <div class="btn-row">
               <button class="btn sm" type="button" data-full-clip>↺ Full Clip</button>
               ${s.suggestStartSec != null ? `<button class="btn sm warn auto-only" type="button" data-use-auto-trim>✨ Auto Trim</button>` : ''}
-              <span class="kbd-hint">Keys: I=IN · O=OUT · ,/.=±0.5s</span>
+              <span class="kbd-hint">Keys: I=IN · O=OUT · ,/.=±1f · &lt;/&gt;=±0.5s</span>
             </div>
           </div>`;
         }
@@ -1239,6 +1245,16 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
       return;
     }
 
+    const fstepBtn = e.target.closest('[data-fstep]');
+    if (fstepBtn && vid) {
+      try { vid.pause(); } catch {}
+      const d = (Number(fstepBtn.dataset.fstep) || 0) / FRAME_FPS;
+      const dur = vid.duration || cs.playerDur || 0;
+      vid.currentTime = Math.max(0, Math.min(dur, vid.currentTime + d));
+      updatePlayhead(sk);
+      return;
+    }
+
     if (e.target.closest('[data-loop-btn]') && vid) {
       const btn = e.target.closest('[data-loop-btn]');
       cs.loop = !cs.loop;
@@ -1255,14 +1271,14 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
 
     if (e.target.closest('[data-set-in]') && vid) {
       cs.dirty = true;
-      cs.trimStartSec = round1(vid.currentTime - cs.tapeOffsetSec);
+      cs.trimStartSec = round2(vid.currentTime - cs.tapeOffsetSec);
       if (cs.trimEndSec < cs.trimStartSec) cs.trimEndSec = cs.trimStartSec;
       return updateCardTrimVisuals(sk);
     }
 
     if (e.target.closest('[data-set-out]') && vid) {
       cs.dirty = true;
-      cs.trimEndSec = round1(vid.currentTime - cs.tapeOffsetSec);
+      cs.trimEndSec = round2(vid.currentTime - cs.tapeOffsetSec);
       if (cs.trimStartSec > cs.trimEndSec) cs.trimStartSec = cs.trimEndSec;
       return updateCardTrimVisuals(sk);
     }
@@ -1270,7 +1286,7 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     const nIn = e.target.closest('[data-nudge-in]');
     if (nIn) {
       cs.dirty = true;
-      cs.trimStartSec = round1(cs.trimStartSec + Number(nIn.dataset.nudgeIn));
+      cs.trimStartSec = round2(cs.trimStartSec + Number(nIn.dataset.nudgeIn));
       if (vid) {
         vid.currentTime = Math.max(0, cs.trimStartSec + cs.tapeOffsetSec);
         updatePlayhead(sk);
@@ -1281,7 +1297,7 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     const nOut = e.target.closest('[data-nudge-out]');
     if (nOut) {
       cs.dirty = true;
-      cs.trimEndSec = round1(cs.trimEndSec + Number(nOut.dataset.nudgeOut));
+      cs.trimEndSec = round2(cs.trimEndSec + Number(nOut.dataset.nudgeOut));
       if (vid) {
         vid.currentTime = Math.max(0, cs.trimEndSec + cs.tapeOffsetSec);
         updatePlayhead(sk);
@@ -1304,8 +1320,8 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
 
     if (e.target.closest('[data-use-auto-trim]') && s.suggestStartSec != null) {
       cs.dirty = true;
-      cs.trimStartSec = round1(s.suggestStartSec);
-      cs.trimEndSec = round1(s.suggestEndSec);
+      cs.trimStartSec = round2(s.suggestStartSec);
+      cs.trimEndSec = round2(s.suggestEndSec);
       if (vid) {
         vid.currentTime = Math.max(0, cs.trimStartSec + cs.tapeOffsetSec);
         updatePlayhead(sk);
@@ -1316,7 +1332,7 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     if (e.target.closest('[data-full-clip]')) {
       cs.dirty = true;
       cs.trimStartSec = 0;
-      cs.trimEndSec = round1(cs.origDur);
+      cs.trimEndSec = round2(cs.origDur);
       return updateCardTrimVisuals(sk);
     }
 
@@ -1511,7 +1527,7 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     const tag = (e.target && e.target.tagName) || '';
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable)) return;
     const key = String(e.key || '').toLowerCase();
-    if (!['i', 'o', ',', '.'].includes(key)) return;
+    if (!['i', 'o', ',', '.', '<', '>'].includes(key)) return;
     const sk = state.activeSetKey || (state.sets[0] && state.sets[0].setKey);
     const card = sk ? cardElFor(sk) : null;
     const cs = sk ? state.cardState[sk] : null;
@@ -1520,18 +1536,25 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     if (key === 'i') {
       e.preventDefault();
       cs.dirty = true;
-      cs.trimStartSec = round1(vid.currentTime - cs.tapeOffsetSec);
+      cs.trimStartSec = round2(vid.currentTime - cs.tapeOffsetSec);
       if (cs.trimEndSec < cs.trimStartSec) cs.trimEndSec = cs.trimStartSec;
       updateCardTrimVisuals(sk);
     } else if (key === 'o') {
       e.preventDefault();
       cs.dirty = true;
-      cs.trimEndSec = round1(vid.currentTime - cs.tapeOffsetSec);
+      cs.trimEndSec = round2(vid.currentTime - cs.tapeOffsetSec);
       if (cs.trimStartSec > cs.trimEndSec) cs.trimStartSec = cs.trimEndSec;
       updateCardTrimVisuals(sk);
     } else if (key === ',' || key === '.') {
       e.preventDefault();
-      const d = key === ',' ? -0.5 : 0.5;
+      try { vid.pause(); } catch {}
+      const d = (key === ',' ? -1 : 1) / FRAME_FPS;
+      const dur = vid.duration || cs.playerDur || 0;
+      vid.currentTime = Math.max(0, Math.min(dur, vid.currentTime + d));
+      updatePlayhead(sk);
+    } else if (key === '<' || key === '>') {
+      e.preventDefault();
+      const d = key === '<' ? -0.5 : 0.5;
       const dur = vid.duration || cs.playerDur || 0;
       vid.currentTime = Math.max(0, Math.min(dur, vid.currentTime + d));
       updatePlayhead(sk);
