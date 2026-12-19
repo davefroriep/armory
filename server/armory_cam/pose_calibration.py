@@ -210,6 +210,8 @@ def extract_golden_sample(
     t_last = float(times[int(ext[-1][0])])
     lead_off = max(0.0, t_first - raw_start) if raw_start is not None else 1.0
     tail_off = max(0.0, raw_end - t_last) if raw_end is not None else 1.0
+    start_ext = max(0.0, -raw_start) if raw_start is not None else 0.0
+    end_ext = max(0.0, raw_end - dur) if (raw_end is not None and dur > 0.0) else 0.0
 
     return {
         "channel": dom_ch,
@@ -223,6 +225,8 @@ def extract_golden_sample(
         "repPeriodSec": round(rep_period, 3),
         "leadOffsetSec": round(min(4.0, lead_off), 3),
         "tailOffsetSec": round(min(4.0, tail_off), 3),
+        "startExtendSec": round(min(15.0, start_ext), 3),
+        "endExtendSec": round(min(15.0, end_ext), 3),
         "templateWave": tpl_wave,
     }
 
@@ -783,6 +787,34 @@ def extract_all_golden_samples(
                 new_cache_entries[cache_key] = {"_skip": True}
                 continue
             feat = dict(cached_val)
+            if "startExtendSec" not in feat or "endExtendSec" not in feat:
+                ts_raw = src.get("trimStartSec")
+                te_raw = src.get("trimEndSec")
+                try:
+                    start_ext = max(0.0, -float(ts_raw)) if ts_raw is not None else 0.0
+                except (TypeError, ValueError):
+                    start_ext = 0.0
+                end_ext = 0.0
+                if te_raw is not None:
+                    try:
+                        te_f = float(te_raw)
+                        cap_h = cv2.VideoCapture(str(vpath))
+                        if cap_h.isOpened():
+                            try:
+                                fps_h = float(cap_h.get(cv2.CAP_PROP_FPS) or 25.0)
+                                if fps_h <= 1.0 or fps_h > 120.0:
+                                    fps_h = 25.0
+                                nfr_h = int(cap_h.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+                                dur_h = (nfr_h / fps_h) if (fps_h > 0 and nfr_h > 0) else 0.0
+                            finally:
+                                cap_h.release()
+                            if dur_h > 0.0:
+                                end_ext = max(0.0, te_f - dur_h)
+                    except (TypeError, ValueError):
+                        end_ext = 0.0
+                feat["startExtendSec"] = round(min(15.0, start_ext), 3)
+                feat["endExtendSec"] = round(min(15.0, end_ext), 3)
+                cache_dirty = True
             new_cache_entries[cache_key] = feat
         else:
             feat = extract_golden_sample(
@@ -868,6 +900,13 @@ def _aggregate_group(group: list[dict[str, Any]]) -> dict[str, Any]:
         if nrm > 1e-6:
             tpl_out = [round(float(v), 4) for v in (mean_w / nrm)]
 
+    ordered = sorted(group, key=lambda g: (str(g.get("date") or ""), str(g.get("key") or "")))
+    recent = ordered[-3:]
+    ext_leads = [float(g.get("startExtendSec") or 0.0) for g in recent if float(g.get("startExtendSec") or 0.0) > 0.25]
+    ext_tails = [float(g.get("endExtendSec") or 0.0) for g in recent if float(g.get("endExtendSec") or 0.0) > 0.25]
+    station_extra_lead = round(min(3.0, float(np.median(ext_leads))), 3) if ext_leads else 0.0
+    station_extra_tail = round(min(3.0, float(np.median(ext_tails))), 3) if ext_tails else 0.0
+
     return {
         "sampleCount": n,
         "active": n >= 2,
@@ -881,6 +920,8 @@ def _aggregate_group(group: list[dict[str, Any]]) -> dict[str, Any]:
         "maxHalfSec": max_half,
         "leadPadSec": round(max(0.35, min(2.5, float(np.median(leads)) if leads else 1.0)), 3),
         "tailPadSec": round(max(0.35, min(2.5, float(np.median(tails)) if tails else 1.0)), 3),
+        "stationExtraLeadSec": station_extra_lead,
+        "stationExtraTailSec": station_extra_tail,
         "templateWave": tpl_out,
     }
 
@@ -1007,6 +1048,59 @@ def lookup_pose_profile(
                 return out
             return hit
     return None
+
+
+def lookup_station_pad_adjust(
+    profiles_doc: dict[str, Any] | None,
+    *,
+    ex_id: str = "",
+    ex_name: str = "",
+    camera: str = "",
+) -> tuple[float, float]:
+    """Return learned extra (lead_sec, tail_sec) for station auto-clips from extended trims.
+
+    Unlike `lookup_pose_profile`, this does NOT require `active=True` so even a single
+    saved extended trim (`+/-15s` tape context) immediately teaches extra padding.
+    """
+    if not isinstance(profiles_doc, dict):
+        return (0.0, 0.0)
+    profs = profiles_doc.get("profiles") if isinstance(profiles_doc.get("profiles"), dict) else profiles_doc
+    if not isinstance(profs, dict) or not profs:
+        return (0.0, 0.0)
+
+    ex_cands: list[str] = []
+    if ex_id and ex_id.strip():
+        ex_cands.append(normalize_slug(ex_id))
+    if ex_name and ex_name.strip():
+        ns = normalize_slug(ex_name)
+        if ns not in ex_cands:
+            ex_cands.append(ns)
+    cam_slug = normalize_slug(camera) if (camera and camera.strip()) else ""
+
+    hit: dict[str, Any] | None = None
+    for es in ex_cands:
+        if cam_slug:
+            cand = profs.get(f"{es}|{cam_slug}")
+            if isinstance(cand, dict):
+                hit = cand
+                break
+    if hit is None:
+        for es in ex_cands:
+            cand = profs.get(f"{es}|*")
+            if isinstance(cand, dict):
+                hit = cand
+                break
+    if hit is None:
+        return (0.0, 0.0)
+    try:
+        ex_lead = float(hit.get("stationExtraLeadSec") or 0.0)
+    except (TypeError, ValueError):
+        ex_lead = 0.0
+    try:
+        ex_tail = float(hit.get("stationExtraTailSec") or 0.0)
+    except (TypeError, ValueError):
+        ex_tail = 0.0
+    return (max(0.0, min(3.0, ex_lead)), max(0.0, min(3.0, ex_tail)))
 
 
 def record_manual_trim(

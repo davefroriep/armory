@@ -389,6 +389,221 @@ class TemporalPipelineTests(unittest.TestCase):
         s3, e3, clamped3 = gvr.clamp_trim_bounds(3.5, 24.4, 30.0)
         self.assertEqual((s3, e3, clamped3), (3.5, 24.4, False))
 
+    def test_extended_trim_station_pad_learning_and_decay(self) -> None:
+        import pose_calibration as pc
+
+        def _sample(date: str, key: str, start_ext: float, end_ext: float) -> dict[str, object]:
+            return {
+                "key": key,
+                "date": date,
+                "channel": "wrist_y",
+                "medAmp": 0.2,
+                "channelAmps": {"wrist_y": 0.2},
+                "stationCx": 0.5,
+                "medBh": 0.6,
+                "repPeriodSec": 2.5,
+                "leadOffsetSec": 1.0 + start_ext,
+                "tailOffsetSec": 0.8 + end_ext,
+                "startExtendSec": start_ext,
+                "endExtendSec": end_ext,
+                "templateWave": None,
+            }
+
+        # Single saved extended trim immediately teaches extra station padding (even with active=False)
+        doc1 = pc.aggregate_golden_samples([
+            {
+                **_sample("2026-12-18", "k1", 2.25, 1.5),
+                "exId": "low-bar-squat",
+                "exName": "Low-Bar Squat",
+                "exSlug": "low-bar-squat",
+                "exNameSlug": "low-bar-squat",
+                "camera": "Rack Cam",
+                "camSlug": "rack-cam",
+            }
+        ])
+        prof1 = doc1["profiles"]["low-bar-squat|rack-cam"]
+        self.assertFalse(prof1["active"])
+        self.assertEqual(prof1["stationExtraLeadSec"], 2.25)
+        self.assertEqual(prof1["stationExtraTailSec"], 1.5)
+        self.assertEqual(
+            pc.lookup_station_pad_adjust(doc1, ex_id="low-bar-squat", camera="Rack Cam"),
+            (2.25, 1.5),
+        )
+        # Wildcard fallback works too
+        self.assertEqual(
+            pc.lookup_station_pad_adjust(doc1, ex_id="low-bar-squat", camera="Smith Cam"),
+            (2.25, 1.5),
+        )
+
+        # Cap at 3.0 s
+        grp_cap = [_sample("2026-12-18", "k1", 7.5, 5.2)]
+        prof_cap = pc._aggregate_group(grp_cap)
+        self.assertEqual(prof_cap["stationExtraLeadSec"], 3.0)
+        self.assertEqual(prof_cap["stationExtraTailSec"], 3.0)
+
+        # Decays back to 0.0 after 3 clean newer clips
+        grp_decay = [
+            _sample("2026-12-10", "k0", 2.25, 1.5),
+            _sample("2026-12-11", "k1", 0.0, 0.0),
+            _sample("2026-12-12", "k2", 0.0, 0.0),
+            _sample("2026-12-13", "k3", 0.0, 0.0),
+        ]
+        prof_decay = pc._aggregate_group(grp_decay)
+        self.assertEqual(prof_decay["stationExtraLeadSec"], 0.0)
+        self.assertEqual(prof_decay["stationExtraTailSec"], 0.0)
+
+        # Verify extract_golden_sample computes startExtendSec / endExtendSec directly
+        with tempfile.TemporaryDirectory() as td:
+            vpath = Path(td) / "clip.mp4"
+            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+            vw = cv2.VideoWriter(str(vpath), fourcc, 10.0, (64, 64))
+            for _ in range(100):  # 10.0 s clip
+                vw.write(np.zeros((64, 64, 3), dtype=np.uint8))
+            vw.release()
+            pfs = _make_synthetic_pose_frames(30)  # t=0..5.8
+            cyc = {"channel": "sh_y", "extremaLocal": [(2, 0.2, "min"), (6, 0.5, "max"), (10, 0.2, "min")]}
+            with (
+                mock.patch.object(lift_detector, "extract_pose_frames", return_value=pfs),
+                mock.patch.object(lift_detector, "_detect_rep_cycles", return_value=cyc),
+            ):
+                feat = pc.extract_golden_sample(
+                    vpath,
+                    trim_start_sec=-2.25,
+                    trim_end_sec=11.5,
+                    gt_reps=5,
+                )
+            self.assertIsNotNone(feat)
+            assert feat is not None
+            self.assertAlmostEqual(feat["startExtendSec"], 2.25, places=2)
+            self.assertAlmostEqual(feat["endExtendSec"], 1.5, places=2)
+
+    def test_station_auto_clip_applies_extra_pad_from_profiles(self) -> None:
+        import armory_cam_server as ac
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            svc = ac.ArmoryCamService(
+                root_dir=tmp,
+                drive_backup_dir="",
+                voice_autostart=False,
+                share_publish_enabled=False,
+            )
+            try:
+                cal_dir = tmp / "calibration"
+                cal_dir.mkdir(parents=True, exist_ok=True)
+                (cal_dir / "pose_profiles.json").write_text(
+                    json.dumps({
+                        "version": 1,
+                        "goldenClips": 1,
+                        "profiles": {
+                            "smith-machine-romanian-deadlift|smith-cam": {
+                                "sampleCount": 1,
+                                "active": False,
+                                "stationExtraLeadSec": 1.75,
+                                "stationExtraTailSec": 1.25,
+                            }
+                        },
+                    }),
+                    encoding="utf-8",
+                )
+                cam = svc._find_camera("Smith Cam") or svc.cameras[0]
+                scan = tmp / "scan.mp4"
+                scan.write_bytes(b"mp4")
+                now_ms = int(time.time() * 1000)
+                with mock.patch.object(
+                    ac,
+                    "detect_station_sets_for_video",
+                    return_value=[{"startSec": 5.0, "endSec": 25.0, "durationSec": 20.0, "repCount": 8}],
+                ) as m_det:
+                    svc._detect_window_for_method(
+                        "marker_bar",
+                        session_id="s_pad",
+                        cam_cfg=cam,
+                        win_s=now_ms - 40_000,
+                        win_e=now_ms + 3_000,
+                        set_at_ms=now_ms,
+                        equip="smith",
+                        ex_id="smith-machine-romanian-deadlift",
+                        ex_name="Smith Machine Romanian Deadlift",
+                        shared_scan_path=scan,
+                    )
+                self.assertEqual(m_det.call_count, 1)
+                self.assertAlmostEqual(m_det.call_args.kwargs["pre_pad_sec"], 2.75, places=2)
+                self.assertAlmostEqual(m_det.call_args.kwargs["post_pad_sec"], 2.0, places=2)
+            finally:
+                svc.stop_background()
+
+    def test_clip_audit_ui_extended_trim_guards(self) -> None:
+        import clip_audit_ui as cau
+
+        html = cau.CLIP_AUDIT_HTML
+        self.assertIn("round2(vid.duration)", html)
+        self.assertIn("Math.min(-cs.tapeOffsetSec", html)
+        self.assertIn("camera: s.camera", html)
+        self.assertIn("lanUrl: s.lanUrl", html)
+        self.assertIn("!cs.reviewedAt && !cs.dirty && (!cs.trimEndSec || cs.trimEndSec > cs.origDur)", html)
+        self.assertIn("extendedStart", html)
+        self.assertIn("extendedEnd", html)
+
+    def test_audit_review_api_persists_negative_in_and_extended_out(self) -> None:
+        import armory_cam_server as ac
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            audits_dir = tmp / "audits"
+            audits_dir.mkdir(parents=True, exist_ok=True)
+            (audits_dir / "2026-12-18_clip_audit.json").write_text(
+                json.dumps({"date": "2026-12-18", "scorecard": {"totalSets": 1}, "sets": []}),
+                encoding="utf-8",
+            )
+            svc = ac.ArmoryCamService(
+                root_dir=tmp,
+                drive_backup_dir="",
+                voice_autostart=False,
+                share_publish_enabled=False,
+            )
+            try:
+                app = ac.create_app(svc)
+                cli = app.test_client()
+                sk = "sess:smith-machine-rdl:s1"
+                resp = cli.post(
+                    "/api/clips/audits/2026-12-18/review",
+                    json={
+                        "setKey": sk,
+                        "entry": {
+                            "reviewed": True,
+                            "exId": "smith-machine-rdl",
+                            "exName": "Smith Machine RDL",
+                            "camera": "Smith Cam",
+                            "lanUrl": "/clips/2026-12-18/test.mp4",
+                            "setLabel": "Set 1",
+                            "fileName": "test.mp4",
+                            "trimStartSec": -2.4,
+                            "trimEndSec": 26.5,
+                            "origDurSec": 25.0,
+                            "verdicts": ["start_cut_off", "end_cut_off"],
+                        },
+                    },
+                )
+                self.assertEqual(resp.status_code, 200)
+                data = resp.get_json()
+                self.assertTrue(data["ok"])
+
+                det = cli.get("/api/clips/audits/2026-12-18").get_json()
+                saved = det["review"]["sets"][sk]
+                self.assertEqual(saved["trimStartSec"], -2.4)
+                self.assertEqual(saved["trimEndSec"], 26.5)
+                self.assertEqual(saved["camera"], "Smith Cam")
+
+                gt = json.loads((audits_dir / "ground_truth_index.json").read_text(encoding="utf-8"))
+                gt_row = gt[f"2026-12-18|{sk}"]
+                self.assertEqual(gt_row["trimStartSec"], -2.4)
+                self.assertEqual(gt_row["trimEndSec"], 26.5)
+                self.assertEqual(gt_row["camera"], "Smith Cam")
+                self.assertEqual(gt_row["date"], "2026-12-18")
+            finally:
+                svc.stop_background()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

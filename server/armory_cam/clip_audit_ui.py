@@ -696,8 +696,8 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     const card = cardElFor(setKey);
     const cs = state.cardState[setKey];
     if (!card || !cs) return;
-    const minCoord = -cs.tapeOffsetSec;
-    const maxCoord = cs.playerDur - cs.tapeOffsetSec;
+    const minCoord = Math.min(-cs.tapeOffsetSec, Number.isFinite(cs.trimStartSec) ? cs.trimStartSec : 0);
+    const maxCoord = Math.max(cs.playerDur - cs.tapeOffsetSec, Number.isFinite(cs.trimEndSec) ? cs.trimEndSec : cs.origDur);
     const span = Math.max(0.5, cs.playerDur);
 
     const pIn = Math.max(0, Math.min(100, ((cs.trimStartSec + cs.tapeOffsetSec) / span) * 100));
@@ -787,15 +787,35 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     const outVal = card.querySelector('[data-out-input]');
     const repVal = card.querySelector('[data-rep-input]');
     const noteVal = card.querySelector('[data-notes-input]');
-    if (inVal) cs.trimStartSec = round2(parseFloat(inVal.value) || 0);
-    if (outVal) cs.trimEndSec = round2(parseFloat(outVal.value) || 0);
+    if (inVal) {
+      const parsedIn = parseFloat(inVal.value);
+      cs.trimStartSec = Number.isFinite(parsedIn) ? round2(parsedIn) : 0;
+    }
+    if (outVal) {
+      const parsedOut = parseFloat(outVal.value);
+      cs.trimEndSec = Number.isFinite(parsedOut) ? round2(parsedOut) : round2(cs.origDur);
+    }
     if (repVal) cs.groundTruthReps = repVal.value === '' ? null : Number(repVal.value);
     if (noteVal) cs.notes = noteVal.value;
 
     let verdicts = [...cs.verdicts];
     const hasExplicitIssue = verdicts.some((v) => v && v !== 'clean');
+    const extendedStart = cs.trimStartSec < -0.5;
+    const extendedEnd = cs.trimEndSec > cs.origDur + 0.5;
+    const isBogusTag = verdicts.some((v) => ['not_a_lift', 'bogus', 'non_lift', 'wrong_exercise', 'wrong_camera', 'bad_video'].includes(v));
     if (state.blindMode) {
-      verdicts = hasExplicitIssue ? verdicts.filter((v) => v && v !== 'clean') : ['clean'];
+      if (hasExplicitIssue) {
+        verdicts = verdicts.filter((v) => v && v !== 'clean');
+        if (!isBogusTag) {
+          if (extendedStart && !verdicts.includes('start_cut_off')) verdicts.push('start_cut_off');
+          if (extendedEnd && !verdicts.includes('end_cut_off')) verdicts.push('end_cut_off');
+        }
+      } else {
+        const extVerdicts = [];
+        if (extendedStart) extVerdicts.push('start_cut_off');
+        if (extendedEnd) extVerdicts.push('end_cut_off');
+        verdicts = extVerdicts.length ? extVerdicts : ['clean'];
+      }
     } else if (!hasExplicitIssue) {
       const derived = [];
       const sugIn = s.suggestStartSec != null ? Number(s.suggestStartSec) : 0;
@@ -823,6 +843,8 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
       },
       exId: s.exId,
       exName: s.exName,
+      camera: s.camera || '',
+      lanUrl: s.lanUrl || '',
       setLabel: s.setLabel,
       fileName: s.fileName,
       autoStatus: s.status,
@@ -1093,7 +1115,7 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
               <span class="trim-lbl">IN</span>
               <button class="btn sm acc" type="button" data-set-in>⏮ Set IN</button>
               <button class="btn sm" type="button" data-nudge-in="-0.5">−.5</button>
-              <input class="num-in" type="number" step="0.05" data-in-input aria-label="Trim start seconds">
+              <input class="num-in" type="number" step="0.01" data-in-input aria-label="Trim start seconds">
               <button class="btn sm" type="button" data-nudge-in="0.5">+.5</button>
               <button class="btn sm" type="button" data-play-in title="Play from IN">▶</button>
             </div>
@@ -1101,7 +1123,7 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
               <span class="trim-lbl">OUT</span>
               <button class="btn sm acc" type="button" data-set-out>⏭ Set OUT</button>
               <button class="btn sm" type="button" data-nudge-out="-0.5">−.5</button>
-              <input class="num-in" type="number" step="0.05" data-out-input aria-label="Trim end seconds">
+              <input class="num-in" type="number" step="0.01" data-out-input aria-label="Trim end seconds">
               <button class="btn sm" type="button" data-nudge-out="0.5">+.5</button>
               <button class="btn sm" type="button" data-play-out title="Preview last 2s before OUT">▶</button>
             </div>
@@ -1174,12 +1196,12 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
       if (vid) {
         vid.addEventListener('loadedmetadata', () => {
           if (!cs.expanded && vid.duration && Number.isFinite(vid.duration)) {
-            cs.origDur = round1(vid.duration);
-            cs.playerDur = round1(vid.duration);
+            cs.origDur = round2(vid.duration);
+            cs.playerDur = round2(vid.duration);
             if (!cs.reviewedAt && !cs.dirty && state.blindMode) {
               cs.trimStartSec = 0;
               cs.trimEndSec = cs.origDur;
-            } else if (!cs.trimEndSec || cs.trimEndSec > cs.origDur) {
+            } else if (!cs.reviewedAt && !cs.dirty && (!cs.trimEndSec || cs.trimEndSec > cs.origDur)) {
               cs.trimEndSec = cs.origDur;
             }
             updateCardTrimVisuals(sk);
@@ -1600,13 +1622,13 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     if (e.target.matches('[data-in-input]')) {
       const v = parseFloat(e.target.value);
       if (Number.isFinite(v)) {
-        cs.trimStartSec = round1(v);
+        cs.trimStartSec = round2(v);
         updateCardTrimVisuals(sk);
       }
     } else if (e.target.matches('[data-out-input]')) {
       const v = parseFloat(e.target.value);
       if (Number.isFinite(v)) {
-        cs.trimEndSec = round1(v);
+        cs.trimEndSec = round2(v);
         updateCardTrimVisuals(sk);
       }
     } else if (e.target.matches('[data-rep-input]')) {
