@@ -715,34 +715,36 @@ def register_legacy_routes(app: Flask, legacy_root: Path = ltp.DEFAULT_LEGACY_RO
     @app.post("/api/legacy/review/<clip_id>")
     def api_legacy_review(clip_id: str) -> Response:
         body = request.get_json(silent=True) or {}
-        doc = ltp.load_manifest(root)
-        clip = doc.get("clips", {}).get(clip_id)
-        if not clip:
+        doc_read = ltp.load_manifest(root)
+        clip_read = doc_read.get("clips", {}).get(clip_id)
+        if not clip_read:
             return jsonify({"ok": False, "error": "Clip not found"}), 404
 
+        patch: dict[str, Any] = {}
         for fld in ("final_ex_id", "venue", "review_status"):
             if fld in body and body[fld] is not None:
-                clip[fld] = str(body[fld])
+                patch[fld] = str(body[fld])
         for nf in ("final_weight_lb", "final_reps", "final_start_sec", "final_end_sec"):
             if nf in body:
                 val = body[nf]
                 if val is None or val == "":
-                    clip[nf] = None
+                    patch[nf] = None
                 else:
                     try:
-                        clip[nf] = float(val)
+                        patch[nf] = float(val)
                     except (TypeError, ValueError):
                         pass
         if "is_lift" in body:
-            clip["is_lift"] = bool(body["is_lift"])
+            patch["is_lift"] = bool(body["is_lift"])
         if body.get("review_status") == "non_lift":
-            clip["is_lift"] = False
+            patch["is_lift"] = False
         if body.get("review_status") == "approved":
-            clip["reviewed_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            patch["reviewed_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
         refs = lp.load_plate_refs(root)
         if body.get("is_plate_ref"):
-            crop_rel = clip.get("plate_crop_rel")
+            merged_preview = {**clip_read, **patch}
+            crop_rel = merged_preview.get("plate_crop_rel")
             crop_src = (root / crop_rel) if crop_rel else None
             if crop_src and crop_src.exists():
                 ref_dir = root / "plate_refs"
@@ -750,24 +752,33 @@ def register_legacy_routes(app: Flask, legacy_root: Path = ltp.DEFAULT_LEGACY_RO
                 ref_dst = ref_dir / f"{clip_id}_ref.jpg"
                 shutil.copy2(crop_src, ref_dst)
                 ex_map = {e["id"]: e["name"] for e in exercises_cache}
-                ex_id = clip.get("final_ex_id") or clip.get("ex_id") or "other"
+                ex_id = merged_preview.get("final_ex_id") or merged_preview.get("ex_id") or "other"
                 entry = {
                     "clip_id": clip_id,
                     "ex_id": ex_id,
                     "ex_name": ex_map.get(ex_id, ex_id),
-                    "equip": clip.get("equip") or "bb",
-                    "weight_lb": clip.get("final_weight_lb") if clip.get("final_weight_lb") is not None else clip.get("estimated_total_lb"),
-                    "plates_per_side_lb": clip.get("plates_per_side_lb") or [],
+                    "equip": merged_preview.get("equip") or "bb",
+                    "weight_lb": merged_preview.get("final_weight_lb") if merged_preview.get("final_weight_lb") is not None else merged_preview.get("estimated_total_lb"),
+                    "plates_per_side_lb": merged_preview.get("plates_per_side_lb") or [],
                     "image_path": str(ref_dst),
                     "image_rel": f"plate_refs/{ref_dst.name}",
                 }
                 refs = [r for r in refs if r.get("clip_id") != clip_id]
                 refs.append(entry)
                 lp.save_plate_refs(refs, root)
-                clip["is_plate_ref"] = True
+                patch["is_plate_ref"] = True
 
-        ltp.save_manifest_atomic(doc, root)
-        return jsonify({"ok": True, "clip": clip, "plate_refs_count": len(refs)})
+        def _apply_review(disk_doc: dict[str, Any]) -> dict[str, Any] | None:
+            c = disk_doc.get("clips", {}).get(clip_id)
+            if not c:
+                return None
+            c.update(patch)
+            return dict(c)
+
+        updated_clip = ltp.update_manifest_atomic(_apply_review, root)
+        if not updated_clip:
+            return jsonify({"ok": False, "error": "Clip not found"}), 404
+        return jsonify({"ok": True, "clip": updated_clip, "plate_refs_count": len(refs)})
 
     @app.post("/api/legacy/trim/<clip_id>")
     def api_legacy_trim(clip_id: str) -> Response:
@@ -781,11 +792,23 @@ def register_legacy_routes(app: Flask, legacy_root: Path = ltp.DEFAULT_LEGACY_RO
         tres = lp.render_trimmed_clip(clip, s_sec, e_sec, root)
         if not tres.get("ok"):
             return jsonify(tres), 500
-        clip.update(tres)
-        clip["final_start_sec"] = tres["trim_start_sec"]
-        clip["final_end_sec"] = tres["trim_end_sec"]
-        ltp.save_manifest_atomic(doc, root)
-        return jsonify({"ok": True, "mode": tres["mode"], "trimmed_duration_sec": tres["trimmed_duration_sec"], "clip": clip})
+        patch = {
+            **tres,
+            "final_start_sec": tres["trim_start_sec"],
+            "final_end_sec": tres["trim_end_sec"],
+        }
+
+        def _apply_trim(disk_doc: dict[str, Any]) -> dict[str, Any] | None:
+            c = disk_doc.get("clips", {}).get(clip_id)
+            if not c:
+                return None
+            c.update(patch)
+            return dict(c)
+
+        updated_clip = ltp.update_manifest_atomic(_apply_trim, root)
+        if not updated_clip:
+            return jsonify({"ok": False, "error": "Clip not found"}), 404
+        return jsonify({"ok": True, "mode": tres["mode"], "trimmed_duration_sec": tres["trimmed_duration_sec"], "clip": updated_clip})
 
     @app.post("/api/legacy/reread-plates/<clip_id>")
     def api_legacy_reread_plates(clip_id: str) -> Response:
@@ -800,9 +823,18 @@ def register_legacy_routes(app: Flask, legacy_root: Path = ltp.DEFAULT_LEGACY_RO
             return jsonify({"ok": False, "error": str(exc)[:200]}), 500
         if patch.get("stage3_status") != "done":
             return jsonify({"ok": False, "error": patch.get("stage3_error") or "stage3_failed"}), 500
-        clip.update(patch)
-        ltp.save_manifest_atomic(doc, root)
-        return jsonify({"ok": True, "clip": clip})
+
+        def _apply_s3(disk_doc: dict[str, Any]) -> dict[str, Any] | None:
+            c = disk_doc.get("clips", {}).get(clip_id)
+            if not c:
+                return None
+            c.update(patch)
+            return dict(c)
+
+        updated_clip = ltp.update_manifest_atomic(_apply_s3, root)
+        if not updated_clip:
+            return jsonify({"ok": False, "error": "Clip not found"}), 404
+        return jsonify({"ok": True, "clip": updated_clip})
 
     @app.get("/api/legacy/takeout-status")
     def api_legacy_takeout_status() -> Response:

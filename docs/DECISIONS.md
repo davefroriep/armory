@@ -83,6 +83,9 @@
 - ✅ **D088** (2026-12-19) **3-stage auto-link cascade, exact gym weights, owner ref & 4fps tiebreak** — Lift linker now uses a 3-stage auto-link cascade: Stage 1 local 2 fps gap finder (no rep counting), Stage 2 Gemini 5-frame JPEG strip with Dave permanent 4-angle owner sheet (S:\ArmoryCam\owner_profile\ built from 61 solo clips / 18 dates) + 1 same-session outfit anchor frame returning is_lift, is_owner, ex_id, estimated_weight_lb (dropped is_warmup per D061; exact home-gym weights: 45 lb barbell, 50 lb Smith carriage, 10 lb stack plates, 45/25/10/5 iron + 2.5 green / 1.25 white fractional, read by diameter even when out-of-order for buddy loading), and Stage 3 4 fps 480p silent video tiebreaker ONLY when 2+ is_owner clips tie on exercise+weight. Removed noisy 2 fps pose rep-count hard veto in Rule C. Bumped strip cache to strip_labels_v2.json and added tiebreak_v1.json.
   - Evidence: 9/9 test_lift_linker.py + timeline test OK; owner_reference_sheet.jpg visually verified 4 solo angles (0 buddy frames).
   - Files: server/armory_cam/build_owner_profile.py, server/armory_cam/lift_linker.py, server/armory_cam/test_lift_linker.py
+- ✅ **D090** (2026-12-20) **Legacy pipeline HTTP timeout & cross-process atomic manifest merge** — Added GEMINI_HTTP_TIMEOUT_MS=240000 via types.HttpOptions on legacy_pipeline._make_genai_client(), timeout=180 on gemini_video_referee._run_ffmpeg_transcode(), and cross-process exclusive .manifest.lock + update_manifest_atomic() read-modify-write merging in legacy_takeout_pull.py (adopted by legacy_pipeline.py, legacy_takeout_pull.py import/extract/pull paths, and legacy_audit_ui.py review/trim/reread routes) so stalled HTTPS sockets cannot freeze overnight batches indefinitely and stale Takeout runs can never clobber Stage 1b/2/3/review progress.
+  - Evidence: 13/13 test_legacy_pipeline.py OK (including test_update_manifest_atomic_prevents_stale_clobber and test_make_genai_client_sets_http_timeout_ms)
+  - Files: server/armory_cam/legacy_pipeline.py, server/armory_cam/legacy_takeout_pull.py, server/armory_cam/gemini_video_referee.py, server/armory_cam/legacy_audit_ui.py, server/armory_cam/test_legacy_pipeline.py
 
 ## cameras_sharing
 
@@ -211,6 +214,9 @@
   - Files: server/armory_cam/room_voice.py, server/armory_cam/voice_arbiter.py, server/armory_cam/test_voice_arbiter.py, server/armory_cam/test_armory_cam.py, server/armory_cam/stress_test_voice_pipeline.py
 - ✅ **D056** (2026-12-17) **Park Hey Apollo until wired ceiling INMP441 primary is live** — Removed hey apollo from live extraWakeWords (reverting to hey_jarvis_v0.1 only). REVISIT custom wake words (Hey Apollo / Hey Armory) once a wired ceiling INMP441 array is live as primary room mic.
   - Evidence: 2026-12-17 evening S330 live run (~1 hr): hey_apollo_v0.1 triggered 6 false wakes / 4 false ducks (scores 0.721-0.965 above 0.62 preduck ceiling); hey_jarvis_v0.1 had 0 false wakes.
+  - Files: S:\ArmoryCam\config.json, server/armory_cam/room_voice.py
+- ✅ **D089** (2026-12-20) **Park Hey Armory until PowerConf S330 is removed** — Removed hey armory from live extraWakeWords (leaving hey jarvis only). Revisit/retest after PowerConf S330 is removed.
+  - Evidence: 2026-12-19 S330 audit: hey armory caused 12/12 Tier-1 false wakes and 1 false emit (17:34:53); hey jarvis had 0 false wakes.
   - Files: S:\ArmoryCam\config.json, server/armory_cam/room_voice.py
 
 ## schedule

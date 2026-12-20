@@ -57,6 +57,7 @@ LIBRARY_TS_PATH = REPO_ROOT / "src" / "lifts" / "library.ts"
 DEFAULT_LEGACY_ROOT = ltp.DEFAULT_LEGACY_ROOT
 STAGE2_MODEL = "gemini-flash-latest"
 STAGE3_MODEL = "gemini-pro-latest"
+GEMINI_HTTP_TIMEOUT_MS = 240_000  # 4 minutes (HttpOptions.timeout is in milliseconds)
 
 HOME_PLATE_DENOMS_LB: tuple[float, ...] = (45.0, 25.0, 10.0, 5.0, 2.5, 1.25)
 HOME_PLATE_SET = set(HOME_PLATE_DENOMS_LB)
@@ -686,11 +687,16 @@ def prep_local_assets(
 
     keys = sorted(doc["clips"].keys(), key=lambda k: doc["clips"][k].get("captured_ms") or 0)
     work_items: list[tuple[str, Path]] = []
+    dirty = 0
+    pending_patches: dict[str, dict[str, Any]] = {}
+    pending_pops: dict[str, list[str]] = {}
     for k in keys:
         c = doc["clips"][k]
         if c.get("stage2_status") == "error":
             c["stage2_status"] = "pending"
             c.pop("stage2_error", None)
+            pending_patches.setdefault(k, {})["stage2_status"] = "pending"
+            pending_pops.setdefault(k, []).append("stage2_error")
             errors_reset += 1
         src = Path(str(c.get("raw_path") or ""))
         size = int(c.get("bytes") or 0)
@@ -699,17 +705,22 @@ def prep_local_assets(
         if size <= 0:
             size = src.stat().st_size
             c["bytes"] = size
+            pending_patches.setdefault(k, {})["bytes"] = size
         dur = float(c.get("duration_sec") or 0.0)
         if size <= 0 or dur <= 0.0:
-            c.update(_corrupt_clip_patch(f"Corrupt or empty video ({size} bytes)"))
+            cpatch = _corrupt_clip_patch(f"Corrupt or empty video ({size} bytes)")
+            c.update(cpatch)
+            pending_patches.setdefault(k, {}).update(cpatch)
             corrupt_marked += 1
             continue
         thumb_p = root / "crops" / f"{k}_thumb.jpg"
         strip_p = root / "crops" / f"{k}_strip.jpg"
         if thumb_p.exists():
             c["thumb_rel"] = f"crops/{thumb_p.name}"
+            pending_patches.setdefault(k, {})["thumb_rel"] = f"crops/{thumb_p.name}"
         if strip_p.exists():
             c["strip_rel"] = f"crops/{strip_p.name}"
+            pending_patches.setdefault(k, {})["strip_rel"] = f"crops/{strip_p.name}"
         if not (thumb_p.exists() and strip_p.exists()):
             work_items.append((k, src))
 
@@ -727,7 +738,6 @@ def prep_local_assets(
 
     if work_items:
         done = 0
-        dirty = 0
         t0 = time.time()
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
             for k, t_new, s_new, t_has, s_has in ex.map(_do_one, work_items):
@@ -738,12 +748,16 @@ def prep_local_assets(
                     strips_ok += 1
                 if t_has:
                     c["thumb_rel"] = f"crops/{k}_thumb.jpg"
+                    pending_patches.setdefault(k, {})["thumb_rel"] = f"crops/{k}_thumb.jpg"
                 if s_has:
                     c["strip_rel"] = f"crops/{k}_strip.jpg"
+                    pending_patches.setdefault(k, {})["strip_rel"] = f"crops/{k}_strip.jpg"
                 done += 1
                 dirty += 1
                 if dirty >= 25:
-                    ltp.save_manifest_atomic(doc, root)
+                    _commit_clip_patches(doc, pending_patches, root, pops=pending_pops)
+                    pending_patches.clear()
+                    pending_pops.clear()
                     dirty = 0
                 if progress_cb and (done == 1 or done % 25 == 0 or done == len(work_items)):
                     elapsed = time.time() - t0
@@ -753,7 +767,8 @@ def prep_local_assets(
                         f"corrupt={corrupt_marked} | ETA {eta:.0f}s"
                     )
 
-    ltp.save_manifest_atomic(doc, root)
+    if pending_patches or pending_pops:
+        _commit_clip_patches(doc, pending_patches, root, pops=pending_pops)
     return {
         "total": len(keys),
         "thumbs_created": thumbs_ok,
@@ -1287,10 +1302,48 @@ def render_trimmed_clip(
 # Batch Runner
 # ---------------------------------------------------------------------------
 
-def _make_genai_client(root: Path = Path(r"S:\ArmoryCam")) -> Any:
+def _make_genai_client(root: Path = Path(r"S:\ArmoryCam"), timeout_ms: int = GEMINI_HTTP_TIMEOUT_MS) -> Any:
     from google import genai  # type: ignore
+    from google.genai import types  # type: ignore
     api_key = gvt.resolve_gemini_api_key(root)
-    return genai.Client(api_key=api_key)
+    return genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(timeout=timeout_ms),
+    )
+
+
+def _commit_clip_patches(
+    doc: dict[str, Any],
+    patches: dict[str, dict[str, Any]],
+    root: Path,
+    *,
+    pops: dict[str, list[str]] | None = None,
+) -> None:
+    """Apply per-clip patches to local ``doc`` and merge atomically into disk ``manifest.json``."""
+    if not patches and not pops:
+        return
+    clips_mem = doc.setdefault("clips", {})
+    for k, patch in patches.items():
+        if k in clips_mem and isinstance(clips_mem[k], dict):
+            clips_mem[k].update(patch)
+    if pops:
+        for k, keys_to_pop in pops.items():
+            if k in clips_mem and isinstance(clips_mem[k], dict):
+                for pk in keys_to_pop:
+                    clips_mem[k].pop(pk, None)
+
+    def _mutate(disk_doc: dict[str, Any]) -> None:
+        disk_clips = disk_doc.setdefault("clips", {})
+        for k, patch in patches.items():
+            if k in disk_clips and isinstance(disk_clips[k], dict):
+                disk_clips[k].update(patch)
+        if pops:
+            for k, keys_to_pop in pops.items():
+                if k in disk_clips and isinstance(disk_clips[k], dict):
+                    for pk in keys_to_pop:
+                        disk_clips[k].pop(pk, None)
+
+    ltp.update_manifest_atomic(_mutate, root)
 
 
 def run_batch(
@@ -1339,6 +1392,7 @@ def run_batch(
             consec_err = 0
             completed = 0
             dirty = 0
+            pending_patches: dict[str, dict[str, Any]] = {}
             s1b_workers = max(1, min(6, max(workers, 4)))
             try:
                 with concurrent.futures.ThreadPoolExecutor(max_workers=s1b_workers) as ex:
@@ -1351,18 +1405,20 @@ def run_batch(
                             patch = {"stage1b_status": "error", "stage1b_error": str(exc)[:240]}
                         if patch.get("spend_cap_hit"):
                             with _MANIFEST_EDIT_LOCK:
-                                doc["clips"][k]["stage1b_status"] = "pending"
-                                doc["clips"][k]["stage2_status"] = "pending"
-                                ltp.save_manifest_atomic(doc, root)
+                                pending_patches[k] = {"stage1b_status": "pending", "stage2_status": "pending"}
+                                _commit_clip_patches(doc, pending_patches, root)
+                                pending_patches.clear()
                             summary["status"] = "SPEND_CAP_HIT"
                             summary["error"] = patch.get("spend_cap_error")
                             return summary
                         with _MANIFEST_EDIT_LOCK:
                             doc["clips"][k].update(patch)
+                            pending_patches[k] = dict(patch)
                             _add_usage(summary["tokens"], patch.get("usage_stage1b"))
                             dirty += 1
                             if dirty >= 10:
-                                ltp.save_manifest_atomic(doc, root)
+                                _commit_clip_patches(doc, pending_patches, root)
+                                pending_patches.clear()
                                 dirty = 0
                         completed += 1
                         if patch.get("stage1b_status") == "done":
@@ -1384,7 +1440,9 @@ def run_batch(
                             raise RuntimeError("Aborting Stage 1b: 6 consecutive Gemini errors")
             finally:
                 with _MANIFEST_EDIT_LOCK:
-                    ltp.save_manifest_atomic(doc, root)
+                    if pending_patches:
+                        _commit_clip_patches(doc, pending_patches, root)
+                        pending_patches.clear()
 
     # --- Stage 2 ---
     if do_stage2:
@@ -1407,15 +1465,12 @@ def run_batch(
                         patch = {"stage2_status": "error", "stage2_error": str(exc)[:240]}
                     if patch.get("spend_cap_hit"):
                         with _MANIFEST_EDIT_LOCK:
-                            doc["clips"][k]["stage2_status"] = "pending"
-                            doc["clips"][k].pop("stage2_error", None)
-                            ltp.save_manifest_atomic(doc, root)
+                            _commit_clip_patches(doc, {k: {"stage2_status": "pending"}}, root, pops={k: ["stage2_error"]})
                         summary["status"] = "SPEND_CAP_HIT"
                         summary["error"] = patch.get("spend_cap_error")
                         return summary
                     with _MANIFEST_EDIT_LOCK:
-                        doc["clips"][k].update(patch)
-                        ltp.save_manifest_atomic(doc, root)
+                        _commit_clip_patches(doc, {k: patch}, root)
                     _add_usage(summary["tokens"], patch.get("usage_stage2"))
                     completed += 1
                     if patch.get("stage2_status") == "done":
@@ -1454,15 +1509,12 @@ def run_batch(
                         patch = {"stage3_status": "error", "stage3_error": str(exc)[:240]}
                     if patch.get("spend_cap_hit"):
                         with _MANIFEST_EDIT_LOCK:
-                            doc["clips"][k]["stage3_status"] = "pending"
-                            doc["clips"][k].pop("stage3_error", None)
-                            ltp.save_manifest_atomic(doc, root)
+                            _commit_clip_patches(doc, {k: {"stage3_status": "pending"}}, root, pops={k: ["stage3_error"]})
                         summary["status"] = "SPEND_CAP_HIT"
                         summary["error"] = patch.get("spend_cap_error")
                         return summary
                     with _MANIFEST_EDIT_LOCK:
-                        doc["clips"][k].update(patch)
-                        ltp.save_manifest_atomic(doc, root)
+                        _commit_clip_patches(doc, {k: patch}, root)
                     _add_usage(summary["tokens"], patch.get("usage_stage3"))
                     completed += 1
                     if patch.get("stage3_status") == "done":
@@ -1495,9 +1547,8 @@ def run_batch(
             e_sec = c.get("final_end_sec") if c.get("final_end_sec") is not None else c.get("end_sec")
             tres = render_trimmed_clip(c, s_sec, e_sec, root)
             if tres.get("ok"):
-                c.update(tres)
+                _commit_clip_patches(doc, {k: tres}, root)
                 summary["trimmed"] += 1
-                ltp.save_manifest_atomic(doc, root)
 
     for c in doc["clips"].values():
         if c.get("is_lift") is True:

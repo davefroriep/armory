@@ -28,6 +28,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import hashlib
 import io
@@ -123,16 +124,113 @@ def _replace_with_retry(src: Path, dst: Path, retries: int = 8) -> None:
     raise last_exc  # type: ignore[misc]
 
 
+@contextlib.contextmanager
+def _manifest_file_lock(root: Path = DEFAULT_LEGACY_ROOT, timeout_sec: float = 30.0):
+    """Cross-process exclusive advisory lock guarding ``manifest.json`` updates."""
+    root.mkdir(parents=True, exist_ok=True)
+    lock_path = root / ".manifest.lock"
+    f = open(lock_path, "a+b")
+    locked = False
+    try:
+        f.seek(0, os.SEEK_END)
+        if f.tell() == 0:
+            f.write(b"0")
+            f.flush()
+        deadline = time.monotonic() + max(0.5, timeout_sec)
+        delay = 0.05
+        while True:
+            try:
+                f.seek(0)
+                if os.name == "nt":
+                    import msvcrt  # type: ignore
+
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl  # type: ignore
+
+                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except (OSError, BlockingIOError):
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"Timed out waiting for manifest lock: {lock_path}")
+                time.sleep(delay)
+                delay = min(0.25, delay * 1.5)
+        yield
+    finally:
+        if locked:
+            try:
+                f.seek(0)
+                if os.name == "nt":
+                    import msvcrt  # type: ignore
+
+                    msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl  # type: ignore
+
+                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        f.close()
+
+
+def _write_manifest_file(doc: dict[str, Any], root: Path) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    doc["updated_at"] = _utc_now_iso()
+    mp = manifest_path(root)
+    tmp = mp.with_name(f".manifest.{os.getpid()}.{threading.get_ident()}.tmp")
+    payload = json.dumps(doc, indent=2, sort_keys=False, ensure_ascii=False)
+    tmp.write_text(payload, encoding="utf-8")
+    _replace_with_retry(tmp, mp)
+
+
 def save_manifest_atomic(doc: dict[str, Any], root: Path = DEFAULT_LEGACY_ROOT) -> None:
-    """Atomically write ``manifest.json`` using temp file + retrying ``os.replace``."""
+    """Atomically write ``manifest.json`` under thread + cross-process lock."""
     with _MANIFEST_LOCK:
-        root.mkdir(parents=True, exist_ok=True)
-        doc["updated_at"] = _utc_now_iso()
-        mp = manifest_path(root)
-        tmp = mp.with_name(f".manifest.{os.getpid()}.{threading.get_ident()}.tmp")
-        payload = json.dumps(doc, indent=2, sort_keys=False, ensure_ascii=False)
-        tmp.write_text(payload, encoding="utf-8")
-        _replace_with_retry(tmp, mp)
+        with _manifest_file_lock(root):
+            _write_manifest_file(doc, root)
+
+
+def update_manifest_atomic(mutator: Callable[[dict[str, Any]], Any], root: Path = DEFAULT_LEGACY_ROOT) -> Any:
+    """Read-modify-write ``manifest.json`` safely across threads and processes."""
+    with _MANIFEST_LOCK:
+        with _manifest_file_lock(root):
+            doc = load_manifest(root)
+            result = mutator(doc)
+            _write_manifest_file(doc, root)
+            return result
+
+
+def _merge_new_clips_into_manifest(
+    root: Path,
+    new_clips: dict[str, dict[str, Any]],
+    *,
+    run_rec: dict[str, Any] | None = None,
+    skipped_key: str | None = None,
+    skipped_items: list[dict[str, Any]] | None = None,
+    overwrite_skipped: bool = False,
+) -> dict[str, Any]:
+    """Insert only brand-new clips into disk ``manifest.json`` without clobbering existing clips."""
+    if not new_clips and run_rec is None and not skipped_items:
+        return load_manifest(root)
+
+    def _mutate(disk_doc: dict[str, Any]) -> None:
+        clips = disk_doc.setdefault("clips", {})
+        disk_hashes = {str(v.get("sha256")): k for k, v in clips.items() if isinstance(v, dict) and v.get("sha256")}
+        for cid, rec in new_clips.items():
+            sha = str(rec.get("sha256") or "")
+            if cid in clips or (sha and sha in disk_hashes):
+                continue
+            clips[cid] = dict(rec)
+            if sha:
+                disk_hashes[sha] = cid
+        if run_rec is not None:
+            disk_doc.setdefault("takeout_runs", []).append(run_rec)
+        if skipped_key and skipped_items is not None:
+            if overwrite_skipped or skipped_key not in disk_doc:
+                disk_doc[skipped_key] = skipped_items
+
+    return update_manifest_atomic(lambda d: (_mutate(d), d)[1], root)
 
 
 def _utc_now_iso() -> str:
@@ -787,6 +885,7 @@ def import_dcim_backup(
 
     added = 0
     deduped = 0
+    pending_new_clips: dict[str, dict[str, Any]] = {}
     for idx, item in enumerate(kept, 1):
         src: Path = item["src_path"]
         dst = dirs["raw_dcim"] / src.name
@@ -808,25 +907,35 @@ def import_dcim_backup(
         )
         if is_new:
             added += 1
-            save_manifest_atomic(doc, root)
+            pending_new_clips[clip_id] = dict(doc["clips"][clip_id])
+            _merge_new_clips_into_manifest(root, pending_new_clips)
+            pending_new_clips.clear()
         else:
             deduped += 1
         if progress_cb and (idx == 1 or idx % 10 == 0 or idx == len(kept)):
             progress_cb(f"[DCIM {idx}/{len(kept)}] added={added} deduped={deduped} last={src.name}")
 
+    skipped_list = [{"name": s["name"], "reason": s["skip_reason"]} for s in skipped]
+    if skipped_list:
+        doc = _merge_new_clips_into_manifest(
+            root,
+            pending_new_clips,
+            skipped_key="skipped_dcim",
+            skipped_items=skipped_list,
+            overwrite_skipped=False,
+        )
+    else:
+        doc = load_manifest(root)
     summary = {
         "source": str(dcim_dir),
         "found_videos": len(video_files),
         "kept": len(kept),
         "skipped": len(skipped),
-        "skipped_items": [{"name": s["name"], "reason": s["skip_reason"]} for s in skipped],
+        "skipped_items": skipped_list,
         "added": added,
         "deduped": deduped,
         "total_manifest_clips": len(doc["clips"]),
     }
-    if skipped:
-        doc.setdefault("skipped_dcim", summary["skipped_items"])
-        save_manifest_atomic(doc, root)
     return summary
 
 
@@ -995,6 +1104,7 @@ def extract_videos_from_local_zips(
         deduped = resumed_skipped
         extracted_bytes = 0
         dirty_since_save = 0
+        pending_new_clips: dict[str, dict[str, Any]] = {}
         try:
             for idx, item in enumerate(todo_kept, 1):
                 zidx = int(item["zidx"])
@@ -1045,7 +1155,7 @@ def extract_videos_from_local_zips(
                         extra["takeout_sidecar_rel"] = sc_rel
                     if item.get("is_video_boost_cover"):
                         extra["is_video_boost_cover"] = True
-                    _, is_new = _register_video_in_manifest(
+                    cid, is_new = _register_video_in_manifest(
                         doc,
                         source="takeout",
                         raw_path=dst,
@@ -1058,9 +1168,11 @@ def extract_videos_from_local_zips(
                     if is_new:
                         added += 1
                         dirty_since_save += 1
+                        pending_new_clips[cid] = dict(doc["clips"][cid])
 
                 if dirty_since_save >= 25:
-                    save_manifest_atomic(doc, root)
+                    _merge_new_clips_into_manifest(root, pending_new_clips)
+                    pending_new_clips.clear()
                     dirty_since_save = 0
 
                 if progress_cb and (idx == 1 or idx % 25 == 0 or idx == len(todo_kept)):
@@ -1069,8 +1181,9 @@ def extract_videos_from_local_zips(
                         f"extracted={extracted_bytes / 1e9:.2f} GB"
                     )
         finally:
-            if dirty_since_save > 0:
-                save_manifest_atomic(doc, root)
+            if pending_new_clips:
+                _merge_new_clips_into_manifest(root, pending_new_clips)
+                pending_new_clips.clear()
 
         run_rec = {
             "at": _utc_now_iso(),
@@ -1084,9 +1197,15 @@ def extract_videos_from_local_zips(
             "deduped": deduped,
             "streamed_bytes": extracted_bytes,
         }
-        doc.setdefault("takeout_runs", []).append(run_rec)
-        doc["skipped_takeout"] = [{"name": s["name"], "rel": s["rel_path"], "reason": s["skip_reason"]} for s in skipped]
-        save_manifest_atomic(doc, root)
+        skipped_list = [{"name": s["name"], "rel": s["rel_path"], "reason": s["skip_reason"]} for s in skipped]
+        doc = _merge_new_clips_into_manifest(
+            root,
+            pending_new_clips,
+            run_rec=run_rec,
+            skipped_key="skipped_takeout",
+            skipped_items=skipped_list,
+            overwrite_skipped=True,
+        )
         return {"status": "complete", **run_rec, "total_manifest_clips": len(doc["clips"])}
     finally:
         for _, zf in open_zips:
@@ -1264,6 +1383,7 @@ def pull_takeout_zips(
         deduped = resumed_skipped
         extracted_bytes = 0
         dirty_since_save = 0
+        pending_new_clips: dict[str, dict[str, Any]] = {}
 
         try:
             for idx, item in enumerate(todo_kept, 1):
@@ -1317,7 +1437,7 @@ def pull_takeout_zips(
                         extra["takeout_sidecar_zip_id"] = str(zips[sc_zidx_ref]["id"])
                     if item.get("is_video_boost_cover"):
                         extra["is_video_boost_cover"] = True
-                    _, is_new = _register_video_in_manifest(
+                    cid, is_new = _register_video_in_manifest(
                         doc,
                         source="takeout",
                         raw_path=dst,
@@ -1330,9 +1450,11 @@ def pull_takeout_zips(
                     if is_new:
                         added += 1
                         dirty_since_save += 1
+                        pending_new_clips[cid] = dict(doc["clips"][cid])
 
                 if dirty_since_save >= 10:
-                    save_manifest_atomic(doc, root)
+                    _merge_new_clips_into_manifest(root, pending_new_clips)
+                    pending_new_clips.clear()
                     dirty_since_save = 0
 
                 if progress_cb and (idx == 1 or idx % 10 == 0 or idx == len(todo_kept)):
@@ -1341,8 +1463,9 @@ def pull_takeout_zips(
                         f"streamed={extracted_bytes / 1e9:.2f} GB"
                     )
         finally:
-            if dirty_since_save > 0:
-                save_manifest_atomic(doc, root)
+            if pending_new_clips:
+                _merge_new_clips_into_manifest(root, pending_new_clips)
+                pending_new_clips.clear()
 
         run_rec = {
             "at": _utc_now_iso(),
@@ -1356,9 +1479,15 @@ def pull_takeout_zips(
             "index_bytes": total_dir_bytes,
             "streamed_bytes": extracted_bytes,
         }
-        doc.setdefault("takeout_runs", []).append(run_rec)
-        doc["skipped_takeout"] = [{"name": s["name"], "rel": s["rel_path"], "reason": s["skip_reason"]} for s in skipped]
-        save_manifest_atomic(doc, root)
+        skipped_list = [{"name": s["name"], "rel": s["rel_path"], "reason": s["skip_reason"]} for s in skipped]
+        doc = _merge_new_clips_into_manifest(
+            root,
+            pending_new_clips,
+            run_rec=run_rec,
+            skipped_key="skipped_takeout",
+            skipped_items=skipped_list,
+            overwrite_skipped=True,
+        )
 
         if trash_zips:
             for zmeta in zips:

@@ -170,7 +170,7 @@ def _run_ffmpeg_transcode(src: Path, dst: Path, *, height: int, fps: float, crf:
         "+faststart",
         str(dst),
     ]
-    subprocess.run(cmd, check=True)
+    subprocess.run(cmd, check=True, timeout=180)
     return dst.read_bytes()
 
 

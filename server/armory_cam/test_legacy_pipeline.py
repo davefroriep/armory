@@ -393,6 +393,64 @@ class TestLegacyPipeline(unittest.TestCase):
             rec = next(iter(man["clips"].values()))
             self.assertEqual(rec["timestamp_source"], "sidecar")
 
+    def test_update_manifest_atomic_prevents_stale_clobber(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ltp.ensure_legacy_dirs(root)
+            doc = ltp.load_manifest(root)
+            doc["clips"]["c1"] = {
+                "clip_id": "c1",
+                "sha256": "aaa111",
+                "stage2_status": "pending",
+                "is_lift": None,
+            }
+            ltp.save_manifest_atomic(doc, root)
+
+            # Process B marks c1 done with Stage 2 results via update_manifest_atomic
+            def _stage2_update(d: dict) -> None:
+                d["clips"]["c1"].update({
+                    "stage2_status": "done",
+                    "is_lift": True,
+                    "ex_id": "deadlift",
+                })
+
+            ltp.update_manifest_atomic(_stage2_update, root)
+
+            # Process A (stale snapshot) flushes a brand-new clip c2 AND tries to include stale c1
+            stale_new_clips = {
+                "c1": {"clip_id": "c1", "sha256": "aaa111", "stage2_status": "pending", "is_lift": None},
+                "c2": {"clip_id": "c2", "sha256": "bbb222", "stage2_status": "pending", "is_lift": None},
+            }
+            ltp._merge_new_clips_into_manifest(root, stale_new_clips)
+
+            reloaded = ltp.load_manifest(root)
+            self.assertEqual(set(reloaded["clips"].keys()), {"c1", "c2"})
+            self.assertEqual(reloaded["clips"]["c1"]["stage2_status"], "done")
+            self.assertTrue(reloaded["clips"]["c1"]["is_lift"])
+            self.assertEqual(reloaded["clips"]["c1"]["ex_id"], "deadlift")
+            self.assertEqual(reloaded["clips"]["c2"]["stage2_status"], "pending")
+
+    def test_make_genai_client_sets_http_timeout_ms(self) -> None:
+        from unittest import mock as _mock
+
+        captured: dict = {}
+
+        def _fake_client(*, api_key: str, http_options=None):
+            captured["api_key"] = api_key
+            captured["http_options"] = http_options
+            return object()
+
+        with (
+            _mock.patch("legacy_pipeline.gvt.resolve_gemini_api_key", return_value="fake-key"),
+            _mock.patch("google.genai.Client", side_effect=_fake_client),
+        ):
+            lp._make_genai_client()
+
+        self.assertEqual(captured["api_key"], "fake-key")
+        self.assertIsNotNone(captured["http_options"])
+        self.assertEqual(captured["http_options"].timeout, lp.GEMINI_HTTP_TIMEOUT_MS)
+        self.assertEqual(lp.GEMINI_HTTP_TIMEOUT_MS, 240_000)
+
 
 if __name__ == "__main__":
     unittest.main()
