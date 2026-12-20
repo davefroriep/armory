@@ -275,6 +275,37 @@ class TestLegacyPipeline(unittest.TestCase):
         self.assertEqual(lp._extract_usage(_Resp()), {"prompt": 120, "output": 30, "thoughts": 50, "total": 200})
         self.assertEqual(lp._extract_usage(_NoUM()), {"prompt": 0, "output": 0, "thoughts": 0, "total": 0})
 
+    def test_list_takeout_zips_accepts_application_x_zip(self) -> None:
+        import io as _io
+        import urllib.parse as _up
+
+        captured_urls: list[str] = []
+
+        class _FakeResp(_io.BytesIO):
+            def __enter__(self) -> "_FakeResp":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                self.close()
+
+        class _FakeDrive(ltp.DriveAuthClient):
+            def __init__(self) -> None:
+                pass
+
+            def request(self, url: str, headers=None, timeout: int = 60):  # type: ignore[override]
+                captured_urls.append(_up.unquote(url))
+                if "mimeType = 'application/vnd.google-apps.folder'" in _up.unquote(url):
+                    return _FakeResp(json.dumps({"files": []}).encode("utf-8"))
+                return _FakeResp(json.dumps({"files": [
+                    {"id": "1", "name": "takeout-001.zip", "mimeType": "application/x-zip", "size": "47000"},
+                    {"id": "2", "name": "takeout_script.py", "mimeType": "text/x-python", "size": "1200"},
+                ]}).encode("utf-8"))
+
+        got = _FakeDrive().list_takeout_zips()
+        self.assertEqual([z["name"] for z in got], ["takeout-001.zip"])
+        self.assertTrue(any("application/x-zip" in u for u in captured_urls))
+        self.assertTrue(any("application/x-zip-compressed" in u for u in captured_urls))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -516,15 +516,16 @@ class DriveAuthClient:
 
     def list_takeout_zips(self) -> list[dict[str, Any]]:
         """List non-trashed Takeout ZIP files in My Drive/Takeout/ or matching takeout-*.zip."""
-        q = urllib.parse.quote("mimeType = 'application/zip' and trashed = false and name contains 'takeout'")
+        zip_mime = "(mimeType = 'application/zip' or mimeType = 'application/x-zip' or mimeType = 'application/x-zip-compressed')"
+        q = urllib.parse.quote(f"{zip_mime} and trashed = false and name contains 'takeout'")
         url = (
             f"{DRIVE_API_BASE}/files?q={q}"
-            "&fields=files(id,name,size,modifiedTime,parents,md5Checksum)"
+            "&fields=files(id,name,mimeType,size,modifiedTime,parents,md5Checksum)"
             "&orderBy=name&pageSize=100"
         )
         with self.request(url, timeout=20) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-        files = data.get("files") or []
+        files = [f for f in (data.get("files") or []) if str(f.get("name") or "").lower().endswith(".zip")]
         # Also catch ZIPs sitting inside a folder named Takeout regardless of filename
         fq = urllib.parse.quote("mimeType = 'application/vnd.google-apps.folder' and name = 'Takeout' and trashed = false")
         furl = f"{DRIVE_API_BASE}/files?q={fq}&fields=files(id,name)&pageSize=20"
@@ -534,11 +535,11 @@ class DriveAuthClient:
                 folders = json.loads(resp.read().decode("utf-8")).get("files") or []
             for fld in folders:
                 fid = str(fld["id"])
-                cq = urllib.parse.quote(f"'{fid}' in parents and mimeType = 'application/zip' and trashed = false")
-                curl = f"{DRIVE_API_BASE}/files?q={cq}&fields=files(id,name,size,modifiedTime,parents,md5Checksum)&pageSize=100"
+                cq = urllib.parse.quote(f"'{fid}' in parents and {zip_mime} and trashed = false")
+                curl = f"{DRIVE_API_BASE}/files?q={cq}&fields=files(id,name,mimeType,size,modifiedTime,parents,md5Checksum)&pageSize=100"
                 with self.request(curl, timeout=20) as cresp:
                     for f in json.loads(cresp.read().decode("utf-8")).get("files") or []:
-                        if str(f["id"]) not in seen_ids:
+                        if str(f["id"]) not in seen_ids and str(f.get("name") or "").lower().endswith(".zip"):
                             files.append(f)
                             seen_ids.add(str(f["id"]))
         except Exception:
