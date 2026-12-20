@@ -122,9 +122,13 @@ h1{margin:2px 0;font-size:clamp(18px,2.4vw,22px);line-height:1.15}
 .meta{font-size:11.5px;color:var(--mut)}
 .badges{display:flex;gap:4px;flex-wrap:wrap}
 .body-grid{display:grid;grid-template-columns:1fr;gap:10px;min-width:0}
+@media (max-width:859px){
+  body.mode-weight .crop-box{order:-1}
+}
 @media (min-width:860px){
   .body-grid{grid-template-columns:minmax(280px,360px) minmax(260px,1fr) minmax(260px,340px);align-items:start}
 }
+.lock-btn{width:100%;margin-top:3px;justify-content:center}
 .vid-box{background:#05080d;border:1px solid var(--line);border-radius:10px;overflow:hidden}
 video{display:block;width:100%;max-height:380px;background:#000;object-fit:contain}
 .vid-ctrls{display:flex;align-items:center;justify-content:space-between;gap:5px;padding:6px 8px;flex-wrap:wrap;background:var(--card2)}
@@ -217,7 +221,7 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
       <div>
         <div class="eyebrow">Armory Fit · Legacy Video Archive</div>
         <h1>4-Second Lift &amp; Plate Review</h1>
-        <div class="sub">Shortcuts: <b>Space</b> play/pause · <b>A</b> approve · <b>S</b> same weight as prev · <b>N</b> next · Tap frame to pinch-zoom &amp; crop</div>
+        <div class="sub">Shortcuts: <b>W</b> lock weight · <b>R</b> lock reps · <b>A</b> golden · <b>S</b> same weight · <b>N</b> next · <b>Space</b> play/pause</div>
       </div>
       <div class="takeout-box">
         <span class="pill" id="takeoutPill">Takeout: checking…</span>
@@ -237,12 +241,15 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
 
   <div class="toolbar">
     <div class="tabs" id="tabs">
-      <button class="tab on" data-tab="pending">Pending Lifts</button>
-      <button class="tab" data-tab="unprocessed">Unprocessed</button>
-      <button class="tab" data-tab="approved">Approved</button>
+      <button class="tab on" data-tab="pending">Pending</button>
+      <button class="tab" data-tab="needs_weight">Needs Weight</button>
+      <button class="tab" data-tab="needs_reps">Needs Reps</button>
+      <button class="tab" data-tab="high_reps">7+ Reps</button>
+      <button class="tab" data-tab="approved">Golden</button>
       <button class="tab" data-tab="all_lifts">All Lifts</button>
       <button class="tab" data-tab="non_lifts">Non-Lifts</button>
       <button class="tab" data-tab="commercial">Commercial</button>
+      <button class="tab" data-tab="unprocessed">Unprocessed</button>
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;min-width:0">
       <select class="sort-sel" id="sortMode" aria-label="Sort order">
@@ -294,6 +301,8 @@ function effWeight(c){ return c.final_weight_lb !== undefined && c.final_weight_
 function effReps(c){ return c.final_reps !== undefined && c.final_reps !== null ? c.final_reps : (c.estimated_reps ?? ''); }
 function effStart(c){ return c.final_start_sec != null ? Number(c.final_start_sec) : (c.start_sec != null ? Number(c.start_sec) : 0); }
 function effEnd(c){ return c.final_end_sec != null ? Number(c.final_end_sec) : (c.end_sec != null ? Number(c.end_sec) : Number(c.duration_sec || 0)); }
+function isWeightLocked(c){ return c.weight_locked === true || (c.weight_locked !== false && c.review_status === 'approved'); }
+function isRepsLocked(c){ return c.reps_locked === true || (c.reps_locked !== false && c.review_status === 'approved'); }
 
 function exName(id){
   const hit = STATE.exercises.find(e => e.id === id);
@@ -325,7 +334,14 @@ function filterClips(){
     const isNonLift = c.is_lift === false || c.review_status === 'non_lift';
     const isApproved = c.review_status === 'approved';
     const isCommercial = c.venue === 'commercial';
+    const wLocked = isWeightLocked(c);
+    const rLocked = isRepsLocked(c);
+    const rVal = effReps(c);
+    const rNum = rVal === '' || rVal == null ? 0 : Number(rVal);
     if (ACTIVE_TAB === 'pending' && !(isLift && !isApproved)) return false;
+    if (ACTIVE_TAB === 'needs_weight' && !(isLift && !wLocked)) return false;
+    if (ACTIVE_TAB === 'needs_reps' && !(isLift && !rLocked)) return false;
+    if (ACTIVE_TAB === 'high_reps' && !(isLift && !rLocked && rNum >= 7)) return false;
     if (ACTIVE_TAB === 'unprocessed' && !isUnprocessed) return false;
     if (ACTIVE_TAB === 'approved' && !isApproved) return false;
     if (ACTIVE_TAB === 'all_lifts' && !isLift) return false;
@@ -352,6 +368,9 @@ function updateKpis(){
   const lifts = clips.filter(c => c.is_lift === true && c.review_status !== 'non_lift');
   const approved = lifts.filter(c => c.review_status === 'approved');
   const pending = lifts.filter(c => c.review_status !== 'approved');
+  const needsW = lifts.filter(c => !isWeightLocked(c));
+  const needsR = lifts.filter(c => !isRepsLocked(c));
+  const highR = lifts.filter(c => !isRepsLocked(c) && Number(effReps(c) || 0) >= 7);
   const nonLifts = clips.filter(c => c.is_lift === false || c.review_status === 'non_lift');
   const unprocessed = clips.filter(c => c.stage2_status !== 'done' && c.review_status === 'pending');
   $('#kTotal').textContent = clips.length;
@@ -360,8 +379,14 @@ function updateKpis(){
   $('#kPending').textContent = pending.length;
   $('#kNonLifts').textContent = nonLifts.length;
   $('#kRefs').textContent = STATE.refsCount;
-  const unpBtn = $('.tab[data-tab="unprocessed"]');
-  if (unpBtn) unpBtn.textContent = unprocessed.length ? `Unprocessed (${unprocessed.length})` : 'Unprocessed';
+  const setTabLbl = (t, txt) => { const b = $(`.tab[data-tab="${t}"]`); if (b) b.textContent = txt; };
+  setTabLbl('pending', `Pending (${pending.length})`);
+  setTabLbl('needs_weight', `Needs Weight (${needsW.length})`);
+  setTabLbl('needs_reps', `Needs Reps (${needsR.length})`);
+  setTabLbl('high_reps', `7+ Reps (${highR.length})`);
+  setTabLbl('approved', `Golden (${approved.length})`);
+  setTabLbl('unprocessed', unprocessed.length ? `Unprocessed (${unprocessed.length})` : 'Unprocessed');
+  document.body.classList.toggle('mode-weight', ACTIVE_TAB === 'needs_weight');
 }
 
 function mediaUrlFor(c, preferTrimmed){
@@ -385,11 +410,15 @@ function renderCard(c){
   const displayImgUrl = manualCropUrl || frameUrl;
   const hasManualCrop = !!manualCropUrl;
   const isUnprocessed = c.stage2_status !== 'done' && c.review_status === 'pending';
+  const wLocked = isWeightLocked(c);
+  const rLocked = isRepsLocked(c);
+  const wLockPill = !isLift ? '' : `<span class="pill ${wLocked ? 'ok' : 'warn'}">${wLocked ? '⚖ Weight ✓' : '⚖ Weight ?'}</span>`;
+  const rLockPill = !isLift ? '' : `<span class="pill ${rLocked ? 'ok' : 'warn'}">${rLocked ? '🔢 Reps ✓' : '🔢 Reps ?'}</span>`;
   const solverPill = !isLift ? '' : (c.venue === 'commercial' ? '<span class="pill warn">Commercial</span>' : (c.solver_valid ? '<span class="pill ok">Home Plate OK</span>' : '<span class="pill bad">Check Plates</span>'));
   const visPill = !isLift ? '' : `<span class="pill ${c.plate_visibility==='clear'?'ok':c.plate_visibility==='partial'?'warn':'bad'}">${esc(c.plate_visibility || 'no plate read')}</span>`;
   const refPill = c.is_plate_ref ? '<span class="pill star">★ Plate Ref</span>' : '';
   const ownerPill = c.is_owner === false ? '<span class="pill bad">Not Owner</span>' : '';
-  const stPill = approved ? '<span class="pill ok">Approved</span>' : (isLift ? `<span class="pill acc">${esc(c.verdict || 'PENDING')}</span>` : (isUnprocessed ? '<span class="pill warn">Unprocessed</span>' : '<span class="pill">Non-Lift</span>'));
+  const stPill = approved ? '<span class="pill ok">✓ Golden</span>' : (isLift ? `<span class="pill acc">${esc(c.verdict || 'PENDING')}</span>` : (isUnprocessed ? '<span class="pill warn">Unprocessed</span>' : '<span class="pill">Non-Lift</span>'));
   const trimPill = useTrimmed ? `<span class="pill ok">Trimmed ${fmtSec(c.trimmed_duration_sec)}</span>` : '';
   const activeCls = id === ACTIVE_ID ? ' active-card' : '';
 
@@ -399,7 +428,7 @@ function renderCard(c){
         <div class="title">${esc(isLift ? exName(effExId(c)) : (isUnprocessed ? 'Unprocessed Video' : (c.ex_name_guess || 'Non-Lift Video')))} ${isLift ? `· ${esc(effWeight(c) || '?')} lb × ${esc(effReps(c) || '?')}` : ''}</div>
         <div class="meta">${esc(c.date)} · ${esc(c.original_name)} · ${fmtSec(c.duration_sec)} · Trim ${fmtSec(s)}–${fmtSec(e)}</div>
       </div>
-      <div class="badges">${stPill}${ownerPill}${solverPill}${visPill}${refPill}${trimPill}</div>
+      <div class="badges">${stPill}${wLockPill}${rLockPill}${ownerPill}${solverPill}${visPill}${refPill}${trimPill}</div>
     </div>
     <div class="body-grid">
       <div class="vid-box">
@@ -446,6 +475,7 @@ function renderCard(c){
               <button class="btn xs" data-nudge="10">+10</button>
               <button class="btn xs acc" data-act="same-prev" title="Copy weight (and exercise if same day) from previous card [S]">= Prev</button>
             </div>
+            ${isLift ? `<button class="btn xs lock-btn ${wLocked ? 'ok' : 'acc'}" type="button" data-act="toggle-weight-lock">${wLocked ? '✓ Weight Locked' : '🔒 Lock Weight [W]'}</button>` : ''}
           </div>
           <div class="fld">
             <label>Reps</label>
@@ -454,6 +484,7 @@ function renderCard(c){
               <button class="btn xs" data-rnudge="-1">-1</button>
               <button class="btn xs" data-rnudge="1">+1</button>
             </div>
+            ${isLift ? `<button class="btn xs lock-btn ${rLocked ? 'ok' : 'acc'}" type="button" data-act="toggle-reps-lock">${rLocked ? '✓ Reps Locked' : '🔒 Lock Reps [R]'}</button>` : ''}
           </div>
         </div>
         <div class="chips">
@@ -479,7 +510,7 @@ function renderCard(c){
         </div>
         <div class="actions">
           ${isLift ? `
-            <button class="btn sm ok" data-act="approve">✓ Approve</button>
+            <button class="btn sm ok" data-act="approve">✓ Golden</button>
             <button class="btn sm star" data-act="approve-ref">★ Approve + Ref</button>
             <button class="btn sm acc" data-act="reread">↻ Re-Read</button>
             <button class="btn sm bad" data-act="not-lift">✗ Not Lift</button>
@@ -597,6 +628,22 @@ function readCardPayload(card){
   };
 }
 
+async function submitPartialReview(card, payload, msgFn){
+  const id = card.dataset.id;
+  const res = await fetch(`/api/legacy/review/${encodeURIComponent(id)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json();
+  if (!data.ok){ toast('Save failed: ' + (data.error || 'error')); return; }
+  const idx = STATE.clips.findIndex(c => c.clip_id === id);
+  if (idx >= 0) STATE.clips[idx] = data.clip;
+  if (typeof data.plate_refs_count === 'number') STATE.refsCount = data.plate_refs_count;
+  toast(msgFn ? msgFn(data) : 'Updated');
+  render();
+}
+
 async function submitReview(card, extra){
   const id = card.dataset.id;
   const payload = Object.assign(readCardPayload(card), extra);
@@ -612,9 +659,9 @@ async function submitReview(card, extra){
   if (typeof data.plate_refs_count === 'number') STATE.refsCount = data.plate_refs_count;
   if (extra.review_status === 'approved'){
     if (extra.is_plate_ref){
-      toast(data.ref_saved ? 'Approved + saved Plate Ref' : 'Approved (no plate crop available)');
+      toast(data.ref_saved ? 'Golden + saved Plate Ref' : 'Golden (no plate crop available)');
     } else {
-      toast('Approved');
+      toast('Golden ✓');
     }
   } else {
     toast('Updated');
@@ -1005,6 +1052,40 @@ $('#clipList').addEventListener('click', async (ev) => {
     render();
   } else if (act === 'same-prev'){
     copyFromPrevCard(card);
+  } else if (act === 'toggle-weight-lock'){
+    const clip = STATE.clips.find(c => c.clip_id === card.dataset.id);
+    const lockedNow = clip ? isWeightLocked(clip) : false;
+    if (lockedNow){
+      await submitPartialReview(card, { weight_locked: false }, () => 'Weight unlocked');
+    } else {
+      const wVal = $('[data-fld="weight_lb"]', card).value;
+      const payload = {
+        final_ex_id: $('[data-fld="ex_id"]', card).value,
+        final_weight_lb: wVal === '' ? null : Number(wVal),
+        venue: $('[data-fld="venue"]', card).value,
+        weight_locked: true,
+        is_lift: true,
+      };
+      await submitPartialReview(card, payload, (d) => d.clip && d.clip.review_status === 'approved' ? 'Weight locked (Golden!)' : 'Weight locked ✓');
+    }
+  } else if (act === 'toggle-reps-lock'){
+    const clip = STATE.clips.find(c => c.clip_id === card.dataset.id);
+    const lockedNow = clip ? isRepsLocked(clip) : false;
+    if (lockedNow){
+      await submitPartialReview(card, { reps_locked: false }, () => 'Reps unlocked');
+    } else {
+      const rVal = $('[data-fld="reps"]', card).value;
+      const sVal = $('[data-fld="start_sec"]', card).value;
+      const eVal = $('[data-fld="end_sec"]', card).value;
+      const payload = {
+        final_reps: rVal === '' ? null : Number(rVal),
+        final_start_sec: sVal === '' ? null : Number(sVal),
+        final_end_sec: eVal === '' ? null : Number(eVal),
+        reps_locked: true,
+        is_lift: true,
+      };
+      await submitPartialReview(card, payload, (d) => d.clip && d.clip.review_status === 'approved' ? 'Reps locked (Golden!)' : 'Reps locked ✓');
+    }
   } else if (act === 'approve'){
     await submitReview(card, { review_status: 'approved', is_lift: true });
   } else if (act === 'approve-ref'){
@@ -1027,8 +1108,9 @@ $('#clipList').addEventListener('click', async (ev) => {
   }
 });
 
-// Keyboard shortcuts on desktop (skip when typing inside inputs/selects)
+// Keyboard shortcuts on desktop (skip when lightbox open or typing inside inputs/selects)
 document.addEventListener('keydown', (ev) => {
+  if ($('#lightbox').classList.contains('open')) return;
   const tag = (ev.target.tagName || '').toLowerCase();
   if (tag === 'input' || tag === 'select' || tag === 'textarea') return;
   const cards = [...document.querySelectorAll('.card')];
@@ -1040,6 +1122,12 @@ document.addEventListener('keydown', (ev) => {
     ev.preventDefault();
     const vid = $('[data-role="vid"]', cur);
     if (vid){ if (vid.paused) vid.play(); else vid.pause(); }
+  } else if (ev.key === 'w' || ev.key === 'W'){
+    const btn = $('[data-act="toggle-weight-lock"]', cur);
+    if (btn) btn.click();
+  } else if (ev.key === 'r' || ev.key === 'R'){
+    const btn = $('[data-act="toggle-reps-lock"]', cur);
+    if (btn) btn.click();
   } else if (ev.key === 'a' || ev.key === 'A'){
     const btn = $('[data-act="approve"]', cur);
     if (btn) btn.click();
@@ -1079,9 +1167,37 @@ def _safe_media_path(root: Path, relpath: str) -> Path | None:
     return target if target.is_file() else None
 
 
+def _is_weight_locked(clip: dict[str, Any]) -> bool:
+    if clip.get("weight_locked") is True:
+        return True
+    return clip.get("weight_locked") is not False and clip.get("review_status") == "approved"
+
+
+def _is_reps_locked(clip: dict[str, Any]) -> bool:
+    if clip.get("reps_locked") is True:
+        return True
+    return clip.get("reps_locked") is not False and clip.get("review_status") == "approved"
+
+
+def _eff_reps(clip: dict[str, Any]) -> float | None:
+    for k in ("final_reps", "estimated_reps"):
+        val = clip.get(k)
+        if val is not None and val != "":
+            try:
+                return float(val)
+            except (TypeError, ValueError):
+                pass
+    return None
+
+
 def _compute_summary(clips: list[dict[str, Any]], refs_count: int) -> dict[str, Any]:
     lifts = [c for c in clips if c.get("is_lift") is True and c.get("review_status") != "non_lift"]
     approved = [c for c in lifts if c.get("review_status") == "approved"]
+    weight_locked = [c for c in lifts if _is_weight_locked(c)]
+    reps_locked = [c for c in lifts if _is_reps_locked(c)]
+    needs_weight = [c for c in lifts if not _is_weight_locked(c)]
+    needs_reps = [c for c in lifts if not _is_reps_locked(c)]
+    high_reps_pending = [c for c in needs_reps if (_eff_reps(c) or 0.0) >= 7.0]
     non_lifts = [c for c in clips if c.get("is_lift") is False or c.get("review_status") == "non_lift"]
     unprocessed = [c for c in clips if c.get("stage2_status") != "done" and c.get("review_status") == "pending"]
     commercial = [c for c in lifts if c.get("venue") == "commercial"]
@@ -1090,6 +1206,11 @@ def _compute_summary(clips: list[dict[str, Any]], refs_count: int) -> dict[str, 
         "lifts": len(lifts),
         "approved": len(approved),
         "pending": len(lifts) - len(approved),
+        "weight_locked": len(weight_locked),
+        "reps_locked": len(reps_locked),
+        "needs_weight": len(needs_weight),
+        "needs_reps": len(needs_reps),
+        "high_reps_pending": len(high_reps_pending),
         "unprocessed": len(unprocessed),
         "non_lifts": len(non_lifts),
         "commercial": len(commercial),
@@ -1158,16 +1279,37 @@ def register_legacy_routes(app: Flask, legacy_root: Path = ltp.DEFAULT_LEGACY_RO
                         pass
         if "is_lift" in body:
             patch["is_lift"] = bool(body["is_lift"])
+        if "weight_locked" in body:
+            patch["weight_locked"] = bool(body["weight_locked"])
+        if "reps_locked" in body:
+            patch["reps_locked"] = bool(body["reps_locked"])
         if body.get("review_status") == "non_lift":
             patch["is_lift"] = False
         if body.get("review_status") == "approved":
+            patch.setdefault("weight_locked", True)
+            patch.setdefault("reps_locked", True)
             patch["reviewed_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+        merged_state = {**clip_read, **patch}
+        w_locked = _is_weight_locked(merged_state)
+        r_locked = _is_reps_locked(merged_state)
+        if (
+            merged_state.get("is_lift") is not False
+            and body.get("review_status") != "non_lift"
+            and "review_status" not in body
+            and ("weight_locked" in body or "reps_locked" in body)
+        ):
+            if w_locked and r_locked:
+                patch["review_status"] = "approved"
+                patch["reviewed_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            elif clip_read.get("review_status") == "approved":
+                patch["review_status"] = "pending"
 
         refs = lp.load_plate_refs(root)
         ref_saved = False
         if body.get("is_plate_ref"):
             merged_preview = {**clip_read, **patch}
-            crop_rel = merged_preview.get("plate_crop_rel")
+            crop_rel = merged_preview.get("manual_crop_rel") or merged_preview.get("plate_crop_rel")
             crop_src = (root / crop_rel) if crop_rel else None
             if (not crop_src or not crop_src.exists()) and merged_preview.get("raw_path"):
                 raw_p = Path(str(merged_preview["raw_path"]))

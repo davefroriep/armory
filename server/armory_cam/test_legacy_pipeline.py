@@ -785,6 +785,132 @@ class TestLegacyPipeline(unittest.TestCase):
             r_miss = cli.post("/api/legacy/crop/doesnotexist", data="{}", content_type="application/json")
             self.assertEqual(r_miss.status_code, 404)
 
+    def test_independent_weight_and_reps_locks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ltp.ensure_legacy_dirs(root)
+            crops_dir = root / "crops"
+            (crops_dir / "c1_plates.jpg").write_bytes(b"OLD_PLATE_SHEET")
+            (crops_dir / "c1_manual_crop.jpg").write_bytes(b"MANUAL_SLEEVE_CROP")
+
+            doc = ltp.load_manifest(root)
+            doc["clips"]["c1"] = {
+                "clip_id": "c1",
+                "original_name": "eight_rep.mp4",
+                "date": "2026-11-01",
+                "captured_ms": 1793500000000,
+                "duration_sec": 30.0,
+                "is_lift": True,
+                "ex_id": "low-bar-squat",
+                "equip": "bb",
+                "venue": "home",
+                "estimated_total_lb": 225,
+                "estimated_reps": 8,
+                "final_reps": 8,
+                "manual_crop_rel": "crops/c1_manual_crop.jpg",
+                "plate_crop_rel": "crops/c1_plates.jpg",
+                "review_status": "pending",
+            }
+            doc["clips"]["c2"] = {
+                "clip_id": "c2",
+                "original_name": "three_rep.mp4",
+                "date": "2026-11-02",
+                "captured_ms": 1793600000000,
+                "duration_sec": 15.0,
+                "is_lift": True,
+                "ex_id": "barbell-bench-press",
+                "equip": "bb",
+                "venue": "home",
+                "estimated_total_lb": 275,
+                "estimated_reps": 3,
+                "review_status": "pending",
+            }
+            doc["clips"]["legacy_ok"] = {
+                "clip_id": "legacy_ok",
+                "original_name": "old_approved.mp4",
+                "date": "2026-10-01",
+                "captured_ms": 1790800000000,
+                "duration_sec": 12.0,
+                "is_lift": True,
+                "ex_id": "deadlift",
+                "equip": "bb",
+                "venue": "home",
+                "estimated_total_lb": 405,
+                "estimated_reps": 1,
+                "review_status": "approved",
+            }
+            ltp.save_manifest_atomic(doc, root)
+
+            app = Flask(__name__)
+            lau.register_legacy_routes(app, legacy_root=root)
+            cli = app.test_client()
+
+            # Initial summary: legacy_ok counts as both locked; high_reps_pending == 1 (c1 only)
+            s0 = cli.get("/api/legacy/manifest").get_json()["summary"]
+            self.assertEqual(s0["weight_locked"], 1)
+            self.assertEqual(s0["reps_locked"], 1)
+            self.assertEqual(s0["needs_weight"], 2)
+            self.assertEqual(s0["needs_reps"], 2)
+            self.assertEqual(s0["high_reps_pending"], 1)
+
+            # Weight-only lock: keeps review_status pending and does NOT clobber final_reps
+            rw = cli.post(
+                "/api/legacy/review/c1",
+                data=json.dumps({"final_weight_lb": 245, "weight_locked": True, "is_lift": True}),
+                content_type="application/json",
+            )
+            self.assertEqual(rw.status_code, 200)
+            cw = rw.get_json()["clip"]
+            self.assertTrue(cw["weight_locked"])
+            self.assertEqual(cw["review_status"], "pending")
+            self.assertEqual(cw["final_weight_lb"], 245.0)
+            self.assertEqual(cw["final_reps"], 8)
+
+            s1 = cli.get("/api/legacy/manifest").get_json()["summary"]
+            self.assertEqual(s1["weight_locked"], 2)
+            self.assertEqual(s1["needs_weight"], 1)
+            self.assertEqual(s1["needs_reps"], 2)
+
+            # Subsequent reps lock auto-promotes to approved (Golden) while preserving final_weight_lb
+            rr = cli.post(
+                "/api/legacy/review/c1",
+                data=json.dumps({"final_reps": 9, "reps_locked": True, "is_lift": True}),
+                content_type="application/json",
+            )
+            self.assertEqual(rr.status_code, 200)
+            cr = rr.get_json()["clip"]
+            self.assertTrue(cr["reps_locked"])
+            self.assertEqual(cr["review_status"], "approved")
+            self.assertEqual(cr["final_weight_lb"], 245.0)
+            self.assertEqual(cr["final_reps"], 9.0)
+
+            s2 = cli.get("/api/legacy/manifest").get_json()["summary"]
+            self.assertEqual(s2["approved"], 2)
+            self.assertEqual(s2["high_reps_pending"], 0)
+
+            # Unlocking reps demotes back to pending while keeping weight_locked=True
+            ru = cli.post(
+                "/api/legacy/review/c1",
+                data=json.dumps({"reps_locked": False}),
+                content_type="application/json",
+            )
+            cu = ru.get_json()["clip"]
+            self.assertFalse(cu["reps_locked"])
+            self.assertTrue(cu["weight_locked"])
+            self.assertEqual(cu["review_status"], "pending")
+
+            # Approve + Ref prefers manual_crop_rel over stale plate_crop_rel
+            rref = cli.post(
+                "/api/legacy/review/c1",
+                data=json.dumps({"review_status": "approved", "is_lift": True, "is_plate_ref": True}),
+                content_type="application/json",
+            )
+            self.assertTrue(rref.get_json()["ref_saved"])
+            self.assertEqual((root / "plate_refs" / "c1_ref.jpg").read_bytes(), b"MANUAL_SLEEVE_CROP")
+            c_ref = rref.get_json()["clip"]
+            self.assertTrue(c_ref["weight_locked"])
+            self.assertTrue(c_ref["reps_locked"])
+
 
 if __name__ == "__main__":
     unittest.main()
