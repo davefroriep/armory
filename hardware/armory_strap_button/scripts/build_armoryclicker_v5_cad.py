@@ -1,9 +1,9 @@
 """
 build_armoryclicker_v5_cad.py
-CANONICAL PRODUCTION CAD GENERATOR — ArmoryClicker Rev v5.2 (80% Straight-Strap Bridge & Eased Skin-Side Wings).
+CANONICAL PRODUCTION CAD GENERATOR — ArmoryClicker Rev v5.3 (No Paddle y_rib, 80% Straight-Strap Bridge & Eased Skin-Side Wings).
 
 Self-contained (zero runtime imports from legacy v3.13 script).
-ArmoryClicker v5.2: 2-Part Front-Housing-First Architecture (48.80 x 38.60 x 14.10 mm, 66.90 mm Wings)
+ArmoryClicker v5.3: 2-Part Front-Housing-First Architecture (48.80 x 38.60 x 14.10 mm, 66.90 mm Wings)
   - Part 1 — P1 Front Housing (armoryclicker_v5_front.step, prints face-down at Z_print=0):
       * SINGLE-MIC MK1 ONLY @ (13.80, -7.90) chin-facing 45-deg A2 corner snorkel (0.85 mm proud-pad rim).
         MK2 removed (0/22 unique NLMS wins in D052; 0 wins in 78 live clips) -> halves Wi-Fi TX load,
@@ -12,9 +12,9 @@ ArmoryClicker v5.2: 2-Part Front-Housing-First Architecture (48.80 x 38.60 x 14.
       * Components-UP (belly_down=False) XIAO ESP32-C6 on south-only ceiling piers w/ 0.40 mm front LED
         windows (CHG1 & D4 visible while worn), 1-piece -Y USB-C cutout, and south DIV1 wire slot.
       * Full-size 22.80 x 21.60 mm living-hinge flex-paddle (Y=-7.00..+15.80) w/ tight 0.34 mm center slit,
-        layer-quantized 0.60 mm (3-layer) living hinge on the two 4.00 mm outer straps, 0.80 mm Y-stiffener rib,
-        & upside-down SW1 3-wall U-cradle @ (38.60, +10.90).
-      * Integrated 2-layer 42-deg mechanical-lock 3-line text pocket ("ARMORY" / "CLICK" / "V5.2" @ 3.9 mm).
+        layer-quantized 0.60 mm (3-layer) living hinge on the two 4.00 mm outer straps, flat 1.75 mm paddle underside
+        (y_rib removed in v5.3 for full XIAO RF shield can clearance), & upside-down SW1 3-wall U-cradle @ (38.60, +10.90).
+      * Integrated 2-layer 42-deg mechanical-lock 3-line text pocket ("ARMORY" / "CLICK" / "V5.3" @ 3.9 mm).
   - Part 1B — P1_TEXT Flush Inlay (armoryclicker_v5_front_text_inlay.step, prints face-down at Z=0..0.40 mm):
       * Matching +0.18 mm flared dovetail inlay + 0.20 mm outer auto-centering ring (3.00 mm outside P1).
   - Part 2 — P2 Winged Chest Backplate (armoryclicker_v5_backplate.step, prints chest-down at Z=0 w/ supports):
@@ -322,11 +322,11 @@ def _union_shapes(shapes):
 
 
 def _build_v5_dovetail_text_solids():
-    """2-layer 42-deg support-free mechanical-lock inlay & pocket solids ("ARMORY / CLICK / V5.2")."""
+    """2-layer 42-deg support-free mechanical-lock inlay & pocket solids ("ARMORY / CLICK / V5.3")."""
     text_specs = [
         ("ARMORY", 3.9, 12.4, -3.7),
         ("CLICK", 3.9, 12.4, 0.0),
-        ("V5.2", 3.9, 12.4, +3.7),
+        ("V5.3", 3.9, 12.4, +3.7),
     ]
     orig_faces, inlay_l2_faces, pocket_l2_faces = [], [], []
     for label, fs, tx, ty in text_specs:
@@ -341,7 +341,7 @@ def _build_v5_dovetail_text_solids():
             pocket_l2_faces.append(f_26)
 
     bb_p26 = Compound(children=pocket_l2_faces).bounding_box()
-    print(f"v5.2 Text L2 (+0.26 mm) Bounds: X=[{bb_p26.min.X:.2f}, {bb_p26.max.X:.2f}], Y=[{bb_p26.min.Y:.2f}, {bb_p26.max.Y:.2f}]")
+    print(f"v5.3 Text L2 (+0.26 mm) Bounds: X=[{bb_p26.min.X:.2f}, {bb_p26.max.X:.2f}], Y=[{bb_p26.min.Y:.2f}, {bb_p26.max.Y:.2f}]")
     assert 3.40 <= bb_p26.min.X and bb_p26.max.X <= 21.40, f"Text X exceeds flat [3.40, 21.40] roof: [{bb_p26.min.X:.2f}, {bb_p26.max.X:.2f}]"
     assert -5.60 <= bb_p26.min.Y and bb_p26.max.Y <= 5.60, f"Text Y exceeds [-5.60, +5.60] safe zone: [{bb_p26.min.Y:.2f}, {bb_p26.max.Y:.2f}]"
 
@@ -676,16 +676,16 @@ def _add_v5_paddle_and_upsidedown_sw1(lid_mated, lid_ceil_z, h_total):
     bot_bar = PosBox(SW_CX - SW_HALF_C, SW_CX + SW_HALF_C + wall_t, SW_CY - SW_HALF_C - wall_t, SW_CY - SW_HALF_C, cradle_z0, lid_ceil_z + 0.20)
     right_wall = PosBox(SW_CX + SW_HALF_C, SW_CX + SW_HALF_C + wall_t, SW_CY - SW_HALF_C - wall_t, SW_CY + SW_HALF_C + wall_t, cradle_z0, lid_ceil_z + 0.20)
 
-    y_rib = PosBox(SW_CX - 0.80, SW_CX + 0.80, -5.50, SW_CY - SW_HALF_C + 0.10, lid_ceil_z - 0.80, lid_ceil_z + 0.20)
-    out = lid_mated + top_bar + bot_bar + right_wall + y_rib
+    # y_rib removed in v5.3: keeps flat 1.75 mm paddle underside completely clear above XIAO ESP32-C6 metal RF shield can!
+    out = lid_mated + top_bar + bot_bar + right_wall
 
     assert out.is_inside((HINGE_X0 + 1.60, PADDLE_Y0 + 2.00, h_total - 0.30)), "Bottom 4.00 mm hinge strap missing!"
     assert out.is_inside((HINGE_X0 + 1.60, PADDLE_Y1 - 2.00, h_total - 0.30)), "Top 4.00 mm hinge strap missing!"
     assert not out.is_inside((HINGE_X0 + 1.60, PADDLE_Y0 + 2.00, h_total - 0.72)), "0.60 mm hinge relief too thick!"
     assert not out.is_inside((HINGE_X0 + 0.5 * SLOT_GAP, BTN_CY, h_total - 0.35)), "0.34 mm center hinge slit blocked!"
     assert out.is_inside((HINGE_X0 + 1.60, BTN_CY, lid_ceil_z + 0.50)), "Center paddle edge behind slit not full 1.75 mm thick!"
-    assert out.is_inside((SW_CX, 0.0, POD_Z0 + 8.80)), "Underside Y-stiffener rib missing!"
-    assert not out.is_inside((SW_CX, 0.0, POD_Z0 + 8.40)), "Y-stiffener rib extends too low toward XIAO!"
+    assert not out.is_inside((SW_CX, 0.0, POD_Z0 + 8.80)), "Removed y_rib must stay clear over XIAO shield can!"
+    assert not out.is_inside((SW_CX, 0.0, POD_Z0 + 8.40)), "Paddle underside extends too low toward XIAO!"
     assert out.is_inside((SW_CX + SW_HALF_C + 0.45, SW_CY, POD_Z0 + 8.20)), "Upside-down SW1 +X cradle wall missing!"
     assert not out.is_inside((SW_CX - SW_HALF_C - 0.45, SW_CY, POD_Z0 + 8.20)), "SW1 -X cradle leg exit must be open!"
     assert not out.is_inside((SW_CX, SW_CY, POD_Z0 + 8.20)), "Upside-down SW1 interior pocket blocked!"
@@ -851,7 +851,7 @@ def build_v5_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     lm = _add_v5_paddle_and_upsidedown_sw1(lid_base - pocket_l1 - pocket_l2 - c6_pocket, LID_CEIL_Z, H_TOTAL)
     assert lm.is_inside((12.4, -3.7, H_TOTAL - 0.55)), "Roof backing missing under ARMORY!"
     assert lm.is_inside((12.4, 0.0, H_TOTAL - 0.55)), "Roof backing missing under CLICK!"
-    assert lm.is_inside((12.4, +3.7, H_TOTAL - 0.55)), "Roof backing missing under V5.2!"
+    assert lm.is_inside((12.4, +3.7, H_TOTAL - 0.55)), "Roof backing missing under V5.3!"
 
     # Single-Mic MK1 ONLY (-Y)
     lm = _add_v5_mk1_cup_proud_pads(lm, LID_CEIL_Z, H_TOTAL, hull_clip=hull_solid, clr_outer=clr_groove)
@@ -887,7 +887,7 @@ def build_v5_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     lid_print = lm.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, H_TOTAL))
 
     import verify_cad_kernel as _vck
-    _vck.check_usb_port_contour(lid_print, None, "P1_Front_v52", has_usb_port=True)
+    _vck.check_usb_port_contour(lid_print, None, "P1_Front_v53", has_usb_port=True)
     for y_probe in (Y_MIN + 0.5, CAV_Y0 + 0.2):
         assert not lm.is_inside((usb_x, y_probe, usb_z)), f"P1 -Y USB-C aperture blocked at Y={y_probe:.2f}!"
     assert lm.is_inside((usb_x, Y_MIN + 1.0, POD_Z0 + 5.95)), "P1 -Y wall below USB-C too thin!"
@@ -911,12 +911,12 @@ def build_v5_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
 
     inter_inlay = inlay_print.intersect(lid_print)
     vol_inlay = sum(s.volume for s in inter_inlay.solids()) if inter_inlay and hasattr(inter_inlay, "solids") and len(inter_inlay.solids()) > 0 else 0.0
-    print(f"v5.2 Text Inlay vs Lid Interference: {vol_inlay:.6f} mm^3 (Center: ({inlay_cx:.4f}, {inlay_cy:.4f}))")
+    print(f"v5.3 Text Inlay vs Lid Interference: {vol_inlay:.6f} mm^3 (Center: ({inlay_cx:.4f}, {inlay_cy:.4f}))")
     assert vol_inlay < 1e-4, f"Inlay collides with Lid: {vol_inlay:.6f} mm^3"
 
     inter = base.intersect(lm)
     vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
-    print(f"ArmoryClicker v5.2 Mated Interference: {vol:.6f} mm^3")
+    print(f"ArmoryClicker v5.3 Mated Interference: {vol:.6f} mm^3")
     assert vol < 0.15, f"Mated collision: {vol:.4f} mm^3"
 
     z0_edges = [e for e in base.edges() if abs(e.bounding_box().min.Z) < 0.03 and abs(e.bounding_box().max.Z) < 0.03]
@@ -937,7 +937,7 @@ def build_v5_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     export_step(lid_print, l_path)
     export_step(inlay_print, t_path)
     export_step(dome, d_path)
-    print(f"Exported v5.2 production STEPs:\n  {b_path}\n  {l_path}\n  {t_path}\n  {d_path}")
+    print(f"Exported v5.3 production STEPs:\n  {b_path}\n  {l_path}\n  {t_path}\n  {d_path}")
 
     # Verify 3D wire routes (all Z shifted by +POD_Z0!)
     pins = XIAO_FR["pins"]
@@ -967,8 +967,8 @@ def build_v5_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     scratch_dir = os.path.join(artifact_dir, "scratch")
     os.makedirs(scratch_dir, exist_ok=True)
     spec = {
-        "project": "ArmoryClicker v5.2 Production (48.8 x 38.6 x 14.1 mm — 80% Straight-Strap Bridge & Eased Skin-Side Wings)",
-        "title": "ArmoryClicker v5.2 — 1.40 mm 80% Straight-Strap Bridge + R=18.3 mm Ski-Tip Wings + R=2.00 mm Rounded Haptic Belly",
+        "project": "ArmoryClicker v5.3 Production (48.8 x 38.6 x 14.1 mm — No Paddle y_rib, 80% Straight-Strap Bridge & Eased Wings)",
+        "title": "ArmoryClicker v5.3 — Flat 1.75 mm Paddle (No y_rib) + 1.40 mm 80% Strap Bridge + R=18.3 mm Ski-Tip Wings",
         "architecture": "method2",
         "uses_wire_combs": False,
         "allow_base_build_plate_supports": True,
@@ -1011,7 +1011,7 @@ def build_v5_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     spec_path = os.path.join(scratch_dir, "armoryclicker_v5_prod_spec.json")
     with open(spec_path, "w", encoding="utf-8") as fp:
         json.dump(spec, fp, indent=2)
-    print(f"Wrote v5.2 Gate-4 spec JSON: {spec_path}")
+    print(f"Wrote v5.3 Gate-4 spec JSON: {spec_path}")
     print(f"Front LED Windows: CHG1={chg_xy}, D4={usr_xy}")
     print(f"XIAO Pins (P1 coords): { {k: (round(v[0],2), round(v[1],2)) for k, v in XIAO_FR['pins'].items()} }")
 
