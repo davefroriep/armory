@@ -1992,7 +1992,7 @@ def prep_sleeve_crops(
                     "response_mime_type": "application/json",
                     "response_schema": SLEEVE_LOC_SCHEMA,
                     "temperature": 0.0,
-                    "max_output_tokens": 512,
+                    "max_output_tokens": 2048,
                 }
                 mr = _resolve_media_res_enum(types, "medium")
                 if mr is not None:
