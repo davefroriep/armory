@@ -306,6 +306,46 @@ class TestLegacyPipeline(unittest.TestCase):
         self.assertTrue(any("application/x-zip" in u for u in captured_urls))
         self.assertTrue(any("application/x-zip-compressed" in u for u in captured_urls))
 
+    def test_drive_range_backoff_and_fatal_403(self) -> None:
+        import io as _io
+        import urllib.error as _ue
+        from unittest import mock as _mock
+
+        class _OkResp(_io.BytesIO):
+            def __enter__(self) -> "_OkResp":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                self.close()
+
+        class _FlakyDrive:
+            def __init__(self, seq):
+                self.seq = list(seq)
+
+            def request(self, url, headers=None, timeout=60):
+                nxt = self.seq.pop(0)
+                if isinstance(nxt, Exception):
+                    raise nxt
+                return _OkResp(nxt)
+
+        def _http_err(code: int, body: str) -> _ue.HTTPError:
+            return _ue.HTTPError("https://example", code, "Forbidden", {}, _io.BytesIO(body.encode("utf-8")))
+
+        # Transient rateLimitExceeded 403 retries and succeeds
+        d_ok = _FlakyDrive([_http_err(403, '{"error":{"errors":[{"reason":"rateLimitExceeded"}]}}'), b"hello"])
+        rf = ltp.DriveRangeFile(d_ok, "fid", 5, chunk_size=65536)  # type: ignore[arg-type]
+        with _mock.patch("legacy_takeout_pull.time.sleep", return_value=None):
+            self.assertEqual(rf._fetch_range(0, 4), b"hello")
+
+        # Hard downloadQuotaExceeded 403 fails fast without retrying
+        d_fatal = _FlakyDrive([_http_err(403, '{"error":{"errors":[{"reason":"downloadQuotaExceeded"}]}}'), b"never"])
+        rf2 = ltp.DriveRangeFile(d_fatal, "fid", 5, chunk_size=65536)  # type: ignore[arg-type]
+        with _mock.patch("legacy_takeout_pull.time.sleep", return_value=None):
+            with self.assertRaises(RuntimeError) as ctx:
+                rf2._fetch_range(0, 4)
+        self.assertIn("downloadQuotaExceeded", str(ctx.exception))
+        self.assertEqual(len(d_fatal.seq), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

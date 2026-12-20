@@ -672,6 +672,7 @@ def generate_contact_strip(video_path: Path, out_jpg: Path) -> bool:
 def prep_local_assets(
     root: Path = DEFAULT_LEGACY_ROOT,
     progress_cb: Callable[[str], None] | None = None,
+    workers: int = 4,
 ) -> dict[str, Any]:
     """Generate poster thumbs + 5-frame strips locally (0 API calls), mark 0-byte corrupt clips,
     and reset transient Stage 2 spend-cap errors back to ``pending``.
@@ -684,14 +685,13 @@ def prep_local_assets(
     errors_reset = 0
 
     keys = sorted(doc["clips"].keys(), key=lambda k: doc["clips"][k].get("captured_ms") or 0)
-    for idx, k in enumerate(keys, 1):
+    work_items: list[tuple[str, Path]] = []
+    for k in keys:
         c = doc["clips"][k]
-        # Reset transient spend-cap / API errors cleanly
         if c.get("stage2_status") == "error":
             c["stage2_status"] = "pending"
             c.pop("stage2_error", None)
             errors_reset += 1
-
         src = Path(str(c.get("raw_path") or ""))
         size = int(c.get("bytes") or 0)
         if not src.exists():
@@ -704,23 +704,54 @@ def prep_local_assets(
             c.update(_corrupt_clip_patch(f"Corrupt or empty video ({size} bytes)"))
             corrupt_marked += 1
             continue
-
         thumb_p = root / "crops" / f"{k}_thumb.jpg"
-        if not thumb_p.exists():
-            if generate_poster_thumb(src, thumb_p):
-                thumbs_ok += 1
+        strip_p = root / "crops" / f"{k}_strip.jpg"
         if thumb_p.exists():
             c["thumb_rel"] = f"crops/{thumb_p.name}"
-
-        strip_p = root / "crops" / f"{k}_strip.jpg"
-        if not strip_p.exists():
-            if generate_contact_strip(src, strip_p):
-                strips_ok += 1
         if strip_p.exists():
             c["strip_rel"] = f"crops/{strip_p.name}"
+        if not (thumb_p.exists() and strip_p.exists()):
+            work_items.append((k, src))
 
-        if progress_cb and (idx == 1 or idx % 10 == 0 or idx == len(keys)):
-            progress_cb(f"[Prep {idx}/{len(keys)}] thumbs_new={thumbs_ok} strips_new={strips_ok} corrupt={corrupt_marked} reset={errors_reset}")
+    def _do_one(item: tuple[str, Path]) -> tuple[str, bool, bool, bool, bool]:
+        k, src = item
+        t_new = False
+        s_new = False
+        thumb_p = root / "crops" / f"{k}_thumb.jpg"
+        if not thumb_p.exists():
+            t_new = bool(generate_poster_thumb(src, thumb_p))
+        strip_p = root / "crops" / f"{k}_strip.jpg"
+        if not strip_p.exists():
+            s_new = bool(generate_contact_strip(src, strip_p))
+        return k, t_new, s_new, thumb_p.exists(), strip_p.exists()
+
+    if work_items:
+        done = 0
+        dirty = 0
+        t0 = time.time()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+            for k, t_new, s_new, t_has, s_has in ex.map(_do_one, work_items):
+                c = doc["clips"][k]
+                if t_new:
+                    thumbs_ok += 1
+                if s_new:
+                    strips_ok += 1
+                if t_has:
+                    c["thumb_rel"] = f"crops/{k}_thumb.jpg"
+                if s_has:
+                    c["strip_rel"] = f"crops/{k}_strip.jpg"
+                done += 1
+                dirty += 1
+                if dirty >= 25:
+                    ltp.save_manifest_atomic(doc, root)
+                    dirty = 0
+                if progress_cb and (done == 1 or done % 25 == 0 or done == len(work_items)):
+                    elapsed = time.time() - t0
+                    eta = (elapsed / done) * (len(work_items) - done) if done else 0
+                    progress_cb(
+                        f"[Prep {done}/{len(work_items)}] thumbs_new={thumbs_ok} strips_new={strips_ok} "
+                        f"corrupt={corrupt_marked} | ETA {eta:.0f}s"
+                    )
 
     ltp.save_manifest_atomic(doc, root)
     return {
@@ -1297,7 +1328,7 @@ def run_batch(
         "tokens": {"prompt": 0, "thoughts": 0, "output": 0, "total": 0},
     }
 
-    # --- Stage 1b: Recall-first 5-frame contact-strip triage ---
+    # --- Stage 1b: Recall-first 5-frame contact-strip triage (parallel) ---
     if do_stage1b:
         todo_1b = [
             k for k in targets
@@ -1307,33 +1338,53 @@ def run_batch(
             t0 = time.time()
             consec_err = 0
             completed = 0
-            for k in todo_1b:
-                patch = run_stage1b_for_clip(client, dict(doc["clips"][k]), root)
-                if patch.get("spend_cap_hit"):
-                    summary["status"] = "SPEND_CAP_HIT"
-                    summary["error"] = patch.get("spend_cap_error")
-                    doc["clips"][k]["stage1b_status"] = "pending"
-                    doc["clips"][k]["stage2_status"] = "pending"
+            dirty = 0
+            s1b_workers = max(1, min(6, max(workers, 4)))
+            try:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=s1b_workers) as ex:
+                    futs = {ex.submit(run_stage1b_for_clip, client, dict(doc["clips"][k]), root): k for k in todo_1b}
+                    for fut in concurrent.futures.as_completed(futs):
+                        k = futs[fut]
+                        try:
+                            patch = fut.result()
+                        except Exception as exc:
+                            patch = {"stage1b_status": "error", "stage1b_error": str(exc)[:240]}
+                        if patch.get("spend_cap_hit"):
+                            with _MANIFEST_EDIT_LOCK:
+                                doc["clips"][k]["stage1b_status"] = "pending"
+                                doc["clips"][k]["stage2_status"] = "pending"
+                                ltp.save_manifest_atomic(doc, root)
+                            summary["status"] = "SPEND_CAP_HIT"
+                            summary["error"] = patch.get("spend_cap_error")
+                            return summary
+                        with _MANIFEST_EDIT_LOCK:
+                            doc["clips"][k].update(patch)
+                            _add_usage(summary["tokens"], patch.get("usage_stage1b"))
+                            dirty += 1
+                            if dirty >= 10:
+                                ltp.save_manifest_atomic(doc, root)
+                                dirty = 0
+                        completed += 1
+                        if patch.get("stage1b_status") == "done":
+                            consec_err = 0
+                            summary["stage1b_done"] += 1
+                            if patch.get("stage1b_candidate") is False:
+                                summary["stage1b_non_lift"] += 1
+                        else:
+                            consec_err += 1
+                        if progress_cb and (completed == 1 or completed % 10 == 0 or completed == len(todo_1b) or doc["clips"][k].get("stage1b_candidate")):
+                            elapsed = time.time() - t0
+                            eta = (elapsed / completed) * (len(todo_1b) - completed) if completed else 0
+                            tag = "CANDIDATE" if doc["clips"][k].get("stage1b_candidate") else "NON_LIFT"
+                            progress_cb(
+                                f"[Stage1b {completed}/{len(todo_1b)} {completed * 100 // len(todo_1b)}%] "
+                                f"{doc['clips'][k].get('original_name')} -> {tag} | ETA {eta:.0f}s"
+                            )
+                        if consec_err >= 6:
+                            raise RuntimeError("Aborting Stage 1b: 6 consecutive Gemini errors")
+            finally:
+                with _MANIFEST_EDIT_LOCK:
                     ltp.save_manifest_atomic(doc, root)
-                    return summary
-                doc["clips"][k].update(patch)
-                ltp.save_manifest_atomic(doc, root)
-                _add_usage(summary["tokens"], patch.get("usage_stage1b"))
-                completed += 1
-                if patch.get("stage1b_status") == "done":
-                    consec_err = 0
-                    summary["stage1b_done"] += 1
-                    if patch.get("stage1b_candidate") is False:
-                        summary["stage1b_non_lift"] += 1
-                else:
-                    consec_err += 1
-                if progress_cb:
-                    elapsed = time.time() - t0
-                    eta = (elapsed / completed) * (len(todo_1b) - completed) if completed else 0
-                    tag = "CANDIDATE" if doc["clips"][k].get("stage1b_candidate") else "NON_LIFT"
-                    progress_cb(f"[Stage1b {completed}/{len(todo_1b)}] {doc['clips'][k].get('original_name')} -> {tag} | ETA {eta:.0f}s")
-                if consec_err >= 4:
-                    raise RuntimeError("Aborting Stage 1b: 4 consecutive Gemini errors")
 
     # --- Stage 2 ---
     if do_stage2:

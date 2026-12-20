@@ -33,6 +33,7 @@ import hashlib
 import io
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -55,7 +56,8 @@ FFPROBE_CANDIDATES = (
 )
 
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".3gp", ".mkv", ".webm"}
-RANGE_CHUNK_BYTES = 8 * 1024 * 1024  # 8 MB read-ahead buffer
+RANGE_CHUNK_BYTES = 32 * 1024 * 1024  # 32 MB read-ahead buffer (4x fewer Drive calls)
+RANGE_PACE_SEC = 0.12
 DRIVE_API_BASE = "https://www.googleapis.com/drive/v3"
 OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token"
 
@@ -592,18 +594,43 @@ class DriveRangeFile(io.RawIOBase):
 
     def _fetch_range(self, start: int, end_inclusive: int) -> bytes:
         url = f"{DRIVE_API_BASE}/files/{urllib.parse.quote(self.file_id)}?alt=media"
+        backoffs = (3.0, 7.0, 15.0, 30.0, 55.0, 90.0)
         last_exc: Exception | None = None
-        for attempt in range(4):
+        last_reason = ""
+        for attempt in range(7):
+            if self.range_requests > 0:
+                time.sleep(RANGE_PACE_SEC)
             try:
-                with self.drive.request(url, headers={"Range": f"bytes={start}-{end_inclusive}"}, timeout=120) as resp:
+                with self.drive.request(url, headers={"Range": f"bytes={start}-{end_inclusive}"}, timeout=180) as resp:
                     data = resp.read()
                 self.range_requests += 1
                 self.bytes_fetched += len(data)
                 return data
+            except urllib.error.HTTPError as exc:
+                last_exc = exc
+                body = ""
+                try:
+                    body = exc.read().decode("utf-8", errors="replace")[:400]
+                except Exception:
+                    pass
+                low = body.lower()
+                last_reason = f"HTTP {exc.code} {body.replace(chr(10), ' ')[:220]}"
+                if exc.code == 403 and ("downloadquotaexceeded" in low or "insufficientpermissions" in low):
+                    raise RuntimeError(f"Drive Range fatal 403 for bytes {start}-{end_inclusive}: {last_reason}") from exc
+                if exc.code not in (403, 429, 500, 502, 503, 504):
+                    raise RuntimeError(f"Drive Range HTTP {exc.code} for bytes {start}-{end_inclusive}: {last_reason}") from exc
+                if attempt < len(backoffs):
+                    wait = backoffs[attempt] + random.uniform(0.2, 1.5)
+                    print(f"[DriveRange] retry {attempt + 1}/6 after {wait:.1f}s ({last_reason})", flush=True)
+                    time.sleep(wait)
             except Exception as exc:
                 last_exc = exc
-                time.sleep(min(8.0, 1.5 * (attempt + 1)))
-        raise RuntimeError(f"Drive Range fetch failed for bytes {start}-{end_inclusive}: {last_exc}") from last_exc
+                last_reason = f"{type(exc).__name__}: {exc}"
+                if attempt < len(backoffs):
+                    wait = backoffs[attempt] + random.uniform(0.2, 1.5)
+                    print(f"[DriveRange] retry {attempt + 1}/6 after {wait:.1f}s ({last_reason})", flush=True)
+                    time.sleep(wait)
+        raise RuntimeError(f"Drive Range fetch failed for bytes {start}-{end_inclusive}: {last_reason or last_exc}") from last_exc
 
     def read(self, size: int = -1) -> bytes:
         if self._pos >= self.total_size:
@@ -789,7 +816,7 @@ def pull_takeout_zips(
     open_zips: list[tuple[dict[str, Any], DriveRangeFile, zipfile.ZipFile]] = []
     video_entries: list[dict[str, Any]] = []
     json_entries_by_dir: dict[str, list[str]] = {}
-    json_location: dict[str, int] = {}
+    json_location: dict[str, tuple[int, int, str]] = {}
     non_video_stems: set[str] = set()
     total_dir_bytes = 0
 
@@ -805,10 +832,11 @@ def pull_takeout_zips(
                 if is_json_entry(rel):
                     parent = rel.rsplit("/", 1)[0] if "/" in rel else ""
                     json_entries_by_dir.setdefault(parent, []).append(rel)
-                    json_location[rel] = zidx
+                    json_location[rel] = (zidx, int(zi.header_offset), zi.filename)
                 elif is_video_entry(rel):
                     video_entries.append({
                         "zidx": zidx,
+                        "header_offset": int(zi.header_offset),
                         "zip_name": zmeta["name"],
                         "zip_entry": zi.filename,
                         "rel_path": rel,
@@ -826,85 +854,167 @@ def pull_takeout_zips(
             )
 
         kept, skipped = filter_video_candidates(video_entries, non_video_stems)
-        added = 0
-        deduped = 0
-        extracted_bytes = 0
 
-        for idx, item in enumerate(kept, 1):
-            zidx = int(item["zidx"])
-            _, _, zf = open_zips[zidx]
-            orig_name = str(item["name"])
-            rel_path = str(item["rel_path"])
+        # Build instant resume sets so already-extracted videos issue 0 Drive HTTP requests
+        existing_rels = {
+            str(v.get("takeout_rel"))
+            for v in doc["clips"].values()
+            if v.get("takeout_rel") and Path(str(v.get("raw_path") or "")).exists()
+        }
+        existing_name_size = {
+            (str(v.get("original_name") or "").lower(), int(v.get("bytes") or 0))
+            for v in doc["clips"].values()
+            if v.get("original_name") and int(v.get("bytes") or 0) > 0
+        }
 
-            # Cross-ZIP sidecar lookup
-            sc_rel = match_sidecar_entry(rel_path, json_entries_by_dir)
-            sc_json: dict[str, Any] | None = None
-            sc_bytes: bytes | None = None
-            if sc_rel and sc_rel in json_location:
-                _, _, sc_zf = open_zips[json_location[sc_rel]]
-                try:
-                    sc_bytes = sc_zf.read(sc_rel)
-                    sc_json = json.loads(sc_bytes.decode("utf-8", errors="replace"))
-                except Exception:
-                    sc_json = None
-
-            # Preserve uniqueness if two different Takeout folders have the same filename
-            safe_sub = hashlib.sha1(rel_path.encode("utf-8")).hexdigest()[:6]
-            dst = dirs["raw_takeout"] / orig_name
-            if dst.exists() and dst.stat().st_size != int(item["size"]):
-                dst = dirs["raw_takeout"] / f"{dst.stem}_{safe_sub}{dst.suffix}"
-
-            h = hashlib.sha256()
-            tmp_dst = dst.with_suffix(dst.suffix + ".part")
-            with zf.open(item["zip_entry"], "r") as src_f, tmp_dst.open("wb") as out_f:
-                while True:
-                    chunk = src_f.read(2 * 1024 * 1024)
-                    if not chunk:
-                        break
-                    out_f.write(chunk)
-                    h.update(chunk)
-                    extracted_bytes += len(chunk)
-            sha = h.hexdigest()
-
-            if sha in existing_hashes:
-                tmp_dst.unlink(missing_ok=True)
-                deduped += 1
+        todo_kept: list[dict[str, Any]] = []
+        resumed_skipped = 0
+        for item in kept:
+            rel_p = str(item["rel_path"])
+            key_ns = (str(item["name"]).lower(), int(item["size"]))
+            if rel_p in existing_rels or key_ns in existing_name_size:
+                resumed_skipped += 1
             else:
-                os.replace(tmp_dst, dst)
-                if sc_bytes:
-                    sc_out = dst.with_name(f"{dst.name}.json")
-                    sc_out.write_bytes(sc_bytes)
-                extra: dict[str, Any] = {
-                    "takeout_zip": item["zip_name"],
-                    "takeout_rel": rel_path,
-                }
-                if item.get("is_video_boost_cover"):
-                    extra["is_video_boost_cover"] = True
-                _, is_new = _register_video_in_manifest(
-                    doc,
-                    source="takeout",
-                    raw_path=dst,
-                    original_name=orig_name,
-                    sidecar_json=sc_json,
-                    sha=sha,
-                    existing_hashes=existing_hashes,
-                    extra=extra,
-                )
-                if is_new:
-                    added += 1
-                save_manifest_atomic(doc, root)
+                todo_kept.append(item)
 
-            if progress_cb and (idx == 1 or idx % 10 == 0 or idx == len(kept)):
-                progress_cb(
-                    f"[Takeout {idx}/{len(kept)}] added={added} deduped={deduped} "
-                    f"streamed={extracted_bytes / 1e9:.2f} GB"
-                )
+        # Sort strictly forward by (zidx, header_offset) so Range buffers stream linearly
+        todo_kept.sort(key=lambda e: (int(e["zidx"]), int(e.get("header_offset") or 0)))
+        if progress_cb:
+            todo_gb = sum(int(e["size"]) for e in todo_kept) / 1e9
+            progress_cb(
+                f"Resume plan: {len(todo_kept)} video(s) to stream ({todo_gb:.2f} GB), "
+                f"{resumed_skipped} already on disk/manifest (0 HTTP calls), {len(skipped)} filtered."
+            )
+
+        # Batch-read matched JSON sidecars FIRST using lightweight 256 KB Range readers
+        # so the main 32 MB video stream never seeks backward.
+        matched_sidecars: dict[str, str] = {}
+        sidecar_jobs: list[tuple[int, int, str, str]] = []
+        for item in todo_kept:
+            sc_rel = match_sidecar_entry(str(item["rel_path"]), json_entries_by_dir)
+            if sc_rel and sc_rel in json_location:
+                sc_zidx, sc_off, sc_raw_entry = json_location[sc_rel]
+                matched_sidecars[str(item["rel_path"])] = sc_rel
+                sidecar_jobs.append((sc_zidx, sc_off, sc_rel, sc_raw_entry))
+        sidecar_jobs.sort(key=lambda t: (t[0], t[1]))
+
+        sidecar_cache: dict[str, bytes] = {}
+        if sidecar_jobs:
+            sc_readers: dict[int, tuple[DriveRangeFile, zipfile.ZipFile]] = {}
+            try:
+                seen_sc: set[str] = set()
+                for sc_zidx, _sc_off, sc_rel, sc_raw_entry in sidecar_jobs:
+                    if sc_rel in seen_sc:
+                        continue
+                    seen_sc.add(sc_rel)
+                    if sc_zidx not in sc_readers:
+                        zm = zips[sc_zidx]
+                        sc_rf = DriveRangeFile(drive, str(zm["id"]), int(zm.get("size") or 0), chunk_size=256 * 1024)
+                        sc_zf = zipfile.ZipFile(sc_rf, mode="r")
+                        sc_readers[sc_zidx] = (sc_rf, sc_zf)
+                    try:
+                        sidecar_cache[sc_rel] = sc_readers[sc_zidx][1].read(sc_raw_entry)
+                    except Exception:
+                        pass
+            finally:
+                for sc_rf, sc_zf in sc_readers.values():
+                    try:
+                        sc_zf.close()
+                    except Exception:
+                        pass
+                    try:
+                        sc_rf.close()
+                    except Exception:
+                        pass
+            if progress_cb:
+                progress_cb(f"Cached {len(sidecar_cache)} JSON sidecar(s) before sequential video sweep.")
+
+        added = 0
+        deduped = resumed_skipped
+        extracted_bytes = 0
+        dirty_since_save = 0
+
+        try:
+            for idx, item in enumerate(todo_kept, 1):
+                zidx = int(item["zidx"])
+                _, _, zf = open_zips[zidx]
+                orig_name = str(item["name"])
+                rel_path = str(item["rel_path"])
+
+                sc_rel = matched_sidecars.get(rel_path)
+                sc_bytes = sidecar_cache.get(sc_rel) if sc_rel else None
+                sc_json: dict[str, Any] | None = None
+                if sc_bytes:
+                    try:
+                        sc_json = json.loads(sc_bytes.decode("utf-8", errors="replace"))
+                    except Exception:
+                        sc_json = None
+
+                # Preserve uniqueness if two different Takeout folders have the same filename
+                safe_sub = hashlib.sha1(rel_path.encode("utf-8")).hexdigest()[:6]
+                dst = dirs["raw_takeout"] / orig_name
+                if dst.exists() and dst.stat().st_size != int(item["size"]):
+                    dst = dirs["raw_takeout"] / f"{dst.stem}_{safe_sub}{dst.suffix}"
+
+                h = hashlib.sha256()
+                tmp_dst = dst.with_suffix(dst.suffix + ".part")
+                with zf.open(item["zip_entry"], "r") as src_f, tmp_dst.open("wb") as out_f:
+                    while True:
+                        chunk = src_f.read(4 * 1024 * 1024)
+                        if not chunk:
+                            break
+                        out_f.write(chunk)
+                        h.update(chunk)
+                        extracted_bytes += len(chunk)
+                sha = h.hexdigest()
+
+                if sha in existing_hashes:
+                    tmp_dst.unlink(missing_ok=True)
+                    deduped += 1
+                else:
+                    os.replace(tmp_dst, dst)
+                    if sc_bytes:
+                        sc_out = dst.with_name(f"{dst.name}.json")
+                        sc_out.write_bytes(sc_bytes)
+                    extra: dict[str, Any] = {
+                        "takeout_zip": item["zip_name"],
+                        "takeout_rel": rel_path,
+                    }
+                    if item.get("is_video_boost_cover"):
+                        extra["is_video_boost_cover"] = True
+                    _, is_new = _register_video_in_manifest(
+                        doc,
+                        source="takeout",
+                        raw_path=dst,
+                        original_name=orig_name,
+                        sidecar_json=sc_json,
+                        sha=sha,
+                        existing_hashes=existing_hashes,
+                        extra=extra,
+                    )
+                    if is_new:
+                        added += 1
+                        dirty_since_save += 1
+
+                if dirty_since_save >= 10:
+                    save_manifest_atomic(doc, root)
+                    dirty_since_save = 0
+
+                if progress_cb and (idx == 1 or idx % 10 == 0 or idx == len(todo_kept)):
+                    progress_cb(
+                        f"[Takeout {idx}/{len(todo_kept)}] added={added} deduped={deduped} "
+                        f"streamed={extracted_bytes / 1e9:.2f} GB"
+                    )
+        finally:
+            if dirty_since_save > 0:
+                save_manifest_atomic(doc, root)
 
         run_rec = {
             "at": _utc_now_iso(),
             "zips": [{"id": z["id"], "name": z["name"], "size": int(z.get("size") or 0)} for z in zips],
             "video_candidates": len(video_entries),
             "kept": len(kept),
+            "resumed_skipped": resumed_skipped,
             "skipped": len(skipped),
             "added": added,
             "deduped": deduped,
