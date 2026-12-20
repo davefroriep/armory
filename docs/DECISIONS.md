@@ -266,6 +266,9 @@
 - ✅ **D082** (2026-12-19) **Never advance or target Set N while an earlier set is undone** — Added earliestOpenSetForTarget in src/lifts/cursor.ts so advanceCursorAfterLog (and peekNextTargetSet) and non-explicit resolveTargetSet never land on a later set of an exercise while an earlier set is still unlogged (e.g. doing 1A Set 1 then 1A Set 2 now advances to 1B Set 1 instead of 1B Set 2; straight sets never jump past undone Set 1; skipped warm-ups on an already-started exercise are not re-forced, while untouched exercises still start on warm-up; explicit voice set jumps remain honored).
   - Evidence: npx tsc --noEmit + npm run build (v0.239) + vitest: 29 files, 387/387 passed
   - Files: src/lifts/cursor.ts, tests/voice-wallboard.test.ts
+- ✅ **D084** (2026-12-19) **Wallboard edge-hover Music & AI Playlists UI** — Added YouTube Music Desktop (:26538) controller module server/armory_cam/yt_music.py, /api/music/* Flask endpoints, and a right-edge hover (220ms dwell) / M-key / handle slide-over Music & Playlists UI in src/wallboard/page.ts with 90s auto-hide countdown (activity reset + Pin toggle + Esc/Hide/backdrop + replay auto-hide), Search, Queue editor, local Armory playlists (music_playlists.json), and Gemini (gemini-flash-latest) AI playlist builder.
+  - Evidence: 7/7 test_yt_music.py unit tests, extracted JS node --check rc=0, npx tsc --noEmit + 29/29 Vitest (388/388 tests), live :8766 reload online=true with 11 queue items, 2-pass Playwright dogfood (1280x720 + 360x800 zero overflow, edge dwell/bump, 90s timer/reset/pin, polling stop, 500 banner, 0 unexpected errors).
+  - Files: server/armory_cam/yt_music.py, server/armory_cam/test_yt_music.py, server/armory_cam/armory_cam_server.py, src/wallboard/page.ts
 
 ## treadmill
 

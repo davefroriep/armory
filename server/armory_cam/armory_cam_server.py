@@ -99,6 +99,11 @@ except ImportError:
     from house_audio import HouseAudioConfig, HouseAudioManager, encode_mono_pcm_to_wav, validate_sfx_filename, vol_abs_to_denon_mv
 
 try:
+    from .yt_music import YtMusicManager
+except ImportError:
+    from yt_music import YtMusicManager
+
+try:
     from .clip_audit_ui import CLIP_AUDIT_HTML
 except ImportError:
     from clip_audit_ui import CLIP_AUDIT_HTML
@@ -5403,6 +5408,7 @@ class ArmoryCamService:
             adb_controller=self.adb,
             allow_network=self._voice_autostart,
         )
+        self.yt_music = YtMusicManager(root_dir=self.root)
         self.displays_cfg = GymDisplaysConfig()
         self.displays = GymDisplayController(
             config=self.displays_cfg,
@@ -34811,6 +34817,107 @@ def create_app(service: ArmoryCamService) -> Flask:
         resp = jsonify(res)
         resp.headers["Cache-Control"] = "no-store"
         return resp, code
+
+    def _music_json(res: dict[str, Any], code: int | None = None) -> tuple[Response, int]:
+        resp = jsonify(res)
+        resp.headers["Cache-Control"] = "no-store"
+        if code is not None:
+            return resp, code
+        if res.get("ok"):
+            return resp, 200
+        err = str(res.get("error") or "").lower()
+        if "not found" in err:
+            return resp, 404
+        if "required" in err or "empty" in err or "invalid" in err or "unknown" in err or "no tracks" in err or "no song" in err or "enter a" in err:
+            return resp, 400
+        return resp, 502
+
+    @app.get("/api/music/state")
+    def api_music_state() -> tuple[Response, int]:
+        return _music_json(service.yt_music.get_state(), 200)
+
+    @app.post("/api/music/control")
+    def api_music_control() -> tuple[Response, int]:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return _music_json({"ok": False, "error": "Invalid payload"}, 400)
+        return _music_json(service.yt_music.control(str(body.get("action") or ""), body))
+
+    @app.post("/api/music/search")
+    def api_music_search() -> tuple[Response, int]:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return _music_json({"ok": False, "error": "Invalid payload"}, 400)
+        try:
+            limit = max(1, min(25, int(body.get("limit") or 12)))
+        except (TypeError, ValueError):
+            limit = 12
+        return _music_json(service.yt_music.search(str(body.get("query") or ""), limit=limit))
+
+    @app.post("/api/music/play")
+    def api_music_play() -> tuple[Response, int]:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return _music_json({"ok": False, "error": "Invalid payload"}, 400)
+        return _music_json(service.yt_music.play_video(str(body.get("videoId") or ""), str(body.get("mode") or "now")))
+
+    @app.get("/api/music/playlists")
+    def api_music_playlists_get() -> tuple[Response, int]:
+        return _music_json({"ok": True, "playlists": service.yt_music.list_playlists()}, 200)
+
+    @app.post("/api/music/playlists")
+    def api_music_playlists_create() -> tuple[Response, int]:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return _music_json({"ok": False, "error": "Invalid payload"}, 400)
+        tracks = body.get("tracks") if isinstance(body.get("tracks"), list) else None
+        return _music_json(service.yt_music.create_playlist(str(body.get("name") or ""), prompt=str(body.get("prompt") or ""), tracks=tracks))
+
+    @app.patch("/api/music/playlists/<pid>")
+    def api_music_playlists_rename(pid: str) -> tuple[Response, int]:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return _music_json({"ok": False, "error": "Invalid payload"}, 400)
+        return _music_json(service.yt_music.rename_playlist(pid, str(body.get("name") or "")))
+
+    @app.delete("/api/music/playlists/<pid>")
+    def api_music_playlists_delete(pid: str) -> tuple[Response, int]:
+        return _music_json(service.yt_music.delete_playlist(pid))
+
+    @app.post("/api/music/playlists/<pid>/play")
+    def api_music_playlists_play(pid: str) -> tuple[Response, int]:
+        body = request.get_json(silent=True) or {}
+        shuf = bool(body.get("shuffle", False)) if isinstance(body, dict) else False
+        return _music_json(service.yt_music.play_playlist(pid, shuffle=shuf))
+
+    @app.post("/api/music/playlists/<pid>/tracks")
+    def api_music_playlists_add_track(pid: str) -> tuple[Response, int]:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return _music_json({"ok": False, "error": "Invalid payload"}, 400)
+        current = bool(body.get("current", False))
+        trk = body.get("track") if isinstance(body.get("track"), dict) else body
+        return _music_json(service.yt_music.add_track(pid, trk, current=current))
+
+    @app.delete("/api/music/playlists/<pid>/tracks/<vid>")
+    def api_music_playlists_remove_track(pid: str, vid: str) -> tuple[Response, int]:
+        return _music_json(service.yt_music.remove_track(pid, vid))
+
+    @app.post("/api/music/ai-playlist")
+    def api_music_ai_playlist() -> tuple[Response, int]:
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return _music_json({"ok": False, "error": "Invalid payload"}, 400)
+        try:
+            cnt = max(5, min(25, int(body.get("count") or 15)))
+        except (TypeError, ValueError):
+            cnt = 15
+        auto_play = bool(body.get("autoPlay", True))
+        return _music_json(service.yt_music.generate_ai_playlist(str(body.get("prompt") or ""), count=cnt, auto_play=auto_play))
+
+    @app.post("/api/music/launch")
+    def api_music_launch() -> tuple[Response, int]:
+        return _music_json(service.yt_music.launch_app())
 
     @app.post("/api/audio/denon/cmd")
     def api_audio_denon_cmd() -> Response:

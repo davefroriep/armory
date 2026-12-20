@@ -498,6 +498,79 @@ export const WALLBOARD_HTML = `<!doctype html>
     .cw-strip small { font-size:clamp(9.5px,1.35vh,11.5px); }
     .cw-strip b { font-size:clamp(15px,2.4vh,21px); }
   }
+
+  /* ---- Armory Music right-edge slide-over ---- */
+  .mu-edge { position:fixed; top:0; right:0; width:12px; height:100dvh; z-index:45; background:transparent; }
+  .mu-tab { position:fixed; top:50%; right:0; transform:translateY(-50%); z-index:46; width:30px; height:64px; border-radius:12px 0 0 12px; border:1px solid rgba(56,189,248,.4); border-right:none; background:rgba(15,23,36,.78); color:#7dd3fc; font-size:20px; cursor:pointer; display:flex; align-items:center; justify-content:center; opacity:.45; transition:opacity .18s, width .18s, background .18s; padding:0; }
+  .mu-tab:hover, .mu-edge:hover + .mu-tab { opacity:.98; width:38px; background:rgba(20,31,49,.95); color:#fff; }
+  .mu-backdrop { position:fixed; inset:0; z-index:60; background:rgba(3,6,12,.62); backdrop-filter:blur(4px); }
+  .mu-panel { position:fixed; top:0; right:0; height:100dvh; width:min(860px,94vw); z-index:61; background:#0b1220; border-left:1px solid var(--line); box-shadow:-18px 0 48px rgba(0,0,0,.6); display:flex; flex-direction:column; color:var(--txt); transform:translateX(0); transition:transform .2s ease; }
+  .mu-panel[hidden], .mu-backdrop[hidden] { display:none !important; }
+  .mu-hdr { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:12px 16px; border-bottom:1px solid var(--line); background:var(--card); flex-shrink:0; flex-wrap:wrap; }
+  .mu-hdr-l { display:flex; align-items:center; gap:10px; min-width:0; }
+  .mu-hdr-l b { font-size:16px; letter-spacing:.1em; white-space:nowrap; }
+  .mu-hdr-r { display:flex; align-items:center; gap:8px; flex-shrink:0; }
+  .mu-st { font-size:12px; font-weight:800; letter-spacing:.06em; padding:4px 10px; border-radius:999px; text-transform:uppercase; border:1px solid var(--line); color:var(--mut); background:var(--card2); white-space:nowrap; }
+  .mu-st.on { color:#86efac; border-color:rgba(34,197,94,.45); background:rgba(34,197,94,.12); }
+  .mu-st.off { color:#fca5a5; border-color:rgba(239,68,68,.5); background:rgba(127,29,29,.28); }
+  .mu-btn { background:var(--card2); color:var(--txt); border:1px solid var(--line); border-radius:10px; padding:7px 12px; font-size:13px; font-weight:700; cursor:pointer; white-space:nowrap; display:inline-flex; align-items:center; justify-content:center; gap:5px; }
+  .mu-btn:hover { border-color:var(--blue); background:#192840; }
+  .mu-btn:disabled { opacity:.45; cursor:default; }
+  .mu-btn.pri { background:rgba(56,189,248,.18); border-color:rgba(56,189,248,.55); color:#e0f2fe; }
+  .mu-btn.pri:hover { background:rgba(56,189,248,.28); }
+  .mu-btn.grn { background:rgba(34,197,94,.18); border-color:rgba(34,197,94,.55); color:#dcfce7; }
+  .mu-btn.dng { background:rgba(239,68,68,.15); border-color:rgba(239,68,68,.45); color:#fecaca; }
+  .mu-btn.pin { border-color:rgba(245,158,11,.6); background:rgba(245,158,11,.16); color:#fde68a; }
+  .mu-btn.sm { padding:5px 9px; font-size:12px; border-radius:8px; }
+  .mu-err { padding:8px 16px; background:rgba(239,68,68,.16); border-bottom:1px solid rgba(239,68,68,.4); color:#fecaca; font-size:13px; font-weight:600; flex-shrink:0; }
+  .mu-now { display:flex; align-items:center; gap:14px; padding:14px 16px; border-bottom:1px solid var(--line); background:linear-gradient(180deg, rgba(20,31,49,.85), rgba(11,18,32,.95)); flex-shrink:0; flex-wrap:wrap; }
+  .mu-art { width:68px; height:68px; border-radius:12px; background:var(--card2); border:1px solid var(--line); object-fit:cover; flex-shrink:0; display:flex; align-items:center; justify-content:center; color:var(--mut); font-size:26px; overflow:hidden; }
+  .mu-art img { width:100%; height:100%; object-fit:cover; display:block; }
+  .mu-meta { flex:1; min-width:160px; display:flex; flex-direction:column; gap:5px; }
+  .mu-title { font-size:17px; font-weight:800; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .mu-artist { font-size:13px; color:var(--mut); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .mu-seek-row { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--mut); font-variant-numeric:tabular-nums; }
+  .mu-seek { flex:1; height:8px; border-radius:999px; background:#1c2940; cursor:pointer; position:relative; overflow:hidden; }
+  .mu-seek-fill { position:absolute; left:0; top:0; bottom:0; width:0%; background:var(--blue); border-radius:999px; pointer-events:none; }
+  .mu-ctrl { display:flex; align-items:center; gap:6px; flex-wrap:wrap; width:100%; }
+  .mu-vol { display:flex; align-items:center; gap:6px; margin-left:auto; font-size:12px; color:var(--mut); font-variant-numeric:tabular-nums; }
+  .mu-vol input[type="range"] { width:100px; accent-color:var(--blue); cursor:pointer; }
+  .mu-tabs { display:flex; gap:6px; padding:10px 16px; border-bottom:1px solid var(--line); flex-shrink:0; background:var(--card); }
+  .mu-tab-btn { flex:1; padding:8px 10px; border-radius:10px; border:1px solid var(--line); background:var(--card2); color:var(--mut); font-size:13px; font-weight:800; cursor:pointer; white-space:nowrap; }
+  .mu-tab-btn.active { background:rgba(56,189,248,.18); border-color:var(--blue); color:#fff; }
+  .mu-body { flex:1; min-height:0; overflow-y:auto; padding:14px 16px; display:flex; flex-direction:column; gap:12px; }
+  .mu-box { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px; display:flex; flex-direction:column; gap:10px; }
+  .mu-box-lbl { font-size:11px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:var(--blue); }
+  .mu-row-in { display:flex; gap:8px; }
+  .mu-in { flex:1; min-width:0; background:#080e1a; color:#fff; border:1px solid var(--line); border-radius:10px; padding:9px 12px; font-size:14px; outline:none; }
+  .mu-in:focus { border-color:var(--blue); }
+  .mu-list { display:flex; flex-direction:column; gap:7px; }
+  .mu-item { display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:11px; background:var(--card2); border:1px solid transparent; min-width:0; }
+  .mu-item.sel { border-color:rgba(56,189,248,.65); background:rgba(56,189,248,.14); }
+  .mu-ithumb { width:40px; height:40px; border-radius:7px; background:#0a101d; object-fit:cover; flex-shrink:0; display:flex; align-items:center; justify-content:center; color:var(--mut); font-size:14px; overflow:hidden; }
+  .mu-ithumb img { width:100%; height:100%; object-fit:cover; display:block; }
+  .mu-itxt { flex:1; min-width:0; cursor:pointer; }
+  .mu-itxt b { display:block; font-size:14px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .mu-itxt span { display:block; font-size:12px; color:var(--mut); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .mu-iact { display:flex; align-items:center; gap:5px; flex-shrink:0; }
+  .mu-pl-card { background:var(--card); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+  .mu-pl-hdr { display:flex; align-items:center; gap:8px; padding:10px 12px; flex-wrap:wrap; }
+  .mu-pl-name { flex:1; min-width:120px; cursor:pointer; }
+  .mu-pl-name b { display:block; font-size:15px; font-weight:800; }
+  .mu-pl-name span { display:block; font-size:12px; color:var(--mut); }
+  .mu-pl-tracks { border-top:1px solid var(--line); padding:8px; display:flex; flex-direction:column; gap:5px; background:#080e1a; }
+  .mu-msg { font-size:12px; font-weight:600; color:#86efac; }
+  .mu-empty { font-size:13px; color:var(--mut); padding:10px 4px; text-align:center; }
+  .mu-picker { display:flex; flex-wrap:wrap; gap:6px; padding:8px 10px; background:#080e1a; border:1px solid var(--line); border-radius:10px; align-items:center; }
+  @media (max-width:640px) {
+    .mu-panel { width:100vw; max-width:100vw; border-left:none; }
+    .mu-vol { margin-left:0; width:100%; }
+    .mu-vol input[type="range"] { flex:1; }
+    .mu-hdr { padding:10px 12px; }
+    .mu-now { padding:10px 12px; }
+    .mu-body { padding:10px 12px; }
+    .mu-tab { width:24px; height:52px; font-size:16px; }
+  }
 </style>
 </head>
 <body>
@@ -526,6 +599,90 @@ export const WALLBOARD_HTML = `<!doctype html>
   <div class="wb-rep-foot"><span id="wbRepBadge">FORM REPLAY</span></div>
 </div>
 <button class="ptt" id="ptt" hidden type="button">🎤 Voice Relay</button>
+<div class="mu-edge" id="muEdge" aria-hidden="true"></div>
+<button class="mu-tab" id="muTab" type="button" title="Open Music (M or hover right edge)">♫</button>
+<div class="mu-backdrop" id="muBackdrop" hidden></div>
+<aside class="mu-panel" id="muPanel" hidden aria-label="Armory Music">
+  <div class="mu-hdr">
+    <div class="mu-hdr-l">
+      <b>♫ ARMORY MUSIC</b>
+      <span class="mu-st off" id="muStatus">Offline</span>
+      <button class="mu-btn sm pri" id="muLaunchBtn" type="button" hidden>Launch YT Music</button>
+    </div>
+    <div class="mu-hdr-r">
+      <button class="mu-btn sm" id="muTimer" type="button" title="Click to pin open">1:30</button>
+      <button class="mu-btn sm" id="muClose" type="button">Hide ✕</button>
+    </div>
+  </div>
+  <div class="mu-err" id="muErr" hidden></div>
+  <div class="mu-now">
+    <div class="mu-art" id="muArt">♫</div>
+    <div class="mu-meta">
+      <div class="mu-title" id="muTitle">Nothing playing</div>
+      <div class="mu-artist" id="muArtist">Search a track or pick a playlist</div>
+      <div class="mu-seek-row">
+        <span id="muElapsed">0:00</span>
+        <div class="mu-seek" id="muSeek"><div class="mu-seek-fill" id="muSeekFill"></div></div>
+        <span id="muDur">0:00</span>
+      </div>
+    </div>
+    <div class="mu-ctrl">
+      <button class="mu-btn sm" id="muPrev" type="button" title="Previous">⏮</button>
+      <button class="mu-btn sm pri" id="muPlay" type="button" title="Play / Pause">▶</button>
+      <button class="mu-btn sm" id="muNext" type="button" title="Next">⏭</button>
+      <button class="mu-btn sm" id="muLike" type="button" title="Like">👍</button>
+      <button class="mu-btn sm" id="muShuffle" type="button" title="Shuffle">🔀</button>
+      <button class="mu-btn sm" id="muSaveCur" type="button" title="Save current song to playlist">+ Save</button>
+      <label class="mu-vol">🔊 <input id="muVol" type="range" min="0" max="100" value="50"><span id="muVolVal">50</span></label>
+    </div>
+  </div>
+  <div class="mu-picker" id="muPicker" hidden></div>
+  <div class="mu-tabs">
+    <button class="mu-tab-btn active" data-mu-tab="search" type="button">Search &amp; AI</button>
+    <button class="mu-tab-btn" data-mu-tab="playlists" type="button">Playlists</button>
+    <button class="mu-tab-btn" data-mu-tab="queue" type="button">Queue</button>
+  </div>
+  <div class="mu-body" id="muBody">
+    <div id="muTabSearch">
+      <div class="mu-box">
+        <div class="mu-box-lbl">Search YouTube Music</div>
+        <div class="mu-row-in">
+          <input class="mu-in" id="muSearchIn" type="text" placeholder="Song, artist, or Big Bootie Mix...">
+          <button class="mu-btn pri" id="muSearchBtn" type="button">Search</button>
+        </div>
+        <div class="mu-list" id="muSearchRes"><div class="mu-empty">Type a song or mix and press Enter</div></div>
+      </div>
+      <div class="mu-box" style="margin-top:12px">
+        <div class="mu-box-lbl">✨ AI Playlist Builder</div>
+        <div class="mu-row-in">
+          <input class="mu-in" id="muAiIn" type="text" placeholder="80s rock workout, 90s hip hop...">
+          <button class="mu-btn grn" id="muAiBtn" type="button">Build &amp; Play</button>
+        </div>
+        <div class="mu-msg" id="muAiMsg" hidden></div>
+      </div>
+    </div>
+    <div id="muTabPlaylists" hidden>
+      <div class="mu-box">
+        <div class="mu-box-lbl">Create Playlist</div>
+        <div class="mu-row-in">
+          <input class="mu-in" id="muNewPlIn" type="text" placeholder="New playlist name...">
+          <button class="mu-btn pri" id="muNewPlBtn" type="button">+ Create</button>
+        </div>
+        <div class="mu-msg" id="muPlMsg" hidden></div>
+      </div>
+      <div class="mu-list" id="muPlList" style="margin-top:12px"><div class="mu-empty">No playlists yet</div></div>
+    </div>
+    <div id="muTabQueue" hidden>
+      <div class="mu-box">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <div class="mu-box-lbl">Up Next</div>
+          <button class="mu-btn sm dng" id="muClearQ" type="button">Clear</button>
+        </div>
+        <div class="mu-list" id="muQueueList"><div class="mu-empty">Queue is empty</div></div>
+      </div>
+    </div>
+  </div>
+</aside>
 <script>
 const ZCOL = ['#64748b','#8a94a3','#38bdf8','#22c55e','#f59e0b','#ff4d2e'];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1737,6 +1894,594 @@ if (SR && location.protocol.startsWith('http') && !/; wv[)]|AFT/i.test(navigator
     btn.classList.add('on');
   });
 }
+
+/* ---- Armory Music edge-triggered slide-over ---- */
+(() => {
+  const AUTO_HIDE_SEC = 90;
+  const EDGE_DWELL_MS = 220;
+  const POLL_MS = 2500;
+  const isLocalPreview = location.protocol === 'about:' || location.protocol === 'blob:';
+  const apiUrl = (p) => '/api/music' + p;
+
+  const muEdge = document.getElementById('muEdge');
+  const muTab = document.getElementById('muTab');
+  const muBackdrop = document.getElementById('muBackdrop');
+  const muPanel = document.getElementById('muPanel');
+  const muStatus = document.getElementById('muStatus');
+  const muLaunchBtn = document.getElementById('muLaunchBtn');
+  const muTimerEl = document.getElementById('muTimer');
+  const muClose = document.getElementById('muClose');
+  const muErr = document.getElementById('muErr');
+  const muArt = document.getElementById('muArt');
+  const muTitle = document.getElementById('muTitle');
+  const muArtist = document.getElementById('muArtist');
+  const muElapsed = document.getElementById('muElapsed');
+  const muDur = document.getElementById('muDur');
+  const muSeek = document.getElementById('muSeek');
+  const muSeekFill = document.getElementById('muSeekFill');
+  const muPlay = document.getElementById('muPlay');
+  const muPrev = document.getElementById('muPrev');
+  const muNext = document.getElementById('muNext');
+  const muLike = document.getElementById('muLike');
+  const muShuffle = document.getElementById('muShuffle');
+  const muSaveCur = document.getElementById('muSaveCur');
+  const muVol = document.getElementById('muVol');
+  const muVolVal = document.getElementById('muVolVal');
+  const muPicker = document.getElementById('muPicker');
+  const muSearchIn = document.getElementById('muSearchIn');
+  const muSearchBtn = document.getElementById('muSearchBtn');
+  const muSearchRes = document.getElementById('muSearchRes');
+  const muAiIn = document.getElementById('muAiIn');
+  const muAiBtn = document.getElementById('muAiBtn');
+  const muAiMsg = document.getElementById('muAiMsg');
+  const muNewPlIn = document.getElementById('muNewPlIn');
+  const muNewPlBtn = document.getElementById('muNewPlBtn');
+  const muPlMsg = document.getElementById('muPlMsg');
+  const muPlList = document.getElementById('muPlList');
+  const muQueueList = document.getElementById('muQueueList');
+  const muClearQ = document.getElementById('muClearQ');
+  const wbReplay = document.getElementById('wbReplay');
+
+  if (!muPanel || !muEdge || !muTab || !muBackdrop) return;
+
+  let muOpen = false;
+  let muPinned = false;
+  let muRemain = AUTO_HIDE_SEC;
+  let muPollTimer = null;
+  let muTickTimer = null;
+  let muDwellTimer = null;
+  let muState = null;
+  let muSearchItems = [];
+  let muExpandedPl = {};
+  let muPickerTrack = null;
+  let muActiveTab = 'search';
+  let muVolDrag = false;
+  let muVolDebounce = null;
+
+  const setErr = (msg) => {
+    if (!muErr) return;
+    if (msg) { muErr.textContent = msg; muErr.hidden = false; }
+    else { muErr.textContent = ''; muErr.hidden = true; }
+  };
+
+  const setMsg = (el, msg) => {
+    if (!el) return;
+    if (msg) { el.textContent = msg; el.hidden = false; }
+    else { el.textContent = ''; el.hidden = true; }
+  };
+
+  const fmtTimer = () => {
+    if (muPinned) return '📌 Pinned';
+    return mmss(muRemain);
+  };
+
+  const updateTimerUi = () => {
+    if (!muTimerEl) return;
+    muTimerEl.textContent = fmtTimer();
+    muTimerEl.classList.toggle('pin', muPinned);
+  };
+
+  const resetAutoHide = () => {
+    if (!muOpen) return;
+    muRemain = AUTO_HIDE_SEC;
+    updateTimerUi();
+  };
+
+  const clearDwell = () => {
+    if (muDwellTimer) { clearTimeout(muDwellTimer); muDwellTimer = null; }
+  };
+
+  const startDwell = () => {
+    if (muOpen || muDwellTimer) return;
+    if (wbReplay && !wbReplay.hidden) return;
+    muDwellTimer = setTimeout(() => {
+      muDwellTimer = null;
+      if (!muOpen && !(wbReplay && !wbReplay.hidden)) openMusic();
+    }, EDGE_DWELL_MS);
+  };
+
+  async function apiReq(method, path, body) {
+    if (isLocalPreview) throw new Error('Offline preview');
+    const opts = { method: method, cache: 'no-store', headers: {} };
+    if (body !== undefined) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    const r = await fetch(apiUrl(path), opts);
+    let data = {};
+    try { data = await r.json(); } catch {}
+    if (!r.ok && !data.error) data.error = 'HTTP ' + r.status;
+    return { ok: r.ok && data.ok !== false, status: r.status, data: data };
+  }
+
+  const switchTab = (tab) => {
+    muActiveTab = tab;
+    document.querySelectorAll('.mu-tab-btn').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-mu-tab') === tab);
+    });
+    const ts = document.getElementById('muTabSearch');
+    const tp = document.getElementById('muTabPlaylists');
+    const tq = document.getElementById('muTabQueue');
+    if (ts) ts.hidden = tab !== 'search';
+    if (tp) tp.hidden = tab !== 'playlists';
+    if (tq) tq.hidden = tab !== 'queue';
+    resetAutoHide();
+  };
+
+  const closePicker = () => {
+    muPickerTrack = null;
+    if (muPicker) { muPicker.hidden = true; muPicker.innerHTML = ''; }
+  };
+
+  const showSavePicker = (track) => {
+    if (!track || !track.videoId || !muPicker) return;
+    muPickerTrack = track;
+    const pls = (muState && Array.isArray(muState.playlists)) ? muState.playlists : [];
+    if (!pls.length) {
+      muPicker.innerHTML = '<span style="font-size:12px;color:var(--mut)">No playlists yet — create one in the Playlists tab.</span> <button class="mu-btn sm" type="button" id="muPkClose">Close</button>';
+    } else {
+      muPicker.innerHTML = '<span style="font-size:12px;font-weight:700;color:var(--blue)">Save "' + esc(track.title || track.videoId) + '" to:</span> '
+        + pls.map((pl) => '<button class="mu-btn sm pri" type="button" data-pk-pl="' + esc(pl.id) + '">' + esc(pl.name) + '</button>').join(' ')
+        + ' <button class="mu-btn sm" type="button" id="muPkClose">Cancel</button>';
+    }
+    muPicker.hidden = false;
+    const cBtn = document.getElementById('muPkClose');
+    if (cBtn) cBtn.addEventListener('click', closePicker);
+    muPicker.querySelectorAll('[data-pk-pl]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const pid = b.getAttribute('data-pk-pl');
+        resetAutoHide();
+        try {
+          const res = await apiReq('POST', '/playlists/' + encodeURIComponent(pid) + '/tracks', { track: muPickerTrack });
+          if (res.ok) {
+            setErr('');
+            setMsg(muPlMsg, res.data.duplicate ? 'Already in playlist.' : 'Saved to playlist.');
+            closePicker();
+            fetchState();
+          } else {
+            setErr(res.data.error || 'Could not save track');
+          }
+        } catch (e) { setErr(String(e && e.message || e)); }
+      });
+    });
+  };
+
+  const renderPlaylists = (pls, building) => {
+    if (!muPlList) return;
+    const bMap = {};
+    (Array.isArray(building) ? building : []).forEach((b) => { if (b && b.id) bMap[b.id] = b; });
+    if (!Array.isArray(pls) || !pls.length) {
+      muPlList.innerHTML = '<div class="mu-empty">No playlists yet — create one above or use AI Playlist Builder.</div>';
+      return;
+    }
+    muPlList.innerHTML = pls.map((pl) => {
+      const tracks = Array.isArray(pl.tracks) ? pl.tracks : [];
+      const open = !!muExpandedPl[pl.id];
+      const b = bMap[pl.id];
+      const sub = tracks.length + (tracks.length === 1 ? ' track' : ' tracks') + (b ? (' · Building ' + b.done + '/' + b.total + '...') : '');
+      const tHtml = open ? ('<div class="mu-pl-tracks">' + (tracks.length ? tracks.map((t) =>
+        '<div class="mu-item">'
+        + '<div class="mu-itxt" data-pl-playvid="' + esc(t.videoId) + '"><b>' + esc(t.title || t.videoId) + '</b><span>' + esc([t.artist, t.duration].filter(Boolean).join(' · ')) + '</span></div>'
+        + '<div class="mu-iact"><button class="mu-btn sm dng" type="button" data-pl-rm="' + esc(pl.id) + '" data-pl-rmvid="' + esc(t.videoId) + '">✕</button></div>'
+        + '</div>'
+      ).join('') : '<div class="mu-empty">Empty playlist</div>') + '</div>') : '';
+      return '<div class="mu-pl-card">'
+        + '<div class="mu-pl-hdr">'
+        + '<div class="mu-pl-name" data-pl-toggle="' + esc(pl.id) + '"><b>' + (open ? '▾ ' : '▸ ') + esc(pl.name) + '</b><span>' + esc(sub) + '</span></div>'
+        + '<button class="mu-btn sm pri" type="button" data-pl-play="' + esc(pl.id) + '">▶ Play</button>'
+        + '<button class="mu-btn sm" type="button" data-pl-shuf="' + esc(pl.id) + '" title="Shuffle play">🔀</button>'
+        + '<button class="mu-btn sm" type="button" data-pl-addcur="' + esc(pl.id) + '" title="Add currently playing song">+ Cur</button>'
+        + '<button class="mu-btn sm dng" type="button" data-pl-del="' + esc(pl.id) + '" title="Delete playlist">🗑</button>'
+        + '</div>' + tHtml + '</div>';
+    }).join('');
+
+    muPlList.querySelectorAll('[data-pl-toggle]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const id = el.getAttribute('data-pl-toggle');
+        muExpandedPl[id] = !muExpandedPl[id];
+        resetAutoHide();
+        if (muState) renderPlaylists(muState.playlists, muState.building);
+      });
+    });
+    muPlList.querySelectorAll('[data-pl-play]').forEach((el) => {
+      el.addEventListener('click', async () => {
+        resetAutoHide();
+        const r = await apiReq('POST', '/playlists/' + encodeURIComponent(el.getAttribute('data-pl-play')) + '/play', { shuffle: false }).catch((e) => ({ ok: false, data: { error: String(e) } }));
+        if (!r.ok) setErr(r.data.error || 'Play failed'); else { setErr(''); setTimeout(fetchState, 600); }
+      });
+    });
+    muPlList.querySelectorAll('[data-pl-shuf]').forEach((el) => {
+      el.addEventListener('click', async () => {
+        resetAutoHide();
+        const r = await apiReq('POST', '/playlists/' + encodeURIComponent(el.getAttribute('data-pl-shuf')) + '/play', { shuffle: true }).catch((e) => ({ ok: false, data: { error: String(e) } }));
+        if (!r.ok) setErr(r.data.error || 'Shuffle play failed'); else { setErr(''); setTimeout(fetchState, 600); }
+      });
+    });
+    muPlList.querySelectorAll('[data-pl-addcur]').forEach((el) => {
+      el.addEventListener('click', async () => {
+        resetAutoHide();
+        const r = await apiReq('POST', '/playlists/' + encodeURIComponent(el.getAttribute('data-pl-addcur')) + '/tracks', { current: true }).catch((e) => ({ ok: false, data: { error: String(e) } }));
+        if (!r.ok) setErr(r.data.error || 'Could not add current song'); else { setErr(''); setMsg(muPlMsg, r.data.duplicate ? 'Already in playlist.' : 'Added current song.'); fetchState(); }
+      });
+    });
+    muPlList.querySelectorAll('[data-pl-del]').forEach((el) => {
+      el.addEventListener('click', async () => {
+        resetAutoHide();
+        const r = await apiReq('DELETE', '/playlists/' + encodeURIComponent(el.getAttribute('data-pl-del'))).catch((e) => ({ ok: false, data: { error: String(e) } }));
+        if (!r.ok) setErr(r.data.error || 'Delete failed'); else { setErr(''); fetchState(); }
+      });
+    });
+    muPlList.querySelectorAll('[data-pl-playvid]').forEach((el) => {
+      el.addEventListener('click', async () => {
+        resetAutoHide();
+        const r = await apiReq('POST', '/play', { videoId: el.getAttribute('data-pl-playvid'), mode: 'now' }).catch((e) => ({ ok: false, data: { error: String(e) } }));
+        if (!r.ok) setErr(r.data.error || 'Play failed'); else { setErr(''); setTimeout(fetchState, 600); }
+      });
+    });
+    muPlList.querySelectorAll('[data-pl-rm]').forEach((el) => {
+      el.addEventListener('click', async () => {
+        resetAutoHide();
+        const pid = el.getAttribute('data-pl-rm');
+        const vid = el.getAttribute('data-pl-rmvid');
+        const r = await apiReq('DELETE', '/playlists/' + encodeURIComponent(pid) + '/tracks/' + encodeURIComponent(vid)).catch((e) => ({ ok: false, data: { error: String(e) } }));
+        if (!r.ok) setErr(r.data.error || 'Remove failed'); else { setErr(''); fetchState(); }
+      });
+    });
+  };
+
+  const renderQueue = (queue) => {
+    if (!muQueueList) return;
+    if (!Array.isArray(queue) || !queue.length) {
+      muQueueList.innerHTML = '<div class="mu-empty">Queue is empty</div>';
+      return;
+    }
+    muQueueList.innerHTML = queue.map((it) => {
+      const thumbHtml = it.thumb ? ('<img src="' + esc(it.thumb) + '" alt="">') : '♪';
+      return '<div class="mu-item' + (it.selected ? ' sel' : '') + '">'
+        + '<div class="mu-ithumb">' + thumbHtml + '</div>'
+        + '<div class="mu-itxt" data-q-jump="' + it.index + '"><b>' + (it.selected ? '▶ ' : '') + esc(it.title) + '</b><span>' + esc([it.artist, it.duration].filter(Boolean).join(' · ')) + '</span></div>'
+        + '<div class="mu-iact">'
+        + (it.index > 0 ? '<button class="mu-btn sm" type="button" data-q-up="' + it.index + '" title="Move up">▲</button>' : '')
+        + (it.index < queue.length - 1 ? '<button class="mu-btn sm" type="button" data-q-dn="' + it.index + '" title="Move down">▼</button>' : '')
+        + '<button class="mu-btn sm dng" type="button" data-q-rm="' + it.index + '" title="Remove">✕</button>'
+        + '</div></div>';
+    }).join('');
+    muQueueList.querySelectorAll('[data-q-jump]').forEach((el) => {
+      el.addEventListener('click', () => sendCtrl('jump', { index: Number(el.getAttribute('data-q-jump')) }));
+    });
+    muQueueList.querySelectorAll('[data-q-up]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const i = Number(el.getAttribute('data-q-up'));
+        sendCtrl('move', { index: i, toIndex: Math.max(0, i - 1) });
+      });
+    });
+    muQueueList.querySelectorAll('[data-q-dn]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const i = Number(el.getAttribute('data-q-dn'));
+        sendCtrl('move', { index: i, toIndex: i + 1 });
+      });
+    });
+    muQueueList.querySelectorAll('[data-q-rm]').forEach((el) => {
+      el.addEventListener('click', () => sendCtrl('remove', { index: Number(el.getAttribute('data-q-rm')) }));
+    });
+  };
+
+  const renderSearchResults = (items) => {
+    if (!muSearchRes) return;
+    muSearchItems = Array.isArray(items) ? items : [];
+    if (!muSearchItems.length) {
+      muSearchRes.innerHTML = '<div class="mu-empty">No matches found</div>';
+      return;
+    }
+    muSearchRes.innerHTML = muSearchItems.map((it, idx) => {
+      const thumbHtml = it.thumb ? ('<img src="' + esc(it.thumb) + '" alt="">') : '♪';
+      const meta = [it.kind, it.artist, it.duration || it.plays].filter(Boolean).join(' · ');
+      return '<div class="mu-item">'
+        + '<div class="mu-ithumb">' + thumbHtml + '</div>'
+        + '<div class="mu-itxt" data-sr-play="' + idx + '"><b>' + esc(it.title) + '</b><span>' + esc(meta) + '</span></div>'
+        + '<div class="mu-iact">'
+        + '<button class="mu-btn sm pri" type="button" data-sr-play="' + idx + '">▶ Play</button>'
+        + '<button class="mu-btn sm" type="button" data-sr-next="' + idx + '">+ Next</button>'
+        + '<button class="mu-btn sm" type="button" data-sr-save="' + idx + '">+ Save</button>'
+        + '</div></div>';
+    }).join('');
+    muSearchRes.querySelectorAll('[data-sr-play]').forEach((el) => {
+      el.addEventListener('click', async () => {
+        const it = muSearchItems[Number(el.getAttribute('data-sr-play'))];
+        if (!it) return;
+        resetAutoHide();
+        const r = await apiReq('POST', '/play', { videoId: it.videoId, mode: 'now' }).catch((e) => ({ ok: false, data: { error: String(e) } }));
+        if (!r.ok) setErr(r.data.error || 'Play failed'); else { setErr(''); setTimeout(fetchState, 600); }
+      });
+    });
+    muSearchRes.querySelectorAll('[data-sr-next]').forEach((el) => {
+      el.addEventListener('click', async () => {
+        const it = muSearchItems[Number(el.getAttribute('data-sr-next'))];
+        if (!it) return;
+        resetAutoHide();
+        const r = await apiReq('POST', '/play', { videoId: it.videoId, mode: 'next' }).catch((e) => ({ ok: false, data: { error: String(e) } }));
+        if (!r.ok) setErr(r.data.error || 'Queue failed'); else { setErr(''); setTimeout(fetchState, 400); }
+      });
+    });
+    muSearchRes.querySelectorAll('[data-sr-save]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const it = muSearchItems[Number(el.getAttribute('data-sr-save'))];
+        resetAutoHide();
+        if (it) showSavePicker(it);
+      });
+    });
+  };
+
+  const renderState = (st) => {
+    muState = st;
+    const online = !!(st && st.online);
+    if (muStatus) {
+      muStatus.textContent = online ? 'Live' : 'Offline';
+      muStatus.className = 'mu-st ' + (online ? 'on' : 'off');
+    }
+    if (muLaunchBtn) muLaunchBtn.hidden = online;
+    const song = st && st.song;
+    if (song && song.title) {
+      if (muTitle) muTitle.textContent = song.title;
+      if (muArtist) muArtist.textContent = song.artist || 'YouTube Music';
+      if (muArt) muArt.innerHTML = song.imageSrc ? ('<img src="' + esc(song.imageSrc) + '" alt="">') : '♫';
+      const dur = Math.max(0, Number(song.songDuration || 0));
+      const elp = Math.max(0, Number(song.elapsedSeconds || 0));
+      if (muElapsed) muElapsed.textContent = mmss(elp);
+      if (muDur) muDur.textContent = mmss(dur);
+      if (muSeekFill) muSeekFill.style.width = (dur > 0 ? Math.min(100, (elp / dur) * 100) : 0).toFixed(1) + '%';
+      if (muPlay) muPlay.textContent = song.isPaused ? '▶' : '⏸';
+    } else {
+      if (muTitle) muTitle.textContent = online ? 'Nothing playing' : 'YouTube Music is closed';
+      if (muArtist) muArtist.textContent = online ? 'Search a track or pick a playlist' : 'Click Launch YT Music above to start it';
+      if (muArt) muArt.innerHTML = '♫';
+      if (muElapsed) muElapsed.textContent = '0:00';
+      if (muDur) muDur.textContent = '0:00';
+      if (muSeekFill) muSeekFill.style.width = '0%';
+      if (muPlay) muPlay.textContent = '▶';
+    }
+    if (muLike) muLike.classList.toggle('grn', !!(st && st.likeState === 'LIKE'));
+    if (muShuffle) muShuffle.classList.toggle('pri', !!(st && st.shuffle));
+    if (!muVolDrag && st && typeof st.volume === 'number' && muVol && muVolVal) {
+      muVol.value = String(st.volume);
+      muVolVal.textContent = String(st.volume);
+    }
+    renderPlaylists(st ? st.playlists : [], st ? st.building : []);
+    renderQueue(st ? st.queue : []);
+  };
+
+  async function fetchState() {
+    if (!muOpen || isLocalPreview) return;
+    try {
+      const r = await apiReq('GET', '/state');
+      if (r.ok) {
+        setErr('');
+        renderState(r.data);
+      } else {
+        setErr(r.data.error || 'Music API unavailable');
+      }
+    } catch (e) {
+      setErr('Unable to reach /api/music/state');
+    }
+  }
+
+  async function sendCtrl(action, extra) {
+    resetAutoHide();
+    try {
+      const payload = Object.assign({ action: action }, extra || {});
+      const r = await apiReq('POST', '/control', payload);
+      if (!r.ok) setErr(r.data.error || 'Control failed');
+      else { setErr(''); setTimeout(fetchState, 250); }
+    } catch (e) {
+      setErr(String(e && e.message || e));
+    }
+  }
+
+  const doSearch = async () => {
+    const q = (muSearchIn && muSearchIn.value || '').trim();
+    if (!q) return;
+    resetAutoHide();
+    if (muSearchBtn) muSearchBtn.disabled = true;
+    if (muSearchRes) muSearchRes.innerHTML = '<div class="mu-empty">Searching...</div>';
+    try {
+      const r = await apiReq('POST', '/search', { query: q, limit: 12 });
+      if (r.ok) { setErr(''); renderSearchResults(r.data.results); }
+      else { setErr(r.data.error || 'Search failed'); renderSearchResults([]); }
+    } catch (e) {
+      setErr(String(e && e.message || e));
+    } finally {
+      if (muSearchBtn) muSearchBtn.disabled = false;
+    }
+  };
+
+  const doAiBuild = async () => {
+    const prompt = (muAiIn && muAiIn.value || '').trim();
+    if (!prompt) return;
+    resetAutoHide();
+    if (muAiBtn) muAiBtn.disabled = true;
+    setMsg(muAiMsg, 'Building playlist with Gemini...');
+    try {
+      const r = await apiReq('POST', '/ai-playlist', { prompt: prompt, count: 15, autoPlay: true });
+      if (r.ok) {
+        setErr('');
+        const plName = (r.data.playlist && r.data.playlist.name) || 'Playlist';
+        setMsg(muAiMsg, 'Created "' + plName + '"' + (r.data.started ? ' — playing now!' : ' — saved!'));
+        if (muAiIn) muAiIn.value = '';
+        fetchState();
+      } else {
+        setMsg(muAiMsg, '');
+        setErr(r.data.error || 'AI playlist failed');
+      }
+    } catch (e) {
+      setMsg(muAiMsg, '');
+      setErr(String(e && e.message || e));
+    } finally {
+      if (muAiBtn) muAiBtn.disabled = false;
+    }
+  };
+
+  const doCreatePl = async () => {
+    const name = (muNewPlIn && muNewPlIn.value || '').trim();
+    if (!name) return;
+    resetAutoHide();
+    const r = await apiReq('POST', '/playlists', { name: name }).catch((e) => ({ ok: false, data: { error: String(e) } }));
+    if (r.ok) {
+      setErr('');
+      if (muNewPlIn) muNewPlIn.value = '';
+      setMsg(muPlMsg, 'Created "' + name + '".');
+      fetchState();
+    } else {
+      setErr(r.data.error || 'Could not create playlist');
+    }
+  };
+
+  const openMusic = () => {
+    if (muOpen) { resetAutoHide(); return; }
+    clearDwell();
+    muOpen = true;
+    muRemain = AUTO_HIDE_SEC;
+    muBackdrop.hidden = false;
+    muPanel.hidden = false;
+    muTab.hidden = true;
+    updateTimerUi();
+    fetchState();
+    muPollTimer = setInterval(() => {
+      if (wbReplay && !wbReplay.hidden) { closeMusic(); return; }
+      fetchState();
+    }, POLL_MS);
+    muTickTimer = setInterval(() => {
+      if (!muOpen) return;
+      if (wbReplay && !wbReplay.hidden) { closeMusic(); return; }
+      if (!muPinned) {
+        muRemain = Math.max(0, muRemain - 1);
+        updateTimerUi();
+        if (muRemain <= 0) closeMusic();
+      }
+    }, 1000);
+  };
+
+  const closeMusic = () => {
+    clearDwell();
+    if (!muOpen) return;
+    muOpen = false;
+    muBackdrop.hidden = true;
+    muPanel.hidden = true;
+    muTab.hidden = false;
+    closePicker();
+    if (muPollTimer) { clearInterval(muPollTimer); muPollTimer = null; }
+    if (muTickTimer) { clearInterval(muTickTimer); muTickTimer = null; }
+  };
+
+  // Edge hover (220ms dwell) + tab click
+  muEdge.addEventListener('mouseenter', startDwell);
+  muEdge.addEventListener('mouseleave', clearDwell);
+  muTab.addEventListener('mouseenter', startDwell);
+  muTab.addEventListener('mouseleave', clearDwell);
+  muTab.addEventListener('click', openMusic);
+  document.addEventListener('mousemove', (ev) => {
+    if (muOpen) return;
+    if (ev.clientX >= window.innerWidth - 10) startDwell();
+    else clearDwell();
+  });
+
+  // Close controls & activity reset
+  muClose.addEventListener('click', closeMusic);
+  muBackdrop.addEventListener('click', closeMusic);
+  muTimerEl.addEventListener('click', () => {
+    muPinned = !muPinned;
+    if (!muPinned) muRemain = AUTO_HIDE_SEC;
+    updateTimerUi();
+  });
+  ['mousemove', 'pointerdown', 'wheel', 'keydown', 'input'].forEach((evt) => {
+    muPanel.addEventListener(evt, resetAutoHide, { passive: true });
+  });
+
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && muOpen) {
+      closeMusic();
+      return;
+    }
+    const tag = (ev.target && ev.target.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if ((ev.key === 'm' || ev.key === 'M') && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      if (muOpen) closeMusic();
+      else openMusic();
+    }
+  });
+
+  // Auto-hide immediately when form replay overlay activates
+  if (wbReplay && typeof MutationObserver !== 'undefined') {
+    new MutationObserver(() => {
+      if (!wbReplay.hidden && muOpen) closeMusic();
+    }).observe(wbReplay, { attributes: true, attributeFilter: ['hidden'] });
+  }
+
+  // Tabs & transport
+  document.querySelectorAll('.mu-tab-btn').forEach((b) => {
+    b.addEventListener('click', () => switchTab(b.getAttribute('data-mu-tab')));
+  });
+  muPrev.addEventListener('click', () => sendCtrl('previous'));
+  muPlay.addEventListener('click', () => sendCtrl('toggle'));
+  muNext.addEventListener('click', () => sendCtrl('next'));
+  muLike.addEventListener('click', () => sendCtrl('like'));
+  muShuffle.addEventListener('click', () => sendCtrl('shuffle'));
+  muSaveCur.addEventListener('click', () => {
+    resetAutoHide();
+    const s = muState && muState.song;
+    if (s && s.videoId) showSavePicker({ videoId: s.videoId, title: s.title, artist: s.artist, thumb: s.imageSrc, songDuration: s.songDuration });
+    else setErr('No song currently playing to save');
+  });
+  muSeek.addEventListener('click', (ev) => {
+    const dur = Number(muState && muState.song && muState.song.songDuration || 0);
+    if (dur <= 0) return;
+    const rect = muSeek.getBoundingClientRect();
+    const pct = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+    sendCtrl('seek', { seconds: Math.round(pct * dur) });
+  });
+  muVol.addEventListener('pointerdown', () => { muVolDrag = true; });
+  muVol.addEventListener('pointerup', () => { muVolDrag = false; });
+  muVol.addEventListener('input', () => {
+    resetAutoHide();
+    const v = Number(muVol.value);
+    muVolVal.textContent = String(v);
+    if (muVolDebounce) clearTimeout(muVolDebounce);
+    muVolDebounce = setTimeout(() => { sendCtrl('volume', { volume: v }); muVolDrag = false; }, 160);
+  });
+
+  muLaunchBtn.addEventListener('click', async () => {
+    resetAutoHide();
+    const r = await apiReq('POST', '/launch').catch((e) => ({ ok: false, data: { error: String(e) } }));
+    if (r.ok) { setErr(''); setTimeout(fetchState, 2500); }
+    else setErr(r.data.error || 'Launch failed');
+  });
+  muSearchBtn.addEventListener('click', doSearch);
+  muSearchIn.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') doSearch(); });
+  muAiBtn.addEventListener('click', doAiBuild);
+  muAiIn.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') doAiBuild(); });
+  muNewPlBtn.addEventListener('click', doCreatePl);
+  muNewPlIn.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') doCreatePl(); });
+  muClearQ.addEventListener('click', () => sendCtrl('clear'));
+})();
 </script>
 </body>
 </html>`;
