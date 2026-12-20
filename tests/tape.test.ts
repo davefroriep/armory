@@ -1524,6 +1524,34 @@ describe('tape linking & scrubbing helpers', () => {
       });
       expect(queued).toBe(true);
       expect(seenUrls.some((u) => u.endsWith('/api/session/reconcile'))).toBe(true);
+
+      // maxStartMs filters out post-check lifts by default & reports hiddenAfterCount; includeAfterCheck restores them
+      const withLater = [
+        ...smart,
+        {
+          id: 'after1',
+          camera: 'Rack Cam',
+          startMs: sec(950),
+          endMs: sec(980),
+          durationSec: 30,
+          source: 'pose_lift',
+          repCount: 10,
+          posture: 'supine',
+          note: '~10 reps · supine',
+        },
+      ];
+      const filtered = buildTimelineCandidates(tl, 'Rack Cam', br, new Set(), withLater, {
+        maxStartMs: sec(915),
+        includeAfterCheck: false,
+      });
+      expect(filtered.hiddenAfterCount).toBe(1);
+      expect(filtered.candidates.some((c) => c.id === 'after1')).toBe(false);
+      const shown = buildTimelineCandidates(tl, 'Rack Cam', br, new Set(), withLater, {
+        maxStartMs: sec(915),
+        includeAfterCheck: true,
+      });
+      expect(shown.hiddenAfterCount).toBe(0);
+      expect(shown.candidates.some((c) => c.id === 'after1')).toBe(true);
     } finally {
       vi.unstubAllGlobals();
     }

@@ -1066,6 +1066,7 @@ def _stage_or_apply_backfill_for_set(
     wide_gap_fallback = False
     if bounds is None and claimed_spans is not None:
         try:
+            max_start_ms = int(set_at_ms) + 15_000
             wide_cands = ll.detect_unclaimed_lifts_on_tape(
                 svc,
                 session_id,
@@ -1075,11 +1076,12 @@ def _stage_or_apply_backfill_for_set(
                 ex_name=ex_name,
                 target_reps=float(logged_reps) if (logged_reps is not None and float(logged_reps) >= 2.0) else None,
                 around_ms=int(set_at_ms),
+                max_start_ms=max_start_ms,
                 attach_thumbs=False,
             )
             matching_cands = [
                 c for c in wide_cands
-                if ll._reps_agree(c.get("repCount"), logged_reps)
+                if int(c["startMs"]) <= max_start_ms and ll._reps_agree(c.get("repCount"), logged_reps)
             ]
             if matching_cands:
                 matching_cands.sort(key=lambda c: (int(c.get("matchScore") or 0), -abs(int(c["endMs"]) - int(set_at_ms))), reverse=True)
@@ -2005,13 +2007,23 @@ def queue_morning_notify(report: dict[str, Any], *, root: Path = DEFAULT_ROOT) -
     elif bf_auto > 0:
         bf_note = f" · {bf_auto} missed set(s) auto-attached"
     trust_note = f" · Trust {trust.get('cleanStreak', 0)}/{trust.get('autoThreshold', 10)} ({trust.get('mode', 'review')})"
+    api_note = ""
+    try:
+        u = ll.summarize_gemini_usage(root, date_str=d_str or None)
+        if int(u.get("todayCalls") or 0) > 0 or int(u.get("monthCalls") or 0) > 0:
+            api_note = (
+                f" · Gemini API: {u['todayCalls']} call(s)"
+                f" (~${u['todayUsd']:.3f} today / ~${u['monthUsd']:.2f} MTD)"
+            )
+    except Exception:
+        pass
     pending = {
         "date": d_str,
         "title": f"Armory Clip Audit ({d_str}): {sc.get('ok', 0)}/{sc.get('totalSets', 0)} clean",
         "message": (
             f"Clean {sc.get('cleanRatePct', 0)}% · Loose {sc.get('trimLoose', 0)} "
             f"· Cut/Overlap {cut_ov} · Bogus {sc.get('bogus', 0)} · Missing {sc.get('missing', 0)}"
-            f"{bf_note}{trust_note} · Tap to watch & review."
+            f"{bf_note}{trust_note}{api_note} · Tap to watch & review."
         ),
         "url": f"{DEFAULT_LAN_BASE}/clip-audit/{d_str}",
         "tags": "movie_camera,clipboard" if not report.get("needsReview") else "warning,movie_camera",
@@ -2029,6 +2041,44 @@ def deliver_pending_notify(
 ) -> bool:
     pending_path = root / "audits" / "pending_morning_clip_notify.json"
     if not pending_path.is_file():
+        # Even on rest / non-audit days, send a concise 1-line summary if yesterday spent Gemini API calls
+        y_str = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+        notified_path = root / "audits" / "gemini_usage_notified.json"
+        try:
+            u_y = ll.summarize_gemini_usage(root, date_str=y_str)
+            seen_doc = json.loads(notified_path.read_text(encoding="utf-8")) if notified_path.is_file() else {}
+            if isinstance(seen_doc, dict) and seen_doc.get("lastDate") == y_str:
+                return False
+            if int(u_y.get("todayCalls") or 0) <= 0:
+                return False
+        except Exception:
+            return False
+        if dry_run:
+            return True
+        if not Path(ntfy_script).is_file():
+            return False
+        cmd_u = [
+            sys.executable,
+            str(ntfy_script),
+            "--topic",
+            DEFAULT_NTFY_TOPIC,
+            "--title",
+            f"Armory Gemini API Usage ({y_str})",
+            "--tags",
+            "money_with_wings,sparkles",
+            "--url",
+            f"{DEFAULT_LAN_BASE}/api/gemini/usage",
+            "--message",
+            f"{u_y['todayCalls']} call(s) (~${u_y['todayUsd']:.3f} today / ~${u_y['monthUsd']:.2f} MTD · cap ${u_y['dailyCapUsd']:.2f}/day).",
+        ]
+        res_u = subprocess.run(cmd_u, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=25)
+        if res_u.returncode == 0:
+            try:
+                notified_path.parent.mkdir(parents=True, exist_ok=True)
+                notified_path.write_text(json.dumps({"lastDate": y_str}), encoding="utf-8")
+            except OSError:
+                pass
+            return True
         return False
     try:
         data = json.loads(pending_path.read_text(encoding="utf-8"))

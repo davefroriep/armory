@@ -35957,6 +35957,7 @@ def create_app(service: ArmoryCamService) -> Flask:
             around_ms = _parse_num(body.get("aroundMs"), None, 0, 9_000_000_000_000, as_int=True)
             win_start_ms = _parse_num(body.get("windowStartMs"), None, 0, 9_000_000_000_000, as_int=True)
             win_end_ms = _parse_num(body.get("windowEndMs"), None, 0, 9_000_000_000_000, as_int=True)
+            max_start_ms = _parse_num(body.get("maxStartMs"), None, 0, 9_000_000_000_000, as_int=True)
             min_dur_sec = float(_parse_num(body.get("minDurSec"), 5.0, 2.0, 300.0) or 5.0)
             claimed_spans = body.get("claimedSpans") or []
             verified_only = bool(body.get("verifiedOnly", True))
@@ -35972,6 +35973,7 @@ def create_app(service: ArmoryCamService) -> Flask:
             around_ms = _parse_num(request.args.get("aroundMs"), None, 0, 9_000_000_000_000, as_int=True)
             win_start_ms = _parse_num(request.args.get("windowStartMs"), None, 0, 9_000_000_000_000, as_int=True)
             win_end_ms = _parse_num(request.args.get("windowEndMs"), None, 0, 9_000_000_000_000, as_int=True)
+            max_start_ms = _parse_num(request.args.get("maxStartMs"), None, 0, 9_000_000_000_000, as_int=True)
             min_dur_sec = float(_parse_num(request.args.get("minDurSec"), 10.0, 2.0, 300.0) or 10.0)
             claimed_spans = []
             raw_vo = request.args.get("verifiedOnly")
@@ -35992,6 +35994,7 @@ def create_app(service: ArmoryCamService) -> Flask:
                 around_ms=around_ms,
                 window_start_ms=win_start_ms,
                 window_end_ms=win_end_ms,
+                max_start_ms=max_start_ms,
             )
             return jsonify({"ok": True, "sets": sets, "bursts": sets, "verifiedOnly": True})
 
@@ -36054,6 +36057,11 @@ def create_app(service: ArmoryCamService) -> Flask:
 
         threading.Thread(target=_bg_reconcile, name=f"reconcile-{sid[:10]}", daemon=True).start()
         return jsonify({"ok": True, "queued": True})
+
+    @app.get("/api/gemini/usage")
+    def api_gemini_usage() -> Response:
+        d_str = request.args.get("date") or None
+        return jsonify({"ok": True, **lift_linker_mod.summarize_gemini_usage(service.root, date_str=d_str)})
 
     @app.get("/api/tapes")
     def api_tapes() -> Response:

@@ -50,8 +50,119 @@ TILE_HEIGHT = 240
 DIVIDER_PX = 2
 MAX_IDENTIFY_CANDIDATES = 8
 MAX_VERIFIED_CACHE_KEYS = 48
+DEFAULT_DAILY_SPEND_CAP_USD = 2.00
+MODEL_RATES_PER_M: dict[str, tuple[float, float]] = {
+    "gemini-flash-latest": (0.50, 3.00),
+    "gemini-pro-latest": (2.50, 15.00),
+}
 _CACHE_LOCK = threading.RLock()
+_USAGE_LOCK = threading.Lock()
 _TTS_SECRETS_PATH = Path(r"S:\ArmoryCam\tts_secrets.json")
+
+
+def usage_log_path(root: Path) -> Path:
+    return Path(root) / "audits" / "gemini_api_usage.jsonl"
+
+
+def _effective_daily_cap_usd() -> float:
+    raw = str(os.environ.get("ARMORY_GEMINI_DAILY_CAP_USD") or "").strip()
+    if raw:
+        try:
+            val = float(raw)
+            if val > 0:
+                return round(val, 2)
+        except ValueError:
+            pass
+    return DEFAULT_DAILY_SPEND_CAP_USD
+
+
+def estimate_usage_usd(model: str, usage: dict[str, int] | None) -> float:
+    u = usage or {}
+    in_tok = max(0, int(u.get("prompt_tokens") or u.get("promptTokenCount") or 0))
+    out_tok = max(0, int(u.get("output_tokens") or u.get("candidatesTokenCount") or 0))
+    think_tok = max(0, int(u.get("thinking_tokens") or u.get("thoughtsTokenCount") or 0))
+    in_rate, out_rate = MODEL_RATES_PER_M.get(str(model or "").strip(), MODEL_RATES_PER_M[STRIP_MODEL])
+    return (in_tok * in_rate + (out_tok + think_tok) * out_rate) / 1_000_000.0
+
+
+def record_gemini_usage(
+    root: Path,
+    *,
+    caller: str,
+    model: str,
+    usage: dict[str, int] | None,
+    date_str: str | None = None,
+) -> dict[str, Any]:
+    u = usage or {}
+    prompt_t = max(0, int(u.get("prompt_tokens") or u.get("promptTokenCount") or 0))
+    output_t = max(0, int(u.get("output_tokens") or u.get("candidatesTokenCount") or 0))
+    think_t = max(0, int(u.get("thinking_tokens") or u.get("thoughtsTokenCount") or 0))
+    total_t = max(prompt_t + output_t + think_t, int(u.get("total_tokens") or u.get("totalTokenCount") or 0))
+    est_usd = estimate_usage_usd(model, u)
+    now_dt = datetime.now()
+    eff_date = str(date_str or now_dt.strftime("%Y-%m-%d"))
+    row = {
+        "ts": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
+        "date": eff_date,
+        "caller": str(caller or "unknown"),
+        "model": str(model or STRIP_MODEL),
+        "promptTokens": prompt_t,
+        "outputTokens": output_t,
+        "thinkingTokens": think_t,
+        "totalTokens": total_t,
+        "estUsd": round(est_usd, 6),
+    }
+    p = usage_log_path(root)
+    with _USAGE_LOCK:
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with p.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row) + "\n")
+        except OSError:
+            pass
+    return row
+
+
+def summarize_gemini_usage(root: Path, *, date_str: str | None = None) -> dict[str, Any]:
+    eff_date = str(date_str or datetime.now().strftime("%Y-%m-%d"))
+    eff_month = eff_date[:7]
+    today_calls = today_tokens = 0
+    today_usd = 0.0
+    month_calls = month_tokens = 0
+    month_usd = 0.0
+    p = usage_log_path(root)
+    if p.is_file():
+        with _USAGE_LOCK:
+            lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                r = json.loads(line)
+            except Exception:
+                continue
+            d = str(r.get("date") or r.get("ts", "")[:10])
+            tok = int(r.get("totalTokens") or 0)
+            usd = float(r.get("estUsd") or 0.0)
+            if d[:7] == eff_month:
+                month_calls += 1
+                month_tokens += tok
+                month_usd += usd
+            if d == eff_date:
+                today_calls += 1
+                today_tokens += tok
+                today_usd += usd
+    return {
+        "date": eff_date,
+        "month": eff_month,
+        "todayCalls": today_calls,
+        "todayTokens": today_tokens,
+        "todayUsd": round(today_usd, 6),
+        "monthCalls": month_calls,
+        "monthTokens": month_tokens,
+        "monthUsd": round(month_usd, 6),
+        "dailyCapUsd": _effective_daily_cap_usd(),
+    }
 
 _STRIP_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -497,11 +608,13 @@ def _order_gaps(
     window_start_ms: int | None = None,
     window_end_ms: int | None = None,
     around_ms: int | None = None,
+    max_start_ms: int | None = None,
 ) -> list[tuple[int, int]]:
     pad = 180_000
 
-    def _key(g: tuple[int, int]) -> tuple[int, int, int]:
+    def _key(g: tuple[int, int]) -> tuple[int, int, int, int]:
         gs, ge = g
+        after = 1 if (max_start_ms is not None and gs > int(max_start_ms)) else 0
         in_win = 0
         if window_start_ms is not None and window_end_ms is not None and window_end_ms > window_start_ms:
             in_win = 0 if (ge >= (window_start_ms - pad) and gs <= (window_end_ms + pad)) else 1
@@ -509,9 +622,9 @@ def _order_gaps(
             in_win = 0 if (gs - pad <= around_ms <= ge + pad) else 1
         if around_ms is not None:
             dist = 0 if (gs <= around_ms <= ge) else min(abs(around_ms - gs), abs(around_ms - ge))
-            return (in_win, dist, -ge)
+            return (after, in_win, dist, -ge)
         # Newest-first when no anchor is given (missing sets are usually recent)
-        return (in_win, -ge, -gs)
+        return (after, in_win, -ge, -gs)
 
     return sorted(gaps, key=_key)
 
@@ -693,6 +806,7 @@ def detect_unclaimed_lifts_on_tape(
     around_ms: int | None = None,
     window_start_ms: int | None = None,
     window_end_ms: int | None = None,
+    max_start_ms: int | None = None,
     max_scan_sec: float = 14.0,
     attach_thumbs: bool = True,
 ) -> list[dict[str, Any]]:
@@ -735,6 +849,7 @@ def detect_unclaimed_lifts_on_tape(
         window_start_ms=window_start_ms,
         window_end_ms=window_end_ms,
         around_ms=around_ms,
+        max_start_ms=max_start_ms,
     )
 
     clean_sid = _safe_slug(session_id)
@@ -889,6 +1004,7 @@ def detect_unclaimed_lifts_on_tape(
             target_reps=target_reps,
             target_weight_lb=target_weight_lb,
         )
+        item["afterCheck"] = bool(max_start_ms is not None and int(item["startMs"]) > int(max_start_ms))
         item["note"] = format_candidate_note(item)
         results.append(item)
 
@@ -985,6 +1101,7 @@ def identify_candidates_5frame_strip(
     *,
     workout_exercises: Sequence[dict[str, Any]],
     target_set: dict[str, Any] | None = None,
+    caller: str = "linker_strip",
     client_override: Any = None,
 ) -> dict[str, Any]:
     """Label unclaimed verified lifts with a 5-frame JPEG strip via `gemini-flash-latest` (cached)."""
@@ -1030,10 +1147,20 @@ def identify_candidates_5frame_strip(
             types_mod = None
 
     quota_paused = False
+    daily_cap_hit = False
     dirty = False
     err_msg = ""
 
     for c in to_call:
+        usage_now = summarize_gemini_usage(Path(service.root))
+        if usage_now["todayUsd"] >= usage_now["dailyCapUsd"]:
+            quota_paused = True
+            daily_cap_hit = True
+            err_msg = (
+                f"Daily Gemini spend cap reached (${usage_now['todayUsd']:.2f}/${usage_now['dailyCapUsd']:.2f})"
+                " — showing local verified lifts"
+            )
+            break
         s_ms = int(c["startMs"])
         e_ms = int(c["endMs"])
         dur_s = max(1.0, (e_ms - s_ms) / 1000.0)
@@ -1062,6 +1189,12 @@ def identify_candidates_5frame_strip(
                 resp = client.models.generate_content(model=STRIP_MODEL, contents=contents, config=cfg)
             else:
                 resp = client.models.generate_content(model=STRIP_MODEL, contents=[strip_jpg, prompt])
+
+            try:
+                usage_meta = lp._extract_usage(resp)
+                record_gemini_usage(Path(service.root), caller=caller, model=STRIP_MODEL, usage=usage_meta)
+            except Exception:
+                pass
 
             data = json.loads(str(getattr(resp, "text", "") or "{}").strip())
             is_lift = bool(data.get("is_lift", True))
@@ -1110,10 +1243,10 @@ def identify_candidates_5frame_strip(
             pass
 
     if quota_paused:
-        return {"ok": False, "quotaPaused": True, "error": err_msg, "results": results}
+        return {"ok": False, "quotaPaused": True, "dailyCapHit": daily_cap_hit, "error": err_msg, "results": results}
     if err_msg and len(results) == 0:
-        return {"ok": False, "quotaPaused": False, "error": err_msg, "results": results}
-    return {"ok": True, "quotaPaused": False, "results": results}
+        return {"ok": False, "quotaPaused": False, "dailyCapHit": False, "error": err_msg, "results": results}
+    return {"ok": True, "quotaPaused": False, "dailyCapHit": False, "results": results}
 
 
 def _enqueue_and_notify(service: Any, entries: list[dict[str, Any]]) -> int:
@@ -1159,6 +1292,19 @@ def _cut_and_enqueue_set(
         backfill_id=f"rec_{_safe_slug(session_id)}_{_safe_slug(missing['setId'])}",
     )
     return _enqueue_and_notify(service, entries) > 0
+
+
+def _before_check(cand_start_ms: int, at_ms: Any) -> bool:
+    """Strictly require candidate to start before `atMs + 15s` when check time is known."""
+    if at_ms is None:
+        return True
+    try:
+        at_i = int(at_ms)
+    except (TypeError, ValueError):
+        return True
+    if at_i <= 0:
+        return True
+    return int(cand_start_ms) <= at_i + 15_000
 
 
 def _reps_agree(detected: Any, target: Any) -> bool:
@@ -1273,7 +1419,9 @@ def reconcile_session_missing_sets(
             m = miss_list[0]
             o = orphans[0]
             o_ex = str(o.get("exName") or "").strip().lower()
-            if not o_ex or m["exName"].lower() in o_ex or _short_ex_name(m["exName"]).lower() in o_ex or len(miss_list) == 1:
+            if _before_check(int(o["startMs"]), m.get("atMs")) and (
+                not o_ex or m["exName"].lower() in o_ex or _short_ex_name(m["exName"]).lower() in o_ex or len(miss_list) == 1
+            ):
                 entry = {
                     "id": f"rec_orph_{_safe_slug(m['setId'])}_{_safe_slug(str(o.get('fileName') or ''))}",
                     "sessionId": session_id,
@@ -1296,6 +1444,8 @@ def reconcile_session_missing_sets(
 
         # Scan unclaimed verified lifts (also warms verified_lifts_v1.json cache for instant linker opens!)
         has_time = any(m["exType"] == "time" for m in miss_list)
+        all_have_at = all(isinstance(m.get("atMs"), (int, float)) and int(m["atMs"]) > 0 for m in miss_list)
+        max_start_ms = (max(int(m["atMs"]) for m in miss_list) + 15_000) if all_have_at else None
         lifts_found = detect_unclaimed_lifts_on_tape(
             service,
             session_id,
@@ -1306,30 +1456,38 @@ def reconcile_session_missing_sets(
             ex_type="time" if (has_time and len(miss_list) == 1) else "weight",
             target_reps=miss_list[0].get("reps") if len(miss_list) == 1 else None,
             target_weight_lb=miss_list[0].get("weightLb") if len(miss_list) == 1 else None,
+            max_start_ms=max_start_ms,
             max_scan_sec=45.0,
             attach_thumbs=False,
         )
         if not lifts_found:
             continue
 
-        # Rule B: 1 missing working set + 1 unclaimed verified lift matching reps & posture
+        # Rule B: 1 missing working set + 1 unclaimed verified lift matching reps, posture & pre-check timing
         if len(miss_list) == 1 and len(lifts_found) == 1:
             m = miss_list[0]
             cand = lifts_found[0]
             pos_ok = _posture_compatibility(str(cand.get("posture") or ""), m["exId"], m["exName"]) >= 0
-            if pos_ok and _reps_agree(cand.get("repCount"), m.get("reps")):
+            if _before_check(int(cand["startMs"]), m.get("atMs")) and pos_ok and _reps_agree(cand.get("repCount"), m.get("reps")):
                 if _cut_and_enqueue_set(service, session_id=session_id, missing=m, cand=cand, cams=m["cams"], source_tag="reconcile_unique"):
                     attached += 1
                     continue
 
         # Rule C: Multiple unclaimed lifts (e.g. warm-ups + working set) -> 5-frame strip disambiguation
         if len(lifts_found) >= 1 and len(lifts_found) <= MAX_IDENTIFY_CANDIDATES:
+            eligible = [
+                lf for lf in lifts_found
+                if any(_before_check(int(lf["startMs"]), m.get("atMs")) for m in miss_list)
+            ]
+            if not eligible:
+                continue
             id_res = identify_candidates_5frame_strip(
                 service,
                 session_id,
                 cam_name,
-                lifts_found,
+                eligible,
                 workout_exercises=workout_exercises,
+                caller="finish_reconcile",
                 client_override=client_override,
             )
             ai_rows = list(id_res.get("results") or [])
@@ -1338,6 +1496,8 @@ def reconcile_session_missing_sets(
             for m in miss_list:
                 matches: list[dict[str, Any]] = []
                 for row in ai_rows:
+                    if not _before_check(int(row["startMs"]), m.get("atMs")):
+                        continue
                     if row.get("isLift") is False or row.get("isWarmup"):
                         continue
                     if str(row.get("exId") or "").strip().lower() != m["exId"].lower():

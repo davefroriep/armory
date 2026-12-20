@@ -123,6 +123,7 @@ export interface GymCamBurst {
   isWarmup?: boolean;
   aiIdentified?: boolean;
   matchScore?: number;
+  afterCheck?: boolean;
 }
 
 export interface IdentifyCandidateResultItem {
@@ -138,11 +139,13 @@ export interface IdentifyCandidateResultItem {
   reason?: string;
   aiIdentified?: boolean;
   matchScore?: number;
+  afterCheck?: boolean;
 }
 
 export interface IdentifySmartSetsResponse {
   ok: boolean;
   quotaPaused?: boolean;
+  dailyCapHit?: boolean;
   error?: string;
   results: IdentifyCandidateResultItem[];
 }
@@ -1544,6 +1547,7 @@ class GymCamController {
       aroundMs?: number;
       windowStartMs?: number;
       windowEndMs?: number;
+      maxStartMs?: number | null;
       minDurSec?: number;
       claimedSpans?: Array<{ startMs: number; endMs: number }>;
       verifiedOnly?: boolean;
@@ -1566,6 +1570,7 @@ class GymCamController {
         ...(opts?.aroundMs != null ? { aroundMs: Math.round(opts.aroundMs) } : {}),
         ...(opts?.windowStartMs != null ? { windowStartMs: Math.round(opts.windowStartMs) } : {}),
         ...(opts?.windowEndMs != null ? { windowEndMs: Math.round(opts.windowEndMs) } : {}),
+        ...(opts?.maxStartMs != null ? { maxStartMs: Math.round(opts.maxStartMs) } : {}),
         ...(opts?.minDurSec != null ? { minDurSec: opts.minDurSec } : {}),
         ...(opts?.claimedSpans?.length ? { claimedSpans: opts.claimedSpans } : {}),
       };
@@ -1614,6 +1619,7 @@ class GymCamController {
       return {
         ok: !!data.ok,
         quotaPaused: !!data.quotaPaused,
+        dailyCapHit: !!data.dailyCapHit,
         ...(data.error ? { error: String(data.error) } : {}),
         results: Array.isArray(data.results) ? data.results : [],
       };

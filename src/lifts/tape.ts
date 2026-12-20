@@ -722,6 +722,7 @@ export interface TimelineCandidate {
   isWarmup?: boolean;
   aiIdentified?: boolean;
   matchScore?: number;
+  afterCheck?: boolean;
   savedClip?: GymCamSavedClip;
 }
 
@@ -1023,6 +1024,7 @@ export interface SmartSetCandidateLike {
   isWarmup?: boolean;
   aiIdentified?: boolean;
   matchScore?: number;
+  afterCheck?: boolean;
 }
 
 export interface BuildTimelineCandidatesOpts {
@@ -1031,6 +1033,8 @@ export interface BuildTimelineCandidatesOpts {
   targetExName?: string;
   targetReps?: number | null;
   targetWeightLb?: number | null;
+  maxStartMs?: number | null;
+  includeAfterCheck?: boolean;
 }
 
 /** Crisp pill label + optional badge (`Match` / `Warm-up`) for a linker candidate. */
@@ -1083,9 +1087,11 @@ export function buildTimelineCandidates(
   sessionLinkedRefs: ReadonlySet<string> = new Set(),
   smartSets: readonly SmartSetCandidateLike[] = [],
   opts: BuildTimelineCandidatesOpts = {},
-): { candidates: TimelineCandidate[]; bestIdx: number } {
-  if (!timeline) return { candidates: [], bestIdx: -1 };
+): { candidates: TimelineCandidate[]; bestIdx: number; hiddenAfterCount: number } {
+  if (!timeline) return { candidates: [], bestIdx: -1, hiddenAfterCount: 0 };
   const includeRawMotion = !!opts.includeRawMotion;
+  const maxStartMs = opts.maxStartMs != null && Number.isFinite(opts.maxStartMs) ? opts.maxStartMs : null;
+  const includeAfterCheck = !!opts.includeAfterCheck;
   const tgtExId = (opts.targetExId || '').trim().toLowerCase();
   const tgtExShort = opts.targetExName ? shortExerciseName(opts.targetExName).toLowerCase() : '';
   const camL = selectedCam.trim().toLowerCase();
@@ -1160,6 +1166,7 @@ export function buildTimelineCandidates(
       ...(s.isWarmup !== undefined ? { isWarmup: s.isWarmup } : {}),
       ...(s.aiIdentified !== undefined ? { aiIdentified: s.aiIdentified } : {}),
       ...(s.matchScore !== undefined ? { matchScore: s.matchScore } : {}),
+      ...(s.afterCheck !== undefined ? { afterCheck: s.afterCheck } : {}),
     });
   }
 
@@ -1189,14 +1196,28 @@ export function buildTimelineCandidates(
     }
   }
 
-  candidates.sort((a, b) => a.startMs - b.startMs);
+  let hiddenAfterCount = 0;
+  let finalCandidates = candidates;
+  if (maxStartMs != null && !includeAfterCheck) {
+    const kept: TimelineCandidate[] = [];
+    for (const c of candidates) {
+      if (!c.ownerTag && c.startMs > maxStartMs) {
+        hiddenAfterCount++;
+        continue;
+      }
+      kept.push(c);
+    }
+    finalCandidates = kept;
+  }
+
+  finalCandidates.sort((a, b) => a.startMs - b.startMs);
 
   const pickBestOrphan = (indices: number[]): number => {
     if (!indices.length) return -1;
     let best = indices[0];
     let bestScore = -Infinity;
     for (const idx of indices) {
-      const c = candidates[idx];
+      const c = finalCandidates[idx];
       const exTxt = (c.exName || c.savedClip?.exName || '').toLowerCase();
       const exMatch = tgtExShort && exTxt && (exTxt.includes(tgtExShort) || shortExerciseName(exTxt).toLowerCase() === tgtExShort) ? 100 : 0;
       const inB = c.inBracket ? 40 : 0;
@@ -1215,7 +1236,7 @@ export function buildTimelineCandidates(
     let best = indices[0];
     let bestScore = -Infinity;
     for (const idx of indices) {
-      const c = candidates[idx];
+      const c = finalCandidates[idx];
       const exMatch = tgtExId && (c.exId || '').toLowerCase() === tgtExId ? 120 : 0;
       const nonWarm = c.aiIdentified && c.isWarmup ? -50 : (c.aiIdentified ? 30 : 0);
       const mScore = Number(c.matchScore ?? 0);
@@ -1230,38 +1251,38 @@ export function buildTimelineCandidates(
     return best;
   };
 
-  const allOrphans = candidates.map((_, i) => i).filter((i) => candidates[i].kind === 'saved_orphan');
-  const inBracketOrphans = allOrphans.filter((i) => candidates[i].inBracket);
-  if (inBracketOrphans.length) return { candidates, bestIdx: pickBestOrphan(inBracketOrphans) };
-  if (allOrphans.length) return { candidates, bestIdx: pickBestOrphan(allOrphans) };
+  const allOrphans = finalCandidates.map((_, i) => i).filter((i) => finalCandidates[i].kind === 'saved_orphan');
+  const inBracketOrphans = allOrphans.filter((i) => finalCandidates[i].inBracket);
+  if (inBracketOrphans.length) return { candidates: finalCandidates, bestIdx: pickBestOrphan(inBracketOrphans), hiddenAfterCount };
+  if (allOrphans.length) return { candidates: finalCandidates, bestIdx: pickBestOrphan(allOrphans), hiddenAfterCount };
 
-  const allUnclaimedSmart = candidates
+  const allUnclaimedSmart = finalCandidates
     .map((_, i) => i)
-    .filter((i) => candidates[i].kind === 'smart_set' && !candidates[i].ownerTag);
-  if (allUnclaimedSmart.length) return { candidates, bestIdx: pickBestSmart(allUnclaimedSmart) };
+    .filter((i) => finalCandidates[i].kind === 'smart_set' && !finalCandidates[i].ownerTag);
+  if (allUnclaimedSmart.length) return { candidates: finalCandidates, bestIdx: pickBestSmart(allUnclaimedSmart), hiddenAfterCount };
 
   if (includeRawMotion) {
-    const inBracketUnclaimed = candidates
+    const inBracketUnclaimed = finalCandidates
       .map((_, i) => i)
-      .filter((i) => candidates[i].inBracket && !candidates[i].ownerTag);
+      .filter((i) => finalCandidates[i].inBracket && !finalCandidates[i].ownerTag);
     const pool = inBracketUnclaimed.length
       ? inBracketUnclaimed
-      : candidates.map((_, i) => i).filter((i) => !candidates[i].ownerTag);
+      : finalCandidates.map((_, i) => i).filter((i) => !finalCandidates[i].ownerTag);
     if (pool.length) {
       let best = pool[0];
       let bestDist = Infinity;
       for (const idx of pool) {
-        const c = candidates[idx];
+        const c = finalCandidates[idx];
         const dist = Math.abs((c.startMs + c.endMs) / 2 - bracket.estimatedMs) + (c.durationSec < 16 ? 45_000 : 0);
         if (dist < bestDist) {
           bestDist = dist;
           best = idx;
         }
       }
-      return { candidates, bestIdx: best };
+      return { candidates: finalCandidates, bestIdx: best, hiddenAfterCount };
     }
   }
-  return { candidates, bestIdx: -1 };
+  return { candidates: finalCandidates, bestIdx: -1, hiddenAfterCount };
 }
 
 /** Clamps a dragged IN or OUT selection handle cleanly within `[minMs, maxMs]` with a `[3s .. 120s]` span. */

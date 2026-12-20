@@ -332,6 +332,85 @@ class TestLiftLinker(unittest.TestCase):
             self.assertEqual(res_d, {"ok": True, "missing": 1, "attached": 0})
             self.assertEqual(svc_d.cut_calls, [])
 
+            # Pre-check rule: lift starting AFTER atMs + 15s must be rejected by Rules A, B, and C
+            svc_e = _FakeService(tmp_path / "e", segs=segs, samples=[])
+            with mock.patch.object(
+                ll, "detect_unclaimed_lifts_on_tape",
+                return_value=[{"startMs": t0 + 90_000, "endMs": t0 + 120_000, "repCount": 10, "posture": "supine", "durationSec": 30}],
+            ):
+                res_e = ll.reconcile_session_missing_sets(svc_e, {
+                    "sessionId": "s_e",
+                    "exs": [{
+                        "exId": "barbell-bench-press",
+                        "exName": "Barbell Bench Press",
+                        "exType": "weight",
+                        "cams": ["Smith Cam"],
+                        "sets": [{"setId": "st5", "kind": "n", "done": True, "hasClip": False, "reps": 10, "weightLb": 225, "atMs": t0 + 60_000}],
+                    }],
+                    "linkedSpans": [],
+                })
+            self.assertEqual(res_e, {"ok": True, "missing": 1, "attached": 0})
+            self.assertEqual(svc_e.cut_calls, [])
+
+    def test_gemini_usage_ledger_daily_cap_and_morning_ntfy(self) -> None:
+        import nightly_clip_audit as nca
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            svc = _FakeService(tmp_path, segs=[], samples=[])
+            ll.record_gemini_usage(
+                tmp_path,
+                caller="linker_strip",
+                model="gemini-flash-latest",
+                usage={"prompt_tokens": 1000, "output_tokens": 200, "thinking_tokens": 100},
+                date_str="2026-12-18",
+            )
+            ll.record_gemini_usage(
+                tmp_path,
+                caller="linker_strip",
+                model="gemini-flash-latest",
+                usage={"prompt_tokens": 2000, "output_tokens": 500, "thinking_tokens": 0},
+                date_str="2026-12-19",
+            )
+            s_day = ll.summarize_gemini_usage(tmp_path, date_str="2026-12-19")
+            self.assertEqual(s_day["todayCalls"], 1)
+            self.assertEqual(s_day["monthCalls"], 2)
+            self.assertGreater(s_day["monthUsd"], s_day["todayUsd"])
+
+            # Morning notify appends daily + MTD Gemini API line
+            report = {
+                "date": "2026-12-19",
+                "skipped": False,
+                "scorecard": {"ok": 8, "totalSets": 10, "cleanRatePct": 80, "trimLoose": 1, "cutShort": 0, "overlap": 0, "bogus": 0, "missing": 1},
+            }
+            p_out = nca.queue_morning_notify(report, root=tmp_path)
+            assert p_out is not None
+            msg = json.loads(p_out.read_text(encoding="utf-8"))["message"]
+            self.assertIn("Gemini API: 1 call(s)", msg)
+            self.assertIn("MTD", msg)
+
+            # Hard daily spend cap blocks additional calls
+            today_str = ll.datetime.now().strftime("%Y-%m-%d")
+            ll.record_gemini_usage(
+                tmp_path,
+                caller="test_cap",
+                model="gemini-pro-latest",
+                usage={"prompt_tokens": 1_000_000, "output_tokens": 0, "thinking_tokens": 0},
+                date_str=today_str,
+            )
+            t0 = 1_700_000_000_000
+            fake_client = SimpleNamespace(models=SimpleNamespace(generate_content=mock.Mock()))
+            capped = ll.identify_candidates_5frame_strip(
+                svc, "sess_cap", "Smith Cam",
+                [{"startMs": t0, "endMs": t0 + 25_000, "repCount": 10}],
+                workout_exercises=[{"exId": "barbell-bench-press", "exName": "Barbell Bench Press"}],
+                client_override=fake_client,
+            )
+            self.assertFalse(capped["ok"])
+            self.assertTrue(capped["quotaPaused"])
+            self.assertTrue(capped["dailyCapHit"])
+            self.assertEqual(fake_client.models.generate_content.call_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

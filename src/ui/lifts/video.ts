@@ -714,6 +714,10 @@ export async function openSetVideoSheet(
   let loadingCam = false;
   let scanningLifts = false;
   let identifyingLifts = false;
+  let showAfterCheck = false;
+  let hiddenAfterCount = 0;
+  let autoIdGen = -1;
+  let capToastShown = false;
   let loadGen = 0;
   let timelineErr: string | null = null;
   let probingOffline = !camAvail && tapeAgeOk && getSettings().gymCamEnabled;
@@ -1494,7 +1498,13 @@ export async function openSetVideoSheet(
         return `<button class="vtl-ev is-linked" type="button" data-evjump="${ev.startMs}"><b>✓ ${esc(ev.tag)}</b><small>${esc(tShort)}${ev.cam ? ` · ${esc(ev.cam)}` : ''}</small></button>`;
       });
 
-    const allEventsHtml = [...candEventsHtml, ...linkedEventsHtml];
+    const laterBtnHtml = !showAfterCheck && hiddenAfterCount > 0
+      ? `<button class="vtl-ev is-later" type="button" data-sshowlater><b>+ ${hiddenAfterCount} later</b><small>After ✓</small></button>`
+      : showAfterCheck
+        ? `<button class="vtl-ev is-later on" type="button" data-shidelater><b>Hide later</b><small>Before ✓</small></button>`
+        : '';
+
+    const allEventsHtml = [...candEventsHtml, ...(laterBtnHtml ? [laterBtnHtml] : []), ...linkedEventsHtml];
     const eventsHtml = allEventsHtml.length
       ? allEventsHtml.join('')
       : scanningLifts
@@ -1602,6 +1612,112 @@ export async function openSetVideoSheet(
   };
   renderGymCamFn = renderGymCam;
 
+  const maxStartMsForSet = (): number | null =>
+    t.set.at != null ? Math.round(t.set.at + gymCam.clockOffsetMs + 15_000) : null;
+
+  const rebuildCandidates = (tl: GymCamTimeline | null, camName: string): { bestIdx: number } => {
+    const targetWeightLb = t.set.w != null ? Math.round(t.set.w / KG_PER_LB) : null;
+    const built = buildTimelineCandidates(tl, camName, bracket, sessionLinkedRefs(), smartSetsList, {
+      includeRawMotion: false,
+      targetExId: ex.id,
+      targetExName: ex.name,
+      targetReps: t.set.r ?? null,
+      targetWeightLb,
+      maxStartMs: maxStartMsForSet(),
+      includeAfterCheck: showAfterCheck,
+    });
+    candidates = built.candidates;
+    hiddenAfterCount = built.hiddenAfterCount;
+    return { bestIdx: built.bestIdx };
+  };
+
+  const runIdentifyCandidates = async (camNow: string, gen: number, silent: boolean): Promise<void> => {
+    if (identifyingLifts || !timeline) return;
+    const toId = candidates
+      .filter((c) => !c.ownerTag && c.kind === 'smart_set' && !c.aiIdentified)
+      .map((c) => ({
+        startMs: c.startMs,
+        endMs: c.endMs,
+        ...(c.repCount != null ? { repCount: c.repCount } : {}),
+        ...(c.posture ? { posture: c.posture } : {}),
+      }));
+    if (!toId.length) return;
+    identifyingLifts = true;
+    renderGymCam();
+    const workoutExercises = t.session.exs.map((se) => {
+      const meta = lifts.exOrStub(se.exId);
+      const wStrs = se.sets
+        .filter((st) => st.done && st.kind !== 'w')
+        .map((st) => {
+          const wLb = st.w != null ? Math.round(st.w / KG_PER_LB) : null;
+          if (wLb && st.r) return `${wLb}x${st.r}`;
+          return st.r ? `${st.r} reps` : '';
+        })
+        .filter(Boolean)
+        .slice(0, 5);
+      return {
+        exId: se.exId,
+        exName: meta.name,
+        equip: meta.equip,
+        workingSummary: wStrs.join(', '),
+      };
+    });
+    const res = await gymCam.identifySmartSets(sid, {
+      camera: camNow,
+      candidates: toId,
+      workoutExercises,
+      targetSet: {
+        exId: ex.id,
+        exName: ex.name,
+        reps: t.set.r ?? null,
+        weightLb: t.set.w != null ? Math.round(t.set.w / KG_PER_LB) : null,
+      },
+    });
+    if (gen !== loadGen || !sh.el.isConnected || selectedCam !== camNow) return;
+    identifyingLifts = false;
+    if (res.results.length) {
+      const updated: SmartSetCandidateLike[] = [];
+      for (const sm of smartSetsList) {
+        const hit = res.results.find((r) => Math.abs(r.startMs - sm.startMs) < 1500 && Math.abs(r.endMs - sm.endMs) < 1500);
+        if (!hit) { updated.push(sm); continue; }
+        if (!hit.isLift) continue; // Remove AI-confirmed non-lifts
+        updated.push({
+          ...sm,
+          aiIdentified: true,
+          exId: hit.exId,
+          exName: hit.exName,
+          isWarmup: hit.isWarmup,
+          weightLb: hit.estimatedWeightLb ?? null,
+          ...(hit.matchScore != null ? { matchScore: hit.matchScore } : {}),
+        });
+      }
+      smartSetsList = updated;
+      const nextBuilt = rebuildCandidates(timeline, camNow);
+      if (!selectionEdited && nextBuilt.bestIdx >= 0) {
+        selectedCandIdx = nextBuilt.bestIdx;
+        const picked = candidates[selectedCandIdx];
+        if (picked) {
+          inMs = clamp(picked.startMs, minMs, maxMs);
+          outMs = clamp(picked.endMs, inMs + 3_000, maxMs);
+          cursorMs = Math.round((inMs + outMs) / 2);
+          const { winStart, winEnd } = currentWindow();
+          if (inMs < winStart || outMs > winEnd) zoomToClip('both_set');
+        }
+      }
+    }
+    if (res.dailyCapHit || res.quotaPaused) {
+      if (!silent || !capToastShown) {
+        capToastShown = true;
+        toast(res.error || 'Gemini API spend cap reached — showing local verified lifts');
+      }
+    } else if (!silent && !res.ok && res.error) {
+      toast(res.error);
+    } else if (!silent && res.results.length) {
+      toast(`Labeled ${res.results.length} lift${res.results.length === 1 ? '' : 's'}`);
+    }
+    renderGymCam();
+  };
+
   const selectCamera = async (camName: string): Promise<void> => {
     const gen = ++loadGen;
     stopStagePlay(true);
@@ -1609,6 +1725,8 @@ export async function openSetVideoSheet(
     loadingCam = true;
     scanningLifts = false;
     identifyingLifts = false;
+    showAfterCheck = false;
+    hiddenAfterCount = 0;
     timelineErr = null;
     sheetStep = 'browse';
     smartSetsList = [];
@@ -1647,15 +1765,8 @@ export async function openSetVideoSheet(
       maxMs,
     );
     const targetWeightLb = t.set.w != null ? Math.round(t.set.w / KG_PER_LB) : null;
-    const candOpts = {
-      includeRawMotion: false,
-      targetExId: ex.id,
-      targetExName: ex.name,
-      targetReps: t.set.r ?? null,
-      targetWeightLb,
-    };
-    const built = buildTimelineCandidates(tl, camName, bracket, sessionLinkedRefs(), smartSetsList, candOpts);
-    candidates = built.candidates;
+    const maxStartMs = maxStartMsForSet();
+    const built = rebuildCandidates(tl, camName);
     selectedCandIdx = built.bestIdx;
     customWin = null;
     zoomMode = minMs && maxMs ? 'bracket' : 'all';
@@ -1697,6 +1808,7 @@ export async function openSetVideoSheet(
         aroundMs: bracket.estimatedMs,
         windowStartMs: bracket.bracketStartMs,
         windowEndMs: bracket.bracketEndMs,
+        maxStartMs,
         minDurSec: 5,
         claimedSpans: sameCamClaimedSpans,
         verifiedOnly: true,
@@ -1704,8 +1816,7 @@ export async function openSetVideoSheet(
         if (gen !== loadGen || !sh.el.isConnected || selectedCam !== camName) return;
         scanningLifts = false;
         smartSetsList = smart as SmartSetCandidateLike[];
-        const nextBuilt = buildTimelineCandidates(tl, camName, bracket, sessionLinkedRefs(), smartSetsList, candOpts);
-        candidates = nextBuilt.candidates;
+        const nextBuilt = rebuildCandidates(tl, camName);
         if (!selectionEdited && sheetStep === 'browse' && nextBuilt.bestIdx >= 0) {
           const picked = candidates[nextBuilt.bestIdx];
           if (picked && picked.kind !== 'burst') {
@@ -1719,6 +1830,12 @@ export async function openSetVideoSheet(
           }
         }
         renderGymCam();
+        // Auto-ID any unlabeled verified lifts via 5-frame JPEG strip (once per camera load, cached on OptiPlex)
+        const needsId = candidates.some((c) => !c.ownerTag && c.kind === 'smart_set' && !c.aiIdentified);
+        if (needsId && autoIdGen !== gen && !capToastShown) {
+          autoIdGen = gen;
+          void runIdentifyCandidates(camName, gen, true);
+        }
       }).catch(() => {
         if (gen !== loadGen || !sh.el.isConnected || selectedCam !== camName) return;
         scanningLifts = false;
@@ -1983,96 +2100,24 @@ export async function openSetVideoSheet(
       return;
     }
 
+    if (el.closest('[data-sshowlater]') && timeline && selectedCam) {
+      showAfterCheck = true;
+      const nextBuilt = rebuildCandidates(timeline, selectedCam);
+      if (selectedCandIdx < 0 && nextBuilt.bestIdx >= 0) selectedCandIdx = nextBuilt.bestIdx;
+      renderGymCam();
+      return;
+    }
+
+    if (el.closest('[data-shidelater]') && timeline && selectedCam) {
+      showAfterCheck = false;
+      const nextBuilt = rebuildCandidates(timeline, selectedCam);
+      if (selectedCandIdx >= candidates.length) selectedCandIdx = nextBuilt.bestIdx;
+      renderGymCam();
+      return;
+    }
+
     if (el.closest('[data-sidentify]') && !identifyingLifts && selectedCam && timeline) {
-      const gen = loadGen;
-      const camNow = selectedCam;
-      const toId = candidates
-        .filter((c) => !c.ownerTag && c.kind === 'smart_set' && !c.aiIdentified)
-        .map((c) => ({
-          startMs: c.startMs,
-          endMs: c.endMs,
-          ...(c.repCount != null ? { repCount: c.repCount } : {}),
-          ...(c.posture ? { posture: c.posture } : {}),
-        }));
-      if (!toId.length) return;
-      identifyingLifts = true;
-      renderGymCam();
-      const workoutExercises = t.session.exs.map((se) => {
-        const meta = lifts.exOrStub(se.exId);
-        const wStrs = se.sets
-          .filter((st) => st.done && st.kind !== 'w')
-          .map((st) => {
-            const wLb = st.w != null ? Math.round(st.w / KG_PER_LB) : null;
-            if (wLb && st.r) return `${wLb}x${st.r}`;
-            return st.r ? `${st.r} reps` : '';
-          })
-          .filter(Boolean)
-          .slice(0, 5);
-        return {
-          exId: se.exId,
-          exName: meta.name,
-          equip: meta.equip,
-          workingSummary: wStrs.join(', '),
-        };
-      });
-      const res = await gymCam.identifySmartSets(sid, {
-        camera: camNow,
-        candidates: toId,
-        workoutExercises,
-        targetSet: {
-          exId: ex.id,
-          exName: ex.name,
-          reps: t.set.r ?? null,
-          weightLb: t.set.w != null ? Math.round(t.set.w / KG_PER_LB) : null,
-        },
-      });
-      if (gen !== loadGen || !sh.el.isConnected || selectedCam !== camNow) return;
-      identifyingLifts = false;
-      if (res.results.length) {
-        const updated: SmartSetCandidateLike[] = [];
-        for (const sm of smartSetsList) {
-          const hit = res.results.find((r) => Math.abs(r.startMs - sm.startMs) < 1500 && Math.abs(r.endMs - sm.endMs) < 1500);
-          if (!hit) { updated.push(sm); continue; }
-          if (!hit.isLift) continue; // Remove AI-confirmed non-lifts
-          updated.push({
-            ...sm,
-            aiIdentified: true,
-            exId: hit.exId,
-            exName: hit.exName,
-            isWarmup: hit.isWarmup,
-            weightLb: hit.estimatedWeightLb ?? null,
-            ...(hit.matchScore != null ? { matchScore: hit.matchScore } : {}),
-          });
-        }
-        smartSetsList = updated;
-        const nextBuilt = buildTimelineCandidates(timeline, camNow, bracket, sessionLinkedRefs(), smartSetsList, {
-          includeRawMotion: false,
-          targetExId: ex.id,
-          targetExName: ex.name,
-          targetReps: t.set.r ?? null,
-          targetWeightLb: t.set.w != null ? Math.round(t.set.w / KG_PER_LB) : null,
-        });
-        candidates = nextBuilt.candidates;
-        if (!selectionEdited && nextBuilt.bestIdx >= 0) {
-          selectedCandIdx = nextBuilt.bestIdx;
-          const picked = candidates[selectedCandIdx];
-          if (picked) {
-            inMs = clamp(picked.startMs, minMs, maxMs);
-            outMs = clamp(picked.endMs, inMs + 3_000, maxMs);
-            cursorMs = Math.round((inMs + outMs) / 2);
-            const { winStart, winEnd } = currentWindow();
-            if (inMs < winStart || outMs > winEnd) zoomToClip('both_set');
-          }
-        }
-      }
-      if (res.quotaPaused) {
-        toast('Gemini API spend cap reached — showing local verified lifts');
-      } else if (!res.ok && res.error) {
-        toast(res.error);
-      } else if (res.results.length) {
-        toast(`Labeled ${res.results.length} lift${res.results.length === 1 ? '' : 's'}`);
-      }
-      renderGymCam();
+      void runIdentifyCandidates(selectedCam, loadGen, false);
       return;
     }
 
