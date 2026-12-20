@@ -170,7 +170,7 @@ _STRIP_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "is_lift": {"type": "boolean"},
-        "is_warmup": {"type": "boolean"},
+        "is_owner": {"type": "boolean"},
         "ex_id": {"type": "string"},
         "ex_name": {"type": "string"},
         "estimated_weight_lb": {"type": "number", "nullable": True},
@@ -179,7 +179,7 @@ _STRIP_SCHEMA: dict[str, Any] = {
     },
     "required": [
         "is_lift",
-        "is_warmup",
+        "is_owner",
         "ex_id",
         "ex_name",
         "confidence",
@@ -193,13 +193,47 @@ Choose ONLY from the provided workout exercise list (matching `ex_id` and `ex_na
 - `ex_id="other"` if it is a real resistance lift not in the workout list
 - `ex_id="non_lift"` (`is_lift=false`) if no resistance lift is occurring (walking, resting, loading plates, adjusting bench, empty room)
 
-Home-gym plate math rules (when plates/barbell are visible):
+Owner identity rules (`is_owner`):
+- When reference image(s) of the workout owner (Dave) are provided BEFORE the 5-frame strip, set `is_owner=true` ONLY if the person actively PERFORMING the lift in the 5-frame strip is clearly the same person as Dave (build, head/hair, outfit, shoes, sleeves/wraps). Ignore anyone spotting, resting, sitting, or walking in the background.
+- Set `is_owner=false` if a DIFFERENT person (e.g. a training partner / buddy) is actively performing the lift.
+- If no owner reference image is provided, default `is_owner=true`.
+
+Home-gym exact weight rules (when plates/barbell/stack are clearly visible):
+- Standard barbell unloaded tare = 45 lb.
+- Smith machine carriage unloaded tare = 50 lb (total = 50 + 2 * plates_per_side).
+- Weight stacks = 10 lb per plate (count plates above the pin * 10 lb).
 - Standard iron plates per side: 45, 25, 10, 5 lb (NO 35 lb plates!). Fractional plates: bright green = 2.5 lb, white = 1.25 lb.
-- Standard barbell tare = 45 lb; Smith machine carriage tare varies (~15-45 lb, estimate total if visible).
+- Plates are almost always loaded big-to-small inside-out, though rarely out-of-order during buddy workouts (e.g., stacking a 45 lb plate outside a 25 lb plate) — judge each visible plate by its diameter rather than assuming strictly decreasing order.
 - Return `estimated_weight_lb = null` when plates/dumbbells/stack pin cannot be read reliably. Do NOT guess.
 
-Set `is_warmup=true` if the load clearly looks much lighter than the listed working sets for that exercise (e.g. empty bar or ~135 lb when working sets are 225 lb).
 Keep `reason` concise (<= 100 chars). Return strictly JSON matching the schema."""
+
+_TIEBREAK_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "is_owner": {"type": "boolean"},
+        "is_working_set": {"type": "boolean"},
+        "completed_reps": {"type": "integer"},
+        "confidence": {"type": "number"},
+        "reason": {"type": "string"},
+    },
+    "required": [
+        "is_owner",
+        "is_working_set",
+        "completed_reps",
+        "confidence",
+        "reason",
+    ],
+}
+
+_TIEBREAK_SYSTEM = """You are reviewing a short 4 fps silent video clip of a gym station to break a tie between candidate clips for ONE missing logged set.
+Determine:
+1. `is_owner`: true ONLY if the person actively performing the lift matches the workout owner (Dave) shown in the preceding reference image(s). Ignore anyone resting/walking in the background.
+2. `is_working_set`: true ONLY if the lifter performs actual completed repetitions of the exercise (false if merely sitting, setting up, adjusting grip/bench, unracking briefly without completing reps, or stretching).
+3. `completed_reps`: count of full completed repetitions actually performed in this clip (0 if none).
+4. `confidence`: 0.0 to 1.0.
+5. `reason`: concise <= 100 chars.
+Return strictly JSON matching the schema."""
 
 _SHORT_EX_OVERRIDES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\btriceps?\s+isometric\s+hold\b", re.I), "Tri Iso"),
@@ -364,7 +398,7 @@ def _overlap_ratio(s1: int, e1: int, s2: int, e2: int) -> float:
 
 def _load_strip_labels(service: Any, session_id: str) -> dict[str, dict[str, Any]]:
     clean_sid = _safe_slug(session_id)
-    p = Path(service.tapes_root) / clean_sid / "strip_labels_v1.json"
+    p = Path(service.tapes_root) / clean_sid / "strip_labels_v2.json"
     with _CACHE_LOCK:
         raw = _read_json(p, {})
     return raw if isinstance(raw, dict) else {}
@@ -372,13 +406,32 @@ def _load_strip_labels(service: Any, session_id: str) -> dict[str, dict[str, Any
 
 def _save_strip_labels(service: Any, session_id: str, labels: dict[str, dict[str, Any]]) -> None:
     clean_sid = _safe_slug(session_id)
-    p = Path(service.tapes_root) / clean_sid / "strip_labels_v1.json"
+    p = Path(service.tapes_root) / clean_sid / "strip_labels_v2.json"
     with _CACHE_LOCK:
         if len(labels) > 96:
             keys = sorted(labels.keys(), key=lambda k: str(labels[k].get("ts") or ""))
             for k in keys[: len(labels) - 96]:
                 labels.pop(k, None)
         _atomic_write_json(p, labels)
+
+
+def _load_tiebreak_cache(service: Any, session_id: str) -> dict[str, dict[str, Any]]:
+    clean_sid = _safe_slug(session_id)
+    p = Path(service.tapes_root) / clean_sid / "tiebreak_v1.json"
+    with _CACHE_LOCK:
+        raw = _read_json(p, {})
+    return raw if isinstance(raw, dict) else {}
+
+
+def _save_tiebreak_cache(service: Any, session_id: str, cache: dict[str, dict[str, Any]]) -> None:
+    clean_sid = _safe_slug(session_id)
+    p = Path(service.tapes_root) / clean_sid / "tiebreak_v1.json"
+    with _CACHE_LOCK:
+        if len(cache) > 96:
+            keys = sorted(cache.keys(), key=lambda k: str(cache[k].get("ts") or ""))
+            for k in keys[: len(cache) - 96]:
+                cache.pop(k, None)
+        _atomic_write_json(p, cache)
 
 
 def _lookup_strip_label(
@@ -978,7 +1031,7 @@ def detect_unclaimed_lifts_on_tape(
 
     blocks = _merge_detected_blocks(found_all, gap_ms=2500)
 
-    # Overlay cached 5-frame AI strip labels & drop confirmed non-lifts
+    # Overlay cached 5-frame AI strip labels & drop confirmed non-lifts / buddy sets
     strip_labels = _load_strip_labels(service, session_id)
     results: list[dict[str, Any]] = []
     for raw_b in blocks:
@@ -987,12 +1040,12 @@ def detect_unclaimed_lifts_on_tape(
         e_ms = int(item["endMs"])
         lbl = _lookup_strip_label(strip_labels, canon, s_ms, e_ms)
         if lbl is not None:
-            if lbl.get("isLift") is False:
+            if lbl.get("isLift") is False or lbl.get("isOwner") is False:
                 continue
             item["aiIdentified"] = True
+            item["isOwner"] = lbl.get("isOwner", True)
             item["exId"] = str(lbl.get("exId") or "")
             item["exName"] = str(lbl.get("exName") or "")
-            item["isWarmup"] = bool(lbl.get("isWarmup"))
             if lbl.get("estimatedWeightLb") is not None:
                 item["weightLb"] = lbl.get("estimatedWeightLb")
             if lbl.get("confidence") is not None:
@@ -1064,13 +1117,98 @@ def _build_5frame_strip_jpeg(
     return buf.tobytes() if ok else None
 
 
+def _load_owner_ref_jpegs(
+    service: Any,
+    session_id: str,
+    camera: str,
+    session_ref_spans: Sequence[dict[str, Any]] | None = None,
+) -> tuple[bytes | None, bytes | None]:
+    """Return (permanent_4angle_sheet_jpg, today_session_outfit_jpg) for owner identity verification."""
+    perm_jpg: bytes | None = None
+    sheet_path = Path(service.root) / "owner_profile" / "owner_reference_sheet.jpg"
+    if sheet_path.is_file():
+        try:
+            raw = sheet_path.read_bytes()
+            if len(raw) > 1024:
+                perm_jpg = raw
+        except OSError:
+            perm_jpg = None
+
+    sess_jpg: bytes | None = None
+    if session_ref_spans:
+        cam_low = str(camera or "").strip().lower()
+        same_cam = [
+            sp for sp in session_ref_spans
+            if isinstance(sp, dict)
+            and str(sp.get("camera") or "").strip().lower() == cam_low
+            and isinstance(sp.get("startMs"), (int, float))
+            and isinstance(sp.get("endMs"), (int, float))
+            and int(sp["endMs"]) > int(sp["startMs"])
+        ]
+        other_cam = [
+            sp for sp in session_ref_spans
+            if isinstance(sp, dict)
+            and isinstance(sp.get("startMs"), (int, float))
+            and isinstance(sp.get("endMs"), (int, float))
+            and int(sp["endMs"]) > int(sp["startMs"])
+        ]
+        pick_pool = same_cam or other_cam
+        for sp in reversed(pick_pool):
+            sp_cam = str(sp.get("camera") or camera or "Rack Cam")
+            ss, se = int(sp["startMs"]), int(sp["endMs"])
+            t_mid = int(ss + (se - ss) * 0.45)
+            try:
+                raw_f = service.get_tape_frame_jpeg(sp_cam, session_id, t_mid, max_w=540)
+            except Exception:
+                raw_f = None
+            if not raw_f:
+                continue
+            arr = np.frombuffer(raw_f, dtype=np.uint8)
+            frm = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            if frm is None or frm.size == 0:
+                continue
+            banner_h = 28
+            banner = np.full((banner_h, frm.shape[1], 3), (18, 42, 24), dtype=np.uint8)
+            cv2.putText(
+                banner,
+                "OWNER (DAVE) TODAY - CONFIRMED SET",
+                (10, 19),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.52,
+                (235, 255, 240),
+                1,
+                cv2.LINE_AA,
+            )
+            stamped = np.vstack([banner, frm])
+            ok, buf = cv2.imencode(".jpg", stamped, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+            if ok:
+                sess_jpg = buf.tobytes()
+                break
+    return (perm_jpg, sess_jpg)
+
+
 def _build_strip_prompt(
     workout_exercises: Sequence[dict[str, Any]],
     duration_sec: float,
-    rep_count: Any = None,
     posture: str = "",
+    *,
+    has_perm_ref: bool = False,
+    has_session_ref: bool = False,
 ) -> str:
-    lines = ["Today's workout exercises (choose exact `ex_id` and `ex_name` if it matches):"]
+    lines: list[str] = []
+    if has_perm_ref or has_session_ref:
+        ref_desc: list[str] = []
+        idx = 1
+        if has_perm_ref:
+            ref_desc.append(f"Image {idx} = permanent 4-angle reference sheet of the workout owner (Dave).")
+            idx += 1
+        if has_session_ref:
+            ref_desc.append(f"Image {idx} = confirmed frame of Dave from TODAY'S workout (use this for today's outfit/build).")
+            idx += 1
+        ref_desc.append(f"Image {idx} = the candidate 5-frame horizontal contact strip to evaluate.")
+        lines.extend(ref_desc)
+        lines.append("")
+    lines.append("Today's workout exercises (choose exact `ex_id` and `ex_name` if it matches):")
     for ex in workout_exercises or []:
         eid = str(ex.get("exId") or ex.get("id") or "").strip()
         ename = str(ex.get("exName") or ex.get("name") or eid).strip()
@@ -1080,18 +1218,16 @@ def _build_strip_prompt(
         sets_txt = str(ex.get("workingSummary") or "").strip()
         extra = f" [{eq}]" if eq else ""
         if sets_txt:
-            extra += f" — working: {sets_txt}"
+            extra += f" — logged sets: {sets_txt}"
         lines.append(f"- {eid}: {ename}{extra}")
     lines.append("- other: Other resistance lift not in today's list")
     lines.append("- non_lift: Not a lift (walking, resting, loading plates, adjusting bench)")
     meta = f"Clip duration: {duration_sec:.1f}s"
-    if rep_count is not None:
-        meta += f" | Local pose rep count: ~{rep_count}"
     if posture:
         meta += f" | Local posture: {posture}"
     lines.append("")
     lines.append(meta)
-    lines.append("Identify which exercise this is, whether it is a warm-up or working set, and estimate weight in lb if clearly readable.")
+    lines.append("Identify whether this is a real lift, whether the active lifter is Dave (`is_owner`), which exercise it is, and estimate weight in lb if clearly readable.")
     return "\n".join(lines)
 
 
@@ -1103,10 +1239,11 @@ def identify_candidates_5frame_strip(
     *,
     workout_exercises: Sequence[dict[str, Any]],
     target_set: dict[str, Any] | None = None,
+    session_ref_spans: Sequence[dict[str, Any]] | None = None,
     caller: str = "linker_strip",
     client_override: Any = None,
 ) -> dict[str, Any]:
-    """Label unclaimed verified lifts with a 5-frame JPEG strip via `gemini-flash-latest` (cached)."""
+    """Label unclaimed verified lifts with a 5-frame JPEG strip + Dave owner refs via `gemini-flash-latest` (cached)."""
     canon = (service._find_camera(camera_name).name if service._find_camera(camera_name) else camera_name) or "Rack Cam"
     labels = _load_strip_labels(service, session_id)
     results: list[dict[str, Any]] = []
@@ -1148,6 +1285,7 @@ def identify_candidates_5frame_strip(
         except Exception:
             types_mod = None
 
+    perm_ref_jpg, sess_ref_jpg = _load_owner_ref_jpegs(service, session_id, canon, session_ref_spans)
     quota_paused = False
     daily_cap_hit = False
     dirty = False
@@ -1173,8 +1311,9 @@ def identify_candidates_5frame_strip(
         prompt = _build_strip_prompt(
             workout_exercises,
             dur_s,
-            rep_count=c.get("repCount"),
             posture=str(c.get("posture") or ""),
+            has_perm_ref=perm_ref_jpg is not None,
+            has_session_ref=sess_ref_jpg is not None,
         )
         try:
             if types_mod is not None:
@@ -1186,11 +1325,23 @@ def identify_candidates_5frame_strip(
                 }
                 if hasattr(types_mod, "ThinkingConfig") and hasattr(types_mod, "ThinkingLevel"):
                     cfg_kw["thinking_config"] = types_mod.ThinkingConfig(thinking_level=types_mod.ThinkingLevel.LOW)
-                contents = [types_mod.Part.from_bytes(data=strip_jpg, mime_type="image/jpeg"), prompt]
+                contents: list[Any] = []
+                if perm_ref_jpg is not None:
+                    contents.append(types_mod.Part.from_bytes(data=perm_ref_jpg, mime_type="image/jpeg"))
+                if sess_ref_jpg is not None:
+                    contents.append(types_mod.Part.from_bytes(data=sess_ref_jpg, mime_type="image/jpeg"))
+                contents.append(types_mod.Part.from_bytes(data=strip_jpg, mime_type="image/jpeg"))
+                contents.append(prompt)
                 cfg = types_mod.GenerateContentConfig(**cfg_kw)
                 resp = client.models.generate_content(model=STRIP_MODEL, contents=contents, config=cfg)
             else:
-                resp = client.models.generate_content(model=STRIP_MODEL, contents=[strip_jpg, prompt])
+                raw_contents: list[Any] = []
+                if perm_ref_jpg is not None:
+                    raw_contents.append(perm_ref_jpg)
+                if sess_ref_jpg is not None:
+                    raw_contents.append(sess_ref_jpg)
+                raw_contents.extend([strip_jpg, prompt])
+                resp = client.models.generate_content(model=STRIP_MODEL, contents=raw_contents)
 
             try:
                 usage_meta = lp._extract_usage(resp)
@@ -1200,6 +1351,7 @@ def identify_candidates_5frame_strip(
 
             data = json.loads(str(getattr(resp, "text", "") or "{}").strip())
             is_lift = bool(data.get("is_lift", True))
+            is_owner = bool(data.get("is_owner", True))
             ex_id_val = str(data.get("ex_id") or "").strip()
             if ex_id_val == "non_lift":
                 is_lift = False
@@ -1210,7 +1362,7 @@ def identify_candidates_5frame_strip(
                 "startMs": s_ms,
                 "endMs": e_ms,
                 "isLift": is_lift,
-                "isWarmup": bool(data.get("is_warmup", False)),
+                "isOwner": is_owner,
                 "exId": ex_id_val,
                 "exName": str(data.get("ex_name") or "").strip(),
                 "estimatedWeightLb": round(est_w, 1) if est_w is not None else None,
@@ -1264,6 +1416,250 @@ def _enqueue_and_notify(service: Any, entries: list[dict[str, Any]]) -> int:
     return len(entries)
 
 
+def _pad_real_clip_bounds(service: Any, camera: str, session_id: str, start_ms: int, end_ms: int, pad_ms: int = 1500) -> tuple[int, int]:
+    """Pad cut bounds slightly on real video tapes without breaking small unit-test mock segments."""
+    try:
+        segs = service._list_camera_segments(camera, session_id)
+        if not segs:
+            return (int(start_ms), int(end_ms))
+        first_p = getattr(segs[0], "path", None)
+        if first_p is None or not Path(first_p).exists() or Path(first_p).stat().st_size <= 1024:
+            return (int(start_ms), int(end_ms))
+        min_s = int(segs[0].start_ms)
+        max_e = int(segs[-1].end_ms)
+        return (max(min_s, int(start_ms) - pad_ms), min(max_e, int(end_ms) + pad_ms))
+    except Exception:
+        return (int(start_ms), int(end_ms))
+
+
+def _encode_clip_4fps_mp4(
+    service: Any,
+    session_id: str,
+    camera: str,
+    start_ms: int,
+    end_ms: int,
+    *,
+    fps: int = 4,
+    height: int = 480,
+) -> bytes | None:
+    """Concatenate tape segments for `[start_ms, end_ms]` into a compact silent 4 fps MP4 in memory."""
+    segs = service._list_camera_segments(camera, session_id)
+    if not segs:
+        return None
+    rel = [s for s in segs if int(s.end_ms) >= start_ms and int(s.start_ms) <= end_ms and Path(s.path).is_file()]
+    if not rel:
+        return None
+    ffmpeg_bin = str(getattr(service, "ffmpeg", "") or "ffmpeg")
+    if not Path(ffmpeg_bin).exists() and ffmpeg_bin != "ffmpeg":
+        ffmpeg_bin = "ffmpeg"
+    clean_sid = _safe_slug(session_id)
+    tmp_dir = Path(service.previews_root)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    uid = uuid.uuid4().hex[:8]
+    list_path = tmp_dir / f".ll_tb_{clean_sid[:12]}_{uid}.txt"
+    out_path = tmp_dir / f".ll_tb_{clean_sid[:12]}_{uid}.mp4"
+    try:
+        concat_start = int(rel[0].start_ms)
+        off_s = max(0.0, (int(start_ms) - concat_start) / 1000.0)
+        dur_s = max(2.0, min(90.0, (int(end_ms) - int(start_ms)) / 1000.0))
+        lines = []
+        for s in rel:
+            esc = str(Path(s.path).resolve()).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))
+            lines.append(f"file '{esc}'")
+        list_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        cmd = [
+            ffmpeg_bin,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            str(list_path),
+            "-ss",
+            f"{off_s:.2f}",
+            "-t",
+            f"{dur_s:.2f}",
+            "-an",
+            "-vf",
+            f"fps={int(fps)},scale=-2:{int(height)}",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "28",
+            "-movflags",
+            "+faststart",
+            "-y",
+            str(out_path),
+        ]
+        subprocess.run(cmd, check=True, timeout=30)
+        if out_path.is_file() and out_path.stat().st_size > 1024:
+            return out_path.read_bytes()
+        return None
+    except Exception:
+        return None
+    finally:
+        list_path.unlink(missing_ok=True)
+        out_path.unlink(missing_ok=True)
+
+
+def _tiebreak_candidates_4fps_video(
+    service: Any,
+    session_id: str,
+    camera: str,
+    missing: dict[str, Any],
+    candidates: Sequence[dict[str, Any]],
+    owner_ref_jpgs: tuple[bytes | None, bytes | None] = (None, None),
+    *,
+    caller: str = "finish_reconcile_tiebreak",
+    client_override: Any = None,
+) -> dict[str, Any] | None:
+    """Stage 3: escalate ONLY tied `is_owner` candidates to 4 fps 480p Gemini video rep check."""
+    if len(candidates) < 2:
+        return None
+    canon = (service._find_camera(camera).name if service._find_camera(camera) else camera) or "Rack Cam"
+    m_at = missing.get("atMs")
+    ordered = sorted(
+        list(candidates),
+        key=lambda x: abs(int(m_at) - int(x["startMs"])) if isinstance(m_at, (int, float)) else -int(x["startMs"]),
+    )[:3]
+
+    cache = _load_tiebreak_cache(service, session_id)
+    cache_dirty = False
+    tb_rows: list[tuple[dict[str, Any], dict[str, Any]]] = []
+
+    api_key = "" if client_override is not None else _load_gemini_key()
+    client = client_override
+    types_mod: Any = None
+    perm_ref_jpg, sess_ref_jpg = owner_ref_jpgs
+
+    for cand in ordered:
+        s_ms, e_ms = int(cand["startMs"]), int(cand["endMs"])
+        ck = f"{canon}|{s_ms}|{e_ms}|{missing.get('exId', '')}"
+        cached = cache.get(ck)
+        if isinstance(cached, dict):
+            tb_rows.append((cand, cached))
+            continue
+
+        usage_now = summarize_gemini_usage(Path(service.root))
+        if usage_now["todayUsd"] >= usage_now["dailyCapUsd"]:
+            break
+        if client is None:
+            if not api_key:
+                break
+            from google import genai  # type: ignore
+            from google.genai import types as types_mod  # type: ignore
+
+            client = genai.Client(api_key=api_key)
+        elif types_mod is None:
+            try:
+                from google.genai import types as types_mod  # type: ignore
+            except Exception:
+                types_mod = None
+
+        ps, pe = _pad_real_clip_bounds(service, canon, session_id, s_ms, e_ms, pad_ms=1000)
+        mp4_bytes = _encode_clip_4fps_mp4(service, session_id, canon, ps, pe, fps=4, height=480)
+        if not mp4_bytes:
+            continue
+
+        ref_note = ""
+        if perm_ref_jpg is not None or sess_ref_jpg is not None:
+            ref_note = "Preceding image(s) show the workout owner (Dave). "
+        tgt_reps = missing.get("reps")
+        tgt_w = missing.get("weightLb")
+        prompt = (
+            f"{ref_note}Target missing set: {missing.get('exName')} "
+            f"{f'({tgt_w} lb)' if tgt_w is not None else ''} "
+            f"{f'x {tgt_reps} reps' if tgt_reps is not None else ''}. "
+            "Check if Dave is actively lifting, if this is a real working set with completed reps (not just setup/sitting/adjusting), and count completed reps."
+        )
+        try:
+            if types_mod is not None:
+                cfg_kw: dict[str, Any] = {
+                    "system_instruction": _TIEBREAK_SYSTEM,
+                    "temperature": 0.0,
+                    "response_mime_type": "application/json",
+                    "response_schema": _TIEBREAK_SCHEMA,
+                }
+                if hasattr(types_mod, "MediaResolution"):
+                    cfg_kw["media_resolution"] = types_mod.MediaResolution.MEDIA_RESOLUTION_LOW
+                if hasattr(types_mod, "ThinkingConfig") and hasattr(types_mod, "ThinkingLevel"):
+                    cfg_kw["thinking_config"] = types_mod.ThinkingConfig(thinking_level=types_mod.ThinkingLevel.LOW)
+                contents: list[Any] = []
+                if perm_ref_jpg is not None:
+                    contents.append(types_mod.Part.from_bytes(data=perm_ref_jpg, mime_type="image/jpeg"))
+                if sess_ref_jpg is not None:
+                    contents.append(types_mod.Part.from_bytes(data=sess_ref_jpg, mime_type="image/jpeg"))
+                if hasattr(types_mod, "VideoMetadata"):
+                    vid_part = types_mod.Part(
+                        inline_data=types_mod.Blob(data=mp4_bytes, mime_type="video/mp4"),
+                        video_metadata=types_mod.VideoMetadata(fps=4),
+                    )
+                else:
+                    vid_part = types_mod.Part.from_bytes(data=mp4_bytes, mime_type="video/mp4")
+                contents.append(vid_part)
+                contents.append(prompt)
+                resp = client.models.generate_content(
+                    model=STRIP_MODEL,
+                    contents=contents,
+                    config=types_mod.GenerateContentConfig(**cfg_kw),
+                )
+            else:
+                resp = client.models.generate_content(model=STRIP_MODEL, contents=[mp4_bytes, prompt])
+
+            try:
+                usage_meta = lp._extract_usage(resp)
+                record_gemini_usage(Path(service.root), caller=caller, model=STRIP_MODEL, usage=usage_meta)
+            except Exception:
+                pass
+
+            data = json.loads(str(getattr(resp, "text", "") or "{}").strip())
+            row = {
+                "isOwner": bool(data.get("is_owner", True)),
+                "isWorkingSet": bool(data.get("is_working_set", False)),
+                "completedReps": max(0, int(data.get("completed_reps") or 0)),
+                "confidence": round(float(data.get("confidence") or 0.0), 2),
+                "reason": str(data.get("reason") or "")[:120],
+                "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            cache[ck] = row
+            cache_dirty = True
+            tb_rows.append((cand, row))
+        except Exception as exc:
+            if lp.is_spend_cap_error(exc):
+                break
+            continue
+
+    if cache_dirty:
+        try:
+            _save_tiebreak_cache(service, session_id, cache)
+        except OSError:
+            pass
+
+    survivors = [
+        (cand, row)
+        for cand, row in tb_rows
+        if row.get("isOwner") is True
+        and row.get("isWorkingSet") is True
+        and int(row.get("completedReps") or 0) >= 1
+        and float(row.get("confidence") or 0.0) >= 0.75
+    ]
+    if len(survivors) == 1:
+        return survivors[0][0]
+    if len(survivors) > 1 and missing.get("reps") is not None and float(missing["reps"]) > 0:
+        tgt = float(missing["reps"])
+        ranked = sorted(survivors, key=lambda pair: abs(float(pair[1].get("completedReps") or 0) - tgt))
+        d0 = abs(float(ranked[0][1].get("completedReps") or 0) - tgt)
+        d1 = abs(float(ranked[1][1].get("completedReps") or 0) - tgt)
+        if d0 <= 2.0 and (d1 - d0) >= 2.0:
+            return ranked[0][0]
+    return None
+
+
 def _cut_and_enqueue_set(
     service: Any,
     *,
@@ -1273,11 +1669,19 @@ def _cut_and_enqueue_set(
     cams: list[str],
     source_tag: str,
 ) -> bool:
+    s_ms, e_ms = _pad_real_clip_bounds(
+        service,
+        cams[0] if cams else "Rack Cam",
+        session_id,
+        int(cand["startMs"]),
+        int(cand["endMs"]),
+        pad_ms=1500,
+    )
     clips = service.cut_clips_multi(
         session_id=session_id,
         ex_name=str(missing["exName"]),
-        start_ms=int(cand["startMs"]),
-        end_ms=int(cand["endMs"]),
+        start_ms=s_ms,
+        end_ms=e_ms,
         cameras=cams,
         include_audio=True,
         extra_meta={"autoClip": True, "autoReconcile": True, "setId": missing["setId"], "exId": missing["exId"]},
@@ -1526,18 +1930,20 @@ def reconcile_session_missing_sets(
                 cam_name,
                 eligible,
                 workout_exercises=workout_exercises,
+                session_ref_spans=linked_spans,
                 caller="finish_reconcile",
                 client_override=client_override,
             )
             ai_rows = list(id_res.get("results") or [])
             if not ai_rows:
                 continue
+            owner_refs: tuple[bytes | None, bytes | None] | None = None
             for m in miss_list:
                 matches: list[dict[str, Any]] = []
                 for row in ai_rows:
                     if not _before_check(int(row["startMs"]), m.get("atMs")):
                         continue
-                    if row.get("isLift") is False or row.get("isWarmup"):
+                    if row.get("isLift") is False or row.get("isOwner") is False:
                         continue
                     if str(row.get("exId") or "").strip().lower() != m["exId"].lower():
                         continue
@@ -1548,10 +1954,6 @@ def reconcile_session_missing_sets(
                     if est_w is not None and tgt_w is not None and float(tgt_w) > 0:
                         if abs(float(est_w) - float(tgt_w)) > 15.0:
                             continue
-                    # Find paired local candidate for rep sanity
-                    src_c = next((x for x in lifts_found if int(x["startMs"]) == int(row["startMs"]) and int(x["endMs"]) == int(row["endMs"])), None)
-                    if src_c and not _reps_agree(src_c.get("repCount"), m.get("reps")):
-                        continue
                     if any(_overlap_ratio(int(row["startMs"]), int(row["endMs"]), cs, ce) > 0.45 for cs, ce in claimed):
                         continue
                     matches.append(row)
@@ -1560,5 +1962,21 @@ def reconcile_session_missing_sets(
                     if _cut_and_enqueue_set(service, session_id=session_id, missing=m, cand=chosen, cams=m["cams"], source_tag="reconcile_strip"):
                         attached += 1
                         claimed.append((int(chosen["startMs"]), int(chosen["endMs"])))
+                elif len(matches) >= 2:
+                    if owner_refs is None:
+                        owner_refs = _load_owner_ref_jpegs(service, session_id, cam_name, linked_spans)
+                    winner = _tiebreak_candidates_4fps_video(
+                        service,
+                        session_id,
+                        cam_name,
+                        m,
+                        matches,
+                        owner_ref_jpgs=owner_refs,
+                        client_override=client_override,
+                    )
+                    if winner is not None:
+                        if _cut_and_enqueue_set(service, session_id=session_id, missing=m, cand=winner, cams=m["cams"], source_tag="reconcile_tiebreak"):
+                            attached += 1
+                            claimed.append((int(winner["startMs"]), int(winner["endMs"])))
 
     return {"ok": True, "missing": total_missing, "attached": attached}

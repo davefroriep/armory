@@ -176,7 +176,7 @@ class TestLiftLinker(unittest.TestCase):
 
             fake_resp = SimpleNamespace(text=json.dumps({
                 "is_lift": True,
-                "is_warmup": False,
+                "is_owner": True,
                 "ex_id": "barbell-bench-press",
                 "ex_name": "Barbell Bench Press",
                 "estimated_weight_lb": 225,
@@ -274,7 +274,7 @@ class TestLiftLinker(unittest.TestCase):
             self.assertEqual(res_b, {"ok": True, "missing": 1, "attached": 1})
             self.assertEqual(len(svc_b.cut_calls), 1)
 
-            # Rule C
+            # Rule C (weight separates 135 lb light set from 225 lb target — no is_warmup needed)
             svc_c = _FakeService(tmp_path / "c", segs=segs, samples=[])
             two_lifts = [
                 {"startMs": t0 + 10_000, "endMs": t0 + 35_000, "repCount": 10, "posture": "supine", "durationSec": 25},
@@ -286,8 +286,8 @@ class TestLiftLinker(unittest.TestCase):
                     "ok": True,
                     "quotaPaused": False,
                     "results": [
-                        {"startMs": t0 + 10_000, "endMs": t0 + 35_000, "isLift": True, "isWarmup": True, "exId": "barbell-bench-press", "estimatedWeightLb": 135, "confidence": 0.9},
-                        {"startMs": t0 + 100_000, "endMs": t0 + 130_000, "isLift": True, "isWarmup": False, "exId": "barbell-bench-press", "estimatedWeightLb": 225, "confidence": 0.93},
+                        {"startMs": t0 + 10_000, "endMs": t0 + 35_000, "isLift": True, "isOwner": True, "exId": "barbell-bench-press", "estimatedWeightLb": 135, "confidence": 0.9},
+                        {"startMs": t0 + 100_000, "endMs": t0 + 130_000, "isLift": True, "isOwner": True, "exId": "barbell-bench-press", "estimatedWeightLb": 225, "confidence": 0.93},
                     ],
                 }),
             ):
@@ -305,7 +305,7 @@ class TestLiftLinker(unittest.TestCase):
             self.assertEqual(res_c, {"ok": True, "missing": 1, "attached": 1})
             self.assertEqual(svc_c.cut_calls[0]["start_ms"], t0 + 100_000)
 
-            # Ambiguous -> NO guess
+            # Ambiguous -> Stage 3 tiebreak returns None -> NO guess
             svc_d = _FakeService(tmp_path / "d", segs=segs, samples=[])
             with (
                 mock.patch.object(ll, "detect_unclaimed_lifts_on_tape", return_value=two_lifts),
@@ -313,10 +313,11 @@ class TestLiftLinker(unittest.TestCase):
                     "ok": True,
                     "quotaPaused": False,
                     "results": [
-                        {"startMs": t0 + 10_000, "endMs": t0 + 35_000, "isLift": True, "isWarmup": False, "exId": "barbell-bench-press", "estimatedWeightLb": 225, "confidence": 0.9},
-                        {"startMs": t0 + 100_000, "endMs": t0 + 130_000, "isLift": True, "isWarmup": False, "exId": "barbell-bench-press", "estimatedWeightLb": 225, "confidence": 0.9},
+                        {"startMs": t0 + 10_000, "endMs": t0 + 35_000, "isLift": True, "isOwner": True, "exId": "barbell-bench-press", "estimatedWeightLb": 225, "confidence": 0.9},
+                        {"startMs": t0 + 100_000, "endMs": t0 + 130_000, "isLift": True, "isOwner": True, "exId": "barbell-bench-press", "estimatedWeightLb": 225, "confidence": 0.9},
                     ],
                 }),
+                mock.patch.object(ll, "_tiebreak_candidates_4fps_video", return_value=None),
             ):
                 res_d = ll.reconcile_session_missing_sets(svc_d, {
                     "sessionId": "s_d",
@@ -438,7 +439,7 @@ class TestLiftLinker(unittest.TestCase):
             fake_resp = SimpleNamespace(
                 text=json.dumps({
                     "is_lift": True,
-                    "is_warmup": False,
+                    "is_owner": True,
                     "ex_id": "barbell-bench-press",
                     "ex_name": "Barbell Bench Press",
                     "estimated_weight_lb": 225,
@@ -493,8 +494,8 @@ class TestLiftLinker(unittest.TestCase):
                     "ok": True,
                     "quotaPaused": False,
                     "results": [
-                        {"startMs": t_set1 - 30_000, "endMs": t_set1 - 5_000, "isLift": True, "isWarmup": False, "exId": "smith-machine-row", "estimatedWeightLb": 160, "confidence": 0.92},
-                        {"startMs": t_set2 - 35_000, "endMs": t_set2 - 10_000, "isLift": True, "isWarmup": False, "exId": "smith-machine-incline-press", "estimatedWeightLb": 190, "confidence": 0.94},
+                        {"startMs": t_set1 - 30_000, "endMs": t_set1 - 5_000, "isLift": True, "isOwner": True, "exId": "smith-machine-row", "estimatedWeightLb": 160, "confidence": 0.92},
+                        {"startMs": t_set2 - 35_000, "endMs": t_set2 - 10_000, "isLift": True, "isOwner": True, "exId": "smith-machine-incline-press", "estimatedWeightLb": 190, "confidence": 0.94},
                     ],
                 }),
             ):
@@ -521,6 +522,92 @@ class TestLiftLinker(unittest.TestCase):
             self.assertEqual([c.get("around_ms") for c in calls], [t_set1, t_set2])
             self.assertEqual(res, {"ok": True, "missing": 2, "attached": 2})
             self.assertEqual(len(svc.cut_calls), 2)
+
+    def test_owner_filter_no_2fps_rep_veto_and_stage3_4fps_tiebreak(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            seg_p = tmp_path / "seg1.mp4"
+            seg_p.write_bytes(b"seg")
+            t0 = 1_700_000_000_000
+            segs = [_FakeSeg(seg_p, t0, t0 + 300_000)]
+
+            # 1) Buddy clip (isOwner=False) is dropped AND noisy 2 fps repCount=4 does NOT veto Dave's 10-rep row
+            svc_row = _FakeService(tmp_path / "row", segs=segs, samples=[])
+            two_rows = [
+                {"startMs": t0 + 10_000, "endMs": t0 + 25_000, "repCount": 4.0, "posture": "dynamic", "durationSec": 15},
+                {"startMs": t0 + 60_000, "endMs": t0 + 80_000, "repCount": 9.0, "posture": "dynamic", "durationSec": 20},
+            ]
+            with (
+                mock.patch.object(ll, "detect_unclaimed_lifts_on_tape", return_value=two_rows),
+                mock.patch.object(ll, "identify_candidates_5frame_strip", return_value={
+                    "ok": True,
+                    "quotaPaused": False,
+                    "results": [
+                        {"startMs": t0 + 10_000, "endMs": t0 + 25_000, "isLift": True, "isOwner": True, "exId": "smith-machine-row", "estimatedWeightLb": 160, "confidence": 0.98},
+                        {"startMs": t0 + 60_000, "endMs": t0 + 80_000, "isLift": True, "isOwner": False, "exId": "smith-machine-row", "estimatedWeightLb": 160, "confidence": 0.95},
+                    ],
+                }),
+            ):
+                res_row = ll.reconcile_session_missing_sets(svc_row, {
+                    "sessionId": "s_row",
+                    "exs": [{
+                        "exId": "smith-machine-row",
+                        "exName": "Smith Machine Row",
+                        "exType": "weight",
+                        "cams": ["Smith Cam"],
+                        "sets": [{"setId": "r1", "kind": "n", "done": True, "hasClip": False, "reps": 10, "weightLb": 160, "atMs": t0 + 95_000}],
+                    }],
+                    "linkedSpans": [],
+                })
+            self.assertEqual(res_row, {"ok": True, "missing": 1, "attached": 1})
+            self.assertEqual(svc_row.cut_calls[0]["start_ms"], t0 + 10_000)
+
+            # 2) Stage 3 4 fps tiebreaker drops 0-rep setup clip and picks 4-rep working set
+            svc_tb = _FakeService(tmp_path / "tb", segs=segs, samples=[])
+            tied = [
+                {"startMs": t0 + 20_000, "endMs": t0 + 55_000, "repCount": 5.0, "posture": "dynamic", "durationSec": 35},
+                {"startMs": t0 + 70_000, "endMs": t0 + 115_000, "repCount": 12.0, "posture": "dynamic", "durationSec": 45},
+            ]
+            # ordered closest-to-atMs first: t0 + 70_000 is checked before t0 + 20_000
+            tb_responses = [
+                SimpleNamespace(
+                    text=json.dumps({"is_owner": True, "is_working_set": True, "completed_reps": 4, "confidence": 0.94, "reason": "4 full incline press reps"}),
+                    usage_metadata=SimpleNamespace(prompt_token_count=3200, candidates_token_count=65, thoughts_token_count=25, total_token_count=3290),
+                ),
+                SimpleNamespace(
+                    text=json.dumps({"is_owner": True, "is_working_set": False, "completed_reps": 0, "confidence": 0.91, "reason": "just sitting/adjusting grip"}),
+                    usage_metadata=SimpleNamespace(prompt_token_count=3000, candidates_token_count=60, thoughts_token_count=20, total_token_count=3080),
+                ),
+            ]
+            fake_client = SimpleNamespace(models=SimpleNamespace(generate_content=mock.Mock(side_effect=tb_responses)))
+            with (
+                mock.patch.object(ll, "detect_unclaimed_lifts_on_tape", return_value=tied),
+                mock.patch.object(ll, "identify_candidates_5frame_strip", return_value={
+                    "ok": True,
+                    "quotaPaused": False,
+                    "results": [
+                        {"startMs": t0 + 20_000, "endMs": t0 + 55_000, "isLift": True, "isOwner": True, "exId": "smith-machine-incline-press", "estimatedWeightLb": 190, "confidence": 0.95},
+                        {"startMs": t0 + 70_000, "endMs": t0 + 115_000, "isLift": True, "isOwner": True, "exId": "smith-machine-incline-press", "estimatedWeightLb": 190, "confidence": 0.95},
+                    ],
+                }),
+                mock.patch.object(ll, "_encode_clip_4fps_mp4", return_value=b"0" * 4096),
+            ):
+                res_tb = ll.reconcile_session_missing_sets(svc_tb, {
+                    "sessionId": "s_tb",
+                    "exs": [{
+                        "exId": "smith-machine-incline-press",
+                        "exName": "Smith Machine Incline Press",
+                        "exType": "weight",
+                        "cams": ["Smith Cam"],
+                        "sets": [{"setId": "p3", "kind": "n", "done": True, "hasClip": False, "reps": 4, "weightLb": 190, "atMs": t0 + 130_000}],
+                    }],
+                    "linkedSpans": [],
+                }, client_override=fake_client)
+            self.assertEqual(res_tb, {"ok": True, "missing": 1, "attached": 1})
+            self.assertEqual(svc_tb.cut_calls[0]["start_ms"], t0 + 70_000)
+            usage = ll.summarize_gemini_usage(tmp_path / "tb")
+            self.assertEqual(usage["todayCalls"], 2)
+            self.assertGreater(usage["todayUsd"], 0.0)
 
 
 if __name__ == "__main__":
