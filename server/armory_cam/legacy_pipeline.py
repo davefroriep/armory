@@ -2013,7 +2013,7 @@ def prep_sleeve_crops(
                     stop_event.set()
                 return k, {"status": "error", "error": str(exc)[:180]}
 
-            usage = ll._extract_usage_tokens(resp)
+            usage = _extract_usage(resp)
             rec = record_legacy_usage(root, stage="sleeve_crop", model=STAGE2_MODEL, clip_id=k, usage=usage)
             with spend_lock:
                 spend["usd"] += float(rec["est_usd"])
