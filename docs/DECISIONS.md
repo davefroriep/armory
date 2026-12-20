@@ -201,6 +201,15 @@
 - ✅ **D098** (2026-12-20) **ArmoryClicker v5.3: Remove P1 underside paddle y_rib for XIAO RF shield can clearance** — Removed the 0.80 mm raised underside paddle y_rib from P1 (leaving a completely flat 1.75 mm paddle underside with 2.51-2.71 mm clearance above the XIAO ESP32-C6 PCB) after Dave verified on the printed v5.2 shell that y_rib hit the XIAO metal RF shield can and bowed the paddle out of flush. Bumped flush dovetail inlay monotonically to V5.3; all v5.2 wing, strap-gap, and Bay 2 geometry preserved.
   - Evidence: Gate 4 100% PASS (watertight STL, 20 Z=0 edges, 145.0 mm^2 strictly on 2 outer crossbars, 0.000000 mm^3 mated & inlay interference, 20/20 chiral parity, 9/9 wire routes clear, 7/7 pockets hollow); visually inspected v53_brep_3d.png Panel 4 (flat paddle underside, y_rib gone) and Panel 1 (V5.3 inlay crisp).
   - Files: hardware/armory_strap_button/scripts/build_armoryclicker_v5_cad.py, hardware/armory_strap_button/armory_strap_button_spec.md, docs/context/clicker.md
+- ✅ **D099** (2026-12-20) **1034 haptic motor minimum spin-up** — 1034 coin ERM motor requires >=150 ms minimum pulse for reliable workout triggers (use 150 ms as listening chime first pass; keep OptiPlex room chime on until validated)
+  - Evidence: Live bench test on pod 192.168.1.34 (FW Rev v3.6.2) with Single/Double/Triple/Duration tuner
+  - Files: hardware/armory_strap_button/PlatformIO/include/haptic.h
+- ✅ **D100** (2026-12-20) **ArmoryClicker v6.0 Clean-Deck + Anchored Bus-Bar shell** — Isolate moving button paddle off XIAO (Y=+6.30..+15.80), add all 4 XIAO ceiling piers + 2 +Y anti-pushout backstops inside P1, keep north half under XIAO 100% empty (4.04 mm canyon), move R1/R2/R3/D1 onto P1 ceiling with 3 snapped bare-Cu bus bars (BAT+/GND/M-) eliminating 3-way T/Y splices, and move Q1 (BOJACK 2N2222 E-B-C) to P2 North Bay
+  - Evidence: Gate 4 verify_cad_kernel.py 100% PASS (0.000000 mm^3 interference), Gate 5 BRep inspected, DRC 45 wiring guide PASS
+  - Files: hardware/armory_strap_button/scripts/build_armoryclicker_v6_cad.py, hardware/armory_strap_button/models/armoryclicker_v6_front.step, hardware/armory_strap_button/models/armoryclicker_v6_backplate.step
+- ✅ **D101** (2026-12-20) **ArmoryClicker vX-C6 JLCPCB XIAO carrier PCB + 12.2mm enclosure** — Production 0.80 mm 2-layer FR-4 carrier reusing Seeed XIAO ESP32-C6 (1.10 mm PTH holes for underside BAT+/BAT-), 9 JLCPCB SMT parts (7 Basic + 1 Extended MSM261S4030H0R top-port I2S mic), full-size 22.6x11.4 mm paddle on empty removable lid, USB-C on -Y chin, only 4 hand-soldered wires
+  - Evidence: kicad-cli pcb drc --severity-all --exit-code-violations: 0 violations, 0 unconnected items; Gerbers/BOM/CPL exported
+  - Files: hardware/armory_strap_button/jlcpcb_c6_carrier/build_c6_carrier_pcb.py, hardware/armory_strap_button/jlcpcb_c6_carrier/build_c6_carrier_cad.py, hardware/armory_strap_button/jlcpcb_c6_carrier/jlcpcb_output/gerbers.zip
 
 ## clips
 
