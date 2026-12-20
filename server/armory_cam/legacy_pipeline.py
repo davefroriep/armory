@@ -243,6 +243,27 @@ def solve_home_gym_plates(
     }
 
 
+def decompose_home_gym_weight(total_lb: float | None, equip: str = "bb") -> list[float]:
+    """Greedily decompose a home-gym barbell/Smith total weight into per-side plates."""
+    if total_lb is None:
+        return []
+    eq = str(equip or "bb").lower().strip()
+    if eq not in ("bb", "smith"):
+        return []
+    tare = SMITH_BAR_TARE_LB if eq == "smith" else STANDARD_BAR_TARE_LB
+    rem_per_side = (float(total_lb) - tare) / 2.0
+    if rem_per_side < -0.05:
+        return []
+    if abs(rem_per_side) <= 0.05:
+        return []
+    plates: list[float] = []
+    for denom in HOME_PLATE_DENOMS_LB:
+        while rem_per_side >= denom - 0.05:
+            plates.append(denom)
+            rem_per_side -= denom
+    return plates if abs(rem_per_side) <= 0.05 else []
+
+
 def format_plate_math_str(
     plates_per_side_lb: list[float] | None,
     bar_tare_lb: float | None,
@@ -374,7 +395,6 @@ def generate_poster_thumb(video_path: Path, out_jpg: Path, at_sec: float | None 
 def _detect_sleeve_crops(frame: np.ndarray, equip: str) -> list[tuple[str, np.ndarray]]:
     """Return 2 high-res zoomed crops targeting loaded sleeves / DBs / weight stack."""
     h, w = frame.shape[:2]
-    # Try YOLO11n-pose wrist/shoulder box if available
     model = _get_yolo_pose()
     if model is not None:
         try:
@@ -384,47 +404,56 @@ def _detect_sleeve_crops(frame: np.ndarray, equip: str) -> list[tuple[str, np.nd
                 kpts = res[0].keypoints.xy[0].cpu().numpy()
                 confs = res[0].keypoints.conf[0].cpu().numpy() if res[0].keypoints.conf is not None else None
                 # COCO indices: 5=L_sh, 6=R_sh, 9=L_wr, 10=R_wr, 11=L_hip, 12=R_hip
-                if equip in ("bb", "smith") and kpts.shape[0] >= 11:
+                if equip in ("bb", "smith") and kpts.shape[0] >= 13:
                     l_wr, r_wr = kpts[9], kpts[10]
                     l_sh, r_sh = kpts[5], kpts[6]
-                    pts_ok = all((p[0] > 1 and p[1] > 1) for p in (l_wr, r_wr, l_sh, r_sh))
-                    if confs is not None:
-                        pts_ok = pts_ok and float(confs[5]) > 0.25 and float(confs[6]) > 0.25
-                    if pts_ok:
-                        sh_span = max(float(abs(r_sh[0] - l_sh[0])), float(w) * 0.14)
-                        wrist_span = abs(float(r_wr[0]) - float(l_wr[0]))
+                    l_hip, r_hip = kpts[11], kpts[12]
+                    wr_ok = (
+                        all((p[0] > 1 and p[1] > 1) for p in (l_wr, r_wr))
+                        and (confs is None or (float(confs[9]) > 0.35 and float(confs[10]) > 0.35))
+                    )
+                    sh_ok = (
+                        all((p[0] > 1 and p[1] > 1) for p in (l_sh, r_sh))
+                        and (confs is None or (float(confs[5]) > 0.35 and float(confs[6]) > 0.35))
+                    )
+                    if wr_ok and sh_ok:
                         bar_y = float((l_wr[1] + r_wr[1]) * 0.5)
-                        # Side-view / end-on barbell angle where wrists overlap horizontally
-                        if wrist_span < float(w) * 0.12:
-                            mid_x = float((l_wr[0] + r_wr[0]) * 0.5)
-                            side_out: list[tuple[str, np.ndarray]] = []
-                            for label, frac in (("Side Tight", 0.30), ("Side Wide", 0.52)):
-                                cw = int(max(w * frac, h * (frac * 0.85), 140))
-                                ch = int(max(h * (frac * 0.85), w * frac, 140))
-                                x1 = max(0, min(w - cw, int(mid_x - cw * 0.5)))
-                                y1 = max(0, min(h - ch, int(bar_y - ch * 0.5)))
-                                side_out.append((label, frame[y1:min(h, y1 + ch), x1:min(w, x1 + cw)]))
-                            return side_out
-                        # Extend outward past wrists to grab both loaded sleeves
-                        left_x = min(float(l_wr[0]), float(r_wr[0])) - sh_span * 0.9
-                        right_x = max(float(l_wr[0]), float(r_wr[0])) + sh_span * 0.9
-                        crop_w = int(max(sh_span * 1.4, w * 0.26))
-                        crop_h = int(max(sh_span * 1.4, h * 0.26))
-                        out: list[tuple[str, np.ndarray]] = []
-                        for label, cx in (("L Sleeve", left_x), ("R Sleeve", right_x)):
-                            x1 = max(0, min(w - crop_w, int(cx - crop_w * 0.5)))
-                            y1 = max(0, min(h - crop_h, int(bar_y - crop_h * 0.5)))
-                            x2 = min(w, x1 + crop_w)
-                            y2 = min(h, y1 + crop_h)
-                            if (x2 - x1) >= 64 and (y2 - y1) >= 64:
-                                out.append((label, frame[y1:y2, x1:x2]))
-                        if len(out) == 2:
-                            return out
+                    elif sh_ok and all((p[0] > 1 and p[1] > 1) for p in (l_hip, r_hip)):
+                        bar_y = float((l_sh[1] + r_sh[1] + l_hip[1] + r_hip[1]) * 0.25)
+                    else:
+                        bar_y = -1.0
+
+                    if bar_y > 0.0:
+                        bar_y = max(float(h) * 0.12, min(float(h) * 0.80, bar_y))
+                        crop_w = int(max(w * 0.44, 240))
+                        crop_h = int(max(h * 0.34, 240))
+                        y1 = max(0, min(h - crop_h, int(bar_y - crop_h * 0.5)))
+                        y2 = min(h, y1 + crop_h)
+                        if wr_ok:
+                            lx1 = max(0, min(w - crop_w, int(min(float(l_wr[0]), float(r_wr[0])) - crop_w * 0.85)))
+                            rx2 = min(w, max(crop_w, int(max(float(l_wr[0]), float(r_wr[0])) + crop_w * 0.85)))
+                            rx1 = max(0, rx2 - crop_w)
+                        else:
+                            lx1 = 0
+                            rx1 = max(0, w - crop_w)
+                        # Always ensure edge-anchored generous unclipped sleeve crops on diagonal/front views
+                        if lx1 > int(w * 0.14):
+                            lx1 = 0
+                        if (rx1 + crop_w) < int(w * 0.86):
+                            rx1 = max(0, w - crop_w)
+                        return [
+                            ("L Sleeve", frame[y1:y2, lx1:min(w, lx1 + crop_w)]),
+                            ("R Sleeve", frame[y1:y2, rx1:min(w, rx1 + crop_w)]),
+                        ]
                 elif equip == "db" and kpts.shape[0] >= 11:
                     l_wr, r_wr = kpts[9], kpts[10]
-                    if all(p[0] > 1 and p[1] > 1 for p in (l_wr, r_wr)):
-                        cw = int(max(w * 0.24, 180))
-                        ch = int(max(h * 0.22, 180))
+                    wr_ok = (
+                        all(p[0] > 1 and p[1] > 1 for p in (l_wr, r_wr))
+                        and (confs is None or (float(confs[9]) > 0.35 and float(confs[10]) > 0.35))
+                    )
+                    if wr_ok:
+                        cw = int(max(w * 0.28, 200))
+                        ch = int(max(h * 0.24, 200))
                         out_db: list[tuple[str, np.ndarray]] = []
                         for label, pt in (("L DB", l_wr), ("R DB", r_wr)):
                             x1 = max(0, min(w - cw, int(pt[0] - cw * 0.5)))
@@ -443,9 +472,9 @@ def _detect_sleeve_crops(frame: np.ndarray, equip: str) -> list[tuple[str, np.nd
             ("Left Stack", frame[y1:min(h, y1 + ch), 0:cw]),
             ("Right Stack", frame[y1:min(h, y1 + ch), max(0, w - cw):w]),
         ]
-    cw = int(w * 0.44)
-    ch = int(h * 0.50)
-    y1 = int(h * 0.20)
+    cw = int(w * 0.46)
+    ch = int(h * 0.42)
+    y1 = int(h * 0.22)
     return [
         ("Left Zone", frame[y1:min(h, y1 + ch), 0:cw]),
         ("Right Zone", frame[y1:min(h, y1 + ch), max(0, w - cw):w]),
@@ -479,10 +508,10 @@ def build_plate_inspection_sheet(
     end_sec: float,
     equip: str,
 ) -> dict[str, Any]:
-    """Extract 6 sharpest candidate frames across [start_sec, end_sec] and save composite JPEG.
+    """Extract sharpest active-lift frames across [start_sec, end_sec] with zero-pillarbox portrait layout.
 
-    Top row: 2 sharpest full-body context frames (with timestamps).
-    Bottom row: 4 high-resolution sleeve/DB/stack zoomed crops from the top 2 views.
+    - Portrait (h > w): 1480x840 sheet — Left 520x840 full context, Right 2x2 large 480x420 L/R sleeve crops.
+    - Landscape (w >= h): 1520x820 sheet — Top 2x 760x440 context views, Bottom 4x 380x380 sleeve crops.
     """
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
@@ -493,7 +522,7 @@ def build_plate_inspection_sheet(
         dur = nf / fps if fps > 0 else 0.0
         s = max(0.0, min(dur, float(start_sec)))
         e = max(s + 0.2, min(dur, float(end_sec) if end_sec > s else dur))
-        fracs = (0.10, 0.25, 0.45, 0.65, 0.80, 0.92)
+        fracs = (0.25, 0.38, 0.50, 0.62, 0.74, 0.84)
         cands: list[tuple[float, float, np.ndarray]] = []
         for f in fracs:
             t = max(0.0, min(max(0.0, dur - 0.05), s + (e - s) * f))
@@ -504,39 +533,60 @@ def build_plate_inspection_sheet(
         if not cands:
             return {"ok": False, "error": "no_frames_read"}
 
-        # Sort sharpest first, while preferring two temporally separated frames for parallax
+        # Sort sharpest first, while preferring two temporally separated active-lift frames for parallax
         cands.sort(key=lambda x: x[0], reverse=True)
         chosen: list[tuple[float, float, np.ndarray]] = [cands[0]]
         for c in cands[1:]:
-            if abs(c[1] - chosen[0][1]) >= max(1.0, (e - s) * 0.22):
+            if abs(c[1] - chosen[0][1]) >= max(1.0, (e - s) * 0.20):
                 chosen.append(c)
                 break
         if len(chosen) < 2 and len(cands) >= 2:
             chosen.append(cands[1])
 
-        top_panels = [
-            _stamp_label(_fit_panel(fr, 760, 520), f"View {i + 1} @ {t:.1f}s")
-            for i, (_, t, fr) in enumerate(chosen)
-        ]
-        if len(top_panels) == 1:
-            top_panels.append(top_panels[0].copy())
-        top_row = np.hstack(top_panels[:2])
+        fh, fw = chosen[0][2].shape[:2]
+        if fh > fw:
+            # Zero-pillarbox portrait layout (1480x840)
+            ctx_panel = _stamp_label(_fit_panel(chosen[0][2], 520, 840), f"View 1 @ {chosen[0][1]:.1f}s")
+            right_rows: list[np.ndarray] = []
+            for i, (_, t, fr) in enumerate(chosen[:2]):
+                crops = _detect_sleeve_crops(fr, equip)
+                row_tiles: list[np.ndarray] = []
+                for lbl, crop in crops[:2]:
+                    row_tiles.append(_stamp_label(_fit_panel(crop, 480, 420), f"V{i + 1} {lbl} ({t:.1f}s)"))
+                while len(row_tiles) < 2:
+                    row_tiles.append(np.full((420, 480, 3), (12, 17, 26), dtype=np.uint8))
+                right_rows.append(np.hstack(row_tiles[:2]))
+            if len(right_rows) == 1:
+                right_rows.append(right_rows[0].copy())
+            right_col = np.vstack(right_rows[:2])
+            sheet = np.hstack([ctx_panel, right_col])
+        else:
+            # Landscape layout (1520x820)
+            top_panels = [
+                _stamp_label(_fit_panel(fr, 760, 440), f"View {i + 1} @ {t:.1f}s")
+                for i, (_, t, fr) in enumerate(chosen[:2])
+            ]
+            if len(top_panels) == 1:
+                top_panels.append(top_panels[0].copy())
+            top_row = np.hstack(top_panels[:2])
 
-        bot_tiles: list[np.ndarray] = []
-        for i, (_, t, fr) in enumerate(chosen[:2]):
-            crops = _detect_sleeve_crops(fr, equip)
-            for lbl, crop in crops[:2]:
-                bot_tiles.append(_stamp_label(_fit_panel(crop, 380, 380), f"V{i + 1} {lbl} ({t:.1f}s)"))
-        while len(bot_tiles) < 4:
-            bot_tiles.append(np.full((380, 380, 3), (12, 17, 26), dtype=np.uint8))
-        bot_row = np.hstack(bot_tiles[:4])
+            bot_tiles: list[np.ndarray] = []
+            for i, (_, t, fr) in enumerate(chosen[:2]):
+                crops = _detect_sleeve_crops(fr, equip)
+                for lbl, crop in crops[:2]:
+                    bot_tiles.append(_stamp_label(_fit_panel(crop, 380, 380), f"V{i + 1} {lbl} ({t:.1f}s)"))
+            while len(bot_tiles) < 4:
+                bot_tiles.append(np.full((380, 380, 3), (12, 17, 26), dtype=np.uint8))
+            bot_row = np.hstack(bot_tiles[:4])
+            sheet = np.vstack([top_row, bot_row])
 
-        sheet = np.vstack([top_row, bot_row])
         out_jpg.parent.mkdir(parents=True, exist_ok=True)
         cv2.imwrite(str(out_jpg), sheet, [cv2.IMWRITE_JPEG_QUALITY, 90])
         return {
             "ok": True,
             "path": str(out_jpg),
+            "width": int(sheet.shape[1]),
+            "height": int(sheet.shape[0]),
             "sample_times_sec": [round(t, 2) for _, t, _ in chosen[:2]],
         }
     finally:
@@ -1225,8 +1275,8 @@ STAGE3_SCHEMA: dict[str, Any] = {
 
 STAGE3_SYSTEM = """You are reading the exact loaded weight in a home-gym lifting video inspection sheet.
 The target image shows:
-- Top row: 2 sharpest full-body context views at different timestamps (for parallax separating plate rims).
-- Bottom row: 4 zoomed high-resolution crops targeting the loaded sleeves / dumbbell heads / cable stack.
+- Portrait clips: left column full-body context view; right 2×2 grid large zoomed L/R sleeve crops from 2 active-lift timestamps.
+- Landscape clips: top row 2 full-body context views; bottom row 4 zoomed L/R sleeve crops.
 
 Dave's home-gym plate inventory (CRITICAL):
 - Standard Olympic barbell empty bar = 45 lb.
@@ -1236,6 +1286,7 @@ Dave's home-gym plate inventory (CRITICAL):
   * 10 lb = small plate
   * 5 lb = very small plate
   * NO 35 lb plates exist in Dave's home gym! Do NOT guess 35 lb plates at home.
+- Note: Dave owns 2 slightly different-style pairs of 10 lb plates and 2 slightly different-style pairs of 5 lb plates (slight rim/lip/finish differences), BUT their outer diameters strictly preserve 45 > 25 > 10 > 5 — judge by stepped outer diameter, not matching rim style.
 - Fractional micro-plates:
   * 2.5 lb = BRIGHT GREEN (or tiny iron on older pre-upgrade clips)
   * 1.25 lb = WHITE (only ever white!)

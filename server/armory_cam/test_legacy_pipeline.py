@@ -639,7 +639,7 @@ class TestLegacyPipeline(unittest.TestCase):
             lau.register_legacy_routes(app, legacy_root=root)
             cli = app.test_client()
 
-            # Editing weight from AI 275 -> 225 MUST clear stale plates_per_side_lb in refs.json
+            # Editing weight from AI 275 -> 225 MUST replace stale [45,45,25] with clean [45,45]
             r1 = cli.post(
                 "/api/legacy/review/c1",
                 data=json.dumps({"final_weight_lb": 225, "review_status": "approved", "is_plate_ref": True}),
@@ -649,7 +649,10 @@ class TestLegacyPipeline(unittest.TestCase):
             self.assertTrue(j1["ref_saved"])
             refs = lp.load_plate_refs(root)
             self.assertEqual(refs[0]["weight_lb"], 225.0)
-            self.assertEqual(refs[0]["plates_per_side_lb"], [])
+            self.assertEqual(refs[0]["plates_per_side_lb"], [45.0, 45.0])
+            self.assertEqual(lp.decompose_home_gym_weight(320.0, "bb"), [45.0, 45.0, 45.0, 2.5])
+            self.assertEqual(lp.decompose_home_gym_weight(350.0, "bb"), [45.0, 45.0, 45.0, 10.0, 5.0, 2.5])
+            self.assertEqual(lp.decompose_home_gym_weight(140.0, "smith"), [45.0])
 
             # Missing crop + missing raw_path returns ref_saved=False honestly
             r2 = cli.post(

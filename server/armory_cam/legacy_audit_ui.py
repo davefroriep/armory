@@ -148,10 +148,18 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
 .empty{text-align:center;color:var(--mut);padding:36px 12px;border:1px dashed var(--line);border-radius:12px}
 .lightbox{
   position:fixed;inset:0;z-index:99;background:rgba(3,6,11,.94);display:none;
-  align-items:center;justify-content:center;padding:12px;cursor:zoom-out;
+  align-items:center;justify-content:center;padding:12px;overflow:auto;cursor:zoom-out;
 }
 .lightbox.open{display:flex}
-.lightbox img{max-width:100%;max-height:94vh;border-radius:8px;border:1px solid var(--line)}
+.lightbox img{
+  max-width:100%;max-height:94vh;border-radius:8px;border:1px solid var(--line);
+  transform-origin:center center;transition:transform .14s ease;cursor:zoom-in;
+}
+.lightbox img.zoomed{cursor:zoom-out}
+.lb-close{
+  position:fixed;top:12px;right:14px;z-index:100;background:#172338;color:#fff;
+  border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-size:12px;font-weight:800;cursor:pointer;
+}
 .toast{
   position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:90;
   background:#172338;border:1px solid var(--acc);color:#fff;border-radius:999px;
@@ -225,7 +233,7 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
   <div class="pager bottom" id="pagerBot" style="display:none"></div>
 </div>
 
-<div class="lightbox" id="lightbox"><img id="lbImg" src="" alt="Plate crop zoom"></div>
+<div class="lightbox" id="lightbox"><button class="lb-close" id="lbClose" type="button">✕ Close (Esc)</button><img id="lbImg" src="" alt="Plate crop zoom"></div>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -633,11 +641,58 @@ for (const pid of ['#pagerTop', '#pagerBot']){
   });
 }
 
-$('#lightbox').addEventListener('click', () => $('#lightbox').classList.remove('open'));
+let LB_ZOOM = 1;
+function resetLightboxZoom(){
+  LB_ZOOM = 1;
+  const im = $('#lbImg');
+  if (im){ im.style.transform = ''; im.style.transformOrigin = '50% 50%'; im.classList.remove('zoomed'); }
+}
+function closeLightbox(){
+  $('#lightbox').classList.remove('open');
+  resetLightboxZoom();
+}
+$('#lbClose').addEventListener('click', (ev) => { ev.stopPropagation(); closeLightbox(); });
+$('#lightbox').addEventListener('click', (ev) => { if (ev.target === $('#lightbox')) closeLightbox(); });
+$('#lbImg').addEventListener('click', (ev) => {
+  ev.stopPropagation();
+  const im = $('#lbImg');
+  if (LB_ZOOM <= 1.05){
+    const r = im.getBoundingClientRect();
+    const px = Math.max(0, Math.min(100, ((ev.clientX - r.left) / Math.max(1, r.width)) * 100));
+    const py = Math.max(0, Math.min(100, ((ev.clientY - r.top) / Math.max(1, r.height)) * 100));
+    im.style.transformOrigin = `${px.toFixed(1)}% ${py.toFixed(1)}%`;
+    LB_ZOOM = 2.5;
+    im.style.transform = `scale(${LB_ZOOM})`;
+    im.classList.add('zoomed');
+  } else {
+    resetLightboxZoom();
+  }
+});
+$('#lightbox').addEventListener('wheel', (ev) => {
+  if (!$('#lightbox').classList.contains('open')) return;
+  ev.preventDefault();
+  const im = $('#lbImg');
+  const delta = ev.deltaY < 0 ? 0.35 : -0.35;
+  LB_ZOOM = Math.max(1, Math.min(4, +(LB_ZOOM + delta).toFixed(2)));
+  if (LB_ZOOM <= 1.05){
+    resetLightboxZoom();
+  } else {
+    const r = im.getBoundingClientRect();
+    const px = Math.max(0, Math.min(100, ((ev.clientX - r.left) / Math.max(1, r.width)) * 100));
+    const py = Math.max(0, Math.min(100, ((ev.clientY - r.top) / Math.max(1, r.height)) * 100));
+    im.style.transformOrigin = `${px.toFixed(1)}% ${py.toFixed(1)}%`;
+    im.style.transform = `scale(${LB_ZOOM})`;
+    im.classList.add('zoomed');
+  }
+}, { passive: false });
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && $('#lightbox').classList.contains('open')) closeLightbox();
+});
 
 $('#clipList').addEventListener('click', async (ev) => {
   const img = ev.target.closest('[data-zoom]');
   if (img){
+    resetLightboxZoom();
     $('#lbImg').src = img.dataset.zoom;
     $('#lightbox').classList.add('open');
     return;
@@ -896,12 +951,14 @@ def register_legacy_routes(app: Flask, legacy_root: Path = ltp.DEFAULT_LEGACY_RO
                 final_w = merged_preview.get("final_weight_lb")
                 est_w = merged_preview.get("estimated_total_lb")
                 eff_w = final_w if final_w is not None else est_w
-                # Never store contradictory AI plates_per_side_lb when user edited the weight
+                # Auto-decompose home-gym weight instead of leaving plates blank or storing stale AI plates
                 ai_plates = merged_preview.get("plates_per_side_lb") or []
+                eq_ref = str(merged_preview.get("equip") or "bb").lower()
+                venue_ref = str(merged_preview.get("venue") or "unknown").lower()
                 if final_w is not None and (est_w is None or abs(float(final_w) - float(est_w)) > 0.1):
-                    ref_plates: list[float] = []
+                    ref_plates = lp.decompose_home_gym_weight(eff_w, equip=eq_ref) if venue_ref != "commercial" else []
                 else:
-                    ref_plates = list(ai_plates)
+                    ref_plates = list(ai_plates) or (lp.decompose_home_gym_weight(eff_w, equip=eq_ref) if venue_ref != "commercial" else [])
                 entry = {
                     "clip_id": clip_id,
                     "ex_id": ex_id,
