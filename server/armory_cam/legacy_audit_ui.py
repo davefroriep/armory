@@ -221,7 +221,7 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
       <div>
         <div class="eyebrow">Armory Fit · Legacy Video Archive</div>
         <h1>4-Second Lift &amp; Plate Review</h1>
-        <div class="sub">Shortcuts: <b>W</b> lock weight · <b>R</b> lock reps · <b>A</b> golden · <b>S</b> same weight · <b>N</b> next · <b>Space</b> play/pause</div>
+        <div class="sub">Shortcuts: <b>W</b> lock weight · <b>R</b> lock reps · <b>A</b> golden · <b>N</b> next · <b>Space</b> play/pause</div>
       </div>
       <div class="takeout-box">
         <span class="pill" id="takeoutPill">Takeout: checking…</span>
@@ -473,7 +473,6 @@ function renderCard(c){
               <button class="btn xs" data-nudge="-5">-5</button>
               <button class="btn xs" data-nudge="5">+5</button>
               <button class="btn xs" data-nudge="10">+10</button>
-              <button class="btn xs acc" data-act="same-prev" title="Copy weight (and exercise if same day) from previous card [S]">= Prev</button>
             </div>
             ${isLift ? `<button class="btn xs lock-btn ${wLocked ? 'ok' : 'acc'}" type="button" data-act="toggle-weight-lock">${wLocked ? '✓ Weight Locked' : '🔒 Lock Weight [W]'}</button>` : ''}
           </div>
@@ -577,26 +576,6 @@ function render(){
     root.innerHTML = chunks.join('');
   } else {
     root.innerHTML = slice.map(renderCard).join('');
-  }
-}
-
-function copyFromPrevCard(card){
-  const list = filterClips();
-  const idx = list.findIndex(c => c.clip_id === card.dataset.id);
-  if (idx <= 0){ toast('No previous card to copy from'); return; }
-  const cur = list[idx];
-  const prev = list[idx - 1];
-  const prevEl = document.querySelector(`.card[data-id="${CSS.escape(prev.clip_id)}"]`);
-  const prevW = prevEl ? $('[data-fld="weight_lb"]', prevEl).value : effWeight(prev);
-  const prevEx = prevEl ? $('[data-fld="ex_id"]', prevEl).value : effExId(prev);
-  if (prevW !== '' && prevW != null){
-    $('[data-fld="weight_lb"]', card).value = prevW;
-  }
-  if (cur.date && cur.date === prev.date && prevEx){
-    $('[data-fld="ex_id"]', card).value = prevEx;
-    toast(`Copied ${prevW || '?'} lb & ${exName(prevEx)} from previous set`);
-  } else {
-    toast(`Copied ${prevW || '?'} lb from previous card`);
   }
 }
 
@@ -1050,8 +1029,6 @@ $('#clipList').addEventListener('click', async (ev) => {
     if (idx >= 0) STATE.clips[idx] = d.clip;
     toast(`Trimmed (${d.mode}, ${fmtSec(d.trimmed_duration_sec)})`);
     render();
-  } else if (act === 'same-prev'){
-    copyFromPrevCard(card);
   } else if (act === 'toggle-weight-lock'){
     const clip = STATE.clips.find(c => c.clip_id === card.dataset.id);
     const lockedNow = clip ? isWeightLocked(clip) : false;
@@ -1131,8 +1108,6 @@ document.addEventListener('keydown', (ev) => {
   } else if (ev.key === 'a' || ev.key === 'A'){
     const btn = $('[data-act="approve"]', cur);
     if (btn) btn.click();
-  } else if (ev.key === 's' || ev.key === 'S'){
-    copyFromPrevCard(cur);
   } else if (ev.key === 'n' || ev.key === 'N'){
     const nxt = cards[(idx + 1) % cards.length];
     if (nxt){
