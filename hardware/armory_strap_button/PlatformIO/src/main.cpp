@@ -20,6 +20,7 @@
 #include "button_engine.h"
 #include "mic_i2s.h"
 #include "espnow_link.h"
+#include "haptic.h"
 #include "web_ui.h"
 
 WebServer server(80);
@@ -27,6 +28,7 @@ Preferences prefs;
 ButtonEngine buttons;
 MicI2S mic;
 EspNowLink espnow;
+HapticDriver haptic;
 WiFiUDP keepaliveUdp;
 
 static uint64_t gWakeMask = 0;
@@ -58,6 +60,7 @@ static uint32_t gSleepTimeoutMs = WORKOUT_AWAKE_MS;
 static uint8_t gMicGain = DEFAULT_MIC_GAIN;
 static bool gPttTrueMode = true;
 static uint16_t gPttTailMs = DEFAULT_PTT_TAIL_MS;
+static bool gHapticEnabled = true;
 static bool gBootTelemetrySent = false;
 static uint32_t gLastTelemetryMs = 0;
 static bool gLastUsbPlugged = false;
@@ -235,6 +238,7 @@ static void populateTelemetryFields(JsonDocument& doc, int battPct, float battV,
   doc["multi_tap_ms"] = buttons.multiTapMs;
   doc["ptt_mode"] = gPttTrueMode ? "true_ptt" : "vad_latch";
   doc["ptt_tail_ms"] = gPttTailMs;
+  doc["haptic_enabled"] = gHapticEnabled;
   doc["ip"] = WiFi.localIP().toString();
   doc["rev"] = FW_REVISION;
   doc["pod"] = isDualMicPod() ? "d2_dual_mic" : "single_mic";
@@ -556,10 +560,19 @@ static void startFreshWifiScan(bool useDhcp) {
   WiFi.begin(WIFI_SSID, WIFI_PASS);
 }
 
+static void triggerHapticForAction(const char* action) {
+  if (!action) return;
+  if (strcmp(action, "check") == 0) haptic.play(HapticPattern::TICK);
+  else if (strcmp(action, "record") == 0) haptic.play(HapticPattern::DOUBLE_TICK);
+  else if (strcmp(action, "undo") == 0) haptic.play(HapticPattern::TRIPLE_TICK);
+  else if (strcmp(action, "voice") == 0) haptic.play(HapticPattern::VOICE_READY);
+}
+
 static void onButtonAction(const char* action, uint8_t btnId, const char* gesture) {
   gLastActivityMs = millis();
   gLastAction = String(action) + ":" + String(gesture);
   diagLog(gDiag, "btn%u:%s -> %s", btnId, gesture, action);
+  triggerHapticForAction(action);
 
   if (gUseEspNow) {
     onButtonActionEspNow(action, btnId, gesture);
@@ -755,7 +768,8 @@ static void enterDeepSleep(const char* reason) {
   WiFi.mode(WIFI_OFF);
   delay(35);
 
-  // Cleanly power down LED, RF switch, and mics BEFORE sampling post-radio zero-load sleep voltage
+  // Cleanly power down LED, haptic, RF switch, and mics BEFORE sampling post-radio zero-load sleep voltage
+  haptic.stop();
   digitalWrite(PIN_LED, HIGH);
   selectCeramicAntenna(false);
   setMicPower(false);
@@ -787,6 +801,7 @@ static void enterDeepSleep(const char* reason) {
   sleepHpPad(PIN_MIC_WS, GPIO_PULLDOWN_ONLY);
   sleepHpPad(PIN_MIC_SD, GPIO_PULLDOWN_ONLY);
   sleepHpPad(PIN_MIC_PWR, GPIO_PULLDOWN_ONLY);
+  sleepHpPad(PIN_HAPTIC, GPIO_PULLDOWN_ONLY);  // Hold D10/GPIO18 LOW so 2N2222A cannot leak or buzz in deep sleep
 
   // Hand LP/RTC pads 0..7 explicitly to LP_IO (fixes rtcio_hal_isolate missing LP_AON.gpio_mux)
   auto holdLpLevel = [](int pin, uint32_t level) {
@@ -893,6 +908,7 @@ static void setupHttp() {
     doc["mic_gain"] = gMicGain;
     doc["ptt_mode"] = gPttTrueMode ? "true_ptt" : "vad_latch";
     doc["ptt_tail_ms"] = gPttTailMs;
+    doc["haptic_enabled"] = gHapticEnabled;
     doc["usb_plugged"] = usb_serial_jtag_is_connected();
 
     // Boot & Wake diagnostics telemetry
@@ -981,6 +997,11 @@ static void setupHttp() {
         gPttTailMs = constrain(body["ptt_tail_ms"].as<uint16_t>(), static_cast<uint16_t>(50), static_cast<uint16_t>(400));
         prefs.putUShort("ptt_tail", gPttTailMs);
       }
+      if (body["haptic_enabled"].is<bool>()) {
+        gHapticEnabled = body["haptic_enabled"].as<bool>();
+        haptic.setEnabled(gHapticEnabled);
+        prefs.putBool("haptic_en", gHapticEnabled);
+      }
       if (body["transport"].is<const char*>()) {
         gTransportMode = normalizeTransportMode(body["transport"].as<const char*>());
         prefs.putString("transport", gTransportMode);
@@ -1018,6 +1039,26 @@ static void setupHttp() {
     }
     String act = body["action"].as<String>();
     onButtonAction(act.c_str(), 1, "web_test");
+    server.send(200, "application/json", "{\"ok\":true}");
+  });
+
+  server.on("/api/haptic", HTTP_POST, []() {
+    JsonDocument body;
+    if (deserializeJson(body, server.arg("plain")) != DeserializationError::Ok) {
+      haptic.play(HapticPattern::TICK);
+    } else if (body["pattern"].is<const char*>()) {
+      HapticPattern pat = HapticPattern::TICK;
+      if (!HapticDriver::parsePattern(body["pattern"].as<const char*>(), pat)) {
+        server.send(400, "application/json", "{\"ok\":false,\"error\":\"unknown pattern\"}");
+        return;
+      }
+      haptic.play(pat);
+    } else if (body["ms"].is<uint16_t>()) {
+      haptic.pulse(body["ms"].as<uint16_t>());
+    } else {
+      haptic.play(HapticPattern::TICK);
+    }
+    gLastActivityMs = millis();
     server.send(200, "application/json", "{\"ok\":true}");
   });
 
@@ -1215,6 +1256,8 @@ void setup() {
   gMicGain = constrain(prefs.getUChar("mic_gain", DEFAULT_MIC_GAIN), static_cast<uint8_t>(2), static_cast<uint8_t>(12));
   gPttTrueMode = prefs.getBool("ptt_true", true);
   gPttTailMs = constrain(prefs.getUShort("ptt_tail", DEFAULT_PTT_TAIL_MS), static_cast<uint16_t>(50), static_cast<uint16_t>(400));
+  gHapticEnabled = prefs.getBool("haptic_en", true);
+  haptic.init(PIN_HAPTIC, gHapticEnabled);
   gTransportMode = normalizeTransportMode(prefs.getString("transport", "wifi").c_str());
   espnow.loadSavedRxMac(prefs);
 
@@ -1393,6 +1436,7 @@ static void pumpHotMicEspNow(uint32_t now) {
 
 void loop() {
   const uint32_t now = millis();
+  haptic.update(now);
 
   if (gUseEspNow) {
     espnow.syncLearnedMac();

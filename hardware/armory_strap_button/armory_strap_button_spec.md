@@ -1,99 +1,138 @@
-# ArmoryClicker Polar Soap-Bar Pod — Master Engineering Spec (`Rev v4.4` — 2-Part Front-Housing-First Haptic Pod, `D2` Dual-Mic, FW `Rev v3.4.10`)
+# ArmoryClicker Polar Soap-Bar Pod — Master Engineering Spec (`Rev v5.0` — Single-Mic Open-Bench Haptic Pod, FW `Rev v3.6.0`)
 
-> **Audio, Firmware (`Rev v3.4.10`), Server DSP & Benchmark Ledger:** See [ARMORY_CLICKER_MASTER_REFERENCE.md](../../docs/ARMORY_CLICKER_MASTER_REFERENCE.md) and [`dual_mic_dsp.py`](../../server/armory_cam/dual_mic_dsp.py) for the radio stack, NLMS adaptive noise cancellation DSP, and settled benchmarks. *(Archived `vX` JLCPCB single-board concept lives in `hardware/armory_strap_button/archive_vx/`.)*
+> **Visual Inspector (`DRC 43`):** [armoryclicker_v5_inspector.html](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/armoryclicker_v5_inspector.html) *(interactive pan-and-zoom `DRC 42` wiring blueprint + 3D BRep renders)*  
+> **Audio, Radio & Decision Ledger:** See [clicker.md](../../docs/context/clicker.md), [ARMORY_CLICKER_MASTER_REFERENCE.md](../../docs/ARMORY_CLICKER_MASTER_REFERENCE.md), and `python scripts/catalog.py search clicker`. *(Archived `v4.4` STEPs live in `hardware/armory_strap_button/archive_v4/`; `vX` JLCPCB concept lives in `archive_vx/`.)*
 
 ## Executive Summary
 
-**ArmoryClicker (`Rev v4.4`)** updates the flush `42°` mechanical-lock front text inlay (`models/armoryclicker_v4_front_text_inlay.step`) to **3 stacked bold lines — `"ARMORY"` / `"CLICK"` / `"V4.4"` (`3.9 mm`)** — while keeping `v4.3`'s tight **`0.34 × 14.80 mm` living-hinge slit** (`0.70 mm` hinge relief strictly on the two `4.00 mm` outer straps, full `1.75 mm` center paddle edge), **full-size `22.80 × 21.60 mm` paddle**, **deep `7.20 × 2.80 mm` full-width underside Polar strap-entry ramps**, **`10 × 3.4 mm` (`1034`) chest haptic**, **topside `0.40 mm` translucent LED windows**, **1-piece `-Y` USB-C dock cutout**, and **barb-free `0.12 mm` slip-fit walls**:
+**ArmoryClicker (`Rev v5.0`)** is a ground-up clean production run combining **Single-Mic `MK1`** (dropping `MK2` after `D052` showed `0/22` unique `NLMS` wins and `0` wins across 78 live gym clips), an **Open-Bench Book-Hinge Bay 2 layout** tailored to Dave's exact on-hand parts (including his **`200-pc SMA DO-214AC` SMD diode kit** and **`BOJACK 2N2222` `TO-92`**, laid flat), **layer-quantized `0.20 mm` mechanics**, and full **`FW Rev v3.6.0` haptic bring-up** (`D10/GPIO18` non-blocking pulses + deep-sleep pulldown clamp):
 
-1. **Part 1 — `P1` Front Housing (`models/armoryclicker_v4_front_d2.step`, prints face-down at `Z = 0`):** Holds the integral `D2 Down & Out` `40.0 mm` dual-mic cups (`0.85 mm` proud-pad rims for in-situ jumper soldering), components-UP `XIAO ESP32-C6` on south-only ceiling piers (`CHG1` & `D4` visible from the chest front; 1-piece `11.00 × 4.00 mm` `-Y` USB-C stadium; south `DIV1` wire slot), `LP502030` LiPo, **`22.80 × 21.60 mm` `0.70 mm` split-bridge living-hinge paddle** (`0.80 mm` underside Y-stiffener rib `>= 0.71 mm` clear above `XIAO`) + **upside-down `SW1`**, and the matching 2-layer stepped `42°` 3-line text pocket (`0.00 mm` Layer 1 / `+0.26 mm` Layer 2 w/ straight roof-anchored inner pillars on `'A'`/`'R'`/`'4'`).
-1B. **Part 1B — `P1_TEXT` Flush Text Inlay (`models/armoryclicker_v4_front_text_inlay.step`, prints face-down at `Z = 0.00–0.40 mm`):** Optional 2-color inlay (`+0.18 mm` `42°` flared Layer 2 lock + `0.20 mm` sacrificial outer alignment ring `3.00 mm` outside `P1`) sharing `P1`'s exact `(24.40, 0.00)` center so Flash Studio aligns Print #1 and Print #2 to `0.000 mm`.
-2. **Part 2 — `P2` Winged Chest Backplate (`models/armoryclicker_v4_backplate.step`, prints chest-down at `Z = 0`):** Carries the flush `10.2°` Polar strap wings (`66.90 mm`) with **deep `7.20 × 2.80 mm` full-width (`|Y| <= 16.30 mm`) tangent circular-arc underside strap-entry ramps** + `0.60 mm` internal sloped floor wedges (`>= 1.20 mm` floor thickness), **stepped `DIV1` guide wall + rear `XIAO` rest shelves & `+Y` anti-pushout backstops**, a **`0.60 mm` (3-layer) chest-floor `Ø10.60 mm` motor pocket** (`0.59–1.37 mm` deterministic air gap below `XIAO` back), **5 molded PETG-walled discrete component pockets** (`R1/R2 220 kΩ`, `330 Ω`, keyed `TO-92` `2N2222A`, `1N4148`), and a fixed **`Ø4.0 mm` `SW1` plunger post** (`0.08 mm` zero-creep gap).
-3. **Only 4 Flexible Seam Wires (`BAT+, GND, D10, D0`):** Mic jumpers stay in `P1`, motor leads stay in `P2`, and closing `P2` onto `P1` drops those 4 `30 AWG` FEP leads through `P2`'s stepped `DIV1` wire notches into open vertical headroom.
-
----
-
-## 1. Mechanical Envelope & Key Clearances (`Method 2`, `11.10 mm` Mated Height)
-
-- **Pod Footprint & Mated Split:** `48.80 mm (L) × 38.60 mm (W) × 11.10 mm (H)` (`66.90 mm` wing-to-wing; `FLOOR_T = 1.00 mm`, `H_SHELF = 5.50 mm`, `TONGUE_H = 3.20 mm` [`Z = 5.50..8.70 mm`], `LID_CEIL_Z = 9.35 mm`, `ROOF_T = 1.75 mm`).
-- **Flush Polar Strap Wings (`P2`):** `WING_EXT = 9.05 mm` flush with `BAR_OUTER_X`, `32.60 × 6.05 mm` buckle slot, straight `10.2°` taper (`4.70 mm` root → `1.90 mm` tip), full-width (`|Y| <= 16.30 mm`, flush to side bars) **`7.20 × 2.80 mm` (`R = 10.657 mm`)** tangent circular-arc under-case strap-entry ramps paired with internal `0.60 mm` sloped floor wedges (`>= 1.20 mm` solid floor).
-- **Barb-Free Slip-Fit Perimeter Tongue:** Smooth `1.45 mm` tongue (`y >= -13.60 mm`) with `0.12 mm` radial slip clearance (no snap ridges, no flanking slots) so `P1` and `P2` open/close cleanly during bench fit-checks before perimeter CA glue sealing.
-- **Integral `D2 Down & Out` `40.0 mm` Mic Cups (`P1`):** `MK1` (`13.80, -7.90`, `-Y` `45°` snorkel) + `MK2` (`13.80, +7.90`, `28.5°` `+Y` exit at `(20.00, +19.30)`), `1.40 mm` septum, `seal_z0 = 8.60 mm`, `cup_z0 = 7.75 mm` (`0.85 mm` rim leaves `INMP441` pads proud for in-situ soldering).
-- **Front-Facing XIAO C6, Stepped `DIV1` & `P2` Backstops:** `P1` holds `XIAO` on south-only ceiling piers (`Y <= -8.20 mm`, `Z = 6.64..10.10 mm`, `0.20 mm` USB-C roof clearance, south `DIV1` wire slot at `-12.2..-9.2`, front `0.40 mm` LED windows over `CHG1`/`D4`, pure `11.00 × 4.00 mm` `-Y` USB-C stadium at `Z = 8.27 mm`). `P2` carries the stepped `DIV1` wall (`Z = 6.80 mm` w/ `Y = -5.8..-2.6` and `-0.6..+2.6` notches) plus two rear `XIAO` rest shelves (`Z = 5.04 mm`) and `+Y` anti-pushout backstops (`Y = +4.78..+5.60`, `Z = 7.20 mm`).
-- **Full-Size `22.80 × 21.60 mm` Flex-Paddle & Upside-Down `SW1` (`(38.60, +10.90)`):** `0.70 mm` split-bridge living hinge along `X = 22.20` strictly on the two `4.00 mm` outer straps, paired with a tight **`0.34 × 14.80 mm` center slit** matching the `0.34 mm` U-slot (`1.75 mm` full-thickness center paddle wall behind the slit, paddle `Y = -7.00..+15.80` over `XIAO` north half), **`0.80 × 1.60 mm` underside Y-stiffener rib** (`Z = 8.55 mm`, `>= 0.71 mm` clear above `XIAO`), expanded `16.40 × 15.60 mm` moat + 3 grip grooves, and **`"ARMORY"` / `"CLICK"` / `"V4.4"` (`3.9 mm` each)** 3-line 2-layer `42°` dovetail pocket (`0.40 mm` deep, `1.35 mm` solid roof backing). `SW1` (`+X` legs snipped) bonds upside-down into `P1`'s 3-wall U-cradle (`-X` open; stem tip `Z = 4.24 mm`) over `P2`'s fixed `Ø4.0 mm` plunger post (`Z = 4.16 mm`, `0.08 mm` gap).
-- **`P2` Chest Motor & Discrete Pockets (`wt = 0.80 mm`):**
-  - `10 × 3.4 mm` Motor pocket: `Ø10.60 mm` at `(35.21, -10.90)`, `0.60 mm` floor (`Z = 0.60..4.00 mm` bare CA / `4.45 mm` w/ tape) → **`0.59–1.37 mm`** air gap below XIAO back; `+Y` collar wire notch. Optional external dome (`armoryclicker_v4_haptic_coupling_dome.step`, `Ø10.40 × 0.90 mm`) glues to chest exterior if Polar strap air-gaps the pod.
-  - `R1` (`BAT+ → D0`) & `R2` (`D0 → GND`) `220 kΩ` troughs: `X = 28.2..36.8, Y = -2.8..-0.2` & `+0.6..+3.2`, slotted `X` ends, `Z = 1.00..3.10 mm` (`1.94–2.27 mm` below XIAO).
-  - Driver bay (`+Y`): `330 Ω` (`26.9..29.5 × 6.4..15.0`), keyed `TO-92` `2N2222A` (`30.3..35.0 × 6.4..10.2`), `1N4148` (`30.3..35.3 × 11.4..13.7`).
+1. **Part 1 — `P1` Front Housing (`models/armoryclicker_v5_front.step`, prints face-down at `Z = 0`):** Holds the single `MK1` `INMP441` cup (`(13.80, -7.90)`, `-Y` chin-facing `45°` `A2` corner snorkel, `0.85 mm` proud-pad rim), components-UP `XIAO ESP32-C6` on south-only ceiling piers (`CHG1` & `D4` front `0.40 mm` LED windows; 1-piece `11.00 × 4.00 mm` `-Y` USB-C stadium), upside-down `SW1` (`(38.60, +10.90)`), `LP502030` LiPo, full-size `22.80 × 21.60 mm` living-hinge paddle (`0.34 mm` center slit + **`0.60 mm` 3-layer outer straps** + `0.80 mm` Y-rib), and the 3-line `42°` flush inlay pocket **`"ARMORY"` / `"CLICK"` / `"V5.0"` (`3.9 mm`)**. Deleting `MK2` opens a **`20 × 15 × 3.5 mm` empty `+Y` void** above the LiPo PCM for effortless wire sweeping.
+2. **Part 1B — `P1_TEXT` Flush Inlay (`models/armoryclicker_v5_front_text_inlay.step`, prints face-down `Z = 0.00–0.40 mm`):** Optional 2-color `42°` dovetail inlay (`+0.18 mm` Layer 2 flare + `0.20 mm` outer alignment ring) sharing `P1`'s exact `(24.40, 0.00)` center (`0.000 mm` alignment).
+3. **Part 2 — `P2` Winged Chest Backplate (`models/armoryclicker_v5_backplate.step`, prints chest-down at `Z = 0`):** Flush `66.90 mm` Polar strap wings with tuned **`6.00 × 2.20 mm` (`R = 9.28 mm`)** full-width underside strap-entry ramps (**no internal wedges** — `LP502030` sits 100% dead-flat on `Z = 1.00 mm` with `>= 0.91 mm` solid floor), **solid unbroken `+Y` perimeter tongue** (no `d2_notch`), stepped `DIV1` with a **wide `9.0 mm` open book-hinge notch** (`Y = +5.60..+15.00, Z = 2.60 mm`), fixed `Ø4.0 mm` `SW1` plunger post (**`Z = 4.00 mm`**, `0.24 mm` free travel), and **open-bench low-rail (`1.50 mm` tall, open floor-level lead ends) Bay 2 cradles** for:
+   - `M1` `1034` (`10 × 3.4 mm`) coin motor (`0.60 mm` floor, **wide `6.0 mm` `+Y` runway** straight into the `2.80 mm` junction plaza)
+   - `Q1` `BOJACK 2N2222` `TO-92` **laid flat** (`0.40 mm` recess → `Z = 0.60..4.20 mm`, `>= 0.84 mm` clear under `XIAO`, leads `+X`)
+   - `D1` **`SMA` (`DO-214AC`) diode (`ES1J` / `ES1D` / `M7`)** (`5.60 × 3.20 mm` open-ended cradle, pre-soldered pigtails)
+   - `R3` `330 Ω` (`9.80 × 2.60 mm`, clear of `xiao_backstop_l` & `xiao_shelf_r`)
+   - `R1` & `R2` `220 kΩ` (vertical `9.20 × 2.70 mm` in open North Bay right beside `DIV1` book-hinge notch)
+4. **Only 4 Flexible `30 AWG` FEP Seam Leads (`BAT+`, `GND`, `D10`, `D0`):** Open `P1` and `P2` side-by-side like a book, solder the 4 color-coded leads across the wide `DIV1` notch, test everything over USB-C, and close `P2` onto `P1` — wires sweep freely into the empty `+Y` Bay 1 void with zero folding under the `XIAO`.
 
 ---
 
-## 2. Bench Assembly Workflow (In-Situ `P1` + `P2`, Zero Wire Folding)
+## 1. What Changed from `v4.4` → `v5.0` (7 Fixes + Single-Mic Consolidation)
 
-1. **Bench Prep:** Check `2N2222A` pinout (`PN2222A` = `E-B-C` vs `P2N2222A` = `C-B-E` facing flat `-Y` side with legs pointing **UP**). Snip `+X` legs off `SW1`.
-2. **`P1` Front Housing (open face-down on bench):**
-   - Press `MK1` (`L/R → GND`) and `MK2` (`L/R → VDD`) into `P1`'s `360°` cups (gold ports down into seal rings; pads facing UP). *(Note: on purple `INMP441`, one 3-pad edge is `SCK/WS/L/R` and the other is `SD/VDD/GND`.)* Solder all `5×` rigid `28 AWG` copper `MK1 ↔ MK2` jumpers + `L/R` shunts **in-situ**.
-   - Pre-solder `D2, D3, D4, D5` (`28 AWG` enamel) + `GND` (`30 AWG`) under-C6 crossing tails onto `XIAO` (`X = 42.83` side for `D2–D5`), drop `XIAO` components-down onto the south ceiling piers guiding wires through the south `DIV1` wire slot (`Y = -12.2..-9.2`), and solder onto `MK1` pads.
-   - Glue upside-down `SW1` flat into `P1`'s 3-wall U-cradle (`-X` legs protruding) and solder `D1` & `GND` (`30 AWG`) across the open `+Y` corridor (clears `P2`'s backstops between `X = 28.50..41.60`).
-3. **`P2` Winged Chest Backplate:**
-   - Bed the `10 × 3.4 mm` motor baseplate-down into the `Ø10.60 mm` chest pocket (keep its factory thin `3M` acrylic film tape, or peel off thick foam and bed with a thin smear of 2-part epoxy — avoid liquid CA near the motor) with leads exiting the `+Y` collar notch.
-   - Drop `R1`/`R2` (`220 kΩ`), `330 Ω`, `2N2222A` (legs UP), and `1N4148` (banded cathode toward `+X`) into their molded `P2` pockets and solder internal ties (`Motor+` & `R1` to `1N4148` cathode / `BAT+`, `R1+R2` `+X` legs to `D0` midpoint, `R2` `-X` & `2N2222A` Emitter to `GND`, `330 Ω` to `2N2222A` Base, `Motor-` & `1N4148` Anode to `2N2222A` Collector).
-4. **Join `4` Flexible `30 AWG` Seam Leads & Seal:**
-   - Solder `BAT+`, `GND`, `D10` (`330 Ω` free end), and `D0` (`R1/R2` midpoint) to `XIAO` (`~35 mm` `30 AWG` FEP pigtails).
-   - Tape Kapton over `MK1`/`MK2` joints, drop `LP502030` into Bay 1, solder `BAT+`/`BAT-`, verify mic, switch, LED windows, and haptic over USB-C, dry-fit test `P1 ↔ P2` (check crisp `SW1` click & USB-C dock fit), then wick thin/medium CA glue around the perimeter tongue seam.
+| Area | `v4.4` Issue | `v5.0` Fix |
+|---|---|---|
+| **Mics & RF** | Dual-mic `MK2` (`0/22` NLMS wins in `D052`, `0/78` live clips; `-75..-77 dBm` stereo stalls) | **Single-Mic `MK1` only.** Halves Wi-Fi TX (`32 KB/s`), doubles ring pre-roll (`2.048 s`), removes `5` jumpers, seals `+Y` tongue, opens `20 × 15 × 3.5 mm` wire-sweep void |
+| **Motor Wire Exit** | `R1` south wall (`Y = -3.60`) blocked motor wire notch (`Y = -3.90`) | **Wide `6.0 mm` `+Y` collar notch** opens onto `2.00 mm` floor runway straight into `2.80 mm` open junction plaza |
+| **`D1` Diode Cradle** | `5.0 × 2.3 mm` `DO-35` trough could not fit `SMA` diode | **`5.60 × 3.20 mm` `SMA` (`DO-214AC`) open-ended cradle** (`Z = 1.00` floor-level exits) for `ES1J`/`ES1D`/`M7` |
+| **`R3` (`330 Ω`)** | South slot exited into `7.20 mm` `xiao_backstop_l` | Moved to **`X = 29.40..39.20, Y = +2.10..+4.70`** (`0.90 mm` clear of backstop L, `2.40 mm` clear of shelf R) |
+| **`Q1` (`2N2222`)** | Standing "legs UP" hit `Z = 8.1–9.1 mm` near `SW1` & flexing paddle | **Laid flat** in `0.40 mm` recess (`Z = 0.60..4.20 mm`), leads `+X` into junction plaza (`>= 0.84 mm` under `XIAO`) |
+| **Resistors (`R1–R3`)** | `8.60 mm` closed troughs cramped `1/4 W` lead bends | **`9.20–9.80 mm` open-ended cradles** with low `1.50 mm` locating rails |
+| **LiPo & Strap Ramp** | `7.20 × 2.80 mm` ramp needed `0.60 mm` wedge tilting LiPo toward `MK1` | Tuned **`6.00 × 2.20 mm`** ramp (`R = 9.28 mm`), **wedges removed**, `LP502030` flat (`>= 0.91 mm` solid floor, `1.24 mm` under `MK1`) |
+| **FDM Quantization** | `0.08 mm` `SW1` gap & `0.70 mm` hinge rounded by `0.20 mm` layers | **`0.24 mm` `SW1` free travel (`Z = 4.00 mm` post)** & **`0.60 mm` (3-layer) living hinge** |
 
 ---
 
-## 3. Bill of Materials (BOM)
+## 2. Mechanical Envelope & Key Clearances (`11.10 mm` Mated Height)
 
-| Ref | Component | Qty | Dimensions / Rating | Status / Sourcing |
+- **Pod Footprint:** `48.80 mm (L) × 38.60 mm (W) × 11.10 mm (H)` (`66.90 mm` wing-to-wing; `FLOOR_T = 1.00 mm`, `H_SHELF = 5.50 mm`, `TONGUE_H = 3.20 mm`, `LID_CEIL_Z = 9.35 mm`, `ROOF_T = 1.75 mm`).
+- **Flush Polar Strap Wings (`P2`):** `WING_EXT = 9.05 mm`, `32.60 × 6.05 mm` buckle slot, straight `10.2°` taper (`4.70 → 1.90 mm`), full-width (`|Y| <= 16.30 mm`) `6.00 × 2.20 mm` (`R = 9.2818 mm`) tangent circular-arc underside strap-entry ramps.
+- **Unbroken Sweat-Sealed `+Y` Tongue:** Smooth `1.45 mm` barb-free slip tongue (`0.12 mm` radial clearance) with `-Y` `MK1` corner notch ONLY.
+- **Single `MK1` Cup (`P1`):** `(13.80, -7.90)`, `Ø14.40 mm` cup, `seal_z0 = 8.60 mm`, `cup_z0 = 7.75 mm` (`0.85 mm` rim for easy pad soldering), `45°` `-Y` snorkel exiting `(1.90, -17.40)`.
+- **Front-Facing `XIAO ESP32-C6` & `SW1` (`P1`):** South ceiling piers (`Y <= -8.20 mm`, `Z = 6.64..10.10 mm`), front `0.40 mm` `CHG1`/`D4` windows, 1-piece `11.00 × 4.00 mm` `-Y` USB-C stadium at `Z = 8.27 mm`, upside-down `SW1` U-cradle at `(38.60, +10.90)` over `P2`'s fixed `Ø4.0 mm` post (`Z = 4.00 mm`, `0.24 mm` free travel).
+- **Open-Bench `P2` Cradles (`RAIL_W = 0.80 mm`, `RAIL_TOP_Z = 2.50 mm`):**
+  - `M1` `1034` motor: `Ø10.60 mm` @ `(35.21, -10.90)`, `0.60 mm` floor, `6.0 mm` wide `+Y` runway (`X = 32.21..38.21`).
+  - `Q1` `2N2222` flat: `X = 26.80..31.60, Y = -3.80..+1.00`, floor `Z = 0.60 mm` (`0.40 mm` recess), leads `+X` into `2.80 mm` open junction plaza.
+  - `D1` `SMA` (`DO-214AC`): `X = 34.40..40.00, Y = -2.80..+0.40`, floor `Z = 1.00 mm`, open `-X`/`+X` ends.
+  - `R3` `330 Ω`: `X = 29.40..39.20, Y = +2.10..+4.70`, floor `Z = 1.00 mm`, open `-X`/`+X` ends.
+  - `R1` / `R2` `220 kΩ`: `X = 28.80..31.50` & `32.30..35.00, Y = +6.40..+15.60`, open `-Y`/`+Y` ends, `1.90 mm` book-hinge gutter on `-X`.
+
+---
+
+## 3. Open-Book Bench Assembly Workflow
+
+1. **Bench Pre-Assembly (Before Touching Plastic):**
+   - **Check `BOJACK 2N2222` pinout:** Facing the flat plastic face with legs pointing **toward `+X`** (down/right on your bench), confirm **`E-B-C`** vs `C-B-E` on a multimeter diode test (`~0.65 V` Base → Collector and Base → Emitter).
+   - **Pre-solder `SMA` (`ES1J` / `ES1D` / `M7`) diode pigtails:** Tape the diode upside-down on Kapton/blue tape, tin both big flat end-tabs, and tack two `20 mm` offcut resistor leads (or `30 AWG` FEP pigtails) straight onto the ends. **Mark the banded cathode end (`+` / `BAT+` / `Motor+`)!**
+   - **Snip `+X` legs off `SW1`** (`6×6 × 5.1 mm` tactile switch from `Box 1` `HiLetgo` kit).
+2. **`P1` Front Housing (Sub-Assembly #1 — 100% Testable Alone):**
+   - Seat **`MK1`** (`L/R → GND`) port-down into the single `-Y` cup; verify pads face `+Z`.
+   - Pre-solder `D2, D3, D4, D5` (`28 AWG` enamel) + `GND` (`30 AWG`) onto `XIAO`, drop `XIAO` components-down onto the south piers feeding wires through the `-12.2..-9.2` `DIV1` slot, and solder to `MK1`.
+   - Bond upside-down `SW1` flat into `P1`'s 3-wall U-cradle (`-X` legs out) and run `D1` & `GND` (`30 AWG`) across the open `+Y` corridor.
+   - Drop `LP502030` flat into Bay 1, solder `BAT+`/`BAT-` (`30 AWG`), plug in USB-C, and verify mic, switch, LEDs, and Wi-Fi before touching `P2`.
+3. **`P2` Chest Backplate (Sub-Assembly #2 — Zero Tight-Wall Wrestling):**
+   - Bed `1034` motor baseplate-down into `Ø10.60 mm` pocket (keep factory thin acrylic tape or smear 2-part epoxy — avoid liquid CA near motor) with leads straight out the `6.0 mm` `+Y` runway.
+   - Drop **flat `Q1`** (leads `+X`), **pre-pigtailed `D1`** (**banded cathode toward `+X`**), **`R3` (`330 Ω`)**, and **`R1`/`R2` (`220 kΩ`)** into their low-rail open-ended cradles.
+   - Solder the **`2.80 mm` open junction plaza**: `Motor-` + `Q1 Collector` + `D1 Anode (unbanded)`. Connect `Motor+` + `D1 Cathode (banded)` straight north along the east wall to `BAT+` (`R1` north end). Connect `Q1 Base` to `R3` east end, `Q1 Emitter` to `GND` (`R2` north end), and tie `R1` + `R2` south ends together (`D0` midpoint).
+4. **Open-Book Final Join (Only 4 Wires!) & Seal:**
+   - Lay `P1` and `P2` side-by-side open like a book. Solder the **4 `30 AWG` FEP seam wires** (`BAT+`, `GND`, `D10`, `D0`) across the wide `9.0 mm` `DIV1` book-hinge notch.
+   - Smoke-test over USB-C: check `1×` click (`TICK` haptic), `Hold` (`VOICE_READY` buzz), `/api/haptic` (`error`), `/api/mic/level`, and battery voltage on `A0`.
+   - Close `P2` onto `P1` (the 4 wires sweep straight into the empty `+Y` Bay 1 void!), dry-fit verify crisp `SW1` click + USB-C plug fit, then wick thin/medium CA around the perimeter slip seam.
+
+---
+
+## 4. Bill of Materials (BOM)
+
+| Ref | Component | Qty | Dimensions / Rating | Inventory Box / Sourcing |
 |---|---|---|---|---|
-| `M1` | **Coin ERM Vibration Motor (`1034`)** | 1 | `Ø10.0 × 3.4 mm`, `3 V` DC (`~70–90 mA`) | **Amazon Cart:** `DIANN 10pcs 10x3.4mm` (`B0B4SMWM52`, `$5.99/10`) |
-| `W_EN` | **`28 AWG` Enameled Magnet Wire** | 1 spool | Solid copper (`~0.35 mm` OD) — mic jumpers & under-C6 | **Amazon Cart:** `BNTECHGO 28 AWG 2 oz Red` (`B07P2H6KR5`, `$8.79`) |
-| `U1` | **Seeed Studio XIAO ESP32-C6** | 1 | `20.96 × 17.78 × 4.53 mm` (`1.27 mm` nom / `1.60` max PCB) | Parts drawer / Seeed (`FW Rev v3.4.10`, `D10` haptic added) |
-| `BT1` | **3.7 V `LP502030` LiPo Pouch w/ PCM** | 1 | `250 mAh`, `4.76 × 19.92 × 30.75 mm` | Parts drawer (internal Bay 1) |
-| `MK1, MK2` | **INMP441 I2S MEMS Mic Breakout** | 2 | `Ø14.0 × ~2.3 mm` (`MK1: L/R→GND`, `MK2: L/R→VDD`) | Parts drawer (`40.0 mm` baseline `D2`) |
-| `SW1` | **Tactile Momentary Push-Button** | 1 | `6.05 × 6.05 × 5.11 mm` 4-pin (snip `+X` legs) | Parts drawer (`6×6 mm` stock) |
-| `Q1` | **`2N2222A` NPN Transistor (`TO-92`)** | 1 | `4.6 × 3.6 × 4.6 mm` thru-hole (`500–800 mA` NPN) | Parts drawer (`PN2222A` or `2N2222A`; verify `E/B/C`) |
-| `D1` | **`1N4148` Fast Switching Diode (`DO-35`)** | 1 | `Ø1.8 × 3.8 mm` axial glass (flyback clamp) | Parts drawer (`1N4148` or `1N4001`–`1N4007` if `≤2.4 mm`) |
-| `R3` | **`330 Ω` Axial Resistor** *(base limit)* | 1 | `1/8 W` or `1/4 W` (`≤Ø2.4 × 6.5 mm`, `~8 mA` `D10` limit) | Parts drawer (`220 Ω–470 Ω` acceptable) |
-| `R1, R2` | **`220 kΩ` Axial Resistors** *(VBAT divider)* | 2 | `1/8 W` or `1/4 W` (`≤Ø2.4 × 6.5 mm`, `1%` pref.) | Parts drawer (`BAT+ → R1 → D0 ← R2 ← GND`) |
-| `W_FEP` | **`30 AWG` Stranded FEP Wire** | 6–8 pcs | `~0.6 mm` OD flexible insulated (`25–40 mm` cuts) | Parts drawer (`4` seam bridges + `SW1` + `GND`) |
-| `M_MISC` | **Kapton Tape + CA Superglue Gel/Thin** | — | Insulation over `MK1/MK2` + `P1↔P2` seam seal | Bench stock |
-| `P1` | **`models/armoryclicker_v4_front_d2.step`** | 1 | `48.80 × 38.60 × 6.06 mm` printed (`11.10` mated) PETG | Printed face-down `Z = 0` |
-| `P1_TEXT` | **`models/armoryclicker_v4_front_text_inlay.step`** | 0 / 1 | `0.40 mm` 2-layer `42°` flush inlay + `0.20 mm` outer align ring | Print #1 before `P1` (Blue PETG or White PLA) |
-| `P2` | **`models/armoryclicker_v4_backplate.step`** | 1 | `66.90 × 38.60 × 8.70 mm` printed PETG | Printed chest-down `Z = 0` |
-| `P3` | **`models/armoryclicker_v4_haptic_coupling_dome.step`** | 0 / 1 | `Ø10.40 × 0.90 mm` optional exterior dome | Printed flat `Z = 0` |
+| `D1` | **`SMA` (`DO-214AC`) Diode (`ES1J` / `ES1D` / `M7`)** | 1 | `~4.5–5.2 × 2.6–2.8 × 2.1–2.3 mm`, `1 A` flyback | **`On Workbench`** (`semi-sma-diode-kit-200`, 200-pc kit) |
+| `Q1` | **`BOJACK 2N2222` NPN Transistor (`TO-92`)** | 1 | `4.6 × 3.6 × 4.6 mm`, `60 V / 0.8 A` (mounted **flat**) | **`On Workbench`** (`semi-bojack-2n2222-npn-200`, 200 pcs) |
+| `R1, R2` | **`220 kΩ` `1/4 W` ±1% Metal Film Resistor** | 2 | `~6.3 × Ø2.4 mm` axial (`VBAT/2` divider) | **`On Workbench`** (`res-allecin-025w-50val-kit`) |
+| `R3` | **`330 Ω` `1/4 W` ±1% Metal Film Resistor** | 1 | `~6.3 × Ø2.4 mm` axial (`~8 mA` `D10` base limit) | **`On Workbench`** (`res-allecin-025w-50val-kit`) |
+| `MK1` | **EC Buying `INMP441` I2S MEMS Mic Breakout** | 1 | `Ø14.0 × ~2.3 mm` (`L/R → GND`, Left slot) | **`On Workbench`** (`audio-inmp441-i2s-mems-mic`, ~1–2 left) |
+| `SW1` | **HiLetgo `6×6 mm` DIP-4 Tactile Switch (`5 mm` stem)** | 1 | `6.05 × 6.05 × 5.11 mm` (snip `+X` legs) | **`Box 1`** (`sw-tact-6x6-kit-200`, ~195–200 pcs) |
+| `W_FEP` | **Striveday `30 AWG` Stranded FEP Teflon Wire** | 8 pcs | `~0.60–0.68 mm` OD, `200 °C` (5 colors) | **`On Workbench`** (`wire-striveday-30awg-fep`) |
+| `W_EN` | **BNTECHGO `28 AWG` Enameled Magnet Wire** | 4 pcs | `0.31 mm` solid Cu, `155 °C` (`D2–D5` under-C6) | **`On Workbench`** (`wire-bntechgo-28awg-magnet`) |
+| `M1` | **Coin ERM Vibration Motor (`1034`)** | 1 | `Ø10.0 × 3.4 mm`, `3 V` DC (`~70–90 mA`) | Check drawer / Amazon (`B0B4SMWM52`, `$5.99/10`) |
+| `U1` | **Seeed Studio XIAO ESP32-C6** | 1 | `20.96 × 17.78 × 4.53 mm` (`FW Rev v3.6.0`) | Parts drawer / Seeed (confirm on hand) |
+| `BT1` | **3.7 V `LP502030` LiPo Pouch w/ PCM** | 1 | `250 mAh`, `4.76 × 19.92 × 30.75 mm` | Parts drawer (flat in Bay 1) |
+| `P1` | **`models/armoryclicker_v5_front.step`** | 1 | `48.80 × 38.60 × 6.06 mm` (`11.10` mated) PETG | Printed face-down `Z = 0` |
+| `P1_TEXT` | **`models/armoryclicker_v5_front_text_inlay.step`** | 0 / 1 | `0.40 mm` 2-layer `42°` inlay + `0.20 mm` align ring | Optional Print #1 (Blue PETG or White PLA) |
+| `P2` | **`models/armoryclicker_v5_backplate.step`** | 1 | `66.90 × 38.60 × 8.70 mm` printed PETG | Printed chest-down `Z = 0` |
+| `P3` | **`models/armoryclicker_v5_haptic_coupling_dome.step`** | 0 / 1 | `Ø10.40 × 0.90 mm` optional exterior dome | Printed flat `Z = 0` |
 
 ---
 
-## 4. Consolidated Electrical Netlist & Wire Cut Lengths (`Rev v4.4`)
+## 5. Consolidated Electrical Netlist & Wire Cut Lengths (`Rev v5.0`, `DRC 16`)
+
+Longest single run: **`BAT+_SEAM` = `45 mm`** (incl. `+5 mm` strip/snip excess per `DRC 16`).
 
 | Net Name | From | To | Wire Type | Zone | Cut Length | MCU GPIO / Role |
 |---|---|---|---|---|---|---|
-| `BAT+` | `BT1 (+ Red PCM)` → `P2` | `U1 (BAT+)` + `D1(Cath)`/`M1+`/`R1` | `30 AWG` FEP Red | `P1` + seam | **`28 + 32 mm`** | LiPo `+` / USB-C charge / Motor supply |
-| `BAT-` / `GND` | `BT1 (- Blk PCM)` | `U1 (BAT-)` & `U1 (GND)` | `30 AWG` FEP Blk | `P1` | **`28 mm`** | LiPo ground return |
-| `GND_SEAM` | `U1 (GND)` (`P1`) | `R2` `-X` & `Q1 (Emitter)` (`P2`) | `30 AWG` FEP Blk | Seam bridge | **`35 mm`** | Divider + NPN Emitter ground |
-| `DIV_D0` | `R1/R2 (+X Midpoint)` (`P2`) | `U1 (D0 / GPIO0)` (`P1`) | `30 AWG` FEP Cyan | Seam bridge | **`35 mm`** | `VBAT/2` battery ADC sense |
-| `HAPTIC_D10` | `U1 (D10 / GPIO18)` (`P1`) | `R3 (330 Ω)` free end (`P2`) | `30 AWG` FEP Pink | Seam bridge | **`35 mm`** | Haptic PWM / pulse trigger |
-| `HAPTIC_BASE` | `R3 (330 Ω)` | `Q1 (2N2222A Base)` | Component lead | `P2` pocket | Axial lead | Limits `D10` current to `~8 mA` |
-| `HAPTIC_COL` | `Q1 (Collector)` | `M1 (Motor-)` + `D1 (Anode)` | Motor lead + lead | `P2` pocket | Factory lead | Low-side ERM sink + flyback |
+| `BAT+` | `BT1 (+ Red PCM)` | `U1 (BAT+)` | `30 AWG` FEP Red | `P1` Bay 1 | **`28 mm`** | LiPo `+` / USB-C charge |
+| `BAT+_SEAM` | `U1 (BAT+)` / `BT1+` (`P1`) | `R1 (+Y)` + `D1 (Cathode)` / `M1+` (`P2`) | `30 AWG` FEP Red | Book-hinge | **`45 mm`** | Motor + divider `+V` rail |
+| `BAT-` / `GND` | `BT1 (- Blk PCM)` | `U1 (BAT-)` & `U1 (GND)` | `30 AWG` FEP Blk | `P1` Bay 1 | **`28 mm`** | LiPo ground return |
+| `GND_SEAM` | `U1 (GND)` (`P1`) | `R2 (+Y)` & `Q1 (Emitter)` (`P2`) | `30 AWG` FEP Blk | Book-hinge | **`42 mm`** | Divider + NPN Emitter GND |
+| `DIV_D0` | `R1+R2 (-Y Midpoint)` (`P2`) | `U1 (D0 / GPIO0)` (`P1`) | `30 AWG` FEP Cyan | Book-hinge | **`40 mm`** | `VBAT/2` battery ADC sense |
+| `HAPTIC_D10` | `U1 (D10 / GPIO18)` (`P1`) | `R3 (-X)` (`P2`) | `30 AWG` FEP Yellow | Book-hinge | **`36 mm`** | Haptic pulse trigger (`Rev v3.6.0`) |
+| `HAPTIC_BASE` | `R3 (+X)` | `Q1 (2N2222 Base)` | `30 AWG` / lead | `P2` mid-bay | **`14 mm`** | Limits `D10` drive to `~8 mA` |
+| `HAPTIC_COL` | `Q1 (Collector)` | `M1 (Motor-)` + `D1 (Anode)` | Factory + pigtail | `P2` plaza | **`10 mm`** | Low-side ERM sink + flyback |
 | `BTN1_D1` | `U1 (D1 / GPIO1)` | `SW1 (-X Upper Leg)` | `30 AWG` FEP Blue | `P1` `+Y` slot | **`34 mm`** | LP-GPIO Wake (`LOW`) + `INPUT_PULLUP` |
-| `GND_SW` | `U1 (GND)` | `SW1 (-X Lower Leg)` | `30 AWG` FEP Slate | `P1` `+Y` slot | **`34 mm`** | Switch ground return |
-| `MIC_3V3` | `U1 (D5 / GPIO23)` | `MK1 (VDD)` → `MK2 (VDD+L/R)` | `28 AWG` Enamel | `P1` under-C6 | **`28 + 18 mm`** | `PIN_MIC_PWR` (`0 µA` sleep cut) |
-| `MIC_GND` | `U1 (GND)` | `MK1 (GND+L/R)` → `MK2 (GND)` | `28 AWG` / `30 AWG` | `P1` `DIV1` | **`25 + 18 mm`** | I2S GND + `MK1` Left (`L/R→GND`) |
-| `MIC_SCK` | `U1 (D2 / GPIO2)` | `MK1 (SCK)` → `MK2 (SCK)` | `28 AWG` Enamel | `P1` under-C6 | **`34 + 18 mm`** | I2S Bit Clock |
-| `MIC_WS` | `U1 (D3 / GPIO21)` | `MK1 (WS)` → `MK2 (WS)` | `28 AWG` Enamel | `P1` under-C6 | **`32 + 18 mm`** | I2S Word Select |
-| `MIC_SD` | `U1 (D4 / GPIO22)` | `MK1 (SD)` → `MK2 (SD)` | `28 AWG` Enamel | `P1` under-C6 | **`30 + 18 mm`** | I2S Serial Data `16 kHz` |
+| `GND_SW` | `U1 (GND)` | `SW1 (-X Lower Leg)` | `30 AWG` FEP Blk | `P1` `+Y` slot | **`34 mm`** | Switch ground return |
+| `MIC_3V3` | `U1 (D5 / GPIO23)` | `MK1 (VDD)` | `28 AWG` Enamel | `P1` under-C6 | **`28 mm`** | `PIN_MIC_PWR` (`0 µA` sleep cut) |
+| `MIC_GND` | `U1 (GND)` | `MK1 (GND + L/R shunt)` | `30 AWG` FEP Blk | `P1` `DIV1` | **`25 mm`** | I2S GND + Left slot select |
+| `MIC_SCK` | `U1 (D2 / GPIO2)` | `MK1 (SCK)` | `28 AWG` Enamel | `P1` under-C6 | **`34 mm`** | I2S Bit Clock (`16 kHz`) |
+| `MIC_WS` | `U1 (D3 / GPIO21)` | `MK1 (WS)` | `28 AWG` Enamel | `P1` under-C6 | **`32 mm`** | I2S Word Select |
+| `MIC_SD` | `U1 (D4 / GPIO22)` | `MK1 (SD)` | `28 AWG` Enamel | `P1` under-C6 | **`30 mm`** | I2S Serial Data |
 
 ---
 
-## 5. Flash Studio Slicer Profiles (`Flashforge Adventurer 5M Pro`)
+## 6. Flash Studio Slicer Profiles (`Flashforge Adventurer 5M Pro`)
 
-`P1` ([`armoryclicker_v4_front_d2.step`](models/armoryclicker_v4_front_d2.step)), `P1_TEXT` ([`armoryclicker_v4_front_text_inlay.step`](models/armoryclicker_v4_front_text_inlay.step)), and `P3` ([`armoryclicker_v4_haptic_coupling_dome.step`](models/armoryclicker_v4_haptic_coupling_dome.step)) rest flat at `Z = 0.00 mm` with **zero overhangs** (Supports OFF). `P2` ([`armoryclicker_v4_backplate.step`](models/armoryclicker_v4_backplate.step)) rests flat at `Z = 0.00 mm` and uses **Support on build plate only** strictly for its two shallow `7.20 × 2.80 mm` (`R = 10.657 mm`) underside strap-entry ramps.
-- **Standard Single-Color Print (`P1`, `P3`) / Two-Print #2 Black PETG (`P1`):** **`PETG - Anti-Stringing`** + **`PETG - Strength 0.20mm`** (Supports OFF).
-- **Two-Print #1 Flush Inlay (`P1_TEXT`):**
-  - *Blue PETG (recommended full weld):* **`PETG - Anti-Stringing`** + **`PETG - Normal 0.20mm`**
+`P1` (`armoryclicker_v5_front.step`), `P1_TEXT` (`armoryclicker_v5_front_text_inlay.step`), and `P3` (`armoryclicker_v5_haptic_coupling_dome.step`) print flat at `Z = 0.00 mm` with **Supports OFF**. `P2` (`armoryclicker_v5_backplate.step`) prints flat at `Z = 0.00 mm` with **Tree (auto) → On build plate only** strictly for the two shallow `6.00 × 2.20 mm` underside strap-entry ramps.
+
+- **Single-Color `P1`, `P3` (or Print #2 Black PETG `P1`):** **`PETG - Anti-Stringing`** + **`PETG - Strength 0.20mm`** (Supports OFF).
+- **Optional Two-Print #1 Flush Inlay (`P1_TEXT`):**
+  - *Blue PETG:* **`PETG - Anti-Stringing`** + **`PETG - Normal 0.20mm`**
   - *White PLA:* **`PLA - White Anti-Warp`** + **`PLA - Normal 0.20mm`**
-  - *Between Print #1 & Print #2 on 5M Pro:* Leave outer alignment ring on plate, **keep bed hot** (`70 °C`), turn **Auto-Leveling OFF** on Print #2, and set **`0.8 mm` Z-hop** on Print #2.
-- **`P2` (`armoryclicker_v4_backplate.step`):** **`PETG - Anti-Stringing`** + **`PETG - Strength 0.20mm`** (**Support → Tree (auto) → On build plate only**).
+  - *Between Print #1 & #2:* Leave outer alignment ring on plate, keep bed hot (`70 °C`), Auto-Leveling OFF, `0.8 mm` Z-hop on Print #2.
+- **`P2` (`armoryclicker_v5_backplate.step`):** **`PETG - Anti-Stringing`** + **`PETG - Strength 0.20mm`** (Tree supports on build plate only).
+
+---
+
+## 7. Firmware `Rev v3.6.0` Highlights (`hardware/armory_strap_button/PlatformIO/`)
+
+- **Haptic Driver (`include/haptic.h`, `PIN_HAPTIC = 18` / `D10`):** Non-blocking patterns for `1× check` (`TICK`, `40 ms`), `2× record` (`DOUBLE_TICK`), `3× undo` (`TRIPLE_TICK`), `Hold voice` (`VOICE_READY`, `75 ms` right at `300 ms`), plus `POST /api/haptic` (`pattern` or `ms` clamped `15–250 ms`) and NVS `haptic_en` toggle on pod `web_ui.h`.
+- **Deep-Sleep Leak Clamp (`enterDeepSleep()`):** Calls `haptic.stop()` before battery sampling and clamps `GPIO18` with `sleepHpPad(PIN_HAPTIC, GPIO_PULLDOWN_ONLY)` alongside `PIN_MIC_PWR` (`<0.3%/day` sleep target preserved; verified via RISC-V ELF disassembly in `stress_test_clicker.py`).
+- **Auto-Sync w/ OptiPlex:** `armory_cam_server.py` reads `FW_REVISION = "Rev v3.6.0"` directly from `pins_config.h`.

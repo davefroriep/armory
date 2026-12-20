@@ -122,6 +122,13 @@ static const char WEB_UI_HTML[] PROGMEM = R"rawlit(<!doctype html>
       <button onclick="testAct('undo')">3x Undo</button>
       <button onclick="testAct('voice')">Hold Voice</button>
     </div>
+    <div class="row" style="margin-top:8px">
+      <span class="lbl" style="margin-right:4px">Haptic (D10)</span>
+      <button id="hapBtn" onclick="toggleHaptic()">Enabled</button>
+      <button onclick="testHaptic('tick')">Tick</button>
+      <button onclick="testHaptic('voice')">Voice Buzz</button>
+      <button onclick="testHaptic('error')">Error</button>
+    </div>
     <form id="otaForm" class="row">
       <input type="file" id="bin" accept=".bin" required />
       <button type="submit" class="pri">Flash .bin OTA</button>
@@ -138,7 +145,7 @@ static const char WEB_UI_HTML[] PROGMEM = R"rawlit(<!doctype html>
 <script>
 const $ = id => document.getElementById(id);
 let curTrain = false, dirtyInputs = false, recTap = 280, lastEvSeq = null, evRunning = false;
-let micMeterOn = false, micTimer = null, micRecording = false, micBlobUrl = null, statusFails = 0, micFails = 0, dirtyMicGain = false;
+let micMeterOn = false, micTimer = null, micRecording = false, micBlobUrl = null, statusFails = 0, micFails = 0, dirtyMicGain = false, hapOn = true;
 let apiQ = Promise.resolve();
 function qFetch(url, opts){
   const p = apiQ.then(() => fetch(url, Object.assign({cache:'no-store'}, opts||{})));
@@ -258,6 +265,7 @@ async function pollStatus(){
     if(curTrain && !wasTrain){ $('gestBig').textContent='WAITING FOR CLICK...'; $('gestBig').style.color='var(--wn)'; }
     if(!curTrain && wasTrain){ $('gestBig').textContent='IDLE (LIVE WORKOUT MODE)'; $('gestBig').style.color='var(--mu)'; }
     $('rev').textContent = (d.rev||'Rev ?') + ' • ' + (d.wifi_ps||'min_modem');
+    if(d.haptic_enabled !== undefined){ hapOn = !!d.haptic_enabled; $('hapBtn').className = hapOn ? 'act' : ''; $('hapBtn').textContent = hapOn ? 'Haptic: ON' : 'Haptic: OFF'; }
     if(!dirtyMicGain && d.mic_gain) $('micGain').value = String(d.mic_gain);
     if(!micMeterOn && !micRecording && $('micStat').textContent==='Mic driver: checking...') $('micStat').textContent = d.mic_ready ? 'I2S driver READY — click Start Live Meter or Record & Play WAV' : 'I2S driver NOT READY (check Safe Rescue or pin init)';
     $('net').textContent = (d.ip||'') + ' (' + (d.mdns||'armoryclicker.local') + ') • TX: ' + (d.transport||'wifi').toUpperCase();
@@ -328,6 +336,8 @@ async function saveCfg(){
   if(ok) dirtyInputs = false;
 }
 function testAct(a){ post('/api/test','Sent action: '+a,{action:a}); }
+function toggleHaptic(){ post('/api/config','Haptic '+(hapOn?'OFF':'ON'),{haptic_enabled:!hapOn}); }
+function testHaptic(p){ post('/api/haptic','Haptic test: '+p,{pattern:p}); }
 $('otaForm').onsubmit = ev => {
   ev.preventDefault();
   const f = $('bin').files[0]; if(!f) return;

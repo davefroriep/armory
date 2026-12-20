@@ -150,7 +150,7 @@ def test_elf_deep_sleep_silicon_invariants() -> dict[str, object]:
             lp_calls[a0_val] = a1_val
             a0_val = a1_val = None
 
-    assert hp_calls == {15: 3, 14: 1, 21: 1, 22: 1, 23: 1}, f"Unexpected sleepHpPad args: {hp_calls}"
+    assert hp_calls == {15: 3, 14: 1, 21: 1, 22: 1, 23: 1, 18: 1}, f"Unexpected sleepHpPad args: {hp_calls}"
     assert lp_calls == {2: 0, 3: 1}, f"Unexpected holdLpLevel args: {lp_calls}"
 
     # 4. Verify isolate loop order: gpio_sleep_sel_dis -> rtc_gpio_init -> rtc_gpio_isolate
