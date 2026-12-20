@@ -56,8 +56,8 @@ FFPROBE_CANDIDATES = (
 )
 
 VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".3gp", ".mkv", ".webm"}
-RANGE_CHUNK_BYTES = 32 * 1024 * 1024  # 32 MB read-ahead buffer (4x fewer Drive calls)
-RANGE_PACE_SEC = 0.12
+RANGE_CHUNK_BYTES = 64 * 1024 * 1024  # 64 MB read-ahead buffer (keeps Range query count low)
+RANGE_PACE_SEC = 1.0  # Caps Drive API query rate safely under shared RPM quota
 DRIVE_API_BASE = "https://www.googleapis.com/drive/v3"
 OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token"
 
@@ -255,11 +255,23 @@ def _parse_filename_epoch_ms(file_name: str) -> int | None:
         return None
 
 
+def _extract_folder_year(rel_path: str | None) -> int | None:
+    if not rel_path:
+        return None
+    m = re.search(r"Photos from (\d{4})", str(rel_path), re.IGNORECASE)
+    if m:
+        yr = int(m.group(1))
+        if 1990 <= yr <= 2100:
+            return yr
+    return None
+
+
 def resolve_capture_timestamp(
     file_name: str,
     sidecar_json: dict[str, Any] | None,
     probe_creation_time: str | None,
     file_mtime_sec: float | None = None,
+    folder_year: int | None = None,
 ) -> tuple[int, str, str]:
     """Return ``(epoch_ms, local_date_yyyy_mm_dd, source_label)``.
 
@@ -267,7 +279,8 @@ def resolve_capture_timestamp(
       1. Google Takeout sidecar ``photoTakenTime.timestamp``
       2. ffprobe container/stream ``creation_time``
       3. ``PXL_YYYYMMDD_HHMMSS`` / ``VID_YYYYMMDD_HHMMSS`` filename regex
-      4. File modification time
+      4. Takeout folder year fallback (``Photos from YYYY``)
+      5. File modification time
     """
     if isinstance(sidecar_json, dict):
         pt = sidecar_json.get("photoTakenTime") or sidecar_json.get("creationTime")
@@ -289,6 +302,10 @@ def resolve_capture_timestamp(
     if ts_ms and ts_ms > 0:
         local_date = dt.datetime.fromtimestamp(ts_ms / 1000.0).astimezone().strftime("%Y-%m-%d")
         return ts_ms, local_date, "filename"
+
+    if folder_year and 1990 <= int(folder_year) <= 2100:
+        parsed = dt.datetime(int(folder_year), 1, 1, 12, 0, 0, tzinfo=dt.timezone.utc)
+        return int(parsed.timestamp() * 1000), f"{int(folder_year):04d}-01-01", "folder_year"
 
     mt = float(file_mtime_sec) if file_mtime_sec is not None else time.time()
     ts_ms = int(mt * 1000)
@@ -594,7 +611,7 @@ class DriveRangeFile(io.RawIOBase):
 
     def _fetch_range(self, start: int, end_inclusive: int) -> bytes:
         url = f"{DRIVE_API_BASE}/files/{urllib.parse.quote(self.file_id)}?alt=media"
-        backoffs = (3.0, 7.0, 15.0, 30.0, 55.0, 90.0)
+        backoffs = (10.0, 20.0, 35.0, 60.0, 75.0, 90.0)
         last_exc: Exception | None = None
         last_reason = ""
         for attempt in range(7):
@@ -695,6 +712,7 @@ def _register_video_in_manifest(
         sidecar_json,
         probe.get("creation_time"),
         stat.st_mtime,
+        folder_year=_extract_folder_year((extra or {}).get("takeout_rel")),
     )
     clip_id = _make_clip_id(source, original_name, sha)
     rec: dict[str, Any] = {
@@ -801,6 +819,7 @@ def pull_takeout_zips(
     root: Path = DEFAULT_LEGACY_ROOT,
     token_path: Path = DEFAULT_TOKEN_PATH,
     trash_zips: bool = False,
+    fetch_sidecars: bool = False,
     progress_cb: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     dirs = ensure_legacy_dirs(root)
@@ -886,8 +905,8 @@ def pull_takeout_zips(
                 f"{resumed_skipped} already on disk/manifest (0 HTTP calls), {len(skipped)} filtered."
             )
 
-        # Batch-read matched JSON sidecars FIRST using lightweight 256 KB Range readers
-        # so the main 32 MB video stream never seeks backward.
+        # Match JSON sidecars strictly in memory (0 Drive HTTP calls) so manifest keeps lazy references.
+        # Only perform HTTP sidecar batch reads if explicitly requested (fetch_sidecars=True).
         matched_sidecars: dict[str, str] = {}
         sidecar_jobs: list[tuple[int, int, str, str]] = []
         for item in todo_kept:
@@ -895,11 +914,12 @@ def pull_takeout_zips(
             if sc_rel and sc_rel in json_location:
                 sc_zidx, sc_off, sc_raw_entry = json_location[sc_rel]
                 matched_sidecars[str(item["rel_path"])] = sc_rel
-                sidecar_jobs.append((sc_zidx, sc_off, sc_rel, sc_raw_entry))
-        sidecar_jobs.sort(key=lambda t: (t[0], t[1]))
+                if fetch_sidecars:
+                    sidecar_jobs.append((sc_zidx, sc_off, sc_rel, sc_raw_entry))
 
         sidecar_cache: dict[str, bytes] = {}
-        if sidecar_jobs:
+        if fetch_sidecars and sidecar_jobs:
+            sidecar_jobs.sort(key=lambda t: (t[0], t[1]))
             sc_readers: dict[int, tuple[DriveRangeFile, zipfile.ZipFile]] = {}
             try:
                 seen_sc: set[str] = set()
@@ -928,6 +948,11 @@ def pull_takeout_zips(
                         pass
             if progress_cb:
                 progress_cb(f"Cached {len(sidecar_cache)} JSON sidecar(s) before sequential video sweep.")
+        elif progress_cb:
+            progress_cb(
+                f"Matched {len(matched_sidecars)} JSON sidecar ref(s) in memory (0 extra Drive calls; "
+                "using ffprobe/filename/folder_year timestamps during sweep)."
+            )
 
         added = 0
         deduped = resumed_skipped
@@ -980,6 +1005,10 @@ def pull_takeout_zips(
                         "takeout_zip": item["zip_name"],
                         "takeout_rel": rel_path,
                     }
+                    if sc_rel and sc_rel in json_location:
+                        sc_zidx_ref = json_location[sc_rel][0]
+                        extra["takeout_sidecar_rel"] = sc_rel
+                        extra["takeout_sidecar_zip_id"] = str(zips[sc_zidx_ref]["id"])
                     if item.get("is_video_boost_cover"):
                         extra["is_video_boost_cover"] = True
                     _, is_new = _register_video_in_manifest(
