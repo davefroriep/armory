@@ -308,6 +308,7 @@ def _norm_trigger_text(text: str) -> str:
     s = re.sub(r"\bjosh's\b", "josh is", s)
     s = re.sub(r"\bjenna's\b", "jenna is", s)
     s = re.sub(r"\bavenleigh's\b", "avenleigh is", s)
+    s = re.sub(r"\b(?:brynn|bryn|brinn|brin|brynne)'s\b", "brynn is", s)
     s = re.sub(r"\bjared's\b", "jared is", s)
     s = re.sub(r"\bmark's\b", "mark is", s)
     s = re.sub(r"[^a-z0-9\s]", " ", s)

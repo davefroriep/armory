@@ -670,6 +670,7 @@ def build_whisper_prompt(wake_word: str, bias_phrases: Sequence[str] = ()) -> tu
         "Ryder is here",
         "Jenna is here",
         "Avenleigh is here",
+        "Brynn is here",
         "Jared and Mark",
         "stop show",
         "rack lights",
@@ -701,7 +702,7 @@ def build_remote_mic_prompt(wake_word: str, bias_phrases: Sequence[str] = ()) ->
     }
     filtered_bias = [
         p for p in bias_phrases
-        if not any(bad in str(p or "").lower() for bad in ("smartspin", "fire tv", "matt", "ryder", "jenna", "avenleigh", "jared", "mark", "welcome to"))
+        if not any(bad in str(p or "").lower() for bad in ("smartspin", "fire tv", "matt", "ryder", "jenna", "avenleigh", "brynn", "jared", "mark", "welcome to"))
     ]
     clean_extras = _prioritize_bias_phrases(filtered_bias, seen, 20, include_generic=False)
 
