@@ -797,8 +797,17 @@ Return `candidate_lift=false` ONLY when it is unmistakably NOT resistance traini
 When in doubt, return `candidate_lift=true`. Keep `reason` <= 100 chars."""
 
 
-def run_stage1b_for_clip(client: Any, clip: dict[str, Any], root: Path = DEFAULT_LEGACY_ROOT) -> dict[str, Any]:
+def run_stage1b_for_clip(
+    client: Any,
+    clip: dict[str, Any],
+    root: Path = DEFAULT_LEGACY_ROOT,
+    *,
+    stop_event: threading.Event | None = None,
+) -> dict[str, Any]:
     from google.genai import types  # type: ignore
+
+    if stop_event is not None and stop_event.is_set():
+        return {"stage1b_status": "pending", "aborted": True}
 
     src = Path(str(clip.get("raw_path") or ""))
     size = int(clip.get("bytes") or (src.stat().st_size if src.exists() else 0))
@@ -827,6 +836,8 @@ def run_stage1b_for_clip(client: Any, clip: dict[str, Any], root: Path = DEFAULT
 
     last_exc: Exception | None = None
     for attempt in range(2):
+        if stop_event is not None and stop_event.is_set():
+            return {"stage1b_status": "pending", "aborted": True}
         try:
             resp = client.models.generate_content(
                 model=STAGE2_MODEL,
@@ -879,8 +890,13 @@ def run_stage2_for_clip(
     exercises: list[dict[str, Any]],
     ex_id_set: set[str],
     root: Path = DEFAULT_LEGACY_ROOT,
+    *,
+    stop_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     from google.genai import types  # type: ignore
+
+    if stop_event is not None and stop_event.is_set():
+        return {"stage2_status": "pending", "aborted": True}
 
     src = Path(str(clip["raw_path"]))
     if not src.exists():
@@ -954,6 +970,8 @@ def run_stage2_for_clip(
 
     last_exc: Exception | None = None
     for attempt in range(3):
+        if stop_event is not None and stop_event.is_set():
+            return {"stage2_status": "pending", "aborted": True}
         try:
             resp = client.models.generate_content(
                 model=STAGE2_MODEL,
@@ -1085,8 +1103,12 @@ def run_stage3_for_clip(
     root: Path = DEFAULT_LEGACY_ROOT,
     *,
     force_sheet: bool = False,
+    stop_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     from google.genai import types  # type: ignore
+
+    if stop_event is not None and stop_event.is_set():
+        return {"stage3_status": "pending", "aborted": True}
 
     if not clip.get("is_lift"):
         return {"stage3_status": "skipped_non_lift"}
@@ -1143,6 +1165,8 @@ def run_stage3_for_clip(
 
     last_exc: Exception | None = None
     for attempt in range(3):
+        if stop_event is not None and stop_event.is_set():
+            return {"stage3_status": "pending", "aborted": True}
         try:
             resp = client.models.generate_content(
                 model=STAGE3_MODEL,
@@ -1397,51 +1421,66 @@ def run_batch(
             dirty = 0
             pending_patches: dict[str, dict[str, Any]] = {}
             s1b_workers = max(1, min(6, max(workers, 4)))
+            stop_event = threading.Event()
+            abort_pool = False
+            ex = concurrent.futures.ThreadPoolExecutor(max_workers=s1b_workers)
             try:
-                with concurrent.futures.ThreadPoolExecutor(max_workers=s1b_workers) as ex:
-                    futs = {ex.submit(run_stage1b_for_clip, client, dict(doc["clips"][k]), root): k for k in todo_1b}
-                    for fut in concurrent.futures.as_completed(futs):
-                        k = futs[fut]
-                        try:
-                            patch = fut.result()
-                        except Exception as exc:
-                            patch = {"stage1b_status": "error", "stage1b_error": str(exc)[:240]}
-                        if patch.get("spend_cap_hit"):
-                            with _MANIFEST_EDIT_LOCK:
-                                pending_patches[k] = {"stage1b_status": "pending", "stage2_status": "pending"}
-                                _commit_clip_patches(doc, pending_patches, root)
-                                pending_patches.clear()
-                            summary["status"] = "SPEND_CAP_HIT"
-                            summary["error"] = patch.get("spend_cap_error")
-                            return summary
+                futs = {
+                    ex.submit(run_stage1b_for_clip, client, dict(doc["clips"][k]), root, stop_event=stop_event): k
+                    for k in todo_1b
+                }
+                for fut in concurrent.futures.as_completed(futs):
+                    k = futs[fut]
+                    try:
+                        patch = fut.result()
+                    except Exception as exc:
+                        patch = {"stage1b_status": "error", "stage1b_error": str(exc)[:240]}
+                    if patch.get("aborted"):
+                        continue
+                    if patch.get("spend_cap_hit"):
+                        stop_event.set()
+                        abort_pool = True
+                        if progress_cb:
+                            progress_cb(f"[Stage1b] SPEND_CAP_HIT: {patch.get('spend_cap_error')}")
                         with _MANIFEST_EDIT_LOCK:
-                            doc["clips"][k].update(patch)
-                            pending_patches[k] = dict(patch)
-                            _add_usage(summary["tokens"], patch.get("usage_stage1b"))
-                            dirty += 1
-                            if dirty >= 10:
-                                _commit_clip_patches(doc, pending_patches, root)
-                                pending_patches.clear()
-                                dirty = 0
-                        completed += 1
-                        if patch.get("stage1b_status") == "done":
-                            consec_err = 0
-                            summary["stage1b_done"] += 1
-                            if patch.get("stage1b_candidate") is False:
-                                summary["stage1b_non_lift"] += 1
-                        else:
-                            consec_err += 1
-                        if progress_cb and (completed == 1 or completed % 10 == 0 or completed == len(todo_1b) or doc["clips"][k].get("stage1b_candidate")):
-                            elapsed = time.time() - t0
-                            eta = (elapsed / completed) * (len(todo_1b) - completed) if completed else 0
-                            tag = "CANDIDATE" if doc["clips"][k].get("stage1b_candidate") else "NON_LIFT"
-                            progress_cb(
-                                f"[Stage1b {completed}/{len(todo_1b)} {completed * 100 // len(todo_1b)}%] "
-                                f"{doc['clips'][k].get('original_name')} -> {tag} | ETA {eta:.0f}s"
-                            )
-                        if consec_err >= 6:
-                            raise RuntimeError("Aborting Stage 1b: 6 consecutive Gemini errors")
+                            pending_patches[k] = {"stage1b_status": "pending", "stage2_status": "pending"}
+                            _commit_clip_patches(doc, pending_patches, root)
+                            pending_patches.clear()
+                        summary["status"] = "SPEND_CAP_HIT"
+                        summary["error"] = patch.get("spend_cap_error")
+                        return summary
+                    with _MANIFEST_EDIT_LOCK:
+                        doc["clips"][k].update(patch)
+                        pending_patches[k] = dict(patch)
+                        _add_usage(summary["tokens"], patch.get("usage_stage1b"))
+                        dirty += 1
+                        if dirty >= 10:
+                            _commit_clip_patches(doc, pending_patches, root)
+                            pending_patches.clear()
+                            dirty = 0
+                    completed += 1
+                    if patch.get("stage1b_status") == "done":
+                        consec_err = 0
+                        summary["stage1b_done"] += 1
+                        if patch.get("stage1b_candidate") is False:
+                            summary["stage1b_non_lift"] += 1
+                    else:
+                        consec_err += 1
+                    if progress_cb and (completed == 1 or completed % 10 == 0 or completed == len(todo_1b) or doc["clips"][k].get("stage1b_candidate")):
+                        elapsed = time.time() - t0
+                        eta = (elapsed / completed) * (len(todo_1b) - completed) if completed else 0
+                        tag = "CANDIDATE" if doc["clips"][k].get("stage1b_candidate") else "NON_LIFT"
+                        progress_cb(
+                            f"[Stage1b {completed}/{len(todo_1b)} {completed * 100 // len(todo_1b)}%] "
+                            f"{doc['clips'][k].get('original_name')} -> {tag} | ETA {eta:.0f}s"
+                        )
+                    if consec_err >= 6:
+                        stop_event.set()
+                        abort_pool = True
+                        raise RuntimeError("Aborting Stage 1b: 6 consecutive Gemini errors")
             finally:
+                stop_event.set()
+                ex.shutdown(wait=not abort_pool, cancel_futures=abort_pool)
                 with _MANIFEST_EDIT_LOCK:
                     if pending_patches:
                         _commit_clip_patches(doc, pending_patches, root)
@@ -1458,15 +1497,27 @@ def run_batch(
             t0 = time.time()
             consec_err = 0
             completed = 0
-            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
-                futs = {ex.submit(run_stage2_for_clip, client, dict(doc["clips"][k]), exercises, ex_id_set, root): k for k in todo_s2}
+            stop_event = threading.Event()
+            abort_pool = False
+            ex = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, workers))
+            try:
+                futs = {
+                    ex.submit(run_stage2_for_clip, client, dict(doc["clips"][k]), exercises, ex_id_set, root, stop_event=stop_event): k
+                    for k in todo_s2
+                }
                 for fut in concurrent.futures.as_completed(futs):
                     k = futs[fut]
                     try:
                         patch = fut.result()
                     except Exception as exc:
                         patch = {"stage2_status": "error", "stage2_error": str(exc)[:240]}
+                    if patch.get("aborted"):
+                        continue
                     if patch.get("spend_cap_hit"):
+                        stop_event.set()
+                        abort_pool = True
+                        if progress_cb:
+                            progress_cb(f"[Stage2] SPEND_CAP_HIT: {patch.get('spend_cap_error')}")
                         with _MANIFEST_EDIT_LOCK:
                             _commit_clip_patches(doc, {k: {"stage2_status": "pending"}}, root, pops={k: ["stage2_error"]})
                         summary["status"] = "SPEND_CAP_HIT"
@@ -1489,7 +1540,12 @@ def run_batch(
                         lbl = f"{c.get('ex_id')} ({c.get('estimated_reps')}r {c.get('verdict')})" if c.get("is_lift") else "NOT_A_LIFT"
                         progress_cb(f"[Stage2 {completed}/{len(todo_s2)} {completed * 100 // len(todo_s2)}%] {c.get('original_name')} -> {lbl} | ETA {eta:.0f}s")
                     if consec_err >= 4:
+                        stop_event.set()
+                        abort_pool = True
                         raise RuntimeError("Aborting Stage 2: 4 consecutive Gemini errors")
+            finally:
+                stop_event.set()
+                ex.shutdown(wait=not abort_pool, cancel_futures=abort_pool)
 
     # --- Stage 3 ---
     if do_stage3:
@@ -1502,15 +1558,27 @@ def run_batch(
             t0 = time.time()
             consec_err = 0
             completed = 0
-            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
-                futs = {ex.submit(run_stage3_for_clip, client, dict(doc["clips"][k]), root, force_sheet=force): k for k in todo_s3}
+            stop_event = threading.Event()
+            abort_pool = False
+            ex = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, workers))
+            try:
+                futs = {
+                    ex.submit(run_stage3_for_clip, client, dict(doc["clips"][k]), root, force_sheet=force, stop_event=stop_event): k
+                    for k in todo_s3
+                }
                 for fut in concurrent.futures.as_completed(futs):
                     k = futs[fut]
                     try:
                         patch = fut.result()
                     except Exception as exc:
                         patch = {"stage3_status": "error", "stage3_error": str(exc)[:240]}
+                    if patch.get("aborted"):
+                        continue
                     if patch.get("spend_cap_hit"):
+                        stop_event.set()
+                        abort_pool = True
+                        if progress_cb:
+                            progress_cb(f"[Stage3] SPEND_CAP_HIT: {patch.get('spend_cap_error')}")
                         with _MANIFEST_EDIT_LOCK:
                             _commit_clip_patches(doc, {k: {"stage3_status": "pending"}}, root, pops={k: ["stage3_error"]})
                         summary["status"] = "SPEND_CAP_HIT"
@@ -1536,7 +1604,12 @@ def run_batch(
                             f"({c.get('plate_visibility')}, valid={c.get('solver_valid')}) | ETA {eta:.0f}s"
                         )
                     if consec_err >= 4:
+                        stop_event.set()
+                        abort_pool = True
                         raise RuntimeError("Aborting Stage 3: 4 consecutive Gemini errors")
+            finally:
+                stop_event.set()
+                ex.shutdown(wait=not abort_pool, cancel_futures=abort_pool)
 
     # --- Optional Trim ---
     if do_trim:

@@ -451,6 +451,58 @@ class TestLegacyPipeline(unittest.TestCase):
         self.assertEqual(captured["http_options"].timeout, lp.GEMINI_HTTP_TIMEOUT_MS)
         self.assertEqual(lp.GEMINI_HTTP_TIMEOUT_MS, 240_000)
 
+    def test_spend_cap_aborts_pool_immediately(self) -> None:
+        import threading as _th
+        import time as _time
+        from unittest import mock as _mock
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ltp.ensure_legacy_dirs(root)
+            doc = ltp.load_manifest(root)
+            for i in range(20):
+                cid = f"c{i:02d}"
+                doc["clips"][cid] = {
+                    "clip_id": cid,
+                    "original_name": f"clip_{i:02d}.mp4",
+                    "raw_path": str(root / "raw" / "takeout" / f"clip_{i:02d}.mp4"),
+                    "captured_ms": 1700000000000 + i * 1000,
+                    "stage1b_status": "done",
+                    "stage1b_candidate": True,
+                    "stage2_status": "pending",
+                    "stage3_status": "pending",
+                    "review_status": "pending",
+                    "is_lift": None,
+                }
+            ltp.save_manifest_atomic(doc, root)
+
+            lock = _th.Lock()
+            calls = {"n": 0}
+
+            def _fake_s2(client, clip, exercises, ex_id_set, root, *, stop_event=None):
+                if stop_event is not None and stop_event.is_set():
+                    return {"stage2_status": "pending", "aborted": True}
+                with lock:
+                    calls["n"] += 1
+                    n = calls["n"]
+                if n == 1:
+                    return {
+                        "stage2_status": "pending",
+                        "spend_cap_hit": True,
+                        "spend_cap_error": "429 monthly spending cap",
+                    }
+                _time.sleep(0.05)
+                return {"stage2_status": "pending", "spend_cap_hit": True, "spend_cap_error": "429 monthly spending cap"}
+
+            with (
+                _mock.patch("legacy_pipeline._make_genai_client", return_value=object()),
+                _mock.patch("legacy_pipeline.run_stage2_for_clip", side_effect=_fake_s2),
+            ):
+                res = lp.run_batch(root=root, do_stage1b=False, do_stage2=True, do_stage3=False, workers=2)
+
+            self.assertEqual(res["status"], "SPEND_CAP_HIT")
+            self.assertLess(calls["n"], 10)
+
 
 if __name__ == "__main__":
     unittest.main()

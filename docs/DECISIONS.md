@@ -86,6 +86,9 @@
 - ✅ **D090** (2026-12-20) **Legacy pipeline HTTP timeout & cross-process atomic manifest merge** — Added GEMINI_HTTP_TIMEOUT_MS=240000 via types.HttpOptions on legacy_pipeline._make_genai_client(), timeout=180 on gemini_video_referee._run_ffmpeg_transcode(), and cross-process exclusive .manifest.lock + update_manifest_atomic() read-modify-write merging in legacy_takeout_pull.py (adopted by legacy_pipeline.py, legacy_takeout_pull.py import/extract/pull paths, and legacy_audit_ui.py review/trim/reread routes) so stalled HTTPS sockets cannot freeze overnight batches indefinitely and stale Takeout runs can never clobber Stage 1b/2/3/review progress.
   - Evidence: 13/13 test_legacy_pipeline.py OK (including test_update_manifest_atomic_prevents_stale_clobber and test_make_genai_client_sets_http_timeout_ms)
   - Files: server/armory_cam/legacy_pipeline.py, server/armory_cam/legacy_takeout_pull.py, server/armory_cam/gemini_video_referee.py, server/armory_cam/legacy_audit_ui.py, server/armory_cam/test_legacy_pipeline.py
+- ✅ **D092** (2026-12-20) **Legacy pipeline fast-abort on spend cap (cancel_futures)** — Added stop_event threading.Event checks before ffmpeg/OpenCV/Gemini calls in run_stage1b_for_clip, run_stage2_for_clip, and run_stage3_for_clip, and replaced ThreadPoolExecutor context managers in run_batch() with explicit ex.shutdown(wait=not abort_pool, cancel_futures=abort_pool) plus SPEND_CAP_HIT progress logging. Prevents queued Stage 2/3 clips from wastefully transcoding when Gemini hits 429 monthly spending cap or consecutive error aborts.
+  - Evidence: 14/14 test_legacy_pipeline.py OK (including test_spend_cap_aborts_pool_immediately cancelling queued futures)
+  - Files: server/armory_cam/legacy_pipeline.py, server/armory_cam/test_legacy_pipeline.py
 
 ## cameras_sharing
 
