@@ -1206,7 +1206,7 @@ void setup() {
     gpio_hold_dis(g);
     rtc_gpio_deinit(g);
   }
-  for (int p : {PIN_LED, PIN_RF_SW_CFG, PIN_MIC_WS, PIN_MIC_SD, PIN_MIC_PWR}) {
+  for (int p : {PIN_LED, PIN_RF_SW_CFG, PIN_MIC_WS, PIN_MIC_SD, PIN_MIC_PWR, PIN_HAPTIC}) {
     const gpio_num_t g = static_cast<gpio_num_t>(p);
     gpio_sleep_sel_dis(g);
     gpio_sleep_set_pull_mode(g, GPIO_FLOATING);

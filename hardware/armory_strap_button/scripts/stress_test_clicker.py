@@ -176,6 +176,7 @@ def test_elf_deep_sleep_silicon_invariants() -> dict[str, object]:
     assert "<rtc_gpio_hold_dis>" in su_dis and "<rtc_gpio_deinit>" in su_dis
     assert "<_ZL13onWakeBtnIsrv>" in su_dis or "<__attachInterrupt>" in su_dis
     assert "detachInterrupt" in su_dis or "gpio_isr_handler_remove" in su_dis or "__detachInterrupt" in su_dis
+    assert any(s[2] == "esp_timer_start_once" for s in syms), "HapticDriver must link esp_timer_start_once"
 
     return {
         "hp_calls": hp_calls,

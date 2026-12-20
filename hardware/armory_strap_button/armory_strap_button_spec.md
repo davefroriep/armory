@@ -1,4 +1,4 @@
-# ArmoryClicker Polar Soap-Bar Pod — Master Engineering Spec (`Rev v5.2` — 80% Straight-Strap Bridge, Eased Skin-Side Wings & Rounded Haptic Belly, FW `Rev v3.6.0`)
+# ArmoryClicker Polar Soap-Bar Pod — Master Engineering Spec (`Rev v5.2` — 80% Straight-Strap Bridge, Eased Skin-Side Wings & Rounded Haptic Belly, FW `Rev v3.6.1`)
 
 > **Visual Inspector (`DRC 43`):** [armoryclicker_v5_inspector.html](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/armoryclicker_v5_inspector.html) *(interactive pan-and-zoom `DRC 42` wiring blueprint + 3D BRep renders)*  
 > **Audio, Radio & Decision Ledger:** See [clicker.md](../../docs/context/clicker.md), [ARMORY_CLICKER_MASTER_REFERENCE.md](../../docs/ARMORY_CLICKER_MASTER_REFERENCE.md), and `python scripts/catalog.py search clicker`. *(Archived `v4.4` STEPs live in `hardware/armory_strap_button/archive_v4/`; `vX` JLCPCB concept lives in `archive_vx/`.)*
@@ -85,7 +85,7 @@
 | `W_FEP` | **Striveday `30 AWG` Stranded FEP Teflon Wire** | 8 pcs | `~0.60–0.68 mm` OD, `200 °C` (5 colors) | **`On Workbench`** (`wire-striveday-30awg-fep`) |
 | `W_EN` | **BNTECHGO `28 AWG` Enameled Magnet Wire** | 4 pcs | `0.31 mm` solid Cu, `155 °C` (`D2–D5` under-C6) | **`On Workbench`** (`wire-bntechgo-28awg-magnet`) |
 | `M1` | **Coin ERM Vibration Motor (`1034`)** | 1 | `Ø10.0 × 3.4 mm`, `3 V` DC (`~70–90 mA`) | Check drawer / Amazon (`B0B4SMWM52`, `$5.99/10`) |
-| `U1` | **Seeed Studio XIAO ESP32-C6** | 1 | `20.96 × 17.78 × 4.53 mm` (`FW Rev v3.6.0`) | Parts drawer / Seeed (confirm on hand) |
+| `U1` | **Seeed Studio XIAO ESP32-C6** | 1 | `20.96 × 17.78 × 4.53 mm` (`FW Rev v3.6.1`) | Parts drawer / Seeed (confirm on hand) |
 | `BT1` | **3.7 V `LP502030` LiPo Pouch w/ PCM** | 1 | `250 mAh`, `4.76 × 19.92 × 30.75 mm` | Parts drawer (flat in Bay 1) |
 | `P1` | **`models/armoryclicker_v5_front.step`** | 1 | `48.80 × 38.60 × 6.06 mm` (`14.10` mated) PETG | Printed face-down `Z = 0` |
 | `P1_TEXT` | **`models/armoryclicker_v5_front_text_inlay.step`** | 0 / 1 | `0.40 mm` 2-layer `42°` inlay + `0.20 mm` align ring | Optional Print #1 (Blue PETG or White PLA) |
@@ -105,7 +105,7 @@ Longest single run: **`BAT+_SEAM` = `45 mm`** (incl. `+5 mm` strip/snip excess p
 | `BAT-` / `GND` | `BT1 (- Blk PCM)` | `U1 (BAT-)` & `U1 (GND)` | `30 AWG` FEP Blk | `P1` Bay 1 | **`28 mm`** | LiPo ground return |
 | `GND_SEAM` | `U1 (GND)` (`P1`) | `R2 (+Y)` & `Q1 (Emitter)` (`P2`) | `30 AWG` FEP Blk | Book-hinge | **`42 mm`** | Divider + NPN Emitter GND |
 | `DIV_D0` | `R1+R2 (-Y Midpoint)` (`P2`) | `U1 (D0 / GPIO0)` (`P1`) | `30 AWG` FEP Cyan | Book-hinge | **`40 mm`** | `VBAT/2` battery ADC sense |
-| `HAPTIC_D10` | `U1 (D10 / GPIO18)` (`P1`) | `R3 (-X)` (`P2`) | `30 AWG` FEP Yellow | Book-hinge | **`36 mm`** | Haptic pulse trigger (`Rev v3.6.0`) |
+| `HAPTIC_D10` | `U1 (D10 / GPIO18)` (`P1`) | `R3 (-X)` (`P2`) | `30 AWG` FEP Yellow | Book-hinge | **`36 mm`** | Haptic pulse trigger (`Rev v3.6.1`) |
 | `HAPTIC_BASE` | `R3 (+X)` | `Q1 (2N2222 Base)` | `30 AWG` / lead | `P2` mid-bay | **`14 mm`** | Limits `D10` drive to `~8 mA` |
 | `HAPTIC_COL` | `Q1 (Collector)` | `M1 (Motor-)` + `D1 (Anode)` | Factory + pigtail | `P2` plaza | **`10 mm`** | Low-side ERM sink + flyback |
 | `BTN1_D1` | `U1 (D1 / GPIO1)` | `SW1 (-X Upper Leg)` | `30 AWG` FEP Blue | `P1` `+Y` slot | **`34 mm`** | LP-GPIO Wake (`LOW`) + `INPUT_PULLUP` |
@@ -131,8 +131,8 @@ Longest single run: **`BAT+_SEAM` = `45 mm`** (incl. `+5 mm` strip/snip excess p
 
 ---
 
-## 7. Firmware `Rev v3.6.0` Highlights (`hardware/armory_strap_button/PlatformIO/`)
+## 7. Firmware `Rev v3.6.1` Highlights (`hardware/armory_strap_button/PlatformIO/`)
 
-- **Haptic Driver (`include/haptic.h`, `PIN_HAPTIC = 18` / `D10`):** Non-blocking patterns for `1× check` (`TICK`, `40 ms`), `2× record` (`DOUBLE_TICK`), `3× undo` (`TRIPLE_TICK`), `Hold voice` (`VOICE_READY`, `75 ms` right at `300 ms`), plus `POST /api/haptic` (`pattern` or `ms` clamped `15–250 ms`) and NVS `haptic_en` toggle on pod `web_ui.h`.
-- **Deep-Sleep Leak Clamp (`enterDeepSleep()`):** Calls `haptic.stop()` before battery sampling and clamps `GPIO18` with `sleepHpPad(PIN_HAPTIC, GPIO_PULLDOWN_ONLY)` alongside `PIN_MIC_PWR` (`<0.3%/day` sleep target preserved; verified via RISC-V ELF disassembly in `stress_test_clicker.py`).
-- **Auto-Sync w/ OptiPlex:** `armory_cam_server.py` reads `FW_REVISION = "Rev v3.6.0"` directly from `pins_config.h`.
+- **Hardware-Timed Haptic Driver (`include/haptic.h`, `PIN_HAPTIC = 18` / `D10`):** Uses **`esp_timer`** one-shot callbacks (stops buzzing on the exact millisecond even during blocking Wi-Fi/HTTP/LED/ESP-NOW loops — zero stuck-on rumble into `MK1`!). ERM spin-up tuned patterns: `1× check` (`TICK`, `75 ms`), `2× record` (`DOUBLE_TICK`, `60/75/60 ms`), `3× undo` (`TRIPLE_TICK`, `55/70/55/70/55 ms`), `Hold voice` (`VOICE_READY`, `85 ms`), `CONFIRM` (`75 ms`), `ERROR` (`140/80/140 ms`), plus `POST /api/haptic` (`ms` clamped `20–300 ms`), custom `Pulse ms` input, and NVS `haptic_en` toggle on pod `web_ui.h`.
+- **Deep-Sleep Leak Clamp & Wake Clear (`enterDeepSleep()` + `setup()`):** Calls `haptic.stop()` before battery sampling, clamps `GPIO18` with `sleepHpPad(PIN_HAPTIC, GPIO_PULLDOWN_ONLY)`, and clears `SLP_SEL` on wake via `PIN_HAPTIC` in `setup()` (`<0.3%/day` sleep target preserved; verified via RISC-V ELF disassembly + `esp_timer_start_once` symbol check in `stress_test_clicker.py`).
+- **Auto-Sync w/ OptiPlex:** `armory_cam_server.py` reads `FW_REVISION = "Rev v3.6.1"` directly from `pins_config.h`.

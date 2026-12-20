@@ -128,6 +128,8 @@ static const char WEB_UI_HTML[] PROGMEM = R"rawlit(<!doctype html>
       <button onclick="testHaptic('tick')">Tick</button>
       <button onclick="testHaptic('voice')">Voice Buzz</button>
       <button onclick="testHaptic('error')">Error</button>
+      <input id="hapMs" type="number" min="20" max="300" value="75" style="width:64px" />
+      <button onclick="testHapticMs()">Pulse ms</button>
     </div>
     <form id="otaForm" class="row">
       <input type="file" id="bin" accept=".bin" required />
@@ -338,6 +340,7 @@ async function saveCfg(){
 function testAct(a){ post('/api/test','Sent action: '+a,{action:a}); }
 function toggleHaptic(){ post('/api/config','Haptic '+(hapOn?'OFF':'ON'),{haptic_enabled:!hapOn}); }
 function testHaptic(p){ post('/api/haptic','Haptic test: '+p,{pattern:p}); }
+function testHapticMs(){ const ms = Math.max(20, Math.min(300, +$('hapMs').value||75)); post('/api/haptic','Haptic '+ms+' ms',{ms:ms}); }
 $('otaForm').onsubmit = ev => {
   ev.preventDefault();
   const f = $('bin').files[0]; if(!f) return;
