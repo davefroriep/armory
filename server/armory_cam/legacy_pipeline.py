@@ -1821,6 +1821,271 @@ def prep_fullres_frames(
     }
 
 
+SLEEVE_LOC_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "sleeve_visible": {"type": "BOOLEAN"},
+        "box_2d": {
+            "type": "ARRAY",
+            "items": {"type": "INTEGER"},
+            "description": "[ymin, xmin, ymax, xmax] normalized 0-1000 tightly enclosing the closest clearest loaded barbell sleeve and ALL loaded plates.",
+        },
+        "view": {"type": "STRING", "enum": ["side", "angled", "front", "occluded"]},
+        "note": {"type": "STRING"},
+    },
+    "required": ["sleeve_visible", "box_2d", "view", "note"],
+}
+
+SLEEVE_LOC_SYSTEM = (
+    "You are an expert computer-vision annotator for gym lifting photos. "
+    "Find the SINGLE CLOSEST, CLEAREST loaded barbell sleeve showing the stack of weight plates. "
+    "Return box_2d as [ymin, xmin, ymax, xmax] normalized 0..1000 tightly enclosing EVERY plate "
+    "on that sleeve from the inner collar/sleeve stop to the outermost collar/sleeve tip. "
+    "Do NOT crop only half the stack and do NOT include the opposite sleeve unless both are overlapped. "
+    "Prefer whichever side is closer to the camera, larger, better lit, and unobstructed."
+)
+
+
+def crop_sleeve_from_box2d(
+    frame_path: Path,
+    box_2d: list[int] | tuple[int, ...],
+    out_jpg: Path,
+    pad_frac: float = 0.22,
+) -> dict[str, Any]:
+    """Crop a native-resolution padded sleeve JPEG (quality 94) from Gemini 0..1000 box_2d."""
+    if not frame_path.exists():
+        return {"ok": False, "error": "frame_missing"}
+    if not isinstance(box_2d, (list, tuple)) or len(box_2d) != 4:
+        return {"ok": False, "error": "invalid_box_2d"}
+    img = cv2.imdecode(np.frombuffer(frame_path.read_bytes(), dtype=np.uint8), cv2.IMREAD_COLOR)
+    if img is None or img.size == 0:
+        return {"ok": False, "error": "decode_failed"}
+    ih, iw = img.shape[:2]
+    try:
+        ymin, xmin, ymax, xmax = [max(0, min(1000, int(v))) for v in box_2d]
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "non_numeric_box_2d"}
+    if ymax <= ymin or xmax <= xmin:
+        return {"ok": False, "error": "empty_box_2d"}
+
+    x1 = int(round(xmin * iw / 1000.0))
+    y1 = int(round(ymin * ih / 1000.0))
+    x2 = int(round(xmax * iw / 1000.0))
+    y2 = int(round(ymax * ih / 1000.0))
+    bw = max(1, x2 - x1)
+    bh = max(1, y2 - y1)
+    px = int(round(bw * pad_frac))
+    py = int(round(bh * pad_frac))
+    x1 -= px
+    x2 += px
+    y1 -= py
+    y2 += py
+
+    min_w = min(240, iw)
+    min_h = min(240, ih)
+    if x2 - x1 < min_w:
+        cx = (x1 + x2) // 2
+        x1 = max(0, min(iw - min_w, cx - min_w // 2))
+        x2 = x1 + min_w
+    if y2 - y1 < min_h:
+        cy = (y1 + y2) // 2
+        y1 = max(0, min(ih - min_h, cy - min_h // 2))
+        y2 = y1 + min_h
+
+    x1 = max(0, min(iw - 1, x1))
+    y1 = max(0, min(ih - 1, y1))
+    x2 = max(x1 + 1, min(iw, x2))
+    y2 = max(y1 + 1, min(ih, y2))
+
+    crop = img[y1:y2, x1:x2]
+    out_jpg.parent.mkdir(parents=True, exist_ok=True)
+    ok_enc, buf = cv2.imencode(".jpg", crop, [int(cv2.IMWRITE_JPEG_QUALITY), 94])
+    if not ok_enc:
+        return {"ok": False, "error": "encode_failed"}
+    tmp_p = out_jpg.with_suffix(".tmp.jpg")
+    tmp_p.write_bytes(buf.tobytes())
+    tmp_p.replace(out_jpg)
+    return {
+        "ok": True,
+        "path": str(out_jpg),
+        "width": int(crop.shape[1]),
+        "height": int(crop.shape[0]),
+        "px_box": [x1, y1, x2, y2],
+    }
+
+
+def _is_sbd_single_clip(c: dict[str, Any]) -> bool:
+    ex = str(c.get("final_ex_id") or c.get("ex_id") or "").lower()
+    if not any(tok in ex for tok in ("squat", "bench", "deadlift", "rack-pull")):
+        return False
+    val = c.get("final_reps") if c.get("final_reps") is not None else c.get("estimated_reps")
+    if val is None or val == "":
+        return False
+    try:
+        return float(val) == 1.0
+    except (TypeError, ValueError):
+        return False
+
+
+def prep_sleeve_crops(
+    root: Path = DEFAULT_LEGACY_ROOT,
+    workers: int = 6,
+    sbd_singles_only: bool = False,
+    force: bool = False,
+    max_usd: float = 1.0,
+    progress_cb: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Use Gemini Flash (MEDIUM res, LOW thinking) to auto-crop closest loaded barbell sleeves (no weight guess)."""
+    ltp.ensure_legacy_dirs(root)
+    doc = ltp.load_manifest(root)
+    ex_map = {e["id"]: e["name"] for e in load_armory_library()}
+    todo: list[tuple[str, dict[str, Any]]] = []
+    backfill_patches: dict[str, dict[str, Any]] = {}
+
+    for k, c in sorted(doc["clips"].items(), key=lambda kv: kv[1].get("captured_ms") or 0):
+        if c.get("is_lift") is not True or c.get("review_status") == "non_lift":
+            continue
+        if sbd_singles_only and (c.get("review_status") == "approved" or not _is_sbd_single_clip(c)):
+            continue
+        sleeve_p = root / "crops" / f"{k}_sleeve.jpg"
+        sleeve_rel = f"crops/{k}_sleeve.jpg"
+        if sleeve_p.exists() and not force:
+            if c.get("sleeve_crop_rel") != sleeve_rel:
+                backfill_patches[k] = {"sleeve_crop_rel": sleeve_rel}
+            continue
+        frame_p = root / str(c.get("frame_rel") or f"crops/{k}_frame.jpg")
+        if frame_p.exists():
+            todo.append((k, dict(c)))
+
+    if backfill_patches:
+        _commit_clip_patches(doc, backfill_patches, root)
+
+    created = 0
+    not_visible = 0
+    failed = 0
+    failures: list[dict[str, str]] = []
+    pending_patches: dict[str, dict[str, Any]] = {}
+    spend_lock = threading.Lock()
+    stop_event = threading.Event()
+    spend = {"usd": 0.0}
+    abort_reason: dict[str, str] = {}
+
+    if todo:
+        client = _make_genai_client(root=root.parent if root.name == "legacy" else root)
+        from google.genai import types
+
+        def _loc_one(item: tuple[str, dict[str, Any]]) -> tuple[str, dict[str, Any]]:
+            k, c = item
+            if stop_event.is_set():
+                return k, {"status": "aborted"}
+            with spend_lock:
+                if spend["usd"] >= max_usd:
+                    abort_reason["msg"] = f"max_usd reached (${spend['usd']:.4f} >= ${max_usd:.2f})"
+                    stop_event.set()
+                    return k, {"status": "aborted"}
+            frame_p = root / str(c.get("frame_rel") or f"crops/{k}_frame.jpg")
+            ex_id = c.get("final_ex_id") or c.get("ex_id") or "other"
+            ex_name = ex_map.get(ex_id, ex_id)
+            try:
+                cfg_kwargs: dict[str, Any] = {
+                    "system_instruction": SLEEVE_LOC_SYSTEM,
+                    "response_mime_type": "application/json",
+                    "response_schema": SLEEVE_LOC_SCHEMA,
+                    "temperature": 0.0,
+                    "max_output_tokens": 512,
+                }
+                mr = _resolve_media_res_enum(types, "medium")
+                if mr is not None:
+                    cfg_kwargs["media_resolution"] = mr
+                if hasattr(types, "ThinkingConfig") and hasattr(types, "ThinkingLevel"):
+                    cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW)
+                resp = client.models.generate_content(
+                    model=STAGE2_MODEL,
+                    contents=[
+                        types.Part.from_bytes(data=frame_p.read_bytes(), mime_type="image/jpeg"),
+                        f"Exercise: {ex_name}. Locate the closest, clearest loaded barbell sleeve with ALL plates.",
+                    ],
+                    config=types.GenerateContentConfig(**cfg_kwargs),
+                )
+            except Exception as exc:
+                if is_spend_cap_error(exc):
+                    abort_reason["msg"] = str(exc)[:180]
+                    stop_event.set()
+                return k, {"status": "error", "error": str(exc)[:180]}
+
+            usage = ll._extract_usage_tokens(resp)
+            rec = record_legacy_usage(root, stage="sleeve_crop", model=STAGE2_MODEL, clip_id=k, usage=usage)
+            with spend_lock:
+                spend["usd"] += float(rec["est_usd"])
+            try:
+                parsed = json.loads(resp.text or "{}")
+            except Exception:
+                return k, {"status": "error", "error": "invalid_json"}
+            if not parsed.get("sleeve_visible"):
+                return k, {"status": "not_visible", "view": str(parsed.get("view") or "occluded")}
+            out_p = root / "crops" / f"{k}_sleeve.jpg"
+            cinfo = crop_sleeve_from_box2d(frame_p, parsed.get("box_2d") or [], out_p, pad_frac=0.22)
+            if not cinfo.get("ok"):
+                return k, {"status": "error", "error": str(cinfo.get("error") or "crop_failed")}
+            return k, {
+                "status": "ok",
+                "sleeve_crop_rel": f"crops/{k}_sleeve.jpg",
+                "sleeve_view": str(parsed.get("view") or "angled"),
+                "width": cinfo["width"],
+                "height": cinfo["height"],
+            }
+
+        done = 0
+        t0 = time.time()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+            futs = [ex.submit(_loc_one, it) for it in todo]
+            try:
+                for fut in concurrent.futures.as_completed(futs):
+                    done += 1
+                    k, res = fut.result()
+                    st = res.get("status")
+                    if st == "ok":
+                        created += 1
+                        pending_patches[k] = {
+                            "sleeve_crop_rel": res["sleeve_crop_rel"],
+                            "sleeve_view": res["sleeve_view"],
+                        }
+                    elif st == "not_visible":
+                        not_visible += 1
+                    elif st == "error":
+                        failed += 1
+                        failures.append({"clip_id": k, "error": str(res.get("error") or "unknown")})
+                    if len(pending_patches) >= 15:
+                        _commit_clip_patches(doc, pending_patches, root)
+                        pending_patches.clear()
+                    if progress_cb and (done == 1 or done % 15 == 0 or done == len(todo)):
+                        elapsed = time.time() - t0
+                        eta = (elapsed / done) * (len(todo) - done) if done else 0.0
+                        progress_cb(
+                            f"[SleeveCrops {done}/{len(todo)}] created={created} not_vis={not_visible} "
+                            f"fail={failed} spend=${spend['usd']:.4f} | ETA {eta:.0f}s"
+                        )
+                    if stop_event.is_set():
+                        break
+            finally:
+                aborted = stop_event.is_set()
+                stop_event.set()
+                ex.shutdown(wait=not aborted, cancel_futures=aborted)
+        if pending_patches:
+            _commit_clip_patches(doc, pending_patches, root)
+
+    return {
+        "todo": len(todo),
+        "backfilled": len(backfill_patches),
+        "created": created,
+        "not_visible": not_visible,
+        "failed": failed,
+        "est_usd": round(spend["usd"], 4),
+        "aborted": abort_reason.get("msg"),
+        "failures": failures[:10],
+    }
+
+
 def prep_plate_sheets(
     root: Path = DEFAULT_LEGACY_ROOT,
     workers: int = 4,
@@ -2916,6 +3181,8 @@ def main() -> int:
     ap.add_argument("--prep-local", action="store_true", help="Generate thumbs + 5-frame strips locally (0 API calls) & reset spend-cap errors")
     ap.add_argument("--prep-sheets", action="store_true", help="Generate free local 6-panel plate zoom sheets for classified lifts (0 API calls)")
     ap.add_argument("--prep-frames", action="store_true", help="Extract single sharpest full-resolution active-lift frame per lift (0 API calls, no YOLO)")
+    ap.add_argument("--prep-sleeve-crops", action="store_true", help="Auto-crop closest loaded barbell sleeves using Gemini Flash (no weight guesses)")
+    ap.add_argument("--sbd-singles-only", action="store_true", help="Scope --prep-sleeve-crops to pending Squat/Bench/Deadlift/Rack-Pull 1-rep singles")
     ap.add_argument("--clean-queue", action="store_true", help="Non-destructively filter ~N dupes, ArmoryCam exports, screen recs, Live Photos & log NOT_A_LIFT")
     ap.add_argument("--stage1b", action="store_true", help="Run recall-first 5-frame contact-strip gym triage")
     ap.add_argument("--stage2", action="store_true")
@@ -2938,18 +3205,31 @@ def main() -> int:
     if args.clean_queue:
         cq = clean_legacy_queue(args.root)
         print(json.dumps(cq, indent=2))
-        if not (args.prep_local or args.prep_sheets or args.prep_frames or args.stage1b or args.stage2 or args.stage3 or args.trim_all or args.batch or args.poll_batch):
+        if not (args.prep_local or args.prep_sheets or args.prep_frames or args.prep_sleeve_crops or args.stage1b or args.stage2 or args.stage3 or args.trim_all or args.batch or args.poll_batch):
             return 0
 
     if args.prep_local:
         prep_res = prep_local_assets(args.root, progress_cb=lambda m: print(m, flush=True))
         print(json.dumps(prep_res, indent=2))
-        if not (args.prep_sheets or args.prep_frames or args.stage1b or args.stage2 or args.stage3 or args.trim_all or args.batch or args.poll_batch):
+        if not (args.prep_sheets or args.prep_frames or args.prep_sleeve_crops or args.stage1b or args.stage2 or args.stage3 or args.trim_all or args.batch or args.poll_batch):
             return 0
 
     if args.prep_frames:
         fr_res = prep_fullres_frames(args.root, workers=max(1, args.workers), force=args.force, progress_cb=lambda m: print(m, flush=True))
         print(json.dumps(fr_res, indent=2))
+        if not (args.prep_sheets or args.prep_sleeve_crops or args.stage1b or args.stage2 or args.stage3 or args.trim_all or args.batch or args.poll_batch):
+            return 0
+
+    if args.prep_sleeve_crops:
+        sc_res = prep_sleeve_crops(
+            args.root,
+            workers=max(1, args.workers),
+            sbd_singles_only=args.sbd_singles_only,
+            force=args.force,
+            max_usd=args.max_usd,
+            progress_cb=lambda m: print(m, flush=True),
+        )
+        print(json.dumps(sc_res, indent=2))
         if not (args.prep_sheets or args.stage1b or args.stage2 or args.stage3 or args.trim_all or args.batch or args.poll_batch):
             return 0
 

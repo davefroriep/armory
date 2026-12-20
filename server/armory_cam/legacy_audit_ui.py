@@ -412,10 +412,12 @@ function renderCard(c){
   const vUrl = mediaUrlFor(c, false);
   const posterUrl = c.thumb_rel ? `/api/legacy/media/${c.thumb_rel}` : '';
   const frameUrl = c.frame_rel ? `/api/legacy/media/${c.frame_rel}` : posterUrl;
+  const sleeveCropUrl = c.sleeve_crop_rel ? `/api/legacy/media/${c.sleeve_crop_rel}` : '';
   const cropTs = c.manual_crop_ts ? `?t=${encodeURIComponent(c.manual_crop_ts)}` : '';
   const manualCropUrl = c.manual_crop_rel ? `/api/legacy/media/${c.manual_crop_rel}${cropTs}` : '';
-  const displayImgUrl = manualCropUrl || frameUrl;
+  const displayImgUrl = manualCropUrl || sleeveCropUrl || frameUrl;
   const hasManualCrop = !!manualCropUrl;
+  const hasSleeveCrop = !!sleeveCropUrl && !hasManualCrop;
   const isUnprocessed = c.stage2_status !== 'done' && c.review_status === 'pending';
   const wLocked = isWeightLocked(c);
   const rLocked = isRepsLocked(c);
@@ -456,10 +458,10 @@ function renderCard(c){
       </div>
 
       <div class="crop-box">
-        ${displayImgUrl ? `<img src="${esc(displayImgUrl)}" alt="${hasManualCrop ? 'Manual plate crop' : 'Full-resolution frame'} for ${esc(c.original_name)}" loading="lazy" data-zoom="${esc(frameUrl || displayImgUrl)}" data-clip-id="${esc(id)}">` : '<div class="meta">No frame extracted yet.</div>'}
+        ${displayImgUrl ? `<img src="${esc(displayImgUrl)}" alt="${hasManualCrop ? 'Manual plate crop' : (hasSleeveCrop ? 'Auto sleeve zoom' : 'Full-resolution frame')} for ${esc(c.original_name)}" loading="lazy" data-zoom="${esc(frameUrl || displayImgUrl)}" data-clip-id="${esc(id)}">` : '<div class="meta">No frame extracted yet.</div>'}
         ${frameUrl ? `<div class="crop-actions">
-          <button class="btn xs acc" type="button" data-zoom="${esc(frameUrl)}" data-clip-id="${esc(id)}">${hasManualCrop ? '🔍 Re-Crop Full Frame' : '🔍 Full Frame / Crop'}</button>
-          ${hasManualCrop ? '<span class="crop-note">✓ Manual crop</span>' : '<span class="meta">Full-res · tap to zoom</span>'}
+          <button class="btn xs acc" type="button" data-zoom="${esc(frameUrl)}" data-clip-id="${esc(id)}">${(hasManualCrop || hasSleeveCrop) ? '🔍 Full Frame / Re-Crop' : '🔍 Full Frame / Crop'}</button>
+          ${hasManualCrop ? '<span class="crop-note">✓ Manual crop</span>' : (hasSleeveCrop ? '<span class="crop-note">✓ Sleeve zoom</span>' : '<span class="meta">Full-res · tap to zoom</span>')}
         </div>` : ''}
         ${c.plate_math_str ? `<div class="math-line"><b>Plate Math:</b> ${esc(c.plate_math_str)}${c.solver_notes ? `<br><span style="color:var(--warn)">${esc(c.solver_notes)}</span>` : ''}</div>` : ''}
         ${c.plate_reason ? `<div class="reason"><b>Plate AI:</b> ${esc(c.plate_reason)}</div>` : ''}
@@ -1280,7 +1282,7 @@ def register_legacy_routes(app: Flask, legacy_root: Path = ltp.DEFAULT_LEGACY_RO
         ref_saved = False
         if body.get("is_plate_ref"):
             merged_preview = {**clip_read, **patch}
-            crop_rel = merged_preview.get("manual_crop_rel") or merged_preview.get("plate_crop_rel")
+            crop_rel = merged_preview.get("manual_crop_rel") or merged_preview.get("sleeve_crop_rel") or merged_preview.get("plate_crop_rel")
             crop_src = (root / crop_rel) if crop_rel else None
             if (not crop_src or not crop_src.exists()) and merged_preview.get("raw_path"):
                 raw_p = Path(str(merged_preview["raw_path"]))

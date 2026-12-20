@@ -938,6 +938,39 @@ class TestLegacyPipeline(unittest.TestCase):
             s_res = cli.get("/api/legacy/manifest").get_json()["summary"]
             self.assertEqual(s_res["lifts"], 3)
 
+    def test_crop_sleeve_from_box2d_and_ui_fallback(self) -> None:
+        import cv2
+        import numpy as np
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ltp.ensure_legacy_dirs(root)
+            frame_p = root / "crops" / "s1_frame.jpg"
+            img = np.full((1000, 1000, 3), 30, dtype=np.uint8)
+            img[400:600, 500:700] = (0, 220, 0)
+            cv2.imwrite(str(frame_p), img)
+
+            # Normal box [ymin, xmin, ymax, xmax] = [400, 500, 600, 700] -> 200x200 + 22% pad each side = 288x288
+            out_p = root / "crops" / "s1_sleeve.jpg"
+            info = lp.crop_sleeve_from_box2d(frame_p, [400, 500, 600, 700], out_p, pad_frac=0.22)
+            self.assertTrue(info["ok"])
+            self.assertEqual((info["width"], info["height"]), (288, 288))
+            self.assertTrue(out_p.exists())
+
+            # Tiny edge box clamps to >= 240x240 inside bounds
+            out_small = root / "crops" / "s2_sleeve.jpg"
+            info_s = lp.crop_sleeve_from_box2d(frame_p, [980, 980, 990, 990], out_small, pad_frac=0.22)
+            self.assertTrue(info_s["ok"])
+            self.assertEqual((info_s["width"], info_s["height"]), (240, 240))
+
+            # UI includes sleeve_crop_rel fallback display
+            app = Flask(__name__)
+            lau.register_legacy_routes(app, legacy_root=root)
+            html = app.test_client().get("/legacy-audit").data.decode("utf-8")
+            self.assertIn("sleeve_crop_rel", html)
+            self.assertIn("manualCropUrl || sleeveCropUrl || frameUrl", html)
+            self.assertIn("Sleeve zoom", html)
+
 
 if __name__ == "__main__":
     unittest.main()
