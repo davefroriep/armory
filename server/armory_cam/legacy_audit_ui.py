@@ -147,8 +147,6 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
   padding:6px 8px;font-size:13px;font-weight:700;color:var(--fg);min-width:0;
 }
 .row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.nudge{display:flex;gap:4px;flex-wrap:wrap;margin-top:2px}
-.chips{display:flex;gap:4px;flex-wrap:wrap}
 .actions{display:flex;gap:6px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--line)}
 .actions .btn{flex:1 1 auto}
 .empty{text-align:center;color:var(--mut);padding:36px 12px;border:1px dashed var(--line);border-radius:12px}
@@ -281,7 +279,6 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
 <div class="toast" id="toast"></div>
 
 <script>
-const PRESET_LBS = [135, 185, 225, 275, 315, 365, 405];
 const PAGE_SIZE = 25;
 let STATE = { clips: [], exercises: [], refsCount: 0, summary: {} };
 let ACTIVE_TAB = 'pending';
@@ -477,27 +474,14 @@ function renderCard(c){
         <div class="row2">
           <div class="fld">
             <label>Weight (lb)</label>
-            <input type="number" step="0.5" min="0" data-fld="weight_lb" value="${esc(effWeight(c))}">
-            <div class="nudge">
-              <button class="btn xs" data-nudge="-10">-10</button>
-              <button class="btn xs" data-nudge="-5">-5</button>
-              <button class="btn xs" data-nudge="5">+5</button>
-              <button class="btn xs" data-nudge="10">+10</button>
-            </div>
+            <input type="number" inputmode="decimal" step="0.5" min="0" data-fld="weight_lb" value="${c.final_weight_lb != null ? esc(c.final_weight_lb) : ''}" placeholder="${c.estimated_total_lb != null ? 'est ' + esc(c.estimated_total_lb) : 'lb'}">
             ${isLift ? `<button class="btn xs lock-btn ${wLocked ? 'ok' : 'acc'}" type="button" data-act="toggle-weight-lock">${wLocked ? '✓ Weight Locked' : '🔒 Lock Weight [W]'}</button>` : ''}
           </div>
           <div class="fld">
             <label>Reps</label>
-            <input type="number" step="1" min="0" data-fld="reps" value="${esc(effReps(c))}">
-            <div class="nudge">
-              <button class="btn xs" data-rnudge="-1">-1</button>
-              <button class="btn xs" data-rnudge="1">+1</button>
-            </div>
+            <input type="number" inputmode="numeric" step="1" min="0" data-fld="reps" value="${c.final_reps != null ? esc(c.final_reps) : ''}" placeholder="${c.estimated_reps != null ? 'est ' + esc(c.estimated_reps) : 'reps'}">
             ${isLift ? `<button class="btn xs lock-btn ${rLocked ? 'ok' : 'acc'}" type="button" data-act="toggle-reps-lock">${rLocked ? '✓ Reps Locked' : '🔒 Lock Reps [R]'}</button>` : ''}
           </div>
-        </div>
-        <div class="chips">
-          ${PRESET_LBS.map(w => `<button class="btn xs" data-preset="${w}">${w}</button>`).join('')}
         </div>
         <div class="row2">
           <div class="fld">
@@ -604,14 +588,16 @@ async function loadManifest(){
 }
 
 function readCardPayload(card){
+  const clip = STATE.clips.find(c => c.clip_id === card.dataset.id);
   const wVal = $('[data-fld="weight_lb"]', card).value;
   const rVal = $('[data-fld="reps"]', card).value;
   const sVal = $('[data-fld="start_sec"]', card).value;
   const eVal = $('[data-fld="end_sec"]', card).value;
+  const repsFallback = (clip && clip.estimated_reps != null) ? Number(clip.estimated_reps) : null;
   return {
     final_ex_id: $('[data-fld="ex_id"]', card).value,
     final_weight_lb: wVal === '' ? null : Number(wVal),
-    final_reps: rVal === '' ? null : Number(rVal),
+    final_reps: rVal === '' ? repsFallback : Number(rVal),
     final_start_sec: sVal === '' ? null : Number(sVal),
     final_end_sec: eVal === '' ? null : Number(eVal),
     venue: $('[data-fld="venue"]', card).value,
@@ -986,25 +972,6 @@ $('#clipList').addEventListener('click', async (ev) => {
     card.querySelectorAll('[data-spd]').forEach(b => b.classList.toggle('on', b === spd));
     return;
   }
-  const nudge = ev.target.closest('[data-nudge]');
-  if (nudge){
-    const inp = $('[data-fld="weight_lb"]', card);
-    const cur = inp.value === '' ? 0 : Number(inp.value);
-    inp.value = Math.max(0, cur + Number(nudge.dataset.nudge));
-    return;
-  }
-  const rnudge = ev.target.closest('[data-rnudge]');
-  if (rnudge){
-    const inp = $('[data-fld="reps"]', card);
-    const cur = inp.value === '' ? 0 : Number(inp.value);
-    inp.value = Math.max(0, cur + Number(rnudge.dataset.rnudge));
-    return;
-  }
-  const preset = ev.target.closest('[data-preset]');
-  if (preset){
-    $('[data-fld="weight_lb"]', card).value = preset.dataset.preset;
-    return;
-  }
 
   const actBtn = ev.target.closest('[data-act]');
   if (!actBtn) return;
@@ -1069,8 +1036,9 @@ $('#clipList').addEventListener('click', async (ev) => {
       const rVal = $('[data-fld="reps"]', card).value;
       const sVal = $('[data-fld="start_sec"]', card).value;
       const eVal = $('[data-fld="end_sec"]', card).value;
+      const repsFallback = (clip && clip.estimated_reps != null) ? Number(clip.estimated_reps) : null;
       const payload = {
-        final_reps: rVal === '' ? null : Number(rVal),
+        final_reps: rVal === '' ? repsFallback : Number(rVal),
         final_start_sec: sVal === '' ? null : Number(sVal),
         final_end_sec: eVal === '' ? null : Number(eVal),
         reps_locked: true,
