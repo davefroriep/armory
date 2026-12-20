@@ -37,6 +37,7 @@ import {
   applyClipMarker,
   buildCoachAngleOptions,
   buildTimelineCandidates,
+  formatCandidateLabel,
   burstScrubPosition,
   computeClipZoomWindow,
   computeScrubWindow,
@@ -1206,9 +1207,15 @@ describe('tape linking & scrubbing helpers', () => {
     const br3 = computeSetBracketContext(session, latEx, 2, nameOf, 0, videos, sec(0), sec(2300));
     expect(br3.prevAnchor?.label).toBe('2A S3');
     expect(br3.nextAnchor?.label).toBe('3A S1');
-    const cands3 = buildTimelineCandidates(tl, 'Rack Cam', br3, linkedRefs);
-    expect(cands3.bestIdx).toBeGreaterThanOrEqual(0);
-    expect(cands3.candidates[cands3.bestIdx].startMs).toBe(sec(1895));
+    // Default (verified-lifts-only) keeps only the unattached orphan clip and omits raw motion bursts
+    const cands3Default = buildTimelineCandidates(tl, 'Rack Cam', br3, linkedRefs);
+    expect(cands3Default.candidates.every((c) => c.kind !== 'burst')).toBe(true);
+    expect(cands3Default.candidates).toHaveLength(1);
+    expect(cands3Default.candidates[0].kind).toBe('saved_orphan');
+
+    // Explicit opt-in includeRawMotion: true exposes motion bursts for manual inspection
+    const cands3 = buildTimelineCandidates(tl, 'Rack Cam', br3, linkedRefs, [], { includeRawMotion: true });
+    expect(cands3.candidates.some((c) => c.kind === 'burst' && c.startMs === sec(1895))).toBe(true);
 
     // Handle drag clamps strictly to [3s .. 120s] within tape bounds
     expect(dragScrubTrimHandle(100_000, 140_000, 999_000, 'in', 80_000, 200_000)).toEqual({
@@ -1339,6 +1346,187 @@ describe('tape linking & scrubbing helpers', () => {
     expect(res.candidates[0].kind).toBe('smart_set');
     expect(res.candidates[0].note).toBe('Bar · ~10 reps');
     expect(res.bestIdx).toBe(0);
+
+    // Non-explicit raw bursts stay excluded
+    const resNoRaw = buildTimelineCandidates(
+      { bursts: [{ startMs: sec(10), endMs: sec(35), durationSec: 25, peakEnergy: 12 }], bursts30: [], savedClips: [] },
+      'Smith Cam',
+      br,
+      new Set(),
+      [],
+    );
+    expect(resNoRaw.candidates).toHaveLength(0);
+  });
+
+  it('ranks verified lifts session-wide, formats AI & local labels, and wires POST detect/identify/reconcile cleanly', async () => {
+    const t0 = 1_796_693_880_000;
+    const sec = (s: number) => t0 + s * 1000;
+    const br = computeSetBracketContext(
+      { startMs: t0, endMs: null, exs: [{ exId: 'barbell-bench-press', ss: false, sets: [{ id: 's1', kind: 'n', done: true, at: sec(900), vids: [] }] }] },
+      { exId: 'barbell-bench-press', ss: false, sets: [{ id: 's1', kind: 'n', done: true, at: sec(900), vids: [] }] },
+      0,
+      () => 'Barbell Bench Press',
+      0,
+      new Map(),
+      sec(0),
+      sec(1200),
+    );
+    const tl = {
+      bursts: [{ startMs: sec(870), endMs: sec(900), durationSec: 30, peakEnergy: 20 }],
+      bursts30: [],
+      savedClips: [],
+    };
+    const smart = [
+      {
+        id: 'w1',
+        camera: 'Rack Cam',
+        startMs: sec(100),
+        endMs: sec(130),
+        durationSec: 30,
+        source: 'pose_lift',
+        repCount: 10,
+        aiIdentified: true,
+        isWarmup: true,
+        exId: 'barbell-bench-press',
+        exName: 'Barbell Bench Press',
+        weightLb: 135,
+        matchScore: 45,
+      },
+      {
+        id: 'work1',
+        camera: 'Rack Cam',
+        startMs: sec(200),
+        endMs: sec(232),
+        durationSec: 32,
+        source: 'pose_lift',
+        repCount: 10,
+        aiIdentified: true,
+        isWarmup: false,
+        exId: 'barbell-bench-press',
+        exName: 'Barbell Bench Press',
+        weightLb: 225,
+        matchScore: 95,
+      },
+    ];
+    const built = buildTimelineCandidates(tl, 'Rack Cam', br, new Set(), smart, {
+      targetExId: 'barbell-bench-press',
+      targetExName: 'Barbell Bench Press',
+      targetReps: 10,
+      targetWeightLb: 225,
+    });
+    expect(built.candidates).toHaveLength(2);
+    expect(built.candidates[built.bestIdx].id).toBe('work1');
+    expect(formatCandidateLabel(built.candidates[0])).toEqual({ title: 'Bench · 135 lb × 10', badge: 'Warm-up' });
+    expect(formatCandidateLabel(built.candidates[1])).toEqual({ title: 'Bench · 225 lb × 10', badge: 'Match' });
+
+    // Local verified lift label (not yet AI-identified)
+    expect(formatCandidateLabel({
+      id: 'loc1',
+      kind: 'smart_set',
+      startMs: sec(300),
+      endMs: sec(325),
+      durationSec: 25,
+      peakEnergy: 30,
+      inBracket: true,
+      ownerTag: null,
+      source: 'pose_lift',
+      posture: 'supine',
+      repCount: 8,
+      matchScore: 35,
+    })).toEqual({ title: '~8 reps · supine', badge: 'Match' });
+
+    // Saved orphan with exercise name
+    expect(formatCandidateLabel({
+      id: 'orp1',
+      kind: 'saved_orphan',
+      startMs: sec(400),
+      endMs: sec(430),
+      durationSec: 30,
+      peakEnergy: 99,
+      inBracket: true,
+      ownerTag: null,
+      savedClip: {
+        fileName: 'Smith_Incline.mp4',
+        camera: 'Smith Cam',
+        lanUrl: '/clips/Smith_Incline.mp4',
+        startMs: sec(400),
+        endMs: sec(430),
+        durationSec: 30,
+        exName: 'Smith Machine Incline Press',
+      },
+    })).toEqual({ title: 'Saved · Incline Press · 30s', badge: 'Saved' });
+
+    // detectSmartSets uses POST /api/sets/detect and does NOT fall back to /api/bursts on failure
+    updateSettings({ gymCamEnabled: true, gymCamUrl: 'http://192.168.1.152:8766' });
+    gymCam.online = true;
+    const seenUrls: string[] = [];
+    const seenMethods: string[] = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      seenUrls.push(url);
+      seenMethods.push(init?.method || 'GET');
+      if (url.endsWith('/api/sets/detect')) {
+        return { ok: false, status: 500, json: async () => ({}) } as Response;
+      }
+      if (url.endsWith('/api/sets/identify')) {
+        return { ok: true, status: 200, json: async () => ({ ok: false, quotaPaused: true, error: 'Spend cap', results: [] }) } as Response;
+      }
+      if (url.endsWith('/api/session/reconcile')) {
+        return { ok: true, status: 200, json: async () => ({ ok: true, queued: true }) } as Response;
+      }
+      return { ok: true, status: 200, json: async () => ({}) } as Response;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const det = await gymCam.detectSmartSets('s_test', { camera: 'Smith Cam', exId: 'barbell-bench-press', targetReps: 10 });
+      expect(det).toEqual([]);
+      expect(seenUrls.some((u) => u.includes('/api/bursts'))).toBe(false);
+      expect(seenMethods[0]).toBe('POST');
+
+      const idRes = await gymCam.identifySmartSets('s_test', {
+        camera: 'Smith Cam',
+        candidates: [{ startMs: sec(10), endMs: sec(40) }],
+        workoutExercises: [{ exId: 'barbell-bench-press', exName: 'Barbell Bench Press' }],
+      });
+      expect(idRes.ok).toBe(false);
+      expect(idRes.quotaPaused).toBe(true);
+
+      // reconcileSessionClips skips when all working sets already have clips
+      seenUrls.length = 0;
+      const skipped = await gymCam.reconcileSessionClips({
+        id: 's_ok',
+        name: 'Upper',
+        routineId: null,
+        eventId: null,
+        startMs: t0,
+        endMs: t0 + 100_000,
+        status: 'done',
+        started: true,
+        rpe: null,
+        bwKg: 88,
+        exs: [{ uid: 'e1', exId: 'barbell-bench-press', sets: [{ id: 'st1', w: 100, r: 10, done: true, kind: 'n', vids: ['v1'] }] }],
+      });
+      expect(skipped).toBe(false);
+      expect(seenUrls).toHaveLength(0);
+
+      // reconcileSessionClips posts when a completed working set has no clip
+      const queued = await gymCam.reconcileSessionClips({
+        id: 's_miss',
+        name: 'Upper',
+        routineId: null,
+        eventId: null,
+        startMs: t0,
+        endMs: t0 + 100_000,
+        status: 'done',
+        started: true,
+        rpe: null,
+        bwKg: 88,
+        exs: [{ uid: 'e1', exId: 'barbell-bench-press', sets: [{ id: 'st1', w: 100, r: 10, done: true, kind: 'n', vids: [] }] }],
+      });
+      expect(queued).toBe(true);
+      expect(seenUrls.some((u) => u.endsWith('/api/session/reconcile'))).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('cancels in-flight auto-clip scan on server when unchecking a saving set', async () => {

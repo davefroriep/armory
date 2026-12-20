@@ -714,6 +714,14 @@ export interface TimelineCandidate {
   note?: string;
   repCount?: number | null;
   source?: string;
+  thumb?: string;
+  posture?: string;
+  exId?: string;
+  exName?: string;
+  weightLb?: number | null;
+  isWarmup?: boolean;
+  aiIdentified?: boolean;
+  matchScore?: number;
   savedClip?: GymCamSavedClip;
 }
 
@@ -1007,12 +1015,66 @@ export interface SmartSetCandidateLike {
   source?: string;
   repCount?: number | null;
   note?: string;
+  thumb?: string;
+  posture?: string;
+  exId?: string;
+  exName?: string;
+  weightLb?: number | null;
+  isWarmup?: boolean;
+  aiIdentified?: boolean;
+  matchScore?: number;
+}
+
+export interface BuildTimelineCandidatesOpts {
+  includeRawMotion?: boolean;
+  targetExId?: string;
+  targetExName?: string;
+  targetReps?: number | null;
+  targetWeightLb?: number | null;
+}
+
+/** Crisp pill label + optional badge (`Match` / `Warm-up`) for a linker candidate. */
+export function formatCandidateLabel(c: TimelineCandidate): { title: string; badge?: string } {
+  if (c.kind === 'saved_orphan') {
+    const rawEx = c.savedClip?.exName || c.exName || '';
+    const shortEx = rawEx ? shortExerciseName(rawEx) : '';
+    return {
+      title: shortEx ? `Saved · ${shortEx} · ${c.durationSec}s` : `Saved · ${c.durationSec}s`,
+      badge: 'Saved',
+    };
+  }
+  if (c.kind === 'smart_set') {
+    if (c.aiIdentified && c.exName) {
+      const shortEx = shortExerciseName(c.exName);
+      const parts = [shortEx];
+      if (c.weightLb != null && c.weightLb > 0) {
+        const w = Math.round(c.weightLb);
+        parts.push(c.repCount != null && c.repCount >= 1.5 ? `${w} lb × ${Math.round(c.repCount)}` : `${w} lb`);
+      } else if (c.repCount != null && c.repCount >= 1.5) {
+        parts.push(`~${Math.round(c.repCount)} reps`);
+      }
+      return {
+        title: parts.join(' · '),
+        ...(c.isWarmup ? { badge: 'Warm-up' } : (c.matchScore ?? 0) >= 60 ? { badge: 'Match' } : {}),
+      };
+    }
+    const base = c.note?.trim()
+      || (c.source === 'pose_hold'
+        ? `Hold · ${c.durationSec}s`
+        : c.repCount != null && c.repCount >= 1.5
+          ? `~${Math.round(c.repCount)} reps${c.posture ? ` · ${c.posture}` : ''}`
+          : `Lift · ${c.durationSec}s`);
+    return {
+      title: base,
+      ...((c.matchScore ?? 0) >= 35 ? { badge: 'Match' } : {}),
+    };
+  }
+  return { title: `${c.durationSec}s motion` };
 }
 
 /**
- * Merges OptiPlex already-saved clips (`saved_orphan`), smart set detections (`smart_set`),
- * and motion bursts (`burst`) for `selectedCam`, tagging each item with its owning set label if already linked
- * and picking the best unclaimed match in-bracket.
+ * Merges OptiPlex already-saved clips (`saved_orphan`), verified smart set detections (`smart_set`),
+ * and (only when `opts.includeRawMotion` is explicitly true) raw motion bursts (`burst`) for `selectedCam`.
  */
 export function buildTimelineCandidates(
   timeline: Pick<GymCamTimeline, 'bursts' | 'bursts30' | 'savedClips'> | null | undefined,
@@ -1020,8 +1082,12 @@ export function buildTimelineCandidates(
   bracket: SetBracketContext,
   sessionLinkedRefs: ReadonlySet<string> = new Set(),
   smartSets: readonly SmartSetCandidateLike[] = [],
+  opts: BuildTimelineCandidatesOpts = {},
 ): { candidates: TimelineCandidate[]; bestIdx: number } {
   if (!timeline) return { candidates: [], bestIdx: -1 };
+  const includeRawMotion = !!opts.includeRawMotion;
+  const tgtExId = (opts.targetExId || '').trim().toLowerCase();
+  const tgtExShort = opts.targetExName ? shortExerciseName(opts.targetExName).toLowerCase() : '';
   const camL = selectedCam.trim().toLowerCase();
   const findOwnerTag = (startMs: number, endMs: number): string | null => {
     const dur = Math.max(1_000, endMs - startMs);
@@ -1056,6 +1122,7 @@ export function buildTimelineCandidates(
       peakEnergy: 99,
       inBracket: c.endMs >= bracket.bracketStartMs && c.startMs <= bracket.bracketEndMs,
       ownerTag: null,
+      exName: c.exName,
       savedClip: c,
     });
   }
@@ -1064,9 +1131,9 @@ export function buildTimelineCandidates(
     const s = smartSets[i];
     if (!s || s.endMs <= s.startMs) continue;
     if (s.camera && s.camera.trim().toLowerCase() !== camL) continue;
-    if (s.source === 'motion') continue; // Raw motion bursts are added below with deduplication
+    if (s.source === 'motion') continue; // Never surface raw motion blobs as verified lifts
     const dur = s.durationSec || Math.max(1, Math.round((s.endMs - s.startMs) / 1000));
-    if (dur < 6) continue;
+    if (dur < 5) continue;
     const dupOrphan = candidates.some((o) => {
       const ov = Math.min(s.endMs, o.endMs) - Math.max(s.startMs, o.startMs);
       return ov > Math.min(s.endMs - s.startMs, o.endMs - o.startMs) * 0.6;
@@ -1085,72 +1152,116 @@ export function buildTimelineCandidates(
       note: s.note,
       repCount: s.repCount ?? null,
       source: s.source,
+      ...(s.thumb ? { thumb: s.thumb } : {}),
+      ...(s.posture ? { posture: s.posture } : {}),
+      ...(s.exId ? { exId: s.exId } : {}),
+      ...(s.exName ? { exName: s.exName } : {}),
+      ...(s.weightLb !== undefined ? { weightLb: s.weightLb } : {}),
+      ...(s.isWarmup !== undefined ? { isWarmup: s.isWarmup } : {}),
+      ...(s.aiIdentified !== undefined ? { aiIdentified: s.aiIdentified } : {}),
+      ...(s.matchScore !== undefined ? { matchScore: s.matchScore } : {}),
     });
   }
 
-  const rawBursts = (timeline.bursts && timeline.bursts.length ? timeline.bursts : timeline.bursts30) ?? [];
-  for (let i = 0; i < rawBursts.length; i++) {
-    const b = rawBursts[i];
-    if (!b || b.endMs <= b.startMs) continue;
-    const dur = b.durationSec || Math.max(1, Math.round((b.endMs - b.startMs) / 1000));
-    if (dur < 10) continue;
-    // Avoid duplicating an orphan saved clip or smart set covering the same bout
-    const dupExisting = candidates.some((o) => {
-      const ov = Math.min(b.endMs, o.endMs) - Math.max(b.startMs, o.startMs);
-      return ov > Math.min(b.endMs - b.startMs, o.endMs - o.startMs) * 0.55;
-    });
-    if (dupExisting) continue;
-    const ownerTag = findOwnerTag(b.startMs, b.endMs);
-    candidates.push({
-      id: `burst_${i}_${b.startMs}`,
-      kind: 'burst',
-      startMs: b.startMs,
-      endMs: b.endMs,
-      durationSec: dur,
-      peakEnergy: Number((b as { peakEnergy?: number }).peakEnergy ?? 0),
-      inBracket: b.endMs >= bracket.bracketStartMs && b.startMs <= bracket.bracketEndMs,
-      ownerTag,
-    });
+  if (includeRawMotion) {
+    const rawBursts = (timeline.bursts && timeline.bursts.length ? timeline.bursts : timeline.bursts30) ?? [];
+    for (let i = 0; i < rawBursts.length; i++) {
+      const b = rawBursts[i];
+      if (!b || b.endMs <= b.startMs) continue;
+      const dur = b.durationSec || Math.max(1, Math.round((b.endMs - b.startMs) / 1000));
+      if (dur < 10) continue;
+      const dupExisting = candidates.some((o) => {
+        const ov = Math.min(b.endMs, o.endMs) - Math.max(b.startMs, o.startMs);
+        return ov > Math.min(b.endMs - b.startMs, o.endMs - o.startMs) * 0.55;
+      });
+      if (dupExisting) continue;
+      const ownerTag = findOwnerTag(b.startMs, b.endMs);
+      candidates.push({
+        id: `burst_${i}_${b.startMs}`,
+        kind: 'burst',
+        startMs: b.startMs,
+        endMs: b.endMs,
+        durationSec: dur,
+        peakEnergy: Number((b as { peakEnergy?: number }).peakEnergy ?? 0),
+        inBracket: b.endMs >= bracket.bracketStartMs && b.startMs <= bracket.bracketEndMs,
+        ownerTag,
+      });
+    }
   }
 
   candidates.sort((a, b) => a.startMs - b.startMs);
 
-  const pickNearest = (indices: number[]): number => {
+  const pickBestOrphan = (indices: number[]): number => {
     if (!indices.length) return -1;
     let best = indices[0];
-    let bestScore = Infinity;
+    let bestScore = -Infinity;
     for (const idx of indices) {
       const c = candidates[idx];
-      const mid = (c.startMs + c.endMs) / 2;
-      const dist = Math.abs(mid - bracket.estimatedMs);
-      const smartBonus = c.kind === 'smart_set' ? -25_000 : 0;
-      const durPenalty = c.durationSec < 16 ? 45_000 : 0;
-      const score = dist + durPenalty + smartBonus;
-      if (score < bestScore) {
-        bestScore = score;
+      const exTxt = (c.exName || c.savedClip?.exName || '').toLowerCase();
+      const exMatch = tgtExShort && exTxt && (exTxt.includes(tgtExShort) || shortExerciseName(exTxt).toLowerCase() === tgtExShort) ? 100 : 0;
+      const inB = c.inBracket ? 40 : 0;
+      const distPenalty = Math.min(35, Math.abs((c.startMs + c.endMs) / 2 - bracket.estimatedMs) / 60_000);
+      const sc = exMatch + inB - distPenalty;
+      if (sc > bestScore) {
+        bestScore = sc;
         best = idx;
       }
     }
     return best;
   };
 
-  const inBracketOrphans = candidates
-    .map((_, i) => i)
-    .filter((i) => candidates[i].kind === 'saved_orphan' && candidates[i].inBracket);
-  if (inBracketOrphans.length) return { candidates, bestIdx: pickNearest(inBracketOrphans) };
+  const pickBestSmart = (indices: number[]): number => {
+    if (!indices.length) return -1;
+    let best = indices[0];
+    let bestScore = -Infinity;
+    for (const idx of indices) {
+      const c = candidates[idx];
+      const exMatch = tgtExId && (c.exId || '').toLowerCase() === tgtExId ? 120 : 0;
+      const nonWarm = c.aiIdentified && c.isWarmup ? -50 : (c.aiIdentified ? 30 : 0);
+      const mScore = Number(c.matchScore ?? 0);
+      const inB = c.inBracket ? 20 : 0;
+      const distPenalty = Math.min(30, Math.abs((c.startMs + c.endMs) / 2 - bracket.estimatedMs) / 60_000);
+      const sc = exMatch + nonWarm + mScore + inB - distPenalty;
+      if (sc > bestScore) {
+        bestScore = sc;
+        best = idx;
+      }
+    }
+    return best;
+  };
 
-  const inBracketSmart = candidates
-    .map((_, i) => i)
-    .filter((i) => candidates[i].kind === 'smart_set' && candidates[i].inBracket && !candidates[i].ownerTag);
-  if (inBracketSmart.length) return { candidates, bestIdx: pickNearest(inBracketSmart) };
+  const allOrphans = candidates.map((_, i) => i).filter((i) => candidates[i].kind === 'saved_orphan');
+  const inBracketOrphans = allOrphans.filter((i) => candidates[i].inBracket);
+  if (inBracketOrphans.length) return { candidates, bestIdx: pickBestOrphan(inBracketOrphans) };
+  if (allOrphans.length) return { candidates, bestIdx: pickBestOrphan(allOrphans) };
 
-  const inBracketUnclaimed = candidates
+  const allUnclaimedSmart = candidates
     .map((_, i) => i)
-    .filter((i) => candidates[i].inBracket && !candidates[i].ownerTag);
-  if (inBracketUnclaimed.length) return { candidates, bestIdx: pickNearest(inBracketUnclaimed) };
+    .filter((i) => candidates[i].kind === 'smart_set' && !candidates[i].ownerTag);
+  if (allUnclaimedSmart.length) return { candidates, bestIdx: pickBestSmart(allUnclaimedSmart) };
 
-  const allUnclaimed = candidates.map((_, i) => i).filter((i) => !candidates[i].ownerTag);
-  return { candidates, bestIdx: pickNearest(allUnclaimed) };
+  if (includeRawMotion) {
+    const inBracketUnclaimed = candidates
+      .map((_, i) => i)
+      .filter((i) => candidates[i].inBracket && !candidates[i].ownerTag);
+    const pool = inBracketUnclaimed.length
+      ? inBracketUnclaimed
+      : candidates.map((_, i) => i).filter((i) => !candidates[i].ownerTag);
+    if (pool.length) {
+      let best = pool[0];
+      let bestDist = Infinity;
+      for (const idx of pool) {
+        const c = candidates[idx];
+        const dist = Math.abs((c.startMs + c.endMs) / 2 - bracket.estimatedMs) + (c.durationSec < 16 ? 45_000 : 0);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = idx;
+        }
+      }
+      return { candidates, bestIdx: best };
+    }
+  }
+  return { candidates, bestIdx: -1 };
 }
 
 /** Clamps a dragged IN or OUT selection handle cleanly within `[minMs, maxMs]` with a `[3s .. 120s]` span. */

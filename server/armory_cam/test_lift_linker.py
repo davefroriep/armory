@@ -1,0 +1,337 @@
+"""Unit tests for lift_linker.py (Layer 1 verified lifts, Layer 2 5-frame strip, Finish reconcile)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+import cv2
+import numpy as np
+
+_THIS_DIR = Path(__file__).resolve().parent
+if str(_THIS_DIR) not in sys.path:
+    sys.path.insert(0, str(_THIS_DIR))
+
+import lift_linker as ll  # noqa: E402
+
+
+def _make_fake_jpg(w: int = 160, h: int = 120) -> bytes:
+    img = np.full((h, w, 3), (40, 80, 120), dtype=np.uint8)
+    ok, buf = cv2.imencode(".jpg", img)
+    assert ok
+    return buf.tobytes()
+
+
+class _FakeSeg:
+    def __init__(self, path: Path, start_ms: int, end_ms: int) -> None:
+        self.path = path
+        self.start_ms = start_ms
+        self.end_ms = end_ms
+
+
+class _FakeService:
+    def __init__(self, root: Path, *, segs: list[_FakeSeg], samples: list[dict]) -> None:
+        self.root = root
+        self.tapes_root = root / "tapes"
+        self.clips_root = root / "clips"
+        self.previews_root = root / "previews"
+        self.tapes_root.mkdir(parents=True, exist_ok=True)
+        self.clips_root.mkdir(parents=True, exist_ok=True)
+        self.previews_root.mkdir(parents=True, exist_ok=True)
+        self._segs = segs
+        self._samples = samples
+        self._cam = SimpleNamespace(name="Smith Cam", motion_threshold=1.8)
+        self.saved_clips: list[dict] = []
+        self.cut_calls: list[dict] = []
+        self.voice = SimpleNamespace(notified=[], notify_pending_attach=lambda n: self.voice.notified.append(n))
+
+    def _find_camera(self, name: str):
+        return self._cam
+
+    def _list_camera_segments(self, cam: str, sid: str):
+        return list(self._segs)
+
+    def session_samples(self, sid: str):
+        return list(self._samples)
+
+    def _map_smart_station(self, cam: str, equip=None, ex_name=None):
+        return "smith_bar"
+
+    def _attach_burst_thumbs(self, sid: str, items: list[dict]):
+        return [{**it, "thumb": "data:image/jpeg;base64,abc"} for it in items]
+
+    def get_tape_frame_jpeg(self, cam: str, sid: str, t_ms: int, max_w: int = 420):
+        return _make_fake_jpg()
+
+    def _clips_for_range(self, min_ms: int, max_ms: int):
+        return list(self.saved_clips)
+
+    def cut_clips_multi(self, **kwargs):
+        self.cut_calls.append(kwargs)
+        d = self.clips_root / "2026-12-19"
+        d.mkdir(parents=True, exist_ok=True)
+        fn = f"cut_{len(self.cut_calls)}.mp4"
+        (d / fn).write_bytes(b"mp4data")
+        return [{
+            "fileName": fn,
+            "camera": kwargs["cameras"][0],
+            "lanUrl": f"/clips/2026-12-19/{fn}",
+            "durationSec": max(1, (kwargs["end_ms"] - kwargs["start_ms"]) // 1000),
+            "startMs": kwargs["start_ms"],
+            "endMs": kwargs["end_ms"],
+            "bytes": 7,
+            "hasAudio": True,
+        }]
+
+
+class TestLiftLinker(unittest.TestCase):
+    def test_subtract_claimed_spans_merges_and_pads(self) -> None:
+        windows = [(10_000, 100_000), (90_000, 150_000)]
+        claimed = [(30_000, 50_000), (120_000, 130_000)]
+        gaps = ll.subtract_claimed_spans(windows, claimed, pad_ms=2000, min_gap_ms=5000)
+        self.assertEqual(gaps, [(10_000, 28_000), (52_000, 118_000), (132_000, 150_000)])
+
+        tiny = ll.subtract_claimed_spans([(0, 10_000)], [(2000, 8000)], pad_ms=1000, min_gap_ms=5000)
+        self.assertEqual(tiny, [])
+
+    def test_detect_stationary_holds_accepts_static_and_rejects_walking(self) -> None:
+        def _pf(t: float, cx: float, cy: float, present: bool = True):
+            return SimpleNamespace(t=t, present=present, cx=cx, cy=cy)
+
+        static_frames = [_pf(i * 1.0, 0.50 + (0.01 if i % 2 else -0.01), 0.45) for i in range(20)]
+        holds = ll.detect_stationary_holds_from_pose(static_frames, min_hold_sec=12.0)
+        self.assertEqual(len(holds), 1)
+        self.assertEqual(holds[0]["posture"], "hold")
+        self.assertEqual(holds[0]["source"], "pose_hold")
+
+        walking_frames = [_pf(i * 1.0, 0.1 + i * 0.04, 0.5) for i in range(20)]
+        self.assertEqual(ll.detect_stationary_holds_from_pose(walking_frames, min_hold_sec=12.0), [])
+
+    def test_detect_unclaimed_lifts_rejects_low_reps_caches_and_scores(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            seg_p = tmp_path / "seg1.mp4"
+            seg_p.write_bytes(b"seg")
+            t0 = 1_700_000_000_000
+            segs = [_FakeSeg(seg_p, t0, t0 + 120_000)]
+            samples = [
+                {"camera": "Smith Cam", "startMs": t0 + 10_000, "endMs": t0 + 45_000, "energy": 5.0},
+                {"camera": "Smith Cam", "startMs": t0 + 60_000, "endMs": t0 + 95_000, "energy": 6.0},
+            ]
+            svc = _FakeService(tmp_path, segs=segs, samples=samples)
+            fake_decoded = [(t0 + i * 500, np.zeros((32, 32, 3), dtype=np.uint8)) for i in range(80)]
+            call_count = {"pass": 0}
+
+            def _fake_blocks(pose_frames, **kwargs):
+                call_count["pass"] += 1
+                return [
+                    {"startSec": 2.0, "endSec": 18.0, "posture": "supine", "repCount": 1.0, "peakScore": 0.4},
+                    {"startSec": 20.0, "endSec": 45.0, "posture": "supine", "repCount": 10.0, "peakScore": 2.8, "channel": "wrist"},
+                ]
+
+            with (
+                mock.patch.object(ll.ld, "_merge_motion_gap_coverage", return_value=(segs, samples)),
+                mock.patch.object(ll, "_decode_gap_frames_fast", return_value=fake_decoded),
+                mock.patch.object(ll.ld, "extract_pose_frames", return_value=[SimpleNamespace(t=i * 0.5, present=True, cx=0.5, cy=0.5) for i in range(10)]),
+                mock.patch.object(ll.ld, "_prep_gray_frames", return_value=[]),
+                mock.patch.object(ll.ld, "detect_lift_blocks_from_pose", side_effect=_fake_blocks),
+            ):
+                res1 = ll.detect_unclaimed_lifts_on_tape(
+                    svc, "sess1", "Smith Cam",
+                    ex_id="barbell-bench-press",
+                    ex_name="Barbell Bench Press",
+                    target_reps=10,
+                    claimed_spans=[(t0 + 60_000, t0 + 95_000)],
+                )
+                self.assertEqual(len(res1), 1)
+                self.assertEqual(res1[0]["source"], "pose_lift")
+                self.assertEqual(res1[0]["repCount"], 10.0)
+                self.assertGreaterEqual(res1[0]["matchScore"], 35)
+                self.assertIn("10 reps", res1[0]["note"])
+                self.assertTrue(res1[0]["thumb"].startswith("data:image/jpeg"))
+
+                before = call_count["pass"]
+                res2 = ll.detect_unclaimed_lifts_on_tape(
+                    svc, "sess1", "Smith Cam",
+                    ex_id="barbell-bench-press",
+                    ex_name="Barbell Bench Press",
+                    target_reps=10,
+                    claimed_spans=[(t0 + 60_000, t0 + 95_000)],
+                )
+                self.assertEqual(len(res2), 1)
+                self.assertEqual(call_count["pass"], before)
+
+    def test_identify_5frame_strip_caches_and_handles_quota_pause(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            svc = _FakeService(tmp_path, segs=[], samples=[])
+            t0 = 1_700_000_000_000
+            cands = [{"startMs": t0, "endMs": t0 + 30_000, "repCount": 10, "posture": "supine"}]
+            workout_exs = [{"exId": "barbell-bench-press", "exName": "Barbell Bench Press", "equip": "barbell", "workingSummary": "225x10"}]
+
+            fake_resp = SimpleNamespace(text=json.dumps({
+                "is_lift": True,
+                "is_warmup": False,
+                "ex_id": "barbell-bench-press",
+                "ex_name": "Barbell Bench Press",
+                "estimated_weight_lb": 225,
+                "confidence": 0.92,
+                "reason": "2x45 per side",
+            }))
+            fake_client = SimpleNamespace(models=SimpleNamespace(generate_content=mock.Mock(return_value=fake_resp)))
+
+            r1 = ll.identify_candidates_5frame_strip(
+                svc, "sess1", "Smith Cam", cands,
+                workout_exercises=workout_exs,
+                target_set={"exId": "barbell-bench-press", "exName": "Barbell Bench Press", "reps": 10, "weightLb": 225},
+                client_override=fake_client,
+            )
+            self.assertTrue(r1["ok"])
+            self.assertFalse(r1["quotaPaused"])
+            self.assertEqual(len(r1["results"]), 1)
+            self.assertEqual(r1["results"][0]["exId"], "barbell-bench-press")
+            self.assertEqual(r1["results"][0]["estimatedWeightLb"], 225.0)
+            self.assertEqual(fake_client.models.generate_content.call_count, 1)
+
+            r2 = ll.identify_candidates_5frame_strip(
+                svc, "sess1", "Smith Cam", cands,
+                workout_exercises=workout_exs,
+                client_override=fake_client,
+            )
+            self.assertTrue(r2["ok"])
+            self.assertEqual(fake_client.models.generate_content.call_count, 1)
+
+            cands2 = [{"startMs": t0 + 90_000, "endMs": t0 + 120_000, "repCount": 8, "posture": "supine"}]
+            quota_client = SimpleNamespace(
+                models=SimpleNamespace(generate_content=mock.Mock(side_effect=RuntimeError("429 RESOURCE_EXHAUSTED: spend cap")))
+            )
+            rq = ll.identify_candidates_5frame_strip(
+                svc, "sess1", "Smith Cam", cands2,
+                workout_exercises=workout_exs,
+                client_override=quota_client,
+            )
+            self.assertFalse(rq["ok"])
+            self.assertTrue(rq["quotaPaused"])
+
+    def test_reconcile_rules_a_b_c_and_no_guess(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            seg_p = tmp_path / "seg1.mp4"
+            seg_p.write_bytes(b"seg")
+            t0 = 1_700_000_000_000
+            segs = [_FakeSeg(seg_p, t0, t0 + 300_000)]
+
+            # Rule A
+            svc_a = _FakeService(tmp_path / "a", segs=segs, samples=[])
+            svc_a.saved_clips = [{
+                "fileName": "Smith_Incline_1.mp4",
+                "camera": "Smith Cam",
+                "lanUrl": "/clips/2026-12-19/Smith_Incline_1.mp4",
+                "exName": "Smith Machine Incline Press",
+                "startMs": t0 + 10_000,
+                "endMs": t0 + 40_000,
+                "durationSec": 30,
+                "bytes": 1000,
+                "hasAudio": True,
+            }]
+            res_a = ll.reconcile_session_missing_sets(svc_a, {
+                "sessionId": "s_a",
+                "exs": [{
+                    "exId": "smith-machine-incline-press",
+                    "exName": "Smith Machine Incline Press",
+                    "exType": "weight",
+                    "cams": ["Smith Cam"],
+                    "sets": [{"setId": "st1", "kind": "n", "done": True, "hasClip": False, "reps": 10, "weightLb": 185, "atMs": t0 + 50_000}],
+                }],
+                "linkedSpans": [],
+            })
+            self.assertEqual(res_a, {"ok": True, "missing": 1, "attached": 1})
+            self.assertEqual(svc_a.cut_calls, [])
+            self.assertEqual(svc_a.voice.notified, [1])
+
+            # Rule B
+            svc_b = _FakeService(tmp_path / "b", segs=segs, samples=[])
+            with mock.patch.object(
+                ll, "detect_unclaimed_lifts_on_tape",
+                return_value=[{"startMs": t0 + 20_000, "endMs": t0 + 50_000, "repCount": 10, "posture": "supine", "durationSec": 30}],
+            ):
+                res_b = ll.reconcile_session_missing_sets(svc_b, {
+                    "sessionId": "s_b",
+                    "exs": [{
+                        "exId": "barbell-bench-press",
+                        "exName": "Barbell Bench Press",
+                        "exType": "weight",
+                        "cams": ["Smith Cam"],
+                        "sets": [{"setId": "st2", "kind": "n", "done": True, "hasClip": False, "reps": 10, "weightLb": 225, "atMs": t0 + 60_000}],
+                    }],
+                    "linkedSpans": [],
+                })
+            self.assertEqual(res_b, {"ok": True, "missing": 1, "attached": 1})
+            self.assertEqual(len(svc_b.cut_calls), 1)
+
+            # Rule C
+            svc_c = _FakeService(tmp_path / "c", segs=segs, samples=[])
+            two_lifts = [
+                {"startMs": t0 + 10_000, "endMs": t0 + 35_000, "repCount": 10, "posture": "supine", "durationSec": 25},
+                {"startMs": t0 + 100_000, "endMs": t0 + 130_000, "repCount": 10, "posture": "supine", "durationSec": 30},
+            ]
+            with (
+                mock.patch.object(ll, "detect_unclaimed_lifts_on_tape", return_value=two_lifts),
+                mock.patch.object(ll, "identify_candidates_5frame_strip", return_value={
+                    "ok": True,
+                    "quotaPaused": False,
+                    "results": [
+                        {"startMs": t0 + 10_000, "endMs": t0 + 35_000, "isLift": True, "isWarmup": True, "exId": "barbell-bench-press", "estimatedWeightLb": 135, "confidence": 0.9},
+                        {"startMs": t0 + 100_000, "endMs": t0 + 130_000, "isLift": True, "isWarmup": False, "exId": "barbell-bench-press", "estimatedWeightLb": 225, "confidence": 0.93},
+                    ],
+                }),
+            ):
+                res_c = ll.reconcile_session_missing_sets(svc_c, {
+                    "sessionId": "s_c",
+                    "exs": [{
+                        "exId": "barbell-bench-press",
+                        "exName": "Barbell Bench Press",
+                        "exType": "weight",
+                        "cams": ["Smith Cam"],
+                        "sets": [{"setId": "st3", "kind": "n", "done": True, "hasClip": False, "reps": 10, "weightLb": 225, "atMs": t0 + 140_000}],
+                    }],
+                    "linkedSpans": [],
+                })
+            self.assertEqual(res_c, {"ok": True, "missing": 1, "attached": 1})
+            self.assertEqual(svc_c.cut_calls[0]["start_ms"], t0 + 100_000)
+
+            # Ambiguous -> NO guess
+            svc_d = _FakeService(tmp_path / "d", segs=segs, samples=[])
+            with (
+                mock.patch.object(ll, "detect_unclaimed_lifts_on_tape", return_value=two_lifts),
+                mock.patch.object(ll, "identify_candidates_5frame_strip", return_value={
+                    "ok": True,
+                    "quotaPaused": False,
+                    "results": [
+                        {"startMs": t0 + 10_000, "endMs": t0 + 35_000, "isLift": True, "isWarmup": False, "exId": "barbell-bench-press", "estimatedWeightLb": 225, "confidence": 0.9},
+                        {"startMs": t0 + 100_000, "endMs": t0 + 130_000, "isLift": True, "isWarmup": False, "exId": "barbell-bench-press", "estimatedWeightLb": 225, "confidence": 0.9},
+                    ],
+                }),
+            ):
+                res_d = ll.reconcile_session_missing_sets(svc_d, {
+                    "sessionId": "s_d",
+                    "exs": [{
+                        "exId": "barbell-bench-press",
+                        "exName": "Barbell Bench Press",
+                        "exType": "weight",
+                        "cams": ["Smith Cam"],
+                        "sets": [{"setId": "st4", "kind": "n", "done": True, "hasClip": False, "reps": 10, "weightLb": 225, "atMs": t0 + 140_000}],
+                    }],
+                    "linkedSpans": [],
+                })
+            self.assertEqual(res_d, {"ok": True, "missing": 1, "attached": 0})
+            self.assertEqual(svc_d.cut_calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -11,11 +11,11 @@ import {
 } from '../../lifts/mp4';
 import { shareImage } from '../../lifts/share';
 import { lifts } from '../../lifts/store';
-import { fmtKg, fromDisplay, liftSettings, toDisplay } from '../../lifts/settings';
+import { fmtKg, fromDisplay, KG_PER_LB, liftSettings, toDisplay } from '../../lifts/settings';
 import {
   applyClipMarker, buildCoachAngleOptions, buildTimelineCandidates, computeClipZoomWindow,
   computeScrubWindow, computeSetBracketContext, dragScrubTrimHandle, findNearestFrameIndex,
-  fmtRelativeToCheck, isTapeWithinRetention, nextRecordedView, orderedRecordedViews,
+  fmtRelativeToCheck, formatCandidateLabel, isTapeWithinRetention, nextRecordedView, orderedRecordedViews,
   orderSheetCameras, resolveClipSoundState, resolveShareExportAudioState, resolveStagePlaySource, shortCamLabel,
   shortExerciseName, tapeDaysRemaining,
   type SetBracketContext, type SmartSetCandidateLike, type TimelineCandidate,
@@ -712,6 +712,8 @@ export async function openSetVideoSheet(
 
   let selectedCam: string | null = null;
   let loadingCam = false;
+  let scanningLifts = false;
+  let identifyingLifts = false;
   let loadGen = 0;
   let timelineErr: string | null = null;
   let probingOffline = !camAvail && tapeAgeOk && getSettings().gymCamEnabled;
@@ -1407,10 +1409,16 @@ export async function openSetVideoSheet(
       ? `Trimming ${shortExTitle} · ${setLabel}`
       : `Gap: ${prevTxt} → ${nextTxt}`;
     const unclaimedInGap = candidates.filter((c) => !c.ownerTag && c.inBracket).length;
-    const smartCount = candidates.filter((c) => !c.ownerTag && c.kind === 'smart_set' && c.inBracket).length;
+    const verifiedCount = candidates.filter((c) => !c.ownerTag && (c.kind === 'smart_set' || c.kind === 'saved_orphan')).length;
+    const unIdentifiedCount = candidates.filter((c) => !c.ownerTag && c.kind === 'smart_set' && !c.aiIdentified).length;
+    const showIdentifyBtn = sheetStep === 'browse' && !loadingCam && !scanningLifts && unIdentifiedCount > 0;
     const bracketMeta = sheetStep === 'trim'
       ? `${Math.max(1, Math.round((outMs - inMs) / 1000))}s clip`
-      : smartCount > 0 ? `${smartCount} detected` : `${unclaimedInGap} in gap`;
+      : scanningLifts
+        ? 'Scanning lifts…'
+        : verifiedCount > 0
+          ? `${verifiedCount} lift${verifiedCount === 1 ? '' : 's'}${unclaimedInGap > 0 && unclaimedInGap !== verifiedCount ? ` (${unclaimedInGap} in gap)` : ''}`
+          : '0 unclaimed lifts';
     const selCamL = selectedCam.trim().toLowerCase();
 
     const visActivity = (timeline?.activity ?? []).filter((pt) => pt.tMs >= winStart && pt.tMs <= winEnd);
@@ -1465,23 +1473,33 @@ export async function openSetVideoSheet(
     }
     eventPills.sort((a, b) => a.startMs - b.startMs);
 
-    const eventsHtml = eventPills.length
-      ? eventPills.map((ev) => {
-          const tShort = fmtEpochClock(ev.startMs).replace(/:\d{2}(?=\s|$)/, '');
-          if (ev.kind === 'linked') {
-            return `<button class="vtl-ev is-linked" type="button" data-evjump="${ev.startMs}"><b>✓ ${esc(ev.tag)}</b><small>${esc(tShort)}${ev.cam ? ` · ${esc(ev.cam)}` : ''}</small></button>`;
-          }
-          const c = ev.c;
-          const active = ev.idx === selectedCandIdx && !selectionEdited;
-          if (c.kind === 'saved_orphan') {
-            return `<button class="vtl-ev is-orphan${active ? ' on' : ''}" type="button" data-evcand="${ev.idx}"><b>★ Saved · ${c.durationSec}s</b><small>${esc(tShort)}</small></button>`;
-          }
-          if (c.kind === 'smart_set') {
-            return `<button class="vtl-ev is-smart${c.inBracket ? ' inb' : ''}${active ? ' on' : ''}" type="button" data-evcand="${ev.idx}"><b>● ${esc(c.note || 'Detected set')} · ${c.durationSec}s</b><small>${esc(tShort)}</small></button>`;
-          }
-          return `<button class="vtl-ev is-cand${c.inBracket ? ' inb' : ''}${active ? ' on' : ''}" type="button" data-evcand="${ev.idx}"><b>● ${c.durationSec}s motion</b><small>${esc(tShort)}</small></button>`;
-        }).join('')
-      : `<span class="hint">Scrub the timeline below, then tap Trim &amp; Save</span>`;
+    const candEventsHtml = candidates
+      .map((c, idx) => ({ c, idx }))
+      .filter(({ c }) => !c.ownerTag && (c.kind === 'saved_orphan' || c.kind === 'smart_set' || inScope(c.startMs, c.endMs)))
+      .sort((a, b) => a.c.startMs - b.c.startMs)
+      .map(({ c, idx }) => {
+        const tShort = fmtEpochClock(c.startMs).replace(/:\d{2}(?=\s|$)/, '');
+        const active = idx === selectedCandIdx && !selectionEdited;
+        const lbl = formatCandidateLabel(c);
+        const cls = c.kind === 'saved_orphan' ? 'is-orphan' : c.kind === 'smart_set' ? `is-smart${c.inBracket ? ' inb' : ''}${c.isWarmup ? ' is-warm' : ''}` : `is-cand${c.inBracket ? ' inb' : ''}`;
+        const thumbHtml = c.thumb ? `<img class="vtl-ev-thumb" src="${c.thumb}" alt="">` : '';
+        const badgeHtml = lbl.badge ? `<span class="vtl-ev-badge${lbl.badge === 'Match' ? ' match' : lbl.badge === 'Warm-up' ? ' warm' : ''}">${esc(lbl.badge)}</span>` : '';
+        return `<button class="vtl-ev ${cls}${active ? ' on' : ''}" type="button" data-evcand="${idx}">${thumbHtml}<span class="vtl-ev-txt"><b>${esc(lbl.title)}</b><small>${esc(tShort)} · ${c.durationSec}s ${badgeHtml}</small></span></button>`;
+      });
+
+    const linkedEventsHtml = eventPills
+      .filter((ev): ev is Extract<EventPill, { kind: 'linked' }> => ev.kind === 'linked')
+      .map((ev) => {
+        const tShort = fmtEpochClock(ev.startMs).replace(/:\d{2}(?=\s|$)/, '');
+        return `<button class="vtl-ev is-linked" type="button" data-evjump="${ev.startMs}"><b>✓ ${esc(ev.tag)}</b><small>${esc(tShort)}${ev.cam ? ` · ${esc(ev.cam)}` : ''}</small></button>`;
+      });
+
+    const allEventsHtml = [...candEventsHtml, ...linkedEventsHtml];
+    const eventsHtml = allEventsHtml.length
+      ? allEventsHtml.join('')
+      : scanningLifts
+        ? `<span class="hint">Scanning unclaimed lifts on ${esc(shortCamLabel(selectedCam))}…</span>`
+        : `<span class="hint">No unclaimed lifts detected — scrub timeline below to set IN / OUT</span>`;
 
     const rel = t.set.at != null ? ` · ${fmtRelativeToCheck(cursorMs, checkedMs)}` : '';
     const clipSec = Math.max(1, Math.round((outMs - inMs) / 1000));
@@ -1544,7 +1562,7 @@ export async function openSetVideoSheet(
 
     box.innerHTML = `
       ${headHtml}
-      <div class="vtl-bracket"><span>${esc(bracketBanner)}</span><small>${esc(bracketMeta)}</small></div>
+      <div class="vtl-bracket"><span>${esc(bracketBanner)}</span><span class="vtl-bracket-r">${showIdentifyBtn ? `<button class="vtl-id-btn" type="button" data-sidentify${identifyingLifts ? ' disabled' : ''}>${identifyingLifts ? 'Identifying…' : '✨ Identify'}</button>` : ''}<small>${esc(bracketMeta)}</small></span></div>
       <div class="vburst-card vscrub-card">
         <div class="vscrub-stage">
           <img class="vscrub-img" id="vscrubImg" alt="${esc(shortCamLabel(selectedCam))} frame" ${initUrl && !stagePlaying ? `src="${initUrl}"` : 'hidden'}>
@@ -1589,6 +1607,8 @@ export async function openSetVideoSheet(
     stopStagePlay(true);
     selectedCam = camName;
     loadingCam = true;
+    scanningLifts = false;
+    identifyingLifts = false;
     timelineErr = null;
     sheetStep = 'browse';
     smartSetsList = [];
@@ -1626,7 +1646,15 @@ export async function openSetVideoSheet(
       minMs,
       maxMs,
     );
-    const built = buildTimelineCandidates(tl, camName, bracket, sessionLinkedRefs(), smartSetsList);
+    const targetWeightLb = t.set.w != null ? Math.round(t.set.w / KG_PER_LB) : null;
+    const candOpts = {
+      includeRawMotion: false,
+      targetExId: ex.id,
+      targetExName: ex.name,
+      targetReps: t.set.r ?? null,
+      targetWeightLb,
+    };
+    const built = buildTimelineCandidates(tl, camName, bracket, sessionLinkedRefs(), smartSetsList, candOpts);
     candidates = built.candidates;
     selectedCandIdx = built.bestIdx;
     customWin = null;
@@ -1648,22 +1676,35 @@ export async function openSetVideoSheet(
     }
     winCenterMs = cursorMs;
     loadingCam = false;
+    const canScanLifts = !!(minMs && maxMs && (tl?.segmentCount ?? 0) > 0);
+    scanningLifts = canScanLifts;
     renderGymCam();
 
-    // Enrich gap candidates asynchronously with Smart Set Detection (YOLO / Bar Tracker)
-    if (minMs && maxMs && (tl?.segmentCount ?? 0) > 0) {
+    // Enrich gap candidates asynchronously with Layer 1 Verified-Lifts-Only YOLO scan across unclaimed gaps
+    if (canScanLifts) {
+      const camL = camName.trim().toLowerCase();
+      const sameCamClaimedSpans = bracket.linkedSpans
+        .filter((sp) => !sp.isTargetSet && (!sp.camera || sp.camera.trim().toLowerCase() === camL) && sp.endMs > sp.startMs)
+        .map((sp) => ({ startMs: sp.startMs, endMs: sp.endMs }));
       void gymCam.detectSmartSets(sid, {
         camera: camName,
         equip: ex.equip,
+        exId: ex.id,
         exName: ex.name,
+        exType: ex.type,
+        targetReps: t.set.r ?? null,
+        targetWeightLb,
         aroundMs: bracket.estimatedMs,
         windowStartMs: bracket.bracketStartMs,
         windowEndMs: bracket.bracketEndMs,
-        minDurSec: 8,
+        minDurSec: 5,
+        claimedSpans: sameCamClaimedSpans,
+        verifiedOnly: true,
       }).then((smart) => {
-        if (gen !== loadGen || !sh.el.isConnected || selectedCam !== camName || !smart.length) return;
+        if (gen !== loadGen || !sh.el.isConnected || selectedCam !== camName) return;
+        scanningLifts = false;
         smartSetsList = smart as SmartSetCandidateLike[];
-        const nextBuilt = buildTimelineCandidates(tl, camName, bracket, sessionLinkedRefs(), smartSetsList);
+        const nextBuilt = buildTimelineCandidates(tl, camName, bracket, sessionLinkedRefs(), smartSetsList, candOpts);
         candidates = nextBuilt.candidates;
         if (!selectionEdited && sheetStep === 'browse' && nextBuilt.bestIdx >= 0) {
           const picked = candidates[nextBuilt.bestIdx];
@@ -1672,10 +1713,17 @@ export async function openSetVideoSheet(
             inMs = clamp(picked.startMs, minMs, maxMs);
             outMs = clamp(picked.endMs, inMs + 3_000, maxMs);
             cursorMs = Math.round((inMs + outMs) / 2);
+            if (inMs < bracket.bracketStartMs || outMs > bracket.bracketEndMs) {
+              zoomToClip('both_set');
+            }
           }
         }
         renderGymCam();
-      }).catch(() => {});
+      }).catch(() => {
+        if (gen !== loadGen || !sh.el.isConnected || selectedCam !== camName) return;
+        scanningLifts = false;
+        renderGymCam();
+      });
     }
   };
 
@@ -1930,6 +1978,99 @@ export async function openSetVideoSheet(
       const { winStart, winEnd } = currentWindow();
       if (inMs < winStart || outMs > winEnd) {
         zoomToClip('both_set');
+      }
+      renderGymCam();
+      return;
+    }
+
+    if (el.closest('[data-sidentify]') && !identifyingLifts && selectedCam && timeline) {
+      const gen = loadGen;
+      const camNow = selectedCam;
+      const toId = candidates
+        .filter((c) => !c.ownerTag && c.kind === 'smart_set' && !c.aiIdentified)
+        .map((c) => ({
+          startMs: c.startMs,
+          endMs: c.endMs,
+          ...(c.repCount != null ? { repCount: c.repCount } : {}),
+          ...(c.posture ? { posture: c.posture } : {}),
+        }));
+      if (!toId.length) return;
+      identifyingLifts = true;
+      renderGymCam();
+      const workoutExercises = t.session.exs.map((se) => {
+        const meta = lifts.exOrStub(se.exId);
+        const wStrs = se.sets
+          .filter((st) => st.done && st.kind !== 'w')
+          .map((st) => {
+            const wLb = st.w != null ? Math.round(st.w / KG_PER_LB) : null;
+            if (wLb && st.r) return `${wLb}x${st.r}`;
+            return st.r ? `${st.r} reps` : '';
+          })
+          .filter(Boolean)
+          .slice(0, 5);
+        return {
+          exId: se.exId,
+          exName: meta.name,
+          equip: meta.equip,
+          workingSummary: wStrs.join(', '),
+        };
+      });
+      const res = await gymCam.identifySmartSets(sid, {
+        camera: camNow,
+        candidates: toId,
+        workoutExercises,
+        targetSet: {
+          exId: ex.id,
+          exName: ex.name,
+          reps: t.set.r ?? null,
+          weightLb: t.set.w != null ? Math.round(t.set.w / KG_PER_LB) : null,
+        },
+      });
+      if (gen !== loadGen || !sh.el.isConnected || selectedCam !== camNow) return;
+      identifyingLifts = false;
+      if (res.results.length) {
+        const updated: SmartSetCandidateLike[] = [];
+        for (const sm of smartSetsList) {
+          const hit = res.results.find((r) => Math.abs(r.startMs - sm.startMs) < 1500 && Math.abs(r.endMs - sm.endMs) < 1500);
+          if (!hit) { updated.push(sm); continue; }
+          if (!hit.isLift) continue; // Remove AI-confirmed non-lifts
+          updated.push({
+            ...sm,
+            aiIdentified: true,
+            exId: hit.exId,
+            exName: hit.exName,
+            isWarmup: hit.isWarmup,
+            weightLb: hit.estimatedWeightLb ?? null,
+            ...(hit.matchScore != null ? { matchScore: hit.matchScore } : {}),
+          });
+        }
+        smartSetsList = updated;
+        const nextBuilt = buildTimelineCandidates(timeline, camNow, bracket, sessionLinkedRefs(), smartSetsList, {
+          includeRawMotion: false,
+          targetExId: ex.id,
+          targetExName: ex.name,
+          targetReps: t.set.r ?? null,
+          targetWeightLb: t.set.w != null ? Math.round(t.set.w / KG_PER_LB) : null,
+        });
+        candidates = nextBuilt.candidates;
+        if (!selectionEdited && nextBuilt.bestIdx >= 0) {
+          selectedCandIdx = nextBuilt.bestIdx;
+          const picked = candidates[selectedCandIdx];
+          if (picked) {
+            inMs = clamp(picked.startMs, minMs, maxMs);
+            outMs = clamp(picked.endMs, inMs + 3_000, maxMs);
+            cursorMs = Math.round((inMs + outMs) / 2);
+            const { winStart, winEnd } = currentWindow();
+            if (inMs < winStart || outMs > winEnd) zoomToClip('both_set');
+          }
+        }
+      }
+      if (res.quotaPaused) {
+        toast('Gemini API spend cap reached — showing local verified lifts');
+      } else if (!res.ok && res.error) {
+        toast(res.error);
+      } else if (res.results.length) {
+        toast(`Labeled ${res.results.length} lift${res.results.length === 1 ? '' : 's'}`);
       }
       renderGymCam();
       return;

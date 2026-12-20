@@ -2,6 +2,7 @@ import { Emitter } from '../emitter';
 import { getNativeNetworkInfo, isNative, nativeHttpJson, type NativeNetworkInfo } from '../native/service';
 import { getSettings, updateSettings } from '../store/settings';
 import { DEFAULT_FALLBACK_CAM, camsForExercise, normalizeCamList, resolveTrackPolicy } from './logic';
+import { KG_PER_LB } from './settings';
 import { lifts } from './store';
 import { uid, type LiftSession, type LiftSet, type SessionEx, type VideoMeta } from './types';
 
@@ -111,10 +112,39 @@ export interface GymCamBurst {
   durationSec: number;
   thumb?: string;
   note?: string;
-  source?: 'equipment' | 'db_pose' | 'db_rack' | 'motion';
+  source?: 'equipment' | 'db_pose' | 'db_rack' | 'motion' | 'pose_lift' | 'pose_hold';
   station?: string;
+  posture?: string;
   repCount?: number | null;
   markerUsed?: boolean;
+  exId?: string;
+  exName?: string;
+  weightLb?: number | null;
+  isWarmup?: boolean;
+  aiIdentified?: boolean;
+  matchScore?: number;
+}
+
+export interface IdentifyCandidateResultItem {
+  camera: string;
+  startMs: number;
+  endMs: number;
+  isLift: boolean;
+  isWarmup: boolean;
+  exId: string;
+  exName: string;
+  estimatedWeightLb?: number | null;
+  confidence: number;
+  reason?: string;
+  aiIdentified?: boolean;
+  matchScore?: number;
+}
+
+export interface IdentifySmartSetsResponse {
+  ok: boolean;
+  quotaPaused?: boolean;
+  error?: string;
+  results: IdentifyCandidateResultItem[];
 }
 
 export interface GymCamSavedClip {
@@ -754,6 +784,67 @@ class GymCamController {
     this.recording = false;
     this.paused = false;
     this.changed.emit();
+    void this.reconcileSessionClips(s);
+  }
+
+  /** Fire-and-forget post-workout reconciliation for completed working sets missing clips. */
+  async reconcileSessionClips(s: LiftSession): Promise<boolean> {
+    if (!this.online || typeof fetch === 'undefined') return false;
+    const hasMissingWorking = s.exs.some((se) =>
+      se.sets.some((st) => st.done && st.kind !== 'w' && !(st.vids?.length)),
+    );
+    if (!hasMissingWorking) return false;
+    const sid = s.camSessionId ?? s.id;
+    const linkedSpans: Array<{ camera: string; startMs: number; endMs: number; fileName?: string; lanUrl?: string }> = [];
+    for (const se of s.exs) {
+      for (const st of se.sets) {
+        for (const vid of st.vids ?? []) {
+          const vm = lifts.videos.get(vid);
+          if (!vm || vm.source !== 'gymcam') continue;
+          if (vm.clipStartMs && vm.clipEndMs && vm.clipEndMs > vm.clipStartMs) {
+            linkedSpans.push({
+              camera: vm.camera || DEFAULT_FALLBACK_CAM,
+              startMs: Math.round(vm.clipStartMs),
+              endMs: Math.round(vm.clipEndMs),
+              ...(vm.fileName ? { fileName: vm.fileName } : {}),
+              ...(vm.lanUrl ? { lanUrl: vm.lanUrl } : {}),
+            });
+          }
+        }
+      }
+    }
+    const exsPayload = s.exs.map((se) => {
+      const ex = lifts.exOrStub(se.exId);
+      const cams = camsForExercise(ex, lifts.row(se.exId), se, this.cameras);
+      return {
+        exId: se.exId,
+        exName: ex.name,
+        exType: ex.type,
+        equip: ex.equip,
+        cams,
+        sets: se.sets.map((st) => ({
+          setId: st.id,
+          kind: st.kind,
+          done: !!st.done,
+          hasClip: !!(st.vids?.length),
+          reps: st.r ?? null,
+          weightLb: st.w != null ? Math.round(st.w / KG_PER_LB) : null,
+          atMs: st.at != null ? Math.round(st.at + this.clockOffsetMs) : null,
+        })),
+      };
+    });
+    const res = await this.postJson(
+      '/api/session/reconcile',
+      { sessionId: sid, exs: exsPayload, linkedSpans },
+      8000,
+    );
+    if (res && typeof setTimeout !== 'undefined') {
+      const t = setTimeout(() => { void this.syncPendingAttachments(); }, 12_000);
+      if (typeof (t as { unref?: () => void }).unref === 'function') {
+        (t as { unref: () => void }).unref();
+      }
+    }
+    return !!res;
   }
 
   async sessionDiscard(s: LiftSession): Promise<void> {
@@ -1445,45 +1536,91 @@ class GymCamController {
     opts?: {
       camera?: string;
       equip?: string;
+      exId?: string;
       exName?: string;
+      exType?: string;
+      targetReps?: number | null;
+      targetWeightLb?: number | null;
       aroundMs?: number;
       windowStartMs?: number;
       windowEndMs?: number;
       minDurSec?: number;
+      claimedSpans?: Array<{ startMs: number; endMs: number }>;
+      verifiedOnly?: boolean;
     },
   ): Promise<GymCamBurst[]> {
     if (!this.online || typeof fetch === 'undefined' || typeof AbortController === 'undefined') return [];
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 90_000);
     try {
-      const q = new URLSearchParams({ sessionId });
-      if (opts?.camera) q.set('camera', opts.camera);
-      if (opts?.equip) q.set('equip', opts.equip);
-      if (opts?.exName) q.set('exName', opts.exName);
-      if (opts?.aroundMs != null) q.set('aroundMs', String(Math.round(opts.aroundMs)));
-      if (opts?.windowStartMs != null) q.set('windowStartMs', String(Math.round(opts.windowStartMs)));
-      if (opts?.windowEndMs != null) q.set('windowEndMs', String(Math.round(opts.windowEndMs)));
-      if (opts?.minDurSec != null) q.set('minDurSec', String(opts.minDurSec));
-      const res = await fetch(`${this.baseUrl()}/api/sets/detect?${q.toString()}`, {
+      const body: Record<string, unknown> = {
+        sessionId,
+        verifiedOnly: opts?.verifiedOnly ?? true,
+        ...(opts?.camera ? { camera: opts.camera } : {}),
+        ...(opts?.equip ? { equip: opts.equip } : {}),
+        ...(opts?.exId ? { exId: opts.exId } : {}),
+        ...(opts?.exName ? { exName: opts.exName } : {}),
+        ...(opts?.exType ? { exType: opts.exType } : {}),
+        ...(opts?.targetReps != null ? { targetReps: opts.targetReps } : {}),
+        ...(opts?.targetWeightLb != null ? { targetWeightLb: opts.targetWeightLb } : {}),
+        ...(opts?.aroundMs != null ? { aroundMs: Math.round(opts.aroundMs) } : {}),
+        ...(opts?.windowStartMs != null ? { windowStartMs: Math.round(opts.windowStartMs) } : {}),
+        ...(opts?.windowEndMs != null ? { windowEndMs: Math.round(opts.windowEndMs) } : {}),
+        ...(opts?.minDurSec != null ? { minDurSec: opts.minDurSec } : {}),
+        ...(opts?.claimedSpans?.length ? { claimedSpans: opts.claimedSpans } : {}),
+      };
+      const res = await fetch(`${this.baseUrl()}/api/sets/detect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
         signal: ctrl.signal,
         cache: 'no-store',
       });
-      if (!res.ok) {
-        return this.listBursts(sessionId, opts?.aroundMs, {
-          camera: opts?.camera,
-          minDurSec: opts?.minDurSec ?? 10,
-        });
-      }
+      if (!res.ok) return [];
       const data = (await res.json()) as { sets?: GymCamBurst[]; bursts?: GymCamBurst[] };
       const list = Array.isArray(data?.sets) ? data.sets : data?.bursts;
       return Array.isArray(list) ? list : [];
     } catch {
-      return this.listBursts(sessionId, opts?.aroundMs, {
-        camera: opts?.camera,
-        minDurSec: opts?.minDurSec ?? 10,
-      });
+      return [];
     } finally {
       clearTimeout(timer);
+    }
+  }
+
+  async identifySmartSets(
+    sessionId: string,
+    payload: {
+      camera: string;
+      candidates: Array<{ startMs: number; endMs: number; repCount?: number | null; posture?: string }>;
+      workoutExercises: Array<{ exId: string; exName: string; equip?: string; workingSummary?: string }>;
+      targetSet?: { exId: string; exName: string; reps?: number | null; weightLb?: number | null };
+    },
+  ): Promise<IdentifySmartSetsResponse> {
+    if (!this.online || typeof fetch === 'undefined') {
+      return { ok: false, error: 'OptiPlex offline', results: [] };
+    }
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 60_000) : null;
+    try {
+      const res = await fetch(`${this.baseUrl()}/api/sets/identify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId, ...payload }),
+        ...(ctrl ? { signal: ctrl.signal } : {}),
+        cache: 'no-store',
+      });
+      const data = (await res.json().catch(() => null)) as Partial<IdentifySmartSetsResponse> | null;
+      if (!data) return { ok: false, error: `HTTP ${res.status}`, results: [] };
+      return {
+        ok: !!data.ok,
+        quotaPaused: !!data.quotaPaused,
+        ...(data.error ? { error: String(data.error) } : {}),
+        results: Array.isArray(data.results) ? data.results : [],
+      };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Identify failed', results: [] };
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 

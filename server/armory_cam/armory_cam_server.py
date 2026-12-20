@@ -114,6 +114,11 @@ except ImportError:
     from backfill_manager import enqueue_phone_attachments, register_backfill_routes
 
 try:
+    from . import lift_linker as lift_linker_mod
+except ImportError:
+    import lift_linker as lift_linker_mod
+
+try:
     from .legacy_audit_ui import register_legacy_routes
 except ImportError:
     from legacy_audit_ui import register_legacy_routes
@@ -35936,17 +35941,60 @@ def create_app(service: ArmoryCamService) -> Flask:
         bursts = service.bursts_for_session(sid, around_ms=around_ms, camera=cam, min_dur_sec=min_dur_sec)
         return jsonify({"bursts": bursts})
 
-    @app.get("/api/sets/detect")
+    @app.route("/api/sets/detect", methods=["GET", "POST"])
     def api_sets_detect() -> Response:
         service.touch_active_session()
-        sid = request.args.get("sessionId", "")
-        cam = request.args.get("camera")
-        equip = request.args.get("equip")
-        ex_name = request.args.get("exName")
-        around_ms = _parse_num(request.args.get("aroundMs"), None, 0, 9_000_000_000_000, as_int=True)
-        win_start_ms = _parse_num(request.args.get("windowStartMs"), None, 0, 9_000_000_000_000, as_int=True)
-        win_end_ms = _parse_num(request.args.get("windowEndMs"), None, 0, 9_000_000_000_000, as_int=True)
-        min_dur_sec = float(_parse_num(request.args.get("minDurSec"), 10.0, 2.0, 300.0) or 10.0)
+        if request.method == "POST":
+            body = request.get_json(silent=True) or {}
+            sid = str(body.get("sessionId") or "")
+            cam = body.get("camera")
+            equip = body.get("equip")
+            ex_id = body.get("exId")
+            ex_name = body.get("exName")
+            ex_type = str(body.get("exType") or "weight")
+            target_reps = _parse_num(body.get("targetReps"), None, 1.0, 200.0)
+            target_weight_lb = _parse_num(body.get("targetWeightLb"), None, 0.0, 2000.0)
+            around_ms = _parse_num(body.get("aroundMs"), None, 0, 9_000_000_000_000, as_int=True)
+            win_start_ms = _parse_num(body.get("windowStartMs"), None, 0, 9_000_000_000_000, as_int=True)
+            win_end_ms = _parse_num(body.get("windowEndMs"), None, 0, 9_000_000_000_000, as_int=True)
+            min_dur_sec = float(_parse_num(body.get("minDurSec"), 5.0, 2.0, 300.0) or 5.0)
+            claimed_spans = body.get("claimedSpans") or []
+            verified_only = bool(body.get("verifiedOnly", True))
+        else:
+            sid = request.args.get("sessionId", "")
+            cam = request.args.get("camera")
+            equip = request.args.get("equip")
+            ex_id = request.args.get("exId")
+            ex_name = request.args.get("exName")
+            ex_type = str(request.args.get("exType") or "weight")
+            target_reps = _parse_num(request.args.get("targetReps"), None, 1.0, 200.0)
+            target_weight_lb = _parse_num(request.args.get("targetWeightLb"), None, 0.0, 2000.0)
+            around_ms = _parse_num(request.args.get("aroundMs"), None, 0, 9_000_000_000_000, as_int=True)
+            win_start_ms = _parse_num(request.args.get("windowStartMs"), None, 0, 9_000_000_000_000, as_int=True)
+            win_end_ms = _parse_num(request.args.get("windowEndMs"), None, 0, 9_000_000_000_000, as_int=True)
+            min_dur_sec = float(_parse_num(request.args.get("minDurSec"), 10.0, 2.0, 300.0) or 10.0)
+            claimed_spans = []
+            raw_vo = request.args.get("verifiedOnly")
+            verified_only = raw_vo in ("1", "true", "yes") if raw_vo is not None else False
+
+        if verified_only and cam:
+            sets = lift_linker_mod.detect_unclaimed_lifts_on_tape(
+                service,
+                sid,
+                str(cam),
+                claimed_spans=claimed_spans,
+                equip=equip,
+                ex_id=ex_id,
+                ex_name=ex_name,
+                ex_type=ex_type,
+                target_reps=target_reps,
+                target_weight_lb=target_weight_lb,
+                around_ms=around_ms,
+                window_start_ms=win_start_ms,
+                window_end_ms=win_end_ms,
+            )
+            return jsonify({"ok": True, "sets": sets, "bursts": sets, "verifiedOnly": True})
+
         sets = service.detect_smart_sets(
             sid,
             camera=cam,
@@ -35958,6 +36006,54 @@ def create_app(service: ArmoryCamService) -> Flask:
             min_dur_sec=min_dur_sec,
         )
         return jsonify({"sets": sets, "bursts": sets})
+
+    @app.post("/api/sets/identify")
+    def api_sets_identify() -> Response:
+        service.touch_active_session()
+        body = request.get_json(silent=True) or {}
+        sid = str(body.get("sessionId") or "").strip()
+        cam = str(body.get("camera") or "Rack Cam").strip()
+        cands = list(body.get("candidates") or [])
+        workout_exs = list(body.get("workoutExercises") or [])
+        target_set = body.get("targetSet") if isinstance(body.get("targetSet"), dict) else None
+        if not sid or not cands:
+            return jsonify({"ok": False, "quotaPaused": False, "error": "Missing sessionId or candidates", "results": []}), 400
+        res = lift_linker_mod.identify_candidates_5frame_strip(
+            service,
+            sid,
+            cam,
+            cands,
+            workout_exercises=workout_exs,
+            target_set=target_set,
+        )
+        return jsonify(res)
+
+    @app.post("/api/session/reconcile")
+    def api_session_reconcile() -> Response:
+        body = request.get_json(silent=True) or {}
+        sid = str(body.get("sessionId") or "").strip()
+        if not sid:
+            return jsonify({"ok": False, "error": "Missing sessionId"}), 400
+        if not hasattr(service, "_reconcile_lock"):
+            service._reconcile_lock = threading.Lock()
+            service._reconcile_inflight = set()
+        with service._reconcile_lock:
+            if sid in service._reconcile_inflight:
+                return jsonify({"ok": True, "queued": False, "alreadyRunning": True})
+            service._reconcile_inflight.add(sid)
+
+        def _bg_reconcile() -> None:
+            try:
+                res = lift_linker_mod.reconcile_session_missing_sets(service, body)
+                service.log.info("session reconcile sid=%s result=%s", sid, res)
+            except Exception as exc:  # noqa: BLE001
+                service.log.warning("session reconcile failed sid=%s: %s", sid, exc)
+            finally:
+                with service._reconcile_lock:
+                    service._reconcile_inflight.discard(sid)
+
+        threading.Thread(target=_bg_reconcile, name=f"reconcile-{sid[:10]}", daemon=True).start()
+        return jsonify({"ok": True, "queued": True})
 
     @app.get("/api/tapes")
     def api_tapes() -> Response:

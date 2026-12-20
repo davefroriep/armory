@@ -45,11 +45,13 @@ try:
     from . import backfill_manager as bm  # noqa: E402
     from . import bar_tracker as bt  # noqa: E402
     from . import lift_detector as ld  # noqa: E402
+    from . import lift_linker as ll  # noqa: E402
     from . import pose_calibration as pc  # noqa: E402
 except ImportError:
     import backfill_manager as bm  # noqa: E402
     import bar_tracker as bt  # noqa: E402
     import lift_detector as ld  # noqa: E402
+    import lift_linker as ll  # noqa: E402
     import pose_calibration as pc  # noqa: E402
 
 DEFAULT_ROOT = Path(r"S:\ArmoryCam")
@@ -997,6 +999,7 @@ def _stage_or_apply_backfill_for_set(
     backup_exercises: dict[str, dict[str, Any]],
     pose_profiles: dict[str, Any],
     trust_state: dict[str, Any],
+    claimed_spans: list[tuple[int, int]] | None = None,
 ) -> dict[str, Any] | None:
     if svc is None or not session_id or not set_at_ms:
         return None
@@ -1060,6 +1063,33 @@ def _stage_or_apply_backfill_for_set(
         if scan_path is not None:
             scan_path.unlink(missing_ok=True)
 
+    wide_gap_fallback = False
+    if bounds is None and claimed_spans is not None:
+        try:
+            wide_cands = ll.detect_unclaimed_lifts_on_tape(
+                svc,
+                session_id,
+                cam_cfg.name,
+                claimed_spans=claimed_spans,
+                ex_id=ex_id,
+                ex_name=ex_name,
+                target_reps=float(logged_reps) if (logged_reps is not None and float(logged_reps) >= 2.0) else None,
+                around_ms=int(set_at_ms),
+                attach_thumbs=False,
+            )
+            matching_cands = [
+                c for c in wide_cands
+                if ll._reps_agree(c.get("repCount"), logged_reps)
+            ]
+            if matching_cands:
+                matching_cands.sort(key=lambda c: (int(c.get("matchScore") or 0), -abs(int(c["endMs"]) - int(set_at_ms))), reverse=True)
+                best_wc = matching_cands[0]
+                bounds = (int(best_wc["startMs"]), int(best_wc["endMs"]))
+                method_used = "unclaimed_gap_pose"
+                wide_gap_fallback = True
+        except Exception:
+            pass
+
     if bounds is None:
         return None
 
@@ -1102,7 +1132,8 @@ def _stage_or_apply_backfill_for_set(
     )
 
     can_auto = (
-        trust_state.get("mode") == "auto"
+        not wide_gap_fallback
+        and trust_state.get("mode") == "auto"
         and int(trust_state.get("cleanStreak") or 0) >= int(trust_state.get("autoThreshold") or 10)
         and audit_res.get("status") == "OK"
     )
@@ -1508,6 +1539,18 @@ def run_clip_audit(
             for st_row in (ex_row.get("sets") or [])
             if st_row.get("done") and isinstance(st_row.get("at"), (int, float))
         )
+        sess_claimed_spans_by_cam: dict[str, list[tuple[int, int]]] = {}
+        for ex_row in (sess.get("exs") or []):
+            for st_row in (ex_row.get("sets") or []):
+                for vid in (st_row.get("vids") or []):
+                    vm_c = videos_by_id.get(str(vid))
+                    if not isinstance(vm_c, dict):
+                        continue
+                    c_cam = str(vm_c.get("camera") or "").strip().lower()
+                    cs_ms = vm_c.get("clipStartMs")
+                    ce_ms = vm_c.get("clipEndMs")
+                    if c_cam and isinstance(cs_ms, (int, float)) and isinstance(ce_ms, (int, float)) and ce_ms > cs_ms:
+                        sess_claimed_spans_by_cam.setdefault(c_cam, []).append((int(cs_ms), int(ce_ms)))
         for ex_i, se in enumerate(sess.get("exs") or []):
             ex_id = str(se.get("exId") or "")
             work_n = 0
@@ -1587,6 +1630,8 @@ def run_clip_audit(
                     and not is_batch_checkoff
                     and (sess_id, set_id) not in resolved_bf_keys
                 ):
+                    cams_for_ex, _ = _default_cams_and_policy_for_ex(ex_id, ex_name, backup_exercises)
+                    prim_cam_key = (cams_for_ex[0] if cams_for_ex else "Rack Cam").strip().lower()
                     bf_res = _stage_or_apply_backfill_for_set(
                         offline_svc,
                         root=root,
@@ -1603,6 +1648,7 @@ def run_clip_audit(
                         backup_exercises=backup_exercises,
                         pose_profiles=pose_profiles,
                         trust_state=trust_state,
+                        claimed_spans=sess_claimed_spans_by_cam.get(prim_cam_key, []),
                     )
                     if bf_res is not None:
                         cp0 = bf_res["clipPath"]
