@@ -917,7 +917,10 @@ def run_stage2_for_clip(
 
     with tempfile.TemporaryDirectory(prefix="armory_leg_s2_") as td:
         dst = Path(td) / f"{src.stem}_720p4.mp4"
-        mp4_bytes, used_fps, used_h = gvr.compress_video_for_referee(src, dst, dur, quality="720p4")
+        try:
+            mp4_bytes, used_fps, used_h = gvr.compress_video_for_referee(src, dst, dur, quality="720p4")
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError, OSError) as exc:
+            return {"stage2_status": "error", "stage2_error": f"ffmpeg_transcode_failed: {type(exc).__name__}: {str(exc)[:180]}"}
 
     if hasattr(types, "VideoMetadata"):
         try:
