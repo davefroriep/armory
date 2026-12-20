@@ -911,6 +911,31 @@ class TestLegacyPipeline(unittest.TestCase):
             self.assertTrue(c_ref["weight_locked"])
             self.assertTrue(c_ref["reps_locked"])
 
+            # Not Me marks is_owner=False, is_lift=False, removes from lifts; Restore clears is_owner=True
+            r_nm = cli.post(
+                "/api/legacy/review/c2",
+                data=json.dumps({"is_owner": False, "is_lift": False, "review_status": "non_lift"}),
+                content_type="application/json",
+            )
+            self.assertEqual(r_nm.status_code, 200)
+            c_nm = r_nm.get_json()["clip"]
+            self.assertFalse(c_nm["is_owner"])
+            self.assertFalse(c_nm["is_lift"])
+            s_nm = cli.get("/api/legacy/manifest").get_json()["summary"]
+            self.assertEqual(s_nm["lifts"], 2)
+
+            r_res = cli.post(
+                "/api/legacy/review/c2",
+                data=json.dumps({"is_owner": True, "is_lift": True, "review_status": "pending"}),
+                content_type="application/json",
+            )
+            self.assertEqual(r_res.status_code, 200)
+            c_res = r_res.get_json()["clip"]
+            self.assertTrue(c_res["is_owner"])
+            self.assertTrue(c_res["is_lift"])
+            s_res = cli.get("/api/legacy/manifest").get_json()["summary"]
+            self.assertEqual(s_res["lifts"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()

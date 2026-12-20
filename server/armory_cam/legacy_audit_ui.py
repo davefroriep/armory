@@ -512,6 +512,7 @@ function renderCard(c){
             <button class="btn sm ok" data-act="approve">✓ Golden</button>
             <button class="btn sm star" data-act="approve-ref">★ Approve + Ref</button>
             <button class="btn sm acc" data-act="reread">↻ Re-Read</button>
+            <button class="btn sm bad" data-act="not-me" title="Not Dave (buddy/other lifter)">👤 Not Me</button>
             <button class="btn sm bad" data-act="not-lift">✗ Not Lift</button>
           ` : `
             <button class="btn sm ok" data-act="restore">↩ Restore as Lift</button>
@@ -1036,9 +1037,13 @@ $('#clipList').addEventListener('click', async (ev) => {
       await submitPartialReview(card, { weight_locked: false }, () => 'Weight unlocked');
     } else {
       const wVal = $('[data-fld="weight_lb"]', card).value;
+      if (wVal === '' || isNaN(Number(wVal)) || Number(wVal) <= 0){
+        toast('Enter a weight first');
+        return;
+      }
       const payload = {
         final_ex_id: $('[data-fld="ex_id"]', card).value,
-        final_weight_lb: wVal === '' ? null : Number(wVal),
+        final_weight_lb: Number(wVal),
         venue: $('[data-fld="venue"]', card).value,
         weight_locked: true,
         is_lift: true,
@@ -1067,10 +1072,12 @@ $('#clipList').addEventListener('click', async (ev) => {
     await submitReview(card, { review_status: 'approved', is_lift: true });
   } else if (act === 'approve-ref'){
     await submitReview(card, { review_status: 'approved', is_lift: true, is_plate_ref: true });
+  } else if (act === 'not-me'){
+    await submitReview(card, { review_status: 'non_lift', is_lift: false, is_owner: false });
   } else if (act === 'not-lift'){
     await submitReview(card, { review_status: 'non_lift', is_lift: false });
   } else if (act === 'restore'){
-    await submitReview(card, { review_status: 'pending', is_lift: true });
+    await submitReview(card, { review_status: 'pending', is_lift: true, is_owner: true });
   } else if (act === 'reread'){
     actBtn.disabled = true;
     toast('Re-reading plates with Gemini Pro…', 3500);
@@ -1254,6 +1261,8 @@ def register_legacy_routes(app: Flask, legacy_root: Path = ltp.DEFAULT_LEGACY_RO
                         pass
         if "is_lift" in body:
             patch["is_lift"] = bool(body["is_lift"])
+        if "is_owner" in body:
+            patch["is_owner"] = bool(body["is_owner"])
         if "weight_locked" in body:
             patch["weight_locked"] = bool(body["weight_locked"])
         if "reps_locked" in body:
