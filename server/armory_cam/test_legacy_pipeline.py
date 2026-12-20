@@ -845,13 +845,15 @@ class TestLegacyPipeline(unittest.TestCase):
             lau.register_legacy_routes(app, legacy_root=root)
             cli = app.test_client()
 
-            # Initial summary: legacy_ok counts as both locked; high_reps_pending == 1 (c1 only)
+            # Initial summary: legacy_ok counts as both locked; high_reps_pending == 1 (c1 only); sbd_singles_pending == 0
             s0 = cli.get("/api/legacy/manifest").get_json()["summary"]
             self.assertEqual(s0["weight_locked"], 1)
             self.assertEqual(s0["reps_locked"], 1)
             self.assertEqual(s0["needs_weight"], 2)
             self.assertEqual(s0["needs_reps"], 2)
             self.assertEqual(s0["high_reps_pending"], 1)
+            self.assertEqual(s0["sbd_singles_pending"], 0)
+            self.assertIn(b'data-tab="sbd_singles"', cli.get("/legacy-audit").data)
 
             # Weight-only lock: keeps review_status pending and does NOT clobber final_reps
             rw = cli.post(

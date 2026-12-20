@@ -242,6 +242,7 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
   <div class="toolbar">
     <div class="tabs" id="tabs">
       <button class="tab on" data-tab="pending">Pending</button>
+      <button class="tab" data-tab="sbd_singles">SBD Singles</button>
       <button class="tab" data-tab="needs_weight">Needs Weight</button>
       <button class="tab" data-tab="needs_reps">Needs Reps</button>
       <button class="tab" data-tab="high_reps">7+ Reps</button>
@@ -303,6 +304,12 @@ function effStart(c){ return c.final_start_sec != null ? Number(c.final_start_se
 function effEnd(c){ return c.final_end_sec != null ? Number(c.final_end_sec) : (c.end_sec != null ? Number(c.end_sec) : Number(c.duration_sec || 0)); }
 function isWeightLocked(c){ return c.weight_locked === true || (c.weight_locked !== false && c.review_status === 'approved'); }
 function isRepsLocked(c){ return c.reps_locked === true || (c.reps_locked !== false && c.review_status === 'approved'); }
+function isSbdSingle(c){
+  const ex = String(effExId(c) || '').toLowerCase();
+  const isSbd = ex.includes('squat') || ex.includes('bench') || ex.includes('deadlift') || ex.includes('rack-pull');
+  const rVal = effReps(c);
+  return isSbd && rVal !== '' && rVal != null && Number(rVal) === 1;
+}
 
 function exName(id){
   const hit = STATE.exercises.find(e => e.id === id);
@@ -339,6 +346,7 @@ function filterClips(){
     const rVal = effReps(c);
     const rNum = rVal === '' || rVal == null ? 0 : Number(rVal);
     if (ACTIVE_TAB === 'pending' && !(isLift && !isApproved)) return false;
+    if (ACTIVE_TAB === 'sbd_singles' && !(isLift && !isApproved && isSbdSingle(c))) return false;
     if (ACTIVE_TAB === 'needs_weight' && !(isLift && !wLocked)) return false;
     if (ACTIVE_TAB === 'needs_reps' && !(isLift && !rLocked)) return false;
     if (ACTIVE_TAB === 'high_reps' && !(isLift && !rLocked && rNum >= 7)) return false;
@@ -368,6 +376,7 @@ function updateKpis(){
   const lifts = clips.filter(c => c.is_lift === true && c.review_status !== 'non_lift');
   const approved = lifts.filter(c => c.review_status === 'approved');
   const pending = lifts.filter(c => c.review_status !== 'approved');
+  const sbdSingles = lifts.filter(c => c.review_status !== 'approved' && isSbdSingle(c));
   const needsW = lifts.filter(c => !isWeightLocked(c));
   const needsR = lifts.filter(c => !isRepsLocked(c));
   const highR = lifts.filter(c => !isRepsLocked(c) && Number(effReps(c) || 0) >= 7);
@@ -381,12 +390,13 @@ function updateKpis(){
   $('#kRefs').textContent = STATE.refsCount;
   const setTabLbl = (t, txt) => { const b = $(`.tab[data-tab="${t}"]`); if (b) b.textContent = txt; };
   setTabLbl('pending', `Pending (${pending.length})`);
+  setTabLbl('sbd_singles', `SBD Singles (${sbdSingles.length})`);
   setTabLbl('needs_weight', `Needs Weight (${needsW.length})`);
   setTabLbl('needs_reps', `Needs Reps (${needsR.length})`);
   setTabLbl('high_reps', `7+ Reps (${highR.length})`);
   setTabLbl('approved', `Golden (${approved.length})`);
   setTabLbl('unprocessed', unprocessed.length ? `Unprocessed (${unprocessed.length})` : 'Unprocessed');
-  document.body.classList.toggle('mode-weight', ACTIVE_TAB === 'needs_weight');
+  document.body.classList.toggle('mode-weight', ACTIVE_TAB === 'needs_weight' || ACTIVE_TAB === 'sbd_singles');
 }
 
 function mediaUrlFor(c, preferTrimmed){
@@ -1172,9 +1182,17 @@ def _eff_reps(clip: dict[str, Any]) -> float | None:
     return None
 
 
+def _is_sbd_single(clip: dict[str, Any]) -> bool:
+    ex = str(clip.get("final_ex_id") or clip.get("ex_id") or "").lower()
+    if not any(tok in ex for tok in ("squat", "bench", "deadlift", "rack-pull")):
+        return False
+    return _eff_reps(clip) == 1.0
+
+
 def _compute_summary(clips: list[dict[str, Any]], refs_count: int) -> dict[str, Any]:
     lifts = [c for c in clips if c.get("is_lift") is True and c.get("review_status") != "non_lift"]
     approved = [c for c in lifts if c.get("review_status") == "approved"]
+    sbd_singles_pending = [c for c in lifts if c.get("review_status") != "approved" and _is_sbd_single(c)]
     weight_locked = [c for c in lifts if _is_weight_locked(c)]
     reps_locked = [c for c in lifts if _is_reps_locked(c)]
     needs_weight = [c for c in lifts if not _is_weight_locked(c)]
@@ -1188,6 +1206,7 @@ def _compute_summary(clips: list[dict[str, Any]], refs_count: int) -> dict[str, 
         "lifts": len(lifts),
         "approved": len(approved),
         "pending": len(lifts) - len(approved),
+        "sbd_singles_pending": len(sbd_singles_pending),
         "weight_locked": len(weight_locked),
         "reps_locked": len(reps_locked),
         "needs_weight": len(needs_weight),
