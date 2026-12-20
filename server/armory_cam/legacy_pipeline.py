@@ -2859,18 +2859,47 @@ def run_batch(
 
     # --- Optional Trim ---
     if do_trim:
+        trim_todo: list[tuple[str, dict[str, Any], float | None, float | None]] = []
         for k in targets:
             c = doc["clips"][k]
-            if not c.get("is_lift"):
+            if c.get("is_lift") is not True or c.get("review_status") == "non_lift":
                 continue
             if not force and c.get("trimmed_rel") and (root / c["trimmed_rel"]).exists():
                 continue
             s_sec = c.get("final_start_sec") if c.get("final_start_sec") is not None else c.get("start_sec")
             e_sec = c.get("final_end_sec") if c.get("final_end_sec") is not None else c.get("end_sec")
-            tres = render_trimmed_clip(c, s_sec, e_sec, root)
-            if tres.get("ok"):
-                _commit_clip_patches(doc, {k: tres}, root)
-                summary["trimmed"] += 1
+            trim_todo.append((k, dict(c), s_sec, e_sec))
+
+        summary["trim_hdr"] = 0
+        summary["trim_failed"] = 0
+        if trim_todo:
+            trim_workers = min(2, max(1, workers))
+            t0_trim = time.time()
+
+            def _do_trim(item: tuple[str, dict[str, Any], float | None, float | None]) -> tuple[str, dict[str, Any]]:
+                k, c_snap, s_sec, e_sec = item
+                return k, render_trimmed_clip(c_snap, s_sec, e_sec, root)
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=trim_workers) as ex:
+                for done, (k, tres) in enumerate(ex.map(_do_trim, trim_todo), 1):
+                    if tres.get("ok"):
+                        _commit_clip_patches(doc, {k: tres}, root)
+                        summary["trimmed"] += 1
+                        if tres.get("hdr_tonemapped"):
+                            summary["trim_hdr"] += 1
+                    else:
+                        summary["trim_failed"] += 1
+                        if progress_cb:
+                            progress_cb(f"[Trim ERR] {k}: {tres.get('error', 'unknown')}")
+                    if progress_cb and (done == 1 or done % 15 == 0 or done == len(trim_todo)):
+                        elapsed = time.time() - t0_trim
+                        eta = (elapsed / done) * (len(trim_todo) - done) if done else 0.0
+                        pct = (done * 100) // len(trim_todo)
+                        progress_cb(
+                            f"[Trim {done}/{len(trim_todo)} {pct}%] "
+                            f"ok={summary['trimmed']} hdr={summary['trim_hdr']} fail={summary['trim_failed']} "
+                            f"| ETA {eta:.0f}s"
+                        )
 
     for c in doc["clips"].values():
         if c.get("is_lift") is True:
