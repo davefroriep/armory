@@ -411,6 +411,117 @@ class TestLiftLinker(unittest.TestCase):
             self.assertTrue(capped["dailyCapHit"])
             self.assertEqual(fake_client.models.generate_content.call_count, 0)
 
+    def test_usage_accepts_legacy_pipeline_short_keys_and_end_to_end_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            svc = _FakeService(tmp_path, segs=[], samples=[])
+            # Direct lp._extract_usage() key shape: prompt / output / thoughts / total
+            short_usage = {"prompt": 1800, "output": 140, "thoughts": 60, "total": 2000}
+            est = ll.estimate_usage_usd("gemini-flash-latest", short_usage)
+            self.assertAlmostEqual(est, (1800 * 0.50 + 200 * 3.00) / 1_000_000.0, places=9)
+            row = ll.record_gemini_usage(
+                tmp_path,
+                caller="finish_reconcile",
+                model="gemini-flash-latest",
+                usage=short_usage,
+                date_str="2026-11-10",
+            )
+            self.assertEqual(row["promptTokens"], 1800)
+            self.assertEqual(row["outputTokens"], 140)
+            self.assertEqual(row["thinkingTokens"], 60)
+            self.assertEqual(row["totalTokens"], 2000)
+            self.assertGreater(row["estUsd"], 0.0)
+
+            # End-to-end identify_candidates_5frame_strip with real SDK usage_metadata object
+            today_str = ll.datetime.now().strftime("%Y-%m-%d")
+            t0 = 1_700_000_000_000
+            fake_resp = SimpleNamespace(
+                text=json.dumps({
+                    "is_lift": True,
+                    "is_warmup": False,
+                    "ex_id": "barbell-bench-press",
+                    "ex_name": "Barbell Bench Press",
+                    "estimated_weight_lb": 225,
+                    "confidence": 0.91,
+                    "reason": "2x45 per side",
+                }),
+                usage_metadata=SimpleNamespace(
+                    prompt_token_count=2200,
+                    candidates_token_count=120,
+                    thoughts_token_count=80,
+                    total_token_count=2400,
+                ),
+            )
+            fake_client = SimpleNamespace(models=SimpleNamespace(generate_content=mock.Mock(return_value=fake_resp)))
+            res = ll.identify_candidates_5frame_strip(
+                svc, "sess_meta", "Smith Cam",
+                [{"startMs": t0, "endMs": t0 + 25_000, "repCount": 10}],
+                workout_exercises=[{"exId": "barbell-bench-press", "exName": "Barbell Bench Press"}],
+                client_override=fake_client,
+            )
+            self.assertTrue(res["ok"])
+            summary = ll.summarize_gemini_usage(tmp_path, date_str=today_str)
+            self.assertEqual(summary["todayCalls"], 1)
+            self.assertEqual(summary["todayTokens"], 2400)
+            self.assertGreater(summary["todayUsd"], 0.0)
+
+    def test_reconcile_anchors_scan_per_missing_set_across_wide_gap(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tmp_path = Path(td)
+            seg_p = tmp_path / "seg1.mp4"
+            seg_p.write_bytes(b"seg")
+            t0 = 1_700_000_000_000
+            t_set1 = t0 + 10 * 60_000
+            t_set2 = t0 + 55 * 60_000  # 45 minutes later
+            segs = [_FakeSeg(seg_p, t0, t0 + 70 * 60_000)]
+            svc = _FakeService(tmp_path, segs=segs, samples=[])
+
+            calls: list[dict] = []
+
+            def _fake_detect(_svc, _sid, _cam, **kwargs):
+                calls.append(kwargs)
+                around = kwargs.get("around_ms")
+                if around == t_set1:
+                    return [{"startMs": t_set1 - 30_000, "endMs": t_set1 - 5_000, "repCount": 10, "posture": "standing", "durationSec": 25}]
+                if around == t_set2:
+                    return [{"startMs": t_set2 - 35_000, "endMs": t_set2 - 10_000, "repCount": 4, "posture": "supine", "durationSec": 25}]
+                return []
+
+            with (
+                mock.patch.object(ll, "detect_unclaimed_lifts_on_tape", side_effect=_fake_detect),
+                mock.patch.object(ll, "identify_candidates_5frame_strip", return_value={
+                    "ok": True,
+                    "quotaPaused": False,
+                    "results": [
+                        {"startMs": t_set1 - 30_000, "endMs": t_set1 - 5_000, "isLift": True, "isWarmup": False, "exId": "smith-machine-row", "estimatedWeightLb": 160, "confidence": 0.92},
+                        {"startMs": t_set2 - 35_000, "endMs": t_set2 - 10_000, "isLift": True, "isWarmup": False, "exId": "smith-machine-incline-press", "estimatedWeightLb": 190, "confidence": 0.94},
+                    ],
+                }),
+            ):
+                res = ll.reconcile_session_missing_sets(svc, {
+                    "sessionId": "s_two_wide",
+                    "exs": [
+                        {
+                            "exId": "smith-machine-row",
+                            "exName": "Smith Machine Row",
+                            "exType": "weight",
+                            "cams": ["Smith Cam"],
+                            "sets": [{"setId": "r1", "kind": "n", "done": True, "hasClip": False, "reps": 10, "weightLb": 160, "atMs": t_set1}],
+                        },
+                        {
+                            "exId": "smith-machine-incline-press",
+                            "exName": "Smith Machine Incline Press",
+                            "exType": "weight",
+                            "cams": ["Smith Cam"],
+                            "sets": [{"setId": "p3", "kind": "n", "done": True, "hasClip": False, "reps": 4, "weightLb": 190, "atMs": t_set2}],
+                        },
+                    ],
+                    "linkedSpans": [],
+                })
+            self.assertEqual([c.get("around_ms") for c in calls], [t_set1, t_set2])
+            self.assertEqual(res, {"ok": True, "missing": 2, "attached": 2})
+            self.assertEqual(len(svc.cut_calls), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

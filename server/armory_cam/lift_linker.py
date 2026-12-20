@@ -76,11 +76,17 @@ def _effective_daily_cap_usd() -> float:
     return DEFAULT_DAILY_SPEND_CAP_USD
 
 
-def estimate_usage_usd(model: str, usage: dict[str, int] | None) -> float:
+def _parse_usage_tokens(usage: dict[str, int] | None) -> tuple[int, int, int, int]:
     u = usage or {}
-    in_tok = max(0, int(u.get("prompt_tokens") or u.get("promptTokenCount") or 0))
-    out_tok = max(0, int(u.get("output_tokens") or u.get("candidatesTokenCount") or 0))
-    think_tok = max(0, int(u.get("thinking_tokens") or u.get("thoughtsTokenCount") or 0))
+    in_tok = max(0, int(u.get("prompt") or u.get("prompt_tokens") or u.get("promptTokenCount") or 0))
+    out_tok = max(0, int(u.get("output") or u.get("output_tokens") or u.get("candidatesTokenCount") or 0))
+    think_tok = max(0, int(u.get("thoughts") or u.get("thinking_tokens") or u.get("thoughtsTokenCount") or 0))
+    total_tok = max(in_tok + out_tok + think_tok, int(u.get("total") or u.get("total_tokens") or u.get("totalTokenCount") or 0))
+    return (in_tok, out_tok, think_tok, total_tok)
+
+
+def estimate_usage_usd(model: str, usage: dict[str, int] | None) -> float:
+    in_tok, out_tok, think_tok, _ = _parse_usage_tokens(usage)
     in_rate, out_rate = MODEL_RATES_PER_M.get(str(model or "").strip(), MODEL_RATES_PER_M[STRIP_MODEL])
     return (in_tok * in_rate + (out_tok + think_tok) * out_rate) / 1_000_000.0
 
@@ -93,12 +99,8 @@ def record_gemini_usage(
     usage: dict[str, int] | None,
     date_str: str | None = None,
 ) -> dict[str, Any]:
-    u = usage or {}
-    prompt_t = max(0, int(u.get("prompt_tokens") or u.get("promptTokenCount") or 0))
-    output_t = max(0, int(u.get("output_tokens") or u.get("candidatesTokenCount") or 0))
-    think_t = max(0, int(u.get("thinking_tokens") or u.get("thoughtsTokenCount") or 0))
-    total_t = max(prompt_t + output_t + think_t, int(u.get("total_tokens") or u.get("totalTokenCount") or 0))
-    est_usd = estimate_usage_usd(model, u)
+    prompt_t, output_t, think_t, total_t = _parse_usage_tokens(usage)
+    est_usd = estimate_usage_usd(model, usage)
     now_dt = datetime.now()
     eff_date = str(date_str or now_dt.strftime("%Y-%m-%d"))
     row = {
@@ -1442,24 +1444,50 @@ def reconcile_session_missing_sets(
                     claimed.append((int(o["startMs"]), int(o["endMs"])))
                     continue
 
-        # Scan unclaimed verified lifts (also warms verified_lifts_v1.json cache for instant linker opens!)
-        has_time = any(m["exType"] == "time" for m in miss_list)
-        all_have_at = all(isinstance(m.get("atMs"), (int, float)) and int(m["atMs"]) > 0 for m in miss_list)
-        max_start_ms = (max(int(m["atMs"]) for m in miss_list) + 15_000) if all_have_at else None
-        lifts_found = detect_unclaimed_lifts_on_tape(
-            service,
-            session_id,
-            cam_name,
-            claimed_spans=claimed,
-            ex_id=miss_list[0]["exId"] if len(miss_list) == 1 else None,
-            ex_name=miss_list[0]["exName"] if len(miss_list) == 1 else None,
-            ex_type="time" if (has_time and len(miss_list) == 1) else "weight",
-            target_reps=miss_list[0].get("reps") if len(miss_list) == 1 else None,
-            target_weight_lb=miss_list[0].get("weightLb") if len(miss_list) == 1 else None,
-            max_start_ms=max_start_ms,
-            max_scan_sec=45.0,
-            attach_thumbs=False,
-        )
+        # Scan unclaimed verified lifts anchored near EACH missing set (also warms verified_lifts_v1.json cache!)
+        merged_lifts: list[dict[str, Any]] = []
+        per_set_budget = 35.0 if len(miss_list) == 1 else max(15.0, min(30.0, 60.0 / len(miss_list)))
+        for m in miss_list:
+            m_at_raw = m.get("atMs")
+            m_at = int(m_at_raw) if isinstance(m_at_raw, (int, float)) and int(m_at_raw) > 0 else None
+            found_part = detect_unclaimed_lifts_on_tape(
+                service,
+                session_id,
+                cam_name,
+                claimed_spans=claimed,
+                ex_id=m["exId"],
+                ex_name=m["exName"],
+                ex_type=m["exType"],
+                target_reps=m.get("reps"),
+                target_weight_lb=m.get("weightLb"),
+                around_ms=m_at,
+                window_start_ms=(m_at - 15 * 60_000) if m_at is not None else None,
+                window_end_ms=(m_at + 15_000) if m_at is not None else None,
+                max_start_ms=(m_at + 15_000) if m_at is not None else None,
+                max_scan_sec=per_set_budget,
+                attach_thumbs=False,
+            )
+            for cand in found_part:
+                cs_ms = int(cand["startMs"])
+                ce_ms = int(cand["endMs"])
+                cand_score = float(cand.get("matchScore") or 0.0)
+                cand_dur = ce_ms - cs_ms
+                dup_idx: int | None = None
+                for i_ex, ex_cand in enumerate(merged_lifts):
+                    es_ms = int(ex_cand["startMs"])
+                    ee_ms = int(ex_cand["endMs"])
+                    if (cs_ms == es_ms and ce_ms == ee_ms) or _overlap_ratio(cs_ms, ce_ms, es_ms, ee_ms) > 0.6:
+                        dup_idx = i_ex
+                        break
+                if dup_idx is None:
+                    merged_lifts.append(dict(cand))
+                else:
+                    ex_cand = merged_lifts[dup_idx]
+                    ex_score = float(ex_cand.get("matchScore") or 0.0)
+                    ex_dur = int(ex_cand["endMs"]) - int(ex_cand["startMs"])
+                    if (cand_score, cand_dur) > (ex_score, ex_dur):
+                        merged_lifts[dup_idx] = dict(cand)
+        lifts_found = sorted(merged_lifts, key=lambda x: (int(x["startMs"]), int(x["endMs"])))
         if not lifts_found:
             continue
 
@@ -1474,13 +1502,24 @@ def reconcile_session_missing_sets(
                     continue
 
         # Rule C: Multiple unclaimed lifts (e.g. warm-ups + working set) -> 5-frame strip disambiguation
-        if len(lifts_found) >= 1 and len(lifts_found) <= MAX_IDENTIFY_CANDIDATES:
+        if lifts_found:
             eligible = [
                 lf for lf in lifts_found
                 if any(_before_check(int(lf["startMs"]), m.get("atMs")) for m in miss_list)
             ]
             if not eligible:
                 continue
+            if len(eligible) > MAX_IDENTIFY_CANDIDATES:
+                def _min_dist_to_missing(lf: dict[str, Any]) -> int:
+                    ls = int(lf["startMs"])
+                    dists = [
+                        abs(int(m["atMs"]) - ls)
+                        for m in miss_list
+                        if isinstance(m.get("atMs"), (int, float)) and int(m["atMs"]) > 0 and _before_check(ls, m.get("atMs"))
+                    ]
+                    return min(dists) if dists else 10**12
+
+                eligible = sorted(eligible, key=_min_dist_to_missing)[:MAX_IDENTIFY_CANDIDATES]
             id_res = identify_candidates_5frame_strip(
                 service,
                 session_id,
