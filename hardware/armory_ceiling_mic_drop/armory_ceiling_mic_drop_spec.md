@@ -25,7 +25,7 @@ All parts share a unified mated coordinate datum (`Z_mated = -2.40 .. +31.00 mm`
 | 1 | `P1 Body` (`armory_mic_drop_v3_body.step`) | PETG (`PETG - Strength 0.20mm`, Supports OFF) | 3D Printed (`models/`) |
 | 1 | `P2 Bezel` (`armory_mic_drop_v3_bezel.step`) | PETG (`PETG - Anti-Stringing`, Supports OFF) | 3D Printed (`models/`) |
 | 1 | `INMP441` I2S MEMS Microphone Breakout | `Ø14.00 mm` PCB (`[VERIFY WITH CALIPERS]` board OD `<= 14.3 mm`) | Electronics Stock |
-| 1 | `47 Ω` `1/4W` Axial Resistor | Soldered inline + heat-shrunk on `P4 (Blu)` → `SD` | Electronics Stock |
+| 1 | `47 Ω` `1/4W` Axial Resistor | Soldered inline + heat-shrunk on `P5 (Blu/W)` → `SD` | ALLECIN `1/4W` Kit (On Workbench) |
 | 1 | Miniature Nylon Zip Tie | `2.5 × 100 mm`, cinched on Cat5e jacket inside `P1` cone throat | Shop Fasteners |
 | Pinch | Loose Polyfill / Cotton | Optional internal cavity damping tucked above wires | Craft / Shop Stock |
 | ~6 ft | `24 AWG` Cat5e UTP Solid-Core Drop Cable | `Ø5.2–5.5 mm` outer jacket, `T568B` RJ45 terminated at S3 hub | Networking Stock |
@@ -39,16 +39,16 @@ All splices (`GND` 3-wire join & `47 Ω` inline resistor) are soldered neatly in
 |---|---|---|---|---|
 | Pin 1 | Orange / White (`Org/W`) | Direct wire to PCB pad | `SCK` | I2S Bit Clock (`BCLK`) |
 | Pin 3 | Green / White (`Grn/W`) | Direct wire to PCB pad | `WS` | I2S Word Select (`LRCLK`) |
-| Pin 4 | Blue (`Blu`) | **Inline `47 Ω` resistor** + heat-shrink | `SD` | Series-damped I2S Data (`DOUT`) |
+| Pin 5 | Blue / White (`Blu/W`) | **Inline `47 Ω` resistor** + heat-shrink | `SD` | Series-damped I2S Data (`DOUT`) |
 | Pin 7 | Brown / White (`Brn/W`) | Direct wire to PCB pad | `VDD` | `3.3 V` Supply Rail |
 | Pin 8 | Brown (`Brn`) | Direct wire to PCB pad (`L` or `R` tied) | `L/R` | Left/Right Channel Select |
-| Pins 2 + 5 + 6 | `Org` + `Blu/W` + `Grn` | **Inline 3-wire twist + solder + sleeve** | `GND` | Unified Return Reference |
+| Pins 2 + 4 + 6 | `Org` + `Blu` + `Grn` | **Inline 3-wire twist + solder + sleeve** | `GND` | Unified Return Reference (straight back row on hub) |
 
 ---
 
 ## 4. Bench Assembly Order
 1. **Feed Cable Through `P1 Body`:** Pass `~4 in` of unstripped Cat5e down through the `Ø5.80 mm` plumb neck and out the open threaded bottom of **`P1 Body`**. Strip `22–25 mm` of outer jacket.
 2. **Zip-Tie Strain Relief:** Cinch one `2.5 mm` nylon zip tie tightly around the Cat5e jacket right behind the strip point and snip the tail flush (`~Ø9.8 mm` collar — cannot pull out the `Ø5.80 mm` neck).
-3. **Inline Splice & Solder `INMP441` Out in the Open:** Twist & solder `Org + Blu/W + Grn` inline to `GND` (heat-shrink sleeve), solder the `47 Ω` axial resistor inline on `Blu → SD` (heat-shrink sleeve), and solder `Org/W → SCK`, `Grn/W → WS`, `Brn/W → VDD`, and `Brn → L/R` directly onto the `INMP441` breakout (`MEMS` metal can facing up toward the cable, gold acoustic ring facing down).
+3. **Inline Splice & Solder `INMP441` Out in the Open:** Twist & solder `Org + Blu + Grn` inline to `GND` (heat-shrink sleeve), solder the `47 Ω` axial resistor inline on `Blu/W → SD` (heat-shrink sleeve), and solder `Org/W → SCK`, `Grn/W → WS`, `Brn/W → VDD`, and `Brn → L/R` directly onto the `INMP441` breakout (`MEMS` metal can facing up toward the cable, gold acoustic ring facing down).
 4. **Tuck Slack & Dampen:** Tuck a small pinch of loose polyfill/cotton up into the top cone if desired, then gently pull the Cat5e cable upward from the top neck until the zip-tie collar seats snugly in the `40.7°` cone throat and the `INMP441` rests just below `P1`'s mouth.
 5. **Drop Into `P2 Bezel` & Screw Home:** Seat the `INMP441` cleanly onto **`P2 Bezel`**'s `Z = +0.25 mm` sealing lip (all bottom solder beads sit inside the `360°` annular relief groove at any orientation), then thread **`P2`** clockwise into **`P1`** until the `Ø23.40 mm` cylinder closes flush.
