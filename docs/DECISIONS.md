@@ -218,6 +218,9 @@
 - ✅ **D089** (2026-12-20) **Park Hey Armory until PowerConf S330 is removed** — Removed hey armory from live extraWakeWords (leaving hey jarvis only). Revisit/retest after PowerConf S330 is removed.
   - Evidence: 2026-12-19 S330 audit: hey armory caused 12/12 Tier-1 false wakes and 1 false emit (17:34:53); hey jarvis had 0 false wakes.
   - Files: S:\ArmoryCam\config.json, server/armory_cam/room_voice.py
+- ✅ **D091** (2026-12-20) **Voice parser article tolerance and audit retry-window filter** — Added explicit optional the/a handling on verb+noun commands plus a safe the-only second-pass fallback (keeping a/and intact for superset labels and numbers), and excluded keptDuckForRetry follow-ups from nightly audit falseEmits.
+  - Evidence: Fixes 'start the hold' rejection from 2026-12-19 (17:26:05) and eliminates 2 retry false-emit miscounts (17:25:39, 17:25:48).
+  - Files: src/lifts/voiceParser.ts, server/armory_cam/nightly_voice_audit.py
 
 ## schedule
 

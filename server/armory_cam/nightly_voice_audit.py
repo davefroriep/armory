@@ -1039,6 +1039,20 @@ def _is_near_manual_wake(
     return False
 
 
+def _is_in_retry_window(
+    ev_ts: int,
+    retry_acks: Sequence[dict[str, Any]],
+    window_ms: int = 15_000,
+) -> bool:
+    """True when an unmatched emit occurred inside an active keptDuckForRetry follow-up window."""
+    for ack in retry_acks:
+        ack_ts = int(ack.get("tsMs") or 0)
+        dt = ev_ts - ack_ts
+        if 0 <= dt <= window_ms:
+            return True
+    return False
+
+
 def _is_vetoed_wake_event(ev: dict[str, Any]) -> bool:
     return bool(ev.get("vetoed")) or str(ev.get("reason") or "") in (
         "linein_ref_oww_veto",
@@ -1067,6 +1081,7 @@ def match_live_events(
     ]
     match_pool = emits + cancel_events
     manual_wakes = [ev for ev in events if ev.get("kind") in ("manual_wake", "remote_mic_wake")]
+    retry_acks = [ev for ev in events if ev.get("kind") == "ack" and ev.get("keptDuckForRetry")]
 
     # Global nearest-timestamp 1-to-1 matching for emits (+ localHandled cancels);
     # prefer causal post-onset matches (dt >= -400 ms) over pre-command negative offsets.
@@ -1146,6 +1161,7 @@ def match_live_events(
 
     false_emits = 0
     manual_wake_emits = 0
+    retry_emits = 0
     for ei, ev in enumerate(emits):
         if ei in used_emits:
             continue
@@ -1155,6 +1171,9 @@ def match_live_events(
             continue
         if _is_near_manual_wake(ev, ts, manual_wakes):
             manual_wake_emits += 1
+            continue
+        if _is_in_retry_window(ts, retry_acks):
+            retry_emits += 1
             continue
         false_emits += 1
 
@@ -1171,6 +1190,7 @@ def match_live_events(
         "falseEmits": false_emits,
         "btButtonEmits": len(bt_button_emits),
         "manualWakeEmits": manual_wake_emits,
+        "retryEmits": retry_emits,
         "hitRatePct": round((landed / total) * 100.0, 1) if total else 100.0,
         "tier1RatePct": round((tier1_hits / total) * 100.0, 1) if total else 100.0,
         "score": compute_composite_score(
@@ -2276,6 +2296,7 @@ def diagnose_audit_after_action(
     ducks = [ev for ev in events if ev.get("kind") == "wake_tier1" and not _is_vetoed_wake_event(ev)]
     utterances = [ev for ev in events if ev.get("kind") == "utterance"]
     manual_wakes = [ev for ev in events if ev.get("kind") in ("manual_wake", "remote_mic_wake")]
+    retry_acks = [ev for ev in events if ev.get("kind") == "ack" and ev.get("keptDuckForRetry")]
 
     # Assign each wake_tier1 event 1-to-1 to its nearest command (same logic as match_live_events)
     # so a subsequent command's OWW wake cannot bleed onto an earlier missed/TV candidate.
@@ -2464,6 +2485,8 @@ def diagnose_audit_after_action(
         if any(-3_000 <= (ts_ms - int(c.get("ts_ms") or 0)) <= max_dt for c in cmds):
             continue
         if _is_near_manual_wake(ev, ts_ms, manual_wakes):
+            continue
+        if _is_in_retry_window(ts_ms, retry_acks):
             continue
         # Only inspect emits inside the audited workout windows
         windows = summary.get("windows") or []

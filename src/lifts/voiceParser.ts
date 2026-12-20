@@ -473,10 +473,14 @@ function parseLeadingNoisyTail(tail: string, rpe?: number): VoiceIntent | null {
     return { kind: 'log_current', reps: Number(rRepsLead[1]), ...rpeOpt(rRepsLead[2]) };
   }
 
-  if (/^(?:skip|clear|end|stop)\s+rest\b/.test(tail)) return { kind: 'rest_skip' };
+  const holdLead = tail.match(/^(?:start|begin)\s+(?:(?:the|a)\s+)?(?:hold|timer|countdown)(?:\s+(\d+)\s*(?:s|sec|secs|seconds)?)?\b/);
+  if (holdLead) {
+    return { kind: 'start_hold', ...(holdLead[1] ? { seconds: Number(holdLead[1]) } : {}) };
+  }
+  if (/^(?:skip|clear|end|stop)\s+(?:the\s+)?rest\b/.test(tail)) return { kind: 'rest_skip' };
   if (/^more\s+rest\b/.test(tail)) return { kind: 'rest_add', deltaSec: 30 };
-  if (/^next\s+exercise\b/.test(tail)) return { kind: 'next_ex' };
-  if (/^(?:prev|previous)\s+exercise\b/.test(tail)) return { kind: 'prev_ex' };
+  if (/^(?:next|skip)\s+(?:the\s+)?exercise\b/.test(tail)) return { kind: 'next_ex' };
+  if (/^(?:prev|previous)\s+(?:the\s+)?exercise\b/.test(tail)) return { kind: 'prev_ex' };
   if (/^(?:add(?:\s+a|\s+1|\s+another)?\s+set|(?:1|one|another|extra)\s+(?:more\s+)?set)\s+(?:(?:to|on|of|for)\s+)?(?:the\s+)?(?:last|previous|prev|prior)\s+exercise\b/.test(tail)) {
     return { kind: 'add_set_prev_ex' };
   }
@@ -488,9 +492,9 @@ function parseLeadingNoisyTail(tail: string, rpe?: number): VoiceIntent | null {
   if (/^(?:cancel|never\s*mind|forget\s+it)\b/.test(tail)) return { kind: 'cancel_listen' };
   if (/^uncheck\b/.test(tail)) return { kind: 'uncheck_set' };
   if (/^clear(?:\s+(?:this|that|current)?(?:\s+(?:set|data|row|numbers?))?)?\b/.test(tail)) return { kind: 'clear_set' };
-  if (/^pause\s+workout\b/.test(tail)) return { kind: 'pause_workout' };
-  if (/^resume\s+workout\b/.test(tail)) return { kind: 'resume_workout' };
-  if (/^(?:finish|end|complete)\s+workout\b/.test(tail)) return { kind: 'finish_workout' };
+  if (/^pause\s+(?:the\s+)?workout\b/.test(tail)) return { kind: 'pause_workout' };
+  if (/^resume\s+(?:the\s+)?workout\b/.test(tail)) return { kind: 'resume_workout' };
+  if (/^(?:finish|end|complete)\s+(?:the\s+)?workout\b/.test(tail)) return { kind: 'finish_workout' };
   if (/^clip\s+that\b/.test(tail)) return { kind: 'cam_clip_last' };
 
   const recCam = tail.match(
@@ -509,7 +513,7 @@ function parseLeadingNoisyTail(tail: string, rpe?: number): VoiceIntent | null {
     return camMap[k] ? { kind: 'cam_arm', camera: camMap[k] } : { kind: 'cam_arm' };
   }
   if (/^(?:record|film)\s+(?:this(?:\s+set)?|my\s+set|me|set)\b/.test(tail)) return { kind: 'cam_arm' };
-  if (/^(?:start|stop)\s+recording\b/.test(tail)) return { kind: 'cam_arm' };
+  if (/^(?:start|stop)\s+(?:the\s+)?(?:recording|camera)\b/.test(tail)) return { kind: 'cam_arm' };
 
   const buddyLead = tail.match(/^buddy\s+mode\s+(on|off)\b/);
   if (buddyLead) return { kind: 'buddy_mode', on: buddyLead[1] === 'on' };
@@ -533,7 +537,7 @@ function parseLeadingNoisyTail(tail: string, rpe?: number): VoiceIntent | null {
   return null;
 }
 
-function parseBodytail(tailRaw: string, customAliases?: CustomVoiceAliases, allowNoisy = true): VoiceIntent | null {
+function parseBodytail(tailRaw: string, customAliases?: CustomVoiceAliases, allowNoisy = true, allowTheFallback = true): VoiceIntent | null {
   let tail = tailRaw.trim().replace(/^[.,!?:;\s]+|[.,!?:;\s]+$/g, '');
   if (!tail) return { kind: 'arm_wake' };
 
@@ -573,25 +577,25 @@ function parseBodytail(tailRaw: string, customAliases?: CustomVoiceAliases, allo
   }
   const amendSetHit = tryParseAmendSet(tailNoRpe, rpe);
   if (amendSetHit) return amendSetHit;
-  if (/^(?:check|check\s+it|check\s+set|log|log\s+it|log\s+set|done|same|same\s+reps|same\s+weight|repeat|mark\s+done|complete(?:\s+set)?|yep|got\s+it|crushed\s+it|nailed\s+it|good(?:\s+set)?|easy|boom|locked\s+in)$/.test(tailNoRpe)) {
+  if (/^(?:check|check\s+it|check\s+(?:the\s+|this\s+)?set|log|log\s+it|log\s+(?:the\s+|this\s+)?set|done|same|same\s+reps|same\s+weight|repeat|mark\s+done|complete(?:\s+(?:the\s+|this\s+)?set)?|yep|got\s+it|crushed\s+it|nailed\s+it|good(?:\s+set)?|easy|boom|locked\s+in)$/.test(tailNoRpe)) {
     return { kind: 'log_current', ...(rpe != null ? { rpe } : {}) };
   }
 
-  const holdM = tail.match(/^(?:start|begin)\s+(?:hold|timer|countdown)(?:\s+(\d+)\s*(?:s|sec|secs|seconds)?)?$/);
+  const holdM = tail.match(/^(?:start|begin)\s+(?:(?:the|a)\s+)?(?:hold|timer|countdown)(?:\s+(\d+)\s*(?:s|sec|secs|seconds)?)?$/);
   if (holdM) {
     return { kind: 'start_hold', ...(holdM[1] ? { seconds: Number(holdM[1]) } : {}) };
   }
 
-  if (/^(?:skip|clear|end|stop)\s+rest$/.test(tail)) return { kind: 'rest_skip' };
+  if (/^(?:skip|clear|end|stop)\s+(?:the\s+)?rest$/.test(tail)) return { kind: 'rest_skip' };
   const addRestM = tail.match(/^(?:add|plus)\s+(\d+)\s*(?:s|sec|secs|seconds)?(?:\s+rest)?$/);
   if (addRestM) return { kind: 'rest_add', deltaSec: Number(addRestM[1]) };
   if (/^more\s+rest$/.test(tail)) return { kind: 'rest_add', deltaSec: 30 };
   const subRestM = tail.match(/^(?:minus|subtract)\s+(\d+)\s*(?:s|sec|secs|seconds)?(?:\s+rest)?$/);
   if (subRestM) return { kind: 'rest_add', deltaSec: -Number(subRestM[1]) };
 
-  if (/^pause(?:\s+workout)?$/.test(tail)) return { kind: 'pause_workout' };
-  if (/^resume(?:\s+workout)?$/.test(tail)) return { kind: 'resume_workout' };
-  if (/^(?:finish|end|complete)\s+workout$/.test(tail)) return { kind: 'finish_workout' };
+  if (/^pause(?:\s+(?:the\s+)?workout)?$/.test(tail)) return { kind: 'pause_workout' };
+  if (/^resume(?:\s+(?:the\s+)?workout)?$/.test(tail)) return { kind: 'resume_workout' };
+  if (/^(?:finish|end|complete)\s+(?:the\s+)?workout$/.test(tail)) return { kind: 'finish_workout' };
 
   if (WB_CLOSE_RE.test(tail)) {
     return { kind: 'wb_close_replay' };
@@ -662,7 +666,7 @@ function parseBodytail(tailRaw: string, customAliases?: CustomVoiceAliases, allo
   }
   const camArmA = tail.match(
     new RegExp(
-      `^(?:(${CAM_TOK_RE})\\s+)?(?:camera|cam|(?:record|film)(?:\\s+(?:me|this(?:\\s+set)?|my\\s+set|that|set))?|(?:start|arm|stop)\\s+(?:camera|recording))(?:\\s+(?:on\\s+)?(?:the\\s+)?(${CAM_TOK_RE})(?:\\s+cam(?:era)?)?)?$`,
+      `^(?:(${CAM_TOK_RE})\\s+)?(?:camera|cam|(?:record|film)(?:\\s+(?:me|this(?:\\s+set)?|my\\s+set|that|set))?|(?:start|arm|stop)\\s+(?:the\\s+)?(?:camera|recording))(?:\\s+(?:on\\s+)?(?:the\\s+)?(${CAM_TOK_RE})(?:\\s+cam(?:era)?)?)?$`,
     ),
   );
   if (camArmA) {
@@ -700,7 +704,7 @@ function parseBodytail(tailRaw: string, customAliases?: CustomVoiceAliases, allo
     return { kind: 'clear_set' };
   }
 
-  if (/^(?:next|next\s+exercise|skip\s+exercise)$/.test(tail)) return { kind: 'next_ex' };
+  if (/^(?:next|next\s+exercise|skip\s+(?:the\s+)?exercise)$/.test(tail)) return { kind: 'next_ex' };
   if (/^(?:prev|previous|previous\s+exercise|back\s+exercise)$/.test(tail)) return { kind: 'prev_ex' };
 
   const jumpExSetM = tail.match(/^(?:go\s+to|jump\s+to|switch\s+to|move\s+to)\s+(?:exercise\s+)?(.+?)\s+set\s+(\d+)$/)
@@ -720,9 +724,9 @@ function parseBodytail(tailRaw: string, customAliases?: CustomVoiceAliases, allo
   if (bareLabelM) return { kind: 'jump_ex', target: bareLabelM[1].replace(/\s+/g, '') };
 
   // Weight-only or Reps-only preview updates (no auto-check)
-  const setW = tailNoRpe.match(/^(?:set\s+)?weight\s+(?:to\s+)?(\d+(?:\.\d+)?)(?:\s*(?:lb|lbs|pound|pounds|kg|kgs|kilo|kilos))?$/);
+  const setW = tailNoRpe.match(/^(?:set\s+)?(?:the\s+)?weight\s+(?:to\s+)?(\d+(?:\.\d+)?)(?:\s*(?:lb|lbs|pound|pounds|kg|kgs|kilo|kilos))?$/);
   if (setW) return { kind: 'set_only', weight: Number(setW[1]) };
-  const setR = tailNoRpe.match(/^(?:set\s+)?reps\s+(?:to\s+)?(\d+)$/);
+  const setR = tailNoRpe.match(/^(?:set\s+)?(?:the\s+)?reps\s+(?:to\s+)?(\d+)$/);
   if (setR) return { kind: 'set_only', reps: Number(setR[1]) };
 
   const logTail = tailNoRpe.replace(/^log\s+/, '');
@@ -764,7 +768,17 @@ function parseBodytail(tailRaw: string, customAliases?: CustomVoiceAliases, allo
     return { kind: 'log_current', reps: Number(rOnlyM[1]), ...(rpe != null ? { rpe } : {}) };
   }
 
-  if (allowNoisy) return parseLeadingNoisyTail(tail, rpe);
+  if (allowNoisy) {
+    const noisyHit = parseLeadingNoisyTail(tail, rpe);
+    if (noisyHit) return noisyHit;
+  }
+  if (allowTheFallback && /\bthe\b/.test(tail)) {
+    const stripped = tail.replace(/\bthe\b/g, ' ').replace(/\s+/g, ' ').trim();
+    if (stripped && stripped !== tail) {
+      const retry = parseBodytail(stripped, undefined, allowNoisy, false);
+      if (retry && retry.kind !== 'jump_ex') return retry;
+    }
+  }
   return null;
 }
 

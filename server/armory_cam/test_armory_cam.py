@@ -9045,6 +9045,41 @@ class ArmoryCamTests(unittest.TestCase):
         self.assertEqual(cmds[0].status, "TIER-1 DUCKED")
         self.assertEqual(cmds[1].status, "TIER-1 DUCKED")
 
+        # 4b. Retry-window follow-ups after keptDuckForRetry=True are NOT counted as false emits,
+        #     while a standalone unmatched emit whose OWN ack arrives ~45ms later IS counted.
+        retry_cmds = [
+            nva.SpokenCommand(10.0, base_ms + 10_000, "17:25:29", "Hey Jarvis, start the hold.", "start the hold", -20.5, -22.7, -43.5, 2.2, True),
+        ]
+        retry_evs = [
+            {"tsMs": base_ms + 11_300, "kind": "wake_tier1", "wakeWord": "hey jarvis", "score": 0.656},
+            {"tsMs": base_ms + 12_900, "utteranceTsMs": base_ms + 12_898, "kind": "utterance", "tier": "tier1_oww", "emitted": True, "localHandled": False, "latencyMs": 490, "transcript": "Hey Jarvis, start the hope."},
+            {"tsMs": base_ms + 12_960, "kind": "ack", "ackKind": "warn", "keptDuckForRetry": True},
+            # Chained retry #1 (6.5s after ack)
+            {"tsMs": base_ms + 19_460, "utteranceTsMs": base_ms + 19_458, "kind": "utterance", "tier": "tier1_oww", "emitted": True, "localHandled": False, "latencyMs": 578, "transcript": "Hey Jarvis, start poll."},
+            {"tsMs": base_ms + 19_580, "kind": "ack", "ackKind": "warn", "keptDuckForRetry": True},
+            # Chained retry #2 (9.0s after retry #1 ack)
+            {"tsMs": base_ms + 28_580, "utteranceTsMs": base_ms + 28_550, "kind": "utterance", "tier": "tier1_oww", "emitted": True, "localHandled": False, "latencyMs": 637, "transcript": "Hey Jarvis, saying start hold"},
+            {"tsMs": base_ms + 28_630, "kind": "ack", "ackKind": "warn", "keptDuckForRetry": False},
+            # Standalone unmatched emit whose OWN keptDuckForRetry=True ack arrives 45ms AFTER utterance (dt < 0)
+            {"tsMs": base_ms + 90_000, "utteranceTsMs": base_ms + 89_995, "kind": "utterance", "tier": "tier1_oww", "emitted": True, "localHandled": False, "latencyMs": 1414, "transcript": "Hey Jarvis, find the remote"},
+            {"tsMs": base_ms + 90_040, "kind": "ack", "ackKind": "warn", "keptDuckForRetry": True},
+        ]
+        retry_sc = nva.match_live_events(retry_cmds, retry_evs)
+        self.assertEqual(retry_sc["retryEmits"], 2)
+        self.assertEqual(retry_sc["falseEmits"], 1)
+        retry_aa = nva.diagnose_audit_after_action(
+            {
+                "scorecard": retry_sc,
+                "commands": [{"ts_ms": retry_cmds[0].ts_ms, "status": retry_cmds[0].status}],
+                "windows": [],
+                "anomalies": {},
+                "tuning": {},
+            },
+            retry_evs,
+        )
+        self.assertEqual(len(retry_aa["unmatchedEmitAnalyses"]), 1)
+        self.assertIn("find the remote", retry_aa["unmatchedEmitAnalyses"][0]["transcript"])
+
         # 5. 0-command ntfy digest never reports 100% or bogus alt-wake Tip
         zero_summary = {
             "date": "2026-11-27",
