@@ -61,6 +61,7 @@ static uint8_t gMicGain = DEFAULT_MIC_GAIN;
 static bool gPttTrueMode = true;
 static uint16_t gPttTailMs = DEFAULT_PTT_TAIL_MS;
 static bool gHapticEnabled = true;
+static uint16_t gHapticMs = DEFAULT_HAPTIC_MS;
 static bool gBootTelemetrySent = false;
 static uint32_t gLastTelemetryMs = 0;
 static bool gLastUsbPlugged = false;
@@ -239,6 +240,7 @@ static void populateTelemetryFields(JsonDocument& doc, int battPct, float battV,
   doc["ptt_mode"] = gPttTrueMode ? "true_ptt" : "vad_latch";
   doc["ptt_tail_ms"] = gPttTailMs;
   doc["haptic_enabled"] = gHapticEnabled;
+  doc["haptic_ms"] = gHapticMs;
   doc["ip"] = WiFi.localIP().toString();
   doc["rev"] = FW_REVISION;
   doc["pod"] = isDualMicPod() ? "d2_dual_mic" : "single_mic";
@@ -909,6 +911,7 @@ static void setupHttp() {
     doc["ptt_mode"] = gPttTrueMode ? "true_ptt" : "vad_latch";
     doc["ptt_tail_ms"] = gPttTailMs;
     doc["haptic_enabled"] = gHapticEnabled;
+    doc["haptic_ms"] = gHapticMs;
     doc["usb_plugged"] = usb_serial_jtag_is_connected();
 
     // Boot & Wake diagnostics telemetry
@@ -1002,6 +1005,11 @@ static void setupHttp() {
         haptic.setEnabled(gHapticEnabled);
         prefs.putBool("haptic_en", gHapticEnabled);
       }
+      if (body["haptic_ms"].is<uint16_t>()) {
+        gHapticMs = constrain(body["haptic_ms"].as<uint16_t>(), static_cast<uint16_t>(40), static_cast<uint16_t>(300));
+        haptic.setBaseMs(gHapticMs);
+        prefs.putUShort("hap_ms", gHapticMs);
+      }
       if (body["transport"].is<const char*>()) {
         gTransportMode = normalizeTransportMode(body["transport"].as<const char*>());
         prefs.putString("transport", gTransportMode);
@@ -1052,7 +1060,8 @@ static void setupHttp() {
         server.send(400, "application/json", "{\"ok\":false,\"error\":\"unknown pattern\"}");
         return;
       }
-      haptic.play(pat);
+      uint16_t ov = body["ms"].is<uint16_t>() ? body["ms"].as<uint16_t>() : 0;
+      haptic.play(pat, ov);
     } else if (body["ms"].is<uint16_t>()) {
       haptic.pulse(body["ms"].as<uint16_t>());
     } else {
@@ -1257,7 +1266,9 @@ void setup() {
   gPttTrueMode = prefs.getBool("ptt_true", true);
   gPttTailMs = constrain(prefs.getUShort("ptt_tail", DEFAULT_PTT_TAIL_MS), static_cast<uint16_t>(50), static_cast<uint16_t>(400));
   gHapticEnabled = prefs.getBool("haptic_en", true);
+  gHapticMs = constrain(prefs.getUShort("hap_ms", DEFAULT_HAPTIC_MS), static_cast<uint16_t>(40), static_cast<uint16_t>(300));
   haptic.init(PIN_HAPTIC, gHapticEnabled);
+  haptic.setBaseMs(gHapticMs);
   gTransportMode = normalizeTransportMode(prefs.getString("transport", "wifi").c_str());
   espnow.loadSavedRxMac(prefs);
 

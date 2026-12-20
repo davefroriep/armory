@@ -45,29 +45,40 @@ class HapticDriver {
     if (!enabled_) stop();
   }
 
+  void setBaseMs(uint16_t ms) {
+    baseMs_ = constrain(ms, static_cast<uint16_t>(40), static_cast<uint16_t>(300));
+  }
+
+  uint16_t baseMs() const { return baseMs_; }
+
   bool isEnabled() const { return enabled_; }
   bool isActive() const { return active_; }
 
-  void play(HapticPattern pat) {
+  void play(HapticPattern pat, uint16_t overrideMs = 0) {
     if (!enabled_ || pin_ < 0) return;
+    const uint16_t m = overrideMs
+                           ? constrain(overrideMs, static_cast<uint16_t>(40), static_cast<uint16_t>(300))
+                           : baseMs_;
+    const uint16_t mv = min<uint16_t>(300, static_cast<uint16_t>(m + 40));
+    const uint16_t me = min<uint16_t>(300, static_cast<uint16_t>(m + 60));
     switch (pat) {
       case HapticPattern::TICK:
-        startSteps({{75, 0}}, 1);
+        startSteps({{m, 0}}, 1);
         break;
       case HapticPattern::DOUBLE_TICK:
-        startSteps({{60, 75}, {60, 0}}, 2);
+        startSteps({{m, 90}, {m, 0}}, 2);
         break;
       case HapticPattern::TRIPLE_TICK:
-        startSteps({{55, 70}, {55, 70}, {55, 0}}, 3);
+        startSteps({{m, 85}, {m, 85}, {m, 0}}, 3);
         break;
       case HapticPattern::VOICE_READY:
-        startSteps({{85, 0}}, 1);
+        startSteps({{mv, 0}}, 1);
         break;
       case HapticPattern::CONFIRM:
-        startSteps({{75, 0}}, 1);
+        startSteps({{m, 0}}, 1);
         break;
       case HapticPattern::ERROR:
-        startSteps({{140, 80}, {140, 0}}, 2);
+        startSteps({{me, 95}, {me, 0}}, 2);
         break;
     }
   }
@@ -96,7 +107,7 @@ class HapticDriver {
 
   static bool parsePattern(const char* name, HapticPattern& out) {
     if (!name) return false;
-    if (strcmp(name, "tick") == 0 || strcmp(name, "check") == 0) {
+    if (strcmp(name, "tick") == 0 || strcmp(name, "single") == 0 || strcmp(name, "check") == 0) {
       out = HapticPattern::TICK;
       return true;
     }
@@ -143,14 +154,14 @@ class HapticDriver {
         inOnPhase_ = false;
         if (timer_) esp_timer_start_once(timer_, static_cast<uint64_t>(offMs) * 1000ULL);
       } else if ((stepIdx_ + 1) < stepCount_) {
-        stepIdx_++;
+        stepIdx_ = static_cast<uint8_t>(stepIdx_ + 1);
         digitalWrite(pin_, HIGH);
         if (timer_) esp_timer_start_once(timer_, static_cast<uint64_t>(steps_[stepIdx_].onMs) * 1000ULL);
       } else {
         active_ = false;
       }
     } else {
-      stepIdx_++;
+      stepIdx_ = static_cast<uint8_t>(stepIdx_ + 1);
       if (stepIdx_ < stepCount_) {
         inOnPhase_ = true;
         digitalWrite(pin_, HIGH);
@@ -183,6 +194,7 @@ class HapticDriver {
   esp_timer_handle_t timer_ = nullptr;
   int pin_ = -1;
   bool enabled_ = true;
+  uint16_t baseMs_ = 110;
   volatile bool active_ = false;
   volatile bool inOnPhase_ = false;
   Step steps_[4] = {};

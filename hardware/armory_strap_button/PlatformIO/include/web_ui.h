@@ -125,11 +125,13 @@ static const char WEB_UI_HTML[] PROGMEM = R"rawlit(<!doctype html>
     <div class="row" style="margin-top:8px">
       <span class="lbl" style="margin-right:4px">Haptic (D10)</span>
       <button id="hapBtn" onclick="toggleHaptic()">Enabled</button>
-      <button onclick="testHaptic('tick')">Tick</button>
-      <button onclick="testHaptic('voice')">Voice Buzz</button>
+      <button onclick="testHaptic('single')">Single</button>
+      <button onclick="testHaptic('double')">Double</button>
+      <button onclick="testHaptic('triple')">Triple</button>
+      <button onclick="testHaptic('voice')">Voice</button>
       <button onclick="testHaptic('error')">Error</button>
-      <input id="hapMs" type="number" min="20" max="300" value="75" style="width:64px" />
-      <button onclick="testHapticMs()">Pulse ms</button>
+      <label class="fld" style="flex-direction:row;align-items:center;gap:4px">Duration (ms)<input id="hapMs" type="number" min="40" max="300" step="10" value="110" oninput="dirtyHapMs=true" style="width:72px" /></label>
+      <button class="pri" onclick="saveHapticMs()">Save ms</button>
     </div>
     <form id="otaForm" class="row">
       <input type="file" id="bin" accept=".bin" required />
@@ -147,7 +149,7 @@ static const char WEB_UI_HTML[] PROGMEM = R"rawlit(<!doctype html>
 <script>
 const $ = id => document.getElementById(id);
 let curTrain = false, dirtyInputs = false, recTap = 280, lastEvSeq = null, evRunning = false;
-let micMeterOn = false, micTimer = null, micRecording = false, micBlobUrl = null, statusFails = 0, micFails = 0, dirtyMicGain = false, hapOn = true;
+let micMeterOn = false, micTimer = null, micRecording = false, micBlobUrl = null, statusFails = 0, micFails = 0, dirtyMicGain = false, hapOn = true, dirtyHapMs = false;
 let apiQ = Promise.resolve();
 function qFetch(url, opts){
   const p = apiQ.then(() => fetch(url, Object.assign({cache:'no-store'}, opts||{})));
@@ -268,6 +270,7 @@ async function pollStatus(){
     if(!curTrain && wasTrain){ $('gestBig').textContent='IDLE (LIVE WORKOUT MODE)'; $('gestBig').style.color='var(--mu)'; }
     $('rev').textContent = (d.rev||'Rev ?') + ' • ' + (d.wifi_ps||'min_modem');
     if(d.haptic_enabled !== undefined){ hapOn = !!d.haptic_enabled; $('hapBtn').className = hapOn ? 'act' : ''; $('hapBtn').textContent = hapOn ? 'Haptic: ON' : 'Haptic: OFF'; }
+    if(!dirtyHapMs && d.haptic_ms) $('hapMs').value = d.haptic_ms;
     if(!dirtyMicGain && d.mic_gain) $('micGain').value = String(d.mic_gain);
     if(!micMeterOn && !micRecording && $('micStat').textContent==='Mic driver: checking...') $('micStat').textContent = d.mic_ready ? 'I2S driver READY — click Start Live Meter or Record & Play WAV' : 'I2S driver NOT READY (check Safe Rescue or pin init)';
     $('net').textContent = (d.ip||'') + ' (' + (d.mdns||'armoryclicker.local') + ') • TX: ' + (d.transport||'wifi').toUpperCase();
@@ -339,8 +342,8 @@ async function saveCfg(){
 }
 function testAct(a){ post('/api/test','Sent action: '+a,{action:a}); }
 function toggleHaptic(){ post('/api/config','Haptic '+(hapOn?'OFF':'ON'),{haptic_enabled:!hapOn}); }
-function testHaptic(p){ post('/api/haptic','Haptic test: '+p,{pattern:p}); }
-function testHapticMs(){ const ms = Math.max(20, Math.min(300, +$('hapMs').value||75)); post('/api/haptic','Haptic '+ms+' ms',{ms:ms}); }
+function testHaptic(p){ const ms = Math.max(40, Math.min(300, +$('hapMs').value||110)); post('/api/haptic','Haptic '+p+' ('+ms+' ms)',{pattern:p, ms:ms}); }
+function saveHapticMs(){ const ms = Math.max(40, Math.min(300, +$('hapMs').value||110)); $('hapMs').value = ms; post('/api/config','Saved haptic duration: '+ms+' ms',{haptic_ms:ms}).then(ok=>{ if(ok) dirtyHapMs = false; }); }
 $('otaForm').onsubmit = ev => {
   ev.preventDefault();
   const f = $('bin').files[0]; if(!f) return;

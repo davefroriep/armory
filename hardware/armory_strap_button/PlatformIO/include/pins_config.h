@@ -4,7 +4,7 @@
 #include <esp_mac.h>
 
 // =============================================================================
-// ArmoryClicker Chest Strap Wi-Fi Button Pod (Rev v3.6.1)
+// ArmoryClicker Chest Strap Wi-Fi Button Pod (Rev v3.6.2)
 // MCU: Seeed Studio XIAO ESP32-C6 (ceramic antenna, LP-GPIO deep-sleep wake)
 // =============================================================================
 
@@ -12,7 +12,7 @@
 constexpr const char* DEVICE_NAME   = "ArmoryClicker";
 constexpr const char* MDNS_HOSTNAME = "armoryclicker";
 constexpr const char* MDNS_HOSTNAME_POD2 = "armoryclicker2";
-constexpr const char* FW_REVISION   = "Rev v3.6.1";
+constexpr const char* FW_REVISION   = "Rev v3.6.2";
 
 // Static IPv4 matching Verizon CR1000A permanent lease (~250ms wake; auto-fallbacks to DHCP at 2.5s)
 // Pod #2 (D2 Dual-Mic, base MAC 58:E6:C5:19:A1:EC) routes to .35 so both pods coexist on LAN.
@@ -65,6 +65,7 @@ constexpr uint8_t  DEFAULT_MIC_GAIN = 8;   // 8x (+18 dB) w/ soft limiter
 
 // Haptic Coin ERM Motor (v5.0+ backplate, D10/GPIO18 -> 330R -> 2N2222A -> 1034 ERM + SMA flyback)
 constexpr int PIN_HAPTIC = 18;
+constexpr uint16_t DEFAULT_HAPTIC_MS = 110;  // Base ERM pulse duration (tunable 40..300 ms in NVS/UI)
 
 // LP502030 250 mAh LiPo Estimate Model (calibrated for WIFI_PS_MIN_MODEM ~22 mA average draw)
 constexpr float BATT_CAPACITY_MAH = 250.0f;
