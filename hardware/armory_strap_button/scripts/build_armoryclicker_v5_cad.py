@@ -1,9 +1,9 @@
 """
 build_armoryclicker_v5_cad.py
-CANONICAL PRODUCTION CAD GENERATOR — ArmoryClicker Rev v5.0 (Single-Mic Open-Bench Haptic Pod).
+CANONICAL PRODUCTION CAD GENERATOR — ArmoryClicker Rev v5.2 (80% Straight-Strap Bridge & Eased Skin-Side Wings).
 
 Self-contained (zero runtime imports from legacy v3.13 script).
-ArmoryClicker v5.0: 2-Part Front-Housing-First Architecture (48.80 x 38.60 x 11.10 mm, 66.90 mm Wings)
+ArmoryClicker v5.2: 2-Part Front-Housing-First Architecture (48.80 x 38.60 x 14.10 mm, 66.90 mm Wings)
   - Part 1 — P1 Front Housing (armoryclicker_v5_front.step, prints face-down at Z_print=0):
       * SINGLE-MIC MK1 ONLY @ (13.80, -7.90) chin-facing 45-deg A2 corner snorkel (0.85 mm proud-pad rim).
         MK2 removed (0/22 unique NLMS wins in D052; 0 wins in 78 live clips) -> halves Wi-Fi TX load,
@@ -14,12 +14,13 @@ ArmoryClicker v5.0: 2-Part Front-Housing-First Architecture (48.80 x 38.60 x 11.
       * Full-size 22.80 x 21.60 mm living-hinge flex-paddle (Y=-7.00..+15.80) w/ tight 0.34 mm center slit,
         layer-quantized 0.60 mm (3-layer) living hinge on the two 4.00 mm outer straps, 0.80 mm Y-stiffener rib,
         & upside-down SW1 3-wall U-cradle @ (38.60, +10.90).
-      * Integrated 2-layer 42-deg mechanical-lock 3-line text pocket ("ARMORY" / "CLICK" / "V5.0" @ 3.9 mm).
+      * Integrated 2-layer 42-deg mechanical-lock 3-line text pocket ("ARMORY" / "CLICK" / "V5.2" @ 3.9 mm).
   - Part 1B — P1_TEXT Flush Inlay (armoryclicker_v5_front_text_inlay.step, prints face-down at Z=0..0.40 mm):
       * Matching +0.18 mm flared dovetail inlay + 0.20 mm outer auto-centering ring (3.00 mm outside P1).
-  - Part 2 — P2 Winged Chest Backplate (armoryclicker_v5_backplate.step, prints chest-down at Z=0):
-      * Flush 66.90 mm Polar strap wings + tuned 6.00 x 2.20 mm (R=9.2818 mm) full-width underside
-        strap-entry ramps (no internal wedges needed; LP502030 sits 100% flat on Z=1.00 mm w/ >=0.91 mm floor).
+  - Part 2 — P2 Winged Chest Backplate (armoryclicker_v5_backplate.step, prints chest-down at Z=0 w/ supports):
+      * Flush 66.90 mm Polar strap wings w/ 1.40 mm clear straight-strap gap (80% of 1.75 mm silicone strap),
+        smooth R=18.3 mm ski-tip swept side rails (eliminates all 4 abrupt chest feet), continuous 0.55 mm x 45-deg
+        skin-side bevel, R=2.40 mm wing tips, R=0.55 mm strap-top roll, R=0.60 mm rail-top rounding, and R=2.00 mm rounded haptic pod belly.
       * Solid unbroken +Y perimeter tongue (d2_notch & +1 corner_notch eliminated!).
       * Stepped DIV1 guide wall w/ wide 9.0 mm open Book-Hinge wire notch (Y=+5.60..+15.00, Z=2.60 mm).
       * Rear XIAO rest shelves (Z=5.04 mm) & +Y anti-pushout backstops (Z=7.20 mm).
@@ -104,25 +105,25 @@ CAV_Y0 = Y_MIN + WALL_USB       # -16.60 mm
 CAV_Y1 = Y_MAX - WALL_POS_Y     # +16.00 mm
 
 FLOOR_T = 1.00                  # Flat 1.00 mm chest floor (no Bay 1 wedges needed!)
-POD_Z0 = 2.80                   # Straight-strap bridge elevation above Z=0 (1.20 mm clear gap over 1.60 mm bars!)
+POD_Z0 = 3.00                   # Straight-strap bridge elevation above Z=0 (1.40 mm clear gap = 80% of 1.75 mm Polar silicone strap!)
 BOT_FILLET_R = 2.00             # Full-radius rounded pod belly (zero chamfer, zero ramps — better haptic coupling!)
-FLOOR_Z = POD_Z0 + FLOOR_T      # 3.80 mm interior cavity floor (0.60 mm motor/Q1 recess floor @ Z=3.40)
-TONGUE_H = 3.20                 # Z = 8.30..11.50 mm
+FLOOR_Z = POD_Z0 + FLOOR_T      # 4.00 mm interior cavity floor (0.60 mm motor/Q1 recess floor @ Z=3.60)
+TONGUE_H = 3.20                 # Z = 8.50..11.70 mm
 TONGUE_T = 1.45
 ROOF_T = 1.75
-H_SHELF = POD_Z0 + 5.50         # 8.30 mm
-LID_CEIL_Z = POD_Z0 + 9.35      # 12.15 mm (c6_pocket leaves 1.00 mm roof @ 12.90..13.90)
-H_TOTAL = LID_CEIL_Z + ROOF_T   # 13.90 mm total mated height (P1 printable stays 6.06 mm!)
+H_SHELF = POD_Z0 + 5.50         # 8.50 mm
+LID_CEIL_Z = POD_Z0 + 9.35      # 12.35 mm (c6_pocket leaves 1.00 mm roof @ 13.10..14.10)
+H_TOTAL = LID_CEIL_Z + ROOF_T   # 14.10 mm total mated height (P1 printable stays 6.06 mm!)
 
-# Flush Polar Strap Wings (66.90 mm overall, skin-side crossbars flat on Z=0!)
+# Flush Polar Strap Wings (66.90 mm overall, ONLY outer crossbars flat on Z=0!)
 WING_EXT = 9.05
 LUG_OUTER_TIP_R = 3.00
 SLOT_CORNER_R = 0.80
-WING_BUTT_H = POD_Z0 + 4.70     # 7.50 mm (< H_SHELF=8.30)
+WING_BUTT_H = POD_Z0 + 4.70     # 7.70 mm (< H_SHELF=8.50)
 BAR_OUTER_X = -WING_EXT         # -9.05 mm
 BAR_W_X = 3.00
-BAR_H = 1.60                    # Crossbars Z=0.00..1.60 -> 1.20 mm straight gap (~80% of Polar strap!)
-WING_Z0_CHAMFER = 0.40          # Anti-elephant-foot chamfer strictly on grounded wing Z=0 edges
+BAR_H = 1.60                    # Crossbars Z=0.00..1.60 -> 1.40 mm straight gap (80% of 1.75 mm silicone strap!)
+WING_Z0_CHAMFER = 0.55          # Generous 45-deg skin-side bevel on grounded crossbars (leaves 1.90 mm flat PEI strip)
 SLOT_LEN_Y = 32.60
 WING_ROOT_FILLET_R = 1.40
 WING_TOP_FILLET_R = 0.65
@@ -321,11 +322,11 @@ def _union_shapes(shapes):
 
 
 def _build_v5_dovetail_text_solids():
-    """2-layer 42-deg support-free mechanical-lock inlay & pocket solids ("ARMORY / CLICK / V5.1")."""
+    """2-layer 42-deg support-free mechanical-lock inlay & pocket solids ("ARMORY / CLICK / V5.2")."""
     text_specs = [
         ("ARMORY", 3.9, 12.4, -3.7),
         ("CLICK", 3.9, 12.4, 0.0),
-        ("V5.1", 3.9, 12.4, +3.7),
+        ("V5.2", 3.9, 12.4, +3.7),
     ]
     orig_faces, inlay_l2_faces, pocket_l2_faces = [], [], []
     for label, fs, tx, ty in text_specs:
@@ -340,7 +341,7 @@ def _build_v5_dovetail_text_solids():
             pocket_l2_faces.append(f_26)
 
     bb_p26 = Compound(children=pocket_l2_faces).bounding_box()
-    print(f"v5.1 Text L2 (+0.26 mm) Bounds: X=[{bb_p26.min.X:.2f}, {bb_p26.max.X:.2f}], Y=[{bb_p26.min.Y:.2f}, {bb_p26.max.Y:.2f}]")
+    print(f"v5.2 Text L2 (+0.26 mm) Bounds: X=[{bb_p26.min.X:.2f}, {bb_p26.max.X:.2f}], Y=[{bb_p26.min.Y:.2f}, {bb_p26.max.Y:.2f}]")
     assert 3.40 <= bb_p26.min.X and bb_p26.max.X <= 21.40, f"Text X exceeds flat [3.40, 21.40] roof: [{bb_p26.min.X:.2f}, {bb_p26.max.X:.2f}]"
     assert -5.60 <= bb_p26.min.Y and bb_p26.max.Y <= 5.60, f"Text Y exceeds [-5.60, +5.60] safe zone: [{bb_p26.min.Y:.2f}, {bb_p26.max.Y:.2f}]"
 
@@ -369,7 +370,11 @@ def _c6_front_keepout_xy(ref_name):
 
 
 def _build_v5_base_outer(h_shelf, h_buttress=WING_BUTT_H):
-    """v5.1 Straight-Strap Bridge: skin-side Z=0..1.60 crossbars + elevated Z=2.80 pod belly w/ full R=2.00 mm rounding."""
+    """v5.2 80% Straight-Strap Bridge & Eased Skin-Side Wings:
+    Only outer crossbars (X in [-9.05,-6.05] & [54.85,57.85]) touch Z=0 with continuous 0.55 mm x 45-deg bevel & R=0.55 mm strap-top roll;
+    wing side rails sweep smoothly up along an R~18.3 mm ski-tip arc from (-6.05, 0.00) to (6.50, POD_Z0+2.00=5.00),
+    eliminating all 4 abrupt chest-facing feet while preserving a full 1.40 mm straight strap channel & R=2.00 belly.
+    """
     pod_raw = _rounded_rect_prism(0.0, ENC_L, Y_MIN, Y_MAX, POD_Z0, h_shelf, CORNER_R)
     # Full-radius rounded pod belly (NO bottom chamfer, NO underside ramps!)
     pod_bot_edges = [
@@ -382,33 +387,7 @@ def _build_v5_base_outer(h_shelf, h_buttress=WING_BUTT_H):
     xe = CORNER_R + 1.0             # 7.50 mm
     bar_in_x = BAR_OUTER_X + BAR_W_X  # -6.05 mm
 
-    wing_w = xe + WING_EXT
-    wing_h = Y_MAX + 1.00
-    f_outer = Plane.XY * Rectangle(wing_w, wing_h)
-    f_outer = fillet([v for v in f_outer.vertices() if v.X < 0.0 and v.Y > 0.0], LUG_OUTER_TIP_R)
-    outer_prism = extrude(f_outer.translate((0.5 * (xe - WING_EXT), 0.5 * (Y_MAX - 1.00), 0.0)), amount=h_buttress + 2.0)
-
-    slot_x0, slot_x1 = bar_in_x, xe + 1.00
-    slot_y0, slot_y1 = -2.00, lug_y0
-    f_slot = Plane.XY * Rectangle(slot_x1 - slot_x0, slot_y1 - slot_y0)
-    f_slot = fillet([v for v in f_slot.vertices() if v.X < 0.0 and v.Y > 0.0], SLOT_CORNER_R)
-    slot_cut = extrude(f_slot.translate((0.5 * (slot_x0 + slot_x1), 0.5 * (slot_y0 + slot_y1), -0.50)), amount=h_buttress + 3.0)
-    wing_prism = outer_prism - slot_cut
-
-    slope = (h_buttress - BAR_H) / (CORNER_R - (-WING_EXT))
-    z_far = BAR_H - slope * 1.0
-    f_env = Plane.XZ * make_face(Polyline(
-        (-WING_EXT - 1.0, -1.0),
-        (xe + 1.0, -1.0),
-        (xe + 1.0, h_buttress),
-        (CORNER_R, h_buttress),
-        (-WING_EXT - 1.0, z_far),
-        close=True,
-    ))
-    wing_solid = wing_prism & extrude(f_env, amount=30.0, both=True)
-
-    # Build FLAT skin-side crossbar (Z=0.00..BAR_H=1.60 across full width) + sloped side rail (Y>=lug_y0)
-    # separately so the Polar strap gets a 100% uniform 1.20 mm straight-through gap with zero wedge pinch!
+    # 1. Flat skin-side crossbar strictly across strap span Y=0..lug_y0+0.50 (no coincident outer R=2.40 corner w/ rail!)
     bar_flat = PosBox(-WING_EXT, bar_in_x, 0.0, lug_y0 + 0.50, 0.0, BAR_H)
     bar_top_edges = [
         e for e in bar_flat.edges()
@@ -416,39 +395,94 @@ def _build_v5_base_outer(h_shelf, h_buttress=WING_BUTT_H):
         and not (abs(e.bounding_box().min.Y) < 0.03 and abs(e.bounding_box().max.Y) < 0.03)
         and not (abs(e.bounding_box().min.Y - (lug_y0 + 0.50)) < 0.03 and abs(e.bounding_box().max.Y - (lug_y0 + 0.50)) < 0.03)
     ]
-    bar_flat = fillet(bar_top_edges, radius=0.50)
+    if bar_top_edges:
+        for r_try in (0.55, 0.45):
+            try:
+                bar_flat = fillet(bar_top_edges, radius=r_try)
+                print(f"v5.2 crossbar strap-top rounded: R={r_try:.2f} mm ({len(bar_top_edges)} edges)")
+                break
+            except Exception:
+                continue
 
+    # 2. Ski-tip swept wing side rail (Y=lug_y0..Y_MAX), flat at Z=0 on crossbar foot X<=-6.05
+    # and sweeping tangentially up along R~18.3 mm arc from (-6.05, 0.00) to (6.50, POD_Z0+2.00=5.00)
     rail_prism = extrude(
         Plane.XY * Rectangle(xe + WING_EXT, Y_MAX - lug_y0).translate((0.5 * (xe - WING_EXT), 0.5 * (Y_MAX + lug_y0), 0.0)),
         amount=h_buttress + 2.0,
     )
-    rail_outer_corner = [e for e in rail_prism.edges()
-                         if abs(e.bounding_box().min.X - (-WING_EXT)) < 0.05 and abs(e.bounding_box().max.X - (-WING_EXT)) < 0.05
-                         and abs(e.bounding_box().min.Y - Y_MAX) < 0.05 and abs(e.bounding_box().max.Y - Y_MAX) < 0.05]
+    rail_outer_corner = [
+        e for e in rail_prism.edges()
+        if abs(e.bounding_box().min.X - (-WING_EXT)) < 0.05 and abs(e.bounding_box().max.X - (-WING_EXT)) < 0.05
+        and abs(e.bounding_box().min.Y - Y_MAX) < 0.05 and abs(e.bounding_box().max.Y - Y_MAX) < 0.05
+    ]
     if rail_outer_corner:
         rail_prism = fillet(rail_outer_corner, radius=2.40)
-    rail_solid = rail_prism & extrude(f_env, amount=30.0, both=True)
+
+    z_arc0 = 0.00                                 # Tangent horizontal at Z=0 right after crossbar foot!
+    z_arc1 = POD_Z0 + BOT_FILLET_R                # 5.00 mm (tangent to pod belly R=2.00 fillet!)
+    dx_arc = CORNER_R - bar_in_x                  # 12.55 mm
+    dz_arc = z_arc1 - z_arc0                      # 5.00 mm
+    r_arc = (dx_arc ** 2 + dz_arc ** 2) / (2.0 * dz_arc)  # 18.250 mm
+    xm_arc = bar_in_x + 0.5 * dx_arc              # +0.225 mm
+    zm_arc = z_arc0 + r_arc - math.sqrt(r_arc ** 2 - (0.5 * dx_arc) ** 2)  # 1.111 mm
+
+    slope = (h_buttress - BAR_H) / (CORNER_R - (-WING_EXT))
+    z_far = BAR_H - slope * 1.0
+    with BuildLine(Plane.XZ) as bl_env:
+        Line((-WING_EXT - 1.0, z_arc0), (bar_in_x, z_arc0))
+        ThreePointArc((bar_in_x, z_arc0), (xm_arc, zm_arc), (CORNER_R, z_arc1))
+        Line((CORNER_R, z_arc1), (xe + 1.0, z_arc1))
+        Line((xe + 1.0, z_arc1), (xe + 1.0, h_buttress))
+        Line((xe + 1.0, h_buttress), (CORNER_R, h_buttress))
+        Line((CORNER_R, h_buttress), (-WING_EXT - 1.0, z_far))
+        Line((-WING_EXT - 1.0, z_far), (-WING_EXT - 1.0, z_arc0))
+    f_env_rail = make_face(bl_env.line)
+    rail_solid = rail_prism & extrude(f_env_rail, amount=30.0, both=True)
+
+    # Round sloped top edges of rail_solid strictly along X < CORNER_R (exclude X=6.5..7.5 pod seam)
     rail_top_edges = [
-        e for e, _ in _sharp_edges(rail_solid, min_deg=20.0, skip_planes=[("Z", 0.0), ("X", xe + 1.0)])
-        if e.bounding_box().min.Z > 1.20 and e.bounding_box().max.X < xe + 0.5
+        e for e in rail_solid.edges()
+        if (abs(e.bounding_box().min.Y - lug_y0) < 0.05 and abs(e.bounding_box().max.Y - lug_y0) < 0.05
+            or abs(e.bounding_box().min.Y - Y_MAX) < 0.05 and abs(e.bounding_box().max.Y - Y_MAX) < 0.05)
+        and e.bounding_box().min.Z > BAR_H + 0.02 and e.bounding_box().max.X < CORNER_R + 0.05
     ]
     if rail_top_edges:
-        try:
-            rail_solid = fillet(rail_top_edges, radius=0.45)
-        except Exception:
-            pass
+        for r_try in (0.60, 0.45):
+            try:
+                rail_solid = fillet(rail_top_edges, radius=r_try)
+                print(f"v5.2 rail top edges rounded: R={r_try:.2f} mm ({len(rail_top_edges)} edges)")
+                break
+            except Exception:
+                continue
 
-    wq = bar_flat + rail_solid
+    wq = bar_full_un = bar_flat + rail_solid
 
-    # Anti-elephant-foot chamfer strictly on grounded Z=0 wing feet (skip Y=0 symmetry & interior X=xe+1)
+    # Continuous skin-side bevel (0.55 mm) across the entire Z=0 crossbar perimeter (both bar + rail tip!)
     z0_w = [
         e for e in wq.edges()
         if abs(e.bounding_box().min.Z) < 0.03 and abs(e.bounding_box().max.Z) < 0.03
         and not (abs(e.bounding_box().min.Y) < 0.03 and abs(e.bounding_box().max.Y) < 0.03)
-        and not (abs(e.bounding_box().min.X - (xe + 1.0)) < 0.03 and abs(e.bounding_box().max.X - (xe + 1.0)) < 0.03)
     ]
     if z0_w:
         wq = chamfer(z0_w, length=WING_Z0_CHAMFER)
+        print(f"v5.2 continuous Z=0 skin bevel applied: {WING_Z0_CHAMFER:.2f} mm ({len(z0_w)} edges)")
+
+    # Round swept underside edges of rail_solid (skin-facing arc X in [-6.05..6.50] above Z=0.05!)
+    rail_bot_arc = [
+        e for e in wq.edges()
+        if (abs(e.bounding_box().min.Y - lug_y0) < 0.05 and abs(e.bounding_box().max.Y - lug_y0) < 0.05
+            or abs(e.bounding_box().min.Y - Y_MAX) < 0.05 and abs(e.bounding_box().max.Y - Y_MAX) < 0.05)
+        and e.bounding_box().min.X >= bar_in_x - 0.15 and e.bounding_box().max.X <= CORNER_R + 0.05
+        and e.bounding_box().max.Z > 1.00 and e.bounding_box().min.Z < z_arc1 - 0.05
+    ]
+    if rail_bot_arc:
+        for r_try in (0.65, 0.50, 0.40):
+            try:
+                wq = fillet(rail_bot_arc, radius=r_try)
+                print(f"v5.2 rail swept underside rounded: R={r_try:.2f} mm ({len(rail_bot_arc)} edges)")
+                break
+            except Exception:
+                continue
 
     qbox = Box(0.5 * ENC_L + WING_EXT + 1.0, Y_MAX + 1.0, h_shelf + 2.0, align=(Align.MIN, Align.MIN, Align.MIN)).translate(
         (-WING_EXT - 1.0, 0.0, -1.0)
@@ -459,19 +493,40 @@ def _build_v5_base_outer(h_shelf, h_buttress=WING_BUTT_H):
     full_base = half_l + half_l.mirror(Plane.YZ.offset(0.5 * ENC_L))
 
     assert len(full_base.solids()) == 1, f"Base fractured into {len(full_base.solids())} solids!"
+    # Crossbar flat at Z=0..1.60 with 0.55 mm skin-side bevel
     assert full_base.is_inside((-7.55, 0.0, 0.80)), "-X skin-side crossbar missing!"
     assert not full_base.is_inside((-7.55, 0.0, 1.80)), "-X crossbar taller than 1.60 mm!"
     assert not full_base.is_inside((-6.25, 0.0, 1.80)), "-X crossbar inner edge taller than 1.60 mm (strap pinch!)!"
     assert not full_base.is_inside((ENC_L + 6.25, 0.0, 1.80)), "+X crossbar inner edge taller than 1.60 mm (strap pinch!)!"
-    # Straight-strap 1.20 mm clear daylight channel under elevated pod!
+    assert not full_base.is_inside((-6.15, 0.0, 0.15)), "-X crossbar Z=0 chamfer missing!"
+    # True 1.40 mm straight-strap daylight channel (Z=1.60..3.00 = 80% of 1.75 mm silicone strap!)
     for px in (0.0, 24.40, 48.80):
-        assert not full_base.is_inside((px, 0.0, 2.20)), f"Straight-strap gap blocked at X={px}, Z=2.20!"
-    assert full_base.is_inside((24.40, 0.0, 3.10)), "Elevated pod belly missing at Z=3.10!"
+        assert not full_base.is_inside((px, 0.0, 2.30)), f"Straight-strap gap blocked at X={px}, Z=2.30!"
+        assert not full_base.is_inside((px, 0.0, 2.85)), f"Straight-strap gap blocked at X={px}, Z=2.85!"
+    assert full_base.is_inside((24.40, 0.0, 3.30)), "Elevated pod belly missing at Z=3.30!"
     # Verify full-radius R=2.00 mm bottom rounding (corner open, inboard solid)
     assert not full_base.is_inside((0.30, 0.0, POD_Z0 + 0.30)), "Bottom R=2.00 mm rounding missing at -X belly corner!"
     assert full_base.is_inside((2.50, 0.0, POD_Z0 + 0.30)), "Bottom belly breached inboard of R=2.00 fillet!"
-    assert full_base.is_inside((0.0, 17.80, 0.90)), "-X grounded wing side rail missing!"
-    assert full_base.is_inside((ENC_L, -17.80, 0.90)), "+X grounded wing side rail missing!"
+    # Verify ALL 4 abrupt chest-poking rail feet are GONE, swept rails solid & beefy!
+    assert not full_base.is_inside((7.20, 17.80, 1.50)), "Abrupt +Y/-X foot still present at (7.20, 17.80, 1.50)!"
+    assert not full_base.is_inside((7.20, 17.80, 2.95)), "Abrupt +Y/-X foot still present below pod belly at (7.20, 17.80, 2.95)!"
+    assert not full_base.is_inside((7.20, 19.00, 3.40)), "Belly R=2.00 rounding violated at (7.20, 19.00, 3.40)!"
+    assert not full_base.is_inside((ENC_L - 7.20, -17.80, 1.50)), "Abrupt -Y/+X foot still present at (41.60, -17.80, 1.50)!"
+    assert not full_base.is_inside((0.0, 17.80, 0.90)), "Rail underside at X=0 did not sweep upward!"
+    assert full_base.is_inside((0.0, 17.80, 3.00)), "-X swept wing side rail missing at Z=3.00!"
+    assert full_base.is_inside((ENC_L, -17.80, 3.00)), "+X swept wing side rail missing at Z=3.00!"
+    assert full_base.is_inside((-3.0, 17.80, 2.00)), "-X swept wing side rail too thin at (-3.0, 17.80, 2.00)!"
+    # Verify ONLY the 2 outer crossbars touch Z=0!
+    z0_faces = [f for f in full_base.faces() if f.center().Z < 0.05 and f.normal_at().Z < -0.95]
+    bed_area = 0.0
+    for f in z0_faces:
+        fbb = f.bounding_box()
+        assert fbb.max.X <= -6.0 or fbb.min.X >= ENC_L + 6.0, (
+            f"Unexpected non-crossbar Z=0 face found at X=[{fbb.min.X:.2f}, {fbb.max.X:.2f}]!"
+        )
+        bed_area += f.area
+    assert bed_area >= 100.0, f"Crossbar PEI bed contact area too low: {bed_area:.1f} mm^2"
+    print(f"v5.2 Z=0 contact strictly 2 outer crossbars: {len(z0_faces)} faces, bed area = {bed_area:.1f} mm^2")
     return full_base
 
 
@@ -796,7 +851,7 @@ def build_v5_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     lm = _add_v5_paddle_and_upsidedown_sw1(lid_base - pocket_l1 - pocket_l2 - c6_pocket, LID_CEIL_Z, H_TOTAL)
     assert lm.is_inside((12.4, -3.7, H_TOTAL - 0.55)), "Roof backing missing under ARMORY!"
     assert lm.is_inside((12.4, 0.0, H_TOTAL - 0.55)), "Roof backing missing under CLICK!"
-    assert lm.is_inside((12.4, +3.7, H_TOTAL - 0.55)), "Roof backing missing under V5.1!"
+    assert lm.is_inside((12.4, +3.7, H_TOTAL - 0.55)), "Roof backing missing under V5.2!"
 
     # Single-Mic MK1 ONLY (-Y)
     lm = _add_v5_mk1_cup_proud_pads(lm, LID_CEIL_Z, H_TOTAL, hull_clip=hull_solid, clr_outer=clr_groove)
@@ -832,7 +887,7 @@ def build_v5_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     lid_print = lm.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, H_TOTAL))
 
     import verify_cad_kernel as _vck
-    _vck.check_usb_port_contour(lid_print, None, "P1_Front_v51", has_usb_port=True)
+    _vck.check_usb_port_contour(lid_print, None, "P1_Front_v52", has_usb_port=True)
     for y_probe in (Y_MIN + 0.5, CAV_Y0 + 0.2):
         assert not lm.is_inside((usb_x, y_probe, usb_z)), f"P1 -Y USB-C aperture blocked at Y={y_probe:.2f}!"
     assert lm.is_inside((usb_x, Y_MIN + 1.0, POD_Z0 + 5.95)), "P1 -Y wall below USB-C too thin!"
@@ -856,12 +911,12 @@ def build_v5_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
 
     inter_inlay = inlay_print.intersect(lid_print)
     vol_inlay = sum(s.volume for s in inter_inlay.solids()) if inter_inlay and hasattr(inter_inlay, "solids") and len(inter_inlay.solids()) > 0 else 0.0
-    print(f"v5.1 Text Inlay vs Lid Interference: {vol_inlay:.6f} mm^3 (Center: ({inlay_cx:.4f}, {inlay_cy:.4f}))")
+    print(f"v5.2 Text Inlay vs Lid Interference: {vol_inlay:.6f} mm^3 (Center: ({inlay_cx:.4f}, {inlay_cy:.4f}))")
     assert vol_inlay < 1e-4, f"Inlay collides with Lid: {vol_inlay:.6f} mm^3"
 
     inter = base.intersect(lm)
     vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
-    print(f"ArmoryClicker v5.1 Mated Interference: {vol:.6f} mm^3")
+    print(f"ArmoryClicker v5.2 Mated Interference: {vol:.6f} mm^3")
     assert vol < 0.15, f"Mated collision: {vol:.4f} mm^3"
 
     z0_edges = [e for e in base.edges() if abs(e.bounding_box().min.Z) < 0.03 and abs(e.bounding_box().max.Z) < 0.03]
@@ -882,7 +937,7 @@ def build_v5_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     export_step(lid_print, l_path)
     export_step(inlay_print, t_path)
     export_step(dome, d_path)
-    print(f"Exported v5.1 production STEPs:\n  {b_path}\n  {l_path}\n  {t_path}\n  {d_path}")
+    print(f"Exported v5.2 production STEPs:\n  {b_path}\n  {l_path}\n  {t_path}\n  {d_path}")
 
     # Verify 3D wire routes (all Z shifted by +POD_Z0!)
     pins = XIAO_FR["pins"]
@@ -912,8 +967,8 @@ def build_v5_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     scratch_dir = os.path.join(artifact_dir, "scratch")
     os.makedirs(scratch_dir, exist_ok=True)
     spec = {
-        "project": "ArmoryClicker v5.1 Production (48.8 x 38.6 x 13.9 mm — Straight-Strap Bridge & Rounded Belly)",
-        "title": "ArmoryClicker v5.1 — 1.20 mm Straight-Strap Bridge + R=2.00 mm Rounded Haptic Belly + Open-Book Bay 2",
+        "project": "ArmoryClicker v5.2 Production (48.8 x 38.6 x 14.1 mm — 80% Straight-Strap Bridge & Eased Skin-Side Wings)",
+        "title": "ArmoryClicker v5.2 — 1.40 mm 80% Straight-Strap Bridge + R=18.3 mm Ski-Tip Wings + R=2.00 mm Rounded Haptic Belly",
         "architecture": "method2",
         "uses_wire_combs": False,
         "allow_base_build_plate_supports": True,
@@ -924,8 +979,8 @@ def build_v5_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
         "recessed_jack_pockets": [
             {"x0": -9.50, "y0": -19.50, "x1": -5.80, "y1": 19.50},    # -X flat skin-side crossbar (Z=1.60)
             {"x0": 54.60, "y0": -19.50, "x1": 58.30, "y1": 19.50},    # +X flat skin-side crossbar (Z=1.60)
-            {"x0": 29.70, "y0": -16.40, "x1": 40.70, "y1": -5.40},    # 1034 motor recess (Z=3.40)
-            {"x0": 26.60, "y0": -4.00,  "x1": 31.80, "y1": 1.20},     # Q1 flat 2N2222 recess (Z=3.40)
+            {"x0": 29.70, "y0": -16.40, "x1": 40.70, "y1": -5.40},    # 1034 motor recess (Z=3.60)
+            {"x0": 26.60, "y0": -4.00,  "x1": 31.80, "y1": 1.20},     # Q1 flat 2N2222 recess (Z=3.60)
         ],
         "mated_lid_translate_z": H_TOTAL,
         "pier_slice_z": POD_Z0 + 2.00,
@@ -933,7 +988,7 @@ def build_v5_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
         "longitudinal_slice_x": round(HAPTIC_CX, 2),
         "transverse_slice_y": round(HAPTIC_CY, 2),
         "comb_zoom_box": [20.0, 47.4, -19.0, 19.0],
-        "z_budget": {"required_stack_mm": 13.40, "max_excess_mm": 1.20},
+        "z_budget": {"required_stack_mm": 13.60, "max_excess_mm": 1.20},
         "xy_compactness_exempt": True,
         "components": [
             {"label": "LP502030 LiPo 250mAh", "x": 4.70, "y": -16.20, "w": 19.92, "h": 30.75},
@@ -956,7 +1011,7 @@ def build_v5_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     spec_path = os.path.join(scratch_dir, "armoryclicker_v5_prod_spec.json")
     with open(spec_path, "w", encoding="utf-8") as fp:
         json.dump(spec, fp, indent=2)
-    print(f"Wrote v5.1 Gate-4 spec JSON: {spec_path}")
+    print(f"Wrote v5.2 Gate-4 spec JSON: {spec_path}")
     print(f"Front LED Windows: CHG1={chg_xy}, D4={usr_xy}")
     print(f"XIAO Pins (P1 coords): { {k: (round(v[0],2), round(v[1],2)) for k, v in XIAO_FR['pins'].items()} }")
 
