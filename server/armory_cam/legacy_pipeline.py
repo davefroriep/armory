@@ -1683,6 +1683,144 @@ def _commit_clip_patches(
 # Local Sheet Prep, Queue Cleanup & Gemini Batch API (50% Off)
 # ---------------------------------------------------------------------------
 
+def extract_best_fullres_frame(
+    video_path: Path,
+    out_jpg: Path,
+    *,
+    start_sec: float = 0.0,
+    end_sec: float | None = None,
+) -> dict[str, Any]:
+    """Sample 4 active-lift frames and save the sharpest one at full native resolution (no crop/YOLO)."""
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return {"ok": False, "error": f"cannot open video: {video_path.name}"}
+    try:
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+        nf = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        dur = nf / fps if fps > 0 and nf > 0 else 0.0
+        s = max(0.0, float(start_sec or 0.0))
+        e = float(end_sec) if (end_sec is not None and float(end_sec) > s) else dur
+        if dur > 0:
+            s = min(s, max(0.0, dur - 0.1))
+            e = min(max(e, s), dur)
+        if e <= s:
+            s, e = 0.0, dur
+        fracs = (0.30, 0.45, 0.58, 0.72)
+        best_frame: np.ndarray | None = None
+        best_sharp = -1.0
+        best_t = s
+        span = max(0.0, e - s)
+        for frac in fracs:
+            t = s + span * frac if span > 0.05 else s
+            if dur > 0:
+                t = max(0.0, min(t, max(0.0, dur - 0.05)))
+            cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000.0)
+            ok, frame = cap.read()
+            if not ok or frame is None or frame.size == 0:
+                continue
+            sharp = _laplacian_sharpness(frame)
+            if sharp > best_sharp:
+                best_sharp = sharp
+                best_frame = frame
+                best_t = t
+        if best_frame is None:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+            ok, frame = cap.read()
+            if not ok or frame is None or frame.size == 0:
+                return {"ok": False, "error": "no decodable frames"}
+            best_frame = frame
+            best_t = 0.0
+        out_jpg.parent.mkdir(parents=True, exist_ok=True)
+        ok_enc, buf = cv2.imencode(".jpg", best_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+        if not ok_enc:
+            return {"ok": False, "error": "jpeg encode failed"}
+        tmp = out_jpg.with_suffix(".tmp.jpg")
+        tmp.write_bytes(buf.tobytes())
+        tmp.replace(out_jpg)
+        h, w = best_frame.shape[:2]
+        return {
+            "ok": True,
+            "path": str(out_jpg),
+            "width": int(w),
+            "height": int(h),
+            "time_sec": round(best_t, 2),
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)[:200]}
+    finally:
+        cap.release()
+
+
+def prep_fullres_frames(
+    root: Path = DEFAULT_LEGACY_ROOT,
+    workers: int = 6,
+    force: bool = False,
+    progress_cb: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Extract one full-resolution active-lift frame (`crops/<id>_frame.jpg`) for every lift (0 API calls)."""
+    ltp.ensure_legacy_dirs(root)
+    doc = ltp.load_manifest(root)
+    todo: list[tuple[str, dict[str, Any]]] = []
+    backfill_patches: dict[str, dict[str, Any]] = {}
+    for k, c in sorted(doc["clips"].items(), key=lambda kv: kv[1].get("captured_ms") or 0):
+        if c.get("is_lift") is not True:
+            continue
+        frame_p = root / "crops" / f"{k}_frame.jpg"
+        rel = f"crops/{k}_frame.jpg"
+        if frame_p.exists() and not force:
+            if c.get("frame_rel") != rel:
+                backfill_patches[k] = {"frame_rel": rel}
+            continue
+        src = Path(str(c.get("raw_path") or ""))
+        if src.exists():
+            todo.append((k, dict(c)))
+
+    if backfill_patches:
+        _commit_clip_patches(doc, backfill_patches, root)
+
+    created = 0
+    failed = 0
+    pending_patches: dict[str, dict[str, Any]] = {}
+    failures: list[dict[str, str]] = []
+
+    def _do(item: tuple[str, dict[str, Any]]) -> tuple[str, dict[str, Any]]:
+        k, c = item
+        src = Path(str(c["raw_path"]))
+        dur = float(c.get("duration_sec") or 0.0)
+        s = float(c["start_sec"]) if c.get("start_sec") is not None else 0.0
+        e = float(c["end_sec"]) if c.get("end_sec") is not None else dur
+        frame_p = root / "crops" / f"{k}_frame.jpg"
+        info = extract_best_fullres_frame(src, frame_p, start_sec=s, end_sec=e)
+        return k, info
+
+    if todo:
+        done = 0
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+            for k, info in ex.map(_do, todo):
+                done += 1
+                if info.get("ok"):
+                    created += 1
+                    pending_patches[k] = {"frame_rel": f"crops/{k}_frame.jpg"}
+                else:
+                    failed += 1
+                    failures.append({"clip_id": k, "error": str(info.get("error") or "unknown")})
+                if len(pending_patches) >= 25:
+                    _commit_clip_patches(doc, pending_patches, root)
+                    pending_patches.clear()
+                if progress_cb and (done == 1 or done % 25 == 0 or done == len(todo)):
+                    progress_cb(f"[Frames {done}/{len(todo)}] created={created} failed={failed}")
+        if pending_patches:
+            _commit_clip_patches(doc, pending_patches, root)
+
+    return {
+        "todo": len(todo),
+        "backfilled": len(backfill_patches),
+        "created": created,
+        "failed": failed,
+        "failures": failures[:10],
+    }
+
+
 def prep_plate_sheets(
     root: Path = DEFAULT_LEGACY_ROOT,
     workers: int = 4,
@@ -2748,6 +2886,7 @@ def main() -> int:
     ap.add_argument("--root", type=Path, default=DEFAULT_LEGACY_ROOT)
     ap.add_argument("--prep-local", action="store_true", help="Generate thumbs + 5-frame strips locally (0 API calls) & reset spend-cap errors")
     ap.add_argument("--prep-sheets", action="store_true", help="Generate free local 6-panel plate zoom sheets for classified lifts (0 API calls)")
+    ap.add_argument("--prep-frames", action="store_true", help="Extract single sharpest full-resolution active-lift frame per lift (0 API calls, no YOLO)")
     ap.add_argument("--clean-queue", action="store_true", help="Non-destructively filter ~N dupes, ArmoryCam exports, screen recs, Live Photos & log NOT_A_LIFT")
     ap.add_argument("--stage1b", action="store_true", help="Run recall-first 5-frame contact-strip gym triage")
     ap.add_argument("--stage2", action="store_true")
@@ -2770,12 +2909,18 @@ def main() -> int:
     if args.clean_queue:
         cq = clean_legacy_queue(args.root)
         print(json.dumps(cq, indent=2))
-        if not (args.prep_local or args.prep_sheets or args.stage1b or args.stage2 or args.stage3 or args.trim_all or args.batch or args.poll_batch):
+        if not (args.prep_local or args.prep_sheets or args.prep_frames or args.stage1b or args.stage2 or args.stage3 or args.trim_all or args.batch or args.poll_batch):
             return 0
 
     if args.prep_local:
         prep_res = prep_local_assets(args.root, progress_cb=lambda m: print(m, flush=True))
         print(json.dumps(prep_res, indent=2))
+        if not (args.prep_sheets or args.prep_frames or args.stage1b or args.stage2 or args.stage3 or args.trim_all or args.batch or args.poll_batch):
+            return 0
+
+    if args.prep_frames:
+        fr_res = prep_fullres_frames(args.root, workers=max(1, args.workers), force=args.force, progress_cb=lambda m: print(m, flush=True))
+        print(json.dumps(fr_res, indent=2))
         if not (args.prep_sheets or args.stage1b or args.stage2 or args.stage3 or args.trim_all or args.batch or args.poll_batch):
             return 0
 

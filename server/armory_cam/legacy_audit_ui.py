@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import Any
 
 from flask import Flask, Response, jsonify, request, send_file
+import cv2
+import numpy as np
 
 try:
     from . import legacy_pipeline as lp
@@ -147,19 +149,42 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
 .actions .btn{flex:1 1 auto}
 .empty{text-align:center;color:var(--mut);padding:36px 12px;border:1px dashed var(--line);border-radius:12px}
 .lightbox{
-  position:fixed;inset:0;z-index:99;background:rgba(3,6,11,.94);display:none;
-  align-items:center;justify-content:center;padding:12px;overflow:auto;cursor:zoom-out;
+  position:fixed;inset:0;z-index:99;background:rgba(3,6,11,.96);display:none;
+  align-items:center;justify-content:center;overflow:hidden;touch-action:none;
+  user-select:none;-webkit-user-select:none;
 }
 .lightbox.open{display:flex}
-.lightbox img{
-  max-width:100%;max-height:94vh;border-radius:8px;border:1px solid var(--line);
-  transform-origin:center center;transition:transform .14s ease;cursor:zoom-in;
+.lb-stage{
+  position:relative;width:100%;height:100%;display:flex;align-items:center;justify-content:center;
+  overflow:hidden;touch-action:none;cursor:grab;
 }
-.lightbox img.zoomed{cursor:zoom-out}
-.lb-close{
-  position:fixed;top:12px;right:14px;z-index:100;background:#172338;color:#fff;
-  border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-size:12px;font-weight:800;cursor:pointer;
+.lb-stage.dragging{cursor:grabbing}
+.lb-stage img{
+  max-width:100vw;max-height:100vh;width:auto;height:auto;display:block;
+  border-radius:4px;transform-origin:50% 50%;will-change:transform;
+  touch-action:none;user-select:none;-webkit-user-drag:none;pointer-events:none;
 }
+.lb-stage img.anim{transition:transform .16s ease-out}
+.lb-bar{
+  position:fixed;left:50%;bottom:max(12px,env(safe-area-inset-bottom));transform:translateX(-50%);
+  z-index:101;display:flex;align-items:center;justify-content:center;gap:5px;flex-wrap:wrap;
+  width:max-content;max-width:calc(100vw - 16px);padding:6px 8px;border-radius:14px;
+  background:rgba(14,21,32,.92);border:1px solid var(--line);backdrop-filter:blur(10px);
+  box-shadow:0 8px 28px rgba(0,0,0,.55);
+}
+.lb-pct{
+  min-width:44px;text-align:center;font-size:11.5px;font-weight:800;color:var(--fg);
+  font-variant-numeric:tabular-nums;
+}
+.lb-hint{
+  position:fixed;top:max(10px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);
+  z-index:101;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:700;
+  color:#cbd5e1;background:rgba(14,21,32,.82);border:1px solid var(--line);
+  max-width:calc(100vw - 24px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  pointer-events:none;
+}
+.crop-actions{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.crop-note{font-size:10.5px;font-weight:700;color:var(--ok)}
 .toast{
   position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:90;
   background:#172338;border:1px solid var(--acc);color:#fff;border-radius:999px;
@@ -192,7 +217,7 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
       <div>
         <div class="eyebrow">Armory Fit · Legacy Video Archive</div>
         <h1>4-Second Lift &amp; Plate Review</h1>
-        <div class="sub">Shortcuts: <b>Space</b> play/pause · <b>A</b> approve · <b>S</b> same weight as prev · <b>N</b> next · Click plate sheet to zoom</div>
+        <div class="sub">Shortcuts: <b>Space</b> play/pause · <b>A</b> approve · <b>S</b> same weight as prev · <b>N</b> next · Tap frame to pinch-zoom &amp; crop</div>
       </div>
       <div class="takeout-box">
         <span class="pill" id="takeoutPill">Takeout: checking…</span>
@@ -233,7 +258,18 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
   <div class="pager bottom" id="pagerBot" style="display:none"></div>
 </div>
 
-<div class="lightbox" id="lightbox"><button class="lb-close" id="lbClose" type="button">✕ Close (Esc)</button><img id="lbImg" src="" alt="Plate crop zoom"></div>
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Full-resolution frame zoom and crop">
+  <div class="lb-hint" id="lbHint">Pinch or wheel to zoom · drag to pan · double-tap 3×</div>
+  <div class="lb-stage" id="lbStage"><img id="lbImg" src="" alt="Full-resolution lift frame"></div>
+  <div class="lb-bar" id="lbBar">
+    <button class="btn sm" id="lbZoomOut" type="button" aria-label="Zoom out">−</button>
+    <span class="lb-pct" id="lbPct">100%</span>
+    <button class="btn sm" id="lbZoomIn" type="button" aria-label="Zoom in">+</button>
+    <button class="btn sm" id="lbReset" type="button">Reset</button>
+    <button class="btn sm acc" id="lbSaveCrop" type="button">✂ Save Zoom as Crop</button>
+    <button class="btn sm" id="lbClose" type="button">✕ Close</button>
+  </div>
+</div>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -343,8 +379,11 @@ function renderCard(c){
   const useTrimmed = !!c.trimmed_rel;
   const vUrl = mediaUrlFor(c, false);
   const posterUrl = c.thumb_rel ? `/api/legacy/media/${c.thumb_rel}` : '';
-  const stripUrl = c.strip_rel ? `/api/legacy/media/${c.strip_rel}` : '';
-  const cropUrl = c.plate_crop_rel ? `/api/legacy/media/${c.plate_crop_rel}` : stripUrl;
+  const frameUrl = c.frame_rel ? `/api/legacy/media/${c.frame_rel}` : posterUrl;
+  const cropTs = c.manual_crop_ts ? `?t=${encodeURIComponent(c.manual_crop_ts)}` : '';
+  const manualCropUrl = c.manual_crop_rel ? `/api/legacy/media/${c.manual_crop_rel}${cropTs}` : '';
+  const displayImgUrl = manualCropUrl || frameUrl;
+  const hasManualCrop = !!manualCropUrl;
   const isUnprocessed = c.stage2_status !== 'done' && c.review_status === 'pending';
   const solverPill = !isLift ? '' : (c.venue === 'commercial' ? '<span class="pill warn">Commercial</span>' : (c.solver_valid ? '<span class="pill ok">Home Plate OK</span>' : '<span class="pill bad">Check Plates</span>'));
   const visPill = !isLift ? '' : `<span class="pill ${c.plate_visibility==='clear'?'ok':c.plate_visibility==='partial'?'warn':'bad'}">${esc(c.plate_visibility || 'no plate read')}</span>`;
@@ -381,7 +420,11 @@ function renderCard(c){
       </div>
 
       <div class="crop-box">
-        ${cropUrl ? `<img src="${esc(cropUrl)}" alt="Plate crops for ${esc(c.original_name)}" loading="lazy" data-zoom="${esc(cropUrl)}">` : (posterUrl ? `<img src="${esc(posterUrl)}" alt="Thumb" loading="lazy" data-zoom="${esc(posterUrl)}">` : '<div class="meta">No crop sheet yet.</div>')}
+        ${displayImgUrl ? `<img src="${esc(displayImgUrl)}" alt="${hasManualCrop ? 'Manual plate crop' : 'Full-resolution frame'} for ${esc(c.original_name)}" loading="lazy" data-zoom="${esc(frameUrl || displayImgUrl)}" data-clip-id="${esc(id)}">` : '<div class="meta">No frame extracted yet.</div>'}
+        ${frameUrl ? `<div class="crop-actions">
+          <button class="btn xs acc" type="button" data-zoom="${esc(frameUrl)}" data-clip-id="${esc(id)}">${hasManualCrop ? '🔍 Re-Crop Full Frame' : '🔍 Full Frame / Crop'}</button>
+          ${hasManualCrop ? '<span class="crop-note">✓ Manual crop</span>' : '<span class="meta">Full-res · tap to zoom</span>'}
+        </div>` : ''}
         ${c.plate_math_str ? `<div class="math-line"><b>Plate Math:</b> ${esc(c.plate_math_str)}${c.solver_notes ? `<br><span style="color:var(--warn)">${esc(c.solver_notes)}</span>` : ''}</div>` : ''}
         ${c.plate_reason ? `<div class="reason"><b>Plate AI:</b> ${esc(c.plate_reason)}</div>` : ''}
         ${c.reason ? `<div class="reason"><b>Stage 2:</b> ${esc(c.reason)}</div>` : ''}
@@ -641,60 +684,257 @@ for (const pid of ['#pagerTop', '#pagerBot']){
   });
 }
 
-let LB_ZOOM = 1;
-function resetLightboxZoom(){
-  LB_ZOOM = 1;
+const LB_MIN = 1.0, LB_MAX = 6.0;
+let LB_ZOOM = 1.0, LB_TX = 0, LB_TY = 0, LB_CLIP_ID = null;
+let LB_PANNING = false, LB_DRAG_X = 0, LB_DRAG_Y = 0, LB_DRAG_TX = 0, LB_DRAG_TY = 0;
+let LB_PINCH_DIST = 0, LB_PINCH_MX = 0, LB_PINCH_MY = 0;
+let LB_LAST_TAP_MS = 0, LB_LAST_TAP_X = 0, LB_LAST_TAP_Y = 0;
+
+function lbClampPan(){
+  const stage = $('#lbStage');
   const im = $('#lbImg');
-  if (im){ im.style.transform = ''; im.style.transformOrigin = '50% 50%'; im.classList.remove('zoomed'); }
+  if (!stage || !im) return;
+  const sw = stage.clientWidth || window.innerWidth;
+  const sh = stage.clientHeight || window.innerHeight;
+  const bw = im.offsetWidth || sw;
+  const bh = im.offsetHeight || sh;
+  const maxTx = Math.max(0, (bw * LB_ZOOM - sw) / 2);
+  const maxTy = Math.max(0, (bh * LB_ZOOM - sh) / 2);
+  LB_TX = Math.max(-maxTx, Math.min(maxTx, LB_TX));
+  LB_TY = Math.max(-maxTy, Math.min(maxTy, LB_TY));
 }
+
+function lbApply(animate=false){
+  const im = $('#lbImg');
+  const pct = $('#lbPct');
+  if (!im) return;
+  lbClampPan();
+  im.classList.toggle('anim', !!animate);
+  im.style.transform = `translate(${LB_TX.toFixed(1)}px, ${LB_TY.toFixed(1)}px) scale(${LB_ZOOM.toFixed(3)})`;
+  if (pct) pct.textContent = `${Math.round(LB_ZOOM * 100)}%`;
+}
+
+function lbZoomAt(nextZoom, clientX, clientY, animate=false){
+  const stage = $('#lbStage');
+  if (!stage) return;
+  const z0 = LB_ZOOM;
+  const z1 = Math.max(LB_MIN, Math.min(LB_MAX, nextZoom));
+  if (z1 <= 1.02){
+    LB_ZOOM = 1.0; LB_TX = 0; LB_TY = 0;
+    lbApply(animate);
+    return;
+  }
+  const sr = stage.getBoundingClientRect();
+  const cx = sr.left + sr.width / 2;
+  const cy = sr.top + sr.height / 2;
+  const dx = (clientX != null ? clientX : cx) - cx;
+  const dy = (clientY != null ? clientY : cy) - cy;
+  const ratio = z1 / Math.max(0.01, z0);
+  LB_TX = dx - (dx - LB_TX) * ratio;
+  LB_TY = dy - (dy - LB_TY) * ratio;
+  LB_ZOOM = z1;
+  lbApply(animate);
+}
+
+function resetLightboxZoom(animate=false){
+  LB_ZOOM = 1.0; LB_TX = 0; LB_TY = 0;
+  lbApply(animate);
+}
+
+function openLightbox(url, clipId){
+  const im = $('#lbImg');
+  LB_CLIP_ID = clipId || null;
+  $('#lbSaveCrop').disabled = !LB_CLIP_ID;
+  resetLightboxZoom(false);
+  im.src = url;
+  $('#lightbox').classList.add('open');
+  document.body.style.overflow = 'hidden';
+}
+
 function closeLightbox(){
   $('#lightbox').classList.remove('open');
-  resetLightboxZoom();
+  document.body.style.overflow = '';
+  LB_CLIP_ID = null;
+  LB_PANNING = false;
+  LB_PINCH_DIST = 0;
+  resetLightboxZoom(false);
 }
-$('#lbClose').addEventListener('click', (ev) => { ev.stopPropagation(); closeLightbox(); });
-$('#lightbox').addEventListener('click', (ev) => { if (ev.target === $('#lightbox')) closeLightbox(); });
-$('#lbImg').addEventListener('click', (ev) => {
-  ev.stopPropagation();
+
+function lbVisibleCropNorm(){
+  const stage = $('#lbStage');
   const im = $('#lbImg');
-  if (LB_ZOOM <= 1.05){
-    const r = im.getBoundingClientRect();
-    const px = Math.max(0, Math.min(100, ((ev.clientX - r.left) / Math.max(1, r.width)) * 100));
-    const py = Math.max(0, Math.min(100, ((ev.clientY - r.top) / Math.max(1, r.height)) * 100));
-    im.style.transformOrigin = `${px.toFixed(1)}% ${py.toFixed(1)}%`;
-    LB_ZOOM = 2.5;
-    im.style.transform = `scale(${LB_ZOOM})`;
-    im.classList.add('zoomed');
-  } else {
-    resetLightboxZoom();
+  if (!stage || !im) return null;
+  const sr = stage.getBoundingClientRect();
+  const ir = im.getBoundingClientRect();
+  if (ir.width < 10 || ir.height < 10) return null;
+  const visL = Math.max(ir.left, sr.left);
+  const visT = Math.max(ir.top, sr.top);
+  const visR = Math.min(ir.right, sr.right);
+  const visB = Math.min(ir.bottom, sr.bottom);
+  const x = Math.max(0, Math.min(1, (visL - ir.left) / ir.width));
+  const y = Math.max(0, Math.min(1, (visT - ir.top) / ir.height));
+  const w = Math.max(0.01, Math.min(1 - x, (visR - visL) / ir.width));
+  const h = Math.max(0.01, Math.min(1 - y, (visB - visT) / ir.height));
+  return { x, y, w, h };
+}
+
+for (const evName of ['click', 'touchstart', 'touchmove', 'touchend', 'mousedown', 'wheel']){
+  $('#lbBar').addEventListener(evName, (ev) => ev.stopPropagation(), { passive: evName !== 'wheel' });
+}
+$('#lbClose').addEventListener('click', () => closeLightbox());
+$('#lbReset').addEventListener('click', () => resetLightboxZoom(true));
+$('#lbZoomIn').addEventListener('click', () => lbZoomAt(LB_ZOOM * 1.4, null, null, true));
+$('#lbZoomOut').addEventListener('click', () => lbZoomAt(LB_ZOOM / 1.4, null, null, true));
+$('#lbSaveCrop').addEventListener('click', async () => {
+  if (!LB_CLIP_ID) return;
+  const rect = lbVisibleCropNorm();
+  if (!rect){ toast('Frame still loading…'); return; }
+  const btn = $('#lbSaveCrop');
+  const prevTxt = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Saving…';
+  try{
+    const res = await fetch(`/api/legacy/crop/${encodeURIComponent(LB_CLIP_ID)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(rect),
+    });
+    const d = await res.json();
+    if (!d.ok){
+      toast('Crop failed: ' + (d.error || 'err'));
+    } else {
+      const idx = STATE.clips.findIndex(c => c.clip_id === LB_CLIP_ID);
+      if (idx >= 0) STATE.clips[idx] = d.clip;
+      toast(`Saved your crop (${d.width}×${d.height})`);
+      closeLightbox();
+      render();
+    }
+  }catch(e){
+    toast('Crop failed: ' + e.message);
+  }finally{
+    btn.textContent = prevTxt;
+    btn.disabled = !LB_CLIP_ID;
   }
 });
-$('#lightbox').addEventListener('wheel', (ev) => {
+
+$('#lbImg').addEventListener('load', () => { resetLightboxZoom(false); });
+
+// Mouse wheel zoom anchored to pointer
+$('#lbStage').addEventListener('wheel', (ev) => {
   if (!$('#lightbox').classList.contains('open')) return;
   ev.preventDefault();
-  const im = $('#lbImg');
-  const delta = ev.deltaY < 0 ? 0.35 : -0.35;
-  LB_ZOOM = Math.max(1, Math.min(4, +(LB_ZOOM + delta).toFixed(2)));
-  if (LB_ZOOM <= 1.05){
-    resetLightboxZoom();
-  } else {
-    const r = im.getBoundingClientRect();
-    const px = Math.max(0, Math.min(100, ((ev.clientX - r.left) / Math.max(1, r.width)) * 100));
-    const py = Math.max(0, Math.min(100, ((ev.clientY - r.top) / Math.max(1, r.height)) * 100));
-    im.style.transformOrigin = `${px.toFixed(1)}% ${py.toFixed(1)}%`;
-    im.style.transform = `scale(${LB_ZOOM})`;
-    im.classList.add('zoomed');
+  const factor = ev.deltaY < 0 ? 1.25 : 0.8;
+  lbZoomAt(LB_ZOOM * factor, ev.clientX, ev.clientY, false);
+}, { passive: false });
+
+// Mouse drag pan when zoomed
+$('#lbStage').addEventListener('mousedown', (ev) => {
+  if (ev.button !== 0 || LB_ZOOM <= 1.05) return;
+  ev.preventDefault();
+  LB_PANNING = true;
+  LB_DRAG_X = ev.clientX;
+  LB_DRAG_Y = ev.clientY;
+  LB_DRAG_TX = LB_TX;
+  LB_DRAG_TY = LB_TY;
+  $('#lbStage').classList.add('dragging');
+});
+window.addEventListener('mousemove', (ev) => {
+  if (!LB_PANNING) return;
+  LB_TX = LB_DRAG_TX + (ev.clientX - LB_DRAG_X);
+  LB_TY = LB_DRAG_TY + (ev.clientY - LB_DRAG_Y);
+  lbApply(false);
+});
+window.addEventListener('mouseup', () => {
+  if (!LB_PANNING) return;
+  LB_PANNING = false;
+  $('#lbStage').classList.remove('dragging');
+});
+
+// Mouse double-click toggle 1x <-> 3x
+$('#lbStage').addEventListener('dblclick', (ev) => {
+  ev.preventDefault();
+  if (LB_ZOOM <= 1.05) lbZoomAt(3.0, ev.clientX, ev.clientY, true);
+  else resetLightboxZoom(true);
+});
+
+// Touch: 2-finger pinch + pan, 1-finger drag pan when zoomed, double-tap 1x <-> 3x
+function _touchDist(t0, t1){ return Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY); }
+$('#lbStage').addEventListener('touchstart', (ev) => {
+  if (ev.touches.length === 2){
+    ev.preventDefault();
+    LB_PANNING = false;
+    const t0 = ev.touches[0], t1 = ev.touches[1];
+    LB_PINCH_DIST = Math.max(10, _touchDist(t0, t1));
+    LB_PINCH_MX = (t0.clientX + t1.clientX) / 2;
+    LB_PINCH_MY = (t0.clientY + t1.clientY) / 2;
+  } else if (ev.touches.length === 1){
+    const t = ev.touches[0];
+    const now = Date.now();
+    if (now - LB_LAST_TAP_MS < 300 && Math.hypot(t.clientX - LB_LAST_TAP_X, t.clientY - LB_LAST_TAP_Y) < 28){
+      ev.preventDefault();
+      LB_LAST_TAP_MS = 0;
+      if (LB_ZOOM <= 1.05) lbZoomAt(3.0, t.clientX, t.clientY, true);
+      else resetLightboxZoom(true);
+      return;
+    }
+    LB_LAST_TAP_MS = now;
+    LB_LAST_TAP_X = t.clientX;
+    LB_LAST_TAP_Y = t.clientY;
+    if (LB_ZOOM > 1.05){
+      LB_PANNING = true;
+      LB_DRAG_X = t.clientX;
+      LB_DRAG_Y = t.clientY;
+      LB_DRAG_TX = LB_TX;
+      LB_DRAG_TY = LB_TY;
+    }
   }
 }, { passive: false });
+$('#lbStage').addEventListener('touchmove', (ev) => {
+  if (ev.touches.length === 2 && LB_PINCH_DIST > 0){
+    ev.preventDefault();
+    const t0 = ev.touches[0], t1 = ev.touches[1];
+    const d = Math.max(10, _touchDist(t0, t1));
+    const mx = (t0.clientX + t1.clientX) / 2;
+    const my = (t0.clientY + t1.clientY) / 2;
+    LB_TX += (mx - LB_PINCH_MX);
+    LB_TY += (my - LB_PINCH_MY);
+    lbZoomAt(LB_ZOOM * (d / LB_PINCH_DIST), mx, my, false);
+    LB_PINCH_DIST = d;
+    LB_PINCH_MX = mx;
+    LB_PINCH_MY = my;
+  } else if (ev.touches.length === 1 && LB_PANNING && LB_ZOOM > 1.05){
+    ev.preventDefault();
+    const t = ev.touches[0];
+    LB_TX = LB_DRAG_TX + (t.clientX - LB_DRAG_X);
+    LB_TY = LB_DRAG_TY + (t.clientY - LB_DRAG_Y);
+    lbApply(false);
+  }
+}, { passive: false });
+$('#lbStage').addEventListener('touchend', (ev) => {
+  if (ev.touches.length < 2) LB_PINCH_DIST = 0;
+  if (ev.touches.length === 1 && LB_ZOOM > 1.05){
+    const t = ev.touches[0];
+    LB_PANNING = true;
+    LB_DRAG_X = t.clientX;
+    LB_DRAG_Y = t.clientY;
+    LB_DRAG_TX = LB_TX;
+    LB_DRAG_TY = LB_TY;
+  } else if (ev.touches.length === 0){
+    LB_PANNING = false;
+  }
+}, { passive: true });
+$('#lbStage').addEventListener('touchcancel', () => { LB_PINCH_DIST = 0; LB_PANNING = false; }, { passive: true });
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape' && $('#lightbox').classList.contains('open')) closeLightbox();
 });
+window.addEventListener('resize', () => {
+  if ($('#lightbox').classList.contains('open')) lbApply(false);
+});
 
 $('#clipList').addEventListener('click', async (ev) => {
-  const img = ev.target.closest('[data-zoom]');
-  if (img){
-    resetLightboxZoom();
-    $('#lbImg').src = img.dataset.zoom;
-    $('#lightbox').classList.add('open');
+  const zEl = ev.target.closest('[data-zoom]');
+  if (zEl){
+    openLightbox(zEl.dataset.zoom, zEl.dataset.clipId || zEl.closest('.card')?.dataset.id || null);
     return;
   }
   const card = ev.target.closest('.card');
@@ -986,6 +1226,111 @@ def register_legacy_routes(app: Flask, legacy_root: Path = ltp.DEFAULT_LEGACY_RO
         if not updated_clip:
             return jsonify({"ok": False, "error": "Clip not found"}), 404
         return jsonify({"ok": True, "clip": updated_clip, "plate_refs_count": len(refs), "ref_saved": ref_saved})
+
+    @app.post("/api/legacy/crop/<clip_id>")
+    def api_legacy_crop(clip_id: str) -> Response:
+        if not clip_id or "/" in clip_id or "\\" in clip_id or ".." in clip_id:
+            return jsonify({"ok": False, "error": "Invalid clip id"}), 400
+        body = request.get_json(silent=True) or {}
+        try:
+            nx = float(body.get("x", 0.0))
+            ny = float(body.get("y", 0.0))
+            nw = float(body.get("w", 1.0))
+            nh = float(body.get("h", 1.0))
+        except (TypeError, ValueError):
+            return jsonify({"ok": False, "error": "Invalid crop coordinates"}), 400
+
+        doc_read = ltp.load_manifest(root)
+        clip_read = doc_read.get("clips", {}).get(clip_id)
+        if not clip_read:
+            return jsonify({"ok": False, "error": "Clip not found"}), 404
+
+        frame_rel = str(clip_read.get("frame_rel") or f"crops/{clip_id}_frame.jpg")
+        frame_p = root / frame_rel
+        if not frame_p.exists():
+            raw_path = clip_read.get("raw_path")
+            if not raw_path or not Path(str(raw_path)).exists():
+                return jsonify({"ok": False, "error": "Full-res frame not available"}), 404
+            dur = float(clip_read.get("duration_sec") or 0.0)
+            s_sec = float(clip_read["final_start_sec"]) if clip_read.get("final_start_sec") is not None else float(clip_read.get("start_sec") or 0.0)
+            e_sec = float(clip_read["final_end_sec"]) if clip_read.get("final_end_sec") is not None else float(clip_read.get("end_sec") or dur)
+            frame_p = root / "crops" / f"{clip_id}_frame.jpg"
+            info = lp.extract_best_fullres_frame(Path(str(raw_path)), frame_p, start_sec=s_sec, end_sec=e_sec)
+            if not info.get("ok"):
+                return jsonify({"ok": False, "error": info.get("error") or "Failed to extract frame"}), 500
+            frame_rel = f"crops/{clip_id}_frame.jpg"
+
+        img = cv2.imdecode(np.frombuffer(frame_p.read_bytes(), dtype=np.uint8), cv2.IMREAD_COLOR)
+        if img is None or img.size == 0:
+            return jsonify({"ok": False, "error": "Failed to decode full-res frame"}), 500
+        ih, iw = img.shape[:2]
+
+        # Clamp normalized coordinates to [0, 1] and enforce min 32x32 px crop within bounds
+        nx = max(0.0, min(1.0, nx))
+        ny = max(0.0, min(1.0, ny))
+        nw = max(0.0, min(1.0 - nx, nw))
+        nh = max(0.0, min(1.0 - ny, nh))
+
+        x1 = int(round(nx * iw))
+        y1 = int(round(ny * ih))
+        x2 = int(round((nx + nw) * iw))
+        y2 = int(round((ny + nh) * ih))
+
+        min_w = min(32, iw)
+        min_h = min(32, ih)
+        if x2 - x1 < min_w:
+            cx = (x1 + x2) // 2
+            x1 = max(0, min(iw - min_w, cx - min_w // 2))
+            x2 = x1 + min_w
+        if y2 - y1 < min_h:
+            cy = (y1 + y2) // 2
+            y1 = max(0, min(ih - min_h, cy - min_h // 2))
+            y2 = y1 + min_h
+
+        x1 = max(0, min(iw - 1, x1))
+        y1 = max(0, min(ih - 1, y1))
+        x2 = max(x1 + 1, min(iw, x2))
+        y2 = max(y1 + 1, min(ih, y2))
+
+        crop = img[y1:y2, x1:x2]
+        out_p = root / "crops" / f"{clip_id}_manual_crop.jpg"
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        ok_enc, buf = cv2.imencode(".jpg", crop, [int(cv2.IMWRITE_JPEG_QUALITY), 94])
+        if not ok_enc:
+            return jsonify({"ok": False, "error": "Failed to encode crop"}), 500
+        tmp_p = out_p.with_suffix(".tmp.jpg")
+        tmp_p.write_bytes(buf.tobytes())
+        tmp_p.replace(out_p)
+
+        manual_rel = f"crops/{out_p.name}"
+        crop_ts = int(time.time() * 1000)
+        ch, cw = crop.shape[:2]
+
+        # Keep plate reference image in sync if this clip is already starred as a ref
+        if clip_read.get("is_plate_ref"):
+            ref_dir = root / "plate_refs"
+            ref_dir.mkdir(parents=True, exist_ok=True)
+            ref_dst = ref_dir / f"{clip_id}_ref.jpg"
+            shutil.copy2(out_p, ref_dst)
+
+        patch = {
+            "frame_rel": frame_rel,
+            "manual_crop_rel": manual_rel,
+            "plate_crop_rel": manual_rel,
+            "manual_crop_ts": crop_ts,
+        }
+
+        def _apply_crop(disk_doc: dict[str, Any]) -> dict[str, Any] | None:
+            c = disk_doc.get("clips", {}).get(clip_id)
+            if not c:
+                return None
+            c.update(patch)
+            return dict(c)
+
+        updated_clip = ltp.update_manifest_atomic(_apply_crop, root)
+        if not updated_clip:
+            return jsonify({"ok": False, "error": "Clip not found"}), 404
+        return jsonify({"ok": True, "clip": updated_clip, "width": int(cw), "height": int(ch)})
 
     @app.post("/api/legacy/trim/<clip_id>")
     def api_legacy_trim(clip_id: str) -> Response:

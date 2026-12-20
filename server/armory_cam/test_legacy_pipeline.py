@@ -690,6 +690,101 @@ class TestLegacyPipeline(unittest.TestCase):
             self.assertEqual(usage["total"], 575)
             self.assertEqual(mver, "gemini-flash-test")
 
+    def test_fullres_frame_and_manual_crop_endpoint(self) -> None:
+        import cv2
+        import numpy as np
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ltp.ensure_legacy_dirs(root)
+            vid_p = root / "raw" / "dcim" / "synth.mp4"
+            vid_p.parent.mkdir(parents=True, exist_ok=True)
+            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+            vw = cv2.VideoWriter(str(vid_p), fourcc, 10.0, (640, 480))
+            self.assertTrue(vw.isOpened())
+            for i in range(20):
+                frame = np.full((480, 640, 3), 40, dtype=np.uint8)
+                if i == 10:
+                    # High-contrast checkerboard so Laplacian sharpness selects this frame
+                    for y in range(0, 480, 16):
+                        for x in range(0, 640, 16):
+                            if ((x // 16) + (y // 16)) % 2 == 0:
+                                frame[y:y + 16, x:x + 16] = 230
+                vw.write(frame)
+            vw.release()
+
+            doc = ltp.load_manifest(root)
+            doc["clips"]["c1"] = {
+                "clip_id": "c1",
+                "original_name": "synth.mp4",
+                "raw_path": str(vid_p),
+                "raw_rel": "raw/dcim/synth.mp4",
+                "date": "2026-11-01",
+                "captured_ms": 1793500000000,
+                "duration_sec": 2.0,
+                "start_sec": 0.2,
+                "end_sec": 1.8,
+                "is_lift": True,
+                "is_plate_ref": True,
+                "ex_id": "bench-press",
+                "equip": "bb",
+                "venue": "home",
+                "review_status": "pending",
+            }
+            ltp.save_manifest_atomic(doc, root)
+
+            # 1. Direct full-res extractor keeps native 640x480 resolution
+            frame_p = root / "crops" / "c1_frame.jpg"
+            info = lp.extract_best_fullres_frame(vid_p, frame_p, start_sec=0.2, end_sec=1.8)
+            self.assertTrue(info["ok"])
+            self.assertEqual((info["width"], info["height"]), (640, 480))
+            self.assertTrue(frame_p.exists())
+
+            # 2. prep_fullres_frames backfills frame_rel in manifest when frame already exists
+            prep = lp.prep_fullres_frames(root, workers=2, force=False)
+            self.assertEqual(prep["backfilled"], 1)
+            self.assertEqual(prep["todo"], 0)
+            self.assertEqual(ltp.load_manifest(root)["clips"]["c1"]["frame_rel"], "crops/c1_frame.jpg")
+
+            # 3. Flask UI + POST /api/legacy/crop/<clip_id>
+            app = Flask(__name__)
+            lau.register_legacy_routes(app, legacy_root=root)
+            cli = app.test_client()
+
+            html = cli.get("/legacy-audit").data.decode("utf-8")
+            self.assertIn("lbStage", html)
+            self.assertIn("lbSaveCrop", html)
+            self.assertIn("Full Frame / Crop", html)
+            self.assertNotIn("c.plate_crop_rel", html)
+
+            r_ok = cli.post(
+                "/api/legacy/crop/c1",
+                data=json.dumps({"x": 0.25, "y": 0.25, "w": 0.5, "h": 0.5}),
+                content_type="application/json",
+            )
+            self.assertEqual(r_ok.status_code, 200)
+            j_ok = r_ok.get_json()
+            self.assertTrue(j_ok["ok"])
+            self.assertEqual((j_ok["width"], j_ok["height"]), (320, 240))
+            self.assertEqual(j_ok["clip"]["manual_crop_rel"], "crops/c1_manual_crop.jpg")
+            self.assertEqual(j_ok["clip"]["plate_crop_rel"], "crops/c1_manual_crop.jpg")
+            self.assertTrue((root / "crops" / "c1_manual_crop.jpg").exists())
+            self.assertTrue((root / "plate_refs" / "c1_ref.jpg").exists())
+
+            # 4. Tiny out-of-bounds rect clamps to >= 32x32 px within bounds
+            r_clamp = cli.post(
+                "/api/legacy/crop/c1",
+                data=json.dumps({"x": 0.99, "y": 0.99, "w": 0.001, "h": 0.001}),
+                content_type="application/json",
+            )
+            self.assertEqual(r_clamp.status_code, 200)
+            j_clamp = r_clamp.get_json()
+            self.assertEqual((j_clamp["width"], j_clamp["height"]), (32, 32))
+
+            # 5. Invalid clip id returns 404
+            r_miss = cli.post("/api/legacy/crop/doesnotexist", data="{}", content_type="application/json")
+            self.assertEqual(r_miss.status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()
