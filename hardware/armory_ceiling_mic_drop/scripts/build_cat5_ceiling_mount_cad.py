@@ -108,6 +108,9 @@ STEP_OUT = MODELS_DIR / "armory_cat5_ceiling_mount_v1_0.step"
 DEFAULT_PROOF_PNG = Path(
     r"C:\Users\davef\.gemini\antigravity\brain\2efde03f-b256-405a-b002-cdc9586b11dc\armory_cat5_ceiling_mount_v1_0_3d.png"
 )
+DEFAULT_ALT_PROOF_PNG = Path(
+    r"C:\Users\davef\.gemini\antigravity\brain\2efde03f-b256-405a-b002-cdc9586b11dc\armory_cat5_ceiling_mount_v1_0_alt_3d.png"
+)
 
 
 def _arc_pts(cx: float, cy: float, r: float, deg_start: float, deg_end: float, n: int) -> list[tuple[float, float]]:
@@ -373,59 +376,71 @@ def verify_exported_step(step_path: Path) -> None:
     print(f"  [PASS] Gate 4 complete. models/ STEP count = {len(list(MODELS_DIR.glob('*.step')))}")
 
 
-def render_proof_png(step_path: Path, png_path: Path) -> None:
+def render_proof_png(step_path: Path, png_path: Path, alt_png_path: Path | None = None) -> None:
     png_path.parent.mkdir(parents=True, exist_ok=True)
     loaded = import_step(str(step_path))
     solid = loaded.solids()[0]
     _res = b3d_to_pv_mesh(solid)
     mesh = _res[0] if isinstance(_res, tuple) else _res
 
-    plotter = pv.Plotter(shape=(1, 3), window_size=(1800, 620), off_screen=True)
-    plotter.set_background("#0f172a")
+    def _render_sheet(out_path: Path, views: list[tuple], show_ceil_cols: tuple[int, ...]) -> None:
+        plotter = pv.Plotter(shape=(1, 3), window_size=(1800, 620), off_screen=True)
+        plotter.set_background("#0f172a")
+        for col, (title, cam_pos, focal, up) in enumerate(views):
+            plotter.subplot(0, col)
+            plotter.add_text(title, font_size=11, color="#e2e8f0", position="upper_edge")
+            plotter.add_mesh(
+                mesh,
+                color="#38bdf8",
+                smooth_shading=False,
+                show_edges=True,
+                edge_color="#0f172a",
+                line_width=0.6,
+                specular=0.25,
+            )
+            if col in show_ceil_cols:
+                ceil_plane = pv.Plane(center=(9, 0.05, 6.5), direction=(0, -1, 0), i_size=62, j_size=22)
+                plotter.add_mesh(ceil_plane, color="#94a3b8", opacity=0.18)
+            plotter.camera_position = [cam_pos, focal, up]
+            plotter.reset_camera_clipping_range()
+        plotter.screenshot(str(out_path))
+        plotter.close()
+        print(f"[Gate 5] Saved 3-panel PyVista proof PNG -> {out_path}")
 
-    views = [
-        ("1. Installed Isometric (90-deg + 1/2\" Eye)", (58, -82, 58), (9, -15, 6), (0, 1, 0)),
-        ("2. Side-Loading Groove & Snap Nubs", (11, -17, 78), (11, -17, 4), (0, 1, 0)),
+    views_primary = [
+        ("1. Installed Isometric (90-deg + 1/2\" Eye)", (66, -92, 66), (8, -15, 6), (0, 1, 0)),
+        ("2. Side-Loading Groove & Snap Nubs", (9, -17, 118), (9, -17, 4), (0, 1, 0)),
         ("3. Screw Eye & Bugle Countersink", (-14, -46, 20), (-8, -7, 6.5), (0, 0, 1)),
     ]
-    for col, (title, cam_pos, focal, up) in enumerate(views):
-        plotter.subplot(0, col)
-        plotter.add_text(title, font_size=11, color="#e2e8f0", position="upper_edge")
-        plotter.add_mesh(
-            mesh,
-            color="#38bdf8",
-            smooth_shading=False,
-            show_edges=True,
-            edge_color="#0f172a",
-            line_width=0.6,
-            specular=0.25,
-        )
-        # Draw subtle plywood ceiling reference line on Y=0 for panels 1 & 2
-        if col in (0, 1):
-            ceil_plane = pv.Plane(center=(9, 0.05, 6.5), direction=(0, -1, 0), i_size=62, j_size=22)
-            plotter.add_mesh(ceil_plane, color="#94a3b8", opacity=0.18)
-        plotter.camera_position = [cam_pos, focal, up]
-        plotter.reset_camera_clipping_range()
+    _render_sheet(png_path, views_primary, show_ceil_cols=(0, 1))
 
-    plotter.screenshot(str(png_path))
-    plotter.close()
-    print(f"[Gate 5] Saved 3-panel PyVista proof PNG -> {png_path}")
+    if alt_png_path is not None:
+        alt_png_path.parent.mkdir(parents=True, exist_ok=True)
+        views_alt = [
+            ("1. Build-Plate Face (Z=0 Flat + Chamfer)", (9, -17, -112), (9, -17, 0), (0, 1, 0)),
+            ("2. Ceiling Plywood Mating Face (Y=0)", (9, 98, 6.5), (9, 0, 6.5), (0, 0, 1)),
+            ("3. Vertical Exit & Driver Clearance (-Y)", (6, -96, 12), (6, -15, 6.5), (0, 0, 1)),
+        ]
+        _render_sheet(alt_png_path, views_alt, show_ceil_cols=(2,))
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--no-render", action="store_true")
+    parser.add_argument("--render-only", action="store_true")
     parser.add_argument("--png", default=str(DEFAULT_PROOF_PNG))
+    parser.add_argument("--alt-png", default=str(DEFAULT_ALT_PROOF_PNG))
     args = parser.parse_args()
 
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    part = build_mount()
-    export_step(part, str(STEP_OUT))
-    print(f"Exported STEP -> {STEP_OUT}")
+    if not args.render_only:
+        part = build_mount()
+        export_step(part, str(STEP_OUT))
+        print(f"Exported STEP -> {STEP_OUT}")
 
     verify_exported_step(STEP_OUT)
     if not args.no_render:
-        render_proof_png(STEP_OUT, Path(args.png))
+        render_proof_png(STEP_OUT, Path(args.png), Path(args.alt_png))
 
 
 if __name__ == "__main__":
