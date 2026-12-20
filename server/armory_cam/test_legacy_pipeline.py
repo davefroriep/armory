@@ -346,6 +346,53 @@ class TestLegacyPipeline(unittest.TestCase):
         self.assertIn("downloadQuotaExceeded", str(ctx.exception))
         self.assertEqual(len(d_fatal.seq), 1)
 
+    def test_replace_retry_and_local_multizip_extract(self) -> None:
+        import zipfile as _zf
+        from unittest import mock as _mock
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ltp.ensure_legacy_dirs(root)
+
+            # 1. _replace_with_retry recovers from transient PermissionError (WinError 32)
+            src = root / "a.tmp"
+            dst = root / "a.mp4"
+            src.write_bytes(b"ok")
+            calls = {"n": 0}
+            real_replace = ltp.os.replace
+
+            def _flaky_replace(s, d):
+                calls["n"] += 1
+                if calls["n"] < 3:
+                    raise PermissionError("WinError 32 busy")
+                return real_replace(s, d)
+
+            with _mock.patch("legacy_takeout_pull.os.replace", side_effect=_flaky_replace), _mock.patch("legacy_takeout_pull.time.sleep", return_value=None):
+                ltp._replace_with_retry(src, dst)
+            self.assertEqual(calls["n"], 3)
+            self.assertEqual(dst.read_bytes(), b"ok")
+
+            # 2. Local multi-ZIP extraction skips photos & matches cross-ZIP JSON sidecar
+            z1 = root / "part1.zip"
+            z2 = root / "part2.zip"
+            with _zf.ZipFile(z1, "w") as zf1:
+                zf1.writestr("Takeout/Google Photos/Photos from 2024/photo.jpg", b"not-a-video")
+                zf1.writestr("Takeout/Google Photos/Photos from 2024/PXL_20240501_120000.mp4", b"fake-video-bytes-123")
+            with _zf.ZipFile(z2, "w") as zf2:
+                zf2.writestr(
+                    "Takeout/Google Photos/Photos from 2024/PXL_20240501_120000.mp4.supplemental-metadata.json",
+                    json.dumps({"photoTakenTime": {"timestamp": "1714564800"}}),
+                )
+
+            res = ltp.extract_videos_from_local_zips([z1, z2], root=root)
+            self.assertEqual(res["added"], 1)
+            self.assertTrue((root / "raw" / "takeout" / "PXL_20240501_120000.mp4").exists())
+            self.assertFalse((root / "raw" / "takeout" / "photo.jpg").exists())
+            self.assertTrue((root / "raw" / "takeout" / "PXL_20240501_120000.mp4.json").exists())
+            man = ltp.load_manifest(root)
+            rec = next(iter(man["clips"].values()))
+            self.assertEqual(rec["timestamp_source"], "sidecar")
+
 
 if __name__ == "__main__":
     unittest.main()

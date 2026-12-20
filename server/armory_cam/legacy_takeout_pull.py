@@ -108,8 +108,23 @@ def load_manifest(root: Path = DEFAULT_LEGACY_ROOT) -> dict[str, Any]:
     }
 
 
+def _replace_with_retry(src: Path, dst: Path, retries: int = 8) -> None:
+    """Retry ``os.replace`` on transient Windows ``PermissionError`` (WinError 32/5)."""
+    delays = (0.25, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0)
+    last_exc: Exception | None = None
+    for attempt in range(retries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as exc:
+            last_exc = exc
+            if attempt < retries - 1:
+                time.sleep(delays[min(attempt, len(delays) - 1)])
+    raise last_exc  # type: ignore[misc]
+
+
 def save_manifest_atomic(doc: dict[str, Any], root: Path = DEFAULT_LEGACY_ROOT) -> None:
-    """Atomically write ``manifest.json`` using temp file + ``os.replace``."""
+    """Atomically write ``manifest.json`` using temp file + retrying ``os.replace``."""
     with _MANIFEST_LOCK:
         root.mkdir(parents=True, exist_ok=True)
         doc["updated_at"] = _utc_now_iso()
@@ -117,7 +132,7 @@ def save_manifest_atomic(doc: dict[str, Any], root: Path = DEFAULT_LEGACY_ROOT) 
         tmp = mp.with_name(f".manifest.{os.getpid()}.{threading.get_ident()}.tmp")
         payload = json.dumps(doc, indent=2, sort_keys=False, ensure_ascii=False)
         tmp.write_text(payload, encoding="utf-8")
-        os.replace(tmp, mp)
+        _replace_with_retry(tmp, mp)
 
 
 def _utc_now_iso() -> str:
@@ -815,11 +830,278 @@ def import_dcim_backup(
     return summary
 
 
+def download_zip_resumable(
+    drive: DriveAuthClient,
+    zmeta: dict[str, Any],
+    dst_path: Path,
+    progress_cb: Callable[[str], None] | None = None,
+) -> Path:
+    """Download a full Drive Takeout ZIP via a single streaming GET (resumable via Range)."""
+    expected_size = int(zmeta.get("size") or 0)
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    if dst_path.exists() and expected_size > 0 and dst_path.stat().st_size == expected_size:
+        if progress_cb:
+            progress_cb(f"[ZIP] Already downloaded {dst_path.name} ({expected_size / 1e9:.2f} GB)")
+        return dst_path
+
+    part_path = dst_path.with_suffix(dst_path.suffix + ".part")
+    url = f"{DRIVE_API_BASE}/files/{urllib.parse.quote(str(zmeta['id']))}?alt=media"
+    backoffs = (10.0, 20.0, 35.0, 60.0, 75.0, 90.0)
+    t0 = time.time()
+    bytes_this_run = 0
+    last_log_bytes = 0
+
+    for attempt in range(7):
+        cur_size = part_path.stat().st_size if part_path.exists() else 0
+        if expected_size > 0 and cur_size > expected_size:
+            part_path.unlink(missing_ok=True)
+            cur_size = 0
+        if expected_size > 0 and cur_size == expected_size:
+            _replace_with_retry(part_path, dst_path)
+            return dst_path
+
+        hdrs: dict[str, str] = {}
+        mode = "wb"
+        if cur_size > 0:
+            hdrs["Range"] = f"bytes={cur_size}-"
+            mode = "ab"
+        try:
+            with drive.request(url, headers=hdrs, timeout=300) as resp:
+                status = getattr(resp, "status", 200)
+                if cur_size > 0 and status == 200:
+                    # Server ignored Range and restarted from 0
+                    cur_size = 0
+                    mode = "wb"
+                with part_path.open(mode) as out_f:
+                    while True:
+                        chunk = resp.read(4 * 1024 * 1024)
+                        if not chunk:
+                            break
+                        out_f.write(chunk)
+                        cur_size += len(chunk)
+                        bytes_this_run += len(chunk)
+                        if progress_cb and (bytes_this_run - last_log_bytes) >= 512 * 1024 * 1024:
+                            last_log_bytes = bytes_this_run
+                            elapsed = max(0.1, time.time() - t0)
+                            mbps = (bytes_this_run / 1e6) / elapsed
+                            pct = (cur_size * 100.0 / expected_size) if expected_size > 0 else 0.0
+                            progress_cb(
+                                f"[ZIP {dst_path.name}] {cur_size / 1e9:.2f}/{expected_size / 1e9:.2f} GB "
+                                f"({pct:.1f}%) @ {mbps:.1f} MB/s"
+                            )
+            if expected_size == 0 or cur_size == expected_size:
+                _replace_with_retry(part_path, dst_path)
+                if progress_cb:
+                    progress_cb(f"[ZIP] Finished {dst_path.name} ({cur_size / 1e9:.2f} GB)")
+                return dst_path
+            raise RuntimeError(f"Incomplete download for {dst_path.name}: {cur_size}/{expected_size} bytes")
+        except urllib.error.HTTPError as exc:
+            body = ""
+            try:
+                body = exc.read().decode("utf-8", errors="replace")[:400]
+            except Exception:
+                pass
+            low = body.lower()
+            reason = f"HTTP {exc.code} {body.replace(chr(10), ' ')[:220]}"
+            if exc.code == 403 and ("downloadquotaexceeded" in low or "insufficientpermissions" in low):
+                raise RuntimeError(f"Fatal Drive 403 downloading {dst_path.name}: {reason}") from exc
+            if exc.code not in (403, 429, 500, 502, 503, 504):
+                raise RuntimeError(f"Drive download HTTP {exc.code} for {dst_path.name}: {reason}") from exc
+            if attempt < len(backoffs):
+                wait = backoffs[attempt] + random.uniform(0.2, 1.5)
+                if progress_cb:
+                    progress_cb(f"[ZIP retry {attempt + 1}/6] {dst_path.name} after {wait:.1f}s ({reason})")
+                time.sleep(wait)
+            else:
+                raise RuntimeError(f"Failed downloading {dst_path.name}: {reason}") from exc
+        except Exception as exc:
+            if attempt < len(backoffs):
+                wait = backoffs[attempt] + random.uniform(0.2, 1.5)
+                if progress_cb:
+                    progress_cb(f"[ZIP retry {attempt + 1}/6] {dst_path.name} after {wait:.1f}s ({type(exc).__name__}: {exc})")
+                time.sleep(wait)
+            else:
+                raise RuntimeError(f"Failed downloading {dst_path.name}: {exc}") from exc
+    raise RuntimeError(f"Exhausted retries downloading {dst_path.name}")
+
+
+def extract_videos_from_local_zips(
+    zip_paths: list[Path],
+    root: Path = DEFAULT_LEGACY_ROOT,
+    progress_cb: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Extract only new videos + matched cross-ZIP JSON sidecars from local Takeout ZIPs."""
+    dirs = ensure_legacy_dirs(root)
+    doc = load_manifest(root)
+    existing_hashes = {str(v.get("sha256")): k for k, v in doc["clips"].items() if v.get("sha256")}
+    existing_rels = {
+        str(v.get("takeout_rel"))
+        for v in doc["clips"].values()
+        if v.get("takeout_rel") and Path(str(v.get("raw_path") or "")).exists()
+    }
+    existing_name_size = {
+        (str(v.get("original_name") or "").lower(), int(v.get("bytes") or 0))
+        for v in doc["clips"].values()
+        if v.get("original_name") and int(v.get("bytes") or 0) > 0
+    }
+
+    open_zips: list[tuple[Path, zipfile.ZipFile]] = []
+    video_entries: list[dict[str, Any]] = []
+    json_entries_by_dir: dict[str, list[str]] = {}
+    json_location: dict[str, tuple[int, str]] = {}
+    non_video_stems: set[str] = set()
+    try:
+        for zidx, zp in enumerate(zip_paths):
+            zf = zipfile.ZipFile(zp, mode="r")
+            open_zips.append((zp, zf))
+            for zi in zf.infolist():
+                if zi.is_dir():
+                    continue
+                rel = _norm_zip_rel(zi.filename)
+                if is_json_entry(rel):
+                    parent = rel.rsplit("/", 1)[0] if "/" in rel else ""
+                    json_entries_by_dir.setdefault(parent, []).append(rel)
+                    json_location[rel] = (zidx, zi.filename)
+                elif is_video_entry(rel):
+                    video_entries.append({
+                        "zidx": zidx,
+                        "zip_name": zp.name,
+                        "zip_entry": zi.filename,
+                        "rel_path": rel,
+                        "name": Path(rel).name,
+                        "size": zi.file_size,
+                    })
+                else:
+                    non_video_stems.add(Path(rel).stem.lower())
+
+        kept, skipped = filter_video_candidates(video_entries, non_video_stems)
+        todo_kept: list[dict[str, Any]] = []
+        resumed_skipped = 0
+        for item in kept:
+            rel_p = str(item["rel_path"])
+            key_ns = (str(item["name"]).lower(), int(item["size"]))
+            if rel_p in existing_rels or key_ns in existing_name_size:
+                resumed_skipped += 1
+            else:
+                todo_kept.append(item)
+
+        if progress_cb:
+            progress_cb(
+                f"Local extract plan: {len(todo_kept)} new video(s) from {len(zip_paths)} ZIP(s), "
+                f"{resumed_skipped} already staged, {len(skipped)} filtered."
+            )
+
+        added = 0
+        deduped = resumed_skipped
+        extracted_bytes = 0
+        dirty_since_save = 0
+        try:
+            for idx, item in enumerate(todo_kept, 1):
+                zidx = int(item["zidx"])
+                _, zf = open_zips[zidx]
+                orig_name = str(item["name"])
+                rel_path = str(item["rel_path"])
+
+                sc_rel = match_sidecar_entry(rel_path, json_entries_by_dir)
+                sc_bytes: bytes | None = None
+                sc_json: dict[str, Any] | None = None
+                if sc_rel and sc_rel in json_location:
+                    sc_zidx, sc_raw_entry = json_location[sc_rel]
+                    try:
+                        sc_bytes = open_zips[sc_zidx][1].read(sc_raw_entry)
+                        sc_json = json.loads(sc_bytes.decode("utf-8", errors="replace"))
+                    except Exception:
+                        sc_json = None
+
+                safe_sub = hashlib.sha1(rel_path.encode("utf-8")).hexdigest()[:6]
+                dst = dirs["raw_takeout"] / orig_name
+                if dst.exists() and dst.stat().st_size != int(item["size"]):
+                    dst = dirs["raw_takeout"] / f"{dst.stem}_{safe_sub}{dst.suffix}"
+
+                h = hashlib.sha256()
+                tmp_dst = dst.with_suffix(dst.suffix + ".part")
+                with zf.open(item["zip_entry"], "r") as src_f, tmp_dst.open("wb") as out_f:
+                    while True:
+                        chunk = src_f.read(4 * 1024 * 1024)
+                        if not chunk:
+                            break
+                        out_f.write(chunk)
+                        h.update(chunk)
+                        extracted_bytes += len(chunk)
+                sha = h.hexdigest()
+
+                if sha in existing_hashes:
+                    tmp_dst.unlink(missing_ok=True)
+                    deduped += 1
+                else:
+                    _replace_with_retry(tmp_dst, dst)
+                    if sc_bytes:
+                        dst.with_name(f"{dst.name}.json").write_bytes(sc_bytes)
+                    extra: dict[str, Any] = {
+                        "takeout_zip": item["zip_name"],
+                        "takeout_rel": rel_path,
+                    }
+                    if sc_rel:
+                        extra["takeout_sidecar_rel"] = sc_rel
+                    if item.get("is_video_boost_cover"):
+                        extra["is_video_boost_cover"] = True
+                    _, is_new = _register_video_in_manifest(
+                        doc,
+                        source="takeout",
+                        raw_path=dst,
+                        original_name=orig_name,
+                        sidecar_json=sc_json,
+                        sha=sha,
+                        existing_hashes=existing_hashes,
+                        extra=extra,
+                    )
+                    if is_new:
+                        added += 1
+                        dirty_since_save += 1
+
+                if dirty_since_save >= 25:
+                    save_manifest_atomic(doc, root)
+                    dirty_since_save = 0
+
+                if progress_cb and (idx == 1 or idx % 25 == 0 or idx == len(todo_kept)):
+                    progress_cb(
+                        f"[LocalExtract {idx}/{len(todo_kept)}] added={added} deduped={deduped} "
+                        f"extracted={extracted_bytes / 1e9:.2f} GB"
+                    )
+        finally:
+            if dirty_since_save > 0:
+                save_manifest_atomic(doc, root)
+
+        run_rec = {
+            "at": _utc_now_iso(),
+            "mode": "direct_zip_temp",
+            "zips": [{"name": zp.name, "size": zp.stat().st_size} for zp in zip_paths],
+            "video_candidates": len(video_entries),
+            "kept": len(kept),
+            "resumed_skipped": resumed_skipped,
+            "skipped": len(skipped),
+            "added": added,
+            "deduped": deduped,
+            "streamed_bytes": extracted_bytes,
+        }
+        doc.setdefault("takeout_runs", []).append(run_rec)
+        doc["skipped_takeout"] = [{"name": s["name"], "rel": s["rel_path"], "reason": s["skip_reason"]} for s in skipped]
+        save_manifest_atomic(doc, root)
+        return {"status": "complete", **run_rec, "total_manifest_clips": len(doc["clips"])}
+    finally:
+        for _, zf in open_zips:
+            try:
+                zf.close()
+            except Exception:
+                pass
+
+
 def pull_takeout_zips(
     root: Path = DEFAULT_LEGACY_ROOT,
     token_path: Path = DEFAULT_TOKEN_PATH,
     trash_zips: bool = False,
     fetch_sidecars: bool = False,
+    direct_zip_temp: bool = False,
     progress_cb: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     dirs = ensure_legacy_dirs(root)
@@ -830,6 +1112,30 @@ def pull_takeout_zips(
     zips = drive.list_takeout_zips()
     if not zips:
         return {"status": "waiting_for_takeout", "zips": [], "added": 0, "deduped": 0}
+
+    if direct_zip_temp:
+        tmp_dir = root / "tmp_zips"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        local_paths: list[Path] = []
+        for zmeta in zips:
+            zp = download_zip_resumable(drive, zmeta, tmp_dir / str(zmeta["name"]), progress_cb=progress_cb)
+            local_paths.append(zp)
+        res = extract_videos_from_local_zips(local_paths, root=root, progress_cb=progress_cb)
+        # Clean up temp ZIPs after successful video-only extraction (Drive originals untouched)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        if progress_cb:
+            progress_cb(f"Cleaned up temporary ZIP folder {tmp_dir}")
+        if trash_zips:
+            for zmeta in zips:
+                url = f"{DRIVE_API_BASE}/files/{urllib.parse.quote(str(zmeta['id']))}"
+                req = urllib.request.Request(
+                    url,
+                    data=json.dumps({"trashed": True}).encode("utf-8"),
+                    headers={"Authorization": f"Bearer {drive.refresh_token()}", "Content-Type": "application/json"},
+                    method="PATCH",
+                )
+                urllib.request.urlopen(req, timeout=20).close()
+        return res
 
     # Open all ZIP parts via HTTP 206 Range and build unified cross-ZIP index
     open_zips: list[tuple[dict[str, Any], DriveRangeFile, zipfile.ZipFile]] = []
@@ -997,7 +1303,7 @@ def pull_takeout_zips(
                     tmp_dst.unlink(missing_ok=True)
                     deduped += 1
                 else:
-                    os.replace(tmp_dst, dst)
+                    _replace_with_retry(tmp_dst, dst)
                     if sc_bytes:
                         sc_out = dst.with_name(f"{dst.name}.json")
                         sc_out.write_bytes(sc_bytes)
@@ -1087,6 +1393,7 @@ def main() -> int:
     ap.add_argument("--token-path", type=Path, default=DEFAULT_TOKEN_PATH)
     ap.add_argument("--check-takeout", action="store_true", help="List available Takeout ZIPs in Google Drive")
     ap.add_argument("--pull-takeout", action="store_true", help="Stream only videos+sidecars from Drive Takeout ZIPs")
+    ap.add_argument("--direct-zip-temp", action="store_true", help="Download full Takeout ZIPs to tmp_zips/, extract videos locally, then delete tmp_zips/")
     ap.add_argument("--trash-zips", action="store_true", help="Move Drive Takeout ZIPs to Trash after pull (default OFF)")
     ap.add_argument("--import-dcim", nargs="?", const=str(DEFAULT_DCIM_DIR), default=None, help="Import videos from DCIM Backup")
     args = ap.parse_args()
@@ -1100,7 +1407,13 @@ def main() -> int:
         res = import_dcim_backup(Path(args.import_dcim), args.root, progress_cb=lambda m: print(m, flush=True))
         print(json.dumps(res, indent=2))
     if args.pull_takeout:
-        res = pull_takeout_zips(args.root, args.token_path, trash_zips=args.trash_zips, progress_cb=lambda m: print(m, flush=True))
+        res = pull_takeout_zips(
+            args.root,
+            args.token_path,
+            trash_zips=args.trash_zips,
+            direct_zip_temp=args.direct_zip_temp,
+            progress_cb=lambda m: print(m, flush=True),
+        )
         print(json.dumps(res, indent=2))
     return 0
 
