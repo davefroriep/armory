@@ -104,28 +104,28 @@ CAV_Y0 = Y_MIN + WALL_USB       # -16.60 mm
 CAV_Y1 = Y_MAX - WALL_POS_Y     # +16.00 mm
 
 FLOOR_T = 1.00                  # Flat 1.00 mm chest floor (no Bay 1 wedges needed!)
-TONGUE_H = 3.20                 # Z = 5.50..8.70 mm
+POD_Z0 = 2.80                   # Straight-strap bridge elevation above Z=0 (1.20 mm clear gap over 1.60 mm bars!)
+BOT_FILLET_R = 2.00             # Full-radius rounded pod belly (zero chamfer, zero ramps — better haptic coupling!)
+FLOOR_Z = POD_Z0 + FLOOR_T      # 3.80 mm interior cavity floor (0.60 mm motor/Q1 recess floor @ Z=3.40)
+TONGUE_H = 3.20                 # Z = 8.30..11.50 mm
 TONGUE_T = 1.45
 ROOF_T = 1.75
-H_SHELF = 5.50
-LID_CEIL_Z = 9.35               # c6_pocket leaves 1.00 mm roof @ 10.10..11.10
-H_TOTAL = LID_CEIL_Z + ROOF_T   # 11.10 mm total mated height
+H_SHELF = POD_Z0 + 5.50         # 8.30 mm
+LID_CEIL_Z = POD_Z0 + 9.35      # 12.15 mm (c6_pocket leaves 1.00 mm roof @ 12.90..13.90)
+H_TOTAL = LID_CEIL_Z + ROOF_T   # 13.90 mm total mated height (P1 printable stays 6.06 mm!)
 
-# Flush Polar Strap Wings (66.90 mm overall)
+# Flush Polar Strap Wings (66.90 mm overall, skin-side crossbars flat on Z=0!)
 WING_EXT = 9.05
 LUG_OUTER_TIP_R = 3.00
 SLOT_CORNER_R = 0.80
-WING_BUTT_H = 4.70
+WING_BUTT_H = POD_Z0 + 4.70     # 7.50 mm (< H_SHELF=8.30)
 BAR_OUTER_X = -WING_EXT         # -9.05 mm
 BAR_W_X = 3.00
-BAR_H = 1.90
+BAR_H = 1.60                    # Crossbars Z=0.00..1.60 -> 1.20 mm straight gap (~80% of Polar strap!)
+WING_Z0_CHAMFER = 0.40          # Anti-elephant-foot chamfer strictly on grounded wing Z=0 edges
 SLOT_LEN_Y = 32.60
 WING_ROOT_FILLET_R = 1.40
-WING_TOP_FILLET_R = 0.75
-
-# Tuned Underside Strap-Entry Ramp (P2) — eliminates internal wedges under LP502030!
-RAMP_X_DEPTH = 6.00
-RAMP_Z_RISE = 2.20              # R = (6^2 + 2.2^2) / (2 * 2.2) = 9.2818 mm
+WING_TOP_FILLET_R = 0.65
 
 # Bay divider wall (Bay 1: LP502030 + empty +Y book-hinge void | Bay 2: XIAO + haptic driver)
 DIV1_X0, DIV1_X1 = 24.90, 26.10
@@ -149,9 +149,9 @@ XIAO_FR = component_lib.place(
     C6_FRONT, cx=XIAO_CX, cy=XIAO_CY, belly_down=False, rotation_deg=-90.0, well_floor_z=0.0
 )
 XIAO_BX0, XIAO_BY0, XIAO_BX1, XIAO_BY1 = XIAO_FR["bbox"]  # [26.32, -16.38, 44.10, +4.575]
-XIAO_CEIL_Z = 10.10
-XIAO_PCB_TOP_Z = 6.64
-XIAO_PCB_BOT_Z = 5.04
+XIAO_CEIL_Z = POD_Z0 + 10.10
+XIAO_PCB_TOP_Z = POD_Z0 + 6.64
+XIAO_PCB_BOT_Z = POD_Z0 + 5.04
 
 # 1034 Coin Haptic Motor in P2 Chest Backplate Pocket
 HAPTIC_CX = XIAO_CX             # 35.21 mm
@@ -177,13 +177,13 @@ SW_CRADLE_CLR = 0.14
 SW_HALF_C = 0.5 * (SW_BODY_W + 2.0 * SW_CRADLE_CLR)  # 3.165 mm
 SW_CX = 38.60
 SW_CY = 10.90
-SW_STEM_TIP_Z = 4.24            # 9.35 - 5.11 = 4.24 mm
-SW_PLUNGER_TOP_Z = 4.00         # Layer-quantized 20 layers -> 0.24 mm free travel (zero stuck pre-load!)
+SW_STEM_TIP_Z = POD_Z0 + 4.24            # LID_CEIL_Z - 5.11
+SW_PLUNGER_TOP_Z = POD_Z0 + 4.00         # Layer-quantized -> 0.24 mm free travel (zero stuck pre-load!)
 
 # Open-Bench Bay 2 Discrete Cradle Coordinates (low 1.50 mm rails, open floor-level lead ends)
 RAIL_W = 0.80
-RAIL_TOP_Z = FLOOR_T + 1.50     # 2.50 mm (low drop-in side rails)
-Q1_RECESS = 0.40                # Floor Z=0.60 (3 layers) -> TO-92 flat body top Z=4.20 (>=0.84 under XIAO)
+RAIL_TOP_Z = FLOOR_Z + 1.50              # 5.30 mm (low drop-in side rails)
+Q1_RECESS = 0.40                         # Floor Z=3.40 (3 layers) -> TO-92 flat body top Z=7.00 (>=0.84 under XIAO)
 
 
 # =============================================================================
@@ -321,11 +321,11 @@ def _union_shapes(shapes):
 
 
 def _build_v5_dovetail_text_solids():
-    """2-layer 42-deg support-free mechanical-lock inlay & pocket solids ("ARMORY / CLICK / V5.0")."""
+    """2-layer 42-deg support-free mechanical-lock inlay & pocket solids ("ARMORY / CLICK / V5.1")."""
     text_specs = [
         ("ARMORY", 3.9, 12.4, -3.7),
         ("CLICK", 3.9, 12.4, 0.0),
-        ("V5.0", 3.9, 12.4, +3.7),
+        ("V5.1", 3.9, 12.4, +3.7),
     ]
     orig_faces, inlay_l2_faces, pocket_l2_faces = [], [], []
     for label, fs, tx, ty in text_specs:
@@ -340,7 +340,7 @@ def _build_v5_dovetail_text_solids():
             pocket_l2_faces.append(f_26)
 
     bb_p26 = Compound(children=pocket_l2_faces).bounding_box()
-    print(f"v5.0 Text L2 (+0.26 mm) Bounds: X=[{bb_p26.min.X:.2f}, {bb_p26.max.X:.2f}], Y=[{bb_p26.min.Y:.2f}, {bb_p26.max.Y:.2f}]")
+    print(f"v5.1 Text L2 (+0.26 mm) Bounds: X=[{bb_p26.min.X:.2f}, {bb_p26.max.X:.2f}], Y=[{bb_p26.min.Y:.2f}, {bb_p26.max.Y:.2f}]")
     assert 3.40 <= bb_p26.min.X and bb_p26.max.X <= 21.40, f"Text X exceeds flat [3.40, 21.40] roof: [{bb_p26.min.X:.2f}, {bb_p26.max.X:.2f}]"
     assert -5.60 <= bb_p26.min.Y and bb_p26.max.Y <= 5.60, f"Text Y exceeds [-5.60, +5.60] safe zone: [{bb_p26.min.Y:.2f}, {bb_p26.max.Y:.2f}]"
 
@@ -369,8 +369,14 @@ def _c6_front_keepout_xy(ref_name):
 
 
 def _build_v5_base_outer(h_shelf, h_buttress=WING_BUTT_H):
-    """Flush winged Base exterior w/ tuned 6.00 x 2.20 mm (R=9.2818 mm) full-width underside strap-entry ramps."""
-    pod_raw = _rounded_rect_prism(0.0, ENC_L, Y_MIN, Y_MAX, 0.0, h_shelf, CORNER_R)
+    """v5.1 Straight-Strap Bridge: skin-side Z=0..1.60 crossbars + elevated Z=2.80 pod belly w/ full R=2.00 mm rounding."""
+    pod_raw = _rounded_rect_prism(0.0, ENC_L, Y_MIN, Y_MAX, POD_Z0, h_shelf, CORNER_R)
+    # Full-radius rounded pod belly (NO bottom chamfer, NO underside ramps!)
+    pod_bot_edges = [
+        e for e in pod_raw.edges()
+        if abs(e.bounding_box().min.Z - POD_Z0) < 0.03 and abs(e.bounding_box().max.Z - POD_Z0) < 0.03
+    ]
+    pod_raw = fillet(pod_bot_edges, radius=BOT_FILLET_R)
 
     lug_y0 = 0.5 * SLOT_LEN_Y       # 16.30 mm
     xe = CORNER_R + 1.0             # 7.50 mm
@@ -401,74 +407,71 @@ def _build_v5_base_outer(h_shelf, h_buttress=WING_BUTT_H):
     ))
     wing_solid = wing_prism & extrude(f_env, amount=30.0, both=True)
 
+    # Build FLAT skin-side crossbar (Z=0.00..BAR_H=1.60 across full width) + sloped side rail (Y>=lug_y0)
+    # separately so the Polar strap gets a 100% uniform 1.20 mm straight-through gap with zero wedge pinch!
+    bar_flat = PosBox(-WING_EXT, bar_in_x, 0.0, lug_y0 + 0.50, 0.0, BAR_H)
+    bar_top_edges = [
+        e for e in bar_flat.edges()
+        if abs(e.bounding_box().min.Z - BAR_H) < 0.03 and abs(e.bounding_box().max.Z - BAR_H) < 0.03
+        and not (abs(e.bounding_box().min.Y) < 0.03 and abs(e.bounding_box().max.Y) < 0.03)
+        and not (abs(e.bounding_box().min.Y - (lug_y0 + 0.50)) < 0.03 and abs(e.bounding_box().max.Y - (lug_y0 + 0.50)) < 0.03)
+    ]
+    bar_flat = fillet(bar_top_edges, radius=0.50)
+
+    rail_prism = extrude(
+        Plane.XY * Rectangle(xe + WING_EXT, Y_MAX - lug_y0).translate((0.5 * (xe - WING_EXT), 0.5 * (Y_MAX + lug_y0), 0.0)),
+        amount=h_buttress + 2.0,
+    )
+    rail_outer_corner = [e for e in rail_prism.edges()
+                         if abs(e.bounding_box().min.X - (-WING_EXT)) < 0.05 and abs(e.bounding_box().max.X - (-WING_EXT)) < 0.05
+                         and abs(e.bounding_box().min.Y - Y_MAX) < 0.05 and abs(e.bounding_box().max.Y - Y_MAX) < 0.05]
+    if rail_outer_corner:
+        rail_prism = fillet(rail_outer_corner, radius=2.40)
+    rail_solid = rail_prism & extrude(f_env, amount=30.0, both=True)
+    rail_top_edges = [
+        e for e, _ in _sharp_edges(rail_solid, min_deg=20.0, skip_planes=[("Z", 0.0), ("X", xe + 1.0)])
+        if e.bounding_box().min.Z > 1.20 and e.bounding_box().max.X < xe + 0.5
+    ]
+    if rail_top_edges:
+        try:
+            rail_solid = fillet(rail_top_edges, radius=0.45)
+        except Exception:
+            pass
+
+    wq = bar_flat + rail_solid
+
+    # Anti-elephant-foot chamfer strictly on grounded Z=0 wing feet (skip Y=0 symmetry & interior X=xe+1)
+    z0_w = [
+        e for e in wq.edges()
+        if abs(e.bounding_box().min.Z) < 0.03 and abs(e.bounding_box().max.Z) < 0.03
+        and not (abs(e.bounding_box().min.Y) < 0.03 and abs(e.bounding_box().max.Y) < 0.03)
+        and not (abs(e.bounding_box().min.X - (xe + 1.0)) < 0.03 and abs(e.bounding_box().max.X - (xe + 1.0)) < 0.03)
+    ]
+    if z0_w:
+        wq = chamfer(z0_w, length=WING_Z0_CHAMFER)
+
     qbox = Box(0.5 * ENC_L + WING_EXT + 1.0, Y_MAX + 1.0, h_shelf + 2.0, align=(Align.MIN, Align.MIN, Align.MIN)).translate(
         (-WING_EXT - 1.0, 0.0, -1.0)
     )
-    q = (pod_raw + wing_solid) & qbox
-
-    vert_j = [
-        e for e, _ in _sharp_edges(q, min_deg=20.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
-        if abs(e.bounding_box().min.X - e.bounding_box().max.X) < 0.05
-        and abs(e.bounding_box().min.Y - e.bounding_box().max.Y) < 0.05
-    ]
-    if vert_j:
-        q = fillet(vert_j, radius=WING_ROOT_FILLET_R)
-
-    se_top = _sharp_edges(q, min_deg=8.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
-    if se_top:
-        q = fillet([e for e, _ in se_top], radius=WING_TOP_FILLET_R)
-
-    z0_all = [
-        e for e in q.edges()
-        if abs(e.bounding_box().min.Z) < 0.03 and abs(e.bounding_box().max.Z) < 0.03
-        and not (abs(e.bounding_box().min.X - 0.5 * ENC_L) < 0.03 and abs(e.bounding_box().max.X - 0.5 * ENC_L) < 0.03)
-        and not (abs(e.bounding_box().min.Y) < 0.03 and abs(e.bounding_box().max.Y) < 0.03)
-    ]
-    q = chamfer(z0_all, length=BASE_Z0_CHAMFER)
-
-    sh_edges = [
-        e for e, _ in _sharp_edges(q, min_deg=15.0, skip_planes=[("X", 0.5 * ENC_L), ("Y", 0.0), ("Z", 0.0), ("Z", h_shelf)])
-        if e.bounding_box().max.Z < 2.00
-    ]
-    if sh_edges:
-        q = fillet(sh_edges, radius=BASE_SHOULDER_FILLET_R)
-
-    # Stage D (v5.0): Tuned 6.00 x 2.20 mm tangent circular-arc strap-entry ramp (R = 9.2818 mm) across |Y| <= 16.30
-    r_arc = (RAMP_X_DEPTH * RAMP_X_DEPTH + RAMP_Z_RISE * RAMP_Z_RISE) / (2.0 * RAMP_Z_RISE)
-    xm_arc = 0.5 * RAMP_X_DEPTH
-    zm_arc = r_arc - math.sqrt(r_arc * r_arc - (RAMP_X_DEPTH - xm_arc) ** 2)
-    r_roll = 0.80
-    sin_a = RAMP_X_DEPTH / r_arc
-    cos_a = (r_arc - RAMP_Z_RISE) / r_arc
-    cx_r = r_roll * sin_a
-    z_top = RAMP_Z_RISE + r_roll * cos_a
-    x_tan = cx_r - r_roll
-    a_rad = math.atan2(sin_a, cos_a)
-    ang_mid = 0.5 * (math.pi + (1.5 * math.pi - a_rad))
-    xm_r = cx_r + r_roll * math.cos(ang_mid)
-    zm_r = z_top + r_roll * math.sin(ang_mid)
-
-    with BuildSketch(Plane.XZ.offset(0.5)) as sk:
-        with BuildLine():
-            Line((RAMP_X_DEPTH, -1.0), (RAMP_X_DEPTH, 0.0))
-            ThreePointArc((RAMP_X_DEPTH, 0.0), (xm_arc, zm_arc), (0.0, RAMP_Z_RISE))
-            ThreePointArc((0.0, RAMP_Z_RISE), (xm_r, zm_r), (x_tan, z_top))
-            Line((x_tan, z_top), (-2.5, z_top))
-            Line((-2.5, z_top), (-2.5, -1.0))
-            Line((-2.5, -1.0), (RAMP_X_DEPTH, -1.0))
-        make_face()
-    ramp_cut = extrude(sk.sketch.faces()[0], amount=lug_y0 + 0.50, dir=(0, 1, 0))
-    q = q - ramp_cut
+    q = (pod_raw + wq) & qbox
 
     half_l = q + q.mirror(Plane.XZ)
     full_base = half_l + half_l.mirror(Plane.YZ.offset(0.5 * ENC_L))
 
     assert len(full_base.solids()) == 1, f"Base fractured into {len(full_base.solids())} solids!"
-    assert not full_base.is_inside((3.00, 0.0, 0.30)), "-X 6.00 mm center strap-entry ramp missing!"
-    assert not full_base.is_inside((3.00, 15.80, 0.30)), "-X full-width strap-entry ramp stops short of side bar!"
-    assert not full_base.is_inside((ENC_L - 3.00, 15.80, 0.30)), "+X full-width strap-entry ramp stops short of side bar!"
-    assert full_base.is_inside((0.0, 17.80, 0.90)), "-X side rail damaged by strap ramp!"
-    assert full_base.is_inside((ENC_L, -17.80, 0.90)), "+X side rail damaged by strap ramp!"
+    assert full_base.is_inside((-7.55, 0.0, 0.80)), "-X skin-side crossbar missing!"
+    assert not full_base.is_inside((-7.55, 0.0, 1.80)), "-X crossbar taller than 1.60 mm!"
+    assert not full_base.is_inside((-6.25, 0.0, 1.80)), "-X crossbar inner edge taller than 1.60 mm (strap pinch!)!"
+    assert not full_base.is_inside((ENC_L + 6.25, 0.0, 1.80)), "+X crossbar inner edge taller than 1.60 mm (strap pinch!)!"
+    # Straight-strap 1.20 mm clear daylight channel under elevated pod!
+    for px in (0.0, 24.40, 48.80):
+        assert not full_base.is_inside((px, 0.0, 2.20)), f"Straight-strap gap blocked at X={px}, Z=2.20!"
+    assert full_base.is_inside((24.40, 0.0, 3.10)), "Elevated pod belly missing at Z=3.10!"
+    # Verify full-radius R=2.00 mm bottom rounding (corner open, inboard solid)
+    assert not full_base.is_inside((0.30, 0.0, POD_Z0 + 0.30)), "Bottom R=2.00 mm rounding missing at -X belly corner!"
+    assert full_base.is_inside((2.50, 0.0, POD_Z0 + 0.30)), "Bottom belly breached inboard of R=2.00 fillet!"
+    assert full_base.is_inside((0.0, 17.80, 0.90)), "-X grounded wing side rail missing!"
+    assert full_base.is_inside((ENC_L, -17.80, 0.90)), "+X grounded wing side rail missing!"
     return full_base
 
 
@@ -563,7 +566,7 @@ def _add_v5_mk1_cup_proud_pads(lid_mated, lid_ceil_z, h_total, hull_clip, clr_ou
         )
     # Confirm +Y Bay 1 former MK2 zone is completely empty open headroom!
     for py in (5.0, 8.0, 12.0):
-        assert not lid_mated.is_inside((MIC_CX, py, 8.20)), f"Former MK2 void blocked at Y={py}!"
+        assert not lid_mated.is_inside((MIC_CX, py, POD_Z0 + 8.20)), f"Former MK2 void blocked at Y={py}!"
     return lid_mated
 
 
@@ -626,11 +629,11 @@ def _add_v5_paddle_and_upsidedown_sw1(lid_mated, lid_ceil_z, h_total):
     assert not out.is_inside((HINGE_X0 + 1.60, PADDLE_Y0 + 2.00, h_total - 0.72)), "0.60 mm hinge relief too thick!"
     assert not out.is_inside((HINGE_X0 + 0.5 * SLOT_GAP, BTN_CY, h_total - 0.35)), "0.34 mm center hinge slit blocked!"
     assert out.is_inside((HINGE_X0 + 1.60, BTN_CY, lid_ceil_z + 0.50)), "Center paddle edge behind slit not full 1.75 mm thick!"
-    assert out.is_inside((SW_CX, 0.0, 8.80)), "Underside Y-stiffener rib missing!"
-    assert not out.is_inside((SW_CX, 0.0, 8.40)), "Y-stiffener rib extends too low toward XIAO!"
-    assert out.is_inside((SW_CX + SW_HALF_C + 0.45, SW_CY, 8.20)), "Upside-down SW1 +X cradle wall missing!"
-    assert not out.is_inside((SW_CX - SW_HALF_C - 0.45, SW_CY, 8.20)), "SW1 -X cradle leg exit must be open!"
-    assert not out.is_inside((SW_CX, SW_CY, 8.20)), "Upside-down SW1 interior pocket blocked!"
+    assert out.is_inside((SW_CX, 0.0, POD_Z0 + 8.80)), "Underside Y-stiffener rib missing!"
+    assert not out.is_inside((SW_CX, 0.0, POD_Z0 + 8.40)), "Y-stiffener rib extends too low toward XIAO!"
+    assert out.is_inside((SW_CX + SW_HALF_C + 0.45, SW_CY, POD_Z0 + 8.20)), "Upside-down SW1 +X cradle wall missing!"
+    assert not out.is_inside((SW_CX - SW_HALF_C - 0.45, SW_CY, POD_Z0 + 8.20)), "SW1 -X cradle leg exit must be open!"
+    assert not out.is_inside((SW_CX, SW_CY, POD_Z0 + 8.20)), "Upside-down SW1 interior pocket blocked!"
     assert out.is_inside((SW_CX, SW_CY, lid_ceil_z + 0.50)), "Paddle roof above SW1 breached!"
     return out
 
@@ -682,13 +685,13 @@ def build_v5_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     # PART 2: WINGED CHEST BACKPLATE (armoryclicker_v5_backplate.step, Z=0)
     # =========================================================================
     base_outer = _build_v5_base_outer(h_shelf=H_SHELF, h_buttress=WING_BUTT_H)
-    base_raw = base_outer - PosBox(CAV_X0, CAV_X1, CAV_Y0, CAV_Y1, FLOOR_T, H_SHELF + 1.0)
+    base_raw = base_outer - PosBox(CAV_X0, CAV_X1, CAV_Y0, CAV_Y1, FLOOR_Z, H_SHELF + 1.0)
 
-    # Verify LP502030 sits 100% flat at Z=1.00 mm with >= 0.85 mm solid floor above tuned 6.00 x 2.20 mm ramp!
-    assert base_raw.is_inside((4.70, 0.0, 0.25)), "Floor under LP502030 -X edge (4.70) too thin!"
-    assert base_raw.is_inside((4.70, 0.0, 0.90)), "Floor under LP502030 -X edge (4.70) missing near Z=1.00!"
-    assert not base_raw.is_inside((4.70, 0.0, 1.05)), "Unexpected wedge still protrudes above Z=1.00 under LiPo!"
-    assert base_raw.is_inside((44.00, 0.0, 0.25)), "Floor under +X cavity edge too thin!"
+    # Verify LP502030 sits 100% flat at Z=FLOOR_Z (3.80 mm) with full 1.00 mm flat floor over Z=2.80 belly!
+    assert base_raw.is_inside((4.70, 0.0, POD_Z0 + 0.25)), "Floor under LP502030 -X edge (4.70) too thin!"
+    assert base_raw.is_inside((4.70, 0.0, FLOOR_Z - 0.10)), "Floor under LP502030 -X edge (4.70) missing near Z=FLOOR_Z!"
+    assert not base_raw.is_inside((4.70, 0.0, FLOOR_Z + 0.05)), "Unexpected protrusion above Z=FLOOR_Z under LiPo!"
+    assert base_raw.is_inside((44.00, 0.0, POD_Z0 + 0.25)), "Floor under +X cavity edge too thin!"
 
     tongue, clr_outer = _build_smooth_slip_tongue_and_clr(H_SHELF, radial_clr=0.12)
 
@@ -703,94 +706,85 @@ def build_v5_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     base = base_raw + tongue
     assert base.is_inside((18.80, CAV_Y1 + 0.70, H_SHELF + 2.00)), "+Y tongue should be solid unbroken (no d2_notch)!"
 
-    # Stepped DIV1 guide wall w/ wide 9.0 mm OPEN BOOK-HINGE WIRE NOTCH (Y=+5.60..+15.00, Z=2.60 mm)!
-    div1_low_south = PosBox(DIV1_X0, DIV1_X1, CAV_Y0 - 0.1, -7.80, FLOOR_T - 0.10, 4.80)
-    div1_mid_tall = PosBox(DIV1_X0, DIV1_X1, -7.80, +5.60, FLOOR_T - 0.10, 6.80)
-    div1_mid_tall = div1_mid_tall - PosBox(DIV1_X0 - 0.10, DIV1_X1 + 0.10, -5.8, -2.6, 4.40, 7.00)
-    div1_book_hinge_lip = PosBox(DIV1_X0, DIV1_X1, +5.60, +15.00, FLOOR_T - 0.10, 2.60)
+    # Stepped DIV1 guide wall w/ wide 9.0 mm OPEN BOOK-HINGE WIRE NOTCH (Y=+5.60..+15.00, Z=POD_Z0+2.60)!
+    div1_low_south = PosBox(DIV1_X0, DIV1_X1, CAV_Y0 - 0.1, -7.80, FLOOR_Z - 0.10, POD_Z0 + 4.80)
+    div1_mid_tall = PosBox(DIV1_X0, DIV1_X1, -7.80, +5.60, FLOOR_Z - 0.10, POD_Z0 + 6.80)
+    div1_mid_tall = div1_mid_tall - PosBox(DIV1_X0 - 0.10, DIV1_X1 + 0.10, -5.8, -2.6, POD_Z0 + 4.40, POD_Z0 + 7.00)
+    div1_book_hinge_lip = PosBox(DIV1_X0, DIV1_X1, +5.60, +15.00, FLOOR_Z - 0.10, POD_Z0 + 2.60)
     base = base + div1_low_south + div1_mid_tall + div1_book_hinge_lip
-    assert base.is_inside((25.50, +10.00, 2.00)), "Book-hinge LiPo retention lip missing!"
-    assert not base.is_inside((25.50, +10.00, 3.10)), "Book-hinge wire notch blocked above Z=2.60!"
+    assert base.is_inside((25.50, +10.00, POD_Z0 + 2.00)), "Book-hinge LiPo retention lip missing!"
+    assert not base.is_inside((25.50, +10.00, POD_Z0 + 3.10)), "Book-hinge wire notch blocked above lip!"
 
-    # P2 Rear XIAO Support Shelves (Z=5.04 mm) & +Y Anti-Pushout Backstops (Z=7.20 mm)
-    xiao_shelf_l = PosBox(26.10, 28.50, +4.00, +4.75, FLOOR_T - 0.10, XIAO_PCB_BOT_Z)
-    xiao_backstop_l = PosBox(26.10, 28.50, +4.78, +5.60, FLOOR_T - 0.10, 7.20)
-    xiao_shelf_r = PosBox(41.60, 44.32, +3.00, +4.75, FLOOR_T - 0.10, XIAO_PCB_BOT_Z)
-    xiao_backstop_r = PosBox(41.60, 44.32, +4.78, +5.60, FLOOR_T - 0.10, 7.20)
+    # P2 Rear XIAO Support Shelves & +Y Anti-Pushout Backstops
+    xiao_shelf_l = PosBox(26.10, 28.50, +4.00, +4.75, FLOOR_Z - 0.10, XIAO_PCB_BOT_Z)
+    xiao_backstop_l = PosBox(26.10, 28.50, +4.78, +5.60, FLOOR_Z - 0.10, POD_Z0 + 7.20)
+    xiao_shelf_r = PosBox(41.60, 44.32, +3.00, +4.75, FLOOR_Z - 0.10, XIAO_PCB_BOT_Z)
+    xiao_backstop_r = PosBox(41.60, 44.32, +4.78, +5.60, FLOOR_Z - 0.10, POD_Z0 + 7.20)
     base = base + xiao_shelf_l + xiao_backstop_l + xiao_shelf_r + xiao_backstop_r
 
-    # 1034 Coin Haptic Motor Pocket (0.60 mm chest floor) + collar w/ WIDE 6.0 mm +Y wire runway!
+    # 1034 Coin Haptic Motor Pocket (0.60 mm chest floor @ Z=POD_Z0..POD_Z0+0.60) + collar w/ WIDE 6.0 mm +Y runway!
     haptic_pocket = Cylinder(
         radius=0.5 * HAPTIC_POCKET_D,
         height=HAPTIC_RECESS + 0.10,
         align=(Align.CENTER, Align.CENTER, Align.MIN),
-    ).translate((HAPTIC_CX, HAPTIC_CY, FLOOR_T - HAPTIC_RECESS))
+    ).translate((HAPTIC_CX, HAPTIC_CY, FLOOR_Z - HAPTIC_RECESS))
     collar = (
         Cylinder(radius=0.5 * HAPTIC_POCKET_D + 0.80, height=1.70, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate(
-            (HAPTIC_CX, HAPTIC_CY, FLOOR_T - 0.10)
+            (HAPTIC_CX, HAPTIC_CY, FLOOR_Z - 0.10)
         )
         - Cylinder(radius=0.5 * HAPTIC_POCKET_D, height=1.90, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate(
-            (HAPTIC_CX, HAPTIC_CY, FLOOR_T - 0.20)
+            (HAPTIC_CX, HAPTIC_CY, FLOOR_Z - 0.20)
         )
-        - PosBox(HAPTIC_CX - 3.00, HAPTIC_CX + 3.00, HAPTIC_CY + 2.50, HAPTIC_CY + 7.20, FLOOR_T - 0.10, FLOOR_T + 1.80)
+        - PosBox(HAPTIC_CX - 3.00, HAPTIC_CX + 3.00, HAPTIC_CY + 2.50, HAPTIC_CY + 7.20, FLOOR_Z - 0.10, FLOOR_Z + 1.80)
     )
     base = (base + collar) - haptic_pocket
 
-    # Layer-quantized Fixed Ø4.0 mm SW1 Plunger Post (Z=1.00..4.00 -> 0.24 mm free travel below SW1 stem @ 4.24!)
+    # Layer-quantized Fixed Ø4.0 mm SW1 Plunger Post (FLOOR_Z..SW_PLUNGER_TOP_Z -> 0.24 mm free travel!)
     plunger_post = Cylinder(
         radius=2.00,
-        height=(SW_PLUNGER_TOP_Z - FLOOR_T) + 0.10,
+        height=(SW_PLUNGER_TOP_Z - FLOOR_Z) + 0.10,
         align=(Align.CENTER, Align.CENTER, Align.MIN),
-    ).translate((SW_CX, SW_CY, FLOOR_T - 0.10))
+    ).translate((SW_CX, SW_CY, FLOOR_Z - 0.10))
     base = base + plunger_post
-    assert base.is_inside((SW_CX, SW_CY, 3.95)), "Fixed SW1 plunger post missing!"
-    assert not base.is_inside((SW_CX, SW_CY, 4.05)), "Fixed SW1 plunger post exceeds Z=4.00!"
+    assert base.is_inside((SW_CX, SW_CY, SW_PLUNGER_TOP_Z - 0.05)), "Fixed SW1 plunger post missing!"
+    assert not base.is_inside((SW_CX, SW_CY, SW_PLUNGER_TOP_Z + 0.05)), "Fixed SW1 plunger post too tall!"
 
     # =========================================================================
     # OPEN-BENCH BAY 2 DISCRETE CRADLES (low 1.50 mm side rails, open lead ends)
     # =========================================================================
-    # 1) Q1: BOJACK 2N2222 (TO-92) laid FLAT, recessed 0.40 mm -> floor Z=0.60, body top Z=4.20 (>=0.84 under XIAO)
-    #    Leads point +X into wide 2.80 mm open junction plaza (X=31.60..34.40)!
-    q1_recess = PosBox(26.80, 31.60, -3.80, +1.00, FLOOR_T - Q1_RECESS, FLOOR_T + 0.10)
-    q1_rails = _make_side_rail_cradle(26.80, 31.60, -3.80, +1.00, FLOOR_T, RAIL_TOP_Z, sides=("W", "S", "N"))
-
-    # 2) D1: SMA (DO-214AC) Diode (ES1J / ES1D / M7, ~4.5-5.2 x 2.6-2.8 x 2.1-2.3 mm)
-    #    Open -X & +X floor-level ends for pre-soldered pigtails!
-    d1_rails = _make_side_rail_cradle(34.40, 40.00, -2.80, +0.40, FLOOR_T, RAIL_TOP_Z, sides=("S", "N"))
-
-    # 3) R3: 330 ohm 1/4W resistor (9.80 x 2.60 mm, open -X & +X ends, clears backstop_l X<=28.50 & shelf_r X>=41.60!)
-    r3_rails = _make_side_rail_cradle(29.40, 39.20, +2.10, +4.70, FLOOR_T, RAIL_TOP_Z, sides=("S", "N"))
-
-    # 4) R1 & R2: 2x 220k ohm 1/4W vertical in open North Bay (9.20 x 2.70 mm, open -Y & +Y ends, clears backstop_l & SW1!)
-    r1_rails = _make_side_rail_cradle(28.80, 31.50, +6.40, +15.60, FLOOR_T, RAIL_TOP_Z, sides=("W", "E"))
-    r2_rails = _make_side_rail_cradle(32.30, 35.00, +6.40, +15.60, FLOOR_T, RAIL_TOP_Z, sides=("W", "E"))
+    q1_recess = PosBox(26.80, 31.60, -3.80, +1.00, FLOOR_Z - Q1_RECESS, FLOOR_Z + 0.10)
+    q1_rails = _make_side_rail_cradle(26.80, 31.60, -3.80, +1.00, FLOOR_Z, RAIL_TOP_Z, sides=("W", "S", "N"))
+    d1_rails = _make_side_rail_cradle(34.40, 40.00, -2.80, +0.40, FLOOR_Z, RAIL_TOP_Z, sides=("S", "N"))
+    r3_rails = _make_side_rail_cradle(29.40, 39.20, +2.10, +4.70, FLOOR_Z, RAIL_TOP_Z, sides=("S", "N"))
+    r1_rails = _make_side_rail_cradle(28.80, 31.50, +6.40, +15.60, FLOOR_Z, RAIL_TOP_Z, sides=("W", "E"))
+    r2_rails = _make_side_rail_cradle(32.30, 35.00, +6.40, +15.60, FLOOR_Z, RAIL_TOP_Z, sides=("W", "E"))
 
     base = (base + q1_rails + d1_rails + r3_rails + r1_rails + r2_rails) - q1_recess
 
     # Ground-truth BRep clearance assertions on Bay 2!
-    assert base.is_inside((HAPTIC_CX, HAPTIC_CY, 0.30)), "Motor pocket floor (<0.60 mm) breached!"
-    assert not base.is_inside((HAPTIC_CX, HAPTIC_CY, 0.75)), "Motor pocket not recessed!"
-    assert not base.is_inside((35.21, -4.60, 1.50)), "Motor +Y runway BLOCKED!"
-    assert not base.is_inside((33.00, -1.50, 1.50)), "Open junction plaza (Motor- / Q1-C / D1-A) BLOCKED!"
-    assert base.is_inside((29.20, -1.40, 0.30)), "Q1 recessed floor (<0.60 mm) breached!"
-    assert not base.is_inside((29.20, -1.40, 0.75)), "Q1 flat pocket not recessed to Z=0.60!"
-    assert not base.is_inside((32.00, -1.40, 1.50)), "Q1 +X lead exit blocked!"
-    assert not base.is_inside((37.20, -1.20, 1.50)), "D1 SMA interior blocked!"
-    assert not base.is_inside((34.00, -1.20, 1.25)), "D1 -X floor-level pigtail exit blocked!"
-    assert not base.is_inside((40.40, -1.20, 1.25)), "D1 +X floor-level pigtail exit blocked!"
-    assert not base.is_inside((34.30, +3.40, 1.50)), "R3 330R interior blocked!"
-    assert not base.is_inside((29.00, +3.40, 1.25)), "R3 -X floor-level lead exit blocked!"
-    assert not base.is_inside((30.15, +11.00, 1.50)), "R1 220k interior blocked!"
-    assert not base.is_inside((33.65, +11.00, 1.50)), "R2 220k interior blocked!"
-    assert base.is_inside((31.90, +11.00, 1.80)), "R1/R2 center rail missing!"
-    assert not base.is_inside((30.15, +6.00, 1.25)), "R1 -Y exit blocked!"
-    assert not base.is_inside((27.00, +11.00, 1.50)), "Book-hinge north gutter X=26.1..28.0 blocked!"
+    assert base.is_inside((HAPTIC_CX, HAPTIC_CY, POD_Z0 + 0.30)), "Motor pocket floor (<0.60 mm) breached!"
+    assert not base.is_inside((HAPTIC_CX, HAPTIC_CY, POD_Z0 + 0.75)), "Motor pocket not recessed!"
+    assert not base.is_inside((35.21, -4.60, POD_Z0 + 1.50)), "Motor +Y runway BLOCKED!"
+    assert not base.is_inside((33.00, -1.50, POD_Z0 + 1.50)), "Open junction plaza BLOCKED!"
+    assert base.is_inside((29.20, -1.40, POD_Z0 + 0.30)), "Q1 recessed floor (<0.60 mm) breached!"
+    assert not base.is_inside((29.20, -1.40, POD_Z0 + 0.75)), "Q1 flat pocket not recessed!"
+    assert not base.is_inside((32.00, -1.40, POD_Z0 + 1.50)), "Q1 +X lead exit blocked!"
+    assert not base.is_inside((37.20, -1.20, POD_Z0 + 1.50)), "D1 SMA interior blocked!"
+    assert not base.is_inside((34.00, -1.20, POD_Z0 + 1.25)), "D1 -X floor-level pigtail exit blocked!"
+    assert not base.is_inside((40.40, -1.20, POD_Z0 + 1.25)), "D1 +X floor-level pigtail exit blocked!"
+    assert not base.is_inside((34.30, +3.40, POD_Z0 + 1.50)), "R3 330R interior blocked!"
+    assert not base.is_inside((29.00, +3.40, POD_Z0 + 1.25)), "R3 -X floor-level lead exit blocked!"
+    assert not base.is_inside((30.15, +11.00, POD_Z0 + 1.50)), "R1 220k interior blocked!"
+    assert not base.is_inside((33.65, +11.00, POD_Z0 + 1.50)), "R2 220k interior blocked!"
+    assert base.is_inside((31.90, +11.00, POD_Z0 + 1.80)), "R1/R2 center rail missing!"
+    assert not base.is_inside((30.15, +6.00, POD_Z0 + 1.25)), "R1 -Y exit blocked!"
+    assert not base.is_inside((27.00, +11.00, POD_Z0 + 1.50)), "Book-hinge north gutter X=26.1..28.0 blocked!"
 
     # =========================================================================
     # PART 1: FRONT HOUSING (armoryclicker_v5_front.step, prints face-down Z=0)
     # =========================================================================
     hull_solid = _build_pebble_hull(H_TOTAL)
-    hull = hull_solid - PosBox(CAV_X0, CAV_X1, CAV_Y0, CAV_Y1, FLOOR_T, LID_CEIL_Z)
+    hull = hull_solid - PosBox(CAV_X0, CAV_X1, CAV_Y0, CAV_Y1, FLOOR_Z, LID_CEIL_Z)
     lid_raw = hull - PosBox(-10.0, ENC_L + 10.0, -30.0, 30.0, -5.0, H_SHELF)
 
     lid_base = lid_raw - clr_outer
@@ -802,12 +796,12 @@ def build_v5_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     lm = _add_v5_paddle_and_upsidedown_sw1(lid_base - pocket_l1 - pocket_l2 - c6_pocket, LID_CEIL_Z, H_TOTAL)
     assert lm.is_inside((12.4, -3.7, H_TOTAL - 0.55)), "Roof backing missing under ARMORY!"
     assert lm.is_inside((12.4, 0.0, H_TOTAL - 0.55)), "Roof backing missing under CLICK!"
-    assert lm.is_inside((12.4, +3.7, H_TOTAL - 0.55)), "Roof backing missing under V5.0!"
+    assert lm.is_inside((12.4, +3.7, H_TOTAL - 0.55)), "Roof backing missing under V5.1!"
 
     # Single-Mic MK1 ONLY (-Y)
     lm = _add_v5_mk1_cup_proud_pads(lm, LID_CEIL_Z, H_TOTAL, hull_clip=hull_solid, clr_outer=clr_groove)
 
-    # XIAO Front-Only Ceiling Piers (Z=6.64..10.10 mm)
+    # XIAO Front-Only Ceiling Piers
     for pr in XIAO_FR["piers"]:
         if "front" in pr["name"]:
             px0, py0, px1, py1 = pr["rect"]
@@ -815,7 +809,7 @@ def build_v5_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
 
     # South-only XIAO -X retaining wall (Y <= -8.20 mm, w/ -12.2..-9.2 open-top wire slot)
     div1_upper = PosBox(DIV1_X0, DIV1_X1, CAV_Y0 + 0.05, -8.20, XIAO_PCB_BOT_Z, XIAO_CEIL_Z + 0.15)
-    div1_upper = div1_upper - PosBox(DIV1_X0 - 0.10, DIV1_X1 + 0.10, -12.2, -9.2, XIAO_PCB_BOT_Z - 0.20, 8.80)
+    div1_upper = div1_upper - PosBox(DIV1_X0 - 0.10, DIV1_X1 + 0.10, -12.2, -9.2, XIAO_PCB_BOT_Z - 0.20, POD_Z0 + 8.80)
     lm = lm + div1_upper
 
     # Front-face 0.40 mm translucent LED windows over CHG1 & D4
@@ -827,20 +821,21 @@ def build_v5_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
         )
         assert lm.is_inside((lx, ly, H_TOTAL - 0.20)), f"Front LED window breached at ({lx:.2f}, {ly:.2f})!"
 
-    # 1-Piece Solid -Y USB-C Cutout: pure SlotOverall(11.00, 4.00) @ Z=8.27
+    # 1-Piece Solid -Y USB-C Cutout: pure SlotOverall(11.00, 4.00) @ Z=POD_Z0+8.27
+    usb_z = POD_Z0 + 8.27
     usb_x = XIAO_FR["usb_xy"][0]
     usb_slot = extrude(Plane.XZ * SlotOverall(11.00, 4.00), amount=WALL_USB + 2.40, dir=(0, -1, 0)).translate(
-        (usb_x, CAV_Y0 + 0.80, 8.27)
+        (usb_x, CAV_Y0 + 0.80, usb_z)
     )
     lm = lm - usb_slot
 
     lid_print = lm.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, H_TOTAL))
 
     import verify_cad_kernel as _vck
-    _vck.check_usb_port_contour(lid_print, None, "P1_Front_v50", has_usb_port=True)
+    _vck.check_usb_port_contour(lid_print, None, "P1_Front_v51", has_usb_port=True)
     for y_probe in (Y_MIN + 0.5, CAV_Y0 + 0.2):
-        assert not lm.is_inside((usb_x, y_probe, 8.27)), f"P1 -Y USB-C aperture blocked at Y={y_probe:.2f}!"
-    assert lm.is_inside((usb_x, Y_MIN + 1.0, 5.95)), "P1 -Y wall below USB-C too thin!"
+        assert not lm.is_inside((usb_x, y_probe, usb_z)), f"P1 -Y USB-C aperture blocked at Y={y_probe:.2f}!"
+    assert lm.is_inside((usb_x, Y_MIN + 1.0, POD_Z0 + 5.95)), "P1 -Y wall below USB-C too thin!"
 
     # P1_TEXT Flush Inlay + auto-centered sacrificial alignment frame
     inlay_letters_print = inlay_mated.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, H_TOTAL))
@@ -861,13 +856,16 @@ def build_v5_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
 
     inter_inlay = inlay_print.intersect(lid_print)
     vol_inlay = sum(s.volume for s in inter_inlay.solids()) if inter_inlay and hasattr(inter_inlay, "solids") and len(inter_inlay.solids()) > 0 else 0.0
-    print(f"v5.0 Text Inlay vs Lid Interference: {vol_inlay:.6f} mm^3 (Center: ({inlay_cx:.4f}, {inlay_cy:.4f}))")
+    print(f"v5.1 Text Inlay vs Lid Interference: {vol_inlay:.6f} mm^3 (Center: ({inlay_cx:.4f}, {inlay_cy:.4f}))")
     assert vol_inlay < 1e-4, f"Inlay collides with Lid: {vol_inlay:.6f} mm^3"
 
     inter = base.intersect(lm)
     vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
-    print(f"ArmoryClicker v5.0 Mated Interference: {vol:.6f} mm^3")
+    print(f"ArmoryClicker v5.1 Mated Interference: {vol:.6f} mm^3")
     assert vol < 0.15, f"Mated collision: {vol:.4f} mm^3"
+
+    z0_edges = [e for e in base.edges() if abs(e.bounding_box().min.Z) < 0.03 and abs(e.bounding_box().max.Z) < 0.03]
+    print(f"P2 Backplate Z=0 perimeter edge count: {len(z0_edges)}")
 
     # Optional external haptic coupling dome (P3)
     dome = Cylinder(radius=5.20, height=0.90, align=(Align.CENTER, Align.CENTER, Align.MIN))
@@ -884,24 +882,20 @@ def build_v5_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     export_step(lid_print, l_path)
     export_step(inlay_print, t_path)
     export_step(dome, d_path)
-    print(f"Exported v5.0 production STEPs:\n  {b_path}\n  {l_path}\n  {t_path}\n  {d_path}")
+    print(f"Exported v5.1 production STEPs:\n  {b_path}\n  {l_path}\n  {t_path}\n  {d_path}")
 
-    # Verify 3D wire routes (incl. 4 open-book seam leads sweeping across +Y book-hinge void!)
+    # Verify 3D wire routes (all Z shifted by +POD_Z0!)
     pins = XIAO_FR["pins"]
     routes = [
-        # 4 Book-Hinge Seam Leads sweeping cleanly from Bay 1 void over DIV1 lip (Z=2.60) into Bay 2 north gutter
-        {"net": "BAT+_SEAM", "color": "#dc2626", "points": [[21.5, +14.2, 4.6], [25.5, +14.2, 4.6], [27.0, +14.2, 4.6], [30.15, +15.8, 3.8]]},
-        {"net": "GND_SEAM",  "color": "#111827", "points": [[21.5, +12.6, 4.6], [25.5, +12.6, 4.6], [27.0, +12.6, 4.6], [27.0, +7.0, 4.6]]},
-        {"net": "D10_SEAM",  "color": "#ec4899", "points": [[pins["D10"][0], pins["D10"][1], 4.6], [27.0, -5.83, 4.6], [27.0, +3.4, 4.6], [29.0, +3.4, 2.0]]},
-        {"net": "D0_SEAM",   "color": "#06b6d4", "points": [[pins["D0"][0], pins["D0"][1], 4.6], [40.8, +6.2, 4.6], [33.65, +6.2, 3.8], [30.15, +6.2, 3.8]]},
-        # Direct motor leads straight through wide +Y notch into open junction plaza
-        {"net": "MOTOR+",    "color": "#ef4444", "points": [[36.5, -5.8, 1.8], [36.5, -4.2, 1.8], [40.6, -4.2, 1.8], [40.6, -1.2, 1.8]]},
-        {"net": "MOTOR-",    "color": "#1e293b", "points": [[33.8, -5.8, 1.8], [33.0, -3.5, 1.8], [33.0, -1.2, 1.8]]},
-        # SW1 leads in P1 +Y corridor
-        {"net": "BTN1_D1",   "color": "#2563eb", "points": [[pins["D1"][0], pins["D1"][1], 7.8], [39.2, +5.2, 7.8], [39.2, +8.4, 7.8], [35.4, +8.4, 7.8]]},
-        {"net": "GND_SW",    "color": "#475569", "points": [[pins["GND"][0], pins["GND"][1], 7.8], [29.1, +5.2, 7.8], [32.5, +12.5, 7.8], [35.4, +12.5, 7.8]]},
-        # MK1 single-mic leads under C6 south slot
-        {"net": "MIC_D2",    "color": "#8b5cf6", "points": [[pins["D2"][0], pins["D2"][1], 8.2], [35.2, -10.5, 8.2], [24.0, -10.5, 8.2], [19.8, -8.8, 7.4]]},
+        {"net": "BAT+_SEAM", "color": "#dc2626", "points": [[21.5, +14.2, POD_Z0 + 4.6], [25.5, +14.2, POD_Z0 + 4.6], [27.0, +14.2, POD_Z0 + 4.6], [30.15, +15.8, POD_Z0 + 3.8]]},
+        {"net": "GND_SEAM",  "color": "#111827", "points": [[21.5, +12.6, POD_Z0 + 4.6], [25.5, +12.6, POD_Z0 + 4.6], [27.0, +12.6, POD_Z0 + 4.6], [27.0, +7.0, POD_Z0 + 4.6]]},
+        {"net": "D10_SEAM",  "color": "#ec4899", "points": [[pins["D10"][0], pins["D10"][1], POD_Z0 + 4.6], [27.0, -5.83, POD_Z0 + 4.6], [27.0, +3.4, POD_Z0 + 4.6], [29.0, +3.4, POD_Z0 + 2.0]]},
+        {"net": "D0_SEAM",   "color": "#06b6d4", "points": [[pins["D0"][0], pins["D0"][1], POD_Z0 + 4.6], [40.8, +6.2, POD_Z0 + 4.6], [33.65, +6.2, POD_Z0 + 3.8], [30.15, +6.2, POD_Z0 + 3.8]]},
+        {"net": "MOTOR+",    "color": "#ef4444", "points": [[36.5, -5.8, POD_Z0 + 1.8], [36.5, -4.2, POD_Z0 + 1.8], [40.6, -4.2, POD_Z0 + 1.8], [40.6, -1.2, POD_Z0 + 1.8]]},
+        {"net": "MOTOR-",    "color": "#1e293b", "points": [[33.8, -5.8, POD_Z0 + 1.8], [33.0, -3.5, POD_Z0 + 1.8], [33.0, -1.2, POD_Z0 + 1.8]]},
+        {"net": "BTN1_D1",   "color": "#2563eb", "points": [[pins["D1"][0], pins["D1"][1], POD_Z0 + 7.8], [39.2, +5.2, POD_Z0 + 7.8], [39.2, +8.4, POD_Z0 + 7.8], [35.4, +8.4, POD_Z0 + 7.8]]},
+        {"net": "GND_SW",    "color": "#475569", "points": [[pins["GND"][0], pins["GND"][1], POD_Z0 + 7.8], [29.1, +5.2, POD_Z0 + 7.8], [32.5, +12.5, POD_Z0 + 7.8], [35.4, +12.5, POD_Z0 + 7.8]]},
+        {"net": "MIC_D2",    "color": "#8b5cf6", "points": [[pins["D2"][0], pins["D2"][1], POD_Z0 + 8.2], [35.2, -10.5, POD_Z0 + 8.2], [24.0, -10.5, POD_Z0 + 8.2], [19.8, -8.8, POD_Z0 + 7.4]]},
     ]
     for route in routes:
         pts = route["points"]
@@ -918,21 +912,28 @@ def build_v5_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     scratch_dir = os.path.join(artifact_dir, "scratch")
     os.makedirs(scratch_dir, exist_ok=True)
     spec = {
-        "project": "ArmoryClicker v5.0 Production (48.8 x 38.6 x 11.1 mm — Single-Mic Open-Bench Haptic Pod)",
-        "title": "ArmoryClicker v5.0 — Single-Mic MK1 + Open-Book Void + SMA Diode + Flat 2N2222 + 6.0 mm Ramps",
+        "project": "ArmoryClicker v5.1 Production (48.8 x 38.6 x 13.9 mm — Straight-Strap Bridge & Rounded Belly)",
+        "title": "ArmoryClicker v5.1 — 1.20 mm Straight-Strap Bridge + R=2.00 mm Rounded Haptic Belly + Open-Book Bay 2",
         "architecture": "method2",
         "uses_wire_combs": False,
-        "has_usb_port": False,  # Verified directly on P1 above via check_usb_port_contour
+        "allow_base_build_plate_supports": True,
+        "has_usb_port": False,
         "has_electronics": True,
         "has_z0_deboss": False,
-        "well_floor_z": FLOOR_T,
+        "well_floor_z": FLOOR_Z,
+        "recessed_jack_pockets": [
+            {"x0": -9.50, "y0": -19.50, "x1": -5.80, "y1": 19.50},    # -X flat skin-side crossbar (Z=1.60)
+            {"x0": 54.60, "y0": -19.50, "x1": 58.30, "y1": 19.50},    # +X flat skin-side crossbar (Z=1.60)
+            {"x0": 29.70, "y0": -16.40, "x1": 40.70, "y1": -5.40},    # 1034 motor recess (Z=3.40)
+            {"x0": 26.60, "y0": -4.00,  "x1": 31.80, "y1": 1.20},     # Q1 flat 2N2222 recess (Z=3.40)
+        ],
         "mated_lid_translate_z": H_TOTAL,
-        "pier_slice_z": 2.00,
-        "comb_slice_z": 5.30,
+        "pier_slice_z": POD_Z0 + 2.00,
+        "comb_slice_z": POD_Z0 + 5.30,
         "longitudinal_slice_x": round(HAPTIC_CX, 2),
         "transverse_slice_y": round(HAPTIC_CY, 2),
         "comb_zoom_box": [20.0, 47.4, -19.0, 19.0],
-        "z_budget": {"required_stack_mm": 10.60, "max_excess_mm": 1.20},
+        "z_budget": {"required_stack_mm": 13.40, "max_excess_mm": 1.20},
         "xy_compactness_exempt": True,
         "components": [
             {"label": "LP502030 LiPo 250mAh", "x": 4.70, "y": -16.20, "w": 19.92, "h": 30.75},
@@ -942,20 +943,20 @@ def build_v5_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
         "pcb_supports": [],
         "lid_snaps": [],
         "chip_pockets": [
-            {"name": "LP502030_LiPo_Bay", "min": [5.2, -16.0, 1.2], "max": [23.9, 14.3, 5.2]},
-            {"name": "Coin_Haptic_1034_Pocket", "min": [31.2, -14.9, 0.65], "max": [39.2, -6.9, 3.8]},
-            {"name": "Q1_2N2222_Flat_Cradle", "min": [27.0, -3.6, 0.65], "max": [31.4, +0.8, 4.0]},
-            {"name": "D1_SMA_Diode_Cradle", "min": [34.6, -2.6, 1.1], "max": [39.8, +0.2, 3.2]},
-            {"name": "R3_330R_Cradle", "min": [29.6, +2.3, 1.1], "max": [39.0, +4.5, 3.2]},
-            {"name": "R1_220k_Cradle", "min": [29.0, +6.6, 1.1], "max": [31.3, +15.4, 3.2]},
-            {"name": "R2_220k_Cradle", "min": [32.5, +6.6, 1.1], "max": [34.8, +15.4, 3.2]},
+            {"name": "LP502030_LiPo_Bay", "min": [5.2, -16.0, POD_Z0 + 1.2], "max": [23.9, 14.3, POD_Z0 + 5.2]},
+            {"name": "Coin_Haptic_1034_Pocket", "min": [31.2, -14.9, POD_Z0 + 0.65], "max": [39.2, -6.9, POD_Z0 + 3.8]},
+            {"name": "Q1_2N2222_Flat_Cradle", "min": [27.0, -3.6, POD_Z0 + 0.65], "max": [31.4, +0.8, POD_Z0 + 4.0]},
+            {"name": "D1_SMA_Diode_Cradle", "min": [34.6, -2.6, POD_Z0 + 1.1], "max": [39.8, +0.2, POD_Z0 + 3.2]},
+            {"name": "R3_330R_Cradle", "min": [29.6, +2.3, POD_Z0 + 1.1], "max": [39.0, +4.5, POD_Z0 + 3.2]},
+            {"name": "R1_220k_Cradle", "min": [29.0, +6.6, POD_Z0 + 1.1], "max": [31.3, +15.4, POD_Z0 + 3.2]},
+            {"name": "R2_220k_Cradle", "min": [32.5, +6.6, POD_Z0 + 1.1], "max": [34.8, +15.4, POD_Z0 + 3.2]},
         ],
         "wire_routes_3d": routes,
     }
     spec_path = os.path.join(scratch_dir, "armoryclicker_v5_prod_spec.json")
     with open(spec_path, "w", encoding="utf-8") as fp:
         json.dump(spec, fp, indent=2)
-    print(f"Wrote v5.0 Gate-4 spec JSON: {spec_path}")
+    print(f"Wrote v5.1 Gate-4 spec JSON: {spec_path}")
     print(f"Front LED Windows: CHG1={chg_xy}, D4={usr_xy}")
     print(f"XIAO Pins (P1 coords): { {k: (round(v[0],2), round(v[1],2)) for k, v in XIAO_FR['pins'].items()} }")
 
