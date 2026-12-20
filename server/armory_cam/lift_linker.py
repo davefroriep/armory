@@ -53,7 +53,7 @@ MAX_VERIFIED_CACHE_KEYS = 48
 DEFAULT_DAILY_SPEND_CAP_USD = 2.00
 MODEL_RATES_PER_M: dict[str, tuple[float, float]] = {
     "gemini-flash-latest": (0.50, 3.00),
-    "gemini-pro-latest": (2.50, 15.00),
+    "gemini-pro-latest": (2.00, 12.00),
 }
 _CACHE_LOCK = threading.RLock()
 _USAGE_LOCK = threading.Lock()

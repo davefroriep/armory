@@ -29,10 +29,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import base64
 import concurrent.futures
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -62,6 +64,14 @@ GEMINI_HTTP_TIMEOUT_MS = 240_000  # 4 minutes (HttpOptions.timeout is in millise
 HOME_PLATE_DENOMS_LB: tuple[float, ...] = (45.0, 25.0, 10.0, 5.0, 2.5, 1.25)
 HOME_PLATE_SET = set(HOME_PLATE_DENOMS_LB)
 STANDARD_BAR_TARE_LB = 45.0
+SMITH_BAR_TARE_LB = 50.0  # per D088
+OWNER_REF_SHEET_PATH = Path(r"S:\ArmoryCam\owner_profile\owner_reference_sheet.jpg")
+LEGACY_MODEL_RATES_PER_M: dict[str, tuple[float, float]] = {
+    "gemini-flash-latest": (0.50, 3.00),
+    "gemini-pro-latest": (2.00, 12.00),
+}
+_USAGE_LEDGER_LOCK = threading.Lock()
+_BATCH_CHUNK_MAX_BYTES = 120 * 1024 * 1024  # 120 MB per Batch JSONL upload chunk
 
 VALID_EQUIPS = ("bb", "db", "smith", "cable", "machine", "bw", "other")
 VALID_VENUES = ("home", "commercial", "unknown")
@@ -156,7 +166,8 @@ def solve_home_gym_plates(
     eq = str(equip or "other").lower()
     vn = str(venue or "unknown").lower()
     raw_plates = [round(float(p), 2) for p in (plates_per_side_lb or []) if p is not None and float(p) > 0]
-    tare = float(bar_tare_lb) if bar_tare_lb is not None else (STANDARD_BAR_TARE_LB if eq == "bb" else 0.0)
+    default_tare = STANDARD_BAR_TARE_LB if eq == "bb" else (SMITH_BAR_TARE_LB if eq == "smith" else 0.0)
+    tare = float(bar_tare_lb) if bar_tare_lb is not None else default_tare
 
     if vn == "commercial":
         total = tare + 2.0 * sum(raw_plates) if eq in ("bb", "smith") and raw_plates else None
@@ -164,6 +175,7 @@ def solve_home_gym_plates(
             "solver_applied": False,
             "solver_valid": False,
             "needs_verify": True,
+            "effective_bar_tare_lb": tare,
             "computed_total_lb": round(total, 2) if total is not None else None,
             "normalized_plates_per_side_lb": sorted(raw_plates, reverse=True),
             "invalid_plates_lb": [],
@@ -175,6 +187,7 @@ def solve_home_gym_plates(
             "solver_applied": False,
             "solver_valid": True,
             "needs_verify": False,
+            "effective_bar_tare_lb": 0.0,
             "computed_total_lb": None,
             "normalized_plates_per_side_lb": raw_plates,
             "invalid_plates_lb": [],
@@ -194,10 +207,10 @@ def solve_home_gym_plates(
         else:
             snapped.append(matched)
 
-    # Check common illegal tare assumptions (e.g. home Olympic bar = 45 lb)
+    # Check common illegal tare assumptions (home Olympic bar = 45 lb; reject 0.0 lb on barbell)
     tare_ok = True
     notes: list[str] = []
-    if eq == "bb" and tare not in (45.0, 20.0, 15.0, 25.0, 35.0, 0.0):
+    if eq == "bb" and tare not in (45.0, 20.0, 15.0, 25.0, 35.0):
         tare_ok = False
         notes.append(f"unusual bar tare {tare:g} lb")
     if invalid:
@@ -221,6 +234,7 @@ def solve_home_gym_plates(
         "solver_applied": True,
         "solver_valid": valid,
         "needs_verify": not valid,
+        "effective_bar_tare_lb": tare,
         "computed_total_lb": computed,
         "normalized_plates_per_side_lb": sorted(snapped if not invalid else raw_plates, reverse=True),
         "invalid_plates_lb": invalid,
@@ -229,10 +243,16 @@ def solve_home_gym_plates(
     }
 
 
-def format_plate_math_str(plates_per_side_lb: list[float] | None, bar_tare_lb: float | None, total_lb: float | None) -> str:
+def format_plate_math_str(
+    plates_per_side_lb: list[float] | None,
+    bar_tare_lb: float | None,
+    total_lb: float | None,
+    equip: str = "bb",
+) -> str:
     if not plates_per_side_lb:
         return f"{total_lb:g} lb" if total_lb is not None else "unknown"
-    tare = bar_tare_lb if bar_tare_lb is not None else 45.0
+    default_tare = SMITH_BAR_TARE_LB if str(equip or "").lower() == "smith" else STANDARD_BAR_TARE_LB
+    tare = float(bar_tare_lb) if bar_tare_lb is not None else default_tare
     p_str = ", ".join(f"{float(p):g}" for p in plates_per_side_lb)
     calc = tare + 2.0 * sum(float(p) for p in plates_per_side_lb)
     return f"{tare:g} bar + 2 × [{p_str}] = {calc:g} lb"
@@ -358,7 +378,8 @@ def _detect_sleeve_crops(frame: np.ndarray, equip: str) -> list[tuple[str, np.nd
     model = _get_yolo_pose()
     if model is not None:
         try:
-            res = model.predict(frame, verbose=False, imgsz=640, conf=0.25)
+            with _YOLO_LOCK:
+                res = model.predict(frame, verbose=False, imgsz=640, conf=0.25)
             if res and len(res[0].keypoints) > 0:
                 kpts = res[0].keypoints.xy[0].cpu().numpy()
                 confs = res[0].keypoints.conf[0].cpu().numpy() if res[0].keypoints.conf is not None else None
@@ -371,7 +392,19 @@ def _detect_sleeve_crops(frame: np.ndarray, equip: str) -> list[tuple[str, np.nd
                         pts_ok = pts_ok and float(confs[5]) > 0.25 and float(confs[6]) > 0.25
                     if pts_ok:
                         sh_span = max(float(abs(r_sh[0] - l_sh[0])), float(w) * 0.14)
+                        wrist_span = abs(float(r_wr[0]) - float(l_wr[0]))
                         bar_y = float((l_wr[1] + r_wr[1]) * 0.5)
+                        # Side-view / end-on barbell angle where wrists overlap horizontally
+                        if wrist_span < float(w) * 0.12:
+                            mid_x = float((l_wr[0] + r_wr[0]) * 0.5)
+                            side_out: list[tuple[str, np.ndarray]] = []
+                            for label, frac in (("Side Tight", 0.30), ("Side Wide", 0.52)):
+                                cw = int(max(w * frac, h * (frac * 0.85), 140))
+                                ch = int(max(h * (frac * 0.85), w * frac, 140))
+                                x1 = max(0, min(w - cw, int(mid_x - cw * 0.5)))
+                                y1 = max(0, min(h - ch, int(bar_y - ch * 0.5)))
+                                side_out.append((label, frame[y1:min(h, y1 + ch), x1:min(w, x1 + cw)]))
+                            return side_out
                         # Extend outward past wrists to grab both loaded sleeves
                         left_x = min(float(l_wr[0]), float(r_wr[0])) - sh_span * 0.9
                         right_x = max(float(l_wr[0]), float(r_wr[0])) + sh_span * 0.9
@@ -518,6 +551,7 @@ STAGE2_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "is_lift": {"type": "boolean"},
+        "is_owner": {"type": "boolean"},
         "ex_id": {"type": "string"},
         "ex_name_guess": {"type": "string"},
         "equip": {"type": "string", "enum": list(VALID_EQUIPS)},
@@ -544,6 +578,7 @@ STAGE2_SCHEMA: dict[str, Any] = {
     },
     "required": [
         "is_lift",
+        "is_owner",
         "ex_id",
         "ex_name_guess",
         "equip",
@@ -563,23 +598,93 @@ STAGE2_SYSTEM_BASE = """You are classifying a personal phone video from a lifter
 
 DO NOT classify warm-up vs. working sets and DO NOT comment on rep speed or bar velocity.
 Your ONLY job is:
-1. Determine `is_lift` (true ONLY if a person is actually performing a strength/resistance training exercise or bodyweight lift). Non-gym videos, cardio-only videos, empty gym footage, or walking/resting only => `is_lift=false`, `verdict="NOT_A_LIFT"`, `ex_id="other"`, `set_count=0`, `sets=[]`.
-2. Map the exercise to the SINGLE best canonical `ex_id` from the list below (or `"other"` if genuinely not in the list). Put the plain name in `ex_name_guess`.
-3. Determine `equip` (`bb|db|smith|cable|machine|bw|other`).
-4. Determine `venue`:
+1. Determine `is_owner`: when an owner reference sheet of Dave is provided first, set `is_owner=true` ONLY if the person actively performing the lift matches Dave (or is clearly Dave in his home gym). If the video features a different person (coaching video, YouTube creator, screen recording, friend, or spectator), set `is_owner=false`, `is_lift=false`, `verdict="NOT_A_LIFT"`, `ex_id="other"`, `set_count=0`, `sets=[]`.
+2. Determine `is_lift` (true ONLY if Dave is actually performing a strength/resistance training exercise or bodyweight lift). Non-gym videos, cardio-only videos, empty gym footage, or walking/resting only => `is_lift=false`, `verdict="NOT_A_LIFT"`, `ex_id="other"`, `set_count=0`, `sets=[]`.
+3. Map the exercise to the SINGLE best canonical `ex_id` from the list below (or `"other"` if genuinely not in the list). Put the plain name in `ex_name_guess`.
+4. Determine `equip` (`bb|db|smith|cable|machine|bw|other`).
+5. Determine `venue`:
    - `home`: home basement/garage gym (black/grey stepped iron plates, Rogue-style power rack, Smith machine + cable tower, dark rubber mats, concrete/drywall/basement ceiling).
-   - `commercial`: clearly a commercial/public gym (branded racks, other gym-goers, rows of matching machines, bumper plates, bright retail lighting).
+   - `commercial`: clearly a commercial/public gym or competition meet (branded racks, other gym-goers, rows of matching machines, calibrated IPF kg plates, bumper plates, bright retail lighting).
    - `unknown`: unclear.
-5. Apply the uniform ~0.5s trim boundary standard (D067):
+6. Apply the uniform ~0.5s trim boundary standard (D067):
    - Barbell, Smith Machine, Cable & Weight-Stack Machines: `start_sec` = ~0.5s before bar/plates/stack first move (unrack or first stack lift); `end_sec` = ~0.5s after they settle completely still.
    - Dumbbells, Pull-Ups, Sit-Ups & Bodyweight: `start_sec` = ~0.5s before Rep 1 motion begins; `end_sec` = ~0.5s after final rep finishes.
    - Keep ALL timestamps strictly within `[0.0, video_duration_sec]`.
    - If the clip is already tight (within ~0.5s of start/end), mark `verdict="CLEAN"`. If 3+ seconds of extra idle/setup/walk-away exist, mark `verdict="TRIM_LOOSE"`. If multiple separate sets with rest breaks appear, mark `verdict="MULTI_SET"` and populate `sets[]`.
-6. Count `estimated_reps` accurately (null if not countable or not a lift).
-7. Keep `reason` <= 160 chars.
+7. Count `estimated_reps` accurately (null if not countable or not a lift).
+8. Keep `reason` <= 160 chars.
 
 CANONICAL EXERCISES:
 """
+
+
+def estimate_legacy_cost_usd(model: str, usage: dict[str, int] | None, *, batch: bool = False) -> float:
+    u = usage or {}
+    in_tok = max(0, int(u.get("prompt") or u.get("prompt_tokens") or u.get("promptTokenCount") or 0))
+    out_tok = max(0, int(u.get("output") or u.get("output_tokens") or u.get("candidatesTokenCount") or 0))
+    think_tok = max(0, int(u.get("thoughts") or u.get("thinking_tokens") or u.get("thoughtsTokenCount") or 0))
+    in_rate, out_rate = LEGACY_MODEL_RATES_PER_M.get(str(model or "").strip(), LEGACY_MODEL_RATES_PER_M[STAGE2_MODEL])
+    usd = (in_tok * in_rate + (out_tok + think_tok) * out_rate) / 1_000_000.0
+    if batch:
+        usd *= 0.5
+    return usd
+
+
+def record_legacy_usage(
+    root: Path,
+    *,
+    stage: str,
+    model: str,
+    clip_id: str,
+    usage: dict[str, int] | None,
+    batch: bool = False,
+) -> dict[str, Any]:
+    """Append isolated legacy API usage to ``<root>/legacy_api_usage.jsonl``."""
+    u = usage or {}
+    est_usd = estimate_legacy_cost_usd(model, u, batch=batch)
+    row = {
+        "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "stage": str(stage),
+        "model": str(model),
+        "batch": bool(batch),
+        "clip_id": str(clip_id),
+        "prompt": int(u.get("prompt") or 0),
+        "output": int(u.get("output") or 0),
+        "thoughts": int(u.get("thoughts") or 0),
+        "total": int(u.get("total") or 0),
+        "est_usd": round(est_usd, 6),
+    }
+    p = root / "legacy_api_usage.jsonl"
+    with _USAGE_LEDGER_LOCK:
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            with p.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row) + "\n")
+        except OSError:
+            pass
+    return row
+
+
+def _resolve_media_res_enum(types: Any, media_res: str) -> Any:
+    if not hasattr(types, "MediaResolution"):
+        return None
+    mapping = {
+        "low": types.MediaResolution.MEDIA_RESOLUTION_LOW,
+        "medium": types.MediaResolution.MEDIA_RESOLUTION_MEDIUM,
+        "high": types.MediaResolution.MEDIA_RESOLUTION_HIGH,
+    }
+    return mapping.get(str(media_res or "low").lower().strip(), types.MediaResolution.MEDIA_RESOLUTION_LOW)
+
+
+def _resolve_thinking_enum(types: Any, thinking: str) -> Any:
+    if not hasattr(types, "ThinkingLevel"):
+        return None
+    mapping = {
+        "low": types.ThinkingLevel.LOW,
+        "medium": types.ThinkingLevel.MEDIUM,
+        "high": types.ThinkingLevel.HIGH,
+    }
+    return mapping.get(str(thinking or "medium").lower().strip(), types.ThinkingLevel.MEDIUM)
 
 
 def _extract_usage(resp: Any) -> dict[str, int]:
@@ -884,6 +989,82 @@ def run_stage1b_for_clip(
     return {"stage1b_status": "error", "stage1b_error": str(last_exc)[:240]}
 
 
+def _parse_stage2_response_dict(
+    data: dict[str, Any],
+    *,
+    dur: float,
+    ex_id_set: set[str],
+    usage: dict[str, int],
+    model_version: str | None = None,
+    thumb_rel: str | None = None,
+    video_kb: float = 0.0,
+    used_fps: float = 4.0,
+) -> dict[str, Any]:
+    is_owner = bool(data.get("is_owner", True))
+    is_lift = bool(data.get("is_lift")) and is_owner
+    ex_id = str(data.get("ex_id") or "other").strip()
+    if ex_id not in ex_id_set or not is_lift:
+        ex_id = "other"
+    verdict = str(data.get("verdict") or "NEEDS_HUMAN_REVIEW").upper().strip()
+    if verdict not in VALID_VERDICTS:
+        verdict = "NEEDS_HUMAN_REVIEW"
+    if not is_lift:
+        verdict = "NOT_A_LIFT"
+    equip = str(data.get("equip") or "other").lower().strip()
+    if equip not in VALID_EQUIPS:
+        equip = "other"
+    venue = str(data.get("venue") or "unknown").lower().strip()
+    if venue not in VALID_VENUES:
+        venue = "unknown"
+
+    s_clamped, e_clamped, was_clamped = gvr.clamp_trim_bounds(data.get("start_sec"), data.get("end_sec"), dur)
+    clean_sets = []
+    for st in data.get("sets") or []:
+        ss, ee, _ = gvr.clamp_trim_bounds(st.get("start_sec"), st.get("end_sec"), dur)
+        if ss is not None and ee is not None:
+            clean_sets.append({"start_sec": ss, "end_sec": ee, "reps": st.get("reps")})
+
+    est_reps = data.get("estimated_reps")
+    if est_reps is not None:
+        try:
+            est_reps = int(est_reps)
+        except (TypeError, ValueError):
+            est_reps = None
+    if not is_lift:
+        est_reps = None
+
+    reason = str(data.get("reason") or "").replace("\n", " ").strip()[:160]
+    if not is_owner and not reason.lower().startswith("[not owner]"):
+        reason = f"[Not Owner] {reason}"[:160]
+
+    return {
+        "stage2_status": "done",
+        "stage2_model": STAGE2_MODEL,
+        "stage2_model_version": model_version,
+        "duration_sec": round(dur, 3),
+        "is_owner": is_owner,
+        "is_lift": is_lift,
+        "triage_status": "lift" if is_lift else ("not_owner" if not is_owner else "non_lift"),
+        "ex_id": ex_id,
+        "ex_name_guess": str(data.get("ex_name_guess") or ex_id) if is_lift else ("Not Dave" if not is_owner else "Non-Lift"),
+        "equip": equip if is_lift else "other",
+        "venue": venue,
+        "verdict": verdict,
+        "set_count": int(data.get("set_count") or (1 if is_lift else 0)) if is_lift else 0,
+        "sets": clean_sets if is_lift else [],
+        "start_sec": s_clamped if is_lift else None,
+        "end_sec": e_clamped if is_lift else None,
+        "raw_bounds_clamped": bool(was_clamped),
+        "estimated_reps": est_reps,
+        "confidence": round(max(0.0, min(1.0, float(data.get("confidence") or 0.0))), 3),
+        "reason": reason,
+        "thumb_rel": thumb_rel,
+        "video_kb": round(float(video_kb), 1),
+        "sampled_fps": used_fps,
+        "usage_stage2": usage,
+    }
+
+
 def run_stage2_for_clip(
     client: Any,
     clip: dict[str, Any],
@@ -892,6 +1073,10 @@ def run_stage2_for_clip(
     root: Path = DEFAULT_LEGACY_ROOT,
     *,
     stop_event: threading.Event | None = None,
+    media_res: str = "low",
+    thinking: str = "medium",
+    video_quality: str = "short480_4fps",
+    owner_ref_path: Path | None = OWNER_REF_SHEET_PATH,
 ) -> dict[str, Any]:
     from google.genai import types  # type: ignore
 
@@ -911,6 +1096,7 @@ def run_stage2_for_clip(
     if dur < 1.2:
         return {
             "stage2_status": "done",
+            "is_owner": True,
             "is_lift": False,
             "ex_id": "other",
             "ex_name_guess": "Too short",
@@ -932,9 +1118,9 @@ def run_stage2_for_clip(
         generate_poster_thumb(src, thumb_path)
 
     with tempfile.TemporaryDirectory(prefix="armory_leg_s2_") as td:
-        dst = Path(td) / f"{src.stem}_720p4.mp4"
+        dst = Path(td) / f"{src.stem}_s2.mp4"
         try:
-            mp4_bytes, used_fps, used_h = gvr.compress_video_for_referee(src, dst, dur, quality="720p4")
+            mp4_bytes, used_fps, used_h = gvr.compress_video_for_referee(src, dst, dur, quality=video_quality)
         except (subprocess.TimeoutExpired, subprocess.CalledProcessError, OSError) as exc:
             return {"stage2_status": "error", "stage2_error": f"ffmpeg_transcode_failed: {type(exc).__name__}: {str(exc)[:180]}"}
 
@@ -949,13 +1135,20 @@ def run_stage2_for_clip(
     else:
         part = types.Part.from_bytes(data=mp4_bytes, mime_type="video/mp4")
 
+    contents: list[Any] = []
+    if owner_ref_path is not None and owner_ref_path.exists():
+        contents.append("REFERENCE OWNER (Dave — verify `is_owner=true` ONLY if the lifter matches Dave or is in his home gym):")
+        contents.append(types.Part.from_bytes(data=owner_ref_path.read_bytes(), mime_type="image/jpeg"))
+    contents.append(part)
+
     sys_inst = STAGE2_SYSTEM_BASE + _compact_library_prompt_block(exercises)
     prompt = (
         f"Filename: {clip.get('original_name')}\n"
         f"Date: {clip.get('date')}\n"
-        f"Video duration: {dur:.2f}s (sampled at {used_fps:g} fps, {used_h}p)\n"
+        f"Video duration: {dur:.2f}s (sampled at {used_fps:g} fps, short-edge {used_h}p)\n"
         "Watch the entire clip from 0.0s to the end and classify it."
     )
+    contents.append(prompt)
 
     cfg_kwargs: dict[str, Any] = {
         "system_instruction": sys_inst,
@@ -963,10 +1156,12 @@ def run_stage2_for_clip(
         "response_mime_type": "application/json",
         "response_schema": STAGE2_SCHEMA,
     }
-    if hasattr(types, "MediaResolution"):
-        cfg_kwargs["media_resolution"] = types.MediaResolution.MEDIA_RESOLUTION_HIGH
-    if hasattr(types, "ThinkingConfig") and hasattr(types, "ThinkingLevel"):
-        cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=types.ThinkingLevel.HIGH)
+    mr = _resolve_media_res_enum(types, media_res)
+    if mr is not None:
+        cfg_kwargs["media_resolution"] = mr
+    th = _resolve_thinking_enum(types, thinking)
+    if th is not None and hasattr(types, "ThinkingConfig"):
+        cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=th)
 
     last_exc: Exception | None = None
     for attempt in range(3):
@@ -975,66 +1170,23 @@ def run_stage2_for_clip(
         try:
             resp = client.models.generate_content(
                 model=STAGE2_MODEL,
-                contents=[part, prompt],
+                contents=contents,
                 config=types.GenerateContentConfig(**cfg_kwargs),
             )
             data = json.loads((resp.text or "").strip())
             usage = _extract_usage(resp)
-            is_lift = bool(data.get("is_lift"))
-            ex_id = str(data.get("ex_id") or "other").strip()
-            if ex_id not in ex_id_set:
-                ex_id = "other"
-            verdict = str(data.get("verdict") or "NEEDS_HUMAN_REVIEW").upper().strip()
-            if verdict not in VALID_VERDICTS:
-                verdict = "NEEDS_HUMAN_REVIEW"
-            if not is_lift:
-                verdict = "NOT_A_LIFT"
-            equip = str(data.get("equip") or "other").lower().strip()
-            if equip not in VALID_EQUIPS:
-                equip = "other"
-            venue = str(data.get("venue") or "unknown").lower().strip()
-            if venue not in VALID_VENUES:
-                venue = "unknown"
-
-            s_clamped, e_clamped, was_clamped = gvr.clamp_trim_bounds(data.get("start_sec"), data.get("end_sec"), dur)
-            clean_sets = []
-            for st in data.get("sets") or []:
-                ss, ee, _ = gvr.clamp_trim_bounds(st.get("start_sec"), st.get("end_sec"), dur)
-                if ss is not None and ee is not None:
-                    clean_sets.append({"start_sec": ss, "end_sec": ee, "reps": st.get("reps")})
-
-            est_reps = data.get("estimated_reps")
-            if est_reps is not None:
-                try:
-                    est_reps = int(est_reps)
-                except (TypeError, ValueError):
-                    est_reps = None
-
-            return {
-                "stage2_status": "done",
-                "stage2_model": STAGE2_MODEL,
-                "stage2_model_version": getattr(resp, "model_version", None),
-                "duration_sec": round(dur, 3),
-                "is_lift": is_lift,
-                "triage_status": "lift" if is_lift else "non_lift",
-                "ex_id": ex_id,
-                "ex_name_guess": str(data.get("ex_name_guess") or ex_id),
-                "equip": equip,
-                "venue": venue,
-                "verdict": verdict,
-                "set_count": int(data.get("set_count") or (1 if is_lift else 0)),
-                "sets": clean_sets,
-                "start_sec": s_clamped,
-                "end_sec": e_clamped,
-                "raw_bounds_clamped": bool(was_clamped),
-                "estimated_reps": est_reps,
-                "confidence": round(max(0.0, min(1.0, float(data.get("confidence") or 0.0))), 3),
-                "reason": str(data.get("reason") or "").replace("\n", " ").strip()[:160],
-                "thumb_rel": f"crops/{thumb_path.name}" if thumb_path.exists() else None,
-                "video_kb": round(len(mp4_bytes) / 1024.0, 1),
-                "sampled_fps": used_fps,
-                "usage_stage2": usage,
-            }
+            patch = _parse_stage2_response_dict(
+                data,
+                dur=dur,
+                ex_id_set=ex_id_set,
+                usage=usage,
+                model_version=getattr(resp, "model_version", None),
+                thumb_rel=f"crops/{thumb_path.name}" if thumb_path.exists() else None,
+                video_kb=len(mp4_bytes) / 1024.0,
+                used_fps=used_fps,
+            )
+            record_legacy_usage(root, stage="stage2", model=STAGE2_MODEL, clip_id=str(clip.get("clip_id")), usage=usage, batch=False)
+            return patch
         except Exception as exc:
             if is_spend_cap_error(exc):
                 return {"stage2_status": "pending", "spend_cap_hit": True, "spend_cap_error": str(exc)[:240]}
@@ -1091,10 +1243,63 @@ Dave's home-gym plate inventory (CRITICAL):
 - For dumbbells: report the weight of ONE dumbbell in `estimated_total_lb` and `per_hand_lb` (standard 5–100 lb increments).
 - For bodyweight exercises (pull-up/chin-up/dip with no added belt weight): `estimated_total_lb = 0`.
 - For cables / machines: read the pin position / stack number if visible; otherwise null with `visibility="occluded"`.
-- If the scene is clearly a commercial gym (not Dave's home gym), set `venue_check="commercial"`.
+- If the scene is clearly a commercial gym or powerlifting competition meet (not Dave's home gym), set `venue_check="commercial"`.
+- USAPL / IPF powerlifting meet calibrated kg plates: Red=25 kg, Blue=20 kg, Yellow=15 kg, Green=10 kg, White=5 kg, Black=2.5 kg, Silver=1.25 kg; competition bar = 20 kg + 2.5 kg collars each side (total collars = 5 kg, base = 25 kg). Convert to lb via `round(total_kg * 2.20462 * 2) / 2` and state the exact kg stack in `reason`.
+- Smith machine empty bar at Dave's home gym = 50 lb tare (D088).
 
 If labeled reference images from Dave's own gym are provided first, match plate diameters, thicknesses, and colors strictly against those references.
 Return strictly JSON matching the schema. Keep `reason` <= 160 chars."""
+
+
+def _parse_stage3_response_dict(
+    data: dict[str, Any],
+    *,
+    equip: str,
+    venue: str,
+    sheet_rel: str,
+    refs_used: int,
+    usage: dict[str, int],
+    model_version: str | None = None,
+) -> dict[str, Any]:
+    vcheck = str(data.get("venue_check") or venue).lower().strip()
+    if vcheck not in VALID_VENUES:
+        vcheck = venue
+    eff_venue = vcheck if vcheck != "unknown" else venue
+
+    plates_raw = data.get("plates_per_side_lb") or []
+    bar_tare = data.get("bar_tare_lb")
+    solver = solve_home_gym_plates(plates_raw, bar_tare, equip, eff_venue)
+    eff_tare = solver.get("effective_bar_tare_lb", bar_tare)
+
+    est_total = data.get("estimated_total_lb")
+    if equip in ("bb", "smith") and solver.get("solver_applied") and solver.get("solver_valid") and solver.get("computed_total_lb") is not None:
+        est_total = solver["computed_total_lb"]
+
+    vis = str(data.get("visibility") or "partial").lower().strip()
+    if vis not in VALID_VISIBILITY:
+        vis = "partial"
+
+    return {
+        "stage3_status": "done",
+        "stage3_model": STAGE3_MODEL,
+        "stage3_model_version": model_version,
+        "refs_used": int(refs_used),
+        "venue": eff_venue,
+        "estimated_total_lb": round(float(est_total), 2) if est_total is not None else None,
+        "bar_tare_lb": round(float(eff_tare), 2) if eff_tare is not None else None,
+        "plates_per_side_lb": solver["normalized_plates_per_side_lb"],
+        "per_hand_lb": round(float(data["per_hand_lb"]), 2) if data.get("per_hand_lb") is not None else None,
+        "plate_visibility": vis,
+        "plate_confidence": round(max(0.0, min(1.0, float(data.get("confidence") or 0.0))), 3),
+        "plate_reason": str(data.get("reason") or "").replace("\n", " ").strip()[:160],
+        "plate_crop_rel": sheet_rel,
+        "plate_math_str": format_plate_math_str(solver["normalized_plates_per_side_lb"], eff_tare, est_total, equip=equip),
+        "solver_valid": bool(solver["solver_valid"]),
+        "solver_notes": str(solver.get("notes") or ""),
+        "solver_suggestions_lb": solver.get("suggestions_lb") or [],
+        "needs_verify": bool(solver.get("needs_verify") or vis != "clear" or float(data.get("confidence") or 0.0) < 0.78),
+        "usage_stage3": usage,
+    }
 
 
 def run_stage3_for_clip(
@@ -1104,6 +1309,9 @@ def run_stage3_for_clip(
     *,
     force_sheet: bool = False,
     stop_event: threading.Event | None = None,
+    thinking: str = "high",
+    same_day_context: str = "",
+    all_equip: bool = False,
 ) -> dict[str, Any]:
     from google.genai import types  # type: ignore
 
@@ -1113,6 +1321,30 @@ def run_stage3_for_clip(
     if not clip.get("is_lift"):
         return {"stage3_status": "skipped_non_lift"}
 
+    equip = str(clip.get("equip") or "other").lower().strip()
+    if not all_equip:
+        if equip == "bw":
+            return {
+                "stage3_status": "done",
+                "estimated_total_lb": 0.0,
+                "bar_tare_lb": 0.0,
+                "plates_per_side_lb": [],
+                "per_hand_lb": None,
+                "plate_visibility": "not_applicable",
+                "plate_confidence": 0.99,
+                "plate_math_str": "0 lb (BW)",
+                "solver_valid": True,
+                "needs_verify": False,
+                "plate_reason": "Bodyweight exercise (0 lb added load)",
+            }
+        if equip not in ("bb", "smith", "db"):
+            return {
+                "stage3_status": "skipped_non_plate",
+                "plate_visibility": "not_applicable",
+                "needs_verify": True,
+                "plate_reason": f"Skipped plate AI for {equip} (enter stack weight in UI)",
+            }
+
     src = Path(str(clip["raw_path"]))
     if not src.exists():
         return {"stage3_status": "error", "stage3_error": "raw_file_missing"}
@@ -1120,7 +1352,6 @@ def run_stage3_for_clip(
     dur = float(clip.get("duration_sec") or gvr.probe_duration(src))
     s_sec = float(clip["start_sec"]) if clip.get("start_sec") is not None else 0.0
     e_sec = float(clip["end_sec"]) if clip.get("end_sec") is not None else dur
-    equip = str(clip.get("equip") or "other")
     venue = str(clip.get("venue") or "unknown")
     ex_name = str(clip.get("ex_name_guess") or clip.get("ex_id") or "Lift")
 
@@ -1145,12 +1376,15 @@ def run_stage3_for_clip(
 
     contents.append("TARGET CLIP TO READ:")
     contents.append(types.Part.from_bytes(data=sheet_path.read_bytes(), mime_type="image/jpeg"))
-    contents.append(
+    prompt_txt = (
         f"Exercise: {ex_name} (equip={equip})\n"
         f"Date: {clip.get('date')}\n"
         f"Prior venue guess: {venue}\n"
-        "Count plates carefully on BOTH sides (or read DB/stack/BW load) and return exact JSON."
     )
+    if same_day_context:
+        prompt_txt += f"Earlier sets from this same workout date (for progression context):\n{same_day_context}\n"
+    prompt_txt += "Count plates carefully on BOTH sides (or read DB/stack/BW load) and return exact JSON."
+    contents.append(prompt_txt)
 
     cfg_kwargs: dict[str, Any] = {
         "system_instruction": STAGE3_SYSTEM,
@@ -1160,8 +1394,9 @@ def run_stage3_for_clip(
     }
     if hasattr(types, "MediaResolution"):
         cfg_kwargs["media_resolution"] = types.MediaResolution.MEDIA_RESOLUTION_HIGH
-    if hasattr(types, "ThinkingConfig") and hasattr(types, "ThinkingLevel"):
-        cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=types.ThinkingLevel.HIGH)
+    th = _resolve_thinking_enum(types, thinking)
+    if th is not None and hasattr(types, "ThinkingConfig"):
+        cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=th)
 
     last_exc: Exception | None = None
     for attempt in range(3):
@@ -1175,44 +1410,17 @@ def run_stage3_for_clip(
             )
             data = json.loads((resp.text or "").strip())
             usage = _extract_usage(resp)
-            vcheck = str(data.get("venue_check") or venue).lower().strip()
-            if vcheck not in VALID_VENUES:
-                vcheck = venue
-            eff_venue = vcheck if vcheck != "unknown" else venue
-
-            plates_raw = data.get("plates_per_side_lb") or []
-            bar_tare = data.get("bar_tare_lb")
-            solver = solve_home_gym_plates(plates_raw, bar_tare, equip, eff_venue)
-
-            est_total = data.get("estimated_total_lb")
-            if equip in ("bb", "smith") and solver.get("solver_applied") and solver.get("solver_valid") and solver.get("computed_total_lb") is not None:
-                est_total = solver["computed_total_lb"]
-
-            vis = str(data.get("visibility") or "partial").lower().strip()
-            if vis not in VALID_VISIBILITY:
-                vis = "partial"
-
-            return {
-                "stage3_status": "done",
-                "stage3_model": STAGE3_MODEL,
-                "stage3_model_version": getattr(resp, "model_version", None),
-                "refs_used": len(refs),
-                "venue": eff_venue,
-                "estimated_total_lb": round(float(est_total), 2) if est_total is not None else None,
-                "bar_tare_lb": round(float(bar_tare), 2) if bar_tare is not None else None,
-                "plates_per_side_lb": solver["normalized_plates_per_side_lb"],
-                "per_hand_lb": round(float(data["per_hand_lb"]), 2) if data.get("per_hand_lb") is not None else None,
-                "plate_visibility": vis,
-                "plate_confidence": round(max(0.0, min(1.0, float(data.get("confidence") or 0.0))), 3),
-                "plate_reason": str(data.get("reason") or "").replace("\n", " ").strip()[:160],
-                "plate_crop_rel": f"crops/{sheet_path.name}",
-                "plate_math_str": format_plate_math_str(solver["normalized_plates_per_side_lb"], bar_tare, est_total),
-                "solver_valid": bool(solver["solver_valid"]),
-                "solver_notes": str(solver.get("notes") or ""),
-                "solver_suggestions_lb": solver.get("suggestions_lb") or [],
-                "needs_verify": bool(solver.get("needs_verify") or vis != "clear" or float(data.get("confidence") or 0.0) < 0.78),
-                "usage_stage3": usage,
-            }
+            patch = _parse_stage3_response_dict(
+                data,
+                equip=equip,
+                venue=venue,
+                sheet_rel=f"crops/{sheet_path.name}",
+                refs_used=len(refs),
+                usage=usage,
+                model_version=getattr(resp, "model_version", None),
+            )
+            record_legacy_usage(root, stage="stage3", model=STAGE3_MODEL, clip_id=str(clip.get("clip_id")), usage=usage, batch=False)
+            return patch
         except Exception as exc:
             if is_spend_cap_error(exc):
                 return {"stage3_status": "pending", "spend_cap_hit": True, "spend_cap_error": str(exc)[:240]}
@@ -1237,13 +1445,50 @@ def _nvenc_available(ffmpeg_bin: str) -> bool:
     return _NVENC_AVAIL
 
 
+_HDR_TONEMAP_VF = (
+    "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
+    "tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
+)
+
+
+def _probe_video_color(path: Path) -> dict[str, str]:
+    ffprobe = ltp.resolve_ffprobe()
+    if not ffprobe or not path.exists():
+        return {}
+    try:
+        res = subprocess.run(
+            [
+                ffprobe, "-v", "error",
+                "-select_streams", "v:0",
+                "-show_entries", "stream=pix_fmt,color_transfer,color_primaries,codec_name",
+                "-of", "json",
+                str(path),
+            ],
+            capture_output=True, text=True, timeout=15, check=False,
+        )
+        if res.returncode != 0:
+            return {}
+        streams = (json.loads(res.stdout or "{}").get("streams") or [])
+        if streams and isinstance(streams[0], dict):
+            return {k: str(v or "") for k, v in streams[0].items()}
+    except Exception:
+        pass
+    return {}
+
+
+def _is_hdr_color_info(info: dict[str, str]) -> bool:
+    pix_fmt = str(info.get("pix_fmt") or "").lower()
+    trc = str(info.get("color_transfer") or "").lower()
+    return ("10" in pix_fmt) or (trc in ("arib-std-b67", "smpte2084"))
+
+
 def render_trimmed_clip(
     clip: dict[str, Any],
     start_sec: float | None,
     end_sec: float | None,
     root: Path = DEFAULT_LEGACY_ROOT,
 ) -> dict[str, Any]:
-    """Render a non-destructive trimmed MP4 into ``trimmed/<YYYY-MM-DD>/``."""
+    """Render a non-destructive trimmed MP4 into ``trimmed/<YYYY-MM-DD>/`` (HDR tonemap safe)."""
     src = Path(str(clip["raw_path"]))
     if not src.exists():
         return {"ok": False, "error": "raw_file_missing"}
@@ -1262,8 +1507,41 @@ def render_trimmed_clip(
 
     ffmpeg_bin = gvr.resolve_ffmpeg()
     already_tight = (s <= 0.6) and ((dur - e) <= 0.6)
+    color_info = _probe_video_color(src)
+    is_hdr = _is_hdr_color_info(color_info)
 
-    if already_tight and src.suffix.lower() == ".mp4":
+    def _run_reencode(*, force_cpu: bool = False, use_colorspace_fallback: bool = False) -> tuple[subprocess.CompletedProcess[str], str]:
+        use_nvenc = (not force_cpu) and _nvenc_available(ffmpeg_bin)
+        vcodec = (
+            ["-c:v", "h264_nvenc", "-preset", "p7", "-cq", "17", "-pix_fmt", "yuv420p"]
+            if use_nvenc
+            else ["-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p"]
+        )
+        hdr_args: list[str] = []
+        if is_hdr:
+            vf_str = (
+                "colorspace=all=bt709:iall=bt2020:fast=1,format=yuv420p"
+                if use_colorspace_fallback
+                else _HDR_TONEMAP_VF
+            )
+            hdr_args = ["-vf", vf_str, "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]
+        cmd_re = [
+            ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+            "-ss", f"{s:.3f}",
+            "-i", str(src),
+            "-t", f"{max(0.5, e - s):.3f}",
+            *hdr_args,
+            *vcodec,
+            "-c:a", "aac", "-b:a", "128k",
+            "-movflags", "+faststart",
+            str(tmp_path),
+        ]
+        m = ("nvenc_hdr_reencode" if use_nvenc else "x264_hdr_reencode") if is_hdr else ("nvenc_reencode" if use_nvenc else "x264_reencode")
+        if force_cpu:
+            m = "x264_hdr_fallback" if is_hdr else "x264_fallback"
+        return subprocess.run(cmd_re, capture_output=True, text=True, timeout=180, check=False), m
+
+    if already_tight and src.suffix.lower() in (".mp4", ".mov") and not is_hdr:
         cmd = [
             ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
             "-i", str(src),
@@ -1272,40 +1550,16 @@ def render_trimmed_clip(
             str(tmp_path),
         ]
         mode = "stream_copy"
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+        if res.returncode != 0:
+            res, mode = _run_reencode(force_cpu=False)
     else:
-        use_nvenc = _nvenc_available(ffmpeg_bin)
-        vcodec = (
-            ["-c:v", "h264_nvenc", "-preset", "p7", "-cq", "17", "-pix_fmt", "yuv420p"]
-            if use_nvenc
-            else ["-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p"]
-        )
-        cmd = [
-            ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
-            "-ss", f"{s:.3f}",
-            "-i", str(src),
-            "-t", f"{max(0.5, e - s):.3f}",
-            *vcodec,
-            "-c:a", "aac", "-b:a", "128k",
-            "-movflags", "+faststart",
-            str(tmp_path),
-        ]
-        mode = "nvenc_reencode" if use_nvenc else "x264_reencode"
+        res, mode = _run_reencode(force_cpu=False)
 
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
-    if res.returncode != 0 and mode == "nvenc_reencode":
-        # Clean automatic CPU fallback if NVENC fails on unusual phone profile/rotation
-        cmd_fb = [
-            ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
-            "-ss", f"{s:.3f}",
-            "-i", str(src),
-            "-t", f"{max(0.5, e - s):.3f}",
-            "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "128k",
-            "-movflags", "+faststart",
-            str(tmp_path),
-        ]
-        res = subprocess.run(cmd_fb, capture_output=True, text=True, timeout=180, check=False)
-        mode = "x264_fallback"
+    if res.returncode != 0 and "nvenc" in mode:
+        res, mode = _run_reencode(force_cpu=True)
+    if res.returncode != 0 and is_hdr:
+        res, mode = _run_reencode(force_cpu=True, use_colorspace_fallback=True)
 
     if res.returncode != 0 or not tmp_path.exists():
         tmp_path.unlink(missing_ok=True)
@@ -1316,6 +1570,7 @@ def render_trimmed_clip(
     return {
         "ok": True,
         "mode": mode,
+        "hdr_tonemapped": bool(is_hdr and "stream_copy" not in mode),
         "trimmed_path": str(out_path),
         "trimmed_rel": f"trimmed/{day}/{out_name}",
         "trimmed_duration_sec": out_probe["duration_sec"],
@@ -1373,6 +1628,750 @@ def _commit_clip_patches(
     ltp.update_manifest_atomic(_mutate, root)
 
 
+# ---------------------------------------------------------------------------
+# Local Sheet Prep, Queue Cleanup & Gemini Batch API (50% Off)
+# ---------------------------------------------------------------------------
+
+def prep_plate_sheets(
+    root: Path = DEFAULT_LEGACY_ROOT,
+    workers: int = 4,
+    progress_cb: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Generate free local 6-panel plate zoom sheets for classified lifts (0 API calls)."""
+    ltp.ensure_legacy_dirs(root)
+    doc = ltp.load_manifest(root)
+    todo: list[tuple[str, dict[str, Any]]] = []
+    for k, c in doc["clips"].items():
+        if c.get("is_lift") is not True:
+            continue
+        sheet_p = root / "crops" / f"{k}_plates.jpg"
+        if not sheet_p.exists():
+            src = Path(str(c.get("raw_path") or ""))
+            if src.exists():
+                todo.append((k, dict(c)))
+
+    created = 0
+    failed = 0
+    pending_patches: dict[str, dict[str, Any]] = {}
+
+    def _do(item: tuple[str, dict[str, Any]]) -> tuple[str, bool]:
+        k, c = item
+        src = Path(str(c["raw_path"]))
+        dur = float(c.get("duration_sec") or 0.0)
+        s = float(c["start_sec"]) if c.get("start_sec") is not None else 0.0
+        e = float(c["end_sec"]) if c.get("end_sec") is not None else dur
+        eq = str(c.get("equip") or "bb")
+        sheet_p = root / "crops" / f"{k}_plates.jpg"
+        info = build_plate_inspection_sheet(src, sheet_p, start_sec=s, end_sec=e, equip=eq)
+        return k, bool(info.get("ok"))
+
+    if todo:
+        done = 0
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, workers)) as ex:
+            for k, ok in ex.map(_do, todo):
+                done += 1
+                if ok:
+                    created += 1
+                    pending_patches[k] = {"plate_crop_rel": f"crops/{k}_plates.jpg"}
+                else:
+                    failed += 1
+                if len(pending_patches) >= 20:
+                    _commit_clip_patches(doc, pending_patches, root)
+                    pending_patches.clear()
+                if progress_cb and (done == 1 or done % 20 == 0 or done == len(todo)):
+                    progress_cb(f"[Sheets {done}/{len(todo)}] created={created} failed={failed}")
+        if pending_patches:
+            _commit_clip_patches(doc, pending_patches, root)
+
+    return {"todo": len(todo), "created": created, "failed": failed}
+
+
+_ARMORY_DVR_RE = re.compile(r"^(?:\d{2}_)?[A-Z][a-z]+(?:_[A-Za-z]+)+_\d{6}_[0-9a-f]{6}")
+_TILDE_DUP_RE = re.compile(r"~\d+(?=\.[^.]+$)")
+_LIVE_PHOTO_MP4_RE = re.compile(r"^IMG_\d+\.MP4$")
+_NON_OWNER_FILENAMES = frozenset({"VID-20241124-WA0000.mp4"})
+
+
+def clean_legacy_queue(
+    root: Path = DEFAULT_LEGACY_ROOT,
+    log_path: Path | None = None,
+) -> dict[str, Any]:
+    """Non-destructively filter redundant/non-Dave clips from pending Stage 2 queue.
+
+    All filtered clips stay recoverable via ``↩ Restore as Lift`` in ``/legacy-audit``.
+    """
+    eff_log = log_path if log_path is not None else (root / "takeout_ai_run.log")
+    log_s2_nonlifts: set[str] = set()
+    if eff_log.exists():
+        pat = re.compile(r"^\[Stage2\s+[^\]]+\]\s+(.+?)\s+->\s+NOT_A_LIFT\b")
+        for line in eff_log.read_text(encoding="utf-8", errors="replace").splitlines():
+            m = pat.match(line)
+            if m:
+                log_s2_nonlifts.add(m.group(1))
+
+    stats: dict[str, int] = {
+        "log_non_lifts_restored": 0,
+        "tilde_dups_skipped": 0,
+        "dates_backfilled": 0,
+        "armory_dvr_skipped": 0,
+        "screen_recordings_skipped": 0,
+        "non_owner_skipped": 0,
+        "live_photos_skipped": 0,
+        "pending_before": 0,
+        "pending_after": 0,
+    }
+
+    def _mutate(doc: dict[str, Any]) -> None:
+        clips = doc.setdefault("clips", {})
+        pending_keys = [
+            k for k, c in clips.items()
+            if c.get("stage2_status") != "done"
+            and c.get("stage1b_candidate", True)
+            and c.get("review_status") == "pending"
+        ]
+        stats["pending_before"] = len(pending_keys)
+
+        # Index raw (non-tilde) siblings by lowercased stem across all clips
+        raw_by_stem: dict[str, str] = {}
+        for k, c in clips.items():
+            nm = str(c.get("original_name") or "")
+            if not _TILDE_DUP_RE.search(nm):
+                raw_by_stem.setdefault(Path(nm).stem.lower(), k)
+
+        for k in pending_keys:
+            c = clips[k]
+            nm = str(c.get("original_name") or "")
+            dur = float(c.get("duration_sec") or 0.0)
+
+            # 1. Google Photos ~N edited duplicates (borrow better date onto raw sibling first)
+            if _TILDE_DUP_RE.search(nm):
+                base_stem = _TILDE_DUP_RE.sub("", Path(nm).name)
+                base_stem_no_ext = Path(base_stem).stem.lower()
+                raw_cid = raw_by_stem.get(base_stem_no_ext)
+                if raw_cid and raw_cid != k:
+                    raw_c = clips[raw_cid]
+                    raw_date = str(raw_c.get("date") or "")
+                    sib_date = str(c.get("date") or "")
+                    if (
+                        (raw_c.get("timestamp_source") == "folder_year" or raw_date.endswith("-01-01"))
+                        and sib_date
+                        and not sib_date.endswith("-01-01")
+                        and c.get("timestamp_source") != "folder_year"
+                    ):
+                        raw_c["date"] = sib_date
+                        raw_c["captured_ms"] = c.get("captured_ms")
+                        raw_c["timestamp_source"] = "edit_sibling"
+                        stats["dates_backfilled"] += 1
+                    c.update({
+                        "stage2_status": "done",
+                        "is_lift": False,
+                        "verdict": "NOT_A_LIFT",
+                        "triage_status": "duplicate",
+                        "duplicate_of": raw_cid,
+                        "ex_id": "other",
+                        "ex_name_guess": "Duplicate (~N)",
+                        "set_count": 0,
+                        "sets": [],
+                        "reason": f"Google Photos edited duplicate of {raw_c.get('original_name')}",
+                    })
+                    stats["tilde_dups_skipped"] += 1
+                    continue
+
+            # 2. ArmoryCam DVR exports already in Armory Fit
+            if _ARMORY_DVR_RE.match(nm):
+                c.update({
+                    "stage2_status": "done",
+                    "is_lift": False,
+                    "verdict": "NOT_A_LIFT",
+                    "triage_status": "armory_dvr_dupe",
+                    "ex_id": "other",
+                    "ex_name_guess": "ArmoryCam Export",
+                    "set_count": 0,
+                    "sets": [],
+                    "reason": "Already recorded by ArmoryCam DVR",
+                })
+                stats["armory_dvr_skipped"] += 1
+                continue
+
+            # 3. Screen recordings
+            if nm.lower().startswith("screen-"):
+                c.update({
+                    "stage2_status": "done",
+                    "is_lift": False,
+                    "verdict": "NOT_A_LIFT",
+                    "triage_status": "screen_recording",
+                    "ex_id": "other",
+                    "ex_name_guess": "Screen Recording",
+                    "set_count": 0,
+                    "sets": [],
+                    "reason": "Screen recording (not Dave lifting)",
+                })
+                stats["screen_recordings_skipped"] += 1
+                continue
+
+            # 4. Verified non-owner coaching video
+            if nm in _NON_OWNER_FILENAMES:
+                c.update({
+                    "stage2_status": "done",
+                    "is_owner": False,
+                    "is_lift": False,
+                    "verdict": "NOT_A_LIFT",
+                    "triage_status": "non_owner_coaching",
+                    "ex_id": "other",
+                    "ex_name_guess": "Non-Owner Video",
+                    "set_count": 0,
+                    "sets": [],
+                    "reason": "Verified non-owner coaching/reference video",
+                })
+                stats["non_owner_skipped"] += 1
+                continue
+
+            # 5. iOS Live Photo micro-clips (<3.0s)
+            if _LIVE_PHOTO_MP4_RE.match(nm) and 0.0 < dur < 3.0:
+                c.update({
+                    "stage2_status": "done",
+                    "is_lift": False,
+                    "verdict": "NOT_A_LIFT",
+                    "triage_status": "live_photo_micro",
+                    "ex_id": "other",
+                    "ex_name_guess": "Live Photo (<3s)",
+                    "set_count": 0,
+                    "sets": [],
+                    "reason": f"iOS Live Photo micro-clip ({dur:.2f}s)",
+                })
+                stats["live_photos_skipped"] += 1
+                continue
+
+            # 6. Restore Stage 2 NOT_A_LIFT already paid for in overnight log
+            if nm in log_s2_nonlifts:
+                c.update({
+                    "stage2_status": "done",
+                    "is_lift": False,
+                    "verdict": "NOT_A_LIFT",
+                    "triage_status": "non_lift",
+                    "ex_id": "other",
+                    "ex_name_guess": "Non-Lift",
+                    "set_count": 0,
+                    "sets": [],
+                    "reason": "[log] Restored Stage 2 NOT_A_LIFT from overnight log",
+                })
+                stats["log_non_lifts_restored"] += 1
+                continue
+
+        stats["pending_after"] = sum(
+            1 for c in clips.values()
+            if c.get("stage2_status") != "done"
+            and c.get("stage1b_candidate", True)
+            and c.get("review_status") == "pending"
+        )
+
+    ltp.update_manifest_atomic(_mutate, root)
+    return stats
+
+
+def _build_same_day_context(doc: dict[str, Any], target_clip: dict[str, Any]) -> str:
+    """Build compact progression hint from earlier sets on the same workout date."""
+    t_date = str(target_clip.get("date") or "")
+    t_ms = int(target_clip.get("captured_ms") or 0)
+    t_id = str(target_clip.get("clip_id") or "")
+    if not t_date:
+        return ""
+    rows: list[tuple[int, str]] = []
+    for cid, c in doc.get("clips", {}).items():
+        if cid == t_id or c.get("is_lift") is not True or str(c.get("date") or "") != t_date:
+            continue
+        c_ms = int(c.get("captured_ms") or 0)
+        if t_ms and c_ms > t_ms:
+            continue
+        wt = c.get("final_weight_lb") if c.get("final_weight_lb") is not None else c.get("estimated_total_lb")
+        if wt is None:
+            continue
+        ex_lbl = c.get("final_ex_id") or c.get("ex_id") or "lift"
+        reps = c.get("final_reps") if c.get("final_reps") is not None else c.get("estimated_reps")
+        rows.append((c_ms, f"- {ex_lbl}: {float(wt):g} lb × {reps if reps is not None else '?'}"))
+    if not rows:
+        return ""
+    rows.sort(key=lambda x: x[0])
+    return "\n".join(line for _, line in rows[-6:])
+
+
+def _schema_to_rest_json(schema: Any) -> Any:
+    """Convert Python JSON schema dict into Gemini Batch REST schema format."""
+    if isinstance(schema, dict):
+        out: dict[str, Any] = {}
+        for k, v in schema.items():
+            if k == "type" and isinstance(v, str):
+                out[k] = v.upper()
+            else:
+                out[k] = _schema_to_rest_json(v)
+        return out
+    if isinstance(schema, list):
+        return [_schema_to_rest_json(x) for x in schema]
+    return schema
+
+
+def _build_stage2_batch_request(
+    clip: dict[str, Any],
+    *,
+    mp4_bytes: bytes,
+    used_fps: float,
+    used_h: int,
+    dur: float,
+    exercises: list[dict[str, Any]],
+    media_res: str = "low",
+    thinking: str = "medium",
+    owner_ref_bytes: bytes | None = None,
+) -> dict[str, Any]:
+    parts: list[dict[str, Any]] = []
+    if owner_ref_bytes:
+        parts.append({"text": "REFERENCE OWNER (Dave — verify `is_owner=true` ONLY if the lifter matches Dave or is in his home gym):"})
+        parts.append({"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(owner_ref_bytes).decode("ascii")}})
+    parts.append({
+        "inlineData": {"mimeType": "video/mp4", "data": base64.b64encode(mp4_bytes).decode("ascii")},
+        "videoMetadata": {"fps": used_fps},
+    })
+    parts.append({
+        "text": (
+            f"Filename: {clip.get('original_name')}\n"
+            f"Date: {clip.get('date')}\n"
+            f"Video duration: {dur:.2f}s (sampled at {used_fps:g} fps, short-edge {used_h}p)\n"
+            "Watch the entire clip from 0.0s to the end and classify it."
+        )
+    })
+    sys_inst = STAGE2_SYSTEM_BASE + _compact_library_prompt_block(exercises)
+    mr_map = {"low": "MEDIA_RESOLUTION_LOW", "medium": "MEDIA_RESOLUTION_MEDIUM", "high": "MEDIA_RESOLUTION_HIGH"}
+    th_map = {"low": "LOW", "medium": "MEDIUM", "high": "HIGH"}
+    return {
+        "key": str(clip["clip_id"]),
+        "request": {
+            "systemInstruction": {"parts": [{"text": sys_inst}]},
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {
+                "temperature": 0.0,
+                "responseMimeType": "application/json",
+                "responseSchema": _schema_to_rest_json(STAGE2_SCHEMA),
+                "mediaResolution": mr_map.get(str(media_res).lower(), "MEDIA_RESOLUTION_LOW"),
+                "thinkingConfig": {"thinkingLevel": th_map.get(str(thinking).lower(), "MEDIUM")},
+            },
+        },
+    }
+
+
+def _extract_batch_response_text_and_usage(row: dict[str, Any]) -> tuple[str | None, dict[str, int], str | None]:
+    resp = row.get("response") or {}
+    err = row.get("error")
+    if err and not resp:
+        return None, {"prompt": 0, "output": 0, "thoughts": 0, "total": 0}, None
+    cands = resp.get("candidates") or []
+    text = None
+    if cands:
+        parts = ((cands[0].get("content") or {}).get("parts") or [])
+        texts = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and p.get("text") and not p.get("thought")]
+        if texts:
+            text = "".join(texts).strip()
+    um = resp.get("usageMetadata") or {}
+    prompt = int(um.get("promptTokenCount") or 0)
+    output = int(um.get("candidatesTokenCount") or 0)
+    thoughts = int(um.get("thoughtsTokenCount") or 0)
+    total = int(um.get("totalTokenCount") or (prompt + output + thoughts))
+    return text, {"prompt": prompt, "output": output, "thoughts": thoughts, "total": total}, resp.get("modelVersion")
+
+
+def _batch_jobs_path(root: Path) -> Path:
+    return root / "batch_jobs.json"
+
+
+def _load_batch_jobs(root: Path) -> list[dict[str, Any]]:
+    p = _batch_jobs_path(root)
+    if p.exists():
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(d, list):
+                return d
+        except Exception:
+            pass
+    return []
+
+
+def _save_batch_jobs(jobs: list[dict[str, Any]], root: Path) -> None:
+    p = _batch_jobs_path(root)
+    tmp = p.with_name(f".batch_jobs.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(jobs, indent=2), encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def submit_stage2_batch(
+    *,
+    root: Path = DEFAULT_LEGACY_ROOT,
+    limit: int | None = None,
+    force: bool = False,
+    media_res: str = "low",
+    thinking: str = "medium",
+    video_quality: str = "short480_4fps",
+    owner_ref_path: Path | None = OWNER_REF_SHEET_PATH,
+    progress_cb: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    doc = ltp.load_manifest(root)
+    exercises = load_armory_library()
+    targets = sorted(doc["clips"].keys(), key=lambda k: doc["clips"][k].get("captured_ms") or 0)
+    todo_s2 = [
+        k for k in targets
+        if (force or doc["clips"][k].get("stage2_status") != "done")
+        and doc["clips"][k].get("stage1b_candidate", True)
+    ]
+    if limit is not None and limit > 0:
+        todo_s2 = todo_s2[:limit]
+    if not todo_s2:
+        return {"status": "empty", "submitted_jobs": 0, "clips": 0}
+
+    owner_bytes = owner_ref_path.read_bytes() if (owner_ref_path and owner_ref_path.exists()) else None
+    batch_dir = root / "batch_tmp"
+    batch_dir.mkdir(parents=True, exist_ok=True)
+    client = _make_genai_client(root=root.parent if root.parent.exists() else Path(r"S:\ArmoryCam"))
+
+    jobs_meta = _load_batch_jobs(root)
+    chunk_idx = 0
+    chunk_bytes = 0
+    chunk_lines: list[str] = []
+    chunk_clip_meta: dict[str, dict[str, Any]] = {}
+    submitted: list[dict[str, Any]] = []
+
+    def _flush_chunk() -> None:
+        nonlocal chunk_idx, chunk_bytes, chunk_lines, chunk_clip_meta
+        if not chunk_lines:
+            return
+        chunk_idx += 1
+        jpath = batch_dir / f"stage2_chunk_{int(time.time())}_{chunk_idx}.jsonl"
+        jpath.write_text("\n".join(chunk_lines) + "\n", encoding="utf-8")
+        if progress_cb:
+            progress_cb(f"[Batch S2] Uploading chunk {chunk_idx} ({len(chunk_lines)} clips, {jpath.stat().st_size / 1e6:.1f} MB)...")
+        uploaded = client.files.upload(file=str(jpath), config={"mime_type": "application/jsonl"})
+        job = client.batches.create(
+            model=STAGE2_MODEL,
+            src=str(uploaded.name),
+            config={"display_name": f"armory-legacy-s2-chunk{chunk_idx}"},
+        )
+        rec = {
+            "job_name": str(job.name),
+            "stage": "stage2",
+            "model": STAGE2_MODEL,
+            "state": str(getattr(job, "state", "JOB_STATE_PENDING")),
+            "uploaded_file": str(uploaded.name),
+            "clip_count": len(chunk_lines),
+            "clip_meta": chunk_clip_meta,
+            "applied": False,
+            "submitted_at": ltp._utc_now_iso(),
+        }
+        jobs_meta.append(rec)
+        submitted.append({"job_name": rec["job_name"], "clips": rec["clip_count"]})
+        _save_batch_jobs(jobs_meta, root)
+        jpath.unlink(missing_ok=True)
+        chunk_lines = []
+        chunk_bytes = 0
+        chunk_clip_meta = {}
+
+    for i, k in enumerate(todo_s2, 1):
+        c = doc["clips"][k]
+        src = Path(str(c.get("raw_path") or ""))
+        if not src.exists():
+            continue
+        dur = float(c.get("duration_sec") or gvr.probe_duration(src))
+        if dur < 1.2:
+            continue
+        with tempfile.TemporaryDirectory(prefix="armory_b_s2_") as td:
+            dst = Path(td) / f"{src.stem}_b.mp4"
+            try:
+                mp4_bytes, used_fps, used_h = gvr.compress_video_for_referee(src, dst, dur, quality=video_quality)
+            except (subprocess.TimeoutExpired, subprocess.CalledProcessError, OSError) as exc:
+                _commit_clip_patches(doc, {k: {"stage2_status": "error", "stage2_error": f"ffmpeg_transcode_failed: {type(exc).__name__}"}}, root)
+                continue
+        req = _build_stage2_batch_request(
+            c,
+            mp4_bytes=mp4_bytes,
+            used_fps=used_fps,
+            used_h=used_h,
+            dur=dur,
+            exercises=exercises,
+            media_res=media_res,
+            thinking=thinking,
+            owner_ref_bytes=owner_bytes,
+        )
+        line = json.dumps(req)
+        lbytes = len(line.encode("utf-8"))
+        if chunk_lines and (chunk_bytes + lbytes) > _BATCH_CHUNK_MAX_BYTES:
+            _flush_chunk()
+        chunk_lines.append(line)
+        chunk_bytes += lbytes
+        chunk_clip_meta[k] = {"dur": dur, "used_fps": used_fps, "video_kb": round(len(mp4_bytes) / 1024.0, 1)}
+        if progress_cb and (i == 1 or i % 15 == 0 or i == len(todo_s2)):
+            progress_cb(f"[Batch Prep S2 {i}/{len(todo_s2)}] chunk_mb={chunk_bytes / 1e6:.1f}")
+
+    _flush_chunk()
+    shutil.rmtree(batch_dir, ignore_errors=True)
+    return {"status": "submitted", "submitted_jobs": len(submitted), "jobs": submitted, "clips": len(todo_s2)}
+
+
+def _build_stage3_batch_request(
+    clip: dict[str, Any],
+    *,
+    sheet_bytes: bytes,
+    refs: list[dict[str, Any]],
+    same_day_context: str = "",
+    thinking: str = "high",
+) -> dict[str, Any]:
+    parts: list[dict[str, Any]] = []
+    if refs:
+        parts.append({"text": "Labeled reference images from Dave's own home gym (match these exact plate sizes/colors):"})
+        for idx, ref in enumerate(refs, 1):
+            rp = Path(str(ref["image_path"]))
+            parts.append({"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(rp.read_bytes()).decode("ascii")}})
+            lbl = f"REF {idx}: {ref.get('ex_name', ref.get('equip', ''))} — {ref.get('weight_lb')} lb"
+            if ref.get("plates_per_side_lb"):
+                lbl += f" (per side: {ref['plates_per_side_lb']})"
+            parts.append({"text": lbl})
+    parts.append({"text": "TARGET CLIP TO READ:"})
+    parts.append({"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(sheet_bytes).decode("ascii")}})
+    prompt_txt = (
+        f"Exercise: {clip.get('ex_name_guess') or clip.get('ex_id') or 'Lift'} (equip={clip.get('equip') or 'other'})\n"
+        f"Date: {clip.get('date')}\n"
+        f"Prior venue guess: {clip.get('venue') or 'unknown'}\n"
+    )
+    if same_day_context:
+        prompt_txt += f"Earlier sets from this same workout date (for progression context):\n{same_day_context}\n"
+    prompt_txt += "Count plates carefully on BOTH sides (or read DB/stack/BW load) and return exact JSON."
+    parts.append({"text": prompt_txt})
+    th_map = {"low": "LOW", "medium": "MEDIUM", "high": "HIGH"}
+    return {
+        "key": str(clip["clip_id"]),
+        "request": {
+            "systemInstruction": {"parts": [{"text": STAGE3_SYSTEM}]},
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {
+                "temperature": 0.0,
+                "responseMimeType": "application/json",
+                "responseSchema": _schema_to_rest_json(STAGE3_SCHEMA),
+                "mediaResolution": "MEDIA_RESOLUTION_HIGH",
+                "thinkingConfig": {"thinkingLevel": th_map.get(str(thinking).lower(), "HIGH")},
+            },
+        },
+    }
+
+
+def submit_stage3_batch(
+    *,
+    root: Path = DEFAULT_LEGACY_ROOT,
+    limit: int | None = None,
+    force: bool = False,
+    thinking: str = "high",
+    all_equip: bool = False,
+    progress_cb: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    doc = ltp.load_manifest(root)
+    targets = sorted(doc["clips"].keys(), key=lambda k: doc["clips"][k].get("captured_ms") or 0)
+    todo_s3 = [
+        k for k in targets
+        if doc["clips"][k].get("is_lift") is True
+        and (force or doc["clips"][k].get("stage3_status") != "done")
+    ]
+    if limit is not None and limit > 0:
+        todo_s3 = todo_s3[:limit]
+
+    # Resolve free bw/non-plate clips immediately before batching
+    plate_todo: list[str] = []
+    free_patches: dict[str, dict[str, Any]] = {}
+    for k in todo_s3:
+        eq = str(doc["clips"][k].get("equip") or "other").lower().strip()
+        if not all_equip and eq == "bw":
+            free_patches[k] = {
+                "stage3_status": "done",
+                "estimated_total_lb": 0.0,
+                "bar_tare_lb": 0.0,
+                "plates_per_side_lb": [],
+                "per_hand_lb": None,
+                "plate_visibility": "not_applicable",
+                "plate_confidence": 0.99,
+                "plate_math_str": "0 lb (BW)",
+                "solver_valid": True,
+                "needs_verify": False,
+                "plate_reason": "Bodyweight exercise (0 lb added load)",
+            }
+        elif not all_equip and eq not in ("bb", "smith", "db"):
+            free_patches[k] = {
+                "stage3_status": "skipped_non_plate",
+                "plate_visibility": "not_applicable",
+                "needs_verify": True,
+                "plate_reason": f"Skipped plate AI for {eq} (enter stack weight in UI)",
+            }
+        else:
+            plate_todo.append(k)
+    if free_patches:
+        _commit_clip_patches(doc, free_patches, root)
+    if not plate_todo:
+        return {"status": "empty", "submitted_jobs": 0, "free_resolved": len(free_patches)}
+
+    all_refs = load_plate_refs(root)
+    batch_dir = root / "batch_tmp"
+    batch_dir.mkdir(parents=True, exist_ok=True)
+    client = _make_genai_client(root=root.parent if root.parent.exists() else Path(r"S:\ArmoryCam"))
+    jobs_meta = _load_batch_jobs(root)
+    lines: list[str] = []
+    clip_meta: dict[str, dict[str, Any]] = {}
+
+    for k in plate_todo:
+        c = doc["clips"][k]
+        src = Path(str(c.get("raw_path") or ""))
+        if not src.exists():
+            continue
+        sheet_p = root / "crops" / f"{k}_plates.jpg"
+        if force or not sheet_p.exists():
+            dur = float(c.get("duration_sec") or 0.0)
+            s_sec = float(c["start_sec"]) if c.get("start_sec") is not None else 0.0
+            e_sec = float(c["end_sec"]) if c.get("end_sec") is not None else dur
+            info = build_plate_inspection_sheet(src, sheet_p, start_sec=s_sec, end_sec=e_sec, equip=str(c.get("equip") or "bb"))
+            if not info.get("ok"):
+                continue
+        eq = str(c.get("equip") or "other")
+        refs = pick_few_shot_refs(all_refs, equip=eq, limit=4)
+        ctx = _build_same_day_context(doc, c)
+        req = _build_stage3_batch_request(c, sheet_bytes=sheet_p.read_bytes(), refs=refs, same_day_context=ctx, thinking=thinking)
+        lines.append(json.dumps(req))
+        clip_meta[k] = {"equip": eq, "venue": str(c.get("venue") or "unknown"), "sheet_rel": f"crops/{sheet_p.name}", "refs_used": len(refs)}
+
+    if not lines:
+        return {"status": "empty", "submitted_jobs": 0, "free_resolved": len(free_patches)}
+
+    jpath = batch_dir / f"stage3_{int(time.time())}.jsonl"
+    jpath.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if progress_cb:
+        progress_cb(f"[Batch S3] Uploading {len(lines)} sheets ({jpath.stat().st_size / 1e6:.1f} MB)...")
+    uploaded = client.files.upload(file=str(jpath), config={"mime_type": "application/jsonl"})
+    job = client.batches.create(
+        model=STAGE3_MODEL,
+        src=str(uploaded.name),
+        config={"display_name": f"armory-legacy-s3-{len(lines)}"},
+    )
+    rec = {
+        "job_name": str(job.name),
+        "stage": "stage3",
+        "model": STAGE3_MODEL,
+        "state": str(getattr(job, "state", "JOB_STATE_PENDING")),
+        "uploaded_file": str(uploaded.name),
+        "clip_count": len(lines),
+        "clip_meta": clip_meta,
+        "applied": False,
+        "submitted_at": ltp._utc_now_iso(),
+    }
+    jobs_meta.append(rec)
+    _save_batch_jobs(jobs_meta, root)
+    jpath.unlink(missing_ok=True)
+    shutil.rmtree(batch_dir, ignore_errors=True)
+    return {"status": "submitted", "submitted_jobs": 1, "job_name": rec["job_name"], "clips": len(lines), "free_resolved": len(free_patches)}
+
+
+def poll_batch_jobs(
+    *,
+    root: Path = DEFAULT_LEGACY_ROOT,
+    wait: bool = False,
+    poll_sec: int = 30,
+    progress_cb: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Check pending Gemini Batch jobs and apply completed JSONL outputs into ``manifest.json``."""
+    jobs = _load_batch_jobs(root)
+    if not jobs:
+        return {"status": "no_jobs", "applied_clips": 0}
+    client = _make_genai_client(root=root.parent if root.parent.exists() else Path(r"S:\ArmoryCam"))
+    exercises = load_armory_library()
+    ex_id_set = {e["id"] for e in exercises}
+    doc = ltp.load_manifest(root)
+    applied_clips = 0
+    total_usd = 0.0
+
+    while True:
+        still_active = 0
+        for rec in jobs:
+            if rec.get("applied"):
+                continue
+            job = client.batches.get(name=rec["job_name"])
+            state = str(getattr(job, "state", ""))
+            rec["state"] = state
+            if "SUCCEEDED" in state:
+                dest_name = getattr(getattr(job, "dest", None), "file_name", None)
+                if not dest_name:
+                    rec["applied"] = True
+                    rec["error"] = "no_dest_file"
+                    continue
+                raw_bytes = client.files.download(file=dest_name)
+                lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
+                patches: dict[str, dict[str, Any]] = {}
+                for ln in lines:
+                    if not ln.strip():
+                        continue
+                    row = json.loads(ln)
+                    cid = str(row.get("key") or "")
+                    if not cid:
+                        continue
+                    text, usage, mver = _extract_batch_response_text_and_usage(row)
+                    meta = (rec.get("clip_meta") or {}).get(cid) or {}
+                    if not text:
+                        st_key = "stage2_status" if rec["stage"] == "stage2" else "stage3_status"
+                        err_key = "stage2_error" if rec["stage"] == "stage2" else "stage3_error"
+                        patches[cid] = {st_key: "error", err_key: str(row.get("error") or "empty_response")[:200]}
+                        continue
+                    try:
+                        data = json.loads(text)
+                    except Exception as exc:
+                        st_key = "stage2_status" if rec["stage"] == "stage2" else "stage3_status"
+                        err_key = "stage2_error" if rec["stage"] == "stage2" else "stage3_error"
+                        patches[cid] = {st_key: "error", err_key: f"bad_json: {exc}"[:200]}
+                        continue
+                    if rec["stage"] == "stage2":
+                        patch = _parse_stage2_response_dict(
+                            data,
+                            dur=float(meta.get("dur") or doc["clips"].get(cid, {}).get("duration_sec") or 0.0),
+                            ex_id_set=ex_id_set,
+                            usage=usage,
+                            model_version=mver,
+                            thumb_rel=f"crops/{cid}_thumb.jpg" if (root / "crops" / f"{cid}_thumb.jpg").exists() else None,
+                            video_kb=float(meta.get("video_kb") or 0.0),
+                            used_fps=float(meta.get("used_fps") or 4.0),
+                        )
+                    else:
+                        patch = _parse_stage3_response_dict(
+                            data,
+                            equip=str(meta.get("equip") or "bb"),
+                            venue=str(meta.get("venue") or "unknown"),
+                            sheet_rel=str(meta.get("sheet_rel") or f"crops/{cid}_plates.jpg"),
+                            refs_used=int(meta.get("refs_used") or 0),
+                            usage=usage,
+                            model_version=mver,
+                        )
+                    patches[cid] = patch
+                    u_row = record_legacy_usage(root, stage=rec["stage"], model=rec["model"], clip_id=cid, usage=usage, batch=True)
+                    total_usd += float(u_row.get("est_usd") or 0.0)
+                if patches:
+                    _commit_clip_patches(doc, patches, root)
+                    applied_clips += len(patches)
+                rec["applied"] = True
+                rec["applied_count"] = len(patches)
+                if progress_cb:
+                    progress_cb(f"[Batch] Applied {len(patches)} clips from {rec['job_name']} (est ${total_usd:.2f})")
+            elif any(x in state for x in ("FAILED", "CANCELLED", "EXPIRED")):
+                rec["applied"] = True
+                rec["error"] = str(getattr(job, "error", state))[:240]
+                if progress_cb:
+                    progress_cb(f"[Batch] Terminal state {state} on {rec['job_name']}: {rec['error']}")
+            else:
+                still_active += 1
+                if progress_cb:
+                    progress_cb(f"[Batch] {rec['job_name']} ({rec['stage']}, {rec['clip_count']} clips): {state}")
+        _save_batch_jobs(jobs, root)
+        if not wait or still_active == 0:
+            break
+        time.sleep(max(10, int(poll_sec)))
+
+    return {"status": "ok" if still_active == 0 else "running", "active_jobs": still_active, "applied_clips": applied_clips, "est_usd": round(total_usd, 4)}
+
+
 def run_batch(
     *,
     root: Path = DEFAULT_LEGACY_ROOT,
@@ -1381,8 +2380,15 @@ def run_batch(
     do_stage3: bool = True,
     do_trim: bool = False,
     clip_id: str | None = None,
+    limit: int | None = None,
     force: bool = False,
     workers: int = 3,
+    media_res: str = "low",
+    thinking: str = "medium",
+    stage3_thinking: str = "high",
+    video_quality: str = "short480_4fps",
+    max_usd: float = 35.0,
+    all_equip: bool = False,
     progress_cb: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     ltp.ensure_legacy_dirs(root)
@@ -1405,6 +2411,7 @@ def run_batch(
         "trimmed": 0,
         "lifts_found": 0,
         "non_lifts": 0,
+        "est_usd": 0.0,
         "tokens": {"prompt": 0, "thoughts": 0, "output": 0, "total": 0},
     }
 
@@ -1414,6 +2421,8 @@ def run_batch(
             k for k in targets
             if (force or (doc["clips"][k].get("stage1b_status") != "done" and doc["clips"][k].get("stage2_status") != "done"))
         ]
+        if limit is not None and limit > 0:
+            todo_1b = todo_1b[:limit]
         if todo_1b:
             t0 = time.time()
             consec_err = 0
@@ -1453,6 +2462,9 @@ def run_batch(
                         doc["clips"][k].update(patch)
                         pending_patches[k] = dict(patch)
                         _add_usage(summary["tokens"], patch.get("usage_stage1b"))
+                        if patch.get("usage_stage1b"):
+                            u_row = record_legacy_usage(root, stage="stage1b", model=STAGE2_MODEL, clip_id=k, usage=patch.get("usage_stage1b"), batch=False)
+                            summary["est_usd"] = round(summary["est_usd"] + float(u_row.get("est_usd") or 0.0), 6)
                         dirty += 1
                         if dirty >= 10:
                             _commit_clip_patches(doc, pending_patches, root)
@@ -1472,8 +2484,14 @@ def run_batch(
                         tag = "CANDIDATE" if doc["clips"][k].get("stage1b_candidate") else "NON_LIFT"
                         progress_cb(
                             f"[Stage1b {completed}/{len(todo_1b)} {completed * 100 // len(todo_1b)}%] "
-                            f"{doc['clips'][k].get('original_name')} -> {tag} | ETA {eta:.0f}s"
+                            f"{doc['clips'][k].get('original_name')} -> {tag} | ETA {eta:.0f}s | ${summary['est_usd']:.2f}"
                         )
+                    if max_usd > 0 and summary["est_usd"] >= max_usd:
+                        stop_event.set()
+                        abort_pool = True
+                        summary["status"] = "BUDGET_CAP_HIT"
+                        summary["error"] = f"Run exceeded --max-usd {max_usd:.2f}"
+                        return summary
                     if consec_err >= 6:
                         stop_event.set()
                         abort_pool = True
@@ -1493,6 +2511,8 @@ def run_batch(
             if (force or doc["clips"][k].get("stage2_status") != "done")
             and (not do_stage1b or doc["clips"][k].get("stage1b_candidate", True))
         ]
+        if limit is not None and limit > 0:
+            todo_s2 = todo_s2[:limit]
         if todo_s2:
             t0 = time.time()
             consec_err = 0
@@ -1502,7 +2522,18 @@ def run_batch(
             ex = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, workers))
             try:
                 futs = {
-                    ex.submit(run_stage2_for_clip, client, dict(doc["clips"][k]), exercises, ex_id_set, root, stop_event=stop_event): k
+                    ex.submit(
+                        run_stage2_for_clip,
+                        client,
+                        dict(doc["clips"][k]),
+                        exercises,
+                        ex_id_set,
+                        root,
+                        stop_event=stop_event,
+                        media_res=media_res,
+                        thinking=thinking,
+                        video_quality=video_quality,
+                    ): k
                     for k in todo_s2
                 }
                 for fut in concurrent.futures.as_completed(futs):
@@ -1526,6 +2557,7 @@ def run_batch(
                     with _MANIFEST_EDIT_LOCK:
                         _commit_clip_patches(doc, {k: patch}, root)
                     _add_usage(summary["tokens"], patch.get("usage_stage2"))
+                    summary["est_usd"] = round(summary["est_usd"] + estimate_legacy_cost_usd(STAGE2_MODEL, patch.get("usage_stage2"), batch=False), 6)
                     completed += 1
                     if patch.get("stage2_status") == "done":
                         consec_err = 0
@@ -1537,8 +2569,14 @@ def run_batch(
                     eta = (elapsed / completed) * (len(todo_s2) - completed) if completed else 0
                     if progress_cb:
                         c = doc["clips"][k]
-                        lbl = f"{c.get('ex_id')} ({c.get('estimated_reps')}r {c.get('verdict')})" if c.get("is_lift") else "NOT_A_LIFT"
-                        progress_cb(f"[Stage2 {completed}/{len(todo_s2)} {completed * 100 // len(todo_s2)}%] {c.get('original_name')} -> {lbl} | ETA {eta:.0f}s")
+                        lbl = f"{c.get('ex_id')} ({c.get('estimated_reps')}r {c.get('verdict')})" if c.get("is_lift") else ("NOT_OWNER" if c.get("is_owner") is False else "NOT_A_LIFT")
+                        progress_cb(f"[Stage2 {completed}/{len(todo_s2)} {completed * 100 // len(todo_s2)}%] {c.get('original_name')} -> {lbl} | ETA {eta:.0f}s | ${summary['est_usd']:.2f}")
+                    if max_usd > 0 and summary["est_usd"] >= max_usd:
+                        stop_event.set()
+                        abort_pool = True
+                        summary["status"] = "BUDGET_CAP_HIT"
+                        summary["error"] = f"Run exceeded --max-usd {max_usd:.2f}"
+                        return summary
                     if consec_err >= 4:
                         stop_event.set()
                         abort_pool = True
@@ -1554,6 +2592,8 @@ def run_batch(
             if doc["clips"][k].get("is_lift") is True
             and (force or doc["clips"][k].get("stage3_status") != "done")
         ]
+        if limit is not None and limit > 0:
+            todo_s3 = todo_s3[:limit]
         if todo_s3:
             t0 = time.time()
             consec_err = 0
@@ -1563,7 +2603,17 @@ def run_batch(
             ex = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, workers))
             try:
                 futs = {
-                    ex.submit(run_stage3_for_clip, client, dict(doc["clips"][k]), root, force_sheet=force, stop_event=stop_event): k
+                    ex.submit(
+                        run_stage3_for_clip,
+                        client,
+                        dict(doc["clips"][k]),
+                        root,
+                        force_sheet=force,
+                        stop_event=stop_event,
+                        thinking=stage3_thinking,
+                        same_day_context=_build_same_day_context(doc, doc["clips"][k]),
+                        all_equip=all_equip,
+                    ): k
                     for k in todo_s3
                 }
                 for fut in concurrent.futures.as_completed(futs):
@@ -1587,8 +2637,9 @@ def run_batch(
                     with _MANIFEST_EDIT_LOCK:
                         _commit_clip_patches(doc, {k: patch}, root)
                     _add_usage(summary["tokens"], patch.get("usage_stage3"))
+                    summary["est_usd"] = round(summary["est_usd"] + estimate_legacy_cost_usd(STAGE3_MODEL, patch.get("usage_stage3"), batch=False), 6)
                     completed += 1
-                    if patch.get("stage3_status") == "done":
+                    if patch.get("stage3_status") in ("done", "skipped_non_plate"):
                         consec_err = 0
                         summary["stage3_done"] += 1
                     else:
@@ -1601,8 +2652,14 @@ def run_batch(
                         progress_cb(
                             f"[Stage3 {completed}/{len(todo_s3)} {completed * 100 // len(todo_s3)}%] "
                             f"{c.get('original_name')} -> {c.get('estimated_total_lb')} lb "
-                            f"({c.get('plate_visibility')}, valid={c.get('solver_valid')}) | ETA {eta:.0f}s"
+                            f"({c.get('plate_visibility')}, valid={c.get('solver_valid')}) | ETA {eta:.0f}s | ${summary['est_usd']:.2f}"
                         )
+                    if max_usd > 0 and summary["est_usd"] >= max_usd:
+                        stop_event.set()
+                        abort_pool = True
+                        summary["status"] = "BUDGET_CAP_HIT"
+                        summary["error"] = f"Run exceeded --max-usd {max_usd:.2f}"
+                        return summary
                     if consec_err >= 4:
                         stop_event.set()
                         abort_pool = True
@@ -1639,20 +2696,72 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Stages 1b/2/3 Legacy Lift Classifier, Plate Reader & Trimmer")
     ap.add_argument("--root", type=Path, default=DEFAULT_LEGACY_ROOT)
     ap.add_argument("--prep-local", action="store_true", help="Generate thumbs + 5-frame strips locally (0 API calls) & reset spend-cap errors")
+    ap.add_argument("--prep-sheets", action="store_true", help="Generate free local 6-panel plate zoom sheets for classified lifts (0 API calls)")
+    ap.add_argument("--clean-queue", action="store_true", help="Non-destructively filter ~N dupes, ArmoryCam exports, screen recs, Live Photos & log NOT_A_LIFT")
     ap.add_argument("--stage1b", action="store_true", help="Run recall-first 5-frame contact-strip gym triage")
     ap.add_argument("--stage2", action="store_true")
     ap.add_argument("--stage3", action="store_true")
+    ap.add_argument("--batch", action="store_true", help="Submit Stage 2/3 via Gemini Batch API (50%% off)")
+    ap.add_argument("--poll-batch", action="store_true", help="Poll pending Gemini Batch jobs and apply completed results")
     ap.add_argument("--trim-all", action="store_true")
     ap.add_argument("--clip-id", default=None)
+    ap.add_argument("--limit", type=int, default=None, help="Limit number of clips processed (for pilots/smoke tests)")
     ap.add_argument("--force", action="store_true")
     ap.add_argument("--workers", type=int, default=3)
+    ap.add_argument("--media-res", choices=("low", "medium", "high"), default="low")
+    ap.add_argument("--thinking", choices=("low", "medium", "high"), default="medium")
+    ap.add_argument("--stage3-thinking", choices=("low", "medium", "high"), default="high")
+    ap.add_argument("--video-quality", choices=("short480_4fps", "720p4", "360p2"), default="short480_4fps")
+    ap.add_argument("--max-usd", type=float, default=35.0, help="Hard estimated spend ceiling for this run")
+    ap.add_argument("--all-equip", action="store_true", help="Run Stage 3 even on cable/machine/bw (disables equipment gating)")
     args = ap.parse_args()
+
+    if args.clean_queue:
+        cq = clean_legacy_queue(args.root)
+        print(json.dumps(cq, indent=2))
+        if not (args.prep_local or args.prep_sheets or args.stage1b or args.stage2 or args.stage3 or args.trim_all or args.batch or args.poll_batch):
+            return 0
 
     if args.prep_local:
         prep_res = prep_local_assets(args.root, progress_cb=lambda m: print(m, flush=True))
         print(json.dumps(prep_res, indent=2))
-        if not (args.stage1b or args.stage2 or args.stage3 or args.trim_all):
+        if not (args.prep_sheets or args.stage1b or args.stage2 or args.stage3 or args.trim_all or args.batch or args.poll_batch):
             return 0
+
+    if args.prep_sheets:
+        sh_res = prep_plate_sheets(args.root, workers=max(1, args.workers), progress_cb=lambda m: print(m, flush=True))
+        print(json.dumps(sh_res, indent=2))
+        if not (args.stage1b or args.stage2 or args.stage3 or args.trim_all or args.batch or args.poll_batch):
+            return 0
+
+    if args.poll_batch:
+        pb = poll_batch_jobs(root=args.root, wait=False, progress_cb=lambda m: print(m, flush=True))
+        print(json.dumps(pb, indent=2))
+        return 0
+
+    if args.batch:
+        out: dict[str, Any] = {}
+        if args.stage2:
+            out["stage2"] = submit_stage2_batch(
+                root=args.root,
+                limit=args.limit,
+                force=args.force,
+                media_res=args.media_res,
+                thinking=args.thinking,
+                video_quality=args.video_quality,
+                progress_cb=lambda m: print(m, flush=True),
+            )
+        if args.stage3:
+            out["stage3"] = submit_stage3_batch(
+                root=args.root,
+                limit=args.limit,
+                force=args.force,
+                thinking=args.stage3_thinking,
+                all_equip=args.all_equip,
+                progress_cb=lambda m: print(m, flush=True),
+            )
+        print(json.dumps(out, indent=2))
+        return 0
 
     res = run_batch(
         root=args.root,
@@ -1661,12 +2770,19 @@ def main() -> int:
         do_stage3=args.stage3,
         do_trim=args.trim_all,
         clip_id=args.clip_id,
+        limit=args.limit,
         force=args.force,
         workers=args.workers,
+        media_res=args.media_res,
+        thinking=args.thinking,
+        stage3_thinking=args.stage3_thinking,
+        video_quality=args.video_quality,
+        max_usd=args.max_usd,
+        all_equip=args.all_equip,
         progress_cb=lambda m: print(m, flush=True),
     )
     print(json.dumps(res, indent=2))
-    if res.get("status") == "SPEND_CAP_HIT":
+    if res.get("status") in ("SPEND_CAP_HIT", "BUDGET_CAP_HIT"):
         return 2
     return 0
 

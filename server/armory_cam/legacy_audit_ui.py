@@ -158,6 +158,23 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
   padding:7px 14px;font-size:12px;font-weight:700;opacity:0;pointer-events:none;transition:opacity .2s;
 }
 .toast.show{opacity:1}
+.sort-sel{
+  background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:8px;
+  padding:7px 10px;font-size:12px;font-weight:700;max-width:100%;
+}
+.pager{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+  background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:7px 10px;
+  margin-bottom:10px;font-size:12px;font-weight:700;color:var(--mut);
+}
+.pager.bottom{margin-top:10px;margin-bottom:0}
+.pager-btns{display:flex;gap:6px;align-items:center}
+.session-hdr{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:6px 10px;margin-top:4px;background:rgba(56,189,248,.08);
+  border-left:3px solid var(--acc);border-radius:6px;font-size:12px;font-weight:800;color:var(--fg);
+}
+.session-hdr span{color:var(--mut);font-weight:600;font-size:11px}
 </style>
 </head>
 <body>
@@ -167,7 +184,7 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
       <div>
         <div class="eyebrow">Armory Fit · Legacy Video Archive</div>
         <h1>4-Second Lift &amp; Plate Review</h1>
-        <div class="sub">Shortcuts: <b>Space</b> play/pause · <b>A</b> approve · <b>N</b> next · Click plate sheet to zoom</div>
+        <div class="sub">Shortcuts: <b>Space</b> play/pause · <b>A</b> approve · <b>S</b> same weight as prev · <b>N</b> next · Click plate sheet to zoom</div>
       </div>
       <div class="takeout-box">
         <span class="pill" id="takeoutPill">Takeout: checking…</span>
@@ -194,10 +211,18 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
       <button class="tab" data-tab="non_lifts">Non-Lifts</button>
       <button class="tab" data-tab="commercial">Commercial</button>
     </div>
-    <input class="search" id="searchBox" type="search" placeholder="Filter exercise, file, date…">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;min-width:0">
+      <select class="sort-sel" id="sortMode" aria-label="Sort order">
+        <option value="session_chrono">Session Days (Set 1→N)</option>
+        <option value="newest">Newest First</option>
+      </select>
+      <input class="search" id="searchBox" type="search" placeholder="Filter exercise, file, date…">
+    </div>
   </div>
 
+  <div class="pager" id="pagerTop" style="display:none"></div>
   <div class="list" id="clipList"><div class="empty">Loading legacy clips…</div></div>
+  <div class="pager bottom" id="pagerBot" style="display:none"></div>
 </div>
 
 <div class="lightbox" id="lightbox"><img id="lbImg" src="" alt="Plate crop zoom"></div>
@@ -205,9 +230,12 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
 
 <script>
 const PRESET_LBS = [135, 185, 225, 275, 315, 365, 405];
+const PAGE_SIZE = 25;
 let STATE = { clips: [], exercises: [], refsCount: 0, summary: {} };
 let ACTIVE_TAB = 'pending';
 let ACTIVE_ID = null;
+let SORT_MODE = 'session_chrono';
+let PAGE = 1;
 
 const $ = (s, r=document) => r.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -264,7 +292,15 @@ function filterClips(){
       if (!hay.includes(q)) return false;
     }
     return true;
-  }).sort((a,b) => (b.captured_ms || 0) - (a.captured_ms || 0));
+  }).sort((a,b) => {
+    if (SORT_MODE === 'session_chrono'){
+      const da = String(a.date || '');
+      const db = String(b.date || '');
+      if (da !== db) return db.localeCompare(da);
+      return (a.captured_ms || 0) - (b.captured_ms || 0);
+    }
+    return (b.captured_ms || 0) - (a.captured_ms || 0);
+  });
 }
 
 function updateKpis(){
@@ -305,6 +341,7 @@ function renderCard(c){
   const solverPill = !isLift ? '' : (c.venue === 'commercial' ? '<span class="pill warn">Commercial</span>' : (c.solver_valid ? '<span class="pill ok">Home Plate OK</span>' : '<span class="pill bad">Check Plates</span>'));
   const visPill = !isLift ? '' : `<span class="pill ${c.plate_visibility==='clear'?'ok':c.plate_visibility==='partial'?'warn':'bad'}">${esc(c.plate_visibility || 'no plate read')}</span>`;
   const refPill = c.is_plate_ref ? '<span class="pill star">★ Plate Ref</span>' : '';
+  const ownerPill = c.is_owner === false ? '<span class="pill bad">Not Owner</span>' : '';
   const stPill = approved ? '<span class="pill ok">Approved</span>' : (isLift ? `<span class="pill acc">${esc(c.verdict || 'PENDING')}</span>` : (isUnprocessed ? '<span class="pill warn">Unprocessed</span>' : '<span class="pill">Non-Lift</span>'));
   const trimPill = useTrimmed ? `<span class="pill ok">Trimmed ${fmtSec(c.trimmed_duration_sec)}</span>` : '';
   const activeCls = id === ACTIVE_ID ? ' active-card' : '';
@@ -315,11 +352,11 @@ function renderCard(c){
         <div class="title">${esc(isLift ? exName(effExId(c)) : (isUnprocessed ? 'Unprocessed Video' : (c.ex_name_guess || 'Non-Lift Video')))} ${isLift ? `· ${esc(effWeight(c) || '?')} lb × ${esc(effReps(c) || '?')}` : ''}</div>
         <div class="meta">${esc(c.date)} · ${esc(c.original_name)} · ${fmtSec(c.duration_sec)} · Trim ${fmtSec(s)}–${fmtSec(e)}</div>
       </div>
-      <div class="badges">${stPill}${solverPill}${visPill}${refPill}${trimPill}</div>
+      <div class="badges">${stPill}${ownerPill}${solverPill}${visPill}${refPill}${trimPill}</div>
     </div>
     <div class="body-grid">
       <div class="vid-box">
-        <video controls playsinline preload="metadata" data-role="vid" data-src-raw="${esc(vUrl)}" data-src-trim="${esc(c.trimmed_rel ? '/api/legacy/media/' + c.trimmed_rel : '')}" data-s="${s}" data-e="${e}" ${posterUrl ? `poster="${esc(posterUrl)}"` : ''} src="${esc(vUrl)}"></video>
+        <video controls playsinline preload="none" data-role="vid" data-src-raw="${esc(vUrl)}" data-src-trim="${esc(c.trimmed_rel ? '/api/legacy/media/' + c.trimmed_rel : '')}" data-s="${s}" data-e="${e}" ${posterUrl ? `poster="${esc(posterUrl)}"` : ''} src="${esc(vUrl)}"></video>
         <div class="vid-ctrls">
           <div class="spd-grp">
             <button class="spd" data-spd="0.5">0.5×</button>
@@ -356,6 +393,7 @@ function renderCard(c){
               <button class="btn xs" data-nudge="-5">-5</button>
               <button class="btn xs" data-nudge="5">+5</button>
               <button class="btn xs" data-nudge="10">+10</button>
+              <button class="btn xs acc" data-act="same-prev" title="Copy weight (and exercise if same day) from previous card [S]">= Prev</button>
             </div>
           </div>
           <div class="fld">
@@ -403,16 +441,81 @@ function renderCard(c){
   </article>`;
 }
 
+function renderPager(el, page, totalPages, total){
+  if (!el) return;
+  if (total <= PAGE_SIZE){
+    el.style.display = 'none';
+    el.innerHTML = '';
+    return;
+  }
+  const start = (page - 1) * PAGE_SIZE + 1;
+  const end = Math.min(total, page * PAGE_SIZE);
+  el.style.display = 'flex';
+  el.innerHTML = `<span>Showing ${start}–${end} of ${total} clips</span>
+    <div class="pager-btns">
+      <button class="btn xs" data-page="${page - 1}"${page <= 1 ? ' disabled' : ''}>← Prev</button>
+      <span>Page ${page} / ${totalPages}</span>
+      <button class="btn xs" data-page="${page + 1}"${page >= totalPages ? ' disabled' : ''}>Next →</button>
+    </div>`;
+}
+
 function render(){
   updateKpis();
   const list = filterClips();
   const root = $('#clipList');
+  const pTop = $('#pagerTop');
+  const pBot = $('#pagerBot');
   if (!list.length){
+    if (pTop) pTop.style.display = 'none';
+    if (pBot) pBot.style.display = 'none';
     root.innerHTML = `<div class="empty">No clips match this view.</div>`;
     return;
   }
-  if (!ACTIVE_ID || !list.some(c => c.clip_id === ACTIVE_ID)) ACTIVE_ID = list[0].clip_id;
-  root.innerHTML = list.map(renderCard).join('');
+  const totalPages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
+  if (PAGE > totalPages) PAGE = totalPages;
+  if (PAGE < 1) PAGE = 1;
+  const slice = list.slice((PAGE - 1) * PAGE_SIZE, PAGE * PAGE_SIZE);
+  if (!ACTIVE_ID || !slice.some(c => c.clip_id === ACTIVE_ID)) ACTIVE_ID = slice[0].clip_id;
+  renderPager(pTop, PAGE, totalPages, list.length);
+  renderPager(pBot, PAGE, totalPages, list.length);
+
+  if (SORT_MODE === 'session_chrono'){
+    const dayCounts = {};
+    for (const c of list){ const d = c.date || 'unknown'; dayCounts[d] = (dayCounts[d] || 0) + 1; }
+    let lastDay = null;
+    const chunks = [];
+    for (const c of slice){
+      const d = c.date || 'unknown';
+      if (d !== lastDay){
+        chunks.push(`<div class="session-hdr">${esc(d)}<span>${dayCounts[d]} clip${dayCounts[d] === 1 ? '' : 's'}</span></div>`);
+        lastDay = d;
+      }
+      chunks.push(renderCard(c));
+    }
+    root.innerHTML = chunks.join('');
+  } else {
+    root.innerHTML = slice.map(renderCard).join('');
+  }
+}
+
+function copyFromPrevCard(card){
+  const list = filterClips();
+  const idx = list.findIndex(c => c.clip_id === card.dataset.id);
+  if (idx <= 0){ toast('No previous card to copy from'); return; }
+  const cur = list[idx];
+  const prev = list[idx - 1];
+  const prevEl = document.querySelector(`.card[data-id="${CSS.escape(prev.clip_id)}"]`);
+  const prevW = prevEl ? $('[data-fld="weight_lb"]', prevEl).value : effWeight(prev);
+  const prevEx = prevEl ? $('[data-fld="ex_id"]', prevEl).value : effExId(prev);
+  if (prevW !== '' && prevW != null){
+    $('[data-fld="weight_lb"]', card).value = prevW;
+  }
+  if (cur.date && cur.date === prev.date && prevEx){
+    $('[data-fld="ex_id"]', card).value = prevEx;
+    toast(`Copied ${prevW || '?'} lb & ${exName(prevEx)} from previous set`);
+  } else {
+    toast(`Copied ${prevW || '?'} lb from previous card`);
+  }
 }
 
 async function loadManifest(){
@@ -456,7 +559,15 @@ async function submitReview(card, extra){
   const idx = STATE.clips.findIndex(c => c.clip_id === id);
   if (idx >= 0) STATE.clips[idx] = data.clip;
   if (typeof data.plate_refs_count === 'number') STATE.refsCount = data.plate_refs_count;
-  toast(extra.review_status === 'approved' ? (extra.is_plate_ref ? 'Approved + saved Plate Ref' : 'Approved') : 'Updated');
+  if (extra.review_status === 'approved'){
+    if (extra.is_plate_ref){
+      toast(data.ref_saved ? 'Approved + saved Plate Ref' : 'Approved (no plate crop available)');
+    } else {
+      toast('Approved');
+    }
+  } else {
+    toast('Updated');
+  }
   render();
 }
 
@@ -505,10 +616,22 @@ $('#tabs').addEventListener('click', (ev) => {
   btn.classList.add('on');
   ACTIVE_TAB = btn.dataset.tab;
   ACTIVE_ID = null;
+  PAGE = 1;
   render();
 });
 
-$('#searchBox').addEventListener('input', render);
+$('#searchBox').addEventListener('input', () => { PAGE = 1; render(); });
+$('#sortMode').addEventListener('change', (ev) => { SORT_MODE = ev.target.value; PAGE = 1; render(); });
+for (const pid of ['#pagerTop', '#pagerBot']){
+  $(pid).addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-page]');
+    if (!b || b.disabled) return;
+    PAGE = Number(b.dataset.page);
+    ACTIVE_ID = null;
+    render();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+}
 
 $('#lightbox').addEventListener('click', () => $('#lightbox').classList.remove('open'));
 
@@ -585,6 +708,8 @@ $('#clipList').addEventListener('click', async (ev) => {
     if (idx >= 0) STATE.clips[idx] = d.clip;
     toast(`Trimmed (${d.mode}, ${fmtSec(d.trimmed_duration_sec)})`);
     render();
+  } else if (act === 'same-prev'){
+    copyFromPrevCard(card);
   } else if (act === 'approve'){
     await submitReview(card, { review_status: 'approved', is_lift: true });
   } else if (act === 'approve-ref'){
@@ -623,6 +748,8 @@ document.addEventListener('keydown', (ev) => {
   } else if (ev.key === 'a' || ev.key === 'A'){
     const btn = $('[data-act="approve"]', cur);
     if (btn) btn.click();
+  } else if (ev.key === 's' || ev.key === 'S'){
+    copyFromPrevCard(cur);
   } else if (ev.key === 'n' || ev.key === 'N'){
     const nxt = cards[(idx + 1) % cards.length];
     if (nxt){
@@ -742,10 +869,23 @@ def register_legacy_routes(app: Flask, legacy_root: Path = ltp.DEFAULT_LEGACY_RO
             patch["reviewed_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
         refs = lp.load_plate_refs(root)
+        ref_saved = False
         if body.get("is_plate_ref"):
             merged_preview = {**clip_read, **patch}
             crop_rel = merged_preview.get("plate_crop_rel")
             crop_src = (root / crop_rel) if crop_rel else None
+            if (not crop_src or not crop_src.exists()) and merged_preview.get("raw_path"):
+                raw_p = Path(str(merged_preview["raw_path"]))
+                if raw_p.exists():
+                    sheet_p = root / "crops" / f"{clip_id}_plates.jpg"
+                    dur = float(merged_preview.get("duration_sec") or 0.0)
+                    s_sec = float(merged_preview.get("final_start_sec") if merged_preview.get("final_start_sec") is not None else (merged_preview.get("start_sec") or 0.0))
+                    e_sec = float(merged_preview.get("final_end_sec") if merged_preview.get("final_end_sec") is not None else (merged_preview.get("end_sec") or dur))
+                    info = lp.build_plate_inspection_sheet(raw_p, sheet_p, start_sec=s_sec, end_sec=e_sec, equip=str(merged_preview.get("equip") or "bb"))
+                    if info.get("ok"):
+                        crop_rel = f"crops/{sheet_p.name}"
+                        patch["plate_crop_rel"] = crop_rel
+                        crop_src = sheet_p
             if crop_src and crop_src.exists():
                 ref_dir = root / "plate_refs"
                 ref_dir.mkdir(parents=True, exist_ok=True)
@@ -753,13 +893,22 @@ def register_legacy_routes(app: Flask, legacy_root: Path = ltp.DEFAULT_LEGACY_RO
                 shutil.copy2(crop_src, ref_dst)
                 ex_map = {e["id"]: e["name"] for e in exercises_cache}
                 ex_id = merged_preview.get("final_ex_id") or merged_preview.get("ex_id") or "other"
+                final_w = merged_preview.get("final_weight_lb")
+                est_w = merged_preview.get("estimated_total_lb")
+                eff_w = final_w if final_w is not None else est_w
+                # Never store contradictory AI plates_per_side_lb when user edited the weight
+                ai_plates = merged_preview.get("plates_per_side_lb") or []
+                if final_w is not None and (est_w is None or abs(float(final_w) - float(est_w)) > 0.1):
+                    ref_plates: list[float] = []
+                else:
+                    ref_plates = list(ai_plates)
                 entry = {
                     "clip_id": clip_id,
                     "ex_id": ex_id,
                     "ex_name": ex_map.get(ex_id, ex_id),
                     "equip": merged_preview.get("equip") or "bb",
-                    "weight_lb": merged_preview.get("final_weight_lb") if merged_preview.get("final_weight_lb") is not None else merged_preview.get("estimated_total_lb"),
-                    "plates_per_side_lb": merged_preview.get("plates_per_side_lb") or [],
+                    "weight_lb": eff_w,
+                    "plates_per_side_lb": ref_plates,
                     "image_path": str(ref_dst),
                     "image_rel": f"plate_refs/{ref_dst.name}",
                 }
@@ -767,6 +916,7 @@ def register_legacy_routes(app: Flask, legacy_root: Path = ltp.DEFAULT_LEGACY_RO
                 refs.append(entry)
                 lp.save_plate_refs(refs, root)
                 patch["is_plate_ref"] = True
+                ref_saved = True
 
         def _apply_review(disk_doc: dict[str, Any]) -> dict[str, Any] | None:
             c = disk_doc.get("clips", {}).get(clip_id)
@@ -778,7 +928,7 @@ def register_legacy_routes(app: Flask, legacy_root: Path = ltp.DEFAULT_LEGACY_RO
         updated_clip = ltp.update_manifest_atomic(_apply_review, root)
         if not updated_clip:
             return jsonify({"ok": False, "error": "Clip not found"}), 404
-        return jsonify({"ok": True, "clip": updated_clip, "plate_refs_count": len(refs)})
+        return jsonify({"ok": True, "clip": updated_clip, "plate_refs_count": len(refs), "ref_saved": ref_saved})
 
     @app.post("/api/legacy/trim/<clip_id>")
     def api_legacy_trim(clip_id: str) -> Response:

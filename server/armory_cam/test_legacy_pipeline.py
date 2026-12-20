@@ -479,7 +479,7 @@ class TestLegacyPipeline(unittest.TestCase):
             lock = _th.Lock()
             calls = {"n": 0}
 
-            def _fake_s2(client, clip, exercises, ex_id_set, root, *, stop_event=None):
+            def _fake_s2(client, clip, exercises, ex_id_set, root, *, stop_event=None, **kwargs):
                 if stop_event is not None and stop_event.is_set():
                     return {"stage2_status": "pending", "aborted": True}
                 with lock:
@@ -502,6 +502,190 @@ class TestLegacyPipeline(unittest.TestCase):
 
             self.assertEqual(res["status"], "SPEND_CAP_HIT")
             self.assertLess(calls["n"], 10)
+
+    def test_smith_tare_bb_zero_tare_and_math_str(self) -> None:
+        # Smith defaults to 50 lb tare (D088) in BOTH solver and format_plate_math_str
+        sm = lp.solve_home_gym_plates([45], None, "smith", "home")
+        self.assertTrue(sm["solver_valid"])
+        self.assertEqual(sm["effective_bar_tare_lb"], 50.0)
+        self.assertEqual(sm["computed_total_lb"], 140.0)
+        self.assertEqual(lp.format_plate_math_str([45], None, 140.0, equip="smith"), "50 bar + 2 × [45] = 140 lb")
+
+        # Barbell rejects 0.0 lb tare
+        bad_bb = lp.solve_home_gym_plates([45], 0.0, "bb", "home")
+        self.assertFalse(bad_bb["solver_valid"])
+        self.assertTrue(bad_bb["needs_verify"])
+
+    def test_short480_4fps_and_hdr_detection(self) -> None:
+        from unittest import mock as _mock
+
+        captured_cmds: list[list[str]] = []
+
+        def _fake_run(cmd, **kwargs):
+            captured_cmds.append(list(cmd))
+            Path(cmd[-1]).write_bytes(b"mp4")
+            return None
+
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "in.mov"
+            dst = Path(td) / "out.mp4"
+            src.write_bytes(b"in")
+            with _mock.patch("gemini_video_referee.subprocess.run", side_effect=_fake_run):
+                data, fps, h = gvr_mod_ref.compress_video_for_referee(src, dst, 30.0, quality="short480_4fps") if False else lp.gvr.compress_video_for_referee(src, dst, 30.0, quality="short480_4fps")
+            self.assertEqual((data, fps, h), (b"mp4", 4.0, 480))
+            vf_arg = captured_cmds[0][captured_cmds[0].index("-vf") + 1]
+            self.assertIn("if(gte(iw,ih),-2,480)", vf_arg)
+
+        self.assertTrue(lp._is_hdr_color_info({"pix_fmt": "yuv420p10le", "color_transfer": "arib-std-b67"}))
+        self.assertFalse(lp._is_hdr_color_info({"pix_fmt": "yuv420p", "color_transfer": "bt709"}))
+        self.assertIn("tonemap=hable", lp._HDR_TONEMAP_VF)
+
+    def test_clean_legacy_queue_and_owner_and_stage3_gating(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ltp.ensure_legacy_dirs(root)
+            log_p = root / "takeout_ai_run.log"
+            log_p.write_text("[Stage2 1/5 20%] dog_walk.mp4 -> NOT_A_LIFT | ETA 10s\n", encoding="utf-8")
+
+            doc = ltp.load_manifest(root)
+            doc["clips"] = {
+                "raw1": {"clip_id": "raw1", "original_name": "IMG_7927.MOV", "date": "2022-01-01", "captured_ms": 1640995200000, "timestamp_source": "folder_year", "duration_sec": 35.0, "stage1b_candidate": True, "stage2_status": "pending", "review_status": "pending"},
+                "dup1": {"clip_id": "dup1", "original_name": "IMG_7927~2.mp4", "date": "2022-11-12", "captured_ms": 1668211200000, "timestamp_source": "ffprobe", "duration_sec": 12.8, "stage1b_candidate": True, "stage2_status": "pending", "review_status": "pending"},
+                "dvr1": {"clip_id": "dvr1", "original_name": "Rear_Delt_Fly_215238_e0180f.mp4", "date": "2026-01-01", "duration_sec": 20.0, "stage1b_candidate": True, "stage2_status": "pending", "review_status": "pending"},
+                "scr1": {"clip_id": "scr1", "original_name": "screen-20241029-222146.mp4", "date": "2024-10-29", "duration_sec": 18.0, "stage1b_candidate": True, "stage2_status": "pending", "review_status": "pending"},
+                "live1": {"clip_id": "live1", "original_name": "IMG_9531.MP4", "date": "2023-10-14", "duration_sec": 2.86, "stage1b_candidate": True, "stage2_status": "pending", "review_status": "pending"},
+                "nl1": {"clip_id": "nl1", "original_name": "dog_walk.mp4", "date": "2024-05-01", "duration_sec": 10.0, "stage1b_candidate": True, "stage2_status": "pending", "review_status": "pending"},
+                "keep1": {"clip_id": "keep1", "original_name": "PXL_20241115_193452630.mp4", "date": "2024-11-15", "duration_sec": 30.0, "stage1b_candidate": True, "stage2_status": "pending", "review_status": "pending"},
+            }
+            ltp.save_manifest_atomic(doc, root)
+
+            st = lp.clean_legacy_queue(root=root, log_path=log_p)
+            self.assertEqual(st["pending_before"], 7)
+            self.assertEqual(st["pending_after"], 2)  # raw1 + keep1
+            self.assertEqual(st["dates_backfilled"], 1)
+            reloaded = ltp.load_manifest(root)
+            self.assertEqual(reloaded["clips"]["raw1"]["date"], "2022-11-12")
+            self.assertEqual(reloaded["clips"]["raw1"]["timestamp_source"], "edit_sibling")
+            self.assertEqual(reloaded["clips"]["dup1"]["triage_status"], "duplicate")
+            self.assertEqual(reloaded["clips"]["dvr1"]["triage_status"], "armory_dvr_dupe")
+            self.assertEqual(reloaded["clips"]["scr1"]["triage_status"], "screen_recording")
+            self.assertEqual(reloaded["clips"]["live1"]["triage_status"], "live_photo_micro")
+            self.assertEqual(reloaded["clips"]["nl1"]["stage2_status"], "done")
+
+            # Stage 2 parser forces NOT_A_LIFT when is_owner is False
+            s2_non_owner = lp._parse_stage2_response_dict(
+                {"is_owner": False, "is_lift": True, "ex_id": "deadlift", "equip": "bb", "venue": "commercial", "verdict": "CLEAN", "set_count": 1, "start_sec": 1.0, "end_sec": 5.0, "estimated_reps": 5, "confidence": 0.9, "reason": "coach demo", "sets": []},
+                dur=10.0,
+                ex_id_set={"deadlift"},
+                usage={"prompt": 100, "output": 10, "thoughts": 0, "total": 110},
+            )
+            self.assertFalse(s2_non_owner["is_owner"])
+            self.assertFalse(s2_non_owner["is_lift"])
+            self.assertEqual(s2_non_owner["verdict"], "NOT_A_LIFT")
+
+            # Stage 3 equipment gating: bw -> 0 lb free, cable -> skipped_non_plate
+            bw_res = lp.run_stage3_for_clip(None, {"clip_id": "b1", "is_lift": True, "equip": "bw"}, root)
+            self.assertEqual(bw_res["stage3_status"], "done")
+            self.assertEqual(bw_res["estimated_total_lb"], 0.0)
+            cab_res = lp.run_stage3_for_clip(None, {"clip_id": "cb1", "is_lift": True, "equip": "cable"}, root)
+            self.assertEqual(cab_res["stage3_status"], "skipped_non_plate")
+            self.assertTrue(cab_res["needs_verify"])
+
+            # Isolated usage ledger + batch 50% discount
+            row_rt = lp.record_legacy_usage(root, stage="stage3", model="gemini-pro-latest", clip_id="x", usage={"prompt": 1_000_000, "output": 0, "thoughts": 0, "total": 1_000_000}, batch=False)
+            row_b = lp.record_legacy_usage(root, stage="stage3", model="gemini-pro-latest", clip_id="x", usage={"prompt": 1_000_000, "output": 0, "thoughts": 0, "total": 1_000_000}, batch=True)
+            self.assertAlmostEqual(row_rt["est_usd"], 2.00, places=4)
+            self.assertAlmostEqual(row_b["est_usd"], 1.00, places=4)
+            self.assertTrue((root / "legacy_api_usage.jsonl").exists())
+
+    def test_approve_ref_non_poisoning_and_batch_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ltp.ensure_legacy_dirs(root)
+            crop = root / "crops" / "c1_plates.jpg"
+            crop.write_bytes(b"\xff\xd8\xff\xd9")
+
+            doc = ltp.load_manifest(root)
+            doc["clips"]["c1"] = {
+                "clip_id": "c1",
+                "original_name": "test.mp4",
+                "date": "2026-11-01",
+                "captured_ms": 1793500000000,
+                "duration_sec": 20.0,
+                "is_lift": True,
+                "ex_id": "low-bar-squat",
+                "equip": "bb",
+                "venue": "home",
+                "estimated_total_lb": 275,
+                "plates_per_side_lb": [45, 45, 25],
+                "plate_crop_rel": "crops/c1_plates.jpg",
+                "review_status": "pending",
+            }
+            doc["clips"]["c2"] = {
+                "clip_id": "c2",
+                "original_name": "nocrop.mp4",
+                "date": "2026-11-02",
+                "captured_ms": 1793600000000,
+                "duration_sec": 20.0,
+                "is_lift": True,
+                "ex_id": "deadlift",
+                "equip": "bb",
+                "venue": "home",
+                "review_status": "pending",
+            }
+            ltp.save_manifest_atomic(doc, root)
+
+            app = Flask(__name__)
+            lau.register_legacy_routes(app, legacy_root=root)
+            cli = app.test_client()
+
+            # Editing weight from AI 275 -> 225 MUST clear stale plates_per_side_lb in refs.json
+            r1 = cli.post(
+                "/api/legacy/review/c1",
+                data=json.dumps({"final_weight_lb": 225, "review_status": "approved", "is_plate_ref": True}),
+                content_type="application/json",
+            )
+            j1 = r1.get_json()
+            self.assertTrue(j1["ref_saved"])
+            refs = lp.load_plate_refs(root)
+            self.assertEqual(refs[0]["weight_lb"], 225.0)
+            self.assertEqual(refs[0]["plates_per_side_lb"], [])
+
+            # Missing crop + missing raw_path returns ref_saved=False honestly
+            r2 = cli.post(
+                "/api/legacy/review/c2",
+                data=json.dumps({"final_weight_lb": 315, "review_status": "approved", "is_plate_ref": True}),
+                content_type="application/json",
+            )
+            self.assertFalse(r2.get_json()["ref_saved"])
+
+            # Batch JSONL request builder & response parser round-trip
+            req = lp._build_stage2_batch_request(
+                doc["clips"]["c1"],
+                mp4_bytes=b"fake",
+                used_fps=4.0,
+                used_h=480,
+                dur=20.0,
+                exercises=[{"id": "low-bar-squat", "name": "Low Bar Squat", "equip": "bb"}],
+                media_res="low",
+                thinking="medium",
+            )
+            self.assertEqual(req["key"], "c1")
+            self.assertEqual(req["request"]["generationConfig"]["mediaResolution"], "MEDIA_RESOLUTION_LOW")
+            self.assertEqual(req["request"]["generationConfig"]["thinkingConfig"]["thinkingLevel"], "MEDIUM")
+            self.assertEqual(req["request"]["generationConfig"]["responseSchema"]["type"], "OBJECT")
+            fake_row = {
+                "key": "c1",
+                "response": {
+                    "candidates": [{"content": {"parts": [{"text": '{"is_owner":true,"is_lift":true}'}]}}],
+                    "usageMetadata": {"promptTokenCount": 500, "candidatesTokenCount": 50, "thoughtsTokenCount": 25, "totalTokenCount": 575},
+                    "modelVersion": "gemini-flash-test",
+                },
+            }
+            txt, usage, mver = lp._extract_batch_response_text_and_usage(fake_row)
+            self.assertEqual(json.loads(txt)["is_owner"], True)
+            self.assertEqual(usage["total"], 575)
+            self.assertEqual(mver, "gemini-flash-test")
 
 
 if __name__ == "__main__":

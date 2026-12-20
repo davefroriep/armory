@@ -146,7 +146,12 @@ def resolve_ffmpeg() -> str:
     raise RuntimeError("ffmpeg executable not found on PATH or C:\\Users\\davef\\Tools\\ffmpeg\\bin\\ffmpeg.exe")
 
 
-def _run_ffmpeg_transcode(src: Path, dst: Path, *, height: int, fps: float, crf: int) -> bytes:
+def _run_ffmpeg_transcode(src: Path, dst: Path, *, height: int, fps: float, crf: int, short_edge: bool = False) -> bytes:
+    scale_expr = (
+        f"scale='if(gte(iw,ih),-2,{height})':'if(gte(iw,ih),{height},-2)'"
+        if short_edge
+        else f"scale=-2:{height}"
+    )
     cmd = [
         resolve_ffmpeg(),
         "-y",
@@ -156,7 +161,7 @@ def _run_ffmpeg_transcode(src: Path, dst: Path, *, height: int, fps: float, crf:
         "-i",
         str(src),
         "-vf",
-        f"fps={fps},scale=-2:{height}",
+        f"fps={fps},{scale_expr}",
         "-c:v",
         "libx264",
         "-preset",
@@ -180,6 +185,25 @@ def compress_video_for_referee(src: Path, dst: Path, dur_sec: float, quality: st
         target_fps = 2.0 if dur_sec <= 90.0 else 0.5
         data = _run_ffmpeg_transcode(src, dst, height=360, fps=target_fps, crf=30)
         return data, target_fps, 360
+
+    if quality == "short480_4fps":
+        if dur_sec <= 90.0:
+            target_fps = 4.0
+        elif dur_sec <= 240.0:
+            target_fps = 2.0
+        else:
+            target_fps = 1.0
+        data = _run_ffmpeg_transcode(src, dst, height=480, fps=target_fps, crf=28, short_edge=True)
+        if len(data) > INLINE_MAX_BYTES and target_fps > 2.0:
+            target_fps = 2.0
+            data = _run_ffmpeg_transcode(src, dst, height=480, fps=target_fps, crf=28, short_edge=True)
+        if len(data) > INLINE_MAX_BYTES and target_fps > 1.0:
+            target_fps = 1.0
+            data = _run_ffmpeg_transcode(src, dst, height=480, fps=target_fps, crf=30, short_edge=True)
+        if len(data) > INLINE_MAX_BYTES:
+            data = _run_ffmpeg_transcode(src, dst, height=360, fps=0.5, crf=32, short_edge=True)
+            return data, 0.5, 360
+        return data, target_fps, 480
 
     # 720p4 (max detail inside Gemini's HIGH resolution grid)
     if dur_sec <= 90.0:
