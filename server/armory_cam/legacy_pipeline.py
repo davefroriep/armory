@@ -305,8 +305,18 @@ def save_plate_refs(refs: list[dict[str, Any]], root: Path = DEFAULT_LEGACY_ROOT
     os.replace(tmp, rp)
 
 
-def pick_few_shot_refs(refs: list[dict[str, Any]], equip: str, limit: int = 4) -> list[dict[str, Any]]:
-    valid = [r for r in refs if Path(str(r.get("image_path") or "")).exists()]
+def pick_few_shot_refs(
+    refs: list[dict[str, Any]],
+    equip: str,
+    limit: int = 4,
+    exclude_clip_id: str | None = None,
+) -> list[dict[str, Any]]:
+    excl = str(exclude_clip_id or "").strip()
+    valid = [
+        r for r in refs
+        if Path(str(r.get("image_path") or "")).exists()
+        and (not excl or str(r.get("clip_id") or "").strip() != excl)
+    ]
     if not valid:
         return []
     same_eq = [r for r in valid if str(r.get("equip") or "") == equip]
@@ -1273,10 +1283,17 @@ STAGE3_SCHEMA: dict[str, Any] = {
     ],
 }
 
-STAGE3_SYSTEM = """You are reading the exact loaded weight in a home-gym lifting video inspection sheet.
-The target image shows:
-- Portrait clips: left column full-body context view; right 2×2 grid large zoomed L/R sleeve crops from 2 active-lift timestamps.
-- Landscape clips: top row 2 full-body context views; bottom row 4 zoomed L/R sleeve crops.
+STAGE3_SYSTEM = """You are reading the exact loaded weight in a home-gym lifting video.
+Target image input formats:
+- Primary (`sleeve_plus_frame`):
+  * `TARGET FULL-FRAME CONTEXT`: full-resolution frame of the lift — use it to identify WHICH bar is being lifted, verify bar type/venue, and ignore wall- or rack-mounted storage plates.
+  * `TARGET CLOSE-UP SLEEVE CROP`: tight full-resolution crop of the active loaded barbell sleeve — count plates from this sharp crop.
+- Fallback (`sheet`): multi-panel inspection sheet (full-body context + sleeve zooms) for dumbbells or un-cropped lifts.
+
+Plate counting rules (CRITICAL):
+- Ignore any plates hanging on the wall, rack pegs, or background; count ONLY plates physically mounted on the active chrome barbell sleeve.
+- Count every distinct plate rim from the inner bar shoulder outward to the collar/clip. Watch carefully for thin black 5 lb plates sitting flush against the orange/black collar and for flush-stacked identical 45 lb rims.
+- If the camera is dead-on 90° straight into the outer plate face (`end-on`) so inner plates are hidden behind it, do NOT guess with high confidence — set `visibility="partial"` (or `"occluded"`), keep `confidence <= 0.65`, and state the straight-on camera angle in `reason`.
 
 Dave's home-gym plate inventory (CRITICAL):
 - Standard Olympic barbell empty bar = 45 lb.
@@ -1300,6 +1317,53 @@ Dave's home-gym plate inventory (CRITICAL):
 
 If labeled reference images from Dave's own gym are provided first, match plate diameters, thicknesses, and colors strictly against those references.
 Return strictly JSON matching the schema. Keep `reason` <= 160 chars."""
+
+
+def _resolve_stage3_images(
+    clip: dict[str, Any],
+    root: Path = DEFAULT_LEGACY_ROOT,
+    *,
+    force_sheet: bool = False,
+) -> dict[str, Any]:
+    """Select best Stage 3 image inputs: manual_crop > sleeve_crop (+ frame) > multi-panel sheet."""
+    cid = str(clip.get("clip_id") or "")
+    equip = str(clip.get("equip") or "other").lower().strip()
+
+    for rel_key in ("manual_crop_rel", "sleeve_crop_rel"):
+        rel = str(clip.get(rel_key) or "").strip()
+        if not rel:
+            continue
+        p = root / rel
+        if p.exists():
+            ctx_rel = str(clip.get("frame_rel") or f"crops/{cid}_frame.jpg").strip()
+            ctx_p = root / ctx_rel
+            return {
+                "ok": True,
+                "mode": "sleeve_plus_frame",
+                "primary_path": p,
+                "primary_rel": rel,
+                "context_path": ctx_p if ctx_p.exists() else None,
+            }
+
+    sheet_path = root / "crops" / f"{cid}_plates.jpg"
+    if force_sheet or not sheet_path.exists():
+        raw_str = str(clip.get("raw_path") or "")
+        src = Path(raw_str) if raw_str else None
+        if not src or not src.exists():
+            return {"ok": False, "error": "raw_file_missing"}
+        dur = float(clip.get("duration_sec") or gvr.probe_duration(src))
+        s_sec = float(clip["start_sec"]) if clip.get("start_sec") is not None else 0.0
+        e_sec = float(clip["end_sec"]) if clip.get("end_sec") is not None else dur
+        info = build_plate_inspection_sheet(src, sheet_path, start_sec=s_sec, end_sec=e_sec, equip=equip)
+        if not info.get("ok"):
+            return {"ok": False, "error": str(info.get("error") or "sheet_failed")}
+    return {
+        "ok": True,
+        "mode": "sheet",
+        "primary_path": sheet_path,
+        "primary_rel": f"crops/{sheet_path.name}",
+        "context_path": None,
+    }
 
 
 def _parse_stage3_response_dict(
@@ -1396,25 +1460,17 @@ def run_stage3_for_clip(
                 "plate_reason": f"Skipped plate AI for {equip} (enter stack weight in UI)",
             }
 
-    src = Path(str(clip["raw_path"]))
-    if not src.exists():
-        return {"stage3_status": "error", "stage3_error": "raw_file_missing"}
+    img_info = _resolve_stage3_images(clip, root, force_sheet=force_sheet)
+    if not img_info.get("ok"):
+        return {"stage3_status": "error", "stage3_error": str(img_info.get("error") or "image_failed")}
 
-    dur = float(clip.get("duration_sec") or gvr.probe_duration(src))
-    s_sec = float(clip["start_sec"]) if clip.get("start_sec") is not None else 0.0
-    e_sec = float(clip["end_sec"]) if clip.get("end_sec") is not None else dur
     venue = str(clip.get("venue") or "unknown")
     ex_name = str(clip.get("ex_name_guess") or clip.get("ex_id") or "Lift")
-
-    sheet_path = root / "crops" / f"{clip['clip_id']}_plates.jpg"
-    if force_sheet or not sheet_path.exists():
-        info = build_plate_inspection_sheet(src, sheet_path, start_sec=s_sec, end_sec=e_sec, equip=equip)
-        if not info.get("ok"):
-            return {"stage3_status": "error", "stage3_error": str(info.get("error") or "sheet_failed")}
+    clip_id = str(clip.get("clip_id") or "")
 
     contents: list[Any] = []
-    # Optional few-shot labeled reference bank
-    refs = pick_few_shot_refs(load_plate_refs(root), equip=equip, limit=4)
+    # Optional few-shot labeled reference bank (strictly exclude target clip itself)
+    refs = pick_few_shot_refs(load_plate_refs(root), equip=equip, limit=4, exclude_clip_id=clip_id)
     if refs:
         contents.append("Labeled reference images from Dave's own home gym (match these exact plate sizes/colors):")
         for idx, ref in enumerate(refs, 1):
@@ -1425,8 +1481,16 @@ def run_stage3_for_clip(
                 lbl += f" (per side: {ref['plates_per_side_lb']})"
             contents.append(lbl)
 
-    contents.append("TARGET CLIP TO READ:")
-    contents.append(types.Part.from_bytes(data=sheet_path.read_bytes(), mime_type="image/jpeg"))
+    if img_info["mode"] == "sleeve_plus_frame":
+        ctx_path = img_info.get("context_path")
+        if ctx_path is not None and Path(ctx_path).exists():
+            contents.append("TARGET FULL-FRAME CONTEXT (use to identify the active bar, venue, and ignore wall-mounted storage plates):")
+            contents.append(types.Part.from_bytes(data=Path(ctx_path).read_bytes(), mime_type="image/jpeg"))
+        contents.append("TARGET CLOSE-UP SLEEVE CROP (count ONLY plates slid onto this active chrome barbell sleeve; ignore wall/rack plates):")
+        contents.append(types.Part.from_bytes(data=Path(img_info["primary_path"]).read_bytes(), mime_type="image/jpeg"))
+    else:
+        contents.append("TARGET CLIP TO READ:")
+        contents.append(types.Part.from_bytes(data=Path(img_info["primary_path"]).read_bytes(), mime_type="image/jpeg"))
     prompt_txt = (
         f"Exercise: {ex_name} (equip={equip})\n"
         f"Date: {clip.get('date')}\n"
@@ -1465,11 +1529,12 @@ def run_stage3_for_clip(
                 data,
                 equip=equip,
                 venue=venue,
-                sheet_rel=f"crops/{sheet_path.name}",
+                sheet_rel=str(img_info["primary_rel"]),
                 refs_used=len(refs),
                 usage=usage,
                 model_version=getattr(resp, "model_version", None),
             )
+            patch["stage3_image_mode"] = str(img_info["mode"])
             record_legacy_usage(root, stage="stage3", model=STAGE3_MODEL, clip_id=str(clip.get("clip_id")), usage=usage, batch=False)
             return patch
         except Exception as exc:
@@ -1931,6 +1996,7 @@ def prep_sleeve_crops(
     root: Path = DEFAULT_LEGACY_ROOT,
     workers: int = 6,
     sbd_singles_only: bool = False,
+    clip_ids: set[str] | None = None,
     force: bool = False,
     max_usd: float = 1.0,
     progress_cb: Callable[[str], None] | None = None,
@@ -1943,6 +2009,8 @@ def prep_sleeve_crops(
     backfill_patches: dict[str, dict[str, Any]] = {}
 
     for k, c in sorted(doc["clips"].items(), key=lambda kv: kv[1].get("captured_ms") or 0):
+        if clip_ids is not None and k not in clip_ids:
+            continue
         if c.get("is_lift") is not True or c.get("review_status") == "non_lift":
             continue
         if sbd_singles_only and (c.get("review_status") == "approved" or not _is_sbd_single_clip(c)):
@@ -2027,6 +2095,10 @@ def prep_sleeve_crops(
             cinfo = crop_sleeve_from_box2d(frame_p, parsed.get("box_2d") or [], out_p, pad_frac=0.22)
             if not cinfo.get("ok"):
                 return k, {"status": "error", "error": str(cinfo.get("error") or "crop_failed")}
+            if c.get("is_plate_ref") and not c.get("manual_crop_rel"):
+                ref_dir = root / "plate_refs"
+                ref_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(out_p, ref_dir / f"{k}_ref.jpg")
             return k, {
                 "status": "ok",
                 "sleeve_crop_rel": f"crops/{k}_sleeve.jpg",
@@ -2084,6 +2156,36 @@ def prep_sleeve_crops(
         "aborted": abort_reason.get("msg"),
         "failures": failures[:10],
     }
+
+
+def refresh_plate_ref_images(root: Path = DEFAULT_LEGACY_ROOT) -> dict[str, Any]:
+    """Upgrade saved plate_refs/*_ref.jpg from old multi-panel collages to tight manual/sleeve crops."""
+    doc = ltp.load_manifest(root)
+    refs = load_plate_refs(root)
+    ref_dir = root / "plate_refs"
+    ref_dir.mkdir(parents=True, exist_ok=True)
+    updated = 0
+    skipped = 0
+    for ref in refs:
+        cid = str(ref.get("clip_id") or "")
+        clip = doc.get("clips", {}).get(cid) or {}
+        src_p: Path | None = None
+        for rel_key in ("manual_crop_rel", "sleeve_crop_rel"):
+            rel = str(clip.get(rel_key) or "").strip()
+            if rel and (root / rel).exists():
+                src_p = root / rel
+                break
+        if src_p is None:
+            skipped += 1
+            continue
+        dst_p = ref_dir / f"{cid}_ref.jpg"
+        shutil.copy2(src_p, dst_p)
+        ref["image_path"] = str(dst_p)
+        ref["image_rel"] = f"plate_refs/{dst_p.name}"
+        updated += 1
+    if updated:
+        save_plate_refs(refs, root)
+    return {"total_refs": len(refs), "updated": updated, "skipped": skipped}
 
 
 def prep_plate_sheets(
@@ -2572,6 +2674,8 @@ def _build_stage3_batch_request(
     refs: list[dict[str, Any]],
     same_day_context: str = "",
     thinking: str = "high",
+    context_bytes: bytes | None = None,
+    image_mode: str = "sheet",
 ) -> dict[str, Any]:
     parts: list[dict[str, Any]] = []
     if refs:
@@ -2583,8 +2687,15 @@ def _build_stage3_batch_request(
             if ref.get("plates_per_side_lb"):
                 lbl += f" (per side: {ref['plates_per_side_lb']})"
             parts.append({"text": lbl})
-    parts.append({"text": "TARGET CLIP TO READ:"})
-    parts.append({"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(sheet_bytes).decode("ascii")}})
+    if image_mode == "sleeve_plus_frame":
+        if context_bytes:
+            parts.append({"text": "TARGET FULL-FRAME CONTEXT (use to identify the active bar, venue, and ignore wall-mounted storage plates):"})
+            parts.append({"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(context_bytes).decode("ascii")}})
+        parts.append({"text": "TARGET CLOSE-UP SLEEVE CROP (count ONLY plates slid onto this active chrome barbell sleeve; ignore wall/rack plates):"})
+        parts.append({"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(sheet_bytes).decode("ascii")}})
+    else:
+        parts.append({"text": "TARGET CLIP TO READ:"})
+        parts.append({"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(sheet_bytes).decode("ascii")}})
     prompt_txt = (
         f"Exercise: {clip.get('ex_name_guess') or clip.get('ex_id') or 'Lift'} (equip={clip.get('equip') or 'other'})\n"
         f"Date: {clip.get('date')}\n"
@@ -2673,23 +2784,31 @@ def submit_stage3_batch(
 
     for k in plate_todo:
         c = doc["clips"][k]
-        src = Path(str(c.get("raw_path") or ""))
-        if not src.exists():
+        img_info = _resolve_stage3_images(c, root, force_sheet=force)
+        if not img_info.get("ok"):
             continue
-        sheet_p = root / "crops" / f"{k}_plates.jpg"
-        if force or not sheet_p.exists():
-            dur = float(c.get("duration_sec") or 0.0)
-            s_sec = float(c["start_sec"]) if c.get("start_sec") is not None else 0.0
-            e_sec = float(c["end_sec"]) if c.get("end_sec") is not None else dur
-            info = build_plate_inspection_sheet(src, sheet_p, start_sec=s_sec, end_sec=e_sec, equip=str(c.get("equip") or "bb"))
-            if not info.get("ok"):
-                continue
         eq = str(c.get("equip") or "other")
-        refs = pick_few_shot_refs(all_refs, equip=eq, limit=4)
+        refs = pick_few_shot_refs(all_refs, equip=eq, limit=4, exclude_clip_id=k)
         ctx = _build_same_day_context(doc, c)
-        req = _build_stage3_batch_request(c, sheet_bytes=sheet_p.read_bytes(), refs=refs, same_day_context=ctx, thinking=thinking)
+        ctx_p = img_info.get("context_path")
+        ctx_bytes = Path(ctx_p).read_bytes() if (ctx_p is not None and Path(ctx_p).exists()) else None
+        req = _build_stage3_batch_request(
+            c,
+            sheet_bytes=Path(img_info["primary_path"]).read_bytes(),
+            refs=refs,
+            same_day_context=ctx,
+            thinking=thinking,
+            context_bytes=ctx_bytes,
+            image_mode=str(img_info["mode"]),
+        )
         lines.append(json.dumps(req))
-        clip_meta[k] = {"equip": eq, "venue": str(c.get("venue") or "unknown"), "sheet_rel": f"crops/{sheet_p.name}", "refs_used": len(refs)}
+        clip_meta[k] = {
+            "equip": eq,
+            "venue": str(c.get("venue") or "unknown"),
+            "sheet_rel": str(img_info["primary_rel"]),
+            "image_mode": str(img_info["mode"]),
+            "refs_used": len(refs),
+        }
 
     if not lines:
         return {"status": "empty", "submitted_jobs": 0, "free_resolved": len(free_patches)}
@@ -2799,6 +2918,8 @@ def poll_batch_jobs(
                             usage=usage,
                             model_version=mver,
                         )
+                        if meta.get("image_mode"):
+                            patch["stage3_image_mode"] = str(meta["image_mode"])
                     patches[cid] = patch
                     u_row = record_legacy_usage(root, stage=rec["stage"], model=rec["model"], clip_id=cid, usage=usage, batch=True)
                     total_usd += float(u_row.get("est_usd") or 0.0)

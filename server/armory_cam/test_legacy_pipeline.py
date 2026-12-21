@@ -971,6 +971,110 @@ class TestLegacyPipeline(unittest.TestCase):
             self.assertIn("manualCropUrl || sleeveCropUrl || frameUrl", html)
             self.assertIn("Sleeve zoom", html)
 
+    def test_stage3_sleeve_plus_frame_and_exclude_self_refs(self) -> None:
+        from unittest import mock as _mock
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ltp.ensure_legacy_dirs(root)
+            frame_p = root / "crops" / "c1_frame.jpg"
+            sleeve_p = root / "crops" / "c1_sleeve.jpg"
+            manual_p = root / "crops" / "c1_manual.jpg"
+            sheet_p = root / "crops" / "c1_plates.jpg"
+            frame_p.write_bytes(b"FRAME_BYTES")
+            sleeve_p.write_bytes(b"SLEEVE_BYTES")
+            manual_p.write_bytes(b"MANUAL_BYTES")
+            sheet_p.write_bytes(b"SHEET_BYTES")
+
+            r1 = root / "plate_refs" / "c1_ref.jpg"
+            r2 = root / "plate_refs" / "c2_ref.jpg"
+            r1.write_bytes(b"REF1_BYTES")
+            r2.write_bytes(b"REF2_BYTES")
+            refs = [
+                {"clip_id": "c1", "equip": "bb", "ex_name": "Squat", "weight_lb": 225.0, "plates_per_side_lb": [45, 45], "image_path": str(r1)},
+                {"clip_id": "c2", "equip": "bb", "ex_name": "Bench", "weight_lb": 315.0, "plates_per_side_lb": [45, 45, 45], "image_path": str(r2)},
+            ]
+            lp.save_plate_refs(refs, root)
+
+            # 1. Self-exclusion in pick_few_shot_refs
+            picked = lp.pick_few_shot_refs(refs, equip="bb", limit=4, exclude_clip_id="c1")
+            self.assertEqual([r["clip_id"] for r in picked], ["c2"])
+
+            # 2. Priority: manual_crop_rel > sleeve_crop_rel (+ frame) > _plates.jpg fallback
+            c_manual = {"clip_id": "c1", "equip": "bb", "manual_crop_rel": "crops/c1_manual.jpg", "sleeve_crop_rel": "crops/c1_sleeve.jpg", "frame_rel": "crops/c1_frame.jpg"}
+            im_m = lp._resolve_stage3_images(c_manual, root)
+            self.assertTrue(im_m["ok"])
+            self.assertEqual(im_m["mode"], "sleeve_plus_frame")
+            self.assertEqual(im_m["primary_rel"], "crops/c1_manual.jpg")
+            self.assertEqual(Path(im_m["context_path"]), frame_p)
+
+            c_sleeve = {"clip_id": "c1", "equip": "bb", "sleeve_crop_rel": "crops/c1_sleeve.jpg", "frame_rel": "crops/c1_frame.jpg"}
+            im_s = lp._resolve_stage3_images(c_sleeve, root)
+            self.assertTrue(im_s["ok"])
+            self.assertEqual(im_s["mode"], "sleeve_plus_frame")
+            self.assertEqual(im_s["primary_rel"], "crops/c1_sleeve.jpg")
+            self.assertEqual(Path(im_s["context_path"]), frame_p)
+
+            c_sheet = {"clip_id": "c1", "equip": "bb"}
+            im_sh = lp._resolve_stage3_images(c_sheet, root)
+            self.assertTrue(im_sh["ok"])
+            self.assertEqual(im_sh["mode"], "sheet")
+            self.assertEqual(im_sh["primary_rel"], "crops/c1_plates.jpg")
+            self.assertIsNone(im_sh["context_path"])
+
+            # 3. run_stage3_for_clip sends context frame + sleeve crop bytes, excludes self ref
+            captured_contents = {}
+
+            class _Resp:
+                text = json.dumps({
+                    "estimated_total_lb": 315,
+                    "bar_tare_lb": 45,
+                    "plates_per_side_lb": [45, 45, 45],
+                    "per_hand_lb": None,
+                    "visibility": "clear",
+                    "venue_check": "home",
+                    "confidence": 0.95,
+                    "reason": "Three 45s per side",
+                })
+                model_version = "mock-pro"
+                usage_metadata = None
+
+            class _FakeClient:
+                class models:
+                    @staticmethod
+                    def generate_content(model, contents, config):
+                        captured_contents["model"] = model
+                        captured_contents["contents"] = contents
+                        return _Resp()
+
+            clip = {
+                "clip_id": "c1",
+                "is_lift": True,
+                "equip": "bb",
+                "venue": "home",
+                "date": "2025-12-01",
+                "ex_id": "low-bar-squat",
+                "sleeve_crop_rel": "crops/c1_sleeve.jpg",
+                "frame_rel": "crops/c1_frame.jpg",
+            }
+            patch = lp.run_stage3_for_clip(_FakeClient(), clip, root, thinking="high", same_day_context="")
+            self.assertEqual(patch["stage3_status"], "done")
+            self.assertEqual(patch["stage3_image_mode"], "sleeve_plus_frame")
+            self.assertEqual(patch["refs_used"], 1)
+            self.assertEqual(patch["estimated_total_lb"], 315.0)
+            self.assertEqual(patch["plate_crop_rel"], "crops/c1_sleeve.jpg")
+
+            raw_blobs = []
+            for part in captured_contents["contents"]:
+                inline = getattr(part, "inline_data", None)
+                if inline is not None and getattr(inline, "data", None):
+                    raw_blobs.append(inline.data)
+            self.assertIn(b"REF2_BYTES", raw_blobs)
+            self.assertNotIn(b"REF1_BYTES", raw_blobs)
+            self.assertIn(b"FRAME_BYTES", raw_blobs)
+            self.assertIn(b"SLEEVE_BYTES", raw_blobs)
+            self.assertNotIn(b"SHEET_BYTES", raw_blobs)
+
 
 if __name__ == "__main__":
     unittest.main()
