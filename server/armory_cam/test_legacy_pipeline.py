@@ -1075,6 +1075,134 @@ class TestLegacyPipeline(unittest.TestCase):
             self.assertIn(b"SLEEVE_BYTES", raw_blobs)
             self.assertNotIn(b"SHEET_BYTES", raw_blobs)
 
+    def test_rep_arbiter_and_idempotent_clips_drive_promotion(self) -> None:
+        import legacy_rep_verifier as lrv
+
+        # 1. 2-of-3 majority lock (S2=1, CV=5, Flash5fps=1 -> locks 1)
+        a1 = lrv.resolve_rep_arbiter(s2_reps=1, cv_reps=5, tb_completed_reps=1, lockout_timestamps_sec=[3.2])
+        self.assertTrue(a1["locked"])
+        self.assertEqual(a1["final_reps"], 1.0)
+        self.assertFalse(a1["needs_verify"])
+
+        # 2. 2-of-3 majority with CV (S2=29, CV=30, Flash5fps=30 -> locks 30)
+        a2 = lrv.resolve_rep_arbiter(s2_reps=29, cv_reps=30, tb_completed_reps=30, lockout_timestamps_sec=[float(i) for i in range(30)])
+        self.assertTrue(a2["locked"])
+        self.assertEqual(a2["final_reps"], 30.0)
+
+        # 3. High-rep AMRAP timestamp enumeration (S2=10 @ 1fps, CV=27, Flash5fps=22 w/ 22 timestamps -> locks 22)
+        a3 = lrv.resolve_rep_arbiter(s2_reps=10, cv_reps=27, tb_completed_reps=22, lockout_timestamps_sec=[float(i) for i in range(22)])
+        self.assertTrue(a3["locked"])
+        self.assertEqual(a3["final_reps"], 22.0)
+
+        # 4. True 3-way split (S2=10, CV=11, Flash5fps=9 -> quarantines instead of silently guessing!)
+        a4 = lrv.resolve_rep_arbiter(s2_reps=10, cv_reps=11, tb_completed_reps=9, lockout_timestamps_sec=[float(i) for i in range(9)])
+        self.assertFalse(a4["locked"])
+        self.assertTrue(a4["needs_verify"])
+        self.assertEqual(a4["source"], "three_way_split")
+
+        # 5. Idempotent promotion to S:\ArmoryCam\clips + Google Drive mirror + strict quarantine of unweighed clips
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            leg_root = base / "legacy"
+            clips_root = base / "clips"
+            drive_parent = base / "drive_backup"
+            drive_parent.mkdir(parents=True, exist_ok=True)
+            drive_clips = drive_parent / "Clips"
+            drive_meta = drive_parent / "Legacy_Meta"
+            ltp.ensure_legacy_dirs(leg_root)
+
+            tr_dir = leg_root / "trimmed" / "2025-08-26"
+            tr_dir.mkdir(parents=True, exist_ok=True)
+            mp4_ok = tr_dir / "g1.mp4"
+            mp4_unweighed = tr_dir / "u1.mp4"
+            mp4_ok.write_bytes(b"FAKE_GOLDEN_MP4_DATA")
+            mp4_unweighed.write_bytes(b"FAKE_UNWEIGHED_MP4")
+
+            doc = ltp.load_manifest(leg_root)
+            doc["clips"]["g1"] = {
+                "clip_id": "g1",
+                "sha256": "abcdef123456",
+                "date": "2025-08-26",
+                "captured_ms": 1756222129000,
+                "is_lift": True,
+                "ex_id": "low-bar-squat",
+                "equip": "bb",
+                "venue": "home",
+                "final_weight_lb": 315.0,
+                "final_reps": 5.0,
+                "weight_locked": True,
+                "reps_locked": True,
+                "review_status": "approved",
+                "trimmed_rel": "trimmed/2025-08-26/g1.mp4",
+                "trimmed_duration_sec": 18.4,
+            }
+            doc["clips"]["u1"] = {
+                "clip_id": "u1",
+                "sha256": "999999888888",
+                "date": "2025-08-26",
+                "captured_ms": 1756222500000,
+                "is_lift": True,
+                "ex_id": "barbell-bench-press",
+                "equip": "bb",
+                "venue": "home",
+                "estimated_reps": 8.0,
+                "reps_locked": True,
+                "weight_locked": False,
+                "review_status": "pending",
+                "trimmed_rel": "trimmed/2025-08-26/u1.mp4",
+                "trimmed_duration_sec": 22.0,
+            }
+            ltp.save_manifest_atomic(doc, leg_root)
+
+            app = Flask(__name__)
+            lau.register_legacy_routes(
+                app,
+                legacy_root=leg_root,
+                clips_root=clips_root,
+                drive_clips_root=drive_clips,
+                drive_meta_root=drive_meta,
+            )
+            cli = app.test_client()
+
+            # Speed-Tag UI & filter controls present
+            page_html = cli.get("/legacy-audit").data.decode("utf-8")
+            self.assertIn('data-tab="speed_days"', page_html)
+            self.assertIn('id="exFilter"', page_html)
+            self.assertIn('id="yearFilter"', page_html)
+
+            # Promote endpoint copies ONLY Golden g1 (quarantines unweighed u1) + mirrors to Drive
+            p1 = cli.post("/api/legacy/promote").get_json()
+            self.assertTrue(p1["ok"])
+            self.assertEqual(p1["approved_eligible"], 1)
+            self.assertEqual(p1["promoted_new"], 1)
+            self.assertEqual(p1["drive_clips_mirrored"], 1)
+            self.assertTrue((drive_meta / "manifest.json").exists())
+
+            idx_lines = (clips_root / "index.jsonl").read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(len(idx_lines), 1)
+            row = json.loads(idx_lines[0])
+            self.assertEqual(row["legacyClipId"], "g1")
+            self.assertEqual(row["weightLb"], 315.0)
+            self.assertEqual(row["loggedReps"], 5.0)
+            self.assertTrue((drive_clips / "2025-08-26" / row["fileName"]).exists())
+
+            # Second run is strictly idempotent (0 new rows, still 1 line in index.jsonl)
+            p2 = cli.post("/api/legacy/promote").get_json()
+            self.assertEqual(p2["promoted_new"], 0)
+            self.assertEqual(p2["updated_existing"], 1)
+            idx_lines_2 = (clips_root / "index.jsonl").read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(len(idx_lines_2), 1)
+
+            # Vault API exposes structured records with unweighed u1 weightLb=None (hard quarantine!)
+            vj = cli.get("/api/legacy/vault").get_json()
+            self.assertTrue(vj["ok"])
+            self.assertEqual(vj["count"], 2)
+            by_cid = {it["clipId"]: it for it in vj["items"]}
+            self.assertEqual(by_cid["g1"]["weightLb"], 315.0)
+            self.assertIsNotNone(by_cid["g1"]["e1rmLb"])
+            self.assertIsNone(by_cid["u1"]["weightLb"])
+            self.assertIsNone(by_cid["u1"]["e1rmLb"])
+
 
 if __name__ == "__main__":
     unittest.main()

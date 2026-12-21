@@ -20,9 +20,11 @@ import numpy as np
 
 try:
     from . import legacy_pipeline as lp
+    from . import legacy_rep_verifier as lrv
     from . import legacy_takeout_pull as ltp
 except ImportError:
     import legacy_pipeline as lp
+    import legacy_rep_verifier as lrv
     import legacy_takeout_pull as ltp
 
 _PULL_LOCK = threading.Lock()
@@ -210,6 +212,40 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
   border-left:3px solid var(--acc);border-radius:6px;font-size:12px;font-weight:800;color:var(--fg);
 }
 .session-hdr span{color:var(--mut);font-weight:600;font-size:11px}
+.filter-bar{display:flex;gap:6px;flex-wrap:wrap;align-items:center;width:100%;min-width:0}
+.filter-bar select,.filter-bar input{min-width:0;max-width:100%}
+.sort-sel{background:var(--card2)}
+.day-card{
+  background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 12px;
+  display:flex;flex-direction:column;gap:10px;min-width:0;
+}
+.day-card.all-done{border-color:rgba(34,197,94,.45)}
+.day-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.day-title{font-size:15px;font-weight:800;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.speed-grid{display:grid;grid-template-columns:1fr;gap:10px;min-width:0}
+@media (min-width:680px){.speed-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (min-width:1060px){.speed-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.st-tile{
+  background:var(--card2);border:1px solid var(--line);border-radius:11px;padding:8px;
+  display:flex;flex-direction:column;gap:7px;min-width:0;
+}
+.st-tile.approved{border-color:rgba(34,197,94,.5);background:rgba(34,197,94,.05)}
+.st-img-wrap{position:relative;background:#05080d;border-radius:8px;overflow:hidden;border:1px solid var(--line)}
+.st-img-wrap img{width:100%;height:210px;object-fit:contain;display:block;cursor:zoom-in;background:#05080d}
+.st-vid-slot video{width:100%;max-height:240px;display:block;border-radius:8px;background:#000}
+.chip-row{display:flex;flex-wrap:wrap;gap:4px}
+.wchip{
+  appearance:none;border:1px solid var(--line);background:var(--bg);color:var(--fg);
+  border-radius:7px;padding:5px 7px;font-size:11.5px;font-weight:800;cursor:pointer;
+  flex:1 1 auto;text-align:center;min-width:40px;-webkit-tap-highlight-color:transparent;
+}
+.wchip:hover,.wchip.on{border-color:var(--acc);background:rgba(56,189,248,.18);color:#7dd3fc}
+.wchip.delta{color:#cbd5e1;background:#111927;font-size:11px;padding:4px 6px}
+.st-inp-row{display:grid;grid-template-columns:minmax(0,1fr) 74px auto;gap:5px;align-items:center}
+.st-inp-row input{
+  width:100%;background:var(--bg);border:1px solid var(--line);border-radius:8px;
+  padding:6px 7px;font-size:13px;font-weight:800;color:var(--fg);min-width:0;
+}
 </style>
 </head>
 <body>
@@ -222,6 +258,7 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
         <div class="sub">Shortcuts: <b>W</b> lock weight · <b>R</b> lock reps · <b>A</b> golden · <b>N</b> next · <b>Space</b> play/pause</div>
       </div>
       <div class="takeout-box">
+        <button class="btn sm ok" id="btnPromoteClips" title="Copy Golden clips into S:\ArmoryCam\clips &amp; mirror to Google Drive">⬆ Sync Golden → Clips &amp; Drive</button>
         <span class="pill" id="takeoutPill">Takeout: checking…</span>
         <button class="btn sm acc" id="btnCheckTakeout">Check Drive</button>
         <button class="btn sm ok" id="btnPullTakeout" style="display:none">Pull Takeout ZIPs</button>
@@ -239,23 +276,33 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
 
   <div class="toolbar">
     <div class="tabs" id="tabs">
-      <button class="tab on" data-tab="pending">Pending</button>
+      <button class="tab on" data-tab="speed_days">⚡ Speed-Tag Days</button>
+      <button class="tab" data-tab="all_lifts">📚 Clip Vault</button>
+      <button class="tab" data-tab="pending">Pending</button>
       <button class="tab" data-tab="sbd_singles">SBD Singles</button>
       <button class="tab" data-tab="needs_weight">Needs Weight</button>
       <button class="tab" data-tab="needs_reps">Needs Reps</button>
       <button class="tab" data-tab="high_reps">7+ Reps</button>
       <button class="tab" data-tab="approved">Golden</button>
-      <button class="tab" data-tab="all_lifts">All Lifts</button>
       <button class="tab" data-tab="non_lifts">Non-Lifts</button>
       <button class="tab" data-tab="commercial">Commercial</button>
       <button class="tab" data-tab="unprocessed">Unprocessed</button>
     </div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;min-width:0">
-      <select class="sort-sel" id="sortMode" aria-label="Sort order">
-        <option value="session_chrono">Session Days (Set 1→N)</option>
-        <option value="newest">Newest First</option>
+    <div class="filter-bar">
+      <select class="sort-sel" id="exFilter" aria-label="Filter by exercise">
+        <option value="">All Exercises</option>
       </select>
-      <input class="search" id="searchBox" type="search" placeholder="Filter exercise, file, date…">
+      <select class="sort-sel" id="yearFilter" aria-label="Filter by year">
+        <option value="">All Years</option>
+      </select>
+      <select class="sort-sel" id="sortMode" aria-label="Sort order">
+        <option value="session_chrono">Session Days (Newest → Set 1..N)</option>
+        <option value="oldest_chrono">Session Days (Oldest → Set 1..N)</option>
+        <option value="ex_az">Exercise A–Z</option>
+        <option value="heavy_first">Heaviest First</option>
+        <option value="newest">Newest Timestamp</option>
+      </select>
+      <input class="search" id="searchBox" type="search" placeholder="Search exercise, weight, date…">
     </div>
   </div>
 
@@ -280,10 +327,14 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
 
 <script>
 const PAGE_SIZE = 25;
+const DAY_PAGE_SIZE = 8;
 let STATE = { clips: [], exercises: [], refsCount: 0, summary: {} };
-let ACTIVE_TAB = 'pending';
+let ACTIVE_TAB = 'speed_days';
 let ACTIVE_ID = null;
 let SORT_MODE = 'session_chrono';
+let EX_FILTER = '';
+let YEAR_FILTER = '';
+let SPEED_ONLY_UNWEIGHED = true;
 let PAGE = 1;
 
 const $ = (s, r=document) => r.querySelector(s);
@@ -330,6 +381,36 @@ function buildExOptionsHtml(selected){
   return html;
 }
 
+function populateDynamicFilters(){
+  const lifts = STATE.clips.filter(c => c.is_lift === true && c.review_status !== 'non_lift');
+  const exCounts = {};
+  const yrCounts = {};
+  for (const c of lifts){
+    const ex = effExId(c);
+    exCounts[ex] = (exCounts[ex] || 0) + 1;
+    const yr = String(c.date || '').slice(0, 4);
+    if (/^\d{4}$/.test(yr)) yrCounts[yr] = (yrCounts[yr] || 0) + 1;
+  }
+  const exSel = $('#exFilter');
+  if (exSel){
+    const sortedEx = Object.entries(exCounts).sort((a, b) => b[1] - a[1] || exName(a[0]).localeCompare(exName(b[0])));
+    let h = `<option value="">All Exercises (${lifts.length})</option>`;
+    for (const [id, cnt] of sortedEx){
+      h += `<option value="${esc(id)}"${EX_FILTER === id ? ' selected' : ''}>${esc(exName(id))} (${cnt})</option>`;
+    }
+    exSel.innerHTML = h;
+  }
+  const yrSel = $('#yearFilter');
+  if (yrSel){
+    const sortedYr = Object.entries(yrCounts).sort((a, b) => b[0].localeCompare(a[0]));
+    let h = `<option value="">All Years</option>`;
+    for (const [yr, cnt] of sortedYr){
+      h += `<option value="${esc(yr)}"${YEAR_FILTER === yr ? ' selected' : ''}>${esc(yr)} (${cnt})</option>`;
+    }
+    yrSel.innerHTML = h;
+  }
+}
+
 function filterClips(){
   const q = ($('#searchBox').value || '').trim().toLowerCase();
   return STATE.clips.filter(c => {
@@ -342,6 +423,7 @@ function filterClips(){
     const rLocked = isRepsLocked(c);
     const rVal = effReps(c);
     const rNum = rVal === '' || rVal == null ? 0 : Number(rVal);
+    if (ACTIVE_TAB === 'speed_days' && !isLift) return false;
     if (ACTIVE_TAB === 'pending' && !(isLift && !isApproved)) return false;
     if (ACTIVE_TAB === 'sbd_singles' && !(isLift && !isApproved && isSbdSingle(c))) return false;
     if (ACTIVE_TAB === 'needs_weight' && !(isLift && !wLocked)) return false;
@@ -352,8 +434,10 @@ function filterClips(){
     if (ACTIVE_TAB === 'all_lifts' && !isLift) return false;
     if (ACTIVE_TAB === 'non_lifts' && !isNonLift) return false;
     if (ACTIVE_TAB === 'commercial' && !(isLift && isCommercial)) return false;
+    if (EX_FILTER && effExId(c) !== EX_FILTER) return false;
+    if (YEAR_FILTER && String(c.date || '').slice(0, 4) !== YEAR_FILTER) return false;
     if (q){
-      const hay = `${c.original_name} ${c.date} ${effExId(c)} ${exName(effExId(c))} ${c.ex_name_guess || ''} ${c.venue || ''}`.toLowerCase();
+      const hay = `${c.original_name} ${c.date} ${effExId(c)} ${exName(effExId(c))} ${c.ex_name_guess || ''} ${c.venue || ''} ${effWeight(c)}lb`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -363,6 +447,24 @@ function filterClips(){
       const db = String(b.date || '');
       if (da !== db) return db.localeCompare(da);
       return (a.captured_ms || 0) - (b.captured_ms || 0);
+    }
+    if (SORT_MODE === 'oldest_chrono'){
+      const da = String(a.date || '');
+      const db = String(b.date || '');
+      if (da !== db) return da.localeCompare(db);
+      return (a.captured_ms || 0) - (b.captured_ms || 0);
+    }
+    if (SORT_MODE === 'ex_az'){
+      const ea = exName(effExId(a));
+      const eb = exName(effExId(b));
+      if (ea !== eb) return ea.localeCompare(eb);
+      return (b.captured_ms || 0) - (a.captured_ms || 0);
+    }
+    if (SORT_MODE === 'heavy_first'){
+      const wa = Number(effWeight(a) || -1);
+      const wb = Number(effWeight(b) || -1);
+      if (wb !== wa) return wb - wa;
+      return (b.captured_ms || 0) - (a.captured_ms || 0);
     }
     return (b.captured_ms || 0) - (a.captured_ms || 0);
   });
@@ -386,6 +488,9 @@ function updateKpis(){
   $('#kNonLifts').textContent = nonLifts.length;
   $('#kRefs').textContent = STATE.refsCount;
   const setTabLbl = (t, txt) => { const b = $(`.tab[data-tab="${t}"]`); if (b) b.textContent = txt; };
+  const unweighedDays = new Set(needsW.map(c => c.date || 'unknown')).size;
+  setTabLbl('speed_days', `⚡ Speed-Tag (${unweighedDays}d)`);
+  setTabLbl('all_lifts', `📚 Clip Vault (${lifts.length})`);
   setTabLbl('pending', `Pending (${pending.length})`);
   setTabLbl('sbd_singles', `SBD Singles (${sbdSingles.length})`);
   setTabLbl('needs_weight', `Needs Weight (${needsW.length})`);
@@ -393,6 +498,9 @@ function updateKpis(){
   setTabLbl('high_reps', `7+ Reps (${highR.length})`);
   setTabLbl('approved', `Golden (${approved.length})`);
   setTabLbl('unprocessed', unprocessed.length ? `Unprocessed (${unprocessed.length})` : 'Unprocessed');
+  const promCnt = approved.filter(c => c.promoted_to_clips).length;
+  const pBtn = $('#btnPromoteClips');
+  if (pBtn) pBtn.textContent = `⬆ Sync Golden → Clips & Drive (${promCnt}/${approved.length})`;
   document.body.classList.toggle('mode-weight', ACTIVE_TAB === 'needs_weight' || ACTIVE_TAB === 'sbd_singles');
 }
 
@@ -519,17 +627,17 @@ function renderCard(c){
   </article>`;
 }
 
-function renderPager(el, page, totalPages, total){
+function renderPager(el, page, totalPages, total, unit='clips', pageSize=PAGE_SIZE){
   if (!el) return;
-  if (total <= PAGE_SIZE){
+  if (total <= pageSize){
     el.style.display = 'none';
     el.innerHTML = '';
     return;
   }
-  const start = (page - 1) * PAGE_SIZE + 1;
-  const end = Math.min(total, page * PAGE_SIZE);
+  const start = (page - 1) * pageSize + 1;
+  const end = Math.min(total, page * pageSize);
   el.style.display = 'flex';
-  el.innerHTML = `<span>Showing ${start}–${end} of ${total} clips</span>
+  el.innerHTML = `<span>Showing ${start}–${end} of ${total} ${esc(unit)}</span>
     <div class="pager-btns">
       <button class="btn xs" data-page="${page - 1}"${page <= 1 ? ' disabled' : ''}>← Prev</button>
       <span>Page ${page} / ${totalPages}</span>
@@ -537,12 +645,139 @@ function renderPager(el, page, totalPages, total){
     </div>`;
 }
 
+function quickChipsForEquip(equip){
+  const eq = String(equip || 'bb').toLowerCase();
+  if (eq === 'smith') return [100, 140, 190, 230, 280, 320];
+  if (eq === 'bw') return [0, 25, 45, 70, 90];
+  if (eq === 'db') return [25, 40, 50, 65, 75, 90, 100];
+  if (eq === 'cable' || eq === 'machine') return [40, 60, 80, 100, 120, 150, 180, 200];
+  return [135, 185, 225, 275, 315, 365, 405, 455, 495];
+}
+
+function renderSpeedTile(c, setIdx, prevWeight){
+  const id = c.clip_id;
+  const wLocked = isWeightLocked(c);
+  const rLocked = isRepsLocked(c);
+  const approved = c.review_status === 'approved';
+  const curW = c.final_weight_lb != null ? c.final_weight_lb : '';
+  const curR = effReps(c);
+  const posterUrl = c.thumb_rel ? `/api/legacy/media/${c.thumb_rel}` : '';
+  const frameUrl = c.frame_rel ? `/api/legacy/media/${c.frame_rel}` : posterUrl;
+  const sleeveUrl = c.sleeve_crop_rel ? `/api/legacy/media/${c.sleeve_crop_rel}` : '';
+  const cropTs = c.manual_crop_ts ? `?t=${encodeURIComponent(c.manual_crop_ts)}` : '';
+  const manualUrl = c.manual_crop_rel ? `/api/legacy/media/${c.manual_crop_rel}${cropTs}` : '';
+  const imgUrl = manualUrl || sleeveUrl || frameUrl;
+  const playUrl = mediaUrlFor(c, true) || mediaUrlFor(c, false);
+  const chips = quickChipsForEquip(c.equip);
+  const repWarn = c.needs_rep_verify ? `<span class="pill warn" title="S2:${c.estimated_reps ?? '?'} / CV:${c.cv_reps ?? '?'} / TB:${c.tiebreak_reps ?? '?'}">⚠ Check Reps</span>` : '';
+  const syncPill = c.promoted_to_clips ? `<span class="pill ok">☁ Synced</span>` : '';
+
+  return `<div class="st-tile${approved ? ' approved' : ''}" data-speed-id="${esc(id)}" data-prev-w="${prevWeight != null ? esc(prevWeight) : ''}">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap">
+      <div style="font-size:12.5px;font-weight:800">Set ${setIdx} · ${esc(exName(effExId(c)))}</div>
+      <div style="display:flex;gap:4px;flex-wrap:wrap">
+        ${approved ? '<span class="pill ok">✓ Golden</span>' : (wLocked ? '<span class="pill ok">⚖ ✓</span>' : '<span class="pill warn">⚖ Needs lb</span>')}
+        <span class="pill ${rLocked ? 'ok' : 'warn'}">${esc(curR !== '' ? curR : '?')} reps${rLocked ? ' ✓' : ''}</span>
+        ${repWarn}${syncPill}
+      </div>
+    </div>
+    <div class="st-img-wrap">
+      ${imgUrl ? `<img src="${esc(imgUrl)}" alt="Plate zoom for ${esc(c.original_name)}" loading="lazy" data-zoom="${esc(frameUrl || imgUrl)}" data-clip-id="${esc(id)}">` : '<div class="meta" style="padding:20px">No frame</div>'}
+    </div>
+    <div class="st-vid-slot"></div>
+    <div style="display:flex;gap:5px;justify-content:space-between;align-items:center;flex-wrap:wrap">
+      <span class="meta">${esc(c.equip || 'bb').toUpperCase()} · ${fmtSec(c.trimmed_duration_sec || c.duration_sec)}</span>
+      <div style="display:flex;gap:4px">
+        ${playUrl ? `<button class="btn xs" type="button" data-st-act="play" data-src="${esc(playUrl)}">▶ Clip</button>` : ''}
+        ${frameUrl ? `<button class="btn xs" type="button" data-zoom="${esc(frameUrl)}" data-clip-id="${esc(id)}">🔍 Full</button>` : ''}
+        <button class="btn xs bad" type="button" data-st-act="not-lift" title="Mark Non-Lift">✗</button>
+      </div>
+    </div>
+    <div class="chip-row">
+      ${chips.map(v => `<button class="wchip${Number(curW) === v && curW !== '' ? ' on' : ''}" type="button" data-wset="${v}">${v}</button>`).join('')}
+    </div>
+    <div class="chip-row">
+      ${prevWeight != null ? `<button class="wchip delta" type="button" data-wset="${esc(prevWeight)}">= Prev (${esc(prevWeight)})</button>` : ''}
+      <button class="wchip delta" type="button" data-wadd="-10">−10</button>
+      <button class="wchip delta" type="button" data-wadd="-5">−5</button>
+      <button class="wchip delta" type="button" data-wadd="5">+5</button>
+      <button class="wchip delta" type="button" data-wadd="10">+10</button>
+      <button class="wchip delta" type="button" data-wadd="20">+20</button>
+    </div>
+    <div class="st-inp-row">
+      <input type="number" inputmode="decimal" step="0.5" min="0" data-st-fld="weight" value="${esc(curW)}" placeholder="Weight lb">
+      <input type="number" inputmode="numeric" step="1" min="0" data-st-fld="reps" value="${esc(curR)}" placeholder="Reps" aria-label="Reps">
+      <button class="btn sm ${approved ? 'ok' : 'acc'}" type="button" data-st-act="save">${approved ? '✓ Saved' : '✓ Lock'}</button>
+    </div>
+  </div>`;
+}
+
+function renderSpeedDays(list, root, pTop, pBot){
+  const byDay = new Map();
+  for (const c of list){
+    const d = c.date || 'unknown';
+    if (!byDay.has(d)) byDay.set(d, []);
+    byDay.get(d).push(c);
+  }
+  let days = [...byDay.entries()];
+  // Within each day always sort Set 1 -> N chronologically
+  for (const [, arr] of days){
+    arr.sort((a, b) => (a.captured_ms || 0) - (b.captured_ms || 0));
+  }
+  const totalDaysAll = days.length;
+  if (SPEED_ONLY_UNWEIGHED){
+    days = days.filter(([, arr]) => arr.some(c => !isWeightLocked(c) || !isRepsLocked(c)));
+  }
+  const toggleBar = `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px">
+    <span class="meta"><b>${days.length}</b> workout day${days.length === 1 ? '' : 's'} shown (${totalDaysAll} total matching filters) · Tap base plate chip → optional +5/+10/+20 → <b>✓ Lock</b></span>
+    <button class="btn xs ${SPEED_ONLY_UNWEIGHED ? 'acc' : ''}" type="button" id="btnToggleUnweighedDays">${SPEED_ONLY_UNWEIGHED ? 'Showing Unfinished Days Only' : 'Showing All Workout Days'}</button>
+  </div>`;
+
+  if (!days.length){
+    if (pTop) pTop.style.display = 'none';
+    if (pBot) pBot.style.display = 'none';
+    root.innerHTML = toggleBar + `<div class="empty">All matching workout days are 100% locked &amp; Golden! Switch to <b>📚 Clip Vault</b> or show all days.</div>`;
+    return;
+  }
+  const totalPages = Math.max(1, Math.ceil(days.length / DAY_PAGE_SIZE));
+  if (PAGE > totalPages) PAGE = totalPages;
+  if (PAGE < 1) PAGE = 1;
+  const sliceDays = days.slice((PAGE - 1) * DAY_PAGE_SIZE, PAGE * DAY_PAGE_SIZE);
+  renderPager(pTop, PAGE, totalPages, days.length, 'workout days', DAY_PAGE_SIZE);
+  renderPager(pBot, PAGE, totalPages, days.length, 'workout days', DAY_PAGE_SIZE);
+
+  const htmlDays = sliceDays.map(([day, arr]) => {
+    const doneCnt = arr.filter(c => c.review_status === 'approved').length;
+    const allDone = doneCnt === arr.length;
+    let runPrevW = null;
+    const tiles = arr.map((c, idx) => {
+      const tile = renderSpeedTile(c, idx + 1, runPrevW);
+      if (c.final_weight_lb != null) runPrevW = c.final_weight_lb;
+      return tile;
+    }).join('');
+    return `<section class="day-card${allDone ? ' all-done' : ''}" data-day="${esc(day)}">
+      <div class="day-head">
+        <div class="day-title">${esc(day)} <span class="pill ${allDone ? 'ok' : 'acc'}">${doneCnt}/${arr.length} Golden</span></div>
+      </div>
+      <div class="speed-grid">${tiles}</div>
+    </section>`;
+  }).join('');
+  root.innerHTML = toggleBar + htmlDays;
+}
+
 function render(){
+  const keepScrollY = window.scrollY;
   updateKpis();
+  populateDynamicFilters();
   const list = filterClips();
   const root = $('#clipList');
   const pTop = $('#pagerTop');
   const pBot = $('#pagerBot');
+  if (ACTIVE_TAB === 'speed_days'){
+    renderSpeedDays(list, root, pTop, pBot);
+    window.scrollTo(0, keepScrollY);
+    return;
+  }
   if (!list.length){
     if (pTop) pTop.style.display = 'none';
     if (pBot) pBot.style.display = 'none';
@@ -554,10 +789,10 @@ function render(){
   if (PAGE < 1) PAGE = 1;
   const slice = list.slice((PAGE - 1) * PAGE_SIZE, PAGE * PAGE_SIZE);
   if (!ACTIVE_ID || !slice.some(c => c.clip_id === ACTIVE_ID)) ACTIVE_ID = slice[0].clip_id;
-  renderPager(pTop, PAGE, totalPages, list.length);
-  renderPager(pBot, PAGE, totalPages, list.length);
+  renderPager(pTop, PAGE, totalPages, list.length, 'clips', PAGE_SIZE);
+  renderPager(pBot, PAGE, totalPages, list.length, 'clips', PAGE_SIZE);
 
-  if (SORT_MODE === 'session_chrono'){
+  if (SORT_MODE === 'session_chrono' || SORT_MODE === 'oldest_chrono'){
     const dayCounts = {};
     for (const c of list){ const d = c.date || 'unknown'; dayCounts[d] = (dayCounts[d] || 0) + 1; }
     let lastDay = null;
@@ -698,6 +933,26 @@ $('#tabs').addEventListener('click', (ev) => {
 
 $('#searchBox').addEventListener('input', () => { PAGE = 1; render(); });
 $('#sortMode').addEventListener('change', (ev) => { SORT_MODE = ev.target.value; PAGE = 1; render(); });
+$('#exFilter').addEventListener('change', (ev) => { EX_FILTER = ev.target.value; PAGE = 1; render(); });
+$('#yearFilter').addEventListener('change', (ev) => { YEAR_FILTER = ev.target.value; PAGE = 1; render(); });
+$('#btnPromoteClips').addEventListener('click', async () => {
+  const btn = $('#btnPromoteClips');
+  btn.disabled = true;
+  toast('Syncing Golden clips to S:\\ArmoryCam\\clips & Google Drive…', 3500);
+  try{
+    const res = await fetch('/api/legacy/promote', { method: 'POST' });
+    const d = await res.json();
+    if (!d.ok) toast('Sync failed: ' + (d.error || 'error'));
+    else {
+      toast(`Synced ${d.promoted_new} new + ${d.updated_existing} existing → Clips & Drive ✓`, 3200);
+      await loadManifest();
+    }
+  }catch(e){
+    toast('Sync failed: ' + e.message);
+  }finally{
+    btn.disabled = false;
+  }
+});
 for (const pid of ['#pagerTop', '#pagerBot']){
   $(pid).addEventListener('click', (ev) => {
     const b = ev.target.closest('[data-page]');
@@ -957,10 +1212,93 @@ window.addEventListener('resize', () => {
 });
 
 $('#clipList').addEventListener('click', async (ev) => {
+  if (ev.target.id === 'btnToggleUnweighedDays'){
+    SPEED_ONLY_UNWEIGHED = !SPEED_ONLY_UNWEIGHED;
+    PAGE = 1;
+    render();
+    return;
+  }
   const zEl = ev.target.closest('[data-zoom]');
   if (zEl){
-    openLightbox(zEl.dataset.zoom, zEl.dataset.clipId || zEl.closest('.card')?.dataset.id || null);
+    openLightbox(zEl.dataset.zoom, zEl.dataset.clipId || zEl.closest('.card')?.dataset.id || zEl.closest('[data-speed-id]')?.dataset.speedId || null);
     return;
+  }
+  const speedTile = ev.target.closest('[data-speed-id]');
+  if (speedTile){
+    const cid = speedTile.dataset.speedId;
+    const wInp = $('[data-st-fld="weight"]', speedTile);
+    const rInp = $('[data-st-fld="reps"]', speedTile);
+    const wSetBtn = ev.target.closest('[data-wset]');
+    if (wSetBtn && wInp){
+      wInp.value = wSetBtn.dataset.wset;
+      speedTile.querySelectorAll('.wchip[data-wset]').forEach(b => b.classList.toggle('on', b === wSetBtn));
+      return;
+    }
+    const wAddBtn = ev.target.closest('[data-wadd]');
+    if (wAddBtn && wInp){
+      const base = wInp.value === '' ? Number(speedTile.dataset.prevW || 0) : Number(wInp.value);
+      wInp.value = Math.max(0, base + Number(wAddBtn.dataset.wadd));
+      speedTile.querySelectorAll('.wchip[data-wset]').forEach(b => b.classList.toggle('on', Number(b.dataset.wset) === Number(wInp.value)));
+      return;
+    }
+    const stAct = ev.target.closest('[data-st-act]');
+    if (!stAct) return;
+    const act = stAct.dataset.act || stAct.dataset.stAct;
+    if (act === 'play'){
+      const slot = $('.st-vid-slot', speedTile);
+      if (slot.innerHTML){ slot.innerHTML = ''; stAct.textContent = '▶ Clip'; return; }
+      slot.innerHTML = `<video controls autoplay playsinline src="${esc(stAct.dataset.src)}"></video>`;
+      stAct.textContent = '✕ Hide';
+      return;
+    }
+    if (act === 'not-lift'){
+      stAct.disabled = true;
+      const res = await fetch(`/api/legacy/review/${encodeURIComponent(cid)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ review_status: 'non_lift', is_lift: false }),
+      });
+      const d = await res.json();
+      stAct.disabled = false;
+      if (d.ok){
+        const idx = STATE.clips.findIndex(c => c.clip_id === cid);
+        if (idx >= 0) STATE.clips[idx] = d.clip;
+        toast('Moved to Non-Lifts');
+        render();
+      }
+      return;
+    }
+    if (act === 'save'){
+      const wVal = wInp ? wInp.value.trim() : '';
+      const rVal = rInp ? rInp.value.trim() : '';
+      if (wVal === '' || isNaN(Number(wVal)) || Number(wVal) < 0){
+        toast('Tap a plate chip or enter weight first');
+        return;
+      }
+      if (rVal === '' || isNaN(Number(rVal)) || Number(rVal) < 0){
+        toast('Enter reps first');
+        return;
+      }
+      stAct.disabled = true;
+      const res = await fetch(`/api/legacy/review/${encodeURIComponent(cid)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          final_weight_lb: Number(wVal),
+          final_reps: Number(rVal),
+          weight_locked: true,
+          reps_locked: true,
+          review_status: 'approved',
+          is_lift: true,
+        }),
+      });
+      const d = await res.json();
+      stAct.disabled = false;
+      if (!d.ok){ toast('Save failed: ' + (d.error || 'err')); return; }
+      const idx = STATE.clips.findIndex(c => c.clip_id === cid);
+      if (idx >= 0) STATE.clips[idx] = d.clip;
+      toast(d.promoted ? `Golden ✓ (${wVal} × ${rVal}) → Clips & Drive` : `Golden ✓ (${wVal} × ${rVal})`);
+      render();
+      return;
+    }
   }
   const card = ev.target.closest('.card');
   if (!card) return;
@@ -1189,9 +1527,23 @@ def _compute_summary(clips: list[dict[str, Any]], refs_count: int) -> dict[str, 
     }
 
 
-def register_legacy_routes(app: Flask, legacy_root: Path = ltp.DEFAULT_LEGACY_ROOT) -> None:
+def register_legacy_routes(
+    app: Flask,
+    legacy_root: Path = ltp.DEFAULT_LEGACY_ROOT,
+    clips_root: Path | None = None,
+    drive_clips_root: Path | None = None,
+    drive_meta_root: Path | None = None,
+) -> None:
     """Register `/legacy-audit` and `/api/legacy/*` routes on ArmoryCamDVR Flask app."""
     root = Path(legacy_root)
+    is_live_default_root = False
+    try:
+        is_live_default_root = root.resolve() == ltp.DEFAULT_LEGACY_ROOT.resolve()
+    except Exception:
+        is_live_default_root = False
+    eff_clips_root = clips_root if clips_root is not None else (lrv.DEFAULT_ARMORY_CLIPS_ROOT if is_live_default_root else (root / "_promoted_clips"))
+    eff_drive_clips_root = drive_clips_root if drive_clips_root is not None else (lrv.DEFAULT_DRIVE_CLIPS_ROOT if is_live_default_root else (root / "_no_drive_mount" / "Clips"))
+    eff_drive_meta_root = drive_meta_root if drive_meta_root is not None else (lrv.DEFAULT_DRIVE_META_ROOT if is_live_default_root else (root / "_no_drive_mount" / "Legacy_Meta"))
     exercises_cache = lp.load_armory_library()
 
     @app.get("/legacy-audit")
@@ -1340,7 +1692,80 @@ def register_legacy_routes(app: Flask, legacy_root: Path = ltp.DEFAULT_LEGACY_RO
         updated_clip = ltp.update_manifest_atomic(_apply_review, root)
         if not updated_clip:
             return jsonify({"ok": False, "error": "Clip not found"}), 404
-        return jsonify({"ok": True, "clip": updated_clip, "plate_refs_count": len(refs), "ref_saved": ref_saved})
+        promoted = False
+        if updated_clip.get("review_status") == "approved" and is_live_default_root:
+            try:
+                pres = lrv.promote_approved_to_armory_clips(
+                    legacy_root=root,
+                    clips_root=eff_clips_root,
+                    drive_clips_root=eff_drive_clips_root,
+                    drive_meta_root=eff_drive_meta_root,
+                )
+                promoted = bool(pres.get("ok"))
+                if promoted:
+                    fresh = ltp.load_manifest(root).get("clips", {}).get(clip_id)
+                    if fresh:
+                        updated_clip = fresh
+            except Exception:
+                promoted = False
+        return jsonify({"ok": True, "clip": updated_clip, "plate_refs_count": len(refs), "ref_saved": ref_saved, "promoted": promoted})
+
+    @app.post("/api/legacy/promote")
+    def api_legacy_promote() -> Response:
+        try:
+            res = lrv.promote_approved_to_armory_clips(
+                legacy_root=root,
+                clips_root=eff_clips_root,
+                drive_clips_root=eff_drive_clips_root,
+                drive_meta_root=eff_drive_meta_root,
+            )
+            return jsonify(res)
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)[:220]}), 500
+
+    @app.get("/api/legacy/vault")
+    def api_legacy_vault() -> Response:
+        """Structured Clip Vault endpoint for Armory Fit browsing, filtering, and PR lookup."""
+        doc = ltp.load_manifest(root)
+        ex_map = {e["id"]: e for e in exercises_cache}
+        items = []
+        for c in doc.get("clips", {}).values():
+            if c.get("is_lift") is not True or c.get("review_status") == "non_lift":
+                continue
+            ex_id = str(c.get("final_ex_id") or c.get("ex_id") or "other")
+            ex_meta = ex_map.get(ex_id) or {}
+            w_locked = _is_weight_locked(c)
+            r_locked = _is_reps_locked(c)
+            wt = float(c["final_weight_lb"]) if (w_locked and c.get("final_weight_lb") is not None) else None
+            reps = float(_eff_reps(c)) if (r_locked and _eff_reps(c) is not None) else None
+            e1rm = round(wt * (1.0 + reps / 30.0), 1) if (wt and reps and reps >= 1) else None
+            items.append({
+                "clipId": c.get("clip_id"),
+                "date": c.get("date"),
+                "year": str(c.get("date") or "")[:4],
+                "capturedMs": c.get("captured_ms"),
+                "exId": ex_id,
+                "exName": ex_meta.get("name") or ex_id,
+                "muscleGroup": ex_meta.get("group") or "Other",
+                "equip": c.get("equip") or "bb",
+                "venue": c.get("venue") or "home",
+                "approved": c.get("review_status") == "approved",
+                "weightLocked": w_locked,
+                "repsLocked": r_locked,
+                "weightLb": wt,
+                "estimatedReps": _eff_reps(c),
+                "reps": reps,
+                "e1rmLb": e1rm,
+                "durationSec": c.get("trimmed_duration_sec") or c.get("duration_sec"),
+                "promotedLanUrl": c.get("promoted_lan_url"),
+                "videoUrl": c.get("promoted_lan_url") or (f"/api/legacy/media/{c['trimmed_rel']}" if c.get("trimmed_rel") else f"/api/legacy/media/{c.get('raw_rel')}"),
+                "sleeveUrl": f"/api/legacy/media/{c['manual_crop_rel']}" if c.get("manual_crop_rel") else (f"/api/legacy/media/{c['sleeve_crop_rel']}" if c.get("sleeve_crop_rel") else None),
+                "thumbUrl": f"/api/legacy/media/{c['thumb_rel']}" if c.get("thumb_rel") else None,
+            })
+        items.sort(key=lambda x: (str(x.get("date") or ""), int(x.get("capturedMs") or 0)), reverse=True)
+        resp = jsonify({"ok": True, "count": len(items), "items": items})
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
 
     @app.post("/api/legacy/crop/<clip_id>")
     def api_legacy_crop(clip_id: str) -> Response:
