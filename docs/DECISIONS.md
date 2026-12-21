@@ -231,6 +231,9 @@
 - ✅ **D109** (2026-12-21) **v7.5.2 45-deg Gable Mic Duct + Tightened PETG Support Lamination** — Replaced collapsed 0.65mm flat-bridged mic duct (0.25mm 1-layer roof) with raised Z=6.60mm INMP441 shelf, 3.20x1.20mm 45-deg self-supporting gable tunnel under 0.80mm (4-layer) solid roof, and 3.20x1.20mm open-top front U-port over 0.60mm lip (100% compatible w/ existing v7.5.1 smooth Lid). Tightened PETG - Strength Supports 0.20mm from 0.22mm Z / 0.35mm interface to 0.17mm Z / 0.20mm 3-layer interface / 25mm/s 1.02 flow bridging while keeping 15% PEI footprint.
   - Evidence: DCIM photos PXL_20261221_202036093/202045652/202831507; Gate 4 100% PASS + per-mm mic duct Z-column probe (0.60mm lip, 1.20mm open bore, 0.80mm solid roof, 0.000000mm^3 mated collision); Gate 5 visually inspected.
   - Files: hardware/armory_strap_button/scripts/build_armoryclicker_v7_cad.py, hardware/armory_strap_button/armory_strap_button_spec.md, docs/context/clicker.md
+- ✅ **D110** (2026-12-21) **v7.5.3 Stout Low Guide Cradles & Updated DRC 46 Rule** — Restored physical 1.00x1.15mm squat PETG component guide cradles & rail channels for Q1, D1, R1, R2, R3 (dedicated south lane below GND rail), BAT+, and GND so nothing flops loose during gluing/soldering, while keeping upper bay >Z=5.15mm open and 100% compatible with existing v7.5.1 smooth Lid. Refined global DRC 46 & Check 8i to ban only tall (>=1.85mm) snap-off stalks/thin blades while welcoming stout low (>=0.85mm wide) component guide ribs.
+  - Evidence: Gate 4 100% PASS (Check 8i 0 fragile stalks across 3 slices, 0.000000mm^3 collision); Gate 5 BRep & 4x real-metal macro visually inspected; DRC 45 wiring guide PASS; DRC 22 spec PASS.
+  - Files: hardware/armory_strap_button/scripts/build_armoryclicker_v7_cad.py, hardware/armory_strap_button/scripts/render_v7_populated.py, hardware/armory_strap_button/armory_strap_button_spec.md, docs/context/clicker.md
 
 ## clips
 

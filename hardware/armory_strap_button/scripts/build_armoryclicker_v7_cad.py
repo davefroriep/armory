@@ -162,9 +162,8 @@ PADDLE_CORNER_R = 3.20
 BTN_CX = 48.80
 BTN_CY = 0.5 * (PADDLE_Y0 + PADDLE_Y1)          # +2.70 mm (SW1 @ +2.80 is ONLY 0.10 mm off vertical center!)
 
-# 7. v7.5 Wide-Open Anti-Fragile Discrete Workroom (0.82-1.29 mm solid floor over convex crown! 0.25 mm nests!)
-DISCRETE_DECK_Z = FLOOR_Z + 0.35                # 4.35 mm raised flat soldering pad
-DISCRETE_RECESS_Z0 = DISCRETE_DECK_Z - 0.25     # 4.10 mm (leaves 0.82-1.29 mm solid PETG under soldering iron!)
+# 7. v7.5.3 Stout Low Component Guide Cradles & Rail Channels (1.00 mm wide x 1.15 mm tall squat ribs — unbreakable & iron-open above Z=5.15!)
+GUIDE_Z1 = FLOOR_Z + 1.15                       # 5.15 mm (1.15 mm tall = 6 print layers; squat 1.15:1 ratio, below H_SHELF-0.30!)
 
 
 # =============================================================================
@@ -605,26 +604,28 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     )
     base = (base + sw_n + sw_s + sw_e) - sw_leg_relief
 
-    # 6. v7.4 WIDE-OPEN ANTI-FRAGILE DISCRETE WORKROOM (0.95 mm SOLID IRON-SAFE FLOOR + PROPER REAL-PART NESTS!)
-    #    - Raised +0.20 mm soldering deck (Z=4.00..4.20) with 0.25 mm recessed nests -> 0.95 mm solid PETG under iron!
-    #    - D1 trough 5.40 x 3.20 mm (fits 4.93-5.28 mm SMA!), BAT+ (16.85) to Q1-C (12.62) = 4.23 mm dead center on SMA endcaps!
-    #    - R1/R2/R3 nests 7.20 x 2.65 mm (fits 6.3-6.8 x 2.3-2.5 mm 1/4W bodies!); wrapped legs ONLY 19.1 mm (R1) & 20.9 mm (R2)!
-    discrete_deck = PosBox(38.40, CAV_X1 + 0.10, 7.35, CAV_Y1 + 0.10, FLOOR_Z - 0.10, DISCRETE_DECK_Z) & _rounded_rect_prism(
-        CAV_X0, CAV_X1, CAV_Y0, CAV_Y1, FLOOR_Z - 0.20, DISCRETE_DECK_Z + 0.10, CAV_CORNER_R
-    )
-    discrete_recesses = _union_shapes([
-        PosBox(39.00, 44.00,  8.85, 13.85, DISCRETE_RECESS_Z0, DISCRETE_DECK_Z + 0.10),  # Q1 TO-92 anti-roll nest (5.00x5.00)
-        PosBox(45.20, 48.40, 12.00, 17.40, DISCRETE_RECESS_Z0, DISCRETE_DECK_Z + 0.10),  # D1 vertical SMA trough (3.20x5.40!)
-        PosBox(49.40, 56.60, 13.80, 16.45, DISCRETE_RECESS_Z0, DISCRETE_DECK_Z + 0.10),  # R1 220k nest (7.20x2.65!)
-        PosBox(49.40, 56.60, 11.10, 13.75, DISCRETE_RECESS_Z0, DISCRETE_DECK_Z + 0.10),  # R2 220k nest (7.20x2.65!)
-        PosBox(48.60, 55.80,  8.40, 11.05, DISCRETE_RECESS_Z0, DISCRETE_DECK_Z + 0.10),  # R3 330R nest (7.20x2.65!)
-        PosBox(40.80, 57.70, 16.45, 17.25, DISCRETE_RECESS_Z0, DISCRETE_DECK_Z + 0.10),  # R1 wrapped BAT+ groove (19.1 mm total!)
-        PosBox(56.90, 57.70, 14.70, 17.25, DISCRETE_RECESS_Z0, DISCRETE_DECK_Z + 0.10),  # R1 right turn-up groove
-        PosBox(41.80, 57.70,  7.50,  8.30, DISCRETE_RECESS_Z0, DISCRETE_DECK_Z + 0.10),  # R2 wrapped GND groove (20.9 mm total!)
-        PosBox(56.90, 57.70,  7.50, 12.80, DISCRETE_RECESS_Z0, DISCRETE_DECK_Z + 0.10),  # R2 right turn-down groove
-        PosBox(48.55, 49.25, 11.75, 15.40, DISCRETE_RECESS_Z0, DISCRETE_DECK_Z + 0.10),  # R1-L A0 vertical groove
-    ])
-    base = (base + discrete_deck) - discrete_recesses
+    # 6. v7.5.3 STOUT LOW COMPONENT GUIDE RAILS & DIVIDER CRADLES (1.00 mm wide x 1.15 mm tall -> Z=4.00..5.15!)
+    #    - Every discrete (Q1, D1, R1, R2, R3) AND both bare rails (BAT+, GND) drop solidly into 1.15 mm-deep guided lanes!
+    #    - Squat 1.15:1 brick aspect ratio (>=1.00 mm wide) cannot snap off; everything above Z=5.15 stays 100% open for iron & tweezers!
+    #    - Open lead ends + 0.85-1.20 mm solid iron-safe floor underneath; 100% compatible with existing smooth Lid!
+    guide_ribs = _union_shapes([
+        # Q1 (BOJACK 2N2222 TO-92, 5.00x5.00 pocket @ X=38.60..43.60, Y=9.25..14.25; open +X east for E/B/C legs!)
+        PosBox(37.60, 38.60,  8.25, 16.55, FLOOR_Z - 0.10, GUIDE_Z1),  # Q1 -X backstop rib (fuses north+south into rock-solid U-cradle!)
+        PosBox(38.60, 43.60, 14.25, 16.55, FLOOR_Z - 0.10, GUIDE_Z1),  # Solid 2.30mm shoulder: Q1 +Y wall + BAT+ south guide rail (zero hairline!)
+        PosBox(38.60, 43.60,  8.25,  9.25, FLOOR_Z - 0.10, GUIDE_Z1),  # Q1 -Y wall + GND rail north guide rib (west side)
+        # D1 (Vertical SMA DO-214AC, 3.00mm channel @ X=45.20..48.20, Y=12.60..17.40; 4.00mm endcap span BAT+@17.02 -> Q1-C@13.02!)
+        PosBox(44.20, 45.20, 13.60, 16.55, FLOOR_Z - 0.10, GUIDE_Z1),  # D1 -X west vertical guide rail (open top/bottom for endcap soldering!)
+        PosBox(48.20, 49.20, 13.60, 16.55, FLOOR_Z - 0.10, GUIDE_Z1),  # D1 +X east vertical guide rail (1.00mm open aisle X=49.2..50.2 for A0 leg!)
+        # R1 (220k @ X=50.20..57.40, Y=13.00..15.55) & R2 (220k @ X=50.20..57.40, Y=9.45..12.00) + BAT+ & GND rail channels!
+        PosBox(50.20, 57.40, 15.55, 16.55, FLOOR_Z - 0.10, GUIDE_Z1),  # Rib #1: BAT+ rail south wall / R1 north divider (east turn alley X=57.4..59.8)
+        PosBox(50.20, 57.40, 12.00, 13.00, FLOOR_Z - 0.10, GUIDE_Z1),  # Rib #2: R1 / R2 horizontal divider rib
+        PosBox(50.20, 57.40,  8.45,  9.45, FLOOR_Z - 0.10, GUIDE_Z1),  # Rib #3: R2 south divider / GND rail north wall (Q1-E open gap X=43.6..50.2)
+        # GND rail south walls (east stub fused into SW1 + R3 north divider) & R3 (330R @ X=38.60..46.00, Y=3.85..6.35)!
+        PosBox(55.50, 57.40,  6.17,  7.17, FLOOR_Z - 0.10, GUIDE_Z1),  # GND east south guide stub (fused into SW1 east wall!)
+        PosBox(38.60, 46.00,  6.35,  7.35, FLOOR_Z - 0.10, GUIDE_Z1),  # Rib #4: GND rail south wall / R3 north divider
+        PosBox(44.40, 46.00,  2.825, 3.825, FLOOR_Z - 0.10, GUIDE_Z1), # R3 east-south cradle stub (fused into XIAO backstop!)
+    ]) & _rounded_rect_prism(CAV_X0, CAV_X1, CAV_Y0, CAV_Y1, FLOOR_Z - 0.20, GUIDE_Z1 + 0.10, CAV_CORNER_R)
+    base = base + guide_ribs
 
     # Base mechanical ground-truth assertions
     assert base.is_inside((34.21, XIAO_BY1 + 0.60, 8.00)), "Monolithic XIAO +Y backstop missing!"
@@ -645,10 +646,19 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     assert not base.is_inside((SW_CX, SW_CY, 5.00)), "SW1 pocket interior blocked!"
     assert not base.is_inside((SW_CX - SW_HALF_C + 0.40, SW_CY, 3.85)), "SW1 west clipped-leg relief missing!"
     assert base.is_inside((SW_CX, SW_CY, 3.85)), "SW1 center support pad missing!"
-    assert not base.is_inside((41.50, 11.35, 4.20)), "Q1 recessed floor nest missing!"
-    assert base.is_inside((41.50, 11.35, 3.95)), "Iron-safe floor under Q1 breached!"
-    assert not base.is_inside((46.80, 14.70, 4.20)), "D1 5.40 mm SMA trough missing!"
-    assert not base.is_inside((52.00, 13.70, 4.50)), "DRC 46 violation: protruding fence present!"
+    # v7.5.3 Component cradle & rail channel assertions (hollow lanes + solid 1.15 mm stout guide ribs + open above Z=5.30!)
+    for _nm, (_px, _py) in (
+        ("Q1", (41.10, 11.75)), ("D1", (46.70, 15.00)), ("R1", (53.80, 14.25)),
+        ("R2", (53.80, 10.70)), ("R3", (42.30, 5.10)), ("BAT+", (53.80, 17.00)), ("GND", (53.80, 7.85)),
+    ):
+        assert not base.is_inside((_px, _py, 4.30)), f"{_nm} cradle lane blocked at ({_px},{_py})!"
+        assert base.is_inside((_px, _py, 3.70)), f"Solid iron-safe floor under {_nm} breached!"
+    for _nm, (_rx, _ry) in (
+        ("BAT+/R1 rib", (53.80, 16.05)), ("R1/R2 rib", (53.80, 12.50)), ("R2/GND rib", (53.80, 8.95)),
+        ("GND/R3 rib", (42.30, 6.85)), ("D1-W rail", (44.70, 15.00)), ("D1-E rail", (48.70, 15.00)), ("Q1-W rail", (38.10, 11.75)),
+    ):
+        assert base.is_inside((_rx, _ry, 4.90)), f"Stout 1.15 mm {_nm} guide rib missing!"
+        assert not base.is_inside((_rx, _ry, 5.30)), f"{_nm} exceeds low 1.15 mm workroom height!"
 
     # =========================================================================
     # PART 1: P1 100% EMPTY REMOVABLE LID (ZERO ELECTRONICS, ZERO WIRES!)
@@ -688,11 +698,11 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     _vck.check_usb_port_contour(lid_print, None, "P1_Lid_v70", has_usb_port=True)
 
     lbb = lid_print.bounding_box()
-    print(f"ArmoryClicker v7.5.2 Smooth Lid print height = {lbb.max.Z:.2f} mm (100% smooth PEI outer face; identical to v7.5.1!)")
+    print(f"ArmoryClicker v7.5.3 Smooth Lid print height = {lbb.max.Z:.2f} mm (100% smooth PEI outer face; identical to v7.5.1!)")
 
     inter = base.intersect(lm)
     vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
-    print(f"ArmoryClicker v7.5.2 Mated Interference: {vol:.6f} mm^3")
+    print(f"ArmoryClicker v7.5.3 Mated Interference: {vol:.6f} mm^3")
     assert vol < 0.05, f"Mated collision: {vol:.4f} mm^3"
 
     # GROUND-TRUTH 3D POLAR CLIP SWEEP TEST: verify a rigid 6.20 mm thick (+0.20mm PETG tolerance!) x 32.0 x 20.0 mm
@@ -739,7 +749,7 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
         shutil.copy2(src, os.path.join(BROWSE_EXPORT_DIR, os.path.basename(src)))
 
     print(
-        f"Exported v7.5.2 smooth-lid + 45-deg gable mic-duct production STEPs:\n"
+        f"Exported v7.5.3 smooth-lid + gable mic-duct + stout guide-cradle STEPs:\n"
         f"  Repo models: {MODELS_DIR}\n"
         f"  Flash Studio folder: {BROWSE_EXPORT_DIR}\n"
         f"    - {os.path.basename(b_path)}\n"
@@ -770,8 +780,8 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     scratch_dir = os.path.join(artifact_dir, "scratch")
     os.makedirs(scratch_dir, exist_ok=True)
     spec = {
-        "project": "ArmoryClicker v7.5.2 Winged Convex-Crown Smooth-Lid + 45-deg Gable Mic Duct (63.0x41.0 mm box, 78.2 mm wings x 12.50 mm)",
-        "title": "ArmoryClicker v7.5.2 — 1.20 mm 45-deg Gable Mic Duct + Smooth Lid + 6.41 mm Clip Wings",
+        "project": "ArmoryClicker v7.5.3 Stout Low Guide Cradles + 45-deg Gable Mic Duct + Smooth Lid (63.0x41.0 mm box, 78.2 mm wings x 12.50 mm)",
+        "title": "ArmoryClicker v7.5.3 — 1.15 mm Stout Component Guide Cradles + 1.20 mm Gable Mic Duct + Smooth Lid",
         "architecture": "method2",
         "uses_wire_combs": False,
         "allow_base_build_plate_supports": True,
