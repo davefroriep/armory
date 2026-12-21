@@ -193,6 +193,10 @@ def main():
   <p class="sub">100% of discrete circuitry flat inside P1 · Zero vertical leg bends · Zero 3-way T/Y splices · Only 4 seam wires to P2 · 150 ms min haptic spin-up</p>
   <div class="note"><strong>Bench rule for BOJACK 2N2222 (200-pack):</strong> Drop into P1's <code>0.80 mm</code> ceiling detent <strong>flat face UP, legs pointing DOWN (-Y)</strong> → <strong>Left = E (GND bar) · Mid = B (R3) · Right = C (M- bar)</strong>.</div>
 
+  <h2>Populated Lid &amp; Base (Realistic Bends &amp; Numbered Solder Joints)</h2>
+  <div class="svg-card" data-zoom="1">{open(os.path.join(ARTIFACT_DIR, "v60_populated_bench.svg"), encoding="utf-8").read() if os.path.exists(os.path.join(ARTIFACT_DIR, "v60_populated_bench.svg")) else ""}</div>
+
+  <h2>Simplified Footprint Overview</h2>
   <div class="grid">
     <div class="svg-card" data-zoom="1">{p1_svg}</div>
     <div class="svg-card" data-zoom="1">{p2_svg}</div>
