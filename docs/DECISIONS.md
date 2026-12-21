@@ -221,6 +221,8 @@
   - Evidence: Gate 4 verify_cad_kernel.py 100% PASS (0.000000 mm^3 interference on both), DRC 45 wiring guide PASS, DRC 43 7-view inspector 1158.3 KB
 - ✅ **D104** (2026-12-20) **ArmoryClicker v7.3 DRC 46 anti-fragile open-workroom Base** — Removed all 23 fragile 0.40-0.50mm protruding snap-saddles and thin discrete cradle walls from v7.2 Base, thickened all load-bearing interior walls >= 1.20mm, fused all 4 XIAO corner piers into adjacent walls, and replaced discrete bay clutter with wide-open flat workroom + 0.40mm recessed floor nests/wrapped-lead grooves (Check 8i / DRC 46: 0 fragile ribs/posts, 0 disconnected interior islands).
   - Evidence: Gate 4 Check 8i PASS (0 fragile hits, 0 small islands) + 0.000000 mm^3 mated interference + DRC 45/43 macro gates PASS on v7.3 and vX-C6 Rev 2.
+- ✅ **D106** (2026-12-20) **ArmoryClicker v7.4 print-ready audit fixes** — Fixed all 7 print/assembly traps found in v7.3 /boost audit: 1.90mm flush -Y USB-C wall w/ 2.80mm concentric corners, DRC 10 slotted 0.46mm cantilever snaps w/ 1.20mm Lid backing & relocated -X pry dimple, 0.95mm iron-safe discrete floor w/ 0.25mm full-size nests (D1 5.4x3.2, R1-R3 7.2x2.65) & shorter 19.1/20.9mm wrapped R1/R2 legs on 4.23mm SMA span, raised Z=4.45..5.15 mic duct (0.55mm lip), 0.36mm SW1 free travel + leg-burr relief, 1.30mm under-XIAO trough, and 'On build plate only' support guidance for support-free strap tunnels.
+  - Evidence: Gate 4 100% PASS (0.000000 mm^3 interference, 84.6% DRC 34, Check 8g-snap 0.46mm PASS, Check 8i DRC 46 0 fragile hits) + DRC 45/43/22 PASS.
 
 ## clips
 
