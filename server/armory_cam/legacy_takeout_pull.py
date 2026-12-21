@@ -1038,6 +1038,7 @@ def extract_videos_from_local_zips(
     zip_paths: list[Path],
     root: Path = DEFAULT_LEGACY_ROOT,
     progress_cb: Callable[[str], None] | None = None,
+    overwrite_skipped: bool = False,
 ) -> dict[str, Any]:
     """Extract only new videos + matched cross-ZIP JSON sidecars from local Takeout ZIPs."""
     dirs = ensure_legacy_dirs(root)
@@ -1204,7 +1205,7 @@ def extract_videos_from_local_zips(
             run_rec=run_rec,
             skipped_key="skipped_takeout",
             skipped_items=skipped_list,
-            overwrite_skipped=True,
+            overwrite_skipped=overwrite_skipped,
         )
         return {"status": "complete", **run_rec, "total_manifest_clips": len(doc["clips"])}
     finally:
@@ -1486,7 +1487,7 @@ def pull_takeout_zips(
             run_rec=run_rec,
             skipped_key="skipped_takeout",
             skipped_items=skipped_list,
-            overwrite_skipped=True,
+            overwrite_skipped=overwrite_skipped,
         )
 
         if trash_zips:

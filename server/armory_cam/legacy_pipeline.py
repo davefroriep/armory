@@ -661,6 +661,7 @@ Your ONLY job is:
 1. Determine `is_owner`: when an owner reference sheet of Dave is provided first, set `is_owner=true` ONLY if the person actively performing the lift matches Dave (or is clearly Dave in his home gym). If the video features a different person (coaching video, YouTube creator, screen recording, friend, or spectator), set `is_owner=false`, `is_lift=false`, `verdict="NOT_A_LIFT"`, `ex_id="other"`, `set_count=0`, `sets=[]`.
 2. Determine `is_lift` (true ONLY if Dave is actually performing a strength/resistance training exercise or bodyweight lift). Non-gym videos, cardio-only videos, empty gym footage, or walking/resting only => `is_lift=false`, `verdict="NOT_A_LIFT"`, `ex_id="other"`, `set_count=0`, `sets=[]`.
 3. Map the exercise to the SINGLE best canonical `ex_id` from the list below (or `"other"` if genuinely not in the list). Put the plain name in `ex_name_guess`.
+   - CRITICAL: Dave does NOT perform `rack-pull`s in his home gym — any barbell deadlift pulled from the floor, rubber mats, or blocks is `deadlift` (or `sumo-deadlift` / `romanian-deadlift`), NEVER `rack-pull`.
 4. Determine `equip` (`bb|db|smith|cable|machine|bw|other`).
 5. Determine `venue`:
    - `home`: home basement/garage gym (black/grey stepped iron plates, Rogue-style power rack, Smith machine + cable tower, dark rubber mats, concrete/drywall/basement ceiling).
@@ -669,6 +670,7 @@ Your ONLY job is:
 6. Apply the uniform ~0.5s trim boundary standard (D067):
    - Barbell, Smith Machine, Cable & Weight-Stack Machines: `start_sec` = ~0.5s before bar/plates/stack first move (unrack or first stack lift); `end_sec` = ~0.5s after they settle completely still.
    - Dumbbells, Pull-Ups, Sit-Ups & Bodyweight: `start_sec` = ~0.5s before Rep 1 motion begins; `end_sec` = ~0.5s after final rep finishes.
+   - FAILED / MISSED FINAL REP RULE (CRITICAL): If the lifter attempts another rep after the last completed rep and fails/bails onto safety pins, straps, spotter hands, or floor, `end_sec` MUST INCLUDE THE ENTIRE FAILED REP ATTEMPT all the way until the bar/weights settle completely still on the safeties/hooks/floor + ~0.5s! NEVER cut `end_sec` at the last completed rep when a failed attempt follows (`estimated_reps` still counts ONLY completed reps).
    - Keep ALL timestamps strictly within `[0.0, video_duration_sec]`.
    - If the clip is already tight (within ~0.5s of start/end), mark `verdict="CLEAN"`. If 3+ seconds of extra idle/setup/walk-away exist, mark `verdict="TRIM_LOOSE"`. If multiple separate sets with rest breaks appear, mark `verdict="MULTI_SET"` and populate `sets[]`.
 7. Count `estimated_reps` accurately (null if not countable or not a lift).

@@ -1245,13 +1245,47 @@ class TestLegacyPipeline(unittest.TestCase):
             self.assertFalse(r_fix["clip"]["weight_unknown"])
             self.assertEqual(r_fix["clip"]["final_weight_lb"], 295.0)
 
-            # UI contains all 5 requested Speed-Tag controls (Unknown, +Fail, 2.5x/3x, Not Me, inline ex_id)
+            # UI contains all 5 requested Speed-Tag controls + inline trim controls (Raw, +4s, End Here)
             self.assertIn("const SPEED_STEPS = [0.5, 1, 1.5, 2, 2.5, 3]", page_html)
             self.assertIn('data-spd="${s}"', page_html)
             self.assertIn('data-st-act="not-me"', page_html)
             self.assertIn('data-st-act="unknown"', page_html)
             self.assertIn('data-st-act="toggle-fail"', page_html)
             self.assertIn('data-st-fld="ex_id"', page_html)
+            self.assertIn('data-st-trim="toggle-raw"', page_html)
+            self.assertIn('data-st-trim="plus4"', page_html)
+            self.assertIn('data-st-trim="end-here"', page_html)
+            self.assertIn("?b=${encodeURIComponent(c.trimmed_bytes)}", page_html)
+
+    def test_find_settled_end_sec_extends_cut_short_failed_rep(self) -> None:
+        import cv2
+        import legacy_rep_verifier as lrv
+        import numpy as np
+
+        with tempfile.TemporaryDirectory() as td:
+            mp4 = Path(td) / "synth_fail.mp4"
+            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+            vw = cv2.VideoWriter(str(mp4), fourcc, 10.0, (320, 240))
+            self.assertTrue(vw.isOpened())
+            try:
+                # 10s video @ 10fps: bar moves actively until t=7.2s, then settles still on safeties 7.2s..10.0s
+                for i in range(100):
+                    t = i / 10.0
+                    fr = np.zeros((240, 320, 3), dtype=np.uint8)
+                    y = int(120 + (45 * np.sin(t * 5.0))) if t < 7.2 else 148
+                    cv2.rectangle(fr, (90, y - 14), (230, y + 14), (230, 230, 230), -1)
+                    vw.write(fr)
+            finally:
+                vw.release()
+
+            # Cut short at 4.5s -> must extend past 7.2s (+~0.6s settle)
+            healed = lrv.find_settled_end_sec(mp4, cur_end_sec=4.5, dur_sec=10.0)
+            self.assertGreaterEqual(healed, 7.5)
+            self.assertLessEqual(healed, 8.5)
+
+            # Already settled at 8.2s -> must NOT extend
+            unchanged = lrv.find_settled_end_sec(mp4, cur_end_sec=8.2, dur_sec=10.0)
+            self.assertEqual(unchanged, 8.2)
 
 
 if __name__ == "__main__":

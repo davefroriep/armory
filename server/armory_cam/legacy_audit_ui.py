@@ -552,7 +552,10 @@ function updateKpis(){
 }
 
 function mediaUrlFor(c, preferTrimmed){
-  if (preferTrimmed && c.trimmed_rel) return `/api/legacy/media/${c.trimmed_rel}`;
+  if (preferTrimmed && c.trimmed_rel){
+    const bust = c.trimmed_bytes ? `?b=${encodeURIComponent(c.trimmed_bytes)}` : '';
+    return `/api/legacy/media/${c.trimmed_rel}${bust}`;
+  }
   if (c.raw_rel) return `/api/legacy/media/${c.raw_rel}`;
   return '';
 }
@@ -1361,14 +1364,69 @@ $('#clipList').addEventListener('click', async (ev) => {
       if (uBtn) uBtn.classList.remove('on');
       return;
     }
+    const stTrim = ev.target.closest('[data-st-trim]');
+    if (stTrim){
+      const clip = STATE.clips.find(x => x.clip_id === cid);
+      const v = $('.st-vid-slot video', speedTile);
+      if (!clip || !v) return;
+      const mode = stTrim.dataset.stTrim;
+      const rawUrl = mediaUrlFor(clip, false);
+      const trimUrl = mediaUrlFor(clip, true) || rawUrl;
+      const showingRaw = v.dataset.showingRaw === '1';
+      if (mode === 'toggle-raw'){
+        const nextRaw = !showingRaw;
+        v.dataset.showingRaw = nextRaw ? '1' : '0';
+        v.src = nextRaw ? rawUrl : trimUrl;
+        v.load();
+        v.play().catch(() => {});
+        stTrim.classList.toggle('acc', nextRaw);
+        stTrim.textContent = nextRaw ? 'Trim' : 'Raw';
+        toast(nextRaw ? `Playing full uncut video (${fmtSec(clip.duration_sec)})` : `Playing trimmed clip (${fmtSec(clip.trimmed_duration_sec)})`);
+        return;
+      }
+      const sSec = effStart(clip);
+      const curEnd = effEnd(clip);
+      const dur = Number(clip.duration_sec || curEnd || 0);
+      let newEnd = curEnd;
+      if (mode === 'plus4'){
+        newEnd = Math.min(dur, curEnd + 4.0);
+      } else if (mode === 'end-here'){
+        const absT = showingRaw ? v.currentTime : (sSec + v.currentTime);
+        newEnd = Math.min(dur, Math.max(sSec + 1.0, absT + 0.5));
+      }
+      stTrim.disabled = true;
+      toast(`Re-cutting trim (${sSec.toFixed(1)}s–${newEnd.toFixed(1)}s)…`, 3000);
+      const res = await fetch(`/api/legacy/trim/${encodeURIComponent(cid)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ start_sec: sSec, end_sec: newEnd }),
+      });
+      const d = await res.json();
+      stTrim.disabled = false;
+      if (!d.ok){ toast('Trim failed: ' + (d.error || 'err')); return; }
+      const idx = STATE.clips.findIndex(x => x.clip_id === cid);
+      if (idx >= 0) STATE.clips[idx] = d.clip;
+      toast(`Re-trimmed to ${fmtSec(d.trimmed_duration_sec)} ✓`);
+      render();
+      // Re-open the freshly trimmed player automatically
+      const freshBtn = $(`[data-speed-id="${CSS.escape(cid)}"] [data-st-act="play"]`);
+      if (freshBtn) freshBtn.click();
+      return;
+    }
     const stAct = ev.target.closest('[data-st-act]');
     if (!stAct) return;
     const act = stAct.dataset.act || stAct.dataset.stAct;
     if (act === 'play'){
       const slot = $('.st-vid-slot', speedTile);
       if (slot.innerHTML){ slot.innerHTML = ''; stAct.textContent = '▶ Clip'; return; }
-      slot.innerHTML = `<video controls autoplay playsinline src="${esc(stAct.dataset.src)}"></video>
-        <div class="st-vid-bar"><span class="meta">Speed</span><div class="spd-grp">${renderSpeedButtonsHtml(false)}</div></div>`;
+      slot.innerHTML = `<video controls autoplay playsinline data-showing-raw="0" src="${esc(stAct.dataset.src)}"></video>
+        <div class="st-vid-bar">
+          <div class="spd-grp">${renderSpeedButtonsHtml(false)}</div>
+          <div style="display:flex;gap:4px;flex-wrap:wrap">
+            <button class="btn xs" type="button" data-st-trim="toggle-raw" title="Switch between trimmed clip and full uncut video">Raw</button>
+            <button class="btn xs acc" type="button" data-st-trim="plus4" title="Extend trim end by +4s and re-cut">+4s</button>
+            <button class="btn xs" type="button" data-st-trim="end-here" title="Set trim end right here (+0.5s) and re-cut">End Here</button>
+          </div>
+        </div>`;
       const v = $('video', slot);
       if (v){
         const applySpd = () => { try { v.playbackRate = PLAY_SPEED; } catch (_) {} };
@@ -2137,6 +2195,16 @@ def register_legacy_routes(
         updated_clip = ltp.update_manifest_atomic(_apply_trim, root)
         if not updated_clip:
             return jsonify({"ok": False, "error": "Clip not found"}), 404
+        if updated_clip.get("review_status") == "approved" and is_live_default_root:
+            try:
+                lrv.promote_approved_to_armory_clips(
+                    legacy_root=root,
+                    clips_root=eff_clips_root,
+                    drive_clips_root=eff_drive_clips_root,
+                    drive_meta_root=eff_drive_meta_root,
+                )
+            except Exception:
+                pass
         return jsonify({"ok": True, "mode": tres["mode"], "trimmed_duration_sec": tres["trimmed_duration_sec"], "clip": updated_clip})
 
     @app.post("/api/legacy/reread-plates/<clip_id>")

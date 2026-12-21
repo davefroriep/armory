@@ -778,3 +778,150 @@ def promote_approved_to_armory_clips(
         "missing_video": missing_video,
         "meta_backup": meta_bk,
     }
+
+
+# ---------------------------------------------------------------------------
+# 4. $0 Local OpenCV Cut-Short Failed-Rep / Safety-Pin Trim Healer
+# ---------------------------------------------------------------------------
+
+_FAIL_KEYWORDS = ("fail", "safet", "spotter", "miss", "dump", "pin", "bail", "stuck", "stall")
+
+
+def find_settled_end_sec(
+    raw_path: Path,
+    cur_end_sec: float,
+    dur_sec: float,
+    *,
+    max_extend_sec: float = 12.0,
+    active_pct_thresh: float = 1.25,
+) -> float:
+    """Scan raw video forward from `cur_end_sec - 0.75s` at 4 Hz in the central rack ROI
+    until sustained lifting/bailing motion settles still for >=0.75s (+0.6s settle pad).
+    """
+    if not raw_path.exists() or dur_sec - cur_end_sec < 1.0:
+        return cur_end_sec
+    cap = cv2.VideoCapture(str(raw_path))
+    if not cap.isOpened():
+        return cur_end_sec
+    try:
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+        if fps <= 1.0 or fps > 240.0:
+            fps = 30.0
+        t_start = max(0.0, cur_end_sec - 0.75)
+        t_limit = min(dur_sec - 0.05, cur_end_sec + max_extend_sec)
+        stride = max(1, int(round(fps * 0.25)))
+        cap.set(cv2.CAP_PROP_POS_MSEC, t_start * 1000.0)
+        prev_gray: np.ndarray | None = None
+        samples: list[tuple[float, float]] = []
+        frame_offset = 0
+        while True:
+            ts = t_start + (frame_offset / fps)
+            if ts > t_limit + 1e-6:
+                break
+            ok, fr = cap.read()
+            if not ok or fr is None:
+                break
+            h, w = fr.shape[:2]
+            # Central 56% width x 64% height isolates active lifter/bar and ignores edge walk-ins
+            roi = fr[int(h * 0.18) : int(h * 0.82), int(w * 0.22) : int(w * 0.78)]
+            g = cv2.cvtColor(cv2.resize(roi, (144, 144)), cv2.COLOR_BGR2GRAY)
+            if prev_gray is not None:
+                diff = cv2.absdiff(prev_gray, g)
+                pct = float((diff > 16).mean() * 100.0)
+                samples.append((round(ts, 3), pct))
+            prev_gray = g
+            eof = False
+            for _ in range(stride - 1):
+                if not cap.grab():
+                    eof = True
+                    break
+            if eof:
+                break
+            frame_offset += stride
+    finally:
+        cap.release()
+
+    if not samples:
+        return cur_end_sec
+
+    # Require genuine active motion within [cur_end - 0.5s .. cur_end + 2.5s] so already-settled clips aren't stretched
+    near_window = [pct for t, pct in samples if (cur_end_sec - 0.5) <= t <= (cur_end_sec + 2.5)]
+    if not near_window or max(near_window) < active_pct_thresh:
+        return cur_end_sec
+
+    last_active_t = cur_end_sec
+    quiet_streak = 0
+    started_active = False
+    for t, pct in samples:
+        if pct >= active_pct_thresh:
+            started_active = True
+            last_active_t = t
+            quiet_streak = 0
+        elif started_active and t > cur_end_sec:
+            quiet_streak += 1
+            # 3 consecutive quiet 0.25s steps (0.75s still) = bar has settled on safeties/hooks
+            if quiet_streak >= 3:
+                break
+
+    healed_end = min(dur_sec, round(last_active_t + 0.6, 2))
+    return healed_end if healed_end >= cur_end_sec + 0.8 else cur_end_sec
+
+
+def heal_cut_short_failed_rep_clips(
+    root: Path = ltp.DEFAULT_LEGACY_ROOT,
+    *,
+    progress_cb: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Find failed-rep / safety-pin clips where Stage 2 cut off before the bar settled, and re-trim via NVENC."""
+    doc = ltp.load_manifest(root)
+    candidates: list[dict[str, Any]] = []
+    for c in doc.get("clips", {}).values():
+        if c.get("is_lift") is not True or c.get("review_status") == "non_lift":
+            continue
+        # Skip if user already manually adjusted final_end_sec differently from Stage 2 end_sec
+        if c.get("final_end_sec") is not None and c.get("end_sec") is not None and abs(float(c["final_end_sec"]) - float(c["end_sec"])) > 0.25:
+            continue
+        dur = float(c.get("duration_sec") or 0.0)
+        te = float(c.get("trim_end_sec") or c.get("end_sec") or dur)
+        if dur - te < 1.2:
+            continue
+        rsn = str(c.get("reason") or "").lower()
+        if bool(c.get("had_failed_rep")) or any(k in rsn for k in _FAIL_KEYWORDS):
+            candidates.append(dict(c))
+
+    healed: list[dict[str, Any]] = []
+    checked = 0
+    for c in candidates:
+        checked += 1
+        cid = str(c["clip_id"])
+        raw_p = Path(str(c.get("raw_path") or ""))
+        dur = float(c.get("duration_sec") or 0.0)
+        s_sec = float(c.get("final_start_sec") if c.get("final_start_sec") is not None else (c.get("trim_start_sec") or c.get("start_sec") or 0.0))
+        old_end = float(c.get("trim_end_sec") or c.get("end_sec") or dur)
+        new_end = find_settled_end_sec(raw_p, old_end, dur)
+        if new_end < old_end + 0.8:
+            continue
+        tres = lp.render_trimmed_clip(c, s_sec, new_end, root)
+        if not tres.get("ok"):
+            continue
+        patch = {
+            **tres,
+            "end_sec": tres["trim_end_sec"],
+            "final_end_sec": tres["trim_end_sec"],
+            "healed_cut_short_from_sec": round(old_end, 2),
+        }
+
+        def _mut(disk_doc: dict[str, Any], _cid: str = cid, _p: dict[str, Any] = patch) -> None:
+            if _cid in disk_doc.get("clips", {}):
+                disk_doc["clips"][_cid].update(_p)
+
+        ltp.update_manifest_atomic(_mut, root)
+        rec = {"clip_id": cid, "date": c.get("date"), "ex_id": c.get("ex_id"), "old_end": round(old_end, 2), "new_end": round(tres["trim_end_sec"], 2), "dur": round(dur, 2)}
+        healed.append(rec)
+        if progress_cb:
+            progress_cb(f"[HealTrim] {cid} ({c.get('date')} {c.get('ex_id')}): {old_end:.1f}s -> {tres['trim_end_sec']:.1f}s / {dur:.1f}s")
+
+    # Re-sync any Golden clips whose trimmed MP4 grew
+    prom = promote_approved_to_armory_clips(legacy_root=root)
+    return {"candidates_checked": checked, "healed_count": len(healed), "healed": healed, "promoted_sync": prom}
+
