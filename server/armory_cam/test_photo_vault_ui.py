@@ -1,0 +1,88 @@
+"""Unit tests for `/photo-search` UI and strict local Photo Vault API routes."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+import numpy as np
+from flask import Flask
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import photo_vault_ui as pvu  # noqa: E402
+
+
+class TestPhotoVaultUI(unittest.TestCase):
+    def test_routes_strict_search_face_assign_and_path_traversal_guard(self) -> None:
+        _, pai = pvu._load_photo_modules()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "2024" / "2024-07").mkdir(parents=True)
+            img_p = root / "2024" / "2024-07" / "receipt.jpg"
+            Image.new("RGB", (64, 64), (240, 240, 240)).save(img_p, format="JPEG")
+            (root / ".face_crops").mkdir()
+            Image.new("RGB", (64, 64), (180, 120, 100)).save(root / ".face_crops" / "1.jpg", format="JPEG")
+
+            cfg_p = root / "syncthing.xml"
+            cfg_p.write_text('<configuration><device id="TESTDEV-1234567-1234567-1234567-1234567-1234567-1234567-1234567"/></configuration>', encoding="utf-8")
+
+            conn = pai.open_ai_db(root)
+            now = int(time.time())
+            conn.execute(
+                "INSERT INTO cat.photos VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("s1", "2024/2024-07/receipt.jpg", "receipt.jpg", ".jpg", 500, now * 1000, "2024-07-01", "2024-07", "exif", None, None, None, None, None, "takeout", ""),
+            )
+            conn.execute("INSERT INTO photo_ai_state VALUES ('s1', 0, 1, 1, ?)", (now,))
+            conn.execute("INSERT INTO photo_ocr VALUES ('s1', 'WOODHAVEN LUMBER CABINETS', 1)")
+            conn.execute("INSERT INTO photo_ocr_fts VALUES ('s1', 'WOODHAVEN LUMBER CABINETS')")
+            v = np.zeros(512, dtype=np.float32)
+            v[0] = 1.0
+            for _ in range(2):
+                conn.execute(
+                    "INSERT INTO faces (sha256,x1,y1,x2,y2,det_score,emb,cluster_id,crop_rel) VALUES ('s1',0.1,0.1,0.4,0.4,0.9,?,7,'.face_crops/1.jpg')",
+                    (v.tobytes(),),
+                )
+            conn.commit()
+            conn.close()
+
+            app = Flask(__name__)
+            pvu.register_photo_vault_routes(app, archive_root=root, syncthing_cfg=cfg_p)
+            cli = app.test_client()
+
+            self.assertEqual(cli.get("/photo-search").status_code, 200)
+            self.assertEqual(cli.get("/api/photo-vault/syncthing-qr.png").status_code, 200)
+
+            # Path traversal MUST be rejected
+            r_bad = cli.get("/api/photo-vault/media/../../etc/passwd")
+            self.assertEqual(r_bad.status_code, 404)
+            r_bad.close()
+
+            r_ok = cli.get("/api/photo-vault/media/2024/2024-07/receipt.jpg?w=120")
+            self.assertEqual(r_ok.status_code, 200)
+            r_ok.close()
+
+            # OCR strict match vs zero-match
+            r_hit = cli.post("/api/photo-vault/search", json={"ocr": "woodhaven"}).get_json()
+            self.assertEqual(r_hit["count"], 1)
+            r_miss = cli.post("/api/photo-vault/search", json={"ocr": "notpresent"}).get_json()
+            self.assertEqual(r_miss["count"], 0)
+
+            # Face cluster list + assign name -> strict People query passes
+            cl = cli.get("/api/photo-vault/clusters").get_json()
+            self.assertEqual(len(cl["clusters"]), 1)
+            self.assertEqual(cl["clusters"][0]["cluster_id"], 7)
+
+            asn = cli.post("/api/photo-vault/clusters/7/assign", json={"name": "Jenna"}).get_json()
+            self.assertTrue(asn["ok"])
+            r_ppl = cli.post("/api/photo-vault/search", json={"people": ["Jenna"], "ocr": "cabinets"}).get_json()
+            self.assertEqual(r_ppl["count"], 1)
+            self.assertEqual(r_ppl["items"][0]["people"], ["Jenna"])
+
+
+if __name__ == "__main__":
+    unittest.main()

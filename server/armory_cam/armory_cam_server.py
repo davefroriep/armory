@@ -124,6 +124,11 @@ except ImportError:
     from legacy_audit_ui import register_legacy_routes
 
 try:
+    from .photo_vault_ui import register_photo_vault_routes
+except ImportError:
+    from photo_vault_ui import register_photo_vault_routes
+
+try:
     from .denon_remote_ui import DENON_REMOTE_HTML
 except ImportError:
     from denon_remote_ui import DENON_REMOTE_HTML
@@ -36571,6 +36576,7 @@ def create_app(service: ArmoryCamService) -> Flask:
 
     register_backfill_routes(app, service, _serve_mp4_from_root)
     register_legacy_routes(app)
+    register_photo_vault_routes(app)
 
     @app.get("/clips/<path:relpath>")
     def serve_clip(relpath: str) -> Response:
