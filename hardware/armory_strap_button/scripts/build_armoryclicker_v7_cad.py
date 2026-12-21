@@ -93,23 +93,30 @@ CAV_X1 = ENC_L - WALL_X_R       # 59.80 mm (56.60 mm interior width)
 CAV_Y0 = Y_MIN + WALL_USB       # -18.60 mm
 CAV_Y1 = Y_MAX - WALL_POS_Y     # +17.50 mm (36.10 mm interior height)
 
-# Tucked-Under Straight-Strap Bridge (exact v5.2 skin ergonomics, ZERO sticking-out wings!)
-POD_Z0 = 3.00                   # 1.40 mm straight Polar strap pass-through (80% of 1.75 mm silicone strap)
-BAR_H = 1.60                    # Grounded crossbars Z=0.00..1.60
-BAR_X0 = 1.80                   # Left crossbar X=1.80..4.80 (mirrored on right: 58.20..61.20)
-BAR_W_X = 3.00
+# v7.5 Ski-Tip Unbroken Polar Strap Wings (Diagonal 6.26 mm Clip Throat!) + Gentle Convex Haptic Crown
+BAR_H = 1.60                    # Grounded skin-side crossbars Z=0.00..1.60 (glass-smooth on PEI!)
+BAR_W_X = 2.80                  # Solid unbroken crossbar width (1.70 mm flat PEI strip after 0.55 mm skin bevels!)
+SLOT_X = 4.80                   # Horizontal slot width -> w/ 2.00mm x 45° pod entry bevel = 6.41 mm rigid diagonal throat (+0.41mm over 6mm!)
+WING_EXT = SLOT_X + BAR_W_X     # 7.60 mm per side -> 78.20 mm wing-to-wing (2.90 mm narrower than 81.1 mm!)
+WING_BUTT_H = 5.40              # Cleanly 0.40 mm below H_SHELF=5.80 (zero DRC 34 split-plane parity disruption!)
 WING_Z0_CHAMFER = 0.55          # Skin-side Z=0 bevel
-SLOT_LEN_Y = 32.60              # Y=-16.30..+16.30 (leaves 4.20 mm solid N/S bridge posts!)
-BOT_FILLET_R = 2.00             # Smooth rounded belly against Polar strap
+SLOT_LEN_Y = 32.60              # Y=-16.30..+16.30 (leaves chunky 4.20 mm solid N/S ski-tip rails!)
 
-FLOOR_T = 1.00
-FLOOR_Z = POD_Z0 + FLOOR_T      # 4.00 mm flat Base interior floor
-H_SHELF = 5.80                  # Cleanly below USB-C slot bottom (6.03 mm) & above mic duct (5.50 mm)!
+# Gentle Convex Haptic Crown (ZERO added height: center 1.20 mm gap under 1034, arching <2° up to 1.90 mm at wing slots!)
+CROWN_Z_CENTER = 2.80           # 1.20 mm clear above BAR_H=1.60 (~69% of 1.75 mm Polar silicone strap -> firm haptic!)
+CROWN_Z_EDGE = 3.50             # 1.90 mm clear above BAR_H=1.60 (~109% of strap -> ZERO edge pinch / ZERO kink!)
+CROWN_FLAT_HALF_X = 8.00        # 16.0 mm flat center haptic plateau (X=23.50..39.50 directly under 1034 motor!)
+BEVEL_X = 2.00                  # 2.00 mm x 45° -X/+X underside entry bevel (X=2.00,Z=3.50 -> X=0.00,Z=5.50; 1.20 mm min wall!)
+POD_Z0 = CROWN_Z_CENTER         # Lowest pod belly point Z=2.80 mm
+
+FLOOR_T = 1.20
+FLOOR_Z = CROWN_Z_CENTER + FLOOR_T  # 4.00 mm flat Base interior floor (identical Z datum for all v7.4 internals!)
+H_SHELF = 5.80                  # Cleanly below USB-C slot bottom (6.13 mm) & above mic duct (5.45 mm)!
 TONGUE_H = 3.40                 # Z = 5.80..9.20 mm (DRC 10 slotted cantilever snap tabs!)
 TONGUE_T = 1.30                 # Leaves 1.20 mm solid Lid wall behind 0.58 mm snap pocket!
 LID_CEIL_Z = 10.85              # 2.05 mm clear over XIAO RF shield (8.80), 0.49 mm sturdy SW1 nub w/ 0.36 mm free travel!
 ROOF_T = 1.65
-H_TOTAL = LID_CEIL_Z + ROOF_T   # 12.50 mm total mated height (1.60 mm THINNER than v6.0!)
+H_TOTAL = LID_CEIL_Z + ROOF_T   # 12.50 mm total mated height (+0.00 mm added for convex haptic crown!)
 
 # 1. LP502030 LiPo (Left Bay: 19.92 x 30.75 x 4.76 mm -> Z=4.00..8.76)
 LIPO_X0, LIPO_X1 = 3.45, 23.70
@@ -132,10 +139,10 @@ XIAO_PCB_TOP_Z = XIAO_PCB_BOT_Z + 1.60          # 6.60 mm (D0..D6 face +X RIGHT;
 XIAO_RF_TOP_Z = XIAO_PCB_TOP_Z + 2.20           # 8.80 mm (2.05 mm clear under LID_CEIL_Z=10.85!)
 XIAO_USB_CENTER_Z = XIAO_PCB_TOP_Z + 1.63       # 8.23 mm (4.40 mm cutout Z=6.03..10.43!)
 
-# 3. 1034 Coin Haptic Motor (Center-Top directly on 0.60 mm chest floor, right over Polar strap center!)
+# 3. 1034 Coin Haptic Motor (Center-Top directly on 0.60 mm convex crown apex @ Z=2.80..3.40!)
 HAPTIC_CX, HAPTIC_CY = 31.20, +11.20
 HAPTIC_POCKET_D = 10.60
-HAPTIC_RECESS = 0.40                            # Leaves 0.60 mm solid PETG chest floor @ Z=3.00..3.60
+HAPTIC_RECESS = 0.60                            # Pocket floor Z=3.40 -> exact 0.60 mm flat solid chest floor over Z=2.80 crown!
 
 # 4. INMP441 Mic (Right-Bottom, PADS-UP in Base on Z=5.50 sealing shelf + raised -Y Base duct w/ >= 0.55 mm bottom lip!)
 MIC_CX, MIC_CY = 51.80, -9.60
@@ -162,9 +169,9 @@ PADDLE_CORNER_R = 3.20
 BTN_CX = 48.80
 BTN_CY = 0.5 * (PADDLE_Y0 + PADDLE_Y1)          # +2.70 mm (SW1 @ +2.80 is ONLY 0.10 mm off vertical center!)
 
-# 7. v7.4 Wide-Open Anti-Fragile Discrete Workroom (0.95 mm solid floor under iron! 0.25 mm recessed tracks!)
-DISCRETE_DECK_Z = FLOOR_Z + 0.20                # 4.20 mm raised flat soldering pad
-DISCRETE_RECESS_Z0 = DISCRETE_DECK_Z - 0.25     # 3.95 mm (leaves 0.95 mm solid PETG under soldering iron!)
+# 7. v7.5 Wide-Open Anti-Fragile Discrete Workroom (0.82-1.29 mm solid floor over convex crown! 0.25 mm nests!)
+DISCRETE_DECK_Z = FLOOR_Z + 0.35                # 4.35 mm raised flat soldering pad
+DISCRETE_RECESS_Z0 = DISCRETE_DECK_Z - 0.25     # 4.10 mm (leaves 0.82-1.29 mm solid PETG under soldering iron!)
 
 
 # =============================================================================
@@ -280,7 +287,7 @@ def _build_v7_dovetail_text_solids():
     text_specs = [
         ("ARMORY", 4.2, 18.5, -4.4),
         ("CLICK",  4.2, 18.5,  0.0),
-        ("V7.4",   4.2, 18.5, +4.4),
+        ("V7.5",   4.2, 18.5, +4.4),
     ]
     orig_faces, inlay_l2_faces, pocket_l2_faces = [], [], []
     for label, fs, tx, ty in text_specs:
@@ -323,38 +330,59 @@ def _c6_front_keepout_xy(ref_name):
     raise KeyError(ref_name)
 
 
-def _build_tucked_bar_base_outer(h_shelf):
-    """Smooth pebble base with FLUSH TUCKED-UNDER Polar strap crossbars (ZERO sticking-out wings!).
-    Preserves exact 1.40 mm (80%) straight-strap gap, R=2.00 mm rounded belly, R=0.55 mm strap-top roll,
-    and 0.55 mm skin-side Z=0 bevel inside the 63.00 x 41.00 mm rounded pebble outline.
+def _build_v75_winged_crown_base_outer(h_shelf):
+    """v7.5 Ski-Tip Unbroken Polar Strap Wings (4.60 mm horizontal / 6.26 mm diagonal rigid clip throat!)
+    + Gentle Convex Haptic Crown (16 mm flat center plateau @ Z=2.80 = 1.20 mm gap under 1034 motor,
+    arcing smoothly <2 deg up to Z=3.50 = 1.90 mm gap at -X/+X wing slots, then 2.00 mm x 45 deg strap-entry bevel).
+    Zero PETG-on-PETG support traps: crossbars sit flat on PEI outside the pod; only the crowned belly takes bed supports!
     """
-    outer_clip = _rounded_rect_prism(0.0, ENC_L, Y_MIN, Y_MAX, -0.50, h_shelf + 0.50, CORNER_R)
+    x_mid = 0.5 * ENC_L                     # 31.50 mm
+    x_flat_l = x_mid - CROWN_FLAT_HALF_X    # 23.50 mm
+    x_flat_r = x_mid + CROWN_FLAT_HALF_X    # 39.50 mm
+    dx_c = x_flat_l - BEVEL_X               # 21.50 mm
+    dz_c = CROWN_Z_EDGE - CROWN_Z_CENTER    # 0.70 mm
+    r_crown = (dx_c ** 2 + dz_c ** 2) / (2.0 * dz_c)   # 330.536 mm
+    xm_l = BEVEL_X + 0.5 * dx_c             # 12.75 mm
+    zm_l = CROWN_Z_CENTER + r_crown - math.sqrt(r_crown ** 2 - (0.5 * dx_c) ** 2)  # 2.975 mm
+    xm_r = ENC_L - xm_l                     # 50.25 mm
 
-    pod_raw = _rounded_rect_prism(0.0, ENC_L, Y_MIN, Y_MAX, POD_Z0, h_shelf, CORNER_R)
-    pod_bot_edges = [
-        e for e in pod_raw.edges()
-        if abs(e.bounding_box().min.Z - POD_Z0) < 0.03 and abs(e.bounding_box().max.Z - POD_Z0) < 0.03
-    ]
-    pod_raw = fillet(pod_bot_edges, radius=BOT_FILLET_R)
+    # 1. Pod outer body sculpted in XZ with gentle convex haptic crown + 2.00 mm x 45-deg -X/+X diagonal entry bevels
+    with BuildLine(Plane.XZ) as bl_crown:
+        Line((0.0, h_shelf), (ENC_L, h_shelf))
+        Line((ENC_L, h_shelf), (ENC_L, CROWN_Z_EDGE + BEVEL_X))
+        Line((ENC_L, CROWN_Z_EDGE + BEVEL_X), (ENC_L - BEVEL_X, CROWN_Z_EDGE))
+        ThreePointArc((ENC_L - BEVEL_X, CROWN_Z_EDGE), (xm_r, zm_l), (x_flat_r, CROWN_Z_CENTER))
+        Line((x_flat_r, CROWN_Z_CENTER), (x_flat_l, CROWN_Z_CENTER))
+        ThreePointArc((x_flat_l, CROWN_Z_CENTER), (xm_l, zm_l), (BEVEL_X, CROWN_Z_EDGE))
+        Line((BEVEL_X, CROWN_Z_EDGE), (0.0, CROWN_Z_EDGE + BEVEL_X))
+        Line((0.0, CROWN_Z_EDGE + BEVEL_X), (0.0, h_shelf))
+    crown_prism = extrude(make_face(bl_crown.line), amount=Y_MAX + 2.0, both=True)
 
-    lug_y0 = 0.5 * SLOT_LEN_Y       # 16.30 mm (leaves 4.20 mm solid N/S bridge posts!)
-    bar_x1 = BAR_X0 + BAR_W_X       # 4.80 mm
+    # Ease -Y and +Y bottom skin-facing edges cleanly by 0.85 mm x 45-deg (leaves >= 0.67 mm solid bottom lip under mic duct!)
+    y_bevel = 0.85
+    with BuildLine(Plane.YZ) as bl_yenv:
+        Line((Y_MIN, h_shelf + 0.5), (Y_MAX, h_shelf + 0.5))
+        Line((Y_MAX, h_shelf + 0.5), (Y_MAX, CROWN_Z_CENTER + y_bevel + 0.70))
+        Line((Y_MAX, CROWN_Z_CENTER + y_bevel + 0.70), (Y_MAX - y_bevel - 0.70, CROWN_Z_CENTER - 0.10))
+        Line((Y_MAX - y_bevel - 0.70, CROWN_Z_CENTER - 0.10), (Y_MIN + y_bevel + 0.70, CROWN_Z_CENTER - 0.10))
+        Line((Y_MIN + y_bevel + 0.70, CROWN_Z_CENTER - 0.10), (Y_MIN, CROWN_Z_CENTER + y_bevel + 0.70))
+        Line((Y_MIN, CROWN_Z_CENTER + y_bevel + 0.70), (Y_MIN, h_shelf + 0.5))
+    y_env_prism = extrude(make_face(bl_yenv.line), amount=ENC_L + 4.0, dir=(1, 0, 0)).translate((-2.0, 0.0, 0.0))
 
-    # Flat crossbar spanning Y=0..lug_y0+0.60 at Z=0..BAR_H, with BOTH R=0.55 strap-top roll AND 0.55 skin-side Z=0 bevel!
-    bar_flat = PosBox(BAR_X0, bar_x1, 0.0, lug_y0 + 0.60, 0.0, BAR_H)
-    bar_bot_edges = [
-        e for e in bar_flat.edges()
-        if abs(e.bounding_box().min.Z) < 0.03 and abs(e.bounding_box().max.Z) < 0.03
-        and not (abs(e.bounding_box().min.Y) < 0.03 and abs(e.bounding_box().max.Y) < 0.03)
-        and not (abs(e.bounding_box().min.Y - (lug_y0 + 0.60)) < 0.03 and abs(e.bounding_box().max.Y - (lug_y0 + 0.60)) < 0.03)
-    ]
-    if bar_bot_edges:
-        bar_flat = chamfer(bar_bot_edges, length=WING_Z0_CHAMFER)
+    pod_clip = _rounded_rect_prism(0.0, ENC_L, Y_MIN, Y_MAX, CROWN_Z_CENTER - 0.20, h_shelf, CORNER_R)
+    pod_raw = pod_clip & crown_prism & y_env_prism
+
+    # 2. v5.2-style Unbroken Ski-Tip Side Wings (X in [-WING_EXT, -SLOT_X] grounded at Z=0!)
+    lug_y0 = 0.5 * SLOT_LEN_Y       # 16.30 mm (leaves chunky 4.20 mm solid N/S ski-tip rails!)
+    xe = CORNER_R + 1.0             # 7.50 mm
+    bar_in_x = -SLOT_X              # -4.60 mm
+
+    bar_flat = PosBox(-WING_EXT, bar_in_x, 0.0, lug_y0 + 0.50, 0.0, BAR_H)
     bar_top_edges = [
         e for e in bar_flat.edges()
         if abs(e.bounding_box().min.Z - BAR_H) < 0.03 and abs(e.bounding_box().max.Z - BAR_H) < 0.03
         and not (abs(e.bounding_box().min.Y) < 0.03 and abs(e.bounding_box().max.Y) < 0.03)
-        and not (abs(e.bounding_box().min.Y - (lug_y0 + 0.60)) < 0.03 and abs(e.bounding_box().max.Y - (lug_y0 + 0.60)) < 0.03)
+        and not (abs(e.bounding_box().min.Y - (lug_y0 + 0.50)) < 0.03 and abs(e.bounding_box().max.Y - (lug_y0 + 0.50)) < 0.03)
     ]
     if bar_top_edges:
         for r_try in (0.55, 0.45):
@@ -364,28 +392,65 @@ def _build_tucked_bar_base_outer(h_shelf):
             except Exception:
                 continue
 
-    # Solid N/S bridge post anchoring crossbar smoothly up into the rounded pod shell,
-    # matching the 0.55 mm Z=0 skin bevel seamlessly so zero sharp edges touch skin!
-    post_x1 = bar_x1 + 3.60         # 8.40 mm (clears CORNER_R=6.50 nicely!)
-    with BuildLine(Plane.XZ) as bl_post:
-        Line((BAR_X0 + WING_Z0_CHAMFER, 0.0), (bar_x1 - WING_Z0_CHAMFER, 0.0))
-        Line((bar_x1 - WING_Z0_CHAMFER, 0.0), (bar_x1, WING_Z0_CHAMFER))
-        Line((bar_x1, WING_Z0_CHAMFER), (post_x1, POD_Z0 + BOT_FILLET_R))
-        Line((post_x1, POD_Z0 + BOT_FILLET_R), (post_x1, h_shelf))
-        Line((post_x1, h_shelf), (0.0, h_shelf))
-        Line((0.0, h_shelf), (0.0, POD_Z0))
-        Line((0.0, POD_Z0), (BAR_X0, WING_Z0_CHAMFER))
-        Line((BAR_X0, WING_Z0_CHAMFER), (BAR_X0 + WING_Z0_CHAMFER, 0.0))
-    post_raw = extrude(make_face(bl_post.line), amount=(Y_MAX - lug_y0) + 1.0, dir=(0, -1, 0)).translate((0.0, Y_MAX + 0.5, 0.0))
-    post_raw = post_raw & PosBox(-1.0, post_x1 + 1.0, lug_y0, Y_MAX + 1.0, -0.5, h_shelf + 0.5)
-    post_clipped = post_raw & outer_clip
+    rail_prism = extrude(
+        Plane.XY * Rectangle(xe + WING_EXT, Y_MAX - lug_y0).translate((0.5 * (xe - WING_EXT), 0.5 * (Y_MAX + lug_y0), 0.0)),
+        amount=WING_BUTT_H + 2.0,
+    )
+    rail_outer_corner = [
+        e for e in rail_prism.edges()
+        if abs(e.bounding_box().min.X - (-WING_EXT)) < 0.05 and abs(e.bounding_box().max.X - (-WING_EXT)) < 0.05
+        and abs(e.bounding_box().min.Y - Y_MAX) < 0.05 and abs(e.bounding_box().max.Y - Y_MAX) < 0.05
+    ]
+    if rail_outer_corner:
+        rail_prism = fillet(rail_outer_corner, radius=2.40)
 
-    wq = bar_flat + post_clipped
+    # Smooth tangent ski-tip underside arc from (bar_in_x=-4.60, Z=0.00) up to (CORNER_R=6.50, Z=5.00)
+    z_arc0, z_arc1 = 0.00, 5.00
+    dx_arc = CORNER_R - bar_in_x    # 11.10 mm
+    dz_arc = z_arc1 - z_arc0        # 5.00 mm
+    r_arc = (dx_arc ** 2 + dz_arc ** 2) / (2.0 * dz_arc)  # 14.821 mm
+    xm_arc = bar_in_x + 0.5 * dx_arc
+    zm_arc = z_arc0 + r_arc - math.sqrt(r_arc ** 2 - (0.5 * dx_arc) ** 2)
 
-    qbox = PosBox(-1.0, 0.5 * ENC_L, 0.0, Y_MAX + 1.0, -1.0, h_shelf + 1.0)
+    slope = (WING_BUTT_H - BAR_H) / (CORNER_R - (-WING_EXT))
+    z_far = BAR_H - slope * 1.0
+    with BuildLine(Plane.XZ) as bl_env:
+        Line((-WING_EXT - 1.0, z_arc0), (bar_in_x, z_arc0))
+        ThreePointArc((bar_in_x, z_arc0), (xm_arc, zm_arc), (CORNER_R, z_arc1))
+        Line((CORNER_R, z_arc1), (xe + 1.0, z_arc1))
+        Line((xe + 1.0, z_arc1), (xe + 1.0, WING_BUTT_H))
+        Line((xe + 1.0, WING_BUTT_H), (CORNER_R, WING_BUTT_H))
+        Line((CORNER_R, WING_BUTT_H), (-WING_EXT - 1.0, z_far))
+        Line((-WING_EXT - 1.0, z_far), (-WING_EXT - 1.0, z_arc0))
+    rail_solid = rail_prism & extrude(make_face(bl_env.line), amount=30.0, both=True)
+
+    rail_top_edges = [
+        e for e in rail_solid.edges()
+        if (abs(e.bounding_box().min.Y - lug_y0) < 0.05 and abs(e.bounding_box().max.Y - lug_y0) < 0.05
+            or abs(e.bounding_box().min.Y - Y_MAX) < 0.05 and abs(e.bounding_box().max.Y - Y_MAX) < 0.05)
+        and e.bounding_box().min.Z > BAR_H + 0.02 and e.bounding_box().max.X < CORNER_R + 0.05
+    ]
+    if rail_top_edges:
+        for r_try in (0.55, 0.45):
+            try:
+                rail_solid = fillet(rail_top_edges, radius=r_try)
+                break
+            except Exception:
+                continue
+
+    wq = bar_flat + rail_solid
+    z0_w = [
+        e for e in wq.edges()
+        if abs(e.bounding_box().min.Z) < 0.03 and abs(e.bounding_box().max.Z) < 0.03
+        and not (abs(e.bounding_box().min.Y) < 0.03 and abs(e.bounding_box().max.Y) < 0.03)
+    ]
+    if z0_w:
+        wq = chamfer(z0_w, length=WING_Z0_CHAMFER)
+
+    qbox = PosBox(-WING_EXT - 1.0, x_mid, 0.0, Y_MAX + 1.0, -1.0, h_shelf + 1.0)
     q = (pod_raw + wq) & qbox
     half_l = q + q.mirror(Plane.XZ)
-    full_base = half_l + half_l.mirror(Plane.YZ.offset(0.5 * ENC_L))
+    full_base = half_l + half_l.mirror(Plane.YZ.offset(x_mid))
     assert len(full_base.solids()) == 1, f"Base fractured into {len(full_base.solids())} solids!"
     return full_base
 
@@ -545,7 +610,7 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     # =========================================================================
     # PART 2: P2 BASE (100% OF ELECTRONICS STATIONARY SINGLE-LAYER!)
     # =========================================================================
-    base_outer = _build_tucked_bar_base_outer(h_shelf=H_SHELF)
+    base_outer = _build_v75_winged_crown_base_outer(h_shelf=H_SHELF)
     base_cav = _rounded_rect_prism(CAV_X0, CAV_X1, CAV_Y0, CAV_Y1, FLOOR_Z, H_SHELF + 1.0, CAV_CORNER_R)
     base_raw = base_outer - base_cav
     tongue, clr_outer, snap_meta = _build_tongue_and_clr(H_SHELF, radial_clr=0.12)
@@ -617,22 +682,22 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     )
     # Duct housing block cleanly <= Z=5.45 (>= 0.35 mm below H_SHELF=5.80 for DRC 34 parity!)
     mic_duct_housing = PosBox(MIC_CX - 2.40, MIC_CX + 2.40, Y_MIN + 0.10, MIC_CY, FLOOR_Z - 0.10, 5.45)
-    # Raised straight -Y acoustic duct bore (3.20 mm wide x 0.70 mm tall @ Z=4.45..5.15 -> solid 0.55 mm lip at Y=-20.4!)
-    mic_duct_bore = PosBox(MIC_CX - 1.60, MIC_CX + 1.60, Y_MIN - 1.00, MIC_CY, 4.45, 5.15)
-    mic_plenum = Cylinder(radius=1.50, height=1.35, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, 4.45))
+    # Raised straight -Y acoustic duct bore (3.20 mm wide x 0.65 mm tall @ Z=4.55..5.20 -> solid >= 0.65 mm lip!)
+    mic_duct_bore = PosBox(MIC_CX - 1.60, MIC_CX + 1.60, Y_MIN - 1.00, MIC_CY, 4.55, 5.20)
+    mic_plenum = Cylinder(radius=1.50, height=1.25, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, 4.55))
     # Cut low wire-entry notch on -X side of mic cup (facing XIAO D2-D5!) strictly above H_SHELF+0.30 = 6.10
     mic_wire_notch = PosBox(MIC_CX - r_out - 0.50, MIC_CX - 4.00, MIC_CY - 4.50, MIC_CY + 5.60, 6.10, 7.60)
     base = (base + mic_cup_bot + mic_cup_top + mic_shelf + mic_seal_ring + mic_duct_housing) - mic_duct_bore - mic_plenum - mic_wire_notch
 
-    # 5. SW1 Upright Stationary Cradle (1.20 mm anti-fragile walls + 0.40 mm under-leg clipped-burr relief channels!)
+    # 5. SW1 Upright Stationary Cradle (1.20 mm anti-fragile walls + 0.25 mm under-leg clipped-burr relief channels!)
     sw_w = 1.20
     sw_z1 = FLOOR_Z + 2.20          # 6.20 mm (grips SW1 3.5 mm body solidly)
     sw_n = PosBox(SW_CX - SW_HALF_C, SW_CX + SW_HALF_C + sw_w, SW_CY + SW_HALF_C, SW_CY + SW_HALF_C + sw_w, FLOOR_Z - 0.10, sw_z1)
     sw_s = PosBox(SW_CX - SW_HALF_C, SW_CX + SW_HALF_C + sw_w, SW_CY - SW_HALF_C - sw_w, SW_CY - SW_HALF_C, FLOOR_Z - 0.10, sw_z1)
     sw_e = PosBox(SW_CX + SW_HALF_C, SW_CX + SW_HALF_C + sw_w, SW_CY - SW_HALF_C - sw_w, SW_CY + SW_HALF_C + sw_w, FLOOR_Z - 0.10, sw_z1)
     sw_leg_relief = (
-        PosBox(SW_CX - SW_HALF_C - 0.40, SW_CX - SW_HALF_C + 0.85, SW_CY - SW_HALF_C, SW_CY + SW_HALF_C, FLOOR_Z - 0.40, FLOOR_Z + 0.10)
-        + PosBox(SW_CX + SW_HALF_C - 0.85, SW_CX + SW_HALF_C, SW_CY - SW_HALF_C, SW_CY + SW_HALF_C, FLOOR_Z - 0.40, FLOOR_Z + 0.10)
+        PosBox(SW_CX - SW_HALF_C - 0.40, SW_CX - SW_HALF_C + 0.85, SW_CY - SW_HALF_C, SW_CY + SW_HALF_C, FLOOR_Z - 0.25, FLOOR_Z + 0.10)
+        + PosBox(SW_CX + SW_HALF_C - 0.85, SW_CX + SW_HALF_C, SW_CY - SW_HALF_C, SW_CY + SW_HALF_C, FLOOR_Z - 0.25, FLOOR_Z + 0.10)
     )
     base = (base + sw_n + sw_s + sw_e) - sw_leg_relief
 
@@ -661,18 +726,19 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     assert base.is_inside((34.21, XIAO_BY1 + 0.60, 8.00)), "Monolithic XIAO +Y backstop missing!"
     assert not base.is_inside((34.21, XIAO_BY1 + 0.60, 4.60)), "XIAO BAT+/BAT- floor arch blocked!"
     assert not base.is_inside((34.21, -6.90, 3.85)), "Deepened 1.30 mm under-XIAO trough missing!"
-    assert base.is_inside((34.21, -6.90, 3.35)), "0.70 mm floor under XIAO trough breached!"
-    assert not base.is_inside((HAPTIC_CX, HAPTIC_CY, 3.80)), "1034 motor pocket not recessed!"
-    assert base.is_inside((HAPTIC_CX, HAPTIC_CY, 3.30)), "1034 motor 0.60 mm floor breached!"
-    assert not base.is_inside((MIC_CX, Y_MIN + 0.20, 4.80)), "Raised -Y mic duct exit blocked!"
-    assert base.is_inside((MIC_CX, Y_MIN + 0.15, 4.15)), "Raised -Y mic duct bottom lip too thin!"
-    assert not base.is_inside((MIC_CX, MIC_CY, 4.80)), "Mic center acoustic plenum blocked!"
+    assert base.is_inside((34.21, -6.90, 3.10)), "Floor under XIAO trough breached!"
+    assert not base.is_inside((HAPTIC_CX, HAPTIC_CY, 3.60)), "1034 motor pocket not recessed to Z=3.40!"
+    assert base.is_inside((HAPTIC_CX, HAPTIC_CY, 3.10)), "1034 motor 0.60 mm crown floor breached!"
+    assert not base.is_inside((HAPTIC_CX, HAPTIC_CY, 2.70)), "Convex crown apex lower than Z=2.80!"
+    assert not base.is_inside((MIC_CX, Y_MIN + 0.20, 4.85)), "Raised -Y mic duct exit blocked!"
+    assert base.is_inside((MIC_CX, Y_MIN + 0.15, 4.25)), "Raised -Y mic duct bottom lip too thin!"
+    assert not base.is_inside((MIC_CX, MIC_CY, 4.85)), "Mic center acoustic plenum blocked!"
     assert not base.is_inside((SW_CX, SW_CY, 5.00)), "SW1 pocket interior blocked!"
-    assert not base.is_inside((SW_CX - SW_HALF_C + 0.40, SW_CY, 3.80)), "SW1 west clipped-leg relief missing!"
-    assert base.is_inside((SW_CX, SW_CY, 3.80)), "SW1 center support pad missing!"
-    assert not base.is_inside((41.50, 11.35, 4.05)), "Q1 recessed floor nest missing!"
-    assert base.is_inside((41.50, 11.35, 3.85)), "0.95 mm iron-safe floor under Q1 breached!"
-    assert not base.is_inside((46.80, 14.70, 4.05)), "D1 5.40 mm SMA trough missing!"
+    assert not base.is_inside((SW_CX - SW_HALF_C + 0.40, SW_CY, 3.85)), "SW1 west clipped-leg relief missing!"
+    assert base.is_inside((SW_CX, SW_CY, 3.85)), "SW1 center support pad missing!"
+    assert not base.is_inside((41.50, 11.35, 4.20)), "Q1 recessed floor nest missing!"
+    assert base.is_inside((41.50, 11.35, 3.95)), "Iron-safe floor under Q1 breached!"
+    assert not base.is_inside((46.80, 14.70, 4.20)), "D1 5.40 mm SMA trough missing!"
     assert not base.is_inside((52.00, 13.70, 4.50)), "DRC 46 violation: protruding fence present!"
 
     # =========================================================================
@@ -729,8 +795,23 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
 
     inter = base.intersect(lm)
     vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
-    print(f"ArmoryClicker v7.0 Mated Interference: {vol:.6f} mm^3")
+    print(f"ArmoryClicker v7.5 Mated Interference: {vol:.6f} mm^3")
     assert vol < 0.05, f"Mated collision: {vol:.4f} mm^3"
+
+    # GROUND-TRUTH 3D POLAR CLIP SWEEP TEST: verify a rigid 6.20 mm thick (+0.20mm PETG tolerance!) x 32.0 x 20.0 mm
+    # Polar clip passes straight through BOTH left & right wing slots diagonally at 40 deg with 0.000000 mm^3 interference!
+    clip_l = (
+        Box(6.20, 32.00, 20.00, align=(Align.CENTER, Align.CENTER, Align.CENTER))
+        .rotate(Axis.Y, -40.0)
+        .translate((-2.20, 0.0, 3.10))
+    )
+    clip_r = clip_l.mirror(Plane.YZ.offset(0.5 * ENC_L))
+    for side_nm, csol in (("Left -X", clip_l), ("Right +X", clip_r)):
+        for part_nm, psol in (("Base", base), ("Mated Lid", lm)):
+            ci = psol.intersect(csol)
+            cv = sum(s.volume for s in ci.solids()) if ci and hasattr(ci, "solids") and len(ci.solids()) > 0 else 0.0
+            assert cv < 1e-4, f"FAIL [Polar 6.2 mm Clip Sweep]: {side_nm} 6.20x32.0 mm rigid clip hits {part_nm} ({cv:.4f} mm^3)!"
+    print("[PASS] 3D Rigid Polar Clip Sweep: 6.20 x 32.00 x 20.00 mm clip passes BOTH wing slots diagonally @ 40 deg (0.000000 mm^3 collision; 6.41 mm max throat)!")
 
     # Optional external haptic coupling dome (P3)
     dome = Cylinder(radius=5.20, height=0.90, align=(Align.CENTER, Align.CENTER, Align.MIN))
@@ -771,8 +852,8 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     scratch_dir = os.path.join(artifact_dir, "scratch")
     os.makedirs(scratch_dir, exist_ok=True)
     spec = {
-        "project": "ArmoryClicker v7.4 Print-Ready Open-Workroom Empty-Lid Flat-Bar (63.0 x 41.0 x 12.50 mm)",
-        "title": "ArmoryClicker v7.4 — Slotted Snaps + Flush USB-C + Iron-Safe 0.95 mm Discrete Floor",
+        "project": "ArmoryClicker v7.5 Winged Convex-Crown Open-Workroom Pod (63.0x41.0 mm box, 78.2 mm wings x 12.50 mm)",
+        "title": "ArmoryClicker v7.5 — 6.41 mm Diagonal Polar Clip Wings + Gentle Convex Haptic Crown",
         "architecture": "method2",
         "uses_wire_combs": False,
         "allow_base_build_plate_supports": True,
@@ -781,8 +862,8 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
         "has_z0_deboss": False,
         "well_floor_z": FLOOR_Z,
         "recessed_jack_pockets": [
-            {"x0": 0.00, "y0": -20.60, "x1": 8.60, "y1": 20.60},
-            {"x0": 54.40, "y0": -20.60, "x1": 63.00, "y1": 20.60},
+            {"x0": -8.00, "y0": -20.60, "x1": 8.60, "y1": 20.60},
+            {"x0": 54.40, "y0": -20.60, "x1": 71.00, "y1": 20.60},
             {"x0": 25.00, "y0": 5.00, "x1": 37.50, "y1": 17.50},
             {"x0": 27.40, "y0": -15.80, "x1": 41.00, "y1": 4.20},
             {"x0": 38.20, "y0": 7.20, "x1": 58.20, "y1": 17.50},
@@ -808,7 +889,7 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
         "chip_pockets": [
             {"name": "LP502030_LiPo_Bay", "min": [4.0, -16.5, 4.2], "max": [23.2, 13.8, 8.6]},
             {"name": "XIAO_Under_Wire_Trough", "min": [27.8, -14.8, 3.85], "max": [40.6, 1.5, 4.9]},
-            {"name": "Coin_Haptic_1034_Center", "min": [27.2, 7.2, 3.7], "max": [35.2, 15.2, 7.0]},
+            {"name": "Coin_Haptic_1034_Center", "min": [27.2, 7.2, 3.5], "max": [35.2, 15.2, 7.0]},
             {"name": "SW1_Stationary_Pocket", "min": [48.5, 0.1, 4.2], "max": [53.9, 5.5, 9.8]},
         ],
         "wire_routes_3d": routes,

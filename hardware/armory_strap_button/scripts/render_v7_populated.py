@@ -173,9 +173,9 @@ def build_discrete_macro_svg():
         f'<defs><clipPath id="macroClip"><rect x="{mx(36.2):.1f}" y="{my(17.5):.1f}" width="{(59.8-36.2)*s:.1f}" height="{(17.5-6.7)*s:.1f}" rx="8"/></clipPath></defs>',
         f'<rect width="{w}" height="{h}" fill="#020617"/>',
         f'<text x="{w/2:.1f}" y="28" fill="#f8fafc" font-size="18" font-weight="800" text-anchor="middle">'
-        f'ArmoryClicker v7.4 — 4× MACRO REAL-METAL ASSEMBLY: IRON-SAFE OPEN WORKROOM + SHORT WRAPPED RAILS</text>',
+        f'ArmoryClicker v7.5 — 4× MACRO REAL-METAL ASSEMBLY: IRON-SAFE WORKROOM + SHORT WRAPPED RAILS</text>',
         f'<text x="{w/2:.1f}" y="48" fill="#94a3b8" font-size="12" text-anchor="middle">'
-        f'0.95 mm Iron-Safe Floor (0.25 mm Nests) · R1 Leg = 19.1 mm (BAT+) · R2 Leg = 20.9 mm (GND) · 4.23 mm Dead-Center SMA Span</text>',
+        f'0.82–1.29 mm Floor Over Convex Crown (0.25 mm Nests) · R1 = 19.1 mm (BAT+) · R2 = 20.9 mm (GND) · 4.23 mm SMA Span</text>',
         # Base PETG flat unobstructed open-workroom floor
         rcad(36.2, 59.8, 6.7, 17.5, "#0a1622", "#334155", 1.8, rx=8),
         # 1034 motor right edge peeking in on far left (100% open East exit!)
@@ -191,7 +191,7 @@ def build_discrete_macro_svg():
         rcad(49.40, 56.60, 13.80, 16.45, "#072636", "#38bdf8", 1.3, rx=6, dash="6,4", op=0.90),
         rcad(49.40, 56.60, 11.10, 13.75, "#072636", "#38bdf8", 1.3, rx=6, dash="6,4", op=0.90),
         rcad(48.60, 55.80,  8.40, 11.05, "#072636", "#38bdf8", 1.3, rx=6, dash="6,4", op=0.90),
-        f'<text x="{mx(58.85):.1f}" y="{my(12.85):.1f}" fill="#5eead4" font-size="8.4" font-weight="800" text-anchor="middle" transform="rotate(-90 {mx(58.85):.1f} {my(12.85):.1f})">0.25 mm NESTS · 0.95 mm FLOOR</text>',
+        f'<text x="{mx(58.85):.1f}" y="{my(12.85):.1f}" fill="#5eead4" font-size="8.4" font-weight="800" text-anchor="middle" transform="rotate(-90 {mx(58.85):.1f} {my(12.85):.1f})">0.25 mm NESTS · IRON-SAFE DECK</text>',
 
         # =====================================================================
         # CONTINUOUS UNCLIPPED R1 (19.1 mm) & R2 (20.9 mm) STEEL LEGS!
@@ -276,8 +276,8 @@ def build_discrete_macro_svg():
         f'<text x="{mx(41.50):.1f}" y="{my(7.15):.1f}" fill="#7dd3fc" font-size="10.5" font-weight="700" text-anchor="middle">1.27 mm pitch · clipped flush past joints</text>',
 
         f'<rect x="44" y="544" width="1052" height="62" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1.3"/>',
-        f'<text x="62" y="566" fill="#38bdf8" font-size="12" font-weight="800">v7.4 PRINT-READY OPEN WORKROOM: 0.95 mm IRON-SAFE FLOOR + SHORT 19.1 / 20.9 mm WRAPPED RAILS:</text>',
-        f'<text x="62" y="585" fill="#e2e8f0" font-size="11">1) Properly sized 0.25 mm nests (D1 5.40×3.20 mm, R1–R3 7.20×2.65 mm) sit on a solid 0.95 mm PETG deck (~5 layers) so your iron cannot melt through.</text>',
+        f'<text x="62" y="566" fill="#38bdf8" font-size="12" font-weight="800">v7.5 PRINT-READY OPEN WORKROOM: IRON-SAFE CONVEX DECK + SHORT 19.1 / 20.9 mm WRAPPED RAILS:</text>',
+        f'<text x="62" y="585" fill="#e2e8f0" font-size="11">1) Properly sized 0.25 mm nests (D1 5.40×3.20 mm, R1–R3 7.20×2.65 mm) sit on a solid 0.82–1.29 mm PETG deck so your iron cannot melt through.</text>',
         f'<text x="62" y="600" fill="#e2e8f0" font-size="11">2) R1 right leg needs ONLY 19.1 mm (BAT+) and R2 right leg needs ONLY 20.9 mm (GND) — fits even short-lead kits, with D1 centered dead-on a 4.23 mm rail span!</text>',
         '</svg>',
     ]
@@ -287,7 +287,7 @@ def build_discrete_macro_svg():
 # =============================================================================
 # 2. FULL P2 BASE + P1 EMPTY LID POPULATED BENCH SHEET (UPDATED TO v7.1)
 # =============================================================================
-def build_base_panel(ox=30, oy=318, s=11.6):
+def build_base_panel(ox=108, oy=318, s=10.6):
     def bx(x_cad):
         return ox + x_cad * s
 
@@ -305,16 +305,19 @@ def build_base_panel(ox=30, oy=318, s=11.6):
 
     out = [
         f'<text x="{ox + 31.5*s:.1f}" y="26" fill="#f8fafc" font-size="16" font-weight="800" text-anchor="middle">'
-        f'P2 BASE — POPULATED OPEN-BENCH VIEW (v7.4 PRINT-READY OPEN WORKROOM)</text>',
+        f'P2 BASE — POPULATED OPEN-BENCH VIEW (v7.5 WINGED CONVEX-CROWN)</text>',
         f'<text x="{ox + 31.5*s:.1f}" y="44" fill="#94a3b8" font-size="11.2" text-anchor="middle">'
-        f'Right-Handed (+Y UP) · Slotted Cantilever Snaps · Flush USB-C · 0.95 mm Iron-Safe Discrete Floor</text>',
+        f'6.41 mm Diagonal Polar Clip Wings (78.2 mm) · Convex Haptic Crown (1.20→1.90 mm) · Slotted Snaps · Flush USB-C</text>',
+        # v7.5 Ski-Tip Unbroken Polar Strap Wings (7.60 mm each side: 4.80 mm open slot + 2.80 mm solid bar!)
+        rect_cad(-7.60, 0.80, -20.50, 20.50, "#0b2431", "#38bdf8", 1.8, rx=16),
+        rect_cad(-4.80, 0.00, -16.30, 16.30, "#020617", "#38bdf8", 1.3, rx=4, dash="4,3"),
+        rect_cad(ENC_L - 0.80, ENC_L + 7.60, -20.50, 20.50, "#0b2431", "#38bdf8", 1.8, rx=16),
+        rect_cad(ENC_L, ENC_L + 4.80, -16.30, 16.30, "#020617", "#38bdf8", 1.3, rx=4, dash="4,3"),
         rect_cad(0, ENC_L, -20.50, 20.50, "#0f2e3d", "#38bdf8", 2.4, rx=26),
-        rect_cad(1.80, 4.80, -16.30, 16.30, "rgba(56,189,248,0.08)", "#38bdf8", 1.1, rx=3, dash="5,3"),
-        rect_cad(58.20, 61.20, -16.30, 16.30, "rgba(56,189,248,0.08)", "#38bdf8", 1.1, rx=3, dash="5,3"),
         rect_cad(1.80, 61.20, -14.50, 18.90, "#133a4c", "#0284c7", 1.0, rx=14, op=0.70),
-        rect_cad(3.20, 59.80, -17.70, 17.50, "#0a1622", "#334155", 1.4, rx=10),
-        f'<text x="{bx(3.30):.1f}" y="{by(-19.0):.1f}" fill="#7dd3fc" font-size="7.4" font-weight="700" text-anchor="middle">TUCKED BAR</text>',
-        f'<text x="{bx(59.70):.1f}" y="{by(-19.0):.1f}" fill="#7dd3fc" font-size="7.4" font-weight="700" text-anchor="middle">TUCKED BAR</text>',
+        rect_cad(3.20, 59.80, -18.60, 17.50, "#0a1622", "#334155", 1.4, rx=10),
+        f'<text x="{bx(-2.40):.1f}" y="{by(0.0):.1f}" fill="#7dd3fc" font-size="7.2" font-weight="800" text-anchor="middle" transform="rotate(-90 {bx(-2.40):.1f} {by(0.0):.1f})">6.41mm DIAG CLIP SLOT</text>',
+        f'<text x="{bx(ENC_L + 2.40):.1f}" y="{by(0.0):.1f}" fill="#7dd3fc" font-size="7.2" font-weight="800" text-anchor="middle" transform="rotate(90 {bx(ENC_L + 2.40):.1f} {by(0.0):.1f})">6.41mm DIAG CLIP SLOT</text>',
         rect_cad(23.75, 25.00, -17.70, 12.00, "#115e59", "#5eead4", 1.1, rx=1),
         rect_cad(23.75, 31.20, 3.68, 4.88, "#115e59", "#5eead4", 1.2, rx=1),
         rect_cad(37.20, 44.45, 3.68, 4.88, "#115e59", "#5eead4", 1.2, rx=1),
@@ -343,7 +346,7 @@ def build_base_panel(ox=30, oy=318, s=11.6):
     out.append(f'<text x="{bx(34.21):.1f}" y="{by(-14.05)+3:.1f}" fill="#0f172a" font-size="7.5" font-weight="800" text-anchor="middle">USB-C</text>')
     out.append(rect_cad(29.20, 39.20, -9.20, -0.20, "#64748b", "#cbd5e1", 1.2, rx=3))
     out.append(f'<text x="{bx(34.21):.1f}" y="{by(-4.0):.1f}" fill="#f8fafc" font-size="8.4" font-weight="800" text-anchor="middle">ESP32-C6</text>')
-    out.append(f'<text x="{bx(34.21):.1f}" y="{by(-6.0):.1f}" fill="#e2e8f0" font-size="7.0" text-anchor="middle">RF SHIELD (1.80mm clr)</text>')
+    out.append(f'<text x="{bx(34.21):.1f}" y="{by(-6.0):.1f}" fill="#e2e8f0" font-size="7.0" text-anchor="middle">RF SHIELD (2.05mm clr)</text>')
     out.append(rect_cad(35.30, 36.70, 0.20, 1.80, "rgba(250,204,21,0.22)", "#facc15", 0.9, rx=2, dash="2,2"))
     out.append(rect_cad(32.80, 34.20, 0.20, 1.80, "rgba(203,213,225,0.22)", "#cbd5e1", 0.9, rx=2, dash="2,2"))
     out.append(f'<text x="{bx(36.30):.1f}" y="{by(2.65):.1f}" fill="#fca5a5" font-size="6.8" font-weight="800" text-anchor="start">B+(bot)</text>')
@@ -473,7 +476,7 @@ def build_base_panel(ox=30, oy=318, s=11.6):
     return "\n".join(out)
 
 
-def build_empty_lid_panel(ox=805, oy=318, s=11.6):
+def build_empty_lid_panel(ox=865, oy=318, s=10.6):
     def lx(x_cad):
         return ox + (ENC_L - x_cad) * s
 
@@ -529,7 +532,7 @@ def build_populated_svg():
   {build_base_panel()}
   {build_empty_lid_panel()}
   <rect x="30" y="576" width="1505" height="134" rx="10" fill="#0f172a" stroke="#334155" stroke-width="1.4"/>
-  <text x="50" y="598" fill="#38bdf8" font-size="12.5" font-weight="800">v7.4 PRINT-READY SOLDER CHEAT SHEET (0.95 mm IRON-SAFE FLOOR · SHORT 19.1 / 20.9 mm WRAPPED RAILS · SLOTTED SNAPS)</text>
+  <text x="50" y="598" fill="#38bdf8" font-size="12.5" font-weight="800">v7.5 PRINT-READY SOLDER CHEAT SHEET (6.41 mm DIAGONAL CLIP WINGS · CONVEX HAPTIC CROWN · 19.1 / 20.9 mm WRAPPED RAILS)</text>
   <text x="50" y="619" fill="#fca5a5" font-size="11" font-weight="700">BAT+ Rail (= R1 right leg):</text>
   <text x="235" y="619" fill="#e2e8f0" font-size="11">R1 right leg (19.1 mm) wraps 90° UP &amp; LEFT along 0.25 mm floor groove → B1 = LiPo RED+ &amp; XIAO BAT+  |  B2 = 1034 Motor M+  |  B3 = D1-K endcap (center!)</text>
   <text x="50" y="639" fill="#cbd5e1" font-size="11" font-weight="700">GND Rail (= R2 right leg):</text>
@@ -538,7 +541,7 @@ def build_populated_svg():
   <text x="235" y="659" fill="#e2e8f0" font-size="11">M1 = 1034 M- wire on Q1-C bare leg  |  M2 = D1-A bottom endcap centered on Q1-C (4.23 mm SMA span!)  |  Q1-B lap-soldered flat to R3-L  |  H1 = R3-R → XIAO D10</text>
   <text x="50" y="679" fill="#7dd3fc" font-size="11" font-weight="700">Sense / Button / Mic:</text>
   <text x="235" y="679" fill="#e2e8f0" font-size="11">A0 = R1 left leg bent 90° DOWN in 0.25 mm floor groove (R2-L + XIAO D0 cyan)  |  S1 = SW1 bot-left → XIAO D1  |  MK1 pads-UP: L/R→GND, VDD→D5, SD→D4, WS→D3, SCK→D2</text>
-  <text x="50" y="698" fill="#86efac" font-size="10.8" font-weight="700">PRINT TIP: Slice Base P2 in Flash Studio with "On build plate only" supports (ZERO supports trapped in the 1.40 mm strap tunnels!) · Lid P1 prints 100% support-free!</text>
+  <text x="50" y="698" fill="#86efac" font-size="10.8" font-weight="700">PRINT &amp; STRAP TIP: Slice Base P2 w/ standard bed supports under the crowned belly (wings sit flat on PEI with ZERO trapped supports!) · Pass Polar hook clip diagonally @ ~41°!</text>
 </svg>'''
 
 
@@ -611,7 +614,7 @@ def build_wiring_guide_html(pop_svg: str, macro_svg: str) -> str:
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ArmoryClicker v7.4 — Print-Ready Open-Bench Build &amp; Wiring Guide</title>
+  <title>ArmoryClicker v7.5 — Print-Ready Open-Bench Build &amp; Wiring Guide</title>
   <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
   <style>
     .svg-card {{ cursor: zoom-in; }}
@@ -626,10 +629,10 @@ def build_wiring_guide_html(pop_svg: str, macro_svg: str) -> str:
   <main class="max-w-5xl mx-auto px-3 sm:px-5 py-5 space-y-5">
     <header class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
       <div>
-        <div class="text-xs font-semibold uppercase tracking-wider text-sky-400">ArmoryClicker Rev v7.4 · Print-Ready DRC 46 Open-Workroom Flat-Bar</div>
+        <div class="text-xs font-semibold uppercase tracking-wider text-sky-400">ArmoryClicker Rev v7.5 · 6.41 mm Diagonal Polar Clip Wings + Convex Haptic Crown</div>
         <h1 class="text-xl sm:text-2xl font-extrabold mt-0.5">Open-Bench Build &amp; Wiring Manual</h1>
         <p class="text-xs sm:text-sm text-[var(--muted-foreground)] mt-1">
-          63.0 × 41.0 × 12.50 mm · 100% electronics in P2 Base · <strong>Flush USB-C</strong> · <strong>Slotted 0.46 mm cantilever snaps</strong> · <strong>0.95 mm iron-safe discrete floor</strong> (short 19.1 / 20.9 mm wrapped R1/R2 steel rails).
+          63.0 × 41.0 mm box (78.2 mm wings) × 12.50 mm · <strong>6.41 mm rigid diagonal clip throat</strong> · <strong>Convex haptic crown (1.20→1.90 mm)</strong> · <strong>Slotted 0.46 mm snaps</strong> · <strong>Flush USB-C</strong>.
         </p>
       </div>
       <div class="flex items-center gap-2 no-print">
@@ -647,12 +650,12 @@ def build_wiring_guide_html(pop_svg: str, macro_svg: str) -> str:
         <h2 class="text-sm sm:text-base font-bold">1. Populated P2 Base &amp; Empty P1 Lid — Open-Bench Assembly Map</h2>
         <span class="text-xs text-emerald-400 font-semibold">Right-Handed · 1-on-1 Wetted Fillets</span>
       </div>
-      <div class="svg-card p-2 bg-[#020617]" data-title="ArmoryClicker v7.4 — Populated P2 Base &amp; Empty P1 Lid">
+      <div class="svg-card p-2 bg-[#020617]" data-title="ArmoryClicker v7.5 — Populated P2 Base &amp; Empty P1 Lid">
         {pop_svg}
       </div>
       <div class="px-4 py-1.5 bg-[var(--background)]/60 border-t border-[var(--border)] text-xs text-[var(--muted-foreground)] flex flex-wrap justify-between gap-x-3 gap-y-0.5">
         <span>Tap diagram to zoom full-screen</span>
-        <span>Slice Base P2 with "On build plate only" supports (0 trapped strap-tunnel supports!)</span>
+        <span>Unbroken ski-tip wings print flat on PEI (0 trapped bar supports) · 6.41 mm diagonal clip throat</span>
       </div>
     </section>
 
@@ -716,8 +719,8 @@ def build_wiring_guide_html(pop_svg: str, macro_svg: str) -> str:
       <h2 class="text-sm sm:text-base font-bold">5. Step-by-Step Open-Bench Build Checklist (Zero Lid Folding!)</h2>
       <div class="space-y-2 text-xs sm:text-sm">
         <label class="flex items-start gap-2.5 p-2.5 rounded-lg border border-[var(--border)] cursor-pointer">
-          <input type="checkbox" data-step="v74-1" class="mt-0.5 accent-emerald-500" />
-          <span><strong>Phase 1 — Print &amp; Bench Prep (Off Print):</strong> Slice Base <code>P2</code> in Flash Studio with <code>PETG - Anti-Stringing</code> / <code>PETG - Strength 0.20mm</code> and <strong><code>On build plate only</code> supports checked</strong> (keeps the two <code>1.40 mm</code> strap tunnels 100% support-free!); Lid <code>P1</code> prints face-down 100% support-free. Pre-solder flat <code>30 AWG</code> FEP leads (<code>30 mm</code> RED to <code>BAT+</code>, <code>28 mm</code> BLK to <code>BAT-</code>) onto XIAO underside pointing north. Bridge <code>L/R → GND</code> on <code>INMP441</code>. Clip the 2 right legs off a <strong><code>6 mm</code> stem</strong> switch (Box 1) and bend its 2 left legs flat. Pre-bend <code>Q1</code>'s bottom <code>E</code> leg <code>90°</code> down at <code>1.5 mm</code> (keep <code>C</code> dead straight, <code>4.2 mm</code> long).</span>
+          <input type="checkbox" data-step="v75-1" class="mt-0.5 accent-emerald-500" />
+          <span><strong>Phase 1 — Print &amp; Bench Prep (Off Print):</strong> Slice Base <code>P2</code> in Flash Studio with <code>PETG - Anti-Stringing</code> / <code>PETG - Strength 0.20mm</code> and standard <strong><code>On build plate only</code> bed supports</strong> under the gently crowned belly (both outer crossbars print glass-smooth directly on PEI with ZERO trapped supports!). Lid <code>P1</code> prints face-down 100% support-free. Pre-solder flat <code>30 AWG</code> FEP leads (<code>30 mm</code> RED to <code>BAT+</code>, <code>28 mm</code> BLK to <code>BAT-</code>) onto XIAO underside pointing north. Bridge <code>L/R → GND</code> on <code>INMP441</code>. Clip the 2 right legs off a <strong><code>6 mm</code> stem</strong> switch (Box 1) and bend its 2 left legs flat. Pre-bend <code>Q1</code>'s bottom <code>E</code> leg <code>90°</code> down at <code>1.5 mm</code> (keep <code>C</code> dead straight, <code>4.2 mm</code> long).</span>
         </label>
         <label class="flex items-start gap-2.5 p-2.5 rounded-lg border border-[var(--border)] cursor-pointer">
           <input type="checkbox" data-step="v74-2" class="mt-0.5 accent-emerald-500" />
@@ -756,7 +759,7 @@ def build_wiring_guide_html(pop_svg: str, macro_svg: str) -> str:
   </div>
 
   <script>
-    const KEY = "armoryclicker.v74.guide.v1";
+    const KEY = "armoryclicker.v75.guide.v1";
     const cbs = Array.from(document.querySelectorAll('input[type="checkbox"][data-step]'));
     const progText = document.getElementById("prog-text");
     const progBar = document.getElementById("prog-bar");
@@ -810,10 +813,10 @@ def main():
     pop_svg = build_populated_svg()
     macro_svg = build_discrete_macro_svg()
 
-    pop_svg_p = os.path.join(ARTIFACT_DIR, "v74_populated_bench.svg")
-    pop_png_p = os.path.join(ARTIFACT_DIR, "v74_populated_bench.png")
-    mac_svg_p = os.path.join(ARTIFACT_DIR, "v74_discrete_macro.svg")
-    mac_png_p = os.path.join(ARTIFACT_DIR, "v74_discrete_macro.png")
+    pop_svg_p = os.path.join(ARTIFACT_DIR, "v75_populated_bench.svg")
+    pop_png_p = os.path.join(ARTIFACT_DIR, "v75_populated_bench.png")
+    mac_svg_p = os.path.join(ARTIFACT_DIR, "v75_discrete_macro.svg")
+    mac_png_p = os.path.join(ARTIFACT_DIR, "v75_discrete_macro.png")
     guide_p = os.path.join(ARTIFACT_DIR, "armoryclicker_v7_wiring_guide.html")
 
     with open(pop_svg_p, "w", encoding="utf-8") as f:
