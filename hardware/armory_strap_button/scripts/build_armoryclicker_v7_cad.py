@@ -111,9 +111,9 @@ ROOF_T = 1.65
 H_TOTAL = LID_CEIL_Z + ROOF_T   # 12.25 mm total mated height (1.85 mm THINNER than v6.0!)
 
 # 1. LP502030 LiPo (Left Bay: 19.92 x 30.75 x 4.76 mm -> Z=4.00..8.76)
-LIPO_X0, LIPO_X1 = 3.35, 23.75
+LIPO_X0, LIPO_X1 = 3.35, 23.70
 LIPO_Y0, LIPO_Y1 = -17.30, +14.10
-DIV_LIPO_X0, DIV_LIPO_X1 = 23.85, 24.85
+DIV_LIPO_X0, DIV_LIPO_X1 = 23.75, 25.00         # 1.25 mm anti-fragile wall (DRC 46)
 
 # 2. XIAO ESP32-C6 (Center-Bottom, UPRIGHT on 1.00 mm corner piers -> PCB Z=5.00..6.60, USB-C Z=6.60..9.86)
 C6 = component_lib.load("xiao_esp32_c6")
@@ -139,14 +139,14 @@ HAPTIC_RECESS = 0.40                            # Leaves 0.60 mm solid PETG ches
 # 4. INMP441 Mic (Right-Bottom, PADS-UP in Base on Z=5.40 sealing shelf + 9.5 mm straight -Y Base duct!)
 MIC_CX, MIC_CY = 51.80, -9.60
 MIC_CUP_ID = 14.40
-MIC_WALL = 0.75
+MIC_WALL = 1.20                                 # 1.20 mm anti-fragile wall (DRC 46)
 MIC_SHELF_Z = 5.40                              # PCB Z=5.40..7.00, top pads/can ~7.80 -> 2.80 mm clear under lid!
 
 # 5. SW1 Tactile Switch (Right-Middle, 6x6 mm w/ 6 mm stem from Box 1 kit, UPRIGHT stationary on Base floor!)
 SW_BODY_W = 6.05
 SW_CRADLE_CLR = 0.14
 SW_HALF_C = 0.5 * (SW_BODY_W + 2.0 * SW_CRADLE_CLR)  # 3.165 mm
-SW_CX, SW_CY = 51.20, +3.00
+SW_CX, SW_CY = 51.20, +2.80                     # 0.10 mm off paddle vertical center; 1.20 mm south wall fuses into mic cup!
 SW_TIP_Z = FLOOR_Z + 6.00                       # 10.00 mm (6.0 mm stem!)
 SW_NUB_Z0 = SW_TIP_Z + 0.22                     # 10.22 mm (0.22 mm crisp free travel!)
 
@@ -161,10 +161,8 @@ PADDLE_CORNER_R = 3.20
 BTN_CX = 48.80
 BTN_CY = 0.5 * (PADDLE_Y0 + PADDLE_Y1)          # +2.70 mm (SW1 @ +3.00 is ONLY 0.30 mm off vertical center!)
 
-# 7. Base Flat Discrete + 3-Bus-Bar Deck (L-shaped, zero vertical legs, zero 3-way T/Y splices!)
-BUS_SLOT_W = 0.64                               # Snaps 0.51-0.55 mm bare Cu / clipped 1/4W resistor lead
-BASE_SADDLE_Z1 = FLOOR_Z + 1.25                 # 5.25 mm
-BASE_CRADLE_Z1 = FLOOR_Z + 1.40                 # 5.40 mm
+# 7. v7.3 Wide-Open Anti-Fragile Discrete Workroom (DRC 46: ZERO protruding nubs/saddles, 0.40 mm recessed floor tracks!)
+DISCRETE_RECESS_Z0 = FLOOR_Z - 0.40             # 3.60 mm (leaves 0.60 mm solid chest floor, exact same as 1034 pocket!)
 
 
 # =============================================================================
@@ -280,7 +278,7 @@ def _build_v7_dovetail_text_solids():
     text_specs = [
         ("ARMORY", 4.2, 18.5, -4.4),
         ("CLICK",  4.2, 18.5,  0.0),
-        ("V7.2",   4.2, 18.5, +4.4),
+        ("V7.3",   4.2, 18.5, +4.4),
     ]
     orig_faces, inlay_l2_faces, pocket_l2_faces = [], [], []
     for label, fs, tx, ty in text_specs:
@@ -388,34 +386,6 @@ def _build_tucked_bar_base_outer(h_shelf):
     full_base = half_l + half_l.mirror(Plane.YZ.offset(0.5 * ENC_L))
     assert len(full_base.solids()) == 1, f"Base fractured into {len(full_base.solids())} solids!"
     return full_base
-
-
-def _make_bus_bar_rail(y_center, x_saddles, z_floor, z1, slot_w=BUS_SLOT_W, finger_len=1.50, finger_t=0.55):
-    """Anchored snap-saddle pairs rising from Base floor for a straight bare-copper bus bar."""
-    parts = []
-    hw = 0.5 * slot_w
-    for xc in x_saddles:
-        x0, x1 = xc - 0.5 * finger_len, xc + 0.5 * finger_len
-        parts.append(PosBox(x0, x1, y_center - hw - finger_t, y_center - hw, z_floor - 0.10, z1))
-        parts.append(PosBox(x0, x1, y_center + hw, y_center + hw + finger_t, z_floor - 0.10, z1))
-    return _union_shapes(parts)
-
-
-def _make_side_rail_cradle(x0, x1, y0, y1, z_floor, z1, sides=("N", "S"), wall_t=0.55):
-    parts = []
-    if "W" in sides:
-        parts.append(PosBox(x0 - wall_t, x0, y0, y1, z_floor - 0.10, z1))
-    if "E" in sides:
-        parts.append(PosBox(x1, x1 + wall_t, y0, y1, z_floor - 0.10, z1))
-    if "S" in sides:
-        sx0 = x0 - (wall_t if "W" in sides else 0.0)
-        sx1 = x1 + (wall_t if "E" in sides else 0.0)
-        parts.append(PosBox(sx0, sx1, y0 - wall_t, y0, z_floor - 0.10, z1))
-    if "N" in sides:
-        nx0 = x0 - (wall_t if "W" in sides else 0.0)
-        nx1 = x1 + (wall_t if "E" in sides else 0.0)
-        parts.append(PosBox(nx0, nx1, y1, y1 + wall_t, z_floor - 0.10, z1))
-    return _union_shapes(parts)
 
 
 def _build_tongue_and_clr(h_shelf, radial_clr=0.12):
@@ -542,49 +512,51 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     tongue, clr_outer = _build_tongue_and_clr(H_SHELF, radial_clr=0.12)
     base = base_raw + tongue
 
-    # 1. LiPo Retaining Divider (X=23.85..24.85, Y=-17.65..+12.00, open north wire exit Y=+12..+17.5!)
-    lipo_div = PosBox(DIV_LIPO_X0, DIV_LIPO_X1, CAV_Y0 + 0.05, +12.00, FLOOR_Z - 0.10, FLOOR_Z + 2.60)
-    base = base + lipo_div
+    # 1. LiPo Retaining Divider (1.25 mm anti-fragile wall fused into -Y Base shell below Z=5.40; open north wire exit!)
+    lipo_div_bot = PosBox(DIV_LIPO_X0, DIV_LIPO_X1, CAV_Y0 - 0.10, +12.00, FLOOR_Z - 0.10, FLOOR_Z + 1.40)
+    lipo_div_top = PosBox(DIV_LIPO_X0, DIV_LIPO_X1, CAV_Y0 + 0.05, +12.00, FLOOR_Z + 1.35, FLOOR_Z + 2.60)
+    base = base + lipo_div_bot + lipo_div_top
 
-    # 2. XIAO ESP32-C6 Upright 1.00 mm Corner Piers + Monolithic +Y Backstop Wall (with BAT+/BAT- arch!)
-    xiao_parts = []
-    for pr in XIAO_BASE["piers"]:
-        px0, py0, px1, py1 = pr["rect"]
-        xiao_parts.append(PosBox(px0, px1, py0, py1, FLOOR_Z - 0.10, XIAO_PCB_BOT_Z))
-    # Monolithic +Y anti-pushout backstop wall (0.12 mm behind XIAO Y=+3.555 -> Y=+3.68..+4.88, Z=4.00..8.80!)
+    # 2. XIAO ESP32-C6 Upright 1.00 mm Wall-Fused Corner Ledges (DRC 46: ZERO fragile freestanding piers!) + Monolithic +Y Backstop
+    pier_fl = PosBox(DIV_LIPO_X0, XIAO_BX0 + 0.55, CAV_Y0 - 0.10, -15.40, FLOOR_Z - 0.10, XIAO_PCB_BOT_Z)
+    pier_fr = PosBox(XIAO_BX1 - 0.55, XIAO_BX1 + 1.35, CAV_Y0 - 0.10, -15.40, FLOOR_Z - 0.10, XIAO_PCB_BOT_Z)
+    pier_bl = PosBox(DIV_LIPO_X0, XIAO_BX0 + 1.95, XIAO_BY1 - 1.95, XIAO_BY1 + 0.50, FLOOR_Z - 0.10, XIAO_PCB_BOT_Z)
+    pier_br = PosBox(XIAO_BX1 - 1.95, XIAO_BX1 + 1.35, XIAO_BY1 - 1.95, XIAO_BY1 + 0.50, FLOOR_Z - 0.10, XIAO_PCB_BOT_Z)
+    # Monolithic +Y anti-pushout backstop wall (1.20 mm thick, spans lipo_div -> xiao_right_rail, with BAT+/BAT- floor arch!)
     xiao_backstop = (
-        PosBox(24.85, 43.45, XIAO_BY1 + 0.12, XIAO_BY1 + 1.32, FLOOR_Z - 0.10, XIAO_RF_TOP_Z)
+        PosBox(DIV_LIPO_X0, XIAO_BX1 + 1.35, XIAO_BY1 + 0.12, XIAO_BY1 + 1.32, FLOOR_Z - 0.10, XIAO_RF_TOP_Z)
         - PosBox(31.20, 37.20, XIAO_BY1 + 0.02, XIAO_BY1 + 1.42, FLOOR_Z - 0.05, FLOOR_Z + 1.20)  # BAT+/BAT- arch!
     )
-    # Right XIAO locating rail (low Z=4.00..5.40, cleanly below H_SHELF=5.80 so D0-D5 wires glide right over!)
-    xiao_right_rail = PosBox(XIAO_BX1 + 0.10, XIAO_BX1 + 0.85, CAV_Y0 + 0.05, XIAO_BY1 + 1.32, FLOOR_Z - 0.10, FLOOR_Z + 1.40)
-    xiao_parts.extend([xiao_backstop, xiao_right_rail])
-    base = base + _union_shapes(xiao_parts)
+    # Right XIAO locating rail (1.25 mm thick, fused into -Y shell & xiao_backstop, Z=4.00..5.40 cleanly below H_SHELF=5.80!)
+    xiao_right_rail = PosBox(XIAO_BX1 + 0.10, XIAO_BX1 + 1.35, CAV_Y0 - 0.10, XIAO_BY1 + 1.32, FLOOR_Z - 0.10, FLOOR_Z + 1.40)
+    base = base + _union_shapes([pier_fl, pier_fr, pier_bl, pier_br, xiao_backstop, xiao_right_rail])
 
-    # 3. 1034 Coin Haptic Motor Pocket (CENTERED on 0.60 mm chest floor, +X open lead exit straight to Q1/D1!)
+    # 3. 1034 Coin Haptic Motor Pocket (0.60 mm chest floor + 1.25 mm 3-wall-fused C-collar, 100% open East side!)
     haptic_pocket = Cylinder(
         radius=0.5 * HAPTIC_POCKET_D,
         height=HAPTIC_RECESS + 0.15,
         align=(Align.CENTER, Align.CENTER, Align.MIN),
     ).translate((HAPTIC_CX, HAPTIC_CY, FLOOR_Z - HAPTIC_RECESS))
     haptic_collar = (
-        Cylinder(radius=0.5 * HAPTIC_POCKET_D + 0.75, height=1.50, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate(
+        Cylinder(radius=0.5 * HAPTIC_POCKET_D + 1.25, height=1.50, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate(
             (HAPTIC_CX, HAPTIC_CY, FLOOR_Z - 0.10)
         )
         - Cylinder(radius=0.5 * HAPTIC_POCKET_D, height=1.70, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate(
             (HAPTIC_CX, HAPTIC_CY, FLOOR_Z - 0.20)
         )
-        - PosBox(HAPTIC_CX + 2.00, HAPTIC_CX + 7.00, HAPTIC_CY - 2.60, HAPTIC_CY + 2.60, FLOOR_Z - 0.10, FLOOR_Z + 1.60)
-    )
+        - PosBox(HAPTIC_CX + 1.50, HAPTIC_CX + 8.00, HAPTIC_CY - 8.00, HAPTIC_CY + 8.00, FLOOR_Z - 0.10, FLOOR_Z + 1.60)
+    ) & PosBox(DIV_LIPO_X0, CAV_X1, CAV_Y0, CAV_Y1 + 0.10, FLOOR_Z - 0.20, FLOOR_Z + 1.50)
     base = (base + haptic_collar) - haptic_pocket
 
-    # 4. INMP441 Mic Pads-UP Cup in Base + Sealed Short 9.5 mm Straight -Y Base Acoustic Duct (ZERO lid gasket!)
+    # 4. INMP441 Mic Pads-UP Cup in Base (1.20 mm wall, fused below Z=5.45 into shell/rail/SW1) + 9.5 mm -Y Acoustic Duct
     r_in = 0.5 * MIC_CUP_ID         # 7.20 mm
-    r_out = r_in + MIC_WALL         # 7.95 mm
-    mic_cup = (
+    r_out = r_in + MIC_WALL         # 8.40 mm
+    mic_cup_raw = (
         Cylinder(radius=r_out, height=3.10, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, FLOOR_Z - 0.10))
         - Cylinder(radius=r_in, height=3.30, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, FLOOR_Z - 0.20))
     )
+    mic_cup_bot = mic_cup_raw & PosBox(CAV_X0, CAV_X1 + 0.10, CAV_Y0 - 0.10, CAV_Y1, FLOOR_Z - 0.5, 5.45)
+    mic_cup_top = mic_cup_raw & PosBox(CAV_X0, CAV_X1, CAV_Y0 + 0.05, CAV_Y1, 5.40, 8.0)
     # Internal perimeter PCB support ledge (Z=4.00..5.40, R=6.20..7.20) + center acoustic sealing ring (R=1.50..3.00)
     mic_shelf = (
         Cylinder(radius=r_in + 0.05, height=(MIC_SHELF_Z - FLOOR_Z) + 0.10, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate(
@@ -608,36 +580,33 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     mic_duct_bore = PosBox(MIC_CX - 1.50, MIC_CX + 1.50, Y_MIN - 1.00, MIC_CY, 4.15, 5.05)
     mic_plenum = Cylinder(radius=1.50, height=1.60, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, 4.15))
     # Cut low wire-entry notch on -X side of mic cup (facing XIAO D2-D5!) strictly above H_SHELF+0.30 = 6.10
-    mic_wire_notch = PosBox(MIC_CX - r_out - 0.50, MIC_CX - 4.00, MIC_CY - 4.50, MIC_CY + 4.50, 6.10, 7.60)
-    base = (base + (mic_cup & PosBox(CAV_X0, CAV_X1, CAV_Y0, CAV_Y1, FLOOR_Z - 0.5, 8.0)) + mic_shelf + mic_seal_ring + mic_duct_housing) - mic_duct_bore - mic_plenum - mic_wire_notch
+    mic_wire_notch = PosBox(MIC_CX - r_out - 0.50, MIC_CX - 4.00, MIC_CY - 4.50, MIC_CY + 5.60, 6.10, 7.60)
+    base = (base + mic_cup_bot + mic_cup_top + mic_shelf + mic_seal_ring + mic_duct_housing) - mic_duct_bore - mic_plenum - mic_wire_notch
 
-    # 5. SW1 Upright Stationary Cradle (6x6 mm w/ 6 mm stem -> Z=10.00 mm tip! Open -X exit toward XIAO!)
-    sw_w = 0.80
+    # 5. SW1 Upright Stationary Cradle (1.20 mm anti-fragile walls fused into mic cup; 6 mm stem -> Z=10.00 mm tip!)
+    sw_w = 1.20
     sw_z1 = FLOOR_Z + 2.20          # 6.20 mm (grips SW1 3.5 mm body solidly)
     sw_n = PosBox(SW_CX - SW_HALF_C, SW_CX + SW_HALF_C + sw_w, SW_CY + SW_HALF_C, SW_CY + SW_HALF_C + sw_w, FLOOR_Z - 0.10, sw_z1)
     sw_s = PosBox(SW_CX - SW_HALF_C, SW_CX + SW_HALF_C + sw_w, SW_CY - SW_HALF_C - sw_w, SW_CY - SW_HALF_C, FLOOR_Z - 0.10, sw_z1)
     sw_e = PosBox(SW_CX + SW_HALF_C, SW_CX + SW_HALF_C + sw_w, SW_CY - SW_HALF_C - sw_w, SW_CY + SW_HALF_C + sw_w, FLOOR_Z - 0.10, sw_z1)
     base = base + sw_n + sw_s + sw_e
 
-    # 6. Wide-Open Flat Discrete Deck — ZERO separate copper rails, ZERO fake posts!
-    #    - R1 (220k) unclipped right steel leg (21.6 mm) wraps 90-deg UP @ X=56.8 and LEFT to X=38.8 -> ENTIRE BAT+ rail!
-    #    - R2 (220k) unclipped right steel leg (23.6 mm) wraps 90-deg DN @ X=56.8 and LEFT to X=39.6 -> ENTIRE GND  rail!
-    #    - Q1 (BOJACK 2N2222) C leg runs straight under vertical D1-A endcap (Motor M- on 1.8 mm open span left of D1);
-    #      D1-K top endcap rests directly ON R1's wrapped BAT+ leg; Q1-E bends 90-deg straight onto R2's wrapped GND leg;
-    #      Q1-B lap-solders flat to R3-L; R1-L bends 90-deg DOWN into vertical A0 snap-clamp for R2-L + D0!
-    bus_bat = _make_bus_bar_rail(y_center=16.85, x_saddles=(40.40, 49.40, 55.00), z_floor=FLOOR_Z, z1=BASE_SADDLE_Z1, finger_len=1.40, finger_t=0.45)
-    bus_gnd = _make_bus_bar_rail(y_center=7.75,  x_saddles=(40.40, 49.40, 55.00), z_floor=FLOOR_Z, z1=BASE_SADDLE_Z1, finger_len=1.40, finger_t=0.45)
-    a0_clamp = (
-        PosBox(47.80 - 0.32 - 0.45, 47.80 - 0.32, 13.20, 14.50, FLOOR_Z - 0.10, BASE_SADDLE_Z1)
-        + PosBox(47.80 + 0.32, 47.80 + 0.32 + 0.45, 13.20, 14.50, FLOOR_Z - 0.10, BASE_SADDLE_Z1)
-    )
-    q1_cradle = _make_side_rail_cradle(37.80, 42.40, 8.60, 13.20, FLOOR_Z, BASE_CRADLE_Z1, sides=("N", "S", "W"), wall_t=0.45)
-    d1_cradle = _make_side_rail_cradle(44.20, 46.90, 12.60, 16.00, FLOOR_Z, BASE_CRADLE_Z1, sides=("W", "E"), wall_t=0.40)
-    r1_cradle = _make_side_rail_cradle(48.80, 55.10, 13.95, 15.95, FLOOR_Z, BASE_CRADLE_Z1, sides=("N", "S"), wall_t=0.45)
-    r2_cradle = _make_side_rail_cradle(48.80, 55.10, 11.45, 13.45, FLOOR_Z, BASE_CRADLE_Z1, sides=("N", "S"), wall_t=0.45)
-    r3_cradle = _make_side_rail_cradle(47.80, 54.10,  8.95, 10.95, FLOOR_Z, BASE_CRADLE_Z1, sides=("N", "S"), wall_t=0.45)
-
-    base = base + bus_bat + bus_gnd + a0_clamp + q1_cradle + d1_cradle + r1_cradle + r2_cradle + r3_cradle
+    # 6. v7.3 WIDE-OPEN ANTI-FRAGILE DISCRETE WORKROOM (DRC 46 — ZERO PROTRUDING NUBS OR THIN FENCES!)
+    #    All 23 snap-saddle fingers & thin cradle walls removed -> completely open flat floor for fingers, tweezers & iron,
+    #    with shallow 0.40 mm recessed alignment nests & wrapped-lead grooves (Z=3.60..4.00, 0.60 mm solid chest floor!).
+    discrete_recesses = _union_shapes([
+        PosBox(37.70, 42.50,  8.50, 13.30, DISCRETE_RECESS_Z0, FLOOR_Z + 0.10),  # Q1 TO-92 anti-roll dome nest
+        PosBox(44.10, 47.00, 12.10, 16.70, DISCRETE_RECESS_Z0, FLOOR_Z + 0.10),  # D1 vertical SMA centering trough
+        PosBox(48.70, 55.20, 13.90, 16.00, DISCRETE_RECESS_Z0, FLOOR_Z + 0.10),  # R1 220k body nest
+        PosBox(48.70, 55.20, 11.40, 13.50, DISCRETE_RECESS_Z0, FLOOR_Z + 0.10),  # R2 220k body nest
+        PosBox(47.70, 54.20,  8.90, 11.00, DISCRETE_RECESS_Z0, FLOOR_Z + 0.10),  # R3 330R body nest
+        PosBox(38.40, 57.20, 16.45, 17.25, DISCRETE_RECESS_Z0, FLOOR_Z + 0.10),  # R1 wrapped BAT+ leg groove
+        PosBox(56.40, 57.20, 14.55, 17.25, DISCRETE_RECESS_Z0, FLOOR_Z + 0.10),  # R1 right turn-up groove
+        PosBox(39.20, 57.20,  7.40,  8.15, DISCRETE_RECESS_Z0, FLOOR_Z + 0.10),  # R2 wrapped GND leg groove
+        PosBox(56.40, 57.20,  7.40, 12.85, DISCRETE_RECESS_Z0, FLOOR_Z + 0.10),  # R2 right turn-down groove
+        PosBox(47.40, 48.20, 11.60, 15.35, DISCRETE_RECESS_Z0, FLOOR_Z + 0.10),  # R1-L A0 vertical leg groove
+    ])
+    base = base - discrete_recesses
 
     # Base mechanical ground-truth assertions
     assert base.is_inside((34.21, XIAO_BY1 + 0.60, 8.00)), "Monolithic XIAO +Y backstop missing!"
@@ -650,11 +619,10 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     assert base.is_inside((MIC_CX, MIC_CY, 3.50)), "Floor under mic duct breached!"
     assert not base.is_inside((SW_CX, SW_CY, 5.00)), "SW1 pocket interior blocked!"
     assert not base.is_inside((SW_CX - SW_HALF_C - 0.50, SW_CY, 5.00)), "SW1 -X open exit blocked!"
-    assert not base.is_inside((40.10, 10.90, 4.60)), "Q1 cradle interior blocked!"
-    assert not base.is_inside((45.55, 14.30, 4.60)), "D1 vertical SMA cradle interior blocked!"
-    assert not base.is_inside((52.00, 14.95, 4.60)), "R1 cradle interior blocked!"
-    assert not base.is_inside((52.00, 12.45, 4.60)), "R2 cradle interior blocked!"
-    assert not base.is_inside((51.00,  9.95, 4.60)), "R3 cradle interior blocked!"
+    assert not base.is_inside((40.10, 10.90, 3.80)), "Q1 0.40 mm recessed floor nest missing!"
+    assert base.is_inside((40.10, 10.90, 3.30)), "0.60 mm solid floor under Q1 nest breached!"
+    assert not base.is_inside((49.40, 16.30, 4.50)), "DRC 46 violation: old protruding snap-saddle still present!"
+    assert not base.is_inside((52.00, 13.70, 4.50)), "DRC 46 violation: old protruding resistor fence still present!"
 
     # =========================================================================
     # PART 1: P1 100% EMPTY REMOVABLE LID (ZERO ELECTRONICS, ZERO WIRES!)
@@ -734,7 +702,7 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
         {"net": "LIPO_BAT+", "color": "#ef4444", "points": [[21.0, +15.4, 6.2], [28.0, +16.8, 6.2], [39.0, +16.85, 5.8]]},
         {"net": "MOTOR+",    "color": "#f97316", "points": [[36.8, +12.2, 5.8], [38.0, +16.2, 5.8], [41.8, +16.85, 5.8]]},
         {"net": "MOTOR-",    "color": "#1e293b", "points": [[36.8, +11.6, 5.8], [43.3, +12.17, 5.8]]},
-        {"net": "BTN_D1",    "color": "#2563eb", "points": [[pins["D1"][0], pins["D1"][1], 7.0], [45.2, -5.0, 7.0], [47.2, +1.5, 6.4]]},
+        {"net": "BTN_D1",    "color": "#2563eb", "points": [[pins["D1"][0], pins["D1"][1], 7.0], [44.2, -4.5, 7.0], [46.8, +1.1, 6.4]]},
         {"net": "MIC_D2",    "color": "#8b5cf6", "points": [[pins["D2"][0], pins["D2"][1], 7.0], [45.0, -9.5, 7.2], [47.0, -9.5, 7.2]]},
     ]
     for route in routes:
@@ -751,8 +719,8 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     scratch_dir = os.path.join(artifact_dir, "scratch")
     os.makedirs(scratch_dir, exist_ok=True)
     spec = {
-        "project": "ArmoryClicker v7.2 Bottom-Up Empty-Lid Flat-Bar (63.0 x 41.0 x 12.25 mm)",
-        "title": "ArmoryClicker v7.2 — Self-Rail Wrapped R1/R2 Leads (Zero Bus Wire Cuts) + Empty Lid",
+        "project": "ArmoryClicker v7.3 Anti-Fragile Open-Workroom Empty-Lid Flat-Bar (63.0 x 41.0 x 12.25 mm)",
+        "title": "ArmoryClicker v7.3 — DRC 46 Anti-Fragile Open Workroom + Wrapped R1/R2 Rails",
         "architecture": "method2",
         "uses_wire_combs": False,
         "allow_base_build_plate_supports": True,
@@ -764,6 +732,7 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
             {"x0": 0.00, "y0": -20.60, "x1": 8.60, "y1": 20.60},
             {"x0": 54.40, "y0": -20.60, "x1": 63.00, "y1": 20.60},
             {"x0": 25.00, "y0": 5.00, "x1": 37.50, "y1": 17.50},
+            {"x0": 37.50, "y0": 7.20, "x1": 57.50, "y1": 17.50},
         ],
         "mated_lid_translate_z": H_TOTAL,
         "pier_slice_z": 4.50,
@@ -786,7 +755,7 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
             {"name": "LP502030_LiPo_Bay", "min": [4.0, -16.8, 4.2], "max": [23.2, 13.8, 8.6]},
             {"name": "XIAO_Under_Wire_Trough", "min": [27.5, -14.0, 4.1], "max": [40.8, 2.5, 4.9]},
             {"name": "Coin_Haptic_1034_Center", "min": [27.2, 7.2, 3.7], "max": [35.2, 15.2, 7.0]},
-            {"name": "SW1_Stationary_Pocket", "min": [48.5, 0.3, 4.2], "max": [53.9, 5.7, 9.8]},
+            {"name": "SW1_Stationary_Pocket", "min": [48.5, 0.1, 4.2], "max": [53.9, 5.5, 9.8]},
         ],
         "wire_routes_3d": routes,
     }

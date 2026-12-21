@@ -173,33 +173,25 @@ def build_discrete_macro_svg():
         f'<defs><clipPath id="macroClip"><rect x="{mx(36.2):.1f}" y="{my(17.5):.1f}" width="{(59.8-36.2)*s:.1f}" height="{(17.5-6.7)*s:.1f}" rx="8"/></clipPath></defs>',
         f'<rect width="{w}" height="{h}" fill="#020617"/>',
         f'<text x="{w/2:.1f}" y="28" fill="#f8fafc" font-size="18" font-weight="800" text-anchor="middle">'
-        f'ArmoryClicker v7.2 — 4× MACRO REAL-METAL ASSEMBLY: WRAPPED R1/R2 RAILS, Q1 &amp; D1</text>',
+        f'ArmoryClicker v7.3 — 4× MACRO REAL-METAL ASSEMBLY: OPEN WORKROOM + WRAPPED R1/R2 RAILS</text>',
         f'<text x="{w/2:.1f}" y="48" fill="#94a3b8" font-size="12" text-anchor="middle">'
-        f'ZERO Separate Bus Wires · R1 Right Leg (21.6 mm) = BAT+ Rail · R2 Right Leg (23.6 mm) = GND Rail · ZERO Fake Posts</text>',
-        # Base PETG floor + cavity walls
+        f'DRC 46 ZERO Protruding Nubs · 0.40 mm Recessed Floor Nests/Grooves · R1 (21.6 mm) = BAT+ · R2 (23.6 mm) = GND</text>',
+        # Base PETG flat unobstructed open-workroom floor
         rcad(36.2, 59.8, 6.7, 17.5, "#0a1622", "#334155", 1.8, rx=8),
-        # 1034 motor right edge peeking in on far left
+        # 1034 motor right edge peeking in on far left (100% open East exit!)
         f'<circle cx="{mx(31.20):.1f}" cy="{my(11.20):.1f}" r="{5.3*s:.1f}" fill="#334155" stroke="#94a3b8" stroke-width="2" clip-path="url(#macroClip)"/>',
-        # PETG plastic snap-saddles & component cradle rails (exact v7.2 CAD coordinates!)
-        *[rcad(xc - 0.70, xc + 0.70, 16.85 + 0.32, 16.85 + 0.77, "#115e59", "#2dd4bf", 1.2, rx=2) for xc in (40.40, 49.40, 55.00)],
-        *[rcad(xc - 0.70, xc + 0.70, 16.85 - 0.77, 16.85 - 0.32, "#115e59", "#2dd4bf", 1.2, rx=2) for xc in (40.40, 49.40, 55.00)],
-        *[rcad(xc - 0.70, xc + 0.70,  7.75 + 0.32,  7.75 + 0.77, "#115e59", "#2dd4bf", 1.2, rx=2) for xc in (40.40, 49.40, 55.00)],
-        *[rcad(xc - 0.70, xc + 0.70,  7.75 - 0.77,  7.75 - 0.32, "#115e59", "#2dd4bf", 1.2, rx=2) for xc in (40.40, 49.40, 55.00)],
-        # A0 vertical snap-clamp for R1's own continuous left steel leg (X=47.80, Y=13.2..14.5)
-        rcad(47.80 - 0.77, 47.80 - 0.32, 13.20, 14.50, "#115e59", "#22d3ee", 1.3, rx=2),
-        rcad(47.80 + 0.32, 47.80 + 0.77, 13.20, 14.50, "#115e59", "#22d3ee", 1.3, rx=2),
-        # Q1 cradle walls (N, S, W — open E)
-        rcad(37.35, 37.80, 8.15, 13.65, "#115e59", "#2dd4bf", 1.1, rx=2),
-        rcad(37.35, 42.40, 13.20, 13.65, "#115e59", "#2dd4bf", 1.1, rx=2),
-        rcad(37.35, 42.40, 8.15, 8.60, "#115e59", "#2dd4bf", 1.1, rx=2),
-        # D1 vertical W/E locating rails
-        rcad(43.80, 44.20, 12.60, 16.00, "#115e59", "#2dd4bf", 1.1, rx=2),
-        rcad(46.90, 47.30, 12.60, 16.00, "#115e59", "#2dd4bf", 1.1, rx=2),
-        # R1/R2/R3 locating rails (v7.2: R1/R2 @ 48.8..55.1, R3 @ 47.8..54.1)
-        rcad(48.80, 55.10, 15.95, 16.35, "#115e59", "#2dd4bf", 1.0, rx=2),
-        rcad(48.80, 55.10, 13.55, 13.95, "#115e59", "#2dd4bf", 1.0, rx=2),
-        rcad(48.80, 55.10, 11.05, 11.45, "#115e59", "#2dd4bf", 1.0, rx=2),
-        rcad(47.80, 54.10,  8.55,  8.95, "#115e59", "#2dd4bf", 1.0, rx=2),
+        # v7.3 DRC 46 Shallow 0.40 mm Recessed Floor Alignment Nests & Lead Grooves (ZERO protruding plastic fences!)
+        rcad(38.40, 57.20, 16.45, 17.25, "#062c2b", "#14b8a6", 1.3, rx=4, dash="6,4", op=0.88),
+        rcad(56.40, 57.20, 14.55, 17.25, "#062c2b", "#14b8a6", 1.3, rx=4, dash="6,4", op=0.88),
+        rcad(39.20, 57.20,  7.40,  8.15, "#062c2b", "#14b8a6", 1.3, rx=4, dash="6,4", op=0.88),
+        rcad(56.40, 57.20,  7.40, 12.85, "#062c2b", "#14b8a6", 1.3, rx=4, dash="6,4", op=0.88),
+        rcad(47.40, 48.20, 11.60, 15.35, "#062c2b", "#22d3ee", 1.3, rx=4, dash="5,3", op=0.88),
+        rcad(37.70, 42.50,  8.50, 13.30, "#072636", "#38bdf8", 1.4, rx=6, dash="6,4", op=0.92),
+        rcad(44.10, 47.00, 12.10, 16.70, "#072636", "#38bdf8", 1.4, rx=5, dash="6,4", op=0.92),
+        rcad(48.70, 55.20, 13.90, 16.00, "#072636", "#38bdf8", 1.3, rx=6, dash="6,4", op=0.90),
+        rcad(48.70, 55.20, 11.40, 13.50, "#072636", "#38bdf8", 1.3, rx=6, dash="6,4", op=0.90),
+        rcad(47.70, 54.20,  8.90, 11.00, "#072636", "#38bdf8", 1.3, rx=6, dash="6,4", op=0.90),
+        f'<text x="{mx(58.55):.1f}" y="{my(12.85):.1f}" fill="#5eead4" font-size="8.6" font-weight="800" text-anchor="middle" transform="rotate(-90 {mx(58.55):.1f} {my(12.85):.1f})">0.40 mm RECESSED FLOOR</text>',
 
         # =====================================================================
         # CONTINUOUS UNCLIPPED R1 & R2 STEEL LEGS WRAPPED TO BECOME BAT+ & GND RAILS!
@@ -286,9 +278,9 @@ def build_discrete_macro_svg():
         f'<text x="{mx(40.10):.1f}" y="{my(7.15):.1f}" fill="#7dd3fc" font-size="10.5" font-weight="700" text-anchor="middle">1.27 mm pitch · clipped flush past joints</text>',
 
         f'<rect x="44" y="544" width="1052" height="62" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1.3"/>',
-        f'<text x="62" y="566" fill="#38bdf8" font-size="12" font-weight="800">HOW R1 &amp; R2 ELIMINATE SEPARATE BUS WIRES (STANDARD 1/4W LEAD = 26–28 mm EACH SIDE):</text>',
-        f'<text x="62" y="585" fill="#e2e8f0" font-size="11">1) R1 right leg wraps 90° UP @ X=56.8 then straight LEFT into the 3 BAT+ snap-saddles (21.6 mm used = 5 mm spare!) — directly feeds D1-K, Motor+, XIAO B+, and LiPo+.</text>',
-        f'<text x="62" y="600" fill="#e2e8f0" font-size="11">2) R2 right leg wraps 90° DOWN @ X=56.8 then straight LEFT into the 3 GND snap-saddles (23.6 mm used = 3 mm spare!) — directly collects SW1/MK1, Q1-E, XIAO B-, and LiPo-.</text>',
+        f'<text x="62" y="566" fill="#38bdf8" font-size="12" font-weight="800">v7.3 OPEN WORKROOM (DRC 46): ZERO SNAP-OFF NUBS · BUILD IN-BAY OR PRE-TACK MINI-LADDER ON TAPE:</text>',
+        f'<text x="62" y="585" fill="#e2e8f0" font-size="11">1) All 23 protruding saddles/fences removed → shallow 0.40 mm recessed floor nests &amp; grooves keep parts from rolling while giving fingers &amp; iron 100% open air.</text>',
+        f'<text x="62" y="600" fill="#e2e8f0" font-size="11">2) R1 right leg wraps 90° UP &amp; LEFT (21.6 mm = BAT+ rail) and R2 right leg wraps 90° DN &amp; LEFT (23.6 mm = GND rail) straight into the recessed grooves — zero extra bus wire!</text>',
         '</svg>',
     ]
     return "\n".join(out)
@@ -315,9 +307,9 @@ def build_base_panel(ox=30, oy=318, s=11.6):
 
     out = [
         f'<text x="{ox + 31.5*s:.1f}" y="26" fill="#f8fafc" font-size="16" font-weight="800" text-anchor="middle">'
-        f'P2 BASE — POPULATED OPEN-BENCH VIEW (v7.2 WRAPPED R1/R2 RAILS)</text>',
+        f'P2 BASE — POPULATED OPEN-BENCH VIEW (v7.3 DRC 46 OPEN WORKROOM)</text>',
         f'<text x="{ox + 31.5*s:.1f}" y="44" fill="#94a3b8" font-size="11.2" text-anchor="middle">'
-        f'Right-Handed (+Y UP) · Unclipped R1/R2 Right Legs Form BAT+ &amp; GND Rails · Zero Extra Bus Wires</text>',
+        f'Right-Handed (+Y UP) · ≥1.20 mm Structural Walls · 0.40 mm Recessed Discrete Tracks (ZERO Snap-Off Nubs!)</text>',
         rect_cad(0, ENC_L, -20.50, 20.50, "#0f2e3d", "#38bdf8", 2.4, rx=26),
         rect_cad(1.80, 4.80, -16.30, 16.30, "rgba(56,189,248,0.08)", "#38bdf8", 1.1, rx=3, dash="5,3"),
         rect_cad(58.20, 61.20, -16.30, 16.30, "rgba(56,189,248,0.08)", "#38bdf8", 1.1, rx=3, dash="5,3"),
@@ -325,13 +317,13 @@ def build_base_panel(ox=30, oy=318, s=11.6):
         rect_cad(3.20, 59.80, -17.70, 17.50, "#0a1622", "#334155", 1.4, rx=10),
         f'<text x="{bx(3.30):.1f}" y="{by(-19.0):.1f}" fill="#7dd3fc" font-size="7.4" font-weight="700" text-anchor="middle">TUCKED BAR</text>',
         f'<text x="{bx(59.70):.1f}" y="{by(-19.0):.1f}" fill="#7dd3fc" font-size="7.4" font-weight="700" text-anchor="middle">TUCKED BAR</text>',
-        rect_cad(23.85, 24.85, -17.65, 12.00, "#115e59", "#5eead4", 1.0, rx=1),
-        rect_cad(24.85, 31.20, 3.68, 4.88, "#115e59", "#5eead4", 1.2, rx=1),
-        rect_cad(37.20, 43.45, 3.68, 4.88, "#115e59", "#5eead4", 1.2, rx=1),
+        rect_cad(23.75, 25.00, -17.70, 12.00, "#115e59", "#5eead4", 1.1, rx=1),
+        rect_cad(23.75, 31.20, 3.68, 4.88, "#115e59", "#5eead4", 1.2, rx=1),
+        rect_cad(37.20, 44.45, 3.68, 4.88, "#115e59", "#5eead4", 1.2, rx=1),
         rect_cad(31.20, 37.20, 3.68, 4.88, "#0d3b38", "#2dd4bf", 1.0, rx=1, dash="3,2"),
         f'<rect x="{bx(31.0):.1f}" y="{by(4.78):.1f}" width="{6.4*s:.1f}" height="10.5" rx="2.5" fill="#042f2e" stroke="#2dd4bf" stroke-width="0.7"/>',
         f'<text x="{bx(34.20):.1f}" y="{by(4.28)+3.0:.1f}" fill="#5eead4" font-size="6.6" font-weight="800" text-anchor="middle">WALL + ARCH</text>',
-        rect_cad(43.20, 43.95, -17.65, 4.88, "#115e59", "#2dd4bf", 0.8, rx=1, op=0.8),
+        rect_cad(43.20, 44.45, -17.70, 4.88, "#115e59", "#2dd4bf", 0.9, rx=1, op=0.85),
         rect_cad(50.30, 53.30, -20.50, -9.60, "rgba(167,139,250,0.14)", "#a78bfa", 1.1, rx=2, dash="4,3"),
         f'<text x="{bx(51.80):.1f}" y="{by(-19.10)+2.5:.1f}" fill="#c4b5fd" font-size="7.5" font-weight="800" text-anchor="middle">MIC DUCT</text>',
         rect_cad(28.71, 39.71, -20.50, -17.70, "#020617", "#f59e0b", 1.8, rx=8),
@@ -404,28 +396,26 @@ def build_base_panel(ox=30, oy=318, s=11.6):
         out.append(f'<text x="{mx+offx:.1f}" y="{my+2.6:.1f}" fill="{col}" font-size="7.4" font-weight="800" text-anchor="{inner_anc}">{lbl}</text>')
     out.append(bare_steel_leg(f"M {mk_pads['LR'][0]} {mk_pads['LR'][1]} C {mkx+16} {mky-44}, {mkx-16} {mky-44}, {mk_pads['GND'][0]} {mk_pads['GND'][1]}", width=2.0))
 
-    # 5. SW1 Upright Stationary (6 mm stem!)
-    out.append(rect_cad(48.03, 55.17, -0.96, 6.96, "#115e59", "#5eead4", 1.1, rx=3))
-    out.append(rect_cad(48.18, 54.22, -0.02, 6.02, "#1f2937", "#94a3b8", 1.4, rx=3))
-    out.append(rect_cad(48.70, 53.70, 0.50, 5.50, "#334155", "#cbd5e1", 0.9, rx=2))
-    out.append(f'<circle cx="{bx(51.20):.1f}" cy="{by(3.00):.1f}" r="14" fill="#0f172a" stroke="#38bdf8" stroke-width="1.6"/>')
-    out.append(f'<text x="{bx(51.20):.1f}" y="{by(3.00)+2.8:.1f}" fill="#f8fafc" font-size="8.0" font-weight="800" text-anchor="middle">SW1</text>')
-    sw_g_x, sw_g_y = bx(46.80), by(4.70)
-    sw_d_x, sw_d_y = bx(46.80), by(1.30)
-    out.append(bare_steel_leg(f"M {bx(48.18):.1f} {by(4.70):.1f} L {sw_g_x:.1f} {sw_g_y:.1f}", width=3.2))
-    out.append(bare_steel_leg(f"M {bx(48.18):.1f} {by(1.30):.1f} L {sw_d_x:.1f} {sw_d_y:.1f}", width=3.2))
+    # 5. SW1 Upright Stationary (6 mm stem, 1.20 mm walls @ SW_CY=+2.80 fused into mic cup!)
+    out.append(rect_cad(48.03, 55.57, -1.56, 7.16, "#115e59", "#5eead4", 1.2, rx=3))
+    out.append(rect_cad(48.18, 54.22, -0.22, 5.82, "#1f2937", "#94a3b8", 1.4, rx=3))
+    out.append(rect_cad(48.70, 53.70, 0.30, 5.30, "#334155", "#cbd5e1", 0.9, rx=2))
+    out.append(f'<circle cx="{bx(51.20):.1f}" cy="{by(2.80):.1f}" r="14" fill="#0f172a" stroke="#38bdf8" stroke-width="1.6"/>')
+    out.append(f'<text x="{bx(51.20):.1f}" y="{by(2.80)+2.8:.1f}" fill="#f8fafc" font-size="8.0" font-weight="800" text-anchor="middle">SW1</text>')
+    sw_g_x, sw_g_y = bx(46.80), by(4.50)
+    sw_d_x, sw_d_y = bx(46.80), by(1.10)
+    out.append(bare_steel_leg(f"M {bx(48.18):.1f} {by(4.50):.1f} L {sw_g_x:.1f} {sw_g_y:.1f}", width=3.2))
+    out.append(bare_steel_leg(f"M {bx(48.18):.1f} {by(1.10):.1f} L {sw_d_x:.1f} {sw_d_y:.1f}", width=3.2))
     out.append(f'<text x="{bx(48.35):.1f}" y="{sw_g_y+2.5:.1f}" fill="#e2e8f0" font-size="6.8" font-weight="800" text-anchor="start">G</text>')
     out.append(f'<text x="{bx(48.35):.1f}" y="{sw_d_y+2.5:.1f}" fill="#93c5fd" font-size="6.8" font-weight="800" text-anchor="start">D1</text>')
 
-    # 6. Snap-Saddles for R1's Wrapped BAT+ Leg & R2's Wrapped GND Leg (ZERO separate copper wires!)
-    for xc in (40.40, 49.40, 55.00):
-        out.append(rect_cad(xc - 0.70, xc + 0.70, 16.85 + 0.32, 16.85 + 0.77, "#115e59", "#2dd4bf", 0.7, rx=1))
-        out.append(rect_cad(xc - 0.70, xc + 0.70, 16.85 - 0.77, 16.85 - 0.32, "#115e59", "#2dd4bf", 0.7, rx=1))
-        out.append(rect_cad(xc - 0.70, xc + 0.70,  7.75 + 0.32,  7.75 + 0.77, "#115e59", "#2dd4bf", 0.7, rx=1))
-        out.append(rect_cad(xc - 0.70, xc + 0.70,  7.75 - 0.77,  7.75 - 0.32, "#115e59", "#2dd4bf", 0.7, rx=1))
-    out.append(rect_cad(47.80 - 0.77, 47.80 - 0.32, 13.20, 14.50, "#115e59", "#22d3ee", 0.8, rx=1))
-    out.append(rect_cad(47.80 + 0.32, 47.80 + 0.77, 13.20, 14.50, "#115e59", "#22d3ee", 0.8, rx=1))
-    out.append(f'<text x="{bx(51.80):.1f}" y="{by(17.50):.1f}" fill="#fca5a5" font-size="7.4" font-weight="800" text-anchor="middle">BAT+ (R1 LEG)</text>')
+    # 6. v7.3 DRC 46 Shallow 0.40 mm Recessed Floor Grooves & Nests (ZERO protruding snap-saddles or thin walls!)
+    out.append(rect_cad(38.40, 57.20, 16.45, 17.25, "#062c2b", "#14b8a6", 0.9, rx=2, dash="4,3", op=0.85))
+    out.append(rect_cad(39.20, 57.20,  7.40,  8.15, "#062c2b", "#14b8a6", 0.9, rx=2, dash="4,3", op=0.85))
+    out.append(rect_cad(47.40, 48.20, 11.60, 15.35, "#062c2b", "#22d3ee", 0.9, rx=2, dash="3,2", op=0.85))
+    out.append(rect_cad(37.70, 42.50,  8.50, 13.30, "#072636", "#38bdf8", 0.9, rx=3, dash="4,3", op=0.85))
+    out.append(rect_cad(44.10, 47.00, 12.10, 16.70, "#072636", "#38bdf8", 0.9, rx=2, dash="4,3", op=0.85))
+    out.append(f'<text x="{bx(53.40):.1f}" y="{by(17.50):.1f}" fill="#fca5a5" font-size="7.4" font-weight="800" text-anchor="middle">BAT+ (R1 LEG)</text>')
     out.append(f'<text x="{bx(55.40):.1f}" y="{by(6.25):.1f}" fill="#e2e8f0" font-size="7.4" font-weight="800" text-anchor="middle">GND (R2 LEG)</text>')
 
     # 7. CONTINUOUS WRAPPED R1/R2 STEEL RAILS + Q1 & R3 REAL STEEL LEGS
@@ -511,12 +501,12 @@ def build_empty_lid_panel(ox=805, oy=318, s=11.6):
         rect_cad(3.20, 59.80, -17.70, 17.50, "#0a1622", "#334155", 1.4, rx=10),
         rect_cad(38.00, 59.20, -10.60, 16.00, "rgba(34,197,94,0.09)", "#22c55e", 1.8, rx=14, dash="7,4"),
         f'<text x="{lx(48.60):.1f}" y="{ly(16.70):.1f}" fill="#86efac" font-size="8.6" font-weight="800" text-anchor="middle">'
-        f'564 mm² PADDLE (21.2 × 26.6 mm · 0.3 mm off SW1 Y!)</text>',
+        f'564 mm² PADDLE (21.2 × 26.6 mm · 0.1 mm off SW1 Y!)</text>',
         rect_cad(38.00, 41.40, 11.60, 16.00, "rgba(56,189,248,0.22)", "#38bdf8", 1.0, rx=2),
         rect_cad(38.00, 41.40, -10.60, -6.20, "rgba(56,189,248,0.22)", "#38bdf8", 1.0, rx=2),
-        f'<circle cx="{lx(51.20):.1f}" cy="{ly(3.00):.1f}" r="{1.80*s:.1f}" fill="#22c55e" stroke="#bbf7d0" stroke-width="2.0"/>',
-        f'<text x="{lx(51.20):.1f}" y="{ly(3.00)-26:.1f}" fill="#bbf7d0" font-size="9.5" font-weight="800" text-anchor="middle">Ø3.6 mm SOLID NUB</text>',
-        f'<text x="{lx(51.20):.1f}" y="{ly(3.00)+34:.1f}" fill="#86efac" font-size="8.4" font-weight="700" text-anchor="middle">0.22 mm free travel → SW1</text>',
+        f'<circle cx="{lx(51.20):.1f}" cy="{ly(2.80):.1f}" r="{1.80*s:.1f}" fill="#22c55e" stroke="#bbf7d0" stroke-width="2.0"/>',
+        f'<text x="{lx(51.20):.1f}" y="{ly(2.80)-26:.1f}" fill="#bbf7d0" font-size="9.5" font-weight="800" text-anchor="middle">Ø3.6 mm SOLID NUB</text>',
+        f'<text x="{lx(51.20):.1f}" y="{ly(2.80)+34:.1f}" fill="#86efac" font-size="8.4" font-weight="700" text-anchor="middle">0.22 mm free travel → SW1</text>',
         f'<circle cx="{lx(40.08):.1f}" cy="{ly(-13.00):.1f}" r="{1.10*s:.1f}" fill="rgba(250,204,21,0.25)" stroke="#facc15" stroke-width="1.3"/>',
         f'<text x="{lx(40.08):.1f}" y="{ly(-15.50):.1f}" fill="#fde047" font-size="7.6" font-weight="700" text-anchor="middle">CHG1 LED</text>',
         f'<circle cx="{lx(28.40):.1f}" cy="{ly(-13.00):.1f}" r="{1.10*s:.1f}" fill="rgba(56,189,248,0.25)" stroke="#38bdf8" stroke-width="1.3"/>',
@@ -541,16 +531,16 @@ def build_populated_svg():
   {build_base_panel()}
   {build_empty_lid_panel()}
   <rect x="30" y="576" width="1505" height="134" rx="10" fill="#0f172a" stroke="#334155" stroke-width="1.4"/>
-  <text x="50" y="598" fill="#38bdf8" font-size="12.5" font-weight="800">v7.2 OPEN-BENCH SOLDER CHEAT SHEET (ZERO EXTRA BUS WIRES · R1 &amp; R2 OWN UNCLIPPED LEGS ARE THE BAT+ &amp; GND RAILS)</text>
+  <text x="50" y="598" fill="#38bdf8" font-size="12.5" font-weight="800">v7.3 OPEN-WORKROOM SOLDER CHEAT SHEET (DRC 46 ZERO SNAP-OFF NUBS · WRAPPED R1/R2 RAILS IN 0.40 mm FLOOR GROOVES)</text>
   <text x="50" y="619" fill="#fca5a5" font-size="11" font-weight="700">BAT+ Rail (= R1 right leg):</text>
-  <text x="235" y="619" fill="#e2e8f0" font-size="11">R1 right leg (21.6 mm) wraps 90° UP &amp; LEFT through 3 saddles → B1 = LiPo RED+ &amp; XIAO BAT+  |  B2 = 1034 Motor M+  |  B3 = D1-K silver endcap (direct!)</text>
+  <text x="235" y="619" fill="#e2e8f0" font-size="11">R1 right leg (21.6 mm) wraps 90° UP &amp; LEFT along 0.40 mm floor groove → B1 = LiPo RED+ &amp; XIAO BAT+  |  B2 = 1034 Motor M+  |  B3 = D1-K endcap (direct!)</text>
   <text x="50" y="639" fill="#cbd5e1" font-size="11" font-weight="700">GND Rail (= R2 right leg):</text>
-  <text x="235" y="639" fill="#e2e8f0" font-size="11">R2 right leg (23.6 mm) wraps 90° DN &amp; LEFT through 3 saddles → G1 = LiPo BLK- &amp; XIAO GND  |  G2 = XIAO BAT-  |  G3 = Q1-E (90° DN)  |  G4 = SW1 &amp; MK1 GND</text>
+  <text x="235" y="639" fill="#e2e8f0" font-size="11">R2 right leg (23.6 mm) wraps 90° DN &amp; LEFT along 0.40 mm floor groove → G1 = LiPo BLK- &amp; XIAO GND  |  G2 = XIAO BAT-  |  G3 = Q1-E (90° DN)  |  G4 = SW1 &amp; MK1 GND</text>
   <text x="50" y="659" fill="#f9a8d4" font-size="11" font-weight="700">Q1-C Leg &amp; Haptic Drive:</text>
   <text x="235" y="659" fill="#e2e8f0" font-size="11">M1 = 1034 M- wire on Q1-C open 1.8 mm bare leg  |  M2 = D1-A bottom endcap resting DIRECTLY on Q1-C leg  |  Q1-B lap-soldered flat to R3-L  |  H1 = R3-R → XIAO D10</text>
   <text x="50" y="679" fill="#7dd3fc" font-size="11" font-weight="700">Sense / Button / Mic:</text>
-  <text x="235" y="679" fill="#e2e8f0" font-size="11">A0 = R1 left steel leg bent 90° DOWN into clamp (R2-L + XIAO D0 cyan)  |  S1 = SW1 bot-left → XIAO D1  |  MK1 pads-UP: L/R→GND, VDD→D5, SD→D4, WS→D3, SCK→D2</text>
-  <text x="50" y="698" fill="#86efac" font-size="10.8" font-weight="700">BENCH ORDER: Pre-solder flat 30 AWG BAT+/BAT- under XIAO → Snap 2 copper rails → Seat all parts in P2 → Bend &amp; solder bare metal legs → Smoke test + test OPEN → Snap empty Lid!</text>
+  <text x="235" y="679" fill="#e2e8f0" font-size="11">A0 = R1 left steel leg bent 90° DOWN in 0.40 mm floor groove (R2-L + XIAO D0 cyan)  |  S1 = SW1 bot-left → XIAO D1  |  MK1 pads-UP: L/R→GND, VDD→D5, SD→D4, WS→D3, SCK→D2</text>
+  <text x="50" y="698" fill="#86efac" font-size="10.8" font-weight="700">BENCH ORDER: Pre-solder XIAO BAT+/BAT- → Pre-tack Q1/D1/R1–R3 flat ladder on painter's tape (or build straight in open recessed bay!) → Drop in P2 → Smoke test + test OPEN → Snap empty Lid!</text>
 </svg>'''
 
 
@@ -623,7 +613,7 @@ def build_wiring_guide_html(pop_svg: str, macro_svg: str) -> str:
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ArmoryClicker v7.2 — Open-Bench Build &amp; Wiring Guide</title>
+  <title>ArmoryClicker v7.3 — Open-Bench Build &amp; Wiring Guide</title>
   <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
   <style>
     .svg-card {{ cursor: zoom-in; }}
@@ -638,10 +628,10 @@ def build_wiring_guide_html(pop_svg: str, macro_svg: str) -> str:
   <main class="max-w-5xl mx-auto px-3 sm:px-5 py-5 space-y-5">
     <header class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
       <div>
-        <div class="text-xs font-semibold uppercase tracking-wider text-sky-400">ArmoryClicker Rev v7.2 · Wrapped R1/R2 Self-Rail Flat-Bar</div>
+        <div class="text-xs font-semibold uppercase tracking-wider text-sky-400">ArmoryClicker Rev v7.3 · DRC 46 Anti-Fragile Open-Workroom Flat-Bar</div>
         <h1 class="text-xl sm:text-2xl font-extrabold mt-0.5">Open-Bench Build &amp; Wiring Manual</h1>
         <p class="text-xs sm:text-sm text-[var(--muted-foreground)] mt-1">
-          63.0 × 41.0 × 12.25 mm · 100% electronics in P2 Base · <strong>ZERO wires in P1 Lid</strong> · <strong>ZERO separate bus wires</strong> (unclipped R1/R2 legs form BAT+ &amp; GND rails).
+          63.0 × 41.0 × 12.25 mm · 100% electronics in P2 Base · <strong>ZERO wires in P1 Lid</strong> · <strong>ZERO protruding snap-off nubs</strong> (0.40 mm recessed floor tracks + wrapped R1/R2 steel rails).
         </p>
       </div>
       <div class="flex items-center gap-2 no-print">
@@ -659,27 +649,27 @@ def build_wiring_guide_html(pop_svg: str, macro_svg: str) -> str:
         <h2 class="text-sm sm:text-base font-bold">1. Populated P2 Base &amp; Empty P1 Lid — Open-Bench Assembly Map</h2>
         <span class="text-xs text-emerald-400 font-semibold">Right-Handed · 1-on-1 Wetted Fillets</span>
       </div>
-      <div class="svg-card p-2 bg-[#020617]" data-title="ArmoryClicker v7.1 — Populated P2 Base &amp; Empty P1 Lid">
+      <div class="svg-card p-2 bg-[#020617]" data-title="ArmoryClicker v7.3 — Populated P2 Base &amp; Empty P1 Lid">
         {pop_svg}
       </div>
-      <div class="px-4 py-1.5 bg-[var(--background)]/60 border-t border-[var(--border)] text-xs text-[var(--muted-foreground)] flex justify-between">
+      <div class="px-4 py-1.5 bg-[var(--background)]/60 border-t border-[var(--border)] text-xs text-[var(--muted-foreground)] flex flex-wrap justify-between gap-x-3 gap-y-0.5">
         <span>Tap diagram to zoom full-screen</span>
-        <span>Zero loose scraps: D1 bridges BAT+ bar directly onto Q1-C steel leg</span>
+        <span>DRC 46 wide-open floor workroom: zero fragile nubs, 0.40 mm recessed nests</span>
       </div>
     </section>
 
     <!-- 2. 4x Macro Close-Up of Q1 (2N2222) + D1 (SMA) + R1-R3 -->
     <section class="bg-[var(--card)] border border-[var(--border)] rounded-xl overflow-hidden">
       <div class="px-4 py-2.5 border-b border-[var(--border)] flex items-center justify-between gap-2">
-        <h2 class="text-sm sm:text-base font-bold">2. 4× Macro Close-Up — Real 2N2222 Steel Legs, Vertical D1 &amp; Bus Bars</h2>
+        <h2 class="text-sm sm:text-base font-bold">2. 4× Macro Close-Up — Real 2N2222 Steel Legs, Vertical D1 &amp; Wrapped R1/R2 Rails</h2>
         <span class="text-xs text-sky-400 font-semibold">Exact 1.27 mm Pitch &amp; Bend Geometry</span>
       </div>
-      <div class="svg-card p-2 bg-[#020617]" data-title="4× Macro Real-Metal Assembly: Q1 (2N2222) + D1 (SMA) + R1–R3">
+      <div class="svg-card p-2 bg-[#020617]" data-title="4× Macro Real-Metal Assembly: Q1 (2N2222) + D1 (SMA) + Wrapped R1–R3">
         {macro_svg}
       </div>
-      <div class="px-4 py-1.5 bg-[var(--background)]/60 border-t border-[var(--border)] text-xs text-[var(--muted-foreground)] flex justify-between">
+      <div class="px-4 py-1.5 bg-[var(--background)]/60 border-t border-[var(--border)] text-xs text-[var(--muted-foreground)] flex flex-wrap justify-between gap-x-3 gap-y-0.5">
         <span>Tap to inspect every stripped wire tip, steel bend, and solder fillet</span>
-        <span>Every joint sits flat on metal before iron touches it</span>
+        <span>Zero protruding fences — tack flat in bay or pre-tack on painter's tape</span>
       </div>
     </section>
 
@@ -692,8 +682,8 @@ def build_wiring_guide_html(pop_svg: str, macro_svg: str) -> str:
           <div><div class="font-bold">RED / BLK (30 AWG FEP)</div><div class="text-[var(--muted-foreground)]">Power: BAT+ (3.7–4.2 V) &amp; GND</div></div>
         </div>
         <div class="p-2.5 rounded-lg border border-[var(--border)] flex items-center gap-2.5">
-          <span class="w-5 h-5 rounded bg-amber-600 shrink-0 border border-white/20"></span>
-          <div><div class="font-bold">BARE COPPER (24 AWG)</div><div class="text-[var(--muted-foreground)]">Only 2 straight snapped rails (BAT+, GND)</div></div>
+          <span class="w-5 h-5 rounded bg-slate-400 shrink-0 border border-white/20"></span>
+          <div><div class="font-bold">R1 / R2 UNCLIPPED LEGS</div><div class="text-[var(--muted-foreground)]">Bare steel 1/4W leads wrapped into BAT+ &amp; GND floor grooves</div></div>
         </div>
         <div class="p-2.5 rounded-lg border border-[var(--border)] flex items-center gap-2.5">
           <span class="w-5 h-5 rounded bg-teal-500 shrink-0 border border-white/20"></span>
@@ -717,7 +707,7 @@ def build_wiring_guide_html(pop_svg: str, macro_svg: str) -> str:
       <div class="svg-card p-2 bg-[#0b1220]" data-title="Polarity &amp; Orientation Cards (Q1, D1, R1–R3, MK1, SW1)">
         {pol_svg}
       </div>
-      <div class="px-4 py-1.5 bg-[var(--background)]/60 border-t border-[var(--border)] text-xs text-[var(--muted-foreground)] flex justify-between">
+      <div class="px-4 py-1.5 bg-[var(--background)]/60 border-t border-[var(--border)] text-xs text-[var(--muted-foreground)] flex flex-wrap justify-between gap-x-3 gap-y-0.5">
         <span>Tap card to zoom full-screen</span>
         <span>SW1 uses the 6 mm stem from Box 1 kit (NOT 5 mm!)</span>
       </div>
@@ -728,31 +718,31 @@ def build_wiring_guide_html(pop_svg: str, macro_svg: str) -> str:
       <h2 class="text-sm sm:text-base font-bold">5. Step-by-Step Open-Bench Build Checklist (Zero Lid Folding!)</h2>
       <div class="space-y-2 text-xs sm:text-sm">
         <label class="flex items-start gap-2.5 p-2.5 rounded-lg border border-[var(--border)] cursor-pointer">
-          <input type="checkbox" data-step="v71-1" class="mt-0.5 accent-emerald-500" />
-          <span><strong>Phase 1 — Bench Prep (Off Print):</strong> Pre-solder flat <code>30 AWG</code> FEP leads (<code>30 mm</code> RED to <code>BAT+</code>, <code>28 mm</code> BLK to <code>BAT-</code>) onto the XIAO underside pointing north. Bridge <code>L/R → GND</code> on <code>INMP441</code>. Clip the 2 right legs off a <strong><code>6 mm</code> stem</strong> switch (Box 1) and bend its 2 left legs flat. Pre-bend <code>Q1</code>'s bottom <code>E</code> leg <code>90°</code> down at <code>1.5 mm</code> (keep <code>C</code> dead straight, <code>4.2 mm</code> long; nudge <code>B</code> down slightly to meet <code>R3</code>).</span>
+          <input type="checkbox" data-step="v73-1" class="mt-0.5 accent-emerald-500" />
+          <span><strong>Phase 1 — Bench Prep (Off Print):</strong> Pre-solder flat <code>30 AWG</code> FEP leads (<code>30 mm</code> RED to <code>BAT+</code>, <code>28 mm</code> BLK to <code>BAT-</code>) onto the XIAO underside pointing north. Bridge <code>L/R → GND</code> on <code>INMP441</code>. Clip the 2 right legs off a <strong><code>6 mm</code> stem</strong> switch (Box 1) and bend its 2 left legs flat. Pre-bend <code>Q1</code>'s bottom <code>E</code> leg <code>90°</code> down at <code>1.5 mm</code> (keep <code>C</code> dead straight, <code>4.2 mm</code> long; nudge <code>B</code> slightly down to meet <code>R3</code>).</span>
         </label>
         <label class="flex items-start gap-2.5 p-2.5 rounded-lg border border-[var(--border)] cursor-pointer">
-          <input type="checkbox" data-step="v71-2" class="mt-0.5 accent-emerald-500" />
-          <span><strong>Phase 2 — Wrap R1 &amp; R2 Unclipped Right Legs Into BAT+ &amp; GND Rails:</strong> Do NOT clip <code>R1</code> or <code>R2</code>'s right legs! Drop <code>R1 (220 kΩ)</code> into its top cradle, bend its right leg <code>90°</code> UP at <code>X=56.8</code> then <code>90°</code> LEFT (`21.6 mm` total) and snap it straight into the 3 <code>BAT+</code> floor saddles (bend its left leg <code>90°</code> DOWN into the <code>A0</code> clamp). Drop <code>R2 (220 kΩ)</code> into its middle cradle, bend its right leg <code>90°</code> DOWN at <code>X=56.8</code> then <code>90°</code> LEFT (`23.6 mm` total) and snap it straight into the 3 <code>GND</code> floor saddles! (Zero separate copper bus wire needed!)</span>
+          <input type="checkbox" data-step="v73-2" class="mt-0.5 accent-emerald-500" />
+          <span><strong>Phase 2 — Wrap R1 &amp; R2 Unclipped Right Legs Into Recessed Floor Grooves:</strong> Do NOT clip <code>R1</code> or <code>R2</code>'s right legs! Drop <code>R1 (220 kΩ)</code> into its shallow <code>0.40 mm</code> top floor nest, bend its right leg <code>90°</code> UP at <code>X=56.8</code> then <code>90°</code> LEFT (<code>21.6 mm</code> total) straight along the recessed <code>BAT+</code> groove (bend its left leg <code>90°</code> DOWN into the recessed <code>A0</code> groove). Drop <code>R2 (220 kΩ)</code> into its middle nest, bend its right leg <code>90°</code> DOWN at <code>X=56.8</code> then <code>90°</code> LEFT (<code>23.6 mm</code> total) straight along the recessed <code>GND</code> groove. <em>Pro tip:</em> because the bay has zero protruding plastic fences, you can either solder flat right in the recessed floor nests OR pre-tack the 5-part <code>Q1/D1/R1–R3</code> mini-ladder on blue painter's tape on your desk and drop it straight in!</span>
         </label>
         <label class="flex items-start gap-2.5 p-2.5 rounded-lg border border-[var(--border)] cursor-pointer">
-          <input type="checkbox" data-step="v71-3" class="mt-0.5 accent-emerald-500" />
-          <span><strong>Phase 3 — Seat Hardware Flat in P2 Base:</strong> Feed XIAO's <code>BAT+/BAT-</code> wires under the monolithic <code>+Y</code> backstop arch and tack XIAO on its 4 piers. Drop <code>1034</code> motor in center pocket (leads right), <code>INMP441</code> pads-UP in south-right cup (<code>GND</code> top-left), <code>SW1</code> upright in cradle, and <code>Q1</code> flat UP in its cradle (legs pointing right: <code>C</code> straight out, <code>E</code> resting directly on <code>GND</code> rail).</span>
+          <input type="checkbox" data-step="v73-3" class="mt-0.5 accent-emerald-500" />
+          <span><strong>Phase 3 — Seat Modules Flat in P2 Base:</strong> Feed XIAO's <code>BAT+/BAT-</code> wires under the monolithic <code>+Y</code> backstop arch and seat XIAO onto its 4 wall-fused corner ledges. Peel &amp; press <code>1034</code> motor into its center <code>0.40 mm</code> pocket (leads exiting wide-open East side), drop <code>INMP441</code> pads-UP in south-right cup (<code>GND</code> top-left), seat <code>SW1</code> upright in its sturdy <code>1.20 mm</code> cradle, and set <code>Q1</code> flat UP in its anti-roll <code>0.40 mm</code> floor nest.</span>
         </label>
         <label class="flex items-start gap-2.5 p-2.5 rounded-lg border border-[var(--border)] cursor-pointer">
-          <input type="checkbox" data-step="v71-4" class="mt-0.5 accent-emerald-500" />
-          <span><strong>Phase 4 — Direct Leg-to-Rail &amp; Vertical D1 Soldering (See 4× Macro!):</strong> Solder <code>Q1-E → G3</code> on <code>GND</code> rail. Drop vertical <code>D1</code> (silver <code>K</code> stripe TOP) between its W/E rails so <code>K</code> rests on <code>BAT+</code> rail and <code>A</code> rests right on top of <code>Q1-C</code>'s straight steel leg — solder <code>B3 (D1-K)</code> and <code>M2 (D1-A on Q1-C)</code>. Solder <code>1034 M+ → B2</code> and <code>1034 M- → M1</code> (the open <code>1.8 mm</code> span of <code>Q1-C</code> left of <code>D1</code>).</span>
+          <input type="checkbox" data-step="v73-4" class="mt-0.5 accent-emerald-500" />
+          <span><strong>Phase 4 — Direct Leg-to-Rail &amp; Vertical D1 Soldering (See 4× Macro!):</strong> Solder <code>Q1-E → G3</code> on <code>R2</code>'s wrapped <code>GND</code> rail. Drop vertical <code>D1</code> (silver <code>K</code> stripe TOP) into its <code>0.40 mm</code> floor trough so <code>K</code> rests on <code>R1</code>'s <code>BAT+</code> rail and <code>A</code> rests directly on <code>Q1-C</code>'s straight steel leg — solder <code>B3 (D1-K)</code> and <code>M2 (D1-A on Q1-C)</code>. Solder <code>1034 M+ → B2</code> and <code>1034 M- → M1</code> (the open <code>1.8 mm</code> span of <code>Q1-C</code> left of <code>D1</code>).</span>
         </label>
         <label class="flex items-start gap-2.5 p-2.5 rounded-lg border border-[var(--border)] cursor-pointer">
-          <input type="checkbox" data-step="v71-5" class="mt-0.5 accent-emerald-500" />
-          <span><strong>Phase 5 — Flat Resistors (Zero Crossings!) &amp; Short Signal Wires:</strong> Drop <code>R1 (220 kΩ)</code> (bend right leg <code>90°</code> UP onto <code>BAT+</code> at <code>B4</code>; bend left leg <code>90°</code> DOWN into the <code>A0</code> snap-clamp), <code>R2 (220 kΩ)</code> (left leg onto <code>R1</code>'s clamped <code>A0</code> leg, right leg <code>90°</code> DOWN onto <code>GND</code> at <code>G5</code>), and <code>R3 (330 Ω)</code> (left leg lap-soldered flat to <code>Q1-B</code>, right leg to <code>XIAO D10</code> yellow at <code>H1</code>). Run <code>D0 → A0-2</code>, <code>D1 → S1</code>, <code>SW1-G → G4</code>, <code>XIAO GND → G1</code>, and 4 short <code>28 AWG</code> enamel mic leads (<code>D5/D4/D3/D2</code>) + <code>MK1 GND → G4</code>.</span>
+          <input type="checkbox" data-step="v73-5" class="mt-0.5 accent-emerald-500" />
+          <span><strong>Phase 5 — Divider, R3 &amp; Short Signal Wires:</strong> Solder <code>R2-L</code> onto <code>R1-L</code> in the recessed <code>A0</code> groove (<code>A0-1</code>) and bring <code>XIAO D0</code> cyan to <code>A0-2</code>. Drop <code>R3 (330 Ω)</code> in its bottom floor nest: lap-solder <code>R3-L</code> flat to <code>Q1-B</code> and solder <code>XIAO D10</code> yellow to <code>R3-R</code> (<code>H1</code>). Run <code>D1 → S1</code>, <code>SW1-G → G4</code>, <code>XIAO GND → G1</code>, <code>XIAO BAT- → G2</code>, <code>XIAO BAT+ → B1</code>, and 4 short <code>28 AWG</code> enamel mic leads (<code>D5/D4/D3/D2</code>) + <code>MK1 GND → G4</code>.</span>
         </label>
         <label class="flex items-start gap-2.5 p-2.5 rounded-lg border border-[var(--border)] cursor-pointer">
-          <input type="checkbox" data-step="v71-6" class="mt-0.5 accent-emerald-500" />
+          <input type="checkbox" data-step="v73-6" class="mt-0.5 accent-emerald-500" />
           <span><strong>Phase 6 — Mandatory 3-Point Smoke Test (Before LiPo &amp; USB):</strong> (1) DMM Ohms <code>BAT+</code> to <code>GND</code> &gt; <code>100 kΩ</code>. (2) DMM Diode: Black on <code>BAT+</code> rail, Red on <code>Q1-C (M1)</code> reads <code>~0.55 V</code> (reverse = OL). (3) DMM Continuity across <code>XIAO D1</code> and <code>GND</code> = OL at rest, <code>&lt; 2 Ω</code> clicking <code>SW1</code>. Drop in <code>LP502030</code> and solder <code>LiPo+ → B1</code>, <code>LiPo- → G1</code>.</span>
         </label>
         <label class="flex items-start gap-2.5 p-2.5 rounded-lg border border-[var(--border)] cursor-pointer">
-          <input type="checkbox" data-step="v71-7" class="mt-0.5 accent-emerald-500" />
+          <input type="checkbox" data-step="v73-7" class="mt-0.5 accent-emerald-500" />
           <span><strong>Phase 7 — Live Open-Bench Test &amp; Snap Empty Lid:</strong> With P1 Lid STILL OFF, plug in USB-C (confirm zero XIAO movement against solid Base backstop), verify Wi-Fi / voice clip / <code>150 ms</code> haptic buzz live, then snap empty <code>P1</code> Lid straight down until side beads click!</span>
         </label>
       </div>
@@ -768,7 +758,7 @@ def build_wiring_guide_html(pop_svg: str, macro_svg: str) -> str:
   </div>
 
   <script>
-    const KEY = "armoryclicker.v71.guide.v1";
+    const KEY = "armoryclicker.v73.guide.v1";
     const cbs = Array.from(document.querySelectorAll('input[type="checkbox"][data-step]'));
     const progText = document.getElementById("prog-text");
     const progBar = document.getElementById("prog-bar");
@@ -822,10 +812,10 @@ def main():
     pop_svg = build_populated_svg()
     macro_svg = build_discrete_macro_svg()
 
-    pop_svg_p = os.path.join(ARTIFACT_DIR, "v72_populated_bench.svg")
-    pop_png_p = os.path.join(ARTIFACT_DIR, "v72_populated_bench.png")
-    mac_svg_p = os.path.join(ARTIFACT_DIR, "v72_discrete_macro.svg")
-    mac_png_p = os.path.join(ARTIFACT_DIR, "v72_discrete_macro.png")
+    pop_svg_p = os.path.join(ARTIFACT_DIR, "v73_populated_bench.svg")
+    pop_png_p = os.path.join(ARTIFACT_DIR, "v73_populated_bench.png")
+    mac_svg_p = os.path.join(ARTIFACT_DIR, "v73_discrete_macro.svg")
+    mac_png_p = os.path.join(ARTIFACT_DIR, "v73_discrete_macro.png")
     guide_p = os.path.join(ARTIFACT_DIR, "armoryclicker_v7_wiring_guide.html")
 
     with open(pop_svg_p, "w", encoding="utf-8") as f:
