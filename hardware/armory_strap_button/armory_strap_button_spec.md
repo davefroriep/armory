@@ -8,17 +8,16 @@
 
 Following live bench assembly and testing of `v5.2` (where solder buildup + `Q1`/`D1`/`R3` under `XIAO` shoved the overlapping button paddle `2 mm` out past flush, floating 3-way T/Y splices made wiring brutal, `P1` lacked a `+Y` anti-pushout back wall when open, and `1034` needed `>= 150 ms` to spin up), this revision ships **two verified builds**:
 
-1. **`ArmoryClicker v6.0` — Hand-Wired Clean-Deck + Anchored Bus-Bar Shell (`48.80 × 38.60 × 14.10 mm`, `66.90 mm` wings):**
-   - **Button isolated off `XIAO`:** Fixed roof over entire `XIAO`, moving thumb paddle strictly north (`Y = +6.30..+15.80 mm`, `21.60 × 9.50 mm`), `0.24 mm` `SW1` free travel, zero `y_rib`.
-   - **Anti-pushout built into `P1`:** All 4 `XIAO` corner piers + 2 solid `+Y` backstop walls (`Z = 7.64..12.35 mm`, open center wire gap `X = 30.2..40.2 mm`) lock `XIAO` during USB-C insertion even when `P1` is open.
-   - **Clean deck under `XIAO`:** Only `1034` coin motor sits under the south half; the north half directly beneath `BAT+/BAT-` is a `4.04 mm` completely empty canyon (`Z = 4.00..8.04 mm`).
-   - **Zero floating 3-way T/Y splices:** `R1` (`220 kΩ`), `R2` (`220 kΩ`), `R3` (`330 Ω`), and `D1` (`SMA` `M7`/`ES1J`) sit on `P1`'s wide-open former-`MK2` ceiling (`>= 1.95 mm` clear above `LP502030`) with 3 snapped bare-copper bus bars (`BAT+`, `GND`, `M-`) + `A0` post. `Q1` (`BOJACK 2N2222`, bench-verified `E-B-C` facing flat legs down) sits in `P2` North Bay next to the `SW1` stalk (`8.35 mm` headroom, 1 wire per leg).
+1. **`ArmoryClicker v6.0` — Full-Button Clean-Deck + `Q1` Detent + Bus-Bar Shell (`48.80 × 38.60 × 14.10 mm`, `66.90 mm` wings):**
+   - **Full-size chest paddle (`22.80 × 21.60 mm` = `492 mm²`):** Exact `v5.2` thumb size, flat underside (no `y_rib`), `0.24 mm` `SW1` free travel. `XIAO` drops `-0.40 mm` (glue south piers in `P1`, `P2` keeps `+Y` backstops) for **`0.91 mm` RF-can clearance** under the paddle (`0.66 mm` clicked).
+   - **100% of discrete circuitry flat inside `P1` (`+Y` former-`MK2` ceiling, zero vertical leg bends):** `Q1` (`BOJACK 2N2222`, `E-B-C` flat UP legs down) sits in a **`0.80 mm` ceiling detent** (`0.95 mm` solid roof, `+0.79 mm` clear over `4.76 mm` LiPo), horizontal `D1` (`SMA`), `R1/R2/R3`, `A0` post, and 3 snapped bare-copper bus bars (`BAT+`, `GND`, `M-`).
+   - **Clean `P2` deck (only 4 seam wires!):** `LP502030`, `1034` motor (south half only), `SW1` post, and `XIAO` backstops — north half under `BAT+`/`BAT-` is a **`3.64 mm` completely empty canyon**.
    - **Preserves `v5.2` skin ergonomics:** `1.40 mm` (80%) straight-strap gap, `R = 18.3 mm` ski-tip swept wings, `0.55 mm` skin bevel, `R = 2.00 mm` rounded belly.
 
 2. **`ArmoryClicker vX-C6` — Production JLCPCB XIAO ESP32-C6 Carrier PCB (`40.72 × 36.00 × 0.80 mm`) + Compact Enclosure (`50.00 × 42.00 × 12.20 mm`):**
    - **Reuses Seeed Studio XIAO ESP32-C6** (castellated SMD + `1.10 mm` drill PTH holes directly under underside `BAT+`/`BAT-` pads for iron soldering from the back).
    - **9 JLCPCB SMT parts (7 Basic `$0` fee + 1 Extended `MSM261S4030H0R` top-port I2S mic = `~$3` setup fee total)** — `kicad-cli pcb drc --severity-all` **0 violations, 0 unconnected items**.
-   - **Full-size `22.60 × 11.40 mm` chest paddle** on an empty removable lid (zero wires in lid!), `TS-1187A-B-A-B` switch, `-Y` chin USB-C, short `6 mm` `-Y` chin mic snorkel, **`1.90 mm` thinner than `v5.2`**, and **only 4 wires Dave solders** (`BAT+`, `BAT-`, `M+`, `M-`).
+   - **Full-size `22.60 × 21.60 mm` (`488 mm²`) chest paddle** on an empty removable lid (`1.85 mm` clear over XIAO RF shield, zero wires in lid!), `TS-1187A-B-A-B` switch, `-Y` chin USB-C, short `6 mm` `-Y` chin mic snorkel, **`1.90 mm` thinner than `v5.2`**, and **only 4 wires Dave solders** (`BAT+`, `BAT-`, `M+`, `M-`).
 
 3. **Haptic Timing Finding (`FW Rev v3.6.2`):** The `1034` coin ERM motor needs **`>= 150 ms` minimum** to spin up strongly for workout triggers (`150 ms` Single/Double/Triple tuned via `http://192.168.1.34/`). Keep OptiPlex room chime on for now while validating timing.
 

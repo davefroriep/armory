@@ -101,16 +101,16 @@ ALIGN_PINS = [
     (31.50, +1.20,  0.80),      # H2 (under XIAO, stops at Z=4.75 flush inside PCB!)
 ]
 
-# Full-Size Living-Hinge Chest Paddle (22.60 x 11.40 mm, ZERO XIAO overlap!)
+# FULL-SIZE Living-Hinge Chest Paddle (22.60 x 21.60 mm = 488 mm^2 — 1.85 mm clear over XIAO RF shield!)
 HINGE_X0 = 22.60
 PADDLE_X1 = 45.20
-PADDLE_Y0 = +5.70
+PADDLE_Y0 = -4.50
 PADDLE_Y1 = +17.10
 SLOT_GAP = 0.34
 HINGE_THICK = 0.60
-PADDLE_CORNER_R = 2.80
+PADDLE_CORNER_R = 3.20
 BTN_CX = 33.90
-BTN_CY = 0.5 * (PADDLE_Y0 + PADDLE_Y1)  # +11.40 mm
+BTN_CY = 0.5 * (PADDLE_Y0 + PADDLE_Y1)  # +6.30 mm
 
 C6 = component_lib.load("xiao_esp32_c6")
 
@@ -422,7 +422,7 @@ def build_pcb_enclosure(artifact_dir=DEFAULT_ARTIFACT_DIR):
     inlay_mated, pocket_l1, pocket_l2 = _build_pcb_text_solids()
     lm = lid_base - pocket_l1 - pocket_l2
 
-    # Full-Size Living-Hinge Chest Paddle (22.60 x 11.40 mm, ZERO XIAO overlap!)
+    # Full-Size Living-Hinge Chest Paddle (22.60 x 21.60 mm = 488 mm^2 — 1.85 mm clear over XIAO RF shield!)
     pad_outer = _rounded_rect_prism(
         HINGE_X0 - 4.0, PADDLE_X1 + SLOT_GAP, PADDLE_Y0 - SLOT_GAP, PADDLE_Y1 + SLOT_GAP,
         LID_CEIL_Z - 0.25, H_TOTAL + 0.35, PADDLE_CORNER_R + SLOT_GAP,
@@ -434,21 +434,23 @@ def build_pcb_enclosure(artifact_dir=DEFAULT_ARTIFACT_DIR):
     u_slot = (pad_outer - pad_inner).intersect(
         PosBox(HINGE_X0, PADDLE_X1 + SLOT_GAP + 1.0, PADDLE_Y0 - SLOT_GAP - 1.0, PADDLE_Y1 + SLOT_GAP + 1.0, LID_CEIL_Z - 0.30, H_TOTAL + 0.40)
     )
-    strap_w = 3.20
+    strap_w = 4.00
     hinge_relief_bot = PosBox(HINGE_X0 - 0.20, HINGE_X0 + 3.40, PADDLE_Y0, PADDLE_Y0 + strap_w, LID_CEIL_Z - 0.10, H_TOTAL - HINGE_THICK)
     hinge_relief_top = PosBox(HINGE_X0 - 0.20, HINGE_X0 + 3.40, PADDLE_Y1 - strap_w, PADDLE_Y1, LID_CEIL_Z - 0.10, H_TOTAL - HINGE_THICK)
-    slit_len = (PADDLE_Y1 - PADDLE_Y0) - 2.0 * strap_w + 0.34
+    slit_len = (PADDLE_Y1 - PADDLE_Y0) - 2.0 * strap_w  # 13.60 mm
     hinge_split = extrude(
         Plane.XY.offset(LID_CEIL_Z - 0.25) * SlotOverall(slit_len, SLOT_GAP).rotate(Axis.Z, 90.0),
         amount=(H_TOTAL - LID_CEIL_Z) + 0.65,
     ).translate((HINGE_X0 + 0.5 * SLOT_GAP, BTN_CY, 0.0))
 
-    moat_out = _rounded_rect_prism(BTN_CX - 8.20, BTN_CX + 8.20, BTN_CY - 4.20, BTN_CY + 4.20, H_TOTAL - 0.45, H_TOTAL + 0.25, 1.80)
-    moat_in = _rounded_rect_prism(BTN_CX - 7.10, BTN_CX + 7.10, BTN_CY - 3.20, BTN_CY + 3.20, H_TOTAL - 0.50, H_TOTAL + 0.35, 1.00)
-    grip1 = extrude(Plane.XY.offset(H_TOTAL - 0.45) * SlotOverall(10.0, 1.15), amount=0.70).translate((BTN_CX, BTN_CY - 1.45, 0.0))
-    grip2 = extrude(Plane.XY.offset(H_TOTAL - 0.45) * SlotOverall(10.0, 1.15), amount=0.70).translate((BTN_CX, BTN_CY + 1.45, 0.0))
+    moat_out = _rounded_rect_prism(BTN_CX - 8.20, BTN_CX + 8.20, BTN_CY - 7.80, BTN_CY + 7.80, H_TOTAL - 0.45, H_TOTAL + 0.25, 2.40)
+    moat_in = _rounded_rect_prism(BTN_CX - 7.00, BTN_CX + 7.00, BTN_CY - 6.60, BTN_CY + 6.60, H_TOTAL - 0.50, H_TOTAL + 0.35, 1.40)
+    grip_cuts = None
+    for dy in (-3.00, 0.00, +3.00):
+        g = extrude(Plane.XY.offset(H_TOTAL - 0.45) * SlotOverall(10.0, 1.35), amount=0.70).translate((BTN_CX, BTN_CY + dy, 0.0))
+        grip_cuts = g if grip_cuts is None else (grip_cuts + g)
 
-    lm = lm - u_slot - (hinge_relief_bot + hinge_relief_top) - hinge_split - (moat_out - moat_in) - grip1 - grip2
+    lm = lm - u_slot - (hinge_relief_bot + hinge_relief_top) - hinge_split - (moat_out - moat_in) - grip_cuts
 
     # Integrated Ø3.40 mm downward plunger nub over SW1 (TS-1187A-B-A-B @ 41.00, +11.40 -> 0.20 mm free travel!)
     nub = Cylinder(radius=1.70, height=(LID_CEIL_Z - SW_NUB_Z0) + 0.20, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate(

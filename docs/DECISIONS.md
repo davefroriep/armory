@@ -204,12 +204,16 @@
 - ✅ **D099** (2026-12-20) **1034 haptic motor minimum spin-up** — 1034 coin ERM motor requires >=150 ms minimum pulse for reliable workout triggers (use 150 ms as listening chime first pass; keep OptiPlex room chime on until validated)
   - Evidence: Live bench test on pod 192.168.1.34 (FW Rev v3.6.2) with Single/Double/Triple/Duration tuner
   - Files: hardware/armory_strap_button/PlatformIO/include/haptic.h
-- ✅ **D100** (2026-12-20) **ArmoryClicker v6.0 Clean-Deck + Anchored Bus-Bar shell** — Isolate moving button paddle off XIAO (Y=+6.30..+15.80), add all 4 XIAO ceiling piers + 2 +Y anti-pushout backstops inside P1, keep north half under XIAO 100% empty (4.04 mm canyon), move R1/R2/R3/D1 onto P1 ceiling with 3 snapped bare-Cu bus bars (BAT+/GND/M-) eliminating 3-way T/Y splices, and move Q1 (BOJACK 2N2222 E-B-C) to P2 North Bay
+- ♻️ **D100** (2026-12-20) **ArmoryClicker v6.0 Clean-Deck + Anchored Bus-Bar shell** — Isolate moving button paddle off XIAO (Y=+6.30..+15.80), add all 4 XIAO ceiling piers + 2 +Y anti-pushout backstops inside P1, keep north half under XIAO 100% empty (4.04 mm canyon), move R1/R2/R3/D1 onto P1 ceiling with 3 snapped bare-Cu bus bars (BAT+/GND/M-) eliminating 3-way T/Y splices, and move Q1 (BOJACK 2N2222 E-B-C) to P2 North Bay
   - Evidence: Gate 4 verify_cad_kernel.py 100% PASS (0.000000 mm^3 interference), Gate 5 BRep inspected, DRC 45 wiring guide PASS
   - Files: hardware/armory_strap_button/scripts/build_armoryclicker_v6_cad.py, hardware/armory_strap_button/models/armoryclicker_v6_front.step, hardware/armory_strap_button/models/armoryclicker_v6_backplate.step
 - ✅ **D101** (2026-12-20) **ArmoryClicker vX-C6 JLCPCB XIAO carrier PCB + 12.2mm enclosure** — Production 0.80 mm 2-layer FR-4 carrier reusing Seeed XIAO ESP32-C6 (1.10 mm PTH holes for underside BAT+/BAT-), 9 JLCPCB SMT parts (7 Basic + 1 Extended MSM261S4030H0R top-port I2S mic), full-size 22.6x11.4 mm paddle on empty removable lid, USB-C on -Y chin, only 4 hand-soldered wires
   - Evidence: kicad-cli pcb drc --severity-all --exit-code-violations: 0 violations, 0 unconnected items; Gerbers/BOM/CPL exported
   - Files: hardware/armory_strap_button/jlcpcb_c6_carrier/build_c6_carrier_pcb.py, hardware/armory_strap_button/jlcpcb_c6_carrier/build_c6_carrier_cad.py, hardware/armory_strap_button/jlcpcb_c6_carrier/jlcpcb_output/gerbers.zip
+- ✅ **D102** (2026-12-20) **Full-size paddles restored on v6.0 & vX-C6 + Q1 ceiling detent** — Restored full-size chest button paddles (v6.0: 22.8x21.6 mm = 492 mm^2, XIAO dropped -0.40 mm for 0.91 mm RF-can gap; vX-C6: 22.6x21.6 mm = 488 mm^2, 1.85 mm RF-can gap, PCB untouched). Moved Q1 (BOJACK 2N2222 E-B-C) into 0.80 mm ceiling detent in P1 (0.95 mm roof, +0.79 mm over LiPo) so 100% of v6.0 discrete circuitry lays flat in P1 with zero vertical leg bends and only 4 seam wires to P2.
+  - Evidence: Both Gate 4 verify_cad_kernel.py 100% PASS (0.000000 mm^3 interference), Gate 5 BRep inspected, DRC 45 wiring guide PASS
+  - Files: hardware/armory_strap_button/scripts/build_armoryclicker_v6_cad.py, hardware/armory_strap_button/jlcpcb_c6_carrier/build_c6_carrier_cad.py, hardware/armory_strap_button/scripts/render_v6_blueprint.py
+  - Supersedes: D100
 
 ## clips
 

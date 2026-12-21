@@ -74,7 +74,7 @@ Y_MIN = -0.5 * ENC_W            # -19.30 mm
 Y_MAX = +0.5 * ENC_W            # +19.30 mm
 CORNER_R = 6.50
 LID_PEBBLE_CHAMFER = 1.65
-LID_PEBBLE_FILLET_R = 2.60
+LID_PEBBLE_FILLET_R = 2.00
 OUTER_Z0_CHAMFER = 0.90
 
 WALL_X_L = 4.30
@@ -116,10 +116,10 @@ MIC_WALL = 1.00
 MIC_CX = 13.80
 MIC_CY_MK1 = -7.90              # Cup outer edge ends at Y = +0.30 mm
 
-# XIAO ESP32-C6 inside P1 Front Housing (components UP toward P1 roof, belly_down=False)
+# XIAO ESP32-C6 inside P1 Front Housing (dropped -0.40 mm for full RF-can headroom under full-size paddle!)
 C6 = component_lib.load("xiao_esp32_c6")
 C6_FRONT = dict(C6)
-C6_FRONT["pier_height_mm"] = 3.46
+C6_FRONT["pier_height_mm"] = 3.86
 XIAO_CLR = float(C6["pocket_clearance_xy_mm"])  # 0.22 mm
 XIAO_L = float(C6["length"])                    # 20.955 mm
 XIAO_W = float(C6["width"])                     # 17.78 mm
@@ -130,8 +130,8 @@ XIAO_FR = component_lib.place(
 )
 XIAO_BX0, XIAO_BY0, XIAO_BX1, XIAO_BY1 = XIAO_FR["bbox"]  # [26.32, -16.38, 44.10, +4.575]
 XIAO_CEIL_Z = POD_Z0 + 10.10    # 13.10 mm
-XIAO_PCB_TOP_Z = POD_Z0 + 6.64  # 9.64 mm
-XIAO_PCB_BOT_Z = POD_Z0 + 5.04  # 8.04 mm
+XIAO_PCB_TOP_Z = POD_Z0 + 6.24  # 9.24 mm (gives 0.91 mm clear above RF shield can under paddle!)
+XIAO_PCB_BOT_Z = POD_Z0 + 4.64  # 7.64 mm (3.64 mm empty canyon under BAT+/BAT-!)
 
 # 1034 Coin Haptic Motor in P2 Chest Backplate (ONLY component under XIAO!)
 HAPTIC_CX = XIAO_CX             # 35.21 mm
@@ -139,33 +139,33 @@ HAPTIC_CY = -10.90              # Pocket Y=-16.20..-5.60
 HAPTIC_POCKET_D = 10.60
 HAPTIC_RECESS = 0.40            # Leaves 0.60 mm solid PETG chest floor
 
-# Isolated Living-Hinge Button Paddle — COMPLETELY NORTH OF XIAO (Y=+6.30..+15.80, ZERO overlap!)
+# FULL-SIZE Living-Hinge Button Paddle (22.80 x 21.60 mm = 492 mm^2, flat underside, NO y_rib!)
 HINGE_X0 = 22.20
 SLOT_GAP = 0.34
 HINGE_THICK = 0.60              # 3 layers @ 0.20 mm
-PADDLE_Y0 = 6.30
+PADDLE_Y0 = -7.00
 PADDLE_Y1 = 15.80
 PADDLE_X1 = 43.80
-PADDLE_CORNER_R = 2.60
+PADDLE_CORNER_R = 3.20
 BTN_CX = 33.40
-BTN_CY = 0.5 * (PADDLE_Y0 + PADDLE_Y1)  # +11.05 mm
+BTN_CY = 0.5 * (PADDLE_Y0 + PADDLE_Y1)  # +4.40 mm
 
 SW_BODY_W = 6.05
 SW_CRADLE_CLR = 0.14
 SW_HALF_C = 0.5 * (SW_BODY_W + 2.0 * SW_CRADLE_CLR)  # 3.165 mm
 SW_CX = 38.60
-SW_CY = BTN_CY                  # +11.05 mm
+SW_CY = 10.90
 SW_STEM_TIP_Z = POD_Z0 + 4.24   # 7.24 mm
 SW_PLUNGER_TOP_Z = POD_Z0 + 4.00  # 7.00 mm (0.24 mm free travel!)
 
-# P2 North Bay Q1 (BOJACK 2N2222 E-B-C, laid flat, legs pointing -X toward DIV1 open notch!)
-Q1_X0, Q1_X1 = 27.60, 32.60
-Q1_Y0, Q1_Y1 = 8.45, 13.45
-RAIL_W = 0.60
+# P1 Former-MK2 Deck: Q1 (BOJACK 2N2222 E-B-C) in 0.80 mm ceiling detent (0.95 mm roof, +0.79 mm over LiPo!)
+Q1_X0, Q1_X1 = 16.00, 20.80
+Q1_Y0, Q1_Y1 = 5.80, 10.60      # Strictly north of text inlay Y <= +5.39 mm!
+Q1_DETENT_DEPTH = 0.80          # Z=12.35..13.15 (leaves 0.95 mm solid roof @ 13.15..14.10)
+RAIL_W = 0.55
 P2_RAIL_TOP_Z = FLOOR_Z + 1.50  # 5.50 mm
 
 # P1 Ceiling Bus-Bar & Discrete Component Deck (+Y Bay 1, former MK2 zone)
-# All features hang down from LID_CEIL_Z=12.35 to >= 10.95 (>= 1.95 mm clear above LP502030 top @ 9.00!)
 P1_CRADLE_Z0 = LID_CEIL_Z - 1.40   # 10.95 mm
 P1_SADDLE_Z0 = LID_CEIL_Z - 1.20   # 11.15 mm
 BUS_SLOT_W = 0.64                  # Snaps 0.55 mm clipped 1/4W resistor lead / 22-24 AWG solid Cu
@@ -493,8 +493,8 @@ def _add_v6_mk1_cup_proud_pads(lid_mated, lid_ceil_z, h_total, hull_clip, clr_ou
     return lid_mated
 
 
-def _add_v6_isolated_paddle_and_sw1(lid_mated, lid_ceil_z, h_total):
-    """Isolated 21.60 x 9.50 mm living-hinge paddle STRICTLY NORTH of XIAO (Y=+6.30..+15.80, ZERO overlap!)."""
+def _add_v6_full_paddle_and_sw1(lid_mated, lid_ceil_z, h_total):
+    """Full-size 22.80 x 21.60 mm (492 mm^2) split-bridge paddle + 0.60 mm hinge + flat underside (NO y_rib) + SW1."""
     pad_outer = _rounded_rect_prism(
         HINGE_X0 - 4.0, PADDLE_X1 + SLOT_GAP, PADDLE_Y0 - SLOT_GAP, PADDLE_Y1 + SLOT_GAP,
         lid_ceil_z - 0.25, h_total + 0.35, PADDLE_CORNER_R + SLOT_GAP,
@@ -511,8 +511,7 @@ def _add_v6_isolated_paddle_and_sw1(lid_mated, lid_ceil_z, h_total):
         )
     )
 
-    # Two 2.80 mm outer living-hinge straps (0.60 mm = 3 layers), 3.90 mm center slit
-    strap_w = 2.80
+    strap_w = 4.00
     hinge_relief_bot = PosBox(
         HINGE_X0 - 0.20, HINGE_X0 + 3.40,
         PADDLE_Y0, PADDLE_Y0 + strap_w,
@@ -523,25 +522,22 @@ def _add_v6_isolated_paddle_and_sw1(lid_mated, lid_ceil_z, h_total):
         PADDLE_Y1 - strap_w, PADDLE_Y1,
         lid_ceil_z - 0.10, h_total - HINGE_THICK,
     )
-    slit_len = (PADDLE_Y1 - PADDLE_Y0) - 2.0 * strap_w + 0.34  # 4.24 mm
     hinge_split = extrude(
-        Plane.XY.offset(lid_ceil_z - 0.25) * SlotOverall(slit_len, SLOT_GAP).rotate(Axis.Z, 90.0),
+        Plane.XY.offset(lid_ceil_z - 0.25) * SlotOverall(14.80, SLOT_GAP).rotate(Axis.Z, 90.0),
         amount=(h_total - lid_ceil_z) + 0.65,
     ).translate((HINGE_X0 + 0.5 * SLOT_GAP, BTN_CY, 0.0))
 
-    # Tactile moat & 2 grip bars sized cleanly for 9.50 mm paddle height
-    moat_out = _rounded_rect_prism(BTN_CX - 8.20, BTN_CX + 8.20, BTN_CY - 3.90, BTN_CY + 3.90, h_total - 0.45, h_total + 0.25, 1.80)
-    moat_in = _rounded_rect_prism(BTN_CX - 7.10, BTN_CX + 7.10, BTN_CY - 2.90, BTN_CY + 2.90, h_total - 0.50, h_total + 0.35, 1.00)
+    moat_out = _rounded_rect_prism(BTN_CX - 8.20, BTN_CX + 8.20, BTN_CY - 7.80, BTN_CY + 7.80, h_total - 0.45, h_total + 0.25, 2.40)
+    moat_in = _rounded_rect_prism(BTN_CX - 7.00, BTN_CX + 7.00, BTN_CY - 6.60, BTN_CY + 6.60, h_total - 0.50, h_total + 0.35, 1.40)
     tactile_moat = moat_out - moat_in
 
     grip_cuts = None
-    for dy in (-1.35, +1.35):
-        g = extrude(Plane.XY.offset(h_total - 0.45) * SlotOverall(9.60, 1.10), amount=0.70).translate((BTN_CX, BTN_CY + dy, 0.0))
+    for dy in (-3.00, 0.00, +3.00):
+        g = extrude(Plane.XY.offset(h_total - 0.45) * SlotOverall(10.00, 1.35), amount=0.70).translate((BTN_CX, BTN_CY + dy, 0.0))
         grip_cuts = g if grip_cuts is None else (grip_cuts + g)
 
     lid_mated = lid_mated - u_slot - (hinge_relief_bot + hinge_relief_top) - hinge_split - tactile_moat - grip_cuts
 
-    # Upside-down SW1 3-wall U-cradle glued under paddle @ (38.60, +11.05), -X open for wired legs
     wall_t = 0.90
     cradle_z0 = lid_ceil_z - 1.60  # 10.75 mm
     top_bar = PosBox(SW_CX - SW_HALF_C, SW_CX + SW_HALF_C + wall_t, SW_CY + SW_HALF_C, SW_CY + SW_HALF_C + wall_t, cradle_z0, lid_ceil_z + 0.20)
@@ -550,13 +546,11 @@ def _add_v6_isolated_paddle_and_sw1(lid_mated, lid_ceil_z, h_total):
 
     out = lid_mated + top_bar + bot_bar + right_wall
 
-    # Assertions proving ZERO XIAO overlap & crisp paddle
-    assert out.is_inside((SW_CX, 0.0, H_TOTAL - 0.40)), "Fixed roof directly over XIAO center missing!"
-    assert out.is_inside((SW_CX, +4.00, H_TOTAL - 0.40)), "Fixed roof over XIAO north edge missing!"
-    assert out.is_inside((HINGE_X0 + 1.60, PADDLE_Y0 + 1.40, h_total - 0.30)), "Bottom hinge strap missing!"
-    assert out.is_inside((HINGE_X0 + 1.60, PADDLE_Y1 - 1.40, h_total - 0.30)), "Top hinge strap missing!"
-    assert not out.is_inside((HINGE_X0 + 1.60, PADDLE_Y0 + 1.40, h_total - 0.72)), "0.60 mm hinge relief too thick!"
+    assert out.is_inside((HINGE_X0 + 1.60, PADDLE_Y0 + 2.00, h_total - 0.30)), "Bottom 4.00 mm hinge strap missing!"
+    assert out.is_inside((HINGE_X0 + 1.60, PADDLE_Y1 - 2.00, h_total - 0.30)), "Top 4.00 mm hinge strap missing!"
+    assert not out.is_inside((HINGE_X0 + 1.60, PADDLE_Y0 + 2.00, h_total - 0.72)), "0.60 mm hinge relief too thick!"
     assert not out.is_inside((HINGE_X0 + 0.5 * SLOT_GAP, BTN_CY, h_total - 0.35)), "0.34 mm center slit blocked!"
+    assert not out.is_inside((SW_CX, 0.0, LID_CEIL_Z - 0.15)), "Paddle underside must be flat (no y_rib)!"
     assert out.is_inside((SW_CX + SW_HALF_C + 0.45, SW_CY, cradle_z0 + 0.50)), "SW1 +X wall missing!"
     assert not out.is_inside((SW_CX - SW_HALF_C - 0.45, SW_CY, cradle_z0 + 0.50)), "SW1 -X exit must be open!"
     return out
@@ -631,13 +625,18 @@ def build_v6_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     base = base_raw + (tongue - mk1_tongue_notch)
 
     # Stepped DIV1 guide wall w/ low 1.00 mm LiPo lip across wide 9.4 mm book-hinge wire notch (Y=+5.60..+15.00)!
-    div1_low_south = PosBox(DIV1_X0, DIV1_X1, CAV_Y0 - 0.1, -7.80, FLOOR_Z - 0.10, POD_Z0 + 4.80)
+    div1_low_south = PosBox(DIV1_X0, DIV1_X1, CAV_Y0 - 0.1, -7.80, FLOOR_Z - 0.10, POD_Z0 + 4.40)
     div1_mid_tall = PosBox(DIV1_X0, DIV1_X1, -7.80, +5.60, FLOOR_Z - 0.10, POD_Z0 + 6.80)
     div1_mid_tall = div1_mid_tall - PosBox(DIV1_X0 - 0.10, DIV1_X1 + 0.10, -5.8, -2.6, POD_Z0 + 4.40, POD_Z0 + 7.00)
     div1_book_hinge_lip = PosBox(DIV1_X0, DIV1_X1, +5.60, +15.00, FLOOR_Z - 0.10, FLOOR_Z + 1.00)
     base = base + div1_low_south + div1_mid_tall + div1_book_hinge_lip
 
-    # NOTE: xiao_shelf_l/r & xiao_backstop_l/r REMOVED from P2 in v6.0 — now built directly into P1!
+    # P2 Rear XIAO Support Shelves & +Y Anti-Pushout Backstops (keeps north canyon Y=-4.5..+4.0 completely EMPTY!)
+    xiao_shelf_l = PosBox(26.10, 28.50, +4.00, +4.75, FLOOR_Z - 0.10, XIAO_PCB_BOT_Z)
+    xiao_backstop_l = PosBox(26.10, 28.50, +4.78, +5.60, FLOOR_Z - 0.10, 9.80)
+    xiao_shelf_r = PosBox(41.60, 44.32, +3.00, +4.75, FLOOR_Z - 0.10, XIAO_PCB_BOT_Z)
+    xiao_backstop_r = PosBox(41.60, 44.32, +4.78, +5.60, FLOOR_Z - 0.10, 9.80)
+    base = base + xiao_shelf_l + xiao_backstop_l + xiao_shelf_r + xiao_backstop_r
 
     # 1034 Coin Haptic Motor Pocket (ONLY component under XIAO!) w/ 6.0 mm wide +Y lead runway
     haptic_pocket = Cylinder(
@@ -656,7 +655,7 @@ def build_v6_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     )
     base = (base + collar) - haptic_pocket
 
-    # Fixed Ø4.0 mm SW1 Plunger Post @ (38.60, +11.05), rising to Z=7.00 (0.24 mm free travel!)
+    # Fixed Ø4.0 mm SW1 Plunger Post @ (38.60, +10.90), rising to Z=7.00 (0.24 mm free travel!)
     plunger_post = Cylinder(
         radius=2.00,
         height=(SW_PLUNGER_TOP_Z - FLOOR_Z) + 0.10,
@@ -664,27 +663,23 @@ def build_v6_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     ).translate((SW_CX, SW_CY, FLOOR_Z - 0.10))
     base = base + plunger_post
 
-    # P2 North Bay: Q1 (BOJACK 2N2222 E-B-C, flat face UP, legs pointing -X toward DIV1 open notch!)
-    q1_rails = _make_side_rail_cradle(Q1_X0, Q1_X1, Q1_Y0, Q1_Y1, FLOOR_Z - 0.10, P2_RAIL_TOP_Z, sides=("N", "S", "E"), wall_t=0.80)
-    base = base + q1_rails
-
-    # Clean-Deck assertions under XIAO north half (BAT+/BAT- blobs have 4.04 mm empty canyon!)
+    # Clean-Deck assertions under XIAO north half (BAT+/BAT- blobs have 3.64 mm empty canyon!)
     for px in (29.0, 35.2, 41.0):
-        for py in (-3.5, 0.0, +3.5):
+        for py in (-3.5, 0.0, +2.5):
             assert not base.is_inside((px, py, FLOOR_Z + 0.25)), f"Clean deck under XIAO blocked at ({px},{py})!"
             assert not base.is_inside((px, py, FLOOR_Z + 2.00)), f"Clean deck under XIAO blocked at ({px},{py})!"
     assert not base.is_inside((HAPTIC_CX, HAPTIC_CY, POD_Z0 + 0.75)), "Motor pocket not recessed!"
     assert base.is_inside((HAPTIC_CX, HAPTIC_CY, POD_Z0 + 0.30)), "Motor floor (<0.60 mm) breached!"
     assert not base.is_inside((35.21, -4.60, FLOOR_Z + 0.60)), "Motor +Y runway blocked!"
-    assert not base.is_inside((Q1_X0 - 0.50, 10.95, FLOOR_Z + 0.60)), "Q1 -X leg exit blocked!"
-    assert base.is_inside((Q1_X1 + 0.40, 10.95, FLOOR_Z + 0.60)), "Q1 +X stop rail missing!"
+    assert base.is_inside((27.30, +5.20, 9.00)), "P2 left +Y backstop missing!"
+    assert base.is_inside((42.80, +5.20, 9.00)), "P2 right +Y backstop missing!"
     assert base.is_inside((SW_CX, SW_CY, SW_PLUNGER_TOP_Z - 0.05)), "SW1 post missing!"
     assert not base.is_inside((SW_CX, SW_CY, SW_PLUNGER_TOP_Z + 0.05)), "SW1 post too tall!"
     assert base.is_inside((25.50, +10.00, FLOOR_Z + 0.50)), "Book-hinge LiPo lip missing!"
     assert not base.is_inside((25.50, +10.00, FLOOR_Z + 1.40)), "Book-hinge wire notch blocked!"
 
     # =========================================================================
-    # PART 1: P1 FRONT HOUSING (Bus Bars + R1/R2/R3/D1 + 4 Piers + Backstops!)
+    # PART 1: P1 FRONT HOUSING (100% of Discrete Circuitry: Q1 Detent + D1 + R1-R3 + Bus Bars!)
     # =========================================================================
     hull_solid = _build_pebble_hull(H_TOTAL)
     hull = hull_solid - PosBox(CAV_X0, CAV_X1, CAV_Y0, CAV_Y1, FLOOR_Z, LID_CEIL_Z)
@@ -694,60 +689,51 @@ def build_v6_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
 
     c6_pocket = _rounded_rect_prism(25.20, 44.32, -16.60, -8.20, LID_CEIL_Z - 0.15, XIAO_CEIL_Z, 1.80)
     inlay_mated, pocket_l1, pocket_l2 = _build_v6_dovetail_text_solids()
-    lm = _add_v6_isolated_paddle_and_sw1(lid_base - pocket_l1 - pocket_l2 - c6_pocket, LID_CEIL_Z, H_TOTAL)
+    lm = _add_v6_full_paddle_and_sw1(lid_base - pocket_l1 - pocket_l2 - c6_pocket, LID_CEIL_Z, H_TOTAL)
 
     # Single-Mic MK1 ONLY (-Y)
     lm = _add_v6_mk1_cup_proud_pads(lm, LID_CEIL_Z, H_TOTAL, hull_clip=hull_solid, clr_outer=clr_groove)
 
-    # ALL 4 XIAO Ceiling Piers (front AND back corners) inside P1 so XIAO seats dead-flat!
+    # South-only XIAO Ceiling Piers in P1 (glue XIAO flat here; north half floats 0.91 mm clear under full paddle!)
     for pr in XIAO_FR["piers"]:
-        px0, py0, px1, py1 = pr["rect"]
-        lm = lm + PosBox(px0, px1, py0, py1, XIAO_PCB_TOP_Z, XIAO_CEIL_Z + 0.15)
-
-    # 2 Solid +Y Anti-Pushout Backstop Walls directly inside P1 (Z=7.64..12.35, open X=30.2..40.2 wire gap!)
-    backstop_z0 = XIAO_PCB_BOT_Z - 0.40  # 7.64 mm
-    p1_backstop_l = PosBox(26.20, 30.20, 4.62, 5.42, backstop_z0, LID_CEIL_Z + 0.15)
-    p1_backstop_r = PosBox(40.20, 44.20, 4.62, 5.42, backstop_z0, LID_CEIL_Z + 0.15)
-    lm = lm + p1_backstop_l + p1_backstop_r
+        if "front" in pr["name"]:
+            px0, py0, px1, py1 = pr["rect"]
+            lm = lm + PosBox(px0, px1, py0, py1, XIAO_PCB_TOP_Z, XIAO_CEIL_Z + 0.15)
 
     # South-only XIAO -X retaining wall (Y <= -8.20 mm, w/ -12.2..-9.2 open-top wire slot)
     div1_upper = PosBox(DIV1_X0, DIV1_X1, CAV_Y0 + 0.05, -8.20, XIAO_PCB_BOT_Z, XIAO_CEIL_Z + 0.15)
-    div1_upper = div1_upper - PosBox(DIV1_X0 - 0.10, DIV1_X1 + 0.10, -12.2, -9.2, XIAO_PCB_BOT_Z - 0.20, POD_Z0 + 8.80)
+    div1_upper = div1_upper - PosBox(DIV1_X0 - 0.10, DIV1_X1 + 0.10, -12.2, -9.2, XIAO_PCB_BOT_Z - 0.20, POD_Z0 + 8.40)
     lm = lm + div1_upper
 
     # =========================================================================
-    # P1 FORMER-MK2 CEILING DECK: 3 Anchored Bus-Bar Rails + R1/R2/R3/D1 + A0!
+    # P1 FORMER-MK2 CEILING DECK: 0.80 mm Q1 Detent + D1 + R1-R3 + 3 Bus Bars!
     # =========================================================================
-    # 1. BAT+ anchored bus-bar channel (Y=+14.60, X=6.00..21.50)
-    bus_bat = _make_bus_bar_rail(y_center=14.60, x_saddles=(6.80, 14.00, 20.70), z_ceil=LID_CEIL_Z, z0=P1_SADDLE_Z0)
-    # 2. GND anchored bus-bar channel (Y=+1.60, X=6.00..23.50) — 1.30 mm clear north of MK1 cup (+0.30)!
-    bus_gnd = _make_bus_bar_rail(y_center=1.60, x_saddles=(6.80, 14.80, 22.70), z_ceil=LID_CEIL_Z, z0=P1_SADDLE_Z0)
-    # 3. M- anchored bus-bar channel (Y=+5.20, X=17.60..21.60)
-    bus_mneg = _make_bus_bar_rail(y_center=5.20, x_saddles=(18.40, 20.80), z_ceil=LID_CEIL_Z, z0=P1_SADDLE_Z0)
-    # 4. A0 junction post (small U-pocket for R1 + R2 right legs + XIAO A0 wire)
-    a0_post = _make_side_rail_cradle(15.60, 17.20, 8.80, 10.80, P1_SADDLE_Z0, LID_CEIL_Z + 0.15, sides=("S", "N", "E"), wall_t=0.55)
-    # 5. Open-ended 1.40 mm discrete cradles for R1, R2, R3, D1 (all >= 1.95 mm above LP502030 @ Z=9.00!)
-    r1_cradle = _make_side_rail_cradle(6.00, 15.00, 10.60, 13.00, P1_CRADLE_Z0, LID_CEIL_Z + 0.15, sides=("S", "N"), wall_t=0.55)
-    r2_cradle = _make_side_rail_cradle(6.00, 15.00, 6.90, 9.30, P1_CRADLE_Z0, LID_CEIL_Z + 0.15, sides=("S", "N"), wall_t=0.55)
-    r3_cradle = _make_side_rail_cradle(6.00, 15.00, 3.20, 5.60, P1_CRADLE_Z0, LID_CEIL_Z + 0.15, sides=("S", "N"), wall_t=0.55)
-    d1_cradle = _make_side_rail_cradle(18.20, 21.40, 7.40, 13.00, P1_CRADLE_Z0, LID_CEIL_Z + 0.15, sides=("W", "E"), wall_t=0.60)
+    q1_detent = PosBox(Q1_X0, Q1_X1, Q1_Y0, Q1_Y1, LID_CEIL_Z - 0.10, LID_CEIL_Z + Q1_DETENT_DEPTH)
+    lm = lm - q1_detent
+    q1_rails = _make_side_rail_cradle(Q1_X0, Q1_X1, Q1_Y0, Q1_Y1, LID_CEIL_Z - 1.20, LID_CEIL_Z + 0.15, sides=("N", "W", "E"), wall_t=0.50)
 
-    lm = lm + bus_bat + bus_gnd + bus_mneg + a0_post + r1_cradle + r2_cradle + r3_cradle + d1_cradle
+    bus_bat = _make_bus_bar_rail(y_center=15.00, x_saddles=(6.40, 13.40, 20.40), z_ceil=LID_CEIL_Z, z0=P1_SADDLE_Z0, finger_len=1.40, finger_t=0.55)
+    bus_gnd = _make_bus_bar_rail(y_center=1.60, x_saddles=(6.40, 13.40, 20.40), z_ceil=LID_CEIL_Z, z0=P1_SADDLE_Z0, finger_len=1.40, finger_t=0.55)
+    bus_mneg = _make_bus_bar_rail(y_center=4.20, x_saddles=(15.80, 17.00), z_ceil=LID_CEIL_Z, z0=P1_SADDLE_Z0, finger_len=1.00, finger_t=0.50)
+    a0_post = _make_side_rail_cradle(14.50, 15.50, 9.40, 10.80, P1_SADDLE_Z0, LID_CEIL_Z + 0.15, sides=("S", "N"), wall_t=0.45)
+    r1_cradle = _make_side_rail_cradle(5.20, 14.20, 10.80, 13.20, P1_CRADLE_Z0, LID_CEIL_Z + 0.15, sides=("S", "N"), wall_t=0.50)
+    r2_cradle = _make_side_rail_cradle(5.20, 14.20, 7.00, 9.40, P1_CRADLE_Z0, LID_CEIL_Z + 0.15, sides=("S", "N"), wall_t=0.50)
+    r3_cradle = _make_side_rail_cradle(5.20, 14.20, 3.20, 5.60, P1_CRADLE_Z0, LID_CEIL_Z + 0.15, sides=("S", "N"), wall_t=0.50)
+    d1_cradle = _make_side_rail_cradle(15.60, 21.20, 11.40, 13.90, P1_CRADLE_Z0, LID_CEIL_Z + 0.15, sides=("S",), wall_t=0.50)
 
-    # Verify Bus-Bar & Cradle clearances in P1
-    assert not lm.is_inside((10.4, 14.60, P1_SADDLE_Z0 + 0.40)), "BAT+ solder bay blocked!"
-    assert lm.is_inside((6.80, 14.60 + 0.65, P1_SADDLE_Z0 + 0.40)), "BAT+ saddle finger missing!"
-    assert not lm.is_inside((10.4, 1.60, P1_SADDLE_Z0 + 0.40)), "GND solder bay blocked!"
-    assert not lm.is_inside((19.60, 5.20, P1_SADDLE_Z0 + 0.40)), "M- solder bay blocked!"
-    assert not lm.is_inside((10.50, 11.80, P1_CRADLE_Z0 + 0.40)), "R1 cradle interior blocked!"
-    assert not lm.is_inside((10.50, 8.10, P1_CRADLE_Z0 + 0.40)), "R2 cradle interior blocked!"
-    assert not lm.is_inside((10.50, 4.40, P1_CRADLE_Z0 + 0.40)), "R3 cradle interior blocked!"
-    assert not lm.is_inside((19.80, 10.20, P1_CRADLE_Z0 + 0.40)), "D1 SMA cradle interior blocked!"
-    assert lm.is_inside((28.20, 5.02, backstop_z0 + 0.50)), "P1 left +Y anti-pushout wall missing!"
-    assert lm.is_inside((42.20, 5.02, backstop_z0 + 0.50)), "P1 right +Y anti-pushout wall missing!"
-    assert not lm.is_inside((35.20, 5.02, backstop_z0 + 0.50)), "P1 center wire gap between backstops blocked!"
-    # Verify >= 1.95 mm air gap over LP502030 top (Z=9.00)
-    assert not lm.is_inside((14.0, 10.0, 10.80)), "P1 ceiling hardware hangs below Z=10.80 (too close to LiPo)!"
+    lm = lm + q1_rails + bus_bat + bus_gnd + bus_mneg + a0_post + r1_cradle + r2_cradle + r3_cradle + d1_cradle
+
+    assert lm.is_inside((18.40, 8.20, H_TOTAL - 0.40)), "Roof above Q1 detent breached!"
+    assert not lm.is_inside((18.40, 8.20, LID_CEIL_Z + 0.40)), "Q1 ceiling detent not carved!"
+    assert not lm.is_inside((18.40, 5.30, LID_CEIL_Z - 0.40)), "Q1 -Y leg exit blocked!"
+    assert not lm.is_inside((10.0, 15.00, P1_SADDLE_Z0 + 0.40)), "BAT+ solder bay blocked!"
+    assert not lm.is_inside((10.0, 1.60, P1_SADDLE_Z0 + 0.40)), "GND solder bay blocked!"
+    assert not lm.is_inside((16.40, 4.20, P1_SADDLE_Z0 + 0.40)), "M- solder bay blocked!"
+    assert not lm.is_inside((9.70, 12.00, P1_CRADLE_Z0 + 0.40)), "R1 cradle interior blocked!"
+    assert not lm.is_inside((9.70, 8.20, P1_CRADLE_Z0 + 0.40)), "R2 cradle interior blocked!"
+    assert not lm.is_inside((9.70, 4.40, P1_CRADLE_Z0 + 0.40)), "R3 cradle interior blocked!"
+    assert not lm.is_inside((18.40, 12.65, P1_CRADLE_Z0 + 0.40)), "D1 SMA cradle interior blocked!"
+    assert not lm.is_inside((14.0, 10.0, 10.80)), "P1 ceiling hardware hangs below Z=10.80!"
 
     # Front-face 0.40 mm translucent LED windows over CHG1 & D4
     chg_xy = _c6_front_keepout_xy("CHG1")
@@ -758,8 +744,8 @@ def build_v6_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
         )
         assert lm.is_inside((lx, ly, H_TOTAL - 0.20)), f"Front LED window breached at ({lx:.2f}, {ly:.2f})!"
 
-    # 1-Piece Solid -Y USB-C Cutout: SlotOverall(11.00, 4.00) @ Z=POD_Z0+8.27
-    usb_z = POD_Z0 + 8.27
+    # 1-Piece Solid -Y USB-C Cutout: SlotOverall(11.00, 4.00) @ Z=POD_Z0+7.87 (10.87 mm)
+    usb_z = POD_Z0 + 7.87
     usb_x = XIAO_FR["usb_xy"][0]
     usb_slot = extrude(Plane.XZ * SlotOverall(11.00, 4.00), amount=WALL_USB + 2.40, dir=(0, -1, 0)).translate(
         (usb_x, CAV_Y0 + 0.80, usb_z)
@@ -810,14 +796,11 @@ def build_v6_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     # Verify 3D wire routes (1-on-1 joints to anchored bus bars — ZERO floating T/Y splices!)
     pins = XIAO_FR["pins"]
     routes = [
-        {"net": "MOTOR+",    "color": "#ef4444", "points": [[36.5, -5.0, POD_Z0 + 3.0], [36.5, +6.2, POD_Z0 + 3.0], [23.8, +6.2, POD_Z0 + 7.2], [18.0, +14.6, POD_Z0 + 7.4]]},
-        {"net": "MOTOR-",    "color": "#1e293b", "points": [[33.8, -5.0, POD_Z0 + 3.0], [33.8, +5.8, POD_Z0 + 3.0], [23.6, +5.8, POD_Z0 + 7.2], [20.0, +5.2, POD_Z0 + 7.4]]},
-        {"net": "Q1_C_M-",   "color": "#ec4899", "points": [[27.0, +9.4, FLOOR_Z + 1.5], [24.2, +9.4, FLOOR_Z + 1.5], [23.0, +5.2, POD_Z0 + 7.4], [19.6, +5.2, POD_Z0 + 7.4]]},
-        {"net": "Q1_B_R3",   "color": "#f59e0b", "points": [[27.0, +10.95, FLOOR_Z + 1.5], [24.2, +10.95, FLOOR_Z + 1.5], [22.8, +4.4, POD_Z0 + 7.4], [15.4, +4.4, POD_Z0 + 7.4]]},
-        {"net": "Q1_E_GND",  "color": "#111827", "points": [[27.0, +12.5, FLOOR_Z + 1.5], [24.2, +12.5, FLOOR_Z + 1.5], [24.2, +1.6, POD_Z0 + 7.4], [20.0, +1.6, POD_Z0 + 7.4]]},
+        {"net": "MOTOR+",    "color": "#ef4444", "points": [[36.5, -5.0, POD_Z0 + 3.0], [36.5, +6.2, POD_Z0 + 3.0], [23.8, +6.2, POD_Z0 + 7.2], [18.0, +15.0, POD_Z0 + 7.4]]},
+        {"net": "MOTOR-",    "color": "#1e293b", "points": [[33.8, -5.0, POD_Z0 + 3.0], [33.8, +5.8, POD_Z0 + 3.0], [23.6, +5.8, POD_Z0 + 7.2], [16.4, +4.2, POD_Z0 + 7.4]]},
         {"net": "BTN1_D1",   "color": "#2563eb", "points": [[pins["D1"][0], pins["D1"][1], POD_Z0 + 6.2], [38.0, +6.2, POD_Z0 + 6.2], [35.4, +9.5, POD_Z0 + 6.2]]},
         {"net": "GND_SW",    "color": "#475569", "points": [[pins["GND"][0], pins["GND"][1], POD_Z0 + 6.2], [33.0, +6.2, POD_Z0 + 6.2], [33.0, +12.5, POD_Z0 + 6.2], [35.4, +12.5, POD_Z0 + 6.2]]},
-        {"net": "MIC_D2",    "color": "#8b5cf6", "points": [[pins["D2"][0], pins["D2"][1], POD_Z0 + 6.8], [35.2, -10.5, POD_Z0 + 6.8], [24.0, -10.5, POD_Z0 + 6.8], [19.8, -8.8, POD_Z0 + 6.8]]},
+        {"net": "MIC_D2",    "color": "#8b5cf6", "points": [[pins["D2"][0], pins["D2"][1], POD_Z0 + 6.6], [35.2, -10.5, POD_Z0 + 6.6], [24.0, -10.5, POD_Z0 + 6.6], [19.8, -8.8, POD_Z0 + 6.6]]},
     ]
     for route in routes:
         pts = route["points"]
@@ -858,16 +841,14 @@ def build_v6_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
         "components": [
             {"label": "LP502030 LiPo 250mAh", "x": 4.70, "y": -16.20, "w": 19.92, "h": 30.75},
             {"label": "XIAO ESP32-C6 (Front-Facing)", "x": round(XIAO_BX0, 3), "y": round(XIAO_BY0, 3), "w": round(XIAO_BX1 - XIAO_BX0, 3), "h": round(XIAO_BY1 - XIAO_BY0, 3)},
-            {"label": "SW1 (Isolated Paddle)", "x": round(SW_CX - 3.025, 3), "y": round(SW_CY - 3.025, 3), "w": 6.05, "h": 6.05},
-            {"label": "Q1 2N2222 (P2 North Bay)", "x": Q1_X0, "y": Q1_Y0, "w": Q1_X1 - Q1_X0, "h": Q1_Y1 - Q1_Y0},
+            {"label": "SW1 (Full 22.8x21.6 Paddle)", "x": round(SW_CX - 3.025, 3), "y": round(SW_CY - 3.025, 3), "w": 6.05, "h": 6.05},
         ],
         "pcb_supports": [],
         "lid_snaps": [],
         "chip_pockets": [
             {"name": "LP502030_LiPo_Bay", "min": [5.2, -16.0, POD_Z0 + 1.2], "max": [23.9, 14.3, POD_Z0 + 5.2]},
             {"name": "Coin_Haptic_1034_Pocket", "min": [31.2, -14.9, POD_Z0 + 0.65], "max": [39.2, -6.9, POD_Z0 + 3.8]},
-            {"name": "Q1_2N2222_NorthBay", "min": [27.9, 8.7, FLOOR_Z + 0.2], "max": [32.3, 13.2, FLOOR_Z + 3.8]},
-            {"name": "XIAO_Empty_North_Canyon", "min": [27.0, -4.0, FLOOR_Z + 0.2], "max": [43.5, 4.2, XIAO_PCB_BOT_Z - 0.2]},
+            {"name": "XIAO_Empty_North_Canyon", "min": [27.0, -4.0, FLOOR_Z + 0.2], "max": [41.2, 3.8, XIAO_PCB_BOT_Z - 0.2]},
         ],
         "wire_routes_3d": routes,
     }
