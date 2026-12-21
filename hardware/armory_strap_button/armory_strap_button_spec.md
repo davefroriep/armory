@@ -29,8 +29,8 @@ Following a first-principles bottom-up redesign (after `v5.2`/`v6.0` revealed th
 
 3. **Flash Studio Printing Presets (Adventurer 5M Pro):**
    - **Filament Preset:** `PETG - Anti-Stringing`
-   - **Process Preset:** `PETG - Strength 0.20mm`
-   - **Base `P2` Supports:** Print upright (`Z = 0`) with **`On build plate only` supports** under the gently crowned belly — both outer crossbars sit flat on PEI with **zero trapped supports** above them! Empty Lid `P1` & `"V7.5"` inlay print face-down at `Z = 0` **100% support-free**.
+   - **Base (`P2`) Process Preset:** **`PETG - Strength Supports 0.20mm`** (prints upright at `Z = 0`; Snug `Rectilinear Grid` bed-only supports with `15%` / `0 mm` first layer pop off the cooled PEI plate in one clean piece, while both outer crossbars print glass-smooth on PEI with zero trapped supports!).
+   - **Lid (`P1`) & `"V7.5"` Inlay Process Preset:** `PETG - Strength 0.20mm` (prints face-down at `Z = 0`, **100% support-free**).
 
 4. **Haptic Timing Finding (`FW Rev v3.6.2`):** The `1034` coin ERM motor needs **`>= 150 ms` minimum** to spin up strongly (`150 ms` Single/Double/Triple tuned live via [ArmoryClicker Web UI](http://192.168.1.34/)).
 
