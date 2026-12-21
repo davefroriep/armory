@@ -280,7 +280,7 @@ def _build_v7_dovetail_text_solids():
     text_specs = [
         ("ARMORY", 4.2, 18.5, -4.4),
         ("CLICK",  4.2, 18.5,  0.0),
-        ("V7.1",   4.2, 18.5, +4.4),
+        ("V7.2",   4.2, 18.5, +4.4),
     ]
     orig_faces, inlay_l2_faces, pocket_l2_faces = [], [], []
     for label, fs, tx, ty in text_specs:
@@ -619,31 +619,23 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     sw_e = PosBox(SW_CX + SW_HALF_C, SW_CX + SW_HALF_C + sw_w, SW_CY - SW_HALF_C - sw_w, SW_CY + SW_HALF_C + sw_w, FLOOR_Z - 0.10, sw_z1)
     base = base + sw_n + sw_s + sw_e
 
-    # 6. Wide-Open Flat Discrete + 2-Bus-Bar Deck (ZERO fake posts, ZERO vertical legs, ZERO crossing leads!)
-    #    - BAT+ copper bar @ Y=+16.85 (X=38.0..58.6, 3 snap-saddles)
-    #    - GND  copper bar @ Y=+7.75  (X=38.0..58.6, 3 snap-saddles)
-    #    - Q1 (BOJACK 2N2222 TO-92, 4.6x4.6 mm, FLAT UP, legs RIGHT +X): X=37.80..42.40, Y=8.60..13.20
-    #      * Top leg C (Y=12.17) runs dead straight right -> Motor M- @ X=43.3 -> directly under D1-A endcap @ X=45.5!
-    #      * Mid leg B (Y=10.90) runs 1.0 mm below D1 -> overlaps R3-L bare steel leg @ (46.8, 10.0)
-    #      * Bot leg E (Y=9.63)  bends 90-deg DOWN @ X=44.0 directly across GND copper bar @ (44.0, 7.75)!
-    #    - D1 (SMA DO-214AC VERTICAL, 2.7x5.0 mm, silver K stripe TOP): X=44.20..46.90, Y=11.90..16.90
-    #      * TOP K endcap rests directly ON BAT+ bar (Y=16.85); BOT A endcap rests directly ON Q1-C leg (Y=12.17)!
-    #    - R1 (220k), R2 (220k), R3 (330R) flat horizontal; R1-L bends 90-deg DOWN into vertical snap-clamp @ X=47.8 (A0)!
-    bus_bat = _make_bus_bar_rail(y_center=16.85, x_saddles=(39.60, 49.40, 56.20), z_floor=FLOOR_Z, z1=BASE_SADDLE_Z1, finger_len=1.40, finger_t=0.45)
-    bus_gnd = _make_bus_bar_rail(y_center=7.75,  x_saddles=(39.60, 49.40, 56.20), z_floor=FLOOR_Z, z1=BASE_SADDLE_Z1, finger_len=1.40, finger_t=0.45)
-    # Vertical snap-saddle clamping R1's own bent left steel leg along X=47.80 (Y=13.2..14.6) -> zero loose A0 scrap!
+    # 6. Wide-Open Flat Discrete Deck — ZERO separate copper rails, ZERO fake posts!
+    #    - R1 (220k) unclipped right steel leg (21.6 mm) wraps 90-deg UP @ X=56.8 and LEFT to X=38.8 -> ENTIRE BAT+ rail!
+    #    - R2 (220k) unclipped right steel leg (23.6 mm) wraps 90-deg DN @ X=56.8 and LEFT to X=39.6 -> ENTIRE GND  rail!
+    #    - Q1 (BOJACK 2N2222) C leg runs straight under vertical D1-A endcap (Motor M- on 1.8 mm open span left of D1);
+    #      D1-K top endcap rests directly ON R1's wrapped BAT+ leg; Q1-E bends 90-deg straight onto R2's wrapped GND leg;
+    #      Q1-B lap-solders flat to R3-L; R1-L bends 90-deg DOWN into vertical A0 snap-clamp for R2-L + D0!
+    bus_bat = _make_bus_bar_rail(y_center=16.85, x_saddles=(40.40, 49.40, 55.00), z_floor=FLOOR_Z, z1=BASE_SADDLE_Z1, finger_len=1.40, finger_t=0.45)
+    bus_gnd = _make_bus_bar_rail(y_center=7.75,  x_saddles=(40.40, 49.40, 55.00), z_floor=FLOOR_Z, z1=BASE_SADDLE_Z1, finger_len=1.40, finger_t=0.45)
     a0_clamp = (
         PosBox(47.80 - 0.32 - 0.45, 47.80 - 0.32, 13.20, 14.50, FLOOR_Z - 0.10, BASE_SADDLE_Z1)
         + PosBox(47.80 + 0.32, 47.80 + 0.32 + 0.45, 13.20, 14.50, FLOOR_Z - 0.10, BASE_SADDLE_Z1)
     )
-    # Q1 (BOJACK 2N2222 flat UP, legs RIGHT +X; open east exit, 1.8 mm open span to D1 for Motor M- joint!)
     q1_cradle = _make_side_rail_cradle(37.80, 42.40, 8.60, 13.20, FLOOR_Z, BASE_CRADLE_Z1, sides=("N", "S", "W"), wall_t=0.45)
-    # D1 (SMA VERTICAL locating rails on W/E only -> K endcap sits squarely on BAT+ bar, A endcap on Q1-C leg!)
     d1_cradle = _make_side_rail_cradle(44.20, 46.90, 12.60, 16.00, FLOOR_Z, BASE_CRADLE_Z1, sides=("W", "E"), wall_t=0.40)
-    # R1 (220k), R2 (220k), R3 (330R) flat horizontal cradles (zero crossing leads!)
-    r1_cradle = _make_side_rail_cradle(49.20, 55.60, 13.95, 15.95, FLOOR_Z, BASE_CRADLE_Z1, sides=("N", "S"), wall_t=0.45)
-    r2_cradle = _make_side_rail_cradle(49.20, 55.60, 11.45, 13.45, FLOOR_Z, BASE_CRADLE_Z1, sides=("N", "S"), wall_t=0.45)
-    r3_cradle = _make_side_rail_cradle(47.80, 54.20,  8.95, 10.95, FLOOR_Z, BASE_CRADLE_Z1, sides=("N", "S"), wall_t=0.45)
+    r1_cradle = _make_side_rail_cradle(48.80, 55.10, 13.95, 15.95, FLOOR_Z, BASE_CRADLE_Z1, sides=("N", "S"), wall_t=0.45)
+    r2_cradle = _make_side_rail_cradle(48.80, 55.10, 11.45, 13.45, FLOOR_Z, BASE_CRADLE_Z1, sides=("N", "S"), wall_t=0.45)
+    r3_cradle = _make_side_rail_cradle(47.80, 54.10,  8.95, 10.95, FLOOR_Z, BASE_CRADLE_Z1, sides=("N", "S"), wall_t=0.45)
 
     base = base + bus_bat + bus_gnd + a0_clamp + q1_cradle + d1_cradle + r1_cradle + r2_cradle + r3_cradle
 
@@ -660,8 +652,8 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     assert not base.is_inside((SW_CX - SW_HALF_C - 0.50, SW_CY, 5.00)), "SW1 -X open exit blocked!"
     assert not base.is_inside((40.10, 10.90, 4.60)), "Q1 cradle interior blocked!"
     assert not base.is_inside((45.55, 14.30, 4.60)), "D1 vertical SMA cradle interior blocked!"
-    assert not base.is_inside((52.40, 14.95, 4.60)), "R1 cradle interior blocked!"
-    assert not base.is_inside((52.40, 12.45, 4.60)), "R2 cradle interior blocked!"
+    assert not base.is_inside((52.00, 14.95, 4.60)), "R1 cradle interior blocked!"
+    assert not base.is_inside((52.00, 12.45, 4.60)), "R2 cradle interior blocked!"
     assert not base.is_inside((51.00,  9.95, 4.60)), "R3 cradle interior blocked!"
 
     # =========================================================================
@@ -759,8 +751,8 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     scratch_dir = os.path.join(artifact_dir, "scratch")
     os.makedirs(scratch_dir, exist_ok=True)
     spec = {
-        "project": "ArmoryClicker v7.1 Bottom-Up Empty-Lid Flat-Bar (63.0 x 41.0 x 12.25 mm)",
-        "title": "ArmoryClicker v7.1 — Zero-Post Direct Leg-to-Rail Discrete Deck + Empty Lid (1.80 mm RF-Can Gap)",
+        "project": "ArmoryClicker v7.2 Bottom-Up Empty-Lid Flat-Bar (63.0 x 41.0 x 12.25 mm)",
+        "title": "ArmoryClicker v7.2 — Self-Rail Wrapped R1/R2 Leads (Zero Bus Wire Cuts) + Empty Lid",
         "architecture": "method2",
         "uses_wire_combs": False,
         "allow_base_build_plate_supports": True,

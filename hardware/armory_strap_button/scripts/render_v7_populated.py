@@ -173,18 +173,18 @@ def build_discrete_macro_svg():
         f'<defs><clipPath id="macroClip"><rect x="{mx(36.2):.1f}" y="{my(17.5):.1f}" width="{(59.8-36.2)*s:.1f}" height="{(17.5-6.7)*s:.1f}" rx="8"/></clipPath></defs>',
         f'<rect width="{w}" height="{h}" fill="#020617"/>',
         f'<text x="{w/2:.1f}" y="28" fill="#f8fafc" font-size="18" font-weight="800" text-anchor="middle">'
-        f'ArmoryClicker v7.1 — 4× MACRO REAL-METAL ASSEMBLY: Q1 (2N2222), D1 (SMA) &amp; R1–R3</text>',
+        f'ArmoryClicker v7.2 — 4× MACRO REAL-METAL ASSEMBLY: WRAPPED R1/R2 RAILS, Q1 &amp; D1</text>',
         f'<text x="{w/2:.1f}" y="48" fill="#94a3b8" font-size="12" text-anchor="middle">'
-        f'ZERO Fake Posts · ZERO Loose Scraps · Real 1.27 mm Steel Legs · Direct Endcap-on-Rail Soldering · 1-on-1 Wetted Fillets</text>',
+        f'ZERO Separate Bus Wires · R1 Right Leg (21.6 mm) = BAT+ Rail · R2 Right Leg (23.6 mm) = GND Rail · ZERO Fake Posts</text>',
         # Base PETG floor + cavity walls
         rcad(36.2, 59.8, 6.7, 17.5, "#0a1622", "#334155", 1.8, rx=8),
         # 1034 motor right edge peeking in on far left
         f'<circle cx="{mx(31.20):.1f}" cy="{my(11.20):.1f}" r="{5.3*s:.1f}" fill="#334155" stroke="#94a3b8" stroke-width="2" clip-path="url(#macroClip)"/>',
-        # PETG plastic snap-saddles & component cradle rails (exact CAD coordinates!)
-        *[rcad(xc - 0.70, xc + 0.70, 16.85 + 0.32, 16.85 + 0.77, "#115e59", "#2dd4bf", 1.2, rx=2) for xc in (39.60, 49.40, 56.20)],
-        *[rcad(xc - 0.70, xc + 0.70, 16.85 - 0.77, 16.85 - 0.32, "#115e59", "#2dd4bf", 1.2, rx=2) for xc in (39.60, 49.40, 56.20)],
-        *[rcad(xc - 0.70, xc + 0.70,  7.75 + 0.32,  7.75 + 0.77, "#115e59", "#2dd4bf", 1.2, rx=2) for xc in (39.60, 49.40, 56.20)],
-        *[rcad(xc - 0.70, xc + 0.70,  7.75 - 0.77,  7.75 - 0.32, "#115e59", "#2dd4bf", 1.2, rx=2) for xc in (39.60, 49.40, 56.20)],
+        # PETG plastic snap-saddles & component cradle rails (exact v7.2 CAD coordinates!)
+        *[rcad(xc - 0.70, xc + 0.70, 16.85 + 0.32, 16.85 + 0.77, "#115e59", "#2dd4bf", 1.2, rx=2) for xc in (40.40, 49.40, 55.00)],
+        *[rcad(xc - 0.70, xc + 0.70, 16.85 - 0.77, 16.85 - 0.32, "#115e59", "#2dd4bf", 1.2, rx=2) for xc in (40.40, 49.40, 55.00)],
+        *[rcad(xc - 0.70, xc + 0.70,  7.75 + 0.32,  7.75 + 0.77, "#115e59", "#2dd4bf", 1.2, rx=2) for xc in (40.40, 49.40, 55.00)],
+        *[rcad(xc - 0.70, xc + 0.70,  7.75 - 0.77,  7.75 - 0.32, "#115e59", "#2dd4bf", 1.2, rx=2) for xc in (40.40, 49.40, 55.00)],
         # A0 vertical snap-clamp for R1's own continuous left steel leg (X=47.80, Y=13.2..14.5)
         rcad(47.80 - 0.77, 47.80 - 0.32, 13.20, 14.50, "#115e59", "#22d3ee", 1.3, rx=2),
         rcad(47.80 + 0.32, 47.80 + 0.77, 13.20, 14.50, "#115e59", "#22d3ee", 1.3, rx=2),
@@ -195,106 +195,100 @@ def build_discrete_macro_svg():
         # D1 vertical W/E locating rails
         rcad(43.80, 44.20, 12.60, 16.00, "#115e59", "#2dd4bf", 1.1, rx=2),
         rcad(46.90, 47.30, 12.60, 16.00, "#115e59", "#2dd4bf", 1.1, rx=2),
-        # R1/R2/R3 locating rails
-        rcad(49.20, 55.60, 15.95, 16.35, "#115e59", "#2dd4bf", 1.0, rx=2),
-        rcad(49.20, 55.60, 13.55, 13.95, "#115e59", "#2dd4bf", 1.0, rx=2),
-        rcad(49.20, 55.60, 11.05, 11.45, "#115e59", "#2dd4bf", 1.0, rx=2),
-        rcad(47.80, 54.20,  8.55,  8.95, "#115e59", "#2dd4bf", 1.0, rx=2),
-
-        # TWO LONG ANCHORED 24 AWG BARE SOLID COPPER BUS BARS (Ø0.51 mm -> ~12 px thick at 4x!)
-        f'<line x1="{mx(37.8):.1f}" y1="{my(16.85):.1f}" x2="{mx(58.8):.1f}" y2="{my(16.85):.1f}" stroke="#451a03" stroke-width="15" stroke-linecap="round"/>',
-        f'<line x1="{mx(37.8):.1f}" y1="{my(16.85):.1f}" x2="{mx(58.8):.1f}" y2="{my(16.85):.1f}" stroke="url(#copperGrad)" stroke-width="12" stroke-linecap="round"/>',
-        f'<line x1="{mx(37.8):.1f}" y1="{my(16.85)-3:.1f}" x2="{mx(58.8):.1f}" y2="{my(16.85)-3:.1f}" stroke="#fef3c7" stroke-width="2.0" stroke-linecap="round" opacity="0.55"/>',
-        f'<text x="{mx(51.8):.1f}" y="{my(17.32):.1f}" fill="#fca5a5" font-size="11.5" font-weight="800" text-anchor="middle">BAT+ 24 AWG BARE COPPER RAIL (21 mm)</text>',
-
-        f'<line x1="{mx(37.8):.1f}" y1="{my(7.75):.1f}" x2="{mx(58.8):.1f}" y2="{my(7.75):.1f}" stroke="#451a03" stroke-width="15" stroke-linecap="round"/>',
-        f'<line x1="{mx(37.8):.1f}" y1="{my(7.75):.1f}" x2="{mx(58.8):.1f}" y2="{my(7.75):.1f}" stroke="url(#copperGrad)" stroke-width="12" stroke-linecap="round"/>',
-        f'<line x1="{mx(37.8):.1f}" y1="{my(7.75)-3:.1f}" x2="{mx(58.8):.1f}" y2="{my(7.75)-3:.1f}" stroke="#fef3c7" stroke-width="2.0" stroke-linecap="round" opacity="0.55"/>',
-        f'<text x="{mx(51.8):.1f}" y="{my(7.15):.1f}" fill="#cbd5e1" font-size="11.5" font-weight="800" text-anchor="middle">GND 24 AWG BARE COPPER RAIL (21 mm)</text>',
+        # R1/R2/R3 locating rails (v7.2: R1/R2 @ 48.8..55.1, R3 @ 47.8..54.1)
+        rcad(48.80, 55.10, 15.95, 16.35, "#115e59", "#2dd4bf", 1.0, rx=2),
+        rcad(48.80, 55.10, 13.55, 13.95, "#115e59", "#2dd4bf", 1.0, rx=2),
+        rcad(48.80, 55.10, 11.05, 11.45, "#115e59", "#2dd4bf", 1.0, rx=2),
+        rcad(47.80, 54.10,  8.55,  8.95, "#115e59", "#2dd4bf", 1.0, rx=2),
 
         # =====================================================================
-        # REAL BARE METALLIC STEEL LEGS (CRISP NEEDLE-NOSE BENDS, ZERO CARTOONS!)
+        # CONTINUOUS UNCLIPPED R1 & R2 STEEL LEGS WRAPPED TO BECOME BAT+ & GND RAILS!
         # =====================================================================
-        # Q1-C (Collector, TOP leg @ Y=12.17): DEAD STRAIGHT bare steel leg from X=42.4 -> X=46.7 (runs DIRECTLY under D1-A endcap!)
+        # R1 RIGHT unclipped steel leg (21.6 mm total): exits R1 (55.0,14.95) -> 90° UP @ X=56.8 -> 90° LEFT all the way to X=38.6!
+        bare_steel_leg(
+            f"M {mx(55.0):.1f} {my(14.95):.1f} L {mx(56.4):.1f} {my(14.95):.1f} "
+            f"Q {mx(56.8):.1f} {my(14.95):.1f} {mx(56.8):.1f} {my(15.35):.1f} "
+            f"L {mx(56.8):.1f} {my(16.45):.1f} Q {mx(56.8):.1f} {my(16.85):.1f} {mx(56.4):.1f} {my(16.85):.1f} "
+            f"L {mx(38.6):.1f} {my(16.85):.1f}",
+            width=9.5,
+        ),
+        f'<text x="{mx(52.2):.1f}" y="{my(17.32):.1f}" fill="#fca5a5" font-size="11.2" font-weight="800" text-anchor="middle">BAT+ RAIL = R1 UNCLIPPED RIGHT LEG (21.6 mm, CONTINUOUS!)</text>',
+
+        # R2 RIGHT unclipped steel leg (23.6 mm total): exits R2 (55.0,12.45) -> 90° DOWN @ X=56.8 -> 90° LEFT all the way to X=39.4!
+        bare_steel_leg(
+            f"M {mx(55.0):.1f} {my(12.45):.1f} L {mx(56.4):.1f} {my(12.45):.1f} "
+            f"Q {mx(56.8):.1f} {my(12.45):.1f} {mx(56.8):.1f} {my(12.05):.1f} "
+            f"L {mx(56.8):.1f} {my(8.15):.1f} Q {mx(56.8):.1f} {my(7.75):.1f} {mx(56.4):.1f} {my(7.75):.1f} "
+            f"L {mx(39.4):.1f} {my(7.75):.1f}",
+            width=9.5,
+        ),
+        f'<text x="{mx(52.2):.1f}" y="{my(7.15):.1f}" fill="#cbd5e1" font-size="11.2" font-weight="800" text-anchor="middle">GND RAIL = R2 UNCLIPPED RIGHT LEG (23.6 mm, CONTINUOUS!)</text>',
+
+        # Q1 bare metallic steel legs (real 1.27 mm pitch)
         bare_steel_leg(f"M {mx(42.3):.1f} {my(12.17):.1f} L {mx(46.6):.1f} {my(12.17):.1f}", width=7.5),
-        # Q1-B (Base, MID leg @ Y=10.90): exits straight -> 45-deg needle-nose step down to Y=9.95 -> overlaps R3-L flat!
         bare_steel_leg(f"M {mx(42.3):.1f} {my(10.90):.1f} L {mx(44.2):.1f} {my(10.90):.1f} L {mx(45.2):.1f} {my(9.95):.1f} L {mx(47.4):.1f} {my(9.95):.1f}", width=7.5),
-        # Q1-E (Emitter, BOT leg @ Y=9.63): exits straight -> crisp 90-deg bend DOWN @ X=43.8 -> rests DIRECTLY ON TOP OF GND COPPER RAIL!
         bare_steel_leg(f"M {mx(42.3):.1f} {my(9.63):.1f} L {mx(43.5):.1f} {my(9.63):.1f} Q {mx(43.9):.1f} {my(9.63):.1f} {mx(43.9):.1f} {my(9.20):.1f} L {mx(43.9):.1f} {my(7.45):.1f}", width=7.5),
 
-        # R1 (220k) bare steel legs: RIGHT bends 90° UP onto BAT+ rail @ X=57.5; LEFT bends 90° DOWN through A0 clamp @ X=47.80!
-        bare_steel_leg(f"M {mx(55.5):.1f} {my(14.95):.1f} L {mx(57.1):.1f} {my(14.95):.1f} Q {mx(57.5):.1f} {my(14.95):.1f} {mx(57.5):.1f} {my(15.35):.1f} L {mx(57.5):.1f} {my(17.10):.1f}", width=7.0),
-        bare_steel_leg(f"M {mx(49.3):.1f} {my(14.95):.1f} L {mx(48.2):.1f} {my(14.95):.1f} Q {mx(47.8):.1f} {my(14.95):.1f} {mx(47.8):.1f} {my(14.55):.1f} L {mx(47.8):.1f} {my(11.80):.1f}", width=7.0),
-        # R2 (220k) bare steel legs: LEFT crosses straight onto R1's clamped A0 tail @ (47.8, 12.45); RIGHT bends 90° DOWN onto GND rail @ X=57.8!
-        bare_steel_leg(f"M {mx(49.3):.1f} {my(12.45):.1f} L {mx(47.5):.1f} {my(12.45):.1f}", width=7.0),
-        bare_steel_leg(f"M {mx(55.5):.1f} {my(12.45):.1f} L {mx(57.4):.1f} {my(12.45):.1f} Q {mx(57.8):.1f} {my(12.45):.1f} {mx(57.8):.1f} {my(12.05):.1f} L {mx(57.8):.1f} {my(7.45):.1f}", width=7.0),
-        # R3 (330R) bare steel legs: LEFT overlaps Q1-B flat at (46.6, 9.95); RIGHT stops @ X=55.8 (2.0 mm LEFT of R2's GND leg!)
+        # R1 LEFT leg -> 90° DOWN into A0 clamp; R2 LEFT leg -> crosses R1's clamped leg; R3 legs
+        bare_steel_leg(f"M {mx(48.9):.1f} {my(14.95):.1f} L {mx(48.2):.1f} {my(14.95):.1f} Q {mx(47.8):.1f} {my(14.95):.1f} {mx(47.8):.1f} {my(14.55):.1f} L {mx(47.8):.1f} {my(11.80):.1f}", width=7.0),
+        bare_steel_leg(f"M {mx(48.9):.1f} {my(12.45):.1f} L {mx(47.5):.1f} {my(12.45):.1f}", width=7.0),
         bare_steel_leg(f"M {mx(47.9):.1f} {my(9.95):.1f} L {mx(46.0):.1f} {my(9.95):.1f}", width=7.0),
-        bare_steel_leg(f"M {mx(54.1):.1f} {my(9.95):.1f} L {mx(56.2):.1f} {my(9.95):.1f}", width=7.0),
+        bare_steel_leg(f"M {mx(54.0):.1f} {my(9.95):.1f} L {mx(55.5):.1f} {my(9.95):.1f}", width=7.0),
 
-        # =====================================================================
-        # INCOMING INSULATED WIRES (SHOWING JACKET STOPPING + STRIPPED TINNED TIP!)
-        # =====================================================================
-        # LiPo RED+ -> BAT+ rail @ X=38.4
-        insulated_wire(f"M {mx(36.4):.1f} {my(16.6):.1f} L {mx(37.7):.1f} {my(16.85):.1f}", "#ef4444",
-                       tip_d=f"M {mx(37.7):.1f} {my(16.85):.1f} L {mx(38.6):.1f} {my(16.85):.1f}", width=8.0),
-        # 1034 Motor M+ (Red) -> BAT+ rail @ X=41.8
-        insulated_wire(f"M {mx(36.6):.1f} {my(14.5):.1f} C {mx(38.5):.1f} {my(15.2):.1f}, {mx(40.2):.1f} {my(16.0):.1f}, {mx(41.4):.1f} {my(16.45):.1f}", "#ef4444",
-                       tip_d=f"M {mx(41.4):.1f} {my(16.45):.1f} L {mx(42.0):.1f} {my(16.85):.1f}", width=7.5),
-        # 1034 Motor M- (Black w/ pink trace ID) -> Q1-C open 1.8 mm bare steel span @ (43.3, 12.17)!
+        # Incoming insulated wires w/ exposed tinned tips
+        insulated_wire(f"M {mx(36.4):.1f} {my(16.6):.1f} L {mx(38.1):.1f} {my(16.85):.1f}", "#ef4444",
+                       tip_d=f"M {mx(38.1):.1f} {my(16.85):.1f} L {mx(39.0):.1f} {my(16.85):.1f}", width=8.0),
+        insulated_wire(f"M {mx(36.6):.1f} {my(14.5):.1f} C {mx(38.5):.1f} {my(15.2):.1f}, {mx(40.2):.1f} {my(16.0):.1f}, {mx(41.6):.1f} {my(16.45):.1f}", "#ef4444",
+                       tip_d=f"M {mx(41.6):.1f} {my(16.45):.1f} L {mx(42.2):.1f} {my(16.85):.1f}", width=7.5),
         insulated_wire(f"M {mx(36.6):.1f} {my(13.8):.1f} C {mx(39.0):.1f} {my(14.0):.1f}, {mx(42.8):.1f} {my(14.0):.1f}, {mx(43.2):.1f} {my(12.85):.1f}", "#ec4899",
                        tip_d=f"M {mx(43.2):.1f} {my(12.85):.1f} L {mx(43.3):.1f} {my(12.05):.1f}", width=7.5),
-        # XIAO D0 (Cyan) -> R1's clamped A0 leg @ (47.8, 12.05) — separate spot below R2-L!
         insulated_wire(f"M {mx(47.2):.1f} {my(6.9):.1f} C {mx(47.2):.1f} {my(8.8):.1f}, {mx(47.5):.1f} {my(11.1):.1f}, {mx(47.7):.1f} {my(11.6):.1f}", "#22d3ee",
                        tip_d=f"M {mx(47.7):.1f} {my(11.6):.1f} L {mx(47.8):.1f} {my(12.0):.1f}", width=6.5),
-        # XIAO D10 (Yellow) -> R3 right bare steel leg @ (55.8, 9.95)!
-        insulated_wire(f"M {mx(56.0):.1f} {my(6.9):.1f} C {mx(56.0):.1f} {my(8.4):.1f}, {mx(55.8):.1f} {my(9.1):.1f}, {mx(55.8):.1f} {my(9.5):.1f}", "#facc15",
-                       tip_d=f"M {mx(55.8):.1f} {my(9.5):.1f} L {mx(55.8):.1f} {my(10.05):.1f}", width=6.5),
+        insulated_wire(f"M {mx(55.2):.1f} {my(6.9):.1f} C {mx(55.2):.1f} {my(8.4):.1f}, {mx(55.2):.1f} {my(9.1):.1f}, {mx(55.2):.1f} {my(9.5):.1f}", "#facc15",
+                       tip_d=f"M {mx(55.2):.1f} {my(9.5):.1f} L {mx(55.2):.1f} {my(10.05):.1f}", width=6.5),
 
-        # =====================================================================
-        # REAL PHYSICAL COMPONENT BODIES ON TOP OF LEGS/RAILS
-        # =====================================================================
+        # Real physical component bodies
         draw_to92_flat(mx(37.80), mx(42.40), my(13.20), my(8.60), scale_lbl=2.6),
         draw_sma_vertical(mx(44.20), mx(46.90), my(16.95), my(11.95), scale_lbl=2.3),
-        axial_resistor(mx(52.40), my(14.95), 255, 70, "#1e40af", ["#ef4444", "#ef4444", "#facc15", "#eab308"], "R1 220 kΩ", font_sz=13.5),
-        axial_resistor(mx(52.40), my(12.45), 255, 70, "#1e40af", ["#ef4444", "#ef4444", "#facc15", "#eab308"], "R2 220 kΩ", font_sz=13.5),
-        axial_resistor(mx(51.00), my( 9.95), 255, 70, "#1e40af", ["#f97316", "#f97316", "#78350f", "#eab308"], "R3 330 Ω", font_sz=13.5),
+        axial_resistor(mx(51.95), my(14.95), 248, 70, "#1e40af", ["#ef4444", "#ef4444", "#facc15", "#eab308"], "R1 220 kΩ", font_sz=13.5),
+        axial_resistor(mx(51.95), my(12.45), 248, 70, "#1e40af", ["#ef4444", "#ef4444", "#facc15", "#eab308"], "R2 220 kΩ", font_sz=13.5),
+        axial_resistor(mx(50.95), my( 9.95), 248, 70, "#1e40af", ["#f97316", "#f97316", "#78350f", "#eab308"], "R3 330 Ω", font_sz=13.5),
 
-        # =====================================================================
-        # REAL WETTED SOLDER FILLETS AT EVERY SINGLE PHYSICAL CONTACT POINT!
-        # =====================================================================
-        solder_fillet(mx(38.5), my(16.85), rx=13, ry=10, label="B1 LiPo+", dx=0, dy=-16, bg="#7f1d1d", fg="#fca5a5"),
-        solder_fillet(mx(41.9), my(16.85), rx=13, ry=10, label="B2 Mot+", dx=0, dy=-16, bg="#7f1d1d", fg="#fca5a5"),
+        # Real wetted solder fillets (NO B4/G5 joints — R1 & R2 legs are continuous unbroken rails!)
+        solder_fillet(mx(39.0), my(16.85), rx=13, ry=10, label="B1 LiPo+", dx=0, dy=-16, bg="#7f1d1d", fg="#fca5a5"),
+        solder_fillet(mx(42.2), my(16.85), rx=13, ry=10, label="B2 Mot+", dx=0, dy=-16, bg="#7f1d1d", fg="#fca5a5"),
         solder_fillet(mx(45.55), my(16.85), rx=17, ry=10, label="B3 D1-K (Direct!)", dx=0, dy=-16, bg="#7f1d1d", fg="#fca5a5"),
-        solder_fillet(mx(57.5), my(16.85), rx=13, ry=10, label="B4 R1-R", dx=0, dy=-16, bg="#7f1d1d", fg="#fca5a5"),
+        f'<rect x="{mx(56.9):.1f}" y="{my(16.15):.1f}" width="108" height="26" rx="4" fill="#064e3b" stroke="#34d399" stroke-width="1"/>',
+        f'<text x="{mx(56.9)+54:.1f}" y="{my(16.15)+11:.1f}" fill="#6ee7b7" font-size="8.6" font-weight="800" text-anchor="middle">NO JOINT HERE!</text>',
+        f'<text x="{mx(56.9)+54:.1f}" y="{my(16.15)+22:.1f}" fill="#d1fae5" font-size="7.8" text-anchor="middle">Unbroken R1 leg</text>',
 
         solder_fillet(mx(43.3), my(12.17), rx=12, ry=9, label="M1: Mot- on Q1-C", dx=-6, dy=-30, anchor="end", bg="#701a75", fg="#f9a8d4"),
         solder_fillet(mx(45.55), my(12.17), rx=16, ry=9, label="M2: D1-A on Q1-C!", dx=0, dy=20, bg="#701a75", fg="#f9a8d4"),
         solder_fillet(mx(46.5), my(9.95), rx=15, ry=9, label="Lap: Q1-B + R3-L", dx=-12, dy=-16, anchor="end", bg="#713f12", fg="#fde047"),
         solder_fillet(mx(43.9), my(7.75), rx=13, ry=10, label="G3: Q1-E (90°)", dx=0, dy=22, bg="#1e293b", fg="#e2e8f0"),
-        solder_fillet(mx(57.8), my(7.75), rx=13, ry=10, label="G5: R2-R (90°)", dx=-6, dy=22, anchor="end", bg="#1e293b", fg="#e2e8f0"),
+        f'<rect x="{mx(56.9):.1f}" y="{my(9.55):.1f}" width="108" height="26" rx="4" fill="#064e3b" stroke="#34d399" stroke-width="1"/>',
+        f'<text x="{mx(56.9)+54:.1f}" y="{my(9.55)+11:.1f}" fill="#6ee7b7" font-size="8.6" font-weight="800" text-anchor="middle">NO JOINT HERE!</text>',
+        f'<text x="{mx(56.9)+54:.1f}" y="{my(9.55)+22:.1f}" fill="#d1fae5" font-size="7.8" text-anchor="middle">Unbroken R2 leg</text>',
 
         solder_fillet(mx(47.8), my(12.45), rx=11, ry=9, label="A0-1: R2-L", dx=2, dy=-15, anchor="start", bg="#083344", fg="#22d3ee"),
         solder_fillet(mx(47.8), my(11.90), rx=9, ry=8, label="A0-2: D0", dx=12, dy=16, anchor="start", bg="#083344", fg="#22d3ee"),
-        solder_fillet(mx(55.8), my(9.95), rx=11, ry=9, label="H1: D10", dx=-6, dy=-16, anchor="end", bg="#713f12", fg="#fde047"),
+        solder_fillet(mx(55.2), my(9.95), rx=11, ry=9, label="H1: D10", dx=-6, dy=-16, anchor="end", bg="#713f12", fg="#fde047"),
 
-        # Insulated FEP crossover clarity callouts (200°C jacket passes cleanly over bare rails)
+        # Insulated FEP crossover clarity callouts
         f'<rect x="{mx(44.4):.1f}" y="{my(8.62):.1f}" width="116" height="14" rx="3" fill="#082f49" stroke="#22d3ee" stroke-width="0.8" opacity="0.94"/>',
         f'<text x="{mx(44.4)+58:.1f}" y="{my(8.62)+10.2:.1f}" fill="#67e8f9" font-size="8.2" font-weight="700" text-anchor="middle">FEP jacket (insulated hop)</text>',
-        f'<rect x="{mx(53.4):.1f}" y="{my(8.52):.1f}" width="92" height="14" rx="3" fill="#422006" stroke="#facc15" stroke-width="0.8" opacity="0.94"/>',
-        f'<text x="{mx(53.4)+46:.1f}" y="{my(8.52)+10.2:.1f}" fill="#fde047" font-size="8.2" font-weight="700" text-anchor="middle">FEP insulated hop</text>',
+        f'<rect x="{mx(52.4):.1f}" y="{my(8.52):.1f}" width="92" height="14" rx="3" fill="#422006" stroke="#facc15" stroke-width="0.8" opacity="0.94"/>',
+        f'<text x="{mx(52.4)+46:.1f}" y="{my(8.52)+10.2:.1f}" fill="#fde047" font-size="8.2" font-weight="700" text-anchor="middle">FEP insulated hop</text>',
 
-        # Leg pitch callout cleanly inside Q1 right epoxy border (high contrast!)
         f'<text x="{mx(41.95):.1f}" y="{my(12.17)+4:.1f}" fill="#f9a8d4" font-size="11.5" font-weight="900" text-anchor="end">C</text>',
         f'<text x="{mx(41.95):.1f}" y="{my(10.90)+4:.1f}" fill="#fde047" font-size="11.5" font-weight="900" text-anchor="end">B</text>',
         f'<text x="{mx(41.95):.1f}" y="{my(9.63)+4:.1f}" fill="#e2e8f0" font-size="11.5" font-weight="900" text-anchor="end">E</text>',
-        f'<text x="{mx(40.10):.1f}" y="{my(7.15):.1f}" fill="#7dd3fc" font-size="10.5" font-weight="700" text-anchor="middle">1.27 mm real pitch · clipped flush past joints</text>',
+        f'<text x="{mx(40.10):.1f}" y="{my(7.15):.1f}" fill="#7dd3fc" font-size="10.5" font-weight="700" text-anchor="middle">1.27 mm pitch · clipped flush past joints</text>',
 
-        # Bottom engineering caption bar
         f'<rect x="44" y="544" width="1052" height="62" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1.3"/>',
-        f'<text x="62" y="566" fill="#38bdf8" font-size="12" font-weight="800">HOW EVERY JOINT ACTUALLY PHYSICALLY CONNECTS (ZERO FLOATING 3-WAY T-SPLICES, ZERO LOOSE SCRAPS):</text>',
-        f'<text x="62" y="585" fill="#e2e8f0" font-size="11">1) Q1 (2N2222) lays flat dome-down (FLAT UP, legs RIGHT): its own stiff C leg extends 4.2 mm straight right directly UNDER D1\'s bottom A endcap — Motor M- solders on the 1.8 mm open span left of D1.</text>',
-        f'<text x="62" y="600" fill="#e2e8f0" font-size="11">2) D1 (SMA) stands vertically: TOP K endcap sits directly ON BAT+ copper rail, BOT A endcap sits directly ON Q1-C leg (zero wires on D1!). R1\'s own bent left leg snaps into the A0 clamp for R2-L + D0.</text>',
+        f'<text x="62" y="566" fill="#38bdf8" font-size="12" font-weight="800">HOW R1 &amp; R2 ELIMINATE SEPARATE BUS WIRES (STANDARD 1/4W LEAD = 26–28 mm EACH SIDE):</text>',
+        f'<text x="62" y="585" fill="#e2e8f0" font-size="11">1) R1 right leg wraps 90° UP @ X=56.8 then straight LEFT into the 3 BAT+ snap-saddles (21.6 mm used = 5 mm spare!) — directly feeds D1-K, Motor+, XIAO B+, and LiPo+.</text>',
+        f'<text x="62" y="600" fill="#e2e8f0" font-size="11">2) R2 right leg wraps 90° DOWN @ X=56.8 then straight LEFT into the 3 GND snap-saddles (23.6 mm used = 3 mm spare!) — directly collects SW1/MK1, Q1-E, XIAO B-, and LiPo-.</text>',
         '</svg>',
     ]
     return "\n".join(out)
@@ -321,9 +315,9 @@ def build_base_panel(ox=30, oy=318, s=11.6):
 
     out = [
         f'<text x="{ox + 31.5*s:.1f}" y="26" fill="#f8fafc" font-size="16" font-weight="800" text-anchor="middle">'
-        f'P2 BASE — POPULATED OPEN-BENCH VIEW (v7.1 ZERO-POST REAL METAL LEGS)</text>',
+        f'P2 BASE — POPULATED OPEN-BENCH VIEW (v7.2 WRAPPED R1/R2 RAILS)</text>',
         f'<text x="{ox + 31.5*s:.1f}" y="44" fill="#94a3b8" font-size="11.2" text-anchor="middle">'
-        f'Right-Handed (+Y UP) · Vertical D1 Directly Bridges BAT+ Rail to Q1-C Steel Leg · Zero Fake Posts</text>',
+        f'Right-Handed (+Y UP) · Unclipped R1/R2 Right Legs Form BAT+ &amp; GND Rails · Zero Extra Bus Wires</text>',
         rect_cad(0, ENC_L, -20.50, 20.50, "#0f2e3d", "#38bdf8", 2.4, rx=26),
         rect_cad(1.80, 4.80, -16.30, 16.30, "rgba(56,189,248,0.08)", "#38bdf8", 1.1, rx=3, dash="5,3"),
         rect_cad(58.20, 61.20, -16.30, 16.30, "rgba(56,189,248,0.08)", "#38bdf8", 1.1, rx=3, dash="5,3"),
@@ -423,40 +417,36 @@ def build_base_panel(ox=30, oy=318, s=11.6):
     out.append(f'<text x="{bx(48.35):.1f}" y="{sw_g_y+2.5:.1f}" fill="#e2e8f0" font-size="6.8" font-weight="800" text-anchor="start">G</text>')
     out.append(f'<text x="{bx(48.35):.1f}" y="{sw_d_y+2.5:.1f}" fill="#93c5fd" font-size="6.8" font-weight="800" text-anchor="start">D1</text>')
 
-    # 6. 2 Anchored Straight Bare-Copper Bus Bars + A0 Leg Clamp
-    for xc in (39.60, 49.40, 56.20):
+    # 6. Snap-Saddles for R1's Wrapped BAT+ Leg & R2's Wrapped GND Leg (ZERO separate copper wires!)
+    for xc in (40.40, 49.40, 55.00):
         out.append(rect_cad(xc - 0.70, xc + 0.70, 16.85 + 0.32, 16.85 + 0.77, "#115e59", "#2dd4bf", 0.7, rx=1))
         out.append(rect_cad(xc - 0.70, xc + 0.70, 16.85 - 0.77, 16.85 - 0.32, "#115e59", "#2dd4bf", 0.7, rx=1))
         out.append(rect_cad(xc - 0.70, xc + 0.70,  7.75 + 0.32,  7.75 + 0.77, "#115e59", "#2dd4bf", 0.7, rx=1))
         out.append(rect_cad(xc - 0.70, xc + 0.70,  7.75 - 0.77,  7.75 - 0.32, "#115e59", "#2dd4bf", 0.7, rx=1))
     out.append(rect_cad(47.80 - 0.77, 47.80 - 0.32, 13.20, 14.50, "#115e59", "#22d3ee", 0.8, rx=1))
     out.append(rect_cad(47.80 + 0.32, 47.80 + 0.77, 13.20, 14.50, "#115e59", "#22d3ee", 0.8, rx=1))
-    out.append(f'<line x1="{bx(38.00):.1f}" y1="{by(16.85):.1f}" x2="{bx(58.60):.1f}" y2="{by(16.85):.1f}" stroke="url(#copperGrad)" stroke-width="5.6" stroke-linecap="round"/>')
-    out.append(f'<text x="{bx(51.80):.1f}" y="{by(17.50):.1f}" fill="#fca5a5" font-size="7.4" font-weight="800" text-anchor="middle">BAT+ BAR</text>')
-    out.append(f'<line x1="{bx(38.00):.1f}" y1="{by(7.75):.1f}" x2="{bx(58.60):.1f}" y2="{by(7.75):.1f}" stroke="url(#copperGrad)" stroke-width="5.6" stroke-linecap="round"/>')
-    out.append(f'<text x="{bx(55.40):.1f}" y="{by(6.25):.1f}" fill="#e2e8f0" font-size="7.4" font-weight="800" text-anchor="middle">GND BAR</text>')
+    out.append(f'<text x="{bx(51.80):.1f}" y="{by(17.50):.1f}" fill="#fca5a5" font-size="7.4" font-weight="800" text-anchor="middle">BAT+ (R1 LEG)</text>')
+    out.append(f'<text x="{bx(55.40):.1f}" y="{by(6.25):.1f}" fill="#e2e8f0" font-size="7.4" font-weight="800" text-anchor="middle">GND (R2 LEG)</text>')
 
-    # 7. REAL BARE METALLIC STEEL LEGS (Q1, R1, R2, R3) + INSULATED WIRES
-    # Q1 bare steel legs (real 1.27 mm pitch, crisp bends!)
+    # 7. CONTINUOUS WRAPPED R1/R2 STEEL RAILS + Q1 & R3 REAL STEEL LEGS
+    out.append(bare_steel_leg(f"M {bx(55.0)} {by(14.95)} L {bx(56.8)} {by(14.95)} L {bx(56.8)} {by(16.85)} L {bx(38.6)} {by(16.85)}", width=3.4))
+    out.append(bare_steel_leg(f"M {bx(55.0)} {by(12.45)} L {bx(56.8)} {by(12.45)} L {bx(56.8)} {by(7.75)} L {bx(39.4)} {by(7.75)}", width=3.4))
     out.append(bare_steel_leg(f"M {bx(42.3)} {by(12.17)} L {bx(46.6)} {by(12.17)}", width=2.4))
     out.append(bare_steel_leg(f"M {bx(42.3)} {by(10.90)} L {bx(44.2)} {by(10.90)} L {bx(45.2)} {by(9.95)} L {bx(47.4)} {by(9.95)}", width=2.4))
     out.append(bare_steel_leg(f"M {bx(42.3)} {by(9.63)} L {bx(43.9)} {by(9.63)} L {bx(43.9)} {by(7.65)}", width=2.4))
-    # R1/R2/R3 bare steel legs (zero crossing!)
-    out.append(bare_steel_leg(f"M {bx(55.5)} {by(14.95)} L {bx(57.5)} {by(14.95)} L {bx(57.5)} {by(16.95)}", width=2.2))
-    out.append(bare_steel_leg(f"M {bx(49.3)} {by(14.95)} L {bx(47.8)} {by(14.95)} L {bx(47.8)} {by(11.80)}", width=2.2))
-    out.append(bare_steel_leg(f"M {bx(49.3)} {by(12.45)} L {bx(47.6)} {by(12.45)}", width=2.2))
-    out.append(bare_steel_leg(f"M {bx(55.5)} {by(12.45)} L {bx(57.8)} {by(12.45)} L {bx(57.8)} {by(7.65)}", width=2.2))
+    out.append(bare_steel_leg(f"M {bx(48.9)} {by(14.95)} L {bx(47.8)} {by(14.95)} L {bx(47.8)} {by(11.80)}", width=2.2))
+    out.append(bare_steel_leg(f"M {bx(48.9)} {by(12.45)} L {bx(47.6)} {by(12.45)}", width=2.2))
     out.append(bare_steel_leg(f"M {bx(47.9)} {by(9.95)} L {bx(46.0)} {by(9.95)}", width=2.2))
-    out.append(bare_steel_leg(f"M {bx(54.1)} {by(9.95)} L {bx(56.0)} {by(9.95)}", width=2.2))
+    out.append(bare_steel_leg(f"M {bx(54.0)} {by(9.95)} L {bx(55.4)} {by(9.95)}", width=2.2))
 
     # Insulated hookup wires
-    out.append(insulated_wire(f"M {bx(18.0)} {by(13.6)} C {bx(21.0)} {by(16.8)}, {bx(28.0)} {by(17.2)}, {bx(38.5)} {by(16.85)}", "#ef4444", width=2.5))
-    out.append(insulated_wire(f"M {bx(15.5)} {by(13.6)} C {bx(20.0)} {by(16.0)}, {bx(24.0)} {by(15.8)}, {bx(24.6)} {by(5.4)} C {bx(25.0)} {by(5.2)}, {bx(35.8)} {by(5.4)}, {bx(38.5)} {by(7.75)}", "#94a3b8", width=2.3))
+    out.append(insulated_wire(f"M {bx(18.0)} {by(13.6)} C {bx(21.0)} {by(16.8)}, {bx(28.0)} {by(17.2)}, {bx(39.0)} {by(16.85)}", "#ef4444", width=2.5))
+    out.append(insulated_wire(f"M {bx(15.5)} {by(13.6)} C {bx(20.0)} {by(16.0)}, {bx(24.0)} {by(15.8)}, {bx(24.6)} {by(5.4)} C {bx(25.0)} {by(5.2)}, {bx(36.0)} {by(5.4)}, {bx(39.8)} {by(7.75)}", "#94a3b8", width=2.3))
     out.append(insulated_wire(f"M {bx(36.0)} {by(1.0)} C {bx(36.0)} {by(4.5)}, {bx(36.8)} {by(5.8)}, {bx(37.4)} {by(15.2)} C {bx(37.6)} {by(16.6)}, {bx(40.6)} {by(16.85)}, {bx(40.6)} {by(16.85)}", "#f87171", width=2.0, dash="5,3", opacity=0.9))
-    out.append(insulated_wire(f"M {bx(33.4)} {by(1.0)} C {bx(33.4)} {by(4.5)}, {bx(35.0)} {by(6.0)}, {bx(40.6)} {by(7.75)}", "#cbd5e1", width=2.0, dash="5,3", opacity=0.9))
-    out.append(insulated_wire(f"M {bx(25.6)} {by(-11.94)} C {bx(24.4)} {by(-11.94)}, {bx(24.4)} {by(5.8)}, {bx(38.5)} {by(7.75)}", "#94a3b8", width=1.8, opacity=0.85))
-    out.append(insulated_wire(f"M {bx(25.6)} {by(-6.86)} C {bx(24.6)} {by(-6.86)}, {bx(24.6)} {by(4.6)}, {bx(36.5)} {by(5.3)} C {bx(44.5)} {by(5.8)}, {bx(55.8)} {by(7.0)}, {bx(55.8)} {by(9.95)}", "#facc15", width=2.0))
-    out.append(insulated_wire(f"M {bx(36.2)} {by(12.2)} C {bx(37.4)} {by(14.5)}, {bx(39.0)} {by(16.4)}, {bx(42.0)} {by(16.85)}", "#ef4444", width=2.3))
+    out.append(insulated_wire(f"M {bx(33.4)} {by(1.0)} C {bx(33.4)} {by(4.5)}, {bx(35.0)} {by(6.0)}, {bx(41.4)} {by(7.75)}", "#cbd5e1", width=2.0, dash="5,3", opacity=0.9))
+    out.append(insulated_wire(f"M {bx(25.6)} {by(-11.94)} C {bx(24.4)} {by(-11.94)}, {bx(24.4)} {by(5.8)}, {bx(39.8)} {by(7.75)}", "#94a3b8", width=1.8, opacity=0.85))
+    out.append(insulated_wire(f"M {bx(25.6)} {by(-6.86)} C {bx(24.6)} {by(-6.86)}, {bx(24.6)} {by(4.6)}, {bx(36.5)} {by(5.3)} C {bx(44.5)} {by(5.8)}, {bx(55.2)} {by(7.0)}, {bx(55.2)} {by(9.95)}", "#facc15", width=2.0))
+    out.append(insulated_wire(f"M {bx(36.2)} {by(12.2)} C {bx(37.4)} {by(14.5)}, {bx(39.0)} {by(16.4)}, {bx(42.2)} {by(16.85)}", "#ef4444", width=2.3))
     out.append(insulated_wire(f"M {bx(36.2)} {by(10.8)} C {bx(37.4)} {by(13.8)}, {bx(42.6)} {by(14.2)}, {bx(43.3)} {by(12.17)}", "#ec4899", width=2.3))
     out.append(insulated_wire(f"M {bx(42.7)} {by(-14.47)} C {bx(44.2)} {by(-14.47)}, {bx(45.2)} {by(-1.0)}, {bx(46.4)} {by(7.0)} C {bx(47.0)} {by(9.5)}, {bx(47.6)} {by(11.4)}, {bx(47.8)} {by(11.95)}", "#22d3ee", width=1.9))
     out.append(insulated_wire(f"M {bx(42.7)} {by(-11.94)} C {bx(44.4)} {by(-11.94)}, {bx(44.8)} {by(1.30)}, {sw_d_x} {sw_d_y}", "#3b82f6", width=2.0))
@@ -470,25 +460,23 @@ def build_base_panel(ox=30, oy=318, s=11.6):
     # 8. REAL COMPONENT BODIES ON TOP
     out.append(draw_to92_flat(bx(37.80), bx(42.40), by(13.20), by(8.60), scale_lbl=0.95))
     out.append(draw_sma_vertical(bx(44.20), bx(46.90), by(16.95), by(11.95), scale_lbl=0.95))
-    out.append(axial_resistor(bx(52.40), by(14.95), 72, 17, "#1e40af", ["#ef4444", "#ef4444", "#facc15", "#eab308"], "R1 220k"))
-    out.append(axial_resistor(bx(52.40), by(12.45), 72, 17, "#1e40af", ["#ef4444", "#ef4444", "#facc15", "#eab308"], "R2 220k"))
-    out.append(axial_resistor(bx(51.00), by( 9.95), 72, 17, "#1e40af", ["#f97316", "#f97316", "#78350f", "#eab308"], "R3 330Ω"))
+    out.append(axial_resistor(bx(51.95), by(14.95), 70, 17, "#1e40af", ["#ef4444", "#ef4444", "#facc15", "#eab308"], "R1 220k"))
+    out.append(axial_resistor(bx(51.95), by(12.45), 70, 17, "#1e40af", ["#ef4444", "#ef4444", "#facc15", "#eab308"], "R2 220k"))
+    out.append(axial_resistor(bx(50.95), by( 9.95), 70, 17, "#1e40af", ["#f97316", "#f97316", "#78350f", "#eab308"], "R3 330Ω"))
 
-    # 9. WETTED SOLDER FILLETS + CALLOUT BADGES (ZERO OVERLAPS!)
+    # 9. WETTED SOLDER FILLETS (NO B4 / G5 JOINTS NEEDED!)
     fillets = [
-        (bx(38.5), by(16.85), "B1", -10, -10, "end", "#7f1d1d", "#fca5a5"),
-        (bx(41.9), by(16.85), "B2",  -2, -10, "middle", "#7f1d1d", "#fca5a5"),
+        (bx(39.0), by(16.85), "B1", -10, -10, "end", "#7f1d1d", "#fca5a5"),
+        (bx(42.2), by(16.85), "B2",  -2, -10, "middle", "#7f1d1d", "#fca5a5"),
         (bx(45.55), by(16.85), "B3",  4, -10, "start", "#7f1d1d", "#fca5a5"),
-        (bx(57.5), by(16.85), "B4", -12, -10, "end", "#7f1d1d", "#fca5a5"),
-        (bx(38.5), by(7.75),  "G1", -10,  16, "end", "#1e293b", "#e2e8f0"),
-        (bx(40.6), by(7.75),  "G2",   0,  16, "middle", "#1e293b", "#e2e8f0"),
+        (bx(39.8), by(7.75),  "G1", -10,  16, "end", "#1e293b", "#e2e8f0"),
+        (bx(41.4), by(7.75),  "G2",   0,  16, "middle", "#1e293b", "#e2e8f0"),
         (bx(43.9), by(7.75),  "G3",   0,  16, "middle", "#1e293b", "#e2e8f0"),
         (bx(48.0), by(7.75),  "G4",   0,  16, "middle", "#1e293b", "#e2e8f0"),
-        (bx(57.8), by(7.75),  "G5",   0,  16, "middle", "#1e293b", "#e2e8f0"),
         (bx(43.3), by(12.17), "M1",  -6, -12, "end", "#701a75", "#f9a8d4"),
         (bx(45.55), by(12.17), "M2",  8,  14, "start", "#701a75", "#f9a8d4"),
         (bx(47.8), by(12.45), "A0",   0, -11, "middle", "#083344", "#22d3ee"),
-        (bx(55.8), by( 9.95), "H1",  12,  -4, "start", "#713f12", "#fde047"),
+        (bx(55.2), by( 9.95), "H1",  12,  -4, "start", "#713f12", "#fde047"),
         (sw_d_x,   sw_d_y,    "S1", -12,  14, "end", "#1e3a8a", "#93c5fd"),
     ]
     for jx, jy, jlbl, dx, dy, anc, bg, fg in fillets:
@@ -553,11 +541,11 @@ def build_populated_svg():
   {build_base_panel()}
   {build_empty_lid_panel()}
   <rect x="30" y="576" width="1505" height="134" rx="10" fill="#0f172a" stroke="#334155" stroke-width="1.4"/>
-  <text x="50" y="598" fill="#38bdf8" font-size="12.5" font-weight="800">v7.1 OPEN-BENCH SOLDER CHEAT SHEET (ZERO FAKE POSTS · DIRECT LEG-TO-RAIL &amp; ENDCAP-ON-RAIL JOINTS · 100% IN P2 BASE)</text>
-  <text x="50" y="619" fill="#fca5a5" font-size="11" font-weight="700">BAT+ Copper Rail (Y=+16.85):</text>
-  <text x="235" y="619" fill="#e2e8f0" font-size="11">B1 = LiPo RED+ &amp; XIAO BAT+ (under-arch)  |  B2 = 1034 Motor M+ (Red)  |  B3 = D1-K top silver endcap (direct on rail!)  |  B4 = R1 right steel leg (90° UP)</text>
-  <text x="50" y="639" fill="#cbd5e1" font-size="11" font-weight="700">GND Copper Rail (Y=+7.75):</text>
-  <text x="235" y="639" fill="#e2e8f0" font-size="11">G1 = LiPo BLK- &amp; XIAO GND  |  G2 = XIAO BAT- (under-arch)  |  G3 = Q1-E steel leg (90° DOWN)  |  G4 = SW1 top-left &amp; MK1 GND  |  G5 = R2 right steel leg (90° DOWN)</text>
+  <text x="50" y="598" fill="#38bdf8" font-size="12.5" font-weight="800">v7.2 OPEN-BENCH SOLDER CHEAT SHEET (ZERO EXTRA BUS WIRES · R1 &amp; R2 OWN UNCLIPPED LEGS ARE THE BAT+ &amp; GND RAILS)</text>
+  <text x="50" y="619" fill="#fca5a5" font-size="11" font-weight="700">BAT+ Rail (= R1 right leg):</text>
+  <text x="235" y="619" fill="#e2e8f0" font-size="11">R1 right leg (21.6 mm) wraps 90° UP &amp; LEFT through 3 saddles → B1 = LiPo RED+ &amp; XIAO BAT+  |  B2 = 1034 Motor M+  |  B3 = D1-K silver endcap (direct!)</text>
+  <text x="50" y="639" fill="#cbd5e1" font-size="11" font-weight="700">GND Rail (= R2 right leg):</text>
+  <text x="235" y="639" fill="#e2e8f0" font-size="11">R2 right leg (23.6 mm) wraps 90° DN &amp; LEFT through 3 saddles → G1 = LiPo BLK- &amp; XIAO GND  |  G2 = XIAO BAT-  |  G3 = Q1-E (90° DN)  |  G4 = SW1 &amp; MK1 GND</text>
   <text x="50" y="659" fill="#f9a8d4" font-size="11" font-weight="700">Q1-C Leg &amp; Haptic Drive:</text>
   <text x="235" y="659" fill="#e2e8f0" font-size="11">M1 = 1034 M- wire on Q1-C open 1.8 mm bare leg  |  M2 = D1-A bottom endcap resting DIRECTLY on Q1-C leg  |  Q1-B lap-soldered flat to R3-L  |  H1 = R3-R → XIAO D10</text>
   <text x="50" y="679" fill="#7dd3fc" font-size="11" font-weight="700">Sense / Button / Mic:</text>
@@ -635,7 +623,7 @@ def build_wiring_guide_html(pop_svg: str, macro_svg: str) -> str:
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ArmoryClicker v7.1 — Open-Bench Build &amp; Wiring Guide</title>
+  <title>ArmoryClicker v7.2 — Open-Bench Build &amp; Wiring Guide</title>
   <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
   <style>
     .svg-card {{ cursor: zoom-in; }}
@@ -650,10 +638,10 @@ def build_wiring_guide_html(pop_svg: str, macro_svg: str) -> str:
   <main class="max-w-5xl mx-auto px-3 sm:px-5 py-5 space-y-5">
     <header class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
       <div>
-        <div class="text-xs font-semibold uppercase tracking-wider text-sky-400">ArmoryClicker Rev v7.1 · Zero-Post Direct Leg-to-Rail Flat-Bar</div>
+        <div class="text-xs font-semibold uppercase tracking-wider text-sky-400">ArmoryClicker Rev v7.2 · Wrapped R1/R2 Self-Rail Flat-Bar</div>
         <h1 class="text-xl sm:text-2xl font-extrabold mt-0.5">Open-Bench Build &amp; Wiring Manual</h1>
         <p class="text-xs sm:text-sm text-[var(--muted-foreground)] mt-1">
-          63.0 × 41.0 × 12.25 mm · 100% electronics stationary in P2 Base · <strong>ZERO wires in P1 Lid</strong> · <strong>ZERO fake posts / loose scraps</strong>.
+          63.0 × 41.0 × 12.25 mm · 100% electronics in P2 Base · <strong>ZERO wires in P1 Lid</strong> · <strong>ZERO separate bus wires</strong> (unclipped R1/R2 legs form BAT+ &amp; GND rails).
         </p>
       </div>
       <div class="flex items-center gap-2 no-print">
@@ -745,7 +733,7 @@ def build_wiring_guide_html(pop_svg: str, macro_svg: str) -> str:
         </label>
         <label class="flex items-start gap-2.5 p-2.5 rounded-lg border border-[var(--border)] cursor-pointer">
           <input type="checkbox" data-step="v71-2" class="mt-0.5 accent-emerald-500" />
-          <span><strong>Phase 2 — Snap 2 Bare-Copper Bus Rails into P2:</strong> Cut two <code>21 mm</code> lengths of <code>24 AWG</code> solid tinned copper (Jameco spool) and press them straight into the <code>BAT+</code> (<code>Y=+16.85</code>) and <code>GND</code> (<code>Y=+7.75</code>) snap-saddles. (No loose <code>M1</code> or <code>A0</code> scraps needed!)</span>
+          <span><strong>Phase 2 — Wrap R1 &amp; R2 Unclipped Right Legs Into BAT+ &amp; GND Rails:</strong> Do NOT clip <code>R1</code> or <code>R2</code>'s right legs! Drop <code>R1 (220 kΩ)</code> into its top cradle, bend its right leg <code>90°</code> UP at <code>X=56.8</code> then <code>90°</code> LEFT (`21.6 mm` total) and snap it straight into the 3 <code>BAT+</code> floor saddles (bend its left leg <code>90°</code> DOWN into the <code>A0</code> clamp). Drop <code>R2 (220 kΩ)</code> into its middle cradle, bend its right leg <code>90°</code> DOWN at <code>X=56.8</code> then <code>90°</code> LEFT (`23.6 mm` total) and snap it straight into the 3 <code>GND</code> floor saddles! (Zero separate copper bus wire needed!)</span>
         </label>
         <label class="flex items-start gap-2.5 p-2.5 rounded-lg border border-[var(--border)] cursor-pointer">
           <input type="checkbox" data-step="v71-3" class="mt-0.5 accent-emerald-500" />
@@ -834,10 +822,10 @@ def main():
     pop_svg = build_populated_svg()
     macro_svg = build_discrete_macro_svg()
 
-    pop_svg_p = os.path.join(ARTIFACT_DIR, "v71_populated_bench.svg")
-    pop_png_p = os.path.join(ARTIFACT_DIR, "v71_populated_bench.png")
-    mac_svg_p = os.path.join(ARTIFACT_DIR, "v71_discrete_macro.svg")
-    mac_png_p = os.path.join(ARTIFACT_DIR, "v71_discrete_macro.png")
+    pop_svg_p = os.path.join(ARTIFACT_DIR, "v72_populated_bench.svg")
+    pop_png_p = os.path.join(ARTIFACT_DIR, "v72_populated_bench.png")
+    mac_svg_p = os.path.join(ARTIFACT_DIR, "v72_discrete_macro.svg")
+    mac_png_p = os.path.join(ARTIFACT_DIR, "v72_discrete_macro.png")
     guide_p = os.path.join(ARTIFACT_DIR, "armoryclicker_v7_wiring_guide.html")
 
     with open(pop_svg_p, "w", encoding="utf-8") as f:
