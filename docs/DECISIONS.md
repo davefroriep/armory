@@ -214,6 +214,8 @@
   - Evidence: Both Gate 4 verify_cad_kernel.py 100% PASS (0.000000 mm^3 interference), Gate 5 BRep inspected, DRC 45 wiring guide PASS
   - Files: hardware/armory_strap_button/scripts/build_armoryclicker_v6_cad.py, hardware/armory_strap_button/jlcpcb_c6_carrier/build_c6_carrier_cad.py, hardware/armory_strap_button/scripts/render_v6_blueprint.py
   - Supersedes: D100
+- ✅ **D103** (2026-12-20) **Bottom-Up Empty-Lid Flat-Bar v7.0 + Wingless Tucked-Bar vX-C6 Rev 2** — Replaced legacy 1304 mm^2 v1-v6 clamshell with two wingless, empty-lid, tucked-strap-bar builds: (1) v7.0 Hand-Wired (63.0x41.0x12.25 mm, 3.9 mm narrower than v6.0 wings & 1.85 mm thinner) placing 100% of electronics single-layer on P2 Base floor with stationary upright 6 mm-stem SW1 (Box 1), monolithic Base +Y XIAO backstop, chest-centered 1034 motor, Base-sealed pads-up INMP441, and empty lid (564 mm^2 paddle, 1.80 mm RF-can gap); (2) vX-C6 Rev 2 (50.0x42.0x12.20 mm, 18.1 mm narrower than Rev 1, PCB2 inlay) reusing the untouched 0-DRC JLCPCB PCB.
+  - Evidence: Gate 4 verify_cad_kernel.py 100% PASS (0.000000 mm^3 interference on both), DRC 45 wiring guide PASS, DRC 43 7-view inspector 1158.3 KB
 
 ## clips
 

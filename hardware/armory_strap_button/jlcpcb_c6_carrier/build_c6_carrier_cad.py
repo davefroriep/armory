@@ -1,17 +1,17 @@
 """
 build_c6_carrier_cad.py
-CANONICAL ENCLOSURE CAD GENERATOR — ArmoryClicker vX-C6 (Compact Full-Size-Button Enclosure for JLCPCB Carrier PCB).
+CANONICAL ENCLOSURE CAD GENERATOR — ArmoryClicker vX-C6 Rev 2 (Tucked-Bar Compact Full-Size-Button Enclosure for JLCPCB Carrier PCB).
 
-Dimensions: 50.00 x 42.00 x 12.20 mm (68.10 mm Polar Strap Wings — 1.90 mm THINNER than v5.2!)
-  - Empty removable P1 lid (ZERO wires, ZERO electronics glued in lid!)
-  - FULL-SIZE 22.60 x 11.40 mm living-hinge chest paddle over SW1 @ (41.00, +11.40)
-    with integrated Ø3.40 mm plunger nub (0.20 mm free travel to TS-1187A-B-A-B actuator!)
+Dimensions: 50.00 x 42.00 x 12.20 mm (ZERO sticking-out wings — 18.1 mm NARROWER on chest than Rev 1's 68.10 mm!)
+  - Empty removable P1 lid (ZERO wires, ZERO electronics glued in lid!) + positive-click side snap beads
+  - FULL-SIZE 22.60 x 21.60 mm (488 mm^2) living-hinge chest paddle over SW1 @ (41.00, +11.40)
+    with integrated Ø3.40 mm plunger nub (0.20 mm free travel to TS-1187A-B-A-B actuator, 1.85 mm clear over XIAO RF shield!)
   - 1-piece -Y chin USB-C stadium cutout aligned to Seeed XIAO ESP32-C6 @ (35.30, -7.50)
   - Short straight 6.0 mm -Y chin acoustic snorkel directly over top-port MK1 (MSM261S4030H0R @ 16.00, -14.95)
-  - Preserves exact v5.2 skin ergonomics: 1.40 mm (80%) straight-strap bridge, R=18.3 mm ski-tip swept side rails,
-    0.55 mm continuous Z=0 skin bevel, R=2.40 mm wing tips, R=0.55 mm strap-top roll, R=2.00 mm rounded belly.
+  - Flush Tucked-Under Polar Strap Crossbars (1.40 mm = 80% straight-strap gap, 32.60 mm slot,
+    0.55 mm skin-side Z=0 bevel, R=0.55 mm strap-top roll, R=2.00 mm rounded belly) inside the 50.0 x 42.0 mm pebble.
   - 2x Ø1.60 mm PCB alignment pins matching NPTH H1/H2 + 0.40 mm solder-fillet relief pockets under PTH pads.
-  - 3-line flush dovetail inlay: "ARMORY" / "CLICK" / "PCB1"
+  - 3-line flush dovetail inlay: "ARMORY" / "CLICK" / "PCB2"
 """
 
 import argparse
@@ -73,14 +73,12 @@ LID_CEIL_Z = 10.45              # 0.82 mm clear over XIAO USB-C (9.63), 1.69 ove
 ROOF_T = 1.75
 H_TOTAL = LID_CEIL_Z + ROOF_T   # 12.20 mm (1.90 mm THINNER than v5.2!)
 
-# Polar Strap Wings (68.10 mm overall)
-WING_EXT = 9.05
-BAR_OUTER_X = -WING_EXT
+# Flush Tucked-Under Polar Strap Crossbars (50.00 mm overall — 18.1 mm NARROWER than Rev 1!)
+BAR_X0 = 1.80                   # Left crossbar X=1.80..4.80 (mirrored on right: 45.20..48.20)
 BAR_W_X = 3.00
 BAR_H = 1.60
 WING_Z0_CHAMFER = 0.55
-SLOT_LEN_Y = 36.00
-WING_BUTT_H = 5.20              # < H_SHELF = 5.60
+SLOT_LEN_Y = 32.60              # Y=-16.30..+16.30 (leaves 4.70 mm solid N/S bridge posts!)
 
 # Matched PCB Coordinates (CAD coords: Y_cad = -Y_kicad!)
 U1_CX, U1_CY = 35.30, -7.50
@@ -224,7 +222,7 @@ def _build_pcb_text_solids():
     text_specs = [
         ("ARMORY", 3.9, 12.8, -3.7),
         ("CLICK",  3.9, 12.8,  0.0),
-        ("PCB1",   3.9, 12.8, +3.7),
+        ("PCB2",   3.9, 12.8, +3.7),
     ]
     orig_faces, inlay_l2_faces, pocket_l2_faces = [], [], []
     for label, fs, tx, ty in text_specs:
@@ -246,6 +244,9 @@ def _build_pcb_text_solids():
 
 
 def _build_base_outer():
+    """Smooth 50.00 x 42.00 mm pebble base with FLUSH TUCKED-UNDER Polar strap crossbars (ZERO wings!)."""
+    outer_clip = _rounded_rect_prism(0.0, ENC_L, Y_MIN, Y_MAX, -0.50, H_SHELF + 0.50, CORNER_R)
+
     pod_raw = _rounded_rect_prism(0.0, ENC_L, Y_MIN, Y_MAX, POD_Z0, H_SHELF, CORNER_R)
     pod_bot_edges = [
         e for e in pod_raw.edges()
@@ -253,16 +254,23 @@ def _build_base_outer():
     ]
     pod_raw = fillet(pod_bot_edges, radius=BOT_FILLET_R)
 
-    lug_y0 = 0.5 * SLOT_LEN_Y       # 18.00 mm
-    xe = CORNER_R + 1.0
-    bar_in_x = BAR_OUTER_X + BAR_W_X
+    lug_y0 = 0.5 * SLOT_LEN_Y       # 16.30 mm (leaves 4.70 mm solid N/S bridge posts!)
+    bar_x1 = BAR_X0 + BAR_W_X       # 4.80 mm
 
-    bar_flat = PosBox(-WING_EXT, bar_in_x, 0.0, lug_y0 + 0.50, 0.0, BAR_H)
+    bar_flat = PosBox(BAR_X0, bar_x1, 0.0, lug_y0 + 0.60, 0.0, BAR_H)
+    bar_bot_edges = [
+        e for e in bar_flat.edges()
+        if abs(e.bounding_box().min.Z) < 0.03 and abs(e.bounding_box().max.Z) < 0.03
+        and not (abs(e.bounding_box().min.Y) < 0.03 and abs(e.bounding_box().max.Y) < 0.03)
+        and not (abs(e.bounding_box().min.Y - (lug_y0 + 0.60)) < 0.03 and abs(e.bounding_box().max.Y - (lug_y0 + 0.60)) < 0.03)
+    ]
+    if bar_bot_edges:
+        bar_flat = chamfer(bar_bot_edges, length=WING_Z0_CHAMFER)
     bar_top_edges = [
         e for e in bar_flat.edges()
         if abs(e.bounding_box().min.Z - BAR_H) < 0.03 and abs(e.bounding_box().max.Z - BAR_H) < 0.03
         and not (abs(e.bounding_box().min.Y) < 0.03 and abs(e.bounding_box().max.Y) < 0.03)
-        and not (abs(e.bounding_box().min.Y - (lug_y0 + 0.50)) < 0.03 and abs(e.bounding_box().max.Y - (lug_y0 + 0.50)) < 0.03)
+        and not (abs(e.bounding_box().min.Y - (lug_y0 + 0.60)) < 0.03 and abs(e.bounding_box().max.Y - (lug_y0 + 0.60)) < 0.03)
     ]
     if bar_top_edges:
         for r_try in (0.55, 0.45):
@@ -272,83 +280,23 @@ def _build_base_outer():
             except Exception:
                 continue
 
-    rail_prism = extrude(
-        Plane.XY * Rectangle(xe + WING_EXT, Y_MAX - lug_y0).translate((0.5 * (xe - WING_EXT), 0.5 * (Y_MAX + lug_y0), 0.0)),
-        amount=WING_BUTT_H + 2.0,
-    )
-    rail_outer_corner = [
-        e for e in rail_prism.edges()
-        if abs(e.bounding_box().min.X - (-WING_EXT)) < 0.05 and abs(e.bounding_box().max.X - (-WING_EXT)) < 0.05
-        and abs(e.bounding_box().min.Y - Y_MAX) < 0.05 and abs(e.bounding_box().max.Y - Y_MAX) < 0.05
-    ]
-    if rail_outer_corner:
-        rail_prism = fillet(rail_outer_corner, radius=2.00)
+    post_x1 = bar_x1 + 3.60         # 8.40 mm
+    with BuildLine(Plane.XZ) as bl_post:
+        Line((BAR_X0 + WING_Z0_CHAMFER, 0.0), (bar_x1 - WING_Z0_CHAMFER, 0.0))
+        Line((bar_x1 - WING_Z0_CHAMFER, 0.0), (bar_x1, WING_Z0_CHAMFER))
+        Line((bar_x1, WING_Z0_CHAMFER), (post_x1, POD_Z0 + BOT_FILLET_R))
+        Line((post_x1, POD_Z0 + BOT_FILLET_R), (post_x1, H_SHELF))
+        Line((post_x1, H_SHELF), (0.0, H_SHELF))
+        Line((0.0, H_SHELF), (0.0, POD_Z0))
+        Line((0.0, POD_Z0), (BAR_X0, WING_Z0_CHAMFER))
+        Line((BAR_X0, WING_Z0_CHAMFER), (BAR_X0 + WING_Z0_CHAMFER, 0.0))
+    post_raw = extrude(make_face(bl_post.line), amount=(Y_MAX - lug_y0) + 1.0, dir=(0, -1, 0)).translate((0.0, Y_MAX + 0.5, 0.0))
+    post_raw = post_raw & PosBox(-1.0, post_x1 + 1.0, lug_y0, Y_MAX + 1.0, -0.5, H_SHELF + 0.5)
+    post_clipped = post_raw & outer_clip
 
-    z_arc0, z_arc1 = 0.00, POD_Z0 + BOT_FILLET_R
-    dx_arc, dz_arc = CORNER_R - bar_in_x, z_arc1 - z_arc0
-    r_arc = (dx_arc ** 2 + dz_arc ** 2) / (2.0 * dz_arc)
-    xm_arc = bar_in_x + 0.5 * dx_arc
-    zm_arc = z_arc0 + r_arc - math.sqrt(r_arc ** 2 - (0.5 * dx_arc) ** 2)
+    wq = bar_flat + post_clipped
 
-    slope = (WING_BUTT_H - BAR_H) / (CORNER_R - (-WING_EXT))
-    z_far = BAR_H - slope * 1.0
-    with BuildLine(Plane.XZ) as bl_env:
-        Line((-WING_EXT - 1.0, z_arc0), (bar_in_x, z_arc0))
-        ThreePointArc((bar_in_x, z_arc0), (xm_arc, zm_arc), (CORNER_R, z_arc1))
-        Line((CORNER_R, z_arc1), (xe + 1.0, z_arc1))
-        Line((xe + 1.0, z_arc1), (xe + 1.0, WING_BUTT_H))
-        Line((xe + 1.0, WING_BUTT_H), (CORNER_R, WING_BUTT_H))
-        Line((CORNER_R, WING_BUTT_H), (-WING_EXT - 1.0, z_far))
-        Line((-WING_EXT - 1.0, z_far), (-WING_EXT - 1.0, z_arc0))
-    rail_solid = rail_prism & extrude(make_face(bl_env.line), amount=30.0, both=True)
-
-    rail_top_edges = [
-        e for e in rail_solid.edges()
-        if (abs(e.bounding_box().min.Y - lug_y0) < 0.05 and abs(e.bounding_box().max.Y - lug_y0) < 0.05
-            or abs(e.bounding_box().min.Y - Y_MAX) < 0.05 and abs(e.bounding_box().max.Y - Y_MAX) < 0.05)
-        and e.bounding_box().min.Z > BAR_H + 0.02 and e.bounding_box().max.X < CORNER_R + 0.05
-    ]
-    if rail_top_edges:
-        for r_try in (0.60, 0.45):
-            try:
-                rail_solid = fillet(rail_top_edges, radius=r_try)
-                break
-            except Exception:
-                continue
-
-    wq = bar_flat + rail_solid
-    z0_w = [
-        e for e in wq.edges()
-        if abs(e.bounding_box().min.Z) < 0.03 and abs(e.bounding_box().max.Z) < 0.03
-        and not (abs(e.bounding_box().min.Y) < 0.03 and abs(e.bounding_box().max.Y) < 0.03)
-    ]
-    if z0_w:
-        for ch_try in (WING_Z0_CHAMFER, 0.45, 0.35):
-            try:
-                wq = chamfer(z0_w, length=ch_try)
-                print(f"Applied Z=0 skin bevel: {ch_try:.2f} mm")
-                break
-            except Exception:
-                continue
-
-    rail_bot_arc = [
-        e for e in wq.edges()
-        if (abs(e.bounding_box().min.Y - lug_y0) < 0.05 and abs(e.bounding_box().max.Y - lug_y0) < 0.05
-            or abs(e.bounding_box().min.Y - Y_MAX) < 0.05 and abs(e.bounding_box().max.Y - Y_MAX) < 0.05)
-        and e.bounding_box().min.X >= bar_in_x - 0.15 and e.bounding_box().max.X <= CORNER_R + 0.05
-        and e.bounding_box().max.Z > 1.00 and e.bounding_box().min.Z < z_arc1 - 0.05
-    ]
-    if rail_bot_arc:
-        for r_try in (0.65, 0.50, 0.40):
-            try:
-                wq = fillet(rail_bot_arc, radius=r_try)
-                break
-            except Exception:
-                continue
-
-    qbox = Box(0.5 * ENC_L + WING_EXT + 1.0, Y_MAX + 1.0, H_SHELF + 2.0, align=(Align.MIN, Align.MIN, Align.MIN)).translate(
-        (-WING_EXT - 1.0, 0.0, -1.0)
-    )
+    qbox = PosBox(-1.0, 0.5 * ENC_L, 0.0, Y_MAX + 1.0, -1.0, H_SHELF + 1.0)
     q = (pod_raw + wq) & qbox
     half_l = q + q.mirror(Plane.XZ)
     full_base = half_l + half_l.mirror(Plane.YZ.offset(0.5 * ENC_L))
@@ -367,11 +315,49 @@ def _build_tongue_and_clr(radial_clr=0.12):
     tongue = (tongue_outer - tongue_inner) - PosBox(
         -10.0, ENC_L + 10.0, Y_MIN - 5.0, y_tongue_start, H_SHELF - 0.50, H_SHELF + TONGUE_H + 0.50
     )
+
+    # Positive-click retention beads on -X and +X tongues (computed directly from tx_l & tx_r since WALL_X_L != WALL_X_R!)
+    bead_z0, bead_z1, bead_p = H_SHELF + 1.20, H_SHELF + 2.20, 0.24
+    tx_l = CAV_X0 - TONGUE_T
+    tx_r = CAV_X1 + TONGUE_T
+    with BuildLine(Plane.XZ) as bl_l:
+        Line((tx_l + 0.15, bead_z0 - 0.25), (tx_l, bead_z0))
+        Line((tx_l, bead_z0), (tx_l - bead_p, bead_z0 + 0.25))
+        Line((tx_l - bead_p, bead_z0 + 0.25), (tx_l - bead_p, bead_z1 - 0.25))
+        Line((tx_l - bead_p, bead_z1 - 0.25), (tx_l, bead_z1))
+        Line((tx_l, bead_z1), (tx_l + 0.15, bead_z1 + 0.25))
+        Line((tx_l + 0.15, bead_z1 + 0.25), (tx_l + 0.15, bead_z0 - 0.25))
+    bead_l = extrude(make_face(bl_l.line), amount=4.50, both=True).translate((0.0, +1.0, 0.0))
+    with BuildLine(Plane.XZ) as bl_r:
+        Line((tx_r - 0.15, bead_z0 - 0.25), (tx_r, bead_z0))
+        Line((tx_r, bead_z0), (tx_r + bead_p, bead_z0 + 0.25))
+        Line((tx_r + bead_p, bead_z0 + 0.25), (tx_r + bead_p, bead_z1 - 0.25))
+        Line((tx_r + bead_p, bead_z1 - 0.25), (tx_r, bead_z1))
+        Line((tx_r, bead_z1), (tx_r - 0.15, bead_z1 + 0.25))
+        Line((tx_r - 0.15, bead_z1 + 0.25), (tx_r - 0.15, bead_z0 - 0.25))
+    bead_r = extrude(make_face(bl_r.line), amount=4.50, both=True).translate((0.0, +1.0, 0.0))
+    tongue = tongue + bead_l + bead_r
+
     clr_outer = _rounded_rect_prism(
         CAV_X0 - TONGUE_T - radial_clr, CAV_X1 + TONGUE_T + radial_clr,
         y_tongue_start - 1.10, CAV_Y1 + TONGUE_T + radial_clr,
         H_SHELF - 0.10, H_SHELF + TONGUE_H + 0.15, 3.65 + radial_clr,
     ) - PosBox(-10.0, ENC_L + 10.0, Y_MIN - 5.0, y_tongue_start - 0.10, H_SHELF - 0.50, H_SHELF + TONGUE_H + 0.50)
+
+    poc_p = bead_p + radial_clr + 0.06
+    with BuildLine(Plane.XZ) as bl_pl:
+        Line((tx_l + 0.15, bead_z0 - 0.35), (tx_l - poc_p, bead_z0 + 0.15))
+        Line((tx_l - poc_p, bead_z0 + 0.15), (tx_l - poc_p, bead_z1 - 0.15))
+        Line((tx_l - poc_p, bead_z1 - 0.15), (tx_l + 0.15, bead_z1 + 0.35))
+        Line((tx_l + 0.15, bead_z1 + 0.35), (tx_l + 0.15, bead_z0 - 0.35))
+    poc_l = extrude(make_face(bl_pl.line), amount=4.70, both=True).translate((0.0, +1.0, 0.0))
+    with BuildLine(Plane.XZ) as bl_pr:
+        Line((tx_r - 0.15, bead_z0 - 0.35), (tx_r + poc_p, bead_z0 + 0.15))
+        Line((tx_r + poc_p, bead_z0 + 0.15), (tx_r + poc_p, bead_z1 - 0.15))
+        Line((tx_r + poc_p, bead_z1 - 0.15), (tx_r - 0.15, bead_z1 + 0.35))
+        Line((tx_r - 0.15, bead_z1 + 0.35), (tx_r - 0.15, bead_z0 - 0.35))
+    poc_r = extrude(make_face(bl_pr.line), amount=4.70, both=True).translate((0.0, +1.0, 0.0))
+    clr_outer = clr_outer + poc_l + poc_r
     return tongue, clr_outer
 
 
@@ -486,6 +472,9 @@ def build_pcb_enclosure(artifact_dir=DEFAULT_ARTIFACT_DIR):
             (lx, ly, H_TOTAL - 0.40 - 1.00)
         )
 
+    # Thumbnail pry dimple on -X lid rim (strictly above H_SHELF so split-plane parity stays 100%!)
+    lm = lm - PosBox(-0.50, 0.70, -3.50, +3.50, H_SHELF + 0.25, H_SHELF + 1.05)
+
     # Clear-zone assertions
     assert not lm.is_inside((SW_CX, SW_CY, SW_TOP_Z + 0.08)), "SW1 0.20 mm free travel blocked!"
     assert lm.is_inside((SW_CX, SW_CY, SW_NUB_Z0 + 0.30)), "SW1 plunger nub missing!"
@@ -531,8 +520,8 @@ def build_pcb_enclosure(artifact_dir=DEFAULT_ARTIFACT_DIR):
     scratch_dir = os.path.join(artifact_dir, "scratch")
     os.makedirs(scratch_dir, exist_ok=True)
     spec = {
-        "project": "ArmoryClicker vX-C6 PCB Enclosure (50.0 x 42.0 x 12.2 mm)",
-        "title": "ArmoryClicker vX-C6 — Compact Full-Size-Button Enclosure for JLCPCB Carrier PCB",
+        "project": "ArmoryClicker vX-C6 Rev 2 Tucked-Bar PCB Enclosure (50.0 x 42.0 x 12.2 mm)",
+        "title": "ArmoryClicker vX-C6 Rev 2 — Wingless Tucked-Bar Enclosure for JLCPCB Carrier PCB",
         "architecture": "method2",
         "uses_wire_combs": False,
         "allow_base_build_plate_supports": True,
@@ -541,14 +530,10 @@ def build_pcb_enclosure(artifact_dir=DEFAULT_ARTIFACT_DIR):
         "has_z0_deboss": False,
         "well_floor_z": FLOOR_Z,
         "recessed_jack_pockets": [
-            {"x0": -9.50, "y0": -21.50, "x1": -5.80, "y1": 21.50},
-            {"x0": 55.80, "y0": -21.50, "x1": 59.50, "y1": 21.50},
-            {"x0": -9.50, "y0": -21.50, "x1": 6.50,  "y1": -17.50},
-            {"x0": -9.50, "y0": 17.50,  "x1": 6.50,  "y1": 21.50},
-            {"x0": 43.50, "y0": -21.50, "x1": 59.50, "y1": -17.50},
-            {"x0": 43.50, "y0": 17.50,  "x1": 59.50, "y1": 21.50},
-            {"x0": 25.70, "y0": 5.90, "x1": 36.70, "y1": 16.90},
-            {"x0": 33.00, "y0": -3.80, "x1": 38.60, "y1": -0.10},
+            {"x0": 0.00,  "y0": -21.20, "x1": 8.60,  "y1": 21.20},
+            {"x0": 41.40, "y0": -21.20, "x1": 50.00, "y1": 21.20},
+            {"x0": 25.70, "y0": 5.90,   "x1": 36.70, "y1": 16.90},
+            {"x0": 33.00, "y0": -3.80,  "x1": 38.60, "y1": -0.10},
             {"x0": 4.80,  "y0": -17.00, "x1": 11.00, "y1": -13.40},
             {"x0": 25.20, "y0": 3.00,   "x1": 37.00, "y1": 6.10},
         ],
