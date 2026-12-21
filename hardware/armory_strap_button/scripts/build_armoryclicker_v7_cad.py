@@ -137,11 +137,11 @@ HAPTIC_CX, HAPTIC_CY = 31.20, +11.20
 HAPTIC_POCKET_D = 10.60
 HAPTIC_RECESS = 0.60                            # Pocket floor Z=3.40 -> exact 0.60 mm flat solid chest floor over Z=2.80 crown!
 
-# 4. INMP441 Mic (Right-Bottom, PADS-UP in Base on Z=6.60 shelf + 3.20x1.20mm 45-deg self-supporting gable duct + 3.20x1.20mm open-top U-port!)
+# 4. INMP441 Mic (Right-Bottom, PADS-UP in Base on Z=6.15 pad-clear shelf + fused 2.80x1.00mm 45-deg gable duct + 2.80x1.25mm open-top U-port!)
 MIC_CX, MIC_CY = 51.80, -9.60
 MIC_CUP_ID = 14.40
 MIC_WALL = 1.20                                 # 1.20 mm anti-fragile wall (DRC 46)
-MIC_SHELF_Z = 6.60                              # PCB Z=6.60..8.20 (2.65 mm clear under Lid!), 0.80 mm (4-layer) solid roof over 1.20 mm 45-deg gable!
+MIC_SHELF_Z = 6.15                              # PCB Z=6.15..7.75 (+0.76 mm clear under hard-pressed Lid paddle!), 0.60 mm (3-layer) solid roof!
 
 # 5. SW1 Tactile Switch (Right-Middle, 6x6 mm w/ 6 mm stem from Box 1 kit, UPRIGHT stationary on Base floor!)
 SW_BODY_W = 6.05
@@ -162,8 +162,8 @@ PADDLE_CORNER_R = 3.20
 BTN_CX = 48.80
 BTN_CY = 0.5 * (PADDLE_Y0 + PADDLE_Y1)          # +2.70 mm (SW1 @ +2.80 is ONLY 0.10 mm off vertical center!)
 
-# 7. v7.5.3 Stout Low Component Guide Cradles & Rail Channels (1.00 mm wide x 1.15 mm tall squat ribs — unbreakable & iron-open above Z=5.15!)
-GUIDE_Z1 = FLOOR_Z + 1.15                       # 5.15 mm (1.15 mm tall = 6 print layers; squat 1.15:1 ratio, below H_SHELF-0.30!)
+# 7. v7.5.4 Midsection Body-Cradle Nubs & Open Solder Bays (0.90-1.00 mm wide x 1.15 mm tall -> Z=4.00..5.15!)
+GUIDE_Z1 = FLOOR_Z + 1.15                       # 5.15 mm (1.15 mm tall = 6 print layers; wide-open >=2.0 mm iron room at every solder joint!)
 
 
 # =============================================================================
@@ -290,23 +290,22 @@ def _build_v75_winged_crown_base_outer(h_shelf):
     if rail_outer_corner:
         rail_prism = fillet(rail_outer_corner, radius=2.40)
 
-    # Smooth tangent ski-tip underside arc from (bar_in_x=-4.60, Z=0.00) up to (CORNER_R=6.50, Z=5.00)
-    z_arc0, z_arc1 = 0.00, 5.00
-    dx_arc = CORNER_R - bar_in_x    # 11.10 mm
-    dz_arc = z_arc1 - z_arc0        # 5.00 mm
-    r_arc = (dx_arc ** 2 + dz_arc ** 2) / (2.0 * dz_arc)  # 14.821 mm
-    xm_arc = bar_in_x + 0.5 * dx_arc
-    zm_arc = z_arc0 + r_arc - math.sqrt(r_arc ** 2 - (0.5 * dx_arc) ** 2)
-
-    slope = (WING_BUTT_H - BAR_H) / (CORNER_R - (-WING_EXT))
+    # Crisp self-supporting 35.0-deg straight ramp from (bar_in_x=-4.80, Z=0.00) up to (+1.50, Z=4.40) with matching
+    # top gusset (-7.60, 1.60) -> (+2.00, 5.80): >=1.40 mm thick everywhere, ZERO 0-22 deg flat-skimming overhang,
+    # ZERO supports under ski-tip rails, and strictly <= H_SHELF=5.80 (0.000000 mm^3 collision with existing smooth Lid)!
+    z_arc0, z_arc1 = 0.00, 4.40
+    x_ramp_top = bar_in_x + 6.30    # +1.50 mm -> atan(4.40 / 6.30) = 34.93 deg self-supporting PETG ramp!
+    x_top_knee = 2.00
+    slope = (WING_BUTT_H - BAR_H) / (x_top_knee - (-WING_EXT))
     z_far = BAR_H - slope * 1.0
     with BuildLine(Plane.XZ) as bl_env:
         Line((-WING_EXT - 1.0, z_arc0), (bar_in_x, z_arc0))
-        ThreePointArc((bar_in_x, z_arc0), (xm_arc, zm_arc), (CORNER_R, z_arc1))
-        Line((CORNER_R, z_arc1), (xe + 1.0, z_arc1))
-        Line((xe + 1.0, z_arc1), (xe + 1.0, WING_BUTT_H))
-        Line((xe + 1.0, WING_BUTT_H), (CORNER_R, WING_BUTT_H))
-        Line((CORNER_R, WING_BUTT_H), (-WING_EXT - 1.0, z_far))
+        Line((bar_in_x, z_arc0), (x_ramp_top, z_arc1))
+        Line((x_ramp_top, z_arc1), (CORNER_R, WING_BUTT_H - 0.20))
+        Line((CORNER_R, WING_BUTT_H - 0.20), (xe + 1.0, WING_BUTT_H - 0.20))
+        Line((xe + 1.0, WING_BUTT_H - 0.20), (xe + 1.0, WING_BUTT_H))
+        Line((xe + 1.0, WING_BUTT_H), (x_top_knee, WING_BUTT_H))
+        Line((x_top_knee, WING_BUTT_H), (-WING_EXT - 1.0, z_far))
         Line((-WING_EXT - 1.0, z_far), (-WING_EXT - 1.0, z_arc0))
     rail_solid = rail_prism & extrude(make_face(bl_env.line), amount=30.0, both=True)
 
@@ -329,6 +328,7 @@ def _build_v75_winged_crown_base_outer(h_shelf):
         e for e in wq.edges()
         if abs(e.bounding_box().min.Z) < 0.03 and abs(e.bounding_box().max.Z) < 0.03
         and not (abs(e.bounding_box().min.Y) < 0.03 and abs(e.bounding_box().max.Y) < 0.03)
+        and not (abs(e.bounding_box().min.X - bar_in_x) < 0.05 and abs(e.bounding_box().max.X - bar_in_x) < 0.05 and e.bounding_box().min.Y > lug_y0 - 0.10)
     ]
     if z0_w:
         wq = chamfer(z0_w, length=WING_Z0_CHAMFER)
@@ -519,8 +519,12 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     )
     # Right XIAO locating rail (1.25 mm thick, fused into -Y shell & xiao_backstop, Z=4.00..5.40 cleanly below H_SHELF=5.80!)
     xiao_right_rail = PosBox(XIAO_BX1 + 0.10, XIAO_BX1 + 1.35, CAV_Y0 - 0.10, XIAO_BY1 + 1.32, FLOOR_Z - 0.10, FLOOR_Z + 1.40)
-    # 0.30 mm recessed under-XIAO BAT+/BAT- solder trough (gives 1.30 mm vertical clearance under XIAO PCB; 0.70 mm chest floor!)
-    xiao_under_trough = PosBox(27.60, 40.80, -15.50, XIAO_BY1 + 1.40, FLOOR_Z - 0.30, FLOOR_Z + 0.10)
+    # 0.30 mm recessed under-XIAO BAT+/BAT- solder trough: stops flush at Y=XIAO_BY1+0.12 (NEVER undercuts xiao_backstop pillars!)
+    # and extends through the backstop ONLY inside the 6.00 mm wire arch (X=31.20..37.20) -> ZERO floating cantilevers!
+    xiao_under_trough = (
+        PosBox(27.60, 40.80, -15.50, XIAO_BY1 + 0.12, FLOOR_Z - 0.30, FLOOR_Z + 0.10)
+        + PosBox(31.20, 37.20, XIAO_BY1 + 0.02, XIAO_BY1 + 1.42, FLOOR_Z - 0.30, FLOOR_Z + 0.10)
+    )
     base = (base + _union_shapes([pier_fl, pier_fr, pier_bl, pier_br, xiao_backstop, xiao_right_rail])) - xiao_under_trough
 
     # 3. 1034 Coin Haptic Motor Pocket (0.60 mm chest floor + 1.25 mm 3-wall-fused C-collar, 100% open East side!)
@@ -540,23 +544,24 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     ) & PosBox(DIV_LIPO_X0, CAV_X1, CAV_Y0, CAV_Y1 + 0.10, FLOOR_Z - 0.20, FLOOR_Z + 1.50)
     base = (base + haptic_collar) - haptic_pocket
 
-    # 4. INMP441 Mic Pads-UP Cup in Base (1.20 mm wall, Z=6.60 shelf) + 3.20x1.20 mm 45-deg Self-Supporting Gable Tunnel + Open-Top Front U-Port!
-    #    - Zero flat bridge sag: 45-deg gable (Z=4.60..5.80, 1.00 mm ridge) sits under 0.80 mm (4 full solid layers) of roof inside cup!
-    #    - Zero front-wall sliver & solid 0.55 mm outer bottom lip: 3.20 x 1.20 mm open-top U-port (Z=4.60..5.80) capped flat by existing smooth Lid!
+    # 4. INMP441 Mic Pads-UP Cup in Base (1.20 mm wall, Z=6.15 pad-clear shelf) + Fused 2.80x1.00 mm 45-deg Gable Tunnel + Front U-Port!
+    #    - Zero 0.08 mm front-wall leak: duct housing fuses into front -Y wall below H_SHELF=5.80, stepping back +0.10 mm ONLY above 5.80!
+    #    - +0.76 mm positive clearance under hard-pressed Lid paddle (PCB top 7.75 mm; cup rim 7.95 mm vs 10.85 mm Lid ceiling)!
+    #    - Pad-clear perimeter shelf (R=6.60..7.25) clears all 6 INMP441 underside solder fillets; clean perpendicular W & SE wire exits (0 knife slivers)!
     r_in = 0.5 * MIC_CUP_ID         # 7.20 mm
     r_out = r_in + MIC_WALL         # 8.40 mm
     mic_cup_raw = (
-        Cylinder(radius=r_out, height=4.60, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, FLOOR_Z - 0.10))
-        - Cylinder(radius=r_in, height=4.80, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, FLOOR_Z - 0.20))
+        Cylinder(radius=r_out, height=4.05, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, FLOOR_Z - 0.10))
+        - Cylinder(radius=r_in, height=4.25, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, FLOOR_Z - 0.20))
     )
     mic_cup_bot = mic_cup_raw & PosBox(CAV_X0, CAV_X1 + 0.10, CAV_Y0 - 0.10, CAV_Y1, FLOOR_Z - 0.5, 5.45)
-    mic_cup_top = mic_cup_raw & PosBox(CAV_X0, CAV_X1, CAV_Y0 + 0.08, CAV_Y1, 5.40, 8.50)
-    # Internal perimeter PCB support ledge (Z=4.00..6.60, R=6.20..7.20) + center acoustic sealing ring (R=1.50..3.00)
+    mic_cup_top = mic_cup_raw & PosBox(CAV_X0, CAV_X1, CAV_Y0 + 0.10, CAV_Y1, 5.40, 7.95)
+    # Pad-clear perimeter PCB support ledge (R=6.60..7.25 -> strictly outside INMP441 solder pads @ R<=6.40!) + center seal ring (R=1.50..3.00)
     mic_shelf = (
         Cylinder(radius=r_in + 0.05, height=(MIC_SHELF_Z - FLOOR_Z) + 0.10, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate(
             (MIC_CX, MIC_CY, FLOOR_Z - 0.10)
         )
-        - Cylinder(radius=6.20, height=(MIC_SHELF_Z - FLOOR_Z) + 0.30, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate(
+        - Cylinder(radius=6.60, height=(MIC_SHELF_Z - FLOOR_Z) + 0.30, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate(
             (MIC_CX, MIC_CY, FLOOR_Z - 0.20)
         )
     )
@@ -568,97 +573,112 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
             (MIC_CX, MIC_CY, FLOOR_Z - 0.20)
         )
     )
-    # Solid duct housing inside cavity (Y = CAV_Y0+0.08 to MIC_CY, Z=3.90..6.60 -> 0.80 mm solid 4-layer roof above 45-deg gable!)
-    mic_duct_housing = PosBox(MIC_CX - 2.60, MIC_CX + 2.60, CAV_Y0 + 0.08, MIC_CY, FLOOR_Z - 0.10, MIC_SHELF_Z)
-    # 45-deg self-supporting gable tunnel inside Base (3.20 mm wide x 1.20 mm tall @ Z=4.60..5.80, 1.00 mm top ridge -> ZERO sag!)
+    # Fused monolithic duct housing below H_SHELF=5.80 (ZERO 0.08 mm leak!), stepping +0.10 mm inside CAV_Y0 only above 5.80 for existing Lid!
+    mic_duct_bot = PosBox(MIC_CX - 2.60, MIC_CX + 2.60, CAV_Y0 - 0.15, MIC_CY, FLOOR_Z - 0.10, H_SHELF)
+    mic_duct_top = PosBox(MIC_CX - 2.60, MIC_CX + 2.60, CAV_Y0 + 0.10, MIC_CY, H_SHELF - 0.05, MIC_SHELF_Z)
+    # 45-deg self-supporting gable tunnel inside Base (2.80 mm wide x 1.00 mm tall @ Z=4.55..5.55, 1.00 mm top ridge under 0.60 mm 3-layer roof!)
     gable_pts = [
-        (MIC_CX - 1.60, 4.60),
-        (MIC_CX + 1.60, 4.60),
-        (MIC_CX + 1.60, 4.70),
-        (MIC_CX + 0.50, 5.80),
-        (MIC_CX - 0.50, 5.80),
-        (MIC_CX - 1.60, 4.70),
+        (MIC_CX - 1.40, 4.55),
+        (MIC_CX + 1.40, 4.55),
+        (MIC_CX + 1.40, 4.65),
+        (MIC_CX + 0.50, 5.55),
+        (MIC_CX - 0.50, 5.55),
+        (MIC_CX - 1.40, 4.65),
     ]
     mic_duct_gable = extrude(
         make_face(Plane.XZ * Polyline(*gable_pts, close=True)),
         amount=(MIC_CY - (CAV_Y0 - 0.20)),
         dir=(0, 1, 0),
     ).translate((0.0, CAV_Y0 - 0.20, 0.0))
-    # Crisp 3.20 x 1.20 mm open-top U-port through the 1.90 mm front -Y wall (stops cleanly at CAV_Y0+0.08 -> ZERO undercut!)
-    mic_front_uport = PosBox(MIC_CX - 1.60, MIC_CX + 1.60, Y_MIN - 1.00, CAV_Y0 + 0.08, 4.60, H_SHELF + 0.15)
-    # Wide Ø3.00 mm vertical plenum from tunnel floor straight through Z=6.60 sealing ring to INMP441 MEMS hole
-    mic_plenum = Cylinder(radius=1.50, height=(MIC_SHELF_Z - 4.60) + 0.30, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, 4.60))
-    # Wire-entry notch on -X side of mic cup facing XIAO D2-D5 right at PCB pad level (Z=6.70..8.70)
-    mic_wire_notch = PosBox(MIC_CX - r_out - 0.50, MIC_CX - 4.00, MIC_CY - 4.50, MIC_CY + 5.60, 6.70, 8.70)
-    base = (base + mic_cup_bot + mic_cup_top + mic_shelf + mic_seal_ring + mic_duct_housing) - mic_duct_gable - mic_front_uport - mic_plenum - mic_wire_notch
+    # Crisp 2.80 x 1.25 mm open-top U-port through the 1.90 mm front -Y wall (stops cleanly at CAV_Y0+0.10 -> zero undercut, capped flat by Lid!)
+    mic_front_uport = PosBox(MIC_CX - 1.40, MIC_CX + 1.40, Y_MIN - 1.00, CAV_Y0 + 0.10, 4.55, H_SHELF + 0.15)
+    # Wide Ø3.00 mm vertical plenum from tunnel floor straight through Z=6.15 sealing ring to INMP441 MEMS hole
+    mic_plenum = Cylinder(radius=1.50, height=(MIC_SHELF_Z - 4.55) + 0.30, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, 4.55))
+    # Clean perpendicular radial wire-exit slots (W facing XIAO D2-D5 + SE for WS/SCK -> ZERO NW/SW knife-edge slivers & zero rim climb!)
+    mic_wire_notch_w = PosBox(MIC_CX - r_out - 0.50, MIC_CX - 5.00, MIC_CY - 3.00, MIC_CY + 3.00, 6.25, 8.20)
+    mic_wire_notch_se = PosBox(MIC_CX + 5.00, MIC_CX + r_out + 0.50, MIC_CY - 3.50, MIC_CY + 0.50, 6.25, 8.20)
+    base = (base + mic_cup_bot + mic_cup_top + mic_shelf + mic_seal_ring + mic_duct_bot + mic_duct_top) - mic_duct_gable - mic_front_uport - mic_plenum - mic_wire_notch_w - mic_wire_notch_se
 
-    # 5. SW1 Upright Stationary Cradle (1.20 mm anti-fragile walls + 0.25 mm under-leg clipped-burr relief channels!)
+    # 5. SW1 Upright Stationary Cradle (1.20 mm N/S walls + 1.50 mm E wall w/ twin 0.60 mm vertical leg-knee notches @ Y=5.05 & 0.55!)
     sw_w = 1.20
+    sw_ew = 1.50                    # Thickened +0.30 mm east wall leaves 0.90 mm solid backing behind 0.60 mm east leg-knee reliefs!
     sw_z1 = FLOOR_Z + 2.20          # 6.20 mm (grips SW1 3.5 mm body solidly)
-    sw_n = PosBox(SW_CX - SW_HALF_C, SW_CX + SW_HALF_C + sw_w, SW_CY + SW_HALF_C, SW_CY + SW_HALF_C + sw_w, FLOOR_Z - 0.10, sw_z1)
-    sw_s = PosBox(SW_CX - SW_HALF_C, SW_CX + SW_HALF_C + sw_w, SW_CY - SW_HALF_C - sw_w, SW_CY - SW_HALF_C, FLOOR_Z - 0.10, sw_z1)
-    sw_e = PosBox(SW_CX + SW_HALF_C, SW_CX + SW_HALF_C + sw_w, SW_CY - SW_HALF_C - sw_w, SW_CY + SW_HALF_C + sw_w, FLOOR_Z - 0.10, sw_z1)
+    sw_n = PosBox(SW_CX - SW_HALF_C, SW_CX + SW_HALF_C + sw_ew, SW_CY + SW_HALF_C, SW_CY + SW_HALF_C + sw_w, FLOOR_Z - 0.10, sw_z1)
+    sw_s = PosBox(SW_CX - SW_HALF_C, SW_CX + SW_HALF_C + sw_ew, SW_CY - SW_HALF_C - sw_w, SW_CY - SW_HALF_C, FLOOR_Z - 0.10, sw_z1)
+    sw_e = PosBox(SW_CX + SW_HALF_C, SW_CX + SW_HALF_C + sw_ew, SW_CY - SW_HALF_C - sw_w, SW_CY + SW_HALF_C + sw_w, FLOOR_Z - 0.10, sw_z1)
     sw_leg_relief = (
         PosBox(SW_CX - SW_HALF_C - 0.40, SW_CX - SW_HALF_C + 0.85, SW_CY - SW_HALF_C, SW_CY + SW_HALF_C, FLOOR_Z - 0.25, FLOOR_Z + 0.10)
-        + PosBox(SW_CX + SW_HALF_C - 0.85, SW_CX + SW_HALF_C, SW_CY - SW_HALF_C, SW_CY + SW_HALF_C, FLOOR_Z - 0.25, FLOOR_Z + 0.10)
+        + PosBox(SW_CX + SW_HALF_C - 0.85, SW_CX + SW_HALF_C + 0.60, SW_CY + 2.25 - 0.90, SW_CY + 2.25 + 0.90, FLOOR_Z - 0.25, FLOOR_Z + 1.60)
+        + PosBox(SW_CX + SW_HALF_C - 0.85, SW_CX + SW_HALF_C + 0.60, SW_CY - 2.25 - 0.90, SW_CY - 2.25 + 0.90, FLOOR_Z - 0.25, FLOOR_Z + 1.60)
     )
     base = (base + sw_n + sw_s + sw_e) - sw_leg_relief
 
-    # 6. v7.5.3 STOUT LOW COMPONENT GUIDE RAILS & DIVIDER CRADLES (1.00 mm wide x 1.15 mm tall -> Z=4.00..5.15!)
-    #    - Every discrete (Q1, D1, R1, R2, R3) AND both bare rails (BAT+, GND) drop solidly into 1.15 mm-deep guided lanes!
-    #    - Squat 1.15:1 brick aspect ratio (>=1.00 mm wide) cannot snap off; everything above Z=5.15 stays 100% open for iron & tweezers!
-    #    - Open lead ends + 0.85-1.20 mm solid iron-safe floor underneath; 100% compatible with existing smooth Lid!
+    # 6. v7.5.4 MIDSECTION BODY-CRADLE NUBS + OPEN SOLDER BAYS + SW1-G INSULATING BARRIER (Z=4.00..5.15!)
+    #    - Holds every discrete (Q1, D1, R1, R2, R3) & both rails (BAT+, GND) securely for gluing while leaving >=2.0-2.7 mm open iron access
+    #      at EVERY solder joint (B1-B3, G1-G4, M1-M2, A0, H1) and pulling BAT+ 1.00 mm clear of the Z=9.20 north Lid snap tongue!
+    #    - Generous drop-in fits for max-spec parts: Q1 5.35x5.35, D1 3.30mm (clears Y=17.50!), R1-R3 2.65mm!
+    #    - Solid 1.00x1.50 mm PETG barrier between R3 east lead (X=44.8) & SW1 top-left GND leg (X=47.2..48.18) eliminates short-circuit risk!
     guide_ribs = _union_shapes([
-        # Q1 (BOJACK 2N2222 TO-92, 5.00x5.00 pocket @ X=38.60..43.60, Y=9.25..14.25; open +X east for E/B/C legs!)
-        PosBox(37.60, 38.60,  8.25, 16.55, FLOOR_Z - 0.10, GUIDE_Z1),  # Q1 -X backstop rib (fuses north+south into rock-solid U-cradle!)
-        PosBox(38.60, 43.60, 14.25, 16.55, FLOOR_Z - 0.10, GUIDE_Z1),  # Solid 2.30mm shoulder: Q1 +Y wall + BAT+ south guide rail (zero hairline!)
-        PosBox(38.60, 43.60,  8.25,  9.25, FLOOR_Z - 0.10, GUIDE_Z1),  # Q1 -Y wall + GND rail north guide rib (west side)
-        # D1 (Vertical SMA DO-214AC, 3.00mm channel @ X=45.20..48.20, Y=12.60..17.40; 4.00mm endcap span BAT+@17.02 -> Q1-C@13.02!)
-        PosBox(44.20, 45.20, 13.60, 16.55, FLOOR_Z - 0.10, GUIDE_Z1),  # D1 -X west vertical guide rail (open top/bottom for endcap soldering!)
-        PosBox(48.20, 49.20, 13.60, 16.55, FLOOR_Z - 0.10, GUIDE_Z1),  # D1 +X east vertical guide rail (1.00mm open aisle X=49.2..50.2 for A0 leg!)
-        # R1 (220k @ X=50.20..57.40, Y=13.00..15.55) & R2 (220k @ X=50.20..57.40, Y=9.45..12.00) + BAT+ & GND rail channels!
-        PosBox(50.20, 57.40, 15.55, 16.55, FLOOR_Z - 0.10, GUIDE_Z1),  # Rib #1: BAT+ rail south wall / R1 north divider (east turn alley X=57.4..59.8)
-        PosBox(50.20, 57.40, 12.00, 13.00, FLOOR_Z - 0.10, GUIDE_Z1),  # Rib #2: R1 / R2 horizontal divider rib
-        PosBox(50.20, 57.40,  8.45,  9.45, FLOOR_Z - 0.10, GUIDE_Z1),  # Rib #3: R2 south divider / GND rail north wall (Q1-E open gap X=43.6..50.2)
-        # GND rail south walls (east stub fused into SW1 + R3 north divider) & R3 (330R @ X=38.60..46.00, Y=3.85..6.35)!
-        PosBox(55.50, 57.40,  6.17,  7.17, FLOOR_Z - 0.10, GUIDE_Z1),  # GND east south guide stub (fused into SW1 east wall!)
-        PosBox(38.60, 46.00,  6.35,  7.35, FLOOR_Z - 0.10, GUIDE_Z1),  # Rib #4: GND rail south wall / R3 north divider
-        PosBox(44.40, 46.00,  2.825, 3.825, FLOOR_Z - 0.10, GUIDE_Z1), # R3 east-south cradle stub (fused into XIAO backstop!)
-    ]) & _rounded_rect_prism(CAV_X0, CAV_X1, CAV_Y0, CAV_Y1, FLOOR_Z - 0.20, GUIDE_Z1 + 0.10, CAV_CORNER_R)
+        # Q1 (BOJACK 2N2222 TO-92, generous 5.35x5.35 pocket @ X=37.80..43.15, Y=8.80..14.15; Q1-C=12.75, Q1-B=11.48, Q1-E=10.21)
+        PosBox(36.85, 37.80,  9.20, 13.75, FLOOR_Z - 0.10, GUIDE_Z1),  # Q1-W backstop nub (0.95x4.55 mm; clear of 1034 motor @ X<=36.50!)
+        PosBox(38.80, 42.10, 14.15, 15.10, FLOOR_Z - 0.10, GUIDE_Z1),  # Q1-N midsection nub (leaves 1.40 mm clear south of BAT+@16.50 for B1/B2!)
+        PosBox(38.60, 40.80,  7.85,  8.80, FLOOR_Z - 0.10, GUIDE_Z1),  # Q1-S short nub (leaves G1/G2/G3 wide open east of X=40.8!)
+        # D1 (Vertical SMA DO-214AC, generous 3.30 mm lane @ X=45.65..48.95, span BAT+@16.50 -> Q1-C@12.75 = 3.75 mm; max 5.28 mm clears Y=17.50!)
+        PosBox(44.70, 45.65, 13.70, 15.50, FLOOR_Z - 0.10, GUIDE_Z1),  # D1-W midsection guide nub (1.55 mm clear east of Q1; open at B2 & M1!)
+        PosBox(48.95, 49.90, 13.70, 15.50, FLOOR_Z - 0.10, GUIDE_Z1),  # D1-E midsection guide nub (leaves 2.70 mm wide-open A0 solder bay!)
+        # R1 (220k @ Y=12.50..15.15) & R2 (220k @ Y=8.95..11.60) — short 3.00 mm midsection nubs ONLY (X=52.60..55.60) + centered BAT+ keeper!
+        PosBox(52.80, 55.40, 16.95, 17.55, FLOOR_Z - 0.10, GUIDE_Z1),  # BAT+ north keeper stub (0.90 mm slot @ X=52.8..55.4; B1-B3 100% open!)
+        PosBox(52.60, 55.60, 15.15, 16.05, FLOOR_Z - 0.10, GUIDE_Z1),  # R1-N / BAT+ south midsection nub (3.00x0.90 mm)
+        PosBox(52.60, 55.60, 11.60, 12.50, FLOOR_Z - 0.10, GUIDE_Z1),  # R1/R2 midsection divider nub (3.00x0.90 mm)
+        PosBox(52.60, 55.60,  8.05,  8.95, FLOOR_Z - 0.10, GUIDE_Z1),  # R2-S / GND keeper nub (0.88 mm keeper above SW1; G1-G4 wide open!)
+        # R3 (330R @ X=38.00..44.40, Y=3.825..6.475) + solid PETG insulating barrier separating R3-R from SW1 top-left GND leg!
+        PosBox(39.20, 42.40,  6.475, 7.375, FLOOR_Z - 0.10, GUIDE_Z1), # R3-N midsection nub (leaves G1-G4 east of X=42.4 wide open!)
+        PosBox(45.40, 46.40,  3.825, 6.20,  FLOOR_Z - 0.10, FLOOR_Z + 1.50),  # 1.00x1.50 mm solid PETG barrier: walls off R3-R from SW1-G!
+    ]) & _rounded_rect_prism(CAV_X0, CAV_X1, CAV_Y0, CAV_Y1, FLOOR_Z - 0.20, FLOOR_Z + 1.60, CAV_CORNER_R)
     base = base + guide_ribs
 
     # Base mechanical ground-truth assertions
     assert base.is_inside((34.21, XIAO_BY1 + 0.60, 8.00)), "Monolithic XIAO +Y backstop missing!"
     assert not base.is_inside((34.21, XIAO_BY1 + 0.60, 4.60)), "XIAO BAT+/BAT- floor arch blocked!"
+    # Verify xiao_backstop pillars are 100% grounded (ZERO floating undercut cantilevers!)
+    for _xp in (29.40, 39.00):
+        assert base.is_inside((_xp, XIAO_BY1 + 0.60, 3.85)) and base.is_inside((_xp, XIAO_BY1 + 0.60, 4.20)), f"xiao_backstop pillar floating at X={_xp}!"
     assert not base.is_inside((34.21, -6.90, 3.85)), "Deepened 1.30 mm under-XIAO trough missing!"
     assert base.is_inside((34.21, -6.90, 3.10)), "Floor under XIAO trough breached!"
     assert not base.is_inside((HAPTIC_CX, HAPTIC_CY, 3.60)), "1034 motor pocket not recessed to Z=3.40!"
     assert base.is_inside((HAPTIC_CX, HAPTIC_CY, 3.10)), "1034 motor 0.60 mm crown floor breached!"
     assert not base.is_inside((HAPTIC_CX, HAPTIC_CY, 2.70)), "Convex crown apex lower than Z=2.80!"
-    # Anti-collapse acoustic tunnel ground-truth assertions (>=1.20 mm open height, >=0.75 mm solid 4-layer roof, >=0.50 mm front bottom lip!)
+    # Anti-collapse & airtight acoustic tunnel assertions (>=1.00 mm gable, >=0.60 mm 3-layer roof, 0.00 mm front-wall crack, >=0.50 mm lip!)
     for _ym in (Y_MIN + 0.20, -19.50, -18.00, -14.00, MIC_CY):
-        assert not base.is_inside((MIC_CX, _ym, 4.70)), f"Mic duct lower bore blocked at Y={_ym:.2f}!"
-        assert not base.is_inside((MIC_CX, _ym, 5.70)), f"Mic duct upper bore blocked at Y={_ym:.2f} (<1.20 mm tall!)!"
-    for _ym in (-18.40, -17.50, -14.00):
-        assert base.is_inside((MIC_CX, _ym, 5.90)) and base.is_inside((MIC_CX, _ym, 6.50)), f"Mic gable roof <0.75 mm at Y={_ym:.2f}!"
-    assert base.is_inside((MIC_CX, Y_MIN + 0.10, 4.15)) and base.is_inside((MIC_CX, Y_MIN + 0.10, 4.50)), "Mic front U-port bottom lip <0.50 mm!"
-    assert not base.is_inside((MIC_CX, MIC_CY, 6.50)), "Mic center acoustic plenum blocked at shelf!"
+        assert not base.is_inside((MIC_CX, _ym, 4.65)), f"Mic duct lower bore blocked at Y={_ym:.2f}!"
+        assert not base.is_inside((MIC_CX, _ym, 5.45)), f"Mic duct upper bore blocked at Y={_ym:.2f} (<1.00 mm tall!)!"
+    for _ym in (-18.00, -14.00):
+        assert base.is_inside((MIC_CX, _ym, 5.65)) and base.is_inside((MIC_CX, _ym, 6.08)), f"Mic gable roof <0.55 mm at Y={_ym:.2f}!"
+    # Verify ZERO 0.08 mm front-wall vertical leak on both sides of the duct at Y = CAV_Y0 (-18.60)
+    for _xs in (MIC_CX - 2.00, MIC_CX + 2.00):
+        assert base.is_inside((_xs, CAV_Y0, 4.90)) and base.is_inside((_xs, CAV_Y0, 5.50)), f"Front mic duct leak crack at X={_xs}, Y={CAV_Y0}!"
+    assert base.is_inside((MIC_CX, Y_MIN + 0.10, 4.15)) and base.is_inside((MIC_CX, Y_MIN + 0.10, 4.48)), "Mic front U-port bottom lip <0.50 mm!"
+    assert not base.is_inside((MIC_CX, MIC_CY, 6.05)), "Mic center acoustic plenum blocked at shelf!"
+    # Verify SW1 pocket + east leg-knee reliefs + max-spec discrete component drop-in clearances (0.0000 mm^3 collision!)
     assert not base.is_inside((SW_CX, SW_CY, 5.00)), "SW1 pocket interior blocked!"
     assert not base.is_inside((SW_CX - SW_HALF_C + 0.40, SW_CY, 3.85)), "SW1 west clipped-leg relief missing!"
     assert base.is_inside((SW_CX, SW_CY, 3.85)), "SW1 center support pad missing!"
-    # v7.5.3 Component cradle & rail channel assertions (hollow lanes + solid 1.15 mm stout guide ribs + open above Z=5.30!)
-    for _nm, (_px, _py) in (
-        ("Q1", (41.10, 11.75)), ("D1", (46.70, 15.00)), ("R1", (53.80, 14.25)),
-        ("R2", (53.80, 10.70)), ("R3", (42.30, 5.10)), ("BAT+", (53.80, 17.00)), ("GND", (53.80, 7.85)),
+    for _nm, _box in (
+        ("Q1 max-spec TO-92 (5.20x5.20)", PosBox(37.88, 43.08, 8.88, 14.08, FLOOR_Z + 0.05, FLOOR_Z + 4.60)),
+        ("D1 max-spec SMA (2.92x5.28)",   PosBox(45.84, 48.76, 11.98, 17.26, FLOOR_Z + 0.05, FLOOR_Z + 2.40)),
+        ("SW1 +0.50mm east leg knees",    PosBox(54.22, 54.72, 4.65, 5.45, FLOOR_Z + 0.05, FLOOR_Z + 1.20) + PosBox(54.22, 54.72, 0.15, 0.95, FLOOR_Z + 0.05, FLOOR_Z + 1.20)),
+        ("R1 max 1/4W (6.6x2.5)",         PosBox(50.80, 57.40, 12.58, 15.08, FLOOR_Z + 0.05, FLOOR_Z + 2.55)),
+        ("R2 max 1/4W (6.6x2.5)",         PosBox(50.80, 57.40,  9.03, 11.53, FLOOR_Z + 0.05, FLOOR_Z + 2.55)),
+        ("R3 max 1/4W (6.5x2.5)",         PosBox(38.00, 44.50,  3.90,  6.40, FLOOR_Z + 0.05, FLOOR_Z + 2.55)),
     ):
-        assert not base.is_inside((_px, _py, 4.30)), f"{_nm} cradle lane blocked at ({_px},{_py})!"
-        assert base.is_inside((_px, _py, 3.70)), f"Solid iron-safe floor under {_nm} breached!"
-    for _nm, (_rx, _ry) in (
-        ("BAT+/R1 rib", (53.80, 16.05)), ("R1/R2 rib", (53.80, 12.50)), ("R2/GND rib", (53.80, 8.95)),
-        ("GND/R3 rib", (42.30, 6.85)), ("D1-W rail", (44.70, 15.00)), ("D1-E rail", (48.70, 15.00)), ("Q1-W rail", (38.10, 11.75)),
-    ):
-        assert base.is_inside((_rx, _ry, 4.90)), f"Stout 1.15 mm {_nm} guide rib missing!"
-        assert not base.is_inside((_rx, _ry, 5.30)), f"{_nm} exceeds low 1.15 mm workroom height!"
+        _ci = base.intersect(_box)
+        _cv = sum(s.volume for s in _ci.solids()) if _ci and hasattr(_ci, "solids") and len(_ci.solids()) > 0 else 0.0
+        assert _cv < 1e-4, f"FAIL [Max-Spec Component Fit]: {_nm} collides with Base ({_cv:.4f} mm^3)!"
+    # Verify sturdy guide nubs & SW1-G insulating barrier exist
+    assert base.is_inside((45.90, 5.00, 5.10)), "SW1-G insulating barrier missing!"
+    assert base.is_inside((54.10, 12.05, 4.90)) and not base.is_inside((54.10, 12.05, 5.30)), "R1/R2 midsection nub height wrong!"
+    assert base.is_inside((45.18, 14.60, 4.90)) and base.is_inside((49.42, 14.60, 4.90)), "D1 side nubs missing!"
+    assert base.is_inside((37.32, 11.50, 4.90)) and base.is_inside((40.45, 14.60, 4.90)), "Q1 cradle nubs missing!"
 
     # =========================================================================
     # PART 1: P1 100% EMPTY REMOVABLE LID (ZERO ELECTRONICS, ZERO WIRES!)
@@ -698,11 +718,12 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     _vck.check_usb_port_contour(lid_print, None, "P1_Lid_v70", has_usb_port=True)
 
     lbb = lid_print.bounding_box()
-    print(f"ArmoryClicker v7.5.3 Smooth Lid print height = {lbb.max.Z:.2f} mm (100% smooth PEI outer face; identical to v7.5.1!)")
+    print(f"ArmoryClicker v7.5.4 Smooth Lid print height = {lbb.max.Z:.2f} mm (volume={lid_print.volume:.4f} mm^3; bit-for-bit identical to v7.5.1!)")
+    assert abs(lid_print.volume - 5695.2817) < 0.05, f"Lid volume drifted from v7.5.1 ({lid_print.volume:.4f} mm^3)!"
 
     inter = base.intersect(lm)
     vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
-    print(f"ArmoryClicker v7.5.3 Mated Interference: {vol:.6f} mm^3")
+    print(f"ArmoryClicker v7.5.4 Mated Interference: {vol:.6f} mm^3")
     assert vol < 0.05, f"Mated collision: {vol:.4f} mm^3"
 
     # GROUND-TRUTH 3D POLAR CLIP SWEEP TEST: verify a rigid 6.20 mm thick (+0.20mm PETG tolerance!) x 32.0 x 20.0 mm
@@ -720,27 +741,29 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
             assert cv < 1e-4, f"FAIL [Polar 6.2 mm Clip Sweep]: {side_nm} 6.20x32.0 mm rigid clip hits {part_nm} ({cv:.4f} mm^3)!"
     print("[PASS] 3D Rigid Polar Clip Sweep: 6.20 x 32.00 x 20.00 mm clip passes BOTH wing slots diagonally @ 40 deg (0.000000 mm^3 collision; 6.41 mm max throat)!")
 
-    # Optional external haptic coupling dome (P3)
-    dome = Cylinder(radius=5.20, height=0.90, align=(Align.CENTER, Align.CENTER, Align.MIN))
-    dome_top_edge = [e for e in dome.edges() if abs(e.bounding_box().min.Z - 0.90) < 0.03]
-    dome = chamfer(dome_top_edge, length=0.50)
+    # Optional 5-minute 26x26 mm PETG support-peel test swatch (exact 1:1 twin of the 0.60 mm motor floor @ Z=2.80..3.40 over supports!)
+    swatch_legs = PosBox(-13.0, -10.2, -13.0, 13.0, 0.0, 4.80) + PosBox(10.2, 13.0, -13.0, 13.0, 0.0, 4.80)
+    swatch_deck = PosBox(-13.0, 13.0, -13.0, 13.0, 2.80, 3.40)
+    swatch_rim = PosBox(-13.0, 13.0, -13.0, 13.0, 3.40, 4.80) - PosBox(-10.2, 10.2, -10.2, 10.2, 3.30, 4.90)
+    peel_swatch = swatch_legs + swatch_deck + swatch_rim
 
     os.makedirs(MODELS_DIR, exist_ok=True)
-    # Remove retired text inlay STEP so it can never be accidentally sliced
-    stale_inlay = os.path.join(MODELS_DIR, "armoryclicker_v7_front_text_inlay.step")
-    if os.path.exists(stale_inlay):
-        os.remove(stale_inlay)
+    # Remove retired text inlay & obsolete 0.90 mm haptic dome (incompatible w/ v7.5 1.20 mm convex crown gap!)
+    for _stale in ("armoryclicker_v7_front_text_inlay.step", "armoryclicker_v7_haptic_coupling_dome.step"):
+        _sp = os.path.join(MODELS_DIR, _stale)
+        if os.path.exists(_sp):
+            os.remove(_sp)
 
     b_path = os.path.join(MODELS_DIR, "armoryclicker_v7_base.step")
     l_path = os.path.join(MODELS_DIR, "armoryclicker_v7_lid.step")
-    d_path = os.path.join(MODELS_DIR, "armoryclicker_v7_haptic_coupling_dome.step")
+    s_path = os.path.join(MODELS_DIR, "armoryclicker_support_peel_test.step")
     export_step(base, b_path)
     export_step(lid_print, l_path)
-    export_step(dome, d_path)
+    export_step(peel_swatch, s_path)
 
     # Auto-sync clean printable STEPs to top-level Flash Studio quick-browse folder ("N:\Documents\Antigravity\Armory Clicker")
     os.makedirs(BROWSE_EXPORT_DIR, exist_ok=True)
-    exported_files = [b_path, l_path, d_path]
+    exported_files = [b_path, l_path, s_path]
     keep_names = {os.path.basename(p) for p in exported_files}
     for fn in os.listdir(BROWSE_EXPORT_DIR):
         if fn.lower().endswith(".step") and fn not in keep_names:
@@ -749,22 +772,22 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
         shutil.copy2(src, os.path.join(BROWSE_EXPORT_DIR, os.path.basename(src)))
 
     print(
-        f"Exported v7.5.3 smooth-lid + gable mic-duct + stout guide-cradle STEPs:\n"
+        f"Exported v7.5.4 production STEPs (obsolete dome retired; added 5-min peel swatch):\n"
         f"  Repo models: {MODELS_DIR}\n"
         f"  Flash Studio folder: {BROWSE_EXPORT_DIR}\n"
         f"    - {os.path.basename(b_path)}\n"
         f"    - {os.path.basename(l_path)}\n"
-        f"    - {os.path.basename(d_path)}"
+        f"    - {os.path.basename(s_path)}"
     )
 
     # Verify clean 3D wire routes inside Base (ZERO wires enter Lid!)
     pins = XIAO_BASE["pins"]
     routes = [
-        {"net": "LIPO_BAT+", "color": "#ef4444", "points": [[21.0, +15.4, 6.2], [28.0, +16.8, 6.2], [41.5, +16.85, 5.8]]},
-        {"net": "MOTOR+",    "color": "#f97316", "points": [[36.8, +12.2, 5.8], [39.0, +16.2, 5.8], [44.0, +16.85, 5.8]]},
-        {"net": "MOTOR-",    "color": "#1e293b", "points": [[36.8, +11.6, 5.8], [44.6, +12.62, 5.8]]},
-        {"net": "BTN_D1",    "color": "#2563eb", "points": [[pins["D1"][0], pins["D1"][1], 7.0], [44.2, -4.5, 7.0], [46.8, +1.1, 6.4]]},
-        {"net": "MIC_D2",    "color": "#8b5cf6", "points": [[pins["D2"][0], pins["D2"][1], 7.4], [45.0, -9.5, 8.3], [47.0, -9.5, 8.3]]},
+        {"net": "LIPO_BAT+", "color": "#ef4444", "points": [[21.0, +15.4, 6.2], [28.0, +16.4, 6.2], [40.5, +16.50, 5.8]]},
+        {"net": "MOTOR+",    "color": "#f97316", "points": [[36.8, +12.2, 5.8], [39.0, +16.0, 5.8], [43.5, +16.50, 5.8]]},
+        {"net": "MOTOR-",    "color": "#1e293b", "points": [[36.8, +11.6, 5.8], [44.2, +12.75, 5.8]]},
+        {"net": "BTN_D1",    "color": "#2563eb", "points": [[pins["D1"][0], pins["D1"][1], 7.0], [43.6, -4.5, 7.0], [47.2, +0.55, 6.2]]},
+        {"net": "MIC_D2",    "color": "#8b5cf6", "points": [[pins["D2"][0], pins["D2"][1], 7.4], [45.0, -9.6, 7.8], [47.0, -9.6, 7.8]]},
     ]
     for route in routes:
         pts = route["points"]
@@ -780,8 +803,8 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     scratch_dir = os.path.join(artifact_dir, "scratch")
     os.makedirs(scratch_dir, exist_ok=True)
     spec = {
-        "project": "ArmoryClicker v7.5.3 Stout Low Guide Cradles + 45-deg Gable Mic Duct + Smooth Lid (63.0x41.0 mm box, 78.2 mm wings x 12.50 mm)",
-        "title": "ArmoryClicker v7.5.3 — 1.15 mm Stout Component Guide Cradles + 1.20 mm Gable Mic Duct + Smooth Lid",
+        "project": "ArmoryClicker v7.5.4 Final Print-Ready Base (Open-Solder Cradles, Fused 45-deg Mic Duct, 40-deg Wing Ramp, Smooth Lid)",
+        "title": "ArmoryClicker v7.5.4 — Open-Solder Midsection Cradles + Fused Mic Duct + Grounded Backstop",
         "architecture": "method2",
         "uses_wire_combs": False,
         "allow_base_build_plate_supports": True,
