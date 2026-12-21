@@ -214,7 +214,7 @@ def compute_local_pose_reps_for_clip(clip: dict[str, Any], root: Path = ltp.DEFA
 
 
 def _is_weight_locked(clip: dict[str, Any]) -> bool:
-    if clip.get("weight_locked") is True:
+    if clip.get("weight_locked") is True or clip.get("weight_unknown") is True:
         return True
     return clip.get("weight_locked") is not False and clip.get("review_status") == "approved"
 
@@ -682,8 +682,10 @@ def promote_approved_to_armory_clips(
             continue
 
         ex_id = str(c.get("final_ex_id") or c.get("ex_id") or "other")
-        wt = c.get("final_weight_lb") if c.get("final_weight_lb") is not None else c.get("estimated_total_lb")
+        w_unknown = bool(c.get("weight_unknown"))
+        wt = None if w_unknown else (c.get("final_weight_lb") if c.get("final_weight_lb") is not None else c.get("estimated_total_lb"))
         reps = c.get("final_reps") if c.get("final_reps") is not None else c.get("estimated_reps")
+        had_fail = bool(c.get("had_failed_rep"))
         cap_ms = int(c.get("captured_ms") or 0)
         hhmmss = _dt.datetime.fromtimestamp(cap_ms / 1000.0).strftime("%H%M%S") if cap_ms > 0 else "120000"
         short_hash = str(c.get("sha256") or cid)[-6:]
@@ -722,7 +724,10 @@ def promote_approved_to_armory_clips(
             "setId": f"legacy_{cid}",
             "exId": ex_id,
             "weightLb": float(wt) if wt is not None else None,
+            "weightUnknown": w_unknown,
             "loggedReps": float(reps) if reps is not None else None,
+            "hadFailedRep": had_fail,
+            "setKind": "f" if had_fail else "n",
             "venue": str(c.get("venue") or "home"),
             "equip": str(c.get("equip") or "bb"),
             "date": day,

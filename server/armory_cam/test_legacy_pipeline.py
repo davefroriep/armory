@@ -1203,6 +1203,56 @@ class TestLegacyPipeline(unittest.TestCase):
             self.assertIsNone(by_cid["u1"]["weightLb"])
             self.assertIsNone(by_cid["u1"]["e1rmLb"])
 
+            # 6. Unknown lb + Failed Rep (+Fail -> setKind='f') workflow & zero-PR-pollution guarantee
+            r_unk = cli.post(
+                "/api/legacy/review/u1",
+                data=json.dumps({
+                    "final_ex_id": "paused-bench-press",
+                    "weight_unknown": True,
+                    "weight_locked": True,
+                    "final_reps": 7,
+                    "had_failed_rep": True,
+                    "reps_locked": True,
+                    "review_status": "approved",
+                    "is_lift": True,
+                }),
+                content_type="application/json",
+            ).get_json()
+            self.assertTrue(r_unk["ok"])
+            self.assertTrue(r_unk["clip"]["weight_unknown"])
+            self.assertIsNone(r_unk["clip"]["final_weight_lb"])
+            self.assertTrue(r_unk["clip"]["had_failed_rep"])
+            self.assertEqual(r_unk["clip"]["final_ex_id"], "paused-bench-press")
+
+            # Promoting u1 copies video to Clips & Drive with weightLb=None and setKind='f'
+            p3 = cli.post("/api/legacy/promote").get_json()
+            self.assertEqual(p3["approved_eligible"], 2)
+            self.assertEqual(p3["promoted_new"], 1)
+
+            vj2 = {it["clipId"]: it for it in cli.get("/api/legacy/vault").get_json()["items"]}
+            self.assertTrue(vj2["u1"]["weightUnknown"])
+            self.assertIsNone(vj2["u1"]["weightLb"])
+            self.assertIsNone(vj2["u1"]["e1rmLb"])
+            self.assertTrue(vj2["u1"]["hadFailedRep"])
+            self.assertEqual(vj2["u1"]["setKind"], "f")
+
+            # Entering a real numeric weight later automatically clears weight_unknown
+            r_fix = cli.post(
+                "/api/legacy/review/u1",
+                data=json.dumps({"final_weight_lb": 295.0, "weight_locked": True}),
+                content_type="application/json",
+            ).get_json()
+            self.assertFalse(r_fix["clip"]["weight_unknown"])
+            self.assertEqual(r_fix["clip"]["final_weight_lb"], 295.0)
+
+            # UI contains all 5 requested Speed-Tag controls (Unknown, +Fail, 2.5x/3x, Not Me, inline ex_id)
+            self.assertIn("const SPEED_STEPS = [0.5, 1, 1.5, 2, 2.5, 3]", page_html)
+            self.assertIn('data-spd="${s}"', page_html)
+            self.assertIn('data-st-act="not-me"', page_html)
+            self.assertIn('data-st-act="unknown"', page_html)
+            self.assertIn('data-st-act="toggle-fail"', page_html)
+            self.assertIn('data-st-fld="ex_id"', page_html)
+
 
 if __name__ == "__main__":
     unittest.main()

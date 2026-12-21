@@ -232,18 +232,30 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
 .st-tile.approved{border-color:rgba(34,197,94,.5);background:rgba(34,197,94,.05)}
 .st-img-wrap{position:relative;background:#05080d;border-radius:8px;overflow:hidden;border:1px solid var(--line)}
 .st-img-wrap img{width:100%;height:210px;object-fit:contain;display:block;cursor:zoom-in;background:#05080d}
-.st-vid-slot video{width:100%;max-height:240px;display:block;border-radius:8px;background:#000}
+.st-vid-slot video{width:100%;max-height:240px;display:block;border-radius:8px 8px 0 0;background:#000}
+.st-vid-bar{display:flex;align-items:center;justify-content:space-between;gap:4px;flex-wrap:wrap;padding:5px 7px;background:var(--bg);border:1px solid var(--line);border-top:0;border-radius:0 0 8px 8px}
+.st-ex-row{display:flex;align-items:center;gap:5px;min-width:0;flex:1 1 170px}
+.st-ex-sel{
+  flex:1 1 120px;min-width:0;max-width:100%;background:var(--bg);border:1px solid var(--line);
+  border-radius:7px;padding:3px 6px;font-size:12px;font-weight:800;color:var(--fg);
+}
 .chip-row{display:flex;flex-wrap:wrap;gap:4px}
 .wchip{
   appearance:none;border:1px solid var(--line);background:var(--bg);color:var(--fg);
   border-radius:7px;padding:5px 7px;font-size:11.5px;font-weight:800;cursor:pointer;
-  flex:1 1 auto;text-align:center;min-width:40px;-webkit-tap-highlight-color:transparent;
+  flex:1 1 auto;text-align:center;min-width:38px;-webkit-tap-highlight-color:transparent;
 }
 .wchip:hover,.wchip.on{border-color:var(--acc);background:rgba(56,189,248,.18);color:#7dd3fc}
 .wchip.delta{color:#cbd5e1;background:#111927;font-size:11px;padding:4px 6px}
-.st-inp-row{display:grid;grid-template-columns:minmax(0,1fr) 74px auto;gap:5px;align-items:center}
-.st-inp-row input{
-  width:100%;background:var(--bg);border:1px solid var(--line);border-radius:8px;
+.wchip.unk{color:#fcd34d;border-color:rgba(245,158,11,.45);background:rgba(245,158,11,.1);font-size:11px;padding:4px 7px}
+.wchip.unk.on{background:rgba(245,158,11,.26);border-color:var(--warn);color:#fef08a}
+.st-inp-row{display:flex;gap:5px;flex-wrap:wrap;align-items:center}
+.st-inp-row input[data-st-fld="weight"]{
+  flex:1 1 82px;width:82px;background:var(--bg);border:1px solid var(--line);border-radius:8px;
+  padding:6px 7px;font-size:13px;font-weight:800;color:var(--fg);min-width:0;
+}
+.st-inp-row input[data-st-fld="reps"]{
+  flex:0 0 58px;width:58px;background:var(--bg);border:1px solid var(--line);border-radius:8px;
   padding:6px 7px;font-size:13px;font-weight:800;color:var(--fg);min-width:0;
 }
 </style>
@@ -281,6 +293,8 @@ video{display:block;width:100%;max-height:380px;background:#000;object-fit:conta
       <button class="tab" data-tab="pending">Pending</button>
       <button class="tab" data-tab="sbd_singles">SBD Singles</button>
       <button class="tab" data-tab="needs_weight">Needs Weight</button>
+      <button class="tab" data-tab="unknown_weight">Unknown lb</button>
+      <button class="tab" data-tab="failed_reps">⚡ Failed Reps</button>
       <button class="tab" data-tab="needs_reps">Needs Reps</button>
       <button class="tab" data-tab="high_reps">7+ Reps</button>
       <button class="tab" data-tab="approved">Golden</button>
@@ -336,6 +350,25 @@ let EX_FILTER = '';
 let YEAR_FILTER = '';
 let SPEED_ONLY_UNWEIGHED = true;
 let PAGE = 1;
+const SPEED_STEPS = [0.5, 1, 1.5, 2, 2.5, 3];
+let PLAY_SPEED = (() => {
+  try {
+    const v = Number(localStorage.getItem('armory.legacy.speed') || '2');
+    return SPEED_STEPS.includes(v) ? v : 2;
+  } catch (_) { return 2; }
+})();
+function setGlobalPlaySpeed(spd){
+  const v = Number(spd);
+  if (!SPEED_STEPS.includes(v)) return;
+  PLAY_SPEED = v;
+  try { localStorage.setItem('armory.legacy.speed', String(v)); } catch (_) {}
+  document.querySelectorAll('video').forEach(el => { try { el.playbackRate = PLAY_SPEED; } catch (_) {} });
+  document.querySelectorAll('[data-spd]').forEach(b => b.classList.toggle('on', Number(b.dataset.spd) === PLAY_SPEED));
+}
+function renderSpeedButtonsHtml(includeHalf=true){
+  const arr = includeHalf ? SPEED_STEPS : [1, 1.5, 2, 2.5, 3];
+  return arr.map(s => `<button class="spd${PLAY_SPEED === s ? ' on' : ''}" type="button" data-spd="${s}">${s}×</button>`).join('');
+}
 
 const $ = (s, r=document) => r.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -346,12 +379,18 @@ function toast(msg, ms=2200){
 function fmtSec(v){ return (v == null || isNaN(v)) ? '–' : Number(v).toFixed(1) + 's'; }
 
 function effExId(c){ return c.final_ex_id || c.ex_id || 'other'; }
-function effWeight(c){ return c.final_weight_lb !== undefined && c.final_weight_lb !== null ? c.final_weight_lb : (c.estimated_total_lb ?? ''); }
+function effWeight(c){ return c.weight_unknown ? '' : (c.final_weight_lb !== undefined && c.final_weight_lb !== null ? c.final_weight_lb : (c.estimated_total_lb ?? '')); }
 function effReps(c){ return c.final_reps !== undefined && c.final_reps !== null ? c.final_reps : (c.estimated_reps ?? ''); }
 function effStart(c){ return c.final_start_sec != null ? Number(c.final_start_sec) : (c.start_sec != null ? Number(c.start_sec) : 0); }
 function effEnd(c){ return c.final_end_sec != null ? Number(c.final_end_sec) : (c.end_sec != null ? Number(c.end_sec) : Number(c.duration_sec || 0)); }
-function isWeightLocked(c){ return c.weight_locked === true || (c.weight_locked !== false && c.review_status === 'approved'); }
+function isWeightLocked(c){ return c.weight_locked === true || c.weight_unknown === true || (c.weight_locked !== false && c.review_status === 'approved'); }
 function isRepsLocked(c){ return c.reps_locked === true || (c.reps_locked !== false && c.review_status === 'approved'); }
+function fmtRepsDisplay(repsVal, hadFail){
+  const rStr = repsVal !== '' && repsVal != null ? String(repsVal) : '?';
+  if (!hadFail) return rStr;
+  const nextRep = (repsVal !== '' && repsVal != null && !isNaN(Number(repsVal))) ? (Number(repsVal) + 1) : '?';
+  return `${rStr} + Fail (#${nextRep})`;
+}
 function isSbdSingle(c){
   const ex = String(effExId(c) || '').toLowerCase();
   const isSbd = ex.includes('squat') || ex.includes('bench') || ex.includes('deadlift') || ex.includes('rack-pull');
@@ -427,6 +466,8 @@ function filterClips(){
     if (ACTIVE_TAB === 'pending' && !(isLift && !isApproved)) return false;
     if (ACTIVE_TAB === 'sbd_singles' && !(isLift && !isApproved && isSbdSingle(c))) return false;
     if (ACTIVE_TAB === 'needs_weight' && !(isLift && !wLocked)) return false;
+    if (ACTIVE_TAB === 'unknown_weight' && !(isLift && c.weight_unknown === true)) return false;
+    if (ACTIVE_TAB === 'failed_reps' && !(isLift && c.had_failed_rep === true)) return false;
     if (ACTIVE_TAB === 'needs_reps' && !(isLift && !rLocked)) return false;
     if (ACTIVE_TAB === 'high_reps' && !(isLift && !rLocked && rNum >= 7)) return false;
     if (ACTIVE_TAB === 'unprocessed' && !isUnprocessed) return false;
@@ -437,7 +478,9 @@ function filterClips(){
     if (EX_FILTER && effExId(c) !== EX_FILTER) return false;
     if (YEAR_FILTER && String(c.date || '').slice(0, 4) !== YEAR_FILTER) return false;
     if (q){
-      const hay = `${c.original_name} ${c.date} ${effExId(c)} ${exName(effExId(c))} ${c.ex_name_guess || ''} ${c.venue || ''} ${effWeight(c)}lb`.toLowerCase();
+      const failTok = c.had_failed_rep ? 'fail failed miss' : '';
+      const unkTok = c.weight_unknown ? 'unknown' : '';
+      const hay = `${c.original_name} ${c.date} ${effExId(c)} ${exName(effExId(c))} ${c.ex_name_guess || ''} ${c.venue || ''} ${effWeight(c)}lb ${failTok} ${unkTok}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -477,6 +520,8 @@ function updateKpis(){
   const pending = lifts.filter(c => c.review_status !== 'approved');
   const sbdSingles = lifts.filter(c => c.review_status !== 'approved' && isSbdSingle(c));
   const needsW = lifts.filter(c => !isWeightLocked(c));
+  const unkW = lifts.filter(c => c.weight_unknown === true);
+  const failR = lifts.filter(c => c.had_failed_rep === true);
   const needsR = lifts.filter(c => !isRepsLocked(c));
   const highR = lifts.filter(c => !isRepsLocked(c) && Number(effReps(c) || 0) >= 7);
   const nonLifts = clips.filter(c => c.is_lift === false || c.review_status === 'non_lift');
@@ -494,6 +539,8 @@ function updateKpis(){
   setTabLbl('pending', `Pending (${pending.length})`);
   setTabLbl('sbd_singles', `SBD Singles (${sbdSingles.length})`);
   setTabLbl('needs_weight', `Needs Weight (${needsW.length})`);
+  setTabLbl('unknown_weight', `Unknown lb (${unkW.length})`);
+  setTabLbl('failed_reps', `⚡ Failed (${failR.length})`);
   setTabLbl('needs_reps', `Needs Reps (${needsR.length})`);
   setTabLbl('high_reps', `7+ Reps (${highR.length})`);
   setTabLbl('approved', `Golden (${approved.length})`);
@@ -529,8 +576,12 @@ function renderCard(c){
   const isUnprocessed = c.stage2_status !== 'done' && c.review_status === 'pending';
   const wLocked = isWeightLocked(c);
   const rLocked = isRepsLocked(c);
-  const wLockPill = !isLift ? '' : `<span class="pill ${wLocked ? 'ok' : 'warn'}">${wLocked ? '⚖ Weight ✓' : '⚖ Weight ?'}</span>`;
+  const wUnk = c.weight_unknown === true;
+  const hadFail = c.had_failed_rep === true;
+  const wDisp = wUnk ? 'Unknown' : (effWeight(c) || '?');
+  const wLockPill = !isLift ? '' : (wUnk ? '<span class="pill warn">⚖ Unknown lb</span>' : `<span class="pill ${wLocked ? 'ok' : 'warn'}">${wLocked ? '⚖ Weight ✓' : '⚖ Weight ?'}</span>`);
   const rLockPill = !isLift ? '' : `<span class="pill ${rLocked ? 'ok' : 'warn'}">${rLocked ? '🔢 Reps ✓' : '🔢 Reps ?'}</span>`;
+  const failPill = (isLift && hadFail) ? `<span class="pill warn">⚡ ${esc(fmtRepsDisplay(effReps(c), true))}</span>` : '';
   const solverPill = !isLift ? '' : (c.venue === 'commercial' ? '<span class="pill warn">Commercial</span>' : (c.solver_valid ? '<span class="pill ok">Home Plate OK</span>' : '<span class="pill bad">Check Plates</span>'));
   const visPill = !isLift ? '' : `<span class="pill ${c.plate_visibility==='clear'?'ok':c.plate_visibility==='partial'?'warn':'bad'}">${esc(c.plate_visibility || 'no plate read')}</span>`;
   const refPill = c.is_plate_ref ? '<span class="pill star">★ Plate Ref</span>' : '';
@@ -539,22 +590,20 @@ function renderCard(c){
   const trimPill = useTrimmed ? `<span class="pill ok">Trimmed ${fmtSec(c.trimmed_duration_sec)}</span>` : '';
   const activeCls = id === ACTIVE_ID ? ' active-card' : '';
 
-  return `<article class="card${approved ? ' approved' : ''}${activeCls}" data-id="${esc(id)}">
+  return `<article class="card${approved ? ' approved' : ''}${activeCls}" data-id="${esc(id)}" data-fail="${hadFail ? '1' : '0'}" data-unk="${wUnk ? '1' : '0'}">
     <div class="card-head">
       <div>
-        <div class="title">${esc(isLift ? exName(effExId(c)) : (isUnprocessed ? 'Unprocessed Video' : (c.ex_name_guess || 'Non-Lift Video')))} ${isLift ? `· ${esc(effWeight(c) || '?')} lb × ${esc(effReps(c) || '?')}` : ''}</div>
+        <div class="title">${esc(isLift ? exName(effExId(c)) : (isUnprocessed ? 'Unprocessed Video' : (c.ex_name_guess || 'Non-Lift Video')))} ${isLift ? `· ${esc(wDisp)}${wUnk ? '' : ' lb'} × ${esc(fmtRepsDisplay(effReps(c), hadFail))}` : ''}</div>
         <div class="meta">${esc(c.date)} · ${esc(c.original_name)} · ${fmtSec(c.duration_sec)} · Trim ${fmtSec(s)}–${fmtSec(e)}</div>
       </div>
-      <div class="badges">${stPill}${wLockPill}${rLockPill}${ownerPill}${solverPill}${visPill}${refPill}${trimPill}</div>
+      <div class="badges">${stPill}${wLockPill}${rLockPill}${failPill}${ownerPill}${solverPill}${visPill}${refPill}${trimPill}</div>
     </div>
     <div class="body-grid">
       <div class="vid-box">
         <video controls playsinline preload="none" data-role="vid" data-src-raw="${esc(vUrl)}" data-src-trim="${esc(c.trimmed_rel ? '/api/legacy/media/' + c.trimmed_rel : '')}" data-s="${s}" data-e="${e}" ${posterUrl ? `poster="${esc(posterUrl)}"` : ''} src="${esc(vUrl)}"></video>
         <div class="vid-ctrls">
           <div class="spd-grp">
-            <button class="spd" data-spd="0.5">0.5×</button>
-            <button class="spd on" data-spd="1">1×</button>
-            <button class="spd" data-spd="2">2×</button>
+            ${renderSpeedButtonsHtml(true)}
           </div>
           <div style="display:flex;gap:4px;flex-wrap:wrap">
             <button class="btn xs" data-act="set-start">Start</button>
@@ -584,13 +633,19 @@ function renderCard(c){
         <div class="row2">
           <div class="fld">
             <label>Weight (lb)</label>
-            <input type="number" inputmode="decimal" step="0.5" min="0" data-fld="weight_lb" value="${c.final_weight_lb != null ? esc(c.final_weight_lb) : ''}" placeholder="${c.estimated_total_lb != null ? 'est ' + esc(c.estimated_total_lb) : 'lb'}">
-            ${isLift ? `<button class="btn xs lock-btn ${wLocked ? 'ok' : 'acc'}" type="button" data-act="toggle-weight-lock">${wLocked ? '✓ Weight Locked' : '🔒 Lock Weight [W]'}</button>` : ''}
+            <input type="number" inputmode="decimal" step="0.5" min="0" data-fld="weight_lb" value="${(!wUnk && c.final_weight_lb != null) ? esc(c.final_weight_lb) : ''}" placeholder="${wUnk ? 'Unknown lb' : (c.estimated_total_lb != null ? 'est ' + esc(c.estimated_total_lb) : 'lb')}">
+            ${isLift ? `<div style="display:flex;gap:4px;margin-top:3px">
+              <button class="btn xs ${wLocked && !wUnk ? 'ok' : 'acc'}" style="flex:1" type="button" data-act="toggle-weight-lock">${wLocked && !wUnk ? '✓ Locked' : '🔒 Lock [W]'}</button>
+              <button class="btn xs ${wUnk ? 'warn' : ''}" type="button" data-act="mark-unknown-weight" title="Unreadable weight — clears to-do without guessing">${wUnk ? '✓ Unknown' : '? Unknown'}</button>
+            </div>` : ''}
           </div>
           <div class="fld">
-            <label>Reps</label>
+            <label>Completed Reps</label>
             <input type="number" inputmode="numeric" step="1" min="0" data-fld="reps" value="${c.final_reps != null ? esc(c.final_reps) : ''}" placeholder="${c.estimated_reps != null ? 'est ' + esc(c.estimated_reps) : 'reps'}">
-            ${isLift ? `<button class="btn xs lock-btn ${rLocked ? 'ok' : 'acc'}" type="button" data-act="toggle-reps-lock">${rLocked ? '✓ Reps Locked' : '🔒 Lock Reps [R]'}</button>` : ''}
+            ${isLift ? `<div style="display:flex;gap:4px;margin-top:3px">
+              <button class="btn xs ${rLocked ? 'ok' : 'acc'}" style="flex:1" type="button" data-act="toggle-reps-lock">${rLocked ? '✓ Locked' : '🔒 Lock [R]'}</button>
+              <button class="btn xs ${hadFail ? 'warn' : ''}" type="button" data-act="toggle-card-fail" title="Failed next rep onto safeties / spotter">${hadFail ? '⚡ +Fail ✓' : '+Fail'}</button>
+            </div>` : ''}
           </div>
         </div>
         <div class="row2">
@@ -658,8 +713,10 @@ function renderSpeedTile(c, setIdx, prevWeight){
   const id = c.clip_id;
   const wLocked = isWeightLocked(c);
   const rLocked = isRepsLocked(c);
+  const wUnk = c.weight_unknown === true;
+  const hadFail = c.had_failed_rep === true;
   const approved = c.review_status === 'approved';
-  const curW = c.final_weight_lb != null ? c.final_weight_lb : '';
+  const curW = (!wUnk && c.final_weight_lb != null) ? c.final_weight_lb : '';
   const curR = effReps(c);
   const posterUrl = c.thumb_rel ? `/api/legacy/media/${c.thumb_rel}` : '';
   const frameUrl = c.frame_rel ? `/api/legacy/media/${c.frame_rel}` : posterUrl;
@@ -671,13 +728,17 @@ function renderSpeedTile(c, setIdx, prevWeight){
   const chips = quickChipsForEquip(c.equip);
   const repWarn = c.needs_rep_verify ? `<span class="pill warn" title="S2:${c.estimated_reps ?? '?'} / CV:${c.cv_reps ?? '?'} / TB:${c.tiebreak_reps ?? '?'}">⚠ Check Reps</span>` : '';
   const syncPill = c.promoted_to_clips ? `<span class="pill ok">☁ Synced</span>` : '';
+  const wBadge = wUnk ? '<span class="pill warn">⚖ Unknown</span>' : (approved ? '<span class="pill ok">✓ Golden</span>' : (wLocked ? '<span class="pill ok">⚖ ✓</span>' : '<span class="pill warn">⚖ Needs lb</span>'));
 
-  return `<div class="st-tile${approved ? ' approved' : ''}" data-speed-id="${esc(id)}" data-prev-w="${prevWeight != null ? esc(prevWeight) : ''}">
+  return `<div class="st-tile${approved ? ' approved' : ''}" data-speed-id="${esc(id)}" data-prev-w="${prevWeight != null ? esc(prevWeight) : ''}" data-fail="${hadFail ? '1' : '0'}" data-unk="${wUnk ? '1' : '0'}">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap">
-      <div style="font-size:12.5px;font-weight:800">Set ${setIdx} · ${esc(exName(effExId(c)))}</div>
+      <div class="st-ex-row">
+        <span style="font-size:12px;font-weight:800;white-space:nowrap">Set ${setIdx}</span>
+        <select class="st-ex-sel" data-st-fld="ex_id" aria-label="Exercise">${buildExOptionsHtml(effExId(c))}</select>
+      </div>
       <div style="display:flex;gap:4px;flex-wrap:wrap">
-        ${approved ? '<span class="pill ok">✓ Golden</span>' : (wLocked ? '<span class="pill ok">⚖ ✓</span>' : '<span class="pill warn">⚖ Needs lb</span>')}
-        <span class="pill ${rLocked ? 'ok' : 'warn'}">${esc(curR !== '' ? curR : '?')} reps${rLocked ? ' ✓' : ''}</span>
+        ${wBadge}
+        <span class="pill ${hadFail ? 'warn' : (rLocked ? 'ok' : 'warn')}" data-st-rep-pill>${esc(fmtRepsDisplay(curR, hadFail))}${(!hadFail && rLocked) ? ' reps ✓' : (!hadFail ? ' reps' : '')}</span>
         ${repWarn}${syncPill}
       </div>
     </div>
@@ -687,9 +748,10 @@ function renderSpeedTile(c, setIdx, prevWeight){
     <div class="st-vid-slot"></div>
     <div style="display:flex;gap:5px;justify-content:space-between;align-items:center;flex-wrap:wrap">
       <span class="meta">${esc(c.equip || 'bb').toUpperCase()} · ${fmtSec(c.trimmed_duration_sec || c.duration_sec)}</span>
-      <div style="display:flex;gap:4px">
+      <div style="display:flex;gap:4px;flex-wrap:wrap">
         ${playUrl ? `<button class="btn xs" type="button" data-st-act="play" data-src="${esc(playUrl)}">▶ Clip</button>` : ''}
         ${frameUrl ? `<button class="btn xs" type="button" data-zoom="${esc(frameUrl)}" data-clip-id="${esc(id)}">🔍 Full</button>` : ''}
+        <button class="btn xs bad" type="button" data-st-act="not-me" title="Not Dave (buddy/other lifter)">👤 Not Me</button>
         <button class="btn xs bad" type="button" data-st-act="not-lift" title="Mark Non-Lift">✗</button>
       </div>
     </div>
@@ -703,10 +765,12 @@ function renderSpeedTile(c, setIdx, prevWeight){
       <button class="wchip delta" type="button" data-wadd="5">+5</button>
       <button class="wchip delta" type="button" data-wadd="10">+10</button>
       <button class="wchip delta" type="button" data-wadd="20">+20</button>
+      <button class="wchip unk${wUnk ? ' on' : ''}" type="button" data-st-act="unknown" title="Can't read weight for sure — marks done without guessing">? Unknown</button>
     </div>
     <div class="st-inp-row">
-      <input type="number" inputmode="decimal" step="0.5" min="0" data-st-fld="weight" value="${esc(curW)}" placeholder="Weight lb">
-      <input type="number" inputmode="numeric" step="1" min="0" data-st-fld="reps" value="${esc(curR)}" placeholder="Reps" aria-label="Reps">
+      <input type="number" inputmode="decimal" step="0.5" min="0" data-st-fld="weight" value="${esc(curW)}" placeholder="${wUnk ? 'Unknown lb' : 'Weight lb'}">
+      <input type="number" inputmode="numeric" step="1" min="0" data-st-fld="reps" value="${esc(curR)}" placeholder="Reps" aria-label="Completed Reps">
+      <button class="btn sm ${hadFail ? 'warn' : ''}" type="button" data-st-act="toggle-fail" title="Completed these reps + failed the next rep">${hadFail ? '⚡ +Fail' : '+Fail'}</button>
       <button class="btn sm ${approved ? 'ok' : 'acc'}" type="button" data-st-act="save">${approved ? '✓ Saved' : '✓ Lock'}</button>
     </div>
   </div>`;
@@ -831,10 +895,13 @@ function readCardPayload(card){
   const sVal = $('[data-fld="start_sec"]', card).value;
   const eVal = $('[data-fld="end_sec"]', card).value;
   const repsFallback = (clip && clip.estimated_reps != null) ? Number(clip.estimated_reps) : null;
+  const isUnk = card.dataset.unk === '1' && wVal === '';
   return {
     final_ex_id: $('[data-fld="ex_id"]', card).value,
     final_weight_lb: wVal === '' ? null : Number(wVal),
+    weight_unknown: isUnk,
     final_reps: rVal === '' ? repsFallback : Number(rVal),
+    had_failed_rep: card.dataset.fail === '1',
     final_start_sec: sVal === '' ? null : Number(sVal),
     final_end_sec: eVal === '' ? null : Number(eVal),
     venue: $('[data-fld="venue"]', card).value,
@@ -1211,11 +1278,57 @@ window.addEventListener('resize', () => {
   if ($('#lightbox').classList.contains('open')) lbApply(false);
 });
 
+// Enforce sticky PLAY_SPEED whenever any video starts playing
+$('#clipList').addEventListener('play', (ev) => {
+  if (ev.target && ev.target.tagName === 'VIDEO'){
+    try { ev.target.playbackRate = PLAY_SPEED; } catch (_) {}
+  }
+}, true);
+
+// Live-update rep pill on Speed-Tag tiles as reps are typed
+$('#clipList').addEventListener('input', (ev) => {
+  const rInp = ev.target.closest('[data-st-fld="reps"]');
+  if (!rInp) return;
+  const tile = rInp.closest('[data-speed-id]');
+  if (!tile) return;
+  const pill = $('[data-st-rep-pill]', tile);
+  if (!pill) return;
+  const hadFail = tile.dataset.fail === '1';
+  const rCur = rInp.value.trim();
+  pill.textContent = hadFail ? fmtRepsDisplay(rCur, true) : `${rCur || '?'} reps`;
+});
+
+// Auto-save inline Exercise dropdown changes on Speed-Tag tiles immediately
+$('#clipList').addEventListener('change', async (ev) => {
+  const exSel = ev.target.closest('[data-st-fld="ex_id"]');
+  if (!exSel) return;
+  const tile = exSel.closest('[data-speed-id]');
+  if (!tile) return;
+  const cid = tile.dataset.speedId;
+  const res = await fetch(`/api/legacy/review/${encodeURIComponent(cid)}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ final_ex_id: exSel.value }),
+  });
+  const d = await res.json();
+  if (d.ok){
+    const idx = STATE.clips.findIndex(c => c.clip_id === cid);
+    if (idx >= 0) STATE.clips[idx] = d.clip;
+    toast(`Exercise → ${exName(exSel.value)}`);
+    render();
+  }
+});
+
 $('#clipList').addEventListener('click', async (ev) => {
   if (ev.target.id === 'btnToggleUnweighedDays'){
     SPEED_ONLY_UNWEIGHED = !SPEED_ONLY_UNWEIGHED;
     PAGE = 1;
     render();
+    return;
+  }
+  const anySpd = ev.target.closest('[data-spd]');
+  if (anySpd){
+    setGlobalPlaySpeed(Number(anySpd.dataset.spd));
+    toast(`Playback speed: ${PLAY_SPEED}×`);
     return;
   }
   const zEl = ev.target.closest('[data-zoom]');
@@ -1228,17 +1341,24 @@ $('#clipList').addEventListener('click', async (ev) => {
     const cid = speedTile.dataset.speedId;
     const wInp = $('[data-st-fld="weight"]', speedTile);
     const rInp = $('[data-st-fld="reps"]', speedTile);
+    const exSel = $('[data-st-fld="ex_id"]', speedTile);
     const wSetBtn = ev.target.closest('[data-wset]');
     if (wSetBtn && wInp){
       wInp.value = wSetBtn.dataset.wset;
+      speedTile.dataset.unk = '0';
       speedTile.querySelectorAll('.wchip[data-wset]').forEach(b => b.classList.toggle('on', b === wSetBtn));
+      const uBtn = $('[data-st-act="unknown"]', speedTile);
+      if (uBtn) uBtn.classList.remove('on');
       return;
     }
     const wAddBtn = ev.target.closest('[data-wadd]');
     if (wAddBtn && wInp){
       const base = wInp.value === '' ? Number(speedTile.dataset.prevW || 0) : Number(wInp.value);
       wInp.value = Math.max(0, base + Number(wAddBtn.dataset.wadd));
+      speedTile.dataset.unk = '0';
       speedTile.querySelectorAll('.wchip[data-wset]').forEach(b => b.classList.toggle('on', Number(b.dataset.wset) === Number(wInp.value)));
+      const uBtn = $('[data-st-act="unknown"]', speedTile);
+      if (uBtn) uBtn.classList.remove('on');
       return;
     }
     const stAct = ev.target.closest('[data-st-act]');
@@ -1247,8 +1367,86 @@ $('#clipList').addEventListener('click', async (ev) => {
     if (act === 'play'){
       const slot = $('.st-vid-slot', speedTile);
       if (slot.innerHTML){ slot.innerHTML = ''; stAct.textContent = '▶ Clip'; return; }
-      slot.innerHTML = `<video controls autoplay playsinline src="${esc(stAct.dataset.src)}"></video>`;
+      slot.innerHTML = `<video controls autoplay playsinline src="${esc(stAct.dataset.src)}"></video>
+        <div class="st-vid-bar"><span class="meta">Speed</span><div class="spd-grp">${renderSpeedButtonsHtml(false)}</div></div>`;
+      const v = $('video', slot);
+      if (v){
+        const applySpd = () => { try { v.playbackRate = PLAY_SPEED; } catch (_) {} };
+        v.addEventListener('loadedmetadata', applySpd);
+        applySpd();
+      }
       stAct.textContent = '✕ Hide';
+      return;
+    }
+    if (act === 'toggle-fail'){
+      const nextFail = speedTile.dataset.fail !== '1';
+      speedTile.dataset.fail = nextFail ? '1' : '0';
+      stAct.classList.toggle('warn', nextFail);
+      stAct.textContent = nextFail ? '⚡ +Fail' : '+Fail';
+      const pill = $('[data-st-rep-pill]', speedTile);
+      const rCur = rInp ? rInp.value.trim() : '';
+      if (pill) pill.textContent = nextFail ? fmtRepsDisplay(rCur, true) : `${rCur || '?'} reps`;
+      // If tile is already approved, persist immediately
+      if (speedTile.classList.contains('approved')){
+        const res = await fetch(`/api/legacy/review/${encodeURIComponent(cid)}`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ had_failed_rep: nextFail }),
+        });
+        const d = await res.json();
+        if (d.ok){
+          const idx = STATE.clips.findIndex(c => c.clip_id === cid);
+          if (idx >= 0) STATE.clips[idx] = d.clip;
+          toast(nextFail ? 'Logged +Fail ✓' : 'Cleared +Fail');
+          render();
+        }
+      }
+      return;
+    }
+    if (act === 'unknown'){
+      const rVal = rInp ? rInp.value.trim() : '';
+      if (rVal === '' || isNaN(Number(rVal)) || Number(rVal) < 0){
+        toast('Confirm completed reps first');
+        return;
+      }
+      stAct.disabled = true;
+      const hadFail = speedTile.dataset.fail === '1';
+      const res = await fetch(`/api/legacy/review/${encodeURIComponent(cid)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          final_ex_id: exSel ? exSel.value : undefined,
+          final_weight_lb: null,
+          weight_unknown: true,
+          weight_locked: true,
+          final_reps: Number(rVal),
+          had_failed_rep: hadFail,
+          reps_locked: true,
+          review_status: 'approved',
+          is_lift: true,
+        }),
+      });
+      const d = await res.json();
+      stAct.disabled = false;
+      if (!d.ok){ toast('Save failed: ' + (d.error || 'err')); return; }
+      const idx = STATE.clips.findIndex(c => c.clip_id === cid);
+      if (idx >= 0) STATE.clips[idx] = d.clip;
+      toast(`Marked Unknown lb × ${fmtRepsDisplay(rVal, hadFail)} → Clips & Drive ✓`);
+      render();
+      return;
+    }
+    if (act === 'not-me'){
+      stAct.disabled = true;
+      const res = await fetch(`/api/legacy/review/${encodeURIComponent(cid)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ review_status: 'non_lift', is_lift: false, is_owner: false }),
+      });
+      const d = await res.json();
+      stAct.disabled = false;
+      if (d.ok){
+        const idx = STATE.clips.findIndex(c => c.clip_id === cid);
+        if (idx >= 0) STATE.clips[idx] = d.clip;
+        toast('Marked Not Me → moved to Non-Lifts');
+        render();
+      }
       return;
     }
     if (act === 'not-lift'){
@@ -1271,7 +1469,7 @@ $('#clipList').addEventListener('click', async (ev) => {
       const wVal = wInp ? wInp.value.trim() : '';
       const rVal = rInp ? rInp.value.trim() : '';
       if (wVal === '' || isNaN(Number(wVal)) || Number(wVal) < 0){
-        toast('Tap a plate chip or enter weight first');
+        toast('Tap a plate chip, enter weight, or tap ? Unknown');
         return;
       }
       if (rVal === '' || isNaN(Number(rVal)) || Number(rVal) < 0){
@@ -1279,11 +1477,15 @@ $('#clipList').addEventListener('click', async (ev) => {
         return;
       }
       stAct.disabled = true;
+      const hadFail = speedTile.dataset.fail === '1';
       const res = await fetch(`/api/legacy/review/${encodeURIComponent(cid)}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          final_ex_id: exSel ? exSel.value : undefined,
           final_weight_lb: Number(wVal),
+          weight_unknown: false,
           final_reps: Number(rVal),
+          had_failed_rep: hadFail,
           weight_locked: true,
           reps_locked: true,
           review_status: 'approved',
@@ -1295,7 +1497,8 @@ $('#clipList').addEventListener('click', async (ev) => {
       if (!d.ok){ toast('Save failed: ' + (d.error || 'err')); return; }
       const idx = STATE.clips.findIndex(c => c.clip_id === cid);
       if (idx >= 0) STATE.clips[idx] = d.clip;
-      toast(d.promoted ? `Golden ✓ (${wVal} × ${rVal}) → Clips & Drive` : `Golden ✓ (${wVal} × ${rVal})`);
+      const rDisp = fmtRepsDisplay(rVal, hadFail);
+      toast(d.promoted ? `Golden ✓ (${wVal} × ${rDisp}) → Clips & Drive` : `Golden ✓ (${wVal} × ${rDisp})`);
       render();
       return;
     }
@@ -1349,24 +1552,40 @@ $('#clipList').addEventListener('click', async (ev) => {
     render();
   } else if (act === 'toggle-weight-lock'){
     const clip = STATE.clips.find(c => c.clip_id === card.dataset.id);
-    const lockedNow = clip ? isWeightLocked(clip) : false;
+    const lockedNow = clip ? (isWeightLocked(clip) && !clip.weight_unknown) : false;
     if (lockedNow){
-      await submitPartialReview(card, { weight_locked: false }, () => 'Weight unlocked');
+      await submitPartialReview(card, { weight_locked: false, weight_unknown: false }, () => 'Weight unlocked');
     } else {
       const wVal = $('[data-fld="weight_lb"]', card).value;
-      if (wVal === '' || isNaN(Number(wVal)) || Number(wVal) <= 0){
-        toast('Enter a weight first');
+      if (wVal === '' || isNaN(Number(wVal)) || Number(wVal) < 0){
+        toast('Enter a weight or click ? Unknown');
         return;
       }
       const payload = {
         final_ex_id: $('[data-fld="ex_id"]', card).value,
         final_weight_lb: Number(wVal),
+        weight_unknown: false,
         venue: $('[data-fld="venue"]', card).value,
         weight_locked: true,
         is_lift: true,
       };
       await submitPartialReview(card, payload, (d) => d.clip && d.clip.review_status === 'approved' ? 'Weight locked (Golden!)' : 'Weight locked ✓');
     }
+  } else if (act === 'mark-unknown-weight'){
+    const clip = STATE.clips.find(c => c.clip_id === card.dataset.id);
+    const nextUnk = !(clip && clip.weight_unknown);
+    if (nextUnk){
+      $('[data-fld="weight_lb"]', card).value = '';
+      card.dataset.unk = '1';
+      await submitPartialReview(card, { final_weight_lb: null, weight_unknown: true, weight_locked: true, is_lift: true }, (d) => d.clip && d.clip.review_status === 'approved' ? 'Unknown lb locked (Golden!)' : 'Marked Unknown lb ✓');
+    } else {
+      card.dataset.unk = '0';
+      await submitPartialReview(card, { weight_unknown: false, weight_locked: false }, () => 'Cleared Unknown lb');
+    }
+  } else if (act === 'toggle-card-fail'){
+    const nextFail = card.dataset.fail !== '1';
+    card.dataset.fail = nextFail ? '1' : '0';
+    await submitPartialReview(card, { had_failed_rep: nextFail }, () => nextFail ? 'Logged +Fail ✓' : 'Cleared +Fail');
   } else if (act === 'toggle-reps-lock'){
     const clip = STATE.clips.find(c => c.clip_id === card.dataset.id);
     const lockedNow = clip ? isRepsLocked(clip) : false;
@@ -1468,7 +1687,7 @@ def _safe_media_path(root: Path, relpath: str) -> Path | None:
 
 
 def _is_weight_locked(clip: dict[str, Any]) -> bool:
-    if clip.get("weight_locked") is True:
+    if clip.get("weight_locked") is True or clip.get("weight_unknown") is True:
         return True
     return clip.get("weight_locked") is not False and clip.get("review_status") == "approved"
 
@@ -1502,6 +1721,8 @@ def _compute_summary(clips: list[dict[str, Any]], refs_count: int) -> dict[str, 
     approved = [c for c in lifts if c.get("review_status") == "approved"]
     sbd_singles_pending = [c for c in lifts if c.get("review_status") != "approved" and _is_sbd_single(c)]
     weight_locked = [c for c in lifts if _is_weight_locked(c)]
+    weight_unknown = [c for c in lifts if c.get("weight_unknown") is True]
+    failed_reps = [c for c in lifts if c.get("had_failed_rep") is True]
     reps_locked = [c for c in lifts if _is_reps_locked(c)]
     needs_weight = [c for c in lifts if not _is_weight_locked(c)]
     needs_reps = [c for c in lifts if not _is_reps_locked(c)]
@@ -1516,6 +1737,8 @@ def _compute_summary(clips: list[dict[str, Any]], refs_count: int) -> dict[str, 
         "pending": len(lifts) - len(approved),
         "sbd_singles_pending": len(sbd_singles_pending),
         "weight_locked": len(weight_locked),
+        "weight_unknown": len(weight_unknown),
+        "failed_reps": len(failed_reps),
         "reps_locked": len(reps_locked),
         "needs_weight": len(needs_weight),
         "needs_reps": len(needs_reps),
@@ -1606,6 +1829,15 @@ def register_legacy_routes(
             patch["is_owner"] = bool(body["is_owner"])
         if "weight_locked" in body:
             patch["weight_locked"] = bool(body["weight_locked"])
+        if "weight_unknown" in body:
+            patch["weight_unknown"] = bool(body["weight_unknown"])
+            if patch["weight_unknown"]:
+                patch["final_weight_lb"] = None
+                patch["weight_locked"] = True
+        elif patch.get("final_weight_lb") is not None:
+            patch["weight_unknown"] = False
+        if "had_failed_rep" in body:
+            patch["had_failed_rep"] = bool(body["had_failed_rep"])
         if "reps_locked" in body:
             patch["reps_locked"] = bool(body["reps_locked"])
         if body.get("review_status") == "non_lift":
@@ -1632,7 +1864,7 @@ def register_legacy_routes(
 
         refs = lp.load_plate_refs(root)
         ref_saved = False
-        if body.get("is_plate_ref"):
+        if body.get("is_plate_ref") and not patch.get("weight_unknown") and not clip_read.get("weight_unknown"):
             merged_preview = {**clip_read, **patch}
             crop_rel = merged_preview.get("manual_crop_rel") or merged_preview.get("sleeve_crop_rel") or merged_preview.get("plate_crop_rel")
             crop_src = (root / crop_rel) if crop_rel else None
@@ -1735,8 +1967,10 @@ def register_legacy_routes(
             ex_id = str(c.get("final_ex_id") or c.get("ex_id") or "other")
             ex_meta = ex_map.get(ex_id) or {}
             w_locked = _is_weight_locked(c)
+            w_unk = bool(c.get("weight_unknown"))
+            had_fail = bool(c.get("had_failed_rep"))
             r_locked = _is_reps_locked(c)
-            wt = float(c["final_weight_lb"]) if (w_locked and c.get("final_weight_lb") is not None) else None
+            wt = None if w_unk else (float(c["final_weight_lb"]) if (w_locked and c.get("final_weight_lb") is not None) else None)
             reps = float(_eff_reps(c)) if (r_locked and _eff_reps(c) is not None) else None
             e1rm = round(wt * (1.0 + reps / 30.0), 1) if (wt and reps and reps >= 1) else None
             items.append({
@@ -1751,7 +1985,10 @@ def register_legacy_routes(
                 "venue": c.get("venue") or "home",
                 "approved": c.get("review_status") == "approved",
                 "weightLocked": w_locked,
+                "weightUnknown": w_unk,
                 "repsLocked": r_locked,
+                "hadFailedRep": had_fail,
+                "setKind": "f" if had_fail else "n",
                 "weightLb": wt,
                 "estimatedReps": _eff_reps(c),
                 "reps": reps,
