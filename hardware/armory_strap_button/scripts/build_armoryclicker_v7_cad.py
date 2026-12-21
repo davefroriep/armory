@@ -280,7 +280,7 @@ def _build_v7_dovetail_text_solids():
     text_specs = [
         ("ARMORY", 4.2, 18.5, -4.4),
         ("CLICK",  4.2, 18.5,  0.0),
-        ("V7.0",   4.2, 18.5, +4.4),
+        ("V7.1",   4.2, 18.5, +4.4),
     ]
     orig_faces, inlay_l2_faces, pocket_l2_faces = [], [], []
     for label, fs, tx, ty in text_specs:
@@ -619,22 +619,33 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     sw_e = PosBox(SW_CX + SW_HALF_C, SW_CX + SW_HALF_C + sw_w, SW_CY - SW_HALF_C - sw_w, SW_CY + SW_HALF_C + sw_w, FLOOR_Z - 0.10, sw_z1)
     base = base + sw_n + sw_s + sw_e
 
-    # 6. Wide-Open L-Shaped Flat Discrete + 3-Bus-Bar Deck (ZERO vertical legs, ZERO 3-way T/Y splices!)
-    bus_bat = _make_bus_bar_rail(y_center=16.65, x_saddles=(39.60, 48.00, 56.40), z_floor=FLOOR_Z, z1=BASE_SADDLE_Z1, finger_len=1.40, finger_t=0.50)
-    bus_gnd = _make_bus_bar_rail(y_center=7.90,  x_saddles=(39.60, 48.00, 56.40), z_floor=FLOOR_Z, z1=BASE_SADDLE_Z1, finger_len=1.40, finger_t=0.50)
-    mneg_post = _make_side_rail_cradle(44.10, 45.30, 12.10, 13.70, FLOOR_Z, BASE_SADDLE_Z1, sides=("N", "S"), wall_t=0.45)
-    a0_post = _make_side_rail_cradle(56.60, 57.80, 12.80, 14.40, FLOOR_Z, BASE_SADDLE_Z1, sides=("N", "S"), wall_t=0.45)
+    # 6. Wide-Open Flat Discrete + 2-Bus-Bar Deck (ZERO fake posts, ZERO vertical legs, ZERO crossing leads!)
+    #    - BAT+ copper bar @ Y=+16.85 (X=38.0..58.6, 3 snap-saddles)
+    #    - GND  copper bar @ Y=+7.75  (X=38.0..58.6, 3 snap-saddles)
+    #    - Q1 (BOJACK 2N2222 TO-92, 4.6x4.6 mm, FLAT UP, legs RIGHT +X): X=37.80..42.40, Y=8.60..13.20
+    #      * Top leg C (Y=12.17) runs dead straight right -> Motor M- @ X=43.3 -> directly under D1-A endcap @ X=45.5!
+    #      * Mid leg B (Y=10.90) runs 1.0 mm below D1 -> overlaps R3-L bare steel leg @ (46.8, 10.0)
+    #      * Bot leg E (Y=9.63)  bends 90-deg DOWN @ X=44.0 directly across GND copper bar @ (44.0, 7.75)!
+    #    - D1 (SMA DO-214AC VERTICAL, 2.7x5.0 mm, silver K stripe TOP): X=44.20..46.90, Y=11.90..16.90
+    #      * TOP K endcap rests directly ON BAT+ bar (Y=16.85); BOT A endcap rests directly ON Q1-C leg (Y=12.17)!
+    #    - R1 (220k), R2 (220k), R3 (330R) flat horizontal; R1-L bends 90-deg DOWN into vertical snap-clamp @ X=47.8 (A0)!
+    bus_bat = _make_bus_bar_rail(y_center=16.85, x_saddles=(39.60, 49.40, 56.20), z_floor=FLOOR_Z, z1=BASE_SADDLE_Z1, finger_len=1.40, finger_t=0.45)
+    bus_gnd = _make_bus_bar_rail(y_center=7.75,  x_saddles=(39.60, 49.40, 56.20), z_floor=FLOOR_Z, z1=BASE_SADDLE_Z1, finger_len=1.40, finger_t=0.45)
+    # Vertical snap-saddle clamping R1's own bent left steel leg along X=47.80 (Y=13.2..14.6) -> zero loose A0 scrap!
+    a0_clamp = (
+        PosBox(47.80 - 0.32 - 0.45, 47.80 - 0.32, 13.20, 14.50, FLOOR_Z - 0.10, BASE_SADDLE_Z1)
+        + PosBox(47.80 + 0.32, 47.80 + 0.32 + 0.45, 13.20, 14.50, FLOOR_Z - 0.10, BASE_SADDLE_Z1)
+    )
+    # Q1 (BOJACK 2N2222 flat UP, legs RIGHT +X; open east exit, 1.8 mm open span to D1 for Motor M- joint!)
+    q1_cradle = _make_side_rail_cradle(37.80, 42.40, 8.60, 13.20, FLOOR_Z, BASE_CRADLE_Z1, sides=("N", "S", "W"), wall_t=0.45)
+    # D1 (SMA VERTICAL locating rails on W/E only -> K endcap sits squarely on BAT+ bar, A endcap on Q1-C leg!)
+    d1_cradle = _make_side_rail_cradle(44.20, 46.90, 12.60, 16.00, FLOOR_Z, BASE_CRADLE_Z1, sides=("W", "E"), wall_t=0.40)
+    # R1 (220k), R2 (220k), R3 (330R) flat horizontal cradles (zero crossing leads!)
+    r1_cradle = _make_side_rail_cradle(49.20, 55.60, 13.95, 15.95, FLOOR_Z, BASE_CRADLE_Z1, sides=("N", "S"), wall_t=0.45)
+    r2_cradle = _make_side_rail_cradle(49.20, 55.60, 11.45, 13.45, FLOOR_Z, BASE_CRADLE_Z1, sides=("N", "S"), wall_t=0.45)
+    r3_cradle = _make_side_rail_cradle(47.80, 54.20,  8.95, 10.95, FLOOR_Z, BASE_CRADLE_Z1, sides=("N", "S"), wall_t=0.45)
 
-    # Q1 (BOJACK 2N2222 flat UP, legs pointing RIGHT +X: Top C=12.4, Mid B=11.1, Bot E=9.8)
-    q1_cradle = _make_side_rail_cradle(38.40, 43.20, 8.80, 13.40, FLOOR_Z, BASE_CRADLE_Z1, sides=("N", "S", "W"), wall_t=0.50)
-    # D1 (SMA M7/ES1J horizontal right between BAT+ bus and Q1-C!)
-    d1_cradle = _make_side_rail_cradle(38.40, 43.60, 13.90, 16.00, FLOOR_Z, BASE_CRADLE_Z1, sides=("S",), wall_t=0.45)
-    # R1 (220k), R2 (220k), R3 (330R) flat horizontal cradles
-    r1_cradle = _make_side_rail_cradle(47.20, 55.40, 13.85, 15.85, FLOOR_Z, BASE_CRADLE_Z1, sides=("N", "S"), wall_t=0.45)
-    r2_cradle = _make_side_rail_cradle(47.20, 55.40, 11.35, 13.35, FLOOR_Z, BASE_CRADLE_Z1, sides=("N", "S"), wall_t=0.45)
-    r3_cradle = _make_side_rail_cradle(47.20, 55.40, 8.85,  10.85, FLOOR_Z, BASE_CRADLE_Z1, sides=("N", "S"), wall_t=0.45)
-
-    base = base + bus_bat + bus_gnd + mneg_post + a0_post + q1_cradle + d1_cradle + r1_cradle + r2_cradle + r3_cradle
+    base = base + bus_bat + bus_gnd + a0_clamp + q1_cradle + d1_cradle + r1_cradle + r2_cradle + r3_cradle
 
     # Base mechanical ground-truth assertions
     assert base.is_inside((34.21, XIAO_BY1 + 0.60, 8.00)), "Monolithic XIAO +Y backstop missing!"
@@ -647,10 +658,11 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     assert base.is_inside((MIC_CX, MIC_CY, 3.50)), "Floor under mic duct breached!"
     assert not base.is_inside((SW_CX, SW_CY, 5.00)), "SW1 pocket interior blocked!"
     assert not base.is_inside((SW_CX - SW_HALF_C - 0.50, SW_CY, 5.00)), "SW1 -X open exit blocked!"
-    assert not base.is_inside((40.80, 11.10, 4.60)), "Q1 cradle interior blocked!"
-    assert not base.is_inside((51.30, 14.85, 4.60)), "R1 cradle interior blocked!"
-    assert not base.is_inside((51.30, 12.35, 4.60)), "R2 cradle interior blocked!"
-    assert not base.is_inside((51.30, 9.85, 4.60)), "R3 cradle interior blocked!"
+    assert not base.is_inside((40.10, 10.90, 4.60)), "Q1 cradle interior blocked!"
+    assert not base.is_inside((45.55, 14.30, 4.60)), "D1 vertical SMA cradle interior blocked!"
+    assert not base.is_inside((52.40, 14.95, 4.60)), "R1 cradle interior blocked!"
+    assert not base.is_inside((52.40, 12.45, 4.60)), "R2 cradle interior blocked!"
+    assert not base.is_inside((51.00,  9.95, 4.60)), "R3 cradle interior blocked!"
 
     # =========================================================================
     # PART 1: P1 100% EMPTY REMOVABLE LID (ZERO ELECTRONICS, ZERO WIRES!)
@@ -727,10 +739,10 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     # Verify clean 3D wire routes inside Base (ZERO wires enter Lid!)
     pins = XIAO_BASE["pins"]
     routes = [
-        {"net": "LIPO_BAT+", "color": "#ef4444", "points": [[21.0, +15.4, 6.2], [28.0, +16.6, 6.2], [39.6, +16.65, 5.8]]},
-        {"net": "MOTOR+",    "color": "#f97316", "points": [[36.8, +12.2, 5.8], [38.0, +16.0, 5.8], [39.6, +16.65, 5.8]]},
-        {"net": "MOTOR-",    "color": "#1e293b", "points": [[36.8, +10.2, 5.8], [44.7, +12.9, 5.8]]},
-        {"net": "BTN_D1",    "color": "#2563eb", "points": [[pins["D1"][0], pins["D1"][1], 7.0], [45.2, -5.0, 7.0], [47.2, +4.7, 6.4]]},
+        {"net": "LIPO_BAT+", "color": "#ef4444", "points": [[21.0, +15.4, 6.2], [28.0, +16.8, 6.2], [39.0, +16.85, 5.8]]},
+        {"net": "MOTOR+",    "color": "#f97316", "points": [[36.8, +12.2, 5.8], [38.0, +16.2, 5.8], [41.8, +16.85, 5.8]]},
+        {"net": "MOTOR-",    "color": "#1e293b", "points": [[36.8, +11.6, 5.8], [43.3, +12.17, 5.8]]},
+        {"net": "BTN_D1",    "color": "#2563eb", "points": [[pins["D1"][0], pins["D1"][1], 7.0], [45.2, -5.0, 7.0], [47.2, +1.5, 6.4]]},
         {"net": "MIC_D2",    "color": "#8b5cf6", "points": [[pins["D2"][0], pins["D2"][1], 7.0], [45.0, -9.5, 7.2], [47.0, -9.5, 7.2]]},
     ]
     for route in routes:
@@ -747,8 +759,8 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     scratch_dir = os.path.join(artifact_dir, "scratch")
     os.makedirs(scratch_dir, exist_ok=True)
     spec = {
-        "project": "ArmoryClicker v7.0 Bottom-Up Empty-Lid Flat-Bar (63.0 x 41.0 x 12.25 mm)",
-        "title": "ArmoryClicker v7.0 — Zero-Stack Base + Tucked Strap Bars + Empty Lid (1.80 mm RF-Can Gap)",
+        "project": "ArmoryClicker v7.1 Bottom-Up Empty-Lid Flat-Bar (63.0 x 41.0 x 12.25 mm)",
+        "title": "ArmoryClicker v7.1 — Zero-Post Direct Leg-to-Rail Discrete Deck + Empty Lid (1.80 mm RF-Can Gap)",
         "architecture": "method2",
         "uses_wire_combs": False,
         "allow_base_build_plate_supports": True,
