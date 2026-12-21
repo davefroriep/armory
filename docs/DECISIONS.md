@@ -225,6 +225,9 @@
   - Evidence: Gate 4 100% PASS (0.000000 mm^3 interference, 84.6% DRC 34, Check 8g-snap 0.46mm PASS, Check 8i DRC 46 0 fragile hits) + DRC 45/43/22 PASS.
 - ✅ **D107** (2026-12-21) **ArmoryClicker v7.5 diagonal 6.41mm Polar clip wings + gentle convex haptic crown (vX-C6 parked w/ upgrade queue)** — Restored unbroken v5.2 ski-tip side wings tuned to 4.80x32.60mm horizontal slot + 2.00mm x 45-deg pod entry bevel = 6.41mm rigid diagonal clip throat (78.2mm wing-to-wing, verified by 3D 6.20x32.0mm rigid clip sweep @ 40 deg w/ 0.000000mm^3 collision) + gentle convex haptic crown (16mm flat center @ Z=2.80 = 1.20mm gap over bar, 0.60mm solid motor wall, arcing <2 deg up to Z=3.50 = 1.90mm gap at wing slots, +0mm height). Parked vX-C6 w/ 6-item Rev 3 port checklist in armory_strap_button_spec.md.
   - Evidence: Gate 4 100% PASS (20 Z=0 edges, 0.000000mm^3 mated interference, 86.7% DRC 34, Check 8g-snap 0.46mm PASS, Check 8i DRC 46 0 fragile hits, 6.20x32.0mm 3D rigid clip sweep PASS) + DRC 45/43/22 PASS.
+- ✅ **D108** (2026-12-21) **v7.5.1 Smooth Lid & Top-Level Flash Studio Folder** — Removed 4.2mm PETG dovetail text pocket & separate inlay STEP on v7.5.1 for a 100% smooth PEI lid face (2110.4 mm^2 bed area), and auto-synced printable STEPs into N:\Documents\Antigravity\Armory Clicker\ alongside Smart Treadmill/Smart Airbike for 1-click Flash Studio browsing.
+  - Evidence: Gate 4 100% PASS (0.000000 mm^3 mated & 6.20x32mm 40-deg Polar clip sweep, 0 DRC 46 fragile hits, Check 8g-snap PASS); Gate 5 visually inspected; DRC 22 spec PASS.
+  - Files: hardware/armory_strap_button/scripts/build_armoryclicker_v7_cad.py, hardware/armory_strap_button/armory_strap_button_spec.md, docs/context/clicker.md
 
 ## clips
 

@@ -1,16 +1,18 @@
-# ArmoryClicker Polar Soap-Bar Pod — Master Engineering Spec (`Rev v7.5` Winged Convex-Crown Hand-Wired + Parked `vX-C6` JLCPCB Carrier, FW `Rev v3.6.2`)
+# ArmoryClicker Polar Soap-Bar Pod — Master Engineering Spec (`Rev v7.5.1` Smooth-Lid Winged Convex-Crown Hand-Wired + Parked `vX-C6` JLCPCB Carrier, FW `Rev v3.6.2`)
 
+> **Flash Studio Quick-Browse Folder (Pure Printable STEPs Only):** [N:\Documents\Antigravity\Armory Clicker](file:///N:/Documents/Antigravity/Armory%20Clicker) (auto-synced by `scripts/build_armoryclicker_v7_cad.py` alongside `models/`)  
 > **Interactive Visual Inspector (`DRC 43`, 8 Views w/ 4× Real-Metal Macro):** [armoryclicker_v7_inspector.html](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/armoryclicker_v7_inspector.html)  
 > **Interactive Open-Bench Build & Wiring Guide (`DRC 45`):** [armoryclicker_v7_wiring_guide.html](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/armoryclicker_v7_wiring_guide.html) | [v75_populated_bench.png](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/v75_populated_bench.png) | [v75_discrete_macro.png](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/v75_discrete_macro.png)  
-> **Gate 5 BRep Visuals:** [v75_brep_3d.png](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/v75_brep_3d.png) | [v75_internal_mechanics.png](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/v75_internal_mechanics.png) | [pcb_r2_brep_3d.png](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/pcb_r2_brep_3d.png) | [pcb_r2_internal_mechanics.png](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/pcb_r2_internal_mechanics.png)  
+> **Gate 5 BRep Visuals:** [v751_brep_3d.png](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/v751_brep_3d.png) | [v751_internal_mechanics.png](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/v751_internal_mechanics.png) | [pcb_r2_brep_3d.png](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/pcb_r2_brep_3d.png) | [pcb_r2_internal_mechanics.png](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/pcb_r2_internal_mechanics.png)  
 > **Archives:** `v4.4` (`archive_v4/`), `v5.3` (`archive_v5/`), `v6.0` (`archive_v6/`), legacy chip-down `vX` (`archive_vx/`).  
 > **Live Context:** [clicker.md](../../docs/context/clicker.md) and `python scripts/catalog.py search clicker`.
 
 ## Executive Summary
 
-Following a first-principles bottom-up redesign (after `v5.2`/`v6.0` revealed that cramming `~1,765 mm²` of hand-wired parts into the legacy `1,304 mm²` `v1–v4` clamshell forced 3-layer stacking, lid wires, upside-down moving `SW1`, starved paddle clearance, and `18.1 mm` of wasted side-wing span), this revision delivers **two verified wingless, empty-lid, tucked-strap-bar builds**:
+Following a first-principles bottom-up redesign (after `v5.2`/`v6.0` revealed that cramming `~1,765 mm²` of hand-wired parts into the legacy `1,304 mm²` `v1–v4` clamshell forced 3-layer stacking, lid wires, upside-down moving `SW1`, and starved paddle clearance), this revision maintains **one print-ready winged smooth-lid hand-wired build (`v7.5.1`)** and **one parked JLCPCB carrier build (`vX-C6`, queued for `Rev 3` wings)**:
 
-1. **`ArmoryClicker v7.5` — Print-Ready Winged Convex-Crown Empty-Lid Hand-Wired (`63.00 × 41.00 mm` box, `78.20 mm` wing-to-wing × `12.50 mm` thick):**
+1. **`ArmoryClicker v7.5.1` — Print-Ready Smooth-Lid Winged Convex-Crown Hand-Wired (`63.00 × 41.00 mm` box, `78.20 mm` wing-to-wing × `12.50 mm` thick):**
+   - **Smooth Clean-Lid Outer Face (`DRC 8` explicit `"smooth"` override):** Removed the `4.2 mm` dovetail text pocket and separate inlay STEP (`armoryclicker_v7_lid.step` prints 100% smooth/flat on PEI with `2,110.4 mm²` bed area, zero PETG micro-lettering drag, and zero color-change pass). Printable STEPs auto-sync to `N:\Documents\Antigravity\Armory Clicker\` for 1-click Flash Studio browsing.
    - **Honest size tradeoff vs. `v6.0` (`48.80 × 38.60 × 14.10 mm` box, `66.90 mm` wings):** The pod box is **`63.0 × 41.0 mm`** (`+37%` face area / `+22%` volume) and **`78.20 mm` wing-to-wing** (`+11.3 mm` wider than `v6.0`), traded explicitly to make the pod **`1.60 mm` thinner**, keep 100% of hand-wired electronics single-layer in the Base with zero lid wires, and clear the `6.00 mm` Polar H10 strap end clip cleanly without weak split bars.
    - **Verified `6.41 mm` Diagonal Polar Clip Ski-Tip Wings (ZERO split-bar weakness, ZERO trapped bar supports):** Unbroken `2.80 × 1.60 mm` flat PEI crossbars (`0.55 mm` skin bevel, `R = 0.55 mm` strap roll) + `4.80 × 32.60 mm` horizontal slots + `2.00 mm × 45°` pod underside entry bevels give a **`6.41 mm` rigid diagonal throat** (`2.90 mm` narrower than naive `81.1 mm` wings). Verified by sweeping a rigid **`6.20 × 32.00 × 20.00 mm` test clip solid at `40°`** through both left & right slots against Base and Mated Lid (`0.000000 mm³` collision).
    - **Gentle Convex Haptic Crown (`+0.00 mm` added height):** A `16.0 mm`-wide flat center plateau (`Z = 2.80 mm`, **`1.20 mm` gap** above `1.60 mm` bars = `~69%` of `1.75 mm` silicone strap) concentrates clamping pressure squarely onto the **`1034` motor's `0.60 mm` solid chest floor**, then arcs smoothly (`R = 330.5 mm`, `< 2°`) up to **`Z = 3.50 mm` (`1.90 mm` gap = `109%` of strap)** at the wing slots for zero strap kinking.
@@ -30,7 +32,7 @@ Following a first-principles bottom-up redesign (after `v5.2`/`v6.0` revealed th
 3. **Flash Studio Printing Presets (Adventurer 5M Pro):**
    - **Filament Preset:** `PETG - Anti-Stringing`
    - **Base (`P2`) Process Preset:** **`PETG - Strength Supports 0.20mm`** (prints upright at `Z = 0`; Snug `Rectilinear Grid` bed-only supports with `15%` / `0 mm` first layer pop off the cooled PEI plate in one clean piece, while both outer crossbars print glass-smooth on PEI with zero trapped supports!).
-   - **Lid (`P1`) & `"V7.5"` Inlay Process Preset:** `PETG - Strength 0.20mm` (prints face-down at `Z = 0`, **100% support-free**).
+   - **Smooth Lid (`P1`) Process Preset:** **`PETG - Strength 0.20mm`** (prints face-down at `Z = 0`, **100% support-free**, single color — zero text inlay needed).
 
 4. **Haptic Timing Finding (`FW Rev v3.6.2`):** The `1034` coin ERM motor needs **`>= 150 ms` minimum** to spin up strongly (`150 ms` Single/Double/Triple tuned live via [ArmoryClicker Web UI](http://192.168.1.34/)).
 
@@ -49,7 +51,7 @@ Following a first-principles bottom-up redesign (after `v5.2`/`v6.0` revealed th
 | `v7.0` | `D1` | `SMA` `ES1J`/`M7` Diode (`DO-214AC`, Black=`K` @ `~0.55 V`) | 1 | On Workbench (`semi-sma-diode-kit-200`) |
 | `v7.0` | `R1,R2,R3` | `2× 220 kΩ`, `1× 330 Ω` `1/4 W` Metal Film Resistors | 3 | On Workbench (`res-allecin-025w-50val-kit`) |
 | `v7.3` | `Wire` | `30 AWG` FEP + `28 AWG` enamel (ZERO separate bus wire needed — `R1`/`R2` own legs!) | — | On Workbench (`wire-striveday-30awg-fep`, `wire-bntechgo-28awg-magnet`) |
-| `v7.0` | `P1,P2` | `models/armoryclicker_v7_{lid,base,front_text_inlay}.step` | 3 | Print (`PETG - Anti-Stringing` / `PETG - Strength 0.20mm`) |
+| `v7.5.1` | `P1,P2` | `models/armoryclicker_v7_{lid,base}.step` (mirrored to `N:\Documents\Antigravity\Armory Clicker\`) | 2 | Print (`PETG - Anti-Stringing` + `PETG - Strength Supports 0.20mm` Base / `PETG - Strength 0.20mm` Smooth Lid) |
 | `vX-C6` | `PCB` | `jlcpcb_c6_carrier/jlcpcb_output/gerbers.zip` (`0.80 mm` FR-4) | 1 | JLCPCB (`0` DRC violations, order 5 pcs) |
 | `vX-C6` | `Q1` | `AO3400A` SOT-23 (`C20917`, Basic) | 1 | JLCPCB SMT (`$0` fee) |
 | `vX-C6` | `D1` | `SS14` SMA (`C2480`, Basic) | 1 | JLCPCB SMT (`$0` fee) |

@@ -29,10 +29,12 @@ import argparse
 import json
 import math
 import os
+import shutil
 import sys
 
 WORKSPACE = r"N:\Documents\Antigravity\Strength and Conditioning"
 MODELS_DIR = os.path.join(WORKSPACE, "hardware", "armory_strap_button", "models")
+BROWSE_EXPORT_DIR = r"N:\Documents\Antigravity\Armory Clicker"
 DEFAULT_ARTIFACT_DIR = r"C:\Users\davef\.gemini\antigravity\brain\2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb"
 WATCHDOG_SCRIPTS = r"C:\Users\davef\.gemini\config\skills\maker-qa-watchdog\scripts"
 PCB_SCRIPTS = r"C:\Users\davef\.gemini\config\skills\3d-pcb\scripts"
@@ -42,27 +44,18 @@ for _p in (WATCHDOG_SCRIPTS, PCB_SCRIPTS):
         sys.path.insert(0, _p)
 
 import component_lib
-from OCP.BRepOffsetAPI import BRepOffsetAPI_MakeOffset
-from OCP.GeomAbs import GeomAbs_Arc
 from build123d import (
     Align,
     Axis,
     Box,
     BuildLine,
-    Compound,
     Cylinder,
-    Face,
-    FontStyle,
-    Kind,
     Line,
     Plane,
     Polyline,
     Rectangle,
-    Shape,
     SlotOverall,
-    Text,
     ThreePointArc,
-    Wire,
     chamfer,
     export_step,
     extrude,
@@ -202,117 +195,11 @@ def _build_pebble_hull(h_total):
     return fillet(sh_top, radius=LID_PEBBLE_FILLET_R)
 
 
-def poly_wire(w, seg=0.14):
-    pts = []
-    for e in w.edges():
-        n = max(1, int(round(e.length / seg)))
-        for j in range(n):
-            p = e.position_at(j / n)
-            if not pts or ((p.X - pts[-1][0]) ** 2 + (p.Y - pts[-1][1]) ** 2) > 1e-6:
-                pts.append((p.X, p.Y, 0.0))
-    if len(pts) > 2 and ((pts[0][0] - pts[-1][0]) ** 2 + (pts[0][1] - pts[-1][1]) ** 2) <= 1e-6:
-        pts.pop()
-    return Wire.make_polygon(pts)
-
-
-def _hole_shrink(piw, amt):
-    a0 = Face(piw).area
-    for sign in (-1.0, +1.0):
-        try:
-            cand = piw.offset_2d(sign * amt, kind=Kind.ARC)
-            a1 = Face(cand).area
-            if 0.02 < a1 < a0:
-                return cand
-        except Exception:
-            pass
-    return None
-
-
-def _hole_expand(piw, amt):
-    a0 = Face(piw).area
-    for sign in (+1.0, -1.0):
-        try:
-            cand = piw.offset_2d(sign * amt, kind=Kind.ARC)
-            if Face(cand).area > a0:
-                return cand
-        except Exception:
-            pass
-    raise RuntimeError(f"Failed to expand inner glyph hole by {amt}")
-
-
-def _offset_outer_wire(ow, amt):
-    ow_orig_area = Face(ow).area
-    for sign in (+1.0, -1.0):
-        mk = BRepOffsetAPI_MakeOffset(ow.wrapped, GeomAbs_Arc, False)
-        mk.Perform(sign * amt)
-        if not mk.IsDone():
-            continue
-        sh = Shape.cast(mk.Shape())
-        wires = sh.wires() if hasattr(sh, "wires") else []
-        if not wires:
-            continue
-        best = max(wires, key=lambda w: Face(w).area)
-        if Face(best).area > ow_orig_area:
-            return best
-    raise RuntimeError(f"Failed to expand outer glyph wire by {amt}")
-
-
-def offset_glyph_pair(face, inlay_amt=0.18, pocket_amt=0.26, clr=0.08):
-    ow = poly_wire(face.outer_wire())
-    ow_inlay = _offset_outer_wire(ow, inlay_amt)
-    ow_pocket = _offset_outer_wire(ow, pocket_amt)
-    inners_inlay, inners_pocket = [], []
-    for iw in face.inner_wires():
-        piw = poly_wire(iw)
-        s_poc = _hole_shrink(piw, pocket_amt)
-        s_inl = _hole_shrink(piw, inlay_amt)
-        if s_poc is not None and s_inl is not None and Face(s_poc).area >= 0.15:
-            inners_inlay.append(s_inl)
-            inners_pocket.append(s_poc)
-        else:
-            inners_inlay.append(_hole_expand(piw, clr))
-            inners_pocket.append(piw)
-    return Face(ow_inlay, inners_inlay), Face(ow_pocket, inners_pocket)
-
-
 def _union_shapes(shapes):
     res = shapes[0]
     for s in shapes[1:]:
         res = res + s
     return res
-
-
-def _build_v7_dovetail_text_solids():
-    """2-layer 42-deg support-free mechanical-lock inlay & pocket solids ("ARMORY / CLICK / V7.0")."""
-    text_specs = [
-        ("ARMORY", 4.2, 18.5, -4.4),
-        ("CLICK",  4.2, 18.5,  0.0),
-        ("V7.5",   4.2, 18.5, +4.4),
-    ]
-    orig_faces, inlay_l2_faces, pocket_l2_faces = [], [], []
-    for label, fs, tx, ty in text_specs:
-        sk = Plane.XY * Text(label, font_size=fs, font_style=FontStyle.BOLD, align=(Align.CENTER, Align.CENTER))
-        for raw_f in sk.faces():
-            ft = raw_f.rotate(Axis.Z, 180.0).translate((tx, ty, 0.0))
-            ow = poly_wire(ft.outer_wire())
-            iws = [poly_wire(iw) for iw in ft.inner_wires()]
-            orig_faces.append(Face(ow, iws))
-            f_18, f_26 = offset_glyph_pair(ft, inlay_amt=0.18, pocket_amt=0.26, clr=0.08)
-            inlay_l2_faces.append(f_18)
-            pocket_l2_faces.append(f_26)
-
-    bb_p26 = Compound(children=pocket_l2_faces).bounding_box()
-    print(f"v7.0 Text L2 (+0.26 mm) Bounds: X=[{bb_p26.min.X:.2f}, {bb_p26.max.X:.2f}], Y=[{bb_p26.min.Y:.2f}, {bb_p26.max.Y:.2f}]")
-    assert 4.00 <= bb_p26.min.X and bb_p26.max.X <= 34.00, f"Text X exceeds safe fixed lid zone!"
-    assert -8.00 <= bb_p26.min.Y and bb_p26.max.Y <= 8.00, f"Text Y exceeds safe fixed lid zone!"
-
-    inlay_l1 = [extrude(f, amount=0.21).translate((0.0, 0.0, H_TOTAL - 0.21)) for f in orig_faces]
-    inlay_l2 = [extrude(f, amount=0.20).translate((0.0, 0.0, H_TOTAL - 0.40)) for f in inlay_l2_faces]
-    inlay_mated = _union_shapes(inlay_l1 + inlay_l2)
-
-    pocket_l1 = _union_shapes([extrude(f, amount=0.41).translate((0.0, 0.0, H_TOTAL - 0.21)) for f in orig_faces])
-    pocket_l2 = _union_shapes([extrude(f, amount=0.20).translate((0.0, 0.0, H_TOTAL - 0.40)) for f in pocket_l2_faces])
-    return inlay_mated, pocket_l1, pocket_l2
 
 
 def _c6_front_keepout_xy(ref_name):
@@ -749,8 +636,8 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     lid_raw = hull - PosBox(-10.0, ENC_L + 10.0, -30.0, 30.0, -5.0, H_SHELF)
     lid_base = lid_raw - clr_outer
 
-    inlay_mated, pocket_l1, pocket_l2 = _build_v7_dovetail_text_solids()
-    lm = _add_v7_empty_lid_paddle(lid_base - pocket_l1 - pocket_l2)
+    # Smooth blank outer lid face (v7.5.1 per Dave's explicit "smooth" clean-lid override — zero text inlay!)
+    lm = _add_v7_empty_lid_paddle(lid_base)
 
     # Two 0.40 mm translucent PETG LED windows over upright XIAO CHG1 & D4 (Ø2.20 mm -> 2.10 mm solid bridge to paddle slot!)
     chg_xy = _c6_front_keepout_xy("CHG1")
@@ -778,24 +665,12 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     import verify_cad_kernel as _vck
     _vck.check_usb_port_contour(lid_print, None, "P1_Lid_v70", has_usb_port=True)
 
-    # Flush inlay + auto-centered sacrificial alignment frame
-    inlay_letters_print = inlay_mated.rotate(Axis.Y, 180.0).translate((ENC_L, 0.0, H_TOTAL))
     lbb = lid_print.bounding_box()
-    frame_gap, frame_w = 3.00, 0.80
-    align_frame = (
-        PosBox(lbb.min.X - frame_gap - frame_w, lbb.max.X + frame_gap + frame_w, lbb.min.Y - frame_gap - frame_w, lbb.max.Y + frame_gap + frame_w, 0.00, 0.20)
-        - PosBox(lbb.min.X - frame_gap, lbb.max.X + frame_gap, lbb.min.Y - frame_gap, lbb.max.Y + frame_gap, -0.05, 0.25)
-    )
-    inlay_print = Compound(children=[inlay_letters_print, align_frame])
-
-    inter_inlay = inlay_print.intersect(lid_print)
-    vol_inlay = sum(s.volume for s in inter_inlay.solids()) if inter_inlay and hasattr(inter_inlay, "solids") and len(inter_inlay.solids()) > 0 else 0.0
-    print(f"v7.0 Text Inlay vs Lid Interference: {vol_inlay:.6f} mm^3 | Lid print height = {lbb.max.Z:.2f} mm")
-    assert vol_inlay < 1e-4, f"Inlay collides with Lid: {vol_inlay:.6f} mm^3"
+    print(f"ArmoryClicker v7.5.1 Smooth Lid print height = {lbb.max.Z:.2f} mm (100% smooth PEI outer face)")
 
     inter = base.intersect(lm)
     vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
-    print(f"ArmoryClicker v7.5 Mated Interference: {vol:.6f} mm^3")
+    print(f"ArmoryClicker v7.5.1 Mated Interference: {vol:.6f} mm^3")
     assert vol < 0.05, f"Mated collision: {vol:.4f} mm^3"
 
     # GROUND-TRUTH 3D POLAR CLIP SWEEP TEST: verify a rigid 6.20 mm thick (+0.20mm PETG tolerance!) x 32.0 x 20.0 mm
@@ -819,15 +694,36 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     dome = chamfer(dome_top_edge, length=0.50)
 
     os.makedirs(MODELS_DIR, exist_ok=True)
+    # Remove retired text inlay STEP so it can never be accidentally sliced
+    stale_inlay = os.path.join(MODELS_DIR, "armoryclicker_v7_front_text_inlay.step")
+    if os.path.exists(stale_inlay):
+        os.remove(stale_inlay)
+
     b_path = os.path.join(MODELS_DIR, "armoryclicker_v7_base.step")
     l_path = os.path.join(MODELS_DIR, "armoryclicker_v7_lid.step")
-    t_path = os.path.join(MODELS_DIR, "armoryclicker_v7_front_text_inlay.step")
     d_path = os.path.join(MODELS_DIR, "armoryclicker_v7_haptic_coupling_dome.step")
     export_step(base, b_path)
     export_step(lid_print, l_path)
-    export_step(inlay_print, t_path)
     export_step(dome, d_path)
-    print(f"Exported v7.0 production STEPs:\n  {b_path}\n  {l_path}\n  {t_path}\n  {d_path}")
+
+    # Auto-sync clean printable STEPs to top-level Flash Studio quick-browse folder ("N:\Documents\Antigravity\Armory Clicker")
+    os.makedirs(BROWSE_EXPORT_DIR, exist_ok=True)
+    exported_files = [b_path, l_path, d_path]
+    keep_names = {os.path.basename(p) for p in exported_files}
+    for fn in os.listdir(BROWSE_EXPORT_DIR):
+        if fn.lower().endswith(".step") and fn not in keep_names:
+            os.remove(os.path.join(BROWSE_EXPORT_DIR, fn))
+    for src in exported_files:
+        shutil.copy2(src, os.path.join(BROWSE_EXPORT_DIR, os.path.basename(src)))
+
+    print(
+        f"Exported v7.5.1 smooth-lid production STEPs:\n"
+        f"  Repo models: {MODELS_DIR}\n"
+        f"  Flash Studio folder: {BROWSE_EXPORT_DIR}\n"
+        f"    - {os.path.basename(b_path)}\n"
+        f"    - {os.path.basename(l_path)}\n"
+        f"    - {os.path.basename(d_path)}"
+    )
 
     # Verify clean 3D wire routes inside Base (ZERO wires enter Lid!)
     pins = XIAO_BASE["pins"]
@@ -852,8 +748,8 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     scratch_dir = os.path.join(artifact_dir, "scratch")
     os.makedirs(scratch_dir, exist_ok=True)
     spec = {
-        "project": "ArmoryClicker v7.5 Winged Convex-Crown Open-Workroom Pod (63.0x41.0 mm box, 78.2 mm wings x 12.50 mm)",
-        "title": "ArmoryClicker v7.5 — 6.41 mm Diagonal Polar Clip Wings + Gentle Convex Haptic Crown",
+        "project": "ArmoryClicker v7.5.1 Winged Convex-Crown Smooth-Lid Pod (63.0x41.0 mm box, 78.2 mm wings x 12.50 mm)",
+        "title": "ArmoryClicker v7.5.1 — Smooth Lid + 6.41 mm Diagonal Polar Clip Wings + Convex Haptic Crown",
         "architecture": "method2",
         "uses_wire_combs": False,
         "allow_base_build_plate_supports": True,
