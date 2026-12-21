@@ -228,6 +228,9 @@
 - ✅ **D108** (2026-12-21) **v7.5.1 Smooth Lid & Top-Level Flash Studio Folder** — Removed 4.2mm PETG dovetail text pocket & separate inlay STEP on v7.5.1 for a 100% smooth PEI lid face (2110.4 mm^2 bed area), and auto-synced printable STEPs into N:\Documents\Antigravity\Armory Clicker\ alongside Smart Treadmill/Smart Airbike for 1-click Flash Studio browsing.
   - Evidence: Gate 4 100% PASS (0.000000 mm^3 mated & 6.20x32mm 40-deg Polar clip sweep, 0 DRC 46 fragile hits, Check 8g-snap PASS); Gate 5 visually inspected; DRC 22 spec PASS.
   - Files: hardware/armory_strap_button/scripts/build_armoryclicker_v7_cad.py, hardware/armory_strap_button/armory_strap_button_spec.md, docs/context/clicker.md
+- ✅ **D109** (2026-12-21) **v7.5.2 45-deg Gable Mic Duct + Tightened PETG Support Lamination** — Replaced collapsed 0.65mm flat-bridged mic duct (0.25mm 1-layer roof) with raised Z=6.60mm INMP441 shelf, 3.20x1.20mm 45-deg self-supporting gable tunnel under 0.80mm (4-layer) solid roof, and 3.20x1.20mm open-top front U-port over 0.60mm lip (100% compatible w/ existing v7.5.1 smooth Lid). Tightened PETG - Strength Supports 0.20mm from 0.22mm Z / 0.35mm interface to 0.17mm Z / 0.20mm 3-layer interface / 25mm/s 1.02 flow bridging while keeping 15% PEI footprint.
+  - Evidence: DCIM photos PXL_20261221_202036093/202045652/202831507; Gate 4 100% PASS + per-mm mic duct Z-column probe (0.60mm lip, 1.20mm open bore, 0.80mm solid roof, 0.000000mm^3 mated collision); Gate 5 visually inspected.
+  - Files: hardware/armory_strap_button/scripts/build_armoryclicker_v7_cad.py, hardware/armory_strap_button/armory_strap_button_spec.md, docs/context/clicker.md
 
 ## clips
 

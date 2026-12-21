@@ -137,11 +137,11 @@ HAPTIC_CX, HAPTIC_CY = 31.20, +11.20
 HAPTIC_POCKET_D = 10.60
 HAPTIC_RECESS = 0.60                            # Pocket floor Z=3.40 -> exact 0.60 mm flat solid chest floor over Z=2.80 crown!
 
-# 4. INMP441 Mic (Right-Bottom, PADS-UP in Base on Z=5.50 sealing shelf + raised -Y Base duct w/ >= 0.55 mm bottom lip!)
+# 4. INMP441 Mic (Right-Bottom, PADS-UP in Base on Z=6.60 shelf + 3.20x1.20mm 45-deg self-supporting gable duct + 3.20x1.20mm open-top U-port!)
 MIC_CX, MIC_CY = 51.80, -9.60
 MIC_CUP_ID = 14.40
 MIC_WALL = 1.20                                 # 1.20 mm anti-fragile wall (DRC 46)
-MIC_SHELF_Z = 5.45                              # PCB Z=5.45..7.05, cleanly > 0.30 mm below H_SHELF=5.80!
+MIC_SHELF_Z = 6.60                              # PCB Z=6.60..8.20 (2.65 mm clear under Lid!), 0.80 mm (4-layer) solid roof over 1.20 mm 45-deg gable!
 
 # 5. SW1 Tactile Switch (Right-Middle, 6x6 mm w/ 6 mm stem from Box 1 kit, UPRIGHT stationary on Base floor!)
 SW_BODY_W = 6.05
@@ -245,8 +245,8 @@ def _build_v75_winged_crown_base_outer(h_shelf):
         Line((0.0, CROWN_Z_EDGE + BEVEL_X), (0.0, h_shelf))
     crown_prism = extrude(make_face(bl_crown.line), amount=Y_MAX + 2.0, both=True)
 
-    # Ease -Y and +Y bottom skin-facing edges cleanly by 0.85 mm x 45-deg (leaves >= 0.67 mm solid bottom lip under mic duct!)
-    y_bevel = 0.85
+    # Ease -Y and +Y bottom skin-facing edges cleanly by 0.55 mm (+0.70 crown margin = Z=4.05 at front edge -> 0.55 mm solid bottom lip under Z=4.60 mic port!)
+    y_bevel = 0.55
     with BuildLine(Plane.YZ) as bl_yenv:
         Line((Y_MIN, h_shelf + 0.5), (Y_MAX, h_shelf + 0.5))
         Line((Y_MAX, h_shelf + 0.5), (Y_MAX, CROWN_Z_CENTER + y_bevel + 0.70))
@@ -541,16 +541,18 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     ) & PosBox(DIV_LIPO_X0, CAV_X1, CAV_Y0, CAV_Y1 + 0.10, FLOOR_Z - 0.20, FLOOR_Z + 1.50)
     base = (base + haptic_collar) - haptic_pocket
 
-    # 4. INMP441 Mic Pads-UP Cup in Base (1.20 mm wall, Z=5.50 shelf) + Raised Straight -Y Duct (>= 0.55 mm outer lip!)
+    # 4. INMP441 Mic Pads-UP Cup in Base (1.20 mm wall, Z=6.60 shelf) + 3.20x1.20 mm 45-deg Self-Supporting Gable Tunnel + Open-Top Front U-Port!
+    #    - Zero flat bridge sag: 45-deg gable (Z=4.60..5.80, 1.00 mm ridge) sits under 0.80 mm (4 full solid layers) of roof inside cup!
+    #    - Zero front-wall sliver & solid 0.55 mm outer bottom lip: 3.20 x 1.20 mm open-top U-port (Z=4.60..5.80) capped flat by existing smooth Lid!
     r_in = 0.5 * MIC_CUP_ID         # 7.20 mm
     r_out = r_in + MIC_WALL         # 8.40 mm
     mic_cup_raw = (
-        Cylinder(radius=r_out, height=3.10, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, FLOOR_Z - 0.10))
-        - Cylinder(radius=r_in, height=3.30, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, FLOOR_Z - 0.20))
+        Cylinder(radius=r_out, height=4.60, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, FLOOR_Z - 0.10))
+        - Cylinder(radius=r_in, height=4.80, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, FLOOR_Z - 0.20))
     )
     mic_cup_bot = mic_cup_raw & PosBox(CAV_X0, CAV_X1 + 0.10, CAV_Y0 - 0.10, CAV_Y1, FLOOR_Z - 0.5, 5.45)
-    mic_cup_top = mic_cup_raw & PosBox(CAV_X0, CAV_X1, CAV_Y0 + 0.05, CAV_Y1, 5.40, 8.0)
-    # Internal perimeter PCB support ledge (Z=4.00..5.50, R=6.20..7.20) + center acoustic sealing ring (R=1.50..3.00)
+    mic_cup_top = mic_cup_raw & PosBox(CAV_X0, CAV_X1, CAV_Y0 + 0.08, CAV_Y1, 5.40, 8.50)
+    # Internal perimeter PCB support ledge (Z=4.00..6.60, R=6.20..7.20) + center acoustic sealing ring (R=1.50..3.00)
     mic_shelf = (
         Cylinder(radius=r_in + 0.05, height=(MIC_SHELF_Z - FLOOR_Z) + 0.10, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate(
             (MIC_CX, MIC_CY, FLOOR_Z - 0.10)
@@ -567,14 +569,29 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
             (MIC_CX, MIC_CY, FLOOR_Z - 0.20)
         )
     )
-    # Duct housing block cleanly <= Z=5.45 (>= 0.35 mm below H_SHELF=5.80 for DRC 34 parity!)
-    mic_duct_housing = PosBox(MIC_CX - 2.40, MIC_CX + 2.40, Y_MIN + 0.10, MIC_CY, FLOOR_Z - 0.10, 5.45)
-    # Raised straight -Y acoustic duct bore (3.20 mm wide x 0.65 mm tall @ Z=4.55..5.20 -> solid >= 0.65 mm lip!)
-    mic_duct_bore = PosBox(MIC_CX - 1.60, MIC_CX + 1.60, Y_MIN - 1.00, MIC_CY, 4.55, 5.20)
-    mic_plenum = Cylinder(radius=1.50, height=1.25, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, 4.55))
-    # Cut low wire-entry notch on -X side of mic cup (facing XIAO D2-D5!) strictly above H_SHELF+0.30 = 6.10
-    mic_wire_notch = PosBox(MIC_CX - r_out - 0.50, MIC_CX - 4.00, MIC_CY - 4.50, MIC_CY + 5.60, 6.10, 7.60)
-    base = (base + mic_cup_bot + mic_cup_top + mic_shelf + mic_seal_ring + mic_duct_housing) - mic_duct_bore - mic_plenum - mic_wire_notch
+    # Solid duct housing inside cavity (Y = CAV_Y0+0.08 to MIC_CY, Z=3.90..6.60 -> 0.80 mm solid 4-layer roof above 45-deg gable!)
+    mic_duct_housing = PosBox(MIC_CX - 2.60, MIC_CX + 2.60, CAV_Y0 + 0.08, MIC_CY, FLOOR_Z - 0.10, MIC_SHELF_Z)
+    # 45-deg self-supporting gable tunnel inside Base (3.20 mm wide x 1.20 mm tall @ Z=4.60..5.80, 1.00 mm top ridge -> ZERO sag!)
+    gable_pts = [
+        (MIC_CX - 1.60, 4.60),
+        (MIC_CX + 1.60, 4.60),
+        (MIC_CX + 1.60, 4.70),
+        (MIC_CX + 0.50, 5.80),
+        (MIC_CX - 0.50, 5.80),
+        (MIC_CX - 1.60, 4.70),
+    ]
+    mic_duct_gable = extrude(
+        make_face(Plane.XZ * Polyline(*gable_pts, close=True)),
+        amount=(MIC_CY - (CAV_Y0 - 0.20)),
+        dir=(0, 1, 0),
+    ).translate((0.0, CAV_Y0 - 0.20, 0.0))
+    # Crisp 3.20 x 1.20 mm open-top U-port through the 1.90 mm front -Y wall (stops cleanly at CAV_Y0+0.08 -> ZERO undercut!)
+    mic_front_uport = PosBox(MIC_CX - 1.60, MIC_CX + 1.60, Y_MIN - 1.00, CAV_Y0 + 0.08, 4.60, H_SHELF + 0.15)
+    # Wide Ø3.00 mm vertical plenum from tunnel floor straight through Z=6.60 sealing ring to INMP441 MEMS hole
+    mic_plenum = Cylinder(radius=1.50, height=(MIC_SHELF_Z - 4.60) + 0.30, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, 4.60))
+    # Wire-entry notch on -X side of mic cup facing XIAO D2-D5 right at PCB pad level (Z=6.70..8.70)
+    mic_wire_notch = PosBox(MIC_CX - r_out - 0.50, MIC_CX - 4.00, MIC_CY - 4.50, MIC_CY + 5.60, 6.70, 8.70)
+    base = (base + mic_cup_bot + mic_cup_top + mic_shelf + mic_seal_ring + mic_duct_housing) - mic_duct_gable - mic_front_uport - mic_plenum - mic_wire_notch
 
     # 5. SW1 Upright Stationary Cradle (1.20 mm anti-fragile walls + 0.25 mm under-leg clipped-burr relief channels!)
     sw_w = 1.20
@@ -617,9 +634,14 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     assert not base.is_inside((HAPTIC_CX, HAPTIC_CY, 3.60)), "1034 motor pocket not recessed to Z=3.40!"
     assert base.is_inside((HAPTIC_CX, HAPTIC_CY, 3.10)), "1034 motor 0.60 mm crown floor breached!"
     assert not base.is_inside((HAPTIC_CX, HAPTIC_CY, 2.70)), "Convex crown apex lower than Z=2.80!"
-    assert not base.is_inside((MIC_CX, Y_MIN + 0.20, 4.85)), "Raised -Y mic duct exit blocked!"
-    assert base.is_inside((MIC_CX, Y_MIN + 0.15, 4.25)), "Raised -Y mic duct bottom lip too thin!"
-    assert not base.is_inside((MIC_CX, MIC_CY, 4.85)), "Mic center acoustic plenum blocked!"
+    # Anti-collapse acoustic tunnel ground-truth assertions (>=1.20 mm open height, >=0.75 mm solid 4-layer roof, >=0.50 mm front bottom lip!)
+    for _ym in (Y_MIN + 0.20, -19.50, -18.00, -14.00, MIC_CY):
+        assert not base.is_inside((MIC_CX, _ym, 4.70)), f"Mic duct lower bore blocked at Y={_ym:.2f}!"
+        assert not base.is_inside((MIC_CX, _ym, 5.70)), f"Mic duct upper bore blocked at Y={_ym:.2f} (<1.20 mm tall!)!"
+    for _ym in (-18.40, -17.50, -14.00):
+        assert base.is_inside((MIC_CX, _ym, 5.90)) and base.is_inside((MIC_CX, _ym, 6.50)), f"Mic gable roof <0.75 mm at Y={_ym:.2f}!"
+    assert base.is_inside((MIC_CX, Y_MIN + 0.10, 4.15)) and base.is_inside((MIC_CX, Y_MIN + 0.10, 4.50)), "Mic front U-port bottom lip <0.50 mm!"
+    assert not base.is_inside((MIC_CX, MIC_CY, 6.50)), "Mic center acoustic plenum blocked at shelf!"
     assert not base.is_inside((SW_CX, SW_CY, 5.00)), "SW1 pocket interior blocked!"
     assert not base.is_inside((SW_CX - SW_HALF_C + 0.40, SW_CY, 3.85)), "SW1 west clipped-leg relief missing!"
     assert base.is_inside((SW_CX, SW_CY, 3.85)), "SW1 center support pad missing!"
@@ -666,11 +688,11 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     _vck.check_usb_port_contour(lid_print, None, "P1_Lid_v70", has_usb_port=True)
 
     lbb = lid_print.bounding_box()
-    print(f"ArmoryClicker v7.5.1 Smooth Lid print height = {lbb.max.Z:.2f} mm (100% smooth PEI outer face)")
+    print(f"ArmoryClicker v7.5.2 Smooth Lid print height = {lbb.max.Z:.2f} mm (100% smooth PEI outer face; identical to v7.5.1!)")
 
     inter = base.intersect(lm)
     vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
-    print(f"ArmoryClicker v7.5.1 Mated Interference: {vol:.6f} mm^3")
+    print(f"ArmoryClicker v7.5.2 Mated Interference: {vol:.6f} mm^3")
     assert vol < 0.05, f"Mated collision: {vol:.4f} mm^3"
 
     # GROUND-TRUTH 3D POLAR CLIP SWEEP TEST: verify a rigid 6.20 mm thick (+0.20mm PETG tolerance!) x 32.0 x 20.0 mm
@@ -717,7 +739,7 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
         shutil.copy2(src, os.path.join(BROWSE_EXPORT_DIR, os.path.basename(src)))
 
     print(
-        f"Exported v7.5.1 smooth-lid production STEPs:\n"
+        f"Exported v7.5.2 smooth-lid + 45-deg gable mic-duct production STEPs:\n"
         f"  Repo models: {MODELS_DIR}\n"
         f"  Flash Studio folder: {BROWSE_EXPORT_DIR}\n"
         f"    - {os.path.basename(b_path)}\n"
@@ -732,7 +754,7 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
         {"net": "MOTOR+",    "color": "#f97316", "points": [[36.8, +12.2, 5.8], [39.0, +16.2, 5.8], [44.0, +16.85, 5.8]]},
         {"net": "MOTOR-",    "color": "#1e293b", "points": [[36.8, +11.6, 5.8], [44.6, +12.62, 5.8]]},
         {"net": "BTN_D1",    "color": "#2563eb", "points": [[pins["D1"][0], pins["D1"][1], 7.0], [44.2, -4.5, 7.0], [46.8, +1.1, 6.4]]},
-        {"net": "MIC_D2",    "color": "#8b5cf6", "points": [[pins["D2"][0], pins["D2"][1], 7.0], [45.0, -9.5, 7.2], [47.0, -9.5, 7.2]]},
+        {"net": "MIC_D2",    "color": "#8b5cf6", "points": [[pins["D2"][0], pins["D2"][1], 7.4], [45.0, -9.5, 8.3], [47.0, -9.5, 8.3]]},
     ]
     for route in routes:
         pts = route["points"]
@@ -748,8 +770,8 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     scratch_dir = os.path.join(artifact_dir, "scratch")
     os.makedirs(scratch_dir, exist_ok=True)
     spec = {
-        "project": "ArmoryClicker v7.5.1 Winged Convex-Crown Smooth-Lid Pod (63.0x41.0 mm box, 78.2 mm wings x 12.50 mm)",
-        "title": "ArmoryClicker v7.5.1 — Smooth Lid + 6.41 mm Diagonal Polar Clip Wings + Convex Haptic Crown",
+        "project": "ArmoryClicker v7.5.2 Winged Convex-Crown Smooth-Lid + 45-deg Gable Mic Duct (63.0x41.0 mm box, 78.2 mm wings x 12.50 mm)",
+        "title": "ArmoryClicker v7.5.2 — 1.20 mm 45-deg Gable Mic Duct + Smooth Lid + 6.41 mm Clip Wings",
         "architecture": "method2",
         "uses_wire_combs": False,
         "allow_base_build_plate_supports": True,
