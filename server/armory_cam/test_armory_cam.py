@@ -20958,6 +20958,45 @@ console.log('CUBE_OK');
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_web_html_hot_reload_and_share_pages_module(self) -> None:
+        import share_pages as sp
+
+        # Re-exports in armory_cam_server must point directly to share_pages functions
+        self.assertIs(ac.render_share_page_html, sp.render_share_page_html)
+        self.assertIs(ac.render_peek_reel_html, sp.render_peek_reel_html)
+        self.assertTrue(isinstance(ac.STAGE_CLIENT_VER, str) and len(ac.STAGE_CLIENT_VER) > 0)
+
+        # Hot-reload helper must detect on-disk edits without restarting the process
+        tmp = Path(tempfile.mkdtemp(prefix="armory_web_hot_"))
+        try:
+            web_tmp = tmp / "web"
+            web_tmp.mkdir(parents=True, exist_ok=True)
+            sample = web_tmp / "stage.html"
+            sample.write_text("<html>v1</html>", encoding="utf-8")
+            with mock.patch.object(ac, "_WEB_DIR", web_tmp), mock.patch.dict(ac._WEB_HTML_CACHE, {}, clear=True):
+                self.assertEqual(ac._load_web_html("stage.html"), "<html>v1</html>")
+                sample.write_text("<html>v2-live</html>", encoding="utf-8")
+                st = sample.stat()
+                os.utime(sample, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000))
+                self.assertEqual(ac._load_web_html("stage.html"), "<html>v2-live</html>")
+
+            # Live Flask routes serve extracted HTML assets with no-store headers
+            svc = ac.ArmoryCamService(root_dir=tmp)
+            app = ac.create_app(svc)
+            tc = app.test_client()
+            for route, needle in (
+                ("/", "Armory Console"),
+                ("/stage", "Live Show Stage"),
+                ("/voice-auditions", "Atlas Voice Auditions"),
+                ("/voice-audit", "Voice Audit"),
+            ):
+                r = tc.get(route)
+                self.assertEqual(r.status_code, 200, msg=route)
+                self.assertIn("no-store", r.headers.get("Cache-Control", ""), msg=route)
+                self.assertIn(needle, r.get_data(as_text=True), msg=route)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Atlas Voice Auditions — Armory Hub</title>
+<style>
+  :root{--bg:#0b1220;--card:#111b2e;--card2:#0f172a;--line:#23324d;--fg:#e2e8f0;--mut:#94a3b8;--accent:#38bdf8;--ok:#22c55e;--amber:#f59e0b}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:18px}
+  .wrap{max-width:1120px;margin:0 auto}
+  .top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+  h1{margin:0;font-size:22px;letter-spacing:-.01em}
+  .sub{color:var(--mut);font-size:13px;margin-top:2px}
+  .pill{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:700;background:#1e293b;border:1px solid var(--line);color:#cbd5e1}
+  .pill.ok{background:rgba(34,197,94,.16);border-color:rgba(34,197,94,.5);color:#86efac}
+  .pill.pro{background:rgba(56,189,248,.14);border-color:rgba(56,189,248,.45);color:#7dd3fc}
+  .bar{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin-bottom:18px}
+  .bar .grow{flex:1 1 320px}
+  label{display:block;font-size:11px;font-weight:700;color:var(--mut);text-transform:uppercase;letter-spacing:.04em;margin-bottom:5px}
+  input[type=text]{width:100%;background:#09101d;border:1px solid var(--line);border-radius:8px;color:var(--fg);padding:9px 11px;font:14px/1.2 inherit}
+  .sec-title{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:18px 0 10px}
+  .sec-title h2{margin:0;font-size:16px}
+  .sec-title span{font-size:12px;color:var(--mut)}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:12px}
+  .vcard{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:13px 14px;display:flex;flex-direction:column;gap:8px;transition:border-color .15s,box-shadow .15s}
+  .vcard.active{border-color:var(--ok);box-shadow:0 0 0 1px rgba(34,197,94,.35)}
+  .vcard.playing{border-color:var(--accent);box-shadow:0 0 0 1px rgba(56,189,248,.45)}
+  .vhead{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .vname{font-size:15px;font-weight:800}
+  .vmeta{font-size:11px;color:var(--mut);display:flex;gap:8px;flex-wrap:wrap}
+  .vvibe{font-size:13px;color:#cbd5e1;min-height:36px}
+  .vbtns{display:flex;gap:7px;flex-wrap:wrap;margin-top:2px}
+  .btn{border:1px solid var(--line);background:#1b2942;color:var(--fg);border-radius:8px;padding:7px 11px;font:600 12px/1.1 inherit;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:5px}
+  .btn:hover{background:#243554}
+  .btn.pri{background:#0284c7;border-color:#0ea5e9;color:#fff}
+  .btn.pri:hover{background:#0369a1}
+  .btn.ok{background:rgba(34,197,94,.18);border-color:rgba(34,197,94,.55);color:#86efac}
+  .btn:disabled{opacity:.55;cursor:wait}
+  #statusMsg{font-size:12px;color:var(--mut);min-height:18px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div>
+      <h1>🎧 Atlas Voice Audition Booth</h1>
+      <div class="sub">Compare instant local GPU Kokoro voices vs. ElevenLabs Flash v2.5 Studio HD voices — tap any sample, then set your favorite live.</div>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <span id="activeBadge" class="pill ok">Loading…</span>
+      <a class="btn" href="/#audio">← Back to Audio &amp; Voice</a>
+    </div>
+  </div>
+
+  <div class="bar">
+    <div class="grow">
+      <label for="phraseIn">Audition Line (default phrase plays instantaneously from pre-rendered WAVs)</label>
+      <input id="phraseIn" type="text" value="Atlas online. 225 for 8, locked in. Recording Rack Cam. App not connected.">
+    </div>
+    <button class="btn" id="resetPhraseBtn" type="button">Reset Line</button>
+    <button class="btn" id="stopBtn" type="button">⏹ Stop Audio</button>
+  </div>
+  <div id="statusMsg"></div>
+
+  <div class="sec-title">
+    <h2>⚡ Local GPU Instant Voices (Kokoro ONNX)</h2>
+    <span>~80 ms generation · $0 forever · 100% offline on GTX 1650</span>
+  </div>
+  <div class="grid" id="localGrid"></div>
+
+  <div class="sec-title">
+    <h2>🎙️ ElevenLabs Flash v2.5 Studio HD Voices</h2>
+    <span>~350 ms fresh · 0 ms on repeat phrases via OptiPlex WAV cache · Uses your live API key</span>
+  </div>
+  <div class="grid" id="elGrid"></div>
+</div>
+<audio id="player" preload="none"></audio>
+<script>
+let catalog = [];
+let activeVoice = '';
+let defaultText = '';
+let playingSlug = '';
+const player = document.getElementById('player');
+const phraseIn = document.getElementById('phraseIn');
+const statusMsg = document.getElementById('statusMsg');
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function updateActiveBadge() {
+  const hit = catalog.find(v => v.id === activeVoice);
+  const el = document.getElementById('activeBadge');
+  el.textContent = hit ? `Live Voice: ${hit.name} (${hit.engine})` : `Live Voice: ${activeVoice || 'unknown'}`;
+}
+
+function renderGrids() {
+  updateActiveBadge();
+  const buildCard = (v) => {
+    const isAct = v.id === activeVoice;
+    const isPlay = v.slug === playingSlug;
+    return `<div class="vcard ${isAct ? 'active' : ''} ${isPlay ? 'playing' : ''}" data-slug="${esc(v.slug)}">
+      <div class="vhead">
+        <div class="vname">${esc(v.name)}</div>
+        <span class="pill ${isAct ? 'ok' : (v.tier === 'elevenlabs' ? 'pro' : '')}">${isAct ? 'LIVE ACTIVE' : esc(v.engine)}</span>
+      </div>
+      <div class="vmeta"><span>${esc(v.latency)}</span></div>
+      <div class="vvibe">${esc(v.vibe)}</div>
+      <div class="vbtns">
+        <button class="btn pri" type="button" data-play="${esc(v.slug)}">${isPlay ? '🔊 Playing…' : '▶ Play Here'}</button>
+        <button class="btn" type="button" data-gym="${esc(v.id)}">📢 Play in Gym</button>
+        <button class="btn ${isAct ? 'ok' : ''}" type="button" data-use="${esc(v.id)}">${isAct ? '✓ Active' : 'Use This Voice'}</button>
+      </div>
+    </div>`;
+  };
+  document.getElementById('localGrid').innerHTML = catalog.filter(v => v.tier === 'local').map(buildCard).join('');
+  const elVoices = catalog.filter(v => v.tier === 'elevenlabs');
+  document.getElementById('elGrid').innerHTML = elVoices.length
+    ? elVoices.map(buildCard).join('')
+    : '<div style="color:var(--mut);font-size:13px">Add an ElevenLabs API key in Show Lab to unlock Studio HD voices.</div>';
+}
+
+async function playSample(slug) {
+  const v = catalog.find(x => x.slug === slug);
+  if (!v) return;
+  const txt = phraseIn.value.trim();
+  const qs = txt && txt !== defaultText ? `?text=${encodeURIComponent(txt)}&t=${Date.now()}` : '';
+  playingSlug = slug;
+  statusMsg.textContent = `Playing ${v.name} (${v.engine})…`;
+  renderGrids();
+  try {
+    player.pause();
+    player.src = `${v.url}${qs}`;
+    await player.play();
+  } catch (err) {
+    playingSlug = '';
+    statusMsg.textContent = `Playback error for ${v.name}: ${err && err.message ? err.message : err}`;
+    renderGrids();
+  }
+}
+
+async function playInGym(voiceId, btn) {
+  const v = catalog.find(x => x.id === voiceId);
+  const txt = phraseIn.value.trim() || defaultText;
+  if (btn) btn.disabled = true;
+  statusMsg.textContent = `Playing ${v ? v.name : voiceId} on gym speakers…`;
+  try {
+    const r = await fetch('/api/voice/auditions/play-gym', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ voiceId, text: txt }),
+    }).then(x => x.json());
+    statusMsg.textContent = r.ok ? `✓ Played ${v ? v.name : voiceId} in gym.` : `✗ ${r.error || 'Gym playback unavailable'}`;
+  } catch {
+    statusMsg.textContent = '✗ Gym playback request failed.';
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function setLiveVoice(voiceId, btn) {
+  const v = catalog.find(x => x.id === voiceId);
+  if (btn) btn.disabled = true;
+  statusMsg.textContent = `Setting live voice to ${v ? v.name : voiceId}…`;
+  try {
+    const r = await fetch('/api/voice/config', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ ttsVoice: voiceId }),
+    }).then(x => x.json());
+    if (r && r.ok) {
+      activeVoice = (r.config && r.config.ttsVoice) || voiceId;
+      statusMsg.textContent = `✓ Live Room Voice set to ${v ? v.name : voiceId}!`;
+      renderGrids();
+    } else {
+      statusMsg.textContent = '✗ Could not save voice.';
+    }
+  } catch {
+    statusMsg.textContent = '✗ Failed updating voice.';
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+player.addEventListener('ended', () => {
+  playingSlug = '';
+  statusMsg.textContent = '';
+  renderGrids();
+});
+document.getElementById('stopBtn').onclick = () => {
+  player.pause();
+  player.currentTime = 0;
+  playingSlug = '';
+  statusMsg.textContent = 'Stopped.';
+  renderGrids();
+};
+document.getElementById('resetPhraseBtn').onclick = () => {
+  phraseIn.value = defaultText;
+};
+document.addEventListener('click', (ev) => {
+  const playBtn = ev.target.closest('[data-play]');
+  if (playBtn) return playSample(playBtn.dataset.play);
+  const gymBtn = ev.target.closest('[data-gym]');
+  if (gymBtn) return playInGym(gymBtn.dataset.gym, gymBtn);
+  const useBtn = ev.target.closest('[data-use]');
+  if (useBtn) return setLiveVoice(useBtn.dataset.use, useBtn);
+});
+
+(async () => {
+  const r = await fetch('/api/voice/auditions').then(x => x.json());
+  catalog = Array.isArray(r.voices) ? r.voices : [];
+  activeVoice = r.activeVoice || '';
+  defaultText = r.defaultText || phraseIn.value;
+  phraseIn.value = defaultText;
+  renderGrids();
+})();
+</script>
+</body>
+</html>

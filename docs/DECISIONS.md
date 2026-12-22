@@ -102,6 +102,9 @@
   - Evidence: Stray code refs=0; test_legacy_pipeline 24/24 OK; test_strength_voice_audit_slim_status_and_disk_caps OK; live ArmoryCamDVR PID 17224 /clip-audit Playwright desktop+360px 0 errors/0 overflow; /api/clips/audits/triage-nonlifts -> 404
   - Files: server/armory_cam/gemini_video_referee.py, server/armory_cam/armory_cam_server.py, server/armory_cam/clip_audit_ui.py, server/armory_cam/test_armory_cam.py, docs/context/cameras_sharing.md
   - Supersedes: D058
+- ✅ **D126** (2026-12-22) **Extract armory_cam_server.py embedded HTML/JS to web/ (Option A) and share_pages.py** — Shrank armory_cam_server.py from 36,857 to 20,846 lines (-16,011 lines / -43.4%) by extracting all 6 embedded HTML templates into server/armory_cam/web/ (dashboard.html, stage.html, wallboard_stage_overlay.html, voice_audit.html, voice_auditions.html, fallback_wallboard.html) with mtime-cached _load_web_html() / _render_dashboard_html() live hot-reload (UI edits refresh in browser without restarting 24/7 ArmoryCamDVR) and extracting render_share_page_html + render_peek_reel_html into server/armory_cam/share_pages.py (re-exported at module scope for zero test breakage).
+  - Evidence: 100% SHA-256 byte-for-byte parity across all 6 HTML templates; node --check PASS on all 6 script blocks; 13/13 targeted test_armory_cam.py tests + hot-reload test PASS; live ArmoryCamDVR PID 11976 Playwright desktop+360px PASS across /, /#shows, /stage, /voice-audit, /voice-auditions
+  - Files: server/armory_cam/armory_cam_server.py, server/armory_cam/share_pages.py, server/armory_cam/web/dashboard.html, server/armory_cam/web/stage.html, server/armory_cam/web/wallboard_stage_overlay.html, server/armory_cam/web/voice_audit.html, server/armory_cam/web/voice_auditions.html, server/armory_cam/web/fallback_wallboard.html, server/armory_cam/test_armory_cam.py
 
 ## cameras_sharing
 

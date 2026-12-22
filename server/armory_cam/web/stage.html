@@ -1,0 +1,469 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Armory Fit · Live Show Stage</title>
+<style>
+html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden;font-family:'Segoe UI',system-ui,sans-serif}
+#stVid{width:100%;height:100%;object-fit:contain;background:#000;display:block}
+#stComp{position:fixed;inset:0;display:none;background:radial-gradient(ellipse at 50% 42%,rgba(74,26,88,0.62) 0%,rgba(16,8,20,0.92) 52%,#040206 100%);overflow:hidden}
+#stCompVid{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0.62;display:none}
+#stBeamL{position:absolute;top:-20%;left:-10%;width:55%;height:140%;background:conic-gradient(from 145deg at 18% 0%,rgba(242,198,104,0.24),transparent 26%,rgba(195,58,215,0.24) 52%,transparent 72%);filter:blur(28px);animation:stBL 9s ease-in-out infinite alternate}
+#stBeamR{position:absolute;top:-20%;right:-10%;width:55%;height:140%;background:conic-gradient(from 215deg at 82% 0%,rgba(195,58,215,0.24),transparent 26%,rgba(242,198,104,0.24) 52%,transparent 72%);filter:blur(28px);animation:stBR 9s ease-in-out infinite alternate}
+#stRing{position:absolute;left:50%;top:50%;width:72vw;height:36vw;max-width:1280px;max-height:600px;transform:translate(-50%,-50%);border-radius:50%;border:2px solid rgba(242,198,104,0.32);box-shadow:0 0 90px rgba(242,198,104,0.14),inset 0 0 60px rgba(195,58,215,0.14);transition:all 0.6s ease}
+#stText{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:5vw;z-index:2}
+#stEye{color:#f6ead0;font-size:clamp(14px,2vw,30px);letter-spacing:0.14em;white-space:pre-wrap;font-weight:700;opacity:0.88;text-transform:uppercase;margin-bottom:2vh}
+#stHead{color:#fff8e4;font-family:Georgia,'Times New Roman',serif;font-size:clamp(54px,13vw,210px);font-weight:800;letter-spacing:0.06em;line-height:0.95;opacity:0;transform:scale(0.84);text-shadow:0 0 42px rgba(242,198,104,0.88),0 0 110px rgba(195,58,215,0.58);transition:opacity 0.25s ease,transform 0.55s cubic-bezier(.16,1,.3,1)}
+#stFoot{color:#f2c668;font-size:clamp(14px,1.9vw,28px);letter-spacing:0.14em;white-space:pre-wrap;font-weight:700;opacity:0;margin-top:2.2vh;text-transform:uppercase;transition:opacity 0.4s ease 0.15s}
+#stCrest{position:fixed;inset:0;display:none;align-items:center;justify-content:center;flex-direction:column;background:#000;z-index:8}
+#stCrestRing{width:96px;height:96px;border-radius:50%;border:1.5px solid rgba(242,198,104,0.36);box-shadow:0 0 48px rgba(242,198,104,0.14);animation:stPulse 3.2s ease-in-out infinite}
+#stDemoBadge{position:fixed;bottom:14px;right:16px;font-size:11px;color:rgba(242,198,104,0.75);background:rgba(0,0,0,0.55);border:1px solid rgba(242,198,104,0.3);padding:4px 10px;border-radius:999px;z-index:12;display:none}
+#armoryStageFlash{pointer-events:none;position:fixed;inset:0;background:radial-gradient(circle,#fff9e6 0%,#f2c668 48%,rgba(195,58,215,0.8) 100%);opacity:0;display:none;z-index:10}
+@keyframes stPulse{0%,100%{opacity:0.35;transform:scale(0.95)}50%{opacity:0.95;transform:scale(1.06)}}
+@keyframes stBL{0%{transform:rotate(-8deg) translateX(-4%)}100%{transform:rotate(12deg) translateX(6%)}}
+@keyframes stBR{0%{transform:rotate(8deg) translateX(4%)}100%{transform:rotate(-12deg) translateX(-6%)}}
+</style></head>
+<body>
+<video id="stVid" playsinline preload="auto"></video>
+<div id="stComp">
+  <video id="stCompVid" playsinline muted loop preload="auto"></video>
+  <div id="stBeamL"></div>
+  <div id="stBeamR"></div>
+  <div id="stRing"></div>
+  <div id="stText">
+    <div id="stEye"></div>
+    <div id="stHead"></div>
+    <div id="stFoot"></div>
+  </div>
+</div>
+<div id="stCrest">
+  <div id="stCrestRing"></div>
+  <div style="margin-top:18px;color:rgba(242,198,104,0.46);font-size:12px;letter-spacing:0.44em;font-weight:700">THE ARMORY</div>
+</div>
+<div id="armoryStageFlash"></div>
+<div id="stDemoBadge"></div>
+<script>
+(function(){
+  var q = new URLSearchParams(location.search);
+  var role = (q.get('role') || 'cube').toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'cube';
+  var isComp = (q.get('mode') === 'companion' || role === 'projector' || role === 'wallboard');
+  var isArmedInit = (q.get('armed') === '1');
+  var useAudio = (!isComp) && (q.get('audio') === '1' || (q.get('muted') !== '1' && role === 'cube'));
+  var vid = document.getElementById('stVid');
+  var compBox = document.getElementById('stComp');
+  var compVid = document.getElementById('stCompVid');
+  var crest = document.getElementById('stCrest');
+  var eyeEl = document.getElementById('stEye');
+  var headEl = document.getElementById('stHead');
+  var footEl = document.getElementById('stFoot');
+  var ringEl = document.getElementById('stRing');
+  var demoBadge = document.getElementById('stDemoBadge');
+  var flashEl = document.getElementById('armoryStageFlash');
+  vid.muted = !useAudio;
+  vid.volume = useAudio ? 1.0 : 0.0;
+  if (isComp) vid.style.display = 'none';
+
+  var clockOffsetMs = 0;
+  var curRunId = 0;
+  var readyAcked = false;
+  var playingAcked = false;
+  var isArmedMode = false;
+  var startTimer = null;
+  var dropTimer = null;
+  var safetyTimer = null;
+  var flashRaf = null;
+  var flashTimers = [];
+  var flashWindows = [];
+  var activeStartMs = 0;
+  var compMeta = null;
+  var curEffComp = isComp;
+  var curCubeCompAudio = (role === 'cube' && isComp);
+  var STAGE_CLIENT_VER = '2026-12-19-routing-v2';
+
+  function buildFlashWindows(list){
+    var out = [];
+    if (!Array.isArray(list)) return out;
+    for (var i = 0; i < list.length; i++){
+      var item = list[i] || {};
+      var at = Number(item.atSec || 0);
+      var dur = Math.max(0.08, Number(item.durSec || 0.2));
+      var gap = Math.max(0.08, Number(item.offSec || 0.22));
+      var cnt = Math.max(1, Math.min(6, Number(item.count || 1)));
+      for (var k = 0; k < cnt; k++){
+        var t0 = at + k * (dur + gap);
+        out.push({ t0: t0, t1: t0 + dur });
+      }
+    }
+    return out;
+  }
+
+  function clearFlash(){
+    if (flashRaf){ cancelAnimationFrame(flashRaf); flashRaf = null; }
+    flashTimers.forEach(function(t){ clearTimeout(t); });
+    flashTimers = [];
+    if (flashEl){ flashEl.style.opacity = '0'; flashEl.style.display = 'none'; }
+  }
+
+  function pulseFlash(ms, alpha){
+    if (!flashEl) return;
+    flashEl.style.display = 'block';
+    flashEl.style.opacity = String(alpha || 0.65);
+    flashTimers.push(setTimeout(function(){
+      flashEl.style.opacity = '0';
+      flashEl.style.display = 'none';
+    }, Math.max(80, ms || 180)));
+  }
+
+  function tickFlash(){
+    if (!curRunId || vid.paused || vid.ended){
+      clearFlash();
+      return;
+    }
+    var t = vid.currentTime || 0;
+    var lit = false;
+    for (var i = 0; i < flashWindows.length; i++){
+      if (t >= flashWindows[i].t0 && t < flashWindows[i].t1){ lit = true; break; }
+    }
+    if (flashEl){
+      flashEl.style.display = lit ? 'block' : 'none';
+      flashEl.style.opacity = lit ? '0.45' : '0';
+    }
+    flashRaf = requestAnimationFrame(tickFlash);
+  }
+
+  function syncClock(){
+    var bestRtt = 999999;
+    function sample(left){
+      if (left <= 0) return;
+      var t0 = Date.now();
+      fetch('/api/shows/time?t=' + t0).then(function(r){ return r.json(); }).then(function(d){
+        var t1 = Date.now(), rtt = t1 - t0;
+        if (d && d.nowMs && rtt < bestRtt){
+          bestRtt = rtt;
+          clockOffsetMs = Number(d.nowMs) - (t0 + rtt * 0.5);
+        }
+        sample(left - 1);
+      }).catch(function(){});
+    }
+    sample(3);
+  }
+  syncClock();
+  setInterval(syncClock, 60000);
+
+  function postAck(state, rid){
+    var targetId = Number(rid || curRunId || 0);
+    if (!targetId || q.get('demo') === '1') return;
+    fetch('/api/shows/stage/ack', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ role: role, runId: targetId, state: state })
+    }).catch(function(){});
+  }
+
+  function clearPlayTimers(){
+    if (startTimer){ clearTimeout(startTimer); startTimer = null; }
+    if (dropTimer){ clearTimeout(dropTimer); dropTimer = null; }
+    if (safetyTimer){ clearTimeout(safetyTimer); safetyTimer = null; }
+    clearFlash();
+  }
+
+  function stopStage(){
+    clearPlayTimers();
+    flashWindows = [];
+    curRunId = 0;
+    readyAcked = false;
+    playingAcked = false;
+    isArmedMode = false;
+    activeStartMs = 0;
+    vid.oncanplay = null;
+    vid.onloadeddata = null;
+    vid.onplaying = null;
+    vid.onended = null;
+    vid.onerror = null;
+    try { vid.pause(); vid.playbackRate = 1.0; vid.removeAttribute('src'); vid.load(); } catch(e){}
+    try { compVid.pause(); compVid.removeAttribute('src'); compVid.load(); } catch(e){}
+    compVid.style.display = 'none';
+    compBox.style.display = 'none';
+    vid.style.display = 'none';
+    crest.style.display = 'none';
+    headEl.style.opacity = '0';
+    headEl.style.transform = 'scale(0.84)';
+    footEl.style.opacity = '0';
+    curEffComp = isComp;
+    curCubeCompAudio = (role === 'cube' && isComp);
+  }
+
+  function applyCompMeta(ev){
+    compMeta = (ev && ev.companion) || compMeta || {
+      eyebrow: 'HEADLINING TONIGHT',
+      headline: String((ev && ev.showId) || 'THE ARMORY').replace(/_walkin/gi, '').toUpperCase(),
+      footer: 'LIVE AT THE ARMORY',
+      dropAtSec: Number((ev && ev.introDurationSec) || 8.0),
+      companionUrl: ''
+    };
+    eyeEl.textContent = compMeta.eyebrow || '';
+    headEl.textContent = compMeta.headline || '';
+    footEl.textContent = compMeta.footer || '';
+  }
+
+  function revealCompDrop(){
+    pulseFlash(260, 0.72);
+    ringEl.style.borderColor = 'rgba(242,198,104,0.88)';
+    ringEl.style.boxShadow = '0 0 140px rgba(242,198,104,0.44),inset 0 0 80px rgba(195,58,215,0.36)';
+    ringEl.style.transform = 'translate(-50%,-50%) scale(1.06)';
+    headEl.style.opacity = '1';
+    headEl.style.transform = 'scale(1)';
+    footEl.style.opacity = '0.94';
+  }
+
+  function resolveRoleMode(ev){
+    var sr = (ev && ev.screenRouting) || {};
+    var effComp = isComp;
+    var cubeCompAudio = (role === 'cube' && isComp && Boolean(ev && ev.companionAudioUrl));
+    if (role === 'hisense' && sr.hisense){
+      if (sr.hisense === 'off') return { off: true, effComp: false, cubeCompAudio: false };
+      effComp = (sr.hisense === 'companion');
+    } else if (role === 'cube' && sr.spin){
+      if (sr.spin === 'off') return { off: true, effComp: false, cubeCompAudio: false };
+      if (sr.spin === 'companion' && ev && ev.companionAudioUrl){
+        effComp = true;
+        cubeCompAudio = true;
+      } else {
+        effComp = false;
+        cubeCompAudio = false;
+      }
+    }
+    return { off: false, effComp: effComp, cubeCompAudio: cubeCompAudio };
+  }
+
+  function prepareStage(ev, isArm){
+    clearPlayTimers();
+    var m = resolveRoleMode(ev);
+    if (m.off){ stopStage(); return; }
+    curRunId = Number(ev.runId || 0);
+    readyAcked = false;
+    playingAcked = false;
+    isArmedMode = Boolean(isArm);
+    activeStartMs = 0;
+    curEffComp = m.effComp;
+    curCubeCompAudio = m.cubeCompAudio;
+    flashWindows = buildFlashWindows(ev.flashEvents);
+    applyCompMeta(ev);
+
+    var sendReady = function(){
+      if (readyAcked || !curRunId) return;
+      readyAcked = true;
+      postAck(isArmedMode ? 'armed_ready' : 'ready', curRunId);
+    };
+
+    if (curEffComp){
+      try { vid.pause(); vid.removeAttribute('src'); vid.load(); } catch(e){}
+      vid.style.display = 'none';
+      compBox.style.display = 'none';
+      crest.style.display = 'flex';
+      headEl.style.opacity = '0';
+      headEl.style.transform = 'scale(0.84)';
+      footEl.style.opacity = '0';
+      var cu = curCubeCompAudio ? String(ev.companionAudioUrl || '') : String((compMeta && compMeta.companionUrl) || '');
+      if (cu){
+        compVid.style.display = 'none';
+        compVid.muted = !curCubeCompAudio;
+        compVid.volume = curCubeCompAudio ? 1.0 : 0.0;
+        compVid.loop = !curCubeCompAudio;
+        compVid.oncanplay = sendReady;
+        compVid.onloadeddata = sendReady;
+        compVid.onerror = sendReady;
+        compVid.onended = curCubeCompAudio ? function(){ var rid = curRunId; stopStage(); postAck('ended', rid); } : null;
+        compVid.src = cu;
+        compVid.load();
+        setTimeout(sendReady, 1800);
+      } else {
+        setTimeout(sendReady, 120);
+      }
+      return;
+    }
+
+    try { compVid.pause(); compVid.removeAttribute('src'); compVid.load(); } catch(e){}
+    compVid.style.display = 'none';
+    compBox.style.display = 'none';
+    crest.style.display = isArmedMode ? 'flex' : 'none';
+    vid.style.display = isArmedMode ? 'none' : 'block';
+    vid.muted = !useAudio;
+    vid.volume = useAudio ? 1.0 : 0.0;
+    vid.playbackRate = 1.0;
+    var url = String(ev.videoUrl || '');
+    if (!url) return;
+    var fallbackT = setTimeout(sendReady, 2200);
+    vid.oncanplay = function(){ clearTimeout(fallbackT); sendReady(); };
+    vid.oncanplaythrough = function(){ clearTimeout(fallbackT); sendReady(); };
+    vid.onloadeddata = function(){ try { vid.currentTime = 0; } catch(e){} clearTimeout(fallbackT); sendReady(); };
+    vid.onplaying = function(){
+      if (!playingAcked && curRunId) {
+        playingAcked = true;
+        postAck('playing', curRunId);
+      }
+    };
+    vid.onended = function(){
+      var rid = curRunId;
+      stopStage();
+      postAck('ended', rid);
+    };
+    try { vid.pause(); } catch(e){}
+    vid.src = url;
+    vid.load();
+  }
+
+  function beginPlayback(){
+    if (!curRunId) return;
+    crest.style.display = 'none';
+    if (curEffComp){
+      vid.style.display = 'none';
+      compBox.style.display = 'block';
+      var elapsed = activeStartMs ? Math.max(0, (Date.now() + clockOffsetMs - activeStartMs) / 1000.0) : 0;
+      if (compVid.getAttribute('src')){
+        compVid.style.display = 'block';
+        if (curCubeCompAudio){
+          try { if (Math.abs((compVid.currentTime || 0) - elapsed) > 0.18) compVid.currentTime = elapsed; } catch(e){}
+        }
+        compVid.play().catch(function(){
+          if (!compVid.muted){ compVid.muted = true; compVid.play().catch(function(){}); }
+        });
+      }
+      var dropAt = Number((compMeta && compMeta.dropAtSec) || 8.0);
+      if (elapsed >= dropAt){
+        revealCompDrop();
+      } else {
+        dropTimer = setTimeout(revealCompDrop, Math.max(0, Math.round((dropAt - elapsed) * 1000)));
+      }
+      flashWindows.forEach(function(w){
+        var dm = Math.round((w.t0 - elapsed) * 1000);
+        if (dm >= 0) flashTimers.push(setTimeout(function(){ pulseFlash(Math.round((w.t1 - w.t0) * 1000), 0.35); }, dm));
+      });
+      postAck('playing', curRunId);
+      return;
+    }
+
+    compBox.style.display = 'none';
+    compVid.style.display = 'none';
+    vid.style.display = 'block';
+    vid.muted = !useAudio;
+    vid.volume = useAudio ? 1.0 : 0.0;
+    var expected = activeStartMs ? Math.max(0, (Date.now() + clockOffsetMs - activeStartMs) / 1000.0) : 0;
+    try {
+      if (Math.abs((vid.currentTime || 0) - expected) > 0.18) vid.currentTime = expected;
+    } catch(e){}
+    vid.playbackRate = 1.0;
+    var p = vid.play();
+    if (p && typeof p.catch === 'function') {
+      p.catch(function(){
+        if (!vid.muted) { vid.muted = true; vid.play().catch(function(){}); }
+      });
+    }
+    if (flashWindows.length){
+      clearFlash();
+      flashRaf = requestAnimationFrame(tickFlash);
+    }
+  }
+
+  function playStage(ev){
+    var hasSr = Boolean(ev && ev.screenRouting);
+    var m = hasSr ? resolveRoleMode(ev) : { off: false, effComp: curEffComp, cubeCompAudio: curCubeCompAudio };
+    if (m.off){ stopStage(); return; }
+    var needPrep = (Number(ev.runId || 0) !== curRunId)
+      || (hasSr && m.effComp !== curEffComp)
+      || (!curEffComp && !vid.getAttribute('src'))
+      || (curEffComp && curCubeCompAudio && !compVid.getAttribute('src'));
+    if (needPrep){
+      prepareStage(ev, false);
+    } else {
+      applyCompMeta(ev);
+      if (Array.isArray(ev.flashEvents)) flashWindows = buildFlashWindows(ev.flashEvents);
+    }
+    clearPlayTimers();
+    curRunId = Number(ev.runId || 0);
+    activeStartMs = Number(ev.startAtMs || (Date.now() + clockOffsetMs));
+    var totalSec = Math.max(5, Number(ev.totalDurationSec || 45));
+    var waitMs = (activeStartMs - clockOffsetMs) - Date.now();
+    safetyTimer = setTimeout(stopStage, Math.max(8000, Math.round(waitMs + (totalSec + 5) * 1000)));
+    if (waitMs > 18 && waitMs < 10000) {
+      startTimer = setTimeout(beginPlayback, waitMs);
+    } else {
+      beginPlayback();
+    }
+  }
+
+  // Standalone browser preview mode: /stage?role=preview&mode=companion&previewShow=jenna_walkin&demo=1
+  var previewShow = (q.get('previewShow') || '').trim();
+  if (isComp && previewShow && q.get('demo') === '1'){
+    fetch('/api/shows').then(function(r){ return r.json(); }).then(function(d){
+      var s = (d.shows || []).find(function(x){ return x.id === previewShow; });
+      if (!s) return;
+      var dropT = Number(s.introDurationSec || s.djDropSec || 13.67);
+      var stateParam = q.get('act') === '3' ? 'drop' : 'build';
+      compMeta = {
+        eyebrow: s.companionEyebrow || 'HEADLINING TONIGHT',
+        headline: s.companionHeadline || s.name.split('·')[0].replace(/Walk-In/i,'').trim().toUpperCase(),
+        footer: s.companionFooter || 'LIVE AT THE ARMORY',
+        dropAtSec: stateParam === 'drop' ? 0 : 2.5,
+        companionUrl: s.companionReady ? s.companionUrl : ''
+      };
+      curRunId = 999999;
+      eyeEl.textContent = compMeta.eyebrow;
+      headEl.textContent = compMeta.headline;
+      footEl.textContent = compMeta.footer;
+      crest.style.display = 'none';
+      compBox.style.display = 'block';
+      if (compMeta.companionUrl){
+        compVid.src = compMeta.companionUrl;
+        compVid.style.display = 'block';
+        compVid.load();
+        compVid.play().catch(function(){});
+      }
+      demoBadge.style.display = 'block';
+      if (stateParam === 'drop'){
+        demoBadge.textContent = 'COMPANION PREVIEW · ACT 3 MONUMENT (Click to toggle Act 1)';
+        revealCompDrop();
+      } else {
+        demoBadge.textContent = 'COMPANION PREVIEW · ACT 1 BUILD (Auto-reveals in 2.5s · Click to replay)';
+        dropTimer = setTimeout(revealCompDrop, 2500);
+      }
+      document.body.onclick = function(){
+        if (headEl.style.opacity === '1'){
+          headEl.style.opacity = '0'; headEl.style.transform = 'scale(0.84)'; footEl.style.opacity = '0';
+          ringEl.style.borderColor = 'rgba(242,198,104,0.32)'; ringEl.style.transform = 'translate(-50%,-50%) scale(1)';
+          demoBadge.textContent = 'COMPANION PREVIEW · ACT 1 BUILD';
+        } else {
+          revealCompDrop();
+          demoBadge.textContent = 'COMPANION PREVIEW · ACT 3 MONUMENT';
+        }
+      };
+    }).catch(function(){});
+    return;
+  }
+
+  var initRunId = Number(q.get('runId') || 0);
+  var initVideoUrl = String(q.get('videoUrl') || '').trim();
+  if (initRunId && initVideoUrl) {
+    var initEv = { runId: initRunId, videoUrl: initVideoUrl };
+    if (isComp && role === 'cube'){
+      initEv.companionAudioUrl = initVideoUrl;
+      initEv.screenRouting = { spin: 'companion' };
+    }
+    prepareStage(initEv, isArmedInit);
+  }
+
+  var es = new EventSource('/api/shows/events?role=' + encodeURIComponent(role));
+  es.onmessage = function(msg){
+    try {
+      var d = JSON.parse(msg.data);
+      if (!d || !d.type) return;
+      if (d.type === 'hello' && d.stageClientVer && d.stageClientVer !== STAGE_CLIENT_VER && !curRunId){
+        try { location.reload(); } catch(e){}
+      }
+      else if (d.type === 'stage_arm') prepareStage(d, true);
+      else if (d.type === 'stage_prepare') prepareStage(d, false);
+      else if (d.type === 'stage_play') playStage(d);
+      else if (d.type === 'stage_stop') stopStage();
+    } catch(e){}
+  };
+})();
+</script>
+</body></html>

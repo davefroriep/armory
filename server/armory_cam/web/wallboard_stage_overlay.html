@@ -1,0 +1,304 @@
+
+<div id="armoryShowStage" style="display:none;position:fixed;inset:0;z-index:999999;background:#050308;overflow:hidden;font-family:'Segoe UI',system-ui,sans-serif">
+  <video id="armoryStageVid" playsinline muted loop preload="auto" style="width:100%;height:100%;object-fit:cover;background:#050308;opacity:0.42;display:none"></video>
+  <div id="armoryCompCanvas" style="position:fixed;inset:0;display:none;background:radial-gradient(ellipse at 50% 42%,rgba(74,26,88,0.58) 0%,rgba(16,8,20,0.92) 52%,#040206 100%);overflow:hidden">
+    <div id="armoryCompBeamL" style="position:absolute;top:-20%;left:-10%;width:55%;height:140%;background:conic-gradient(from 145deg at 18% 0%,rgba(242,198,104,0.22),transparent 26%,rgba(195,58,215,0.22) 52%,transparent 72%);filter:blur(28px);animation:armBeamL 9s ease-in-out infinite alternate"></div>
+    <div id="armoryCompBeamR" style="position:absolute;top:-20%;right:-10%;width:55%;height:140%;background:conic-gradient(from 215deg at 82% 0%,rgba(195,58,215,0.22),transparent 26%,rgba(242,198,104,0.22) 52%,transparent 72%);filter:blur(28px);animation:armBeamR 9s ease-in-out infinite alternate"></div>
+    <div id="armoryCompRing" style="position:absolute;left:50%;top:50%;width:72vw;height:36vw;max-width:1280px;max-height:600px;transform:translate(-50%,-50%);border-radius:50%;border:2px solid rgba(242,198,104,0.28);box-shadow:0 0 90px rgba(242,198,104,0.12),inset 0 0 60px rgba(195,58,215,0.12);transition:all 0.6s ease"></div>
+    <div id="armoryCompText" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:5vw">
+      <div id="armoryCompEye" style="color:#f6ead0;font-size:clamp(14px,1.9vw,28px);letter-spacing:0.14em;white-space:pre-wrap;font-weight:700;opacity:0.85;text-transform:uppercase;margin-bottom:1.6vh"></div>
+      <div id="armoryCompHead" style="color:#fff8e4;font-family:Georgia,'Times New Roman',serif;font-size:clamp(54px,12vw,190px);font-weight:800;letter-spacing:0.06em;line-height:0.95;opacity:0;transform:scale(0.84);text-shadow:0 0 42px rgba(242,198,104,0.85),0 0 95px rgba(195,58,215,0.55);transition:opacity 0.25s ease,transform 0.55s cubic-bezier(.16,1,.3,1)"></div>
+      <div id="armoryCompFoot" style="color:#f2c668;font-size:clamp(14px,1.8vw,26px);letter-spacing:0.14em;white-space:pre-wrap;font-weight:700;opacity:0;margin-top:2vh;text-transform:uppercase;transition:opacity 0.4s ease 0.15s"></div>
+    </div>
+  </div>
+  <div id="armoryStandbyCrest" style="position:fixed;inset:0;display:none;align-items:center;justify-content:center;flex-direction:column;background:#000;z-index:6">
+    <div style="width:88px;height:88px;border-radius:50%;border:1.5px solid rgba(242,198,104,0.34);box-shadow:0 0 40px rgba(242,198,104,0.12);animation:armPulse 3.2s ease-in-out infinite"></div>
+    <div style="margin-top:16px;color:rgba(242,198,104,0.42);font-size:12px;letter-spacing:0.42em;font-weight:700">THE ARMORY</div>
+  </div>
+  <div id="armoryStageFlash" style="pointer-events:none;position:fixed;inset:0;background:radial-gradient(circle,#fff9e6 0%,#f2c668 48%,rgba(195,58,215,0.8) 100%);opacity:0;display:none;z-index:10"></div>
+</div>
+<style>
+@keyframes armPulse{0%,100%{opacity:0.35;transform:scale(0.95)}50%{opacity:0.95;transform:scale(1.06)}}
+@keyframes armBeamL{0%{transform:rotate(-8deg) translateX(-4%)}100%{transform:rotate(12deg) translateX(6%)}}
+@keyframes armBeamR{0%{transform:rotate(8deg) translateX(4%)}100%{transform:rotate(-12deg) translateX(-6%)}}
+</style>
+<script>
+(function(){
+  if (window._armoryStageInit) return;
+  window._armoryStageInit = true;
+  var box = document.getElementById('armoryShowStage');
+  var vid = document.getElementById('armoryStageVid');
+  var comp = document.getElementById('armoryCompCanvas');
+  var crest = document.getElementById('armoryStandbyCrest');
+  var eyeEl = document.getElementById('armoryCompEye');
+  var headEl = document.getElementById('armoryCompHead');
+  var footEl = document.getElementById('armoryCompFoot');
+  var ringEl = document.getElementById('armoryCompRing');
+  var flashEl = document.getElementById('armoryStageFlash');
+  if (!box || !vid) return;
+  var role = 'wallboard';
+  var clockOffsetMs = 0;
+  var curRunId = 0;
+  var readyAcked = false;
+  var startTimer = null;
+  var dropTimer = null;
+  var safetyTimer = null;
+  var flashTimers = [];
+  var flashWindows = [];
+  var activeStartMs = 0;
+  var compMeta = null;
+  var curWbRole = 'companion';
+  var curVideoUrl = '';
+  var STAGE_CLIENT_VER = '2026-12-19-routing-v2';
+
+  function buildFlashWindows(list){
+    var out = [];
+    if (!Array.isArray(list)) return out;
+    for (var i = 0; i < list.length; i++){
+      var item = list[i] || {};
+      var at = Number(item.atSec || 0);
+      var dur = Math.max(0.08, Number(item.durSec || 0.2));
+      var gap = Math.max(0.08, Number(item.offSec || 0.22));
+      var cnt = Math.max(1, Math.min(6, Number(item.count || 1)));
+      for (var k = 0; k < cnt; k++){
+        var t0 = at + k * (dur + gap);
+        out.push({ t0: t0, t1: t0 + dur });
+      }
+    }
+    return out;
+  }
+
+  function clearFlash(){
+    flashTimers.forEach(function(t){ clearTimeout(t); });
+    flashTimers = [];
+    if (flashEl){ flashEl.style.opacity = '0'; flashEl.style.display = 'none'; }
+  }
+
+  function pulseFlash(ms, alpha){
+    if (!flashEl) return;
+    flashEl.style.display = 'block';
+    flashEl.style.opacity = String(alpha || 0.65);
+    flashTimers.push(setTimeout(function(){
+      flashEl.style.opacity = '0';
+      flashEl.style.display = 'none';
+    }, Math.max(80, ms || 180)));
+  }
+
+  function syncClock(){
+    var bestRtt = 999999;
+    function sample(left){
+      if (left <= 0) return;
+      var t0 = Date.now();
+      fetch('/api/shows/time?t=' + t0).then(function(r){ return r.json(); }).then(function(d){
+        var t1 = Date.now(), rtt = t1 - t0;
+        if (d && d.nowMs && rtt < bestRtt){
+          bestRtt = rtt;
+          clockOffsetMs = Number(d.nowMs) - (t0 + rtt * 0.5);
+        }
+        sample(left - 1);
+      }).catch(function(){});
+    }
+    sample(3);
+  }
+  syncClock();
+  setInterval(syncClock, 60000);
+
+  function postAck(state, rid){
+    var targetId = Number(rid || curRunId || 0);
+    if (!targetId) return;
+    fetch('/api/shows/stage/ack', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ role: role, runId: targetId, state: state })
+    }).catch(function(){});
+  }
+
+  function clearPlayTimers(){
+    if (startTimer){ clearTimeout(startTimer); startTimer = null; }
+    if (dropTimer){ clearTimeout(dropTimer); dropTimer = null; }
+    if (safetyTimer){ clearTimeout(safetyTimer); safetyTimer = null; }
+    clearFlash();
+  }
+
+  function stopStage(){
+    clearPlayTimers();
+    flashWindows = [];
+    curRunId = 0;
+    readyAcked = false;
+    activeStartMs = 0;
+    compMeta = null;
+    curWbRole = 'companion';
+    curVideoUrl = '';
+    try { vid.pause(); vid.removeAttribute('src'); vid.load(); } catch(e){}
+    vid.style.opacity = '0.42';
+    vid.style.display = 'none';
+    if (comp) comp.style.display = 'none';
+    if (crest) crest.style.display = 'none';
+    if (headEl){ headEl.style.opacity = '0'; headEl.style.transform = 'scale(0.84)'; }
+    if (footEl){ footEl.style.opacity = '0'; }
+    box.style.display = 'none';
+  }
+
+  function applyCompanionMeta(ev){
+    if (ev && ev.screenRouting && ev.screenRouting.wallboard){
+      curWbRole = String(ev.screenRouting.wallboard).toLowerCase();
+    }
+    if (ev && ev.videoUrl) curVideoUrl = String(ev.videoUrl);
+    compMeta = (ev && ev.companion) || compMeta || {
+      eyebrow: 'LIVE AT THE ARMORY',
+      headline: String((ev && ev.showId) || 'THE ARMORY').replace(/_walkin/gi, '').toUpperCase(),
+      footer: 'THE ARMORY',
+      dropAtSec: Number((ev && ev.introDurationSec) || 8),
+      companionUrl: ''
+    };
+    if (eyeEl) eyeEl.textContent = compMeta.eyebrow || '';
+    if (headEl) headEl.textContent = compMeta.headline || '';
+    if (footEl) footEl.textContent = compMeta.footer || '';
+  }
+
+  function prepareStage(ev, isArm){
+    clearPlayTimers();
+    var wbRole = String((ev && ev.screenRouting && ev.screenRouting.wallboard) || 'companion').toLowerCase();
+    if (wbRole === 'off'){
+      stopStage();
+      return;
+    }
+    curRunId = Number(ev.runId || 0);
+    readyAcked = false;
+    activeStartMs = 0;
+    flashWindows = buildFlashWindows(ev.flashEvents);
+    curWbRole = wbRole;
+    curVideoUrl = String((ev && ev.videoUrl) || '');
+    applyCompanionMeta(ev);
+    box.style.display = 'block';
+    if (crest) crest.style.display = 'flex';
+    if (comp) comp.style.display = 'none';
+    if (headEl){ headEl.style.opacity = '0'; headEl.style.transform = 'scale(0.84)'; }
+    if (footEl){ footEl.style.opacity = '0'; }
+    var targetUrl = (wbRole === 'main') ? curVideoUrl : String((compMeta && compMeta.companionUrl) || '');
+    var sendReady = function(){
+      if (readyAcked || !curRunId) return;
+      readyAcked = true;
+      postAck(isArm ? 'armed_ready' : 'ready', curRunId);
+    };
+    if (targetUrl){
+      var fallbackT = setTimeout(sendReady, wbRole === 'main' ? 2400 : 1600);
+      vid.style.display = 'none';
+      vid.style.opacity = (wbRole === 'main') ? '1' : '0.42';
+      vid.muted = true;
+      vid.loop = (wbRole !== 'main');
+      vid.oncanplay = function(){ clearTimeout(fallbackT); sendReady(); };
+      vid.onloadeddata = function(){ try { vid.currentTime = 0; } catch(e){} clearTimeout(fallbackT); sendReady(); };
+      vid.onerror = function(){ clearTimeout(fallbackT); sendReady(); };
+      vid.src = targetUrl;
+      vid.load();
+    } else {
+      try { vid.pause(); vid.removeAttribute('src'); vid.load(); } catch(e){}
+      vid.style.display = 'none';
+      setTimeout(sendReady, 120);
+    }
+    if (!isArm){
+      safetyTimer = setTimeout(stopStage, 90000);
+    }
+  }
+
+  function revealDrop(){
+    if (!curRunId) return;
+    pulseFlash(260, 0.72);
+    if (ringEl){
+      ringEl.style.borderColor = 'rgba(242,198,104,0.85)';
+      ringEl.style.boxShadow = '0 0 140px rgba(242,198,104,0.42),inset 0 0 80px rgba(195,58,215,0.34)';
+      ringEl.style.transform = 'translate(-50%,-50%) scale(1.06)';
+    }
+    if (headEl){ headEl.style.opacity = '1'; headEl.style.transform = 'scale(1)'; }
+    if (footEl){ footEl.style.opacity = '0.92'; }
+  }
+
+  function beginPlayback(){
+    if (!curRunId) return;
+    var wbRole = String(curWbRole || 'companion').toLowerCase();
+    box.style.display = 'block';
+    if (crest) crest.style.display = 'none';
+    var elapsed = activeStartMs ? Math.max(0, (Date.now() + clockOffsetMs - activeStartMs) / 1000.0) : 0;
+    if (wbRole === 'main'){
+      if (comp) comp.style.display = 'none';
+      vid.style.opacity = '1';
+      if (vid.getAttribute('src')){
+        vid.style.display = 'block';
+        try {
+          if (Math.abs((vid.currentTime || 0) - elapsed) > 0.18) vid.currentTime = elapsed;
+        } catch(e){}
+        vid.play().catch(function(){});
+      }
+      flashWindows.forEach(function(w){
+        var delayMs = Math.round((w.t0 - elapsed) * 1000);
+        if (delayMs >= 0){
+          flashTimers.push(setTimeout(function(){ pulseFlash(Math.round((w.t1 - w.t0) * 1000), 0.38); }, delayMs));
+        }
+      });
+      postAck('playing', curRunId);
+      return;
+    }
+    vid.style.opacity = '0.42';
+    if (comp) comp.style.display = 'block';
+    if (vid.getAttribute('src')){
+      vid.style.display = 'block';
+      vid.play().catch(function(){});
+    }
+    var dropAt = Number((compMeta && compMeta.dropAtSec) || 8.0);
+    if (elapsed >= dropAt){
+      revealDrop();
+    } else {
+      dropTimer = setTimeout(revealDrop, Math.max(0, Math.round((dropAt - elapsed) * 1000)));
+    }
+    flashWindows.forEach(function(w){
+      var delayMs = Math.round((w.t0 - elapsed) * 1000);
+      if (delayMs >= 0){
+        flashTimers.push(setTimeout(function(){ pulseFlash(Math.round((w.t1 - w.t0) * 1000), 0.35); }, delayMs));
+      }
+    });
+    postAck('playing', curRunId);
+  }
+
+  function playStage(ev){
+    var nextRole = (ev && ev.screenRouting && ev.screenRouting.wallboard)
+      ? String(ev.screenRouting.wallboard).toLowerCase() : curWbRole;
+    if (nextRole === 'off'){ stopStage(); return; }
+    var needPrep = (Number(ev.runId || 0) !== curRunId) || (nextRole !== curWbRole);
+    if (needPrep){
+      prepareStage(ev, false);
+    } else {
+      applyCompanionMeta(ev);
+      if (Array.isArray(ev.flashEvents)) flashWindows = buildFlashWindows(ev.flashEvents);
+    }
+    clearPlayTimers();
+    curRunId = Number(ev.runId || 0);
+    activeStartMs = Number(ev.startAtMs || (Date.now() + clockOffsetMs));
+    var totalSec = Math.max(5, Number(ev.totalDurationSec || 45));
+    var waitMs = (activeStartMs - clockOffsetMs) - Date.now();
+    safetyTimer = setTimeout(stopStage, Math.max(8000, Math.round(waitMs + (totalSec + 4) * 1000)));
+    if (waitMs > 18 && waitMs < 10000){
+      startTimer = setTimeout(beginPlayback, waitMs);
+    } else {
+      beginPlayback();
+    }
+  }
+
+  try {
+    var es = new EventSource('/api/shows/events?role=' + encodeURIComponent(role));
+    es.onmessage = function(msg){
+      try {
+        var d = JSON.parse(msg.data);
+        if (!d || !d.type) return;
+        if (d.type === 'hello' && d.stageClientVer && d.stageClientVer !== STAGE_CLIENT_VER && !curRunId){
+          try { location.reload(); } catch(e){}
+        }
+        else if (d.type === 'stage_arm') prepareStage(d, true);
+        else if (d.type === 'stage_prepare') prepareStage(d, false);
+        else if (d.type === 'stage_play') playStage(d);
+        else if (d.type === 'stage_stop') stopStage();
+      } catch(e){}
+    };
+  } catch(e){}
+})();
+</script>
