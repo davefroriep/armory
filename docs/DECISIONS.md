@@ -376,6 +376,12 @@
 - ✅ **D012** (2026-12-12) **Unified Treadmill Cockpit & Freestyle Run/Rest** — Replaced global bottom work-bump bar on treadmill runs with in-card hold-to-repeat +-0.1 mph, +-0.5% grade, and +-15s time steppers in NOW card (planned speed/grade freeze past bars and carry to remaining same-kind blocks; time edits active block only). Upgraded Free Run / Walk to the same minimalist cockpit with independent Run/Rest memory, 1:00 countdown + +-15s + infinity toggle, and prominent top placement on #/treadmill.
   - Evidence: 28 test files / 369 tests pass; 2-pass Playwright dogfood at 393x851 & 360x740 with 0px layout shift and crash-resume verified.
 
+## ui
+
+- ✅ **D118** (2026-12-22) **Normalize Home calendar strip lanes, heights, and done checkmarks** — Renamed empty strip lane class from generic .empty to .wk-lane-empty (preventing global .empty padding:18px 8px in style.css & lifts.css from inflating empty Lane 1/2 from 22px to 36px and shifting cardio-only icons down by 14px), locked .wk-lanes (49px) and .wk-lane (22px, padding:0, flex:none) across both active and REST cells (.wk-lanes-rest) for 0px dock-height jump across weeks, hardened .wk-lane.trio .wk-ico.wk-more (+2) against wrap/overflow, moved .wk-chk beside .wk-num (9px, right:1px) to eliminate label collision at 320-360px and 125% font scale, and reset .rv-cell.empty padding:0.
+  - Evidence: 393/393 vitest pass; Playwright verified 0.00px dock/card/lane drift across 70 stress strips (all 32 modality subsets, all-rest, all-done 2-digit dates) x 7 viewport/font configs (320-560px + 125% font) with 0 overlaps and 0 overflows
+  - Files: src/ui/chrome.ts, src/style.css, tests/plan.test.ts
+
 ## voice
 
 - ✅ **D044** (2026-12-16) **Decouple wake duck pool, expand AV arbiter terms, fix silence_guarded & audit OWW label** — Separate _wake_duck_pool from single-worker _local_cmd_pool so follow-up wakes duck immediately behind slow ADB/Denon macros; add unambiguous AV words/phrases to voice_arbiter and union _CMD_WORDS into _NUMERIC_ALLOWED_WORDS; allow 2-stage wake-prefixed agreement when Parakeet heard non-empty speech; log Tier-1 asrDropped utterances and fix nightly_voice_audit OWW threshold classification.

@@ -619,7 +619,7 @@ describe('local rolling schedule & queue reconciliation', () => {
     }], today, today);
     expect(unsortedHtml.indexOf('wk-ico strength')).toBeLessThan(unsortedHtml.indexOf('wk-ico airbike'));
 
-    // Ruck + AirBike day keeps Lane 1 blank and puts Ruck left of AirBike in Lane 2 pair
+    // Ruck + AirBike day keeps Lane 1 blank (using scoped wk-lane-empty, never colliding with global .empty) and puts Ruck left of AirBike in Lane 2 pair
     const ruckCardioHtml = weekStripCard([{
       ymd: '2026-12-12',
       dow: 6,
@@ -629,7 +629,8 @@ describe('local rolling schedule & queue reconciliation', () => {
       equipments: ['airbike', 'ruck'],
       stepIndices: [],
     }], today, today);
-    expect(ruckCardioHtml).toContain('class="wk-lane wk-l1 empty"');
+    expect(ruckCardioHtml).toContain('class="wk-lane wk-l1 wk-lane-empty"');
+    expect(ruckCardioHtml).not.toMatch(/class="wk-lane[^"]*\sempty(?:\s|")/);
     expect(ruckCardioHtml).toContain('class="wk-lane wk-l2 pair"');
     expect(ruckCardioHtml.indexOf('wk-ico ruck')).toBeLessThan(ruckCardioHtml.indexOf('wk-ico airbike'));
 
@@ -643,7 +644,38 @@ describe('local rolling schedule & queue reconciliation', () => {
       equipments: ['treadmill'],
       stepIndices: [],
     }], today, today);
-    expect(cardioOnlyHtml).toContain('<span class="wk-lane wk-l1 empty"></span><span class="wk-lane wk-l2"><i class="wk-ico treadmill">');
+    expect(cardioOnlyHtml).toContain('<span class="wk-lane wk-l1 wk-lane-empty" aria-hidden="true"></span><span class="wk-lane wk-l2"><i class="wk-ico treadmill">');
+
+    // Rest days share the exact same .wk-lanes wrapper so all-rest weeks never jump in height,
+    // and Strength-only days use wk-lane-empty on Lane 2 without colliding with global .empty
+    const restAndStrengthHtml = weekStripCard([
+      { ymd: '2026-12-13', dow: 0, isToday: false, isPast: false, kind: 'rest', equipments: [], stepIndices: [] },
+      { ymd: '2026-12-14', dow: 1, isToday: false, isPast: false, kind: 'upcoming', equipments: ['strength'], stepIndices: [] },
+    ], today, today);
+    expect(restAndStrengthHtml).toContain('<span class="wk-lanes wk-lanes-rest"><span class="wk-rest">REST</span></span>');
+    expect(restAndStrengthHtml).toContain('<span class="wk-lane wk-l2 wk-lane-empty" aria-hidden="true"></span>');
+    expect(restAndStrengthHtml).not.toMatch(/class="wk-lane[^"]*\sempty(?:\s|")/);
+
+    // Exhaustive 2^5 = 32 modality subsets never emit bare .empty on lanes and always render both lanes
+    const allMods: StripModality[] = ['strength', 'ruck', 'treadmill', 'airbike', 'spin'];
+    for (let mask = 0; mask < 32; mask++) {
+      const eqs = allMods.filter((_, i) => (mask & (1 << i)) !== 0);
+      const html = weekStripCard([{
+        ymd: '2026-12-25',
+        dow: 5,
+        isToday: false,
+        isPast: false,
+        kind: eqs.length ? 'upcoming' : 'rest',
+        equipments: [...eqs].reverse(),
+        stepIndices: [],
+      }], today, today);
+      expect(html).not.toMatch(/class="wk-lane[^"]*\sempty(?:\s|")/);
+      expect(html).toContain('class="wk-lanes');
+      if (eqs.length > 0) {
+        expect(html).toContain('wk-l1');
+        expect(html).toContain('wk-l2');
+      }
+    }
   });
 
   it('carries unfinished Galloway over on partial-day rollover, advances to Z5, and never ghosts completed Upper 2 onto today', () => {

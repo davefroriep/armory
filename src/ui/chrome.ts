@@ -385,14 +385,14 @@ export function weekStripCard(cells: WeekDayCell[], selectedYmd?: string | null,
     const chk = c.kind === 'done' ? '<em class="wk-chk" aria-hidden="true">✓</em>' : '';
     let mid = '';
     if (c.kind === 'rest') {
-      mid = '<span class="wk-rest">REST</span>';
+      mid = '<span class="wk-lanes wk-lanes-rest"><span class="wk-rest">REST</span></span>';
     } else {
       const hasStrength = icos.includes('strength');
       const endurance = icos.filter((eq) => eq !== 'strength');
       const l1 = hasStrength
         ? `<span class="wk-lane wk-l1"><i class="wk-ico strength">${ICON.strength}</i></span>`
-        : '<span class="wk-lane wk-l1 empty"></span>';
-      let l2 = '<span class="wk-lane wk-l2 empty"></span>';
+        : '<span class="wk-lane wk-l1 wk-lane-empty" aria-hidden="true"></span>';
+      let l2 = '<span class="wk-lane wk-l2 wk-lane-empty" aria-hidden="true"></span>';
       if (endurance.length === 1) {
         const eq = endurance[0];
         l2 = `<span class="wk-lane wk-l2"><i class="wk-ico ${eq}">${ICON[eq]}</i></span>`;
@@ -408,9 +408,8 @@ export function weekStripCard(cells: WeekDayCell[], selectedYmd?: string | null,
       mid = `<span class="wk-lanes">${l1}${l2}</span>`;
     }
     return `<button class="wk-d ${c.kind}${c.isToday ? ' today' : ''}${sel ? ' sel' : ''}" type="button" data-wk-ymd="${c.ymd}" aria-pressed="${sel}" aria-label="${DOW[c.dow]} ${dayNum}">
-      ${chk}
       <span class="wk-dow">${DOW[c.dow]}</span>
-      <span class="wk-num">${dayNum}</span>
+      <span class="wk-num">${dayNum}${chk}</span>
       ${mid}
     </button>`;
   }).join('');
