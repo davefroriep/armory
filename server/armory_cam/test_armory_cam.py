@@ -20867,104 +20867,25 @@ console.log('CUBE_OK');
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    def test_triage_nonlifts_strength_voice_audit_slim_status_and_disk_caps(self) -> None:
+    def test_strength_voice_audit_slim_status_and_disk_caps(self) -> None:
         import nightly_voice_audit as nva
-        import export_temporal_dataset as etd
 
         tmp = Path(tempfile.mkdtemp(prefix="armory_lowfruit_"))
         try:
-            # 1. Triage Non-Lifts queue + decide/undo + export_temporal_dataset parity + slim /api/status
-            audits_dir = tmp / "audits"
-            audits_dir.mkdir(parents=True, exist_ok=True)
-            clip_dir = tmp / "clips" / "2026-12-02"
-            clip_dir.mkdir(parents=True, exist_ok=True)
-            (clip_dir / "Upper_1_165153_9c7548.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"0" * 512)
-            (clip_dir / "Upper_1_165153_d9ad01.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"0" * 512)
-            (audits_dir / "gemini_vision_triage_summary.json").write_text(
-                json.dumps({
-                    "review_queue": [
-                        {
-                            "clip_id": "2026-12-02:Upper_1_165153_9c7548.mp4",
-                            "date": "2026-12-02",
-                            "ex_name": "Upper 1",
-                            "verdict": "NOT_A_LIFT",
-                            "reason": "Walking away from rack.",
-                        },
-                        {
-                            "clip_id": "2026-12-02:Upper_1_165153_d9ad01.mp4",
-                            "date": "2026-12-02",
-                            "ex_name": "Upper 1",
-                            "verdict": "NOT_A_LIFT",
-                            "reason": "Seated idle.",
-                        },
-                        {
-                            "clip_id": "2026-12-02:Missing_clip.mp4",
-                            "date": "2026-12-02",
-                            "ex_name": "Upper 1",
-                            "verdict": "NOT_A_LIFT",
-                            "reason": "Should be skipped because MP4 missing.",
-                        },
-                    ]
-                }),
-                encoding="utf-8",
-            )
-
+            # 1. Slim /api/status returns shows summary while /api/shows returns full list
             svc = ac.ArmoryCamService(root_dir=tmp)
             app = ac.create_app(svc)
             tc = app.test_client()
 
-            # Slim /api/status must return shows summary (not full shows array)
             st = tc.get("/api/status").get_json()
             self.assertIsInstance(st.get("shows"), dict)
             self.assertNotIn("shows", st["shows"])
             self.assertIn("active", st["shows"])
             self.assertIn("showCount", st["shows"])
             self.assertGreater(int(st["shows"]["showCount"]), 0)
-            # Full /api/shows still returns full shows array
             full_sh = tc.get("/api/shows").get_json()
             self.assertIsInstance(full_sh.get("shows"), list)
             self.assertEqual(len(full_sh["shows"]), int(st["shows"]["showCount"]))
-
-            # Triage GET lists both playable pending clips
-            r0 = tc.get("/api/clips/audits/triage-nonlifts").get_json()
-            self.assertTrue(r0.get("ok"), r0)
-            self.assertEqual(r0["pendingCount"], 2)
-            self.assertEqual(r0["totalCount"], 2)
-
-            # Reject path traversal
-            r_bad = tc.post("/api/clips/audits/triage-nonlifts/decide", json={
-                "date": "2026-12-02", "fileName": "../evil.mp4", "action": "not_a_lift"
-            })
-            self.assertEqual(r_bad.status_code, 400)
-
-            # Confirm first as not_a_lift and second as is_lift
-            r1 = tc.post("/api/clips/audits/triage-nonlifts/decide", json={
-                "date": "2026-12-02", "fileName": "Upper_1_165153_9c7548.mp4", "exName": "Upper 1", "action": "not_a_lift"
-            }).get_json()
-            self.assertTrue(r1["ok"])
-            self.assertEqual(r1["pendingCount"], 1)
-            self.assertEqual(r1["confirmedNonLiftCount"], 1)
-
-            r2 = tc.post("/api/clips/audits/triage-nonlifts/decide", json={
-                "date": "2026-12-02", "fileName": "Upper_1_165153_d9ad01.mp4", "exName": "Upper 1", "action": "is_lift"
-            }).get_json()
-            self.assertTrue(r2["ok"])
-            self.assertEqual(r2["pendingCount"], 0)
-            self.assertEqual(r2["dismissedCount"], 1)
-
-            # Verify export_temporal_dataset sees confirmed negative and excludes dismissed real-lift without trim bounds
-            gt_by_file = etd.load_ground_truth_by_file(tmp)
-            tier_neg, *_ = etd.classify_labeled_clip("Upper_1_165153_9c7548.mp4", gt_by_file.get("Upper_1_165153_9c7548.mp4"), None, 12.0)
-            self.assertEqual(tier_neg, "confirmed_negative")
-            tier_pos, *_ = etd.classify_labeled_clip("Upper_1_165153_d9ad01.mp4", gt_by_file.get("Upper_1_165153_d9ad01.mp4"), None, 12.0)
-            self.assertIsNone(tier_pos)
-
-            # Undo restores pending
-            r3 = tc.post("/api/clips/audits/triage-nonlifts/decide", json={
-                "date": "2026-12-02", "fileName": "Upper_1_165153_9c7548.mp4", "action": "undo"
-            }).get_json()
-            self.assertTrue(r3["ok"])
-            self.assertEqual(r3["pendingCount"], 1)
 
             # 2. nightly_voice_audit.detect_workout_windows strictly ignores stray non-strength voice_events & cardio sessions
             logs_dir = tmp / "logs"

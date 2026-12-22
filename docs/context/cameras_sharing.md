@@ -19,3 +19,4 @@
 - No `Test Cam` button in Phone Settings (`6afc48a4`).
 - Never sync compare clips to raw `0:00` without independent biomechanical alignment (`v0.155`).
 - Retired `Smith Wide` everywhere (`config.json`, masks, 70 local + 71 Drive clips, UI toggles, voice, IDB migration): redundant right-shifted `Rack Cam` virtual crop with rack upright obstruction; `Smith Cam` frames `Pull-Up` cleanly and `Rack Cam` (`32–78%`) already covers `DB Lateral Raise` (`50–74%`).
+- Retired & deleted `LiftTemporalNet` ONNX pipeline (`export_temporal_dataset.py`, `train_lift_temporal.py`, `test_temporal_pipeline.py`, Colab notebook, `S:\ArmoryCam\training\`, `S:\ArmoryCam\models\lift_temporal.*`, and the `/clip-audit` Non-Lift Triage Queue): calibrated `lift_detector.py` + `pose_profiles.json` beat both `v1` and `v2` on unbiased OOF misses (`0/43` vs `4/43`), start/end MAE (`2.48s/2.42s` vs `3.03s/3.73s`), and confirmed non-lift rejection (`8/9` vs `7/9`).

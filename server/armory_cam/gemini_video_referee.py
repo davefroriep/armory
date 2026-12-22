@@ -33,7 +33,6 @@ _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
-import export_temporal_dataset as etd  # noqa: E402
 import gemini_vision_triage as gvt  # noqa: E402
 
 DEFAULT_ROOT = Path(r"S:\ArmoryCam")
@@ -280,7 +279,7 @@ def _make_clip_record(
 
 def select_pilot_clips(root: Path) -> list[dict[str, Any]]:
     """Select the exact same 15 pilot clips as the 360p2 run for apples-to-apples comparison."""
-    gt_by_file = etd.load_ground_truth_by_file(root)
+    gt_by_file = gvt._load_ground_truth_by_file(root)
     mp4s, index_rows, five_still = _load_clip_meta(root)
 
     prev_pilot = root / "audits" / "gemini_video_referee_pilot.json"
@@ -316,7 +315,7 @@ def select_pilot_clips(root: Path) -> list[dict[str, Any]]:
 
 def select_date_clips(root: Path, target_date: str) -> list[dict[str, Any]]:
     """Select all human-reviewed GT clips from a specific workout date (e.g. 2026-12-18)."""
-    gt_by_file = etd.load_ground_truth_by_file(root)
+    gt_by_file = gvt._load_ground_truth_by_file(root)
     mp4s, index_rows, five_still = _load_clip_meta(root)
     picks: list[dict[str, Any]] = []
     for fn, gt in sorted(gt_by_file.items()):
