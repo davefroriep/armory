@@ -399,6 +399,7 @@ export function resolveDayZoom(args: {
   const curStep = proj.find((p) => p.status === 'current');
   const week = associatedStep?.step.week
     ?? curStep?.step.week
+    ?? proj[proj.length - 1]?.step.week
     ?? PHASE1_PLAN.steps[PHASE1_PLAN.steps.length - 1]?.week
     ?? 1;
 

@@ -1,8 +1,8 @@
 import { Emitter } from '../emitter';
 import {
-  appendScheduleEvents, isPlanExternalId, modalityOf, parseExtraKey, parseSlotKey, projectPlan,
-  reconcileQueue, slotKey, todayItemsFromQueue,
-  type ExtraWorkout, type ExtraWorkoutItem, type LocalTodayItem, type PlanStep,
+  PHASE1_DISNEY_10K_PLAN, PHASE1_PLAN, appendScheduleEvents, isPlanExternalId, modalityOf, parseExtraKey,
+  parseSlotKey, projectPlan, reconcileQueue, slotKey, todayItemsFromQueue,
+  type ExtraWorkout, type ExtraWorkoutItem, type LocalTodayItem, type PlanStep, type PlanStepOverride,
   type QueueState, type RollingPlan, type ScheduleEvent, type ScheduleEventAction,
 } from '../domain/plan';
 import { activePlan, getSettings, settingsChanged, updateSettings } from '../store/settings';
@@ -15,6 +15,7 @@ export type TodayItem = LocalTodayItem;
 export type CalendarStatus = 'nokey' | 'loading' | 'ok' | 'error';
 
 const LEGACY_CLEANUP_KEY = 'armory.cleanup_staged_events.v1';
+export const MIG_2026_12_21_DISNEY_10K_KEY = 'armory.mig.disney10k_holiday_compress.v1';
 const REPAIR_2026_12_05_Z2_KEY = 'armory.repair_2026_12_05_z2_v1';
 const REPAIR_2026_12_05_Z2_SAMPLES_KEY = 'armory.repair_2026_12_05_z2_samples_v1';
 const REPAIR_2026_12_06_RUCK_KEY = 'armory.repair_2026_12_06_ruck_v1';
@@ -150,6 +151,50 @@ export function build20261206RuckRepair(existingSamples: readonly Sample[]): Dec
   };
 }
 
+/**
+ * Pure one-time migration for the Dec 21 colonoscopy → Fri Jan 8 Disney 10K finish:
+ * switches an active `phase1` queue (Steps 25–31, before Step 31 diverges) onto the
+ * 42-step `phase1-disney10k` plan, clears stale `phase1` step overrides >= 26 so old
+ * indices cannot clobber the compressed steps, and stages Step 26 for Tue Dec 22 if
+ * opened on Mon Dec 21.
+ */
+export function build20261221Disney10kMigration(args: {
+  queue: QueueState;
+  planStepOverrides?: Record<number, PlanStepOverride>;
+  today: string;
+}): { queue: QueueState; planStepOverrides: Record<number, PlanStepOverride>; migrated: boolean } {
+  const { queue, today } = args;
+  const overrides = args.planStepOverrides ?? {};
+  if (today > '2027-01-08') {
+    return { queue, planStepOverrides: overrides, migrated: false };
+  }
+  if (queue.planId !== PHASE1_PLAN.id) {
+    return { queue, planStepOverrides: overrides, migrated: false };
+  }
+  if (queue.stepIndex < 25 || queue.stepIndex > 31 || (queue.stepIndex === 31 && queue.completedSlots.length > 0)) {
+    return { queue, planStepOverrides: overrides, migrated: false };
+  }
+
+  const nextOverrides: Record<number, PlanStepOverride> = {};
+  for (const [k, ov] of Object.entries(overrides)) {
+    const idx = Number(k);
+    if (Number.isInteger(idx) && idx >= 0 && idx < 26) {
+      nextOverrides[idx] = ov;
+    }
+  }
+
+  const stageTueDec22 = today <= '2026-12-21' && queue.stepIndex === 26 && queue.completedSlots.length === 0;
+  const nextExtras = stageTueDec22 && Array.isArray(queue.extras)
+    ? queue.extras.map((x) => (!x.doneDate && !x.skippedDate && x.date <= '2026-12-21' ? { ...x, date: '2026-12-22' } : x))
+    : queue.extras;
+  const nextQueue: QueueState = {
+    ...queue,
+    planId: PHASE1_DISNEY_10K_PLAN.id,
+    ...(stageTueDec22 ? { stagedDate: '2026-12-22', ...(nextExtras ? { extras: nextExtras } : {}) } : {}),
+  };
+  return { queue: nextQueue, planStepOverrides: nextOverrides, migrated: true };
+}
+
 export const localDate = (d = new Date()): string =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
@@ -186,6 +231,7 @@ class Calendar {
   }
 
   constructor() {
+    this.migrate20261221Disney10k();
     this.repair20261205DoubledZ2();
     this.repair20261206Ruck();
     this.syncLocalState();
@@ -962,6 +1008,24 @@ class Calendar {
     } catch {
       /* retry on next online refresh */
     }
+  }
+
+  /** One-time local migration: upgrades active Phase 1 queue onto the 42-step holiday-compressed Disney 10K schedule. */
+  private migrate20261221Disney10k(): void {
+    if (typeof localStorage === 'undefined' || localStorage.getItem(MIG_2026_12_21_DISNEY_10K_KEY)) return;
+    const s = getSettings();
+    const res = build20261221Disney10kMigration({
+      queue: s.queue,
+      planStepOverrides: s.planStepOverrides,
+      today: localDate(),
+    });
+    if (res.migrated) {
+      updateSettings({
+        queue: res.queue,
+        planStepOverrides: res.planStepOverrides,
+      });
+    }
+    localStorage.setItem(MIG_2026_12_21_DISNEY_10K_KEY, '1');
   }
 
   /** One-time local repair: upgrades Dec 6 indoor ruck (`mxcjwdhp3tgh`) to T101 console telemetry + Intervals `i219307885`. */

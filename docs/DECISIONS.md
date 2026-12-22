@@ -292,6 +292,9 @@
 
 - ✅ **D055** (2026-12-17) **Per-slot completion dates & partial-day carry-over rollover** — Track per-slot completion dates on the active step (completedSlotDates + scheduleLog fallback) instead of falling back to today on rollover, and automatically move overdue unfinished slots from a partially-resolved step into carryOver for today while advancing stepIndex to today's next step (respecting restDay, full-day misses, and explicit Push to tomorrow).
   - Evidence: 379/379 vitest tests pass; 2-pass Playwright dogfood on live Dec 17 backup self-heals step 22->23 with 22:1 carryOver and zero Upper 2 ghosting
+- ✅ **D114** (2026-12-21) **Holiday-compressed 42-step Disney 10K schedule (phase1-disney10k) keeping Sunday rest days** — Added PHASE1_DISNEY_10K_PLAN (42 steps, preserving Steps 0-25 identically) and one-time migration build20261221Disney10kMigration() so Dave resumes post-colonoscopy on Tue Dec 22, keeps Sun Dec 27 & Sun Jan 3 full rest days (restDay=0), folds Wk 6 Upper 1 + Peak 48m (Mon Dec 28) and Wk 7 Lower 2 Taper + Dress 35m (Mon Jan 4) into AM/PM two-a-days with zero dropped workouts, clears stale phase1 planStepOverrides >= 26, and lands Disney 10K cleanly on Fri Jan 8, 2027.
+  - Evidence: 391/391 vitest pass; 2-pass 360px Playwright dogfood on live Dec 19 backup confirms 0 errors, Step 26 Tue Dec 22 -> Step 41 Fri Jan 8, >=2d run spacing, 4d lower taper before race
+  - Files: src/domain/plan.ts, src/intervals/calendar.ts, src/ui/dayZoom.ts, tests/plan.test.ts
 
 ## server
 

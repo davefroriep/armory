@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
-  PHASE1_PLAN, UPPER1_FINISH_ITEMS, activityMatchesSlot, buildWeekGlimpse, defaultQueueState, fmtWeekSpan,
-  isLiftItem, modalityOf, projectPlan, reconcileQueue, slotKey, sortStripModalities, todayItemsFromQueue,
-  type ExtraWorkout, type StripModality, type WeekDayCell,
+  PHASE1_DISNEY_10K_PLAN, PHASE1_PLAN, UPPER1_FINISH_ITEMS, activityMatchesSlot, applyPlanOverrides,
+  buildWeekGlimpse, defaultQueueState, fmtWeekSpan, isLiftItem, modalityOf, planById, projectPlan,
+  reconcileQueue, shiftYmd, slotKey, sortStripModalities, todayItemsFromQueue,
+  type ExtraWorkout, type PlanStepOverride, type StripModality, type WeekDayCell,
 } from '../src/domain/plan';
+import { programById } from '../src/domain/programs';
+import { build20261221Disney10kMigration } from '../src/intervals/calendar';
+import { PHASE1_ROUTINES, matchRoutineByTitle } from '../src/lifts/seed';
 import { EQUIPMENT_LABEL, type Equipment, type WorkoutMeta } from '../src/types';
 import { groupDayLogs, renderCompletedCardioSlot, renderDayZoomCard, resolveDayZoom, todayCompletedItems } from '../src/ui/dayZoom';
 import { weekStripCard } from '../src/ui/chrome';
@@ -867,5 +871,193 @@ describe('local rolling schedule & queue reconciliation', () => {
     const proj = projectPlan(PHASE1_PLAN, arrived.nextState, '2026-11-23', 0);
     expect(proj[7].slotStates).toEqual(['done', 'pending']);
     expect(proj[7].slotDates).toEqual(['2026-11-20', '2026-11-23']);
+  });
+
+  it('PHASE1_DISNEY_10K_PLAN preserves Steps 0–25, keeps Sun rest days, and lands Disney 10K on Fri Jan 8, 2027', () => {
+    const plan = planById('phase1-disney10k');
+    expect(plan).toBe(PHASE1_DISNEY_10K_PLAN);
+    expect(plan.steps).toHaveLength(42);
+    expect(PHASE1_PLAN.steps).toHaveLength(44);
+
+    // Steps 0..25 match PHASE1_PLAN identically so completed history stays 1:1
+    for (let i = 0; i < 26; i++) {
+      expect(plan.steps[i]).toEqual(PHASE1_PLAN.steps[i]);
+    }
+
+    // Every strength slot resolves to a real Phase 1 routine, and every cardio slot resolves to a valid program
+    for (const st of plan.steps.slice(26)) {
+      for (const sl of st.slots) {
+        if (isLiftItem(sl)) {
+          expect(matchRoutineByTitle(sl.name, PHASE1_ROUTINES)).toBeTruthy();
+        } else {
+          expect(programById(sl.programId)).toBeTruthy();
+        }
+      }
+    }
+
+    // Zero Ruck & Spin Z2 from Step 17 onward; Z5 = 1x/wk in Wks 4–6 and 0 in Wks 7–8
+    const tail = plan.steps.slice(17);
+    expect(tail.some((st) => st.slots.some((sl) => sl.programId === 'ruck'))).toBe(false);
+    expect(tail.some((st) => st.slots.some((sl) => sl.equipment === 'spin'))).toBe(false);
+    for (const wk of [4, 5, 6]) {
+      const z5 = plan.steps.filter((s) => s.week === wk).reduce((n, s) => n + s.slots.filter((sl) => sl.equipment === 'airbike').length, 0);
+      expect(z5).toBe(1);
+    }
+    for (const wk of [7, 8]) {
+      const z5 = plan.steps.filter((s) => s.week === wk).reduce((n, s) => n + s.slots.filter((sl) => sl.equipment === 'airbike').length, 0);
+      expect(z5).toBe(0);
+    }
+
+    const proj = projectPlan(
+      plan,
+      { ...defaultQueueState(), planId: plan.id, stepIndex: 26, stagedDate: '2026-12-22' },
+      '2026-12-21',
+      0,
+    );
+
+    const expectedDates: Record<number, string> = {
+      26: '2026-12-22', // Tue — Galloway 2:1 Long (40m)
+      27: '2026-12-23', // Wed — Lower 2
+      28: '2026-12-24', // Thu — Upper 2 + Galloway 2:1 (30m)
+      29: '2026-12-25', // Fri — AirBike Z5 4x4
+      30: '2026-12-26', // Sat — Lower 1 + Galloway 3:1 (25m)
+      // Sun Dec 27 = REST
+      31: '2026-12-28', // Mon — Upper 1 + Galloway 3:1 Peak (48m)
+      32: '2026-12-29', // Tue — Lower 2
+      33: '2026-12-30', // Wed — Upper 2 + Galloway 3:1 (30m)
+      34: '2026-12-31', // Thu — AirBike Z5 5x3
+      35: '2027-01-01', // Fri — Lower 1 (Taper) + Galloway 4:1 Test (25m)
+      36: '2027-01-02', // Sat — Upper 1
+      // Sun Jan 3 = REST
+      37: '2027-01-04', // Mon — Lower 2 (Taper) + Galloway 4:1 Dress (35m)
+      38: '2027-01-05', // Tue — Upper 2
+      39: '2027-01-06', // Wed — Galloway 3:1 Shakeout (20m)
+      40: '2027-01-07', // Thu — Pre-Race Walk / Shakeout (15m)
+      41: '2027-01-08', // Fri — Disney 10K Race Day
+    };
+    for (const [idxStr, ymd] of Object.entries(expectedDates)) {
+      expect(proj[Number(idxStr)].date).toBe(ymd);
+    }
+    expect(proj[41].step.slots[0].programId).toBe('tread-disney-10k');
+
+    // Every Galloway run from Step 26 through Race Day has >= 2 calendar days spacing
+    const runDates = proj
+      .slice(26)
+      .filter((p) => p.step.slots.some((sl) => (sl.programId ?? '').startsWith('tread-galloway-') || sl.programId === 'tread-disney-10k'))
+      .map((p) => p.date!);
+    expect(runDates).toEqual([
+      '2026-12-22', '2026-12-24', '2026-12-26', '2026-12-28',
+      '2026-12-30', '2027-01-01', '2027-01-04', '2027-01-06', '2027-01-08',
+    ]);
+    for (let i = 1; i < runDates.length; i++) {
+      const d0 = new Date(runDates[i - 1] + 'T00:00:00Z').getTime();
+      const d1 = new Date(runDates[i] + 'T00:00:00Z').getTime();
+      expect((d1 - d0) / 86_400_000).toBeGreaterThanOrEqual(2);
+    }
+  });
+
+  it('build20261221Disney10kMigration upgrades live Dec 19 phone state, clears stale overrides >= 26, and respects guard rails', () => {
+    const staleOverrides: Record<number, PlanStepOverride> = {
+      24: { slots: PHASE1_PLAN.steps[24].slots },
+      26: { slots: PHASE1_PLAN.steps[26].slots },
+      32: { slots: PHASE1_PLAN.steps[32].slots },
+      38: { slots: PHASE1_PLAN.steps[38].slots },
+      41: { slots: PHASE1_PLAN.steps[41].slots }, // Old phase1 Step 41 was Shakeout 20m — MUST NOT clobber new Step 41 Disney 10K!
+    };
+    const liveQueue = {
+      ...defaultQueueState(),
+      planId: 'phase1',
+      stepIndex: 26,
+      completedSlots: [],
+      stagedDate: '2026-12-21',
+      extras: [{
+        id: 'makeup-mxtl2dmxafzzh',
+        name: 'Lower 1 (Finish)',
+        date: '2026-12-19',
+        equipment: 'strength' as const,
+        seconds: 1080,
+        description: 'Remaining from Lower 1: Standing Calf Raise (3) · Leg machine sit up (3)',
+      }],
+    };
+
+    // Opened Mon Dec 21 (colonoscopy day): stages Tue Dec 22 so Mon Dec 21 stays completely clear
+    const mon = build20261221Disney10kMigration({ queue: liveQueue, planStepOverrides: staleOverrides, today: '2026-12-21' });
+    expect(mon.migrated).toBe(true);
+    expect(mon.queue.planId).toBe('phase1-disney10k');
+    expect(mon.queue.stagedDate).toBe('2026-12-22');
+    expect(mon.queue.extras?.[0].date).toBe('2026-12-22');
+    expect(Object.keys(mon.planStepOverrides)).toEqual(['24']);
+
+    const resolvedPlan = applyPlanOverrides(planById(mon.queue.planId), mon.planStepOverrides);
+    expect(resolvedPlan.steps[41].slots[0].programId).toBe('tread-disney-10k');
+    expect(todayItemsFromQueue(resolvedPlan, mon.queue, '2026-12-21')).toEqual([]);
+    expect(todayItemsFromQueue(resolvedPlan, mon.queue, '2026-12-22').map((x) => x.planSlot)).toEqual([
+      'extra:makeup-mxtl2dmxafzzh',
+      '26:0',
+    ]);
+
+    // Opened Tue Dec 22: migrates without pushing stagedDate forward
+    const tue = build20261221Disney10kMigration({ queue: liveQueue, planStepOverrides: staleOverrides, today: '2026-12-22' });
+    expect(tue.migrated).toBe(true);
+    expect(tue.queue.planId).toBe('phase1-disney10k');
+    expect(tue.queue.stagedDate).toBe('2026-12-21');
+
+    // Opened Sat Dec 26 at stepIndex 30 (still identical history): migrates cleanly
+    const sat = build20261221Disney10kMigration({
+      queue: { ...liveQueue, stepIndex: 30, stagedDate: '2026-12-26' },
+      planStepOverrides: staleOverrides,
+      today: '2026-12-26',
+    });
+    expect(sat.migrated).toBe(true);
+    expect(sat.queue.stepIndex).toBe(30);
+
+    // Guard rails: fresh install, already migrated, partial Step 31, and post-race date are no-ops
+    expect(build20261221Disney10kMigration({ queue: defaultQueueState(), today: '2026-12-21' }).migrated).toBe(false);
+    expect(build20261221Disney10kMigration({ queue: mon.queue, today: '2026-12-21' }).migrated).toBe(false);
+    expect(build20261221Disney10kMigration({ queue: { ...liveQueue, stepIndex: 31, completedSlots: [0] }, today: '2026-12-28' }).migrated).toBe(false);
+    expect(build20261221Disney10kMigration({ queue: liveQueue, today: '2027-01-09' }).migrated).toBe(false);
+  });
+
+  it('walks day-by-day from Mon Dec 21 through Fri Jan 8 completing every slot with zero pushes or rollovers', () => {
+    const mig = build20261221Disney10kMigration({
+      queue: { ...defaultQueueState(), planId: 'phase1', stepIndex: 26, completedSlots: [], stagedDate: '2026-12-21' },
+      planStepOverrides: { 41: { slots: PHASE1_PLAN.steps[41].slots } },
+      today: '2026-12-21',
+    });
+    const plan = applyPlanOverrides(planById(mig.queue.planId), mig.planStepOverrides);
+    let q = mig.queue;
+    const completedByDate: Record<string, string[]> = {};
+
+    for (let d = '2026-12-21'; d <= '2027-01-08'; d = shiftYmd(d, 1)) {
+      const tmrw = shiftYmd(d, 1);
+      q = reconcileQueue({ plan, state: q, activities: [], today: d, tomorrow: tmrw, restDay: 0 }).nextState;
+      const items = todayItemsFromQueue(plan, q, d);
+      if (d === '2026-12-21' || d === '2026-12-27' || d === '2027-01-03') {
+        expect(items).toEqual([]);
+        continue;
+      }
+      expect(items.length).toBeGreaterThanOrEqual(1);
+      completedByDate[d] = items.map((it) => it.slot.name);
+      const doneIndices = items.map((it) => it.slotIndex);
+      const doneDates: Record<number, string> = {};
+      for (const si of doneIndices) doneDates[si] = d;
+      q = reconcileQueue({
+        plan,
+        state: { ...q, completedSlots: doneIndices, completedSlotDates: doneDates },
+        activities: [],
+        today: d,
+        tomorrow: tmrw,
+        restDay: 0,
+      }).nextState;
+    }
+
+    expect(q.stepIndex).toBe(42);
+    expect(q.stagedDate).toBeNull();
+    expect(completedByDate['2026-12-22']).toEqual(['Galloway 2:1 Long (40m)']);
+    expect(completedByDate['2026-12-28']).toEqual(['Strength Train — Wk 6 · Day 2 Upper 1', 'Galloway 3:1 Peak (48m)']);
+    expect(completedByDate['2027-01-04']).toEqual(['Strength Train — Wk 7 · Day 3 Lower 2', 'Galloway 4:1 Dress (35m)']);
+    expect(completedByDate['2027-01-07']).toEqual(['Free Run / Walk (15m)']);
+    expect(completedByDate['2027-01-08']).toEqual(['Disney 10K Race (4:1)']);
+    expect((q.scheduleLog ?? []).filter((e) => e.action === 'missed_rollover')).toEqual([]);
   });
 });
