@@ -1498,7 +1498,12 @@ function renderActivePills(eff){
 /* ---------- Photo Cards & Chronological Month Headers ---------- */
 function buildPlaceJumpQuery(it){
   if (!it) return '';
-  if (it.place_source === 'saved_place' && it.venue_name) return it.venue_name;
+  if (it.place_source === 'saved_place' && it.venue_name){
+    const vn = it.venue_name.trim();
+    const ct = (it.place_city || '').trim();
+    if (vn.toLowerCase() === 'home' || !ct || vn.toLowerCase().includes(ct.toLowerCase())) return vn;
+    return `${vn} ${ct}`;
+  }
   const primary = (it.venue_name || it.street_name || '').trim();
   const city = (it.place_city || '').trim();
   if (primary && city && !primary.toLowerCase().includes(city.toLowerCase())) return `${primary} ${city}`;
