@@ -1,81 +1,62 @@
-# ArmoryClicker Polar Soap-Bar Pod — Master Engineering Spec (`Rev v7.5.8` +X Short-Side Mic U-Trench + Straight Belly-to-Foot Diagonal Arms + Midsection Nubs, FW `Rev v3.6.2`)
+# ArmoryClicker Polar Soap-Bar Pod — Master Engineering Spec (`Rev v8.0` Dual-Handed `v8r` Right-Chest & `v8l` Left-Chest, FW `Rev v3.6.2`)
 
-> **Flash Studio Quick-Browse Folder (Pure Printable STEPs Only):** [N:\Documents\Antigravity\Armory Clicker](file:///N:/Documents/Antigravity/Armory%20Clicker) (`armoryclicker_v7_base.step`, `armoryclicker_v7_lid.step`, optional 5-min `armoryclicker_support_peel_test.step`)  
-> **Interactive Visual Inspector (`DRC 43`, 8 Views w/ 4× Real-Metal Macro):** [armoryclicker_v7_inspector.html](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/armoryclicker_v7_inspector.html)  
-> **Interactive Open-Bench Build & Wiring Guide (`DRC 45`):** [armoryclicker_v7_wiring_guide.html](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/armoryclicker_v7_wiring_guide.html) | [v758_populated_bench.png](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/v758_populated_bench.png) | [v758_discrete_macro.png](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/v758_discrete_macro.png)  
-> **Gate 5 BRep Visuals:** [v758_brep_3d.png](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/v758_brep_3d.png) | [v758_internal_mechanics.png](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/v758_internal_mechanics.png) | [pcb_r2_brep_3d.png](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/pcb_r2_brep_3d.png) | [pcb_r2_internal_mechanics.png](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/pcb_r2_internal_mechanics.png)  
-> **Archives:** `v4.4` (`archive_v4/`), `v5.3` (`archive_v5/`), `v6.0` (`archive_v6/`), legacy chip-down `vX` (`archive_vx/`).  
+> **Flash Studio Quick-Browse Folder (Pure Printable STEPs Only):** [N:\Documents\Antigravity\Armory Clicker](file:///N:/Documents/Antigravity/Armory%20Clicker) (`armoryclicker_v8r_base.step`, `armoryclicker_v8r_lid.step`, `armoryclicker_v8l_base.step`, `armoryclicker_v8l_lid.step`, optional 5-min `armoryclicker_support_peel_test.step`, plus archived `v7` files)  
+> **Interactive Visual Inspector (`DRC 43`, 8 Views w/ 4× Real-Metal Macro):** [armoryclicker_v8_inspector.html](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/armoryclicker_v8_inspector.html)  
+> **Interactive Dual-Handed Open-Bench Build & Wiring Guide (`DRC 45`):** [armoryclicker_v8_wiring_guide.html](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/armoryclicker_v8_wiring_guide.html) | [v8_populated_bench.png](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/v8_populated_bench.png) | [v8_discrete_macro.png](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/v8_discrete_macro.png)  
+> **Gate 5 BRep Visuals:** [v8r_brep_3d.png](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/v8r_brep_3d.png) | [v8r_internal_mechanics.png](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/v8r_internal_mechanics.png) | [v8l_brep_3d.png](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/v8l_brep_3d.png) | [v8l_internal_mechanics.png](file:///C:/Users/davef/.gemini/antigravity/brain/2a11fd21-5022-47e8-9ccf-3ab88dc8e9eb/v8l_internal_mechanics.png)  
+> **Archives:** `v4.4` (`archive_v4/`), `v5.3` (`archive_v5/`), `v6.0` (`archive_v6/`), legacy chip-down `vX` (`archive_vx/`), prior `v7.5.8` (`build_armoryclicker_v7_cad.py`).  
 > **Live Context:** [clicker.md](../../docs/context/clicker.md) and `python scripts/catalog.py search clicker`.
 
 ## Executive Summary
 
-Following a first-principles bottom-up redesign (after `v5.2`/`v6.0` revealed that cramming `~1,765 mm²` of hand-wired parts into the legacy `1,304 mm²` `v1–v4` clamshell forced 3-layer stacking, lid wires, upside-down moving `SW1`, and starved paddle clearance), this revision maintains **one print-ready winged smooth-lid hand-wired build (`v7.5.8`)** and **one parked JLCPCB carrier build (`vX-C6`, queued for `Rev 3` wings)**:
+**`ArmoryClicker Rev v8.0` (`v8r` Right Chest & `v8l` Left Chest)** upgrades the proven `v7.5.8` winged convex-crown chassis (`63.00 × 41.00 mm` box, `77.20 mm` wing-to-wing × `12.50 mm` thick) into a matched **left-chest and right-chest pair** where **USB-C ALWAYS points straight DOWN (`-Y`)** to shed sweat by gravity and the **100% open-top uncollapsible `2.40 × 1.50 mm` mic U-trench ALWAYS exits the TOP-INNER short side facing the Polar H10 sternum sensor** (`+X` at `Y = +9.10` on `v8r`, `-X` at `Y = +9.10` on `v8l`). Both pods run the exact same unchanged `FW Rev v3.6.2` firmware.
 
-1. **`ArmoryClicker v7.5.8` — Print-Ready Smooth-Lid Winged Convex-Crown Hand-Wired (`63.00 × 41.00 mm` box, `77.20 mm` wing-to-wing × `12.50 mm` thick):**
-   - **Straight Belly-to-Foot Diagonal Wing Arms w/ `R = 2.50 mm` Foot Radius & `5.41 mm` Clip Throat (`v7.5.8`):** Dropped `1.00 mm` from the diagonal Polar clip opening (`6.41 → 5.41 mm`, verified with a rigid `5.20 × 32.00 × 20.00 mm` clip sweep @ `35°`, `0.000000 mm³` collision) via `SLOT_X = 4.30 mm` (`77.20 mm` wing-to-wing) + `BEVEL_X = 1.10 mm`. Swept the arm underside in ONE clean `22.0°` straight diagonal from the pod belly `(+4.50, 3.35)` straight down to the flat crossbar foot `(-3.80, 0.00)` with a smooth **`R = 2.50 mm` transition radius** (plus `R = 3.60 mm` outer wing corners and `0.55 mm` skin bevels) — eliminating both the backside nub (`v7.5.6`) and the root hollow (`v7.5.7`) while peaking at **`16.5 mm²` (`3.92 mm` thick)** right at the body face (`~11×` stiffer than snapped `v7.5.4`).
-   - **90° Spun `+X` Short-Side Open-Top Uncollapsible Mic U-Trench (`v7.5.7` — Clears Overhanging Pec, Compatible w/ Existing `v7.5.1` Smooth Lid!):** Rotated the 100% open-top `2.40 × 1.50 mm` acoustic U-trench `90°` to exit straight out the `+X` short end (`X = 63.00, Y = -9.60, Z = 4.65..5.80` = `1.3+ mm` above the Polar strap and completely clear of overhanging pecs). Zero printed roof or bridging anywhere — flat bottom of `INMP441` PCB (`Z = 6.15 mm`, `+0.76 mm` below pressed paddle) caps the trench inside the cup between twin `1.20 mm` sealing walls, and the existing smooth Lid `+X` wall caps the outer mouth at `Z = 5.80 mm`. `+X` snap tongue is notched cleanly across the `2.40 mm` trench (`Y = -10.80..-8.40`, retaining a solid `3.70 × 1.30 mm` south alignment guide), secondary `WS`/`SCK` wire slot moves to the wide-open south (`-Y`) rim, and the `-Y` front wall becomes 100% solid.
-   - **Midsection Body-Cradle Nubs, Open Solder Bays & `R3`/`SW1-G` Insulating Barrier (`v7.5.4` + `DRC 46`):** Replaced full-length solder-blocking walls with **10 short `1.15 mm`-tall midsection body nubs** cradling generous max-spec footprints (`Q1` `5.35 × 5.35 mm`, `D1` `3.30 mm` lane on `3.75 mm` span clearing `Y = 17.50`, `R1–R3` `2.65 mm` lanes, centered `BAT+` keeper @ `Y = 16.50` = `1.00 mm` clear of north snap tongue, `GND` keeper @ `Y = 7.60`) so every component stays put for gluing while leaving **`>= 2.0–2.7 mm` open iron clearance at every joint (`B1–B3, G1–G4, M1–M2, A0, H1`)**. Added a solid **`1.00 × 1.50 mm` PETG insulating barrier** physically isolating `R3-R` from `SW1` top-left `GND` leg (`Y = 5.05`).
-   - **100% Grounded `XIAO` Backstop (`0` Floating Cantilevers) & Thickened `SW1` Cradle:** Split the `0.30 mm` under-`XIAO` trough at `Y = 2.625` so it passes through the backstop ONLY inside the `X = 31.20..37.20` wire arch, grounding both pillars solid (`0` floating interior overhangs verified by hardened Gate 4). Thickened `SW1` east wall to `1.50 mm` with twin `0.60 mm`-deep × `1.80 mm`-wide east leg-knee reliefs (`Y = 5.05 / 0.55`).
-   - **Honest size tradeoff vs. `v6.0` (`48.80 × 38.60 × 14.10 mm` box, `66.90 mm` wings):** The pod box is **`63.0 × 41.0 mm`** (`+37%` face area / `+22%` volume) and **`77.20 mm` wing-to-wing** (`+10.3 mm` wider than `v6.0`), traded explicitly to make the pod **`1.60 mm` thinner**, keep 100% of hand-wired electronics single-layer in the Base with zero lid wires, and clear the Polar H10 strap end clip cleanly without weak split bars.
-   - **Gentle Convex Haptic Crown (`+0.00 mm` added height):** A `16.0 mm`-wide flat center plateau (`Z = 2.80 mm`, **`1.20 mm` gap** above `1.60 mm` bars = `~69%` of `1.75 mm` silicone strap) concentrates clamping pressure squarely onto the **`1034` motor's `0.60 mm` solid chest floor**, then arcs smoothly (`R = 330.5 mm`, `< 2°`) up to **`Z = 3.50 mm` (`1.90 mm` gap = `109%` of strap)** at the wing slots for zero strap kinking.
-   - **All `v7.4` Print-Audit Fixes Retained:** True `DRC 10` slotted `0.46 mm` cantilever side snaps (`Check 8g-snap` PASS, `1.20 mm` Lid wall, relocated `-X` pry dimple `Y = -12.5..-6.5`), `1.90 mm` flush `-Y` USB-C wall (`~0.75 mm` recess, `11.6 × 4.20 mm` 1-pc port, `2.20 mm` front corners), deepened `1.30 mm` under-`XIAO` trough (`0.90 mm` floor), and `0.36 mm` `SW1` free travel (`2.05 mm` RF gap).
-
-2. **`ArmoryClicker vX-C6` JLCPCB Carrier — PARKED (Deferred Update Queue Before Printing Enclosure):**
-   - **0-DRC Carrier PCB (`jlcpcb_c6_carrier/jlcpcb_output/{gerbers.zip,bom_jlcpcb.csv,cpl_jlcpcb.csv}`):** Untouched & ready to order (`40.72 × 36.00 × 0.80 mm`, 9 SMT parts = 7 Basic + `MSM261S4030H0R`, only 4 wires Dave solders).
-   - **WARNING — Do NOT print `vX-C6 Rev 2` enclosure as-is!** Its tucked-under `1.40 mm` strap tunnels cannot pass the `6.00 mm` Polar end clip. If we un-park `vX-C6` into **`Rev 3`**, apply these 6 exact updates from `v7.4`/`v7.5`:
-     1. Replace tucked-under bars with `v7.5` unbroken ski-tip side wings (`4.80 × 32.60 mm` slot + `2.00 mm × 45°` entry bevel = **`6.41 mm` diagonal clip throat**, **`65.2 mm` wing-to-wing** — narrower than `v5.2`!).
-     2. Add the `v7.5` gentle convex haptic crown (`1.20 mm` center gap under `1034` motor / `1.90 mm` at wing slots, `0.60 mm` flat motor floor).
-     3. Thin `-Y` USB-C wall from `2.70 → 1.90 mm` w/ concentric cavity corners (`~0.75 mm` USB-C recess for standard cable collars).
-     4. Upgrade side retention to `DRC 10` slotted `0.46 mm` cantilever snap tabs (`Check 8g-snap` PASS, `1.20 mm` Lid backing wall) + relocate `-X` pry dimple clear of the snap tab.
-     5. Bump `SW1` free travel from `0.20 → 0.35 mm` (`+0.25 mm` Lid height, `2.10 mm` RF gap).
-     6. Bump flush inlay `"PCB2"` → `"PCB3"` and run the 3D `6.20 × 32.0 mm` rigid clip sweep + Gate 4 `Check 8g-snap` & `Check 8i`.
-
-3. **Flash Studio Printing Presets (Adventurer 5M Pro — Restart Flash Studio Before Slicing):**
-   - **Filament Preset:** `PETG - Anti-Stringing` (updated for gentle low-layer overhang cooling).
-   - **Base (`P2`) & Optional 5-Min Peel Swatch Process Preset:** **`PETG - Strength Supports 0.20mm`** (prints upright at `Z = 0`; de-risked PETG bed-only support release over the `0.60 mm` motor floor + clean 1-piece PEI plate peel).
-   - **Smooth Lid (`P1`) Process Preset:** **`PETG - Strength 0.20mm`** (prints face-down at `Z = 0`, **100% support-free**, single color — **reuse your existing `v7.5.1` smooth Lid**, zero Lid reprint needed).
-
-4. **Haptic Timing Finding (`FW Rev v3.6.2`):** The `1034` coin ERM motor needs **`>= 150 ms` minimum** to spin up strongly (`150 ms` Single/Double/Triple tuned live via [ArmoryClicker Web UI](http://192.168.1.34/)).
+1. **Dual-Handed Chest Ergonomics (`v8r` Right Chest vs `v8l` Left Chest):**
+   - **`v8r` (Right Chest, left of Polar H10 looking at chest):** `USB-C` straight DOWN (`-Y`), top-inner `+X` open-top mic trench (`X = 63.00, Y = +9.10`), `526 mm²` (`21.2 × 24.8 mm`) inboard `+X` living-hinge paddle & upright stationary `SW1` (`6 mm` stem, `60%` lever sweet spot) beside the Polar H10, `LiPo` on the `-X` outboard side.
+   - **`v8l` (Left Chest, right of Polar H10 looking at chest):** Exact `Plane.YZ` mirror across `X = 31.50` — `USB-C` straight DOWN (`-Y`), top-inner `-X` open-top mic trench (`X = 0.00, Y = +9.10`), `526 mm²` inboard `-X` living-hinge paddle & `SW1` beside the Polar H10, `LiPo` on the `+X` outboard side.
+   - **Exact Non-Mirrored `XIAO` & `2N2222` Engineering:** Because `XIAO ESP32-C6` and `BOJACK 2N2222` cannot be mirrored, `v8r_lid` and `v8l_lid` each cut exact individual `0.40 mm` translucent PETG LED windows (`CHG1` & `D4`, separated from the paddle U-slot by a solid `1.41 mm` 4-perimeter PETG bridge — lids are side-specific, do not swap!). On `v8l`, opening the middle span (`Y = -15.60..+0.55`) of the `XIAO` side rail and widening the recessed `1.30 mm` under-`XIAO` wire trough (`Z = 3.70..5.00`) lets `D0–D5` bottom-pad leads glide flat straight underneath `XIAO` to Bay B, `SW1`, and `MK1` with zero wall collisions. On both sides, `Q1` sits **FLAT FACE UP, LEGS DOWN (`-Y`)** (`E-B-C` left-to-right), and `D1` sits vertically with its **silver `K` stripe AT THE BOTTOM** directly on `R1`'s wrapped `BAT+` rail.
+2. **All Proven `v7.5.8` Mechanical Upgrades Preserved Bit-for-Bit on Both Sides:**
+   - **Straight `22.0°` Belly-to-Foot Diagonal Wing Arms (`5.41 mm` Clip Throat):** `SLOT_X = 4.30 mm` + `BEVEL_X = 1.10 mm` (`77.20 mm` wing-to-wing), straight underside `(-3.80, 0.00) → (+4.50, 3.35)` w/ smooth `R = 2.50 mm` foot transition radius & `R = 3.60 mm` outer tips (`16` clean `Z=0` crossbar edges, `16.04 mm²` peak at body face, zero backside nub, zero hollow, zero S-curve; verified with rigid `5.20 × 32.0 × 20.0 mm` Polar clip sweep @ `35°`, `0.000 mm³` interference).
+   - **100% Open-Top Uncollapsible Mic U-Trench:** `2.40 × 1.50 mm` (`Z = 4.65..6.15 mm` @ `Y = +9.10`, `6.00 mm` clear south of upper wing arm, `1.3+ mm` above Polar strap, clear of overhanging pecs) with zero printed roof or bridging anywhere — capped flat by `INMP441` PCB underside (`Z = 6.15 mm`) inside the cup and the matching smooth Lid outer wall (`Z = 5.80 mm`).
+   - **Gentle Convex Haptic Crown & Wide-Open Dual Discrete Bays:** `1.20 mm` center gap on `0.60 mm` solid chest floor under `1034` motor (`100%` on the flat center plateau on both `v8r` and `v8l`) arcing gently to `1.90 mm` at wing slots. Short `1.15 mm` midsection body-cradle nubs (`0.90 mm` wide, `DRC 46` PASS, zero hairline slits) hold `Q1`/`R3` (Bay A top-center) and `D1`/`R1`/`R2` + wrapped `BAT+`/`GND` rails (Bay B bottom-inboard), plus grounded `XIAO` backstop (`0` floating interior overhangs) and `DRC 10` slotted `0.46 mm` cantilever snaps (`SNAP_TAB_CY = -1.50`, `4.55 mm` clear south of the top mic trench).
+3. **Flash Studio Printing Presets (Adventurer 5M Pro):**
+   - **Filament Preset:** `PETG - Anti-Stringing`
+   - **Base (`v8r_base` / `v8l_base`) & Optional 5-Min Peel Swatch:** **`PETG - Strength Supports 0.20mm`** (prints upright at `Z = 0`, bed-only supports).
+   - **Smooth Lid (`v8r_lid` / `v8l_lid`):** **`PETG - Strength 0.20mm`** (prints face-down at `Z = 0`, **100% support-free**, pure plastic with zero lid wires).
+4. **Parked `vX-C6` JLCPCB Carrier:** 0-DRC carrier PCB (`jlcpcb_c6_carrier/jlcpcb_output/`) remains parked on disk; do NOT print legacy `Rev 2` tucked-bar enclosure without first porting `v8` wings, convex crown, slotted snaps, and `1.90 mm` USB-C wall into `Rev 3`.
 
 ---
 
-## Bill of Materials (BOM) — `v7.0` Hand-Wired & `vX-C6 Rev 2` JLCPCB Carrier
+## Bill of Materials (BOM) — Per `v8r` or `v8l` Pod
 
 | Build | Ref | Component / LCSC | Qty | Inventory Box / Source |
 |---|---|---|---|---|
-| `v7.0` | `U1` | Seeed Studio XIAO ESP32-C6 | 1 | On Workbench (`FW Rev v3.6.2`) |
-| `v7.0` | `BT1` | `LP502030` `250 mAh` LiPo (`4.76 × 19.92 × 30.75 mm`) | 1 | On Workbench |
-| `v7.0` | `M1` | `1034` Coin ERM (`Ø10.0 × 3.40 mm`, `150 ms` min) | 1 | On Workbench |
-| `v7.0` | `MK1` | `INMP441` I2S MEMS Breakout (`Ø14.0 mm`, `L/R→GND`) | 1 | On Workbench (`audio-inmp441-i2s-mems-mic`) |
-| `v7.0` | `SW1` | `6×6 mm` DIP-4 Tactile Switch (**`6 mm` stem height**) | 1 | **Box 1** (`sw-tact-6x6-kit-200`, 20 pcs of 6 mm) |
-| `v7.0` | `Q1` | `BOJACK 2N2222` NPN (`TO-92`, bench `E-B-C` flat legs down) | 1 | On Workbench (`semi-bojack-2n2222-npn-200`) |
-| `v7.0` | `D1` | `SMA` `ES1J`/`M7` Diode (`DO-214AC`, Black=`K` @ `~0.55 V`) | 1 | On Workbench (`semi-sma-diode-kit-200`) |
-| `v7.0` | `R1,R2,R3` | `2× 220 kΩ`, `1× 330 Ω` `1/4 W` Metal Film Resistors | 3 | On Workbench (`res-allecin-025w-50val-kit`) |
-| `v7.3` | `Wire` | `30 AWG` FEP + `28 AWG` enamel (ZERO separate bus wire needed — `R1`/`R2` own legs!) | — | On Workbench (`wire-striveday-30awg-fep`, `wire-bntechgo-28awg-magnet`) |
-| `v7.5.8` | `P1,P2` | `models/armoryclicker_v7_{lid,base}.step` + optional `armoryclicker_support_peel_test.step` (mirrored to `N:\Documents\Antigravity\Armory Clicker\`) | 2 | Print (`PETG - Anti-Stringing` + `PETG - Strength Supports 0.20mm` Base / reuse `v7.5.1` Smooth Lid) |
-| `vX-C6` | `PCB` | `jlcpcb_c6_carrier/jlcpcb_output/gerbers.zip` (`0.80 mm` FR-4) | 1 | JLCPCB (`0` DRC violations, order 5 pcs) |
-| `vX-C6` | `Q1` | `AO3400A` SOT-23 (`C20917`, Basic) | 1 | JLCPCB SMT (`$0` fee) |
-| `vX-C6` | `D1` | `SS14` SMA (`C2480`, Basic) | 1 | JLCPCB SMT (`$0` fee) |
-| `vX-C6` | `R1,R2` | `220 kΩ` 0603 (`C22961`, Basic) | 2 | JLCPCB SMT (`$0` fee) |
-| `vX-C6` | `R3,R4` | `330 Ω` (`C23138`), `100 kΩ` (`C25803`, Basic) | 2 | JLCPCB SMT (`$0` fee) |
-| `vX-C6` | `C1` | `100 nF` X7R 0603 (`C14663`, Basic) | 1 | JLCPCB SMT (`$0` fee) |
-| `vX-C6` | `SW1` | `TS-1187A-B-A-B` (`C318884`, Basic, `160 gf`) | 1 | JLCPCB SMT (`$0` fee) |
-| `vX-C6` | `MK1` | `MSM261S4030H0R` (`C2840615`, Extended, top-port I2S) | 1 | JLCPCB SMT (`~$3` setup fee) |
-| `vX-C6` | `Enc` | `jlcpcb_c6_carrier/models/armoryclicker_pcb_*.step` (`Rev 2`) | 3 | `50.0 × 42.0 × 12.2 mm` wingless tucked-bar, empty lid |
+| `v8r/v8l` | `U1` | Seeed Studio XIAO ESP32-C6 | 1 | On Workbench (`FW Rev v3.6.2`, identical binary on both sides) |
+| `v8r/v8l` | `BT1` | `LP502030` `250 mAh` LiPo (`4.76 × 19.92 × 30.75 mm`) | 1 | On Workbench |
+| `v8r/v8l` | `M1` | `1034` Coin ERM (`Ø10.0 × 3.40 mm`, `>= 150 ms` spin-up) | 1 | On Workbench |
+| `v8r/v8l` | `MK1` | `INMP441` I2S MEMS Breakout (`Ø14.0 mm`, `L/R→GND`) | 1 | On Workbench (`audio-inmp441-i2s-mems-mic`) |
+| `v8r/v8l` | `SW1` | `6×6 mm` DIP-4 Tactile Switch (**`6 mm` stem height**) | 1 | **Box 1** (`sw-tact-6x6-kit-200`, 20 pcs of 6 mm) |
+| `v8r/v8l` | `Q1` | `BOJACK 2N2222` NPN (`TO-92`, bench `E-B-C` flat legs down) | 1 | On Workbench (`semi-bojack-2n2222-npn-200`) |
+| `v8r/v8l` | `D1` | `SMA` `ES1J`/`M7` Diode (`DO-214AC`, Black=`K` @ `~0.55 V`) | 1 | On Workbench (`semi-sma-diode-kit-200`) |
+| `v8r/v8l` | `R1,R2,R3` | `2× 220 kΩ`, `1× 330 Ω` `1/4 W` Metal Film Resistors | 3 | On Workbench (`res-allecin-025w-50val-kit`) |
+| `v8r/v8l` | `Wire` | `30 AWG` FEP + `28 AWG` enamel (`R1`/`R2` own legs form `BAT+`/`GND` rails) | — | On Workbench (`wire-striveday-30awg-fep`, `wire-bntechgo-28awg-magnet`) |
+| `v8r` | `P1r,P2r` | `models/armoryclicker_v8r_{lid,base}.step` (Right Chest) | 2 | Print (`PETG - Anti-Stringing` + `PETG - Strength Supports 0.20mm` Base / `PETG - Strength 0.20mm` Lid) |
+| `v8l` | `P1l,P2l` | `models/armoryclicker_v8l_{lid,base}.step` (Left Chest) | 2 | Print (`PETG - Anti-Stringing` + `PETG - Strength Supports 0.20mm` Base / `PETG - Strength 0.20mm` Lid) |
+| `vX-C6` | `PCB` | Parked `jlcpcb_c6_carrier/jlcpcb_output/gerbers.zip` (`0.80 mm` FR-4, 9 SMT) | 1 | Parked (0 DRC violations; queued for `Rev 3` winged enclosure before printing) |
 
 ---
 
 ## Consolidated Electrical Netlist & Wire Cut Lengths (`DRC 16`)
 
-| Net Name | `v7.0` Open-Bench Base Path & Cut Length | `vX-C6 Rev 2` Carrier PCB Path | MCU Pin / Role |
+| Net Name | `v8r` (Right Chest) Open-Bench Path | `v8l` (Left Chest) Open-Bench Path | MCU Pin / Role |
 |---|---|---|---|
-| `VBAT` | Unclipped `R1` right leg (**`~19.5 mm`** wrapped `90°` UP & LEFT to `Y=16.50` = `1.00 mm` clear of north snap tongue): `LiPo+ & XIAO BAT+ → B1`, `1034 M+ → B2`, `D1-K` centered on `B3` | `J_BAT_P` → `U1` PTH `23` → `D1-K`, `J_MOT_P`, `R1` | LiPo `+` / USB-C charge |
-| `GND` | Unclipped `R2` right leg (**`~20.0 mm`** wrapped `90°` DN & LEFT to `Y=7.60`): `LiPo- & XIAO GND → G1`, `XIAO BAT- → G2`, `Q1-E → G3` (`90°` DN), `MK1 & SW1-G (Y=5.05) → G4` | `J_BAT_N` → `U1` `13` & PTH `24` → `Q1-S`, `R4`, `SW1`, `R2`, `C1`, `MK1` | Common ground return |
-| `ADC_A0` | `R1-L` bent `90°` DOWN in wide-open `2.70 mm` bay (`X=50.35`) ← `R2-L` + `XIAO D0` (`34 mm` 30 AWG FEP cyan) | `R1`/`R2` mid → `U1` pad `1` | `D0 / GPIO0` (`VBAT/2`) |
-| `BTN_D1` | `SW1` bot-left (`Y=0.55`, `S1`) → `XIAO D1` (`18 mm` 30 AWG FEP blue) | `SW1` pins `1/2` → `U1` pad `2` | `D1 / GPIO1` LP wake |
-| `I2S_SCK` | `MK1 SCK` → `XIAO D2` (`20 mm` 28 AWG enamel via South `-Y` wire slot) | `MK1` pin `6` → `U1` pad `3` | `D2 / GPIO2` I2S clock |
-| `I2S_WS` | `MK1 WS` → `XIAO D3` (`22 mm` 28 AWG enamel via South `-Y` wire slot) | `MK1` pin `3` → `U1` pad `4` | `D3 / GPIO21` word select |
-| `I2S_SD` | `MK1 SD` → `XIAO D4` (`12 mm` 28 AWG enamel direct via W wire slot) | `MK1` pin `7` → `U1` pad `5` | `D4 / GPIO22` serial data |
-| `MIC_VDD` | `XIAO D5` → `MK1 VDD` (`12 mm` 28 AWG enamel direct via W wire slot) | `U1` pad `6` → `MK1` pins `4/8` + `C1` | `D5 / GPIO23` sleep gate |
-| `HAPTIC_D10` | `XIAO D10` → `H1 (R3-L)` (`24 mm` 30 AWG yellow along grounded backstop) → `R3` (kept left of `1.00×1.50 mm` PETG barrier!) → `9 mm` insulated yellow FEP hop over `GND` to `Q1-B` | `U1` pad `11` → `R3` → `Q1-G` (+ `R4` `100 kΩ` PD) | `D10 / GPIO18` (`150 ms` min) |
-| `MOTOR_MINUS` | `Q1-C` straight continuous bare steel leg (`Y=12.75`) ← `1034 M-` (`M1`) + vertical `D1-A` bottom endcap resting directly on `Q1-C` (`M2`, `3.75 mm` SMA span!) | `Q1-D` → `D1-A` → `J_MOT_N` | Low-side ERM sink + flyback |
+| `VBAT` | Unclipped `R1` outer leg (`~18 mm`) wrapped `90°` DN & inward along `Y=-17.55` (`B1`: `LiPo+` `36 mm` & `XIAO BAT+` `26 mm`; `B2`: `1034 M+` `30 mm`; `B3`: `D1-K` bottom endcap) | Mirrored Bay B `BAT+` rail (`Y=-17.55`; `B1`: `LiPo+` `36 mm` & `XIAO BAT+` `26 mm`; `B2`: `1034 M+` `30 mm`; `B3`: `D1-K` bottom endcap) | LiPo `+` / USB-C charge |
+| `GND` | Unclipped `R2` outer leg (`~18 mm`) wrapped `90°` UP & inward along `Y=-8.85` (`G1`: `LiPo-` `34 mm` & `XIAO GND` `22 mm` under trough; `G2`: `XIAO BAT-` `20 mm` & `SW1` top-inner `10 mm`; `G3`: `Q1-E` `22 mm` & `MK1 GND` `22 mm`) | Mirrored Bay B `GND` rail (`Y=-8.85`; `G1`: `LiPo-` `34 mm` & `XIAO GND` `6 mm` direct!; `G2`: `XIAO BAT-` `20 mm` & `SW1` top-inner `10 mm`; `G3`: `Q1-E` `22 mm` & `MK1 GND` `22 mm`) | Common ground return |
+| `ADC_A0` | `R1` inner leg bent `90°` UP onto `R2` inner leg (`A0`, `X=50.35`) ← `XIAO D0` (`14 mm` 30 AWG cyan direct) | Mirrored `A0` (`X=12.65`) ← `XIAO D0` (`28 mm` 30 AWG cyan soldered flat on bottom pad, glides straight through `1.30 mm` under-XIAO trough!) | `D0 / GPIO0` (`VBAT/2`) |
+| `BTN_D1` | `SW1` bot-inner leg (`Y=-5.90`, `S1`) → `XIAO D1` (`14 mm` 30 AWG blue direct) | `SW1` bot-inner leg (`Y=-5.90`, `S1`) → `XIAO D1` (`26 mm` 30 AWG blue flat under XIAO trough!) | `D1 / GPIO1` LP wake |
+| `I2S_SCK` | `MK1 SCK` → `XIAO D2` (`26 mm` 28 AWG enamel via W/SW mic slot) | `MK1 SCK` → `XIAO D2` (`38 mm` 28 AWG enamel flat under XIAO trough!) | `D2 / GPIO2` I2S clock |
+| `I2S_WS` | `MK1 WS` → `XIAO D3` (`24 mm` 28 AWG enamel via W/SW mic slot) | `MK1 WS` → `XIAO D3` (`36 mm` 28 AWG enamel flat under XIAO trough!) | `D3 / GPIO21` word select |
+| `I2S_SD` | `MK1 SD` → `XIAO D4` (`18 mm` 28 AWG enamel via W/SW mic slot) | `MK1 SD` → `XIAO D4` (`32 mm` 28 AWG enamel flat under XIAO trough!) | `D4 / GPIO22` serial data |
+| `MIC_VDD` | `XIAO D5` → `MK1 VDD` (`18 mm` 28 AWG enamel via W/SW mic slot) | `XIAO D5` → `MK1 VDD` (`32 mm` 28 AWG enamel flat under XIAO trough!) | `D5 / GPIO23` sleep gate |
+| `HAPTIC_D10` | `XIAO D10` → `R3-L` (`24 mm` 30 AWG yellow up left of XIAO & along backstop) → `R3-R` → `6 mm` yellow jumper to `Q1-B` (mid leg) | `XIAO D10` → `R3-R` (`14 mm` 30 AWG yellow straight up left of XIAO!) → `R3-L` → `6 mm` yellow jumper to `Q1-B` (mid leg) | `D10 / GPIO18` (`150 ms` min) |
+| `MOTOR_MINUS` | `Q1-C` (right leg, `Y=+8.0..+11.8`): `1034 M-` (`M1`, `8 mm`) + pink `24 mm` wire (`M2`) down corridor to `D1-A` (top endcap) | `Q1-C` (right leg — **right beside 1034 on `v8l`!**): `1034 M-` (`M1`, `6 mm`) + pink `24 mm` wire (`M2`) down corridor to `D1-A` (top endcap) | Low-side ERM sink + flyback |
