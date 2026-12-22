@@ -212,7 +212,11 @@ details summary{cursor:pointer;font-size:12px;color:var(--acc);font-weight:600;u
 .lb-nav{position:absolute;top:50%;transform:translateY(-50%);background:rgba(22,27,34,.82);color:#fff;border:1px solid var(--bd);border-radius:999px;width:40px;height:40px;font-size:20px;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center}
 .lb-nav:hover{border-color:var(--acc);color:var(--acc)}
 #lbPrev{left:6px}#lbNext{right:6px}
-#lb .lb-cap{max-width:92vw;font-size:12px;color:var(--tx);text-align:center}
+#lb .lb-cap{max-width:92vw;font-size:12px;color:var(--tx);text-align:center;display:flex;gap:6px;flex-wrap:wrap;justify-content:center;align-items:center}
+.lb-place-btn{background:rgba(56,189,248,.14);color:var(--acc);border:1px solid rgba(56,189,248,.45);border-radius:999px;padding:2px 9px;font-size:12px;font-weight:600;cursor:pointer;line-height:1.3}
+.lb-place-btn:hover{background:rgba(56,189,248,.26);border-color:var(--acc)}
+.lb-jump-chip{cursor:pointer;font-family:inherit}
+.lb-jump-chip:hover{border-color:var(--acc);color:var(--acc)}
 #lb .lb-nearby{display:flex;gap:5px;flex-wrap:wrap;justify-content:center;max-width:92vw}
 #lb .lb-ocr{max-width:92vw;max-height:110px;overflow-y:auto;background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:6px 10px;font-size:11px;color:var(--mut);white-space:pre-wrap;word-break:break-word}
 #lb .lb-acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
@@ -415,7 +419,7 @@ footer.rev{text-align:center;font-size:11px;color:var(--mut);padding:14px 8px 20
   </section>
 </main>
 
-<footer class="rev">Photo Vault Rev v2.2 — 2026-12-22 · Local Strict AI Search, Map &amp; Friendly Places</footer>
+<footer class="rev">Photo Vault Rev v2.3 — 2026-12-22 · Local Strict AI Search, Map &amp; Friendly Places</footer>
 
 <div id="lb">
   <div class="lb-inner" id="lbInner">
@@ -807,6 +811,36 @@ function updateLoadMore(){
   }
 }
 
+function buildPlaceJumpQuery(it){
+  if (!it) return '';
+  if (it.place_source === 'saved_place' && it.venue_name) return it.venue_name;
+  const primary = (it.venue_name || it.street_name || '').trim();
+  const city = (it.place_city || '').trim();
+  if (primary && city && !primary.toLowerCase().includes(city.toLowerCase())) return `${primary} ${city}`;
+  if (primary) return primary;
+  if (city) return city;
+  return String(it.place_name || '').replace(/·/g, ' ').replace(/,\s*[A-Z]{2}\b/, '').trim();
+}
+
+function jumpToPlace(placeQuery, label){
+  const q = String(placeQuery || '').trim();
+  if (!q) return;
+  closeLightbox();
+  $('#fSmart').value = ''; $('#fVisual').value = ''; $('#fOcr').value = '';
+  $('#fSince').value = ''; $('#fUntil').value = ''; $('#fKind').value = '';
+  $('#fFav').checked = false;
+  INCLUDE_PEOPLE.clear(); EXCLUDE_PEOPLE.clear(); NEAR_FILTER = null;
+  $('#askAiBox').classList.remove('on');
+  SELECTED_PLACE = q;
+  $('#fPlace').value = q;
+  renderPeopleChips();
+  renderPlaceChips();
+  document.querySelector('[data-tab="search"]').click();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  toast(`Showing all photos at ${label || q}`);
+  runSearch({ reset: true });
+}
+
 function openLightboxAt(idx){
   if (idx < 0 || idx >= LAST_ITEMS.length) return;
   CURRENT_LB_IDX = idx;
@@ -817,18 +851,40 @@ function openLightboxAt(idx){
   $('#lbNext').style.display = idx < LAST_ITEMS.length - 1 ? 'flex' : 'none';
 
   const gpsTag = (it.gps_source && it.gps_source !== 'exif') ? ` (${it.gps_source} GPS)` : '';
-  const parts = [`${idx + 1}/${LAST_ITEMS.length}`, it.local_date, it.place_name ? (it.place_name + gpsTag) : '', it.album_name ? ('Album: ' + it.album_name) : '', (it.people||[]).join(', '), it.orig_name].filter(Boolean);
-  $('#lbCap').textContent = parts.join(' · ');
+  const capParts = [
+    `<span>${esc(`${idx + 1}/${LAST_ITEMS.length}`)}</span>`,
+    it.local_date ? `<span>· ${esc(it.local_date)}</span>` : '',
+  ];
+  if (it.place_name){
+    const pq = buildPlaceJumpQuery(it);
+    capParts.push(`<button type="button" class="lb-place-btn" data-jplace="${esc(pq)}" data-jlabel="${esc(it.place_name)}" title="Show all photos taken here">📍 ${esc(it.place_name + gpsTag)}</button>`);
+  }
+  const tail = [it.album_name ? ('Album: ' + it.album_name) : '', (it.people||[]).join(', '), it.orig_name].filter(Boolean);
+  if (tail.length) capParts.push(`<span class="meta">· ${esc(tail.join(' · '))}</span>`);
+  $('#lbCap').innerHTML = capParts.filter(Boolean).join(' ');
+  $('#lbCap').querySelectorAll('[data-jplace]').forEach(btn => {
+    btn.addEventListener('click', () => jumpToPlace(btn.dataset.jplace, btn.dataset.jlabel));
+  });
 
-  // Nearby strip-mall venue pills
+  // Nearby strip-mall venue & street pills (all clickable to show photos there)
   const nbBox = $('#lbNearby');
   const nbParts = String(it.nearby_places || '').split('|').map(s => s.trim()).filter(Boolean);
+  const city = (it.place_city || '').trim();
   if (nbParts.length || it.street_name){
     const chips = [];
-    if (it.street_name) chips.push(`<span class="pill">🛣 ${esc(it.street_name)}</span>`);
-    nbParts.forEach(v => chips.push(`<span class="pill acc">Nearby: ${esc(v)}</span>`));
+    if (it.street_name){
+      const sq = (city && !it.street_name.toLowerCase().includes(city.toLowerCase())) ? `${it.street_name} ${city}` : it.street_name;
+      chips.push(`<button type="button" class="pill lb-jump-chip" data-jplace="${esc(sq)}" data-jlabel="${esc(it.street_name)}" title="Show all photos on this street">🛣 ${esc(it.street_name)}</button>`);
+    }
+    nbParts.forEach(v => {
+      const vq = (city && !v.toLowerCase().includes(city.toLowerCase())) ? `${v} ${city}` : v;
+      chips.push(`<button type="button" class="pill acc lb-jump-chip" data-jplace="${esc(vq)}" data-jlabel="${esc(v)}" title="Show all photos near ${esc(v)}">Nearby: ${esc(v)}</button>`);
+    });
     nbBox.innerHTML = chips.join('');
     nbBox.style.display = 'flex';
+    nbBox.querySelectorAll('[data-jplace]').forEach(btn => {
+      btn.addEventListener('click', () => jumpToPlace(btn.dataset.jplace, btn.dataset.jlabel));
+    });
   } else {
     nbBox.innerHTML = '';
     nbBox.style.display = 'none';
