@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 import tempfile
 import time
@@ -18,13 +17,13 @@ import photo_vault_ui as pvu  # noqa: E402
 
 
 class TestPhotoVaultUI(unittest.TestCase):
-    def test_routes_strict_search_face_assign_and_path_traversal_guard(self) -> None:
-        _, pai = pvu._load_photo_modules()
+    def test_routes_strict_search_face_assign_map_pin_thumbs_and_security(self) -> None:
+        _, pai, _ = pvu._load_photo_modules()
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "2024" / "2024-07").mkdir(parents=True)
             img_p = root / "2024" / "2024-07" / "receipt.jpg"
-            Image.new("RGB", (64, 64), (240, 240, 240)).save(img_p, format="JPEG")
+            Image.new("RGB", (200, 200), (240, 240, 240)).save(img_p, format="JPEG")
             (root / ".face_crops").mkdir()
             Image.new("RGB", (64, 64), (180, 120, 100)).save(root / ".face_crops" / "1.jpg", format="JPEG")
 
@@ -35,10 +34,10 @@ class TestPhotoVaultUI(unittest.TestCase):
             now = int(time.time())
             conn.execute(
                 "INSERT INTO cat.photos VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                ("s1", "2024/2024-07/receipt.jpg", "receipt.jpg", ".jpg", 500, now * 1000, "2024-07-01", "2024-07", "exif", None, None, None, None, None, "takeout", ""),
+                ("s1", "2024/2024-07/receipt.jpg", "receipt.jpg", ".jpg", 500, now * 1000, "2024-07-01", "2024-07", "exif", 39.97635, -74.16680, None, None, None, "takeout", ""),
             )
-            conn.execute("INSERT INTO photo_ai_state VALUES ('s1', 0, 1, 1, ?)", (now,))
-            conn.execute("INSERT INTO photo_ocr VALUES ('s1', 'WOODHAVEN LUMBER CABINETS', 1)")
+            conn.execute("INSERT INTO photo_ai_state (sha256, siglip_idx, face_done, ocr_done, updated_at) VALUES ('s1', 0, 1, 1, ?)", (now,))
+            conn.execute("INSERT INTO photo_ocr (sha256, ocr_text, line_count) VALUES ('s1', 'WOODHAVEN LUMBER CABINETS', 1)")
             conn.execute("INSERT INTO photo_ocr_fts VALUES ('s1', 'WOODHAVEN LUMBER CABINETS')")
             v = np.zeros(512, dtype=np.float32)
             v[0] = 1.0
@@ -65,12 +64,13 @@ class TestPhotoVaultUI(unittest.TestCase):
                 "/api/photo-vault/media/photo_ai.sqlite",
                 "/api/photo-vault/media/photo_index.sqlite",
                 "/api/photo-vault/media/.models/secret.jpg",
+                "/api/photo-vault/media/.thumbs/120/xx/abc.jpg",
             ):
                 r_bad = cli.get(forbidden)
                 self.assertEqual(r_bad.status_code, 404, f"Expected 404 for {forbidden}")
                 r_bad.close()
 
-            # Valid photo and .face_crops thumbnail MUST succeed
+            # Valid photo thumbnail MUST succeed AND write disk cache under .thumbs/120/
             for allowed in (
                 "/api/photo-vault/media/2024/2024-07/receipt.jpg?w=120",
                 "/api/photo-vault/media/.face_crops/1.jpg",
@@ -78,6 +78,7 @@ class TestPhotoVaultUI(unittest.TestCase):
                 r_ok = cli.get(allowed)
                 self.assertEqual(r_ok.status_code, 200, f"Expected 200 for {allowed}")
                 r_ok.close()
+            self.assertTrue(any((root / ".thumbs" / "120").rglob("*.jpg")))
 
             # Malformed numeric inputs must safely clamp (never HTTP 500)
             r_mal = cli.post("/api/photo-vault/search", json={"min_visual": "not-a-num", "limit": "bad", "offset": -10})
@@ -101,6 +102,26 @@ class TestPhotoVaultUI(unittest.TestCase):
             self.assertEqual(r_ppl["count"], 1)
             self.assertEqual(r_ppl["items"][0]["people"], ["Jenna Froriep"])
 
+            # In-Lightbox direct photo person tag + remove
+            r_tag = cli.post("/api/photo-vault/photos/s1/people", json={"name": "David Froriep"}).get_json()
+            self.assertTrue(r_tag["ok"])
+            self.assertIn("David Froriep", r_tag["people"])
+            r_untag = cli.post("/api/photo-vault/photos/s1/people", json={"name": "David Froriep", "remove": True}).get_json()
+            self.assertTrue(r_untag["ok"])
+            self.assertNotIn("David Froriep", r_untag["people"])
+
+            # Pin Saved Place -> re-tags s1 cleanly + searchable by friendly name & map-points
+            r_pin = cli.post("/api/photo-vault/saved-places", json={"name": "Home", "lat": 39.97635, "lon": -74.16680, "radius_m": 80, "town": "Toms River, NJ"}).get_json()
+            self.assertTrue(r_pin["ok"])
+            self.assertEqual(r_pin["retagged"], 1)
+            r_home = cli.post("/api/photo-vault/search", json={"place": "Home"}).get_json()
+            self.assertEqual(r_home["count"], 1)
+            self.assertIn("Home", r_home["items"][0]["place_name"])
+
+            r_map = cli.post("/api/photo-vault/map-points", json={"place": "Home"}).get_json()
+            self.assertEqual(r_map["count"], 1)
+            self.assertAlmostEqual(r_map["points"][0]["lat"], 39.97635, places=4)
+
             # Smart NL search ("receipt for cabinets from Woodhaven") -> transparent parsed OCR match
             r_smart = cli.post("/api/photo-vault/search", json={"smart": "receipt for cabinets from Woodhaven"}).get_json()
             self.assertEqual(r_smart["count"], 1)
@@ -110,19 +131,21 @@ class TestPhotoVaultUI(unittest.TestCase):
             r_excl = cli.post("/api/photo-vault/search", json={"exclude_people": ["Jenna"]}).get_json()
             self.assertEqual(r_excl["count"], 0)
 
-            # Visual similarity endpoint
+            # Visual similarity & Ask AI validation
             embs = np.array([[1.0, 0.0, 0.0]], dtype=np.float16)
             pai._save_siglip_store(root, ["s1"], embs, "mock", "mock")
             r_sim = cli.get("/api/photo-vault/similar/s1").get_json()
             self.assertEqual(r_sim["count"], 0)
             self.assertEqual(r_sim["source_sha256"], "s1")
+            r_ask_bad = cli.post("/api/photo-vault/ask-ai", json={"question": "", "shas": []})
+            self.assertEqual(r_ask_bad.status_code, 400)
 
-            # Summary includes places & takeout fields cleanly
+            # Summary includes new fields cleanly
             summ = cli.get("/api/photo-vault/summary").get_json()
-            self.assertIn("places_indexed", summ)
-            self.assertIn("top_places", summ)
-            self.assertEqual(summ["named_people"][0]["name"], "Jenna Froriep")
+            self.assertEqual(summ["total_photos"], 1)
+            self.assertEqual(len(summ["saved_places"]), 1)
+            self.assertTrue(summ["syncthing_device_id"].startswith("TESTDEV-"))
 
 
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(verbosity=2)
