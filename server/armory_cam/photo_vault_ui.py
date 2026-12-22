@@ -1078,7 +1078,7 @@ footer.rev{text-align:center;font-size:11px;color:#627086;padding:18px 8px 24px}
   </section>
 </main>
 
-<footer class="rev">Photo Vault Rev v3.3 — 2026-12-22 · Per-Face Tagger, Photo Map &amp; Unified WebP Cache</footer>
+<footer class="rev">Photo Vault Rev v3.4 — 2026-12-22 · Per-Face Tagger, Photo Map &amp; Unified WebP Cache</footer>
 
 <!-- CINEMA FULL-BLEED LIGHTBOX -->
 <div id="lb" role="dialog" aria-modal="true" aria-label="Photo viewer">
@@ -1464,6 +1464,8 @@ async function loadSummary(){
   $('#kpiTotal').textContent = `${Number(d.total_photos || 0).toLocaleString()} photos · ${Number(d.places_indexed || 0).toLocaleString()} located`;
   $('#stDevId').textContent = d.syncthing_device_id || 'Not configured';
   NAMED_PEOPLE = d.named_people || [];
+  const bn = $('#btnPplNamed');
+  if (bn) bn.textContent = `Named (${NAMED_PEOPLE.length})`;
   TOP_PLACES = d.top_places || [];
   SAVED_PLACES = d.saved_places || [];
   $('#knownPeopleDatalist').innerHTML = NAMED_PEOPLE.map(p => `<option value="${esc(p.name)}">`).join('');
@@ -2157,44 +2159,54 @@ async function loadLbFaces(it){
 
 async function assignSelectedOrPhotoPerson(it, name, clearFace=false){
   if (!it) return;
-  if (LB_FACES.length > 0 && LB_SEL_FACE_ID != null){
-    const fid = LB_SEL_FACE_ID;
-    const r = await (await fetch(`/api/photo-vault/faces/${fid}/assign`, {
+  const saveBtn = $('#lbAddPersonBtn');
+  if (saveBtn) saveBtn.disabled = true;
+  try {
+    if (LB_FACES.length > 0 && LB_SEL_FACE_ID != null){
+      const fid = LB_SEL_FACE_ID;
+      const resp = await fetch(`/api/photo-vault/faces/${fid}/assign`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name || '', clear: !!clearFace })
+      });
+      const r = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+      if (r.ok){
+        $('#lbAddPersonInp').value = '';
+        LB_FACES = r.faces || [];
+        it.people = r.people || [];
+        updateLbSubline(it);
+        if (!clearFace){
+          const nextUnk = LB_FACES.find(f => !f.person_name);
+          if (nextUnk) LB_SEL_FACE_ID = nextUnk.face_id;
+        }
+        renderLbFacesUI(it);
+        toast(clearFace ? 'Cleared face tag' : `Named ${r.name}`);
+        loadSummary();
+      } else {
+        toast('Save failed: ' + (r.error || `HTTP ${resp.status}`));
+      }
+      return;
+    }
+    const nm = String(name || '').trim();
+    if (!nm){ toast('Enter or tap a person name first'); return; }
+    const resp = await fetch(`/api/photo-vault/photos/${encodeURIComponent(it.sha256)}/people`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: name || '', clear: !!clearFace })
-    })).json();
+      body: JSON.stringify({ name: nm, remove: false })
+    });
+    const r = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
     if (r.ok){
       $('#lbAddPersonInp').value = '';
-      LB_FACES = r.faces || [];
       it.people = r.people || [];
       updateLbSubline(it);
-      // Auto-advance cleanly to the next unnamed face in this photo!
-      if (!clearFace){
-        const nextUnk = LB_FACES.find(f => !f.person_name);
-        if (nextUnk) LB_SEL_FACE_ID = nextUnk.face_id;
-      }
       renderLbFacesUI(it);
-      const extra = r.auto_named ? ` (+${r.auto_named} matched)` : '';
-      toast(clearFace ? 'Cleared face tag' : `Named ${r.name}${extra}`);
+      toast(`Tagged ${r.name}`);
       loadSummary();
     } else {
-      toast(r.error || 'Could not update face');
+      toast('Tag failed: ' + (r.error || `HTTP ${resp.status}`));
     }
-    return;
-  }
-  const nm = String(name || '').trim();
-  if (!nm){ toast('Enter or tap a person name first'); return; }
-  const r = await (await fetch(`/api/photo-vault/photos/${encodeURIComponent(it.sha256)}/people`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name: nm, remove: false })
-  })).json();
-  if (r.ok){
-    $('#lbAddPersonInp').value = '';
-    it.people = r.people || [];
-    updateLbSubline(it);
-    renderLbFacesUI(it);
-    toast(`Tagged ${r.name}`);
-    loadSummary();
+  } catch(err){
+    toast('Save failed: ' + err);
+  } finally {
+    if (saveBtn) saveBtn.disabled = false;
   }
 }
 
@@ -2912,18 +2924,54 @@ async function loadClusters(){
       inp.value = q.dataset.quick;
       card.querySelectorAll('[data-quick]').forEach(b => b.classList.toggle('acc', b === q));
     }));
+    const saveBtn = $('[data-act="save"]', card);
+    const ignBtn = $('[data-act="ignore"]', card);
     const doSave = async () => {
-      const nm = inp.value.trim(); if (!nm){ toast('Tap a name chip or type a name first'); return; }
-      const r = await (await fetch(`/api/photo-vault/clusters/${cid}/assign`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: nm })
-      })).json();
-      if (r.ok){ toast(`Assigned ${r.faces_updated} faces to ${r.name}`); loadSummary(); loadClusters(); }
+      const nm = inp.value.trim(); if (!nm){ toast('Tap a name chip or type a name first'); inp.focus(); return; }
+      saveBtn.disabled = true;
+      ignBtn.disabled = true;
+      saveBtn.textContent = 'Saving…';
+      try {
+        const resp = await fetch(`/api/photo-vault/clusters/${cid}/assign`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: nm })
+        });
+        const r = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+        if (r.ok){
+          toast(`Saved ${r.name} (${Number(r.faces_updated || 0).toLocaleString()} faces)`);
+          card.remove();
+          const rem = $$('#clusterList .cluster-card').length;
+          $('#btnPplAssign').textContent = `Name Faces (${rem})`;
+          if (!rem) $('#clusterList').innerHTML = '<div class="box meta">All loaded face clusters are named! Tap Refresh for more.</div>';
+          loadSummary();
+        } else {
+          toast('Save failed: ' + (r.error || `HTTP ${resp.status}`));
+          saveBtn.disabled = false; ignBtn.disabled = false; saveBtn.textContent = 'Save';
+        }
+      } catch(err){
+        toast('Save failed: ' + err);
+        saveBtn.disabled = false; ignBtn.disabled = false; saveBtn.textContent = 'Save';
+      }
     };
-    $('[data-act="save"]', card).addEventListener('click', doSave);
+    saveBtn.addEventListener('click', doSave);
     inp.addEventListener('keydown', e => { if (e.key === 'Enter') doSave(); });
-    $('[data-act="ignore"]', card).addEventListener('click', async () => {
-      const r = await (await fetch(`/api/photo-vault/clusters/${cid}/ignore`, { method: 'POST' })).json();
-      if (r.ok){ toast(`Ignored cluster #${cid}`); loadClusters(); }
+    ignBtn.addEventListener('click', async () => {
+      saveBtn.disabled = true; ignBtn.disabled = true; ignBtn.textContent = 'Ignoring…';
+      try {
+        const resp = await fetch(`/api/photo-vault/clusters/${cid}/ignore`, { method: 'POST' });
+        const r = await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }));
+        if (r.ok){
+          toast(`Ignored cluster #${cid}`);
+          card.remove();
+          const rem = $$('#clusterList .cluster-card').length;
+          $('#btnPplAssign').textContent = `Name Faces (${rem})`;
+        } else {
+          toast('Ignore failed: ' + (r.error || `HTTP ${resp.status}`));
+          saveBtn.disabled = false; ignBtn.disabled = false; ignBtn.textContent = 'Ignore';
+        }
+      } catch(err){
+        toast('Ignore failed: ' + err);
+        saveBtn.disabled = false; ignBtn.disabled = false; ignBtn.textContent = 'Ignore';
+      }
     });
   });
 }
@@ -3118,13 +3166,17 @@ def register_photo_vault_routes(
     def api_photo_vault_assign_face(face_id: int) -> Response:
         _, pai, _, _ = _load_photo_modules()
         body = request.get_json(silent=True) or {}
-        res = pai.assign_face_to_person(
-            archive_root,
-            face_id,
-            str(body.get("name") or ""),
-            clear=bool(body.get("clear", False)),
-        )
-        return jsonify(res), (200 if res.get("ok") else 400)
+        try:
+            res = pai.assign_face_to_person(
+                archive_root,
+                face_id,
+                str(body.get("name") or ""),
+                clear=bool(body.get("clear", False)),
+                async_recluster=bool(prewarm),
+            )
+            return jsonify(res), (200 if res.get("ok") else 400)
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)[:180]}), 500
 
     @app.get("/api/photo-vault/saved-places")
     def api_photo_vault_saved_places_get() -> Response:
@@ -3370,13 +3422,24 @@ def register_photo_vault_routes(
     def api_photo_vault_assign(cluster_id: int) -> Response:
         _, pai, _, _ = _load_photo_modules()
         body = request.get_json(silent=True) or {}
-        res = pai.assign_cluster_to_person(archive_root, cluster_id, str(body.get("name") or ""))
-        return jsonify(res), (200 if res.get("ok") else 400)
+        try:
+            res = pai.assign_cluster_to_person(
+                archive_root,
+                cluster_id,
+                str(body.get("name") or ""),
+                async_recluster=bool(prewarm),
+            )
+            return jsonify(res), (200 if res.get("ok") else 400)
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)[:180]}), 500
 
     @app.post("/api/photo-vault/clusters/<int:cluster_id>/ignore")
     def api_photo_vault_ignore(cluster_id: int) -> Response:
         _, pai, _, _ = _load_photo_modules()
-        return jsonify(pai.ignore_cluster(archive_root, cluster_id))
+        try:
+            return jsonify(pai.ignore_cluster(archive_root, cluster_id))
+        except Exception as exc:
+            return jsonify({"ok": False, "error": str(exc)[:180]}), 500
 
     @app.get("/api/photo-vault/media/<path:rel_path>")
     def api_photo_vault_media(rel_path: str) -> Response:
