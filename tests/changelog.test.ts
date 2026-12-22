@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   CHANGELOG,
@@ -82,5 +84,23 @@ describe('Release Changelog & What\'s New', () => {
 
     // Downgrade does not trigger an upgrade banner
     expect(detectAndRecordAppUpgrade('v0.244', storage)).toBeNull();
+  });
+
+  it('keeps rev.json, src/rev.ts, build.gradle in sync and forbids hardcoded current rev in strength_ui.md', () => {
+    const root = path.resolve(__dirname, '..');
+    const revJson = JSON.parse(fs.readFileSync(path.join(root, 'rev.json'), 'utf8')) as {
+      major: number;
+      build: number;
+    };
+    expect(REV).toBe(`v${revJson.major}.${revJson.build}`);
+
+    const gradle = fs.readFileSync(path.join(root, 'android', 'app', 'build.gradle'), 'utf8');
+    const vc = gradle.match(/versionCode\s+(\d+)/);
+    expect(vc?.[1]).toBe(String(revJson.build));
+
+    const strengthCard = fs.readFileSync(path.join(root, 'docs', 'context', 'strength_ui.md'), 'utf8');
+    const phoneLine = strengthCard.split(/\r?\n/).find((l) => l.includes('**Phone App:**')) ?? '';
+    expect(phoneLine).toContain('rev.json');
+    expect(phoneLine).not.toMatch(/`v\d+\.\d+`/);
   });
 });

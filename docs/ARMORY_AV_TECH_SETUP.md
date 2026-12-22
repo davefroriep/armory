@@ -60,19 +60,14 @@ Instead of pointing the 32" TV at the Pixel's changing DHCP IP (`:8765`), the 32
 
 ---
 
-## 4. Room Voice Mic Relay, ArmoryClicker & Windows Voice Typing
+## 4. Room Voice Mic Hardware & Acoustics
 
-- **Hardware:** **Anker PowerConf S330** (USB to OptiPlex `192.168.1.152`, `listenMode = "always"` for idle local room cmds w/ workout cmds idle-guarded) + **`ArmoryClicker`** (`192.168.1.34`, chest-strap I2S mic PTT on `>= 300 ms` hold + tap gestures; see [ARMORY_CLICKER_MASTER_REFERENCE.md](./ARMORY_CLICKER_MASTER_REFERENCE.md)).
-- **Armory Fit Room Voice Engine (`server/armory_cam/room_voice.py` on `:8766`):**
-  - Captures S330 via **WASAPI Shared Mode** (`Windows WDM-KS` fallback over RDP), runs **`Hey Jarvis`** OpenWakeWord + Silero VAD + CUDA **`faster-whisper small.en`** (`int8_float16` on GTX 1650), and pushes commands over `/api/voice/events` SSE (with native background bridge `v0.169` & `/remote` `v0.170` so workouts work with phone screen off). S330 hears `Hey Jarvis` only (never `Hey Google`).
-  - Spoken confirmations use **ElevenLabs Brian `v4`** (calm baritone, cached WAVs + Kokoro/SAPI fallback) with proportional Denon AVR ducking (`-4.5` to `-8.0 dB`) and **`420 ms` USB-amp wakeup lead-in + `300 ms` tail** so the S330 never clips syllables. Also handles Denon AVR (`.15`) & Fire TV Cube (`.151`) voice commands.
+- **Hardware:** **Anker PowerConf S330** (USB to OptiPlex `192.168.1.152`) + **`ArmoryClicker`** (`192.168.1.34`, chest-strap I2S mic PTT; see [clicker.md](./context/clicker.md) and [ARMORY_CLICKER_MASTER_REFERENCE.md](./ARMORY_CLICKER_MASTER_REFERENCE.md)).
+- **Live Voice Engine Config:** Active ASR models, wake-word mode, TTS voice, and Denon ducking settings are maintained exclusively in [strength_ui.md](./context/strength_ui.md) (do not duplicate live tuning here).
 - **Ceiling vs. Walking Desk Acoustics Notes:** Moving the S330 from desk height to the ceiling behind the walking desk adds path distance (~2–4 ft → ~7–9 ft); if ceiling height picks up extra motor hum or misses quiet commands, check the **Room Voice Mic** live meter at `http://192.168.1.152:8766/` and trim `vadThreshold` (`0.45 -> 0.35`).
 
 ---
 
 ## 5. Active BLE Cardio & Strength Sensors
 
-- **Polar H10** chest strap (`0x180D` / `0x2A37`, Dual-BLE enabled).
-- **Assault AirBike Elite** (`AssaultBike` XIAO ESP32-C6, 5 Hz NUS + passive FTMS, `ratio=11.1100`).
-- **Bowflex C7 + `SS2K_Tuner`** (ESP32-WROOM).
-- **Horizon T101 Treadmill + `Horizon T101 Pod`** (`192.168.1.9` / `Treadmill-C6-Pod.local`, XIAO ESP32-C6, FTMS `0x2ACD` + RSC `0x2A53`, `speed_scale = 1.0525`, 1 Hz LAN HTTP failover).
+- **Polar H10**, **Assault AirBike Elite (`AssaultBike`)**, **Bowflex C7 + `SS2K_Tuner`**, and **Horizon T101 Treadmill (`Horizon T101 Pod`)** — live BLE UUIDs, IPs, calibration ratios, and firmware details are maintained exclusively in [cardio_hardware.md](./context/cardio_hardware.md).
