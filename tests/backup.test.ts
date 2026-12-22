@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { PHASE1_DISNEY_10K_PLAN, PHASE1_PLAN, applyPlanOverrides, planById } from '../src/domain/plan';
 import { DEFAULTS } from '../src/store/settings';
+import { prepareRestoredAppSettings } from '../src/store/backup';
 import { assembleFullBackup, parseBackupJson } from '../src/store/backupCodec';
 
 describe('Armory Fit v2 full backup & restore parser', () => {
@@ -111,5 +113,32 @@ describe('Armory Fit v2 full backup & restore parser', () => {
     const legacy = parseBackupJson(JSON.stringify({ app: 'armory-lifts', v: 1, exportedMs: 1, sessions: [], routines: [], exercises: [] }));
     expect(legacy.app).toBe('armory-lifts');
     expect(() => parseBackupJson(JSON.stringify({ app: 'other', sessions: [] }))).toThrow(/Not a valid Armory Fit backup/);
+  });
+
+  it('prepareRestoredAppSettings re-applies Disney 10K migration when restoring a pre-v0.243 phase1 backup', () => {
+    const restored = prepareRestoredAppSettings(
+      {
+        restDay: 0,
+        planStepOverrides: {
+          24: { slots: PHASE1_PLAN.steps[24].slots },
+          41: { slots: PHASE1_PLAN.steps[41].slots },
+        },
+        queue: {
+          ...DEFAULTS.queue,
+          planId: 'phase1',
+          stepIndex: 26,
+          completedSlots: [],
+          stagedDate: '2026-12-21',
+        },
+      },
+      { ...DEFAULTS, apiKey: 'keep-local-key' },
+      '2026-12-22',
+    );
+    expect(restored.apiKey).toBe('keep-local-key');
+    expect(restored.queue?.planId).toBe(PHASE1_DISNEY_10K_PLAN.id);
+    expect(restored.queue?.stagedDate).toBe('2026-12-22');
+    expect(Object.keys(restored.planStepOverrides ?? {})).toEqual(['24']);
+    const plan = applyPlanOverrides(planById(restored.queue?.planId), restored.planStepOverrides);
+    expect(plan.steps[41].slots[0].programId).toBe('tread-disney-10k');
   });
 });

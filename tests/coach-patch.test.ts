@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { PHASE1_PLAN, applyPlanOverrides } from '../src/domain/plan';
+import { PHASE1_DISNEY_10K_PLAN, PHASE1_PLAN, applyPlanOverrides } from '../src/domain/plan';
 import { applyCoachPatches, type CoachAttachVideo, type CoachPatchDeps, type CoachPatchFeed, type CoachRepairCardio } from '../src/store/coachPatch';
 import { DEFAULTS, type Settings } from '../src/store/settings';
 import type { Routine } from '../src/lifts/types';
@@ -226,5 +228,42 @@ describe('Remote Coach Patch Sync (zero-APK config & programming)', () => {
     const r2 = await applyCoachPatches(feed, h.deps);
     expect(r2.applied).toHaveLength(0);
     expect(h.repaired).toHaveLength(1);
+  });
+
+  it('scopes planStepOverrides by optional planId and prevents live coach-patch.json from clobbering phase1-disney10k Step 41', async () => {
+    const h = makeHarness({
+      queue: { ...DEFAULTS.queue, planId: PHASE1_DISNEY_10K_PLAN.id, stepIndex: 26, stagedDate: '2026-12-22' },
+    });
+    const scopedFeed: CoachPatchFeed = {
+      schema: 1,
+      patches: [
+        {
+          id: 'phase1-only-override',
+          planId: PHASE1_PLAN.id,
+          programTargets: { 'tread-disney-10k': 5.5 },
+          planStepOverrides: {
+            41: { slots: PHASE1_PLAN.steps[41].slots },
+          },
+        },
+      ],
+    };
+    const r = await applyCoachPatches(scopedFeed, { ...h.deps, todayYmd: () => '2026-12-21' });
+    expect(r.applied).toHaveLength(1);
+    expect(h.getState().programTargets['tread-disney-10k']).toBe(5.5);
+    expect(h.getState().planStepOverrides[41]).toBeUndefined();
+
+    // Live config/coach-patch.json applied to an unpatched phase1-disney10k device must leave Step 41 as Disney 10K Race!
+    const liveFeed = JSON.parse(
+      readFileSync(resolve(process.cwd(), 'config/coach-patch.json'), 'utf8'),
+    ) as CoachPatchFeed;
+    const h2 = makeHarness({
+      queue: { ...DEFAULTS.queue, planId: PHASE1_DISNEY_10K_PLAN.id, stepIndex: 26, stagedDate: '2026-12-22' },
+      appliedCoachPatches: [],
+    });
+    await applyCoachPatches(liveFeed, { ...h2.deps, todayYmd: () => '2026-12-21' });
+    const resolved = applyPlanOverrides(PHASE1_DISNEY_10K_PLAN, h2.getState().planStepOverrides);
+    expect(resolved.steps[41].slots[0].programId).toBe('tread-disney-10k');
+    expect(resolved.steps[32].slots[0].name).toContain('Lower 2');
+    expect(resolved.steps[34].slots[0].programId).toBe('v5x3');
   });
 });

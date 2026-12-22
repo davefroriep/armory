@@ -996,11 +996,38 @@ describe('local rolling schedule & queue reconciliation', () => {
       '26:0',
     ]);
 
-    // Opened Tue Dec 22: migrates without pushing stagedDate forward
+    // Opened Tue Dec 22: normalizes stagedDate to 2026-12-22 so reconcileQueue does NOT log a bogus colonoscopy rollover
     const tue = build20261221Disney10kMigration({ queue: liveQueue, planStepOverrides: staleOverrides, today: '2026-12-22' });
     expect(tue.migrated).toBe(true);
     expect(tue.queue.planId).toBe('phase1-disney10k');
-    expect(tue.queue.stagedDate).toBe('2026-12-21');
+    expect(tue.queue.stagedDate).toBe('2026-12-22');
+    const tueRec = reconcileQueue({
+      plan: applyPlanOverrides(planById(tue.queue.planId), tue.planStepOverrides),
+      state: tue.queue,
+      activities: [],
+      today: '2026-12-22',
+      tomorrow: '2026-12-23',
+      restDay: 0,
+    }).nextState;
+    expect((tueRec.scheduleLog ?? []).filter((e) => e.planSlot === '26:0' && e.action === 'missed_rollover')).toEqual([]);
+
+    // Opened v0.241 first on Tue Dec 22 (which already logged a 26:0 missed_rollover) or pushed on Mon Dec 21 -> pruned cleanly
+    const v241Rolled = reconcileQueue({
+      plan: PHASE1_PLAN,
+      state: liveQueue,
+      activities: [],
+      today: '2026-12-22',
+      tomorrow: '2026-12-23',
+      restDay: 0,
+    }).nextState;
+    expect((v241Rolled.scheduleLog ?? []).some((e) => e.planSlot === '26:0' && e.action === 'missed_rollover')).toBe(true);
+    const migAfter241 = build20261221Disney10kMigration({
+      queue: v241Rolled,
+      planStepOverrides: staleOverrides,
+      today: '2026-12-22',
+    });
+    expect(migAfter241.migrated).toBe(true);
+    expect((migAfter241.queue.scheduleLog ?? []).filter((e) => e.planSlot === '26:0' && e.action === 'missed_rollover')).toEqual([]);
 
     // Opened Sat Dec 26 at stepIndex 30 (still identical history): migrates cleanly
     const sat = build20261221Disney10kMigration({
@@ -1011,10 +1038,39 @@ describe('local rolling schedule & queue reconciliation', () => {
     expect(sat.migrated).toBe(true);
     expect(sat.queue.stepIndex).toBe(30);
 
-    // Guard rails: fresh install, already migrated, partial Step 31, and post-race date are no-ops
+    // Finished 1-slot phase1 Step 31 (Upper 1) on Mon Dec 28 before installing APK (v0.241 auto-advanced to stepIndex 32):
+    // seamlessly remaps onto phase1-disney10k Step 31 with slot 0 done so Peak 48m (31:1) stays up next on Mon Dec 28
+    const afterUpper1 = build20261221Disney10kMigration({
+      queue: {
+        ...liveQueue,
+        stepIndex: 32,
+        completedSlots: [],
+        stagedDate: '2026-12-29',
+        stepDates: { 31: '2026-12-28' },
+      },
+      planStepOverrides: staleOverrides,
+      today: '2026-12-28',
+    });
+    expect(afterUpper1.migrated).toBe(true);
+    expect(afterUpper1.queue.planId).toBe('phase1-disney10k');
+    expect(afterUpper1.queue.stepIndex).toBe(31);
+    expect(afterUpper1.queue.completedSlots).toEqual([0]);
+    expect(afterUpper1.queue.completedSlotDates).toEqual({ 0: '2026-12-28' });
+    expect(afterUpper1.queue.stagedDate).toBe('2026-12-28');
+    expect(afterUpper1.queue.stepDates?.[31]).toBeUndefined();
+    const peakItems = todayItemsFromQueue(
+      applyPlanOverrides(planById(afterUpper1.queue.planId), afterUpper1.planStepOverrides),
+      afterUpper1.queue,
+      '2026-12-28',
+    );
+    expect(peakItems.map((x) => x.planSlot)).toContain('31:1');
+
+    // Guard rails: fresh install, already migrated, partial Step 31/32, divergent future slot >= 32, and post-race date are no-ops
     expect(build20261221Disney10kMigration({ queue: defaultQueueState(), today: '2026-12-21' }).migrated).toBe(false);
     expect(build20261221Disney10kMigration({ queue: mon.queue, today: '2026-12-21' }).migrated).toBe(false);
     expect(build20261221Disney10kMigration({ queue: { ...liveQueue, stepIndex: 31, completedSlots: [0] }, today: '2026-12-28' }).migrated).toBe(false);
+    expect(build20261221Disney10kMigration({ queue: { ...liveQueue, stepIndex: 32, completedSlots: [0] }, today: '2026-12-28' }).migrated).toBe(false);
+    expect(build20261221Disney10kMigration({ queue: { ...liveQueue, doneEarly: { '32:0': '2026-12-25' } }, today: '2026-12-25' }).migrated).toBe(false);
     expect(build20261221Disney10kMigration({ queue: liveQueue, today: '2027-01-09' }).migrated).toBe(false);
   });
 

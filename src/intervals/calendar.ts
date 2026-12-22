@@ -153,10 +153,11 @@ export function build20261206RuckRepair(existingSamples: readonly Sample[]): Dec
 
 /**
  * Pure one-time migration for the Dec 21 colonoscopy → Fri Jan 8 Disney 10K finish:
- * switches an active `phase1` queue (Steps 25–31, before Step 31 diverges) onto the
- * 42-step `phase1-disney10k` plan, clears stale `phase1` step overrides >= 26 so old
- * indices cannot clobber the compressed steps, and stages Step 26 for Tue Dec 22 if
- * opened on Mon Dec 21.
+ * switches an active `phase1` queue (Steps 25–31, plus cleanly-finished Step 31 -> 32
+ * before Step 32 diverges) onto the 42-step `phase1-disney10k` plan, clears stale
+ * `phase1` step overrides >= 26 so old indices cannot clobber the compressed steps,
+ * stages Step 26 cleanly for Tue Dec 22 (preventing bogus colonoscopy-day rollovers),
+ * and prunes any colonoscopy-day `26:0` push/rollover event from `2026-12-21 -> 2026-12-22`.
  */
 export function build20261221Disney10kMigration(args: {
   queue: QueueState;
@@ -171,7 +172,28 @@ export function build20261221Disney10kMigration(args: {
   if (queue.planId !== PHASE1_PLAN.id) {
     return { queue, planStepOverrides: overrides, migrated: false };
   }
-  if (queue.stepIndex < 25 || queue.stepIndex > 31 || (queue.stepIndex === 31 && queue.completedSlots.length > 0)) {
+  if (
+    queue.stepIndex < 25
+    || queue.stepIndex > 32
+    || (queue.stepIndex === 31 && queue.completedSlots.length > 0)
+    || (queue.stepIndex === 32 && queue.completedSlots.length > 0)
+  ) {
+    return { queue, planStepOverrides: overrides, migrated: false };
+  }
+
+  const hasDivergentFutureKey = (keys: Iterable<string>): boolean => {
+    for (const k of keys) {
+      const p = parseSlotKey(k);
+      if (p && p.stepIndex >= 32) return true;
+    }
+    return false;
+  };
+  if (
+    hasDivergentFutureKey(Object.keys(queue.doneEarly ?? {}))
+    || hasDivergentFutureKey(Object.keys(queue.skippedSlots ?? {}))
+    || hasDivergentFutureKey(Object.keys(queue.removedSlots ?? {}))
+    || hasDivergentFutureKey((queue.carryOver ?? []).map((c) => c.planSlot))
+  ) {
     return { queue, planStepOverrides: overrides, migrated: false };
   }
 
@@ -183,14 +205,67 @@ export function build20261221Disney10kMigration(args: {
     }
   }
 
-  const stageTueDec22 = today <= '2026-12-21' && queue.stepIndex === 26 && queue.completedSlots.length === 0;
+  // If `v0.241` already completed 1-slot `phase1` Step 31 (Upper 1) and auto-advanced to Step 32,
+  // remap cleanly back to `phase1-disney10k` Step 31 with slot 0 resolved so 31:1 (Peak 48m) is up next.
+  let nextStepIndex = queue.stepIndex;
+  let nextCompletedSlots = queue.completedSlots;
+  let nextCompletedSlotDates = queue.completedSlotDates;
+  let nextStepDates = queue.stepDates;
+  let nextStagedDate = queue.stagedDate;
+  let nextSlotDates = queue.slotDates;
+  if (queue.stepIndex === 32) {
+    const prev31Date = queue.stepDates?.[31];
+    const wasSkippedOrRemoved = !!(queue.skippedSlots?.['31:0'] || queue.removedSlots?.['31:0']);
+    nextStepIndex = 31;
+    nextCompletedSlots = wasSkippedOrRemoved ? [] : [0];
+    nextCompletedSlotDates = wasSkippedOrRemoved ? {} : { 0: prev31Date ?? today };
+    if (queue.stepDates && 31 in queue.stepDates) {
+      nextStepDates = { ...queue.stepDates };
+      delete nextStepDates[31];
+    }
+    if (prev31Date && prev31Date === today) {
+      nextStagedDate = today;
+    }
+    nextSlotDates = {};
+  }
+
+  const stageTueDec22 = today <= '2026-12-21' && nextStepIndex === 26 && nextCompletedSlots.length === 0;
+  const normalizeTueDec22 = today === '2026-12-22'
+    && nextStepIndex === 26
+    && nextCompletedSlots.length === 0
+    && (!nextStagedDate || nextStagedDate <= '2026-12-21');
+  if (stageTueDec22 || normalizeTueDec22) {
+    nextStagedDate = '2026-12-22';
+    if (nextSlotDates && nextSlotDates[0] && nextSlotDates[0] <= '2026-12-22') {
+      nextSlotDates = { ...nextSlotDates };
+      delete nextSlotDates[0];
+    }
+  }
+
   const nextExtras = stageTueDec22 && Array.isArray(queue.extras)
     ? queue.extras.map((x) => (!x.doneDate && !x.skippedDate && x.date <= '2026-12-21' ? { ...x, date: '2026-12-22' } : x))
     : queue.extras;
+
+  const nextScheduleLog = Array.isArray(queue.scheduleLog)
+    ? queue.scheduleLog.filter((ev) => !(
+        ev.planSlot === '26:0'
+        && (ev.action === 'missed_rollover' || ev.action === 'pushed')
+        && ev.fromYmd === '2026-12-21'
+        && ev.toYmd === '2026-12-22'
+      ))
+    : queue.scheduleLog;
+
   const nextQueue: QueueState = {
     ...queue,
     planId: PHASE1_DISNEY_10K_PLAN.id,
-    ...(stageTueDec22 ? { stagedDate: '2026-12-22', ...(nextExtras ? { extras: nextExtras } : {}) } : {}),
+    stepIndex: nextStepIndex,
+    completedSlots: nextCompletedSlots,
+    ...(nextCompletedSlotDates !== undefined ? { completedSlotDates: nextCompletedSlotDates } : {}),
+    ...(nextStepDates !== undefined ? { stepDates: nextStepDates } : {}),
+    stagedDate: nextStagedDate,
+    ...(nextSlotDates !== undefined ? { slotDates: nextSlotDates } : {}),
+    ...(nextExtras !== undefined ? { extras: nextExtras } : {}),
+    ...(nextScheduleLog !== undefined ? { scheduleLog: nextScheduleLog } : {}),
   };
   return { queue: nextQueue, planStepOverrides: nextOverrides, migrated: true };
 }

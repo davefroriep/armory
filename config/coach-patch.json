@@ -205,6 +205,8 @@
     },
     {
       "id": "2026-12-12-disney-galloway-paces-v1",
+      "expiresAfter": "2026-12-20",
+      "planId": "phase1",
       "label": "Locked Disney 10K Galloway jog paces (1:1 5.5 \u00b7 2:1 5.4/5.3 \u00b7 3:1 5.3/5.2 \u00b7 4:1 5.3 \u00b7 Race 5.4 mph)",
       "programTargets": {
         "tread-galloway-1-1-20": 5.5,
@@ -369,6 +371,8 @@
     },
     {
       "id": "2026-12-12-disney-galloway-paces-v2",
+      "expiresAfter": "2026-12-20",
+      "planId": "phase1",
       "label": "Restored Disney 10K Galloway jog pace to 5.5 mph across 1:1\u20134:1 & Race Day (hotel-heat outlier)",
       "programTargets": {
         "tread-galloway-1-1-20": 5.5,

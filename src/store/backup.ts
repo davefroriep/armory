@@ -1,6 +1,6 @@
 import { Emitter } from '../emitter';
 import { defaultQueueState } from '../domain/plan';
-import { calendar, localDate } from '../intervals/calendar';
+import { build20261221Disney10kMigration, calendar, localDate } from '../intervals/calendar';
 import { shareImage } from '../lifts/share';
 import { liftSettings, liftSettingsChanged, updateLiftSettings } from '../lifts/settings';
 import { lifts } from '../lifts/store';
@@ -121,6 +121,28 @@ export async function shareFullBackup(): Promise<FullBackup> {
   return data;
 }
 
+/** Builds the settings patch applied during v2 backup restore, upgrading eligible pre-v0.243 `phase1` queues onto `phase1-disney10k`. */
+export function prepareRestoredAppSettings(
+  incoming: Partial<Settings>,
+  current: Settings,
+  today = localDate(),
+): Partial<Settings> {
+  const { apiKey: rawKey, queue: rawQueue, ...rest } = incoming;
+  const nextKey = typeof rawKey === 'string' && rawKey.trim() ? rawKey.trim() : current.apiKey;
+  const baseQueue = rawQueue && typeof rawQueue === 'object' ? { ...defaultQueueState(), ...rawQueue } : current.queue;
+  const mig = build20261221Disney10kMigration({
+    queue: baseQueue,
+    planStepOverrides: rest.planStepOverrides ?? current.planStepOverrides,
+    today,
+  });
+  return {
+    ...rest,
+    ...(mig.migrated ? { planStepOverrides: mig.planStepOverrides } : {}),
+    queue: mig.queue,
+    apiKey: nextKey,
+  };
+}
+
 /** Restores either a v2/v3 full Armory Fit backup or a legacy v1 armory-lifts backup. */
 export async function restoreFromJson(raw: string): Promise<RestoreResult> {
   const b = parseBackupJson(raw);
@@ -158,11 +180,7 @@ export async function restoreFromJson(raw: string): Promise<RestoreResult> {
     updateLiftSettings(b.liftSettings);
   }
   if (b.appSettings && typeof b.appSettings === 'object') {
-    const incoming = b.appSettings as Partial<Settings>;
-    const { apiKey: rawKey, queue: rawQueue, ...rest } = incoming;
-    const nextKey = typeof rawKey === 'string' && rawKey.trim() ? rawKey.trim() : getSettings().apiKey;
-    const nextQueue = rawQueue && typeof rawQueue === 'object' ? { ...defaultQueueState(), ...rawQueue } : getSettings().queue;
-    updateSettings({ ...rest, queue: nextQueue, apiKey: nextKey });
+    updateSettings(prepareRestoredAppSettings(b.appSettings as Partial<Settings>, getSettings()));
   }
   void calendar.refresh();
   return { kind: 'v2', lifts: res.sessions, cardio: cardioCount, routines: res.routines, exercises: res.exercises };

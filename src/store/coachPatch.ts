@@ -40,6 +40,8 @@ export interface CoachPatch {
   label?: string;
   /** Optional YYYY-MM-DD expiration date; patches past this date are marked skipped without applying. */
   expiresAfter?: string;
+  /** Optional RollingPlan id; when set, `planStepOverrides` only apply if `queue.planId` matches. */
+  planId?: string;
   /** Direct per-program work targets (whole RPM for AirBike, watts for Spin ERG). */
   programTargets?: Record<string, number>;
   /** Safe non-secret preference updates (never touches apiKey or athleteId). */
@@ -247,7 +249,8 @@ export async function applyCoachPatches(
       }
     }
 
-    if (p.planStepOverrides && typeof p.planStepOverrides === 'object') {
+    const planIdMatches = !p.planId || p.planId === nextQueue.planId;
+    if (planIdMatches && p.planStepOverrides && typeof p.planStepOverrides === 'object') {
       for (const [k, ov] of Object.entries(p.planStepOverrides)) {
         const idx = Number(k);
         if (!Number.isInteger(idx) || idx < 0 || !ov || !Array.isArray(ov.slots) || ov.slots.length === 0) continue;
