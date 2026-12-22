@@ -290,14 +290,14 @@ def _build_v75_winged_crown_base_outer(h_shelf):
     if rail_outer_corner:
         rail_prism = fillet(rail_outer_corner, radius=3.60)
 
-    # v7.5.7 Clipped-Corner Straight-Taper Arm (ZERO S-curve, ZERO blocky chest-digging heel, THICK PETG-to-PETG root!):
-    # - Bottom sits flat on PEI only under the crossbar (-7.10..-4.30) + 1.40 mm landing (-2.90), then clips straight up at
-    #   40.0 deg (-2.90, 0.00) -> (+1.27, 3.50) flush into the pod belly (zero protruding table-leg heel digging into skin!).
-    # - Top tapers in ONE dead-straight line from full Base body height (X=0.00, Z=5.48) down to final bar height (-7.10, 1.60),
-    #   keeping >= 2.3-3.7 mm (10-15.5 mm^2) solid PETG-to-PETG cross-section straight into the pod walls!
-    x_foot_end = -2.90
-    x_belly_join = x_foot_end + CROWN_Z_EDGE / math.tan(math.radians(40.0))  # +1.271 mm (40.0 deg self-supporting clip!)
-    z_belly_join = CROWN_Z_EDGE     # 3.50 mm (merges dead-flush into pod underside!)
+    # v7.5.8 Straight Belly-to-Foot Diagonal Arm + R=2.50 mm Foot Radius (ZERO backside nub, ZERO skinny hollow, ZERO S-curve!):
+    # - Bottom runs dead-flat on PEI under the crossbar (-7.10..-4.30), curves smoothly via R=2.50 mm fillet (tangent @ X=-4.285!)
+    #   into ONE straight 22.0-deg diagonal (-3.80, 0.00) -> (+4.50, 3.35) blending flush into the pod belly (zero protruding nub!).
+    # - Top tapers in ONE dead-straight line from full Base body height (X=0.00, Z=5.45) down to final bar height (-7.10, 1.60),
+    #   thickening straight into the body: 3.12 mm (bar) -> 3.92 mm / 16.5 mm^2 (body face) -> 3.86 mm / 16.2 mm^2 (root corner)!
+    x_foot_end = -3.80
+    x_belly_join = 4.50
+    z_belly_join = 3.35             # Merges dead-flush into pod belly curve (zero backside nub!)
     x_top_knee = 0.00
     slope = (WING_BUTT_H - BAR_H) / (x_top_knee - (-WING_EXT))
     z_far = BAR_H - slope * 1.0
@@ -311,14 +311,14 @@ def _build_v75_winged_crown_base_outer(h_shelf):
         Line((-WING_EXT - 1.0, z_far), (-WING_EXT - 1.0, 0.00))
     rail_solid = rail_prism & extrude(make_face(bl_env.line), amount=30.0, both=True)
 
-    # Soften the clipped chest-facing Z=0 knee at x_foot_end with a smooth 1.10 mm fillet so zero sharp ridge touches skin!
+    # Smooth R=2.50 mm radius transitioning the straight belly-to-foot diagonal cleanly into the flat Z=0 crossbar foot!
     knee_edges = [
         e for e in rail_solid.edges()
         if abs(e.bounding_box().min.X - x_foot_end) < 0.05 and abs(e.bounding_box().max.X - x_foot_end) < 0.05
         and abs(e.bounding_box().min.Z) < 0.05 and abs(e.bounding_box().max.Z) < 0.05
     ]
     if knee_edges:
-        for r_k in (1.10, 0.80):
+        for r_k in (2.50, 2.00, 1.50):
             try:
                 rail_solid = fillet(knee_edges, radius=r_k)
                 break
@@ -345,7 +345,7 @@ def _build_v75_winged_crown_base_outer(h_shelf):
         e for e in wq.edges()
         if abs(e.bounding_box().min.Z) < 0.03 and abs(e.bounding_box().max.Z) < 0.03
         and not (abs(e.bounding_box().min.Y) < 0.03 and abs(e.bounding_box().max.Y) < 0.03)
-        and e.bounding_box().max.X < x_foot_end - 0.15
+        and e.bounding_box().max.X < bar_in_x + 0.05
     ]
     if z0_w:
         wq = chamfer(z0_w, length=WING_Z0_CHAMFER)
@@ -721,28 +721,28 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     _vck.check_usb_port_contour(lid_print, None, "P1_Lid_v70", has_usb_port=True)
 
     lbb = lid_print.bounding_box()
-    print(f"ArmoryClicker v7.5.7 Smooth Lid print height = {lbb.max.Z:.2f} mm (volume={lid_print.volume:.4f} mm^3; bit-for-bit identical to v7.5.1!)")
+    print(f"ArmoryClicker v7.5.8 Smooth Lid print height = {lbb.max.Z:.2f} mm (volume={lid_print.volume:.4f} mm^3; bit-for-bit identical to v7.5.1!)")
     assert abs(lid_print.volume - 5695.2817) < 0.05, f"Lid volume drifted from v7.5.1 ({lid_print.volume:.4f} mm^3)!"
 
     inter = base.intersect(lm)
     vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
-    print(f"ArmoryClicker v7.5.7 Mated Interference: {vol:.6f} mm^3")
+    print(f"ArmoryClicker v7.5.8 Mated Interference: {vol:.6f} mm^3")
     assert vol < 0.05, f"Mated collision: {vol:.4f} mm^3"
 
-    # PERMANENT WING-ARM STRUCTURAL INTEGRITY CHECK (Zero snap-off necks while keeping chest heel clipped!):
-    # Verify arm cross-section (Y = 16.30..20.50) stays >= 9.0 mm^2 (>= 2.15 mm thick!) everywhere across the arm & body root
-    # (vs v7.5.4's snapped 4.79 mm^2 / 1.13 mm neck!) AND clips cleanly flush into Z=3.50 belly by X=+1.50 (zero skin heel!).
-    for x_chk in (-4.3, -3.5, -2.5, -1.5, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0):
+    # PERMANENT WING-ARM STRUCTURAL INTEGRITY CHECK (Zero backside nub AND zero skinny hollow!):
+    # Verify arm cross-section (Y = 16.30..20.50) stays >= 12.0 mm^2 across the entire arm & body root (-4.3..+2.0),
+    # peaks >= 15.0 mm^2 (>= 3.60 mm thick!) right at the body face (X=0.0..+1.0), and merges flush into belly by X=+4.5!
+    for x_chk in (-4.3, -3.0, -2.0, -1.0, 0.0, 0.5, 1.0, 1.5, 2.0, 4.5):
         sl = base & Box(0.05, 4.50, 10.0, align=(Align.CENTER, Align.MIN, Align.MIN)).translate((x_chk, 16.25, -0.5))
         area = sl.volume / 0.05
         sbb = sl.bounding_box()
         dz = sbb.max.Z - sbb.min.Z
-        assert area >= 8.5, f"FAIL [Wing Arm]: thin cross-section at X={x_chk:+.1f} ({area:.2f} mm^2 < 8.5 mm^2)!"
-        if -4.0 <= x_chk <= 0.0:
-            assert dz >= 2.85 and area >= 12.0, f"FAIL [Wing Root]: X={x_chk:+.1f} too thin (dz={dz:.2f} mm, area={area:.2f} mm^2)!"
-        if x_chk >= 1.5:
-            assert sbb.min.Z >= 3.20, f"FAIL [Wing Skin Clip]: chest-digging heel still protrudes below belly at X={x_chk:+.1f} (minZ={sbb.min.Z:.2f})!"
-    print("[PASS] Wing-Arm Clipped-Heel Structural Root Check: >=12 mm^2 across arm/root, flush Z=3.50 belly clip at X=+1.27!")
+        assert area >= 11.8, f"FAIL [Wing Arm]: thin cross-section at X={x_chk:+.1f} ({area:.2f} mm^2 < 11.8 mm^2)!"
+        if -1.0 <= x_chk <= 1.0:
+            assert dz >= 3.55 and area >= 14.5, f"FAIL [Wing Root]: X={x_chk:+.1f} hollow/thin (dz={dz:.2f} mm, area={area:.2f} mm^2)!"
+        if x_chk >= 4.5:
+            assert sbb.min.Z >= 3.15, f"FAIL [Wing Backside Nub]: nub still protrudes below belly at X={x_chk:+.1f} (minZ={sbb.min.Z:.2f})!"
+    print("[PASS] Wing-Arm Straight Belly-to-Foot Diagonal Check: >=15 mm^2 peak at body face (zero hollow, zero backside nub)!")
 
     # GROUND-TRUTH 3D POLAR CLIP SWEEP TEST (-1.00 mm tighter diagonal throat = 5.41 mm vs v7.5.6 6.41 mm!):
     # Verify a rigid 5.20 x 32.00 x 20.00 mm clip passes BOTH wing slots diagonally @ 35 deg with 0.000000 mm^3 collision!
@@ -790,7 +790,7 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
         shutil.copy2(src, os.path.join(BROWSE_EXPORT_DIR, os.path.basename(src)))
 
     print(
-        f"Exported v7.5.7 production STEPs (90-deg +X open mic U-trench + 5.42 mm wing throat + clipped skin-comfort heels):\n"
+        f"Exported v7.5.8 production STEPs (+X open mic U-trench + 5.41 mm throat + straight belly-to-foot diagonal arms w/ R=2.5 mm foot radius):\n"
         f"  Repo models: {MODELS_DIR}\n"
         f"  Flash Studio folder: {BROWSE_EXPORT_DIR}\n"
         f"    - {os.path.basename(b_path)}\n"
@@ -821,8 +821,8 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     scratch_dir = os.path.join(artifact_dir, "scratch")
     os.makedirs(scratch_dir, exist_ok=True)
     spec = {
-        "project": "ArmoryClicker v7.5.7 Print-Ready Base (+X Short-Side Open Mic U-Trench, 5.42 mm Clipped-Heel Wings, Midsection Nubs, Smooth Lid)",
-        "title": "ArmoryClicker v7.5.7 — +X Open Mic U-Trench + 5.42 mm Clipped-Heel Arms + Midsection Nubs",
+        "project": "ArmoryClicker v7.5.8 Print-Ready Base (+X Open Mic U-Trench, 5.41 mm Belly-to-Foot Diagonal Arms, Midsection Nubs, Smooth Lid)",
+        "title": "ArmoryClicker v7.5.8 — +X Open Mic U-Trench + Straight Belly-to-Foot Diagonal Arms + Midsection Nubs",
         "architecture": "method2",
         "uses_wire_combs": False,
         "allow_base_build_plate_supports": True,

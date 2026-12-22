@@ -1,14 +1,14 @@
 """
 render_v7_populated.py
-Generates realistic, true-to-scale hardware assembly artwork for ArmoryClicker v7.5.7
+Generates realistic, true-to-scale hardware assembly artwork for ArmoryClicker v7.5.8
 (NO cartoon lines — real metallic bare tinned-steel component legs with needle-nose bends,
 stripped bare-copper wire tips emerging from insulation jackets, real wetted silver solder
 fillets, D-shaped TO-92 BOJACK 2N2222 body, and folded-endcap vertical SMA D1 bridging
 R1's wrapped BAT+ rail straight onto Q1's continuous Collector leg!).
 
 Outputs:
-  1. <artifact_dir>/v757_populated_bench.svg & .png   (Full P2 Base + P1 Empty Lid + Cheat Sheet)
-  2. <artifact_dir>/v757_discrete_macro.svg & .png    (4x Macro Close-Up of Q1 2N2222 + D1 + R1-R3 + Bus Bars + SW1-G Barrier)
+  1. <artifact_dir>/v758_populated_bench.svg & .png   (Full P2 Base + P1 Empty Lid + Cheat Sheet)
+  2. <artifact_dir>/v758_discrete_macro.svg & .png    (4x Macro Close-Up of Q1 2N2222 + D1 + R1-R3 + Bus Bars + SW1-G Barrier)
   3. <artifact_dir>/armoryclicker_v7_wiring_guide.html (DRC 45 standalone interactive guide w/ Macro card!)
 """
 
@@ -173,7 +173,7 @@ def build_discrete_macro_svg():
         f'<defs><clipPath id="macroClip"><rect x="{mx(36.2):.1f}" y="{my(17.5):.1f}" width="{(59.8-36.2)*s:.1f}" height="{(17.5-2.6)*s:.1f}" rx="8"/></clipPath></defs>',
         f'<rect width="{w}" height="{h}" fill="#020617"/>',
         f'<text x="{w/2:.1f}" y="28" fill="#f8fafc" font-size="17.5" font-weight="800" text-anchor="middle">'
-        f'ArmoryClicker v7.5.7 — 4× MACRO ASSEMBLY: MIDSECTION NUBS, OPEN SOLDER BAYS &amp; SW1-G BARRIER</text>',
+        f'ArmoryClicker v7.5.8 — 4× MACRO ASSEMBLY: MIDSECTION NUBS, OPEN SOLDER BAYS &amp; SW1-G BARRIER</text>',
         f'<text x="{w/2:.1f}" y="48" fill="#94a3b8" font-size="11.8" text-anchor="middle">'
         f'Short 1.15 mm Midsection Nubs Hold Every Part While Keeping All Joints 2.0–2.7 mm Open · BAT+ 1.00 mm Clear of Snap Tongue</text>',
         # Base PETG solid floor
@@ -285,7 +285,7 @@ def build_discrete_macro_svg():
         f'<text x="{mx(42.65):.1f}" y="{my(10.21)+3.5:.1f}" fill="#e2e8f0" font-size="10.5" font-weight="900" text-anchor="end">E</text>',
 
         f'<rect x="44" y="574" width="1052" height="62" rx="8" fill="#0f172a" stroke="#334155" stroke-width="1.3"/>',
-        f'<text x="62" y="596" fill="#38bdf8" font-size="11.8" font-weight="800">v7.5.7 MIDSECTION BODY NUBS + OPEN SOLDER BAYS (ZERO IRON BLOCKING · SOLID R3 / SW1-G INSULATING BARRIER):</text>',
+        f'<text x="62" y="596" fill="#38bdf8" font-size="11.8" font-weight="800">v7.5.8 MIDSECTION BODY NUBS + OPEN SOLDER BAYS (ZERO IRON BLOCKING · SOLID R3 / SW1-G INSULATING BARRIER):</text>',
         f'<text x="62" y="615" fill="#e2e8f0" font-size="11">1) Short 1.15 mm nubs center Q1 (5.35×5.35), D1 (3.30 mm, 3.75 mm span), and R1–R3 (2.65 mm) while leaving 2.0–2.7 mm open iron access at every joint (B1–B3, G1–G4, M1–M2, A0).</text>',
         f'<text x="62" y="630" fill="#e2e8f0" font-size="11">2) Purple 1.00 × 1.50 mm PETG barrier walls R3-R cleanly off from SW1 top-left GND leg (Y=5.05); R3-R hops over GND to Q1-B via a short 9 mm insulated yellow FEP wire.</text>',
         '</svg>',
@@ -314,9 +314,9 @@ def build_base_panel(ox=108, oy=318, s=10.6):
 
     out = [
         f'<text x="{ox + 31.5*s:.1f}" y="26" fill="#f8fafc" font-size="16" font-weight="800" text-anchor="middle">'
-        f'P2 BASE — POPULATED OPEN-BENCH VIEW (v7.5.7 +X SHORT-SIDE MIC &amp; 5.41 mm CLIPPED WINGS)</text>',
+        f'P2 BASE — POPULATED OPEN-BENCH VIEW (v7.5.8 +X SHORT-SIDE MIC &amp; 5.41 mm DIAGONAL ARMS)</text>',
         f'<text x="{ox + 31.5*s:.1f}" y="44" fill="#94a3b8" font-size="11.2" text-anchor="middle">'
-        f'90° Spun +X Open Mic Trench · Clipped-Heel Wings (5.41 mm Throat, 77.2 mm) · R3/SW1-G Barrier</text>',
+        f'90° Spun +X Open Mic Trench · Straight Belly-to-Foot Arms (16.5 mm² Root, R=2.5 mm Foot) · R3/SW1-G Barrier</text>',
         # v7.5.7 Clipped-Corner Unbroken Polar Strap Wings (7.10 mm each side: 4.30 mm open slot + 2.80 mm solid bar!)
         rect_cad(-7.10, 0.80, -20.50, 20.50, "#0b2431", "#38bdf8", 1.8, rx=22),
         rect_cad(-4.30, 0.00, -16.30, 16.30, "#020617", "#38bdf8", 1.3, rx=4, dash="4,3"),
@@ -554,7 +554,7 @@ def build_populated_svg():
   {build_base_panel()}
   {build_empty_lid_panel()}
   <rect x="30" y="576" width="1505" height="134" rx="10" fill="#0f172a" stroke="#334155" stroke-width="1.4"/>
-  <text x="50" y="598" fill="#38bdf8" font-size="12.5" font-weight="800">v7.5.7 PRINT-READY SOLDER CHEAT SHEET (+X SHORT-SIDE OPEN MIC · 5.41 mm CLIPPED WINGS · MIDSECTION NUBS)</text>
+  <text x="50" y="598" fill="#38bdf8" font-size="12.5" font-weight="800">v7.5.8 PRINT-READY SOLDER CHEAT SHEET (+X SHORT-SIDE OPEN MIC · 5.41 mm DIAGONAL ARMS · MIDSECTION NUBS)</text>
   <text x="50" y="619" fill="#fca5a5" font-size="11" font-weight="700">BAT+ Rail (= R1 right leg):</text>
   <text x="235" y="619" fill="#e2e8f0" font-size="11">R1 right leg (~19.5 mm) wraps 90° UP &amp; LEFT to Y=16.50 (1.0 mm clear of snap tongue!) → B1 = LiPo+ &amp; XIAO BAT+  |  B2 = 1034 M+  |  B3 = D1-K</text>
   <text x="50" y="639" fill="#cbd5e1" font-size="11" font-weight="700">GND Rail (= R2 right leg):</text>
@@ -636,7 +636,7 @@ def build_wiring_guide_html(pop_svg: str, macro_svg: str) -> str:
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ArmoryClicker v7.5.7 — Print-Ready Open-Bench Build &amp; Wiring Guide</title>
+  <title>ArmoryClicker v7.5.8 — Print-Ready Open-Bench Build &amp; Wiring Guide</title>
   <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
   <style>
     .svg-card {{ cursor: zoom-in; }}
@@ -651,10 +651,10 @@ def build_wiring_guide_html(pop_svg: str, macro_svg: str) -> str:
   <main class="max-w-5xl mx-auto px-3 sm:px-5 py-5 space-y-5">
     <header class="bg-[var(--card)] border border-[var(--border)] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
       <div>
-        <div class="text-xs font-semibold uppercase tracking-wider text-sky-400">ArmoryClicker Rev v7.5.7 · +X Short-Side Mic · 5.41 mm Clipped Wings · Midsection Nubs · Smooth Lid</div>
+        <div class="text-xs font-semibold uppercase tracking-wider text-sky-400">ArmoryClicker Rev v7.5.8 · +X Short-Side Mic · 5.41 mm Diagonal Arms · Midsection Nubs · Smooth Lid</div>
         <h1 class="text-xl sm:text-2xl font-extrabold mt-0.5">Open-Bench Build &amp; Wiring Manual</h1>
         <p class="text-xs sm:text-sm text-[var(--muted-foreground)] mt-1">
-          63.0 × 41.0 mm box (77.2 mm wings) × 12.50 mm · <strong>+X short-side open-top mic trench (clears pec)</strong> · <strong>5.41 mm clipped-heel wings</strong> · <strong>Reuses v7.5.1 Smooth Lid</strong>.
+          63.0 × 41.0 mm box (77.2 mm wings) × 12.50 mm · <strong>+X short-side open-top mic trench</strong> · <strong>Straight belly-to-foot arms (16.5 mm² root, R=2.5 mm foot)</strong> · <strong>Reuses v7.5.1 Smooth Lid</strong>.
         </p>
       </div>
       <div class="flex items-center gap-2 no-print">
@@ -672,12 +672,12 @@ def build_wiring_guide_html(pop_svg: str, macro_svg: str) -> str:
         <h2 class="text-sm sm:text-base font-bold">1. Populated P2 Base &amp; Empty P1 Lid — Open-Bench Assembly Map</h2>
         <span class="text-xs text-emerald-400 font-semibold">Right-Handed · 1-on-1 Wetted Fillets</span>
       </div>
-      <div class="svg-card p-2 bg-[#020617]" data-title="ArmoryClicker v7.5.7 — Populated P2 Base &amp; Empty P1 Lid">
+      <div class="svg-card p-2 bg-[#020617]" data-title="ArmoryClicker v7.5.8 — Populated P2 Base &amp; Empty P1 Lid">
         {pop_svg}
       </div>
       <div class="px-4 py-1.5 bg-[var(--background)]/60 border-t border-[var(--border)] text-xs text-[var(--muted-foreground)] flex flex-wrap justify-between gap-x-3 gap-y-0.5">
         <span>Tap diagram to zoom full-screen</span>
-        <span>Unbroken clipped-heel wings print flat on PEI (0 chest heels) · 5.41 mm diagonal clip throat</span>
+        <span>Straight belly-to-foot diagonal arms w/ R=2.5 mm foot radius (0 backside nubs, 0 hollow) · 5.41 mm clip throat</span>
       </div>
     </section>
 
@@ -835,10 +835,10 @@ def main():
     pop_svg = build_populated_svg()
     macro_svg = build_discrete_macro_svg()
 
-    pop_svg_p = os.path.join(ARTIFACT_DIR, "v757_populated_bench.svg")
-    pop_png_p = os.path.join(ARTIFACT_DIR, "v757_populated_bench.png")
-    mac_svg_p = os.path.join(ARTIFACT_DIR, "v757_discrete_macro.svg")
-    mac_png_p = os.path.join(ARTIFACT_DIR, "v757_discrete_macro.png")
+    pop_svg_p = os.path.join(ARTIFACT_DIR, "v758_populated_bench.svg")
+    pop_png_p = os.path.join(ARTIFACT_DIR, "v758_populated_bench.png")
+    mac_svg_p = os.path.join(ARTIFACT_DIR, "v758_discrete_macro.svg")
+    mac_png_p = os.path.join(ARTIFACT_DIR, "v758_discrete_macro.png")
     guide_p = os.path.join(ARTIFACT_DIR, "armoryclicker_v7_wiring_guide.html")
 
     with open(pop_svg_p, "w", encoding="utf-8") as f:
@@ -859,7 +859,7 @@ def main():
         pg2.screenshot(path=mac_png_p, full_page=True)
         b.close()
 
-    print(f"Wrote v7.5.7 Populated Bench + 4x Macro + Guide:\n  {pop_png_p}\n  {mac_png_p}\n  {guide_p}")
+    print(f"Wrote v7.5.8 Populated Bench + 4x Macro + Guide:\n  {pop_png_p}\n  {mac_png_p}\n  {guide_p}")
 
 
 if __name__ == "__main__":
