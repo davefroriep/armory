@@ -371,6 +371,21 @@ input[type=range]{width:100%;accent-color:var(--acc)}
 }
 .zoom-btn:hover{color:var(--tx)}
 .zoom-btn.on{background:rgba(255,255,255,.14);color:var(--tx)}
+.vis-seg{
+  display:none;align-items:center;gap:1px;
+  background:var(--surface-solid);border:1px solid rgba(56,189,248,.32);border-radius:999px;padding:2px;
+}
+.vis-seg.on{display:inline-flex}
+.vis-btn{
+  border:none;background:transparent;color:var(--mut);
+  border-radius:999px;padding:3px 9px;font-size:11px;font-weight:700;
+  cursor:pointer;white-space:nowrap;
+  transition:background .14s var(--ease),color .14s var(--ease);
+}
+.vis-btn:hover{color:var(--tx)}
+.vis-btn.on{background:var(--acc);color:#04121d}
+.vis-seg-inline{display:inline-flex;width:100%;justify-content:space-between;margin:2px 0 4px}
+.vis-seg-inline .vis-btn{flex:1 1 0;text-align:center}
 .sort-sel{
   width:auto;padding:4px 10px;font-size:12px;font-weight:600;
   border-radius:999px;background:var(--surface-solid);border:1px solid var(--bd);
@@ -875,8 +890,13 @@ footer.rev{text-align:center;font-size:11px;color:#627086;padding:18px 8px 24px}
               <label>To Date
                 <input id="fUntil" type="date">
               </label>
-              <label>Visual Strictness: <strong id="minVisVal">0.08</strong>
-                <input id="fMinVis" type="range" min="0.02" max="0.22" step="0.01" value="0.08">
+              <label>Visual Match: <strong id="minVisVal">Balanced (0.045)</strong>
+                <div class="vis-seg vis-seg-inline" role="group" aria-label="Visual match recall preset">
+                  <button type="button" class="vis-btn" data-vmode="strict" title="High precision (0.065)">Strict</button>
+                  <button type="button" class="vis-btn on" data-vmode="balanced" title="Default balanced recall (0.045)">Balanced</button>
+                  <button type="button" class="vis-btn" data-vmode="broad" title="Broad / loose recall + related terms (0.032)">Broad</button>
+                </div>
+                <input id="fMinVis" type="range" min="0.020" max="0.150" step="0.001" value="0.045">
               </label>
             </div>
             <div class="bar" style="margin-top:12px">
@@ -930,6 +950,12 @@ footer.rev{text-align:center;font-size:11px;color:#627086;padding:18px 8px 24px}
     <div class="res-bar">
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
         <div class="meta" id="resMeta">Loading library…</div>
+        <div class="vis-seg" id="visModeSeg" role="group" aria-label="Visual match recall" title="Visual match breadth: Strict (tight), Balanced (default), Broad (loose + related terms)">
+          <button type="button" class="vis-btn" data-vmode="strict">Strict</button>
+          <button type="button" class="vis-btn on" data-vmode="balanced">Balanced</button>
+          <button type="button" class="vis-btn" data-vmode="broad">Broad</button>
+        </div>
+        <button class="btn xs" id="btnTryBroad" type="button" style="display:none;border-color:rgba(56,189,248,.48);color:var(--acc)">Try Broad Match →</button>
         <button class="btn xs" id="btnOcrHint" type="button" style="display:none;border-color:rgba(167,139,250,.48);color:#d8c8ff"></button>
         <button class="btn xs" id="btnClearNear" type="button" style="display:none;border-color:rgba(251,191,36,.48);color:var(--warn)">✕ Clear Radius</button>
       </div>
@@ -1110,7 +1136,7 @@ footer.rev{text-align:center;font-size:11px;color:#627086;padding:18px 8px 24px}
   </section>
 </main>
 
-<footer class="rev">Photo Vault Rev v3.5 — 2026-12-22 · Per-Face Tagger, Merge/Rename &amp; Unified WebP Cache</footer>
+<footer class="rev">Photo Vault Rev v3.6 — 2026-12-22 · Calibrated Visual Recall (Strict/Balanced/Broad) &amp; Smart Jobsite Geofences</footer>
 
 <!-- CINEMA FULL-BLEED LIGHTBOX -->
 <div id="lb" role="dialog" aria-modal="true" aria-label="Photo viewer">
@@ -1207,6 +1233,16 @@ let LOADING_MORE = false;
 // Navigation stack for Search -> Similar -> Burst -> Back
 let VIEW_STACK = [];
 let SUB_VIEW = null;
+
+// Visual Recall Preset ('strict' | 'balanced' | 'broad' | 'custom')
+const VIS_PRESETS = { strict: 0.065, balanced: 0.045, broad: 0.032 };
+const VIS_LABELS = { strict: 'Strict', balanced: 'Balanced', broad: 'Broad' };
+let VIS_MODE = (() => {
+  try {
+    const v = localStorage.getItem('pv.visMode');
+    return Object.prototype.hasOwnProperty.call(VIS_PRESETS, v) ? v : 'balanced';
+  } catch(_) { return 'balanced'; }
+})();
 
 // Grid density ('s' | 'm' | 'l') persisted in localStorage
 const SIZE_ORDER = ['s', 'm', 'l'];
@@ -1402,7 +1438,38 @@ $('#btnInputClear').addEventListener('click', () => {
   runSearch({ reset: true });
 });
 
-$('#fMinVis').addEventListener('input', () => { $('#minVisVal').textContent = Number($('#fMinVis').value).toFixed(2); });
+function syncVisControls(){
+  const val = Number($('#fMinVis').value || VIS_PRESETS.balanced);
+  const lbl = VIS_LABELS[VIS_MODE] ? `${VIS_LABELS[VIS_MODE]} (${val.toFixed(3)})` : `Custom (${val.toFixed(3)})`;
+  $('#minVisVal').textContent = lbl;
+  $$('.vis-btn').forEach(b => b.classList.toggle('on', b.dataset.vmode === VIS_MODE));
+}
+function applyVisualMode(mode, runNow=false){
+  if (!Object.prototype.hasOwnProperty.call(VIS_PRESETS, mode)) return;
+  VIS_MODE = mode;
+  $('#fMinVis').value = VIS_PRESETS[mode].toFixed(3);
+  try { localStorage.setItem('pv.visMode', mode); } catch(_){}
+  syncVisControls();
+  if (runNow) runSearch({ reset: true });
+}
+$$('.vis-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const inResBar = !!btn.closest('#visModeSeg');
+    applyVisualMode(btn.dataset.vmode, inResBar);
+  });
+});
+$('#fMinVis').addEventListener('input', () => {
+  const v = Number($('#fMinVis').value);
+  let matched = 'custom';
+  for (const [k, tv] of Object.entries(VIS_PRESETS)){
+    if (Math.abs(v - tv) < 0.001) matched = k;
+  }
+  VIS_MODE = matched;
+  syncVisControls();
+});
+$('#btnTryBroad').addEventListener('click', () => applyVisualMode('broad', true));
+applyVisualMode(VIS_MODE, false);
+
 $('#fCollapseBursts').addEventListener('change', () => runSearch({ reset: true }));
 function syncSortStyle(){
   const s = $('#fSort');
@@ -1429,6 +1496,8 @@ function updateSubViewBanner(){
   }
   ban.classList.add('on');
   if (sortEl) sortEl.style.display = 'none';
+  $('#visModeSeg').classList.remove('on');
+  $('#btnTryBroad').style.display = 'none';
   $('#svTitle').textContent = SUB_VIEW.label || 'Sub-view';
   const th = $('#svThumb');
   if (SUB_VIEW.thumbUrl){
@@ -1447,6 +1516,7 @@ function pushCurrentView(nextSubView){
     nextOffset: LAST_NEXT_OFFSET,
     total: LAST_TOTAL,
     metaText: $('#resMeta').textContent,
+    visSegOn: $('#visModeSeg').classList.contains('on'),
     scrollY: window.scrollY || 0,
   });
   SUB_VIEW = nextSubView;
@@ -1463,6 +1533,7 @@ function popViewState(fromPopState){
   const prev = VIEW_STACK.pop();
   SUB_VIEW = prev.subView;
   updateSubViewBanner();
+  $('#visModeSeg').classList.toggle('on', !SUB_VIEW && !!prev.visSegOn);
   LAST_ITEMS = prev.items || [];
   LAST_HAS_MORE = !!prev.hasMore;
   LAST_NEXT_OFFSET = prev.nextOffset || 0;
@@ -2371,7 +2442,8 @@ function buildSearchPayload(offsetVal=0, limitVal=60){
     favorited_only: $('#fFav').checked,
     collapse_bursts: $('#fCollapseBursts').checked,
     sort: $('#fSort').value || 'relevance',
-    min_visual: Number($('#fMinVis').value || 0.08),
+    min_visual: Number($('#fMinVis').value || VIS_PRESETS.balanced),
+    visual_mode: VIS_MODE === 'custom' ? '' : VIS_MODE,
     since: $('#fSince').value,
     until: $('#fUntil').value,
     limit: limitVal,
@@ -2402,6 +2474,7 @@ async function runSearch(opts={}){
   if (reset){
     $('#resMeta').textContent = 'Searching…';
     $('#btnOcrHint').style.display = 'none';
+    $('#btnTryBroad').style.display = 'none';
     $('#loadMoreWrap').style.display = 'none';
     if (!LAST_ITEMS.length) showSkeletons();
   } else {
@@ -2428,7 +2501,10 @@ async function runSearch(opts={}){
   LOADING_MORE = false;
   $('#btnLoadMore').disabled = false;
 
-  renderActivePills(d.effective_filters || null);
+  const eff = d.effective_filters || null;
+  renderActivePills(eff);
+  const hasVisualQ = !!(eff && eff.visual);
+  $('#visModeSeg').classList.toggle('on', hasVisualQ && !SUB_VIEW);
   if (d.strict_note){
     $('#resMeta').textContent = d.strict_note;
     LAST_HAS_MORE = false; LAST_TOTAL = 0; LAST_NEXT_OFFSET = 0;
@@ -2441,6 +2517,7 @@ async function runSearch(opts={}){
   renderCards(d.items || [], !reset);
   const ms = d.elapsed_ms != null ? ` · ${Math.round(d.elapsed_ms)} ms` : '';
   $('#resMeta').textContent = `${LAST_TOTAL.toLocaleString()} photo${LAST_TOTAL === 1 ? '' : 's'}${ms}`;
+  $('#btnTryBroad').style.display = (hasVisualQ && LAST_TOTAL === 0 && VIS_MODE !== 'broad') ? 'inline-flex' : 'none';
 
   const hcnt = Number(d.ocr_hint_count || 0);
   if (hcnt > 0 && d.ocr_hint_query){
@@ -2459,6 +2536,7 @@ function clearAllFilters(){
   $('#fVisual').value = ''; $('#fOcr').value = ''; $('#fPlace').value = '';
   $('#fSince').value = ''; $('#fUntil').value = ''; $('#fKind').value = '';
   $('#fSort').value = 'relevance'; syncSortStyle();
+  applyVisualMode('balanced', false);
   $('#fFav').checked = false; $('#fCollapseBursts').checked = true;
   INCLUDE_PEOPLE.clear(); EXCLUDE_PEOPLE.clear(); SELECTED_PLACE = ''; NEAR_FILTER = null;
   $('#askAiBox').classList.remove('on');
@@ -3128,6 +3206,15 @@ def _parse_search_filters(pai: Any, archive_root: Path, body: dict[str, Any]) ->
     except (TypeError, ValueError):
         near_lat_f, near_lon_f = None, None
 
+    vis_mode = str(body.get("visual_mode") or "").strip().lower()
+    if vis_mode == "loose":
+        vis_mode = "broad"
+    if vis_mode not in ("strict", "balanced", "broad"):
+        vis_mode = ""
+    mode_defaults = getattr(pai, "VISUAL_MODE_THRESHOLDS", {"strict": 0.065, "balanced": 0.045, "broad": 0.032})
+    default_min_vis = mode_defaults.get(vis_mode, getattr(pai, "DEFAULT_MIN_VISUAL", 0.045))
+    min_vis = _safe_float(body.get("min_visual"), default_min_vis, 0.0, 1.0)
+
     return {
         "parsed": parsed,
         "people": people,
@@ -3141,7 +3228,8 @@ def _parse_search_filters(pai: Any, archive_root: Path, body: dict[str, Any]) ->
         "collapse_bursts": bool(body.get("collapse_bursts", False)),
         "since": str(body.get("since") or "").strip() or str(parsed.get("since") or ""),
         "until": str(body.get("until") or "").strip() or str(parsed.get("until") or ""),
-        "min_visual": _safe_float(body.get("min_visual"), 0.08, 0.0, 1.0),
+        "min_visual": min_vis,
+        "visual_mode": vis_mode,
         "sort": str(body.get("sort") or "relevance"),
         "date": str(body.get("date") or ""),
         "filename": str(body.get("filename") or ""),
@@ -3199,6 +3287,7 @@ def register_photo_vault_routes(
             ocr=f["ocr"],
             visual=f["visual"],
             min_visual=f["min_visual"],
+            visual_mode=f["visual_mode"],
             place=f["place"],
             media_kind=f["media_kind"],
             hide_screenshots=f["hide_screenshots"],
@@ -3221,6 +3310,7 @@ def register_photo_vault_routes(
             "ocr": f["ocr"],
             "visual": f["visual"],
             "min_visual": f["min_visual"],
+            "visual_mode": f["visual_mode"],
             "place": f["place"],
             "media_kind": f["media_kind"],
             "hide_screenshots": f["hide_screenshots"],

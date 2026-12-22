@@ -81,10 +81,25 @@ class TestPhotoVaultUI(unittest.TestCase):
             r_fc.close()
             self.assertTrue(any((root / ".thumbs" / "webp" / "360").rglob("*.webp")))
 
-            # Malformed numeric inputs must safely clamp (never HTTP 500)
+            # Malformed numeric inputs must safely clamp to calibrated 0.045 default (never HTTP 500)
             r_mal = cli.post("/api/photo-vault/search", json={"min_visual": "not-a-num", "limit": "bad", "offset": -10})
             self.assertEqual(r_mal.status_code, 200)
-            self.assertIn("elapsed_ms", r_mal.get_json())
+            j_mal = r_mal.get_json()
+            self.assertIn("elapsed_ms", j_mal)
+            self.assertAlmostEqual(j_mal["effective_filters"]["min_visual"], 0.045, places=4)
+
+            # Visual recall presets (strict / balanced / broad / loose alias) resolve calibrated thresholds
+            for mode_in, exp_mode, exp_thr in (
+                ("strict", "strict", 0.065),
+                ("balanced", "balanced", 0.045),
+                ("broad", "broad", 0.032),
+                ("loose", "broad", 0.032),
+            ):
+                r_vm = cli.post("/api/photo-vault/search", json={"visual_mode": mode_in})
+                self.assertEqual(r_vm.status_code, 200)
+                ef = r_vm.get_json()["effective_filters"]
+                self.assertEqual(ef["visual_mode"], exp_mode)
+                self.assertAlmostEqual(ef["min_visual"], exp_thr, places=4)
 
             # OCR strict match vs zero-match
             r_hit = cli.post("/api/photo-vault/search", json={"ocr": "woodhaven"}).get_json()
