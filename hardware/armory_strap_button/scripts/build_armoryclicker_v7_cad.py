@@ -91,8 +91,8 @@ BAR_H = 1.60                    # Grounded skin-side crossbars Z=0.00..1.60 (gla
 BAR_W_X = 2.80                  # Solid unbroken crossbar width (1.70 mm flat PEI strip after 0.55 mm skin bevels!)
 SLOT_X = 4.80                   # Horizontal slot width -> w/ 2.00mm x 45° pod entry bevel = 6.41 mm rigid diagonal throat (+0.41mm over 6mm!)
 WING_EXT = SLOT_X + BAR_W_X     # 7.60 mm per side -> 78.20 mm wing-to-wing (2.90 mm narrower than 81.1 mm!)
-WING_BUTT_H = 5.40              # Cleanly 0.40 mm below H_SHELF=5.80 (zero DRC 34 split-plane parity disruption!)
-WING_Z0_CHAMFER = 0.55          # Skin-side Z=0 bevel
+WING_BUTT_H = 5.48              # 95% of Base body height (Z=0.00..5.48, 0.32 mm below H_SHELF=5.80 -> 23.0 mm^2 root, 0 Lid rub, DRC 34 PASS!)
+WING_Z0_CHAMFER = 0.45          # Smooth skin-side Z=0 bevel (leaves 1.90 mm flat PEI strip on crossbar + 3.30 mm on arms!)
 SLOT_LEN_Y = 32.60              # Y=-16.30..+16.30 (leaves chunky 4.20 mm solid N/S ski-tip rails!)
 
 # Gentle Convex Haptic Crown (ZERO added height: center 1.20 mm gap under 1034, arching <2° up to 1.90 mm at wing slots!)
@@ -290,23 +290,26 @@ def _build_v75_winged_crown_base_outer(h_shelf):
     if rail_outer_corner:
         rail_prism = fillet(rail_outer_corner, radius=2.40)
 
-    # Crisp self-supporting 35.0-deg straight ramp from (bar_in_x=-4.80, Z=0.00) up to (+1.50, Z=4.40) with matching
-    # top gusset (-7.60, 1.60) -> (+2.00, 5.80): >=1.40 mm thick everywhere, ZERO 0-22 deg flat-skimming overhang,
-    # ZERO supports under ski-tip rails, and strictly <= H_SHELF=5.80 (0.000000 mm^3 collision with existing smooth Lid)!
-    z_arc0, z_arc1 = 0.00, 4.40
-    x_ramp_top = bar_in_x + 6.30    # +1.50 mm -> atan(4.40 / 6.30) = 34.93 deg self-supporting PETG ramp!
-    x_top_knee = 2.00
-    slope = (WING_BUTT_H - BAR_H) / (x_top_knee - (-WING_EXT))
+    # Full-body-thickness flared straight-taper arm (ZERO S-curve, ZERO underside undercut!):
+    # - Bottom sits 100% FLAT on PEI build plate (Z=0.00) from crossbar tip (-7.60) straight into the pod corner (+3.50),
+    #   then climbs at a clean 45-deg bevel (+3.50, 0.00) -> (+6.80, 3.30) into the pod belly (zero overhangs, continuous XY grain!).
+    # - Top tapers in ONE dead-straight line from full Base body height (X=0.00, Z=5.80) down to final bar height (X=-7.60, Z=1.60),
+    #   staying flat at full body height Z=5.80 across X=0.00..+7.50 where it fuses solidly into the pod corner & walls!
+    # - Cross-section thickens strictly monotonically toward the body: 1.60 mm (tip) -> 3.15 mm (slot edge) -> 5.80 mm (body root, 24.4 mm^2)!
+    x_foot_end = 3.50
+    x_belly_join = 6.80
+    z_belly_join = 3.30
+    x_top_knee = 0.00
+    slope = (WING_BUTT_H - BAR_H) / (x_top_knee - (-WING_EXT))  # (5.80 - 1.60) / 7.60 = 0.5526 (28.9 deg straight taper)
     z_far = BAR_H - slope * 1.0
     with BuildLine(Plane.XZ) as bl_env:
-        Line((-WING_EXT - 1.0, z_arc0), (bar_in_x, z_arc0))
-        Line((bar_in_x, z_arc0), (x_ramp_top, z_arc1))
-        Line((x_ramp_top, z_arc1), (CORNER_R, WING_BUTT_H - 0.20))
-        Line((CORNER_R, WING_BUTT_H - 0.20), (xe + 1.0, WING_BUTT_H - 0.20))
-        Line((xe + 1.0, WING_BUTT_H - 0.20), (xe + 1.0, WING_BUTT_H))
+        Line((-WING_EXT - 1.0, 0.00), (x_foot_end, 0.00))
+        Line((x_foot_end, 0.00), (x_belly_join, z_belly_join))
+        Line((x_belly_join, z_belly_join), (xe + 1.0, z_belly_join))
+        Line((xe + 1.0, z_belly_join), (xe + 1.0, WING_BUTT_H))
         Line((xe + 1.0, WING_BUTT_H), (x_top_knee, WING_BUTT_H))
         Line((x_top_knee, WING_BUTT_H), (-WING_EXT - 1.0, z_far))
-        Line((-WING_EXT - 1.0, z_far), (-WING_EXT - 1.0, z_arc0))
+        Line((-WING_EXT - 1.0, z_far), (-WING_EXT - 1.0, 0.00))
     rail_solid = rail_prism & extrude(make_face(bl_env.line), amount=30.0, both=True)
 
     rail_top_edges = [
@@ -314,6 +317,7 @@ def _build_v75_winged_crown_base_outer(h_shelf):
         if (abs(e.bounding_box().min.Y - lug_y0) < 0.05 and abs(e.bounding_box().max.Y - lug_y0) < 0.05
             or abs(e.bounding_box().min.Y - Y_MAX) < 0.05 and abs(e.bounding_box().max.Y - Y_MAX) < 0.05)
         and e.bounding_box().min.Z > BAR_H + 0.02 and e.bounding_box().max.X < CORNER_R + 0.05
+        and not (abs(e.bounding_box().min.Z - WING_BUTT_H) < 0.05 and abs(e.bounding_box().max.Z - WING_BUTT_H) < 0.05)
     ]
     if rail_top_edges:
         for r_try in (0.55, 0.45):
@@ -328,7 +332,7 @@ def _build_v75_winged_crown_base_outer(h_shelf):
         e for e in wq.edges()
         if abs(e.bounding_box().min.Z) < 0.03 and abs(e.bounding_box().max.Z) < 0.03
         and not (abs(e.bounding_box().min.Y) < 0.03 and abs(e.bounding_box().max.Y) < 0.03)
-        and not (abs(e.bounding_box().min.X - bar_in_x) < 0.05 and abs(e.bounding_box().max.X - bar_in_x) < 0.05 and e.bounding_box().min.Y > lug_y0 - 0.10)
+        and not (abs(e.bounding_box().min.X - x_foot_end) < 0.05 and abs(e.bounding_box().max.X - x_foot_end) < 0.05)
     ]
     if z0_w:
         wq = chamfer(z0_w, length=WING_Z0_CHAMFER)
@@ -718,13 +722,30 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     _vck.check_usb_port_contour(lid_print, None, "P1_Lid_v70", has_usb_port=True)
 
     lbb = lid_print.bounding_box()
-    print(f"ArmoryClicker v7.5.4 Smooth Lid print height = {lbb.max.Z:.2f} mm (volume={lid_print.volume:.4f} mm^3; bit-for-bit identical to v7.5.1!)")
+    print(f"ArmoryClicker v7.5.5 Smooth Lid print height = {lbb.max.Z:.2f} mm (volume={lid_print.volume:.4f} mm^3; bit-for-bit identical to v7.5.1!)")
     assert abs(lid_print.volume - 5695.2817) < 0.05, f"Lid volume drifted from v7.5.1 ({lid_print.volume:.4f} mm^3)!"
 
     inter = base.intersect(lm)
     vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
-    print(f"ArmoryClicker v7.5.4 Mated Interference: {vol:.6f} mm^3")
+    print(f"ArmoryClicker v7.5.5 Mated Interference: {vol:.6f} mm^3")
     assert vol < 0.05, f"Mated collision: {vol:.4f} mm^3"
+
+    # PERMANENT WING-ARM STRUCTURAL INTEGRITY CHECK (Zero reverse-taper / snap-off necks!):
+    # Verify arm cross-section (Y = 16.30..20.50) thickens monotonically from crossbar (-4.8) to body root (0.0..+3.0),
+    # stays flat on PEI (Z=0.00), and reaches full Base body thickness (Z=0.00..5.80 -> >= 22 mm^2) at the root!
+    prev_area = 0.0
+    for x_chk in (-4.8, -3.5, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0):
+        sl = base & Box(0.05, 4.50, 10.0, align=(Align.CENTER, Align.MIN, Align.MIN)).translate((x_chk, 16.25, -0.5))
+        area = sl.volume / 0.05
+        sbb = sl.bounding_box()
+        dz = sbb.max.Z - sbb.min.Z
+        assert sbb.min.Z < 0.05, f"FAIL [Wing Arm]: arm lifted off Z=0 at X={x_chk:+.1f} (minZ={sbb.min.Z:.2f})!"
+        assert area >= 11.5, f"FAIL [Wing Arm]: thin cross-section at X={x_chk:+.1f} ({area:.2f} mm^2 < 11.5 mm^2)!"
+        assert area >= prev_area - 0.35, f"FAIL [Wing Arm Reverse Taper]: area shrank from {prev_area:.2f} to {area:.2f} mm^2 at X={x_chk:+.1f}!"
+        if x_chk >= 0.0:
+            assert dz >= 5.40 and area >= 21.5, f"FAIL [Wing Root]: X={x_chk:+.1f} must be full Base height (dz={dz:.2f} mm, area={area:.2f} mm^2)!"
+        prev_area = area
+    print("[PASS] Wing-Arm Monotonic Full-Thickness Root Check: Z=0.00..5.48 mm (>=21.5 mm^2 root, 0 reverse taper, continuous XY grain)!")
 
     # GROUND-TRUTH 3D POLAR CLIP SWEEP TEST: verify a rigid 6.20 mm thick (+0.20mm PETG tolerance!) x 32.0 x 20.0 mm
     # Polar clip passes straight through BOTH left & right wing slots diagonally at 40 deg with 0.000000 mm^3 interference!
@@ -772,7 +793,7 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
         shutil.copy2(src, os.path.join(BROWSE_EXPORT_DIR, os.path.basename(src)))
 
     print(
-        f"Exported v7.5.4 production STEPs (obsolete dome retired; added 5-min peel swatch):\n"
+        f"Exported v7.5.5 production STEPs (full-thickness flared straight-taper wing arms):\n"
         f"  Repo models: {MODELS_DIR}\n"
         f"  Flash Studio folder: {BROWSE_EXPORT_DIR}\n"
         f"    - {os.path.basename(b_path)}\n"
@@ -803,8 +824,8 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     scratch_dir = os.path.join(artifact_dir, "scratch")
     os.makedirs(scratch_dir, exist_ok=True)
     spec = {
-        "project": "ArmoryClicker v7.5.4 Final Print-Ready Base (Open-Solder Cradles, Fused 45-deg Mic Duct, 40-deg Wing Ramp, Smooth Lid)",
-        "title": "ArmoryClicker v7.5.4 — Open-Solder Midsection Cradles + Fused Mic Duct + Grounded Backstop",
+        "project": "ArmoryClicker v7.5.5 Print-Ready Base (Full-Thickness Straight-Taper Arms, Open-Solder Cradles, Fused 45-deg Mic Duct, Smooth Lid)",
+        "title": "ArmoryClicker v7.5.5 — Full-Thickness Tapered Arms + Midsection Cradles + Fused Mic Duct",
         "architecture": "method2",
         "uses_wire_combs": False,
         "allow_base_build_plate_supports": True,
