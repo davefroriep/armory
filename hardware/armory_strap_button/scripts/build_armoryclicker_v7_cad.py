@@ -548,8 +548,8 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     ) & PosBox(DIV_LIPO_X0, CAV_X1, CAV_Y0, CAV_Y1 + 0.10, FLOOR_Z - 0.20, FLOOR_Z + 1.50)
     base = (base + haptic_collar) - haptic_pocket
 
-    # 4. INMP441 Mic Pads-UP Cup in Base (1.20 mm wall, Z=6.15 pad-clear shelf) + Fused 2.80x1.00 mm 45-deg Gable Tunnel + Front U-Port!
-    #    - Zero 0.08 mm front-wall leak: duct housing fuses into front -Y wall below H_SHELF=5.80, stepping back +0.10 mm ONLY above 5.80!
+    # 4. INMP441 Mic Pads-UP Cup in Base (1.20 mm wall, Z=6.15 pad-clear shelf) + 100% OPEN-TOP 2.80x1.60 mm U-TRENCH (ZERO ROOF -> CANNOT COLLAPSE!)
+    #    - Zero printed tunnel roof / zero bridging: flat bottom of INMP441 PCB seals the trench inside the cup; smooth Lid seals front wall @ Z=5.80!
     #    - +0.76 mm positive clearance under hard-pressed Lid paddle (PCB top 7.75 mm; cup rim 7.95 mm vs 10.85 mm Lid ceiling)!
     #    - Pad-clear perimeter shelf (R=6.60..7.25) clears all 6 INMP441 underside solder fillets; clean perpendicular W & SE wire exits (0 knife slivers)!
     r_in = 0.5 * MIC_CUP_ID         # 7.20 mm
@@ -577,31 +577,16 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
             (MIC_CX, MIC_CY, FLOOR_Z - 0.20)
         )
     )
-    # Fused monolithic duct housing below H_SHELF=5.80 (ZERO 0.08 mm leak!), stepping +0.10 mm inside CAV_Y0 only above 5.80 for existing Lid!
+    # Twin solid 1.20 mm trench sealing walls fused cleanly into -Y wall below H_SHELF=5.80 & rising to Z=6.15 under flat INMP441 PCB
     mic_duct_bot = PosBox(MIC_CX - 2.60, MIC_CX + 2.60, CAV_Y0 - 0.15, MIC_CY, FLOOR_Z - 0.10, H_SHELF)
     mic_duct_top = PosBox(MIC_CX - 2.60, MIC_CX + 2.60, CAV_Y0 + 0.10, MIC_CY, H_SHELF - 0.05, MIC_SHELF_Z)
-    # 45-deg self-supporting gable tunnel inside Base (2.80 mm wide x 1.00 mm tall @ Z=4.55..5.55, 1.00 mm top ridge under 0.60 mm 3-layer roof!)
-    gable_pts = [
-        (MIC_CX - 1.40, 4.55),
-        (MIC_CX + 1.40, 4.55),
-        (MIC_CX + 1.40, 4.65),
-        (MIC_CX + 0.50, 5.55),
-        (MIC_CX - 0.50, 5.55),
-        (MIC_CX - 1.40, 4.65),
-    ]
-    mic_duct_gable = extrude(
-        make_face(Plane.XZ * Polyline(*gable_pts, close=True)),
-        amount=(MIC_CY - (CAV_Y0 - 0.20)),
-        dir=(0, 1, 0),
-    ).translate((0.0, CAV_Y0 - 0.20, 0.0))
-    # Crisp 2.80 x 1.25 mm open-top U-port through the 1.90 mm front -Y wall (stops cleanly at CAV_Y0+0.10 -> zero undercut, capped flat by Lid!)
-    mic_front_uport = PosBox(MIC_CX - 1.40, MIC_CX + 1.40, Y_MIN - 1.00, CAV_Y0 + 0.10, 4.55, H_SHELF + 0.15)
-    # Wide Ø3.00 mm vertical plenum from tunnel floor straight through Z=6.15 sealing ring to INMP441 MEMS hole
-    mic_plenum = Cylinder(radius=1.50, height=(MIC_SHELF_Z - 4.55) + 0.30, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, 4.55))
+    # 100% OPEN-TOP 2.80 mm wide U-trench from front -Y wall straight into Ø3.00 center plenum (Z=4.55..open sky -> ZERO bridging, ZERO collapse!)
+    mic_open_trench = PosBox(MIC_CX - 1.40, MIC_CX + 1.40, Y_MIN - 1.00, MIC_CY, 4.55, 8.20)
+    mic_plenum = Cylinder(radius=1.50, height=(8.20 - 4.55), align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, 4.55))
     # Clean perpendicular radial wire-exit slots (W facing XIAO D2-D5 + SE for WS/SCK -> ZERO NW/SW knife-edge slivers & zero rim climb!)
     mic_wire_notch_w = PosBox(MIC_CX - r_out - 0.50, MIC_CX - 5.00, MIC_CY - 3.00, MIC_CY + 3.00, 6.25, 8.20)
     mic_wire_notch_se = PosBox(MIC_CX + 5.00, MIC_CX + r_out + 0.50, MIC_CY - 3.50, MIC_CY + 0.50, 6.25, 8.20)
-    base = (base + mic_cup_bot + mic_cup_top + mic_shelf + mic_seal_ring + mic_duct_bot + mic_duct_top) - mic_duct_gable - mic_front_uport - mic_plenum - mic_wire_notch_w - mic_wire_notch_se
+    base = (base + mic_cup_bot + mic_cup_top + mic_shelf + mic_seal_ring + mic_duct_bot + mic_duct_top) - mic_open_trench - mic_plenum - mic_wire_notch_w - mic_wire_notch_se
 
     # 5. SW1 Upright Stationary Cradle (1.20 mm N/S walls + 1.50 mm E wall w/ twin 0.60 mm vertical leg-knee notches @ Y=5.05 & 0.55!)
     sw_w = 1.20
@@ -652,15 +637,15 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     assert not base.is_inside((HAPTIC_CX, HAPTIC_CY, 3.60)), "1034 motor pocket not recessed to Z=3.40!"
     assert base.is_inside((HAPTIC_CX, HAPTIC_CY, 3.10)), "1034 motor 0.60 mm crown floor breached!"
     assert not base.is_inside((HAPTIC_CX, HAPTIC_CY, 2.70)), "Convex crown apex lower than Z=2.80!"
-    # Anti-collapse & airtight acoustic tunnel assertions (>=1.00 mm gable, >=0.60 mm 3-layer roof, 0.00 mm front-wall crack, >=0.50 mm lip!)
+    # 100% OPEN-TOP uncollapsible acoustic U-trench assertions (zero buried roof anywhere; solid 1.20 mm sealing walls + >=0.50 mm front lip!)
     for _ym in (Y_MIN + 0.20, -19.50, -18.00, -14.00, MIC_CY):
-        assert not base.is_inside((MIC_CX, _ym, 4.65)), f"Mic duct lower bore blocked at Y={_ym:.2f}!"
-        assert not base.is_inside((MIC_CX, _ym, 5.45)), f"Mic duct upper bore blocked at Y={_ym:.2f} (<1.00 mm tall!)!"
-    for _ym in (-18.00, -14.00):
-        assert base.is_inside((MIC_CX, _ym, 5.65)) and base.is_inside((MIC_CX, _ym, 6.08)), f"Mic gable roof <0.55 mm at Y={_ym:.2f}!"
-    # Verify ZERO 0.08 mm front-wall vertical leak on both sides of the duct at Y = CAV_Y0 (-18.60)
+        assert not base.is_inside((MIC_CX, _ym, 4.65)), f"Mic U-trench lower bore blocked at Y={_ym:.2f}!"
+        assert not base.is_inside((MIC_CX, _ym, 5.80)), f"Mic U-trench not open-top at Y={_ym:.2f}!"
+        assert not base.is_inside((MIC_CX, _ym, 7.20)), f"Mic U-trench bridge overhang detected at Y={_ym:.2f}!"
+    # Verify twin 1.20 mm solid trench sealing walls rise cleanly to Z=6.15 inside cup & fuse solidly at CAV_Y0 (-18.60)
     for _xs in (MIC_CX - 2.00, MIC_CX + 2.00):
         assert base.is_inside((_xs, CAV_Y0, 4.90)) and base.is_inside((_xs, CAV_Y0, 5.50)), f"Front mic duct leak crack at X={_xs}, Y={CAV_Y0}!"
+        assert base.is_inside((_xs, -14.00, 5.20)) and base.is_inside((_xs, -14.00, 6.08)), f"Mic U-trench sealing wall missing at X={_xs}!"
     assert base.is_inside((MIC_CX, Y_MIN + 0.10, 4.15)) and base.is_inside((MIC_CX, Y_MIN + 0.10, 4.48)), "Mic front U-port bottom lip <0.50 mm!"
     assert not base.is_inside((MIC_CX, MIC_CY, 6.05)), "Mic center acoustic plenum blocked at shelf!"
     # Verify SW1 pocket + east leg-knee reliefs + max-spec discrete component drop-in clearances (0.0000 mm^3 collision!)
@@ -722,12 +707,12 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     _vck.check_usb_port_contour(lid_print, None, "P1_Lid_v70", has_usb_port=True)
 
     lbb = lid_print.bounding_box()
-    print(f"ArmoryClicker v7.5.5 Smooth Lid print height = {lbb.max.Z:.2f} mm (volume={lid_print.volume:.4f} mm^3; bit-for-bit identical to v7.5.1!)")
+    print(f"ArmoryClicker v7.5.6 Smooth Lid print height = {lbb.max.Z:.2f} mm (volume={lid_print.volume:.4f} mm^3; bit-for-bit identical to v7.5.1!)")
     assert abs(lid_print.volume - 5695.2817) < 0.05, f"Lid volume drifted from v7.5.1 ({lid_print.volume:.4f} mm^3)!"
 
     inter = base.intersect(lm)
     vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
-    print(f"ArmoryClicker v7.5.5 Mated Interference: {vol:.6f} mm^3")
+    print(f"ArmoryClicker v7.5.6 Mated Interference: {vol:.6f} mm^3")
     assert vol < 0.05, f"Mated collision: {vol:.4f} mm^3"
 
     # PERMANENT WING-ARM STRUCTURAL INTEGRITY CHECK (Zero reverse-taper / snap-off necks!):
@@ -793,7 +778,7 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
         shutil.copy2(src, os.path.join(BROWSE_EXPORT_DIR, os.path.basename(src)))
 
     print(
-        f"Exported v7.5.5 production STEPs (full-thickness flared straight-taper wing arms):\n"
+        f"Exported v7.5.6 production STEPs (full-thickness tapered arms + 100% open-top uncollapsible mic U-trench):\n"
         f"  Repo models: {MODELS_DIR}\n"
         f"  Flash Studio folder: {BROWSE_EXPORT_DIR}\n"
         f"    - {os.path.basename(b_path)}\n"
@@ -824,8 +809,8 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     scratch_dir = os.path.join(artifact_dir, "scratch")
     os.makedirs(scratch_dir, exist_ok=True)
     spec = {
-        "project": "ArmoryClicker v7.5.5 Print-Ready Base (Full-Thickness Straight-Taper Arms, Open-Solder Cradles, Fused 45-deg Mic Duct, Smooth Lid)",
-        "title": "ArmoryClicker v7.5.5 — Full-Thickness Tapered Arms + Midsection Cradles + Fused Mic Duct",
+        "project": "ArmoryClicker v7.5.6 Print-Ready Base (Full-Thickness Tapered Arms, 100% Open-Top Mic U-Trench, Midsection Nubs, Smooth Lid)",
+        "title": "ArmoryClicker v7.5.6 — Full-Thickness Arms + Open-Top Uncollapsible Mic U-Trench + Midsection Nubs",
         "architecture": "method2",
         "uses_wire_combs": False,
         "allow_base_build_plate_supports": True,
