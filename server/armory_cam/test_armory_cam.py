@@ -20741,6 +20741,176 @@ console.log('CUBE_OK');
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_triage_nonlifts_strength_voice_audit_slim_status_and_disk_caps(self) -> None:
+        import nightly_voice_audit as nva
+        import export_temporal_dataset as etd
+
+        tmp = Path(tempfile.mkdtemp(prefix="armory_lowfruit_"))
+        try:
+            # 1. Triage Non-Lifts queue + decide/undo + export_temporal_dataset parity + slim /api/status
+            audits_dir = tmp / "audits"
+            audits_dir.mkdir(parents=True, exist_ok=True)
+            clip_dir = tmp / "clips" / "2026-12-02"
+            clip_dir.mkdir(parents=True, exist_ok=True)
+            (clip_dir / "Upper_1_165153_9c7548.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"0" * 512)
+            (clip_dir / "Upper_1_165153_d9ad01.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"0" * 512)
+            (audits_dir / "gemini_vision_triage_summary.json").write_text(
+                json.dumps({
+                    "review_queue": [
+                        {
+                            "clip_id": "2026-12-02:Upper_1_165153_9c7548.mp4",
+                            "date": "2026-12-02",
+                            "ex_name": "Upper 1",
+                            "verdict": "NOT_A_LIFT",
+                            "reason": "Walking away from rack.",
+                        },
+                        {
+                            "clip_id": "2026-12-02:Upper_1_165153_d9ad01.mp4",
+                            "date": "2026-12-02",
+                            "ex_name": "Upper 1",
+                            "verdict": "NOT_A_LIFT",
+                            "reason": "Seated idle.",
+                        },
+                        {
+                            "clip_id": "2026-12-02:Missing_clip.mp4",
+                            "date": "2026-12-02",
+                            "ex_name": "Upper 1",
+                            "verdict": "NOT_A_LIFT",
+                            "reason": "Should be skipped because MP4 missing.",
+                        },
+                    ]
+                }),
+                encoding="utf-8",
+            )
+
+            svc = ac.ArmoryCamService(root_dir=tmp)
+            app = ac.create_app(svc)
+            tc = app.test_client()
+
+            # Slim /api/status must return shows summary (not full shows array)
+            st = tc.get("/api/status").get_json()
+            self.assertIsInstance(st.get("shows"), dict)
+            self.assertNotIn("shows", st["shows"])
+            self.assertIn("active", st["shows"])
+            self.assertIn("showCount", st["shows"])
+            self.assertGreater(int(st["shows"]["showCount"]), 0)
+            # Full /api/shows still returns full shows array
+            full_sh = tc.get("/api/shows").get_json()
+            self.assertIsInstance(full_sh.get("shows"), list)
+            self.assertEqual(len(full_sh["shows"]), int(st["shows"]["showCount"]))
+
+            # Triage GET lists both playable pending clips
+            r0 = tc.get("/api/clips/audits/triage-nonlifts").get_json()
+            self.assertTrue(r0.get("ok"), r0)
+            self.assertEqual(r0["pendingCount"], 2)
+            self.assertEqual(r0["totalCount"], 2)
+
+            # Reject path traversal
+            r_bad = tc.post("/api/clips/audits/triage-nonlifts/decide", json={
+                "date": "2026-12-02", "fileName": "../evil.mp4", "action": "not_a_lift"
+            })
+            self.assertEqual(r_bad.status_code, 400)
+
+            # Confirm first as not_a_lift and second as is_lift
+            r1 = tc.post("/api/clips/audits/triage-nonlifts/decide", json={
+                "date": "2026-12-02", "fileName": "Upper_1_165153_9c7548.mp4", "exName": "Upper 1", "action": "not_a_lift"
+            }).get_json()
+            self.assertTrue(r1["ok"])
+            self.assertEqual(r1["pendingCount"], 1)
+            self.assertEqual(r1["confirmedNonLiftCount"], 1)
+
+            r2 = tc.post("/api/clips/audits/triage-nonlifts/decide", json={
+                "date": "2026-12-02", "fileName": "Upper_1_165153_d9ad01.mp4", "exName": "Upper 1", "action": "is_lift"
+            }).get_json()
+            self.assertTrue(r2["ok"])
+            self.assertEqual(r2["pendingCount"], 0)
+            self.assertEqual(r2["dismissedCount"], 1)
+
+            # Verify export_temporal_dataset sees confirmed negative and excludes dismissed real-lift without trim bounds
+            gt_by_file = etd.load_ground_truth_by_file(tmp)
+            tier_neg, *_ = etd.classify_labeled_clip("Upper_1_165153_9c7548.mp4", gt_by_file.get("Upper_1_165153_9c7548.mp4"), None, 12.0)
+            self.assertEqual(tier_neg, "confirmed_negative")
+            tier_pos, *_ = etd.classify_labeled_clip("Upper_1_165153_d9ad01.mp4", gt_by_file.get("Upper_1_165153_d9ad01.mp4"), None, 12.0)
+            self.assertIsNone(tier_pos)
+
+            # Undo restores pending
+            r3 = tc.post("/api/clips/audits/triage-nonlifts/decide", json={
+                "date": "2026-12-02", "fileName": "Upper_1_165153_9c7548.mp4", "action": "undo"
+            }).get_json()
+            self.assertTrue(r3["ok"])
+            self.assertEqual(r3["pendingCount"], 1)
+
+            # 2. nightly_voice_audit.detect_workout_windows strictly ignores stray non-strength voice_events & cardio sessions
+            logs_dir = tmp / "logs"
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            d0, _ = nva._day_bounds_ms("2026-12-20")
+            (logs_dir / "voice_events.jsonl").write_text(
+                "\n".join(json.dumps(x) for x in [
+                    {"kind": "wake_tier1", "tsMs": d0 + 11 * 3600_000, "score": 0.8},
+                    {"kind": "utterance", "tsMs": d0 + 18 * 3600_000, "emitted": True, "transcript": "Hey Jarvis, lights on"},
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            # Rest day with stray voice_events -> empty
+            self.assertEqual(nva.detect_workout_windows("2026-12-20", root_dir=tmp, backup_path=None), [])
+            # Cardio-only day -> empty
+            bak_cardio = tmp / "cardio_only.json"
+            bak_cardio.write_text(json.dumps({
+                "sessions": [
+                    {"id": "c1", "name": "AirBike Z5", "equipment": "airbike", "status": "done", "startMs": d0 + 17 * 3600_000, "endMs": d0 + 17 * 3600_000 + 1800_000}
+                ]
+            }), encoding="utf-8")
+            self.assertEqual(nva.detect_workout_windows("2026-12-20", root_dir=tmp, backup_path=bak_cardio), [])
+
+            # 3. Disk retention caps prune oldest motion_* before workout tapes and protect recent 2 days
+            now_s = datetime(2026, 12, 22, 12, 0, 0).timestamp()
+            old_motion = tmp / "tapes" / "motion_2026-12-17"
+            rec_motion = tmp / "tapes" / "motion_2026-12-21"
+            wk_tape = tmp / "tapes" / "mxuzgjqwyo69h"
+            for d in (old_motion, rec_motion, wk_tape):
+                d.mkdir(parents=True, exist_ok=True)
+                (d / "seg.ts").write_bytes(b"a" * 1024)
+            svc.tapes_max_gb = 1.0  # 1 GB cap (1024 MB)
+            # Simulate 450 MB per tape dir (1350 MB > 1024 MB cap) -> only old_motion evicted (900 MB left); wk_tape & rec_motion kept!
+            with mock.patch("os.path.getsize", return_value=450 * (1024**2)):
+                svc._prune_long_term(now_s)
+            self.assertFalse(old_motion.exists(), "Oldest motion_* dir should be pruned first under tapes GB cap")
+            self.assertTrue(wk_tape.exists(), "Workout tape must be preserved ahead of motion_* dirs")
+            self.assertTrue(rec_motion.exists(), "Yesterday motion_* dir must stay protected")
+
+            # Audio tapes GB cap prunes oldest day beyond cap while keeping today/yesterday
+            aud_old = tmp / "audio_tapes" / "2026-12-15"
+            aud_rec = tmp / "audio_tapes" / "2026-12-21"
+            old_ms = int((now_s - 7 * 86_400) * 1000)
+            rec_ms = int((now_s - 86_400) * 1000)
+            aud_old.mkdir(parents=True, exist_ok=True)
+            aud_rec.mkdir(parents=True, exist_ok=True)
+            (aud_old / f"aud_{old_ms}_{old_ms + 60_000}.m4a").write_bytes(b"b" * 1024)
+            (aud_rec / f"aud_{rec_ms}_{rec_ms + 60_000}.m4a").write_bytes(b"b" * 1024)
+            # Age-based prune retains both (within 14d), then GB cap evicts 2026-12-15 when oversized
+            fake_stat = type("S", (), {"st_size": 700 * (1024**2), "st_mtime": now_s})()
+            orig_stat = Path.stat
+            def _patched_stat(self_p, *args, **kwargs):
+                if self_p.name.endswith(".m4a"):
+                    return fake_stat
+                return orig_stat(self_p, *args, **kwargs)
+            with mock.patch.object(Path, "stat", _patched_stat):
+                svc.room_audio.prune(now_s, retention_days=14, max_gb=1.0)
+            self.assertFalse(aud_old.exists(), "Old audio day should be pruned under audio_tapes GB cap")
+            self.assertTrue(aud_rec.exists(), "Yesterday audio day must stay protected")
+
+            # ThumbStore age + GB cap pruning
+            t_old = tmp / "thumbs" / "2026-12-10.db"
+            t_rec = tmp / "thumbs" / "2026-12-22.db"
+            t_old.parent.mkdir(parents=True, exist_ok=True)
+            t_old.write_bytes(b"x" * 1024)
+            t_rec.write_bytes(b"x" * 1024)
+            svc.thumb_store.prune(retention_days=7, now_s=now_s, max_gb=2.5)
+            self.assertFalse(t_old.exists())
+            self.assertTrue(t_rec.exists())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

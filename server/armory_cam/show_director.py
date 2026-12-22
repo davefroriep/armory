@@ -4218,6 +4218,27 @@ class ShowDirector:
                 "stageState": stage_state,
             }
 
+    def status_summary(self) -> dict[str, Any]:
+        """Lightweight in-memory show status for high-frequency /api/status polling (zero disk I/O)."""
+        with self._lock:
+            show_count = len(self.shows)
+            active = dict(self._active_state)
+            armed = self.armed_status_dict()
+            last_result = dict(self._last_result)
+            last_trigger = dict(self._last_trigger)
+        with self._event_lock:
+            stage_roles = dict(self._stage_roles)
+            stage_state = dict(self._stage_state)
+        return {
+            "showCount": show_count,
+            "active": active,
+            "armed": armed,
+            "lastResult": last_result,
+            "lastTrigger": last_trigger,
+            "stageClients": stage_roles,
+            "stageState": stage_state,
+        }
+
     def update_show(self, show_id: str, patch: dict[str, Any], *, rebuild: bool | str = True) -> dict[str, Any]:
         """Merge `patch` into a show and persist it.
 

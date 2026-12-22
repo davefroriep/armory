@@ -362,59 +362,18 @@ def detect_workout_windows(
     day_start_ms, day_end_ms = _day_bounds_ms(target_date)
     raw_spans: list[tuple[int, int, str, str]] = []  # (start_ms, end_ms, source, label)
 
-    # Source 1: voice_events.jsonl context spans & event clusters
-    events = load_voice_events(root_dir, day_start_ms, day_end_ms)
-    activity_ts = [
-        int(ev.get("tsMs") or 0)
-        for ev in events
-        if str(ev.get("kind") or "") in ("wake_tier1", "manual_wake", "remote_mic_wake", "ack")
-        or (str(ev.get("kind") or "") == "utterance" and ev.get("emitted"))
-    ]
-    ctx_start: int | None = None
-    ctx_has_wallboard: bool = False
-    for ev in events:
-        kind = str(ev.get("kind") or "")
-        ts = int(ev.get("tsMs") or 0)
-        if kind == "context":
-            if ev.get("active"):
-                if ctx_start is None:
-                    ctx_start = ts
-                    ctx_has_wallboard = bool(ev.get("wallboardActive"))
-                elif ev.get("wallboardActive"):
-                    ctx_has_wallboard = True
-            elif not ev.get("active") and ctx_start is not None:
-                if ts > ctx_start:
-                    has_activity = ctx_has_wallboard or any(
-                        (ctx_start - 60_000) <= ats <= (ts + 60_000) for ats in activity_ts
-                    )
-                    dur_ms = ts - ctx_start
-                    if dur_ms > 30 * 60_000 and not has_activity:
-                        pass
-                    else:
-                        end_ms = (
-                            min(ts, ctx_start + 90 * 60_000)
-                            if (not ctx_has_wallboard and dur_ms > 90 * 60_000)
-                            else ts
-                        )
-                        raw_spans.append((ctx_start - 60_000, end_ms + 60_000, "voice_context", "Voice Active"))
-                ctx_start = None
-                ctx_has_wallboard = False
-        elif kind in ("wake_tier1", "utterance") and (kind == "wake_tier1" or ev.get("emitted")):
-            raw_spans.append((ts - 180_000, ts + 180_000, "voice_events", "Voice Activity"))
-    if ctx_start is not None:
-        unclosed_end = min(day_end_ms, ctx_start + 90 * 60_000)
-        has_activity = ctx_has_wallboard or any(
-            (ctx_start - 60_000) <= ats <= (unclosed_end + 60_000) for ats in activity_ts
-        )
-        if not (not ctx_has_wallboard and not has_activity and (day_end_ms - ctx_start) > 30 * 60_000):
-            raw_spans.append((ctx_start - 60_000, unclosed_end, "voice_context", "Voice Active"))
-
-    # Source 2: Armory Fit backup sessions
+    # Source 2: Armory Fit backup strength sessions (primary truth)
+    strength_spans: list[tuple[int, int, str, str]] = []
+    _NON_STRENGTH_EQ = {"airbike", "spin", "treadmill", "ruck", "cardio", "run", "ride", "walk"}
     if backup_path is not None and Path(backup_path).is_file():
         try:
             bak = json.loads(Path(backup_path).read_text(encoding="utf-8"))
             for sess in bak.get("sessions") or []:
                 if not isinstance(sess, dict):
+                    continue
+                eq = str(sess.get("equipment") or "").strip().lower()
+                prog = str(sess.get("programId") or "").strip().lower()
+                if eq in _NON_STRENGTH_EQ or prog == "ruck":
                     continue
                 s_ms = int(sess.get("startMs") or 0)
                 if not (day_start_ms <= s_ms <= day_end_ms):
@@ -425,18 +384,18 @@ def detect_workout_windows(
                 set_stamps = _extract_session_set_timestamps(sess, day_start_ms, day_end_ms)
 
                 if e_ms > s_ms and (e_ms - s_ms) <= 4 * 3600_000:
-                    raw_spans.append((s_ms - 120_000, e_ms + 120_000, "armory_backup", name))
+                    strength_spans.append((s_ms - 120_000, e_ms + 120_000, "armory_backup", name))
                 elif set_stamps:
                     w_s = min(s_ms, min(set_stamps)) - 120_000
                     w_e = max(s_ms + 300_000, max(set_stamps) + 180_000)
-                    raw_spans.append((w_s, w_e, "armory_backup", name))
+                    strength_spans.append((w_s, w_e, "armory_backup", name))
                 elif status == "done":
                     # Completed session with missing/huge endMs -> cap cleanly at 90 min
-                    raw_spans.append((s_ms - 120_000, s_ms + 90 * 60_000, "armory_backup", name))
+                    strength_spans.append((s_ms - 120_000, s_ms + 90 * 60_000, "armory_backup", name))
         except Exception as exc:
             logging.getLogger("armory-voice-audit").warning("Could not parse backup %s: %s", backup_path, exc)
 
-    # Source 3: Saved lift clips on target_date
+    # Source 3: Saved lift clips on target_date (primary strength truth)
     clips_idx = Path(root_dir) / "clips" / "index.jsonl"
     if clips_idx.is_file():
         try:
@@ -453,9 +412,61 @@ def detect_workout_windows(
                 if cs and day_start_ms <= cs <= day_end_ms:
                     ce_eff = ce if ce > cs else (cs + 60_000)
                     ex_name = str(c.get("exName") or "Lift Clip")
-                    raw_spans.append((cs - 180_000, ce_eff + 180_000, "clips", ex_name))
+                    strength_spans.append((cs - 180_000, ce_eff + 180_000, "clips", ex_name))
         except OSError:
             pass
+
+    if strength_spans:
+        raw_spans.extend(strength_spans)
+    else:
+        # Source 1 fallback (only when backup + clips have no strength records yet):
+        # Strictly wallboard-active strength voice_context spans; never let standalone
+        # daytime/evening room voice_events fabricate workout windows on rest/cardio days.
+        events = load_voice_events(root_dir, day_start_ms, day_end_ms)
+        activity_ts = [
+            int(ev.get("tsMs") or 0)
+            for ev in events
+            if str(ev.get("kind") or "") in ("wake_tier1", "manual_wake", "remote_mic_wake", "ack")
+            or (str(ev.get("kind") or "") == "utterance" and ev.get("emitted"))
+        ]
+        ctx_start: int | None = None
+        ctx_has_wallboard: bool = False
+        ctx_is_non_strength: bool = False
+        for ev in events:
+            kind = str(ev.get("kind") or "")
+            ts = int(ev.get("tsMs") or 0)
+            if kind == "context":
+                ev_eq = str(ev.get("equipment") or "").strip().lower()
+                ev_mode = str(ev.get("mode") or "").strip().lower()
+                non_str = (ev_eq in _NON_STRENGTH_EQ) or (ev_mode in _NON_STRENGTH_EQ)
+                if ev.get("active"):
+                    if ctx_start is None:
+                        ctx_start = ts
+                        ctx_has_wallboard = bool(ev.get("wallboardActive"))
+                        ctx_is_non_strength = non_str
+                    else:
+                        if ev.get("wallboardActive"):
+                            ctx_has_wallboard = True
+                        if non_str:
+                            ctx_is_non_strength = True
+                elif not ev.get("active") and ctx_start is not None:
+                    if ts > ctx_start and ctx_has_wallboard and not ctx_is_non_strength:
+                        has_activity = any(
+                            (ctx_start - 60_000) <= ats <= (ts + 60_000) for ats in activity_ts
+                        )
+                        if has_activity:
+                            end_ms = min(ts, ctx_start + 3 * 3600_000)
+                            raw_spans.append((ctx_start - 60_000, end_ms + 60_000, "voice_context", "Voice Active"))
+                    ctx_start = None
+                    ctx_has_wallboard = False
+                    ctx_is_non_strength = False
+        if ctx_start is not None and ctx_has_wallboard and not ctx_is_non_strength:
+            unclosed_end = min(day_end_ms, ctx_start + 90 * 60_000)
+            has_activity = any(
+                (ctx_start - 60_000) <= ats <= (unclosed_end + 60_000) for ats in activity_ts
+            )
+            if has_activity:
+                raw_spans.append((ctx_start - 60_000, unclosed_end, "voice_context", "Voice Active"))
 
     if not raw_spans:
         return []

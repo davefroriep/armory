@@ -13,6 +13,7 @@ import logging
 from pathlib import Path
 import queue
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -699,8 +700,8 @@ class RoomAudioRecorder:
             if tmp_wav is not None:
                 tmp_wav.unlink(missing_ok=True)
 
-    def prune(self, now_s: float, retention_days: int | None = None) -> None:
-        """Remove audio tape segments older than `retention_days` (and preview slices >24h)."""
+    def prune(self, now_s: float, retention_days: int | None = None, *, max_gb: float | None = None) -> None:
+        """Remove audio tape segments older than `retention_days` and enforce optional `max_gb` cap."""
         days = max(1, int(retention_days if retention_days is not None else self.retention_days))
         cutoff_s = float(now_s) - (days * 86_400)
         cutoff_ms = int(cutoff_s * 1000.0)
@@ -720,6 +721,32 @@ class RoomAudioRecorder:
                         p.unlink(missing_ok=True)
                 except OSError:
                     pass
+            if max_gb is not None and max_gb > 0:
+                cap_bytes = max(256 * (1024**2), int(float(max_gb) * (1024**3)))
+                keep_recent = {
+                    datetime.fromtimestamp(float(now_s)).strftime("%Y-%m-%d"),
+                    datetime.fromtimestamp(float(now_s) - 86_400).strftime("%Y-%m-%d"),
+                }
+                day_dirs: list[tuple[str, Path, int]] = []
+                for d in sorted(self.audio_tapes_root.iterdir()):
+                    if not d.is_dir():
+                        continue
+                    sz = 0
+                    for f in d.rglob("*"):
+                        if f.is_file():
+                            try:
+                                sz += f.stat().st_size
+                            except OSError:
+                                pass
+                    day_dirs.append((d.name, d, sz))
+                total_bytes = sum(x[2] for x in day_dirs)
+                for day_name, dpath, sz in day_dirs:
+                    if total_bytes <= cap_bytes:
+                        break
+                    if day_name in keep_recent:
+                        continue
+                    shutil.rmtree(dpath, ignore_errors=True)
+                    total_bytes -= sz
             for d in sorted(self.audio_tapes_root.iterdir(), reverse=True):
                 if d.is_dir():
                     try:

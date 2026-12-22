@@ -6,8 +6,8 @@ Tracked upcoming hardware, telemetry, and programming milestones for **Armory Fi
    - Fill out [ARMORY_EQUIPMENT_SETUP.md](./ARMORY_EQUIPMENT_SETUP.md): audit and document every bar, rack attachment, cable tower rigging, standalone machine, bench/handle setup, and custom-rigged movement Dave uses in his garage/armory so `SKILL.md` and `src/lifts/library.ts` match 100% of his actual facility.
    - *(Confirmed `v0.37`: Dave does **not** own a Safety Squat Bar / SSB — scrubbed from Armory Fit skill docs.)*
 
-2. **Smart Treadmill (`Horizon T101 Pod`)**
-   - Build and calibrate the ESP32 speed/incline sensor pod (BLE NUS telemetry matching Armory Fit patterns) and wire the live Galloway run-walk HUD on `#/treadmill`.
+2. **Smart Treadmill (`Horizon T101 Pod`) *(Shipped — `v0.118+`, [cardio_hardware.md](./context/cardio_hardware.md))***
+   - Built and calibrated `Horizon T101 Pod` XIAO ESP32-C6 (`192.168.1.9` / `Treadmill-C6-Pod.local`, FTMS `0x2ACD` + RSC `0x2A53`, `speed_scale = 1.0525`, 1 Hz LAN HTTP failover) and shipped the unified `#/treadmill` Galloway/Freestyle cockpit (`D012`).
 
 3. **Spin Bike (`Bowflex C7 + SS2K`) Calibration**
    - Calibrate resistance steps against Dave's power pedals (`128–130 W @ 82–88 RPM` Zone 2) and wire the interactive `#/spin` ERG / Zone 2 HUD alongside MyWhoosh reconciliation.

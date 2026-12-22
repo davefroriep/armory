@@ -238,6 +238,28 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
 .bf-meta{font-size:11px;color:var(--mut)}
 .bf-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 
+.triage-bar{
+  position:sticky;top:4px;z-index:20;
+  background:rgba(14,21,32,.96);backdrop-filter:blur(10px);
+  border:1px solid rgba(239,68,68,.42);border-radius:12px;padding:8px 12px;margin-bottom:10px;
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+}
+.triage-bar-left{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.triage-bar-right{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.triage-card{
+  background:var(--card);border:1px solid var(--line);border-radius:13px;
+  padding:10px 12px;display:flex;flex-direction:column;gap:8px;min-width:0;
+  scroll-margin-top:64px;
+}
+.triage-card.decided-neg{border-color:rgba(239,68,68,.55)}
+.triage-card.decided-pos{border-color:rgba(34,197,94,.5)}
+.triage-reason{
+  font-size:12px;color:#fcd34d;background:rgba(245,158,11,.1);
+  border:1px solid rgba(245,158,11,.3);border-radius:8px;padding:6px 9px;
+}
+.triage-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.triage-actions .btn{min-height:36px;padding:7px 13px;font-size:12.5px}
+
 @media (max-width:819px){
   .sticky-bar{flex-wrap:wrap}
   .bar-controls{flex:1 1 100%;flex-wrap:wrap}
@@ -264,6 +286,7 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
       </div>
       <div class="nav">
         <select id="reportSelect" aria-label="Select workout audit"></select>
+        <button class="btn sm bad" type="button" id="triageNonLiftsBtn" style="display:none">🚫 Non-Lifts (<span id="triageNonLiftsCnt">0</span>)</button>
         <button class="btn sm acc" type="button" id="copySummaryBtn">📋 Copy Review</button>
         <a class="btn sm" href="/voice-audit">🎙️ Voice Audit</a>
         <a class="btn sm" href="/">🏠 Hub</a>
@@ -279,6 +302,8 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
   </header>
 
   <section class="trust-bar" id="trustBar" aria-label="Backfill trust ladder" style="display:none"></section>
+
+  <section class="triage-bar" id="triageBar" aria-label="Non-lift triage queue" style="display:none"></section>
 
   <section class="kpis auto-only" id="kpiRow"></section>
 
@@ -317,6 +342,9 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
   const progFillEl = document.getElementById('progFill');
   const kpiRowEl = document.getElementById('kpiRow');
   const trustBarEl = document.getElementById('trustBar');
+  const triageBarEl = document.getElementById('triageBar');
+  const triageNonLiftsBtn = document.getElementById('triageNonLiftsBtn');
+  const triageNonLiftsCnt = document.getElementById('triageNonLiftsCnt');
   const backfillsFilterBtn = document.getElementById('backfillsFilterBtn');
   const backfillsFilterCnt = document.getElementById('backfillsFilterCnt');
   const stickyBarEl = document.getElementById('stickyBar');
@@ -355,6 +383,9 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     filter: 'all',
     blindMode: new URLSearchParams(location.search).get('mode') !== 'auto',
     activeSetKey: '',
+    triageMode: new URLSearchParams(location.search).get('view') === 'nonlifts',
+    triageFilter: 'pending',
+    triageData: null,
   };
 
   function esc(s) {
@@ -439,9 +470,199 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
       if (r && r.ok && r.trust) {
         state.trust = r.trust;
         state.pendingAttachCount = Number(r.pendingAttachCount || 0);
-        renderTrustBar();
+        if (!state.triageMode) renderTrustBar();
       }
     } catch {}
+  }
+
+  function updateTriageButton() {
+    if (!triageNonLiftsBtn || !triageNonLiftsCnt) return;
+    const td = state.triageData;
+    if (!td || !td.totalCount) {
+      triageNonLiftsBtn.style.display = 'none';
+      return;
+    }
+    const pend = Number(td.pendingCount || 0);
+    triageNonLiftsBtn.style.display = 'inline-flex';
+    triageNonLiftsCnt.textContent = String(pend);
+    triageNonLiftsBtn.classList.toggle('bad', pend > 0);
+    triageNonLiftsBtn.classList.toggle('ok', pend === 0);
+    triageNonLiftsBtn.title = `${pend} pending · ${td.confirmedNonLiftCount || 0} confirmed non-lifts · ${td.dismissedCount || 0} real lifts`;
+  }
+
+  async function loadTriageNonLifts() {
+    try {
+      const r = await fetch('/api/clips/audits/triage-nonlifts').then((x) => x.json());
+      if (r && r.ok) {
+        state.triageData = r;
+        updateTriageButton();
+        if (state.triageMode) renderTriageQueue();
+      }
+    } catch {}
+  }
+
+  function renderTriageQueue() {
+    if (!state.triageMode) return;
+    if (trustBarEl) trustBarEl.style.display = 'none';
+    if (kpiRowEl) kpiRowEl.style.display = 'none';
+    if (stickyBarEl) stickyBarEl.style.display = 'none';
+    if (triageBarEl) triageBarEl.style.display = 'flex';
+
+    const td = state.triageData || { items: [], pendingCount: 0, confirmedNonLiftCount: 0, dismissedCount: 0, totalCount: 0 };
+    const items = Array.isArray(td.items) ? td.items : [];
+    const pend = Number(td.pendingCount || 0);
+    const conf = Number(td.confirmedNonLiftCount || 0);
+    const dism = Number(td.dismissedCount || 0);
+    const total = Number(td.totalCount || items.length);
+    const doneCount = conf + dism;
+
+    heroTitleEl.textContent = 'Non-Lift Triage Queue';
+    metaEl.textContent = `${pend} pending · ${conf} confirmed non-lifts · ${dism} dismissed as real lifts`;
+    progTextEl.textContent = `Triaged ${doneCount} / ${total} flagged clips`;
+    progHintEl.textContent = '1 tap confirms a non-lift into ground_truth_index.json for LiftTemporalNet v2 training';
+    progFillEl.style.width = `${total ? Math.round((100 * doneCount) / total) : 100}%`;
+
+    if (triageBarEl) {
+      triageBarEl.innerHTML = `
+        <div class="triage-bar-left">
+          <button class="btn sm acc" type="button" data-triage-exit>← Daily Audit</button>
+          <span class="pill ${pend ? 'bad' : 'ok'}">${pend} left</span>
+          <span class="pill ok">${conf} confirmed non-lifts</span>
+        </div>
+        <div class="triage-bar-right">
+          <div class="seg" role="group" aria-label="Triage filter">
+            <button class="spd ${state.triageFilter === 'pending' ? 'on' : ''}" type="button" data-triage-filter="pending">Pending (${pend})</button>
+            <button class="spd ${state.triageFilter === 'all' ? 'on' : ''}" type="button" data-triage-filter="all">All (${total})</button>
+          </div>
+          <div class="seg" role="group" aria-label="Playback speed">
+            <button class="spd ${state.globalRate === 0.5 ? 'on' : ''}" type="button" data-gspeed="0.5">0.5×</button>
+            <button class="spd ${state.globalRate === 1 ? 'on' : ''}" type="button" data-gspeed="1">1×</button>
+            <button class="spd ${state.globalRate === 2 ? 'on' : ''}" type="button" data-gspeed="2">2×</button>
+          </div>
+        </div>
+      `;
+    }
+
+    const visible = state.triageFilter === 'pending'
+      ? items.filter((x) => x.decision === 'pending')
+      : items;
+
+    if (!visible.length) {
+      contentEl.innerHTML = `
+        <div class="empty">
+          <div style="font-size:16px;font-weight:800;color:var(--ok);margin-bottom:6px">✅ All flagged non-lifts reviewed!</div>
+          <div style="margin-bottom:10px">${conf} confirmed non-lift clip(s) are saved in <code>ground_truth_index.json</code> and ready for LiftTemporalNet v2 retraining.</div>
+          <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+            ${total > 0 && state.triageFilter === 'pending' ? '<button class="btn sm" type="button" data-triage-filter="all">Show All (' + total + ')</button>' : ''}
+            <button class="btn sm acc" type="button" data-triage-exit>← Back to Daily Audit</button>
+          </div>
+        </div>`;
+      return;
+    }
+
+    let html = '<div class="grid">';
+    for (const it of visible) {
+      const dec = it.decision || 'pending';
+      const cardCls = dec === 'not_a_lift' ? 'decided-neg' : (dec === 'is_lift' ? 'decided-pos' : '');
+      const statusBadge = dec === 'not_a_lift'
+        ? '<span class="pill bad">🚫 CONFIRMED NON-LIFT</span>'
+        : (dec === 'is_lift'
+          ? '<span class="pill ok">✅ ACTUALLY A LIFT</span>'
+          : '<span class="pill warn">PENDING</span>');
+      const srcBadge = it.source === 'clip_audit_bogus'
+        ? '<span class="pill">Nightly Audit</span>'
+        : '<span class="pill acc">Gemini Triage</span>';
+      html += `
+        <article class="triage-card ${cardCls}" data-triage-date="${esc(it.date)}" data-triage-file="${esc(it.fileName)}" data-triage-ex="${esc(it.exName)}">
+          <div class="clip-top">
+            <div class="clip-top-main">
+              <span class="set-lbl">${esc(it.date)} · ${esc(it.exName)}</span>
+              <span class="set-sub">${esc(it.fileName)}</span>
+            </div>
+            <div class="badges">${statusBadge}${srcBadge}</div>
+          </div>
+          <div class="triage-reason">${esc(it.reason || 'Flagged non-lift')}</div>
+          <div class="card-body">
+            <div class="card-media">
+              <div class="vid-wrap">
+                <video controls playsinline preload="metadata" muted src="${esc(it.videoUrl)}"></video>
+              </div>
+            </div>
+            <div class="card-controls">
+              <div class="triage-actions">
+                <button class="btn bad" type="button" data-triage-act="not_a_lift" ${dec === 'not_a_lift' ? 'disabled' : ''}>🚫 Confirm Not a Lift</button>
+                <button class="btn ok" type="button" data-triage-act="is_lift" ${dec === 'is_lift' ? 'disabled' : ''}>✅ Actually a Lift</button>
+                ${it.canUndo ? '<button class="btn sm" type="button" data-triage-act="undo">↩ Undo</button>' : ''}
+              </div>
+              <div class="save-status" data-triage-status>${dec === 'pending' ? 'Watch clip above, then tap once to classify.' : (dec === 'not_a_lift' ? 'Saved as confirmed non-lift ✓' : 'Marked as real lift (excluded from negatives) ✓')}</div>
+            </div>
+          </div>
+        </article>`;
+    }
+    html += '</div>';
+    contentEl.innerHTML = html;
+
+    contentEl.querySelectorAll('.triage-card video').forEach((vid) => {
+      applyRateToVideo(vid);
+      vid.addEventListener('play', () => {
+        applyRateToVideo(vid);
+        document.querySelectorAll('video').forEach((other) => {
+          if (other !== vid && !other.paused) other.pause();
+        });
+      });
+    });
+  }
+
+  function enterTriageMode() {
+    state.triageMode = true;
+    const u = new URL(location.href);
+    u.searchParams.set('view', 'nonlifts');
+    history.replaceState(null, '', u.pathname + u.search);
+    if (!state.triageData) {
+      contentEl.innerHTML = '<div class="empty">Loading non-lift triage queue…</div>';
+      void loadTriageNonLifts();
+    } else {
+      renderTriageQueue();
+    }
+  }
+
+  function exitTriageMode() {
+    state.triageMode = false;
+    const u = new URL(location.href);
+    u.searchParams.delete('view');
+    history.replaceState(null, '', u.pathname + u.search);
+    if (triageBarEl) triageBarEl.style.display = 'none';
+    if (kpiRowEl) kpiRowEl.style.display = '';
+    renderTrustBar();
+    if (state.slug) {
+      void loadSlug(state.slug);
+    }
+  }
+
+  async function decideTriageCard(card, action, btn) {
+    const dt = card.dataset.triageDate || '';
+    const fn = card.dataset.triageFile || '';
+    const ex = card.dataset.triageEx || '';
+    const stEl = card.querySelector('[data-triage-status]');
+    const allBtns = [...card.querySelectorAll('[data-triage-act]')];
+    allBtns.forEach((b) => { b.disabled = true; });
+    if (stEl) { stEl.className = 'save-status'; stEl.style.color = ''; stEl.textContent = 'Saving…'; }
+    try {
+      const resp = await fetch('/api/clips/audits/triage-nonlifts/decide', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ date: dt, fileName: fn, exName: ex, action }),
+      });
+      const res = await resp.json();
+      if (!resp.ok || !res.ok) throw new Error((res && res.error) || 'Save failed');
+      await loadTriageNonLifts();
+    } catch (err) {
+      allBtns.forEach((b) => { b.disabled = false; });
+      if (stEl) {
+        stEl.style.color = 'var(--bad)';
+        stEl.textContent = `Save error: ${err && err.message ? err.message : err}`;
+      }
+    }
   }
   function renderBackfillPanelHtml(s, bfReasonsSelected) {
     const bf = s.backfill;
@@ -1313,6 +1534,24 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
   }
 
   document.addEventListener('click', (e) => {
+    if (e.target.closest('#triageNonLiftsBtn')) {
+      return state.triageMode ? exitTriageMode() : enterTriageMode();
+    }
+    if (e.target.closest('[data-triage-exit]')) {
+      return exitTriageMode();
+    }
+    const tFlt = e.target.closest('[data-triage-filter]');
+    if (tFlt) {
+      state.triageFilter = tFlt.dataset.triageFilter || 'pending';
+      return renderTriageQueue();
+    }
+    const tAct = e.target.closest('[data-triage-act]');
+    if (tAct) {
+      const tCard = tAct.closest('.triage-card');
+      if (tCard) return decideTriageCard(tCard, tAct.dataset.triageAct, tAct);
+      return;
+    }
+
     const modeBtn = e.target.closest('[data-mode]');
     if (modeBtn) return setReviewMode(modeBtn.dataset.mode !== 'auto');
 
@@ -1763,17 +2002,30 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
     if (location.pathname !== `/clip-audit/${slug}`) history.replaceState(null, '', `/clip-audit/${slug}`);
   }
 
-  reportSel.onchange = () => loadSlug(reportSel.value);
+  reportSel.onchange = () => {
+    if (state.triageMode) {
+      state.triageMode = false;
+      const u = new URL(location.href);
+      u.searchParams.delete('view');
+      history.replaceState(null, '', u.pathname + u.search);
+      if (triageBarEl) triageBarEl.style.display = 'none';
+      if (kpiRowEl) kpiRowEl.style.display = '';
+      renderTrustBar();
+    }
+    loadSlug(reportSel.value);
+  };
 
   (async () => {
     syncModeChrome();
     void loadTrust();
+    void loadTriageNonLifts();
     try {
       const listResp = await fetch('/api/clips/audits').then((x) => x.json());
       const audits = Array.isArray(listResp.audits) ? listResp.audits : [];
       state.auditsMeta = audits;
       if (!audits.length) {
         reportSel.innerHTML = '<option value="">No audits</option>';
+        if (state.triageMode) return enterTriageMode();
         return loadSlug('');
       }
       reportSel.innerHTML = audits.map((a) => {
@@ -1782,7 +2034,12 @@ details.proof-det summary{cursor:pointer;font-weight:700;user-select:none}
       const wanted = initialSlug();
       const pick = (wanted && audits.some((a) => a.slug === wanted)) ? wanted : audits[0].slug;
       reportSel.value = pick;
-      await loadSlug(pick);
+      state.slug = pick;
+      if (state.triageMode) {
+        enterTriageMode();
+      } else {
+        await loadSlug(pick);
+      }
     } catch (err) {
       contentEl.innerHTML = `<div class="empty">Failed to load clip audits: ${esc(err && err.message || err)}</div>`;
     }

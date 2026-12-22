@@ -196,6 +196,9 @@ DEFAULT_MOTION_THRESHOLD = 2.2
 DEFAULT_BACKUP247_ROOT = Path(r"S:\ArmoryCam_Raw247")
 DEFAULT_BACKUP247_CHUNK_SEC = 300
 DEFAULT_BACKUP247_MAX_RAW_GB = 160.0
+DEFAULT_TAPES_MAX_GB = 100.0
+DEFAULT_AUDIO_TAPES_MAX_GB = 12.0
+DEFAULT_THUMBS_MAX_GB = 2.5
 SHARE_RETENTION_DAYS = 7
 SHARE_MAX_ACTIVE = 24
 SHARE_PORTRAIT_W = 900
@@ -5449,6 +5452,9 @@ class ArmoryCamService:
         self._active_fg_cuts = 0
         self.port = DEFAULT_PORT
         self.retention_days = DEFAULT_RETENTION_DAYS
+        self.tapes_max_gb = DEFAULT_TAPES_MAX_GB
+        self.audio_tapes_max_gb = DEFAULT_AUDIO_TAPES_MAX_GB
+        self.thumbs_max_gb = DEFAULT_THUMBS_MAX_GB
         self.audio_sync_offset_ms = -920
         self.room_audio = RoomAudioRecorder(
             self.root,
@@ -5787,6 +5793,12 @@ class ArmoryCamService:
                 self.backup247_chunk_sec = max(30, min(1800, int(raw["backup247ChunkSec"])))
             if "backup247MaxRawGb" in raw and raw.get("backup247MaxRawGb") is not None:
                 self.backup247_max_raw_gb = max(5.0, min(400.0, float(raw["backup247MaxRawGb"])))
+            if "tapesMaxGb" in raw and raw.get("tapesMaxGb") is not None:
+                self.tapes_max_gb = max(10.0, min(500.0, float(raw["tapesMaxGb"])))
+            if "audioTapesMaxGb" in raw and raw.get("audioTapesMaxGb") is not None:
+                self.audio_tapes_max_gb = max(1.0, min(100.0, float(raw["audioTapesMaxGb"])))
+            if "thumbsMaxGb" in raw and raw.get("thumbsMaxGb") is not None:
+                self.thumbs_max_gb = max(0.25, min(20.0, float(raw["thumbsMaxGb"])))
             self.wallboard_cfg = WallboardConfig.from_dict(raw.get("wallboard"))
             self.voice_cfg = RoomVoiceConfig.from_dict(raw.get("voice"))
             self.voice.update_config(self.voice_cfg.to_dict())
@@ -5828,6 +5840,9 @@ class ArmoryCamService:
             "backup247Root": str(self.backup247_root),
             "backup247ChunkSec": self.backup247_chunk_sec,
             "backup247MaxRawGb": self.backup247_max_raw_gb,
+            "tapesMaxGb": self.tapes_max_gb,
+            "audioTapesMaxGb": self.audio_tapes_max_gb,
+            "thumbsMaxGb": self.thumbs_max_gb,
             "cameras": [c.to_dict() for c in self.cameras],
             "wallboard": self.wallboard_cfg.to_dict(),
             "voice": self.voice_cfg.to_dict(),
@@ -6126,6 +6141,12 @@ class ArmoryCamService:
                 self.backup247_chunk_sec = max(30, min(1800, int(raw["backup247ChunkSec"])))
             if "backup247MaxRawGb" in raw and raw.get("backup247MaxRawGb") is not None:
                 self.backup247_max_raw_gb = max(5.0, min(400.0, float(raw["backup247MaxRawGb"])))
+            if "tapesMaxGb" in raw and raw.get("tapesMaxGb") is not None:
+                self.tapes_max_gb = max(10.0, min(500.0, float(raw["tapesMaxGb"])))
+            if "audioTapesMaxGb" in raw and raw.get("audioTapesMaxGb") is not None:
+                self.audio_tapes_max_gb = max(1.0, min(100.0, float(raw["audioTapesMaxGb"])))
+            if "thumbsMaxGb" in raw and raw.get("thumbsMaxGb") is not None:
+                self.thumbs_max_gb = max(0.25, min(20.0, float(raw["thumbsMaxGb"])))
             self._sync_room_audio_raw_root()
             if isinstance(raw.get("wallboard"), dict):
                 merged = {**self.wallboard_cfg.to_dict(), **raw["wallboard"]}
@@ -7363,6 +7384,54 @@ class ArmoryCamService:
             except OSError:
                 pass
 
+        # Tapes GB cap (oldest motion_* dirs pruned first before workout tapes; protects active + recent 2d motion)
+        if self.tapes_root.is_dir() and self.tapes_max_gb > 0:
+            try:
+                cap_bytes = max(1 * (1024**3), int(float(self.tapes_max_gb) * (1024**3)))
+                keep_motion = {
+                    f"motion_{datetime.fromtimestamp(now_s).strftime('%Y-%m-%d')}",
+                    f"motion_{datetime.fromtimestamp(now_s - 86_400).strftime('%Y-%m-%d')}",
+                }
+                tape_dirs: list[tuple[int, float, str, str, int]] = []
+                total_tapes_bytes = 0
+                with os.scandir(self.tapes_root) as entries:
+                    for ent in entries:
+                        if not ent.is_dir(follow_symlinks=False):
+                            continue
+                        dir_bytes = 0
+                        for dp, _, fns in os.walk(ent.path):
+                            for fn in fns:
+                                try:
+                                    dir_bytes += os.path.getsize(os.path.join(dp, fn))
+                                except OSError:
+                                    pass
+                        total_tapes_bytes += dir_bytes
+                        if ent.name == active_slug or ent.name in keep_motion:
+                            continue
+                        try:
+                            mt = ent.stat(follow_symlinks=False).st_mtime
+                        except OSError:
+                            mt = 0.0
+                        # Priority 0: motion_* security dirs (prune oldest first); Priority 1: workout session tapes
+                        is_motion = ent.name.startswith("motion_")
+                        prio = 0 if is_motion else 1
+                        tape_dirs.append((prio, mt, ent.name, ent.path, dir_bytes))
+                if total_tapes_bytes > cap_bytes:
+                    tape_dirs.sort(key=lambda x: (x[0], x[2] if x[0] == 0 else "", x[1]))
+                    for _, _, dname, spath, dbytes in tape_dirs:
+                        if total_tapes_bytes <= cap_bytes:
+                            break
+                        shutil.rmtree(spath, ignore_errors=True)
+                        total_tapes_bytes -= dbytes
+                        self.log.info(
+                            "Pruned tape dir %s (%.2f GB) to stay under %.1f GB cap",
+                            dname,
+                            dbytes / (1024**3),
+                            self.tapes_max_gb,
+                        )
+            except OSError:
+                pass
+
         # Free-disk safety trim (< 15 GB free -> prune oldest inactive tapes)
         try:
             min_free = 15 * (1024**3)
@@ -7383,9 +7452,9 @@ class ArmoryCamService:
         except OSError:
             pass
 
-        self.thumb_store.prune(self.retention_days, now_s)
+        self.thumb_store.prune(self.retention_days, now_s, max_gb=self.thumbs_max_gb)
 
-        self.room_audio.prune(now_s, self.retention_days)
+        self.room_audio.prune(now_s, self.retention_days, max_gb=self.audio_tapes_max_gb)
 
         if self.backup247_enabled and self.backup247_root.is_dir():
             try:
@@ -16269,7 +16338,7 @@ class ArmoryCamService:
             "clickerConfig": self.clicker_config_status(),
             "houseAudio": self.house_audio.status_dict(live_probe=False),
             "displays": self.displays.status_dict(live_probe=False),
-            "shows": self.shows.status_dict(),
+            "shows": self.shows.status_summary(),
             "cardioNodes": self.cardio_nodes.status_dict(),
         }
 
@@ -34479,6 +34548,247 @@ def create_app(service: ArmoryCamService) -> Flask:
         if not p.is_file():
             return Response("Not found", status=404, mimetype="text/plain")
         resp = send_file(p, mimetype="image/jpeg")
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    def _collect_triage_nonlifts() -> dict[str, Any]:
+        """Collect unconfirmed & decided NOT_A_LIFT clips from Gemini triage + nightly clip audits."""
+        audits_dir = service.root / "audits"
+        clips_root = service.root / "clips"
+
+        # 1. Load ground_truth_index.json with human > manual_trim > auto_verified precedence
+        idx_path = audits_dir / "ground_truth_index.json"
+        idx_map: dict[str, Any] = {}
+        if idx_path.is_file():
+            try:
+                loaded = json.loads(idx_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    idx_map = loaded
+            except Exception:
+                idx_map = {}
+
+        def _gt_rank(row: dict[str, Any]) -> tuple[int, str]:
+            src = str(row.get("source") or "").lower()
+            ast = str(row.get("autoStatus") or "").upper()
+            if src == "auto_verified":
+                r = 1
+            elif src == "manual_trim" or ast == "MANUAL_TRIM":
+                r = 2
+            else:
+                r = 3
+            return (r, str(row.get("updatedAt") or ""))
+
+        gt_by_file: dict[str, dict[str, Any]] = {}
+        triage_key_by_file: dict[str, str] = {}
+        for k, v in idx_map.items():
+            if not isinstance(v, dict):
+                continue
+            fn = Path(str(v.get("fileName") or "")).name
+            if not fn:
+                continue
+            if str(k).startswith("triage|"):
+                triage_key_by_file[fn] = str(k)
+            prev = gt_by_file.get(fn)
+            if prev is None or _gt_rank(v) > _gt_rank(prev):
+                gt_by_file[fn] = v
+
+        seen_files: dict[str, dict[str, Any]] = {}
+
+        # 2. Gemini 5-frame vision triage NOT_A_LIFT queue
+        triage_path = audits_dir / "gemini_vision_triage_summary.json"
+        if triage_path.is_file():
+            try:
+                tdata = json.loads(triage_path.read_text(encoding="utf-8"))
+                for row in tdata.get("review_queue") or []:
+                    if not isinstance(row, dict):
+                        continue
+                    if str(row.get("verdict") or "").upper() != "NOT_A_LIFT":
+                        continue
+                    cid = str(row.get("clip_id") or "")
+                    dt = str(row.get("date") or "").strip()
+                    fname = Path(cid.split(":", 1)[1] if ":" in cid else cid).name
+                    if not fname or not re.match(r"^\d{4}-\d{2}-\d{2}$", dt):
+                        continue
+                    mp4 = clips_root / dt / fname
+                    if not mp4.is_file():
+                        continue
+                    seen_files[fname] = {
+                        "clipId": cid or f"{dt}:{fname}",
+                        "date": dt,
+                        "fileName": fname,
+                        "exName": str(row.get("ex_name") or fname),
+                        "reason": str(row.get("reason") or "Flagged NOT_A_LIFT by Gemini Vision triage."),
+                        "confidence": row.get("confidence"),
+                        "source": "gemini_triage",
+                        "videoUrl": f"/clips/{dt}/{fname}",
+                    }
+            except Exception:
+                pass
+
+        # 3. Also include any BOGUS_NON_LIFT clips from recent nightly clip audits
+        if audits_dir.is_dir():
+            for p in sorted(audits_dir.glob("*_clip_audit.json"), key=lambda x: x.name, reverse=True)[:20]:
+                try:
+                    adoc = json.loads(p.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                for s in adoc.get("sets") or []:
+                    if not isinstance(s, dict):
+                        continue
+                    if str(s.get("status") or "").upper() != "BOGUS_NON_LIFT":
+                        continue
+                    fname = Path(str(s.get("fileName") or "")).name
+                    if not fname or fname in seen_files:
+                        continue
+                    lan = str(s.get("lanUrl") or "")
+                    lan_parts = [seg for seg in lan.split("/") if seg]
+                    dt = (
+                        lan_parts[1]
+                        if len(lan_parts) >= 3 and lan_parts[0] == "clips" and re.match(r"^\d{4}-\d{2}-\d{2}$", lan_parts[1])
+                        else str(adoc.get("date") or "")[:10]
+                    )
+                    if not re.match(r"^\d{4}-\d{2}-\d{2}$", dt):
+                        continue
+                    mp4 = clips_root / dt / fname
+                    if not mp4.is_file():
+                        continue
+                    seen_files[fname] = {
+                        "clipId": f"{dt}:{fname}",
+                        "date": dt,
+                        "fileName": fname,
+                        "exName": str(s.get("exName") or fname),
+                        "reason": str(s.get("reason") or "Flagged BOGUS_NON_LIFT by nightly clip audit."),
+                        "confidence": None,
+                        "source": "clip_audit_bogus",
+                        "videoUrl": f"/clips/{dt}/{fname}",
+                    }
+
+        items: list[dict[str, Any]] = []
+        pending_count = 0
+        confirmed_count = 0
+        dismissed_count = 0
+
+        for fname, item in seen_files.items():
+            gt = gt_by_file.get(fname)
+            verdicts = [str(v).strip().lower() for v in ((gt or {}).get("verdicts") or [])]
+            if "not_a_lift" in verdicts:
+                decision = "not_a_lift"
+                confirmed_count += 1
+            elif any(v in verdicts for v in ("triage_not_bogus", "clean", "manual_trim_confirmed")):
+                decision = "is_lift"
+                dismissed_count += 1
+            else:
+                decision = "pending"
+                pending_count += 1
+            items.append({
+                **item,
+                "decision": decision,
+                "canUndo": fname in triage_key_by_file,
+                "gtVerdicts": verdicts,
+                "updatedAt": str((gt or {}).get("updatedAt") or ""),
+            })
+
+        order_rank = {"pending": 0, "not_a_lift": 1, "is_lift": 2}
+        items.sort(key=lambda x: (order_rank.get(x["decision"], 9), x["date"], x["fileName"]))
+        # Show newest pending first so Dave hits recent sessions right away
+        pending_items = sorted([x for x in items if x["decision"] == "pending"], key=lambda x: (x["date"], x["fileName"]), reverse=True)
+        decided_items = sorted([x for x in items if x["decision"] != "pending"], key=lambda x: (x["date"], x["fileName"]), reverse=True)
+        ordered = pending_items + decided_items
+
+        return {
+            "ok": True,
+            "items": ordered,
+            "pendingCount": pending_count,
+            "confirmedNonLiftCount": confirmed_count,
+            "dismissedCount": dismissed_count,
+            "totalCount": len(ordered),
+        }
+
+    @app.get("/api/clips/audits/triage-nonlifts")
+    def api_clips_audit_triage_nonlifts() -> Response:
+        resp = jsonify(_collect_triage_nonlifts())
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.post("/api/clips/audits/triage-nonlifts/decide")
+    def api_clips_audit_triage_nonlifts_decide() -> Response:
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict):
+            return jsonify({"ok": False, "error": "Expected JSON body"}), 400
+        dt = str(body.get("date") or "").strip()
+        raw_fn = str(body.get("fileName") or "").strip()
+        action = str(body.get("action") or "").strip().lower()
+        ex_name = str(body.get("exName") or "").strip()
+        notes = str(body.get("notes") or "").strip()
+
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", dt):
+            return jsonify({"ok": False, "error": "Invalid date"}), 400
+        if not raw_fn or Path(raw_fn).name != raw_fn or "/" in raw_fn or "\\" in raw_fn or ".." in raw_fn:
+            return jsonify({"ok": False, "error": "Invalid fileName"}), 400
+        if action not in ("not_a_lift", "is_lift", "undo"):
+            return jsonify({"ok": False, "error": "Invalid action (expected not_a_lift, is_lift, or undo)"}), 400
+
+        audits_dir = service.root / "audits"
+        audits_dir.mkdir(parents=True, exist_ok=True)
+        idx_path = audits_dir / "ground_truth_index.json"
+        key = f"triage|{dt}/{raw_fn}"
+        now_iso = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        with service.lock:
+            idx_map: dict[str, Any] = {}
+            if idx_path.is_file():
+                try:
+                    loaded = json.loads(idx_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        idx_map = loaded
+                except Exception:
+                    idx_map = {}
+
+            if action == "undo":
+                idx_map.pop(key, None)
+            elif action == "not_a_lift":
+                idx_map[key] = {
+                    "slug": dt,
+                    "date": dt,
+                    "setKey": f"triage:{raw_fn}",
+                    "exName": ex_name or raw_fn,
+                    "fileName": raw_fn,
+                    "autoStatus": "TRIAGE_NOT_A_LIFT",
+                    "source": "human_triage",
+                    "verdicts": ["not_a_lift"],
+                    "notes": notes,
+                    "lanUrl": f"/clips/{dt}/{raw_fn}",
+                    "updatedAt": now_iso,
+                }
+            else:  # is_lift
+                idx_map[key] = {
+                    "slug": dt,
+                    "date": dt,
+                    "setKey": f"triage:{raw_fn}",
+                    "exName": ex_name or raw_fn,
+                    "fileName": raw_fn,
+                    "autoStatus": "TRIAGE_DISMISSED",
+                    "source": "human_triage",
+                    "verdicts": ["triage_not_bogus"],
+                    "notes": notes,
+                    "lanUrl": f"/clips/{dt}/{raw_fn}",
+                    "updatedAt": now_iso,
+                }
+
+            tmp_idx = audits_dir / ".ground_truth_index.tmp"
+            tmp_idx.write_text(json.dumps(idx_map, indent=2), encoding="utf-8")
+            os.replace(tmp_idx, idx_path)
+
+        summary = _collect_triage_nonlifts()
+        resp = jsonify({
+            "ok": True,
+            "key": key,
+            "action": action,
+            "pendingCount": summary["pendingCount"],
+            "confirmedNonLiftCount": summary["confirmedNonLiftCount"],
+            "dismissedCount": summary["dismissedCount"],
+            "totalCount": summary["totalCount"],
+        })
         resp.headers["Cache-Control"] = "no-store"
         return resp
 

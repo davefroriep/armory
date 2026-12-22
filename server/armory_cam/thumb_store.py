@@ -304,16 +304,32 @@ class ThumbStore:
                 out[req_stem] = blob
         return out
 
-    def prune(self, retention_days: int, now_s: float) -> int:
-        """Remove daily `.db` files older than `retention_days` (plus any expired legacy `.jpg` files)."""
+    def prune(self, retention_days: int, now_s: float, *, max_gb: float | None = None) -> int:
+        """Remove daily `.db` files older than `retention_days` and enforce optional `max_gb` cap."""
         days = max(1, int(retention_days))
         cutoff_s = float(now_s) - (days * 86_400)
+        today_date = datetime.fromtimestamp(float(now_s)).date()
+        keep_recent_date = date.fromordinal(max(1, today_date.toordinal() - 1))
         cutoff_date = datetime.fromtimestamp(cutoff_s).date()
         removed = 0
         if not self.root.is_dir():
             return 0
 
+        def _delete_day_db_locked(day_str: str, base_name: str) -> int:
+            self._close_day_locked(day_str)
+            cnt = 0
+            for suffix in ("", "-wal", "-shm"):
+                p = self.root / f"{base_name}{suffix}"
+                try:
+                    if p.exists():
+                        p.unlink(missing_ok=True)
+                        cnt += 1
+                except OSError:
+                    pass
+            return cnt
+
         with self._lock:
+            kept_dbs: list[tuple[date, str, str, int]] = []
             for ent in list(self.root.iterdir()):
                 if not ent.is_file():
                     continue
@@ -325,15 +341,30 @@ class ThumbStore:
                 except ValueError:
                     continue
                 if db_day < cutoff_date:
-                    self._close_day_locked(m.group(1))
+                    removed += _delete_day_db_locked(m.group(1), ent.name)
+                else:
+                    sz = 0
                     for suffix in ("", "-wal", "-shm"):
-                        p = self.root / f"{ent.name}{suffix}"
+                        sp = self.root / f"{ent.name}{suffix}"
                         try:
-                            if p.exists():
-                                p.unlink(missing_ok=True)
-                                removed += 1
+                            if sp.is_file():
+                                sz += sp.stat().st_size
                         except OSError:
                             pass
+                    kept_dbs.append((db_day, m.group(1), ent.name, sz))
+
+            if max_gb is not None and max_gb > 0:
+                cap_bytes = max(64 * (1024**2), int(float(max_gb) * (1024**3)))
+                total_bytes = sum(x[3] for x in kept_dbs)
+                if total_bytes > cap_bytes:
+                    kept_dbs.sort(key=lambda x: x[0])  # oldest first
+                    for db_day, day_str, base_name, sz in kept_dbs:
+                        if total_bytes <= cap_bytes:
+                            break
+                        if db_day >= keep_recent_date:
+                            continue
+                        removed += _delete_day_db_locked(day_str, base_name)
+                        total_bytes -= sz
 
         # Clean any legacy expired loose .jpg files if present
         stack = [d for d in self.root.iterdir() if d.is_dir()]
