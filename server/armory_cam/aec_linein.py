@@ -4,7 +4,7 @@ Cancels loud gym house music captured from the Denon AVR-3313CI ``PRE OUT FL/FR`
 feed (OptiPlex Realtek ``Line In``) out of the ceiling/room ``PowerConf S330`` mic
 in real time at 16 kHz (< 1.5 ms CPU per 32 ms frame, 16 ms streaming latency):
 
-  - **Auto-Bypass:** When Line In stays below ``-72 dBFS`` for > 1.5 s (Denon off
+  - **Auto-Bypass:** When Line In stays below ``-60 dBFS`` for > 1.5 s (Denon off
     or paused), bypasses both stages with zero alteration and zero latency.
   - **Zero-Jitter PLL + Auto GCC-PHAT Lag Lock:** Smoothly tracks hardware clock
     drift between the USB S330 and PCIe Realtek Line In without callback-jitter
@@ -35,6 +35,10 @@ BLOCK_SAMPLES = 256          # 16 ms hop / PBFDAF block
 FFT_SIZE = 512               # 32 ms FFT window (2 * BLOCK_SAMPLES)
 FREQ_BINS = FFT_SIZE // 2 + 1
 RING_SIZE = 65_536           # 4.096 s circular reference buffer @ 16 kHz
+MAX_CURSOR_GAP_ERR_SAMPLES = 1600.0   # 100 ms: immediate re-anchor after boot/callback stalls
+SUSTAINED_GAP_ERR_SAMPLES = 640.0     # 40 ms: sustained cursor error threshold
+SUSTAINED_GAP_ERR_FRAMES = 25         # ~0.8 s at 32 ms frames before sustained re-anchor
+LAG_CALIBRATION_MIN_REF_RMS = 0.0018  # ~ -54.9 dBFS: require real audible audio for GCC-PHAT lock
 
 
 def _dbfs(rms: float) -> float:
@@ -92,7 +96,7 @@ class LineInAecProcessor:
         res_taps: int = 18,               # 18 * 16 ms = 288 ms spectral reverb tail
         res_over_sub: float = 1.00,
         res_g_min: float = 0.20,
-        active_ref_rms_threshold: float = 0.00025,  # ~ -72 dBFS
+        active_ref_rms_threshold: float = 0.001,    # -60 dBFS (clears 100% of Denon-OFF Realtek noise floor)
         idle_hold_sec: float = 1.5,
         ref_stale_sec: float = 3.0,
     ) -> None:
@@ -176,6 +180,8 @@ class LineInAecProcessor:
             self._erle_db: float = 0.0
             self._frames_processed: int = 0
             self._drift_ppm_est: float = 0.0
+            self._gap_err_streak: int = 0
+            self._cursor_reanchors: int = 0
             self._low_erle_blocks: int = 0
             self._div_blocks: int = 0
             self._recovery_resets: int = 0
@@ -262,20 +268,41 @@ class LineInAecProcessor:
             if self._ref_cursor < 0.0:
                 self._ref_cursor = float(written - self._target_lag - n)
                 self._gap_ema = self._target_lag
+                self._gap_err_streak = 0
 
             # Gap between most-recent reference sample and the end of the slice we are about to read
             cur_gap = float(written) - (self._ref_cursor + float(n))
-            if cur_gap < 128.0 or cur_gap > float(RING_SIZE - 4096):
-                # Stream restart / overrun: re-anchor cleanly
+            gap_delta = abs(cur_gap - self._target_lag)
+            if gap_delta > SUSTAINED_GAP_ERR_SAMPLES:
+                self._gap_err_streak += 1
+            else:
+                self._gap_err_streak = 0
+
+            if (
+                cur_gap < 128.0
+                or cur_gap > float(RING_SIZE - 4096)
+                or gap_delta > MAX_CURSOR_GAP_ERR_SAMPLES
+                or self._gap_err_streak >= SUSTAINED_GAP_ERR_FRAMES
+            ):
+                # Stream restart, boot/GIL callback stall, or sustained lag overrun: re-anchor immediately
                 self._ref_cursor = float(written - self._target_lag - n)
                 self._gap_ema = self._target_lag
+                self._gap_err_streak = 0
+                self._drift_ppm_est = 0.0
+                self._cursor_reanchors += 1
                 self._reset_filters_locked()
             else:
-                self._gap_ema = 0.96 * self._gap_ema + 0.04 * cur_gap
+                self._gap_ema = 0.99 * self._gap_ema + 0.01 * cur_gap
 
             gap_err = self._gap_ema - self._target_lag
-            # Gentle PLL nudge (max +/- 0.15 samp per 512-samp frame = +/-293 PPM, zero phase jitter)
-            nudge = max(-0.15, min(0.15, gap_err * 0.0008))
+            # 48-sample (3 ms) deadband prevents harmless OS callback / 44.1 kHz block-boundary
+            # wobble from introducing cursor phase jitter while smoothly tracking true clock drift.
+            if abs(gap_err) <= 48.0:
+                eff_err = 0.0
+            else:
+                eff_err = math.copysign(abs(gap_err) - 48.0, gap_err)
+            # Gentle PLL nudge (max +/- 0.12 samp per 512-samp frame = +/-234 PPM, zero phase jitter)
+            nudge = max(-0.12, min(0.12, eff_err * 0.00025))
             self._drift_ppm_est = 0.95 * self._drift_ppm_est + 0.05 * ((nudge / max(1.0, float(n))) * 1e6)
 
             read_start = self._ref_cursor
@@ -286,8 +313,10 @@ class LineInAecProcessor:
             self._ref_cursor = read_start + float(n) + nudge
             return aligned, recent, ref_rms, True
 
-    def _maybe_update_lag_locked(self, mic_blk: np.ndarray, ref_recent_blk: np.ndarray) -> None:
+    def _maybe_update_lag_locked(self, mic_blk: np.ndarray, ref_recent_blk: np.ndarray, ref_rms: float) -> None:
         """Periodically verify acoustic + S330 DSP bulk delay via GCC-PHAT."""
+        if ref_rms < max(self._ref_rms_thr, LAG_CALIBRATION_MIN_REF_RMS):
+            return
         n = int(mic_blk.size)
         if n <= 0 or n >= self._cal_len:
             return
@@ -308,12 +337,17 @@ class LineInAecProcessor:
             return
         want_target = float(max(256, min(3600, lag_s - self._precursor)))
         diff = want_target - self._target_lag
+        cursor_diff = abs(self._gap_ema - want_target)
         self._measured_lag_ms = lag_s * 1000.0 / SAMPLE_RATE_16K
         self._lag_locked = True
-        if abs(diff) > 256.0:
-            # Large lag shift (e.g. hardware reconnect): re-center immediately
+        if abs(diff) > 256.0 or cursor_diff > 256.0:
+            # Large lag shift or stranded cursor: re-center immediately
             self._target_lag = want_target
             self._ref_cursor = -1.0
+            self._gap_ema = want_target
+            self._gap_err_streak = 0
+            self._drift_ppm_est = 0.0
+            self._cursor_reanchors += 1
             self._reset_filters_locked()
         elif abs(diff) > 96.0:
             # Moderate drift: smoothly update target; PLL pulls cursor cleanly
@@ -484,10 +518,23 @@ class LineInAecProcessor:
                 self._last_aligned_ref = np.zeros(0, dtype=np.float32)
                 return mic, mic, False
 
+            if not self._active and abs(self._gap_ema - self._target_lag) > 128.0:
+                # Fresh onset after idle: snap cursor cleanly before filter adaptation begins
+                self._ref_cursor = -1.0
+                self._gap_ema = self._target_lag
+                self._gap_err_streak = 0
+                self._drift_ppm_est = 0.0
+                self._reset_filters_locked()
+                ref_al, ref_recent, ref_rms, has_ref = self._fetch_aligned_ref_locked(n)
+                if not has_ref:
+                    self._active = False
+                    self._last_aligned_ref = np.zeros(0, dtype=np.float32)
+                    return mic, mic, False
+
             self._active = True
             self._last_aligned_ref = ref_al.copy()
             self._frames_processed += 1
-            self._maybe_update_lag_locked(mic, ref_recent)
+            self._maybe_update_lag_locked(mic, ref_recent, ref_rms)
 
             if self._mic_pending.size > 0:
                 m_buf = np.concatenate([self._mic_pending, mic])
@@ -572,6 +619,8 @@ class LineInAecProcessor:
             "erleDb": round(float(self._erle_db), 1) if (self._active and not ref_stale) else 0.0,
             "lagMs": round(float(self._measured_lag_ms), 1),
             "driftPpm": round(float(self._drift_ppm_est), 1),
+            "cursorErrMs": round(float(self._gap_ema - self._target_lag) * 1000.0 / SAMPLE_RATE_16K, 1),
+            "cursorReanchors": int(self._cursor_reanchors),
             "frames": int(self._frames_processed),
             "recoveryResets": int(self._recovery_resets),
             "refAgeSec": ref_age,

@@ -1467,6 +1467,129 @@ def resample_to_mono_16k(pcm: np.ndarray, src_sr: int) -> np.ndarray:
     return np.interp(x, xp, filt.astype(np.float64, copy=False)).astype(np.float32)
 
 
+class StreamingMono16kResampler:
+    """Phase-continuous, pure-NumPy, CFFI-safe streaming resampler to 16 kHz mono.
+
+    Maintains overlap-save FIR history and a double-precision fractional phase
+    accumulator across audio callbacks, eliminating both 32 ms block-boundary
+    transients and the +141.7 ppm systematic rate error of per-block 44.1 kHz
+    rounding under Windows WDM-KS fallback.
+    """
+
+    def __init__(self, src_sr: int) -> None:
+        self.src_sr = max(1, int(src_sr))
+        self._step = float(self.src_sr) / float(SAMPLE_RATE_16K)
+        self._is_passthrough = self.src_sr == SAMPLE_RATE_16K
+        self._int_factor = (
+            self.src_sr // SAMPLE_RATE_16K
+            if (self.src_sr > SAMPLE_RATE_16K and self.src_sr % SAMPLE_RATE_16K == 0)
+            else 0
+        )
+        if self._is_passthrough:
+            self._ker: np.ndarray | None = None
+        elif self.src_sr == 48_000:
+            self._ker = _FIR_DECIM_3
+        elif self._int_factor > 1:
+            taps = max(31, self._int_factor * 10 + 1)
+            cutoff = min(0.45, 0.90 / float(self._int_factor))
+            ker = _FIR_DECIM_CACHE.get((cutoff, taps))
+            if ker is None:
+                ker = _kaiser_lowpass_fir(cutoff, num_taps=taps, beta=5.0)
+                _FIR_DECIM_CACHE[(cutoff, taps)] = ker
+            self._ker = ker
+        elif self.src_sr > SAMPLE_RATE_16K:
+            cutoff = min(0.45, 14_400.0 / float(self.src_sr))
+            ker = _FIR_DECIM_CACHE.get((cutoff, 31))
+            if ker is None:
+                ker = _kaiser_lowpass_fir(cutoff, num_taps=31, beta=5.0)
+                _FIR_DECIM_CACHE[(cutoff, 31)] = ker
+            self._ker = ker
+        else:
+            self._ker = None
+        self.reset()
+
+    def reset(self) -> None:
+        if self._ker is not None:
+            self._fir_tail = np.zeros(int(self._ker.size) - 1, dtype=np.float32)
+        else:
+            self._fir_tail = np.zeros(0, dtype=np.float32)
+        # 3-sample carry tail supports 4-point Catmull-Rom cubic interpolation across block edges:
+        # y = [tail[-3], tail[-2], tail[-1], filt[0], ..., filt[N-1]]
+        # Valid cubic index range is pos in [1.0, N + 1.0) so i0-1 >= 0 and i0+2 <= N + 2.
+        self._interp_tail = np.zeros(3, dtype=np.float32)
+        self._pos: float = 3.0 if self._int_factor == 0 else 0.0
+        self._primed: bool = False
+
+    def process(self, pcm: np.ndarray) -> np.ndarray:
+        arr = np.asarray(pcm, dtype=np.float32)
+        if arr.ndim > 1:
+            arr = arr.mean(axis=1)
+        arr = np.ascontiguousarray(arr, dtype=np.float32)
+        n = int(arr.size)
+        if n == 0 or self._is_passthrough:
+            return arr
+
+        if self._ker is not None:
+            buf = np.concatenate([self._fir_tail, arr])
+            filt = np.convolve(buf, self._ker, mode="valid").astype(np.float32, copy=False)
+            self._fir_tail = buf[-(int(self._ker.size) - 1) :].copy()
+        else:
+            filt = arr
+
+        if self._int_factor > 1:
+            start = int(round(self._pos))
+            if start >= n:
+                self._pos = float(start - n)
+                return np.zeros(0, dtype=np.float32)
+            out = filt[start :: self._int_factor].astype(np.float32, copy=True)
+            next_idx = start + int(out.size) * self._int_factor
+            self._pos = float(next_idx - n)
+            return out
+
+        if not self._primed:
+            self._interp_tail[:] = filt[0]
+            self._primed = True
+            self._pos = 1.0
+
+        y = np.concatenate([self._interp_tail, filt])
+        limit = float(n + 1)
+        if self._pos < limit:
+            n_out = max(0, int(math.ceil((limit - self._pos) / self._step)))
+            while n_out > 0 and (self._pos + (n_out - 1) * self._step) >= limit:
+                n_out -= 1
+            while (self._pos + n_out * self._step) < limit:
+                n_out += 1
+        else:
+            n_out = 0
+
+        if n_out > 0:
+            positions = self._pos + np.arange(n_out, dtype=np.float64) * self._step
+            i0 = positions.astype(np.int64)
+            t = (positions - i0).astype(np.float32)
+            t2 = t * t
+            t3 = t2 * t
+            p0 = y[i0 - 1]
+            p1 = y[i0]
+            p2 = y[i0 + 1]
+            p3 = y[i0 + 2]
+            out = (
+                0.5
+                * (
+                    (2.0 * p1)
+                    + (-p0 + p2) * t
+                    + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                    + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3
+                )
+            ).astype(np.float32)
+            self._pos = float(self._pos + n_out * self._step - float(n))
+        else:
+            out = np.zeros(0, dtype=np.float32)
+            self._pos = float(self._pos - float(n))
+
+        self._interp_tail = y[-3:].copy()
+        return out
+
+
 def resample_from_to(pcm: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
     """Resample 1D float32 audio between arbitrary rates."""
     arr = np.asarray(pcm, dtype=np.float32).reshape(-1)
@@ -7714,6 +7837,7 @@ class RoomVoiceService:
                     seen_ch.append(ch)
 
             audio_cb_err_mono = 0.0
+            mic_resampler = StreamingMono16kResampler(sr)
 
             def _audio_cb(indata: np.ndarray, _frames: int, _time_info: Any, _status: Any) -> None:
                 nonlocal audio_cb_err_mono
@@ -7738,7 +7862,7 @@ class RoomVoiceService:
                             self._rescue_active = False
                             self._rescue_chunks.clear()
                             self._rescue_post_samples = 0
-                        pcm16 = resample_to_mono_16k(mono, sr)
+                        pcm16 = mic_resampler.process(mono)
                         muted = cur_mono < max(self._mute_until_mono, self._remote_mic_mute_until_mono)
                         self._ingest_pcm16_frame(pcm16, muted=muted, now_mono=cur_mono)
                 except Exception as exc:  # noqa: BLE001
@@ -7750,6 +7874,7 @@ class RoomVoiceService:
             last_err = ""
             for ch in seen_ch:
                 try:
+                    mic_resampler.reset()
                     with _PORTAUDIO_LOCK:
                         stream = sd.InputStream(
                             device=dev["index"],
@@ -7809,6 +7934,7 @@ class RoomVoiceService:
         aec_ch_order = [min(2, aec_max_ch), 1] if aec_max_ch >= 2 else [1]
 
         aec_cb_err_mono = 0.0
+        aec_resampler = StreamingMono16kResampler(aec_sr)
 
         def _aec_cb(indata: np.ndarray, _frames: int, _time_info: Any, _status: Any) -> None:
             nonlocal aec_cb_err_mono
@@ -7821,7 +7947,7 @@ class RoomVoiceService:
                         self._on_aec_ref_chunk(mono.copy(), aec_sr, time.time())
                     except Exception:
                         pass
-                ref16 = resample_to_mono_16k(mono, aec_sr)
+                ref16 = aec_resampler.process(mono)
                 self._aec.push_ref_samples(ref16)
             except Exception as exc:  # noqa: BLE001
                 now_m = time.monotonic()
@@ -7832,6 +7958,7 @@ class RoomVoiceService:
         last_err = ""
         for ch in aec_ch_order:
             try:
+                aec_resampler.reset()
                 self._aec.reset()
                 with _PORTAUDIO_LOCK:
                     astream = sd.InputStream(
@@ -7909,8 +8036,9 @@ class RoomVoiceService:
         age = self._aec.ref_age_sec(now_m)
 
         # WDM-KS astream.active can transiently report False across threads even while
-        # callbacks are actively delivering samples (< 1.0 s old); treat fresh callbacks as healthy.
-        if not aec_stale and (aec_active or (age is not None and age < 1.0)):
+        # callbacks are actively delivering samples (< 2.5 s old); treat fresh callbacks as healthy
+        # so brief Windows CPU blips do not needlessly tear down and reset converged AEC weights.
+        if not aec_stale and (aec_active or (age is not None and age < 2.5)):
             if self._aec_consec_stalls > 0 and self._aec_opened_mono > 0.0 and (now_m - self._aec_opened_mono) >= 30.0:
                 self._aec_consec_stalls = 0
             return False

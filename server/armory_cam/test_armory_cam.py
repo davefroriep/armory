@@ -13447,6 +13447,132 @@ class ArmoryCamTests(unittest.TestCase):
             self.assertEqual(aec_live.ref_stall_reopens, 3)
             self.assertEqual(svc._aec_consec_stalls, 0)
 
+    def test_aec_boot_stall_cursor_reanchor_idle_floor_and_streaming_44k_resampler(self) -> None:
+        import aec_linein as aec
+
+        rng = np.random.default_rng(123)
+        sr = aec.SAMPLE_RATE_16K
+        lag_samp = 1840  # 115 ms
+
+        # 1. Boot-stall lockup regression: 3.17s (~50,720 samples) ref pushed while mic callback is stalled
+        #    must re-anchor immediately (not crawl at 293 ppm for ~2.9 hours) and achieve full ERLE.
+        n_total = sr * 10
+        ref = rng.normal(0.0, 0.08, n_total).astype(np.float32)
+        mic = np.zeros(n_total, dtype=np.float32)
+        for d, g in ((lag_samp, 0.55), (lag_samp + 80, -0.25), (lag_samp + 260, 0.14)):
+            mic[d:] += g * ref[:-d]
+
+        proc = aec.LineInAecProcessor(enabled=True)
+        # Warm up first 0.5s so _ref_cursor gets anchored
+        for i in range(0, sr // 2, 512):
+            proc.push_ref_samples(ref[i : i + 512])
+            proc.process_mic_frame(mic[i : i + 512])
+        # Simulate 3.17s startup ML-load stall on mic callback while Line-In callback keeps writing
+        stall_start = sr // 2
+        stall_end = stall_start + 50_688  # 3.168 s (< RING_SIZE - 4096)
+        for i in range(stall_start, stall_end, 512):
+            proc.push_ref_samples(ref[i : i + 512])
+        # Resume synchronized streaming for remaining ~6.3 s
+        lin_tail: list[np.ndarray] = []
+        cln_tail: list[np.ndarray] = []
+        mic_tail: list[np.ndarray] = []
+        for i in range(stall_end, n_total - 512, 512):
+            proc.push_ref_samples(ref[i : i + 512])
+            lo, co, act = proc.process_mic_frame(mic[i : i + 512])
+            if i >= n_total - sr * 3:
+                lin_tail.append(lo)
+                cln_tail.append(co)
+                mic_tail.append(mic[i : i + 512])
+        st = proc.status_dict()
+        self.assertGreaterEqual(st["cursorReanchors"], 1)
+        self.assertLess(abs(st["cursorErrMs"]), 5.0)
+        self.assertLess(abs(st["driftPpm"]), 25.0)
+        m_cat = np.concatenate(mic_tail)
+        c_cat = np.concatenate(cln_tail)
+        erle_db = 10.0 * np.log10((float(np.mean(m_cat ** 2)) + 1e-12) / (float(np.mean(c_cat ** 2)) + 1e-12))
+        self.assertGreater(erle_db, 14.0, f"Post-stall ERLE too low: {erle_db:.1f} dB")
+
+        # 2. Sneaky 55 ms sustained cursor slip (below 100 ms instant trigger) re-anchors via sustained guard
+        proc_slip = aec.LineInAecProcessor(enabled=True)
+        for i in range(0, sr * 2, 512):
+            proc_slip.push_ref_samples(ref[i : i + 512])
+            proc_slip.process_mic_frame(mic[i : i + 512])
+        with proc_slip._proc_lock:
+            proc_slip._ref_cursor -= 880.0  # 55 ms slip
+        for i in range(sr * 2, sr * 5, 512):
+            proc_slip.push_ref_samples(ref[i : i + 512])
+            proc_slip.process_mic_frame(mic[i : i + 512])
+        st_slip = proc_slip.status_dict()
+        self.assertGreaterEqual(st_slip["cursorReanchors"], 1)
+        self.assertLess(abs(st_slip["cursorErrMs"]), 5.0)
+
+        # 3. Overnight Denon-OFF Realtek noise floor (-63 dBFS) stays bypassed and never false-locks lagMs
+        proc_idle = aec.LineInAecProcessor(enabled=True)
+        idle_ref = rng.normal(0.0, 0.0007, sr * 3).astype(np.float32)  # ~ -63.1 dBFS
+        idle_mic = rng.normal(0.0, 0.002, sr * 3).astype(np.float32)
+        for i in range(0, sr * 3 - 512, 512):
+            proc_idle.push_ref_samples(idle_ref[i : i + 512])
+            lo, co, act = proc_idle.process_mic_frame(idle_mic[i : i + 512])
+            self.assertFalse(act)
+            np.testing.assert_allclose(co, idle_mic[i : i + 512], atol=1e-6)
+        self.assertFalse(proc_idle.status_dict()["locked"])
+
+        # 4. StreamingMono16kResampler: 44.1 kHz in 1411-sample WDM-KS blocks has ~0 ppm rate error,
+        #    >50 dB 1 kHz tone fidelity across block edges, and clean AEC convergence with ~0 driftPpm.
+        sr44 = 44_100
+        dur_s = 8.0
+        n44 = int(sr44 * dur_s)
+        t44 = np.arange(n44, dtype=np.float64) / float(sr44)
+        tone44 = (0.5 * np.sin(2.0 * np.pi * 1000.0 * t44)).astype(np.float32)
+        rs_tone = rv.StreamingMono16kResampler(sr44)
+        chunks_out: list[np.ndarray] = []
+        for i in range(0, n44, 1411):
+            chunks_out.append(rs_tone.process(tone44[i : i + 1411]))
+        out16 = np.concatenate(chunks_out)
+        expected_n = n44 * sr / float(sr44)
+        rate_err_ppm = abs(out16.size - expected_n) / expected_n * 1e6
+        self.assertLess(rate_err_ppm, 15.0, f"44.1 kHz streaming rate error too high: {rate_err_ppm:.2f} ppm")
+        # Measure interior SNR (account for constant causal FIR + Catmull-Rom group delay)
+        seg = out16[1000:-1000].astype(np.float64)
+        tt = np.arange(seg.size, dtype=np.float64) / float(sr)
+        basis = np.column_stack([np.sin(2.0 * np.pi * 1000.0 * tt), np.cos(2.0 * np.pi * 1000.0 * tt)])
+        coef, *_ = np.linalg.lstsq(basis, seg, rcond=None)
+        fit = basis @ coef
+        snr_db = 10.0 * np.log10(float(np.mean(fit ** 2)) / max(float(np.mean((seg - fit) ** 2)), 1e-12))
+        self.assertGreater(snr_db, 50.0, f"44.1 kHz streaming tone SNR too low: {snr_db:.1f} dB")
+
+        # Streaming 44.1 kHz ref + 48 kHz mic paced at real wall-clock parity (real RDP WDM-KS mismatch!)
+        n48 = int(48_000 * 6.0)
+        ref48 = rng.normal(0.0, 0.08, n48).astype(np.float32)
+        lag48 = int(0.115 * 48_000)
+        mic48 = np.concatenate([np.zeros(lag48, dtype=np.float32), 0.6 * ref48[:-lag48]]).astype(np.float32)
+        ref44 = rv.resample_from_to(ref48, 48_000, sr44)
+        rs_ref = rv.StreamingMono16kResampler(sr44)
+        rs_mic = rv.StreamingMono16kResampler(48_000)
+        proc_wdm = aec.LineInAecProcessor(enabled=True)
+        i44 = 0
+        i48 = 0
+        cln_w: list[np.ndarray] = []
+        mic_w: list[np.ndarray] = []
+        while i48 + 1536 <= mic48.size:
+            t_mic = (i48 + 1536) / 48_000.0
+            while i44 + 1411 <= ref44.size and (i44 + 1411) / float(sr44) <= t_mic + 1e-6:
+                proc_wdm.push_ref_samples(rs_ref.process(ref44[i44 : i44 + 1411]))
+                i44 += 1411
+            m16 = rs_mic.process(mic48[i48 : i48 + 1536])
+            _lo, co, _act = proc_wdm.process_mic_frame(m16)
+            if i48 >= 48_000 * 4:
+                cln_w.append(co)
+                mic_w.append(m16)
+            i48 += 1536
+        st_wdm = proc_wdm.status_dict()
+        self.assertLess(abs(st_wdm["driftPpm"]), 15.0, f"WDM-KS streaming drift too high: {st_wdm['driftPpm']}")
+        erle_wdm = 10.0 * np.log10(
+            (float(np.mean(np.concatenate(mic_w) ** 2)) + 1e-12)
+            / (float(np.mean(np.concatenate(cln_w) ** 2)) + 1e-12)
+        )
+        self.assertGreater(erle_wdm, 14.0, f"44.1k->16k vs 48k->16k ERLE too low: {erle_wdm:.1f} dB")
+
     def test_motion_fallback_clamps_trailing_movement_and_records_missed_autoclip_audit(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="ac_missed_audit_"))
         svc: ac.ArmoryCamService | None = None
