@@ -111,6 +111,18 @@ class TestPhotoVaultUI(unittest.TestCase):
             self.assertTrue(r_untag["ok"])
             self.assertNotIn("David Froriep", r_untag["people"])
 
+            # Per-face listing & direct face_id assignment + clear
+            r_fl = cli.get("/api/photo-vault/photos/s1/faces").get_json()
+            self.assertTrue(r_fl["ok"])
+            self.assertEqual(len(r_fl["faces"]), 2)
+            fid0 = r_fl["faces"][0]["face_id"]
+            r_fa = cli.post(f"/api/photo-vault/faces/{fid0}/assign", json={"name": "Hunter Froriep"}).get_json()
+            self.assertTrue(r_fa["ok"])
+            self.assertIn("Hunter Froriep", r_fa["people"])
+            r_fc2 = cli.post(f"/api/photo-vault/faces/{fid0}/assign", json={"clear": True}).get_json()
+            self.assertTrue(r_fc2["ok"])
+            self.assertNotIn("Hunter Froriep", r_fc2["people"])
+
             # Pin Saved Place -> re-tags s1 cleanly + searchable by friendly name & map-points
             r_pin = cli.post("/api/photo-vault/saved-places", json={"name": "Home", "lat": 39.97635, "lon": -74.16680, "radius_m": 80, "town": "Toms River, NJ"}).get_json()
             self.assertTrue(r_pin["ok"])

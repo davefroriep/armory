@@ -582,6 +582,22 @@ input[type=range]{width:100%;accent-color:var(--acc)}
 .spot-form input[data-sf="rad"]{width:68px;flex:0 0 68px}
 
 /* People Tab Face Portrait Grid */
+.people-subbar{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+  margin-bottom:12px;
+}
+.ppl-seg{
+  display:inline-flex;align-items:center;gap:2px;
+  background:var(--surface-solid);border:1px solid var(--bd);
+  border-radius:999px;padding:3px;
+}
+.ppl-seg-btn{
+  border:none;background:transparent;color:var(--mut);
+  border-radius:999px;padding:6px 13px;font-size:12.5px;font-weight:700;
+  cursor:pointer;white-space:nowrap;
+  transition:background .16s var(--ease),color .16s var(--ease);
+}
+.ppl-seg-btn.on{background:var(--acc);color:#04121d}
 .people-grid{
   display:grid;grid-template-columns:repeat(auto-fill,minmax(98px,1fr));gap:12px;margin-top:10px;
 }
@@ -612,8 +628,13 @@ input[type=range]{width:100%;accent-color:var(--acc)}
   background:var(--surface-solid);border:1px solid var(--bd);
   border-radius:var(--radius);padding:12px;margin-bottom:10px;
 }
-.crop-strip{display:flex;gap:8px;overflow-x:auto;padding-bottom:6px}
-.crop-strip img{width:74px;height:74px;border-radius:12px;object-fit:cover;border:1px solid var(--bd-hi);flex:0 0 auto}
+.crop-strip{display:flex;gap:8px;overflow-x:auto;padding-bottom:6px;max-width:100%}
+.crop-strip img{
+  width:74px;height:74px;border-radius:12px;object-fit:cover;
+  border:1px solid var(--bd-hi);flex:0 0 auto;cursor:pointer;
+  transition:transform .14s var(--ease),border-color .14s var(--ease);
+}
+.crop-strip img:hover{transform:scale(1.04);border-color:var(--acc)}
 .assign-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px}
 .assign-row input{flex:1 1 130px;min-width:120px}
 
@@ -675,6 +696,33 @@ input[type=range]{width:100%;accent-color:var(--acc)}
   opacity:0;pointer-events:none;transition:opacity .2s ease;
 }
 .lb-zoom-hint.on{opacity:1}
+.lb-face-box{
+  position:absolute;display:none;pointer-events:none;z-index:3;
+  border:2.5px solid var(--acc);border-radius:10px;
+  box-shadow:0 0 0 2px rgba(4,10,18,.75),0 0 18px rgba(56,189,248,.55);
+  transition:left .15s var(--ease),top .15s var(--ease),width .15s var(--ease),height .15s var(--ease);
+}
+.lb-face-box.on{display:block}
+.lb-face-box span{
+  position:absolute;left:50%;bottom:-22px;transform:translateX(-50%);
+  background:rgba(8,12,20,.92);color:var(--acc);border:1px solid rgba(56,189,248,.5);
+  border-radius:999px;padding:1px 8px;font-size:10.5px;font-weight:700;white-space:nowrap;
+}
+.lb-face-strip{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 6px;margin-top:6px;max-width:100%}
+.lb-face-tile{
+  display:flex;flex-direction:column;align-items:center;gap:4px;flex:0 0 auto;
+  width:68px;padding:4px;border-radius:10px;
+  border:1.5px solid var(--bd);background:rgba(255,255,255,.03);
+  cursor:pointer;text-align:center;
+  transition:border-color .14s var(--ease),background .14s var(--ease);
+}
+.lb-face-tile.sel{border-color:var(--acc);background:var(--acc-soft)}
+.lb-face-tile img{width:52px;height:52px;border-radius:8px;object-fit:cover;display:block;background:var(--surface2)}
+.lb-face-nm{
+  font-size:10px;font-weight:700;max-width:60px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  color:var(--ok);
+}
+.lb-face-nm.unk{color:var(--warn)}
 .lb-nav{
   position:absolute;top:50%;transform:translateY(-50%);
   width:40px;height:40px;border-radius:50%;
@@ -962,12 +1010,29 @@ footer.rev{text-align:center;font-size:11px;color:#627086;padding:18px 8px 24px}
 
   <!-- PEOPLE & FACES TAB -->
   <section class="panel" id="tab-people">
-    <div class="box">
-      <div style="font-weight:700;font-size:15px;margin-bottom:4px">People</div>
-      <div class="meta">Tap anyone to view all their photos. Trained from Google Takeout labels + local InsightFace 2-year age buckets.</div>
-      <div class="people-grid" id="namedSummary"></div>
+    <div class="people-subbar">
+      <div class="ppl-seg" role="tablist" aria-label="People view">
+        <button type="button" class="ppl-seg-btn on" id="btnPplNamed">Named (0)</button>
+        <button type="button" class="ppl-seg-btn" id="btnPplAssign">Name Faces (0)</button>
+      </div>
+      <button type="button" class="btn xs" id="btnReloadPeople">Refresh</button>
     </div>
-    <div id="clusterList"><div class="meta">Loading unnamed face clusters…</div></div>
+
+    <div id="pplNamedView">
+      <div class="box">
+        <div style="font-weight:700;font-size:15px;margin-bottom:4px">Named People</div>
+        <div class="meta">Tap anyone to view all their photos. Switch to <strong>Name Faces</strong> above to label your most common unnamed faces.</div>
+        <div class="people-grid" id="namedSummary"></div>
+      </div>
+    </div>
+
+    <div id="pplAssignView" style="display:none">
+      <div class="box" style="padding:10px 14px;margin-bottom:10px">
+        <div style="font-weight:700;font-size:14px">Most Common Unnamed Faces</div>
+        <div class="meta">Sorted by frequency (highest first). Tap any face crop to inspect the full photo, tap an existing name chip or type a new name, then tap <strong>Save</strong> (or <strong>Ignore</strong> for strangers).</div>
+      </div>
+      <div id="clusterList"><div class="meta">Loading unnamed face clusters…</div></div>
+    </div>
   </section>
 
   <!-- PIXEL SYNCTHING TAB -->
@@ -1013,7 +1078,7 @@ footer.rev{text-align:center;font-size:11px;color:#627086;padding:18px 8px 24px}
   </section>
 </main>
 
-<footer class="rev">Photo Vault Rev v3.2 — 2026-12-22 · Local Strict AI Search, Photo Map &amp; Unified WebP Cache</footer>
+<footer class="rev">Photo Vault Rev v3.3 — 2026-12-22 · Per-Face Tagger, Photo Map &amp; Unified WebP Cache</footer>
 
 <!-- CINEMA FULL-BLEED LIGHTBOX -->
 <div id="lb" role="dialog" aria-modal="true" aria-label="Photo viewer">
@@ -1030,6 +1095,7 @@ footer.rev{text-align:center;font-size:11px;color:#627086;padding:18px 8px 24px}
 
   <div class="lb-stage" id="lbStage">
     <div class="lb-zoom-hint" id="lbZoomHint">2.5×</div>
+    <div class="lb-face-box" id="lbFaceBox" aria-hidden="true"><span id="lbFaceTag"></span></div>
     <button type="button" class="lb-nav" id="lbPrev" aria-label="Previous photo">‹</button>
     <img id="lbImg" src="" alt="Full resolution preview">
     <button type="button" class="lb-nav" id="lbNext" aria-label="Next photo">›</button>
@@ -1053,12 +1119,15 @@ footer.rev{text-align:center;font-size:11px;color:#627086;padding:18px 8px 24px}
     </div>
 
     <div class="lb-subpanel" id="lbPeoplePanel">
-      <div class="meta">Tagged People (tap ✕ to remove, or add below):</div>
-      <div class="chips" id="lbPeopleChips"></div>
+      <div class="meta" id="lbFacePrompt">Tap a face below, then 1-tap a name (keyboard stays hidden):</div>
+      <div class="lb-face-strip" id="lbFaceStrip" style="display:none"></div>
+      <div class="chips" id="lbQuickPeople" style="margin-top:6px"></div>
+      <div class="chips" id="lbPeopleChips" style="margin-top:6px"></div>
       <div class="lb-inline-row">
-        <input id="lbAddPersonInp" type="text" placeholder="Add person name…" list="knownPeopleDatalist">
+        <input id="lbAddPersonInp" type="text" placeholder="Or type a new name…" list="knownPeopleDatalist">
         <datalist id="knownPeopleDatalist"></datalist>
-        <button type="button" class="btn ok xs" id="lbAddPersonBtn">+ Tag</button>
+        <button type="button" class="btn ok xs" id="lbAddPersonBtn">Save</button>
+        <button type="button" class="btn bad xs" id="lbClearFaceBtn" style="display:none">Unassign</button>
       </div>
     </div>
 
@@ -1386,7 +1455,8 @@ async function loadSummary(){
   const liveEl = $('#kpiLive');
   if (ls.layer && ls.layer !== 'complete' && ls.total){
     const pct = Math.min(100, Math.round((Number(ls.done || 0) * 100) / Math.max(1, Number(ls.total || 1))));
-    $('#kpiLiveTxt').textContent = `OCR ${pct}%`;
+    const tag = ls.layer === 'siglip' ? 'Visual' : (ls.layer === 'faces' ? 'Faces' : 'OCR');
+    $('#kpiLiveTxt').textContent = `${tag} ${pct}%`;
     liveEl.classList.add('on');
   } else {
     liveEl.classList.remove('on');
@@ -1712,7 +1782,9 @@ function applyLbTransform(animate=false){
     LB_SCALE = 1; LB_TX = 0; LB_TY = 0;
     img.style.transform = '';
     $('#lbZoomHint').classList.remove('on');
+    requestAnimationFrame(positionLbFaceBox);
   } else {
+    hideLbFaceBox();
     img.style.transform = `translate3d(${LB_TX.toFixed(1)}px, ${LB_TY.toFixed(1)}px, 0) scale(${LB_SCALE.toFixed(3)})`;
     $('#lbZoomHint').textContent = `${LB_SCALE.toFixed(1)}×`;
     $('#lbZoomHint').classList.add('on');
@@ -1838,6 +1910,9 @@ function openLightboxAt(idx){
   }
   $('#lbSimilar').style.display = (it.siglip_idx != null && it.siglip_idx >= 0) ? 'inline-flex' : 'none';
   ['#lbPeoplePanel', '#lbPinPanel', '#lbOcrPanel'].forEach(s => $(s).classList.remove('on'));
+  LB_FACES = [];
+  LB_SEL_FACE_ID = null;
+  hideLbFaceBox();
   renderLbPeopleChips(it);
   $('#lb').classList.add('on');
   document.body.style.overflow = 'hidden';
@@ -1849,6 +1924,7 @@ function openLightboxAt(idx){
 function closeLightbox(){
   $('#lb').classList.remove('on');
   document.body.style.overflow = '';
+  hideLbFaceBox();
   resetLbZoom();
 }
 
@@ -1930,12 +2006,59 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'ArrowRight') stepLightbox(1);
 });
 
+/* ---------- Lightbox Per-Face Tagger (Highlight Box + 1-Tap Chips + Zero Auto-Keyboard) ---------- */
+let LB_FACES = [];
+let LB_SEL_FACE_ID = null;
+
+function hideLbFaceBox(){
+  const fb = $('#lbFaceBox');
+  if (fb) fb.classList.remove('on');
+}
+
+function positionLbFaceBox(){
+  const fb = $('#lbFaceBox');
+  const img = $('#lbImg');
+  const stage = $('#lbStage');
+  if (!fb || !img || !stage || !$('#lbPeoplePanel').classList.contains('on') || LB_SCALE > 1.05){
+    hideLbFaceBox();
+    return;
+  }
+  const f = LB_FACES.find(x => x.face_id === LB_SEL_FACE_ID);
+  if (!f){ hideLbFaceBox(); return; }
+  const ir = img.getBoundingClientRect();
+  const sr = stage.getBoundingClientRect();
+  if (!ir.width || !ir.height){ hideLbFaceBox(); return; }
+  const left = (ir.left - sr.left) + f.x1 * ir.width;
+  const top = (ir.top - sr.top) + f.y1 * ir.height;
+  const w = Math.max(18, (f.x2 - f.x1) * ir.width);
+  const h = Math.max(18, (f.y2 - f.y1) * ir.height);
+  fb.style.left = left.toFixed(1) + 'px';
+  fb.style.top = top.toFixed(1) + 'px';
+  fb.style.width = w.toFixed(1) + 'px';
+  fb.style.height = h.toFixed(1) + 'px';
+  $('#lbFaceTag').textContent = f.person_name || `Face #${LB_FACES.indexOf(f) + 1}`;
+  fb.classList.add('on');
+}
+$('#lbImg').addEventListener('load', () => requestAnimationFrame(positionLbFaceBox));
+window.addEventListener('resize', () => { if ($('#lbPeoplePanel').classList.contains('on')) positionLbFaceBox(); });
+
 function renderLbPeopleChips(it){
   const box = $('#lbPeopleChips');
   const ppl = it.people || [];
-  box.innerHTML = ppl.map(n =>
-    `<span class="pill ok">${esc(n)} <button type="button" class="pill-x" data-rmp="${esc(n)}" title="Remove tag">×</button></span>`
-  ).join('') || '<span class="meta">No people tagged on this photo yet.</span>';
+  if (LB_FACES.length > 0){
+    // Show only whole-photo tags that aren't already shown on a face tile (keeps panel compact)
+    const faceNames = new Set(LB_FACES.map(f => (f.person_name || '').toLowerCase()).filter(Boolean));
+    const extras = ppl.filter(n => !faceNames.has(n.toLowerCase()));
+    box.innerHTML = extras.map(n =>
+      `<span class="pill ok">${esc(n)} <button type="button" class="pill-x" data-rmp="${esc(n)}" title="Remove tag">×</button></span>`
+    ).join('');
+    box.style.display = extras.length ? 'flex' : 'none';
+  } else {
+    box.style.display = 'flex';
+    box.innerHTML = ppl.map(n =>
+      `<span class="pill ok">${esc(n)} <button type="button" class="pill-x" data-rmp="${esc(n)}" title="Remove tag">×</button></span>`
+    ).join('') || '<span class="meta">No faces detected — tap a name chip or type below to tag this photo.</span>';
+  }
   box.querySelectorAll('[data-rmp]').forEach(btn => {
     btn.addEventListener('click', async () => {
       const r = await (await fetch(`/api/photo-vault/photos/${encodeURIComponent(it.sha256)}/people`, {
@@ -1944,8 +2067,8 @@ function renderLbPeopleChips(it){
       })).json();
       if (r.ok){
         it.people = r.people || [];
-        openLightboxAt(CURRENT_LB_IDX);
-        $('#lbPeoplePanel').classList.add('on');
+        updateLbSubline(it);
+        renderLbPeopleChips(it);
         toast(`Removed ${btn.dataset.rmp}`);
         loadSummary();
       }
@@ -1953,15 +2076,114 @@ function renderLbPeopleChips(it){
   });
 }
 
-$('#lbTagPeopleBtn').addEventListener('click', () => {
-  toggleLbPanel('#lbPeoplePanel');
-  if ($('#lbPeoplePanel').classList.contains('on')) $('#lbAddPersonInp').focus();
-});
+function updateLbSubline(it){
+  const subParts = [(it.people || []).join(', '), it.album_name ? ('Album: ' + it.album_name) : '', it.orig_name].filter(Boolean);
+  $('#lbSubline').textContent = subParts.join(' · ');
+}
 
-$('#lbAddPersonBtn').addEventListener('click', async () => {
-  const it = LB_ITEMS[CURRENT_LB_IDX];
-  const nm = $('#lbAddPersonInp').value.trim();
-  if (!it || !nm){ toast('Enter a person name first'); return; }
+function renderLbQuickPeople(it){
+  const qbox = $('#lbQuickPeople');
+  const selFace = LB_FACES.find(f => f.face_id === LB_SEL_FACE_ID);
+  const topNames = NAMED_PEOPLE.slice(0, 14);
+  qbox.innerHTML = topNames.map(p => {
+    const isCur = selFace && selFace.person_name && selFace.person_name.toLowerCase() === p.name.toLowerCase();
+    const av = p.avatar_crop ? `<img class="chip-av" loading="lazy" src="${mediaUrl(p.avatar_crop)}" alt="">` : '';
+    return `<button type="button" class="chip ${p.avatar_crop ? 'has-av' : ''} ${isCur ? 'on' : ''}" data-qname="${esc(p.name)}">${av}${esc(p.name)}</button>`;
+  }).join('');
+  qbox.querySelectorAll('[data-qname]').forEach(btn => {
+    btn.addEventListener('click', () => assignSelectedOrPhotoPerson(it, btn.dataset.qname));
+  });
+}
+
+function renderLbFacesUI(it){
+  const strip = $('#lbFaceStrip');
+  const promptEl = $('#lbFacePrompt');
+  const clrBtn = $('#lbClearFaceBtn');
+  if (!LB_FACES.length){
+    strip.style.display = 'none';
+    strip.innerHTML = '';
+    promptEl.textContent = '1-tap a person below (or type a new name) to tag this photo:';
+    clrBtn.style.display = 'none';
+    hideLbFaceBox();
+    renderLbQuickPeople(it);
+    renderLbPeopleChips(it);
+    return;
+  }
+  if (!LB_FACES.some(f => f.face_id === LB_SEL_FACE_ID)){
+    const firstUnk = LB_FACES.find(f => !f.person_name);
+    LB_SEL_FACE_ID = (firstUnk || LB_FACES[0]).face_id;
+  }
+  const selIdx = LB_FACES.findIndex(f => f.face_id === LB_SEL_FACE_ID);
+  const selFace = LB_FACES[selIdx];
+  const unkCnt = LB_FACES.filter(f => !f.person_name).length;
+  promptEl.textContent = `Face ${selIdx + 1} of ${LB_FACES.length}${unkCnt ? ` (${unkCnt} unnamed)` : ' (all named)'} — 1-tap a name chip below:`;
+  strip.style.display = 'flex';
+  strip.innerHTML = LB_FACES.map((f, i) => {
+    const isSel = f.face_id === LB_SEL_FACE_ID;
+    const lbl = f.person_name || `Face ${i + 1}`;
+    const imgSrc = f.crop_rel ? mediaUrl(f.crop_rel) : mediaUrl(it.rel_path, 360);
+    return `<button type="button" class="lb-face-tile ${isSel ? 'sel' : ''}" data-fid="${f.face_id}">
+      <img src="${imgSrc}" alt="${esc(lbl)}">
+      <div class="lb-face-nm ${f.person_name ? '' : 'unk'}">${esc(f.person_name || 'Unnamed')}</div>
+    </button>`;
+  }).join('');
+  strip.querySelectorAll('[data-fid]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      LB_SEL_FACE_ID = Number(btn.dataset.fid);
+      renderLbFacesUI(it);
+    });
+  });
+  clrBtn.style.display = (selFace && selFace.person_name) ? 'inline-flex' : 'none';
+  renderLbQuickPeople(it);
+  renderLbPeopleChips(it);
+  requestAnimationFrame(positionLbFaceBox);
+}
+
+async function loadLbFaces(it){
+  if (!it) return;
+  $('#lbFacePrompt').textContent = 'Loading detected faces…';
+  try {
+    const d = await (await fetch(`/api/photo-vault/photos/${encodeURIComponent(it.sha256)}/faces`)).json();
+    if (LB_ITEMS[CURRENT_LB_IDX]?.sha256 !== it.sha256) return;
+    LB_FACES = d.faces || [];
+    if (d.people) { it.people = d.people; updateLbSubline(it); }
+    LB_SEL_FACE_ID = null;
+    renderLbFacesUI(it);
+  } catch(_){
+    LB_FACES = [];
+    renderLbFacesUI(it);
+  }
+}
+
+async function assignSelectedOrPhotoPerson(it, name, clearFace=false){
+  if (!it) return;
+  if (LB_FACES.length > 0 && LB_SEL_FACE_ID != null){
+    const fid = LB_SEL_FACE_ID;
+    const r = await (await fetch(`/api/photo-vault/faces/${fid}/assign`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: name || '', clear: !!clearFace })
+    })).json();
+    if (r.ok){
+      $('#lbAddPersonInp').value = '';
+      LB_FACES = r.faces || [];
+      it.people = r.people || [];
+      updateLbSubline(it);
+      // Auto-advance cleanly to the next unnamed face in this photo!
+      if (!clearFace){
+        const nextUnk = LB_FACES.find(f => !f.person_name);
+        if (nextUnk) LB_SEL_FACE_ID = nextUnk.face_id;
+      }
+      renderLbFacesUI(it);
+      const extra = r.auto_named ? ` (+${r.auto_named} matched)` : '';
+      toast(clearFace ? 'Cleared face tag' : `Named ${r.name}${extra}`);
+      loadSummary();
+    } else {
+      toast(r.error || 'Could not update face');
+    }
+    return;
+  }
+  const nm = String(name || '').trim();
+  if (!nm){ toast('Enter or tap a person name first'); return; }
   const r = await (await fetch(`/api/photo-vault/photos/${encodeURIComponent(it.sha256)}/people`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name: nm, remove: false })
@@ -1969,16 +2191,45 @@ $('#lbAddPersonBtn').addEventListener('click', async () => {
   if (r.ok){
     $('#lbAddPersonInp').value = '';
     it.people = r.people || [];
-    openLightboxAt(CURRENT_LB_IDX);
-    $('#lbPeoplePanel').classList.add('on');
+    updateLbSubline(it);
+    renderLbFacesUI(it);
     toast(`Tagged ${r.name}`);
     loadSummary();
   }
+}
+
+$('#lbTagPeopleBtn').addEventListener('click', () => {
+  toggleLbPanel('#lbPeoplePanel');
+  if ($('#lbPeoplePanel').classList.contains('on')){
+    // NEVER auto-focus text input so the mobile keyboard stays closed and the photo/faces stay in view!
+    const it = LB_ITEMS[CURRENT_LB_IDX];
+    if (it) loadLbFaces(it);
+  } else {
+    hideLbFaceBox();
+  }
+});
+
+$('#lbAddPersonBtn').addEventListener('click', () => {
+  const it = LB_ITEMS[CURRENT_LB_IDX];
+  const nm = $('#lbAddPersonInp').value.trim();
+  if (!nm){ toast('Tap a name chip or type a new name first'); return; }
+  assignSelectedOrPhotoPerson(it, nm, false);
+});
+$('#lbAddPersonInp').addEventListener('keydown', e => {
+  if (e.key === 'Enter'){
+    const it = LB_ITEMS[CURRENT_LB_IDX];
+    const nm = $('#lbAddPersonInp').value.trim();
+    if (nm) assignSelectedOrPhotoPerson(it, nm, false);
+  }
+});
+$('#lbClearFaceBtn').addEventListener('click', () => {
+  const it = LB_ITEMS[CURRENT_LB_IDX];
+  if (it && LB_SEL_FACE_ID != null) assignSelectedOrPhotoPerson(it, '', true);
 });
 
 $('#lbPinPlaceBtn').addEventListener('click', () => {
   toggleLbPanel('#lbPinPanel');
-  if ($('#lbPinPanel').classList.contains('on')) $('#lbPinName').focus();
+  hideLbFaceBox();
 });
 
 $('#lbPinSaveBtn').addEventListener('click', async () => {
@@ -2571,10 +2822,25 @@ $('#unpinnedSpotsDrawer').addEventListener('toggle', () => {
 });
 $('#btnReloadSpots').addEventListener('click', () => loadFrequentSpots(true));
 
-/* ---------- People & Clusters Tab ---------- */
+/* ---------- People & Clusters Tab (Top Toggle: Named | Name Faces) ---------- */
+let PPL_MODE = 'named';
+function setPeopleMode(mode){
+  PPL_MODE = mode === 'assign' ? 'assign' : 'named';
+  $('#btnPplNamed').classList.toggle('on', PPL_MODE === 'named');
+  $('#btnPplAssign').classList.toggle('on', PPL_MODE === 'assign');
+  $('#pplNamedView').style.display = PPL_MODE === 'named' ? 'block' : 'none';
+  $('#pplAssignView').style.display = PPL_MODE === 'assign' ? 'block' : 'none';
+}
+$('#btnPplNamed').addEventListener('click', () => setPeopleMode('named'));
+$('#btnPplAssign').addEventListener('click', () => setPeopleMode('assign'));
+$('#btnReloadPeople').addEventListener('click', () => loadClusters());
+
 async function loadClusters(){
   const d = await (await fetch('/api/photo-vault/clusters')).json();
   NAMED_PEOPLE = d.named_people || [];
+  const cl = d.clusters || [];
+  $('#btnPplNamed').textContent = `Named (${NAMED_PEOPLE.length})`;
+  $('#btnPplAssign').textContent = `Name Faces (${cl.length})`;
   renderPeopleChips();
   $('#namedSummary').innerHTML = NAMED_PEOPLE.map(p => {
     const av = p.avatar_crop
@@ -2597,37 +2863,64 @@ async function loadClusters(){
     });
   });
 
-  const cl = d.clusters || [];
   if (!cl.length){
-    $('#clusterList').innerHTML = '<div class="box meta">All recurring face clusters are named.</div>';
+    $('#clusterList').innerHTML = '<div class="box meta">All recurring face clusters are named!</div>';
     return;
   }
-  const presets = [...NAMED_PEOPLE.slice(0, 10).map(p => p.name), 'David Froriep', 'Jenna Froriep', 'Avenleigh Froriep', 'Brynn Froriep', 'Hunter Froriep']
+  const avByName = new Map(NAMED_PEOPLE.map(p => [p.name, p.avatar_crop || '']));
+  const presets = [...NAMED_PEOPLE.slice(0, 12).map(p => p.name), 'David Froriep', 'Jenna Froriep', 'Avenleigh Froriep', 'Brynn Froriep', 'Hunter Froriep']
     .filter((v, i, a) => a.indexOf(v) === i);
-  $('#clusterList').innerHTML = cl.map(c => `
-    <div class="cluster-card" data-cid="${c.cluster_id}">
-      <div class="meta" style="margin-bottom:8px"><strong style="color:var(--tx)">Cluster #${c.cluster_id}</strong> · ${c.face_count} photo(s)</div>
-      <div class="crop-strip">${(c.crops || []).map(cr => `<img loading="lazy" src="${mediaUrl(cr)}">`).join('')}</div>
-      <div class="chips">${presets.map(n => `<button type="button" class="chip" data-quick="${esc(n)}">${esc(n)}</button>`).join('')}</div>
+  $('#clusterList').innerHTML = cl.map((c, cidx) => {
+    const samps = c.samples && c.samples.length ? c.samples : (c.crops || []).map(cr => ({ crop_rel: cr }));
+    const cropHtml = samps.map((s, sidx) =>
+      `<img loading="lazy" src="${mediaUrl(s.crop_rel)}" data-cidx="${cidx}" data-sidx="${sidx}" title="${s.local_date ? esc(fmtShortDate(s.local_date)) + ' · Tap to view full photo' : 'Face crop'}">`
+    ).join('');
+    const chipHtml = presets.map(n => {
+      const av = avByName.get(n) ? `<img class="chip-av" loading="lazy" src="${mediaUrl(avByName.get(n))}" alt="">` : '';
+      return `<button type="button" class="chip ${av ? 'has-av' : ''}" data-quick="${esc(n)}">${av}${esc(n)}</button>`;
+    }).join('');
+    return `<div class="cluster-card" data-cid="${c.cluster_id}" data-cidx="${cidx}">
+      <div class="bar" style="margin-bottom:8px">
+        <div style="font-size:13px;font-weight:700;color:var(--tx)">Cluster #${c.cluster_id} <span class="pill acc" style="margin-left:4px">${Number(c.face_count || 0).toLocaleString()} faces</span></div>
+        <div class="meta">Tap any crop for full photo</div>
+      </div>
+      <div class="crop-strip">${cropHtml}</div>
+      <div class="chips">${chipHtml}</div>
       <div class="assign-row">
-        <input type="text" placeholder="Type name (or tap chip above)">
+        <input type="text" placeholder="Tap chip above or type new name…">
         <button type="button" class="btn ok xs" data-act="save">Save</button>
         <button type="button" class="btn bad xs" data-act="ignore">Ignore</button>
       </div>
-    </div>
-  `).join('');
+    </div>`;
+  }).join('');
 
   $('#clusterList').querySelectorAll('.cluster-card').forEach(card => {
     const cid = Number(card.dataset.cid);
+    const cidx = Number(card.dataset.cidx);
     const inp = $('input', card);
-    card.querySelectorAll('[data-quick]').forEach(q => q.addEventListener('click', () => { inp.value = q.dataset.quick; }));
-    $('[data-act="save"]', card).addEventListener('click', async () => {
-      const nm = inp.value.trim(); if (!nm){ toast('Enter or tap a name first'); return; }
+    const clObj = cl[cidx];
+    card.querySelectorAll('.crop-strip img').forEach(img => {
+      img.addEventListener('click', () => {
+        const samps = (clObj && clObj.samples || []).filter(s => s.rel_path);
+        if (samps.length){
+          const idx = Math.min(samps.length - 1, Number(img.dataset.sidx || 0));
+          openLightboxFrom(samps, idx);
+        }
+      });
+    });
+    card.querySelectorAll('[data-quick]').forEach(q => q.addEventListener('click', () => {
+      inp.value = q.dataset.quick;
+      card.querySelectorAll('[data-quick]').forEach(b => b.classList.toggle('acc', b === q));
+    }));
+    const doSave = async () => {
+      const nm = inp.value.trim(); if (!nm){ toast('Tap a name chip or type a name first'); return; }
       const r = await (await fetch(`/api/photo-vault/clusters/${cid}/assign`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: nm })
       })).json();
       if (r.ok){ toast(`Assigned ${r.faces_updated} faces to ${r.name}`); loadSummary(); loadClusters(); }
-    });
+    };
+    $('[data-act="save"]', card).addEventListener('click', doSave);
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter') doSave(); });
     $('[data-act="ignore"]', card).addEventListener('click', async () => {
       const r = await (await fetch(`/api/photo-vault/clusters/${cid}/ignore`, { method: 'POST' })).json();
       if (r.ok){ toast(`Ignored cluster #${cid}`); loadClusters(); }
@@ -2816,6 +3109,23 @@ def register_photo_vault_routes(
         res = pai.tag_photo_person(archive_root, sha256, str(body.get("name") or ""), remove=bool(body.get("remove", False)))
         return jsonify(res), (200 if res.get("ok") else 400)
 
+    @app.get("/api/photo-vault/photos/<sha256>/faces")
+    def api_photo_vault_photo_faces(sha256: str) -> Response:
+        _, pai, _, _ = _load_photo_modules()
+        return jsonify(pai.get_photo_faces(archive_root, sha256))
+
+    @app.post("/api/photo-vault/faces/<int:face_id>/assign")
+    def api_photo_vault_assign_face(face_id: int) -> Response:
+        _, pai, _, _ = _load_photo_modules()
+        body = request.get_json(silent=True) or {}
+        res = pai.assign_face_to_person(
+            archive_root,
+            face_id,
+            str(body.get("name") or ""),
+            clear=bool(body.get("clear", False)),
+        )
+        return jsonify(res), (200 if res.get("ok") else 400)
+
     @app.get("/api/photo-vault/saved-places")
     def api_photo_vault_saved_places_get() -> Response:
         _, _, ppl, _ = _load_photo_modules()
@@ -2995,14 +3305,45 @@ def register_photo_vault_routes(
         clusters: list[dict[str, Any]] = []
         for r in rows:
             cid = int(r["cluster_id"])
-            crops = [
-                str(cr["crop_rel"])
-                for cr in conn.execute(
-                    "SELECT crop_rel FROM faces WHERE cluster_id=? AND crop_rel IS NOT NULL ORDER BY det_score DESC LIMIT 6",
-                    (cid,),
-                ).fetchall()
+            samp_rows = conn.execute(
+                """
+                SELECT f.crop_rel, f.sha256, p.rel_path, p.orig_name, p.local_date,
+                       COALESCE(p.lat, m.inferred_lat) AS lat,
+                       COALESCE(p.lon, m.inferred_lon) AS lon,
+                       m.place_name, m.venue_name, m.place_city, m.street_name, m.nearby_places, m.place_source,
+                       s.siglip_idx
+                FROM faces f
+                JOIN cat.photos p ON p.sha256 = f.sha256
+                LEFT JOIN photo_meta_ext m ON m.sha256 = f.sha256
+                LEFT JOIN photo_ai_state s ON s.sha256 = f.sha256
+                WHERE f.cluster_id=? AND f.crop_rel IS NOT NULL
+                ORDER BY f.det_score DESC
+                LIMIT 6
+                """,
+                (cid,),
+            ).fetchall()
+            crops = [str(cr["crop_rel"]) for cr in samp_rows]
+            samples = [
+                {
+                    "crop_rel": str(cr["crop_rel"]),
+                    "sha256": str(cr["sha256"]),
+                    "rel_path": str(cr["rel_path"] or ""),
+                    "orig_name": str(cr["orig_name"] or ""),
+                    "local_date": str(cr["local_date"] or ""),
+                    "lat": cr["lat"],
+                    "lon": cr["lon"],
+                    "place_name": str(cr["place_name"] or ""),
+                    "venue_name": str(cr["venue_name"] or ""),
+                    "place_city": str(cr["place_city"] or ""),
+                    "street_name": str(cr["street_name"] or ""),
+                    "nearby_places": str(cr["nearby_places"] or ""),
+                    "place_source": str(cr["place_source"] or ""),
+                    "siglip_idx": cr["siglip_idx"],
+                    "people": [],
+                }
+                for cr in samp_rows
             ]
-            clusters.append({"cluster_id": cid, "face_count": int(r["face_count"]), "crops": crops})
+            clusters.append({"cluster_id": cid, "face_count": int(r["face_count"]), "crops": crops, "samples": samples})
         named = [
             dict(r)
             for r in conn.execute(
