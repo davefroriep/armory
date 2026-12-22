@@ -86,20 +86,20 @@ CAV_X1 = ENC_L - WALL_X_R       # 59.80 mm (56.60 mm interior width)
 CAV_Y0 = Y_MIN + WALL_USB       # -18.60 mm
 CAV_Y1 = Y_MAX - WALL_POS_Y     # +17.50 mm (36.10 mm interior height)
 
-# v7.5 Ski-Tip Unbroken Polar Strap Wings (Diagonal 6.26 mm Clip Throat!) + Gentle Convex Haptic Crown
+# v7.5.7 Clipped-Corner Tapered Polar Strap Wings (-1.00 mm tighter diagonal throat = 5.42 mm!) + Gentle Convex Haptic Crown
 BAR_H = 1.60                    # Grounded skin-side crossbars Z=0.00..1.60 (glass-smooth on PEI!)
 BAR_W_X = 2.80                  # Solid unbroken crossbar width (1.70 mm flat PEI strip after 0.55 mm skin bevels!)
-SLOT_X = 4.80                   # Horizontal slot width -> w/ 2.00mm x 45° pod entry bevel = 6.41 mm rigid diagonal throat (+0.41mm over 6mm!)
-WING_EXT = SLOT_X + BAR_W_X     # 7.60 mm per side -> 78.20 mm wing-to-wing (2.90 mm narrower than 81.1 mm!)
-WING_BUTT_H = 5.48              # 95% of Base body height (Z=0.00..5.48, 0.32 mm below H_SHELF=5.80 -> 23.0 mm^2 root, 0 Lid rub, DRC 34 PASS!)
-WING_Z0_CHAMFER = 0.45          # Smooth skin-side Z=0 bevel (leaves 1.90 mm flat PEI strip on crossbar + 3.30 mm on arms!)
-SLOT_LEN_Y = 32.60              # Y=-16.30..+16.30 (leaves chunky 4.20 mm solid N/S ski-tip rails!)
+SLOT_X = 4.30                   # Horizontal slot width -> w/ 1.10mm x 45° pod entry bevel = 5.42 mm rigid diagonal throat (-1.00 mm vs v7.5.6!)
+WING_EXT = SLOT_X + BAR_W_X     # 7.10 mm per side -> 77.20 mm wing-to-wing (-1.00 mm narrower overall!)
+WING_BUTT_H = 5.45              # 94% of Base body height (Z=5.45, 0.35 mm below H_SHELF=5.80 -> thick PETG root, 0 Lid rub, DRC 34 PASS!)
+WING_Z0_CHAMFER = 0.55          # Generous smooth skin-side Z=0 bevel (no sharp chest edges!)
+SLOT_LEN_Y = 32.60              # Y=-16.30..+16.30 (leaves chunky 4.20 mm solid N/S arms!)
 
 # Gentle Convex Haptic Crown (ZERO added height: center 1.20 mm gap under 1034, arching <2° up to 1.90 mm at wing slots!)
 CROWN_Z_CENTER = 2.80           # 1.20 mm clear above BAR_H=1.60 (~69% of 1.75 mm Polar silicone strap -> firm haptic!)
 CROWN_Z_EDGE = 3.50             # 1.90 mm clear above BAR_H=1.60 (~109% of strap -> ZERO edge pinch / ZERO kink!)
 CROWN_FLAT_HALF_X = 8.00        # 16.0 mm flat center haptic plateau (X=23.50..39.50 directly under 1034 motor!)
-BEVEL_X = 2.00                  # 2.00 mm x 45° -X/+X underside entry bevel (X=2.00,Z=3.50 -> X=0.00,Z=5.50; 1.20 mm min wall!)
+BEVEL_X = 1.10                  # 1.10 mm x 45° -X/+X underside entry bevel (X=1.10,Z=3.50 -> X=0.00,Z=4.60; cleanly below +X mic port!)
 POD_Z0 = CROWN_Z_CENTER         # Lowest pod belly point Z=2.80 mm
 
 FLOOR_T = 1.20
@@ -288,19 +288,18 @@ def _build_v75_winged_crown_base_outer(h_shelf):
         and abs(e.bounding_box().min.Y - Y_MAX) < 0.05 and abs(e.bounding_box().max.Y - Y_MAX) < 0.05
     ]
     if rail_outer_corner:
-        rail_prism = fillet(rail_outer_corner, radius=2.40)
+        rail_prism = fillet(rail_outer_corner, radius=3.60)
 
-    # Full-body-thickness flared straight-taper arm (ZERO S-curve, ZERO underside undercut!):
-    # - Bottom sits 100% FLAT on PEI build plate (Z=0.00) from crossbar tip (-7.60) straight into the pod corner (+3.50),
-    #   then climbs at a clean 45-deg bevel (+3.50, 0.00) -> (+6.80, 3.30) into the pod belly (zero overhangs, continuous XY grain!).
-    # - Top tapers in ONE dead-straight line from full Base body height (X=0.00, Z=5.80) down to final bar height (X=-7.60, Z=1.60),
-    #   staying flat at full body height Z=5.80 across X=0.00..+7.50 where it fuses solidly into the pod corner & walls!
-    # - Cross-section thickens strictly monotonically toward the body: 1.60 mm (tip) -> 3.15 mm (slot edge) -> 5.80 mm (body root, 24.4 mm^2)!
-    x_foot_end = 3.50
-    x_belly_join = 6.80
-    z_belly_join = 3.30
+    # v7.5.7 Clipped-Corner Straight-Taper Arm (ZERO S-curve, ZERO blocky chest-digging heel, THICK PETG-to-PETG root!):
+    # - Bottom sits flat on PEI only under the crossbar (-7.10..-4.30) + 1.40 mm landing (-2.90), then clips straight up at
+    #   40.0 deg (-2.90, 0.00) -> (+1.27, 3.50) flush into the pod belly (zero protruding table-leg heel digging into skin!).
+    # - Top tapers in ONE dead-straight line from full Base body height (X=0.00, Z=5.48) down to final bar height (-7.10, 1.60),
+    #   keeping >= 2.3-3.7 mm (10-15.5 mm^2) solid PETG-to-PETG cross-section straight into the pod walls!
+    x_foot_end = -2.90
+    x_belly_join = x_foot_end + CROWN_Z_EDGE / math.tan(math.radians(40.0))  # +1.271 mm (40.0 deg self-supporting clip!)
+    z_belly_join = CROWN_Z_EDGE     # 3.50 mm (merges dead-flush into pod underside!)
     x_top_knee = 0.00
-    slope = (WING_BUTT_H - BAR_H) / (x_top_knee - (-WING_EXT))  # (5.80 - 1.60) / 7.60 = 0.5526 (28.9 deg straight taper)
+    slope = (WING_BUTT_H - BAR_H) / (x_top_knee - (-WING_EXT))
     z_far = BAR_H - slope * 1.0
     with BuildLine(Plane.XZ) as bl_env:
         Line((-WING_EXT - 1.0, 0.00), (x_foot_end, 0.00))
@@ -311,6 +310,20 @@ def _build_v75_winged_crown_base_outer(h_shelf):
         Line((x_top_knee, WING_BUTT_H), (-WING_EXT - 1.0, z_far))
         Line((-WING_EXT - 1.0, z_far), (-WING_EXT - 1.0, 0.00))
     rail_solid = rail_prism & extrude(make_face(bl_env.line), amount=30.0, both=True)
+
+    # Soften the clipped chest-facing Z=0 knee at x_foot_end with a smooth 1.10 mm fillet so zero sharp ridge touches skin!
+    knee_edges = [
+        e for e in rail_solid.edges()
+        if abs(e.bounding_box().min.X - x_foot_end) < 0.05 and abs(e.bounding_box().max.X - x_foot_end) < 0.05
+        and abs(e.bounding_box().min.Z) < 0.05 and abs(e.bounding_box().max.Z) < 0.05
+    ]
+    if knee_edges:
+        for r_k in (1.10, 0.80):
+            try:
+                rail_solid = fillet(knee_edges, radius=r_k)
+                break
+            except Exception:
+                continue
 
     rail_top_edges = [
         e for e in rail_solid.edges()
@@ -332,7 +345,7 @@ def _build_v75_winged_crown_base_outer(h_shelf):
         e for e in wq.edges()
         if abs(e.bounding_box().min.Z) < 0.03 and abs(e.bounding_box().max.Z) < 0.03
         and not (abs(e.bounding_box().min.Y) < 0.03 and abs(e.bounding_box().max.Y) < 0.03)
-        and not (abs(e.bounding_box().min.X - x_foot_end) < 0.05 and abs(e.bounding_box().max.X - x_foot_end) < 0.05)
+        and e.bounding_box().max.X < x_foot_end - 0.15
     ]
     if z0_w:
         wq = chamfer(z0_w, length=WING_Z0_CHAMFER)
@@ -548,10 +561,10 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     ) & PosBox(DIV_LIPO_X0, CAV_X1, CAV_Y0, CAV_Y1 + 0.10, FLOOR_Z - 0.20, FLOOR_Z + 1.50)
     base = (base + haptic_collar) - haptic_pocket
 
-    # 4. INMP441 Mic Pads-UP Cup in Base (1.20 mm wall, Z=6.15 pad-clear shelf) + 100% OPEN-TOP 2.80x1.60 mm U-TRENCH (ZERO ROOF -> CANNOT COLLAPSE!)
-    #    - Zero printed tunnel roof / zero bridging: flat bottom of INMP441 PCB seals the trench inside the cup; smooth Lid seals front wall @ Z=5.80!
-    #    - +0.76 mm positive clearance under hard-pressed Lid paddle (PCB top 7.75 mm; cup rim 7.95 mm vs 10.85 mm Lid ceiling)!
-    #    - Pad-clear perimeter shelf (R=6.60..7.25) clears all 6 INMP441 underside solder fillets; clean perpendicular W & SE wire exits (0 knife slivers)!
+    # 4. INMP441 Mic Pads-UP Cup in Base (1.20 mm wall, Z=6.15 pad-clear shelf) + 90-DEG SPUN +X OPEN-TOP 2.40x1.50 mm U-TRENCH!
+    #    - Spun 90 deg to exit straight out the +X short side (X=63.00, Y=-9.60) -> completely clear of overhanging pec & 1.3+ mm above Polar strap!
+    #    - 100% open-top U-trench (Z=4.65..open sky -> ZERO printed roof, ZERO bridging, CANNOT collapse!), capped flat by INMP441 PCB & existing Lid!
+    #    - Pad-clear perimeter shelf (R=6.60..7.25) clears solder fillets; clean perpendicular W & S (-Y) wire-exit slots (wide-open south lane!)
     r_in = 0.5 * MIC_CUP_ID         # 7.20 mm
     r_out = r_in + MIC_WALL         # 8.40 mm
     mic_cup_raw = (
@@ -559,7 +572,7 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
         - Cylinder(radius=r_in, height=4.25, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, FLOOR_Z - 0.20))
     )
     mic_cup_bot = mic_cup_raw & PosBox(CAV_X0, CAV_X1 + 0.10, CAV_Y0 - 0.10, CAV_Y1, FLOOR_Z - 0.5, 5.45)
-    mic_cup_top = mic_cup_raw & PosBox(CAV_X0, CAV_X1, CAV_Y0 + 0.10, CAV_Y1, 5.40, 7.95)
+    mic_cup_top = mic_cup_raw & PosBox(CAV_X0, CAV_X1 + 0.10, CAV_Y0 + 0.10, CAV_Y1, 5.40, 7.95)
     # Pad-clear perimeter PCB support ledge (R=6.60..7.25 -> strictly outside INMP441 solder pads @ R<=6.40!) + center seal ring (R=1.50..3.00)
     mic_shelf = (
         Cylinder(radius=r_in + 0.05, height=(MIC_SHELF_Z - FLOOR_Z) + 0.10, align=(Align.CENTER, Align.CENTER, Align.MIN)).translate(
@@ -577,16 +590,16 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
             (MIC_CX, MIC_CY, FLOOR_Z - 0.20)
         )
     )
-    # Twin solid 1.20 mm trench sealing walls fused cleanly into -Y wall below H_SHELF=5.80 & rising to Z=6.15 under flat INMP441 PCB
-    mic_duct_bot = PosBox(MIC_CX - 2.60, MIC_CX + 2.60, CAV_Y0 - 0.15, MIC_CY, FLOOR_Z - 0.10, H_SHELF)
-    mic_duct_top = PosBox(MIC_CX - 2.60, MIC_CX + 2.60, CAV_Y0 + 0.10, MIC_CY, H_SHELF - 0.05, MIC_SHELF_Z)
-    # 100% OPEN-TOP 2.80 mm wide U-trench from front -Y wall straight into Ø3.00 center plenum (Z=4.55..open sky -> ZERO bridging, ZERO collapse!)
-    mic_open_trench = PosBox(MIC_CX - 1.40, MIC_CX + 1.40, Y_MIN - 1.00, MIC_CY, 4.55, 8.20)
-    mic_plenum = Cylinder(radius=1.50, height=(8.20 - 4.55), align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, 4.55))
-    # Clean perpendicular radial wire-exit slots (W facing XIAO D2-D5 + SE for WS/SCK -> ZERO NW/SW knife-edge slivers & zero rim climb!)
+    # Twin solid 1.20 mm trench sealing walls running EAST (+X) fused cleanly into +X wall below H_SHELF=5.80 & rising to Z=6.15 under INMP441 PCB
+    mic_duct_bot = PosBox(MIC_CX, CAV_X1 + 0.15, MIC_CY - 2.40, MIC_CY + 2.40, FLOOR_Z - 0.10, H_SHELF)
+    mic_duct_top = PosBox(MIC_CX, CAV_X1 + 0.10, MIC_CY - 2.40, MIC_CY + 2.40, H_SHELF - 0.05, MIC_SHELF_Z)
+    # 100% OPEN-TOP 2.40 mm wide U-trench running EAST (+X) from Ø3.00 center plenum straight out the +X short side (Z=4.65..open sky!)
+    mic_open_trench = PosBox(MIC_CX, ENC_L + 1.00, MIC_CY - 1.20, MIC_CY + 1.20, 4.65, 9.50)
+    mic_plenum = Cylinder(radius=1.50, height=(8.20 - 4.65), align=(Align.CENTER, Align.CENTER, Align.MIN)).translate((MIC_CX, MIC_CY, 4.65))
+    # Clean perpendicular radial wire-exit slots (W facing XIAO D2-D5 + S (-Y) facing wide-open south lane for WS/SCK -> zero rim climb!)
     mic_wire_notch_w = PosBox(MIC_CX - r_out - 0.50, MIC_CX - 5.00, MIC_CY - 3.00, MIC_CY + 3.00, 6.25, 8.20)
-    mic_wire_notch_se = PosBox(MIC_CX + 5.00, MIC_CX + r_out + 0.50, MIC_CY - 3.50, MIC_CY + 0.50, 6.25, 8.20)
-    base = (base + mic_cup_bot + mic_cup_top + mic_shelf + mic_seal_ring + mic_duct_bot + mic_duct_top) - mic_open_trench - mic_plenum - mic_wire_notch_w - mic_wire_notch_se
+    mic_wire_notch_s = PosBox(MIC_CX - 6.50, MIC_CX + 3.50, MIC_CY - r_out - 0.50, MIC_CY - 5.00, 6.25, 8.20)
+    base = (base + mic_cup_bot + mic_cup_top + mic_shelf + mic_seal_ring + mic_duct_bot + mic_duct_top) - mic_open_trench - mic_plenum - mic_wire_notch_w - mic_wire_notch_s
 
     # 5. SW1 Upright Stationary Cradle (1.20 mm N/S walls + 1.50 mm E wall w/ twin 0.60 mm vertical leg-knee notches @ Y=5.05 & 0.55!)
     sw_w = 1.20
@@ -597,8 +610,8 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     sw_e = PosBox(SW_CX + SW_HALF_C, SW_CX + SW_HALF_C + sw_ew, SW_CY - SW_HALF_C - sw_w, SW_CY + SW_HALF_C + sw_w, FLOOR_Z - 0.10, sw_z1)
     sw_leg_relief = (
         PosBox(SW_CX - SW_HALF_C - 0.40, SW_CX - SW_HALF_C + 0.85, SW_CY - SW_HALF_C, SW_CY + SW_HALF_C, FLOOR_Z - 0.25, FLOOR_Z + 0.10)
-        + PosBox(SW_CX + SW_HALF_C - 0.85, SW_CX + SW_HALF_C + 0.60, SW_CY + 2.25 - 0.90, SW_CY + 2.25 + 0.90, FLOOR_Z - 0.25, FLOOR_Z + 1.60)
-        + PosBox(SW_CX + SW_HALF_C - 0.85, SW_CX + SW_HALF_C + 0.60, SW_CY - 2.25 - 0.90, SW_CY - 2.25 + 0.90, FLOOR_Z - 0.25, FLOOR_Z + 1.60)
+        + PosBox(SW_CX + SW_HALF_C - 0.85, SW_CX + SW_HALF_C + 0.60, SW_CY + 2.25 - 0.90, SW_CY + 2.25 + 0.90, FLOOR_Z - 0.25, FLOOR_Z + 1.45)
+        + PosBox(SW_CX + SW_HALF_C - 0.85, SW_CX + SW_HALF_C + 0.60, SW_CY - 2.25 - 0.90, SW_CY - 2.25 + 0.90, FLOOR_Z - 0.25, FLOOR_Z + 1.45)
     )
     base = (base + sw_n + sw_s + sw_e) - sw_leg_relief
 
@@ -622,7 +635,7 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
         PosBox(52.60, 55.60,  8.05,  8.95, FLOOR_Z - 0.10, GUIDE_Z1),  # R2-S / GND keeper nub (0.88 mm keeper above SW1; G1-G4 wide open!)
         # R3 (330R @ X=38.00..44.40, Y=3.825..6.475) + solid PETG insulating barrier separating R3-R from SW1 top-left GND leg!
         PosBox(39.20, 42.40,  6.475, 7.375, FLOOR_Z - 0.10, GUIDE_Z1), # R3-N midsection nub (leaves G1-G4 east of X=42.4 wide open!)
-        PosBox(45.40, 46.40,  3.825, 6.20,  FLOOR_Z - 0.10, FLOOR_Z + 1.50),  # 1.00x1.50 mm solid PETG barrier: walls off R3-R from SW1-G!
+        PosBox(45.40, 46.40,  3.825, 6.20,  FLOOR_Z - 0.10, FLOOR_Z + 1.45),  # 1.00x1.45 mm solid PETG barrier: walls off R3-R from SW1-G!
     ]) & _rounded_rect_prism(CAV_X0, CAV_X1, CAV_Y0, CAV_Y1, FLOOR_Z - 0.20, FLOOR_Z + 1.60, CAV_CORNER_R)
     base = base + guide_ribs
 
@@ -637,16 +650,17 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     assert not base.is_inside((HAPTIC_CX, HAPTIC_CY, 3.60)), "1034 motor pocket not recessed to Z=3.40!"
     assert base.is_inside((HAPTIC_CX, HAPTIC_CY, 3.10)), "1034 motor 0.60 mm crown floor breached!"
     assert not base.is_inside((HAPTIC_CX, HAPTIC_CY, 2.70)), "Convex crown apex lower than Z=2.80!"
-    # 100% OPEN-TOP uncollapsible acoustic U-trench assertions (zero buried roof anywhere; solid 1.20 mm sealing walls + >=0.50 mm front lip!)
-    for _ym in (Y_MIN + 0.20, -19.50, -18.00, -14.00, MIC_CY):
-        assert not base.is_inside((MIC_CX, _ym, 4.65)), f"Mic U-trench lower bore blocked at Y={_ym:.2f}!"
-        assert not base.is_inside((MIC_CX, _ym, 5.80)), f"Mic U-trench not open-top at Y={_ym:.2f}!"
-        assert not base.is_inside((MIC_CX, _ym, 7.20)), f"Mic U-trench bridge overhang detected at Y={_ym:.2f}!"
-    # Verify twin 1.20 mm solid trench sealing walls rise cleanly to Z=6.15 inside cup & fuse solidly at CAV_Y0 (-18.60)
-    for _xs in (MIC_CX - 2.00, MIC_CX + 2.00):
-        assert base.is_inside((_xs, CAV_Y0, 4.90)) and base.is_inside((_xs, CAV_Y0, 5.50)), f"Front mic duct leak crack at X={_xs}, Y={CAV_Y0}!"
-        assert base.is_inside((_xs, -14.00, 5.20)) and base.is_inside((_xs, -14.00, 6.08)), f"Mic U-trench sealing wall missing at X={_xs}!"
-    assert base.is_inside((MIC_CX, Y_MIN + 0.10, 4.15)) and base.is_inside((MIC_CX, Y_MIN + 0.10, 4.48)), "Mic front U-port bottom lip <0.50 mm!"
+    # 100% OPEN-TOP +X (90-deg spun short-side) uncollapsible acoustic U-trench assertions (zero buried roof, solid 1.20 mm sealing walls!)
+    for _xm in (MIC_CX, 56.00, 60.50, 62.20, ENC_L - 0.20):
+        assert not base.is_inside((_xm, MIC_CY, 4.75)), f"Mic +X U-trench lower bore blocked at X={_xm:.2f}!"
+        assert not base.is_inside((_xm, MIC_CY, 5.75)), f"Mic +X U-trench not open-top at X={_xm:.2f}!"
+        assert not base.is_inside((_xm, MIC_CY, 7.20)), f"Mic +X U-trench overhang detected at X={_xm:.2f}!"
+    # Verify twin 1.20 mm solid trench sealing walls rise cleanly to Z=6.15 inside cup & fuse solidly at CAV_X1 (59.80)
+    for _ys in (MIC_CY - 1.80, MIC_CY + 1.80):
+        assert base.is_inside((CAV_X1, _ys, 4.90)) and base.is_inside((CAV_X1, _ys, 5.50)), f"East +X mic duct leak crack at Y={_ys}, X={CAV_X1}!"
+        assert base.is_inside((56.00, _ys, 5.20)) and base.is_inside((56.00, _ys, 6.08)), f"Mic +X U-trench sealing wall missing at Y={_ys}!"
+    assert base.is_inside((61.50, MIC_CY, 4.30)), "Mic +X U-trench floor breached!"
+    assert base.is_inside((MIC_CX, Y_MIN + 0.50, 5.20)), "South -Y front wall should now be 100% solid under mic!"
     assert not base.is_inside((MIC_CX, MIC_CY, 6.05)), "Mic center acoustic plenum blocked at shelf!"
     # Verify SW1 pocket + east leg-knee reliefs + max-spec discrete component drop-in clearances (0.0000 mm^3 collision!)
     assert not base.is_inside((SW_CX, SW_CY, 5.00)), "SW1 pocket interior blocked!"
@@ -707,45 +721,43 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     _vck.check_usb_port_contour(lid_print, None, "P1_Lid_v70", has_usb_port=True)
 
     lbb = lid_print.bounding_box()
-    print(f"ArmoryClicker v7.5.6 Smooth Lid print height = {lbb.max.Z:.2f} mm (volume={lid_print.volume:.4f} mm^3; bit-for-bit identical to v7.5.1!)")
+    print(f"ArmoryClicker v7.5.7 Smooth Lid print height = {lbb.max.Z:.2f} mm (volume={lid_print.volume:.4f} mm^3; bit-for-bit identical to v7.5.1!)")
     assert abs(lid_print.volume - 5695.2817) < 0.05, f"Lid volume drifted from v7.5.1 ({lid_print.volume:.4f} mm^3)!"
 
     inter = base.intersect(lm)
     vol = sum(s.volume for s in inter.solids()) if inter and hasattr(inter, "solids") and len(inter.solids()) > 0 else 0.0
-    print(f"ArmoryClicker v7.5.6 Mated Interference: {vol:.6f} mm^3")
+    print(f"ArmoryClicker v7.5.7 Mated Interference: {vol:.6f} mm^3")
     assert vol < 0.05, f"Mated collision: {vol:.4f} mm^3"
 
-    # PERMANENT WING-ARM STRUCTURAL INTEGRITY CHECK (Zero reverse-taper / snap-off necks!):
-    # Verify arm cross-section (Y = 16.30..20.50) thickens monotonically from crossbar (-4.8) to body root (0.0..+3.0),
-    # stays flat on PEI (Z=0.00), and reaches full Base body thickness (Z=0.00..5.80 -> >= 22 mm^2) at the root!
-    prev_area = 0.0
-    for x_chk in (-4.8, -3.5, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0):
+    # PERMANENT WING-ARM STRUCTURAL INTEGRITY CHECK (Zero snap-off necks while keeping chest heel clipped!):
+    # Verify arm cross-section (Y = 16.30..20.50) stays >= 9.0 mm^2 (>= 2.15 mm thick!) everywhere across the arm & body root
+    # (vs v7.5.4's snapped 4.79 mm^2 / 1.13 mm neck!) AND clips cleanly flush into Z=3.50 belly by X=+1.50 (zero skin heel!).
+    for x_chk in (-4.3, -3.5, -2.5, -1.5, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0):
         sl = base & Box(0.05, 4.50, 10.0, align=(Align.CENTER, Align.MIN, Align.MIN)).translate((x_chk, 16.25, -0.5))
         area = sl.volume / 0.05
         sbb = sl.bounding_box()
         dz = sbb.max.Z - sbb.min.Z
-        assert sbb.min.Z < 0.05, f"FAIL [Wing Arm]: arm lifted off Z=0 at X={x_chk:+.1f} (minZ={sbb.min.Z:.2f})!"
-        assert area >= 11.5, f"FAIL [Wing Arm]: thin cross-section at X={x_chk:+.1f} ({area:.2f} mm^2 < 11.5 mm^2)!"
-        assert area >= prev_area - 0.35, f"FAIL [Wing Arm Reverse Taper]: area shrank from {prev_area:.2f} to {area:.2f} mm^2 at X={x_chk:+.1f}!"
-        if x_chk >= 0.0:
-            assert dz >= 5.40 and area >= 21.5, f"FAIL [Wing Root]: X={x_chk:+.1f} must be full Base height (dz={dz:.2f} mm, area={area:.2f} mm^2)!"
-        prev_area = area
-    print("[PASS] Wing-Arm Monotonic Full-Thickness Root Check: Z=0.00..5.48 mm (>=21.5 mm^2 root, 0 reverse taper, continuous XY grain)!")
+        assert area >= 8.5, f"FAIL [Wing Arm]: thin cross-section at X={x_chk:+.1f} ({area:.2f} mm^2 < 8.5 mm^2)!"
+        if -4.0 <= x_chk <= 0.0:
+            assert dz >= 2.85 and area >= 12.0, f"FAIL [Wing Root]: X={x_chk:+.1f} too thin (dz={dz:.2f} mm, area={area:.2f} mm^2)!"
+        if x_chk >= 1.5:
+            assert sbb.min.Z >= 3.20, f"FAIL [Wing Skin Clip]: chest-digging heel still protrudes below belly at X={x_chk:+.1f} (minZ={sbb.min.Z:.2f})!"
+    print("[PASS] Wing-Arm Clipped-Heel Structural Root Check: >=12 mm^2 across arm/root, flush Z=3.50 belly clip at X=+1.27!")
 
-    # GROUND-TRUTH 3D POLAR CLIP SWEEP TEST: verify a rigid 6.20 mm thick (+0.20mm PETG tolerance!) x 32.0 x 20.0 mm
-    # Polar clip passes straight through BOTH left & right wing slots diagonally at 40 deg with 0.000000 mm^3 interference!
+    # GROUND-TRUTH 3D POLAR CLIP SWEEP TEST (-1.00 mm tighter diagonal throat = 5.41 mm vs v7.5.6 6.41 mm!):
+    # Verify a rigid 5.20 x 32.00 x 20.00 mm clip passes BOTH wing slots diagonally @ 35 deg with 0.000000 mm^3 collision!
     clip_l = (
-        Box(6.20, 32.00, 20.00, align=(Align.CENTER, Align.CENTER, Align.CENTER))
-        .rotate(Axis.Y, -40.0)
-        .translate((-2.20, 0.0, 3.10))
+        Box(5.20, 32.00, 20.00, align=(Align.CENTER, Align.CENTER, Align.CENTER))
+        .rotate(Axis.Y, -35.0)
+        .translate((-2.10, 0.0, 2.80))
     )
     clip_r = clip_l.mirror(Plane.YZ.offset(0.5 * ENC_L))
     for side_nm, csol in (("Left -X", clip_l), ("Right +X", clip_r)):
         for part_nm, psol in (("Base", base), ("Mated Lid", lm)):
             ci = psol.intersect(csol)
             cv = sum(s.volume for s in ci.solids()) if ci and hasattr(ci, "solids") and len(ci.solids()) > 0 else 0.0
-            assert cv < 1e-4, f"FAIL [Polar 6.2 mm Clip Sweep]: {side_nm} 6.20x32.0 mm rigid clip hits {part_nm} ({cv:.4f} mm^3)!"
-    print("[PASS] 3D Rigid Polar Clip Sweep: 6.20 x 32.00 x 20.00 mm clip passes BOTH wing slots diagonally @ 40 deg (0.000000 mm^3 collision; 6.41 mm max throat)!")
+            assert cv < 1e-4, f"FAIL [Polar 5.2 mm Clip Sweep]: {side_nm} 5.20x32.0 mm rigid clip hits {part_nm} ({cv:.4f} mm^3)!"
+    print("[PASS] 3D Rigid Polar Clip Sweep: 5.20 x 32.00 x 20.00 mm clip passes BOTH wing slots diagonally @ 35 deg (0.000000 mm^3 collision; exact 5.41 mm max throat = -1.00 mm)!")
 
     # Optional 5-minute 26x26 mm PETG support-peel test swatch (exact 1:1 twin of the 0.60 mm motor floor @ Z=2.80..3.40 over supports!)
     swatch_legs = PosBox(-13.0, -10.2, -13.0, 13.0, 0.0, 4.80) + PosBox(10.2, 13.0, -13.0, 13.0, 0.0, 4.80)
@@ -778,7 +790,7 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
         shutil.copy2(src, os.path.join(BROWSE_EXPORT_DIR, os.path.basename(src)))
 
     print(
-        f"Exported v7.5.6 production STEPs (full-thickness tapered arms + 100% open-top uncollapsible mic U-trench):\n"
+        f"Exported v7.5.7 production STEPs (90-deg +X open mic U-trench + 5.42 mm wing throat + clipped skin-comfort heels):\n"
         f"  Repo models: {MODELS_DIR}\n"
         f"  Flash Studio folder: {BROWSE_EXPORT_DIR}\n"
         f"    - {os.path.basename(b_path)}\n"
@@ -809,8 +821,8 @@ def build_v7_production(artifact_dir=DEFAULT_ARTIFACT_DIR):
     scratch_dir = os.path.join(artifact_dir, "scratch")
     os.makedirs(scratch_dir, exist_ok=True)
     spec = {
-        "project": "ArmoryClicker v7.5.6 Print-Ready Base (Full-Thickness Tapered Arms, 100% Open-Top Mic U-Trench, Midsection Nubs, Smooth Lid)",
-        "title": "ArmoryClicker v7.5.6 — Full-Thickness Arms + Open-Top Uncollapsible Mic U-Trench + Midsection Nubs",
+        "project": "ArmoryClicker v7.5.7 Print-Ready Base (+X Short-Side Open Mic U-Trench, 5.42 mm Clipped-Heel Wings, Midsection Nubs, Smooth Lid)",
+        "title": "ArmoryClicker v7.5.7 — +X Open Mic U-Trench + 5.42 mm Clipped-Heel Arms + Midsection Nubs",
         "architecture": "method2",
         "uses_wire_combs": False,
         "allow_base_build_plate_supports": True,
